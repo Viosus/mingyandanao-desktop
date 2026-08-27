@@ -2,10 +2,14 @@
 # PyInstaller 打包配置。照抄 D:\GlassApp\GlassApp.spec 的 datas 写法：
 # QSS/资产/配置模板/文档都打进包；真配置(config/*.yaml)不打包，装机后现场生成。
 #
-# config 整目录打包（2026-08-27 修）：原先逐个列 *.example.yaml，新增模板时容易漏。
-# 漏 config/prompt_chat.md 尤其危险——bll/ai/chat_service.py 找不到它会静默回落到
-# 一句极简 system prompt，不报错但对话质量无声劣化。整目录打包杜绝这类遗漏；
-# 真配置 *.yaml 本就 gitignore、构建机上不存在，不会被打进包（装机后现场生成）。
+# config 用通配符打包（2026-08-27 两次修正，两个坑都别再踩）：
+#   坑一：最初逐个列 example 文件名，新增模板时漏掉。漏 config/prompt_chat.md 尤其危险——
+#         bll/ai/chat_service.py 找不到它会静默回落到一句极简 system prompt，
+#         不报错但对话质量无声劣化。用 *.example.yaml 通配符杜绝这类遗漏。
+#   坑二：改成整目录 ("config", "config") 后，把**开发机上的真配置 config/llm.yaml
+#         连同里面的 API Key 一起打进了安装包**（当场在产物里抓到）。构建机上有没有真配置
+#         不由我们决定——开发者自己要跑通功能就会建。所以**绝不能整目录打包 config**，
+#         必须显式只取模板与提示词。真配置一律装机后由 tools/first_run_setup.py 现场生成。
 
 a = Analysis(
     ["main.py"],
@@ -14,7 +18,8 @@ a = Analysis(
     datas=[
         ("ui/styles", "ui/styles"),
         ("ui/assets", "ui/assets"),
-        ("config", "config"),
+        ("config/*.example.yaml", "config"),
+        ("config/prompt_chat.md", "config"),
         ("CLAUDE.md", "."),
         ("CONVENTIONS.md", "."),
     ],
