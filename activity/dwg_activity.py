@@ -1,0 +1,334 @@
+"""图纸页：打开 DWG/DXF → 缩略图预览 + 图内文字 + 图号关联单据；生成玻璃编号图。
+
+口径：
+- DWG 需经 CAD 通道转 DXF 才能读到文字；通道没配好时**照样显示缩略图与版本号**，
+  并把「去设置页配 CAD 通道」的中文提示放在提示栏（铁律 3/6：如实说读不到，不猜内容）。
+- 图号是图纸↔单据的唯一连接键：读出的图号会去库里找对应的料单行/任务单行。
+- 编号图生成从料单明细取数，尺寸缺失的行如实列出被跳过的原因，绝不用 0 顶替。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from activity._base import PageActivity
+from ui.styles.loader import (
+    apply_message_box_style,
+    mark_panel,
+    mark_table,
+    set_btn_role,
+    wire_button_cursors,
+)
+
+
+class _OpenDrawingWorker(QThread):
+    """读图跑在工作线程：DWG 要调外部转换器，几秒起步，不能卡界面。"""
+
+    done = Signal(object, str)      # (DrawingDoc | None, 中文错误)
+
+    def __init__(self, path: str, thumb_dir: str, parent=None) -> None:
+        super().__init__(parent)
+        self._path = path
+        self._thumb_dir = thumb_dir
+
+    def run(self) -> None:  # noqa: D102
+        try:
+            from bll.dwg.service import open_drawing
+
+            doc = open_drawing(self._path, thumbnail_dir=self._thumb_dir)
+            self.done.emit(doc, "")
+        except ValueError as e:
+            self.done.emit(None, str(e))
+        except OSError as e:
+            self.done.emit(None, f"读取图纸文件出错：{e}")
+        except Exception as e:  # noqa: BLE001 - 兜底：细节进日志，界面给人话
+            import sys
+
+            print(f"[dwg] 读图异常: {e!r}", file=sys.stderr, flush=True)
+            self.done.emit(None, "读取图纸时出错了，请重试；若反复出现请联系管理员")
+
+
+class DwgActivity(PageActivity):
+    page_key = "dwg"
+    theme_key = "dwg"
+    page_title = "图纸"
+
+    def _build(self) -> None:
+        self._doc = None
+        self._worker: _OpenDrawingWorker | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(10)
+
+        head = QHBoxLayout()
+        title = QLabel(self.page_title)
+        title.setProperty("class", "pageTitle")
+        head.addWidget(title)
+        head.addStretch()
+        self._channel_state = QLabel("")
+        self._channel_state.setProperty("class", "infoText")
+        head.addWidget(self._channel_state)
+        open_btn = QPushButton("打开图纸")
+        set_btn_role(open_btn, "primary")
+        open_btn.clicked.connect(self._pick_file)
+        head.addWidget(open_btn)
+        gen_btn = QPushButton("生成编号图")
+        set_btn_role(gen_btn, "ghost")
+        gen_btn.clicked.connect(self._generate_numbering)
+        head.addWidget(gen_btn)
+        layout.addLayout(head)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        left = QFrame()
+        mark_panel(left)
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(12, 10, 12, 12)
+        lv.setSpacing(8)
+        self._info = QLabel("尚未打开图纸。")
+        self._info.setProperty("class", "infoText")
+        self._info.setWordWrap(True)
+        lv.addWidget(self._info)
+        self._thumb = QLabel()
+        self._thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._thumb.setMinimumHeight(180)
+        lv.addWidget(self._thumb)
+        lv.addWidget(QLabel("图内文字"))
+        self._texts = QPlainTextEdit()
+        self._texts.setReadOnly(True)
+        lv.addWidget(self._texts, stretch=1)
+        splitter.addWidget(left)
+
+        right = QFrame()
+        mark_panel(right)
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(12, 10, 12, 12)
+        rv.setSpacing(8)
+        rv.addWidget(QLabel("图号关联的单据"))
+        self._link_table = QTableWidget(0, 6)
+        self._link_table.setHorizontalHeaderLabels(
+            ("图号", "来源", "玻璃编号", "宽", "高", "出处"))
+        self._link_table.verticalHeader().setVisible(False)
+        self._link_table.setAlternatingRowColors(True)
+        self._link_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._link_table.horizontalHeader().setStretchLastSection(True)
+        mark_table(self._link_table)
+        rv.addWidget(self._link_table, stretch=1)
+        self._link_hint = QLabel("")
+        self._link_hint.setProperty("class", "infoText")
+        self._link_hint.setWordWrap(True)
+        rv.addWidget(self._link_hint)
+        splitter.addWidget(right)
+        splitter.setSizes([520, 560])
+        layout.addWidget(splitter, stretch=1)
+
+        self._hint = QLabel("")
+        self._hint.setProperty("class", "infoText")
+        self._hint.setWordWrap(True)
+        layout.addWidget(self._hint)
+        wire_button_cursors(self)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._refresh_channel_state()
+
+    def _refresh_channel_state(self) -> None:
+        try:
+            from bll.dwg.channels import get_channel
+
+            channel = get_channel()
+            ok, reason = channel.available()
+        except Exception:  # noqa: BLE001 - 状态查询不该拖垮页面
+            self._channel_state.setText("CAD 通道：状态未知")
+            return
+        self._channel_state.setText(
+            f"CAD 通道：{channel.label}（可用）" if ok
+            else f"CAD 通道：{channel.label}（不可用——{reason}）")
+
+    # ---- 打开图纸 ----
+
+    def _pick_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择图纸", "", "CAD 图纸 (*.dwg *.dxf);;所有文件 (*)")
+        if path:
+            self.open_path(path)
+
+    def open_path(self, path: str) -> None:
+        if self._worker is not None:
+            return
+        self._hint.setText("正在读取图纸……DWG 需要调用转换器，可能要等几秒。")
+        thumb_dir = str(self._thumb_dir())
+        self._worker = _OpenDrawingWorker(path, thumb_dir, self)
+        self._worker.done.connect(self._on_opened)
+        self._worker.finished.connect(self._clear_worker)
+        self._worker.start()
+
+    @staticmethod
+    def _thumb_dir() -> Path:
+        from bll.config import load_app_config
+
+        root = Path(str(load_app_config().get("data_root") or "D:/明之言ERPF系统_data"))
+        d = root / "cache" / "thumbs"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _clear_worker(self) -> None:
+        self._worker = None
+
+    def _on_opened(self, doc, error: str) -> None:
+        if doc is None:
+            self._hint.setText(error or "读取失败")
+            return
+        self._doc = doc
+        bits = [f"文件：{Path(doc.source_file).name}"]
+        if doc.dwg_version:
+            bits.append(f"DWG 版本：{doc.dwg_version}")
+        if doc.dxf_version:
+            bits.append(f"DXF 版本：{doc.dxf_version}")
+        if doc.layers:
+            bits.append(f"图层 {len(doc.layers)} 个")
+        if doc.texts:
+            bits.append(f"文字 {len(doc.texts)} 条")
+        if doc.entity_counts:
+            top = sorted(doc.entity_counts.items(), key=lambda kv: -kv[1])[:4]
+            bits.append("实体：" + "、".join(f"{k}×{v}" for k, v in top))
+        self._info.setText("　".join(bits))
+
+        if doc.thumbnail_path and Path(doc.thumbnail_path).is_file():
+            pix = QPixmap(doc.thumbnail_path)
+            if not pix.isNull():
+                self._thumb.setPixmap(pix.scaledToWidth(
+                    min(460, pix.width() * 2), Qt.TransformationMode.SmoothTransformation))
+        else:
+            self._thumb.clear()
+            self._thumb.setText("（此图没有内嵌预览图）")
+
+        self._texts.setPlainText(
+            "\n".join(t.text for t in doc.texts) if doc.texts
+            else "（未读到图内文字。DWG 需要配好 CAD 通道才能读文字。）")
+
+        self._fill_links(doc)
+        self._hint.setText("　".join(doc.warnings) if doc.warnings else "读取完成。")
+
+    def _fill_links(self, doc) -> None:
+        if not doc.drawing_nos:
+            self._link_table.setRowCount(0)
+            self._link_hint.setText("图里没有识别出图号。")
+            return
+        try:
+            from bll.dwg.service import link_drawing_nos, summarize_links
+            from bll.store import db
+
+            conn = db.connect()
+        except OSError as exc:
+            self._link_hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            links = link_drawing_nos(conn, doc.drawing_nos)
+        finally:
+            conn.close()
+
+        rows: list[tuple] = []
+        for link in links:
+            for m in link.material_lines:
+                rows.append((link.drawing_no, "料单", m["glass_no"],
+                             _fmt(m["width_mm"]), _fmt(m["height_mm"]), m["sheet_name"]))
+            for t in link.task_lines:
+                rows.append((link.drawing_no, "任务单", t["glass_no"],
+                             _fmt(t["width_mm"]), _fmt(t["height_mm"]), t["task_no"]))
+        self._link_table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            for c, value in enumerate(row):
+                self._link_table.setItem(i, c, QTableWidgetItem(str(value)))
+        self._link_table.resizeColumnsToContents()
+        self._link_hint.setText(summarize_links(links))
+
+    # ---- 生成编号图 ----
+
+    def _generate_numbering(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        try:
+            from bll.store import db
+
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            rows = conn.execute(
+                "SELECT seq, glass_no, width_mm, height_mm, qty, product_config, remark"
+                " FROM material_lines ORDER BY id LIMIT 200"
+            ).fetchall()
+        finally:
+            conn.close()
+        if not rows:
+            self._hint.setText("库里还没有料单明细，先在订单页导入料单再生成编号图。")
+            return
+
+        from schemas.order import MaterialLine
+
+        lines = [
+            MaterialLine(seq=r["seq"], glass_no=r["glass_no"], width_mm=r["width_mm"],
+                         height_mm=r["height_mm"], qty=r["qty"],
+                         product_config=r["product_config"] or "", remark=r["remark"] or "")
+            for r in rows
+        ]
+        path, _ = QFileDialog.getSaveFileName(
+            self, "保存编号图", "玻璃编号图.dxf", "DXF 图纸 (*.dxf)")
+        if not path:
+            return
+        try:
+            from datetime import datetime
+
+            from bll.dwg.numbering_plan import (
+                format_skipped,
+                spec_from_material_lines,
+                write_numbering_dxf,
+            )
+
+            spec, skipped = spec_from_material_lines(
+                lines, title="玻璃编号图", drawing_no="")
+            if not spec.pieces:
+                self._hint.setText("料单里没有尺寸完整的行，生成不了编号图。" + format_skipped(skipped))
+                return
+            out = write_numbering_dxf(
+                spec, path, generated_at=datetime.now().strftime("%Y-%m-%d %H:%M"))
+        except (ValueError, OSError) as e:
+            self._hint.setText(f"生成编号图失败：{e}")
+            return
+
+        msg = f"已生成编号图：{out}（共 {len(spec.pieces)} 片）"
+        if skipped:
+            msg += "　" + format_skipped(skipped)
+        self._hint.setText(msg)
+        box = QMessageBox(self)
+        box.setWindowTitle("生成完成")
+        box.setText(msg)
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.button(QMessageBox.StandardButton.Ok).setText("知道了")
+        apply_message_box_style(box)
+        box.exec()
+
+
+def _fmt(value) -> str:
+    if value is None:
+        return "未提供"
+    return f"{value:g}"

@@ -1,0 +1,15 @@
+# DWG 通道配置模板：复制为 config/dwg.yaml 后按本机环境填写（dwg.yaml 不进 git）。
+
+# 通道选择：oda（无 CAD 依赖，DWG↔DXF 转换后用 ezdxf 处理）| com（驱动本机 CAD）
+channel: oda
+
+# ODA File Converter 可执行文件路径（免费下载：https://www.opendesign.com/guestfiles/oda_file_converter）
+oda_converter_path: "TODO(plant)"
+
+# COM 通道：本机装的 CAD（autocad=AutoCAD.Application / zwcad=中望 / gcad=浩辰）
+com:
+  vendor: autocad
+  visible: false
+
+# 转出 DXF 的版本（ACAD2018；老图 2010 也统一转到此版本处理）
+dxf_version: "ACAD2018"

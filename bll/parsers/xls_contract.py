@@ -1,0 +1,170 @@
+"""加工承揽合同 XLS 解析器（OLE2+BIFF8 老格式，WPS 生成，xlrd==1.2.0 读取）。
+
+口径（来自 samples/26.8.13山东冠鲁昌平区北七家镇歇甲庄村(A地块.xls 逐格实测，2026-08-26）：
+- 单 Sheet 34 行 × 8 列；文件被大量嵌入图片撑大（xlrd 不读图片，忽略即可）；
+- r3 col0「供方：…」、r4 col0「需方：…」+ col7「合同号：20260814051-1」；
+- r5 col0「订货时间：2026 年 08月 14日」、col3「交货时间: 2026 年 09月 04日 …」——
+  中文日期带随机空格，正则抽 年/月/日 转 ISO；
+- r6 为价表表头（编号|高度H|宽度W|数量/片|面积|单价 元/㎡|金额/元），col7 同行是
+  「提货方式：代办运输（ ） 自提（√）」，取带 √ 的选项；
+- 价档区按两行一档：「产品名称：…」行（仅 col0）+ 尺寸档行（col0 尺寸档文字、
+  col4 面积、col5 单价数字、col6 金额），数量列多为空——判据：单价列是数字单元格；
+- 附加计费行（粘附框/切边）：col0「××共计156.55米」、col5 是文本「15元/米」、col6 金额
+  ——判据：单价列是含「元/」的文本单元格；qty/unit 从 col0 的「共计<数><单位>」抽取；
+- 「合    计」行（合计二字中间夹空格）：col4 总面积 1283.86…、col6 总金额 622384.45
+  ——注意源文件真值是 622384.45 / 603384.45（口头常说 622384 是抹分后的约数，保留原值）；
+- 「付款方式」行：「预付定金:」后跟数字 19000、「提(送)货前应结算货款：」后跟数字 603384.45；
+- r7 col7 是「加工要求」大文本块（含项目名称、膜系、账号信息等），整块存 requirements_text，
+  其中「项目名称：」行单独抽出存 project_name；
+- 「备注：1.…6.…」整段条款存 terms_text；表尾双方落款不进契约。
+
+坑：合同版式为人排版，行号会浮动，一律按内容（前缀文字/单元格类型）判别，不写死行号；
+解析不出的字段留契约默认值（空串/None），绝不编数。
+"""
+
+from __future__ import annotations
+
+import re
+
+import xlrd
+
+from schemas.order import Contract, ContractExtraRow, ContractPriceRow
+
+_DATE_RE = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
+_PICKUP_RE = re.compile(r"([一-龥]+)\s*[（(]\s*√\s*[)）]")
+_EXTRA_QTY_RE = re.compile(r"共计\s*([\d.]+)\s*([一-龥]?)")
+_EXTRA_PRICE_RE = re.compile(r"([\d.]+)\s*元\s*/\s*([一-龥]+)")
+
+
+def _iso_date(text: str) -> str:
+    """从「2026 年 08月 14日」样式文本抽 ISO 日期；抽不出返回空串。"""
+    m = _DATE_RE.search(text)
+    if not m:
+        return ""
+    return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+
+
+def _after_colon(text: str) -> str:
+    """取中英文冒号后的内容（供方：/需方：/合同号：等标签行）。"""
+    return re.split(r"[：:]", text, maxsplit=1)[-1].strip()
+
+
+def parse_contract(path: str) -> Contract:
+    """解析加工承揽合同 XLS 为 Contract。行号浮动，全部按内容判别。"""
+    book = xlrd.open_workbook(str(path))
+    sheet = book.sheet_by_index(0)
+    contract = Contract(source_file=str(path))
+
+    # 价表表头行与列位（编号/面积/单价/金额），按文字定位
+    header_row = -1
+    area_c, price_c, amount_c = 4, 5, 6
+    for r in range(sheet.nrows):
+        texts = {
+            c: re.sub(r"\s+", "", str(sheet.cell_value(r, c)))
+            for c in range(sheet.ncols)
+            if sheet.cell(r, c).ctype == xlrd.XL_CELL_TEXT
+        }
+        if "编号" in texts.values() and any("面积" in t for t in texts.values()):
+            header_row = r
+            for c, t in texts.items():
+                if t.startswith("面积"):
+                    area_c = c
+                elif t.startswith("单价"):
+                    price_c = c
+                elif t.startswith("金额"):
+                    amount_c = c
+            break
+
+    pending_config = ""  # 当前价档所属「产品名称」（两行一档）
+    table_done = False   # 「合计」行之后价表结束，防止付款方式等行误入价档
+    for r in range(sheet.nrows):
+        for c in range(sheet.ncols):
+            cell = sheet.cell(r, c)
+            if cell.ctype != xlrd.XL_CELL_TEXT:
+                continue
+            text = str(cell.value).strip()
+            if not text:
+                continue
+            compact = re.sub(r"\s+", "", text)
+
+            if c == 0:
+                if compact.startswith("供方") and not contract.supplier and "单位" not in compact:
+                    contract.supplier = _after_colon(text)
+                elif compact.startswith("需方") and not contract.customer and "单位" not in compact:
+                    contract.customer = _after_colon(text)
+                elif compact.startswith("订货时间"):
+                    contract.order_date = _iso_date(text)
+                elif compact.startswith("产品名称") and r > header_row >= 0:
+                    pending_config = _after_colon(text)
+                elif compact.startswith("备注") and re.search(r"\d", compact):
+                    contract.terms_text = text
+                elif compact == "合计":
+                    table_done = True
+                    v = sheet.cell(r, area_c)
+                    if v.ctype == xlrd.XL_CELL_NUMBER:
+                        contract.total_area_m2 = float(v.value)
+                    v = sheet.cell(r, amount_c)
+                    if v.ctype == xlrd.XL_CELL_NUMBER:
+                        contract.total_amount = float(v.value)
+                elif header_row >= 0 and r > header_row and pending_config and not table_done:
+                    # 尺寸档行 / 附加计费行：看单价列单元格类型分流
+                    price_cell = sheet.cell(r, price_c)
+                    amount_cell = sheet.cell(r, amount_c)
+                    if price_cell.ctype == xlrd.XL_CELL_NUMBER:
+                        contract.price_rows.append(ContractPriceRow(
+                            product_config=pending_config,
+                            size_tier=text,
+                            area_m2=float(sheet.cell(r, area_c).value)
+                            if sheet.cell(r, area_c).ctype == xlrd.XL_CELL_NUMBER else None,
+                            unit_price=float(price_cell.value),
+                            amount=float(amount_cell.value)
+                            if amount_cell.ctype == xlrd.XL_CELL_NUMBER else None,
+                        ))
+                    elif "元/" in re.sub(r"\s+", "", str(price_cell.value)) and "共计" in compact:
+                        extra = ContractExtraRow(name=text)
+                        m = _EXTRA_QTY_RE.search(compact)
+                        if m:
+                            extra.qty = float(m.group(1))
+                            extra.unit = m.group(2)
+                        m = _EXTRA_PRICE_RE.search(str(price_cell.value))
+                        if m:
+                            extra.unit_price = float(m.group(1))
+                            if not extra.unit:
+                                extra.unit = m.group(2)
+                        if amount_cell.ctype == xlrd.XL_CELL_NUMBER:
+                            extra.amount = float(amount_cell.value)
+                        contract.extra_rows.append(extra)
+                continue
+
+            # 非首列的标签单元格
+            if "合同号" in compact and not contract.contract_no:
+                contract.contract_no = _after_colon(text)
+            elif compact.startswith("交货时间"):
+                contract.delivery_date = _iso_date(text)
+            elif compact.startswith("提货方式"):
+                m = _PICKUP_RE.search(text)
+                if m:
+                    contract.pickup_method = m.group(1)
+            elif compact.startswith("加工要求") and not contract.requirements_text:
+                contract.requirements_text = text
+                pm = re.search(r"项目名称[：:]\s*(.+)", text)
+                if pm:
+                    contract.project_name = pm.group(1).strip()
+            elif "定金" in compact:
+                # 付款方式行：「预付定金:」右邻数字 = 定金；「应结算货款：」右邻数字 = 余款
+                deposit_seen = balance_seen = False
+                for cc in range(sheet.ncols):
+                    cell2 = sheet.cell(r, cc)
+                    if cell2.ctype == xlrd.XL_CELL_TEXT:
+                        t2 = re.sub(r"\s+", "", str(cell2.value))
+                        if "定金" in t2:
+                            deposit_seen, balance_seen = True, False
+                        elif "结算" in t2:
+                            deposit_seen, balance_seen = False, True
+                    elif cell2.ctype == xlrd.XL_CELL_NUMBER:
+                        if deposit_seen and contract.deposit is None:
+                            contract.deposit = float(cell2.value)
+                        elif balance_seen and contract.balance_due is None:
+                            contract.balance_due = float(cell2.value)
+
+    return contract

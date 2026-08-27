@@ -1,0 +1,576 @@
+"""跨文件核对规则库：首批 10 条确定性规则（注册表 RULES 供 engine 调度）。
+
+定位：每条规则 `fn(ctx, params) -> list[CheckFinding]`；ctx 见 bll/check/engine.py 的
+CheckContext，params 为 config/check_rules.yaml 里该规则的整段配置（含 severity/容差/词表）。
+
+口径（2026-08-26 拍板）：
+- 容差/词表/开关全部来自 YAML，Python 内不写死业务数字；YAML 缺参数时产出
+  info 级「参数未配置」发现并跳过该项，不猜默认值；
+- 缺件（无合同/无任务单等）→ info 级「未提供，无法核对」发现，绝不静默放行；
+- 发现的 message 用中文人话，expected/actual 原值回显，where 指明文件/表/行/单号；
+- 流程↔备注映射复用 config/remark_slots.yaml 的 flow_to_remark；
+  备注拆条复用 bll/remarks/split.py 的 split_remark_block（同一套确定性核心）。
+"""
+
+from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING, Callable
+
+from bll.config import load_remark_slots
+from bll.remarks.split import split_remark_block
+from schemas.order import CheckFinding, MaterialList, TaskSheet
+
+if TYPE_CHECKING:  # 仅供类型标注，避免与 engine 的运行时循环导入
+    from bll.check.engine import CheckContext
+
+# 浮点噪声保护（非业务容差；业务容差全在 YAML）
+_EPS = 1e-9
+
+
+# ---------------------------------------------------------------- 公共小工具
+
+def _sev(params: dict) -> str:
+    return str(params.get("severity") or "error")
+
+
+def _finding(rule_id: str, params: dict, message: str, *,
+             expected: str = "", actual: str = "", where: str = "") -> CheckFinding:
+    return CheckFinding(rule_id=rule_id, severity=_sev(params), message=message,
+                        expected=expected, actual=actual, where=where)
+
+
+def _info(rule_id: str, message: str, *, where: str = "") -> CheckFinding:
+    """缺件/缺参数的如实说明：固定 info 级，actual 标「未提供」。"""
+    return CheckFinding(rule_id=rule_id, severity="info", message=message,
+                        expected="", actual="未提供", where=where)
+
+
+def _missing_param(rule_id: str, key: str) -> CheckFinding:
+    return _info(rule_id, f"规则参数「{key}」未配置，此项无法核对，请补全 config/check_rules.yaml",
+                 where="config/check_rules.yaml")
+
+
+def _num(params: dict, key: str) -> float | None:
+    v = params.get(key)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return float(v)
+
+
+def _fmt(v: float | int | None) -> str:
+    if v is None:
+        return "未提供"
+    return f"{v:g}"
+
+
+def _ml_where(ml: MaterialList, sheet_name: str, glass_no: str, seq: int | None) -> str:
+    src = ml.source_file or ml.project_name or "料单"
+    row = f"玻璃编号 {glass_no}" if glass_no else f"第 {seq} 行"
+    return f"料单「{src}」/{sheet_name}/{row}"
+
+
+def _ts_where(ts: TaskSheet, glass_no: str = "", seq: int | None = None) -> str:
+    src = ts.task_no or ts.source_file or "任务单"
+    if glass_no:
+        return f"任务单 {src}/楼层编号 {glass_no}"
+    if seq is not None:
+        return f"任务单 {src}/订序 {seq}"
+    return f"任务单 {src}"
+
+
+# 楼层编号的修饰后缀分隔（·直梯 / ，直梯 / 、飞边 等），关联匹配前剥掉
+_GLASS_NO_DECOR_RE = re.compile(r"[·，、,\s].*$")
+
+
+def _norm_glass_no(text: str) -> str:
+    return _GLASS_NO_DECOR_RE.sub("", (text or "").strip())
+
+
+def _material_glass_nos(ctx: CheckContext) -> set[str]:
+    return {
+        _norm_glass_no(ln.glass_no)
+        for ml in ctx.material_lists for sheet in ml.sheets for ln in sheet.lines
+        if _norm_glass_no(ln.glass_no)
+    }
+
+
+def _matched_task_sheets(ctx: CheckContext) -> list[TaskSheet]:
+    """与料单关联得上的任务单：任一楼层编号（剥修饰后）能在料单玻璃编号里找到。
+
+    全厂任务单混库时（ReportServer 整月导出），绝大多数任务单属于别的工程；
+    拿它们对本工程料单核图号/片数只会刷噪声（2026-08-26 实测 471 条误报踩坑）。
+    """
+    mat = _material_glass_nos(ctx)
+    if not mat:
+        return []
+    out: list[TaskSheet] = []
+    for ts in ctx.task_sheets:
+        for ln in ts.lines:
+            if _norm_glass_no(ln.glass_no) in mat:
+                out.append(ts)
+                break
+    return out
+
+
+def _scoped_task_sheets(ctx: CheckContext, params: dict) -> list[TaskSheet] | None:
+    """按规则的 scope 参数取任务单集合：matched=只取关联单；all=全部。缺参返回 None。"""
+    scope = str(params.get("scope") or "")
+    if scope == "all":
+        return list(ctx.task_sheets)
+    if scope == "matched":
+        return _matched_task_sheets(ctx)
+    return None
+
+
+# ---------------------------------------------------------------- 1 rescale-gate
+
+def check_rescale_gate(ctx: CheckContext, params: dict) -> list[CheckFinding]:
+    """料单表尾备注含"复尺"字样 → 置顶提醒：现场复尺后方可下单。"""
+    rule_id = "rescale-gate"
+    if not ctx.material_lists:
+        return [_info(rule_id, "料单未提供，无法检查是否有复尺要求")]
+    keywords = [str(k) for k in (params.get("keywords") or [])]
+    if not keywords:
+        return [_missing_param(rule_id, "keywords")]
+    findings: list[CheckFinding] = []
+    for ml in ctx.material_lists:
+        for sheet in ml.sheets:
+            for note in sheet.notes:
+                hit = next((k for k in keywords if k in note), None)
+                if hit is not None:
+                    findings.append(_finding(
+                        rule_id, params,
+                        f"料单要求现场复尺后方可下单，请先确认已复尺：{note}",
+                        expected="下单前完成现场复尺", actual=note,
+                        where=f"料单「{ml.source_file or ml.project_name or '料单'}」/{sheet.sheet_name}/表尾备注"))
+    return findings
+
+
+# ---------------------------------------------------------------- 2 area-formula
+
+def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
+    """单件面积 = 宽×高/1e6；行总面积 = 单件×数量。料单/任务单逐行核。"""
+    rule_id = "area-formula"
+    if not ctx.material_lists and not ctx.task_sheets:
+        return [_info(rule_id, "料单与任务单均未提供，无法核对面积公式")]
+    mat_tol = _num(params, "material_piece_tol")
+    task_tol = _num(params, "task_piece_tol")
+    total_tol = _num(params, "line_total_tol")
+    missing = [k for k, v in (("material_piece_tol", mat_tol), ("task_piece_tol", task_tol),
+                              ("line_total_tol", total_tol)) if v is None]
+    if missing:
+        return [_missing_param(rule_id, k) for k in missing]
+
+    findings: list[CheckFinding] = []
+    for ml in ctx.material_lists:
+        for sheet in ml.sheets:
+            for ln in sheet.lines:
+                where = _ml_where(ml, sheet.sheet_name, ln.glass_no, ln.seq)
+                if ln.width_mm is not None and ln.height_mm is not None and ln.piece_area_m2 is not None:
+                    expect = ln.width_mm * ln.height_mm / 1e6
+                    if abs(ln.piece_area_m2 - expect) > mat_tol + _EPS:
+                        findings.append(_finding(
+                            rule_id, params,
+                            f"单件面积与宽×高不符：按 {_fmt(ln.width_mm)}×{_fmt(ln.height_mm)} "
+                            f"应为 {expect:.3f}㎡，表中写的是 {_fmt(ln.piece_area_m2)}㎡",
+                            expected=f"{expect:.3f}", actual=_fmt(ln.piece_area_m2), where=where))
+                if ln.piece_area_m2 is not None and ln.qty is not None and ln.total_area_m2 is not None:
+                    expect_total = ln.piece_area_m2 * ln.qty
+                    if abs(ln.total_area_m2 - expect_total) > total_tol + _EPS:
+                        findings.append(_finding(
+                            rule_id, params,
+                            f"行总面积与 单件×数量 不符：{_fmt(ln.piece_area_m2)}㎡ × {ln.qty} 片 "
+                            f"应为 {expect_total:.3f}㎡，表中写的是 {_fmt(ln.total_area_m2)}㎡",
+                            expected=f"{expect_total:.3f}", actual=_fmt(ln.total_area_m2), where=where))
+    for ts in ctx.task_sheets:
+        for ln in ts.lines:
+            if ln.width_mm is not None and ln.height_mm is not None and ln.area_m2 is not None:
+                expect = ln.width_mm * ln.height_mm / 1e6
+                if abs(ln.area_m2 - expect) > task_tol + _EPS:
+                    findings.append(_finding(
+                        rule_id, params,
+                        f"单件面积与宽×高不符：按 {_fmt(ln.width_mm)}×{_fmt(ln.height_mm)} "
+                        f"应为 {expect:.2f}㎡，表中写的是 {_fmt(ln.area_m2)}㎡",
+                        expected=f"{expect:.2f}", actual=_fmt(ln.area_m2),
+                        where=_ts_where(ts, ln.glass_no, ln.seq)))
+    return findings
+
+
+# ---------------------------------------------------------------- 3 perimeter-formula
+
+def check_perimeter_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
+    """任务单行：周长 = round(2×(宽+高)/1000, 2)。"""
+    rule_id = "perimeter-formula"
+    if not ctx.task_sheets:
+        return [_info(rule_id, "任务单未提供，无法核对周长公式")]
+    tol = _num(params, "tol")
+    if tol is None:
+        return [_missing_param(rule_id, "tol")]
+    findings: list[CheckFinding] = []
+    for ts in ctx.task_sheets:
+        for ln in ts.lines:
+            if ln.width_mm is None or ln.height_mm is None or ln.perimeter_m is None:
+                continue
+            expect = round(2 * (ln.width_mm + ln.height_mm) / 1000, 2)
+            if abs(expect - ln.perimeter_m) > tol + _EPS:
+                findings.append(_finding(
+                    rule_id, params,
+                    f"周长与 2×(宽+高) 不符：按 {_fmt(ln.width_mm)}×{_fmt(ln.height_mm)} "
+                    f"应为 {expect:.2f}m，表中写的是 {_fmt(ln.perimeter_m)}m",
+                    expected=f"{expect:.2f}", actual=_fmt(ln.perimeter_m),
+                    where=_ts_where(ts, ln.glass_no, ln.seq)))
+    return findings
+
+
+# ---------------------------------------------------------------- 4 contract-vs-material
+
+def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFinding]:
+    """合同价档面积对账带价料单；合同合计金额与定金余款自洽。"""
+    rule_id = "contract-vs-material"
+    c = ctx.contract
+    if c is None:
+        return [_info(rule_id, "合同未提供，无法核对合同与料单的面积金额")]
+    area_tol = _num(params, "area_tol")
+    amount_tol = _num(params, "amount_tol")
+    missing = [k for k, v in (("area_tol", area_tol), ("amount_tol", amount_tol)) if v is None]
+    if missing:
+        return [_missing_param(rule_id, k) for k in missing]
+
+    findings: list[CheckFinding] = []
+    where_c = f"合同 {c.contract_no or c.source_file or '（无合同号）'}"
+
+    # 一、价档面积 vs 带价料单按单价分组
+    priced = [ml for ml in ctx.material_lists if ml.has_price]
+    if not priced:
+        findings.append(_info(rule_id, "带价料单未提供，无法核对合同价档面积", where=where_c))
+    else:
+        groups: dict[float, float] = {}
+        for ml in priced:
+            for sheet in ml.sheets:
+                for ln in sheet.lines:
+                    if ln.unit_price is None or ln.total_area_m2 is None:
+                        continue
+                    key = round(ln.unit_price, 2)
+                    groups[key] = groups.get(key, 0.0) + ln.total_area_m2
+        for row in c.price_rows:
+            if row.unit_price is None or row.area_m2 is None:
+                continue
+            key = round(row.unit_price, 2)
+            if key not in groups:
+                findings.append(_finding(
+                    rule_id, params,
+                    f"合同价档 {_fmt(row.unit_price)} 元/㎡（{row.product_config}）"
+                    f"在带价料单里找不到同单价的行",
+                    expected=f"料单中该价档面积合计 {_fmt(row.area_m2)}㎡", actual="料单无此单价",
+                    where=where_c))
+            elif abs(groups[key] - row.area_m2) > area_tol + _EPS:
+                findings.append(_finding(
+                    rule_id, params,
+                    f"价档 {_fmt(row.unit_price)} 元/㎡ 面积对不上：合同写 {_fmt(row.area_m2)}㎡，"
+                    f"带价料单同价行合计 {groups[key]:.3f}㎡",
+                    expected=_fmt(row.area_m2), actual=f"{groups[key]:.3f}", where=where_c))
+
+    # 二、合同金额自洽：Σ价档金额 + Σ附加金额 == 合计
+    row_amounts = [r.amount for r in c.price_rows] + [r.amount for r in c.extra_rows]
+    if c.total_amount is None:
+        findings.append(_info(rule_id, "合同合计金额未提供，无法核对金额自洽", where=where_c))
+    elif any(a is None for a in row_amounts):
+        findings.append(_info(rule_id, "合同价档/附加行有金额未提供，无法核对合计金额自洽", where=where_c))
+    else:
+        total_calc = sum(row_amounts)
+        if abs(total_calc - c.total_amount) > amount_tol + _EPS:
+            findings.append(_finding(
+                rule_id, params,
+                f"合同金额不自洽：各价档与附加计费相加应为 {_fmt(total_calc)} 元，"
+                f"合同合计写的是 {_fmt(c.total_amount)} 元",
+                expected=_fmt(total_calc), actual=_fmt(c.total_amount), where=where_c))
+
+    # 三、定金 + 余款 == 合计
+    if c.deposit is None and c.balance_due is None:
+        pass  # 合同未采用定金模式，无此项可核
+    elif c.deposit is None or c.balance_due is None:
+        findings.append(_info(rule_id, "定金或余款只写了一项，另一项未提供，无法核对付款拆分", where=where_c))
+    elif c.total_amount is None:
+        findings.append(_info(rule_id, "合同合计金额未提供，无法核对定金＋余款", where=where_c))
+    else:
+        paid = c.deposit + c.balance_due
+        if abs(paid - c.total_amount) > amount_tol + _EPS:
+            findings.append(_finding(
+                rule_id, params,
+                f"定金＋余款与合计不符：{_fmt(c.deposit)} ＋ {_fmt(c.balance_due)} ＝ {_fmt(paid)} 元，"
+                f"合同合计写的是 {_fmt(c.total_amount)} 元",
+                expected=_fmt(c.total_amount), actual=_fmt(paid), where=where_c))
+    return findings
+
+
+# ---------------------------------------------------------------- 5 flow-remark-consistency
+
+def _base_task_no(task_no: str) -> str:
+    """任务单号去掉分单序：JX260802001.3 → JX260802001。"""
+    return (task_no or "").split(".", 1)[0]
+
+
+def check_flow_remark(ctx: CheckContext, params: dict) -> list[CheckFinding]:
+    """任务单 工艺流程 ↔ 备注条目 双向一致（映射用 remark_slots 的 flow_to_remark）。
+
+    分单口径（2026-08-26 实测踩坑）：同一订单的分单（.1/.2/…）共享同一个备注块，
+    而工艺流程按分单裁剪——备注里的彩釉条目可能对应同订单另一张分单的彩釉工序。
+    故反向检查（备注条目→流程须有工序）按「同底单号所有分单的流程并集」判定；
+    正向检查（流程工序→备注须有条目）仍按本张分单判。
+    """
+    rule_id = "flow-remark-consistency"
+    if not ctx.task_sheets:
+        return [_info(rule_id, "任务单未提供，无法核对流程与备注一致性")]
+    slots = load_remark_slots()
+    f2r = {str(k): str(v) for k, v in (slots.get("flow_to_remark") or {}).items()}
+    if not f2r:
+        return [_info(rule_id, "remark_slots 配置缺少 flow_to_remark 映射，无法核对",
+                      where="config/remark_slots.yaml")]
+    exempt = {str(x) for x in (params.get("reverse_exempt") or [])}
+    forward_required = {str(x) for x in (params.get("forward_required") or [])}
+    if not forward_required:
+        return [_missing_param(rule_id, "forward_required")]
+    reverse: dict[str, set[str]] = {}
+    for step, prefix in f2r.items():
+        reverse.setdefault(prefix, set()).add(step)
+
+    # 分单组流程并集（底单号 → 该订单全部分单的工序合集），反向检查用
+    group_flows: dict[str, set[str]] = {}
+    for ts in ctx.task_sheets:
+        group_flows.setdefault(_base_task_no(ts.task_no), set()).update(ts.process_flow)
+
+    findings: list[CheckFinding] = []
+    for ts in ctx.task_sheets:
+        where = _ts_where(ts)
+        entries = split_remark_block(ts.remark_raw)
+        remark_procs = {e.process for e in entries if e.process}
+        flow_set = group_flows.get(_base_task_no(ts.task_no)) or set(ts.process_flow)
+        # 正向：流程有工序 → 备注应有对应前缀条目。
+        # 只查 forward_required 里的前缀：常规工序（切割/磨边/钢化…）的备注行
+        # 经常整行省略，属正常；缺彩釉/中空等参数条目才是真问题（380 页实测口径）。
+        reported_prefixes: set[str] = set()
+        for step in ts.process_flow:
+            prefix = f2r.get(step)
+            if (prefix and prefix in forward_required
+                    and prefix not in remark_procs and prefix not in reported_prefixes):
+                reported_prefixes.add(prefix)
+                findings.append(_finding(
+                    rule_id, params,
+                    f"工艺流程有「{step}」，但备注里没有「{prefix}：」条目",
+                    expected=f"备注含「{prefix}：…」", actual="备注无此条目", where=where))
+        # 反向：备注有工序条目 → 流程应有对应工序（豁免词表见 YAML）
+        for proc in sorted(remark_procs):
+            if proc in exempt or proc not in reverse:
+                continue
+            if not (reverse[proc] & flow_set):
+                steps = "／".join(sorted(reverse[proc]))
+                findings.append(_finding(
+                    rule_id, params,
+                    f"备注里有「{proc}：」条目，但工艺流程缺少对应工序（{steps}）",
+                    expected=f"流程含 {steps} 之一", actual=f"流程为 {'、'.join(ts.process_flow) or '（空）'}",
+                    where=where))
+    return findings
+
+
+# ---------------------------------------------------------------- 6 config-flow-consistency
+
+def check_config_flow(ctx: CheckContext, params: dict) -> list[CheckFinding]:
+    """产品名称关键词 → 工艺流程须含所列工序之一（关键词表在 YAML）。"""
+    rule_id = "config-flow-consistency"
+    if not ctx.task_sheets:
+        return [_info(rule_id, "任务单未提供，无法核对产品名称与流程一致性")]
+    kw_map = params.get("keyword_flow") or {}
+    if not kw_map:
+        return [_missing_param(rule_id, "keyword_flow")]
+    flow_order = [str(s) for s in (params.get("flow_order") or [])]
+    if not flow_order:
+        return [_missing_param(rule_id, "flow_order")]
+    order_pos = {step: i for i, step in enumerate(flow_order)}
+
+    findings: list[CheckFinding] = []
+    for ts in ctx.task_sheets:
+        name = ts.product_name or ""
+        if not name:
+            continue
+        flow_set = set(ts.process_flow)
+        # 上游豁免：流程从主链中段开始（客户带料/半成品接续），首工序之前的
+        # 上游工序要求不查——玻璃进厂前已完成上游加工，产品名称仍是完整配置。
+        flow_positions = [order_pos[s] for s in flow_set if s in order_pos]
+        first_pos = min(flow_positions) if flow_positions else 0
+        for kw, req in kw_map.items():
+            kw = str(kw)
+            req_steps = [req] if isinstance(req, str) else [str(x) for x in (req or [])]
+            if not req_steps or kw not in name or (set(req_steps) & flow_set):
+                continue
+            req_positions = [order_pos[s] for s in req_steps if s in order_pos]
+            if req_positions and max(req_positions) < first_pos:
+                continue  # 该要求整体在首工序上游，豁免
+            steps = "／".join(req_steps)
+            findings.append(_finding(
+                rule_id, params,
+                f"产品名称含「{kw}」，但工艺流程缺少对应工序（{steps}）",
+                expected=f"流程含 {steps} 之一",
+                actual=f"流程为 {'、'.join(ts.process_flow) or '（空）'}",
+                where=_ts_where(ts)))
+    return findings
+
+
+# ---------------------------------------------------------------- 7 packaging-consistency
+
+def check_packaging(ctx: CheckContext, params: dict) -> list[CheckFinding]:
+    """单头"包装方式" ↔ 备注"包装："条 不得矛盾（互斥词组在 YAML）。"""
+    rule_id = "packaging-consistency"
+    if not ctx.task_sheets:
+        return [_info(rule_id, "任务单未提供，无法核对包装方式")]
+    groups = params.get("conflict_groups") or []
+    if not groups:
+        return [_missing_param(rule_id, "conflict_groups")]
+    findings: list[CheckFinding] = []
+    for ts in ctx.task_sheets:
+        head = ts.packaging or ""
+        entries = split_remark_block(ts.remark_raw)
+        remark_text = "；".join(e.text for e in entries if e.process == "包装")
+        if not head or not remark_text:
+            continue  # 两处都在才谈得上交叉核对；单处缺失不算矛盾
+        for group in groups:
+            words = [str(w) for w in (group or [])]
+            head_hits = {w for w in words if w in head}
+            remark_hits = {w for w in words if w in remark_text}
+            if head_hits and remark_hits and not (head_hits & remark_hits):
+                findings.append(_finding(
+                    rule_id, params,
+                    f"包装方式两处矛盾：单头写「{head}」，备注包装条写「{remark_text}」",
+                    expected=f"单头（{head}）与备注一致", actual=remark_text,
+                    where=_ts_where(ts)))
+    return findings
+
+
+# ---------------------------------------------------------------- 8 incoming-material
+
+def check_incoming_material(ctx: CheckContext, params: dict) -> list[CheckFinding]:
+    """备注含"玻璃由客户提供"语义时，工艺流程不应含切割等工序（正则词表在 YAML）。
+
+    触发词必须限定玻璃/原片语境：380 页实测，"××由客户提供"绝大多数说的是
+    标签/釉料/油墨/附框/毛细管/珍珠棉等辅料，一刀切按来料判会出 43 条误报
+    （2026-08-26 踩坑，故从 contains 关键词改为 trigger_patterns 正则）。
+    """
+    rule_id = "incoming-material"
+    if not ctx.task_sheets:
+        return [_info(rule_id, "任务单未提供，无法核对来料与流程")]
+    patterns = [str(p) for p in (params.get("trigger_patterns") or [])]
+    forbidden = [str(s) for s in (params.get("forbidden_flow") or [])]
+    if not patterns:
+        return [_missing_param(rule_id, "trigger_patterns")]
+    if not forbidden:
+        return [_missing_param(rule_id, "forbidden_flow")]
+    compiled: list[re.Pattern[str]] = []
+    for p in patterns:
+        try:
+            compiled.append(re.compile(p))
+        except re.error:
+            return [_info(rule_id, f"trigger_patterns 里的正则写法有误：{p}，此项无法核对，请修正配置",
+                          where="config/check_rules.yaml")]
+    findings: list[CheckFinding] = []
+    for ts in ctx.task_sheets:
+        text = ts.remark_raw or ""
+        hit = next((m.group(0) for pat in compiled if (m := pat.search(text)) is not None), None)
+        if hit is None:
+            continue
+        bad = [s for s in ts.process_flow if s in forbidden]
+        if bad:
+            findings.append(_finding(
+                rule_id, params,
+                f"备注提到「{hit}」（玻璃由客户提供），但工艺流程仍含「{'、'.join(bad)}」，请确认是否应去掉",
+                expected=f"流程不含 {'、'.join(forbidden)}",
+                actual=f"流程为 {'、'.join(ts.process_flow)}",
+                where=_ts_where(ts)))
+    return findings
+
+
+# ---------------------------------------------------------------- 9 drawing-ref
+
+# 提取口径：加工要求列写"图号：XXX"（冒号中英文都认；允许"飞边图号：XXX"等前缀写法）
+_DRAWING_RE = re.compile(r"图号[：:]\s*([A-Za-z0-9\-]+)")
+
+
+def check_drawing_ref(ctx: CheckContext, params: dict) -> list[CheckFinding]:
+    """任务单行"加工要求"引用的图号须存在于料单 drawing_no / frame_drawing_no。"""
+    rule_id = "drawing-ref"
+    if not ctx.task_sheets:
+        return [_info(rule_id, "任务单未提供，无法核对图号引用")]
+    if not ctx.material_lists:
+        return [_info(rule_id, "料单未提供，无法核对任务单的图号引用")]
+    scoped = _scoped_task_sheets(ctx, params)
+    if scoped is None:
+        return [_missing_param(rule_id, "scope")]
+    if not scoped:
+        return [_info(rule_id, "所提供料单与任务单关联不上（楼层编号在料单玻璃编号里都找不到），"
+                               "图号引用未核对；如需不看关联全部核对，把规则的 scope 改为 all")]
+    refs: list[tuple[str, str]] = []
+    for ts in scoped:
+        for ln in ts.lines:
+            for m in _DRAWING_RE.finditer(ln.process_req or ""):
+                refs.append((m.group(1), _ts_where(ts, ln.glass_no, ln.seq)))
+    if not refs:
+        return []
+    known: set[str] = set()
+    for ml in ctx.material_lists:
+        for sheet in ml.sheets:
+            for ln in sheet.lines:
+                for v in (ln.drawing_no, ln.frame_drawing_no):
+                    v = (v or "").strip()
+                    if v and v != "-":
+                        known.add(v)
+    findings: list[CheckFinding] = []
+    for no, where in refs:
+        if no not in known:
+            findings.append(_finding(
+                rule_id, params,
+                f"任务单引用图号「{no}」，在料单的加工图编号里找不到",
+                expected="料单 drawing_no / frame_drawing_no 含该图号", actual=f"图号 {no} 未找到",
+                where=where))
+    return findings
+
+
+# ---------------------------------------------------------------- 10 qty-reconcile
+
+def check_qty_reconcile(ctx: CheckContext, params: dict) -> list[CheckFinding]:
+    """Σ料单片数 == Σ关联任务单片数（scope 同 drawing-ref；分批下单会误报，默认提醒级）。"""
+    rule_id = "qty-reconcile"
+    if not ctx.material_lists or not ctx.task_sheets:
+        return [_info(rule_id, "料单与任务单未同时提供，无法对账片数")]
+    scoped = _scoped_task_sheets(ctx, params)
+    if scoped is None:
+        return [_missing_param(rule_id, "scope")]
+    if not scoped:
+        return [_info(rule_id, "所提供料单与任务单关联不上（楼层编号在料单玻璃编号里都找不到），"
+                               "片数未对账；如需不看关联全部对账，把规则的 scope 改为 all")]
+    m_qty = sum(ln.qty for ml in ctx.material_lists for sheet in ml.sheets
+                for ln in sheet.lines if ln.qty is not None)
+    t_qty = sum(ln.qty for ts in scoped for ln in ts.lines if ln.qty is not None)
+    if m_qty != t_qty:
+        return [_finding(
+            rule_id, params,
+            f"片数对不上：料单合计 {m_qty} 片，关联任务单合计 {t_qty} 片"
+            f"（分批下单时两侧不等属正常，请人工确认）",
+            expected=f"{m_qty}", actual=f"{t_qty}",
+            where="料单 × 关联任务单 汇总")]
+    return []
+
+
+# ---------------------------------------------------------------- 注册表
+# 顺序即报告内发现的呈现顺序：rescale-gate 是闸门条件，置顶。
+
+RULES: dict[str, Callable[["CheckContext", dict], list[CheckFinding]]] = {
+    "rescale-gate": check_rescale_gate,
+    "area-formula": check_area_formula,
+    "perimeter-formula": check_perimeter_formula,
+    "contract-vs-material": check_contract_vs_material,
+    "flow-remark-consistency": check_flow_remark,
+    "config-flow-consistency": check_config_flow,
+    "packaging-consistency": check_packaging,
+    "incoming-material": check_incoming_material,
+    "drawing-ref": check_drawing_ref,
+    "qty-reconcile": check_qty_reconcile,
+}

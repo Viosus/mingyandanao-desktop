@@ -1,0 +1,484 @@
+/* 全局基础样式（壳层 + 通用组件，各页独有样式见 pages/*.qss）
+   口径：完全沿用 GlassApp 正式版工控绿黑（2026-08-26 拍板）。
+   维度键：order(订单)=绿 #27c06b / check(核对)=橙 #F19134 / chat(对话)=青 #53B2CF / dwg(图纸)=紫 #845EED */
+
+QMainWindow {
+    background-color: #05070c;
+}
+
+QWidget {
+    color: #e8edf4;
+    font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    font-size: 14px;
+}
+
+#pageRoot {
+    background-color: #05070c;
+}
+
+/* ── 左侧主导航 ── */
+#sideNav {
+    background-color: #333333;
+    border-right: 1px solid #1c2433;
+}
+
+#sideNav #navLogo {
+    background: transparent;
+    border: none;
+}
+
+#sideNav #navLogoImg {
+    max-width: 64px;
+}
+
+#sideNav QPushButton {
+    background-color: transparent;
+    color: #c2cad8;
+    border: none;
+    border-left: 3px solid transparent;
+    padding: 10px 2px;
+    font-size: 13px;
+    min-height: 42px;
+}
+
+#sideNav QPushButton:hover {
+    background-color: #3d3d3d;
+}
+
+#sideNav QPushButton:checked {
+    background-color: #404040;
+    color: #ffffff;
+    font-weight: 600;
+    border-left-color: #2f6df6;
+}
+
+#sideNav[navTheme="order"] QPushButton:checked {
+    color: #27c06b;
+    border-left-color: #27c06b;
+}
+
+#sideNav[navTheme="check"] QPushButton:checked {
+    color: #F19134;
+    border-left-color: #F19134;
+}
+
+#sideNav[navTheme="chat"] QPushButton:checked {
+    color: #53B2CF;
+    border-left-color: #53B2CF;
+}
+
+#sideNav[navTheme="dwg"] QPushButton:checked {
+    color: #845EED;
+    border-left-color: #845EED;
+}
+
+#sideNav #navEye {
+    min-width: 40px;
+    max-width: 40px;
+    min-height: 40px;
+    max-height: 40px;
+}
+
+/* ── 顶栏 ── */
+#headerBar {
+    background-color: #333333;
+    border-bottom: 1px solid #1c2433;
+    min-height: 48px;
+    max-height: 48px;
+}
+
+#headerBar #headerTitle {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+}
+
+#headerBar #headerClock,
+#headerBar #headerCompany {
+    color: #aab4c5;
+    font-size: 13px;
+}
+
+#headerBar #headerCompany {
+    margin-left: 16px;
+    color: #d6dde9;
+}
+
+/* ── 底条（正常=蓝色长条，告警=红色） ── */
+#footerBar {
+    background-color: #1f6feb;
+    min-height: 36px;
+    max-height: 36px;
+    border-top: none;
+}
+
+#footerBar[alarm="true"] {
+    background-color: #d83a3a;
+}
+
+#footerBar #alarmStrip {
+    background-color: #ffffff;
+    border-radius: 2px;
+    min-width: 8px;
+    max-width: 8px;
+    min-height: 18px;
+    max-height: 18px;
+}
+
+#footerBar #alarmText {
+    color: #eef4ff;
+    font-size: 13px;
+}
+
+#footerBar #footerStats {
+    color: #ffffff;
+    font-size: 13px;
+}
+
+/* ── 面板 / 表格 ── */
+QFrame[zjRole="panel"] {
+    background-color: #0e131d;
+    border: 1px solid #232c3c;
+    border-radius: 3px;
+}
+
+QFrame[zjRole="card"] {
+    background-color: #111726;
+    border: 1px solid #232c3c;
+    border-radius: 3px;
+}
+
+QFrame[zjRole="infoBox"] {
+    background-color: #0b121d;
+    border: 1px solid #2a3344;
+    border-radius: 2px;
+}
+
+QWidget[themeKey="order"] QFrame[zjRole="infoBox"] { border-left: 3px solid #27c06b; }
+QWidget[themeKey="check"] QFrame[zjRole="infoBox"] { border-left: 3px solid #F19134; }
+QWidget[themeKey="chat"] QFrame[zjRole="infoBox"] { border-left: 3px solid #53B2CF; }
+QWidget[themeKey="dwg"] QFrame[zjRole="infoBox"] { border-left: 3px solid #845EED; }
+
+.diagramCaption, QLabel[class="diagramCaption"] {
+    color: #5b6577;
+    font-size: 12px;
+}
+
+QTableWidget[zjRole="table"] {
+    background-color: #080c14;
+    alternate-background-color: #0e131d;
+    gridline-color: #1c2433;
+    border: none;
+    selection-background-color: #18324f;
+}
+
+QTableWidget[zjRole="table"] QAbstractScrollArea::viewport {
+    background-color: #080c14;
+}
+
+QTableWidget[zjRole="table"] QTableCornerButton::section {
+    background-color: #0c1422;
+    border: none;
+}
+
+QTableWidget[zjRole="table"]::item {
+    padding: 7px 6px;
+    border-bottom: 1px solid #161d2a;
+}
+
+QTableWidget[zjRole="table"]::item:selected {
+    background-color: #18324f;
+}
+
+QHeaderView::section {
+    background-color: #0c1422;
+    color: #aab4c5;
+    padding: 9px 8px;
+    border: none;
+    border-bottom: 1px solid #232c3c;
+    border-right: 1px solid #161d2a;
+    font-size: 13px;
+}
+
+/* ── 输入框 ── */
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateTimeEdit, QTextEdit, QPlainTextEdit {
+    background-color: #0a0f18;
+    color: #e8edf4;
+    border: 1px solid #2a3344;
+    border-radius: 2px;
+    padding: 4px 10px;
+    min-height: 28px;
+}
+
+QLineEdit::placeholder {
+    color: #5b6577;
+}
+
+QComboBox::drop-down,
+QDateTimeEdit::drop-down {
+    background: transparent;
+    border: none;
+    width: 22px;
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+}
+
+QComboBox::down-arrow,
+QDateTimeEdit::down-arrow {
+    image: url("__ASSETS__/down_arrow.png");
+    width: 14px;
+    height: 14px;
+    margin-right: 8px;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #0c1320;
+    color: #e8edf4;
+    border: 1px solid #2a3344;
+    selection-background-color: #18324f;
+    outline: none;
+}
+
+QWidget[themeKey="order"] QLineEdit:focus,
+QWidget[themeKey="order"] QComboBox:focus,
+QWidget[themeKey="order"] QSpinBox:focus,
+QWidget[themeKey="order"] QDoubleSpinBox:focus,
+QWidget[themeKey="order"] QTextEdit:focus,
+QWidget[themeKey="order"] QPlainTextEdit:focus,
+QWidget[themeKey="order"] QDateTimeEdit:focus { border: 1px solid #27c06b; }
+
+QWidget[themeKey="check"] QLineEdit:focus,
+QWidget[themeKey="check"] QComboBox:focus,
+QWidget[themeKey="check"] QSpinBox:focus,
+QWidget[themeKey="check"] QDoubleSpinBox:focus,
+QWidget[themeKey="check"] QTextEdit:focus,
+QWidget[themeKey="check"] QPlainTextEdit:focus,
+QWidget[themeKey="check"] QDateTimeEdit:focus { border: 1px solid #F19134; }
+
+QWidget[themeKey="chat"] QLineEdit:focus,
+QWidget[themeKey="chat"] QComboBox:focus,
+QWidget[themeKey="chat"] QSpinBox:focus,
+QWidget[themeKey="chat"] QDoubleSpinBox:focus,
+QWidget[themeKey="chat"] QTextEdit:focus,
+QWidget[themeKey="chat"] QPlainTextEdit:focus,
+QWidget[themeKey="chat"] QDateTimeEdit:focus { border: 1px solid #53B2CF; }
+
+QWidget[themeKey="dwg"] QLineEdit:focus,
+QWidget[themeKey="dwg"] QComboBox:focus,
+QWidget[themeKey="dwg"] QSpinBox:focus,
+QWidget[themeKey="dwg"] QDoubleSpinBox:focus,
+QWidget[themeKey="dwg"] QTextEdit:focus,
+QWidget[themeKey="dwg"] QPlainTextEdit:focus,
+QWidget[themeKey="dwg"] QDateTimeEdit:focus { border: 1px solid #845EED; }
+
+/* 带高亮态的字段（默认橙，按维度覆盖） */
+QDoubleSpinBox[fieldActive="true"],
+QLineEdit[fieldActive="true"] {
+    border: 1px solid #F19134;
+    color: #F19134;
+    font-weight: 600;
+}
+
+QWidget[themeKey="order"] QDoubleSpinBox[fieldActive="true"],
+QWidget[themeKey="order"] QLineEdit[fieldActive="true"] { border-color: #27c06b; color: #27c06b; }
+QWidget[themeKey="check"] QDoubleSpinBox[fieldActive="true"],
+QWidget[themeKey="check"] QLineEdit[fieldActive="true"] { border-color: #F19134; color: #F19134; }
+QWidget[themeKey="chat"] QDoubleSpinBox[fieldActive="true"],
+QWidget[themeKey="chat"] QLineEdit[fieldActive="true"] { border-color: #53B2CF; color: #53B2CF; }
+QWidget[themeKey="dwg"] QDoubleSpinBox[fieldActive="true"],
+QWidget[themeKey="dwg"] QLineEdit[fieldActive="true"] { border-color: #845EED; color: #845EED; }
+
+QLabel[class="fieldLabel"] {
+    color: #aab4c5;
+    font-size: 13px;
+}
+
+QLabel[class="unitLabel"] {
+    color: #8b94a6;
+    font-size: 13px;
+}
+
+QLabel[class="fieldHint"] {
+    color: #5b6577;
+    font-size: 12px;
+}
+
+QLabel[class="sectionNum"] {
+    font-size: 15px;
+    font-weight: 700;
+    min-width: 24px;
+}
+
+QWidget[themeKey="order"] QLabel[class="sectionNum"] { color: #27c06b; }
+QWidget[themeKey="check"] QLabel[class="sectionNum"] { color: #F19134; }
+QWidget[themeKey="chat"] QLabel[class="sectionNum"] { color: #53B2CF; }
+QWidget[themeKey="dwg"] QLabel[class="sectionNum"] { color: #845EED; }
+
+QLabel[class="formSectionTitle"] {
+    font-size: 14px;
+    font-weight: 600;
+    color: #e8edf4;
+}
+
+QLabel[class="pageTitle"] {
+    font-size: 18px;
+    font-weight: 700;
+    color: #53E7A6;
+}
+
+QLabel[class="infoText"] {
+    color: #9aa4b6;
+    font-size: 13px;
+}
+
+QPushButton[btnRole="primary"] {
+    background-color: #27c06b;
+    color: #042014;
+    border: none;
+    border-radius: 2px;
+    padding: 4px 20px;
+    font-weight: 600;
+    min-height: 28px;
+}
+
+QPushButton[btnRole="primary"]:hover { background-color: #2dd078; }
+
+QPushButton[btnRole="blue"] {
+    background-color: #1f6feb;
+    color: #ffffff;
+    border: none;
+    border-radius: 2px;
+    padding: 4px 20px;
+    font-weight: 600;
+    min-height: 28px;
+}
+
+QPushButton[btnRole="blue"]:hover { background-color: #3b82f7; }
+
+QPushButton[btnRole="ghost"] {
+    background-color: #1a2230;
+    color: #d6dde9;
+    border: 1px solid #2a3344;
+    border-radius: 2px;
+    padding: 4px 16px;
+    min-height: 28px;
+}
+
+QPushButton[btnRole="muted"] {
+    background-color: transparent;
+    color: #aab4c5;
+    border: 1px solid #2a3344;
+    border-radius: 2px;
+    padding: 4px 16px;
+    min-height: 28px;
+}
+
+QPushButton[btnRole="outline"] {
+    background-color: transparent;
+    color: #27c06b;
+    border: 1px solid #27c06b;
+    border-radius: 2px;
+    padding: 4px 16px;
+    min-height: 28px;
+}
+
+QWidget[themeKey="order"] QPushButton[btnRole="primary"] { background-color: #27c06b; color: #042014; }
+QWidget[themeKey="check"] QPushButton[btnRole="primary"] { background-color: #F19134; color: #1c0e00; }
+QWidget[themeKey="chat"] QPushButton[btnRole="primary"] { background-color: #53B2CF; color: #001520; }
+QWidget[themeKey="dwg"] QPushButton[btnRole="primary"] { background-color: #845EED; color: #ffffff; }
+
+QWidget[themeKey="order"] QPushButton[btnRole="outline"] { color: #27c06b; border-color: #27c06b; }
+QWidget[themeKey="check"] QPushButton[btnRole="outline"] { color: #F19134; border-color: #F19134; }
+QWidget[themeKey="chat"] QPushButton[btnRole="outline"] { color: #53B2CF; border-color: #53B2CF; }
+QWidget[themeKey="dwg"] QPushButton[btnRole="outline"] { color: #845EED; border-color: #845EED; }
+
+/* 二选一：紧凑分段按钮 */
+QPushButton[btnRole="toggle"] {
+    background-color: #131a27;
+    color: #aab4c5;
+    border: 1px solid #2a3344;
+    padding: 3px 18px;
+    min-width: 60px;
+    min-height: 24px;
+    max-height: 26px;
+}
+
+QPushButton[btnRole="toggle"][toggleActive="true"] {
+    color: #ffffff;
+    font-weight: 600;
+    border: none;
+    background-color: #1d8a52;
+}
+
+QPushButton[btnRole="settingsNav"] {
+    background: transparent;
+    border: none;
+    border-left: 2px solid transparent;
+    color: #aab4c5;
+    text-align: left;
+    padding: 9px 10px;
+    font-size: 13px;
+}
+
+/* 选中项左侧竖线：细 2px + 50% 透明度（文字仍为实色维度色） */
+QWidget[themeKey="order"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(39, 192, 107, 0.5); color: #27c06b; }
+QWidget[themeKey="check"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(241, 145, 52, 0.5); color: #F19134; }
+QWidget[themeKey="chat"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(83, 178, 207, 0.5); color: #53B2CF; }
+QWidget[themeKey="dwg"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(132, 94, 237, 0.5); color: #845EED; }
+
+QPushButton[btnRole="fail"] {
+    background-color: #e05656;
+    color: #ffffff;
+    border: none;
+    border-radius: 2px;
+    padding: 4px 16px;
+    min-height: 28px;
+}
+
+#paginationLabel {
+    color: #aab4c5;
+    font-size: 13px;
+}
+
+QScrollArea {
+    background: transparent;
+    border: none;
+}
+
+QScrollArea > QWidget > QWidget {
+    background: transparent;
+}
+
+QStackedWidget {
+    background: transparent;
+}
+
+QScrollBar:vertical {
+    background: transparent;
+    width: 6px;
+    margin: 0;
+}
+
+QScrollBar::handle:vertical {
+    background: #2a3344;
+    border-radius: 3px;
+    min-height: 24px;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0;
+}
+
+QScrollBar:horizontal {
+    background: transparent;
+    height: 6px;
+}
+
+QScrollBar::handle:horizontal {
+    background: #2a3344;
+    border-radius: 3px;
+}
+
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0;
+}

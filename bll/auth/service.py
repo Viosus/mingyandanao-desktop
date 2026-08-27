@@ -1,0 +1,355 @@
+"""账号与权限：上层唯一入口（判定当前身份、登录/登出、价格字段可见性）。
+
+定位
+----
+ERPF 缺省是运营部**自己电脑上的单机应用**，不是多人服务端。所以本模块的第一口径是
+「不挡路」：没配账号就是全功能可用；只有现场明确要分权（多人共用一台机、或要限制
+车间账号看价）时才把 `config/auth.yaml` 的 `enabled` 打开。
+
+权限判定口径（`current_identity`，2026-08-27 拍板，改动须同步改本段）
+--------------------------------------------------------------------
+1. `enabled: false`（**缺省**）⇒ 单机模式：Identity(username="本机",
+   membership="admin", via="standalone")，全功能可用、价格可见。
+   理由：强制登录对运营部是纯负担；价格本来就是运营部日常要看的字段。
+2. `enabled: true` ⇒ 读本地凭证文件 `<data_root>/auth/credential.json`：
+   - 其中 token 是 gls1 且用 `cloud_secret` **离线验签通过**且未过期
+     ⇒ Identity(via="cloud")，等级取令牌里的 m（不取凭证文件里自述的 membership，
+       文件是用户可改的，令牌才是签过名的真值）；
+   - 验签不过 / 已过期 / 超出 `cache_ttl_s` 离线沿用时长 / 没有凭证文件
+     ⇒ Identity(username="", membership="basic", via="cache")，`is_authenticated()`
+       为 False，等同未登录，不放行任何等级（连 basic 都不放）。
+
+价格口径（`can_see_price`，容易混，务必分清两件事）
+----------------------------------------------------
+本函数只管**账号权限**这一维：单机模式 True；启用鉴权时需 pro 及以上。
+而「提料单/分单等**下车间视图**无论谁看都不显示单价与金额」是**视图属性**，
+由调用方（activity/ 的对应页面）自己写死，不查本函数、也不受账号等级影响。
+两者是 AND 关系：某个字段最终显示 = 视图允许 且 账号允许。别把视图规则塞进这里。
+
+令牌格式与公司统一账号服务（`D:\\GlassApp\\server\\accounts.py`，云端 8630）
+逐字节兼容，实现见同目录 tokens.py。
+
+踩坑
+----
+- httpx 一律传 `trust_env=False`：Windows 上系统代理（含某些安全软件装的静默代理）
+  会劫持 8630 的请求，导致鉴权整条断掉且报错含混。公司在 GlassApp 上踩过，
+  此处从第一版就带上，别删。
+- 凭证文件用 os.chmod(0o600) 只是**尽力而为**：Windows 上 chmod 只切换只读位，
+  并不做 ACL 限制。真要严格隔离得上 icacls；当前部署形态是"个人电脑单用户"，
+  按公司惯例接受这个限度，此处留档以免日后误以为已经加固。
+- 配置读取自带一个小 loader（`_load_yaml`），刻意不 import bll/config.py：本模块要
+  能被独立测试、且 config.py 是逐个 `load_xxx_config()` 显式列举的写法。日后若
+  bll/config.py 加了 `load_auth_config()`，把本文件的 loader 换成 import 即可，
+  行为一致（同样是"真配置优先、缺失回落 *.example.yaml、每次现读不缓存"）。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import httpx
+import yaml
+
+from bll.auth.tokens import membership_label, peek_gls1_expires, rank_at_least, verify_gls1
+
+_LOG = logging.getLogger(__name__)
+
+_ROOT = Path(__file__).resolve().parents[2]
+_CONFIG_DIR = _ROOT / "config"
+
+# 单机模式的展示名与等级（见文件头口径 1）
+STANDALONE_USERNAME = "本机"
+STANDALONE_MEMBERSHIP = "admin"
+
+# 价格字段所需的最低等级（启用鉴权时）
+PRICE_LEVEL = "pro"
+
+_LOGIN_PATH = "/api/auth/login"
+_DEFAULT_TIMEOUT_S = 10.0
+_DEFAULT_DATA_ROOT = "D:/明之言ERPF系统_data"
+
+
+class AuthError(Exception):
+    """登录/鉴权失败。message 已是中文人话，可直接进 UI；细节只进日志。"""
+
+
+# ---------- 配置（每次现读，改完即生效；真配置优先、回落模板） ----------
+
+def _load_yaml(stem: str) -> dict:
+    """照 bll/config.py 的 _load_yaml：<stem>.yaml 优先，缺失回落 <stem>.example.yaml。"""
+    for name in (f"{stem}.yaml", f"{stem}.example.yaml"):
+        path = _CONFIG_DIR / name
+        if path.is_file():
+            with open(path, encoding="utf-8") as f:
+                return yaml.safe_load(f) or {}
+    return {}
+
+
+def load_auth_config() -> dict:
+    """读 config/auth.yaml（缺失回落 auth.example.yaml）。"""
+    return _load_yaml("auth")
+
+
+def _cfg(cfg: dict | None) -> dict:
+    """归一配置来源：显式传入优先（测试注入用），否则现读 yaml。"""
+    return dict(cfg) if cfg is not None else load_auth_config()
+
+
+def _is_enabled(cfg: dict) -> bool:
+    """缺省 false ⇒ 单机模式。只有显式 true 才启用鉴权。"""
+    return bool(cfg.get("enabled", False))
+
+
+def credential_path(cfg: dict | None = None) -> Path:
+    """本地凭证文件路径。
+
+    优先级：cfg 的 `credential_path`（测试重定向到 tmp_path 用）> cfg 的 `data_root`
+    > config/app.yaml 的 `data_root` > 兜底默认盘。仓库目录内不落业务数据。
+    """
+    conf = _cfg(cfg)
+    explicit = str(conf.get("credential_path") or "").strip()
+    if explicit:
+        return Path(explicit)
+    root = str(conf.get("data_root") or "").strip()
+    if not root:
+        root = str(_load_yaml("app").get("data_root") or "").strip() or _DEFAULT_DATA_ROOT
+    return Path(root) / "auth" / "credential.json"
+
+
+# ---------- 身份 ----------
+
+@dataclass(frozen=True)
+class Identity:
+    """当前身份。via: standalone(单机全权) | cloud(云令牌验签通过) | cache(未登录/已失效)。"""
+
+    username: str
+    membership: str
+    via: str
+
+    @property
+    def authenticated(self) -> bool:
+        """是否算"有身份"。单机模式也算——它是有意为之的全权状态，不是未登录。"""
+        return self.via in ("standalone", "cloud")
+
+    @property
+    def label(self) -> str:
+        """可展示文案，如「张三（专业）」「本机（管理员）」；未登录显示「未登录」。"""
+        if not self.authenticated:
+            return "未登录"
+        if not self.username:
+            return membership_label(self.membership)
+        return f"{self.username}（{membership_label(self.membership)}）"
+
+    def can(self, level: str) -> bool:
+        """是否达到 level（basic < pro < admin）。
+
+        未登录一律 False——包括 can("basic")：没身份就不是"基础用户"，是没有用户。
+        """
+        return self.authenticated and rank_at_least(self.membership, level)
+
+
+_ANONYMOUS = Identity(username="", membership="basic", via="cache")
+
+
+# ---------- 凭证文件读写 ----------
+
+def _read_credential(path: Path) -> dict:
+    """读凭证文件；不存在或坏文件一律当"没有凭证"，不抛。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        _LOG.warning("凭证文件读取失败，按未登录处理：%s（%s）", path, exc)
+        return {}
+
+
+def _write_credential(path: Path, data: dict) -> None:
+    """原子写凭证文件（先写临时文件再 replace），并尽力收紧到仅当前用户可读。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(tmp, 0o600)  # Windows 上只切只读位，尽力而为，见文件头踩坑
+    except OSError as exc:
+        _LOG.warning("凭证文件权限收紧失败（不影响功能）：%s", exc)
+    os.replace(tmp, path)
+
+
+def _cache_still_valid(saved_at: str, cache_ttl_s: object, now: datetime) -> bool:
+    """离线沿用闸：凭证存盘超过 cache_ttl_s 就不再认，即使令牌本身还没过期。
+
+    用途：令牌有效期可能长达 30 天，而现场可能希望"至少每 N 天回连一次账号服务"。
+    ttl 缺省/<=0/无法解析 ⇒ 不额外限制（只看令牌自己的有效期）。
+    """
+    try:
+        ttl = float(cache_ttl_s)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return True
+    if ttl <= 0:
+        return True
+    try:
+        saved = datetime.fromisoformat(str(saved_at))
+    except (TypeError, ValueError):
+        return True  # 老凭证没记存盘时间：不因此把人踢下线
+    return now <= saved + timedelta(seconds=ttl)
+
+
+# ---------- 对外 API ----------
+
+def current_identity(cfg: dict | None = None) -> Identity:
+    """判定当前身份。完整口径见文件头「权限判定口径」。"""
+    conf = _cfg(cfg)
+    if not _is_enabled(conf):
+        return Identity(
+            username=STANDALONE_USERNAME,
+            membership=STANDALONE_MEMBERSHIP,
+            via="standalone",
+        )
+
+    cred = _read_credential(credential_path(conf))
+    token = str(cred.get("token") or "")
+    if not token:
+        return _ANONYMOUS
+
+    claims = verify_gls1(str(conf.get("cloud_secret") or ""), token)
+    if claims is None:
+        _LOG.info("本地凭证验签不通过或已过期，按未登录处理")
+        return _ANONYMOUS
+
+    if not _cache_still_valid(str(cred.get("saved_at") or ""), conf.get("cache_ttl_s"), datetime.now()):
+        _LOG.info("本地凭证超出离线沿用时长（cache_ttl_s），需要重新登录")
+        return _ANONYMOUS
+
+    # 等级取签过名的令牌，不取凭证文件里的自述字段（文件用户可改）
+    return Identity(
+        username=claims["username"],
+        membership=claims["membership"],
+        via="cloud",
+    )
+
+
+def is_authenticated(cfg: dict | None = None) -> bool:
+    """是否有可用身份（单机模式恒为 True）。"""
+    return current_identity(cfg).authenticated
+
+
+def can(level: str, cfg: dict | None = None) -> bool:
+    """便捷等级判定：当前身份是否达到 level（basic < pro < admin）。"""
+    return current_identity(cfg).can(level)
+
+
+def can_see_price(cfg: dict | None = None) -> bool:
+    """单价/金额字段的**账号维**可见性。
+
+    单机模式 True；启用鉴权时需 pro 及以上。
+    注意：这不包含「下车间视图一律不显示价格」那一维——那是视图属性，由页面自己
+    控制（详见文件头「价格口径」）。最终是否显示 = 视图允许 AND 本函数 True。
+    """
+    identity = current_identity(cfg)
+    if identity.via == "standalone":
+        return True
+    return identity.can(PRICE_LEVEL)
+
+
+def logout(cfg: dict | None = None) -> None:
+    """删除本地凭证文件（幂等：本来就没有也不报错）。"""
+    path = credential_path(_cfg(cfg))
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        _LOG.warning("凭证文件删除失败：%s（%s）", path, exc)
+        raise AuthError("退出登录失败，本地凭证文件删不掉，请检查文件是否被占用") from exc
+
+
+def login(username: str, password: str, cfg: dict | None = None) -> Identity:
+    """账号密码登录：POST <base_url>/api/auth/login → 存本地凭证 → 返回 Identity。
+
+    失败抛 AuthError（消息已是中文人话）。异常类名与堆栈只进日志，不给用户看。
+    """
+    conf = _cfg(cfg)
+    username = str(username or "").strip()
+    if not username or not password:
+        raise AuthError("请填写账号和密码")
+
+    base_url = str(conf.get("base_url") or "").strip().rstrip("/")
+    if not base_url or base_url.startswith("TODO"):
+        raise AuthError("还没有配置账号服务地址，请联系管理员填写 config/auth.yaml")
+
+    try:
+        timeout_s = float(conf.get("timeout_s") or _DEFAULT_TIMEOUT_S)
+    except (TypeError, ValueError):
+        timeout_s = _DEFAULT_TIMEOUT_S
+
+    try:
+        resp = httpx.post(
+            f"{base_url}{_LOGIN_PATH}",
+            json={"username": username, "password": password, "client": "desktop"},
+            timeout=timeout_s,
+            trust_env=False,  # Windows 系统代理会劫持鉴权请求，见文件头踩坑
+        )
+    except httpx.HTTPError as exc:
+        _LOG.warning("登录请求失败：%r", exc)
+        raise AuthError("连不上账号服务，请检查网络后重试") from exc
+
+    status = int(getattr(resp, "status_code", 0))
+    if status in (400, 401, 403):
+        _LOG.info("登录被拒绝：HTTP %s", status)
+        raise AuthError("账号或密码不对，请重新输入")
+    if status != 200:
+        _LOG.warning("账号服务异常响应：HTTP %s", status)
+        raise AuthError(f"账号服务返回异常（状态码 {status}），请稍后重试或联系管理员")
+
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        _LOG.warning("登录响应不是合法 JSON：%r", exc)
+        raise AuthError("账号服务返回异常，请稍后重试或联系管理员") from exc
+    if not isinstance(data, dict):
+        raise AuthError("账号服务返回异常，请稍后重试或联系管理员")
+
+    profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
+    # gls1 令牌在 profile.server_token（公司契约）；顶层 token 是云端会话 token，
+    # 单机的 ERPF 验不了它，只留档不用于鉴权。
+    gls1 = str(profile.get("server_token") or "")
+    top_token = str(data.get("token") or "")
+    if not gls1 and top_token.startswith("gls1."):
+        gls1 = top_token
+    if not gls1:
+        # 账号没在名册里绑定本系统 ⇒ 云端只发了会话 token，本机离线验不了签。
+        # 与其"登录成功但立刻显示未登录"，不如当场说清楚。
+        _LOG.warning("账号服务未下发 gls1 令牌，账号可能未绑定服务器名册")
+        raise AuthError("账号未开通本系统的使用权限，请联系管理员")
+
+    # 存盘前先本机验一次签：cloud_secret 配错的话，登录会"成功"但下一秒
+    # current_identity 判未登录——那种静默不一致最难查，宁可当场报错。
+    claims = verify_gls1(str(conf.get("cloud_secret") or ""), gls1)
+    if claims is None:
+        _LOG.warning("下发的 gls1 令牌本机验签不通过（cloud_secret 不匹配或令牌已过期）")
+        raise AuthError("账号服务下发的凭证本机验证不通过，请联系管理员核对本机账号配置")
+
+    # 等级与账号名以签过名的令牌为准，profile 只作兜底
+    membership = claims["membership"] or str(profile.get("membership") or "basic")
+    resolved_name = claims["username"] or str(profile.get("username") or username)
+    _write_credential(
+        credential_path(conf),
+        {
+            "token": gls1,
+            "session_token": top_token,
+            "username": resolved_name,
+            "membership": membership,
+            "expires_at": peek_gls1_expires(gls1),
+            "saved_at": datetime.now().isoformat(timespec="seconds"),
+        },
+    )
+    return Identity(username=resolved_name, membership=membership, via="cloud")

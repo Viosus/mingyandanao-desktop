@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+dist_installer/
+
+# 真配置不进 git（模板 *.example.yaml 进）
+config/app.yaml
+config/llm.yaml
+config/check_rules.yaml
+config/remark_slots.yaml
+config/dwg.yaml
+
+# 运行数据（正式数据在仓库外 data_root；这里兜底防误提交）
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# 样例材料（真实客户单据，不入库；执行金标准测试需本机存在 samples/）
+samples/
+
+# IDE
+.idea/
+.vscode/

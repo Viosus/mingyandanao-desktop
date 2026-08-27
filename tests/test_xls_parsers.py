@@ -1,0 +1,153 @@
+"""XLS 解析器金标准测试（真实样例逐格核对，2026-08-26）。
+
+金标准来自 samples/ 真实单据人工核对：
+- 带价料单 5 表，总片数 52+54+22+20+46=194，五表总面积之和≈1283.86；
+- 分单版与带价版内容逐格相同但无单价列；
+- 合同 8 个价档 + 2 条附加计费；合计/定金/余款源文件真值为 622384.45 / 19000 / 603384.45
+  （口头说的 622384/603384 是抹分约数；铁律 3 保留原值，断言按真值 ±0.01）。
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from bll.parsers.xls_contract import parse_contract          # noqa: E402
+from bll.parsers.xls_material import parse_material_list     # noqa: E402
+
+PRICED_XLS = ROOT / "samples" / "26.8.13山东冠鲁歇甲城料单带单价.xls"
+NOPRICE_XLS = (
+    ROOT / "samples" / "T6-01 玻璃提料单-0804" / "T6-01 玻璃提料单-0804"
+    / "T6-01 玻璃提料单-分单-0804.xls"
+)
+CONTRACT_XLS = ROOT / "samples" / "26.8.13山东冠鲁昌平区北七家镇歇甲庄村(A地块.xls"
+
+
+@pytest.fixture(scope="module")
+def priced():
+    return parse_material_list(str(PRICED_XLS))
+
+
+@pytest.fixture(scope="module")
+def noprice():
+    return parse_material_list(str(NOPRICE_XLS))
+
+
+@pytest.fixture(scope="module")
+def contract():
+    return parse_contract(str(CONTRACT_XLS))
+
+
+# ---------- 带价料单 ----------
+
+def test_priced_sheets_and_totals(priced):
+    assert priced.has_price is True
+    assert [s.sheet_name for s in priced.sheets] == [
+        "1-玻璃单", "2-南楼首层玻璃单", "3-北楼首层玻璃单", "4-南立面玻璃", "5-东北角二层玻璃",
+    ]
+    assert [s.total_qty for s in priced.sheets] == [52, 54, 22, 20, 46]
+    assert sum(s.total_qty for s in priced.sheets) == 194
+    # 每表明细行 qty 之和 == 表内总计行数量（明细无漏行）
+    for s in priced.sheets:
+        assert sum(line.qty for line in s.lines) == s.total_qty
+    total_area = sum(s.total_area_m2 for s in priced.sheets)
+    assert total_area == pytest.approx(1283.86, abs=0.01)
+
+
+def test_priced_lines_content(priced):
+    for s in priced.sheets:
+        assert s.project_name.startswith("昌平区北七家镇歇甲庄村")
+        assert s.notes and s.notes[0].startswith("备注：")
+        for line in s.lines:
+            assert line.glass_no.startswith("BL-")
+            assert line.unit_price is not None and line.unit_price > 0
+            assert isinstance(line.qty, int) and line.qty >= 1
+    first = priced.sheets[0].lines[0]
+    assert first.glass_no == "BL-101"
+    assert first.width_mm == pytest.approx(1736.0)
+    assert first.height_mm == pytest.approx(4653.8)
+    assert first.unit_price == pytest.approx(570.0)
+    assert first.drawing_no == "BLJG-101"
+    assert first.frame_drawing_no == "FKJG-101"
+
+
+def test_piece_area_consistency(priced, noprice):
+    """每行 |单件面积 − W*H/1e6| < 0.001（两个版本都验）。"""
+    for doc in (priced, noprice):
+        for s in doc.sheets:
+            for line in s.lines:
+                calc = line.width_mm * line.height_mm / 1e6
+                assert abs(line.piece_area_m2 - calc) < 0.001, (s.sheet_name, line.glass_no)
+
+
+# ---------- 分单版（下车间，无单价列） ----------
+
+def test_noprice_matches_priced(priced, noprice):
+    assert noprice.has_price is False
+    assert len(noprice.sheets) == len(priced.sheets)
+    for sp, sn in zip(priced.sheets, noprice.sheets):
+        assert sn.sheet_name == sp.sheet_name
+        assert len(sn.lines) == len(sp.lines)
+        assert sn.total_qty == sp.total_qty
+        for line in sn.lines:
+            assert line.unit_price is None
+    # 逐行编号一致（内容逐格相同，仅删单价列）
+    for sp, sn in zip(priced.sheets, noprice.sheets):
+        assert [ln.glass_no for ln in sn.lines] == [ln.glass_no for ln in sp.lines]
+
+
+# ---------- 合同 ----------
+
+def test_contract_head(contract):
+    assert contract.contract_no == "20260814051-1"
+    assert contract.supplier == "锦绣前程玻璃有限责任公司"
+    assert contract.customer == "山东冠鲁百川幕墙有限公司"
+    assert contract.order_date == "2026-08-14"
+    assert contract.delivery_date == "2026-09-04"
+    assert contract.pickup_method == "自提"
+    assert contract.project_name.startswith("昌平区北七家镇歇甲庄村")
+    assert "加工要求" in contract.requirements_text
+    assert contract.terms_text.startswith("备注：1.")
+
+
+def test_contract_price_and_money(contract):
+    assert len(contract.price_rows) == 8
+    for row in contract.price_rows:
+        assert row.product_config
+        assert "尺寸见料单" in row.size_tier
+        assert row.area_m2 is not None and row.unit_price is not None and row.amount is not None
+    assert contract.total_area_m2 == pytest.approx(1283.86, abs=0.01)
+    # 源文件真值 622384.45 / 603384.45（不抹分）
+    assert contract.total_amount == pytest.approx(622384.45, abs=0.01)
+    assert contract.deposit == pytest.approx(19000)
+    assert contract.balance_due == pytest.approx(603384.45, abs=0.01)
+
+    assert len(contract.extra_rows) == 2
+    frame, cut = contract.extra_rows
+    assert frame.qty == pytest.approx(156.55)
+    assert frame.unit == "米"
+    assert frame.unit_price == pytest.approx(15)
+    assert frame.amount == pytest.approx(2348.25)
+    assert cut.qty == pytest.approx(4)
+    assert cut.unit == "个"
+    assert cut.unit_price == pytest.approx(30)
+    assert cut.amount == pytest.approx(120)
+
+
+def test_contract_area_reconciles_with_material(contract, priced):
+    """对账：合同各价档面积 == 带价料单按单价分组的总面积（±0.01）。"""
+    material_by_price: dict[float, float] = {}
+    for s in priced.sheets:
+        for line in s.lines:
+            material_by_price[line.unit_price] = (
+                material_by_price.get(line.unit_price, 0.0) + line.total_area_m2
+            )
+    contract_by_price = {row.unit_price: row.area_m2 for row in contract.price_rows}
+    # 8 个价档单价互不相同，才能按单价一一对账
+    assert len(contract_by_price) == len(contract.price_rows)
+    assert set(contract_by_price) == set(material_by_price)
+    for price, contract_area in contract_by_price.items():
+        assert contract_area == pytest.approx(material_by_price[price], abs=0.01), price

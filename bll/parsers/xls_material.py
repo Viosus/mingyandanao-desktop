@@ -1,0 +1,184 @@
+"""客户料单 XLS 解析器（采购订单-玻璃，OLE2+BIFF8 老格式，WPS 生成，xlrd==1.2.0 读取）。
+
+口径（来自 samples/26.8.13山东冠鲁歇甲城料单带单价.xls 与 T6-01 玻璃提料单-分单-0804.xls
+逐格实测，2026-08-26）：
+- 每个工作表结构一致：r1 标题「采购订单(玻璃)」，r2「项目名称：…」（长名折行，内嵌换行+缩进空格），
+  r3/r4 两行表头（r3 列名、r4 只有「宽度 W/高度 H」），r5 起明细行；
+- 带价版 13 列（含「单价」列），下车间分单版 12 列（删掉单价列，其余逐格相同）——
+  列位置不能写死，一律按表头文字动态定位；has_price = 表头含「单价」；
+- 表尾依次为：「备注：…」行（可多行，续行形如「2、…」，落在玻璃配置列）→「总计」行
+  （数量 + 总面积）→「技术要求：」→「加工要求详见玻璃加工图；」→ 设计/校对/审核/批准行，
+  各表明细行数不同，表尾行号浮动，靠内容判别；
+- 明细行判据：序号列为数字单元格（xlrd ctype==2）；序号列非数字且玻璃编号列为空的行
+  即进入表尾区（备注/总计按内容归位，见到「技术要求」即停）；
+- xlrd 数字单元格一律 float：seq/qty 转 int，面积/尺寸保留源值不四舍五入（铁律 3）；
+- 项目名称因单元格折行含换行+空白，去除全部空白后存入 project_name（口径：中文全称无有义空格）。
+
+坑：xlrd>=2.0 不再支持 .xls，本工程锁定 xlrd==1.2.0；文件路径含中文，xlrd.open_workbook
+接受 str 路径无碍（内部 open()），勿用 cv2 式字节流绕行。
+"""
+
+from __future__ import annotations
+
+import re
+
+import xlrd
+
+from schemas.order import MaterialLine, MaterialList, MaterialSheet
+
+# 表头关键词 -> 逻辑列名（按「包含」匹配，表头文字含换行，先去空白再比对）
+_HEADER_KEYS = [
+    ("序号", "seq"),
+    ("玻璃编号", "glass_no"),
+    ("玻璃配置", "product_config"),
+    ("色号", "color_no"),
+    ("数量", "qty"),
+    ("单件面积", "piece_area_m2"),
+    ("总面积", "total_area_m2"),
+    ("单价", "unit_price"),
+    ("玻璃加工", "drawing_no"),
+    ("副框加工", "frame_drawing_no"),
+    ("备注", "remark"),
+]
+
+_NOTE_CONT_RE = re.compile(r"^\d+、")  # 备注续行形如「2、此单为…」
+
+
+def _cell_text(sheet: xlrd.sheet.Sheet, r: int, c: int) -> str:
+    """取单元格文本；数字单元格转字符串（整数去掉 .0），空/越界返回空串。"""
+    if c >= sheet.ncols or r >= sheet.nrows:
+        return ""
+    cell = sheet.cell(r, c)
+    if cell.ctype == xlrd.XL_CELL_TEXT:
+        return str(cell.value).strip()
+    if cell.ctype == xlrd.XL_CELL_NUMBER:
+        v = cell.value
+        return str(int(v)) if float(v).is_integer() else str(v)
+    return ""
+
+
+def _cell_num(sheet: xlrd.sheet.Sheet, r: int, c: int) -> float | None:
+    """取数字单元格的 float 原值；非数字返回 None（缺值如实留空，不编数）。"""
+    if c >= sheet.ncols or r >= sheet.nrows:
+        return None
+    cell = sheet.cell(r, c)
+    if cell.ctype == xlrd.XL_CELL_NUMBER:
+        return float(cell.value)
+    return None
+
+
+def _find_header(sheet: xlrd.sheet.Sheet) -> tuple[int, dict[str, int]] | None:
+    """定位表头行并按文字建立 逻辑列名->列号 映射；找不到返回 None。
+
+    宽/高列在表头次行（「宽度 W」「高度 H」），单独扫描。
+    """
+    for r in range(min(sheet.nrows, 10)):
+        texts = {c: re.sub(r"\s+", "", _cell_text(sheet, r, c)) for c in range(sheet.ncols)}
+        if "序号" not in texts.values() or not any("玻璃编号" in t for t in texts.values()):
+            continue
+        cols: dict[str, int] = {}
+        for c, t in texts.items():
+            if not t:
+                continue
+            for key, name in _HEADER_KEYS:
+                if key in t and name not in cols:
+                    cols[name] = c
+                    break
+        # 次行子表头：宽度 W / 高度 H
+        for c in range(sheet.ncols):
+            sub = re.sub(r"\s+", "", _cell_text(sheet, r + 1, c))
+            if sub.startswith("宽度"):
+                cols["width_mm"] = c
+            elif sub.startswith("高度"):
+                cols["height_mm"] = c
+        return r, cols
+    return None
+
+
+def _parse_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | None:
+    """解析单个工作表，返回 (MaterialSheet, 表头是否含单价列)；非料单表返回 None。"""
+    found = _find_header(sheet)
+    if found is None:
+        return None
+    header_row, cols = found
+
+    ms = MaterialSheet(sheet_name=sheet.name)
+
+    # 项目名称：表头之前形如「项目名称：…」的行；折行产生的空白全部去除
+    for r in range(header_row):
+        t = _cell_text(sheet, r, 0)
+        if t.startswith("项目名称"):
+            ms.project_name = re.sub(r"\s+", "", t.split("：", 1)[-1].split(":", 1)[-1])
+            break
+
+    seq_c = cols.get("seq", 0)
+    glass_c = cols.get("glass_no", 1)
+    config_c = cols.get("product_config", 2)
+
+    for r in range(header_row + 2, sheet.nrows):
+        seq_v = _cell_num(sheet, r, seq_c)
+        glass_v = _cell_text(sheet, r, glass_c)
+        if seq_v is not None and glass_v:
+            qty_v = _cell_num(sheet, r, cols["qty"]) if "qty" in cols else None
+            line = MaterialLine(
+                seq=int(seq_v),
+                glass_no=glass_v,
+                product_config=_cell_text(sheet, r, config_c),
+                color_no=_cell_text(sheet, r, cols["color_no"]) if "color_no" in cols else "",
+                width_mm=_cell_num(sheet, r, cols["width_mm"]) if "width_mm" in cols else None,
+                height_mm=_cell_num(sheet, r, cols["height_mm"]) if "height_mm" in cols else None,
+                qty=int(qty_v) if qty_v is not None else None,
+                piece_area_m2=_cell_num(sheet, r, cols["piece_area_m2"]) if "piece_area_m2" in cols else None,
+                total_area_m2=_cell_num(sheet, r, cols["total_area_m2"]) if "total_area_m2" in cols else None,
+                unit_price=_cell_num(sheet, r, cols["unit_price"]) if "unit_price" in cols else None,
+                drawing_no=_cell_text(sheet, r, cols["drawing_no"]) if "drawing_no" in cols else "",
+                frame_drawing_no=_cell_text(sheet, r, cols["frame_drawing_no"]) if "frame_drawing_no" in cols else "",
+                remark=_cell_text(sheet, r, cols["remark"]) if "remark" in cols else "",
+            )
+            ms.lines.append(line)
+            continue
+
+        # 表尾区：按内容归位（备注/总计），见「技术要求」即停
+        texts = [t for t in (_cell_text(sheet, r, c) for c in range(sheet.ncols)) if t]
+        if not texts:
+            continue  # 空行跳过
+        first = texts[0]
+        if first.startswith("技术要求"):
+            break
+        if first.startswith("总计"):
+            if "qty" in cols:
+                tq = _cell_num(sheet, r, cols["qty"])
+                ms.total_qty = int(tq) if tq is not None else None
+            if "total_area_m2" in cols:
+                ms.total_area_m2 = _cell_num(sheet, r, cols["total_area_m2"])
+            continue
+        if first.startswith("备注"):
+            ms.notes.append(first)
+            continue
+        if ms.notes and _NOTE_CONT_RE.match(first):
+            ms.notes.append(first)
+            continue
+        # 其余表尾行（设计/校对/日期等）不属于契约字段，跳过
+
+    return ms, "unit_price" in cols
+
+
+def parse_material_list(path: str) -> MaterialList:
+    """解析一份料单文件（可能多表）为 MaterialList。
+
+    has_price 以任一表表头含「单价」为准（同一文件各表格式一致）。
+    解析不出的字段留契约默认值，绝不编数。
+    """
+    book = xlrd.open_workbook(str(path))
+    result = MaterialList(source_file=str(path))
+    for sheet in book.sheets():
+        parsed = _parse_sheet(sheet)
+        if parsed is None:
+            continue
+        ms, sheet_has_price = parsed
+        result.sheets.append(ms)
+        if sheet_has_price:
+            result.has_price = True
+        if not result.project_name and ms.project_name:
+            result.project_name = ms.project_name
+    return result

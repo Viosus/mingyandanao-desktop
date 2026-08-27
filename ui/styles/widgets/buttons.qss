@@ -1,0 +1,72 @@
+/* 可操作按钮按下反馈（触摸 / 鼠标统一样式：略压暗 + 轻量底色）
+   改造自 D:\GlassApp正式版\ui\styles\widgets\buttons.qss，维度键换为 ERPF 四维度。 */
+
+/* ── 侧栏导航 ── */
+#sideNav QPushButton:pressed {
+    background-color: #2e2e2e;
+}
+
+#sideNav QPushButton:checked:pressed {
+    background-color: #363636;
+}
+
+/* ── 通用 btnRole ── */
+QPushButton[btnRole="primary"]:pressed {
+    background-color: #1fa058;
+}
+
+QPushButton[btnRole="blue"]:pressed {
+    background-color: #1858c4;
+}
+
+QPushButton[btnRole="ghost"]:pressed {
+    background-color: #252d3d;
+    border-color: #3a4558;
+}
+
+QPushButton[btnRole="muted"]:pressed {
+    background-color: #1a2230;
+    border-color: #3a4558;
+    color: #e8edf4;
+}
+
+QPushButton[btnRole="outline"]:pressed {
+    background-color: rgba(39, 192, 107, 0.18);
+}
+
+QWidget[themeKey="order"] QPushButton[btnRole="primary"]:pressed { background-color: #1fa058; }
+QWidget[themeKey="check"] QPushButton[btnRole="primary"]:pressed { background-color: #c47a18; }
+QWidget[themeKey="chat"] QPushButton[btnRole="primary"]:pressed { background-color: #3d8fa8; }
+QWidget[themeKey="dwg"] QPushButton[btnRole="primary"]:pressed { background-color: #6b4bc4; }
+
+QWidget[themeKey="order"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(39, 192, 107, 0.18); }
+QWidget[themeKey="check"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(241, 145, 52, 0.18); }
+QWidget[themeKey="chat"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(83, 178, 207, 0.18); }
+QWidget[themeKey="dwg"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(132, 94, 237, 0.18); }
+
+QPushButton[btnRole="toggle"]:pressed {
+    background-color: #0f1520;
+}
+
+QPushButton[btnRole="toggle"][toggleActive="true"]:pressed {
+    background-color: #167044;
+}
+
+QPushButton[btnRole="settingsNav"]:pressed {
+    background-color: #151c28;
+}
+
+QPushButton[btnRole="fail"]:pressed {
+    background-color: #c44848;
+}
+
+/* ── 消息框 ── */
+QMessageBox QPushButton:pressed {
+    background-color: #151c28;
+    border-color: #3a4558;
+}
+
+QMessageBox QPushButton:default:pressed {
+    background-color: #122a45;
+    border-color: #1858c4;
+}

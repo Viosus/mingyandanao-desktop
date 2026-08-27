@@ -1,0 +1,156 @@
+"""订单域数据契约（pydantic）。字段命名以 CONVENTIONS.md 名册为唯一真值源。
+
+覆盖业务单据链：客户料单(XLS) → 带价料单 → 加工承揽合同(XLS) → 生产任务单(ReportServer.pdf)。
+体例参照 D:\\Glass Agents\\schemas\\ ：契约只描述形状，不做业务校验（校验在 bll/check）。
+金额/面积等数值保留源文件原值，不在契约层四舍五入。
+"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+
+class MaterialLine(BaseModel):
+    """料单明细行（一行一种玻璃编号）。"""
+
+    seq: int | None = None
+    glass_no: str = ""                    # 玻璃编号（=任务单"楼层编号"）；后缀 J=异形/飞边
+    product_config: str = ""              # 玻璃配置原文（客户写法）
+    color_no: str = ""                    # 厂家色号（如"见封样"）
+    width_mm: float | None = None
+    height_mm: float | None = None
+    qty: int | None = None                # 数量（块/片）
+    piece_area_m2: float | None = None
+    total_area_m2: float | None = None
+    unit_price: float | None = None       # 敏感字段；提料单-分单无此列
+    drawing_no: str = ""                  # 玻璃加工图编号（BLJG-xxx；DWG 连接键）
+    frame_drawing_no: str = ""            # 副框加工图编号（FKJG-xxx；"-"=无副框）
+    remark: str = ""
+
+
+class MaterialSheet(BaseModel):
+    """料单的一个工作表（如"1-玻璃单"、"2-南楼首层玻璃单"）。"""
+
+    sheet_name: str = ""
+    project_name: str = ""
+    lines: list[MaterialLine] = Field(default_factory=list)
+    total_qty: int | None = None          # 表内"总计"行数量
+    total_area_m2: float | None = None    # 表内"总计"行面积
+    notes: list[str] = Field(default_factory=list)   # 表尾备注（如"待现场复尺、尺寸无误后方可下单!"）
+
+
+class MaterialList(BaseModel):
+    """一份料单文件（可能多表）。has_price 区分带价版与下车间分单版。"""
+
+    source_file: str = ""
+    project_name: str = ""
+    has_price: bool = False
+    sheets: list[MaterialSheet] = Field(default_factory=list)
+
+
+class ContractPriceRow(BaseModel):
+    """合同价档行：按"产品配置 + 尺寸档"汇总（不逐片）。"""
+
+    product_config: str = ""
+    size_tier: str = ""                   # 如"6米以内具体尺寸见料单"
+    area_m2: float | None = None
+    unit_price: float | None = None
+    amount: float | None = None
+
+
+class ContractExtraRow(BaseModel):
+    """合同附加计费行（粘附框按米、切边按个等）。"""
+
+    name: str = ""                        # 如"粘附框共计 156.55 米"
+    qty: float | None = None
+    unit: str = ""                        # 米/个
+    unit_price: float | None = None
+    amount: float | None = None
+
+
+class Contract(BaseModel):
+    """加工承揽合同（供方开出，客户签章回传）。"""
+
+    source_file: str = ""
+    contract_no: str = ""
+    supplier: str = ""
+    customer: str = ""
+    project_name: str = ""
+    order_date: str = ""                  # ISO YYYY-MM-DD；解析不出则空串（如实缺省）
+    delivery_date: str = ""
+    pickup_method: str = ""               # 自提/代办运输
+    price_rows: list[ContractPriceRow] = Field(default_factory=list)
+    extra_rows: list[ContractExtraRow] = Field(default_factory=list)
+    total_area_m2: float | None = None
+    total_amount: float | None = None
+    deposit: float | None = None          # 定金
+    balance_due: float | None = None      # 提(送)货前应结算货款
+    requirements_text: str = ""           # 右上角"加工要求"大文本块原文
+    terms_text: str = ""                  # 标准条款原文
+
+
+class TaskLine(BaseModel):
+    """生产任务单明细行。"""
+
+    seq: int | None = None                # 订序（排产序号，不一定升序）
+    glass_no: str = ""                    # 楼层编号（=料单"玻璃编号"）
+    width_mm: float | None = None
+    height_mm: float | None = None
+    qty: int | None = None
+    area_m2: float | None = None          # ㎡/片，2 位小数
+    perimeter_m: float | None = None      # m/片，2 位小数
+    process_req: str = ""                 # 行级"加工要求"列（中空/夹胶/图号：XXX/弯钢参数…）
+    flow_card: str = ""                   # 流程卡号（001 / 001,002）
+
+
+class TaskSheet(BaseModel):
+    """生产任务单（ReportServer.pdf 的一页；ERP 录入格式）。"""
+
+    source_file: str = ""
+    page_no: int | None = None            # 在 PDF 中的页码（1 起）
+    task_no: str = ""                     # JX+yyMMdd+nnn.分单序
+    quality_grade: str = ""               # A/B/C/D
+    customer: str = ""
+    project_name: str = ""                # ⚠ ERP 字段过短，长项目名会被截断
+    salesman: str = ""
+    order_date: str = ""
+    delivery_date: str = ""
+    packaging: str = ""                   # 单头"包装方式"枚举（与备注"包装："行需交叉核对）
+    product_name: str = ""                # 产品名称（厂内规范式配置串；折行需拼接）
+    process_flow: list[str] = Field(default_factory=list)   # 工序序列（顺序恒定，包装最后）
+    remark_raw: str = ""                  # "加工要求/备注"块合并原文（已按续行规则拼行）
+    delivery_address: str = ""
+    rack_person: str = ""                 # 分架人
+    printer: str = ""                     # 打印人
+    lines: list[TaskLine] = Field(default_factory=list)
+    total_qty: int | None = None
+    total_area_m2: float | None = None
+    total_perimeter_m: float | None = None
+
+
+class RemarkEntry(BaseModel):
+    """备注块拆出的一条：工序前缀（归一后）+ 正文。前缀为空 = 全局说明行。"""
+
+    process: str = ""                     # 归一后工序名（切割/磨边/…/注）；"" = 全局行
+    process_raw: str = ""                 # 原始前缀（夹胶/镀膜/成品标签…）
+    text: str = ""                        # 正文（不含前缀，续行已拼接）
+
+
+class CheckFinding(BaseModel):
+    """核对发现：如实呈现，缺值标「未提供」，不编数。"""
+
+    rule_id: str = ""
+    severity: str = "error"               # error / warning / info
+    message: str = ""                     # 给运营部看的人话
+    expected: str = ""
+    actual: str = ""
+    where: str = ""                       # 出处（文件/表/行/单号）
+
+
+class CheckReport(BaseModel):
+    """一次核对运行的结果。"""
+
+    findings: list[CheckFinding] = Field(default_factory=list)
+    checked_rules: list[str] = Field(default_factory=list)
+    passed: bool = True                   # 无 error 级发现
+    summary: str = ""

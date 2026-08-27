@@ -1,0 +1,127 @@
+# 跨文件核对规则配置模板：复制为 config/check_rules.yaml 后由运营部按现场调整（真配置不进 git）。
+# 每次核对现读（不缓存），改完即生效。
+#
+# 每条规则三类键：
+#   enabled  — 开关；false 则整条规则不跑（也不进 checked_rules）
+#   severity — 违规发现的级别：error（拦截，导致 passed=False）/ warning（提醒）
+#   其余     — 容差数字与词表（铁律：数字/词表禁写死在 Python 里，全在本文件）
+# 输入缺件（如没有合同）时对应规则产出 severity=info 的「未提供，无法核对」发现，
+# 该 info 级别是固定口径，不受本处 severity 影响。
+
+rules:
+
+  # 料单表尾备注含"复尺"字样 → 置顶提醒（闸门条件：现场复尺后方可下单）
+  rescale-gate:
+    enabled: true
+    severity: warning
+    keywords:
+      - 复尺
+
+  # 面积公式：单件面积 = 宽×高/1e6；行总面积 = 单件×数量
+  area-formula:
+    enabled: true
+    severity: error
+    material_piece_tol: 0.001   # 料单单件面积容差（㎡；料单 3 位小数口径）
+    task_piece_tol: 0.01        # 任务单单件面积容差（㎡；ERP 2 位小数口径）
+    line_total_tol: 0.01        # 行总面积（单件×数量）容差（㎡）
+
+  # 周长公式（任务单专有）：周长 = round(2×(宽+高)/1000, 2)
+  perimeter-formula:
+    enabled: true
+    severity: error
+    tol: 0.02                   # 周长容差（m）
+
+  # 合同 × 带价料单：价档面积对账 + 合同金额自洽
+  contract-vs-material:
+    enabled: true
+    severity: error
+    area_tol: 0.01              # 合同价档面积 vs 带价料单按单价分组的总面积 容差（㎡）
+    amount_tol: 1               # 金额自洽容差（元）：Σ价档+Σ附加 vs 合计；定金+余款 vs 合计
+
+  # 任务单 工艺流程 ↔ 备注条目 双向一致（流程→备注 用 remark_slots 的 flow_to_remark 映射）
+  flow-remark-consistency:
+    enabled: true
+    severity: warning
+    # 正向检查（流程有工序→备注须有条目）只对下列备注前缀执行：
+    # 380 页实测，切割/磨边/打孔/钢化/包装 等常规工序的备注行经常省略，全查会刷屏；
+    # 而彩釉/中空/均质/夹层/粘副框 缺备注即缺生产参数，必须要求。
+    forward_required:
+      - 彩釉
+      - 中空
+      - 均质
+      - 夹层
+      - 粘副框
+    # 反向检查豁免：备注里这些前缀条目没有流程工序对应，不据此报"流程缺工序"
+    reverse_exempt:
+      - 膜系
+      - 标签
+      - 注
+      - U槽
+
+  # 产品名称关键词 → 工艺流程须含所列工序之一（列表任一命中即通过）
+  config-flow-consistency:
+    enabled: true
+    severity: error
+    keyword_flow:
+      "(结)": [中空, 外协中空]
+      "（结）": [中空, 外协中空]
+      "PVB": [夹层合片, 外协夹胶, 夹层下架]
+      "SGP": [夹层合片, 外协夹胶, 夹层下架]
+      "彩釉": [彩釉]
+      "钢化": [钢化, 外协钢化]
+      "均质": [均质]
+    # 工序主链顺序（上游豁免用）：客户带料/半成品接续加工时流程从中段开始
+    # （如「中空,包装」「粘副框,包装」），首工序之前的上游工序要求一律豁免——
+    # 玻璃在进厂前已完成上游加工，产品名称仍描述完整配置属正常。
+    flow_order:
+      - 切割
+      - 切边
+      - 磨边
+      - 打孔
+      - 彩釉
+      - 钢化
+      - 均质
+      - 夹层合片
+      - 夹层下架
+      - 中空
+      - 粘副框
+      - 包装
+
+  # 单头"包装方式" ↔ 备注"包装："条 不得矛盾
+  packaging-consistency:
+    enabled: true
+    severity: error
+    # 互斥词组：单头与备注各自命中同组词、且命中词无交集 → 判矛盾
+    conflict_groups:
+      - [木箱, 铁架]
+
+  # 客户来料：备注含"玻璃由客户提供"语义时，工艺流程不应含下列工序。
+  # 触发词用正则且限定玻璃/原片语境——380 页实测，"客户提供"多说的是
+  # 标签/釉料/油墨/附框/毛细管/珍珠棉等辅料，不能一刀切当来料（2026-08-26 踩坑）。
+  incoming-material:
+    enabled: true
+    severity: error
+    trigger_patterns:
+      - 客户带料
+      - 客户来料
+      - 来料切磨
+      - "客户(提供|来料|自带)[^，。；\\n]{0,14}(玻璃|原片)"
+      - "客户(提供|来料)切"
+    forbidden_flow:
+      - 切割
+
+  # 任务单行"加工要求"引用的 图号：XXX 须存在于料单 drawing_no / frame_drawing_no。
+  # scope: matched —— 只核对与料单关联得上的任务单（任务单楼层编号能在料单玻璃编号里
+  # 找到才算关联）；全厂任务单混库时拿别的工程的图号来对本工程料单纯属噪声。
+  # 改成 all 则不看关联全部核对。
+  drawing-ref:
+    enabled: true
+    severity: error
+    scope: matched
+
+  # 片数对账：Σ料单片数 == Σ关联任务单片数（scope 同 drawing-ref）。
+  # 分批下单时两侧天然不等会误报，请按现场情况保持 warning 提醒级或直接关闭。
+  qty-reconcile:
+    enabled: true
+    severity: warning
+    scope: matched

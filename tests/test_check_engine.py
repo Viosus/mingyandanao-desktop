@@ -1,0 +1,608 @@
+"""跨文件核对引擎测试：手工构造小型 fixture 模型，逐条规则「应报／应过」+ 缺件场景。
+
+不依赖真实样例文件、不 import 任何解析器（可能尚不存在）；
+容差与词表从 config/check_rules.example.yaml 现读（同时校验 YAML 结构本身）。
+"""
+
+from __future__ import annotations
+
+import copy
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bll.check.engine import CheckContext, run_checks          # noqa: E402
+from bll.check.rules import RULES                              # noqa: E402
+from schemas.order import (                                    # noqa: E402
+    Contract,
+    ContractExtraRow,
+    ContractPriceRow,
+    MaterialLine,
+    MaterialList,
+    MaterialSheet,
+    TaskLine,
+    TaskSheet,
+)
+
+
+def _cfg() -> dict:
+    with open(ROOT / "config" / "check_rules.example.yaml", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+CFG = _cfg()
+
+
+def _params(rule_id: str) -> dict:
+    return CFG["rules"][rule_id]
+
+
+def _run_rule(rule_id: str, ctx: CheckContext):
+    return RULES[rule_id](ctx, _params(rule_id))
+
+
+# ------------------------------------------------------------------ fixture 工厂
+
+def make_material(lines: list[MaterialLine], *, has_price: bool = False,
+                  notes: list[str] | None = None, sheet_name: str = "1-玻璃单") -> MaterialList:
+    return MaterialList(
+        source_file="某项目玻璃单.xls",
+        project_name="某项目",
+        has_price=has_price,
+        sheets=[MaterialSheet(sheet_name=sheet_name, lines=lines, notes=notes or [])],
+    )
+
+
+def make_task(lines: list[TaskLine] | None = None, *, flow: list[str] | None = None,
+              remark: str = "", product_name: str = "", packaging: str = "",
+              task_no: str = "JX260801004.1") -> TaskSheet:
+    return TaskSheet(
+        source_file="ReportServer.pdf",
+        task_no=task_no,
+        product_name=product_name,
+        packaging=packaging,
+        process_flow=flow or [],
+        remark_raw=remark,
+        lines=lines or [],
+    )
+
+
+def good_material_line(**kw) -> MaterialLine:
+    base = dict(seq=1, glass_no="1-1", width_mm=1000.0, height_mm=2000.0, qty=2,
+                piece_area_m2=2.000, total_area_m2=4.000, unit_price=100.0,
+                drawing_no="BLJG-001", frame_drawing_no="-")
+    base.update(kw)
+    return MaterialLine(**base)
+
+
+def good_task_line(**kw) -> TaskLine:
+    base = dict(seq=1, glass_no="1-1", width_mm=1000.0, height_mm=2000.0, qty=2,
+                area_m2=2.00, perimeter_m=6.00, process_req="图号：BLJG-001")
+    base.update(kw)
+    return TaskLine(**base)
+
+
+def full_pass_context() -> CheckContext:
+    """一套三单自洽的完整场景：所有规则都应零发现。"""
+    material = make_material(
+        [
+            good_material_line(),
+            good_material_line(seq=2, glass_no="1-2", width_mm=500.0, height_mm=1000.0,
+                               qty=3, piece_area_m2=0.500, total_area_m2=1.500,
+                               drawing_no="BLJG-002"),
+        ],
+        has_price=True,
+    )
+    contract = Contract(
+        source_file="加工承揽合同.xls",
+        contract_no="20260814051-1",
+        price_rows=[ContractPriceRow(product_config="6钢化白玻", size_tier="6米以内",
+                                     area_m2=5.5, unit_price=100.0, amount=550.0)],
+        extra_rows=[ContractExtraRow(name="粘附框共计 10 米", qty=10.0, unit="米",
+                                     unit_price=5.0, amount=50.0)],
+        total_area_m2=5.5,
+        total_amount=600.0,
+        deposit=300.0,
+        balance_due=300.0,
+    )
+    task = make_task(
+        [
+            good_task_line(),
+            good_task_line(seq=2, glass_no="1-2", width_mm=500.0, height_mm=1000.0,
+                           qty=3, area_m2=0.50, perimeter_m=3.00, process_req="图号：BLJG-002"),
+        ],
+        flow=["切割", "磨边", "钢化", "包装"],
+        remark="切割：见图纸\n磨边：精磨边\n钢化：4-5个应力斑\n包装：木箱包装",
+        product_name="6钢化白玻",
+        packaging="木箱",
+    )
+    return CheckContext(contract=contract, material_lists=[material], task_sheets=[task])
+
+
+# ------------------------------------------------------------------ 1 rescale-gate
+
+def test_rescale_gate_reports_note():
+    ctx = CheckContext(material_lists=[make_material(
+        [good_material_line()], notes=["待现场复尺、尺寸无误后方可下单!"])])
+    findings = _run_rule("rescale-gate", ctx)
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.severity == "warning"
+    assert "复尺" in f.message and "下单" in f.message
+    assert "1-玻璃单" in f.where
+
+
+def test_rescale_gate_passes_without_keyword():
+    ctx = CheckContext(material_lists=[make_material(
+        [good_material_line()], notes=["下单前请确认颜色封样"])])
+    assert _run_rule("rescale-gate", ctx) == []
+
+
+def test_rescale_gate_missing_material_is_info():
+    findings = _run_rule("rescale-gate", CheckContext())
+    assert len(findings) == 1
+    assert findings[0].severity == "info"
+    assert "未提供" in findings[0].message
+
+
+# ------------------------------------------------------------------ 2 area-formula
+
+def test_area_formula_pass():
+    ctx = full_pass_context()
+    assert _run_rule("area-formula", ctx) == []
+
+
+def test_area_formula_material_piece_mismatch():
+    # 1000×2000 应为 2.000㎡，写 2.005（差 0.005 > 料单容差 0.001）
+    ctx = CheckContext(material_lists=[make_material(
+        [good_material_line(piece_area_m2=2.005, total_area_m2=4.010)])])
+    findings = _run_rule("area-formula", ctx)
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.severity == "error"
+    assert f.expected == "2.000" and f.actual == "2.005"
+    assert "玻璃编号 1-1" in f.where
+
+
+def test_area_formula_line_total_mismatch():
+    # 2.000×2 应为 4.000，写 4.5
+    ctx = CheckContext(material_lists=[make_material(
+        [good_material_line(total_area_m2=4.5)])])
+    findings = _run_rule("area-formula", ctx)
+    assert len(findings) == 1
+    assert "单件×数量" in findings[0].message
+    assert findings[0].expected == "4.000"
+
+
+def test_area_formula_task_two_decimal_tolerance():
+    # 1234×2345 = 2.89373㎡：写 2.89（2 位小数口径）应过；写 2.95 应报
+    ok = make_task([good_task_line(width_mm=1234.0, height_mm=2345.0,
+                                   area_m2=2.89, perimeter_m=7.16)])
+    assert _run_rule("area-formula", CheckContext(task_sheets=[ok])) == []
+    bad = make_task([good_task_line(width_mm=1234.0, height_mm=2345.0,
+                                    area_m2=2.95, perimeter_m=7.16)])
+    findings = _run_rule("area-formula", CheckContext(task_sheets=[bad]))
+    assert len(findings) == 1
+    assert "任务单 JX260801004.1" in findings[0].where
+
+
+def test_area_formula_missing_both_is_info():
+    findings = _run_rule("area-formula", CheckContext())
+    assert [f.severity for f in findings] == ["info"]
+    assert "未提供" in findings[0].message
+
+
+# ------------------------------------------------------------------ 3 perimeter-formula
+
+def test_perimeter_pass_within_tolerance():
+    # 2×(1000+2000)/1000 = 6.00；写 6.01（差 0.01 ≤ 0.02）应过
+    ctx = CheckContext(task_sheets=[make_task([good_task_line(perimeter_m=6.01)])])
+    assert _run_rule("perimeter-formula", ctx) == []
+
+
+def test_perimeter_mismatch_reports():
+    ctx = CheckContext(task_sheets=[make_task([good_task_line(perimeter_m=6.10)])])
+    findings = _run_rule("perimeter-formula", ctx)
+    assert len(findings) == 1
+    assert findings[0].expected == "6.00" and findings[0].actual == "6.1"
+    assert findings[0].severity == "error"
+
+
+def test_perimeter_missing_task_is_info():
+    findings = _run_rule("perimeter-formula", CheckContext())
+    assert [f.severity for f in findings] == ["info"]
+
+
+# ------------------------------------------------------------------ 4 contract-vs-material
+
+def test_contract_vs_material_pass():
+    assert _run_rule("contract-vs-material", full_pass_context()) == []
+
+
+def test_contract_price_tier_area_mismatch():
+    ctx = full_pass_context()
+    ctx.contract.price_rows[0].area_m2 = 9.5   # 料单同价合计 5.5
+    findings = _run_rule("contract-vs-material", ctx)
+    assert len(findings) == 1
+    assert findings[0].severity == "error"
+    assert "面积对不上" in findings[0].message
+    assert "合同 20260814051-1" in findings[0].where
+
+
+def test_contract_price_tier_not_found_in_material():
+    ctx = full_pass_context()
+    ctx.contract.price_rows.append(ContractPriceRow(
+        product_config="8钢化", area_m2=3.0, unit_price=120.0, amount=360.0))
+    ctx.contract.total_amount = 960.0
+    ctx.contract.deposit = 480.0
+    ctx.contract.balance_due = 480.0
+    findings = _run_rule("contract-vs-material", ctx)
+    assert len(findings) == 1
+    assert "找不到同单价" in findings[0].message
+
+
+def test_contract_total_amount_mismatch():
+    ctx = full_pass_context()
+    ctx.contract.total_amount = 700.0   # 550+50=600；定金余款也随之对不上
+    findings = _run_rule("contract-vs-material", ctx)
+    assert len(findings) == 2
+    assert any("金额不自洽" in f.message for f in findings)
+    assert any("定金" in f.message for f in findings)
+
+
+def test_contract_deposit_balance_mismatch():
+    ctx = full_pass_context()
+    ctx.contract.balance_due = 250.0    # 300+250=550 ≠ 600
+    findings = _run_rule("contract-vs-material", ctx)
+    assert len(findings) == 1
+    assert "定金＋余款" in findings[0].message
+
+
+def test_contract_missing_is_info():
+    findings = _run_rule("contract-vs-material", CheckContext())
+    assert len(findings) == 1
+    assert findings[0].severity == "info"
+    assert "合同未提供" in findings[0].message
+    assert findings[0].actual == "未提供"
+
+
+def test_contract_present_but_no_priced_material_is_info():
+    ctx = full_pass_context()
+    ctx.material_lists = []
+    findings = _run_rule("contract-vs-material", ctx)
+    infos = [f for f in findings if f.severity == "info"]
+    assert len(infos) == 1
+    assert "带价料单未提供" in infos[0].message
+
+
+# ------------------------------------------------------------------ 5 flow-remark-consistency
+
+def test_flow_remark_pass():
+    assert _run_rule("flow-remark-consistency", full_pass_context()) == []
+
+
+def test_flow_remark_forward_missing_entry():
+    """正向检查只对 forward_required 里的前缀（中空等参数性工序）执行。"""
+    task = make_task(flow=["切割", "中空", "包装"],
+                     remark="切割：见图纸\n包装：木箱包装")
+    findings = _run_rule("flow-remark-consistency", CheckContext(task_sheets=[task]))
+    assert len(findings) == 1
+    assert "「中空」" in findings[0].message and "备注" in findings[0].message
+    assert findings[0].severity == "warning"
+
+
+def test_flow_remark_forward_skips_common_steps():
+    """切割/磨边/钢化等常规工序缺备注行不报（380 页实测经常整行省略）。"""
+    task = make_task(flow=["切割", "磨边", "钢化", "包装"], remark="包装：铁架、裸片")
+    assert _run_rule("flow-remark-consistency", CheckContext(task_sheets=[task])) == []
+
+
+def test_flow_remark_reverse_uses_subsheet_group_union():
+    """分单共享备注块：备注条目在同订单另一分单的流程里有对应工序时不报。"""
+    remark = "彩釉：信号白满版彩釉；\n包装：铁架、裸片"
+    t1 = make_task(flow=["切割", "磨边", "钢化", "包装"], remark=remark, task_no="JX260802001.1")
+    t2 = make_task(flow=["切割", "彩釉", "钢化", "包装"], remark=remark, task_no="JX260802001.2")
+    findings = _run_rule("flow-remark-consistency", CheckContext(task_sheets=[t1, t2]))
+    assert findings == []
+
+
+def test_flow_remark_reverse_still_reports_when_whole_group_lacks_step():
+    """整个分单组都没有该工序时照报（真缺）。"""
+    remark = "彩釉：信号白满版彩釉；"
+    t1 = make_task(flow=["切割", "钢化", "包装"], remark=remark, task_no="JX260802002.1")
+    t2 = make_task(flow=["切割", "包装"], remark=remark, task_no="JX260802002.2")
+    findings = _run_rule("flow-remark-consistency", CheckContext(task_sheets=[t1, t2]))
+    assert len(findings) == 2  # 两张分单各报一次
+    assert all("彩釉" in f.message for f in findings)
+
+
+def test_flow_remark_reverse_missing_step():
+    task = make_task(flow=["切割", "包装"],
+                     remark="切割：见图纸\n中空：12A 暖边\n包装：木箱包装")
+    findings = _run_rule("flow-remark-consistency", CheckContext(task_sheets=[task]))
+    assert len(findings) == 1
+    assert "「中空：」" in findings[0].message and "流程缺少" in findings[0].message
+
+
+def test_flow_remark_exempt_prefixes_not_reverse_checked():
+    # 膜系/标签/注 无流程对应，不参与反向检查
+    task = make_task(flow=["切割", "包装"],
+                     remark="切割：见图纸\n膜系：AE1054\n标签：出口标\n注：轻拿轻放\n包装：木箱包装")
+    assert _run_rule("flow-remark-consistency", CheckContext(task_sheets=[task])) == []
+
+
+def test_flow_remark_missing_task_is_info():
+    findings = _run_rule("flow-remark-consistency", CheckContext())
+    assert [f.severity for f in findings] == ["info"]
+
+
+# ------------------------------------------------------------------ 6 config-flow-consistency
+
+def test_config_flow_pass():
+    task = make_task(flow=["切割", "钢化", "中空", "包装"],
+                     product_name="6钢化+12A+6钢化(结)")
+    assert _run_rule("config-flow-consistency", CheckContext(task_sheets=[task])) == []
+
+
+def test_config_flow_pvb_requires_lamination():
+    task = make_task(flow=["切割", "钢化", "包装"],
+                     product_name="6钢化+1.52PVB+6钢化")
+    findings = _run_rule("config-flow-consistency", CheckContext(task_sheets=[task]))
+    assert len(findings) == 1
+    assert "「PVB」" in findings[0].message and "夹层合片" in findings[0].message
+    assert findings[0].severity == "error"
+
+
+def test_config_flow_insulated_requires_hollow():
+    task = make_task(flow=["切割", "钢化", "包装"], product_name="6钢化+12A+6钢化(结)")
+    findings = _run_rule("config-flow-consistency", CheckContext(task_sheets=[task]))
+    assert len(findings) == 1
+    assert "「(结)」" in findings[0].message and "中空" in findings[0].message
+
+
+def test_config_flow_outsourced_step_accepted():
+    # 外协钢化 也算满足"钢化"要求（YAML 列表任一命中）
+    task = make_task(flow=["切割", "外协钢化", "包装"], product_name="6钢化白玻")
+    assert _run_rule("config-flow-consistency", CheckContext(task_sheets=[task])) == []
+
+
+def test_config_flow_missing_task_is_info():
+    findings = _run_rule("config-flow-consistency", CheckContext())
+    assert [f.severity for f in findings] == ["info"]
+
+
+def test_config_flow_upstream_exempt_for_midchain_flow():
+    """客户带料接续加工（流程从中段开始）：首工序之前的上游要求豁免。
+
+    「中空,包装」的钢化/夹层/彩釉全在上游（玻璃进厂前已加工完），不报；
+    但(结)→中空 在链上且流程已含中空，照常通过。
+    """
+    task = make_task(flow=["中空", "包装"],
+                     product_name="12mm超白Low-e钢化+16Ar暖边(结)+12mm超白钢化")
+    assert _run_rule("config-flow-consistency", CheckContext(task_sheets=[task])) == []
+
+
+def test_config_flow_upstream_exempt_still_checks_downstream():
+    """流程从钢化起：上游彩釉豁免，但下游(结)→中空缺失照报。"""
+    task = make_task(flow=["钢化", "包装"], product_name="6彩釉钢化+12A+6钢化(结)")
+    findings = _run_rule("config-flow-consistency", CheckContext(task_sheets=[task]))
+    assert len(findings) == 1
+    assert "「(结)」" in findings[0].message
+
+
+# ------------------------------------------------------------------ 7 packaging-consistency
+
+def test_packaging_pass_same_word():
+    task = make_task(packaging="木箱", remark="包装：木箱包装出口托")
+    assert _run_rule("packaging-consistency", CheckContext(task_sheets=[task])) == []
+
+
+def test_packaging_conflict_reports():
+    task = make_task(packaging="木箱", remark="包装：铁架立放")
+    findings = _run_rule("packaging-consistency", CheckContext(task_sheets=[task]))
+    assert len(findings) == 1
+    assert "矛盾" in findings[0].message
+    assert "木箱" in findings[0].message and "铁架" in findings[0].message
+    assert findings[0].severity == "error"
+
+
+def test_packaging_no_remark_entry_no_check():
+    task = make_task(packaging="木箱", remark="注：轻拿轻放")
+    assert _run_rule("packaging-consistency", CheckContext(task_sheets=[task])) == []
+
+
+def test_packaging_missing_task_is_info():
+    findings = _run_rule("packaging-consistency", CheckContext())
+    assert [f.severity for f in findings] == ["info"]
+
+
+# ------------------------------------------------------------------ 8 incoming-material
+
+def test_incoming_material_conflict_reports():
+    task = make_task(flow=["切割", "钢化", "包装"],
+                     remark="注：客户带料，尺寸以来料为准")
+    findings = _run_rule("incoming-material", CheckContext(task_sheets=[task]))
+    assert len(findings) == 1
+    assert "客户带料" in findings[0].message and "切割" in findings[0].message
+    assert findings[0].severity == "error"
+
+
+def test_incoming_material_pass_without_cutting():
+    task = make_task(flow=["钢化", "包装"], remark="注：客户提供原片")
+    assert _run_rule("incoming-material", CheckContext(task_sheets=[task])) == []
+
+
+def test_incoming_material_pass_without_keyword():
+    task = make_task(flow=["切割", "钢化", "包装"], remark="注：轻拿轻放")
+    assert _run_rule("incoming-material", CheckContext(task_sheets=[task])) == []
+
+
+def test_incoming_material_missing_task_is_info():
+    findings = _run_rule("incoming-material", CheckContext())
+    assert [f.severity for f in findings] == ["info"]
+
+
+def test_incoming_material_accessory_phrases_not_triggered():
+    """辅料由客户提供（标签/釉料/附框/毛细管等）≠ 玻璃来料，不触发（2026-08-26 踩坑口径）。"""
+    for remark in (
+        "标签：成品标签客户提供，贴在室外面右下角。",
+        "彩釉：局部满釉，见图纸，釉料由客户提供（CY12C7039Y）",
+        "中空：粘附框见图纸，附框由客户提供；",
+        "注：毛细管由客户提供。",
+    ):
+        task = make_task(flow=["切割", "钢化", "包装"], remark=remark)
+        assert _run_rule("incoming-material", CheckContext(task_sheets=[task])) == [], remark
+
+
+def test_incoming_material_glass_context_triggers():
+    """「客户提供…玻璃/原片」限定语境命中。"""
+    task = make_task(flow=["切割", "打孔", "包装"],
+                     remark="切割：客户提供切磨好的玻璃；破损自负")
+    findings = _run_rule("incoming-material", CheckContext(task_sheets=[task]))
+    assert len(findings) == 1
+    assert "切割" in findings[0].message
+
+
+# ------------------------------------------------------------------ 9 drawing-ref
+
+def test_drawing_ref_pass():
+    assert _run_rule("drawing-ref", full_pass_context()) == []
+
+
+def test_drawing_ref_feibian_prefix_and_frame_drawing():
+    # "飞边图号：XXX"写法也认；副框图号也算存在
+    material = make_material([good_material_line(frame_drawing_no="FKJG-007")])
+    task = make_task([good_task_line(process_req="飞边图号：FKJG-007")])
+    ctx = CheckContext(material_lists=[material], task_sheets=[task])
+    assert _run_rule("drawing-ref", ctx) == []
+
+
+def test_drawing_ref_not_found_reports():
+    """关联得上的任务单（楼层编号在料单里）引用未知图号 → 报错。"""
+    material = make_material([good_material_line()])
+    task = make_task([good_task_line(glass_no="1-1", process_req="中空；图号：BLJG-999")])
+    findings = _run_rule("drawing-ref", CheckContext(material_lists=[material], task_sheets=[task]))
+    assert len(findings) == 1
+    assert "BLJG-999" in findings[0].message
+    assert "楼层编号 1-1" in findings[0].where
+    assert findings[0].severity == "error"
+
+
+def test_drawing_ref_unmatched_sheets_is_info():
+    """scope=matched：任务单与料单关联不上（编号对不上）→ 单条 info，不逐图号报错。"""
+    material = make_material([good_material_line()])
+    task = make_task([good_task_line(glass_no="别的工程-05", process_req="图号：JG-YB-05")])
+    findings = _run_rule("drawing-ref", CheckContext(material_lists=[material], task_sheets=[task]))
+    assert [f.severity for f in findings] == ["info"]
+    assert "关联不上" in findings[0].message
+
+
+def test_drawing_ref_glassno_decor_stripped_for_matching():
+    """楼层编号带「·1孔」「，直梯」修饰时剥掉再关联。"""
+    material = make_material([good_material_line()])
+    task = make_task([good_task_line(glass_no="1-1·1孔", process_req="图号：BLJG-001")])
+    assert _run_rule("drawing-ref", CheckContext(material_lists=[material], task_sheets=[task])) == []
+
+
+def test_drawing_ref_no_reference_no_findings():
+    material = make_material([good_material_line()])
+    task = make_task([good_task_line(process_req="中空合片")])
+    assert _run_rule("drawing-ref", CheckContext(material_lists=[material], task_sheets=[task])) == []
+
+
+def test_drawing_ref_refs_but_no_material_is_info():
+    task = make_task([good_task_line(process_req="图号：BLJG-001")])
+    findings = _run_rule("drawing-ref", CheckContext(task_sheets=[task]))
+    assert [f.severity for f in findings] == ["info"]
+    assert "料单未提供" in findings[0].message
+
+
+# ------------------------------------------------------------------ 10 qty-reconcile
+
+def test_qty_reconcile_pass():
+    assert _run_rule("qty-reconcile", full_pass_context()) == []
+
+
+def test_qty_reconcile_mismatch_is_warning():
+    material = make_material([good_material_line(qty=10)])
+    task = make_task([good_task_line(qty=8)])
+    findings = _run_rule("qty-reconcile", CheckContext(material_lists=[material], task_sheets=[task]))
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.severity == "warning"
+    assert f.expected == "10" and f.actual == "8"
+    assert "分批" in f.message
+
+
+def test_qty_reconcile_one_side_missing_is_info():
+    material = make_material([good_material_line()])
+    findings = _run_rule("qty-reconcile", CheckContext(material_lists=[material]))
+    assert [f.severity for f in findings] == ["info"]
+
+
+# ------------------------------------------------------------------ 引擎整体
+
+def test_run_checks_all_pass():
+    report = run_checks(full_pass_context(), CFG)
+    assert report.findings == []
+    assert report.passed is True
+    assert report.checked_rules == list(RULES)
+    assert report.summary == "核对 10 条规则，全部通过。"
+
+
+def test_run_checks_counts_and_passed_flag():
+    ctx = full_pass_context()
+    ctx.task_sheets[0].lines[0].area_m2 = 2.50   # 任务单单件面积错 → error（不影响合同对账）
+    ctx.task_sheets[0].lines[0].qty = 1          # 片数 5 vs 4 → warning
+    report = run_checks(ctx, CFG)
+    assert report.passed is False
+    errors = [f for f in report.findings if f.severity == "error"]
+    warnings = [f for f in report.findings if f.severity == "warning"]
+    assert len(errors) == 1 and errors[0].rule_id == "area-formula"
+    assert len(warnings) == 1 and warnings[0].rule_id == "qty-reconcile"
+    assert "1 处错误" in report.summary and "1 处提醒" in report.summary
+
+
+def test_run_checks_missing_contract_info_does_not_fail():
+    ctx = full_pass_context()
+    ctx.contract = None
+    report = run_checks(ctx, CFG)
+    assert report.passed is True    # info 不拦截
+    infos = [f for f in report.findings if f.severity == "info"]
+    assert len(infos) == 1
+    assert infos[0].rule_id == "contract-vs-material"
+    assert "未提供" in infos[0].message
+    assert "1 处说明" in report.summary
+
+
+def test_run_checks_disabled_rule_skipped():
+    cfg = copy.deepcopy(CFG)
+    cfg["rules"]["qty-reconcile"]["enabled"] = False
+    material = make_material([good_material_line(qty=10)])
+    task = make_task([good_task_line(qty=8)],
+                     flow=["切割", "包装"], remark="切割：见图纸\n包装：木箱包装")
+    report = run_checks(CheckContext(material_lists=[material], task_sheets=[task]), cfg)
+    assert "qty-reconcile" not in report.checked_rules
+    assert all(f.rule_id != "qty-reconcile" for f in report.findings)
+
+
+def test_run_checks_rescale_gate_findings_come_first():
+    ctx = full_pass_context()
+    ctx.material_lists[0].sheets[0].notes = ["待现场复尺、尺寸无误后方可下单!"]
+    ctx.task_sheets[0].lines[0].perimeter_m = 9.99   # 制造一个 error
+    report = run_checks(ctx, CFG)
+    assert report.findings[0].rule_id == "rescale-gate"
+    assert report.passed is False
+
+
+def test_run_checks_default_config_from_yaml():
+    # rules_cfg=None 时现读 load_check_rules()（回落 example.yaml），应可正常跑通
+    report = run_checks(CheckContext())
+    assert report.passed is True
+    assert set(report.checked_rules) == set(RULES)
+    assert all(f.severity == "info" for f in report.findings)

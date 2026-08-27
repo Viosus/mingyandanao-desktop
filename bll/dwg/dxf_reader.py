@@ -1,0 +1,288 @@
+"""DXF 图纸读取：用 ezdxf 把 DXF 抽成 schemas.dwg.DrawingDoc（文字/块/图层/图号）。
+
+定位：
+- 图纸侧的「只读」入口。上层（图号关联、AI 工具、图纸预览页）只认 DrawingDoc 一种结构，
+  不关心源文件是 DXF 直读还是 ODA 转出来的（见 schemas/dwg.py 头部口径）。
+- 本模块**不做 DWG→DXF 转换**（那是 CAD 通道模块的事）。read_drawing() 碰到 DWG 时
+  如实返回一份只带版本号/缩略图的 DrawingDoc + 一条 warnings，绝不猜图里有什么（铁律 3）。
+
+口径：
+- 坐标取图纸单位原值，不换算（玻璃加工图惯例是 mm）。
+- MTEXT 用 ezdxf 的 plain_text() 取纯文本，`\\H2.5x;` `\\C1;` `{}` 这类格式码全部剥掉；
+  换行统一成 \\n（原始 `\\P` 由 ezdxf 转换）。
+- DIMENSION 只在**有覆盖文本**时记一条 TextEntity；没有覆盖文本说明数字由 CAD 按几何量算，
+  我们既读不到也不许编（铁律 3）——直接跳过。
+- ATTRIB（块属性）一鸭两吃：既进所属 BlockRef.attributes（tag→value），
+  也各自作为一条 TextEntity(kind='ATTRIB') 进 texts，这样"找图号"只扫 texts 一处就够。
+- entity_counts 统计的是 modelspace 顶层实体的 dxftype()；ATTRIB 挂在 INSERT 下面不是顶层实体，
+  所以计数里只会看到 INSERT，不会看到 ATTRIB —— 这是有意的，别改成两头都算。
+- 抽不到的字段留 schema 默认值（空串 / None），不填占位数字。
+
+踩坑（2026-08-27）：
+1. ezdxf 的 `entity.dxf.get(key, default)` 对**该实体类型不支持的属性名**会直接抛
+   DXFAttributeError（不是返回 default），所以取值一律走 _attr() 包一层 try。
+2. add_linear_dim 造出来的 DIMENSION，`dxf.text` 实测就是字面量 `'<>'`（hasattr 也是 True），
+   `'<>'` 是"用测量值"的占位符不是真文本，必须排除；单个空格 `' '` 在 CAD 里是"隐藏标注文字"，
+   同样不是内容，也排除。
+3. 中文路径：ezdxf.readfile 内部用 stdlib open，路径本身没问题；但 DXF 里的中文编码
+   要靠文件头 $DWGCODEPAGE，交给 ezdxf 处理，我们不自己解码。
+4. DWG 是二进制、魔数 AC10xx，喂给 ezdxf 会报一堆结构错；这里提前拦掉给中文人话（铁律 6）。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from pathlib import Path
+
+from bll.dwg.thumbnails import extract_dwg_thumbnail
+from bll.parsers.registry import detect_format, dwg_version
+from schemas.dwg import BlockRef, DrawingDoc, TextEntity
+
+log = logging.getLogger(__name__)
+
+# ── 图号识别 ──────────────────────────────────────────────────────────────
+# 真实样例：BLJG-201 / FKJG-108J / TBLJG-18 / JG-YBBL-NQ-05 / GL01a-01 / BL-JG-01。
+# 共性提炼（宽松但不误收纯尺寸数字）：
+#   ① 字母打头，首段长度 ≥2（挡掉剖切符 C-C、轴号 A-1）；
+#   ② 至少含一个 '-' 分段；
+#   ③ 整串至少有一位数字（挡掉 Low-E、TYPE-A 这类非图号词）；
+#   ④ 两端不能紧邻字母数字；右边不能跟 ".数字"（挡掉 SGP-1.52 这种配置里的小数）。
+DRAWING_NO_RE = re.compile(
+    r"(?<![0-9A-Za-z])"
+    r"(?=[0-9A-Za-z-]*[0-9])"
+    r"[A-Za-z][0-9A-Za-z]+"
+    r"(?:-[0-9A-Za-z]+)+"
+    r"(?![0-9A-Za-z])(?!\.[0-9])"
+)
+
+# "图号：XXX" 明写法（任务单加工要求列的写法）。有标签兜底，token 规则可以放宽到单段，
+# 但仍要求含字母——纯数字是尺寸不是图号。
+LABELED_DRAWING_NO_RE = re.compile(
+    r"图\s*号\s*[:：]?\s*([0-9A-Za-z][0-9A-Za-z_/\-]*)"
+)
+
+# DIMENSION 的 dxf.text 取这些值时代表"没有覆盖文本"
+_DIM_NO_OVERRIDE = frozenset({"", "<>", " "})
+
+_DWG_NEEDS_CONVERT = "DWG 需先转 DXF（见设置页 CAD 通道），本次未读取图内文字"
+
+
+def read_dxf(path: str | Path) -> DrawingDoc:
+    """读一个 DXF 文件，返回 DrawingDoc。
+
+    文件不存在 / 不是 DXF / 结构损坏 一律抛 ValueError，message 是中文人话（铁律 6）。
+    """
+    p = Path(path)
+    _assert_readable_dxf(p)
+
+    import ezdxf
+    from ezdxf.lldxf.const import DXFError
+
+    try:
+        doc = ezdxf.readfile(str(p))
+    except (DXFError, UnicodeDecodeError, OSError) as exc:
+        log.exception("ezdxf 打开 DXF 失败：%s", p)
+        raise ValueError("这个文件不是有效的 DXF 图纸") from exc
+
+    out = DrawingDoc(
+        source_file=str(p),
+        source_format="dxf",
+        dxf_version=str(getattr(doc, "dxfversion", "") or ""),
+        channel="dxf",
+        layers=[layer.dxf.name for layer in doc.layers],
+    )
+
+    msp = doc.modelspace()
+    for entity in msp:
+        dxftype = entity.dxftype()
+        out.entity_counts[dxftype] = out.entity_counts.get(dxftype, 0) + 1
+        if dxftype == "TEXT":
+            out.texts.append(_text_entity(entity))
+        elif dxftype == "MTEXT":
+            out.texts.append(_mtext_entity(entity))
+        elif dxftype == "INSERT":
+            block, attrib_texts = _block_ref(entity)
+            out.blocks.append(block)
+            out.texts.extend(attrib_texts)
+        elif dxftype == "DIMENSION":
+            dim_text = _dimension_entity(entity)
+            if dim_text is not None:
+                out.texts.append(dim_text)
+
+    out.drawing_nos = extract_drawing_nos(t.text for t in out.texts)
+    return out
+
+
+def read_drawing(path: str | Path, thumbnail_dir: str | Path | None = None) -> DrawingDoc:
+    """按格式分发：DXF 走 read_dxf；DWG 不转换，只返回版本号/缩略图 + 一条 warnings。
+
+    thumbnail_dir 给了才抽 DWG 内嵌缩略图落盘（避免在调用方没要求时乱写文件）；
+    抽不到就留空 thumbnail_path，不报错。
+    """
+    p = Path(path)
+    if not p.is_file():
+        raise ValueError(f"找不到这个图纸文件：{p}")
+
+    if detect_format(p) != "dwg":
+        return read_dxf(p)
+
+    out = DrawingDoc(
+        source_file=str(p),
+        source_format="dwg",
+        dwg_version=dwg_version(p),
+        warnings=[_DWG_NEEDS_CONVERT],
+    )
+    if thumbnail_dir is not None:
+        saved = extract_dwg_thumbnail(p, Path(thumbnail_dir) / f"{p.stem}.png")
+        if saved:
+            out.thumbnail_path = saved
+        else:
+            out.warnings.append("这张 DWG 里没有可用的内嵌缩略图")
+    return out
+
+
+def extract_drawing_nos(texts) -> list[str]:
+    """从一堆文字里识别图号，去重保序（同一条文字内按出现位置先后）。"""
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in texts:
+        if not raw:
+            continue
+        # 全角连字符/冒号归一，否则"图号－BLJG-201"这类写法漏识
+        line = str(raw).replace("－", "-").replace("—", "-").replace("–", "-")
+        hits: list[tuple[int, str]] = []
+        for m in LABELED_DRAWING_NO_RE.finditer(line):
+            value = m.group(1).strip("-_/")
+            if value and re.search(r"[A-Za-z]", value):   # 纯数字是尺寸，不是图号
+                hits.append((m.start(1), value))
+        for m in DRAWING_NO_RE.finditer(line):
+            hits.append((m.start(), m.group(0)))
+        for _pos, value in sorted(hits, key=lambda h: h[0]):
+            if value not in seen:
+                seen.add(value)
+                result.append(value)
+    return result
+
+
+# ── 内部：实体 → schema ───────────────────────────────────────────────────
+
+
+def _text_entity(entity) -> TextEntity:
+    x, y = _point(entity, "insert")
+    return TextEntity(
+        text=str(_attr(entity, "text", "") or ""),
+        layer=str(_attr(entity, "layer", "") or ""),
+        x=x,
+        y=y,
+        height=_number(entity, "height"),
+        kind="TEXT",
+    )
+
+
+def _mtext_entity(entity) -> TextEntity:
+    try:
+        text = entity.plain_text()          # 剥掉 \H \C {} 等格式码
+    except Exception:  # noqa: BLE001 - 畸形 MTEXT 退回原文，总比丢内容强
+        log.exception("MTEXT plain_text() 失败，退回原始 .text")
+        text = str(getattr(entity, "text", "") or "")
+    x, y = _point(entity, "insert")
+    return TextEntity(
+        text=text,
+        layer=str(_attr(entity, "layer", "") or ""),
+        x=x,
+        y=y,
+        height=_number(entity, "char_height"),
+        kind="MTEXT",
+    )
+
+
+def _block_ref(entity) -> tuple[BlockRef, list[TextEntity]]:
+    """INSERT → (BlockRef, 该块所有 ATTRIB 对应的 TextEntity 列表)。"""
+    name = str(_attr(entity, "name", "") or "")
+    x, y = _point(entity, "insert")
+    block = BlockRef(name=name, layer=str(_attr(entity, "layer", "") or ""), x=x, y=y)
+
+    texts: list[TextEntity] = []
+    for attrib in getattr(entity, "attribs", ()) or ():
+        tag = str(_attr(attrib, "tag", "") or "")
+        value = str(_attr(attrib, "text", "") or "")
+        if tag:
+            block.attributes[tag] = value
+        ax, ay = _point(attrib, "insert")
+        texts.append(
+            TextEntity(
+                text=value,
+                layer=str(_attr(attrib, "layer", "") or ""),
+                x=ax,
+                y=ay,
+                height=_number(attrib, "height"),
+                kind="ATTRIB",
+                block_name=name,
+                tag=tag,
+            )
+        )
+    return block, texts
+
+
+def _dimension_entity(entity) -> TextEntity | None:
+    """只收有覆盖文本的标注；'<>'（用测量值）和 ' '（隐藏）都不算内容 → 返回 None。"""
+    text = str(_attr(entity, "text", "") or "")
+    if text in _DIM_NO_OVERRIDE:
+        return None
+    x, y = _point(entity, "text_midpoint")
+    if x is None:
+        x, y = _point(entity, "defpoint")
+    return TextEntity(
+        text=text,
+        layer=str(_attr(entity, "layer", "") or ""),
+        x=x,
+        y=y,
+        kind="DIMENSION",
+    )
+
+
+# ── 内部：ezdxf 取值兜底 ──────────────────────────────────────────────────
+
+
+def _attr(entity, key: str, default=None):
+    """安全取 DXF 属性：属性名对该实体不合法时 ezdxf 会抛异常（踩坑 1），这里统一吞掉。"""
+    try:
+        value = entity.dxf.get(key, default)
+    except Exception:  # noqa: BLE001 - ezdxf 抛 DXFAttributeError/DXFValueError 等多种
+        return default
+    return default if value is None else value
+
+
+def _number(entity, key: str) -> float | None:
+    value = _attr(entity, key)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _point(entity, key: str) -> tuple[float | None, float | None]:
+    value = _attr(entity, key)
+    if value is None:
+        return None, None
+    try:
+        return float(value[0]), float(value[1])
+    except (TypeError, ValueError, IndexError):
+        return None, None
+
+
+def _assert_readable_dxf(p: Path) -> None:
+    """DXF 前置校验，不合格抛中文人话的 ValueError。"""
+    if not p.is_file():
+        raise ValueError(f"找不到这个图纸文件：{p}")
+    try:
+        with p.open("rb") as f:
+            head = f.read(512)
+    except OSError as exc:
+        log.exception("读图纸文件失败：%s", p)
+        raise ValueError("这个图纸文件打不开，请确认文件没被占用或损坏") from exc
+    if head.startswith(b"AC10"):
+        raise ValueError("这是 DWG 图纸，不能直接当 DXF 读；请先转成 DXF（见设置页 CAD 通道）")
+    if not head.strip():
+        raise ValueError("这个文件是空的，不是有效的 DXF 图纸")

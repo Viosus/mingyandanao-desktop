@@ -1,0 +1,28 @@
+# 大模型配置模板：复制为 config/llm.yaml 后填 key（llm.yaml 不进 git）。
+#
+# ⚠ 数据口径（2026-08-26 用户拍板留档）：
+#   订单内容（含客户名、单价等商业信息）允许直接发送给下述国内大模型 API，
+#   仅发送当轮对话所需的最小数据；key 存本机配置文件，不入库不上传。
+#   此授权仅覆盖本项目（明之言ERPF系统），沿用 AnnotationApp 的上云留档惯例。
+
+# mock: true 时全程不联网，返回固定演示样例（pytest / 离线演示用）
+mock: true
+
+# 文本模型（OpenAI 兼容 /chat/completions）
+text:
+  provider: deepseek
+  base_url: "https://api.deepseek.com"
+  model: "deepseek-chat"
+  api_key: "TODO(plant)"
+
+# 视觉模型（扫描件/图片抽取；阿里云百炼 OpenAI 兼容模式）
+vision:
+  provider: dashscope
+  base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  model: "qwen-vl-max"
+  api_key: "TODO(plant)"
+
+# 请求参数
+request:
+  timeout_s: 120
+  max_retries: 3

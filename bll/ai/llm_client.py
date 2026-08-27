@@ -1,0 +1,374 @@
+"""大模型客户端：OpenAI 兼容 /chat/completions，支持流式（SSE）与工具调用（tools）。
+
+⚠ 云端调用说明：本文件包含对 DeepSeek / 阿里 dashscope API 的联网调用。
+订单内容（含客户名、单价等商业信息）允许直接发送给上述两家国内大模型 API——
+2026-08-26 经用户明确拍板授权（留档于 config/llm.example.yaml 头部 ⚠ 块），
+仅发送当轮对话所需最小数据；API key 只在本机 config/llm.yaml，不入库不进 git。
+llm mock=true 时返回固定演示样例（不打网）：pytest 全程用 mock。
+
+设计移植自 D:\\AnnotationApp\\server\\deepseek_client.py（2026-07 生产验证）：
+报错人话层（异常类名/上游响应体只进日志）、双路由（文本 DeepSeek / 视觉 qwen-vl）、
+图片 data URI 压缩、落库快照去 base64、JSON 花括号平衡扫描。
+本文件新增：SSE 流式增量回调、OpenAI tools 工具调用（含流式下的 tool_calls 增量拼装）。
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+
+from bll.config import load_llm_config
+
+
+class LlmError(Exception):
+    """模型调用失败（网络/HTTP/配置缺失），message 为中文可展示文案。"""
+
+
+# ---------- 报错人话层：给用户看的话里不出现异常类名、上游 JSON、堆栈 ----------
+
+def _conn_error_text(exc: Exception, use_vision: bool) -> str:
+    name = exc.__class__.__name__.lower()
+    if "timeout" in name:
+        return ("模型响应超时了" + ("（看图比较慢）" if use_vision else "")
+                + "，请稍后重试" + ("，或少放几张图片" if use_vision else ""))
+    if "connect" in name or "network" in name or "proxy" in name:
+        return "连不上模型服务，请检查网络后重试"
+    return "调用模型时网络出错，请稍后重试"
+
+
+def _http_error_text(status: int) -> str:
+    if status in (401, 403):
+        return "模型服务拒绝访问（API key 可能失效），请检查 config/llm.yaml"
+    if status == 429:
+        return "模型服务当前繁忙（调用太频繁），请稍等片刻再试"
+    if status in (402, 413):
+        return "模型服务暂不受理本次请求（额度或内容过大），请检查账户额度"
+    if 500 <= status < 600:
+        return "模型服务暂时故障，请稍后重试"
+    return f"模型服务未能处理本次请求（{status}），请稍后重试"
+
+
+# ---------- 配置路由 ----------
+
+def _pick_backend(cfg: dict, use_vision: bool) -> tuple[str, str, str, float]:
+    """(base_url, model, api_key, timeout_s)。视觉走 vision 段（看图慢，独立超时）。"""
+    section = cfg.get("vision" if use_vision else "text") or {}
+    req = cfg.get("request") or {}
+    timeout_s = float(req.get("timeout_s", 120))
+    if use_vision:
+        timeout_s = max(timeout_s, 90.0)
+    return (
+        str(section.get("base_url") or "").rstrip("/"),
+        str(section.get("model") or ""),
+        str(section.get("api_key") or ""),
+        timeout_s,
+    )
+
+
+def llm_ready(cfg: dict | None = None, *, use_vision: bool = False) -> bool:
+    """后端是否可用（mock 视为可用，便于全流程联调）。"""
+    cfg = cfg if cfg is not None else load_llm_config()
+    if cfg.get("mock"):
+        return True
+    _, model, key, _ = _pick_backend(cfg, use_vision)
+    return bool(model) and bool(key) and not key.startswith("TODO")
+
+
+# ---------- 结果结构 ----------
+
+@dataclass
+class ToolCall:
+    """一次工具调用请求（模型发起）。arguments 为原始 JSON 字符串，解析由调用方做。"""
+
+    call_id: str
+    name: str
+    arguments: str
+
+
+@dataclass
+class ChatResult:
+    content: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    finish_reason: str = ""
+
+
+# ---------- mock ----------
+
+_MOCK_PREFIX = "【演示样例·mock 模式】"
+
+
+def _mock_result(messages: list[dict], stream_cb) -> ChatResult:
+    """mock 固定样例：复读最后一条用户消息的前 40 字，标注演示身份，绝不出数。"""
+    last_user = next(
+        (m for m in reversed(messages) if m.get("role") == "user"), {"content": ""}
+    )
+    content = last_user.get("content")
+    if isinstance(content, list):
+        content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    text = f"{_MOCK_PREFIX}已收到：{str(content)[:40]}。mock 模式不联网、不出真实数据。"
+    if stream_cb is not None:
+        for i in range(0, len(text), 8):
+            stream_cb(text[i:i + 8])
+    return ChatResult(content=text, finish_reason="stop")
+
+
+# ---------- 主调用 ----------
+
+def chat(
+    messages: list[dict],
+    *,
+    cfg: dict | None = None,
+    tools: list[dict] | None = None,
+    use_vision: bool = False,
+    json_mode: bool = False,
+    temperature: float = 0.2,
+    stream_cb=None,
+) -> ChatResult:
+    """调模型。stream_cb 非空则走 SSE 流式（每个文本增量回调一次）；
+    模型请求工具时 ChatResult.tool_calls 非空（流式下增量已拼装完整）。
+    mock 模式不打网返回演示样例。
+    """
+    cfg = cfg if cfg is not None else load_llm_config()
+    if cfg.get("mock"):
+        return _mock_result(messages, stream_cb)
+    base_url, model, api_key, timeout_s = _pick_backend(cfg, use_vision)
+    if not base_url or not model:
+        raise LlmError("模型服务未配置（config/llm.yaml 的 text/vision 段），请先完成配置")
+    if not api_key or api_key.startswith("TODO"):
+        which = "视觉模型（vision.api_key）" if use_vision else "文本模型（text.api_key）"
+        raise LlmError(f"{which} API key 未配置——请在 config/llm.yaml 里填写")
+
+    payload: dict = {"model": model, "messages": messages, "temperature": temperature}
+    if tools:
+        payload["tools"] = tools
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+
+    t0 = time.monotonic()
+    try:
+        if stream_cb is None:
+            return _post_once(base_url, api_key, payload, timeout_s, use_vision, t0)
+        return _post_stream(base_url, api_key, payload, timeout_s, use_vision, t0, stream_cb)
+    except httpx.HTTPError as e:
+        print(f"[llm] model={model} vision={use_vision} 耗时={time.monotonic() - t0:.1f}s"
+              f" 结果=连接失败:{e.__class__.__name__}", file=sys.stderr, flush=True)
+        raise LlmError(_conn_error_text(e, use_vision)) from e
+
+
+def _post_once(base_url: str, api_key: str, payload: dict, timeout_s: float,
+               use_vision: bool, t0: float) -> ChatResult:
+    resp = httpx.post(
+        base_url + "/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json=payload,
+        timeout=timeout_s,
+    )
+    print(f"[llm] model={payload['model']} vision={use_vision}"
+          f" 耗时={time.monotonic() - t0:.1f}s 状态={resp.status_code}",
+          file=sys.stderr, flush=True)
+    if resp.status_code != 200:
+        print(f"[llm] 上游非 200 响应体: {resp.text[:500]}", file=sys.stderr, flush=True)
+        raise LlmError(_http_error_text(resp.status_code))
+    try:
+        msg = resp.json()["choices"][0]
+        content = msg["message"].get("content") or ""
+        raw_calls = msg["message"].get("tool_calls") or []
+        calls = [
+            ToolCall(
+                call_id=str(c.get("id") or f"call_{i}"),
+                name=str((c.get("function") or {}).get("name") or ""),
+                arguments=str((c.get("function") or {}).get("arguments") or "{}"),
+            )
+            for i, c in enumerate(raw_calls)
+        ]
+        return ChatResult(content=content, tool_calls=calls,
+                          finish_reason=str(msg.get("finish_reason") or ""))
+    except (KeyError, IndexError, ValueError) as e:
+        print(f"[llm] 响应结构异常: {resp.text[:500]}", file=sys.stderr, flush=True)
+        raise LlmError("模型没有返回内容，请重试一次") from e
+
+
+def _post_stream(base_url: str, api_key: str, payload: dict, timeout_s: float,
+                 use_vision: bool, t0: float, stream_cb) -> ChatResult:
+    """SSE 流式：data: 行逐条解析；文本增量回调；tool_calls 按 index 增量拼装。"""
+    payload = dict(payload)
+    payload["stream"] = True
+    content_parts: list[str] = []
+    finish_reason = ""
+    # index → {"id":…, "name":…, "arguments": 累积串}
+    pending: dict[int, dict] = {}
+    with httpx.stream(
+        "POST",
+        base_url + "/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json=payload,
+        timeout=timeout_s,
+    ) as resp:
+        if resp.status_code != 200:
+            body = resp.read().decode("utf-8", errors="replace")
+            print(f"[llm] 流式上游非 200: {body[:500]}", file=sys.stderr, flush=True)
+            raise LlmError(_http_error_text(resp.status_code))
+        for line in resp.iter_lines():
+            if not line or not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except ValueError:
+                continue  # 心跳/坏行跳过，不因单行崩流
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            choice = choices[0]
+            delta = choice.get("delta") or {}
+            piece = delta.get("content")
+            if piece:
+                content_parts.append(piece)
+                stream_cb(piece)
+            for tc in delta.get("tool_calls") or []:
+                idx = int(tc.get("index") or 0)
+                slot = pending.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                if tc.get("id"):
+                    slot["id"] = str(tc["id"])
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    slot["name"] += str(fn["name"])
+                if fn.get("arguments"):
+                    slot["arguments"] += str(fn["arguments"])
+            if choice.get("finish_reason"):
+                finish_reason = str(choice["finish_reason"])
+    print(f"[llm] model={payload['model']} vision={use_vision} 流式"
+          f" 耗时={time.monotonic() - t0:.1f}s 完成={finish_reason or 'stop'}",
+          file=sys.stderr, flush=True)
+    calls = [
+        ToolCall(call_id=slot["id"] or f"call_{idx}", name=slot["name"],
+                 arguments=slot["arguments"] or "{}")
+        for idx, slot in sorted(pending.items())
+    ]
+    return ChatResult(content="".join(content_parts), tool_calls=calls,
+                      finish_reason=finish_reason or "stop")
+
+
+# ---------- 图片辅助（喂模型用压缩版；原图归档不动） ----------
+
+def image_data_uri(path: str, max_edge: int = 1280, quality: int = 85) -> str:
+    try:
+        data = Path(path).read_bytes()
+    except OSError as e:
+        raise LlmError(f"图片文件无法读取：{path}") from e
+    return bytes_image_data_uri(data, max_edge=max_edge, quality=quality)
+
+
+def bytes_image_data_uri(data: bytes, max_edge: int = 1280, quality: int = 85) -> str:
+    try:
+        from PIL import Image
+    except ImportError as e:
+        raise LlmError("未安装 pillow，无法处理图片（pip install pillow）") from e
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            # 先 thumbnail 再 convert：保住 JPEG DCT 缩放快路径（AnnotationApp 实测坑）
+            im.thumbnail((max_edge, max_edge))
+            im = im.convert("RGB")
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=quality)
+    except OSError as e:
+        raise LlmError("图片数据无法解析（格式损坏或非图片）") from e
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def attach_images(messages: list[dict], data_uris: list[str]) -> list[dict]:
+    """把图片段挂到最后一条 user 消息上（OpenAI 兼容多模态 content）。无图原样返回。"""
+    if not data_uris:
+        return messages
+    out = [dict(m) for m in messages]
+    for i in range(len(out) - 1, -1, -1):
+        if out[i].get("role") == "user":
+            text = out[i]["content"]
+            parts: list[dict] = [{"type": "text", "text": text}] if isinstance(text, str) else list(text)
+            parts.extend({"type": "image_url", "image_url": {"url": u}} for u in data_uris)
+            out[i] = {"role": "user", "content": parts}
+            break
+    return out
+
+
+def snapshot_messages(messages: list[dict]) -> list[dict]:
+    """落库快照：base64 图片段换占位文本（防库膨胀；原图在 files 表可追溯）。"""
+    out: list[dict] = []
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, list):
+            parts = []
+            n_img = 0
+            for p in content:
+                if isinstance(p, dict) and p.get("type") == "image_url":
+                    n_img += 1
+                    parts.append({"type": "text", "text": f"<图片{n_img}：base64 已略，原图见文件档案>"})
+                else:
+                    parts.append(p)
+            out.append({"role": m.get("role"), "content": parts})
+        else:
+            out.append(m)
+    return out
+
+
+# ---------- JSON 输出解析防线 ----------
+
+def scan_json_objects(text: str) -> list[dict]:
+    """按花括号深度扫出文本里每个平衡的 {...}（忽略字符串内括号）。
+
+    多段输出时贪婪正则会把多个对象拼成非法 JSON（AnnotationApp 实战 bug），
+    平衡扫描逐个取出，由调用方挑最像目标的那个。
+    """
+    out: list[dict] = []
+    depth = 0
+    start = -1
+    in_str = False
+    escape = False
+    for i, ch in enumerate(text):
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and start >= 0:
+                try:
+                    obj = json.loads(text[start:i + 1])
+                    if isinstance(obj, dict):
+                        out.append(obj)
+                except ValueError:
+                    pass
+                start = -1
+    return out
+
+
+def extract_json_object(text: str) -> dict | None:
+    """模型输出 → 单个 JSON 对象（剥代码围栏 → 直接解析 → 平衡扫描兜底）。失败返回 None。"""
+    cleaned = text.replace("```json", "").replace("```", "").strip()
+    try:
+        obj = json.loads(cleaned)
+        if isinstance(obj, dict):
+            return obj
+    except ValueError:
+        pass
+    candidates = scan_json_objects(cleaned)
+    return candidates[0] if candidates else None

@@ -1,0 +1,93 @@
+"""模型输出净化：剥 emoji 与 Markdown 记号，落实「UI 纯文字」铁律。
+
+为什么要在代码层做（2026-08-27 真实模型冒烟后加）：
+提示词里已明令禁 emoji/禁 Markdown，但真实模型（qwen-plus 实测）仍会输出
+「✅ **重点**」这类内容。界面是 PySide6 纯文本气泡，`**粗体**` 不会渲染成粗体，
+而是原样显示成星号，反而更难读。提示词管不住的，代码兜住——这是最后一道闸。
+
+口径：
+- 只删「格式记号」，不动任何文字内容：数字、单号、中文一个字都不改；
+- Markdown 只处理行内强调、标题井号、代码反引号、列表符号这几类**确定是格式**的写法，
+  不做完整 Markdown 解析——避免把正文里正常出现的星号/井号误删；
+- 表格分隔行（|---|---|）整行删掉，表格内容行把竖线换成中文顿号（保住数据）；
+- 流式输出场景按整段处理：分片阶段不净化（会切碎标记），最终 done 文本净化一次。
+"""
+
+from __future__ import annotations
+
+import re
+
+# emoji 与常见图形符号（含变体选择符、零宽连接符）
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"   # 各类图形/表情/物件
+    "\U0001F1E6-\U0001F1FF"   # 区域指示符（国旗）
+    "←-⇿"           # 箭头
+    "⌀-⏿"           # 技术符号（⌚⏰等）
+    "①-⓿"           # 带圈数字（①②，保留争议但工控界面不用）
+    "■-➿"           # 几何图形、杂项符号、装饰符（■●★✅❌⚠等）
+    "⬀-⯿"           # 杂项符号箭头
+    "️︎"            # 变体选择符
+    "‍"                  # 零宽连接符
+    "]+",
+    flags=re.UNICODE,
+)
+
+# 行首标题井号：# ~ ###### 后跟空格
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+", flags=re.MULTILINE)
+# 行首列表符号：- * + 后跟空格（保留缩进层级感，换成中文间隔号）
+_BULLET_RE = re.compile(r"^(\s*)[-*+]\s+", flags=re.MULTILINE)
+# 行内强调：**粗** __粗__ *斜* _斜_（成对才处理，避免误伤乘号/下划线命名）
+_BOLD_RE = re.compile(r"\*\*(.+?)\*\*|__(.+?)__", flags=re.DOTALL)
+_ITALIC_RE = re.compile(r"(?<![\w*])\*([^*\n]+?)\*(?![\w*])")
+# 代码：```块``` 与 `行内`
+_FENCE_RE = re.compile(r"```[a-zA-Z0-9_-]*\n?(.*?)```", flags=re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+?)`")
+# 表格分隔行：|---|:--:|
+_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$", flags=re.MULTILINE)
+# 水平分割线
+_HR_RE = re.compile(r"^\s*([-*_])\s*(?:\1\s*){2,}$", flags=re.MULTILINE)
+# 链接 [文字](地址) → 文字（地址）
+_LINK_RE = re.compile(r"\[([^\]\n]+)\]\(([^)\n]+)\)")
+
+
+def strip_emoji(text: str) -> str:
+    """删 emoji 与图形符号；顺手清掉因此产生的行首多余空格。"""
+    cleaned = _EMOJI_RE.sub("", text)
+    return re.sub(r"[ \t]{2,}", " ", cleaned)
+
+
+def strip_markdown(text: str) -> str:
+    """剥 Markdown 格式记号，保留全部文字内容。"""
+    out = _FENCE_RE.sub(lambda m: m.group(1), text)
+    out = _INLINE_CODE_RE.sub(lambda m: m.group(1), out)
+    out = _LINK_RE.sub(lambda m: f"{m.group(1)}（{m.group(2)}）", out)
+    out = _BOLD_RE.sub(lambda m: m.group(1) or m.group(2) or "", out)
+    out = _ITALIC_RE.sub(lambda m: m.group(1), out)
+    out = _HEADING_RE.sub("", out)
+    out = _HR_RE.sub("", out)
+    out = _TABLE_SEP_RE.sub("", out)
+    out = _BULLET_RE.sub(lambda m: f"{m.group(1)}· ", out)
+    # 表格内容行：竖线换顿号（保数据，去格式）
+    lines = []
+    for line in out.split("\n"):
+        stripped = line.strip()
+        if stripped.count("|") >= 2 and stripped.startswith("|"):
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            line = "　".join(c for c in cells if c)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def sanitize_reply(text: str) -> str:
+    """模型回复 → 可直接显示的纯文字（UI 纯文字铁律的最后一道闸）。
+
+    只去格式记号，不改任何文字与数字。空输入原样返回。
+    """
+    if not text:
+        return text
+    out = strip_markdown(text)
+    out = strip_emoji(out)
+    # 收敛连续空行（去掉标题/分割线后容易留下三连空行）
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()

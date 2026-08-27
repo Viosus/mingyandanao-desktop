@@ -1,0 +1,12 @@
+# 明之言ERPF系统 依赖（Python 3.14，venv：.venv）
+# 已于 2026-08-26 在 Python 3.14.6 全量验证可导入。
+PySide6
+pydantic
+PyYAML
+httpx
+openpyxl
+xlrd==1.2.0        # 老 .xls（OLE2+BIFF8，WPS 生成）；2.x 起砍掉了 xls 支持，必须 1.2.0
+pdfplumber         # PDF 文字层解析（MIT；不用 PyMuPDF，规避 AGPL）
+python-docx
+ezdxf              # DXF 读写；DWG 经 ODA File Converter 转换（路径见 config/dwg.yaml）
+pytest

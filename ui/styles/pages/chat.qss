@@ -1,0 +1,105 @@
+/* 对话页样式：气泡/工具卡/确认卡（工控绿黑口径，themeKey=chat 青色 #53B2CF 做强调） */
+
+#pageRoot[pageKey="chat"] #sessionPanel {
+    background-color: #0e131d;
+    border: 1px solid #232c3c;
+    border-radius: 3px;
+}
+
+#pageRoot[pageKey="chat"] #sessionPanel QListWidget {
+    background: transparent;
+    border: none;
+    font-size: 13px;
+}
+
+#pageRoot[pageKey="chat"] #sessionPanel QListWidget::item {
+    padding: 8px 10px;
+    border-bottom: 1px solid #161d2a;
+    color: #aab4c5;
+}
+
+#pageRoot[pageKey="chat"] #sessionPanel QListWidget::item:selected {
+    background-color: #18324f;
+    color: #e8edf4;
+}
+
+/* 用户气泡：右侧，青色左边线 */
+#chatUserBubble {
+    background-color: #0e1a2b;
+    border: 1px solid #2a3344;
+    border-right: 3px solid #53B2CF;
+    border-radius: 3px;
+}
+
+#chatUserBubble QLabel {
+    color: #e8edf4;
+    font-size: 14px;
+}
+
+/* 助手气泡：左侧卡片 */
+#chatAssistantBubble {
+    background-color: #111726;
+    border: 1px solid #232c3c;
+    border-radius: 3px;
+}
+
+#chatAssistantBubble QLabel {
+    color: #e8edf4;
+    font-size: 14px;
+}
+
+/* 工具调用卡：弱化的信息卡 */
+#toolCard {
+    background-color: #0b121d;
+    border: 1px solid #1c2433;
+    border-left: 3px solid #2a3344;
+    border-radius: 2px;
+}
+
+#toolCard QLabel[class="toolTitle"] {
+    color: #8b94a6;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#toolCard QLabel[class="toolBody"] {
+    color: #5b6577;
+    font-size: 12px;
+}
+
+/* 确认卡：橙色警示边（写操作闸门） */
+#confirmCard {
+    background-color: #171208;
+    border: 1px solid #6b4a12;
+    border-left: 3px solid #F19134;
+    border-radius: 3px;
+}
+
+#confirmCard QLabel[class="confirmTitle"] {
+    color: #F19134;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+#confirmCard QLabel[class="confirmBody"] {
+    color: #d6dde9;
+    font-size: 13px;
+}
+
+#confirmCard QLabel[class="confirmState"] {
+    color: #8b94a6;
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="chat"] #chatInput {
+    background-color: #0a0f18;
+    border: 1px solid #2a3344;
+    border-radius: 2px;
+    font-size: 14px;
+    padding: 6px 10px;
+}
+
+#pageRoot[pageKey="chat"] #chatHint {
+    color: #5b6577;
+    font-size: 12px;
+}

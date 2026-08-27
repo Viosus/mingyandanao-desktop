@@ -1,0 +1,153 @@
+"""订单页：订单/任务单总览表（读 SQLite，刷新按需连接）。
+
+M1 版：展示已入库的生产任务单列表与订单统计；导入入口是 tools/import_samples.py
+（CLI）或后续 M2 的 AI 对话 import_file 工具。价格字段本页不显示（敏感字段，
+按 CLAUDE.md 口径先一律隐藏，M4 接账号权限后放开给有权限角色）。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
+
+from activity._base import PageActivity
+from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+
+_COLUMNS = ("任务单号", "质量等级", "客户名称", "项目名称", "业务员", "制单日期", "交货日期", "数量", "面积㎡")
+
+
+class OrdersActivity(PageActivity):
+    page_key = "orders"
+    theme_key = "order"
+    page_title = "订单"
+
+    def _build(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(10)
+
+        head = QHBoxLayout()
+        title = QLabel(self.page_title)
+        title.setProperty("class", "pageTitle")
+        head.addWidget(title)
+        head.addStretch()
+        self._stats = QLabel("")
+        self._stats.setProperty("class", "infoText")
+        head.addWidget(self._stats)
+        refresh = QPushButton("刷新")
+        set_btn_role(refresh, "ghost")
+        refresh.clicked.connect(self.refresh)
+        head.addWidget(refresh)
+        export_plain = QPushButton("导出提料分单")
+        set_btn_role(export_plain, "ghost")
+        export_plain.setToolTip("下车间版：不含单价与金额")
+        export_plain.clicked.connect(lambda: self._export_material(with_price=False))
+        head.addWidget(export_plain)
+        self._export_priced_btn = QPushButton("导出带价料单")
+        set_btn_role(self._export_priced_btn, "ghost")
+        self._export_priced_btn.clicked.connect(lambda: self._export_material(with_price=True))
+        head.addWidget(self._export_priced_btn)
+        layout.addLayout(head)
+
+        self._table = QTableWidget(0, len(_COLUMNS))
+        self._table.setHorizontalHeaderLabels(_COLUMNS)
+        self._table.verticalHeader().setVisible(False)
+        self._table.setAlternatingRowColors(True)
+        self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._table.horizontalHeader().setStretchLastSection(True)
+        mark_table(self._table)
+        layout.addWidget(self._table, stretch=1)
+
+        self._hint = QLabel("尚未加载数据。点「刷新」读取数据库。")
+        self._hint.setProperty("class", "infoText")
+        layout.addWidget(self._hint)
+        wire_button_cursors(self)
+
+    def refresh(self) -> None:
+        try:
+            from bll.store import db, stores
+
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            rows = conn.execute(
+                "SELECT task_no, quality_grade, customer, project_name, salesman,"
+                " order_date, delivery_date, total_qty, total_area_m2"
+                " FROM task_sheets ORDER BY task_no"
+            ).fetchall()
+            self._stats.setText(stores.order_stats_text(conn))
+        finally:
+            conn.close()
+
+        self._table.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            values = (
+                row["task_no"], row["quality_grade"], row["customer"],
+                row["project_name"], row["salesman"], row["order_date"],
+                row["delivery_date"],
+                "" if row["total_qty"] is None else str(row["total_qty"]),
+                "" if row["total_area_m2"] is None else f"{row['total_area_m2']:.2f}",
+            )
+            for c, value in enumerate(values):
+                self._table.setItem(r, c, QTableWidgetItem(str(value)))
+        self._table.resizeColumnsToContents()
+        self._hint.setText(f"共 {len(rows)} 张任务单。" if rows else "数据库为空。先用 tools/import_samples.py 导入样例。")
+        self._sync_price_permission()
+
+    def _sync_price_permission(self) -> None:
+        """无看价权限时不隐藏按钮，而是禁用并在标题后缀标注（公司文案惯例）。"""
+        allowed = True
+        try:
+            from bll.auth.service import can_see_price
+
+            allowed = can_see_price()
+        except ImportError:
+            allowed = True  # 账号模块未就绪 → 单机模式缺省可见
+        btn = getattr(self, "_export_priced_btn", None)
+        if btn is None:
+            return
+        btn.setEnabled(allowed)
+        btn.setText("导出带价料单" if allowed else "导出带价料单（无权限）")
+
+    def _export_material(self, *, with_price: bool) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        from ui.styles.loader import apply_message_box_style
+
+        try:
+            from bll.exports import export_material_list
+            from bll.store import db
+
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            path = export_material_list(conn, with_price=with_price)
+        except ValueError as exc:
+            self._hint.setText(str(exc))
+            return
+        except OSError as exc:
+            self._hint.setText(f"导出文件写不出去：{exc}")
+            return
+        finally:
+            conn.close()
+
+        kind = "带单价料单" if with_price else "提料分单（下车间版，不含价格）"
+        msg = f"已导出{kind}：{path}"
+        self._hint.setText(msg)
+        box = QMessageBox(self)
+        box.setWindowTitle("导出完成")
+        box.setText(msg)
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.button(QMessageBox.StandardButton.Ok).setText("知道了")
+        apply_message_box_style(box)
+        box.exec()

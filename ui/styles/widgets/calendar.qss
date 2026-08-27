@@ -1,0 +1,35 @@
+/* 日期弹出日历（Popup QCalendarWidget）：深色主题，Windows 下常需单独 setStyleSheet */
+
+QCalendarWidget {
+    background-color: #1a2332;
+    color: #E8EEF7;
+}
+
+QCalendarWidget QWidget {
+    alternate-background-color: #1a2332;
+}
+
+QCalendarWidget QAbstractItemView {
+    background-color: #1a2332;
+    color: #E8EEF7;
+    selection-background-color: #2f6fed;
+    selection-color: #ffffff;
+    outline: none;
+}
+
+QCalendarWidget QToolButton {
+    color: #E8EEF7;
+    background-color: transparent;
+    font-weight: 600;
+}
+
+QCalendarWidget QSpinBox {
+    color: #E8EEF7;
+    background-color: #243044;
+    selection-background-color: #2f6fed;
+}
+
+QCalendarWidget QMenu {
+    background-color: #1a2332;
+    color: #E8EEF7;
+}

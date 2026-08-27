@@ -1,0 +1,75 @@
+"""对话工作线程：ChatService 跑在 QThread，事件经信号发回主线程（界面不僵）。
+
+一轮 = 一个 ChatTurnWorker。写操作确认流程：
+  worker 发 confirm_required 信号并结束（服务返回挂起的 TurnState，存在 worker.state）；
+  UI 弹确认卡片 → 用户点确认/取消 → 用 ChatResumeWorker(state, approved) 继续。
+本线程不碰任何 Qt 控件（AnnotationApp worker 范式）。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QThread, Signal
+
+from bll.ai.chat_service import ChatService, TurnState
+
+
+class _BaseChatWorker(QThread):
+    chunk = Signal(str)
+    tool_call = Signal(dict)
+    tool_result = Signal(dict)
+    confirm_required = Signal(dict)
+    done = Signal(str)
+    error = Signal(str)
+
+    def __init__(self, service: ChatService, parent=None) -> None:
+        super().__init__(parent)
+        self._service = service
+        self.state: TurnState | None = None
+
+    def _on_event(self, kind: str, payload) -> None:
+        if kind == "chunk":
+            self.chunk.emit(str(payload))
+        elif kind == "tool_call":
+            self.tool_call.emit(dict(payload))
+        elif kind == "tool_result":
+            self.tool_result.emit(dict(payload))
+        elif kind == "confirm_required":
+            self.confirm_required.emit(dict(payload))
+        elif kind == "done":
+            self.done.emit(str(payload))
+        elif kind == "error":
+            self.error.emit(str(payload))
+
+
+class ChatTurnWorker(_BaseChatWorker):
+    """发起一轮对话。"""
+
+    def __init__(self, service: ChatService, session_id: int, user_text: str, parent=None) -> None:
+        super().__init__(service, parent)
+        self._session_id = session_id
+        self._user_text = user_text
+
+    def run(self) -> None:  # noqa: D102
+        try:
+            self.state = self._service.run_turn(self._session_id, self._user_text, self._on_event)
+        except Exception as e:  # noqa: BLE001 - 兜底：异常进日志，界面给人话
+            import sys
+            print(f"[chat] 轮次异常: {e!r}", file=sys.stderr, flush=True)
+            self.error.emit("对话处理出错了，请重试；若反复出现请联系管理员")
+
+
+class ChatResumeWorker(_BaseChatWorker):
+    """确认卡片回程：执行/取消挂起的写操作并继续本轮。"""
+
+    def __init__(self, service: ChatService, state: TurnState, approved: bool, parent=None) -> None:
+        super().__init__(service, parent)
+        self._resume_state = state
+        self._approved = approved
+
+    def run(self) -> None:  # noqa: D102
+        try:
+            self.state = self._service.resume(self._resume_state, self._approved, self._on_event)
+        except Exception as e:  # noqa: BLE001
+            import sys
+            print(f"[chat] 确认回程异常: {e!r}", file=sys.stderr, flush=True)
+            self.error.emit("操作执行出错了，请重试；若反复出现请联系管理员")
