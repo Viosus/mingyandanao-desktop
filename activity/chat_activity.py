@@ -1,15 +1,22 @@
-"""对话页：会话列表 + 消息流（流式气泡/工具卡/确认卡）+ 输入区。
+"""对话页：Claude 式文档流 + 会话侧栏 + 底部输入区。
 
-交互参考 Claude（工具调用透明、写操作确认、流式输出），视觉走工控绿黑。
+版式（2026-08-27 按 Claude 界面范式重做，见 ui/widgets/chat_bubbles.py 头部口径）：
+- 消息流内容居中限宽，不拉满屏幕——一行 60-75 汉字最易读；
+- 助手消息无背景直接落在页面上，用户消息是带青左线的浅块；
+- 工具调用折叠成一行，想查再展开（过程透明但不喧宾夺主）；
+- **Enter 发送、Shift+Enter 换行**（跟 Claude 一致；旧版是 Ctrl+Enter）；
+- 输入框随内容长高（1-8 行），生成中变「停止」。
+
 对话内核在 bll/ai/chat_service.py（QThread 包装 bll/ai/stream.py），本页只做界面。
-llm mock=true（缺省模板配置）时全流程可离线演示。
+llm mock=true 时全流程可离线演示。
 """
 
 from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -26,8 +33,19 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from bll.ai.chat_service import ChatService, TurnState
 from bll.ai.stream import ChatResumeWorker, ChatTurnWorker
-from ui.styles.loader import set_btn_role, wire_button_cursors
-from ui.widgets.chat_bubbles import ConfirmCard, MessageBubble, ToolCard
+from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
+from ui.widgets.chat_bubbles import (
+    CONTENT_MAX_WIDTH,
+    ConfirmCard,
+    EmptyHint,
+    MessageBlock,
+    NoticeLine,
+    ToolStrip,
+)
+
+_INPUT_MIN_H = 44
+_INPUT_MAX_H = 168        # 约 8 行，再多就滚动
+_MESSAGE_SPACING = 18     # 消息间距：Claude 的呼吸感靠这个
 
 
 class ChatActivity(PageActivity):
@@ -39,67 +57,142 @@ class ChatActivity(PageActivity):
         self._service: ChatService | None = None
         self._session_id: int | None = None
         self._worker: ChatTurnWorker | ChatResumeWorker | None = None
-        self._current_bubble: MessageBubble | None = None
+        self._current_block: MessageBlock | None = None
         self._pending_state: TurnState | None = None
         self._last_confirm_card: ConfirmCard | None = None
         self._session_titled = False
+        self._empty_hint: EmptyHint | None = None
+        self._live_tools: dict[str, ToolStrip] = {}
 
         root = QHBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(10)
-
-        # 左：会话列表
-        panel = QFrame()
-        panel.setObjectName("sessionPanel")
-        panel.setFixedWidth(210)
-        pv = QVBoxLayout(panel)
-        pv.setContentsMargins(8, 8, 8, 8)
-        pv.setSpacing(6)
-        new_btn = QPushButton("新会话")
-        set_btn_role(new_btn, "outline")
-        new_btn.clicked.connect(self._new_session)
-        pv.addWidget(new_btn)
-        self._session_list = QListWidget()
-        self._session_list.itemClicked.connect(self._on_session_clicked)
-        pv.addWidget(self._session_list, stretch=1)
-        root.addWidget(panel)
-
-        # 右：消息流 + 输入
-        right = QVBoxLayout()
-        right.setSpacing(8)
-
-        self._scroll = QScrollArea()
-        self._scroll.setWidgetResizable(True)
-        container = QWidget()
-        self._messages = QVBoxLayout(container)
-        self._messages.setContentsMargins(4, 4, 12, 4)
-        self._messages.setSpacing(8)
-        self._messages.addStretch()
-        self._scroll.setWidget(container)
-        right.addWidget(self._scroll, stretch=1)
-
-        self._input = QPlainTextEdit()
-        self._input.setObjectName("chatInput")
-        self._input.setPlaceholderText("问订单、跑核对、查话术、记录事项……（Ctrl+Enter 发送）")
-        self._input.setFixedHeight(72)
-        right.addWidget(self._input)
-
-        input_row = QHBoxLayout()
-        self._hint = QLabel("")
-        self._hint.setObjectName("chatHint")
-        input_row.addWidget(self._hint)
-        input_row.addStretch()
-        self._send_btn = QPushButton("发送")
-        set_btn_role(self._send_btn, "primary")
-        self._send_btn.clicked.connect(self._send)
-        input_row.addWidget(self._send_btn)
-        right.addLayout(input_row)
-
-        root.addLayout(right, stretch=1)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self._build_sidebar())
+        root.addWidget(self._build_main(), stretch=1)
         wire_button_cursors(self)
         self._input.installEventFilter(self)
 
-    # ---- 懒加载：首次显示时连库 ----
+    # ---------------- 侧栏 ----------------
+
+    def _build_sidebar(self) -> QWidget:
+        panel = QFrame()
+        panel.setObjectName("sessionPanel")
+        panel.setFixedWidth(212)
+        v = QVBoxLayout(panel)
+        v.setContentsMargins(10, 14, 10, 12)
+        v.setSpacing(8)
+
+        new_btn = QPushButton("开始新会话")
+        set_btn_role(new_btn, "outline")
+        new_btn.clicked.connect(self._new_session)
+        v.addWidget(new_btn)
+
+        cap = QLabel("历史会话")
+        cap.setProperty("class", "panelCaption")
+        v.addWidget(cap)
+
+        self._session_list = QListWidget()
+        self._session_list.itemClicked.connect(self._on_session_clicked)
+        v.addWidget(self._session_list, stretch=1)
+        return panel
+
+    # ---------------- 主区 ----------------
+
+    def _build_main(self) -> QWidget:
+        main = QWidget()
+        v = QVBoxLayout(main)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+
+        # 消息流：外层滚动，内层居中限宽
+        self._scroll = QScrollArea()
+        self._scroll.setObjectName("messageScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        canvas = QWidget()
+        canvas_row = QHBoxLayout(canvas)
+        canvas_row.setContentsMargins(28, 22, 28, 28)
+        canvas_row.addStretch()
+        column = QWidget()
+        column.setMaximumWidth(CONTENT_MAX_WIDTH)
+        self._messages = QVBoxLayout(column)
+        self._messages.setContentsMargins(0, 0, 0, 0)
+        self._messages.setSpacing(_MESSAGE_SPACING)
+        self._messages.addStretch()
+        canvas_row.addWidget(column, stretch=1)
+        canvas_row.addStretch()
+        self._scroll.setWidget(canvas)
+        v.addWidget(self._scroll, stretch=1)
+
+        # 输入区：同样居中限宽，与消息流对齐
+        bottom = QWidget()
+        bottom_row = QHBoxLayout(bottom)
+        bottom_row.setContentsMargins(28, 0, 28, 16)
+        bottom_row.addStretch()
+        holder = QWidget()
+        holder.setMaximumWidth(CONTENT_MAX_WIDTH)
+        hv = QVBoxLayout(holder)
+        hv.setContentsMargins(0, 0, 0, 0)
+        hv.setSpacing(5)
+
+        self._composer = QFrame()
+        self._composer.setObjectName("composer")
+        self._composer.setProperty("focused", "false")
+        cv = QVBoxLayout(self._composer)
+        cv.setContentsMargins(4, 4, 6, 6)
+        cv.setSpacing(2)
+
+        self._input = QPlainTextEdit()
+        self._input.setObjectName("chatInput")
+        self._input.setPlaceholderText("问订单、跑核对、查话术、记录事项…")
+        self._input.setFixedHeight(_INPUT_MIN_H)
+        self._input.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._input.textChanged.connect(self._autosize_input)
+        cv.addWidget(self._input)
+
+        action_row = QHBoxLayout()
+        action_row.setContentsMargins(6, 0, 0, 0)
+        action_row.setSpacing(8)
+        self._busy_hint = QLabel("")
+        self._busy_hint.setObjectName("busyHint")
+        action_row.addWidget(self._busy_hint)
+        action_row.addStretch()
+        self._stop_btn = QPushButton("停止")
+        set_btn_role(self._stop_btn, "muted")
+        self._stop_btn.clicked.connect(self._stop)
+        self._stop_btn.hide()
+        action_row.addWidget(self._stop_btn)
+        self._send_btn = QPushButton("发送")
+        set_btn_role(self._send_btn, "primary")
+        self._send_btn.clicked.connect(self._send)
+        action_row.addWidget(self._send_btn)
+        cv.addLayout(action_row)
+        hv.addWidget(self._composer)
+
+        self._hint = QLabel("Enter 发送，Shift+Enter 换行")
+        self._hint.setObjectName("chatHint")
+        hv.addWidget(self._hint)
+
+        bottom_row.addWidget(holder, stretch=1)
+        bottom_row.addStretch()
+        v.addWidget(bottom)
+        return main
+
+    def _autosize_input(self) -> None:
+        """输入框随内容长高，到上限转滚动（Claude 的输入手感）。
+
+        坑：QPlainTextEdit 的 `document().size().height()` 返回的是**视觉行数**
+        （QPlainTextDocumentLayout 的约定），不是像素高度——直接当像素用会导致
+        输入框永远不长高。必须自己乘行高。
+        """
+        layout = self._input.document().documentLayout()
+        lines = max(1, int(layout.documentSize().height()))
+        line_h = self._input.fontMetrics().lineSpacing()
+        target = int(min(max(_INPUT_MIN_H, lines * line_h + 18), _INPUT_MAX_H))
+        if target != self._input.height():
+            self._input.setFixedHeight(target)
+
+    # ---------------- 懒加载 ----------------
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -141,7 +234,7 @@ class ChatActivity(PageActivity):
     def _on_session_clicked(self, item: QListWidgetItem) -> None:
         sid = item.data(Qt.ItemDataRole.UserRole)
         if sid != self._session_id:
-            self._session_titled = True  # 已有会话不再自动改名
+            self._session_titled = True
             self._open_session(sid)
 
     def _open_session(self, session_id: int) -> None:
@@ -150,55 +243,80 @@ class ChatActivity(PageActivity):
         self._clear_messages()
         history = self._service.load_history(session_id)
         self._session_titled = bool(history)
+        if not history:
+            self._show_empty_hint()
+            return
         for turn in history:
-            self._add_bubble(MessageBubble(turn["role"], turn["content"]))
+            self._add(MessageBlock(turn["role"], turn["content"]))
             for t in json.loads(turn.get("tool_calls_json") or "[]"):
-                card = ToolCard(str(t.get("name")), str(t.get("arguments") or ""))
+                strip = ToolStrip(str(t.get("name")), str(t.get("arguments") or ""))
                 if t.get("result"):
-                    card.set_result(str(t["result"]))
-                self._add_widget(card, align_left=True)
+                    strip.set_result(str(t["result"]))
+                self._add(strip)
         self._scroll_to_bottom()
 
-    # ---- 消息流布局 ----
+    # ---------------- 消息流 ----------------
+
+    def _show_empty_hint(self) -> None:
+        self._empty_hint = EmptyHint()
+        self._add(self._empty_hint)
+
+    def _drop_empty_hint(self) -> None:
+        if self._empty_hint is not None:
+            self._messages.removeWidget(self._empty_hint)
+            self._empty_hint.setParent(None)      # 先断父子，否则残影还在
+            self._empty_hint.deleteLater()
+            self._empty_hint = None
 
     def _clear_messages(self) -> None:
-        while self._messages.count() > 1:  # 末尾 stretch 保留
+        """清空消息流。
+
+        坑：只调 deleteLater() 不够——它是**延迟**删除，widget 虽已移出布局但
+        父子关系还在，下一帧仍会被画在原位，切换会话时看得到上一会话的残影
+        （2026-08-27 截图实测到）。必须先 setParent(None) 断开再排队删除。
+        """
+        self._empty_hint = None
+        self._live_tools.clear()
+        while self._messages.count() > 1:      # 末尾 stretch 保留
             item = self._messages.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.setParent(None)
                 w.deleteLater()
 
-    def _add_widget(self, widget: QWidget, *, align_left: bool) -> None:
-        row = QHBoxLayout()
-        if align_left:
-            row.addWidget(widget)
-            row.addStretch()
-        else:
-            row.addStretch()
-            row.addWidget(widget)
-        self._messages.insertLayout(self._messages.count() - 1, row)
-        self._scroll_to_bottom()
+    def _add(self, widget: QWidget) -> None:
+        """文档流：顺排、撑满列宽，不做左右分置。
 
-    def _add_bubble(self, bubble: MessageBubble) -> None:
-        self._add_widget(bubble, align_left=(bubble.role != "user"))
+        **不要加 alignment**：一旦对齐，widget 只按 sizeHint 取宽，
+        自动换行的 QLabel 就算不出正确高度，消息会叠在一起（截图实测过）。
+        限宽由列容器 setMaximumWidth 负责。
+        """
+        self._messages.insertWidget(self._messages.count() - 1, widget)
+        self._scroll_to_bottom()
 
     def _scroll_to_bottom(self) -> None:
         QTimer.singleShot(0, lambda: self._scroll.verticalScrollBar().setValue(
             self._scroll.verticalScrollBar().maximum()))
 
-    # ---- 发送与事件 ----
+    # ---------------- 输入交互 ----------------
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
-        from PySide6.QtCore import QEvent
-        from PySide6.QtGui import QKeyEvent
-
-        if obj is self._input and event.type() == QEvent.Type.KeyPress:
-            key = QKeyEvent(event)
-            if key.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and (
-                key.modifiers() & Qt.KeyboardModifier.ControlModifier
-            ):
-                self._send()
-                return True
+        if obj is self._input:
+            if event.type() == QEvent.Type.KeyPress:
+                key = QKeyEvent(event)
+                if key.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    mods = key.modifiers()
+                    # Shift+Enter 换行；单 Enter 发送（Claude 手感）
+                    if mods & Qt.KeyboardModifier.ShiftModifier:
+                        return False
+                    self._send()
+                    return True
+            elif event.type() == QEvent.Type.FocusIn:
+                self._composer.setProperty("focused", "true")
+                refresh_style(self._composer)
+            elif event.type() == QEvent.Type.FocusOut:
+                self._composer.setProperty("focused", "false")
+                refresh_style(self._composer)
         return super().eventFilter(obj, event)
 
     def _send(self) -> None:
@@ -208,7 +326,9 @@ class ChatActivity(PageActivity):
         if not text:
             return
         self._input.clear()
-        self._add_bubble(MessageBubble("user", text))
+        self._autosize_input()
+        self._drop_empty_hint()
+        self._add(MessageBlock("user", text))
         if not self._session_titled:
             self._service.rename_session(self._session_id, text[:20])
             self._session_titled = True
@@ -216,86 +336,118 @@ class ChatActivity(PageActivity):
             if row >= 0:
                 self._session_list.item(row).setText(text[:20])
         self._set_busy(True)
-        self._current_bubble = None
+        self._current_block = None
         worker = ChatTurnWorker(self._service, self._session_id, text, self)
         self._wire_worker(worker)
         self._worker = worker
         worker.start()
 
+    def _stop(self) -> None:
+        """停止生成：请求中断线程，界面立即解锁。
+
+        底层 HTTP 请求可能还要跑完当前分片才真正结束，故如实提示「正在停止」。
+        """
+        worker = self._worker
+        if worker is None:
+            return
+        self._busy_hint.setText("正在停止…")
+        worker.requestInterruption()
+        if self._current_block is not None:
+            self._current_block.set_streaming(False)
+
     def _wire_worker(self, worker) -> None:
         worker.chunk.connect(self._on_chunk)
         worker.tool_call.connect(self._on_tool_call)
-        worker.tool_result.connect(lambda _p: None)
+        worker.tool_result.connect(self._on_tool_result)
         worker.confirm_required.connect(self._on_confirm_required)
         worker.done.connect(self._on_done)
         worker.error.connect(self._on_error)
         worker.finished.connect(self._on_worker_finished)
 
-    def _ensure_bubble(self) -> MessageBubble:
-        if self._current_bubble is None:
-            self._current_bubble = MessageBubble("assistant")
-            self._add_bubble(self._current_bubble)
-        return self._current_bubble
+    # ---------------- 事件 ----------------
+
+    def _ensure_block(self) -> MessageBlock:
+        if self._current_block is None:
+            self._current_block = MessageBlock("assistant")
+            self._current_block.set_streaming(True)
+            self._add(self._current_block)
+        return self._current_block
 
     def _on_chunk(self, piece: str) -> None:
-        self._ensure_bubble().append_text(piece)
+        self._ensure_block().append_text(piece)
         self._scroll_to_bottom()
 
     def _on_tool_call(self, payload: dict) -> None:
-        # 工具阶段开始：当前流式气泡收口（空气泡撤掉），工具卡入流
-        if self._current_bubble is not None and not self._current_bubble.text():
-            self._current_bubble.setParent(None)
-            self._current_bubble.deleteLater()
-        self._current_bubble = None
-        self._add_widget(ToolCard(str(payload.get("name")), str(payload.get("arguments") or "")),
-                         align_left=True)
+        # 工具阶段开始：空的流式块撤掉，工具条入流
+        self._discard_empty_block()
+        name = str(payload.get("name"))
+        strip = ToolStrip(name, str(payload.get("arguments") or ""))
+        self._live_tools[name] = strip
+        self._add(strip)
+
+    def _on_tool_result(self, payload: dict) -> None:
+        strip = self._live_tools.get(str(payload.get("name")))
+        if strip is not None:
+            strip.set_result(str(payload.get("result") or ""))
+
+    def _discard_empty_block(self) -> None:
+        if self._current_block is not None:
+            self._current_block.set_streaming(False)
+            if not self._current_block.text():
+                self._messages.removeWidget(self._current_block)
+                self._current_block.setParent(None)   # 先断父子，否则残影还在
+                self._current_block.deleteLater()
+        self._current_block = None
 
     def _on_confirm_required(self, payload: dict) -> None:
-        if self._current_bubble is not None and not self._current_bubble.text():
-            self._current_bubble.setParent(None)
-            self._current_bubble.deleteLater()
-            self._current_bubble = None
+        self._discard_empty_block()
         card = ConfirmCard(str(payload.get("name")), str(payload.get("description") or ""),
                            str(payload.get("arguments") or ""))
         card.decided.connect(self._on_confirm_decided)
         self._last_confirm_card = card
-        self._add_widget(card, align_left=True)
-        self._hint.setText("有一项写操作等待确认")
+        self._add(card)
+        self._busy_hint.setText("有一项写操作等待你确认")
 
     def _on_confirm_decided(self, approved: bool) -> None:
         if self._service is None or self._pending_state is None:
             return
-        self._hint.setText("")
+        self._busy_hint.setText("")
         state = self._pending_state
         self._pending_state = None
-        self._current_bubble = None
+        self._current_block = None
         worker = ChatResumeWorker(self._service, state, approved, self)
         self._wire_worker(worker)
         self._worker = worker
         worker.start()
 
     def _on_done(self, final: str) -> None:
-        bubble = self._ensure_bubble()
-        if not bubble.text():
-            bubble.set_text(final)
+        block = self._ensure_block()
+        if not block.text():
+            block.set_text(final)
+        block.set_streaming(False)
         self._scroll_to_bottom()
 
     def _on_error(self, message: str) -> None:
-        self._add_bubble(MessageBubble("assistant", f"（{message}）"))
+        self._discard_empty_block()
+        self._add(NoticeLine(message, kind="error"))
 
     def _on_worker_finished(self) -> None:
         worker = self._worker
         self._worker = None
+        if self._current_block is not None:
+            self._current_block.set_streaming(False)
         if worker is not None and worker.state is not None and worker.state.awaiting:
             # 挂起等确认：不解锁发送（避免并发轮次搅乱确认队列）
             self._pending_state = worker.state
+            self._set_busy(False, keep_hint=True)
             return
         self._set_busy(False)
 
-    def _set_busy(self, busy: bool) -> None:
-        self._send_btn.setEnabled(not busy)
+    def _set_busy(self, busy: bool, *, keep_hint: bool = False) -> None:
+        self._send_btn.setVisible(not busy)
+        self._stop_btn.setVisible(busy)
         self._input.setReadOnly(busy)
         if busy:
-            self._hint.setText("助手思考中…")
-        elif self._pending_state is None:
-            self._hint.setText("")
+            self._busy_hint.setText("正在思考…")
+        elif not keep_hint:
+            self._busy_hint.setText("")

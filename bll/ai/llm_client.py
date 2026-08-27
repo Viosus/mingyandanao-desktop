@@ -130,10 +130,14 @@ def chat(
     json_mode: bool = False,
     temperature: float = 0.2,
     stream_cb=None,
+    should_stop=None,
 ) -> ChatResult:
     """调模型。stream_cb 非空则走 SSE 流式（每个文本增量回调一次）；
     模型请求工具时 ChatResult.tool_calls 非空（流式下增量已拼装完整）。
     mock 模式不打网返回演示样例。
+
+    should_stop：可选的中断查询函数（UI 停止按钮）。流式时每收一个分片检查一次，
+    返回 True 就断开连接并把已收到的内容原样返回——不抛异常，调用方按正常结果处理。
     """
     cfg = cfg if cfg is not None else load_llm_config()
     if cfg.get("mock"):
@@ -155,7 +159,8 @@ def chat(
     try:
         if stream_cb is None:
             return _post_once(base_url, api_key, payload, timeout_s, use_vision, t0)
-        return _post_stream(base_url, api_key, payload, timeout_s, use_vision, t0, stream_cb)
+        return _post_stream(base_url, api_key, payload, timeout_s, use_vision, t0,
+                            stream_cb, should_stop)
     except httpx.HTTPError as e:
         print(f"[llm] model={model} vision={use_vision} 耗时={time.monotonic() - t0:.1f}s"
               f" 结果=连接失败:{e.__class__.__name__}", file=sys.stderr, flush=True)
@@ -196,14 +201,18 @@ def _post_once(base_url: str, api_key: str, payload: dict, timeout_s: float,
 
 
 def _post_stream(base_url: str, api_key: str, payload: dict, timeout_s: float,
-                 use_vision: bool, t0: float, stream_cb) -> ChatResult:
-    """SSE 流式：data: 行逐条解析；文本增量回调；tool_calls 按 index 增量拼装。"""
+                 use_vision: bool, t0: float, stream_cb, should_stop=None) -> ChatResult:
+    """SSE 流式：data: 行逐条解析；文本增量回调；tool_calls 按 index 增量拼装。
+
+    should_stop 返回 True 时跳出循环（with 块退出即断连），已收内容照常返回。
+    """
     payload = dict(payload)
     payload["stream"] = True
     content_parts: list[str] = []
     finish_reason = ""
     # index → {"id":…, "name":…, "arguments": 累积串}
     pending: dict[int, dict] = {}
+    stopped = False
     with httpx.stream(
         "POST",
         base_url + "/chat/completions",
@@ -216,6 +225,9 @@ def _post_stream(base_url: str, api_key: str, payload: dict, timeout_s: float,
             print(f"[llm] 流式上游非 200: {body[:500]}", file=sys.stderr, flush=True)
             raise LlmError(_http_error_text(resp.status_code))
         for line in resp.iter_lines():
+            if should_stop is not None and should_stop():
+                stopped = True
+                break      # 退出 with 即断连；已收内容原样返回
             if not line or not line.startswith("data:"):
                 continue
             data = line[5:].strip()
@@ -247,8 +259,12 @@ def _post_stream(base_url: str, api_key: str, payload: dict, timeout_s: float,
             if choice.get("finish_reason"):
                 finish_reason = str(choice["finish_reason"])
     print(f"[llm] model={payload['model']} vision={use_vision} 流式"
-          f" 耗时={time.monotonic() - t0:.1f}s 完成={finish_reason or 'stop'}",
+          f" 耗时={time.monotonic() - t0:.1f}s"
+          f" 完成={'用户中断' if stopped else (finish_reason or 'stop')}",
           file=sys.stderr, flush=True)
+    if stopped:
+        # 中断时不返回半截的 tool_calls：参数可能没拼完，执行了会出错
+        return ChatResult(content="".join(content_parts), finish_reason="stopped")
     calls = [
         ToolCall(call_id=slot["id"] or f"call_{idx}", name=slot["name"],
                  arguments=slot["arguments"] or "{}")

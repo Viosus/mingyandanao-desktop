@@ -23,6 +23,9 @@ class _BaseChatWorker(QThread):
 
     def __init__(self, service: ChatService, parent=None) -> None:
         super().__init__(parent)
+        # 把线程的中断标志接给服务：UI 点「停止」→ requestInterruption() →
+        # 服务在分片/工具轮之间看到即收笔（不硬杀连接，避免半截状态）。
+        service._should_stop = self.isInterruptionRequested  # noqa: SLF001
         self._service = service
         self.state: TurnState | None = None
 

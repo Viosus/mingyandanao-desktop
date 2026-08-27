@@ -26,21 +26,23 @@ def _wait_worker(page, timeout_s: float = 15.0) -> None:
     _app.processEvents()
 
 
-def _bubbles(page) -> list:
-    from ui.widgets.chat_bubbles import MessageBubble
-
+def _stream_widgets(page, kind=None) -> list:
+    """消息流里的组件（Claude 式文档流：直接顺排，不再包在左右分置的行布局里）。"""
     out = []
     layout = page._messages  # noqa: SLF001
     for i in range(layout.count()):
-        item = layout.itemAt(i)
-        row = item.layout()
-        if row is None:
+        w = layout.itemAt(i).widget()
+        if w is None:
             continue
-        for j in range(row.count()):
-            w = row.itemAt(j).widget()
-            if isinstance(w, MessageBubble):
-                out.append(w)
+        if kind is None or isinstance(w, kind):
+            out.append(w)
     return out
+
+
+def _bubbles(page) -> list:
+    from ui.widgets.chat_bubbles import MessageBlock
+
+    return _stream_widgets(page, MessageBlock)
 
 
 def test_chat_mock_roundtrip(tmp_path) -> None:
@@ -71,3 +73,111 @@ def test_chat_mock_roundtrip(tmp_path) -> None:
     history = svc.load_history(page._session_id)  # noqa: SLF001
     assert [t["role"] for t in history] == ["user", "assistant"]
     assert page._send_btn.isEnabled()  # noqa: SLF001
+    # 生成结束：发送按钮回来、停止按钮收起、流式光标已撤
+    # （页面未 show 时 isVisible() 恒 False，故用 isHidden 判显式隐藏状态）
+    assert not page._send_btn.isHidden()  # noqa: SLF001
+    assert page._stop_btn.isHidden()      # noqa: SLF001
+    assert "▌" not in bubbles[1]._body.text()  # noqa: SLF001
+
+
+def _make_page(tmp_path, name="ui.db"):
+    from activity.chat_activity import ChatActivity
+    from bll.ai.chat_service import ChatService
+    from bll.store import db
+
+    db_path = str(tmp_path / name)
+    db.connect(db_path).close()
+    page = ChatActivity()
+    svc = ChatService(db_path=db_path, cfg={"mock": True})
+    page._service = svc  # noqa: SLF001
+    page._session_id = svc.create_session()  # noqa: SLF001
+    page._session_titled = True  # noqa: SLF001
+    return page, svc
+
+
+def test_empty_session_shows_guidance(tmp_path) -> None:
+    """空会话给引导而不是一片空白。"""
+    from ui.widgets.chat_bubbles import EmptyHint
+
+    page, svc = _make_page(tmp_path, "empty.db")
+    page._open_session(page._session_id)  # noqa: SLF001
+    hints = _stream_widgets(page, EmptyHint)
+    assert len(hints) == 1
+
+    # 发出第一条消息后引导消失
+    page._input.setPlainText("你好")  # noqa: SLF001
+    page._send()  # noqa: SLF001
+    _wait_worker(page)
+    assert _stream_widgets(page, EmptyHint) == []
+
+
+def test_enter_sends_shift_enter_newlines(tmp_path) -> None:
+    """Claude 手感：Enter 发送，Shift+Enter 换行。"""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+
+    page, _ = _make_page(tmp_path, "keys.db")
+    page._input.setPlainText("测试")  # noqa: SLF001
+
+    shift_enter = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return,
+                            Qt.KeyboardModifier.ShiftModifier)
+    assert page.eventFilter(page._input, shift_enter) is False  # noqa: SLF001 - 交给输入框换行
+    assert page._input.toPlainText() == "测试"  # noqa: SLF001 - 没被发出去
+
+    plain_enter = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return,
+                            Qt.KeyboardModifier.NoModifier)
+    assert page.eventFilter(page._input, plain_enter) is True  # noqa: SLF001 - 已消费
+    _wait_worker(page)
+    assert page._input.toPlainText() == ""  # noqa: SLF001 - 已发送并清空
+
+
+def test_tool_strip_collapsed_by_default() -> None:
+    """工具调用默认折叠成一行，点展开才看细节。"""
+    from ui.widgets.chat_bubbles import ToolStrip
+
+    strip = ToolStrip("query_task_sheets", '{"keyword": "JX2608"}')
+    assert not strip._detail.isVisible()   # noqa: SLF001
+    assert strip._toggle.text() == "展开"  # noqa: SLF001
+    assert "查任务单" in strip._title.text()   # noqa: SLF001 - 工具名说人话
+
+    strip._on_toggle()  # noqa: SLF001
+    assert strip._toggle.text() == "收起"  # noqa: SLF001
+
+    strip.set_result("找到 3 张")
+    assert "已完成" in strip._status.text()  # noqa: SLF001
+
+
+def test_streaming_cursor_shows_and_clears() -> None:
+    from ui.widgets.chat_bubbles import MessageBlock
+
+    block = MessageBlock("assistant", "")
+    block.set_streaming(True)
+    block.append_text("正在说")
+    assert block._body.text().endswith("▌")  # noqa: SLF001
+    assert block.text() == "正在说"           # 光标不进正文
+    block.set_streaming(False)
+    assert block._body.text() == "正在说"     # noqa: SLF001
+
+
+def test_input_autosizes(tmp_path) -> None:
+    """输入框随内容长高，有上限。"""
+    page, _ = _make_page(tmp_path, "autosize.db")
+    start = page._input.height()  # noqa: SLF001
+    page._input.setPlainText("\n".join(f"第{i}行" for i in range(12)))  # noqa: SLF001
+    _app.processEvents()
+    grown = page._input.height()  # noqa: SLF001
+    assert grown > start
+    assert grown <= 168     # _INPUT_MAX_H
+
+
+def test_confirm_card_shows_raw_arguments() -> None:
+    """确认卡必须原值回显参数（铁律 2 的 UI 落点）。"""
+    from ui.widgets.chat_bubbles import ConfirmCard
+
+    args = '{\n "title": "客户带料处理",\n "body": "去掉切割工序"\n}'
+    card = ConfirmCard("kb_add", "往记录库添加条目", args)
+    texts = [w.text() for w in card.findChildren(type(card._state))]  # noqa: SLF001
+    joined = "\n".join(texts)
+    assert "客户带料处理" in joined
+    assert "去掉切割工序" in joined
+    assert "需要你确认" in joined

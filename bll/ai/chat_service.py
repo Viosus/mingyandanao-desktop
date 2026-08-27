@@ -54,9 +54,16 @@ def _system_prompt() -> str:
 class ChatService:
     """无 UI 依赖的对话内核（bll 层；Qt 线程包装见 bll/ai/stream.py）。"""
 
-    def __init__(self, db_path: str | None = None, cfg: dict | None = None) -> None:
+    def __init__(self, db_path: str | None = None, cfg: dict | None = None,
+                 should_stop=None) -> None:
         self._db_path = db_path
         self._cfg = cfg  # None = 每次调用现读 config/llm.yaml
+        # 可选的中断查询函数（UI 的「停止」按钮接这里）：返回 True 即尽快收笔。
+        # 只在分片之间与工具轮之间检查——不硬杀 HTTP 连接，避免留下半截状态。
+        self._should_stop = should_stop
+
+    def _stopped(self) -> bool:
+        return bool(self._should_stop and self._should_stop())
 
     def _connect(self) -> sqlite3.Connection:
         return db.connect(self._db_path)
@@ -146,17 +153,36 @@ class ChatService:
                 on_event("done", final)
                 self._finish(state, final)
                 return None
+            if self._stopped():
+                final = "（已按你的要求停止）"
+                on_event("done", final)
+                self._finish(state, final)
+                return None
             state.rounds += 1
+            partial: list[str] = []
+
+            def _emit(piece: str) -> None:
+                partial.append(piece)
+                on_event("chunk", piece)
+
             try:
                 result: ChatResult = chat(
                     state.messages,
                     cfg=self._cfg,
                     tools=tool_schemas(),
-                    stream_cb=lambda piece: on_event("chunk", piece),
+                    stream_cb=_emit,
+                    should_stop=self._should_stop,
                 )
             except LlmError as e:
                 on_event("error", str(e))
                 self._finish(state, f"（模型调用失败：{e}）")
+                return None
+            if self._stopped():
+                # 停在半路：把已经吐出来的话留档，标明是中断的，不装作说完了
+                text = sanitize_reply("".join(partial))
+                final = (text + "\n（已停止）") if text else "（已按你的要求停止）"
+                on_event("done", final)
+                self._finish(state, final)
                 return None
             if result.tool_calls:
                 state.messages.append({
