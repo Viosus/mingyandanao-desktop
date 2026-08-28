@@ -1,11 +1,11 @@
 /* 消息框（退出确认等）：黑底白字，与主界面深色主题一致 */
 
 QMessageBox {
-    background-color: #0e131d;
+    background-color: @{bg.panel};
 }
 
 QMessageBox QLabel {
-    color: #ffffff;
+    color: @{text.primary};
     font-size: 14px;
     background-color: transparent;
     min-width: 360px;
@@ -13,9 +13,9 @@ QMessageBox QLabel {
 }
 
 QMessageBox QPushButton {
-    background-color: #1a2230;
-    color: #ffffff;
-    border: 1px solid #2a3344;
+    background-color: @{bg.hover};
+    color: @{text.primary};
+    border: 1px solid @{border.ctrl};
     border-radius: 2px;
     padding: 6px 20px;
     min-width: 72px;
@@ -23,10 +23,10 @@ QMessageBox QPushButton {
 }
 
 QMessageBox QPushButton:hover {
-    background-color: #232c3c;
+    background-color: @{border.main};
 }
 
 QMessageBox QPushButton:default {
-    border: 1px solid #1f6feb;
-    background-color: #18324f;
+    border: 1px solid @{brand.blue};
+    background-color: @{table.sel};
 }

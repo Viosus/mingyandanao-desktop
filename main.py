@@ -29,6 +29,8 @@ def main() -> None:
 
     app = QApplication(sys.argv)
     app.setApplicationName("明之言ERPF系统")
+    # Fusion 之后必须铺 QPalette（apply_app_styles 内部会做）：否则 QSS 没显式
+    # 给背景的控件会掉进系统浅色，白字画在白底上（详见 ui/styles/palette.py）
     app.setStyle("Fusion")
     apply_app_styles(app)
     window = MainWindow()

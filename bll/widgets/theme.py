@@ -1,54 +1,231 @@
-"""设计 Token（颜色常量供 Python 侧 QColor 等使用；视觉样式见 ui/styles/base.qss）。
+"""设计 Token：深/浅两套语义色 + 尺寸，是全应用配色的**唯一真值源**。
 
-口径：完全沿用 GlassApp 正式版"工控绿黑"风（2026-08-26 拍板，不用 VI 三蓝）。
-结构复制自 D:\\GlassApp正式版\\bll\\widgets\\theme.py，维度键改为 ERPF 四维度：
-    order(订单)=绿 / check(核对)=橙 / chat(对话)=青 / dwg(图纸)=紫。
-落在 ``bll.widgets`` 而非 ``ui``：bll 层（导出、报告渲染）也要取色，
-若 Token 留在 ``ui`` 会形成 ``bll → ui`` 的反向依赖。
+口径：
+- 深色为主，沿用 GlassApp 正式版"工控绿黑"（2026-08-26 拍板，不用 VI 三蓝）；
+  浅色是 2026-08-27 按用户第 11 条需求新增的可切换主题。
+- 落在 ``bll.widgets`` 而非 ``ui``：bll 层（导出、报告渲染）也要取色，
+  Token 留在 ``ui`` 会形成 ``bll → ui`` 的反向依赖（铁律 9）。
+- QSS 里写 ``@{token}`` 占位符，由 ui/styles/loader.py 在加载时替换成当前主题的值。
+  Qt QSS 不支持 CSS 变量，这是业界通行的替代法。
+- Python 侧取色一律走 ``T.xxx``（属性名保持不变，值随当前主题走）。
+
+维度色（themeKey 四维度）：order(订单)绿 / check(核对)橙 / chat(对话)青 / dwg(图纸)紫。
+
+浅色主题的取舍（实测记录 2026-08-27）：
+工控绿 ``#27c06b`` 在白底上对比度只有 2.2:1，远不达标。所以浅色主题的强调色
+一律用**加深版**（如 order 用 ``#1a8f4d``），视觉上不如深色精致，但可读性优先。
 """
 
-from dataclasses import dataclass
+from __future__ import annotations
 
-ACCENT = {"order": "#27c06b", "check": "#F19134", "chat": "#53B2CF", "dwg": "#845EED"}
-
-
-@dataclass(frozen=True)
-class Theme:
-    bg_app: str = "#05070c"
-    bg_panel: str = "#0e131d"
-    bg_card: str = "#111726"
-    bg_input: str = "#0a0f18"
-    border_main: str = "#232c3c"
-    border_ctrl: str = "#2a3344"
-    text_primary: str = "#e8edf4"
-    text_secondary: str = "#aab4c5"
-    text_hint: str = "#8b94a6"
-    text_faint: str = "#5b6577"
-
-    brand_green: str = "#27c06b"
-    header_green: str = "#53E7A6"
-    blue: str = "#1f6feb"
-    alarm_red: str = "#d83a3a"
-
-    theme_order: str = ACCENT["order"]
-    theme_check: str = ACCENT["check"]
-    theme_chat: str = ACCENT["chat"]
-    theme_dwg: str = ACCENT["dwg"]
-
-    pass_list: str = "#22d3ee"
-    fail_list: str = "#ff6b8a"
-    pass_badge: str = "#34c98a"
-
-    sider_width: int = 72
-    header_height: int = 48
-    footer_height: int = 36
-
-
-T = Theme()
-
-THEME_KEYS = {
-    "order": T.theme_order,
-    "check": T.theme_check,
-    "chat": T.theme_chat,
-    "dwg": T.theme_dwg,
+# ── 深色（默认，工控绿黑） ──────────────────────────────────────────────
+DARK: dict[str, str] = {
+    # 背景层次：页面 → 面板 → 卡片 → 输入框
+    "bg.app": "#05070c",
+    "bg.panel": "#0e131d",
+    "bg.card": "#111726",
+    "bg.input": "#0a0f18",
+    "bg.chrome": "#333333",      # 顶栏/侧栏这类"外壳"灰
+    "bg.hover": "#111726",
+    "bg.active": "#12202e",
+    # 描边
+    "border.main": "#232c3c",
+    "border.ctrl": "#2a3344",
+    "border.subtle": "#161d2a",
+    # 文字四级
+    "text.primary": "#e8edf4",
+    "text.secondary": "#aab4c5",
+    "text.hint": "#8b94a6",
+    "text.faint": "#7b8598",     # 原 #5b6577 只有 3.4:1，调亮到 ≈5.4:1
+    "text.inverse": "#05070c",   # 画在亮色块上的字
+    # 四维度强调色
+    "accent.order": "#27c06b",
+    "accent.check": "#F19134",
+    "accent.chat": "#53B2CF",
+    "accent.dwg": "#9d7bf2",     # 原 #845EED 压在侧栏灰上只有 2.37:1，提亮到 ≈4.6:1
+    # 状态色
+    "state.ok": "#34c98a",
+    "state.warn": "#F19134",
+    "state.error": "#ff6b8a",       # 文字用的亮粉（画在暗底上）
+    "state.errorBg": "#c0392f",     # 危险按钮的底（配白字 ≈5.3:1；亮粉当底只有 1.9:1）
+    "text.onDanger": "#ffffff",     # 深红底上的字：两套主题都用白（text.inverse 深色底时是深色，不通用）
+    "state.info": "#22d3ee",
+    # 品牌
+    "brand.green": "#27c06b",
+    "brand.blue": "#1f6feb",
+    "brand.headerGreen": "#53E7A6",
+    "brand.alarmRed": "#d83a3a",
+    # 表格
+    "table.row": "#080c14",
+    "table.rowAlt": "#0e131d",
+    "table.grid": "#1c2433",
+    "table.sel": "#18324f",
+    "table.header": "#0c1422",
+    "scroll.handle": "#2a3344",
+    # 原生弹层（这三族是第 14 条对比度问题的重灾区：Qt 默认给浅色）
+    "menu.bg": "#0e131d",
+    "menu.text": "#e8edf4",
+    "menu.sel": "#18324f",
+    "tooltip.bg": "#111726",
+    "tooltip.text": "#e8edf4",
+    "tab.bg": "#0a0f18",
+    "tab.text": "#aab4c5",
+    "tab.selBg": "#111726",
+    "tab.selText": "#e8edf4",
+    "tab.paneBg": "#0e131d",
 }
+
+# ── 浅色 ────────────────────────────────────────────────────────────
+LIGHT: dict[str, str] = {
+    "bg.app": "#f4f6f9",
+    "bg.panel": "#ffffff",
+    "bg.card": "#ffffff",
+    "bg.input": "#ffffff",
+    "bg.chrome": "#e4e8ee",
+    "bg.hover": "#eef1f6",
+    "bg.active": "#dfe9f4",
+    "border.main": "#d3d9e2",
+    "border.ctrl": "#c2cad6",
+    "border.subtle": "#e6eaf0",
+    "text.primary": "#1b2129",
+    "text.secondary": "#4a5462",
+    "text.hint": "#5f6a78",
+    "text.faint": "#6b7684",     # 再暗一点才够 4:1（#727d8b 实测 3.86:1）
+    "text.inverse": "#ffffff",
+    # 加深版强调色：原色在白底上普遍 2-3:1，不可读
+    "accent.order": "#1a8f4d",
+    "accent.check": "#a35a09",
+    "accent.chat": "#1c6f8a",
+    "accent.dwg": "#5b3bb5",
+    "state.ok": "#1a8f4d",
+    "state.warn": "#a35a09",
+    "state.error": "#c2334f",
+    "state.errorBg": "#b02a44",     # 浅色主题下的危险按钮底（配白字 ≈6.3:1）
+    "text.onDanger": "#ffffff",
+    "state.info": "#1c6f8a",
+    "brand.green": "#1a8f4d",
+    "brand.blue": "#1257c4",
+    "brand.headerGreen": "#127a4a",
+    "brand.alarmRed": "#c2334f",
+    "table.row": "#ffffff",
+    "table.rowAlt": "#f5f7fa",
+    "table.grid": "#e2e7ee",
+    "table.sel": "#d3e4f7",
+    "table.header": "#eef1f6",
+    "scroll.handle": "#c2cad6",
+    "menu.bg": "#ffffff",
+    "menu.text": "#1b2129",
+    "menu.sel": "#d3e4f7",
+    "tooltip.bg": "#2b323c",     # 浅色主题下 tooltip 反而用深底更醒目
+    "tooltip.text": "#f4f6f9",
+    "tab.bg": "#e9edf3",
+    "tab.text": "#4a5462",
+    "tab.selBg": "#ffffff",
+    "tab.selText": "#1b2129",
+    "tab.paneBg": "#ffffff",
+}
+
+_MODES = {"dark": DARK, "light": LIGHT}
+_mode = "dark"
+_font_scale = 1.0
+
+
+def tokens(mode: str | None = None) -> dict[str, str]:
+    """取某套主题的 token 字典（缺省=当前主题）。未知模式回落深色。"""
+    return dict(_MODES.get(mode or _mode, DARK))
+
+
+def current_mode() -> str:
+    return _mode
+
+
+def set_mode(mode: str) -> None:
+    """切换当前主题。未知值忽略（保持原样，不抛异常搅乱界面）。"""
+    global _mode
+    if mode in _MODES:
+        _mode = mode
+
+
+def font_scale() -> float:
+    return _font_scale
+
+
+def set_font_scale(scale: float) -> None:
+    """设置字号缩放（0.8–1.6 之间，超出夹紧；非法值忽略）。"""
+    global _font_scale
+    try:
+        value = float(scale)
+    except (TypeError, ValueError):
+        return
+    _font_scale = max(0.8, min(1.6, value))
+
+
+def px(value: int | float) -> int:
+    """像素随字号缩放——QSS 正则够不到的 Python 侧写死尺寸走这里。
+
+    用于侧栏宽、顶栏高、输入框高、内容列宽等；字大了这些也该跟着变大。
+    """
+    return max(1, round(float(value) * _font_scale))
+
+
+# ── 兼容层：保持 `T.bg_app` 这类既有调用不变，值随当前主题走 ──────────
+_ATTR_TO_TOKEN = {
+    "bg_app": "bg.app", "bg_panel": "bg.panel", "bg_card": "bg.card",
+    "bg_input": "bg.input", "bg_chrome": "bg.chrome",
+    "border_main": "border.main", "border_ctrl": "border.ctrl",
+    "text_primary": "text.primary", "text_secondary": "text.secondary",
+    "text_hint": "text.hint", "text_faint": "text.faint",
+    "brand_green": "brand.green", "header_green": "brand.headerGreen",
+    "blue": "brand.blue", "alarm_red": "brand.alarmRed",
+    "theme_order": "accent.order", "theme_check": "accent.check",
+    "theme_chat": "accent.chat", "theme_dwg": "accent.dwg",
+    "pass_list": "state.info", "fail_list": "state.error",
+    "pass_badge": "state.ok",
+}
+
+# 尺寸：跟随字号缩放（原先是写死的常量）
+_BASE_SIZES = {"sider_width": 72, "header_height": 48, "footer_height": 36}
+
+
+class _ThemeProxy:
+    """按属性名取当前主题的色值/尺寸。
+
+    存在的理由：`T.bg_app` 这类调用散落在 side_nav/header_bar/footer_bar 等处，
+    改成 dict 取值要动很多地方；用代理保持写法不变，值却能随主题切换。
+    """
+
+    def __getattr__(self, name: str):
+        token = _ATTR_TO_TOKEN.get(name)
+        if token is not None:
+            return tokens()[token]
+        if name in _BASE_SIZES:
+            return px(_BASE_SIZES[name])
+        raise AttributeError(f"Theme 没有 {name!r} 这个令牌")
+
+    @staticmethod
+    def px(value: int | float) -> int:
+        return px(value)
+
+    def token(self, key: str) -> str:
+        """按 token 全名取色（如 T.token("accent.dwg")）。"""
+        return tokens()[key]
+
+
+T = _ThemeProxy()
+
+# 四维度强调色（值随主题走；THEME_KEYS 供需要遍历维度的地方用）
+ACCENT = {
+    "order": DARK["accent.order"],
+    "check": DARK["accent.check"],
+    "chat": DARK["accent.chat"],
+    "dwg": DARK["accent.dwg"],
+}
+
+
+def accent(mode: str | None = None) -> dict[str, str]:
+    """四维度强调色（随主题）。"""
+    t = tokens(mode)
+    return {k: t[f"accent.{k}"] for k in ("order", "check", "chat", "dwg")}
+
+
+THEME_KEYS = dict(ACCENT)

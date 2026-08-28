@@ -3,41 +3,41 @@
 
 /* ── 侧栏导航 ── */
 #sideNav QPushButton:pressed {
-    background-color: #2e2e2e;
+    background-color: @{bg.chrome|darken:12};
 }
 
 #sideNav QPushButton:checked:pressed {
-    background-color: #363636;
+    background-color: @{bg.chrome|darken:6};
 }
 
 /* ── 通用 btnRole ── */
 QPushButton[btnRole="primary"]:pressed {
-    background-color: #1fa058;
+    background-color: @{accent.order|darken:15};
 }
 
 QPushButton[btnRole="blue"]:pressed {
-    background-color: #1858c4;
+    background-color: @{brand.blue|darken:18};
 }
 
 QPushButton[btnRole="ghost"]:pressed {
-    background-color: #252d3d;
-    border-color: #3a4558;
+    background-color: @{bg.hover|lighten:20};
+    border-color: @{border.ctrl|lighten:20};
 }
 
 QPushButton[btnRole="muted"]:pressed {
-    background-color: #1a2230;
-    border-color: #3a4558;
-    color: #e8edf4;
+    background-color: @{bg.hover};
+    border-color: @{border.ctrl|lighten:20};
+    color: @{text.primary};
 }
 
 QPushButton[btnRole="outline"]:pressed {
     background-color: rgba(39, 192, 107, 0.18);
 }
 
-QWidget[themeKey="order"] QPushButton[btnRole="primary"]:pressed { background-color: #1fa058; }
-QWidget[themeKey="check"] QPushButton[btnRole="primary"]:pressed { background-color: #c47a18; }
-QWidget[themeKey="chat"] QPushButton[btnRole="primary"]:pressed { background-color: #3d8fa8; }
-QWidget[themeKey="dwg"] QPushButton[btnRole="primary"]:pressed { background-color: #6b4bc4; }
+QWidget[themeKey="order"] QPushButton[btnRole="primary"]:pressed { background-color: @{accent.order|darken:15}; }
+QWidget[themeKey="check"] QPushButton[btnRole="primary"]:pressed { background-color: @{accent.check|darken:25}; }
+QWidget[themeKey="chat"] QPushButton[btnRole="primary"]:pressed { background-color: @{accent.chat|darken:25}; }
+QWidget[themeKey="dwg"] QPushButton[btnRole="primary"]:pressed { background-color: @{accent.dwg|darken:22}; }
 
 QWidget[themeKey="order"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(39, 192, 107, 0.18); }
 QWidget[themeKey="check"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(241, 145, 52, 0.18); }
@@ -45,28 +45,28 @@ QWidget[themeKey="chat"] QPushButton[btnRole="outline"]:pressed { background-col
 QWidget[themeKey="dwg"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(132, 94, 237, 0.18); }
 
 QPushButton[btnRole="toggle"]:pressed {
-    background-color: #0f1520;
+    background-color: @{bg.input|darken:10};
 }
 
 QPushButton[btnRole="toggle"][toggleActive="true"]:pressed {
-    background-color: #167044;
+    background-color: @{accent.order|darken:35};
 }
 
 QPushButton[btnRole="settingsNav"]:pressed {
-    background-color: #151c28;
+    background-color: @{bg.hover|darken:20};
 }
 
 QPushButton[btnRole="fail"]:pressed {
-    background-color: #c44848;
+    background-color: @{state.error|darken:18};
 }
 
 /* ── 消息框 ── */
 QMessageBox QPushButton:pressed {
-    background-color: #151c28;
-    border-color: #3a4558;
+    background-color: @{bg.hover|darken:20};
+    border-color: @{border.ctrl|lighten:20};
 }
 
 QMessageBox QPushButton:default:pressed {
-    background-color: #122a45;
-    border-color: #1858c4;
+    background-color: @{table.sel|darken:15};
+    border-color: @{brand.blue|darken:18};
 }

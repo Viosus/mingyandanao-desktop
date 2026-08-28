@@ -1,16 +1,30 @@
 """加载 QSS：base + 组件 + 各页独立样式（类似 HTML 的 base.css + page.css）。
 
-改造自 D:\\GlassApp正式版\\ui\\styles\\loader.py：页面表换成 ERPF 八页，
+改造自 D:\\GlassApp正式版\\ui\\styles\\loader.py：页面表换成 ERPF 页面集，
 去掉时间轴/图片槽相关的重排逻辑；themeKey/btnRole 机制原样保留。
-QSS 内 url() 需要绝对路径（Qt 不认相对路径），用 __ASSETS__ 占位符加载时替换。
+
+**占位符替换（2026-08-27 加）**：QSS 里可以写
+- ``__ASSETS__``            → 资产目录绝对路径（Qt QSS 的 url() 不认相对路径）
+- ``@{token}``              → 当前主题的色值（token 表见 bll/widgets/theme.py）
+- ``@{token|lighten:12}``   → 同色提亮 12%（``darken`` 同理），用于 hover/pressed 变体
+
+替换**下沉在 `_read()` 里**，这点很关键：`apply_message_box_style()` 是直接调 `_read()` 的旁路，不下沉的话那个弹窗会拿到
+字面量 `@{bg.panel}` 导致整条规则失效（Qt 会静默丢弃非法值）。
+
+未定义的 token 会**抛异常并指明出处**，绝不静默留字面量——静默留着就等于
+某个控件透明或花掉，而且很难查。
 """
 
+from __future__ import annotations
+
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QApplication, QWidget
 
+from bll.widgets import theme
 from bll.widgets.cjk_font import pick_cjk_family, register_cjk_fonts
 
 _STYLES_DIR = Path(__file__).parent
@@ -19,10 +33,11 @@ _WIDGETS_DIR = _STYLES_DIR / "widgets"
 
 _ASSETS_DIR = (_STYLES_DIR.parents[0] / "assets").resolve()
 
-
-def _resolve_assets(qss: str) -> str:
-    return qss.replace("__ASSETS__", _ASSETS_DIR.as_posix())
-
+# @{token} 或 @{token|lighten:12}
+_TOKEN_RE = re.compile(r"@\{([a-zA-Z][\w.]*)(?:\|(lighten|darken):(\d{1,3}))?\}")
+# 只缩放高度类尺寸：padding/width 跟着缩会让布局失控（字号变大时行高才是瓶颈）
+_HEIGHT_RE = re.compile(r"\b(min-height|max-height)\s*:\s*(\d+)px")
+_FONT_SIZE_RE = re.compile(r"\bfont-size\s*:\s*(\d+)px")
 
 # 页面 key → qss 文件名（文件不存在时按空样式处理，占位页可先不建 qss）
 PAGE_STYLES: dict[str, str] = {
@@ -36,11 +51,62 @@ PAGE_STYLES: dict[str, str] = {
     "about": "about.qss",
 }
 
+# 组件级 qss（按顺序拼在 base 之后）
+WIDGET_STYLES: tuple[str, ...] = ("buttons", "menus", "message_box")
+
+
+def _shift(hex_color: str, mode: str, percent: int) -> str:
+    """按百分比提亮/压暗一个色值（用于 hover/pressed 这类同族变体）。"""
+    color = QColor(hex_color)
+    if not color.isValid():
+        return hex_color
+    factor = 100 + max(0, min(100, percent))
+    shifted = color.lighter(factor) if mode == "lighten" else color.darker(factor)
+    return shifted.name()
+
+
+def _sub_tokens(qss: str, tokens: dict[str, str], where: str) -> str:
+    """把 @{token} 换成当前主题色值；未定义的 token 直接报错（不静默）。"""
+    def repl(m: re.Match) -> str:
+        key, mode, pct = m.group(1), m.group(2), m.group(3)
+        if key not in tokens:
+            raise KeyError(f"{where} 里用了未定义的样式令牌 @{{{key}}}；"
+                           f"请在 bll/widgets/theme.py 的 DARK/LIGHT 里补上")
+        value = tokens[key]
+        return _shift(value, mode, int(pct)) if mode else value
+
+    return _TOKEN_RE.sub(repl, qss)
+
+
+def _scale_px(qss: str, scale: float) -> str:
+    """字号与高度类尺寸随缩放走。
+
+    只动 font-size 与 min/max-height：padding/width 一起缩会让布局失控。
+    缩放后强制 max-height ≥ min-height，避免出现互相矛盾的约束。
+    """
+    if abs(scale - 1.0) < 1e-6:
+        return qss
+    qss = _FONT_SIZE_RE.sub(
+        lambda m: f"font-size: {max(9, round(int(m.group(1)) * scale))}px", qss)
+    return _HEIGHT_RE.sub(
+        lambda m: f"{m.group(1)}: {max(12, round(int(m.group(2)) * scale))}px", qss)
+
+
+def _substitute(qss: str, where: str) -> str:
+    qss = qss.replace("__ASSETS__", _ASSETS_DIR.as_posix())
+    qss = _sub_tokens(qss, theme.tokens(), where)
+    return _scale_px(qss, theme.font_scale())
+
 
 def _read(path: Path) -> str:
+    """读一个 qss 并完成全部占位符替换。
+
+    替换放这里而不是放在拼装函数里——`apply_message_box_style()` 等旁路
+    直接调本函数，放在上层会漏掉它们。
+    """
     if not path.is_file():
         return ""
-    return path.read_text(encoding="utf-8")
+    return _substitute(path.read_text(encoding="utf-8"), path.name)
 
 
 def _concat(*parts: str) -> str:
@@ -63,24 +129,87 @@ def load_page_stylesheet(page_key: str) -> str:
 
 
 def load_app_stylesheet() -> str:
-    """完整应用：base + 全部组件 + 全部页面 qss。"""
+    """完整应用：base + 全部组件 + 全部页面 qss（占位符已在 _read 里替换完）。"""
+    widget_parts = [load_widget_stylesheet(n) for n in WIDGET_STYLES]
     page_parts = [load_page_stylesheet(k) for k in PAGE_STYLES]
-    return _resolve_assets(_concat(
-        load_base_stylesheet(),
-        load_widget_stylesheet("buttons"),
-        load_widget_stylesheet("message_box"),
-        load_widget_stylesheet("calendar"),
-        *page_parts,
-    ))
+    return _concat(load_base_stylesheet(), *widget_parts, *page_parts)
 
 
-def apply_app_styles(app: QApplication) -> None:
-    """应用级外观：QSS 与中文字体，启动时设一次。"""
+def _apply_font(app: QApplication) -> None:
+    """应用字体与基准字号。
+
+    坑：`base.qss` 里有全局 `QWidget { font-family; font-size }`，**它会盖过
+    setFont()**（Qt 中样式表的字体属性优先级高于 QWidget::setFont）。所以 QSS
+    才是主战场；这里设 setFont 是给 QSS 命中不到的原生弹窗（QMenu/QToolTip 的
+    某些子部件）兜底，让它们的字号也跟着缩放走。
+    """
     register_cjk_fonts()
-    font = QFont(pick_cjk_family())
+    family = pick_cjk_family()
+    cfg_family = _ui_font_family()
+    font = QFont(cfg_family or family)
     font.setStyleHint(QFont.StyleHint.SansSerif)
+    font.setPixelSize(theme.px(14))
     app.setFont(font)
+
+
+def _ui_font_family() -> str:
+    """用户在设置页选的字体（空=自动挑中文字体）。读不到配置不报错。"""
+    try:
+        from bll.config import load_ui_config
+
+        return str(load_ui_config().get("font_family") or "").strip()
+    except Exception:  # noqa: BLE001 - 配置模块尚未就绪时不该拖垮启动
+        return ""
+
+
+def apply_app_styles(app: QApplication, *, sync_config: bool = True) -> None:
+    """应用级外观：主题 + 字体 + QSS + 调色板。
+
+    `sync_config=True`（启动时）先从 config/ui.yaml 读主题与字号；
+    `False` 则沿用**内存里当前的** theme 状态——切换主题时用这个，
+    否则刚 `set_mode()` 的值会被配置里的旧值覆盖回去（2026-08-28 截图实测到）。
+    """
+    if sync_config:
+        _sync_theme_from_config()
+    _apply_font(app)
+    from ui.styles.palette import apply_palette
+
+    apply_palette(app)
     app.setStyleSheet(load_app_stylesheet())
+
+
+def _sync_theme_from_config() -> None:
+    """把 config/ui.yaml 的主题与字号同步进 theme 模块。读不到就用缺省。"""
+    try:
+        from bll.config import load_ui_config
+
+        cfg = load_ui_config()
+    except Exception:  # noqa: BLE001
+        return
+    theme.set_mode(str(cfg.get("theme") or "dark"))
+    theme.set_font_scale(cfg.get("font_scale", 1.0))
+
+
+def reload_app_styles(app: QApplication | None = None, *, from_config: bool = False) -> None:
+    """主题/字号/字体改动后重刷全应用，不用重启。
+
+    调用方式（设置页的标准流程）：
+        update_ui_config(theme="light")   # 先落盘
+        theme.set_mode("light")           # 再改内存状态
+        reload_app_styles()               # 最后重刷
+
+    缺省 `from_config=False`：沿用内存里当前的 theme 状态。若传 True 则重新读配置
+    （比如外部改了 ui.yaml 想让界面跟上）。
+
+    动态属性选择器（themeKey / navTheme / btnRole / pageKey …）在 setStyleSheet
+    之后不会自动重算，必须对每棵顶层窗口树调 refresh_style_tree。
+    """
+    app = app or QApplication.instance()
+    if app is None:
+        return
+    apply_app_styles(app, sync_config=from_config)
+    for window in app.topLevelWidgets():
+        refresh_style_tree(window)
 
 
 def refresh_style(widget: QWidget) -> None:
@@ -152,9 +281,3 @@ def apply_message_box_style(box: QWidget) -> None:
     box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
     box.setStyleSheet(load_widget_stylesheet("message_box"))
     wire_button_cursors(box)
-
-
-def apply_calendar_style(cal: QWidget) -> None:
-    """为弹出日历强制应用深色样式（Popup 且无 pageRoot 祖先，需单独 setStyleSheet）。"""
-    cal.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-    cal.setStyleSheet(load_widget_stylesheet("calendar"))

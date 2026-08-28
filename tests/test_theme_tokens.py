@@ -1,0 +1,219 @@
+"""主题令牌与对比度测试。
+
+两条主线：
+1. **token 完整性**——扫全部 qss，任何未定义的 `@{token}` 直接失败（不静默留字面量）；
+2. **对比度锁死第 14 条**——显式列出前景/背景配对，深浅两套都按 WCAG 算，
+   正文 ≥ 4.5:1、大字与边框 ≥ 3.0:1。
+
+为什么要有第 2 条：2026-08-27 用户反馈「词典和话术库的字体颜色需要和背景区分」，
+排查发现词典页 Tab 标签只有 **1.03:1**（近白字画在近白底上）。根因是没铺 QPalette，
+但色值本身也有几处偏暗（如 `#4a535f` 在页面底上只有 2.5:1）。这套测试防止改回去。
+
+本测试**不依赖 Qt 窗口**，跑得很快。但它只能锁「配对的色值够不够亮」，
+锁不住「某个控件忘了写 background-color」——那个只能靠截图人工过目。
+"""
+
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bll.widgets import theme
+
+STYLES = ROOT / "ui" / "styles"
+_TOKEN_RE = re.compile(r"@\{([a-zA-Z][\w.]*)(?:\|(lighten|darken):(\d{1,3}))?\}")
+_HEX_RE = re.compile(r"#[0-9a-fA-F]{6}\b")
+
+
+def _qss_files() -> list[Path]:
+    return sorted(STYLES.rglob("*.qss"))
+
+
+# ---------------------------------------------------------------- token 完整性
+
+def test_all_tokens_defined() -> None:
+    """任何 qss 里用到的 token 都必须在 DARK 与 LIGHT 里有定义。"""
+    dark, light = theme.tokens("dark"), theme.tokens("light")
+    missing: list[str] = []
+    for path in _qss_files():
+        for m in _TOKEN_RE.finditer(path.read_text(encoding="utf-8")):
+            key = m.group(1)
+            if key not in dark:
+                missing.append(f"{path.name}: @{{{key}}} 不在 DARK 里")
+            if key not in light:
+                missing.append(f"{path.name}: @{{{key}}} 不在 LIGHT 里")
+    assert not missing, "有未定义的样式令牌：\n" + "\n".join(missing)
+
+
+def test_dark_and_light_have_same_keys() -> None:
+    """两套主题的键必须一一对应，否则切过去就有控件失色。"""
+    dark, light = set(theme.tokens("dark")), set(theme.tokens("light"))
+    assert dark == light, f"仅深色有：{dark - light}；仅浅色有：{light - dark}"
+
+
+def test_qss_has_no_hardcoded_colors() -> None:
+    """qss 里不该再有硬编码色值（全部走 token，否则切主题时切不动）。"""
+    offenders = []
+    for path in _qss_files():
+        found = _HEX_RE.findall(path.read_text(encoding="utf-8"))
+        if found:
+            offenders.append(f"{path.name}: {sorted(set(found))}")
+    assert not offenders, "qss 里仍有硬编码色值：\n" + "\n".join(offenders)
+
+
+def test_substitution_produces_valid_colors() -> None:
+    """替换后的样式表里不该残留占位符，且色值合法。"""
+    from ui.styles.loader import load_app_stylesheet
+
+    for mode in ("dark", "light"):
+        theme.set_mode(mode)
+        qss = load_app_stylesheet()
+        assert "@{" not in qss, f"{mode} 模式下仍有未替换的占位符"
+        for color in _HEX_RE.findall(qss):
+            assert len(color) == 7, f"{mode}: 非法色值 {color}"
+    theme.set_mode("dark")
+
+
+def test_unknown_token_raises_with_location() -> None:
+    """未定义 token 必须报错并指明出处，不能静默留字面量。"""
+    from ui.styles.loader import _sub_tokens
+
+    with pytest.raises(KeyError) as ei:
+        _sub_tokens("QWidget { color: @{no.such.token}; }", theme.tokens(), "假文件.qss")
+    msg = str(ei.value)
+    assert "假文件.qss" in msg and "no.such.token" in msg
+
+
+# ---------------------------------------------------------------- 对比度
+
+def _luminance(hex_color: str) -> float:
+    """WCAG 相对亮度。"""
+    r, g, b = (int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+    def lin(c: float) -> float:
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def contrast(fg: str, bg: str) -> float:
+    l1, l2 = _luminance(fg), _luminance(bg)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+# (前景 token, 背景 token, 最低对比度, 说明)
+# 正文类 4.5:1；大字/次要文字/边框 3.0:1。
+CONTRAST_PAIRS = [
+    ("text.primary", "bg.app", 4.5, "正文 on 页面底"),
+    ("text.primary", "bg.panel", 4.5, "正文 on 面板"),
+    ("text.primary", "bg.card", 4.5, "正文 on 卡片"),
+    ("text.primary", "bg.input", 4.5, "输入框文字"),
+    ("text.secondary", "bg.app", 4.5, "次要文字 on 页面底"),
+    ("text.secondary", "bg.panel", 4.5, "次要文字 on 面板"),
+    ("text.hint", "bg.app", 4.0, "提示文字 on 页面底"),
+    ("text.hint", "bg.panel", 4.0, "提示文字 on 面板"),
+    ("text.faint", "bg.app", 4.0, "弱提示 on 页面底（原 #4a535f 只有 2.5:1）"),
+    # 第 14 条点名的三处
+    ("tab.text", "tab.bg", 4.0, "Tab 标签文字（用户点名：原 1.03:1）"),
+    ("tab.selText", "tab.selBg", 4.5, "选中 Tab 文字"),
+    ("text.secondary", "tab.paneBg", 4.0, "Tab 内容区上的提示文字（原 2.37:1）"),
+    ("menu.text", "menu.bg", 4.5, "右键菜单（原 1.03:1）"),
+    ("tooltip.text", "tooltip.bg", 4.5, "工具提示（原 1.15:1）"),
+    # 表格
+    ("text.primary", "table.row", 4.5, "表格正文"),
+    ("text.primary", "table.rowAlt", 4.5, "表格斑马行"),
+    ("text.primary", "table.sel", 4.5, "表格选中行"),
+    ("text.secondary", "table.header", 4.0, "表头"),
+    # 强调色（大字/边框级，3.0 足够）
+    ("accent.order", "bg.app", 3.0, "订单绿"),
+    ("accent.check", "bg.app", 3.0, "核对橙"),
+    ("accent.chat", "bg.app", 3.0, "对话青"),
+    ("accent.dwg", "bg.app", 3.0, "图纸紫"),
+    ("accent.dwg", "bg.chrome", 3.0, "侧栏选中紫（原 2.37:1）"),
+    ("accent.order", "bg.chrome", 3.0, "侧栏选中绿"),
+    ("state.error", "bg.app", 3.0, "错误色"),
+    ("state.ok", "bg.app", 3.0, "成功色"),
+    ("brand.headerGreen", "bg.app", 3.0, "页标题绿"),
+    # 反色文字（画在强调色块上）
+    ("text.inverse", "accent.order", 3.0, "绿底按钮文字"),
+    ("text.onDanger", "state.errorBg", 4.5, "危险按钮白字（原亮粉底只有 1.9:1）"),
+]
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_contrast_pairs(mode: str) -> None:
+    """两套主题的关键配对都要达标——这条锁死用户第 14 条的反馈。"""
+    tokens = theme.tokens(mode)
+    failures = []
+    for fg, bg, minimum, label in CONTRAST_PAIRS:
+        ratio = contrast(tokens[fg], tokens[bg])
+        if ratio < minimum:
+            failures.append(
+                f"  {label}: {fg}({tokens[fg]}) on {bg}({tokens[bg]}) "
+                f"= {ratio:.2f}:1，要求 ≥ {minimum}"
+            )
+    assert not failures, f"{mode} 模式对比度不达标：\n" + "\n".join(failures)
+
+
+def test_contrast_helper_is_correct() -> None:
+    """校验对比度算法本身（黑白极值 21:1，同色 1:1）。"""
+    assert abs(contrast("#000000", "#ffffff") - 21.0) < 0.01
+    assert abs(contrast("#808080", "#808080") - 1.0) < 0.01
+
+
+# ---------------------------------------------------------------- 字号缩放
+
+def test_font_scale_clamped() -> None:
+    theme.set_font_scale(5.0)
+    assert theme.font_scale() == 1.6
+    theme.set_font_scale(0.1)
+    assert theme.font_scale() == 0.8
+    theme.set_font_scale("坏值")     # 非法值忽略，保持原样
+    assert theme.font_scale() == 0.8
+    theme.set_font_scale(1.0)
+
+
+def test_px_scales_with_font() -> None:
+    theme.set_font_scale(1.0)
+    assert theme.px(72) == 72
+    theme.set_font_scale(1.5)
+    assert theme.px(72) == 108
+    theme.set_font_scale(1.0)
+
+
+def test_scale_px_only_touches_heights() -> None:
+    """只缩放 font-size 与 min/max-height；padding/width 不动。"""
+    from ui.styles.loader import _scale_px
+
+    src = ("QWidget { font-size: 14px; min-height: 28px; max-height: 48px; "
+           "padding: 4px 10px; width: 212px; }")
+    out = _scale_px(src, 1.5)
+    assert "font-size: 21px" in out
+    assert "min-height: 42px" in out
+    assert "max-height: 72px" in out
+    assert "padding: 4px 10px" in out      # 未被缩放
+    assert "width: 212px" in out           # 未被缩放
+
+
+def test_theme_proxy_keeps_legacy_attrs() -> None:
+    """既有调用点（side_nav/header_bar 等）的属性名必须继续可用。"""
+    theme.set_mode("dark")
+    assert theme.T.bg_app == "#05070c"
+    assert theme.T.brand_green == "#27c06b"
+    assert theme.T.sider_width == 72
+    assert theme.T.header_height == 48
+    # 切到浅色后同名属性给出浅色值
+    theme.set_mode("light")
+    assert theme.T.bg_app == theme.tokens("light")["bg.app"]
+    theme.set_mode("dark")
+
+
+def test_theme_proxy_rejects_unknown_attr() -> None:
+    with pytest.raises(AttributeError):
+        _ = theme.T.no_such_color
