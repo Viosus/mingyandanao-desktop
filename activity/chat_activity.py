@@ -75,6 +75,15 @@ class ChatActivity(PageActivity):
         self._sidebar = self._build_sidebar()
         root.addWidget(self._sidebar)
         root.addWidget(self._build_main(), stretch=1)
+
+        # 右侧功能栏（用户反馈第 6 条）。对话够宽时才露出来——400px 的常驻栏里
+        # 再塞一根右栏会把消息列压到没法读。
+        from ui.widgets.chat_side_panel import ChatSidePanel
+
+        self._side_panel = ChatSidePanel()
+        self._side_panel.navigate.connect(self.navigate)
+        self._side_panel.ask.connect(self.prefill_input)
+        root.addWidget(self._side_panel)
         wire_button_cursors(self)
         self._input.installEventFilter(self)
         self._compact = False
@@ -82,6 +91,8 @@ class ChatActivity(PageActivity):
         self._drop_cards: dict = {}
         #: 会话里开着的表单卡片 {form_key: 卡片}
         self._form_cards: dict = {}
+        #: 本轮调过的工具名（右侧功能栏显示）
+        self._turn_tools: list = []
         self.setAcceptDrops(True)        # 文件可以直接拖进对话
         self.refresh_banner()
 
@@ -119,6 +130,9 @@ class ChatActivity(PageActivity):
         self._sync_compact(self.width())
 
     def _sync_compact(self, width: int) -> None:
+        panel = getattr(self, "_side_panel", None)
+        if panel is not None:
+            panel.sync_visibility(width)
         compact = width < self._COMPACT_W
         if compact == getattr(self, "_compact", None):
             return
@@ -464,6 +478,7 @@ class ChatActivity(PageActivity):
             if row >= 0:
                 self._session_list.item(row).setText(text[:20])
         self._set_busy(True)
+        self._turn_tools = []
         self._current_block = None
         worker = ChatTurnWorker(self._service, self._session_id, text, self)
         self._wire_worker(worker)
@@ -520,6 +535,13 @@ class ChatActivity(PageActivity):
         self._ensure_block().append_text(text)
         self._scroll_to_bottom()
 
+    def _note_tool(self, name: str) -> None:
+        panel = getattr(self, "_side_panel", None)
+        if panel is None or panel.isHidden():
+            return
+        self._turn_tools.append(name)
+        panel.set_tools(self._turn_tools)
+
     def _on_tool_call(self, payload: dict) -> None:
         # 工具阶段开始：先把缓冲写完，再撤掉空的流式块，工具条入流
         self._flush_chunks()
@@ -528,6 +550,7 @@ class ChatActivity(PageActivity):
         strip = ToolStrip(name, str(payload.get("arguments") or ""))
         self._live_tools[name] = strip
         self._add(strip)
+        self._note_tool(name)
 
     def _on_tool_result(self, payload: dict) -> None:
         strip = self._live_tools.get(str(payload.get("name")))

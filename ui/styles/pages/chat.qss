@@ -353,3 +353,22 @@ QLabel[class="messageBody"] {
     font-size: 12px;
     padding: 8px 10px;
 }
+
+/* ── 对话右侧功能栏（用户反馈第 6 条）──
+   只在对话被拖得足够宽时出现，见 chat_side_panel.py 的口径。 */
+
+#chatSidePanel {
+    background-color: @{bg.panel};
+    border-left: 1px solid @{border.main};
+}
+
+#chatSidePanel #sidePanelCaption {
+    color: @{accent.chat};
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#chatSidePanel #sidePanelNote {
+    color: @{text.secondary};
+    font-size: 12px;
+}
