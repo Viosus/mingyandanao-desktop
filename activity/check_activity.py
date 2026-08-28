@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.hint_bar import HintBar
 
 _COLUMNS = ("级别", "规则", "位置", "说明", "期望", "实际")
 _SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "说明"}
@@ -57,6 +58,10 @@ class CheckActivity(PageActivity):
         mark_table(self._table)
         layout.addWidget(self._table, stretch=1)
 
+        self._bar = HintBar()
+        self._bar.navigate.connect(self.navigate)
+        layout.addWidget(self._bar)
+
         self._hint = QLabel("尚未加载数据。点「刷新」读取最近一次核对结果。")
         self._hint.setProperty("class", "infoText")
         layout.addWidget(self._hint)
@@ -76,7 +81,10 @@ class CheckActivity(PageActivity):
                 " FROM check_runs ORDER BY id DESC LIMIT 1"
             ).fetchone()
             if run is None:
-                self._hint.setText("尚无核对记录。先用 tools/import_samples.py 导入并核对。")
+                self._hint.setText("")
+                self._bar.show_hint(
+                    "还没有核对记录。导入料单与合同之后，这里会列出所有对不上的地方。",
+                    action="去导入单据", page="chat", params={"focus": "import"})
                 self._table.setRowCount(0)
                 return
             findings = conn.execute(

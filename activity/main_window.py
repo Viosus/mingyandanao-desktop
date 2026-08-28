@@ -66,7 +66,13 @@ class MainWindow(QMainWindow):
         }
         for page in self._pages.values():
             self._stack.addWidget(page)
+            # 页面 → 壳层的反向通道（页面之间不互相持有引用）
+            page.navigate.connect(self._on_page_navigate)
+            page.stage_changed.connect(self._on_stage_changed)
         main_col.addWidget(self._stack, stretch=1)
+
+        # 跳转历史（供「返回」用；上限防无限增长）
+        self._history: list[tuple[str, dict | None]] = []
 
         self._footer = FooterBar()
         main_col.addWidget(self._footer)
@@ -83,12 +89,84 @@ class MainWindow(QMainWindow):
             return
         self._go(key)
 
-    def _go(self, key: str) -> None:
+    _HISTORY_MAX = 20
+
+    def _go(self, key: str, params: dict | None = None) -> str:
+        """切到某页，可带参数。返回中文结果（AI 跳转时会把它回灌给模型）。
+
+        `params` 缺省为 None，所以 `_go(key)` 的旧调用（含 main.py 的自检循环）
+        一字不用改。
+        """
         page = self._pages.get(key)
         if page is None:
-            return
+            return f"没有叫「{key}」的页面"
+
+        current = self._stack.currentWidget()
+        if current is not None and current is not page:
+            self._history.append((self._page_key_of(current), None))
+            del self._history[:-self._HISTORY_MAX]
+            if hasattr(current, "on_leave"):
+                current.on_leave()
+
         self._stack.setCurrentWidget(page)
         self._nav.set_active(key)
+
+        fallback = f"已打开「{getattr(page, 'page_title', key) or key}」页"
+        if hasattr(page, "on_enter"):
+            # 参数只由 on_enter 消化一次；这里绝不再调 apply_params
+            # （2026-08-28：两处各调一次，有副作用的动作会执行两遍）
+            said = page.on_enter(params)
+            return said if isinstance(said, str) and said else fallback
+        return fallback
+
+    def _page_key_of(self, widget) -> str:
+        for key, page in self._pages.items():
+            if page is widget:
+                return key
+        return ""
+
+    def _on_page_navigate(self, key: str, params) -> None:
+        """页面请求跳转（PageActivity.navigate 的接收端）。"""
+        self._go(key, params if isinstance(params, dict) else None)
+
+    def _on_stage_changed(self) -> None:
+        """某页改了会影响阶段完成度的数据。
+
+        阶段条尚未落地（P1），先只刷新底栏统计；接上 stage_bar 后在这里重算。
+        """
+        self.refresh_footer_stats()
+
+    def go_back(self) -> bool:
+        """回到上一页。没有历史时返回 False。"""
+        while self._history:
+            key, params = self._history.pop()
+            if key and key in self._pages:
+                # 直接切，不再压历史（否则会在两页之间来回弹）
+                page = self._pages[key]
+                current = self._stack.currentWidget()
+                if current is not None and hasattr(current, "on_leave"):
+                    current.on_leave()
+                self._stack.setCurrentWidget(page)
+                self._nav.set_active(key)
+                if hasattr(page, "on_enter"):
+                    page.on_enter(params)
+                return True
+        return False
+
+    def refresh_footer_stats(self) -> None:
+        """底栏统计（读库失败时保持原样，不弹错打断操作）。"""
+        try:
+            from bll.store import db, stores
+
+            conn = db.connect()
+        except OSError:
+            return
+        try:
+            self._footer.set_stats(stores.order_stats_text(conn))
+        except Exception:  # noqa: BLE001 - 统计文案失败不该影响主流程
+            pass
+        finally:
+            conn.close()
 
     def set_footer_stats(self, text: str) -> None:
         self._footer.set_stats(text)

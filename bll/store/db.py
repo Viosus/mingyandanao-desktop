@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS {name} (
     parse_status TEXT NOT NULL DEFAULT 'pending',
     parsed_json TEXT NOT NULL DEFAULT '{{}}',
     thumbnail_path TEXT NOT NULL DEFAULT '',
+    source_id INTEGER,
+    doc_kind TEXT NOT NULL DEFAULT '',
+    mtime REAL,
+    size_bytes INTEGER,
+    review_status TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 )
 """
@@ -97,6 +102,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     piece_area_m2 REAL,
     total_area_m2 REAL,
     unit_price REAL,
+    amount REAL,
     drawing_no TEXT NOT NULL DEFAULT '',
     frame_drawing_no TEXT NOT NULL DEFAULT '',
     remark TEXT NOT NULL DEFAULT ''
@@ -258,10 +264,47 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_mlines_glassno ON material_lines(glass_no)",
     "CREATE INDEX IF NOT EXISTS idx_tlines_sheet ON task_lines(task_sheet_id)",
     "CREATE INDEX IF NOT EXISTS idx_tsheets_taskno ON task_sheets(task_no)",
+    "CREATE INDEX IF NOT EXISTS idx_tsheets_order ON task_sheets(order_id)",
     "CREATE INDEX IF NOT EXISTS idx_findings_run ON check_findings(check_run_id)",
     "CREATE INDEX IF NOT EXISTS idx_norm_variant ON normalize_dict(dict_type, variant)",
     "CREATE INDEX IF NOT EXISTS idx_turns_session ON chat_turns(session_id)",
+    # 客户维度：原先 orders.customer 无索引、全库无 GROUP BY customer
+    "CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer)",
+    "CREATE INDEX IF NOT EXISTS idx_mlists_order ON material_lists(order_id)",
+    "CREATE INDEX IF NOT EXISTS idx_contracts_order ON contracts(order_id)",
+    "CREATE INDEX IF NOT EXISTS idx_checkruns_order ON check_runs(order_id)",
 )
+
+# 建表之后要补的列：{表名: {列名: 列定义}}。
+# `CREATE TABLE IF NOT EXISTS` 对已存在的表不会加列，老库升级必须走 ALTER TABLE，
+# 否则开发机/现场的现有库起不来（2026-08-28）。
+_ADDED_COLUMNS: dict[str, dict[str, str]] = {
+    "files": {
+        "source_id": "INTEGER",                               # 来自哪个客户资料源
+        "doc_kind": "TEXT NOT NULL DEFAULT ''",               # material_list/contract/drawing…
+        "mtime": "REAL",                                      # 增量扫描用
+        "size_bytes": "INTEGER",
+        "review_status": "TEXT NOT NULL DEFAULT ''",          # 识别件的人工复核状态
+    },
+    "material_lines": {
+        # 名册里 unit_price/amount 是成对的，DB 原先只落了一半
+        "amount": "REAL",
+    },
+}
+
+
+def _ensure_columns(conn: sqlite3.Connection) -> list[str]:
+    """给已存在的表补列（幂等）。返回本次真正加上的 "表.列" 列表。"""
+    added: list[str] = []
+    for table, columns in _ADDED_COLUMNS.items():
+        existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if not existing:            # 表还不存在（首次建库时 CREATE 已含这些列）
+            continue
+        for name, ddl in columns.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+                added.append(f"{table}.{name}")
+    return added
 
 
 def default_db_path() -> Path:
@@ -283,8 +326,13 @@ def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
+    """建表 + 补列 + 建索引（全幂等，每次 connect 都跑）。"""
     for name, ddl in _TABLES.items():
         conn.execute(ddl.format(name=name))
+    added = _ensure_columns(conn)
     for idx in _INDEXES:
         conn.execute(idx)
     conn.commit()
+    if added:
+        import sys
+        print(f"[db] 已为老库补列：{'、'.join(added)}", file=sys.stderr, flush=True)

@@ -11,11 +11,32 @@ import json
 import sqlite3
 from pathlib import Path
 
-from schemas.order import CheckReport, Contract, MaterialList, TaskSheet
+from schemas.order import (
+    CheckFinding,
+    CheckReport,
+    Contract,
+    ContractExtraRow,
+    ContractPriceRow,
+    MaterialLine,
+    MaterialList,
+    MaterialSheet,
+    TaskLine,
+    TaskSheet,
+)
 
 
 def _dump(obj) -> str:
     return json.dumps(obj, ensure_ascii=False)
+
+
+def _line_amount(line: MaterialLine) -> float | None:
+    """行金额 = 总面积 × 单价。任一缺失就留空——绝不用 0 顶替（铁律 3）。
+
+    契约里没有 amount 字段（它是算出来的），但 DB 存一份便于报价与导出直接取。
+    """
+    if line.total_area_m2 is None or line.unit_price is None:
+        return None
+    return round(line.total_area_m2 * line.unit_price, 2)
 
 
 def file_sha256(path: str | Path) -> str:
@@ -79,7 +100,22 @@ def save_material_list(
     *,
     order_id: int | None = None,
     file_id: int | None = None,
+    replace: bool = True,
 ) -> int:
+    """存一份料单。
+
+    `replace=True`（缺省）按 (order_id, file_id) 去重：同一份文件重复导入时
+    先删旧的明细再重写，而不是又插一遍——原先重复导入会让明细行成倍增长。
+    file_id 为空时无法判重，一律新建。
+    """
+    if replace and file_id is not None:
+        for row in conn.execute(
+            "SELECT id FROM material_lists WHERE file_id = ?"
+            " AND (order_id IS ? OR order_id = ?)",
+            (file_id, order_id, order_id),
+        ).fetchall():
+            conn.execute("DELETE FROM material_lines WHERE material_list_id = ?", (row["id"],))
+            conn.execute("DELETE FROM material_lists WHERE id = ?", (row["id"],))
     cur = conn.execute(
         "INSERT INTO material_lists(order_id, file_id, project_name, has_price, sheet_count)"
         " VALUES(?,?,?,?,?)",
@@ -91,12 +127,13 @@ def save_material_list(
             conn.execute(
                 "INSERT INTO material_lines(material_list_id, sheet_name, seq, glass_no,"
                 " product_config, width_mm, height_mm, qty, piece_area_m2, total_area_m2,"
-                " unit_price, drawing_no, frame_drawing_no, remark)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " unit_price, amount, drawing_no, frame_drawing_no, remark)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     list_id, sheet.sheet_name, line.seq, line.glass_no,
                     line.product_config, line.width_mm, line.height_mm, line.qty,
                     line.piece_area_m2, line.total_area_m2, line.unit_price,
+                    _line_amount(line),
                     line.drawing_no, line.frame_drawing_no, line.remark,
                 ),
             )
@@ -109,7 +146,15 @@ def save_contract(
     *,
     order_id: int | None = None,
     file_id: int | None = None,
+    replace: bool = True,
 ) -> int:
+    """存一份合同。`replace=True` 按 (order_id, contract_no) 去重，重导不重复。"""
+    if replace and c.contract_no:
+        conn.execute(
+            "DELETE FROM contracts WHERE contract_no = ?"
+            " AND (order_id IS ? OR order_id = ?)",
+            (c.contract_no, order_id, order_id),
+        )
     cur = conn.execute(
         "INSERT INTO contracts(order_id, file_id, contract_no, supplier, customer,"
         " order_date, delivery_date, price_rows_json, extra_rows_json, total_area_m2,"
@@ -133,7 +178,20 @@ def save_task_sheet(
     *,
     order_id: int | None = None,
     file_id: int | None = None,
+    replace: bool = True,
 ) -> int:
+    """存一张生产任务单。
+
+    `replace=True` 按 (file_id, page_no) 去重——同一份 PDF 的同一页重导时覆盖，
+    而不是又插 380 张。task_no 不能单独当键：跨页任务单会有同号多页。
+    """
+    if replace and file_id is not None and ts.page_no is not None:
+        for row in conn.execute(
+            "SELECT id FROM task_sheets WHERE file_id = ? AND page_no = ?",
+            (file_id, ts.page_no),
+        ).fetchall():
+            conn.execute("DELETE FROM task_lines WHERE task_sheet_id = ?", (row["id"],))
+            conn.execute("DELETE FROM task_sheets WHERE id = ?", (row["id"],))
     cur = conn.execute(
         "INSERT INTO task_sheets(order_id, file_id, page_no, task_no, quality_grade,"
         " customer, project_name, salesman, order_date, delivery_date, packaging,"
@@ -189,3 +247,296 @@ def order_stats_text(conn: sqlite3.Connection) -> str:
     sheets = conn.execute("SELECT COUNT(*) AS n FROM task_sheets").fetchone()["n"]
     files = conn.execute("SELECT COUNT(*) AS n FROM files").fetchone()["n"]
     return f"订单 {orders} 个，任务单 {sheets} 张，文件 {files} 份"
+
+
+# ==================================================================
+# 读接口
+#
+# 本层原先只写不读，各页面与 AI 工具各自手写 SQL——同一个查询在四五处重复，
+# 改一个字段要满仓库找。这一组是唯一读入口：**返回 pydantic 契约对象**
+# （不是 dict），核对引擎/定价/导出/AI 工具共用同一条路。
+# ==================================================================
+
+def load_order(conn: sqlite3.Connection, order_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def load_order_by_contract(conn: sqlite3.Connection, contract_no: str) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM orders WHERE contract_no = ?", (contract_no,)
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def load_orders(
+    conn: sqlite3.Connection,
+    *,
+    customer: str = "",
+    keyword: str = "",
+    status: str = "",
+    limit: int = 200,
+) -> list[dict]:
+    """订单列表。customer 精确匹配，keyword 在合同号/客户/项目里模糊找。"""
+    sql = "SELECT * FROM orders WHERE 1=1"
+    params: list = []
+    if customer:
+        sql += " AND customer = ?"
+        params.append(customer)
+    if status:
+        sql += " AND status = ?"
+        params.append(status)
+    if keyword:
+        sql += " AND (contract_no LIKE ? OR customer LIKE ? OR project_name LIKE ?)"
+        params += [f"%{keyword}%"] * 3
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(max(1, limit))
+    return [dict(r) for r in conn.execute(sql, params)]
+
+
+def load_customers(conn: sqlite3.Connection) -> list[dict]:
+    """按客户聚合的订单概览（客户维度原先全库无 GROUP BY）。"""
+    rows = conn.execute(
+        "SELECT customer, COUNT(*) AS order_count, MAX(updated_at) AS last_at"
+        " FROM orders WHERE customer != ''"
+        " GROUP BY customer ORDER BY last_at DESC, customer"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def load_contract(
+    conn: sqlite3.Connection,
+    *,
+    order_id: int | None = None,
+    contract_no: str = "",
+) -> Contract | None:
+    """读回一份合同为契约对象（价档/附加行从 JSON 还原）。"""
+    if contract_no:
+        row = conn.execute(
+            "SELECT * FROM contracts WHERE contract_no = ? ORDER BY id DESC LIMIT 1",
+            (contract_no,),
+        ).fetchone()
+    elif order_id is not None:
+        row = conn.execute(
+            "SELECT * FROM contracts WHERE order_id = ? ORDER BY id DESC LIMIT 1",
+            (order_id,),
+        ).fetchone()
+    else:
+        row = conn.execute("SELECT * FROM contracts ORDER BY id DESC LIMIT 1").fetchone()
+    if row is None:
+        return None
+    return Contract(
+        contract_no=row["contract_no"],
+        supplier=row["supplier"],
+        customer=row["customer"],
+        order_date=row["order_date"],
+        delivery_date=row["delivery_date"],
+        price_rows=[ContractPriceRow(**d) for d in json.loads(row["price_rows_json"] or "[]")],
+        extra_rows=[ContractExtraRow(**d) for d in json.loads(row["extra_rows_json"] or "[]")],
+        total_area_m2=row["total_area_m2"],
+        total_amount=row["total_amount"],
+        deposit=row["deposit"],
+        balance_due=row["balance_due"],
+        requirements_text=row["requirements_text"],
+    )
+
+
+def load_material_lists(
+    conn: sqlite3.Connection,
+    *,
+    order_id: int | None = None,
+    has_price: bool | None = None,
+) -> list[MaterialList]:
+    """读回料单为契约对象（按 sheet_name 还原分表结构）。"""
+    sql = "SELECT * FROM material_lists WHERE 1=1"
+    params: list = []
+    if order_id is not None:
+        sql += " AND order_id = ?"
+        params.append(order_id)
+    if has_price is not None:
+        sql += " AND has_price = ?"
+        params.append(1 if has_price else 0)
+    sql += " ORDER BY id"
+
+    out: list[MaterialList] = []
+    for head in conn.execute(sql, params).fetchall():
+        sheets: dict[str, MaterialSheet] = {}
+        for r in conn.execute(
+            "SELECT * FROM material_lines WHERE material_list_id = ? ORDER BY id",
+            (head["id"],),
+        ):
+            sheet = sheets.setdefault(r["sheet_name"], MaterialSheet(sheet_name=r["sheet_name"]))
+            sheet.lines.append(MaterialLine(
+                seq=r["seq"], glass_no=r["glass_no"], product_config=r["product_config"],
+                width_mm=r["width_mm"], height_mm=r["height_mm"], qty=r["qty"],
+                piece_area_m2=r["piece_area_m2"], total_area_m2=r["total_area_m2"],
+                unit_price=r["unit_price"], drawing_no=r["drawing_no"],
+                frame_drawing_no=r["frame_drawing_no"], remark=r["remark"],
+            ))
+        out.append(MaterialList(
+            project_name=head["project_name"],
+            has_price=bool(head["has_price"]),
+            sheets=list(sheets.values()),
+        ))
+    return out
+
+
+def load_task_sheets(
+    conn: sqlite3.Connection,
+    *,
+    order_id: int | None = None,
+    task_no: str = "",
+    keyword: str = "",
+    limit: int = 500,
+    with_lines: bool = True,
+) -> list[TaskSheet]:
+    """读回生产任务单为契约对象。with_lines=False 时只取单头（列表页更快）。"""
+    sql = "SELECT * FROM task_sheets WHERE 1=1"
+    params: list = []
+    if order_id is not None:
+        sql += " AND order_id = ?"
+        params.append(order_id)
+    if task_no:
+        sql += " AND task_no = ?"
+        params.append(task_no)
+    if keyword:
+        sql += (" AND (task_no LIKE ? OR customer LIKE ? OR project_name LIKE ?"
+                " OR product_name LIKE ? OR salesman LIKE ?)")
+        params += [f"%{keyword}%"] * 5
+    sql += " ORDER BY task_no, page_no LIMIT ?"
+    params.append(max(1, limit))
+
+    out: list[TaskSheet] = []
+    for head in conn.execute(sql, params).fetchall():
+        sheet = TaskSheet(
+            page_no=head["page_no"], task_no=head["task_no"],
+            quality_grade=head["quality_grade"], customer=head["customer"],
+            project_name=head["project_name"], salesman=head["salesman"],
+            order_date=head["order_date"], delivery_date=head["delivery_date"],
+            packaging=head["packaging"], product_name=head["product_name"],
+            process_flow=json.loads(head["process_flow_json"] or "[]"),
+            remark_raw=head["remark_raw"], total_qty=head["total_qty"],
+            total_area_m2=head["total_area_m2"], total_perimeter_m=head["total_perimeter_m"],
+        )
+        if with_lines:
+            for r in conn.execute(
+                "SELECT * FROM task_lines WHERE task_sheet_id = ? ORDER BY id",
+                (head["id"],),
+            ):
+                sheet.lines.append(TaskLine(
+                    seq=r["seq"], glass_no=r["glass_no"], width_mm=r["width_mm"],
+                    height_mm=r["height_mm"], qty=r["qty"], area_m2=r["area_m2"],
+                    perimeter_m=r["perimeter_m"], process_req=r["process_req"],
+                    flow_card=r["flow_card"],
+                ))
+        out.append(sheet)
+    return out
+
+
+def load_check_run(
+    conn: sqlite3.Connection,
+    *,
+    order_id: int | None = None,
+    run_id: int | None = None,
+    limit: int = 500,
+) -> tuple[dict, list[CheckFinding]] | None:
+    """最近一次核对（或指定 run_id）。返回 (运行信息, 发现列表)；没有则 None。
+
+    发现按 error → warning → info 排序，与界面展示口径一致。
+    """
+    if run_id is not None:
+        run = conn.execute("SELECT * FROM check_runs WHERE id = ?", (run_id,)).fetchone()
+    elif order_id is not None:
+        run = conn.execute(
+            "SELECT * FROM check_runs WHERE order_id = ? ORDER BY id DESC LIMIT 1",
+            (order_id,),
+        ).fetchone()
+    else:
+        run = conn.execute("SELECT * FROM check_runs ORDER BY id DESC LIMIT 1").fetchone()
+    if run is None:
+        return None
+    findings = [
+        CheckFinding(rule_id=r["rule_id"], severity=r["severity"], message=r["message"],
+                     expected=r["expected"], actual=r["actual"], where=r["where_text"])
+        for r in conn.execute(
+            "SELECT * FROM check_findings WHERE check_run_id = ?"
+            " ORDER BY CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, id"
+            " LIMIT ?",
+            (run["id"], max(1, limit)),
+        )
+    ]
+    return dict(run), findings
+
+
+def load_files(
+    conn: sqlite3.Connection,
+    *,
+    order_id: int | None = None,
+    doc_kind: str = "",
+    kind: str = "",
+    limit: int = 500,
+) -> list[dict]:
+    sql = "SELECT * FROM files WHERE 1=1"
+    params: list = []
+    if order_id is not None:
+        sql += " AND order_id = ?"
+        params.append(order_id)
+    if doc_kind:
+        sql += " AND doc_kind = ?"
+        params.append(doc_kind)
+    if kind:
+        sql += " AND kind = ?"
+        params.append(kind)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(max(1, limit))
+    return [dict(r) for r in conn.execute(sql, params)]
+
+
+def backfill_task_sheet_orders(conn: sqlite3.Connection) -> str:
+    """给历史任务单补 order_id（原先导入时没传，全表恒 NULL）。
+
+    判据与核对引擎的软关联同源：任务单的楼层编号（剥掉「·1孔」这类修饰）
+    只要与某订单料单的玻璃编号有交集，就归到那个订单。对不上的**保持 NULL**，
+    不猜（铁律 3）。返回中文结果供 CLI/界面显示。
+    """
+    from bll.check.rules import _norm_glass_no
+
+    orphans = conn.execute(
+        "SELECT id FROM task_sheets WHERE order_id IS NULL"
+    ).fetchall()
+    if not orphans:
+        return "所有任务单都已归属订单，无需补录。"
+
+    # 订单 → 该订单料单里的玻璃编号集合
+    order_nos: dict[int, set[str]] = {}
+    for r in conn.execute(
+        "SELECT ml.order_id AS oid, l.glass_no AS gno FROM material_lines l"
+        " JOIN material_lists ml ON ml.id = l.material_list_id"
+        " WHERE ml.order_id IS NOT NULL AND l.glass_no != ''"
+    ):
+        norm = _norm_glass_no(r["gno"])
+        if norm:
+            order_nos.setdefault(int(r["oid"]), set()).add(norm)
+    if not order_nos:
+        return f"有 {len(orphans)} 张任务单没有归属，但库里没有挂到订单的料单可供比对。"
+
+    linked = 0
+    for row in orphans:
+        sheet_id = int(row["id"])
+        nos = {
+            _norm_glass_no(r["glass_no"])
+            for r in conn.execute(
+                "SELECT glass_no FROM task_lines WHERE task_sheet_id = ?", (sheet_id,))
+        }
+        nos.discard("")
+        if not nos:
+            continue
+        hit = next((oid for oid, pool in order_nos.items() if nos & pool), None)
+        if hit is not None:
+            conn.execute("UPDATE task_sheets SET order_id = ? WHERE id = ?", (hit, sheet_id))
+            linked += 1
+    conn.commit()
+    rest = len(orphans) - linked
+    if not linked:
+        return f"{len(orphans)} 张任务单都没能与料单对上编号，仍无归属（可能属于别的工程）。"
+    return f"已把 {linked} 张任务单归到对应订单；另有 {rest} 张没对上编号，保持无归属。"

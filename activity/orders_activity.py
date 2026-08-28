@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.hint_bar import HintBar
 
 _COLUMNS = ("任务单号", "质量等级", "客户名称", "项目名称", "业务员", "制单日期", "交货日期", "数量", "面积㎡")
 
@@ -64,6 +65,10 @@ class OrdersActivity(PageActivity):
         mark_table(self._table)
         layout.addWidget(self._table, stretch=1)
 
+        self._bar = HintBar()
+        self._bar.navigate.connect(self.navigate)      # 转给壳层去跳转
+        layout.addWidget(self._bar)
+
         self._hint = QLabel("尚未加载数据。点「刷新」读取数据库。")
         self._hint.setProperty("class", "infoText")
         layout.addWidget(self._hint)
@@ -99,7 +104,14 @@ class OrdersActivity(PageActivity):
             for c, value in enumerate(values):
                 self._table.setItem(r, c, QTableWidgetItem(str(value)))
         self._table.resizeColumnsToContents()
-        self._hint.setText(f"共 {len(rows)} 张任务单。" if rows else "数据库为空。先用 tools/import_samples.py 导入样例。")
+        if rows:
+            self._hint.setText(f"共 {len(rows)} 张任务单。")
+            self._bar.clear()
+        else:
+            self._hint.setText("")
+            self._bar.show_hint(
+                "库里还没有单据。把料单、合同或任务单导进来，才能核对与报价。",
+                action="去接单页导入", page="chat", params={"focus": "import"})
         self._sync_price_permission()
 
     def _sync_price_permission(self) -> None:

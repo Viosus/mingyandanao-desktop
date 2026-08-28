@@ -1,15 +1,38 @@
-"""页面基类：占位页（M0 骨架期），后续各里程碑逐页替换为真实实现。
+"""页面基类：统一的生命周期、导航通道与动作契约。
 
-每页 = pageRoot（pageKey 供页级 QSS 选择器用）+ themeKey（四维度换色）。
+为什么需要这些（2026-08-28）：
+原先各页之间**零跳转**——想从核对页去订单页只能靠一句「请去订单页…」的死文案，
+用户得自己在侧栏点。而 AI 要能「打开核对页并定位到这 8 条错误」，也需要一条
+从页面回到壳层的通道。
+
+三条约定：
+1. **navigate 信号**：页面 → 壳层的唯一反向通道。任何页想跳转都 emit 它，
+   由 MainWindow 统一接管（页面之间不许互相持有引用）。
+2. **on_enter / on_leave 生命周期**：切页时由壳层调用。`on_enter(params)` 收到的
+   参数就是跳转时带的上下文（如 `{"focus": "errors", "severity": "error"}`）。
+3. **apply_params 返回中文结果**：这是给 AI 回灌用的——AI 发起跳转后，
+   壳层把这句话当作工具结果喂回模型，模型才知道自己干成了什么。
+
+**线程约束**：这些方法一律在 GUI 主线程执行。AI 的工具处理器跑在工作线程里，
+Qt 禁止非 GUI 线程碰控件，所以 AI 的跳转必须经由信号排队到主线程（Qt 跨线程
+信号是自动排队的，天然安全），绝不能让工具处理器直接调页面方法。
 """
 
+from __future__ import annotations
+
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from ui.styles.loader import mark_page_key, set_theme_key
 
 
 class PageActivity(QWidget):
-    """带 pageKey/themeKey 标记的页面基类。"""
+    """带 pageKey/themeKey 标记与导航能力的页面基类。"""
+
+    #: 页面 → 壳层：请求跳到 page_key，带 params（dict 或 None）
+    navigate = Signal(str, object)
+    #: 页面 → 壳层：本页做了会影响阶段完成度的事，请重算
+    stage_changed = Signal()
 
     page_key: str = ""
     theme_key: str = "order"
@@ -33,3 +56,42 @@ class PageActivity(QWidget):
         hint.setProperty("class", "infoText")
         layout.addWidget(hint)
         layout.addStretch()
+
+    # ---- 生命周期（由 MainWindow 调用） ----
+
+    def on_enter(self, params: dict | None = None) -> str:
+        """进入本页。缺省行为：刷新数据；带参数时交给 apply_params。
+
+        **返回值就是 apply_params 的中文结果**（无参数时返回空串）。壳层只认这一份
+        返回值，绝不自己再调一次 apply_params——2026-08-28 踩过：`_go` 与 `on_enter`
+        各调一次，「定位某行」这种只读动作看不出来，但换成有副作用的动作（开始导入、
+        重跑核对）就会执行两遍。**覆盖本方法的子类若带参数分支，必须把结果 return
+        出来**，否则壳层只会回给 AI 一句笼统的「已打开某页」。
+        """
+        self.refresh()
+        return self.apply_params(params) if params else ""
+
+    def on_leave(self) -> None:
+        """离开本页。缺省什么都不做；有后台任务的页面可覆盖来暂停。"""
+
+    def refresh(self) -> None:
+        """重新读数据。缺省什么都不做——静态页不需要。"""
+
+    # ---- 动作契约 ----
+
+    def apply_params(self, params: dict) -> str:
+        """按参数调整本页状态（定位某行、预填某字段、展开某面板…）。
+
+        返回**中文人话**描述做了什么——AI 发起跳转时这句会回灌给模型。
+        子类应覆盖；缺省只报告已打开。
+        """
+        return f"已打开「{self.page_title or self.page_key}」页"
+
+    # ---- 便捷方法 ----
+
+    def go(self, page_key: str, params: dict | None = None) -> None:
+        """请求跳到另一页（页面内部调用，不直接碰 MainWindow）。"""
+        self.navigate.emit(page_key, params)
+
+    def notify_stage_changed(self) -> None:
+        self.stage_changed.emit()

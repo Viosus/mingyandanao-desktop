@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from ui.widgets.hint_bar import HintBar
 from ui.styles.loader import (
     apply_message_box_style,
     mark_panel,
@@ -138,6 +139,10 @@ class DwgActivity(PageActivity):
         splitter.addWidget(right)
         splitter.setSizes([520, 560])
         layout.addWidget(splitter, stretch=1)
+
+        self._bar = HintBar()
+        self._bar.navigate.connect(self.navigate)
+        layout.addWidget(self._bar)
 
         self._hint = QLabel("")
         self._hint.setProperty("class", "infoText")
@@ -280,7 +285,11 @@ class DwgActivity(PageActivity):
         finally:
             conn.close()
         if not rows:
-            self._hint.setText("库里还没有料单明细，先在订单页导入料单再生成编号图。")
+            self._hint.setText("")
+            self._bar.show_hint(
+                "库里还没有料单明细，生成编号图需要先有每片玻璃的编号与尺寸。",
+                action="去导入料单", page="chat", params={"focus": "import"},
+                kind="warn")
             return
 
         from schemas.order import MaterialLine

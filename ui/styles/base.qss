@@ -474,3 +474,21 @@ QScrollBar::handle:horizontal {
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
     width: 0;
 }
+
+/* ── 提示条：一句人话 + 可点跳转（替代散落各页的死文案） ── */
+
+#hintBar {
+    background-color: @{bg.panel};
+    border: 1px solid @{border.main};
+    border-left: 3px solid @{accent.chat};
+    border-radius: 3px;
+}
+
+#hintBar[kind="warn"] {
+    border-left-color: @{accent.check};
+}
+
+#hintBar #hintBarText {
+    color: @{text.secondary};
+    font-size: 13px;
+}
