@@ -1,8 +1,13 @@
 """明之言ERPF系统 显示端入口。
 
 用法：
-    python main.py             正常启动
-    python main.py --selftest  离屏自检（不显示窗口，建全部页面后退出；CI/装机验证用）
+    python main.py                  正常启动
+    python main.py --selftest       离屏自检（不显示窗口，建全部页面后退出；CI/装机验证用）
+    python main.py --shots <目录>   逐页截图（深浅两套各一份），人工过目
+
+`--shots` 是对比度与排版的**最终验收手段**：自动化测试能锁住 token 配对，锁不住
+「某个控件忘了写 background-color」——那种问题只有眼睛看得出来（2026-08-27 浅色
+主题没生效就是截图发现的，测试全绿）。
 """
 
 import sys
@@ -13,9 +18,48 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
+def _shots_dir() -> str:
+    """取 --shots 后面那个目录（没给就用默认）。"""
+    if "--shots" not in sys.argv:
+        return ""
+    i = sys.argv.index("--shots")
+    if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith("-"):
+        return sys.argv[i + 1]
+    return "shots"
+
+
+def _take_shots(window, out_dir: str) -> None:
+    """逐页截图，深浅两套各一份。"""
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QApplication
+
+    from ui.styles.loader import reload_app_styles
+
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    app = QApplication.instance()
+
+    for mode in ("dark", "light"):
+        from bll.widgets import theme
+
+        theme.set_mode(mode)
+        reload_app_styles(app)
+        window.refresh_theme()      # QSS 管不着图片资产：logo 要换变体
+        for key in window._pages:  # noqa: SLF001
+            window._go(key)  # noqa: SLF001
+            app.processEvents()
+            path = out / f"{mode}_{key}.png"
+            # grab() 抓的是控件自身的渲染，离屏平台下同样有效
+            window.grab().save(str(path))
+            print(f"  {path}")
+    print(f"截图完成：{out.resolve()}")
+
+
 def main() -> None:
     selftest = "--selftest" in sys.argv
-    if selftest:
+    shots = _shots_dir()
+    if selftest or shots:
         # 离屏平台必须在 QApplication 创建前设置
         import os
 
@@ -34,6 +78,15 @@ def main() -> None:
     app.setStyle("Fusion")
     apply_app_styles(app)
     window = MainWindow()
+
+    if shots:
+        window.resize(1440, 900)
+        window.show()
+        app.processEvents()
+        _take_shots(window, shots)
+        QTimer.singleShot(0, app.quit)
+        app.exec()
+        return
 
     if selftest:
         # 逐页切换一遍，验证全部页面可建、QSS 可加载

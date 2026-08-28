@@ -72,10 +72,12 @@ class ChatActivity(PageActivity):
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        root.addWidget(self._build_sidebar())
+        self._sidebar = self._build_sidebar()
+        root.addWidget(self._sidebar)
         root.addWidget(self._build_main(), stretch=1)
         wire_button_cursors(self)
         self._input.installEventFilter(self)
+        self._compact = False
 
     # ---------------- 侧栏 ----------------
 
@@ -100,6 +102,28 @@ class ChatActivity(PageActivity):
         self._session_list.itemClicked.connect(self._on_session_clicked)
         v.addWidget(self._session_list, stretch=1)
         return panel
+
+    #: 低于这个宽度就收起会话列表。
+    #: v0.2 起对话常驻左侧约 400px，而会话列表占死 212px——不收起来的话消息列
+    #: 只剩 ~140px，一行挤不下四个字（2026-08-28 截图实见）。
+    _COMPACT_W = 560
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._sync_compact(self.width())
+
+    def _sync_compact(self, width: int) -> None:
+        compact = width < self._COMPACT_W
+        if compact == getattr(self, "_compact", None):
+            return
+        self._compact = compact
+        # 窄栏：藏列表、露「会话」按钮；宽栏：反过来
+        self._sidebar.setVisible(not compact)
+        self._sessions_btn.setVisible(compact)
+
+    def _toggle_sidebar(self) -> None:
+        """窄栏下临时叫出会话列表（再点一次收回）。"""
+        self._sidebar.setVisible(not self._sidebar.isVisible())
 
     # ---------------- 主区 ----------------
 
@@ -175,6 +199,14 @@ class ChatActivity(PageActivity):
         action_row = QHBoxLayout()
         action_row.setContentsMargins(6, 0, 0, 0)
         action_row.setSpacing(8)
+        # 窄栏时会话列表让位，这枚按钮把它临时叫回来（宽的时候藏起来）
+        self._sessions_btn = QPushButton("会话")
+        set_btn_role(self._sessions_btn, "muted")
+        self._sessions_btn.setToolTip("显示/隐藏历史会话列表")
+        self._sessions_btn.clicked.connect(self._toggle_sidebar)
+        self._sessions_btn.hide()
+        action_row.addWidget(self._sessions_btn)
+
         self._busy_hint = QLabel("")
         self._busy_hint.setObjectName("busyHint")
         action_row.addWidget(self._busy_hint)
@@ -363,6 +395,23 @@ class ChatActivity(PageActivity):
                 self._composer.setProperty("focused", "false")
                 refresh_style(self._composer)
         return super().eventFilter(obj, event)
+
+    def prefill_input(self, text: str) -> None:
+        """把一句话填进输入框并聚焦，**不自动发送**。
+
+        阶段底栏的「问 AI」和眼睛助手都走这里。故意不替用户按发送——问题是替他
+        起的头，发不发、改不改由他决定（人在环）。正在生成时不打断，也不覆盖用户
+        自己已经打了一半的字。
+        """
+        if self._worker is not None or self._input.toPlainText().strip():
+            self._input.setFocus()
+            return
+        self._input.setPlainText(text)
+        self._autosize_input()
+        cursor = self._input.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self._input.setTextCursor(cursor)
+        self._input.setFocus()
 
     def _send(self) -> None:
         if self._service is None or self._session_id is None or self._worker is not None:

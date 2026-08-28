@@ -492,3 +492,126 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
     color: @{text.secondary};
     font-size: 13px;
 }
+
+/* ── 顶部阶段条：接单 › 核对 › 图纸 › 报价 › 交付 ──
+   状态靠底色与字色区分，纯文字角标带数字，不用图形记号（铁律 5）。
+   五种状态：done 做完 / active 当前 / pending 没轮到 / blocked 卡住 / skipped 用不上。 */
+
+#stageBar {
+    background-color: @{bg.panel};
+    border-bottom: 1px solid @{border.main};
+}
+
+#stageBar #navLogoImg {
+    max-width: 40px;
+}
+
+#stageBar #stageSep {
+    color: @{text.faint};
+    font-size: 15px;
+    padding: 0 2px;
+}
+
+#stageButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    text-align: left;
+}
+
+#stageButton:hover {
+    background-color: @{bg.hover};
+}
+
+#stageButton #stageTitle {
+    color: @{text.faint};
+    font-size: 14px;
+}
+
+#stageButton #stageBadge {
+    color: @{text.faint};
+    font-size: 11px;
+}
+
+/* 做完了：绿字，不加底色（做完的步骤不该抢注意力） */
+#stageButton[state="done"] #stageTitle { color: @{state.ok}; }
+#stageButton[state="done"] #stageBadge { color: @{state.ok|darken:18}; }
+
+/* 当前该做的这步：绿下划线 + 亮字。
+   **不给底色**——底色是「你正在看哪一步」的记号（见下面的 :checked），
+   两者用不同的视觉语言才分得开：下划线 = 该做这步，底色 = 人在这步。 */
+#stageButton[state="active"] {
+    border-bottom: 2px solid @{brand.green};
+}
+#stageButton[state="active"] #stageTitle {
+    color: @{text.primary};
+    font-weight: 600;
+}
+#stageButton[state="active"] #stageBadge { color: @{text.secondary}; }
+
+/* 卡住了：红下划线红字，最显眼——错着的数据不许往下走（铁律 1） */
+#stageButton[state="blocked"] {
+    border-bottom: 2px solid @{state.error};
+}
+#stageButton[state="blocked"] #stageTitle {
+    color: @{state.error};
+    font-weight: 600;
+}
+#stageButton[state="blocked"] #stageBadge { color: @{state.error}; }
+
+/* 还没轮到：灰着 */
+#stageButton[state="pending"] #stageTitle { color: @{text.faint}; }
+
+/* 本单用不上：比 pending 更淡，且角标写清楚 */
+#stageButton[state="skipped"] #stageTitle { color: @{border.ctrl|lighten:22}; }
+#stageButton[state="skipped"] #stageBadge { color: @{border.ctrl|lighten:22}; }
+
+/* 正在看的那一步 —— 与"当前该做的那一步"是两回事：你完全可以站在一个已完成的
+   阶段上翻旧账，那时它 checked 但 state=done。
+   2026-08-28 截图实见：原先只给了 2px 左边线，站在图纸页时阶段条上根本看不出
+   人在第 3 步——而"永远知道自己在第几步"正是这条阶段条存在的全部理由。
+   改成整块底色 + 边框 + 亮字，一眼可辨。 */
+/* 底色用 bg.active 而不是 bg.card：浅色主题下 bg.card 与阶段条底色同为 #ffffff，
+   「你在这一步」等于没画（2026-08-28 截图实见）。bg.active 深浅两套都有对比。 */
+#stageButton:checked {
+    background-color: @{bg.active};
+    border: 1px solid @{border.ctrl};
+}
+
+#stageButton:checked #stageTitle {
+    color: @{text.primary};
+    font-weight: 600;
+}
+
+#stageButton:checked #stageBadge {
+    color: @{text.secondary};
+}
+
+/* 既在看、又是当前该做的那步：底色保留，绿下划线照旧压在上面 */
+#stageButton[state="active"]:checked {
+    border-bottom: 2px solid @{brand.green};
+}
+
+#stageButton[state="blocked"]:checked {
+    border-bottom: 2px solid @{state.error};
+}
+
+#stageButton[state="blocked"]:checked #stageTitle {
+    color: @{state.error};
+}
+
+/* ── 阶段底栏：本阶段摘要 + 下一步引导 ── */
+
+#stageFooter {
+    background-color: @{bg.panel};
+    border-top: 1px solid @{border.main};
+}
+
+#stageFooter #stageFooterText {
+    color: @{text.secondary};
+    font-size: 13px;
+}
+
+#stageFooter #stageFooterText[tone="blocked"] {
+    color: @{state.error};
+}

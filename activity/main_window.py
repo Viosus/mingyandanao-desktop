@@ -1,16 +1,39 @@
-"""应用外壳（托管侧栏 + 顶栏 + 页面堆叠 + 底栏）。
+"""应用外壳：顶部阶段条 + 常驻对话 + 阶段工作区 + 底栏。
 
-改造自 D:\\GlassApp正式版\\activity\\main_window.py：去掉炉次监听/时间轴/重算等
-业务逻辑，只保留壳层结构与退出确认；页面表换成 ERPF 八页。
-后续里程碑在此挂接：工作线程收尾（AI 请求线程等）在 closeEvent 里等待完成。
+v0.1 是「左侧栏并列八页」（改造自 D:\\GlassApp正式版）。v0.2 按用户 2026-08-28 的
+第 1、9 条反馈重做——业务本身是线性的（接单→核对→图纸→报价→交付），并列的页面
+让人「在板块间迷路」；对话是中枢而不是并列的一页，随时要能边看边问。
+
+现在的结构：
+
+    ┌──────────────────────────────────────────────┐
+    │ 阶段条：接单 › 核对 › 图纸 › 报价 › 交付  更多 │
+    ├───────────────┬──────────────────────────────┤
+    │  对话（常驻）  │  当前阶段的工作区（页面栈）    │
+    │  约 400px      │                              │
+    │  可折叠        │                              │
+    ├───────────────┴──────────────────────────────┤
+    │ 阶段底栏：本阶段摘要 · 下一步 · 问 AI          │
+    ├──────────────────────────────────────────────┤
+    │ 底栏：库统计                                   │
+    └──────────────────────────────────────────────┘
+
+几条不能破的约定：
+- **`_pages` 仍含 "chat"**，指向常驻对话面板本身。`main.py --selftest` 要遍历
+  `_pages` 逐页 `_go()`，而对话不在页面栈里，所以 `_go("chat")` 走的是「展开并
+  聚焦对话栏」这条路，不是切栈。
+- **阶段状态只读**：`_refresh_stages()` 每次都重新从库里算（`bll.workflow.stages`），
+  界面上任何点击都不会写它。AI 也不行。
+- 工作线程收尾（AI 请求线程等）在 closeEvent 里等待完成。
 """
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QHBoxLayout,
     QMainWindow,
     QMessageBox,
+    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -24,38 +47,64 @@ from activity.dwg_activity import DwgActivity
 from activity.kb_activity import KbActivity
 from activity.orders_activity import OrdersActivity
 from activity.settings_activity import SettingsActivity
-from ui.styles.loader import apply_message_box_style
+from bll.version import APP_TITLE
+from bll.widgets.theme import T
+from ui.styles.loader import apply_message_box_style, set_theme_key
 from ui.widgets.footer_bar import FooterBar
 from ui.widgets.header_bar import HeaderBar
-from ui.widgets.side_nav import SideNav
+from ui.widgets.stage_bar import StageBar
+from ui.widgets.stage_footer import StageFooter
+
+#: 对话栏的宽度范围。低于下限消息列会被压得没法读（实测 1280 窗口下加右栏会把
+#: 消息列压到 614px），高于上限就把工作区挤没了。
+_CHAT_MIN_W = 320
+_CHAT_DEFAULT_W = 400
+_WORK_MIN_W = 560
 
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("明之言ERPF系统 V0.1")
-        self.resize(1280, 800)
+        self.setWindowTitle(APP_TITLE)
+        # 1280×800 放不下「对话 400 + 工作区」，v0.2 起默认放大到 1440×900
+        self.resize(T.px(1440), T.px(900))
 
         central = QWidget()
         self.setCentralWidget(central)
-        root = QHBoxLayout(central)
+        root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        self._nav = SideNav()
-        self._nav.page_requested.connect(self._on_nav)
-        root.addWidget(self._nav)
-
-        main_col = QVBoxLayout()
-        main_col.setContentsMargins(0, 0, 0, 0)
-        main_col.setSpacing(0)
+        self._stage_bar = StageBar()
+        self._stage_bar.stage_clicked.connect(self._go)
+        self._stage_bar.page_requested.connect(self._on_nav)
+        root.addWidget(self._stage_bar)
 
         self._header = HeaderBar()
-        main_col.addWidget(self._header)
+        root.addWidget(self._header)
+
+        # ---- 主体：对话常驻在左，阶段工作区在右 ----
+        self._split = QSplitter(Qt.Orientation.Horizontal)
+        self._split.setChildrenCollapsible(True)      # 对话栏要能折起来
+        self._split.setHandleWidth(1)
+
+        self._chat = ChatActivity()
+        self._chat.setMinimumWidth(_CHAT_MIN_W)
+        self._split.addWidget(self._chat)
 
         self._stack = QStackedWidget()
+        self._stack.setMinimumWidth(_WORK_MIN_W)
+        self._split.addWidget(self._stack)
+        self._split.setStretchFactor(0, 0)            # 对话栏不跟着窗口长
+        self._split.setStretchFactor(1, 1)
+        self._split.setSizes([T.px(_CHAT_DEFAULT_W), T.px(900)])
+        #: 折叠前的对话栏宽度，展开时照原样还原（P2 接设置页后存进 ui.yaml）
+        self._chat_width = T.px(_CHAT_DEFAULT_W)
+        root.addWidget(self._split, stretch=1)
+
+        # 页面表。"chat" 指向常驻面板（不在栈里），其余进栈。
         self._pages: dict[str, QWidget] = {
-            "chat": ChatActivity(),
+            "chat": self._chat,
             "orders": OrdersActivity(),
             "check": CheckActivity(),
             "dwg": DwgActivity(),
@@ -64,24 +113,28 @@ class MainWindow(QMainWindow):
             "settings": SettingsActivity(),
             "about": AboutActivity(),
         }
-        for page in self._pages.values():
-            self._stack.addWidget(page)
+        for key, page in self._pages.items():
+            if key != "chat":
+                self._stack.addWidget(page)
             # 页面 → 壳层的反向通道（页面之间不互相持有引用）
             page.navigate.connect(self._on_page_navigate)
             page.stage_changed.connect(self._on_stage_changed)
-        main_col.addWidget(self._stack, stretch=1)
 
         # 跳转历史（供「返回」用；上限防无限增长）
         self._history: list[tuple[str, dict | None]] = []
 
+        self._stage_footer = StageFooter()
+        self._stage_footer.navigate.connect(self._on_page_navigate)
+        self._stage_footer.ask_ai.connect(self._ask_ai)
+        root.addWidget(self._stage_footer)
+
         self._footer = FooterBar()
-        main_col.addWidget(self._footer)
+        root.addWidget(self._footer)
 
-        wrap = QWidget()
-        wrap.setLayout(main_col)
-        root.addWidget(wrap, stretch=1)
+        self._refresh_stages()
+        self._go("orders")
 
-        self._go("chat")
+    # ------------------------------------------------------------ 导航
 
     def _on_nav(self, key: str) -> None:
         if key == "exit":
@@ -101,6 +154,15 @@ class MainWindow(QMainWindow):
         if page is None:
             return f"没有叫「{key}」的页面"
 
+        # 对话不在页面栈里（它常驻左侧），"切到对话" = 展开并聚焦
+        if key == "chat":
+            self.show_chat(focus=True)
+            if params:
+                said = self._chat.on_enter(params)
+                if isinstance(said, str) and said:
+                    return said
+            return "已展开对话栏"
+
         current = self._stack.currentWidget()
         if current is not None and current is not page:
             self._history.append((self._page_key_of(current), None))
@@ -109,7 +171,9 @@ class MainWindow(QMainWindow):
                 current.on_leave()
 
         self._stack.setCurrentWidget(page)
-        self._nav.set_active(key)
+        self._stage_bar.set_active_page(key)
+        # 整窗 accent 跟着当前阶段走（订单绿 / 核对橙 / 图纸紫）
+        set_theme_key(self, self._stage_bar.theme_for(key))
 
         fallback = f"已打开「{getattr(page, 'page_title', key) or key}」页"
         if hasattr(page, "on_enter"):
@@ -129,29 +193,110 @@ class MainWindow(QMainWindow):
         """页面请求跳转（PageActivity.navigate 的接收端）。"""
         self._go(key, params if isinstance(params, dict) else None)
 
-    def _on_stage_changed(self) -> None:
-        """某页改了会影响阶段完成度的数据。
-
-        阶段条尚未落地（P1），先只刷新底栏统计；接上 stage_bar 后在这里重算。
-        """
-        self.refresh_footer_stats()
-
     def go_back(self) -> bool:
         """回到上一页。没有历史时返回 False。"""
         while self._history:
             key, params = self._history.pop()
-            if key and key in self._pages:
+            if key and key in self._pages and key != "chat":
                 # 直接切，不再压历史（否则会在两页之间来回弹）
                 page = self._pages[key]
                 current = self._stack.currentWidget()
                 if current is not None and hasattr(current, "on_leave"):
                     current.on_leave()
                 self._stack.setCurrentWidget(page)
-                self._nav.set_active(key)
+                self._stage_bar.set_active_page(key)
+                set_theme_key(self, self._stage_bar.theme_for(key))
                 if hasattr(page, "on_enter"):
                     page.on_enter(params)
                 return True
         return False
+
+    # ------------------------------------------------------------ 对话栏
+
+    def is_chat_open(self) -> bool:
+        """对话栏是否展开着。
+
+        **判 0 而不是判「小于最小宽度」**：QSplitter 折叠时给的恰好是 0，而正常
+        展开的宽度在窄窗口下会被按比例压到最小宽度以下（实测 319px），拿阈值判
+        会把「正常但窄」误当成「已折叠」，于是折叠键第一下没反应（2026-08-28）。
+        """
+        sizes = self._split.sizes()
+        return bool(sizes) and sizes[0] > 0
+
+    def show_chat(self, *, focus: bool = False) -> None:
+        """展开对话栏（已展开则只聚焦，不改宽度——别把用户拖好的宽度弹回去）。"""
+        if not self.is_chat_open():
+            total = sum(self._split.sizes()) or self.width()
+            w = self._chat_width or T.px(_CHAT_DEFAULT_W)
+            self._split.setSizes([w, max(_WORK_MIN_W, total - w)])
+        if focus:
+            self._chat.setFocus()
+
+    def toggle_chat(self) -> bool:
+        """折叠/展开对话栏。返回展开后的状态。"""
+        if self.is_chat_open():
+            sizes = self._split.sizes()
+            self._chat_width = sizes[0]          # 记住宽度，展开时照原样还原
+            self._split.setSizes([0, sum(sizes) or self.width()])
+            return False
+        self.show_chat()
+        return True
+
+    def _ask_ai(self, question: str) -> None:
+        """把一句话丢进对话栏的输入框（不自动发送——发不发由用户决定）。"""
+        self.show_chat(focus=True)
+        prefill = getattr(self._chat, "prefill_input", None)
+        if callable(prefill):
+            prefill(question)
+
+    # ------------------------------------------------------------ 主题
+
+    def refresh_theme(self) -> None:
+        """主题（深/浅、字号）改完之后调一次。
+
+        QSS 与 QPalette 由 `reload_app_styles` 负责，但**图片资产 QSS 管不着**——
+        logo 有深底白字与浅底深字两个变体，不在这里换的话浅色主题下「DECISION」
+        字样几乎看不见（2026-08-28 截图实见）。设置页改外观后走这个入口。
+        """
+        from ui.styles.loader import refresh_style_tree
+
+        self._stage_bar.refresh_logo()
+        refresh_style_tree(self)
+
+    # ------------------------------------------------------------ 阶段
+
+    def _on_stage_changed(self) -> None:
+        """某页改了会影响阶段完成度的数据 → 重算阶段并刷底栏。"""
+        self._refresh_stages()
+        self.refresh_footer_stats()
+
+    def _refresh_stages(self) -> None:
+        """从库里重算阶段状态。**只读**——界面永远不写阶段状态。
+
+        读库失败时保持原样并不弹错：阶段条是导航辅助，不该因为库暂时打不开就
+        拦住整个界面（真打不开库时，页面自己会说人话）。
+        """
+        try:
+            from bll.store import db
+            from bll.workflow.stages import stage_states
+
+            conn = db.connect()
+        except Exception:  # noqa: BLE001 - 导航辅助失败不打断主流程
+            return
+        try:
+            states = stage_states(conn)
+        except Exception:  # noqa: BLE001
+            return
+        finally:
+            conn.close()
+
+        self._stage_bar.set_states(states)
+        self._stage_footer.set_states(states)
+        current = self._stack.currentWidget()
+        if current is not None:
+            self._stage_bar.set_active_page(self._page_key_of(current))
+
+    # ------------------------------------------------------------ 底栏
 
     def refresh_footer_stats(self) -> None:
         """底栏统计（读库失败时保持原样，不弹错打断操作）。"""

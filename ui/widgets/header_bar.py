@@ -5,6 +5,7 @@ from datetime import datetime
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 
+from bll.version import APP_TITLE
 from bll.widgets.theme import T
 
 
@@ -12,7 +13,7 @@ class HeaderBar(QFrame):
     def __init__(
         self,
         company_name: str = "明之言",
-        app_title: str = "明之言ERPF系统 V0.1",
+        app_title: str = APP_TITLE,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)

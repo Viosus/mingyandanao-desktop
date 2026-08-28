@@ -34,11 +34,21 @@ def _window():
 # ---------------------------------------------------------------- 基础导航
 
 def test_legacy_go_still_works() -> None:
-    """`_go(key)` 不带参数的旧调用必须继续可用（main.py 自检循环靠它）。"""
+    """`_go(key)` 不带参数的旧调用必须继续可用（main.py 自检循环靠它）。
+
+    v0.2 起对话常驻左侧、不在页面栈里，所以 `_go("chat")` 走的是「展开对话栏」
+    那条路——`_pages` 里仍有它（自检要遍历），但栈不会切过去。
+    """
     win = _window()
     for key in win._pages:  # noqa: SLF001
-        win._go(key)        # noqa: SLF001
-        assert win._stack.currentWidget() is win._pages[key]  # noqa: SLF001
+        said = win._go(key)  # noqa: SLF001
+        assert isinstance(said, str) and said
+        if key == "chat":
+            # 窗口没 show 时分栏按比例缩到实际宽度，所以只断言「没被折叠」，
+            # 不断言绝对像素（那会锁死一个跟窗口尺寸相关的偶然值）
+            assert win._split.sizes()[0] > 0      # noqa: SLF001
+        else:
+            assert win._stack.currentWidget() is win._pages[key]  # noqa: SLF001
 
 
 def test_go_returns_chinese_result() -> None:
@@ -66,7 +76,7 @@ def test_page_navigate_signal_switches_page() -> None:
 def test_page_go_helper() -> None:
     """PageActivity.go() 是页面内部发起跳转的便捷方法。"""
     win = _window()
-    win._go("chat")  # noqa: SLF001
+    win._go("check")  # noqa: SLF001
     win._pages["dwg"].go("orders")  # noqa: SLF001
     _app.processEvents()
     assert win._stack.currentWidget() is win._pages["orders"]  # noqa: SLF001
@@ -124,15 +134,16 @@ def test_enter_leave_lifecycle() -> None:
 
 
 def test_history_and_back() -> None:
+    """历史只记页面栈里的页；对话常驻不参与前进后退。"""
     win = _window()
-    win._go("chat")     # noqa: SLF001
+    win._go("dwg")      # noqa: SLF001
     win._go("orders")   # noqa: SLF001
     win._go("check")    # noqa: SLF001
 
     assert win.go_back() is True
     assert win._stack.currentWidget() is win._pages["orders"]  # noqa: SLF001
     assert win.go_back() is True
-    assert win._stack.currentWidget() is win._pages["chat"]    # noqa: SLF001
+    assert win._stack.currentWidget() is win._pages["dwg"]     # noqa: SLF001
 
 
 def test_history_is_bounded() -> None:
@@ -203,3 +214,44 @@ def test_pages_show_actionable_hint_when_empty(tmp_path, monkeypatch) -> None:
     check = CheckActivity()
     check.refresh()
     assert not check._bar.isHidden()           # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 对话常驻
+
+def test_chat_panel_collapses_and_reopens() -> None:
+    """对话栏可折叠：折起来工作区占满，再展开回来。"""
+    win = _window()
+    assert win._split.sizes()[0] > 0        # noqa: SLF001 - 默认展开
+
+    assert win.toggle_chat() is False
+    assert win._split.sizes()[0] == 0       # noqa: SLF001 - 真折没了
+
+    assert win.toggle_chat() is True
+    assert win._split.sizes()[0] > 0        # noqa: SLF001
+
+
+def test_go_chat_expands_collapsed_panel() -> None:
+    """折起来之后 AI 说「我们聊聊」也能把它叫回来。"""
+    win = _window()
+    win.toggle_chat()
+    assert win._split.sizes()[0] == 0       # noqa: SLF001
+    said = win._go("chat")                  # noqa: SLF001
+    assert win._split.sizes()[0] > 0        # noqa: SLF001
+    assert "对话" in said
+
+
+def test_ask_ai_prefills_but_does_not_send() -> None:
+    """阶段底栏的「问 AI」只起个头，发不发由用户决定（人在环）。"""
+    win = _window()
+    win._ask_ai("我现在该做什么？")          # noqa: SLF001
+    assert "我现在该做什么？" in win._chat._input.toPlainText()  # noqa: SLF001
+    # 没有真的发出去：消息流里没有用户气泡
+    assert win._chat._worker is None         # noqa: SLF001
+
+
+def test_prefill_never_clobbers_user_typing() -> None:
+    """用户自己打了一半的字，绝不能被引导文案覆盖掉。"""
+    win = _window()
+    win._chat._input.setPlainText("我自己打的半句")   # noqa: SLF001
+    win._ask_ai("引导文案")                            # noqa: SLF001
+    assert win._chat._input.toPlainText() == "我自己打的半句"  # noqa: SLF001

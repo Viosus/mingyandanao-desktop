@@ -56,14 +56,23 @@ def test_dark_and_light_have_same_keys() -> None:
     assert dark == light, f"仅深色有：{dark - light}；仅浅色有：{light - dark}"
 
 
+_QSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+
+
 def test_qss_has_no_hardcoded_colors() -> None:
-    """qss 里不该再有硬编码色值（全部走 token，否则切主题时切不动）。"""
+    """qss **规则里**不该再有硬编码色值（全部走 token，否则切主题时切不动）。
+
+    先剥注释再扫：注释里写具体色值恰恰是该鼓励的——「浅色下 bg.card 与阶段条
+    底色同为 #ffffff，所以这里不能用它」这种踩坑记录，正是下一个人最需要看到的
+    东西（2026-08-28 被这条测试误伤过一次）。
+    """
     offenders = []
     for path in _qss_files():
-        found = _HEX_RE.findall(path.read_text(encoding="utf-8"))
+        body = _QSS_COMMENT_RE.sub("", path.read_text(encoding="utf-8"))
+        found = _HEX_RE.findall(body)
         if found:
             offenders.append(f"{path.name}: {sorted(set(found))}")
-    assert not offenders, "qss 里仍有硬编码色值：\n" + "\n".join(offenders)
+    assert not offenders, "qss 规则里仍有硬编码色值：\n" + "\n".join(offenders)
 
 
 def test_substitution_produces_valid_colors() -> None:

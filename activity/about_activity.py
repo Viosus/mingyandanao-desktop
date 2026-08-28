@@ -3,6 +3,7 @@
 from PySide6.QtWidgets import QLabel, QVBoxLayout
 
 from activity._base import PageActivity
+from bll.version import APP_TITLE
 
 
 class AboutActivity(PageActivity):
