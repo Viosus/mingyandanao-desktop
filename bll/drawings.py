@@ -1,0 +1,192 @@
+"""图纸的统一入口：DWG / DXF / PDF / 手绘照片，按格式分派（用户反馈第 7 条）。
+
+「没有一个很直接的地方放入用户给的图纸和料单，以及之后用户给的图纸很可能是手画的
+或者 pdf，这些格式没做兼容」。
+
+四条路，**能力差得很远，所以每条都自报家门**：
+
+| 格式 | 能做什么 | 靠不靠谱 |
+|---|---|---|
+| dxf | 直读文字、图层、图号 | 可靠，确定性解析 |
+| dwg | 转 DXF 后同上（需 CAD 通道） | 可靠；通道没配好时只出版本号与缩略图 |
+| pdf（有文字层） | 提取文字与图号 | 可靠 |
+| pdf（扫描件）/ 图片 | **只出预览**；要读内容得走视觉识别 + 逐格人工核对 | **不可靠** |
+
+最后一行是重点：手绘图与拍照件**没有可靠的自动读取路径**。本模块对它们只给预览
+和一句实话，不假装读出了什么（铁律 3）。要录入内容走
+`bll/parsers/scan_selfcheck.py` 那条「识别 + 硬约束自检 + 逐格人工确认」的路。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from bll.parsers.registry import detect_format
+
+
+@dataclass
+class AnyDrawing:
+    """任何一种图纸打开后的统一结果。"""
+
+    path: str
+    fmt: str
+    #: 能不能确定性地读出内容（False = 只能看图或走视觉识别）
+    readable: bool = False
+    texts: list[str] = field(default_factory=list)
+    drawing_nos: list[str] = field(default_factory=list)
+    thumbnail_path: str = ""
+    page_count: int = 0
+    #: 中文人话说明：这个文件能干什么、不能干什么
+    note: str = ""
+    warnings: list[str] = field(default_factory=list)
+
+
+def open_any_drawing(path: str | Path, *,
+                     thumbnail_dir: str | Path | None = None) -> AnyDrawing:
+    """打开任意格式的图纸。**认不出就如实说**，不硬塞给某个解析器。"""
+    src = Path(path)
+    if not src.is_file():
+        return AnyDrawing(path=str(src), fmt="unknown",
+                          note=f"找不到文件：{src}")
+
+    fmt = detect_format(src)
+    if src.suffix.lower() == ".dxf":
+        fmt = "dxf"
+
+    if fmt in ("dwg", "dxf"):
+        return _open_cad(src, fmt, thumbnail_dir)
+    if fmt == "pdf_text":
+        return _open_pdf_text(src)
+    if fmt in ("pdf_scan", "image"):
+        return _open_picture(src, fmt, thumbnail_dir)
+
+    return AnyDrawing(
+        path=str(src), fmt=fmt,
+        note="认不出这是什么格式的图纸。支持的是 DWG、DXF、PDF 和常见图片。")
+
+
+# ---------------------------------------------------------------- CAD
+
+def _open_cad(src: Path, fmt: str, thumbnail_dir) -> AnyDrawing:
+    from bll.dwg.service import open_drawing
+
+    out = AnyDrawing(path=str(src), fmt=fmt)
+    try:
+        doc = open_drawing(src, thumbnail_dir=thumbnail_dir)
+    except ValueError as exc:
+        out.note = str(exc)
+        return out
+    except OSError as exc:
+        out.note = f"读取图纸文件出错：{exc}"
+        return out
+
+    out.texts = [t.text for t in getattr(doc, "texts", [])]
+    out.drawing_nos = list(getattr(doc, "drawing_nos", []) or [])
+    out.thumbnail_path = str(getattr(doc, "thumbnail_path", "") or "")
+    out.warnings = list(getattr(doc, "warnings", []) or [])
+    out.readable = bool(out.texts)
+
+    if out.readable:
+        out.note = (f"读出 {len(out.texts)} 条图内文字"
+                    + (f"、{len(out.drawing_nos)} 个图号。" if out.drawing_nos else "。"))
+    elif fmt == "dwg":
+        out.note = ("这是 DWG，读图内文字需要 CAD 通道。"
+                    "通道没配好时只能看缩略图与版本号——具体原因见下面的提示。")
+    else:
+        out.note = "这张图里没有文字对象。"
+    return out
+
+
+# ---------------------------------------------------------------- PDF 文字版
+
+def _open_pdf_text(src: Path) -> AnyDrawing:
+    out = AnyDrawing(path=str(src), fmt="pdf_text")
+    try:
+        import pdfplumber
+    except ImportError:
+        out.note = "读 PDF 需要 pdfplumber，当前环境里没有装。"
+        return out
+
+    texts: list[str] = []
+    try:
+        # 中文路径：pdfplumber 收字符串路径没问题，但统一用 Path 转 str 防拼接错
+        with pdfplumber.open(str(src)) as pdf:
+            out.page_count = len(pdf.pages)
+            for page in pdf.pages:
+                content = page.extract_text() or ""
+                texts.extend(line.strip() for line in content.splitlines()
+                             if line.strip())
+    except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+        import sys
+
+        print(f"[drawings] 读 PDF 失败 {src.name}: {exc!r}", file=sys.stderr, flush=True)
+        out.note = "这份 PDF 读不出来，可能已损坏或加了密。"
+        return out
+
+    out.texts = texts
+    out.drawing_nos = _find_drawing_nos(texts)
+    out.readable = bool(texts)
+    out.note = (f"这份 PDF 有文字层，读出 {len(texts)} 行、{out.page_count} 页"
+                + (f"，其中 {len(out.drawing_nos)} 个图号。" if out.drawing_nos else "。")
+                ) if texts else "这份 PDF 有文字层但没读出内容。"
+    return out
+
+
+def _find_drawing_nos(texts: list[str]) -> list[str]:
+    """从文字里找图号。复用 dxf_reader 的正则口径，不另立一套。"""
+    try:
+        from bll.dwg.dxf_reader import extract_drawing_nos
+
+        return list(extract_drawing_nos(texts))
+    except (ImportError, AttributeError):
+        return []
+
+
+# ---------------------------------------------------------------- 图片 / 扫描件
+
+def _open_picture(src: Path, fmt: str, thumbnail_dir) -> AnyDrawing:
+    """手绘图与拍照件：**只出预览，不假装读出了内容**。"""
+    out = AnyDrawing(path=str(src), fmt=fmt, readable=False)
+    out.thumbnail_path = _make_preview(src, thumbnail_dir)
+
+    if fmt == "pdf_scan":
+        out.note = (
+            "这份 PDF 是扫描件（没有文字层），读不出图内文字。"
+            "要把上面的内容录进来，得走「识别 + 自检 + 逐格人工核对」那条路——"
+            "识别结果实测经常出错，不能直接入库。")
+    else:
+        out.note = (
+            "这是图片（手绘图或拍照件），没有可靠的自动读取方式。"
+            "要把上面的料单内容录进来，得走「识别 + 自检 + 逐格人工核对」那条路——"
+            "识别结果实测经常出错，不能直接入库。")
+    return out
+
+
+def _make_preview(src: Path, thumbnail_dir) -> str:
+    """生成预览图。做不出来就返回空串，不抛（预览失败不该拦住打开文件）。"""
+    if thumbnail_dir is None:
+        return str(src) if src.suffix.lower() in (".png", ".jpg", ".jpeg") else ""
+    out_dir = Path(thumbnail_dir)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return ""
+
+    if src.suffix.lower() in (".png", ".jpg", ".jpeg", ".bmp"):
+        return str(src)          # 图片本身就能当预览，不用再生成
+
+    # 扫描版 PDF：首页渲成位图
+    try:
+        import pypdfium2
+
+        # 中文路径：pypdfium2 收 bytes 更稳，不传路径字符串（铁律 7 同源的坑）
+        pdf = pypdfium2.PdfDocument(src.read_bytes())
+        if len(pdf) == 0:
+            return ""
+        bitmap = pdf[0].render(scale=2)
+        target = out_dir / f"{src.stem}_p1.png"
+        bitmap.to_pil().save(str(target))
+        return str(target)
+    except Exception:  # noqa: BLE001 - 预览失败不该拦住打开文件
+        return ""

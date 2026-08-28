@@ -50,9 +50,10 @@ class _OpenDrawingWorker(QThread):
 
     def run(self) -> None:  # noqa: D102
         try:
-            from bll.dwg.service import open_drawing
+            from bll.drawings import open_any_drawing
 
-            doc = open_drawing(self._path, thumbnail_dir=self._thumb_dir)
+            # 统一入口：DWG/DXF/PDF/手绘照片按格式分派，认不出如实说
+            doc = open_any_drawing(self._path, thumbnail_dir=self._thumb_dir)
             self.done.emit(doc, "")
         except ValueError as e:
             self.done.emit(None, str(e))
@@ -149,6 +150,25 @@ class DwgActivity(PageActivity):
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
         wire_button_cursors(self)
+        self.setAcceptDrops(True)      # 图纸可以直接拖进这一页（用户反馈第 7 条）
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = [u.toLocalFile() for u in event.mimeData().urls()
+                 if u.isLocalFile() and u.toLocalFile()]
+        if not paths:
+            return
+        event.acceptProposedAction()
+        if len(paths) > 1:
+            self._hint.setText(f"一次只能看一张图，先打开第一张（另外 {len(paths) - 1} 张请稍后再拖）。")
+        self.open_path(paths[0])
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -171,7 +191,10 @@ class DwgActivity(PageActivity):
 
     def _pick_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择图纸", "", "CAD 图纸 (*.dwg *.dxf);;所有文件 (*)")
+            self, "选择图纸", "",
+            "图纸 (*.dwg *.dxf *.pdf *.png *.jpg *.jpeg);;"
+            "CAD 图纸 (*.dwg *.dxf);;PDF (*.pdf);;"
+            "手绘图或拍照件 (*.png *.jpg *.jpeg);;所有文件 (*)")
         if path:
             self.open_path(path)
 
@@ -197,40 +220,55 @@ class DwgActivity(PageActivity):
     def _clear_worker(self) -> None:
         self._worker = None
 
+    #: 格式的中文名（说清这份文件能干什么，不能干什么）
+    _FMT_ZH = {
+        "dxf": "DXF 图纸", "dwg": "DWG 图纸", "pdf_text": "PDF（有文字层）",
+        "pdf_scan": "PDF（扫描件）", "image": "图片（手绘或拍照）",
+    }
+
     def _on_opened(self, doc, error: str) -> None:
+        """渲染任意格式的图纸（AnyDrawing）。
+
+        **读不出内容的格式不许假装读出来**：手绘图与扫描件只出预览与一句实话，
+        文字区写清为什么读不了、要录内容该走哪条路（铁律 3）。
+        """
         if doc is None:
             self._hint.setText(error or "读取失败")
             return
         self._doc = doc
-        bits = [f"文件：{Path(doc.source_file).name}"]
-        if doc.dwg_version:
-            bits.append(f"DWG 版本：{doc.dwg_version}")
-        if doc.dxf_version:
-            bits.append(f"DXF 版本：{doc.dxf_version}")
-        if doc.layers:
-            bits.append(f"图层 {len(doc.layers)} 个")
+
+        bits = [f"文件：{Path(doc.path).name}",
+                self._FMT_ZH.get(doc.fmt, doc.fmt)]
+        if doc.page_count:
+            bits.append(f"{doc.page_count} 页")
         if doc.texts:
             bits.append(f"文字 {len(doc.texts)} 条")
-        if doc.entity_counts:
-            top = sorted(doc.entity_counts.items(), key=lambda kv: -kv[1])[:4]
-            bits.append("实体：" + "、".join(f"{k}×{v}" for k, v in top))
+        if doc.drawing_nos:
+            bits.append(f"图号 {len(doc.drawing_nos)} 个")
         self._info.setText("　".join(bits))
 
         if doc.thumbnail_path and Path(doc.thumbnail_path).is_file():
             pix = QPixmap(doc.thumbnail_path)
             if not pix.isNull():
                 self._thumb.setPixmap(pix.scaledToWidth(
-                    min(460, pix.width() * 2), Qt.TransformationMode.SmoothTransformation))
+                    min(460, max(pix.width(), 240)),
+                    Qt.TransformationMode.SmoothTransformation))
+            else:
+                self._thumb.clear()
+                self._thumb.setText("（预览图打不开）")
         else:
             self._thumb.clear()
-            self._thumb.setText("（此图没有内嵌预览图）")
+            self._thumb.setText("（这份文件没有可用的预览）")
 
-        self._texts.setPlainText(
-            "\n".join(t.text for t in doc.texts) if doc.texts
-            else "（未读到图内文字。DWG 需要配好 CAD 通道才能读文字。）")
+        if doc.texts:
+            self._texts.setPlainText(chr(10).join(doc.texts))
+        else:
+            # 读不出来时把「为什么」写在文字区——比空着有用得多
+            self._texts.setPlainText(doc.note or "（没有读到图内文字）")
 
         self._fill_links(doc)
-        self._hint.setText("　".join(doc.warnings) if doc.warnings else "读取完成。")
+        tail = "　".join(doc.warnings) if doc.warnings else ""
+        self._hint.setText(f"{doc.note}　{tail}".strip() if doc.note else (tail or "读取完成。"))
 
     def _fill_links(self, doc) -> None:
         if not doc.drawing_nos:
