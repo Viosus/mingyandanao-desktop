@@ -51,6 +51,7 @@ from activity.settings_activity import SettingsActivity
 from bll.version import APP_TITLE
 from bll.widgets.theme import T
 from ui.styles.loader import apply_message_box_style, set_theme_key
+from ui.widgets.eye_assistant import EyeAssistant
 from ui.widgets.footer_bar import FooterBar
 from ui.widgets.header_bar import HeaderBar
 from ui.widgets.stage_bar import StageBar
@@ -77,7 +78,7 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
 
         self._stage_bar = StageBar()
-        self._stage_bar.stage_clicked.connect(self._go)
+        self._stage_bar.stage_clicked.connect(self._on_stage_bar_click)
         self._stage_bar.page_requested.connect(self._on_nav)
         root.addWidget(self._stage_bar)
 
@@ -136,6 +137,13 @@ class MainWindow(QMainWindow):
         self._footer = FooterBar()
         root.addWidget(self._footer)
 
+        # 眼睛助手：**中央控件的无布局子控件**，靠 raise_() 浮在最上层。
+        # 放进布局的话 move() 会被下一次布局复位（v0.1 就是这么被钉死在侧栏里的）。
+        self._eye = EyeAssistant(central)
+        self._eye.clicked.connect(lambda: self.show_chat(focus=True))
+        self._eye.bubble_action.connect(self._on_eye_action)
+        self._load_eye_position()
+
         self._refresh_stages()
         self._go("orders")
 
@@ -146,6 +154,12 @@ class MainWindow(QMainWindow):
             self._confirm_exit()
             return
         self._go(key)
+        self._maybe_guide(key)
+
+    def _on_stage_bar_click(self, page_key: str) -> None:
+        """用户点阶段标签——这是主动切页，可以冒引导气泡。"""
+        self._go(page_key)
+        self._maybe_guide(page_key)
 
     _HISTORY_MAX = 20
 
@@ -253,6 +267,75 @@ class MainWindow(QMainWindow):
         prefill = getattr(self._chat, "prefill_input", None)
         if callable(prefill):
             prefill(question)
+
+    # ------------------------------------------------------------ 眼睛助手
+
+    def _load_eye_position(self) -> None:
+        from bll.config import load_ui_config
+
+        cfg = (load_ui_config() or {}).get("eye") or {}
+        if not cfg.get("enabled", True):
+            self._eye.hide()
+            return
+        offset = cfg.get("offset") or [16, 16]
+        try:
+            margin = (int(offset[0]), int(offset[1]))
+        except (TypeError, ValueError, IndexError):
+            margin = (16, 16)
+        self._eye.set_corner(str(cfg.get("corner") or "bl"), margin)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # 窗口缩小后眼睛不许跑到可视区外，否则再也点不着
+        eye = getattr(self, "_eye", None)
+        if eye is not None:
+            eye.reposition()
+
+    def _maybe_guide(self, page_key: str) -> None:
+        """首次进入某页时冒个引导气泡（用户反馈第 5 条）。
+
+        文案在 `config/ui.yaml` 的 `eye.tips` 里，看过的页面记在 `eye.seen`，
+        不重复啰嗦。**只在用户主动切页时冒**——AI 跳转时冒气泡会盖住它要给人
+        看的东西。
+        """
+        eye = getattr(self, "_eye", None)
+        if eye is None or eye.isHidden():
+            return
+        from bll.config import load_ui_config
+
+        cfg = (load_ui_config() or {}).get("eye") or {}
+        if not cfg.get("enabled", True):
+            return
+        if page_key in (cfg.get("seen") or []):
+            return
+        tip = (cfg.get("tips") or {}).get(page_key)
+        if not tip or not str(tip).strip():
+            return
+        self._guiding_page = page_key
+        eye.say(str(tip).strip(),
+                actions=(("知道了", "ok"), ("别再提示", "never")))
+
+    def _on_eye_action(self, action: str) -> None:
+        page_key = getattr(self, "_guiding_page", "")
+        if action == "never" and page_key:
+            # 记下这页已看过，下次不再冒
+            from bll.config import load_ui_config, update_ui_config
+
+            cfg = (load_ui_config() or {}).get("eye") or {}
+            seen = list(cfg.get("seen") or [])
+            if page_key not in seen:
+                seen.append(page_key)
+            try:
+                update_ui_config(eye={"seen": seen})
+            except OSError:
+                pass          # 存不下不该影响使用
+        self._guiding_page = ""
+
+    def set_eye_state(self, state: str) -> None:
+        """AI 忙/闲/出错时换眼睛的状态色。对话页调它。"""
+        eye = getattr(self, "_eye", None)
+        if eye is not None:
+            eye.set_state(state)
 
     # ------------------------------------------------------------ 主题
 

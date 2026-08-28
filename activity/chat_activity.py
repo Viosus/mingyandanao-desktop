@@ -709,6 +709,7 @@ class ChatActivity(PageActivity):
     def _on_error(self, message: str) -> None:
         self._flush_timer.stop()
         self._flush_chunks()
+        self._sync_eye("alert")
         self._discard_empty_block()
         self._add(NoticeLine(message, kind="error"))
 
@@ -732,3 +733,14 @@ class ChatActivity(PageActivity):
             self._busy_hint.setText("正在思考…")
         elif not keep_hint:
             self._busy_hint.setText("")
+        self._sync_eye("thinking" if busy else "idle")
+
+    def _sync_eye(self, state: str) -> None:
+        """把 AI 的忙闲状态告诉眼睛（用户反馈第 3 条：互动感）。
+
+        壳层没接眼睛时（单页测试）静默跳过——对话页不该依赖壳层存在。
+        """
+        window = self.window()
+        setter = getattr(window, "set_eye_state", None)
+        if callable(setter):
+            setter(state)

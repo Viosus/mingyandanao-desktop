@@ -72,13 +72,6 @@ QWidget {
     border-left-color: @{accent.dwg};
 }
 
-#sideNav #navEye {
-    min-width: 40px;
-    max-width: 40px;
-    min-height: 40px;
-    max-height: 40px;
-}
-
 /* ── 顶栏 ── */
 #headerBar {
     background-color: @{bg.chrome};
@@ -614,4 +607,40 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
 
 #stageFooter #stageFooterText[tone="blocked"] {
     color: @{state.error};
+}
+
+/* ── 眼睛助手与它的气泡 ──
+   眼睛本身是 QPainter 画的（颜色读 token，见 eye_assistant.py），
+   这里只管气泡。纯文字，不用图形记号（铁律 5）。 */
+
+#eyeAssistant {
+    background: transparent;
+}
+
+#eyeBubble {
+    background-color: @{bg.card};
+    border: 1px solid @{border.ctrl};
+    border-left: 3px solid @{accent.chat};
+    border-radius: 4px;
+}
+
+#eyeBubble #eyeBubbleText {
+    color: @{text.primary};
+    font-size: 13px;
+}
+
+#eyeBubble #eyeBubbleBtn {
+    background-color: transparent;
+    border: 1px solid @{border.ctrl};
+    border-radius: 3px;
+    color: @{text.secondary};
+    font-size: 12px;
+    padding: 4px 12px;
+    min-height: 26px;
+}
+
+#eyeBubble #eyeBubbleBtn:hover {
+    background-color: @{bg.hover};
+    color: @{text.primary};
+    border-color: @{accent.chat};
 }
