@@ -30,6 +30,10 @@ class CheckActivity(PageActivity):
     page_title = "信息核对"
 
     def _build(self) -> None:
+        #: 当前只看哪一级（""=看全部）。AI 跳转与阶段条都通过 apply_params 设它。
+        self._filter = ""
+        self._severities: list[str] = []
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(10)
@@ -39,6 +43,14 @@ class CheckActivity(PageActivity):
         title.setProperty("class", "pageTitle")
         head.addWidget(title)
         head.addStretch()
+        self._filter_hint = QLabel("")
+        self._filter_hint.setProperty("class", "infoText")
+        head.addWidget(self._filter_hint)
+        self._clear_filter_btn = QPushButton("看全部")
+        set_btn_role(self._clear_filter_btn, "ghost")
+        self._clear_filter_btn.clicked.connect(self._clear_filter)
+        self._clear_filter_btn.hide()
+        head.addWidget(self._clear_filter_btn)
         self._summary = QLabel("")
         self._summary.setProperty("class", "infoText")
         head.addWidget(self._summary)
@@ -86,6 +98,7 @@ class CheckActivity(PageActivity):
                     "还没有核对记录。导入料单与合同之后，这里会列出所有对不上的地方。",
                     action="去导入单据", page="chat", params={"focus": "import"})
                 self._table.setRowCount(0)
+                self._severities = []
                 return
             findings = conn.execute(
                 "SELECT severity, rule_id, where_text, message, expected, actual"
@@ -110,3 +123,51 @@ class CheckActivity(PageActivity):
                 self._table.setItem(r, c, QTableWidgetItem(str(value)))
         self._table.resizeColumnsToContents()
         self._hint.setText(run["summary"] or (f"共 {len(findings)} 条发现。" if findings else "全部规则通过，无发现。"))
+        self._severities = [row["severity"] for row in findings]
+        if self._filter:
+            self._apply_filter()
+
+    # ---- 定位（AI 跳转与阶段条都走这里） ----
+
+    def apply_params(self, params: dict) -> str:
+        """按级别过滤并定位。返回中文人话——AI 跳转后这句会回灌给模型。"""
+        severity = str(params.get("severity") or "").strip()
+        if severity and severity not in _SEVERITY_ZH:
+            # 认不出的级别不静默忽略，也不猜（铁律 3）
+            return f"「{severity}」不是有效的级别，核对页只认错误、提醒、说明三级。"
+
+        self._filter = severity
+        # focus=errors 是阶段条的口径，等同于只看错误
+        if not severity and str(params.get("focus") or "") == "errors":
+            self._filter = "error"
+        self._apply_filter()
+
+        total = len(self._severities)
+        if not total:
+            return "已打开核对页，但库里还没有核对记录。"
+        if not self._filter:
+            return f"已打开核对页，共 {total} 条发现都列在这里。"
+        shown = sum(1 for s in self._severities if s == self._filter)
+        zh = _SEVERITY_ZH.get(self._filter, self._filter)
+        if not shown:
+            return f"已打开核对页；这一次没有{zh}级的发现，{total} 条其他发现仍列着。"
+        return f"已打开核对页，已筛出 {shown} 条{zh}（共 {total} 条发现）。"
+
+    def _apply_filter(self) -> None:
+        """按当前级别隐藏不相干的行（不动数据，只动可见性）。"""
+        for r, sev in enumerate(self._severities):
+            self._table.setRowHidden(r, bool(self._filter) and sev != self._filter)
+        self._filter_hint.setText(
+            f"当前只看「{_SEVERITY_ZH.get(self._filter, self._filter)}」——点「看全部」恢复"
+            if self._filter else "")
+        self._clear_filter_btn.setVisible(bool(self._filter))
+        if self._filter:
+            for r, sev in enumerate(self._severities):
+                if sev == self._filter:
+                    self._table.scrollToItem(self._table.item(r, 0))
+                    self._table.selectRow(r)
+                    break
+
+    def _clear_filter(self) -> None:
+        self._filter = ""
+        self._apply_filter()

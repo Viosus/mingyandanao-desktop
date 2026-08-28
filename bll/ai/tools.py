@@ -375,10 +375,28 @@ class ToolSpec:
     parameters: dict
     handler: Callable[[sqlite3.Connection, dict], str]
     readonly: bool
+    #: 作用面：
+    #: - "data"：碰数据库/文件的工具，handler 在工作线程里跑（原有的全部）
+    #: - "ui"：**操作界面**的工具（切页、定位、开表单）。handler 拿不到任何 Qt
+    #:   对象，且工作线程禁碰控件——所以这类工具**不执行 handler**，改由
+    #:   chat_service 抛 ui_action 事件，UI 在主线程里执行完再把中文结果回灌。
+    surface: str = "data"
+    #: surface="ui" 时的动作名（**字符串常量**——bll 不许 import ui，铁律 9）
+    ui_action: str = ""
 
 
 def _p(props: dict, required: list[str] | None = None) -> dict:
     return {"type": "object", "properties": props, "required": required or []}
+
+
+def _ui_only(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
+    """surface="ui" 工具的兜底 handler——正常路径永远走不到这里。
+
+    chat_service 见 surface="ui" 就改抛 ui_action 事件交给主线程执行（工作线程
+    禁碰 Qt 控件）。留这个兜底是为了：万一有人绕过 chat_service 直接调 handler，
+    得到的是一句实话，而不是一个假的成功（铁律 3）。
+    """
+    return "这条是界面动作，要由界面在主线程执行，后台不能代劳。"
 
 
 TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
@@ -447,6 +465,33 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"with_price": {"type": "boolean",
                                 "description": "是否含单价列；下车间用一律 false"}}),
              _export_material_list, False),
+
+    # ---- 界面动作（surface="ui"）----
+    # 这几个的 handler 永远不会被调用（chat_service 见 surface="ui" 就改抛事件），
+    # 但仍给一个诚实的兜底：万一将来有人绕过 chat_service 直接调 handler，
+    # 得到的是一句「这条要由界面执行」，而不是一个假的成功。
+    ToolSpec("open_page", "切换到某个界面（对话/订单/核对/图纸/词典/记录/设置/关于）",
+             _p({"page": {"type": "string",
+                          "description": "页面：chat 对话 / orders 订单 / check 核对 /"
+                                         " dwg 图纸 / dict 词典与话术库 / kb 记录库 /"
+                                         " settings 设置 / about 关于"}},
+                ["page"]),
+             _ui_only, True, surface="ui", ui_action="open_page"),
+    ToolSpec("show_check_errors",
+             "打开核对页并定位到问题列表（用户问「有什么问题/错在哪」时，先调 get_check_report"
+             "读出内容再用这个把界面带过去）",
+             _p({"severity": {"type": "string",
+                              "description": "只看哪一级：error 错误 / warning 提醒，空=全部"}}),
+             _ui_only, True, surface="ui", ui_action="show_check_errors"),
+    ToolSpec("open_order", "打开订单页并定位到某张单据",
+             _p({"keyword": {"type": "string", "description": "任务单号/合同号/客户名"}},
+                ["keyword"]),
+             _ui_only, True, surface="ui", ui_action="open_order"),
+    ToolSpec("focus_dict",
+             "打开词典与话术库页并定位（用户问话术/归一词典怎么用时带他过去）",
+             _p({"tab": {"type": "string", "description": "remarks 话术库 / normalize 归一词典"},
+                 "keyword": {"type": "string", "description": "定位关键词，可空"}}),
+             _ui_only, True, surface="ui", ui_action="focus_dict"),
 )}
 
 

@@ -43,6 +43,11 @@ class TurnState:
     rounds: int = 0
     db_path: str | None = None
     awaiting: bool = False
+    #: 在等什么：
+    #: - ""          没在等
+    #: - "confirm"   等用户点确认卡片（写操作）
+    #: - "ui_action" 等 UI 在主线程里执行完界面动作并回灌中文结果
+    awaiting_kind: str = ""
 
 
 def _system_prompt() -> str:
@@ -124,22 +129,55 @@ class ChatService:
         state = TurnState(session_id=session_id, messages=messages, db_path=self._db_path)
         return self._loop(state, on_event)
 
-    def resume(self, state: TurnState, approved: bool, on_event) -> TurnState | None:
-        """确认卡片的回程：approved=执行队首写操作；否则替模型收到「用户取消」。"""
+    def resume(self, state: TurnState, approved: bool = True, on_event=None, *,
+               result: str | None = None) -> TurnState | None:
+        """挂起状态的回程。两种挂起共用这一个入口：
+
+        - **确认卡片**（awaiting_kind="confirm"）：`approved=True` 执行队首写操作，
+          否则替模型收到「用户取消」。
+        - **界面动作**（awaiting_kind="ui_action"）：`result` 传 UI 在主线程里执行
+          后返回的**中文人话**（如「已打开核对页并定位到 8 条错误」），当作工具
+          结果回灌给模型——模型据此才知道自己干成了什么。
+
+        位置参数顺序保持 `(state, approved, on_event)` 不动：`svc.resume(state, True, ev)`
+        这种既有调用一字不用改。
+        """
         if not state.awaiting or not state.queue:
             return None
         call = state.queue[0]
-        if approved:
-            result = self._exec_tool(call, on_event)
-        else:
-            result = "用户取消了该操作，未执行。"
+
+        if state.awaiting_kind == "ui_action":
+            said = (result or "").strip() or "界面动作已执行，但没拿到结果说明。"
             state.tool_trace.append({"name": call.name, "arguments": call.arguments,
-                                     "result": result, "cancelled": True})
-            on_event("tool_result", {"name": call.name, "result": result, "cancelled": True})
-        state.messages.append({"role": "tool", "tool_call_id": call.call_id, "content": result})
+                                     "result": said})
+            on_event("tool_result", {"name": call.name, "result": said})
+            tool_result = said
+        elif approved:
+            spec = TOOLS.get(call.name)
+            if spec is not None and spec.surface == "ui":
+                # 会改数据的界面动作：确认过了，现在才抛给 UI 去执行
+                state.awaiting = True
+                return self._suspend_for_ui(state, call, spec, on_event)
+            tool_result = self._exec_tool(call, on_event)
+        else:
+            tool_result = "用户取消了该操作，未执行。"
+            state.tool_trace.append({"name": call.name, "arguments": call.arguments,
+                                     "result": tool_result, "cancelled": True})
+            on_event("tool_result", {"name": call.name, "result": tool_result,
+                                     "cancelled": True})
+
+        state.messages.append({"role": "tool", "tool_call_id": call.call_id,
+                               "content": tool_result})
         state.queue.pop(0)
         state.awaiting = False
+        state.awaiting_kind = ""
         return self._loop(state, on_event)
+
+    def _suspend_for_ui(self, state: TurnState, call: ToolCall, spec,
+                        on_event) -> TurnState:
+        """确认通过后，把界面动作抛出去并继续挂起等结果。"""
+        self._emit_ui_action(state, call, spec, on_event)
+        return state
 
     # ---- 内部循环 ----
 
@@ -204,7 +242,20 @@ class ChatService:
             return None
 
     def _process_queue(self, state: TurnState, on_event) -> bool:
-        """执行队列里的工具调用。遇到写操作 → 抛确认事件并返回 False（挂起）。"""
+        """执行队列里的工具调用。需要挂起时返回 False。
+
+        二维分级（surface × readonly）——**这张表是闸门，别简化**：
+
+        | surface | readonly | 行为 |
+        |---|---|---|
+        | data | True  | 当场执行 |
+        | data | False | 弹确认卡片，用户点确认才执行（铁律 2） |
+        | ui   | True  | 纯导航（切页/定位/聚焦）→ 直接抛 ui_action，不弹卡 |
+        | ui   | False | 改数据或产文件的界面动作 → **仍先弹确认卡片** |
+
+        最后一行是关键：没有它，AI 只要把写操作包装成「界面动作」就能绕过确认
+        闸门，铁律 2 就漏了。
+        """
         while state.queue:
             call = state.queue[0]
             spec = TOOLS.get(call.name)
@@ -212,11 +263,24 @@ class ChatService:
                 result = f"没有叫「{call.name}」的工具"
                 state.tool_trace.append({"name": call.name, "arguments": call.arguments,
                                          "result": result})
+            elif spec.surface == "ui":
+                if not spec.readonly:
+                    # 会改数据的界面动作：先过确认闸门，确认后才走 ui_action
+                    state.awaiting_kind = "confirm"
+                    on_event("confirm_required", {
+                        "name": call.name,
+                        "description": spec.description,
+                        "arguments": _pretty_args(call.arguments),
+                    })
+                    return False
+                self._emit_ui_action(state, call, spec, on_event)
+                return False
             elif spec.readonly:
                 on_event("tool_call", {"name": call.name, "arguments": call.arguments,
                                        "readonly": True})
                 result = self._exec_tool(call, on_event)
             else:
+                state.awaiting_kind = "confirm"
                 on_event("confirm_required", {
                     "name": call.name,
                     "description": spec.description,
@@ -227,6 +291,17 @@ class ChatService:
                                    "content": result})
             state.queue.pop(0)
         return True
+
+    def _emit_ui_action(self, state: TurnState, call: ToolCall, spec, on_event) -> None:
+        """把界面动作抛给 UI（主线程执行），本轮挂起等结果回灌。"""
+        state.awaiting_kind = "ui_action"
+        on_event("tool_call", {"name": call.name, "arguments": call.arguments,
+                               "readonly": spec.readonly})
+        on_event("ui_action", {
+            "action": spec.ui_action,
+            "name": call.name,
+            "arguments": _parse_args(call.arguments),
+        })
 
     def _exec_tool(self, call: ToolCall, on_event) -> str:
         try:
@@ -267,6 +342,15 @@ class ChatService:
             conn.commit()
         finally:
             conn.close()
+
+
+def _parse_args(arguments: str) -> dict:
+    """工具参数 → dict（解析不出就给空 dict，绝不猜内容）。"""
+    try:
+        obj = json.loads(arguments) if arguments.strip() else {}
+    except ValueError:
+        return {}
+    return obj if isinstance(obj, dict) else {}
 
 
 def _pretty_args(arguments: str) -> str:

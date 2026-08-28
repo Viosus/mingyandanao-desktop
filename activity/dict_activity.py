@@ -43,11 +43,57 @@ class DictActivity(PageActivity):
         title.setProperty("class", "pageTitle")
         layout.addWidget(title)
 
-        tabs = QTabWidget()
-        tabs.addTab(self._build_remarks_tab(), "话术库")
-        tabs.addTab(self._build_dict_tab(), "归一词典")
-        layout.addWidget(tabs, stretch=1)
+        self._tabs = QTabWidget()
+        self._tabs.addTab(self._build_remarks_tab(), "话术库")
+        self._tabs.addTab(self._build_dict_tab(), "归一词典")
+        layout.addWidget(self._tabs, stretch=1)
         wire_button_cursors(self)
+
+    #: 页签 key → 索引（AI 用 focus_dict 定位时按 key 找）
+    _TAB_INDEX = {"remarks": 0, "normalize": 1}
+    _TAB_ZH = {"remarks": "话术库", "normalize": "归一词典"}
+
+    def apply_params(self, params: dict) -> str:
+        """切到某个页签并按关键词检索。
+
+        这是用户反馈第 5 条的落点：「话术库和归一词典的操作逻辑不明显」——
+        AI 至少要能把人直接带到对的页签上，而不是丢一句「你去词典页看看」。
+        """
+        tab = str(params.get("focus") or params.get("tab") or "").strip()
+        if tab and tab not in self._TAB_INDEX:
+            return f"词典页只有话术库和归一词典两个页签，没有「{tab}」。"
+        if tab:
+            self._tabs.setCurrentIndex(self._TAB_INDEX[tab])
+
+        keyword = str(params.get("keyword") or "").strip()
+        where = self._TAB_ZH.get(tab or "remarks", "话术库")
+        if not keyword:
+            return f"已打开词典与话术库页的「{where}」。"
+
+        if (tab or "remarks") == "remarks":
+            # 话术库有检索框，直接填进去查
+            self._r_keyword.setText(keyword)
+            self.refresh_remarks()
+            n = self._r_table.rowCount()
+            if not n:
+                return f"已打开「{where}」，但没有匹配「{keyword}」的话术。"
+            return f"已打开「{where}」并检索「{keyword}」，找到 {n} 条。"
+
+        # 归一词典是全量表、没有检索框，改成在表里找并选中第一条
+        self.refresh_dict()
+        for r in range(self._d_table.rowCount()):
+            row_text = " ".join(
+                (self._d_table.item(r, c).text() if self._d_table.item(r, c) else "")
+                for c in range(self._d_table.columnCount()))
+            if keyword in row_text:
+                self._d_table.selectRow(r)
+                self._d_table.scrollToItem(self._d_table.item(r, 0))
+                variant = self._d_table.item(r, 2)
+                standard = self._d_table.item(r, 3)
+                return (f"已打开「{where}」并定位到"
+                        f"「{variant.text() if variant else keyword}」→"
+                        f"「{standard.text() if standard else '未提供'}」。")
+        return f"已打开「{where}」，但表里没有含「{keyword}」的映射。"
 
     # ---------------- 话术库 ----------------
 

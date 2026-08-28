@@ -90,6 +90,9 @@ class MainWindow(QMainWindow):
 
         self._chat = ChatActivity()
         self._chat.setMinimumWidth(_CHAT_MIN_W)
+        # AI 发起的跳转要**同步拿回一句中文结果**回灌给模型（「已打开核对页并定位
+        # 到 8 条错误」），而 navigate 是无返回值的信号——所以另挂一个回调位。
+        self._chat.navigate_handler = self._go
         self._split.addWidget(self._chat)
 
         self._stack = QStackedWidget()

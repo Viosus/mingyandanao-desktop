@@ -454,6 +454,7 @@ class ChatActivity(PageActivity):
         worker.tool_call.connect(self._on_tool_call)
         worker.tool_result.connect(self._on_tool_result)
         worker.confirm_required.connect(self._on_confirm_required)
+        worker.ui_action.connect(self._on_ui_action)
         worker.done.connect(self._on_done)
         worker.error.connect(self._on_error)
         worker.finished.connect(self._on_worker_finished)
@@ -526,6 +527,53 @@ class ChatActivity(PageActivity):
         self._pending_state = None
         self._current_block = None
         worker = ChatResumeWorker(self._service, state, approved, self)
+        self._wire_worker(worker)
+        self._worker = worker
+        worker.start()
+
+    # ---------------- AI 操作界面 ----------------
+
+    def _on_ui_action(self, payload: dict) -> None:
+        """AI 请求操作界面。**本方法恒在主线程执行**（Qt 跨线程信号自动排队）。
+
+        流程：翻译动作 → 发 navigate 让壳层跳转 → 壳层回一句中文结果 →
+        回灌给模型。动作干不了时如实回灌，不静默跳到别处装作成功（铁律 3）。
+        """
+        from activity.ui_actions import resolve
+
+        self._flush_chunks()
+        action = str(payload.get("action") or "")
+        page, params, problem = resolve(action, payload.get("arguments") or {})
+
+        if problem:
+            self._resume_with(problem)
+            return
+
+        # navigate 是「请求」不是「命令」：壳层执行完把中文结果回给我们。
+        # 没接壳层时（单页测试）拿不到结果，如实说，不编。
+        said = self.request_navigate(page, params)
+        self._resume_with(said or f"已请求打开「{page}」页，但没拿到执行结果。")
+
+    def request_navigate(self, page: str, params: dict) -> str:
+        """请壳层跳转并**要一句中文结果回来**。
+
+        `navigate` 是无返回值的信号，所以这里用一个可被壳层覆写的回调位：
+        MainWindow 建页时把 `navigate_handler` 挂上，拿不到就退回信号（结果为空）。
+        """
+        handler = getattr(self, "navigate_handler", None)
+        if callable(handler):
+            return str(handler(page, params) or "")
+        self.navigate.emit(page, params)
+        return ""
+
+    def _resume_with(self, result: str) -> None:
+        """把界面动作的执行结果回灌给模型，本轮接着往下走。"""
+        if self._service is None or self._pending_state is None:
+            return
+        state = self._pending_state
+        self._pending_state = None
+        self._current_block = None
+        worker = ChatResumeWorker(self._service, state, True, self, result=result)
         self._wire_worker(worker)
         self._worker = worker
         worker.start()

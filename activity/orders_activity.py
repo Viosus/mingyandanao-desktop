@@ -114,6 +114,35 @@ class OrdersActivity(PageActivity):
                 action="去接单页导入", page="chat", params={"focus": "import"})
         self._sync_price_permission()
 
+    # ---- 定位（AI 跳转与阶段条都走这里） ----
+
+    def apply_params(self, params: dict) -> str:
+        """按关键词定位到某一行。返回中文人话——AI 跳转后这句会回灌给模型。"""
+        keyword = str(params.get("keyword") or "").strip()
+        if not keyword:
+            # 没给关键词就是单纯打开这一页，如实说，不假装定位了
+            n = self._table.rowCount()
+            return f"已打开订单页，共 {n} 张任务单。" if n else "已打开订单页，库里还没有单据。"
+
+        hits = []
+        for r in range(self._table.rowCount()):
+            row_text = " ".join(
+                (self._table.item(r, c).text() if self._table.item(r, c) else "")
+                for c in range(self._table.columnCount()))
+            if keyword in row_text:
+                hits.append(r)
+
+        if not hits:
+            return f"已打开订单页，但没找到含「{keyword}」的单据。"
+
+        self._table.selectRow(hits[0])
+        self._table.scrollToItem(self._table.item(hits[0], 0))
+        first = self._table.item(hits[0], 0)
+        task_no = first.text() if first else "未提供"
+        if len(hits) == 1:
+            return f"已打开订单页并定位到「{task_no}」。"
+        return f"已打开订单页，含「{keyword}」的有 {len(hits)} 张，已定位到第一张「{task_no}」。"
+
     def _sync_price_permission(self) -> None:
         """无看价权限时不隐藏按钮，而是禁用并在标题后缀标注（公司文案惯例）。"""
         allowed = True

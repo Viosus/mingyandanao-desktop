@@ -1,0 +1,76 @@
+"""AI 界面动作的落地表：动作名 → (页面, 参数)。
+
+定位（2026-08-28 用户反馈第 1 条「没法通过会话直接操作其他模块」、第 5 条「切到
+词典页时要有指引」）：AI 说完「这 8 条错误在核对页」还得用户自己去找，等于没说。
+这张表让它能真的把界面带过去——「已帮你打开核对页并定位到这 8 条错误」。
+
+**线程约束（绕不过的一条）**：AI 的工具处理器跑在 QThread 工作线程里，Qt 禁止
+非 GUI 线程碰控件。所以路径是：
+
+    工作线程   chat_service 见 surface="ui" → 抛 ui_action 事件（不执行 handler）
+       ↓       Qt 跨线程信号自动排队，天然线程安全
+    主线程     ChatActivity._on_ui_action → resolve() → navigate 信号
+       ↓
+    主线程     MainWindow._go(page, params) → page.apply_params() → 中文结果
+       ↓
+    工作线程   ChatResumeWorker(result=那句中文) → 回灌给模型
+
+**权限口径**：本表只做「切页/定位/聚焦」这类纯导航。会改数据或产文件的界面动作
+必须在 chat_service 那层先过确认卡片（见 `_process_queue` 的二维分级表），
+否则 AI 只要把写操作包装成界面动作就能绕过铁律 2 的确认闸门。
+
+**AI 不能自主推进阶段**：这里没有「标记某阶段完成」的动作，将来也不加。阶段状态
+恒由 `bll.workflow.stages` 从库里算（拍板留档见该模块头部）。
+"""
+
+from __future__ import annotations
+
+#: 合法的页面 key（与 MainWindow._pages 对齐）。不在表里的一律拒绝，不猜。
+KNOWN_PAGES = ("chat", "orders", "check", "dwg", "dict", "kb", "settings", "about")
+
+#: 页面的中文名，用于回灌给模型的结果文案
+PAGE_TITLES = {
+    "chat": "对话", "orders": "订单", "check": "信息核对", "dwg": "图纸",
+    "dict": "词典与话术库", "kb": "记录库", "settings": "设置", "about": "关于",
+}
+
+
+def resolve(action: str, args: dict) -> tuple[str, dict, str]:
+    """把一条界面动作翻成 (页面 key, 参数, 出错时的中文说明)。
+
+    第三个返回值非空就表示**这条动作干不了**，该原样回灌给模型让它知道，
+    而不是静默跳到一个别的页面装作成功了（铁律 3）。
+    """
+    args = args if isinstance(args, dict) else {}
+
+    if action == "open_page":
+        page = str(args.get("page") or "").strip()
+        if page not in KNOWN_PAGES:
+            return ("", {}, f"没有叫「{page or '未提供'}」的页面，可用的是："
+                            + "、".join(f"{k}（{PAGE_TITLES[k]}）" for k in KNOWN_PAGES))
+        return (page, {}, "")
+
+    if action == "show_check_errors":
+        severity = str(args.get("severity") or "").strip()
+        if severity and severity not in ("error", "warning", "info"):
+            return ("", {}, f"级别只能是 error、warning 或 info，收到的是「{severity}」")
+        return ("check", {"focus": "findings", "severity": severity}, "")
+
+    if action == "open_order":
+        keyword = str(args.get("keyword") or "").strip()
+        if not keyword:
+            return ("", {}, "没给要找的单号或客户名，无法定位")
+        return ("orders", {"focus": "row", "keyword": keyword}, "")
+
+    if action == "focus_dict":
+        tab = str(args.get("tab") or "").strip()
+        if tab and tab not in ("remarks", "normalize"):
+            return ("", {}, f"词典页只有 remarks（话术库）和 normalize（归一词典）"
+                            f"两个页签，收到的是「{tab}」")
+        params: dict = {"focus": tab or "remarks"}
+        keyword = str(args.get("keyword") or "").strip()
+        if keyword:
+            params["keyword"] = keyword
+        return ("dict", params, "")
+
+    return ("", {}, f"界面还不支持「{action}」这个动作")

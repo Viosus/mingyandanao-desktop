@@ -255,3 +255,148 @@ def test_prefill_never_clobbers_user_typing() -> None:
     win._chat._input.setPlainText("我自己打的半句")   # noqa: SLF001
     win._ask_ai("引导文案")                            # noqa: SLF001
     assert win._chat._input.toPlainText() == "我自己打的半句"  # noqa: SLF001
+
+
+# ---------------------------------------------------------------- AI 操作界面
+
+def test_ai_navigation_switches_page_and_returns_chinese() -> None:
+    """AI 的界面动作端到端：翻译 → 切页 → 拿回中文结果回灌。
+
+    全程主线程（Qt 跨线程信号已在 worker 那层排好队）。
+    """
+    win = _window()
+    win._go("orders")  # noqa: SLF001
+
+    said: list[str] = []
+    win._chat._resume_with = said.append          # noqa: SLF001 - 截住回灌
+    win._chat._on_ui_action({                     # noqa: SLF001
+        "action": "open_page", "name": "open_page", "arguments": {"page": "check"}})
+
+    assert win._stack.currentWidget() is win._pages["check"]   # noqa: SLF001
+    assert said and "核对" in said[0]
+
+
+def test_ai_navigation_to_unknown_page_is_reported_not_faked() -> None:
+    """页面不存在时如实回灌，且**不许乱跳**（铁律 3）。"""
+    win = _window()
+    win._go("orders")  # noqa: SLF001
+    before = win._stack.currentWidget()  # noqa: SLF001
+
+    said: list[str] = []
+    win._chat._resume_with = said.append          # noqa: SLF001
+    win._chat._on_ui_action({                     # noqa: SLF001
+        "action": "open_page", "name": "open_page", "arguments": {"page": "pricing"}})
+
+    assert win._stack.currentWidget() is before   # noqa: SLF001 - 一动没动
+    assert said and "没有叫" in said[0]
+
+
+def test_ai_navigation_handler_is_wired_to_shell() -> None:
+    """对话面板的 navigate_handler 必须由壳层挂上，否则 AI 拿不到执行结果。"""
+    win = _window()
+    assert callable(win._chat.navigate_handler)    # noqa: SLF001
+    assert win._chat.navigate_handler("dwg", {}) == "已打开「图纸」页"  # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 页面定位
+
+def test_check_page_filters_by_severity(tmp_path, monkeypatch) -> None:
+    """AI 说「这 8 条错误」时，核对页要真的筛出错误行，不是只切个页。"""
+    from bll.store import db as db_mod
+
+    db_path = str(tmp_path / "c.db")
+    conn = db_mod.connect(db_path)
+    conn.execute(
+        "INSERT INTO check_runs(id, order_id, passed, summary, checked_rules_json)"
+        " VALUES(1, NULL, 0, '', '[]')")
+    for sev, n in (("error", 3), ("warning", 5)):
+        for i in range(n):
+            conn.execute(
+                "INSERT INTO check_findings(check_run_id, severity, rule_id, message,"
+                " where_text, expected, actual) VALUES(1,?,?,?,'','','')",
+                (sev, f"{sev}-{i}", "说明"))
+    conn.commit()
+    conn.close()
+    real = db_mod.connect
+    monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
+
+    from activity.check_activity import CheckActivity
+
+    page = CheckActivity()
+    said = page.on_enter({"severity": "error"})
+
+    assert "3" in said and "错误" in said
+    visible = [r for r in range(page._table.rowCount())      # noqa: SLF001
+               if not page._table.isRowHidden(r)]            # noqa: SLF001
+    assert len(visible) == 3
+
+    # 「看全部」恢复
+    page._clear_filter()                                     # noqa: SLF001
+    visible = [r for r in range(page._table.rowCount())      # noqa: SLF001
+               if not page._table.isRowHidden(r)]            # noqa: SLF001
+    assert len(visible) == 8
+
+
+def test_check_page_reports_when_no_such_severity(tmp_path, monkeypatch) -> None:
+    """筛不出东西时如实说，不假装定位了（铁律 3）。"""
+    from bll.store import db as db_mod
+
+    db_path = str(tmp_path / "c.db")
+    conn = db_mod.connect(db_path)
+    conn.execute(
+        "INSERT INTO check_runs(id, passed, summary, checked_rules_json)"
+        " VALUES(1, 1, '', '[]')")
+    conn.execute(
+        "INSERT INTO check_findings(check_run_id, severity, rule_id, message,"
+        " where_text, expected, actual) VALUES(1,'warning','w','看一眼','','','')")
+    conn.commit()
+    conn.close()
+    real = db_mod.connect
+    monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
+
+    from activity.check_activity import CheckActivity
+
+    said = CheckActivity().on_enter({"severity": "error"})
+    assert "没有错误级" in said or "没有" in said
+    assert "1" in said         # 说清还有 1 条别的
+
+
+def test_orders_page_locates_row(tmp_path, monkeypatch) -> None:
+    from bll.store import db as db_mod
+
+    db_path = str(tmp_path / "o.db")
+    conn = db_mod.connect(db_path)
+    for task_no, customer in (("JX260801004.1", "山东冠鲁"), ("JX260801005.1", "别家")):
+        conn.execute(
+            "INSERT INTO task_sheets(task_no, customer, project_name)"
+            " VALUES(?,?,'歇甲庄')", (task_no, customer))
+    conn.commit()
+    conn.close()
+    real = db_mod.connect
+    monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
+
+    from activity.orders_activity import OrdersActivity
+
+    page = OrdersActivity()
+    said = page.on_enter({"keyword": "JX260801004.1"})
+    assert "JX260801004.1" in said
+    assert page._table.currentRow() >= 0        # noqa: SLF001 - 真选中了
+
+    said = page.on_enter({"keyword": "查无此单"})
+    assert "没找到" in said and "查无此单" in said
+
+
+def test_dict_page_switches_tab() -> None:
+    """反馈第 5 条：AI 要能把人直接带到对的页签上。"""
+    from activity.dict_activity import DictActivity
+
+    page = DictActivity()
+    said = page.apply_params({"focus": "normalize"})
+    assert page._tabs.currentIndex() == 1       # noqa: SLF001
+    assert "归一词典" in said
+
+    said = page.apply_params({"focus": "remarks"})
+    assert page._tabs.currentIndex() == 0       # noqa: SLF001
+
+    said = page.apply_params({"focus": "别的页签"})
+    assert "没有" in said

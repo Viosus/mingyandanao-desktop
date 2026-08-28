@@ -18,6 +18,9 @@ class _BaseChatWorker(QThread):
     tool_call = Signal(dict)
     tool_result = Signal(dict)
     confirm_required = Signal(dict)
+    #: 界面动作请求：{action, name, arguments}。Qt 跨线程信号自动排队，
+    #: 到主线程才执行——工作线程绝不许碰控件。
+    ui_action = Signal(dict)
     done = Signal(str)
     error = Signal(str)
 
@@ -38,6 +41,8 @@ class _BaseChatWorker(QThread):
             self.tool_result.emit(dict(payload))
         elif kind == "confirm_required":
             self.confirm_required.emit(dict(payload))
+        elif kind == "ui_action":
+            self.ui_action.emit(dict(payload))
         elif kind == "done":
             self.done.emit(str(payload))
         elif kind == "error":
@@ -62,16 +67,23 @@ class ChatTurnWorker(_BaseChatWorker):
 
 
 class ChatResumeWorker(_BaseChatWorker):
-    """确认卡片回程：执行/取消挂起的写操作并继续本轮。"""
+    """挂起回程：确认卡片的是/否，或界面动作执行完的中文结果。
 
-    def __init__(self, service: ChatService, state: TurnState, approved: bool, parent=None) -> None:
+    `result` 只在界面动作回程时给：UI 在主线程里跳完页、拿到 `apply_params()`
+    返回的中文人话，经这里回灌给模型——模型据此才知道自己干成了什么。
+    """
+
+    def __init__(self, service: ChatService, state: TurnState, approved: bool = True,
+                 parent=None, *, result: str | None = None) -> None:
         super().__init__(service, parent)
         self._resume_state = state
         self._approved = approved
+        self._result = result
 
     def run(self) -> None:  # noqa: D102
         try:
-            self.state = self._service.resume(self._resume_state, self._approved, self._on_event)
+            self.state = self._service.resume(
+                self._resume_state, self._approved, self._on_event, result=self._result)
         except Exception as e:  # noqa: BLE001
             import sys
             print(f"[chat] 确认回程异常: {e!r}", file=sys.stderr, flush=True)
