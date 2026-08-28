@@ -117,6 +117,16 @@ def load_pricing_config() -> dict:
     return _load_yaml("pricing")
 
 
+def load_forms_config() -> dict:
+    """会话里可填写表单的字段定义（合同等）。"""
+    return _load_yaml("forms")
+
+
+def load_company_config() -> dict:
+    """我方固定信息（抬头、落款、开户）。未填的字段留 TODO(plant)。"""
+    return _load_yaml("company")
+
+
 # ── 界面配置（可写） ───────────────────────────────────────────────
 
 def load_ui_config() -> dict:

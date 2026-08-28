@@ -362,8 +362,23 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
+# 会话里那些可填写表单的草稿（用户反馈第 4 条「可以重复写的、保存的」）。
+# 按 (form_key, order_id) 存一份，随存随改；提交生成正式单据时不删草稿——
+# 下次开同一张表还能载入上次填的，不用从头敲。
+_FORM_DRAFTS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    form_key TEXT NOT NULL DEFAULT '',
+    order_id INTEGER,
+    title TEXT NOT NULL DEFAULT '',
+    values_json TEXT NOT NULL DEFAULT '{{}}',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+)
+"""
+
 _TABLES: dict[str, str] = {
     "orders": _ORDERS_TABLE_SQL,
+    "form_drafts": _FORM_DRAFTS_TABLE_SQL,
     "customers": _CUSTOMERS_TABLE_SQL,
     "data_sources": _DATA_SOURCES_TABLE_SQL,
     "price_books": _PRICE_BOOKS_TABLE_SQL,
@@ -412,6 +427,8 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_prules_book ON price_rules(price_book_id)",
     "CREATE INDEX IF NOT EXISTS idx_quotes_order ON quotes(order_id)",
     "CREATE INDEX IF NOT EXISTS idx_qlines_quote ON quote_lines(quote_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_drafts_key"
+    " ON form_drafts(form_key, COALESCE(order_id, -1))",
 )
 
 # 建表之后要补的列：{表名: {列名: 列定义}}。

@@ -29,6 +29,9 @@ from __future__ import annotations
 KNOWN_PAGES = ("chat", "orders", "check", "dwg", "pricing", "dict", "kb",
                "settings", "about")
 
+#: 能在会话里打开的表单（与 config/forms.yaml 的键对齐）
+KNOWN_FORMS = {"contract": "加工承揽合同"}
+
 #: 页面的中文名，用于回灌给模型的结果文案
 PAGE_TITLES = {
     "chat": "对话", "orders": "订单", "check": "信息核对", "dwg": "图纸", "pricing": "报价",
@@ -62,6 +65,14 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
         if not keyword:
             return ("", {}, "没给要找的单号或客户名，无法定位")
         return ("orders", {"focus": "row", "keyword": keyword}, "")
+
+    if action == "open_form":
+        form = str(args.get("form") or "contract").strip()
+        if form not in KNOWN_FORMS:
+            return ("", {}, f"没有叫「{form}」的表单，目前只有："
+                            + "、".join(f"{k}（{v}）" for k, v in KNOWN_FORMS.items()))
+        # 表单开在对话里，所以「页面」是 chat
+        return ("chat", {"form": form}, "")
 
     if action == "focus_dict":
         tab = str(args.get("tab") or "").strip()

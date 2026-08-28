@@ -295,3 +295,61 @@ QLabel[class="messageBody"] {
     color: @{text.faint};
     font-size: 11px;
 }
+
+/* ── 会话里的可填写表单（用户反馈第 4 条）──
+   用对话页的青色，不用确认卡的橙色：这是人在填表，不是 AI 发起的写操作。 */
+
+#formCard {
+    background-color: @{bg.card};
+    border: 1px solid @{border.main};
+    border-left: 3px solid @{accent.chat};
+    border-radius: 3px;
+}
+
+#formCard #formTitle {
+    color: @{text.primary};
+    font-size: 15px;
+    font-weight: 600;
+}
+
+#formCard #formGroupName {
+    color: @{accent.chat};
+    font-size: 12px;
+    font-weight: 600;
+    padding-top: 6px;
+}
+
+#formCard #formFieldLabel {
+    color: @{text.secondary};
+    font-size: 12px;
+}
+
+#formCard #formFieldLabel[required="true"] {
+    color: @{text.primary};
+    font-weight: 600;
+}
+
+#formCard #formFieldHint {
+    color: @{text.faint};
+    font-size: 11px;
+}
+
+/* 带不出来的字段：提示用橙色，提醒人这里要手填 */
+#formCard #formFieldHint[missing="true"] {
+    color: @{state.warn};
+}
+
+#formCard #formDraftLine {
+    color: @{text.hint};
+    font-size: 12px;
+}
+
+/* 提交自检没过时的说明——必填缺了要显眼 */
+#formCard #formProblem {
+    background-color: @{bg.input};
+    border-left: 3px solid @{state.warn};
+    border-radius: 2px;
+    color: @{text.secondary};
+    font-size: 12px;
+    padding: 8px 10px;
+}

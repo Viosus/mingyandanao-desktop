@@ -705,5 +705,9 @@ def _fmt(value) -> str:
     if value is None or value == "":
         return "未提供"
     if isinstance(value, (int, float)):
-        return str(int(value)) if float(value) == int(value) else f"{float(value):g}"
+        f = float(value)
+        if f == int(f):
+            return str(int(f))
+        # 不用 %g：它只保留 6 位有效数字，会把 622384.45 显示成 622384
+        return f"{f:.4f}".rstrip("0").rstrip(".")
     return str(value)

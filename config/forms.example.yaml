@@ -1,0 +1,103 @@
+# 会话里可填写表单的字段定义（用户反馈第 4 条）。
+#
+# 为什么放 config：合同格式各厂各客户不同，改字段不该改代码。改完即时生效。
+#
+# 每个字段：
+#   key       存进草稿与生成模板时用的键
+#   label     界面上的中文标签
+#   hint      **提示用户这一格该填什么、数据从哪儿来**（第 4 条明确要求的）
+#   kind      text 单行 | multiline 多行 | number 数字 | date 日期 | readonly 只读
+#   required  必填。缺了不许提交（提交前会逐项检查并如实列出缺哪些）
+#   source    自动预填的来源，见下方说明；填不出就留空并显示「未提供」，**绝不编数**
+#
+# source 取值（都是从库里已有数据取，取不到就空着）：
+#   order.contract_no / order.customer / order.project_name /
+#   order.order_date / order.delivery_date
+#   quote.total_area_m2 / quote.total_amount        最新一版报价
+#   company.<键>                                    我方固定信息，见 company.yaml
+#   （不写 source = 纯手填）
+
+contract:
+  title: 加工承揽合同
+  # 生成 docx 时优先找这个模板；找不到就降级成朴素排版并如实告诉用户
+  template: 合同模板.docx
+  groups:
+    - name: 双方
+      fields:
+        - key: supplier
+          label: 供方（我方）
+          kind: text
+          required: true
+          source: company.name
+          hint: 我方公司全称。在 config/company.yaml 里改一次，以后每张合同都用它。
+        - key: customer
+          label: 需方（客户）
+          kind: text
+          required: true
+          source: order.customer
+          hint: 客户公司全称，要与营业执照一致——写简称将来对账容易扯皮。
+        - key: project_name
+          label: 项目名称
+          kind: text
+          required: true
+          source: order.project_name
+          hint: 写全称。任务单上的项目名字段较短会被截断，这里是唯一的完整出处。
+
+    - name: 合同要素
+      fields:
+        - key: contract_no
+          label: 合同编号
+          kind: text
+          required: true
+          source: order.contract_no
+          hint: 没有就按厂里编号规则新起一个，别留空——它是这一单所有单据的连接键。
+        - key: sign_date
+          label: 签订日期
+          kind: date
+          required: true
+          source: order.order_date
+          hint: 实际签字那天，不是录入那天。
+        - key: delivery_date
+          label: 交货日期
+          kind: date
+          required: true
+          source: order.delivery_date
+          hint: 合同上写的交期。与料单备注里的「待现场复尺」冲突时以复尺后为准，
+                这一条要在备注里写明。
+        - key: delivery_address
+          label: 送货地址
+          kind: multiline
+          hint: 写到能让司机找到的程度（含联系人与电话）。
+
+    - name: 金额
+      fields:
+        - key: total_area_m2
+          label: 合计面积（㎡）
+          kind: number
+          required: true
+          source: quote.total_area_m2
+          hint: 从最新一版报价带过来。报价里有算不出的行时这里会是空的——
+                先把那几行补齐再来生成合同。
+        - key: total_amount
+          label: 合计金额（元）
+          kind: number
+          required: true
+          source: quote.total_amount
+          hint: 同上。这个数会白纸黑字签出去，务必与报价单逐行核对过再提交。
+        - key: deposit
+          label: 定金（元）
+          kind: number
+          hint: 按合同约定填。不收定金就留空，别填 0——留空是「没有这一项」，
+                0 是「金额为零」，两回事。
+        - key: payment_terms
+          label: 付款方式
+          kind: multiline
+          hint: 如「合同签订后付 30% 定金，货到验收合格后付清余款」。
+
+    - name: 加工要求
+      fields:
+        - key: requirements
+          label: 加工要求与备注
+          kind: multiline
+          hint: 合同上的概括版加工要求。它会被任务单继承并细化，
+                所以这里写的口径要和话术库一致——起草时可以让 AI 从话术库里找模板。

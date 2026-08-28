@@ -1,0 +1,305 @@
+"""可填写表单与 docx 生成（纯 bll）。用户反馈第 4 条。
+
+锁四条：
+- **预填只填库里真有的**，取不到留空并说清为什么，绝不编数（铁律 3）；
+- **报价里有算不出的行时，金额字段不预填**——半截数字签进合同就是事故；
+- **必填缺项要逐项列出**，不许模糊地说「信息不全」；
+- 草稿可重复写、可保存、提交后不删。
+"""
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import pytest  # noqa: E402
+
+from bll.forms import (  # noqa: E402
+    apply_draft,
+    load_draft,
+    load_form_spec,
+    save_draft,
+)
+from bll.store import db as db_mod  # noqa: E402
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = db_mod.connect(str(tmp_path / "t.db"))
+    yield c
+    c.close()
+
+
+def _order(conn, **kw) -> int:
+    fields = {"contract_no": "HT20260814051-1", "customer": "山东冠鲁百川幕墙有限公司",
+              "project_name": "昌平区北七家镇歇甲庄村(A地块)",
+              "order_date": "2026-08-13", "delivery_date": "2026-09-20"}
+    fields.update(kw)
+    cur = conn.execute(
+        "INSERT INTO orders(contract_no, customer, project_name, order_date,"
+        " delivery_date) VALUES(?,?,?,?,?)",
+        tuple(fields[k] for k in ("contract_no", "customer", "project_name",
+                                  "order_date", "delivery_date")))
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+# ---------------------------------------------------------------- 定义
+
+def test_spec_comes_from_config():
+    """字段定义在 config/forms.yaml 里，不写死在代码里。"""
+    spec = load_form_spec("contract")
+    assert spec is not None
+    assert spec.title == "加工承揽合同"
+    keys = {f.key for f in spec.all_fields()}
+    for expected in ("supplier", "customer", "contract_no", "total_amount"):
+        assert expected in keys
+
+
+def test_unknown_form_says_no():
+    assert load_form_spec("根本没有这张表") is None
+
+
+def test_every_field_tells_the_user_what_to_put_there():
+    """用户反馈第 4 条明确要求「提示用户要往文本框里输入哪些东西」。"""
+    spec = load_form_spec("contract")
+    for fld in spec.all_fields():
+        assert fld.label, fld.key
+        assert fld.hint, f"{fld.key} 没写提示——用户不知道该填什么"
+        assert len(fld.hint) > 6, fld.key
+
+
+# ---------------------------------------------------------------- 预填
+
+def test_prefills_from_order(conn):
+    order_id = _order(conn)
+    spec = load_form_spec("contract", conn=conn, order_id=order_id)
+    by_key = {f.key: f for f in spec.all_fields()}
+
+    assert by_key["customer"].value == "山东冠鲁百川幕墙有限公司"
+    assert by_key["customer"].prefilled is True
+    assert by_key["contract_no"].value == "HT20260814051-1"
+    assert by_key["delivery_date"].value == "2026-09-20"
+
+
+def test_missing_data_is_left_blank_with_a_reason(conn):
+    """**取不到就留空并说清为什么**，绝不填占位值（铁律 3）。"""
+    order_id = _order(conn, project_name="")
+    spec = load_form_spec("contract", conn=conn, order_id=order_id)
+    by_key = {f.key: f for f in spec.all_fields()}
+
+    fld = by_key["project_name"]
+    assert fld.value == ""
+    assert fld.prefilled is False
+    assert "没有这项信息" in fld.missing_reason
+
+    # 没报价 → 金额留空并说明
+    assert by_key["total_amount"].value == ""
+    assert "还没有报价" in by_key["total_amount"].missing_reason
+
+
+def test_blocked_quote_never_prefills_the_amount(conn):
+    """**报价里有算不出的行时金额不预填**——半截数字签进合同就是事故。"""
+    order_id = _order(conn)
+    conn.execute(
+        "INSERT INTO quotes(order_id, version, total_area_m2, total_amount,"
+        " needs_input_count) VALUES(?, 1, 715.61, NULL, 41)", (order_id,))
+    conn.commit()
+
+    spec = load_form_spec("contract", conn=conn, order_id=order_id)
+    by_key = {f.key: f for f in spec.all_fields()}
+
+    # 面积算出来了可以填
+    assert by_key["total_area_m2"].value == "715.61"
+    # 金额没算出来 → 留空，并说清是因为有 41 行算不出
+    assert by_key["total_amount"].value == ""
+    assert "41 行算不出价" in by_key["total_amount"].missing_reason
+
+
+def test_complete_quote_prefills_amount(conn):
+    order_id = _order(conn)
+    conn.execute(
+        "INSERT INTO quotes(order_id, version, total_area_m2, total_amount,"
+        " needs_input_count) VALUES(?, 1, 1283.86, 622384.45, 0)", (order_id,))
+    conn.commit()
+    spec = load_form_spec("contract", conn=conn, order_id=order_id)
+    by_key = {f.key: f for f in spec.all_fields()}
+    assert by_key["total_amount"].value == "622384.45"
+
+
+def test_company_placeholder_is_not_prefilled(conn):
+    """config/company.yaml 里还是 TODO(plant) 时不能拿它当公司名填进合同。"""
+    order_id = _order(conn)
+    spec = load_form_spec("contract", conn=conn, order_id=order_id)
+    supplier = next(f for f in spec.all_fields() if f.key == "supplier")
+    if supplier.value:
+        assert not supplier.value.startswith("TODO")
+    else:
+        assert "company.yaml" in supplier.missing_reason
+
+
+# ---------------------------------------------------------------- 自检
+
+def test_missing_required_fields_are_listed_by_name(conn):
+    """**逐项列出缺哪些**，不许模糊地说「信息不全」。"""
+    order_id = _order(conn, contract_no="", project_name="")
+    spec = load_form_spec("contract", conn=conn, order_id=order_id)
+
+    missing = spec.missing_required()
+    labels = {f.label for f in missing}
+    assert "合同编号" in labels and "项目名称" in labels
+
+    text = spec.check_text()
+    assert "合同编号" in text and "项目名称" in text
+    assert str(len(missing)) in text
+
+
+def test_complete_form_passes_check(conn):
+    order_id = _order(conn)
+    conn.execute(
+        "INSERT INTO quotes(order_id, version, total_area_m2, total_amount,"
+        " needs_input_count) VALUES(?, 1, 100, 20000, 0)", (order_id,))
+    conn.commit()
+    spec = load_form_spec("contract", conn=conn, order_id=order_id)
+    for fld in spec.all_fields():
+        if fld.required and not fld.value:
+            fld.value = "手工补的"
+    assert spec.check_text() == ""
+
+
+# ---------------------------------------------------------------- 草稿
+
+def test_draft_roundtrip_and_overwrite(conn):
+    order_id = _order(conn)
+    save_draft(conn, "contract", {"customer": "甲", "deposit": "19000"},
+               order_id=order_id, title="加工承揽合同")
+    values, when = load_draft(conn, "contract", order_id=order_id)
+    assert values["customer"] == "甲" and values["deposit"] == "19000"
+    assert when
+
+    save_draft(conn, "contract", {"customer": "乙"}, order_id=order_id)
+    values, _ = load_draft(conn, "contract", order_id=order_id)
+    assert values == {"customer": "乙"}          # 覆盖，不叠加
+    assert conn.execute("SELECT COUNT(*) FROM form_drafts").fetchone()[0] == 1
+
+
+def test_drafts_are_per_order(conn):
+    a = _order(conn, contract_no="A")
+    b = _order(conn, contract_no="B")
+    save_draft(conn, "contract", {"customer": "甲"}, order_id=a)
+    save_draft(conn, "contract", {"customer": "乙"}, order_id=b)
+    assert load_draft(conn, "contract", order_id=a)[0]["customer"] == "甲"
+    assert load_draft(conn, "contract", order_id=b)[0]["customer"] == "乙"
+
+
+def test_no_draft_returns_empty(conn):
+    values, when = load_draft(conn, "contract", order_id=999)
+    assert values == {} and when == ""
+
+
+def test_apply_draft_overrides_prefill(conn):
+    """草稿是人填的，盖在预填之上，且不再算「预填来的」。"""
+    order_id = _order(conn)
+    spec = load_form_spec("contract", conn=conn, order_id=order_id)
+    n = apply_draft(spec, {"customer": "人工改过的客户名"})
+    assert n == 1
+    fld = next(f for f in spec.all_fields() if f.key == "customer")
+    assert fld.value == "人工改过的客户名"
+    assert fld.prefilled is False
+
+
+# ---------------------------------------------------------------- docx
+
+def test_plain_layout_says_it_is_a_fallback(tmp_path, monkeypatch):
+    """没有模板时如实说这份不能直接当正式合同用（铁律 3、6）。"""
+    pytest.importorskip("docx")
+    from bll import exports_docx
+
+    monkeypatch.setattr(exports_docx, "templates_dir", lambda: tmp_path / "templates")
+    monkeypatch.setattr(exports_docx, "exports_dir", lambda: tmp_path / "exports")
+
+    path, note = exports_docx.render_form_docx(
+        {"customer": "山东冠鲁", "total_amount": "622384.45"},
+        title="加工承揽合同", template_name="合同模板.docx",
+        labels={"customer": "需方", "total_amount": "合计金额"})
+
+    assert path.is_file()
+    assert "不能直接当正式合同用" in note
+    assert "合同模板.docx" in note          # 告诉用户模板该放哪儿
+
+
+def test_template_placeholders_are_filled(tmp_path, monkeypatch):
+    """模板法：{{字段}} 被替换，缺值的占位如实报出来。"""
+    pytest.importorskip("docx")
+    from docx import Document
+
+    from bll import exports_docx
+
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    doc = Document()
+    doc.add_paragraph("需方：{{customer}}")
+    doc.add_paragraph("合计：{{total_amount}} 元")
+    doc.add_paragraph("经办：{{agent}}")        # 没给值
+    doc.save(str(templates / "合同模板.docx"))
+
+    monkeypatch.setattr(exports_docx, "templates_dir", lambda: templates)
+    monkeypatch.setattr(exports_docx, "exports_dir", lambda: tmp_path / "exports")
+
+    path, note = exports_docx.render_form_docx(
+        {"customer": "山东冠鲁", "total_amount": "622384.45"},
+        template_name="合同模板.docx")
+
+    text = "\n".join(p.text for p in Document(str(path)).paragraphs)
+    assert "山东冠鲁" in text and "622384.45" in text
+    assert "{{agent}}" in text                # 缺值的原样留着，不用空串糊弄
+    assert "按模板" in note and "agent" in note
+
+
+def test_split_placeholder_across_runs_is_still_filled(tmp_path, monkeypatch):
+    """Word 常把 {{customer}} 拆进多个 run，逐 run 替换会漏——必须整段处理。"""
+    pytest.importorskip("docx")
+    from docx import Document
+
+    from bll import exports_docx
+
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    doc = Document()
+    p = doc.add_paragraph()
+    for piece in ("需方：{{cus", "tom", "er}}"):     # 模拟 Word 的拆分
+        p.add_run(piece)
+    doc.save(str(templates / "t.docx"))
+
+    monkeypatch.setattr(exports_docx, "templates_dir", lambda: templates)
+    monkeypatch.setattr(exports_docx, "exports_dir", lambda: tmp_path / "exports")
+    path, _ = exports_docx.render_form_docx({"customer": "山东冠鲁"},
+                                            template_name="t.docx")
+    text = "\n".join(x.text for x in Document(str(path)).paragraphs)
+    assert "山东冠鲁" in text and "{{" not in text
+
+
+def test_cjk_font_sets_east_asia(tmp_path, monkeypatch):
+    """中文字体必须同时设 w:eastAsia，否则 Word 里中文回落宋体。"""
+    pytest.importorskip("docx")
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    from bll import exports_docx
+
+    monkeypatch.setattr(exports_docx, "templates_dir", lambda: tmp_path / "templates")
+    monkeypatch.setattr(exports_docx, "exports_dir", lambda: tmp_path / "exports")
+    path, _ = exports_docx.render_form_docx({"customer": "山东冠鲁"})
+
+    found = False
+    for p in Document(str(path)).paragraphs:
+        for run in p.runs:
+            rpr = run._element.find(qn("w:rPr"))    # noqa: SLF001
+            if rpr is None:
+                continue
+            rfonts = rpr.find(qn("w:rFonts"))
+            if rfonts is not None and rfonts.get(qn("w:eastAsia")):
+                found = True
+    assert found, "没有一处设了 w:eastAsia，中文会回落宋体"

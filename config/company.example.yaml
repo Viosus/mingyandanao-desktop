@@ -1,0 +1,28 @@
+# 我方固定信息。生成合同、报价单、任务单时的落款与抬头都从这里取。
+#
+# 装机时按实际填，填完即时生效。留 TODO(plant) 的字段在生成单据时会显示
+# 「未提供」并拦住提交——绝不用占位内容出正式单据（铁律 3）。
+
+name: "TODO(plant) 公司全称（与营业执照一致）"
+short_name: "TODO(plant) 简称"
+
+# 统一社会信用代码
+tax_id: "TODO(plant)"
+
+# 注册地址（合同抬头用）
+address: "TODO(plant)"
+
+# 联系方式
+phone: "TODO(plant)"
+fax: ""
+email: ""
+
+# 开户信息（合同付款条款用）
+bank_name: "TODO(plant)"
+bank_account: "TODO(plant)"
+
+# 法定代表人 / 委托代理人
+legal_person: "TODO(plant)"
+
+# 合同落款处的默认经办人（可在表单里改）
+default_agent: ""

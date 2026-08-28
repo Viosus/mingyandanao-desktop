@@ -487,6 +487,12 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"keyword": {"type": "string", "description": "任务单号/合同号/客户名"}},
                 ["keyword"]),
              _ui_only, True, surface="ui", ui_action="open_order"),
+    ToolSpec("open_form",
+             "在会话里打开一张可填写的表单（目前只有 contract 加工承揽合同）。"
+             "表单会按库里的订单与报价预填，带不出来的字段留空并说明原因，用户填完"
+             "再确认生成。**开表单不写任何数据**，生成时另有确认闸门",
+             _p({"form": {"type": "string", "description": "表单名，如 contract"}}),
+             _ui_only, True, surface="ui", ui_action="open_form"),
     ToolSpec("focus_dict",
              "打开词典与话术库页并定位（用户问话术/归一词典怎么用时带他过去）",
              _p({"tab": {"type": "string", "description": "remarks 话术库 / normalize 归一词典"},
