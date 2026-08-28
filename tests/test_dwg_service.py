@@ -51,9 +51,24 @@ def test_open_drawing_rejects_non_cad(tmp_path) -> None:
 
 
 @pytest.mark.skipif(not DWG_2018.is_file(), reason="本机无样例 DWG")
-def test_open_dwg_degrades_without_channel(tmp_path) -> None:
-    """本机确实没有 CAD 通道：应给出版本号+缩略图+中文提示，而不是抛错。"""
+def test_open_dwg_degrades_without_channel(tmp_path, monkeypatch) -> None:
+    """通道不可用时：给出版本号+缩略图+中文提示，而不是抛错、更不猜内容。
+
+    2026-08-27 起开发机装了 ODA，真实通道可用，所以这里**打桩一个不可用通道**
+    来验证降级路径（原先靠"本机恰好没装"来触发，装了之后那个前提就没了）。
+
+    同时把缓存目录指到 tmp_path：转换产物是带缓存的，这张图先前被转过，
+    不隔离缓存就会直接命中、根本不碰通道。
+    （顺带说明一个有意的设计：**缓存命中时通道坏了也照样能看图**——
+    转换过一次的图纸不会因为转换器出问题而失联。）
+    """
+    import bll.dwg.service as svc
+    from bll.dwg.channels import NullChannel
     from bll.dwg.service import open_drawing
+
+    monkeypatch.setattr(svc, "get_channel",
+                        lambda cfg=None: NullChannel("还没有配置可用的 CAD 通道"))
+    monkeypatch.setattr(svc, "_cache_root", lambda: tmp_path / "cache")
 
     doc = open_drawing(DWG_2018, thumbnail_dir=tmp_path)
     assert doc.dwg_version == "AC1032"

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.widgets.flow_label import FlowLabel
 
 # 内容区宽度上限：单行 60-75 个汉字最易读，超过就要来回扫视。
 # 限宽在**列容器**上做，不在各消息组件上做——组件一律撑满列宽，
@@ -50,12 +51,24 @@ _ROLE_LABEL = {"user": "你", "assistant": "助手"}
 
 
 def _selectable(label: QLabel) -> QLabel:
-    """正文一律可选中复制——运营部要把结果粘到别处去。"""
+    """正文一律可选中复制——运营部要把结果粘到别处去。
+
+    传进来的若是普通 QLabel 也照旧处理；新代码应直接用 `body_label()`。
+    """
     label.setWordWrap(True)
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
     _fill_width(label)
     return label
+
+
+def body_label(text: str = "") -> FlowLabel:
+    """正文标签：按实际列宽算高（见 ui/widgets/flow_label.py 的根因说明）。
+
+    消息正文/工具结果/确认卡参数一律走这里——用普通 QLabel 会让消息流虚高、
+    滚到底只剩最后一两行（2026-08-27 实测 12 条回答虚高 1296px）。
+    """
+    return FlowLabel(text)
 
 
 class MessageBlock(QFrame):
@@ -82,7 +95,7 @@ class MessageBlock(QFrame):
         self._role_label.setProperty("role", role)
         layout.addWidget(self._role_label)
 
-        self._body = _selectable(QLabel(text))
+        self._body = body_label(text)
         self._body.setProperty("class", "messageBody")
         layout.addWidget(self._body)
 
@@ -163,14 +176,14 @@ class ToolStrip(QFrame):
             cap = QLabel("参数")
             cap.setProperty("class", "toolCaption")
             dv.addWidget(cap)
-            body = _selectable(QLabel(_clip(args, _TOOL_ARG_LIMIT)))
+            body = body_label(_clip(args, _TOOL_ARG_LIMIT))
             body.setProperty("class", "toolBody")
             dv.addWidget(body)
         self._result_caption = QLabel("结果")
         self._result_caption.setProperty("class", "toolCaption")
         self._result_caption.hide()
         dv.addWidget(self._result_caption)
-        self._result = _selectable(QLabel(""))
+        self._result = body_label("")
         self._result.setProperty("class", "toolBody")
         self._result.hide()
         dv.addWidget(self._result)
@@ -219,14 +232,14 @@ class ConfirmCard(QFrame):
         layout.addWidget(title)
 
         if description:
-            desc = _selectable(QLabel(description))
+            desc = body_label(description)
             desc.setProperty("class", "confirmDesc")
             layout.addWidget(desc)
 
         cap = QLabel("将写入的内容（原值）")
         cap.setProperty("class", "confirmCaption")
         layout.addWidget(cap)
-        args = _selectable(QLabel(arguments))
+        args = body_label(arguments)
         args.setProperty("class", "confirmArgs")
         layout.addWidget(args)
 

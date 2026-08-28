@@ -63,6 +63,11 @@ class ChatActivity(PageActivity):
         self._session_titled = False
         self._empty_hint: EmptyHint | None = None
         self._live_tools: dict[str, ToolStrip] = {}
+        # 流式分片缓冲（见 _on_chunk：FlowLabel 每次 setText 要重排，攒一攒再写）
+        self._chunk_buffer: list[str] = []
+        self._flush_timer = QTimer(self)
+        self._flush_timer.setSingleShot(True)
+        self._flush_timer.timeout.connect(self._flush_chunks)
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -105,24 +110,41 @@ class ChatActivity(PageActivity):
         v.setSpacing(0)
 
         # 消息流：外层滚动，内层居中限宽
+        #
+        # 布局口径（2026-08-27 修滚动 bug 时定，别改回去）：
+        # canvas 用 QVBoxLayout —— 上面是居中的消息列，**末尾 stretch 放在这一层**。
+        # 早先把 stretch 放在消息列内部，它会把「canvas 虚高」全吸成最后一条消息
+        # 下方的空白，滚到底就只剩一两行可见（详见 ui/widgets/flow_label.py 头部）。
         self._scroll = QScrollArea()
         self._scroll.setObjectName("messageScroll")
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         canvas = QWidget()
-        canvas_row = QHBoxLayout(canvas)
-        canvas_row.setContentsMargins(28, 22, 28, 28)
-        canvas_row.addStretch()
+        canvas_col = QVBoxLayout(canvas)
+        canvas_col.setContentsMargins(28, 22, 28, 28)
+        canvas_col.setSpacing(0)
+
+        center_row = QHBoxLayout()
+        center_row.setContentsMargins(0, 0, 0, 0)
+        center_row.addStretch()
         column = QWidget()
         column.setMaximumWidth(CONTENT_MAX_WIDTH)
         self._messages = QVBoxLayout(column)
         self._messages.setContentsMargins(0, 0, 0, 0)
         self._messages.setSpacing(_MESSAGE_SPACING)
-        self._messages.addStretch()
-        canvas_row.addWidget(column, stretch=1)
-        canvas_row.addStretch()
+        center_row.addWidget(column, stretch=1)
+        center_row.addStretch()
+        canvas_col.addLayout(center_row)
+        canvas_col.addStretch()          # ← 虚高由这里吸收，不挤压消息列
+
         self._scroll.setWidget(canvas)
         v.addWidget(self._scroll, stretch=1)
+
+        # 粘底：内容长高时自动跟到底；用户手动上翻则松手，不再强行拽回
+        self._stick_bottom = True
+        vbar = self._scroll.verticalScrollBar()
+        vbar.rangeChanged.connect(self._on_scroll_range_changed)
+        vbar.valueChanged.connect(self._on_scroll_value_changed)
 
         # 输入区：同样居中限宽，与消息流对齐
         bottom = QWidget()
@@ -274,10 +296,12 @@ class ChatActivity(PageActivity):
         坑：只调 deleteLater() 不够——它是**延迟**删除，widget 虽已移出布局但
         父子关系还在，下一帧仍会被画在原位，切换会话时看得到上一会话的残影
         （2026-08-27 截图实测到）。必须先 setParent(None) 断开再排队删除。
+
+        注：消息列里已**没有末尾 stretch**（移到 canvas 层了），所以清到 0 为止。
         """
         self._empty_hint = None
         self._live_tools.clear()
-        while self._messages.count() > 1:      # 末尾 stretch 保留
+        while self._messages.count() > 0:
             item = self._messages.takeAt(0)
             w = item.widget()
             if w is not None:
@@ -289,14 +313,35 @@ class ChatActivity(PageActivity):
 
         **不要加 alignment**：一旦对齐，widget 只按 sizeHint 取宽，
         自动换行的 QLabel 就算不出正确高度，消息会叠在一起（截图实测过）。
-        限宽由列容器 setMaximumWidth 负责。
+        限宽由列容器 setMaximumWidth 负责；末尾 stretch 在 canvas 层不在这里。
         """
-        self._messages.insertWidget(self._messages.count() - 1, widget)
+        self._messages.addWidget(widget)
         self._scroll_to_bottom()
 
+    # ---- 滚动：粘底而非一次性定时器 ----
+
+    def _on_scroll_value_changed(self, value: int) -> None:
+        """用户手动上翻就松开粘底；翻回底部再粘上。"""
+        vbar = self._scroll.verticalScrollBar()
+        self._stick_bottom = value >= vbar.maximum() - 4
+
+    def _on_scroll_range_changed(self, *_args) -> None:
+        """内容长高时若处于粘底状态就跟到底。
+
+        这条比 `singleShot(0) + setValue(maximum)` 可靠：布局沉降会多次触发
+        rangeChanged，每次都跟；而一次性定时器只在那一刻滚一次，收笔后
+        maximum 还会再涨约 90px，就留下几行看不到（2026-08-27 实测）。
+        """
+        if self._stick_bottom:
+            vbar = self._scroll.verticalScrollBar()
+            vbar.setValue(vbar.maximum())
+
     def _scroll_to_bottom(self) -> None:
-        QTimer.singleShot(0, lambda: self._scroll.verticalScrollBar().setValue(
-            self._scroll.verticalScrollBar().maximum()))
+        """请求滚到底（重新粘上，并立刻跟一次）。"""
+        self._stick_bottom = True
+        vbar = self._scroll.verticalScrollBar()
+        vbar.setValue(vbar.maximum())
+        QTimer.singleShot(0, lambda: self._stick_bottom and vbar.setValue(vbar.maximum()))
 
     # ---------------- 输入交互 ----------------
 
@@ -374,11 +419,26 @@ class ChatActivity(PageActivity):
         return self._current_block
 
     def _on_chunk(self, piece: str) -> None:
-        self._ensure_block().append_text(piece)
+        """流式分片：缓冲后合并刷新。
+
+        FlowLabel 每次 setText 都要按当前宽度重算高度并触发父布局重排，
+        逐字刷新在长回答上会明显卡顿。攒 50ms 一次性写，观感一样但省一个量级。
+        """
+        self._chunk_buffer.append(piece)
+        if not self._flush_timer.isActive():
+            self._flush_timer.start(50)
+
+    def _flush_chunks(self) -> None:
+        if not self._chunk_buffer:
+            return
+        text = "".join(self._chunk_buffer)
+        self._chunk_buffer.clear()
+        self._ensure_block().append_text(text)
         self._scroll_to_bottom()
 
     def _on_tool_call(self, payload: dict) -> None:
-        # 工具阶段开始：空的流式块撤掉，工具条入流
+        # 工具阶段开始：先把缓冲写完，再撤掉空的流式块，工具条入流
+        self._flush_chunks()
         self._discard_empty_block()
         name = str(payload.get("name"))
         strip = ToolStrip(name, str(payload.get("arguments") or ""))
@@ -400,6 +460,7 @@ class ChatActivity(PageActivity):
         self._current_block = None
 
     def _on_confirm_required(self, payload: dict) -> None:
+        self._flush_chunks()
         self._discard_empty_block()
         card = ConfirmCard(str(payload.get("name")), str(payload.get("description") or ""),
                            str(payload.get("arguments") or ""))
@@ -421,6 +482,8 @@ class ChatActivity(PageActivity):
         worker.start()
 
     def _on_done(self, final: str) -> None:
+        self._flush_timer.stop()
+        self._flush_chunks()
         block = self._ensure_block()
         if not block.text():
             block.set_text(final)
@@ -428,6 +491,8 @@ class ChatActivity(PageActivity):
         self._scroll_to_bottom()
 
     def _on_error(self, message: str) -> None:
+        self._flush_timer.stop()
+        self._flush_chunks()
         self._discard_empty_block()
         self._add(NoticeLine(message, kind="error"))
 

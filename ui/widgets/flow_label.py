@@ -1,0 +1,69 @@
+"""自动换行的正文标签：高度恒按**当前实际宽度**计算。
+
+为什么需要这个类（2026-08-27 离屏实测定位）：
+QLabel 开了 wordWrap 之后，它的 `sizeHint()` / `minimumSizeHint()` 是按 Qt 内部的
+「自然换行宽度」（约 560px 的黄金比例启发式）算高的，**不是按它实际被摆放的宽度**。
+在对话页里列宽是 760px，于是每条消息报出来的高度比真实需要的多约 108px。
+
+这个偏差会被放大：
+    QLabel 偏大的 minimumSizeHint
+      → 沿 MessageBlock → column → canvas 逐层累加
+      → QScrollArea(widgetResizable=True) 内部取 `qMax(minimumSizeHint, heightForWidth(视口宽))`
+        —— **偏大的那个胜出，正确的 heightForWidth 被丢掉**
+      → canvas 被 resize 得比内容高出几百到上千像素
+      → 消息列末尾的 addStretch() 把这段虚高全吸成「最后一条消息下方的空白」
+      → setValue(maximum) 忠实地滚进那片空白，用户只看得到最后一两行
+
+实测数据（12 条中等长度回答）：canvas 实际 2744px、真正需要 1448px、**虚高 1296px**，
+滚到底后最后一条消息的可见高度为 **0px**（整屏空白）。
+
+所以修法不在滚动时序（调 QTimer 延时/重试都治不好——maximum 本身就是错的），
+而在这里：让高度口径与实际宽度一致。
+
+配套的另外两处改动见 activity/chat_activity.py：
+① 消息列末尾不再放 addStretch（移到外层 canvas）；② 滚动改「粘底」而非一次性定时器。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
+
+
+class FlowLabel(QLabel):
+    """按实际宽度算高的自动换行标签。用于消息正文、工具结果、确认卡参数等长文本。"""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    # ---- 尺寸口径：一律按当前宽度算，不用 Qt 的自然换行宽度 ----
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(0, self._height_for(self.width()))
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        w = max(1, self.width())
+        return QSize(w, self._height_for(w))
+
+    def _height_for(self, width: int) -> int:
+        w = max(1, int(width))
+        h = self.heightForWidth(w)
+        if h <= 0:                      # 空文本或尚未布局：给一行的高度兜底
+            h = self.fontMetrics().height()
+        return h
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # 宽度变了高度就得重算，否则父布局仍按旧宽度的高度摆放
+        if event.oldSize().width() != event.size().width():
+            self.updateGeometry()
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(text)
+        self.updateGeometry()           # 流式追加时每次都要重报高度
