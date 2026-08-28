@@ -1,0 +1,26 @@
+/* 报价页。算不出价的行要显眼——那是要人去补参数的，不是可以忽略的。 */
+
+#pageRoot[pageKey="pricing"] #quoteExplain {
+    background-color: @{bg.input};
+    border: 1px solid @{border.main};
+    border-left: 3px solid @{accent.order};
+    border-radius: 3px;
+    color: @{text.secondary};
+    font-size: 13px;
+    padding: 10px 12px;
+}
+
+#pageRoot[pageKey="pricing"] #quoteSummary {
+    color: @{text.secondary};
+    font-size: 13px;
+}
+
+/* 有行算不出价时，合计那句用橙色——它说的是「合计暂不给出」 */
+#pageRoot[pageKey="pricing"] #quoteSummary[tone="warn"] {
+    color: @{state.warn};
+    font-weight: 600;
+}
+
+#pageRoot[pageKey="pricing"] #quoteSummary[tone="ok"] {
+    color: @{state.ok};
+}

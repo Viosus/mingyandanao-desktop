@@ -26,11 +26,12 @@
 from __future__ import annotations
 
 #: 合法的页面 key（与 MainWindow._pages 对齐）。不在表里的一律拒绝，不猜。
-KNOWN_PAGES = ("chat", "orders", "check", "dwg", "dict", "kb", "settings", "about")
+KNOWN_PAGES = ("chat", "orders", "check", "dwg", "pricing", "dict", "kb",
+               "settings", "about")
 
 #: 页面的中文名，用于回灌给模型的结果文案
 PAGE_TITLES = {
-    "chat": "对话", "orders": "订单", "check": "信息核对", "dwg": "图纸",
+    "chat": "对话", "orders": "订单", "check": "信息核对", "dwg": "图纸", "pricing": "报价",
     "dict": "词典与话术库", "kb": "记录库", "settings": "设置", "about": "关于",
 }
 

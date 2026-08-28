@@ -46,6 +46,7 @@ from activity.dict_activity import DictActivity
 from activity.dwg_activity import DwgActivity
 from activity.kb_activity import KbActivity
 from activity.orders_activity import OrdersActivity
+from activity.pricing_activity import PricingActivity
 from activity.settings_activity import SettingsActivity
 from bll.version import APP_TITLE
 from bll.widgets.theme import T
@@ -111,6 +112,7 @@ class MainWindow(QMainWindow):
             "orders": OrdersActivity(),
             "check": CheckActivity(),
             "dwg": DwgActivity(),
+            "pricing": PricingActivity(),
             "dict": DictActivity(),
             "kb": KbActivity(),
             "settings": SettingsActivity(),

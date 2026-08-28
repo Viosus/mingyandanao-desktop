@@ -1,0 +1,709 @@
+"""报价页：价目表维护 + 加价规则 + 报价单（用户反馈第 12 条）。
+
+「需要专门有一个界面可以记录定价细节」——细节在两处：
+- **怎么定的价**：价目表（配置×厚度×尺寸档的基价）与加价规则（异形、打孔、
+  磨边、粘副框、加急）；
+- **这一单为什么是这个价**：报价单每一行点开能看到逐步计算链，每步指回价目表
+  某一行或料单某个字段。
+
+三条口径：
+- **算不出的行标红说清缺什么，金额留空**——绝不用 0 或「参考价」顶替（铁律 3）。
+  只要有一行算不出，合计也不给：半截合计会被当成真数拿去签合同。
+- **整页受看价权限门控**（`can_see_price`）。没权限时不藏入口，而是进来告诉他
+  没权限（公司文案惯例：权限不足不隐藏入口，标注说明）。
+- 不用 QTabWidget：词典页那个 1.03:1 的对比度坑就在 QTabWidget 上，这里用
+  现成的 `btnRole="settingsNav"` 做左侧二级导航。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSplitter,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from activity._base import PageActivity
+from bll.pricing.engine import RULE_KINDS, rule_kind_zh
+from bll.widgets.theme import T
+from ui.styles.loader import (
+    mark_panel,
+    mark_table,
+    set_btn_role,
+    wire_button_cursors,
+)
+from ui.widgets.flow_label import FlowLabel
+from ui.widgets.hint_bar import HintBar
+
+_SECTIONS = (
+    ("quote", "报价单"),
+    ("items", "价目表"),
+    ("rules", "加价规则"),
+)
+
+
+class PricingActivity(PageActivity):
+    page_key = "pricing"
+    theme_key = "order"
+    page_title = "报价"
+
+    def _build(self) -> None:
+        self._book_id: int | None = None
+        self._order_id: int | None = None
+        self._quote = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(10)
+
+        head = QHBoxLayout()
+        title = QLabel(self.page_title)
+        title.setProperty("class", "pageTitle")
+        head.addWidget(title)
+        head.addStretch()
+        self._book_box = QComboBox()
+        self._book_box.setMinimumWidth(T.px(220))
+        self._book_box.currentIndexChanged.connect(self._on_book_changed)
+        head.addWidget(QLabel("价目表"))
+        head.addWidget(self._book_box)
+        from_contract = QPushButton("从合同建表")
+        set_btn_role(from_contract, "primary")
+        from_contract.setToolTip("把已签合同里谈定的价档搬成一张价目表（省得手敲）")
+        from_contract.clicked.connect(self._seed_from_contract)
+        head.addWidget(from_contract)
+        new_book = QPushButton("新建空表")
+        set_btn_role(new_book, "ghost")
+        new_book.clicked.connect(self._new_book)
+        head.addWidget(new_book)
+        layout.addLayout(head)
+
+        self._bar = HintBar()
+        self._bar.navigate.connect(self.navigate)
+        self._bar.triggered.connect(self._on_bar_action)
+        layout.addWidget(self._bar)
+
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        nav = QVBoxLayout()
+        nav.setSpacing(2)
+        self._nav_buttons: dict[str, QPushButton] = {}
+        for key, label in _SECTIONS:
+            btn = QPushButton(label)
+            set_btn_role(btn, "settingsNav")
+            btn.setCheckable(True)
+            btn.setMinimumWidth(T.px(110))
+            btn.clicked.connect(lambda _=False, k=key: self.show_section(k))
+            nav.addWidget(btn)
+            self._nav_buttons[key] = btn
+        nav.addStretch()
+        body.addLayout(nav)
+
+        self._stack = QStackedWidget()
+        self._sections: dict[str, QWidget] = {}
+        for key, _label in _SECTIONS:
+            page = getattr(self, f"_build_{key}")()
+            self._sections[key] = page
+            self._stack.addWidget(page)
+        body.addWidget(self._stack, stretch=1)
+        layout.addLayout(body, stretch=1)
+
+        self._hint = QLabel("")
+        self._hint.setProperty("class", "infoText")
+        self._hint.setWordWrap(True)
+        layout.addWidget(self._hint)
+
+        wire_button_cursors(self)
+        self.show_section("quote")
+
+    def _on_bar_action(self, action: str) -> None:
+        if action == "new_book":
+            self._new_book()
+
+    def show_section(self, key: str) -> None:
+        page = self._sections.get(key)
+        if page is None:
+            return
+        self._stack.setCurrentWidget(page)
+        for k, btn in self._nav_buttons.items():
+            btn.setChecked(k == key)
+
+    def apply_params(self, params: dict) -> str:
+        focus = str(params.get("focus") or "").strip()
+        order_id = params.get("order_id")
+        if order_id:
+            try:
+                self._order_id = int(order_id)
+            except (TypeError, ValueError):
+                pass
+        if focus and focus in self._sections:
+            self.show_section(focus)
+            return f"已打开报价页的「{dict(_SECTIONS)[focus]}」。"
+        self.refresh()
+        return self._hint.text() or "已打开报价页。"
+
+    # ------------------------------------------------------------ 权限门控
+
+    def _can_see_price(self) -> bool:
+        try:
+            from bll.auth.service import can_see_price
+
+            return can_see_price()
+        except ImportError:
+            return True         # 账号模块未就绪 → 单机模式缺省可见
+
+    # ------------------------------------------------------------ 刷新
+
+    def refresh(self) -> None:
+        if not self._can_see_price():
+            # 不藏入口，进来如实说没权限（公司文案惯例）
+            self._hint.setText(
+                "当前账号没有查看价格的权限，报价内容不予显示。"
+                "需要看价请联系管理员提升权限。")
+            self._quote_table.setRowCount(0)
+            self._items_table.setRowCount(0)
+            self._rules_table.setRowCount(0)
+            self._bar.clear()
+            return
+
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            self._reload_books(conn)
+            self._reload_items(conn)
+            self._reload_rules(conn)
+            self._reload_quote(conn)
+        finally:
+            conn.close()
+
+    def _reload_books(self, conn) -> None:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT b.id, b.name, COALESCE(c.name,'') AS customer FROM price_books b"
+            " LEFT JOIN customers c ON c.id = b.customer_id"
+            " WHERE b.enabled = 1 ORDER BY b.id")]
+        current = self._book_id
+        self._loading_books = True
+        try:
+            self._book_box.clear()
+            for r in rows:
+                label = r["name"] + (f"（{r['customer']}）" if r["customer"] else "（通用）")
+                self._book_box.addItem(label, int(r["id"]))
+            if current is not None:
+                idx = self._book_box.findData(current)
+                if idx >= 0:
+                    self._book_box.setCurrentIndex(idx)
+        finally:
+            self._loading_books = False
+        self._book_id = self._book_box.currentData()
+
+    def _on_book_changed(self) -> None:
+        if getattr(self, "_loading_books", False):
+            return
+        self._book_id = self._book_box.currentData()
+        self.refresh()
+
+    # ------------------------------------------------------------ 报价单
+
+    def _build_quote(self) -> QWidget:
+        page = QFrame()
+        mark_panel(page)
+        col = QVBoxLayout(page)
+        col.setContentsMargins(14, 10, 14, 12)
+        col.setSpacing(8)
+
+        row = QHBoxLayout()
+        cap = QLabel("报价单")
+        cap.setProperty("class", "formSectionTitle")
+        row.addWidget(cap)
+        row.addStretch()
+        calc = QPushButton("重新试算")
+        set_btn_role(calc, "primary")
+        calc.setToolTip("按当前价目表重算一遍，不落库")
+        calc.clicked.connect(self._recalc)
+        row.addWidget(calc)
+        save = QPushButton("存为新版")
+        set_btn_role(save, "ghost")
+        save.setToolTip("版本号加一，历史版本不覆盖")
+        save.clicked.connect(self._save_quote)
+        row.addWidget(save)
+        col.addLayout(row)
+
+        split = QSplitter(Qt.Orientation.Vertical)
+
+        self._quote_table = QTableWidget(0, 8)
+        self._quote_table.setHorizontalHeaderLabels(
+            ("玻璃编号", "配置", "宽", "高", "数量", "计费面积㎡", "单价", "金额"))
+        self._quote_table.verticalHeader().setVisible(False)
+        self._quote_table.setAlternatingRowColors(True)
+        self._quote_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._quote_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._quote_table.horizontalHeader().setStretchLastSection(True)
+        self._quote_table.itemSelectionChanged.connect(self._show_explain)
+        mark_table(self._quote_table)
+        split.addWidget(self._quote_table)
+
+        explain_host = QFrame()
+        eh = QVBoxLayout(explain_host)
+        eh.setContentsMargins(0, 6, 0, 0)
+        eh.setSpacing(4)
+        eh.addWidget(QLabel("这一行的价是怎么来的"))
+        self._explain = FlowLabel("选中上面某一行看计算过程。")
+        self._explain.setObjectName("quoteExplain")
+        eh.addWidget(self._explain)
+        eh.addStretch()
+        split.addWidget(explain_host)
+        split.setSizes([T.px(360), T.px(160)])
+        col.addWidget(split, stretch=1)
+
+        self._quote_summary = FlowLabel("")
+        self._quote_summary.setObjectName("quoteSummary")
+        col.addWidget(self._quote_summary)
+        return page
+
+    def _reload_quote(self, conn) -> None:
+        from bll.pricing.engine import latest_quote_id, load_quote, quote_for_order
+
+        if self._order_id is None:
+            row = conn.execute("SELECT id FROM orders ORDER BY id DESC LIMIT 1").fetchone()
+            self._order_id = int(row["id"]) if row else None
+        if self._order_id is None:
+            self._quote = None
+            self._quote_table.setRowCount(0)
+            self._quote_summary.setText("")
+            self._bar.show_hint("库里还没有订单，无从报价。",
+                                action="去导入单据", page="chat",
+                                params={"focus": "import"})
+            return
+
+        qid = latest_quote_id(conn, self._order_id)
+        self._quote = (load_quote(conn, qid) if qid
+                       else quote_for_order(conn, self._order_id,
+                                            price_book_id=self._book_id))
+        self._paint_quote()
+
+    def _recalc(self) -> None:
+        from bll.pricing.engine import quote_for_order
+        from bll.store import db
+
+        if self._order_id is None:
+            self._hint.setText("还没有订单可以报价。")
+            return
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            self._quote = quote_for_order(conn, self._order_id,
+                                          price_book_id=self._book_id)
+        finally:
+            conn.close()
+        self._paint_quote()
+        self._hint.setText("已按当前价目表重算（还没有存版本）。")
+
+    def _paint_quote(self) -> None:
+        quote = self._quote
+        if quote is None:
+            self._quote_table.setRowCount(0)
+            self._quote_summary.setText("")
+            return
+
+        self._quote_table.setRowCount(len(quote.lines))
+        for r, ln in enumerate(quote.lines):
+            values = (
+                ln.glass_no, ln.product_config,
+                _fmt(ln.width_mm), _fmt(ln.height_mm), _fmt(ln.qty),
+                _fmt(ln.charge_area_m2), _fmt(ln.base_unit_price),
+                # 算不出的行金额留空并写原因——不用 0 顶替
+                ln.reason if ln.needs_input else _fmt(ln.amount),
+            )
+            for c, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if ln.needs_input:
+                    item.setData(Qt.ItemDataRole.UserRole + 1, "needs_input")
+                self._quote_table.setItem(r, c, item)
+        self._quote_table.resizeColumnsToContents()
+
+        bad = len(quote.needs_input_lines)
+        self._quote_summary.setText(quote.summary_text())
+        self._quote_summary.setProperty("tone", "warn" if bad else "ok")
+        from ui.styles.loader import refresh_style
+
+        refresh_style(self._quote_summary)
+
+        if not bad:
+            self._bar.clear()
+        elif self._book_id is None:
+            # 一张价目表都没有时，别让人对着 150 行「算不出」发呆——直说该干什么
+            self._bar.show_hint(
+                "还没有价目表，所以一行都算不出来。先建一张，把常用配置的基价填上。",
+                alt_action="新建价目表", alt_signal="new_book", kind="warn")
+        else:
+            self._bar.show_hint(
+                f"有 {bad} 行算不出价，所以合计暂不给出。选中那几行看缺什么。",
+                kind="warn")
+
+    def _show_explain(self) -> None:
+        row = self._quote_table.currentRow()
+        if self._quote is None or row < 0 or row >= len(self._quote.lines):
+            return
+        self._explain.setText(self._quote.lines[row].explain())
+
+    def _save_quote(self) -> None:
+        from bll.pricing.engine import save_quote
+        from bll.store import db
+
+        if self._quote is None:
+            self._hint.setText("还没有可保存的报价。")
+            return
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            qid = save_quote(conn, self._quote)
+            version = conn.execute("SELECT version FROM quotes WHERE id = ?",
+                                   (qid,)).fetchone()["version"]
+        finally:
+            conn.close()
+        bad = len(self._quote.needs_input_lines)
+        tail = f"（其中 {bad} 行仍算不出价，合计未给出）" if bad else ""
+        self._hint.setText(f"已存为第 {version} 版报价{tail}。历史版本不受影响。")
+        self.notify_stage_changed()
+
+    # ------------------------------------------------------------ 价目表
+
+    def _build_items(self) -> QWidget:
+        page = QFrame()
+        mark_panel(page)
+        col = QVBoxLayout(page)
+        col.setContentsMargins(14, 10, 14, 12)
+        col.setSpacing(8)
+
+        cap = QLabel("基价：按配置、厚度、尺寸档定单价")
+        cap.setProperty("class", "formSectionTitle")
+        col.addWidget(cap)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        self._i_config = QLineEdit()
+        self._i_config.setPlaceholderText("玻璃配置（如 6厚钢化）")
+        self._i_pattern = QLineEdit()
+        self._i_pattern.setPlaceholderText("或配置正则（如 中空）")
+        self._i_thickness = _spin("厚度mm", 0, 100, 1)
+        self._i_area_min = _spin("面积下限", 0, 999, 2)
+        self._i_area_max = _spin("面积上限", 0, 999, 2)
+        self._i_price = _spin("单价", 0, 99999, 2)
+        self._i_min_charge = _spin("最小计费面积", 0, 999, 2)
+        for w in (self._i_config, self._i_pattern, self._i_thickness,
+                  self._i_area_min, self._i_area_max, self._i_price,
+                  self._i_min_charge):
+            bar.addWidget(w)
+        add = QPushButton("添加")
+        set_btn_role(add, "primary")
+        add.clicked.connect(self._add_item)
+        bar.addWidget(add)
+        remove = QPushButton("删除选中")
+        set_btn_role(remove, "fail")
+        remove.clicked.connect(lambda: self._delete_row("price_items", self._items_table))
+        bar.addWidget(remove)
+        col.addLayout(bar)
+
+        self._items_table = QTableWidget(0, 8)
+        self._items_table.setHorizontalHeaderLabels(
+            ("编号", "配置", "配置正则", "厚度", "面积下限", "面积上限", "单价", "最小计费"))
+        self._items_table.verticalHeader().setVisible(False)
+        self._items_table.setAlternatingRowColors(True)
+        self._items_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._items_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._items_table.horizontalHeader().setStretchLastSection(True)
+        mark_table(self._items_table)
+        col.addWidget(self._items_table, stretch=1)
+
+        note = QLabel(
+            "配置与配置正则填一个就行：精确配置匹配一模一样的写法，正则用来兜"
+            "配置文法的各种变体。留空的厚度/面积档表示不限。")
+        note.setProperty("class", "infoText")
+        note.setWordWrap(True)
+        col.addWidget(note)
+        return page
+
+    def _reload_items(self, conn) -> None:
+        if self._book_id is None:
+            self._items_table.setRowCount(0)
+            return
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, product_config, config_pattern, thickness_mm, area_min_m2,"
+            " area_max_m2, unit_price, min_charge_m2 FROM price_items"
+            " WHERE price_book_id = ? ORDER BY id", (self._book_id,))]
+        self._items_table.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            for c, key in enumerate(("id", "product_config", "config_pattern",
+                                     "thickness_mm", "area_min_m2", "area_max_m2",
+                                     "unit_price", "min_charge_m2")):
+                self._items_table.setItem(r, c, QTableWidgetItem(_fmt(row[key])))
+        self._items_table.resizeColumnsToContents()
+
+    def _add_item(self) -> None:
+        if self._book_id is None:
+            self._hint.setText("先建一张价目表。")
+            return
+        config = self._i_config.text().strip()
+        pattern = self._i_pattern.text().strip()
+        if not config and not pattern:
+            self._hint.setText("配置与配置正则至少填一个，否则这条价匹配不到任何料单行。")
+            return
+        price = self._i_price.value()
+        if price <= 0:
+            self._hint.setText("单价要大于 0——填 0 等于白干，多半是漏填了。")
+            return
+
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            conn.execute(
+                "INSERT INTO price_items(price_book_id, product_config, config_pattern,"
+                " thickness_mm, area_min_m2, area_max_m2, unit_price, min_charge_m2)"
+                " VALUES(?,?,?,?,?,?,?,?)",
+                (self._book_id, config, pattern,
+                 _none_if_zero(self._i_thickness.value()),
+                 _none_if_zero(self._i_area_min.value()),
+                 _none_if_zero(self._i_area_max.value()),
+                 price, _none_if_zero(self._i_min_charge.value())))
+            conn.commit()
+            self._reload_items(conn)
+        finally:
+            conn.close()
+        self._i_config.clear()
+        self._i_pattern.clear()
+        self._hint.setText("已添加一条基价。")
+
+    # ------------------------------------------------------------ 加价规则
+
+    def _build_rules(self) -> QWidget:
+        page = QFrame()
+        mark_panel(page)
+        col = QVBoxLayout(page)
+        col.setContentsMargins(14, 10, 14, 12)
+        col.setSpacing(8)
+
+        cap = QLabel("加价：异形、打孔、磨边、粘副框、加急…")
+        cap.setProperty("class", "formSectionTitle")
+        col.addWidget(cap)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        self._r_name = QLineEdit()
+        self._r_name.setPlaceholderText("规则名（如 打孔费）")
+        self._r_kind = QComboBox()
+        for kind in RULE_KINDS:
+            self._r_kind.addItem(rule_kind_zh(kind), kind)
+        self._r_amount = _spin("金额", 0, 99999, 2)
+        self._r_trigger = QLineEdit()
+        self._r_trigger.setPlaceholderText("触发词（备注里含它才加价，如 打孔）")
+        for w in (self._r_name, self._r_kind, self._r_amount, self._r_trigger):
+            bar.addWidget(w)
+        add = QPushButton("添加")
+        set_btn_role(add, "primary")
+        add.clicked.connect(self._add_rule)
+        bar.addWidget(add)
+        remove = QPushButton("删除选中")
+        set_btn_role(remove, "fail")
+        remove.clicked.connect(lambda: self._delete_row("price_rules", self._rules_table))
+        bar.addWidget(remove)
+        col.addLayout(bar)
+
+        self._rules_table = QTableWidget(0, 5)
+        self._rules_table.setHorizontalHeaderLabels(
+            ("编号", "规则名", "计价方式", "金额", "触发条件"))
+        self._rules_table.verticalHeader().setVisible(False)
+        self._rules_table.setAlternatingRowColors(True)
+        self._rules_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._rules_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._rules_table.horizontalHeader().setStretchLastSection(True)
+        mark_table(self._rules_table)
+        col.addWidget(self._rules_table, stretch=1)
+
+        note = QLabel(
+            "触发词留空表示每一行都加。按孔计价时孔数从料单备注里读，"
+            "读不出来那一行就整行标算不出——孔数猜错，报价就错。")
+        note.setProperty("class", "infoText")
+        note.setWordWrap(True)
+        col.addWidget(note)
+        return page
+
+    def _reload_rules(self, conn) -> None:
+        import json
+
+        if self._book_id is None:
+            self._rules_table.setRowCount(0)
+            return
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, name, kind, amount, condition_json FROM price_rules"
+            " WHERE price_book_id = ? ORDER BY seq, id", (self._book_id,))]
+        self._rules_table.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            try:
+                cond = json.loads(row["condition_json"] or "{}")
+            except ValueError:
+                cond = {}
+            words = "、".join(cond.get("remark_contains", []) or []) or "每一行都加"
+            for c, value in enumerate((
+                    str(row["id"]), row["name"], rule_kind_zh(row["kind"]),
+                    _fmt(row["amount"]), words)):
+                self._rules_table.setItem(r, c, QTableWidgetItem(value))
+        self._rules_table.resizeColumnsToContents()
+
+    def _add_rule(self) -> None:
+        import json
+
+        if self._book_id is None:
+            self._hint.setText("先建一张价目表。")
+            return
+        name = self._r_name.text().strip()
+        if not name:
+            self._hint.setText("给这条规则起个名——报价单上要显示它。")
+            return
+        amount = self._r_amount.value()
+        if amount <= 0:
+            self._hint.setText("金额要大于 0。")
+            return
+        trigger = self._r_trigger.text().strip()
+        cond = {"remark_contains": [trigger]} if trigger else {}
+
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            conn.execute(
+                "INSERT INTO price_rules(price_book_id, name, kind, amount,"
+                " condition_json, enabled, seq) VALUES(?,?,?,?,?,1,0)",
+                (self._book_id, name, self._r_kind.currentData(), amount,
+                 json.dumps(cond, ensure_ascii=False)))
+            conn.commit()
+            self._reload_rules(conn)
+        finally:
+            conn.close()
+        self._r_name.clear()
+        self._r_trigger.clear()
+        self._hint.setText(f"已添加规则「{name}」。")
+
+    # ------------------------------------------------------------ 共用
+
+    def _seed_from_contract(self) -> None:
+        """从已签合同的价档建价目表。合同里本来就写着谈定的单价，不用手敲。"""
+        from bll.pricing.engine import seed_book_from_contract
+        from bll.store import db
+
+        if self._order_id is None:
+            self._hint.setText("还没有订单，也就没有合同可搬。")
+            return
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            book_id, said = seed_book_from_contract(conn, self._order_id)
+            if book_id is not None:
+                self._book_id = book_id
+            self._reload_books(conn)
+        finally:
+            conn.close()
+        self._hint.setText(said)
+        if book_id is not None:
+            self.refresh()
+
+    def _new_book(self) -> None:
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            n = conn.execute("SELECT COUNT(*) FROM price_books").fetchone()[0]
+            cur = conn.execute(
+                "INSERT INTO price_books(name, enabled) VALUES(?, 1)",
+                (f"价目表 {n + 1}",))
+            self._book_id = int(cur.lastrowid)
+            conn.commit()
+            self._reload_books(conn)
+        finally:
+            conn.close()
+        self.show_section("items")
+        self._hint.setText("已新建一张通用价目表，去「价目表」里加基价行。")
+
+    def _delete_row(self, table_name: str, table: QTableWidget) -> None:
+        row = table.currentRow()
+        if row < 0:
+            self._hint.setText("请先选中要删的那一行。")
+            return
+        item = table.item(row, 0)
+        if item is None:
+            return
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            conn.execute(f"DELETE FROM {table_name} WHERE id = ?", (int(item.text()),))
+            conn.commit()
+            if table_name == "price_items":
+                self._reload_items(conn)
+            else:
+                self._reload_rules(conn)
+        finally:
+            conn.close()
+        self._hint.setText("已删除。已存过的历史报价不受影响。")
+
+
+def _spin(tip: str, lo: float, hi: float, decimals: int) -> QDoubleSpinBox:
+    box = QDoubleSpinBox()
+    box.setRange(lo, hi)
+    box.setDecimals(decimals)
+    box.setToolTip(tip)
+    box.setSpecialValueText("—")      # 0 显示成「—」，表示不限
+    return box
+
+
+def _none_if_zero(value: float):
+    return None if value == 0 else value
+
+
+def _fmt(value) -> str:
+    """表格里的数字：空值显示「未提供」，整数不带尾零（铁律 3：缺值如实说）。"""
+    if value is None or value == "":
+        return "未提供"
+    if isinstance(value, (int, float)):
+        return str(int(value)) if float(value) == int(value) else f"{float(value):g}"
+    return str(value)

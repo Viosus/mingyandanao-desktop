@@ -112,6 +112,11 @@ def load_sources_config() -> dict:
     return _load_yaml("sources")
 
 
+def load_pricing_config() -> dict:
+    """报价开关与舍入口径。**价目表本身在库里不在这**（见该文件头部口径）。"""
+    return _load_yaml("pricing")
+
+
 # ── 界面配置（可写） ───────────────────────────────────────────────
 
 def load_ui_config() -> dict:

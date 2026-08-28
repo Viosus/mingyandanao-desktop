@@ -268,10 +268,109 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
+# ── 定价三层（用户反馈第 12 条）──
+#
+# 口径冲突的处置（写在这里免得反复）：铁律 4 说「限值/词表/规则参数全放 config」，
+# 但**价目表是业务数据不是配置**——它频繁变、按客户存、要审计、要版本化。塞进
+# config 或合同 JSON 会导致没法检索比价，改一次价还得回溯改历史合同。
+# 所以价目表与费率规则入库 + 界面维护，config/pricing.yaml 只放「启用哪张价目表、
+# 是否自动报价」这类开关。这不违反铁律 4 的本意（本意是别写死在 Python 里、
+# 改完即生效，入库同样满足）。2026-08-28 拍板。
+
+_PRICE_BOOKS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL DEFAULT '',
+    customer_id INTEGER,
+    valid_from TEXT NOT NULL DEFAULT '',
+    valid_to TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+)
+"""
+
+# 基价：按「配置 × 厚度 × 尺寸档」定单价。
+# min_charge_m2 是最小计费面积（不足按此计），真实业务里普遍存在。
+_PRICE_ITEMS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    price_book_id INTEGER NOT NULL,
+    product_config TEXT NOT NULL DEFAULT '',
+    config_pattern TEXT NOT NULL DEFAULT '',
+    thickness_mm REAL,
+    area_min_m2 REAL,
+    area_max_m2 REAL,
+    unit_price REAL,
+    min_charge_m2 REAL,
+    note TEXT NOT NULL DEFAULT ''
+)
+"""
+
+# 加价规则：异形、打孔按孔、磨边按延米、粘副框按米、加急费…
+# kind 决定算法，condition_json 决定什么时候适用，两者都由数据说了算，不写死在代码里。
+_PRICE_RULES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    price_book_id INTEGER NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'per_m2',
+    amount REAL,
+    condition_json TEXT NOT NULL DEFAULT '{{}}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    seq INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT ''
+)
+"""
+
+# 报价单：多版本不覆盖历史（改过价要能查出改前是什么）
+_QUOTES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id INTEGER,
+    price_book_id INTEGER,
+    version INTEGER NOT NULL DEFAULT 1,
+    total_amount REAL,
+    total_area_m2 REAL,
+    needs_input_count INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+)
+"""
+
+# 报价明细：trace_json 存逐步计算链，界面点一行就能展开成中文人话。
+# needs_input=1 表示这一行**算不出来**（没匹配到价目表行、备注里读不出孔数…），
+# 金额恒为 NULL——绝不猜价（铁律 3）。
+_QUOTE_LINES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    quote_id INTEGER NOT NULL,
+    material_line_id INTEGER,
+    glass_no TEXT NOT NULL DEFAULT '',
+    product_config TEXT NOT NULL DEFAULT '',
+    width_mm REAL,
+    height_mm REAL,
+    qty INTEGER,
+    charge_area_m2 REAL,
+    base_unit_price REAL,
+    base_amount REAL,
+    extra_amount REAL,
+    amount REAL,
+    needs_input INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT '',
+    trace_json TEXT NOT NULL DEFAULT '[]'
+)
+"""
+
 _TABLES: dict[str, str] = {
     "orders": _ORDERS_TABLE_SQL,
     "customers": _CUSTOMERS_TABLE_SQL,
     "data_sources": _DATA_SOURCES_TABLE_SQL,
+    "price_books": _PRICE_BOOKS_TABLE_SQL,
+    "price_items": _PRICE_ITEMS_TABLE_SQL,
+    "price_rules": _PRICE_RULES_TABLE_SQL,
+    "quotes": _QUOTES_TABLE_SQL,
+    "quote_lines": _QUOTE_LINES_TABLE_SQL,
     "files": _FILES_TABLE_SQL,
     "contracts": _CONTRACTS_TABLE_SQL,
     "material_lists": _MATERIAL_LISTS_TABLE_SQL,
@@ -309,6 +408,10 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_files_source ON files(source_id)",
     # 增量扫描靠 (路径, 修改时间, 大小) 判变——共享盘上大文件算 sha256 很慢
     "CREATE INDEX IF NOT EXISTS idx_files_srcpath ON files(src_path)",
+    "CREATE INDEX IF NOT EXISTS idx_pitems_book ON price_items(price_book_id)",
+    "CREATE INDEX IF NOT EXISTS idx_prules_book ON price_rules(price_book_id)",
+    "CREATE INDEX IF NOT EXISTS idx_quotes_order ON quotes(order_id)",
+    "CREATE INDEX IF NOT EXISTS idx_qlines_quote ON quote_lines(quote_id)",
 )
 
 # 建表之后要补的列：{表名: {列名: 列定义}}。

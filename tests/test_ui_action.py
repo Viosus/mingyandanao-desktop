@@ -254,7 +254,7 @@ def test_resolve_rejects_unknown_and_says_why():
     """不认识的页面/动作要如实说，不静默跳到别处装作成功（铁律 3）。"""
     from activity.ui_actions import resolve
 
-    page, _, err = resolve("open_page", {"page": "pricing"})
+    page, _, err = resolve("open_page", {"page": "生产排程"})
     assert page == "" and "没有叫" in err and "orders" in err
 
     page, _, err = resolve("teleport", {})

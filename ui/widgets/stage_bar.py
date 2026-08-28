@@ -42,6 +42,7 @@ from ui.widgets.brand_logo import make_brand_logo, refresh_logo
 #: 退出按公司惯例排在最末（原先夹在设置与关于之间，是抄过来时的排版事故）。
 MORE_ITEMS = (
     ("orders", "订单台账"),
+    ("pricing", "价目表与报价"),
     ("dict", "词典与话术库"),
     ("kb", "记录库"),
     ("settings", "设置"),

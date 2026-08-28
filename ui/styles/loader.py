@@ -45,6 +45,7 @@ PAGE_STYLES: dict[str, str] = {
     "orders": "orders.qss",
     "check": "check.qss",
     "dwg": "dwg.qss",
+    "pricing": "pricing.qss",
     "dict": "dict.qss",
     "kb": "kb.qss",
     "settings": "settings.qss",

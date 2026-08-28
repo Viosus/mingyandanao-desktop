@@ -174,8 +174,7 @@ def test_footer_hides_next_when_nothing_to_do(tmp_path) -> None:
     conn.execute(
         "INSERT INTO check_runs(order_id, passed, summary, checked_rules_json)"
         " VALUES(1, 1, '通过', '[]')")
-    conn.execute("CREATE TABLE quotes(id INTEGER PRIMARY KEY, order_id INTEGER)")
-    conn.execute("INSERT INTO quotes(order_id) VALUES(1)")
+    conn.execute("INSERT INTO quotes(order_id, version) VALUES(1, 1)")
     conn.execute(
         "INSERT INTO files(order_id, kind, doc_kind, src_path)"
         " VALUES(1, 'export_xlsx', 'export', 'D:/out/x.xlsx')")
@@ -226,7 +225,10 @@ def test_stage_page_identity_is_never_overwritten(tmp_path) -> None:
 
 
 def test_shared_page_prefers_current_stage(tmp_path) -> None:
-    """接单/报价/交付暂时共用订单页时，认当前该做的那一步，不认顺序上的头一个。"""
+    """接单与交付共用订单页时，认当前该做的那一步，不认顺序上的头一个。
+
+    （报价阶段 2026-08-28 有了自己的页，不再参与这个共用。）
+    """
     conn = db_mod.connect(str(tmp_path / "t.db"))
     conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT1','冠鲁')")
     conn.execute("INSERT INTO contracts(order_id, contract_no) VALUES(1,'HT1')")
@@ -238,11 +240,14 @@ def test_shared_page_prefers_current_stage(tmp_path) -> None:
         "INSERT INTO check_runs(order_id, passed, summary, checked_rules_json)"
         " VALUES(1, 1, '通过', '[]')")
     conn.commit()
-    states = stage_states(conn)     # 接单 done、核对 done、图纸 skipped → 当前是报价
+    # 再补一版报价，让当前阶段推进到交付（交付与接单共用订单页）
+    conn.execute("INSERT INTO quotes(order_id, version) VALUES(1, 1)")
+    conn.commit()
+    states = stage_states(conn)
     conn.close()
 
     bar = StageBar()
     bar.set_states(states)
     bar.set_active_page("orders")
     checked = [k for k, b in bar._buttons.items() if b.isChecked()]  # noqa: SLF001
-    assert checked == ["quote"], checked
+    assert checked == ["deliver"], checked

@@ -38,7 +38,7 @@ STAGE_PAGES = {
     "intake": "orders",
     "check": "check",
     "dwg": "dwg",
-    "quote": "orders",
+    "quote": "pricing",
     "deliver": "orders",
 }
 

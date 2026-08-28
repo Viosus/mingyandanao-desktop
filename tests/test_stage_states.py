@@ -225,14 +225,29 @@ def test_dwg_pending_when_no_material_lines(tmp_path) -> None:
 
 # ------------------------------------------------------------------ 报价 / 交付
 
-def test_quote_says_module_not_ready(tmp_path) -> None:
-    """铁律 3：定价没落地就直说，不许假装通过。"""
+def test_quote_says_module_not_ready_when_table_absent(tmp_path) -> None:
+    """铁律 3：定价模块没落地时直说未启用，不许假装通过。
+
+    定价表 2026-08-28 已落地，所以这里显式把表删掉来验这条降级路径——
+    老库升级过来的那一刻就是这个状态。
+    """
     conn = fresh(tmp_path)
     conn.execute("DROP TABLE IF EXISTS quotes")
     st = by_key(stage_states(conn))["quote"]
     assert st.state == "pending"
     assert "尚未启用" in st.detail
     assert st.badge == ""
+
+
+def test_quote_pending_until_first_quote(tmp_path) -> None:
+    """表在但还没报过价 → 如实说还没出过报价。"""
+    conn = fresh(tmp_path)
+    oid = _add_order(conn)
+    _add_check_run(conn, oid, passed=1)
+    _add_material_line(conn, oid, "")        # 图纸阶段跳过
+    st = by_key(stage_states(conn))["quote"]
+    assert st.state == "active"
+    assert "还没出过报价" in st.detail
 
 
 def test_deliver_counts_registered_exports(tmp_path) -> None:
@@ -257,9 +272,6 @@ def test_all_done_summary(tmp_path) -> None:
     conn.execute(
         "INSERT INTO files(order_id, kind, src_path)"
         " VALUES(?, 'drawing_dwg', 'D:/图纸/BLJG-201.dwg')", (oid,))
-    # 定价表 P2 才落地；这里临时建一张最小表，验证「表在时按库里数据算」这条路径
-    conn.execute(
-        "CREATE TABLE quotes(id INTEGER PRIMARY KEY, order_id INTEGER, version INTEGER)")
     conn.execute("INSERT INTO quotes(order_id, version) VALUES(?, 1)", (oid,))
     conn.execute(
         "INSERT INTO files(order_id, kind, doc_kind, src_path)"

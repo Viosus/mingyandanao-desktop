@@ -285,7 +285,7 @@ def test_ai_navigation_to_unknown_page_is_reported_not_faked() -> None:
     said: list[str] = []
     win._chat._resume_with = said.append          # noqa: SLF001
     win._chat._on_ui_action({                     # noqa: SLF001
-        "action": "open_page", "name": "open_page", "arguments": {"page": "pricing"}})
+        "action": "open_page", "name": "open_page", "arguments": {"page": "生产排程"}})
 
     assert win._stack.currentWidget() is before   # noqa: SLF001 - 一动没动
     assert said and "没有叫" in said[0]
