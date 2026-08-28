@@ -1,9 +1,31 @@
-"""关于页。"""
+"""关于页：**只能看不能改的东西全在这**（用户反馈第 11 条）。
 
-from PySide6.QtWidgets import QLabel, QVBoxLayout
+设置页只留可调项，剩下的信息类内容——版本、数据口径声明、CAD 通道状态、
+库统计、文档入口——都挪到这里。
+
+数据口径那一段是**必须一直显示的**：订单内容（含客户名与单价）会发给国内大模型
+服务，这是 2026-08-26 用户明确拍板的授权，照公司惯例要在界面上留档可查，
+不能只藏在配置文件注释里。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QLabel,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
 
 from activity._base import PageActivity
-from bll.version import APP_TITLE
+from bll.version import APP_NAME, APP_TITLE, VERSION
+from ui.styles.loader import mark_panel
+from ui.widgets.flow_label import FlowLabel
 
 
 class AboutActivity(PageActivity):
@@ -12,17 +34,163 @@ class AboutActivity(PageActivity):
     page_title = "关于"
 
     def _build(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(8)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 20, 24, 20)
+        outer.setSpacing(10)
+
         title = QLabel(self.page_title)
         title.setProperty("class", "pageTitle")
-        layout.addWidget(title)
-        info = QLabel(
-            "明之言ERPF系统 V0.1\n"
-            "钢化玻璃厂运营部门的订单核对与 AI 交互工作台。\n"
-            "明之言公司出品。"
-        )
-        info.setProperty("class", "infoText")
-        layout.addWidget(info)
-        layout.addStretch()
+        outer.addWidget(title)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        host = QWidget()
+        self._col = QVBoxLayout(host)
+        self._col.setContentsMargins(0, 0, 0, 0)
+        self._col.setSpacing(10)
+        scroll.setWidget(host)
+        outer.addWidget(scroll, stretch=1)
+
+        self._grids: dict[str, QGridLayout] = {}
+        for key, caption in (
+            ("app", "软件"),
+            ("policy", "数据口径"),
+            ("cad", "CAD 通道"),
+            ("db", "数据库"),
+            ("docs", "文档"),
+        ):
+            self._grids[key] = self._add_panel(caption)
+        self._col.addStretch()
+
+    def _add_panel(self, caption: str) -> QGridLayout:
+        panel = QFrame()
+        panel.setProperty("zjRole", "infoBox")     # 现成零调用的信息框样式
+        mark_panel(panel)
+        v = QVBoxLayout(panel)
+        v.setContentsMargins(14, 10, 14, 12)
+        v.setSpacing(6)
+        cap = QLabel(caption)
+        cap.setProperty("class", "formSectionTitle")
+        v.addWidget(cap)
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        grid.setSpacing(6)
+        v.addLayout(grid)
+        self._col.addWidget(panel)
+        return grid
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.refresh()
+
+    def refresh(self) -> None:
+        self._fill("app", [
+            ("名称", APP_TITLE),
+            ("版本", VERSION),
+            ("定位", "钢化玻璃厂运营部门的订单核对与 AI 交互工作台"),
+            ("出品", f"{APP_NAME[:3]}公司"),
+        ])
+
+        self._fill("policy", [
+            ("订单数据上云",
+             "订单内容（含客户名与单价）会发送给国内大模型服务（阿里 dashscope / "
+             "DeepSeek），每次只发当轮所需的最小数据——2026-08-26 用户拍板授权。"
+             "仅此两家，不扩大范围。"),
+            ("API key",
+             "只存在本机 config/llm.yaml，不入库、不进安装包、不进日志、不上传。"),
+            ("视觉识别",
+             "扫描件与图片的识别结果只作录入辅助，每个字段恒标「待核」，"
+             "必须人工逐项核对后才入库——实测模型会认错公司名、把数字读串。"),
+            ("价格字段",
+             "提料分单等下车间单据一律不含单价与金额（单据本身的口径，与账号权限无关）；"
+             "带价版另需账号有看价权限。"),
+            ("客户资料文件夹",
+             "系统只读扫描，永远不往这些目录里写任何东西。"),
+        ])
+
+        self._fill("cad", self._cad_rows())
+        self._fill("db", self._db_rows())
+        self._fill("docs", [
+            ("使用手册", "docs 目录下的《使用手册》"),
+            ("装机与部署", "docs/装机与部署.md"),
+            ("CAD 通道装机", "docs/CAD通道装机指引.md"),
+            ("字段名册", "仓库根目录 CONVENTIONS.md"),
+        ])
+
+    # ---- 各段内容 ----
+
+    @staticmethod
+    def _cad_rows() -> list[tuple[str, str]]:
+        from bll.config import load_dwg_config
+
+        cfg = load_dwg_config()
+        channel = str(cfg.get("channel") or "oda")
+        oda_path = str(cfg.get("oda_converter_path") or "")
+        if not oda_path or oda_path.startswith("TODO"):
+            oda_state = "未配置（读写 DWG 需要它；装机指引见 docs 目录）"
+        else:
+            oda_state = f"{oda_path}　（{'已就绪' if Path(oda_path).is_file() else '路径不存在，请检查'}）"
+        com_cfg = cfg.get("com") or {}
+        return [
+            ("当前通道", {"oda": "ODA 转换器（无需装 CAD）",
+                          "com": "本机 CAD（COM 自动化）"}.get(channel, channel)),
+            ("ODA 转换器", oda_state),
+            ("COM 目标 CAD", {"autocad": "AutoCAD", "zwcad": "中望 CAD",
+                              "gcad": "浩辰 CAD"}.get(
+                                  str(com_cfg.get("vendor") or ""), "未配置")),
+            ("输出 DXF 版本", str(cfg.get("dxf_version") or "未配置")),
+        ]
+
+    @staticmethod
+    def _db_rows() -> list[tuple[str, str]]:
+        import sqlite3
+
+        from bll.config import load_app_config
+
+        data_root = Path(str(load_app_config().get("data_root") or ""))
+        db_path = data_root / "erpf.db"
+        if not db_path.is_file():
+            return [("数据库", f"{db_path}（尚未建库）")]
+        try:
+            conn = sqlite3.connect(str(db_path))
+        except sqlite3.Error:
+            return [("数据库", f"{db_path}（读不出，文件可能被占用）")]
+        try:
+            bits = []
+            for table, zh in (("orders", "订单"), ("contracts", "合同"),
+                              ("material_lines", "料单明细"), ("task_sheets", "任务单"),
+                              ("remark_templates", "话术"), ("kb_entries", "记录"),
+                              ("files", "文件档案"), ("customers", "客户")):
+                try:
+                    n = conn.execute(f"SELECT COUNT(1) FROM {table}").fetchone()[0]
+                except sqlite3.Error:
+                    continue
+                bits.append(f"{zh} {n}")
+            return [
+                ("数据库", str(db_path)),
+                ("库内容", "　".join(bits) if bits else "空库"),
+            ]
+        finally:
+            conn.close()
+
+    def _fill(self, key: str, rows: list[tuple[str, str]]) -> None:
+        grid = self._grids[key]
+        while grid.count():
+            item = grid.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        for i, (label, value) in enumerate(rows):
+            lab = QLabel(label)
+            lab.setProperty("class", "fieldLabel")
+            lab.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+            # 用 FlowLabel 而不是 QLabel：带 wordWrap 的 QLabel 在布局里按「自然
+            # 换行宽」报高度，不是按实际列宽，长文本会被压成一行并互相重叠
+            # （2026-08-28 截图实见，与对话页那个滚动 bug 同源，见 flow_label.py）
+            val = FlowLabel(value)
+            val.setProperty("class", "infoText")
+            grid.addWidget(lab, i, 0)
+            grid.addWidget(val, i, 1)

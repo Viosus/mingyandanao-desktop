@@ -239,8 +239,39 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
+_CUSTOMERS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL DEFAULT '',
+    short_name TEXT NOT NULL DEFAULT '',
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+)
+"""
+
+# 客户资料来源：本地或共享盘上的文件夹。
+# **系统只读扫描，永不写入这些目录**——那是客户/业务的地盘，写坏了没法交代。
+# 与 app.yaml 的 data_root 是两码事：data_root 是系统自己的数据盘（库/缓存/
+# 导出/归档），单值；data_sources 可以挂很多个。
+_DATA_SOURCES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL DEFAULT '',
+    root_path TEXT NOT NULL DEFAULT '',
+    customer_id INTEGER,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    scan_mode TEXT NOT NULL DEFAULT 'manual',
+    last_scan_at TEXT NOT NULL DEFAULT '',
+    last_scan_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+)
+"""
+
 _TABLES: dict[str, str] = {
     "orders": _ORDERS_TABLE_SQL,
+    "customers": _CUSTOMERS_TABLE_SQL,
+    "data_sources": _DATA_SOURCES_TABLE_SQL,
     "files": _FILES_TABLE_SQL,
     "contracts": _CONTRACTS_TABLE_SQL,
     "material_lists": _MATERIAL_LISTS_TABLE_SQL,
@@ -273,6 +304,11 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_mlists_order ON material_lists(order_id)",
     "CREATE INDEX IF NOT EXISTS idx_contracts_order ON contracts(order_id)",
     "CREATE INDEX IF NOT EXISTS idx_checkruns_order ON check_runs(order_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_name ON customers(name)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_sources_root ON data_sources(root_path)",
+    "CREATE INDEX IF NOT EXISTS idx_files_source ON files(source_id)",
+    # 增量扫描靠 (路径, 修改时间, 大小) 判变——共享盘上大文件算 sha256 很慢
+    "CREATE INDEX IF NOT EXISTS idx_files_srcpath ON files(src_path)",
 )
 
 # 建表之后要补的列：{表名: {列名: 列定义}}。

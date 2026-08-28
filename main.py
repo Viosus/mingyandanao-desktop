@@ -48,7 +48,11 @@ def _take_shots(window, out_dir: str) -> None:
         window.refresh_theme()      # QSS 管不着图片资产：logo 要换变体
         for key in window._pages:  # noqa: SLF001
             window._go(key)  # noqa: SLF001
-            app.processEvents()
+            # 跑够几轮事件循环再抓：自动换行的标签要靠 heightForWidth 迭代收敛，
+            # 只跑一轮会拍到「文字没换行、行高塌陷互相重叠」的**假象**
+            # （2026-08-28 差点照着这个假象去改本来没问题的布局）
+            for _ in range(4):
+                app.processEvents()
             path = out / f"{mode}_{key}.png"
             # grab() 抓的是控件自身的渲染，离屏平台下同样有效
             window.grab().save(str(path))

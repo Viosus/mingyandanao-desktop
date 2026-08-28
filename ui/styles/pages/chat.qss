@@ -254,3 +254,44 @@ QLabel[class="messageBody"] {
     color: @{accent.chat};
     font-size: 12px;
 }
+
+/* ── 常驻提示条：没链接客户文件夹时的那行小字（用户反馈第 10 条）── */
+
+#chatBanner {
+    background-color: @{bg.active};
+    border-bottom: 1px solid @{border.main};
+    color: @{text.secondary};
+    font-size: 12px;
+    padding: 7px 28px;
+}
+
+#chatBanner:hover {
+    color: @{text.primary};
+}
+
+/* ── 拖进来的文件卡片 ──
+   用对话页的青色，**不用确认卡片的橙色**：橙色是「AI 发起的写操作」专用，
+   文件是用户自己拖进来的，套上橙色属于误用。 */
+
+#fileDropCard {
+    background-color: @{bg.card};
+    border: 1px solid @{border.main};
+    border-left: 3px solid @{accent.chat};
+    border-radius: 3px;
+}
+
+#fileDropCard #fileDropName {
+    color: @{text.primary};
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#fileDropCard #fileDropInfo {
+    color: @{text.secondary};
+    font-size: 12px;
+}
+
+#fileDropCard #fileDropPath {
+    color: @{text.faint};
+    font-size: 11px;
+}

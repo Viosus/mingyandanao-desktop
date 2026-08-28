@@ -78,22 +78,73 @@ def test_kb_page_requires_both_fields(monkeypatch, tmp_path) -> None:
     assert page._rows == []  # noqa: SLF001
 
 
-def test_settings_page_reads_config() -> None:
-    """设置页读配置并渲染；key 必须打码，绝不明文显示。"""
-    from activity.settings_activity import SettingsActivity, _mask_key
+def test_mask_key_never_leaks() -> None:
+    """key 必须打码，绝不明文显示（这三条原样保留，是安全护栏）。"""
+    from activity.settings_activity import _mask_key
 
     assert _mask_key("") == "未配置"
     assert _mask_key("TODO(plant)") == "未配置"
     masked = _mask_key("sk-1234567890abcd")
     assert "sk-1" in masked and "••••" in masked and "1234567890" not in masked
 
+
+def test_settings_page_only_has_adjustable_groups() -> None:
+    """用户反馈第 11 条：设置页只放能调的东西，五组齐全且可切换。"""
+    from activity.settings_activity import _SECTIONS, SettingsActivity
+
+    assert [k for k, _ in _SECTIONS] == [
+        "appearance", "sources", "account", "model", "advanced"]
+
     page = SettingsActivity()
     page.refresh()
-    # 四个面板都已填充（每个面板至少 3 行 × 2 列）
-    for key in ("account", "data", "llm", "dwg"):
-        assert page._panels[key].count() >= 6, key  # noqa: SLF001
-    # 演示模式或真实模式都要如实标出，不能空着
-    assert page._hint.text()  # noqa: SLF001
+    for key, _label in _SECTIONS:
+        page.show_section(key)
+        assert page._stack.currentWidget() is page._pages_by_key[key]  # noqa: SLF001
+        assert page._nav_buttons[key].isChecked()                      # noqa: SLF001
+
+
+def test_settings_appearance_controls_exist() -> None:
+    """外观三项（主题/字号/字体）都在，且从配置回填。"""
+    from activity.settings_activity import SettingsActivity
+
+    page = SettingsActivity()
+    assert page._theme_box.count() == 2                # noqa: SLF001 - 深色/浅色
+    assert page._scale_box.count() >= 3                # noqa: SLF001
+    assert page._font_box.count() >= 2                 # noqa: SLF001
+    assert page._theme_box.currentData() in ("dark", "light")   # noqa: SLF001
+
+
+def test_settings_apply_params_locates_group() -> None:
+    """AI 与提示条可以直接跳到某一组（如「去设置页链接文件夹」）。"""
+    from activity.settings_activity import SettingsActivity
+
+    page = SettingsActivity()
+    said = page.apply_params({"focus": "sources"})
+    assert "数据源" in said
+    assert page._stack.currentWidget() is page._pages_by_key["sources"]  # noqa: SLF001
+
+    said = page.apply_params({"focus": "根本没有这组"})
+    assert "没有" in said and "外观" in said            # 如实说，并列出有哪些
+
+
+def test_about_page_keeps_data_policy_visible() -> None:
+    """从设置页挪过来的数据口径声明必须在关于页一直看得见（公司留档惯例）。"""
+    from PySide6.QtWidgets import QLabel
+
+    from activity.about_activity import AboutActivity
+
+    page = AboutActivity()
+    page.refresh()
+    texts = " ".join(
+        w.text() for w in page.findChildren(QLabel) if w.text())
+    assert "2026-08-26" in texts and "拍板授权" in texts
+    assert "dashscope" in texts and "DeepSeek" in texts
+    assert "不入库" in texts and "不进安装包" in texts
+    # 视觉识别与价格口径也要在
+    assert "人工逐项核对" in texts
+    assert "不含单价" in texts
+    # CAD 通道状态从设置页挪过来了
+    assert "ODA" in texts
 
 
 def test_settings_account_panel_states() -> None:
@@ -158,3 +209,63 @@ def test_dict_page_remarks_tab_lists_templates(monkeypatch, tmp_path) -> None:
     page._r_table.selectRow(pending_row)  # noqa: SLF001
     page._confirm_selected()  # noqa: SLF001
     assert all(r["status"] == "confirmed" or r["status"] == "seed" for r in page._r_rows)  # noqa: SLF001
+
+
+def test_settings_sources_panel_lists_and_unlinks(monkeypatch, tmp_path) -> None:
+    """数据源面板：列出已链接的文件夹，取消链接不删任何东西。"""
+    from activity.settings_activity import SettingsActivity
+    from bll.sources.store import add_data_source
+
+    _use_temp_db(monkeypatch, tmp_path, "sources_ui.db")
+    from bll.store import db as db_mod
+
+    folder = tmp_path / "山东冠鲁"
+    folder.mkdir()
+    (folder / "料单.xls").write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+
+    conn = db_mod.connect()
+    sid = add_data_source(conn, folder, customer_name="山东冠鲁玻璃")
+    conn.close()
+
+    page = SettingsActivity()
+    page._refresh_sources()                       # noqa: SLF001
+    assert page._source_list.count() == 1         # noqa: SLF001
+    row = page._source_list.item(0).text()        # noqa: SLF001
+    assert "山东冠鲁" in row and "山东冠鲁玻璃" in row
+
+    # 没选中就点操作 → 提示先选，不静默什么都不做
+    page._source_list.setCurrentRow(-1)           # noqa: SLF001
+    page._toggle_selected()                       # noqa: SLF001
+    assert "先" in page._source_hint.text()        # noqa: SLF001
+
+    # 停用
+    page._source_list.setCurrentRow(0)            # noqa: SLF001
+    page._toggle_selected()                       # noqa: SLF001
+    assert "停用" in page._source_hint.text()      # noqa: SLF001
+
+    # 扫描：把文件夹里的东西数出来
+    page._source_list.setCurrentRow(0)            # noqa: SLF001
+    page._scan_selected()                         # noqa: SLF001
+    assert "扫到" in page._source_hint.text() or "没有找到" in page._source_hint.text()  # noqa: SLF001
+
+    # 取消链接（跳过确认框：这里测的是取消链接的后果，不是弹框本身）
+    conn = db_mod.connect()
+    from bll.sources.store import remove_data_source
+
+    said = remove_data_source(conn, sid)
+    conn.close()
+    assert "一个字没动" in said
+    assert (folder / "料单.xls").is_file()         # 文件还在
+
+
+def test_settings_never_offers_to_edit_keys() -> None:
+    """安全护栏：界面里不许出现能编辑 API key 的输入框。"""
+    from PySide6.QtWidgets import QLineEdit
+
+    from activity.settings_activity import SettingsActivity
+
+    page = SettingsActivity()
+    page.refresh()
+    for edit in page.findChildren(QLineEdit):
+        hint = (edit.placeholderText() or "") + (edit.toolTip() or "")
+        assert "key" not in hint.lower() and "密钥" not in hint

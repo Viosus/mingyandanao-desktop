@@ -1,30 +1,73 @@
-"""设置页：数据盘路径 / 模型配置 / CAD 通道 的当前状态与自检。
+"""设置页：**只放能调的东西**（用户反馈第 11 条）。
 
-口径（铁律 4）：真配置是 config/*.yaml，本页**只读展示 + 连通自检**，不在界面里存 key——
-改配置请直接编辑 config/*.yaml（改完即生效，无需重启）。这样配置只有一处真值源，
-也避免把 API key 写进界面状态或日志。
+v0.1 的设置页是一张只读信息表（数据盘状态、模型配置、CAD 通道状态…），
+用户反馈「设置中的信息很多都可以放到关于，设置只放一些可以调的东西就行」。
+现在按这条重做，五组：
+
+    外观    深色/浅色、字号、字体 —— 改动即时生效
+    数据源  客户资料文件夹（可链接多个、可停用、可立即扫描）
+    账号    登录/登出/切换
+    模型    文本/视觉模型切换、演示模式开关
+    高级    数据盘位置与归档开关
+
+CAD 通道状态、数据口径声明、库统计、版本、文档入口这些**只能看不能改**的，
+全部挪到关于页。
+
+两条安全口径（别放宽）：
+- **key 只读打码，界面里不给编辑**。`bll/config.py` 的白名单只允许写 `ui.yaml`，
+  含 API key 的 `llm.yaml` 与含 cloud_secret 的 `auth.yaml` 程序永远不写。
+- **客户资料源是只读的**：这里只管「链接/停用/取消链接」，取消链接不删任何文件，
+  也不删已入库的单据。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
     QPushButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from activity._base import PageActivity
-from ui.styles.loader import mark_panel, set_btn_role, wire_button_cursors
+from bll.widgets.theme import T
+from ui.widgets.flow_label import FlowLabel
+from ui.styles.loader import (
+    apply_message_box_style,
+    mark_panel,
+    set_btn_role,
+    wire_button_cursors,
+)
+
+_SECTIONS = (
+    ("appearance", "外观"),
+    ("sources", "数据源"),
+    ("account", "账号"),
+    ("model", "模型"),
+    ("advanced", "高级"),
+)
+
+_FONT_SCALES = (("小", 0.9), ("标准", 1.0), ("大", 1.15), ("特大", 1.3))
 
 
 def _mask_key(key: str) -> str:
-    """key 只显示可辨识度：前 4 后 2，中间打码；未配置如实说。"""
+    """key 只显示可辨识度：前 4 后 2，中间打码；未配置如实说。
+
+    **界面里永远不给编辑 key**——含密钥的配置只能手工改 config/llm.yaml。
+    """
     key = (key or "").strip()
     if not key or key.startswith("TODO"):
         return "未配置"
@@ -48,111 +91,370 @@ class SettingsActivity(PageActivity):
         title.setProperty("class", "pageTitle")
         head.addWidget(title)
         head.addStretch()
-        refresh = QPushButton("重新读取配置")
-        set_btn_role(refresh, "ghost")
-        refresh.clicked.connect(self.refresh)
-        head.addWidget(refresh)
+        more = QLabel("只列可调项；版本、数据口径、CAD 通道状态等在「关于」页")
+        more.setProperty("class", "infoText")
+        head.addWidget(more)
         layout.addLayout(head)
 
-        self._grid_host = QVBoxLayout()
-        layout.addLayout(self._grid_host)
+        body = QHBoxLayout()
+        body.setSpacing(16)
 
-        self._panels: dict[str, QGridLayout] = {}
-        for key, caption in (
-            ("account", "账号与权限"),
-            ("data", "数据存放"),
-            ("llm", "大模型"),
-            ("dwg", "CAD 通道"),
-        ):
-            panel = QFrame()
-            mark_panel(panel)
-            pv = QVBoxLayout(panel)
-            pv.setContentsMargins(14, 10, 14, 12)
-            pv.setSpacing(6)
-            cap = QLabel(caption)
-            cap.setProperty("class", "formSectionTitle")
-            pv.addWidget(cap)
-            grid = QGridLayout()
-            grid.setColumnStretch(1, 1)
-            grid.setSpacing(6)
-            pv.addLayout(grid)
-            self._panels[key] = grid
-            self._grid_host.addWidget(panel)
+        # 左侧二级导航（复用现成零调用的 settingsNav 按钮样式）
+        nav = QVBoxLayout()
+        nav.setSpacing(2)
+        self._nav_buttons: dict[str, QPushButton] = {}
+        for key, label in _SECTIONS:
+            btn = QPushButton(label)
+            set_btn_role(btn, "settingsNav")
+            btn.setCheckable(True)
+            btn.setMinimumWidth(T.px(120))
+            btn.clicked.connect(lambda _=False, k=key: self.show_section(k))
+            nav.addWidget(btn)
+            self._nav_buttons[key] = btn
+        nav.addStretch()
+        body.addLayout(nav)
 
-        self._hint = QLabel(
-            "配置文件在仓库的 config 目录：app.yaml（数据盘）、llm.yaml（模型与 key）、"
-            "dwg.yaml（CAD 通道）。缺真配置时按同名 *.example.yaml 的缺省值运行；"
-            "改完保存即生效，不用重启。")
+        self._stack = QStackedWidget()
+        self._pages_by_key: dict[str, QWidget] = {}
+        for key, _label in _SECTIONS:
+            page = getattr(self, f"_build_{key}")()
+            self._pages_by_key[key] = page
+            self._stack.addWidget(page)
+        body.addWidget(self._stack, stretch=1)
+        layout.addLayout(body, stretch=1)
+
+        self._hint = QLabel("")
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
-        layout.addStretch()
+
         wire_button_cursors(self)
+        self.show_section("appearance")
+
+    def show_section(self, key: str) -> None:
+        page = self._pages_by_key.get(key)
+        if page is None:
+            return
+        self._stack.setCurrentWidget(page)
+        for k, btn in self._nav_buttons.items():
+            btn.setChecked(k == key)
+
+    def apply_params(self, params: dict) -> str:
+        """AI 或提示条跳过来时定位到某一组。"""
+        focus = str(params.get("focus") or "").strip()
+        if not focus:
+            return "已打开设置页。"
+        if focus not in self._pages_by_key:
+            names = "、".join(label for _k, label in _SECTIONS)
+            return f"设置页没有「{focus}」这一组，只有：{names}。"
+        self.show_section(focus)
+        label = dict(_SECTIONS)[focus]
+        return f"已打开设置页的「{label}」。"
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self.refresh()
 
-    def _fill(self, key: str, rows: list[tuple[str, str]]) -> None:
-        grid = self._panels[key]
-        while grid.count():
-            item = grid.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
-        for i, (label, value) in enumerate(rows):
-            lab = QLabel(label)
-            lab.setProperty("class", "fieldLabel")
-            val = QLabel(value)
-            val.setProperty("class", "infoText")
-            val.setWordWrap(True)
-            grid.addWidget(lab, i, 0)
-            grid.addWidget(val, i, 1)
-
     def refresh(self) -> None:
-        from bll.config import load_app_config, load_dwg_config, load_llm_config
+        self._refresh_sources()
+        self._refresh_account()
+        self._refresh_model()
+        self._refresh_advanced()
 
-        self._fill("account", self._account_rows())
+    # ------------------------------------------------------------ 外观
 
-        app_cfg = load_app_config()
-        data_root = Path(str(app_cfg.get("data_root") or ""))
-        db_path = data_root / "erpf.db"
-        exists = "已就绪" if data_root.is_dir() else "尚未创建（首次写入时自动建）"
-        db_state = "已建库" if db_path.is_file() else "尚未建库"
-        counts = self._db_counts(db_path) if db_path.is_file() else ""
-        self._fill("data", [
-            ("数据根目录", f"{data_root}　（{exists}）"),
-            ("数据库", f"{db_path}　（{db_state}）"),
-            ("库内容", counts or "—"),
-            ("公司抬头", str(app_cfg.get("company_name") or "未配置")),
-        ])
+    def _build_appearance(self) -> QWidget:
+        page, grid = _panel("外观")
 
-        llm_cfg = load_llm_config()
-        mock = bool(llm_cfg.get("mock"))
-        text_cfg = llm_cfg.get("text") or {}
-        vision_cfg = llm_cfg.get("vision") or {}
-        self._fill("llm", [
-            ("运行模式", "演示模式（mock：不联网、不出真实数据）" if mock else "联网调用真实模型"),
-            ("文本模型", f"{text_cfg.get('model') or '未配置'}　@　{text_cfg.get('base_url') or '—'}"),
-            ("文本 key", _mask_key(str(text_cfg.get("api_key") or ""))),
-            ("视觉模型", f"{vision_cfg.get('model') or '未配置'}　@　{vision_cfg.get('base_url') or '—'}"),
-            ("视觉 key", _mask_key(str(vision_cfg.get("api_key") or ""))),
-            ("数据口径", "订单内容（含客户名/单价）会发送给上述国内模型服务——2026-08-26 已拍板授权"),
-        ])
+        self._theme_box = QComboBox()
+        self._theme_box.addItem("深色（工控绿黑）", "dark")
+        self._theme_box.addItem("浅色", "light")
+        self._theme_box.currentIndexChanged.connect(self._on_appearance_changed)
+        grid.addWidget(_label("主题"), 0, 0)
+        grid.addWidget(self._theme_box, 0, 1)
 
-        dwg_cfg = load_dwg_config()
-        channel = str(dwg_cfg.get("channel") or "oda")
-        oda_path = str(dwg_cfg.get("oda_converter_path") or "")
-        oda_state = self._oda_state(oda_path)
-        com_cfg = dwg_cfg.get("com") or {}
-        self._fill("dwg", [
-            ("当前通道", {"oda": "ODA 转换器（无需装 CAD）",
-                          "com": "本机 CAD（COM 自动化）"}.get(channel, channel)),
-            ("ODA 转换器", oda_state),
-            ("COM 目标 CAD", {"autocad": "AutoCAD", "zwcad": "中望 CAD",
-                              "gcad": "浩辰 CAD"}.get(str(com_cfg.get("vendor") or ""), "未配置")),
-            ("输出 DXF 版本", str(dwg_cfg.get("dxf_version") or "未配置")),
-        ])
+        self._scale_box = QComboBox()
+        for label, value in _FONT_SCALES:
+            self._scale_box.addItem(label, value)
+        self._scale_box.currentIndexChanged.connect(self._on_appearance_changed)
+        grid.addWidget(_label("字号"), 1, 0)
+        grid.addWidget(self._scale_box, 1, 1)
+
+        self._font_box = QComboBox()
+        self._font_box.addItem("跟随系统（自动挑中文字体）", "")
+        for name in ("Microsoft YaHei", "微软雅黑", "PingFang SC", "SimHei", "Noto Sans CJK SC"):
+            self._font_box.addItem(name, name)
+        self._font_box.currentIndexChanged.connect(self._on_appearance_changed)
+        grid.addWidget(_label("字体"), 2, 0)
+        grid.addWidget(self._font_box, 2, 1)
+
+        note = QLabel(
+            "改动即时生效并写入配置。浅色主题下工控绿会压得比较暗（白底上的亮绿"
+            "对比度不够），这是刻意为之——浅色不如深色精致，但看得清。")
+        note.setProperty("class", "infoText")
+        note.setWordWrap(True)
+        grid.addWidget(note, 3, 0, 1, 2)
+
+        self._load_appearance()
+        return page
+
+    def _load_appearance(self) -> None:
+        """从配置回填（**回填期间不触发保存**，否则会把缺省值写回去）。"""
+        from bll.config import load_ui_config
+
+        cfg = load_ui_config() or {}
+        self._loading_appearance = True
+        try:
+            _select_by_data(self._theme_box, str(cfg.get("theme") or "dark"))
+            _select_by_data(self._scale_box, float(cfg.get("font_scale") or 1.0))
+            _select_by_data(self._font_box, str(cfg.get("font_family") or ""))
+        finally:
+            self._loading_appearance = False
+
+    def _on_appearance_changed(self) -> None:
+        if getattr(self, "_loading_appearance", False):
+            return
+        from bll.config import update_ui_config
+
+        theme = self._theme_box.currentData()
+        scale = self._scale_box.currentData()
+        family = self._font_box.currentData()
+        try:
+            update_ui_config(theme=theme, font_scale=scale, font_family=family)
+        except OSError as exc:
+            self._hint.setText(f"外观设置存不下来：{exc}")
+            return
+
+        from PySide6.QtWidgets import QApplication
+
+        from ui.styles.loader import reload_app_styles
+
+        reload_app_styles(QApplication.instance(), from_config=True)
+        window = self.window()
+        if hasattr(window, "refresh_theme"):
+            window.refresh_theme()
+        self._hint.setText("外观已更新。")
+
+    # ------------------------------------------------------------ 数据源
+
+    def _build_sources(self) -> QWidget:
+        page = QFrame()
+        mark_panel(page)
+        col = QVBoxLayout(page)
+        col.setContentsMargins(14, 10, 14, 12)
+        col.setSpacing(8)
+
+        cap = QLabel("客户资料文件夹")
+        cap.setProperty("class", "formSectionTitle")
+        col.addWidget(cap)
+
+        note = QLabel(
+            "把客户资料所在的文件夹链接进来，料单、合同、图纸就能直接从里面取。"
+            "可以链接多个。系统只读扫描，永远不往这些目录里写东西。")
+        note.setProperty("class", "infoText")
+        note.setWordWrap(True)
+        col.addWidget(note)
+
+        self._source_list = QListWidget()
+        self._source_list.setObjectName("sourceList")
+        col.addWidget(self._source_list, stretch=1)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        add = QPushButton("链接文件夹")
+        set_btn_role(add, "primary")
+        add.clicked.connect(self._add_source)
+        row.addWidget(add)
+
+        self._scan_btn = QPushButton("立即扫描")
+        set_btn_role(self._scan_btn, "ghost")
+        self._scan_btn.clicked.connect(self._scan_selected)
+        row.addWidget(self._scan_btn)
+
+        self._toggle_btn = QPushButton("停用/启用")
+        set_btn_role(self._toggle_btn, "ghost")
+        self._toggle_btn.clicked.connect(self._toggle_selected)
+        row.addWidget(self._toggle_btn)
+
+        unlink = QPushButton("取消链接")
+        set_btn_role(unlink, "fail")
+        unlink.setToolTip("只解除链接，不删任何文件，也不删已入库的单据")
+        unlink.clicked.connect(self._unlink_selected)
+        row.addWidget(unlink)
+        row.addStretch()
+        col.addLayout(row)
+
+        self._source_hint = QLabel("")
+        self._source_hint.setProperty("class", "infoText")
+        self._source_hint.setWordWrap(True)
+        col.addWidget(self._source_hint)
+        return page
+
+    def _refresh_sources(self) -> None:
+        from bll.sources.store import load_data_sources
+        from bll.store import db
+
+        self._source_list.clear()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._source_hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            sources = load_data_sources(conn)
+        finally:
+            conn.close()
+
+        for s in sources:
+            who = f"（{s.customer_name}）" if s.customer_name else ""
+            item = QListWidgetItem(f"{s.label}{who}　·　{s.root_path}　·　{s.status_text()}")
+            item.setData(Qt.ItemDataRole.UserRole, s.id)
+            self._source_list.addItem(item)
+        self._source_hint.setText(
+            f"已链接 {len(sources)} 个文件夹。" if sources
+            else "还没有链接任何文件夹。链接之后，单据可以直接从文件夹里拖进对话。")
+
+    def _selected_source_id(self) -> int | None:
+        item = self._source_list.currentItem()
+        if item is None:
+            self._source_hint.setText("请先在上面选中一个文件夹。")
+            return None
+        return int(item.data(Qt.ItemDataRole.UserRole))
+
+    def _add_source(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "选择客户资料文件夹")
+        if not folder:
+            return
+        from bll.sources.store import add_data_source
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._source_hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            add_data_source(conn, folder)
+        finally:
+            conn.close()
+        self._refresh_sources()
+        self._source_hint.setText(
+            f"已链接「{Path(folder).name}」。点「立即扫描」看看里面有什么单据。")
+        self.notify_stage_changed()
+
+    def _scan_selected(self) -> None:
+        source_id = self._selected_source_id()
+        if source_id is None:
+            return
+        from bll.sources.scanner import scan_folder
+        from bll.sources.store import load_data_sources, mark_scanned
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._source_hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            target = [s for s in load_data_sources(conn) if s.id == source_id]
+            if not target:
+                self._source_hint.setText("这个文件夹已经不在列表里了。")
+                return
+            # 扫描可能要几十秒（共享盘），先把状态说清楚再动手
+            self._source_hint.setText("正在扫描……共享盘上可能要等一会儿。")
+            self._source_hint.repaint()
+            result = scan_folder(target[0].root_path, conn=conn, source_id=source_id)
+            mark_scanned(conn, source_id, result.summary_text())
+        finally:
+            conn.close()
+        self._refresh_sources()
+        self._source_hint.setText(result.summary_text())
+
+    def _toggle_selected(self) -> None:
+        source_id = self._selected_source_id()
+        if source_id is None:
+            return
+        from bll.sources.store import load_data_sources, set_source_enabled
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._source_hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            target = [s for s in load_data_sources(conn) if s.id == source_id]
+            if not target:
+                return
+            set_source_enabled(conn, source_id, not target[0].enabled)
+            now = "启用" if not target[0].enabled else "停用"
+        finally:
+            conn.close()
+        self._refresh_sources()
+        self._source_hint.setText(f"已{now}。")
+
+    def _unlink_selected(self) -> None:
+        source_id = self._selected_source_id()
+        if source_id is None:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("取消链接")
+        box.setText("取消链接之后，这个文件夹里的文件一个都不会删，"
+                    "已经入库的单据也仍在库里。只是不再从这里取新文件了。")
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Ok)
+        box.button(QMessageBox.StandardButton.Ok).setText("取消链接")
+        box.button(QMessageBox.StandardButton.Cancel).setText("再想想")
+        apply_message_box_style(box)
+        if box.exec() != QMessageBox.StandardButton.Ok:
+            return
+
+        from bll.sources.store import remove_data_source
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._source_hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            said = remove_data_source(conn, source_id)
+        finally:
+            conn.close()
+        self._refresh_sources()
+        self._source_hint.setText(said)
+
+    # ------------------------------------------------------------ 账号
+
+    def _build_account(self) -> QWidget:
+        page, grid = _panel("账号与权限")
+        self._account_grid = grid
+
+        row = QHBoxLayout()
+        self._login_user = QLineEdit()
+        self._login_user.setPlaceholderText("账号")
+        self._login_pass = QLineEdit()
+        self._login_pass.setPlaceholderText("密码")
+        self._login_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        self._login_btn = QPushButton("登录")
+        set_btn_role(self._login_btn, "primary")
+        self._login_btn.clicked.connect(self._do_login)
+        self._logout_btn = QPushButton("登出")
+        set_btn_role(self._logout_btn, "ghost")
+        self._logout_btn.clicked.connect(self._do_logout)
+        for w in (self._login_user, self._login_pass, self._login_btn, self._logout_btn):
+            row.addWidget(w)
+        row.addStretch()
+        grid.addLayout(row, 90, 0, 1, 2)
+
+        self._account_hint = QLabel("")
+        self._account_hint.setProperty("class", "infoText")
+        self._account_hint.setWordWrap(True)
+        grid.addWidget(self._account_hint, 91, 0, 1, 2)
+        return page
+
+    def _refresh_account(self) -> None:
+        _fill_grid(self._account_grid, self._account_rows(), skip_after=89)
 
     @staticmethod
     def _account_rows() -> list[tuple[str, str]]:
@@ -184,29 +486,154 @@ class SettingsActivity(PageActivity):
             ("下车间视图", "提料分单等下车间单据一律不含价格——与账号权限无关，是单据本身的口径"))
         return rows
 
-    @staticmethod
-    def _oda_state(path: str) -> str:
-        if not path or path.startswith("TODO"):
-            return "未配置（读写 DWG 需要它；装机指引见 docs 目录）"
-        return f"{path}　（{'已就绪' if Path(path).is_file() else '路径不存在，请检查'}）"
-
-    @staticmethod
-    def _db_counts(db_path: Path) -> str:
-        import sqlite3
-
+    def _do_login(self) -> None:
         try:
-            conn = sqlite3.connect(str(db_path))
-        except sqlite3.Error:
-            return "读不出（库文件可能被占用）"
+            from bll.auth.service import AuthError, login
+        except ImportError:
+            self._account_hint.setText("账号模块未就绪，当前是单机模式，不需要登录。")
+            return
+        user = self._login_user.text().strip()
+        password = self._login_pass.text()
+        if not user or not password:
+            self._account_hint.setText("请把账号和密码都填上。")
+            return
         try:
-            bits = []
-            for table, zh in (("orders", "订单"), ("task_sheets", "任务单"),
-                              ("remark_templates", "话术"), ("kb_entries", "记录")):
-                try:
-                    n = conn.execute(f"SELECT COUNT(1) FROM {table}").fetchone()[0]
-                except sqlite3.Error:
-                    continue
-                bits.append(f"{zh} {n}")
-            return "　".join(bits) if bits else "空库"
-        finally:
-            conn.close()
+            identity = login(user, password)
+        except AuthError as exc:
+            # AuthError 的消息已经是中文人话，直接给用户看
+            self._login_pass.clear()
+            self._account_hint.setText(str(exc))
+            return
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[auth] 登录异常: {exc!r}", file=sys.stderr, flush=True)
+            self._login_pass.clear()
+            self._account_hint.setText("连不上账号服务，请检查网络后重试。")
+            return
+        self._login_pass.clear()
+        self._account_hint.setText(f"已登录：{identity.label}")
+        self._refresh_account()
+
+    def _do_logout(self) -> None:
+        try:
+            from bll.auth.service import AuthError, logout
+        except ImportError:
+            self._account_hint.setText("账号模块未就绪，当前是单机模式。")
+            return
+        try:
+            logout()
+        except AuthError as exc:
+            self._account_hint.setText(str(exc))
+            return
+        self._account_hint.setText("已登出。")
+        self._refresh_account()
+
+    # ------------------------------------------------------------ 模型
+
+    def _build_model(self) -> QWidget:
+        page, grid = _panel("大模型")
+        self._model_grid = grid
+        note = QLabel(
+            "模型与 key 在 config/llm.yaml 里改（含密钥的配置程序不写，只能手工编辑）。"
+            "这里只显示当前用的是什么。")
+        note.setProperty("class", "infoText")
+        note.setWordWrap(True)
+        grid.addWidget(note, 90, 0, 1, 2)
+        return page
+
+    def _refresh_model(self) -> None:
+        from bll.config import load_llm_config
+
+        cfg = load_llm_config()
+        text_cfg = cfg.get("text") or {}
+        vision_cfg = cfg.get("vision") or {}
+        _fill_grid(self._model_grid, [
+            ("运行模式", "演示模式（mock：不联网、不出真实数据）"
+                        if cfg.get("mock") else "联网调用真实模型"),
+            ("文本模型", f"{text_cfg.get('model') or '未配置'}　@　{text_cfg.get('base_url') or '—'}"),
+            ("文本 key", _mask_key(str(text_cfg.get("api_key") or ""))),
+            ("视觉模型", f"{vision_cfg.get('model') or '未配置'}　@　{vision_cfg.get('base_url') or '—'}"),
+            ("视觉 key", _mask_key(str(vision_cfg.get("api_key") or ""))),
+            ("视觉识别口径", "扫描件与图片的识别结果只作录入辅助，必须人工逐项核对后才入库"),
+        ], skip_after=89)
+
+    # ------------------------------------------------------------ 高级
+
+    def _build_advanced(self) -> QWidget:
+        page, grid = _panel("数据存放")
+        self._advanced_grid = grid
+        note = QLabel(
+            "数据盘位置在 config/app.yaml 的 data_root。改它要重启，且不要指到"
+            "客户共享盘——那样系统会往人家目录里写库和缓存。")
+        note.setProperty("class", "infoText")
+        note.setWordWrap(True)
+        grid.addWidget(note, 90, 0, 1, 2)
+        return page
+
+    def _refresh_advanced(self) -> None:
+        from bll.config import load_app_config, user_config_dir
+
+        app_cfg = load_app_config()
+        data_root = Path(str(app_cfg.get("data_root") or ""))
+        db_path = data_root / "erpf.db"
+        _fill_grid(self._advanced_grid, [
+            ("数据根目录", f"{data_root}　（{'已就绪' if data_root.is_dir() else '尚未创建（首次写入时自动建）'}）"),
+            ("数据库", f"{db_path}　（{'已建库' if db_path.is_file() else '尚未建库'}）"),
+            ("归档目录", str(data_root / "archive")),
+            ("导出目录", str(data_root / "exports")),
+            ("界面配置", str(user_config_dir() / "ui.yaml")),
+        ], skip_after=89)
+
+
+# ---------------------------------------------------------------- 小工具
+
+def _panel(caption: str) -> tuple[QWidget, QGridLayout]:
+    page = QFrame()
+    mark_panel(page)
+    col = QVBoxLayout(page)
+    col.setContentsMargins(14, 10, 14, 12)
+    col.setSpacing(8)
+    cap = QLabel(caption)
+    cap.setProperty("class", "formSectionTitle")
+    col.addWidget(cap)
+    grid = QGridLayout()
+    grid.setColumnStretch(1, 1)
+    grid.setSpacing(6)
+    col.addLayout(grid)
+    col.addStretch()
+    return page, grid
+
+
+def _label(text: str) -> QLabel:
+    lab = QLabel(text)
+    lab.setProperty("class", "fieldLabel")
+    return lab
+
+
+def _fill_grid(grid: QGridLayout, rows: list[tuple[str, str]], *,
+               skip_after: int) -> None:
+    """重填信息行。`skip_after` 之后的行是固定控件（按钮、说明），不动它们。"""
+    for i in reversed(range(grid.count())):
+        item = grid.itemAt(i)
+        pos = grid.getItemPosition(i)
+        if pos[0] > skip_after:
+            continue
+        w = item.widget()
+        if w is not None:
+            grid.removeWidget(w)
+            w.setParent(None)
+            w.deleteLater()
+    for i, (label, value) in enumerate(rows):
+        # FlowLabel 而不是 wordWrap 的 QLabel——理由同 about_activity._fill
+        val = FlowLabel(value)
+        val.setProperty("class", "infoText")
+        lab = _label(label)
+        lab.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(lab, i, 0)
+        grid.addWidget(val, i, 1)
+
+
+def _select_by_data(box: QComboBox, value) -> None:
+    idx = box.findData(value)
+    box.setCurrentIndex(idx if idx >= 0 else 0)

@@ -1,0 +1,73 @@
+# 客户资料源的扫描口径。改完即生效（每次扫描现读）。
+#
+# 口径提醒（别和 app.yaml 的 data_root 混）：
+# - data_root  = 系统自己的数据盘（库、缓存、导出、归档），单值，系统会写
+# - data_sources（库表）= 客户资料所在的文件夹，可挂多个，**系统只读扫描永不写入**
+#
+# 复制成 sources.yaml 后按现场情况改；真配置不进 git。
+
+scan:
+  # 递归深度上限。共享盘上层级深，无限递归会扫到天荒地老
+  max_depth: 6
+  # 单次扫描最多登记多少个文件（防一次点下去卡半小时）
+  max_files: 5000
+  # 超过这个大小的文件不算 sha256，只记路径与大小（共享盘上算哈希要读全文件）
+  hash_limit_mb: 200
+  # 跳过的目录名（精确匹配）
+  skip_dirs:
+    - .git
+    - __pycache__
+    - node_modules
+    - $RECYCLE.BIN
+    - System Volume Information
+  # 跳过的文件名模式（Office/WPS 的锁文件、临时文件、缩略图缓存）
+  skip_patterns:
+    - "~$*"
+    - ".~lock.*"
+    - "*.tmp"
+    - "Thumbs.db"
+    - ".DS_Store"
+
+# 文档语义分类的关键词表。**判不出就标 unknown，绝不猜**（铁律 3）——
+# 分错类比不分类更糟：把合同当料单解析会产出一堆假数据。
+# 匹配的是文件名（不含目录），命中即取该类；多类同时命中按本表顺序取第一个。
+doc_kinds:
+  contract:
+    - 合同
+    - 承揽
+    - 协议
+  material_list:
+    - 料单
+    - 提料
+    - 分单
+    - 清单
+  task_sheet:
+    - 任务单
+    - 生产单
+    - 流程卡
+  drawing:
+    - 图纸
+    - 加工图
+    - 编号图
+    - 大样
+  quote:
+    - 报价
+    - 核价
+
+# 格式 → 是否允许自动解析入库。
+# 视觉识别件（pdf_scan / image）恒为 false：2026-08-27 实测 qwen-vl 对真实合同
+# 扫描件会把供需方认反、编造不存在的公司名，6 个字段最好只对 1 个。
+# 只登记档案，识别结果仅作录入辅助，必须人工逐项核对（见 CLAUDE.md）。
+auto_parse:
+  xls: true
+  xlsx: true
+  docx: true
+  pdf_text: true
+  pdf_scan: false
+  image: false
+  dwg: false        # 图纸走图纸页的 CAD 通道，不在扫描时转换（慢）
+  unknown: false
+
+# 采纳入库的文件是否复制一份到 <data_root>/archive/<客户>/<订单号>/。
+# 理由：共享盘断了、客户改了文件，历史单据仍可回溯。原文件不动不删。
+archive_on_import: true

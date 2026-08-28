@@ -78,6 +78,10 @@ class ChatActivity(PageActivity):
         wire_button_cursors(self)
         self._input.installEventFilter(self)
         self._compact = False
+        #: 拖进来还没处理完的文件卡片 {路径: 卡片}
+        self._drop_cards: dict = {}
+        self.setAcceptDrops(True)        # 文件可以直接拖进对话
+        self.refresh_banner()
 
     # ---------------- 侧栏 ----------------
 
@@ -132,6 +136,15 @@ class ChatActivity(PageActivity):
         v = QVBoxLayout(main)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
+
+        # 常驻提示条（用户反馈第 10 条：没链接客户文件夹时要一直有行小字）
+        self._banner = QLabel("")
+        self._banner.setObjectName("chatBanner")
+        self._banner.setWordWrap(True)
+        self._banner.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._banner.mousePressEvent = self._on_banner_clicked  # noqa: SLF001
+        self._banner.hide()
+        v.addWidget(self._banner)
 
         # 消息流：外层滚动，内层居中限宽
         #
@@ -199,6 +212,14 @@ class ChatActivity(PageActivity):
         action_row = QHBoxLayout()
         action_row.setContentsMargins(6, 0, 0, 0)
         action_row.setSpacing(8)
+        # 「文件」：打开已链接的客户文件夹去挑（用户反馈第 2 条的第二个选项；
+        # 刻意不用 QFileDialog——要的是「已经联通的文件夹」，不是从头找盘符）
+        self._file_btn = QPushButton("文件")
+        set_btn_role(self._file_btn, "muted")
+        self._file_btn.setToolTip("从已链接的客户文件夹里挑，或直接把文件拖进来")
+        self._file_btn.clicked.connect(self._pick_from_sources)
+        action_row.addWidget(self._file_btn)
+
         # 窄栏时会话列表让位，这枚按钮把它临时叫回来（宽的时候藏起来）
         self._sessions_btn = QPushButton("会话")
         set_btn_role(self._sessions_btn, "muted")
@@ -530,6 +551,104 @@ class ChatActivity(PageActivity):
         self._wire_worker(worker)
         self._worker = worker
         worker.start()
+
+    # ---------------- 文件投放（用户反馈第 2、10 条）----------------
+
+    def refresh_banner(self) -> None:
+        """刷新那行常驻小字。没链接文件夹、或资料源连不上时才显示。"""
+        try:
+            from bll.sources.store import sources_banner_text
+            from bll.store import db
+
+            conn = db.connect()
+        except Exception:  # noqa: BLE001 - 提示条失败不该拖垮对话页
+            return
+        try:
+            text = sources_banner_text(conn)
+        except Exception:  # noqa: BLE001
+            return
+        finally:
+            conn.close()
+        self._banner.setText(text + "　点这里去设置页链接")
+        self._banner.setVisible(bool(text))
+
+    def _on_banner_clicked(self, event) -> None:  # noqa: ARG002
+        self.go("settings", {"focus": "sources"})
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        """文件拖进对话（用户反馈第 2 条的第一个选项）。
+
+        每份文件出一张卡片，让用户自己决定「解析入库 / 只登记档案 / 取消」——
+        **不自动入库**。是他拖进来的没错，但拖进来 ≠ 认可它的内容进业务库。
+        """
+        paths = [
+            u.toLocalFile() for u in event.mimeData().urls()
+            if u.isLocalFile() and u.toLocalFile()]
+        if not paths:
+            return
+        event.acceptProposedAction()
+        self.offer_files(paths)
+
+    def offer_files(self, paths: list[str]) -> None:
+        """给每份文件出一张卡片。拖拽与「文件」按钮都走这里。"""
+        from ui.widgets.file_drop import FileDropCard
+
+        self._drop_empty_hint()
+        for path in paths:
+            card = FileDropCard(path)
+            card.decided.connect(self._on_file_decided)
+            self._add(card)
+            self._drop_cards[path] = card
+        self._scroll_to_bottom()
+
+    def _pick_from_sources(self) -> None:
+        from ui.widgets.file_drop import SourcePicker
+
+        dialog = SourcePicker(self)
+        if dialog.exec() and dialog.picked():
+            self.offer_files(dialog.picked())
+
+    def _on_file_decided(self, action: str, path: str) -> None:
+        card = self._drop_cards.pop(path, None)
+        if action == "cancel":
+            if card is not None:
+                card.set_result("已取消，这份文件没有动。")
+            return
+
+        from bll.sources.importer import import_file
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            if card is not None:
+                card.set_result(f"打不开数据库：{exc}")
+            return
+        try:
+            result = import_file(conn, path, parse=(action == "parse"))
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[chat] 导入异常 {path}: {exc!r}", file=sys.stderr, flush=True)
+            if card is not None:
+                card.set_result("导入这份文件时出错了，请重试；若反复出现请联系管理员")
+            return
+        finally:
+            conn.close()
+
+        if card is not None:
+            card.set_result(result.message)
+        # 入库可能改变阶段完成度（接单那步就是看有没有单据）
+        self.notify_stage_changed()
+        self._scroll_to_bottom()
 
     # ---------------- AI 操作界面 ----------------
 

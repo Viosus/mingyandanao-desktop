@@ -107,6 +107,11 @@ def load_remark_slots() -> dict:
     return _load_yaml("remark_slots")
 
 
+def load_sources_config() -> dict:
+    """客户资料源的扫描口径（目录跳过表、文档分类词表、自动解析白名单）。"""
+    return _load_yaml("sources")
+
+
 # ── 界面配置（可写） ───────────────────────────────────────────────
 
 def load_ui_config() -> dict:
