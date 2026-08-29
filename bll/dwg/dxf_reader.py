@@ -168,10 +168,49 @@ def extract_drawing_nos(texts) -> list[str]:
 # ── 内部：实体 → schema ───────────────────────────────────────────────────
 
 
+#: 单行文字里的 AutoCAD 格式码正则。`%%` 后面跟一个字母，或再一个 `%`（转义的百分号）。
+_TEXT_CODE_RE = re.compile(r"%%([A-Za-z%])")
+
+#: 排版开关：下划线 / 上划线 / 删除线。只是画法，没有文字含义 → 去掉。
+_TEXT_TOGGLES = frozenset("uokUOK")
+
+
+def strip_text_codes(text: str) -> str:
+    """剥掉单行 TEXT / ATTRIB 里的 AutoCAD 格式码。
+
+    为什么要有这个（2026-08-29 补）：MTEXT 走 ezdxf 的 `plain_text()` 会自动
+    剥掉格式码，**单行文字没有那个方法**，于是这些码原样进了 `texts`——
+    实测一张真实客户图纸的 1936 条文字里有 132 条带 `%%u`，混进配置文字会污染
+    厚度指纹匹配（`bll/pricing/config_match.py`）与话术抽取。
+
+    符号表**直接取 ezdxf 的 `SPECIAL_CHAR_ENCODING`**（%%c→Ø、%%d→°、%%p→±），
+    不自己抄一份——抄了就有第二个真值源，两条链路迟早给出不同的字。
+    整串一次扫完，`%%%c` 这种（转义百分号后面正好跟着 c）不会被误当成 `%%c`。
+    """
+    if "%%" not in text:
+        return text
+    try:
+        from ezdxf.lldxf.const import SPECIAL_CHAR_ENCODING as table
+    except ImportError:                      # pragma: no cover - ezdxf 是硬依赖
+        table = {"c": "Ø", "d": "°", "p": "±"}
+
+    def _one(m: re.Match) -> str:
+        code = m.group(1)
+        if code == "%":
+            return "%"                       # `%%%` 是转义出来的百分号
+        if code in _TEXT_TOGGLES:
+            return ""
+        letter = table.get(code.lower())
+        # 认不出的码原样留着——宁可留个记号让人看见，也不悄悄吞掉可能是内容的字
+        return letter if letter else m.group(0)
+
+    return _TEXT_CODE_RE.sub(_one, text)
+
+
 def _text_entity(entity) -> TextEntity:
     x, y = _point(entity, "insert")
     return TextEntity(
-        text=str(_attr(entity, "text", "") or ""),
+        text=strip_text_codes(str(_attr(entity, "text", "") or "")),
         layer=str(_attr(entity, "layer", "") or ""),
         x=x,
         y=y,
@@ -206,7 +245,8 @@ def _block_ref(entity) -> tuple[BlockRef, list[TextEntity]]:
     texts: list[TextEntity] = []
     for attrib in getattr(entity, "attribs", ()) or ():
         tag = str(_attr(attrib, "tag", "") or "")
-        value = str(_attr(attrib, "text", "") or "")
+        # ATTRIB 也是单行文字，同样带 %%u 之类的码
+        value = strip_text_codes(str(_attr(attrib, "text", "") or ""))
         if tag:
             block.attributes[tag] = value
         ax, ay = _point(attrib, "insert")

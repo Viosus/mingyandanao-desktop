@@ -431,17 +431,25 @@ def _apply_rule(rule: dict, line: dict, base_amount: float | None,
 
 # ---------------------------------------------------------------- 主流程
 
-def pick_material_list(conn: sqlite3.Connection, order_id: int) -> int | None:
-    """挑一份料单来报价。带价版优先，其次最新的一份。
+def pick_material_list(conn: sqlite3.Connection, order_id: int | None = None) -> int | None:
+    """挑一份料单。带价版优先，其次最新的一份。
 
     **必须只取一份**（2026-08-28 用真实样例发现的真 bug）：一个订单下常同时有
     「带价料单」和「提料分单」，那是**同一批玻璃的两个视图**（分单就是带价版
     删掉单价列做出来的）。把两份的明细行加在一起报价，金额直接翻倍——实测
     150 行里有 75 片是重复计的，面积正好是合同的 2 倍。
+
+    `order_id=None` 表示不限订单（图纸页生成编号图时用——它没有订单上下文，
+    但同样不能把两个视图的玻璃各画一遍，见 2026-08-29 的 B6）。
     """
-    row = conn.execute(
-        "SELECT id FROM material_lists WHERE order_id = ?"
-        " ORDER BY has_price DESC, id DESC LIMIT 1", (order_id,)).fetchone()
+    if order_id is None:
+        row = conn.execute(
+            "SELECT id FROM material_lists ORDER BY has_price DESC, id DESC LIMIT 1"
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT id FROM material_lists WHERE order_id = ?"
+            " ORDER BY has_price DESC, id DESC LIMIT 1", (order_id,)).fetchone()
     return int(row["id"]) if row else None
 
 

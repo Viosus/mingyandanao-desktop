@@ -37,6 +37,11 @@ from ui.styles.loader import (
     wire_button_cursors,
 )
 
+#: 一张编号图上最多画多少片。再多排版会挤成一团、DXF 也大到打不开。
+#: 超出的部分**如实告诉用户**，不静默截断（2026-08-29：原先是写死的 LIMIT 200，
+#: 用户看不到自己少了几片）。
+_NUMBERING_MAX = 200
+
 
 class _OpenDrawingWorker(QThread):
     """读图跑在工作线程：DWG 要调外部转换器，几秒起步，不能卡界面。"""
@@ -316,10 +321,24 @@ class DwgActivity(PageActivity):
             self._hint.setText(f"打不开数据库：{exc}")
             return
         try:
-            rows = conn.execute(
-                "SELECT seq, glass_no, width_mm, height_mm, qty, product_config, remark"
-                " FROM material_lines ORDER BY id LIMIT 200"
-            ).fetchall()
+            # **只取一份料单**（2026-08-29 修）：库里同时有「带价料单」与「提料分单」，
+            # 那是同一批玻璃的两个视图。原先不过滤直接扫全表，编号图上每片玻璃
+            # 画了两遍——实测图上写着「共 150 种编号」，真实只有 73 种。
+            # 与报价翻倍是同一族根因，复用同一个挑选函数。
+            from bll.pricing.engine import pick_material_list
+
+            list_id = pick_material_list(conn)
+            if list_id is None:
+                rows = []
+                truncated = 0
+            else:
+                rows = conn.execute(
+                    "SELECT seq, glass_no, width_mm, height_mm, qty, product_config,"
+                    " remark FROM material_lines WHERE material_list_id = ?"
+                    " ORDER BY id LIMIT ?", (list_id, _NUMBERING_MAX + 1)).fetchall()
+                # 截断要**如实报告**，不能默默少画几片（铁律 3）
+                truncated = max(0, len(rows) - _NUMBERING_MAX)
+                rows = rows[:_NUMBERING_MAX]
         finally:
             conn.close()
         if not rows:
@@ -363,6 +382,8 @@ class DwgActivity(PageActivity):
             return
 
         msg = f"已生成编号图：{out}（共 {len(spec.pieces)} 片）"
+        if truncated:
+            msg += f"　注意：这份料单还有 {truncated} 片没画进去（单张图上限 {_NUMBERING_MAX} 片）。"
         if skipped:
             msg += "　" + format_skipped(skipped)
         self._hint.setText(msg)
