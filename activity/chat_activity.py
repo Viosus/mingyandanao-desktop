@@ -494,7 +494,11 @@ class ChatActivity(PageActivity):
     # ---------------- 输入交互 ----------------
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
-        if obj is self._input:
+        # 用 getattr 而不是直接 self._input：**析构期真的会走到这里**——
+        # Python 侧的 __dict__ 已经清空，C++ 侧的事件过滤器还挂着，
+        # 于是 Qt 把一个 Hide 事件投过来，直接取属性会 AttributeError 刷屏
+        # （2026-08-29 在离屏测试的 gc 阶段抓到调用栈确认）。
+        if obj is not None and obj is getattr(self, "_input", None):
             if event.type() == QEvent.Type.KeyPress:
                 key = QKeyEvent(event)
                 if key.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -522,6 +526,18 @@ class ChatActivity(PageActivity):
             return ("把料单、合同直接拖进对话就能导入；"
                     "或者点输入框旁边的「文件」，从已链接的客户文件夹里挑。")
         return "已展开对话栏。"
+
+    def focus_input(self) -> bool:
+        """把光标放进输入框。返回是否真的放进去了。
+
+        壳层点眼睛时调这个（用户反馈第 18 条）。以前壳层调的是
+        `self._chat.setFocus()`——焦点落在**容器**上，输入框里什么都不会发生，
+        看着就像点了个死物。
+        """
+        if not self.isVisible() or self.width() <= 0:
+            return False
+        self._input.setFocus()
+        return self._input.hasFocus()
 
     def prefill_input(self, text: str) -> None:
         """把一句话填进输入框并聚焦，**不自动发送**。

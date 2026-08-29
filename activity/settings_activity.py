@@ -188,12 +188,31 @@ class SettingsActivity(PageActivity):
         grid.addWidget(_label("字体"), 2, 0)
         grid.addWidget(self._font_box, 2, 1)
 
+        # 眼睛助手（用户反馈第 18 条：没有选项让它不要出现）。
+        # `eye.enabled` 这个配置项一直存在，但设置页 grep「eye」零命中
+        # ——也就是说改配置文件才关得掉，界面上没有任何入口。
+        self._eye_box = QComboBox()
+        self._eye_box.addItem("显示", True)
+        self._eye_box.addItem("不显示", False)
+        self._eye_box.currentIndexChanged.connect(self._on_eye_changed)
+        grid.addWidget(_label("眼睛助手"), 3, 0)
+        grid.addWidget(self._eye_box, 3, 1)
+
+        self._eye_corner_box = QComboBox()
+        for label, value in (("左下角", "bl"), ("右下角", "br"),
+                             ("左上角", "tl"), ("右上角", "tr")):
+            self._eye_corner_box.addItem(label, value)
+        self._eye_corner_box.currentIndexChanged.connect(self._on_eye_changed)
+        grid.addWidget(_label("眼睛吸附角"), 4, 0)
+        grid.addWidget(self._eye_corner_box, 4, 1)
+
         note = QLabel(
             "改动即时生效并写入配置。浅色主题下工控绿会压得比较暗（白底上的亮绿"
-            "对比度不够），这是刻意为之——浅色不如深色精致，但看得清。")
+            "对比度不够），这是刻意为之——浅色不如深色精致，但看得清。"
+            "眼睛可以直接拖到任意位置，这里选的是它靠哪个角；右键眼睛也有同样的选项。")
         note.setProperty("class", "infoText")
         note.setWordWrap(True)
-        grid.addWidget(note, 3, 0, 1, 2)
+        grid.addWidget(note, 5, 0, 1, 2)
 
         self._load_appearance()
         return page
@@ -203,13 +222,34 @@ class SettingsActivity(PageActivity):
         from bll.config import load_ui_config
 
         cfg = load_ui_config() or {}
+        eye = cfg.get("eye") or {}
         self._loading_appearance = True
         try:
             _select_by_data(self._theme_box, str(cfg.get("theme") or "dark"))
             _select_by_data(self._scale_box, float(cfg.get("font_scale") or 1.0))
             _select_by_data(self._font_box, str(cfg.get("font_family") or ""))
+            _select_by_data(self._eye_box, bool(eye.get("enabled", True)))
+            _select_by_data(self._eye_corner_box, str(eye.get("corner") or "bl"))
         finally:
             self._loading_appearance = False
+
+    def _on_eye_changed(self) -> None:
+        """存眼睛的开关与吸附角，并**当场生效**——不用重启。"""
+        if getattr(self, "_loading_appearance", False):
+            return
+        from bll.config import update_ui_config
+
+        try:
+            update_ui_config(eye={"enabled": bool(self._eye_box.currentData()),
+                                  "corner": str(self._eye_corner_box.currentData())})
+        except OSError as exc:
+            self._hint.setText(f"眼睛助手的设置存不下来：{exc}")
+            return
+        window = self.window()
+        reload = getattr(window, "_load_eye_position", None)
+        if callable(reload):
+            reload()
+        self._hint.setText("眼睛助手的设置已更新。")
 
     def _on_appearance_changed(self) -> None:
         if getattr(self, "_loading_appearance", False):

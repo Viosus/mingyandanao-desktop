@@ -50,6 +50,8 @@ class EyeAssistant(QWidget):
     clicked = Signal()
     #: 气泡里的动作被点了（如「知道了」「别再提示」）
     bubble_action = Signal(str)
+    #: 右键菜单里的动作（hide / reset_tips），壳层负责真正执行并存配置
+    menu_action = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -163,6 +165,26 @@ class EyeAssistant(QWidget):
         top = cy < parent.height() / 2
         return ("tl" if left else "tr") if top else ("bl" if left else "br")
 
+    def _margin_for(self, corner: str) -> tuple[int, int]:
+        """当前落点相对某个角的实际边距。
+
+        用户反馈第 18 条：「小眼睛没法放在除了四个角之外其他的位置」。
+        根子在这里——松手时只更新了吸附角，**边距从来没跟着更新过**
+        （实测用户的 ui.yaml 里 corner 变了 offset 一直是 16,16），
+        所以不管拖到哪儿都会弹回四个角之一。
+
+        现在改成「锚在最近的角 + 记住到那个角的真实距离」：
+        任意位置都能停，而窗口缩放时仍有一个明确的参照点，
+        `reposition()` 的钳位逻辑一个字不用改。
+        """
+        parent = self.parentWidget()
+        if parent is None:
+            return self._margin
+        w, h = self.width(), self.height()
+        mx = self.x() if corner in ("bl", "tl") else parent.width() - self.x() - w
+        my = self.y() if corner in ("tl", "tr") else parent.height() - self.y() - h
+        return (max(0, int(mx)), max(0, int(my)))
+
     # ---------------------------------------------------------------- 交互
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
@@ -188,12 +210,30 @@ class EyeAssistant(QWidget):
         self._moved = False
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         if was_drag:
-            # 松手吸附最近的角，并把位置记下来
+            # 松手停在原地：锚到最近的角，边距取**实际落点**算出来的距离
             self._corner = self._nearest_corner()
+            self._margin = self._margin_for(self._corner)
             self.reposition()
             self._save_position()
         elif event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        """右键菜单（用户反馈第 18 条：点它没有任何功能，也没法让它别出现）。"""
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self)
+        menu.addAction("打开对话", self.clicked.emit)
+        menu.addAction("回到左下角", lambda: self._snap_to("bl"))
+        menu.addAction("回到右下角", lambda: self._snap_to("br"))
+        menu.addSeparator()
+        menu.addAction("重新显示各页引导", lambda: self.menu_action.emit("reset_tips"))
+        menu.addAction("不显示眼睛助手", lambda: self.menu_action.emit("hide"))
+        menu.exec(event.globalPos())
+
+    def _snap_to(self, corner: str) -> None:
+        self.set_corner(corner, (16, 16))
+        self._save_position()
 
     def _save_position(self) -> None:
         try:

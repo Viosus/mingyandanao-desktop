@@ -61,6 +61,10 @@ from ui.widgets.stage_footer import StageFooter
 #: 消息列压到 614px），高于上限就把工作区挤没了。
 _CHAT_MIN_W = 320
 _CHAT_DEFAULT_W = 400
+#: 眼睛的默认边距。y=96 是为了避开底部两条栏（阶段底栏 48 + 状态栏 36），
+#: 否则它正好压在「系统运行正常」上。与 config/ui.example.yaml 保持一致
+#: ——2026-08-29 之前代码里写的是 [16,16]，跟配置模板对不上。
+_EYE_DEFAULT_OFFSET = (16, 96)
 _WORK_MIN_W = 560
 
 
@@ -140,8 +144,9 @@ class MainWindow(QMainWindow):
         # 眼睛助手：**中央控件的无布局子控件**，靠 raise_() 浮在最上层。
         # 放进布局的话 move() 会被下一次布局复位（v0.1 就是这么被钉死在侧栏里的）。
         self._eye = EyeAssistant(central)
-        self._eye.clicked.connect(lambda: self.show_chat(focus=True))
+        self._eye.clicked.connect(self._on_eye_clicked)
         self._eye.bubble_action.connect(self._on_eye_action)
+        self._eye.menu_action.connect(self._on_eye_menu)
         self._load_eye_position()
 
         self._refresh_stages()
@@ -271,18 +276,61 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 眼睛助手
 
     def _load_eye_position(self) -> None:
+        """读配置摆好眼睛。**可重入**——设置页改了开关后再调一次即可生效，
+        不用重启（用户反馈第 18 条：`eye.enabled` 原先只在启动时读一次，
+        所以设置里怎么改都关不掉）。
+        """
         from bll.config import load_ui_config
 
         cfg = (load_ui_config() or {}).get("eye") or {}
         if not cfg.get("enabled", True):
+            self._eye.hush()
             self._eye.hide()
             return
-        offset = cfg.get("offset") or [16, 16]
+        offset = cfg.get("offset") or _EYE_DEFAULT_OFFSET
         try:
             margin = (int(offset[0]), int(offset[1]))
         except (TypeError, ValueError, IndexError):
-            margin = (16, 16)
+            margin = tuple(_EYE_DEFAULT_OFFSET)
         self._eye.set_corner(str(cfg.get("corner") or "bl"), margin)
+        self._eye.show()
+        self._eye.raise_()
+
+    def _on_eye_clicked(self) -> None:
+        """点眼睛要**看得见变化**（用户反馈第 18 条：点它没有任何功能）。
+
+        原先接的是 `show_chat(focus=True)`，而 v0.2 起对话栏常驻展开，
+        `is_chat_open()` 恒为真 → 整段跳过；且 `setFocus` 打在容器上不是输入框
+        → 界面零变化，看着就像点了个死物。
+        """
+        was_open = self.is_chat_open()
+        self.show_chat()
+        focused = False
+        put_focus = getattr(self._chat, "focus_input", None)
+        if callable(put_focus):
+            focused = bool(put_focus())
+        if not was_open:
+            return                       # 对话栏刚展开，变化已经够明显
+        if focused:
+            self._eye.say("光标已经放到输入框里了，直接说你要做什么。")
+        else:
+            self._eye.say("对话栏就在左边，有事直接问我。")
+
+    def _on_eye_menu(self, action: str) -> None:
+        """眼睛右键菜单的动作。配置由壳层来存（控件不碰业务配置）。"""
+        from bll.config import update_ui_config
+
+        try:
+            if action == "hide":
+                update_ui_config(eye={"enabled": False})
+                self._eye.hush()
+                self._eye.hide()
+            elif action == "reset_tips":
+                update_ui_config(eye={"seen": []})
+                self._eye.say("好，各页的引导提示都会重新出现一次。")
+        except OSError:
+            # 存不下就如实说，不假装改成功（铁律 3）
+            self._eye.say("这个设置没能存下来，重启后会恢复原样。")
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -416,3 +464,24 @@ class MainWindow(QMainWindow):
         apply_message_box_style(box)
         if box.exec() == QMessageBox.StandardButton.Ok:
             self.close()
+
+    #: 退出时最多等工作线程收尾多久（毫秒）。等不到就不再等——
+    #: 线程只在分片之间检查中断标志，卡在一次 HTTP 上时拖不动它。
+    _CLOSE_WAIT_MS = 3000
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        """退出前把在跑的工作线程收干净。
+
+        本模块的注释从 v0.2 起就写着「工作线程收尾在 closeEvent 里等待完成」，
+        但**这个方法一直不存在**（2026-08-29 查出来的）。没有它，退出时 worker
+        还在跑就会被析构，Qt 会打印 QThread: Destroyed while thread is still
+        running，运气不好直接崩。
+        """
+        worker = getattr(self._chat, "_worker", None)
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            worker.wait(self._CLOSE_WAIT_MS)
+        eye = getattr(self, "_eye", None)
+        if eye is not None:
+            eye.hush()          # 气泡是 central 的子控件，别留到窗口拆完之后
+        super().closeEvent(event)
