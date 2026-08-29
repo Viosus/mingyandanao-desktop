@@ -20,9 +20,12 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -33,7 +36,12 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from bll.ai.chat_service import ChatService, TurnState
 from bll.ai.stream import ChatResumeWorker, ChatTurnWorker
-from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
+from ui.styles.loader import (
+    apply_message_box_style,
+    refresh_style,
+    set_btn_role,
+    wire_button_cursors,
+)
 from ui.widgets.chat_bubbles import (
     CONTENT_MAX_WIDTH,
     ConfirmCard,
@@ -121,8 +129,75 @@ class ChatActivity(PageActivity):
 
         self._session_list = QListWidget()
         self._session_list.itemClicked.connect(self._on_session_clicked)
+        # 右键菜单：重命名 / 删除（用户反馈第 2 条——之前会话建了就删不掉）
+        self._session_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._session_list.customContextMenuRequested.connect(self._session_menu)
         v.addWidget(self._session_list, stretch=1)
+
+        hint = QLabel("右键会话可重命名或删除")
+        hint.setProperty("class", "panelCaption")
+        hint.setWordWrap(True)
+        v.addWidget(hint)
         return panel
+
+    # ---------------- 会话的重命名与删除（反馈第 2 条） ----------------
+
+    def _session_menu(self, pos) -> None:
+        item = self._session_list.itemAt(pos)
+        if item is None or self._service is None:
+            return
+        sid = item.data(Qt.ItemDataRole.UserRole)
+        menu = QMenu(self)
+        menu.addAction("重命名…", lambda: self._rename_session(sid, item))
+        act_del = menu.addAction("删除这个会话", lambda: self._delete_session(sid, item))
+        if self._worker is not None and sid == self._session_id:
+            # 正在生成的会话不许删：worker 还会往它里面写轮次
+            act_del.setEnabled(False)
+            act_del.setToolTip("这个会话正在生成回复，等它说完再删")
+        menu.exec(self._session_list.viewport().mapToGlobal(pos))
+
+    def _rename_session(self, session_id: int, item: QListWidgetItem) -> None:
+        assert self._service is not None
+        title, ok = QInputDialog.getText(self, "重命名会话", "新的名字：",
+                                         text=item.text())
+        if not ok:
+            return
+        title = title.strip()
+        if not title:
+            return
+        self._service.rename_session(session_id, title)
+        item.setText(title[:20])
+        if session_id == self._session_id:
+            self._session_titled = True
+
+    def _delete_session(self, session_id: int, item: QListWidgetItem) -> None:
+        """删会话。**必须先确认**（用户反馈第 2 条明确要求），删完不可恢复。"""
+        assert self._service is not None
+        n = len(self._service.load_history(session_id))
+        box = QMessageBox(self)
+        box.setWindowTitle("确认删除")
+        box.setText(f"删除会话「{item.text()}」？"
+                    f"{chr(10)}连同里面的 {n} 条对话记录一起删掉，删除后不可恢复。")
+        box.setStandardButtons(QMessageBox.StandardButton.Cancel
+                               | QMessageBox.StandardButton.Ok)
+        box.button(QMessageBox.StandardButton.Ok).setText("删除")
+        box.button(QMessageBox.StandardButton.Cancel).setText("取消")
+        apply_message_box_style(box)
+        if box.exec() != QMessageBox.StandardButton.Ok:
+            return
+
+        said = self._service.delete_session(session_id)
+        if session_id == self._session_id:
+            # 删的是当前会话：把这一轮的残留状态一并收干净，
+            # 否则挂起上下文会指向一个已经不存在的会话。
+            self._session_id = None
+            self._suspended = None
+            self._resume_request = None
+            self._last_confirm_card = None
+            self._current_block = None
+            self._clear_messages()
+        self._reload_sessions()
+        self._hint.setText(said)
 
     #: 低于这个宽度就收起会话列表。
     #: v0.2 起对话常驻左侧约 400px，而会话列表占死 212px——不收起来的话消息列

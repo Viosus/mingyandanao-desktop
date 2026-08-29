@@ -12,6 +12,7 @@ import json
 
 from PySide6.QtWidgets import (
     QComboBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -28,6 +29,24 @@ from activity._base import PageActivity
 from ui.styles.loader import apply_message_box_style, mark_table, set_btn_role, wire_button_cursors
 
 _STATUS_ZH = {"seed": "种子", "pending": "待确认", "confirmed": "已确认"}
+
+
+def _library_processes() -> list[str]:
+    """工序名册（配置驱动，改 config/remark_slots.yaml 即生效）。
+
+    读不到配置就退回下面这份内置顺序——**宁可少几个选项，也不让页面建不出来**；
+    真正的校验在 `bll/remarks/library.add_template` 里，那里读的是同一份配置。
+    """
+    try:
+        from bll.remarks.library import known_processes
+
+        names = known_processes()
+        if names:
+            return names
+    except Exception:  # noqa: BLE001 - 配置坏了不该让词典页打不开
+        pass
+    return ["切割", "切边", "磨边", "打孔", "彩釉", "钢化", "均质", "夹层", "中空",
+            "粘副框", "U槽", "膜系", "标签", "包装", "注"]
 
 
 class DictActivity(PageActivity):
@@ -105,8 +124,7 @@ class DictActivity(PageActivity):
         bar = QHBoxLayout()
         self._r_process = QComboBox()
         self._r_process.addItem("全部工序", "")
-        for p in ("切割", "切边", "磨边", "打孔", "彩釉", "钢化", "均质", "夹层", "中空",
-                  "粘副框", "U槽", "膜系", "标签", "包装", "注", ""):
+        for p in [*_library_processes(), ""]:
             self._r_process.addItem(p or "（全局行）", p)
         self._r_status = QComboBox()
         self._r_status.addItem("全部状态", "")
@@ -143,10 +161,69 @@ class DictActivity(PageActivity):
         self._r_slots.setProperty("class", "infoText")
         self._r_slots.setWordWrap(True)
         v.addWidget(self._r_slots)
+
+        # 录入区（用户反馈第 1 条：话术库没有添加项功能）。
+        # 归一词典页签一直有完整的增删改，话术库页签却只能查和删——两边能力不对称。
+        add_box = QFrame()
+        add_box.setProperty("zjRole", "infoBox")
+        av = QVBoxLayout(add_box)
+        av.setSpacing(6)
+        cap = QLabel("新增话术")
+        cap.setProperty("class", "panelCaption")
+        av.addWidget(cap)
+
+        row = QHBoxLayout()
+        self._r_new_process = QComboBox()
+        self._r_new_process.addItem("（全局说明行）", "")
+        for name in _library_processes():
+            self._r_new_process.addItem(name, name)
+        self._r_new_text = QLineEdit()
+        self._r_new_text.setPlaceholderText("话术正文，例：充氩气、黑色结构胶")
+        self._r_new_text.returnPressed.connect(self._add_remark)
+        add_btn = QPushButton("新增话术")
+        set_btn_role(add_btn, "primary")
+        add_btn.clicked.connect(self._add_remark)
+        row.addWidget(self._r_new_process)
+        row.addWidget(self._r_new_text, stretch=1)
+        row.addWidget(add_btn)
+        av.addLayout(row)
+        tip = QLabel("新增的话术一律标「待确认」，在上表里选中后点「确认选中」才转正。")
+        tip.setProperty("class", "infoText")
+        tip.setWordWrap(True)
+        av.addWidget(tip)
+        v.addWidget(add_box)
+
         self._r_hint = QLabel("点「检索」加载话术库。")
         self._r_hint.setProperty("class", "infoText")
         v.addWidget(self._r_hint)
         return page
+
+    def _add_remark(self) -> None:
+        """把录入区的内容写进话术库。查重与工序校验在 bll 层，这里只管界面。"""
+        text = self._r_new_text.text().strip()
+        if not text:
+            self._r_hint.setText("话术正文是空的，没法入库。")
+            return
+        from bll.remarks.library import add_template
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._r_hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            created, said = add_template(
+                conn, str(self._r_new_process.currentData() or ""), text,
+                source_ref="词典页手工新增")
+        finally:
+            conn.close()
+        self._r_hint.setText(said)
+        if created:
+            self._r_new_text.clear()
+        # 不论新建还是命中已有，都刷新一次——让用户当场看到那一条在哪
+        self._r_keyword.setText(text[:12])
+        self.refresh_remarks()
 
     def refresh_remarks(self) -> None:
         try:

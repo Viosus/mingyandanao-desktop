@@ -270,28 +270,13 @@ def _kb_add(conn: sqlite3.Connection, args: dict) -> str:
 
 
 def _add_remark_template(conn: sqlite3.Connection, args: dict) -> str:
-    process = str(args.get("process") or "").strip()
-    text = str(args.get("text") or "").strip()
-    if not text:
-        return "参数缺失：text（话术正文）"
-    aliases = load_remark_slots().get("process_aliases") or {}
-    if process and process not in set(aliases.values()):
-        return f"process「{process}」不在工序名册里（可用：{'、'.join(sorted(set(aliases.values())))}）"
-    dup = conn.execute(
-        "SELECT id FROM remark_templates WHERE process = ? AND text = ?", (process, text)
-    ).fetchone()
-    if dup is not None:
-        conn.execute(
-            "UPDATE remark_templates SET seen_count = seen_count + 1,"
-            " updated_at = datetime('now', 'localtime') WHERE id = ?", (dup["id"],))
-        conn.commit()
-        return f"话术已存在（id={dup['id']}），出现次数 +1"
-    cur = conn.execute(
-        "INSERT INTO remark_templates(process, text, status) VALUES(?,?, 'pending')",
-        (process, text),
-    )
-    conn.commit()
-    return f"已入话术库（id={cur.lastrowid}，状态：待确认；词典页人工确认后转正）"
+    """新增话术。真正的逻辑在 `bll/remarks/library.py`——词典页的「新增话术」
+    按钮调的是同一个函数，口径只有一份（2026-08-29 提出去的，见该文件头部）。"""
+    from bll.remarks.library import add_template
+
+    _created, said = add_template(conn, str(args.get("process") or ""),
+                                  str(args.get("text") or ""), source_ref="AI 提议")
+    return said
 
 
 def _confirm_remark_template(conn: sqlite3.Connection, args: dict) -> str:

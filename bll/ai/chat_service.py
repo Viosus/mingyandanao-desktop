@@ -93,6 +93,29 @@ class ChatService:
         finally:
             conn.close()
 
+    def delete_session(self, session_id: int) -> str:
+        """删一个会话，连它的全部对话轮次一起（用户反馈第 2 条）。返回中文人话。
+
+        **必须同事务删两张表**：`chat_turns.session_id` 上既没有外键也没有
+        ON DELETE CASCADE（见 `bll/store/db.py`，全库都是靠列名约定连的），
+        只删 `chat_sessions` 会留下一堆永远读不到的孤儿轮次，越攒越多。
+        """
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT title FROM chat_sessions WHERE id = ?",
+                               (session_id,)).fetchone()
+            if row is None:
+                return "这个会话已经不在了。"
+            n = conn.execute("SELECT COUNT(*) FROM chat_turns WHERE session_id = ?",
+                             (session_id,)).fetchone()[0]
+            with conn:                      # 一个事务，中途出错整体回滚
+                conn.execute("DELETE FROM chat_turns WHERE session_id = ?", (session_id,))
+                conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
+            title = str(row["title"] or "新会话")
+            return f"已删除会话「{title}」，连同 {n} 条对话记录。"
+        finally:
+            conn.close()
+
     def list_sessions(self) -> list[dict]:
         conn = self._connect()
         try:
