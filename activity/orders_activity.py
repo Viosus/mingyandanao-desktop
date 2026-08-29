@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.hint_bar import HintBar
+from ui.widgets.table_menu import install_row_menu
 
 _COLUMNS = ("任务单号", "质量等级", "客户名称", "项目名称", "业务员", "制单日期", "交货日期", "数量", "面积㎡")
 
@@ -65,6 +66,16 @@ class OrdersActivity(PageActivity):
         mark_table(self._table)
         layout.addWidget(self._table, stretch=1)
 
+        # 右键菜单（用户反馈第 7 条）。「移动」在这一页尤其要紧：实测 380 张任务单
+        # 来自 77 个不同客户，而库里只有 1 个订单，365 张需要人工归属。
+        self._rows: list[dict] = []
+        self._menu = install_row_menu(
+            self._table, kind="task_sheet", label="任务单",
+            row_getter=lambda i: self._rows[i] if 0 <= i < len(self._rows) else None,
+            on_delete=self._delete_rows, on_move=self._move_rows,
+            on_result=self._hint_later)
+        self._menu.ask_ai.connect(self.ask_ai)
+
         self._bar = HintBar()
         self._bar.navigate.connect(self.navigate)      # 转给壳层去跳转
         layout.addWidget(self._bar)
@@ -83,15 +94,20 @@ class OrdersActivity(PageActivity):
             self._hint.setText(f"打不开数据库：{exc}")
             return
         try:
+            # id 必须带出来（2026-08-29）：右键菜单要靠主键回查所属文件、
+            # 批量移动也要靠它。原先只 SELECT 显示用的九列，行和库里的记录断了联系。
             rows = conn.execute(
-                "SELECT task_no, quality_grade, customer, project_name, salesman,"
-                " order_date, delivery_date, total_qty, total_area_m2"
+                "SELECT id, file_id, order_id, task_no, quality_grade, customer,"
+                " project_name, salesman, order_date, delivery_date,"
+                " total_qty, total_area_m2"
                 " FROM task_sheets ORDER BY task_no"
             ).fetchall()
             self._stats.setText(stores.order_stats_text(conn))
         finally:
             conn.close()
 
+        #: 行缓存：表格里第 r 行对应的库记录（右键菜单要用）
+        self._rows = [dict(r) for r in rows]
         self._table.setRowCount(len(rows))
         for r, row in enumerate(rows):
             values = (
@@ -113,6 +129,63 @@ class OrdersActivity(PageActivity):
                 "库里还没有单据。把料单、合同或任务单导进来，才能核对与报价。",
                 action="去接单页导入", page="chat", params={"focus": "import"})
         self._sync_price_permission()
+
+    # ---- 右键菜单的三个动作（用户反馈第 7 条） ----
+
+    def _hint_later(self, said: str) -> None:
+        self._hint.setText(said)
+
+    def _delete_rows(self, rows: list[dict]) -> str:
+        """从库里删任务单（连同明细）。**不动磁盘上的原始文件**。"""
+        from bll.store import db
+
+        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
+        if not ids:
+            return "选中的行没有带出主键，删不了。"
+        conn = db.connect()
+        try:
+            with conn:
+                conn.executemany("DELETE FROM task_lines WHERE task_sheet_id = ?",
+                                 [(i,) for i in ids])
+                conn.executemany("DELETE FROM task_sheets WHERE id = ?",
+                                 [(i,) for i in ids])
+        finally:
+            conn.close()
+        self.refresh()
+        self.notify_stage_changed()
+        return f"已从列表中删除 {len(ids)} 张任务单（磁盘上的原始文件没有动）。"
+
+    def _move_rows(self, rows: list[dict]) -> str:
+        """把选中的任务单归到某个订单。"""
+        from PySide6.QtWidgets import QInputDialog
+
+        from bll.store import db, links
+
+        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
+        if not ids:
+            return "选中的行没有带出主键，移不了。"
+        conn = db.connect()
+        try:
+            orders = links.orders_for_picker(conn)
+            if not orders:
+                return ("库里还没有订单，没法归属。先导入一份合同或料单建出订单，"
+                        "再回来移动。")
+            labels = ["（取消归属）"] + [
+                f"{o['customer'] or '未提供客户'} · {o['contract_no'] or '无合同号'}"
+                f" · {o['project_name'] or '未提供项目'}" for o in orders]
+            choice, ok = QInputDialog.getItem(
+                self, "移动到哪个订单", f"把选中的 {len(ids)} 张任务单归到：",
+                labels, 0, False)
+            if not ok:
+                return ""
+            i = labels.index(choice)
+            order_id = None if i == 0 else int(orders[i - 1]["id"])
+            said = links.move_task_sheets(conn, ids, order_id)
+        finally:
+            conn.close()
+        self.refresh()
+        self.notify_stage_changed()
+        return said
 
     # ---- 定位（AI 跳转与阶段条都走这里） ----
 

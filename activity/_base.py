@@ -33,6 +33,9 @@ class PageActivity(QWidget):
     navigate = Signal(str, object)
     #: 页面 → 壳层：本页做了会影响阶段完成度的事，请重算
     stage_changed = Signal()
+    #: 页面 → 壳层：把一句话填进对话输入框（**不自动发送**，发不发由用户决定）。
+    #: 表格右键菜单的「问 AI」走这条（用户反馈第 7 条）。
+    ask_ai = Signal(str)
 
     page_key: str = ""
     theme_key: str = "order"

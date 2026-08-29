@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from bll.pricing.engine import RULE_KINDS, rule_kind_zh
 from bll.widgets.theme import T
+from ui.widgets.table_menu import install_row_menu
 from ui.styles.loader import (
     mark_panel,
     mark_table,
@@ -249,6 +250,13 @@ class PricingActivity(PageActivity):
         self._quote_table.horizontalHeader().setStretchLastSection(True)
         self._quote_table.itemSelectionChanged.connect(self._show_explain)
         mark_table(self._quote_table)
+        # 右键菜单（用户反馈第 7 条）
+        self._quote_rows: list[dict] = []
+        _menu = install_row_menu(
+            self._quote_table, kind="quote_line", label="报价行",
+            row_getter=lambda i: (self._quote_rows[i]
+                                  if 0 <= i < len(self._quote_rows) else None))
+        _menu.ask_ai.connect(self.ask_ai)
         split.addWidget(self._quote_table)
 
         explain_host = QFrame()
@@ -317,6 +325,10 @@ class PricingActivity(PageActivity):
             self._quote_summary.setText("")
             return
 
+        # 行缓存：报价行的右键要能回查这一片玻璃来自哪份料单文件
+        self._quote_rows = [
+            {"id": getattr(ln, "id", None), "glass_no": ln.glass_no,
+             "product_config": ln.product_config} for ln in quote.lines]
         self._quote_table.setRowCount(len(quote.lines))
         for r, ln in enumerate(quote.lines):
             values = (
@@ -428,6 +440,13 @@ class PricingActivity(PageActivity):
         self._items_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._items_table.horizontalHeader().setStretchLastSection(True)
         mark_table(self._items_table)
+        # 右键菜单（用户反馈第 7 条）
+        self._item_rows: list[dict] = []
+        _menu = install_row_menu(
+            self._items_table, kind="price_item", label="价目行",
+            row_getter=lambda i: (self._item_rows[i]
+                                  if 0 <= i < len(self._item_rows) else None))
+        _menu.ask_ai.connect(self.ask_ai)
         col.addWidget(self._items_table, stretch=1)
 
         note = QLabel(
@@ -446,6 +465,7 @@ class PricingActivity(PageActivity):
             "SELECT id, product_config, config_pattern, thickness_mm, area_min_m2,"
             " area_max_m2, unit_price, min_charge_m2 FROM price_items"
             " WHERE price_book_id = ? ORDER BY id", (self._book_id,))]
+        self._item_rows = rows
         self._items_table.setRowCount(len(rows))
         for r, row in enumerate(rows):
             for c, key in enumerate(("id", "product_config", "config_pattern",
@@ -537,6 +557,13 @@ class PricingActivity(PageActivity):
         self._rules_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._rules_table.horizontalHeader().setStretchLastSection(True)
         mark_table(self._rules_table)
+        # 右键菜单（用户反馈第 7 条）
+        self._rule_rows: list[dict] = []
+        _menu = install_row_menu(
+            self._rules_table, kind="price_rule", label="加价规则",
+            row_getter=lambda i: (self._rule_rows[i]
+                                  if 0 <= i < len(self._rule_rows) else None))
+        _menu.ask_ai.connect(self.ask_ai)
         col.addWidget(self._rules_table, stretch=1)
 
         note = QLabel(
@@ -556,6 +583,7 @@ class PricingActivity(PageActivity):
         rows = [dict(r) for r in conn.execute(
             "SELECT id, name, kind, amount, condition_json FROM price_rules"
             " WHERE price_book_id = ? ORDER BY seq, id", (self._book_id,))]
+        self._rule_rows = rows
         self._rules_table.setRowCount(len(rows))
         for r, row in enumerate(rows):
             try:

@@ -27,6 +27,7 @@ from PySide6.QtCore import Qt
 
 from activity._base import PageActivity
 from ui.styles.loader import apply_message_box_style, mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.table_menu import install_row_menu
 
 _KIND_ZH = {"note": "罕见情况", "action": "常用功能"}
 
@@ -71,6 +72,14 @@ class KbActivity(PageActivity):
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.itemSelectionChanged.connect(self._on_select)
         mark_table(self._table)
+        # 右键菜单（用户反馈第 7 条）。记录库条目是人自己写的，不属于任何文件，
+        # 「打开所属文件」会置灰并说明原因。
+        self._rows: list[dict] = []
+        self._menu = install_row_menu(
+            self._table, kind="kb_entry", label="记录",
+            row_getter=lambda i: self._rows[i] if 0 <= i < len(self._rows) else None,
+            on_delete=self._menu_delete, on_result=lambda t: self._hint.setText(t))
+        self._menu.ask_ai.connect(self.ask_ai)
         splitter.addWidget(self._table)
 
         editor = QWidget()
@@ -201,6 +210,23 @@ class KbActivity(PageActivity):
             conn.close()
         self._clear_editor()
         self.refresh()
+
+    def _menu_delete(self, rows: list[dict]) -> str:
+        """右键删除（确认框由菜单负责弹，这里只管落库）。"""
+        from bll.store import db
+
+        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
+        if not ids:
+            return "选中的行没有带出主键，删不了。"
+        conn = db.connect()
+        try:
+            conn.executemany("DELETE FROM kb_entries WHERE id=?", [(i,) for i in ids])
+            conn.commit()
+        finally:
+            conn.close()
+        self._clear_editor()
+        self.refresh()
+        return f"已删除 {len(ids)} 条记录。"
 
     def _delete_selected(self) -> None:
         model = self._table.selectionModel()

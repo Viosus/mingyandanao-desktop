@@ -1,0 +1,238 @@
+"""表格行的右键菜单（用户反馈第 7 条）。
+
+原话：「需要在每一个功能界面做到右键某信息可以有选项打开其所属的文件，
+右键还需要包括从列表中删除、全选、移动、问 ai 选项」。
+
+九张表各写一遍菜单是不可维护的，所以集中在这里：页面只提供**数据与回调**，
+菜单的组织、置灰、文案由本模块统一负责。
+
+几条口径：
+
+1. **查不到文件就置灰并说清原因，不静默**（铁律 3）。归一词典、话术库这类条目
+   本来就不属于任何文件，菜单里明说「记录库条目是你自己写的，不属于某一份文件」，
+   而不是给一个点了没反应的菜单项。文件找不着、只剩归档副本，也都如实写进提示。
+2. **删除必须确认**，文案写清删的是什么、几条、可不可恢复。
+3. **「移动」= 把选中的单据归到某个订单**。这不是随口加的功能：实测 380 张任务单
+   来自 77 个不同客户而库里只有 1 个订单，自动回填只认得出 15 张，
+   **剩下 365 张只能人工归属**——这就是用户为什么把「全选」和「移动」放在一起说，
+   它们是一套批量操作。
+4. **「问 AI」只填输入框不发送**（人在环，与阶段底栏的「问 AI」同一口径）。
+5. 菜单项一律纯中文、无图形记号（铁律 5，有测试扫）。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import QMenu, QMessageBox, QTableWidget
+
+from ui.styles.loader import apply_message_box_style
+
+
+class RowMenu(QObject):
+    """挂在一张表上的右键菜单。用 `install_row_menu()` 建，别直接 new。"""
+
+    #: 请求把一句话填进对话输入框
+    ask_ai = Signal(str)
+
+    def __init__(self, table: QTableWidget, *, kind: str,
+                 row_getter: Callable[[int], dict | None],
+                 label: str = "记录",
+                 on_delete: Callable[[list[dict]], str] | None = None,
+                 on_move: Callable[[list[dict]], str] | None = None,
+                 on_ask: Callable[[list[dict]], str] | None = None,
+                 on_result: Callable[[str], None] | None = None,
+                 extra: Callable[[QMenu, list[dict]], None] | None = None) -> None:
+        super().__init__(table)
+        self._table = table
+        self._kind = kind
+        self._row_getter = row_getter
+        self._label = label
+        self._on_delete = on_delete
+        self._on_move = on_move
+        self._on_ask = on_ask
+        self._on_result = on_result
+        self._extra = extra
+
+        table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        table.customContextMenuRequested.connect(self._show)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
+
+    # ---------------------------------------------------------------- 选中行
+
+    def selected_rows(self) -> list[dict]:
+        """选中的那些行（按表里的顺序）。取不到行缓存的行跳过。"""
+        out = []
+        for index in sorted({i.row() for i in self._table.selectedIndexes()}):
+            row = self._row_getter(index)
+            if row:
+                out.append(row)
+        return out
+
+    # ---------------------------------------------------------------- 菜单
+
+    def _show(self, pos) -> None:
+        index = self._table.indexAt(pos)
+        if index.isValid() and not self._table.selectionModel().isSelected(index):
+            self._table.selectRow(index.row())      # 右键未选中的行 = 先选它
+        rows = self.selected_rows()
+
+        menu = QMenu(self._table)
+        self._add_file_actions(menu, rows)
+        menu.addSeparator()
+
+        act_all = menu.addAction("全选", self._table.selectAll)
+        act_all.setEnabled(self._table.rowCount() > 0)
+
+        if self._on_move is not None:
+            act = menu.addAction(f"移动这 {len(rows)} 条…" if len(rows) > 1 else "移动…",
+                                 lambda: self._run(self._on_move, rows))
+            act.setEnabled(bool(rows))
+        if self._on_delete is not None:
+            act = menu.addAction(
+                f"从列表中删除（{len(rows)} 条）" if len(rows) > 1 else "从列表中删除",
+                lambda: self._delete(rows))
+            act.setEnabled(bool(rows))
+
+        menu.addSeparator()
+        act_ask = menu.addAction("问 AI", lambda: self._ask(rows))
+        act_ask.setEnabled(bool(rows))
+        act_ask.setToolTip("把这几条的信息填进对话输入框，发不发由你决定")
+
+        if self._extra is not None:
+            self._extra(menu, rows)
+
+        menu.exec(self._table.viewport().mapToGlobal(pos))
+
+    def _add_file_actions(self, menu: QMenu, rows: list[dict]) -> None:
+        """「打开所属文件」三兄弟。查不到就置灰 + tooltip 写原因。"""
+        from bll.store import links
+
+        ref = None
+        why = ""
+        if not rows:
+            why = "先选中一行"
+        elif len(rows) > 1:
+            why = "一次只能打开一份文件，请只选一行"
+        else:
+            try:
+                from bll.store import db
+
+                conn = db.connect()
+                try:
+                    ref = links.resolve_file(conn, self._kind, rows[0])
+                finally:
+                    conn.close()
+            except OSError as exc:
+                why = f"打不开数据库：{exc}"
+            else:
+                why = ref.why_not
+
+        ok = ref is not None and ref.ok
+        for text, handler in (
+            ("打开所属文件", lambda: self._open(ref, "file")),
+            ("打开所在文件夹", lambda: self._open(ref, "folder")),
+        ):
+            act = menu.addAction(text, handler)
+            act.setEnabled(ok)
+            if not ok:
+                act.setToolTip(why or "这一条找不到对应的文件")
+
+        # 图纸才有「用 CAD 打开」（用户反馈第 12 条）
+        if ok and ref is not None:
+            from pathlib import Path
+
+            from bll.files_open import CAD_SUFFIXES, best_path
+
+            path, _note = best_path({"src_path": ref.src_path,
+                                     "archive_path": ref.archive_path})
+            if path and Path(path).suffix.lower() in CAD_SUFFIXES:
+                menu.addAction("用 CAD 打开", lambda: self._open(ref, "cad"))
+
+    # ---------------------------------------------------------------- 动作
+
+    def _open(self, ref, how: str) -> None:
+        from bll.files_open import best_path, open_file, open_in_cad, reveal_in_explorer
+
+        if ref is None:
+            self._say("这一条没有关联到任何文件。")
+            return
+        path, note = best_path({"src_path": ref.src_path,
+                                "archive_path": ref.archive_path})
+        if not path:
+            self._say(note or "文件已经不在了。")
+            return
+        opener = {"file": open_file, "folder": reveal_in_explorer,
+                  "cad": open_in_cad}[how]
+        _ok, said = opener(path)
+        self._say(f"{note}{said}" if note else said)
+
+    def _delete(self, rows: list[dict]) -> None:
+        if not rows or self._on_delete is None:
+            return
+        box = QMessageBox(self._table)
+        box.setWindowTitle("确认删除")
+        box.setText(f"从列表中删除选中的 {len(rows)} 条{self._label}？"
+                    f"{chr(10)}只删库里的记录，不会动磁盘上的原始文件。"
+                    f"{chr(10)}删除后不可恢复。")
+        box.setStandardButtons(QMessageBox.StandardButton.Cancel
+                               | QMessageBox.StandardButton.Ok)
+        box.button(QMessageBox.StandardButton.Ok).setText("删除")
+        box.button(QMessageBox.StandardButton.Cancel).setText("取消")
+        apply_message_box_style(box)
+        if box.exec() != QMessageBox.StandardButton.Ok:
+            return
+        self._run(self._on_delete, rows)
+
+    def _ask(self, rows: list[dict]) -> None:
+        if not rows:
+            return
+        if self._on_ask is not None:
+            text = self._on_ask(rows)
+        else:
+            text = _default_question(self._label, rows)
+        if text:
+            self.ask_ai.emit(text)
+
+    def _run(self, handler, rows: list[dict]) -> None:
+        try:
+            said = handler(rows)
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[table_menu] 动作失败: {exc!r}", file=sys.stderr, flush=True)
+            said = "这个操作没做成，请重试；若反复出现请联系管理员。"
+        self._say(said)
+
+    def _say(self, said: str) -> None:
+        if said and self._on_result is not None:
+            self._on_result(said)
+
+
+def _default_question(label: str, rows: list[dict]) -> str:
+    """没给 `on_ask` 时的兜底问句：把能认出的标识列出来，认不出就说几条。
+
+    **不编内容**——只用行里真有的字段，一个字都不猜（铁律 3）。
+    """
+    keys = ("task_no", "glass_no", "drawing_no", "contract_no", "rule_id",
+            "title", "name", "text")
+    marks = []
+    for row in rows[:5]:
+        for key in keys:
+            value = str(row.get(key) or "").strip()
+            if value:
+                marks.append(value)
+                break
+    if not marks:
+        return f"选中的这 {len(rows)} 条{label}，帮我看看有没有问题？"
+    tail = "、".join(marks) + ("等" if len(rows) > len(marks) else "")
+    return f"关于{label}{tail}，帮我看看有没有问题？"
+
+
+def install_row_menu(table: QTableWidget, *, kind: str,
+                     row_getter: Callable[[int], dict | None],
+                     **kwargs) -> RowMenu:
+    """给一张表装上右键菜单。返回菜单对象（接它的 `ask_ai` 信号）。"""
+    return RowMenu(table, kind=kind, row_getter=row_getter, **kwargs)

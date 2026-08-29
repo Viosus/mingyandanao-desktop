@@ -1,12 +1,19 @@
 """核对页：展示最近一次核对运行的发现列表（violations 如实列出，不遮不掩）。
 
-M1 版：读库展示；重跑核对走 tools/import_samples.py 或 M2 的对话 run_check 工具。
+两条 2026-08-29 按用户反馈补的（第 4、9 条）：
+- **规则列显示中文名**。用户原话：「规则的名字不是中文实在难懂」。中文名与一句话
+  说明在 `bll/check/rules.py` 的 `RULE_TITLES`/`RULE_DESCS`，原始 `rule_id`
+  存在单元格的 UserRole 里供筛选与追溯——**给人看中文，给机器看 id**。
+- **右键能打开出问题的那份文件**（第 4 条）。靠 `check_findings.file_id`；
+  老数据没这一列的值时降级到订单级并**说清「没记录具体是哪一份」**，
+  不假装打开了正确的那份。
 """
 
 from __future__ import annotations
 
 import json
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -19,6 +26,7 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.hint_bar import HintBar
+from ui.widgets.table_menu import install_row_menu
 
 _COLUMNS = ("级别", "规则", "位置", "说明", "期望", "实际")
 _SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "说明"}
@@ -70,6 +78,14 @@ class CheckActivity(PageActivity):
         mark_table(self._table)
         layout.addWidget(self._table, stretch=1)
 
+        # 右键打开出问题的那份文件（用户反馈第 4 条）
+        self._rows: list[dict] = []
+        self._menu = install_row_menu(
+            self._table, kind="check_finding", label="核对发现",
+            row_getter=lambda i: self._rows[i] if 0 <= i < len(self._rows) else None,
+            on_ask=self._ask_about, on_result=lambda s: self._hint.setText(s))
+        self._menu.ask_ai.connect(self.ask_ai)
+
         self._bar = HintBar()
         self._bar.navigate.connect(self.navigate)
         layout.addWidget(self._bar)
@@ -101,7 +117,8 @@ class CheckActivity(PageActivity):
                 self._severities = []
                 return
             findings = conn.execute(
-                "SELECT severity, rule_id, where_text, message, expected, actual"
+                "SELECT id, file_id, severity, rule_id, where_text, message,"
+                " expected, actual"
                 " FROM check_findings WHERE check_run_id = ?"
                 " ORDER BY CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, id",
                 (run["id"],),
@@ -109,23 +126,53 @@ class CheckActivity(PageActivity):
         finally:
             conn.close()
 
+        from bll.check.rules import rule_desc, rule_title
+
         rules = json.loads(run["checked_rules_json"] or "[]")
         verdict = "通过" if run["passed"] else "未通过"
-        self._summary.setText(f"{run['started_at']} · 核对 {len(rules)} 条规则 · {verdict}")
+        # 汇总行也把规则名翻成中文列出来（第 9 条：不知道触发了什么规则）
+        names = "、".join(rule_title(r) for r in rules[:6])
+        more = f" 等 {len(rules)} 条" if len(rules) > 6 else ""
+        self._summary.setText(
+            f"{run['started_at']} · 核对 {len(rules)} 条规则 · {verdict}")
+        self._summary.setToolTip(f"这一次查了：{names}{more}" if names else "")
+
+        self._rows = [dict(f) for f in findings]
         self._table.setRowCount(len(findings))
         for r, row in enumerate(findings):
+            rid = str(row["rule_id"] or "")
             values = (
                 _SEVERITY_ZH.get(row["severity"], row["severity"]),
-                row["rule_id"], row["where_text"], row["message"],
+                rule_title(rid), row["where_text"], row["message"],
                 row["expected"], row["actual"],
             )
             for c, value in enumerate(values):
-                self._table.setItem(r, c, QTableWidgetItem(str(value)))
+                item = QTableWidgetItem(str(value))
+                if c == 1:
+                    # 中文给人看，原 id 留在数据里供筛选与追溯
+                    item.setData(Qt.ItemDataRole.UserRole, rid)
+                    desc = rule_desc(rid)
+                    item.setToolTip(f"{desc}（规则 {rid}）" if desc else f"规则 {rid}")
+                self._table.setItem(r, c, item)
         self._table.resizeColumnsToContents()
         self._hint.setText(run["summary"] or (f"共 {len(findings)} 条发现。" if findings else "全部规则通过，无发现。"))
         self._severities = [row["severity"] for row in findings]
         if self._filter:
             self._apply_filter()
+
+    def _ask_about(self, rows: list[dict]) -> str:
+        """「问 AI」的问句：用中文规则名，别把英文 id 甩给用户看。"""
+        from bll.check.rules import rule_title
+
+        names = []
+        for row in rows[:3]:
+            name = rule_title(str(row.get("rule_id") or ""))
+            if name and name not in names:
+                names.append(name)
+        where = str(rows[0].get("where_text") or "").strip()
+        head = "、".join(names) or "这几条核对发现"
+        tail = f"（位置：{where}）" if where else ""
+        return f"核对里的「{head}」{tail}是什么意思？我该怎么处理？"
 
     # ---- 定位（AI 跳转与阶段条都走这里） ----
 

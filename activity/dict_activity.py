@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from ui.styles.loader import apply_message_box_style, mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.table_menu import install_row_menu
 
 _STATUS_ZH = {"seed": "种子", "pending": "待确认", "confirmed": "已确认"}
 
@@ -155,6 +156,15 @@ class DictActivity(PageActivity):
         self._r_table.horizontalHeader().setStretchLastSection(True)
         self._r_table.itemSelectionChanged.connect(self._show_slots)
         mark_table(self._r_table)
+        # 右键菜单（用户反馈第 7 条）。话术条目**本来就不属于任何文件**，
+        # 「打开所属文件」会自动置灰并把原因写进 tooltip（见 links.NO_FILE_KINDS）。
+        self._r_rows: list[dict] = []
+        self._r_menu = install_row_menu(
+            self._r_table, kind="remark_template", label="话术",
+            row_getter=lambda i: self._r_rows[i] if 0 <= i < len(self._r_rows) else None,
+            on_delete=self._menu_delete_remarks,
+            on_result=lambda t: self._r_hint.setText(t))
+        self._r_menu.ask_ai.connect(self.ask_ai)
         v.addWidget(self._r_table, stretch=1)
 
         self._r_slots = QLabel("选中一行可查看抽取出的参数槽位。")
@@ -197,6 +207,20 @@ class DictActivity(PageActivity):
         self._r_hint.setProperty("class", "infoText")
         v.addWidget(self._r_hint)
         return page
+
+    def _menu_delete_remarks(self, rows: list[dict]) -> str:
+        """右键删除选中的话术（确认框由菜单负责弹）。"""
+        from bll.remarks.library import delete_templates
+        from bll.store import db
+
+        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
+        conn = db.connect()
+        try:
+            said = delete_templates(conn, ids)
+        finally:
+            conn.close()
+        self.refresh_remarks()
+        return said
 
     def _add_remark(self) -> None:
         """把录入区的内容写进话术库。查重与工序校验在 bll 层，这里只管界面。"""
@@ -358,6 +382,12 @@ class DictActivity(PageActivity):
         self._d_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._d_table.horizontalHeader().setStretchLastSection(True)
         mark_table(self._d_table)
+        self._d_rows: list[dict] = []
+        self._d_menu = install_row_menu(
+            self._d_table, kind="normalize_dict", label="归一映射",
+            row_getter=lambda i: self._d_rows[i] if 0 <= i < len(self._d_rows) else None,
+            on_result=lambda t: self._d_hint.setText(t))
+        self._d_menu.ask_ai.connect(self.ask_ai)
         v.addWidget(self._d_table, stretch=1)
 
         self._d_hint = QLabel("同物异名的归一映射：解析与核对时按此表把变体折到标准名。")

@@ -574,3 +574,55 @@ RULES: dict[str, Callable[["CheckContext", dict], list[CheckFinding]]] = {
     "drawing-ref": check_drawing_ref,
     "qty-reconcile": check_qty_reconcile,
 }
+
+
+# ---------------------------------------------------------------- 规则的中文名
+
+#: 规则 id → 中文名。用户反馈第 9 条原话：「规则的名字不是中文实在难懂」。
+#: 界面上给人看的一律是这里的中文名，`rule_id` 只留在数据里供筛选与追溯。
+#: 范式照抄 `bll/pricing/engine.py` 的 `rule_kind_zh()`：**认不出的 id 原样返回，
+#: 绝不编一个好听的名字**——那会让人以为系统认识这条规则（铁律 3）。
+RULE_TITLES: dict[str, str] = {
+    "rescale-gate": "复尺闸门",
+    "area-formula": "面积算得平不平",
+    "perimeter-formula": "周长算得平不平",
+    "contract-vs-material": "合同与料单对账",
+    "flow-remark-consistency": "工序与备注对不对得上",
+    "config-flow-consistency": "玻璃配置与工序对不对得上",
+    "packaging-consistency": "包装说明闭环",
+    "incoming-material": "来料裁剪",
+    "drawing-ref": "图号闭环",
+    "qty-reconcile": "片数对账",
+}
+
+#: 一句话说清这条规则在查什么（界面上做 tooltip）。
+RULE_DESCS: dict[str, str] = {
+    "rescale-gate": "料单备注里写了「待现场复尺」这类闸门条件，没复尺就不能下生产。",
+    "area-formula": "拿宽×高÷1e6 重算单件面积、再乘数量对总面积，算不平就是抄错了数。",
+    "perimeter-formula": "拿 2×(宽+高)÷1000 重算周长，对不上说明尺寸或周长有一个是错的。",
+    "contract-vs-material": "合同里每个价档的面积，应该等于料单里按同一单价分组汇总的面积。",
+    "flow-remark-consistency": "有中空工序就该有「中空：」的备注，反过来也一样——"
+                               "备注和工序是同一件事的两种写法。",
+    "config-flow-consistency": "玻璃配置里有夹层就该有夹层工序，有空气层就该有中空工序。",
+    "packaging-consistency": "包装备注里写的箱数、块数要和明细对得上。",
+    "incoming-material": "客户带料的单子，切割工序的写法与常规单不同，单独查一遍。",
+    "drawing-ref": "料单上写的加工图号，要能在图纸里找到对应的那张图。",
+    "qty-reconcile": "各表片数之和要等于总计行写的片数。",
+}
+
+
+def rule_title(rule_id: str, *, config: dict | None = None) -> str:
+    """规则的中文名。`config` 里写了 `title:` 就用它（现场可改），否则用内置名册。
+
+    **内置中文名恒有兜底**——配置坏了也不该让界面倒回一串英文 id。
+    """
+    if config:
+        custom = str((config.get(rule_id) or {}).get("title") or "").strip()
+        if custom:
+            return custom
+    return RULE_TITLES.get(rule_id, rule_id)
+
+
+def rule_desc(rule_id: str) -> str:
+    """一句话说清这条规则在查什么。没写的返回空串，不硬凑。"""
+    return RULE_DESCS.get(rule_id, "")

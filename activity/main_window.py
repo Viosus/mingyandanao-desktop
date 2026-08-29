@@ -133,6 +133,8 @@ class MainWindow(QMainWindow):
             # 页面 → 壳层的反向通道（页面之间不互相持有引用）
             page.navigate.connect(self._on_page_navigate)
             page.stage_changed.connect(self._on_stage_changed)
+            # 表格右键的「问 AI」（用户反馈第 7 条）：填进输入框，不自动发送
+            page.ask_ai.connect(self._ask_ai)
 
         # 跳转历史（供「返回」用；上限防无限增长）
         self._history: list[tuple[str, dict | None]] = []

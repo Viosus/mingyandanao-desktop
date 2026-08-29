@@ -121,7 +121,9 @@ def link_drawing_nos(conn: sqlite3.Connection, drawing_nos: list[str]) -> list[D
     links: list[DrawingLink] = []
     for no in drawing_nos:
         mat = [dict(r) for r in conn.execute(
-            "SELECT ml.sheet_name, ml.glass_no, ml.product_config, ml.width_mm, ml.height_mm,"
+            # id 要带出来：图纸页的右键菜单靠它回查这一行属于哪份文件（2026-08-29）
+            "SELECT ml.id, ml.sheet_name, ml.glass_no, ml.product_config,"
+            " ml.width_mm, ml.height_mm,"
             " ml.qty, ml.drawing_no, ml.frame_drawing_no"
             " FROM material_lines ml"
             " WHERE ml.drawing_no = ? OR ml.frame_drawing_no = ?"
@@ -129,7 +131,8 @@ def link_drawing_nos(conn: sqlite3.Connection, drawing_nos: list[str]) -> list[D
             (no, no),
         )]
         task = [dict(r) for r in conn.execute(
-            "SELECT ts.task_no, ts.customer, ts.project_name, tl.glass_no, tl.width_mm,"
+            "SELECT tl.id, ts.id AS task_sheet_id, ts.task_no, ts.customer,"
+            " ts.project_name, tl.glass_no, tl.width_mm,"
             " tl.height_mm, tl.qty, tl.process_req"
             " FROM task_lines tl JOIN task_sheets ts ON ts.id = tl.task_sheet_id"
             " WHERE tl.process_req LIKE ?"

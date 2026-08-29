@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from ui.widgets.hint_bar import HintBar
+from ui.widgets.table_menu import install_row_menu
 from ui.styles.loader import (
     apply_message_box_style,
     mark_panel,
@@ -96,6 +97,15 @@ class DwgActivity(PageActivity):
         set_btn_role(open_btn, "primary")
         open_btn.clicked.connect(self._pick_file)
         head.addWidget(open_btn)
+        # 用 CAD 打开当前这张图（用户反馈第 12 条）。没开图时禁用并说明原因，
+        # 不给一个点了没反应的按钮。
+        self._cad_btn = QPushButton("用 CAD 打开")
+        set_btn_role(self._cad_btn, "ghost")
+        self._cad_btn.setEnabled(False)
+        self._cad_btn.setToolTip("先打开一张 DWG 或 DXF 图纸")
+        self._cad_btn.clicked.connect(self._open_in_cad)
+        head.addWidget(self._cad_btn)
+
         gen_btn = QPushButton("生成编号图")
         set_btn_role(gen_btn, "ghost")
         gen_btn.clicked.connect(self._generate_numbering)
@@ -137,6 +147,13 @@ class DwgActivity(PageActivity):
         self._link_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._link_table.horizontalHeader().setStretchLastSection(True)
         mark_table(self._link_table)
+        # 右键：打开这一行所属的单据文件（用户反馈第 7 条）
+        self._link_rows: list[dict] = []
+        self._link_menu = install_row_menu(
+            self._link_table, kind="material_line", label="关联单据行",
+            row_getter=self._link_row,
+            on_result=lambda s: self._link_hint.setText(s))
+        self._link_menu.ask_ai.connect(self.ask_ai)
         rv.addWidget(self._link_table, stretch=1)
         self._link_hint = QLabel("")
         self._link_hint.setProperty("class", "infoText")
@@ -241,6 +258,7 @@ class DwgActivity(PageActivity):
             self._hint.setText(error or "读取失败")
             return
         self._doc = doc
+        self._sync_cad_btn()
 
         bits = [f"文件：{Path(doc.path).name}",
                 self._FMT_ZH.get(doc.fmt, doc.fmt)]
@@ -294,19 +312,60 @@ class DwgActivity(PageActivity):
             conn.close()
 
         rows: list[tuple] = []
+        # 行缓存：右键菜单要靠它回查所属文件（料单行与任务单行来自不同的表，
+        # 所以每行记下自己的 kind）
+        self._link_rows: list[dict] = []
         for link in links:
             for m in link.material_lines:
                 rows.append((link.drawing_no, "料单", m["glass_no"],
                              _fmt(m["width_mm"]), _fmt(m["height_mm"]), m["sheet_name"]))
+                self._link_rows.append({**m, "_kind": "material_line",
+                                        "drawing_no": link.drawing_no})
             for t in link.task_lines:
                 rows.append((link.drawing_no, "任务单", t["glass_no"],
                              _fmt(t["width_mm"]), _fmt(t["height_mm"]), t["task_no"]))
+                self._link_rows.append({**t, "id": t.get("task_sheet_id"),
+                                        "_kind": "task_sheet",
+                                        "drawing_no": link.drawing_no})
         self._link_table.setRowCount(len(rows))
         for i, row in enumerate(rows):
             for c, value in enumerate(row):
                 self._link_table.setItem(i, c, QTableWidgetItem(str(value)))
         self._link_table.resizeColumnsToContents()
         self._link_hint.setText(summarize_links(links))
+
+    def _link_row(self, i: int) -> dict | None:
+        """关联表的行缓存。同一张表里混着料单行与任务单行，各自的 kind 不同，
+        所以顺手把 kind 写回菜单——不然料单行会被当成任务单去回查。"""
+        if not (0 <= i < len(self._link_rows)):
+            return None
+        row = self._link_rows[i]
+        self._link_menu._kind = row.get("_kind", "material_line")   # noqa: SLF001
+        return row
+
+    # ---- 用 CAD 打开（用户反馈第 12 条） ----
+
+    def _sync_cad_btn(self) -> None:
+        from bll.files_open import CAD_SUFFIXES
+
+        path = Path(getattr(self._doc, "path", "") or "")
+        can = bool(str(path)) and path.suffix.lower() in CAD_SUFFIXES
+        self._cad_btn.setEnabled(can)
+        self._cad_btn.setToolTip(
+            f"在 CAD 里打开 {path.name}" if can
+            else (f"{path.suffix} 不是 CAD 图纸，用不了 CAD 打开"
+                  if str(path) else "先打开一张 DWG 或 DXF 图纸"))
+
+    def _open_in_cad(self) -> None:
+        """把当前这张图交给 CAD。三级降级见 `bll/files_open.open_in_cad`。"""
+        from bll.files_open import open_in_cad
+
+        path = str(getattr(self._doc, "path", "") or "")
+        if not path:
+            self._hint.setText("还没有打开图纸。")
+            return
+        _ok, said = open_in_cad(path)
+        self._hint.setText(said)
 
     # ---- 生成编号图 ----
 
