@@ -270,10 +270,27 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
                         _order_no_of(conn, order_id))
     conn.commit()
 
+    # 备注在这里才真正「接住」（用户反馈第 19、1 条）：拆槽位回填 + 给话术库播种。
+    # 以前这两步只有 CLI 调过，所以 remark_slots_json 是死列、话术库是空表。
+    remarks_note = _backfill_remarks(conn)
+
     return ImportResult(
-        True, fid, f"{src.name}：已入库生产任务单 {len(sheets)} 张。",
+        True, fid, f"{src.name}：已入库生产任务单 {len(sheets)} 张。{remarks_note}",
         fmt=fmt, doc_kind="task_sheet", order_id=order_id, parsed=True,
         archived_to=archived)
+
+
+def _backfill_remarks(conn) -> str:
+    """备注槽位回填 + 话术库播种。出错不许拖垮导入本身——档案已经入库了。"""
+    from bll.remarks.backfill import backfill_all
+
+    try:
+        return backfill_all(conn)
+    except sqlite3.Error as exc:
+        import sys
+
+        print(f"[import] 备注回填失败: {exc!r}", file=sys.stderr, flush=True)
+        return "（备注槽位与话术库这一步没跑成，可在设置页手动重跑。）"
 
 
 # ---------------------------------------------------------------- 小工具

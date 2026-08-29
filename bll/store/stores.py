@@ -116,10 +116,16 @@ def save_material_list(
         ).fetchall():
             conn.execute("DELETE FROM material_lines WHERE material_list_id = ?", (row["id"],))
             conn.execute("DELETE FROM material_lists WHERE id = ?", (row["id"],))
+    # 表尾备注按**工作表分组**存（2026-08-29 补，用户反馈第 19 条）：
+    # 「待现场复尺、尺寸无误后方可下单!」这类是**下生产的闸门条件**，
+    # 之前解析出来只在内存里给核对规则用过，入库那一步直接丢掉，导出自然是空的。
+    # 存成 {工作表名: [备注…]} 而不是拍平的一串——导出时要写回各自那张表的表尾。
+    notes = {s.sheet_name: list(s.notes) for s in ml.sheets if s.notes}
     cur = conn.execute(
-        "INSERT INTO material_lists(order_id, file_id, project_name, has_price, sheet_count)"
-        " VALUES(?,?,?,?,?)",
-        (order_id, file_id, ml.project_name, 1 if ml.has_price else 0, len(ml.sheets)),
+        "INSERT INTO material_lists(order_id, file_id, project_name, has_price,"
+        " sheet_count, notes_json) VALUES(?,?,?,?,?,?)",
+        (order_id, file_id, ml.project_name, 1 if ml.has_price else 0, len(ml.sheets),
+         json.dumps(notes, ensure_ascii=False) if notes else ""),
     )
     list_id = int(cur.lastrowid)
     for sheet in ml.sheets:

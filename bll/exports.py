@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -108,7 +109,41 @@ def export_material_list(
     kind = "料单带单价" if with_price else "提料单-分单"
     if out_path is None:
         out_path = export_root() / f"{kind}_{_stamp()}.xlsx"
-    return _write_sheets(rows, columns, Path(out_path), title=kind)
+    return _write_sheets(rows, columns, Path(out_path), title=kind,
+                         footers=material_notes(conn, material_list_id))
+
+
+def material_notes(conn: sqlite3.Connection,
+                   material_list_id: int | None = None) -> dict[str, list[str]]:
+    """取料单的**表尾备注**，按工作表分组。
+
+    为什么单独一个函数（用户反馈第 19 条）：表尾备注里有
+    「待现场复尺、尺寸无误后方可下单!」这种**下生产的闸门条件**，
+    真实的提料分单就把它印在每张表的表尾。导出漏了它，车间就看不到。
+    逐行的 `remark` 列是另一回事（源文件里本来就大多为空，不编）。
+    """
+    sql = "SELECT notes_json FROM material_lists"
+    params: list = []
+    if material_list_id is not None:
+        sql += " WHERE id = ?"
+        params.append(material_list_id)
+    out: dict[str, list[str]] = {}
+    for row in conn.execute(sql, params):
+        raw = str(row["notes_json"] or "").strip()
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            continue          # 坏 JSON 不该拦住导出
+        if not isinstance(data, dict):
+            continue
+        for sheet_name, notes in data.items():
+            bucket = out.setdefault(str(sheet_name), [])
+            for note in notes or []:
+                if str(note) not in bucket:
+                    bucket.append(str(note))
+    return out
 
 
 def export_task_sheets(
@@ -117,45 +152,102 @@ def export_task_sheets(
     keyword: str = "",
     out_path: str | Path | None = None,
 ) -> Path:
-    """导出生产任务单单头清单（任务单本身不含价格，无权限分支）。"""
-    columns = (
+    """导出生产任务单（单头清单 + 明细，任务单本身不含价格，无权限分支）。
+
+    **备注与加工要求必须在里面**（用户反馈第 19 条，他原话：备注是整个环节中
+    最重要的一环）。2026-08-29 之前这个导出只有 11 列单头，
+    实测库里 380 张任务单有 364 张带备注、1653 条明细有 1169 条带加工要求，
+    **一个字都没导出去**。现在：单头带「备注/加工要求」与「工艺流程」两列，
+    另出一张「明细」表把逐片的加工要求带上。
+    """
+    head_columns = (
         ("task_no", "任务单号"), ("quality_grade", "质量等级"), ("customer", "客户名称"),
         ("project_name", "项目名称"), ("salesman", "业务员"), ("order_date", "制单日期"),
         ("delivery_date", "交货日期"), ("packaging", "包装方式"),
         ("product_name", "产品名称"), ("total_qty", "数量"), ("total_area_m2", "面积㎡"),
+        ("process_flow", "工艺流程"), ("remark_raw", "备注/加工要求"),
     )
-    sql = "SELECT 'default' AS sheet_name, " + ", ".join(c[0] for c in columns) + " FROM task_sheets"
+    where = ""
     params: list = []
     if keyword:
-        sql += " WHERE task_no LIKE ? OR customer LIKE ? OR project_name LIKE ?"
+        where = " WHERE task_no LIKE ? OR customer LIKE ? OR project_name LIKE ?"
         params = [f"%{keyword}%"] * 3
-    sql += " ORDER BY task_no"
-    rows = [dict(r) for r in conn.execute(sql, params)]
+
+    select = ", ".join(c[0] for c in head_columns if c[0] != "process_flow")
+    rows = [dict(r) for r in conn.execute(
+        f"SELECT id, process_flow_json, {select} FROM task_sheets{where} ORDER BY task_no",
+        params)]
     if not rows:
         raise ValueError("没有匹配的任务单可导出")
+    for row in rows:
+        row["sheet_name"] = "任务单"
+        row["process_flow"] = _flow_text(row.pop("process_flow_json", ""))
+
+    # 明细表：逐片的加工要求（`process_req`）以前完全不导
+    ids = [r["id"] for r in rows]
+    line_columns = (
+        ("task_no", "任务单号"), ("seq", "订序"), ("glass_no", "楼层编号"),
+        ("width_mm", "宽(mm)"), ("height_mm", "高(mm)"), ("qty", "数量"),
+        ("area_m2", "面积㎡"), ("perimeter_m", "周长m"),
+        ("process_req", "加工要求"), ("flow_card", "流程卡"),
+    )
+    lines: list[dict] = []
+    for chunk in _chunks(ids, 400):        # SQLite 变量数有上限，分批取
+        holes = ",".join("?" * len(chunk))
+        lines += [dict(r) for r in conn.execute(
+            "SELECT t.task_no, l.seq, l.glass_no, l.width_mm, l.height_mm, l.qty,"
+            " l.area_m2, l.perimeter_m, l.process_req, l.flow_card"
+            " FROM task_lines l JOIN task_sheets t ON t.id = l.task_sheet_id"
+            f" WHERE l.task_sheet_id IN ({holes}) ORDER BY t.task_no, l.seq", chunk)]
+
     if out_path is None:
         out_path = export_root() / f"生产任务单_{_stamp()}.xlsx"
-    return _write_sheets(rows, columns, Path(out_path), title="生产任务单")
+    tables = [("任务单", head_columns, rows)]
+    if lines:
+        tables.append(("明细", line_columns, lines))
+    return _write_tables(tables, Path(out_path))
 
 
-def _write_sheets(rows: list[dict], columns: tuple, out_path: Path, *, title: str) -> Path:
-    """按 sheet_name 分表写 xlsx；openpyxl 不可用则降级单文件 CSV。"""
+def _chunks(items: list, size: int):
+    for i in range(0, len(items), size):
+        yield items[i:i + size]
+
+
+def _flow_text(raw) -> str:
+    """`process_flow_json` → 「切割→磨边→切孔→包装」。读不出就留空，不编。"""
+    try:
+        steps = json.loads(str(raw or "") or "[]")
+    except (ValueError, TypeError):
+        return ""
+    return "→".join(str(s) for s in steps) if isinstance(steps, list) else ""
+
+
+def _write_sheets(rows: list[dict], columns: tuple, out_path: Path, *, title: str,
+                  footers: dict[str, list[str]] | None = None) -> Path:
+    """按 sheet_name 分表写 xlsx。`footers` 是各表的表尾备注（工作表名 → 若干行）。"""
+    groups: dict[str, list[dict]] = {}
+    for r in rows:
+        groups.setdefault(str(r.get("sheet_name") or title), []).append(r)
+    tables = [(name, columns, items) for name, items in groups.items()]
+    return _write_tables(tables, out_path, footers=footers)
+
+
+def _write_tables(tables: list[tuple[str, tuple, list[dict]]], out_path: Path, *,
+                  footers: dict[str, list[str]] | None = None) -> Path:
+    """写多张工作表（每张有自己的列集）；openpyxl 不可用则降级 CSV。"""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         from openpyxl import Workbook
         from openpyxl.styles import Alignment, Font, PatternFill
     except ImportError:
-        return _write_csv(rows, columns, out_path.with_suffix(".csv"))
+        return _write_csv(tables, out_path.with_suffix(".csv"), footers=footers)
 
     wb = Workbook()
     wb.remove(wb.active)
-    groups: dict[str, list[dict]] = {}
-    for r in rows:
-        groups.setdefault(str(r.get("sheet_name") or title), []).append(r)
-
     header_fill = PatternFill("solid", fgColor=_HEADER_FILL)   # 8 位色值（铁律 8）
     header_font = Font(color=_HEADER_FONT, bold=True)
-    for name, items in groups.items():
+    note_font = Font(bold=True)
+    for name, columns, items in tables:
         ws = wb.create_sheet(_safe_sheet_name(name))
         ws.append([zh for _key, zh in columns])
         for cell in ws[1]:
@@ -166,8 +258,22 @@ def _write_sheets(rows: list[dict], columns: tuple, out_path: Path, *, title: st
             ws.append([item.get(key) for key, _zh in columns])
         ws.freeze_panes = "A2"
         for i, (_key, zh) in enumerate(columns, start=1):
-            width = max(10, min(42, len(zh) * 2 + 4))
+            # 备注类列写的是整段话，给宽一点；其余按表头长度
+            wide = zh.startswith("备注") or "加工要求" in zh or zh == "工艺流程"
+            width = 48 if wide else max(10, min(42, len(zh) * 2 + 4))
             ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = width
+        for cell_row in ws.iter_rows(min_row=2):
+            for cell in cell_row:
+                if isinstance(cell.value, str) and "\n" in cell.value:
+                    cell.alignment = Alignment(wrap_text=True, vertical="top")
+
+        # 表尾备注：空一行再逐条写在 A 列（与真实提料分单版式一致）
+        for note in (footers or {}).get(name, []):
+            ws.append([])
+            ws.append([note])
+            ws.cell(row=ws.max_row, column=1).font = note_font
+            ws.cell(row=ws.max_row, column=1).alignment = Alignment(
+                wrap_text=True, vertical="top")
         # 注：本导出不使用列分组（outline），故不涉及铁律 8 的 max_outline 坑。
         # 日后若给某几列加 outline_level 折叠，必须同时设 column_dimensions.max_outline = 1，
         # 否则 WPS/Excel 会判文件损坏。
@@ -175,12 +281,18 @@ def _write_sheets(rows: list[dict], columns: tuple, out_path: Path, *, title: st
     return out_path
 
 
-def _write_csv(rows: list[dict], columns: tuple, out_path: Path) -> Path:
+def _write_csv(tables: list[tuple[str, tuple, list[dict]]], out_path: Path, *,
+               footers: dict[str, list[str]] | None = None) -> Path:
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["工作表", *[zh for _key, zh in columns]])
-    for r in rows:
-        writer.writerow([r.get("sheet_name", ""), *[r.get(key) for key, _zh in columns]])
+    for idx, (name, columns, items) in enumerate(tables):
+        if idx:
+            writer.writerow([])
+        writer.writerow(["工作表", *[zh for _key, zh in columns]])
+        for r in items:
+            writer.writerow([name, *[r.get(key) for key, _zh in columns]])
+        for note in (footers or {}).get(name, []):
+            writer.writerow([name, note])
     out_path.write_text(buf.getvalue(), encoding="utf-8-sig")   # 中文不乱码（铁律 7）
     return out_path
 
