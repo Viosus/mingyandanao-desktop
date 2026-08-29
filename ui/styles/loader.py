@@ -271,8 +271,21 @@ def mark_card(frame: QWidget) -> None:
     refresh_style(frame)
 
 
+#: 单列最大宽度。九张表都在 refresh 里调 `resizeColumnsToContents()`，
+#: 一条超长内容就能把那一列撑到把别的列全挤出屏幕——2026-08-29 截图实见：
+#: 订单页某个项目名把「项目名称」撑到 979px（表宽才 896px），
+#: 业务员、日期、数量、面积四列全被推到视区外，横向滑到底才看得见。
+#: 封顶之后超长内容按 Qt 默认省略成「…」，列宽仍可手动拖开。
+_MAX_COLUMN_W = 320
+
+
 def mark_table(table: QWidget) -> None:
     table.setProperty("zjRole", "table")
+    header = getattr(table, "horizontalHeader", None)
+    if callable(header):
+        head = header()
+        if head is not None:
+            head.setMaximumSectionSize(_MAX_COLUMN_W)
     refresh_style(table)
 
 

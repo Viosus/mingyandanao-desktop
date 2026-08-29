@@ -28,6 +28,14 @@ DARK: dict[str, str] = {
     "bg.chrome": "#333333",      # 顶栏/侧栏这类"外壳"灰
     "bg.hover": "#111726",
     "bg.active": "#12202e",
+    # 竖向分栏的四档底色（用户反馈第 5 条：每一栏之间底色不要一样）。
+    # 从左到右**逐档变亮**，眼睛一扫就知道自己在第几栏；差值要够大能看出来，
+    # 又不能大到像四个不同的应用。深色下每档差 3~5 个亮度点。
+    "bg.rail": "#080b12",        # 最左：会话列表
+    "bg.chat": "#0b1018",        # 对话消息流
+    "bg.index": "#0d131d",       # 中间：常用功能与索引栏
+    "bg.work": "#05070c",        # 右侧工作区（= bg.app，主角保持最沉）
+    "bg.strip": "#1a2231",       # 分隔条本身，要看得见但不抢眼
     # 描边
     "border.main": "#232c3c",
     "border.ctrl": "#2a3344",
@@ -84,6 +92,13 @@ LIGHT: dict[str, str] = {
     "bg.chrome": "#e4e8ee",
     "bg.hover": "#eef1f6",
     "bg.active": "#dfe9f4",
+    # 分栏底色（与深色一一对应）。浅色下反过来：**从左到右逐档变白**，
+    # 工作区最白（主角最亮），左侧辅助栏压灰一点。
+    "bg.rail": "#e8ecf2",
+    "bg.chat": "#eef1f6",
+    "bg.index": "#f4f6f9",
+    "bg.work": "#fbfcfd",
+    "bg.strip": "#d3d9e2",
     "border.main": "#d3d9e2",
     "border.ctrl": "#c2cad6",
     "border.subtle": "#e6eaf0",

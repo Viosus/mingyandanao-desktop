@@ -139,6 +139,13 @@ CONTRAST_PAIRS = [
     ("text.primary", "table.rowAlt", 4.5, "表格斑马行"),
     ("text.primary", "table.sel", 4.5, "表格选中行"),
     ("text.secondary", "table.header", 4.0, "表头"),
+    # 分栏底色（用户反馈第 5 条）：每一档上面都要能看清正文与提示文字
+    ("text.primary", "bg.rail", 4.5, "会话列表栏正文"),
+    ("text.primary", "bg.chat", 4.5, "对话流正文"),
+    ("text.primary", "bg.index", 4.5, "索引栏正文"),
+    ("text.primary", "bg.work", 4.5, "工作区正文"),
+    ("text.hint", "bg.rail", 4.0, "会话列表栏的提示文字"),
+    ("text.hint", "bg.chat", 4.0, "对话流的提示文字"),
     # 强调色（大字/边框级，3.0 足够）
     ("accent.order", "bg.app", 3.0, "订单绿"),
     ("accent.check", "bg.app", 3.0, "核对橙"),

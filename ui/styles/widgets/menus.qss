@@ -100,7 +100,9 @@ QWidget[themeKey="dwg"]   QTabBar::tab:selected { border-bottom-color: @{accent.
 /* ── 分隔条（图纸页/记录页的 QSplitter） ── */
 
 QSplitter::handle {
-    background-color: @{border.subtle};
+    /* 分隔条要看得见（用户反馈第 5 条的另一半）：原来用 border.subtle，
+     * 和两侧底色几乎一个色，看着像两栏糊在一起、也不知道能拖。 */
+    background-color: @{bg.strip};
 }
 
 QSplitter::handle:horizontal {
@@ -112,5 +114,5 @@ QSplitter::handle:vertical {
 }
 
 QSplitter::handle:hover {
-    background-color: @{border.ctrl};
+    background-color: @{accent.chat};
 }

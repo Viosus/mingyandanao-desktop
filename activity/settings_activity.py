@@ -99,20 +99,14 @@ class SettingsActivity(PageActivity):
         body = QHBoxLayout()
         body.setSpacing(16)
 
-        # 左侧二级导航（复用现成零调用的 settingsNav 按钮样式）
-        nav = QVBoxLayout()
-        nav.setSpacing(2)
-        self._nav_buttons: dict[str, QPushButton] = {}
-        for key, label in _SECTIONS:
-            btn = QPushButton(label)
-            set_btn_role(btn, "settingsNav")
-            btn.setCheckable(True)
-            btn.setMinimumWidth(T.px(120))
-            btn.clicked.connect(lambda _=False, k=key: self.show_section(k))
-            nav.addWidget(btn)
-            self._nav_buttons[key] = btn
-        nav.addStretch()
-        body.addLayout(nav)
+        # 左侧二级导航。2026-08-29 从裸 QVBoxLayout 换成 NavRail（QFrame）：
+        # 裸布局没有容器，既没地方挂收起按钮（第 3 条），也没有自己的底色（第 5 条）。
+        from ui.widgets.nav_rail import NavRail
+
+        self._nav = NavRail(list(_SECTIONS), caption="收起设置分组", min_width=120)
+        self._nav.selected.connect(self.show_section)
+        self._nav_buttons = self._nav.buttons
+        body.addWidget(self._nav)
 
         self._stack = QStackedWidget()
         self._pages_by_key: dict[str, QWidget] = {}

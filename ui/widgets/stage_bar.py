@@ -111,6 +111,8 @@ class StageBar(QFrame):
     stage_clicked = Signal(str)
     #: 用户从「更多」里选了某个辅助模块（含 "exit"）
     page_requested = Signal(str)
+    #: 用户点了「收起对话 / 展开对话」（用户反馈第 3 条）
+    chat_toggled = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -138,6 +140,16 @@ class StageBar(QFrame):
 
         row.addStretch()
 
+        # 对话栏的收起/展开（用户反馈第 3 条：每一个侧边栏都需要有收起和展开按钮，
+        # 包括 ai 会话界面）。`toggle_chat()` 早就写好了，只是**一直没有任何调用方**。
+        # 文案随状态切换，纯中文无图形记号（铁律 5）。
+        self._chat_btn = QPushButton("收起对话")
+        set_btn_role(self._chat_btn, "ghost")
+        self._chat_btn.setObjectName("stageChatToggle")
+        self._chat_btn.setToolTip("把左侧的对话栏收起来，工作区占满整个窗口")
+        self._chat_btn.clicked.connect(self.chat_toggled)
+        row.addWidget(self._chat_btn)
+
         self._more = QPushButton("更多")
         set_btn_role(self._more, "ghost")
         self._more.setObjectName("stageMore")
@@ -147,6 +159,13 @@ class StageBar(QFrame):
         self._states: dict[str, StageState] = {}
         self._active_key = ""
         wire_button_cursors(self)
+
+    def set_chat_open(self, is_open: bool) -> None:
+        """按对话栏当前状态更新按钮文案。"""
+        self._chat_btn.setText("收起对话" if is_open else "展开对话")
+        self._chat_btn.setToolTip(
+            "把左侧的对话栏收起来，工作区占满整个窗口" if is_open
+            else "把对话栏放回左侧，边看边问")
 
     # ---- 状态 ----
 

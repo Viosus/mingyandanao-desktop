@@ -8,7 +8,9 @@
 /* ── 会话侧栏 ── */
 
 #pageRoot[pageKey="chat"] #sessionPanel {
-    background-color: @{bg.app};
+    /* 会话列表是最左那一栏，用 bg.rail——与消息流刻意不同色
+     * （用户反馈第 5 条：每一栏之间底色不要一样）。 */
+    background-color: @{bg.rail};
     border: none;
     border-right: 1px solid @{border.subtle};
 }
@@ -49,7 +51,7 @@
 /* ── 消息流容器 ── */
 
 #pageRoot[pageKey="chat"] #messageScroll {
-    background-color: @{bg.app};
+    background-color: @{bg.chat};
     border: none;
 }
 

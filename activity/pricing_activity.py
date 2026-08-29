@@ -95,19 +95,13 @@ class PricingActivity(PageActivity):
 
         body = QHBoxLayout()
         body.setSpacing(16)
-        nav = QVBoxLayout()
-        nav.setSpacing(2)
-        self._nav_buttons: dict[str, QPushButton] = {}
-        for key, label in _SECTIONS:
-            btn = QPushButton(label)
-            set_btn_role(btn, "settingsNav")
-            btn.setCheckable(True)
-            btn.setMinimumWidth(T.px(110))
-            btn.clicked.connect(lambda _=False, k=key: self.show_section(k))
-            nav.addWidget(btn)
-            self._nav_buttons[key] = btn
-        nav.addStretch()
-        body.addLayout(nav)
+        # 与设置页同一个控件（收起按钮 + 自己的底色，见 ui/widgets/nav_rail.py）
+        from ui.widgets.nav_rail import NavRail
+
+        self._nav = NavRail(list(_SECTIONS), caption="收起定价分组", min_width=110)
+        self._nav.selected.connect(self.show_section)
+        self._nav_buttons = self._nav.buttons
+        body.addWidget(self._nav)
 
         self._stack = QStackedWidget()
         self._sections: dict[str, QWidget] = {}

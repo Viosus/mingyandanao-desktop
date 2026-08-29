@@ -438,34 +438,70 @@ QStackedWidget {
     background: transparent;
 }
 
+/* 滚动条（用户反馈第 10 条：滑条都太细了，上下和左右移动不方便）。
+ * 6px 的条在 1440 宽的窗口上只有约 0.4% 宽度，鼠标要瞄准才抓得住。
+ * 改成 12px 槽 + 8px 滑块（留 2px 内缩，看着不顶满），并给槽一点底色
+ * ——原先槽是全透明的，滑块之外根本看不出"这里能拖"。
+ * 刻意**不改 `_scale_px`**：那会破 test_scale_px_only_touches_heights 那条
+ * 守卫测试，而加粗本身不需要跟字号缩放。 */
 QScrollBar:vertical {
-    background: transparent;
-    width: 6px;
+    background: @{table.rowAlt};
+    width: 12px;
     margin: 0;
+    border-radius: 6px;
 }
 
 QScrollBar::handle:vertical {
+    background: @{scroll.handle};
+    border-radius: 4px;
+    min-height: 32px;
+    margin: 2px;
+}
+
+QScrollBar::handle:vertical:hover {
     background: @{border.ctrl};
-    border-radius: 3px;
-    min-height: 24px;
+}
+
+QScrollBar::handle:vertical:pressed {
+    background: @{text.hint};
 }
 
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0;
 }
 
-QScrollBar:horizontal {
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
     background: transparent;
-    height: 6px;
+}
+
+QScrollBar:horizontal {
+    background: @{table.rowAlt};
+    height: 12px;
+    margin: 0;
+    border-radius: 6px;
 }
 
 QScrollBar::handle:horizontal {
+    background: @{scroll.handle};
+    border-radius: 4px;
+    min-width: 32px;
+    margin: 2px;
+}
+
+QScrollBar::handle:horizontal:hover {
     background: @{border.ctrl};
-    border-radius: 3px;
+}
+
+QScrollBar::handle:horizontal:pressed {
+    background: @{text.hint};
 }
 
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
     width: 0;
+}
+
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+    background: transparent;
 }
 
 /* ── 提示条：一句人话 + 可点跳转（替代散落各页的死文案） ── */
@@ -643,4 +679,13 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
     background-color: @{bg.hover};
     color: @{text.primary};
     border-color: @{accent.chat};
+}
+
+/* ── 页内二级导航栏（设置页 / 定价页；见 ui/widgets/nav_rail.py） ──
+ * 用户反馈第 3 条要收起按钮、第 5 条要各栏底色不同。原先这一列是裸的
+ * QVBoxLayout，既没容器也没底色，和右边的内容区糊成一片。 */
+#navRail {
+    background-color: @{bg.rail};
+    border: 1px solid @{border.subtle};
+    border-radius: 3px;
 }

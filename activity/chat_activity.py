@@ -212,17 +212,40 @@ class ChatActivity(PageActivity):
         panel = getattr(self, "_side_panel", None)
         if panel is not None:
             panel.sync_visibility(width)
+            if hasattr(self, "_panel_btn"):
+                self._sync_panel_btn()
         compact = width < self._COMPACT_W
         if compact == getattr(self, "_compact", None):
             return
         self._compact = compact
-        # 窄栏：藏列表、露「会话」按钮；宽栏：反过来
-        self._sidebar.setVisible(not compact)
-        self._sessions_btn.setVisible(compact)
+        # **用户手动收放过就不再自动改**（用户反馈第 3 条）：原先每次 resize
+        # 都按宽度重设一遍可见性，用户点开的会话列表会在下一次拖窗口时被弹回去。
+        if not getattr(self, "_sidebar_pinned", False):
+            self._sidebar.setVisible(not compact)
+            self._sync_sidebar_btn()
+
+    def _sync_sidebar_btn(self) -> None:
+        self._sessions_btn.setText(
+            "收起会话" if self._sidebar.isVisible() else "展开会话")
 
     def _toggle_sidebar(self) -> None:
-        """窄栏下临时叫出会话列表（再点一次收回）。"""
+        """收起/展开会话列表。点过之后就由用户说了算，resize 不再覆盖。"""
+        self._sidebar_pinned = True
         self._sidebar.setVisible(not self._sidebar.isVisible())
+        self._sync_sidebar_btn()
+
+    def _toggle_side_panel(self) -> None:
+        """收起/展开右侧功能栏。同样一经手动切换就不再被宽度自动覆盖。"""
+        panel = getattr(self, "_side_panel", None)
+        if panel is None:
+            return
+        panel.set_pinned(panel.isHidden())
+        self._sync_panel_btn()
+
+    def _sync_panel_btn(self) -> None:
+        panel = getattr(self, "_side_panel", None)
+        if panel is not None:
+            self._panel_btn.setText("收起功能栏" if panel.isVisible() else "功能栏")
 
     # ---------------- 主区 ----------------
 
@@ -315,13 +338,20 @@ class ChatActivity(PageActivity):
         self._file_btn.clicked.connect(self._pick_from_sources)
         action_row.addWidget(self._file_btn)
 
-        # 窄栏时会话列表让位，这枚按钮把它临时叫回来（宽的时候藏起来）
-        self._sessions_btn = QPushButton("会话")
+        # 会话列表的收起/展开（用户反馈第 3 条）。**恒显示**——原先只在窄栏时
+        # 才露出来，宽栏下用户根本没有收起会话列表的办法。
+        self._sessions_btn = QPushButton("收起会话")
         set_btn_role(self._sessions_btn, "muted")
-        self._sessions_btn.setToolTip("显示/隐藏历史会话列表")
+        self._sessions_btn.setToolTip("收起或展开左边的历史会话列表")
         self._sessions_btn.clicked.connect(self._toggle_sidebar)
-        self._sessions_btn.hide()
         action_row.addWidget(self._sessions_btn)
+
+        # 右侧功能栏的收起/展开（用户反馈第 3、6 条）
+        self._panel_btn = QPushButton("功能栏")
+        set_btn_role(self._panel_btn, "muted")
+        self._panel_btn.setToolTip("显示或隐藏右侧的功能栏")
+        self._panel_btn.clicked.connect(self._toggle_side_panel)
+        action_row.addWidget(self._panel_btn)
 
         self._busy_hint = QLabel("")
         self._busy_hint.setObjectName("busyHint")

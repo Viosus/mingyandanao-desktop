@@ -65,6 +65,9 @@ _CHAT_DEFAULT_W = 400
 #: 否则它正好压在「系统运行正常」上。与 config/ui.example.yaml 保持一致
 #: ——2026-08-29 之前代码里写的是 [16,16]，跟配置模板对不上。
 _EYE_DEFAULT_OFFSET = (16, 96)
+#: 默认吸附角。对话栏常驻左侧，左下角正好是输入框——眼睛压在
+#: 「Enter 发送，Shift+Enter 换行」那行字上（2026-08-29 截图实见），所以默认放右下。
+_EYE_DEFAULT_CORNER = "br"
 _WORK_MIN_W = 560
 
 
@@ -84,6 +87,7 @@ class MainWindow(QMainWindow):
         self._stage_bar = StageBar()
         self._stage_bar.stage_clicked.connect(self._on_stage_bar_click)
         self._stage_bar.page_requested.connect(self._on_nav)
+        self._stage_bar.chat_toggled.connect(self._on_chat_toggled)
         root.addWidget(self._stage_bar)
 
         self._header = HeaderBar()
@@ -149,6 +153,7 @@ class MainWindow(QMainWindow):
         self._eye.menu_action.connect(self._on_eye_menu)
         self._load_eye_position()
 
+        self._stage_bar.set_chat_open(True)
         self._refresh_stages()
         self._go("orders")
 
@@ -253,8 +258,14 @@ class MainWindow(QMainWindow):
             total = sum(self._split.sizes()) or self.width()
             w = self._chat_width or T.px(_CHAT_DEFAULT_W)
             self._split.setSizes([w, max(_WORK_MIN_W, total - w)])
+            self._stage_bar.set_chat_open(True)
         if focus:
-            self._chat.setFocus()
+            # 焦点要落到输入框本身，不是容器（见 ChatActivity.focus_input）
+            put = getattr(self._chat, "focus_input", None)
+            if callable(put):
+                put()
+            else:
+                self._chat.setFocus()
 
     def toggle_chat(self) -> bool:
         """折叠/展开对话栏。返回展开后的状态。"""
@@ -262,9 +273,16 @@ class MainWindow(QMainWindow):
             sizes = self._split.sizes()
             self._chat_width = sizes[0]          # 记住宽度，展开时照原样还原
             self._split.setSizes([0, sum(sizes) or self.width()])
-            return False
-        self.show_chat()
-        return True
+            open_now = False
+        else:
+            self.show_chat()
+            open_now = True
+        self._stage_bar.set_chat_open(open_now)
+        return open_now
+
+    def _on_chat_toggled(self) -> None:
+        """阶段条上那枚按钮（用户反馈第 3 条）。"""
+        self.toggle_chat()
 
     def _ask_ai(self, question: str) -> None:
         """把一句话丢进对话栏的输入框（不自动发送——发不发由用户决定）。"""
@@ -292,7 +310,7 @@ class MainWindow(QMainWindow):
             margin = (int(offset[0]), int(offset[1]))
         except (TypeError, ValueError, IndexError):
             margin = tuple(_EYE_DEFAULT_OFFSET)
-        self._eye.set_corner(str(cfg.get("corner") or "bl"), margin)
+        self._eye.set_corner(str(cfg.get("corner") or _EYE_DEFAULT_CORNER), margin)
         self._eye.show()
         self._eye.raise_()
 

@@ -65,8 +65,8 @@ class EyeAssistant(QWidget):
         self._state = "idle"
         self._drag_from: QPoint | None = None
         self._moved = False
-        self._corner = "bl"
-        self._margin = (T.px(16), T.px(16))
+        self._corner = "br"          # 默认右下（左下角是对话输入框，见 main_window）
+        self._margin = (T.px(16), T.px(96))
         self._bubble: EyeBubble | None = None
 
         # 圆外点击穿透：不设遮罩的话方形四角会吃掉下层内容的点击
@@ -126,7 +126,7 @@ class EyeAssistant(QWidget):
     # ---------------------------------------------------------------- 位置
 
     def set_corner(self, corner: str, margin: tuple[int, int] | None = None) -> None:
-        self._corner = corner if corner in _CORNERS else "bl"
+        self._corner = corner if corner in _CORNERS else "br"
         if margin:
             self._margin = (int(margin[0]), int(margin[1]))
         self.reposition()

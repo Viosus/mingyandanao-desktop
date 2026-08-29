@@ -37,7 +37,10 @@ from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.flow_label import FlowLabel
 
 #: 低于这个对话宽度就不显示右栏（再窄消息列就没法读了）
-MIN_CHAT_WIDTH = 900
+#: 自动露出右栏的对话宽度门槛。
+#: 2026-08-29 从 900 降到 700（用户反馈第 3 条）：900 太高，实际几乎见不到这根栏。
+#: 现在另有一枚「功能栏」按钮可以**手动**叫出来，自动门槛只是个默认值。
+MIN_CHAT_WIDTH = 700
 
 #: 右栏自身的宽度
 PANEL_WIDTH = 240
@@ -55,6 +58,8 @@ class ChatSidePanel(QFrame):
         super().__init__(parent)
         self.setObjectName("chatSidePanel")
         self.setFixedWidth(T.px(PANEL_WIDTH))
+        #: None = 跟着宽度自动决定；True/False = 用户手动定死了（见 set_pinned）
+        self._pinned: bool | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -91,13 +96,26 @@ class ChatSidePanel(QFrame):
     # ---------------------------------------------------------------- 显隐
 
     def sync_visibility(self, chat_width: int) -> bool:
-        """按对话宽度决定显不显示。返回显示与否。"""
+        """按对话宽度决定显不显示。返回显示与否。
+
+        **用户手动收放过就不再自动改**（`set_pinned`）——否则他点开的功能栏
+        会在下一次拖窗口时被弹回去。
+        """
+        if self._pinned is not None:
+            return bool(self._pinned)
         show = chat_width >= T.px(MIN_CHAT_WIDTH)
         if show != (not self.isHidden()):
             self.setVisible(show)
             if show:
                 self.refresh()
         return show
+
+    def set_pinned(self, show: bool) -> None:
+        """用户手动收/放。从此这根栏的显隐由他说了算，宽度不再自动覆盖。"""
+        self._pinned = bool(show)
+        self.setVisible(self._pinned)
+        if self._pinned:
+            self.refresh()
 
     # ---------------------------------------------------------------- 内容
 
