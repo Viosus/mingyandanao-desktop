@@ -1,0 +1,179 @@
+"""用系统程序打开文件 / 定位到文件夹 / 在 CAD 里打开。
+
+定位（2026-08-29 用户反馈第 4、7、12 条）：核对页要能点开出问题的那份文件、
+表格右键要能「打开所属文件」、图纸页要能「在 CAD 里打开」。
+在此之前**全项目零实现**（`QDesktopServices` / `os.startfile` / `ShellExecute` 全部零命中）。
+
+三条口径：
+
+1. **纯 bll 零 Qt**（铁律 9）。用 `os.startfile`（Windows 文件关联）而不是
+   `QDesktopServices` —— 这样核对引擎、AI 工具、CLI 都能调，不必拖进 Qt。
+2. **打不开就说人话**（铁律 6）。文件不在了、没有关联程序、路径是空的，
+   每种都给一句中文；异常类名与堆栈只进日志。
+3. **原件优先、归档兜底**。`files` 表同时记 `src_path`（客户目录里的原件）与
+   `archive_path`（我们复制的副本）。原件可能被客户挪走或共享盘断了，
+   这时用归档副本并**如实告诉用户看的是副本**。
+
+`open_in_cad` 的三级降级见该函数 docstring。
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from bll.config import load_dwg_config
+
+#: 能交给 CAD 打开的扩展名
+CAD_SUFFIXES = (".dwg", ".dxf")
+
+
+def _log(msg: str) -> None:
+    print(f"[open] {msg}", file=sys.stderr, flush=True)
+
+
+def open_file(path: str | Path) -> tuple[bool, str]:
+    """用系统默认程序打开一个文件。返回 (成功与否, 中文说明)。"""
+    p = Path(str(path or "").strip())
+    if not str(p).strip():
+        return False, "没有记录这条对应的文件路径。"
+    if not p.exists():
+        return False, f"文件已经不在了：{p}"
+    try:
+        os.startfile(str(p))            # noqa: S606 - Windows 文件关联，非 shell 注入
+    except OSError as exc:
+        _log(f"打开失败 {p}: {exc!r}")
+        return False, (f"打不开这个文件——系统里可能没有装能打开 {p.suffix} 的程序。"
+                       f"你可以先「打开所在文件夹」再手动处理。")
+    return True, f"已用系统默认程序打开 {p.name}"
+
+
+def open_folder(path: str | Path) -> tuple[bool, str]:
+    """打开文件所在的文件夹。给的是文件就打开它的父目录。"""
+    p = Path(str(path or "").strip())
+    if not str(p).strip():
+        return False, "没有记录这条对应的文件路径。"
+    target = p if p.is_dir() else p.parent
+    if not target.is_dir():
+        return False, f"文件夹已经不在了：{target}"
+    try:
+        os.startfile(str(target))       # noqa: S606
+    except OSError as exc:
+        _log(f"打开文件夹失败 {target}: {exc!r}")
+        return False, f"打不开这个文件夹：{target}"
+    return True, f"已打开文件夹 {target}"
+
+
+def reveal_in_explorer(path: str | Path) -> tuple[bool, str]:
+    """在资源管理器里打开文件夹并**选中**这个文件。
+
+    比 `open_folder` 好用——文件夹里几十份单据时不用自己找。
+    `explorer /select,` 的退出码不可靠（选中成功也常返回 1），所以不看退出码。
+    """
+    p = Path(str(path or "").strip())
+    if not p.exists():
+        return open_folder(p)           # 文件没了就退而打开目录
+    try:
+        subprocess.Popen(["explorer", f"/select,{p}"])   # noqa: S603,S607
+    except OSError as exc:
+        _log(f"定位失败 {p}: {exc!r}")
+        return open_folder(p)
+    return True, f"已在资源管理器里定位到 {p.name}"
+
+
+def open_in_cad(path: str | Path, *, mode: str = "") -> tuple[bool, str]:
+    """在 CAD 里打开一张图纸（用户反馈第 12 条）。
+
+    三级降级，每一级失败都往下走，全失败才如实报：
+
+    1. `mode="com"` 时用 COM **蹭已经开着的那个 CAD 实例**（用户往往已经开着 CAD，
+       再拉一个新进程很烦）。复用 `ComChannel._open_app` 的 GetActiveObject 逻辑，
+       但**绝不能走它的 `_release`**——那个方法无条件 `doc.Close(False)`，
+       会把刚打开的图立刻关掉。
+    2. 退回 `os.startfile`：走 Windows 文件关联。装了中望/浩辰/AutoCAD 的机器上
+       这就是对的行为，且不需要 pywin32。
+    3. 都不行 → 说清「没找到能打开 DWG 的程序」。
+
+    `mode` 缺省读 `config/dwg.yaml` 的 `open_with`（auto|com|shell），改配置即生效。
+    **注意**：本机 venv 只有 pywin32-ctypes 没有 pywin32，COM 通道当前必然不可用，
+    所以缺省是 shell。
+    """
+    p = Path(str(path or "").strip())
+    if not p.exists():
+        return False, f"图纸文件已经不在了：{p}"
+    if p.suffix.lower() not in CAD_SUFFIXES:
+        return False, f"{p.suffix} 不是 CAD 图纸，用「打开文件」就行。"
+
+    if not mode:
+        try:
+            mode = str((load_dwg_config() or {}).get("open_with") or "auto")
+        except Exception:  # noqa: BLE001 - 配置坏了不该拦住打开文件
+            mode = "auto"
+
+    if mode in ("com", "auto"):
+        ok, said = _open_via_com(p)
+        if ok:
+            return True, said
+        if mode == "com":
+            # 明确要求走 COM 却失败了：如实说，并告诉他还能怎么办
+            return False, f"{said} 你可以把 config/dwg.yaml 的 open_with 改成 shell。"
+        _log(f"COM 打开不可用，退回文件关联：{said}")
+
+    ok, said = open_file(p)
+    if ok:
+        return True, f"已用系统关联的 CAD 打开 {p.name}"
+    return False, ("没找到能打开这张图的程序。请确认本机装了 AutoCAD / 中望 / 浩辰，"
+                   "或者先「打开所在文件夹」再手动打开。")
+
+
+def _open_via_com(p: Path) -> tuple[bool, str]:
+    """用 COM 蹭已开着的 CAD 打开图纸。**不关闭文档**（与转换通道的用法相反）。"""
+    try:
+        from bll.dwg.channels import ComChannel
+    except ImportError as exc:
+        return False, f"CAD 通道模块加载不了（{exc}）。"
+
+    try:
+        channel = ComChannel()
+        ok, why = channel.available()
+        if not ok:
+            return False, f"COM 通道不可用：{why}"
+        app = channel._open_app()          # noqa: SLF001 - 复用它的 GetActiveObject 逻辑
+        app.Documents.Open(str(p))
+        app.Visible = True
+        # 刻意不调 channel._release() —— 它会 doc.Close(False) 把刚开的图关掉
+        return True, f"已在 CAD 里打开 {p.name}"
+    except Exception as exc:  # noqa: BLE001 - COM 异常五花八门，细节进日志
+        _log(f"COM 打开失败 {p}: {exc!r}")
+        try:
+            from bll.dwg.channels import _com_error_text
+
+            return False, _com_error_text(exc)
+        except Exception:  # noqa: BLE001
+            return False, "CAD 没有响应（可能正忙着弹对话框）。"
+
+
+# ---------------------------------------------------------------- 从库里找文件
+
+def file_paths(row: dict) -> tuple[str, str]:
+    """从一条 files 记录取 (原件路径, 归档路径)。"""
+    return (str(row.get("src_path") or ""), str(row.get("archive_path") or ""))
+
+
+def best_path(row: dict) -> tuple[str, str]:
+    """挑一条能用的路径。返回 (路径, 中文说明)；都不可用时路径为空串。
+
+    原件优先；原件不在了就用归档副本，**并说清看的是副本**——
+    副本是导入那一刻的样子，客户后来改过的话对不上。
+    """
+    src, archive = file_paths(row)
+    if src and Path(src).exists():
+        return src, ""
+    if archive and Path(archive).exists():
+        return archive, ("原文件已经不在原处了，打开的是导入时留的归档副本——"
+                         "客户后来改过的话，副本对不上。")
+    if src:
+        return "", f"文件已经不在了：{src}"
+    return "", "这条记录没有关联到任何文件。"

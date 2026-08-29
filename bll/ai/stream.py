@@ -33,6 +33,16 @@ class _BaseChatWorker(QThread):
         self.state: TurnState | None = None
 
     def _on_event(self, kind: str, payload) -> None:
+        # 挂起类事件带着 TurnState 过来：**先把它挂到 worker 上再 emit**。
+        # 这两个事件是在 run() 还没返回时发出的，比 QThread 的 finished 早到主线程；
+        # UI 侧原先只能从 finished 拿 state，于是回灌那一步撞空值静默返回
+        # ——表现就是「页面跳了，AI 再也不说话」（2026-08-29 修）。
+        # Qt 队列信号的投递带内存屏障，emit 之前的写对接收方可见，这样是安全的。
+        if kind in ("ui_action", "confirm_required") and isinstance(payload, dict):
+            state = payload.pop("state", None)
+            if state is not None:
+                self.state = state
+
         if kind == "chunk":
             self.chunk.emit(str(payload))
         elif kind == "tool_call":

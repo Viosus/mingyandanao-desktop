@@ -260,9 +260,13 @@ def test_prefill_never_clobbers_user_typing() -> None:
 # ---------------------------------------------------------------- AI 操作界面
 
 def test_ai_navigation_switches_page_and_returns_chinese() -> None:
-    """AI 的界面动作端到端：翻译 → 切页 → 拿回中文结果回灌。
+    """AI 的界面动作：翻译 → 切页 → 拿到中文结果。
 
-    全程主线程（Qt 跨线程信号已在 worker 那层排好队）。
+    ⚠ 这一条**打桩了 `_resume_with`**，所以它只验「翻译与切页」这一段，
+    验不了回灌。2026-08-29 的教训：bug 17 就藏在被这个桩替换掉的那段代码里，
+    桩让 611 项测试全绿而用户一用就卡死。
+    **真正管回灌的是 `tests/test_chat_resume_timing.py`（真 QThread、不打桩）——
+    改这条时别顺手把那一份删了。**
     """
     win = _window()
     win._go("orders")  # noqa: SLF001

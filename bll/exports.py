@@ -40,10 +40,40 @@ _MATERIAL_COLUMNS_PLAIN = tuple(
 
 
 def export_root() -> Path:
-    root = Path(str(load_app_config().get("data_root") or "D:/明之言ERPF系统_data"))
-    out = root / "exports"
+    """导出目录。设置页可改（用户反馈第 15 条），留空则用 `<data_root>/exports`。
+
+    **全项目唯一的导出目录真值源**——`bll/exports_docx.py` 与格式页都调这个函数。
+    2026-08-29 之前 exports_docx 里另写了一份同样的逻辑，改设置只会对一半导出生效。
+    """
+    from bll.config import load_paths_config
+
+    try:
+        custom = str((load_paths_config() or {}).get("export_root") or "").strip()
+    except Exception:  # noqa: BLE001 - 配置坏了用默认，不让导出瘫掉
+        custom = ""
+    if custom:
+        out = Path(custom)
+    else:
+        root = Path(str(load_app_config().get("data_root") or "D:/明之言ERPF系统_data"))
+        out = root / "exports"
     out.mkdir(parents=True, exist_ok=True)
     return out
+
+
+def export_root_writable() -> tuple[bool, str]:
+    """导出目录当下能不能写。设置页保存前先问这个——选到断了的网络盘/只读 U 盘时
+    要当场说清楚，而不是等用户点导出才失败（铁律 6）。"""
+    try:
+        out = export_root()
+    except OSError as exc:
+        return False, f"这个目录建不出来：{exc}"
+    probe = out / ".erpf_write_test"
+    try:
+        probe.write_text("x", encoding="utf-8")
+        probe.unlink()
+    except OSError as exc:
+        return False, f"这个目录写不进去（{exc}）。换一个本机目录试试。"
+    return True, str(out)
 
 
 def _stamp() -> str:

@@ -58,7 +58,9 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
         severity = str(args.get("severity") or "").strip()
         if severity and severity not in ("error", "warning", "info"):
             return ("", {}, f"级别只能是 error、warning 或 info，收到的是「{severity}」")
-        return ("check", {"focus": "findings", "severity": severity}, "")
+        # focus 必须写 "errors"：核对页只认这个词（`check_activity.apply_params`）。
+        # 之前写的是 "findings"，于是「带我看错误」跳过去却什么都没筛（2026-08-29 修）。
+        return ("check", {"focus": "errors", "severity": severity}, "")
 
     if action == "open_order":
         keyword = str(args.get("keyword") or "").strip()

@@ -58,7 +58,11 @@ class ChatActivity(PageActivity):
         self._session_id: int | None = None
         self._worker: ChatTurnWorker | ChatResumeWorker | None = None
         self._current_block: MessageBlock | None = None
-        self._pending_state: TurnState | None = None
+        #: 挂起中的这一轮上下文。**由挂起事件本身带来**（worker.state），
+        #: 不再等 worker 的 finished——那个信号来得比事件晚，等它就会漏掉回灌。
+        self._suspended: TurnState | None = None
+        #: 已经排好队、等当前 worker 收尾后再起的回灌请求 (state, approved, result)。
+        self._resume_request: tuple[TurnState, bool, str | None] | None = None
         self._last_confirm_card: ConfirmCard | None = None
         self._session_titled = False
         self._empty_hint: EmptyHint | None = None
@@ -569,6 +573,7 @@ class ChatActivity(PageActivity):
     def _on_confirm_required(self, payload: dict) -> None:
         self._flush_chunks()
         self._discard_empty_block()
+        self._capture_state()
         card = ConfirmCard(str(payload.get("name")), str(payload.get("description") or ""),
                            str(payload.get("arguments") or ""))
         card.decided.connect(self._on_confirm_decided)
@@ -577,16 +582,12 @@ class ChatActivity(PageActivity):
         self._busy_hint.setText("有一项写操作等待你确认")
 
     def _on_confirm_decided(self, approved: bool) -> None:
-        if self._service is None or self._pending_state is None:
+        state = self._suspended
+        self._suspended = None
+        if self._service is None or state is None:
             return
         self._busy_hint.setText("")
-        state = self._pending_state
-        self._pending_state = None
-        self._current_block = None
-        worker = ChatResumeWorker(self._service, state, approved, self)
-        self._wire_worker(worker)
-        self._worker = worker
-        worker.start()
+        self._enqueue_resume(state, approved, None)
 
     # ---------------- 文件投放（用户反馈第 2、10 条）----------------
 
@@ -800,6 +801,7 @@ class ChatActivity(PageActivity):
         from activity.ui_actions import resolve
 
         self._flush_chunks()
+        self._capture_state()
         action = str(payload.get("action") or "")
         page, params, problem = resolve(action, payload.get("arguments") or {})
 
@@ -826,14 +828,54 @@ class ChatActivity(PageActivity):
 
     def _resume_with(self, result: str) -> None:
         """把界面动作的执行结果回灌给模型，本轮接着往下走。"""
-        if self._service is None or self._pending_state is None:
+        state = self._suspended
+        self._suspended = None
+        if self._service is None:
             return
-        state = self._pending_state
-        self._pending_state = None
+        if state is None:
+            # 拿不到这一轮的上下文就没法接着说下去。**如实说**，不静默吞掉
+            # ——这正是 2026-08-29 之前那个「跳完页 AI 就再也不回话」的样子。
+            self._add(NoticeLine("界面动作已执行，但这一轮的上下文丢了，AI 没法接着说。"
+                                 "重新问一次就好。", kind="error"))
+            self._scroll_to_bottom()
+            return
+        self._enqueue_resume(state, True, result)
+
+    # ---------------- 挂起与回灌的时序 ----------------
+
+    def _capture_state(self) -> None:
+        """挂起事件到达时，把 worker 身上的这一轮上下文收下来。
+
+        为什么不等 `finished`（2026-08-29 修的 bug）：`ui_action` 与
+        `confirm_required` 都是 worker **还在跑**的时候发的，Qt 队列里排在
+        `finished` 前面。等 finished 再存 state，回灌那一步就永远拿不到。
+        """
+        worker = self._worker
+        state = getattr(worker, "state", None) if worker is not None else None
+        if state is not None:
+            self._suspended = state
+
+    def _enqueue_resume(self, state: TurnState, approved: bool,
+                        result: str | None) -> None:
+        """请求回灌。worker 还在跑就排队，等它收尾了再起——**不能当场换 worker**：
+        旧 worker 的 `finished` 随后会到，会把刚建的新 worker 一并清掉。
+        """
+        if self._service is None:
+            return
+        if self._worker is not None:
+            self._resume_request = (state, approved, result)
+            return
+        self._start_resume(state, approved, result)
+
+    def _start_resume(self, state: TurnState, approved: bool,
+                      result: str | None) -> None:
+        if self._service is None:
+            return
         self._current_block = None
-        worker = ChatResumeWorker(self._service, state, True, self, result=result)
+        worker = ChatResumeWorker(self._service, state, approved, self, result=result)
         self._wire_worker(worker)
         self._worker = worker
+        self._set_busy(True)
         worker.start()
 
     def _on_done(self, final: str) -> None:
@@ -853,15 +895,28 @@ class ChatActivity(PageActivity):
         self._add(NoticeLine(message, kind="error"))
 
     def _on_worker_finished(self) -> None:
-        worker = self._worker
+        sender = self.sender()
+        if sender is not None and self._worker is not None and sender is not self._worker:
+            return          # 迟到的旧 worker 收尾信号，不许动当前这个
+        worker = self._worker if sender is None else sender
         self._worker = None
         if self._current_block is not None:
             self._current_block.set_streaming(False)
-        if worker is not None and worker.state is not None and worker.state.awaiting:
+
+        pending = self._resume_request
+        self._resume_request = None
+        if pending is not None:
+            self._start_resume(*pending)
+            return
+
+        state = getattr(worker, "state", None) if worker is not None else None
+        if state is not None and state.awaiting:
             # 挂起等确认：不解锁发送（避免并发轮次搅乱确认队列）
-            self._pending_state = worker.state
             self._set_busy(False, keep_hint=True)
             return
+        # 正常收尾：这一轮结束了，挂起上下文必须清掉，
+        # 否则下一次跳转会拿上一轮的旧 state 去回灌。
+        self._suspended = None
         self._set_busy(False)
 
     def _set_busy(self, busy: bool, *, keep_hint: bool = False) -> None:

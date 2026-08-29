@@ -1,0 +1,16 @@
+# 可由界面修改的路径（用户反馈第 15 条「导出的文件夹需要可以在设置里选」）。
+#
+# 为什么单独一份而不塞进别处：
+# - **不进 app.yaml**：`bll/config.py` 的 `_data_root()` 为了防递归，只读仓库 config
+#   目录里的 app.yaml，**不读 <data_root>/config/**。写进用户配置的内容根本不会被读到。
+# - **不进 ui.yaml**：那份的定位是「界面外观」，路径塞进去概念混淆。
+#
+# 这一份在 `_WRITABLE` 白名单里，设置页改完即写 <data_root>/config/paths.yaml。
+
+# 导出目录。留空 = 用默认的 <data_root>/exports
+# 注意：**别指到客户共享盘**——那是只读扫描的地盘，往里写东西没法交代。
+export_root: ""
+
+# skill 文件的生成目录。留空 = 用默认的 <data_root>/skills
+# 这里放的是按业务步骤分的 md（库是真值源，md 是产物，见 bll/skills/）
+skills_root: ""

@@ -34,10 +34,11 @@ def templates_dir() -> Path:
 
 
 def exports_dir() -> Path:
-    root = Path(str(load_app_config().get("data_root") or "D:/明之言ERPF系统_data"))
-    d = root / "exports"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    """导出目录。**转调 `bll/exports.export_root()`**，不再自己算一遍——
+    2026-08-29 之前这里是第二份独立实现，改设置页只会对 xlsx 生效、docx 还去老地方。"""
+    from bll.exports import export_root
+
+    return export_root()
 
 
 def render_form_docx(

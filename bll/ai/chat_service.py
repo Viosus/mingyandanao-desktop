@@ -271,6 +271,8 @@ class ChatService:
                         "name": call.name,
                         "description": spec.description,
                         "arguments": _pretty_args(call.arguments),
+                        # state 随事件一起送出，见 _emit_ui_action 的口径说明
+                        "state": state,
                     })
                     return False
                 self._emit_ui_action(state, call, spec, on_event)
@@ -285,6 +287,7 @@ class ChatService:
                     "name": call.name,
                     "description": spec.description,
                     "arguments": _pretty_args(call.arguments),
+                    "state": state,
                 })
                 return False
             state.messages.append({"role": "tool", "tool_call_id": call.call_id,
@@ -293,7 +296,15 @@ class ChatService:
         return True
 
     def _emit_ui_action(self, state: TurnState, call: ToolCall, spec, on_event) -> None:
-        """把界面动作抛给 UI（主线程执行），本轮挂起等结果回灌。"""
+        """把界面动作抛给 UI（主线程执行），本轮挂起等结果回灌。
+
+        **payload 里必须带上 `state`**（2026-08-29 修的 bug）：这个事件是在工作线程
+        **还在跑**的时候发出的，比 QThread 的 `finished` 先到主线程。UI 侧原先靠
+        `finished` 才拿得到 TurnState，于是回灌那一步撞上空值守卫**静默返回**——
+        表现是「页面跳过去了，然后 AI 再也不说话」。
+        state 挂在 payload 上，UI 就不必对信号顺序做任何假设。
+        confirm_required 同理（它有同一个坑，只是要用户手快才踩得到）。
+        """
         state.awaiting_kind = "ui_action"
         on_event("tool_call", {"name": call.name, "arguments": call.arguments,
                                "readonly": spec.readonly})
@@ -301,6 +312,7 @@ class ChatService:
             "action": spec.ui_action,
             "name": call.name,
             "arguments": _parse_args(call.arguments),
+            "state": state,
         })
 
     def _exec_tool(self, call: ToolCall, on_event) -> str:

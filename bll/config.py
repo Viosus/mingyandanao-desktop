@@ -3,9 +3,9 @@
 公司惯例：每次调用现读（改完即生效，不缓存）；真配置不进 git。
 
 **写入口径（2026-08-27 加，为设置页的可调项服务）**：
-- 只有 `ui` 这一份允许程序写（`_WRITABLE`）。**绝不写 `llm.yaml`（含 API Key）
-  与 `auth.yaml`（含 cloud_secret）**——那两份只能由人手工编辑，避免密钥
-  经由界面状态、日志或误操作外泄。
+- 只有 `_WRITABLE` 里的允许程序写：`ui`（外观、眼睛位置）与 `paths`（导出目录）。
+  **绝不写 `llm.yaml`（含 API Key）与 `auth.yaml`（含 cloud_secret、维护口令哈希）**
+  ——那两份只能由人手工编辑，避免密钥经由界面状态、日志或误操作外泄。
 - 写入位置**恒定落在 `<data_root>/config/`**，不写仓库目录：打包后 `config/`
   在 `_internal/` 里，装到 Program Files 就是只读的，往那儿写会静默失败，
   用户改了设置却存不下还不知道为什么。
@@ -24,7 +24,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 _CONFIG_DIR = _ROOT / "config"
 
 # 允许程序写入的配置（其余一律只读，见文件头口径）
-_WRITABLE = {"ui"}
+_WRITABLE = {"ui", "paths"}
 
 _DEFAULT_DATA_ROOT = "D:/明之言ERPF系统_data"
 
@@ -115,6 +115,23 @@ def load_sources_config() -> dict:
 def load_pricing_config() -> dict:
     """报价开关与舍入口径。**价目表本身在库里不在这**（见该文件头部口径）。"""
     return _load_yaml("pricing")
+
+
+def load_paths_config() -> dict:
+    """可由界面修改的路径（导出目录、skill 目录）。见 config/paths.example.yaml。"""
+    return _load_yaml("paths")
+
+
+def save_paths_config(data: dict) -> Path:
+    return _save_yaml("paths", data)
+
+
+def update_paths_config(**patch) -> dict:
+    """读—改—写。与 `update_ui_config` 同样是**浅合并**，改嵌套键要先读旧值。"""
+    data = load_paths_config()
+    data.update(patch)
+    save_paths_config(data)
+    return data
 
 
 def load_forms_config() -> dict:

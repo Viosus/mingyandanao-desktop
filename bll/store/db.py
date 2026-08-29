@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS {name} (
     file_id INTEGER,
     project_name TEXT NOT NULL DEFAULT '',
     has_price INTEGER NOT NULL DEFAULT 0,
-    sheet_count INTEGER NOT NULL DEFAULT 0
+    sheet_count INTEGER NOT NULL DEFAULT 0,
+    notes_json TEXT NOT NULL DEFAULT '[]'
 )
 """
 
@@ -156,7 +157,8 @@ CREATE TABLE IF NOT EXISTS {name} (
     started_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     passed INTEGER NOT NULL DEFAULT 0,
     summary TEXT NOT NULL DEFAULT '',
-    checked_rules_json TEXT NOT NULL DEFAULT '[]'
+    checked_rules_json TEXT NOT NULL DEFAULT '[]',
+    inputs_json TEXT NOT NULL DEFAULT '[]'
 )
 """
 
@@ -169,7 +171,10 @@ CREATE TABLE IF NOT EXISTS {name} (
     message TEXT NOT NULL DEFAULT '',
     expected TEXT NOT NULL DEFAULT '',
     actual TEXT NOT NULL DEFAULT '',
-    where_text TEXT NOT NULL DEFAULT ''
+    where_text TEXT NOT NULL DEFAULT '',
+    file_id INTEGER,
+    source_kind TEXT NOT NULL DEFAULT '',
+    source_ref TEXT NOT NULL DEFAULT ''
 )
 """
 
@@ -202,6 +207,7 @@ _CHAT_SESSIONS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'normal',
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 )
@@ -225,6 +231,11 @@ CREATE TABLE IF NOT EXISTS {name} (
     title TEXT NOT NULL DEFAULT '',
     body TEXT NOT NULL DEFAULT '',
     action_json TEXT NOT NULL DEFAULT '{{}}',
+    status TEXT NOT NULL DEFAULT 'active',
+    stage TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    usage_count INTEGER NOT NULL DEFAULT 0,
+    source_ref TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 )
@@ -376,9 +387,56 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
+# ── v0.3 新表 ──
+
+# AI 要遵守的规矩（用户反馈第 13、14 条）。
+# **状态机与 remark_templates 完全同构**（status/seen_count/source_ref 三件套），
+# 那套「AI 提议 pending → 人工确认 confirmed」的闭环已经跑通两轮，直接照搬。
+#
+# 两条口径：
+# - `stage` + `category` 两列就是第 14 条要的「按步骤分的 bug 合集」——
+#   渲染成 md 时按这两列分文件，不另建表。
+# - `source_ref` 记「session:12/turn:47」，点一条能跳回它是怎么来的那一轮对话。
+_SKILL_ENTRIES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    stage TEXT NOT NULL DEFAULT 'global',
+    category TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    severity TEXT NOT NULL DEFAULT 'hint',
+    seen_count INTEGER NOT NULL DEFAULT 1,
+    source_ref TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    confirmed_at TEXT NOT NULL DEFAULT ''
+)
+"""
+
+# 读图认知词典（用户反馈第 16 条「各种各样奇怪形状/颜色的标注」）。
+# 与 normalize_dict 同构：变体 → 含义。真实客户图纸有 28 个自选图层名
+# （`!ZN3-玻璃幕墙-4`、`@ZN-型材编号（非打印层）`），那就是绘图室的私有约定，
+# 只能靠这张表一条条教给系统。识别时把 confirmed 的条目拼进视觉提示词。
+_READ_HINTS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    hint_type TEXT NOT NULL DEFAULT 'layer',
+    pattern TEXT NOT NULL DEFAULT '',
+    meaning TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'confirmed',
+    seen_count INTEGER NOT NULL DEFAULT 1,
+    source_ref TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+)
+"""
+
 _TABLES: dict[str, str] = {
     "orders": _ORDERS_TABLE_SQL,
     "form_drafts": _FORM_DRAFTS_TABLE_SQL,
+    "skill_entries": _SKILL_ENTRIES_TABLE_SQL,
+    "read_hints": _READ_HINTS_TABLE_SQL,
     "customers": _CUSTOMERS_TABLE_SQL,
     "data_sources": _DATA_SOURCES_TABLE_SQL,
     "price_books": _PRICE_BOOKS_TABLE_SQL,
@@ -429,6 +487,13 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_qlines_quote ON quote_lines(quote_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_drafts_key"
     " ON form_drafts(form_key, COALESCE(order_id, -1))",
+    # v0.3
+    "CREATE INDEX IF NOT EXISTS idx_skills_stage ON skill_entries(stage, status)",
+    "CREATE INDEX IF NOT EXISTS idx_skills_cat ON skill_entries(category, status)",
+    "CREATE INDEX IF NOT EXISTS idx_hints_type ON read_hints(hint_type, status)",
+    # 右栏快捷动作原先是全表扫
+    "CREATE INDEX IF NOT EXISTS idx_kb_kind ON kb_entries(kind, status, sort_order)",
+    "CREATE INDEX IF NOT EXISTS idx_findings_file ON check_findings(file_id)",
 )
 
 # 建表之后要补的列：{表名: {列名: 列定义}}。
@@ -445,6 +510,35 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
     "material_lines": {
         # 名册里 unit_price/amount 是成对的，DB 原先只落了一半
         "amount": "REAL",
+    },
+    # ── v0.3 ──
+    "material_lists": {
+        # 料单表尾备注（含「待现场复尺、尺寸无误后方可下单!」这个下生产的闸门条件）。
+        # 解析器一直在读它、核对规则一直在用它，但从来没有存它的列 —— 入库即永久丢失，
+        # 于是导出的备注列每一格都是空的（2026-08-28 实测）。
+        "notes_json": "TEXT NOT NULL DEFAULT '[]'",
+    },
+    "chat_sessions": {
+        # 维护模式会话：只有它能确认/修改/删除 skill
+        "mode": "TEXT NOT NULL DEFAULT 'normal'",
+    },
+    "kb_entries": {
+        "status": "TEXT NOT NULL DEFAULT 'active'",
+        "stage": "TEXT NOT NULL DEFAULT ''",
+        "sort_order": "INTEGER NOT NULL DEFAULT 0",
+        "usage_count": "INTEGER NOT NULL DEFAULT 0",
+        "source_ref": "TEXT NOT NULL DEFAULT ''",
+    },
+    "check_findings": {
+        # 结构化来源：右键「打开所属文件」靠它。
+        # **不解析 where_text 字符串**——任务单类的 where_text 只有单号没有路径。
+        "file_id": "INTEGER",
+        "source_kind": "TEXT NOT NULL DEFAULT ''",
+        "source_ref": "TEXT NOT NULL DEFAULT ''",
+    },
+    "check_runs": {
+        # 这次核对读了哪些文件（用户不只是不知道触发了什么规则，也不知道读了什么）
+        "inputs_json": "TEXT NOT NULL DEFAULT '[]'",
     },
 }
 

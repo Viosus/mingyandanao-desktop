@@ -1,0 +1,212 @@
+"""表格里的一行 → 它属于哪个文件。
+
+定位（2026-08-29 用户反馈第 4、7 条）：核对页要能点开出问题的那份文件，
+每个功能界面右键要能「打开其所属的文件」。
+
+为什么需要这么一层：`bll/store/db.py` 里**没有一条 REFERENCES 约束**
+（虽然连接时开了 `PRAGMA foreign_keys=ON`），表之间全靠列名约定。
+把这些约定散在九个页面里各写一遍，改一次结构就要追九处。所以集中在这里。
+
+```
+orders.id ──┬── files.order_id
+            ├── contracts.file_id / contracts.scan_file_id ──→ files.id
+            ├── material_lists.file_id ──→ files.id
+            │        └── material_lines.material_list_id ──→ material_lists.id
+            │                └── quote_lines.material_line_id ──→ material_lines.id
+            ├── task_sheets.file_id ──→ files.id
+            │        └── task_lines.task_sheet_id ──→ task_sheets.id
+            └── check_runs.order_id
+                     └── check_findings.check_run_id ──→ check_runs.id
+```
+
+**查不到就说清为什么**（铁律 3）：归一词典、记录库、读图词典的条目本来就不属于
+任何文件，右键菜单该置灰并把原因写进 tooltip，而不是给个打不开的菜单项。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+
+#: 支持解析的表类型 → 中文名（菜单文案用）
+KINDS = {
+    "task_sheet": "任务单",
+    "material_line": "料单行",
+    "contract": "合同",
+    "check_finding": "核对发现",
+    "quote_line": "报价行",
+    "file": "文件",
+}
+
+#: 这些表的条目**本来就不属于任何文件**，不是查不到而是没有
+NO_FILE_KINDS = {
+    "normalize_dict": "归一词典是全局的词表，不属于某一份文件",
+    "kb_entry": "记录库条目是你自己写的，不属于某一份文件",
+    "read_hint": "读图词典是全局的约定，不属于某一份文件",
+    "remark_template": "话术模板来自多份单据的汇总，不指向某一份文件",
+    "price_item": "价目表是全局的，不属于某一份文件",
+    "price_rule": "加价规则是全局的，不属于某一份文件",
+}
+
+
+@dataclass
+class FileRef:
+    """一行数据指向的文件。`why_not` 非空表示解析不到，里面是中文原因。"""
+
+    file_id: int | None = None
+    src_path: str = ""
+    archive_path: str = ""
+    doc_kind: str = ""
+    kind: str = ""
+    why_not: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.file_id is not None and not self.why_not
+
+
+def _file_row(conn: sqlite3.Connection, file_id) -> FileRef | None:
+    if file_id is None:
+        return None
+    row = conn.execute(
+        "SELECT id, src_path, archive_path, doc_kind FROM files WHERE id = ?",
+        (file_id,)).fetchone()
+    if row is None:
+        return None
+    return FileRef(file_id=int(row["id"]), src_path=row["src_path"] or "",
+                   archive_path=row["archive_path"] or "",
+                   doc_kind=row["doc_kind"] or "")
+
+
+def resolve_file(conn: sqlite3.Connection, kind: str, row: dict) -> FileRef:
+    """给一行数据找它的文件。`row` 是表格行缓存里的那个 dict（至少要有 id）。"""
+    if kind in NO_FILE_KINDS:
+        return FileRef(kind=kind, why_not=NO_FILE_KINDS[kind])
+
+    row_id = row.get("id")
+    finder = _FINDERS.get(kind)
+    if finder is None:
+        return FileRef(kind=kind, why_not=f"还不支持从「{kind}」找所属文件")
+    if row_id is None:
+        return FileRef(kind=kind, why_not="这一行没有带出主键，没法回查数据库")
+
+    try:
+        ref = finder(conn, int(row_id), row)
+    except sqlite3.Error as exc:
+        return FileRef(kind=kind, why_not=f"查数据库出错：{exc}")
+
+    if ref is None:
+        return FileRef(kind=kind, why_not=f"这条{KINDS.get(kind, kind)}没有关联到任何文件")
+    ref.kind = kind
+    return ref
+
+
+# ---------------------------------------------------------------- 各表的链路
+
+def _from_task_sheet(conn, row_id: int, row: dict) -> FileRef | None:
+    r = conn.execute("SELECT file_id FROM task_sheets WHERE id = ?", (row_id,)).fetchone()
+    return _file_row(conn, r["file_id"]) if r else None
+
+
+def _from_material_line(conn, row_id: int, row: dict) -> FileRef | None:
+    r = conn.execute(
+        "SELECT l.file_id FROM material_lines ml"
+        " JOIN material_lists l ON l.id = ml.material_list_id"
+        " WHERE ml.id = ?", (row_id,)).fetchone()
+    return _file_row(conn, r["file_id"]) if r else None
+
+
+def _from_contract(conn, row_id: int, row: dict) -> FileRef | None:
+    r = conn.execute("SELECT file_id, scan_file_id FROM contracts WHERE id = ?",
+                     (row_id,)).fetchone()
+    if r is None:
+        return None
+    # 电子原件优先；只有扫描件时用扫描件（口径同 pdf_scan.prefer_source）
+    return _file_row(conn, r["file_id"]) or _file_row(conn, r["scan_file_id"])
+
+
+def _from_quote_line(conn, row_id: int, row: dict) -> FileRef | None:
+    r = conn.execute(
+        "SELECT l.file_id FROM quote_lines q"
+        " JOIN material_lines ml ON ml.id = q.material_line_id"
+        " JOIN material_lists l ON l.id = ml.material_list_id"
+        " WHERE q.id = ?", (row_id,)).fetchone()
+    return _file_row(conn, r["file_id"]) if r else None
+
+
+def _from_check_finding(conn, row_id: int, row: dict) -> FileRef | None:
+    """核对发现 → 文件。
+
+    v0.3 起 `check_findings.file_id` 由规则直接填（见 `bll/check/rules.py`）。
+    老数据没有这一列的值，**降级到订单级**：把这一单的文件列出来让人挑，
+    而不是假装打开了正确的那份（铁律 3）。
+    """
+    r = conn.execute("SELECT file_id, check_run_id FROM check_findings WHERE id = ?",
+                     (row_id,)).fetchone()
+    if r is None:
+        return None
+    direct = _file_row(conn, r["file_id"])
+    if direct is not None:
+        return direct
+
+    run = conn.execute("SELECT order_id FROM check_runs WHERE id = ?",
+                       (r["check_run_id"],)).fetchone()
+    if run is None or run["order_id"] is None:
+        return None
+    n = conn.execute("SELECT COUNT(*) FROM files WHERE order_id = ?",
+                     (run["order_id"],)).fetchone()[0]
+    if not n:
+        return None
+    return FileRef(why_not=(
+        f"这条发现是核对多份单据时产生的，没记录具体是哪一份"
+        f"（这一单共有 {n} 份文件）。请在订单页按文件逐一查看。"))
+
+
+def _from_file(conn, row_id: int, row: dict) -> FileRef | None:
+    return _file_row(conn, row_id)
+
+
+_FINDERS = {
+    "task_sheet": _from_task_sheet,
+    "material_line": _from_material_line,
+    "contract": _from_contract,
+    "quote_line": _from_quote_line,
+    "check_finding": _from_check_finding,
+    "file": _from_file,
+}
+
+
+# ---------------------------------------------------------------- 移动（需求 7）
+
+def move_task_sheets(conn: sqlite3.Connection, task_sheet_ids: list[int],
+                     order_id: int | None) -> str:
+    """把选中的任务单归到某个订单（`order_id=None` 表示取消归属）。返回中文结果。
+
+    为什么需要这个（2026-08-29 实测）：ReportServer.pdf 是整个 ERP 的导出，
+    380 张任务单来自 **77 个不同客户**，而库里只有 1 个订单。
+    `backfill_task_sheet_orders()` 按玻璃编号交集只能自动认出 15 张，
+    **剩下 365 张只能人工归属** —— 这就是用户为什么把「全选」和「移动」放在一起说，
+    它们是一套批量操作。
+    """
+    if not task_sheet_ids:
+        return "没有选中任何任务单。"
+    if order_id is not None:
+        row = conn.execute("SELECT contract_no, customer FROM orders WHERE id = ?",
+                           (order_id,)).fetchone()
+        if row is None:
+            return f"没有编号为 {order_id} 的订单。"
+        where = f"「{row['customer'] or '未提供客户'} · {row['contract_no'] or '无合同号'}」"
+    else:
+        where = "「未归属」"
+
+    conn.executemany("UPDATE task_sheets SET order_id = ? WHERE id = ?",
+                     [(order_id, i) for i in task_sheet_ids])
+    conn.commit()
+    return f"已把 {len(task_sheet_ids)} 张任务单归到{where}。"
+
+
+def orders_for_picker(conn: sqlite3.Connection) -> list[dict]:
+    """「移动到哪个订单」的候选列表。"""
+    return [dict(r) for r in conn.execute(
+        "SELECT id, contract_no, customer, project_name FROM orders"
+        " ORDER BY id DESC")]
