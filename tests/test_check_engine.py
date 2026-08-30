@@ -121,7 +121,14 @@ def full_pass_context() -> CheckContext:
         product_name="6钢化白玻",
         packaging="木箱",
     )
-    return CheckContext(contract=contract, material_lists=[material], task_sheets=[task])
+    # 图纸也给全（2026-08-30 加了 drawing-crossref 规则）：料单点名的两个图号
+    # 都在图里 → 双向都对得上，全场景零发现成立
+    from bll.drawings import AnyDrawing
+
+    drawing = AnyDrawing(path="D:/图纸/加工图.dxf", fmt="dxf", readable=True,
+                         drawing_nos=["BLJG-001", "BLJG-002"])
+    return CheckContext(contract=contract, material_lists=[material],
+                        task_sheets=[task], drawings=[drawing])
 
 
 # ------------------------------------------------------------------ 1 rescale-gate
@@ -552,7 +559,7 @@ def test_run_checks_all_pass():
     assert report.findings == []
     assert report.passed is True
     assert report.checked_rules == list(RULES)
-    assert report.summary == "核对 10 条规则，全部通过。"
+    assert report.summary == "核对 11 条规则，全部通过。"
 
 
 def test_run_checks_counts_and_passed_flag():

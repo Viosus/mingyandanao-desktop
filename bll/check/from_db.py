@@ -48,6 +48,7 @@ def context_from_db(conn: sqlite3.Connection,
     material_lists, dropped = dedupe_material_views(
         stores.load_material_lists(conn, order_id=order_id))
     task_sheets = stores.load_task_sheets(conn, order_id=order_id, limit=100000)
+    drawings, unreadable = load_drawings(conn, order_id)
 
     unassigned = conn.execute(
         "SELECT COUNT(*) FROM task_sheets WHERE order_id IS NULL").fetchone()[0]
@@ -60,10 +61,51 @@ def context_from_db(conn: sqlite3.Connection,
         "task_lines": sum(len(t.lines) for t in task_sheets),
         "task_sheets_unassigned": int(unassigned),
         "material_views_dropped": dropped,
+        "drawings": len(drawings),
+        "drawings_unreadable": unreadable,
     }
     ctx = CheckContext(contract=contract, material_lists=material_lists,
-                       task_sheets=task_sheets)
+                       task_sheets=task_sheets, drawings=drawings)
     return ctx, inputs
+
+
+def load_drawings(conn: sqlite3.Connection,
+                  order_id: int | None) -> tuple[list, int]:
+    """把库里登记过的图纸文件打开，喂给 drawing-crossref 规则。
+
+    返回 (打开的图纸列表, 其中读不出内容的份数)。
+
+    筛选判据**照抄 `bll/workflow/stages._stage_dwg`**（四条 OR），两处必须一致
+    ——否则阶段条说有图纸、核对说没图纸；同样取 src_path 与 archive_path 两列，
+    原件不在了回退归档副本。打不开、读不出的**如实计数**，不假装读到了。
+    """
+    from bll.drawings import open_any_drawing
+
+    where = " WHERE" if order_id is None else " WHERE order_id = ? AND"
+    params: list = [] if order_id is None else [order_id]
+    rows = conn.execute(
+        "SELECT src_path, archive_path FROM files" + where +
+        " (kind LIKE '%dwg%' OR kind LIKE '%dxf%' OR kind LIKE '%drawing%'"
+        "  OR doc_kind = 'drawing')", params).fetchall()
+
+    from pathlib import Path
+
+    drawings: list = []
+    unreadable = 0
+    for r in rows:
+        path = ""
+        for candidate in (r["src_path"], r["archive_path"]):
+            if candidate and Path(str(candidate)).is_file():
+                path = str(candidate)
+                break
+        if not path:
+            unreadable += 1
+            continue
+        d = open_any_drawing(path)
+        drawings.append(d)
+        if not d.readable:
+            unreadable += 1
+    return drawings, unreadable
 
 
 def dedupe_material_views(lists: list) -> tuple[list, int]:
@@ -98,8 +140,15 @@ def dedupe_material_views(lists: list) -> tuple[list, int]:
     return kept, dropped
 
 
-def describe_inputs(inputs: dict) -> str:
-    """输入清单 → 中文人话。**缺什么就说缺什么**，不含糊。"""
+def describe_inputs(inputs) -> str:
+    """输入清单 → 中文人话。**缺什么就说缺什么**，不含糊。
+
+    类型守卫：`check_runs.inputs_json` 的建表 DEFAULT 是 '[]'（JSON 数组），
+    老记录读出来是 list 不是 dict——真库里 v0.3 之前那条就是。直接 .get 会炸，
+    所以先挡一道，老记录如实说「没记录输入清单」。
+    """
+    if not isinstance(inputs, dict) or not inputs:
+        return "这一次没有记录输入清单（v0.3 之前的旧核对记录）"
     bits = []
     bits.append("有合同" if inputs.get("has_contract") else "没有合同")
     n_ml = int(inputs.get("material_lists") or 0)
@@ -108,6 +157,14 @@ def describe_inputs(inputs: dict) -> str:
     n_ts = int(inputs.get("task_sheets") or 0)
     bits.append(f"{n_ts} 张任务单（{inputs.get('task_lines') or 0} 行）"
                 if n_ts else "没有任务单")
+    n_dwg = int(inputs.get("drawings") or 0)
+    if n_dwg:
+        bad = int(inputs.get("drawings_unreadable") or 0)
+        bits.append(f"{n_dwg} 张图纸" + (f"（其中 {bad} 张读不出文字，没参与图号核对）"
+                                        if bad else ""))
+    elif "drawings" in inputs:
+        # 老记录没有这个键——不知道就不说，别把「没记录」说成「没有」
+        bits.append("没有图纸")
     said = "、".join(bits)
     dropped = int(inputs.get("material_views_dropped") or 0)
     if dropped:

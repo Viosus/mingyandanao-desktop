@@ -19,11 +19,12 @@ _PNG_MAGIC = b"\x89PNG"
 
 
 def detect_format(path: str | Path) -> str:
-    """返回格式标识：xls / xlsx / docx / pdf_text / pdf_scan / dwg / image / unknown。"""
+    """返回格式标识：xls / xlsx / docx / pdf_text / pdf_scan / dwg / image /
+    xls_html / unknown。"""
     p = Path(path)
     try:
         with open(p, "rb") as f:
-            head = f.read(8)
+            head = f.read(64)
     except OSError:
         return "unknown"
 
@@ -37,10 +38,20 @@ def detect_format(path: str | Path) -> str:
         return "unknown"
     if head.startswith(_ZIP_MAGIC):
         ext = p.suffix.lower()
-        if ext == ".xlsx":
+        # .xlsm（带宏的表）与「内容其实是 xlsx 的假 .xls」都按 xlsx 解析
+        # （2026-08-30 实测：xlrd 1.2.0 与我们的解析器都读得了这两种，
+        # 原先只认 .xlsx 扩展名，白白把能读的文件判成 unknown 只登记档案）。
+        # 宏本身不执行——我们只读单元格值，openpyxl/xlrd 都不会跑 VBA。
+        if ext in (".xlsx", ".xlsm", ".xls"):
             return "xlsx"
         if ext == ".docx":
             return "docx"
+        return "unknown"
+    if _looks_like_html(head):
+        # 网页伪装的「假 Excel」：不少 ERP 的「导出 Excel」其实是 HTML 表格改名 .xls。
+        # 单独给个标识，让导入链路能说人话（在 Excel 里另存为真 .xlsx 再来）。
+        if p.suffix.lower() in (".xls", ".xlsx"):
+            return "xls_html"
         return "unknown"
     if head.startswith(_PDF_MAGIC):
         return "pdf_text" if _pdf_has_text(p) else "pdf_scan"
@@ -49,6 +60,11 @@ def detect_format(path: str | Path) -> str:
     if head.startswith(_JPEG_MAGIC) or head.startswith(_PNG_MAGIC):
         return "image"
     return "unknown"
+
+
+def _looks_like_html(head: bytes) -> bool:
+    lowered = head.lstrip()[:32].lower()
+    return lowered.startswith((b"<html", b"<!doctype", b"<?xml", b"<table"))
 
 
 def _pdf_has_text(path: Path) -> bool:

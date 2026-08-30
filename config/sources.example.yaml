@@ -66,6 +66,7 @@ auto_parse:
   pdf_scan: false
   image: false
   dwg: false        # 图纸走图纸页的 CAD 通道，不在扫描时转换（慢）
+  xls_html: false   # 网页伪装的假 .xls：导入时会提示在 Excel 里另存为 .xlsx
   unknown: false
 
 # 采纳入库的文件是否复制一份到 <data_root>/archive/<客户>/<订单号>/。

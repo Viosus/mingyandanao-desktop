@@ -15,6 +15,7 @@ CheckContext，params 为 config/check_rules.yaml 里该规则的整段配置（
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from bll.config import load_remark_slots
@@ -555,6 +556,72 @@ def check_drawing_ref(ctx: CheckContext, params: dict) -> list[CheckFinding]:
     return findings
 
 
+# ---------------------------------------------------------------- 10.5 drawing-crossref
+
+def check_drawing_crossref(ctx: CheckContext, params: dict) -> list[CheckFinding]:
+    """图纸文件 ↔ 料单加工图编号的双向核对（2026-08-30，用户第 9 条）。
+
+    与 drawing-ref 的分工：那条对的是**任务单与料单两份文字单据**里的图号；
+    这条才真正打开图纸文件——图号是图纸与单据之间唯一的连接键，
+    图纸不参与核对等于这半边永远没人对过。
+
+    双向：
+    - 料单点名的图号，在给来的图纸里找不到 → 提醒（图可能没给全）；
+    - 图纸里读出的图号，料单里没有这一号 → 提醒（图可能给错了工程）。
+    读不出内容的图纸（手绘照片、没转换的 DWG）**如实说没参与**，不猜图里有什么。
+    """
+    rule_id = "drawing-crossref"
+    if not ctx.drawings:
+        return [_info(rule_id, "没有图纸参与本次核对，图号对不上号这半边查不了"
+                               "（把 DWG/DXF 图纸导入或放进客户资料源后重跑）")]
+    if not ctx.material_lists:
+        return [_info(rule_id, "料单未提供，图纸上的图号没有可比对的对象")]
+
+    findings: list[CheckFinding] = []
+    readable = [d for d in ctx.drawings if getattr(d, "readable", False)]
+    skipped = [d for d in ctx.drawings if not getattr(d, "readable", False)]
+    for d in skipped:
+        name = Path(str(getattr(d, "path", ""))).name or "（未知文件）"
+        findings.append(_info(
+            rule_id, f"图纸「{name}」读不出文字内容（{getattr(d, 'note', '') or '格式原因'}），"
+                     "本次没参与图号核对", where=f"图纸 {name}"))
+    if not readable:
+        return findings
+
+    # 图纸里读出的号（含文件名里带的号——编号图常把图号写在文件名上）
+    drawn: dict[str, str] = {}
+    for d in readable:
+        name = Path(str(d.path)).name
+        for no in getattr(d, "drawing_nos", []) or []:
+            drawn.setdefault(str(no).strip(), name)
+
+    listed: dict[str, str] = {}
+    for ml in ctx.material_lists:
+        for sheet in ml.sheets:
+            for ln in sheet.lines:
+                for v in (ln.drawing_no, ln.frame_drawing_no):
+                    v = (v or "").strip()
+                    if v and v != "-":
+                        listed.setdefault(
+                            v, _ml_where(ml, sheet.sheet_name, ln.glass_no, ln.seq))
+
+    for no, where in sorted(listed.items()):
+        if no not in drawn:
+            findings.append(_finding(
+                rule_id, params,
+                f"料单点名了图号「{no}」，但给来的图纸里都没有这一号——图可能没给全",
+                expected=f"某张图纸含图号 {no}", actual="图纸里未找到", where=where))
+    for no, fname in sorted(drawn.items()):
+        if no not in listed:
+            findings.append(_finding(
+                rule_id, params,
+                f"图纸「{fname}」里有图号「{no}」，料单的加工图编号里却没有这一号"
+                "——图可能给错了工程，或料单漏了行",
+                expected=f"料单 drawing_no / frame_drawing_no 含 {no}",
+                actual="料单里未找到", where=f"图纸 {fname}"))
+    return findings
+
+
 # ---------------------------------------------------------------- 10 qty-reconcile
 
 def check_qty_reconcile(ctx: CheckContext, params: dict) -> list[CheckFinding]:
@@ -594,6 +661,7 @@ RULES: dict[str, Callable[["CheckContext", dict], list[CheckFinding]]] = {
     "packaging-consistency": check_packaging,
     "incoming-material": check_incoming_material,
     "drawing-ref": check_drawing_ref,
+    "drawing-crossref": check_drawing_crossref,
     "qty-reconcile": check_qty_reconcile,
 }
 
@@ -613,7 +681,8 @@ RULE_TITLES: dict[str, str] = {
     "config-flow-consistency": "玻璃配置与工序对不对得上",
     "packaging-consistency": "包装说明闭环",
     "incoming-material": "来料裁剪",
-    "drawing-ref": "图号闭环",
+    "drawing-ref": "单据图号闭环",
+    "drawing-crossref": "图纸对图号",
     "qty-reconcile": "片数对账",
 }
 
@@ -628,7 +697,10 @@ RULE_DESCS: dict[str, str] = {
     "config-flow-consistency": "玻璃配置里有夹层就该有夹层工序，有空气层就该有中空工序。",
     "packaging-consistency": "包装备注里写的箱数、块数要和明细对得上。",
     "incoming-material": "客户带料的单子，切割工序的写法与常规单不同，单独查一遍。",
-    "drawing-ref": "料单上写的加工图号，要能在图纸里找到对应的那张图。",
+    "drawing-ref": "任务单加工要求里写的图号，要能在料单的加工图编号里找到"
+                   "——两份文字单据互相对，不碰图纸文件。",
+    "drawing-crossref": "真正打开图纸：料单点名的图号图纸里要有，图纸里的图号"
+                        "料单里也要有，两边都对。",
     "qty-reconcile": "各表片数之和要等于总计行写的片数。",
 }
 

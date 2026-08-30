@@ -119,6 +119,13 @@ rules:
     severity: error
     scope: matched
 
+  # 图纸对图号（2026-08-30 加）：真正打开图纸文件，料单点名的图号图纸里要有、
+  # 图纸里读出的图号料单里也要有，两边都对。图可能没给全或给错工程，
+  # 所以缺省 warning 提醒级——分批给图时单向缺号是常态，别一上来就拦。
+  drawing-crossref:
+    enabled: true
+    severity: warning
+
   # 片数对账：Σ料单片数 == Σ关联任务单片数（scope 同 drawing-ref）。
   # 分批下单时两侧天然不等会误报，请按现场情况保持 warning 提醒级或直接关闭。
   qty-reconcile:

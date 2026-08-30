@@ -580,9 +580,13 @@ def load_check_run(
         run = conn.execute("SELECT * FROM check_runs ORDER BY id DESC LIMIT 1").fetchone()
     if run is None:
         return None
+    # source_file / source_kind 也要还原——写进去读不回来等于没存
+    # （notes_json 与任务单 source_file 都踩过同一个坑，2026-08-30 第三次补）
     findings = [
         CheckFinding(rule_id=r["rule_id"], severity=r["severity"], message=r["message"],
-                     expected=r["expected"], actual=r["actual"], where=r["where_text"])
+                     expected=r["expected"], actual=r["actual"], where=r["where_text"],
+                     source_file=str(r["source_ref"] or ""),
+                     source_kind=str(r["source_kind"] or ""))
         for r in conn.execute(
             "SELECT * FROM check_findings WHERE check_run_id = ?"
             " ORDER BY CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, id"

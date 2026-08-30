@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import xlrd
 
@@ -181,4 +182,53 @@ def parse_material_list(path: str) -> MaterialList:
             result.has_price = True
         if not result.project_name and ms.project_name:
             result.project_name = ms.project_name
+
+    warn = _uncached_formula_warning(path, result)
+    if warn:
+        result.warnings.append(warn)
     return result
+
+
+def _uncached_formula_warning(path: str, ml: MaterialList) -> str:
+    """公式格没有缓存值时提醒用户（2026-08-30 实测抓到的静默失真）。
+
+    有些程序生成的 xlsx 里公式格只有公式没有算好的值（`<f>` 有、`<v>` 没有）。
+    xlrd 对这种格返回空（ctype=0），于是单件面积/总面积悄悄读成 None，
+    导入却报「已入库」——数字丢了还不知道。openpyxl(data_only=True) 同样读不出，
+    **两个库都救不了没缓存值的文件**，唯一的办法是用 Excel/WPS 重新保存一次。
+
+    所以这里只做两件事：确认文件里真有公式格、确认解析结果真缺了数，
+    两个都成立才提醒。判不了（不是 zip 格式、openpyxl 读不了）就不提醒，不吓人。
+    """
+    p = Path(str(path))
+    if p.suffix.lower() not in (".xlsx", ".xlsm"):
+        try:
+            with open(p, "rb") as f:
+                if f.read(4) != b"PK\x03\x04":
+                    return ""       # 老 BIFF 的公式恒带缓存值，不存在这个问题
+        except OSError:
+            return ""
+
+    missing = sum(
+        1 for sheet in ml.sheets for ln in sheet.lines
+        if ln.piece_area_m2 is None or ln.total_area_m2 is None
+        or ln.width_mm is None or ln.height_mm is None)
+    if not missing:
+        return ""
+
+    try:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(str(p), read_only=True, data_only=False)
+        n_formula = 0
+        for ws in wb.worksheets:
+            for row in ws.iter_rows():
+                n_formula += sum(1 for cell in row if cell.data_type == "f")
+        wb.close()
+    except Exception:  # noqa: BLE001 - 判不了就不提醒
+        return ""
+    if not n_formula:
+        return ""
+    return (f"这份表里有 {n_formula} 个公式格没有算好的值，读出来是空的"
+            f"（{missing} 行的宽/高/面积因此缺失）。"
+            "用 Excel 或 WPS 打开这份文件重新保存一次，再导一遍就齐了。")

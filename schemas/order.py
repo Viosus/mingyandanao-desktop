@@ -46,6 +46,9 @@ class MaterialList(BaseModel):
     project_name: str = ""
     has_price: bool = False
     sheets: list[MaterialSheet] = Field(default_factory=list)
+    #: 解析过程中值得用户知道的问题（如公式格没有缓存值导致数字读成空）。
+    #: 中文人话；空列表 = 没什么要说的。**这不是发现清单**，核对发现走 CheckFinding。
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ContractPriceRow(BaseModel):

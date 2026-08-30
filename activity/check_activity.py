@@ -173,8 +173,8 @@ class CheckActivity(PageActivity):
             return
         try:
             run = conn.execute(
-                "SELECT id, started_at, passed, summary, checked_rules_json"
-                " FROM check_runs ORDER BY id DESC LIMIT 1"
+                "SELECT id, started_at, passed, summary, checked_rules_json,"
+                " inputs_json FROM check_runs ORDER BY id DESC LIMIT 1"
             ).fetchone()
             if run is None:
                 self._hint.setText("")
@@ -203,7 +203,13 @@ class CheckActivity(PageActivity):
         more = f" 等 {len(rules)} 条" if len(rules) > 6 else ""
         self._summary.setText(
             f"{run['started_at']} · 核对 {len(rules)} 条规则 · {verdict}")
-        self._summary.setToolTip(f"这一次查了：{names}{more}" if names else "")
+        # tooltip 两段：查了什么规则（第 9 条那层）+ 拿什么单据跑的（输入清单）。
+        # **追加不替换**——规则名那半是先交付的功能。
+        tip = f"这一次查了：{names}{more}" if names else ""
+        tip_inputs = self._describe_run_inputs(run)
+        if tip_inputs:
+            tip = f"{tip}{chr(10)}{tip_inputs}" if tip else tip_inputs
+        self._summary.setToolTip(tip)
 
         self._rows = [dict(f) for f in findings]
         self._table.setRowCount(len(findings))
@@ -227,6 +233,19 @@ class CheckActivity(PageActivity):
         self._severities = [row["severity"] for row in findings]
         if self._filter:
             self._apply_filter()
+
+    @staticmethod
+    def _describe_run_inputs(run) -> str:
+        """把这次核对的输入清单翻成中文（「没查出问题」很可能只是没喂进去）。"""
+        from bll.check.from_db import describe_inputs
+
+        try:
+            inputs = json.loads(run["inputs_json"] or "[]")
+        except (ValueError, TypeError, KeyError, IndexError):
+            return ""
+        if not isinstance(inputs, dict) or not inputs:
+            return "这条记录没有留下输入清单（v0.3 之前跑的）。"
+        return f"这一次用的是：{describe_inputs(inputs)}"
 
     def _ask_about(self, rows: list[dict]) -> str:
         """「问 AI」的问句：用中文规则名，别把英文 id 甩给用户看。"""

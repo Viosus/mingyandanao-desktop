@@ -126,6 +126,12 @@ def import_file(
             return res
         if doc_kind == "task_sheet" or fmt == "pdf_text":
             return _import_task_sheets(conn, src, fmt, doc_kind, order_id, source_id)
+        if fmt == "docx":
+            # docx 此前是死胡同：配置说 auto_parse.docx=true、按文件名判成料单，
+            # 却没有任何分支处理它，最后吐一句没头没尾的「已登记档案（没有解析内容）」
+            # （2026-08-30 实测）。现在如实分两种：读得出文字就登记全文供检索，
+            # 但**明说表格结构读不出来**；这不是解析失败，是能力边界。
+            return _import_docx(conn, src, doc_kind, order_id, source_id)
     except ValueError as exc:
         # 解析器说不认识这份文件：如实转述，仍把档案登记上
         res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
@@ -202,6 +208,10 @@ def _register_only(conn, src: Path, fmt: str, doc_kind: str,
                    "不能自动入库，只登记了档案。要录入请人工逐项核对。")
         elif fmt in ("dwg", "dxf"):
             why = "图纸不在这里解析，只登记了档案；到图纸页打开它可以读图内文字。"
+        elif fmt == "xls_html":
+            why = ("这份文件名字叫 .xls，内容其实是网页表格（不少 ERP 的「导出 Excel」"
+                   "是这么做的）。请在 Excel 或 WPS 里打开它另存为 .xlsx 再导一次；"
+                   "本次只登记了档案。")
         elif fmt == "unknown":
             why = "认不出这是什么格式，只登记了档案，没有解析。"
         else:
@@ -244,9 +254,13 @@ def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
     conn.commit()
 
     price_note = "带单价" if ml.has_price else "无单价（下车间版）"
+    # 解析器的提醒（如公式格没缓存值导致数字读成空）**必须带给用户**——
+    # 报「已入库」却不说数字缺了，等于把失真藏起来（铁律 3）
+    warn_note = ("　注意：" + "；".join(ml.warnings)) if ml.warnings else ""
     return ImportResult(
         True, fid,
-        f"{src.name}：已入库料单，{len(ml.sheets)} 张分表共 {n} 行，{price_note}。",
+        f"{src.name}：已入库料单，{len(ml.sheets)} 张分表共 {n} 行，{price_note}。"
+        f"{warn_note}",
         fmt=fmt, doc_kind="material_list", order_id=order_id, parsed=True,
         archived_to=archived)
 
@@ -291,6 +305,25 @@ def _backfill_remarks(conn) -> str:
 
         print(f"[import] 备注回填失败: {exc!r}", file=sys.stderr, flush=True)
         return "（备注槽位与话术库这一步没跑成，可在设置页手动重跑。）"
+
+
+def _import_docx(conn, src: Path, doc_kind: str, order_id, source_id) -> ImportResult:
+    from bll.parsers.docx_io import docx_full_text
+
+    try:
+        text = docx_full_text(src)
+    except Exception:  # noqa: BLE001 - 读不了按普通登记走
+        text = ""
+    res = _register_only(conn, src, "docx", doc_kind, order_id, source_id,
+                         asked_to_parse=False)
+    if text.strip():
+        res.message = (f"{src.name}：已登记档案并读出 {len(text)} 字文字。"
+                       "Word 里的表格结构还认不出料单的列，明细没有入库——"
+                       "如果这是料单，请让对方给 Excel 版（.xls/.xlsx）。")
+    else:
+        res.message = (f"{src.name}：已登记档案，但这份 Word 里没读出文字"
+                       "（可能整页是图片）。如果这是料单，请让对方给 Excel 版。")
+    return res
 
 
 # ---------------------------------------------------------------- 小工具

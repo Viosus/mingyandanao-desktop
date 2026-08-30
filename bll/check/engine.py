@@ -8,7 +8,7 @@
 - 缺件（如没有合同）→ 对应规则产出 severity=info 的「未提供，无法核对」发现，
   绝不静默跳过装没事（铁律 3）；
 - passed = 无 error 级发现（warning/info 不拦截）；
-- summary 用中文人话汇总（如「核对 10 条规则，发现 2 处错误、1 处提醒」）；
+- summary 用中文人话汇总（如「核对 N 条规则，发现 2 处错误、1 处提醒」）；
 - findings 顺序按注册表顺序：rescale-gate（复尺闸门）置顶。
 """
 
@@ -23,11 +23,19 @@ from schemas.order import CheckFinding, CheckReport, Contract, MaterialList, Tas
 
 @dataclass
 class CheckContext:
-    """一次核对的输入集合；哪份单据缺席就留 None/空列表，规则会如实报「未提供」。"""
+    """一次核对的输入集合；哪份单据缺席就留 None/空列表，规则会如实报「未提供」。
+
+    `drawings` 是 2026-08-30 加的（用户第 9 条：「核对需要核对的是客户或者销售给的
+    图纸和料单」）——在此之前图纸完全不参与核对，drawing-ref 规则对的是任务单与
+    料单两份**文字单据**，从不碰图纸文件。元素是 `bll.drawings.AnyDrawing`
+    （统一入口 `open_any_drawing` 的产物，DWG/DXF/PDF/图片都认），
+    读不出内容的（readable=False）也进列表，规则会如实说它没参与。
+    """
 
     contract: Contract | None = None
     material_lists: list[MaterialList] = field(default_factory=list)
     task_sheets: list[TaskSheet] = field(default_factory=list)
+    drawings: list = field(default_factory=list)   # list[bll.drawings.AnyDrawing]
 
 
 def run_checks(ctx: CheckContext, rules_cfg: dict | None = None) -> CheckReport:

@@ -1,0 +1,250 @@
+"""输入格式扩展（第 9 条「格式是最多的」那一层）+ 图纸参与核对。
+
+2026-08-30 实测理出来的现状（与直觉相反的部分）：
+- **.xlsx 本来就读得了**——xlrd 1.2.0 支持 xlsx，「.xlsx 会炸」是错的前提。
+  真缺口有三个，全在边上：
+  1. `detect_format` 的扩展名白名单：.xlsm 与「内容是 xlsx 的假 .xls」
+     被判成 unknown，能读的文件白白只登记档案；
+  2. **公式格没有缓存值时数字静默读成 None**，导入却报「已入库」——
+     失真被藏起来了；
+  3. 网页伪装的假 .xls（很多 ERP 的「导出 Excel」是 HTML 改名）需要一句
+     人话告诉用户怎么办，而不是把内部标识甩出来。
+- docx 是配置与代码打架：auto_parse.docx=true、按文件名判成料单，
+  却没有任何分支处理，最后吐「已登记档案（没有解析内容）」这句没头没尾的话。
+- 图纸完全不参与核对：drawing-ref 对的是任务单与料单两份**文字单据**，
+  从不碰图纸文件。新规则 drawing-crossref 才真正打开图纸。
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bll.drawings import AnyDrawing  # noqa: E402
+from bll.parsers.registry import detect_format  # noqa: E402
+from bll.parsers.xls_material import parse_material_list  # noqa: E402
+
+openpyxl = pytest.importorskip("openpyxl")
+
+
+def _make_material_xlsx(path: Path, *, formula: bool = False) -> Path:
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "1-玻璃单"
+    ws.append(["采购订单(玻璃)"])
+    ws.append(["项目名称：测试工程"])
+    ws.append(["序号", "玻璃编号", "玻璃配置", "宽度W", "高度H", "数量",
+               "单件面积", "总面积", "单价"])
+    ws.append(["", "", "", "宽度 W", "高度 H", "", "", "", ""])
+    if formula:
+        ws.append([1, "A-01", "8超白", 1000, 2000, 2, "=D5*E5/1000000", "=G5*F5", 128])
+    else:
+        ws.append([1, "A-01", "8超白", 1000, 2000, 2, 2.0, 4.0, 128])
+    wb.save(path)
+    return path
+
+
+@pytest.fixture
+def tmp(tmp_path):
+    return tmp_path
+
+
+# ---------------------------------------------------------------- 格式识别
+
+def test_xlsm_is_recognised(tmp) -> None:
+    """带宏的表按 xlsx 解析（只读单元格值，宏不执行）。"""
+    p = _make_material_xlsx(tmp / "带宏.xlsm")
+    assert detect_format(p) == "xlsx"
+
+
+def test_fake_xls_with_zip_content_is_recognised(tmp) -> None:
+    """内容其实是 xlsx 的假 .xls——解析器读得了，别判成 unknown。"""
+    p = _make_material_xlsx(tmp / "假xls.xls")
+    assert detect_format(p) == "xlsx"
+    ml = parse_material_list(str(p))
+    assert sum(len(s.lines) for s in ml.sheets) == 1
+
+
+def test_html_fake_xls_gets_its_own_tag(tmp) -> None:
+    """网页伪装的假 Excel：单独的标识，导入链路才能给出「另存为 .xlsx」这句人话。"""
+    p = tmp / "网页.xls"
+    p.write_text("<html><table><tr><td>1</td></tr></table></html>", encoding="utf-8")
+    assert detect_format(p) == "xls_html"
+
+
+def test_html_fake_message_is_human(tmp) -> None:
+    """xls_html 的导入回执必须说人话，不许把内部标识甩到界面上（铁律 6）。"""
+    from bll.sources.importer import import_file
+    from bll.store import db
+
+    p = tmp / "导出.xls"
+    p.write_text("<html><table><tr><td>x</td></tr></table></html>", encoding="utf-8")
+    conn = db.connect(str(tmp / "erpf.db"))
+    try:
+        res = import_file(conn, p)
+    finally:
+        conn.close()
+    assert "另存为" in res.message and "xls_html" not in res.message
+
+
+def test_real_ole2_xls_still_detected() -> None:
+    """老 BIFF 格式的判定不许被改坏（真样例回归）。"""
+    sample = ROOT / "samples" / "26.8.13山东冠鲁歇甲城料单带单价.xls"
+    if not sample.is_file():
+        pytest.skip("样例文件不在这台机器上")
+    assert detect_format(sample) == "xls"
+
+
+# ---------------------------------------------------------------- 公式格失真
+
+def test_uncached_formula_produces_a_warning(tmp) -> None:
+    """公式格没缓存值 → 数字读成空。**必须提醒**，不许报「已入库」了事。"""
+    p = _make_material_xlsx(tmp / "公式.xlsx", formula=True)
+    ml = parse_material_list(str(p))
+    ln = ml.sheets[0].lines[0]
+    assert ln.piece_area_m2 is None, "前提变了：公式格居然读出值了？"
+    assert ml.warnings, "数字静默丢了却一声不吭"
+    assert "公式" in ml.warnings[0] and "重新保存" in ml.warnings[0]
+
+
+def test_cached_values_produce_no_warning(tmp) -> None:
+    """数字齐的文件不吓人。"""
+    p = _make_material_xlsx(tmp / "正常.xlsx")
+    ml = parse_material_list(str(p))
+    assert ml.sheets[0].lines[0].piece_area_m2 == 2.0
+    assert not ml.warnings
+
+
+def test_real_sample_has_no_false_warning() -> None:
+    sample = ROOT / "samples" / "26.8.13山东冠鲁歇甲城料单带单价.xls"
+    if not sample.is_file():
+        pytest.skip("样例文件不在这台机器上")
+    assert not parse_material_list(str(sample)).warnings
+
+
+def test_import_surfaces_the_warning(tmp) -> None:
+    """导入回执要把提醒带给用户——失真不许藏。"""
+    from bll.sources.importer import import_file
+    from bll.store import db
+
+    p = _make_material_xlsx(tmp / "公式料单.xlsx", formula=True)
+    conn = db.connect(str(tmp / "erpf.db"))
+    try:
+        res = import_file(conn, p)
+    finally:
+        conn.close()
+    assert res.parsed and "注意" in res.message and "公式" in res.message
+
+
+# ---------------------------------------------------------------- docx 死胡同
+
+def test_docx_import_explains_the_boundary(tmp) -> None:
+    """docx 料单：读出文字就登记，但**明说表格结构认不出**、该要什么格式。"""
+    pytest.importorskip("docx")
+    from docx import Document
+
+    from bll.sources.importer import import_file
+    from bll.store import db
+
+    doc = Document()
+    doc.add_paragraph("玻璃料单")
+    doc.add_paragraph("A-01 1000x2000 共2块")
+    p = tmp / "料单.docx"
+    doc.save(str(p))
+
+    conn = db.connect(str(tmp / "erpf.db"))
+    try:
+        res = import_file(conn, p)
+    finally:
+        conn.close()
+    assert "Excel 版" in res.message, f"docx 还是死胡同：{res.message}"
+    assert res.message != f"{p.name}：已登记档案（没有解析内容）。"
+
+
+# ---------------------------------------------------------------- 图纸参与核对
+
+def _ctx(**kw):
+    from bll.check.engine import CheckContext
+    from schemas.order import MaterialLine, MaterialList, MaterialSheet
+
+    ml = MaterialList(has_price=True, sheets=[MaterialSheet(sheet_name="s", lines=[
+        MaterialLine(seq=1, glass_no="A-1", drawing_no="BLJG-001",
+                     frame_drawing_no="FKJG-002", width_mm=1000, height_mm=2000,
+                     qty=1)])])
+    return CheckContext(material_lists=[ml], **kw)
+
+
+def _run_rule(ctx):
+    from bll.check.rules import check_drawing_crossref
+
+    return check_drawing_crossref(ctx, {"severity": "warning"})
+
+
+def test_no_drawings_is_an_info_not_silence() -> None:
+    """没图纸时如实说「这半边查不了」，不是零发现装没事。"""
+    findings = _run_rule(_ctx())
+    assert len(findings) == 1 and findings[0].severity == "info"
+    assert "没有图纸" in findings[0].message
+
+
+def test_both_directions_are_checked() -> None:
+    """双向：料单点名的号图里要有；图里的号料单里也要有。"""
+    d = AnyDrawing(path="D:/图/加工图.dxf", fmt="dxf", readable=True,
+                   drawing_nos=["BLJG-001", "BLJG-999"])
+    findings = _run_rule(_ctx(drawings=[d]))
+    msgs = [f.message for f in findings]
+    # FKJG-002 料单点名了但图里没有；BLJG-999 图里有但料单没有
+    assert any("FKJG-002" in m and "图可能没给全" in m for m in msgs)
+    assert any("BLJG-999" in m and "料单里未找到" in f.actual
+               for m, f in zip(msgs, findings))
+    assert not any("BLJG-001" in m for m in msgs), "两边都有的号不该报"
+
+
+def test_unreadable_drawing_is_reported_not_guessed() -> None:
+    """读不出内容的图纸（手绘照片）如实说没参与，绝不猜图里有什么（铁律 3）。"""
+    d = AnyDrawing(path="D:/图/手绘.png", fmt="image", readable=False,
+                   note="手绘图只能看，读不出文字")
+    findings = _run_rule(_ctx(drawings=[d]))
+    assert any("没参与" in f.message and f.severity == "info" for f in findings)
+
+
+def test_rule_is_registered_with_chinese_name() -> None:
+    from bll.check.rules import RULE_DESCS, RULE_TITLES, RULES
+
+    assert "drawing-crossref" in RULES
+    assert RULE_TITLES["drawing-crossref"] == "图纸对图号"
+    # 旧规则的描述必须改掉——它原来描述的正是新规则做的事
+    assert "不碰图纸" in RULE_DESCS["drawing-ref"]
+
+
+def test_from_db_loads_drawings_with_archive_fallback(tmp) -> None:
+    """从库里取图纸：判据与阶段条一致（四条 OR），原件没了回退归档副本。"""
+    from bll.check.from_db import load_drawings
+    from bll.store import db
+
+    conn = db.connect(str(tmp / "erpf.db"))
+    try:
+        # 原件路径失效、归档副本存在
+        archive = _make_material_xlsx(tmp / "档.dxf")   # 内容无所谓，存在即可
+        conn.execute(
+            "INSERT INTO files(src_path, archive_path, sha256, kind)"
+            " VALUES(?,?,?,?)",
+            ("D:/不存在了/图.dxf", str(archive), "d" * 8, "drawing_dxf"))
+        # 一条导出件：kind='export'，不许被当成图纸
+        conn.execute("INSERT INTO files(src_path, sha256, kind, doc_kind)"
+                     " VALUES(?,?,?,?)",
+                     (str(archive), "e" * 8, "export", "export"))
+        conn.commit()
+        drawings, unreadable = load_drawings(conn, None)
+    finally:
+        conn.close()
+    assert len(drawings) == 1, "归档回退没生效，或导出件被当成了图纸"
