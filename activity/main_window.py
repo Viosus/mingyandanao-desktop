@@ -70,6 +70,9 @@ _EYE_DEFAULT_OFFSET = (16, 96)
 #: 「Enter 发送，Shift+Enter 换行」那行字上（2026-08-29 截图实见），所以默认放右下。
 _EYE_DEFAULT_CORNER = "br"
 _WORK_MIN_W = 560
+#: 索引栏（第三栏）的宽度。**宽度真值只有这一份**——IndexPanel 自己不设宽。
+_INDEX_DEFAULT_W = 240
+_INDEX_MAX_W = 420
 
 
 class MainWindow(QMainWindow):
@@ -89,6 +92,7 @@ class MainWindow(QMainWindow):
         self._stage_bar.stage_clicked.connect(self._on_stage_bar_click)
         self._stage_bar.page_requested.connect(self._on_nav)
         self._stage_bar.chat_toggled.connect(self._on_chat_toggled)
+        self._stage_bar.index_toggled.connect(self._on_index_toggled)
         root.addWidget(self._stage_bar)
 
         self._header = HeaderBar()
@@ -106,14 +110,28 @@ class MainWindow(QMainWindow):
         self._chat.navigate_handler = self._go
         self._split.addWidget(self._chat)
 
+        # 中间栏：常用功能与索引（用户反馈第 6 条「展开的时候夹在 ai 会话界面
+        # 和功能界面中间」）。默认收起（宽 0），阶段条上的「索引」按钮展开。
+        # **不 hide()**——隐藏的 splitter 子控件宽度恒为 0，三元素 setSizes 会白写。
+        from ui.widgets.index_panel import IndexPanel
+
+        self._index = IndexPanel()
+        self._index.setMaximumWidth(T.px(_INDEX_MAX_W))
+        self._index.navigate.connect(self._on_page_navigate)
+        self._index.ask.connect(self._ask_ai)
+        self._split.addWidget(self._index)
+
         self._stack = QStackedWidget()
         self._stack.setMinimumWidth(_WORK_MIN_W)
         self._split.addWidget(self._stack)
         self._split.setStretchFactor(0, 0)            # 对话栏不跟着窗口长
-        self._split.setStretchFactor(1, 1)
-        self._split.setSizes([T.px(_CHAT_DEFAULT_W), T.px(900)])
+        self._split.setStretchFactor(1, 0)            # 索引栏也不跟着长
+        self._split.setStretchFactor(2, 1)
+        self._split.setSizes([T.px(_CHAT_DEFAULT_W), 0, T.px(900)])
         #: 折叠前的对话栏宽度，展开时照原样还原（P2 接设置页后存进 ui.yaml）
         self._chat_width = T.px(_CHAT_DEFAULT_W)
+        #: 折叠前的索引栏宽度
+        self._index_width = T.px(_INDEX_DEFAULT_W)
         root.addWidget(self._split, stretch=1)
 
         # 页面表。"chat" 指向常驻面板（不在栈里），其余进栈。
@@ -259,9 +277,11 @@ class MainWindow(QMainWindow):
     def show_chat(self, *, focus: bool = False) -> None:
         """展开对话栏（已展开则只聚焦，不改宽度——别把用户拖好的宽度弹回去）。"""
         if not self.is_chat_open():
-            total = sum(self._split.sizes()) or self.width()
+            sizes = self._split.sizes()
+            total = sum(sizes) or self.width()
             w = self._chat_width or T.px(_CHAT_DEFAULT_W)
-            self._split.setSizes([w, max(_WORK_MIN_W, total - w)])
+            mid = sizes[1] if len(sizes) > 2 else 0
+            self._split.setSizes([w, mid, max(_WORK_MIN_W, total - w - mid)])
             self._stage_bar.set_chat_open(True)
         if focus:
             # 焦点要落到输入框本身，不是容器（见 ChatActivity.focus_input）
@@ -276,7 +296,9 @@ class MainWindow(QMainWindow):
         if self.is_chat_open():
             sizes = self._split.sizes()
             self._chat_width = sizes[0]          # 记住宽度，展开时照原样还原
-            self._split.setSizes([0, sum(sizes) or self.width()])
+            mid = sizes[1] if len(sizes) > 2 else 0
+            rest = (sum(sizes) or self.width()) - mid
+            self._split.setSizes([0, mid, rest])
             open_now = False
         else:
             self.show_chat()
@@ -287,6 +309,32 @@ class MainWindow(QMainWindow):
     def _on_chat_toggled(self) -> None:
         """阶段条上那枚按钮（用户反馈第 3 条）。"""
         self.toggle_chat()
+
+    # ------------------------------------------------------------ 索引栏（第 6 条）
+
+    def is_index_open(self) -> bool:
+        """索引栏开没开。判 sizes[1]——口径与 is_chat_open 的 sizes[0] 一致。"""
+        sizes = self._split.sizes()
+        return len(sizes) > 2 and sizes[1] > 0
+
+    def toggle_index(self) -> bool:
+        """折叠/展开中间的索引栏。返回展开后的状态。"""
+        sizes = self._split.sizes()
+        total = sum(sizes) or self.width()
+        if self.is_index_open():
+            self._index_width = sizes[1]
+            self._split.setSizes([sizes[0], 0, total - sizes[0]])
+            self._stage_bar.set_index_open(False)
+            return False
+        w = self._index_width or T.px(_INDEX_DEFAULT_W)
+        work = max(_WORK_MIN_W, total - sizes[0] - w)
+        self._split.setSizes([sizes[0], w, work])
+        self._index.refresh()          # 展开那一刻刷新，不然显示的是建窗时的旧数据
+        self._stage_bar.set_index_open(True)
+        return True
+
+    def _on_index_toggled(self) -> None:
+        self.toggle_index()
 
     def _ask_ai(self, question: str) -> None:
         """把一句话丢进对话栏的输入框（不自动发送——发不发由用户决定）。"""
@@ -429,6 +477,8 @@ class MainWindow(QMainWindow):
         self.refresh_footer_stats()
 
     def _refresh_stages(self) -> None:
+        if getattr(self, "_index", None) is not None and self.is_index_open():
+            self._index.refresh()
         """从库里重算阶段状态。**只读**——界面永远不写阶段状态。
 
         读库失败时保持原样并不弹错：阶段条是导航辅助，不该因为库暂时打不开就

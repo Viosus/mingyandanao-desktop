@@ -78,8 +78,12 @@ def test_stage_bar_can_collapse_the_chat(win) -> None:
 
 
 def test_collapsed_chat_restores_its_width(win) -> None:
-    """收起再展开，宽度照原样还原——别把用户拖好的宽度弹回默认值。"""
-    win._split.setSizes([520, 900])            # noqa: SLF001
+    """收起再展开，宽度照原样还原——别把用户拖好的宽度弹回默认值。
+
+    2026-08-30 起是三栏 splitter（对话|索引|工作区），setSizes 必须给三元素：
+    给两元素的话 Qt 会把第三个压成 0——900 全灌进索引栏、工作区直接消失。
+    """
+    win._split.setSizes([520, 0, 900])         # noqa: SLF001
     _app.processEvents()
     before = win._split.sizes()[0]             # noqa: SLF001
     win.toggle_chat()

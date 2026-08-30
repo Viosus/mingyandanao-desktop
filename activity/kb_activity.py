@@ -90,6 +90,7 @@ class KbActivity(PageActivity):
         self._kind = QComboBox()
         for k, zh in _KIND_ZH.items():
             self._kind.addItem(zh, k)
+        self._kind.currentIndexChanged.connect(self._sync_action_row)
         row.addWidget(self._kind)
         self._title = QLineEdit()
         self._title.setPlaceholderText("标题（如：客户带料单怎么开）")
@@ -100,6 +101,26 @@ class KbActivity(PageActivity):
             "正文：把情况说清楚——遇到什么、怎么判断、怎么处理。\n"
             "AI 对话检索到这条时会照着回答，所以写清前提条件。")
         ev.addWidget(self._body, stretch=1)
+
+        # 常用功能的页面绑定（用户反馈第 8 条）。action_json 这一列建了两个版本
+        # **从来没有任何写入方**——右栏与索引栏的「常用功能」因此永远是纯文本。
+        # 绑定 = 选一个页面 + 可选关键词，点这条常用功能就带参数跳过去。
+        action_row = QHBoxLayout()
+        self._action_label = QLabel("点击后打开")
+        action_row.addWidget(self._action_label)
+        self._action_page = QComboBox()
+        self._action_page.addItem("（不绑定页面，点了把正文交给 AI）", "")
+        from activity.ui_actions import KNOWN_PAGES, PAGE_TITLES
+
+        for key in KNOWN_PAGES:
+            if key == "chat":
+                continue          # 对话常驻左侧，绑它没有意义
+            self._action_page.addItem(f"{PAGE_TITLES[key]}页", key)
+        action_row.addWidget(self._action_page)
+        self._action_keyword = QLineEdit()
+        self._action_keyword.setPlaceholderText("定位关键词（可留空），如客户名或单号")
+        action_row.addWidget(self._action_keyword, stretch=1)
+        ev.addLayout(action_row)
         btn_row = QHBoxLayout()
         self._editing_hint = QLabel("新建条目")
         self._editing_hint.setProperty("class", "infoText")
@@ -116,6 +137,7 @@ class KbActivity(PageActivity):
         self._hint.setProperty("class", "infoText")
         layout.addWidget(self._hint)
         wire_button_cursors(self)
+        self._sync_action_row()
 
     def _make_btn(self, text: str, role: str, slot) -> QPushButton:
         btn = QPushButton(text)
@@ -142,13 +164,13 @@ class KbActivity(PageActivity):
             keyword = self._search.text().strip()
             if keyword:
                 rows = conn.execute(
-                    "SELECT id, kind, title, body, updated_at FROM kb_entries"
+                    "SELECT id, kind, title, body, action_json, updated_at FROM kb_entries"
                     " WHERE title LIKE ? OR body LIKE ? ORDER BY updated_at DESC, id DESC",
                     (f"%{keyword}%", f"%{keyword}%"),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT id, kind, title, body, updated_at FROM kb_entries"
+                    "SELECT id, kind, title, body, action_json, updated_at FROM kb_entries"
                     " ORDER BY updated_at DESC, id DESC"
                 ).fetchall()
         finally:
@@ -176,12 +198,26 @@ class KbActivity(PageActivity):
             self._kind.setCurrentIndex(idx)
         self._title.setText(r["title"])
         self._body.setPlainText(r["body"])
+        # 回填页面绑定（action_json → 下拉与关键词）
+        import json as _json
+
+        try:
+            action = _json.loads(r.get("action_json") or "{}")
+        except ValueError:
+            action = {}
+        page_idx = self._action_page.findData(str(action.get("page") or ""))
+        self._action_page.setCurrentIndex(max(0, page_idx))
+        self._action_keyword.setText(
+            str((action.get("params") or {}).get("keyword") or ""))
+        self._sync_action_row()
         self._editing_hint.setText(f"正在编辑条目 {r['id']}")
 
     def _clear_editor(self) -> None:
         self._editing_id = None
         self._title.clear()
         self._body.clear()
+        self._action_page.setCurrentIndex(0)
+        self._action_keyword.clear()
         self._editing_hint.setText("新建条目")
         self._table.clearSelection()
 
@@ -194,22 +230,45 @@ class KbActivity(PageActivity):
         kind = self._kind.currentData()
         from bll.store import db
 
+        action_json = self._collect_action_json(kind)
         conn = db.connect()
         try:
             if self._editing_id is None:
                 conn.execute(
-                    "INSERT INTO kb_entries(kind, title, body) VALUES(?,?,?)",
-                    (kind, title, body))
+                    "INSERT INTO kb_entries(kind, title, body, action_json)"
+                    " VALUES(?,?,?,?)",
+                    (kind, title, body, action_json))
             else:
                 conn.execute(
-                    "UPDATE kb_entries SET kind=?, title=?, body=?,"
+                    "UPDATE kb_entries SET kind=?, title=?, body=?, action_json=?,"
                     " updated_at=datetime('now','localtime') WHERE id=?",
-                    (kind, title, body, self._editing_id))
+                    (kind, title, body, action_json, self._editing_id))
             conn.commit()
         finally:
             conn.close()
         self._clear_editor()
         self.refresh()
+
+    def _collect_action_json(self, kind: str) -> str:
+        """编辑区的页面绑定 → action_json。罕见情况（note）恒空——绑定没有意义。"""
+        if kind != "action":
+            return ""
+        page = str(self._action_page.currentData() or "")
+        if not page:
+            return ""
+        params: dict = {}
+        keyword = self._action_keyword.text().strip()
+        if keyword:
+            params["keyword"] = keyword
+        import json as _json
+
+        return _json.dumps({"page": page, "params": params}, ensure_ascii=False)
+
+    def _sync_action_row(self) -> None:
+        """罕见情况不需要页面绑定，把那一行藏起来免得误会。"""
+        is_action = self._kind.currentData() == "action"
+        for w in (self._action_label, self._action_page, self._action_keyword):
+            w.setVisible(is_action)
 
     def _menu_delete(self, rows: list[dict]) -> str:
         """右键删除（确认框由菜单负责弹，这里只管落库）。"""

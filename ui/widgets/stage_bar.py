@@ -114,6 +114,8 @@ class StageBar(QFrame):
     page_requested = Signal(str)
     #: 用户点了「收起对话 / 展开对话」（用户反馈第 3 条）
     chat_toggled = Signal()
+    #: 用户点了「索引 / 收起索引」（用户反馈第 6 条的中间栏）
+    index_toggled = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -151,6 +153,14 @@ class StageBar(QFrame):
         self._chat_btn.clicked.connect(self.chat_toggled)
         row.addWidget(self._chat_btn)
 
+        # 常用功能与索引栏的开关（第 6 条）。默认收起，所以初始文案是「索引」。
+        self._index_btn = QPushButton("索引")
+        set_btn_role(self._index_btn, "ghost")
+        self._index_btn.setObjectName("stageIndexToggle")
+        self._index_btn.setToolTip("展开「常用功能与索引」栏（夹在对话和工作区中间）")
+        self._index_btn.clicked.connect(self.index_toggled)
+        row.addWidget(self._index_btn)
+
         self._more = QPushButton("更多")
         set_btn_role(self._more, "ghost")
         self._more.setObjectName("stageMore")
@@ -160,6 +170,12 @@ class StageBar(QFrame):
         self._states: dict[str, StageState] = {}
         self._active_key = ""
         wire_button_cursors(self)
+
+    def set_index_open(self, is_open: bool) -> None:
+        self._index_btn.setText("收起索引" if is_open else "索引")
+        self._index_btn.setToolTip(
+            "收起中间的「常用功能与索引」栏" if is_open
+            else "展开「常用功能与索引」栏（夹在对话和工作区中间）")
 
     def set_chat_open(self, is_open: bool) -> None:
         """按对话栏当前状态更新按钮文案。"""

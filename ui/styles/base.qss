@@ -689,3 +689,34 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     border: 1px solid @{border.subtle};
     border-radius: 3px;
 }
+
+
+/* ── 常用功能与索引栏（第三栏，见 ui/widgets/index_panel.py） ──
+ * 用第 5 条那套分层 token 里预留的 bg.index——四档分栏底色的第三档。 */
+#indexPanel {
+    background-color: @{bg.index};
+    border-left: 1px solid @{border.subtle};
+    border-right: 1px solid @{border.subtle};
+}
+
+#indexPanel QTreeWidget {
+    background: transparent;
+    border: none;
+    font-size: 13px;
+    outline: none;
+}
+
+#indexPanel QTreeWidget::item {
+    padding: 5px 4px;
+    color: @{text.hint};
+}
+
+#indexPanel QTreeWidget::item:hover {
+    background-color: @{bg.card};
+    color: @{text.primary};
+}
+
+#indexPanel QTreeWidget::item:selected {
+    background-color: @{bg.active};
+    color: @{text.primary};
+}

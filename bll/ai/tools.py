@@ -359,6 +359,12 @@ def _kb_search(conn: sqlite3.Connection, args: dict) -> str:
 
 # ---------------------------------------------------------------- 写操作（必过确认卡片）
 
+#: kb_add 可绑定的页面（与 activity/ui_actions.KNOWN_PAGES 保持一致，测试锁定；
+#: 不含 chat——对话常驻左侧，绑它没有意义）
+_ACTION_PAGES = ("orders", "format", "check", "dwg", "pricing", "dict", "kb",
+                 "settings", "about")
+
+
 def _kb_add(conn: sqlite3.Connection, args: dict) -> str:
     kind = str(args.get("kind") or "note").strip()
     title = str(args.get("title") or "").strip()
@@ -367,11 +373,28 @@ def _kb_add(conn: sqlite3.Connection, args: dict) -> str:
         return "参数缺失：title 与 body 都必填"
     if kind not in ("note", "action"):
         return "kind 只能是 note（知识条目）或 action（常用功能）"
+    # 常用功能可绑页面（第 8 条）：绑了之后索引栏里点一下就带参数跳过去。
+    # 页面名册与界面动作同一份（activity/ui_actions.KNOWN_PAGES 是 UI 层的表，
+    # bll 不许 import ui/activity——这里按约定复刻同一组 key，有测试锁两边一致）。
+    action_json = ""
+    page = str(args.get("page") or "").strip()
+    if kind == "action" and page:
+        if page not in _ACTION_PAGES:
+            return (f"没有叫「{page}」的页面，可绑定的是：" + "、".join(_ACTION_PAGES))
+        params: dict = {}
+        keyword = str(args.get("keyword") or "").strip()
+        if keyword:
+            params["keyword"] = keyword
+        action_json = _dump({"page": page, "params": params})
     cur = conn.execute(
-        "INSERT INTO kb_entries(kind, title, body) VALUES(?,?,?)", (kind, title, body)
+        "INSERT INTO kb_entries(kind, title, body, action_json) VALUES(?,?,?,?)",
+        (kind, title, body, action_json)
     )
     conn.commit()
-    return f"已记入记录库（条目 id={cur.lastrowid}）"
+    said = f"已记入记录库（条目 id={cur.lastrowid}）"
+    if action_json:
+        said += f"，已绑定到「{page}」页——索引栏的常用功能里点一下就能跳"
+    return said
 
 
 def _add_remark_template(conn: sqlite3.Connection, args: dict) -> str:
@@ -598,9 +621,17 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _link_drawing_no, True),
     ToolSpec("kb_search", "在记录库（常用功能与罕见情况）里检索",
              _p({"keyword": {"type": "string"}}, ["keyword"]), _kb_search, True),
-    ToolSpec("kb_add", "往记录库添加条目（kind=note 罕见情况知识 / action 常用功能）。写操作，需用户确认",
+    ToolSpec("kb_add",
+             "往记录库添加条目（kind=note 罕见情况知识 / action 常用功能）。"
+             "常用功能可用 page（+可选 keyword）绑定一个页面，索引栏里点一下就跳。"
+             "写操作，需用户确认",
              _p({"kind": {"type": "string"}, "title": {"type": "string"},
-                 "body": {"type": "string"}}, ["title", "body"]),
+                 "body": {"type": "string"},
+                 "page": {"type": "string",
+                          "description": "常用功能要打开的页面：orders/format/check/"
+                                         "dwg/pricing/dict/kb/settings/about"},
+                 "keyword": {"type": "string", "description": "打开后定位的关键词"}},
+                ["title", "body"]),
              _kb_add, False),
     ToolSpec("add_remark_template", "把一条新话术加入话术库（状态=待确认）。写操作，需用户确认",
              _p({"process": {"type": "string"}, "text": {"type": "string"}}, ["text"]),
