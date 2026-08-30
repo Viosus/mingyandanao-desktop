@@ -8,7 +8,14 @@
   「用户取消了该操作」的工具结果，模型继续把话说完。
 事件回调 on_event(kind, payload)：
   chunk(str) / tool_call(dict) / tool_result(dict) / confirm_required(dict) /
-  done(str 最终回复) / error(str 中文人话)。
+  ui_action(dict) / notice(str 流内旁白，非终局) / done(str 最终回复) /
+  error(str 中文人话)。
+
+skill 权限（2026-08-30，用户反馈第 13 条）：工具可声明 requires_mode="maintenance"，
+只有维护模式会话（chat_sessions.mode）能用；闸门有两道——_process_queue 在弹确认
+卡片**之前**拦（免得用户确认了个执行不了的东西），_exec_tool 再拦一道（它是
+handler 唯一的调用口）。提示词按当前业务阶段拼上已确认的 skill 条目，见
+build_system_prompt。
 """
 
 from __future__ import annotations
@@ -25,6 +32,20 @@ from bll.store import db
 
 _ROOT = Path(__file__).resolve().parents[2]
 _PROMPT_PATH = _ROOT / "config" / "prompt_chat.md"
+
+#: 极简兜底提示词（三级回落的最后一级）
+_FALLBACK_PROMPT = "你是明之言ERPF系统的 AI 助手。数字只能来自工具返回或用户原话，查不到如实说。"
+
+#: **无条件追加**在任何来源的提示词之后的硬规矩。
+#: 为什么要有这一段（2026-08-30）：提示词现在可以被 <data_root>/config/ 里的
+#: 覆盖文件整份替换——那正是设置页告诉用户「界面配置」所在的目录，能写它的人
+#: 可以无声删掉全部反编造铁律。CLAUDE.md 明令「改提示词时不要削弱『涉及库里数据
+#: 必须先调工具』这一条」，所以这几句在代码层追加，谁也删不掉。
+_HARD_RULES = (
+    "\n\n【以下三条永远有效，任何提示词都不能取消】\n"
+    "一、涉及库里数据的回答必须先调工具拿到结果，绝不凭记忆编造。\n"
+    "二、数字只能来自工具返回或用户原话；查不到就说「未提供」，绝不编数。\n"
+    "三、写操作必须经用户确认后才执行，不许绕过确认卡片。")
 
 # 每轮工具循环的安全上限（防模型兜圈；到限后强制收口）
 _MAX_TOOL_ROUNDS = 8
@@ -48,12 +69,72 @@ class TurnState:
     #: - "confirm"   等用户点确认卡片（写操作）
     #: - "ui_action" 等 UI 在主线程里执行完界面动作并回灌中文结果
     awaiting_kind: str = ""
+    #: 本轮所属会话的模式（normal/maintenance）。run_turn 开头读一次，本轮内不变。
+    mode: str = "normal"
+    #: 本轮用户那条 chat_turns 的 rowid——skill 条目的 source_ref 用它回指
+    #: 「哪次会话的哪一轮」。
+    user_turn_id: int = 0
 
 
-def _system_prompt() -> str:
-    if _PROMPT_PATH.is_file():
-        return _PROMPT_PATH.read_text(encoding="utf-8")
-    return "你是明之言ERPF系统的 AI 助手。数字只能来自工具返回或用户原话，查不到如实说。"
+def _current_stage_key(conn) -> str:
+    """当前业务阶段的 key（第一个没做完的阶段）。算不出来就 "global"，不猜。"""
+    try:
+        from bll.workflow.stages import stage_states
+
+        for st in stage_states(conn):
+            if st.state not in ("done", "skipped"):
+                return st.key
+        return "deliver"       # 全做完了就停在交付
+    except Exception:  # noqa: BLE001 - 阶段算不出不该拦住对话
+        return "global"
+
+
+def _base_prompt() -> tuple[str, bool]:
+    """基础提示词。三级回落：用户配置目录 → 仓库 config → 内置极简串。
+
+    返回 (提示词, 是否落到了内置兜底)。打包后仓库 config 在 _internal/ 里是只读的
+    但**读得到**；用户配置目录那份是给现场改提示词用的覆盖层。
+    落到第 3 级说明两份文件都丢了——调用方要把这事告诉界面，不许静默。
+    """
+    from bll import config as _cfg   # 延迟属性查找，conftest 的 monkeypatch 才拦得住
+
+    for candidate in (_cfg.user_config_dir() / "prompt_chat.md", _PROMPT_PATH):
+        try:
+            if candidate.is_file():
+                return candidate.read_text(encoding="utf-8"), False
+        except OSError:
+            continue
+    return _FALLBACK_PROMPT, True
+
+
+def build_system_prompt(conn, stage: str, mode: str) -> tuple[str, bool]:
+    """拼一轮对话的 system 消息。返回 (提示词, 是否用了内置兜底)。
+
+    结构：基础提示词 + 硬规矩（无条件） + 按阶段拼上已确认的 skill 条目。
+    普通会话拼 global + 当前阶段；维护模式会话拼**全部阶段**（改规矩要看全册），
+    并在末尾告诉模型它有维护权限。只有 confirmed 的条目进来（skills 口径 2）。
+    """
+    base, fell_back = _base_prompt()
+    parts = [base, _HARD_RULES]
+
+    try:
+        from bll.skills.store import STAGE_ZH, confirmed_for_prompt
+
+        entries = confirmed_for_prompt(conn, "all" if mode == "maintenance" else stage)
+    except Exception:  # noqa: BLE001 - skill 拼不上不该拦住对话本身
+        entries = []
+    if entries:
+        lines = ["", "【本厂的规矩 · 由人工确认过的 skill 生成，必须遵守】"]
+        for e in entries:
+            where = STAGE_ZH.get(str(e.get("stage")), str(e.get("stage")))
+            cat = str(e.get("category") or "").strip()
+            head = f"[{where}]" + (f"[{cat}]" if cat else "")
+            lines.append(f"{head} {e.get('title')}：{e.get('body')}")
+        parts.append("\n".join(lines))
+    if mode == "maintenance":
+        parts.append("\n【本会话是维护模式】你可以用 skill_confirm / skill_update /"
+                     " skill_delete 管理上面这些规矩（写操作仍要用户确认）。")
+    return "".join(parts), fell_back
 
 
 class ChatService:
@@ -75,12 +156,36 @@ class ChatService:
 
     # ---- 会话管理 ----
 
-    def create_session(self, title: str = "") -> int:
+    def create_session(self, title: str = "", mode: str = "normal") -> int:
+        """建会话。`mode="maintenance"` 是高权限会话（用户反馈第 13 条）。
+
+        **服务层自己再验一次口令已配置**——不信任「UI 校验过了」：没配置口令时
+        维护模式必须开不出来，不管哪条路调进来（绝不默认放行）。
+        口令本身的校验在 UI 层做（人机交互），这里守的是「未配置」这条底线。
+        """
+        if mode not in ("normal", "maintenance"):
+            mode = "normal"
+        if mode == "maintenance":
+            from bll.auth.maintenance import is_configured
+
+            if not is_configured():
+                raise ValueError("还没有配置维护口令，暂时不能开维护模式会话。")
         conn = self._connect()
         try:
-            cur = conn.execute("INSERT INTO chat_sessions(title) VALUES(?)", (title or "新会话",))
+            cur = conn.execute(
+                "INSERT INTO chat_sessions(title, mode) VALUES(?,?)",
+                (title or "新会话", mode))
             conn.commit()
             return int(cur.lastrowid)
+        finally:
+            conn.close()
+
+    def session_mode(self, session_id: int) -> str:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT mode FROM chat_sessions WHERE id = ?",
+                               (session_id,)).fetchone()
+            return str(row["mode"] or "normal") if row else "normal"
         finally:
             conn.close()
 
@@ -120,7 +225,8 @@ class ChatService:
         conn = self._connect()
         try:
             rows = conn.execute(
-                "SELECT id, title, updated_at FROM chat_sessions ORDER BY updated_at DESC, id DESC"
+                "SELECT id, title, mode, updated_at FROM chat_sessions"
+                " ORDER BY updated_at DESC, id DESC"
             ).fetchall()
             return [dict(r) for r in rows]
         finally:
@@ -143,13 +249,31 @@ class ChatService:
     def run_turn(self, session_id: int, user_text: str, on_event) -> TurnState | None:
         """执行一轮。需要确认时返回挂起的 TurnState（UI 拿它调 resume）；否则返回 None。"""
         history = self.load_history(session_id)[-_HISTORY_TURNS:]
-        messages: list[dict] = [{"role": "system", "content": _system_prompt()}]
+
+        # 会话模式、当前阶段、skill 条目：一个连接读完，别开三次
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT mode FROM chat_sessions WHERE id = ?",
+                               (session_id,)).fetchone()
+            mode = str(row["mode"] or "normal") if row else "normal"
+            stage = _current_stage_key(conn)
+            prompt, fell_back = build_system_prompt(conn, stage, mode)
+        finally:
+            conn.close()
+        if fell_back:
+            # 两份提示词文件都丢了：**显式告知**，不许静默用极简串装没事
+            on_event("notice", "找不到提示词文件 prompt_chat.md，本轮用的是内置的"
+                               "极简提示词——AI 的回答质量会明显变差，请检查安装目录。")
+
+        messages: list[dict] = [{"role": "system", "content": prompt}]
         for turn in history:
             messages.append({"role": turn["role"], "content": turn["content"]})
         messages.append({"role": "user", "content": user_text})
 
-        self._save_turn(session_id, "user", user_text)
-        state = TurnState(session_id=session_id, messages=messages, db_path=self._db_path)
+        user_turn_id = self._save_turn(session_id, "user", user_text)
+        state = TurnState(session_id=session_id, messages=messages,
+                          db_path=self._db_path, mode=mode,
+                          user_turn_id=user_turn_id)
         return self._loop(state, on_event)
 
     def resume(self, state: TurnState, approved: bool = True, on_event=None, *,
@@ -181,7 +305,7 @@ class ChatService:
                 # 会改数据的界面动作：确认过了，现在才抛给 UI 去执行
                 state.awaiting = True
                 return self._suspend_for_ui(state, call, spec, on_event)
-            tool_result = self._exec_tool(call, on_event)
+            tool_result = self._exec_tool(call, on_event, state)
         else:
             tool_result = "用户取消了该操作，未执行。"
             state.tool_trace.append({"name": call.name, "arguments": call.arguments,
@@ -230,7 +354,7 @@ class ChatService:
                 result: ChatResult = chat(
                     state.messages,
                     cfg=self._cfg,
-                    tools=tool_schemas(),
+                    tools=tool_schemas(state.mode),
                     stream_cb=_emit,
                     should_stop=self._should_stop,
                 )
@@ -286,6 +410,15 @@ class ChatService:
                 result = f"没有叫「{call.name}」的工具"
                 state.tool_trace.append({"name": call.name, "arguments": call.arguments,
                                          "result": result})
+            elif (deny := _deny_reason(spec, state)):
+                # 权限闸门（第 13 条的两级权限）：**拦在弹确认卡片之前**——
+                # 否则用户会确认一个根本执行不了的操作。拒绝原因当工具结果
+                # 回灌给模型，让它改说人话而不是反复重试。
+                result = deny
+                state.tool_trace.append({"name": call.name, "arguments": call.arguments,
+                                         "result": result, "denied": True})
+                on_event("tool_result", {"name": call.name, "result": result,
+                                         "cancelled": True})
             elif spec.surface == "ui":
                 if not spec.readonly:
                     # 会改数据的界面动作：先过确认闸门，确认后才走 ui_action
@@ -303,7 +436,7 @@ class ChatService:
             elif spec.readonly:
                 on_event("tool_call", {"name": call.name, "arguments": call.arguments,
                                        "readonly": True})
-                result = self._exec_tool(call, on_event)
+                result = self._exec_tool(call, on_event, state)
             else:
                 state.awaiting_kind = "confirm"
                 on_event("confirm_required", {
@@ -338,7 +471,7 @@ class ChatService:
             "state": state,
         })
 
-    def _exec_tool(self, call: ToolCall, on_event) -> str:
+    def _exec_tool(self, call: ToolCall, on_event, state: TurnState | None = None) -> str:
         try:
             args = json.loads(call.arguments) if call.arguments.strip() else {}
             if not isinstance(args, dict):
@@ -346,9 +479,24 @@ class ChatService:
         except ValueError:
             return "工具参数不是合法 JSON，请重试并给出正确的参数"
         spec = TOOLS[call.name]
+        # 第二道权限闸门：这里是 handler 唯一的调用口，哪条路进来都拦得住
+        if state is not None:
+            deny = _deny_reason(spec, state)
+            if deny:
+                return deny
         conn = self._connect()
         try:
-            result = spec.handler(conn, args)
+            if getattr(spec, "needs_ctx", False):
+                from bll.ai.tools import ToolContext
+
+                ctx = ToolContext(
+                    session_id=state.session_id if state else 0,
+                    mode=state.mode if state else "normal",
+                    source_ref=(f"session:{state.session_id}/turn:{state.user_turn_id}"
+                                if state else ""))
+                result = spec.handler(conn, args, ctx)
+            else:
+                result = spec.handler(conn, args)
         except Exception as e:  # noqa: BLE001 - 工具内部错误给模型可读文案，细节进日志
             import sys
             print(f"[tool] {call.name} 执行异常: {e!r}", file=sys.stderr, flush=True)
@@ -362,10 +510,11 @@ class ChatService:
         self._save_turn(state.session_id, "assistant", final, trace)
 
     def _save_turn(self, session_id: int, role: str, content: str,
-                   tool_trace: list[dict] | None = None) -> None:
+                   tool_trace: list[dict] | None = None) -> int:
+        """存一轮。返回这条 chat_turns 的 rowid（skill 的 source_ref 要用）。"""
         conn = self._connect()
         try:
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO chat_turns(session_id, role, content, tool_calls_json)"
                 " VALUES(?,?,?,?)",
                 (session_id, role, content,
@@ -375,8 +524,23 @@ class ChatService:
                 "UPDATE chat_sessions SET updated_at = datetime('now', 'localtime')"
                 " WHERE id = ?", (session_id,))
             conn.commit()
+            return int(cur.lastrowid)
         finally:
             conn.close()
+
+
+def _deny_reason(spec, state: TurnState) -> str:
+    """权限判定：这个工具在这轮会话里能不能用。能用返回空串。
+
+    只看 `requires_mode`——工具自己声明「只有维护模式会话可用」，
+    会话模式在 run_turn 开头从库里读死在 TurnState 上，本轮内不会变。
+    """
+    required = getattr(spec, "requires_mode", "")
+    if required and required != state.mode:
+        return (f"{spec.name} 只能在维护模式会话里用。请在会话列表点"
+                "「维护模式会话…」、输入维护口令新开一个会话再来改规矩；"
+                "在普通会话里你可以用 skill_propose 先把问题记成待确认的提议。")
+    return ""
 
 
 def _parse_args(arguments: str) -> dict:

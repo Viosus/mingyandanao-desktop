@@ -1,5 +1,8 @@
 """对话工作线程：ChatService 跑在 QThread，事件经信号发回主线程（界面不僵）。
 
+信号种类：chunk / tool_call / tool_result / confirm_required / ui_action /
+notice（流内旁白）/ done / error。
+
 一轮 = 一个 ChatTurnWorker。写操作确认流程：
   worker 发 confirm_required 信号并结束（服务返回挂起的 TurnState，存在 worker.state）；
   UI 弹确认卡片 → 用户点确认/取消 → 用 ChatResumeWorker(state, approved) 继续。
@@ -21,6 +24,9 @@ class _BaseChatWorker(QThread):
     #: 界面动作请求：{action, name, arguments}。Qt 跨线程信号自动排队，
     #: 到主线程才执行——工作线程绝不许碰控件。
     ui_action = Signal(dict)
+    #: 流内旁白（如「提示词文件丢了，本轮用的是内置兜底」）。不是终局事件，
+    #: 不动 busy 状态；payload 是纯文字，**不带 state**。
+    notice = Signal(str)
     done = Signal(str)
     error = Signal(str)
 
@@ -53,6 +59,8 @@ class _BaseChatWorker(QThread):
             self.confirm_required.emit(dict(payload))
         elif kind == "ui_action":
             self.ui_action.emit(dict(payload))
+        elif kind == "notice":
+            self.notice.emit(str(payload))
         elif kind == "done":
             self.done.emit(str(payload))
         elif kind == "error":

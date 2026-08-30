@@ -66,12 +66,13 @@ class DictActivity(PageActivity):
         self._tabs = QTabWidget()
         self._tabs.addTab(self._build_remarks_tab(), "话术库")
         self._tabs.addTab(self._build_dict_tab(), "归一词典")
+        self._tabs.addTab(self._build_skills_tab(), "AI 规矩")
         layout.addWidget(self._tabs, stretch=1)
         wire_button_cursors(self)
 
     #: 页签 key → 索引（AI 用 focus_dict 定位时按 key 找）
-    _TAB_INDEX = {"remarks": 0, "normalize": 1}
-    _TAB_ZH = {"remarks": "话术库", "normalize": "归一词典"}
+    _TAB_INDEX = {"remarks": 0, "normalize": 1, "skills": 2}
+    _TAB_ZH = {"remarks": "话术库", "normalize": "归一词典", "skills": "AI 规矩"}
 
     def apply_params(self, params: dict) -> str:
         """切到某个页签并按关键词检索。
@@ -81,7 +82,7 @@ class DictActivity(PageActivity):
         """
         tab = str(params.get("focus") or params.get("tab") or "").strip()
         if tab and tab not in self._TAB_INDEX:
-            return f"词典页只有话术库和归一词典两个页签，没有「{tab}」。"
+            return f"词典页只有话术库、归一词典、AI 规矩三个页签，没有「{tab}」。"
         if tab:
             self._tabs.setCurrentIndex(self._TAB_INDEX[tab])
 
@@ -89,6 +90,13 @@ class DictActivity(PageActivity):
         where = self._TAB_ZH.get(tab or "remarks", "话术库")
         if not keyword:
             return f"已打开词典与话术库页的「{where}」。"
+
+        if tab == "skills":
+            self.refresh_skills()
+            keyword_note = (f"（这个页签暂不支持按「{keyword}」定位，请在表里找）"
+                            if keyword else "")
+            n = self._s_table.rowCount()
+            return f"已打开「AI 规矩」，共 {n} 条规矩。{keyword_note}"
 
         if (tab or "remarks") == "remarks":
             # 话术库有检索框，直接填进去查
@@ -344,6 +352,174 @@ class DictActivity(PageActivity):
         finally:
             conn.close()
         self.refresh_remarks()
+
+    # ---------------- AI 规矩（skill，用户反馈第 13、14 条） ----------------
+
+    def _build_skills_tab(self) -> QWidget:
+        """管理「AI 的规矩」。**界面上的确认/删除不要口令**——人直接在界面上操作
+        本来就是最高权限（与话术库页「人已在环」的口径一致，见文件头）；
+        口令挡的是**对话里的 AI**，不是坐在机器前的人。这条口径如有异议再收紧。
+        """
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setSpacing(8)
+
+        bar = QHBoxLayout()
+        self._s_keyword = QLineEdit()
+        self._s_keyword.setPlaceholderText("规矩关键词…")
+        search = QPushButton("检索")
+        set_btn_role(search, "ghost")
+        search.clicked.connect(self.refresh_skills)
+        confirm = QPushButton("确认选中")
+        set_btn_role(confirm, "primary")
+        confirm.clicked.connect(self._confirm_skills)
+        delete = QPushButton("删除选中")
+        set_btn_role(delete, "fail")
+        delete.clicked.connect(self._delete_skills)
+        regen = QPushButton("重新生成规矩文件")
+        set_btn_role(regen, "ghost")
+        regen.setToolTip("把库里已确认的规矩重新生成为按阶段分的 md 文件")
+        regen.clicked.connect(self._regen_skills)
+        for w in (self._s_keyword, search, confirm, delete, regen):
+            bar.addWidget(w)
+        bar.addStretch()
+        v.addLayout(bar)
+
+        self._s_table = QTableWidget(0, 8)
+        self._s_table.setHorizontalHeaderLabels(
+            ("编号", "阶段", "类别", "级别", "状态", "出现次数", "来源", "标题"))
+        self._s_table.verticalHeader().setVisible(False)
+        self._s_table.setAlternatingRowColors(True)
+        self._s_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._s_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._s_table.horizontalHeader().setStretchLastSection(True)
+        self._s_table.itemSelectionChanged.connect(self._show_skill_body)
+        mark_table(self._s_table)
+        from ui.widgets.table_menu import install_row_menu
+
+        self._s_rows: list[dict] = []
+        s_menu = install_row_menu(
+            self._s_table, kind="skill_entry", label="规矩",
+            row_getter=lambda i: self._s_rows[i] if 0 <= i < len(self._s_rows) else None,
+            on_delete=self._menu_delete_skills,
+            on_result=lambda t: self._s_hint.setText(t))
+        s_menu.ask_ai.connect(self.ask_ai)
+        v.addWidget(self._s_table, stretch=1)
+
+        self._s_body = QLabel("选中一行可查看规矩的完整正文。")
+        self._s_body.setProperty("class", "infoText")
+        self._s_body.setWordWrap(True)
+        v.addWidget(self._s_body)
+        self._s_hint = QLabel("发现 AI 哪里做错了，在对话里说「记一条规矩」即可（AI 会"
+                              "记成待确认）；在这里确认后才真正开始约束 AI。")
+        self._s_hint.setProperty("class", "infoText")
+        self._s_hint.setWordWrap(True)
+        v.addWidget(self._s_hint)
+        return page
+
+    def refresh_skills(self) -> None:
+        from bll.skills.store import SEVERITY_ZH, STAGE_ZH, STATUS_ZH, list_entries
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._s_hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            rows = list_entries(conn, keyword=self._s_keyword.text().strip())
+        finally:
+            conn.close()
+        self._s_rows = rows
+        self._s_table.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            values = (str(r["id"]), STAGE_ZH.get(r["stage"], r["stage"]),
+                      r["category"], SEVERITY_ZH.get(r["severity"], r["severity"]),
+                      STATUS_ZH.get(r["status"], r["status"]),
+                      str(r["seen_count"]), r["source_ref"], r["title"])
+            for c, value in enumerate(values):
+                self._s_table.setItem(i, c, QTableWidgetItem(str(value)))
+        self._s_table.resizeColumnsToContents()
+        if not rows:
+            self._s_hint.setText("还没有任何规矩。发现 AI 哪里做错了，"
+                                 "在对话里让它「记一条规矩」就会出现在这里。")
+
+    def _show_skill_body(self) -> None:
+        model = self._s_table.selectionModel()
+        sel = model.selectedRows() if model else []
+        if sel and 0 <= sel[0].row() < len(self._s_rows):
+            r = self._s_rows[sel[0].row()]
+            self._s_body.setText(f"{r['title']}：{r['body']}")
+
+    def _selected_skill_ids(self) -> list[int]:
+        model = self._s_table.selectionModel()
+        sel = model.selectedRows() if model else []
+        return [int(self._s_rows[ix.row()]["id"]) for ix in sel
+                if 0 <= ix.row() < len(self._s_rows)]
+
+    def _confirm_skills(self) -> None:
+        from bll.skills.store import confirm_entries
+        from bll.store import db
+
+        ids = self._selected_skill_ids()
+        if not ids:
+            self._s_hint.setText("先选中要确认的规矩。")
+            return
+        conn = db.connect()
+        try:
+            said = confirm_entries(conn, ids)
+        finally:
+            conn.close()
+        self.refresh_skills()
+        self._s_hint.setText(said)
+        self._regen_skills(quiet=True)
+
+    def _delete_skills(self) -> None:
+        ids = self._selected_skill_ids()
+        if not ids:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("确认删除")
+        box.setText(f"删除选中的 {len(ids)} 条规矩？删除后不可恢复，"
+                    "AI 从下一轮对话起就不再受它们约束。")
+        box.setStandardButtons(QMessageBox.StandardButton.Cancel
+                               | QMessageBox.StandardButton.Ok)
+        box.button(QMessageBox.StandardButton.Ok).setText("删除")
+        box.button(QMessageBox.StandardButton.Cancel).setText("取消")
+        apply_message_box_style(box)
+        if box.exec() != QMessageBox.StandardButton.Ok:
+            return
+        self._menu_delete_skills([{"id": i} for i in ids])
+
+    def _menu_delete_skills(self, rows: list[dict]) -> str:
+        from bll.skills.store import delete_entries
+        from bll.store import db
+
+        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
+        conn = db.connect()
+        try:
+            said = delete_entries(conn, ids)
+        finally:
+            conn.close()
+        self.refresh_skills()
+        self._regen_skills(quiet=True)
+        self._s_hint.setText(said)
+        return said
+
+    def _regen_skills(self, quiet: bool = False) -> None:
+        from bll.skills.render import generate
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+            try:
+                _files, said = generate(conn)
+            finally:
+                conn.close()
+        except OSError as exc:
+            said = f"规矩文件没生成出来：{exc}"
+        if not quiet:
+            self._s_hint.setText(said)
 
     # ---------------- 归一词典 ----------------
 

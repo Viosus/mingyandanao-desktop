@@ -134,6 +134,12 @@ def update_paths_config(**patch) -> dict:
     return data
 
 
+def load_skills_config() -> dict:
+    """skill 的类别词表与 md 生成参数。每次现读（铁律 4）。**只读**：
+    skills.yaml 是人工维护的词表，程序不写（不在 _WRITABLE 里）。"""
+    return _load_yaml("skills")
+
+
 def load_forms_config() -> dict:
     """会话里可填写表单的字段定义（合同等）。"""
     return _load_yaml("forms")

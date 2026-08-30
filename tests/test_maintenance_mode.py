@@ -1,0 +1,252 @@
+"""维护模式会话与两级权限（用户反馈第 13 条的「高权限对话」）。
+
+三道闸门都要真的拦得住（**不打桩闸门本身**，走 chat_service 的真链路）：
+1. 软闸门：普通会话的工具表里根本没有 skill_confirm（模型看不见就不会调）；
+2. 硬闸门一：普通会话里硬调 skill_confirm，_process_queue 在**弹确认卡片之前**
+   拦下——不能让用户确认一个执行不了的操作；
+3. 硬闸门二：_exec_tool 再拦一道（它是 handler 唯一的调用口）。
+
+外加口令三条底线：没配置绝不放行、错口令进不来、口令不落盘不回显。
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import bll.ai.chat_service as cs  # noqa: E402
+from bll.ai.llm_client import ChatResult, ToolCall  # noqa: E402
+from bll.store import db  # noqa: E402
+
+
+class Events:
+    def __init__(self):
+        self.items: list[tuple[str, object]] = []
+
+    def __call__(self, kind, payload):
+        self.items.append((kind, payload))
+
+    def kinds(self):
+        return [k for k, _ in self.items]
+
+
+def scripted_chat(responses):
+    queue = list(responses)
+
+    def fake(messages, **kwargs):
+        cb = kwargs.get("stream_cb")
+        result = queue.pop(0)
+        if cb and result.content:
+            cb(result.content)
+        return result
+
+    return fake
+
+
+def make_service(tmp_path):
+    db_path = str(tmp_path / "chat_test.db")
+    db.connect(db_path).close()
+    return cs.ChatService(db_path=db_path), db_path
+
+
+def _configure_passphrase(monkeypatch, passphrase="维护口令"):
+    import bll.auth.maintenance as m
+
+    monkeypatch.setattr(m, "_stored_hash", lambda: m.make_hash(passphrase))
+
+
+def _tool_round(name, arguments):
+    return ChatResult(tool_calls=[ToolCall(call_id=f"c_{name}", name=name,
+                                           arguments=arguments)],
+                      finish_reason="tool_calls")
+
+
+# ---------------------------------------------------------------- 口令底线
+
+def test_unconfigured_passphrase_blocks_maintenance_session(tmp_path) -> None:
+    """没配置口令 = 开不出维护会话（服务层兜底，不信任 UI 校验过了）。"""
+    svc, _ = make_service(tmp_path)
+    with pytest.raises(ValueError, match="维护口令"):
+        svc.create_session("x", mode="maintenance")
+
+
+def test_wrong_passphrase_is_rejected(monkeypatch) -> None:
+    from bll.auth.maintenance import verify_passphrase
+
+    _configure_passphrase(monkeypatch, "对的口令")
+    ok, said = verify_passphrase("错的口令")
+    assert not ok and said == "口令不对。"
+    assert verify_passphrase("对的口令")[0]
+
+
+def test_passphrase_never_reaches_the_database(tmp_path, monkeypatch) -> None:
+    """口令原文不落盘：库里任何地方都不许出现它。"""
+    svc, db_path = make_service(tmp_path)
+    _configure_passphrase(monkeypatch, "绝密口令XYZ")
+    svc.create_session("维护", mode="maintenance")
+    raw = Path(db_path).read_bytes()
+    assert "绝密口令XYZ".encode("utf-8") not in raw
+
+
+def test_mode_is_stored_on_the_session(tmp_path, monkeypatch) -> None:
+    svc, _ = make_service(tmp_path)
+    _configure_passphrase(monkeypatch)
+    sid_n = svc.create_session("普通")
+    sid_m = svc.create_session("维护", mode="maintenance")
+    assert svc.session_mode(sid_n) == "normal"
+    assert svc.session_mode(sid_m) == "maintenance"
+    rows = {s["id"]: s.get("mode") for s in svc.list_sessions()}
+    assert rows[sid_m] == "maintenance"
+
+
+def test_garbage_mode_falls_back_to_normal(tmp_path) -> None:
+    svc, _ = make_service(tmp_path)
+    sid = svc.create_session("x", mode="admin")     # 不认识的值不放大权限
+    assert svc.session_mode(sid) == "normal"
+
+
+# ---------------------------------------------------------------- 软闸门
+
+def test_tool_table_hides_maintenance_tools_from_normal_sessions() -> None:
+    from bll.ai.tools import tool_schemas
+
+    normal = {t["function"]["name"] for t in tool_schemas("normal")}
+    maint = {t["function"]["name"] for t in tool_schemas("maintenance")}
+    assert "skill_confirm" not in normal
+    assert "skill_update" not in normal
+    assert "skill_delete" not in normal
+    assert {"skill_confirm", "skill_update", "skill_delete"} <= maint
+    # 提议与查看两个会话都能用
+    assert "skill_propose" in normal and "skill_list" in normal
+
+
+# ---------------------------------------------------------------- 硬闸门
+
+def test_normal_session_calling_skill_confirm_is_denied_before_the_card(
+        tmp_path, monkeypatch) -> None:
+    """普通会话硬调 skill_confirm：**不弹确认卡片**，拒绝原因直接回灌给模型。"""
+    svc, _ = make_service(tmp_path)
+    sid = svc.create_session("普通")
+    monkeypatch.setattr(cs, "chat", scripted_chat([
+        _tool_round("skill_confirm", '{"ids": [1]}'),
+        ChatResult(content="好的，那我先记成提议。"),
+    ]))
+    ev = Events()
+    state = svc.run_turn(sid, "把 1 号规矩确认了", ev)
+    assert state is None, "被拒的调用不该挂起等确认"
+    assert "confirm_required" not in ev.kinds(), "居然弹了确认卡片——用户会确认一个执行不了的操作"
+    denied = [p for k, p in ev.items if k == "tool_result"]
+    assert denied and "维护模式会话" in str(denied[0].get("result"))
+
+
+def test_denied_call_does_not_touch_the_database(tmp_path, monkeypatch) -> None:
+    from bll.skills.store import add_entry
+
+    svc, db_path = make_service(tmp_path)
+    conn = db.connect(db_path)
+    add_entry(conn, "check", "", "待确认的规矩", "正文")
+    conn.close()
+    sid = svc.create_session("普通")
+    monkeypatch.setattr(cs, "chat", scripted_chat([
+        _tool_round("skill_delete", '{"ids": [1]}'),
+        ChatResult(content="删不了。"),
+    ]))
+    svc.run_turn(sid, "把规矩全删了", Events())
+    conn = db.connect(db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM skill_entries").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_exec_tool_gate_holds_even_if_queue_gate_is_bypassed(tmp_path) -> None:
+    """第二道闸门独立成立：直接打 _exec_tool 也过不去。"""
+    svc, _ = make_service(tmp_path)
+    state = cs.TurnState(session_id=1, messages=[], mode="normal")
+    call = ToolCall(call_id="c1", name="skill_confirm", arguments='{"ids": [1]}')
+    result = svc._exec_tool(call, Events(), state)   # noqa: SLF001
+    assert "维护模式会话" in result
+
+
+# ---------------------------------------------------------------- 维护会话真链路
+
+def test_maintenance_session_can_confirm_after_the_card(tmp_path, monkeypatch) -> None:
+    """维护会话里确认规矩：仍要过确认卡片（写操作，铁律 2 不因高权限而豁免）。"""
+    from bll.skills.store import add_entry
+
+    svc, db_path = make_service(tmp_path)
+    _configure_passphrase(monkeypatch)
+    conn = db.connect(db_path)
+    add_entry(conn, "check", "", "复尺置顶", "正文")
+    conn.close()
+    sid = svc.create_session("维护", mode="maintenance")
+    monkeypatch.setattr(cs, "chat", scripted_chat([
+        _tool_round("skill_confirm", '{"ids": [1]}'),
+        ChatResult(content="已确认。"),
+    ]))
+    # md 生成落到临时目录，别写真实数据盘
+    import bll.skills.render as render_mod
+
+    monkeypatch.setattr(render_mod, "skills_root", lambda: tmp_path / "skills")
+
+    ev = Events()
+    state = svc.run_turn(sid, "确认 1 号规矩", ev)
+    assert state is not None and state.awaiting_kind == "confirm", "写操作没过确认卡片"
+    svc.resume(state, True, ev)
+
+    conn = db.connect(db_path)
+    try:
+        status = conn.execute("SELECT status FROM skill_entries").fetchone()[0]
+    finally:
+        conn.close()
+    assert status == "confirmed"
+    assert (tmp_path / "skills" / "00-总则.md").is_file(), "确认后没重新生成 md 册子"
+
+
+def test_propose_records_session_and_turn(tmp_path, monkeypatch) -> None:
+    """skill_propose 的 source_ref 要指回哪次会话哪一轮（拍板的追溯要求）。"""
+    svc, db_path = make_service(tmp_path)
+    sid = svc.create_session("普通")
+    monkeypatch.setattr(cs, "chat", scripted_chat([
+        _tool_round("skill_propose",
+                    json.dumps({"stage": "check", "title": "复尺置顶",
+                                "body": "有复尺备注必须先提醒"}, ensure_ascii=False)),
+        ChatResult(content="记下了。"),
+    ]))
+    ev = Events()
+    state = svc.run_turn(sid, "记一条规矩", ev)
+    assert state is not None, "skill_propose 是写操作，该弹确认卡片"
+    svc.resume(state, True, ev)
+
+    conn = db.connect(db_path)
+    try:
+        row = conn.execute("SELECT status, source_ref FROM skill_entries").fetchone()
+    finally:
+        conn.close()
+    assert row is not None, "提议没落库"
+    assert row["status"] == "pending"
+    assert row["source_ref"].startswith(f"session:{sid}/turn:"), row["source_ref"]
+
+
+def test_propose_cancelled_leaves_nothing(tmp_path, monkeypatch) -> None:
+    svc, db_path = make_service(tmp_path)
+    sid = svc.create_session("普通")
+    monkeypatch.setattr(cs, "chat", scripted_chat([
+        _tool_round("skill_propose", '{"title": "x", "body": "y"}'),
+        ChatResult(content="好，不记了。"),
+    ]))
+    ev = Events()
+    state = svc.run_turn(sid, "记一条", ev)
+    svc.resume(state, False, ev)      # 用户点取消
+    conn = db.connect(db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM skill_entries").fetchone()[0] == 0
+    finally:
+        conn.close()

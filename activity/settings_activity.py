@@ -681,8 +681,19 @@ class SettingsActivity(PageActivity):
             ("数据库", f"{db_path}　（{'已建库' if db_path.is_file() else '尚未建库'}）"),
             ("归档目录", str(data_root / "archive")),
             ("实际导出到", str(export_root())),
+            ("规矩文件目录", str(_skills_root_text())),
             ("界面配置", str(user_config_dir() / "ui.yaml")),
         ], skip_after=79)
+
+
+def _skills_root_text() -> str:
+    """AI 规矩 md 的生成目录（bll/skills/render.py 的 skills_root，只显示不建目录）。"""
+    try:
+        from bll.skills.render import skills_root
+
+        return str(skills_root())
+    except Exception:  # noqa: BLE001 - 显示不出来不该拖垮设置页
+        return "（读取失败）"
 
 
 def _looks_like_share(path: str) -> bool:

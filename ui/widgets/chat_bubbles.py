@@ -129,6 +129,17 @@ class ToolStrip(QFrame):
     """
 
     _NAME_ZH = {
+        "skill_propose": "提议一条规矩",
+        "skill_list": "查看规矩",
+        "skill_confirm": "确认规矩",
+        "skill_update": "修改规矩",
+        "skill_delete": "删除规矩",
+        "run_check": "重新核对",
+        "open_page": "打开页面",
+        "show_check_errors": "带你看核对问题",
+        "open_order": "定位订单",
+        "open_form": "打开表单",
+        "focus_dict": "定位词典",
         "db_stats": "统计库存量", "query_task_sheets": "查任务单",
         "get_task_sheet": "取任务单详情", "search_material_lines": "查料单明细",
         "get_contract": "取合同信息", "get_check_report": "取核对结果",

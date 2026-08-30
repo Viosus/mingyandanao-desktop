@@ -7,8 +7,12 @@
 - 工具入参就是模型给的 JSON：执行前逐项校验，非法值如实报错给模型重试，不猜不改。
 - 单价/金额等敏感字段：查询工具一律不返回（M4 接权限后按角色放开）。
 
-handler 签名：fn(conn: sqlite3.Connection, args: dict) -> str（返回给模型的结果文本，
-JSON 串或中文短语）；conn 由对话服务按 db_path 建（测试可指向临时库）。
+handler 签名有两种（按 ToolSpec.needs_ctx 区分）：
+- 缺省两参：fn(conn: sqlite3.Connection, args: dict) -> str（返回给模型的结果文本，
+  JSON 串或中文短语）；conn 由对话服务按 db_path 建（测试可指向临时库）。
+- needs_ctx=True 时三参：fn(conn, args, ctx: ToolContext) -> str——需要知道
+  「这是哪个会话的哪一轮」的工具（skill 的 source_ref）用它。**不整体改签名**：
+  有多处测试直接调 spec.handler(conn, args)，一刀切会全红。
 """
 
 from __future__ import annotations
@@ -133,6 +137,79 @@ def _run_check(conn: sqlite3.Connection, args: dict) -> str:
     if run_id is None:
         return said
     return f"{said}（本次核对记录编号 {run_id}）"
+
+
+# ---------------------------------------------------------------- skill（第 13、14 条）
+
+def _skill_propose(conn: sqlite3.Connection, args: dict, ctx: "ToolContext") -> str:
+    """任何会话都能**提议**一条规矩（pending，过确认卡片）。真正生效要维护会话确认。"""
+    from bll.skills.store import add_entry
+
+    _created, said = add_entry(
+        conn, str(args.get("stage") or "global"), str(args.get("category") or ""),
+        str(args.get("title") or ""), str(args.get("body") or ""),
+        severity=str(args.get("severity") or "hint"), source_ref=ctx.source_ref)
+    return said
+
+
+def _skill_list(conn: sqlite3.Connection, args: dict) -> str:
+    from bll.skills.store import STAGE_ZH, STATUS_ZH, list_entries
+
+    rows = list_entries(conn, stage=str(args.get("stage") or ""),
+                        status=str(args.get("status") or ""),
+                        keyword=str(args.get("keyword") or ""), limit=50)
+    if not rows:
+        return "还没有匹配的规矩。"
+    out = [{"id": r["id"], "stage": STAGE_ZH.get(r["stage"], r["stage"]),
+            "category": r["category"], "title": r["title"], "body": r["body"],
+            "status": STATUS_ZH.get(r["status"], r["status"]),
+            "severity": r["severity"], "seen": r["seen_count"],
+            "source": r["source_ref"]} for r in rows]
+    return _dump({"count": len(out), "entries": out})
+
+
+def _skill_confirm(conn: sqlite3.Connection, args: dict) -> str:
+    from bll.skills.store import confirm_entries
+
+    ids = args.get("ids")
+    if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+        return "参数缺失：ids（要确认的规矩编号列表，整数）"
+    said = confirm_entries(conn, ids)
+    return said + _regen_note(conn)
+
+
+def _skill_update(conn: sqlite3.Connection, args: dict) -> str:
+    from bll.skills.store import update_entry
+
+    entry_id = args.get("id")
+    if not isinstance(entry_id, int):
+        return "参数缺失：id（要修改的规矩编号，整数）"
+    _changed, said = update_entry(
+        conn, entry_id, title=str(args.get("title") or ""),
+        body=str(args.get("body") or ""), category=str(args.get("category") or ""),
+        severity=str(args.get("severity") or ""), stage=str(args.get("stage") or ""))
+    return said
+
+
+def _skill_delete(conn: sqlite3.Connection, args: dict) -> str:
+    from bll.skills.store import delete_entries
+
+    ids = args.get("ids")
+    if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+        return "参数缺失：ids（要删除的规矩编号列表，整数）"
+    said = delete_entries(conn, ids)
+    return said + _regen_note(conn)
+
+
+def _regen_note(conn: sqlite3.Connection) -> str:
+    """规矩变了就重新生成 md 册子（库是真值源，文件是产物，改完要跟上）。"""
+    try:
+        from bll.skills.render import generate
+
+        _files, said = generate(conn)
+        return "　" + said
+    except OSError as exc:
+        return f"　（md 册子没生成出来：{exc}。库里已经改了，稍后可在词典页重新生成。）"
 
 
 def _get_check_report(conn: sqlite3.Connection, args: dict) -> str:
@@ -385,6 +462,24 @@ class ToolSpec:
     surface: str = "data"
     #: surface="ui" 时的动作名（**字符串常量**——bll 不许 import ui，铁律 9）
     ui_action: str = ""
+    #: 权限门槛（2026-08-30，用户反馈第 13 条）：
+    #: "" = 任何会话可用；"maintenance" = 只有维护模式会话可用。
+    #: 闸门在 chat_service（tool_schemas 过滤 + _process_queue + _exec_tool 两道硬拦）。
+    requires_mode: str = ""
+    #: True = handler 是三参签名 fn(conn, args, ctx: ToolContext)——
+    #: 需要知道「这是哪个会话的哪一轮」的工具（skill 的 source_ref）用它。
+    #: 缺省 False 保持两参签名，既有工具与直接调 handler 的测试都不用动。
+    needs_ctx: bool = False
+
+
+@dataclass(frozen=True)
+class ToolContext:
+    """执行一次工具时的会话上下文（needs_ctx=True 的 handler 的第三参）。"""
+
+    session_id: int
+    mode: str
+    #: 「session:12/turn:47」——skill 条目记这个就能追溯到哪次会话哪一轮
+    source_ref: str
 
 
 def _p(props: dict, required: list[str] | None = None) -> dict:
@@ -420,6 +515,38 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("get_check_report", "取最近一次信息核对的结果（规则/发现/级别）",
              _p({"limit": {"type": "integer", "description": "最多返回发现条数，默认 30"}}),
              _get_check_report, True),
+    ToolSpec("skill_propose",
+             "把一条「AI 的规矩」记成待确认的提议（发现 AI 哪里做错了就用这个记下来）。"
+             "要在维护模式会话里确认之后才会真正约束 AI。写操作，需用户确认",
+             _p({"stage": {"type": "string",
+                           "description": "属于哪一步：intake 接单 / check 核对 / dwg 图纸"
+                                          " / quote 报价 / deliver 交付 / global 全阶段通用"},
+                 "category": {"type": "string", "description": "问题类别（如 读表格/读图/备注）"},
+                 "title": {"type": "string", "description": "一句话标题"},
+                 "body": {"type": "string", "description": "规矩正文：什么情况下该怎么做"},
+                 "severity": {"type": "string",
+                              "description": "must 铁律 / should 应当 / hint 提示"}},
+                ["title", "body"]),
+             _skill_propose, False, needs_ctx=True),
+    ToolSpec("skill_list", "查看已有的规矩（按阶段/状态/关键词筛）",
+             _p({"stage": {"type": "string"}, "status": {"type": "string",
+                 "description": "pending 待确认 / confirmed 已确认，空=全部"},
+                 "keyword": {"type": "string"}}),
+             _skill_list, True),
+    ToolSpec("skill_confirm",
+             "把规矩标记为已确认（开始约束 AI）。只有维护模式会话可用。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
+             _skill_confirm, False, requires_mode="maintenance"),
+    ToolSpec("skill_update",
+             "修改一条规矩（改完退回待确认）。只有维护模式会话可用。写操作，需用户确认",
+             _p({"id": {"type": "integer"}, "title": {"type": "string"},
+                 "body": {"type": "string"}, "category": {"type": "string"},
+                 "severity": {"type": "string"}, "stage": {"type": "string"}}, ["id"]),
+             _skill_update, False, requires_mode="maintenance"),
+    ToolSpec("skill_delete",
+             "删除规矩。只有维护模式会话可用。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
+             _skill_delete, False, requires_mode="maintenance"),
     ToolSpec("run_check",
              "重新跑一遍信息核对（拿库里的合同、料单、任务单互相对）。"
              "用户说「重新核对一下」「再对一遍」时用这个；只是想看上次结果就用"
@@ -510,10 +637,15 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
 )}
 
 
-def tool_schemas() -> list[dict]:
-    """OpenAI tools 数组（给 chat 的 tools 参数）。"""
+def tool_schemas(session_mode: str = "normal") -> list[dict]:
+    """OpenAI tools 数组（给 chat 的 tools 参数）。
+
+    按会话模式过滤：`requires_mode` 不满足的工具**不进表**——这是软闸门
+    （模型看不见就不会去调），硬闸门在 chat_service 的 _deny_reason 两处。
+    """
     return [
         {"type": "function", "function": {
             "name": t.name, "description": t.description, "parameters": t.parameters}}
         for t in TOOLS.values()
+        if not t.requires_mode or t.requires_mode == session_mode
     ]

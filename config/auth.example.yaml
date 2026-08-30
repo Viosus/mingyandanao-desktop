@@ -37,3 +37,12 @@ timeout_s: 10
 # 本地凭证文件路径。留空 = <data_root>/auth/credential.json（data_root 见 app.yaml）。
 # 一般不用填，仅在凭证需要放到别的盘时覆盖。仓库目录内不落业务数据。
 credential_path: ""
+
+# ── 维护模式口令（2026-08-30 加，用户反馈第 13 条「高权限对话」） ──
+# 只有维护模式会话能确认/修改/删除 AI 的规矩（skill）。
+# 生成哈希：在这台机器上跑 tools/maintenance_passphrase.py，把它打印的那段贴进来。
+# ⚠ 留空 = 维护模式不可用（绝不默认放行）。
+# ⚠ 这道口令防的是「误改」不是「恶意改」——哈希就在本机文件里，
+#   有权改这份文件的人就能换掉它。真要分权请启用上面的账号系统。
+maintenance:
+  passphrase_hash: ""

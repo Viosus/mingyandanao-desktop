@@ -78,9 +78,9 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
 
     if action == "focus_dict":
         tab = str(args.get("tab") or "").strip()
-        if tab and tab not in ("remarks", "normalize"):
-            return ("", {}, f"词典页只有 remarks（话术库）和 normalize（归一词典）"
-                            f"两个页签，收到的是「{tab}」")
+        if tab and tab not in ("remarks", "normalize", "skills"):
+            return ("", {}, f"词典页只有 remarks（话术库）、normalize（归一词典）和"
+                            f" skills（AI 规矩）三个页签，收到的是「{tab}」")
         params: dict = {"focus": tab or "remarks"}
         keyword = str(args.get("keyword") or "").strip()
         if keyword:

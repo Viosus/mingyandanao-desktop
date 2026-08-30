@@ -199,7 +199,11 @@ QLabel[class="messageBody"] {
 }
 
 #noticeLine[kind="error"] {
-    color: @{state.error|lighten:15};
+    color: @{state.error|lighten:15}
+
+#noticeLine[kind="warn"] QLabel {
+    color: @{state.warn};
+};
 }
 
 /* ── 空会话引导 ── */

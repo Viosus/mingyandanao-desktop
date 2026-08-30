@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
@@ -50,6 +51,15 @@ from ui.widgets.chat_bubbles import (
     NoticeLine,
     ToolStrip,
 )
+
+def _session_label(title: str, mode: str) -> str:
+    """会话在列表里的显示名。维护模式加纯文字前缀（铁律 5 禁图形记号）。
+
+    **只用于显示**：落库、重命名预填走原始标题，绝不能让「维护 · 」回流进库
+    ——那样重命名一次就叠一层前缀。
+    """
+    return f"维护 · {title}" if mode == "maintenance" else title
+
 
 _INPUT_MIN_H = 44
 _INPUT_MAX_H = 168        # 约 8 行，再多就滚动
@@ -123,6 +133,14 @@ class ChatActivity(PageActivity):
         new_btn.clicked.connect(self._new_session)
         v.addWidget(new_btn)
 
+        # 维护模式会话（用户反馈第 13 条：只有高权限对话可以更改 skill）。
+        # 不用 QPushButton.setMenu 做下拉——Qt 会画一个三角箭头，违反铁律 5。
+        self._maint_btn = QPushButton("维护模式会话…")
+        set_btn_role(self._maint_btn, "muted")
+        self._maint_btn.setToolTip("需要维护口令。只有这种会话能确认或修改 AI 的规矩")
+        self._maint_btn.clicked.connect(self._new_maintenance_session)
+        v.addWidget(self._maint_btn)
+
         cap = QLabel("历史会话")
         cap.setProperty("class", "panelCaption")
         v.addWidget(cap)
@@ -158,15 +176,20 @@ class ChatActivity(PageActivity):
 
     def _rename_session(self, session_id: int, item: QListWidgetItem) -> None:
         assert self._service is not None
+        # 预填**原始标题**不是显示名——显示名可能带「维护 · 」前缀，
+        # 用户直接点确定的话前缀就被落进库里，下次显示变成「维护 · 维护 · …」
+        original = str(item.data(Qt.ItemDataRole.UserRole + 2) or item.text())
+        mode = str(item.data(Qt.ItemDataRole.UserRole + 1) or "normal")
         title, ok = QInputDialog.getText(self, "重命名会话", "新的名字：",
-                                         text=item.text())
+                                         text=original)
         if not ok:
             return
         title = title.strip()
         if not title:
             return
         self._service.rename_session(session_id, title)
-        item.setText(title[:20])
+        item.setText(_session_label(title[:20], mode))
+        item.setData(Qt.ItemDataRole.UserRole + 2, title[:20])
         if session_id == self._session_id:
             self._session_titled = True
 
@@ -411,8 +434,14 @@ class ChatActivity(PageActivity):
         self._session_list.clear()
         sessions = self._service.list_sessions()
         for s in sessions:
-            item = QListWidgetItem(s["title"])
+            mode = str(s.get("mode") or "normal")
+            item = QListWidgetItem(_session_label(s["title"], mode))
             item.setData(Qt.ItemDataRole.UserRole, s["id"])
+            item.setData(Qt.ItemDataRole.UserRole + 1, mode)
+            # 原始标题单独存一份：重命名预填要用它，不能用带前缀的显示名
+            item.setData(Qt.ItemDataRole.UserRole + 2, s["title"])
+            if mode == "maintenance":
+                item.setToolTip("维护模式会话：可以确认或修改 AI 的规矩")
             self._session_list.addItem(item)
         if not sessions:
             self._new_session()
@@ -431,6 +460,40 @@ class ChatActivity(PageActivity):
         self._session_titled = False
         self._reload_sessions(select_id=sid)
 
+    def _new_maintenance_session(self) -> None:
+        """开一个维护模式会话：口令对了才建（第 13 条的「高权限对话」）。
+
+        口令原文只在这个函数的局部变量里走一遭——不存、不回显、不进日志。
+        """
+        if self._service is None:
+            return
+        from bll.auth.maintenance import is_configured, verify_passphrase
+
+        if not is_configured():
+            self._hint.setText(
+                "还没有配置维护口令。请让管理员在这台机器上跑一次 "
+                "tools/maintenance_passphrase.py，按它的提示把哈希写进 "
+                "config/auth.yaml，再来开维护会话。")
+            return
+        text, ok = QInputDialog.getText(
+            self, "维护模式会话", "输入维护口令：", QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        passed, why = verify_passphrase(text)
+        if not passed:
+            self._hint.setText(why or "口令不对。")
+            return
+        try:
+            sid = self._service.create_session("新会话", mode="maintenance")
+        except ValueError as exc:
+            self._hint.setText(str(exc))
+            return
+        self._reload_sessions(select_id=sid)
+        # 维护会话不用首条消息改标题——「维护 · 」前缀已经说明了它是什么。
+        # 必须放在 _reload_sessions 之后：_open_session 会把这个标志按历史重置。
+        self._session_titled = True
+        self._hint.setText("已开维护模式会话。这里可以确认、修改或删除 AI 的规矩。")
+
     def _on_session_clicked(self, item: QListWidgetItem) -> None:
         sid = item.data(Qt.ItemDataRole.UserRole)
         if sid != self._session_id:
@@ -442,7 +505,10 @@ class ChatActivity(PageActivity):
         self._session_id = session_id
         self._clear_messages()
         history = self._service.load_history(session_id)
-        self._session_titled = bool(history)
+        # 维护会话恒视为已命名——「维护 · 」前缀已说明身份，
+        # 不然空的维护会话被点开再发言，首条消息会把前缀顶掉
+        self._session_titled = (bool(history)
+                                or self._service.session_mode(session_id) == "maintenance")
         if not history:
             self._show_empty_hint()
             return
@@ -601,7 +667,10 @@ class ChatActivity(PageActivity):
             self._session_titled = True
             row = self._session_list.currentRow()
             if row >= 0:
-                self._session_list.item(row).setText(text[:20])
+                item = self._session_list.item(row)
+                mode = str(item.data(Qt.ItemDataRole.UserRole + 1) or "normal")
+                item.setText(_session_label(text[:20], mode))
+                item.setData(Qt.ItemDataRole.UserRole + 2, text[:20])
         self._set_busy(True)
         self._turn_tools = []
         self._current_block = None
@@ -629,6 +698,7 @@ class ChatActivity(PageActivity):
         worker.tool_result.connect(self._on_tool_result)
         worker.confirm_required.connect(self._on_confirm_required)
         worker.ui_action.connect(self._on_ui_action)
+        worker.notice.connect(self._on_notice)
         worker.done.connect(self._on_done)
         worker.error.connect(self._on_error)
         worker.finished.connect(self._on_worker_finished)
@@ -998,6 +1068,12 @@ class ChatActivity(PageActivity):
         self._worker = worker
         self._set_busy(True)
         worker.start()
+
+    def _on_notice(self, message: str) -> None:
+        """流内旁白（如提示词文件丢了）。**不动 busy 状态、不碰当前气泡**——
+        它不是终局事件，只是插在流里的一行提醒。"""
+        self._flush_chunks()
+        self._add(NoticeLine(message, kind="warn"))
 
     def _on_done(self, final: str) -> None:
         self._flush_timer.stop()
