@@ -118,6 +118,23 @@ def _get_contract(conn: sqlite3.Connection, args: dict) -> str:
     return _dump(dict(row))
 
 
+def _run_check(conn: sqlite3.Connection, args: dict) -> str:
+    """重新跑一遍核对（**写操作**：会往库里写一次 check_run）。
+
+    真正的逻辑在 `bll/check/from_db.py`——界面上那枚「跑核对」按钮走同一个函数，
+    口径只有一份。这里是 data 面的工具（不是 ui 面），所以 handler 在工作线程里
+    直接跑；`readonly=False` 保证它先弹确认卡片（铁律 2）。
+    """
+    from bll.check.from_db import run_check_from_db
+
+    order_id = args.get("order_id")
+    run_id, said = run_check_from_db(
+        conn, int(order_id) if isinstance(order_id, int) else None)
+    if run_id is None:
+        return said
+    return f"{said}（本次核对记录编号 {run_id}）"
+
+
 def _get_check_report(conn: sqlite3.Connection, args: dict) -> str:
     limit = min(int(args.get("limit") or 30), 100)
     run = conn.execute(
@@ -403,6 +420,13 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("get_check_report", "取最近一次信息核对的结果（规则/发现/级别）",
              _p({"limit": {"type": "integer", "description": "最多返回发现条数，默认 30"}}),
              _get_check_report, True),
+    ToolSpec("run_check",
+             "重新跑一遍信息核对（拿库里的合同、料单、任务单互相对）。"
+             "用户说「重新核对一下」「再对一遍」时用这个；只是想看上次结果就用"
+             "get_check_report。写操作，需用户确认",
+             _p({"order_id": {"type": "integer",
+                              "description": "只核对某一单；不给就核对最新的那一单"}}),
+             _run_check, False),
     ToolSpec("search_remarks", "在备注话术库里检索模板（按关键词/工序/状态）",
              _p({"keyword": {"type": "string"}, "process": {"type": "string",
                  "description": "工序名：切割/磨边/打孔/彩釉/钢化/均质/夹层/中空/粘副框/膜系/标签/包装/注"},

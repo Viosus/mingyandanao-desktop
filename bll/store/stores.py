@@ -353,7 +353,14 @@ def load_material_lists(
     order_id: int | None = None,
     has_price: bool | None = None,
 ) -> list[MaterialList]:
-    """读回料单为契约对象（按 sheet_name 还原分表结构）。"""
+    """读回料单为契约对象（按 sheet_name 还原分表结构，含表尾备注）。
+
+    **表尾备注必须一起还原**（2026-08-29 补）：`notes_json` 那一列刚加上时只写了
+    存的那一半，读这一半漏了，于是从库里重建 `CheckContext` 跑核对时，
+    「待现场复尺、尺寸无误后方可下单!」这条**下生产的闸门条件**恒为空，
+    `rescale-gate` 规则一条都查不出来——实测导入时跑出 10 条，
+    从库里跑出 0 条。存了读不回来，等于没存。
+    """
     sql = "SELECT * FROM material_lists WHERE 1=1"
     params: list = []
     if order_id is not None:
@@ -379,12 +386,30 @@ def load_material_lists(
                 unit_price=r["unit_price"], drawing_no=r["drawing_no"],
                 frame_drawing_no=r["frame_drawing_no"], remark=r["remark"],
             ))
+        # 表尾备注按工作表分组存的（见 save_material_list），逐张还原回去
+        notes = _load_json(head["notes_json"] if "notes_json" in head.keys() else "")
+        if isinstance(notes, dict):
+            for name, items in notes.items():
+                sheet = sheets.get(str(name))
+                if sheet is not None:
+                    sheet.notes = [str(n) for n in (items or [])]
         out.append(MaterialList(
             project_name=head["project_name"],
             has_price=bool(head["has_price"]),
             sheets=list(sheets.values()),
         ))
     return out
+
+
+def _load_json(raw):
+    """宽容地读一个 *_json 列。坏 JSON 返回 None，不让一条脏数据拖垮整次读取。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except (ValueError, TypeError):
+        return None
 
 
 def load_task_sheets(

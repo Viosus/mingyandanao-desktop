@@ -1,0 +1,261 @@
+"""从库里重跑核对（第 9 条最要命的那一层）。
+
+用户第 9 条抱怨「核对界面完全不知道是触发了什么规则」，规则中文名那一层已经做了。
+但更根本的是：**界面上根本没有发起核对的入口**——`run_checks()` 写好了，
+生产调用为 0，只有 CLI 在导入时顺手跑过一次，用户看到的永远是那一次的陈旧结果。
+
+这份测试锁住三件事：
+1. 从库里重建的核对输入**和当初导入时喂进去的是同一批东西**（不多不少）；
+2. **如实交代这一次拿什么跑的**——尤其是「还有多少张任务单没归属、没参与核对」，
+   因为「没查出问题」很可能只是材料根本没喂进去（铁律 3）；
+3. 两个 2026-08-29 实测抓到的真缺陷不许回归：
+   - 表尾备注存了却读不回来 → 复尺闸门（下生产的闸门条件）恒零命中；
+   - 带价料单与提料分单一起喂 → 每片玻璃查两遍。
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bll.check.from_db import (  # noqa: E402
+    context_from_db,
+    dedupe_material_views,
+    describe_inputs,
+    pick_order_id,
+    run_check_from_db,
+)
+from bll.store import db, stores  # noqa: E402
+from schemas.order import (  # noqa: E402
+    Contract,
+    MaterialLine,
+    MaterialList,
+    MaterialSheet,
+    TaskLine,
+    TaskSheet,
+)
+
+_GATE = "备注：待现场复尺、尺寸无误后方可下单!"
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = db.connect(str(tmp_path / "erpf.db"))
+    yield c
+    c.close()
+
+
+def _lines(nos: list[str]) -> list[MaterialLine]:
+    return [MaterialLine(seq=i + 1, glass_no=no, product_config="8超白+12A+8超白",
+                         width_mm=1200, height_mm=2400, qty=1,
+                         piece_area_m2=2.88, total_area_m2=2.88, unit_price=128.0)
+            for i, no in enumerate(nos)]
+
+
+def _seed_order(conn, *, two_views: bool = True) -> int:
+    conn.execute("INSERT INTO orders(contract_no, customer, project_name)"
+                 " VALUES('HT-2026-1','山东冠鲁','歇甲庄村A地块')")
+    oid = conn.execute("SELECT id FROM orders").fetchone()[0]
+    stores.save_contract(conn, Contract(contract_no="HT-2026-1", customer="山东冠鲁"),
+                         order_id=oid)
+
+    priced = MaterialList(has_price=True, project_name="歇甲庄村A地块", sheets=[
+        MaterialSheet(sheet_name="1-玻璃单", notes=[_GATE], lines=_lines(["A-1", "A-2"]))])
+    stores.save_material_list(conn, priced, order_id=oid, file_id=1)
+    if two_views:
+        # 提料分单 = 带价版删掉单价列，**同一批玻璃的另一种写法**
+        plain = MaterialList(has_price=False, project_name="歇甲庄村A地块", sheets=[
+            MaterialSheet(sheet_name="1-玻璃单", notes=[_GATE],
+                          lines=_lines(["A-1", "A-2"]))])
+        for sheet in plain.sheets:
+            for line in sheet.lines:
+                line.unit_price = None
+        stores.save_material_list(conn, plain, order_id=oid, file_id=2)
+
+    stores.save_task_sheet(conn, TaskSheet(
+        task_no="JX260813001.1", customer="山东冠鲁", process_flow=["切割", "磨边", "中空"],
+        lines=[TaskLine(seq=1, glass_no="A-1", width_mm=1200, height_mm=2400, qty=1)],
+    ), order_id=oid)
+    conn.commit()
+    return oid
+
+
+# ---------------------------------------------------------------- 表尾备注回读
+
+def test_material_notes_round_trip(conn) -> None:
+    """存了就要读得回来。这条不成立，复尺闸门规则在库路径下恒零命中。"""
+    oid = _seed_order(conn, two_views=False)
+    loaded = stores.load_material_lists(conn, order_id=oid)
+    assert loaded, "料单没读回来"
+    assert loaded[0].sheets[0].notes == [_GATE], "表尾备注丢了"
+
+
+def test_rescale_gate_fires_from_the_database(conn) -> None:
+    """下生产的闸门条件必须能在「从库里重跑」这条路上被查出来。"""
+    _seed_order(conn, two_views=False)
+    run_id, _said = run_check_from_db(conn)
+    hits = conn.execute(
+        "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ?"
+        " AND rule_id = 'rescale-gate'", (run_id,)).fetchone()[0]
+    assert hits > 0, "复尺闸门一条都没查出来——多半是表尾备注没读回来"
+
+
+# ---------------------------------------------------------------- 同批去重
+
+def test_two_views_of_one_batch_are_deduped(conn) -> None:
+    """带价料单与提料分单是同一批玻璃的两种写法，只能算一份。"""
+    oid = _seed_order(conn, two_views=True)
+    assert len(stores.load_material_lists(conn, order_id=oid)) == 2
+
+    ctx, inputs = context_from_db(conn, oid)
+    assert len(ctx.material_lists) == 1, "两个视图都喂进去了，每片玻璃会查两遍"
+    assert inputs["material_views_dropped"] == 1
+    assert ctx.material_lists[0].has_price, "该留带价版（分单是从它删列做出来的）"
+
+
+def test_genuinely_different_lists_are_both_kept(conn) -> None:
+    """编号不同 = 不同批次的料单，**必须都留下**，不许因为「有两份」就丢一份。"""
+    a = MaterialList(has_price=True, sheets=[
+        MaterialSheet(sheet_name="南楼", lines=_lines(["A-1", "A-2"]))])
+    b = MaterialList(has_price=True, sheets=[
+        MaterialSheet(sheet_name="北楼", lines=_lines(["B-1", "B-2"]))])
+    kept, dropped = dedupe_material_views([a, b])
+    assert len(kept) == 2 and dropped == 0
+
+
+def test_lists_without_glass_numbers_are_kept(conn) -> None:
+    """认不出编号的照单收——判不了就别擅自丢（铁律 3）。"""
+    blank = MaterialList(has_price=False, sheets=[
+        MaterialSheet(sheet_name="空", lines=[MaterialLine(seq=1, qty=1)])])
+    kept, dropped = dedupe_material_views([blank, blank])
+    assert len(kept) == 2 and dropped == 0
+
+
+# ---------------------------------------------------------------- 如实交代输入
+
+def test_inputs_are_recorded_on_the_run(conn) -> None:
+    """这一次拿什么跑的要写进库——只有配上输入清单才说得清「为什么没查出问题」。"""
+    oid = _seed_order(conn)
+    run_id, _said = run_check_from_db(conn, oid)
+    raw = conn.execute("SELECT inputs_json FROM check_runs WHERE id = ?",
+                       (run_id,)).fetchone()[0]
+    inputs = json.loads(raw)
+    assert inputs["order_id"] == oid
+    assert inputs["has_contract"] is True
+    assert inputs["material_lists"] == 1 and inputs["material_views_dropped"] == 1
+    assert inputs["task_sheets"] == 1
+
+
+def test_unassigned_task_sheets_are_called_out(conn) -> None:
+    """没归属的任务单**没参与核对**，这件事必须说出来。"""
+    oid = _seed_order(conn)
+    for i in range(3):
+        stores.save_task_sheet(conn, TaskSheet(task_no=f"JX-孤儿-{i}"))   # 不给 order_id
+    conn.commit()
+
+    _run_id, said = run_check_from_db(conn, oid, backfill=False)
+    assert "3 张任务单还没归到任何订单" in said
+    assert "没参与核对" in said
+    assert "移动" in said, "没告诉用户怎么补救"
+
+
+def test_describe_inputs_says_what_is_missing(conn) -> None:
+    """缺什么就说缺什么，不含糊（铁律 3）。"""
+    said = describe_inputs({"has_contract": False, "material_lists": 0,
+                            "task_sheets": 0, "task_sheets_unassigned": 0})
+    assert "没有合同" in said and "没有料单" in said and "没有任务单" in said
+
+
+def test_describe_inputs_is_plain_text() -> None:
+    """这句话会直接显示在界面上，不许带 Markdown 记号（铁律 5）。"""
+    said = describe_inputs({"has_contract": True, "material_lists": 2,
+                            "material_lines": 150, "task_sheets": 15,
+                            "task_lines": 75, "task_sheets_unassigned": 365,
+                            "material_views_dropped": 1})
+    for marker in ("**", "##", "`", "*", "_"):
+        assert marker not in said, f"输入清单里出现了 Markdown 记号 {marker!r}：{said}"
+
+
+# ---------------------------------------------------------------- 空库与边界
+
+def test_empty_database_refuses_instead_of_saving_a_blank_run(conn) -> None:
+    """库里没订单时**不落库**——存一次空核对没意义，还会把历史冲掉。"""
+    run_id, said = run_check_from_db(conn)
+    assert run_id is None
+    assert "还没有订单" in said
+    assert conn.execute("SELECT COUNT(*) FROM check_runs").fetchone()[0] == 0
+
+
+def test_order_with_no_documents_is_reported(conn) -> None:
+    conn.execute("INSERT INTO orders(contract_no) VALUES('空单')")
+    conn.commit()
+    run_id, said = run_check_from_db(conn)
+    assert run_id is None and "一份单据都没有" in said
+
+
+def test_pick_order_takes_the_latest(conn) -> None:
+    conn.execute("INSERT INTO orders(contract_no) VALUES('旧')")
+    conn.execute("INSERT INTO orders(contract_no) VALUES('新')")
+    conn.commit()
+    newest = conn.execute("SELECT id FROM orders ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert pick_order_id(conn) == newest
+
+
+def test_backfill_runs_before_the_check(conn) -> None:
+    """先补归属再跑，否则任务单一张都取不到、发现数凭空少一大截。"""
+    oid = _seed_order(conn, two_views=False)
+    conn.execute("UPDATE task_sheets SET order_id = NULL")
+    conn.commit()
+
+    run_check_from_db(conn, oid, backfill=True)
+    assigned = conn.execute(
+        "SELECT COUNT(*) FROM task_sheets WHERE order_id IS NOT NULL").fetchone()[0]
+    assert assigned == 1, "跑核对之前没有补任务单归属"
+
+
+# ---------------------------------------------------------------- 界面与 AI 入口
+
+def test_ai_tool_is_a_write_operation() -> None:
+    """run_check 会往库里写一次 check_run → **必须过确认卡片**（铁律 2）。"""
+    from bll.ai.tools import TOOLS
+
+    spec = TOOLS["run_check"]
+    assert spec.readonly is False, "run_check 被当成只读工具了，会绕过确认卡片"
+    assert spec.surface == "data"
+
+
+def test_ai_tool_and_page_share_one_code_path() -> None:
+    """界面按钮与 AI 工具走同一个函数——两处各写一遍迟早口径分叉。"""
+    tools_src = (ROOT / "bll" / "ai" / "tools.py").read_text(encoding="utf-8")
+    page_src = (ROOT / "activity" / "check_activity.py").read_text(encoding="utf-8")
+    assert "from bll.check.from_db import run_check_from_db" in tools_src
+    assert "from bll.check.from_db import run_check_from_db" in page_src
+
+
+def test_check_page_has_a_run_button() -> None:
+    """界面上要真的有发起核对的入口——这正是第 9 条最要命的那一层。"""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from activity.check_activity import CheckActivity
+
+    _app = QApplication.instance() or QApplication([])
+    page = CheckActivity()
+    assert hasattr(page, "_run_btn") and page._run_btn.text() == "跑核对"  # noqa: SLF001
+    assert callable(page.run_check)
+
+
+def test_run_check_does_not_block_the_gui() -> None:
+    """380 张任务单跑十条规则要几秒，必须在工作线程里跑。"""
+    src = (ROOT / "activity" / "check_activity.py").read_text(encoding="utf-8")
+    assert "class _RunCheckWorker(QThread)" in src
+    assert "本线程不碰任何 Qt 控件" in src

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -32,6 +32,36 @@ _COLUMNS = ("级别", "规则", "位置", "说明", "期望", "实际")
 _SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "说明"}
 
 
+class _RunCheckWorker(QThread):
+    """跑核对跑在工作线程：真实数据是 380 张任务单 + 150 行料单，
+    十条规则跑下来会卡住界面几秒。本线程不碰任何 Qt 控件（公司 worker 范式）。"""
+
+    done = Signal(object, str)      # (check_run_id | None, 中文人话)
+
+    def __init__(self, order_id: int | None = None, parent=None) -> None:
+        super().__init__(parent)
+        self._order_id = order_id
+
+    def run(self) -> None:  # noqa: D102
+        try:
+            from bll.check.from_db import run_check_from_db
+            from bll.store import db
+
+            conn = db.connect()
+            try:
+                run_id, said = run_check_from_db(conn, self._order_id)
+            finally:
+                conn.close()
+            self.done.emit(run_id, said)
+        except OSError as e:
+            self.done.emit(None, f"打不开数据库：{e}")
+        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[check] 跑核对异常: {e!r}", file=sys.stderr, flush=True)
+            self.done.emit(None, "跑核对时出错了，请重试；若反复出现请联系管理员")
+
+
 class CheckActivity(PageActivity):
     page_key = "check"
     theme_key = "check"
@@ -41,6 +71,7 @@ class CheckActivity(PageActivity):
         #: 当前只看哪一级（""=看全部）。AI 跳转与阶段条都通过 apply_params 设它。
         self._filter = ""
         self._severities: list[str] = []
+        self._run_worker: _RunCheckWorker | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -66,6 +97,14 @@ class CheckActivity(PageActivity):
         set_btn_role(refresh, "ghost")
         refresh.clicked.connect(self.refresh)
         head.addWidget(refresh)
+
+        # 跑核对（用户反馈第 9 条最要命的那一层：界面上根本没有发起核对的入口，
+        # 用户看到的永远是导入那一次的陈旧结果）。
+        self._run_btn = QPushButton("跑核对")
+        set_btn_role(self._run_btn, "primary")
+        self._run_btn.setToolTip("拿库里的合同、料单、任务单重新对一遍")
+        self._run_btn.clicked.connect(self.run_check)
+        head.addWidget(self._run_btn)
         layout.addLayout(head)
 
         self._table = QTableWidget(0, len(_COLUMNS))
@@ -94,6 +133,35 @@ class CheckActivity(PageActivity):
         self._hint.setProperty("class", "infoText")
         layout.addWidget(self._hint)
         wire_button_cursors(self)
+
+    # ---- 跑核对（用户反馈第 9 条） ----
+
+    def run_check(self, order_id: int | None = None) -> str:
+        """发起一次核对。返回中文人话——AI 走这条路时这句会回灌给模型。
+
+        跑在工作线程里，所以这里只返回「已开始」；结果到了再由 `_on_checked`
+        更新界面。**不假装同步完成**（铁律 3）。
+        """
+        if self._run_worker is not None:
+            return "上一次核对还在跑，等它跑完再来。"
+        self._run_btn.setEnabled(False)
+        self._run_btn.setText("正在核对…")
+        self._hint.setText("正在重新核对：先补任务单归属，再逐条跑规则。")
+        self._run_worker = _RunCheckWorker(order_id, self)
+        self._run_worker.done.connect(self._on_checked)
+        self._run_worker.finished.connect(self._clear_run_worker)
+        self._run_worker.start()
+        return "已开始重新核对，跑完会在核对页列出结果。"
+
+    def _clear_run_worker(self) -> None:
+        self._run_worker = None
+        self._run_btn.setEnabled(True)
+        self._run_btn.setText("跑核对")
+
+    def _on_checked(self, run_id, said: str) -> None:
+        self.refresh()
+        self._hint.setText(said)
+        self.notify_stage_changed()
 
     def refresh(self) -> None:
         try:

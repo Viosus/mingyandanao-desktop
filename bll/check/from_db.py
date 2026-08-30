@@ -1,0 +1,169 @@
+"""从库里重建核对输入并跑一次核对（用户反馈第 9 条最要命的那一层）。
+
+定位（2026-08-29）：第 9 条有三层，**第一层是「界面上根本没有发起核对的入口」**。
+`bll/check/engine.run_checks()` 写好了，但实测**生产调用为 0**——只有
+`tools/import_samples.py` 这个 CLI 在导入时顺手跑过一次。用户在核对页看到的
+永远是那一次的陈旧结果，既没法重跑，也不知道跑的是什么。
+
+这个模块补的就是「重跑」这条路：库 → CheckContext → run_checks → 落库。
+界面按钮与 AI 的 `run_check` 工具都走这里，**口径只有一份**。
+
+三条口径：
+
+1. **先补归属再跑**（`backfill=True`）。任务单的 `order_id` 历史上恒 NULL，
+   不补的话 `load_task_sheets(order_id=…)` 一张都取不到，跑出来的发现数会
+   凭空少一大截——实测补之前 7 条、补之后 81 条。补录本身是幂等的。
+2. **如实交代这一次拿什么跑的**（写进 `check_runs.inputs_json`）：
+   有没有合同、几份料单、几张任务单、还有多少张任务单没归属。
+   核对结果只有配上输入清单才说得清「为什么没查出问题」——
+   很可能是根本没喂进去（铁律 3）。
+3. **缺件不拦着跑**。少了合同就少跑几条规则，规则自己会产出 info 级的
+   「未提供」说明。这里不替用户判断「材料不齐就别跑了」。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+
+from bll.check.engine import CheckContext, run_checks
+from bll.store import stores
+from schemas.order import CheckReport
+
+
+def pick_order_id(conn: sqlite3.Connection) -> int | None:
+    """没指定订单时挑一个：最新的那个。库里没有订单就返回 None。"""
+    row = conn.execute("SELECT id FROM orders ORDER BY id DESC LIMIT 1").fetchone()
+    return int(row["id"]) if row else None
+
+
+def context_from_db(conn: sqlite3.Connection,
+                    order_id: int | None = None) -> tuple[CheckContext, dict]:
+    """把库里的单据还原成核对输入。返回 (上下文, 输入清单)。
+
+    输入清单是给人看的账：这一次到底拿什么跑的。**不做任何猜测性补齐**——
+    取不到就是取不到，数字如实记下来。
+    """
+    contract = stores.load_contract(conn, order_id=order_id) if order_id else None
+    material_lists, dropped = dedupe_material_views(
+        stores.load_material_lists(conn, order_id=order_id))
+    task_sheets = stores.load_task_sheets(conn, order_id=order_id, limit=100000)
+
+    unassigned = conn.execute(
+        "SELECT COUNT(*) FROM task_sheets WHERE order_id IS NULL").fetchone()[0]
+    inputs = {
+        "order_id": order_id,
+        "has_contract": contract is not None,
+        "material_lists": len(material_lists),
+        "material_lines": sum(len(s.lines) for ml in material_lists for s in ml.sheets),
+        "task_sheets": len(task_sheets),
+        "task_lines": sum(len(t.lines) for t in task_sheets),
+        "task_sheets_unassigned": int(unassigned),
+        "material_views_dropped": dropped,
+    }
+    ctx = CheckContext(contract=contract, material_lists=material_lists,
+                       task_sheets=task_sheets)
+    return ctx, inputs
+
+
+def dedupe_material_views(lists: list) -> tuple[list, int]:
+    """同一批玻璃的两个视图只留一份。返回 (保留下来的, 丢掉几份)。
+
+    为什么必须去重（2026-08-29 实测）：一个订单下常同时有「带价料单」和
+    「提料分单」——分单就是带价版删掉单价列做出来的，**同一批玻璃两种写法**。
+    实测这一单两份料单各 75 行、玻璃编号集合**完全相同**（各 73 个）。
+    两份一起喂进核对，每片玻璃会被查两遍（发现翻倍），片数对账更是直接对不上。
+    与 v0.2 修掉的报价翻倍、v0.3 修掉的编号图画两遍是同一族根因。
+
+    判据是**玻璃编号集合相同**，不是「有两份就删一份」——一个订单完全可能
+    有几份互不相同的料单（不同楼栋、不同批次），那种情况必须都留下。
+    留哪一份：**带价版优先**（它是原始版本，分单是从它删列做出来的），
+    口径与 `bll/pricing/engine.pick_material_list` 一致。
+    """
+    kept: list = []
+    dropped = 0
+    for ml in sorted(lists, key=lambda m: (not m.has_price,)):
+        nos = frozenset(
+            line.glass_no for sheet in ml.sheets for line in sheet.lines
+            if line.glass_no)
+        if not nos:
+            kept.append(ml)          # 认不出编号的照单收，不擅自丢
+            continue
+        if any(nos == frozenset(
+                line.glass_no for sheet in k.sheets for line in sheet.lines
+                if line.glass_no) for k in kept):
+            dropped += 1
+            continue
+        kept.append(ml)
+    return kept, dropped
+
+
+def describe_inputs(inputs: dict) -> str:
+    """输入清单 → 中文人话。**缺什么就说缺什么**，不含糊。"""
+    bits = []
+    bits.append("有合同" if inputs.get("has_contract") else "没有合同")
+    n_ml = int(inputs.get("material_lists") or 0)
+    bits.append(f"{n_ml} 份料单（{inputs.get('material_lines') or 0} 行）"
+                if n_ml else "没有料单")
+    n_ts = int(inputs.get("task_sheets") or 0)
+    bits.append(f"{n_ts} 张任务单（{inputs.get('task_lines') or 0} 行）"
+                if n_ts else "没有任务单")
+    said = "、".join(bits)
+    dropped = int(inputs.get("material_views_dropped") or 0)
+    if dropped:
+        said += (f"（另有 {dropped} 份是同一批玻璃的另一种写法，"
+                 "带价料单与提料分单只算一份，否则每片会查两遍）")
+    rest = int(inputs.get("task_sheets_unassigned") or 0)
+    if rest:
+        said += (f"。另有 {rest} 张任务单还没归到任何订单，这一次没参与核对"
+                 "——在订单页选中它们、右键「移动」归属之后再跑一次")
+    return said
+
+
+def run_check_from_db(conn: sqlite3.Connection, order_id: int | None = None, *,
+                      backfill: bool = True) -> tuple[int | None, str]:
+    """跑一次核对并落库。返回 (check_run_id, 中文人话)。
+
+    `order_id=None` 时自己挑最新的一单。库里一个订单都没有时**不落库**，
+    返回 (None, 原因)——存一次空核对没有意义，还会把核对页的历史冲掉。
+    """
+    backfilled = ""
+    if backfill:
+        backfilled = stores.backfill_task_sheet_orders(conn)
+
+    if order_id is None:
+        order_id = pick_order_id(conn)
+    if order_id is None:
+        return None, ("库里还没有订单，没法核对。先把合同或料单导进来——"
+                      "核对是拿多份单据互相对，只有一份对不起来。")
+
+    ctx, inputs = context_from_db(conn, order_id)
+    if not ctx.material_lists and not ctx.task_sheets and ctx.contract is None:
+        return None, (f"这一单（编号 {order_id}）名下一份单据都没有，没什么可核对的。"
+                      f"{'　' + backfilled if backfilled else ''}")
+
+    report: CheckReport = run_checks(ctx)
+    run_id = save_run(conn, report, order_id=order_id, inputs=inputs)
+    conn.commit()
+
+    n_err = sum(1 for f in report.findings if f.severity == "error")
+    n_warn = sum(1 for f in report.findings if f.severity == "warning")
+    n_info = len(report.findings) - n_err - n_warn
+    head = (f"核对完成：{n_err} 个错误、{n_warn} 条提醒、{n_info} 条说明"
+            f"（查了 {len(report.checked_rules)} 条规则）。")
+    return run_id, f"{head}这一次用的是：{describe_inputs(inputs)}。"
+
+
+def save_run(conn: sqlite3.Connection, report: CheckReport, *,
+             order_id: int | None, inputs: dict | None = None) -> int:
+    """落库并补上 v0.3 的 `inputs_json`。
+
+    为什么不直接用 `stores.save_check_report`：那个函数不写 `inputs_json`，
+    而输入清单是这一版的重点（见文件头口径 2）。这里复用它再补一条 UPDATE，
+    而不是另抄一份 INSERT——两份 INSERT 迟早会漏掉新加的列。
+    """
+    run_id = stores.save_check_report(conn, report, order_id=order_id)
+    if inputs is not None:
+        conn.execute("UPDATE check_runs SET inputs_json = ? WHERE id = ?",
+                     (json.dumps(inputs, ensure_ascii=False), run_id))
+    return run_id
