@@ -109,8 +109,30 @@ def export_material_list(
     kind = "料单带单价" if with_price else "提料单-分单"
     if out_path is None:
         out_path = export_root() / f"{kind}_{_stamp()}.xlsx"
-    return _write_sheets(rows, columns, Path(out_path), title=kind,
-                         footers=material_notes(conn, material_list_id))
+    written = _write_sheets(rows, columns, Path(out_path), title=kind,
+                            footers=material_notes(conn, material_list_id))
+    # 登记进档案，交付阶段才可能 done（见 stores.register_export 头部）。
+    # order_id 只在**能唯一确定**时才填：导出可能混了多单的料单行，猜错了会把
+    # 别人的交付算到这一单头上（铁律 3）。
+    from bll.store.stores import register_export
+
+    register_export(conn, written,
+                    order_id=_sole_order_of_material(conn, material_list_id))
+    return written
+
+
+def _sole_order_of_material(conn: sqlite3.Connection,
+                            material_list_id: int | None) -> int | None:
+    """这次料单导出属于哪一单。只有恰好一个非空 order_id 时才给，否则 None。"""
+    if material_list_id is not None:
+        row = conn.execute("SELECT order_id FROM material_lists WHERE id = ?",
+                           (material_list_id,)).fetchone()
+        return int(row["order_id"]) if row and row["order_id"] is not None else None
+    ids = {r[0] for r in conn.execute(
+        "SELECT DISTINCT ml.order_id FROM material_lines l"
+        " JOIN material_lists ml ON ml.id = l.material_list_id")}
+    ids.discard(None)
+    return int(next(iter(ids))) if len(ids) == 1 else None
 
 
 def material_notes(conn: sqlite3.Connection,
@@ -175,7 +197,8 @@ def export_task_sheets(
 
     select = ", ".join(c[0] for c in head_columns if c[0] != "process_flow")
     rows = [dict(r) for r in conn.execute(
-        f"SELECT id, process_flow_json, {select} FROM task_sheets{where} ORDER BY task_no",
+        f"SELECT id, order_id, process_flow_json, {select}"
+        f" FROM task_sheets{where} ORDER BY task_no",
         params)]
     if not rows:
         raise ValueError("没有匹配的任务单可导出")
@@ -205,7 +228,15 @@ def export_task_sheets(
     tables = [("任务单", head_columns, rows)]
     if lines:
         tables.append(("明细", line_columns, lines))
-    return _write_tables(tables, Path(out_path))
+    written = _write_tables(tables, Path(out_path))
+    from bll.store.stores import register_export
+
+    # 380 张任务单来自 77 个客户：只有筛出来的行恰好同属一单时才填 order_id
+    oids = {r.get("order_id") for r in rows} if rows and "order_id" in rows[0] else set()
+    oids.discard(None)
+    register_export(conn, written,
+                    order_id=int(next(iter(oids))) if len(oids) == 1 else None)
+    return written
 
 
 def _chunks(items: list, size: int):

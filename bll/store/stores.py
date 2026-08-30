@@ -94,6 +94,43 @@ def register_file(
     return int(cur.lastrowid)
 
 
+def register_export(
+    conn: sqlite3.Connection,
+    path: str | Path,
+    *,
+    order_id: int | None = None,
+) -> int | None:
+    """把一份**导出产物**登记进文件档案。登记不动摇导出本身：出错返回 None。
+
+    为什么必须登记（2026-08-29 实测）：`files` 表里 doc_kind='export' 的记录
+    是 0 条，而导出目录里躺着一堆文件——于是交付阶段的完成判定
+    （`bll/workflow/stages._stage_deliver` 查的就是这个 doc_kind）**永远不会 done**。
+
+    两条口径：
+    - `kind` 恒为 "export"，**不带格式后缀**：图纸阶段用 `kind LIKE '%dxf%'`
+      找图纸文件，叫 export_dxf 会把导出的编号图误认成客户图纸；
+    - 登记失败只进日志不抛——文件已经写到磁盘上了，导出就是成功的，
+      不能因为记账失败把成功说成失败。
+    """
+    try:
+        fid = register_file(conn, src_path=path, kind="export", order_id=order_id)
+        try:
+            stat = Path(path).stat()
+            mtime, size = stat.st_mtime, stat.st_size
+        except OSError:
+            mtime, size = None, None
+        conn.execute(
+            "UPDATE files SET doc_kind = 'export', mtime = ?, size_bytes = ?"
+            " WHERE id = ?", (mtime, size, fid))
+        conn.commit()
+        return fid
+    except (sqlite3.Error, OSError) as exc:
+        import sys
+
+        print(f"[export] 登记导出文件失败 {path}: {exc!r}", file=sys.stderr, flush=True)
+        return None
+
+
 def save_material_list(
     conn: sqlite3.Connection,
     ml: MaterialList,
@@ -276,10 +313,17 @@ def _file_id_index(conn: sqlite3.Connection) -> dict[str, int]:
 
 
 def order_stats_text(conn: sqlite3.Connection) -> str:
-    """底栏统计文案：订单/任务单/文件数。"""
+    """底栏统计文案：订单/任务单/文件数。
+
+    「文件 N 份」数的是**客户来的单据**，不含我们自己导出的交付件
+    （doc_kind='export'）——2026-08-29 起导出会登记进 files 表，
+    不排除的话每导一次这个数字就涨一，看着像凭空多了单据。
+    """
     orders = conn.execute("SELECT COUNT(*) AS n FROM orders").fetchone()["n"]
     sheets = conn.execute("SELECT COUNT(*) AS n FROM task_sheets").fetchone()["n"]
-    files = conn.execute("SELECT COUNT(*) AS n FROM files").fetchone()["n"]
+    files = conn.execute(
+        "SELECT COUNT(*) AS n FROM files"
+        " WHERE doc_kind IS NULL OR doc_kind <> 'export'").fetchone()["n"]
     return f"订单 {orders} 个，任务单 {sheets} 张，文件 {files} 份"
 
 

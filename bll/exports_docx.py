@@ -52,6 +52,8 @@ def render_form_docx(
     """渲染成 docx。返回 (文件路径, 中文说明)。
 
     说明里会写清楚**走的是模板还是降级排版**——用户得知道手上这份能不能直接用。
+    生成成功后登记进文件档案（交付阶段的完成判定查的就是它）；
+    登记用自己的短连接——本函数的调用方（对话页的表单卡片）手上没有连接。
     """
     try:
         from docx import Document
@@ -70,6 +72,7 @@ def render_form_docx(
         doc = Document(str(template))
         replaced, missed = _fill_template(doc, values)
         doc.save(str(out_path))
+        _register(out_path)
         note = f"已按模板「{template.name}」生成，替换了 {replaced} 处。"
         if missed:
             note += (f" 模板里还有 {len(missed)} 个占位没有对应的值"
@@ -79,6 +82,7 @@ def render_form_docx(
 
     _plain_layout(doc := Document(), title, values, labels or {})
     doc.save(str(out_path))
+    _register(out_path)
     where = templates_dir() / (template_name or "合同模板.docx")
     return out_path, (
         f"没找到合同模板，已按朴素排版生成——**这一份不能直接当正式合同用**，"
@@ -186,3 +190,20 @@ def _safe_name(text: str) -> str:
     bad = '<>:"/\\|?*'
     out = "".join("_" if ch in bad else ch for ch in (text or "").strip())
     return out.strip(". ")[:60] or "未命名"
+
+
+def _register(path: Path) -> None:
+    """登记导出产物。失败只进日志——文件已经写出去了，导出就是成功的。"""
+    try:
+        from bll.store import db
+        from bll.store.stores import register_export
+
+        conn = db.connect()
+        try:
+            register_export(conn, path)
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        import sys
+
+        print(f"[export] 登记 docx 失败 {path}: {exc!r}", file=sys.stderr, flush=True)
