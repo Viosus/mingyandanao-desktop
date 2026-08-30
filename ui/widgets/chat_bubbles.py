@@ -129,6 +129,7 @@ class ToolStrip(QFrame):
     """
 
     _NAME_ZH = {
+        "read_hint_propose": "记一条读图认知",
         "skill_propose": "提议一条规矩",
         "skill_list": "查看规矩",
         "skill_confirm": "确认规矩",

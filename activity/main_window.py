@@ -44,6 +44,7 @@ from activity.chat_activity import ChatActivity
 from activity.check_activity import CheckActivity
 from activity.dict_activity import DictActivity
 from activity.dwg_activity import DwgActivity
+from activity.format_activity import FormatActivity
 from activity.kb_activity import KbActivity
 from activity.orders_activity import OrdersActivity
 from activity.pricing_activity import PricingActivity
@@ -119,6 +120,7 @@ class MainWindow(QMainWindow):
         self._pages: dict[str, QWidget] = {
             "chat": self._chat,
             "orders": OrdersActivity(),
+            "format": FormatActivity(),
             "check": CheckActivity(),
             "dwg": DwgActivity(),
             "pricing": PricingActivity(),

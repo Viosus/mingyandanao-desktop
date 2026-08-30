@@ -2,7 +2,8 @@
 
 定位（2026-08-28 用户反馈第 9 条）：订单/核对/图纸本是线性流程，v0.1 却做成了八个
 并列页面，用户在页面之间迷路。参照达芬奇（Media→Cut→Edit→Color→Deliver 按制作
-顺序排列）改成五个阶段：**接单 → 核对 → 图纸 → 报价 → 交付**。
+顺序排列）改成六个阶段：**接单 → 格式 → 核对 → 图纸 → 报价 → 交付**
+（「格式」是 2026-08-30 按用户第 11 条插进来的：手写件转成能核对的格式）。
 
 三条硬口径：
 
@@ -23,10 +24,11 @@ import sqlite3
 from dataclasses import dataclass, field
 
 #: 阶段顺序就是业务顺序，别调整——阶段条按这个顺序画，「下一步」也按它推。
-STAGE_ORDER = ("intake", "check", "dwg", "quote", "deliver")
+STAGE_ORDER = ("intake", "format", "check", "dwg", "quote", "deliver")
 
 STAGE_TITLES = {
     "intake": "接单",
+    "format": "格式",
     "check": "核对",
     "dwg": "图纸",
     "quote": "报价",
@@ -36,6 +38,7 @@ STAGE_TITLES = {
 #: 阶段 → 承载它的页面。接单/报价页 P2 才落地，先落到最接近的现有页。
 STAGE_PAGES = {
     "intake": "orders",
+    "format": "format",
     "check": "check",
     "dwg": "dwg",
     "quote": "pricing",
@@ -150,6 +153,59 @@ def _stage_intake(conn: sqlite3.Connection, order_id: int | None) -> StageState:
     st.state = "done"
     st.badge = f"{orders} 单"
     st.detail = f"已入库 {orders} 个订单、{contracts} 份合同、{lists} 份料单。"
+    return st
+
+
+
+def _stage_format(conn: sqlite3.Connection, order_id: int | None) -> StageState:
+    """格式：手写/拍照的单据，有没有全部经人逐格核对完。
+
+    判据（2026-08-30，按对抗核验订正后的七档）：
+    - `wanted` = 需要人工核对的识别件数。**显式白名单**：doc_kind='handwritten'
+      或 kind='image'。刻意不用 kind LIKE '%scan%'——那会把合同扫描件捞进来，
+      而合同扫描件归 pdf_scan 那条链路管（有电子原件一律用原件，拍板口径）。
+    - wanted == 0 → skipped：本单的单据都是电子原件，用不上这一步。
+    - 有 review_status='rejected' → blocked（这一档要**先于**「核了一半」判，
+      否则部分完成会把「有废件」盖过去）。
+    - done_n < wanted → active，角标「done_n/wanted」。
+    - done_n == wanted → done。
+    每一档都显式给 detail——阶段底栏会把空 detail 直接拼进「当前：格式——」。
+    """
+    st = StageState("format", STAGE_TITLES["format"], page=STAGE_PAGES["format"])
+    where, params = _where_order(order_id)
+    base = ("FROM files" + (where + " AND" if where else " WHERE")
+            + " (doc_kind = 'handwritten' OR kind = 'image')")
+
+    wanted = _count(conn, "SELECT COUNT(*) " + base, params)
+    if not wanted:
+        st.state = "skipped"
+        st.detail = "本单的单据都是电子原件，用不上格式转换这一步。"
+        return st
+
+    rejected = _count(conn, "SELECT COUNT(*) " + base
+                      + " AND review_status = 'rejected'", params)
+    if rejected:
+        st.state = "blocked"
+        st.badge = f"{rejected} 张废件"
+        st.detail = (f"有 {rejected} 张识别件被标记为不可用（照片太糊或不是料单），"
+                     "请重拍或改走手工录入。")
+        st.next_hint = "去格式页处理"
+        return st
+
+    done_n = _count(conn, "SELECT COUNT(*) " + base
+                    + " AND review_status = 'done'", params)
+    if done_n < wanted:
+        st.state = "active"
+        st.badge = f"{done_n}/{wanted}"
+        st.detail = (f"有 {wanted - done_n} 张手写/拍照单据还没人逐格核对完，"
+                     "核完才能入库参与核对。")
+        st.next_hint = "去格式页核对"
+        st.next_page = "format"
+        return st
+
+    st.state = "done"
+    st.badge = f"{wanted} 张"
+    st.detail = f"{wanted} 张手写/拍照单据都已人工核对完毕。"
     return st
 
 
@@ -314,6 +370,7 @@ def _stage_deliver(conn: sqlite3.Connection, order_id: int | None) -> StageState
 
 _BUILDERS = {
     "intake": _stage_intake,
+    "format": _stage_format,
     "check": _stage_check,
     "dwg": _stage_dwg,
     "quote": _stage_quote,
@@ -326,7 +383,7 @@ _BUILDERS = {
 def stage_states(
     conn: sqlite3.Connection, order_id: int | None = None
 ) -> list[StageState]:
-    """算出五个阶段各自的状态，按业务顺序返回。
+    """算出六个阶段各自的状态，按业务顺序返回。
 
     「当前阶段」的判定：**第一个还没做完的阶段**。前面卡住（blocked）时后面的
     一律置 pending——错着的数据往下走只会把错扩散出去（铁律 1）。

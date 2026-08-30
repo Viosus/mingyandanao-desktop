@@ -1,0 +1,114 @@
+"""手写/拍照料单的行级视觉识别器：图片 → ScanTable（喂给 selfcheck 自检）。
+
+定位（用户反馈第 11 条的识别一环）。与 `bll/parsers/pdf_scan.py` **并存**，
+那个文件一个字不改（CLAUDE.md 明令、护栏测试锁定）；它认合同的平铺字段，
+这里认料单的**逐行表格**——结构不同，硬塞进同一个抽取器只会两头都糊。
+
+识别质量口径（CLAUDE.md 2026-08-27 实测结论，别放宽）：
+- qwen-vl 对扫描件 6 个字段最好只对 1 个、会编造不存在的公司名。手绘更难。
+- 所以每格 confidence 只给 low/medium **永不 high**、needs_review 恒 True；
+- 识别产物必须先过 `scan_selfcheck.selfcheck`（算术/量纲/唯一性/合计对账），
+  再逐格人工核对，**永远没有「识别直接入库」的路径**；
+- 识别失败返回空表 + 中文 note，不抛（辅助功能不挡主流程）。
+
+读图认知（第 16 条的联动）：`read_hints` 里 confirmed 的条目拼进提示词——
+厂里图纸/单据的私有约定（前缀、颜色标记）教过一次，下次识别就带着这份认知。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from bll.parsers.scan_table import COLUMNS, ScanCell, ScanRow, ScanTable
+
+#: 提示词里列名的说明（列集与 COLUMNS 对齐，别另抄一份）
+_COLUMN_HINT = "、".join(f"{zh}({key})" for key, zh in COLUMNS)
+
+
+def _prompt(conn: sqlite3.Connection | None) -> str:
+    lines = [
+        "这是一张手写或打印的钢化玻璃料单（可能是拍照件）。请逐行抽取表格内容，",
+        "只输出一个 JSON 对象：",
+        '{"rows": [{"glass_no": "...", "product_config": "...", "width_mm": "...",',
+        ' "height_mm": "...", "qty": "...", "piece_area_m2": "...",',
+        ' "total_area_m2": "...", "remark": "...", "is_total": false}, ...],',
+        ' "note": "一句话说明这张单的整体情况"}',
+        f"列的含义：{_COLUMN_HINT}。",
+        "规则：",
+        "1. 值必须是图上真实看到的字符，逐字抄录，数字不要改写单位；",
+        "2. 看不清或没有的格一律填 null——填 null 永远比猜一个好；",
+        "3. 「总计/合计」行照抄，并把 is_total 设为 true；",
+        "4. 绝对不许编造编号、尺寸或数量。",
+    ]
+    if conn is not None:
+        try:
+            from bll.readhints.library import hints_prompt_block
+
+            block = hints_prompt_block(conn)
+            if block:
+                lines.append(block)
+        except sqlite3.Error:
+            pass
+    return "\n".join(lines)
+
+
+def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
+                             conn: sqlite3.Connection | None = None,
+                             cfg: dict | None = None) -> ScanTable:
+    """认一张料单照片。返回 ScanTable（**未经自检**，调用方接着跑 selfcheck）。"""
+    from bll.ai.llm_client import (
+        LlmError,
+        attach_images,
+        bytes_image_data_uri,
+        chat,
+        extract_json_object,
+    )
+
+    table = ScanTable(source_path=source_file)
+    try:
+        uri = bytes_image_data_uri(image_bytes, max_edge=2560, quality=90)
+        messages = attach_images([{"role": "user", "content": _prompt(conn)}], [uri])
+        result = chat(messages, cfg=cfg, use_vision=True, json_mode=True,
+                      temperature=0.0)
+    except LlmError as exc:
+        table.note = str(exc)
+        return table
+
+    obj = extract_json_object(result.content) or {}
+    raw_rows = obj.get("rows")
+    if not isinstance(raw_rows, list) or not raw_rows:
+        table.note = ("模型没认出表格内容。照片太糊、太斜或者根本不是料单——"
+                      "拍正一点、光线亮一点再试，或者直接手工录入。")
+        return table
+
+    for i, raw in enumerate(raw_rows):
+        if not isinstance(raw, dict):
+            continue
+        row = ScanRow(index=i, is_total=bool(raw.get("is_total")))
+        for key, _zh in COLUMNS:
+            value = raw.get(key)
+            if value is None:
+                continue
+            # confidence 恒 low：模型自报的置信度不可信，这里连问都不问
+            row.cells[key] = ScanCell(key=key, raw=str(value), confidence="low")
+        if row.cells:
+            table.rows.append(row)
+
+    note = str(obj.get("note") or "").strip()
+    table.note = (f"识别出 {len(table.detail_rows)} 行明细"
+                  + (f"，1 行合计" if table.total_row else "")
+                  + "。每一格都要人工核对之后才能入库。"
+                  + (f"（模型说明：{note}）" if note else ""))
+    return table
+
+
+def read_image_bytes(path: str | Path) -> tuple[bytes, str]:
+    """读图片字节。中文路径必须走字节读取（铁律 7），返回 (字节, 错误说明)。"""
+    p = Path(str(path))
+    if not p.is_file():
+        return b"", f"找不到文件:{p}"
+    try:
+        return p.read_bytes(), ""
+    except OSError as exc:
+        return b"", f"读不了这个文件:{exc}"

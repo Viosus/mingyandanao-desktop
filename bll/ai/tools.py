@@ -139,6 +139,17 @@ def _run_check(conn: sqlite3.Connection, args: dict) -> str:
     return f"{said}（本次核对记录编号 {run_id}）"
 
 
+def _read_hint_propose(conn: sqlite3.Connection, args: dict, ctx: "ToolContext") -> str:
+    """AI 读图时见到没见过的图层/颜色/前缀,提议一条读图认知（pending,过确认卡片）。"""
+    from bll.readhints.library import add_hint
+
+    _created, said = add_hint(
+        conn, str(args.get("hint_type") or "layer"),
+        str(args.get("pattern") or ""), str(args.get("meaning") or ""),
+        status="pending", source_ref=ctx.source_ref)
+    return said
+
+
 # ---------------------------------------------------------------- skill（第 13、14 条）
 
 def _skill_propose(conn: sqlite3.Connection, args: dict, ctx: "ToolContext") -> str:
@@ -515,6 +526,16 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("get_check_report", "取最近一次信息核对的结果（规则/发现/级别）",
              _p({"limit": {"type": "integer", "description": "最多返回发现条数，默认 30"}}),
              _get_check_report, True),
+    ToolSpec("read_hint_propose",
+             "记一条「读图认知」：图纸里的图层名/颜色号/文字前缀是什么意思"
+             "（如「!ZN3-玻璃幕墙-4 是玻璃轮廓层」）。记成待确认,在格式页的"
+             "「读图纠错」里人工确认后,下次读图才会用上。写操作,需用户确认",
+             _p({"hint_type": {"type": "string",
+                               "description": "layer 图层名 / color 颜色号 / prefix 文字前缀"},
+                 "pattern": {"type": "string", "description": "图层名/颜色号/前缀原文"},
+                 "meaning": {"type": "string", "description": "它的含义(中文)"}},
+                ["pattern"]),
+             _read_hint_propose, False, needs_ctx=True),
     ToolSpec("skill_propose",
              "把一条「AI 的规矩」记成待确认的提议（发现 AI 哪里做错了就用这个记下来）。"
              "要在维护模式会话里确认之后才会真正约束 AI。写操作，需用户确认",
@@ -608,9 +629,9 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     # 得到的是一句「这条要由界面执行」，而不是一个假的成功。
     ToolSpec("open_page", "切换到某个界面（对话/订单/核对/图纸/词典/记录/设置/关于）",
              _p({"page": {"type": "string",
-                          "description": "页面：chat 对话 / orders 订单 / check 核对 /"
-                                         " dwg 图纸 / dict 词典与话术库 / kb 记录库 /"
-                                         " settings 设置 / about 关于"}},
+                          "description": "页面：chat 对话 / orders 订单 / format 格式 /"
+                                         " check 核对 / dwg 图纸 / dict 词典与话术库 /"
+                                         " kb 记录库 / settings 设置 / about 关于"}},
                 ["page"]),
              _ui_only, True, surface="ui", ui_action="open_page"),
     ToolSpec("show_check_errors",

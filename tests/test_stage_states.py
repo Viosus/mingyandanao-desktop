@@ -49,7 +49,9 @@ def test_empty_db_starts_at_intake(tmp_path) -> None:
 def test_summary_is_chinese_and_counts(tmp_path) -> None:
     conn = fresh(tmp_path)
     text = summary_text(stage_states(conn))
-    assert "0/5" in text and "接单" in text
+    # v0.3 起六个阶段（插入了「格式」）；空库下它 skipped，单独说不充数
+    assert "0/6" in text and "接单" in text
+    assert "格式" in text and "本单用不上" in text
     assert "None" not in text and "null" not in text
 
 
@@ -279,7 +281,8 @@ def test_all_done_summary(tmp_path) -> None:
     conn.commit()
 
     states = stage_states(conn, oid)
-    assert all(s.done for s in states), [(s.key, s.state, s.detail) for s in states]
+    # 「格式」在没有手写件的单子上是 skipped——用不上不等于没做完
+    assert all(s.state in ("done", "skipped") for s in states),         [(s.key, s.state, s.detail) for s in states]
     assert "全部走完" in summary_text(states)
 
 

@@ -428,9 +428,14 @@ CREATE TABLE IF NOT EXISTS {name} (
     status TEXT NOT NULL DEFAULT 'confirmed',
     seen_count INTEGER NOT NULL DEFAULT 1,
     source_ref TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    confirmed_at TEXT NOT NULL DEFAULT ''
 )
 """
+# ⚠ read_hints.status 的建表默认值是 'confirmed'（历史失误，真库的表已按此建出，
+# _ensure_columns 改不了默认值）。**写入口（bll/readhints/library.py）必须显式传
+# status**，绝不依赖默认值——否则 AI 提议的条目会静默变成已确认直接进提示词。
 
 _TABLES: dict[str, str] = {
     "orders": _ORDERS_TABLE_SQL,
@@ -517,6 +522,12 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         # 解析器一直在读它、核对规则一直在用它，但从来没有存它的列 —— 入库即永久丢失，
         # 于是导出的备注列每一格都是空的（2026-08-28 实测）。
         "notes_json": "TEXT NOT NULL DEFAULT '[]'",
+    },
+    "read_hints": {
+        # v0.3 后补：与 remark_templates 的三态闭环对齐（确认时间、最近改动时间）。
+        # 真库的表已存在，靠这里补列。
+        "updated_at": "TEXT NOT NULL DEFAULT ''",
+        "confirmed_at": "TEXT NOT NULL DEFAULT ''",
     },
     "chat_sessions": {
         # 维护模式会话：只有它能确认/修改/删除 skill
