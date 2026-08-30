@@ -259,3 +259,94 @@ def test_run_check_does_not_block_the_gui() -> None:
     src = (ROOT / "activity" / "check_activity.py").read_text(encoding="utf-8")
     assert "class _RunCheckWorker(QThread)" in src
     assert "本线程不碰任何 Qt 控件" in src
+
+
+# ---------------------------------------------------------------- 结构化来源
+
+def test_findings_carry_their_source_file(conn) -> None:
+    """每条发现都要能指回**具体那一份**文件（第 4 条的底座）。
+
+    2026-08-29 之前 `check_findings.file_id` 全库为空，右键「打开所属文件」
+    对每一条都只能降级到订单级说「没记录具体是哪一份」。
+    """
+    conn.execute("INSERT INTO files(src_path, sha256, kind) VALUES(?,?,?)",
+                 ("D:/单据/料单.xls", "m" * 8, "material_list"))
+    mfid = conn.execute("SELECT id FROM files").fetchone()[0]
+    conn.execute("INSERT INTO orders(contract_no) VALUES('HT-1')")
+    oid = conn.execute("SELECT id FROM orders").fetchone()[0]
+
+    ml = MaterialList(has_price=True, sheets=[
+        MaterialSheet(sheet_name="1-玻璃单", notes=[_GATE], lines=_lines(["A-1"]))])
+    stores.save_material_list(conn, ml, order_id=oid, file_id=mfid)
+    conn.commit()
+
+    run_id, _said = run_check_from_db(conn, oid)
+    rows = conn.execute(
+        "SELECT file_id, source_kind, source_ref FROM check_findings"
+        " WHERE check_run_id = ? AND rule_id = 'rescale-gate'", (run_id,)).fetchall()
+    assert rows, "复尺闸门没查出来"
+    assert rows[0]["file_id"] == mfid, "发现没指回它来自的那份文件"
+    assert rows[0]["source_kind"] == "material_list"
+    assert rows[0]["source_ref"].endswith("料单.xls")
+
+
+def test_right_click_opens_the_exact_file(conn) -> None:
+    """端到端：从一条发现右键「打开所属文件」，要拿到**那一份**而不是订单级降级。"""
+    from bll.store import links
+
+    conn.execute("INSERT INTO files(src_path, sha256, kind) VALUES(?,?,?)",
+                 ("D:/单据/料单.xls", "m" * 8, "material_list"))
+    mfid = conn.execute("SELECT id FROM files").fetchone()[0]
+    conn.execute("INSERT INTO orders(contract_no) VALUES('HT-1')")
+    oid = conn.execute("SELECT id FROM orders").fetchone()[0]
+    stores.save_material_list(conn, MaterialList(has_price=True, sheets=[
+        MaterialSheet(sheet_name="1-玻璃单", notes=[_GATE], lines=_lines(["A-1"]))]),
+        order_id=oid, file_id=mfid)
+    conn.commit()
+
+    run_id, _ = run_check_from_db(conn, oid)
+    fid = conn.execute(
+        "SELECT id FROM check_findings WHERE check_run_id = ? AND file_id IS NOT NULL"
+        " LIMIT 1", (run_id,)).fetchone()
+    assert fid, "没有一条发现带上文件"
+    ref = links.resolve_file(conn, "check_finding", {"id": fid[0]})
+    assert ref.ok and ref.src_path.endswith("料单.xls")
+
+
+def test_source_is_not_parsed_out_of_the_where_string() -> None:
+    """来源必须由规则直接带上，**不许解析 where 字符串反推**。
+
+    任务单类的 where 只有单号没有路径（「任务单 JX260813001.1/楼层编号 A-1」），
+    解析出来的东西根本不是路径——那样只会得到一堆对不上的 file_id。
+    """
+    src = (ROOT / "bll" / "check" / "rules.py").read_text(encoding="utf-8")
+    assert "def _source_of(" in src
+    store_src = (ROOT / "bll" / "store" / "stores.py").read_text(encoding="utf-8")
+    assert "_file_id_index" in store_src and "_norm_path" in store_src
+
+
+def test_path_matching_survives_slash_and_case_differences() -> None:
+    """契约里的路径原文与 files.src_path 可能斜杠/大小写不同，不归一就永远对不上。"""
+    from bll.store.stores import _norm_path
+
+    assert _norm_path("D:\单据\料单.XLS") == _norm_path("d:/单据/料单.xls")
+    assert _norm_path("") == ""
+
+
+def test_loaders_restore_source_file(conn) -> None:
+    """三个 loader 都要把 source_file 读回来——不然发现指不回文件。"""
+    conn.execute("INSERT INTO files(src_path, sha256, kind) VALUES(?,?,?)",
+                 ("D:/单据/x.xls", "z" * 8, "x"))
+    fid = conn.execute("SELECT id FROM files").fetchone()[0]
+    conn.execute("INSERT INTO orders(contract_no) VALUES('HT-9')")
+    oid = conn.execute("SELECT id FROM orders").fetchone()[0]
+
+    stores.save_contract(conn, Contract(contract_no="HT-9"), order_id=oid, file_id=fid)
+    stores.save_material_list(conn, MaterialList(sheets=[
+        MaterialSheet(sheet_name="s", lines=_lines(["A-1"]))]), order_id=oid, file_id=fid)
+    stores.save_task_sheet(conn, TaskSheet(task_no="JX-1"), order_id=oid, file_id=fid)
+    conn.commit()
+
+    assert stores.load_contract(conn, order_id=oid).source_file.endswith("x.xls")
+    assert stores.load_material_lists(conn, order_id=oid)[0].source_file.endswith("x.xls")
+    assert stores.load_task_sheets(conn, order_id=oid)[0].source_file.endswith("x.xls")

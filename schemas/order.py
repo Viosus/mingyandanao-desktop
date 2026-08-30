@@ -144,7 +144,12 @@ class CheckFinding(BaseModel):
     message: str = ""                     # 给运营部看的人话
     expected: str = ""
     actual: str = ""
-    where: str = ""                       # 出处（文件/表/行/单号）
+    where: str = ""                       # 出处（给人看的一句话：文件/表/行/单号）
+    # 结构化来源（2026-08-29 加，用户反馈第 4 条「核对功能需要能链接到文件」）。
+    # **不要靠解析 where 字符串反推**——任务单类的 where 只有单号没有路径，
+    # 解析不牢靠；规则产出发现时就把来源带上，落库时按 source_file 回查 files.id。
+    source_file: str = ""                 # 这条发现来自哪个源文件（路径原文）
+    source_kind: str = ""                 # material_list / task_sheet / contract / ""
 
 
 class CheckReport(BaseModel):

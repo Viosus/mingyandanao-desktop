@@ -34,16 +34,35 @@ def _sev(params: dict) -> str:
     return str(params.get("severity") or "error")
 
 
+def _source_of(src) -> tuple[str, str]:
+    """从契约对象取 (源文件路径, 来源类型)。取不到就留空，**不猜**（铁律 3）。
+
+    `src` 是产出这条发现的那份单据（MaterialList / TaskSheet / Contract）。
+    用户反馈第 4 条要能从一条发现点开出问题的那份文件，靠的就是这两个值——
+    落库时按 source_file 回查 files.id（见 bll/store/stores.save_check_report）。
+    """
+    if src is None:
+        return "", ""
+    kind = {"MaterialList": "material_list", "TaskSheet": "task_sheet",
+            "Contract": "contract"}.get(type(src).__name__, "")
+    return str(getattr(src, "source_file", "") or ""), kind
+
+
 def _finding(rule_id: str, params: dict, message: str, *,
-             expected: str = "", actual: str = "", where: str = "") -> CheckFinding:
+             expected: str = "", actual: str = "", where: str = "",
+             src=None) -> CheckFinding:
+    source_file, source_kind = _source_of(src)
     return CheckFinding(rule_id=rule_id, severity=_sev(params), message=message,
-                        expected=expected, actual=actual, where=where)
+                        expected=expected, actual=actual, where=where,
+                        source_file=source_file, source_kind=source_kind)
 
 
-def _info(rule_id: str, message: str, *, where: str = "") -> CheckFinding:
+def _info(rule_id: str, message: str, *, where: str = "", src=None) -> CheckFinding:
     """缺件/缺参数的如实说明：固定 info 级，actual 标「未提供」。"""
+    source_file, source_kind = _source_of(src)
     return CheckFinding(rule_id=rule_id, severity="info", message=message,
-                        expected="", actual="未提供", where=where)
+                        expected="", actual="未提供", where=where,
+                        source_file=source_file, source_kind=source_kind)
 
 
 def _missing_param(rule_id: str, key: str) -> CheckFinding:
@@ -143,7 +162,8 @@ def check_rescale_gate(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                         rule_id, params,
                         f"料单要求现场复尺后方可下单，请先确认已复尺：{note}",
                         expected="下单前完成现场复尺", actual=note,
-                        where=f"料单「{ml.source_file or ml.project_name or '料单'}」/{sheet.sheet_name}/表尾备注"))
+                        where=f"料单「{ml.source_file or ml.project_name or '料单'}」"
+                              f"/{sheet.sheet_name}/表尾备注", src=ml))
     return findings
 
 
@@ -174,7 +194,7 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                             rule_id, params,
                             f"单件面积与宽×高不符：按 {_fmt(ln.width_mm)}×{_fmt(ln.height_mm)} "
                             f"应为 {expect:.3f}㎡，表中写的是 {_fmt(ln.piece_area_m2)}㎡",
-                            expected=f"{expect:.3f}", actual=_fmt(ln.piece_area_m2), where=where))
+                            expected=f"{expect:.3f}", actual=_fmt(ln.piece_area_m2), where=where, src=ml))
                 if ln.piece_area_m2 is not None and ln.qty is not None and ln.total_area_m2 is not None:
                     expect_total = ln.piece_area_m2 * ln.qty
                     if abs(ln.total_area_m2 - expect_total) > total_tol + _EPS:
@@ -182,7 +202,7 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                             rule_id, params,
                             f"行总面积与 单件×数量 不符：{_fmt(ln.piece_area_m2)}㎡ × {ln.qty} 片 "
                             f"应为 {expect_total:.3f}㎡，表中写的是 {_fmt(ln.total_area_m2)}㎡",
-                            expected=f"{expect_total:.3f}", actual=_fmt(ln.total_area_m2), where=where))
+                            expected=f"{expect_total:.3f}", actual=_fmt(ln.total_area_m2), where=where, src=ml))
     for ts in ctx.task_sheets:
         for ln in ts.lines:
             if ln.width_mm is not None and ln.height_mm is not None and ln.area_m2 is not None:
@@ -193,7 +213,7 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                         f"单件面积与宽×高不符：按 {_fmt(ln.width_mm)}×{_fmt(ln.height_mm)} "
                         f"应为 {expect:.2f}㎡，表中写的是 {_fmt(ln.area_m2)}㎡",
                         expected=f"{expect:.2f}", actual=_fmt(ln.area_m2),
-                        where=_ts_where(ts, ln.glass_no, ln.seq)))
+                        where=_ts_where(ts, ln.glass_no, ln.seq), src=ts))
     return findings
 
 
@@ -219,7 +239,7 @@ def check_perimeter_formula(ctx: CheckContext, params: dict) -> list[CheckFindin
                     f"周长与 2×(宽+高) 不符：按 {_fmt(ln.width_mm)}×{_fmt(ln.height_mm)} "
                     f"应为 {expect:.2f}m，表中写的是 {_fmt(ln.perimeter_m)}m",
                     expected=f"{expect:.2f}", actual=_fmt(ln.perimeter_m),
-                    where=_ts_where(ts, ln.glass_no, ln.seq)))
+                    where=_ts_where(ts, ln.glass_no, ln.seq), src=ts))
     return findings
 
 
@@ -243,7 +263,7 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
     # 一、价档面积 vs 带价料单按单价分组
     priced = [ml for ml in ctx.material_lists if ml.has_price]
     if not priced:
-        findings.append(_info(rule_id, "带价料单未提供，无法核对合同价档面积", where=where_c))
+        findings.append(_info(rule_id, "带价料单未提供，无法核对合同价档面积", where=where_c, src=c))
     else:
         groups: dict[float, float] = {}
         for ml in priced:
@@ -263,20 +283,20 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
                     f"合同价档 {_fmt(row.unit_price)} 元/㎡（{row.product_config}）"
                     f"在带价料单里找不到同单价的行",
                     expected=f"料单中该价档面积合计 {_fmt(row.area_m2)}㎡", actual="料单无此单价",
-                    where=where_c))
+                    where=where_c, src=c))
             elif abs(groups[key] - row.area_m2) > area_tol + _EPS:
                 findings.append(_finding(
                     rule_id, params,
                     f"价档 {_fmt(row.unit_price)} 元/㎡ 面积对不上：合同写 {_fmt(row.area_m2)}㎡，"
                     f"带价料单同价行合计 {groups[key]:.3f}㎡",
-                    expected=_fmt(row.area_m2), actual=f"{groups[key]:.3f}", where=where_c))
+                    expected=_fmt(row.area_m2), actual=f"{groups[key]:.3f}", where=where_c, src=c))
 
     # 二、合同金额自洽：Σ价档金额 + Σ附加金额 == 合计
     row_amounts = [r.amount for r in c.price_rows] + [r.amount for r in c.extra_rows]
     if c.total_amount is None:
-        findings.append(_info(rule_id, "合同合计金额未提供，无法核对金额自洽", where=where_c))
+        findings.append(_info(rule_id, "合同合计金额未提供，无法核对金额自洽", where=where_c, src=c))
     elif any(a is None for a in row_amounts):
-        findings.append(_info(rule_id, "合同价档/附加行有金额未提供，无法核对合计金额自洽", where=where_c))
+        findings.append(_info(rule_id, "合同价档/附加行有金额未提供，无法核对合计金额自洽", where=where_c, src=c))
     else:
         total_calc = sum(row_amounts)
         if abs(total_calc - c.total_amount) > amount_tol + _EPS:
@@ -284,15 +304,15 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
                 rule_id, params,
                 f"合同金额不自洽：各价档与附加计费相加应为 {_fmt(total_calc)} 元，"
                 f"合同合计写的是 {_fmt(c.total_amount)} 元",
-                expected=_fmt(total_calc), actual=_fmt(c.total_amount), where=where_c))
+                expected=_fmt(total_calc), actual=_fmt(c.total_amount), where=where_c, src=c))
 
     # 三、定金 + 余款 == 合计
     if c.deposit is None and c.balance_due is None:
         pass  # 合同未采用定金模式，无此项可核
     elif c.deposit is None or c.balance_due is None:
-        findings.append(_info(rule_id, "定金或余款只写了一项，另一项未提供，无法核对付款拆分", where=where_c))
+        findings.append(_info(rule_id, "定金或余款只写了一项，另一项未提供，无法核对付款拆分", where=where_c, src=c))
     elif c.total_amount is None:
-        findings.append(_info(rule_id, "合同合计金额未提供，无法核对定金＋余款", where=where_c))
+        findings.append(_info(rule_id, "合同合计金额未提供，无法核对定金＋余款", where=where_c, src=c))
     else:
         paid = c.deposit + c.balance_due
         if abs(paid - c.total_amount) > amount_tol + _EPS:
@@ -300,7 +320,7 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
                 rule_id, params,
                 f"定金＋余款与合计不符：{_fmt(c.deposit)} ＋ {_fmt(c.balance_due)} ＝ {_fmt(paid)} 元，"
                 f"合同合计写的是 {_fmt(c.total_amount)} 元",
-                expected=_fmt(c.total_amount), actual=_fmt(paid), where=where_c))
+                expected=_fmt(c.total_amount), actual=_fmt(paid), where=where_c, src=c))
     return findings
 
 
@@ -358,7 +378,8 @@ def check_flow_remark(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                 findings.append(_finding(
                     rule_id, params,
                     f"工艺流程有「{step}」，但备注里没有「{prefix}：」条目",
-                    expected=f"备注含「{prefix}：…」", actual="备注无此条目", where=where))
+                    expected=f"备注含「{prefix}：…」", actual="备注无此条目",
+                    where=where, src=ts))
         # 反向：备注有工序条目 → 流程应有对应工序（豁免词表见 YAML）
         for proc in sorted(remark_procs):
             if proc in exempt or proc not in reverse:
@@ -368,8 +389,9 @@ def check_flow_remark(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                 findings.append(_finding(
                     rule_id, params,
                     f"备注里有「{proc}：」条目，但工艺流程缺少对应工序（{steps}）",
-                    expected=f"流程含 {steps} 之一", actual=f"流程为 {'、'.join(ts.process_flow) or '（空）'}",
-                    where=where))
+                    expected=f"流程含 {steps} 之一",
+                    actual=f"流程为 {'、'.join(ts.process_flow) or '（空）'}",
+                    where=where, src=ts))
     return findings
 
 
@@ -412,7 +434,7 @@ def check_config_flow(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                 f"产品名称含「{kw}」，但工艺流程缺少对应工序（{steps}）",
                 expected=f"流程含 {steps} 之一",
                 actual=f"流程为 {'、'.join(ts.process_flow) or '（空）'}",
-                where=_ts_where(ts)))
+                where=_ts_where(ts), src=ts))
     return findings
 
 
@@ -442,7 +464,7 @@ def check_packaging(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                     rule_id, params,
                     f"包装方式两处矛盾：单头写「{head}」，备注包装条写「{remark_text}」",
                     expected=f"单头（{head}）与备注一致", actual=remark_text,
-                    where=_ts_where(ts)))
+                    where=_ts_where(ts), src=ts))
     return findings
 
 
@@ -484,7 +506,7 @@ def check_incoming_material(ctx: CheckContext, params: dict) -> list[CheckFindin
                 f"备注提到「{hit}」（玻璃由客户提供），但工艺流程仍含「{'、'.join(bad)}」，请确认是否应去掉",
                 expected=f"流程不含 {'、'.join(forbidden)}",
                 actual=f"流程为 {'、'.join(ts.process_flow)}",
-                where=_ts_where(ts)))
+                where=_ts_where(ts), src=ts))
     return findings
 
 
@@ -511,7 +533,7 @@ def check_drawing_ref(ctx: CheckContext, params: dict) -> list[CheckFinding]:
     for ts in scoped:
         for ln in ts.lines:
             for m in _DRAWING_RE.finditer(ln.process_req or ""):
-                refs.append((m.group(1), _ts_where(ts, ln.glass_no, ln.seq)))
+                refs.append((m.group(1), _ts_where(ts, ln.glass_no, ln.seq), ts))
     if not refs:
         return []
     known: set[str] = set()
@@ -523,13 +545,13 @@ def check_drawing_ref(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                     if v and v != "-":
                         known.add(v)
     findings: list[CheckFinding] = []
-    for no, where in refs:
+    for no, where, src in refs:
         if no not in known:
             findings.append(_finding(
                 rule_id, params,
                 f"任务单引用图号「{no}」，在料单的加工图编号里找不到",
                 expected="料单 drawing_no / frame_drawing_no 含该图号", actual=f"图号 {no} 未找到",
-                where=where))
+                where=where, src=src))
     return findings
 
 

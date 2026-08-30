@@ -238,13 +238,41 @@ def save_check_report(
         (order_id, 1 if report.passed else 0, report.summary, _dump(report.checked_rules)),
     )
     run_id = int(cur.lastrowid)
+    # 源文件路径 → files.id 的映射查一次就够（发现可能上百条，别每条都查库）
+    file_ids = _file_id_index(conn)
     for f in report.findings:
+        src = str(getattr(f, "source_file", "") or "")
         conn.execute(
             "INSERT INTO check_findings(check_run_id, rule_id, severity, message,"
-            " expected, actual, where_text) VALUES(?,?,?,?,?,?,?)",
-            (run_id, f.rule_id, f.severity, f.message, f.expected, f.actual, f.where),
+            " expected, actual, where_text, file_id, source_kind, source_ref)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (run_id, f.rule_id, f.severity, f.message, f.expected, f.actual, f.where,
+             file_ids.get(_norm_path(src)),
+             str(getattr(f, "source_kind", "") or ""), src),
         )
     return run_id
+
+
+def _norm_path(path: str) -> str:
+    """路径归一化后再比对。
+
+    为什么要归一（2026-08-29）：契约里的 `source_file` 是解析时传进去的原样字符串，
+    而 `files.src_path` 是导入时登记的——两者可能一个用 `/` 一个用 `\\`、
+    大小写也可能不同（Windows 不区分）。不归一就永远对不上，
+    每条发现的 file_id 都是空，第 4 条的「打开所属文件」就恒降级到订单级。
+    """
+    return str(path or "").replace("\\", "/").rstrip("/").casefold()
+
+
+def _file_id_index(conn: sqlite3.Connection) -> dict[str, int]:
+    """源文件路径（归一后）→ files.id。原件与归档副本都进索引。"""
+    index: dict[str, int] = {}
+    for row in conn.execute("SELECT id, src_path, archive_path FROM files"):
+        for key in (row["src_path"], row["archive_path"]):
+            norm = _norm_path(str(key or ""))
+            if norm:
+                index.setdefault(norm, int(row["id"]))
+    return index
 
 
 def order_stats_text(conn: sqlite3.Connection) -> str:
@@ -332,6 +360,7 @@ def load_contract(
     if row is None:
         return None
     return Contract(
+        source_file=_src_path_of(conn, row["file_id"]),
         contract_no=row["contract_no"],
         supplier=row["supplier"],
         customer=row["customer"],
@@ -396,9 +425,24 @@ def load_material_lists(
         out.append(MaterialList(
             project_name=head["project_name"],
             has_price=bool(head["has_price"]),
+            # 来源文件也要还原：核对发现靠它回查「这条问题出在哪份文件」
+            # （用户反馈第 4 条）。不还原的话每条发现的 file_id 都是空，
+            # 右键「打开所属文件」永远降级到订单级。
+            source_file=_src_path_of(conn, head["file_id"]),
             sheets=list(sheets.values()),
         ))
     return out
+
+
+def _src_path_of(conn: sqlite3.Connection, file_id) -> str:
+    """file_id → 原件路径（原件没了就用归档副本）。查不到返回空串，不猜。"""
+    if file_id is None:
+        return ""
+    row = conn.execute("SELECT src_path, archive_path FROM files WHERE id = ?",
+                       (file_id,)).fetchone()
+    if row is None:
+        return ""
+    return str(row["src_path"] or row["archive_path"] or "")
 
 
 def _load_json(raw):
@@ -438,8 +482,14 @@ def load_task_sheets(
     params.append(max(1, limit))
 
     out: list[TaskSheet] = []
+    # 一次性建好 file_id → 路径的索引：380 张任务单逐张回查会打 380 次库
+    src_by_file: dict = {}
     for head in conn.execute(sql, params).fetchall():
+        fid = head["file_id"]
+        if fid is not None and fid not in src_by_file:
+            src_by_file[fid] = _src_path_of(conn, fid)
         sheet = TaskSheet(
+            source_file=src_by_file.get(fid, ""),
             page_no=head["page_no"], task_no=head["task_no"],
             quality_grade=head["quality_grade"], customer=head["customer"],
             project_name=head["project_name"], salesman=head["salesman"],
