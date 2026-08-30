@@ -297,3 +297,56 @@ def test_action_page_rosters_stay_in_sync() -> None:
     from bll.ai.tools import _ACTION_PAGES
 
     assert set(_ACTION_PAGES) == set(KNOWN_PAGES) - {"chat"}
+
+
+# ---------------------------------------------------------------- v0.4 第 1、2 条
+
+def test_dragging_splitter_never_summons_the_index(win) -> None:
+    """v0.4 第 1 条：索引收起时拖会话栏的分隔条，索引不许被唤出。
+
+    根因（2026-08-30 复现）：索引只收成宽 0 时，它两侧的两根 handle 重叠在
+    会话栏右缘，拖哪根都在调索引。修法是收起 = hide()，多余的 handle 随之消失。
+    """
+    assert not win.is_index_open()
+    assert win._index.isHidden(), "收起态该是 hide()，不是宽 0"     # noqa: SLF001
+    win._split.moveSplitter(300, 1)                                # noqa: SLF001
+    _app.processEvents()
+    assert not win.is_index_open(), "拖分隔条把索引唤出来了"
+    assert win._split.sizes()[1] == 0                              # noqa: SLF001
+
+
+def test_index_shows_before_setsizes_on_expand(win) -> None:
+    """展开必须先 show() 再 setSizes——隐藏的子控件 setSizes 白写。"""
+    win.toggle_index()
+    _app.processEvents()
+    assert win._index.isVisible() and win._split.sizes()[1] > 0    # noqa: SLF001
+    win.toggle_index()
+    _app.processEvents()
+    assert win._index.isHidden()                                   # noqa: SLF001
+
+
+def test_search_filters_the_tree(panel) -> None:
+    """v0.4 第 2 条：搜索栏实时过滤；子节点命中带出父节点；清空恢复。"""
+    tree = panel._tree                                             # noqa: SLF001
+
+    def visible_top():
+        return [tree.topLevelItem(i).text(0)
+                for i in range(tree.topLevelItemCount())
+                if not tree.topLevelItem(i).isHidden()]
+
+    panel._search.setText("冠鲁")                                   # noqa: SLF001
+    assert visible_top() == ["山东冠鲁"]
+
+    # 子节点命中（合同号）也要带出父节点并展开
+    panel._search.setText("HT-1")                                  # noqa: SLF001
+    assert visible_top() == ["山东冠鲁"]
+    node = next(tree.topLevelItem(i) for i in range(tree.topLevelItemCount())
+                if tree.topLevelItem(i).text(0) == "山东冠鲁")
+    assert node.isExpanded()
+
+    panel._search.setText("查无此人")                               # noqa: SLF001
+    assert visible_top() == []
+
+    panel._search.setText("")                                      # noqa: SLF001
+    assert set(visible_top()) == {"山东冠鲁", "北京孙建峰"}
+    assert not node.isExpanded(), "清空后该恢复折叠"

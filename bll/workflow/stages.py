@@ -42,7 +42,9 @@ STAGE_PAGES = {
     "check": "check",
     "dwg": "dwg",
     "quote": "pricing",
-    "deliver": "orders",
+    # v0.4 第 5 条：接单与交付分家——接单从链接文件夹拉取（订单页），
+    # 交付输出到指定文件夹（交付页）
+    "deliver": "deliver",
 }
 
 #: 状态取值：

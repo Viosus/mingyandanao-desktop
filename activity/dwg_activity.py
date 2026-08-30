@@ -72,6 +72,28 @@ class _OpenDrawingWorker(QThread):
             self.done.emit(None, "读取图纸时出错了，请重试；若反复出现请联系管理员")
 
 
+class _DigestWorker(QThread):
+    """AI 整理图内文字：模型调用跑线程里，不碰控件。"""
+
+    done = Signal(str, str)      # (整理稿, 补充说明)
+
+    def __init__(self, doc, parent=None) -> None:
+        super().__init__(parent)
+        self._doc = doc
+
+    def run(self) -> None:  # noqa: D102
+        try:
+            from bll.dwg.text_digest import digest_texts
+
+            digest, note = digest_texts(self._doc)
+            self.done.emit(digest, note)
+        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[dwg] 文字整理异常: {e!r}", file=sys.stderr, flush=True)
+            self.done.emit("", "整理时出错了，请重试；若反复出现请联系管理员")
+
+
 class DwgActivity(PageActivity):
     page_key = "dwg"
     theme_key = "dwg"
@@ -80,6 +102,7 @@ class DwgActivity(PageActivity):
     def _build(self) -> None:
         self._doc = None
         self._worker: _OpenDrawingWorker | None = None
+        self._digest_worker: _DigestWorker | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -123,14 +146,38 @@ class DwgActivity(PageActivity):
         self._info.setProperty("class", "infoText")
         self._info.setWordWrap(True)
         lv.addWidget(self._info)
-        self._thumb = QLabel()
-        self._thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._thumb.setMinimumHeight(180)
-        lv.addWidget(self._thumb)
-        lv.addWidget(QLabel("图内文字"))
-        self._texts = QPlainTextEdit()
-        self._texts.setReadOnly(True)
-        lv.addWidget(self._texts, stretch=1)
+        # 可缩放的查看器（v0.4 第 6 条：原来的 QLabel 缩略图视野太局限）
+        from ui.widgets.image_viewer import ImageViewer
+
+        self._viewer = ImageViewer()
+        self._viewer.setMinimumHeight(220)
+        lv.addWidget(self._viewer, stretch=1)
+
+        # 「提取图内文字」（v0.4 第 6 条后半：常驻的原文框去掉，改按需 AI 整理）。
+        # 整理稿是 AI 产物，恒给「看原文」对照（铁律 3 精神）。
+        extract_row = QHBoxLayout()
+        self._extract_btn = QPushButton("提取图内文字")
+        set_btn_role(self._extract_btn, "ghost")
+        self._extract_btn.setEnabled(False)
+        self._extract_btn.setToolTip("先打开一张能读出文字的图纸")
+        self._extract_btn.clicked.connect(self._extract_texts)
+        extract_row.addWidget(self._extract_btn)
+        self._raw_btn = QPushButton("看原文")
+        set_btn_role(self._raw_btn, "muted")
+        self._raw_btn.hide()
+        self._raw_btn.clicked.connect(self._toggle_raw)
+        extract_row.addWidget(self._raw_btn)
+        extract_row.addStretch()
+        lv.addLayout(extract_row)
+
+        self._digest_box = QPlainTextEdit()
+        self._digest_box.setReadOnly(True)
+        self._digest_box.hide()
+        lv.addWidget(self._digest_box, stretch=1)
+        #: (整理稿, 原文)；_showing_raw 记当前显示哪份
+        self._digest_text = ""
+        self._raw_text = ""
+        self._showing_raw = False
         splitter.addWidget(left)
 
         right = QFrame()
@@ -272,26 +319,63 @@ class DwgActivity(PageActivity):
 
         if doc.thumbnail_path and Path(doc.thumbnail_path).is_file():
             pix = QPixmap(doc.thumbnail_path)
-            if not pix.isNull():
-                self._thumb.setPixmap(pix.scaledToWidth(
-                    min(460, max(pix.width(), 240)),
-                    Qt.TransformationMode.SmoothTransformation))
-            else:
-                self._thumb.clear()
-                self._thumb.setText("（预览图打不开）")
+            self._viewer.set_pixmap(pix)      # 原图给查看器，缩放它自己管
         else:
-            self._thumb.clear()
-            self._thumb.setText("（这份文件没有可用的预览）")
+            self._viewer.clear()
 
-        if doc.texts:
-            self._texts.setPlainText(chr(10).join(doc.texts))
-        else:
-            # 读不出来时把「为什么」写在文字区——比空着有用得多
-            self._texts.setPlainText(doc.note or "（没有读到图内文字）")
+        # 文字改按需提取：这里只更新按钮状态与原文缓存，不再常驻铺一大框
+        self._raw_text = chr(10).join(doc.texts) if doc.texts else ""
+        self._digest_text = ""
+        self._digest_box.hide()
+        self._raw_btn.hide()
+        can = bool(doc.texts)
+        self._extract_btn.setEnabled(can)
+        self._extract_btn.setToolTip(
+            f"把这 {len(doc.texts)} 条图内文字交给 AI 分类整理" if can
+            else (doc.note or "这份文件没有读出文字"))
 
         self._fill_links(doc)
         tail = "　".join(doc.warnings) if doc.warnings else ""
         self._hint.setText(f"{doc.note}　{tail}".strip() if doc.note else (tail or "读取完成。"))
+
+    def _extract_texts(self) -> None:
+        """把图内文字交给 AI 整理（跑在线程里，模型要几秒）。"""
+        if self._doc is None or self._digest_worker is not None:
+            return
+        self._extract_btn.setEnabled(False)
+        self._extract_btn.setText("正在整理…")
+        self._digest_worker = _DigestWorker(self._doc, self)
+        self._digest_worker.done.connect(self._on_digested)
+        self._digest_worker.finished.connect(self._clear_digest_worker)
+        self._digest_worker.start()
+
+    def _clear_digest_worker(self) -> None:
+        self._digest_worker = None
+        self._extract_btn.setEnabled(self._doc is not None
+                                     and bool(getattr(self._doc, "texts", None)))
+        self._extract_btn.setText("提取图内文字")
+
+    def _on_digested(self, digest: str, note: str) -> None:
+        if not digest:
+            self._hint.setText(note or "整理失败")
+            return
+        self._digest_text = digest
+        self._showing_raw = False
+        self._digest_box.setPlainText(digest)
+        self._digest_box.show()
+        self._raw_btn.setText("看原文")
+        self._raw_btn.show()
+        self._hint.setText(("整理完成。整理稿是 AI 产物，拿不准的以原文为准。　" + note).strip())
+
+    def _toggle_raw(self) -> None:
+        """整理稿与原文互切——AI 产物必须能对照原文核对。"""
+        self._showing_raw = not self._showing_raw
+        if self._showing_raw:
+            self._digest_box.setPlainText(self._raw_text or "（没有读到图内文字）")
+            self._raw_btn.setText("看整理稿")
+        else:
+            self._digest_box.setPlainText(self._digest_text)
+            self._raw_btn.setText("看原文")
 
     def _fill_links(self, doc) -> None:
         if not doc.drawing_nos:

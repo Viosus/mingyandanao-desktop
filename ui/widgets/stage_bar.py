@@ -45,6 +45,7 @@ MORE_ITEMS = (
     ("pricing", "价目表与报价"),
     ("dict", "词典与话术库"),
     ("kb", "记录库"),
+    ("excel", "Excel 编辑"),
     ("settings", "设置"),
     ("about", "关于"),
     ("exit", "退出"),

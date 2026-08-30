@@ -876,6 +876,35 @@ class ChatActivity(PageActivity):
             card.set_result(result.message)
         # 入库可能改变阶段完成度（接单那步就是看有没有单据）
         self.notify_stage_changed()
+
+        # 半自动流水线（v0.4 第 4 条）：解析入库成功后自动接力核对→报价试算。
+        # 只在真解析入库时接力——「只登记档案」没有新数据，接力是白跑。
+        if action == "parse" and getattr(result, "parsed", False):
+            self._run_pipeline()
+        self._scroll_to_bottom()
+
+    def _run_pipeline(self) -> None:
+        """导入后的自动接力。每步一条 NoticeLine，如实报；建议动作给按钮。"""
+        from bll.store import db
+        from bll.workflow.pipeline import after_import
+
+        try:
+            conn = db.connect()
+        except OSError:
+            return
+        try:
+            outcome = after_import(conn)
+        finally:
+            conn.close()
+        for step in outcome.steps:
+            self._add(NoticeLine(step))
+        self.notify_stage_changed()
+        if outcome.suggestion == "open_contract_form":
+            btn = QPushButton(outcome.suggestion_label or "打开合同表单")
+            set_btn_role(btn, "primary")
+            btn.setMaximumWidth(360)
+            btn.clicked.connect(lambda: self.open_form("contract"))
+            self._add(btn)
         self._scroll_to_bottom()
 
     # ---------------- 可填写表单（用户反馈第 4 条）----------------

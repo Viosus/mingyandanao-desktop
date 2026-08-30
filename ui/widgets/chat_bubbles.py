@@ -129,6 +129,7 @@ class ToolStrip(QFrame):
     """
 
     _NAME_ZH = {
+        "excel_read": "读 Excel 表格", "excel_set_cells": "改 Excel 单元格",
         "read_hint_propose": "记一条读图认知",
         "skill_propose": "提议一条规矩",
         "skill_list": "查看规矩",
@@ -322,7 +323,8 @@ class EmptyHint(QWidget):
             item.setProperty("class", "emptyItem")
             item.setWordWrap(True)
             layout.addWidget(item)
-        tail = QLabel("查库里的数据我一定先调工具再回答；要改数据会先弹卡片给你过目。")
+        tail = QLabel("查库里的数据我一定先调工具再回答；要改数据会先弹卡片给你过目。"
+                      "点上方阶段条或直接吩咐我，右边会展开对应的工作界面。")
         tail.setProperty("class", "emptyTail")
         tail.setWordWrap(True)
         layout.addWidget(tail)

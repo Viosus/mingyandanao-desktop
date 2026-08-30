@@ -42,8 +42,10 @@ from PySide6.QtWidgets import (
 from activity.about_activity import AboutActivity
 from activity.chat_activity import ChatActivity
 from activity.check_activity import CheckActivity
+from activity.deliver_activity import DeliverActivity
 from activity.dict_activity import DictActivity
 from activity.dwg_activity import DwgActivity
+from activity.excel_activity import ExcelActivity
 from activity.format_activity import FormatActivity
 from activity.kb_activity import KbActivity
 from activity.orders_activity import OrdersActivity
@@ -111,8 +113,7 @@ class MainWindow(QMainWindow):
         self._split.addWidget(self._chat)
 
         # 中间栏：常用功能与索引（用户反馈第 6 条「展开的时候夹在 ai 会话界面
-        # 和功能界面中间」）。默认收起（宽 0），阶段条上的「索引」按钮展开。
-        # **不 hide()**——隐藏的 splitter 子控件宽度恒为 0，三元素 setSizes 会白写。
+        # 和功能界面中间」）。默认收起，阶段条上的「索引」按钮展开。
         from ui.widgets.index_panel import IndexPanel
 
         self._index = IndexPanel()
@@ -120,6 +121,12 @@ class MainWindow(QMainWindow):
         self._index.navigate.connect(self._on_page_navigate)
         self._index.ask.connect(self._ask_ai)
         self._split.addWidget(self._index)
+        # 收起 = hide()（2026-08-30 修，用户反馈 v0.4 第 1 条）：只留宽 0 的话，
+        # 它两侧的两根 handle 会重叠在会话栏右缘（实测 398/399px），用户拖
+        # 「会话栏的分隔条」实际拖的是索引——索引被莫名唤出。hide 掉，多余的
+        # 那根 handle 就彻底消失。展开时**必须先 show() 再 setSizes**：
+        # 隐藏的 splitter 子控件宽度恒为 0，先 setSizes 会白写。
+        self._index.hide()
 
         self._stack = QStackedWidget()
         self._stack.setMinimumWidth(_WORK_MIN_W)
@@ -142,6 +149,8 @@ class MainWindow(QMainWindow):
             "check": CheckActivity(),
             "dwg": DwgActivity(),
             "pricing": PricingActivity(),
+            "deliver": DeliverActivity(),
+            "excel": ExcelActivity(),
             "dict": DictActivity(),
             "kb": KbActivity(),
             "settings": SettingsActivity(),
@@ -177,7 +186,13 @@ class MainWindow(QMainWindow):
 
         self._stage_bar.set_chat_open(True)
         self._refresh_stages()
-        self._go("orders")
+        # 启动 = 对话独占（用户反馈 v0.4 第 3 条：「一打开就进订单界面非常杂乱，
+        # 最好一进应用是全屏的会话界面」，2026-08-30 拍板：对话独占 + 阶段条保留）。
+        # 工作区折到 0；点阶段条/索引/AI 跳转的瞬间由 _go() 自动展开。
+        self._split.setSizes([self.width(), 0, 0])
+        put = getattr(self._chat, "focus_input", None)
+        if callable(put):
+            put()
 
     # ------------------------------------------------------------ 导航
 
@@ -195,6 +210,20 @@ class MainWindow(QMainWindow):
 
     _HISTORY_MAX = 20
 
+    def is_workspace_open(self) -> bool:
+        sizes = self._split.sizes()
+        return len(sizes) > 2 and sizes[2] > 0
+
+    def show_workspace(self) -> None:
+        """把右侧工作区从「对话独占」里展开出来（启动态或收起对话后的满屏对话态）。"""
+        if self.is_workspace_open():
+            return
+        total = sum(self._split.sizes()) or self.width()
+        chat = self._chat_width or T.px(_CHAT_DEFAULT_W)
+        mid = self._split.sizes()[1] if self.is_index_open() else 0
+        self._split.setSizes([chat, mid, max(_WORK_MIN_W, total - chat - mid)])
+        self._stage_bar.set_chat_open(True)
+
     def _go(self, key: str, params: dict | None = None) -> str:
         """切到某页，可带参数。返回中文结果（AI 跳转时会把它回灌给模型）。
 
@@ -204,6 +233,11 @@ class MainWindow(QMainWindow):
         page = self._pages.get(key)
         if page is None:
             return f"没有叫「{key}」的页面"
+
+        # 启动态是对话独占（工作区宽 0）；去任何工作页的瞬间先把工作区展开，
+        # 否则页面切了用户却什么都看不见（v0.4 第 3 条）
+        if key != "chat":
+            self.show_workspace()
 
         # 对话不在页面栈里（它常驻左侧），"切到对话" = 展开并聚焦
         if key == "chat":
@@ -292,7 +326,13 @@ class MainWindow(QMainWindow):
                 self._chat.setFocus()
 
     def toggle_chat(self) -> bool:
-        """折叠/展开对话栏。返回展开后的状态。"""
+        """折叠/展开对话栏。返回展开后的状态。
+
+        对话独占态（工作区宽 0）下点「收起对话」：先把工作区展开再收对话，
+        不然收完就是一整屏空白。
+        """
+        if self.is_chat_open() and not self.is_workspace_open():
+            self.show_workspace()
         if self.is_chat_open():
             sizes = self._split.sizes()
             self._chat_width = sizes[0]          # 记住宽度，展开时照原样还原
@@ -313,9 +353,9 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 索引栏（第 6 条）
 
     def is_index_open(self) -> bool:
-        """索引栏开没开。判 sizes[1]——口径与 is_chat_open 的 sizes[0] 一致。"""
+        """索引栏开没开。收起态是 hide()（见构造处注释），先判可见性。"""
         sizes = self._split.sizes()
-        return len(sizes) > 2 and sizes[1] > 0
+        return self._index.isVisible() and len(sizes) > 2 and sizes[1] > 0
 
     def toggle_index(self) -> bool:
         """折叠/展开中间的索引栏。返回展开后的状态。"""
@@ -323,11 +363,13 @@ class MainWindow(QMainWindow):
         total = sum(sizes) or self.width()
         if self.is_index_open():
             self._index_width = sizes[1]
+            self._index.hide()          # handle 随之消失，分隔条不再劫持拖动
             self._split.setSizes([sizes[0], 0, total - sizes[0]])
             self._stage_bar.set_index_open(False)
             return False
         w = self._index_width or T.px(_INDEX_DEFAULT_W)
         work = max(_WORK_MIN_W, total - sizes[0] - w)
+        self._index.show()              # 必须先 show 再 setSizes，反了 setSizes 白写
         self._split.setSizes([sizes[0], w, work])
         self._index.refresh()          # 展开那一刻刷新，不然显示的是建窗时的旧数据
         self._stage_bar.set_index_open(True)

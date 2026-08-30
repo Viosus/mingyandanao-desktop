@@ -1,0 +1,192 @@
+"""Excel 文件的读与改（openpyxl）。界面与 AI 工具共用，口径只有一份。
+
+四条口径：
+
+1. **保存前恒备份**：写回之前把原件复制成 `原名.时间戳.bak`（同目录），
+   绝不静默覆盖——AI 改错了、人点错了，都还有原件可回。
+2. **老 .xls 只读**：xlrd 只会读；要改就提示「另存为 xlsx 再改」，不硬转
+   （硬转丢样式，用户还以为是改坏了）。
+3. **.xlsm 拒收**：openpyxl 写回会把 VBA 宏丢掉，宁可不接。
+4. 全部返回 (结果, 中文说明)，失败不 raise（铁律 6）；单元格地址用
+   Excel 习惯（"D5"），行列号从 1 起。
+
+公式口径：读时 `data_only=False` 保公式原文（"=A1*B2" 原样给出，**不算值**
+——算值要打开过 Excel 存过缓存才有，没有就是没有，不编）。写值就是写字面量，
+写 "=..." 开头的就是写公式。
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+#: 一次批量改格的上限（AI 工具用；防一句话铺满整张表）
+MAX_CELLS_PER_WRITE = 20
+
+_CELL_RE = re.compile(r"^([A-Za-z]{1,3})([0-9]{1,7})$")
+
+
+def inspect_book(path: str | Path) -> tuple[dict | None, str]:
+    """看一份 Excel 能不能编辑。返回 (信息, 中文说明)；不能打开时信息为 None。
+
+    信息：{"path", "editable": bool, "sheets": [名字…], "why_readonly": str}
+    """
+    p = Path(str(path or "").strip())
+    if not str(p).strip():
+        return None, "没有给出文件路径。"
+    if not p.is_file():
+        return None, f"找不到文件:{p}"
+    suffix = p.suffix.lower()
+
+    if suffix == ".xlsm":
+        return None, ("这是带宏的工作簿（.xlsm），本应用改不了——openpyxl 写回"
+                      "会把宏丢掉。请在 Excel 里把要改的表另存为 .xlsx 再来。")
+    if suffix == ".xls":
+        try:
+            import xlrd
+
+            book = xlrd.open_workbook(str(p))
+            sheets = book.sheet_names()
+        except Exception:  # noqa: BLE001
+            return None, "这份 .xls 读不出来，可能已损坏。"
+        return ({"path": str(p), "editable": False, "sheets": sheets,
+                 "why_readonly": "老格式（.xls）只能看。要改的话先在 Excel/WPS 里"
+                                 "另存为 .xlsx，再用这里打开。"}, "")
+    if suffix != ".xlsx":
+        return None, f"{suffix} 不是 Excel 文件（只认 .xlsx 与 .xls）。"
+
+    try:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(str(p), read_only=True)
+        sheets = list(wb.sheetnames)
+        wb.close()
+    except Exception:  # noqa: BLE001
+        return None, "这份 .xlsx 打不开，可能已损坏或被加密。"
+    return {"path": str(p), "editable": True, "sheets": sheets,
+            "why_readonly": ""}, ""
+
+
+def read_sheet(path: str | Path, sheet: str = "", *,
+               max_rows: int = 500, max_cols: int = 50) -> tuple[dict | None, str]:
+    """读一张表。返回 ({"sheet", "rows": [[…]], "truncated": str}, 说明)。
+
+    截断**如实报**：超出上限只给前面这些并写清共多少（铁律 3）。
+    """
+    info, said = inspect_book(path)
+    if info is None:
+        return None, said
+    sheet = (sheet or "").strip() or info["sheets"][0]
+    if sheet not in info["sheets"]:
+        return None, (f"这份文件里没有叫「{sheet}」的工作表，"
+                      f"有的是:{'、'.join(info['sheets'])}")
+
+    p = Path(str(path))
+    rows: list[list] = []
+    total_rows = total_cols = 0
+    if p.suffix.lower() == ".xls":
+        import xlrd
+
+        ws = xlrd.open_workbook(str(p)).sheet_by_name(sheet)
+        total_rows, total_cols = ws.nrows, ws.ncols
+        for r in range(min(ws.nrows, max_rows)):
+            rows.append([ws.cell_value(r, c)
+                         for c in range(min(ws.ncols, max_cols))])
+    else:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(str(p), read_only=True, data_only=False)
+        try:
+            ws = wb[sheet]
+            total_rows = int(ws.max_row or 0)
+            total_cols = int(ws.max_column or 0)
+            for r_i, row in enumerate(ws.iter_rows(max_row=min(total_rows, max_rows),
+                                                   max_col=min(total_cols, max_cols),
+                                                   values_only=True)):
+                rows.append(["" if v is None else v for v in row])
+                if r_i + 1 >= max_rows:
+                    break
+        finally:
+            wb.close()
+
+    truncated = ""
+    if total_rows > max_rows or total_cols > max_cols:
+        truncated = (f"这张表共 {total_rows} 行 {total_cols} 列，"
+                     f"只显示前 {min(total_rows, max_rows)} 行"
+                     f" {min(total_cols, max_cols)} 列。")
+    return {"sheet": sheet, "rows": rows, "truncated": truncated,
+            "editable": info["editable"],
+            "why_readonly": info["why_readonly"]}, ""
+
+
+def parse_cell(addr: str) -> tuple[int, int] | None:
+    """"D5" → (行 5, 列 4)。认不出返回 None。"""
+    m = _CELL_RE.match(str(addr or "").strip())
+    if not m:
+        return None
+    col = 0
+    for ch in m.group(1).upper():
+        col = col * 26 + (ord(ch) - ord("A") + 1)
+    return int(m.group(2)), col
+
+
+def backup_path_of(path: str | Path) -> Path:
+    p = Path(str(path))
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return p.with_name(f"{p.stem}.{stamp}.bak{p.suffix}")
+
+
+def set_cells(path: str | Path, sheet: str,
+              cells: list[dict]) -> tuple[bool, str]:
+    """批量改格并保存。cells = [{"cell": "D5", "value": …}, …]。
+
+    **先备份后写**；任何一格地址/表名不对就整批不动（要么全改要么全不改，
+    不留半截）。返回 (成败, 中文说明——含备份文件名)。
+    """
+    info, said = inspect_book(path)
+    if info is None:
+        return False, said
+    if not info["editable"]:
+        return False, info["why_readonly"]
+    sheet = (sheet or "").strip() or info["sheets"][0]
+    if sheet not in info["sheets"]:
+        return False, (f"没有叫「{sheet}」的工作表，"
+                       f"有的是:{'、'.join(info['sheets'])}")
+    if not isinstance(cells, list) or not cells:
+        return False, "没有给出要改的单元格。"
+    if len(cells) > MAX_CELLS_PER_WRITE:
+        return False, (f"一次最多改 {MAX_CELLS_PER_WRITE} 格（这次给了 {len(cells)} 格）。"
+                       "拆成几批来，每批都会弹确认。")
+
+    parsed: list[tuple[int, int, object]] = []
+    for c in cells:
+        if not isinstance(c, dict):
+            return False, "cells 里有一项不是对象。"
+        pos = parse_cell(str(c.get("cell") or ""))
+        if pos is None:
+            return False, f"「{c.get('cell')}」不是有效的单元格地址（要像 D5 这样写）。"
+        parsed.append((pos[0], pos[1], c.get("value")))
+
+    p = Path(str(path))
+    backup = backup_path_of(p)
+    try:
+        shutil.copy2(p, backup)
+    except OSError as exc:
+        return False, f"备份不了原件（{exc}），为安全起见没有动它。"
+
+    try:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(str(p), data_only=False)
+        ws = wb[sheet]
+        for row, col, value in parsed:
+            ws.cell(row=row, column=col, value=value)
+        wb.save(str(p))
+        wb.close()
+    except Exception as exc:  # noqa: BLE001 - 写坏了如实报，备份还在
+        return False, (f"写入失败（{exc}）。原件的备份在 {backup.name}，"
+                       "文件可能处于半截状态，请用备份恢复。")
+    return True, (f"已改 {len(parsed)} 格并保存。改动前的原件备份为 {backup.name}"
+                  "（与文件同目录）。")

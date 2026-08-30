@@ -1,0 +1,362 @@
+"""v0.4 的形态与新页：启动对话独占（第 3 条）、交付页分家（第 5 条）、
+图纸查看器与提取（第 6 条）、Excel 页与工具（第 7 条）、半自动流水线（第 4 条）。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from bll.store import db, stores  # noqa: E402
+
+_app = QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def win():
+    from activity.main_window import MainWindow
+
+    w = MainWindow()
+    w.resize(1440, 900)
+    w.show()
+    _app.processEvents()
+    return w
+
+
+# ---------------------------------------------------------------- 第 3 条 启动形态
+
+def test_startup_is_chat_exclusive(win) -> None:
+    """启动 = 对话独占：工作区宽 0、阶段条保留（状态角标照常能看）。"""
+    sizes = win._split.sizes()                        # noqa: SLF001
+    assert sizes[2] == 0, f"启动时工作区没收起:{sizes}"
+    assert not win.is_workspace_open()
+    assert win._stage_bar.isVisibleTo(win)            # noqa: SLF001
+
+
+def test_going_anywhere_expands_the_workspace(win) -> None:
+    """点阶段条/AI 跳转的瞬间工作区自动展开——不然页面切了什么都看不见。"""
+    said = win._go("check")                           # noqa: SLF001
+    _app.processEvents()
+    assert win.is_workspace_open()
+    assert win._split.sizes()[2] >= 560               # noqa: SLF001
+    assert win._stack.currentWidget() is win._pages["check"]  # noqa: SLF001
+    assert "核对" in said
+
+
+def test_ai_jump_expands_the_workspace(win) -> None:
+    """AI 的 ui_action 链路（经 _on_ui_action → navigate → _go）同样生效。"""
+    said_box = []
+    win._chat._resume_with = said_box.append          # noqa: SLF001 - 只验展开，不跑模型
+    win._chat._on_ui_action({"action": "open_page", "name": "open_page",  # noqa: SLF001
+                             "arguments": {"page": "orders"}})
+    _app.processEvents()
+    assert win.is_workspace_open()
+    assert said_box and "订单" in said_box[0]
+
+
+def test_collapse_chat_from_exclusive_shows_workspace(win) -> None:
+    """对话独占态点「收起对话」：先展开工作区再收，不许留一整屏空白。"""
+    assert not win.is_workspace_open()
+    win.toggle_chat()
+    _app.processEvents()
+    sizes = win._split.sizes()                        # noqa: SLF001
+    assert sizes[0] == 0 and sizes[2] > 0, f"收完对话是空白屏:{sizes}"
+
+
+# ---------------------------------------------------------------- 第 5 条 交付分家
+
+def test_deliver_stage_lands_on_its_own_page(win) -> None:
+    from bll.workflow.stages import STAGE_PAGES
+
+    assert STAGE_PAGES["deliver"] == "deliver"
+    win._go("deliver")                                # noqa: SLF001
+    assert win._stack.currentWidget() is win._pages["deliver"]  # noqa: SLF001
+
+
+def test_orders_page_no_longer_exports(win) -> None:
+    """接单页不再管导出——那是交付页的职责（用户原话：不该是同一个）。"""
+    from PySide6.QtWidgets import QPushButton
+
+    page = win._pages["orders"]                       # noqa: SLF001
+    texts = [b.text() for b in page.findChildren(QPushButton)]
+    assert not any("导出" in t for t in texts), f"订单页还有导出按钮:{texts}"
+
+
+def test_deliver_page_has_the_four_exits(win) -> None:
+    from PySide6.QtWidgets import QPushButton
+
+    page = win._pages["deliver"]                      # noqa: SLF001
+    texts = [b.text() for b in page.findChildren(QPushButton)]
+    for want in ("导出提料分单", "导出生产任务单", "生成合同文书", "打开导出目录"):
+        assert any(want in t for t in texts), f"交付页少了「{want}」:{texts}"
+    assert any(t.startswith("导出带价料单") for t in texts)
+
+
+def test_deliver_history_lists_registered_exports(tmp_path, monkeypatch) -> None:
+    import bll.store.db as db_mod
+    from activity.deliver_activity import DeliverActivity
+
+    db_path = str(tmp_path / "erpf.db")
+    conn = db.connect(db_path)
+    out = tmp_path / "提料分单_x.xlsx"
+    out.write_bytes(b"x")
+    stores.register_export(conn, out)
+    conn.commit()
+    conn.close()
+    real_connect = db_mod.connect
+    monkeypatch.setattr(db_mod, "connect", lambda p=None: real_connect(db_path))
+
+    page = DeliverActivity()
+    page.refresh()
+    assert page._table.rowCount() == 1                # noqa: SLF001
+    assert "提料分单_x.xlsx" in page._table.item(0, 2).text()  # noqa: SLF001
+    assert "1 条" in page.apply_params({})
+
+
+# ---------------------------------------------------------------- 第 6 条 查看器与提取
+
+def test_viewer_zoom_clamps() -> None:
+    from PySide6.QtGui import QColor, QPixmap
+
+    from ui.widgets.image_viewer import ImageViewer
+
+    v = ImageViewer()
+    v.resize(400, 300)
+    pix = QPixmap(800, 600)
+    pix.fill(QColor("white"))
+    v.set_pixmap(pix)
+    view = v.view()
+    for _ in range(40):
+        view.zoom_by(2.0)
+    assert view.zoom() <= 8.0
+    for _ in range(80):
+        view.zoom_by(0.5)
+    assert view.zoom() >= 0.1
+    view.reset_actual()
+    assert view.zoom() == 1.0
+
+
+def test_viewer_ignores_empty_pixmap() -> None:
+    from PySide6.QtGui import QPixmap
+
+    from ui.widgets.image_viewer import ImageViewer
+
+    v = ImageViewer()
+    v.set_pixmap(QPixmap())
+    assert not v.has_image()
+    v.view().zoom_by(2.0)      # 空图上缩放不炸即可
+    v.show_fullscreen()        # 空图不弹全屏
+
+
+def test_dwg_page_dropped_the_always_on_text_box(win) -> None:
+    """常驻的「图内文字」框已删；整理区按需出现且有「看原文」对照。"""
+    page = win._pages["dwg"]                          # noqa: SLF001
+    assert not hasattr(page, "_texts"), "常驻文字框还在"
+    assert page._digest_box.isHidden()                # noqa: SLF001
+    assert not page._extract_btn.isEnabled()          # noqa: SLF001
+    assert hasattr(page, "_toggle_raw")
+
+
+def test_digest_is_honest_about_truncation() -> None:
+    from bll.dwg.text_digest import _MAX_TEXTS, digest_texts
+
+    class T:
+        def __init__(self, t):
+            self.text = t
+
+    class Doc:
+        texts = [T(f"条目{i}") for i in range(_MAX_TEXTS + 200)]
+        drawing_nos = []
+
+    digest, note = digest_texts(Doc(), cfg={"mock": True})
+    assert digest, "mock 模式该返回演示样例"
+    assert f"{_MAX_TEXTS + 200} 条" in note and f"前 {_MAX_TEXTS} 条" in note
+
+
+def test_digest_empty_drawing_says_so() -> None:
+    from bll.dwg.text_digest import digest_texts
+
+    class Doc:
+        texts = []
+        drawing_nos = []
+
+    digest, note = digest_texts(Doc(), cfg={"mock": True})
+    assert digest == "" and "没有读出任何文字" in note
+
+
+# ---------------------------------------------------------------- 第 7 条 Excel
+
+def test_excel_page_registered(win) -> None:
+    from activity.ui_actions import KNOWN_PAGES
+
+    assert "excel" in KNOWN_PAGES
+    win._go("excel")                                  # noqa: SLF001
+    assert win._stack.currentWidget() is win._pages["excel"]  # noqa: SLF001
+
+
+def _make_xlsx(tmp_path) -> Path:
+    from openpyxl import Workbook
+
+    f = tmp_path / "样表.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "料单"
+    ws["A1"] = "编号"
+    ws["B1"] = 1200
+    wb.save(str(f))
+    return f
+
+
+def test_excel_page_edit_and_save_backs_up(win, tmp_path) -> None:
+    from openpyxl import load_workbook
+
+    page = win._pages["excel"]                        # noqa: SLF001
+    f = _make_xlsx(tmp_path)
+    page.open_path(str(f))
+    assert page._editable                             # noqa: SLF001
+    # 改 B1
+    page._table.item(0, 1).setText("1300")            # noqa: SLF001
+    assert page._dirty, "编辑没进脏表"                 # noqa: SLF001
+    page._save()                                      # noqa: SLF001
+    assert not page._dirty                            # noqa: SLF001
+    baks = list(tmp_path.glob("*.bak.xlsx"))
+    assert len(baks) == 1, "保存没有备份原件"
+    assert load_workbook(str(baks[0]))["料单"]["B1"].value == 1200
+    assert load_workbook(str(f))["料单"]["B1"].value == "1300"
+
+
+def test_excel_xls_is_readonly_with_reason(win) -> None:
+    page = win._pages["excel"]                        # noqa: SLF001
+    sample = ROOT / "samples" / "26.8.13山东冠鲁歇甲城料单带单价.xls"
+    if not sample.is_file():
+        pytest.skip("样例 xls 不在本机")
+    page.open_path(str(sample))
+    assert not page._editable                         # noqa: SLF001
+    assert "另存为" in page._hint.text()               # noqa: SLF001
+
+
+def test_excel_tools_are_graded() -> None:
+    from bll.ai.tools import TOOLS
+
+    assert TOOLS["excel_read"].readonly is True
+    assert TOOLS["excel_set_cells"].readonly is False, "改表不过确认卡就是绕开铁律 2"
+
+
+def test_excel_set_cells_tool_end_to_end(tmp_path) -> None:
+    from openpyxl import load_workbook
+
+    from bll.ai.tools import TOOLS
+
+    f = _make_xlsx(tmp_path)
+    conn = db.connect(str(tmp_path / "erpf.db"))
+    try:
+        said = TOOLS["excel_set_cells"].handler(conn, {
+            "path": str(f), "sheet": "料单",
+            "cells": [{"cell": "B1", "value": 999}]})
+    finally:
+        conn.close()
+    assert "已改 1 格" in said and "备份" in said
+    assert load_workbook(str(f))["料单"]["B1"].value == 999
+    assert list(tmp_path.glob("*.bak.xlsx")), "工具改表没备份"
+
+
+def test_excel_xlsm_is_refused(tmp_path) -> None:
+    from bll.excel.session import inspect_book
+
+    f = tmp_path / "带宏.xlsm"
+    f.write_bytes(b"PK\x03\x04")
+    info, said = inspect_book(f)
+    assert info is None and "宏" in said
+
+
+# ---------------------------------------------------------------- 第 4 条 流水线
+
+def _seed_order(conn, *, with_error: bool = False):
+    from schemas.order import Contract, MaterialLine, MaterialList, MaterialSheet
+
+    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT-1','冠鲁')")
+    oid = conn.execute("SELECT id FROM orders").fetchone()[0]
+    stores.save_contract(conn, Contract(contract_no="HT-1"), order_id=oid)
+    line = MaterialLine(seq=1, glass_no="A-1", product_config="8超白",
+                        width_mm=1200, height_mm=2400, qty=1,
+                        piece_area_m2=(9.99 if with_error else 2.88),
+                        total_area_m2=(9.99 if with_error else 2.88),
+                        unit_price=100.0)
+    stores.save_material_list(conn, MaterialList(has_price=True, sheets=[
+        MaterialSheet(sheet_name="s", lines=[line])]), order_id=oid, file_id=1)
+    conn.commit()
+    return oid
+
+
+def test_pipeline_stops_on_check_errors(tmp_path) -> None:
+    from bll.workflow.pipeline import after_import
+
+    conn = db.connect(str(tmp_path / "erpf.db"))
+    try:
+        oid = _seed_order(conn, with_error=True)      # 面积算不平 → error
+        out = after_import(conn, oid)
+    finally:
+        conn.close()
+    assert any("已自动核对" in s for s in out.steps)
+    assert any("流水线停在这里" in s for s in out.steps), out.steps
+    assert out.suggestion == "", "有错误还建议起草合同"
+    assert not any("报价试算" in s for s in out.steps), "有错误不该往报价走"
+
+
+def test_pipeline_reaches_contract_suggestion_when_clean(tmp_path) -> None:
+    from bll.pricing.engine import seed_book_from_contract
+    from bll.workflow.pipeline import after_import
+
+    conn = db.connect(str(tmp_path / "erpf.db"))
+    try:
+        oid = _seed_order(conn)
+        # 有价目表才算得出（seed_book_from_contract 需要合同价档，这里手工建）
+        conn.execute("INSERT INTO price_books(name, enabled) VALUES('默认', 1)")
+        book = conn.execute("SELECT id FROM price_books").fetchone()[0]
+        conn.execute(
+            "INSERT INTO price_items(price_book_id, product_config, unit_price)"
+            " VALUES(?, '8超白', 100)", (book,))
+        conn.commit()
+        out = after_import(conn, oid)
+    finally:
+        conn.close()
+    assert any("报价试算完成" in s for s in out.steps), out.steps
+    assert out.suggestion == "open_contract_form"
+    assert "预填" in out.suggestion_label
+
+
+def test_pipeline_does_not_guess_prices(tmp_path) -> None:
+    """算不出的行如实报、不给合计、不建议起草合同（铁律 3）。"""
+    from bll.workflow.pipeline import after_import
+
+    conn = db.connect(str(tmp_path / "erpf.db"))
+    try:
+        oid = _seed_order(conn)                        # 没建价目表 → 算不出
+        out = after_import(conn, oid)
+    finally:
+        conn.close()
+    assert any("算不出" in s for s in out.steps), out.steps
+    assert out.suggestion == ""
+
+
+def test_pipeline_never_raises(tmp_path) -> None:
+    """空库也好、半截数据也好，流水线只报告不炸。"""
+    from bll.workflow.pipeline import after_import
+
+    conn = db.connect(str(tmp_path / "erpf.db"))
+    try:
+        out = after_import(conn)
+    finally:
+        conn.close()
+    assert out.steps and any("核对" in s for s in out.steps)

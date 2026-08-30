@@ -126,9 +126,16 @@ def test_manual_toggle_survives_a_resize(win) -> None:
 # ---------------------------------------------------------------- 右侧功能栏
 
 def test_side_panel_can_be_summoned_by_hand(win) -> None:
-    """右栏要能手动叫出来——门槛 900px 太高，实际几乎见不到它。"""
+    """右栏要能手动叫出来——门槛 900px 太高，实际几乎见不到它。
+
+    v0.4 起启动是对话独占（对话满宽会自动露出右栏，属正常），先把工作区
+    展开回到 400px 常驻态再验这条。
+    """
+    win.show_workspace()
+    _app.processEvents()
     chat = win._chat                           # noqa: SLF001
     panel = chat._side_panel                   # noqa: SLF001
+    chat._sync_compact(chat.width())           # noqa: SLF001 - 按新宽度重算
     assert panel.isHidden(), "400px 的对话栏里不该自动露出右栏"
 
     chat._toggle_side_panel()                  # noqa: SLF001

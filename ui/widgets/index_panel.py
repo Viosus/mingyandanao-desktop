@@ -26,6 +26,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QTreeWidget,
@@ -63,6 +64,14 @@ class IndexPanel(QFrame):
         cap = QLabel("索引")
         cap.setProperty("class", "panelCaption")
         self._col.addWidget(cap)
+
+        # 搜索栏（用户反馈 v0.4 第 2 条）。纯前端过滤不重查库——
+        # 树本来就是全量建好的，77 个客户扫一遍毫秒级。
+        self._search = QLineEdit()
+        self._search.setPlaceholderText("搜客户或单号…")
+        self._search.setClearButtonEnabled(True)
+        self._search.textChanged.connect(self._apply_filter)
+        self._col.addWidget(self._search)
 
         self._tree = QTreeWidget()
         self._tree.setHeaderHidden(True)
@@ -143,6 +152,30 @@ class IndexPanel(QFrame):
                 node.addChild(sub)
             self._tree.addTopLevelItem(node)
         self._tree.collapseAll()
+        if self._search.text().strip():
+            self._apply_filter(self._search.text())
+
+    def _apply_filter(self, text: str) -> None:
+        """按关键词过滤树。子节点命中时父节点连带显示并展开；清空恢复全部折叠。"""
+        keyword = (text or "").strip()
+        for i in range(self._tree.topLevelItemCount()):
+            node = self._tree.topLevelItem(i)
+            if not keyword:
+                node.setHidden(False)
+                node.setExpanded(False)
+                for j in range(node.childCount()):
+                    node.child(j).setHidden(False)
+                continue
+            self_hit = keyword in node.text(0)
+            child_hit = False
+            for j in range(node.childCount()):
+                child = node.child(j)
+                hit = keyword in child.text(0)
+                # 父节点自己命中时孩子全显示；否则只显示命中的孩子
+                child.setHidden(not (hit or self_hit))
+                child_hit = child_hit or hit
+            node.setHidden(not (self_hit or child_hit))
+            node.setExpanded(self_hit or child_hit)
 
     def _on_tree_click(self, item: QTreeWidgetItem, _column: int) -> None:
         target = item.data(0, Qt.ItemDataRole.UserRole)

@@ -1,0 +1,260 @@
+"""Excel 页：打开 xlsx/xls → 表格编辑 → 保存（自动备份原件）（v0.4 第 7 条）。
+
+用户原话：「通篇没有看到 excel 格式的操作界面，这个应用应该可以直连 excel，
+然后用 ai 做 excel 的编辑」。2026-08-30 拍板走应用内编辑页（COM 直连要现场装了
+Office/WPS 才验得了，留作后续）。
+
+口径（与 bll/excel/session.py 一体）：
+- 保存前恒备份原件（`原名.时间戳.bak.xlsx`），改错了有得回；
+- 老 .xls 只能看，改就提示另存 xlsx；.xlsm 直接拒收（写回丢宏）；
+- 「问 AI 改这份表」只把带路径的话**填进对话输入框**，发不发由人（人在环）；
+  AI 真正动手时走 excel_set_cells 工具 → 确认卡片原值回显（铁律 2）。
+- 有未保存改动时换表/换文件要确认，不静默丢。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
+
+from activity._base import PageActivity
+from ui.styles.loader import (
+    apply_message_box_style,
+    mark_table,
+    set_btn_role,
+    wire_button_cursors,
+)
+
+
+def _col_letter(index: int) -> str:
+    """1 → A, 27 → AA（Excel 习惯的列标）。"""
+    out = ""
+    while index > 0:
+        index, rem = divmod(index - 1, 26)
+        out = chr(ord("A") + rem) + out
+    return out
+
+
+class ExcelActivity(PageActivity):
+    page_key = "excel"
+    theme_key = "order"
+    page_title = "Excel 编辑"
+
+    def _build(self) -> None:
+        self._path = ""
+        self._editable = False
+        #: 未保存的改动 {(行, 列): 新值}（行列从 1 起）
+        self._dirty: dict[tuple[int, int], object] = {}
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(10)
+
+        head = QHBoxLayout()
+        title = QLabel(self.page_title)
+        title.setProperty("class", "pageTitle")
+        head.addWidget(title)
+        head.addStretch()
+        open_btn = QPushButton("打开表格文件")
+        set_btn_role(open_btn, "primary")
+        open_btn.clicked.connect(self._pick_file)
+        head.addWidget(open_btn)
+        self._sheet_box = QComboBox()
+        self._sheet_box.currentIndexChanged.connect(self._on_sheet_changed)
+        head.addWidget(self._sheet_box)
+        self._save_btn = QPushButton("保存")
+        set_btn_role(self._save_btn, "ghost")
+        self._save_btn.setEnabled(False)
+        self._save_btn.setToolTip("保存前会自动把原件备份成 .bak 文件")
+        self._save_btn.clicked.connect(self._save)
+        head.addWidget(self._save_btn)
+        ask_btn = QPushButton("问 AI 改这份表")
+        set_btn_role(ask_btn, "muted")
+        ask_btn.setToolTip("把文件路径填进对话，告诉 AI 要改什么；"
+                           "它改之前会弹确认卡片给你过目")
+        ask_btn.clicked.connect(self._ask_ai_edit)
+        head.addWidget(ask_btn)
+        layout.addLayout(head)
+
+        self._table = QTableWidget(0, 0)
+        self._table.setAlternatingRowColors(True)
+        self._table.itemChanged.connect(self._on_cell_edited)
+        mark_table(self._table)
+        from ui.widgets.table_menu import install_row_menu
+
+        menu = install_row_menu(
+            self._table, kind="excel_row", label="表格行",
+            row_getter=lambda i: {"index": i, "path": self._path} if self._path else None,
+            on_result=lambda t: self._hint.setText(t))
+        menu.ask_ai.connect(self.ask_ai)
+        layout.addWidget(self._table, stretch=1)
+
+        self._hint = QLabel(
+            "打开一份 .xlsx 就能直接改格子；改完点「保存」，原件会先备份。"
+            "也可以点「问 AI 改这份表」让 AI 来动手——它改之前会弹卡片给你确认。")
+        self._hint.setProperty("class", "infoText")
+        self._hint.setWordWrap(True)
+        layout.addWidget(self._hint)
+        wire_button_cursors(self)
+        self.setAcceptDrops(True)
+
+    # ------------------------------------------------------------ 拖放与打开
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            event.acceptProposedAction()
+            self.open_path(paths[0])
+
+    def _pick_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "打开表格文件", "",
+            "Excel 表格 (*.xlsx *.xls);;所有文件 (*)")
+        if path:
+            self.open_path(path)
+
+    def open_path(self, path: str) -> None:
+        if not self._confirm_discard():
+            return
+        from bll.excel.session import inspect_book
+
+        info, said = inspect_book(path)
+        if info is None:
+            self._hint.setText(said)
+            return
+        self._path = info["path"]
+        self._editable = bool(info["editable"])
+        self._dirty = {}
+        self._sheet_box.blockSignals(True)
+        self._sheet_box.clear()
+        for name in info["sheets"]:
+            self._sheet_box.addItem(name)
+        self._sheet_box.blockSignals(False)
+        self._load_sheet(info["sheets"][0])
+        if not self._editable:
+            self._hint.setText(info["why_readonly"])
+
+    def _on_sheet_changed(self) -> None:
+        if not self._path or self._sheet_box.currentIndex() < 0:
+            return
+        if not self._confirm_discard():
+            return
+        self._load_sheet(self._sheet_box.currentText())
+
+    def _load_sheet(self, sheet: str) -> None:
+        from bll.excel.session import read_sheet
+
+        data, said = read_sheet(self._path, sheet)
+        if data is None:
+            self._hint.setText(said)
+            return
+        rows = data["rows"]
+        n_rows = max(len(rows), 1)
+        n_cols = max((len(r) for r in rows), default=1)
+        self._table.blockSignals(True)
+        try:
+            self._table.setRowCount(n_rows)
+            self._table.setColumnCount(n_cols)
+            self._table.setHorizontalHeaderLabels(
+                [_col_letter(c + 1) for c in range(n_cols)])
+            for r, row in enumerate(rows):
+                for c in range(n_cols):
+                    value = row[c] if c < len(row) else ""
+                    item = QTableWidgetItem("" if value is None else str(value))
+                    if not self._editable:
+                        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    self._table.setItem(r, c, item)
+            self._table.resizeColumnsToContents()
+        finally:
+            self._table.blockSignals(False)
+        self._dirty = {}
+        self._sync_save_btn()
+        name = Path(self._path).name
+        note = data.get("truncated") or ""
+        self._hint.setText(f"已打开 {name} 的「{sheet}」。{note}".strip())
+
+    # ------------------------------------------------------------ 编辑与保存
+
+    def _on_cell_edited(self, item: QTableWidgetItem) -> None:
+        if not self._editable:
+            return
+        self._dirty[(item.row() + 1, item.column() + 1)] = item.text()
+        self._sync_save_btn()
+
+    def _sync_save_btn(self) -> None:
+        n = len(self._dirty)
+        self._save_btn.setEnabled(self._editable and n > 0)
+        self._save_btn.setText(f"保存（{n} 处改动）" if n else "保存")
+
+    def _save(self) -> None:
+        from bll.excel.session import MAX_CELLS_PER_WRITE, set_cells
+
+        if not self._dirty:
+            return
+        sheet = self._sheet_box.currentText()
+        items = sorted(self._dirty.items())
+        # 分批写（session 有单批上限）；每批都备份，最坏也只是多几个备份文件
+        total_ok = 0
+        for i in range(0, len(items), MAX_CELLS_PER_WRITE):
+            batch = [{"cell": f"{_col_letter(col)}{row}", "value": value}
+                     for (row, col), value in items[i:i + MAX_CELLS_PER_WRITE]]
+            ok, said = set_cells(self._path, sheet, batch)
+            if not ok:
+                self._hint.setText(said)
+                return
+            total_ok += len(batch)
+        self._dirty = {}
+        self._sync_save_btn()
+        self._hint.setText(f"已保存 {total_ok} 处改动。原件改动前的备份在同目录的"
+                           " .bak 文件里。")
+
+    def _confirm_discard(self) -> bool:
+        """有未保存改动时问一声，不静默丢。"""
+        if not self._dirty:
+            return True
+        box = QMessageBox(self)
+        box.setWindowTitle("有未保存的改动")
+        box.setText(f"当前表里还有 {len(self._dirty)} 处改动没保存，"
+                    "换走的话这些改动就丢了。")
+        box.setStandardButtons(QMessageBox.StandardButton.Cancel
+                               | QMessageBox.StandardButton.Discard)
+        box.button(QMessageBox.StandardButton.Discard).setText("不保存，继续")
+        box.button(QMessageBox.StandardButton.Cancel).setText("先回去")
+        apply_message_box_style(box)
+        return box.exec() == QMessageBox.StandardButton.Discard
+
+    def _ask_ai_edit(self) -> None:
+        if not self._path:
+            self._hint.setText("先打开一份表格，再让 AI 改。")
+            return
+        self.ask_ai.emit(f"帮我改这份表:{self._path}\n要改的是:")
+
+    # ------------------------------------------------------------ 生命周期
+
+    def apply_params(self, params: dict) -> str:
+        path = str(params.get("path") or "").strip()
+        if path:
+            self.open_path(path)
+            return self._hint.text() or f"已尝试打开 {path}。"
+        if self._path:
+            return f"已打开 Excel 编辑页，当前文件:{Path(self._path).name}。"
+        return "已打开 Excel 编辑页。拖一份 .xlsx 进来，或点「打开表格文件」。"
+
+    def refresh(self) -> None:
+        """无自动刷新——正在编辑的表被外部改了不该悄悄重载，会冲掉未保存改动。"""

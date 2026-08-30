@@ -139,6 +139,37 @@ def _run_check(conn: sqlite3.Connection, args: dict) -> str:
     return f"{said}（本次核对记录编号 {run_id}）"
 
 
+def _excel_read(conn: sqlite3.Connection, args: dict) -> str:
+    """读一份 Excel 的内容（只读）。AI 编辑表格前先用这个看清现状。"""
+    from bll.excel.session import read_sheet
+
+    data, said = read_sheet(str(args.get("path") or ""),
+                            str(args.get("sheet") or ""),
+                            max_rows=min(int(args.get("max_rows") or 100), 300))
+    if data is None:
+        return said
+    out = {"sheet": data["sheet"], "rows": data["rows"]}
+    if data["truncated"]:
+        out["note"] = data["truncated"]
+    if not data["editable"]:
+        out["readonly"] = data["why_readonly"]
+    return _dump(out)
+
+
+def _excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:
+    """改 Excel 单元格（**写操作**：readonly=False 先弹确认卡片，参数原值回显）。
+
+    真正的逻辑在 `bll/excel/session.set_cells`——界面上的「保存」走同一个函数：
+    先备份原件再写、坏地址整批拒绝、一次上限 20 格。
+    """
+    from bll.excel.session import set_cells
+
+    _ok, said = set_cells(str(args.get("path") or ""),
+                          str(args.get("sheet") or ""),
+                          args.get("cells") if isinstance(args.get("cells"), list) else [])
+    return said
+
+
 def _read_hint_propose(conn: sqlite3.Connection, args: dict, ctx: "ToolContext") -> str:
     """AI 读图时见到没见过的图层/颜色/前缀,提议一条读图认知（pending,过确认卡片）。"""
     from bll.readhints.library import add_hint
@@ -361,8 +392,8 @@ def _kb_search(conn: sqlite3.Connection, args: dict) -> str:
 
 #: kb_add 可绑定的页面（与 activity/ui_actions.KNOWN_PAGES 保持一致，测试锁定；
 #: 不含 chat——对话常驻左侧，绑它没有意义）
-_ACTION_PAGES = ("orders", "format", "check", "dwg", "pricing", "dict", "kb",
-                 "settings", "about")
+_ACTION_PAGES = ("orders", "format", "check", "dwg", "pricing", "deliver",
+                 "excel", "dict", "kb", "settings", "about")
 
 
 def _kb_add(conn: sqlite3.Connection, args: dict) -> str:
@@ -549,6 +580,25 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("get_check_report", "取最近一次信息核对的结果（规则/发现/级别）",
              _p({"limit": {"type": "integer", "description": "最多返回发现条数，默认 30"}}),
              _get_check_report, True),
+    ToolSpec("excel_read",
+             "读一份 Excel 表格的内容（xlsx/xls）。用户让你看或改某份表时，"
+             "先用这个把现状读出来",
+             _p({"path": {"type": "string", "description": "文件完整路径"},
+                 "sheet": {"type": "string", "description": "工作表名，空=第一张"},
+                 "max_rows": {"type": "integer"}}, ["path"]),
+             _excel_read, True),
+    ToolSpec("excel_set_cells",
+             "改一份 xlsx 的若干单元格并保存（保存前自动备份原件）。"
+             "一次最多 20 格；单元格地址写 D5 这种格式；值以 = 开头就是写公式。"
+             "写操作，需用户确认",
+             _p({"path": {"type": "string", "description": "文件完整路径"},
+                 "sheet": {"type": "string", "description": "工作表名，空=第一张"},
+                 "cells": {"type": "array", "description": "要改的格",
+                           "items": {"type": "object", "properties": {
+                               "cell": {"type": "string"},
+                               "value": {}}, "required": ["cell"]}}},
+                ["path", "cells"]),
+             _excel_set_cells, False),
     ToolSpec("read_hint_propose",
              "记一条「读图认知」：图纸里的图层名/颜色号/文字前缀是什么意思"
              "（如「!ZN3-玻璃幕墙-4 是玻璃轮廓层」）。记成待确认,在格式页的"
@@ -661,7 +711,9 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("open_page", "切换到某个界面（对话/订单/核对/图纸/词典/记录/设置/关于）",
              _p({"page": {"type": "string",
                           "description": "页面：chat 对话 / orders 订单 / format 格式 /"
-                                         " check 核对 / dwg 图纸 / dict 词典与话术库 /"
+                                         " check 核对 / dwg 图纸 / pricing 报价 /"
+                                         " deliver 交付 / excel Excel 编辑 /"
+                                         " dict 词典与话术库 /"
                                          " kb 记录库 / settings 设置 / about 关于"}},
                 ["page"]),
              _ui_only, True, surface="ui", ui_action="open_page"),

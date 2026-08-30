@@ -225,9 +225,12 @@ def test_stage_page_identity_is_never_overwritten(tmp_path) -> None:
 
 
 def test_shared_page_prefers_current_stage(tmp_path) -> None:
-    """接单与交付共用订单页时，认当前该做的那一步，不认顺序上的头一个。
+    """一页只属一个阶段时按各自的页点亮；共用消歧机制保留给未来的共用者。
 
-    （报价阶段 2026-08-28 有了自己的页，不再参与这个共用。）
+    历史：接单与交付曾共用订单页，本测试当年锁的是「共用时认当前该做的那一步」。
+    2026-08-30 交付有了自己的页（v0.4 第 5 条分家），共用场景消失——
+    现在锁的是分家后的直接映射：orders 只亮接单、deliver 亮交付。
+    `set_active_page` 里的消歧逻辑保留（哪天再出现共用页仍然要对）。
     """
     conn = db_mod.connect(str(tmp_path / "t.db"))
     conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT1','冠鲁')")
@@ -249,5 +252,8 @@ def test_shared_page_prefers_current_stage(tmp_path) -> None:
     bar = StageBar()
     bar.set_states(states)
     bar.set_active_page("orders")
+    checked = [k for k, b in bar._buttons.items() if b.isChecked()]  # noqa: SLF001
+    assert checked == ["intake"], checked
+    bar.set_active_page("deliver")
     checked = [k for k, b in bar._buttons.items() if b.isChecked()]  # noqa: SLF001
     assert checked == ["deliver"], checked
