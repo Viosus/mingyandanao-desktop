@@ -1,7 +1,0 @@
-{
-  "permissions": {
-    "allow": [
-      "Bash(.venv/Scripts/python.exe -m pytest tests/test_publish_web.py tests/test_version.py tests/test_packaging.py -q)"
-    ]
-  }
-}

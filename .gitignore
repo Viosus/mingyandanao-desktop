@@ -26,3 +26,7 @@ samples/
 # IDE
 .idea/
 .vscode/
+
+# Claude Code 本机授权记录（每台机器自己的，不进库）
+.claude/settings.json
+.claude/settings.local.json
