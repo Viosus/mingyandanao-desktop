@@ -1,42 +1,183 @@
 # -*- coding: utf-8 -*-
-"""把刚出炉的安装包发布到「网页取包目录」（v0.4.1 收尾，2026-08-30 用户问
-「网页上下载是最新版吗」——答案是链路里根本没有发布这一环，这里补上）。
+"""把刚出炉的安装包发布出去：本地取包目录 + 云服务器网页下载（两路各自可配可跳）。
+
+v0.4.1 收尾（2026-08-30）补的本地目录发布；2026-08-31 用户拍板「和明言大脑
+一样开放网页下载」，加了云端一路——同一台阿里云 ECS，照明言大脑的路子：
+**免登录下载页 + 恒定下载链接**（明言大脑是 FastAPI 动态页 + APK 原地覆盖；
+ERPF 没有服务端进程，用 nginx 静态目录 + 发布时现生成的 index.html，效果一样）。
 
 用法：`build_installer.bat` 出完安装包后自动调用；也可手动跑。
 
-发布目录在 `config/paths.yaml` 的 `release_dir` 里配（现场填网页服务器
-取包的那个共享目录/本地目录）。**没配就如实说并跳过**——不猜路径、
-不往任何没被指定的地方拷文件。
+配置都在 `config/paths.yaml`（模板见 paths.example.yaml）：
+- `release_dir`  —— 本地/共享盘取包目录，留空跳过；
+- `web_release:` —— ssh_target / remote_dir / public_url 三项全填才上传，
+  任一留空**如实说并跳过**——不猜地址、不往任何没被指定的地方传文件。
 
-发布动作：
-1. 找 `dist_installer/` 里**当前版本号**的安装包（版本取 bll/version.py——
-   拷错版本比不拷更糟）；
-2. 复制成两份：带版本号的原名 + 恒定名 `ERPF-Setup-latest.exe`
-   （网页上挂恒定名链接就永远指向最新版，不用每次改网页）；
-3. 旁边写 `ERPF-最新版本.txt`（版本号 + 发布时间 + 文件校验值），
-   谁都能一眼核对网页上是不是最新。
+云端发布动作：
+1. 生成静态下载页 index.html（版本号/大小/SHA-256/发布时间都烤在页里，
+   工控绿黑、纯文字，与应用一个风格）；
+2. scp 传 带版本号的安装包 + ERPF-最新版本.txt + index.html 到 remote_dir
+   （73MB 只传一次，恒定名 ERPF-Setup-latest.exe 由服务器端 cp 复制出来）；
+3. 服务器上 chmod 保证 nginx（www-data）读得到。
+
+nginx 侧的 location /erpf/ 是一次性配好的（见 docs/装机与部署.md 6.0）。
 """
 
 from __future__ import annotations
 
 import hashlib
 import shutil
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+MANIFEST_NAME = "ERPF-最新版本.txt"
+LATEST_NAME = "ERPF-Setup-latest.exe"
+
+
+def build_manifest(version: str, setup_name: str, sha: str, now: datetime) -> str:
+    """版本清单正文（本地目录与云端放的是同一份）。"""
+    return (
+        f"版本：{version}\n"
+        f"发布时间：{now:%Y-%m-%d %H:%M:%S}\n"
+        f"文件：{setup_name}（{LATEST_NAME} 是同一份）\n"
+        f"SHA-256：{sha}\n"
+    )
+
+
+def build_download_page(version: str, setup_name: str, size_bytes: int,
+                        sha: str, now: datetime) -> str:
+    """静态下载页。纯文字、工控绿黑，禁 emoji/图形记号（产品线约定同样管网页）。
+
+    所有事实（版本/大小/SHA-256/时间）在发布时烤进页面——没有服务端进程，
+    页面永远和旁边的安装包同一次发布产出，不会互相说不上话。
+    """
+    mb = size_bytes / 1048576
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>明之言ERPF系统 下载</title>
+<style>
+  body {{ background: #05070c; color: #e8edf4; margin: 0;
+         font-family: "Microsoft YaHei", "PingFang SC", sans-serif; }}
+  .wrap {{ max-width: 640px; margin: 0 auto; padding: 48px 24px; }}
+  h1 {{ font-size: 22px; font-weight: 600; margin: 0 0 4px; }}
+  .sub {{ color: #8b95a5; font-size: 13px; margin-bottom: 32px; }}
+  .card {{ background: #0e131d; border: 1px solid #1c2534;
+           border-radius: 3px; padding: 24px; }}
+  .ver {{ font-size: 16px; margin-bottom: 16px; }}
+  .btn {{ display: block; text-align: center; background: #27c06b;
+          color: #05070c; text-decoration: none; font-weight: 600;
+          padding: 12px 0; border-radius: 2px; margin: 20px 0 8px; }}
+  .btn:hover {{ background: #2fd97b; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+  td {{ padding: 6px 0; vertical-align: top; }}
+  td:first-child {{ color: #8b95a5; width: 88px; white-space: nowrap; }}
+  .sha {{ word-break: break-all; font-family: Consolas, monospace;
+          font-size: 12px; color: #b7c0cd; }}
+  .note {{ color: #8b95a5; font-size: 13px; line-height: 1.8;
+           margin-top: 28px; }}
+  a {{ color: #53b2cf; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>明之言ERPF系统</h1>
+  <div class="sub">钢化玻璃厂订单核对与 AI 交互桌面应用（Windows）</div>
+  <div class="card">
+    <div class="ver">当前版本 {version}</div>
+    <table>
+      <tr><td>发布时间</td><td>{now:%Y-%m-%d %H:%M}</td></tr>
+      <tr><td>安装包大小</td><td>{mb:.1f} MB</td></tr>
+      <tr><td>SHA-256</td><td class="sha">{sha}</td></tr>
+    </table>
+    <a class="btn" href="{LATEST_NAME}">下载安装包（{version}）</a>
+    <table>
+      <tr><td>带版本号包</td><td><a href="{quote(setup_name)}">{setup_name}</a></td></tr>
+      <tr><td>版本清单</td><td><a href="{quote(MANIFEST_NAME)}">{MANIFEST_NAME}</a></td></tr>
+    </table>
+  </div>
+  <div class="note">
+    升级说明：直接运行新安装包覆盖安装即可，不用先卸载；
+    数据与本机配置全部保留。下载后可用清单里的 SHA-256 核对文件完整性。
+  </div>
+</div>
+</body>
+</html>
+"""
+
+
+def _publish_local(release_dir: str, setup: Path, manifest: str) -> int:
+    target = Path(release_dir)
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(setup, target / setup.name)
+        shutil.copy2(setup, target / LATEST_NAME)
+        (target / MANIFEST_NAME).write_text(manifest, encoding="utf-8")
+    except OSError as exc:
+        print(f"[发布] 本地取包目录发布失败（{exc}），请检查 {target}。")
+        return 1
+    print(f"[发布] 已发布 {setup.name}（{setup.stat().st_size / 1048576:.1f} MB）到 {target}")
+    return 0
+
+
+def _ssh_base(cfg: dict) -> list[str]:
+    base = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
+    key = str(cfg.get("ssh_key") or "").strip()
+    if key:
+        base += ["-i", str(Path(key).expanduser())]
+    return base
+
+
+def _publish_web(cfg: dict, setup: Path, manifest: str, page: str) -> int:
+    target, remote = str(cfg["ssh_target"]), str(cfg["remote_dir"]).rstrip("/")
+    opts = _ssh_base(cfg)
+    staging = setup.parent
+    (staging / MANIFEST_NAME).write_text(manifest, encoding="utf-8")
+    (staging / "index.html").write_text(page, encoding="utf-8")
+
+    steps = [
+        (["ssh", *opts, target, f"mkdir -p {remote}"], "建远端目录"),
+        (["scp", *opts, str(setup), str(staging / MANIFEST_NAME),
+          str(staging / "index.html"), f"{target}:{remote}/"], "上传安装包与下载页"),
+        (["ssh", *opts, target,
+          f"cd {remote} && cp -f {setup.name} {LATEST_NAME}"
+          f" && chmod 644 * && chmod 755 ."], "服务器上落恒定名"),
+    ]
+    for cmd, said in steps:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout or "").strip().splitlines()
+            print(f"[发布] 云端发布在「{said}」这步失败：{err[-1] if err else '无输出'}")
+            print("[发布] 网页上仍是旧版本，请排查后重跑本脚本。")
+            return 1
+    url = str(cfg.get("public_url") or "").strip()
+    print(f"[发布] 云端已更新：{setup.name} 已上传，{LATEST_NAME} 已指向它。")
+    if url:
+        print(f"[发布] 下载页：{url}")
+    return 0
 
 
 def main() -> int:
     from bll.config import load_paths_config
     from bll.version import VERSION
 
-    release_dir = str((load_paths_config() or {}).get("release_dir") or "").strip()
-    if not release_dir:
-        print("[发布] 没有配置发布目录（config/paths.yaml 的 release_dir），跳过发布。")
-        print("[发布] 要让网页取包目录自动拿到新版，把那个目录填进去再重跑本脚本。")
+    cfg = load_paths_config() or {}
+    release_dir = str(cfg.get("release_dir") or "").strip()
+    web = cfg.get("web_release") or {}
+    web_ready = all(str(web.get(k) or "").strip()
+                    for k in ("ssh_target", "remote_dir"))
+
+    if not release_dir and not web_ready:
+        print("[发布] 没有配置发布目标（config/paths.yaml 的 release_dir 或 web_release），跳过发布。")
+        print("[发布] 填好其中任意一路再重跑本脚本，网页/取包目录就会自动拿到新版。")
         return 0
 
     setup = ROOT / "dist_installer" / f"ERPF-Setup-{VERSION}.exe"
@@ -45,30 +186,22 @@ def main() -> int:
         print("[发布] 先跑 build_installer.bat；若版本号刚改过，确认 erpf.iss 已同步。")
         return 1
 
-    target = Path(release_dir)
-    try:
-        target.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        print(f"[发布] 发布目录建不出来（{exc}），没有发布。")
-        return 1
-
+    now = datetime.now()
     sha = hashlib.sha256(setup.read_bytes()).hexdigest()
-    try:
-        shutil.copy2(setup, target / setup.name)
-        shutil.copy2(setup, target / "ERPF-Setup-latest.exe")
-        (target / "ERPF-最新版本.txt").write_text(
-            f"版本：{VERSION}\n"
-            f"发布时间：{datetime.now():%Y-%m-%d %H:%M:%S}\n"
-            f"文件：{setup.name}（ERPF-Setup-latest.exe 是同一份）\n"
-            f"SHA-256：{sha}\n",
-            encoding="utf-8")
-    except OSError as exc:
-        print(f"[发布] 拷贝失败（{exc}），发布目录里的文件可能不完整，请检查。")
-        return 1
+    manifest = build_manifest(VERSION, setup.name, sha, now)
 
-    print(f"[发布] 已发布 {setup.name}（{setup.stat().st_size / 1048576:.1f} MB）到 {target}")
-    print(f"[发布] 网页挂 ERPF-Setup-latest.exe 这个恒定名即可，永远指向最新版。")
-    return 0
+    rc = 0
+    if release_dir:
+        rc |= _publish_local(release_dir, setup, manifest)
+    else:
+        print("[发布] 本地取包目录（release_dir）未配置，跳过这一路。")
+    if web_ready:
+        page = build_download_page(VERSION, setup.name,
+                                   setup.stat().st_size, sha, now)
+        rc |= _publish_web(web, setup, manifest, page)
+    else:
+        print("[发布] 云服务器（web_release）未配置，跳过这一路。")
+    return rc
 
 
 if __name__ == "__main__":

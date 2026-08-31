@@ -21,3 +21,14 @@ skills_root: ""
 # 和一张 ERPF-最新版本.txt（版本号+时间+SHA-256，一眼核对新旧）。
 # 留空 = 不发布（出包后停在 dist_installer/，人工拷）。
 release_dir: ""
+
+# 云服务器网页下载（2026-08-31 起，与明言大脑同一台阿里云 ECS、同一套路子：
+# 免登录下载页 + 恒定下载链接）。三项都填了才会上传；任一留空 = 跳过云端发布。
+# build_installer.bat 出完包自动：生成静态下载页 index.html →
+# scp 传 安装包 + 版本清单 + 下载页 到 remote_dir → 服务器上复制一份恒定名。
+# nginx 侧的静态位置（location /erpf/）是一次性配好的，见 docs/装机与部署.md。
+web_release:
+  ssh_target: ""      # TODO(plant) 例：root@106.15.230.133
+  remote_dir: ""      # TODO(plant) 例：/opt/erpf/dist
+  public_url: ""      # TODO(plant) 例：http://106.15.230.133/erpf/（打印给人核对用）
+  ssh_key: ""         # SSH 私钥路径，留空 = 用 ssh 默认身份文件
