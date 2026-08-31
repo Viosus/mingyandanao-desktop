@@ -14,3 +14,10 @@ export_root: ""
 # skill 文件的生成目录。留空 = 用默认的 <data_root>/skills
 # 这里放的是按业务步骤分的 md（库是真值源，md 是产物，见 bll/skills/）
 skills_root: ""
+
+# 安装包的发布目录（网页取包的那个共享目录/本地目录）。
+# build_installer.bat 出完包会把 ERPF-Setup-x.y.z.exe 拷过去，
+# 并额外放一份恒定名 ERPF-Setup-latest.exe（网页挂这个名字就永远是最新版）
+# 和一张 ERPF-最新版本.txt（版本号+时间+SHA-256，一眼核对新旧）。
+# 留空 = 不发布（出包后停在 dist_installer/，人工拷）。
+release_dir: ""

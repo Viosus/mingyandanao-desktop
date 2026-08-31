@@ -109,10 +109,16 @@ if errorlevel 1 (
   exit /b 1
 )
 
+rem ── 发布到网页取包目录（config/paths.yaml 的 release_dir，没配会如实跳过）──
+echo.
+echo [3/3] 发布到网页取包目录 ...
+".venv\Scripts\python.exe" "tools\publish_release.py"
+
 echo.
 echo ============================================================
 echo  完成。安装包在：dist_installer\ERPF-Setup-*.exe
-echo  （版本号写在 installer\erpf.iss 顶部的 #define AppVersion，改那里即可）
+echo  （版本号在 bll\version.py 与 installer\erpf.iss，两处必须一致，
+echo    tests\test_version.py 盯着；发布目录在 config\paths.yaml 的 release_dir）
 echo  装机步骤见：docs\装机与部署.md
 echo ============================================================
 pause
