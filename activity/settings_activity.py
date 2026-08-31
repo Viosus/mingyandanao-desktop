@@ -574,7 +574,57 @@ class SettingsActivity(PageActivity):
         note.setProperty("class", "infoText")
         note.setWordWrap(True)
         grid.addWidget(note, 90, 0, 1, 2)
+
+        # 连接模型服务（2026-08-31 拍板：所有人同一套百炼/DeepSeek 账号，
+        # 密钥集中在公司云服务器，登录公司账号即自动拉取——安装包里不带密钥）。
+        # 行号 >= 90：_refresh_model 的 _fill_grid(skip_after=89) 不会清掉它们。
+        grid.addWidget(_label("连接模型服务"), 91, 0)
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(6)
+        self._provision_user = QLineEdit()
+        self._provision_user.setPlaceholderText("公司账号")
+        rl.addWidget(self._provision_user, stretch=1)
+        self._provision_pass = QLineEdit()
+        self._provision_pass.setPlaceholderText("密码")
+        self._provision_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        rl.addWidget(self._provision_pass, stretch=1)
+        connect_btn = QPushButton("登录并连接")
+        set_btn_role(connect_btn, "primary")
+        connect_btn.clicked.connect(self._do_connect_model)
+        rl.addWidget(connect_btn)
+        grid.addWidget(row, 91, 1)
+        self._provision_hint = QLabel(
+            "输入公司账号密码，模型配置会从公司服务器自动取回本机，密钥不经人手。")
+        self._provision_hint.setProperty("class", "infoText")
+        self._provision_hint.setWordWrap(True)
+        grid.addWidget(self._provision_hint, 92, 0, 1, 2)
         return page
+
+    def _do_connect_model(self) -> None:
+        from bll.auth.llm_provision import connect_model_service
+
+        user = self._provision_user.text().strip()
+        password = self._provision_pass.text()
+        if not user or not password:
+            self._provision_hint.setText("请把账号和密码都填上。")
+            return
+        from PySide6.QtWidgets import QApplication
+
+        self._provision_hint.setText("正在连接公司服务器…")
+        QApplication.processEvents()
+        try:
+            ok, said = connect_model_service(user, password)
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[llm_provision] 异常: {exc!r}", file=sys.stderr, flush=True)
+            ok, said = False, "连接模型服务时出了内部错误，请重试。"
+        self._provision_pass.clear()
+        self._provision_hint.setText(said)
+        if ok:
+            self._refresh_model()
 
     def _refresh_model(self) -> None:
         from bll.config import load_llm_config

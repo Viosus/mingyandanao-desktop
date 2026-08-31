@@ -144,10 +144,12 @@ def chat(
         return _mock_result(messages, stream_cb)
     base_url, model, api_key, timeout_s = _pick_backend(cfg, use_vision)
     if not base_url or not model:
-        raise LlmError("模型服务未配置（config/llm.yaml 的 text/vision 段），请先完成配置")
+        raise LlmError("模型服务未配置——到设置页「大模型」登录公司账号自动连接，"
+                       "或手工编辑 config/llm.yaml 的 text/vision 段")
     if not api_key or api_key.startswith("TODO"):
         which = "视觉模型（vision.api_key）" if use_vision else "文本模型（text.api_key）"
-        raise LlmError(f"{which} API key 未配置——请在 config/llm.yaml 里填写")
+        raise LlmError(f"{which} API key 未配置——到设置页「大模型」"
+                       "登录公司账号自动连接，或手工编辑 config/llm.yaml")
 
     payload: dict = {"model": model, "messages": messages, "temperature": temperature}
     if tools:

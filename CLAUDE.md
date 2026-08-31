@@ -37,6 +37,10 @@
 
 - 订单内容（含客户名/单价）**允许直发国内大模型 API**（DeepSeek/阿里 dashscope），只发当轮最小数据
   ——2026-08-26 用户拍板，留档于 `config/llm.example.yaml` 头部 ⚠ 块。仅此两家，不得扩大。
+- **模型密钥集中下发**（2026-08-31 拍板「所有人同一个百炼和 deepseek」）：正式 key 只存公司云
+  服务器私有目录，客户端登录公司账号后经 `bll/auth/llm_provision.py` 拉取落到
+  `<data_root>/config/llm.yaml`——这是 `_WRITABLE` 白名单外**唯一**的人工发起写密钥通道，
+  AI 工具够不着；客户端带两家官方 https 白名单（测试锁定，不得放宽）。安装包/git 仍然绝不带 key。
 - 数据根目录由 `config/app.yaml` 的 `data_root` 指定（专门硬盘）；库 = `<data_root>/erpf.db`，
   原始文件按订单归档到 `<data_root>/archive/`。仓库目录内不落业务数据。
 - 价格是敏感字段：提料单/分单等"下车间"视图与低权限账号一律不显示单价与金额。
