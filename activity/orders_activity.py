@@ -66,6 +66,9 @@ class OrdersActivity(PageActivity):
             on_delete=self._delete_rows, on_move=self._move_rows,
             on_result=self._hint_later)
         self._menu.ask_ai.connect(self.ask_ai)
+        # 双击一行 → 打开这张任务单所属的文件并**定位到它那一页**
+        # （v0.4.1 用户拍板：几个任务单在同一份 PDF 里，点哪个就要精准跳到哪张）
+        self._table.itemDoubleClicked.connect(self._open_row_at_page)
 
         self._bar = HintBar()
         self._bar.navigate.connect(self.navigate)      # 转给壳层去跳转
@@ -88,7 +91,7 @@ class OrdersActivity(PageActivity):
             # id 必须带出来（2026-08-29）：右键菜单要靠主键回查所属文件、
             # 批量移动也要靠它。原先只 SELECT 显示用的九列，行和库里的记录断了联系。
             rows = conn.execute(
-                "SELECT id, file_id, order_id, task_no, quality_grade, customer,"
+                "SELECT id, file_id, order_id, page_no, task_no, quality_grade, customer,"
                 " project_name, salesman, order_date, delivery_date,"
                 " total_qty, total_area_m2"
                 " FROM task_sheets ORDER BY task_no"
@@ -119,6 +122,36 @@ class OrdersActivity(PageActivity):
             self._bar.show_hint(
                 "库里还没有单据。把料单、合同或任务单导进来，才能核对与报价。",
                 action="去接单页导入", page="chat", params={"focus": "import"})
+
+    def _open_row_at_page(self, item) -> None:
+        """双击 → 打开所属文件并定位到这张任务单（page_no 就是为这个存的）。"""
+        i = item.row()
+        if not (0 <= i < len(self._rows)):
+            return
+        row = self._rows[i]
+        from bll.files_open import best_path, open_at_page
+        from bll.store import db, links
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            ref = links.resolve_file(conn, "task_sheet", row)
+        finally:
+            conn.close()
+        if not ref.ok:
+            self._hint.setText(ref.why_not or "这张任务单没有关联到文件。")
+            return
+        path, note = best_path({"src_path": ref.src_path,
+                                "archive_path": ref.archive_path})
+        if not path:
+            self._hint.setText(note or "文件已经不在了。")
+            return
+        page_no = row.get("page_no")
+        _ok, said = open_at_page(path, int(page_no) if page_no else None)
+        self._hint.setText((note + said) if note else said)
 
     # ---- 右键菜单的三个动作（用户反馈第 7 条） ----
 

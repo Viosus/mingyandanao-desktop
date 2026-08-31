@@ -155,6 +155,36 @@ def _open_via_com(p: Path) -> tuple[bool, str]:
             return False, "CAD 没有响应（可能正忙着弹对话框）。"
 
 
+def open_at_page(path: str | Path, page: int | None = None) -> tuple[bool, str]:
+    """打开一个文件并尽量**定位到第几页**（v0.4.1：一份 PDF 里放着几百张任务单，
+    双击哪张就要跳到哪张——`task_sheets.page_no` 就是为这个存的）。
+
+    只有 PDF 有「页」的概念。定位手段按序降级，每级失败都如实往下走：
+    1. Edge 的协议（`microsoft-edge:file:///…#page=N`）——Win10/11 恒有 Edge，
+       它的内置 PDF 查看器认 #page 片段。不猜默认 PDF 程序认不认页码参数，
+       直接点名一个确定认的。
+    2. Edge 打不开（协议被删/被组策略禁）→ 退回系统默认程序打开整份文件，
+       并**把页码告诉用户**让他手动翻——比假装定位了强（铁律 3）。
+    """
+    p = Path(str(path or "").strip())
+    if not p.is_file():
+        return False, f"文件已经不在了：{p}"
+    if page is None or page <= 0 or p.suffix.lower() != ".pdf":
+        return open_file(p)
+
+    uri = p.resolve().as_uri()          # 中文路径 as_uri 会正确转义（铁律 7）
+    try:
+        os.startfile(f"microsoft-edge:{uri}#page={page}")   # noqa: S606
+        return True, f"已打开 {p.name} 并定位到第 {page} 页（这张任务单所在的页）"
+    except OSError as exc:
+        _log(f"Edge 定位打开失败 {p}: {exc!r}")
+    ok, said = open_file(p)
+    if ok:
+        return True, (f"{said}。这台机器上打不开带页码定位的方式，"
+                      f"请手动翻到第 {page} 页——那就是这张任务单。")
+    return ok, said
+
+
 # ---------------------------------------------------------------- 从库里找文件
 
 def file_paths(row: dict) -> tuple[str, str]:

@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from activity.form_flow import FormFlowMixin
 from bll.ai.chat_service import ChatService, TurnState
 from bll.ai.stream import ChatResumeWorker, ChatTurnWorker
 from ui.styles.loader import (
@@ -66,7 +67,10 @@ _INPUT_MAX_H = 168        # 约 8 行，再多就滚动
 _MESSAGE_SPACING = 18     # 消息间距：Claude 的呼吸感靠这个
 
 
-class ChatActivity(PageActivity):
+class ChatActivity(FormFlowMixin, PageActivity):
+
+    #: 兜底路径下表单仍可开在会话里（测试与旧链路用）；正路是工作区的表单页
+    _FORM_WHERE = "会话"
     page_key = "chat"
     theme_key = "chat"
     page_title = "AI 对话"
@@ -116,6 +120,11 @@ class ChatActivity(PageActivity):
         #: 本轮调过的工具名（右侧功能栏显示）
         self._turn_tools: list = []
         self.setAcceptDrops(True)        # 文件可以直接拖进对话
+        # 会话历史默认收起（v0.4.1 用户拍板：不要默认开启，用「展开会话」按钮开）。
+        # 置 pinned——resize 的自动逻辑从此不碰它，开关全听按钮的。
+        self._sidebar.hide()
+        self._sidebar_pinned = True
+        self._sync_sidebar_btn()
         self.refresh_banner()
 
     # ---------------- 侧栏 ----------------
@@ -616,7 +625,12 @@ class ChatActivity(PageActivity):
         """对话页的参数入口。`form` 开表单，`focus=import` 提示怎么放文件。"""
         form = str(params.get("form") or "").strip()
         if form:
-            return self.open_form(form)
+            # v0.4.1：表单开在工作区的表单页，不占会话（用户拍板：会话优先级最高）
+            handler = getattr(self, "navigate_handler", None)
+            if callable(handler):
+                return str(handler("form", {"form": form}) or "")
+            self.navigate.emit("form", {"form": form})
+            return f"已请求在工作区打开「{form}」表单。"
         if str(params.get("focus") or "") == "import":
             self.refresh_banner()
             return ("把料单、合同直接拖进对话就能导入；"
@@ -903,112 +917,12 @@ class ChatActivity(PageActivity):
             btn = QPushButton(outcome.suggestion_label or "打开合同表单")
             set_btn_role(btn, "primary")
             btn.setMaximumWidth(360)
-            btn.clicked.connect(lambda: self.open_form("contract"))
+            btn.clicked.connect(
+                lambda: self.navigate.emit("form", {"form": "contract"}))
             self._add(btn)
         self._scroll_to_bottom()
 
     # ---------------- 可填写表单（用户反馈第 4 条）----------------
-
-    def open_form(self, form_key: str = "contract", order_id: int | None = None) -> str:
-        """在会话里直出一张可填写的表单。返回中文结果（AI 开表单时会回灌）。"""
-        from bll.forms import load_draft, load_form_spec
-        from bll.store import db
-        from ui.widgets.chat_form import FormCard
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            return f"打不开数据库：{exc}"
-        try:
-            if order_id is None:
-                row = conn.execute(
-                    "SELECT id FROM orders ORDER BY id DESC LIMIT 1").fetchone()
-                order_id = int(row["id"]) if row else None
-            spec = load_form_spec(form_key, conn=conn, order_id=order_id)
-            if spec is None:
-                return f"没有叫「{form_key}」的表单。"
-            draft, when = load_draft(conn, form_key, order_id=order_id)
-        finally:
-            conn.close()
-
-        self._drop_empty_hint()
-        card = FormCard(spec)
-        card.offer_draft(when)
-        card.saved.connect(lambda v, k=form_key, o=order_id: self._save_form_draft(k, o, v))
-        card.submitted.connect(lambda v, s=spec: self._confirm_form(s, v))
-        card.cancelled.connect(lambda c=card: c.set_result("已取消，什么都没生成。"))
-        card.load_draft_requested.connect(lambda c=card, d=draft: c.set_values(d))
-        self._add(card)
-        self._form_cards[form_key] = card
-        self._scroll_to_bottom()
-
-        blank = spec.missing_required()
-        if blank:
-            return (f"已在会话里打开「{spec.title}」表单，"
-                    f"其中 {len(blank)} 项必填还带不出来（{'、'.join(f.label for f in blank)}），"
-                    f"需要人工填。")
-        return f"已在会话里打开「{spec.title}」表单，能带的都带出来了，请核对后生成。"
-
-    def _save_form_draft(self, form_key: str, order_id, values: dict) -> None:
-        from bll.forms import save_draft
-        from bll.store import db
-
-        card = self._form_cards.get(form_key)
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            if card is not None:
-                card._problem.setText(f"草稿存不下来：{exc}")   # noqa: SLF001
-                card._problem.show()                            # noqa: SLF001
-            return
-        try:
-            save_draft(conn, form_key, values, order_id=order_id)
-        finally:
-            conn.close()
-        if card is not None:
-            card.offer_draft("刚刚")
-
-    def _confirm_form(self, spec, values: dict) -> None:
-        """**提交仍过确认闸门**：把最终值原样回显，确认才产出（铁律 2）。
-
-        表单是人填的没错，但产出的是要签出去的正式单据，值得再看一眼。
-        """
-        from ui.widgets.chat_bubbles import ConfirmCard
-
-        labels = {f.key: f.label for f in spec.all_fields()}
-        lines = [f"{labels.get(k, k)}：{v or '未提供'}" for k, v in values.items()]
-        card = ConfirmCard(f"生成{spec.title}",
-                          "确认之后会生成 Word 文件，请核对以下内容：",
-                          chr(10).join(lines))
-        card.decided.connect(lambda ok, s=spec, v=values: self._do_generate(s, v, ok))
-        self._add(card)
-        self._scroll_to_bottom()
-
-    def _do_generate(self, spec, values: dict, approved: bool) -> None:
-        card = self._form_cards.get(spec.key)
-        if not approved:
-            if card is not None:
-                card.set_result("已取消，没有生成文件。")
-            return
-        from bll.exports_docx import render_form_docx
-
-        labels = {f.key: f.label for f in spec.all_fields()}
-        try:
-            path, note = render_form_docx(
-                values, title=spec.title, template_name=spec.template, labels=labels)
-        except RuntimeError as exc:
-            if card is not None:
-                card.set_result(str(exc))
-            return
-        except OSError as exc:
-            if card is not None:
-                card.set_result(f"文件写不出去：{exc}")
-            return
-        if card is not None:
-            card.set_result(f"已生成：{path}{chr(10)}{note}")
-        self._add(NoticeLine(f"已生成{spec.title}：{path}"))
-        self.notify_stage_changed()
-        self._scroll_to_bottom()
 
     # ---------------- AI 操作界面 ----------------
 

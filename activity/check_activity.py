@@ -72,6 +72,8 @@ class CheckActivity(PageActivity):
         self._filter = ""
         self._severities: list[str] = []
         self._run_worker: _RunCheckWorker | None = None
+        #: 显示已忽略的发现（v0.4.1：右键可忽略，这个开关把它们找回来看）
+        self._show_dismissed = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -105,6 +107,11 @@ class CheckActivity(PageActivity):
         self._run_btn.setToolTip("拿库里的合同、料单、任务单重新对一遍")
         self._run_btn.clicked.connect(self.run_check)
         head.addWidget(self._run_btn)
+        self._dismissed_btn = QPushButton("看已忽略")
+        set_btn_role(self._dismissed_btn, "muted")
+        self._dismissed_btn.setToolTip("忽略过的发现不在列表里，点这里找回来看或恢复")
+        self._dismissed_btn.clicked.connect(self._toggle_dismissed)
+        head.addWidget(self._dismissed_btn)
         layout.addLayout(head)
 
         self._table = QTableWidget(0, len(_COLUMNS))
@@ -122,7 +129,8 @@ class CheckActivity(PageActivity):
         self._menu = install_row_menu(
             self._table, kind="check_finding", label="核对发现",
             row_getter=lambda i: self._rows[i] if 0 <= i < len(self._rows) else None,
-            on_ask=self._ask_about, on_result=lambda s: self._hint.setText(s))
+            on_ask=self._ask_about, on_result=lambda s: self._hint.setText(s),
+            extra=self._extend_menu)
         self._menu.ask_ai.connect(self.ask_ai)
 
         self._bar = HintBar()
@@ -184,13 +192,17 @@ class CheckActivity(PageActivity):
                 self._table.setRowCount(0)
                 self._severities = []
                 return
+            wanted = 1 if self._show_dismissed else 0
             findings = conn.execute(
                 "SELECT id, file_id, severity, rule_id, where_text, message,"
                 " expected, actual"
-                " FROM check_findings WHERE check_run_id = ?"
+                " FROM check_findings WHERE check_run_id = ? AND dismissed = ?"
                 " ORDER BY CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, id",
-                (run["id"],),
+                (run["id"], wanted),
             ).fetchall()
+            n_dismissed = conn.execute(
+                "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ?"
+                " AND dismissed = 1", (run["id"],)).fetchone()[0]
         finally:
             conn.close()
 
@@ -229,7 +241,16 @@ class CheckActivity(PageActivity):
                     item.setToolTip(f"{desc}（规则 {rid}）" if desc else f"规则 {rid}")
                 self._table.setItem(r, c, item)
         self._table.resizeColumnsToContents()
-        self._hint.setText(run["summary"] or (f"共 {len(findings)} 条发现。" if findings else "全部规则通过，无发现。"))
+        if self._show_dismissed:
+            self._hint.setText(f"这里是被忽略的 {len(findings)} 条发现——"
+                               "右键可以恢复显示。" if findings
+                               else "没有被忽略的发现。")
+        else:
+            base = run["summary"] or (f"共 {len(findings)} 条发现。" if findings
+                                      else "全部规则通过，无发现。")
+            if n_dismissed:
+                base += f"　另有 {n_dismissed} 条已忽略（点「看已忽略」查看）。"
+            self._hint.setText(base)
         self._severities = [row["severity"] for row in findings]
         if self._filter:
             self._apply_filter()
@@ -246,6 +267,50 @@ class CheckActivity(PageActivity):
         if not isinstance(inputs, dict) or not inputs:
             return "这条记录没有留下输入清单（v0.3 之前跑的）。"
         return f"这一次用的是：{describe_inputs(inputs)}"
+
+    def _toggle_dismissed(self) -> None:
+        self._show_dismissed = not self._show_dismissed
+        self._dismissed_btn.setText("回到未忽略" if self._show_dismissed else "看已忽略")
+        self.refresh()
+
+    def _extend_menu(self, menu, rows: list[dict]) -> None:
+        """右键补「忽略/恢复」（v0.4.1 用户拍板：右键错误和提醒就能有选项）。"""
+        if not rows:
+            return
+        menu.addSeparator()
+        zh = {"error": "错误", "warning": "提醒", "info": "说明"}
+        kinds = "、".join(sorted({zh.get(str(r.get("severity")), "发现")
+                                  for r in rows}))
+        if self._show_dismissed:
+            menu.addAction(f"恢复这 {len(rows)} 条的显示" if len(rows) > 1
+                           else "恢复显示",
+                           lambda: self._dismiss_rows(rows, restore=True))
+        else:
+            act = menu.addAction(f"忽略这 {len(rows)} 条{kinds}" if len(rows) > 1
+                                 else f"忽略这条{kinds}",
+                                 lambda: self._dismiss_rows(rows, restore=False))
+            act.setToolTip("忽略后重跑核对也不再列出；「看已忽略」里随时能恢复")
+
+    def _dismiss_rows(self, rows: list[dict], *, restore: bool) -> None:
+        from bll.check.dismiss import dismiss_findings, restore_findings
+        from bll.store import db
+
+        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
+        if not ids:
+            self._hint.setText("这些行没有带出主键，忽略不了。")
+            return
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            said = (restore_findings if restore else dismiss_findings)(conn, ids)
+        finally:
+            conn.close()
+        self.refresh()
+        self.notify_stage_changed()      # 角标里的错误数会变
+        self._hint.setText(said)
 
     def _ask_about(self, rows: list[dict]) -> str:
         """「问 AI」的问句：用中文规则名，别把英文 id 甩给用户看。"""

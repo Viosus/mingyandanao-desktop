@@ -46,6 +46,7 @@ from activity.deliver_activity import DeliverActivity
 from activity.dict_activity import DictActivity
 from activity.dwg_activity import DwgActivity
 from activity.excel_activity import ExcelActivity
+from activity.form_activity import FormActivity
 from activity.format_activity import FormatActivity
 from activity.kb_activity import KbActivity
 from activity.orders_activity import OrdersActivity
@@ -151,6 +152,7 @@ class MainWindow(QMainWindow):
             "pricing": PricingActivity(),
             "deliver": DeliverActivity(),
             "excel": ExcelActivity(),
+            "form": FormActivity(),
             "dict": DictActivity(),
             "kb": KbActivity(),
             "settings": SettingsActivity(),
@@ -215,13 +217,20 @@ class MainWindow(QMainWindow):
         return len(sizes) > 2 and sizes[2] > 0
 
     def show_workspace(self) -> None:
-        """把右侧工作区从「对话独占」里展开出来（启动态或收起对话后的满屏对话态）。"""
+        """展开右侧工作区。**与会话五五分**（v0.4.1 用户拍板：
+        「开启任何界面以后自动把其和会话界面五五分」）。
+
+        对话收着时不动对话（工作区独占）；索引开着就把它的宽度先刨掉再对半分。
+        """
         if self.is_workspace_open():
             return
         total = sum(self._split.sizes()) or self.width()
-        chat = self._chat_width or T.px(_CHAT_DEFAULT_W)
         mid = self._split.sizes()[1] if self.is_index_open() else 0
-        self._split.setSizes([chat, mid, max(_WORK_MIN_W, total - chat - mid)])
+        if not self.is_chat_open():
+            self._split.setSizes([0, mid, total - mid])
+            return
+        half = (total - mid) // 2
+        self._split.setSizes([half, mid, total - mid - half])
         self._stage_bar.set_chat_open(True)
 
     def _go(self, key: str, params: dict | None = None) -> str:
@@ -309,13 +318,21 @@ class MainWindow(QMainWindow):
         return bool(sizes) and sizes[0] > 0
 
     def show_chat(self, *, focus: bool = False) -> None:
-        """展开对话栏（已展开则只聚焦，不改宽度——别把用户拖好的宽度弹回去）。"""
+        """展开对话栏（已展开则只聚焦，不改宽度）。
+
+        v0.4.1 语义：**会话展开时优先级最高**——工作区没开就让对话独占全宽；
+        工作区开着就与它五五分。绝不把收起前的旧宽度（也就是「老界面」）还原
+        回来，索引更不许被顺手唤出（它只听自己的按钮）。
+        """
         if not self.is_chat_open():
             sizes = self._split.sizes()
             total = sum(sizes) or self.width()
-            w = self._chat_width or T.px(_CHAT_DEFAULT_W)
-            mid = sizes[1] if len(sizes) > 2 else 0
-            self._split.setSizes([w, mid, max(_WORK_MIN_W, total - w - mid)])
+            mid = sizes[1] if self.is_index_open() else 0
+            if not self.is_workspace_open():
+                self._split.setSizes([total - mid, mid, 0])
+            else:
+                half = (total - mid) // 2
+                self._split.setSizes([half, mid, total - mid - half])
             self._stage_bar.set_chat_open(True)
         if focus:
             # 焦点要落到输入框本身，不是容器（见 ChatActivity.focus_input）
@@ -329,14 +346,14 @@ class MainWindow(QMainWindow):
         """折叠/展开对话栏。返回展开后的状态。
 
         对话独占态（工作区宽 0）下点「收起对话」：先把工作区展开再收对话，
-        不然收完就是一整屏空白。
+        不然收完就是一整屏空白。展开走 show_chat 的 v0.4.1 语义
+        （工作区没开→对话独占；开着→五五分），**不还原收起前的旧宽度**。
         """
         if self.is_chat_open() and not self.is_workspace_open():
             self.show_workspace()
         if self.is_chat_open():
             sizes = self._split.sizes()
-            self._chat_width = sizes[0]          # 记住宽度，展开时照原样还原
-            mid = sizes[1] if len(sizes) > 2 else 0
+            mid = sizes[1] if self.is_index_open() else 0
             rest = (sum(sizes) or self.width()) - mid
             self._split.setSizes([0, mid, rest])
             open_now = False
@@ -368,9 +385,14 @@ class MainWindow(QMainWindow):
             self._stage_bar.set_index_open(False)
             return False
         w = self._index_width or T.px(_INDEX_DEFAULT_W)
-        work = max(_WORK_MIN_W, total - sizes[0] - w)
+        # 工作区保持现状：收着就继续收着（对话独占时开索引 = 从对话让出宽度），
+        # 开着就从两边按比例让
+        work = sizes[2] if sizes[2] > 0 else 0
+        chat = max(0, total - w - work) if sizes[0] > 0 else 0
+        if work > 0 and chat == 0 and sizes[0] == 0:
+            work = total - w
         self._index.show()              # 必须先 show 再 setSizes，反了 setSizes 白写
-        self._split.setSizes([sizes[0], w, work])
+        self._split.setSizes([chat, w, max(work, total - chat - w)])
         self._index.refresh()          # 展开那一刻刷新，不然显示的是建窗时的旧数据
         self._stage_bar.set_index_open(True)
         return True

@@ -205,11 +205,11 @@ def test_unknown_form_is_reported(db):
 
 
 def test_ai_can_open_the_form():
-    """AI 的 open_form 动作要能翻译成「在对话里开表单」。"""
+    """AI 的 open_form 动作落到工作区的表单页（v0.4.1：会话优先级最高，不被占）。"""
     from activity.ui_actions import resolve
 
     page, params, err = resolve("open_form", {"form": "contract"})
-    assert page == "chat" and params == {"form": "contract"} and err == ""
+    assert page == "form" and params == {"form": "contract"} and err == ""
 
     page, _, err = resolve("open_form", {"form": "报销单"})
     assert page == "" and "没有叫" in err and "contract" in err

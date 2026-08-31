@@ -203,11 +203,21 @@ def run_check_from_db(conn: sqlite3.Connection, order_id: int | None = None, *,
     run_id = save_run(conn, report, order_id=order_id, inputs=inputs)
     conn.commit()
 
-    n_err = sum(1 for f in report.findings if f.severity == "error")
-    n_warn = sum(1 for f in report.findings if f.severity == "warning")
-    n_info = len(report.findings) - n_err - n_warn
+    # 数字按**落库并套完忽略签名之后**的口径报（用户忽略过的不算进错误数，
+    # 但要如实带一句有几条被忽略了——不许当它们不存在）
+    def _n(sev: str) -> int:
+        return conn.execute(
+            "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ?"
+            " AND severity = ? AND dismissed = 0", (run_id, sev)).fetchone()[0]
+
+    n_err, n_warn, n_info = _n("error"), _n("warning"), _n("info")
+    from bll.check.dismiss import dismissed_count
+
+    n_ignored = dismissed_count(conn, run_id)
     head = (f"核对完成：{n_err} 个错误、{n_warn} 条提醒、{n_info} 条说明"
-            f"（查了 {len(report.checked_rules)} 条规则）。")
+            f"（查了 {len(report.checked_rules)} 条规则"
+            + (f"；另有 {n_ignored} 条是你之前忽略过的，没再列" if n_ignored else "")
+            + "）。")
     return run_id, f"{head}这一次用的是：{describe_inputs(inputs)}。"
 
 
@@ -220,6 +230,11 @@ def save_run(conn: sqlite3.Connection, report: CheckReport, *,
     而不是另抄一份 INSERT——两份 INSERT 迟早会漏掉新加的列。
     """
     run_id = stores.save_check_report(conn, report, order_id=order_id)
+    # 已忽略的签名自动套上（v0.4.1）：重跑核对生成的是全新的行，
+    # 不套签名的话用户忽略过的东西一重跑又全冒出来
+    from bll.check.dismiss import apply_dismissals
+
+    apply_dismissals(conn, run_id)
     if inputs is not None:
         conn.execute("UPDATE check_runs SET inputs_json = ? WHERE id = ?",
                      (json.dumps(inputs, ensure_ascii=False), run_id))

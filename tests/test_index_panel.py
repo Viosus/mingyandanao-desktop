@@ -68,7 +68,12 @@ def test_toggle_index_from_the_stage_bar(win) -> None:
 
 
 def test_four_column_combinations_do_not_squash_each_other(win) -> None:
-    """对话×索引的四种组合都要站得住，工作区永远不消失。"""
+    """对话×索引的四种组合都要站得住；**工作区开着时**不许被挤没。
+
+    v0.4.1 起启动是对话独占（工作区宽 0 合法），所以先开一页再验组合。
+    """
+    win._go("check")                                  # noqa: SLF001
+    _app.processEvents()
     combos = [(True, True), (False, True), (True, False), (False, False)]
     for chat_open, index_open in combos:
         if win.is_chat_open() != chat_open:

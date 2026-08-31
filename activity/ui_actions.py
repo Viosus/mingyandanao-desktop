@@ -27,7 +27,7 @@ from __future__ import annotations
 
 #: 合法的页面 key（与 MainWindow._pages 对齐）。不在表里的一律拒绝，不猜。
 KNOWN_PAGES = ("chat", "orders", "format", "check", "dwg", "pricing",
-               "deliver", "excel", "dict", "kb", "settings", "about")
+               "deliver", "excel", "form", "dict", "kb", "settings", "about")
 
 #: 能在会话里打开的表单（与 config/forms.yaml 的键对齐）
 KNOWN_FORMS = {"contract": "加工承揽合同"}
@@ -36,6 +36,7 @@ KNOWN_FORMS = {"contract": "加工承揽合同"}
 PAGE_TITLES = {
     "chat": "对话", "orders": "订单", "format": "格式", "check": "信息核对",
     "dwg": "图纸", "pricing": "报价", "deliver": "交付", "excel": "Excel 编辑",
+    "form": "表单",
     "dict": "词典与话术库", "kb": "记录库", "settings": "设置", "about": "关于",
 }
 
@@ -74,8 +75,8 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
         if form not in KNOWN_FORMS:
             return ("", {}, f"没有叫「{form}」的表单，目前只有："
                             + "、".join(f"{k}（{v}）" for k, v in KNOWN_FORMS.items()))
-        # 表单开在对话里，所以「页面」是 chat
-        return ("chat", {"form": form}, "")
+        # v0.4.1 起表单开在**工作区**的表单页——会话优先级最高，不被表单占用
+        return ("form", {"form": form}, "")
 
     if action == "focus_dict":
         tab = str(args.get("tab") or "").strip()

@@ -263,18 +263,26 @@ def _get_check_report(conn: sqlite3.Connection, args: dict) -> str:
         return "还没有核对记录（先在订单页导入单据并跑核对）"
     findings = _rows(conn.execute(
         "SELECT severity, rule_id, where_text, message, expected, actual"
-        " FROM check_findings WHERE check_run_id = ?"
+        " FROM check_findings WHERE check_run_id = ? AND dismissed = 0"
         " ORDER BY CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, id"
         " LIMIT ?",
         (run["id"], limit),
     ))
     total = conn.execute(
-        "SELECT COUNT(1) n FROM check_findings WHERE check_run_id = ?", (run["id"],)
-    ).fetchone()["n"]
+        "SELECT COUNT(1) n FROM check_findings WHERE check_run_id = ? AND dismissed = 0",
+        (run["id"],)).fetchone()["n"]
+    ignored = conn.execute(
+        "SELECT COUNT(1) n FROM check_findings WHERE check_run_id = ? AND dismissed = 1",
+        (run["id"],)).fetchone()["n"]
+    note_bits = []
+    if total > limit:
+        note_bits.append(f"仅列出前 {limit} 条")
+    if ignored:
+        note_bits.append(f"另有 {ignored} 条被用户忽略（不在列表里，问了再展开）")
     return _dump({
         "started_at": run["started_at"], "passed": bool(run["passed"]),
         "summary": run["summary"], "total_findings": total, "findings": findings,
-        "note": f"仅列出前 {limit} 条" if total > limit else "",
+        "note": "；".join(note_bits),
     })
 
 
@@ -393,7 +401,7 @@ def _kb_search(conn: sqlite3.Connection, args: dict) -> str:
 #: kb_add 可绑定的页面（与 activity/ui_actions.KNOWN_PAGES 保持一致，测试锁定；
 #: 不含 chat——对话常驻左侧，绑它没有意义）
 _ACTION_PAGES = ("orders", "format", "check", "dwg", "pricing", "deliver",
-                 "excel", "dict", "kb", "settings", "about")
+                 "excel", "form", "dict", "kb", "settings", "about")
 
 
 def _kb_add(conn: sqlite3.Connection, args: dict) -> str:

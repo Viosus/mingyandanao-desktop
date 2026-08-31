@@ -77,19 +77,18 @@ def test_stage_bar_can_collapse_the_chat(win) -> None:
     assert bar._chat_btn.text() == "收起对话"   # noqa: SLF001
 
 
-def test_collapsed_chat_restores_its_width(win) -> None:
-    """收起再展开，宽度照原样还原——别把用户拖好的宽度弹回默认值。
-
-    2026-08-30 起是三栏 splitter（对话|索引|工作区），setSizes 必须给三元素：
-    给两元素的话 Qt 会把第三个压成 0——900 全灌进索引栏、工作区直接消失。
+def test_collapsed_chat_reopens_fifty_fifty(win) -> None:
+    """收起再展开 = 与工作区五五分（v0.4.1 拍板），**不还原收起前的旧宽度**
+    ——还原旧宽度正是用户抱怨的「再次展开就又是老界面」。
     """
+    win._go("check")                           # noqa: SLF001
     win._split.setSizes([520, 0, 900])         # noqa: SLF001
     _app.processEvents()
-    before = win._split.sizes()[0]             # noqa: SLF001
     win.toggle_chat()
     win.toggle_chat()
     _app.processEvents()
-    assert win._split.sizes()[0] == before     # noqa: SLF001
+    chat, _mid, work = win._split.sizes()      # noqa: SLF001
+    assert abs(chat - work) <= 2, f"没有五五分:{[chat, work]}"
 
 
 def test_ai_jump_to_chat_updates_the_button(win) -> None:

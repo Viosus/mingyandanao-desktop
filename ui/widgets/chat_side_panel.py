@@ -96,19 +96,13 @@ class ChatSidePanel(QFrame):
     # ---------------------------------------------------------------- 显隐
 
     def sync_visibility(self, chat_width: int) -> bool:
-        """按对话宽度决定显不显示。返回显示与否。
-
-        **用户手动收放过就不再自动改**（`set_pinned`）——否则他点开的功能栏
-        会在下一次拖窗口时被弹回去。
+        """v0.4.1 起**不再按宽度自动展开**（用户拍板：任何栏都不自动开启，
+        全听各自的按钮）。这个方法只剩一件事：报告当前显隐，让按钮文案同步。
+        `chat_width` 参数保留是为了不改一圈调用方的签名。
         """
         if self._pinned is not None:
             return bool(self._pinned)
-        show = chat_width >= T.px(MIN_CHAT_WIDTH)
-        if show != (not self.isHidden()):
-            self.setVisible(show)
-            if show:
-                self.refresh()
-        return show
+        return not self.isHidden()
 
     def set_pinned(self, show: bool) -> None:
         """用户手动收/放。从此这根栏的显隐由他说了算，宽度不再自动覆盖。"""

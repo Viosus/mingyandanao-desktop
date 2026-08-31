@@ -43,29 +43,30 @@ def _buttons(panel) -> list[QPushButton]:
 # ---------------------------------------------------------------- 显隐
 
 def test_hidden_when_chat_is_narrow(db):
-    """**窄的时候不出现**：400px 的对话栏里塞右栏会把消息列压到没法读。"""
+    """默认隐藏，窄宽都不自动出现（v0.4.1：一切栏只听按钮）。"""
     panel = ChatSidePanel()
     assert panel.isHidden()
     assert panel.sync_visibility(400) is False
     assert panel.isHidden()
 
 
-def test_shows_when_chat_is_wide(db):
+def test_shows_only_by_hand(db):
+    """v0.4.1 起**再宽也不自动展开**——手动 set_pinned 才开，开了拖窄也不收。"""
     panel = ChatSidePanel()
-    assert panel.sync_visibility(MIN_CHAT_WIDTH + 50) is True
+    assert panel.sync_visibility(MIN_CHAT_WIDTH + 50) is False
+    assert panel.isHidden(), "对话拖宽把功能栏自动带出来了"
+    panel.set_pinned(True)
     assert not panel.isHidden()
-    # 再拖窄就收回去
-    assert panel.sync_visibility(500) is False
-    assert panel.isHidden()
+    assert panel.sync_visibility(500) is True, "手动开的不许被宽度收回去"
 
 
-def test_panel_appears_only_when_chat_page_is_wide(db):
+def test_panel_appears_only_by_button(db):
     from activity.chat_activity import ChatActivity
 
     page = ChatActivity()
-    page._sync_compact(400)                    # noqa: SLF001
-    assert page._side_panel.isHidden()         # noqa: SLF001
     page._sync_compact(MIN_CHAT_WIDTH + 100)   # noqa: SLF001
+    assert page._side_panel.isHidden()         # noqa: SLF001
+    page._toggle_side_panel()                  # noqa: SLF001
     assert not page._side_panel.isHidden()     # noqa: SLF001
 
 
@@ -73,7 +74,7 @@ def test_panel_appears_only_when_chat_page_is_wide(db):
 
 def test_empty_db_offers_to_import(db):
     panel = ChatSidePanel()
-    panel.sync_visibility(MIN_CHAT_WIDTH + 50)
+    panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
 
     captions = [b.text() for b in _buttons(panel)]
     assert "去导入单据" in captions
@@ -92,7 +93,7 @@ def test_context_shows_current_order_and_stage(db):
     conn.close()
 
     panel = ChatSidePanel()
-    panel.sync_visibility(MIN_CHAT_WIDTH + 50)
+    panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
 
     from ui.widgets.flow_label import FlowLabel
 
@@ -111,7 +112,7 @@ def test_context_jump_carries_the_order(db):
     conn.close()
 
     panel = ChatSidePanel()
-    panel.sync_visibility(MIN_CHAT_WIDTH + 50)
+    panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
     got: list[tuple] = []
     panel.navigate.connect(lambda p, q: got.append((p, q)))
     next(b for b in _buttons(panel) if b.text() == "看这一单的台账").click()
@@ -134,7 +135,7 @@ def test_actions_come_from_kb_entries(db):
     conn.close()
 
     panel = ChatSidePanel()
-    panel.sync_visibility(MIN_CHAT_WIDTH + 50)
+    panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
     captions = [b.text() for b in _buttons(panel)]
     assert "看最近的核对结果" in captions
     assert "统计本月任务单" in captions
@@ -154,7 +155,7 @@ def test_actions_come_from_kb_entries(db):
 
 def test_no_actions_points_at_the_kb(db):
     panel = ChatSidePanel()
-    panel.sync_visibility(MIN_CHAT_WIDTH + 50)
+    panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
     from ui.widgets.flow_label import FlowLabel
 
     texts = " ".join(w.text() for w in panel.findChildren(FlowLabel) if w.text())
@@ -171,7 +172,7 @@ def test_broken_action_json_does_not_crash(db):
     conn.close()
 
     panel = ChatSidePanel()
-    panel.sync_visibility(MIN_CHAT_WIDTH + 50)
+    panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
     assert "坏条目" in [b.text() for b in _buttons(panel)]   # 退化成「问 AI」，不崩
 
 
@@ -179,7 +180,7 @@ def test_broken_action_json_does_not_crash(db):
 
 def test_tools_list_updates(db):
     panel = ChatSidePanel()
-    panel.sync_visibility(MIN_CHAT_WIDTH + 50)
+    panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
     from ui.widgets.flow_label import FlowLabel
 
     panel.set_tools([])
@@ -195,6 +196,6 @@ def test_chat_records_tools_for_the_panel(db):
     from activity.chat_activity import ChatActivity
 
     page = ChatActivity()
-    page._sync_compact(MIN_CHAT_WIDTH + 100)      # noqa: SLF001
+    page._toggle_side_panel()                     # noqa: SLF001 - 手动展开
     page._on_tool_call({"name": "db_stats", "arguments": "{}"})   # noqa: SLF001
     assert "db_stats" in page._turn_tools          # noqa: SLF001

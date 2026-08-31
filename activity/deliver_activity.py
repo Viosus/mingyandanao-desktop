@@ -83,9 +83,9 @@ class DeliverActivity(PageActivity):
         bar.addWidget(sheets)
         self._contract_btn = QPushButton("生成合同文书")
         set_btn_role(self._contract_btn, "ghost")
-        self._contract_btn.setToolTip("在对话里打开合同表单，预填后确认生成 Word")
+        self._contract_btn.setToolTip("在工作区打开合同表单，预填后确认生成 Word")
         self._contract_btn.clicked.connect(
-            lambda: self.go("chat", {"form": "contract"}))
+            lambda: self.go("form", {"form": "contract"}))
         bar.addWidget(self._contract_btn)
         bar.addStretch()
         layout.addLayout(bar)

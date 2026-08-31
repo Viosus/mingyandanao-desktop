@@ -226,21 +226,40 @@ def _stage_check(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         st.next_hint = "跑一次核对"
         return st
 
+    # 已忽略的不算数（v0.4.1 用户右键忽略过的），但 detail 里如实带一句
     errors = _count(
         conn,
-        "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ? AND severity = 'error'",
+        "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ?"
+        " AND severity = 'error' AND dismissed = 0",
         (run["id"],))
     warnings = _count(
         conn,
-        "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ? AND severity = 'warning'",
+        "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ?"
+        " AND severity = 'warning' AND dismissed = 0",
         (run["id"],))
+    ignored = _count(
+        conn,
+        "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ? AND dismissed = 1",
+        (run["id"],))
+    ignored_note = f"（另有 {ignored} 条已忽略）" if ignored else ""
 
     if errors:
         st.state = "blocked"
         st.badge = f"{errors} 个错误"
-        st.detail = f"最近一次核对有 {errors} 个错误、{warnings} 条提醒，先处理错误再往下走。"
+        st.detail = (f"最近一次核对有 {errors} 个错误、{warnings} 条提醒，"
+                     f"先处理错误再往下走。{ignored_note}")
         st.next_hint = "看看错在哪"
         st.params = {"focus": "errors"}
+        return st
+
+    if not run["passed"] and ignored:
+        # 核对时有错误（所以 passed=0），但后来被用户逐条忽略掉了——
+        # 忽略的意思就是「判过了，不算事」，不再挡推进；但要如实说明白。
+        st.state = "done"
+        st.badge = "已人工放行"
+        st.detail = (f"最近一次核对的错误已被你忽略（共 {ignored} 条，"
+                     "在核对页「看已忽略」里能找回）；提醒还有 "
+                     f"{warnings} 条。")
         return st
 
     if not run["passed"]:

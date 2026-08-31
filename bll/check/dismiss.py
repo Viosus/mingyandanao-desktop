@@ -1,0 +1,78 @@
+"""核对发现的「忽略」（用户反馈 v0.4.1：右键错误和提醒就能有忽略选项）。
+
+场景：有些发现是已知的、判过「不算事」的——比如客户单据本来就这么写、
+现场已经口头确认过的复尺。每次核对都顶在列表最上面，真正的新问题反而被淹掉。
+
+口径：
+
+1. **忽略不是删除**：`check_findings.dismissed` 置 1，行还在库里、随时可恢复；
+   核对页有「看已忽略」开关，忽略的东西看得见查得到（铁律 3——不许把问题藏没）。
+2. **忽略要跨核对生效**：重跑核对会生成全新的 findings 行，光标记旧行的话
+   一重跑又全冒出来。所以忽略同时登记一条**签名**（rule_id + where_text）进
+   `check_dismissals`；`save_check_report` 落库时对着签名表把新行自动标掉。
+3. 被忽略的发现**不算进**阶段角标、流水线的错误闸门与 AI 的核对报告主列表
+   ——但三处都要如实带一句「另有 N 条已忽略」，不许当它们不存在。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+_SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "说明"}
+
+
+def dismiss_findings(conn: sqlite3.Connection, ids: list[int]) -> str:
+    """忽略若干条发现（按行 id），并登记签名让忽略跨核对生效。"""
+    if not ids:
+        return "没有选中任何发现。"
+    rows = conn.execute(
+        f"SELECT id, rule_id, where_text, severity FROM check_findings"
+        f" WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+    if not rows:
+        return "选中的发现已经不在了。"
+    for r in rows:
+        conn.execute("UPDATE check_findings SET dismissed = 1 WHERE id = ?", (r["id"],))
+        conn.execute(
+            "INSERT INTO check_dismissals(rule_id, where_text)"
+            " SELECT ?, ? WHERE NOT EXISTS("
+            "   SELECT 1 FROM check_dismissals WHERE rule_id = ? AND where_text = ?)",
+            (r["rule_id"], r["where_text"], r["rule_id"], r["where_text"]))
+    conn.commit()
+    kinds = sorted({_SEVERITY_ZH.get(r["severity"], r["severity"]) for r in rows})
+    return (f"已忽略 {len(rows)} 条{'、'.join(kinds)}。"
+            "以后重跑核对它们也不再列出来；「看已忽略」里随时能找回。")
+
+
+def restore_findings(conn: sqlite3.Connection, ids: list[int]) -> str:
+    """取消忽略：行恢复显示，签名同步撤销（否则下次重跑又被自动标掉）。"""
+    if not ids:
+        return "没有选中任何发现。"
+    rows = conn.execute(
+        f"SELECT id, rule_id, where_text FROM check_findings"
+        f" WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+    for r in rows:
+        conn.execute("UPDATE check_findings SET dismissed = 0 WHERE id = ?", (r["id"],))
+        conn.execute("DELETE FROM check_dismissals WHERE rule_id = ? AND where_text = ?",
+                     (r["rule_id"], r["where_text"]))
+    conn.commit()
+    return f"已恢复 {len(rows)} 条发现的显示（同样的发现下次核对也会正常列出）。"
+
+
+def apply_dismissals(conn: sqlite3.Connection, run_id: int) -> int:
+    """按签名表把一次新核对里的发现自动标为已忽略。返回标了几条。
+
+    `save_check_report` 落库后调——没有这一步，重跑核对时忽略等于白做。
+    """
+    cur = conn.execute(
+        "UPDATE check_findings SET dismissed = 1"
+        " WHERE check_run_id = ? AND dismissed = 0 AND EXISTS("
+        "   SELECT 1 FROM check_dismissals d"
+        "   WHERE d.rule_id = check_findings.rule_id"
+        "     AND d.where_text = check_findings.where_text)", (run_id,))
+    return int(cur.rowcount or 0)
+
+
+def dismissed_count(conn: sqlite3.Connection, run_id: int) -> int:
+    return int(conn.execute(
+        "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ? AND dismissed = 1",
+        (run_id,)).fetchone()[0])

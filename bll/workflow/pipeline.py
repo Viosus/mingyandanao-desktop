@@ -53,7 +53,7 @@ def after_import(conn: sqlite3.Connection,
 
     n_err = conn.execute(
         "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ?"
-        " AND severity = 'error'", (run_id,)).fetchone()[0]
+        " AND severity = 'error' AND dismissed = 0", (run_id,)).fetchone()[0]
     if n_err:
         out.steps.append(f"核对有 {n_err} 个错误，流水线停在这里"
                          "——先在核对页处理完错误，再让我往下走报价。")

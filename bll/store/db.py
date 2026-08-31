@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     expected TEXT NOT NULL DEFAULT '',
     actual TEXT NOT NULL DEFAULT '',
     where_text TEXT NOT NULL DEFAULT '',
+    dismissed INTEGER NOT NULL DEFAULT 0,
     file_id INTEGER,
     source_kind TEXT NOT NULL DEFAULT '',
     source_ref TEXT NOT NULL DEFAULT ''
@@ -418,6 +419,14 @@ CREATE TABLE IF NOT EXISTS {name} (
 # 与 normalize_dict 同构：变体 → 含义。真实客户图纸有 28 个自选图层名
 # （`!ZN3-玻璃幕墙-4`、`@ZN-型材编号（非打印层）`），那就是绘图室的私有约定，
 # 只能靠这张表一条条教给系统。识别时把 confirmed 的条目拼进视觉提示词。
+_CHECK_DISMISSALS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_id TEXT NOT NULL DEFAULT '',
+    where_text TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+)
+"""
 _READ_HINTS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -456,6 +465,7 @@ _TABLES: dict[str, str] = {
     "task_sheets": _TASK_SHEETS_TABLE_SQL,
     "task_lines": _TASK_LINES_TABLE_SQL,
     "check_runs": _CHECK_RUNS_TABLE_SQL,
+    "check_dismissals": _CHECK_DISMISSALS_TABLE_SQL,
     "check_findings": _CHECK_FINDINGS_TABLE_SQL,
     "remark_templates": _REMARK_TEMPLATES_TABLE_SQL,
     "normalize_dict": _NORMALIZE_DICT_TABLE_SQL,
@@ -546,6 +556,10 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "file_id": "INTEGER",
         "source_kind": "TEXT NOT NULL DEFAULT ''",
         "source_ref": "TEXT NOT NULL DEFAULT ''",
+        # v0.4.1：右键「忽略错误/忽略提醒」。忽略不是删除，行还在、可恢复；
+        # 跨核对的持久化靠 check_dismissals 签名表。**别再另开一段**——
+        # dict 重键会静默覆盖，这个坑 2026-08-30 踩过一次（迁移悄悄失效）。
+        "dismissed": "INTEGER NOT NULL DEFAULT 0",
     },
     "check_runs": {
         # 这次核对读了哪些文件（用户不只是不知道触发了什么规则，也不知道读了什么）
