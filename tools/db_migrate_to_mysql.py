@@ -1,0 +1,228 @@
+"""把 ERPF 的表建到公司数据库（RDS MySQL）、核对结构、从本机 SQLite 迁数据（2026-09-05 共库）。
+
+定位
+    ERPF 的应用账号 erpf_app 只有 DML；建表 / 补列 / 建索引由管理员拿本脚本打印出来的
+    语句在 RDS 上执行。迁数据用的是 db.yaml 里的应用账号（只需 INSERT）。
+    全程中文人话；**不打印任何口令**（db.yaml 里的口令只用来连，不回显）。
+
+用法
+    python tools/db_migrate_to_mysql.py --print-ddl [--prefix erpf_]
+        打印 27 张表的建表语句 + 索引语句（MySQL 8.0.13+），管理员账号在 RDS 上执行。
+    python tools/db_migrate_to_mysql.py --print-grants [--user erpf_app] [--host %] [--db jxqchrm2026]
+        打印建专用账号与授权的语句：erpf_* 逐表 DML，若依 5 张表只读。
+    python tools/db_migrate_to_mysql.py --check
+        读 <数据盘>/config/db.yaml 连上去核对：缺表 / 缺列 / 缺索引逐条打印可执行语句。
+    python tools/db_migrate_to_mysql.py --migrate [--sqlite D:/明之言ERPF系统_data/erpf.db] [--yes]
+        把本机 SQLite 的数据灌进 RDS 的 erpf_* 表（**目标必须全空**，保留原 id，500 行一提交），
+        结束逐表比对行数。
+
+退出码：0 成功 / 1 参数或校验没通过 / 2 连不上数据库
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+#: ERPF 只读的若依表（docs/锦绣前程综合管理系统_结构说明.md 第八节）
+RUOYI_READ_TABLES = (
+    "tb_hrmcrm_customer", "tb_hrmpdteam_order", "tb_api_erp_bupian",
+    "tb_hrmcrm_follow_up", "tb_hrmcrm_attachment",
+)
+BATCH = 500
+
+
+def _say(text: str) -> None:
+    print(text, flush=True)
+
+
+def _load_db_cfg() -> dict:
+    from bll.config import _load_yaml
+
+    cfg = dict(_load_yaml("db") or {})
+    cfg["engine"] = "mysql"
+    return cfg
+
+
+def _connect(cfg: dict, prefix: str | None = None):
+    from bll.store import db, dbapi
+
+    if prefix:
+        cfg = dict(cfg, table_prefix=prefix)
+    try:
+        return dbapi.connect_mysql(cfg, tables=tuple(db._TABLES), verify=None)  # noqa: SLF001
+    except dbapi.DbUnavailable as exc:
+        _say(str(exc))
+        sys.exit(2)
+
+
+# ---------------------------------------------------------------- --print-ddl / --print-grants
+
+def print_ddl(prefix: str) -> None:
+    from bll.store import db
+
+    schema = db.mysql_schema(prefix)
+    _say(f"-- ERPF 建表语句（{len(schema['tables'])} 张表，前缀 {prefix}；MySQL 8.0.13+）")
+    for _name, ddl in schema["tables"]:
+        _say(ddl + ";")
+    _say("")
+    _say(f"-- 索引（{len(schema['indexes'])} 条；已存在的会报 1061，可忽略）")
+    for _idx, _table, sql in schema["indexes"]:
+        _say(sql + ";")
+
+
+def print_grants(user: str, host: str, database: str, prefix: str) -> None:
+    from bll.store import db
+
+    _say(f"-- 专用账号（口令自己定，与 /opt/erpf/private/db.yaml 里的一致；不要用 root）")
+    _say(f"CREATE USER '{user}'@'{host}' IDENTIFIED BY '<口令>' REQUIRE SSL;")
+    _say(f"-- ERPF 自己的表：只给 DML（建表 / 补列由管理员执行 --print-ddl 的输出）")
+    for name in db._TABLES:  # noqa: SLF001
+        _say(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {database}.{prefix}{name} TO '{user}'@'{host}';")
+    _say("-- 若依的表：只读，且只给 ERPF 真会读的这几张（写回是第 2 期，另拍板另授权）")
+    for name in RUOYI_READ_TABLES:
+        _say(f"GRANT SELECT ON {database}.{name} TO '{user}'@'{host}';")
+    _say("FLUSH PRIVILEGES;")
+
+
+# ---------------------------------------------------------------- --check
+
+def check(cfg: dict) -> int:
+    from bll.store import db, dbapi
+
+    conn = _connect(cfg)
+    prefix = conn.prefix
+    schema = db.mysql_schema(prefix)
+    try:
+        existing = {str(r[0]) for r in conn.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")}
+        have_cols = {(str(r[0]), str(r[1])) for r in conn.execute(
+            "SELECT table_name, column_name FROM information_schema.columns"
+            " WHERE table_schema = DATABASE()")}
+        have_idx = {(str(r[0]), str(r[1])) for r in conn.execute(
+            "SELECT table_name, index_name FROM information_schema.statistics"
+            " WHERE table_schema = DATABASE()")}
+    finally:
+        conn.close()
+
+    missing_tables, missing_cols, missing_idx = [], [], []
+    for name, ddl in schema["tables"]:
+        full = prefix + name
+        if full not in existing:
+            missing_tables.append(ddl + ";")
+            continue
+        for col, sqlite_def in dbapi.parse_columns(db._TABLES[name].format(name=name)):  # noqa: SLF001
+            if (full, col) not in have_cols:
+                mysql_def = dbapi.mysql_column_ddl(name, col, sqlite_def,
+                                                   column_types=db._MYSQL_COLUMN_TYPES)  # noqa: SLF001
+                missing_cols.append(f"ALTER TABLE {full} ADD COLUMN {mysql_def};")
+    for idx_name, table, sql in schema["indexes"]:
+        if prefix + table in existing and (prefix + table, idx_name) not in have_idx:
+            missing_idx.append(sql + ";")
+
+    if not (missing_tables or missing_cols or missing_idx):
+        _say(f"公司数据库里 ERPF 的 {len(schema['tables'])} 张表、列、索引都齐了。")
+        return 0
+    _say(f"缺 {len(missing_tables)} 张表、{len(missing_cols)} 列、{len(missing_idx)} 个索引。"
+         "请管理员在 RDS 上执行下面的语句：")
+    for sql in missing_tables + missing_cols + missing_idx:
+        _say(sql)
+    return 1
+
+
+# ---------------------------------------------------------------- --migrate
+
+def migrate(cfg: dict, sqlite_path: Path | None, assume_yes: bool) -> int:
+    from bll.store import db
+
+    src_path = sqlite_path or db.default_db_path()
+    if not src_path.is_file():
+        _say(f"找不到本机库：{src_path}")
+        return 1
+    src = db.connect(src_path)                 # sqlite；connect 会把老库补齐列
+    dst = _connect(cfg)
+    try:
+        # 目标必须全空：不做 id 重映射，混着灌会把两边的关联搞乱
+        non_empty = []
+        for name in db._TABLES:  # noqa: SLF001
+            n = int(dst.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0])
+            if n:
+                non_empty.append(f"{name}（{n} 行）")
+        if non_empty:
+            _say("公司数据库里这些 ERPF 表已经有数据，不能再灌：" + "、".join(non_empty))
+            _say("要重灌请管理员先清空 erpf_* 表（TRUNCATE）。")
+            return 1
+        totals = {name: int(src.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0])
+                  for name in db._TABLES}  # noqa: SLF001
+        _say(f"准备把 {src_path} 的 {sum(totals.values())} 行灌进 {dst.host} 的 {dst.database}（前缀 {dst.prefix}）。")
+        if not assume_yes:
+            answer = input("确认开始？输入 yes 继续：").strip().lower()
+            if answer != "yes":
+                _say("已取消，什么都没动。")
+                return 1
+        for name, total in totals.items():
+            if not total:
+                continue
+            cur = src.execute(f"SELECT * FROM {name}")
+            cols = [d[0] for d in cur.description]
+            holes = ",".join("?" * len(cols))
+            sql = f"INSERT INTO {name}({', '.join(cols)}) VALUES({holes})"
+            done = 0
+            while True:
+                rows = cur.fetchmany(BATCH)
+                if not rows:
+                    break
+                dst.executemany(sql, [tuple(r) for r in rows])
+                dst.commit()
+                done += len(rows)
+            _say(f"  {name}：{done}/{total}")
+        mismatch = []
+        for name, total in totals.items():
+            got = int(dst.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0])
+            if got != total:
+                mismatch.append(f"{name} 本机 {total} 行、公司库 {got} 行")
+        if mismatch:
+            _say("行数对不上：" + "；".join(mismatch))
+            return 1
+        _say("迁完了，逐表行数一致。本机 erpf.db 没有动，可以留作备份。")
+        return 0
+    finally:
+        src.close()
+        dst.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--print-ddl", action="store_true")
+    p.add_argument("--print-grants", action="store_true")
+    p.add_argument("--check", action="store_true")
+    p.add_argument("--migrate", action="store_true")
+    p.add_argument("--prefix", default="erpf_")
+    p.add_argument("--user", default="erpf_app")
+    p.add_argument("--host", default="%")
+    p.add_argument("--db", default="jxqchrm2026")
+    p.add_argument("--sqlite", default="")
+    p.add_argument("--yes", action="store_true")
+    args = p.parse_args(argv)
+
+    if args.print_ddl:
+        print_ddl(args.prefix)
+        return 0
+    if args.print_grants:
+        print_grants(args.user, args.host, args.db, args.prefix)
+        return 0
+    if args.check:
+        return check(_load_db_cfg())
+    if args.migrate:
+        return migrate(_load_db_cfg(), Path(args.sqlite) if args.sqlite else None, args.yes)
+    p.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

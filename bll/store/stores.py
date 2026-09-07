@@ -11,6 +11,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+from bll.store import dbapi
 from schemas.order import (
     CheckFinding,
     CheckReport,
@@ -94,11 +95,48 @@ def register_file(
     return int(cur.lastrowid)
 
 
+def register_url_file(
+    conn: sqlite3.Connection,
+    url: str,
+    *,
+    kind: str = "url",
+    doc_kind: str = "drawing",
+    order_id: int | None = None,
+    customer: str = "",
+) -> int:
+    """登记一份**云端**文件（综合管理系统里的图纸 URL，2026-09-05 共库）。
+
+    sha256 取 URL 本身（文件还没下载，内容哈希要等 bll/erp_link/drawings.ensure_local 落地后
+    才有）；(sha256, src_path) 幂等。已登记过的行只补空着的 order_id / customer，不覆盖。
+    """
+    url = str(url or "").strip()
+    if not url:
+        raise ValueError("URL 不能为空")
+    sha = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    row = conn.execute(
+        "SELECT id, order_id, customer FROM files WHERE sha256 = ? AND src_path = ?", (sha, url)
+    ).fetchone()
+    if row is not None:
+        fid = int(row["id"])
+        if order_id is not None and row["order_id"] is None:
+            conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (order_id, fid))
+        if customer and not str(row["customer"] or "").strip():
+            conn.execute("UPDATE files SET customer = ? WHERE id = ?", (customer, fid))
+        return fid
+    cur = conn.execute(
+        "INSERT INTO files(order_id, sha256, src_path, archive_path, kind, parse_status,"
+        " parsed_json, doc_kind, customer) VALUES(?,?,?,?,?,?,?,?,?)",
+        (order_id, sha, url, "", kind, "registered", "{}", doc_kind, customer or ""),
+    )
+    return int(cur.lastrowid)
+
+
 def register_export(
     conn: sqlite3.Connection,
     path: str | Path,
     *,
     order_id: int | None = None,
+    doc_kind: str = "export",
 ) -> int | None:
     """把一份**导出产物**登记进文件档案。登记不动摇导出本身：出错返回 None。
 
@@ -106,9 +144,12 @@ def register_export(
     是 0 条，而导出目录里躺着一堆文件——于是交付阶段的完成判定
     （`bll/workflow/stages._stage_deliver` 查的就是这个 doc_kind）**永远不会 done**。
 
-    两条口径：
+    三条口径：
     - `kind` 恒为 "export"，**不带格式后缀**：图纸阶段用 `kind LIKE '%dxf%'`
       找图纸文件，叫 export_dxf 会把导出的编号图误认成客户图纸；
+    - `doc_kind` 缺省 "export" = 给车间/客户的交付物，交付阶段数的就是它。
+      接单页的「导出订单」（台账清单）传 "ledger"——那不是交付物，
+      不能让导一份台账就把交付阶段标成做完（2026-09-04）；
     - 登记失败只进日志不抛——文件已经写到磁盘上了，导出就是成功的，
       不能因为记账失败把成功说成失败。
     """
@@ -120,11 +161,11 @@ def register_export(
         except OSError:
             mtime, size = None, None
         conn.execute(
-            "UPDATE files SET doc_kind = 'export', mtime = ?, size_bytes = ?"
-            " WHERE id = ?", (mtime, size, fid))
+            "UPDATE files SET doc_kind = ?, mtime = ?, size_bytes = ?"
+            " WHERE id = ?", (doc_kind or "export", mtime, size, fid))
         conn.commit()
         return fid
-    except (sqlite3.Error, OSError) as exc:
+    except (*dbapi.Error, OSError) as exc:
         import sys
 
         print(f"[export] 登记导出文件失败 {path}: {exc!r}", file=sys.stderr, flush=True)

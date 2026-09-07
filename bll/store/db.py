@@ -9,6 +9,12 @@
 
 库文件位置：`<data_root>/erpf.db`（data_root 见 config/app.yaml；仓库内不落业务数据）。
 pending_ops 为多机预留（M4 落地重放；建表先行，客户端代码日后不重写）。
+
+共库（2026-09-05）：`connect()` 按 config 的 `database.engine` 分流——sqlite 照旧；mysql 走
+bll/store/dbapi.connect_mysql（同一份 DDL 模板加 `erpf_` 前缀建在 RDS 上，翻译规则见 dbapi 文件头）。
+MySQL 上应用账号只有 DML：建表交给 tools/db_migrate_to_mysql.py，运行时只 `verify_schema` 核对。
+`_MYSQL_COLUMN_TYPES` 是被索引的 TEXT 列在 MySQL 侧的长度（索引不能建在无长度的 TEXT 上）；
+新加索引若碰到 TEXT 列，这张表必须跟着补一行，tests/test_dbapi.py 锁着。
 """
 
 from __future__ import annotations
@@ -16,7 +22,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from bll.config import load_app_config
+from bll.config import load_app_config, load_db_config
 
 _ORDERS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
@@ -30,6 +36,9 @@ CREATE TABLE IF NOT EXISTS {name} (
     order_date TEXT NOT NULL DEFAULT '',
     delivery_date TEXT NOT NULL DEFAULT '',
     gate_flags_json TEXT NOT NULL DEFAULT '[]',
+    external_order_no TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'erpf',
+    external_ref TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 )
@@ -51,6 +60,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     mtime REAL,
     size_bytes INTEGER,
     review_status TEXT NOT NULL DEFAULT '',
+    customer TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 )
 """
@@ -225,6 +235,28 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
+# 客户沟通记录（2026-09-04 接单页「客户工作台」第三页签）。
+# 与 chat_sessions/chat_turns（AI 对话）是两码事：这里是**客户与业务员之间**的聊天，
+# 来源是微信电脑版导出的 txt 或约定格式的 CSV（bll/store/chat_records.py 导入）。
+# customer 存客户名文本，口径同 orders.customer；customer_id 对得上客户档案时才填。
+# source_ref = 导入文件 sha256 前 16 位 + 序号，唯一索引保证同一份文件导两次不重复。
+_CHAT_MESSAGES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER,
+    order_id INTEGER,
+    customer TEXT NOT NULL DEFAULT '',
+    sender TEXT NOT NULL DEFAULT '',
+    message_type TEXT NOT NULL DEFAULT 'text',
+    content TEXT NOT NULL DEFAULT '',
+    attachment_path TEXT NOT NULL DEFAULT '',
+    sent_at TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    source_ref TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+)
+"""
+
 _KB_ENTRIES_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -258,6 +290,25 @@ CREATE TABLE IF NOT EXISTS {name} (
     short_name TEXT NOT NULL DEFAULT '',
     aliases_json TEXT NOT NULL DEFAULT '[]',
     note TEXT NOT NULL DEFAULT '',
+    crm_customer_id INTEGER,
+    customer_no TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    grade TEXT NOT NULL DEFAULT '',
+    region TEXT NOT NULL DEFAULT '',
+    province TEXT NOT NULL DEFAULT '',
+    city TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    contact TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    mobile TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    tax_no TEXT NOT NULL DEFAULT '',
+    bank TEXT NOT NULL DEFAULT '',
+    bank_account TEXT NOT NULL DEFAULT '',
+    salesman TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    profile_json TEXT NOT NULL DEFAULT '{{}}',
+    updated_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 )
 """
@@ -471,6 +522,7 @@ _TABLES: dict[str, str] = {
     "normalize_dict": _NORMALIZE_DICT_TABLE_SQL,
     "chat_sessions": _CHAT_SESSIONS_TABLE_SQL,
     "chat_turns": _CHAT_TURNS_TABLE_SQL,
+    "chat_messages": _CHAT_MESSAGES_TABLE_SQL,
     "kb_entries": _KB_ENTRIES_TABLE_SQL,
     "pending_ops": _PENDING_OPS_TABLE_SQL,
 }
@@ -483,15 +535,27 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_tlines_sheet ON task_lines(task_sheet_id)",
     "CREATE INDEX IF NOT EXISTS idx_tsheets_taskno ON task_sheets(task_no)",
     "CREATE INDEX IF NOT EXISTS idx_tsheets_order ON task_sheets(order_id)",
+    # 订单页筛选栏（bll/store/order_filter.py 的条件列）：= 与范围查询直接受益，
+    # 排序也走得上；LIKE '%x%' 虽走不了索引，但库量小、主要防现场数据涨起来后
+    # 每次筛选全表扫（2026-08-31 订单页加筛选栏时一起补）。
+    "CREATE INDEX IF NOT EXISTS idx_tsheets_customer ON task_sheets(customer)",
+    "CREATE INDEX IF NOT EXISTS idx_tsheets_salesman ON task_sheets(salesman)",
+    "CREATE INDEX IF NOT EXISTS idx_tsheets_orderdate ON task_sheets(order_date)",
+    "CREATE INDEX IF NOT EXISTS idx_tsheets_project ON task_sheets(project_name)",
+    "CREATE INDEX IF NOT EXISTS idx_tsheets_grade ON task_sheets(quality_grade)",
     "CREATE INDEX IF NOT EXISTS idx_findings_run ON check_findings(check_run_id)",
     "CREATE INDEX IF NOT EXISTS idx_norm_variant ON normalize_dict(dict_type, variant)",
     "CREATE INDEX IF NOT EXISTS idx_turns_session ON chat_turns(session_id)",
     # 客户维度：原先 orders.customer 无索引、全库无 GROUP BY customer
     "CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer)",
+    # 单号：find_order / generate_order_no / 外部单号采用都按它查（2026-09-05）
+    "CREATE INDEX IF NOT EXISTS idx_orders_contract ON orders(contract_no)",
     "CREATE INDEX IF NOT EXISTS idx_mlists_order ON material_lists(order_id)",
     "CREATE INDEX IF NOT EXISTS idx_contracts_order ON contracts(order_id)",
     "CREATE INDEX IF NOT EXISTS idx_checkruns_order ON check_runs(order_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_name ON customers(name)",
+    # ERP 客户编号：导入客户资料表按它幂等（2026-09-05）
+    "CREATE INDEX IF NOT EXISTS idx_customers_no ON customers(customer_no)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_sources_root ON data_sources(root_path)",
     "CREATE INDEX IF NOT EXISTS idx_files_source ON files(source_id)",
     # 增量扫描靠 (路径, 修改时间, 大小) 判变——共享盘上大文件算 sha256 很慢
@@ -509,6 +573,13 @@ _INDEXES = (
     # 右栏快捷动作原先是全表扫
     "CREATE INDEX IF NOT EXISTS idx_kb_kind ON kb_entries(kind, status, sort_order)",
     "CREATE INDEX IF NOT EXISTS idx_findings_file ON check_findings(file_id)",
+    # 客户工作台（2026-09-04）：按客户取沟通记录 / 文件；导入去重靠 source_ref 唯一
+    "CREATE INDEX IF NOT EXISTS idx_chatmsg_customer ON chat_messages(customer, sent_at)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_chatmsg_ref ON chat_messages(source_ref)"
+    " WHERE source_ref <> ''",
+    "CREATE INDEX IF NOT EXISTS idx_files_customer ON files(customer)",
+    # 单号维度（用户第 3 条：概况/订单/图纸/聊天都绑单号、一起筛）
+    "CREATE INDEX IF NOT EXISTS idx_chatmsg_order ON chat_messages(order_id)",
 )
 
 # 建表之后要补的列：{表名: {列名: 列定义}}。
@@ -521,6 +592,13 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "mtime": "REAL",                                      # 增量扫描用
         "size_bytes": "INTEGER",
         "review_status": "TEXT NOT NULL DEFAULT ''",          # 识别件的人工复核状态
+        # 2026-09-04 客户工作台：接单页选着某客户导入的文件挂到该客户名下
+        # （图纸/扫描件只登记档案、没有订单可挂时，靠这一列才能在客户的
+        # 「图纸与合同」页签里找到它）。口径同 orders.customer，存客户名文本。
+        "customer": "TEXT NOT NULL DEFAULT ''",
+        # 2026-09-06 所有文件上云：这份文件在 OSS 里的对象键（内容寻址，见 bll/store/oss.blob_key）。
+        # 空 = 还没上云（云存储没配 / 上传失败留待重试）。下载走 bll/store/blobs.ensure_local。
+        "oss_key": "TEXT NOT NULL DEFAULT ''",
     },
     "material_lines": {
         # 名册里 unit_price/amount 是成对的，DB 原先只落了一半
@@ -542,6 +620,39 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
     "chat_sessions": {
         # 维护模式会话：只有它能确认/修改/删除 skill
         "mode": "TEXT NOT NULL DEFAULT 'normal'",
+    },
+    "chat_messages": {
+        # 2026-09-04 用户第 3 条：沟通记录也绑单号（同天建的老表靠这里补列）
+        "order_id": "INTEGER",
+    },
+    # ── 2026-09-05 与综合管理系统共库（bll/erp_link）──
+    "orders": {
+        "external_order_no": "TEXT NOT NULL DEFAULT ''",   # 采用的 ERP（JX）单号
+        "source": "TEXT NOT NULL DEFAULT 'erpf'",          # erpf / lkd / pdteam
+        "external_ref": "TEXT NOT NULL DEFAULT ''",        # 来源表的主键，如 pdteam:3
+    },
+    "customers": {
+        "crm_customer_id": "INTEGER",                      # tb_hrmcrm_customer.customer_id
+        # 2026-09-05 用户第 4 条「录入客户信息」：ERP（LKD）客户资料表的字段落成列，
+        # 合同表单的甲方信息从这里带；全部原始字段原样存 profile_json
+        "customer_no": "TEXT NOT NULL DEFAULT ''",         # ERP 客户编号，如 01862
+        "category": "TEXT NOT NULL DEFAULT ''",            # 客户分类：散户 / 幕墙公司 / 玻璃公司
+        "grade": "TEXT NOT NULL DEFAULT ''",               # 客户等级
+        "region": "TEXT NOT NULL DEFAULT ''",              # 物流区域
+        "province": "TEXT NOT NULL DEFAULT ''",
+        "city": "TEXT NOT NULL DEFAULT ''",
+        "address": "TEXT NOT NULL DEFAULT ''",
+        "contact": "TEXT NOT NULL DEFAULT ''",             # 联系人
+        "phone": "TEXT NOT NULL DEFAULT ''",               # 联系电话
+        "mobile": "TEXT NOT NULL DEFAULT ''",              # 手机
+        "email": "TEXT NOT NULL DEFAULT ''",
+        "tax_no": "TEXT NOT NULL DEFAULT ''",              # 税号
+        "bank": "TEXT NOT NULL DEFAULT ''",                # 开户行
+        "bank_account": "TEXT NOT NULL DEFAULT ''",
+        "salesman": "TEXT NOT NULL DEFAULT ''",            # 我方销售员
+        "source": "TEXT NOT NULL DEFAULT ''",              # manual / lkd_xlsx / crm
+        "profile_json": "TEXT NOT NULL DEFAULT '{}'",
+        "updated_at": "TEXT NOT NULL DEFAULT ''",
     },
     "kb_entries": {
         "status": "TEXT NOT NULL DEFAULT 'active'",
@@ -582,15 +693,98 @@ def _ensure_columns(conn: sqlite3.Connection) -> list[str]:
     return added
 
 
+#: 被索引的 TEXT 列在 MySQL 侧的类型（MySQL 索引不能建在无长度的 TEXT 上）。
+#: 键 = "表.列"。新加索引碰到 TEXT 列必须补这里，tests/test_dbapi.py 锁着。
+_MYSQL_COLUMN_TYPES: dict[str, str] = {
+    "files.sha256": "VARCHAR(64)", "files.src_path": "VARCHAR(500)", "files.customer": "VARCHAR(200)",
+    "material_lines.glass_no": "VARCHAR(100)",
+    "task_sheets.task_no": "VARCHAR(100)", "task_sheets.customer": "VARCHAR(200)",
+    "task_sheets.salesman": "VARCHAR(100)", "task_sheets.order_date": "VARCHAR(32)",
+    "task_sheets.project_name": "VARCHAR(200)", "task_sheets.quality_grade": "VARCHAR(32)",
+    "normalize_dict.dict_type": "VARCHAR(64)", "normalize_dict.variant": "VARCHAR(200)",
+    "orders.customer": "VARCHAR(200)", "orders.contract_no": "VARCHAR(100)",
+    "customers.name": "VARCHAR(200)", "customers.customer_no": "VARCHAR(32)",
+    "data_sources.root_path": "VARCHAR(500)",
+    "form_drafts.form_key": "VARCHAR(100)",
+    "skill_entries.stage": "VARCHAR(64)", "skill_entries.status": "VARCHAR(32)",
+    "skill_entries.category": "VARCHAR(64)",
+    "read_hints.hint_type": "VARCHAR(64)", "read_hints.status": "VARCHAR(32)",
+    "kb_entries.kind": "VARCHAR(32)", "kb_entries.status": "VARCHAR(32)",
+    "chat_messages.customer": "VARCHAR(200)", "chat_messages.sent_at": "VARCHAR(32)",
+    "chat_messages.source_ref": "VARCHAR(191)",
+}
+
+
+def mysql_schema(prefix: str = "erpf_") -> dict:
+    """MySQL 侧的建表 / 建索引 / 补列语句（给 tools/db_migrate_to_mysql.py 与测试用）。
+
+    返回 {"tables": [(表名, DDL)], "indexes": [(索引名, 表名, DDL)],
+          "columns": [(表名, 列名, 列定义)]}，表名都不带前缀，DDL 里已带。
+    """
+    from bll.store import dbapi
+
+    tables = [(name, dbapi.to_mysql_ddl(name, ddl.format(name=name), prefix=prefix,
+                                        column_types=_MYSQL_COLUMN_TYPES))
+              for name, ddl in _TABLES.items()]
+    indexes = [dbapi.to_mysql_index(sql, prefix=prefix) for sql in _INDEXES]
+    columns = [(table, col, dbapi.mysql_column_ddl(table, col, ddl, column_types=_MYSQL_COLUMN_TYPES))
+               for table, cols in _ADDED_COLUMNS.items() for col, ddl in cols.items()]
+    return {"tables": tables, "indexes": indexes, "columns": columns}
+
+
+_VERIFIED: set[str] = set()
+
+
+def verify_schema(conn) -> None:
+    """MySQL 上不建表，只核对 27 张表与补列齐不齐；进程内每个库只核一次。缺什么说什么。"""
+    from bll.store import dbapi
+
+    key = f"{conn.host}/{conn.database}/{conn.prefix}"
+    if key in _VERIFIED:
+        return
+    existing = {str(r[0]) for r in conn.execute(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")}
+    missing = [n for n in _TABLES if conn.prefix + n not in existing]
+    if missing:
+        raise dbapi.DbUnavailable(
+            f"公司数据库里还没有 ERPF 的表（缺 {'、'.join(missing[:3])} 等 {len(missing)} 张）。"
+            "请管理员执行 tools/db_migrate_to_mysql.py --print-ddl 的输出后再试。")
+    have = {(str(r[0]), str(r[1])) for r in conn.execute(
+        "SELECT table_name, column_name FROM information_schema.columns"
+        " WHERE table_schema = DATABASE()")}
+    missing_cols = [f"{t}.{c}" for t, cols in _ADDED_COLUMNS.items()
+                    for c in cols if (conn.prefix + t, c) not in have]
+    if missing_cols:
+        raise dbapi.DbUnavailable(
+            f"公司数据库里 ERPF 的表缺列：{'、'.join(missing_cols[:4])}"
+            f"{' 等' if len(missing_cols) > 4 else ''}。"
+            "请管理员执行 tools/db_migrate_to_mysql.py --check 按提示补列。")
+    _VERIFIED.add(key)
+
+
 def default_db_path() -> Path:
     cfg = load_app_config()
     root = Path(str(cfg.get("data_root") or "D:/明之言ERPF系统_data"))
     return root / "erpf.db"
 
 
-def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
-    """打开（必要时创建）库并保证 schema 就绪。返回 Row 工厂连接。"""
-    path = Path(db_path) if db_path is not None else default_db_path()
+def connect(db_path: str | Path | None = None):
+    """打开库并保证 schema 就绪。
+
+    - 给了 `db_path`：永远是 SQLite（测试、工具、离线库）；
+    - 没给：按 config 的 `database.engine` 分流——sqlite 开 `<data_root>/erpf.db`；
+      mysql 连 RDS（返回 dbapi.MySqlConn，表面与 sqlite3.Connection 一致）。
+    连不上 MySQL 抛 dbapi.DbUnavailable（OSError 子类，中文）。
+    """
+    if db_path is None:
+        cfg = load_db_config()
+        if str(cfg.get("engine") or "sqlite").lower() == "mysql":
+            from bll.store import dbapi
+
+            return dbapi.connect_mysql(cfg, tables=tuple(_TABLES), verify=verify_schema)
+        path = default_db_path()
+    else:
+        path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row

@@ -91,8 +91,50 @@ def load_app_config() -> dict:
     return _load_yaml("app")
 
 
+def _db_yaml_is_real(cfg: dict) -> bool:
+    """db.yaml 是不是真配置（主机与口令都不是占位）。模板 db.example.yaml 全是 TODO。"""
+    host = str(cfg.get("host") or "").strip()
+    password = str(cfg.get("password") or "")
+    return bool(host) and not host.startswith("TODO") and bool(password) and not password.startswith("TODO")
+
+
+def load_db_config() -> dict:
+    """数据库引擎与连接参数（2026-09-05 共库）。
+
+    引擎来自 app.yaml 的 `database.engine`：
+    - `auto`（缺省）：取回过真的 db.yaml 就是 mysql，否则 sqlite；
+    - `sqlite` / `mysql`：强制。mysql 但没配置时由 db.connect 报中文错，**不静默回落**。
+    连接参数来自 db.yaml——登录公司账号后由 bll/auth/db_provision.py 落到
+    `<data_root>/config/db.yaml`（查找顺序同其它配置：用户目录 → 仓库真配置 → db.example.yaml 的占位）。
+    db.yaml 含口令，**不在 `_WRITABLE` 里**，与 llm.yaml 同一口径。
+    """
+    app = load_app_config()
+    section = app.get("database")
+    engine = (str((section or {}).get("engine") or "auto").strip().lower()
+              if isinstance(section, dict) else "auto")
+    db_cfg = _load_yaml("db") or {}
+    if engine == "auto":
+        engine = "mysql" if _db_yaml_is_real(db_cfg) else "sqlite"
+    cfg: dict = {"engine": engine}
+    if engine == "mysql":
+        cfg.update(db_cfg)
+        cfg["engine"] = "mysql"
+    return cfg
+
+
 def load_llm_config() -> dict:
     return _load_yaml("llm")
+
+
+def load_oss_config() -> dict:
+    """阿里云 OSS 对象存储配置（2026-09-06 所有业务文件上云）。
+
+    桶 / endpoint / 密钥来自 oss.yaml——过渡期可本机手工填，日后由 bll/auth/oss_provision.py
+    登录下发到 `<data_root>/config/oss.yaml`（查找顺序同其它配置）。含密钥，**不在 `_WRITABLE` 里**，
+    与 llm.yaml / db.yaml 同一口径。没配好时返回的占位配置会被 bll/store/oss 判成「未启用」，
+    文件仍只存本机 archive，不静默失败。
+    """
+    return _load_yaml("oss")
 
 
 def load_dwg_config() -> dict:

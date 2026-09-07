@@ -244,9 +244,10 @@ def enqueue(conn: sqlite3.Connection, op_type: str, payload: dict, *,
 
 def list_pending(conn: sqlite3.Connection, *, limit: int = DEFAULT_LIMIT) -> list[PendingOp]:
     """待补记操作，按入队时间升序（同刻按插入次序）——补记顺序 = 用户操作顺序。"""
+    # 同刻并列按 op_id 定序（原先用 rowid，MySQL 没有；_now() 已是微秒级，实际极少并列）
     rows = conn.execute(
         "SELECT op_id, op_type, payload_json, created_at FROM pending_ops"
-        " ORDER BY created_at, rowid LIMIT ?",
+        " ORDER BY created_at, op_id LIMIT ?",
         (int(limit),),
     ).fetchall()
     return [_row_to_op(r) for r in rows]
@@ -346,6 +347,11 @@ def _local_update_order_field(conn: sqlite3.Connection, payload: dict) -> str:
         return "参数缺失：合同号与字段名都必填"
     if fld not in LOCAL_ORDER_FIELDS:
         return f"字段「{fld}」不允许改（可改：{'、'.join(LOCAL_ORDER_FIELDS)}）"
+    from bll.store.order_ops import validate_order_field
+
+    why = validate_order_field(fld, value)      # 与 tools.py 同一套校验（2026-09-04）
+    if why:
+        return why
     row = conn.execute("SELECT id FROM orders WHERE contract_no = ?", (contract_no,)).fetchone()
     if row is None:
         return f"没有找到合同号为 {contract_no} 的订单"

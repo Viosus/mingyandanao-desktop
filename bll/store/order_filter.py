@@ -1,0 +1,251 @@
+"""订单筛选与索引模块：订单页筛选栏与 AI 任务单查询共用的**唯一 WHERE 入口**。
+
+口径（贴着数据的现实长，2026-08-29）：订单页表格里列的是**生产任务单**
+（task_sheets，380 张来自 77 个客户），「筛选订单」= 在任务单清单上按
+客户 / 任务单号 / 项目 / 业务员 / 质量等级 / 制单日期过滤。筛选永远走
+参数化 SQL，绝不把用户输入拼进 SQL 字符串（规则 > AI，铁律 1）。
+
+库侧索引在 `bll/store/db.py` 的 `_INDEXES`（task_sheets 的 customer / salesman /
+order_date / project_name / quality_grade，连 task_no 共六列），每次 connect
+幂等建好——那几行 CREATE INDEX 就是本模块作为「索引插件」的落点。
+
+本模块不持有连接、不 import ui（铁律 9）；异常只抛中文人话（铁律 6）。
+
+全局检索（2026-09-05，用户第 1 条）
+--------------------------------
+接单页的检索栏升级为**三个页签共用**的全局条件：`LedgerFilter` 是解析后的条件对象，
+`resolve_filters()` 把检索栏的原始文本解析一次（客户全名精确命中 → 展开成标准名 + 简称 +
+别名；单号文本 → LIKE 命中的 order_id 集；日期格式校验），台账、文件、沟通记录三路
+都吃它。「当前单」= 单号框**精确**等于某个 contract_no（接单页自己判，本模块只给集合）。
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from dataclasses import dataclass
+
+#: 制单日期恒为 ISO `YYYY-MM-DD`（CONVENTIONS.md 名册）。筛选用文本比较即
+#: 日期比较；格式不对直接拒绝，绝不带着错条件静默返回空表（铁律 3：缺值如实说）。
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+#: LIKE 模糊匹配的列（关键词筛选的检索面；与 AI 工具 query_task_sheets
+#: 原先的口径一致：单号/客户/项目/产品/业务员）。
+_KEYWORD_COLUMNS = ("task_no", "customer", "project_name", "product_name", "salesman")
+
+#: 各筛选条件的界面叫法（describe_filters 的人话翻译用；顺序即展示顺序）。
+_FILTER_ZH = (
+    ("customer", "客户"),
+    ("task_no", "任务单号"),
+    ("project_name", "项目"),
+    ("salesman", "业务员"),
+    ("quality_grade", "质量等级"),
+    ("date_from", "制单日期从"),
+    ("date_to", "制单日期到"),
+    ("keyword", "关键词"),
+)
+
+
+def _clean(value) -> str:
+    return str(value or "").strip()
+
+
+def build_task_sheet_where(
+    *,
+    customer: str = "",
+    task_no: str = "",
+    project_name: str = "",
+    salesman: str = "",
+    quality_grade: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    keyword: str = "",
+    customer_names: list[str] | tuple[str, ...] = (),
+    order_id: int | None = None,
+    order_ids: list[int] | tuple[int, ...] | None = None,
+) -> tuple[str, list]:
+    """拼任务单筛选的 WHERE 片段与参数。片段恒以 `WHERE 1=1` 开头，可直接
+    接在 `SELECT … FROM task_sheets` 之后。日期格式不对抛中文 ValueError。
+
+    `customer` 是筛选栏手填的**包含**匹配；`customer_names` 是客户全名精确命中后展开的
+    **精确**名单（标准名 + 简称 + 别名，2026-09-04），两者可叠加。
+    `order_id` 只看某一单；`order_ids` 是单号框 LIKE 命中的 id 集（2026-09-05），
+    **空集 = 一个都不中 → 恒假**（不是「不筛」，不能把没命中偷换成全量）。
+    """
+    conds: list[str] = []
+    params: list = []
+
+    names = [n for n in (customer_names or ()) if _clean(n)]
+    if names:
+        conds.append(f"customer IN ({','.join('?' * len(names))})")
+        params += [_clean(n) for n in names]
+
+    if order_id is not None:
+        conds.append("order_id = ?")
+        params.append(int(order_id))
+
+    if order_ids is not None:
+        ids = [int(i) for i in order_ids]
+        if ids:
+            conds.append(f"order_id IN ({','.join('?' * len(ids))})")
+            params += ids
+        else:
+            conds.append("0 = 1")
+
+    for column, value in (
+        ("customer", customer),
+        ("task_no", task_no),
+        ("project_name", project_name),
+        ("salesman", salesman),
+    ):
+        v = _clean(value)
+        if v:
+            conds.append(f"{column} LIKE ?")
+            params.append(f"%{v}%")
+
+    grade = _clean(quality_grade)
+    if grade:
+        conds.append("quality_grade = ?")
+        params.append(grade)
+
+    for column, value, op in (
+        ("order_date", date_from, ">="),
+        ("order_date", date_to, "<="),
+    ):
+        v = _clean(value)
+        if not v:
+            continue
+        if not _DATE_RE.match(v):
+            raise ValueError("制单日期格式不对，请用 YYYY-MM-DD。")
+        conds.append(f"{column} {op} ?")
+        params.append(v)
+
+    kw = _clean(keyword)
+    if kw:
+        conds.append("(" + " OR ".join(f"{c} LIKE ?" for c in _KEYWORD_COLUMNS) + ")")
+        params += [f"%{kw}%"] * len(_KEYWORD_COLUMNS)
+
+    where = "WHERE " + " AND ".join(conds) if conds else "WHERE 1=1"
+    return where, params
+
+
+def filter_task_sheets(
+    conn: sqlite3.Connection, *, limit: int = 0, **filters
+) -> list[dict]:
+    """按条件筛任务单，按任务单号排序。limit <= 0 表示不限。
+
+    返回整行 dict（含 id/file_id/order_id/page_no——订单页右键菜单与双击
+    定位靠它们，筛选后必须还在）。订单页与 AI 工具共用这一条路。
+    """
+    where, params = build_task_sheet_where(**filters)
+    sql = f"SELECT * FROM task_sheets {where} ORDER BY task_no"
+    if limit and limit > 0:
+        sql += " LIMIT ?"
+        params.append(int(limit))
+    return [dict(r) for r in conn.execute(sql, params)]
+
+
+def task_sheet_total(conn: sqlite3.Connection) -> int:
+    """库里任务单总数（不看筛选条件）——底栏「筛选出 N 张（库里共 M 张）」用。"""
+    return int(conn.execute("SELECT COUNT(*) AS n FROM task_sheets").fetchone()["n"])
+
+
+def describe_filters(**filters) -> str:
+    """把生效中的筛选条件翻成中文人话；没有条件返回空串。"""
+    bits: list[str] = []
+    names = [n for n in (filters.get("customer_names") or ()) if _clean(n)]
+    if names and not _clean(filters.get("customer", "")):
+        bits.append(f"客户「{_clean(names[0])}」")       # 第一个是用户选中的那个名字
+    order_no = _clean(filters.get("order_no", ""))
+    if order_no:
+        bits.append(f"单号「{order_no}」")
+    for key, zh in _FILTER_ZH:
+        v = _clean(filters.get(key, ""))
+        if v:
+            bits.append(f"{zh}「{v}」")
+    return "、".join(bits)
+
+
+# ---------------------------------------------------------------- 全局检索条件（2026-09-05）
+
+_SHEET_ONLY_KEYS = ("task_no", "project_name", "salesman", "quality_grade")
+
+
+@dataclass(frozen=True)
+class LedgerFilter:
+    """检索栏解析后的条件。三个页签共用；缺省实例 = 不筛。"""
+
+    customer: str = ""                           # 手填客户文本（包含匹配）；精确命中时为空
+    customer_names: tuple[str, ...] = ()         # 精确命中：标准名 + 简称 + 别名（第一个是用户填的）
+    order_no: str = ""                           # 单号框原文（描述与「当前单」判定用）
+    order_ids: tuple[int, ...] | None = None     # 单号框 LIKE 命中的 order_id；None = 没填单号
+    task_no: str = ""
+    project_name: str = ""
+    salesman: str = ""
+    quality_grade: str = ""
+    date_from: str = ""
+    date_to: str = ""
+
+    def sheet_kwargs(self) -> dict:
+        """给 build_task_sheet_where / filter_task_sheets 的关键字参数（台账口径：日期 = 制单日期）。"""
+        return {
+            "customer": self.customer, "customer_names": self.customer_names,
+            "order_ids": self.order_ids, "task_no": self.task_no,
+            "project_name": self.project_name, "salesman": self.salesman,
+            "quality_grade": self.quality_grade, "date_from": self.date_from,
+            "date_to": self.date_to,
+        }
+
+    def sheet_only_where(self) -> tuple[str, list]:
+        """只含任务单专有条件（任务单号 / 项目 / 业务员 / 等级）的 WHERE——文件与沟通记录
+        经 task_sheets 反查时用；日期不在其中（那两路按各自的时间列筛）。"""
+        return build_task_sheet_where(**{k: getattr(self, k) for k in _SHEET_ONLY_KEYS})
+
+    def has_sheet_conds(self) -> bool:
+        return any(_clean(getattr(self, k)) for k in _SHEET_ONLY_KEYS)
+
+    def is_empty(self) -> bool:
+        return not (self.customer or self.customer_names or self.order_no
+                    or self.has_sheet_conds() or self.date_from or self.date_to)
+
+    def describe(self) -> str:
+        return describe_filters(customer=self.customer, customer_names=self.customer_names,
+                                order_no=self.order_no, task_no=self.task_no,
+                                project_name=self.project_name, salesman=self.salesman,
+                                quality_grade=self.quality_grade, date_from=self.date_from,
+                                date_to=self.date_to)
+
+
+def resolve_filters(conn: sqlite3.Connection, **raw) -> LedgerFilter:
+    """把检索栏的原始文本解析成 LedgerFilter。日期格式不对抛中文 ValueError（与台账一致）。
+
+    - 客户文本**精确**等于某客户的标准名 / 简称 / 别名，或等于单据里出现过的客户名
+      → 展开成精确名单；否则按包含匹配（LIKE）。
+    - 单号文本 → `contract_no LIKE %文本%` 命中的 order_id 集合（可能是空集 = 一个不中）。
+    """
+    for key, zh in (("date_from", "制单日期从"), ("date_to", "制单日期到")):
+        v = _clean(raw.get(key, ""))
+        if v and not _DATE_RE.match(v):
+            raise ValueError("制单日期格式不对，请用 YYYY-MM-DD。")
+
+    customer = _clean(raw.get("customer", ""))
+    names: tuple[str, ...] = ()
+    if customer:
+        from bll.store.customer_overview import resolve_customer   # 局部 import：避免循环依赖
+
+        names = tuple(resolve_customer(conn, customer))
+        if names:
+            customer = ""            # 精确命中就不再做包含匹配
+
+    order_no = _clean(raw.get("order_no", ""))
+    order_ids: tuple[int, ...] | None = None
+    if order_no:
+        order_ids = tuple(int(r[0]) for r in conn.execute(
+            "SELECT id FROM orders WHERE contract_no LIKE ? ORDER BY id", (f"%{order_no}%",)))
+
+    return LedgerFilter(
+        customer=customer, customer_names=names, order_no=order_no, order_ids=order_ids,
+        task_no=_clean(raw.get("task_no", "")), project_name=_clean(raw.get("project_name", "")),
+        salesman=_clean(raw.get("salesman", "")), quality_grade=_clean(raw.get("quality_grade", "")),
+        date_from=_clean(raw.get("date_from", "")), date_to=_clean(raw.get("date_to", "")),
+    )

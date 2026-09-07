@@ -77,86 +77,23 @@ def validate_llm_yaml(text: str) -> tuple[dict | None, str]:
     return cfg, ""
 
 
-def _install(raw_text: str) -> tuple[Path, str]:
-    """落到 <data_root>/config/llm.yaml（查找顺序里的最高优先级）。先备份后原子写。"""
-    from bll.config import user_config_dir
-
-    target = user_config_dir() / "llm.yaml"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    backed = ""
-    if target.is_file():
-        bak = target.with_name(f"llm.yaml.{datetime.now():%Y%m%d-%H%M%S}.bak")
-        bak.write_bytes(target.read_bytes())
-        backed = f"（原配置已备份为 {bak.name}）"
-    tmp = target.with_name(target.name + ".tmp")
-    # newline=""：服务器给什么字节就落什么字节——Windows 默认的换行翻译会把
-    # CRLF 写成 CRCRLF（2026-08-31 真机往返测试抓到的），配置文件必须逐字节保真
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        f.write(raw_text)
-    os.replace(tmp, target)
-    try:
-        os.chmod(target, 0o600)
-    except OSError:
-        pass
-    return target, backed
-
-
 def connect_model_service(username: str, password: str,
                           *, transport: httpx.BaseTransport | None = None
                           ) -> tuple[bool, str]:
     """登录 → 拉配置 → 校验 → 落盘 → 登出。返回 (成功与否, 中文结果)。
 
+    通道在 bll/auth/provision.py（2026-09-05 抽出来与 db.yaml 共用），本函数只管校验规则与文案。
     transport 仅测试注入用（httpx.MockTransport，零联网）。
     """
-    from bll.auth.service import load_auth_config
+    from bll.auth.provision import fetch_private_file
 
-    cfg = load_auth_config()
-    base = str(cfg.get("base_url") or "").strip().rstrip("/")
-    if not base or base.startswith("TODO"):
-        return False, "还没有配置账号服务地址（config/auth.yaml 的 base_url）。"
-    username = (username or "").strip()
-    if not username or not password:
-        return False, "请把账号和密码都填上。"
-
-    timeout = float(cfg.get("timeout_s") or 10)
-    try:
-        # trust_env=False：防 Windows 系统代理劫持（bll/auth/service.py 踩坑留档）
-        with httpx.Client(trust_env=False, timeout=timeout,
-                          transport=transport) as client:
-            r = client.post(base + _LOGIN_PATH, json={
-                "username": username, "password": password, "client": "desktop"})
-            if r.status_code != 200:
-                try:
-                    detail = str(r.json().get("detail") or "")
-                except ValueError:
-                    detail = ""
-                return False, detail or f"登录失败（服务器返回 {r.status_code}）。"
-            token = str(r.json().get("token") or "")
-            if not token:
-                return False, "登录成功但服务器没有给出会话令牌，请联系管理员。"
-
-            fr = client.get(base + _FETCH_PATH, headers={"X-Token": token})
-            try:
-                if fr.status_code == 404:
-                    return False, ("服务器上还没有放模型配置文件，"
-                                   "请联系管理员（/opt/erpf/private/llm.yaml）。")
-                if fr.status_code != 200:
-                    return False, f"取模型配置失败（服务器返回 {fr.status_code}）。"
-                cfg_dict, why = validate_llm_yaml(fr.text)
-                if cfg_dict is None:
-                    return False, why
-                target, backed = _install(fr.text)
-            finally:
-                try:
-                    client.post(base + _LOGOUT_PATH, headers={"X-Token": token})
-                except httpx.HTTPError:
-                    pass          # 登出失败不影响结果，会话 30 天自然过期
-    except httpx.HTTPError as exc:
-        print(f"[llm_provision] 网络异常: {exc!r}", file=sys.stderr, flush=True)
-        return False, "连不上公司服务器，请检查网络后重试。"
-    except OSError as exc:
-        print(f"[llm_provision] 落盘失败: {exc!r}", file=sys.stderr, flush=True)
-        return False, "配置写不进本机数据盘，请检查磁盘后重试。"
+    ok, said, cfg_dict, backed = fetch_private_file(
+        username, password, remote_path=_FETCH_PATH, target_name="llm.yaml",
+        validator=validate_llm_yaml, what="模型配置",
+        missing_hint="服务器上还没有放模型配置文件，请联系管理员（/opt/erpf/private/llm.yaml）。",
+        transport=transport)
+    if not ok:
+        return False, said
 
     text_model = str((cfg_dict.get("text") or {}).get("model") or "未知")
     vision_model = str((cfg_dict.get("vision") or {}).get("model") or "未知")

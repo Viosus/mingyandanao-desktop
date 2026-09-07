@@ -1,0 +1,357 @@
+"""单号与归属：新建单号、把文件 / 任务单 / 沟通记录归到某个单号名下。
+
+定位（2026-09-04 用户第 3、4 条）
+--------------------------------
+「概况、订单、图纸、聊天记录都应该绑定单号，能一起筛选」「单号由 AI 生成，现在先默认
+一个逻辑，后续补充」。ERPF 里「单号」= orders.contract_no（合同号 / 订单号，见
+CONVENTIONS），所有单据靠它连接：files.order_id / task_sheets.order_id /
+material_lists.order_id / contracts.order_id / chat_messages.order_id。
+
+口径
+----
+- **出号规则在 config/app.yaml 的 order_no 段**（铁律 4）：前缀 + 日期 + 流水，
+  同一天流水递增；库里已有同号就继续加一，绝不撞号。日后 AI 出号也必须落在这条规则里：
+  AI 只能**提议**单号（传 contract_no 进来），最终仍走 create_order 的校验与去重。
+- **JX 号只采用不生成（2026-09-05 拍板）**：真实生产订单号 `JX+YYMMDD+3 位` 由外部 LKD ERP 出
+  （见 docs/锦绣前程综合管理系统_结构说明.md 第四、七节）。命中 `order_no.external_pattern`
+  的号，必须在本库（任务单号、已采用的订单）或综合管理系统里查得到才允许当 contract_no；
+  `generate_order_no` 只出临时号（缺省前缀 LS），配置若把前缀改成会撞 JX 形态的值，直接拒绝出号。
+- create_order 顺手给客户建档（upsert_customer），保证客户名册里有它。
+- 归属操作只改 order_id 一列，不动任何内容；取消归属 = order_id 置空。
+- 本模块**没有删除**：删除集中在 bll/store/deletes.py，AI 工具够不着（用户第 6 条）。
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from datetime import datetime
+
+from bll.config import load_app_config
+
+_DEFAULT_RULE = {"prefix": "LS", "date_format": "%y%m%d", "seq_digits": 3, "separator": "",
+                 "external_pattern": r"^JX\d{9}$"}
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+#: 归属对象 → (表名, 中文)
+_BIND_TABLES = {
+    "file": ("files", "文件"),
+    "chat_message": ("chat_messages", "沟通记录"),
+}
+
+
+# ---------------------------------------------------------------- 出号
+
+def order_no_rule() -> dict:
+    """现读 config/app.yaml 的 order_no；缺失或写坏回落缺省。"""
+    try:
+        raw = load_app_config().get("order_no")
+    except Exception:  # noqa: BLE001 - 配置坏了不该拦住接单
+        raw = None
+    rule = dict(_DEFAULT_RULE)
+    if isinstance(raw, dict):
+        for key in rule:
+            if raw.get(key) is not None:
+                rule[key] = raw[key]
+    try:
+        rule["seq_digits"] = max(1, int(rule["seq_digits"]))
+    except (TypeError, ValueError):
+        rule["seq_digits"] = _DEFAULT_RULE["seq_digits"]
+    rule["prefix"] = str(rule["prefix"] or "")
+    rule["separator"] = str(rule["separator"] or "")
+    rule["date_format"] = str(rule["date_format"] or _DEFAULT_RULE["date_format"])
+    rule["external_pattern"] = str(rule["external_pattern"] or _DEFAULT_RULE["external_pattern"])
+    return rule
+
+
+def _external_re(rule: dict | None = None) -> re.Pattern | None:
+    pattern = (rule or order_no_rule())["external_pattern"]
+    try:
+        return re.compile(pattern)
+    except re.error:
+        return re.compile(_DEFAULT_RULE["external_pattern"])
+
+
+def is_external_order_no(contract_no: str) -> bool:
+    """这个号是不是 ERP 出的形态（JX+YYMMDD+3 位）。是的话只能采用、不能编。"""
+    text = (contract_no or "").strip()
+    return bool(text) and _external_re().match(text) is not None
+
+
+def external_order_exists(conn: sqlite3.Connection, contract_no: str) -> bool:
+    """ERP 形态的单号在哪里能查到：本库已采用的订单、任务单号（JX…​.1 去掉后缀就是订单号）、
+    综合管理系统的表（bll/erp_link，只在共库时可用；没接上就如实当作查不到）。"""
+    no = (contract_no or "").strip()
+    if not no:
+        return False
+    if conn.execute(
+            "SELECT 1 FROM orders WHERE contract_no = ? OR external_order_no = ?",
+            (no, no)).fetchone() is not None:
+        return True
+    if conn.execute(
+            "SELECT 1 FROM task_sheets WHERE task_no = ? OR task_no LIKE ?",
+            (no, no + ".%")).fetchone() is not None:
+        return True
+    try:
+        from bll.erp_link.orders import external_order_exists_remote
+    except ImportError:
+        return False
+    try:
+        return bool(external_order_exists_remote(conn, no))
+    except Exception:  # noqa: BLE001 - 远端查不到（断网/没配）不等于号不存在，但不能放行：如实返回 False
+        return False
+
+
+def generate_order_no(conn: sqlite3.Connection, when: datetime | None = None) -> str:
+    """临时号：前缀 + 日期 + 流水。同前缀同日期的流水从 001 起，跳过库里已有的。
+
+    出来的号若命中 ERP 单号形态就拒绝（配置把 prefix 改成 JX 之类会撞号），绝不生成 JX。
+    """
+    rule = order_no_rule()
+    when = when or datetime.now()
+    try:
+        stamp = when.strftime(rule["date_format"])
+    except (ValueError, TypeError):
+        stamp = when.strftime(_DEFAULT_RULE["date_format"])
+    base = f"{rule['prefix']}{rule['separator']}{stamp}"
+    existing = {str(r[0]) for r in conn.execute(
+        "SELECT contract_no FROM orders WHERE contract_no LIKE ?", (base + "%",))}
+    ext = _external_re(rule)
+    n = 1
+    while True:
+        candidate = f"{base}{n:0{rule['seq_digits']}d}"
+        if ext.match(candidate):
+            raise ValueError(
+                f"临时单号规则出的号「{candidate}」与 ERP 单号形态撞上了。"
+                "JX 号只能由 ERP 出，请把 config/app.yaml 里 order_no.prefix 改成别的前缀（如 LS）。")
+        if candidate not in existing:
+            return candidate
+        n += 1
+
+
+# ---------------------------------------------------------------- 新建 / 查询
+
+def find_order(conn: sqlite3.Connection, contract_no: str) -> dict | None:
+    contract_no = (contract_no or "").strip()
+    if not contract_no:
+        return None
+    row = conn.execute("SELECT * FROM orders WHERE contract_no = ? ORDER BY id LIMIT 1",
+                       (contract_no,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str = "",
+                 order_date: str = "", delivery_date: str = "",
+                 contract_no: str = "") -> tuple[int, str]:
+    """新建一个单号。contract_no 留空 = 按默认规则出号。返回 (order_id, 单号)。
+
+    参数不合规抛 ValueError（中文原因）；同号已存在也抛，绝不静默复用。
+    """
+    customer = (customer or "").strip()
+    if not customer:
+        raise ValueError("客户名不能为空：单号要归到某个客户名下。")
+    contract_no = (contract_no or "").strip()
+    if contract_no and find_order(conn, contract_no) is not None:
+        raise ValueError(f"单号「{contract_no}」已存在，换一个或留空让系统出号。")
+    if contract_no and is_external_order_no(contract_no) and not external_order_exists(conn, contract_no):
+        rule = order_no_rule()
+        raise ValueError(
+            f"「{contract_no}」是 ERP 出的单号形态，但库里的任务单和综合管理系统里都没有这个号。"
+            f"JX 号只能采用、不能编；要临时占位请留空，系统会按 {rule['prefix']} 规则出号。")
+    order_date = (order_date or "").strip() or datetime.now().strftime("%Y-%m-%d")
+    delivery_date = (delivery_date or "").strip()
+    for label, value in (("下单日期", order_date), ("交货日期", delivery_date)):
+        if value and not _DATE_RE.match(value):
+            raise ValueError(f"{label}格式不对，请用 YYYY-MM-DD。")
+    if not contract_no:
+        contract_no = generate_order_no(conn)
+
+    try:
+        from bll.sources.store import upsert_customer
+
+        upsert_customer(conn, customer)
+    except Exception:  # noqa: BLE001 - 建档失败不该拦住接单
+        pass
+    cur = conn.execute(
+        "INSERT INTO orders(contract_no, customer, customer_raw, project_name, status,"
+        " order_date, delivery_date) VALUES(?,?,?,?,'draft',?,?)",
+        (contract_no, customer, customer, (project_name or "").strip(),
+         order_date, delivery_date))
+    conn.commit()
+    return int(cur.lastrowid), contract_no
+
+
+def orders_for_selector(conn: sqlite3.Connection, names: list[str]) -> list[dict]:
+    """接单页单号选择器：某客户（names 为空 = 全部）的订单，最近的在前。"""
+    clean = [n for n in (names or []) if n and n.strip()]
+    where, params = "", []
+    if clean:
+        where = f" WHERE customer IN ({','.join('?' * len(clean))})"
+        params = clean
+    rows = conn.execute(
+        "SELECT id, contract_no, customer, project_name, status, order_date, delivery_date"
+        f" FROM orders{where} ORDER BY order_date DESC, id DESC", params)
+    return [dict(r) for r in rows]
+
+
+def order_label(order: dict) -> str:
+    """选择器里一条的文字：「单号 · 项目」。"""
+    no = str(order.get("contract_no") or "").strip() or "无单号"
+    project = str(order.get("project_name") or "").strip()
+    return f"{no} · {project}" if project else no
+
+
+# ---------------------------------------------------------------- 归属
+
+def _check_order(conn: sqlite3.Connection, order_id: int | None) -> str:
+    """order_id 为 None 表示取消归属；否则必须真有这一单。返回单号文字。"""
+    if order_id is None:
+        return ""
+    row = conn.execute("SELECT contract_no FROM orders WHERE id = ?", (int(order_id),)).fetchone()
+    if row is None:
+        raise ValueError(f"没有 id 为 {order_id} 的单号。")
+    return str(row["contract_no"] or "")
+
+
+def _bind(conn: sqlite3.Connection, kind: str, order_id: int | None, ids: list[int]) -> str:
+    table, zh = _BIND_TABLES[kind]
+    no = _check_order(conn, order_id)
+    clean = [int(i) for i in ids or []]
+    if not clean:
+        return f"没有给出要归属的{zh}。"
+    holes = ",".join("?" * len(clean))
+    cur = conn.execute(f"UPDATE {table} SET order_id = ? WHERE id IN ({holes})",
+                       [order_id, *clean])
+    conn.commit()
+    n = int(cur.rowcount or 0)
+    if order_id is None:
+        return f"已取消 {n} 条{zh}的单号归属。"
+    return f"已把 {n} 条{zh}归到单号「{no}」名下。"
+
+
+def bind_files(conn: sqlite3.Connection, order_id: int | None, file_ids: list[int]) -> str:
+    """文件归属**连带它解析出来的内容**一起挂：料单 / 合同 / 任务单的 order_id 同步改。
+
+    否则「把料单文件归到单号」之后订单文书仍然没有明细——files.order_id 与
+    material_lists.order_id 是两列，只改一列等于没归。
+    """
+    no = _check_order(conn, order_id)
+    clean = [int(i) for i in file_ids or []]
+    if not clean:
+        return "没有给出要归属的文件。"
+    holes = ",".join("?" * len(clean))
+    with conn:
+        n_files = int(conn.execute(
+            f"UPDATE files SET order_id = ? WHERE id IN ({holes})", [order_id, *clean]).rowcount or 0)
+        n_lists = int(conn.execute(
+            f"UPDATE material_lists SET order_id = ? WHERE file_id IN ({holes})",
+            [order_id, *clean]).rowcount or 0)
+        n_contracts = int(conn.execute(
+            f"UPDATE contracts SET order_id = ? WHERE file_id IN ({holes}) OR scan_file_id IN ({holes})",
+            [order_id, *clean, *clean]).rowcount or 0)
+        n_sheets = int(conn.execute(
+            f"UPDATE task_sheets SET order_id = ? WHERE file_id IN ({holes})",
+            [order_id, *clean]).rowcount or 0)
+    linked = []
+    if n_lists:
+        linked.append(f"{n_lists} 份料单")
+    if n_contracts:
+        linked.append(f"{n_contracts} 份合同")
+    if n_sheets:
+        linked.append(f"{n_sheets} 张任务单")
+    tail = f"（连带解析出的 {'、'.join(linked)}）" if linked else ""
+    if order_id is None:
+        return f"已取消 {n_files} 条文件的单号归属{tail}。"
+    return f"已把 {n_files} 条文件归到单号「{no}」名下{tail}。"
+
+
+def bind_chat_messages(conn: sqlite3.Connection, order_id: int | None, ids: list[int]) -> str:
+    return _bind(conn, "chat_message", order_id, ids)
+
+
+def bind_task_sheets(conn: sqlite3.Connection, order_id: int | None, ids: list[int]) -> str:
+    """任务单归属走 links.move_task_sheets（订单页右键「移动」同一条路）。
+    不存在的 id 如实点名，不报假成功。"""
+    from bll.store.links import move_task_sheets
+
+    _check_order(conn, order_id)
+    clean = [int(i) for i in ids or []]
+    if not clean:
+        return "没有给出要归属的任务单。"
+    holes = ",".join("?" * len(clean))
+    found = {int(r[0]) for r in conn.execute(
+        f"SELECT id FROM task_sheets WHERE id IN ({holes})", clean)}
+    missing = [i for i in clean if i not in found]
+    if not found:
+        return f"没有找到这些任务单（id：{'、'.join(str(i) for i in missing)}）。"
+    said = move_task_sheets(conn, [i for i in clean if i in found], order_id)
+    if missing:
+        said += f" 另有 {len(missing)} 个 id 不存在，没有处理：{'、'.join(str(i) for i in missing)}。"
+    return said
+
+
+# ---------------------------------------------------------------- 改单字段的校验（AI 工具与离线队列共用）
+
+#: 可改字段白名单（与 bll/ai/tools._ORDER_FIELDS、bll/store/sync.LOCAL_ORDER_FIELDS 一致）
+ORDER_FIELDS = ("status", "order_date", "delivery_date", "project_name", "customer")
+
+
+def rename_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str:
+    """把一单的单号换成另一个。返回中文结果；不合规抛 ValueError（中文）。
+
+    为什么必须有这个（2026-09-06 用户「单号在 ERP 录入前就是选填的」）：订单文书是拿去**换**
+    单号的东西——客户确认之前根本没有 JX 号，只能先用临时号（LS）占位。等客户确认、ERP 录入
+    出了 JX 号，就靠这个函数把号换过来。
+
+    只动 `orders.contract_no` 这一格：名下的文件、料单、任务单、沟通记录全部靠 `order_id`
+    关联，一条都不用改，历史不断。
+    JX 形态的新号仍走「只采用不生成」的闸门（`external_order_exists`）：查不到就拒，绝不放行。
+    **不许反着来**（JX 换成临时号）——那等于把 ERP 的事实抹掉。
+    """
+    new_no = (new_no or "").strip()
+    if not new_no:
+        raise ValueError("新单号不能为空。")
+    row = conn.execute("SELECT contract_no FROM orders WHERE id = ?", (int(order_id),)).fetchone()
+    if row is None:
+        raise ValueError(f"没有 id 为 {order_id} 的单号。")
+    old = str(row["contract_no"] or "")
+    if new_no == old:
+        return f"单号还是「{old}」，没有改动。"
+    if find_order(conn, new_no) is not None:
+        raise ValueError(f"单号「{new_no}」库里已经有了，换不过去——请先确认这两条是不是同一单。")
+    external = is_external_order_no(new_no)
+    if external and not external_order_exists(conn, new_no):
+        raise ValueError(
+            f"「{new_no}」是 ERP 出号的形态，但库里和综合管理系统里都查不到这个号。"
+            "请确认 ERP 已经录入、并在设置页同步过综合管理系统，再来换。")
+    if is_external_order_no(old) and not external:
+        raise ValueError(
+            f"「{old}」是 ERP 出的号，不能换回临时号——那会把 ERP 的事实抹掉。")
+    if external:
+        conn.execute(
+            "UPDATE orders SET contract_no = ?, external_order_no = ?, source = 'lkd',"
+            " updated_at = datetime('now','localtime') WHERE id = ?",
+            (new_no, new_no, int(order_id)))
+    else:
+        conn.execute(
+            "UPDATE orders SET contract_no = ?, updated_at = datetime('now','localtime')"
+            " WHERE id = ?", (new_no, int(order_id)))
+    conn.commit()
+    tail = "（已记为 ERP 出的号）" if external else ""
+    return f"单号已从「{old}」换成「{new_no}」{tail}，名下的资料一条都没动。"
+
+
+def validate_order_field(field: str, value: str) -> str:
+    """改订单某字段前的确定性校验。返回空串 = 合法；否则是中文原因。
+
+    日期必须 YYYY-MM-DD；客户名不能抹空（它是所有单据的连接键）。
+    """
+    field = (field or "").strip()
+    value = (value or "").strip()
+    if field not in ORDER_FIELDS:
+        return f"字段「{field}」不允许改（可改：{'、'.join(ORDER_FIELDS)}）"
+    if field in ("order_date", "delivery_date") and value and not _DATE_RE.match(value):
+        return f"{field} 必须是 YYYY-MM-DD 格式（给的是「{value}」）"
+    if field == "customer" and not value:
+        return "客户名不能改成空——它是这一单所有单据的连接键"
+    return ""

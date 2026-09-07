@@ -28,6 +28,8 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
+from bll.store import dbapi
+
 #: 支持解析的表类型 → 中文名（菜单文案用）
 KINDS = {
     "task_sheet": "任务单",
@@ -49,6 +51,7 @@ NO_FILE_KINDS = {
     "remark_template": "话术模板来自多份单据的汇总，不指向某一份文件",
     "price_item": "价目表是全局的，不属于某一份文件",
     "price_rule": "加价规则是全局的，不属于某一份文件",
+    "chat_message": "沟通记录是聊天导入的，不属于档案里的某一份文件；带附件的那条双击可打开附件",
 }
 
 
@@ -95,7 +98,7 @@ def resolve_file(conn: sqlite3.Connection, kind: str, row: dict) -> FileRef:
 
     try:
         ref = finder(conn, int(row_id), row)
-    except sqlite3.Error as exc:
+    except dbapi.Error as exc:
         return FileRef(kind=kind, why_not=f"查数据库出错：{exc}")
 
     if ref is None:

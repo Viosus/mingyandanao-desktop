@@ -10,6 +10,9 @@
 
 **只挡写、不挡读**：读配置仍走正常路径（读的是 `*.example.yaml` 兜底），
 否则一堆测试拿不到缺省值。
+
+2026-09-06 同一类伤害又抓到一次，这回是**库**：真库里躺着 24 条 pytest 临时目录的导出档案
+（详见 `_isolate_real_database`）。于是把 `db.connect()` 的缺省库也一并重定向到临时目录。
 """
 
 from __future__ import annotations
@@ -27,3 +30,55 @@ def _isolate_user_config(tmp_path_factory, monkeypatch):
     sandbox = tmp_path_factory.mktemp("user_config")
     monkeypatch.setattr(cfg_mod, "user_config_dir", lambda: Path(sandbox))
     yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_real_database(tmp_path_factory, monkeypatch):
+    """`db.connect()` 不带路径时落到临时库，绝不碰真实数据盘上的 erpf.db。
+
+    2026-09-06 抓到的：真库 `files` 表 25 行里 24 行是 pytest 临时目录里的 docx——
+    tests/test_forms.py 那几个 docx 用例只打桩了 `templates_dir` / `exports_dir`，
+    没打桩落库那一步，`exports_docx.render_form_docx` 里的 `register_export` 就顺着
+    `db.connect()` 写进了开发机的真库。文件本身在 tmp 里，跑完就没了，库里却留下 24 条
+    指向不存在路径的档案——同 ui.yaml 那次，是很隐蔽的伤害。
+
+    顺带把引擎钉死成 sqlite：开发机一旦有了 `db.yaml`（共库口令下发之后就会有），
+    `connect()` 会按 `database.engine` 去连公司 RDS——**测试绝不能连生产库**。
+    需要验证真实路径 / MySQL 分流的测试自己 monkeypatch 回去即可。
+    """
+    import bll.store.db as db_mod
+
+    sandbox = tmp_path_factory.mktemp("real_db")
+    monkeypatch.setattr(db_mod, "default_db_path", lambda: Path(sandbox) / "erpf.db")
+    monkeypatch.setattr(db_mod, "load_db_config", lambda: {"engine": "sqlite"})
+    yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _close_qt_windows_before_exit():
+    """跑完把 Qt 的窗口收干净再让解释器退出。
+
+    2026-09-06 两次抓到：全部用例都跑过了（一个 F 都没有）、打完 100% 之后**进程以 116 崩掉**，
+    faulthandler 打的是 C 层栈——这是 PySide6 在解释器关闭时的析构竞争：十几个离屏测试模块各自
+    持有 `_app = QApplication.instance() or QApplication([])`，退出时 Python 的 GC 与 Qt 抢着
+    析构还活着的顶层窗口。测试结论其实是绿的，但退出码是红的，两次都得人工去翻输出才敢下结论。
+
+    这里在会话最后主动 close + deleteLater 掉所有顶层窗口，并把事件循环走完，让 Qt 自己把它们
+    释放干净；之后解释器再关就没有东西可抢了。**只清窗口，不销毁 QApplication**——单例交给
+    Qt 自己收，硬删它反而会引发同一类崩溃。
+    """
+    yield
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError:
+        return
+    app = QApplication.instance()
+    if app is None:
+        return
+    for widget in list(app.topLevelWidgets()):
+        try:
+            widget.close()
+            widget.deleteLater()
+        except RuntimeError:
+            pass            # 已经被 Qt 释放过了，跳过
+    app.processEvents()
