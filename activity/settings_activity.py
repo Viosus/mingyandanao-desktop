@@ -647,10 +647,11 @@ class SettingsActivity(PageActivity):
         return said
 
     def _do_connect_model(self) -> None:
-        """同一颗按钮顺序取两份配置：模型（llm.yaml）与公司数据库（db.yaml，2026-09-05 共库）。
-        两条结果分行显示，任一失败不影响另一份。"""
+        """同一颗按钮顺序取三份配置：模型（llm.yaml）、公司数据库（db.yaml，2026-09-05 共库）、
+        云存储（oss.yaml，2026-09-06 文件上云）。三条结果分行显示，任一失败不影响其他份。"""
         from bll.auth.db_provision import connect_company_database
         from bll.auth.llm_provision import connect_model_service
+        from bll.auth.oss_provision import connect_object_storage
 
         user = self._provision_user.text().strip()
         password = self._provision_pass.text()
@@ -664,7 +665,8 @@ class SettingsActivity(PageActivity):
         results: list[str] = []
         any_ok = False
         for label, fn, tag in (("模型服务", connect_model_service, "llm_provision"),
-                               ("公司数据库", connect_company_database, "db_provision")):
+                               ("公司数据库", connect_company_database, "db_provision"),
+                               ("云存储", connect_object_storage, "oss_provision")):
             try:
                 ok, said = fn(user, password)
             except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
@@ -691,6 +693,12 @@ class SettingsActivity(PageActivity):
             db_status = status_text()
         except Exception:  # noqa: BLE001 - 配置坏了也要把页面画出来
             db_status = "数据库配置读取失败，请检查 config/app.yaml 与 db.yaml"
+        try:
+            from bll.auth.oss_provision import status_text as oss_status_text
+
+            oss_status = oss_status_text()
+        except Exception:  # noqa: BLE001
+            oss_status = "云存储配置读取失败，请检查 oss.yaml"
         _fill_grid(self._model_grid, [
             ("运行模式", "演示模式（mock：不联网、不出真实数据）"
                         if cfg.get("mock") else "联网调用真实模型"),
@@ -700,6 +708,7 @@ class SettingsActivity(PageActivity):
             ("视觉 key", _mask_key(str(vision_cfg.get("api_key") or ""))),
             ("视觉识别口径", "扫描件与图片的识别结果只作录入辅助，必须人工逐项核对后才入库"),
             ("公司数据库", db_status),
+            ("云存储", oss_status),
         ], skip_after=89)
 
     # ------------------------------------------------------------ 高级

@@ -18,8 +18,8 @@ Excel 料单原件、图纸、聊天截图原图**全部上云**，不许只存�
 ------------------
 - 桶 / endpoint / 密钥全走 `config/oss.yaml`（`load_oss_config`），**不写死桶名**；oss.yaml 含密钥，
   与 llm.yaml / db.yaml 同口径**不进 git、不进安装包**，也不在 `bll/config._WRITABLE` 里。
-  当前（2026-09-06）由管理员在本机数据盘手工填；接公司账号登录下发是下一步（照 bll/auth/db_provision.py 的样子加一个
-  oss_provision 即可，通道 bll/auth/provision.py 已经是通用的）。代码里只锁 **endpoint 必须是阿里云 OSS 域名**
+  由 bll/auth/oss_provision.py 经公司账号登录下发（2026-09-06 起，与 db_provision 同一条路），没有服务器时
+  也可管理员手工填。代码里只锁 **endpoint 必须是阿里云 OSS 域名**
   （`oss-<地域>.aliyuncs.com`，配置可改的白名单等于没有白名单）——桶被改也发不去别家。
 - **桶必须私有**：对象含单价 / 客户名 / 聊天截图，下载一律用**带签名的临时 URL**（默认 15 分钟），
   绝不依赖桶公共读。
