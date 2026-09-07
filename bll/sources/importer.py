@@ -19,6 +19,9 @@
    历史单据仍要能回溯。
 4. **重复导入不产生重复数据**：register_file 按 (sha256, 路径) 幂等，
    save_* 按 (order_id, file_id) 覆盖重写。
+5. **`customer` 参数只是「归到谁名下」的标签**（2026-09-04 接单页客户工作台）：
+   选着某客户点「导入资料」时传进来，写到 files.customer、并决定没有订单可挂时
+   的归档目录。它**不覆盖单据里读出来的客户名**——合同里写谁就是谁（铁律 3）。
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ from pathlib import Path
 from bll.config import load_app_config, load_sources_config
 from bll.parsers.registry import detect_format
 from bll.sources.scanner import can_auto_parse, classify_doc_kind
-from bll.store import stores
+from bll.store import dbapi, stores
 
 
 @dataclass
@@ -70,14 +73,22 @@ def _safe_dir_name(text: str) -> str:
     return out[:80] or "未分类"
 
 
-def archive_file(src: str | Path, *, customer: str = "", order_no: str = "") -> str:
+#: 客户/单号 中间缺项目名时的占位（保持三层结构一致，2026-09-06）
+_NO_PROJECT = "未命名项目"
+
+
+def archive_file(src: str | Path, *, customer: str = "", project: str = "",
+                 order_no: str = "") -> str:
     """把文件复制进归档目录。返回归档路径；复制不了就返回空串（不抛，不拦流程）。
 
     **只复制，不移动、不删原件**——原文件在客户目录里，那是只读的地盘。
+    归档三层：`<data_root>/archive/<客户>/<项目>/<单号>/`（2026-09-06 用户拍板，
+    与接单页「客户→项目→单号」文件夹分层一致；项目为空用占位「未命名项目」保持层数不变）。
     """
     src_path = Path(src)
     try:
-        target_dir = _archive_root() / _safe_dir_name(customer) / _safe_dir_name(order_no)
+        target_dir = (_archive_root() / _safe_dir_name(customer)
+                      / _safe_dir_name(project or _NO_PROJECT) / _safe_dir_name(order_no))
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / src_path.name
         if target.exists() and target.stat().st_size == src_path.stat().st_size:
@@ -96,11 +107,16 @@ def import_file(
     parse: bool = True,
     order_id: int | None = None,
     source_id: int | None = None,
+    customer: str = "",
 ) -> ImportResult:
-    """导入一份文件。`parse=False` 即「只登记档案」。"""
+    """导入一份文件。`parse=False` 即「只登记档案」。
+
+    `customer`：归到哪个客户名下（接单页选着客户导入时传；见文件头口径 5）。
+    """
     src = Path(path)
     if not src.is_file():
         return ImportResult(False, None, f"找不到文件：{src}")
+    customer = (customer or "").strip()
 
     fmt = detect_format(src)
     if src.suffix.lower() == ".dxf":
@@ -109,33 +125,42 @@ def import_file(
 
     if not parse or not can_auto_parse(fmt):
         return _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                              asked_to_parse=parse)
+                              asked_to_parse=parse, customer=customer)
 
     try:
+        if fmt == "xlsx":
+            # ERP 导出的客户资料表（2026-09-05 用户第 4 条）：按表头认，不按文件名
+            from bll.sources.customers_xlsx import sniff_customer_workbook
+
+            if sniff_customer_workbook(src):
+                return _import_customers(conn, src, fmt, source_id)
         if fmt in ("xls", "xlsx"):
             sniffed, parsed = _sniff_xls(src, doc_kind)
             if sniffed == "contract":
                 return _import_contract(conn, src, fmt, source_id, contract=parsed)
             if sniffed == "material_list":
-                return _import_material(conn, src, fmt, order_id, source_id, ml=parsed)
+                return _import_material(conn, src, fmt, order_id, source_id, ml=parsed,
+                                        customer=customer)
             # 两个解析器都读不出东西 → 如实说读不出，绝不硬塞给某个解析器
             res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                                 asked_to_parse=False)
+                                 asked_to_parse=False, customer=customer)
             res.message = (f"{src.name}：这份表格里既没读出合同价档、也没读出料单明细，"
                            f"已只登记档案。请人工确认它是什么单据。")
             return res
         if doc_kind == "task_sheet" or fmt == "pdf_text":
-            return _import_task_sheets(conn, src, fmt, doc_kind, order_id, source_id)
+            return _import_task_sheets(conn, src, fmt, doc_kind, order_id, source_id,
+                                       customer=customer)
         if fmt == "docx":
             # docx 此前是死胡同：配置说 auto_parse.docx=true、按文件名判成料单，
             # 却没有任何分支处理它，最后吐一句没头没尾的「已登记档案（没有解析内容）」
             # （2026-08-30 实测）。现在如实分两种：读得出文字就登记全文供检索，
             # 但**明说表格结构读不出来**；这不是解析失败，是能力边界。
-            return _import_docx(conn, src, doc_kind, order_id, source_id)
+            return _import_docx(conn, src, doc_kind, order_id, source_id,
+                                customer=customer)
     except ValueError as exc:
         # 解析器说不认识这份文件：如实转述，仍把档案登记上
         res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                             asked_to_parse=False)
+                             asked_to_parse=False, customer=customer)
         res.message = f"解析不了这份文件（{exc}），已只登记档案。"
         return res
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
@@ -143,12 +168,12 @@ def import_file(
 
         print(f"[import] {src.name} 解析异常: {exc!r}", file=sys.stderr, flush=True)
         res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                             asked_to_parse=False)
+                             asked_to_parse=False, customer=customer)
         res.message = "解析这份文件时出错了，已只登记档案；请人工确认文件内容。"
         return res
 
     return _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                          asked_to_parse=parse)
+                          asked_to_parse=parse, customer=customer)
 
 
 # ---------------------------------------------------------------- 判这是什么单据
@@ -189,17 +214,15 @@ def _sniff_xls(src: Path, name_hint: str) -> tuple[str, object]:
 # ---------------------------------------------------------------- 各类型
 
 def _register_only(conn, src: Path, fmt: str, doc_kind: str,
-                   order_id, source_id, *, asked_to_parse: bool) -> ImportResult:
+                   order_id, source_id, *, asked_to_parse: bool,
+                   customer: str = "") -> ImportResult:
     fid = stores.register_file(
         conn, src_path=src, kind=fmt, order_id=order_id,
         parse_status="registered")
-    _tag_file(conn, fid, doc_kind=doc_kind, source_id=source_id, src=src)
-    archived = ""
-    if _archive_enabled():
-        archived = archive_file(src, customer=_customer_of(conn, order_id),
-                                order_no=_order_no_of(conn, order_id))
-        if archived:
-            conn.execute("UPDATE files SET archive_path = ? WHERE id = ?", (archived, fid))
+    _tag_file(conn, fid, doc_kind=doc_kind, source_id=source_id, src=src,
+              customer=customer)
+    archived = _archive(conn, fid, src, _customer_of(conn, order_id) or customer,
+                        _order_no_of(conn, order_id), _project_of(conn, order_id))
     conn.commit()
 
     if asked_to_parse and not can_auto_parse(fmt):
@@ -207,7 +230,7 @@ def _register_only(conn, src: Path, fmt: str, doc_kind: str,
             why = ("扫描件与图片的识别结果不可靠（会认错公司名、把数字读串），"
                    "不能自动入库，只登记了档案。要录入请人工逐项核对。")
         elif fmt in ("dwg", "dxf"):
-            why = "图纸不在这里解析，只登记了档案；到图纸页打开它可以读图内文字。"
+            why = "图纸不在这里解析，只登记了档案；在接单页「图纸与合同」里可以预览或交给 CAD 打开。"
         elif fmt == "xls_html":
             why = ("这份文件名字叫 .xls，内容其实是网页表格（不少 ERP 的「导出 Excel」"
                    "是这么做的）。请在 Excel 或 WPS 里打开它另存为 .xlsx 再导一次；"
@@ -223,16 +246,31 @@ def _register_only(conn, src: Path, fmt: str, doc_kind: str,
                         order_id=order_id, parsed=False, archived_to=archived)
 
 
+def _import_customers(conn, src: Path, fmt: str, source_id) -> ImportResult:
+    """入库一份 ERP 客户资料表：客户档案逐条 upsert，文件本身登记为 customer_list（不归档到某客户）。"""
+    from bll.sources.customers_xlsx import import_customer_workbook
+
+    fid = stores.register_file(conn, src_path=src, kind="customer_xlsx", parse_status="parsed")
+    _tag_file(conn, fid, doc_kind="customer_list", source_id=source_id, src=src)
+    result = import_customer_workbook(conn, src)
+    conn.commit()
+    return ImportResult(True, fid, f"{src.name}：{result['message']}", fmt=fmt,
+                        doc_kind="customer_list", order_id=None, parsed=True)
+
+
 def _import_contract(conn, src: Path, fmt: str, source_id, *, contract) -> ImportResult:
     """入库一份合同。`contract` 是 _sniff_xls 已经解析好的对象（不重复解析）。"""
     order_id = stores.upsert_order(
         conn, contract_no=contract.contract_no, customer=contract.customer,
         project_name=contract.project_name)
     fid = stores.register_file(conn, src_path=src, kind="contract_xls", order_id=order_id)
-    _tag_file(conn, fid, doc_kind="contract", source_id=source_id, src=src)
+    # 合同里写谁就归谁名下——不用调用方传的 customer（口径 5）
+    _tag_file(conn, fid, doc_kind="contract", source_id=source_id, src=src,
+              customer=contract.customer)
     stores.save_contract(conn, contract, order_id=order_id, file_id=fid)
     _link_customer(conn, contract.customer)
-    archived = _archive(conn, fid, src, contract.customer, contract.contract_no)
+    archived = _archive(conn, fid, src, contract.customer, contract.contract_no,
+                        contract.project_name)
     conn.commit()
 
     return ImportResult(
@@ -243,14 +281,15 @@ def _import_contract(conn, src: Path, fmt: str, source_id, *, contract) -> Impor
 
 
 def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
-                     ml) -> ImportResult:
+                     ml, customer: str = "") -> ImportResult:
     """入库一份料单。`ml` 是 _sniff_xls 已经解析好的对象（不重复解析）。"""
     fid = stores.register_file(conn, src_path=src, kind="material_xls", order_id=order_id)
-    _tag_file(conn, fid, doc_kind="material_list", source_id=source_id, src=src)
+    _tag_file(conn, fid, doc_kind="material_list", source_id=source_id, src=src,
+              customer=customer)
     stores.save_material_list(conn, ml, order_id=order_id, file_id=fid)
     n = sum(len(s.lines) for s in ml.sheets)
-    archived = _archive(conn, fid, src, _customer_of(conn, order_id),
-                        _order_no_of(conn, order_id))
+    archived = _archive(conn, fid, src, _customer_of(conn, order_id) or customer,
+                        _order_no_of(conn, order_id), _project_of(conn, order_id))
     conn.commit()
 
     price_note = "带单价" if ml.has_price else "无单价（下车间版）"
@@ -266,32 +305,75 @@ def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
 
 
 def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
-                        order_id, source_id) -> ImportResult:
+                        order_id, source_id, *, customer: str = "") -> ImportResult:
     from bll.parsers.pdf_task_sheet import parse_task_sheets
 
     sheets = parse_task_sheets(src)
     if not sheets:
         res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                             asked_to_parse=False)
+                             asked_to_parse=False, customer=customer)
         res.message = f"{src.name}：这份 PDF 里没读出生产任务单，已只登记档案。"
         return res
 
     fid = stores.register_file(conn, src_path=src, kind="task_sheet_pdf", order_id=order_id)
-    _tag_file(conn, fid, doc_kind="task_sheet", source_id=source_id, src=src)
+    _tag_file(conn, fid, doc_kind="task_sheet", source_id=source_id, src=src,
+              customer=customer)
+    # 采用 ERP 单号（2026-09-05 拍板：JX 号只采用不生成）：没指定单号时，每张任务单按
+    # 「任务单号去掉 .n 后缀」认出订单号，库里有就挂上、没有就按 LKD 来源建单。
+    adopted: set[int] = set()
+    created = 0
+    adopt = _adopt_enabled() and order_id is None
     for ts in sheets:
-        stores.save_task_sheet(conn, ts, order_id=order_id, file_id=fid)
-    archived = _archive(conn, fid, src, _customer_of(conn, order_id),
-                        _order_no_of(conn, order_id))
+        oid = order_id
+        if adopt:
+            oid, was_new = adopt_order_for_sheet(conn, ts)
+            created += int(was_new)
+            if oid is not None:
+                adopted.add(oid)
+        stores.save_task_sheet(conn, ts, order_id=oid, file_id=fid)
+    file_order = order_id if order_id is not None else (next(iter(adopted)) if len(adopted) == 1 else None)
+    if file_order is not None and order_id is None:
+        conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (file_order, fid))
+    archived = _archive(conn, fid, src, _customer_of(conn, file_order) or customer,
+                        _order_no_of(conn, file_order), _project_of(conn, file_order))
     conn.commit()
 
     # 备注在这里才真正「接住」（用户反馈第 19、1 条）：拆槽位回填 + 给话术库播种。
     # 以前这两步只有 CLI 调过，所以 remark_slots_json 是死列、话术库是空表。
     remarks_note = _backfill_remarks(conn)
 
+    adopt_note = ""
+    if adopted:
+        adopt_note = f"按 ERP 单号归到 {len(adopted)} 个订单（新建 {created} 单）。"
     return ImportResult(
-        True, fid, f"{src.name}：已入库生产任务单 {len(sheets)} 张。{remarks_note}",
-        fmt=fmt, doc_kind="task_sheet", order_id=order_id, parsed=True,
+        True, fid, f"{src.name}：已入库生产任务单 {len(sheets)} 张。{adopt_note}{remarks_note}",
+        fmt=fmt, doc_kind="task_sheet", order_id=file_order, parsed=True,
         archived_to=archived)
+
+
+def _adopt_enabled() -> bool:
+    """config/app.yaml 的 order_no.adopt_from_task_sheets（缺省 true）。"""
+    try:
+        rule = load_app_config().get("order_no") or {}
+        return bool(rule.get("adopt_from_task_sheets", True))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def adopt_order_for_sheet(conn, ts) -> tuple[int | None, bool]:
+    """任务单 JX260801001.1 → 订单号 JX260801001：库里有就挂上，没有就按 LKD 来源建单。
+    不是 ERP 形态的任务单号不采用。返回 (order_id | None, 是否新建)。"""
+    from bll.erp_link.orders import adopt_order
+    from bll.store.order_ops import is_external_order_no
+
+    base = str(getattr(ts, "task_no", "") or "").split(".")[0].strip()
+    if not is_external_order_no(base):
+        return None, False
+    oid, created = adopt_order(conn, base, customer=getattr(ts, "customer", ""),
+                               project_name=getattr(ts, "project_name", ""),
+                               order_date=getattr(ts, "order_date", ""),
+                               source="lkd", external_ref="task_sheet")
+    return oid, created
 
 
 def _backfill_remarks(conn) -> str:
@@ -300,14 +382,15 @@ def _backfill_remarks(conn) -> str:
 
     try:
         return backfill_all(conn)
-    except sqlite3.Error as exc:
+    except dbapi.Error as exc:
         import sys
 
         print(f"[import] 备注回填失败: {exc!r}", file=sys.stderr, flush=True)
         return "（备注槽位与话术库这一步没跑成，可在设置页手动重跑。）"
 
 
-def _import_docx(conn, src: Path, doc_kind: str, order_id, source_id) -> ImportResult:
+def _import_docx(conn, src: Path, doc_kind: str, order_id, source_id, *,
+                 customer: str = "") -> ImportResult:
     from bll.parsers.docx_io import docx_full_text
 
     try:
@@ -315,7 +398,7 @@ def _import_docx(conn, src: Path, doc_kind: str, order_id, source_id) -> ImportR
     except Exception:  # noqa: BLE001 - 读不了按普通登记走
         text = ""
     res = _register_only(conn, src, "docx", doc_kind, order_id, source_id,
-                         asked_to_parse=False)
+                         asked_to_parse=False, customer=customer)
     if text.strip():
         res.message = (f"{src.name}：已登记档案并读出 {len(text)} 字文字。"
                        "Word 里的表格结构还认不出料单的列，明细没有入库——"
@@ -328,8 +411,12 @@ def _import_docx(conn, src: Path, doc_kind: str, order_id, source_id) -> ImportR
 
 # ---------------------------------------------------------------- 小工具
 
-def _tag_file(conn, file_id: int, *, doc_kind: str, source_id, src: Path) -> None:
-    """补上 doc_kind / source_id / mtime / size（增量扫描与阶段判定都要用）。"""
+def _tag_file(conn, file_id: int, *, doc_kind: str, source_id, src: Path,
+              customer: str = "") -> None:
+    """补上 doc_kind / source_id / mtime / size（增量扫描与阶段判定都要用）。
+
+    `customer` 非空才写——重复导入同一份文件时不把已有的客户标签抹成空串。
+    """
     try:
         stat = src.stat()
         mtime, size = stat.st_mtime, stat.st_size
@@ -338,15 +425,37 @@ def _tag_file(conn, file_id: int, *, doc_kind: str, source_id, src: Path) -> Non
     conn.execute(
         "UPDATE files SET doc_kind = ?, source_id = ?, mtime = ?, size_bytes = ?"
         " WHERE id = ?", (doc_kind, source_id, mtime, size, file_id))
+    customer = (customer or "").strip()
+    if customer:
+        conn.execute("UPDATE files SET customer = ? WHERE id = ?", (customer, file_id))
 
 
-def _archive(conn, file_id: int, src: Path, customer: str, order_no: str) -> str:
+def _archive(conn, file_id: int, src: Path, customer: str, order_no: str,
+             project: str = "") -> str:
+    """复制进归档目录并回填 archive_path，随后（尽力）上传到云端 OSS。
+
+    上云失败**不拦流程**（同归档失败不拦的口径）：oss_key 留空，日后可重传。
+    """
     if not _archive_enabled():
         return ""
-    path = archive_file(src, customer=customer, order_no=order_no)
+    path = archive_file(src, customer=customer, project=project, order_no=order_no)
     if path:
         conn.execute("UPDATE files SET archive_path = ? WHERE id = ?", (path, file_id))
+    _upload_to_cloud(conn, file_id)
     return path
+
+
+def _upload_to_cloud(conn, file_id: int) -> None:
+    """把这份文件传到 OSS（2026-09-06 所有文件上云）。失败只记日志，绝不抛、不拦入库。"""
+    try:
+        from bll.store import blobs
+
+        blobs.upload_file(conn, file_id)
+    except Exception as exc:  # noqa: BLE001 - 上云是锦上添花，任何异常都不该拦住入库
+        import sys
+
+        print(f"[import] 文件 {file_id} 上云失败（已入库，可重传）: {exc!r}",
+              file=sys.stderr, flush=True)
 
 
 def _link_customer(conn, customer: str) -> None:
@@ -374,3 +483,11 @@ def _order_no_of(conn, order_id) -> str:
     row = conn.execute("SELECT contract_no FROM orders WHERE id = ?",
                        (order_id,)).fetchone()
     return (row["contract_no"] if row else "") or ""
+
+
+def _project_of(conn, order_id) -> str:
+    if not order_id:
+        return ""
+    row = conn.execute("SELECT project_name FROM orders WHERE id = ?",
+                       (order_id,)).fetchone()
+    return (row["project_name"] if row else "") or ""

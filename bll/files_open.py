@@ -1,7 +1,7 @@
 """用系统程序打开文件 / 定位到文件夹 / 在 CAD 里打开。
 
 定位（2026-08-29 用户反馈第 4、7、12 条）：核对页要能点开出问题的那份文件、
-表格右键要能「打开所属文件」、图纸页要能「在 CAD 里打开」。
+表格右键要能「打开所属文件」、接单页「图纸与合同」里的图纸要能「在 CAD 里打开」。
 在此之前**全项目零实现**（`QDesktopServices` / `os.startfile` / `ShellExecute` 全部零命中）。
 
 三条口径：
@@ -199,11 +199,20 @@ def best_path(row: dict) -> tuple[str, str]:
     副本是导入那一刻的样子，客户后来改过的话对不上。
     """
     src, archive = file_paths(row)
+    has_cloud = bool(str(row.get("oss_key") or "").strip())
+    if src.lower().startswith(("http://", "https://")):
+        # 云端图纸（综合管理系统同步来的 URL，2026-09-05）：下载过就用归档副本，否则如实说还没下载
+        if archive and Path(archive).exists():
+            return archive, ""
+        return "", "这份图纸在云端，还没下载到本机；点「预览」会先下载到数据盘归档。"
     if src and Path(src).exists():
         return src, ""
     if archive and Path(archive).exists():
         return archive, ("原文件已经不在原处了，打开的是导入时留的归档副本——"
                          "客户后来改过的话，副本对不上。")
+    # 本机两份都没有，但云端有备份（2026-09-06 所有文件上云）：如实说能取回，别报「文件没了」
+    if has_cloud:
+        return "", "这份文件本机没有，云端有备份；点「预览」会先从云端取回到数据盘归档。"
     if src:
         return "", f"文件已经不在了：{src}"
     return "", "这条记录没有关联到任何文件。"
