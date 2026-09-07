@@ -175,6 +175,22 @@ class ExcelActivity(PageActivity):
 
         info, said = inspect_book(path)
         if info is None:
+            # 网页伪装的假 xls（ERP 导出的 HTML 表格改名 .xls）:inspect 打不开,但能转成真 xlsx
+            from bll.parsers.registry import detect_format
+
+            if detect_format(path) == "xls_html":
+                self._path = path
+                self._editable = False
+                self._table.clearContents()
+                self._table.setRowCount(0)
+                self._sheet_box.blockSignals(True)
+                self._sheet_box.clear()
+                self._sheet_box.blockSignals(False)
+                self._convert_btn.setVisible(True)
+                self._hint.setText(
+                    "这份文件名字叫 .xls，内容其实是网页表格（很多 ERP 的「导出 Excel」是这样）。"
+                    "点「转成可编辑副本」，我把它转成真正的 .xlsx 再打开。")
+                return
             self._hint.setText(said)
             return
         self._path = info["path"]
