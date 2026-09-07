@@ -739,6 +739,55 @@ def _get_customer_info(conn: sqlite3.Connection, args: dict) -> str:
     return "\n".join(profile_lines(row))
 
 
+def _finance_allowed() -> str:
+    """财务数据的看价门控。返回空串 = 放行，否则是中文拒绝理由。
+
+    口径同「导出带价文书」：单价金额受 can_see_price 管，回款欠款比单价更敏感，同样受它管。
+    """
+    try:
+        from bll.auth.service import can_see_price
+
+        allowed = can_see_price()
+    except ImportError:
+        allowed = True          # 账号模块未就绪 = 单机模式，全功能可用
+    return "" if allowed else "当前账号没有查看价格的权限，财务数据不予显示。需要请联系管理员。"
+
+
+def _get_customer_finance(conn: sqlite3.Connection, args: dict) -> str:
+    """查一个客户的钱（只读，来自综合管理系统 CRM）。"""
+    from bll.erp_link.finance import FinanceUnavailable, customer_finance
+
+    why = _finance_allowed()
+    if why:
+        return why
+    customer = str(args.get("customer") or "").strip()
+    if not customer:
+        return "参数缺失：customer（客户名）"
+    try:
+        data = customer_finance(conn, customer, limit=int(args.get("limit") or 20))
+    except FinanceUnavailable as exc:
+        return str(exc)
+    except ValueError as exc:
+        return str(exc)
+    if not data.get("found"):
+        return str(data.get("note") or f"查不到「{customer}」的财务数据")
+    return _dump(data)
+
+
+def _get_receivables(conn: sqlite3.Connection, args: dict) -> str:
+    """全厂应收概览（只读）。"""
+    from bll.erp_link.finance import FinanceUnavailable, receivables_overview
+
+    why = _finance_allowed()
+    if why:
+        return why
+    try:
+        data = receivables_overview(conn, limit=int(args.get("limit") or 20))
+    except FinanceUnavailable as exc:
+        return str(exc)
+    return _dump(data) if data["count"] else "综合管理系统里还没有任何客户的合同或回款记录。"
+
+
 def _update_customer_info(conn: sqlite3.Connection, args: dict) -> str:
     """改 / 录客户资料（写操作，确认卡片回显）。只增改不删；字段名册在 bll/store/customers.EDITABLE_FIELDS。"""
     from bll.store.customers import EDITABLE_FIELDS, create_customer, get_customer, update_customer
@@ -1007,6 +1056,16 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "查一个客户的资料：联系人、电话、地址、税号、开户行、账号、分类等。只读",
              _p({"customer": {"type": "string"}}, ["customer"]),
              _get_customer_info, True),
+    ToolSpec("get_customer_finance",
+             "查一个客户的钱：合同总额、已开票、已回款、还欠多少，以及逐笔回款、发票、回款计划。"
+             "数据来自综合管理系统 CRM，只读。需要账号有看价权限",
+             _p({"customer": {"type": "string"}, "limit": {"type": "integer"}}, ["customer"]),
+             _get_customer_finance, True),
+    ToolSpec("get_receivables",
+             "全厂应收概览：按客户列出合同总额、已回款、欠款，欠得多的排前面。"
+             "用户问「谁还欠钱」「应收情况」时用它。只读，需要看价权限",
+             _p({"limit": {"type": "integer"}}),
+             _get_receivables, True),
     ToolSpec("update_customer_info",
              "录入或修改客户资料（联系人 contact、联系电话 phone、手机 mobile、地址 address、"
              "税号 tax_no、开户行 bank、银行账号 bank_account、简称 short_name、备注 note 等）。"

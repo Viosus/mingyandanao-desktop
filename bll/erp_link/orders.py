@@ -28,9 +28,14 @@ from bll.erp_link.drawings import register_url_files, split_urls
 
 _PDTEAM_SQL = ("SELECT pdteam_id, order_no, customer, project_name, order_date, drawing_url, del_flag"
                " FROM tb_hrmpdteam_order")
-#: 补片表只用来**查号**（见文件头），不再 SELECT DISTINCT 出来建单
-_BUPIAN_EXISTS_SQL = ("SELECT 1 FROM tb_api_erp_bupian WHERE sodjno = ?"
-                      " AND (del_flag IS NULL OR del_flag <> '1') LIMIT 1")
+#: 补片表只用来**查号**（见文件头），不再 SELECT DISTINCT 出来建单。
+#:
+#: 过滤写成**白名单**（只认 '0' / 空 / NULL 为有效），不写成「排除 '1'」：2026-09-07 在真库上
+#: 实测这张表 1270 行**全是 '0'**，一条删除记录都没有——也就是说「删除写 '1'」这个约定
+#: （结构说明第五节，当初照源码记的）在数据上根本验证不了。白名单写法下，对方将来无论用
+#: '1' 还是 '2' 标删除，都不会被我们误当成有效行收进来。同库其它读表一律照这个口径。
+_ALIVE = "(del_flag IS NULL OR del_flag = '0' OR del_flag = '')"
+_BUPIAN_EXISTS_SQL = (f"SELECT 1 FROM tb_api_erp_bupian WHERE sodjno = ? AND {_ALIVE} LIMIT 1")
 
 
 def _iso_date(value) -> str:
@@ -115,7 +120,7 @@ def external_order_exists_remote(conn: sqlite3.Connection, no: str) -> bool:
         return False
     if conn.execute(
             "SELECT 1 FROM tb_hrmpdteam_order WHERE order_no = ?"
-            " AND (del_flag IS NULL OR del_flag <> '2') LIMIT 1", (no,)).fetchone() is not None:
+            f" AND {_ALIVE} LIMIT 1", (no,)).fetchone() is not None:
         return True
     # 补片表仍然查（人要做那一单时填得进去），只是不再据它自动建单
     return conn.execute(_BUPIAN_EXISTS_SQL, (no,)).fetchone() is not None

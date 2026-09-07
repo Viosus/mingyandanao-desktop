@@ -29,10 +29,20 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-#: ERPF 只读的若依表（docs/锦绣前程综合管理系统_结构说明.md 第八节）
+#: ERPF 只读的若依表，v1 的 5 张（2026-09-05 共库拍板；docs/锦绣前程综合管理系统_结构说明.md 第八节）
 RUOYI_READ_TABLES = (
     "tb_hrmcrm_customer", "tb_hrmpdteam_order", "tb_api_erp_bupian",
     "tb_hrmcrm_follow_up", "tb_hrmcrm_attachment",
+)
+#: 销售侧财务，只读（2026-09-07 用户「管理系统财务方面的数据没法用 ERPF 的 AI 读」拍板开的）。
+#: 只加这 6 张：客户回款、回款计划与分期、开票、CRM 合同金额、销售订单金额。
+#: **采购侧一张不给**——与玻璃订单对不上，属于全厂查询，不在本次范围。
+#: 明细子表（invoice_detail / contract_detail / sales_order_detail）也不给，等真有需要再单独拍。
+#: ⚠ 表名以 **RDS 真库**为准：转储里的 `tb_hrmcrm_payment_plan_installment` 真库没有（1146），
+#: 分期记录的真名是 `tb_hrmcrm_payment_record`（2026-09-07 实测）。
+RUOYI_FINANCE_TABLES = (
+    "tb_hrmcrm_payment", "tb_hrmcrm_payment_plan", "tb_hrmcrm_payment_record",
+    "tb_hrmcrm_invoice", "tb_hrmcrm_contract", "tb_hrmcrm_sales_order",
 )
 BATCH = 500
 
@@ -86,6 +96,9 @@ def print_grants(user: str, host: str, database: str, prefix: str) -> None:
         _say(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {database}.{prefix}{name} TO '{user}'@'{host}';")
     _say("-- 若依的表：只读，且只给 ERPF 真会读的这几张（写回是第 2 期，另拍板另授权）")
     for name in RUOYI_READ_TABLES:
+        _say(f"GRANT SELECT ON {database}.{name} TO '{user}'@'{host}';")
+    _say("-- 销售侧财务（2026-09-07 拍板）：只读。采购侧与各明细子表**不给**。")
+    for name in RUOYI_FINANCE_TABLES:
         _say(f"GRANT SELECT ON {database}.{name} TO '{user}'@'{host}';")
     _say("FLUSH PRIVILEGES;")
 
