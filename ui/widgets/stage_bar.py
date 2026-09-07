@@ -116,6 +116,8 @@ class StageBar(QFrame):
     chat_toggled = Signal()
     #: 用户点了「索引 / 收起索引」（用户反馈第 6 条的中间栏）
     index_toggled = Signal()
+    #: 用户点了「返回」（回上一页；跳转历史由壳层 MainWindow 维护，2026-09-07）
+    back_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -129,6 +131,18 @@ class StageBar(QFrame):
         self._logo = make_brand_logo(max_width=T.px(40))
         row.addWidget(self._logo, alignment=Qt.AlignmentFlag.AlignVCenter)
         row.addSpacing(T.px(16))
+
+        # 「返回」（2026-09-07 用户：「没有做任何返回键」）：壳层的 go_back() 与 20 步跳转历史
+        # 早就写好，却一直没有任何调用方。放在 logo 之后、阶段之前；没有可回的页就置灰。
+        # 纯文字、无箭头图形（铁律 5）；快捷键 Alt+左 在壳层挂。
+        self._back_btn = QPushButton("返回")
+        set_btn_role(self._back_btn, "ghost")
+        self._back_btn.setObjectName("stageBack")
+        self._back_btn.setToolTip("回到上一页（快捷键 Alt+左）")
+        self._back_btn.setEnabled(False)
+        self._back_btn.clicked.connect(self.back_requested)
+        row.addWidget(self._back_btn)
+        row.addSpacing(T.px(8))
 
         self._buttons: dict[str, _StageButton] = {}
         for i, key in enumerate(STAGE_ORDER, start=1):
@@ -176,6 +190,10 @@ class StageBar(QFrame):
         self._index_btn.setToolTip(
             "收起中间的「常用功能与索引」栏" if is_open
             else "展开「常用功能与索引」栏（夹在对话和工作区中间）")
+
+    def set_back_enabled(self, enabled: bool) -> None:
+        """有没有可回的上一页（壳层每次切页 / 返回后调一次）。"""
+        self._back_btn.setEnabled(bool(enabled))
 
     def set_chat_open(self, is_open: bool) -> None:
         """按对话栏当前状态更新按钮文案。"""

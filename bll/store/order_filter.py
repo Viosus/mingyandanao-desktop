@@ -150,6 +150,16 @@ def task_sheet_total(conn: sqlite3.Connection) -> int:
     return int(conn.execute("SELECT COUNT(*) AS n FROM task_sheets").fetchone()["n"])
 
 
+def task_sheet_counts(conn: sqlite3.Connection) -> dict[int, int]:
+    """每个订单名下的任务单张数（不看筛选条件）——订单主表的「任务单数」列用（2026-09-07
+    「订单为主、任务单为详情」）。没挂单号的任务单不计入任何订单。"""
+    out: dict[int, int] = {}
+    for r in conn.execute("SELECT order_id, COUNT(*) AS n FROM task_sheets"
+                          " WHERE order_id IS NOT NULL GROUP BY order_id"):
+        out[int(r["order_id"])] = int(r["n"])
+    return out
+
+
 def describe_filters(**filters) -> str:
     """把生效中的筛选条件翻成中文人话；没有条件返回空串。"""
     bits: list[str] = []

@@ -251,6 +251,15 @@ def _customer_conds(f: LedgerFilter, table: str) -> tuple[list[str], list]:
     return conds, params
 
 
+def list_orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
+    """按检索条件列订单——订单页签主表用（2026-09-07「订单为主、任务单为详情」）。
+
+    与 build_overview 里的 orders 是同一条 SQL。单独暴露是为了让接单页在「单号框已精确锁定
+    当前单」时，用去掉单号条件的过滤再取一次：否则一点某行，列表就缩成那一单，用户看不到全部订单。
+    """
+    return _orders(conn, f)
+
+
 def _orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
     conds, params = _customer_conds(f, "orders")
     if f.order_ids is not None:

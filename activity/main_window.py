@@ -95,6 +95,7 @@ class MainWindow(QMainWindow):
         self._stage_bar.page_requested.connect(self._on_nav)
         self._stage_bar.chat_toggled.connect(self._on_chat_toggled)
         self._stage_bar.index_toggled.connect(self._on_index_toggled)
+        self._stage_bar.back_requested.connect(self._on_back)
         root.addWidget(self._stage_bar)
 
         self._header = HeaderBar()
@@ -169,6 +170,12 @@ class MainWindow(QMainWindow):
 
         # 跳转历史（供「返回」用；上限防无限增长）
         self._history: list[tuple[str, dict | None]] = []
+        # 「返回」的快捷键 Alt+左（与浏览器一致；按钮在阶段条上，两者都走 _on_back）。
+        # 2026-09-07 之前 go_back() 没有任何入口——机制建了、门没开。
+        from PySide6.QtGui import QKeySequence, QShortcut
+
+        self._back_shortcut = QShortcut(QKeySequence("Alt+Left"), self)
+        self._back_shortcut.activated.connect(self._on_back)
 
         self._stage_footer = StageFooter()
         self._stage_footer.navigate.connect(self._on_page_navigate)
@@ -266,6 +273,7 @@ class MainWindow(QMainWindow):
 
         self._stack.setCurrentWidget(page)
         self._stage_bar.set_active_page(key)
+        self._stage_bar.set_back_enabled(bool(self._history))
         # 整窗 accent 跟着当前阶段走（订单绿 / 核对橙 / 图纸紫）
         set_theme_key(self, self._stage_bar.theme_for(key))
 
@@ -302,8 +310,15 @@ class MainWindow(QMainWindow):
                 set_theme_key(self, self._stage_bar.theme_for(key))
                 if hasattr(page, "on_enter"):
                     page.on_enter(params)
+                self._stage_bar.set_back_enabled(bool(self._history))
                 return True
+        self._stage_bar.set_back_enabled(False)
         return False
+
+    def _on_back(self) -> None:
+        """阶段条「返回」按钮 / Alt+左：回上一页；没有可回的页就在底栏说一声，不静默。"""
+        if not self.go_back():
+            self._footer.set_alarm(False, "没有可返回的上一页")
 
     # ------------------------------------------------------------ 对话栏
 

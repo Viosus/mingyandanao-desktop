@@ -34,6 +34,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -47,6 +48,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QSizePolicy,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -60,6 +62,12 @@ from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
 
 _COLUMNS = ("任务单号", "质量等级", "客户名称", "项目名称", "业务员", "制单日期", "交货日期", "数量", "面积㎡")
+#: 订单主表（2026-09-07 用户：「订单界面没有罗列出所有的订单」——此前这页只画任务单，
+#: 共库后 340 个从 ERP 镜像来的订单没有任务单，整页看着是空的；改成订单为主、任务单为详情）
+_ORDER_COLUMNS = ("单号", "客户名称", "项目名称", "状态", "来源", "下单日期", "交货日期", "任务单数")
+_STATUS_ZH = {"draft": "草稿", "confirmed": "已确认", "quoted": "已报价",
+              "delivered": "已交付", "closed": "已关闭"}
+_SOURCE_ZH = {"erpf": "本系统", "lkd": "ERP 补片表", "pdteam": "班组订单"}
 _FILE_COLUMNS = ("文件名", "单据类型", "查看方式", "大小", "所属单号", "登记时间")
 _CHAT_COLUMNS = ("时间", "发送人", "类型", "内容", "附件", "单号")
 
@@ -226,21 +234,70 @@ class OrdersActivity(PageActivity):
         wire_button_cursors(self)
 
     def _build_ledger_tab(self) -> QWidget:
+        """订单页签 = 上半部订单主表 + 下半部任务单明细（2026-09-07 用户拍板「订单为主、任务单为详情」）。
+
+        点订单行即锁定当前单（把单号填进检索栏，三页签随之同筛）。任务单表保留原样：
+        右键移动 / 删除、双击定位到 PDF 那一页都不变。
+        """
         page = QWidget()
         col = QVBoxLayout(page)
         col.setContentsMargins(0, 8, 0, 0)
         col.setSpacing(8)
 
-        bar = QHBoxLayout()
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.setChildrenCollapsible(False)
+
+        # ---- 上：订单主表 ----
+        orders_box = QWidget()
+        ocol = QVBoxLayout(orders_box)
+        ocol.setContentsMargins(0, 0, 0, 0)
+        ocol.setSpacing(4)
+        obar = QHBoxLayout()
+        self._orders_note = QLabel("")
+        self._orders_note.setProperty("class", "infoText")
+        obar.addWidget(self._orders_note, stretch=1)
         self._ledger_note = QLabel("")
         self._ledger_note.setProperty("class", "infoText")
-        bar.addWidget(self._ledger_note, stretch=1)
+        obar.addWidget(self._ledger_note)
+        ocol.addLayout(obar)
+
+        self._orders_table = QTableWidget(0, len(_ORDER_COLUMNS))
+        self._orders_table.setHorizontalHeaderLabels(_ORDER_COLUMNS)
+        self._orders_table.verticalHeader().setVisible(False)
+        self._orders_table.setAlternatingRowColors(True)
+        self._orders_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._orders_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._orders_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._orders_table.horizontalHeader().setStretchLastSection(True)
+        mark_table(self._orders_table)
+        self._order_rows: list[dict] = []
+        # 点一行 = 锁定当前单；解锁走检索栏的「清除」（再点同一行不做反向切换，免得误触）
+        self._orders_table.cellClicked.connect(self._on_order_row_clicked)
+        # 右键菜单（每张表都必须有，tests/test_table_menu 锁着）：删除只删单号本身，
+        # 名下文件 / 任务单 / 料单 / 合同 / 沟通记录都保留（口径同「删除当前单」按钮）
+        self._orders_menu = install_row_menu(
+            self._orders_table, kind="order", label="订单",
+            row_getter=lambda i: self._order_rows[i] if 0 <= i < len(self._order_rows) else None,
+            on_delete=self._delete_order_rows, on_result=self._hint_later)
+        self._orders_menu.ask_ai.connect(self.ask_ai)
+        ocol.addWidget(self._orders_table, stretch=1)
+        split.addWidget(orders_box)
+
+        # ---- 下：任务单明细（原台账表） ----
+        sheets_box = QWidget()
+        scol = QVBoxLayout(sheets_box)
+        scol.setContentsMargins(0, 0, 0, 0)
+        scol.setSpacing(4)
+        bar = QHBoxLayout()
+        self._sheets_note = QLabel("任务单")
+        self._sheets_note.setProperty("class", "infoText")
+        bar.addWidget(self._sheets_note, stretch=1)
         self._del_sheets_btn = QPushButton("删除选中任务单")
         set_btn_role(self._del_sheets_btn, "ghost")
         self._del_sheets_btn.setToolTip("从库里删掉选中的任务单（连同明细）；磁盘上的原始文件不动")
         self._del_sheets_btn.clicked.connect(self.delete_selected_sheets)
         bar.addWidget(self._del_sheets_btn)
-        col.addLayout(bar)
+        scol.addLayout(bar)
 
         self._table = QTableWidget(0, len(_COLUMNS))
         self._table.setHorizontalHeaderLabels(_COLUMNS)
@@ -249,7 +306,11 @@ class OrdersActivity(PageActivity):
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.horizontalHeader().setStretchLastSection(True)
         mark_table(self._table)
-        col.addWidget(self._table, stretch=1)
+        scol.addWidget(self._table, stretch=1)
+        split.addWidget(sheets_box)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        col.addWidget(split, stretch=1)
 
         # 右键菜单（用户反馈第 7 条）。「移动」在这一页尤其要紧：实测 380 张任务单
         # 来自 77 个不同客户，而库里只有 1 个订单，365 张需要人工归属。
@@ -389,6 +450,8 @@ class OrdersActivity(PageActivity):
             self._hint.setText(f"打不开数据库：{exc}")
             return
         overview: dict = {}
+        order_rows: list[dict] = []
+        sheet_counts: dict[int, int] = {}
         try:
             self._fill_grade_choices(conn)
             self._fill_indexes(conn)
@@ -401,6 +464,14 @@ class OrdersActivity(PageActivity):
             total = order_filter.task_sheet_total(conn)
             self._stats.setText(stores.order_stats_text(conn))
             overview = customer_overview.build_overview(conn, filters=filters)
+            # 订单主表（2026-09-07）：单号框**精确**锁定了当前单时，列表不按单号缩成一行
+            # （否则一点某行就只剩它自己，看不到全部订单），只按客户等其他条件筛；
+            # 半截单号则照常按包含匹配筛。
+            if filters.order_ids is not None and self.current_order_id() is not None:
+                order_rows = customer_overview.list_orders(conn, replace(filters, order_ids=None))
+            else:
+                order_rows = list(overview.get("orders") or [])
+            sheet_counts = order_filter.task_sheet_counts(conn)
         except ValueError as exc:
             # 日期格式不对等人为错误：说人话，不动表格（铁律 6）
             self._hint.setText(str(exc))
@@ -410,6 +481,7 @@ class OrdersActivity(PageActivity):
             conn.close()
 
         self._overview = overview
+        self._fill_orders(order_rows, sheet_counts, filters)
         self._fill_ledger(rows, total, filters)
         self._fill_files(overview)
         self._fill_chat(overview)
@@ -435,9 +507,66 @@ class OrdersActivity(PageActivity):
             self._order_completer.model().setStringList(labels)
         self._order_picker_labels = [(int(o["id"]), order_label(o)) for o in orders]
 
+    def _fill_orders(self, orders: list[dict], sheet_counts: dict[int, int], filters) -> None:
+        """订单主表（2026-09-07）。行缓存在 _order_rows：点击锁定当前单要靠 id / 单号。
+        当前单那一行高亮并滚到可见；缺值写「未提供」（铁律 3）。"""
+        self._order_rows = [dict(o) for o in orders]
+        table = self._orders_table
+        table.blockSignals(True)
+        try:
+            table.setRowCount(len(self._order_rows))
+            current = self.current_order_id()
+            select_row = None
+            for r, o in enumerate(self._order_rows):
+                oid = o.get("id")
+                n_sheets = sheet_counts.get(int(oid), 0) if oid is not None else 0
+                status = str(o.get("status") or "")
+                source = str(o.get("source") or "")
+                values = (
+                    o.get("contract_no") or "未提供",
+                    o.get("customer") or "未提供",
+                    o.get("project_name") or "",
+                    _STATUS_ZH.get(status, status),
+                    _SOURCE_ZH.get(source, source),
+                    o.get("order_date") or "",
+                    o.get("delivery_date") or "",
+                    str(n_sheets),
+                )
+                for c, value in enumerate(values):
+                    table.setItem(r, c, QTableWidgetItem(str(value)))
+                if current is not None and oid is not None and int(oid) == current:
+                    select_row = r
+            table.resizeColumnsToContents()
+            table.clearSelection()
+            if select_row is not None:
+                table.selectRow(select_row)
+                item = table.item(select_row, 0)
+                if item is not None:
+                    table.scrollToItem(item)
+        finally:
+            table.blockSignals(False)
+        active = filters.describe() if filters is not None else ""
+        n = len(self._order_rows)
+        if n:
+            self._orders_note.setText(f"按 {active} 筛选出 {n} 个订单" if active else f"共 {n} 个订单")
+        else:
+            self._orders_note.setText(f"按 {active} 没有找到订单" if active else "库里还没有订单")
+
+    def _on_order_row_clicked(self, row: int, _col: int = 0) -> None:
+        """点订单行 = 锁定当前单：把单号填进检索栏并刷新（三页签随之同筛）。"""
+        if not (0 <= row < len(self._order_rows)):
+            return
+        no = str(self._order_rows[row].get("contract_no") or "").strip()
+        if not no or no == self._f_order_no.text().strip():
+            return
+        self._f_order_no.setText(no)
+        self.refresh()
+
     def _fill_ledger(self, rows, total: int, filters) -> None:
         #: 行缓存：表格里第 r 行对应的库记录（右键菜单要用）
         self._rows = [dict(r) for r in rows]
+        self._sheets_note.setText(
+            f"任务单 {len(rows)} 张" + (f"（库里共 {total} 张）" if total != len(rows) else ""))
         self._table.setRowCount(len(rows))
         for r, row in enumerate(rows):
             values = (
@@ -469,6 +598,14 @@ class OrdersActivity(PageActivity):
             else:
                 self._hint.setText(
                     f"按 {active} 没有找到任务单。点「清除」恢复全部（库里共 {total} 张）。")
+        elif self._order_rows:
+            # 有订单、没任务单（共库后 ERP 镜像来的订单本来就没有任务单）：不说「库里没单据」，
+            # 但提示条仍指向「导入资料」——没有料单 / 任务单就没法核对与报价
+            self._hint.setText(f"共 {len(self._order_rows)} 个订单；任务单还没有导入。")
+            self._bar.show_hint(
+                f"有 {len(self._order_rows)} 个订单，但还没有导入任何单据。"
+                "点「导入资料」把料单、合同或任务单导进来，才能核对与报价。",
+                alt_action="导入资料", alt_signal="import")
         else:
             self._hint.setText("")
             self._bar.show_hint(
@@ -795,6 +932,29 @@ class OrdersActivity(PageActivity):
         self.notify_stage_changed()
         self._hint.setText(said)
         return said
+
+    def _delete_order_rows(self, rows: list[dict]) -> str:
+        """订单主表右键「删除」：只删单号本身，名下单据全保留（同「删除当前单」）。
+        右键菜单自带确认，这里不再弹。删掉的若是当前单，顺手清掉单号框。"""
+        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
+        if not ids:
+            return "没有选中订单。"
+        from bll.store import db
+        from bll.store.deletes import delete_order
+
+        current = self.current_order_id()
+        saids: list[str] = []
+        conn = db.connect()
+        try:
+            for oid in ids:
+                saids.append(delete_order(conn, oid))
+        finally:
+            conn.close()
+        if current in ids:
+            self._f_order_no.clear()
+        self.refresh()
+        self.notify_stage_changed()
+        return "；".join(s for s in saids if s) or f"已删除 {len(ids)} 个单号。"
 
     # ================================================================ 检索栏
 
@@ -1640,6 +1800,7 @@ class OrdersActivity(PageActivity):
 
         keyword = str(params.get("keyword") or "").strip()
         n = self._table.rowCount()
+        n_orders = self._orders_table.rowCount()
         if keyword:
             self._tabs.setCurrentIndex(0)
             hits = []
@@ -1649,7 +1810,24 @@ class OrdersActivity(PageActivity):
                     for c in range(self._table.columnCount()))
                 if keyword in row_text:
                     hits.append(r)
-            if not hits:
+            # 订单主表也找（2026-09-07 订单为主）：任务单没命中而订单命中，就定位到订单
+            order_hits = []
+            for r in range(n_orders):
+                row_text = " ".join(
+                    (self._orders_table.item(r, c).text() if self._orders_table.item(r, c) else "")
+                    for c in range(self._orders_table.columnCount()))
+                if keyword in row_text:
+                    order_hits.append(r)
+            if not hits and order_hits:
+                self._orders_table.selectRow(order_hits[0])
+                self._orders_table.scrollToItem(self._orders_table.item(order_hits[0], 0))
+                first = self._orders_table.item(order_hits[0], 0)
+                no = first.text() if first else "未提供"
+                if len(order_hits) == 1:
+                    said.append(f"已定位到订单「{no}」")
+                else:
+                    said.append(f"含「{keyword}」的订单有 {len(order_hits)} 个，已定位到第一个「{no}」")
+            elif not hits:
                 said.append(f"订单台账里没找到含「{keyword}」的单据")
             else:
                 self._table.selectRow(hits[0])
@@ -1661,6 +1839,9 @@ class OrdersActivity(PageActivity):
                 else:
                     said.append(f"含「{keyword}」的有 {len(hits)} 张，已定位到第一张「{task_no}」")
         elif not said:
-            said.append(f"订单台账共 {n} 张任务单" if n else "订单台账还是空的，库里没有单据")
+            if n or n_orders:
+                said.append(f"订单台账共 {n} 张任务单、{n_orders} 个订单")
+            else:
+                said.append("订单台账还是空的，库里没有单据")
 
         return "已打开接单页，" + "，".join(said) + "。"
