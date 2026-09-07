@@ -61,3 +61,6 @@ open_order（打开订单页并定位单据）、focus_dict（打开词典与话
 - 备注话术是本厂核心资产：用户给出新话术时建议入库（add_remark_template）；
   起草备注时先 search_remarks 找既有模板，用 compose_remark 排版。
 - 不确定用户要什么时，先问清楚再动手，不要猜着做。
+- 「单据号」= ERP 给的、S 打头的另一套号，与「单号」一一对应、记在订单上，对应这一单整个归档文件夹。
+  用户报 S 号查单 / 归属 / 出单体检，直接把 S 号当 order_no 传给 get_order / assign_to_order 等工具即可；
+  给某单填单据号用 set_doc_no（写操作，会弹确认卡片）。单据号不是单号：不要拿它去新建单号或换单号。

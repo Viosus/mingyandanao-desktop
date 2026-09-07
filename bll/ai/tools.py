@@ -541,7 +541,66 @@ def _create_order(conn: sqlite3.Connection, args: dict) -> str:
             contract_no=str(args.get("contract_no") or ""))
     except ValueError as exc:
         return str(exc)
-    return f"已新建单号「{no}」（客户 {customer}，订单 id={oid}）。文件、任务单、沟通记录可以归到它名下。"
+    said = f"已新建单号「{no}」（客户 {customer}，订单 id={oid}）。文件、任务单、沟通记录可以归到它名下。"
+    # 接单时一口气报了 S 打头的单据号：同一张确认卡片里一并落地（2026-09-07 审计）
+    doc_no = str(args.get("doc_no") or "").strip()
+    if doc_no:
+        from bll.store.order_ops import set_doc_no
+
+        try:
+            said += " " + set_doc_no(conn, oid, doc_no)
+        except ValueError as exc:
+            said += f" 单据号没有记上：{exc}"
+    return said
+
+
+def _get_order(conn: sqlite3.Connection, args: dict) -> str:
+    """按单号或单据号查一单（只读）：基本信息、名下单据数量、归档文件夹在哪（2026-09-07：
+    「拿着单据号能到那一单的整个文件夹」——AI 要答得出路径）。"""
+    from bll.sources.importer import archive_dir_for
+    from bll.store.customer_overview import order_summary
+    from bll.store.order_ops import find_order_by_any_no
+
+    text = str(args.get("order_no") or "").strip()
+    if not text:
+        return "参数缺失：order_no（单号或单据号）"
+    order = find_order_by_any_no(conn, text)
+    if order is None:
+        return f"没有找到单号或单据号「{text}」"
+    oid = int(order["id"])
+    counts = order_summary(conn, oid)
+    folder = archive_dir_for(str(order.get("customer") or ""), str(order.get("project_name") or ""),
+                             str(order.get("contract_no") or ""))
+    lines = [
+        f"单号：{order.get('contract_no') or '未提供'}",
+        f"单据号：{order.get('doc_no') or '未提供'}",
+        f"客户：{order.get('customer') or '未提供'}",
+        f"项目：{order.get('project_name') or '未提供'}",
+        f"状态：{order.get('status') or '未提供'}　来源：{order.get('source') or '未提供'}",
+        f"下单日期：{order.get('order_date') or '未提供'}　交货日期：{order.get('delivery_date') or '未提供'}",
+        f"任务单 {counts['task_sheets']} 张、料单 {counts['material_lists']} 份、合同 {counts['contracts']} 份、"
+        f"报价 {counts['quotes']} 份、客户资料文件 {counts['files']} 份、导出文书 {counts['exports']} 份",
+        f"归档文件夹：{folder}（{'已建' if folder.is_dir() else '还没建，没有文件归到它名下'}）",
+    ]
+    return "\n".join(lines)
+
+
+def _set_doc_no(conn: sqlite3.Connection, args: dict) -> str:
+    """给某单填 / 改 / 清「单据号」（ERP 给的 S 打头号，与单号一一对应；2026-09-07）。写操作，走确认卡片。"""
+    from bll.store.order_ops import find_order_by_any_no, set_doc_no
+
+    order_no = str(args.get("order_no") or "").strip()
+    if not order_no:
+        return "参数缺失：order_no（单号）"
+    if "doc_no" not in args:
+        return "参数缺失：doc_no（S 打头的单据号；要清掉请显式传空串）"
+    order = find_order_by_any_no(conn, order_no)
+    if order is None:
+        return f"没有找到单号或单据号「{order_no}」"
+    try:
+        return set_doc_no(conn, int(order["id"]), str(args.get("doc_no") or ""))
+    except ValueError as exc:
+        return str(exc)
 
 
 _ASSIGN_KINDS = ("file", "task_sheet", "chat_message")
@@ -552,7 +611,7 @@ def _assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
         bind_chat_messages,
         bind_files,
         bind_task_sheets,
-        find_order,
+        find_order_by_any_no,
     )
 
     order_no = str(args.get("order_no") or "").strip()
@@ -564,9 +623,9 @@ def _assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
     if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids) or not ids:
         return "参数缺失：ids（整数 id 列表）"
     if order_no:
-        order = find_order(conn, order_no)
+        order = find_order_by_any_no(conn, order_no)     # 单号或单据号都认（2026-09-07）
         if order is None:
-            return f"没有找到单号「{order_no}」"
+            return f"没有找到单号或单据号「{order_no}」"
         order_id = int(order["id"])
     elif unbind:
         order_id = None          # 显式要求取消归属
@@ -587,7 +646,7 @@ def _add_chat_note(conn: sqlite3.Connection, args: dict) -> str:
     from datetime import datetime
 
     from bll.store.chat_records import add_message
-    from bll.store.order_ops import find_order
+    from bll.store.order_ops import find_order_by_any_no
 
     customer = str(args.get("customer") or "").strip()
     content = str(args.get("content") or "").strip()
@@ -596,9 +655,9 @@ def _add_chat_note(conn: sqlite3.Connection, args: dict) -> str:
     order_id = None
     order_no = str(args.get("order_no") or "").strip()
     if order_no:
-        order = find_order(conn, order_no)
+        order = find_order_by_any_no(conn, order_no)
         if order is None:
-            return f"没有找到单号「{order_no}」"
+            return f"没有找到单号或单据号「{order_no}」"
         order_id = int(order["id"])
     sent_at = str(args.get("sent_at") or "").strip()
     if sent_at:
@@ -630,15 +689,16 @@ def _order_export_readiness(conn: sqlite3.Connection, args: dict) -> str:
     文书本身由界面出（接单页「导出订单」→ 报价页 / 合同表单），AI 只能带路：open_page / open_form。"""
     from bll.exports_order import collect_order_sheet, price_status
     from bll.store.customers import get_customer
-    from bll.store.order_ops import find_order
+    from bll.store.order_ops import find_order_by_any_no
 
     order_no = str(args.get("order_no") or "").strip()
     if not order_no:
-        return "参数缺失：order_no（单号）"
-    order = find_order(conn, order_no)
+        return "参数缺失：order_no（单号或单据号）"
+    order = find_order_by_any_no(conn, order_no)
     if order is None:
-        return f"没有找到单号「{order_no}」"
+        return f"没有找到单号或单据号「{order_no}」"
     oid = int(order["id"])
+    order_no = str(order.get("contract_no") or order_no)
     status = price_status(conn, oid)
     _data, missing = collect_order_sheet(conn, oid)
     lines = [f"单号「{order_no}」出订单文书的准备情况："]
@@ -903,9 +963,23 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "project_name": {"type": "string"},
                  "order_date": {"type": "string", "description": "下单日期 YYYY-MM-DD，空=今天"},
                  "delivery_date": {"type": "string", "description": "交货日期 YYYY-MM-DD"},
-                 "contract_no": {"type": "string", "description": "指定单号；空=自动出号"}},
+                 "contract_no": {"type": "string", "description": "指定单号；空=自动出号"},
+                 "doc_no": {"type": "string", "description": "ERP 给的 S 打头单据号（有就一并记上；与单号是两套号）"}},
                 ["customer"]),
              _create_order, False),
+    ToolSpec("get_order",
+             "按单号或单据号（S 打头）查一单：客户 / 项目 / 状态 / 日期、名下任务单 / 料单 / 合同 / 报价 / 文件数量、"
+             "以及这一单的归档文件夹路径（客户/项目/单号）。只读",
+             _p({"order_no": {"type": "string", "description": "单号或单据号"}}, ["order_no"]),
+             _get_order, True),
+    ToolSpec("set_doc_no",
+             "给某单填 / 改 / 清「单据号」——ERP 给的、S 打头的号，与单号一一对应，一个单据号只能对一单；"
+             "单据号对应的是这一单整个归档文件夹。order_no 可填单号或该单已有的单据号；doc_no 传空串 = 清掉。"
+             "只改这一格，名下资料不动。写操作，需用户确认",
+             _p({"order_no": {"type": "string", "description": "单号（或该单已有的单据号）"},
+                 "doc_no": {"type": "string", "description": "S 打头的单据号；空串 = 清掉"}},
+                ["order_no", "doc_no"]),
+             _set_doc_no, False),
     ToolSpec("assign_to_order",
              "把文件 / 任务单 / 沟通记录归到某个单号名下（文件会连带它解析出的料单/合同/任务单）。"
              "只改归属，不动内容。取消归属要显式传 unbind=true。写操作，需用户确认",
@@ -965,8 +1039,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"severity": {"type": "string",
                               "description": "只看哪一级：error 错误 / warning 提醒，空=全部"}}),
              _ui_only, True, surface="ui", ui_action="show_check_errors"),
-    ToolSpec("open_order", "打开订单页并定位到某张单据",
-             _p({"keyword": {"type": "string", "description": "任务单号/合同号/客户名"}},
+    ToolSpec("open_order", "打开订单页并定位到某张单据（关键词命中订单时会把它锁定为当前单）",
+             _p({"keyword": {"type": "string", "description": "任务单号/单号/单据号（S 打头）/客户名"}},
                 ["keyword"]),
              _ui_only, True, surface="ui", ui_action="open_order"),
     ToolSpec("open_form",

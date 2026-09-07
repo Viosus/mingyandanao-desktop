@@ -250,8 +250,11 @@ def resolve_filters(conn: sqlite3.Connection, **raw) -> LedgerFilter:
     order_no = _clean(raw.get("order_no", ""))
     order_ids: tuple[int, ...] | None = None
     if order_no:
+        # 单号框同时认「单号」与「单据号」（2026-09-07：单据号与单号一一对应、对应整个文件夹，
+        # 拿着 S 打头的单据号也要能找到那一单）
         order_ids = tuple(int(r[0]) for r in conn.execute(
-            "SELECT id FROM orders WHERE contract_no LIKE ? ORDER BY id", (f"%{order_no}%",)))
+            "SELECT id FROM orders WHERE contract_no LIKE ? OR doc_no LIKE ? ORDER BY id",
+            (f"%{order_no}%", f"%{order_no}%")))
 
     return LedgerFilter(
         customer=customer, customer_names=names, order_no=order_no, order_ids=order_ids,

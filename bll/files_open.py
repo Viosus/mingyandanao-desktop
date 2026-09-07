@@ -233,6 +233,9 @@ def order_folder_of(row: dict) -> tuple[str, str]:
         try:
             o = conn.execute("SELECT customer, project_name, contract_no FROM orders WHERE id = ?",
                              (int(oid),)).fetchone()
+            existing = conn.execute(
+                "SELECT archive_path FROM files WHERE order_id = ? AND archive_path <> ''"
+                " ORDER BY id DESC LIMIT 20", (int(oid),)).fetchall()
         finally:
             conn.close()
     except OSError as exc:
@@ -242,17 +245,25 @@ def order_folder_of(row: dict) -> tuple[str, str]:
         return "", "这条记录挂的单号已经不在了，退回它自己所在的文件夹。"
     folder = archive_dir_for(str(o["customer"] or ""), str(o["project_name"] or ""),
                              str(o["contract_no"] or ""))
-    if not folder.is_dir():
-        return "", f"单号「{o['contract_no']}」的归档文件夹还没建（还没有文件归到它名下），退回文件自己所在的文件夹。"
-    return str(folder), ""
+    if folder.is_dir():
+        return str(folder), ""
+    # 目录名与当前单号 / 客户 / 项目对不上（改过客户或项目名、或换号时目录没搬成）：
+    # 退回这一单名下已有文件实际所在的文件夹，别报「还没建」（2026-09-07 审计）
+    for r in existing:
+        parent = Path(str(r["archive_path"] or "")).parent
+        if parent.is_dir():
+            return str(parent), "（目录名与当前单号不一致，打开的是这一单已有文件所在的文件夹）"
+    return "", f"单号「{o['contract_no']}」的归档文件夹还没建（还没有文件归到它名下）。"
 
 
 def open_order_folder(row: dict) -> tuple[bool, str]:
-    """打开所在订单文件夹；没有就退回定位到文件本身。"""
+    """打开所在订单文件夹；订单行没有文件字段时如实报原因；文件行则退回定位到文件本身。"""
     folder, why = order_folder_of(row)
     if folder:
         ok, said = open_folder(folder)
-        return ok, said.replace("已打开文件夹", "已打开订单文件夹")
+        return ok, said.replace("已打开文件夹", "已打开订单文件夹") + why
+    if not any(row.get(k) for k in ("src_path", "archive_path", "oss_key")):
+        return False, why                       # 订单行：没有文件可退，直接说原因
     path, note = best_path(row)
     if not path:
         return False, note or why

@@ -183,3 +183,60 @@ def test_local_edit_is_synced_back_on_refresh(monkeypatch, tmp_path):
     page.refresh()
     assert len(store) == 2
     assert "云端已是最新" in page.sync_files_to_cloud()
+
+
+def test_doc_no_in_order_box_locks_order_and_opens_whole_folder(monkeypatch, tmp_path):
+    """单据号与单号一一对应、对应整个文件夹（用户 2026-09-07）：单号框填单据号即锁定那一单；
+    「打开订单文件夹」打开 客户/项目/单号 那一层。"""
+    page = _page(monkeypatch, tmp_path)
+    page.select_order("LS260907001")
+    page.set_doc_no("S2026-777")
+    f = tmp_path / "料单.xls"
+    f.write_bytes(b"x")
+    page.import_paths([str(f)])                 # 让这一单的归档目录真的建出来
+    assert page.select_order("")                # 清掉
+    assert page.current_order_id() is None
+
+    assert page.select_order("s2026-777")       # 小写 s 也认，且按单据号锁定
+    assert page.current_order_no() == "LS260907001"
+    assert page._del_order_btn.isEnabled()  # noqa: SLF001
+    t = page._orders_table  # noqa: SLF001
+    assert t.rowCount() == 1 and t.selectionModel().selectedRows()[0].row() == 0
+    assert "S2026-777" in [page._order_completer.model().stringList()][0]  # noqa: SLF001 - 补全器里也有
+
+    opened: list[str] = []
+    monkeypatch.setattr("bll.files_open.open_folder", lambda p: (opened.append(str(p)) or (True, f"已打开文件夹 {p}")))
+    said = page._open_order_folder_rows(page._order_rows)  # noqa: SLF001
+    assert "已打开订单文件夹" in said
+    assert opened and opened[0].endswith(os.path.join("山东冠鲁玻璃", "歇甲庄", "LS260907001"))
+    assert "先在订单表里选中一单" in page._open_order_folder_rows([])  # noqa: SLF001
+
+
+def test_doc_no_lock_shows_summary_keyword_locks_clear_and_unbuilt_folder(monkeypatch, tmp_path):
+    """审计补锁：按单据号锁定后概况页签跟随；没归过文件的单点打开文件夹如实说「还没建」；
+    关键词命中订单即锁定；清空后 B 列空、概况「未提供」、更改记录多一条。"""
+    page = _page(monkeypatch, tmp_path)
+    page.select_order("LS260907001")
+    page.set_doc_no("S2026-888")
+    page.select_order("")
+    assert page.select_order("S2026-888")
+    assert "当前单「LS260907001」" in page._summary_title.text()  # noqa: SLF001
+    assert "单据号：S2026-888" in page._summary.text()  # noqa: SLF001
+
+    said = page._open_order_folder_rows(page._order_rows)  # noqa: SLF001
+    assert "还没建" in said and "没有关联" not in said
+
+    page.select_order("")
+    said = page.on_enter({"keyword": "S2026-888"})
+    assert "已锁定订单「LS260907001」" in said and page.current_order_no() == "LS260907001"
+
+    page.select_order("LS260907001")
+    n_log = page._log_table.rowCount()  # noqa: SLF001
+    assert "已清掉" in page.set_doc_no("")
+    assert page._orders_table.item(0, 1).text() == ""  # noqa: SLF001
+    assert "单据号：未提供" in page._summary.text()  # noqa: SLF001
+    assert page._log_table.rowCount() == n_log + 1  # noqa: SLF001
+    # 右键「填单据号」入口：离屏不弹框，但会先把那一单锁定
+    page.select_order("")
+    assert "没有指定" in page._doc_no_for_rows(page._order_rows)  # noqa: SLF001
+    assert page.current_order_no() == "LS260907001"

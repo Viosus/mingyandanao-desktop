@@ -30,6 +30,10 @@ from PySide6.QtWidgets import QMenu, QMessageBox, QTableWidget
 from ui.styles.loader import apply_message_box_style
 
 
+#: 没有「所属文件」概念的表：不加「打开所属文件 / 打开所在订单文件夹」两项
+_NO_FILE_KINDS = ("order", "change_log")
+
+
 class RowMenu(QObject):
     """挂在一张表上的右键菜单。用 `install_row_menu()` 建，别直接 new。"""
 
@@ -107,7 +111,12 @@ class RowMenu(QObject):
         menu.exec(self._table.viewport().mapToGlobal(pos))
 
     def _add_file_actions(self, menu: QMenu, rows: list[dict]) -> None:
-        """「打开所属文件」三兄弟。查不到就置灰 + tooltip 写原因。"""
+        """「打开所属文件」三兄弟。查不到就置灰 + tooltip 写原因。
+
+        订单 / 变更日志这类表没有「所属文件」的概念，两项干脆不加（订单行有自己的「打开订单文件夹」），
+        免得把内部 kind 键（如 order）拼进置灰理由露给用户（铁律 6，2026-09-07 审计）。"""
+        if self._kind in _NO_FILE_KINDS:
+            return
         from bll.store import links
 
         ref = None

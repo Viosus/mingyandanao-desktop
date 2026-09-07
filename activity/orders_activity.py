@@ -221,6 +221,7 @@ class OrdersActivity(PageActivity):
         self._customer_choices: list[str] = []
         self._order_index: dict[str, int] = {}         # contract_no → id（全库）
         self._order_customer: dict[int, str] = {}      # id → 客户名
+        self._order_contract: dict[int, str] = {}      # id → 单号（单号框填单据号时靠它回到单号）
         self._order_labels: list[str] = []
         self._filters = None
         self._last_import_dir = ""
@@ -354,9 +355,22 @@ class OrdersActivity(PageActivity):
         self._orders_menu = install_row_menu(
             self._orders_table, kind="order", label="订单",
             row_getter=lambda i: self._order_rows[i] if 0 <= i < len(self._order_rows) else None,
-            on_delete=self._delete_order_rows, on_result=self._hint_later)
+            on_delete=self._delete_order_rows, on_result=self._hint_later,
+            # 单据号对应的是这一单**整个文件夹**（2026-09-07）：从订单行直达 客户/项目/单号 那一层；
+            # 右键也能直接填单据号
+            extra=self._orders_menu_extra)
         self._orders_menu.ask_ai.connect(self.ask_ai)
         ocol.addWidget(self._orders_table, stretch=1)
+        obtn = QHBoxLayout()
+        self._open_order_folder_btn = QPushButton("打开订单文件夹")
+        set_btn_role(self._open_order_folder_btn, "ghost")
+        self._open_order_folder_btn.setToolTip("打开选中订单（或当前单）的归档文件夹：客户/项目/单号 那一层，"
+                                               "这一单的料单、图纸、合同、截图都在里面")
+        self._open_order_folder_btn.clicked.connect(
+            lambda: self._open_order_folder_rows(self._selected_order_rows()))
+        obtn.addWidget(self._open_order_folder_btn)
+        obtn.addStretch()
+        ocol.addLayout(obtn)
         split.addWidget(orders_box)
 
         # ---- 下：任务单明细（原台账表） ----
@@ -608,8 +622,17 @@ class OrdersActivity(PageActivity):
         orders = orders_for_selector(conn, [])
         self._order_index = {str(o.get("contract_no") or ""): int(o["id"]) for o in orders
                              if str(o.get("contract_no") or "").strip()}
+        # 单据号也进名册（2026-09-07：单据号与单号一一对应，单号框输入 S 打头的单据号即锁定那一单）
+        self._order_contract = {int(o["id"]): str(o.get("contract_no") or "") for o in orders}
+        doc_labels = []
+        for o in orders:
+            dn = str(o.get("doc_no") or "").strip()
+            if dn:
+                self._order_index.setdefault(dn, int(o["id"]))
+                doc_labels.append(dn)
         self._order_customer = {int(o["id"]): str(o.get("customer") or "") for o in orders}
-        labels = [str(o.get("contract_no") or "") for o in orders if str(o.get("contract_no") or "").strip()]
+        labels = [str(o.get("contract_no") or "") for o in orders
+                  if str(o.get("contract_no") or "").strip()] + doc_labels
         if labels != self._order_labels:
             self._order_labels = labels
             self._order_completer.model().setStringList(labels)
@@ -815,8 +838,16 @@ class OrdersActivity(PageActivity):
             return "没有指定单据号。"
         from PySide6.QtWidgets import QInputDialog
 
-        current = next((str(o.get("doc_no") or "") for o in self._order_rows
-                        if o.get("id") is not None and int(o["id"]) == oid), "")
+        # 预填值回查库，不用表格行缓存：当前单可能被客户 / 日期条件筛出列表，缓存里没有它，
+        # 预填成空串再点确定就把已有单据号清掉了（2026-09-07 审计）
+        from bll.store import db
+
+        conn = db.connect()
+        try:
+            r = conn.execute("SELECT doc_no FROM orders WHERE id = ?", (oid,)).fetchone()
+        finally:
+            conn.close()
+        current = str(r["doc_no"] or "") if r is not None else ""
         text, ok = QInputDialog.getText(self, "填单据号",
                                         f"单号「{self.current_order_no()}」的单据号（S 打头；清空即删除）：",
                                         text=current)
@@ -842,6 +873,46 @@ class OrdersActivity(PageActivity):
         finally:
             conn.close()
         self.refresh()
+        self._hint.setText(said)
+        return said
+
+    def _orders_menu_extra(self, menu, rows: list[dict]) -> None:
+        menu.addAction("打开订单文件夹", lambda: self._open_order_folder_rows(rows))
+        menu.addAction("填单据号…", lambda: self._doc_no_for_rows(rows))
+
+    def _doc_no_for_rows(self, rows: list[dict]) -> str:
+        """订单行右键「填单据号」：先把这一单锁定为当前单，再走填单据号对话框。"""
+        if not rows:
+            return "先选中一单。"
+        no = str(rows[0].get("contract_no") or "").strip()
+        if no and no != self._f_order_no.text().strip():
+            self._f_order_no.setText(no)
+            self.refresh()
+        return self.doc_no_dialog()
+
+    def _selected_order_rows(self) -> list[dict]:
+        """订单主表选中的行；没选中但锁定了当前单，就用当前单。"""
+        rows = [self._order_rows[i.row()] for i in self._orders_table.selectionModel().selectedRows()
+                if 0 <= i.row() < len(self._order_rows)]
+        if rows:
+            return rows
+        oid = self.current_order_id()
+        if oid is not None:
+            return [o for o in self._order_rows if o.get("id") is not None and int(o["id"]) == oid]
+        return []
+
+    def _open_order_folder_rows(self, rows: list[dict]) -> str:
+        """「打开订单文件夹」：单据号 / 单号对应的整个归档文件夹。返回中文结果（也写进底栏）。"""
+        from bll.files_open import open_order_folder
+
+        if not rows:
+            said = "先在订单表里选中一单（或在检索栏锁定当前单）。"
+            self._hint.setText(said)
+            return said
+        row = rows[0]
+        _ok, said = open_order_folder({"order_id": row.get("id")})
+        if len(rows) > 1:
+            said = f"一次只开一个文件夹，打开的是「{row.get('contract_no') or '未提供'}」的。{said}"
         self._hint.setText(said)
         return said
 
@@ -996,12 +1067,23 @@ class OrdersActivity(PageActivity):
     # ================================================================ 当前客户 / 当前单（从检索栏推）
 
     def current_order_id(self) -> int | None:
-        """单号框文本**精确**等于某 contract_no 才算当前单。"""
+        """单号框文本**精确**等于某单的单号或单据号才算当前单（单据号小写 s 也认）。"""
         no = self._f_order_no.text().strip()
-        return self._order_index.get(no) if no else None
+        if not no:
+            return None
+        hit = self._order_index.get(no)
+        if hit is None:
+            from bll.store.order_ops import normalize_doc_no
+
+            hit = self._order_index.get(normalize_doc_no(no))
+        return hit
 
     def current_order_no(self) -> str:
-        return self._f_order_no.text().strip() if self.current_order_id() is not None else ""
+        """当前单的**单号**（就算单号框里填的是单据号，返回的也是单号——归属、导出都按单号说）。"""
+        oid = self.current_order_id()
+        if oid is None:
+            return ""
+        return getattr(self, "_order_contract", {}).get(oid) or self._f_order_no.text().strip()
 
     def current_customer(self) -> str:
         """客户框精确命中 → 标准名；否则有当前单 → 那一单的客户；否则空（半截文字不算）。"""
@@ -2115,14 +2197,14 @@ class OrdersActivity(PageActivity):
                 if keyword in row_text:
                     order_hits.append(r)
             if not hits and order_hits:
-                self._orders_table.selectRow(order_hits[0])
-                self._orders_table.scrollToItem(self._orders_table.item(order_hits[0], 0))
                 first = self._orders_table.item(order_hits[0], 0)
                 no = first.text() if first else "未提供"
+                # 命中即锁定为当前单（概况 / 更改记录 / 文件三页签随之跟随），不只是高亮（2026-09-07 审计）
+                self._on_order_row_clicked(order_hits[0], 0)
                 if len(order_hits) == 1:
-                    said.append(f"已定位到订单「{no}」")
+                    said.append(f"已锁定订单「{no}」")
                 else:
-                    said.append(f"含「{keyword}」的订单有 {len(order_hits)} 个，已定位到第一个「{no}」")
+                    said.append(f"含「{keyword}」的订单有 {len(order_hits)} 个，已锁定第一个「{no}」")
             elif not hits:
                 said.append(f"订单台账里没找到含「{keyword}」的单据")
             else:

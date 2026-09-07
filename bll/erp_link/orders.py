@@ -1,14 +1,22 @@
-"""JX 订单的采用：tb_hrmpdteam_order / tb_api_erp_bupian → orders（+ 图纸 URL → files）。
+"""JX 订单的采用：tb_hrmpdteam_order → orders（+ 图纸 URL → files）。
 
 口径（2026-09-05 拍板：单号以 LKD ERP 的 JX 号为准，ERPF 只采用不生成）
 ---------------------------------------------------------------------
-- 班组订单表（人工录入，含图纸 URL）与补片表（LKD 同步，1200+ 行真实单号）都是 JX 号的来源；
-  两边按 `contract_no = 单号` 幂等 upsert 进 orders，`source` 记来源（pdteam / lkd），
-  `external_order_no` 记采用的号，`external_ref` 记来源主键。
+- **只从班组订单表采用订单**（人工录入的真订单，含图纸 URL）：按 `contract_no = 单号` 幂等
+  upsert 进 orders，`source='pdteam'`，`external_order_no` 记采用的号，`external_ref` 记来源主键。
 - 已有的订单只补空着的客户 / 项目 / 来源字段，**不覆盖**运营在 ERPF 里改过的值。
-- `del_flag`：班组订单删除写 '2'、补片表写 '1'（结构说明第五节），各自跳过。
-- `external_order_exists_remote(conn, no)`：order_ops 建单时的远端校验——JX 形态的号在这两张表
-  里查得到才允许当单号；表读不了时抛 dbapi.Error，调用方按「查不到」处理（不放行）。
+- `del_flag`：班组订单删除写 '2'，跳过。
+- `external_order_exists_remote(conn, no)`：order_ops 建单 / 换单号时的远端校验——JX 形态的号在
+  班组订单表**或补片表**里查得到才允许当单号；表读不了时抛 dbapi.Error，调用方按「查不到」
+  处理（不放行）。查号仍看两张表，采用只看一张，两件事别混。
+
+**补片表为什么不再当订单拉**（2026-09-07 用户拍板「那 348 单完全是干扰项」）
+--------------------------------------------------------------------
+`tb_api_erp_bupian` 是**补破片明细**：一行一片破损补片，1200+ 行里 `DISTINCT sodjno` 出来
+340 个号，是历史补片记录而不是待办订单。2026-09-06 首次同步把它们全采用进 RDS，接单页一下子
+多出 340 个空壳单，把真正在做的几单淹没了。现在改成：补片表只作**查号依据**与流程卡号
+（`scdjno` ↔ `task_lines.flow_card`）的对照来源，不再自动建单。真要做那一单时，人工填那个
+JX 号建单即可——查得到就放行，这条路没堵。
 """
 
 from __future__ import annotations
@@ -20,9 +28,9 @@ from bll.erp_link.drawings import register_url_files, split_urls
 
 _PDTEAM_SQL = ("SELECT pdteam_id, order_no, customer, project_name, order_date, drawing_url, del_flag"
                " FROM tb_hrmpdteam_order")
-_BUPIAN_SQL = ("SELECT DISTINCT sodjno, ctname, projectname FROM tb_api_erp_bupian"
-               " WHERE sodjno IS NOT NULL AND sodjno <> ''"
-               " AND (del_flag IS NULL OR del_flag <> '1')")
+#: 补片表只用来**查号**（见文件头），不再 SELECT DISTINCT 出来建单
+_BUPIAN_EXISTS_SQL = ("SELECT 1 FROM tb_api_erp_bupian WHERE sodjno = ?"
+                      " AND (del_flag IS NULL OR del_flag <> '1') LIMIT 1")
 
 
 def _iso_date(value) -> str:
@@ -76,7 +84,10 @@ def adopt_order(conn: sqlite3.Connection, no: str, *, customer: str = "", projec
 
 
 def pull_external_orders(conn: sqlite3.Connection) -> str:
-    """同步班组订单与补片表里的 JX 单号（含图纸 URL）。返回中文汇总。"""
+    """同步班组订单里的 JX 单号（含图纸 URL）。返回中文汇总。
+
+    **不碰补片表**——理由见文件头：那是补破片明细，不是待办订单（2026-09-07 拍板）。
+    """
     pd_total = pd_new = files_new = 0
     for r in conn.execute(_PDTEAM_SQL).fetchall():
         if str(r["del_flag"] or "") == "2":
@@ -92,19 +103,9 @@ def pull_external_orders(conn: sqlite3.Connection) -> str:
                                    source="pdteam", external_ref=f"pdteam:{r['pdteam_id']}")
         pd_new += int(created)
         files_new += register_url_files(conn, oid, customer, split_urls(r["drawing_url"]))
-    bp_total = bp_new = 0
-    for r in conn.execute(_BUPIAN_SQL).fetchall():
-        no = str(r["sodjno"] or "").strip()
-        if not no:
-            continue
-        bp_total += 1
-        _oid, created = adopt_order(conn, no, customer=str(r["ctname"] or ""),
-                                    project_name=str(r["projectname"] or ""),
-                                    source="lkd", external_ref="bupian")
-        bp_new += int(created)
     conn.commit()
-    return (f"订单：班组订单 {pd_total} 单（新采用 {pd_new}，图纸新登记 {files_new} 份），"
-            f"补片表里 {bp_total} 个单号（新采用 {bp_new}）。")
+    return (f"订单：班组订单 {pd_total} 单（新采用 {pd_new}，图纸新登记 {files_new} 份）。"
+            f"补片表只作查号用，不再自动建单。")
 
 
 def external_order_exists_remote(conn: sqlite3.Connection, no: str) -> bool:
@@ -116,6 +117,5 @@ def external_order_exists_remote(conn: sqlite3.Connection, no: str) -> bool:
             "SELECT 1 FROM tb_hrmpdteam_order WHERE order_no = ?"
             " AND (del_flag IS NULL OR del_flag <> '2') LIMIT 1", (no,)).fetchone() is not None:
         return True
-    return conn.execute(
-        "SELECT 1 FROM tb_api_erp_bupian WHERE sodjno = ?"
-        " AND (del_flag IS NULL OR del_flag <> '1') LIMIT 1", (no,)).fetchone() is not None
+    # 补片表仍然查（人要做那一单时填得进去），只是不再据它自动建单
+    return conn.execute(_BUPIAN_EXISTS_SQL, (no,)).fetchone() is not None

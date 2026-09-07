@@ -442,7 +442,13 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
     orders = _orders(conn, f)
     order = None
     if f.order_no:
-        order = next((o for o in orders if str(o.get("contract_no") or "") == f.order_no), None)
+        # 「当前单」精确命中：单号，或单据号（S 打头，小写 s 也认；2026-09-07 单据号与单号一一对应）
+        from bll.store.order_ops import normalize_doc_no
+
+        wanted_doc = normalize_doc_no(f.order_no)
+        order = next((o for o in orders
+                      if str(o.get("contract_no") or "") == f.order_no
+                      or (str(o.get("doc_no") or "") and str(o.get("doc_no") or "") == wanted_doc)), None)
     files = _files(conn, f, orders, file_limit())
     messages = chat_records.list_messages(conn, [], limit=limit, filters=f)
     message_total = chat_records.count_messages(conn, [], filters=f)

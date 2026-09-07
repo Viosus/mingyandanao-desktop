@@ -10,7 +10,7 @@ bll/store/db.connect()。所以不上 ORM、不改几百处调用点，只在这
 - MySQL 路径：`MySqlConn` 提供 execute / executemany / commit / rollback / close / with，
   `execute` 里做**确定性翻译**（规则有单测逐条锁定，tests/test_dbapi.py 还用 AST 扫全仓 SQL 语料）：
   1. 占位符 `?` → `%s`（SQL 字面量里没有 `?`，LIKE 的模式都走参数）；
-  2. 表名加前缀：`FROM|JOIN|INTO|UPDATE <表>` 与 `<表>.<列>` 两种上下文里的 27 个已知表名
+  2. 表名加前缀：`FROM|JOIN|INTO|UPDATE <表>` 与 `<表>.<列>` 两种上下文里的 28 个已知表名
      换成 `erpf_<表>`（`\\b` 边界：`customer` 列不会碰到 `customers` 表）；
   3. `datetime('now', 'localtime')` → `NOW()`（文本列接受它的字符串形式，与 sqlite 逐字相同）；
   4. `INSERT OR IGNORE` → `INSERT IGNORE`。

@@ -605,6 +605,10 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_changelog_at ON change_log(at)",
     # 单据号（S 打头，ERP 给的另一套号）：唯一性校验按它查
     "CREATE INDEX IF NOT EXISTS idx_orders_docno ON orders(doc_no)",
+    # 单据号**库层唯一**（一一对应；2026-09-07 审计：共库多机同时填同一个 S 号，应用层查重拦不住）。
+    # 空串按 NULL 放行多个；函数唯一索引 SQLite 与 MySQL 8.0.13+ 都认（form_drafts 的 COALESCE 已走通这条路）。
+    # 不能用部分索引 WHERE（dbapi 翻译时会去掉 UNIQUE），也不能改原名（IF NOT EXISTS 不升级已有索引）。
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_docno_uniq ON orders(NULLIF(doc_no, ''))",
 )
 
 # 建表之后要补的列：{表名: {列名: 列定义}}。
@@ -740,7 +744,7 @@ _MYSQL_COLUMN_TYPES: dict[str, str] = {
     "kb_entries.kind": "VARCHAR(32)", "kb_entries.status": "VARCHAR(32)",
     "chat_messages.customer": "VARCHAR(200)", "chat_messages.sent_at": "VARCHAR(32)",
     "chat_messages.source_ref": "VARCHAR(191)",
-    "change_log.at": "VARCHAR(32)",
+    # change_log.at 不用列：带 datetime('now') 默认值的时间列由 dbapi 的时间列规则统一给 VARCHAR(32)
     "orders.doc_no": "VARCHAR(100)",
 }
 

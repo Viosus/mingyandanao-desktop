@@ -140,6 +140,20 @@ def find_order(conn: sqlite3.Connection, contract_no: str) -> dict | None:
     return dict(row) if row is not None else None
 
 
+def find_order_by_any_no(conn: sqlite3.Connection, text: str) -> dict | None:
+    """按「单号」或「单据号」精确找一单（2026-09-07：单据号与单号一一对应，拿着哪个号都能找到）。
+    先按单号，再按单据号（小写 s 也认）。找不到返回 None，不猜。"""
+    text = (text or "").strip()
+    if not text:
+        return None
+    hit = find_order(conn, text)
+    if hit is not None:
+        return hit
+    row = conn.execute("SELECT * FROM orders WHERE doc_no = ? ORDER BY id LIMIT 1",
+                       (normalize_doc_no(text),)).fetchone()
+    return dict(row) if row is not None else None
+
+
 def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str = "",
                  order_date: str = "", delivery_date: str = "",
                  contract_no: str = "") -> tuple[int, str]:
@@ -194,16 +208,18 @@ def orders_for_selector(conn: sqlite3.Connection, names: list[str]) -> list[dict
         where = f" WHERE customer IN ({','.join('?' * len(clean))})"
         params = clean
     rows = conn.execute(
-        "SELECT id, contract_no, customer, project_name, status, order_date, delivery_date"
+        "SELECT id, contract_no, doc_no, customer, project_name, status, order_date, delivery_date"
         f" FROM orders{where} ORDER BY order_date DESC, id DESC", params)
     return [dict(r) for r in rows]
 
 
 def order_label(order: dict) -> str:
-    """选择器里一条的文字：「单号 · 项目」。"""
+    """选择器里一条的文字：「单号 · 项目（单据号 S…）」——有单据号时带上，凭 S 号也能挑到单。"""
     no = str(order.get("contract_no") or "").strip() or "无单号"
     project = str(order.get("project_name") or "").strip()
-    return f"{no} · {project}" if project else no
+    doc = str(order.get("doc_no") or "").strip()
+    text = f"{no} · {project}" if project else no
+    return f"{text}（单据号 {doc}）" if doc else text
 
 
 # ---------------------------------------------------------------- 归属
@@ -330,7 +346,8 @@ def rename_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str
     new_no = (new_no or "").strip()
     if not new_no:
         raise ValueError("新单号不能为空。")
-    row = conn.execute("SELECT contract_no FROM orders WHERE id = ?", (int(order_id),)).fetchone()
+    row = conn.execute("SELECT contract_no, customer, project_name FROM orders WHERE id = ?",
+                       (int(order_id),)).fetchone()
     if row is None:
         raise ValueError(f"没有 id 为 {order_id} 的单号。")
     old = str(row["contract_no"] or "")
@@ -360,8 +377,45 @@ def rename_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str
     changelog.record(conn, action="rename_order", entity_kind="order", entity_id=int(order_id),
                      order_id=int(order_id), field="单号", old=old, new=new_no, commit=False)
     conn.commit()
+    # 归档目录以单号命名（客户/项目/单号）：换号后目录跟着改名并回写 files.archive_path，
+    # 否则「打开订单文件夹」找不到、之后导入的文件另起一个目录，一单被拆成两个文件夹（2026-09-07 审计）
+    moved = _move_archive_dir(conn, int(order_id), str(row["customer"] or ""),
+                              str(row["project_name"] or ""), old, new_no)
     tail = "（已记为 ERP 出的号）" if external else ""
-    return f"单号已从「{old}」换成「{new_no}」{tail}，名下的资料一条都没动。"
+    return f"单号已从「{old}」换成「{new_no}」{tail}，名下的资料一条都没动{moved}。"
+
+
+def _move_archive_dir(conn: sqlite3.Connection, order_id: int, customer: str, project: str,
+                      old_no: str, new_no: str) -> str:
+    """把 客户/项目/旧单号 目录整体搬到 客户/项目/新单号，并按前缀改写该单名下 files.archive_path。
+    目录不存在 = 没归过文件，什么都不做。搬失败**不抛**（单号已经换成功了），只在文案里如实说。"""
+    import shutil
+
+    from bll.sources.importer import archive_dir_for
+
+    old_dir = archive_dir_for(customer, project, old_no)
+    new_dir = archive_dir_for(customer, project, new_no)
+    if not old_dir.is_dir():
+        return ""
+    if new_dir.exists():
+        return f"；旧目录 {old_dir} 没有搬，因为 {new_dir} 已存在，请手动合并"
+    try:
+        new_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(old_dir), str(new_dir))
+    except OSError as exc:
+        return f"；归档目录没有改名（{exc.strerror or exc}），请手动把 {old_dir} 改成 {new_dir.name}"
+    old_prefix, new_prefix = str(old_dir), str(new_dir)
+    rows = conn.execute("SELECT id, archive_path FROM files WHERE order_id = ? AND archive_path <> ''",
+                        (int(order_id),)).fetchall()
+    n = 0
+    for r in rows:
+        p = str(r["archive_path"] or "")
+        if p.startswith(old_prefix):
+            conn.execute("UPDATE files SET archive_path = ? WHERE id = ?",
+                         (new_prefix + p[len(old_prefix):], int(r["id"])))
+            n += 1
+    conn.commit()
+    return f"；归档目录已改名为「{new_dir.name}」（{n} 份文件路径同步更新）"
 
 
 #: 单据号形态：S 打头（2026-09-07 用户「是 s 打头的单据号」），后面字母数字与 - _ / .
@@ -369,9 +423,10 @@ _DOC_NO_RE = re.compile(r"^[Ss][A-Za-z0-9\-_/.]{1,49}$")
 
 
 def normalize_doc_no(text: str) -> str:
-    """去空白、首字母统一大写 S。"""
+    """去空白、整串大写（ERP 单据号是编号不是自由文本；SQLite 比较区分大小写而 MySQL 缺省不区分，
+    不统一的话同一份代码两端结果不同——2026-09-07 审计）。不是 S 打头的原样返回，交给校验去拒。"""
     t = (text or "").strip()
-    return ("S" + t[1:]) if t[:1] in ("s", "S") else t
+    return t.upper() if t[:1] in ("s", "S") else t
 
 
 def set_doc_no(conn: sqlite3.Connection, order_id: int, doc_no: str) -> str:
@@ -394,8 +449,15 @@ def set_doc_no(conn: sqlite3.Connection, order_id: int, doc_no: str) -> str:
                            (new_no, int(order_id))).fetchone()
         if dup is not None:
             raise ValueError(f"单据号「{new_no}」已经挂在单号「{dup['contract_no']}」上了，一个单据号只能对一单。")
-    conn.execute("UPDATE orders SET doc_no = ?, updated_at = datetime('now','localtime')"
-                 " WHERE id = ?", (new_no, int(order_id)))
+    from bll.store import dbapi
+
+    try:
+        conn.execute("UPDATE orders SET doc_no = ?, updated_at = datetime('now','localtime')"
+                     " WHERE id = ?", (new_no, int(order_id)))
+    except dbapi.IntegrityError as exc:
+        # 库层唯一索引兜住并发撞号（另一台机器刚把同一个 S 号挂到别的单上）；说人话（铁律 6）
+        conn.rollback()
+        raise ValueError(f"单据号「{new_no}」刚被挂到另一单上了，一个单据号只能对一单，请核对后再填。") from exc
     changelog.record(conn, action="set_doc_no", entity_kind="order", entity_id=int(order_id),
                      order_id=int(order_id), field="单据号", old=old, new=new_no, commit=False)
     conn.commit()

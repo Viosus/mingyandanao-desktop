@@ -92,23 +92,36 @@ def test_pull_external_orders_adopts_jx_and_registers_drawings(conn):
     _seed_ruoyi(conn)
     said = eo.pull_external_orders(conn)
     assert "班组订单 2 单（新采用 2，图纸新登记 2 份）" in said
-    assert "补片表里 2 个单号（新采用 1）" in said
     orders = {r["contract_no"]: dict(r) for r in conn.execute("SELECT * FROM orders")}
-    assert set(orders) == {"JX260801001", "JX260801002", "JX260802009"}
+    assert set(orders) == {"JX260801001", "JX260801002"}
     assert orders["JX260801001"]["source"] == "pdteam"
     assert orders["JX260801001"]["external_ref"] == "pdteam:10"
     assert orders["JX260801001"]["order_date"] == "2026-08-01"
-    assert orders["JX260802009"]["source"] == "lkd" and orders["JX260802009"]["customer"] == "丙公司"
     files = conn.execute("SELECT src_path, kind, doc_kind, order_id, customer FROM files ORDER BY id").fetchall()
     assert [f["src_path"] for f in files] == [f"{OSS}/drawings/a1.dwg", f"{OSS}/drawings/a2.pdf"]
     assert all(f["kind"] == "url" and f["doc_kind"] == "drawing" for f in files)
     assert all(f["order_id"] == orders["JX260801001"]["id"] and f["customer"] == "甲公司" for f in files)
-    assert conn.execute("SELECT COUNT(*) FROM customers WHERE name='丙公司'").fetchone()[0] == 1
 
     again = eo.pull_external_orders(conn)
-    assert "新采用 0，图纸新登记 0 份" in again and "新采用 0）" in again
-    assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 3
+    assert "新采用 0，图纸新登记 0 份" in again
+    assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 2
     assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 2
+
+
+def test_bupian_is_never_adopted_as_an_order(conn):
+    """2026-09-07 用户「那 348 单完全是干扰项」：补片表是补破片明细，不是待办订单。
+    首次同步曾据它建了 340 个空壳单，把真在做的几单淹没。现在只查号、不建单。"""
+    _seed_ruoyi(conn)
+    said = eo.pull_external_orders(conn)
+    assert "补片表只作查号用，不再自动建单" in said
+    nos = {r[0] for r in conn.execute("SELECT contract_no FROM orders")}
+    assert "JX260802009" not in nos, "补片表里的号不该被建成订单"
+    assert conn.execute("SELECT COUNT(*) FROM customers WHERE name='丙公司'").fetchone()[0] == 0
+
+    # 但查号那条路必须还通：人要做这一单时填得进去
+    assert eo.external_order_exists_remote(conn, "JX260802009")
+    oid, no = order_ops.create_order(conn, customer="丙公司", contract_no="JX260802009")
+    assert oid and no == "JX260802009"
 
 
 def test_adopt_order_fills_blanks_but_never_overwrites(conn):
@@ -273,7 +286,8 @@ def test_sync_all_end_to_end(conn):
     said = sync.sync_all(conn)
     assert said.count("\n") == 2
     assert "新建档 2 个" in said and "新采用 2" in said and "新镜像 1 条" in said
-    assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 3
+    # 只有班组订单那 2 单进来；补片表的号不建单（2026-09-07）
+    assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 2
     assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 2
     assert conn.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 1
 
