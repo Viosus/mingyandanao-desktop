@@ -201,7 +201,9 @@ class OrdersActivity(PageActivity):
         row2.addWidget(self._rename_order_btn)
         row2.addWidget(self._doc_no_btn)
         row2.addWidget(self._del_order_btn)
-        bar.addLayout(row2, 1, 2, 1, 4)
+        # 动作按钮独占第三行、横跨全部六列：原先塞在日期字段右侧四列里，半屏（与会话五五分）时
+        # 七颗按钮挤不下、文字被裁（2026-09-07 用户反馈）
+        bar.addLayout(row2, 2, 0, 1, 6)
         for c in range(6):
             bar.setColumnStretch(c, 1)
         layout.addLayout(bar)
@@ -422,6 +424,8 @@ class OrdersActivity(PageActivity):
         col.setContentsMargins(0, 8, 0, 0)
         col.setSpacing(8)
 
+        # 两行按钮（2026-09-07 用户反馈：半屏时一行八颗挤不下、文字被裁）：
+        # 第一行「看与找」，第二行「改与删」；每颗按钮不许被压到比自身文字还窄
         bar = QHBoxLayout()
         preview = QPushButton("预览")
         set_btn_role(preview, "primary")
@@ -429,8 +433,10 @@ class OrdersActivity(PageActivity):
                            "Word 看文字；图纸交给 CAD")
         preview.clicked.connect(lambda: self._preview_file(self._selected_file()))
         bar.addWidget(preview)
-        open_btn = QPushButton("打开文件")
+        open_btn = QPushButton("用电脑程序打开")
         set_btn_role(open_btn, "ghost")
+        open_btn.setToolTip("用电脑上装的程序打开原件：Excel / WPS 开表格，CAD 开图纸，看图软件开图片；"
+                            "改完保存后本系统会把新内容回传云端")
         open_btn.clicked.connect(lambda: self._open_file_row(self._selected_file()))
         bar.addWidget(open_btn)
         reveal = QPushButton("打开所在订单文件夹")
@@ -438,31 +444,39 @@ class OrdersActivity(PageActivity):
         reveal.setToolTip("打开这份文件所属单号的归档文件夹（客户/项目/单号 那一层）；没挂单号就定位到文件本身")
         reveal.clicked.connect(lambda: self._reveal_file_row(self._selected_file()))
         bar.addWidget(reveal)
-        kind_btn = QPushButton("改单据类型")
-        set_btn_role(kind_btn, "ghost")
-        kind_btn.setToolTip("把选中文件的单据类型改成合同 / 料单 / 任务单 / 图纸 / 报价 / 未分类；改动进「更改记录」")
-        kind_btn.clicked.connect(lambda: self._change_doc_kind(self._selected_files()))
-        bar.addWidget(kind_btn)
-        sync_btn = QPushButton("同步到云端")
-        set_btn_role(sync_btn, "ghost")
-        sync_btn.setToolTip("用本地程序（Excel / CAD / Word）改过的文件，把新内容回传云端；没改过的不动")
-        sync_btn.clicked.connect(self.sync_files_to_cloud)
-        bar.addWidget(sync_btn)
         bind = QPushButton("归到单号")
         set_btn_role(bind, "ghost")
         bind.setToolTip("把选中的文件挂到当前单号名下；没有当前单时弹单号清单让你挑")
         bind.clicked.connect(self.bind_selected_files_to_order)
         bar.addWidget(bind)
+        bar.addStretch()
+        col.addLayout(bar)
+
+        bar2 = QHBoxLayout()
+        kind_btn = QPushButton("改单据类型")
+        set_btn_role(kind_btn, "ghost")
+        kind_btn.setToolTip("把选中文件的单据类型改成合同 / 料单 / 任务单 / 图纸 / 报价 / 未分类；改动进「更改记录」")
+        kind_btn.clicked.connect(lambda: self._change_doc_kind(self._selected_files()))
+        bar2.addWidget(kind_btn)
+        sync_btn = QPushButton("同步到云端")
+        set_btn_role(sync_btn, "ghost")
+        sync_btn.setToolTip("用本地程序（Excel / CAD / Word）改过的文件，把新内容回传云端；没改过的不动")
+        sync_btn.clicked.connect(self.sync_files_to_cloud)
+        bar2.addWidget(sync_btn)
         delete = QPushButton("删除文件")
         set_btn_role(delete, "ghost")
         delete.setToolTip("删档案记录、解析出的内容和数据盘上的归档副本；客户目录里的原件不动")
         delete.clicked.connect(self.delete_selected_files)
-        bar.addWidget(delete)
-        bar.addStretch()
+        bar2.addWidget(delete)
+        bar2.addStretch()
         self._files_note = QLabel("")
         self._files_note.setProperty("class", "infoText")
-        bar.addWidget(self._files_note)
-        col.addLayout(bar)
+        self._files_note.setWordWrap(True)
+        bar2.addWidget(self._files_note, stretch=2)
+        col.addLayout(bar2)
+        for b in (preview, open_btn, reveal, bind, kind_btn, sync_btn, delete):
+            b.setMinimumWidth(b.sizeHint().width())
+        self._files_buttons = (preview, open_btn, reveal, bind, kind_btn, sync_btn, delete)
 
         self._files_table = QTableWidget(0, len(_FILE_COLUMNS))
         self._files_table.setHorizontalHeaderLabels(_FILE_COLUMNS)
@@ -1768,7 +1782,8 @@ class OrdersActivity(PageActivity):
         elif kind == "excel":
             # 用户第 7 条：Excel 要能编辑 + AI 辅助——编辑页已有这两样
             self.go("excel", {"path": path})
-            said = f"已在 Excel 编辑页打开 {name}，可以直接改格子，或点「问 AI 改这份表」。"
+            said = (f"已在 Excel 编辑页打开 {name}，可以直接改格子，或点「问 AI 改这份表」；"
+                    "要用电脑上的 Excel / WPS 开，点那一页的「用电脑程序打开」。")
         elif kind == "docx":
             said = self._preview_docx(path)
         elif kind == "cad":

@@ -44,10 +44,33 @@ def open_file(path: str | Path) -> tuple[bool, str]:
     try:
         os.startfile(str(p))            # noqa: S606 - Windows 文件关联，非 shell 注入
     except OSError as exc:
-        _log(f"打开失败 {p}: {exc!r}")
-        return False, (f"打不开这个文件——系统里可能没有装能打开 {p.suffix} 的程序。"
-                       f"你可以先「打开所在文件夹」再手动处理。")
-    return True, f"已用系统默认程序打开 {p.name}"
+        _log(f"startfile 失败 {p}: {exc!r}，退回 ShellExecute")
+        # 第二级：直接走 ShellExecuteW（2026-09-07 用户反馈「Excel 无法用电脑内程序打开」；
+        # os.startfile 在个别机器上对 .xls 报关联错误，而资源管理器里双击能开——两条路不完全等价）
+        ok, why = _shell_execute(p)
+        if ok:
+            return True, f"已用电脑上的程序打开 {p.name}"
+        _log(f"ShellExecute 也失败 {p}: {why}")
+        return False, (f"打不开这个文件（{why}）——电脑上可能没有装能打开 {p.suffix} 的程序，"
+                       f"或者文件关联坏了。你可以先「打开所在订单文件夹」，在资源管理器里双击试试。")
+    return True, f"已用电脑上的程序打开 {p.name}"
+
+
+def _shell_execute(p: Path) -> tuple[bool, str]:
+    """ctypes 调 ShellExecuteW(open)。返回 (成功, 失败原因文字)。非 Windows 直接说不支持。"""
+    if sys.platform != "win32":
+        return False, "非 Windows 系统"
+    try:
+        import ctypes
+
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "open", str(p), None, str(p.parent), 1)
+    except Exception as exc:  # noqa: BLE001
+        return False, repr(exc)
+    if rc > 32:
+        return True, ""
+    reasons = {2: "找不到文件", 3: "找不到路径", 5: "被拒绝访问", 8: "内存不足",
+               26: "文件正被别的程序占用", 31: "没有程序与这个扩展名关联", 32: "关联的程序不完整"}
+    return False, reasons.get(int(rc), f"ShellExecute 返回 {rc}")
 
 
 def open_folder(path: str | Path) -> tuple[bool, str]:

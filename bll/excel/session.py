@@ -86,28 +86,48 @@ def read_sheet(path: str | Path, sheet: str = "", *,
     p = Path(str(path))
     rows: list[list] = []
     total_rows = total_cols = 0
+    # 格式（2026-09-07 用户「app 内的 excel 不能如桌面端显示色彩和格式」）：底色 / 字色 / 粗斜体 / 字号 /
+    # 对齐 / 合并格 / 列宽 / 行高。拿不到具体值（主题色、自动色）就不给，界面用缺省，不猜。
+    styles: dict[tuple[int, int], dict] = {}
+    merges: list[tuple[int, int, int, int]] = []          # (行0, 列0, 跨行数, 跨列数)，0 起算
+    col_widths: dict[int, float] = {}                     # 列 → Excel 字符宽
+    row_heights: dict[int, float] = {}                    # 行 → 磅
     if p.suffix.lower() == ".xls":
         import xlrd
 
-        ws = xlrd.open_workbook(str(p)).sheet_by_name(sheet)
+        try:
+            book = xlrd.open_workbook(str(p), formatting_info=True)
+            has_fmt = True
+        except Exception:  # noqa: BLE001 - 个别老版本 BIFF 不带格式记录：退回只读值
+            book = xlrd.open_workbook(str(p))
+            has_fmt = False
+        ws = book.sheet_by_name(sheet)
         total_rows, total_cols = ws.nrows, ws.ncols
-        for r in range(min(ws.nrows, max_rows)):
-            rows.append([ws.cell_value(r, c)
-                         for c in range(min(ws.ncols, max_cols))])
+        shown_r, shown_c = min(ws.nrows, max_rows), min(ws.ncols, max_cols)
+        for r in range(shown_r):
+            rows.append([ws.cell_value(r, c) for c in range(shown_c)])
+        if has_fmt:
+            styles, merges, col_widths, row_heights = _xls_styles(book, ws, shown_r, shown_c)
     else:
         from openpyxl import load_workbook
 
-        wb = load_workbook(str(p), read_only=True, data_only=False)
+        # 不用 read_only：只读模式拿不到合并格与列宽（值仍按 data_only=False 保公式原文）
+        wb = load_workbook(str(p), read_only=False, data_only=False)
         try:
             ws = wb[sheet]
             total_rows = int(ws.max_row or 0)
             total_cols = int(ws.max_column or 0)
-            for r_i, row in enumerate(ws.iter_rows(max_row=min(total_rows, max_rows),
-                                                   max_col=min(total_cols, max_cols),
-                                                   values_only=True)):
-                rows.append(["" if v is None else v for v in row])
-                if r_i + 1 >= max_rows:
-                    break
+            shown_r, shown_c = min(total_rows, max_rows), min(total_cols, max_cols)
+            if shown_r and shown_c:
+                for r_i, row in enumerate(ws.iter_rows(max_row=shown_r, max_col=shown_c)):
+                    rows.append(["" if cell.value is None else cell.value for cell in row])
+                    for c_i, cell in enumerate(row):
+                        st = _xlsx_cell_style(cell)
+                        if st:
+                            styles[(r_i, c_i)] = st
+                    if r_i + 1 >= max_rows:
+                        break
+                merges, col_widths, row_heights = _xlsx_layout(ws, shown_r, shown_c)
         finally:
             wb.close()
 
@@ -118,7 +138,158 @@ def read_sheet(path: str | Path, sheet: str = "", *,
                      f" {min(total_cols, max_cols)} 列。")
     return {"sheet": sheet, "rows": rows, "truncated": truncated,
             "editable": info["editable"],
-            "why_readonly": info["why_readonly"]}, ""
+            "why_readonly": info["why_readonly"],
+            "styles": styles, "merges": merges,
+            "col_widths": col_widths, "row_heights": row_heights}, ""
+
+
+# ---------------------------------------------------------------- 格式提取（只读；拿不到就不给）
+
+_XLS_HALIGN = {1: "left", 2: "center", 3: "right"}
+_XLSX_DEFAULT_SZ = 11          # openpyxl / Excel 的缺省字号（磅）
+
+
+def _xls_colour(book, idx) -> str:
+    """xlrd 颜色索引 → '#RRGGBB'；自动色 / 系统色（0x7FFF、64、65）返回空串。"""
+    if idx is None or idx in (0x7FFF, 64, 65):
+        return ""
+    try:
+        rgb = book.colour_map.get(idx)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not rgb:
+        return ""
+    return "#%02X%02X%02X" % tuple(rgb)
+
+
+def _xls_styles(book, ws, n_rows: int, n_cols: int):
+    styles: dict[tuple[int, int], dict] = {}
+    merges: list[tuple[int, int, int, int]] = []
+    widths: dict[int, float] = {}
+    heights: dict[int, float] = {}
+    try:
+        default_height = int(book.font_list[0].height or 0)     # .xls 的缺省字体（缇）
+    except Exception:  # noqa: BLE001
+        default_height = 0
+    for r in range(n_rows):
+        for c in range(n_cols):
+            try:
+                xf = book.xf_list[ws.cell_xf_index(r, c)]
+            except Exception:  # noqa: BLE001
+                continue
+            st: dict = {}
+            bg = getattr(xf, "background", None)
+            if bg is not None and getattr(bg, "fill_pattern", 0) == 1:
+                col = _xls_colour(book, bg.pattern_colour_index)
+                if col:
+                    st["bg"] = col
+            try:
+                font = book.font_list[xf.font_index]
+                if font.bold:
+                    st["bold"] = True
+                if font.italic:
+                    st["italic"] = True
+                col = _xls_colour(book, font.colour_index)
+                if col and col != "#000000":
+                    st["fg"] = col
+                if font.height and int(font.height) != default_height:
+                    st["size"] = max(6, round(font.height / 20))       # 缇 → 磅，只记偏离缺省的
+            except Exception:  # noqa: BLE001
+                pass
+            ha = _XLS_HALIGN.get(getattr(getattr(xf, "alignment", None), "hor_align", 0))
+            if ha:
+                st["align"] = ha
+            if st:
+                styles[(r, c)] = st
+    for r1, r2, c1, c2 in getattr(ws, "merged_cells", []) or []:
+        if r1 < n_rows and c1 < n_cols:
+            merges.append((r1, c1, min(r2, n_rows) - r1, min(c2, n_cols) - c1))
+    for c, info in (getattr(ws, "colinfo_map", {}) or {}).items():
+        if c < n_cols and getattr(info, "width", 0):
+            widths[c] = info.width / 256.0
+    for r, info in (getattr(ws, "rowinfo_map", {}) or {}).items():
+        if r < n_rows and getattr(info, "height", 0):
+            heights[r] = info.height / 20.0
+    return styles, merges, widths, heights
+
+
+def _argb_to_hex(color) -> str:
+    """openpyxl Color → '#RRGGBB'；主题色 / 自动色拿不到具体值就返回空串（不猜）。"""
+    if color is None:
+        return ""
+    try:
+        if color.type == "rgb" and isinstance(color.rgb, str) and len(color.rgb) in (6, 8):
+            return "#" + color.rgb[-6:].upper()
+        if color.type == "indexed":
+            from openpyxl.styles.colors import COLOR_INDEX
+
+            idx = int(color.indexed)
+            if 0 <= idx < min(len(COLOR_INDEX), 64):
+                return "#" + str(COLOR_INDEX[idx])[-6:].upper()
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
+def _xlsx_cell_style(cell) -> dict:
+    st: dict = {}
+    try:
+        fill = cell.fill
+        if fill is not None and fill.fill_type == "solid":
+            col = _argb_to_hex(fill.fgColor)
+            if col and col != "#000000":
+                st["bg"] = col
+        font = cell.font
+        if font is not None:
+            if font.b:
+                st["bold"] = True
+            if font.i:
+                st["italic"] = True
+            col = _argb_to_hex(font.color)
+            if col and col != "#000000":
+                st["fg"] = col
+            # 字号只在偏离工作簿缺省时才算「有格式」（缺省 11 磅每个格子都带着，不是格式）
+            if font.sz and round(float(font.sz)) != _XLSX_DEFAULT_SZ:
+                st["size"] = max(6, round(float(font.sz)))
+        al = cell.alignment
+        if al is not None:
+            if al.horizontal in ("left", "center", "right"):
+                st["align"] = al.horizontal
+            if al.wrap_text:
+                st["wrap"] = True
+    except Exception:  # noqa: BLE001
+        return st
+    return st
+
+
+def _xlsx_layout(ws, n_rows: int, n_cols: int):
+    merges: list[tuple[int, int, int, int]] = []
+    widths: dict[int, float] = {}
+    heights: dict[int, float] = {}
+    try:
+        for rng in ws.merged_cells.ranges:
+            r0, c0 = rng.min_row - 1, rng.min_col - 1
+            if r0 < n_rows and c0 < n_cols:
+                merges.append((r0, c0, min(rng.max_row, n_rows) - r0, min(rng.max_col, n_cols) - c0))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from openpyxl.utils import column_index_from_string
+
+        for letter, dim in ws.column_dimensions.items():
+            if dim.width:
+                c = column_index_from_string(letter) - 1
+                if c < n_cols:
+                    widths[c] = float(dim.width)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for r, dim in ws.row_dimensions.items():
+            if dim.height and r - 1 < n_rows:
+                heights[r - 1] = float(dim.height)
+    except Exception:  # noqa: BLE001
+        pass
+    return merges, widths, heights
 
 
 def parse_cell(addr: str) -> tuple[int, int] | None:

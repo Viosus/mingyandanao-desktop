@@ -1,0 +1,119 @@
+"""应用内 Excel 页要像桌面 Excel（2026-09-07 用户反馈 2）+ 能用电脑程序打开（反馈 1）。
+
+锁：read_sheet 提取底色 / 字色 / 粗体 / 对齐 / 合并格 / 列宽 / 行高；页面按此画（底色、粗体、跨列、列宽）；
+拿不到的格式（主题色）不编；Excel 页有「用电脑程序打开」按钮且走 files_open.open_file。
+"""
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
+
+_app = QApplication.instance() or QApplication([])
+
+
+def _make_book(path: Path) -> None:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "料单"
+    ws["A1"] = "标题"
+    ws["A1"].fill = PatternFill(fill_type="solid", fgColor="FFFF0000")
+    ws["A1"].font = Font(bold=True, color="FFFFFFFF", size=14)
+    ws.merge_cells("A1:B1")
+    ws["A2"] = "编号"
+    ws["B2"] = 2.88
+    ws["B2"].alignment = Alignment(horizontal="right")
+    ws["C3"] = "斜体"
+    ws["C3"].font = Font(italic=True)
+    ws.column_dimensions["A"].width = 30
+    ws.row_dimensions[1].height = 30
+    wb.save(str(path))
+
+
+def test_read_sheet_extracts_styles(tmp_path):
+    from bll.excel.session import read_sheet
+
+    f = tmp_path / "样式.xlsx"
+    _make_book(f)
+    data, said = read_sheet(f)
+    assert data is not None, said
+    st = data["styles"]
+    assert st[(0, 0)]["bg"] == "#FF0000" and st[(0, 0)]["bold"] and st[(0, 0)]["fg"] == "#FFFFFF"
+    assert st[(0, 0)]["size"] == 14
+    assert st[(1, 1)]["align"] == "right"
+    assert st[(2, 2)]["italic"]
+    assert (0, 0, 1, 2) in data["merges"]
+    assert data["col_widths"][0] == 30.0
+    assert data["row_heights"][0] == 30.0
+    # 没有格式的格子不出现在 styles 里，不编
+    assert (1, 0) not in st
+
+
+def test_excel_page_paints_styles_and_has_external_open(tmp_path, monkeypatch):
+    from activity.excel_activity import ExcelActivity
+
+    f = tmp_path / "样式.xlsx"
+    _make_book(f)
+    page = ExcelActivity()
+    page.open_path(str(f))
+    t = page._table  # noqa: SLF001
+    a1 = t.item(0, 0)
+    assert a1.background().color().name().lower() == "#ff0000"
+    assert a1.font().bold() and a1.font().pointSize() == 14
+    assert t.columnSpan(0, 0) == 2                       # A1:B1 合并
+    assert t.columnWidth(0) > t.columnWidth(2)           # A 列 30 字符宽
+    assert t.rowHeight(0) > t.rowHeight(1)
+    assert not t.alternatingRowColors()                  # 有格式时不叠隔行底色
+    b2 = t.item(1, 1)
+    assert int(b2.textAlignment()) & 0x2                 # AlignRight
+
+    texts = [b.text() for b in page.findChildren(QPushButton)]
+    assert "用电脑程序打开" in texts
+    opened: list[str] = []
+    monkeypatch.setattr("bll.files_open.open_file", lambda p: (opened.append(str(p)) or (True, f"已用电脑上的程序打开 {Path(p).name}")))
+    said = page.open_external()
+    assert "已用电脑上的程序打开" in said and opened == [str(f)]
+
+
+def test_plain_sheet_keeps_alternating_rows(tmp_path):
+    from openpyxl import Workbook
+
+    from activity.excel_activity import ExcelActivity
+
+    f = tmp_path / "素.xlsx"
+    wb = Workbook()
+    wb.active["A1"] = 1
+    wb.save(str(f))
+    page = ExcelActivity()
+    page.open_path(str(f))
+    assert page._table.alternatingRowColors()  # noqa: SLF001
+    assert "还没打开" not in page.open_external.__doc__
+
+
+def test_open_file_falls_back_to_shell_execute(tmp_path, monkeypatch):
+    """os.startfile 报错时退回 ShellExecute（反馈 1：个别机器 .xls 关联报错）。"""
+    import bll.files_open as fo
+
+    f = tmp_path / "x.xls"
+    f.write_bytes(b"x")
+
+    def boom(_p):
+        raise OSError("no association")
+
+    monkeypatch.setattr(fo.os, "startfile", boom, raising=False)
+    monkeypatch.setattr(fo, "_shell_execute", lambda p: (True, ""))
+    ok, said = fo.open_file(f)
+    assert ok and "已用电脑上的程序打开" in said
+    monkeypatch.setattr(fo, "_shell_execute", lambda p: (False, "没有程序与这个扩展名关联"))
+    ok, said = fo.open_file(f)
+    assert not ok and "没有程序与这个扩展名关联" in said and "打开所在订单文件夹" in said

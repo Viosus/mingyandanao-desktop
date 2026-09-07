@@ -17,6 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -47,6 +48,29 @@ def _col_letter(index: int) -> str:
     return out
 
 
+_ALIGN = {"left": Qt.AlignmentFlag.AlignLeft, "center": Qt.AlignmentFlag.AlignHCenter,
+          "right": Qt.AlignmentFlag.AlignRight}
+
+
+def _apply_style(item: QTableWidgetItem, st: dict) -> None:
+    """把 bll/excel/session.read_sheet 提取的格式画到格子上（2026-09-07 用户反馈：要像桌面 Excel）。"""
+    if st.get("bg"):
+        item.setBackground(QBrush(QColor(st["bg"])))
+    if st.get("fg"):
+        item.setForeground(QBrush(QColor(st["fg"])))
+    if st.get("bold") or st.get("italic") or st.get("size"):
+        f = item.font()
+        if st.get("bold"):
+            f.setBold(True)
+        if st.get("italic"):
+            f.setItalic(True)
+        if st.get("size"):
+            f.setPointSize(int(st["size"]))
+        item.setFont(f)
+    if st.get("align") in _ALIGN:
+        item.setTextAlignment(_ALIGN[st["align"]] | Qt.AlignmentFlag.AlignVCenter)
+
+
 class ExcelActivity(PageActivity):
     page_key = "excel"
     theme_key = "order"
@@ -71,6 +95,13 @@ class ExcelActivity(PageActivity):
         set_btn_role(open_btn, "primary")
         open_btn.clicked.connect(self._pick_file)
         head.addWidget(open_btn)
+        # 2026-09-07 用户反馈「excel 无法用电脑内程序打开」：此前这一页只有应用内编辑，进来就出不去
+        self._external_btn = QPushButton("用电脑程序打开")
+        set_btn_role(self._external_btn, "ghost")
+        self._external_btn.setToolTip("用电脑上装的 Excel / WPS 打开当前这份文件；改完保存后，"
+                                      "回接单页点「同步到云端」即可回传")
+        self._external_btn.clicked.connect(self.open_external)
+        head.addWidget(self._external_btn)
         self._sheet_box = QComboBox()
         self._sheet_box.currentIndexChanged.connect(self._on_sheet_changed)
         head.addWidget(self._sheet_box)
@@ -161,6 +192,18 @@ class ExcelActivity(PageActivity):
             self._hint.setText(info["why_readonly"] + (
                 " 或者点「转成可编辑副本」，在副本上改。" if is_xls else ""))
 
+    def open_external(self) -> str:
+        """用电脑上的 Excel / WPS 打开当前文件。返回中文结果（也写进底栏）。"""
+        from bll.files_open import open_file
+
+        if not self._path:
+            said = "还没打开任何表格文件。"
+            self._hint.setText(said)
+            return said
+        _ok, said = open_file(self._path)
+        self._hint.setText(said)
+        return said
+
     def _convert_to_xlsx(self) -> str:
         """把当前只读的 .xls 转成 .xlsx 副本并打开它。返回中文结果。"""
         from bll.excel.session import convert_xls_to_xlsx
@@ -192,22 +235,42 @@ class ExcelActivity(PageActivity):
             self._hint.setText(said)
             return
         rows = data["rows"]
+        styles = data.get("styles") or {}
+        merges = data.get("merges") or []
+        col_widths = data.get("col_widths") or {}
+        row_heights = data.get("row_heights") or {}
         n_rows = max(len(rows), 1)
         n_cols = max((len(r) for r in rows), default=1)
         self._table.blockSignals(True)
         try:
+            self._table.clearSpans()
             self._table.setRowCount(n_rows)
             self._table.setColumnCount(n_cols)
             self._table.setHorizontalHeaderLabels(
                 [_col_letter(c + 1) for c in range(n_cols)])
+            # 有格式就照 Excel 的样子画，不再叠隔行底色（否则底色与 Excel 对不上）
+            self._table.setAlternatingRowColors(not styles)
             for r, row in enumerate(rows):
                 for c in range(n_cols):
                     value = row[c] if c < len(row) else ""
                     item = QTableWidgetItem("" if value is None else str(value))
                     if not self._editable:
                         item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    st = styles.get((r, c))
+                    if st:
+                        _apply_style(item, st)
                     self._table.setItem(r, c, item)
+            for r0, c0, rs, cs in merges:
+                if (rs > 1 or cs > 1) and r0 < n_rows and c0 < n_cols:
+                    self._table.setSpan(r0, c0, min(rs, n_rows - r0), min(cs, n_cols - c0))
             self._table.resizeColumnsToContents()
+            # Excel 的列宽单位是「字符数」，约 7 像素一个；行高是磅，96/72 换成像素
+            for c, w in col_widths.items():
+                if 0 <= c < n_cols:
+                    self._table.setColumnWidth(c, max(24, int(w * 7 + 5)))
+            for r, h in row_heights.items():
+                if 0 <= r < n_rows:
+                    self._table.setRowHeight(r, max(16, int(h * 96 / 72)))
         finally:
             self._table.blockSignals(False)
         self._dirty = {}
