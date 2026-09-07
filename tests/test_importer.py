@@ -24,6 +24,10 @@ SAMPLES = ROOT / "samples"
 CONTRACT = SAMPLES / "26.8.13山东冠鲁昌平区北七家镇歇甲庄村(A地块.xls"
 PRICED = SAMPLES / "26.8.13山东冠鲁歇甲城料单带单价.xls"
 SCAN_PDF = SAMPLES / "26.8.17山东冠鲁回传合同.pdf"
+#: 2026-09-07「合同和料单功能没有正常运作」那三份真实单据（版式各不相同）
+ORDER_SHEET = SAMPLES / "26.8.17廊坊顺捷.xls"                       # 厂里自己开的订单
+PIECE_CONTRACT = SAMPLES / "26.8.19北京米兰之窗节能建材有限公司.xls"   # 表体是逐片明细的合同
+CONTRACT_PDF = SAMPLES / "26.8.17金昌达合同带料钢均质夹胶.pdf"          # 打印成 PDF 的合同
 
 needs_samples = pytest.mark.skipif(
     not CONTRACT.is_file(), reason="samples/ 不在本机（真实客户单据，不进 git）")
@@ -100,6 +104,47 @@ def test_import_material_list(conn):
     assert "已入库料单" in res.message and "带单价" in res.message
     n = conn.execute("SELECT COUNT(*) FROM material_lines").fetchone()[0]
     assert n > 0
+
+
+@pytest.mark.skipif(not ORDER_SHEET.is_file(), reason="本机无廊坊顺捷订单样例")
+def test_factory_order_sheet_lands_in_the_database(conn):
+    """厂里自己开的订单（表头写「编号」、明细行无序号）原先一行都读不出来。
+
+    2026-09-07 用户报「补上合同和料单的功能没有正常的运作」的第一份文件：
+    当时的回话是「这份表格里既没读出合同价档、也没读出料单明细，已只登记档案」。
+    """
+    res = import_file(conn, ORDER_SHEET, parse=True)
+
+    assert res.ok and res.parsed
+    assert res.doc_kind == "material_list"
+    assert conn.execute("SELECT COUNT(*) FROM material_lists").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM material_lines").fetchone()[0] == 5
+
+
+@pytest.mark.skipif(not PIECE_CONTRACT.is_file(), reason="本机无米兰之窗合同样例")
+def test_piece_body_contract_stores_both_price_rows_and_pieces(conn):
+    """表体是逐片明细的合同：价档不再是 0 行，逐片明细也一并落库供核对用。"""
+    res = import_file(conn, PIECE_CONTRACT, parse=True)
+
+    assert res.ok and res.doc_kind == "contract"
+    assert "价档 1 行" in res.message and "逐片明细 5 行" in res.message
+    row = conn.execute("SELECT price_rows_json, total_area_m2 FROM contracts").fetchone()
+    assert "8mm超白Low-e钢化" in str(row[0])
+    assert row[1] == pytest.approx(39.979444)
+    # 合同与料单指向同一份文件，不重复登记档案
+    assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM material_lines").fetchone()[0] == 5
+
+
+@pytest.mark.skipif(not CONTRACT_PDF.is_file(), reason="本机无金昌达合同样例")
+def test_contract_pdf_is_not_stored_as_an_empty_task_sheet(conn):
+    """合同 PDF 原先被丢给任务单解析器，存成一张 0 明细行的空壳任务单。"""
+    res = import_file(conn, CONTRACT_PDF, parse=True)
+
+    assert res.ok and res.doc_kind == "contract"
+    assert conn.execute("SELECT COUNT(*) FROM task_sheets").fetchone()[0] == 0
+    assert conn.execute("SELECT contract_no FROM contracts").fetchone()[0] == "20260818051-1"
+    assert conn.execute("SELECT COUNT(*) FROM material_lines").fetchone()[0] == 3
 
 
 @needs_samples

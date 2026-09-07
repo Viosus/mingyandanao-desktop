@@ -1,0 +1,257 @@
+r"""按归档副本**重新解析**已登记的文件，把结果绑回原有的 file_id 与单号（2026-09-07）。
+
+为什么要有这个工具
+------------------
+解析器修好之后，库里那些「当初没读出来」的文件不会自己变好：`files` 行还在、
+`contracts` / `material_lists` 还是空的。而且原件常常已经不在原路径上了
+（真实情况：三份单据的 `src_path` 在 `F:\custom_app\...`，那块盘早就不在），
+用户在界面上重导也找不到文件——但**归档副本一直在**。
+
+所以这个工具做的是「拿归档副本重解析、结果写回原来那条档案」，而**不是**再导入一遍：
+- 不新建 `files` 行（重新 import_file 会因 src_path 不同而多出一条同 sha 的重复档案）；
+- 不重新归档、不重传 OSS（文件一个字节没变，没必要）；
+- `save_*` 按 (order_id, file_id) 覆盖重写，跑几遍结果都一样。
+
+一并清掉**误判留下的空壳**：合同 PDF 从前被当成生产任务单，会留下一张 0 明细行的
+任务单；这份文件重判成合同后，那张空壳任务单跟着删（只删由这份文件产生的）。
+
+料单沿用文件原有的挂单；**合同挂哪一单由合同号决定**，与 `_import_contract` 同一条规矩
+（它根本不理传进来的 order_id）。否则会留下「甲客户的单上挂着乙客户的合同」——真实踩到：
+金昌达的合同 PDF 当初被当成任务单导进了廊坊顺捷那一单。改挂会在结果里逐条说明。
+
+边界（照 CLAUDE.md 数据口径）
+- 只读写 ERPF 自己的 `erpf_*` 表，**综合管理系统的表一张不碰**；
+- 不删业务数据，除了上面那种「由本工具重判的文件自己产生的空壳任务单」；
+- 缺归档副本又找不到原件的，如实报「找不到文件」，跳过，不猜。
+
+用法
+    python tools/reparse_files.py --list                 看库里每份文件现在判成什么
+    python tools/reparse_files.py --dry-run [--id N …]   只说会怎么改，一个字都不写
+    python tools/reparse_files.py --apply   [--id N …]   真改（逐份打印结果）
+不给 --id 就是全部「可自动解析」的文件。退出码：0 正常 / 1 有文件没处理成 / 2 连不上库。
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def _say(text: str) -> None:
+    print(text, flush=True)
+
+
+def _connect():
+    from bll.store import db, dbapi
+
+    try:
+        return db.connect()
+    except dbapi.DbUnavailable as exc:
+        _say(str(exc))
+        sys.exit(2)
+
+
+def _readable_copy(row) -> Path | None:
+    """优先用归档副本，其次原路径；都不在返回 None。"""
+    for key in ("archive_path", "src_path"):
+        value = str(row[key] or "").strip()
+        if value and not value.lower().startswith("http"):
+            path = Path(value)
+            if path.is_file():
+                return path
+    return None
+
+
+def _classify(path: Path) -> tuple[str, object, str]:
+    """判这份文件是什么。返回 (doc_kind, 已解析对象, 格式)；认不出 doc_kind 为空串。"""
+    from bll.parsers.registry import detect_format
+    from bll.sources.importer import _sniff_xls  # noqa: PLC2701 - 同仓工具，共用同一套判据
+    from bll.sources.scanner import can_auto_parse, classify_doc_kind
+
+    fmt = detect_format(path)
+    if not can_auto_parse(fmt):
+        return "", None, fmt
+    if fmt in ("xls", "xlsx"):
+        kind, parsed = _sniff_xls(path, classify_doc_kind(path.name))
+        return kind, parsed, fmt
+    if fmt == "pdf_text":
+        from bll.parsers.pdf_contract import is_contract_pdf, parse_contract_pdf
+
+        if is_contract_pdf(path):
+            return "contract", parse_contract_pdf(path), fmt
+    return "", None, fmt
+
+
+def _drop_phantom_task_sheets(conn, file_id: int) -> int:
+    """删掉这份文件从前被误判成生产任务单时留下的空壳。返回删了几张。"""
+    ids = [int(r[0]) for r in conn.execute(
+        "SELECT id FROM task_sheets WHERE file_id = ?", (file_id,)).fetchall()]
+    for tid in ids:
+        conn.execute("DELETE FROM task_lines WHERE task_sheet_id = ?", (tid,))
+        conn.execute("DELETE FROM task_sheets WHERE id = ?", (tid,))
+    return len(ids)
+
+
+def _drop_stale_bindings(conn, file_id: int, order_id) -> int:
+    """删掉这份文件挂在**别的单**下的旧解析结果。返回删了几条。
+
+    `save_contract` / `save_material_list` 的去重键都带 order_id，改挂之后旧单下那份
+    不会自己消失——真实踩到：金昌达合同从 347 改挂到 350，347 下面还留着一份合同
+    和 3 行明细。改挂必须连带清干净，否则一份文件在两张单上各算一次钱。
+
+    比对在 Python 侧做，不写 `order_id IS NOT ?`——那是 SQLite 专有写法，MySQL 上 1064
+    （见 `bll/store/stores.py::_order_scope`）。
+    """
+    dropped = 0
+    for row in conn.execute("SELECT id, order_id FROM material_lists WHERE file_id = ?",
+                            (file_id,)).fetchall():
+        if row["order_id"] != order_id:
+            conn.execute("DELETE FROM material_lines WHERE material_list_id = ?", (row["id"],))
+            conn.execute("DELETE FROM material_lists WHERE id = ?", (row["id"],))
+            dropped += 1
+    for row in conn.execute("SELECT id, order_id FROM contracts WHERE file_id = ?",
+                            (file_id,)).fetchall():
+        if row["order_id"] != order_id:
+            conn.execute("DELETE FROM contracts WHERE id = ?", (row["id"],))
+            dropped += 1
+    return dropped
+
+
+def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
+    """重解析一份文件。返回 (ok / skip / fail, 中文说明)。
+
+    `skip` 是**按规矩不该解析**的（扫描件与图片永远不自动入库，CLAUDE.md 铁律：
+    qwen-vl 实测会把供需方认反、编造公司名），不是失败，不进失败计数。
+    """
+    from bll.sources.importer import save_contract_pieces
+    from bll.sources.scanner import can_auto_parse
+    from bll.store import stores
+
+    fid = int(row["id"])
+    path = _readable_copy(row)
+    if path is None:
+        return "fail", f"#{fid} 找不到文件（归档与原路径都不在）：{row['src_path']}"
+
+    doc_kind, parsed, fmt = _classify(path)
+    if not doc_kind and not can_auto_parse(fmt):
+        return "skip", f"#{fid} {path.name}：{fmt} 按规矩不自动解析，只留档案"
+    if not doc_kind:
+        return "fail", f"#{fid} {path.name}：还是读不出是什么单据（格式 {fmt}），没动它"
+
+    order_id = row["order_id"]
+    if doc_kind == "contract":
+        n = len(parsed.price_rows)
+        note = f"合同「{parsed.contract_no or '未提供合同号'}」，价档 {n} 行"
+    else:
+        n = sum(len(s.lines) for s in parsed.sheets)
+        note = f"料单 {n} 行"
+    if not apply:
+        return "ok", f"#{fid} {path.name}：会重判为{note}（单号 {order_id or '未挂单'}）"
+
+    kind = ("contract_pdf" if fmt.startswith("pdf") else "contract_xls") \
+        if doc_kind == "contract" else "material_xls"
+    dropped = 0
+    moved = ""
+    if doc_kind == "contract":
+        # 合同挂哪一单由**合同号**决定，与 `_import_contract` 同一条规矩（它根本不理
+        # 传进来的 order_id）。沿用文件原有的挂单会留下「甲客户的单上挂着乙客户的合同」：
+        # 真实踩到——金昌达的合同 PDF 当初被当成任务单导进了廊坊顺捷那一单。
+        was = order_id
+        order_id = stores.upsert_order(
+            conn, contract_no=parsed.contract_no, customer=parsed.customer,
+            project_name=parsed.project_name)
+        if was != order_id:
+            conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (order_id, fid))
+            moved = f"；从单 {was or '未挂单'} 改挂到按合同号定的单 {order_id}"
+        stale = _drop_stale_bindings(conn, fid, order_id)
+        if stale:
+            moved += f"，清掉旧单下的陈行 {stale} 条"
+        stores.save_contract(conn, parsed, order_id=order_id, file_id=fid)
+        pieces = save_contract_pieces(conn, path, fmt, order_id, fid)
+        if pieces:
+            note += f"，另存逐片明细 {pieces} 行"
+        dropped = _drop_phantom_task_sheets(conn, fid)
+    else:
+        stores.save_material_list(conn, parsed, order_id=order_id, file_id=fid)
+    conn.execute("UPDATE files SET kind = ?, doc_kind = ?, parse_status = 'parsed'"
+                 " WHERE id = ?", (kind, doc_kind, fid))
+    conn.commit()
+    tail = f"；顺带删掉误判留下的空壳任务单 {dropped} 张" if dropped else ""
+    return "ok", (f"#{fid} {path.name}：已重判为{note}"
+                  f"（单号 {order_id or '未挂单'}）{moved}{tail}")
+
+
+def _rows(conn, ids: list[int]):
+    sql = ("SELECT id, order_id, src_path, archive_path, kind, doc_kind, parse_status"
+           " FROM files ORDER BY id")
+    rows = conn.execute(sql).fetchall()
+    if ids:
+        return [r for r in rows if int(r["id"]) in ids]
+    # 不指定就跳过云端图纸这类明摆着不用解析的
+    return [r for r in rows if str(r["kind"] or "") != "url"]
+
+
+def list_files(conn) -> int:
+    counts = {t: int(conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])
+              for t in ("contracts", "material_lists", "material_lines",
+                        "task_sheets", "task_lines")}
+    _say("库里现有：" + "、".join(f"{k} {v} 行" for k, v in counts.items()))
+    _say("")
+    for row in _rows(conn, []):
+        here = "有" if _readable_copy(row) is not None else "**找不到**"
+        _say(f"#{int(row['id']):>3} 判类={str(row['doc_kind'] or '—'):<14}"
+             f" 存法={str(row['kind'] or '—'):<14} 状态={str(row['parse_status'] or '—'):<11}"
+             f" 单号={row['order_id'] or '—'} 文件{here}")
+        _say(f"      {row['src_path']}")
+    return 0
+
+
+def reparse(conn, ids: list[int], *, apply: bool) -> int:
+    rows = _rows(conn, ids)
+    if not rows:
+        _say("没有要处理的文件。")
+        return 0
+    _say(("真改：" if apply else "试跑（一个字都不写）：") + f"{len(rows)} 份文件")
+    failed = 0
+    for row in rows:
+        status, note = _reparse_one(conn, row, apply=apply)
+        _say(("  ! " if status == "fail" else "  ") + note)
+        failed += int(status == "fail")
+    if apply:
+        counts = {t: int(conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])
+                  for t in ("contracts", "material_lists", "material_lines",
+                            "task_sheets", "task_lines")}
+        _say("改完，库里现有：" + "、".join(f"{k} {v} 行" for k, v in counts.items()))
+    if failed:
+        _say(f"有 {failed} 份没处理成（上面带 ! 的），请人工看一眼。")
+    return 1 if failed else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--list", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--apply", action="store_true")
+    p.add_argument("--id", action="append", type=int, default=[])
+    args = p.parse_args(argv)
+
+    if not (args.list or args.dry_run or args.apply):
+        p.print_help()
+        return 1
+    conn = _connect()
+    try:
+        if args.list:
+            return list_files(conn)
+        return reparse(conn, args.id, apply=args.apply)
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

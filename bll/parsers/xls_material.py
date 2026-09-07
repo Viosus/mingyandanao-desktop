@@ -175,6 +175,8 @@ def parse_material_list(path: str) -> MaterialList:
     for sheet in book.sheets():
         parsed = _parse_sheet(sheet)
         if parsed is None:
+            parsed = _parse_piece_sheet(sheet)      # 厂里自己开的订单版式，见下
+        if parsed is None:
             continue
         ms, sheet_has_price = parsed
         result.sheets.append(ms)
@@ -186,7 +188,70 @@ def parse_material_list(path: str) -> MaterialList:
     warn = _uncached_formula_warning(path, result)
     if warn:
         result.warnings.append(warn)
+    result.warnings.extend(_total_mismatch_warnings(result))
     return result
+
+
+def _parse_piece_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | None:
+    """兜底：按「逐片明细表体」读一张表（厂里自己开的订单 / 加工承揽合同版式）。
+
+    2026-09-07 补：`_find_header` 认的是**客户料单**版式（表头必须有「玻璃编号」）。
+    厂里自己开给客户的「锦绣前程玻璃有限责任公司订单」表头只写「编号」、明细行连序号
+    都不填，整张表因此被判「不是料单」，真实单据 `26.8.17廊坊顺捷.xls` 一行都读不出来。
+    版式细节与判据见 `bll/parsers/xls_piece_table.py` 文件头。
+
+    面积列在这种版式里是**该行总面积**（数量已乘进去），故落 total_area_m2；
+    单片面积源表没有，留空不算（铁律 3）。附加计费行（调弧/成品孔/成品夹按个计价）
+    不是玻璃明细，不进 lines——它们按个/按米算钱，混进按平方的明细里会算错账；
+    这里如实记进表尾备注，钱的部分由合同那条路收。
+    """
+    from bll.parsers.piece_table import find_piece_table
+
+    table = find_piece_table(sheet)
+    if table is None or not table.rows:
+        return None
+
+    ms = MaterialSheet(sheet_name=sheet.name)
+    for row in table.rows:
+        ms.lines.append(MaterialLine(
+            seq=row.seq,
+            glass_no=row.glass_no,
+            product_config=row.product_config,
+            width_mm=row.width_mm,
+            height_mm=row.height_mm,
+            qty=row.qty,
+            total_area_m2=row.total_area_m2,
+            unit_price=row.unit_price,
+            remark=row.remark,
+        ))
+    ms.total_qty = table.total_qty
+    ms.total_area_m2 = table.total_area_m2
+    ms.notes = list(table.notes)
+    for extra in table.extras:
+        qty = "未提供" if extra.qty is None else f"{extra.qty:g}{extra.unit}"
+        price = "未提供" if extra.unit_price is None else f"{extra.unit_price:g}元/{extra.unit or '单位未提供'}"
+        ms.notes.append(f"附加计费：{extra.name}（{qty}，{price}）")
+    return ms, table.has_price
+
+
+def _total_mismatch_warnings(ml: MaterialList) -> list[str]:
+    """逐行面积/数量合不上表内「合计」时如实提醒——静默丢行的最后一道岗。
+
+    2026-09-07 踩到：`26.8.19北京米兰之窗…xls` 有一行的尺寸格是**文本**而不是数字，
+    按格式判明细行时整行被丢掉，面积当场差 10.788012 ㎡，导入却还报「已入库」。
+    读取那边已经改成文本数字也认，这里再加一道对账：合不上就说出来，不猜也不改数。
+    """
+    out: list[str] = []
+    for s in ml.sheets:
+        if s.total_area_m2 is None:
+            continue
+        got = [ln.total_area_m2 for ln in s.lines if ln.total_area_m2 is not None]
+        if len(got) != len(s.lines) or not got:
+            continue
+        if abs(sum(got) - s.total_area_m2) > 0.01:
+            out.append(f"「{s.sheet_name}」逐行面积合计 {sum(got):.4f} ㎡，"
+                       f"与表内「合计」{s.total_area_m2:.4f} ㎡ 对不上，请人工核对是否有漏行。")
+    return out
 
 
 def _uncached_formula_warning(path: str, ml: MaterialList) -> str:

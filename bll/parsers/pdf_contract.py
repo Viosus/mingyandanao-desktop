@@ -1,0 +1,273 @@
+"""加工承揽合同 PDF 解析器（同一份合同打印成 PDF，表体与 XLS 版完全一样）。
+
+为什么要有这个模块（2026-09-07 用户报「合同和料单的功能没有正常的运作」后查明）
+------------------------------------------------------------------------
+`bll/sources/importer` 原先对 PDF 只有一条路：`doc_kind == "task_sheet" or fmt == "pdf_text"`
+→ 全部丢给生产任务单解析器。于是真实的合同 PDF
+`26.8.17金昌达合同带料钢均质夹胶.pdf`（文件名里明明写着「合同」）被当成生产任务单，
+入库成**一张 0 明细行的空壳任务单**——这比读不出更糟：库里多了一张不存在的任务单，
+合同本身一个字段都没进去。
+
+版式（对该文件逐词实测，pdfplumber 取词带坐标）
+--------------------------------------------
+和 XLS 版是同一张单子，横向分两栏：
+
+    x < 553：表头与表体      编号 | 高度H | 宽度W | 数 量/片 | 面积/㎡ | 单价 元/㎡ | 金 额/元
+    x ≥ 553：右栏            「加工要求：」大文本块 + 公司名称/开户行/账号/行号
+
+右栏文字与左边的明细行**在版面上交错**（明细在 top=164，右栏注释在 top=168），
+所以不能按整行文本读——一行会读成「7920 3063 5 121.2948 610.00 73989.83 钢化：打客户自带标；」。
+故：先按 x 切左右两栏，左栏读表体，右栏整块收进 requirements_text。
+分栏位置不写死，取「加工要求」/「提货方式」那个词的 x（都没有就退回页宽的 65%）。
+
+表体判据与 XLS 版共用一套口径，逐片明细行并成配置行的逻辑也共用
+（`bll/parsers/piece_table.py::merge_piece_rows`）：
+- 明细行 = 左栏一行里恰好 6 个数：高度、宽度、数量、面积、单价、金额；
+- 「产品名称：…」行管到下一个同类行；
+- 「合  计」行给数量/面积/金额，「预付定金 … 应结算货款」给定金与余款；
+- 合同号 / 供方 / 需方 / 订货时间 / 交货时间 / 提货方式在整行文本里按标签取
+  （合同号在 x=624，属右侧，但它是**表头字段**不是右栏注释，故按整行读）。
+
+坑：同一行的词 top 值会差几个点（「合 计」在 380、它的数字在 384），按 top 聚行必须留
+容差（这里 6 点）；四舍五入到固定格会把它们切成两行。
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pdfplumber
+
+from bll.parsers.piece_table import PieceRow, merge_piece_rows
+from schemas.order import (
+    Contract,
+    ContractPriceRow,
+    MaterialLine,
+    MaterialList,
+    MaterialSheet,
+)
+
+_DATE_RE = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
+_PICKUP_RE = re.compile(r"([一-龥]+)\s*[（(]\s*√\s*[)）]")
+_NUM_RE = re.compile(r"^-?[\d,]+(?:\.\d+)?$")
+_LINE_TOL = 6.0          # 同一行的词 top 容差（点）
+_RIGHT_FALLBACK = 0.65   # 找不到栏标时按页宽比例切栏
+
+
+def _iso_date(text: str) -> str:
+    m = _DATE_RE.search(text)
+    return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}" if m else ""
+
+
+def _after_colon(text: str) -> str:
+    return re.split(r"[：:]", text, maxsplit=1)[-1].strip()
+
+
+def _to_num(text: str) -> float | None:
+    t = text.replace(",", "").strip()
+    return float(t) if _NUM_RE.match(text.strip()) else None
+
+
+def _group_lines(words: list[dict]) -> list[list[dict]]:
+    """按 top 聚成行（容差 _LINE_TOL），行内按 x 排序。"""
+    lines: list[list[dict]] = []
+    for w in sorted(words, key=lambda w: (w["top"], w["x0"])):
+        if lines and abs(w["top"] - lines[-1][0]["top"]) <= _LINE_TOL:
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    return [sorted(line, key=lambda w: w["x0"]) for line in lines]
+
+
+def _text_of(line: list[dict]) -> str:
+    return " ".join(w["text"] for w in line)
+
+
+def _split_x(words: list[dict], page_width: float) -> float:
+    """右栏起点：「加工要求」或「提货方式」那个词的 x；都没有就按页宽比例。"""
+    for w in words:
+        if w["text"].startswith(("加工要求", "提货方式")):
+            return float(w["x0"]) - 4
+    return page_width * _RIGHT_FALLBACK
+
+
+def is_contract_pdf(path: str | Path) -> bool:
+    """看首页文字判这份 PDF 是不是加工承揽合同（给 importer 分流用，不解析）。
+
+    只认单据自己的抬头，不看文件名——文件名不可靠这件事在 `_sniff_xls` 已经踩过一次。
+    """
+    try:
+        with pdfplumber.open(str(path)) as pdf:
+            if not pdf.pages:
+                return False
+            text = re.sub(r"\s+", "", pdf.pages[0].extract_text() or "")
+    except Exception:  # noqa: BLE001 - 读不了就当不是，交给原来的路
+        return False
+    if "加工承揽合同" in text:
+        return True
+    return "合同号" in text and "供方" in text and "需方" in text
+
+
+def _parse_page(path: str | Path) -> tuple[Contract, list[PieceRow]]:
+    """读一份合同 PDF，返回 (表头与合计已填好的 Contract, 逐片明细)。"""
+    contract = Contract(source_file=str(path))
+    with pdfplumber.open(str(path)) as pdf:
+        if not pdf.pages:
+            return contract, []
+        page = pdf.pages[0]
+        words = page.extract_words()
+        right_x = _split_x(words, float(page.width))
+
+        _read_header_fields(_group_lines(words), contract)
+        rows, notes_top = _read_body(
+            [w for w in words if float(w["x0"]) < right_x], contract)
+        _read_requirements(
+            [w for w in words if float(w["x0"]) >= right_x], notes_top, contract)
+    return contract, rows
+
+
+def parse_contract_pdf(path: str | Path) -> Contract:
+    """解析加工承揽合同 PDF 为 Contract。读不出的字段留空，绝不编数。"""
+    contract, rows = _parse_page(path)
+    for merged in merge_piece_rows(rows):
+        contract.price_rows.append(ContractPriceRow(
+            product_config=merged.product_config, size_tier="",
+            area_m2=merged.area_m2, unit_price=merged.unit_price, amount=merged.amount))
+    return contract
+
+
+def parse_material_list_pdf(path: str | Path) -> MaterialList:
+    """把合同 PDF 里的逐片明细当料单读出来（同一份文件的第二重身份）。
+
+    这两单（米兰之窗、金昌达）客户只给了合同一份文件，逐片明细就写在合同表体里。
+    合同那条路把它并成配置行进价表，明细本身要是不落库，核对与提料单就没料可用。
+    故同一份文件既存合同也存料单，两边都指向同一个 file_id，不重复归档。
+    """
+    contract, rows = _parse_page(path)
+    ml = MaterialList(source_file=str(path), project_name=contract.project_name,
+                      has_price=any(r.unit_price is not None for r in rows))
+    if not rows:
+        return ml
+    sheet = MaterialSheet(sheet_name="合同明细", project_name=contract.project_name)
+    for row in rows:
+        sheet.lines.append(MaterialLine(
+            glass_no=row.glass_no, product_config=row.product_config,
+            width_mm=row.width_mm, height_mm=row.height_mm, qty=row.qty,
+            total_area_m2=row.total_area_m2, unit_price=row.unit_price,
+            remark=row.remark))
+    qty = [r.qty for r in rows if r.qty is not None]
+    sheet.total_qty = sum(qty) if len(qty) == len(rows) else None
+    sheet.total_area_m2 = contract.total_area_m2
+    if contract.requirements_text:
+        sheet.notes.append(contract.requirements_text)
+    ml.sheets.append(sheet)
+    return ml
+
+
+def _read_header_fields(lines: list[list[dict]], contract: Contract) -> None:
+    """整行文本里按标签取表头字段与条款（合同号在右侧，但属表头，故按整行读）。"""
+    terms: list[str] = []
+    in_terms = False
+    for line in lines:
+        text = _text_of(line)
+        compact = re.sub(r"\s+", "", text)
+
+        if compact.startswith("供方") and "单位" not in compact and not contract.supplier:
+            contract.supplier = _after_colon(re.split(r"合同号", text)[0])
+        elif compact.startswith("需方") and "单位" not in compact and not contract.customer:
+            contract.customer = _after_colon(re.split(r"合同号", text)[0])
+        if "合同号" in compact and not contract.contract_no:
+            contract.contract_no = _after_colon(compact.split("合同号", 1)[1])
+        if compact.startswith("订货时间"):
+            contract.order_date = _iso_date(text)
+            if "交货时间" in text:
+                contract.delivery_date = _iso_date(text.split("交货时间", 1)[1])
+        if "提货方式" in compact and not contract.pickup_method:
+            m = _PICKUP_RE.search(compact)
+            if m:
+                contract.pickup_method = m.group(1)
+
+        if compact.startswith("备注") and re.search(r"\d", compact):
+            in_terms = True
+        elif in_terms and (compact.startswith("供方") or compact.startswith("需方")):
+            in_terms = False          # 到落款就停
+        if in_terms:
+            terms.append(text.replace(" ", ""))
+    if terms:
+        contract.terms_text = "".join(terms)
+
+
+def _read_body(words: list[dict], contract: Contract) -> tuple[list[PieceRow], float]:
+    """读左栏表体。返回 (逐片明细, 表体起始 top)——右栏注释按这个 top 起收。"""
+    rows: list[PieceRow] = []
+    config = ""
+    body_top = 0.0
+    table_done = False
+
+    for line in _group_lines(words):
+        text = _text_of(line)
+        compact = re.sub(r"\s+", "", text)
+
+        if compact.startswith("编号") and "高度" in compact:
+            body_top = float(line[0]["top"])
+            continue
+        if compact.startswith("产品名称"):
+            config = _after_colon(compact)
+            continue
+        if compact.startswith("合计") and not compact.startswith("合计金额"):
+            table_done = True
+            nums = [v for v in (_to_num(w["text"]) for w in line) if v is not None]
+            if len(nums) >= 3:
+                contract.total_area_m2 = nums[-2]
+                contract.total_amount = nums[-1]
+            elif len(nums) == 2:
+                contract.total_area_m2, contract.total_amount = nums
+            continue
+        if "定金" in compact or "订金" in compact:
+            _read_payment_line(line, contract)
+            continue
+        if table_done or not body_top:
+            continue
+
+        nums = [_to_num(w["text"]) for w in line]
+        if len(nums) == 6 and all(v is not None for v in nums):
+            height, width, qty, area, price, amount = nums
+            rows.append(PieceRow(
+                product_config=config, height_mm=height, width_mm=width,
+                qty=int(qty), total_area_m2=area, unit_price=price, amount=amount))
+    return rows, body_top
+
+
+def _read_payment_line(line: list[dict], contract: Contract) -> None:
+    """「预付定金: 0.00 提(送)货前应结算货款： 93395.15」——标签在左、数字在右。"""
+    want_deposit = want_balance = False
+    for w in line:
+        value = _to_num(w["text"])
+        if value is not None:
+            if want_deposit and contract.deposit is None:
+                contract.deposit = value
+            elif want_balance and contract.balance_due is None:
+                contract.balance_due = value
+            continue
+        t = w["text"]
+        if "定金" in t or "订金" in t:
+            want_deposit, want_balance = True, False
+        elif "结算" in t or "余额" in t or "余款" in t:
+            want_deposit, want_balance = False, True
+
+
+def _read_requirements(words: list[dict], body_top: float, contract: Contract) -> None:
+    """右栏整块收进 requirements_text；其中「项目名称：」单独抽出。
+
+    与 XLS 版口径一致：右栏原本就是一个「加工要求」大文本块（含项目名称、膜系、
+    账号信息），整块原样存档，不在这里拆条——拆条是核对那一层的事。
+    """
+    lines = [_text_of(line).replace(" ", "")
+             for line in _group_lines(words) if float(line[0]["top"]) >= body_top]
+    if not lines:
+        return
+    contract.requirements_text = "\n".join(lines)
+    m = re.search(r"项目名称[：:]\s*(.+)", contract.requirements_text)
+    if m:
+        contract.project_name = m.group(1).strip()

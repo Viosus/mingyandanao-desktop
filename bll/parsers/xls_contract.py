@@ -167,4 +167,48 @@ def parse_contract(path: str) -> Contract:
                         elif balance_seen and contract.balance_due is None:
                             contract.balance_due = float(cell2.value)
 
+    if not contract.price_rows and (contract.contract_no or contract.supplier):
+        _fill_price_rows_from_pieces(sheet, contract)
     return contract
+
+
+def _fill_price_rows_from_pieces(sheet: xlrd.sheet.Sheet, contract: Contract) -> None:
+    """表体是**逐片明细**的合同：把明细并成配置行，补进 price_rows。
+
+    2026-09-07 补（用户报「合同和料单的功能没有正常的运作」）：真实签回的合同有两种表体——
+    大合同那种「产品名称 + X米以内具体尺寸见料单 + 面积/单价/金额」的尺寸档，
+    和这种一行一片玻璃的逐片明细（`26.8.19北京米兰之窗节能建材有限公司.xls`）。
+    上面那套判据认的是尺寸档（首列有文字），逐片明细行首列是空的，于是读出了合同号
+    却是 0 行价档，入库就是个空壳。
+
+    并档口径照 CLAUDE.md 数据口径那条「有料单就把逐片明细并成配置行」：按
+    **产品名称 + 单价**归并，面积与金额逐行相加。`size_tier` 留空——合同上没写尺寸档，
+    编一句「具体尺寸见料单」就是替客户说话（铁律 3）。合计不在这里算，
+    仍取合同「合计」行的原值。逐片明细本身由料单那条路另存，不在这里丢掉。
+
+    只在「确实是合同」（有合同号或供方）时才走，否则厂里自己开的订单会被抢去当合同。
+    """
+    from bll.parsers.piece_table import find_piece_table, merge_piece_rows
+
+    table = find_piece_table(sheet)
+    if table is None or not table.rows:
+        return
+
+    for merged in merge_piece_rows(table.rows):
+        contract.price_rows.append(ContractPriceRow(
+            product_config=merged.product_config, size_tier="",
+            area_m2=merged.area_m2, unit_price=merged.unit_price, amount=merged.amount))
+
+    if not contract.extra_rows:
+        for extra in table.extras:
+            contract.extra_rows.append(ContractExtraRow(
+                name=extra.name, qty=extra.qty, unit=extra.unit,
+                unit_price=extra.unit_price, amount=extra.amount))
+    if contract.total_area_m2 is None:
+        contract.total_area_m2 = table.total_area_m2
+    if contract.total_amount is None:
+        contract.total_amount = table.total_amount
+    if contract.deposit is None:
+        contract.deposit = table.deposit
+    if contract.balance_due is None:
+        contract.balance_due = table.balance_due

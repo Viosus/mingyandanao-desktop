@@ -155,6 +155,16 @@ def import_file(
                            f"已只登记档案。请人工确认它是什么单据。")
             return res
         if doc_kind == "task_sheet" or fmt == "pdf_text":
+            # 合同也会打印成 PDF（`26.8.17金昌达合同带料钢均质夹胶.pdf`）。原先这里
+            # 不分青红皂白全丢给生产任务单解析器，结果合同被存成**一张 0 明细行的空壳
+            # 任务单**——库里凭空多一张不存在的任务单，合同一个字段都没进去，
+            # 比读不出更糟（2026-09-07 用户报「合同和料单的功能没有正常的运作」时查到）。
+            # 判据看单据自己的抬头，不看文件名（文件名不可靠，见 _sniff_xls 文件头）。
+            from bll.parsers.pdf_contract import is_contract_pdf, parse_contract_pdf
+
+            if fmt == "pdf_text" and is_contract_pdf(src):
+                return _import_contract(conn, src, fmt, source_id,
+                                        contract=parse_contract_pdf(src))
             return _import_task_sheets(conn, src, fmt, doc_kind, order_id, source_id,
                                        customer=customer)
         if fmt == "docx":
@@ -266,25 +276,56 @@ def _import_customers(conn, src: Path, fmt: str, source_id) -> ImportResult:
 
 
 def _import_contract(conn, src: Path, fmt: str, source_id, *, contract) -> ImportResult:
-    """入库一份合同。`contract` 是 _sniff_xls 已经解析好的对象（不重复解析）。"""
+    """入库一份合同。`contract` 是分流时已经解析好的对象（不重复解析）。"""
     order_id = stores.upsert_order(
         conn, contract_no=contract.contract_no, customer=contract.customer,
         project_name=contract.project_name)
-    fid = stores.register_file(conn, src_path=src, kind="contract_xls", order_id=order_id)
+    kind = "contract_pdf" if fmt.startswith("pdf") else "contract_xls"
+    fid = stores.register_file(conn, src_path=src, kind=kind, order_id=order_id)
     # 合同里写谁就归谁名下——不用调用方传的 customer（口径 5）
     _tag_file(conn, fid, doc_kind="contract", source_id=source_id, src=src,
               customer=contract.customer)
     stores.save_contract(conn, contract, order_id=order_id, file_id=fid)
     _link_customer(conn, contract.customer)
+    lines = save_contract_pieces(conn, src, fmt, order_id, fid)
     archived = _archive(conn, fid, src, contract.customer, contract.contract_no,
                         contract.project_name)
     conn.commit()
 
+    piece_note = f"，另存逐片明细 {lines} 行" if lines else ""
     return ImportResult(
         True, fid,
         f"{src.name}：已入库合同「{contract.contract_no or '未提供合同号'}」，"
-        f"客户 {contract.customer or '未提供'}，价档 {len(contract.price_rows)} 行。",
+        f"客户 {contract.customer or '未提供'}，价档 {len(contract.price_rows)} 行{piece_note}。",
         fmt=fmt, doc_kind="contract", order_id=order_id, parsed=True, archived_to=archived)
+
+
+def save_contract_pieces(conn, src: Path, fmt: str, order_id, file_id) -> int:
+    """合同表体是**逐片明细**时，把明细另存成料单，挂同一份文件。返回存了几行。
+
+    2026-09-07 补：真实签回的合同有两种表体——大合同那种尺寸档（「6米以内具体尺寸见料单」），
+    和一行一片玻璃的逐片明细。后者这两单（米兰之窗、金昌达）客户**只给了合同一份文件**，
+    明细就写在合同里；合同那条路把它并成配置行进价表，明细本身要是不落库，
+    核对与提料单就没料可用。故同一份文件既存合同也存料单，共用一个 file_id、不重复归档。
+
+    尺寸档合同读不出逐片明细（rows 为空），这里就什么都不做，行为与从前一致。
+    """
+    try:
+        if fmt.startswith("pdf"):
+            from bll.parsers.pdf_contract import parse_material_list_pdf
+
+            ml = parse_material_list_pdf(src)
+        else:
+            from bll.parsers.xls_material import parse_material_list
+
+            ml = parse_material_list(src)
+    except Exception:  # noqa: BLE001 - 合同已经入库，明细读不出不该把整次导入拖黄
+        return 0
+    n = sum(len(s.lines) for s in ml.sheets)
+    if not n:
+        return 0
+    stores.save_material_list(conn, ml, order_id=order_id, file_id=file_id)
+    return n
 
 
 def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
