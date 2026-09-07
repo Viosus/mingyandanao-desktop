@@ -7,7 +7,7 @@
 
 用法
     python tools/db_migrate_to_mysql.py --print-ddl [--prefix erpf_]
-        打印 27 张表的建表语句 + 索引语句（MySQL 8.0.13+），管理员账号在 RDS 上执行。
+        打印 28 张表的建表语句 + 索引语句（MySQL 8.0.13+），管理员账号在 RDS 上执行。
     python tools/db_migrate_to_mysql.py --print-grants [--user erpf_app] [--host %] [--db jxqchrm2026]
         打印建专用账号与授权的语句：erpf_* 逐表 DML，若依 5 张表只读。
     python tools/db_migrate_to_mysql.py --check

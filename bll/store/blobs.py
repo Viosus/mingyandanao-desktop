@@ -198,3 +198,65 @@ def preview_url(conn: sqlite3.Connection, file_id: int, *, ttl_s: int | None = N
     if cli is None:
         return "", oss.status_text()
     return cli.signed_get_url(key, ttl_s=ttl_s), ""
+
+
+def resync_if_changed(conn: sqlite3.Connection, file_id: int, *,
+                      client: "oss.OssClient | None" = None) -> tuple[bool, str]:
+    """本机用别的程序改过这份文件后，把新内容回传云端（2026-09-07 用户第 3 条
+    「所有格式都需要可以用本地应用编辑，然后同步到云端」）。
+
+    判变两步：先比 mtime / 大小（便宜），变了再算 sha256（准）；内容没变只更新 mtime。
+    变了 → 按新内容寻址上传新对象、回填 sha256 / oss_key / mtime / size，记一笔变更日志。
+    老对象留在云上（内容寻址，天然就是历史版本）。返回 (是否回传了, 中文说明)；失败不抛。
+    """
+    row = conn.execute(
+        "SELECT id, sha256, src_path, archive_path, oss_key, order_id, mtime, size_bytes"
+        " FROM files WHERE id = ?", (int(file_id),)).fetchone()
+    if row is None:
+        return False, "库里没有这条文件记录。"
+    row = dict(row)
+    local = _local_path_of(row)
+    if not local:
+        return False, "本机没有这份文件的实体，没有可回传的内容。"
+    try:
+        st = Path(local).stat()
+    except OSError:
+        return False, "读不了本机上的这份文件。"
+    old_mtime = row.get("mtime")
+    old_size = row.get("size_bytes")
+    same_stat = (old_mtime is not None and abs(float(old_mtime) - st.st_mtime) < 1e-6
+                 and old_size is not None and int(old_size) == st.st_size)
+    if same_stat:
+        return False, "文件没有改动。"
+    try:
+        sha = content_sha256(local)
+    except OSError:
+        return False, "读不了本机上的这份文件。"
+    if sha == str(row.get("sha256") or ""):
+        conn.execute("UPDATE files SET mtime = ?, size_bytes = ? WHERE id = ?",
+                     (st.st_mtime, st.st_size, int(file_id)))
+        conn.commit()
+        return False, "文件内容没有变（只是重新保存过）。"
+
+    cli = client or oss.load_client()
+    if cli is None:
+        return False, oss.status_text()
+    try:
+        data = Path(local).read_bytes()
+        key = oss.blob_key(cli.cfg.key_prefix, sha, Path(local).suffix)
+        if not cli.object_exists(key):
+            cli.put_object(key, data)
+    except (OSError, oss.OssUnavailable) as exc:
+        _log(f"回传失败 {local}: {exc!r}")
+        return False, f"本机改过了，但没能回传云端：{exc}"
+    old_key = str(row.get("oss_key") or "")
+    conn.execute("UPDATE files SET sha256 = ?, oss_key = ?, mtime = ?, size_bytes = ? WHERE id = ?",
+                 (sha, key, st.st_mtime, st.st_size, int(file_id)))
+    from bll.store import changelog
+
+    changelog.record(conn, action="sync_cloud", entity_kind="file", entity_id=int(file_id),
+                     order_id=row.get("order_id"), field="云端对象",
+                     old=old_key.rsplit("/", 1)[-1][:16] if old_key else "",
+                     new=key.rsplit("/", 1)[-1][:16], note=Path(local).name, commit=False)
+    conn.commit()
+    return True, f"已把本机改过的 {Path(local).name} 回传云端。"

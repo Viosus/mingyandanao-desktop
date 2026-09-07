@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     external_order_no TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT 'erpf',
     external_ref TEXT NOT NULL DEFAULT '',
+    doc_no TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 )
@@ -497,6 +498,24 @@ CREATE TABLE IF NOT EXISTS {name} (
 # _ensure_columns 改不了默认值）。**写入口（bll/readhints/library.py）必须显式传
 # status**，绝不依赖默认值——否则 AI 提议的条目会静默变成已确认直接进提示词。
 
+# 变更日志（2026-09-07 用户第 6 条「更改记录查看（log）」）：订单与文件的所有变动各记一行，
+# 谁（登录账号@机器）、何时、对哪单、动了什么、改前改后。只追加不改不删；界面「更改记录」页签按单号看。
+_CHANGE_LOG_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    actor TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT '',
+    entity_kind TEXT NOT NULL DEFAULT '',
+    entity_id INTEGER,
+    order_id INTEGER,
+    field TEXT NOT NULL DEFAULT '',
+    old_value TEXT NOT NULL DEFAULT '',
+    new_value TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT ''
+)
+"""
+
 _TABLES: dict[str, str] = {
     "orders": _ORDERS_TABLE_SQL,
     "form_drafts": _FORM_DRAFTS_TABLE_SQL,
@@ -525,6 +544,7 @@ _TABLES: dict[str, str] = {
     "chat_messages": _CHAT_MESSAGES_TABLE_SQL,
     "kb_entries": _KB_ENTRIES_TABLE_SQL,
     "pending_ops": _PENDING_OPS_TABLE_SQL,
+    "change_log": _CHANGE_LOG_TABLE_SQL,      # 第 28 张（2026-09-07）
 }
 
 _INDEXES = (
@@ -580,6 +600,11 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_files_customer ON files(customer)",
     # 单号维度（用户第 3 条：概况/订单/图纸/聊天都绑单号、一起筛）
     "CREATE INDEX IF NOT EXISTS idx_chatmsg_order ON chat_messages(order_id)",
+    # 变更日志：按单号看、按时间倒序（2026-09-07）
+    "CREATE INDEX IF NOT EXISTS idx_changelog_order ON change_log(order_id, at)",
+    "CREATE INDEX IF NOT EXISTS idx_changelog_at ON change_log(at)",
+    # 单据号（S 打头，ERP 给的另一套号）：唯一性校验按它查
+    "CREATE INDEX IF NOT EXISTS idx_orders_docno ON orders(doc_no)",
 )
 
 # 建表之后要补的列：{表名: {列名: 列定义}}。
@@ -630,6 +655,9 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "external_order_no": "TEXT NOT NULL DEFAULT ''",   # 采用的 ERP（JX）单号
         "source": "TEXT NOT NULL DEFAULT 'erpf'",          # erpf / lkd / pdteam
         "external_ref": "TEXT NOT NULL DEFAULT ''",        # 来源表的主键，如 pdteam:3
+        # 2026-09-07 用户第 2、8 条：ERP 给的**单据号**（S 打头），与 JX 号是两套号；
+        # 订单主表 A 列单号、B 列单据号。只由人填（order_ops.set_doc_no），改动进 change_log。
+        "doc_no": "TEXT NOT NULL DEFAULT ''",
     },
     "customers": {
         "crm_customer_id": "INTEGER",                      # tb_hrmcrm_customer.customer_id
@@ -712,6 +740,8 @@ _MYSQL_COLUMN_TYPES: dict[str, str] = {
     "kb_entries.kind": "VARCHAR(32)", "kb_entries.status": "VARCHAR(32)",
     "chat_messages.customer": "VARCHAR(200)", "chat_messages.sent_at": "VARCHAR(32)",
     "chat_messages.source_ref": "VARCHAR(191)",
+    "change_log.at": "VARCHAR(32)",
+    "orders.doc_no": "VARCHAR(100)",
 }
 
 
@@ -736,7 +766,7 @@ _VERIFIED: set[str] = set()
 
 
 def verify_schema(conn) -> None:
-    """MySQL 上不建表，只核对 27 张表与补列齐不齐；进程内每个库只核一次。缺什么说什么。"""
+    """MySQL 上不建表，只核对 28 张表与补列齐不齐；进程内每个库只核一次。缺什么说什么。"""
     from bll.store import dbapi
 
     key = f"{conn.host}/{conn.database}/{conn.prefix}"

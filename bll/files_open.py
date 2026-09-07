@@ -216,3 +216,45 @@ def best_path(row: dict) -> tuple[str, str]:
     if src:
         return "", f"文件已经不在了：{src}"
     return "", "这条记录没有关联到任何文件。"
+
+
+def order_folder_of(row: dict) -> tuple[str, str]:
+    """一条记录所属订单的归档文件夹 `<data_root>/archive/<客户>/<项目>/<单号>/`（2026-09-07 用户
+    第 9 条「打开所在文件夹」应是「打开所在订单文件夹」）。返回 (目录, 中文说明)；没挂单号或
+    目录还没建时目录为空串，调用方退回文件自己的目录。"""
+    oid = row.get("order_id")
+    if oid is None:
+        return "", "这条记录没有挂在任何单号下，退回它自己所在的文件夹。"
+    try:
+        from bll.sources.importer import archive_dir_for
+        from bll.store import db
+
+        conn = db.connect()
+        try:
+            o = conn.execute("SELECT customer, project_name, contract_no FROM orders WHERE id = ?",
+                             (int(oid),)).fetchone()
+        finally:
+            conn.close()
+    except OSError as exc:
+        _log(f"查订单目录失败 {oid}: {exc!r}")
+        return "", "打不开数据库，退回文件自己所在的文件夹。"
+    if o is None:
+        return "", "这条记录挂的单号已经不在了，退回它自己所在的文件夹。"
+    folder = archive_dir_for(str(o["customer"] or ""), str(o["project_name"] or ""),
+                             str(o["contract_no"] or ""))
+    if not folder.is_dir():
+        return "", f"单号「{o['contract_no']}」的归档文件夹还没建（还没有文件归到它名下），退回文件自己所在的文件夹。"
+    return str(folder), ""
+
+
+def open_order_folder(row: dict) -> tuple[bool, str]:
+    """打开所在订单文件夹；没有就退回定位到文件本身。"""
+    folder, why = order_folder_of(row)
+    if folder:
+        ok, said = open_folder(folder)
+        return ok, said.replace("已打开文件夹", "已打开订单文件夹")
+    path, note = best_path(row)
+    if not path:
+        return False, note or why
+    ok, said = reveal_in_explorer(path)
+    return ok, f"{why} {said}".strip()

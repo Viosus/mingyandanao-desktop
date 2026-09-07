@@ -1,0 +1,129 @@
+# -*- coding: utf-8 -*-
+"""变更日志：订单与文件的每一次变动记一行（2026-09-07 用户第 6 条「更改记录查看（log）」）。
+
+口径
+----
+- **只追加**：不改、不删（删除口径里唯一的例外——它是留证据的）。AI 工具没有写它的入口。
+- 记什么：建号 / 换号 / 填单据号 / 删单、导入 / 删除 / 移动文件、改单据类型、本地编辑后回传云端、
+  导出订单、任务单归属 / 删除。每条：时间、谁（登录账号@机器；单机模式是 本机@机器）、
+  动作、对象（文件 / 订单 / 任务单）与其 id、所属单号 id、字段、改前、改后、备注。
+- `record()` **绝不抛**：日志写失败只进 stderr，不能把业务操作拦下来（日志是旁路，不是闸门）。
+  缺省自己 commit——它总是在业务操作末尾调；要并进调用方事务就传 commit=False。
+- 界面「更改记录」页签按当前单 / 当前客户的订单集合看，倒序；`describe()` 把一行翻成中文人话。
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import sqlite3
+import sys
+
+#: 动作 → 中文（描述与页签显示用）。新增动作记得补这里，否则显示英文原码。
+ACTION_ZH = {
+    "create_order": "新建单号",
+    "rename_order": "换单号",
+    "set_doc_no": "填单据号",
+    "delete_order": "删除单号",
+    "import_file": "导入文件",
+    "delete_file": "删除文件",
+    "move_file": "文件归到单号",
+    "set_doc_kind": "改单据类型",
+    "sync_cloud": "回传云端",
+    "export_order": "导出订单",
+    "move_task_sheet": "任务单归到单号",
+    "delete_task_sheet": "删除任务单",
+    "update_order_field": "改订单字段",
+}
+
+ENTITY_ZH = {"order": "订单", "file": "文件", "task_sheet": "任务单"}
+
+
+def actor_name() -> str:
+    """登录账号@机器名；没登录（单机模式）用 本机@机器名。不抛。"""
+    host = ""
+    try:
+        host = socket.gethostname()
+    except OSError:
+        host = ""
+    user = ""
+    try:
+        from bll.auth.service import current_identity
+
+        user = str(current_identity().username or "")
+    except Exception:  # noqa: BLE001 - 认证模块不可用时退回系统账号
+        user = ""
+    if not user:
+        try:
+            user = os.getlogin()
+        except OSError:
+            user = os.environ.get("USERNAME") or os.environ.get("USER") or "本机"
+    return f"{user}@{host}" if host else user
+
+
+def record(conn: sqlite3.Connection, *, action: str, entity_kind: str,
+           entity_id: int | None = None, order_id: int | None = None,
+           field: str = "", old: object = "", new: object = "", note: str = "",
+           actor: str = "", commit: bool = True) -> None:
+    """写一行变更。绝不抛：失败只打印到 stderr。"""
+    try:
+        conn.execute(
+            "INSERT INTO change_log(actor, action, entity_kind, entity_id, order_id,"
+            " field, old_value, new_value, note) VALUES(?,?,?,?,?,?,?,?,?)",
+            (actor or actor_name(), str(action or ""), str(entity_kind or ""),
+             int(entity_id) if entity_id is not None else None,
+             int(order_id) if order_id is not None else None,
+             str(field or ""), "" if old is None else str(old), "" if new is None else str(new),
+             str(note or "")))
+        if commit:
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001 - 日志是旁路，不能拦业务
+        print(f"[changelog] 写变更日志失败 {action}/{entity_kind}/{entity_id}: {exc!r}",
+              file=sys.stderr, flush=True)
+
+
+def list_changes(conn: sqlite3.Connection, *, order_id: int | None = None,
+                 order_ids: list[int] | tuple[int, ...] | None = None,
+                 limit: int = 300) -> list[dict]:
+    """按单号（或单号集合）取变更，倒序。都不给 = 全库最近 N 条。"""
+    conds: list[str] = []
+    params: list = []
+    if order_id is not None:
+        conds.append("order_id = ?")
+        params.append(int(order_id))
+    elif order_ids is not None:
+        ids = [int(i) for i in order_ids]
+        if not ids:
+            return []
+        conds.append(f"order_id IN ({','.join('?' * len(ids))})")
+        params += ids
+    where = f" WHERE {' AND '.join(conds)}" if conds else ""
+    sql = ("SELECT id, at, actor, action, entity_kind, entity_id, order_id, field,"
+           f" old_value, new_value, note FROM change_log{where} ORDER BY at DESC, id DESC")
+    if limit and limit > 0:
+        sql += f" LIMIT {int(limit)}"
+    out = []
+    for r in conn.execute(sql, params):
+        row = dict(r)
+        row["action_zh"] = ACTION_ZH.get(str(row.get("action") or ""), str(row.get("action") or ""))
+        row["entity_zh"] = ENTITY_ZH.get(str(row.get("entity_kind") or ""), str(row.get("entity_kind") or ""))
+        row["text"] = describe(row)
+        out.append(row)
+    return out
+
+
+def describe(row: dict) -> str:
+    """一行日志 → 中文人话，如「换单号：LS260907001 → JX260907001」。"""
+    action = ACTION_ZH.get(str(row.get("action") or ""), str(row.get("action") or ""))
+    field = str(row.get("field") or "")
+    old = str(row.get("old_value") or "")
+    new = str(row.get("new_value") or "")
+    note = str(row.get("note") or "")
+    bits = [action]
+    if field and (old or new):
+        bits.append(f"{field}：{old or '（空）'} → {new or '（空）'}")
+    elif old or new:
+        bits.append(f"{old or '（空）'} → {new or '（空）'}" if old else new)
+    if note:
+        bits.append(note)
+    return "，".join(bits)

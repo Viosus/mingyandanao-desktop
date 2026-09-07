@@ -251,6 +251,22 @@ def _customer_conds(f: LedgerFilter, table: str) -> tuple[list[str], list]:
     return conds, params
 
 
+def order_summary(conn: sqlite3.Connection, order_id: int) -> dict:
+    """订单概况页签（2026-09-07 用户第 6 条）：一单名下各类单据的数量。缺值为 0，不编。"""
+    oid = int(order_id)
+    out: dict = {}
+    for key, sql in (
+        ("task_sheets", "SELECT COUNT(*) AS n FROM task_sheets WHERE order_id = ?"),
+        ("material_lists", "SELECT COUNT(*) AS n FROM material_lists WHERE order_id = ?"),
+        ("contracts", "SELECT COUNT(*) AS n FROM contracts WHERE order_id = ?"),
+        ("files", "SELECT COUNT(*) AS n FROM files WHERE order_id = ? AND doc_kind <> 'export'"),
+        ("quotes", "SELECT COUNT(*) AS n FROM quotes WHERE order_id = ?"),
+        ("exports", "SELECT COUNT(*) AS n FROM files WHERE order_id = ? AND doc_kind = 'export'"),
+    ):
+        out[key] = int(conn.execute(sql, (oid,)).fetchone()["n"] or 0)
+    return out
+
+
 def list_orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
     """按检索条件列订单——订单页签主表用（2026-09-07「订单为主、任务单为详情」）。
 
@@ -258,6 +274,11 @@ def list_orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
     当前单」时，用去掉单号条件的过滤再取一次：否则一点某行，列表就缩成那一单，用户看不到全部订单。
     """
     return _orders(conn, f)
+
+
+#: 订单的「有效日期」：下单日期；ERP 镜像来的 340 单下单日期是空的，按进入本系统的时间兜底
+#: （2026-09-07 用户第 7 条拍板）。SUBSTR / COALESCE / NULLIF 在 SQLite 与 MySQL 里写法一致。
+_ORDER_DATE_EXPR = "COALESCE(NULLIF(order_date, ''), SUBSTR(created_at, 1, 10))"
 
 
 def _orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
@@ -268,10 +289,16 @@ def _orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
             params += list(f.order_ids)
         else:
             conds.append("0 = 1")
+    # 日期范围也筛订单（此前只筛任务单；resolve_filters 已把格式校验过）
+    for value, op in ((f.date_from, ">="), (f.date_to, "<=")):
+        v = str(value or "").strip()
+        if v:
+            conds.append(f"{_ORDER_DATE_EXPR} {op} ?")
+            params.append(v)
     where = f" WHERE {' AND '.join(conds)}" if conds else ""
     rows = conn.execute(
-        "SELECT id, contract_no, customer, project_name, status, order_date, delivery_date,"
-        f" updated_at, external_order_no, source FROM orders{where}"
+        "SELECT id, contract_no, doc_no, customer, project_name, status, order_date,"
+        f" delivery_date, created_at, updated_at, external_order_no, source FROM orders{where}"
         " ORDER BY updated_at DESC, id DESC", params)
     return [dict(r) for r in rows]
 

@@ -189,7 +189,8 @@ def test_menu_items_are_plain_chinese() -> None:
     src = (ROOT / "ui" / "widgets" / "table_menu.py").read_text(encoding="utf-8")
     for marker in ("▶", "◀", "→", "★", "✓", "✗"):
         assert marker not in src, f"菜单里出现了图形记号 {marker}"
-    for item in ("打开所属文件", "打开所在文件夹", "全选", "从列表中删除", "问 AI"):
+    # 2026-09-07 用户第 9 条：「打开所在文件夹」改为「打开所在订单文件夹」（客户/项目/单号 那一层）
+    for item in ("打开所属文件", "打开所在订单文件夹", "全选", "从列表中删除", "问 AI"):
         assert item in src, f"少了菜单项「{item}」"
 
 

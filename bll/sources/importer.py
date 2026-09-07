@@ -77,6 +77,13 @@ def _safe_dir_name(text: str) -> str:
 _NO_PROJECT = "未命名项目"
 
 
+def archive_dir_for(customer: str = "", project: str = "", order_no: str = "") -> Path:
+    """某一单的归档目录 `<data_root>/archive/<客户>/<项目>/<单号>/`（不建目录）。
+    「打开所在订单文件夹」（2026-09-07 用户第 9 条）与回传云端都按这里算。"""
+    return (_archive_root() / _safe_dir_name(customer)
+            / _safe_dir_name(project or _NO_PROJECT) / _safe_dir_name(order_no))
+
+
 def archive_file(src: str | Path, *, customer: str = "", project: str = "",
                  order_no: str = "") -> str:
     """把文件复制进归档目录。返回归档路径；复制不了就返回空串（不抛，不拦流程）。
@@ -442,6 +449,16 @@ def _archive(conn, file_id: int, src: Path, customer: str, order_no: str,
     if path:
         conn.execute("UPDATE files SET archive_path = ? WHERE id = ?", (path, file_id))
     _upload_to_cloud(conn, file_id)
+    # 变更日志（2026-09-07）：导入记一笔，挂在所属单号下；写失败不抛
+    try:
+        from bll.store import changelog
+
+        row = conn.execute("SELECT order_id FROM files WHERE id = ?", (file_id,)).fetchone()
+        changelog.record(conn, action="import_file", entity_kind="file", entity_id=file_id,
+                         order_id=(row["order_id"] if row is not None else None),
+                         new=Path(src).name, note=f"归到「{customer or '未分类'}」", commit=False)
+    except Exception:  # noqa: BLE001
+        pass
     return path
 
 

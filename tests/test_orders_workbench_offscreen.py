@@ -91,8 +91,9 @@ def test_intake_page_has_import_export_and_three_tabs(monkeypatch, tmp_path):
     texts = [b.text() for b in page.findChildren(QPushButton)]
     assert "导入资料" in texts and "导出订单" in texts
     assert "从客户文件夹导入" not in texts                    # 合进「导入资料」里了
+    # 2026-09-07 用户第 6 条：沟通记录页签下线，换成 订单概况 + 更改记录
     assert [page._tabs.tabText(i) for i in range(page._tabs.count())] == [  # noqa: SLF001
-        "订单", "图纸与合同", "沟通记录"]
+        "订单", "图纸与合同", "订单概况", "更改记录"]
     assert page._table.rowCount() == 3                     # noqa: SLF001
     # 客户补全器 = 档案 + 单据里出现过的名字
     assert page._customer_completer.model().rowCount() == 3   # noqa: SLF001
@@ -111,9 +112,11 @@ def test_import_button_offers_two_sources(monkeypatch, tmp_path):
 def test_delete_buttons_and_filter_layout_exist(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
     texts = [b.text() for b in page.findChildren(QPushButton)]
-    for want in ("新建单号", "删除单号", "删除文件", "删除选中", "删除选中任务单"):
+    for want in ("新建单号", "删除单号", "删除文件", "删除选中任务单", "填单据号",
+                 "改单据类型", "同步到云端", "打开所在订单文件夹"):
         assert want in texts, want
-    assert texts.count("归到单号") == 2                     # 文件页签与沟通页签各一颗
+    assert "打开所在文件夹" not in texts                    # 2026-09-07 第 9 条：改成订单文件夹
+    assert texts.count("归到单号") == 1                     # 沟通页签下线后只剩文件页签那颗
     # 检索栏字段可伸缩（不再固定宽度 → 窄窗口不遮挡）
     assert page._f_task_no.maximumWidth() > 1000            # noqa: SLF001
     assert page._f_task_no.minimumWidth() <= 80             # noqa: SLF001
@@ -192,9 +195,11 @@ def test_global_search_filters_files_and_chat(monkeypatch, tmp_path):
 
 def test_apply_params_customer_order_focus_keyword(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
-    said = page.apply_params({"customer": "山东冠鲁玻璃", "focus": "chat"})
-    assert "已锁定客户「山东冠鲁玻璃」" in said and "沟通记录" in said
+    said = page.apply_params({"customer": "山东冠鲁玻璃", "focus": "overview"})
+    assert "已锁定客户「山东冠鲁玻璃」" in said and "订单概况" in said
     assert page._tabs.currentIndex() == 2 and page._f_customer.text() == "山东冠鲁玻璃"  # noqa: SLF001
+    said = page.apply_params({"focus": "chat"})
+    assert "沟通记录页签已下线" in said                      # 2026-09-07 第 6 条
     said = page.apply_params({"order_no": "没有的"})
     assert "库里没有单号「没有的」" in said
 
@@ -498,8 +503,8 @@ def test_chat_tab_timeline_filter_and_import(monkeypatch, tmp_path):
     txt.write_text("2026-09-01 10:00 张三：料单发你了\n2026-09-01 10:05 李四：收到\n"
                    "2026-09-02 09:00 张三\n[图片]\n", encoding="utf-8")
     said = page.import_chat_path(str(txt))
-    assert "3 条" in said and page._tabs.currentIndex() == 2  # noqa: SLF001
-    assert page._chat_table.rowCount() == 3                # noqa: SLF001
+    assert "3 条" in said                                   # 页签下线后不再切页签，但导入照常入库
+    assert page._chat_table.rowCount() == 3                # noqa: SLF001 - 控件仍在（未挂进页签）
     # 最新在底部
     assert page._chat_table.item(0, 0).text() == "2026-09-01 10:00:00"   # noqa: SLF001
     assert page._chat_table.item(2, 0).text() == "2026-09-02 09:00:00"   # noqa: SLF001

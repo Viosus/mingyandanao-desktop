@@ -177,8 +177,13 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
         " order_date, delivery_date) VALUES(?,?,?,?,'draft',?,?)",
         (contract_no, customer, customer, (project_name or "").strip(),
          order_date, delivery_date))
+    oid = int(cur.lastrowid)
+    from bll.store import changelog
+
+    changelog.record(conn, action="create_order", entity_kind="order", entity_id=oid, order_id=oid,
+                     field="单号", new=contract_no, note=f"客户「{customer}」", commit=False)
     conn.commit()
-    return int(cur.lastrowid), contract_no
+    return oid, contract_no
 
 
 def orders_for_selector(conn: sqlite3.Connection, names: list[str]) -> list[dict]:
@@ -222,6 +227,14 @@ def _bind(conn: sqlite3.Connection, kind: str, order_id: int | None, ids: list[i
     holes = ",".join("?" * len(clean))
     cur = conn.execute(f"UPDATE {table} SET order_id = ? WHERE id IN ({holes})",
                        [order_id, *clean])
+    # 变更日志（2026-09-07）：每条归属各记一笔，挂在目标单号下（取消归属时 order_id 为空）
+    from bll.store import changelog
+
+    action = {"files": "move_file", "task_sheets": "move_task_sheet"}.get(table, f"move_{table}")
+    entity = {"files": "file", "task_sheets": "task_sheet"}.get(table, table)
+    for i in clean:
+        changelog.record(conn, action=action, entity_kind=entity, entity_id=i, order_id=order_id,
+                         field="单号", new=no or "（取消归属）", commit=False)
     conn.commit()
     n = int(cur.rowcount or 0)
     if order_id is None:
@@ -252,6 +265,12 @@ def bind_files(conn: sqlite3.Connection, order_id: int | None, file_ids: list[in
         n_sheets = int(conn.execute(
             f"UPDATE task_sheets SET order_id = ? WHERE file_id IN ({holes})",
             [order_id, *clean]).rowcount or 0)
+        # 变更日志（2026-09-07）：每份文件各记一笔（bind_files 不经 _bind，钩子单独放）
+        from bll.store import changelog
+
+        for fid in clean:
+            changelog.record(conn, action="move_file", entity_kind="file", entity_id=fid,
+                             order_id=order_id, field="单号", new=no or "（取消归属）", commit=False)
     linked = []
     if n_lists:
         linked.append(f"{n_lists} 份料单")
@@ -336,9 +355,53 @@ def rename_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str
         conn.execute(
             "UPDATE orders SET contract_no = ?, updated_at = datetime('now','localtime')"
             " WHERE id = ?", (new_no, int(order_id)))
+    from bll.store import changelog
+
+    changelog.record(conn, action="rename_order", entity_kind="order", entity_id=int(order_id),
+                     order_id=int(order_id), field="单号", old=old, new=new_no, commit=False)
     conn.commit()
     tail = "（已记为 ERP 出的号）" if external else ""
     return f"单号已从「{old}」换成「{new_no}」{tail}，名下的资料一条都没动。"
+
+
+#: 单据号形态：S 打头（2026-09-07 用户「是 s 打头的单据号」），后面字母数字与 - _ / .
+_DOC_NO_RE = re.compile(r"^[Ss][A-Za-z0-9\-_/.]{1,49}$")
+
+
+def normalize_doc_no(text: str) -> str:
+    """去空白、首字母统一大写 S。"""
+    t = (text or "").strip()
+    return ("S" + t[1:]) if t[:1] in ("s", "S") else t
+
+
+def set_doc_no(conn: sqlite3.Connection, order_id: int, doc_no: str) -> str:
+    """填 / 改 / 清一单的单据号（ERP 给的 S 打头号，与 JX 号是两套；用户第 2、8 条）。
+    返回中文结果；不合规抛 ValueError（中文）。改动进变更日志。清空传空串。"""
+    from bll.store import changelog
+
+    new_no = normalize_doc_no(doc_no)
+    if new_no and not _DOC_NO_RE.match(new_no):
+        raise ValueError(f"单据号「{doc_no}」不合形态：要 S 打头，后面是字母数字（可含 - _ / .）。")
+    row = conn.execute("SELECT contract_no, doc_no FROM orders WHERE id = ?",
+                       (int(order_id),)).fetchone()
+    if row is None:
+        raise ValueError(f"没有 id 为 {order_id} 的单号。")
+    old = str(row["doc_no"] or "")
+    if new_no == old:
+        return f"单据号还是「{old or '（空）'}」，没有改动。"
+    if new_no:
+        dup = conn.execute("SELECT contract_no FROM orders WHERE doc_no = ? AND id <> ?",
+                           (new_no, int(order_id))).fetchone()
+        if dup is not None:
+            raise ValueError(f"单据号「{new_no}」已经挂在单号「{dup['contract_no']}」上了，一个单据号只能对一单。")
+    conn.execute("UPDATE orders SET doc_no = ?, updated_at = datetime('now','localtime')"
+                 " WHERE id = ?", (new_no, int(order_id)))
+    changelog.record(conn, action="set_doc_no", entity_kind="order", entity_id=int(order_id),
+                     order_id=int(order_id), field="单据号", old=old, new=new_no, commit=False)
+    conn.commit()
+    if not new_no:
+        return f"单号「{row['contract_no']}」的单据号「{old}」已清掉。"
+    return f"单号「{row['contract_no']}」的单据号已记为「{new_no}」" + (f"（原为「{old}」）" if old else "") + "。"
 
 
 def validate_order_field(field: str, value: str) -> str:

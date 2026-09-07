@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 _app = QApplication.instance() or QApplication([])
 
 _NO_COL = 0
-_SHEETS_COL = 7
+_SHEETS_COL = 8
 
 
 def _use_temp_db(monkeypatch, tmp_path, name: str) -> str:

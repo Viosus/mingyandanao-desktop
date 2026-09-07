@@ -127,13 +127,19 @@ class RowMenu(QObject):
                     conn.close()
             except OSError as exc:
                 why = f"打不开数据库：{exc}"
+            except (ValueError, KeyError):
+                # 这种表（如变更日志）没有「所属文件」的概念：两项置灰，不报错
+                why = "这一条没有对应的文件"
             else:
                 why = ref.why_not
 
         ok = ref is not None and ref.ok
+        row0 = rows[0] if rows else {}
         for text, handler in (
             ("打开所属文件", lambda: self._open(ref, "file")),
-            ("打开所在文件夹", lambda: self._open(ref, "folder")),
+            # 2026-09-07 用户第 9 条：打开的是**所在订单文件夹**（客户/项目/单号 那一层），
+            # 没挂单号才退回文件自己的目录
+            ("打开所在订单文件夹", lambda: self._open_order_folder(row0, ref)),
         ):
             act = menu.addAction(text, handler)
             act.setEnabled(ok)
@@ -152,6 +158,16 @@ class RowMenu(QObject):
                 menu.addAction("用 CAD 打开", lambda: self._open(ref, "cad"))
 
     # ---------------------------------------------------------------- 动作
+
+    def _open_order_folder(self, row: dict, ref) -> None:
+        from bll.files_open import open_order_folder
+
+        payload = dict(row or {})
+        if ref is not None:
+            payload.setdefault("src_path", ref.src_path)
+            payload.setdefault("archive_path", ref.archive_path)
+        _ok, said = open_order_folder(payload)
+        self._say(said)
 
     def _open(self, ref, how: str) -> None:
         from bll.files_open import best_path, open_file, open_in_cad, reveal_in_explorer

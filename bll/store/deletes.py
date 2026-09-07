@@ -63,13 +63,19 @@ def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
     to_unlink: list[str] = []
     kept_copies = 0
     deleted = n_sheets = n_lists = n_contracts = 0
+    from bll.store import changelog
+
     with conn:
         for fid in ids:
-            row = conn.execute("SELECT src_path, archive_path FROM files WHERE id = ?",
+            row = conn.execute("SELECT src_path, archive_path, order_id FROM files WHERE id = ?",
                                (fid,)).fetchone()
             if row is None:
                 continue
             deleted += 1
+            changelog.record(conn, action="delete_file", entity_kind="file", entity_id=fid,
+                             order_id=row["order_id"],
+                             old=Path(str(row["src_path"] or row["archive_path"] or "")).name,
+                             commit=False)
             # 解析出来的内容
             for ts in conn.execute("SELECT id FROM task_sheets WHERE file_id = ?", (fid,)):
                 conn.execute("DELETE FROM task_lines WHERE task_sheet_id = ?", (ts["id"],))
@@ -129,7 +135,14 @@ def delete_task_sheets(conn: sqlite3.Connection, ids: list[int]) -> str:
     clean = [int(i) for i in ids or []]
     if not clean:
         return "没有选中要删除的任务单。"
+    from bll.store import changelog
+
     with conn:
+        for i in clean:
+            ts = conn.execute("SELECT task_no, order_id FROM task_sheets WHERE id = ?", (i,)).fetchone()
+            if ts is not None:
+                changelog.record(conn, action="delete_task_sheet", entity_kind="task_sheet", entity_id=i,
+                                 order_id=ts["order_id"], old=str(ts["task_no"] or ""), commit=False)
         conn.executemany("DELETE FROM task_lines WHERE task_sheet_id = ?", [(i,) for i in clean])
         conn.executemany("DELETE FROM task_sheets WHERE id = ?", [(i,) for i in clean])
     return f"已从列表中删除 {len(clean)} 张任务单（磁盘上的原始文件没有动）。"
@@ -171,6 +184,11 @@ def delete_order(conn: sqlite3.Connection, order_id: int) -> str:
                                (int(order_id),))
             if cur.rowcount:
                 counts[zh] = int(cur.rowcount)
+        from bll.store import changelog
+
+        # 单号删了之后 order_id 就指向空了，日志仍挂这个 id：按单号看历史时能看到「它被删了」
+        changelog.record(conn, action="delete_order", entity_kind="order", entity_id=int(order_id),
+                         order_id=int(order_id), field="单号", old=no, commit=False)
         conn.execute("DELETE FROM orders WHERE id = ?", (int(order_id),))
     tail = ("，名下的 " + "、".join(f"{n} 条{zh}" for zh, n in counts.items()) +
             " 已解绑、内容都还在") if counts else ""

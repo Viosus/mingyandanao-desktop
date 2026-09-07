@@ -1,4 +1,4 @@
-"""公司数据库（RDS MySQL）冒烟：连一次、报版本与时区、数 27 张 erpf_* 表、试读若依 5 张表。
+"""公司数据库（RDS MySQL）冒烟：连一次、报版本与时区、数 28 张 erpf_* 表、试读若依 5 张表。
 
 用法
     python tools/db_smoke.py            读 <数据盘>/config/db.yaml（登录公司账号取回的那份）
