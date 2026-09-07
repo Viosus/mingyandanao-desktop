@@ -1,0 +1,258 @@
+"""「导出订单」= 客户大合同版式的 Word（bll/exports_contract.py，2026-09-05 用户第 3 条）。
+
+锁：
+- 模板 = 原版合同只换空白为占位符：条款文字一字不动，19 个占位符全在；
+- 填值落在合同原位；缺值换成空白且进缺项列表，不留 {{}}、不编；
+- 产品表按配置汇总，超过 7 行复制表行；合计与大写只在全部有价时写；
+- 交货方式二选一，另一条从合同里删；没选就两条都留并提示；
+- 下单信息（合同上没有的项）选填：答了才附「下单信息表」页；
+- 看价权限门控；生成后登记为交付物。
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bll import exports, exports_contract  # noqa: E402
+from bll.store import db, order_ops  # noqa: E402
+
+docx = pytest.importorskip("docx")
+
+TEMPLATE = ROOT / "templates" / "工程玻璃定作加工合同.docx"
+ORIGINAL = ROOT / "docs" / "大合同模版.docx"
+
+
+def _seed(conn, n_lines=2):
+    conn.execute("INSERT INTO task_sheets(task_no, customer) VALUES('JX260811001.1','甲公司')")
+    oid, _ = order_ops.create_order(conn, customer="甲公司", project_name="一期幕墙",
+                                    order_date="2026-09-05", delivery_date="2026-09-30",
+                                    contract_no="JX260811001")
+    fid = conn.execute("INSERT INTO files(sha256, src_path) VALUES('x','a.xls')").lastrowid
+    ml = conn.execute("INSERT INTO material_lists(order_id, file_id, has_price) VALUES(?,?,1)",
+                      (oid, fid)).lastrowid
+    for i in range(n_lines):
+        config = "6+12A+6中空钢化" if i % 2 == 0 else "12mm白玻钢化"
+        conn.execute(
+            "INSERT INTO material_lines(material_list_id, seq, glass_no, product_config, width_mm,"
+            " height_mm, qty, total_area_m2, unit_price, amount, remark) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (ml, i + 1, f"G{i + 1}", config, 800 + i * 100, 1500, 2, 2.4 + i * 0.3, 150.0 if i % 2 == 0 else 100.0,
+             round((2.4 + i * 0.3) * (150.0 if i % 2 == 0 else 100.0), 2), "异形" if i == 1 else ""))
+    conn.execute("INSERT INTO contracts(order_id, contract_no, requirements_text) VALUES(?, 'JX260811001', '精磨四边')", (oid,))
+    conn.commit()
+    return oid
+
+
+def _text(path: Path) -> str:
+    d = docx.Document(str(path))
+    parts = [p.text for p in d.paragraphs]
+    for t in d.tables:
+        for row in t.rows:
+            for c in row.cells:
+                parts.append(c.text)
+    return "\n".join(parts)
+
+
+@pytest.fixture
+def out_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
+    monkeypatch.setattr(exports_contract, "load_company_config", lambda: {"phone": "0317-5281158"})
+    return tmp_path / "exports"
+
+
+# ---------------------------------------------------------------- 模板
+
+def test_template_keeps_every_clause_and_holds_all_placeholders():
+    assert TEMPLATE.is_file(), "templates/工程玻璃定作加工合同.docx 要进 git（tools/make_contract_template.py 生成）"
+    text = _text(TEMPLATE)
+    for key in ("contract_no", "customer", "project_name", "delivery_address", "delivery_date",
+                "deposit_days", "deposit_wan", "payment_terms", "order_signer", "acceptor",
+                "customer_rep", "customer_address", "customer_bank", "customer_bank_account",
+                "customer_tel", "company_phone", "sign_yy", "sign_month", "sign_day"):
+        assert "{{" + key + "}}" in text, key
+    if ORIGINAL.is_file():
+        original = _text(ORIGINAL)
+        # 条款一字不动：原版里每个非空白、不含画线空白的段落都还在
+        for line in original.splitlines():
+            line = line.strip()
+            if len(line) > 12 and " " not in line and "  " not in line:
+                assert line in text, line[:40]
+
+
+def test_cn_upper():
+    assert exports_contract.cn_upper(0) == "零元整"
+    assert exports_contract.cn_upper(1234.5) == "壹仟贰佰叁拾肆元伍角整"
+    assert exports_contract.cn_upper(100001.05) == "壹拾万零壹元零伍分"
+    assert exports_contract.cn_upper(622384.45) == "陆拾贰万贰仟叁佰捌拾肆元肆角伍分"
+    assert exports_contract.cn_upper(10000) == "壹万元整"
+    assert exports_contract.cn_upper(None) == "" and exports_contract.cn_upper("x") == ""
+
+
+def test_group_items_merges_same_config_and_price():
+    items = [
+        {"product_config": "A", "unit_price": 100, "area_m2": 1.0, "amount": 100, "qty": 1, "width_mm": 800, "height_mm": 1500, "remark": ""},
+        {"product_config": "A", "unit_price": 100, "area_m2": 2.0, "amount": 200, "qty": 2, "width_mm": 900, "height_mm": 1500, "remark": "异形"},
+        {"product_config": "A", "unit_price": None, "area_m2": 1.0, "amount": None, "qty": 1, "width_mm": 800, "height_mm": 1500, "remark": ""},
+    ]
+    rows = exports_contract.group_items(items)
+    assert len(rows) == 2
+    assert rows[0] == {"config": "A", "size": "800~900×1500", "area": "3", "unit_price": "100",
+                       "amount": "300", "remark": "共 3 片；异形"}
+    assert rows[1]["unit_price"] == "" and rows[1]["amount"] == "" and rows[1]["area"] == "1"
+
+
+# ---------------------------------------------------------------- 渲染
+
+def test_render_fills_contract_in_place(out_dir):
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    values = {"customer": "甲公司", "project_name": "一期幕墙", "contract_no": "JX260811001",
+              "sign_date": "2026-09-05", "delivery_mode": "乙方送货", "delivery_address": "北京市朝阳区工地",
+              "delivery_date": "2026-09-30", "deposit_days": "3", "deposit_wan": "19000",
+              "payment_terms": "签订后付 30% 定金", "order_signer": "张三", "acceptor": "李四",
+              "customer_rep": "王总", "customer_address": "河北省廊坊市", "customer_bank": "工商银行",
+              "customer_bank_account": "6222000000", "customer_tel": "13800000000",
+              "edge": "精磨", "temper": "全钢", "packaging": "标准木箱", "requirements": "精磨四边"}
+    path, missing, note = exports_contract.render_contract_docx(conn, oid, values)
+    assert path.is_file() and path.parent == out_dir and path.name.startswith("工程玻璃定作加工合同_甲公司_JX260811001")
+    assert missing == [], missing
+    text = _text(path)
+    assert "{{" not in text
+    assert "2026年09月05日" in text.replace(" ", "")
+    assert "合同编号：JX260811001" in text
+    assert "定作方：甲公司" in text and "现就一期幕墙" in text
+    assert "方式2乙方负责送货至北京市朝阳区工地" in text and "方式1" not in text
+    assert "二、产品运输交货服务：" in text and "未选中的方式" not in text
+    assert "交期：2026 年 09 月 30 日" in text
+    assert "签定后3" in text and "支付1.9" in text and "万元作为定金" in text
+    assert "付款方式：签订后付 30% 定金" in text
+    assert "由张三" in text and "指定人员李四" in text
+    assert "代表人（签章）：王总" in text and "地址：河北省廊坊市" in text
+    assert "开户银行：工商银行" in text and "6222000000" in text and "13800000000" in text
+    assert "电    话：0317-5281158" in text
+    # 产品表：两种配置各一行；合计与大写
+    assert "6+12A+6中空钢化" in text and "12mm白玻钢化" in text
+    assert "合计(人民币)：630 元" in text and "大写:陆佰叁拾元整" in text
+    assert "包装方式：标准木箱" in text and "木箱包装" not in text
+    # 下单信息表附件页只印答了的
+    assert "下单信息表（合同附件）" in text and "磨边：精磨" in text and "钢化：全钢" in text
+    assert "胶片类型" not in text and "未提供" not in text
+    assert "加工要求：" in text and "精磨四边" in text
+    assert "产品表 2 行" in note and "附件 4 项" in note      # 磨边、钢化、包装 + 加工要求
+    row = conn.execute("SELECT doc_kind, order_id FROM files WHERE src_path = ?", (str(path),)).fetchone()
+    assert row["doc_kind"] == "export" and row["order_id"] == oid
+    conn.close()
+
+
+def test_render_leaves_blanks_and_reports(out_dir):
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    conn.execute("UPDATE material_lines SET unit_price = NULL, amount = NULL WHERE seq = 2")
+    conn.commit()
+    path, missing, note = exports_contract.render_contract_docx(conn, oid, {})
+    text = _text(path)
+    assert "{{" not in text and "None" not in text
+    joined = "；".join(missing)
+    assert "1 行的金额" in joined and "合计与大写" in joined
+    assert "交货方式" in joined
+    assert "合同上空着的" in joined and "定金天数" in joined and "甲方地址" in joined
+    # 没选交货方式：两条都留着
+    assert "方式1" in text and "方式2" in text and "未选中的方式" in text
+    # 合计不给：格子里只剩标签
+    assert "合计(人民币)：" in text and "大写:" in text and "元整" not in text
+    # 没填下单信息也没有加工要求以外的东西：附件只因加工要求（料单合同带出）而出现
+    assert "下单信息表" in text and "未附下单信息表" not in note
+    conn.close()
+
+
+def test_render_without_any_optional_answer_has_no_appendix(out_dir):
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    conn.execute("UPDATE contracts SET requirements_text = ''")
+    conn.execute("UPDATE material_lines SET remark = ''")        # 逐行备注也算加工要求
+    conn.commit()
+    path, _missing, note = exports_contract.render_contract_docx(conn, oid, {"delivery_mode": "甲方自提"})
+    text = _text(path)
+    assert "下单信息表" not in text and "未附下单信息表" in note
+    assert "方式1：甲方自提" in text and "方式2" not in text
+    conn.close()
+
+
+def test_render_grows_table_beyond_seven_rows(out_dir):
+    conn = db.connect(":memory:")
+    oid = _seed(conn, n_lines=2)
+    # 9 种不同配置 → 9 行
+    ml = conn.execute("SELECT id FROM material_lists").fetchone()[0]
+    for i in range(3, 12):
+        conn.execute(
+            "INSERT INTO material_lines(material_list_id, seq, glass_no, product_config, width_mm,"
+            " height_mm, qty, total_area_m2, unit_price, amount) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (ml, i, f"G{i}", f"配置{i}", 500, 500, 1, 0.25, 100.0, 25.0))
+    conn.commit()
+    path, _missing, note = exports_contract.render_contract_docx(conn, oid, {"delivery_mode": "甲方自提"})
+    d = docx.Document(str(path))
+    rows = [[c.text.strip() for c in exports_contract._unique_cells(row)] for row in d.tables[0].rows]  # noqa: SLF001
+    firsts = [r[0] for r in rows]
+    assert [f for f in firsts if f.isdigit()] == [str(i) for i in range(1, 12)]
+    # 每行有自己的配置格（原版整列纵向合并，逐行写会互相覆盖——已解开）
+    configs = [r[1] for r in rows if r[0].isdigit()]
+    assert configs[0] == "6+12A+6中空钢化" and configs[1] == "12mm白玻钢化" and configs[10] == "配置11"
+    assert "产品表 11 行" in note
+    conn.close()
+
+
+def test_render_requires_price_permission_and_template(out_dir, monkeypatch):
+    import bll.auth.service as auth
+
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    monkeypatch.setattr(auth, "can_see_price", lambda cfg=None: False)
+    with pytest.raises(PermissionError, match="权限"):
+        exports_contract.render_contract_docx(conn, oid, {})
+    monkeypatch.setattr(auth, "can_see_price", lambda cfg=None: True)
+    monkeypatch.setattr(exports_contract, "find_template", lambda name=None: None)
+    with pytest.raises(ValueError, match="模板"):
+        exports_contract.render_contract_docx(conn, oid, {})
+    conn.close()
+
+
+def test_site_template_overrides_bundled(monkeypatch, tmp_path):
+    from bll import exports_docx
+
+    monkeypatch.setattr(exports_docx, "templates_dir", lambda: tmp_path / "templates")
+    assert exports_contract.find_template() == TEMPLATE
+    (tmp_path / "templates").mkdir()
+    site = tmp_path / "templates" / exports_contract.TEMPLATE_NAME
+    site.write_bytes(TEMPLATE.read_bytes())
+    assert exports_contract.find_template() == site
+
+
+# ---------------------------------------------------------------- 合同价档出产品表（2026-09-06）
+
+def test_contract_rows_come_straight_from_price_tiers():
+    """价档本来就是「配置 + 尺寸档」粒度，原样成行，不再过 group_items。"""
+    from bll.exports_contract import contract_rows
+
+    rows = contract_rows({"contract_items": [
+        {"config": "10mm超白双银Low-E钢化", "size_tier": "6米以内具体尺寸见料单",
+         "area_m2": 189.3, "unit_price": 370.0, "amount": 70041.0}]})
+    assert len(rows) == 1
+    assert rows[0]["config"] == "10mm超白双银Low-E钢化"
+    assert rows[0]["size"] == "6米以内具体尺寸见料单"
+    assert rows[0]["area"] == "189.3" and rows[0]["unit_price"] == "370" and rows[0]["amount"] == "70041"
+
+
+def test_extra_charge_rows_never_land_in_the_per_square_metre_price_column():
+    """粘附框按米、切边按个：单价单位不是 元/M2，塞进单价列会让人按面积单价去核，会核错。"""
+    from bll.exports_contract import contract_rows
+
+    rows = contract_rows({"contract_extras": [
+        {"name": "粘附框共计156.55米", "qty": 156.55, "unit": "米",
+         "unit_price": 15.0, "amount": 2348.25}]})
+    assert rows[0]["unit_price"] == "", "单价列必须空着"
+    assert rows[0]["amount"] == "2348.25"
+    assert "15 元/米" in rows[0]["remark"] and "按米计价" in rows[0]["remark"]

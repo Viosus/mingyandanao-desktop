@@ -190,3 +190,73 @@ def set_cells(path: str | Path, sheet: str,
                        "文件可能处于半截状态，请用备份恢复。")
     return True, (f"已改 {len(parsed)} 格并保存。改动前的原件备份为 {backup.name}"
                   "（与文件同目录）。")
+
+
+def convert_xls_to_xlsx(path: str | Path, out_dir: str | Path | None = None,
+                        ) -> tuple[Path | None, str]:
+    """把老 .xls 转成可编辑的 .xlsx **副本**（2026-09-04 用户第 7 条：Excel 要能编辑）。
+
+    保值、保合并格、保列宽；字体 / 边框 / 底色这些样式**不保**，返回文案里会说明。
+    副本落在 out_dir（缺省 = 数据盘 exports 目录）——客户目录只读，不往里写。
+    原件一个字节不动。
+    """
+    p = Path(str(path or "").strip())
+    if not p.is_file():
+        return None, f"找不到文件:{p}"
+    if p.suffix.lower() != ".xls":
+        return None, f"{p.name} 不是老格式 .xls，不需要转换。"
+    try:
+        import xlrd
+        from openpyxl import Workbook
+        from openpyxl.utils import get_column_letter
+    except ImportError as exc:
+        return None, f"缺少转换需要的库（{exc}）。"
+    try:
+        book = xlrd.open_workbook(str(p), formatting_info=True)
+    except Exception:  # noqa: BLE001
+        try:
+            book = xlrd.open_workbook(str(p))
+        except Exception:  # noqa: BLE001
+            return None, "这份 .xls 读不出来，可能已损坏或是网页伪装的假 xls。"
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    for sh in book.sheets():
+        ws = wb.create_sheet(sh.name[:31] or "Sheet")
+        for r in range(sh.nrows):
+            for c in range(sh.ncols):
+                ctype = sh.cell_type(r, c)
+                if ctype == xlrd.XL_CELL_EMPTY or ctype == xlrd.XL_CELL_BLANK:
+                    continue
+                value = sh.cell_value(r, c)
+                if ctype == xlrd.XL_CELL_DATE:
+                    try:
+                        value = xlrd.xldate_as_datetime(value, book.datemode)
+                    except Exception:  # noqa: BLE001
+                        pass
+                elif ctype == xlrd.XL_CELL_BOOLEAN:
+                    value = bool(value)
+                ws.cell(row=r + 1, column=c + 1, value=value)
+        for r1, r2, c1, c2 in getattr(sh, "merged_cells", []) or []:
+            if (r2 - r1, c2 - c1) != (1, 1):
+                ws.merge_cells(start_row=r1 + 1, start_column=c1 + 1,
+                               end_row=r2, end_column=c2)
+        for c, info in (getattr(sh, "colinfo_map", None) or {}).items():
+            if c < 256 and info.width:
+                ws.column_dimensions[get_column_letter(c + 1)].width = round(info.width / 256, 2)
+
+    if out_dir is None:
+        from bll.exports import export_root
+
+        out_dir = export_root()
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = out_dir / f"{p.stem}_{stamp}.xlsx"
+    try:
+        wb.save(str(out))
+    except OSError as exc:
+        return None, f"副本写不出去（{exc}）。"
+    return out, (f"已把 {p.name} 转成可编辑副本 {out.name}（在 {out_dir}）。"
+                 "数字和文字都在，合并格与列宽保留了；字体、边框、底色没有带过来。"
+                 "原件没有动。")

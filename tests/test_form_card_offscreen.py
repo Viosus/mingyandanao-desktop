@@ -62,7 +62,16 @@ def test_every_field_has_an_editor_and_a_hint(db):
     texts = " ".join(w.text() for w in card.findChildren(QLabel) if w.text())
     # 第 4 条要的「提示用户要往文本框里输入哪些东西」
     assert "客户公司全称" in texts
-    assert "从最新一版报价带过来" in texts
+    assert "从客户资料带出" in texts
+    # 选项题（下单信息表）是能选也能敲的下拉
+    from PySide6.QtWidgets import QComboBox
+
+    box = card._editors["temper"]                  # noqa: SLF001
+    assert isinstance(box, QComboBox) and box.isEditable()
+    assert [box.itemText(i) for i in range(box.count())] == ["", "全钢", "半钢", "不钢"]
+    assert card.values()["temper"] == ""
+    card.set_values({"temper": "全钢", "edge": "自己敲的"})
+    assert card.values()["temper"] == "全钢" and card.values()["edge"] == "自己敲的"
 
 
 def test_missing_field_says_why_not_a_placeholder(db):
@@ -71,12 +80,12 @@ def test_missing_field_says_why_not_a_placeholder(db):
 
     card = FormCard(_spec(db))
     values = card.values()
-    assert values["total_amount"] == ""          # 没报价 → 空着
+    assert values["customer_address"] == ""      # 没客户资料 → 空着
+    assert values["deposit_wan"] == ""           # 纯手填 → 空着
 
     texts = " ".join(w.text() for w in card.findChildren(QLabel) if w.text())
-    assert "带不出来" in texts and "还没有报价" in texts
-    # 没有任何一格被填上 0 或占位内容
-    assert "0.00" not in values["total_amount"]
+    assert "带不出来" in texts and "客户资料" in texts
+    assert "0.00" not in values["deposit_wan"]
 
 
 def test_prefilled_fields_are_marked(db):
@@ -96,21 +105,17 @@ def test_submit_blocked_until_required_filled(db):
     submitted: list[dict] = []
     card.submitted.connect(submitted.append)
 
+    card.set_values({"project_name": "", "contract_no": ""})   # 把两项必填清空
     card._on_submit()                              # noqa: SLF001
     assert submitted == []                         # 没提交出去
     assert not card._problem.isHidden()            # noqa: SLF001
     problem = card._problem.text()                 # noqa: SLF001
-    assert "合计面积" in problem and "合计金额" in problem
+    assert "项目名称" in problem and "合同编号" in problem and "2 项" in problem
 
-    # 把还缺的必填逐个补上（供方带不出来是因为 company.yaml 还是 TODO——
-    # 那正是「不用占位值放行」的体现）
-    spec = _spec(db)
-    fill = {f.key: "补的" for f in spec.missing_required()}
-    fill.update({"total_area_m2": "1283.86", "total_amount": "622384.45"})
-    card.set_values(fill)
+    card.set_values({"project_name": "歇甲庄村", "contract_no": "HT001", "deposit_wan": "1.9"})
     card._on_submit()                              # noqa: SLF001
     assert len(submitted) == 1, card._problem.text()   # noqa: SLF001
-    assert submitted[0]["total_amount"] == "622384.45"
+    assert submitted[0]["deposit_wan"] == "1.9" and submitted[0]["temper"] == ""
 
 
 def test_empty_date_is_not_filled_with_today(db):
@@ -139,7 +144,7 @@ def test_save_and_load_draft_through_the_card(db):
     assert "已在会话里打开" in said
     card = page._form_cards["contract"]            # noqa: SLF001
 
-    card.set_values({"deposit": "19000"})
+    card.set_values({"deposit_wan": "19000"})
     card.saved.emit(card.values())
     conn = db_mod.connect(db)
     n = conn.execute("SELECT COUNT(*) FROM form_drafts").fetchone()[0]
@@ -154,7 +159,7 @@ def test_save_and_load_draft_through_the_card(db):
     assert "上次保存于" in card2._draft_line.text()  # noqa: SLF001
 
     card2.load_draft_requested.emit()
-    assert card2.values()["deposit"] == "19000"
+    assert card2.values()["deposit_wan"] == "19000"
 
 
 # ---------------------------------------------------------------- 闸门
@@ -167,16 +172,17 @@ def test_submitting_goes_through_a_confirm_card(db):
     page = ChatActivity()
     page.open_form("contract", order_id=1)
     card = page._form_cards["contract"]            # noqa: SLF001
-    card.set_values({"total_area_m2": "100", "total_amount": "20000",
-                     "supplier": "明之言"})
+    card.set_values({"deposit_wan": "1.9", "payment_terms": "签订后付 30% 定金"})
     card._on_submit()                              # noqa: SLF001
 
     confirms = [w for w in page.findChildren(ConfirmCard)]
     assert confirms, "点生成之后应当出现确认卡片"
-    # 确认卡上要原样回显最终值
-    text = " ".join(w.text() for w in confirms[-1].findChildren(type(card._problem))  # noqa: SLF001
-                    if hasattr(w, "text"))
-    assert "20000" in text or "20000" in str(confirms[-1].property("arguments") or "")
+    # 确认卡上要原样回显最终值；没答的选填项不刷屏
+    from PySide6.QtWidgets import QLabel
+
+    text = " ".join(w.text() for w in confirms[-1].findChildren(QLabel) if w.text())
+    assert "1.9" in text and "签订后付 30% 定金" in text
+    assert "钢化：未提供" not in text and "产品表" in text
 
 
 def test_cancelling_the_confirm_generates_nothing(db, tmp_path, monkeypatch):

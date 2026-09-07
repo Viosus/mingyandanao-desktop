@@ -84,11 +84,20 @@ class FormFlowMixin:
         """**提交仍过确认闸门**：把最终值原样回显，确认才产出（铁律 2）。
 
         表单是人填的没错，但产出的是要签出去的正式单据，值得再看一眼。
+        合同表单（2026-09-05）：选填项没答的不回显「未提供」刷屏，只列答了的与必填项。
         """
         from ui.widgets.chat_bubbles import ConfirmCard
 
-        labels = {f.key: f.label for f in spec.all_fields()}
-        lines = [f"{labels.get(k, k)}：{v or '未提供'}" for k, v in values.items()]
+        fields = {f.key: f for f in spec.all_fields()}
+        lines = []
+        for k, v in values.items():
+            fld = fields.get(k)
+            label = fld.label if fld is not None else k
+            if not str(v or "").strip() and fld is not None and not fld.required:
+                continue
+            lines.append(f"{label}：{v or '未提供'}")
+        if spec.key == "contract" and spec.order_id is not None:
+            lines.append("产品表、合计与大写：按这一单的料单明细与最新报价自动填入。")
         card = ConfirmCard(f"生成{spec.title}",
                            "确认之后会生成 Word 文件，请核对以下内容：",
                            chr(10).join(lines))
@@ -102,13 +111,17 @@ class FormFlowMixin:
             if card is not None:
                 card.set_result("已取消，没有生成文件。")
             return
-        from bll.exports_docx import render_form_docx
-
-        labels = {f.key: f.label for f in spec.all_fields()}
         try:
-            path, note = render_form_docx(
-                values, title=spec.title, template_name=spec.template, labels=labels)
-        except RuntimeError as exc:
+            if spec.key == "contract" and spec.order_id is not None:
+                # 合同版订单文书：按单号取明细与报价，模板是客户的原版合同（2026-09-05 第 3 条）
+                path, note = self._render_contract(spec, values)
+            else:
+                from bll.exports_docx import render_form_docx
+
+                labels = {f.key: f.label for f in spec.all_fields()}
+                path, note = render_form_docx(
+                    values, title=spec.title, template_name=spec.template, labels=labels)
+        except (RuntimeError, ValueError, PermissionError) as exc:
             if card is not None:
                 card.set_result(str(exc))
             return
@@ -123,3 +136,17 @@ class FormFlowMixin:
         self._add(NoticeLine(f"已生成{spec.title}：{path}"))
         self.notify_stage_changed()
         self._scroll_to_bottom()
+
+    def _render_contract(self, spec, values: dict):
+        """合同版订单文书。返回 (路径, 说明)；缺项并进说明里（文书里空着，不编）。"""
+        from bll.exports_contract import render_contract_docx
+        from bll.store import db
+
+        conn = db.connect()
+        try:
+            path, missing, note = render_contract_docx(conn, int(spec.order_id), values)
+        finally:
+            conn.close()
+        if missing:
+            note += "　要注意（文书里空着，补齐后再发给客户）：" + "；".join(missing)
+        return path, note

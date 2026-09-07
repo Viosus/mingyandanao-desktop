@@ -14,6 +14,9 @@ dist_installer/
 config/*.yaml
 !config/*.example.yaml
 
+# 运维脚本的真实配置（含发信授权码；模板 mail_config.example.json 进 git）
+scripts/mail_config.json
+
 # 运行数据（正式数据在仓库外 data_root；这里兜底防误提交）
 *.db
 *.db-journal
@@ -22,6 +25,21 @@ config/*.yaml
 
 # 样例材料（真实客户单据，不入库；执行金标准测试需本机存在 samples/）
 samples/
+
+# docs/ 下误放的真实客户原件（2026-09-06 提交前拦下；模板化后的占位版在 templates/ 里，那份进库）
+docs/8-11兴耀飞.xls
+docs/Copy of 客户资料.xlsx
+docs/合同模板02.28.xls
+docs/大合同模版.docx
+docs/下单信息表.docx
+
+# docs/ 里的客户原件（真实客户料单 / 客户资料清单 / 客户方合同与下单表原稿，不入库；
+# 2026-09-06 提交前发现漏在 samples/ 之外）。templates/ 下由它生成的纯占位符版合同才进 git。
+docs/8-11兴耀飞.xls
+docs/Copy of 客户资料.xlsx
+docs/合同模板02.28.xls
+docs/大合同模版.docx
+docs/下单信息表.docx
 
 # IDE
 .idea/

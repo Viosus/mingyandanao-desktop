@@ -136,6 +136,33 @@ def test_saving_makes_a_new_version(db):
     assert versions == [1, 2]
 
 
+def test_return_to_orders_export_flow(db):
+    """接单页「导出订单」没价转过来：提示条给「报价完成，回去出订单」；算不出的行补齐前不放行；
+    放行时没存的先存一版再跳回接单页（focus=export）。2026-09-05 第 2 条。"""
+    _seed(db, bad_line=True)
+    page = _page()
+    said = page.apply_params({"order_id": 1, "focus": "quote", "return_to": "orders_export"})
+    assert "回去出订单" in said
+    assert page._bar._alt_signal == "finish_return"           # noqa: SLF001
+    jumps: list[tuple] = []
+    page.navigate.connect(lambda p, q: jumps.append((p, q)))
+    said = page.finish_and_return()
+    assert "1 行算不出价" in said and jumps == []
+
+    conn = db_mod.connect(db)
+    conn.execute("DELETE FROM material_lines WHERE glass_no = '1-2'")
+    conn.commit()
+    conn.close()
+    page.refresh()
+    assert page._bar._alt_signal == "finish_return"           # noqa: SLF001 - 没算不出的行也保留回去的入口
+    said = page.finish_and_return()
+    assert "回接单页" in said and jumps == [("orders", {"order_no": "HT001", "focus": "export"})]
+    conn = db_mod.connect(db)
+    assert conn.execute("SELECT COUNT(*) FROM quotes").fetchone()[0] == 1   # 自动存了一版
+    conn.close()
+    assert page._bar.isHidden() or page._bar._alt_signal != "finish_return"   # noqa: SLF001
+
+
 # ---------------------------------------------------------------- 维护
 
 def test_add_price_item_requires_config_and_price(db):

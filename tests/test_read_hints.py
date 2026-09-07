@@ -95,7 +95,7 @@ def test_survey_refuses_non_dxf(conn, tmp_path) -> None:
     p = tmp_path / "图.dwg"
     p.write_bytes(b"AC1032xxxx")
     r = survey_dxf(conn, p)
-    assert not r.items and "先在图纸页打开" in r.note
+    assert not r.items and "另存为 DXF" in r.note      # 图纸页已裁（2026-09-05），指路改成用 CAD 转
 
 
 def test_survey_reports_missing_file(conn, tmp_path) -> None:

@@ -62,7 +62,7 @@ def test_bar_paints_states(tmp_path) -> None:
     assert btn["check"].property("state") == "blocked"
     assert btn["check"]._badge.text() == "8 个错误"   # noqa: SLF001
     # 卡住之后的步骤一律灰着
-    for key in ("dwg", "quote", "deliver"):
+    for key in ("quote", "deliver"):
         assert btn[key].property("state") == "pending", key
 
 
@@ -193,9 +193,9 @@ def test_footer_hides_next_when_nothing_to_do(tmp_path) -> None:
 def test_stage_page_identity_is_never_overwritten(tmp_path) -> None:
     """`StageState.page` 是阶段的身份，任何分支都不许改它。
 
-    2026-08-28 踩过：图纸阶段在缺料单明细时把 `page` 改成 "orders" 去指导入口，
-    结果站在图纸页时整条阶段条一个都不亮——用户看不出自己在第几步，而这正是
-    阶段条存在的全部理由。引导落点改用 `next_page`。
+    2026-08-28 踩过：当年的图纸阶段在缺料单明细时把 `page` 改成 "orders" 去指导入口，
+    结果站在那页时整条阶段条一个都不亮——用户看不出自己在第几步，而这正是
+    阶段条存在的全部理由。引导落点改用 `next_page`。图纸阶段 2026-09-05 裁掉，规则不变。
     """
     from bll.workflow.stages import STAGE_PAGES
 
@@ -207,21 +207,19 @@ def test_stage_page_identity_is_never_overwritten(tmp_path) -> None:
         "INSERT INTO check_runs(order_id, passed, summary, checked_rules_json)"
         " VALUES(1, 1, '通过', '[]')")
     conn.commit()
-    states = stage_states(conn)          # 料单明细为空 → 图纸阶段走缺数据分支
+    states = stage_states(conn)          # 料单明细为空：各阶段走缺数据分支
     conn.close()
 
     for st in states:
         assert st.page == STAGE_PAGES[st.key], f"{st.key} 的 page 被改成了 {st.page}"
+        if st.next_page:
+            assert st.next_page != st.page or st.next_params == st.params
 
-    dwg = [s for s in states if s.key == "dwg"][0]
-    assert dwg.next_page == "orders"                 # 引导落点在接单页
-    assert dwg.hint_target == ("orders", {"focus": "import"})
-
-    # 站在图纸页时阶段条必须亮「图纸」
+    # 站在报价页时阶段条必须亮「报价」
     bar = StageBar()
     bar.set_states(states)
-    bar.set_active_page("dwg")
-    assert bar._buttons["dwg"].isChecked()           # noqa: SLF001
+    bar.set_active_page("pricing")
+    assert bar._buttons["quote"].isChecked()         # noqa: SLF001
 
 
 def test_shared_page_prefers_current_stage(tmp_path) -> None:

@@ -1,37 +1,39 @@
-# 会话里可填写表单的字段定义（用户反馈第 4 条）。
+# 会话 / 工作区里可填写表单的字段定义（用户反馈第 4 条）。
 #
 # 为什么放 config：合同格式各厂各客户不同，改字段不该改代码。改完即时生效。
 #
 # 每个字段：
-#   key       存进草稿与生成模板时用的键
+#   key       存进草稿与生成模板时用的键（合同模板里的 {{键}} 就是它）
 #   label     界面上的中文标签
 #   hint      **提示用户这一格该填什么、数据从哪儿来**（第 4 条明确要求的）
 #   kind      text 单行 | multiline 多行 | number 数字 | date 日期 | readonly 只读
+#             | choice 从 options 里选（也可以自己敲别的）
+#   options   kind=choice 时的选项列表
 #   required  必填。缺了不许提交（提交前会逐项检查并如实列出缺哪些）
 #   source    自动预填的来源，见下方说明；填不出就留空并显示「未提供」，**绝不编数**
 #
 # source 取值（都是从库里已有数据取，取不到就空着）：
 #   order.contract_no / order.customer / order.project_name /
-#   order.order_date / order.delivery_date
-#   quote.total_area_m2 / quote.total_amount        最新一版报价
-#   company.<键>                                    我方固定信息，见 company.yaml
+#   order.order_date / order.delivery_date / order.requirements（合同→料单表尾→任务单备注）
+#   customer.contact / customer.tel / customer.address / customer.tax_no /
+#   customer.bank / customer.bank_account                客户资料（接单页「客户资料」里录的）
+#   quote.total_area_m2 / quote.total_amount             最新一版报价
+#   company.<键>                                         我方固定信息，见 company.yaml
 #   （不写 source = 纯手填）
 
+# 「导出订单」出的文书 = 客户的《工程玻璃定作加工合同》原版（2026-09-05 用户第 3 条：
+# 「出的订单就是要和大合同的格式一模一样，合同上没有的东西也要问，但是不是强制性的回答」）。
+# 前几组是合同上有的项；最后一组「下单信息」是合同上没有的（取自 docs/下单信息表.docx），
+# 全部选填，答了的附成合同后面一页「下单信息表」。产品表、合计、大写由系统按料单明细与报价填。
 contract:
-  title: 加工承揽合同
-  # 生成 docx 时优先找这个模板；找不到就降级成朴素排版并如实告诉用户
-  template: 合同模板.docx
+  title: 工程玻璃定作加工合同
+  # 生成 docx 用的模板：先找 <data_root>/templates/ 下的同名文件，再用安装包自带的 templates/
+  template: 工程玻璃定作加工合同.docx
   groups:
-    - name: 双方
+    - name: 合同双方与项目
       fields:
-        - key: supplier
-          label: 供方（我方）
-          kind: text
-          required: true
-          source: company.name
-          hint: 我方公司全称。在 config/company.yaml 里改一次，以后每张合同都用它。
         - key: customer
-          label: 需方（客户）
+          label: 定作方（甲方）
           kind: text
           required: true
           source: order.customer
@@ -41,63 +43,161 @@ contract:
           kind: text
           required: true
           source: order.project_name
-          hint: 写全称。任务单上的项目名字段较短会被截断，这里是唯一的完整出处。
-
-    - name: 合同要素
-      fields:
+          hint: 合同第一段「现就____的玻璃产品」里的那个名字，写全称。
         - key: contract_no
           label: 合同编号
           kind: text
           required: true
           source: order.contract_no
-          hint: 没有就按厂里编号规则新起一个，别留空——它是这一单所有单据的连接键。
+          hint: 就是单号。ERP 出的 JX 号直接用；临时号（LS 开头）也可以，客户确认后再换。
         - key: sign_date
           label: 签订日期
           kind: date
           required: true
           source: order.order_date
-          hint: 实际签字那天，不是录入那天。
-        - key: delivery_date
-          label: 交货日期
-          kind: date
-          required: true
-          source: order.delivery_date
-          hint: 合同上写的交期。与料单备注里的「待现场复尺」冲突时以复尺后为准，
-                这一条要在备注里写明。
+          hint: 合同封面「20  年  月  日」。实际签字那天，不是录入那天。
+
+    - name: 交货
+      fields:
+        - key: delivery_mode
+          label: 交货方式
+          kind: choice
+          options: ["甲方自提", "乙方送货", "工厂装柜"]
+          hint: 合同第二条二选一：甲方自提（含工厂装柜）或乙方送货；选了之后另一条会从合同里删掉。
         - key: delivery_address
           label: 送货地址
           kind: multiline
-          hint: 写到能让司机找到的程度（含联系人与电话）。
+          hint: 选「乙方送货」时填，写到能让司机找到的程度（含收货联系人与电话）。
+        - key: delivery_date
+          label: 交期
+          kind: text
+          required: true
+          source: order.delivery_date
+          hint: 合同第三条「交期」。可填日期（2026-09-30）也可填约定（「定金到账后 15 个工作日」）。
 
-    - name: 金额
+    - name: 付款
       fields:
-        - key: total_area_m2
-          label: 合计面积（㎡）
+        - key: deposit_days
+          label: 定金付款期限（天）
           kind: number
-          required: true
-          source: quote.total_area_m2
-          hint: 从最新一版报价带过来。报价里有算不出的行时这里会是空的——
-                先把那几行补齐再来生成合同。
-        - key: total_amount
-          label: 合计金额（元）
+          hint: 「甲方应在本合同签定后 __ 天内支付定金」。不收定金就都留空，别填 0。
+        - key: deposit_wan
+          label: 定金金额（万元）
           kind: number
-          required: true
-          source: quote.total_amount
-          hint: 同上。这个数会白纸黑字签出去，务必与报价单逐行核对过再提交。
-        - key: deposit
-          label: 定金（元）
-          kind: number
-          hint: 按合同约定填。不收定金就留空，别填 0——留空是「没有这一项」，
-                0 是「金额为零」，两回事。
+          hint: 填万元；填成元（如 19000）系统会自动换算成 1.9 万元。
         - key: payment_terms
           label: 付款方式
           kind: multiline
-          hint: 如「合同签订后付 30% 定金，货到验收合格后付清余款」。
+          hint: 如「合同签订后付 30% 定金，发货前付清余款」。合同里紧接着是「货款支付方式采用电汇」的固定条款。
 
-    - name: 加工要求
+    - name: 签字人
       fields:
+        - key: order_signer
+          label: 订单签字人（甲方）
+          kind: text
+          hint: 合同第五条「由____签字的书面订单作为下单依据」，写甲方指定的人名。
+        - key: acceptor
+          label: 验收人员（甲方）
+          kind: text
+          hint: 合同第六条「由甲方指定人员____在产品运到后当日验收」。
+
+    - name: 甲方落款信息
+      fields:
+        - key: customer_rep
+          label: 甲方代表人
+          kind: text
+          source: customer.contact
+          hint: 落款「代表人（签章）」。从客户资料的联系人带出，可改。
+        - key: customer_address
+          label: 甲方地址
+          kind: text
+          source: customer.address
+          hint: 从客户资料带出；没有就去接单页「客户资料」里录一次，以后每张合同都能带。
+        - key: customer_bank
+          label: 甲方开户银行
+          kind: text
+          source: customer.bank
+          hint: 从客户资料带出。
+        - key: customer_bank_account
+          label: 甲方账号
+          kind: text
+          source: customer.bank_account
+          hint: 从客户资料带出。
+        - key: customer_tel
+          label: 甲方电话
+          kind: text
+          source: customer.tel
+          hint: 从客户资料带出（有手机用手机，否则座机）。
+
+    - name: 下单信息（合同上没有的项，选填；答了的附成「下单信息表」一页）
+      fields:
+        - key: rebate
+          label: 是否有返利
+          kind: choice
+          options: ["否", "是（需提供价格）"]
+          hint: 下单信息表第一项。
+        - key: shape
+          label: 形状
+          kind: choice
+          options: ["矩形", "异形"]
+          hint: 异形要附图纸说明。
+        - key: edge
+          label: 磨边
+          kind: choice
+          options: ["精磨", "粗磨"]
+          hint: 其他写法直接敲。
+        - key: cnc
+          label: 钻铣/加工中心
+          kind: choice
+          options: ["否", "是（需提供图纸）"]
+          hint: 有孔、有缺口就是「是」。
+        - key: temper
+          label: 钢化
+          kind: choice
+          options: ["全钢", "半钢", "不钢"]
+          hint: 与产品配置里的钢化要求一致。
+        - key: mark
+          label: 马克
+          kind: choice
+          options: ["我司3C+代码", "不打钢化标", "其他（需提供图片）"]
+          hint: 3C 标怎么打。
+        - key: mark_position
+          label: 马克位置
+          kind: text
+          hint: 如「短边中间」；没要求就空着。
+        - key: pvb
+          label: 胶片类型
+          kind: choice
+          options: ["国产PVB", "进口PVB", "国产SGP", "进口SGP"]
+          hint: 夹胶玻璃才填，其他留空。
+        - key: spacer
+          label: 中空铝条
+          kind: choice
+          options: ["本色铝条", "黑色铝条", "国产暖边条", "进口暖边条"]
+          hint: 中空玻璃才填，其他留空。
+        - key: gas
+          label: 充气
+          kind: choice
+          options: ["否", "氩气"]
+          hint: 中空玻璃才填；其他气体直接敲。
+        - key: fly_edge
+          label: 飞边
+          kind: choice
+          options: ["否", "是（需提供图纸）"]
+          hint: 下单信息表原项。
+        - key: packaging
+          label: 包装
+          kind: choice
+          options: ["铁架、裸片", "标准木箱", "防雨膜+标准木箱", "防雨膜+全封闭木箱", "斜架",
+                    "斜架+标准木箱", "双面贴膜", "双面贴膜+标准木箱", "垫珍珠棉", "垫瓦楞纸",
+                    "室内面贴膜", "室内面贴膜+标准木箱", "室外面贴膜", "室外面贴膜+标准木箱"]
+          hint: 会同时写进合同产品表下面的「包装方式」一格；特殊包装直接敲。
         - key: requirements
           label: 加工要求与备注
           kind: multiline
-          hint: 合同上的概括版加工要求。它会被任务单继承并细化，
-                所以这里写的口径要和话术库一致——起草时可以让 AI 从话术库里找模板。
+          source: order.requirements
+          hint: 从合同 / 料单表尾 / 任务单备注带出，可改。印在「下单信息表」附件页。
+        - key: order_note
+          label: 其他说明
+          kind: multiline
+          hint: 下单信息表里没列到的事。

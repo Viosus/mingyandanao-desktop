@@ -596,13 +596,60 @@ class SettingsActivity(PageActivity):
         rl.addWidget(connect_btn)
         grid.addWidget(row, 91, 1)
         self._provision_hint = QLabel(
-            "输入公司账号密码，模型配置会从公司服务器自动取回本机，密钥不经人手。")
+            "输入公司账号密码，模型配置与公司数据库的连接配置会从公司服务器自动取回本机，密钥不经人手。")
         self._provision_hint.setProperty("class", "infoText")
         self._provision_hint.setWordWrap(True)
         grid.addWidget(self._provision_hint, 92, 0, 1, 2)
+
+        # 共库后的一键同步（2026-09-05）：只读若依的表，写本库镜像；接单页不自动拉（公网慢）
+        grid.addWidget(_label("综合管理系统"), 93, 0)
+        sync_row = QWidget()
+        sl = QHBoxLayout(sync_row)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(6)
+        sync_btn = QPushButton("同步综合管理系统")
+        set_btn_role(sync_btn, "ghost")
+        sync_btn.setToolTip("把 CRM 客户、ERP 的 JX 订单与图纸链接、跟进记录拉到本库；只读对方，不删任何东西")
+        sync_btn.clicked.connect(self._do_sync_crm)
+        sl.addWidget(sync_btn)
+        sl.addStretch()
+        grid.addWidget(sync_row, 93, 1)
+        self._sync_hint = QLabel("共库后点这里同步；没共库时会如实说读不了对方的表。")
+        self._sync_hint.setProperty("class", "infoText")
+        self._sync_hint.setWordWrap(True)
+        grid.addWidget(self._sync_hint, 94, 0, 1, 2)
         return page
 
+    def _do_sync_crm(self) -> str:
+        from bll.erp_link.sync import sync_all
+        from bll.store import db
+
+        from PySide6.QtWidgets import QApplication
+
+        self._sync_hint.setText("正在同步…")
+        QApplication.processEvents()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._sync_hint.setText(said)
+            return said
+        try:
+            said = sync_all(conn)
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[erp_link] 同步异常: {exc!r}", file=sys.stderr, flush=True)
+            said = "同步时出了内部错误，请重试；若反复出现请联系管理员。"
+        finally:
+            conn.close()
+        self._sync_hint.setText(said)
+        return said
+
     def _do_connect_model(self) -> None:
+        """同一颗按钮顺序取两份配置：模型（llm.yaml）与公司数据库（db.yaml，2026-09-05 共库）。
+        两条结果分行显示，任一失败不影响另一份。"""
+        from bll.auth.db_provision import connect_company_database
         from bll.auth.llm_provision import connect_model_service
 
         user = self._provision_user.text().strip()
@@ -614,16 +661,22 @@ class SettingsActivity(PageActivity):
 
         self._provision_hint.setText("正在连接公司服务器…")
         QApplication.processEvents()
-        try:
-            ok, said = connect_model_service(user, password)
-        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
+        results: list[str] = []
+        any_ok = False
+        for label, fn, tag in (("模型服务", connect_model_service, "llm_provision"),
+                               ("公司数据库", connect_company_database, "db_provision")):
+            try:
+                ok, said = fn(user, password)
+            except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+                import sys
 
-            print(f"[llm_provision] 异常: {exc!r}", file=sys.stderr, flush=True)
-            ok, said = False, "连接模型服务时出了内部错误，请重试。"
+                print(f"[{tag}] 异常: {exc!r}", file=sys.stderr, flush=True)
+                ok, said = False, f"连接{label}时出了内部错误，请重试。"
+            any_ok = any_ok or ok
+            results.append(said)
         self._provision_pass.clear()
-        self._provision_hint.setText(said)
-        if ok:
+        self._provision_hint.setText("\n".join(results))
+        if any_ok:
             self._refresh_model()
 
     def _refresh_model(self) -> None:
@@ -632,6 +685,12 @@ class SettingsActivity(PageActivity):
         cfg = load_llm_config()
         text_cfg = cfg.get("text") or {}
         vision_cfg = cfg.get("vision") or {}
+        try:
+            from bll.auth.db_provision import status_text
+
+            db_status = status_text()
+        except Exception:  # noqa: BLE001 - 配置坏了也要把页面画出来
+            db_status = "数据库配置读取失败，请检查 config/app.yaml 与 db.yaml"
         _fill_grid(self._model_grid, [
             ("运行模式", "演示模式（mock：不联网、不出真实数据）"
                         if cfg.get("mock") else "联网调用真实模型"),
@@ -640,6 +699,7 @@ class SettingsActivity(PageActivity):
             ("视觉模型", f"{vision_cfg.get('model') or '未配置'}　@　{vision_cfg.get('base_url') or '—'}"),
             ("视觉 key", _mask_key(str(vision_cfg.get("api_key") or ""))),
             ("视觉识别口径", "扫描件与图片的识别结果只作录入辅助，必须人工逐项核对后才入库"),
+            ("公司数据库", db_status),
         ], skip_after=89)
 
     # ------------------------------------------------------------ 高级

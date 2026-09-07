@@ -127,16 +127,13 @@ def test_registration_failure_does_not_break_the_export(conn, tmp_path,
     assert out.is_file(), "登记失败把导出也搞挂了"
 
 
-def test_exports_do_not_count_as_drawings(conn, tmp_path) -> None:
-    """导出的文件不许被图纸阶段当成客户图纸。"""
+def test_exports_are_registered_with_plain_export_kind(conn, tmp_path) -> None:
+    """导出件的 kind 恒为 export、不带格式后缀——别的阶段按 kind 找客户文件时不会误认。"""
     _seed(conn)
-    conn.execute("UPDATE material_lines SET drawing_no = 'BLJG-201'")
-    conn.commit()
     exports.export_material_list(conn, with_price=False, out_path=tmp_path / "分单.xlsx")
-
-    dwg = [s for s in stage_states(conn, None) if s.key == "dwg"][0]
-    assert "已关联" not in (dwg.detail or "") or dwg.state != "done", \
-        "导出件被图纸阶段误认了"
+    kinds = {r[0] for r in conn.execute("SELECT kind FROM files WHERE doc_kind = 'export'")}
+    assert kinds == {"export"}
+    assert stage_states(conn, None)
 
 
 def test_footer_stats_exclude_exports(conn, tmp_path) -> None:

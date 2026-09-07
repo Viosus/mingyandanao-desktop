@@ -52,7 +52,7 @@ _PAGE_CLASSES = (
     ("activity.chat_activity", "ChatActivity"),
     ("activity.orders_activity", "OrdersActivity"),
     ("activity.check_activity", "CheckActivity"),
-    ("activity.dwg_activity", "DwgActivity"),
+    ("activity.pricing_activity", "PricingActivity"),
     ("activity.dict_activity", "DictActivity"),
     ("activity.kb_activity", "KbActivity"),
     ("activity.settings_activity", "SettingsActivity"),

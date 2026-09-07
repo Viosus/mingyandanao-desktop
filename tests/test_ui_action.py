@@ -109,12 +109,12 @@ def test_ui_action_without_result_says_so(tmp_path, monkeypatch):
     """UI 没回结果时如实说，不编一句「已完成」（铁律 3）。"""
     svc, _ = make_service(tmp_path)
     monkeypatch.setattr(cs, "chat", scripted_chat([
-        ChatResult(tool_calls=[_call("open_page", {"page": "dwg"})]),
+        ChatResult(tool_calls=[_call("open_page", {"page": "pricing"})]),
         ChatResult(content="好的"),
     ]))
     sid = svc.create_session("测试")
     ev = Events()
-    state = svc.run_turn(sid, "去图纸页", ev)
+    state = svc.run_turn(sid, "去报价页", ev)
     svc.resume(state, True, ev, result=None)
 
     tool_msgs = [m for m in state.messages if m.get("role") == "tool"]

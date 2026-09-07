@@ -47,7 +47,7 @@ def _add_file(conn, *, kind="image", doc_kind="handwritten", review=""):
 # ---------------------------------------------------------------- 阶段真值表
 
 def test_format_sits_between_intake_and_check() -> None:
-    assert STAGE_ORDER == ("intake", "format", "check", "dwg", "quote", "deliver")
+    assert STAGE_ORDER == ("intake", "format", "check", "quote", "deliver")
 
 
 def test_no_scans_means_skipped_not_blocking(conn) -> None:

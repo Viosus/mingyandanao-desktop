@@ -65,7 +65,7 @@ auto_parse:
   pdf_text: true
   pdf_scan: false
   image: false
-  dwg: false        # 图纸走图纸页的 CAD 通道，不在扫描时转换（慢）
+  dwg: false        # 图纸只登记档案，不在扫描时转换（慢）；预览时按需交给 CAD
   xls_html: false   # 网页伪装的假 .xls：导入时会提示在 Excel 里另存为 .xlsx
   unknown: false
 

@@ -51,12 +51,11 @@ MORE_ITEMS = (
     ("exit", "退出"),
 )
 
-#: 阶段 → 主题维度（订单绿 / 核对橙 / 图纸紫；报价与交付跟订单绿）
+#: 阶段 → 主题维度（订单绿 / 核对橙；报价与交付跟订单绿）
 _STAGE_THEME = {
     "intake": "order",
     "format": "order",
     "check": "check",
-    "dwg": "dwg",
     "quote": "order",
     "deliver": "order",
 }

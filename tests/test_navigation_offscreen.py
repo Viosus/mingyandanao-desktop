@@ -77,7 +77,7 @@ def test_page_go_helper() -> None:
     """PageActivity.go() 是页面内部发起跳转的便捷方法。"""
     win = _window()
     win._go("check")  # noqa: SLF001
-    win._pages["dwg"].go("orders")  # noqa: SLF001
+    win._pages["check"].go("orders")  # noqa: SLF001
     _app.processEvents()
     assert win._stack.currentWidget() is win._pages["orders"]  # noqa: SLF001
 
@@ -136,14 +136,14 @@ def test_enter_leave_lifecycle() -> None:
 def test_history_and_back() -> None:
     """历史只记页面栈里的页；对话常驻不参与前进后退。"""
     win = _window()
-    win._go("dwg")      # noqa: SLF001
+    win._go("pricing")  # noqa: SLF001
     win._go("orders")   # noqa: SLF001
     win._go("check")    # noqa: SLF001
 
     assert win.go_back() is True
     assert win._stack.currentWidget() is win._pages["orders"]  # noqa: SLF001
     assert win.go_back() is True
-    assert win._stack.currentWidget() is win._pages["dwg"]     # noqa: SLF001
+    assert win._stack.currentWidget() is win._pages["pricing"]  # noqa: SLF001
 
 
 def test_history_is_bounded() -> None:
@@ -209,7 +209,9 @@ def test_pages_show_actionable_hint_when_empty(tmp_path, monkeypatch) -> None:
     orders = OrdersActivity()
     orders.refresh()
     assert not orders._bar.isHidden()          # noqa: SLF001
-    assert orders._bar._target == ("chat", {"focus": "import"})  # noqa: SLF001
+    # 2026-09-04：导入就在接单页自己身上，提示条的按钮直接触发导入，不再把人赶去对话页
+    assert orders._bar._alt_signal == "import"  # noqa: SLF001
+    assert orders._bar._target is None          # noqa: SLF001
 
     check = CheckActivity()
     check.refresh()
@@ -299,7 +301,8 @@ def test_ai_navigation_handler_is_wired_to_shell() -> None:
     """对话面板的 navigate_handler 必须由壳层挂上，否则 AI 拿不到执行结果。"""
     win = _window()
     assert callable(win._chat.navigate_handler)    # noqa: SLF001
-    assert win._chat.navigate_handler("dwg", {}) == "已打开「图纸」页"  # noqa: SLF001
+    assert win._chat.navigate_handler("kb", {}).startswith("已打开")  # noqa: SLF001
+    assert "没有叫" in win._chat.navigate_handler("dwg", {})          # noqa: SLF001 - 图纸页已裁
 
 
 # ---------------------------------------------------------------- 页面定位

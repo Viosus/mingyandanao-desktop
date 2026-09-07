@@ -86,6 +86,14 @@ class ExcelActivity(PageActivity):
                            "它改之前会弹确认卡片给你过目")
         ask_btn.clicked.connect(self._ask_ai_edit)
         head.addWidget(ask_btn)
+        # 2026-09-04 用户第 7 条：老 .xls 也要能编辑——转成 xlsx 副本再改（原件不动）
+        self._convert_btn = QPushButton("转成可编辑副本")
+        set_btn_role(self._convert_btn, "ghost")
+        self._convert_btn.setToolTip("老 .xls 只能看。点这里转成 .xlsx 副本（数字、文字、合并格、"
+                                     "列宽保留；字体边框不保留），副本放在导出目录，原件不动")
+        self._convert_btn.clicked.connect(self._convert_to_xlsx)
+        self._convert_btn.hide()
+        head.addWidget(self._convert_btn)
         layout.addLayout(head)
 
         self._table = QTableWidget(0, 0)
@@ -147,8 +155,27 @@ class ExcelActivity(PageActivity):
             self._sheet_box.addItem(name)
         self._sheet_box.blockSignals(False)
         self._load_sheet(info["sheets"][0])
+        is_xls = Path(self._path).suffix.lower() == ".xls"
+        self._convert_btn.setVisible(not self._editable and is_xls)
         if not self._editable:
-            self._hint.setText(info["why_readonly"])
+            self._hint.setText(info["why_readonly"] + (
+                " 或者点「转成可编辑副本」，在副本上改。" if is_xls else ""))
+
+    def _convert_to_xlsx(self) -> str:
+        """把当前只读的 .xls 转成 .xlsx 副本并打开它。返回中文结果。"""
+        from bll.excel.session import convert_xls_to_xlsx
+
+        if not self._path:
+            said = "先打开一份 .xls。"
+            self._hint.setText(said)
+            return said
+        out, said = convert_xls_to_xlsx(self._path)
+        if out is None:
+            self._hint.setText(said)
+            return said
+        self.open_path(str(out))
+        self._hint.setText(said + " 现在改的是副本。")
+        return said
 
     def _on_sheet_changed(self) -> None:
         if not self._path or self._sheet_box.currentIndex() < 0:

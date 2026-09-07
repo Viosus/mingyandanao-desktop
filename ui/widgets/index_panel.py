@@ -195,7 +195,7 @@ class IndexPanel(QFrame):
             return
         cur = current_stage(states)
         if cur is None:
-            self._stage_note.setText("六个阶段全部走完。")
+            self._stage_note.setText("全部阶段都走完了。")
             self._stage_btn.hide()
             return
         self._stage_note.setText(f"{cur.title}——{cur.detail}")

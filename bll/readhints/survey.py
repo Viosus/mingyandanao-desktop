@@ -51,8 +51,8 @@ def survey_dxf(conn: sqlite3.Connection, path: str | Path) -> SurveyResult:
         result.note = f"找不到文件:{p}"
         return result
     if p.suffix.lower() != ".dxf":
-        result.note = (f"{p.suffix} 还不能直接分析——DWG 请先在图纸页打开"
-                       "(会经 CAD 通道转成 DXF),再来扫这份转换产物。")
+        result.note = (f"{p.suffix} 还不能直接分析——DWG 请先用 CAD 另存为 DXF"
+                       "(或经 CAD 通道转换),再来扫这份转换产物。")
         return result
 
     try:

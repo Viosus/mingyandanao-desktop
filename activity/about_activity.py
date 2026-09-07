@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from bll.store import dbapi
 from bll.version import APP_NAME, APP_TITLE, VERSION
 from ui.styles.loader import mark_panel
 from ui.widgets.flow_label import FlowLabel
@@ -154,7 +155,7 @@ class AboutActivity(PageActivity):
             return [("数据库", f"{db_path}（尚未建库）")]
         try:
             conn = sqlite3.connect(str(db_path))
-        except sqlite3.Error:
+        except dbapi.Error:
             return [("数据库", f"{db_path}（读不出，文件可能被占用）")]
         try:
             bits = []
@@ -164,7 +165,7 @@ class AboutActivity(PageActivity):
                               ("files", "文件档案"), ("customers", "客户")):
                 try:
                     n = conn.execute(f"SELECT COUNT(1) FROM {table}").fetchone()[0]
-                except sqlite3.Error:
+                except dbapi.Error:
                     continue
                 bits.append(f"{zh} {n}")
             return [

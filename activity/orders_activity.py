@@ -1,19 +1,57 @@
-"""订单页：订单/任务单总览表（读 SQLite，刷新按需连接）。
+"""接单页 = 客户工作台：一条全局检索栏，三个页签（订单 / 图纸与合同 / 沟通记录）同筛。
 
-M1 版：展示已入库的生产任务单列表与订单统计；导入入口是 tools/import_samples.py
-（CLI）或后续 M2 的 AI 对话 import_file 工具。价格字段本页不显示（敏感字段，
-按 CLAUDE.md 口径先一律隐藏，M4 接账号权限后放开给有权限角色）。
+历史
+----
+- M1：任务单总览表；导入走 CLI 或对话。
+- 2026-08-31：筛选栏（bll/store/order_filter.py，AI 的 query_task_sheets 共用）。
+- v0.4 第 5 条：接单与交付分家——交付物的导出搬去交付页。
+- 2026-09-04：用户要求「ERPF 里必须有导入资料和导出订单的功能，都在最开始的接单页」，
+  且客户的聊天记录、图纸、料单要在**同一个页面**里看和管。接单页扩成三个页签，
+  当时做了客户 / 单号两级选择器 + 概览卡片。
+- 2026-09-04 晚（用户 8 条反馈）：单号绑定三页签、删除入口、AI 不能删、Excel 可编辑、
+  导出订单 = 订单文书（2026-09-05 起按客户大合同版式出：取数 bll/exports_order.py，
+  渲染 bll/exports_contract.py，中间经报价页与合同表单）。
+- 2026-09-05（用户 4 条）：**去掉客户 / 单号选择器，概览卡片整个砍掉，筛选栏升级成全局检索**
+  （三页签共用，bll/store/order_filter.LedgerFilter）；「导入资料」与「从客户文件夹导入」
+  合成一个按钮两个选项。
+
+口径
+----
+- **当前单 / 当前客户**不再靠选择器，从检索栏推：单号框文本**精确**等于某个 contract_no
+  → 当前单；客户框文本精确命中标准名 / 简称 / 别名 / 单据里出现过的名字 → 当前客户，
+  否则若有当前单 → 那一单的客户。半截文字只做包含匹配，不算选中（铁律 3：不猜）。
+  没有当前单又需要一单（归属）时弹单号清单让人挑；「新建单号」建完把号填进单号框。
+- 「导出订单」出的是当前单的**订单文书**（合同版式、含单价、未盖章，doc_kind='export'）；
+  没有当前单时退回导整张台账（doc_kind='ledger'）。交付页的四条出口不动。
+- 导入走 bll/sources/importer.import_file 同一条路：当前客户 / 当前单号随文件带过去
+  （files.customer / order_id），图纸这类只登记档案的文件才能在该客户、该单号下找到。
+- 「导入资料」按钮点开是手工 QMenu（不用 setMenu：Qt 会画三角箭头，违反铁律 5；
+  写法照 ui/widgets/stage_bar.py 的「更多」）。
+- 价格字段本页不显示；订单文书含价，导出前查看价权限（口径同带价料单）。
+- 阶段条 / AI 带的 {"focus": "import"} 落到本页：**不弹文件框**，只把焦点放到按钮并说清。
+- 三个页签的数据出自 bll/store/customer_overview.build_overview 一次取齐。
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QComboBox,
+    QCompleter,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QMenu,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from activity._base import PageActivity
@@ -22,18 +60,32 @@ from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
 
 _COLUMNS = ("任务单号", "质量等级", "客户名称", "项目名称", "业务员", "制单日期", "交货日期", "数量", "面积㎡")
+_FILE_COLUMNS = ("文件名", "单据类型", "查看方式", "大小", "所属单号", "登记时间")
+_CHAT_COLUMNS = ("时间", "发送人", "类型", "内容", "附件", "单号")
+
+_IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png *.jpg *.jpeg *.bmp)"
+                  ";;所有文件 (*.*)")
+_CHAT_FILTER = "聊天记录 (*.txt *.csv);;所有文件 (*.*)"
 
 
 class OrdersActivity(PageActivity):
     page_key = "orders"
     theme_key = "order"
-    page_title = "订单"
+    page_title = "接单"
+
+    #: 测试时置 False：预览弹窗只建不 exec，「导入资料」的菜单只建不弹（模态会把离屏测试卡死）
+    _exec_dialogs = True
+    #: 测试时置 False：删除不弹确认框
+    _confirm_dialogs = True
+
+    # ================================================================ 搭界面
 
     def _build(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(10)
 
+        # ---- 顶栏：标题 / 统计 / 导入资料 / 导出订单 / 刷新 ----
         head = QHBoxLayout()
         title = QLabel(self.page_title)
         title.setProperty("class", "pageTitle")
@@ -42,11 +94,153 @@ class OrdersActivity(PageActivity):
         self._stats = QLabel("")
         self._stats.setProperty("class", "infoText")
         head.addWidget(self._stats)
+        self._import_btn = QPushButton("导入资料")
+        set_btn_role(self._import_btn, "primary")
+        self._import_btn.setToolTip("从电脑上选文件，或从已链接的客户文件夹里挑；"
+                                    "检索栏里填着客户 / 单号时，导进来的资料归到它们名下")
+        self._import_btn.clicked.connect(self._show_import_menu)
+        head.addWidget(self._import_btn)
+        self._export_btn = QPushButton("导出订单")
+        set_btn_role(self._export_btn, "ghost")
+        self._export_btn.setToolTip("按客户的大合同版式出这一单的订单文书（未盖章）。"
+                                    "还没有单号会先弹出建号对话框（临时号已预填，点一下就行）；"
+                                    "明细没有价会先转到报价页；价格齐了打开合同表单填合同上的项")
+        self._export_btn.clicked.connect(self.export_order)
+        head.addWidget(self._export_btn)
         refresh = QPushButton("刷新")
         set_btn_role(refresh, "ghost")
         refresh.clicked.connect(self.refresh)
         head.addWidget(refresh)
         layout.addLayout(head)
+
+        # ---- 全局检索栏：两行网格，字段可伸缩，三个页签同筛 ----
+        bar = QGridLayout()
+        bar.setHorizontalSpacing(6)
+        bar.setVerticalSpacing(6)
+
+        def field(placeholder: str, tip: str = "") -> QLineEdit:
+            w = QLineEdit()
+            w.setPlaceholderText(placeholder)
+            if tip:
+                w.setToolTip(tip)
+            w.setMinimumWidth(70)
+            w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            w.returnPressed.connect(self.refresh)
+            return w
+
+        self._f_customer = field("客户", "填全名（或简称、别名）即锁定这个客户；填半截按包含匹配")
+        self._f_order_no = field("单号", "填完整单号即为当前单：导入归属、导出订单文书、归到单号都用它；填半截按包含匹配")
+        self._f_task_no = field("任务单号")
+        self._f_project = field("项目名称")
+        self._f_salesman = field("业务员")
+        self._f_grade = QComboBox()
+        self._f_grade.addItem("全部等级", "*")
+        self._f_grade.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self._f_grade.currentIndexChanged.connect(self.refresh)
+        self._f_date_from = field("制单日期从 2026-01-01",
+                                  "订单页签按制单日期；「图纸与合同」按登记时间；沟通页签按发送时间")
+        self._f_date_to = field("到 2026-12-31")
+        search = QPushButton("检索")
+        set_btn_role(search, "ghost")
+        search.clicked.connect(self.refresh)
+        clear = QPushButton("清除")
+        set_btn_role(clear, "ghost")
+        clear.clicked.connect(self._clear_filters)
+        self._new_order_btn = QPushButton("新建单号")
+        set_btn_role(self._new_order_btn, "ghost")
+        self._new_order_btn.setToolTip("按厂里的规则出一个临时单号并填进单号框；ERP 的 JX 号只能采用，不能在这里编")
+        self._new_order_btn.clicked.connect(self._new_order_dialog)
+        # 换单号（2026-09-06）：临时号 LS → 客户确认后 ERP 出的 JX 号，名下资料不动
+        self._rename_order_btn = QPushButton("换单号")
+        set_btn_role(self._rename_order_btn, "ghost")
+        self._rename_order_btn.setToolTip("把当前单的临时号换成 ERP 出的 JX 号（客户确认、ERP 录入之后）；"
+                                          "只改单号本身，名下的文件、料单、任务单、沟通记录一条都不动")
+        self._rename_order_btn.clicked.connect(self.rename_current_order)
+        self._del_order_btn = QPushButton("删除单号")
+        set_btn_role(self._del_order_btn, "ghost")
+        self._del_order_btn.setToolTip("只删当前单号本身；名下的文件、任务单、沟通记录都保留，只是解绑")
+        self._del_order_btn.clicked.connect(self.delete_current_order)
+        # 客户资料（2026-09-05 用户第 4 条「录入客户信息」）：看 / 录 / 改联系人、电话、地址、开户行…
+        self._customer_btn = QPushButton("客户资料")
+        set_btn_role(self._customer_btn, "ghost")
+        self._customer_btn.setToolTip("查看或录入当前客户的联系人、电话、地址、税号、开户行等；"
+                                      "客户框填的是新名字就新建档案。合同表单的甲方信息从这里带")
+        self._customer_btn.clicked.connect(self.customer_profile_dialog)
+
+        for col, w in enumerate((self._f_customer, self._f_order_no, self._f_task_no,
+                                 self._f_project, self._f_salesman, self._f_grade)):
+            bar.addWidget(w, 0, col)
+        bar.addWidget(self._f_date_from, 1, 0)
+        bar.addWidget(self._f_date_to, 1, 1)
+        row2 = QHBoxLayout()
+        row2.setSpacing(6)
+        row2.addWidget(search)
+        row2.addWidget(clear)
+        row2.addStretch()
+        row2.addWidget(self._customer_btn)
+        row2.addWidget(self._new_order_btn)
+        row2.addWidget(self._rename_order_btn)
+        row2.addWidget(self._del_order_btn)
+        bar.addLayout(row2, 1, 2, 1, 4)
+        for c in range(6):
+            bar.setColumnStretch(c, 1)
+        layout.addLayout(bar)
+
+        # 补全器：客户名册 / 单号名册（refresh 时更新）
+        self._customer_completer = QCompleter([])
+        self._customer_completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self._customer_completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self._customer_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self._f_customer.setCompleter(self._customer_completer)
+        self._order_completer = QCompleter([])
+        self._order_completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self._order_completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self._f_order_no.setCompleter(self._order_completer)
+
+        self._customer_index: dict[str, str] = {}      # 每种写法 → 标准名
+        self._customer_choices: list[str] = []
+        self._order_index: dict[str, int] = {}         # contract_no → id（全库）
+        self._order_customer: dict[int, str] = {}      # id → 客户名
+        self._order_labels: list[str] = []
+        self._filters = None
+        self._last_import_dir = ""
+        self._last_export: Path | None = None
+        self._overview: dict = {}
+
+        # ---- 三个页签 ----
+        self._tabs = QTabWidget()
+        self._tabs.addTab(self._build_ledger_tab(), "订单")
+        self._tabs.addTab(self._build_files_tab(), "图纸与合同")
+        self._tabs.addTab(self._build_chat_tab(), "沟通记录")
+        layout.addWidget(self._tabs, stretch=1)
+
+        self._bar = HintBar()
+        self._bar.navigate.connect(self.navigate)      # 转给壳层去跳转
+        self._bar.triggered.connect(self._on_bar_triggered)
+        layout.addWidget(self._bar)
+
+        self._hint = QLabel("尚未加载数据。点「刷新」读取数据库。")
+        self._hint.setProperty("class", "infoText")
+        self._hint.setWordWrap(True)
+        layout.addWidget(self._hint)
+        wire_button_cursors(self)
+
+    def _build_ledger_tab(self) -> QWidget:
+        page = QWidget()
+        col = QVBoxLayout(page)
+        col.setContentsMargins(0, 8, 0, 0)
+        col.setSpacing(8)
+
+        bar = QHBoxLayout()
+        self._ledger_note = QLabel("")
+        self._ledger_note.setProperty("class", "infoText")
+        bar.addWidget(self._ledger_note, stretch=1)
+        self._del_sheets_btn = QPushButton("删除选中任务单")
+        set_btn_role(self._del_sheets_btn, "ghost")
+        self._del_sheets_btn.setToolTip("从库里删掉选中的任务单（连同明细）；磁盘上的原始文件不动")
+        self._del_sheets_btn.clicked.connect(self.delete_selected_sheets)
+        bar.addWidget(self._del_sheets_btn)
+        col.addLayout(bar)
 
         self._table = QTableWidget(0, len(_COLUMNS))
         self._table.setHorizontalHeaderLabels(_COLUMNS)
@@ -55,7 +249,7 @@ class OrdersActivity(PageActivity):
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.horizontalHeader().setStretchLastSection(True)
         mark_table(self._table)
-        layout.addWidget(self._table, stretch=1)
+        col.addWidget(self._table, stretch=1)
 
         # 右键菜单（用户反馈第 7 条）。「移动」在这一页尤其要紧：实测 380 张任务单
         # 来自 77 个不同客户，而库里只有 1 个订单，365 张需要人工归属。
@@ -69,37 +263,179 @@ class OrdersActivity(PageActivity):
         # 双击一行 → 打开这张任务单所属的文件并**定位到它那一页**
         # （v0.4.1 用户拍板：几个任务单在同一份 PDF 里，点哪个就要精准跳到哪张）
         self._table.itemDoubleClicked.connect(self._open_row_at_page)
+        return page
 
-        self._bar = HintBar()
-        self._bar.navigate.connect(self.navigate)      # 转给壳层去跳转
-        layout.addWidget(self._bar)
+    def _build_files_tab(self) -> QWidget:
+        page = QWidget()
+        col = QVBoxLayout(page)
+        col.setContentsMargins(0, 8, 0, 0)
+        col.setSpacing(8)
 
-        self._hint = QLabel("尚未加载数据。点「刷新」读取数据库。")
-        self._hint.setProperty("class", "infoText")
-        layout.addWidget(self._hint)
-        wire_button_cursors(self)
+        bar = QHBoxLayout()
+        preview = QPushButton("预览")
+        set_btn_role(preview, "primary")
+        preview.setToolTip("PDF 与图片在本窗口里看；Excel 到编辑页（可改、可让 AI 改）；"
+                           "Word 看文字；图纸交给 CAD")
+        preview.clicked.connect(lambda: self._preview_file(self._selected_file()))
+        bar.addWidget(preview)
+        open_btn = QPushButton("打开文件")
+        set_btn_role(open_btn, "ghost")
+        open_btn.clicked.connect(lambda: self._open_file_row(self._selected_file()))
+        bar.addWidget(open_btn)
+        reveal = QPushButton("打开所在文件夹")
+        set_btn_role(reveal, "ghost")
+        reveal.clicked.connect(lambda: self._reveal_file_row(self._selected_file()))
+        bar.addWidget(reveal)
+        bind = QPushButton("归到单号")
+        set_btn_role(bind, "ghost")
+        bind.setToolTip("把选中的文件挂到当前单号名下；没有当前单时弹单号清单让你挑")
+        bind.clicked.connect(self.bind_selected_files_to_order)
+        bar.addWidget(bind)
+        delete = QPushButton("删除文件")
+        set_btn_role(delete, "ghost")
+        delete.setToolTip("删档案记录、解析出的内容和数据盘上的归档副本；客户目录里的原件不动")
+        delete.clicked.connect(self.delete_selected_files)
+        bar.addWidget(delete)
+        bar.addStretch()
+        self._files_note = QLabel("")
+        self._files_note.setProperty("class", "infoText")
+        bar.addWidget(self._files_note)
+        col.addLayout(bar)
+
+        self._files_table = QTableWidget(0, len(_FILE_COLUMNS))
+        self._files_table.setHorizontalHeaderLabels(_FILE_COLUMNS)
+        self._files_table.verticalHeader().setVisible(False)
+        self._files_table.setAlternatingRowColors(True)
+        self._files_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._files_table.horizontalHeader().setStretchLastSection(True)
+        mark_table(self._files_table)
+        self._files: list[dict] = []
+        self._files_menu = install_row_menu(
+            self._files_table, kind="file", label="文件",
+            row_getter=lambda i: self._files[i] if 0 <= i < len(self._files) else None,
+            on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
+            on_result=self._hint_later)
+        self._files_menu.ask_ai.connect(self.ask_ai)
+        self._files_table.itemDoubleClicked.connect(
+            lambda item: self._preview_file(self._file_at(item.row())))
+        col.addWidget(self._files_table, stretch=1)
+        return page
+
+    def _build_chat_tab(self) -> QWidget:
+        page = QWidget()
+        col = QVBoxLayout(page)
+        col.setContentsMargins(0, 8, 0, 0)
+        col.setSpacing(8)
+
+        bar = QHBoxLayout()
+        self._chat_search = QLineEdit()
+        self._chat_search.setPlaceholderText("关键词，在已加载的记录里找")
+        self._chat_search.setMinimumWidth(160)
+        self._chat_search.textChanged.connect(self._apply_chat_filter)
+        bar.addWidget(self._chat_search)
+        self._chat_count = QLabel("")
+        self._chat_count.setProperty("class", "infoText")
+        self._chat_count.setWordWrap(True)
+        bar.addWidget(self._chat_count, stretch=1)
+        self._chat_import_btn = QPushButton("导入聊天记录")
+        set_btn_role(self._chat_import_btn, "primary")
+        self._chat_import_btn.setToolTip("微信电脑版导出的 txt，或表头为「时间、发送人、内容」的 CSV；"
+                                         "归到检索栏里锁定的客户（和单号）名下")
+        self._chat_import_btn.clicked.connect(self._import_chat)
+        bar.addWidget(self._chat_import_btn)
+        bind = QPushButton("归到单号")
+        set_btn_role(bind, "ghost")
+        bind.clicked.connect(self.bind_selected_chat_to_order)
+        bar.addWidget(bind)
+        delete = QPushButton("删除选中")
+        set_btn_role(delete, "ghost")
+        delete.clicked.connect(self.delete_selected_chat)
+        bar.addWidget(delete)
+        col.addLayout(bar)
+
+        self._chat_table = QTableWidget(0, len(_CHAT_COLUMNS))
+        self._chat_table.setHorizontalHeaderLabels(_CHAT_COLUMNS)
+        self._chat_table.verticalHeader().setVisible(False)
+        self._chat_table.setAlternatingRowColors(True)
+        self._chat_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._chat_table.setWordWrap(True)
+        self._chat_table.horizontalHeader().setStretchLastSection(True)
+        mark_table(self._chat_table)
+        self._chat_rows: list[dict] = []
+        self._chat_menu = install_row_menu(
+            self._chat_table, kind="chat_message", label="沟通记录",
+            row_getter=lambda i: self._chat_rows[i] if 0 <= i < len(self._chat_rows) else None,
+            on_delete=lambda rows: self._delete_chat([r["id"] for r in rows]),
+            on_result=self._hint_later, extra=self._chat_menu_extra)
+        self._chat_menu.ask_ai.connect(self.ask_ai)
+        self._chat_table.itemDoubleClicked.connect(
+            lambda item: self._open_chat_attachment(item.row()))
+        col.addWidget(self._chat_table, stretch=1)
+        return page
+
+    # ================================================================ 刷新
+
+    def on_enter(self, params: dict | None = None) -> str:
+        """无参数也返回一句摘要（AI 跳过来要知道看到了什么）。"""
+        self.refresh()
+        return self.apply_params(params or {})
 
     def refresh(self) -> None:
         try:
-            from bll.store import db, stores
+            from bll.store import customer_overview, db, order_filter, stores
 
             conn = db.connect()
         except OSError as exc:
             self._hint.setText(f"打不开数据库：{exc}")
             return
+        overview: dict = {}
         try:
+            self._fill_grade_choices(conn)
+            self._fill_indexes(conn)
+            filters = order_filter.resolve_filters(conn, **self._current_filters())
+            self._filters = filters
             # id 必须带出来（2026-08-29）：右键菜单要靠主键回查所属文件、
-            # 批量移动也要靠它。原先只 SELECT 显示用的九列，行和库里的记录断了联系。
-            rows = conn.execute(
-                "SELECT id, file_id, order_id, page_no, task_no, quality_grade, customer,"
-                " project_name, salesman, order_date, delivery_date,"
-                " total_qty, total_area_m2"
-                " FROM task_sheets ORDER BY task_no"
-            ).fetchall()
+            # 批量移动也要靠它。筛选是 SQL 侧参数化（order_filter），行和
+            # 库里的记录始终连着。
+            rows = order_filter.filter_task_sheets(conn, **filters.sheet_kwargs())
+            total = order_filter.task_sheet_total(conn)
             self._stats.setText(stores.order_stats_text(conn))
+            overview = customer_overview.build_overview(conn, filters=filters)
+        except ValueError as exc:
+            # 日期格式不对等人为错误：说人话，不动表格（铁律 6）
+            self._hint.setText(str(exc))
+            self._bar.clear()
+            return
         finally:
             conn.close()
 
+        self._overview = overview
+        self._fill_ledger(rows, total, filters)
+        self._fill_files(overview)
+        self._fill_chat(overview)
+        self._del_order_btn.setEnabled(self.current_order_id() is not None)
+
+    def _fill_indexes(self, conn) -> None:
+        """客户 / 单号名册与补全器（选项没变就不重建，免得打断正在输入的补全）。"""
+        from bll.store import customer_overview
+        from bll.store.order_ops import order_label, orders_for_selector
+
+        self._customer_index = customer_overview.customer_name_index(conn)
+        choices = customer_overview.customer_choices(conn)
+        if choices != self._customer_choices:
+            self._customer_choices = choices
+            self._customer_completer.model().setStringList(choices)
+        orders = orders_for_selector(conn, [])
+        self._order_index = {str(o.get("contract_no") or ""): int(o["id"]) for o in orders
+                             if str(o.get("contract_no") or "").strip()}
+        self._order_customer = {int(o["id"]): str(o.get("customer") or "") for o in orders}
+        labels = [str(o.get("contract_no") or "") for o in orders if str(o.get("contract_no") or "").strip()]
+        if labels != self._order_labels:
+            self._order_labels = labels
+            self._order_completer.model().setStringList(labels)
+        self._order_picker_labels = [(int(o["id"]), order_label(o)) for o in orders]
+
+    def _fill_ledger(self, rows, total: int, filters) -> None:
         #: 行缓存：表格里第 r 行对应的库记录（右键菜单要用）
         self._rows = [dict(r) for r in rows]
         self._table.setRowCount(len(rows))
@@ -114,14 +450,1057 @@ class OrdersActivity(PageActivity):
             for c, value in enumerate(values):
                 self._table.setItem(r, c, QTableWidgetItem(str(value)))
         self._table.resizeColumnsToContents()
+        active = filters.describe()
+        self._ledger_note.setText(self._selection_text())
         if rows:
-            self._hint.setText(f"共 {len(rows)} 张任务单。")
             self._bar.clear()
+            if active:
+                self._hint.setText(
+                    f"按 {active} 筛选出 {len(rows)} 张任务单（库里共 {total} 张）。")
+            else:
+                self._hint.setText(f"共 {len(rows)} 张任务单。")
+        elif active:
+            # 库里有单、只是筛选条件没命中：给「清除」指路，别用导入提示
+            self._bar.clear()
+            if self.current_order_id() is not None:
+                self._hint.setText(
+                    f"按 {active} 没有找到任务单。把任务单右键「移动」到这个单号，"
+                    f"或清掉单号框看全部（库里共 {total} 张）。")
+            else:
+                self._hint.setText(
+                    f"按 {active} 没有找到任务单。点「清除」恢复全部（库里共 {total} 张）。")
         else:
             self._hint.setText("")
             self._bar.show_hint(
-                "库里还没有单据。把料单、合同或任务单导进来，才能核对与报价。",
-                action="去接单页导入", page="chat", params={"focus": "import"})
+                "库里还没有单据。点「导入资料」把料单、合同或任务单导进来，才能核对与报价。",
+                alt_action="导入资料", alt_signal="import")
+
+    def _selection_text(self) -> str:
+        """检索栏当前锁定了谁：给页签内的小字用。"""
+        customer = self.current_customer()
+        no = self.current_order_no()
+        bits = []
+        if customer:
+            bits.append(f"当前客户「{customer}」")
+        if no:
+            bits.append(f"当前单号「{no}」")
+        if not bits:
+            return "没有锁定客户或单号：在检索栏填全名 / 完整单号即可锁定"
+        return "，".join(bits)
+
+    def _where_text(self) -> str:
+        """「谁名下」的说法：锁定了单号 / 客户就点名，否则说筛选条件，再否则说「库里」。"""
+        no = self.current_order_no()
+        if no:
+            return f"单号「{no}」名下"
+        customer = self.current_customer()
+        if customer:
+            return f"「{customer}」名下"
+        active = self._filters.describe() if self._filters is not None else ""
+        return f"按 {active}检索的范围里" if active else "库里"
+
+    def _fill_files(self, overview: dict) -> None:
+        files = list(overview.get("files") or [])
+        self._files = files
+        self._files_table.setRowCount(len(files))
+        for r, f in enumerate(files):
+            values = (f.get("file_name") or "未提供", f.get("doc_kind_zh") or "未分类",
+                      f.get("preview_zh") or "", f.get("size_text") or "未提供",
+                      f.get("order_label") or "未归属", f.get("created_at") or "")
+            for c, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if c == 0:
+                    item.setToolTip(f.get("src_path") or f.get("archive_path") or "")
+                self._files_table.setItem(r, c, item)
+        self._files_table.resizeColumnsToContents()
+        if not files:
+            self._files_note.setText(f"{self._where_text()}还没有文件。点「导入资料」导进来。")
+        else:
+            self._files_note.setText(f"共 {len(files)} 份，双击预览")
+
+    def _fill_chat(self, overview: dict) -> None:
+        from bll.store.chat_records import MESSAGE_TYPE_ZH
+
+        chat = overview.get("chat") or {}
+        msgs = list(reversed(chat.get("messages") or []))     # 最新在底部
+        self._chat_rows = msgs
+        order_nos = {oid: no for no, oid in self._order_index.items()}
+        self._chat_table.setRowCount(len(msgs))
+        for r, m in enumerate(msgs):
+            attach = str(m.get("attachment_path") or "")
+            oid = m.get("order_id")
+            values = (m.get("sent_at") or "未提供", m.get("sender") or "未提供",
+                      MESSAGE_TYPE_ZH.get(str(m.get("message_type") or "text"),
+                                          str(m.get("message_type") or "")),
+                      m.get("content") or "未提供",
+                      Path(attach).name if attach else "未提供",
+                      (order_nos.get(int(oid)) or str(oid)) if oid is not None else "未归属")
+            for c, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if c == 4 and attach:
+                    item.setToolTip(attach)
+                self._chat_table.setItem(r, c, item)
+        self._chat_table.resizeColumnsToContents()
+        self._chat_table.resizeRowsToContents()
+        self._apply_chat_filter()
+        self._chat_table.scrollToBottom()
+
+    def _apply_chat_filter(self) -> None:
+        keyword = self._chat_search.text().strip().lower()
+        shown = 0
+        for i, m in enumerate(self._chat_rows):
+            hay = f"{m.get('content', '')} {m.get('sender', '')}".lower()
+            hit = (not keyword) or (keyword in hay)
+            self._chat_table.setRowHidden(i, not hit)
+            shown += 1 if hit else 0
+        total = int(((self._overview.get("chat") or {}).get("total")) or 0)
+        loaded = len(self._chat_rows)
+        if not loaded:
+            self._chat_count.setText(
+                f"{self._where_text()}还没有沟通记录。点「导入聊天记录」把微信导出的 txt 或 CSV 归进来。")
+        elif keyword:
+            self._chat_count.setText(f"含「{keyword}」的有 {shown} 条（已加载 {loaded} 条）")
+        else:
+            self._chat_count.setText(f"最近 {loaded} 条（共 {total} 条）")
+
+    # ================================================================ 当前客户 / 当前单（从检索栏推）
+
+    def current_order_id(self) -> int | None:
+        """单号框文本**精确**等于某 contract_no 才算当前单。"""
+        no = self._f_order_no.text().strip()
+        return self._order_index.get(no) if no else None
+
+    def current_order_no(self) -> str:
+        return self._f_order_no.text().strip() if self.current_order_id() is not None else ""
+
+    def current_customer(self) -> str:
+        """客户框精确命中 → 标准名；否则有当前单 → 那一单的客户；否则空（半截文字不算）。"""
+        text = self._f_customer.text().strip()
+        if text and text in self._customer_index:
+            return self._customer_index[text]
+        oid = self.current_order_id()
+        if oid is not None:
+            return self._order_customer.get(oid, "")
+        return ""
+
+    def select_customer(self, name: str) -> bool:
+        """把客户填进检索栏并刷新（AI 跳转与测试用）。返回是否精确命中。"""
+        self._f_customer.setText((name or "").strip())
+        self.refresh()
+        return (not name.strip()) or (self.current_customer() != "")
+
+    def select_order(self, contract_no: str) -> bool:
+        """把单号填进检索栏并刷新。返回是否精确命中（空串 = 清掉，返回 True）。"""
+        self._f_order_no.setText((contract_no or "").strip())
+        self.refresh()
+        return (not contract_no.strip()) or (self.current_order_id() is not None)
+
+    def _pick_target_order(self) -> tuple[int | None, bool]:
+        """归属目标：有当前单就是它；否则弹单号清单让人挑（含取消归属）。返回 (order_id, 用户没取消)。"""
+        oid = self.current_order_id()
+        if oid is not None:
+            return oid, True
+        candidates = list(getattr(self, "_order_picker_labels", []))
+        if not candidates:
+            self._hint.setText("库里还没有单号，先点「新建单号」。")
+            return None, False
+        if self._filters is not None and self._filters.order_ids:
+            wanted = set(self._filters.order_ids)
+            narrowed = [(i, label) for i, label in candidates if i in wanted]
+            candidates = narrowed or candidates
+        from PySide6.QtWidgets import QInputDialog
+
+        labels = ["（取消归属）"] + [label for _i, label in candidates]
+        choice, ok = QInputDialog.getItem(self, "归到哪个单号", "把选中的记录归到：",
+                                          labels, 0, False)
+        if not ok:
+            return None, False
+        i = labels.index(choice)
+        return (None if i == 0 else candidates[i - 1][0]), True
+
+    def _new_order_dialog(self, *, reason: str = "") -> bool:
+        """新建单号：客户在对话框里填（预填当前客户）；单号预填默认规则出的号，可改。
+
+        返回**是否真的建成了号**——「导出订单」发现还没有单号时会先叫它（2026-09-06 用户拍板
+        「可以强制出一个单号」），建完接着往下出单。`reason` 是对话框顶上那句「为什么要建号」。
+        """
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout
+
+        from bll.store import db
+        from bll.store.order_ops import generate_order_no
+
+        if not self._exec_dialogs:
+            # 离屏 / 测试：模态框 exec 会卡住事件循环，如实说该怎么做（口径同 _show_import_menu）
+            self._hint.setText("离屏模式不弹对话框；请调 create_order_no() 直接建号。")
+            return False
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return False
+        try:
+            suggested = generate_order_no(conn)
+        except ValueError as exc:
+            self._hint.setText(str(exc))
+            return False
+        finally:
+            conn.close()
+
+        from datetime import datetime
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("新建单号")
+        form = QFormLayout(dlg)
+        if reason:
+            why = QLabel(reason)
+            why.setWordWrap(True)
+            why.setProperty("class", "infoText")
+            why.setMinimumWidth(380)
+            form.addRow(why)
+        cust_edit = QLineEdit(self.current_customer() or self._f_customer.text().strip())
+        cust_edit.setPlaceholderText("客户全名；新客户直接填")
+        completer = QCompleter(self._customer_choices)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        cust_edit.setCompleter(completer)
+        form.addRow("客户", cust_edit)
+        no_edit = QLineEdit(suggested)
+        no_edit.setToolTip("按 config/app.yaml 的 order_no 规则出的临时号；ERP 的 JX 号只能采用，"
+                           "库里查得到才允许填")
+        form.addRow("单号", no_edit)
+        project_edit = QLineEdit()
+        project_edit.setPlaceholderText("项目名称，可空")
+        form.addRow("项目", project_edit)
+        od_edit = QLineEdit(datetime.now().strftime("%Y-%m-%d"))
+        form.addRow("下单日期", od_edit)
+        dd_edit = QLineEdit()
+        dd_edit.setPlaceholderText("YYYY-MM-DD，可空")
+        form.addRow("交货日期", dd_edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("新建")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow(buttons)
+        wire_button_cursors(dlg)
+        if not dlg.exec():
+            self._hint.setText("没有新建单号。")
+            return False
+        self.create_order_no(customer=cust_edit.text(), contract_no=no_edit.text(),
+                             project_name=project_edit.text(), order_date=od_edit.text(),
+                             delivery_date=dd_edit.text())
+        return self.current_order_id() is not None
+
+    def create_order_no(self, *, customer: str = "", contract_no: str = "",
+                        project_name: str = "", order_date: str = "",
+                        delivery_date: str = "") -> str:
+        """新建单号并把它填进单号框。返回中文结果（也写进底栏）。customer 空 = 当前客户。"""
+        from bll.store import db
+        from bll.store.order_ops import create_order
+
+        customer = (customer or "").strip() or self.current_customer()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return said
+        try:
+            _oid, no = create_order(conn, customer=customer, project_name=project_name,
+                                    order_date=order_date, delivery_date=delivery_date,
+                                    contract_no=contract_no)
+        except ValueError as exc:
+            said = str(exc)
+            self._hint.setText(said)
+            return said
+        finally:
+            conn.close()
+        self._f_order_no.setText(no)
+        self.refresh()
+        self.notify_stage_changed()
+        said = f"已新建单号「{no}」并填进检索栏。现在导入的资料、聊天记录都会归到它名下。"
+        self._hint.setText(said)
+        return said
+
+    def rename_current_order(self, new_no: str = "") -> str:
+        """把当前单的号换掉（临时号 → ERP 的 JX 号）。`new_no` 为空则弹框问。返回中文结果。"""
+        oid = self.current_order_id()
+        if oid is None:
+            said = "先在检索栏「单号」里填完整单号（回车检索）锁定一单，再点「换单号」。"
+            self._hint.setText(said)
+            return said
+        old = self.current_order_no()
+        new_no = (new_no or "").strip()
+        if not new_no:
+            if not self._exec_dialogs:
+                said = "离屏模式不弹对话框；请把新单号传给 rename_current_order()。"
+                self._hint.setText(said)
+                return said
+            from PySide6.QtWidgets import QInputDialog
+
+            new_no, ok = QInputDialog.getText(
+                self, "换单号",
+                f"把单号「{old}」换成（填 ERP 录入后拿到的 JX 号）：")
+            if not ok or not str(new_no).strip():
+                said = "没有换单号。"
+                self._hint.setText(said)
+                return said
+            new_no = str(new_no).strip()
+
+        from bll.store import db
+        from bll.store.order_ops import rename_order_no
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return said
+        try:
+            said = rename_order_no(conn, oid, new_no)
+        except ValueError as exc:
+            said = str(exc)
+            self._hint.setText(said)
+            return said
+        finally:
+            conn.close()
+        self._f_order_no.setText(new_no)
+        self.refresh()
+        self.notify_stage_changed()
+        self._hint.setText(said)
+        return said
+
+    def delete_current_order(self) -> str:
+        oid = self.current_order_id()
+        if oid is None:
+            said = "在检索栏「单号」里填完整单号（回车检索）后，再点删除。"
+            self._hint.setText(said)
+            return said
+        no = self.current_order_no()
+        if not self._confirm("删除单号",
+                             f"要删除单号「{no}」吗？只删单号本身，名下的文件、任务单、"
+                             "料单、合同、沟通记录都保留，只是不再挂在这个单号下。",
+                             "删除单号"):
+            return ""
+        from bll.store import db
+        from bll.store.deletes import delete_order
+
+        conn = db.connect()
+        try:
+            said = delete_order(conn, oid)
+        finally:
+            conn.close()
+        self._f_order_no.clear()
+        self.refresh()
+        self.notify_stage_changed()
+        self._hint.setText(said)
+        return said
+
+    # ================================================================ 检索栏
+
+    def _current_filters(self) -> dict:
+        """检索栏的原始文本（解析在 bll/store/order_filter.resolve_filters）。"""
+        grade = self._f_grade.currentData()
+        return {
+            "customer": self._f_customer.text(),
+            "order_no": self._f_order_no.text(),
+            "task_no": self._f_task_no.text(),
+            "project_name": self._f_project.text(),
+            "salesman": self._f_salesman.text(),
+            "quality_grade": "" if grade in (None, "*") else str(grade),
+            "date_from": self._f_date_from.text(),
+            "date_to": self._f_date_to.text(),
+        }
+
+    def _fill_grade_choices(self, conn) -> None:
+        """等级下拉的选项 = 库里 DISTINCT quality_grade（现场会扩，不写死）。
+        选项没变就不动下拉，避免打断用户正在看的选择。"""
+        grades = [r[0] for r in conn.execute(
+            "SELECT DISTINCT quality_grade FROM task_sheets"
+            " WHERE TRIM(quality_grade) <> '' ORDER BY quality_grade")]
+        current = {self._f_grade.itemData(i) for i in range(1, self._f_grade.count())}
+        if set(grades) == current:
+            return
+        keep = self._f_grade.currentData()
+        self._f_grade.blockSignals(True)
+        self._f_grade.clear()
+        self._f_grade.addItem("全部等级", "*")
+        for g in grades:
+            self._f_grade.addItem(g, g)
+        index = self._f_grade.findData(keep)
+        self._f_grade.setCurrentIndex(index if index >= 0 else 0)
+        self._f_grade.blockSignals(False)
+
+    def _clear_filters(self) -> None:
+        for w in (self._f_customer, self._f_order_no, self._f_task_no, self._f_project,
+                  self._f_salesman, self._f_date_from, self._f_date_to):
+            w.clear()
+        self._f_grade.blockSignals(True)
+        self._f_grade.setCurrentIndex(0)
+        self._f_grade.blockSignals(False)
+        self.refresh()
+
+    # ================================================================ 确认框
+
+    def _confirm(self, title: str, text: str, ok_label: str) -> bool:
+        """删除前的确认。测试把 _confirm_dialogs 置 False 直接放行。"""
+        if not self._confirm_dialogs:
+            return True
+        from PySide6.QtWidgets import QMessageBox
+
+        from ui.styles.loader import apply_message_box_style
+
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setStandardButtons(QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Ok)
+        box.button(QMessageBox.StandardButton.Ok).setText(ok_label)
+        box.button(QMessageBox.StandardButton.Cancel).setText("再想想")
+        apply_message_box_style(box)
+        return box.exec() == QMessageBox.StandardButton.Ok
+
+    # ================================================================ 导入资料
+
+    def _import_menu_actions(self) -> list[tuple[str, object]]:
+        """「导入资料」的选项（一个功能两条来路，用户 2026-09-05 第 2 条；第 4 条加客户资料表）。"""
+        return [
+            ("从电脑上选文件", self._import_from_disk),
+            ("从已链接的客户文件夹里选", self._import_from_sources),
+            ("导入客户资料表（ERP 导出的客户清单）", self._import_customer_list),
+        ]
+
+    def _show_import_menu(self) -> QMenu:
+        # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5）
+        menu = QMenu(self)
+        for text, handler in self._import_menu_actions():
+            act = menu.addAction(text)
+            act.triggered.connect(lambda _=False, h=handler: h())
+        if self._exec_dialogs:
+            menu.exec(self._import_btn.mapToGlobal(self._import_btn.rect().bottomLeft()))
+        return menu
+
+    def _on_bar_triggered(self, signal: str) -> None:
+        if signal == "import":
+            self._import_from_disk()
+        elif signal == "export_ledger":
+            self.export_ledger()
+        elif signal == "reveal_export" and self._last_export is not None:
+            from bll.files_open import reveal_in_explorer
+
+            _ok, said = reveal_in_explorer(self._last_export)
+            self._hint.setText(said)
+
+    def _import_from_disk(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        paths, _flt = QFileDialog.getOpenFileNames(
+            self, "选择要导入的资料", self._last_import_dir, _IMPORT_FILTER)
+        if not paths:
+            self._hint.setText("没有选择文件。")
+            return
+        self._last_import_dir = str(Path(paths[0]).parent)
+        self.import_paths(paths)
+
+    def _import_from_sources(self) -> None:
+        from ui.widgets.file_drop import SourcePicker
+
+        dialog = SourcePicker(self)
+        if dialog.exec() and dialog.picked():
+            self.import_paths(dialog.picked())
+        else:
+            self._hint.setText("没有选择文件。")
+
+    def _import_customer_list(self) -> None:
+        """ERP 导出的客户资料表（xlsx）：内容按表头认，走同一条 import_file 路。"""
+        from PySide6.QtWidgets import QFileDialog
+
+        path, _flt = QFileDialog.getOpenFileName(
+            self, "选择 ERP 导出的客户资料表", self._last_import_dir, "客户资料表 (*.xlsx);;所有文件 (*.*)")
+        if not path:
+            self._hint.setText("没有选择文件。")
+            return
+        self._last_import_dir = str(Path(path).parent)
+        self.import_paths([path])
+
+    # ================================================================ 客户资料（用户第 4 条）
+
+    def customer_profile_dialog(self) -> str:
+        """看 / 录 / 改当前客户的资料。客户框填的是库里没有的名字 → 新建档案。返回中文结果。"""
+        from bll.store import db
+        from bll.store.customers import get_customer
+
+        name = self.current_customer() or self._f_customer.text().strip()
+        if not name:
+            said = "在检索栏「客户」里填客户名（已有的会补全，新客户直接填全名）再点「客户资料」。"
+            self._hint.setText(said)
+            return said
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return said
+        try:
+            row = get_customer(conn, name)
+        finally:
+            conn.close()
+        if not self._exec_dialogs:
+            said = (f"客户「{row['name']}」的资料已打开。" if row else f"「{name}」还没有档案，可以新建。")
+            self._hint.setText(said)
+            return said
+        from ui.widgets.customer_dialog import CustomerDialog
+
+        dlg = CustomerDialog(row, name=name, parent=self)
+        if not dlg.exec():
+            self._hint.setText("没有改动客户资料。")
+            return "没有改动客户资料。"
+        return self.save_customer_profile(dlg.name(), dlg.changed_values() if row else dlg.values(),
+                                          customer_id=int(row["id"]) if row else None)
+
+    def save_customer_profile(self, name: str, fields: dict, *, customer_id: int | None = None) -> str:
+        """写客户资料（新建或修改）。返回中文结果（也写进底栏）。"""
+        from bll.store import db
+        from bll.store.customers import create_customer, update_customer
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return said
+        try:
+            if customer_id is None:
+                _cid, said = create_customer(conn, name, fields)
+            else:
+                said = update_customer(conn, customer_id, fields)
+        except ValueError as exc:
+            said = str(exc)
+        finally:
+            conn.close()
+        self.refresh()
+        self._hint.setText(said)
+        return said
+
+    def import_paths(self, paths: list[str]) -> str:
+        """导入若干文件，归到当前客户（和当前单号）名下。返回中文汇总（也写进底栏）。"""
+        from bll.sources.importer import import_file
+        from bll.store import db
+
+        customer = self.current_customer()
+        order_id = self.current_order_id()
+        order_no = self.current_order_no()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return said
+        lines: list[str] = []
+        parsed_any = False
+        failed = 0
+        try:
+            for p in paths:
+                try:
+                    res = import_file(conn, p, parse=True, customer=customer, order_id=order_id)
+                except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+                    import sys
+
+                    print(f"[orders] 导入异常 {p}: {exc!r}", file=sys.stderr, flush=True)
+                    lines.append(f"{Path(p).name}：导入时出错了，请重试；若反复出现请联系管理员")
+                    failed += 1
+                    continue
+                lines.append(res.message)
+                if not res.ok:
+                    failed += 1
+                parsed_any = parsed_any or bool(getattr(res, "parsed", False))
+        finally:
+            conn.close()
+
+        if order_no:
+            who = f"，已归到单号「{order_no}」名下"
+        elif customer:
+            who = f"，已归到「{customer}」名下"
+        else:
+            who = "（检索栏没锁定客户或单号，先只登记，之后可在「图纸与合同」里归到单号）"
+        head = f"已处理 {len(paths)} 份文件{who}"
+        if failed:
+            head += f"，其中 {failed} 份没成功"
+        said = head + "。" + " ".join(lines)
+        self.refresh()
+        self._hint.setText(said)
+        # 入库可能改变阶段完成度（接单那步就是看有没有单据）
+        self.notify_stage_changed()
+        if parsed_any:
+            self._bar.show_hint("单据已入库。下一步到核对页跑一遍核对。",
+                                action="去核对页", page="check")
+        return said
+
+    # ================================================================ 导出订单
+
+    def export_order(self) -> str:
+        """「导出订单」（2026-09-05 第 2、3 条 + 2026-09-06 两条）。按下面的顺序自己往下走：
+
+        1. 还没有单号 → **弹建号对话框**（客户与临时号已预填），建完接着往下；取消才退出，
+           提示条上留「导出台账」的退路。单号不是导出的前提——它是导出过程里顺手办掉的一步。
+        2. 既没有料单明细、也没有合同价档 → 如实说，指去「导入资料」。
+        3. 没有料单但有合同价档 → 产品表取合同价档，直接开合同表单（明细在合同模板里本来就有）。
+        4. 有明细但没有价、报价也补不上 → 带着单号转报价页，那边有「报价完成，回去出订单」。
+        5. 价格齐了 → 打开合同表单（工作区），填合同上的项与选填的下单信息，生成大合同版式的文书。
+        返回中文结果。
+        """
+        oid = self.current_order_id()
+        if oid is None:
+            # 2026-09-06 用户拍板：**单号在 ERP 录入前本来就是空的**（JX 号要等客户确认、
+            # ERP 录一遍才有），拿它当导出的前提是把因果搞反了——订单文书正是用来换那个号的。
+            # 所以这里不再拦人，直接把建号对话框端出来：客户与临时号都预填好，点一下就建，
+            # 建完接着往下出单。临时号（LS）只是占位，客户确认拿到 JX 号后在这里改过来即可。
+            reason = ("这一单还没有单号。单号是这一单所有资料的连接键，"
+                      "先出一个临时号占位，出完的订单文书发给客户确认；"
+                      "客户确认、ERP 录入拿到 JX 号之后，回来把单号改成那个号就行。")
+            if not self._exec_dialogs:
+                said = ("这一单还没有单号。点「新建单号」出一个临时号（或在单号框里填完整单号），"
+                        "再点「导出订单」。要导整张台账清单的话，点提示条上的「导出台账」。")
+                self._hint.setText(said)
+                self._bar.show_hint("还没有单号。", alt_action="导出台账", alt_signal="export_ledger")
+                return said
+            if not self._new_order_dialog(reason=reason):
+                said = (self._hint.text()
+                        or "没有建单号，订单文书没有导出。要导整张台账清单的话，点提示条上的「导出台账」。")
+                self._bar.show_hint("还没有单号。", alt_action="导出台账", alt_signal="export_ledger")
+                return said
+            oid = self.current_order_id()
+            if oid is None:
+                return self._hint.text() or "单号没有建成，订单文书没有导出。"
+        from bll.exports_order import price_status
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return said
+        try:
+            status = price_status(conn, oid)
+        finally:
+            conn.close()
+        no = self.current_order_no()
+        if status["lines"] == 0 and not status["contract_rows"]:
+            said = f"单号「{no}」名下既没有料单明细，也没有合同价档，先把料单或合同导进来再出订单。"
+            self._hint.setText(said)
+            self._bar.show_hint(said, alt_action="导入资料", alt_signal="import", kind="warn")
+            return said
+        if status["lines"] == 0:
+            # 2026-09-06 用户点出：明细在合同模板与大合同模板里本来就有——有合同就能出，
+            # 不必非等料单。产品表取合同价档，逐片尺寸仍以料单为准（合同上写的就是「见料单」）。
+            said = (f"单号「{no}」名下还没有料单，产品表将取自合同里的价档"
+                    f"（{status['contract_rows']} 行），逐片尺寸以料单为准；已打开合同表单。")
+            if status["contract_unpriced"]:
+                said += f" 其中 {status['contract_unpriced']} 行没有金额，文书里会空着并如实列为缺项。"
+            self._hint.setText(said)
+            self.go("form", {"form": "contract", "order_id": oid})
+            return said
+        if status["missing"]:
+            said = (f"单号「{no}」有 {status['missing']} 片玻璃还没有价格（料单不带价，报价也没算出来），"
+                    "已转到报价页；报完价点那里的「报价完成，回去出订单」。")
+            self._hint.setText(said)
+            self.go("pricing", {"order_id": oid, "focus": "quote", "return_to": "orders_export"})
+            return said
+        said = f"单号「{no}」的价格齐了，已打开合同表单：填好合同上的项（下单信息选填），点「生成」出文书。"
+        if status["quote_covers"]:
+            said += f" 其中 {status['quote_covers']} 片的价格取自最新一版报价。"
+        self._hint.setText(said)
+        self.go("form", {"form": "contract", "order_id": oid})
+        return said
+
+    def export_ledger(self) -> str:
+        """把当前台账导出为 Excel（订单头 + 筛出的任务单及明细，不含价格）。返回中文结果。"""
+        from bll.exports import export_ledger
+        from bll.store import db
+
+        ids = [int(r["id"]) for r in self._rows if r.get("id") is not None]
+        customer = self.current_customer()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return said
+        try:
+            path = export_ledger(conn, task_sheet_ids=ids, customer=customer)
+        except ValueError as exc:
+            said = str(exc)
+            self._hint.setText(said)
+            return said
+        except OSError as exc:
+            said = f"导出文件写不出去：{exc}"
+            self._hint.setText(said)
+            return said
+        finally:
+            conn.close()
+        self._last_export = Path(path)
+        who = f"「{customer}」的" if customer else "全部客户的"
+        said = f"已导出{who}订单台账：{path}"
+        self._hint.setText(said)
+        self._bar.show_hint(f"台账已导出为 {Path(path).name}。",
+                            alt_action="打开所在文件夹", alt_signal="reveal_export")
+        return said
+
+    # ================================================================ 图纸与合同
+
+    def _file_at(self, index: int) -> dict | None:
+        return self._files[index] if 0 <= index < len(self._files) else None
+
+    def _selected_file(self) -> dict | None:
+        row = self._files_table.currentRow()
+        f = self._file_at(row)
+        if f is None:
+            self._hint.setText("先在「图纸与合同」里选中一份文件。")
+        return f
+
+    def _selected_files(self) -> list[dict]:
+        rows = sorted({i.row() for i in self._files_table.selectedIndexes()})
+        return [f for f in (self._file_at(r) for r in rows) if f is not None]
+
+    def _fetch_from_cloud(self, ensure_local, row: dict) -> tuple[str, str]:
+        """本机没有的文件，用给定的 ensure_local(conn, row) 从云端取回。返回 (本地路径, 中文说明)；
+        取不到时路径为空串、说明已写进提示条。云端图纸走 erp_link.drawings，自己上云的走 store.blobs，
+        两者签名一致（2026-09-06 统一 OSS 后合并的公共前奏）。"""
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return "", said
+        try:
+            local, said = ensure_local(conn, row)
+        finally:
+            conn.close()
+        if not local:
+            self._hint.setText(said)
+        return local, said
+
+    def _preview_file(self, row: dict | None) -> str:
+        """PDF / 图片在本窗口预览；Excel 去编辑页；Word 看文字；CAD 交给 CAD 通道；
+        其余用系统程序开。返回中文结果。"""
+        if row is None:
+            return ""
+        from bll.files_open import best_path, open_file, open_in_cad
+
+        src = str(row.get("src_path") or "")
+        archive = str(row.get("archive_path") or "")
+        is_url = src.lower().startswith(("http://", "https://"))
+        local_missing = not (archive and Path(archive).exists()) and not (
+            src and not is_url and Path(src).exists())
+        if is_url and local_missing:
+            # 综合管理系统同步来的云端图纸：先下载到数据盘归档再预览（2026-09-05）
+            from bll.erp_link.drawings import ensure_local as ensure_local_url
+            local, said = self._fetch_from_cloud(ensure_local_url, row)
+            if not local:
+                return said
+            row = dict(row, archive_path=local)
+        elif local_missing and str(row.get("oss_key") or "").strip():
+            # ERPF 自己上云的文件，本机没了（换机器 / 清过缓存）：从 OSS 私有桶取回再预览（2026-09-06）
+            from bll.store.blobs import ensure_local as ensure_local_oss
+            local, said = self._fetch_from_cloud(ensure_local_oss, row)
+            if not local:
+                return said
+            row = dict(row, archive_path=local)
+        path, note = best_path(row)
+        if not path:
+            self._hint.setText(note or "文件已经不在了。")
+            return note
+        kind = str(row.get("preview_kind") or "other")
+        name = Path(path).name
+        if kind == "pdf":
+            from ui.widgets.pdf_viewer import PdfPreviewDialog, available
+
+            ok, why = available()
+            if ok:
+                dlg = PdfPreviewDialog(path, self)
+                said = f"已预览 {name}" if dlg.ok else dlg.why_not
+                if self._exec_dialogs:
+                    dlg.exec()
+            else:
+                _ok, said = open_file(path)
+                said = f"{why} {said}"
+        elif kind == "image":
+            from ui.widgets.image_viewer import show_image_dialog
+
+            _ok, said = show_image_dialog(self, path, exec_=self._exec_dialogs)
+        elif kind == "excel":
+            # 用户第 7 条：Excel 要能编辑 + AI 辅助——编辑页已有这两样
+            self.go("excel", {"path": path})
+            said = f"已在 Excel 编辑页打开 {name}，可以直接改格子，或点「问 AI 改这份表」。"
+        elif kind == "docx":
+            said = self._preview_docx(path)
+        elif kind == "cad":
+            _ok, said = open_in_cad(path)
+        else:
+            _ok, said = open_file(path)
+        said = f"{note} {said}".strip() if note else said
+        self._hint.setText(said)
+        return said
+
+    def _preview_docx(self, path: str) -> str:
+        from bll.parsers.docx_io import docx_full_text
+
+        try:
+            text = docx_full_text(path)
+        except Exception:  # noqa: BLE001 - 读不了如实说
+            text = ""
+        name = Path(path).name
+        if not text.strip():
+            from bll.files_open import open_file
+
+            _ok, said = open_file(path)
+            return f"{name} 里没读出文字（可能整页是图片），已改用系统程序打开。{said}"
+        self._show_text_dialog(f"预览：{name}", text, path)
+        return f"已预览 {name} 的文字内容（表格与排版请用「打开文件」看原件）。"
+
+    def _show_text_dialog(self, title: str, text: str, path: str = "") -> None:
+        from PySide6.QtWidgets import QDialog, QPlainTextEdit
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(title)
+        dlg.resize(820, 640)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(8, 8, 8, 8)
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setPlainText(text)
+        lay.addWidget(view, stretch=1)
+        row = QHBoxLayout()
+        row.addStretch()
+        if path:
+            external = QPushButton("用系统程序打开")
+            set_btn_role(external, "ghost")
+
+            def _open() -> None:
+                from bll.files_open import open_file
+
+                open_file(path)
+
+            external.clicked.connect(_open)
+            row.addWidget(external)
+        close = QPushButton("关闭")
+        set_btn_role(close, "ghost")
+        close.clicked.connect(dlg.accept)
+        row.addWidget(close)
+        lay.addLayout(row)
+        wire_button_cursors(dlg)
+        if self._exec_dialogs:
+            dlg.exec()
+
+    def _open_file_row(self, row: dict | None) -> None:
+        if row is None:
+            return
+        from bll.files_open import best_path, open_file
+
+        path, note = best_path(row)
+        if not path:
+            self._hint.setText(note or "文件已经不在了。")
+            return
+        _ok, said = open_file(path)
+        self._hint.setText(f"{note} {said}".strip() if note else said)
+
+    def _reveal_file_row(self, row: dict | None) -> None:
+        if row is None:
+            return
+        from bll.files_open import best_path, reveal_in_explorer
+
+        path, note = best_path(row)
+        if not path:
+            self._hint.setText(note or "文件已经不在了。")
+            return
+        _ok, said = reveal_in_explorer(path)
+        self._hint.setText(f"{note} {said}".strip() if note else said)
+
+    def bind_selected_files_to_order(self) -> str:
+        rows = self._selected_files()
+        if not rows:
+            said = "先在「图纸与合同」里选中要归属的文件。"
+            self._hint.setText(said)
+            return said
+        target, ok = self._pick_target_order()
+        if not ok:
+            return ""
+        return self.bind_files_to(target, [int(r["id"]) for r in rows])
+
+    def bind_files_to(self, order_id: int | None, file_ids: list[int]) -> str:
+        """把若干文件归到某单号（None = 取消归属）。返回中文结果。"""
+        from bll.store import db
+        from bll.store.order_ops import bind_files
+
+        conn = db.connect()
+        try:
+            said = bind_files(conn, order_id, file_ids)
+        except ValueError as exc:
+            said = str(exc)
+        finally:
+            conn.close()
+        self.refresh()
+        self._hint.setText(said)
+        return said
+
+    def delete_selected_files(self) -> str:
+        rows = self._selected_files()
+        if not rows:
+            said = "先在「图纸与合同」里选中要删除的文件。"
+            self._hint.setText(said)
+            return said
+        return self._delete_files([int(r["id"]) for r in rows])
+
+    def _delete_files(self, ids: list[int]) -> str:
+        if not ids:
+            return "没有选中要删除的文件。"
+        names = [f["file_name"] for f in self._files if f.get("id") in ids][:5]
+        more = f" 等 {len(ids)} 份" if len(ids) > 5 else ""
+        if not self._confirm("删除文件",
+                             f"要删除 {'、'.join(names)}{more} 吗？会删掉档案记录、由它们解析出的"
+                             "任务单 / 料单 / 合同，以及数据盘上的归档副本；客户目录里的原件不动。",
+                             "删除"):
+            return ""
+        from bll.store import db
+        from bll.store.deletes import delete_files
+
+        conn = db.connect()
+        try:
+            said = delete_files(conn, ids)
+        finally:
+            conn.close()
+        self.refresh()
+        self.notify_stage_changed()
+        self._hint.setText(said)
+        return said
+
+    # ================================================================ 沟通记录
+
+    def _import_chat(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        if not self.current_customer():
+            self._hint.setText("在检索栏「客户」里填客户全名（或填一个完整单号）锁定客户后，再导聊天记录。")
+            return
+        path, _flt = QFileDialog.getOpenFileName(
+            self, "选择聊天记录文件", self._last_import_dir, _CHAT_FILTER)
+        if not path:
+            self._hint.setText("没有选择文件。")
+            return
+        self._last_import_dir = str(Path(path).parent)
+        self.import_chat_path(path)
+
+    def import_chat_path(self, path: str) -> str:
+        """把一份聊天导出文件归到当前客户（和当前单号）名下。返回中文结果（也写进底栏）。"""
+        from bll.store import db
+        from bll.store.chat_records import import_chat_file
+
+        customer = self.current_customer()
+        if not customer:
+            said = "在检索栏「客户」里填客户全名（或填一个完整单号）锁定客户后，再导聊天记录。"
+            self._hint.setText(said)
+            return said
+        cust = self._overview.get("customer") or {}
+        customer_id = cust.get("id") if cust.get("found") else None
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return said
+        try:
+            res = import_chat_file(conn, path, customer=customer, customer_id=customer_id,
+                                   order_id=self.current_order_id())
+        finally:
+            conn.close()
+        self.refresh()
+        self._tabs.setCurrentIndex(2)
+        self._hint.setText(res.message)
+        return res.message
+
+    def _selected_chat_ids(self) -> list[int]:
+        rows = sorted({i.row() for i in self._chat_table.selectedIndexes()})
+        return [int(self._chat_rows[r]["id"]) for r in rows
+                if 0 <= r < len(self._chat_rows) and self._chat_rows[r].get("id") is not None]
+
+    def bind_selected_chat_to_order(self) -> str:
+        ids = self._selected_chat_ids()
+        if not ids:
+            said = "先在「沟通记录」里选中要归属的记录。"
+            self._hint.setText(said)
+            return said
+        target, ok = self._pick_target_order()
+        if not ok:
+            return ""
+        return self.bind_chat_to(target, ids)
+
+    def bind_chat_to(self, order_id: int | None, ids: list[int]) -> str:
+        """把若干沟通记录归到某单号（None = 取消归属）。返回中文结果。"""
+        from bll.store import db
+        from bll.store.order_ops import bind_chat_messages
+
+        conn = db.connect()
+        try:
+            said = bind_chat_messages(conn, order_id, ids)
+        except ValueError as exc:
+            said = str(exc)
+        finally:
+            conn.close()
+        self.refresh()
+        self._hint.setText(said)
+        return said
+
+    def delete_selected_chat(self) -> str:
+        ids = self._selected_chat_ids()
+        if not ids:
+            said = "先在「沟通记录」里选中要删除的记录。"
+            self._hint.setText(said)
+            return said
+        return self._delete_chat(ids)
+
+    def _delete_chat(self, ids: list[int]) -> str:
+        if not ids:
+            return "没有选中要删除的沟通记录。"
+        if not self._confirm("删除沟通记录", f"要删除选中的 {len(ids)} 条沟通记录吗？附件文件不动。", "删除"):
+            return ""
+        from bll.store import db
+        from bll.store.deletes import delete_chat_messages
+
+        conn = db.connect()
+        try:
+            said = delete_chat_messages(conn, ids)
+        finally:
+            conn.close()
+        self.refresh()
+        self._hint.setText(said)
+        return said
+
+    def _open_chat_attachment(self, index: int) -> None:
+        if not (0 <= index < len(self._chat_rows)):
+            return
+        attach = str(self._chat_rows[index].get("attachment_path") or "")
+        if not attach:
+            self._hint.setText("这条记录没有附件。")
+            return
+        from bll.files_open import open_file
+
+        _ok, said = open_file(attach)
+        self._hint.setText(said)
+
+    def _chat_menu_extra(self, menu, rows: list[dict]) -> None:
+        """右键：有附件的那条给「打开附件」。"""
+        if len(rows) != 1:
+            return
+        attach = str(rows[0].get("attachment_path") or "")
+        if not attach:
+            return
+        menu.addSeparator()
+        index = self._chat_rows.index(rows[0]) if rows[0] in self._chat_rows else -1
+        menu.addAction("打开附件", lambda: self._open_chat_attachment(index))
+
+    # ================================================================ 任务单（双击 / 右键 / 删除）
 
     def _open_row_at_page(self, item) -> None:
         """双击 → 打开所属文件并定位到这张任务单（page_no 就是为这个存的）。"""
@@ -153,30 +1532,40 @@ class OrdersActivity(PageActivity):
         _ok, said = open_at_page(path, int(page_no) if page_no else None)
         self._hint.setText((note + said) if note else said)
 
-    # ---- 右键菜单的三个动作（用户反馈第 7 条） ----
-
     def _hint_later(self, said: str) -> None:
         self._hint.setText(said)
 
-    def _delete_rows(self, rows: list[dict]) -> str:
-        """从库里删任务单（连同明细）。**不动磁盘上的原始文件**。"""
+    def delete_selected_sheets(self) -> str:
+        rows = sorted({i.row() for i in self._table.selectedIndexes()})
+        picked = [self._rows[r] for r in rows if 0 <= r < len(self._rows)]
+        if not picked:
+            said = "先在台账里选中要删除的任务单。"
+            self._hint.setText(said)
+            return said
+        return self._delete_rows(picked, confirm=True)
+
+    def _delete_rows(self, rows: list[dict], *, confirm: bool = False) -> str:
+        """从库里删任务单（连同明细）。**不动磁盘上的原始文件**。右键菜单自带确认，
+        按钮入口 confirm=True 才弹。"""
         from bll.store import db
+        from bll.store.deletes import delete_task_sheets
 
         ids = [int(r["id"]) for r in rows if r.get("id") is not None]
         if not ids:
             return "选中的行没有带出主键，删不了。"
+        if confirm and not self._confirm(
+                "删除任务单", f"要从库里删除选中的 {len(ids)} 张任务单（连同明细）吗？磁盘上的原始文件不动。",
+                "删除"):
+            return ""
         conn = db.connect()
         try:
-            with conn:
-                conn.executemany("DELETE FROM task_lines WHERE task_sheet_id = ?",
-                                 [(i,) for i in ids])
-                conn.executemany("DELETE FROM task_sheets WHERE id = ?",
-                                 [(i,) for i in ids])
+            said = delete_task_sheets(conn, ids)
         finally:
             conn.close()
         self.refresh()
         self.notify_stage_changed()
-        return f"已从列表中删除 {len(ids)} 张任务单（磁盘上的原始文件没有动）。"
+        self._hint.setText(said)
+        return said
 
     def _move_rows(self, rows: list[dict]) -> str:
         """把选中的任务单归到某个订单。"""
@@ -191,7 +1580,7 @@ class OrdersActivity(PageActivity):
         try:
             orders = links.orders_for_picker(conn)
             if not orders:
-                return ("库里还没有订单，没法归属。先导入一份合同或料单建出订单，"
+                return ("库里还没有订单，没法归属。先点「新建单号」建一个，"
                         "再回来移动。")
             labels = ["（取消归属）"] + [
                 f"{o['customer'] or '未提供客户'} · {o['contract_no'] or '无合同号'}"
@@ -210,32 +1599,68 @@ class OrdersActivity(PageActivity):
         self.notify_stage_changed()
         return said
 
-    # ---- 定位（AI 跳转与阶段条都走这里） ----
+    # ================================================================ 定位（AI 跳转与阶段条都走这里）
 
     def apply_params(self, params: dict) -> str:
-        """按关键词定位到某一行。返回中文人话——AI 跳转后这句会回灌给模型。"""
+        """按参数定位：填客户 / 单号进检索栏、切页签、按关键词定位到某一行。返回中文人话。"""
+        params = params or {}
+        said: list[str] = []
+
+        customer = str(params.get("customer") or "").strip()
+        order_no = str(params.get("order_no") or "").strip()
+        if customer or order_no:
+            if customer:
+                self._f_customer.setText(customer)
+            if order_no:
+                self._f_order_no.setText(order_no)
+            self.refresh()
+            if customer:
+                hit = self.current_customer()
+                said.append(f"已锁定客户「{hit}」" if hit
+                            else f"库里没有叫「{customer}」的客户，按包含匹配检索")
+            if order_no:
+                said.append(f"已锁定单号「{order_no}」" if self.current_order_id() is not None
+                            else f"库里没有单号「{order_no}」，按包含匹配检索")
+
+        focus = str(params.get("focus") or "").strip()
+        tab_index = {"orders": 0, "overview": 0, "files": 1, "drawings": 1,
+                     "chat": 2, "messages": 2}.get(focus)
+        if tab_index is not None:
+            self._tabs.setCurrentIndex(tab_index)
+            said.append(f"已切到「{self._tabs.tabText(tab_index)}」页签")
+        elif focus == "import":
+            self._tabs.setCurrentIndex(0)
+            self._import_btn.setFocus()
+            said.append("点「导入资料」选择要导入的文件")
+        elif focus == "export":
+            # 报价页「报价完成，回去出订单」跳回来：接着出单（2026-09-05 第 2 条）
+            said.append(self.export_order())
+        elif focus == "customer":
+            said.append(self.customer_profile_dialog())
+
         keyword = str(params.get("keyword") or "").strip()
-        if not keyword:
-            # 没给关键词就是单纯打开这一页，如实说，不假装定位了
-            n = self._table.rowCount()
-            return f"已打开订单页，共 {n} 张任务单。" if n else "已打开订单页，库里还没有单据。"
+        n = self._table.rowCount()
+        if keyword:
+            self._tabs.setCurrentIndex(0)
+            hits = []
+            for r in range(n):
+                row_text = " ".join(
+                    (self._table.item(r, c).text() if self._table.item(r, c) else "")
+                    for c in range(self._table.columnCount()))
+                if keyword in row_text:
+                    hits.append(r)
+            if not hits:
+                said.append(f"订单台账里没找到含「{keyword}」的单据")
+            else:
+                self._table.selectRow(hits[0])
+                self._table.scrollToItem(self._table.item(hits[0], 0))
+                first = self._table.item(hits[0], 0)
+                task_no = first.text() if first else "未提供"
+                if len(hits) == 1:
+                    said.append(f"已定位到「{task_no}」")
+                else:
+                    said.append(f"含「{keyword}」的有 {len(hits)} 张，已定位到第一张「{task_no}」")
+        elif not said:
+            said.append(f"订单台账共 {n} 张任务单" if n else "订单台账还是空的，库里没有单据")
 
-        hits = []
-        for r in range(self._table.rowCount()):
-            row_text = " ".join(
-                (self._table.item(r, c).text() if self._table.item(r, c) else "")
-                for c in range(self._table.columnCount()))
-            if keyword in row_text:
-                hits.append(r)
-
-        if not hits:
-            return f"已打开订单页，但没找到含「{keyword}」的单据。"
-
-        self._table.selectRow(hits[0])
-        self._table.scrollToItem(self._table.item(hits[0], 0))
-        first = self._table.item(hits[0], 0)
-        task_no = first.text() if first else "未提供"
-        if len(hits) == 1:
-            return f"已打开订单页并定位到「{task_no}」。"
-        return f"已打开订单页，含「{keyword}」的有 {len(hits)} 张，已定位到第一张「{task_no}」。"
-
+        return "已打开接单页，" + "，".join(said) + "。"

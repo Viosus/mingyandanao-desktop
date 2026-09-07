@@ -283,11 +283,11 @@ def test_kb_add_tool_accepts_page_binding(tmp_path) -> None:
     conn = db.connect(str(tmp_path / "erpf.db"))
     try:
         said = TOOLS["kb_add"].handler(conn, {
-            "kind": "action", "title": "看图纸", "body": "打开图纸页",
-            "page": "dwg"})
-        assert "已绑定到「dwg」页" in said
+            "kind": "action", "title": "看报价", "body": "打开报价页",
+            "page": "pricing"})
+        assert "已绑定到「pricing」页" in said
         raw = conn.execute("SELECT action_json FROM kb_entries").fetchone()[0]
-        assert json.loads(raw)["page"] == "dwg"
+        assert json.loads(raw)["page"] == "pricing"
 
         said = TOOLS["kb_add"].handler(conn, {
             "kind": "action", "title": "x", "body": "y", "page": "生产排程"})

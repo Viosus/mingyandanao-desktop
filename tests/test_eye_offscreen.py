@@ -213,9 +213,10 @@ def test_guidance_text_lives_in_config_not_code():
 
     tips = ((load_ui_config() or {}).get("eye") or {}).get("tips") or {}
     assert tips, "config 里应当有 eye.tips"
-    for key in ("dict", "pricing", "dwg"):
+    for key in ("dict", "pricing", "format"):
         assert key in tips, key
         assert len(str(tips[key]).strip()) > 20
+    assert "dwg" not in tips, "图纸页 2026-09-05 已裁掉，引导文案不该还留着"
 
     # 文案里不许写「点右上角那个按钮」这类会过期的指路
     from tests.test_plain_text_ui import _pictograph_in

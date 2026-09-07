@@ -20,10 +20,13 @@ a = Analysis(
         ("ui/assets", "ui/assets"),
         ("config/*.example.yaml", "config"),
         ("config/prompt_chat.md", "config"),
+        # 客户的合同原版（带占位符，tools/make_contract_template.py 生成）：「导出订单」按它出文书（2026-09-05）
+        ("templates/*.docx", "templates"),
         ("CLAUDE.md", "."),
         ("CONVENTIONS.md", "."),
     ],
-    hiddenimports=[],
+    # pymysql 是纯 Python，正常会被自动收集；显式列出以防它内部的按需 import 被漏掉（2026-09-05 共库）
+    hiddenimports=["pymysql", "pymysql.cursors", "pymysql.constants.CLIENT"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

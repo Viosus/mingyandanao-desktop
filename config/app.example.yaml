@@ -10,3 +10,45 @@ company_name: "明之言"
 
 # 全局字号缩放（1.0 = 默认 14px 基准）
 font_scale: 1.0
+
+# 数据库引擎（2026-09-05 共库）：
+#   auto   缺省——登录公司账号取回了 db.yaml（含真实主机与口令）就走公司数据库 MySQL，否则单机 SQLite
+#   sqlite 强制单机（本机数据盘 erpf.db），演示 / 离线机用
+#   mysql  强制公司数据库；没取到 db.yaml 会直接报错，**不会**静默回落成单机（那会造成两套数据）
+database:
+  engine: auto
+
+# 单号（合同号 / 订单号）规则（2026-09-04 用户第 4 条 + 2026-09-05 拍板）。
+# 真实生产订单号 JX+YYMMDD+3 位由外部 LKD ERP 出，ERPF **只采用不生成**：填了 JX 形态的号，
+# 必须在库里（任务单）或综合管理系统里查得到才允许当单号。ERPF 自己只出「临时号」：
+# 前缀 + 日期 + 流水，同一天流水递增，库里已有同号就继续加一。日后 AI 出号也走同一条校验。
+order_no:
+  prefix: "LS"                     # 临时单号前缀（2026-09-05 拍板「LS」）；绝不能改成 JX
+  date_format: "%y%m%d"            # 2026-09-05 → 260905
+  seq_digits: 3                    # 001、002……
+  separator: ""                    # 前缀与日期之间的连接符，一般不填
+  external_pattern: "^JX\\d{9}$"   # 外部（ERP）单号形态；命中的号只能采用，不能编
+  adopt_from_task_sheets: true     # 导入 ERP 任务单 PDF 时按任务单号（去掉 .n）自动采用 JX 单号并挂上
+
+# 接单页「客户工作台」（2026-09-04）。每次现读（铁律 4），改完即生效。
+workbench:
+  # 「沟通记录」页签一次加载最近多少条
+  chat_limit: 50
+  # 「图纸与合同」页签最多列多少份文件
+  file_limit: 500
+  # 文件预览分类（按扩展名，不带点）：pdf / image 在应用内弹窗预览，
+  # excel 转到 Excel 编辑页（可改、可让 AI 改），docx 看文字，
+  # cad 交给 CAD 通道打开，其余用系统默认程序打开
+  preview:
+    pdf: [pdf]
+    image: [png, jpg, jpeg, bmp, gif, webp]
+    excel: [xls, xlsx]
+    docx: [docx]
+    cad: [dwg, dxf]
+  # 导入聊天记录时，正文以这些标记开头就判为对应类型（微信电脑版导出 txt 的写法）
+  chat_import:
+    type_markers:
+      image: ["[图片]", "[Image]", "[照片]"]
+      voice: ["[语音]", "[Voice]"]
+      file: ["[文件]", "[File]"]
+      video: ["[视频]", "[Video]"]

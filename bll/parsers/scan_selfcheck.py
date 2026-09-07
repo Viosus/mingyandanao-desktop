@@ -33,6 +33,7 @@ import re
 import sqlite3
 
 from bll.config import load_check_rules
+from bll.store import dbapi
 from bll.parsers.scan_table import COLUMN_ZH, ScanRow, ScanTable
 
 #: 兜底口径（config 缺失时用）。数值全放 config，这里只是不让程序崩。
@@ -241,7 +242,7 @@ def _check_against_db(table: ScanTable, conn: sqlite3.Connection) -> None:
             str(r[0]).strip() for r in conn.execute(
                 "SELECT DISTINCT product_config FROM material_lines"
                 " WHERE TRIM(product_config) <> ''")}
-    except sqlite3.Error:
+    except dbapi.Error:
         return
     if not known_configs:
         return          # 库是空的，比不了

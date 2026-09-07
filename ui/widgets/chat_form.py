@@ -144,6 +144,18 @@ class FormCard(QFrame):
         return host
 
     def _make_editor(self, fld) -> QWidget:
+        if fld.kind == "choice":
+            # 选项题（下单信息表）：能选也能自己敲；首项空 = 没答（选填项不答就不进文书）
+            from PySide6.QtWidgets import QComboBox
+
+            editor = QComboBox()
+            editor.setEditable(True)
+            editor.addItem("")
+            for opt in fld.options:
+                editor.addItem(opt)
+            editor.setCurrentText(fld.value or "")
+            editor.lineEdit().setPlaceholderText("未提供")
+            return editor
         if fld.kind == "multiline":
             editor = QPlainTextEdit()
             editor.setPlainText(fld.value)
@@ -166,9 +178,13 @@ class FormCard(QFrame):
         return editor
 
     def values(self) -> dict:
+        from PySide6.QtWidgets import QComboBox
+
         out: dict = {}
         for key, editor in self._editors.items():
-            if isinstance(editor, QPlainTextEdit):
+            if isinstance(editor, QComboBox):
+                out[key] = editor.currentText().strip()
+            elif isinstance(editor, QPlainTextEdit):
                 out[key] = editor.toPlainText().strip()
             elif isinstance(editor, QDateEdit):
                 # 原本就是空的日期不许被「今天」顶替（铁律 3：不编数）
@@ -182,13 +198,16 @@ class FormCard(QFrame):
 
     def set_values(self, values: dict) -> None:
         from PySide6.QtCore import QDate
+        from PySide6.QtWidgets import QComboBox
 
         for key, value in (values or {}).items():
             editor = self._editors.get(key)
             if editor is None:
                 continue
             text = str(value or "")
-            if isinstance(editor, QPlainTextEdit):
+            if isinstance(editor, QComboBox):
+                editor.setCurrentText(text)
+            elif isinstance(editor, QPlainTextEdit):
                 editor.setPlainText(text)
             elif isinstance(editor, QDateEdit):
                 parsed = QDate.fromString(text, "yyyy-MM-dd")
@@ -232,3 +251,6 @@ class FormCard(QFrame):
                 editor.setReadOnly(True)
             else:
                 editor.setEnabled(False)
+
+    def order_id(self):
+        return getattr(self._spec, "order_id", None)

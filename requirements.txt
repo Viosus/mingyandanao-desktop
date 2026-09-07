@@ -10,4 +10,5 @@ pdfplumber         # PDF 文字层解析（MIT；不用 PyMuPDF，规避 AGPL）
 python-docx
 reportlab       # PDF 生成（2026-08-28 用户拍板引入；中文字体见 bll/formats/pdf_cn.py）
 ezdxf              # DXF 读写；DWG 经 ODA File Converter 转换（路径见 config/dwg.yaml）
+PyMySQL            # 共库：连阿里云 RDS MySQL（纯 Python，无 DLL；bll/store/dbapi.py）2026-09-05
 pytest

@@ -235,27 +235,6 @@ def test_check_page_shows_chinese_and_keeps_the_id(win) -> None:
 
 # ---------------------------------------------------------------- 第 12 条 CAD
 
-def test_cad_button_only_lights_up_for_drawings(win) -> None:
-    page = win._pages["dwg"]                      # noqa: SLF001
-    assert not page._cad_btn.isEnabled()          # noqa: SLF001
-    assert "先打开" in page._cad_btn.toolTip()     # noqa: SLF001
-
-    class _Doc:
-        path = "D:/图纸/01-玻璃加工图.dwg"
-
-    page._doc = _Doc()                            # noqa: SLF001
-    page._sync_cad_btn()                          # noqa: SLF001
-    assert page._cad_btn.isEnabled()              # noqa: SLF001
-
-    class _Photo:
-        path = "D:/图纸/手绘.png"
-
-    page._doc = _Photo()                          # noqa: SLF001
-    page._sync_cad_btn()                          # noqa: SLF001
-    assert not page._cad_btn.isEnabled()          # noqa: SLF001
-    assert "不是 CAD 图纸" in page._cad_btn.toolTip()   # noqa: SLF001
-
-
 def test_open_in_cad_refuses_non_cad_files(tmp_path) -> None:
     from bll.files_open import open_in_cad
 

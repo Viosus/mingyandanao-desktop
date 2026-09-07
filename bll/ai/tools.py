@@ -48,15 +48,14 @@ def _db_stats(conn: sqlite3.Connection, args: dict) -> str:
 def _query_task_sheets(conn: sqlite3.Connection, args: dict) -> str:
     keyword = str(args.get("keyword") or "").strip()
     limit = min(int(args.get("limit") or 20), 50)
+    # WHERE 逻辑与订单页筛选栏共用 bll/store/order_filter.py 的构建器：
+    # 同一概念只有一套叫法与一条入口，改口径不用满仓库找（2026-08-31）。
+    from bll.store.order_filter import build_task_sheet_where
+
+    where, params = build_task_sheet_where(keyword=keyword)
     sql = ("SELECT task_no, quality_grade, customer, project_name, salesman,"
            " order_date, delivery_date, packaging, product_name, total_qty, total_area_m2"
-           " FROM task_sheets")
-    params: list = []
-    if keyword:
-        sql += (" WHERE task_no LIKE ? OR customer LIKE ? OR project_name LIKE ?"
-                " OR product_name LIKE ? OR salesman LIKE ?")
-        params = [f"%{keyword}%"] * 5
-    sql += " ORDER BY task_no LIMIT ?"
+           " FROM task_sheets " + where + " ORDER BY task_no LIMIT ?")
     params.append(limit)
     rows = _rows(conn.execute(sql, params))
     return _dump({"count": len(rows), "task_sheets": rows}) if rows else "没有找到匹配的任务单"
@@ -400,7 +399,7 @@ def _kb_search(conn: sqlite3.Connection, args: dict) -> str:
 
 #: kb_add 可绑定的页面（与 activity/ui_actions.KNOWN_PAGES 保持一致，测试锁定；
 #: 不含 chat——对话常驻左侧，绑它没有意义）
-_ACTION_PAGES = ("orders", "format", "check", "dwg", "pricing", "deliver",
+_ACTION_PAGES = ("orders", "format", "check", "pricing", "deliver",
                  "excel", "form", "dict", "kb", "settings", "about")
 
 
@@ -465,6 +464,8 @@ _ORDER_FIELDS = ("status", "order_date", "delivery_date", "project_name", "custo
 
 
 def _update_order_field(conn: sqlite3.Connection, args: dict) -> str:
+    from bll.store.order_ops import validate_order_field
+
     contract_no = str(args.get("contract_no") or "").strip()
     fld = str(args.get("field") or "").strip()
     value = str(args.get("value") or "").strip()
@@ -472,6 +473,9 @@ def _update_order_field(conn: sqlite3.Connection, args: dict) -> str:
         return "参数缺失：contract_no 与 field 都必填"
     if fld not in _ORDER_FIELDS:
         return f"字段「{fld}」不允许改（可改：{'、'.join(_ORDER_FIELDS)}）"
+    why = validate_order_field(fld, value)      # 日期格式 / 客户名不许抹空（2026-09-04）
+    if why:
+        return why
     row = conn.execute("SELECT id FROM orders WHERE contract_no = ?", (contract_no,)).fetchone()
     if row is None:
         return f"没有找到合同号为 {contract_no} 的订单"
@@ -516,6 +520,184 @@ def _export_material_list(conn: sqlite3.Connection, args: dict) -> str:
         return f"导出文件写不出去：{e}"
     kind = "带单价料单" if with_price else "提料分单（下车间版，不含价格）"
     return f"已导出{kind}到 {path}"
+
+
+# ---------------------------------------------------------------- 单号与归属（2026-09-04）
+#
+# 用户第 6 条：「可以通过 AI 去进行存储、管理和改写的操作，但是不能用于删除」。
+# 所以这里只有新建单号 / 归属 / 记一条沟通记录 / 出订单文书；**本文件不 import
+# bll/store/deletes.py**（tests/test_ai_no_delete.py 锁着）。都是写操作，走确认卡片。
+
+def _create_order(conn: sqlite3.Connection, args: dict) -> str:
+    from bll.store.order_ops import create_order
+
+    customer = str(args.get("customer") or "").strip()
+    try:
+        oid, no = create_order(
+            conn, customer=customer,
+            project_name=str(args.get("project_name") or ""),
+            order_date=str(args.get("order_date") or ""),
+            delivery_date=str(args.get("delivery_date") or ""),
+            contract_no=str(args.get("contract_no") or ""))
+    except ValueError as exc:
+        return str(exc)
+    return f"已新建单号「{no}」（客户 {customer}，订单 id={oid}）。文件、任务单、沟通记录可以归到它名下。"
+
+
+_ASSIGN_KINDS = ("file", "task_sheet", "chat_message")
+
+
+def _assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
+    from bll.store.order_ops import (
+        bind_chat_messages,
+        bind_files,
+        bind_task_sheets,
+        find_order,
+    )
+
+    order_no = str(args.get("order_no") or "").strip()
+    kind = str(args.get("kind") or "").strip()
+    ids = args.get("ids")
+    unbind = bool(args.get("unbind", False))
+    if kind not in _ASSIGN_KINDS:
+        return f"kind 只能是 {' / '.join(_ASSIGN_KINDS)}"
+    if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids) or not ids:
+        return "参数缺失：ids（整数 id 列表）"
+    if order_no:
+        order = find_order(conn, order_no)
+        if order is None:
+            return f"没有找到单号「{order_no}」"
+        order_id = int(order["id"])
+    elif unbind:
+        order_id = None          # 显式要求取消归属
+    else:
+        # 漏传单号不能静默变成「取消归属」（2026-09-04 复核意见）
+        return "参数缺失：order_no（单号）。要取消归属请显式传 unbind=true"
+    try:
+        if kind == "file":
+            return bind_files(conn, order_id, ids)
+        if kind == "task_sheet":
+            return bind_task_sheets(conn, order_id, ids)
+        return bind_chat_messages(conn, order_id, ids)
+    except ValueError as exc:
+        return str(exc)
+
+
+def _add_chat_note(conn: sqlite3.Connection, args: dict) -> str:
+    from datetime import datetime
+
+    from bll.store.chat_records import add_message
+    from bll.store.order_ops import find_order
+
+    customer = str(args.get("customer") or "").strip()
+    content = str(args.get("content") or "").strip()
+    if not customer or not content:
+        return "参数缺失：customer（客户名）与 content（内容）都必填"
+    order_id = None
+    order_no = str(args.get("order_no") or "").strip()
+    if order_no:
+        order = find_order(conn, order_no)
+        if order is None:
+            return f"没有找到单号「{order_no}」"
+        order_id = int(order["id"])
+    sent_at = str(args.get("sent_at") or "").strip()
+    if sent_at:
+        from bll.store.chat_records import normalize_stamp
+
+        sent_at = normalize_stamp(sent_at) or ""
+        if not sent_at:
+            return f"sent_at 格式不对，请用 YYYY-MM-DD HH:MM:SS（给的是「{args.get('sent_at')}」）"
+    else:
+        sent_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        mid = add_message(conn, customer=customer, sender=str(args.get("sender") or "运营"),
+                          content=content, sent_at=sent_at, order_id=order_id, source="ai")
+    except ValueError as exc:
+        return str(exc)
+    where = f"，已归到单号「{order_no}」" if order_no else ""
+    return f"已记入「{customer}」的沟通记录（id={mid}{where}）。"
+
+
+def _sync_crm(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
+    """从综合管理系统同步（只读对方表，写自己的镜像表；本包无删除）。"""
+    from bll.erp_link.sync import sync_all
+
+    return sync_all(conn)
+
+
+def _order_export_readiness(conn: sqlite3.Connection, args: dict) -> str:
+    """「导出订单」前的体检（只读）：明细有没有、价格齐不齐、甲方资料缺什么。
+    文书本身由界面出（接单页「导出订单」→ 报价页 / 合同表单），AI 只能带路：open_page / open_form。"""
+    from bll.exports_order import collect_order_sheet, price_status
+    from bll.store.customers import get_customer
+    from bll.store.order_ops import find_order
+
+    order_no = str(args.get("order_no") or "").strip()
+    if not order_no:
+        return "参数缺失：order_no（单号）"
+    order = find_order(conn, order_no)
+    if order is None:
+        return f"没有找到单号「{order_no}」"
+    oid = int(order["id"])
+    status = price_status(conn, oid)
+    _data, missing = collect_order_sheet(conn, oid)
+    lines = [f"单号「{order_no}」出订单文书的准备情况："]
+    if status["lines"] == 0:
+        lines.append("还没有料单明细，先在接单页导入料单。")
+    elif status["missing"]:
+        lines.append(f"共 {status['lines']} 片，其中 {status['missing']} 片没有价格"
+                     "（料单不带价、报价也没算出来）——请用 open_page 打开报价页（pricing）报价。")
+    else:
+        note = f"，其中 {status['quote_covers']} 片取自最新一版报价" if status["quote_covers"] else ""
+        lines.append(f"共 {status['lines']} 片，价格齐了{note}。")
+    profile = get_customer(conn, str(order.get("customer") or ""))
+    if profile is None:
+        lines.append(f"客户「{order.get('customer') or '未提供'}」还没有客户资料，合同落款的甲方地址 / 开户行 / 电话要人工填。")
+    else:
+        blank = [label for key, label in (("contact", "联系人"), ("address", "地址"), ("bank", "开户行"),
+                                         ("bank_account", "账号"), ("phone", "电话"))
+                 if not str(profile.get(key) or "").strip() and not (key == "phone" and profile.get("mobile"))]
+        lines.append("客户资料缺：" + "、".join(blank) + "。" if blank else "客户资料齐全，甲方落款能自动带出。")
+    if missing:
+        lines.append("其他缺项：" + "；".join(missing))
+    lines.append("准备好了就用 open_form 打开合同表单（form=contract），用户填完点生成即出文书。")
+    return "\n".join(lines)
+
+
+def _get_customer_info(conn: sqlite3.Connection, args: dict) -> str:
+    from bll.store.customers import get_customer, list_customers, profile_lines
+
+    name = str(args.get("customer") or "").strip()
+    if not name:
+        return "参数缺失：customer（客户名，可以是简称）"
+    row = get_customer(conn, name)
+    if row is None:
+        hits = list_customers(conn, name, limit=8)
+        if not hits:
+            return f"没有叫「{name}」的客户资料"
+        return "没有精确叫这个名字的客户，相近的有：" + "、".join(h["name"] for h in hits)
+    return "\n".join(profile_lines(row))
+
+
+def _update_customer_info(conn: sqlite3.Connection, args: dict) -> str:
+    """改 / 录客户资料（写操作，确认卡片回显）。只增改不删；字段名册在 bll/store/customers.EDITABLE_FIELDS。"""
+    from bll.store.customers import EDITABLE_FIELDS, create_customer, get_customer, update_customer
+
+    name = str(args.get("customer") or "").strip()
+    fields = args.get("fields")
+    if not name:
+        return "参数缺失：customer（客户全名）"
+    if not isinstance(fields, dict) or not fields:
+        return ("参数缺失：fields（要改的项，键 → 值），可用的键：" +
+                "、".join(f"{k}（{v}）" for k, v in EDITABLE_FIELDS))
+    row = get_customer(conn, name)
+    try:
+        if row is None:
+            _cid, said = create_customer(conn, name, {str(k): v for k, v in fields.items()})
+            return said
+        return update_customer(conn, int(row["id"]), {str(k): v for k, v in fields.items()})
+    except ValueError as exc:
+        return str(exc)
 
 
 # ---------------------------------------------------------------- 注册表
@@ -711,6 +893,58 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"with_price": {"type": "boolean",
                                 "description": "是否含单价列；下车间用一律 false"}}),
              _export_material_list, False),
+
+    # ---- 单号与归属（2026-09-04；只存、只改、不删）----
+    ToolSpec("create_order",
+             "新建一个单号（订单）。contract_no 留空就按厂里的规则出临时号（前缀见配置，如 LS）；"
+             "JX 开头的是 ERP 出的号，只能在库里或综合管理系统里查得到时采用、不能编。"
+             "已存在会拒绝。写操作，需用户确认",
+             _p({"customer": {"type": "string", "description": "客户名（必填）"},
+                 "project_name": {"type": "string"},
+                 "order_date": {"type": "string", "description": "下单日期 YYYY-MM-DD，空=今天"},
+                 "delivery_date": {"type": "string", "description": "交货日期 YYYY-MM-DD"},
+                 "contract_no": {"type": "string", "description": "指定单号；空=自动出号"}},
+                ["customer"]),
+             _create_order, False),
+    ToolSpec("assign_to_order",
+             "把文件 / 任务单 / 沟通记录归到某个单号名下（文件会连带它解析出的料单/合同/任务单）。"
+             "只改归属，不动内容。取消归属要显式传 unbind=true。写操作，需用户确认",
+             _p({"order_no": {"type": "string", "description": "单号（取消归属时可空，但须 unbind=true）"},
+                 "kind": {"type": "string", "description": "file 文件 / task_sheet 任务单 / chat_message 沟通记录"},
+                 "ids": {"type": "array", "items": {"type": "integer"},
+                         "description": "要归属的记录 id 列表"},
+                 "unbind": {"type": "boolean", "description": "true = 取消这些记录的单号归属"}},
+                ["kind", "ids"]),
+             _assign_to_order, False),
+    ToolSpec("add_chat_note",
+             "给某客户记一条沟通记录（如电话/口头沟通的要点），可归到某单号。写操作，需用户确认",
+             _p({"customer": {"type": "string"}, "content": {"type": "string"},
+                 "sender": {"type": "string", "description": "发送人，空=运营"},
+                 "sent_at": {"type": "string", "description": "YYYY-MM-DD HH:MM:SS，空=现在"},
+                 "order_no": {"type": "string"}},
+                ["customer", "content"]),
+             _add_chat_note, False),
+    ToolSpec("order_export_readiness",
+             "出订单文书（客户的大合同版式）前的体检：明细有没有、价格齐不齐、甲方资料缺什么，"
+             "并告诉你下一步该用 open_page 去报价页还是 open_form 开合同表单。只读",
+             _p({"order_no": {"type": "string"}}, ["order_no"]),
+             _order_export_readiness, True),
+    ToolSpec("get_customer_info",
+             "查一个客户的资料：联系人、电话、地址、税号、开户行、账号、分类等。只读",
+             _p({"customer": {"type": "string"}}, ["customer"]),
+             _get_customer_info, True),
+    ToolSpec("update_customer_info",
+             "录入或修改客户资料（联系人 contact、联系电话 phone、手机 mobile、地址 address、"
+             "税号 tax_no、开户行 bank、银行账号 bank_account、简称 short_name、备注 note 等）。"
+             "客户不存在就新建档案；只增改不删。写操作，需用户确认",
+             _p({"customer": {"type": "string"},
+                 "fields": {"type": "object", "additionalProperties": {"type": "string"}}},
+                ["customer", "fields"]),
+             _update_customer_info, False),
+    ToolSpec("sync_crm",
+             "从综合管理系统（若依 CRM）同步客户、ERP 的 JX 订单与图纸链接、跟进记录到本库。"
+             "只读对方的表、写本库的镜像，不删任何东西。写操作，需用户确认",
+             _p({}), _sync_crm, False),
 
     # ---- 界面动作（surface="ui"）----
     # 这几个的 handler 永远不会被调用（chat_service 见 surface="ui" 就改抛事件），

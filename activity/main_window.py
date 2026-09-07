@@ -44,7 +44,6 @@ from activity.chat_activity import ChatActivity
 from activity.check_activity import CheckActivity
 from activity.deliver_activity import DeliverActivity
 from activity.dict_activity import DictActivity
-from activity.dwg_activity import DwgActivity
 from activity.excel_activity import ExcelActivity
 from activity.form_activity import FormActivity
 from activity.format_activity import FormatActivity
@@ -148,7 +147,8 @@ class MainWindow(QMainWindow):
             "orders": OrdersActivity(),
             "format": FormatActivity(),
             "check": CheckActivity(),
-            "dwg": DwgActivity(),
+            # 「图纸」页 2026-09-05 裁掉（用户：格式与图纸本是一个功能——把各种格式的
+            # 表格和图纸转成 Excel 与 CAD，格式页已覆盖；读图/CAD 通道等底层能力保留）
             "pricing": PricingActivity(),
             "deliver": DeliverActivity(),
             "excel": ExcelActivity(),

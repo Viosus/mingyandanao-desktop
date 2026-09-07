@@ -1,6 +1,7 @@
 """图纸服务层：把「转换通道 + DXF 读取 + 缩略图 + 图号关联」串成上层可用的少数几个入口。
 
-上层（图纸页、AI 工具）只调这里，不直接碰 channels/dxf_reader/thumbnails 的组合逻辑。
+上层（格式页的读图纠错、AI 工具）只调这里，不直接碰 channels/dxf_reader/thumbnails 的组合逻辑。
+（独立的「图纸」页 2026-09-05 已裁，本模块的能力保留给格式页与预览用。）
 
 口径：
 - open_drawing()：DXF 直读；DWG 先经 CAD 通道转成 DXF 再读——通道不可用时**不报错**，

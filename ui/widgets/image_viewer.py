@@ -165,3 +165,36 @@ class ImageViewer(QWidget):
         wire_button_cursors(dlg)
         dlg.showMaximized()
         dlg.exec()
+
+
+def show_image_dialog(parent: QWidget | None, path, *, title: str = "",
+                      exec_: bool = True) -> tuple[bool, str]:
+    """把一张图片文件在弹窗里打开（接单页「图纸与合同」页签，2026-09-04）。
+
+    返回 (是否打开成功, 中文说明)。读不出来如实说，不弹空窗。
+    QPixmap 走 QString 路径，中文路径没问题（铁律 7）。`exec_=False` 给测试用。
+    """
+    from pathlib import Path
+
+    p = Path(str(path or ""))
+    if not p.is_file():
+        return False, f"文件已经不在了：{p}"
+    pixmap = QPixmap(str(p))
+    if pixmap.isNull():
+        return False, f"读不出 {p.name} 的图像内容（格式不支持或文件已损坏）。"
+    dlg = QDialog(parent)
+    dlg.setWindowTitle(title or f"预览：{p.name}")
+    dlg.resize(960, 720)
+    lay = QVBoxLayout(dlg)
+    lay.setContentsMargins(8, 8, 8, 8)
+    viewer = ImageViewer(dlg, allow_fullscreen=True)
+    viewer.set_pixmap(pixmap)
+    lay.addWidget(viewer, stretch=1)
+    close = QPushButton("关闭")
+    set_btn_role(close, "ghost")
+    close.clicked.connect(dlg.accept)
+    lay.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+    wire_button_cursors(dlg)
+    if exec_:
+        dlg.exec()
+    return True, f"已预览 {p.name}"

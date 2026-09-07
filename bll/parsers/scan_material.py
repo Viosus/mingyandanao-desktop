@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import sqlite3
+
+from bll.store import dbapi
 from pathlib import Path
 
 from bll.parsers.scan_table import COLUMNS, ScanCell, ScanRow, ScanTable
@@ -48,7 +50,7 @@ def _prompt(conn: sqlite3.Connection | None) -> str:
             block = hints_prompt_block(conn)
             if block:
                 lines.append(block)
-        except sqlite3.Error:
+        except dbapi.Error:
             pass
     return "\n".join(lines)
 

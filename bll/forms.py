@@ -24,8 +24,8 @@ from dataclasses import dataclass, field
 
 from bll.config import load_company_config, load_forms_config
 
-#: 字段类型
-FIELD_KINDS = ("text", "multiline", "number", "date", "readonly")
+#: 字段类型（choice：从 options 里选，也可以自己敲——2026-09-05 下单信息表的选项题）
+FIELD_KINDS = ("text", "multiline", "number", "date", "readonly", "choice")
 
 
 @dataclass
@@ -36,6 +36,8 @@ class FormField:
     hint: str = ""
     required: bool = False
     source: str = ""
+    #: kind=choice 时的候选项
+    options: list[str] = field(default_factory=list)
     #: 预填出来的值（None = 填不出来，界面显示「未提供」）
     value: str = ""
     #: 这个值是不是预填来的（界面上跟手敲的区分开）
@@ -100,7 +102,8 @@ def load_form_spec(form_key: str, *, conn: sqlite3.Connection | None = None,
                 kind=str(f.get("kind") or "text"),
                 hint=" ".join(str(f.get("hint") or "").split()),
                 required=bool(f.get("required")),
-                source=str(f.get("source") or ""))
+                source=str(f.get("source") or ""),
+                options=[str(o) for o in (f.get("options") or []) if str(o).strip()])
             if fld.kind not in FIELD_KINDS:
                 fld.kind = "text"
             _apply_source(fld, context)
@@ -132,6 +135,21 @@ def _prefill_context(conn: sqlite3.Connection, order_id: int | None) -> dict:
             text = str(row[key] or "").strip()
             if text:
                 ctx[f"order.{key}"] = text
+        # 加工要求：合同 → 料单表尾 → 任务单备注（与导出订单同一份口径）
+        try:
+            from bll.exports_order import requirements_text
+
+            req = requirements_text(conn, order_id)
+        except Exception:  # noqa: BLE001 - 取不到就当没有，不拦表单
+            req = ""
+        if req:
+            ctx["order.requirements"] = req
+        # 甲方落款信息：客户资料（2026-09-05 用户第 4 条）
+        customer = str(row["customer"] or "").strip()
+        if customer:
+            from bll.store.customers import profile_for_form
+
+            ctx.update(profile_for_form(conn, customer))
 
     quote = conn.execute(
         "SELECT total_area_m2, total_amount, needs_input_count FROM quotes"
@@ -166,6 +184,8 @@ def _apply_source(fld: FormField, ctx: dict) -> None:
         fld.missing_reason = "库里这个订单没有这项信息"
     elif fld.source.startswith("quote."):
         fld.missing_reason = "这个订单还没有报价"
+    elif fld.source.startswith("customer."):
+        fld.missing_reason = "客户资料里还没录这一项（接单页「客户资料」可以录）"
 
 
 def _num(value) -> str:

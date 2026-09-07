@@ -52,10 +52,16 @@ def test_spec_comes_from_config():
     """字段定义在 config/forms.yaml 里，不写死在代码里。"""
     spec = load_form_spec("contract")
     assert spec is not None
-    assert spec.title == "加工承揽合同"
+    assert spec.title == "工程玻璃定作加工合同"
     keys = {f.key for f in spec.all_fields()}
-    for expected in ("supplier", "customer", "contract_no", "total_amount"):
+    for expected in ("customer", "project_name", "contract_no", "sign_date", "delivery_mode",
+                     "delivery_date", "deposit_wan", "customer_bank", "packaging", "requirements"):
         assert expected in keys
+    # 合同上有的项才必填；下单信息（合同上没有的）一律选填（2026-09-05 第 3 条）
+    required = {f.key for f in spec.all_fields() if f.required}
+    assert required == {"customer", "project_name", "contract_no", "sign_date", "delivery_date"}
+    choice = next(f for f in spec.all_fields() if f.key == "temper")
+    assert choice.kind == "choice" and choice.options == ["全钢", "半钢", "不钢"]
 
 
 def test_unknown_form_says_no():
@@ -95,49 +101,50 @@ def test_missing_data_is_left_blank_with_a_reason(conn):
     assert fld.prefilled is False
     assert "没有这项信息" in fld.missing_reason
 
-    # 没报价 → 金额留空并说明
-    assert by_key["total_amount"].value == ""
-    assert "还没有报价" in by_key["total_amount"].missing_reason
+    # 没客户资料 → 甲方落款留空并说明
+    assert by_key["customer_address"].value == ""
+    assert "客户资料" in by_key["customer_address"].missing_reason
+    # 没加工要求 → 留空并说明
+    assert by_key["requirements"].value == "" and by_key["requirements"].missing_reason
 
 
-def test_blocked_quote_never_prefills_the_amount(conn):
-    """**报价里有算不出的行时金额不预填**——半截数字签进合同就是事故。"""
+def test_quote_context_still_blocks_half_totals(conn):
+    """**报价里有算不出的行时金额不进上下文**——半截数字签进合同就是事故（source 仍可在 yaml 里用）。"""
+    from bll.forms import _prefill_context
+
     order_id = _order(conn)
     conn.execute(
         "INSERT INTO quotes(order_id, version, total_area_m2, total_amount,"
         " needs_input_count) VALUES(?, 1, 715.61, NULL, 41)", (order_id,))
     conn.commit()
-
-    spec = load_form_spec("contract", conn=conn, order_id=order_id)
-    by_key = {f.key: f for f in spec.all_fields()}
-
-    # 面积算出来了可以填
-    assert by_key["total_area_m2"].value == "715.61"
-    # 金额没算出来 → 留空，并说清是因为有 41 行算不出
-    assert by_key["total_amount"].value == ""
-    assert "41 行算不出价" in by_key["total_amount"].missing_reason
+    ctx = _prefill_context(conn, order_id)
+    assert ctx["quote.total_area_m2"] == "715.61"
+    assert "quote.total_amount" not in ctx and "41 行算不出价" in ctx["_quote_blocked"]
 
 
-def test_complete_quote_prefills_amount(conn):
+def test_complete_quote_reaches_context(conn):
+    from bll.forms import _prefill_context
+
     order_id = _order(conn)
     conn.execute(
         "INSERT INTO quotes(order_id, version, total_area_m2, total_amount,"
         " needs_input_count) VALUES(?, 1, 1283.86, 622384.45, 0)", (order_id,))
     conn.commit()
-    spec = load_form_spec("contract", conn=conn, order_id=order_id)
-    by_key = {f.key: f for f in spec.all_fields()}
-    assert by_key["total_amount"].value == "622384.45"
+    assert _prefill_context(conn, order_id)["quote.total_amount"] == "622384.45"
 
 
 def test_company_placeholder_is_not_prefilled(conn):
-    """config/company.yaml 里还是 TODO(plant) 时不能拿它当公司名填进合同。"""
+    """config/company.yaml 里还是 TODO(plant) 时不能拿它当值填进合同。"""
+    from bll.forms import _prefill_context
+
     order_id = _order(conn)
+    ctx = _prefill_context(conn, order_id)
+    for key, value in ctx.items():
+        if key.startswith("company."):
+            assert not str(value).startswith("TODO"), key
     spec = load_form_spec("contract", conn=conn, order_id=order_id)
-    supplier = next(f for f in spec.all_fields() if f.key == "supplier")
-    if supplier.value:
-        assert not supplier.value.startswith("TODO")
-    else:
-        assert "company.yaml" in supplier.missing_reason
+    for fld in spec.all_fields():
+        assert not str(fld.value).startswith("TODO"), fld.key
 
 
 # ---------------------------------------------------------------- 自检
@@ -158,10 +165,6 @@ def test_missing_required_fields_are_listed_by_name(conn):
 
 def test_complete_form_passes_check(conn):
     order_id = _order(conn)
-    conn.execute(
-        "INSERT INTO quotes(order_id, version, total_area_m2, total_amount,"
-        " needs_input_count) VALUES(?, 1, 100, 20000, 0)", (order_id,))
-    conn.commit()
     spec = load_form_spec("contract", conn=conn, order_id=order_id)
     for fld in spec.all_fields():
         if fld.required and not fld.value:

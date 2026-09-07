@@ -166,8 +166,8 @@ def test_two_jumps_in_a_row_each_use_their_own_state(chat_window, monkeypatch) -
     model = _ScriptedModel([
         _tool_round("open_page", '{"page": "check"}'),
         ChatResult(content="第一次：已到核对页。"),
-        _tool_round("open_page", '{"page": "dwg"}'),
-        ChatResult(content="第二次：已到图纸页。"),
+        _tool_round("open_page", '{"page": "pricing"}'),
+        ChatResult(content="第二次：已到报价页。"),
     ])
     monkeypatch.setattr(cs, "chat", model)
 
@@ -176,14 +176,14 @@ def test_two_jumps_in_a_row_each_use_their_own_state(chat_window, monkeypatch) -
     assert _pump(lambda: _settled(chat)), "第一轮没跑完"
     assert win._stack.currentWidget() is win._pages["check"]     # noqa: SLF001
 
-    chat._input.setPlainText("再去图纸页")         # noqa: SLF001
+    chat._input.setPlainText("再去报价页")         # noqa: SLF001
     chat._send()                                   # noqa: SLF001
     assert _pump(lambda: _settled(chat)), "第二轮没跑完"
 
-    assert win._stack.currentWidget() is win._pages["dwg"]       # noqa: SLF001
+    assert win._stack.currentWidget() is win._pages["pricing"]   # noqa: SLF001
     assert len(model.calls) == 4, f"两轮共该调 4 次模型，实际 {len(model.calls)}"
     saved = _assistant_turns(db_path)
-    assert len(saved) == 2 and "图纸页" in saved[-1]
+    assert len(saved) == 2 and "报价页" in saved[-1]
     texts = _bubble_texts(chat)
     assert any("第一次" in t for t in texts) and any("第二次" in t for t in texts)
 

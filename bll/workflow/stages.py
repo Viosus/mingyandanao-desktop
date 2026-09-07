@@ -2,8 +2,10 @@
 
 定位（2026-08-28 用户反馈第 9 条）：订单/核对/图纸本是线性流程，v0.1 却做成了八个
 并列页面，用户在页面之间迷路。参照达芬奇（Media→Cut→Edit→Color→Deliver 按制作
-顺序排列）改成六个阶段：**接单 → 格式 → 核对 → 图纸 → 报价 → 交付**
-（「格式」是 2026-08-30 按用户第 11 条插进来的：手写件转成能核对的格式）。
+顺序排列）改成五个阶段：**接单 → 格式 → 核对 → 报价 → 交付**
+（「格式」是 2026-08-30 按用户第 11 条插进来的：手写件转成能核对的格式；
+「图纸」阶段 2026-09-05 裁掉——用户：格式与图纸本是一个功能，把各种格式的表格和
+图纸转成 Excel 与 CAD，格式页已覆盖）。
 
 三条硬口径：
 
@@ -24,13 +26,12 @@ import sqlite3
 from dataclasses import dataclass, field
 
 #: 阶段顺序就是业务顺序，别调整——阶段条按这个顺序画，「下一步」也按它推。
-STAGE_ORDER = ("intake", "format", "check", "dwg", "quote", "deliver")
+STAGE_ORDER = ("intake", "format", "check", "quote", "deliver")
 
 STAGE_TITLES = {
     "intake": "接单",
     "format": "格式",
     "check": "核对",
-    "dwg": "图纸",
     "quote": "报价",
     "deliver": "交付",
 }
@@ -40,7 +41,6 @@ STAGE_PAGES = {
     "intake": "orders",
     "format": "format",
     "check": "check",
-    "dwg": "dwg",
     "quote": "pricing",
     # v0.4 第 5 条：接单与交付分家——接单从链接文件夹拉取（订单页），
     # 交付输出到指定文件夹（交付页）
@@ -75,13 +75,13 @@ class StageState:
     #: 下一步该干什么（给底栏的引导用），空串表示没有建议
     next_hint: str = ""
     #: **这一步归哪个页面管**——阶段条靠它判断「用户正站在哪一步」。
-    #: 这是阶段的身份，任何分支都不许改它（2026-08-28 踩过：图纸阶段在缺料单
-    #: 明细时把 page 改成 "orders" 去指导入口，结果站在图纸页时阶段条整条不亮）。
+    #: 这是阶段的身份，任何分支都不许改它（2026-08-28 踩过：当年的图纸阶段在缺料单
+    #: 明细时把 page 改成 "orders" 去指导入口，结果站在那页时阶段条整条不亮）。
     page: str = ""
     #: 跳转参数（配 page 用）
     params: dict = field(default_factory=dict)
     #: 「下一步」按钮跳去哪页。空则跳 `page` 本身——引导的落点常常**不是**本阶段
-    #: 的页面（图纸缺料单时要去接单页导入），所以必须与 `page` 分开。
+    #: 的页面（缺料单时要去接单页导入），所以必须与 `page` 分开。
     next_page: str = ""
     #: 「下一步」的跳转参数（空则用 `params`）
     next_params: dict = field(default_factory=dict)
@@ -102,10 +102,9 @@ def _count(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
 
 
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
-    ).fetchone()
-    return row is not None
+    from bll.store.dbapi import table_exists   # sqlite 查 sqlite_master，MySQL 查 information_schema
+
+    return table_exists(conn, name)
 
 
 def _where_order(order_id: int | None, column: str = "order_id") -> tuple[str, tuple]:
@@ -277,74 +276,6 @@ def _stage_check(conn: sqlite3.Connection, order_id: int | None) -> StageState:
     return st
 
 
-def _stage_dwg(conn: sqlite3.Connection, order_id: int | None) -> StageState:
-    """图纸：料单里点了名的图号，是不是都有对应的图纸文件。"""
-    st = StageState("dwg", STAGE_TITLES["dwg"], page=STAGE_PAGES["dwg"])
-
-    if order_id is None:
-        rows = conn.execute(
-            "SELECT DISTINCT drawing_no FROM material_lines"
-            " WHERE drawing_no IS NOT NULL AND TRIM(drawing_no) <> ''"
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT DISTINCT ml.drawing_no FROM material_lines ml"
-            " JOIN material_lists l ON l.id = ml.material_list_id"
-            " WHERE l.order_id = ? AND ml.drawing_no IS NOT NULL"
-            " AND TRIM(ml.drawing_no) <> ''", (order_id,)
-        ).fetchall()
-    wanted = {str(r[0]).strip() for r in rows if str(r[0]).strip()}
-
-    if not wanted:
-        # 区分「上游还没到」与「本单确实没有图纸」——两者都不能算做完
-        if order_id is None:
-            has_lines = _count(conn, "SELECT COUNT(*) FROM material_lines")
-        else:
-            has_lines = _count(
-                conn,
-                "SELECT COUNT(*) FROM material_lines ml"
-                " JOIN material_lists l ON l.id = ml.material_list_id"
-                " WHERE l.order_id = ?", (order_id,))
-        if has_lines:
-            st.state = "skipped"
-            st.detail = "料单里没写图号，本单用不上这一步。"
-        else:
-            st.state = "pending"
-            st.detail = "料单明细还没入库，无从对图纸。"
-            # 轮到它时得给条出路，不能把用户停在一个没有下一步的阶段上。
-            # 落点在接单页而不是图纸页——但 `page` 保持 "dwg" 不动（那是身份）
-            st.next_hint = "去导入料单明细"
-            st.next_page = "orders"
-            st.next_params = {"focus": "import"}
-        return st
-
-    where, params = _where_order(order_id)
-    have_rows = conn.execute(
-        "SELECT src_path, archive_path FROM files"
-        + (where + " AND" if where else " WHERE") +
-        " (kind LIKE '%dwg%' OR kind LIKE '%dxf%' OR kind LIKE '%drawing%'"
-        "  OR doc_kind = 'drawing')", params
-    ).fetchall()
-    # 图号↔文件的连接靠文件名里出现图号（与 dwg 页的关联口径一致）
-    haystack = " ".join(
-        f"{r['src_path']} {r['archive_path']}" for r in have_rows)
-    linked = {no for no in wanted if no in haystack}
-
-    st.badge = f"{len(linked)}/{len(wanted)}"
-    if len(linked) == len(wanted):
-        st.state = "done"
-        st.detail = f"{len(wanted)} 个图号都找到了对应图纸。"
-        return st
-
-    st.state = "active"
-    missing = len(wanted) - len(linked)
-    st.detail = (
-        f"料单点名 {len(wanted)} 个图号，其中 {missing} 个还没有对应的图纸文件入库。")
-    st.next_hint = "把图纸导进来"
-    st.params = {"focus": "missing"}
-    return st
-
-
 def _stage_quote(conn: sqlite3.Connection, order_id: int | None) -> StageState:
     """报价：定价模块（P2）落地前如实说未启用，绝不假装通过。"""
     st = StageState("quote", STAGE_TITLES["quote"], page=STAGE_PAGES["quote"])
@@ -393,7 +324,6 @@ _BUILDERS = {
     "intake": _stage_intake,
     "format": _stage_format,
     "check": _stage_check,
-    "dwg": _stage_dwg,
     "quote": _stage_quote,
     "deliver": _stage_deliver,
 }
@@ -404,7 +334,7 @@ _BUILDERS = {
 def stage_states(
     conn: sqlite3.Connection, order_id: int | None = None
 ) -> list[StageState]:
-    """算出六个阶段各自的状态，按业务顺序返回。
+    """算出各阶段（STAGE_ORDER，现为五个）的状态，按业务顺序返回。
 
     「当前阶段」的判定：**第一个还没做完的阶段**。前面卡住（blocked）时后面的
     一律置 pending——错着的数据往下走只会把错扩散出去（铁律 1）。

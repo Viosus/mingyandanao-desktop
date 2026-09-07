@@ -439,7 +439,7 @@ def pick_material_list(conn: sqlite3.Connection, order_id: int | None = None) ->
     删掉单价列做出来的）。把两份的明细行加在一起报价，金额直接翻倍——实测
     150 行里有 75 片是重复计的，面积正好是合同的 2 倍。
 
-    `order_id=None` 表示不限订单（图纸页生成编号图时用——它没有订单上下文，
+    `order_id=None` 表示不限订单（生成编号图时用——那条路没有订单上下文，
     但同样不能把两个视图的玻璃各画一遍，见 2026-08-29 的 B6）。
     """
     if order_id is None:

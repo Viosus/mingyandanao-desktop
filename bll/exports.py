@@ -168,6 +168,60 @@ def material_notes(conn: sqlite3.Connection,
     return out
 
 
+#: 任务单单头列（导出任务单与导出台账共用）
+_TS_HEAD_COLUMNS = (
+    ("task_no", "任务单号"), ("quality_grade", "质量等级"), ("customer", "客户名称"),
+    ("project_name", "项目名称"), ("salesman", "业务员"), ("order_date", "制单日期"),
+    ("delivery_date", "交货日期"), ("packaging", "包装方式"),
+    ("product_name", "产品名称"), ("total_qty", "数量"), ("total_area_m2", "面积㎡"),
+    ("process_flow", "工艺流程"), ("remark_raw", "备注/加工要求"),
+)
+#: 任务单明细列：逐片的加工要求（`process_req`）以前完全不导
+_TS_LINE_COLUMNS = (
+    ("task_no", "任务单号"), ("seq", "订序"), ("glass_no", "楼层编号"),
+    ("width_mm", "宽(mm)"), ("height_mm", "高(mm)"), ("qty", "数量"),
+    ("area_m2", "面积㎡"), ("perimeter_m", "周长m"),
+    ("process_req", "加工要求"), ("flow_card", "流程卡"),
+)
+#: 订单头列（台账导出用；**没有金额列**——台账走接单页，不分权限）
+_ORDER_COLUMNS = (
+    ("contract_no", "合同号"), ("customer", "客户名称"), ("project_name", "项目名称"),
+    ("status", "状态"), ("order_date", "下单日期"), ("delivery_date", "交货日期"),
+    ("created_at", "入库时间"),
+)
+
+
+def _task_sheet_tables(conn: sqlite3.Connection, where: str,
+                       params: list) -> tuple[list[dict], list[dict]]:
+    """任务单单头 + 明细行。`where` 形如 " WHERE ..."（可空）。"""
+    select = ", ".join(c[0] for c in _TS_HEAD_COLUMNS if c[0] != "process_flow")
+    rows = [dict(r) for r in conn.execute(
+        f"SELECT id, order_id, process_flow_json, {select}"
+        f" FROM task_sheets{where} ORDER BY task_no",
+        params)]
+    for row in rows:
+        row["sheet_name"] = "任务单"
+        row["process_flow"] = _flow_text(row.pop("process_flow_json", ""))
+
+    ids = [r["id"] for r in rows]
+    lines: list[dict] = []
+    for chunk in _chunks(ids, 400):        # SQLite 变量数有上限，分批取
+        holes = ",".join("?" * len(chunk))
+        lines += [dict(r) for r in conn.execute(
+            "SELECT t.task_no, l.seq, l.glass_no, l.width_mm, l.height_mm, l.qty,"
+            " l.area_m2, l.perimeter_m, l.process_req, l.flow_card"
+            " FROM task_lines l JOIN task_sheets t ON t.id = l.task_sheet_id"
+            f" WHERE l.task_sheet_id IN ({holes}) ORDER BY t.task_no, l.seq", chunk)]
+    return rows, lines
+
+
+def _sole_order_of_rows(rows: list[dict]) -> int | None:
+    """380 张任务单来自 77 个客户：只有这些行恰好同属一单时才给 order_id。"""
+    oids = {r.get("order_id") for r in rows}
+    oids.discard(None)
+    return int(next(iter(oids))) if len(oids) == 1 else None
+
+
 def export_task_sheets(
     conn: sqlite3.Connection,
     *,
@@ -182,60 +236,91 @@ def export_task_sheets(
     **一个字都没导出去**。现在：单头带「备注/加工要求」与「工艺流程」两列，
     另出一张「明细」表把逐片的加工要求带上。
     """
-    head_columns = (
-        ("task_no", "任务单号"), ("quality_grade", "质量等级"), ("customer", "客户名称"),
-        ("project_name", "项目名称"), ("salesman", "业务员"), ("order_date", "制单日期"),
-        ("delivery_date", "交货日期"), ("packaging", "包装方式"),
-        ("product_name", "产品名称"), ("total_qty", "数量"), ("total_area_m2", "面积㎡"),
-        ("process_flow", "工艺流程"), ("remark_raw", "备注/加工要求"),
-    )
     where = ""
     params: list = []
     if keyword:
         where = " WHERE task_no LIKE ? OR customer LIKE ? OR project_name LIKE ?"
         params = [f"%{keyword}%"] * 3
 
-    select = ", ".join(c[0] for c in head_columns if c[0] != "process_flow")
-    rows = [dict(r) for r in conn.execute(
-        f"SELECT id, order_id, process_flow_json, {select}"
-        f" FROM task_sheets{where} ORDER BY task_no",
-        params)]
+    rows, lines = _task_sheet_tables(conn, where, params)
     if not rows:
         raise ValueError("没有匹配的任务单可导出")
-    for row in rows:
-        row["sheet_name"] = "任务单"
-        row["process_flow"] = _flow_text(row.pop("process_flow_json", ""))
-
-    # 明细表：逐片的加工要求（`process_req`）以前完全不导
-    ids = [r["id"] for r in rows]
-    line_columns = (
-        ("task_no", "任务单号"), ("seq", "订序"), ("glass_no", "楼层编号"),
-        ("width_mm", "宽(mm)"), ("height_mm", "高(mm)"), ("qty", "数量"),
-        ("area_m2", "面积㎡"), ("perimeter_m", "周长m"),
-        ("process_req", "加工要求"), ("flow_card", "流程卡"),
-    )
-    lines: list[dict] = []
-    for chunk in _chunks(ids, 400):        # SQLite 变量数有上限，分批取
-        holes = ",".join("?" * len(chunk))
-        lines += [dict(r) for r in conn.execute(
-            "SELECT t.task_no, l.seq, l.glass_no, l.width_mm, l.height_mm, l.qty,"
-            " l.area_m2, l.perimeter_m, l.process_req, l.flow_card"
-            " FROM task_lines l JOIN task_sheets t ON t.id = l.task_sheet_id"
-            f" WHERE l.task_sheet_id IN ({holes}) ORDER BY t.task_no, l.seq", chunk)]
 
     if out_path is None:
         out_path = export_root() / f"生产任务单_{_stamp()}.xlsx"
-    tables = [("任务单", head_columns, rows)]
+    tables = [("任务单", _TS_HEAD_COLUMNS, rows)]
     if lines:
-        tables.append(("明细", line_columns, lines))
+        tables.append(("明细", _TS_LINE_COLUMNS, lines))
     written = _write_tables(tables, Path(out_path))
     from bll.store.stores import register_export
 
-    # 380 张任务单来自 77 个客户：只有筛出来的行恰好同属一单时才填 order_id
-    oids = {r.get("order_id") for r in rows} if rows and "order_id" in rows[0] else set()
-    oids.discard(None)
-    register_export(conn, written,
-                    order_id=int(next(iter(oids))) if len(oids) == 1 else None)
+    register_export(conn, written, order_id=_sole_order_of_rows(rows))
+    return written
+
+
+def _safe_file_part(text: str, limit: int = 20) -> str:
+    bad = '<>:"/\\|?*'
+    out = "".join("_" if ch in bad else ch for ch in (text or "").strip()).strip(". ")
+    return out[:limit]
+
+
+def export_ledger(
+    conn: sqlite3.Connection,
+    *,
+    task_sheet_ids: list[int],
+    customer: str = "",
+    out_path: str | Path | None = None,
+) -> Path:
+    """接单页「导出订单」：把台账上筛出来的任务单（含明细）连同该客户的订单头一起导出。
+
+    与交付页的四条出口**不是一回事**（2026-09-04 口径）：交付页出的是给车间/客户的
+    交付物（分单 / 任务单 / 合同文书），登记为 doc_kind='export'、交付阶段数它；
+    这里出的是**台账本身**（给运营自己或管理层看的清单），登记为 doc_kind='ledger'，
+    不影响交付阶段。v0.4 第 5 条「接单不管导出」指的是交付物，与本函数不冲突。
+
+    价格：台账没有价格列（任务单本无价格；订单头也不带金额），无权限分支。
+    `customer` 为空 = 全部客户：订单表出全部，任务单只出传进来的 ids。
+    """
+    ids = [int(i) for i in task_sheet_ids or []]
+    rows: list[dict] = []
+    lines: list[dict] = []
+    for chunk in _chunks(ids, 400):
+        holes = ",".join("?" * len(chunk))
+        r, ln = _task_sheet_tables(conn, f" WHERE id IN ({holes})", list(chunk))
+        rows += r
+        lines += ln
+    rows.sort(key=lambda r: str(r.get("task_no") or ""))
+    lines.sort(key=lambda r: (str(r.get("task_no") or ""), r.get("seq") or 0))
+
+    from bll.store.customer_overview import match_names
+
+    names = match_names(conn, customer)
+    where, params = "", []
+    if names:
+        where = f" WHERE customer IN ({','.join('?' * len(names))})"
+        params = list(names)
+    orders = [dict(r) for r in conn.execute(
+        "SELECT " + ", ".join(c[0] for c in _ORDER_COLUMNS) +
+        f" FROM orders{where} ORDER BY order_date DESC, id DESC", params)]
+
+    if not rows and not orders:
+        raise ValueError("台账上没有可导出的单据")
+
+    tables: list[tuple[str, tuple, list[dict]]] = []
+    if orders:
+        tables.append(("订单", _ORDER_COLUMNS, orders))
+    if rows:
+        tables.append(("任务单", _TS_HEAD_COLUMNS, rows))
+    if lines:
+        tables.append(("明细", _TS_LINE_COLUMNS, lines))
+
+    if out_path is None:
+        tag = _safe_file_part(customer) or "全部客户"
+        out_path = export_root() / f"订单台账_{tag}_{_stamp()}.xlsx"
+    written = _write_tables(tables, Path(out_path))
+    from bll.store.stores import register_export
+
+    register_export(conn, written, order_id=_sole_order_of_rows(rows), doc_kind="ledger")
     return written
 
 

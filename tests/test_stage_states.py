@@ -42,15 +42,15 @@ def test_empty_db_starts_at_intake(tmp_path) -> None:
     assert st["intake"].state == "active"
     assert "还没有订单" in st["intake"].detail
     # 后面的全部还没轮到
-    assert all(st[k].state == "pending" for k in ("check", "dwg", "quote", "deliver"))
+    assert all(st[k].state == "pending" for k in ("check", "quote", "deliver"))
     assert current_stage(states).key == "intake"
 
 
 def test_summary_is_chinese_and_counts(tmp_path) -> None:
     conn = fresh(tmp_path)
     text = summary_text(stage_states(conn))
-    # v0.3 起六个阶段（插入了「格式」）；空库下它 skipped，单独说不充数
-    assert "0/6" in text and "接单" in text
+    # v0.3 起插入了「格式」、2026-09-05 裁掉「图纸」→ 五个阶段；空库下格式 skipped，单独说不充数
+    assert "0/5" in text and "接单" in text
     assert "格式" in text and "本单用不上" in text
     assert "None" not in text and "null" not in text
 
@@ -123,7 +123,7 @@ def test_errors_block_and_freeze_everything_after(tmp_path) -> None:
     assert "8" in st["check"].detail and "73" in st["check"].detail
     assert st["check"].params == {"focus": "errors"}
 
-    for key in ("dwg", "quote", "deliver"):
+    for key in ("quote", "deliver"):
         assert st[key].state == "pending", key
         assert st[key].next_hint == ""      # 卡住时不给后面的步骤出主意
     # 卡住的那步优先当「当前阶段」
@@ -159,7 +159,7 @@ def test_only_latest_run_counts(tmp_path) -> None:
     assert by_key(stage_states(conn))["check"].state == "done"
 
 
-# ------------------------------------------------------------------ 图纸
+# ------------------------------------------------------------------ 图纸阶段已裁（2026-09-05）
 
 def _add_material_line(conn, order_id, drawing_no: str) -> None:
     row = conn.execute(
@@ -170,59 +170,15 @@ def _add_material_line(conn, order_id, drawing_no: str) -> None:
     conn.commit()
 
 
-def test_dwg_counts_linked_over_wanted(tmp_path) -> None:
+def test_no_drawing_stage_after_check(tmp_path) -> None:
+    """核对通过后直接轮到报价——「图纸」阶段 2026-09-05 裁掉，中间不再有一步。"""
     conn = fresh(tmp_path)
     oid = _add_order(conn)
     _add_check_run(conn, oid, passed=1)
-    _add_material_line(conn, oid, "BLJG-201")
-    _add_material_line(conn, oid, "BLJG-202")
-
-    st = by_key(stage_states(conn))["dwg"]
-    assert st.state == "active"
-    assert st.badge == "0/2"
-    assert "2" in st.detail
-
-    conn.execute(
-        "INSERT INTO files(order_id, kind, src_path)"
-        " VALUES(?, 'drawing_dwg', 'D:/图纸/BLJG-201.dwg')", (oid,))
-    conn.execute(
-        "INSERT INTO files(order_id, kind, src_path)"
-        " VALUES(?, 'drawing_dwg', 'D:/图纸/BLJG-202.dwg')", (oid,))
-    conn.commit()
-    st = by_key(stage_states(conn))["dwg"]
-    assert st.state == "done"
-    assert st.badge == "2/2"
-
-
-def test_dwg_skipped_when_no_drawing_numbers(tmp_path) -> None:
-    """料单有明细但没点名图号 → 本单用不上这步。
-
-    不能标 done（撒谎，铁律 3），也不能标 active（把用户停在一个干不了事的
-    阶段上）——所以有了 skipped：推进时跳过，但不计入完成数。
-    """
-    conn = fresh(tmp_path)
-    oid = _add_order(conn)
-    _add_check_run(conn, oid, passed=1)
-    _add_material_line(conn, oid, "")
-
     states = stage_states(conn)
-    st = by_key(states)
-    assert st["dwg"].state == "skipped"
-    assert st["dwg"].done is False          # 跳过 ≠ 做完
-    assert "用不上" in st["dwg"].detail
-    # 不挡路：后面的阶段照常推进
+    assert "dwg" not in by_key(states)
     assert current_stage(states).key == "quote"
-    assert "用不上" in summary_text(states)
-
-
-def test_dwg_pending_when_no_material_lines(tmp_path) -> None:
-    """连料单明细都还没入库 → 是在等上游，不是用不上。"""
-    conn = fresh(tmp_path)
-    oid = _add_order(conn)
-    _add_check_run(conn, oid, passed=1)
-    st = by_key(stage_states(conn))["dwg"]
-    assert st.state == "active"             # 轮到它了，但确实还没数据
-    assert "还没入库" in st.detail
+    assert "图纸" not in summary_text(states)
 
 
 # ------------------------------------------------------------------ 报价 / 交付

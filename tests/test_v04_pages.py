@@ -84,13 +84,20 @@ def test_deliver_stage_lands_on_its_own_page(win) -> None:
     assert win._stack.currentWidget() is win._pages["deliver"]  # noqa: SLF001
 
 
-def test_orders_page_no_longer_exports(win) -> None:
-    """接单页不再管导出——那是交付页的职责（用户原话：不该是同一个）。"""
+def test_orders_page_no_longer_exports_deliverables(win) -> None:
+    """接单页不管**交付物**的导出——那是交付页的职责（用户原话：不该是同一个）。
+
+    2026-09-04 口径修正：用户要求接单页必须有「导入资料」与「导出订单」。
+    「导出订单」出的是台账（清单本身，doc_kind='ledger'），不是提料分单 / 带价料单 /
+    生产任务单 / 合同文书这些交付物；交付物的四条出口仍只在交付页。
+    """
     from PySide6.QtWidgets import QPushButton
 
     page = win._pages["orders"]                       # noqa: SLF001
     texts = [b.text() for b in page.findChildren(QPushButton)]
-    assert not any("导出" in t for t in texts), f"订单页还有导出按钮:{texts}"
+    for deliverable in ("提料分单", "带价料单", "生产任务单", "合同文书"):
+        assert not any(deliverable in t for t in texts), f"接单页出现交付物导出:{texts}"
+    assert "导出订单" in texts and "导入资料" in texts
 
 
 def test_deliver_page_has_the_four_exits(win) -> None:
@@ -159,13 +166,12 @@ def test_viewer_ignores_empty_pixmap() -> None:
     v.show_fullscreen()        # 空图不弹全屏
 
 
-def test_dwg_page_dropped_the_always_on_text_box(win) -> None:
-    """常驻的「图内文字」框已删；整理区按需出现且有「看原文」对照。"""
-    page = win._pages["dwg"]                          # noqa: SLF001
-    assert not hasattr(page, "_texts"), "常驻文字框还在"
-    assert page._digest_box.isHidden()                # noqa: SLF001
-    assert not page._extract_btn.isEnabled()          # noqa: SLF001
-    assert hasattr(page, "_toggle_raw")
+def test_drawing_page_is_gone(win) -> None:
+    """「图纸」页 2026-09-05 裁掉：壳层没有这一页，阶段条也没有这一步。"""
+    from bll.workflow.stages import STAGE_ORDER
+
+    assert "dwg" not in win._pages                    # noqa: SLF001
+    assert "dwg" not in STAGE_ORDER
 
 
 def test_digest_is_honest_about_truncation() -> None:

@@ -83,14 +83,11 @@ def test_pick_without_order_id_still_picks_one(conn) -> None:
     assert pick_material_list(conn) is not None
 
 
-def test_numbering_page_no_longer_scans_the_whole_table() -> None:
-    """守住这条：编号图不许再对 material_lines 全表扫描。"""
-    src = (ROOT / "activity" / "dwg_activity.py").read_text(encoding="utf-8")
+def test_numbering_helpers_do_not_scan_the_whole_table() -> None:
+    """守住这条：编号图取数不许对 material_lines 全表扫描（图纸页已裁，bll 层仍要守）。"""
+    src = (ROOT / "bll" / "pricing" / "engine.py").read_text(encoding="utf-8")
     assert "FROM material_lines ORDER BY id LIMIT 200" not in src
-    assert "pick_material_list" in src
-    assert "_NUMBERING_MAX" in src
-    # 截断要如实报告，不许静默少画
-    assert "没画进去" in src
+    assert "def pick_material_list" in src
 
 
 # ---------------------------------------------------------------- B8 格式码

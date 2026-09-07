@@ -83,7 +83,7 @@ def test_only_confirmed_reaches_the_prompt(conn) -> None:
     store.add_entry(conn, "check", "", "待确认的", "正文A")
     store.add_entry(conn, "check", "", "已确认的", "正文B", status="confirmed")
     store.add_entry(conn, "global", "", "全局的", "正文C", status="confirmed")
-    store.add_entry(conn, "dwg", "", "别的阶段的", "正文D", status="confirmed")
+    store.add_entry(conn, "deliver", "", "别的阶段的", "正文D", status="confirmed")
 
     got = [e["title"] for e in store.confirmed_for_prompt(conn, "check")]
     assert "已确认的" in got and "全局的" in got
@@ -110,11 +110,11 @@ def test_prompt_carries_skills(conn, tmp_path, monkeypatch) -> None:
 def test_maintenance_prompt_gets_the_whole_book(conn) -> None:
     from bll.ai.chat_service import build_system_prompt
 
-    store.add_entry(conn, "dwg", "", "图纸阶段的", "正文", status="confirmed")
+    store.add_entry(conn, "deliver", "", "交付阶段的", "正文", status="confirmed")
     normal, _ = build_system_prompt(conn, "check", "normal")
     maint, _ = build_system_prompt(conn, "check", "maintenance")
-    assert "图纸阶段的" not in normal
-    assert "图纸阶段的" in maint
+    assert "交付阶段的" not in normal
+    assert "交付阶段的" in maint
     assert "维护模式" in maint
 
 

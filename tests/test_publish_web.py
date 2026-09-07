@@ -13,8 +13,9 @@ from pathlib import Path
 
 import yaml
 
-from tools.publish_release import (LATEST_NAME, MANIFEST_NAME, build_download_page,
-                                   build_manifest)
+from tools.publish_release import (LATEST_NAME, LATEST_RAW_NAME, LATEST_ZIP_NAME,
+                                   MANIFEST_NAME, build_download_page, build_manifest,
+                                   build_zip)
 
 ROOT = Path(__file__).resolve().parents[1]
 _NOW = datetime(2026, 8, 31, 12, 0, 0)
@@ -43,6 +44,38 @@ def test_download_page_carries_the_facts():
     assert 'charset="utf-8"' in page
     assert "覆盖安装" in page and "不用先卸载" in page
     assert not _EMOJI.search(page), "下载页出现了 emoji/图形记号"
+
+
+def test_download_page_offers_three_ways_out():
+    """2026-09-06 两轮实测：http 站点上 Edge/Chrome 先拦 exe（请求都不发），
+    换成 zip 之后 Edge 的 SmartScreen 又拦了一次（包没有代码签名证书）。
+    所以页面必须同时给出：下载栏「保留」的完整两步、zip、以及扩展名不被拦的 .dat。"""
+    page = build_download_page("0.5.0", "ERPF-Setup-0.5.0.exe", 74052617, _SHA, _NOW,
+                               zip_name="ERPF-Setup-0.5.0.zip")
+    assert LATEST_ZIP_NAME in page and LATEST_RAW_NAME in page
+    assert "保留" in page and "仍然保留" in page      # 两级确认都要写，很多人卡在第二级
+    assert "代码签名证书" in page                     # 如实说清为什么被拦，不含糊
+    assert ".exe" in page and "文件扩展名" in page    # 改名的办法要给全
+    assert "微信" in page and "仍要运行" in page
+    assert not _EMOJI.search(page)
+    # 没打出 zip 时（打包失败的降级路径）不留死链，但 .dat 那条恒在（它不依赖打包）
+    plain = build_download_page("0.5.0", "ERPF-Setup-0.5.0.exe", 74052617, _SHA, _NOW)
+    assert LATEST_ZIP_NAME not in plain and LATEST_RAW_NAME in plain
+
+
+def test_zip_carries_the_installer_uncompressed(tmp_path):
+    """zip 里就是那一个 exe 加一份清单；ZIP_STORED 不再压（exe 已经压过）。"""
+    setup = tmp_path / "ERPF-Setup-0.5.0.exe"
+    setup.write_bytes(b"installer bytes" * 100)
+    out = build_zip(setup, build_manifest("0.5.0", setup.name, _SHA, _NOW))
+    assert out.name == "ERPF-Setup-0.5.0.zip"
+    import zipfile
+
+    with zipfile.ZipFile(out) as z:
+        assert sorted(z.namelist()) == sorted([setup.name, MANIFEST_NAME])
+        assert z.read(setup.name) == setup.read_bytes()
+        assert _SHA in z.read(MANIFEST_NAME).decode("utf-8")
+        assert all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist())
 
 
 def test_manifest_matches_local_format():
@@ -83,4 +116,7 @@ def test_partial_web_config_does_not_upload(monkeypatch, capsys, tmp_path):
     out = capsys.readouterr().out
     assert "web_release）未配置，跳过" in out
     assert (local / "ERPF-Setup-latest.exe").is_file()
+    # 本地取包目录也放两条备选，且都是同一份包
+    assert (local / LATEST_ZIP_NAME).is_file()
+    assert (local / LATEST_RAW_NAME).read_bytes() == fake_setup.read_bytes()
     assert (local / MANIFEST_NAME).read_text(encoding="utf-8").startswith("版本：9.9.9")

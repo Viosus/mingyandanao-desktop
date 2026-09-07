@@ -63,6 +63,10 @@ class PricingActivity(PageActivity):
         self._book_id: int | None = None
         self._order_id: int | None = None
         self._quote = None
+        #: 当前显示的报价是不是已存的版本（「回去出订单」前没存就先存一版，导出读的是存的）
+        self._quote_saved = False
+        #: 从哪里转过来的（接单页「导出订单」发现没价时带 return_to="orders_export"）
+        self._return_to = ""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -124,6 +128,8 @@ class PricingActivity(PageActivity):
     def _on_bar_action(self, action: str) -> None:
         if action == "new_book":
             self._new_book()
+        elif action == "finish_return":
+            self.finish_and_return()
 
     def show_section(self, key: str) -> None:
         page = self._sections.get(key)
@@ -141,11 +147,63 @@ class PricingActivity(PageActivity):
                 self._order_id = int(order_id)
             except (TypeError, ValueError):
                 pass
+        self._return_to = str(params.get("return_to") or "").strip()
+        if order_id or self._return_to:
+            self.refresh()
         if focus and focus in self._sections:
             self.show_section(focus)
-            return f"已打开报价页的「{dict(_SECTIONS)[focus]}」。"
+            said = f"已打开报价页的「{dict(_SECTIONS)[focus]}」。"
+            if self._return_to == "orders_export":
+                said += "这一单是从「导出订单」转过来的：报完价点提示条上的「报价完成，回去出订单」。"
+            return said
         self.refresh()
         return self._hint.text() or "已打开报价页。"
+
+    # ------------------------------------------------------------ 从导出订单转来（2026-09-05 第 2 条）
+
+    def _show_return_hint(self, extra: str = "") -> None:
+        if self._return_to != "orders_export":
+            return
+        text = "这一单是从接单页「导出订单」转过来的，报完价点右边回去接着出订单。"
+        if extra:
+            text = extra + " " + text
+        self._bar.show_hint(text, alt_action="报价完成，回去出订单", alt_signal="finish_return",
+                            kind="warn" if extra else "info")
+
+    def finish_and_return(self) -> str:
+        """报价齐了就（没存的先存一版）跳回接单页接着出订单；没齐如实说。返回中文结果。"""
+        if self._order_id is None or self._quote is None:
+            said = "还没有可用的报价，回不去出订单。"
+            self._hint.setText(said)
+            return said
+        bad = len(self._quote.needs_input_lines)
+        if bad:
+            said = f"还有 {bad} 行算不出价（选中那几行看缺什么），补齐后再回去出订单。"
+            self._hint.setText(said)
+            return said
+        if not self._quote_saved:
+            self._save_quote()
+            if not self._quote_saved:
+                return self._hint.text()
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return said
+        try:
+            row = conn.execute("SELECT contract_no FROM orders WHERE id = ?", (self._order_id,)).fetchone()
+        finally:
+            conn.close()
+        no = str(row["contract_no"] if row else "")
+        self._return_to = ""
+        self._bar.clear()
+        said = f"报价已就绪，回接单页出单号「{no}」的订单。"
+        self._hint.setText(said)
+        self.go("orders", {"order_no": no, "focus": "export"})
+        return said
 
     # ------------------------------------------------------------ 权限门控
 
@@ -296,6 +354,7 @@ class PricingActivity(PageActivity):
         self._quote = (load_quote(conn, qid) if qid
                        else quote_for_order(conn, self._order_id,
                                             price_book_id=self._book_id))
+        self._quote_saved = bool(qid)
         self._paint_quote()
 
     def _recalc(self) -> None:
@@ -315,6 +374,7 @@ class PricingActivity(PageActivity):
                                           price_book_id=self._book_id)
         finally:
             conn.close()
+        self._quote_saved = False
         self._paint_quote()
         self._hint.setText("已按当前价目表重算（还没有存版本）。")
 
@@ -354,6 +414,7 @@ class PricingActivity(PageActivity):
 
         if not bad:
             self._bar.clear()
+            self._show_return_hint()
         elif self._book_id is None:
             # 一张价目表都没有时，别让人对着 150 行「算不出」发呆——直说该干什么
             self._bar.show_hint(
@@ -363,6 +424,7 @@ class PricingActivity(PageActivity):
             self._bar.show_hint(
                 f"有 {bad} 行算不出价，所以合计暂不给出。选中那几行看缺什么。",
                 kind="warn")
+            self._show_return_hint(f"有 {bad} 行算不出价，补齐后才能回去出订单。")
 
     def _show_explain(self) -> None:
         row = self._quote_table.currentRow()
@@ -390,6 +452,7 @@ class PricingActivity(PageActivity):
             conn.close()
         bad = len(self._quote.needs_input_lines)
         tail = f"（其中 {bad} 行仍算不出价，合计未给出）" if bad else ""
+        self._quote_saved = True
         self._hint.setText(f"已存为第 {version} 版报价{tail}。历史版本不受影响。")
         self.notify_stage_changed()
 
