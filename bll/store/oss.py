@@ -29,6 +29,22 @@ Excel 料单原件、图纸、聊天截图原图**全部上云**，不许只存�
 - 连不上 / 没配好 → `OssUnavailable`（继承 OSError，调用方几十处 `except OSError` 自然接住）；
   文案是中文人话，**不含密钥**（铁律 6）。全程不打印任何密钥。
 - httpx 一律 `trust_env=False`（防 Windows 系统代理劫持，同 provision 踩坑）；`transport` 只给测试注入。
+
+**桶不是 ERPF 独占的（2026-09-08 拍板放行）**
+--------------------------------------------
+审桶时会看到一批**不是本模块写的**对象，键形如 `erpf/blobs/erp-assistant/<2位>/<UUID>.<ext>`
+——UUID 不是 sha256，`blob_key` 出不了这种键，全仓搜 `erp-assistant` 也零命中。那是**插件**
+`erp-assistant-cloud-server`（Node + mysql2）在往同一个桶写，用户 2026-09-08 明确「是插件，放行」。
+**不要再当成入侵或密钥泄露去查**，也不要去删它的对象。两边靠前缀隔开，ERPF 只认自己
+`blob_key` 生成的键；`files.oss_key` 里不会出现它们。
+
+另有几个**孤儿对象**（云上有、`files` 表里没有对应行）：`tools/oss_smoke.py` 的冒烟测试残留
+（几十字节的 .txt）、一个 8 字节的测试 .dxf、以及清库时留下的文书。成因是
+**本模块从不删对象**——全仓只有 oss_smoke 调 `delete_object`。这是有意的（防误删），
+代价是孤儿会积累，清理属人工运维动作。
+
+客户端那把 RAM 子账号**没有整桶 ListObjects 权限**（会返回 "bucket does not belong to you"），
+只能按前缀列举、按键精确读写。别写依赖「列举整桶」的代码。
 """
 
 from __future__ import annotations
