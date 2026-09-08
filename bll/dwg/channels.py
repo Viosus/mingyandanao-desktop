@@ -49,6 +49,7 @@ __all__ = [
     "NullChannel",
     "get_channel",
     "auto_channel",
+    "find_oda_converter",
 ]
 
 
@@ -98,7 +99,7 @@ _ACAD_SAVEAS_FALLBACK = {
 _SETUP_DOC = "docs/CAD通道装机指引.md"
 _NO_CHANNEL_HINT = (
     "本机还没有可用的 CAD 通道，图纸暂时读写不了。"
-    "请到设置页配置：装 ODA File Converter 并填好可执行文件路径，"
+    "请到设置页「CAD 通道」：装 ODA File Converter（装到默认位置会自动认出来，或点「选择转换器」指到它），"
     f"或者装好 CAD 与 pywin32 后改用 CAD 通道（详细步骤见 {_SETUP_DOC}）。"
 )
 
@@ -106,6 +107,66 @@ _NO_CHANNEL_HINT = (
 def _log(msg: str) -> None:
     """技术细节只进日志：命令行、退出码、异常类名一律走这里，不给用户看。"""
     print(f"[dwg] {msg}", file=sys.stderr, flush=True)
+
+
+# ---------- 自动查找 ODA File Converter ----------
+#
+# 2026-09-08 用户「CAD 的链接通道没有打通」查明：源码树里的 config/dwg.yaml 指向出差包自带的转换器，
+# 从源码跑是通的（真实编号图 DWG 35 秒转成功）；但安装包只带 dwg.example.yaml（占位 TODO），
+# 数据盘 config/ 里也没有 dwg.yaml，装好的程序永远是「还没有填路径」。转换器装在默认位置还要
+# 人手改 yaml 才认，这一步没人做。现在：配置没填或路径失效时，按下面的位置自动找；找到就用，
+# 并在设置页「CAD 通道」里显示是从哪找到的。
+
+_ODA_EXE = "ODAFileConverter.exe" if os.name == "nt" else "ODAFileConverter"
+
+
+def _search_roots() -> list[Path]:
+    """候选目录（按优先级）：数据盘 tools/ → 程序旁 toolchain/ → Program Files\\ODA\\<版本>\\。"""
+    roots: list[Path] = []
+    try:
+        from bll.config import user_config_dir
+
+        roots.append(user_config_dir().parent / "tools")           # <data_root>/tools/ODAFileConverter/
+    except Exception:  # noqa: BLE001 - 配置读不到也不影响后面的候选
+        pass
+    if getattr(sys, "frozen", False):
+        app_dir = Path(sys.executable).resolve().parent
+    else:
+        app_dir = Path(__file__).resolve().parents[2]
+    roots += [app_dir / "toolchain", app_dir.parent / "toolchain", app_dir / "tools"]
+    for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        value = os.environ.get(env)
+        if value:
+            roots.append(Path(value) / "ODA")
+    return roots
+
+
+def find_oda_converter(extra_roots=()) -> str:
+    """在常见位置找转换器；找到返回 exe 完整路径，找不到返回空串。
+
+    每个候选目录：先看目录下直接有没有 exe，再看它的子目录（ODA 默认装在
+    `Program Files\\ODA\\ODAFileConverter 27.1.0\\`，多版本时取名字排序最靠后的那个）。
+    """
+    seen: set[str] = set()
+    for root in [*extra_roots, *_search_roots()]:
+        try:
+            root = Path(root)
+            key = str(root).lower()
+            if key in seen or not root.is_dir():
+                continue
+            seen.add(key)
+            direct = root / _ODA_EXE
+            if direct.is_file():
+                return str(direct)
+            subs = sorted((p for p in root.iterdir() if p.is_dir()),
+                          key=lambda p: p.name.lower(), reverse=True)
+            for sub in subs:
+                for cand in (sub / _ODA_EXE, sub / "ODAFileConverter" / _ODA_EXE):
+                    if cand.is_file():
+                        return str(cand)
+        except OSError:
+            continue
+    return ""
 
 
 def _is_placeholder(value: str) -> bool:
@@ -179,33 +240,53 @@ class OdaChannel(DwgChannel):
     def _conf(self) -> dict:
         return self._cfg if self._cfg is not None else load_dwg_config()
 
-    def _exe(self, cfg: dict) -> str:
+    def _configured(self, cfg: dict) -> str:
         return str(cfg.get("oda_converter_path") or "").strip().strip('"')
+
+    def resolve_exe(self, cfg: dict | None = None) -> tuple[str, str]:
+        """(exe 路径, 来源)。来源：'配置' / '自动找到' / ''（没有）。
+
+        配置填了且文件在 → 用配置；否则在常见位置自动找（config 里 `oda_auto_find: false` 可关）。
+        """
+        cfg = cfg if cfg is not None else self._conf()
+        exe = self._configured(cfg)
+        if not _is_placeholder(exe):
+            try:
+                if Path(exe).is_file():
+                    return exe, "配置"
+            except OSError as e:
+                _log(f"检查 ODA 路径失败: {e.__class__.__name__}: {e}")
+        auto = cfg.get("oda_auto_find", True)
+        if auto is None or bool(auto):
+            found = find_oda_converter()
+            if found:
+                return found, "自动找到"
+        return "", ""
+
+    def _exe(self, cfg: dict) -> str:
+        return self.resolve_exe(cfg)[0]
 
     def available(self) -> tuple[bool, str]:
         try:
             cfg = self._conf()
-            exe = self._exe(cfg)
+            configured = self._configured(cfg)
+            exe, _source = self.resolve_exe(cfg)
         except Exception as e:                       # 配置文件坏了也不许抛栈上去
             _log(f"读取 dwg 配置失败: {e.__class__.__name__}: {e}")
             return False, "读不到 DWG 通道配置（config/dwg.yaml 可能格式有误），请检查后重试。"
-        if _is_placeholder(exe):
+        if exe:
+            return True, ""
+        if _is_placeholder(configured):
             return False, (
-                "还没有填 ODA File Converter 的安装路径。请先安装转换器（免费），"
-                "再把 ODAFileConverter.exe 的完整路径填进 config/dwg.yaml 的 "
-                f"oda_converter_path（安装与填写步骤见 {_SETUP_DOC}）。"
+                "还没有找到 ODA File Converter：配置里没填路径（oda_converter_path），"
+                "常见安装位置也没有它。请先安装转换器（免费），装到默认位置程序会自动认出来；"
+                "或到设置页「CAD 通道」点「选择转换器」指到 ODAFileConverter.exe"
+                f"（安装步骤见 {_SETUP_DOC}）。"
             )
-        try:
-            exists = Path(exe).is_file()
-        except OSError as e:
-            _log(f"检查 ODA 路径失败: {e.__class__.__name__}: {e}")
-            exists = False
-        if not exists:
-            return False, (
-                f"按 config/dwg.yaml 填的路径没找到 ODA File Converter：{exe}。"
-                "请确认转换器已经装上，并核对这个路径（要精确到 ODAFileConverter.exe）。"
-            )
-        return True, ""
+        return False, (
+            f"按配置填的路径没找到 ODA File Converter：{configured}，常见安装位置也没有它。"
+            "请确认转换器已经装上，到设置页「CAD 通道」重新选一次（要精确到 ODAFileConverter.exe）。"
+        )
 
     # -- 对外 --
 

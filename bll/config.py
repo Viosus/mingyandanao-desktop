@@ -24,7 +24,9 @@ _ROOT = Path(__file__).resolve().parents[1]
 _CONFIG_DIR = _ROOT / "config"
 
 # 允许程序写入的配置（其余一律只读，见文件头口径）
-_WRITABLE = {"ui", "paths"}
+#: dwg.yaml 里只有转换器路径、超时这类不含密钥的键，2026-09-08 起允许设置页写它
+#: （「CAD 通道没有打通」：装好的程序没有任何地方能填转换器路径）。
+_WRITABLE = {"ui", "paths", "dwg"}
 
 _DEFAULT_DATA_ROOT = "D:/明之言ERPF系统_data"
 
@@ -139,6 +141,17 @@ def load_oss_config() -> dict:
 
 def load_dwg_config() -> dict:
     return _load_yaml("dwg")
+
+
+def update_dwg_config(**patch) -> dict:
+    """读—改—写 dwg.yaml（落 `<data_root>/config/dwg.yaml`）。浅合并，同 update_paths_config。
+
+    设置页「CAD 通道」用：填转换器路径、切通道。没有密钥，所以允许程序写。
+    """
+    data = load_dwg_config()
+    data.update(patch)
+    _save_yaml("dwg", data)
+    return data
 
 
 def load_check_rules() -> dict:

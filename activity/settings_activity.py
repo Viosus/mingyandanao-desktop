@@ -8,6 +8,7 @@ v0.1 的设置页是一张只读信息表（数据盘状态、模型配置、CAD
     数据源  客户资料文件夹（可链接多个、可停用、可立即扫描）
     账号    登录/登出/切换
     模型    文本/视觉模型切换、演示模式开关
+    CAD 通道 转换器路径（自动查找 / 手选）、测试转换 —— 2026-09-08「通道没有打通」后加
     高级    数据盘位置与归档开关
 
 CAD 通道状态、数据口径声明、库统计、版本、文档入口这些**只能看不能改**的，
@@ -57,6 +58,7 @@ _SECTIONS = (
     ("sources", "数据源"),
     ("account", "账号"),
     ("model", "模型"),
+    ("cad", "CAD 通道"),
     ("advanced", "高级"),
 )
 
@@ -153,6 +155,7 @@ class SettingsActivity(PageActivity):
         self._refresh_sources()
         self._refresh_account()
         self._refresh_model()
+        self._refresh_cad()
         self._refresh_advanced()
 
     # ------------------------------------------------------------ 外观
@@ -710,6 +713,168 @@ class SettingsActivity(PageActivity):
             ("公司数据库", db_status),
             ("云存储", oss_status),
         ], skip_after=89)
+
+    # ------------------------------------------------------------ 高级
+
+    # ------------------------------------------------------------ CAD 通道
+
+    def _build_cad(self) -> QWidget:
+        """CAD 通道（2026-09-08 用户「CAD 的链接通道没有打通」）。
+
+        查明：从源码跑通道是通的（config/dwg.yaml 指向出差包自带的转换器），装好的程序却没有
+        任何地方能填转换器路径——安装包只带占位模板，数据盘也没有 dwg.yaml。这里给三件事：
+        看现状（找到没有、从哪找到的）、选路径 / 自动查找（写进数据盘 dwg.yaml）、真转一次验证。
+        """
+        page, grid = _panel("CAD 通道（读 DWG 图纸要用）")
+
+        self._cad_state = QLabel("")
+        self._cad_state.setProperty("class", "infoText")
+        self._cad_state.setWordWrap(True)
+        self._cad_state.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        grid.addWidget(_label("状态"), 0, 0)
+        grid.addWidget(self._cad_state, 0, 1)
+
+        grid.addWidget(_label("转换器"), 1, 0)
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(6)
+        self._oda_path = QLineEdit()
+        self._oda_path.setPlaceholderText("ODAFileConverter.exe 的完整路径；装在默认位置会自动找到")
+        self._oda_path.setReadOnly(True)
+        rl.addWidget(self._oda_path, stretch=1)
+        pick = QPushButton("选择转换器…")
+        set_btn_role(pick, "ghost")
+        pick.setToolTip("指到 ODA File Converter 的 ODAFileConverter.exe，存进数据盘的 dwg.yaml")
+        pick.clicked.connect(self._pick_oda_exe)
+        rl.addWidget(pick)
+        auto = QPushButton("自动查找")
+        set_btn_role(auto, "ghost")
+        auto.setToolTip("在 Program Files\\ODA、数据盘 tools\\、程序旁 toolchain\\ 里找")
+        auto.clicked.connect(self._auto_find_oda)
+        rl.addWidget(auto)
+        grid.addWidget(row, 1, 1)
+
+        self._cad_test_btn = QPushButton("测试转换")
+        set_btn_role(self._cad_test_btn, "primary")
+        self._cad_test_btn.setToolTip("造一张小图 DXF 转 DWG 再转回来，真跑一遍才算打通（几秒到几十秒）")
+        self._cad_test_btn.clicked.connect(self._test_cad_channel)
+        grid.addWidget(self._cad_test_btn, 2, 1, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        note = QLabel(
+            "ODA File Converter 免费，装到默认位置（C:\\Program Files\\ODA\\…）程序就能自动认出来；"
+            "也可以把转换器整个目录放到数据盘的 tools\\ 下。装完先手动双击运行一次、点掉许可协议，"
+            "否则后台调用会卡在那个窗口上直到超时。装机步骤见 docs 目录的《CAD通道装机指引》。"
+            "没有转换器时 DWG 只能看内嵌缩略图，读不出图层和文字。")
+        note.setProperty("class", "infoText")
+        note.setWordWrap(True)
+        grid.addWidget(note, 3, 0, 1, 2)
+        self._cad_worker = None
+        return page
+
+    def _refresh_cad(self) -> None:
+        from bll.dwg.service import channel_status
+
+        st = channel_status()
+        self._oda_path.setText(st.get("exe") or "")
+        if st.get("ok"):
+            src = st.get("source") or ""
+            where = {"配置": "按配置的路径", "自动找到": "自动找到的"}.get(src, src)
+            self._cad_state.setText(f"可用：{st.get('label')}（{where}）。点「测试转换」真跑一遍确认。")
+        else:
+            self._cad_state.setText(f"不可用：{st.get('why') or '原因未知'}")
+
+    def _pick_oda_exe(self) -> None:
+        start = self._oda_path.text().strip() or "C:/Program Files/ODA"
+        chosen, _ = QFileDialog.getOpenFileName(
+            self, "选择 ODAFileConverter.exe", start,
+            "ODA File Converter (ODAFileConverter.exe);;可执行文件 (*.exe);;所有文件 (*)")
+        if chosen:
+            self._save_oda_path(chosen)
+
+    def _auto_find_oda(self) -> str:
+        from bll.dwg.channels import find_oda_converter
+
+        found = find_oda_converter()
+        if not found:
+            said = ("常见位置都没找到 ODA File Converter（Program Files\\ODA、数据盘 tools\\、程序旁 toolchain\\）。"
+                    "请先安装它，或点「选择转换器」手动指到 ODAFileConverter.exe。")
+            self._hint.setText(said)
+            return said
+        return self._save_oda_path(found)
+
+    def _save_oda_path(self, path: str) -> str:
+        """把转换器路径写进数据盘 dwg.yaml（通道切到 oda），并当场复查可用性。"""
+        from bll.config import update_dwg_config
+
+        p = Path(str(path))
+        if not p.is_file():
+            said = f"这个路径不存在：{p}"
+            self._hint.setText(said)
+            return said
+        if not p.name.lower().startswith("odafileconverter"):
+            said = f"选的不是 ODA File Converter（要的是 ODAFileConverter.exe），现在选的是 {p.name}。"
+            self._hint.setText(said)
+            return said
+        try:
+            update_dwg_config(channel="oda", oda_converter_path=str(p).replace("\\", "/"))
+        except (OSError, PermissionError) as exc:
+            said = f"转换器路径存不下来：{exc}"
+            self._hint.setText(said)
+            return said
+        self._refresh_cad()
+        said = f"已记下转换器：{p}。点「测试转换」真跑一遍确认。"
+        self._hint.setText(said)
+        return said
+
+    def _test_cad_channel(self) -> None:
+        """真转一次（线程里跑，几秒到几十秒；转换器弹窗卡住时最长等到超时）。"""
+        if self._cad_worker is not None:
+            self._hint.setText("上一次测试还没跑完。")
+            return
+        from PySide6.QtCore import QThread, Signal
+
+        class _Probe(QThread):
+            done = Signal(bool, str)
+
+            def run(self) -> None:  # noqa: D102
+                from bll.dwg.service import probe_channel
+
+                try:
+                    ok, said = probe_channel()
+                except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+                    import sys
+
+                    print(f"[settings] 通道探针异常: {exc!r}", file=sys.stderr, flush=True)
+                    ok, said = False, "测试时出了意外错误，请重试；反复出现请联系管理员。"
+                self.done.emit(ok, said)
+
+        self._cad_test_btn.setEnabled(False)
+        self._hint.setText("正在测试转换……转换器第一次运行可能要点掉许可协议窗口。")
+        worker = _Probe(self)
+        worker.done.connect(self._on_cad_probe)
+        worker.finished.connect(self._clear_cad_worker)
+        self._cad_worker = worker
+        worker.start()
+
+    def _on_cad_probe(self, ok: bool, said: str) -> None:
+        self._cad_test_btn.setEnabled(True)
+        self._hint.setText(said if ok else f"没打通：{said}")
+        self._refresh_cad()
+
+    def _clear_cad_worker(self) -> None:
+        self._cad_worker = None
+
+    def wait_cad_probe(self, timeout_ms: int = 300000) -> None:
+        """等测试跑完并把结果送进界面（离屏测试用）。"""
+        from PySide6.QtWidgets import QApplication
+
+        if self._cad_worker is not None:
+            self._cad_worker.wait(timeout_ms)
+        app = QApplication.instance()
+        if app is not None:
+            for _ in range(3):
+                app.processEvents()
 
     # ------------------------------------------------------------ 高级
 

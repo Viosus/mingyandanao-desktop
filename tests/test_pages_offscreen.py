@@ -93,7 +93,7 @@ def test_settings_page_only_has_adjustable_groups() -> None:
     from activity.settings_activity import _SECTIONS, SettingsActivity
 
     assert [k for k, _ in _SECTIONS] == [
-        "appearance", "sources", "account", "model", "advanced"]
+        "appearance", "sources", "account", "model", "cad", "advanced"]   # cad：2026-09-08 通道设置
 
     page = SettingsActivity()
     page.refresh()

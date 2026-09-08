@@ -124,14 +124,17 @@ class AboutActivity(PageActivity):
     @staticmethod
     def _cad_rows() -> list[tuple[str, str]]:
         from bll.config import load_dwg_config
+        from bll.dwg.service import channel_status
 
         cfg = load_dwg_config()
         channel = str(cfg.get("channel") or "oda")
-        oda_path = str(cfg.get("oda_converter_path") or "")
-        if not oda_path or oda_path.startswith("TODO"):
-            oda_state = "未配置（读写 DWG 需要它；装机指引见 docs 目录）"
+        # 2026-09-08：状态按通道真实解析（含自动查找），不再只看 yaml 里填没填
+        st = channel_status()
+        if st.get("ok"):
+            src = {"配置": "按配置", "自动找到": "自动找到"}.get(st.get("source") or "", "")
+            oda_state = f"{st.get('exe') or st.get('label')}　（已就绪{'，' + src if src else ''}）"
         else:
-            oda_state = f"{oda_path}　（{'已就绪' if Path(oda_path).is_file() else '路径不存在，请检查'}）"
+            oda_state = f"未就绪：{st.get('why') or '未配置'}（到设置页「CAD 通道」处理）"
         com_cfg = cfg.get("com") or {}
         return [
             ("当前通道", {"oda": "ODA 转换器（无需装 CAD）",

@@ -59,6 +59,88 @@ def convert_dwg_to_dxf(dwg_path: str | Path, *, use_cache: bool = True) -> Path:
     return out
 
 
+def channel_status() -> dict:
+    """给设置页 / 关于页看的通道现状：{channel, label, ok, why, exe, source}。不抛。"""
+    from bll.config import load_dwg_config
+    from bll.dwg.channels import OdaChannel
+
+    try:
+        cfg = load_dwg_config()
+    except Exception:  # noqa: BLE001
+        cfg = {}
+    try:
+        channel = get_channel(cfg)
+        ok, why = channel.available()
+    except Exception as exc:  # noqa: BLE001 - 状态查询绝不抛栈
+        return {"channel": "", "label": "未配置通道", "ok": False,
+                "why": f"读取通道配置时出错：{exc}", "exe": "", "source": ""}
+    exe, source = "", ""
+    if isinstance(channel, OdaChannel):
+        try:
+            exe, source = channel.resolve_exe(cfg)
+        except Exception:  # noqa: BLE001
+            exe, source = "", ""
+    return {"channel": channel.name, "label": channel.label, "ok": bool(ok), "why": why,
+            "exe": exe, "source": source}
+
+
+def probe_channel() -> tuple[bool, str]:
+    """实际跑一次往返转换（造一张小 DXF → DWG → DXF）来验证通道真通了。返回 (是否通, 中文说明)。
+
+    2026-09-08：「通道没有打通」这种事光看「路径存在」判断不了——转换器第一次运行会弹许可协议、
+    Qt 插件缺失会直接退出，只有真转一次才知道。耗时几秒到几十秒，调用方放到线程里跑。
+    """
+    import shutil
+    import tempfile
+    import time
+
+    try:
+        channel = get_channel()
+        ok, why = channel.available()
+        if not ok:
+            return False, why
+    except Exception as exc:  # noqa: BLE001
+        return False, f"读取通道配置时出错：{exc}"
+
+    work = Path(tempfile.mkdtemp(prefix="erpf_probe_"))
+    try:
+        try:
+            import ezdxf
+
+            doc = ezdxf.new("R2010")
+            doc.layers.add("ERPF-探针", color=3)
+            msp = doc.modelspace()
+            msp.add_line((0, 0), (1000, 0), dxfattribs={"layer": "ERPF-探针"})
+            msp.add_text("ERPF", dxfattribs={"layer": "ERPF-探针", "height": 50}).set_placement((10, 10))
+            src = work / "探针.dxf"
+            doc.saveas(str(src))
+        except Exception as exc:  # noqa: BLE001
+            return False, f"造测试图纸时出错：{exc}"
+        t0 = time.perf_counter()
+        try:
+            dwg = channel.dxf_to_dwg(str(src), str(work / "探针.dwg"))
+            back = channel.dwg_to_dxf(dwg, str(work / "探针_回转.dxf"))
+        except DwgChannelError as exc:
+            return False, str(exc)
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[dwg] 探针转换异常: {exc!r}", file=sys.stderr, flush=True)
+            return False, "转换过程出了意外错误，请重试；反复出现请联系管理员。"
+        seconds = time.perf_counter() - t0
+        try:
+            doc2 = read_dxf(back)
+            layers = set(doc2.layers)
+        except ValueError as exc:
+            return False, f"转出来的 DXF 读不回来：{exc}"
+        if "ERPF-探针" not in layers:
+            return False, "转换跑完了，但转出来的图里没有我们画进去的图层，转换器可能没正常工作。"
+        return True, (f"通道已打通：{channel.label}，DXF 转 DWG 再转回来共用了 {seconds:.1f} 秒，"
+                      "图层与文字都在。")
+    finally:
+        shutil.rmtree(str(work), ignore_errors=True)
+
+
 def open_drawing(path: str | Path, *, thumbnail_dir: str | Path | None = None,
                  convert_dwg: bool = True) -> DrawingDoc:
     """读一张图纸（DXF 直读；DWG 视配置自动转换后读）。

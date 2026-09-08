@@ -65,21 +65,20 @@ C:\Program Files\ODA\ODAFileConverter <版本号>\ODAFileConverter.exe
 where /r "C:\Program Files" ODAFileConverter.exe
 ```
 
-### 5. 填进配置
+### 5. 让程序认到它（2026-09-08 起不用改 yaml）
 
-打开程序目录下的 `config\dwg.yaml`（如果这个文件还不存在，
-把同目录的 `dwg.example.yaml` 复制一份，改名成 `dwg.yaml`），用记事本编辑：
+装到默认位置（`C:\Program Files\ODA\…`）程序启动时会**自动找到**；打开「设置」页的
+**「CAD 通道」**组，状态一行会写「可用：ODA 转换器通道（自动找到的）」。
 
-```yaml
-channel: oda
-oda_converter_path: "C:\\Program Files\\ODA\\ODAFileConverter 25.12\\ODAFileConverter.exe"
-dxf_version: "ACAD2018"
-```
+没自动认出来（装在别处、或者装的是绿色版）就在同一组里点**「选择转换器…」**指到
+`ODAFileConverter.exe`，或者把转换器整个目录放进数据盘的 `tools\` 下再点「自动查找」。
+选好会存进数据盘的 `config\dwg.yaml`，重装程序也不丢。
 
-注意：
-- 路径里的反斜杠要写成**两个**（`\\`），或者整条路径改用正斜杠 `/` 也行；
-- 路径要用双引号包起来；
-- 保存时编码选 **UTF-8**。
+最后一定点一次**「测试转换」**：它会造一张小图 DXF 转 DWG 再转回来，真跑一遍才算打通。
+第一次跑会弹转换器的许可协议窗口（见第 3 步），点掉即可。
+
+> 手工改 yaml 仍然可以（数据盘 `config\dwg.yaml`，键 `oda_converter_path`，路径用正斜杠 `/`
+> 或双反斜杠，双引号包起来，UTF-8 保存），但没必要。
 
 ---
 

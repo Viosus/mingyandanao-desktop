@@ -775,7 +775,11 @@ class FormatActivity(PageActivity):
         if self._drawing_worker is not None:
             self._h_hint.setText("上一张图还在读，等它出来再开下一张。")
             return
-        self._h_hint.setText(f"正在读 {Path(path).name}……大图要一两秒。")
+        if Path(path).suffix.lower() == ".dwg":
+            self._h_hint.setText(f"正在读 {Path(path).name}……DWG 第一次要先经转换器转成 DXF，"
+                                 "大图可能要半分钟（转过一次后有缓存）。")
+        else:
+            self._h_hint.setText(f"正在读 {Path(path).name}……大图要一两秒。")
         self._drawing_worker = _DrawingWorker(path, self)
         self._drawing_worker.done.connect(self._on_drawing_read)
         self._drawing_worker.finished.connect(self._clear_drawing_worker)

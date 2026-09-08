@@ -35,6 +35,54 @@ from bll.dwg.channels import (                                 # noqa: E402
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_auto_find(monkeypatch):
+    """2026-09-08 起通道会自动找转换器；开发机（出差包）旁边就有一份，会把「没配路径」的用例
+    全变成可用。这里统一关掉，自动查找在下面单独测。"""
+    monkeypatch.setattr(channels, "_search_roots", lambda: [])
+
+
+# ---------- 自动查找转换器（2026-09-08「通道没有打通」） ----------
+
+def _fake_oda(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    exe = root / "ODAFileConverter.exe"
+    exe.write_bytes(b"MZ fake")
+    return exe
+
+
+def test_find_oda_converter_prefers_newest_version_dir(tmp_path, monkeypatch):
+    oda = tmp_path / "ODA"
+    _fake_oda(oda / "ODAFileConverter 25.12.0")
+    newest = _fake_oda(oda / "ODAFileConverter 27.1.0")
+    monkeypatch.setattr(channels, "_search_roots", lambda: [oda])
+    assert channels.find_oda_converter() == str(newest)
+
+
+def test_find_oda_converter_direct_dir_and_nothing(tmp_path, monkeypatch):
+    exe = _fake_oda(tmp_path / "tools" / "ODAFileConverter")
+    monkeypatch.setattr(channels, "_search_roots", lambda: [tmp_path / "tools"])
+    assert channels.find_oda_converter() == str(exe)
+    monkeypatch.setattr(channels, "_search_roots", lambda: [tmp_path / "nothing"])
+    assert channels.find_oda_converter() == ""
+
+
+def test_oda_channel_uses_auto_found_converter_when_config_blank(tmp_path, monkeypatch):
+    exe = _fake_oda(tmp_path / "ODA" / "ODAFileConverter 27.1.0")
+    monkeypatch.setattr(channels, "_search_roots", lambda: [tmp_path / "ODA"])
+    ch = OdaChannel({"oda_converter_path": "TODO(plant)"})
+    assert ch.available() == (True, "")
+    assert ch.resolve_exe() == (str(exe), "自动找到")
+    # 配置填了且文件在 → 配置优先
+    ch2 = OdaChannel({"oda_converter_path": str(_fake_oda(tmp_path / "mine"))})
+    assert ch2.resolve_exe()[1] == "配置"
+    # 关掉自动查找就回到「没填路径」
+    ch3 = OdaChannel({"oda_converter_path": "TODO(plant)", "oda_auto_find": False})
+    ok, why = ch3.available()
+    assert ok is False and "oda_converter_path" in why
+    assert_human_chinese(why)
+
+
 # ---------- 公共断言：给用户看的话必须是中文人话（铁律 5、6） ----------
 
 _TECH_TOKENS = ("Traceback", "Exception", "Error:", "errno", "0x", "subprocess", "COM_ERROR")
