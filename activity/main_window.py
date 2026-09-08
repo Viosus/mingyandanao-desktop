@@ -165,6 +165,9 @@ class MainWindow(QMainWindow):
             # 页面 → 壳层的反向通道（页面之间不互相持有引用）
             page.navigate.connect(self._on_page_navigate)
             page.stage_changed.connect(self._on_stage_changed)
+            # 壳层 → 页面：「当前单」由接单页的检索栏决定，其他页（格式页存料单）经壳层问它
+            if hasattr(page, "context_provider"):
+                page.context_provider = self.order_context
             # 表格右键的「问 AI」（用户反馈第 7 条）：填进输入框，不自动发送
             page.ask_ai.connect(self._ask_ai)
 
@@ -284,6 +287,13 @@ class MainWindow(QMainWindow):
             said = page.on_enter(params)
             return said if isinstance(said, str) and said else fallback
         return fallback
+
+    def order_context(self) -> dict:
+        """接单页当前锁定的单：{order_id, order_no, doc_no, customer, project}。
+        格式页「存为本单料单」、「从本单文件里选」靠它——页面之间不互相引用，经壳层转一手。"""
+        orders = self._pages.get("orders")
+        getter = getattr(orders, "current_order_context", None)
+        return dict(getter() or {}) if callable(getter) else {}
 
     def _page_key_of(self, widget) -> str:
         for key, page in self._pages.items():

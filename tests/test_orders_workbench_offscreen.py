@@ -112,9 +112,10 @@ def test_import_button_offers_two_sources(monkeypatch, tmp_path):
 def test_delete_buttons_and_filter_layout_exist(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
     texts = [b.text() for b in page.findChildren(QPushButton)]
-    for want in ("新建单号", "删除单号", "删除文件", "删除选中任务单", "填单据号",
-                 "改单据类型", "同步到云端", "打开所在订单文件夹"):
+    for want in ("新建单号", "删除单号", "删除文件", "填单据号",
+                 "改单据类型", "同步到云端", "打开所在订单文件夹", "打开订单文件夹"):
         assert want in texts, want
+    assert "删除选中任务单" not in texts                  # 2026-09-08：任务单操作栏从订单页签摘掉
     assert "打开所在文件夹" not in texts                    # 2026-09-07 第 9 条：改成订单文件夹
     assert texts.count("归到单号") == 1                     # 沟通页签下线后只剩文件页签那颗
     # 检索栏字段可伸缩（不再固定宽度 → 窄窗口不遮挡）
@@ -148,14 +149,14 @@ def test_order_no_field_exact_match_defines_current_order(monkeypatch, tmp_path)
     page, _ = _page(monkeypatch, tmp_path)
     assert page.select_order("JX-1") and page.current_order_id() is not None
     assert page.current_order_no() == "JX-1" and page.current_customer() == "山东冠鲁玻璃"
-    assert page._table.rowCount() == 0 and "移动" in page._hint.text()  # noqa: SLF001 - 没有任务单挂在这一单
+    assert page._table.rowCount() == 0 and "任务单" in page._hint.text()  # noqa: SLF001 - 没有任务单挂在这一单
     assert page._del_order_btn.isEnabled()                   # noqa: SLF001
 
     page._f_order_no.setText("JX-")                          # noqa: SLF001 - 半截：包含匹配、不算当前单
     page.refresh()
     assert page.current_order_id() is None and not page._del_order_btn.isEnabled()  # noqa: SLF001
     assert not page.select_order("没有的单号")
-    assert page._table.rowCount() == 0 and "清除" in page._hint.text()    # noqa: SLF001
+    assert page._table.rowCount() == 0 and "清除" in page._hint.text()    # noqa: SLF001 - 没命中任何订单时指路「清除」
     assert page.select_order("")
     assert page._table.rowCount() == 3                      # noqa: SLF001
 
@@ -264,7 +265,7 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
     assert no.startswith(order_no_rule()["prefix"]) and page.current_order_id() is not None
     assert page._f_order_no.text() == no                     # noqa: SLF001 - 新建的号填进了单号框
     page.refresh()
-    assert page._table.rowCount() == 0 and "移动" in page._hint.text()  # noqa: SLF001
+    assert page._table.rowCount() == 0 and "任务单" in page._hint.text()  # noqa: SLF001
 
     # 锁着单号导入 → 文件挂在单号下
     dxf = tmp_path / "立面图.dxf"

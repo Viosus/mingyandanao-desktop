@@ -174,6 +174,36 @@ def test_menu_selection_uses_the_row_cache() -> None:
     assert menu.selected_rows() == rows
 
 
+def test_copy_cell_and_rows() -> None:
+    """2026-09-08 用户：「单号要能复制……所有订单里的信息都要能复制，包括日期」。
+    一行选中时 Ctrl+C 复制当前格；多行时整行按制表符拼；空格如实说没内容。"""
+    from PySide6.QtWidgets import QApplication, QTableWidget, QTableWidgetItem
+
+    from ui.widgets.table_menu import install_row_menu
+
+    _app = QApplication.instance() or QApplication([])
+    table = QTableWidget(2, 3)
+    for r, values in enumerate((("JX-1", "S26001", "2026-09-01"), ("JX-2", "", "2026-09-02"))):
+        for c, v in enumerate(values):
+            table.setItem(r, c, QTableWidgetItem(v))
+    said = []
+    rows = [{"contract_no": "JX-1"}, {"contract_no": "JX-2"}]
+    menu = install_row_menu(table, kind="order", label="订单",
+                            row_getter=lambda i: rows[i] if 0 <= i < 2 else None,
+                            on_result=said.append)
+    table.selectRow(0)
+    table.setCurrentCell(0, 2)
+    menu.copy_selection()
+    assert QApplication.clipboard().text() == "2026-09-01" and "已复制" in said[-1]
+
+    table.selectAll()
+    menu.copy_selection()
+    assert QApplication.clipboard().text() == "JX-1\tS26001\t2026-09-01\nJX-2\t\t2026-09-02"
+
+    menu.copy_text("")
+    assert "空的" in said[-1]
+
+
 def test_default_question_uses_only_real_fields() -> None:
     """兜底问句只用行里真有的字段，一个字都不猜（铁律 3）。"""
     from ui.widgets.table_menu import _default_question
@@ -190,7 +220,8 @@ def test_menu_items_are_plain_chinese() -> None:
     for marker in ("▶", "◀", "→", "★", "✓", "✗"):
         assert marker not in src, f"菜单里出现了图形记号 {marker}"
     # 2026-09-07 用户第 9 条：「打开所在文件夹」改为「打开所在订单文件夹」（客户/项目/单号 那一层）
-    for item in ("打开所属文件", "打开所在订单文件夹", "全选", "从列表中删除", "问 AI"):
+    for item in ("打开所属文件", "打开所在订单文件夹", "全选", "从列表中删除", "问 AI",
+                 "复制这一格", "复制整行"):
         assert item in src, f"少了菜单项「{item}」"
 
 

@@ -1,0 +1,176 @@
+"""格式页闭环：人工核对完的识别表 → 本单料单（落到单号文件夹 + 入库 + 上云）。
+
+背景（2026-09-08 用户：「AI 识别不仅要做图纸的，也要做料单的。有些料单是手写的。格式界面的
+操作逻辑要修改」）：此前格式页识别完只能「导出 Excel 到导出目录」，产物与订单没有关系——
+料单识别出来了、核对完了，接单页里这一单还是没有料单，核对页也跑不起来。本模块把这一步接上：
+
+1. 勾选的行（有 issue 的行 scan_table 闸门恒不勾）写成一份带「序号 / 玻璃编号 / …」表头的
+   xlsx，**直接落在这一单的归档文件夹**（客户/项目/单号 那一层，与图纸、截图待在一起）；
+2. 同一批行组装成 MaterialList 存进 material_lists / material_lines（走 stores.save_material_list，
+   与导入 xls 料单入的是同一张表、同一粒度），文件登记为 material_list 档案挂在本单名下；
+3. 归档路径回填、上云（尽力，失败不拦）、变更日志记一笔；
+4. 原始识别件（照片 / 扫描件）若已登记在库，review_status 置 done——格式阶段的完成判定看的就是它。
+
+口径：
+- **数字全部来自核对表**：识别结果先过七类硬约束自检，再由人逐格改、勾选，最后点这一颗按钮
+  才落库——这是铁律 1/2 要求的确定性闸门 + 人工确认，模型的原始输出从不直接入库。
+- 没有当前单不落库（料单必须有归属；铁律 3：不编一个单号）。
+- 返回 (路径, 中文说明)，失败路径为空串，不抛（铁律 6）。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+from bll.parsers.scan_table import COLUMNS, ScanTable
+from schemas.order import MaterialLine, MaterialList, MaterialSheet
+
+#: 落盘表头：序号列在前（xls_material 认料单要看到「序号」与「玻璃编号」），其余同识别表
+SHEET_COLUMNS = (("seq", "序号"), *COLUMNS)
+
+
+def _num(text: str) -> float | None:
+    s = str(text or "").strip().replace(",", "")
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _int(text: str) -> int | None:
+    v = _num(text)
+    if v is None:
+        return None
+    return int(round(v))
+
+
+def scan_to_material_list(table: ScanTable, *, source_file: str = "") -> tuple[MaterialList, int]:
+    """勾选的行 → MaterialList。返回 (料单, 跳过的未勾选行数)。空串留 None，不编数。"""
+    ml = MaterialList(source_file=source_file)
+    sheet = MaterialSheet(sheet_name="识别核对后")
+    skipped = 0
+    seq = 0
+    for r in table.detail_rows:
+        if not r.selected:
+            skipped += 1
+            continue
+        seq += 1
+        sheet.lines.append(MaterialLine(
+            seq=seq,
+            glass_no=str(r.get("glass_no") or "").strip(),
+            product_config=str(r.get("product_config") or "").strip(),
+            width_mm=_num(r.get("width_mm")),
+            height_mm=_num(r.get("height_mm")),
+            qty=_int(r.get("qty")),
+            piece_area_m2=_num(r.get("piece_area_m2")),
+            total_area_m2=_num(r.get("total_area_m2")),
+            remark=str(r.get("remark") or "").strip(),
+        ))
+    if sheet.lines:
+        ml.sheets.append(sheet)
+    return ml, skipped
+
+
+def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
+                                order_id: int, source_path: str = "") -> tuple[str, str]:
+    """核对完的识别表存为本单料单：xlsx 落单号文件夹 + 入库 + 上云。"""
+    from bll.exports import _write_tables
+    from bll.sources.importer import archive_dir_for
+    from bll.store import stores
+
+    if not order_id:
+        return "", "还没有锁定单号：先在接单页检索栏里填上单号（或单据号），再回来存为本单料单。"
+    row = conn.execute("SELECT contract_no, customer, project_name FROM orders WHERE id = ?",
+                       (int(order_id),)).fetchone()
+    if row is None:
+        return "", "这个单号在库里找不到了，请回接单页重新选一单。"
+    customer = str(row["customer"] or "")
+    project = str(row["project_name"] or "")
+    order_no = str(row["contract_no"] or "")
+
+    ml, skipped = scan_to_material_list(table, source_file=source_path)
+    if not ml.sheets:
+        return "", "没有勾选任何行，没什么可存的。先逐格核对并勾选要入库的行。"
+    lines = ml.sheets[0].lines
+
+    folder = archive_dir_for(customer, project, order_no)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return "", f"单号文件夹建不出来：{exc}"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    src_name = Path(source_path).stem if source_path else "识别"
+    out = folder / f"料单_{src_name}_核对后_{stamp}.xlsx"
+    items = []
+    for ln in lines:
+        items.append({
+            "seq": ln.seq,
+            "glass_no": ln.glass_no,
+            "product_config": ln.product_config,
+            "width_mm": "" if ln.width_mm is None else ln.width_mm,
+            "height_mm": "" if ln.height_mm is None else ln.height_mm,
+            "qty": "" if ln.qty is None else ln.qty,
+            "piece_area_m2": "" if ln.piece_area_m2 is None else ln.piece_area_m2,
+            "total_area_m2": "" if ln.total_area_m2 is None else ln.total_area_m2,
+            "remark": ln.remark,
+        })
+    try:
+        written = _write_tables([("识别核对后", SHEET_COLUMNS, items)], out)
+    except OSError as exc:
+        return "", f"料单写不进单号文件夹：{exc}"
+
+    fid = stores.register_file(conn, src_path=written, kind="material_xlsx",
+                               order_id=int(order_id), archive_path=str(written),
+                               parse_status="parsed")
+    try:
+        stat = written.stat()
+        conn.execute(
+            "UPDATE files SET doc_kind = 'material_list', customer = ?, mtime = ?, size_bytes = ?"
+            " WHERE id = ?", (customer, stat.st_mtime, stat.st_size, fid))
+    except OSError:
+        conn.execute("UPDATE files SET doc_kind = 'material_list', customer = ? WHERE id = ?",
+                     (customer, fid))
+    stores.save_material_list(conn, ml, order_id=int(order_id), file_id=fid)
+    _mark_source_reviewed(conn, source_path, int(order_id))
+    try:
+        from bll.store import changelog
+
+        changelog.record(conn, action="import_file", entity_kind="file", entity_id=fid,
+                         order_id=int(order_id), new=written.name,
+                         note=f"格式页识别核对后存为料单，{len(lines)} 行", commit=False)
+    except Exception:  # noqa: BLE001 - 日志写失败不拦
+        pass
+    conn.commit()
+    try:
+        from bll.store import blobs
+
+        blobs.upload_file(conn, fid)
+    except Exception as exc:  # noqa: BLE001 - 上云是锦上添花，失败可重传
+        import sys
+
+        print(f"[to_order] 料单 {fid} 上云失败（已入库）: {exc!r}", file=sys.stderr, flush=True)
+
+    said = (f"已存为单号「{order_no or '未提供'}」的料单：{written.name}，共 {len(lines)} 行，"
+            f"放在单号文件夹里并已入库")
+    if skipped:
+        said += f"（另有 {skipped} 行没勾选、没入库——有问题的行核对完才能勾）"
+    said += "。下一步到核对页跑一遍核对。"
+    return str(written), said
+
+
+def _mark_source_reviewed(conn: sqlite3.Connection, source_path: str, order_id: int) -> None:
+    """原始识别件若已登记，标 review_status=done 并挂到本单（格式阶段的完成判定看它）。"""
+    if not source_path:
+        return
+    src = str(source_path)
+    try:
+        conn.execute(
+            "UPDATE files SET review_status = 'done',"
+            " order_id = COALESCE(order_id, ?) WHERE src_path = ? OR archive_path = ?",
+            (order_id, src, src))
+    except sqlite3.Error:
+        pass

@@ -45,7 +45,21 @@ class PageActivity(QWidget):
         super().__init__(parent)
         mark_page_key(self, self.page_key)
         set_theme_key(self, self.theme_key)
+        #: 壳层注入的「当前单」提供者（页面之间不互相持有引用）：格式页要知道识别出来的料单
+        #: 归哪一单，就问它；没注入（离屏测试、单页跑）时返回空 dict。
+        self.context_provider = None
         self._build()
+
+    def order_context(self) -> dict:
+        """当前单：{order_id, order_no, doc_no, customer, project}。没锁定单号时各键为空。"""
+        provider = getattr(self, "context_provider", None)
+        if provider is None:
+            return {}
+        try:
+            ctx = provider()
+        except Exception:  # noqa: BLE001 - 上下文拿不到不该让页面崩
+            return {}
+        return dict(ctx or {})
 
     def _build(self) -> None:
         """占位实现：页标题 + 说明。子类覆盖此方法搭真实界面。"""

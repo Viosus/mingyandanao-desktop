@@ -105,6 +105,8 @@ class OrdersActivity(PageActivity):
         head.addStretch()
         self._stats = QLabel("")
         self._stats.setProperty("class", "infoText")
+        # 页眉上的单号 / 单据号 / 客户名要能划选复制（2026-09-08 用户）
+        self._stats.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         head.addWidget(self._stats)
         self._import_btn = QPushButton("导入资料")
         set_btn_role(self._import_btn, "primary")
@@ -207,6 +209,11 @@ class OrdersActivity(PageActivity):
         for c in range(6):
             bar.setColumnStretch(c, 1)
         layout.addLayout(bar)
+        # 拖入上传的常显提示（2026-09-08 用户「拖入上传功能没找到」）
+        self._drop_hint = QLabel(self._DROP_HINT_IDLE)
+        self._drop_hint.setProperty("class", "infoText")
+        self._drop_hint.setWordWrap(True)
+        layout.addWidget(self._drop_hint)
 
         # 补全器：客户名册 / 单号名册（refresh 时更新）
         self._customer_completer = QCompleter([])
@@ -251,18 +258,57 @@ class OrdersActivity(PageActivity):
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
         wire_button_cursors(self)
-        # 拖入上传（2026-09-07 用户第 4 条）：把文件拖到接单页任何位置 = 导入资料，归到当前客户 / 单号
+        # 拖入上传（2026-09-07 用户第 4 条）：把文件拖到接单页任何位置 = 导入资料，归到当前客户 / 单号。
+        # 2026-09-08 用户「拖入上传功能没找到」：此前只有页面本体接拖放，拖到表格上没反应、拖到输入框里
+        # 变成贴文字，页面上也没有任何提示——现在全部子控件的文件拖放都交给本页处理，并常显一行提示。
         self.setAcceptDrops(True)
+        for w in self.findChildren(QWidget):
+            w.setAcceptDrops(True)
+            w.installEventFilter(self)
         #: 本会话里用外部程序打开过的文件 id：下次刷新时检查有没有改过、改了就回传云端（第 3 条）
         self._opened_file_ids: set[int] = set()
 
     # ------------------------------------------------------------ 拖放
 
+    _DROP_HINT_IDLE = "拖入上传：把料单、图纸、合同、聊天截图拖到本页任意位置即导入，归到检索栏锁定的客户 / 单号名下。"
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        from PySide6.QtCore import QEvent
+
+        et = event.type()
+        if et in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
+            if event.mimeData().hasUrls():
+                event.acceptProposedAction()
+                self._set_drop_hint(True)
+                return True
+        elif et == QEvent.Type.DragLeave:
+            self._set_drop_hint(False)
+        elif et == QEvent.Type.Drop and event.mimeData().hasUrls():
+            self.dropEvent(event)
+            return True
+        return super().eventFilter(obj, event)
+
+    def _set_drop_hint(self, active: bool) -> None:
+        hint = getattr(self, "_drop_hint", None)
+        if hint is None:
+            return
+        if not active:
+            hint.setText(self._DROP_HINT_IDLE)
+            return
+        owner = self.current_order_no() or self.current_customer()
+        hint.setText(f"松开鼠标即导入到「{owner}」名下。" if owner
+                     else "松开鼠标即导入（检索栏没锁定客户或单号，先只登记，之后可在「图纸与合同」里归到单号）。")
+
     def dragEnterEvent(self, event) -> None:  # noqa: N802
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
+            self._set_drop_hint(True)
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802
+        self._set_drop_hint(False)
 
     def dropEvent(self, event) -> None:  # noqa: N802
+        self._set_drop_hint(False)
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
         if not paths:
             return
@@ -323,19 +369,21 @@ class OrdersActivity(PageActivity):
         col.setContentsMargins(0, 8, 0, 0)
         col.setSpacing(8)
 
-        split = QSplitter(Qt.Orientation.Vertical)
-        split.setChildrenCollapsible(False)
-
-        # ---- 上：订单主表 ----
+        # ---- 订单主表独占页签（2026-09-08 用户：「数据列表太小了，把下面任务单的操作键和操作栏删掉，
+        # 只需要知道里面有没有任务单」）。任务单表与它的按钮不再挂进页面（控件仍建着：右键移动 / 删除、
+        # 双击定位到页、AI 关键词定位这些既有能力与测试靠它）；有没有任务单看「任务单数」列，
+        # 任务单 PDF 本身在「图纸与合同」页签和单号云文件夹里，与其他文件待在一起。
         orders_box = QWidget()
         ocol = QVBoxLayout(orders_box)
         ocol.setContentsMargins(0, 0, 0, 0)
         ocol.setSpacing(4)
         obar = QHBoxLayout()
         self._orders_note = QLabel("")
+        self._orders_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._orders_note.setProperty("class", "infoText")
         obar.addWidget(self._orders_note, stretch=1)
         self._ledger_note = QLabel("")
+        self._ledger_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._ledger_note.setProperty("class", "infoText")
         obar.addWidget(self._ledger_note)
         ocol.addLayout(obar)
@@ -373,10 +421,11 @@ class OrdersActivity(PageActivity):
         obtn.addWidget(self._open_order_folder_btn)
         obtn.addStretch()
         ocol.addLayout(obtn)
-        split.addWidget(orders_box)
+        col.addWidget(orders_box, stretch=1)
 
-        # ---- 下：任务单明细（原台账表） ----
+        # ---- 任务单明细表：建而不挂（见上） ----
         sheets_box = QWidget()
+        self._sheets_box = sheets_box
         scol = QVBoxLayout(sheets_box)
         scol.setContentsMargins(0, 0, 0, 0)
         scol.setSpacing(4)
@@ -399,10 +448,6 @@ class OrdersActivity(PageActivity):
         self._table.horizontalHeader().setStretchLastSection(True)
         mark_table(self._table)
         scol.addWidget(self._table, stretch=1)
-        split.addWidget(sheets_box)
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 2)
-        col.addWidget(split, stretch=1)
 
         # 右键菜单（用户反馈第 7 条）。「移动」在这一页尤其要紧：实测 380 张任务单
         # 来自 77 个不同客户，而库里只有 1 个订单，365 张需要人工归属。
@@ -959,23 +1004,23 @@ class OrdersActivity(PageActivity):
         self._table.resizeColumnsToContents()
         active = filters.describe()
         self._ledger_note.setText(self._selection_text())
-        if rows:
+        n_orders = len(self._order_rows)
+        if rows or (n_orders and total):
+            # 订单为主（2026-09-08）：底栏说订单与任务单的对应，不再引导去操作任务单表
             self._bar.clear()
+            with_sheets = len({r.get("order_id") for r in rows if r.get("order_id") is not None})
             if active:
                 self._hint.setText(
-                    f"按 {active} 筛选出 {len(rows)} 张任务单（库里共 {total} 张）。")
+                    f"按 {active} 筛选出 {n_orders} 个订单；任务单筛选出 {len(rows)} 张"
+                    f"（{with_sheets} 个订单已有任务单；任务单 PDF 在「图纸与合同」页签和单号文件夹里）。")
             else:
-                self._hint.setText(f"共 {len(rows)} 张任务单。")
-        elif active:
+                self._hint.setText(
+                    f"共 {n_orders} 个订单、{len(rows)} 张任务单（{with_sheets} 个订单已有任务单；"
+                    "任务单 PDF 在「图纸与合同」页签和单号文件夹里）。")
+        elif active and not n_orders:
             # 库里有单、只是筛选条件没命中：给「清除」指路，别用导入提示
             self._bar.clear()
-            if self.current_order_id() is not None:
-                self._hint.setText(
-                    f"按 {active} 没有找到任务单。把任务单右键「移动」到这个单号，"
-                    f"或清掉单号框看全部（库里共 {total} 张）。")
-            else:
-                self._hint.setText(
-                    f"按 {active} 没有找到任务单。点「清除」恢复全部（库里共 {total} 张）。")
+            self._hint.setText(f"按 {active} 没有找到订单。点「清除」恢复全部。")
         elif self._order_rows:
             # 有订单、没任务单（共库后 ERP 镜像来的订单本来就没有任务单）：不说「库里没单据」，
             # 但提示条仍指向「导入资料」——没有料单 / 任务单就没法核对与报价
@@ -1098,6 +1143,19 @@ class OrdersActivity(PageActivity):
         if oid is None:
             return ""
         return getattr(self, "_order_contract", {}).get(oid) or self._f_order_no.text().strip()
+
+    def current_order_context(self) -> dict:
+        """给其他页用的「当前单」（经壳层 MainWindow.order_context 转交，页面之间不互相引用）。"""
+        oid = self.current_order_id()
+        row = next((o for o in self._order_rows if o.get("id") is not None and int(o["id"]) == oid), {}) \
+            if oid is not None else {}
+        return {
+            "order_id": oid,
+            "order_no": self.current_order_no(),
+            "doc_no": str(row.get("doc_no") or ""),
+            "customer": self.current_customer(),
+            "project": str(row.get("project_name") or ""),
+        }
 
     def current_customer(self) -> str:
         """客户框精确命中 → 标准名；否则有当前单 → 那一单的客户；否则空（半截文字不算）。"""

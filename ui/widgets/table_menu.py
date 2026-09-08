@@ -63,6 +63,52 @@ class RowMenu(QObject):
         table.customContextMenuRequested.connect(self._show)
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
+        # 复制（2026-09-08 用户：「单号要能复制……所有订单里的信息，除了几个数字外都要能复制，
+        # 包括日期」）：表格默认 Ctrl+C 什么都不做，这里接管——一行选中时复制点中的那一格，
+        # 多行选中时整行按制表符拼接；右键菜单也有「复制这一格 / 复制整行」。
+        table.installEventFilter(self)
+
+    # ---------------------------------------------------------------- 复制
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QKeySequence
+
+        if obj is self._table and event.type() == QEvent.Type.KeyPress \
+                and event.matches(QKeySequence.StandardKey.Copy):
+            self.copy_selection()
+            return True
+        return super().eventFilter(obj, event)
+
+    def cell_text(self, row: int, col: int) -> str:
+        item = self._table.item(row, col)
+        return (item.text() if item is not None else "").strip()
+
+    def row_text(self, row: int) -> str:
+        return "\t".join(self.cell_text(row, c) for c in range(self._table.columnCount())
+                         if not self._table.isColumnHidden(c))
+
+    def copy_text(self, text: str, what: str = "") -> None:
+        from PySide6.QtWidgets import QApplication
+
+        if not text:
+            self._say("这一格是空的，没有可复制的内容。")
+            return
+        QApplication.clipboard().setText(text)
+        shown = text if len(text) <= 40 else text[:40] + "…"
+        self._say(f"已复制{what}：{shown}")
+
+    def copy_selection(self) -> None:
+        """Ctrl+C：一行选中时复制当前格；多行选中时复制整行（每行一行、格间制表符）。"""
+        rows = sorted({i.row() for i in self._table.selectedIndexes()})
+        if not rows:
+            return
+        if len(rows) == 1:
+            cur = self._table.currentIndex()
+            col = cur.column() if cur.isValid() and cur.row() == rows[0] else 0
+            self.copy_text(self.cell_text(rows[0], col))
+            return
+        self.copy_text("\n".join(self.row_text(r) for r in rows), f"{len(rows)} 行")
 
     # ---------------------------------------------------------------- 选中行
 
@@ -84,6 +130,20 @@ class RowMenu(QObject):
         rows = self.selected_rows()
 
         menu = QMenu(self._table)
+        # 复制两项放最前：单号 / 单据号 / 客户名 / 日期……随手复制到微信、ERP 里去
+        cell = self.cell_text(index.row(), index.column()) if index.isValid() else ""
+        shown = cell if len(cell) <= 24 else cell[:24] + "…"
+        act_copy = menu.addAction(f"复制「{shown}」" if cell else "复制这一格",
+                                  lambda: self.copy_text(cell))
+        act_copy.setEnabled(bool(cell))
+        sel_rows = sorted({i.row() for i in self._table.selectedIndexes()})
+        act_copy_row = menu.addAction(
+            f"复制整行（{len(sel_rows)} 行）" if len(sel_rows) > 1 else "复制整行",
+            lambda: self.copy_text("\n".join(self.row_text(r) for r in sel_rows),
+                                   f"{len(sel_rows)} 行" if len(sel_rows) > 1 else "整行"))
+        act_copy_row.setEnabled(bool(sel_rows))
+        act_copy_row.setToolTip("按表头顺序、格与格之间用制表符隔开，贴进 Excel 会自动分列")
+        menu.addSeparator()
         self._add_file_actions(menu, rows)
         menu.addSeparator()
 

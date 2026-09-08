@@ -105,12 +105,61 @@ def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
     return table
 
 
+#: 能直接喂视觉模型的图片后缀
+IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".webp"})
+#: 扫描件 PDF 渲染成图的分辨率（dpi）。A4 在 200dpi 是 1654×2339，再经 2560 上限缩放后细节够用
+_PDF_RENDER_DPI = 200
+
+
 def read_image_bytes(path: str | Path) -> tuple[bytes, str]:
-    """读图片字节。中文路径必须走字节读取（铁律 7），返回 (字节, 错误说明)。"""
+    """读一份要识别的料单：图片直接读字节；扫描件 PDF 取第一页成图（2026-09-08：料单也常是扫描件）。
+
+    中文路径必须走字节读取（铁律 7），返回 (字节, 错误说明)。
+    """
     p = Path(str(path))
     if not p.is_file():
         return b"", f"找不到文件:{p}"
+    suffix = p.suffix.lower()
+    if suffix == ".pdf":
+        return pdf_first_page_image(p)
+    if suffix not in IMAGE_SUFFIXES:
+        return b"", (f"{p.suffix} 不是图片或扫描件。手写 / 拍照 / 扫描的料单请给图片或 PDF；"
+                     "Excel 料单在接单页「导入资料」直接入库，不用识别。")
     try:
         return p.read_bytes(), ""
     except OSError as exc:
         return b"", f"读不了这个文件:{exc}"
+
+
+def pdf_first_page_image(path: str | Path) -> tuple[bytes, str]:
+    """扫描件 PDF 的第一页 → PNG 字节。
+
+    先取 PDF 里内嵌的整页 JPEG（扫描仪出的 PDF 就是一页一张 JPEG，零转码），取不到再用
+    pdfplumber（底层 pdfium）渲染。多页料单只识别第一页，其余页如实在说明里提醒。
+    """
+    p = Path(str(path))
+    try:
+        from bll.parsers.pdf_scan import extract_jpeg_from_pdf
+
+        data = extract_jpeg_from_pdf(p)
+    except Exception:  # noqa: BLE001 - 取不到就走渲染
+        data = None
+    if data:
+        return data, ""
+    try:
+        import io
+
+        import pdfplumber
+
+        with pdfplumber.open(str(p)) as pdf:
+            if not pdf.pages:
+                return b"", "这份 PDF 没有页面。"
+            image = pdf.pages[0].to_image(resolution=_PDF_RENDER_DPI).original
+            buf = io.BytesIO()
+            image.convert("RGB").save(buf, format="PNG")
+            return buf.getvalue(), ""
+    except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+        import sys
+
+        print(f"[scan_material] PDF 渲染失败 {p}: {exc!r}", file=sys.stderr, flush=True)
+        return b"", "这份 PDF 打不开或渲染不了，请另存为图片再识别。"
