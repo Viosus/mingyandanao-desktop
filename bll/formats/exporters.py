@@ -176,3 +176,23 @@ def export_underlay_dxf(image_path: str | Path, *,
     if path:
         _register(conn, path)
     return path, said
+
+
+def export_sketch_dxf(image_path: str | Path, *,
+                      conn: sqlite3.Connection | None = None,
+                      out_path: str | Path | None = None) -> tuple[str, str]:
+    """手画图自动描线成 DXF 参考稿（2026-09-08 用户「不用百分百准确」；见 bll/dwg/sketch_vector.py）。
+
+    与 export_underlay_dxf 同一口径：返回 (路径, 中文说明)，不抛；OpenCV 没装就如实说并指向打底出口。
+    DXF 版本跟 config/dwg.yaml 的 dxf_version 走，与 CAD 通道转出的图一致。
+    """
+    from bll.config import load_dwg_config
+    from bll.dwg.sketch_vector import sketch_to_dxf
+    from bll.exports import export_root
+
+    out = Path(out_path) if out_path else export_root() / f"手画图自动描线_{_stamp()}.dxf"
+    version = str((load_dwg_config() or {}).get("dxf_version") or "ACAD2018")
+    path, said, _stats = sketch_to_dxf(image_path, out, dxf_version=version)
+    if path:
+        _register(conn, path)
+    return path, said

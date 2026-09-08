@@ -338,6 +338,15 @@ class FormatActivity(PageActivity):
         self._underlay_btn.setEnabled(False)
         self._underlay_btn.clicked.connect(self._export_underlay)
         bar.addWidget(self._underlay_btn)
+        # 2026-09-08 用户「当然不用百分百准确」：在打底旁边加自动描线出口（OpenCV 抽直线段，参考稿）
+        self._sketch_btn = QPushButton("手画图自动描线转 DXF")
+        set_btn_role(self._sketch_btn, "ghost")
+        self._sketch_btn.setToolTip(
+            "把手绘草图的线条自动抽成 DXF 直线段（图层「自动描线」），同一份 DXF 里附原图底图层。"
+            "这是参考稿：不定比例、圆弧不抽、会有错线，在 CAD 里对着底图改")
+        self._sketch_btn.setEnabled(False)
+        self._sketch_btn.clicked.connect(self._export_sketch)
+        bar.addWidget(self._sketch_btn)
         bar.addStretch()
         # 主出口：存为本单料单（落单号文件夹 + 入库 + 上云）；四条导出是副出口
         self._save_btn = QPushButton("存为本单料单")
@@ -422,6 +431,7 @@ class FormatActivity(PageActivity):
             return
         self._source_path = path
         self._underlay_btn.setEnabled(Path(path).suffix.lower() != ".pdf")
+        self._sketch_btn.setEnabled(Path(path).suffix.lower() != ".pdf")
         self._photo.clear()
         if Path(path).suffix.lower() != ".pdf":
             pix = QPixmap(str(path))
@@ -637,6 +647,27 @@ class FormatActivity(PageActivity):
             if conn is not None:
                 conn.close()
         self._hint.setText(said)
+
+    def _export_sketch(self) -> None:
+        """手画图自动描线成 DXF 参考稿（与 _export_underlay 同口径：不抛，结果写提示条）。"""
+        from bll.formats.exporters import export_sketch_dxf
+        from bll.store import db
+
+        src = self._source_path
+        if not src:
+            return
+        try:
+            conn = db.connect()
+        except OSError:
+            conn = None
+        try:
+            path, said = export_sketch_dxf(src, conn=conn)
+        finally:
+            if conn is not None:
+                conn.close()
+        self._hint.setText(said)
+        if path:
+            self.notify_stage_changed()
 
     # ------------------------------------------------------------ 读图纠错页签
 
