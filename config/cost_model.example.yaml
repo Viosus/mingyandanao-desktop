@@ -1,0 +1,52 @@
+# 全自动算价的价表（成本模型的"数字"部分）。复制为 config/cost_model.yaml 按现场填。
+# **真文件含本厂内部成本价，是敏感数据：不进 git、不进安装包（config/*.yaml 已被 .gitignore 兜底）。**
+#
+# 定位（2026-09-08）：这份文件只是**导入用的种子**。真正生效的价表存在云库（RDS）price_rules 的
+# 「成本模型（自动算价）」价目表里——报价页点「导入成本模型价表」把这里的每一格写成一条规则，
+# 各机共享、可在报价页逐条改。公式系数与档位边界不在这，在 config/pricing.yaml 的 cost_model 段。
+#
+# 结构：cells 是一张扁平的"价格格子"列表。每格 = charge（哪种费用）+ 匹配键 + amount + unit。
+# 档位约定与价格表一致：*_min 是**开区间**下限（6<L）、*_max 是**闭区间**上限（L≤9）；
+# 长度 L = 长边（米），宽度 W = 短边（米）；length_mm/height 档用毫米。缺哪个键就不按它筛。
+#
+# charge 一览（unit 只是标注，成本模型按 charge 决定怎么用）：
+#   raw_glass    原片到岸价 元/吨      键：glass(白玻/超白)、thickness_mm          unit: per_ton
+#   coating      镀膜费 元/㎡          键：coat(单银/双银)、thickness_min/max、length_min/max_mm   unit: per_m2
+#   pvb          PVB 胶片 元/㎡/层     键：length_min/max_m                         unit: per_layer_m2
+#   sgp          SGP 胶片 元/㎡        键：origin(国产/进口)、film_mm、length_min/max_m、width_min/max_m
+#   insulate     中空 元/㎡            键：spacer_mm、length_min/max_m
+#   homogenize   均质 元/mm/㎡         键：length_min/max_m                         unit: per_mm_m2
+#   fire         防火 元/㎡            键：thickness_mm、length_min/max_m
+#   bend         弯钢 元/mm/㎡         键：direction(正弯/反弯)、glass(白玻/超白/镀膜)、length_min/max_m
+#
+# 下面每种各给一格示范，数字都是占位符 TODO(plant)——照《产品报价说明》与原片报价把整张表填全。
+
+version: "TODO(plant)"          # 价表年份/版本，导入后记在价目表名与备注里
+
+cells:
+  # 原片到岸价（元/吨），按玻璃类型 × 厚度。吨/㎡ 由厚度自动折算，不用填
+  - {charge: raw_glass, glass: 白玻, thickness_mm: 8,  amount: "TODO(plant)", unit: per_ton}
+  - {charge: raw_glass, glass: 超白, thickness_mm: 8,  amount: "TODO(plant)", unit: per_ton}
+
+  # 镀膜费（元/㎡），按 单银/双银 × 厚度档 × 长边档（毫米）
+  - {charge: coating, coat: 单银, thickness_min: 8, thickness_max: 12, length_max_mm: 3660, amount: "TODO(plant)", unit: per_m2}
+  - {charge: coating, coat: 双银, thickness_min: 8, thickness_max: 12, length_max_mm: 3660, amount: "TODO(plant)", unit: per_m2}
+
+  # PVB 胶片（元/㎡/层），按长边档（米）
+  - {charge: pvb, length_max_m: 8, amount: "TODO(plant)", unit: per_layer_m2}
+  - {charge: pvb, length_min_m: 8, amount: "TODO(plant)", unit: per_layer_m2}
+
+  # SGP 胶片（元/㎡），按 国产/进口 × 胶片厚 × 长边档 × 短边档
+  - {charge: sgp, origin: 国产, film_mm: 1.52, length_max_m: 6, width_max_m: 2.44, amount: "TODO(plant)", unit: per_m2}
+
+  # 中空（元/㎡），按间隔条 × 长边档
+  - {charge: insulate, spacer_mm: 12, length_max_m: 6, amount: "TODO(plant)", unit: per_m2}
+
+  # 均质（元/mm/㎡），按长边档；金额 × 玻璃厚度
+  - {charge: homogenize, length_max_m: 4, amount: "TODO(plant)", unit: per_mm_m2}
+
+  # 防火（元/㎡），按厚度 × 长边档
+  - {charge: fire, thickness_mm: 12, length_max_m: 4, amount: "TODO(plant)", unit: per_m2}
+
+  # 弯钢（元/mm/㎡），按 正弯/反弯 × 玻璃类型 × 长边档；金额 × 玻璃厚度
+  - {charge: bend, direction: 正弯, glass: 白玻, length_max_m: 6, amount: "TODO(plant)", unit: per_mm_m2}

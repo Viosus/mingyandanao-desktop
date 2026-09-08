@@ -172,6 +172,15 @@ def load_pricing_config() -> dict:
     return _load_yaml("pricing")
 
 
+def load_cost_model_config() -> dict:
+    """全自动算价的价表**种子**（config/cost_model.yaml，含本厂成本价，不进 git）。
+
+    只在「导入成本模型价表」时读一次；真正生效的价表在云库 price_rules 的「成本模型」价目表里
+    （2026-09-08，见 config/cost_model.example.yaml 头部）。公式系数在 load_pricing_config 的 cost_model 段。
+    """
+    return _load_yaml("cost_model")
+
+
 def load_paths_config() -> dict:
     """可由界面修改的路径（导出目录、skill 目录）。见 config/paths.example.yaml。"""
     return _load_yaml("paths")

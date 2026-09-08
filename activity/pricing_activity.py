@@ -93,6 +93,12 @@ class PricingActivity(PageActivity):
                                  "很多单只有带价料单、没有合同价档）")
         from_material.clicked.connect(self._seed_from_material_list)
         head.addWidget(from_material)
+        cost_model = QPushButton("导入成本模型价表")
+        set_btn_role(cost_model, "ghost")
+        cost_model.setToolTip("把 config/cost_model.yaml 的价表（原片元/吨、胶片、中空、镀膜、均质、防火、"
+                              "弯钢）导入云库「成本模型」价目表；价目表对不上的配置按它自动算价。重复导入=整表刷新")
+        cost_model.clicked.connect(self._seed_cost_model)
+        head.addWidget(cost_model)
         new_book = QPushButton("新建空表")
         set_btn_role(new_book, "ghost")
         new_book.clicked.connect(self._new_book)
@@ -745,6 +751,27 @@ class PricingActivity(PageActivity):
             return
         try:
             book_id, said = seed_book_from_material_list(conn, self._order_id)
+            if book_id is not None:
+                self._book_id = book_id
+            self._reload_books(conn)
+        finally:
+            conn.close()
+        self._hint.setText(said)
+        if book_id is not None:
+            self.refresh()
+
+    def _seed_cost_model(self) -> None:
+        """把 config/cost_model.yaml 的价表导入云库「成本模型」价目表（全自动算价的数字来源）。"""
+        from bll.pricing.engine import seed_cost_model_book
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            book_id, said = seed_cost_model_book(conn)
             if book_id is not None:
                 self._book_id = book_id
             self._reload_books(conn)

@@ -25,6 +25,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from bll.config import load_pricing_config
+from bll.pricing.cost_model import COST_BOOK_NAME, auto_unit_price, is_cost_cell, load_cost_cells
 
 #: 加价规则的算法。数据驱动——加新算法要同时改这里与 config 的说明。
 RULE_KINDS = (
@@ -202,9 +203,11 @@ def pick_price_book(conn: sqlite3.Connection, *, customer_id: int | None = None,
         if row is not None:
             return dict(row)
 
+    # 成本模型价目表不是拿来直接报价的表（它没有 price_items，只有价表格子），
+    # 挑通用表时跳过它——否则它会因为最新建而盖住真正的通用价目表（2026-09-08）
     row = conn.execute(
-        "SELECT * FROM price_books WHERE enabled = 1 AND customer_id IS NULL"
-        " ORDER BY id DESC LIMIT 1").fetchone()
+        "SELECT * FROM price_books WHERE enabled = 1 AND customer_id IS NULL AND name <> ?"
+        " ORDER BY id DESC LIMIT 1", (COST_BOOK_NAME,)).fetchone()
     return dict(row) if row else None
 
 
@@ -214,9 +217,12 @@ def _items(conn: sqlite3.Connection, book_id: int) -> list[dict]:
 
 
 def _rules(conn: sqlite3.Connection, book_id: int) -> list[dict]:
-    return [dict(r) for r in conn.execute(
+    rows = [dict(r) for r in conn.execute(
         "SELECT * FROM price_rules WHERE price_book_id = ? AND enabled = 1"
         " ORDER BY seq, id", (book_id,))]
+    # 成本模型的价表格子（condition_json 带 charge）只由 cost_model 消费，不进逐行加价循环——
+    # 否则把「原片 1300 元/吨」当成一条 per_ton 加价套到每行上（2026-09-08）
+    return [r for r in rows if not is_cost_cell(r)]
 
 
 # ---------------------------------------------------------------- 匹配
@@ -377,6 +383,22 @@ def _rule_applies(rule: dict, line: dict) -> bool:
     if cond.get("area_max_m2") is not None:
         if area is None or area > float(cond["area_max_m2"]):
             return False
+
+    # 尺寸档（2026-09-08 随成本模型一起加）：长边 / 短边按米分档，开下限闭上限，
+    # 与价格表写法「6<L≤9」一致；缺哪端就不按它筛。没有宽高的行对不上带尺寸档的规则。
+    if any(k in cond for k in ("length_min_m", "length_max_m", "width_min_m", "width_max_m")):
+        try:
+            w, h = float(line.get("width_mm")), float(line.get("height_mm"))
+        except (TypeError, ValueError):
+            return False
+        length_m, width_m = max(w, h) / 1000.0, min(w, h) / 1000.0
+        for value, lo_key, hi_key in ((length_m, "length_min_m", "length_max_m"),
+                                      (width_m, "width_min_m", "width_max_m")):
+            lo, hi = cond.get(lo_key), cond.get(hi_key)
+            if lo is not None and not value > float(lo) + 1e-9:
+                return False
+            if hi is not None and not value <= float(hi) + 1e-9:
+                return False
     return True
 
 
@@ -478,7 +500,19 @@ def quote_for_order(conn: sqlite3.Connection, order_id: int, *,
         " FROM material_lines ml WHERE ml.material_list_id = ?"
         " ORDER BY ml.id", (material_list_id,))]
 
-    if book is None:
+    # 成本模型（2026-09-08 全自动算价）：公式系数在 pricing.yaml，价表格子在云库「成本模型」价目表。
+    # 只在 enabled 且价表已导入时参与——价目表里明确写的价永远优先，它只兜底对不上的行。
+    cfg = _cfg()
+    cost_params = cfg.get("cost_model") if isinstance(cfg.get("cost_model"), dict) else None
+    cost_cells: list[dict] | None = None
+    if cost_params and cost_params.get("enabled", True):
+        cost_cells = load_cost_cells(conn) or None
+
+    if book is None and cost_cells:
+        # 没有普通价目表但成本模型能用：全部行走自动算价（items/rules 为空，逐行进兜底）
+        book = {"id": None, "name": COST_BOOK_NAME}
+        items, rules = [], []
+    elif book is None:
         # 没有可用价目表：每行都如实标算不出，不是报 0 元。
         # **料单本身的事实照样填上**（宽高数量）——算不出价不代表这行没数据，
         # 全写「未提供」会让人以为料单也缺（2026-08-28 截图实见）。
@@ -491,14 +525,14 @@ def quote_for_order(conn: sqlite3.Connection, order_id: int, *,
                 qty=int(row.get("qty") or 0) or None,
                 material_line_id=row.get("id"),
                 needs_input=True,
-                reason="还没有可用的价目表，先到报价页建一张"))
+                reason="还没有可用的价目表，也没导入成本模型价表，先到报价页建一张或导入价表"))
         return quote
-
-    items = _items(conn, int(book["id"]))
-    rules = _rules(conn, int(book["id"]))
+    else:
+        items = _items(conn, int(book["id"]))
+        rules = _rules(conn, int(book["id"]))
 
     for row in lines:
-        quote.lines.append(_quote_one(row, items, rules, book))
+        quote.lines.append(_quote_one(row, items, rules, book, cost_cells, cost_params))
 
     # 整单级的一口价（fixed 且条件为空的规则只加一次，不逐行加）
     for rule in rules:
@@ -523,7 +557,8 @@ def _has_condition(rule: dict) -> bool:
 
 
 def _quote_one(row: dict, items: list[dict], rules: list[dict],
-               book: dict) -> QuoteLine:
+               book: dict, cost_cells: list[dict] | None = None,
+               cost_params: dict | None = None) -> QuoteLine:
     line = QuoteLine(
         glass_no=str(row.get("glass_no") or ""),
         product_config=str(row.get("product_config") or ""),
@@ -546,14 +581,26 @@ def _quote_one(row: dict, items: list[dict], rules: list[dict],
         return line
 
     item, why = match_price_item(items, row)
+    auto_unit: float | None = None
     if item is None:
-        line.needs_input = True
-        line.reason = why
-        return line
+        # 价目表对不上 → 成本模型自动算价（2026-09-08 用户「做全自动算价」）。
+        # 明确写在价目表里的价永远优先；成本模型只在对不上时兜底。它也算不出就把两边的原因都带上，不猜。
+        if cost_cells is not None and cost_params:
+            auto_unit, auto_steps, auto_why = auto_unit_price(row, cost_cells, cost_params)
+            if auto_unit is None:
+                line.needs_input = True
+                line.reason = f"{why}；成本模型也算不出：{auto_why}"
+                return line
+            for st in auto_steps:
+                line.trace.append(TraceStep(st.label, st.detail, source=st.source, value=st.value))
+        else:
+            line.needs_input = True
+            line.reason = why
+            return line
 
-    # 最小计费面积
+    # 最小计费面积（只有价目表行才有这一档；成本模型没有）
     charge_piece = piece_area
-    min_charge = item.get("min_charge_m2")
+    min_charge = item.get("min_charge_m2") if item is not None else None
     if min_charge is not None and charge_piece < float(min_charge):
         line.trace.append(TraceStep(
             "最小计费面积",
@@ -569,12 +616,17 @@ def _quote_one(row: dict, items: list[dict], rules: list[dict],
         f"{_num(round(charge_piece, 4))} ㎡/片 × {qty} 片 = {_num(charge_area)} ㎡",
         source=f"material_lines#{row.get('id')}", value=charge_area))
 
-    unit_price = item.get("unit_price")
-    if unit_price is None:
-        line.needs_input = True
-        line.reason = f"价目表第 {item['id']} 行没有填单价"
-        return line
-    unit_price = float(unit_price)
+    if item is not None:
+        unit_price = item.get("unit_price")
+        if unit_price is None:
+            line.needs_input = True
+            line.reason = f"价目表第 {item['id']} 行没有填单价"
+            return line
+        unit_price = float(unit_price)
+        base_source = f"price_items#{item['id']}（{book.get('name') or '价目表'}）"
+    else:
+        unit_price = float(auto_unit)
+        base_source = f"成本模型自动算价（{COST_BOOK_NAME}）"
     line.base_unit_price = unit_price
 
     base = _round_amount(unit_price * charge_area)
@@ -582,8 +634,7 @@ def _quote_one(row: dict, items: list[dict], rules: list[dict],
     line.trace.append(TraceStep(
         "基价",
         f"{_num(unit_price)} 元/㎡ × {_num(charge_area)} ㎡ = {_num(base)} 元",
-        source=f"price_items#{item['id']}（{book.get('name') or '价目表'}）",
-        value=base))
+        source=base_source, value=base))
 
     extra_total = 0.0
     for rule in rules:
@@ -798,4 +849,92 @@ def seed_book_from_material_list(conn: sqlite3.Connection, order_id: int, *,
     if skipped:
         said += f" 有 {skipped} 行缺配置或单价，没有搬。"
     said += " 厚度档、尺寸档与加价规则料单上没有，需要的话请自行补。"
+    return book_id, said
+
+
+def _cost_cell_name(cell: dict) -> str:
+    """一格价表在报价页规则列表里的可读名字：charge + 键 + 档位。"""
+    parts = [str(cell.get("charge") or "")]
+    for key in ("glass", "coat", "origin", "direction"):
+        if cell.get(key):
+            parts.append(str(cell[key]))
+    for key, unit in (("thickness_mm", "mm"), ("film_mm", "mm胶片"), ("spacer_mm", "A")):
+        if cell.get(key) is not None:
+            parts.append(f"{cell[key]}{unit}")
+    if cell.get("thickness_min") is not None or cell.get("thickness_max") is not None:
+        parts.append(f"厚{cell.get('thickness_min', '')}~{cell.get('thickness_max', '')}mm")
+    for lo_key, hi_key, unit in (("length_min_m", "length_max_m", "米"),
+                                 ("length_min_mm", "length_max_mm", "mm"),
+                                 ("width_min_m", "width_max_m", "米宽")):
+        lo, hi = cell.get(lo_key), cell.get(hi_key)
+        if lo is not None or hi is not None:
+            parts.append(f"{'' if lo is None else str(lo) + '<'}L≤{hi}{unit}" if hi is not None
+                         else f"L>{lo}{unit}")
+    return " ".join(p for p in parts if p)[:80]
+
+
+def seed_cost_model_book(conn: sqlite3.Connection, seed: dict | None = None
+                         ) -> tuple[int | None, str]:
+    """把 config/cost_model.yaml 的价表种子写进云库「成本模型（自动算价）」价目表（每格一条规则）。
+
+    2026-09-08 用户「做全自动算价」+「检查报价规则是否在 RDS 正确储存」：价表数字不放 config
+    而放云库，各机共享、报价页可逐条改、与其他价目表同一处审。这里是唯一的写入口（人在报价页
+    点「导入成本模型价表」触发，AI 工具够不着）。**重复导入 = 整表刷新**：价表按年换版，旧格子
+    留着会跟新数字混在一起——先清该表旧格子再写新的；别的价目表一格不动。
+    占位符 / 空金额的格子不导（铁律 3：TODO 不是 0）。
+    """
+    from bll.config import load_cost_model_config
+
+    seed = seed if seed is not None else (load_cost_model_config() or {})
+    cells = [c for c in (seed.get("cells") or []) if isinstance(c, dict)]
+    version = str(seed.get("version") or "").strip()
+    if not cells or not version or version.startswith("TODO"):
+        return None, ("config/cost_model.yaml 还是占位符或没有价表格子，没有可导入的——"
+                      "照 cost_model.example.yaml 把 version 与 cells 填全再导。")
+
+    good: list[tuple[dict, float]] = []
+    skipped = 0
+    for c in cells:
+        charge = str(c.get("charge") or "").strip()
+        try:
+            amount = float(c.get("amount"))
+        except (TypeError, ValueError):
+            amount = None
+        if not charge or amount is None:
+            skipped += 1
+            continue
+        good.append((c, amount))
+    if not good:
+        return None, "价表里没有一格有效数字（amount 都是占位符或空），没有导入。"
+
+    note = f"全自动算价价表（{version}），由 config/cost_model.yaml 导入"
+    row = conn.execute("SELECT id FROM price_books WHERE name = ? ORDER BY id DESC LIMIT 1",
+                       (COST_BOOK_NAME,)).fetchone()
+    if row is None:
+        cur = conn.execute(
+            "INSERT INTO price_books(name, customer_id, enabled, valid_from, note) VALUES(?,NULL,1,?,?)",
+            (COST_BOOK_NAME, version, note))
+        book_id = int(cur.lastrowid)
+        created = True
+    else:
+        book_id = int(row["id"])
+        created = False
+        conn.execute("UPDATE price_books SET valid_from = ?, note = ?, enabled = 1 WHERE id = ?",
+                     (version, note, book_id))
+        conn.execute("DELETE FROM price_rules WHERE price_book_id = ?", (book_id,))
+
+    for seq, (c, amount) in enumerate(good, 1):
+        cond = {k: v for k, v in c.items() if k not in ("amount", "unit")}
+        conn.execute(
+            "INSERT INTO price_rules(price_book_id, name, kind, amount, condition_json, enabled, seq, note)"
+            " VALUES(?,?,?,?,?,1,?,?)",
+            (book_id, _cost_cell_name(c), str(c.get("unit") or "per_m2"), amount,
+             json.dumps(cond, ensure_ascii=False), seq, f"成本模型 {version}"))
+    conn.commit()
+
+    said = (f"已{'建出' if created else '刷新'}价目表「{COST_BOOK_NAME}」（{version}），"
+            f"写入 {len(good)} 格价表。")
+    if skipped:
+        said += f" 有 {skipped} 格金额是占位符或空，没有导入。"
+    said += " 之后价目表对不上的配置会按它自动算价，每一步在报价页可展开核对。"
     return book_id, said

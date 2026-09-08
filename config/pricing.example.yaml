@@ -36,3 +36,30 @@ rule_kinds:
 
 # 报价单里价格字段的可见性沿用全局口径，这里不另设开关：
 # 提料分单等下车间视图恒不含价格；带价版另需账号有看价权限（can_see_price）。
+
+# ---------------------------------------------------------------- 全自动算价（成本模型）
+# 2026-09-08 用户拍板「做全自动算价」。来源：samples/2026年价格表.pdf（产品报价说明）与
+# samples/Copy of 报价.xlsx（成本模型）。口径：价目表里对不上的配置，按成本模型逐层算出
+# 元/㎡ 基价——单片价 = 原片(元/吨) × 吨/㎡ ÷ 取材率 ÷ 破损率 ÷ 利润系数，再加胶片、中空、
+# 镀膜、均质、防火、弯钢等加工费。每一步留痕；任何一项查不到价表就整行标「算不出」，绝不猜。
+#
+# **这里只放公式系数与档位边界（规则参数，铁律 4）。真正的价表数字（原片元/吨、各加工费）
+# 是价格数据，不在这——它们由 config/cost_model.yaml 导入到云库 price_rules 的「成本模型」
+# 价目表里（报价页「导入成本模型价表」），与其他价目表同一处存、同一处审。**
+cost_model:
+  enabled: true                  # 关掉后价目表对不上就只报「算不出」，不走成本模型
+  density_t_per_m3: 2.5          # 玻璃密度 t/m³ → 吨/㎡ = 密度 × 厚度(mm) / 1000（样例 8mm=0.02）
+  breakage_rate: 0.97            # 破损率系数：÷0.97
+  yield_rate_default: 0.85       # 取材率缺省（料单没给时用）
+  yield_rate_min: 0.80           # 取材率低于 80% 按 80% 计（PDF 注 2）
+  yield_rate_max: 0.90           # 高于 90% 按 90% 计
+  coating_markup_divisor: 0.7    # 镀膜费报价 = 表价 ÷ 0.7（PDF 第 15/16 页注；运费另计，不在此）
+  max_width_mm: 3300             # 宽度超过 3300 价格另议 → 算不出（不猜）
+  max_length_mm: 13000           # 长度超过 13 米价格另议 → 算不出
+  # 利润系数（÷系数），按厚度档 × 长边档（PDF 第 4 页；5/6mm 按 xlsx 用 0.7）。没命中的档 = 另议。
+  profit:
+    - {thickness_min: 5,  thickness_max: 19, length_max_mm: 6000,  factor: 0.70}
+    - {thickness_min: 12, thickness_max: 12, length_min_mm: 6000,  length_max_mm: 10000, factor: 0.60}
+    - {thickness_min: 15, thickness_max: 19, length_min_mm: 6000,  length_max_mm: 10000, factor: 0.65}
+    - {thickness_min: 12, thickness_max: 12, length_min_mm: 10000, length_max_mm: 13000, factor: 0.55}
+    - {thickness_min: 15, thickness_max: 19, length_min_mm: 10000, length_max_mm: 13000, factor: 0.60}

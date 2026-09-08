@@ -103,8 +103,10 @@ def test_prompt_carries_skills(conn, tmp_path, monkeypatch) -> None:
     prompt, fell_back = build_system_prompt(conn, "check", "normal")
     assert "负色号是关闭层" in prompt
     assert "【本厂的规矩" in prompt
-    # 硬规矩无条件在（提示词被覆盖也删不掉的那三条）
+    # 硬规矩无条件在（提示词被覆盖也删不掉的那四条）
     assert "绝不编数" in prompt
+    # 2026-09-08 第四条：说「没有记录」之前必须先按关键词检索各库（不许不查就漏掉已记录的信息）
+    assert "检索无果才能说没有" in prompt and "不许不查就说" in prompt
 
 
 def test_maintenance_prompt_gets_the_whole_book(conn) -> None:
