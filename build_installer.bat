@@ -14,6 +14,11 @@ echo  明之言ERPF系统 安装包构建
 echo ============================================================
 echo.
 echo [1/2] 先用 PyInstaller 打程序包 ...
+rem 先把哨兵删掉再构建（2026-09-08 加）。下面第 31 行原本只问「dist\ERPF\ERPF.exe 在不在」，
+rem 那回答的是「有没有一个 exe」，不是「这一轮有没有产出 exe」——上一轮留下的旧产物同样能
+rem 让它通过，于是兜底不触发，链子带着**上一版的程序包**一路走到 ISCC，打出一个内容是旧版、
+rem 版本号却是新版的安装包。删了哨兵，语义才回到它本来的意思。
+if exist "%~dp0dist\ERPF\ERPF.exe" del /q "%~dp0dist\ERPF\ERPF.exe"
 call "%~dp0build_windows.bat"
 set "BUILD_RC=%ERRORLEVEL%"
 
@@ -113,6 +118,20 @@ rem ── 发布到网页取包目录（config/paths.yaml 的 release_dir，没
 echo.
 echo [3/3] 发布到网页取包目录 ...
 ".venv\Scripts\python.exe" "tools\publish_release.py"
+rem 发布脚本会在「包里可能夹带没提交的改动」时拒发并返回 1（2026-09-08 加的闸门）。
+rem 这里必须接住它：不接的话本脚本照样打印「完成」、返回 0，等于把拒发悄悄吞掉，
+rem 而「失败却报成功」正是这条链上最难查的一类问题。
+if errorlevel 1 (
+  echo.
+  echo ============================================================
+  echo  【没有发布】安装包已经打好了，但发布这一步被拦下了，原因见上面几行。
+  echo  处理：把未提交的改动提交或还原，重新构建一次再发；
+  echo        确实要强行发布就手动跑：
+  echo            ".venv\Scripts\python.exe" "tools\publish_release.py" --allow-dirty
+  echo ============================================================
+  pause
+  exit /b 1
+)
 
 echo.
 echo ============================================================

@@ -120,3 +120,104 @@ def test_contract_template_is_shipped_and_packed() -> None:
     """合同 Word 模板进 git、进安装包：仓库里有文件，spec 里有通配符。"""
     assert (ROOT / "templates" / "工程玻璃定作加工合同.docx").is_file()
     assert "templates/*.docx" in _spec_text()
+
+
+# ---------------------------------------------------------------- 只发该发的（2026-09-08）
+
+ISS = ROOT / "installer" / "erpf.iss"
+DOCS = ROOT / "docs"
+
+#: 客户机器上该有的文档；其余 docs/*.md 一律是内部资料，不打包
+CUSTOMER_DOCS = ("使用手册.md", "装机与部署.md", "CAD通道装机指引.md")
+#: 明确不许进安装包的内部文档
+INTERNAL_DOCS = ("发版与运维.md", "锦绣前程综合管理系统_结构说明.md", "工厂考察答案_修改需求映射.md")
+
+
+def _iss_code_lines() -> str:
+    """erpf.iss 的非注释行（注释里会引用反例写法，不能算命中）。"""
+    return "\n".join(line for line in ISS.read_text(encoding="utf-8-sig").splitlines()
+                     if not line.lstrip().startswith(";"))
+
+
+def test_engineering_notes_are_not_packed() -> None:
+    """CLAUDE.md / CONVENTIONS.md 不进安装包。
+
+    那是工程口径（库账号、共库名、授权范围、财务数据外发的拍板留档、成本模型内部口径），
+    装到厂里机器上没有任何用途，纯增暴露面；运行时也从来没有按路径读过它们。
+    """
+    code = _spec_code_lines()
+    for name in ("CLAUDE.md", "CONVENTIONS.md"):
+        assert f'("{name}"' not in code, f"{name} 不该打进安装包"
+
+
+def test_installer_lists_docs_explicitly() -> None:
+    """安装脚本不许再用 `docs\\*.md` 通配——那会把内部文档一起发给客户。"""
+    code = _iss_code_lines()
+    assert r"..\docs\*.md" not in code, (
+        "不能用 docs\\*.md 通配打包：docs 下混着发版运维、共库结构等内部资料"
+    )
+    for name in CUSTOMER_DOCS:
+        assert name in code, f"安装包里少了该给客户的文档：{name}"
+    for name in INTERNAL_DOCS:
+        assert name not in code, f"内部文档不该进安装包：{name}"
+
+
+def test_customer_docs_all_exist() -> None:
+    """显式列出来的三份文档必须真在仓库里（列错名字会让 ISCC 编译失败）。"""
+    for name in CUSTOMER_DOCS:
+        assert (DOCS / name).is_file(), f"erpf.iss 列了 docs/{name}，但仓库里没有这个文件"
+
+
+def test_shipped_install_guide_has_no_internal_infrastructure() -> None:
+    """发给客户的装机文档里不许出现发版服务器与私有配置目录。
+
+    2026-09-08：这几节已拆到 docs/发版与运维.md（不打包）。这条锁住它们别再漂回来。
+    """
+    text = (DOCS / "装机与部署.md").read_text(encoding="utf-8")
+    for token in ("106.15.230.133", "/opt/erpf/private", "annot_deploy_key",
+                  "erpf_app", "glassauth", "jxqchrm2026"):
+        assert token not in text, f"装机文档里出现了只该内部看的信息：{token}"
+
+
+def test_release_ops_doc_exists_and_is_internal() -> None:
+    """内部运维文档在仓库里、且自己写明不随安装包发布。"""
+    text = (DOCS / "发版与运维.md").read_text(encoding="utf-8")
+    assert "不随安装包发布" in text
+    assert "106.15.230.133" in text, "发版服务器口径应当留在这份内部文档里"
+
+
+# ---------------------------------------------------------------- 发布闸门（2026-09-08）
+
+def test_spec_writes_build_info() -> None:
+    """spec 要把 build_info.json 打进包，publish_release 靠它判断包干不干净。"""
+    code = _spec_code_lines()
+    assert '("build/build_info.json", ".")' in code
+    assert "build_info" in code
+
+
+def test_publish_refuses_when_build_info_is_missing(tmp_path, monkeypatch) -> None:
+    """闸门 fail-closed：读不到构建信息一律拒发，绝不默认放行。"""
+    from tools import publish_release
+
+    monkeypatch.setattr(publish_release, "ROOT", tmp_path)
+    ok, reasons = publish_release.check_build_is_publishable()
+    assert not ok and reasons
+    assert any("构建信息" in r or "build_info" in r for r in reasons)
+
+
+def test_publish_refuses_when_build_was_dirty(tmp_path, monkeypatch) -> None:
+    """构建那一刻树是脏的 → 拒发（包里可能夹带别人没提交的改动）。"""
+    import json
+
+    from tools import publish_release
+
+    info = tmp_path / "dist" / "ERPF" / "_internal"
+    info.mkdir(parents=True)
+    (info / "build_info.json").write_text(
+        json.dumps({"version": "9.9.9", "built_at": "2026-09-08T12:00:00",
+                    "git_head": "abc1234", "clean": False}),
+        encoding="utf-8")
+    monkeypatch.setattr(publish_release, "ROOT", tmp_path)
+    ok, reasons = publish_release.check_build_is_publishable()
+    assert not ok
+    assert any("不干净" in r for r in reasons)

@@ -90,7 +90,17 @@ Source: "..\config\prompt_chat.md";  DestDir: "{app}\_internal\config"; Flags: i
 ; 实施人员在现场要看的东西：装机文档 + 首次运行配置向导。
 ; 向导是 .py，需要现场有 Python 才跑得起来（安装包本身不带解释器）；
 ; 没有 Python 的机器按 docs\装机与部署.md 的「手工配置」小节走，三步就完事。
-Source: "..\docs\*.md";                  DestDir: "{app}\docs";  Flags: ignoreversion
+;
+; ── 文档**显式逐份列出，不许再用 `docs\*.md` 通配**（2026-09-08）──────────────
+; 通配曾把 docs 下全部五份都发到客户机器上，其中三份是内部资料：
+;   装机与部署.md 里当时还带着发版服务器 IP、/opt/erpf/private 私有配置目录、部署密钥名、
+;   下发接口的 curl 探测配方（这几节已拆去 docs\发版与运维.md，那份不打包）；
+;   锦绣前程综合管理系统_结构说明.md 是共库结构与授权范围；
+;   工厂考察答案_修改需求映射.md 是内部需求映射。
+; 新增文档时**想清楚该不该给客户**再往下面加一行；不确定就别加，放 docs\ 里不打包即可。
+Source: "..\docs\使用手册.md";           DestDir: "{app}\docs";  Flags: ignoreversion
+Source: "..\docs\装机与部署.md";         DestDir: "{app}\docs";  Flags: ignoreversion
+Source: "..\docs\CAD通道装机指引.md";    DestDir: "{app}\docs";  Flags: ignoreversion
 Source: "..\tools\first_run_setup.py";   DestDir: "{app}\tools"; Flags: ignoreversion
 
 [Icons]

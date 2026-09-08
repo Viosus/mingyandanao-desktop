@@ -112,11 +112,13 @@ class AboutActivity(PageActivity):
 
         self._fill("cad", self._cad_rows())
         self._fill("db", self._db_rows())
+        # 只列**安装包里真有**的三份（installer/erpf.iss 显式列的就是这三份）。
+        # 2026-09-08 去掉「字段名册 CONVENTIONS.md」一行：那是工程内部文档，已不再打包，
+        # 留着等于让用户去找一个装好的机器上根本不存在的文件（铁律 3）。
         self._fill("docs", [
-            ("使用手册", "docs 目录下的《使用手册》"),
+            ("使用手册", "docs/使用手册.md"),
             ("装机与部署", "docs/装机与部署.md"),
             ("CAD 通道装机", "docs/CAD通道装机指引.md"),
-            ("字段名册", "仓库根目录 CONVENTIONS.md"),
         ])
 
     # ---- 各段内容 ----

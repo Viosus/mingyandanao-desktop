@@ -21,12 +21,13 @@ ERPF 没有服务端进程，用 nginx 静态目录 + 发布时现生成的 inde
    （两个恒定名 ERPF-Setup-latest.exe / .zip 由服务器端 cp 复制出来）；
 4. 服务器上 chmod 保证 nginx（www-data）读得到。
 
-nginx 侧的 location /erpf/ 是一次性配好的（见 docs/装机与部署.md 6.0）。
+nginx 侧的 location /erpf/ 是一次性配好的（见 docs/发版与运维.md，内部文档，不随安装包发布）。
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -230,6 +231,95 @@ def _publish_web(cfg: dict, setup: Path, manifest: str, page: str,
     return 0
 
 
+def _git(*args: str) -> str:
+    # core.quotepath=false + utf-8：仓库里全是中文文件名，不指定的话拒发理由里列出来的是
+    # \350\243... 八进制转义，看不出是哪个文件挡的路（铁律 6）
+    out = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=str(ROOT),
+                         capture_output=True, text=True, encoding="utf-8",
+                         timeout=30, check=True)
+    return out.stdout.strip()
+
+
+def check_build_is_publishable() -> tuple[bool, list[str]]:
+    """能不能把这个包发给客户。返回 (放行, 中文理由清单)。
+
+    2026-09-08 加。起因：**打包读的是工作树，不是 commit**——PyInstaller 收磁盘上当前的
+    bll/ activity/，erpf.iss 的 [Files] 直接从 ..\\docs、..\\config、..\\tools 取。任何一条会话
+    没提交的改动，只要构建那一刻躺在树里就进了安装包，事后 git 历史里一点痕迹都没有。
+
+    查三条，缺一不可（少一条就有窗口能钻，三条是 erpf-32 2026-09-08 补齐的）：
+      1. `build_info.json` 里 clean 为真 —— PyInstaller 阶段那一刻树是干净的；
+      2. 当前 HEAD 与 build_info 记的一致 —— 构建之后有人提交过就拦；
+      3. 此刻 `git status --porcelain` 仍为空 —— **PyInstaller 与 ISCC 是两个阶段**，
+         中间那几分钟改的 docs / example.yaml 照样进包，而 build_info 仍写着 clean。
+
+    查不到 git 或读不到 build_info 一律**拒发**（fail-closed）：失败时默认放行的闸门
+    比没有闸门更糟，它让人以为查过了。
+    """
+    reasons: list[str] = []
+    info_path = ROOT / "dist" / "ERPF" / "_internal" / "build_info.json"
+    info: dict = {}
+    if not info_path.is_file():
+        reasons.append(f"找不到构建信息 {info_path.name}——这个包不是当前 ERPF.spec 打的，"
+                       "或者 dist 已被清掉。请重新构建一次。")
+    else:
+        try:
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            reasons.append(f"构建信息读不出来（{exc.__class__.__name__}），无法确认这个包干不干净。")
+    if info and not info.get("clean"):
+        reasons.append("构建那一刻工作树不干净：包里可能夹带了没提交的改动"
+                       f"（构建于 {info.get('built_at') or '时间未知'}）。")
+    try:
+        head_now = _git("rev-parse", "--short", "HEAD")
+        dirty_now = _git("status", "--porcelain")
+    except Exception as exc:  # noqa: BLE001 - git 不在 PATH / 不是仓库 / 超时
+        reasons.append(f"查不到 git 状态（{exc.__class__.__name__}），无法确认包与代码对得上。")
+    else:
+        head_built = str(info.get("git_head") or "")
+        if head_built and head_now != head_built:
+            reasons.append(f"构建时的提交是 {head_built}，现在已经是 {head_now}——"
+                           "构建之后又提交过，包和代码对不上了，请重新构建。")
+        if dirty_now:
+            # 把挡路的文件原样列出来（2026-09-08）：`git status --short` 会把任何未跟踪
+            # 又没被忽略的文件都算进去——临时笔记、编辑器备份、随手下载的样例都算。
+            # 只说「树不干净」，第一个撞上的人得自己猜是哪个文件，所以这里逐行打出来。
+            entries = dirty_now.splitlines()
+            shown = "；".join(e.strip() for e in entries[:20])
+            more = f"，另有 {len(entries) - 20} 处" if len(entries) > 20 else ""
+            reasons.append(f"现在工作树里还有 {len(entries)} 处未提交改动：{shown}{more}。"
+                           "（PyInstaller 与 Inno Setup 是两个阶段，中间改的文档与模板也会进包；"
+                           "临时文件也算——提交、还原或删掉它即可。）")
+    return (not reasons), reasons
+
+
+def _passes_publish_gate() -> bool:
+    """闸门判定 + 中文说明。放行返回 True；拒发时已经把理由打完了。
+
+    `--allow-dirty` 是逃生口：放行，但把问题原样打出来并追加进 dist_installer/publish.log
+    ——逃生口用过这件事本身不许无痕。
+    """
+    ok, reasons = check_build_is_publishable()
+    if ok:
+        return True
+    print("[发布] 这个包不能发给客户：")
+    for line in reasons:
+        print(f"[发布]   - {line}")
+    if "--allow-dirty" not in sys.argv:
+        print("[发布] 已停下，什么都没上传。先提交或还原改动、重新构建一次再发。")
+        print("[发布] 确实要强行发布（例如临时给人验一个包），显式加 --allow-dirty 重跑。")
+        return False
+    print("[发布] !! 已用 --allow-dirty 强行放行，上面这些问题原样带进了这次发布 !!")
+    try:
+        (ROOT / "dist_installer").mkdir(parents=True, exist_ok=True)
+        with open(ROOT / "dist_installer" / "publish.log", "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now().isoformat(timespec='seconds')}\t--allow-dirty\t"
+                    + " | ".join(reasons) + "\n")
+    except OSError as exc:      # 记不成日志不该反过来拦住已经决定要发的动作
+        print(f"[发布] （这次强发没能记进 publish.log：{exc}）")
+    return True
+
+
 def main() -> int:
     from bll.config import load_paths_config
     from bll.version import VERSION
@@ -249,6 +339,11 @@ def main() -> int:
     if not setup.is_file():
         print(f"[发布] 找不到当前版本的安装包：{setup}")
         print("[发布] 先跑 build_installer.bat；若版本号刚改过，确认 erpf.iss 已同步。")
+        return 1
+
+    # 闸门放在这里：**确实有东西要发**才查（没配发布目标时上面已经如实跳过、什么都不会发出去，
+    # 那种情况下拦一道只会吵人）。本地取包目录同样要过闸门——那也是实施人员拿包去装机的地方。
+    if not _passes_publish_gate():
         return 1
 
     now = datetime.now()
