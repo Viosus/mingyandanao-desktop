@@ -66,7 +66,8 @@ TODO_HELP: dict[tuple[str, str], str] = {
         "        申请：浏览器打开 https://bailian.console.aliyun.com -> 用阿里云账号登录 ->\n"
         "              开通「百炼」服务 -> 右上角「API-KEY」-> 「创建我的 API-KEY」->\n"
         "              复制 sk- 开头的那一串。\n"
-        "        注意：要在百炼控制台把 qwen-vl-max 模型开通/授权，否则调用会报没权限。"
+        "        注意：要在百炼控制台把 qwen3.8-max 模型开通/授权，否则调用会报没权限。\n"
+        "              （2026-09-08 起文本与视觉同用 qwen3.8-max，它是多模态的；此前视觉是 qwen-vl-max。）"
     ),
     ("auth.yaml", "base_url"): (
         "公司统一账号服务地址（形如 http://账号服务器IP:8630）。\n"
