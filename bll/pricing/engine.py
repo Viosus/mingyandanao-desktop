@@ -738,3 +738,64 @@ def seed_book_from_contract(conn: sqlite3.Connection, order_id: int, *,
         said += f" 有 {len(skipped)} 条价档缺配置或单价，没有搬（需人工核对合同）。"
     said += " 厚度档、尺寸档与加价规则合同上没写，需要的话请自行补。"
     return book_id, said
+
+
+def seed_book_from_material_list(conn: sqlite3.Connection, order_id: int, *,
+                                name: str = "") -> tuple[int | None, str]:
+    """把这个订单里**带单价的料单**搬成一张价目表。返回 (价目表 id, 中文说明)。
+
+    与 seed_book_from_contract 互补（2026-09-07 用户「完善报价功能」）：
+    合同价档是「按配置汇总」的谈定价，但很多单子没有加工承揽合同、只有带单价的料单
+    （真实样例 samples/26.8.13山东冠鲁歇甲城料单带单价.xls）。料单是**逐片**的，同一配置
+    多行、单价一致——这里按 (配置, 单价) 去重合成基价行。
+
+    **只搬有单价的行**（料单 unit_price 非空）；下车间分单不含价，一行价都读不出就如实说，
+    绝不猜（铁律 3）。厚度档 / 尺寸档 / 加价规则料单上没有，一律留空由人补。
+    """
+    order = conn.execute("SELECT customer, contract_no FROM orders WHERE id = ?",
+                         (int(order_id),)).fetchone()
+    if order is None:
+        return None, "没有这个订单，没有料单可搬。"
+
+    rows = conn.execute(
+        "SELECT l.product_config AS config, l.unit_price AS price FROM material_lines l"
+        " JOIN material_lists ml ON ml.id = l.material_list_id"
+        " WHERE ml.order_id = ? AND l.unit_price IS NOT NULL"
+        " ORDER BY ml.id, l.id", (int(order_id),)).fetchall()
+    if not rows:
+        return None, "这个订单的料单里没有带单价的明细（下车间分单不含价），没有可搬的基价。"
+
+    # 按 (配置, 单价) 去重，保持出现顺序；缺配置的行不搬
+    seen: dict[tuple[str, float], None] = {}
+    skipped = 0
+    for r in rows:
+        config = str(r["config"] or "").strip()
+        if not config or r["price"] is None:
+            skipped += 1
+            continue
+        seen.setdefault((config, round(float(r["price"]), 4)), None)
+    if not seen:
+        return None, "料单里的带价行都没写玻璃配置，没法建价目表（需人工核对料单）。"
+
+    customer = (order["customer"] or "").strip()
+    customer_id = None
+    if customer:
+        found = conn.execute("SELECT id FROM customers WHERE name = ?", (customer,)).fetchone()
+        customer_id = int(found["id"]) if found else None
+
+    book_name = name or f"{customer or '通用'}·料单价 {order['contract_no'] or ''}".strip("· ")
+    cur = conn.execute(
+        "INSERT INTO price_books(name, customer_id, enabled, note) VALUES(?,?,1,?)",
+        (book_name, customer_id, f"从订单 {order['contract_no'] or '（无单号）'} 的带价料单导入"))
+    book_id = int(cur.lastrowid)
+    for config, price in seen:
+        conn.execute(
+            "INSERT INTO price_items(price_book_id, product_config, unit_price, note)"
+            " VALUES(?,?,?,?)", (book_id, config, float(price), "来自带价料单"))
+    conn.commit()
+
+    said = f"已从带价料单建出价目表「{book_name}」，按配置+单价去重后搬进 {len(seen)} 条基价。"
+    if skipped:
+        said += f" 有 {skipped} 行缺配置或单价，没有搬。"
+    said += " 厚度档、尺寸档与加价规则料单上没有，需要的话请自行补。"
+    return book_id, said

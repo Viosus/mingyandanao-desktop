@@ -35,6 +35,7 @@ from bll.pricing.engine import (  # noqa: E402
     pick_material_list,
     quote_for_order,
     seed_book_from_contract,
+    seed_book_from_material_list,
 )
 from bll.store import db as db_mod  # noqa: E402
 
@@ -246,3 +247,47 @@ def test_j_suffix_marks_the_flying_edge_pieces(seeded):
     assert set(groups) == set(expected)
     for key, area in groups.items():
         assert round(area, 2) == pytest.approx(expected[key], abs=0.05), key
+
+
+# ---------------------------------------------------------------- 从带价料单建表（2026-09-07 完善报价）
+
+def test_seed_book_from_priced_material_list(seeded):
+    """没有合同价档、只有带价料单时也能建价目表——让报价「有价可用」。
+
+    真实带价料单 75 行逐片,按 (配置, 单价) 去重成 8 条基价,单价与合同价档一致;
+    下车间分单(无价)的行不搬。与 seed_book_from_contract 互补。
+    """
+    conn, order_id, _contract = seeded
+    conn.execute("DELETE FROM price_items")
+    conn.execute("DELETE FROM price_books")
+    conn.commit()
+
+    book_id, said = seed_book_from_material_list(conn, order_id)
+    assert book_id is not None and "8 条基价" in said
+
+    items = conn.execute(
+        "SELECT product_config, unit_price FROM price_items WHERE price_book_id = ?",
+        (book_id,)).fetchall()
+    assert len(items) == 8, "带价 75 行去重成 8 条;无价分单的行不该进来"
+    prices = sorted(round(float(r["unit_price"]), 2) for r in items)
+    assert prices == [210.0, 275.0, 370.0, 455.0, 570.0, 580.0, 610.0, 625.0]
+
+    book = conn.execute("SELECT customer_id, name FROM price_books WHERE id = ?",
+                        (book_id,)).fetchone()
+    assert "料单价" in book["name"] and "山东冠鲁" in book["name"]
+    # fixture 没建 customers 档,按客户名对不到 customer_id 就留空（与 seed_book_from_contract 同口径）
+    assert book["customer_id"] is None
+
+
+def test_seed_from_material_list_refuses_when_no_priced_lines():
+    """没有带价料单就如实说,绝不建空表（铁律 3）。用独立内存库,不碰共享 fixture。"""
+    from bll.store import stores
+
+    conn = db_mod.connect(":memory:")
+    try:
+        oid = stores.upsert_order(conn, contract_no="EMPTY-1", customer="无价客户")
+        book_id, said = seed_book_from_material_list(conn, oid)
+        assert book_id is None and "没有带单价" in said
+        assert conn.execute("SELECT COUNT(*) FROM price_books").fetchone()[0] == 0
+    finally:
+        conn.close()

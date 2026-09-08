@@ -87,6 +87,12 @@ class PricingActivity(PageActivity):
         from_contract.setToolTip("把已签合同里谈定的价档搬成一张价目表（省得手敲）")
         from_contract.clicked.connect(self._seed_from_contract)
         head.addWidget(from_contract)
+        from_material = QPushButton("从料单建表")
+        set_btn_role(from_material, "ghost")
+        from_material.setToolTip("把这个订单里带单价的料单搬成一张价目表（按配置+单价去重，"
+                                 "很多单只有带价料单、没有合同价档）")
+        from_material.clicked.connect(self._seed_from_material_list)
+        head.addWidget(from_material)
         new_book = QPushButton("新建空表")
         set_btn_role(new_book, "ghost")
         new_book.clicked.connect(self._new_book)
@@ -715,6 +721,30 @@ class PricingActivity(PageActivity):
             return
         try:
             book_id, said = seed_book_from_contract(conn, self._order_id)
+            if book_id is not None:
+                self._book_id = book_id
+            self._reload_books(conn)
+        finally:
+            conn.close()
+        self._hint.setText(said)
+        if book_id is not None:
+            self.refresh()
+
+    def _seed_from_material_list(self) -> None:
+        """从这个订单带单价的料单建价目表（很多单只有带价料单、没有合同价档）。"""
+        from bll.pricing.engine import seed_book_from_material_list
+        from bll.store import db
+
+        if self._order_id is None:
+            self._hint.setText("还没有锁定订单，也就没有料单可搬。到接单页锁一个单号再来。")
+            return
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            book_id, said = seed_book_from_material_list(conn, self._order_id)
             if book_id is not None:
                 self._book_id = book_id
             self._reload_books(conn)
