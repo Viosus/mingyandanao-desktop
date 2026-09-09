@@ -14,8 +14,8 @@ from pathlib import Path
 import yaml
 
 from tools.publish_release import (LATEST_NAME, LATEST_RAW_NAME, LATEST_ZIP_NAME,
-                                   MANIFEST_NAME, build_download_page, build_manifest,
-                                   build_zip)
+                                   MANIFEST_NAME, VARIANTS, build_download_page,
+                                   build_manifest, build_zip)
 
 ROOT = Path(__file__).resolve().parents[1]
 _NOW = datetime(2026, 8, 31, 12, 0, 0)
@@ -23,6 +23,12 @@ _SHA = "ab" * 32
 
 # 产品线约定：纯文字禁 emoji，网页一样管
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF✀-➿☀-⛿]")
+
+
+def _page(version, size, sha=_SHA, *, zip_=False, keys=("win10",)):
+    """出一张下载页。2026-09-09 起页面按「变体 → 事实」的卡片列表拼（Win10/Win7 两张）。"""
+    cards = [(VARIANTS[k], {"size": size, "sha": sha, "zip": zip_}) for k in keys]
+    return build_download_page(version, _NOW, cards)
 
 
 def test_example_yaml_has_web_release_keys():
@@ -35,7 +41,7 @@ def test_example_yaml_has_web_release_keys():
 
 
 def test_download_page_carries_the_facts():
-    page = build_download_page("0.4.1", "ERPF-Setup-0.4.1.exe", 73342401, _SHA, _NOW)
+    page = _page("0.4.1", 73342401)
     assert "0.4.1" in page
     assert _SHA in page
     assert "69.9 MB" in page          # 73342401 / 1048576
@@ -50,8 +56,7 @@ def test_download_page_offers_three_ways_out():
     """2026-09-06 两轮实测：http 站点上 Edge/Chrome 先拦 exe（请求都不发），
     换成 zip 之后 Edge 的 SmartScreen 又拦了一次（包没有代码签名证书）。
     所以页面必须同时给出：下载栏「保留」的完整两步、zip、以及扩展名不被拦的 .dat。"""
-    page = build_download_page("0.5.0", "ERPF-Setup-0.5.0.exe", 74052617, _SHA, _NOW,
-                               zip_name="ERPF-Setup-0.5.0.zip")
+    page = _page("0.5.0", 74052617, zip_=True)
     assert LATEST_ZIP_NAME in page and LATEST_RAW_NAME in page
     assert "保留" in page and "仍然保留" in page      # 两级确认都要写，很多人卡在第二级
     assert "代码签名证书" in page                     # 如实说清为什么被拦，不含糊
@@ -59,7 +64,7 @@ def test_download_page_offers_three_ways_out():
     assert "微信" in page and "仍要运行" in page
     assert not _EMOJI.search(page)
     # 没打出 zip 时（打包失败的降级路径）不留死链，但 .dat 那条恒在（它不依赖打包）
-    plain = build_download_page("0.5.0", "ERPF-Setup-0.5.0.exe", 74052617, _SHA, _NOW)
+    plain = _page("0.5.0", 74052617)
     assert LATEST_ZIP_NAME not in plain and LATEST_RAW_NAME in plain
 
 
@@ -115,7 +120,7 @@ def test_partial_web_config_does_not_upload(monkeypatch, capsys, tmp_path):
     # 这条用例验的是**发布分路**，与「包干不干净」那道闸门无关；tmp_path 不是 git 仓库、
     # 也没有 build_info.json，闸门会如实拒发（fail-closed 就该这样），所以这里显式放行它。
     # 闸门本身的行为另有用例锁：tests/test_packaging.py 的三条 + 本文件末尾那条。
-    monkeypatch.setattr(publish_release, "check_build_is_publishable", lambda: (True, []))
+    monkeypatch.setattr(publish_release, "check_build_is_publishable", lambda *_a, **_k: (True, []))
     assert publish_release.main() == 0
     out = capsys.readouterr().out
     assert "web_release）未配置，跳过" in out
@@ -143,7 +148,7 @@ def test_dirty_build_is_not_published_anywhere(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(publish_release, "ROOT", tmp_path)
     monkeypatch.setattr("bll.version.VERSION", "9.9.9")
     monkeypatch.setattr(publish_release, "check_build_is_publishable",
-                        lambda: (False, ["构建那一刻工作树不干净：包里可能夹带了没提交的改动。"]))
+                        lambda *_a, **_k: (False, ["构建那一刻工作树不干净：包里可能夹带了没提交的改动。"]))
     monkeypatch.setattr(publish_release.sys, "argv", ["publish_release.py"])
 
     assert publish_release.main() == 1
@@ -165,10 +170,74 @@ def test_allow_dirty_publishes_but_leaves_a_trace(monkeypatch, capsys, tmp_path)
     monkeypatch.setattr(publish_release, "ROOT", tmp_path)
     monkeypatch.setattr("bll.version.VERSION", "9.9.9")
     monkeypatch.setattr(publish_release, "check_build_is_publishable",
-                        lambda: (False, ["构建那一刻工作树不干净。"]))
+                        lambda *_a, **_k: (False, ["构建那一刻工作树不干净。"]))
     monkeypatch.setattr(publish_release.sys, "argv", ["publish_release.py", "--allow-dirty"])
 
     assert publish_release.main() == 0
     assert (local / "ERPF-Setup-latest.exe").is_file()
     log = (tmp_path / "dist_installer" / "publish.log").read_text(encoding="utf-8")
     assert "--allow-dirty" in log and "不干净" in log
+
+
+# ---------------------------------------------------- 两个变体（2026-09-09 用户第 N 条）
+
+def test_win10_names_never_change():
+    """「win10 版本不变」的字面要求：Win10 那份的文件名一个字都不能动。
+
+    已经发出去的 `ERPF-Setup-latest.exe` 是恒定下载链接，改了名等于把在用的链接弄断。
+    """
+    v = VARIANTS["win10"]
+    assert v.setup_name("0.5.9") == "ERPF-Setup-0.5.9.exe"
+    assert v.latest == LATEST_NAME
+    assert v.latest_zip == LATEST_ZIP_NAME
+    assert v.latest_raw == LATEST_RAW_NAME
+    assert v.manifest == MANIFEST_NAME
+
+
+def test_win7_names_are_all_suffixed_and_never_collide():
+    """Win7 那份一律带 -win7 后缀，与 Win10 的四个名字**一个都不撞**——
+    两份包在服务器同一个目录里并排放，谁也不覆盖谁。"""
+    w10, w7 = VARIANTS["win10"], VARIANTS["win7"]
+    w7_names = {w7.setup_name("0.5.9"), w7.latest, w7.latest_zip, w7.latest_raw, w7.manifest}
+    w10_names = {w10.setup_name("0.5.9"), w10.latest, w10.latest_zip, w10.latest_raw, w10.manifest}
+    assert w7_names & w10_names == set(), "两个变体的文件名撞了，会互相覆盖"
+    assert all("-win7" in n for n in w7_names), w7_names
+
+
+def test_page_lists_both_variants_and_tells_people_how_to_choose():
+    """一页列两张卡，并告诉人怎么查自己是什么系统——不能让人靠猜。"""
+    page = _page("0.5.9", 104474989, zip_=True, keys=("win10", "win7"))
+    assert VARIANTS["win10"].title in page and VARIANTS["win7"].title in page
+    assert VARIANTS["win10"].latest in page and VARIANTS["win7"].latest in page
+    assert "winver" in page, "要给出查系统版本的办法"
+    # Win7 那张卡要点名那个报错，用户一搜就能对上号
+    assert "api-ms-win-core-path" in page
+    assert not _EMOJI.search(page)
+
+
+def test_page_omits_a_variant_it_has_no_facts_for():
+    """本机没有某个变体的包就不出那张卡——绝不写一个猜来的哈希（铁律 3）。"""
+    only10 = _page("0.5.9", 104474989, keys=("win10",))
+    assert VARIANTS["win7"].latest not in only10
+    assert VARIANTS["win10"].latest in only10
+
+
+def test_gate_reads_each_variant_own_build_info(monkeypatch, tmp_path):
+    """两个变体各查各的 build_info——读错一份就会拿另一个包的构建状态给这个包背书。"""
+    from tools import publish_release
+
+    monkeypatch.setattr(publish_release, "ROOT", tmp_path)
+    for v, head, clean in ((VARIANTS["win10"], "aaaaaaa", True),
+                           (VARIANTS["win7"], "bbbbbbb", False)):
+        d = tmp_path / "dist" / v.dist_name / "_internal"
+        d.mkdir(parents=True)
+        (d / "build_info.json").write_text(
+            '{"version": "0.5.9", "git_head": "%s", "clean": %s}'
+            % (head, "true" if clean else "false"), encoding="utf-8")
+    monkeypatch.setattr(publish_release, "_git",
+                        lambda *a: "aaaaaaa" if a[0] == "rev-parse" else "")
+
+    ok10, _ = publish_release.check_build_is_publishable(VARIANTS["win10"])
+    ok7, why7 = publish_release.check_build_is_publishable(VARIANTS["win7"])
+    assert ok10, "Win10 那份干净且 HEAD 对得上，应当放行"
+    assert not ok7 and any("不干净" in r for r in why7), why7

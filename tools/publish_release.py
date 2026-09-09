@@ -47,7 +47,54 @@ LATEST_ZIP_NAME = "ERPF-Setup-latest.zip"
 LATEST_RAW_NAME = "ERPF-Setup-latest.dat"
 
 
-def build_zip(setup: Path, manifest: str) -> Path:
+class Variant:
+    """一个可发布的版本变体（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）。
+
+    **Win10 那份的文件名一个字都不变**（suffix 为空串）——已经发出去的下载链接
+    `ERPF-Setup-latest.exe` 必须照旧有效，这是「win10 版本不变」的字面要求。
+    Win7 那份一律加 `-win7` 后缀，两份在同一个目录里并排放，互不覆盖。
+    """
+
+    def __init__(self, key: str, suffix: str, title: str, note: str, dist_name: str):
+        self.key = key
+        self.suffix = suffix
+        self.title = title            # 下载页上的小标题
+        self.note = note              # 一句话说明该谁下
+        self.dist_name = dist_name    # dist/ 下的产物目录名，闸门读它的 build_info.json
+
+    def setup_name(self, version: str) -> str:
+        return f"ERPF-Setup-{version}{self.suffix}.exe"
+
+    @property
+    def latest(self) -> str:
+        return f"ERPF-Setup-latest{self.suffix}.exe"
+
+    @property
+    def latest_zip(self) -> str:
+        return f"ERPF-Setup-latest{self.suffix}.zip"
+
+    @property
+    def latest_raw(self) -> str:
+        return f"ERPF-Setup-latest{self.suffix}.dat"
+
+    @property
+    def manifest(self) -> str:
+        return f"ERPF-最新版本{self.suffix}.txt"
+
+
+VARIANTS = {
+    "win10": Variant(
+        "win10", "", "Windows 10 / 11",
+        "绝大多数机器下这个。界面与性能都更好（Qt6）。",
+        "ERPF"),
+    "win7": Variant(
+        "win7", "-win7", "Windows 7 SP1 / 8",
+        "只有老机器才需要。打开提示缺 api-ms-win-core-path-l1-1-0.dll 的，就是它。",
+        "ERPF-win7"),
+}
+
+
+def build_zip(setup: Path, manifest: str, variant: "Variant | None" = None) -> Path:
     """把安装包装进 zip，与 exe 并排发布（2026-09-06 加）。
 
     为什么必须有这一份（当天实测）：下载页是**纯 HTTP**（没有备案域名就上不了 HTTPS），
@@ -65,36 +112,63 @@ def build_zip(setup: Path, manifest: str) -> Path:
     out = setup.with_suffix(".zip")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
         z.write(setup, setup.name)
-        z.writestr(MANIFEST_NAME, manifest)
+        z.writestr((variant or VARIANTS["win10"]).manifest, manifest)
     return out
 
 
-def build_manifest(version: str, setup_name: str, sha: str, now: datetime) -> str:
+def build_manifest(version: str, setup_name: str, sha: str, now: datetime,
+                   variant: "Variant | None" = None) -> str:
     """版本清单正文（本地目录与云端放的是同一份）。"""
+    v = variant or VARIANTS["win10"]
     return (
         f"版本：{version}\n"
+        f"适用系统：{v.title}\n"
         f"发布时间：{now:%Y-%m-%d %H:%M:%S}\n"
-        f"文件：{setup_name}（{LATEST_NAME} 是同一份）\n"
+        f"文件：{setup_name}（{v.latest} 是同一份）\n"
         f"SHA-256：{sha}\n"
-        f"浏览器拦下 exe 时：改下 {LATEST_ZIP_NAME}（解压即是同一个安装包），\n"
-        f"或下 {LATEST_RAW_NAME} 后把扩展名改回 .exe。\n"
+        f"浏览器拦下 exe 时：改下 {v.latest_zip}（解压即是同一个安装包），\n"
+        f"或下 {v.latest_raw} 后把扩展名改回 .exe。\n"
     )
 
 
-def build_download_page(version: str, setup_name: str, size_bytes: int,
-                        sha: str, now: datetime, zip_name: str = "") -> str:
+def _variant_card(version: str, v: Variant, info: dict, now: datetime) -> str:
+    """下载页上的一张卡片（一个变体一张）。"""
+    mb = info["size"] / 1048576
+    setup_name = v.setup_name(version)
+    zip_row = (
+        f'      <tr><td>备选一</td><td><a href="{v.latest_zip}">{v.latest_zip}</a>'
+        f"（同一个安装包，装在 zip 里）</td></tr>\n" if info.get("zip") else "")
+    raw_row = (
+        f'      <tr><td>备选二</td><td><a href="{v.latest_raw}">{v.latest_raw}</a>'
+        f"（同一个安装包，下完把扩展名改回 .exe）</td></tr>\n")
+    return f"""  <div class="card">
+    <div class="ver">{v.title}</div>
+    <div class="pick">{v.note}</div>
+    <table>
+      <tr><td>发布时间</td><td>{now:%Y-%m-%d %H:%M}</td></tr>
+      <tr><td>安装包大小</td><td>{mb:.1f} MB</td></tr>
+      <tr><td>SHA-256</td><td class="sha">{info["sha"]}</td></tr>
+    </table>
+    <a class="btn" href="{v.latest}">下载安装包（{version}·{v.title}）</a>
+    <table>
+{zip_row}{raw_row}      <tr><td>带版本号包</td><td><a href="{quote(setup_name)}">{setup_name}</a></td></tr>
+      <tr><td>版本清单</td><td><a href="{quote(v.manifest)}">{v.manifest}</a></td></tr>
+    </table>
+  </div>
+"""
+
+
+def build_download_page(version: str, now: datetime, cards: "list[tuple]") -> str:
     """静态下载页。纯文字、工控绿黑，禁 emoji/图形记号（产品线约定同样管网页）。
 
     所有事实（版本/大小/SHA-256/时间）在发布时烤进页面——没有服务端进程，
     页面永远和旁边的安装包同一次发布产出，不会互相说不上话。
+
+    2026-09-09 起一页列**两个变体**（Win10/11 与 Win7/8）。发哪一个变体都要重新出这一页，
+    另一个变体的大小与 SHA 从本机 `dist_installer/` 里那份现算——那正是已经传上去的同一个
+    文件，不会说不上话；本机没有那份就整张卡片不出现，绝不写一个猜来的哈希。
     """
-    mb = size_bytes / 1048576
-    zip_row = (
-        f'      <tr><td>备选一</td><td><a href="{LATEST_ZIP_NAME}">{LATEST_ZIP_NAME}</a>'
-        f"（同一个安装包，装在 zip 里）</td></tr>\n" if zip_name else "")
-    raw_row = (
-        f'      <tr><td>备选二</td><td><a href="{LATEST_RAW_NAME}">{LATEST_RAW_NAME}</a>'
-        f"（同一个安装包，下完把扩展名改回 .exe）</td></tr>\n")
+    cards_html = "".join(_variant_card(version, v, info, now) for v, info in cards)
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -109,7 +183,9 @@ def build_download_page(version: str, setup_name: str, size_bytes: int,
   .sub {{ color: #8b95a5; font-size: 13px; margin-bottom: 32px; }}
   .card {{ background: #0e131d; border: 1px solid #1c2534;
            border-radius: 3px; padding: 24px; }}
-  .ver {{ font-size: 16px; margin-bottom: 16px; }}
+  .ver {{ font-size: 16px; margin-bottom: 4px; }}
+  .pick {{ color: #8b95a5; font-size: 13px; margin-bottom: 14px; }}
+  .card + .card {{ margin-top: 16px; }}
   .btn {{ display: block; text-align: center; background: #27c06b;
           color: #05070c; text-decoration: none; font-weight: 600;
           padding: 12px 0; border-radius: 2px; margin: 20px 0 8px; }}
@@ -130,21 +206,12 @@ def build_download_page(version: str, setup_name: str, size_bytes: int,
 <body>
 <div class="wrap">
   <h1>明之言ERPF系统</h1>
-  <div class="sub">钢化玻璃厂订单核对与 AI 交互桌面应用（Windows）</div>
-  <div class="card">
-    <div class="ver">当前版本 {version}</div>
-    <table>
-      <tr><td>发布时间</td><td>{now:%Y-%m-%d %H:%M}</td></tr>
-      <tr><td>安装包大小</td><td>{mb:.1f} MB</td></tr>
-      <tr><td>SHA-256</td><td class="sha">{sha}</td></tr>
-    </table>
-    <a class="btn" href="{LATEST_NAME}">下载安装包（{version}）</a>
-    <table>
-{zip_row}{raw_row}      <tr><td>带版本号包</td><td><a href="{quote(setup_name)}">{setup_name}</a></td></tr>
-      <tr><td>版本清单</td><td><a href="{quote(MANIFEST_NAME)}">{MANIFEST_NAME}</a></td></tr>
-    </table>
-  </div>
-  <div class="note">
+  <div class="sub">钢化玻璃厂订单核对与 AI 交互桌面应用（Windows 64 位）· 当前版本 {version}</div>
+{cards_html}  <div class="note">
+    <b>不知道该下哪个</b><br>
+    在键盘上按 <code>Win</code>+<code>R</code>，输入 <code>winver</code> 回车，
+    弹出来的窗口第二行写着系统版本。写 Windows 10 或 11 的下第一个，
+    写 Windows 7 或 8 的下第二个。下错了装不上或打不开，换另一个再装即可，不会弄坏数据。<br><br>
     <b>下载被拦住了怎么办</b><br>
     这个安装包是公司自己出的，没有买对外的代码签名证书，
     Edge 与 Chrome 会把它当成「不常规的下载」挡下来（有时连提示都不给）。
@@ -168,16 +235,18 @@ def build_download_page(version: str, setup_name: str, size_bytes: int,
 
 
 def _publish_local(release_dir: str, setup: Path, manifest: str,
-                   zip_path: Path | None = None) -> int:
+                   zip_path: Path | None = None,
+                   variant: "Variant | None" = None) -> int:
+    v = variant or VARIANTS["win10"]
     target = Path(release_dir)
     try:
         target.mkdir(parents=True, exist_ok=True)
         shutil.copy2(setup, target / setup.name)
-        shutil.copy2(setup, target / LATEST_NAME)
-        shutil.copy2(setup, target / LATEST_RAW_NAME)
+        shutil.copy2(setup, target / v.latest)
+        shutil.copy2(setup, target / v.latest_raw)
         if zip_path is not None:
-            shutil.copy2(zip_path, target / LATEST_ZIP_NAME)
-        (target / MANIFEST_NAME).write_text(manifest, encoding="utf-8")
+            shutil.copy2(zip_path, target / v.latest_zip)
+        (target / v.manifest).write_text(manifest, encoding="utf-8")
     except OSError as exc:
         print(f"[发布] 本地取包目录发布失败（{exc}），请检查 {target}。")
         return 1
@@ -194,25 +263,28 @@ def _ssh_base(cfg: dict) -> list[str]:
 
 
 def _publish_web(cfg: dict, setup: Path, manifest: str, page: str,
-                 zip_path: Path | None = None) -> int:
+                 zip_path: Path | None = None, variant: Variant | None = None) -> int:
+    """把一个变体的包 + 新的下载页传上去。**只碰这个变体自己的文件名**，
+    另一个变体在服务器上那几份原样不动（2026-09-09「win10 版本不变」）。"""
+    v = variant or VARIANTS["win10"]
     target, remote = str(cfg["ssh_target"]), str(cfg["remote_dir"]).rstrip("/")
     opts = _ssh_base(cfg)
     staging = setup.parent
-    (staging / MANIFEST_NAME).write_text(manifest, encoding="utf-8")
+    (staging / v.manifest).write_text(manifest, encoding="utf-8")
     (staging / "index.html").write_text(page, encoding="utf-8")
 
     payload = [str(setup)]
     if zip_path is not None:
         payload.append(str(zip_path))
-    payload += [str(staging / MANIFEST_NAME), str(staging / "index.html")]
-    rename_zip = f" && cp -f {zip_path.name} {LATEST_ZIP_NAME}" if zip_path is not None else ""
+    payload += [str(staging / v.manifest), str(staging / "index.html")]
+    rename_zip = f" && cp -f {zip_path.name} {v.latest_zip}" if zip_path is not None else ""
 
     steps = [
         (["ssh", *opts, target, f"mkdir -p {remote}"], "建远端目录"),
         (["scp", *opts, *payload, f"{target}:{remote}/"], "上传安装包与下载页"),
         (["ssh", *opts, target,
-          f"cd {remote} && cp -f {setup.name} {LATEST_NAME}"
-          f" && cp -f {setup.name} {LATEST_RAW_NAME}{rename_zip}"
+          f"cd {remote} && cp -f {setup.name} {v.latest}"
+          f" && cp -f {setup.name} {v.latest_raw}{rename_zip}"
           f" && chmod 644 * && chmod 755 ."], "服务器上落恒定名"),
     ]
     for cmd, said in steps:
@@ -223,9 +295,9 @@ def _publish_web(cfg: dict, setup: Path, manifest: str, page: str,
             print("[发布] 网页上仍是旧版本，请排查后重跑本脚本。")
             return 1
     url = str(cfg.get("public_url") or "").strip()
-    print(f"[发布] 云端已更新：{setup.name} 已上传，{LATEST_NAME} 已指向它。")
+    print(f"[发布] 云端已更新：{setup.name} 已上传，{v.latest} 已指向它。")
     if zip_path is not None:
-        print(f"[发布] 同时放了 {LATEST_ZIP_NAME} 与 {LATEST_RAW_NAME}（浏览器拦 exe 时的两条备选）。")
+        print(f"[发布] 同时放了 {v.latest_zip} 与 {v.latest_raw}（浏览器拦 exe 时的两条备选）。")
     if url:
         print(f"[发布] 下载页：{url}")
     return 0
@@ -240,7 +312,7 @@ def _git(*args: str) -> str:
     return out.stdout.strip()
 
 
-def check_build_is_publishable() -> tuple[bool, list[str]]:
+def check_build_is_publishable(variant: "Variant | None" = None) -> tuple[bool, list[str]]:
     """能不能把这个包发给客户。返回 (放行, 中文理由清单)。
 
     2026-09-08 加。起因：**打包读的是工作树，不是 commit**——PyInstaller 收磁盘上当前的
@@ -257,7 +329,10 @@ def check_build_is_publishable() -> tuple[bool, list[str]]:
     比没有闸门更糟，它让人以为查过了。
     """
     reasons: list[str] = []
-    info_path = ROOT / "dist" / "ERPF" / "_internal" / "build_info.json"
+    v = variant or VARIANTS["win10"]
+    # 每个变体读**自己那份**产物的 build_info（Win7 版在 dist/ERPF-win7）——
+    # 读错一份就会拿另一个变体的构建状态给这个包背书（2026-09-09）
+    info_path = ROOT / "dist" / v.dist_name / "_internal" / "build_info.json"
     info: dict = {}
     if not info_path.is_file():
         reasons.append(f"找不到构建信息 {info_path.name}——这个包不是当前 ERPF.spec 打的，"
@@ -293,13 +368,13 @@ def check_build_is_publishable() -> tuple[bool, list[str]]:
     return (not reasons), reasons
 
 
-def _passes_publish_gate() -> bool:
+def _passes_publish_gate(variant: "Variant | None" = None) -> bool:
     """闸门判定 + 中文说明。放行返回 True；拒发时已经把理由打完了。
 
     `--allow-dirty` 是逃生口：放行，但把问题原样打出来并追加进 dist_installer/publish.log
     ——逃生口用过这件事本身不许无痕。
     """
-    ok, reasons = check_build_is_publishable()
+    ok, reasons = check_build_is_publishable(variant)
     if ok:
         return True
     print("[发布] 这个包不能发给客户：")
@@ -335,38 +410,69 @@ def main() -> int:
         print("[发布] 填好其中任意一路再重跑本脚本，网页/取包目录就会自动拿到新版。")
         return 0
 
-    setup = ROOT / "dist_installer" / f"ERPF-Setup-{VERSION}.exe"
+    # 发哪个变体：默认 Win10（历史行为一字不变），`--win7` 发 Win7 那份。
+    # 2026-09-09 用户「做一个 win7 能用的版本发布网上，win10 版本不变」——所以这是两次
+    # 独立的发布，各自过各自的闸门，谁也不覆盖谁的文件。
+    variant = VARIANTS["win7"] if "--win7" in sys.argv else VARIANTS["win10"]
+    setup = ROOT / "dist_installer" / variant.setup_name(VERSION)
     if not setup.is_file():
         print(f"[发布] 找不到当前版本的安装包：{setup}")
-        print("[发布] 先跑 build_installer.bat；若版本号刚改过，确认 erpf.iss 已同步。")
+        if variant.key == "win7":
+            print("[发布] 先跑 tools\\build_win7.ps1，再用 ISCC 编译 installer\\erpf_win7.iss。")
+        else:
+            print("[发布] 先跑 build_installer.bat；若版本号刚改过，确认 erpf.iss 已同步。")
         return 1
 
     # 闸门放在这里：**确实有东西要发**才查（没配发布目标时上面已经如实跳过、什么都不会发出去，
     # 那种情况下拦一道只会吵人）。本地取包目录同样要过闸门——那也是实施人员拿包去装机的地方。
-    if not _passes_publish_gate():
+    if not _passes_publish_gate(variant):
         return 1
 
     now = datetime.now()
     sha = hashlib.sha256(setup.read_bytes()).hexdigest()
-    manifest = build_manifest(VERSION, setup.name, sha, now)
+    manifest = build_manifest(VERSION, setup.name, sha, now, variant)
     try:
-        zip_path = build_zip(setup, manifest)
+        zip_path = build_zip(setup, manifest, variant)
     except OSError as exc:
         print(f"[发布] zip 备份包没打成（{exc}），本次只发 exe。")
         zip_path = None
 
     rc = 0
     if release_dir:
-        rc |= _publish_local(release_dir, setup, manifest, zip_path)
+        rc |= _publish_local(release_dir, setup, manifest, zip_path, variant)
     else:
         print("[发布] 本地取包目录（release_dir）未配置，跳过这一路。")
     if web_ready:
-        page = build_download_page(VERSION, setup.name, setup.stat().st_size, sha, now,
-                                   zip_name=zip_path.name if zip_path else "")
-        rc |= _publish_web(web, setup, manifest, page, zip_path)
+        rc |= _publish_web(web, setup, manifest,
+                           _page_for_all_variants(VERSION, now, variant, zip_path),
+                           zip_path, variant)
     else:
         print("[发布] 云服务器（web_release）未配置，跳过这一路。")
     return rc
+
+
+def _page_for_all_variants(version: str, now: datetime, publishing: Variant,
+                           zip_path: Path | None) -> str:
+    """出一张**同时列两个变体**的下载页。
+
+    发 Win7 时也要重出这一页（要把 Win7 那张卡加上去），Win10 那张卡的大小与 SHA 从本机
+    `dist_installer/` 里那份现算——那正是先前已经传上去的同一个文件，说得上话。
+    本机没有某个变体的包就**不出那张卡**，绝不写一个猜来的哈希（铁律 3）。
+    """
+    cards = []
+    for v in (VARIANTS["win10"], VARIANTS["win7"]):
+        exe = ROOT / "dist_installer" / v.setup_name(version)
+        if not exe.is_file():
+            print(f"[发布] 本机没有 {exe.name}，下载页上不列「{v.title}」那张卡。")
+            continue
+        has_zip = (zip_path is not None) if v.key == publishing.key \
+            else exe.with_suffix(".zip").is_file()
+        cards.append((v, {
+            "size": exe.stat().st_size,
+            "sha": hashlib.sha256(exe.read_bytes()).hexdigest(),
+            "zip": has_zip,
+        }))
+    return build_download_page(version, now, cards)
 
 
 if __name__ == "__main__":
