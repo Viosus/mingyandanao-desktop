@@ -292,3 +292,101 @@ def test_contract_landing_on_another_order_is_reported(conn, monkeypatch, tmp_pa
         conn, [str(CONTRACT_PDF)], customer="河北金昌达玻璃制品有限公司",
         order_id=landed[0], order_no="20260818051-1")
     assert "落到了另外的单号上" not in said2, said2
+
+
+# ------------------------------------- 无合同号的合同怎么挂单（2026-09-08 用户拍板）
+
+def _no_number_contract(tmp_path, name="无号合同.xls"):
+    """造一份「有价档、没有合同号」的合同：真实版式里没有「合同号」那格时就是这样。"""
+    from schemas.order import Contract, ContractPriceRow
+
+    src = tmp_path / name
+    src.write_bytes(b"pretend-a-contract" * 8)
+    c = Contract(contract_no="", customer="河北金昌达玻璃制品有限公司",
+                 order_date="2026-08-17", delivery_date="2026-08-25",
+                 price_rows=[ContractPriceRow(product_config="10mm钢化", area_m2=12.7,
+                                              unit_price=610.0, amount=7737.97)])
+    return src, c
+
+
+def _counts(conn):
+    return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            for t in ("orders", "contracts", "files")}
+
+
+def test_no_number_contract_reimport_is_idempotent(conn, monkeypatch, tmp_path):
+    """同一份无号合同导三次 = 一张单、一行合同。
+
+    修之前：3 张单、3 行合同、files 只有 1 行且卡在第 1 张单上——**最新那份合同数据
+    落在一张没有任何文件的空壳单上**，带着文件的那张单挂的却是第一次导入的旧数据。
+    根因两处：upsert_order 的「找已有单」被 `if contract_no:` 整段包住，无号直接 INSERT；
+    save_contract 的去重也是 `if replace and c.contract_no:`，无号一行都不判重。
+    """
+    from bll.sources import importer
+
+    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    src, c = _no_number_contract(tmp_path)
+    ids = [importer._import_contract(conn, src, "xls", None, contract=c).order_id
+           for _ in range(3)]                                    # noqa: SLF001
+    assert len(set(ids)) == 1, f"三次落到了不同的单：{ids}"
+    assert _counts(conn) == {"orders": 1, "contracts": 1, "files": 1}
+
+
+def test_no_number_contract_uses_the_locked_order(conn, monkeypatch, tmp_path):
+    """没有合同号时用界面锁定的那一单，不另立门户（用户拍板「认文件 + 认当前单」）。"""
+    from bll.sources import importer
+
+    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    oid = stores.upsert_order(conn, contract_no="LS260908001", customer="河北金昌达玻璃制品有限公司")
+    conn.commit()
+    src, c = _no_number_contract(tmp_path)
+    res = importer._import_contract(conn, src, "xls", None, contract=c, order_id=oid)  # noqa: SLF001
+    assert res.order_id == oid
+    assert _counts(conn)["orders"] == 1
+    # 日期也该落到这一单上（原先落在新建的空壳单上）
+    row = conn.execute("SELECT order_date FROM orders WHERE id = ?", (oid,)).fetchone()
+    assert row["order_date"] == "2026-08-17"
+
+
+def test_no_number_and_no_locked_order_says_it_made_a_new_one(conn, monkeypatch, tmp_path):
+    """既没号又没锁单时才新建，并**如实说**已另立一单（铁律 3，别让人以为归到某处了）。"""
+    from bll.sources import importer
+
+    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    src, c = _no_number_contract(tmp_path)
+    res = importer._import_contract(conn, src, "xls", None, contract=c)   # noqa: SLF001
+    assert "没有合同号" in res.message and "另立一单" in res.message
+
+
+def test_numbered_contract_still_ignores_the_locked_order(conn, monkeypatch, tmp_path):
+    """**有号的合同行为一个字不变**：号说了算，不跟锁定的单号走（口径 5 不动）。"""
+    from schemas.order import Contract, ContractPriceRow
+    from bll.sources import importer
+
+    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    oid = stores.upsert_order(conn, contract_no="LS260908001", customer="金昌达")
+    conn.commit()
+    src = tmp_path / "有号合同.xls"
+    src.write_bytes(b"y" * 64)
+    c = Contract(contract_no="20260818051-1", customer="河北金昌达玻璃制品有限公司",
+                 price_rows=[ContractPriceRow(product_config="10mm钢化")])
+    res = importer._import_contract(conn, src, "xls", None, contract=c, order_id=oid)  # noqa: SLF001
+    assert res.order_id != oid
+    assert conn.execute("SELECT contract_no FROM orders WHERE id = ?",
+                        (res.order_id,)).fetchone()["contract_no"] == "20260818051-1"
+
+
+def test_backfill_never_overwrites_what_a_person_changed(conn, monkeypatch, tmp_path):
+    """复用已有单时**只补空格**：人在接单页改过的客户名 / 日期不许被合同冲掉。"""
+    from bll.sources import importer
+
+    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    oid = stores.upsert_order(conn, contract_no="LS260908001", customer="人改过的客户名",
+                              delivery_date="2026-12-31")
+    conn.commit()
+    src, c = _no_number_contract(tmp_path)
+    importer._import_contract(conn, src, "xls", None, contract=c, order_id=oid)  # noqa: SLF001
+    row = conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone()
+    assert row["customer"] == "人改过的客户名"        # 没被合同上的客户名覆盖
+    assert row["delivery_date"] == "2026-12-31"      # 没被合同上的交货时间覆盖
+    assert row["order_date"] == "2026-08-17"         # 空着的补上了

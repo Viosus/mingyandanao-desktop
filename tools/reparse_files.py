@@ -129,7 +129,7 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
     qwen-vl 实测会把供需方认反、编造公司名），不是失败，不进失败计数。
     """
     from bll import readout
-    from bll.sources.importer import save_contract_pieces
+    from bll.sources.importer import contract_order_id, save_contract_pieces
     from bll.sources.scanner import can_auto_parse
     from bll.store import stores
 
@@ -159,14 +159,18 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
     dropped = 0
     moved = ""
     if doc_kind == "contract":
-        # 合同挂哪一单由**合同号**决定，与 `_import_contract` 同一条规矩（它根本不理
-        # 传进来的 order_id）。沿用文件原有的挂单会留下「甲客户的单上挂着乙客户的合同」：
-        # 真实踩到——金昌达的合同 PDF 当初被当成任务单导进了廊坊顺捷那一单。
+        # 合同挂哪一单由**合同号**决定，与 `_import_contract` 同一条规矩。沿用文件原有的
+        # 挂单会留下「甲客户的单上挂着乙客户的合同」：真实踩到——金昌达的合同 PDF 当初被
+        # 当成任务单导进了廊坊顺捷那一单。
+        #
+        # 2026-09-08 改走 `importer.contract_order_id`（与导入链路同一份口径）：**无号合同
+        # 不再每跑一次 --apply 就新建一张单**。原先它落到 upsert_order 的无条件 INSERT，
+        # 反复 --apply 就反复新建、UPDATE files 改挂过去、_drop_stale_bindings 把上一张单下
+        # 的合同删掉——一路留空壳单（CLAUDE.md 记的 340 张空壳单是同类事故）。
+        # 无号时按「认文件（这份文件现在挂在哪一单）→ 认传进来的 order_id」收敛，
+        # 对本工具而言 files.order_id 就是那个「当前单」，所以重跑幂等。
         was = order_id
-        order_id = stores.upsert_order(
-            conn, contract_no=parsed.contract_no, customer=parsed.customer,
-            project_name=parsed.project_name, order_date=parsed.order_date,
-            delivery_date=parsed.delivery_date)
+        order_id, _no_no = contract_order_id(conn, path, parsed, order_id)
         if was != order_id:
             conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (order_id, fid))
             moved = f"；从单 {was or '未挂单'} 改挂到按合同号定的单 {order_id}"

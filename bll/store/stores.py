@@ -117,6 +117,43 @@ def upsert_order(
     return int(cur.lastrowid)
 
 
+def backfill_order(conn: sqlite3.Connection, order_id: int, **values) -> list[str]:
+    """给一张**已经存在**的订单补空着的列。返回真正补上的列名。
+
+    与 `upsert_order` 命中已有单时是同一条规矩（只补空格、绝不覆盖），抽出来给
+    「不按合同号找单」的那几条路用——无号合同复用已有单时也得把订货/交货时间补上，
+    否则改动 #1（把合同上的日期送到表单里）在这条路上白做（2026-09-08 测试抓到）。
+    """
+    clean = {k: str(v or "").strip() for k, v in values.items() if k in _ORDER_BACKFILL}
+    clean = {k: v for k, v in clean.items() if v}
+    if not clean:
+        return []
+    row = conn.execute("SELECT * FROM orders WHERE id = ?", (int(order_id),)).fetchone()
+    if row is None:
+        return []
+    fill = {k: v for k, v in clean.items() if not str(row[k] or "").strip()}
+    if not fill:
+        return []
+    sets = ", ".join(f"{k} = ?" for k in fill)
+    conn.execute(f"UPDATE orders SET {sets} WHERE id = ?", (*fill.values(), int(order_id)))
+    return list(fill)
+
+
+def order_of_file(conn: sqlite3.Connection, src_path: str | Path) -> int | None:
+    """这份文件（按内容 sha256）之前已经挂在哪一单？没挂过返回 None。
+
+    2026-09-08 拍板「认文件 + 认当前单」用的第一步：**同一份文件永远只对应一张单**。
+    按 sha256 而不是路径找——同一份合同从共享盘导一次、又从下载目录导一次，
+    路径不同但内容一样，那是同一份文件（`register_file` 的幂等键是 sha256+路径，
+    路径变了就会多一条 files 行，所以这里不能跟着它按路径找）。
+    """
+    sha = file_sha256(src_path)
+    row = conn.execute(
+        "SELECT order_id FROM files WHERE sha256 = ? AND order_id IS NOT NULL"
+        " ORDER BY id LIMIT 1", (sha,)).fetchone()
+    return int(row["order_id"]) if row is not None else None
+
+
 def register_file(
     conn: sqlite3.Connection,
     *,
@@ -279,12 +316,24 @@ def save_contract(
     file_id: int | None = None,
     replace: bool = True,
 ) -> int:
-    """存一份合同。`replace=True` 按 (order_id, contract_no) 去重，重导不重复。"""
+    """存一份合同。`replace=True` 按 (order_id, contract_no) 去重，重导不重复。
+
+    2026-09-08 补：**合同号为空时改按 (order_id, file_id) 去重**（同 `save_material_list`
+    的口径）。原先 `if replace and c.contract_no` 让无号合同一行去重都不做，同一份文件
+    导 3 次就是 3 行 contracts——数字重复三遍，核对与导出取「最新一行」时到底取到哪一行
+    全看运气。没有号就用文件当身份，别放着不判重。
+    """
     if replace and c.contract_no:
         scope, scope_params = _order_scope(order_id)
         conn.execute(
             f"DELETE FROM contracts WHERE contract_no = ? AND {scope}",
             (c.contract_no, *scope_params),
+        )
+    elif replace and file_id is not None:
+        scope, scope_params = _order_scope(order_id)
+        conn.execute(
+            f"DELETE FROM contracts WHERE file_id = ? AND {scope}",
+            (file_id, *scope_params),
         )
     cur = conn.execute(
         "INSERT INTO contracts(order_id, file_id, contract_no, supplier, customer,"

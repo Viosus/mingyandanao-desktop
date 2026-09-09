@@ -226,7 +226,9 @@ def import_file(
         if fmt in ("xls", "xlsx"):
             sniffed, parsed = _sniff_xls(src, doc_kind)
             if sniffed == "contract":
-                return _import_contract(conn, src, fmt, source_id, contract=parsed)
+                # order_id 只在合同上没有合同号时才用得上（contract_order_id）
+                return _import_contract(conn, src, fmt, source_id, contract=parsed,
+                                        order_id=order_id)
             if sniffed == "material_list":
                 return _import_material(conn, src, fmt, order_id, source_id, ml=parsed,
                                         customer=customer)
@@ -246,7 +248,8 @@ def import_file(
 
             if fmt == "pdf_text" and is_contract_pdf(src):
                 return _import_contract(conn, src, fmt, source_id,
-                                        contract=parse_contract_pdf(src))
+                                        contract=parse_contract_pdf(src),
+                                        order_id=order_id)
             return _import_task_sheets(conn, src, fmt, doc_kind, order_id, source_id,
                                        customer=customer)
         if fmt == "docx":
@@ -347,15 +350,52 @@ def _import_customers(conn, src: Path, fmt: str, source_id) -> ImportResult:
                         doc_kind="customer_list", order_id=None, parsed=True)
 
 
-def _import_contract(conn, src: Path, fmt: str, source_id, *, contract) -> ImportResult:
-    """入库一份合同。`contract` 是分流时已经解析好的对象（不重复解析）。"""
+def contract_order_id(conn, src: Path, contract, order_id: int | None) -> tuple[int, str]:
+    """这份合同该挂哪一单。返回 (order_id, 给用户的中文说明；没什么可说的就是空串)。
+
+    **有合同号：号说了算**（口径 5，2026-09-07 踩过「甲客户的单上挂着乙客户的合同」）。
+
+    **没有合同号：认文件 → 认当前单 → 才新建**（2026-09-08 用户拍板）。原先无号合同
+    直接落到 `upsert_order` 的无条件 INSERT，同一份文件导 3 次就是 3 张单、3 行合同，
+    而 `files` 只有 1 行且卡在第 1 张单上——**最新那份合同数据落在一张没有任何文件的
+    空壳单上**，带着文件的那张单挂的却是第一次导入的旧数据。CLAUDE.md 记的 340 张
+    空壳单是同类事故。三步都不猜语义：文件按内容 sha256 认，当前单由界面锁定。
+    """
+    if contract.contract_no:
+        return stores.upsert_order(
+            conn, contract_no=contract.contract_no, customer=contract.customer,
+            project_name=contract.project_name, order_date=contract.order_date,
+            delivery_date=contract.delivery_date), ""
+
+    # 复用已有单时也要把合同上的日期补进去（只补空格，同 upsert_order 的规矩）——
+    # 少了这一步，改动 #1「把合同上的订货/交货时间送到表单里」在这条路上就白做了
+    reuse = stores.order_of_file(conn, src)      # 这份文件之前就挂在这一单：重导幂等
+    if reuse is None and order_id is not None:
+        reuse = int(order_id)                    # 用界面锁定的那一单
+    if reuse is not None:
+        stores.backfill_order(conn, reuse, customer=contract.customer,
+                              project_name=contract.project_name,
+                              order_date=contract.order_date,
+                              delivery_date=contract.delivery_date)
+        return reuse, ""
+    oid = stores.upsert_order(
+        conn, contract_no="", customer=contract.customer,
+        project_name=contract.project_name, order_date=contract.order_date,
+        delivery_date=contract.delivery_date)
+    return oid, "　这份合同上没有合同号，也没有锁定单号，已另立一单；请在接单页给它填上单号。"
+
+
+def _import_contract(conn, src: Path, fmt: str, source_id, *, contract,
+                     order_id: int | None = None) -> ImportResult:
+    """入库一份合同。`contract` 是分流时已经解析好的对象（不重复解析）。
+
+    `order_id` 只在**合同上没有合同号**时才用得上（见 `contract_order_id`）——
+    有号的合同一律按号挂单，不跟调用方走。
+    """
     # 订货/交货时间也要回填到 orders：合同表单的「签订日期 / 交期」取的是 order.*，
     # 只存进 contracts 那两格就永远是「未提供」（2026-09-08 用户报的第一个根因，
     # 见 stores.upsert_order 的注释）。已有值不覆盖。
-    order_id = stores.upsert_order(
-        conn, contract_no=contract.contract_no, customer=contract.customer,
-        project_name=contract.project_name, order_date=contract.order_date,
-        delivery_date=contract.delivery_date)
+    order_id, no_no_note = contract_order_id(conn, src, contract, order_id)
     kind = "contract_pdf" if fmt.startswith("pdf") else "contract_xls"
     fid = stores.register_file(conn, src_path=src, kind=kind, order_id=order_id)
     # 合同里写谁就归谁名下——不用调用方传的 customer（口径 5）
@@ -367,7 +407,8 @@ def _import_contract(conn, src: Path, fmt: str, source_id, *, contract) -> Impor
     # 读出来的原值留一份快照：contracts 表没有列的字段（提货方式、条款原文）靠它才不丢，
     # 「从文件读出来的信息」面板也读它（bll/readout.py 文件头）
     readout.save_readout(conn, fid, readout.contract_snapshot(contract, piece_lines=lines))
-    archived = _archive(conn, fid, src, contract.customer, contract.contract_no,
+    archived = _archive(conn, fid, src, contract.customer,
+                        contract.contract_no or _order_no_of(conn, order_id),
                         contract.project_name)
     conn.commit()
 
@@ -375,7 +416,8 @@ def _import_contract(conn, src: Path, fmt: str, source_id, *, contract) -> Impor
     return ImportResult(
         True, fid,
         f"{src.name}：已入库合同「{contract.contract_no or '未提供合同号'}」，"
-        f"客户 {contract.customer or '未提供'}，价档 {len(contract.price_rows)} 行{piece_note}。",
+        f"客户 {contract.customer or '未提供'}，价档 {len(contract.price_rows)} 行"
+        f"{piece_note}。{no_no_note}",
         fmt=fmt, doc_kind="contract", order_id=order_id, parsed=True, archived_to=archived)
 
 
