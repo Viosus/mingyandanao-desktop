@@ -195,7 +195,12 @@ def test_hint_bar_alt_action() -> None:
 
 
 def test_pages_show_actionable_hint_when_empty(tmp_path, monkeypatch) -> None:
-    """空库时订单页/核对页给的是**可点的**提示，不再是死文案。"""
+    """空库时核对页给的是**可点的**提示，不再是死文案。
+
+    2026-09-08 用户第 2 条：**接单页不再有这条提示**——「库里还没有单据，点导入资料…」
+    每次刷新都念一遍，而「导入资料」本来就是常驻按钮，劝一遍没有新信息。空表自己会说话。
+    核对页那条留着：它说的是「核对没跑」而不是「数据是空的」，点一下能直接跑。
+    """
     from bll.store import db as db_mod
 
     db_path = str(tmp_path / "empty.db")
@@ -208,10 +213,8 @@ def test_pages_show_actionable_hint_when_empty(tmp_path, monkeypatch) -> None:
 
     orders = OrdersActivity()
     orders.refresh()
-    assert not orders._bar.isHidden()          # noqa: SLF001
-    # 2026-09-04：导入就在接单页自己身上，提示条的按钮直接触发导入，不再把人赶去对话页
-    assert orders._bar._alt_signal == "import"  # noqa: SLF001
-    assert orders._bar._target is None          # noqa: SLF001
+    assert orders._bar.isHidden()              # noqa: SLF001 - 刷新不再弹提示条
+    assert orders._hint.text() == ""           # noqa: SLF001
 
     check = CheckActivity()
     check.refresh()

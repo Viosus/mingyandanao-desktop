@@ -139,7 +139,8 @@ def test_customer_field_exact_hit_locks_customer_and_filters_all_tabs(monkeypatc
     page._f_customer.setText("山东冠")                       # noqa: SLF001 - 半截：只做包含匹配，不算锁定
     page.refresh()
     assert page.current_customer() == "" and page._table.rowCount() == 1   # noqa: SLF001
-    assert "没有锁定" in page._ledger_note.text()             # noqa: SLF001
+    # 2026-09-08 用户第 2 条：没锁定就**一个字都不说**（原先挂着「没有锁定客户或单号：…」）
+    assert page._ledger_note.text() == ""                     # noqa: SLF001
 
     assert page.select_customer("")
     assert page._table.rowCount() == 3                      # noqa: SLF001
@@ -149,14 +150,18 @@ def test_order_no_field_exact_match_defines_current_order(monkeypatch, tmp_path)
     page, _ = _page(monkeypatch, tmp_path)
     assert page.select_order("JX-1") and page.current_order_id() is not None
     assert page.current_order_no() == "JX-1" and page.current_customer() == "山东冠鲁玻璃"
-    assert page._table.rowCount() == 0 and "任务单" in page._hint.text()  # noqa: SLF001 - 没有任务单挂在这一单
+    # 底栏不再每次刷新念数目（2026-09-08 用户第 2 条），锁定状态看 _ledger_note
+    assert page._table.rowCount() == 0 and page._hint.text() == ""        # noqa: SLF001
+    assert "当前单号「JX-1」" in page._ledger_note.text()      # noqa: SLF001
     assert page._del_order_btn.isEnabled()                   # noqa: SLF001
 
     page._f_order_no.setText("JX-")                          # noqa: SLF001 - 半截：包含匹配、不算当前单
     page.refresh()
     assert page.current_order_id() is None and not page._del_order_btn.isEnabled()  # noqa: SLF001
     assert not page.select_order("没有的单号")
-    assert page._table.rowCount() == 0 and "清除" in page._hint.text()    # noqa: SLF001 - 没命中任何订单时指路「清除」
+    # 筛过却没命中：表是空的，但「按…筛选」必须留着，否则和「订单丢了」长得一模一样
+    assert page._table.rowCount() == 0 and page._hint.text() == ""        # noqa: SLF001
+    assert "筛选" in page._orders_note.text()                 # noqa: SLF001
     assert page.select_order("")
     assert page._table.rowCount() == 3                      # noqa: SLF001
 
@@ -237,7 +242,7 @@ def test_import_paths_tags_customer_and_shows_in_files_tab(monkeypatch, tmp_path
     said = page.import_paths([str(dwg)])
     assert "没锁定客户或单号" in said
 
-    # 空库时的提示条：点它就是导入，不再把人赶去对话页
+    # 2026-09-08 用户第 2 条：空库不再弹提示条（「导入资料」是常驻按钮，不必每次刷新再劝一遍）
     from bll.store import db as db_mod
 
     conn = db_mod.connect(db_path)
@@ -245,8 +250,7 @@ def test_import_paths_tags_customer_and_shows_in_files_tab(monkeypatch, tmp_path
     conn.commit()
     conn.close()
     page.refresh()
-    assert not page._bar.isHidden()                        # noqa: SLF001
-    assert page._bar._alt_signal == "import"               # noqa: SLF001
+    assert page._bar.isHidden()                            # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 单号（用户第 3、4、5 条）
@@ -265,7 +269,7 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
     assert no.startswith(order_no_rule()["prefix"]) and page.current_order_id() is not None
     assert page._f_order_no.text() == no                     # noqa: SLF001 - 新建的号填进了单号框
     page.refresh()
-    assert page._table.rowCount() == 0 and "任务单" in page._hint.text()  # noqa: SLF001
+    assert page._table.rowCount() == 0 and page._hint.text() == ""       # noqa: SLF001
 
     # 锁着单号导入 → 文件挂在单号下
     dxf = tmp_path / "立面图.dxf"
@@ -345,7 +349,7 @@ def test_export_order_without_order_offers_to_make_one(monkeypatch, tmp_path):
 def test_rename_current_order_swaps_in_the_erp_number(monkeypatch, tmp_path):
     """临时号 → ERP 的 JX 号：单号框跟着变，名下资料还在（2026-09-06）。"""
     page, _ = _page(monkeypatch, tmp_path)
-    assert "先在检索栏" in page.rename_current_order()        # 没锁定单号时如实说
+    assert "先选一单" in page.rename_current_order()          # 没锁定单号时如实说
     texts = [b.text() for b in page.findChildren(QPushButton)]
     assert "换单号" in texts
 

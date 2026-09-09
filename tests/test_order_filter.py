@@ -158,7 +158,9 @@ def test_orders_page_filter_bar_offscreen(tmp_path, monkeypatch) -> None:
     page._f_customer.setText("冠鲁")          # noqa: SLF001
     page.refresh()
     assert page._table.rowCount() == 2
-    assert "筛选出 2 张" in page._hint.text()  # noqa: SLF001
+    # 2026-09-08 用户第 2 条：刷新不再往底栏念数目；「这张表是筛过的」还得说
+    assert page._hint.text() == ""            # noqa: SLF001
+    assert "筛选" in page._orders_note.text()  # noqa: SLF001
 
     page._f_grade.setCurrentIndex(            # noqa: SLF001 - 等级 A 叠加
         page._f_grade.findData("A"))
@@ -180,10 +182,12 @@ def test_orders_page_bad_date_says_so(tmp_path, monkeypatch) -> None:
     assert page._table.rowCount() == 4, "格式错误不许清掉已显示的数据"
 
 
-def test_orders_page_filtered_empty_points_to_clear(tmp_path, monkeypatch) -> None:
+def test_orders_page_filtered_empty_still_shows_it_is_filtered(tmp_path, monkeypatch) -> None:
+    """筛过却没命中：不再劝人「点清除」，但必须看得出这张空表是筛出来的（否则像数据没了）。"""
     page = _make_orders_page(tmp_path, monkeypatch)
     page._f_customer.setText("不存在的客户")  # noqa: SLF001
     page.refresh()
     assert page._table.rowCount() == 0
-    assert "清除" in page._hint.text()        # noqa: SLF001
+    assert page._hint.text() == ""            # noqa: SLF001
+    assert "筛选" in page._orders_note.text()  # noqa: SLF001
     assert page._bar.isHidden(), "库里有单，只是没命中——别弹导入提示"

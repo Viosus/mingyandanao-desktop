@@ -1,10 +1,14 @@
-"""阶段底栏：本阶段摘要 + 一枚「下一步」按钮 + 一枚「问 AI」。
+"""阶段底栏：一枚「下一步」按钮 + 一枚「问 AI」，卡住时另加一句原因。
 
 定位（2026-08-28 用户反馈第 9 条）：阶段条告诉你「在第几步」，这条底栏告诉你
-「这步怎么样了、接下来干什么」。两个加起来才算把用户领着走，而不是丢在页面里。
+「接下来干什么」。
 
 「下一步」按的是 `stage_states()` 算出来的当前阶段，**不是**页面顺序——核对卡住
 时它会一直指着核对，不会让人往下走（铁律 1）。
+
+2026-09-08：原先这里常显 `summary_text()` 那句「N/5 步已完成 · 当前：…」，用户点名
+要删（每页都挂着、每次刷新都变）。现在**只有卡住时**说一句为什么卡住——那种时候不说话，
+人会以为是自己的操作没生效。`bll.workflow.stages.summary_text()` 本身留着给 AI 答话用。
 """
 
 from __future__ import annotations
@@ -13,7 +17,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
 from bll.widgets.theme import T
-from bll.workflow.stages import StageState, current_stage, summary_text
+from bll.workflow.stages import StageState, current_stage
 from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
 
 
@@ -55,11 +59,13 @@ class StageFooter(QFrame):
         wire_button_cursors(self)
 
     def set_states(self, states: list[StageState]) -> None:
-        self._text.setText(summary_text(states))
         cur = current_stage(states)
-
-        tone = "blocked" if cur is not None and cur.state == "blocked" else "normal"
-        self._text.setProperty("tone", tone)
+        # 2026-09-08 用户第 2 条：「2/5 步已完成 · 当前：…」这句每页都挂着、每次刷新都变，
+        # 属于用户点名要删的那一类提示，**只在卡住时留一句**——被拦下来的时候不说话，
+        # 人会以为是自己操作没生效（铁律 3、6）。其余情况这一栏只剩右边两枚按钮。
+        blocked = cur is not None and cur.state == "blocked"
+        self._text.setText(f"{cur.title}这一步卡住了：{cur.detail}" if blocked else "")
+        self._text.setProperty("tone", "blocked" if blocked else "normal")
         refresh_style(self._text)
 
         if cur is None or not cur.next_hint:

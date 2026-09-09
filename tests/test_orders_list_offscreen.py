@@ -82,7 +82,7 @@ def test_lists_every_order_even_without_task_sheets(monkeypatch, tmp_path) -> No
     assert sorted(nos) == ["JX260801001", "JX260801002", "LS260907001"]
     sheets = dict(zip(nos, _col_texts(t, _SHEETS_COL)))
     assert sheets == {"JX260801001": "2", "JX260801002": "0", "LS260907001": "0"}
-    assert "共 3 个订单" in page._orders_note.text()  # noqa: SLF001
+    assert page._orders_note.text() == ""  # noqa: SLF001 - 2026-09-08：没筛选就不念数目
     # 下半部任务单表仍在、仍列着那 2 张
     assert page._table.rowCount() == 2  # noqa: SLF001
     assert "任务单 2 张" in page._sheets_note.text()  # noqa: SLF001
@@ -109,7 +109,8 @@ def test_partial_order_no_filters_list_but_does_not_lock(monkeypatch, tmp_path) 
     page.refresh()
     assert sorted(_col_texts(page._orders_table, _NO_COL)) == ["JX260801001", "JX260801002"]  # noqa: SLF001
     assert page.current_order_id() is None
-    assert "筛选出 2 个订单" in page._orders_note.text()  # noqa: SLF001
+    # 2026-09-08：不再报数目，但「这张表是筛过的」必须说
+    assert "筛选" in page._orders_note.text()  # noqa: SLF001
 
 
 def test_orders_without_sheets_do_not_claim_empty_library(monkeypatch, tmp_path) -> None:
@@ -118,13 +119,19 @@ def test_orders_without_sheets_do_not_claim_empty_library(monkeypatch, tmp_path)
     page.refresh()
     assert page._orders_table.rowCount() == 1  # noqa: SLF001
     assert page._table.rowCount() == 0  # noqa: SLF001
-    assert "库里还没有单据" not in page._hint.text()  # noqa: SLF001
+    assert page._hint.text() == ""  # noqa: SLF001 - 刷新不再往底栏写字
 
 
-def test_empty_library_still_says_so(monkeypatch, tmp_path) -> None:
+def test_empty_library_says_nothing_now(monkeypatch, tmp_path) -> None:
+    """空库不再挂「库里还没有订单」「点导入资料…」那两句（2026-09-08 用户第 2 条）。
+
+    空表本身就说明了「没有数据」；导入的入口是常驻的「导入资料」按钮，不必每次刷新再劝一遍。
+    """
     page = _page(monkeypatch, tmp_path, seed=False)
     assert page._orders_table.rowCount() == 0  # noqa: SLF001
-    assert "库里还没有订单" in page._orders_note.text()  # noqa: SLF001
+    assert page._orders_note.text() == ""      # noqa: SLF001
+    assert page._hint.text() == ""             # noqa: SLF001
+    assert page._bar.isHidden()                # noqa: SLF001
 
 
 def test_on_enter_summary_counts_orders_and_sheets(monkeypatch, tmp_path) -> None:

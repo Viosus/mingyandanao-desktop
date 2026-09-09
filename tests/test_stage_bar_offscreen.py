@@ -185,7 +185,9 @@ def test_footer_hides_next_when_nothing_to_do(tmp_path) -> None:
     footer = StageFooter()
     footer.set_states(states)
     assert footer._next.isHidden()              # noqa: SLF001
-    assert "全部走完" in footer._text.text()     # noqa: SLF001
+    # 2026-09-08 用户第 2 条：底栏不再挂「N/5 步已完成 · 当前：…」那句，只在卡住时说话。
+    # 全走完了自然什么都不说——「下一步」按钮已经藏了，这一条仍然验得住「没事就别指路」。
+    assert footer._text.text() == ""             # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 回归：两个真 bug

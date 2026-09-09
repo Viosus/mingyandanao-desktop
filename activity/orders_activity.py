@@ -127,8 +127,10 @@ class OrdersActivity(PageActivity):
         head.addWidget(refresh)
         layout.addLayout(head)
 
-        # ---- 全局检索栏：两行网格，字段可伸缩，三个页签同筛 ----
-        bar = QGridLayout()
+        # ---- 全局检索栏：两行网格，字段可伸缩，各页签同筛；可折叠（2026-09-08 用户第 2 条）----
+        self._filter_box = QWidget()
+        bar = QGridLayout(self._filter_box)
+        bar.setContentsMargins(0, 0, 0, 0)
         bar.setHorizontalSpacing(6)
         bar.setVerticalSpacing(6)
 
@@ -193,8 +195,23 @@ class OrdersActivity(PageActivity):
             bar.addWidget(w, 0, col)
         bar.addWidget(self._f_date_from, 1, 0)
         bar.addWidget(self._f_date_to, 1, 1)
+        # 折叠开关（2026-09-08 用户：「检索栏做成可折叠，折叠到只剩已填写的筛选项」）。
+        # 折叠时空着的字段整个藏起来，填了字的留在原位、照样能改；缺省折叠——多数时候
+        # 这一栏是空的，八个空输入框只是噪音。
+        self._collapse_btn = QPushButton("")
+        set_btn_role(self._collapse_btn, "ghost")
+        self._collapse_btn.setToolTip("折叠后只显示填了字的筛选项；要按别的条件检索就展开")
+        self._collapse_btn.clicked.connect(self._toggle_filters)
+        #: 折叠时空着就藏起来的筛选控件
+        self._filter_widgets: list[QWidget] = [
+            self._f_customer, self._f_order_no, self._f_task_no, self._f_project,
+            self._f_salesman, self._f_grade, self._f_date_from, self._f_date_to,
+        ]
+        self._filters_collapsed = True
+
         row2 = QHBoxLayout()
         row2.setSpacing(6)
+        row2.addWidget(self._collapse_btn)
         row2.addWidget(search)
         row2.addWidget(clear)
         row2.addStretch()
@@ -208,12 +225,8 @@ class OrdersActivity(PageActivity):
         bar.addLayout(row2, 2, 0, 1, 6)
         for c in range(6):
             bar.setColumnStretch(c, 1)
-        layout.addLayout(bar)
-        # 拖入上传的常显提示（2026-09-08 用户「拖入上传功能没找到」）
-        self._drop_hint = QLabel(self._DROP_HINT_IDLE)
-        self._drop_hint.setProperty("class", "infoText")
-        self._drop_hint.setWordWrap(True)
-        layout.addWidget(self._drop_hint)
+        layout.addWidget(self._filter_box)
+        self._apply_filter_collapse()
 
         # 补全器：客户名册 / 单号名册（refresh 时更新）
         self._customer_completer = QCompleter([])
@@ -232,6 +245,8 @@ class OrdersActivity(PageActivity):
         self._order_customer: dict[int, str] = {}      # id → 客户名
         self._order_contract: dict[int, str] = {}      # id → 单号（单号框填单据号时靠它回到单号）
         self._order_labels: list[str] = []
+        #: 订单表里点中的那一单（id）。单号框认不出时由它当当前单——没有单号的单只能这么锁
+        self._picked_order_id: int | None = None
         self._filters = None
         self._last_import_dir = ""
         self._last_export: Path | None = None
@@ -260,7 +275,8 @@ class OrdersActivity(PageActivity):
         wire_button_cursors(self)
         # 拖入上传（2026-09-07 用户第 4 条）：把文件拖到接单页任何位置 = 导入资料，归到当前客户 / 单号。
         # 2026-09-08 用户「拖入上传功能没找到」：此前只有页面本体接拖放，拖到表格上没反应、拖到输入框里
-        # 变成贴文字，页面上也没有任何提示——现在全部子控件的文件拖放都交给本页处理，并常显一行提示。
+        # 变成贴文字——现在全部子控件的文件拖放都交给本页处理。
+        # 当天晚些时候用户又说那行常显提示（「拖入上传：…」）要删，于是提示没了、这条通路留着。
         self.setAcceptDrops(True)
         for w in self.findChildren(QWidget):
             w.setAcceptDrops(True)
@@ -268,9 +284,29 @@ class OrdersActivity(PageActivity):
         #: 本会话里用外部程序打开过的文件 id：下次刷新时检查有没有改过、改了就回传云端（第 3 条）
         self._opened_file_ids: set[int] = set()
 
-    # ------------------------------------------------------------ 拖放
+    # ------------------------------------------------------------ 检索栏折叠
 
-    _DROP_HINT_IDLE = "拖入上传：把料单、图纸、合同、聊天截图拖到本页任意位置即导入，归到检索栏锁定的客户 / 单号名下。"
+    def _filter_is_filled(self, w) -> bool:
+        """这个筛选控件填了东西没有。"""
+        if w is self._f_grade:
+            return str(w.currentData() or "*") != "*"
+        return bool(w.text().strip())
+
+    def _apply_filter_collapse(self) -> None:
+        """折叠时只留填了字的筛选项，其余整个藏起来（2026-09-08 用户第 2 条）。"""
+        for w in self._filter_widgets:
+            w.setVisible(not self._filters_collapsed or self._filter_is_filled(w))
+        n_filled = sum(1 for w in self._filter_widgets if self._filter_is_filled(w))
+        if not self._filters_collapsed:
+            self._collapse_btn.setText("收起筛选")
+        else:
+            self._collapse_btn.setText(f"展开筛选（{n_filled}）" if n_filled else "展开筛选")
+
+    def _toggle_filters(self) -> None:
+        self._filters_collapsed = not self._filters_collapsed
+        self._apply_filter_collapse()
+
+    # ------------------------------------------------------------ 拖放
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         from PySide6.QtCore import QEvent
@@ -279,36 +315,17 @@ class OrdersActivity(PageActivity):
         if et in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
             if event.mimeData().hasUrls():
                 event.acceptProposedAction()
-                self._set_drop_hint(True)
                 return True
-        elif et == QEvent.Type.DragLeave:
-            self._set_drop_hint(False)
         elif et == QEvent.Type.Drop and event.mimeData().hasUrls():
             self.dropEvent(event)
             return True
         return super().eventFilter(obj, event)
 
-    def _set_drop_hint(self, active: bool) -> None:
-        hint = getattr(self, "_drop_hint", None)
-        if hint is None:
-            return
-        if not active:
-            hint.setText(self._DROP_HINT_IDLE)
-            return
-        owner = self.current_order_no() or self.current_customer()
-        hint.setText(f"松开鼠标即导入到「{owner}」名下。" if owner
-                     else "松开鼠标即导入（检索栏没锁定客户或单号，先只登记，之后可在「图纸与合同」里归到单号）。")
-
     def dragEnterEvent(self, event) -> None:  # noqa: N802
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
-            self._set_drop_hint(True)
-
-    def dragLeaveEvent(self, event) -> None:  # noqa: N802
-        self._set_drop_hint(False)
 
     def dropEvent(self, event) -> None:  # noqa: N802
-        self._set_drop_hint(False)
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
         if not paths:
             return
@@ -400,6 +417,8 @@ class OrdersActivity(PageActivity):
         self._order_rows: list[dict] = []
         # 点一行 = 锁定当前单；解锁走检索栏的「清除」（再点同一行不做反向切换，免得误触）
         self._orders_table.cellClicked.connect(self._on_order_row_clicked)
+        # 双击 = 锁定它并直接进「图纸与合同」（2026-09-08 用户第 1 条：双击订单没有自动跳转）
+        self._orders_table.cellDoubleClicked.connect(self._on_order_row_activated)
         # 右键菜单（每张表都必须有，tests/test_table_menu 锁着）：删除只删单号本身，
         # 名下文件 / 任务单 / 料单 / 合同 / 沟通记录都保留（口径同「删除当前单」按钮）
         self._orders_menu = install_row_menu(
@@ -667,6 +686,9 @@ class OrdersActivity(PageActivity):
         self._fill_files(overview)
         self._fill_chat(overview)
         self._del_order_btn.setEnabled(self.current_order_id() is not None)
+        # 折叠栏跟着筛选项走：AI 跳转、点订单行、select_order() 都会**程序性**地填字段，
+        # 不同步的话那些字填了却仍藏着，人看不见自己正被什么条件筛（2026-09-08）
+        self._apply_filter_collapse()
 
     def _fill_indexes(self, conn) -> None:
         """客户 / 单号名册与补全器（选项没变就不重建，免得打断正在输入的补全）。"""
@@ -736,12 +758,10 @@ class OrdersActivity(PageActivity):
                     table.scrollToItem(item)
         finally:
             table.blockSignals(False)
+        # 2026-09-08 用户第 2 条：不再每次刷新念「共 N 个订单」。**但筛选状态必须留**——
+        # 筛过的表看着和「订单丢了」一模一样，不说一声是要出事的；没筛就一个字不说。
         active = filters.describe() if filters is not None else ""
-        n = len(self._order_rows)
-        if n:
-            self._orders_note.setText(f"按 {active} 筛选出 {n} 个订单" if active else f"共 {n} 个订单")
-        else:
-            self._orders_note.setText(f"按 {active} 没有找到订单" if active else "库里还没有订单")
+        self._orders_note.setText(f"按 {active} 筛选" if active else "")
 
     def _fill_summary(self, overview: dict, order_rows: list[dict], sheet_counts: dict[int, int],
                       counts: dict) -> None:
@@ -976,14 +996,39 @@ class OrdersActivity(PageActivity):
         return said
 
     def _on_order_row_clicked(self, row: int, _col: int = 0) -> None:
-        """点订单行 = 锁定当前单：把单号填进检索栏并刷新（三页签随之同筛）。"""
+        """点订单行 = 锁定当前单：把单号填进检索栏并刷新（各页签随之同筛）。
+
+        2026-09-08 用户第 3 条「未提供的单号没法正常更换」的根因就在这里：原先只把单号
+        文本填进检索栏，而**没有单号的那些单**（A 列显示「未提供」）填不进去，于是
+        `current_order_id()` 永远认不出它们，「换单号 / 填单据号 / 删除单号 / 导出订单」
+        一律回「先在检索栏填完整单号」——那一单等于被锁在系统外面，连给它补个号都做不到。
+        现在**点中的行本身就是当前单**（记 id），单号只是顺带填进检索栏做筛选。
+        """
         if not (0 <= row < len(self._order_rows)):
             return
-        no = str(self._order_rows[row].get("contract_no") or "").strip()
-        if not no or no == self._f_order_no.text().strip():
-            return
-        self._f_order_no.setText(no)
+        picked = self._order_rows[row]
+        oid = picked.get("id")
+        self._picked_order_id = int(oid) if oid is not None else None
+        no = str(picked.get("contract_no") or "").strip()
+        if no:
+            if no == self._f_order_no.text().strip():
+                return
+            self._f_order_no.setText(no)
+        else:
+            # 没有单号的单：单号框留空（填不进去），改用客户名把范围收到它名下，
+            # 「图纸与合同」那一页至少缩到这个客户，不至于还是全库
+            self._f_order_no.clear()
+            customer = str(picked.get("customer") or "").strip()
+            if customer and customer != self._f_customer.text().strip():
+                self._f_customer.setText(customer)
         self.refresh()
+
+    def _on_order_row_activated(self, row: int, col: int = 0) -> None:
+        """双击订单行 = 锁定它并跳到「图纸与合同」（2026-09-08 用户第 1 条）。"""
+        if not (0 <= row < len(self._order_rows)):
+            return
+        self._on_order_row_clicked(row, col)
+        self._tabs.setCurrentIndex(1)
 
     def _fill_ledger(self, rows, total: int, filters) -> None:
         #: 行缓存：表格里第 r 行对应的库记录（右键菜单要用）
@@ -1002,41 +1047,15 @@ class OrdersActivity(PageActivity):
             for c, value in enumerate(values):
                 self._table.setItem(r, c, QTableWidgetItem(str(value)))
         self._table.resizeColumnsToContents()
-        active = filters.describe()
         self._ledger_note.setText(self._selection_text())
-        n_orders = len(self._order_rows)
-        if rows or (n_orders and total):
-            # 订单为主（2026-09-08）：底栏说订单与任务单的对应，不再引导去操作任务单表
-            self._bar.clear()
-            with_sheets = len({r.get("order_id") for r in rows if r.get("order_id") is not None})
-            if active:
-                self._hint.setText(
-                    f"按 {active} 筛选出 {n_orders} 个订单；任务单筛选出 {len(rows)} 张"
-                    f"（{with_sheets} 个订单已有任务单；任务单 PDF 在「图纸与合同」页签和单号文件夹里）。")
-            else:
-                self._hint.setText(
-                    f"共 {n_orders} 个订单、{len(rows)} 张任务单（{with_sheets} 个订单已有任务单；"
-                    "任务单 PDF 在「图纸与合同」页签和单号文件夹里）。")
-        elif active and not n_orders:
-            # 库里有单、只是筛选条件没命中：给「清除」指路，别用导入提示
-            self._bar.clear()
-            self._hint.setText(f"按 {active} 没有找到订单。点「清除」恢复全部。")
-        elif self._order_rows:
-            # 有订单、没任务单（共库后 ERP 镜像来的订单本来就没有任务单）：不说「库里没单据」，
-            # 但提示条仍指向「导入资料」——没有料单 / 任务单就没法核对与报价
-            self._hint.setText(f"共 {len(self._order_rows)} 个订单；任务单还没有导入。")
-            self._bar.show_hint(
-                f"有 {len(self._order_rows)} 个订单，但还没有导入任何单据。"
-                "点「导入资料」把料单、合同或任务单导进来，才能核对与报价。",
-                alt_action="导入资料", alt_signal="import")
-        else:
-            self._hint.setText("")
-            self._bar.show_hint(
-                "库里还没有单据。点「导入资料」把料单、合同或任务单导进来，才能核对与报价。",
-                alt_action="导入资料", alt_signal="import")
+        # 2026-09-08 用户第 2 条：「共 N 个订单，但…」「库里还没有单据…」这类每次刷新都要
+        # 念一遍的提示全部删掉。数目自己看表就是了；底栏只留**操作结果**（导入了几份、
+        # 换号成功没有），刷新本身不再往那儿写字。
+        self._hint.clear()
+        self._bar.clear()
 
     def _selection_text(self) -> str:
-        """检索栏当前锁定了谁：给页签内的小字用。"""
+        """检索栏当前锁定了谁：给页签内的小字用。什么都没锁定就**什么都不说**（2026-09-08）。"""
         customer = self.current_customer()
         no = self.current_order_no()
         bits = []
@@ -1044,8 +1063,8 @@ class OrdersActivity(PageActivity):
             bits.append(f"当前客户「{customer}」")
         if no:
             bits.append(f"当前单号「{no}」")
-        if not bits:
-            return "没有锁定客户或单号：在检索栏填全名 / 完整单号即可锁定"
+        elif self.current_order_id() is not None:
+            bits.append("当前单：这一单还没有单号")
         return "，".join(bits)
 
     def _where_text(self) -> str:
@@ -1126,23 +1145,43 @@ class OrdersActivity(PageActivity):
     # ================================================================ 当前客户 / 当前单（从检索栏推）
 
     def current_order_id(self) -> int | None:
-        """单号框文本**精确**等于某单的单号或单据号才算当前单（单据号小写 s 也认）。"""
-        no = self._f_order_no.text().strip()
-        if not no:
-            return None
-        hit = self._order_index.get(no)
-        if hit is None:
-            from bll.store.order_ops import normalize_doc_no
+        """当前单：单号框文本**精确**等于某单的单号或单据号（单据号小写 s 也认）；
+        单号框认不出时，退回**订单表里点中的那一行**。
 
-            hit = self._order_index.get(normalize_doc_no(no))
-        return hit
+        2026-09-08 加后半条。只认文本的话，`contract_no` 为空的单（A 列显示「未提供」）
+        永远成不了当前单——填不进去那个框——于是给它换号 / 填单据号 / 删除 / 导出全都做不了。
+        点中的行是用户明确指出来的一单，比文本框更硬的凭据。
+        """
+        no = self._f_order_no.text().strip()
+        if no:
+            hit = self._order_index.get(no)
+            if hit is None:
+                from bll.store.order_ops import normalize_doc_no
+
+                hit = self._order_index.get(normalize_doc_no(no))
+            if hit is not None:
+                return hit
+        picked = getattr(self, "_picked_order_id", None)
+        if picked is None:
+            return None
+        # 点中的那一单被筛掉了就不再算数（免得看不见的单被误改）
+        for row in self._order_rows:
+            if row.get("id") is not None and int(row["id"]) == int(picked):
+                return int(picked)
+        return None
 
     def current_order_no(self) -> str:
-        """当前单的**单号**（就算单号框里填的是单据号，返回的也是单号——归属、导出都按单号说）。"""
+        """当前单的**单号**（就算单号框里填的是单据号，返回的也是单号——归属、导出都按单号说）。
+
+        没有单号的单如实返回空串（调用方显示「未提供」）——**不拿单据号或别的号顶替**（铁律 3）。
+        """
         oid = self.current_order_id()
         if oid is None:
             return ""
-        return getattr(self, "_order_contract", {}).get(oid) or self._f_order_no.text().strip()
+        mapped = getattr(self, "_order_contract", {}).get(oid)
+        if mapped is not None:
+            return mapped
+        return self._f_order_no.text().strip()
 
     def current_order_context(self) -> dict:
         """给其他页用的「当前单」（经壳层 MainWindow.order_context 转交，页面之间不互相引用）。"""
@@ -1310,7 +1349,8 @@ class OrdersActivity(PageActivity):
         """把当前单的号换掉（临时号 → ERP 的 JX 号）。`new_no` 为空则弹框问。返回中文结果。"""
         oid = self.current_order_id()
         if oid is None:
-            said = "先在检索栏「单号」里填完整单号（回车检索）锁定一单，再点「换单号」。"
+            said = ("先选一单再点「换单号」：在订单表里点中那一行，或在检索栏「单号」里填完整单号。"
+                    "（没有单号的单只能靠点行选中——它填不进单号框。）")
             self._hint.setText(said)
             return said
         old = self.current_order_no()
@@ -1322,9 +1362,10 @@ class OrdersActivity(PageActivity):
                 return said
             from PySide6.QtWidgets import QInputDialog
 
-            new_no, ok = QInputDialog.getText(
-                self, "换单号",
-                f"把单号「{old}」换成（填 ERP 录入后拿到的 JX 号）：")
+            # 没有单号的单走的是「补一个号」，别把对话框写成「把单号「」换成」（铁律 3）
+            prompt = (f"把单号「{old}」换成（填 ERP 录入后拿到的 JX 号）：" if old
+                      else "这一单还没有单号，给它填一个（ERP 录入后拿到的 JX 号，或厂里的临时号）：")
+            new_no, ok = QInputDialog.getText(self, "换单号" if old else "填单号", prompt)
             if not ok or not str(new_no).strip():
                 said = "没有换单号。"
                 self._hint.setText(said)
@@ -1357,7 +1398,7 @@ class OrdersActivity(PageActivity):
     def delete_current_order(self) -> str:
         oid = self.current_order_id()
         if oid is None:
-            said = "在检索栏「单号」里填完整单号（回车检索）后，再点删除。"
+            said = "先选一单再点删除：在订单表里点中那一行，或在检索栏「单号」里填完整单号。"
             self._hint.setText(said)
             return said
         no = self.current_order_no()
@@ -1445,6 +1486,7 @@ class OrdersActivity(PageActivity):
         self._f_grade.blockSignals(True)
         self._f_grade.setCurrentIndex(0)
         self._f_grade.blockSignals(False)
+        self._picked_order_id = None      # 「清除」也解掉点中的那一单，否则清不干净
         self.refresh()
 
     # ================================================================ 确认框
