@@ -7,6 +7,15 @@
 - **右键能打开出问题的那份文件**（第 4 条）。靠 `check_findings.file_id`；
   老数据没这一列的值时降级到订单级并**说清「没记录具体是哪一份」**，
   不假装打开了正确的那份。
+
+2026-09-08 用户第 4 条「在核对界面做一个订单云文件夹的导入口」
+-------------------------------------------------------------
+核对页上看见「合同少一项 / 料单没这行」，补件却要退回接单页去导——所以这里也开一个
+「订单云文件夹」按钮：导进来的文件归到**当前单**名下（壳层 `order_context()` 给的那一单，
+不是本页自己另存一份状态），落库、归档到 客户/项目/单号 三层、上云都走接单页那条路
+（`bll.sources.importer.import_paths`，一份口径两处用）。导完顺手重跑核对——
+补了件不重跑，界面上的发现还是旧的，等于没补。
+没锁定单号时如实说，并指去接单页锁定，**绝不猜是哪一单**（铁律 3）。
 """
 
 from __future__ import annotations
@@ -30,6 +39,9 @@ from ui.widgets.table_menu import install_row_menu
 
 _COLUMNS = ("级别", "规则", "位置", "说明", "期望", "实际")
 _SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "说明"}
+#: 与接单页「导入资料」同一份（`activity/orders_activity._IMPORT_FILTER`）
+_IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png *.jpg *.jpeg *.bmp)"
+                  ";;所有文件 (*.*)")
 
 
 class _RunCheckWorker(QThread):
@@ -74,6 +86,10 @@ class CheckActivity(PageActivity):
         self._run_worker: _RunCheckWorker | None = None
         #: 显示已忽略的发现（v0.4.1：右键可忽略，这个开关把它们找回来看）
         self._show_dismissed = False
+        #: 上次导入停在哪个目录（同接单页；只是省一次点击，不参与任何判定）
+        self._last_import_dir = ""
+        #: 测试时置 False：文件对话框与云文件夹菜单只建不弹（模态会把离屏测试卡死）
+        self._exec_dialogs = True
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -107,6 +123,13 @@ class CheckActivity(PageActivity):
         self._run_btn.setToolTip("拿库里的合同、料单、任务单重新对一遍")
         self._run_btn.clicked.connect(self.run_check)
         head.addWidget(self._run_btn)
+        # 订单云文件夹（2026-09-08 用户第 4 条）：核对页当场补件，不用退回接单页
+        self._folder_btn = QPushButton("订单云文件夹")
+        set_btn_role(self._folder_btn, "ghost")
+        self._folder_btn.setToolTip("把缺的合同、料单、图纸补进当前单：落库、归档到"
+                                    "客户/项目/单号 三层、同时上云；导完自动重跑核对")
+        self._folder_btn.clicked.connect(self.show_folder_menu)
+        head.addWidget(self._folder_btn)
         self._dismissed_btn = QPushButton("看已忽略")
         set_btn_role(self._dismissed_btn, "muted")
         self._dismissed_btn.setToolTip("忽略过的发现不在列表里，点这里找回来看或恢复")
@@ -165,6 +188,111 @@ class CheckActivity(PageActivity):
         self._run_worker = None
         self._run_btn.setEnabled(True)
         self._run_btn.setText("跑核对")
+
+    # ---- 订单云文件夹（2026-09-08 用户第 4 条） ----
+
+    def show_folder_menu(self):
+        """「订单云文件夹」的选项。没锁定单号时不弹菜单，如实说并指路（铁律 3）。"""
+        from PySide6.QtWidgets import QMenu
+
+        ctx = self.order_context()
+        if ctx.get("order_id") is None:
+            said = ("还没锁定单号，不知道该把文件导到哪一单。"
+                    "先到接单页在检索栏填上单号（或点某一行订单），再回来导。")
+            self._hint.setText(said)
+            self._bar.show_hint(said, action="去接单页", page="orders", kind="warn")
+            return None
+        # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5；同接单页「导入资料」）
+        menu = QMenu(self)
+        for text, handler in (
+                ("导入文件到这一单", self._import_from_disk),
+                ("从已链接的客户文件夹里选", self._import_from_sources),
+                ("打开这一单的文件夹", self._open_order_folder)):
+            act = menu.addAction(text)
+            act.triggered.connect(lambda _=False, h=handler: h())
+        if self._exec_dialogs:
+            menu.exec(self._folder_btn.mapToGlobal(
+                self._folder_btn.rect().bottomLeft()))
+        return menu
+
+    def _import_from_disk(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        if not self._exec_dialogs:
+            return
+        paths, _flt = QFileDialog.getOpenFileNames(
+            self, "选择要补进这一单的资料", self._last_import_dir, _IMPORT_FILTER)
+        if not paths:
+            self._hint.setText("没有选择文件。")
+            return
+        from pathlib import Path
+
+        self._last_import_dir = str(Path(paths[0]).parent)
+        self.import_paths(paths)
+
+    def _import_from_sources(self) -> None:
+        from ui.widgets.file_drop import SourcePicker
+
+        if not self._exec_dialogs:
+            return
+        dialog = SourcePicker(self)
+        if dialog.exec() and dialog.picked():
+            self.import_paths(dialog.picked())
+        else:
+            self._hint.setText("没有选择文件。")
+
+    def _open_order_folder(self) -> str:
+        """打开当前单的归档文件夹（客户/项目/单号 那一层）。返回中文结果。"""
+        from bll.files_open import open_order_folder
+
+        ctx = self.order_context()
+        _ok, said = open_order_folder({"order_id": ctx.get("order_id")})
+        self._hint.setText(said)
+        return said
+
+    def import_paths(self, paths: list[str]) -> str:
+        """把文件导进当前单（与接单页同一条路），导完重跑核对。返回中文结果。
+
+        重跑是要紧的一步：补了件不重跑，界面上还是补件之前的发现，人会以为没修好。
+
+        **重跑的是文件真正落到的那一单**（2026-09-08 审出来的）：合同不认传进去的 order_id，
+        它按合同上的合同号自己找单（`importer._import_contract`，口径 5），而 ERPF 自建单的
+        单号是 JX / LS 号，与纸面合同号不是一个号段——所以导合同十有八九落在另一张单上。
+        照着当前单号盲目重跑，等于对一张什么都没收到的单跑核对，还报「补件成功」。
+        """
+        from bll.sources.importer import import_paths as do_import, landed_orders
+        from bll.store import db
+
+        ctx = self.order_context()
+        oid = ctx.get("order_id")
+        if oid is None:
+            said = "还没锁定单号，先到接单页锁定这一单再导。"
+            self._hint.setText(said)
+            return said
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return said
+        try:
+            res, said, parsed_any = do_import(
+                conn, paths, customer=str(ctx.get("customer") or ""),
+                order_id=int(oid), order_no=str(ctx.get("order_no") or ""))
+        finally:
+            conn.close()
+        self._hint.setText(said)
+        self.notify_stage_changed()
+        if parsed_any:
+            # 只跑收到了单据的那一单，别把全库再跑一次；合同另落一单时跑的是它落到的那一单
+            landed = landed_orders(res)
+            target = int(oid) if int(oid) in landed else (landed[0] if landed else int(oid))
+            said += " " + self.run_check(target)
+            self._hint.setText(said)
+        else:
+            self._bar.show_hint("这批文件没有解析出可核对的内容（只登记了档案）。",
+                                kind="warn")
+        return said
 
     def _on_checked(self, run_id, said: str) -> None:
         self.refresh()

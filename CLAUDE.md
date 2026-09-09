@@ -98,6 +98,36 @@
   重复导入=整表刷新）。明确写在价目表里的价永远优先，成本模型只兜底；任一格子缺、写了 Low-E 没写单/双银、
   彩釉/半钢/尺寸超限一律 needs_input 不猜。带 `charge` 的规则不进逐行加价循环、成本表不当通用表挑
   （`engine._rules` / `pick_price_book`，测试锁定）。实现 `bll/pricing/cost_model.py`。
+- **读出来的数要走到取数的那张表（2026-09-08 用户报「导出订单有很多信息没读出来，格式是 pdf」）**：
+  合同 PDF 其实读出来了，掉在两处——① 订货/交货时间只进 `contracts`，`orders` 那两列仍是空串，
+  而表单「签订日期/交期」取的是 `order.*`；已在 `stores.upsert_order` 回填，**只补空格不覆盖**
+  （人改过的、先导单据填过的不许被后导的冲掉）。② `pickup_method`（提货方式）/`terms_text`
+  在 `contracts` 表**没有列**，入库即丢。**共库上 `erpf_app` 只有 SELECT/INSERT/UPDATE/DELETE，
+  没有 ALTER**（当天 SHOW GRANTS 实查）；`db.verify_schema` 缺列即抛 DbUnavailable，
+  **往 `_ADDED_COLUMNS` 加列会让所有客户端在管理员补列前直接连不上库**——所以别加列，
+  解析原值整份存进 `files.parsed_json`（`bll/readout.py`，两个引擎上都早已存在）。
+  表单预填新增 `contract.*` 一族来源；「导出订单」界面顶部的可折叠「从文件读出来的信息」
+  面板列的就是这份快照（含没解析的文件与**为什么没读**，说辞与导入提示共用 `readout.skip_reason`）。
+  快照是这天才开始存的，老文件没有——`tools/reparse_files.py` 重解析会补上，别重新导入。
+- **交货方式只认三个词，认不得就两条都留（2026-09-08 修）**：`exports_contract._apply_delivery_mode`
+  原先写的是 `keep_two = mode == "乙方送货"`，**除此之外任何值都当甲方自提**、静默删掉方式2。
+  这格是可自己敲的下拉，合同上读来的提货方式也往里填，而真实合同的选项里就有「代办运输」
+  ——那本该是乙方送货，会被静默印成「甲方自提，乙方负责装货」。正式合同上印错运输责任比空着严重得多。
+  现在只认 `_DELIVERY_MODES` 那三个（= 表单 options），认不得的两条都留着并如实报缺项；
+  合同原词→选项的对照表在 `config/forms.yaml` 的 `delivery_mode_from_contract`（铁律 4，翻不出就不预填）。
+- **表单的硬约束只有产品参数（2026-09-08 拍板）**：用户原话「导出订单的时候硬约束只有产品本身的
+  参数，交期之类的无所谓的」。合同表单**一个 required 都不留**，合同项改 `advise: true`
+  （「建议填」，缺了在确认卡上如实列出但不拦生成，文书里照样空着不编数）；产品参数的闸门
+  仍在 `exports_order.price_status` 与接单页「导出订单」那一层，没明细/算不出价照旧拦。
+- **核对页也有导入口（2026-09-08 用户第 4 条）**：「订单云文件夹」按钮归到壳层 `order_context()`
+  给的当前单，导入走 `bll.sources.importer.import_paths`（当天从接单页抽出来的公共函数，
+  两页一份口径），导完自动**只重跑这一单**的核对；没锁定单号如实说并指去接单页，不猜。
+- **合同不认调用方传的 order_id，别再假设它落在当前单上**（2026-09-08 审出）：`_import_contract`
+  按**合同上的合同号** `upsert_order`（口径 5，为挡住「甲客户的单上挂着乙客户的合同」），
+  而 ERPF 自建单的 `orders.contract_no` 是 JX 采用号 / LS 临时号，与纸面合同号天然不是一个号段
+  ——「先建单 → 再导合同」几乎每次都另落一单。故 `import_paths` 的汇总必须按 `results[].order_id`
+  说实话（`elsewhere_note` 点名落到了哪个号），核对页重跑也要跑 `landed_orders` 给的那一单；
+  盲目照当前单号说「已归到单号 X 名下」并对 X 重跑，是对一张空单报「补件成功」。
 - **AI 检索硬约束（2026-09-08）**：问「有没有记录 / 之前怎么处理 / 库里有什么」必须先按关键词（多种写法）
   检索各库，检索无果才能说没有——`config/prompt_chat.md` 铁律八 + `chat_service._HARD_RULES` 第四条
   （代码层，提示词被覆盖也删不掉）。与铁律一叠加，不替换。

@@ -3,7 +3,8 @@
 锁四条：
 - **预填只填库里真有的**，取不到留空并说清为什么，绝不编数（铁律 3）；
 - **报价里有算不出的行时，金额字段不预填**——半截数字签进合同就是事故；
-- **必填缺项要逐项列出**，不许模糊地说「信息不全」；
+- **缺项要逐项列出**，不许模糊地说「信息不全」；2026-09-08 起合同项是「建议填」不拦生成
+  （用户：硬约束只有产品本身的参数），产品参数的闸门在 bll/exports_order.price_status；
 - 草稿可重复写、可保存、提交后不删。
 """
 
@@ -57,9 +58,14 @@ def test_spec_comes_from_config():
     for expected in ("customer", "project_name", "contract_no", "sign_date", "delivery_mode",
                      "delivery_date", "deposit_wan", "customer_bank", "packaging", "requirements"):
         assert expected in keys
-    # 合同上有的项才必填；下单信息（合同上没有的）一律选填（2026-09-05 第 3 条）
-    required = {f.key for f in spec.all_fields() if f.required}
-    assert required == {"customer", "project_name", "contract_no", "sign_date", "delivery_date"}
+    # 2026-09-08 用户拍板「导出订单的时候硬约束只有产品本身的参数，交期之类的无所谓的」：
+    # 表单这一层**一个必填都不留**——产品参数的闸门在 exports_order.price_status 那一层。
+    # 合同上有的项改成「建议填」：缺了如实列出来给人看，但不拦生成。
+    assert not [f.key for f in spec.all_fields() if f.required]
+    advised = {f.key for f in spec.all_fields() if f.advise}
+    assert advised == {"customer", "project_name", "contract_no", "sign_date", "delivery_date"}
+    # 下单信息（合同上没有的）连「建议填」都不是，一律选填（2026-09-05 第 3 条）
+    assert not next(f for f in spec.all_fields() if f.key == "packaging").advise
     choice = next(f for f in spec.all_fields() if f.key == "temper")
     assert choice.kind == "choice" and choice.options == ["全钢", "半钢", "不钢"]
 
@@ -149,27 +155,39 @@ def test_company_placeholder_is_not_prefilled(conn):
 
 # ---------------------------------------------------------------- 自检
 
-def test_missing_required_fields_are_listed_by_name(conn):
-    """**逐项列出缺哪些**，不许模糊地说「信息不全」。"""
+def test_missing_advised_fields_are_listed_by_name(conn):
+    """**逐项列出缺哪些**，不许模糊地说「信息不全」（2026-09-08 起走「建议填」这条）。"""
     order_id = _order(conn, contract_no="", project_name="")
     spec = load_form_spec("contract", conn=conn, order_id=order_id)
 
-    missing = spec.missing_required()
+    missing = spec.missing_advised()
     labels = {f.label for f in missing}
     assert "合同编号" in labels and "项目名称" in labels
 
-    text = spec.check_text()
+    text = spec.advice_text()
     assert "合同编号" in text and "项目名称" in text
     assert str(len(missing)) in text
+
+
+def test_advised_fields_do_not_block_generating(conn):
+    """硬约束只有产品本身的参数（2026-09-08 用户拍板）：合同项缺了照样能生成。
+
+    产品参数的闸门在接单页「导出订单」那一层（bll/exports_order.price_status：
+    没有明细、有片算不出价 → 拦），不在这张表单上。
+    """
+    order_id = _order(conn, contract_no="", project_name="", delivery_date="")
+    spec = load_form_spec("contract", conn=conn, order_id=order_id)
+    assert spec.missing_advised()          # 确实缺了几项
+    assert spec.check_text() == ""         # 但**不拦**
 
 
 def test_complete_form_passes_check(conn):
     order_id = _order(conn)
     spec = load_form_spec("contract", conn=conn, order_id=order_id)
     for fld in spec.all_fields():
-        if fld.required and not fld.value:
+        if (fld.required or fld.advise) and not fld.value:
             fld.value = "手工补的"
-    assert spec.check_text() == ""
+    assert spec.check_text() == "" and spec.advice_text() == ""
 
 
 # ---------------------------------------------------------------- 草稿

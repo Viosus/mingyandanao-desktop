@@ -373,11 +373,26 @@ def fill_placeholders(doc, values: dict[str, str]) -> tuple[list[str], list[str]
     return filled, blank
 
 
-def _apply_delivery_mode(doc, mode: str) -> None:
+#: 交货方式 → 保留哪一条（True = 保留方式2「乙方送货」，False = 保留方式1「甲方自提」）。
+#: 只认这三个**表单选项里写着的**词；别的一律不认（见 _apply_delivery_mode）。
+_DELIVERY_MODES = {"甲方自提": False, "工厂装柜": False, "乙方送货": True}
+
+
+def _apply_delivery_mode(doc, mode: str) -> bool:
+    """按交货方式删掉没选中的那一条。返回**认不认得这个值**。
+
+    2026-09-08 修：原先是 `keep_two = mode == "乙方送货"`，即**除了「乙方送货」之外
+    的任何值都当成甲方自提**，静默删掉方式2。这一格是可自己敲的下拉，合同上读出来的
+    「提货方式」也直接往里填（`readout.contract_values`），真实合同的选项里就有
+    「代办运输」——那本该是乙方送货，却会被静默印成「甲方自提，乙方负责装货」。
+    正式合同上印错运输责任，比空着严重得多（铁律 1：违规如实呈现并拦截，不猜）。
+
+    现在：认得的按表删，**认不得的两条都留着**并由调用方如实列进缺项，交人工定。
+    """
     mode = (mode or "").strip()
-    if not mode:
-        return
-    keep_two = mode == "乙方送货"
+    if mode not in _DELIVERY_MODES:
+        return False
+    keep_two = _DELIVERY_MODES[mode]
     for paragraph in list(doc.paragraphs):
         text = paragraph.text.strip()
         if text.startswith("二、产品运输交货服务"):
@@ -386,6 +401,7 @@ def _apply_delivery_mode(doc, mode: str) -> None:
             paragraph._element.getparent().remove(paragraph._element)  # noqa: SLF001
         elif text.startswith("方式2") and not keep_two:
             paragraph._element.getparent().remove(paragraph._element)  # noqa: SLF001
+    return True
 
 
 def _set_cell(cell, text: str) -> None:
@@ -515,9 +531,16 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
 
     doc = Document(str(template))
     _filled, blank = fill_placeholders(doc, filled_values)
-    _apply_delivery_mode(doc, str(values.get("delivery_mode") or ""))
-    if not str(values.get("delivery_mode") or "").strip():
-        missing.append("交货方式（方式 1 / 方式 2 都留在合同里，请手工删掉一条）")
+    mode_raw = str(values.get("delivery_mode") or "").strip()
+    if not _apply_delivery_mode(doc, mode_raw):
+        if mode_raw:
+            # 认不得的写法（合同上读来的「代办运输」之类）：不替人猜它是哪一种
+            missing.append(f"交货方式写的是「{mode_raw}」，不是「"
+                           + "」「".join(_DELIVERY_MODES)
+                           + "」中的一种，没法判断该留哪条；方式 1 / 方式 2 都留在合同里，"
+                             "请手工删掉一条")
+        else:
+            missing.append("交货方式（方式 1 / 方式 2 都留在合同里，请手工删掉一条）")
     # 产品表来源：有料单用料单（逐片并成配置行），没有料单用合同价档（本来就是配置行）
     rows = group_items(data.get("items") or []) or contract_rows(data)
     _fill_table(doc, rows, data.get("total_amount"), str(values.get("packaging") or ""))

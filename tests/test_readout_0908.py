@@ -1,0 +1,294 @@
+"""2026-09-08 用户四条：读出来的数要走到表单里、要能核对、硬约束只留产品参数、
+核对页也能补件。
+
+用户原话与查明的根因
+--------------------
+① 「导出订单的时候有很多信息没有读出来，格式是 pdf，为什么 AI 没有读？」
+   **大部分其实读出来了**，掉在两个环节：
+   - 合同 PDF 读出的订货/交货时间只进了 `contracts`，`orders` 那两列一直空着，
+     而表单的「签订日期 / 交期」取的是 `order.*` → 界面上永远「未提供」；
+   - 提货方式、条款原文 `contracts` 表**根本没有列**，入库即丢；共库上 `erpf_app`
+     只有 DML 没有 ALTER（当天 SHOW GRANTS 实查），加列会让所有客户端连不上库，
+     所以改存 `files.parsed_json`。
+② 「导出订单界面需要有一个可折叠的小扩展，核对从文件中读出的信息」→ ReadoutPanel。
+③ 「导出订单的时候硬约束只有产品本身的参数，交期之类的无所谓的」→ 见 test_forms.py。
+④ 「在核对界面做一个订单云文件夹的导入口」→ 核对页「订单云文件夹」。
+
+本文件锁：解析原值一个字符不动地存下来、日期回填只补空格不覆盖、表单能引用
+`contract.*`、面板把没解析的文件与原因也列出来。
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+from bll import readout  # noqa: E402
+from bll.store import db as db_mod, stores  # noqa: E402
+
+SAMPLES = ROOT / "samples"
+CONTRACT_PDF = SAMPLES / "26.8.17金昌达合同带料钢均质夹胶.pdf"
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = db_mod.connect(str(tmp_path / "t.db"))
+    yield c
+    c.close()
+
+
+# ---------------------------------------------------------------- 日期回填
+
+def test_upsert_order_fills_dates_on_create(conn):
+    oid = stores.upsert_order(conn, contract_no="HT001", customer="金昌达",
+                              order_date="2026-08-17", delivery_date="2026-08-25")
+    row = conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone()
+    assert row["order_date"] == "2026-08-17" and row["delivery_date"] == "2026-08-25"
+
+
+def test_upsert_order_only_fills_blanks(conn):
+    """**只补空着的格**：人改过的、先导的单据填过的，不许被后导的一份覆盖。"""
+    oid = stores.upsert_order(conn, contract_no="HT001", customer="金昌达",
+                              order_date="2026-08-17", project_name="")
+    again = stores.upsert_order(conn, contract_no="HT001", customer="改成别的客户",
+                                order_date="2026-01-01", project_name="一期")
+    assert again == oid
+    row = conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone()
+    assert row["order_date"] == "2026-08-17"      # 已有的没被覆盖
+    assert row["customer"] == "金昌达"             # 同上
+    assert row["project_name"] == "一期"           # 空着的补上了
+
+
+# ---------------------------------------------------------------- 快照
+
+def test_snapshot_keeps_raw_values_and_marks_blanks(conn):
+    from schemas.order import Contract
+
+    c = Contract(contract_no="20260818051-1", customer="河北金昌达玻璃制品有限公司",
+                 pickup_method="自提", total_amount=93395.15, project_name="")
+    snap = readout.contract_snapshot(c, piece_lines=3)
+    fields = snap["fields"]
+    # 原值一个字符不动；没读出来的是 None（**不是** 0、不是空串占位）
+    assert fields["pickup_method"] == "自提"
+    assert fields["total_amount"] == 93395.15
+    assert fields["project_name"] is None
+    assert fields["line_count"] == 3
+
+
+def test_readout_lists_unparsed_files_with_the_reason(conn):
+    """没解析的文件也要列出来，并说清**为什么**——这正是用户问的那句「为什么 AI 没有读」。"""
+    oid = stores.upsert_order(conn, contract_no="HT001", customer="金昌达")
+    conn.execute("INSERT INTO files(order_id, sha256, src_path, kind, doc_kind,"
+                 " parse_status) VALUES(?,'a','D:/x/回传合同.pdf','pdf_scan','contract','registered')",
+                 (oid,))
+    conn.commit()
+    entries = readout.order_readout(conn, oid)
+    assert len(entries) == 1
+    e = entries[0]
+    assert e["name"] == "回传合同.pdf" and e["parsed"] is False
+    assert "扫描件" in e["reason"] and "识别结果不可靠" in e["reason"]
+    assert e["fmt"] == "PDF（扫描件）"
+
+
+def test_importer_and_panel_say_the_same_thing_about_skipping():
+    """导入时的说辞与核对面板的说辞是同一份，不许两处各说各的。"""
+    from bll.sources import importer
+
+    src = inspect_source(importer._register_only)     # noqa: SLF001
+    assert "readout.skip_reason" in src
+
+
+def inspect_source(fn) -> str:
+    import inspect
+
+    return inspect.getsource(fn)
+
+
+# ---------------------------------------------------------------- 真实合同 PDF 端到端
+
+@pytest.mark.skipif(not CONTRACT_PDF.exists(), reason="samples 是真实客户数据，不进 git")
+def test_contract_pdf_reaches_the_form(conn, monkeypatch, tmp_path):
+    """真实合同 PDF：读出来的日期与提货方式要一路走到合同表单里。
+
+    这是用户报的那个现象的回归——修之前表单上只带得出 3 格（客户、合同编号、加工要求），
+    签订日期 / 交期 / 交货方式全是「未提供」，而 PDF 里三项都写着。
+    """
+    from bll.forms import load_form_spec
+    from bll.sources import importer
+
+    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    res = importer.import_file(conn, CONTRACT_PDF)
+    assert res.parsed and res.order_id is not None
+    oid = res.order_id
+
+    row = conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone()
+    assert row["order_date"] == "2026-08-17"          # 从合同回填到 orders
+    assert row["delivery_date"] == "2026-08-25"
+
+    spec = load_form_spec("contract", conn=conn, order_id=oid)
+    values = {f.key: f.value for f in spec.all_fields()}
+    assert values["sign_date"] == "2026-08-17"
+    assert values["delivery_date"] == "2026-08-25"
+    # contracts 表没有提货方式这一列，走 files.parsed_json 快照；
+    # 合同上原词是「自提」，翻成表单选项「甲方自提」再预填（翻译表在 config/forms.yaml）——
+    # 原词直接填会让 exports_contract 二选一时判错运输责任，见 test_exports_contract 那两条
+    assert values["delivery_mode"] == "甲方自提"
+    assert values["contract_no"] == "20260818051-1"
+    # 合同上写 0 的定金按「不收定金」处理：留空，不填 0
+    assert values["deposit_wan"] == ""
+    # 合同上确实没有项目名称 → 如实空着，绝不编
+    assert values["project_name"] == ""
+    fld = next(f for f in spec.all_fields() if f.key == "project_name")
+    assert fld.missing_reason and not fld.prefilled
+
+
+@pytest.mark.skipif(not CONTRACT_PDF.exists(), reason="samples 是真实客户数据，不进 git")
+def test_panel_shows_every_field_the_parser_read(conn, monkeypatch, tmp_path):
+    from bll.sources import importer
+
+    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    res = importer.import_file(conn, CONTRACT_PDF)
+    entries = readout.order_readout(conn, res.order_id)
+    assert len(entries) == 1 and entries[0]["parsed"]
+    rows = dict(entries[0]["rows"])
+    assert rows["合同号"] == "20260818051-1"
+    assert rows["提货方式"] == "自提"
+    assert rows["合计金额（元）"] == "93395.15"
+    assert rows["项目名称"] == "未读出"        # 没读出来的照样列，不藏起来
+    assert "加工要求" in rows["加工要求（原文）"]
+
+
+@pytest.mark.skipif(not CONTRACT_PDF.exists(), reason="samples 是真实客户数据，不进 git")
+def test_snapshot_survives_a_reimport(conn, monkeypatch, tmp_path):
+    """重导同一份文件不该把快照弄丢（register_file 幂等，快照要跟着刷新）。"""
+    from bll.sources import importer
+
+    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    importer.import_file(conn, CONTRACT_PDF)
+    res = importer.import_file(conn, CONTRACT_PDF)
+    raw = conn.execute("SELECT parsed_json FROM files WHERE id = ?",
+                       (res.file_id,)).fetchone()[0]
+    assert json.loads(raw)["fields"]["pickup_method"] == "自提"
+
+
+# ---------------------------------------------------------------- 面板（离屏）
+
+def test_panel_is_collapsed_by_default_and_uses_words_not_icons():
+    """默认收起；折叠指示器用「展开」「收起」文字，不用三角符号（铁律 5）。"""
+    from PySide6.QtWidgets import QApplication
+
+    from ui.widgets.chat_form import ReadoutPanel
+
+    _app = QApplication.instance() or QApplication([])
+    panel = ReadoutPanel([{"file_id": 1, "name": "合同.pdf", "kind": "加工承揽合同",
+                           "fmt": "PDF（文字版）", "parsed": True, "reason": "",
+                           "rows": [("合同号", "HT001"), ("项目名称", "未读出")]}])
+    assert panel._body.isHidden()                  # noqa: SLF001
+    assert panel._toggle.text() == "展开"           # noqa: SLF001
+    panel._on_toggle()                             # noqa: SLF001
+    assert not panel._body.isHidden()              # noqa: SLF001
+    assert panel._toggle.text() == "收起"           # noqa: SLF001
+
+    from PySide6.QtWidgets import QLabel
+
+    text = " ".join(w.text() for w in panel.findChildren(QLabel) if w.text())
+    assert "合同号：HT001" in text and "项目名称：未读出" in text
+
+
+# ---------------------------------------------------------------- 提货方式的翻译（2026-09-08）
+
+def _contract_with_pickup(conn, word: str) -> int:
+    """造一单：合同表一行 + 快照里写着某个提货方式。"""
+    oid = stores.upsert_order(conn, contract_no="HT-P", customer="金昌达")
+    fid = conn.execute("INSERT INTO files(order_id, sha256, src_path, kind, doc_kind,"
+                       " parse_status, parsed_json) VALUES(?,?,?,'pdf_text','contract',"
+                       "'parsed',?)",
+                       (oid, f"p{word}", "D:/x/合同.pdf",
+                        json.dumps({"kind": "contract", "fields": {"pickup_method": word}},
+                                   ensure_ascii=False))).lastrowid
+    conn.execute("INSERT INTO contracts(order_id, file_id, contract_no) VALUES(?,?,'HT-P')",
+                 (oid, fid))
+    conn.commit()
+    return oid
+
+
+@pytest.mark.parametrize("word,expect", [("自提", "甲方自提"), ("代办运输", "乙方送货"),
+                                         ("送货", "乙方送货"), ("装柜", "工厂装柜")])
+def test_pickup_method_is_translated_to_a_form_option(conn, word, expect):
+    """合同上的原词要翻成表单认得的选项再预填。
+
+    「代办运输」直接填进去会被 exports_contract 当成「不是乙方送货」→ 印成甲方自提，
+    把运输责任印反（见 tests/test_exports_contract.py 那两条）。
+    """
+    oid = _contract_with_pickup(conn, word)
+    assert readout.contract_values(conn, oid)["contract.pickup_method"] == expect
+
+
+def test_unknown_pickup_wording_is_not_guessed_but_reported(conn):
+    """词表里没有的写法**不预填**，但要把合同上的原词带给界面说清楚——
+    合同上明明写着，只说「没读到」用户会以为系统瞎了。"""
+    from bll.forms import load_form_spec
+
+    oid = _contract_with_pickup(conn, "厂内交货")
+    values = readout.contract_values(conn, oid)
+    assert "contract.pickup_method" not in values      # 没猜
+    assert values["_pickup_raw"] == "厂内交货"          # 但没藏
+
+    spec = load_form_spec("contract", conn=conn, order_id=oid)
+    fld = next(f for f in spec.all_fields() if f.key == "delivery_mode")
+    assert fld.value == "" and not fld.prefilled
+    assert "厂内交货" in fld.missing_reason and "没替你猜" in fld.missing_reason
+
+
+def test_delivery_mode_table_lives_in_config_not_in_code():
+    """词表禁硬编码（铁律 4）：改写法只改 config/forms.yaml，不改代码。"""
+    from bll.config import load_forms_config
+
+    table = (load_forms_config()["contract"] or {}).get("delivery_mode_from_contract")
+    assert table and table["自提"] == "甲方自提" and table["代办运输"] == "乙方送货"
+    # 翻出来的值必须真的是表单里那三个选项之一，否则等于翻了个寂寞
+    options = next(f["options"] for g in load_forms_config()["contract"]["groups"]
+                   for f in g["fields"] if f["key"] == "delivery_mode")
+    assert set(table.values()) <= set(options), (set(table.values()), options)
+
+
+# ------------------------------------------------- 合同另落一单要如实说（2026-09-08 审出）
+
+@pytest.mark.skipif(not CONTRACT_PDF.exists(), reason="samples 是真实客户数据，不进 git")
+def test_contract_landing_on_another_order_is_reported(conn, monkeypatch, tmp_path):
+    """合同按**合同上的合同号**挂单，不跟当前锁定的单号走——这一点必须如实说出来。
+
+    ERPF 自建单的 orders.contract_no 是 JX 采用号 / LS 临时号，与纸面合同号天然不是一个
+    号段，所以「先建单 → 再导合同」几乎每次都会另落一单（口径 5 有意为之：挡住
+    「甲客户的单上挂着乙客户的合同」）。原先汇总一律说「已归到单号 X 名下」，
+    等于报了个假位置：用户在 X 上核对、导出，什么都没有。
+    """
+    from bll.sources import importer
+
+    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    oid = stores.upsert_order(conn, contract_no="LS260908001",
+                              customer="河北金昌达玻璃制品有限公司")
+    conn.commit()
+    res, said, parsed_any = importer.import_paths(
+        conn, [str(CONTRACT_PDF)], customer="河北金昌达玻璃制品有限公司",
+        order_id=oid, order_no="LS260908001")
+
+    landed = importer.landed_orders(res)
+    assert landed and landed != [oid], "合同确实另落了一单（口径 5），前提没变"
+    assert parsed_any
+    assert "落到了另外的单号上" in said and "20260818051-1" in said, said
+    assert "归到单号" in said            # 原来那句还在，只是后面补了实情
+
+    # 落对了的情况不加这句噪音
+    _res2, said2, _ = importer.import_paths(
+        conn, [str(CONTRACT_PDF)], customer="河北金昌达玻璃制品有限公司",
+        order_id=landed[0], order_no="20260818051-1")
+    assert "落到了另外的单号上" not in said2, said2

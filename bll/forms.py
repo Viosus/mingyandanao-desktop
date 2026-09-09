@@ -36,6 +36,9 @@ class FormField:
     hint: str = ""
     required: bool = False
     source: str = ""
+    #: 建议填但**不拦**：缺了只在提交时如实列出来，照样能生成（2026-09-08 用户拍板，
+    #: 见 FormSpec.check_text）。与 required 互斥：required 才拦。
+    advise: bool = False
     #: kind=choice 时的候选项
     options: list[str] = field(default_factory=list)
     #: 预填出来的值（None = 填不出来，界面显示「未提供」）
@@ -67,17 +70,40 @@ class FormSpec:
         return {f.key: f.value for f in self.all_fields()}
 
     def missing_required(self) -> list[FormField]:
-        """必填但还空着的字段。"""
+        """必填但还空着的字段（**会拦住生成**）。"""
         return [f for f in self.all_fields()
                 if f.required and not str(f.value or "").strip()]
 
+    def missing_advised(self) -> list[FormField]:
+        """建议填但还空着的字段（如实列出来，但**不拦**）。"""
+        return [f for f in self.all_fields()
+                if f.advise and not f.required and not str(f.value or "").strip()]
+
     def check_text(self) -> str:
-        """提交前的自检结论。都齐了返回空串。"""
+        """提交前的自检结论。都齐了返回空串。
+
+        2026-09-08 用户拍板：「导出订单的时候硬约束只有产品本身的参数，交期之类的无所谓的」。
+        产品参数（有没有明细、面积/数量齐不齐、价格算不算得出来）的闸门在
+        `bll/exports_order.price_status` 与接单页「导出订单」那一层，缺了照旧拦；
+        表单这一层的合同项（客户、项目、合同编号、签订日期、交期…）一律改成**建议填**：
+        缺了在提交前如实列出来给人看一眼，但不拦住生成——它们不是产品参数，
+        客户还没定交期照样要先把订单文书发出去。缺项也会进文书的「要注意」说明里
+        （见 activity/form_flow._render_contract），文书本身空着，绝不编数（铁律 3）。
+        """
         missing = self.missing_required()
         if not missing:
             return ""
         names = "、".join(f.label for f in missing)
         return f"还有 {len(missing)} 项必填没写：{names}。补齐之后才能生成。"
+
+    def advice_text(self) -> str:
+        """建议填的缺项提示。都填了返回空串。**不拦生成**。"""
+        missing = self.missing_advised()
+        if not missing:
+            return ""
+        names = "、".join(f.label for f in missing)
+        return (f"这 {len(missing)} 项合同上有、这里还空着：{names}。"
+                "不填也能生成（文书里照样空着，不会编），填了更完整。")
 
 
 # ---------------------------------------------------------------- 读定义
@@ -102,6 +128,7 @@ def load_form_spec(form_key: str, *, conn: sqlite3.Connection | None = None,
                 kind=str(f.get("kind") or "text"),
                 hint=" ".join(str(f.get("hint") or "").split()),
                 required=bool(f.get("required")),
+                advise=bool(f.get("advise")),
                 source=str(f.get("source") or ""),
                 options=[str(o) for o in (f.get("options") or []) if str(o).strip()])
             if fld.kind not in FIELD_KINDS:
@@ -151,6 +178,19 @@ def _prefill_context(conn: sqlite3.Connection, order_id: int | None) -> dict:
 
             ctx.update(profile_for_form(conn, customer))
 
+    # 合同上读出来的值（2026-09-08 用户「导出订单的时候有很多信息没有读出来」的第二个根因）：
+    # 提货方式、定金、余款、合计面积/金额，合同 PDF 里明明都读出来了，但表单能引用的来源
+    # 只有 company / order / customer / quote 四类，`contract.*` 压根不存在——读出来的数
+    # 走不到表单里，界面上就是一片「未提供」。取数在 bll/readout.contract_values。
+    try:
+        from bll import readout
+
+        for key, value in readout.contract_values(conn, order_id).items():
+            # 数字按 _num 出串（**不许用 %g**，见 _num）；文本原样
+            ctx[key] = _num(value) if isinstance(value, (int, float)) else value
+    except Exception:  # noqa: BLE001 - 合同取不到就当没有，不拦表单
+        pass
+
     quote = conn.execute(
         "SELECT total_area_m2, total_amount, needs_input_count FROM quotes"
         " WHERE order_id = ? ORDER BY version DESC LIMIT 1", (order_id,)).fetchone()
@@ -181,7 +221,21 @@ def _apply_source(fld: FormField, ctx: dict) -> None:
     elif fld.source.startswith("company."):
         fld.missing_reason = "config/company.yaml 里还没填这一项"
     elif fld.source.startswith("order."):
-        fld.missing_reason = "库里这个订单没有这项信息"
+        # 指一下核对面板：这一格空着到底是文件里没写、还是没读出来，展开一看便知
+        fld.missing_reason = ("库里这个订单没有这项信息"
+                              "（展开上面的「从文件读出来的信息」可以核对文件里读到了什么）")
+    elif fld.source.startswith("contract."):
+        # 提货方式读到了、但不是表单认得的写法：**把合同上的原词说出来**，别只说「没读到」
+        # ——合同上明明写着，用户会以为系统瞎了（2026-09-08）。翻译表在 config/forms.yaml。
+        if fld.source == "contract.pickup_method" and ctx.get("_pickup_raw"):
+            fld.missing_reason = (
+                f"合同上的提货方式写的是「{ctx['_pickup_raw']}」，"
+                "对不上这里的选项，没替你猜；请自己选一项（或在 config/forms.yaml 的"
+                " delivery_mode_from_contract 里补一行对照，以后就能自动带出来）")
+            return
+        # 合同上没写、或者这一单还没导合同。展开表单上的「从文件读出来的信息」
+        # 就能看出是哪一种——那个面板列的是解析器读到的原值（2026-09-08 用户第 2 条）。
+        fld.missing_reason = "合同上没读到这一项（展开下面的「从文件读出来的信息」可以核对）"
     elif fld.source.startswith("quote."):
         fld.missing_reason = "这个订单还没有报价"
     elif fld.source.startswith("customer."):

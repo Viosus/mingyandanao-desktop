@@ -3,7 +3,7 @@
 锁四条：
 - **每一格都告诉用户该填什么**（第 4 条明确要求）；
 - **带不出来的字段留空 + 说清原因**，绝不填占位数字；
-- **必填缺项逐项列出**，不含糊地说「信息不全」；
+- **缺项逐项列出**，不含糊地说「信息不全」；2026-09-08 起合同项不拦生成，缺项写进确认卡；
 - **提交仍过确认闸门**：点「生成」先弹确认卡回显最终值，确认才产文件（铁律 2）。
 """
 
@@ -99,23 +99,42 @@ def test_prefilled_fields_are_marked(db):
 
 # ---------------------------------------------------------------- 自检
 
-def test_submit_blocked_until_required_filled(db):
-    """必填缺项**逐项列出**，且不发 submitted。"""
+def test_advised_fields_do_not_block_submit(db):
+    """2026-09-08 用户拍板「硬约束只有产品本身的参数，交期之类的无所谓的」：
+    合同项缺了**照样提交**，缺项由确认卡如实列出（见 test_confirm_card_lists_missing_advised）。"""
     card = FormCard(_spec(db))
     submitted: list[dict] = []
     card.submitted.connect(submitted.append)
 
-    card.set_values({"project_name": "", "contract_no": ""})   # 把两项必填清空
-    card._on_submit()                              # noqa: SLF001
-    assert submitted == []                         # 没提交出去
-    assert not card._problem.isHidden()            # noqa: SLF001
-    problem = card._problem.text()                 # noqa: SLF001
-    assert "项目名称" in problem and "合同编号" in problem and "2 项" in problem
-
-    card.set_values({"project_name": "歇甲庄村", "contract_no": "HT001", "deposit_wan": "1.9"})
+    card.set_values({"project_name": "", "contract_no": "", "deposit_wan": "1.9"})
     card._on_submit()                              # noqa: SLF001
     assert len(submitted) == 1, card._problem.text()   # noqa: SLF001
     assert submitted[0]["deposit_wan"] == "1.9" and submitted[0]["temper"] == ""
+    assert submitted[0]["project_name"] == ""      # 空的就是空的，不编数
+    # 缺项本身还是要说出来的，只是说在确认卡上，不拦在这里
+    spec = _spec(db)
+    for fld in spec.all_fields():
+        fld.value = submitted[0].get(fld.key, "")
+    text = spec.advice_text()
+    assert "项目名称" in text and "合同编号" in text and "2 项" in text
+
+
+def test_confirm_card_lists_missing_advised(db):
+    """建议填的缺项要写进确认卡——人按确认之前得知道文书上哪几格空着。"""
+    from activity.chat_activity import ChatActivity
+    from PySide6.QtWidgets import QLabel
+    from ui.widgets.chat_bubbles import ConfirmCard
+
+    page = ChatActivity()
+    page.open_form("contract", order_id=1)
+    card = page._form_cards["contract"]            # noqa: SLF001
+    card.set_values({"project_name": "", "contract_no": ""})
+    card._on_submit()                              # noqa: SLF001
+
+    confirms = page.findChildren(ConfirmCard)
+    assert confirms
+    text = " ".join(w.text() for w in confirms[-1].findChildren(QLabel) if w.text())
+    assert "项目名称" in text and "合同编号" in text and "不填也能生成" in text
 
 
 def test_empty_date_is_not_filled_with_today(db):

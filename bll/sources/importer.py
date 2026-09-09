@@ -31,6 +31,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from bll import readout
 from bll.config import load_app_config, load_sources_config
 from bll.parsers.registry import detect_format
 from bll.sources.scanner import can_auto_parse, classify_doc_kind
@@ -105,6 +106,87 @@ def archive_file(src: str | Path, *, customer: str = "", project: str = "",
     except OSError:
         # 归档失败不该拦住入库——数据进了库才是要紧的，归档是锦上添花
         return ""
+
+
+def import_paths(
+    conn: sqlite3.Connection,
+    paths: list[str],
+    *,
+    customer: str = "",
+    order_id: int | None = None,
+    order_no: str = "",
+) -> tuple[list[ImportResult], str, bool]:
+    """导入若干文件到某一单名下。返回 (逐份结果, 中文汇总, 有没有真解析出东西)。
+
+    2026-09-08 从 `activity/orders_activity.import_paths` 抽出来：用户要求核对页也要有
+    「订单云文件夹」的导入口，两页要走**同一条路、说同一套话**——一份文件在哪个页面导入，
+    落库、归档（客户/项目/单号 三层）、上云都该一模一样，界面只管拿路径和显示结果。
+    单份文件的异常在这里兜住并如实转述，不让一份坏文件把整批拖黄。
+
+    **汇总话术按文件真正落到哪一单来说**（2026-09-08 审出来的）：合同**不认调用方传的
+    order_id**——`_import_contract` 按合同上的合同号自己找单（口径 5：合同里写谁就归谁，
+    这条是为了挡住「甲客户的单上挂着乙客户的合同」，2026-09-07 真踩过）。而 ERPF 自建单的
+    `orders.contract_no` 存的是 JX 采用号 / LS 临时号，与纸面合同号天然不是一个号段，
+    所以「先建单 → 再导合同」几乎每次都会另落一单。原先这里不看结果、一律说「已归到单号
+    X 名下」，等于报了个假位置：用户在 X 上核对、导出，什么都没有。现在如实点名说清楚。
+    """
+    lines: list[str] = []
+    results: list[ImportResult] = []
+    parsed_any = False
+    failed = 0
+    for p in paths:
+        try:
+            res = import_file(conn, p, parse=True, customer=customer, order_id=order_id)
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[import] 导入异常 {p}: {exc!r}", file=sys.stderr, flush=True)
+            lines.append(f"{Path(p).name}：导入时出错了，请重试；若反复出现请联系管理员")
+            failed += 1
+            continue
+        results.append(res)
+        lines.append(res.message)
+        if not res.ok:
+            failed += 1
+        parsed_any = parsed_any or bool(getattr(res, "parsed", False))
+
+    if order_no:
+        who = f"，已归到单号「{order_no}」名下"
+    elif customer:
+        who = f"，已归到「{customer}」名下"
+    else:
+        who = "（还没锁定客户或单号，先只登记，之后可在接单页「图纸与合同」里归到单号）"
+    head = f"已处理 {len(paths)} 份文件{who}"
+    if failed:
+        head += f"，其中 {failed} 份没成功"
+    return results, head + "。" + " ".join(lines) + elsewhere_note(conn, results, order_id), parsed_any
+
+
+def landed_orders(results: list[ImportResult]) -> list[int]:
+    """这批文件真正落到了哪几个单号（去重、保序）。合同会自己另落一单，见 import_paths。"""
+    out: list[int] = []
+    for r in results:
+        oid = getattr(r, "order_id", None)
+        if oid is not None and int(oid) not in out:
+            out.append(int(oid))
+    return out
+
+
+def elsewhere_note(conn, results: list[ImportResult], order_id: int | None) -> str:
+    """有文件没落在调用方指定的那一单时的说明。都落对了返回空串。"""
+    if order_id is None:
+        return ""
+    others = [oid for oid in landed_orders(results) if oid != int(order_id)]
+    if not others:
+        return ""
+    bits = []
+    for oid in others:
+        no = _order_no_of(conn, oid) or f"内部编号 {oid}"
+        bits.append(f"「{no}」")
+    return ("　注意：其中有单据按它自己写的合同号落到了另外的单号上（"
+            + "、".join(bits)
+            + "）——合同挂哪一单由合同上的号决定，不跟当前锁定的单号走。"
+              "要并到当前单，请到接单页「图纸与合同」里用「归到单号」改挂。")
 
 
 def import_file(
@@ -243,19 +325,9 @@ def _register_only(conn, src: Path, fmt: str, doc_kind: str,
     conn.commit()
 
     if asked_to_parse and not can_auto_parse(fmt):
-        if fmt in ("pdf_scan", "image"):
-            why = ("扫描件与图片的识别结果不可靠（会认错公司名、把数字读串），"
-                   "不能自动入库，只登记了档案。要录入请人工逐项核对。")
-        elif fmt in ("dwg", "dxf"):
-            why = "图纸不在这里解析，只登记了档案；在接单页「图纸与合同」里可以预览或交给 CAD 打开。"
-        elif fmt == "xls_html":
-            why = ("这份文件名字叫 .xls，内容其实是网页表格（不少 ERP 的「导出 Excel」"
-                   "是这么做的）。请在 Excel 或 WPS 里打开它另存为 .xlsx 再导一次；"
-                   "本次只登记了档案。")
-        elif fmt == "unknown":
-            why = "认不出这是什么格式，只登记了档案，没有解析。"
-        else:
-            why = f"「{fmt}」这种格式还不能自动解析，只登记了档案。"
+        # 说辞与「从文件读出来的信息」面板共用一份（bll/readout.skip_reason），
+        # 免得同一件事导入时一个说法、核对时另一个说法
+        why = readout.skip_reason(fmt)
     else:
         why = "已登记档案（没有解析内容）。"
 
@@ -277,9 +349,13 @@ def _import_customers(conn, src: Path, fmt: str, source_id) -> ImportResult:
 
 def _import_contract(conn, src: Path, fmt: str, source_id, *, contract) -> ImportResult:
     """入库一份合同。`contract` 是分流时已经解析好的对象（不重复解析）。"""
+    # 订货/交货时间也要回填到 orders：合同表单的「签订日期 / 交期」取的是 order.*，
+    # 只存进 contracts 那两格就永远是「未提供」（2026-09-08 用户报的第一个根因，
+    # 见 stores.upsert_order 的注释）。已有值不覆盖。
     order_id = stores.upsert_order(
         conn, contract_no=contract.contract_no, customer=contract.customer,
-        project_name=contract.project_name)
+        project_name=contract.project_name, order_date=contract.order_date,
+        delivery_date=contract.delivery_date)
     kind = "contract_pdf" if fmt.startswith("pdf") else "contract_xls"
     fid = stores.register_file(conn, src_path=src, kind=kind, order_id=order_id)
     # 合同里写谁就归谁名下——不用调用方传的 customer（口径 5）
@@ -288,6 +364,9 @@ def _import_contract(conn, src: Path, fmt: str, source_id, *, contract) -> Impor
     stores.save_contract(conn, contract, order_id=order_id, file_id=fid)
     _link_customer(conn, contract.customer)
     lines = save_contract_pieces(conn, src, fmt, order_id, fid)
+    # 读出来的原值留一份快照：contracts 表没有列的字段（提货方式、条款原文）靠它才不丢，
+    # 「从文件读出来的信息」面板也读它（bll/readout.py 文件头）
+    readout.save_readout(conn, fid, readout.contract_snapshot(contract, piece_lines=lines))
     archived = _archive(conn, fid, src, contract.customer, contract.contract_no,
                         contract.project_name)
     conn.commit()
@@ -335,6 +414,7 @@ def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
     _tag_file(conn, fid, doc_kind="material_list", source_id=source_id, src=src,
               customer=customer)
     stores.save_material_list(conn, ml, order_id=order_id, file_id=fid)
+    readout.save_readout(conn, fid, readout.material_snapshot(ml))
     n = sum(len(s.lines) for s in ml.sheets)
     archived = _archive(conn, fid, src, _customer_of(conn, order_id) or customer,
                         _order_no_of(conn, order_id), _project_of(conn, order_id))
@@ -379,6 +459,7 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
             if oid is not None:
                 adopted.add(oid)
         stores.save_task_sheet(conn, ts, order_id=oid, file_id=fid)
+    readout.save_readout(conn, fid, readout.task_sheet_snapshot(sheets))
     file_order = order_id if order_id is not None else (next(iter(adopted)) if len(adopted) == 1 else None)
     if file_order is not None and order_id is None:
         conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (file_order, fid))

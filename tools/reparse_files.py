@@ -128,6 +128,7 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
     `skip` 是**按规矩不该解析**的（扫描件与图片永远不自动入库，CLAUDE.md 铁律：
     qwen-vl 实测会把供需方认反、编造公司名），不是失败，不进失败计数。
     """
+    from bll import readout
     from bll.sources.importer import save_contract_pieces
     from bll.sources.scanner import can_auto_parse
     from bll.store import stores
@@ -164,7 +165,8 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
         was = order_id
         order_id = stores.upsert_order(
             conn, contract_no=parsed.contract_no, customer=parsed.customer,
-            project_name=parsed.project_name)
+            project_name=parsed.project_name, order_date=parsed.order_date,
+            delivery_date=parsed.delivery_date)
         if was != order_id:
             conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (order_id, fid))
             moved = f"；从单 {was or '未挂单'} 改挂到按合同号定的单 {order_id}"
@@ -175,9 +177,13 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
         pieces = save_contract_pieces(conn, path, fmt, order_id, fid)
         if pieces:
             note += f"，另存逐片明细 {pieces} 行"
+        # 读数快照也一并刷新（2026-09-08）：提货方式与条款原文只存在这里，
+        # 合同表单与「从文件读出来的信息」面板都指着它
+        readout.save_readout(conn, fid, readout.contract_snapshot(parsed, piece_lines=pieces))
         dropped = _drop_phantom_task_sheets(conn, fid)
     else:
         stores.save_material_list(conn, parsed, order_id=order_id, file_id=fid)
+        readout.save_readout(conn, fid, readout.material_snapshot(parsed))
     conn.execute("UPDATE files SET kind = ?, doc_kind = ?, parse_status = 'parsed'"
                  " WHERE id = ?", (kind, doc_kind, fid))
     conn.commit()

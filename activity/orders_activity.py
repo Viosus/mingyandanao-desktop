@@ -1638,8 +1638,12 @@ class OrdersActivity(PageActivity):
         return said
 
     def import_paths(self, paths: list[str]) -> str:
-        """导入若干文件，归到当前客户（和当前单号）名下。返回中文汇总（也写进底栏）。"""
-        from bll.sources.importer import import_file
+        """导入若干文件，归到当前客户（和当前单号）名下。返回中文汇总（也写进底栏）。
+
+        真正的导入循环在 `bll.sources.importer.import_paths`——核对页的「订单云文件夹」
+        走的是同一份（2026-09-08），别在这里再写一遍。
+        """
+        from bll.sources.importer import import_paths as do_import
         from bll.store import db
 
         customer = self.current_customer()
@@ -1651,37 +1655,11 @@ class OrdersActivity(PageActivity):
             said = f"打不开数据库：{exc}"
             self._hint.setText(said)
             return said
-        lines: list[str] = []
-        parsed_any = False
-        failed = 0
         try:
-            for p in paths:
-                try:
-                    res = import_file(conn, p, parse=True, customer=customer, order_id=order_id)
-                except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-                    import sys
-
-                    print(f"[orders] 导入异常 {p}: {exc!r}", file=sys.stderr, flush=True)
-                    lines.append(f"{Path(p).name}：导入时出错了，请重试；若反复出现请联系管理员")
-                    failed += 1
-                    continue
-                lines.append(res.message)
-                if not res.ok:
-                    failed += 1
-                parsed_any = parsed_any or bool(getattr(res, "parsed", False))
+            _res, said, parsed_any = do_import(
+                conn, paths, customer=customer, order_id=order_id, order_no=order_no)
         finally:
             conn.close()
-
-        if order_no:
-            who = f"，已归到单号「{order_no}」名下"
-        elif customer:
-            who = f"，已归到「{customer}」名下"
-        else:
-            who = "（检索栏没锁定客户或单号，先只登记，之后可在「图纸与合同」里归到单号）"
-        head = f"已处理 {len(paths)} 份文件{who}"
-        if failed:
-            head += f"，其中 {failed} 份没成功"
-        said = head + "。" + " ".join(lines)
         self.refresh()
         self._hint.setText(said)
         # 入库可能改变阶段完成度（接单那步就是看有没有单据）

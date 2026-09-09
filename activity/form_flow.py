@@ -20,6 +20,7 @@ class FormFlowMixin:
 
     def open_form(self, form_key: str = "contract", order_id: int | None = None) -> str:
         """直出一张可填写的表单。返回中文结果（AI 开表单时会回灌）。"""
+        from bll import readout as readout_mod
         from bll.forms import load_draft, load_form_spec
         from bll.store import db
         from ui.widgets.chat_form import FormCard
@@ -37,13 +38,20 @@ class FormFlowMixin:
             if spec is None:
                 return f"没有叫「{form_key}」的表单。"
             draft, when = load_draft(conn, form_key, order_id=order_id)
+            # 「从文件读出来的信息」核对面板的料（2026-09-08 用户第 2 条）。
+            # 库在这里开、这里关；FormCard 只负责摆，不碰库（铁律 9）。
+            try:
+                entries = (readout_mod.order_readout(conn, order_id)
+                           if order_id is not None else [])
+            except Exception:  # noqa: BLE001 - 核对面板取不到不该拦住表单本身
+                entries = []
         finally:
             conn.close()
 
         drop_hint = getattr(self, "_drop_empty_hint", None)
         if callable(drop_hint):
             drop_hint()
-        card = FormCard(spec)
+        card = FormCard(spec, readout=entries)
         card.offer_draft(when)
         card.saved.connect(lambda v, k=form_key, o=order_id: self._save_form_draft(k, o, v))
         card.submitted.connect(lambda v, s=spec: self._confirm_form(s, v))
@@ -53,13 +61,19 @@ class FormFlowMixin:
         self._form_cards[form_key] = card
         self._scroll_to_bottom()
 
+        where = (f"已在{self._FORM_WHERE}里打开「{spec.title}」表单，"
+                 "点表单上的「从文件读出来的信息」可以核对文件里读到的每一项。")
         blank = spec.missing_required()
         if blank:
-            return (f"已在{self._FORM_WHERE}里打开「{spec.title}」表单，"
-                    f"其中 {len(blank)} 项必填还带不出来（{'、'.join(f.label for f in blank)}），"
-                    f"需要人工填。")
-        return (f"已在{self._FORM_WHERE}里打开「{spec.title}」表单，"
-                "能带的都带出来了，请核对后生成。")
+            return (where + f" 其中 {len(blank)} 项必填还带不出来"
+                    f"（{'、'.join(f.label for f in blank)}），需要人工填。")
+        advised = spec.missing_advised()
+        if advised:
+            # 建议填的缺项**不拦**生成（2026-09-08 用户：硬约束只有产品参数），但要说出来
+            return (where + f" 有 {len(advised)} 项合同上的信息还带不出来"
+                    f"（{'、'.join(f.label for f in advised)}），"
+                    "填了更完整，不填也能生成（文书里照样空着）。")
+        return where + " 能带的都带出来了，请核对后生成。"
 
     def _save_form_draft(self, form_key: str, order_id, values: dict) -> None:
         from bll.forms import save_draft
@@ -98,6 +112,11 @@ class FormFlowMixin:
             lines.append(f"{label}：{v or '未提供'}")
         if spec.key == "contract" and spec.order_id is not None:
             lines.append("产品表、合计与大写：按这一单的料单明细与最新报价自动填入。")
+        # 「建议填」的缺项在这里说一次（2026-09-08 用户：硬约束只有产品参数，
+        # 所以表单不拦，但人按下确认之前得知道文书上哪几格是空的）
+        advice = spec.advice_text()
+        if advice:
+            lines.append(advice)
         card = ConfirmCard(f"生成{spec.title}",
                            "确认之后会生成 Word 文件，请核对以下内容：",
                            chr(10).join(lines))

@@ -1,0 +1,302 @@
+"""「从文件读出来的信息」：解析产物原样存一份，再取回来给人逐项核对。
+
+为什么要有这个模块（2026-09-08 用户两条）
+----------------------------------------
+1. 「导出订单的时候有很多信息没有读出来，格式是 pdf，为什么 AI 没有读？」
+   查明**大部分其实读出来了**，只是掉在落库这一环：解析器读出的 `pickup_method`
+   （提货方式，合同上「自提（√）」）、`terms_text`（标准条款）在 `contracts` 表里
+   **根本没有列**，`save_contract` 存不下去，入库即永久丢失——和 2026-08-28
+   `material_lists.notes_json` 那次是同一种坑。
+   共库（RDS）上 `erpf_app` 只有 SELECT/INSERT/UPDATE/DELETE，**没有 ALTER**
+   （2026-09-08 实查 SHOW GRANTS），加列会让所有客户端在管理员补列前直接连不上库
+   （`db.verify_schema` 缺列即抛 DbUnavailable）。故不加列，改存进 `files.parsed_json`
+   ——它本来就是「这份文件解析出了什么」的位置，两个引擎上都早已存在。
+2. 「导出订单界面需要有一个可折叠的小扩展，核对从文件中读出的信息。」
+   同一份快照正好就是那个面板要显示的东西：读出来的**原值**逐项摆出来，人一眼能看出
+   是没读出来、还是读出来了没走到表单里。
+
+口径
+----
+- 存的是**解析器读出来的原值**，一个字符不动：不补默认值、不换算、不四舍五入。
+- 没读出来的字段照样列出来，值为 None，界面显示「未读出」——缺值如实说（铁律 3）。
+- 只登记档案没解析的文件（扫描件、图纸、认不出的格式）也要进面板，并说清**为什么没读**
+  ——这正是用户那句「为什么 AI 没有读」要的答案。这份说辞与导入时的提示共用一份
+  （`skip_reason`），免得两处说法不一致。
+- 纯 bll 零 Qt（铁律 9）。界面在 `ui/widgets/chat_form.py` 的「从文件读出来的信息」面板。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+
+# 字段中文名册（面板上的行标签）。键与 schemas/order.py 的字段名一致。
+_LABELS: dict[str, str] = {
+    "contract_no": "合同号",
+    "supplier": "供方",
+    "customer": "需方（客户）",
+    "project_name": "项目名称",
+    "order_date": "订货时间",
+    "delivery_date": "交货时间",
+    "pickup_method": "提货方式",
+    "total_area_m2": "合计面积（㎡）",
+    "total_amount": "合计金额（元）",
+    "deposit": "预付定金（元）",
+    "balance_due": "应结算货款（元）",
+    "requirements_text": "加工要求（原文）",
+    "terms_text": "合同条款（原文）",
+    "sheet_names": "分表",
+    "has_price": "带不带单价",
+    "line_count": "明细行数",
+    "price_row_count": "价档行数",
+    "extra_row_count": "附加计费行数",
+    "notes": "表尾备注",
+    "warnings": "解析器的提醒",
+    "task_nos": "任务单号",
+    "page_count": "页数",
+}
+
+#: 合同快照里要留的字段（顺序即面板上的顺序）
+_CONTRACT_KEYS = ("contract_no", "supplier", "customer", "project_name",
+                  "order_date", "delivery_date", "pickup_method",
+                  "total_area_m2", "total_amount", "deposit", "balance_due",
+                  "price_row_count", "extra_row_count",
+                  "requirements_text", "terms_text")
+
+
+# ---------------------------------------------------------------- 存
+
+def contract_snapshot(contract, *, piece_lines: int = 0) -> dict:
+    """把一份解析好的 Contract 收成快照。`piece_lines` = 同一份文件另存的逐片明细行数。"""
+    fields = {k: getattr(contract, k, None) for k in _CONTRACT_KEYS}
+    fields["price_row_count"] = len(getattr(contract, "price_rows", []) or [])
+    fields["extra_row_count"] = len(getattr(contract, "extra_rows", []) or [])
+    if piece_lines:
+        fields["line_count"] = piece_lines
+    return {"kind": "contract", "fields": _clean(fields)}
+
+
+def material_snapshot(ml) -> dict:
+    """把一份解析好的 MaterialList 收成快照。"""
+    sheets = list(getattr(ml, "sheets", []) or [])
+    notes: list[str] = []
+    for s in sheets:
+        for t in getattr(s, "notes", []) or []:
+            if t and t not in notes:
+                notes.append(t)
+    fields = {
+        "project_name": getattr(ml, "project_name", "") or None,
+        "sheet_names": [getattr(s, "sheet_name", "") for s in sheets] or None,
+        "line_count": sum(len(getattr(s, "lines", []) or []) for s in sheets),
+        "has_price": "带单价" if getattr(ml, "has_price", False) else "不带单价（下车间版）",
+        "notes": notes or None,
+        "warnings": list(getattr(ml, "warnings", []) or []) or None,
+    }
+    return {"kind": "material_list", "fields": _clean(fields)}
+
+
+def task_sheet_snapshot(sheets) -> dict:
+    """把一叠解析好的 TaskSheet 收成快照。"""
+    sheets = list(sheets or [])
+    nos: list[str] = []
+    for s in sheets:
+        no = str(getattr(s, "task_no", "") or "").strip()
+        if no and no not in nos:
+            nos.append(no)
+    fields = {
+        "page_count": len(sheets),
+        "task_nos": nos or None,
+        "customer": next((str(getattr(s, "customer", "") or "").strip()
+                          for s in sheets if getattr(s, "customer", "")), None),
+        "line_count": sum(len(getattr(s, "lines", []) or []) for s in sheets),
+    }
+    return {"kind": "task_sheet", "fields": _clean(fields)}
+
+
+def _clean(fields: dict) -> dict:
+    """空串归 None（= 没读出来），其余原样留。**不做任何换算与舍入**。"""
+    out: dict = {}
+    for k, v in fields.items():
+        if isinstance(v, str):
+            v = v.strip() or None
+        out[k] = v
+    return out
+
+
+def save_readout(conn: sqlite3.Connection, file_id: int | None, payload: dict) -> None:
+    """把快照写进 `files.parsed_json`（覆盖：重解析后以最新一次为准）。
+
+    写不进去不该拖黄整次导入——数据本身已经入库了，快照是给人核对用的锦上添花。
+    """
+    if not file_id or not payload:
+        return
+    try:
+        conn.execute("UPDATE files SET parsed_json = ? WHERE id = ?",
+                     (json.dumps(payload, ensure_ascii=False), int(file_id)))
+    except Exception:  # noqa: BLE001 - 见 docstring
+        pass
+
+
+# ---------------------------------------------------------------- 没解析的说辞
+
+def skip_reason(fmt: str) -> str:
+    """只登记档案、没有解析的文件是**为什么**没解析。中文人话（铁律 6）。
+
+    导入时的提示与核对面板共用这一份，免得同一件事两处说法不一致。
+    """
+    if fmt in ("pdf_scan", "image"):
+        return ("扫描件与图片的识别结果不可靠（会认错公司名、把数字读串），"
+                "不能自动入库，只登记了档案。要录入请人工逐项核对。")
+    if fmt in ("dwg", "dxf"):
+        return "图纸不在这里解析，只登记了档案；在接单页「图纸与合同」里可以预览或交给 CAD 打开。"
+    if fmt == "xls_html":
+        return ("这份文件名字叫 .xls，内容其实是网页表格（不少 ERP 的「导出 Excel」"
+                "是这么做的）。请在 Excel 或 WPS 里打开它另存为 .xlsx 再导一次；"
+                "本次只登记了档案。")
+    if fmt == "unknown":
+        return "认不出这是什么格式，只登记了档案，没有解析。"
+    if fmt == "docx":
+        return "Word 里的表格结构读不出来（能力边界），只登记了全文供检索。"
+    return f"「{fmt}」这种格式还不能自动解析，只登记了档案。"
+
+
+_KIND_ZH = {"contract": "加工承揽合同", "material_list": "料单",
+            "task_sheet": "生产任务单", "customer_list": "客户资料表",
+            "drawing": "图纸", "export": "本系统导出的文书"}
+
+_FMT_ZH = {"pdf_text": "PDF（文字版）", "pdf_scan": "PDF（扫描件）", "xls": "Excel（xls）",
+           "xlsx": "Excel（xlsx）", "docx": "Word", "dwg": "CAD 图纸（dwg）",
+           "dxf": "CAD 图纸（dxf）", "image": "图片", "xls_html": "网页表格改名的假 xls",
+           "unknown": "认不出的格式", "contract_pdf": "PDF（文字版）",
+           "contract_xls": "Excel", "material_xls": "Excel", "task_pdf": "PDF（文字版）"}
+
+
+
+# ---------------------------------------------------------------- 取
+
+def order_readout(conn: sqlite3.Connection, order_id: int) -> list[dict]:
+    """这一单名下每份文件**读出了什么**。返回逐份文件的条目，给核对面板用。
+
+    每条：{"name": 文件名, "kind": 单据中文名, "fmt": 格式中文名, "parsed": 有没有解析,
+          "reason": 没解析的原因, "rows": [(标签, 值文本), …]}
+    """
+    rows = conn.execute(
+        "SELECT id, src_path, archive_path, kind, doc_kind, parse_status, parsed_json"
+        " FROM files WHERE order_id = ? ORDER BY id", (int(order_id),)).fetchall()
+    out: list[dict] = []
+    for r in rows:
+        raw = str(r["src_path"] or r["archive_path"] or "")
+        name = raw.replace("\\", "/").rstrip("/").split("/")[-1] or "（无文件名）"
+        fmt = str(r["kind"] or "")
+        doc_kind = str(r["doc_kind"] or "")
+        parsed = str(r["parse_status"] or "") == "parsed"
+        entry = {
+            "file_id": int(r["id"]), "name": name,
+            "kind": _KIND_ZH.get(doc_kind, doc_kind or "未判定"),
+            "fmt": _FMT_ZH.get(fmt, fmt or "未知"),
+            "parsed": parsed,
+            "reason": "" if parsed else skip_reason(fmt),
+            "rows": [],
+        }
+        snap = _load_snapshot(r["parsed_json"])
+        if snap:
+            entry["rows"] = [(_LABELS.get(k, k), _text(v))
+                             for k, v in (snap.get("fields") or {}).items()]
+        elif parsed:
+            # 快照是 2026-09-08 才开始存的，之前导进来的文件没有。如实说，别装作读不出。
+            entry["reason"] = ("这份文件是本次改动之前导入的，没有留下逐项读数；"
+                               "要看逐项内容请重新导入一次，或用 tools/reparse_files.py 重解析。")
+        out.append(entry)
+    return out
+
+
+def contract_values(conn: sqlite3.Connection, order_id: int) -> dict:
+    """合同上读出来的值，键形如 `contract.<字段>`，给表单预填用（`bll/forms._prefill_context`）。
+
+    先取 `contracts` 表（那是入了库的正本），表里没有列的字段（提货方式、条款原文）
+    再从这一单合同文件的 `files.parsed_json` 快照里补。
+    **读不出来的键不放进字典**——这样表单才分得清「合同上没有」与「合同上是空的」。
+    """
+    out: dict = {}
+    row = conn.execute(
+        "SELECT file_id, supplier, order_date, delivery_date, total_area_m2,"
+        " total_amount, deposit, balance_due FROM contracts WHERE order_id = ?"
+        " ORDER BY id DESC LIMIT 1", (int(order_id),)).fetchone()
+    if row is None:
+        return out
+    for key in ("supplier", "order_date", "delivery_date"):
+        text = str(row[key] or "").strip()
+        if text:
+            out[f"contract.{key}"] = text
+    for key in ("total_area_m2", "total_amount", "balance_due"):
+        if row[key] is not None:
+            out[f"contract.{key}"] = row[key]
+    # 定金 0 = 这一单不收定金。合同表单那格的口径是「不收定金就都留空，别填 0」
+    # （config/forms.yaml 的 hint），所以 0 不预填——填个 0 进去，文书上就成了
+    # 「甲方应在合同签定后 0 天内支付定金 0 万元」，比空着更容易被当成真事。
+    if row["deposit"] is not None and float(row["deposit"]) != 0:
+        out["contract.deposit"] = row["deposit"]
+
+    snap = _load_snapshot(_parsed_json_of(conn, row["file_id"]))
+    for key in ("pickup_method", "terms_text", "project_name"):
+        value = (snap.get("fields") or {}).get(key) if snap else None
+        if isinstance(value, str) and value.strip():
+            out[f"contract.{key}"] = value.strip()
+    # 提货方式要**翻成表单认得的词**再给出去，翻不出来的就不给（宁可让人自己选）。
+    # 合同上写的是「自提」「代办运输」，合同模板里只有方式1（甲方自提）/ 方式2（乙方送货），
+    # 原词直接填进去，下游 `exports_contract._apply_delivery_mode` 只能二选一——
+    # 「代办运输」本该是乙方送货，却会被印成「甲方自提，乙方负责装货」。
+    # 正式合同上印错运输责任，比空着严重得多（铁律 1 / 3）。词表在 config/forms.yaml。
+    raw = out.pop("contract.pickup_method", "")
+    mapped = _delivery_mode_of(raw)
+    if mapped:
+        out["contract.pickup_method"] = mapped
+    elif raw:
+        # 翻不出来也别把它藏了：留给界面在「带不出来的原因」里说清合同上写的是什么
+        out["_pickup_raw"] = raw
+    return out
+
+
+def _delivery_mode_of(raw: str) -> str:
+    """合同上「提货方式」打的钩 → 表单「交货方式」的选项。翻不出来返回空串，**不猜**。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    try:
+        from bll.config import load_forms_config
+
+        table = ((load_forms_config() or {}).get("contract") or {}).get(
+            "delivery_mode_from_contract") or {}
+    except Exception:  # noqa: BLE001 - 读不到词表就当翻不出来，不猜
+        return ""
+    return str(table.get(text) or "").strip()
+
+
+def _parsed_json_of(conn: sqlite3.Connection, file_id) -> str:
+    if not file_id:
+        return ""
+    row = conn.execute("SELECT parsed_json FROM files WHERE id = ?",
+                       (int(file_id),)).fetchone()
+    return str(row["parsed_json"] or "") if row is not None else ""
+
+
+def _load_snapshot(raw) -> dict:
+    """脏 JSON / 空 '{}' 一律当没有快照——一条坏记录不该让整个面板打不开。"""
+    try:
+        data = json.loads(str(raw or "") or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) and data.get("fields") else {}
+
+
+def _text(value) -> str:
+    """快照里的原值 → 面板上的一行字。None = 没读出来。**不补默认值、不换算**。"""
+    if value is None:
+        return "未读出"
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if isinstance(value, list):
+        return "、".join(str(v) for v in value) if value else "未读出"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)

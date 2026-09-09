@@ -66,6 +66,10 @@ def file_sha256(path: str | Path) -> str:
     return h.hexdigest()
 
 
+#: upsert_order 允许从单据回填的列。只补空着的格，绝不覆盖已有值（见函数注释）。
+_ORDER_BACKFILL = ("customer", "project_name", "order_date", "delivery_date")
+
+
 def upsert_order(
     conn: sqlite3.Connection,
     *,
@@ -73,17 +77,42 @@ def upsert_order(
     customer: str = "",
     customer_raw: str = "",
     project_name: str = "",
+    order_date: str = "",
+    delivery_date: str = "",
 ) -> int:
-    """按合同号找已有订单，无则新建。返回 order_id。"""
+    """按合同号找已有订单，无则新建；已有的**只补空着的格**。返回 order_id。
+
+    2026-09-08 用户报「导出订单的时候有很多信息没有读出来，格式是 pdf」，查明的第一个根因：
+    合同 PDF 明明读出了订货时间与交货时间（`26.8.17金昌达…pdf` → 2026-08-17 / 2026-08-25），
+    却只存进 `contracts`，`orders.order_date` / `delivery_date` 一直是空串——而合同表单的
+    「签订日期 / 交期」取的是 `order.*`（见 config/forms.yaml 的 source），于是这两格永远
+    显示「未提供」。不是没读出来，是读出来的数没走到取数的那一张表。
+
+    **只补空格**：人在接单页改过的日期、先导的单据填过的客户名，都不许被后导的一份单据
+    覆盖（同 `bll/sources/customers_xlsx` 的口径——已有档案里人改过的值不覆盖）。
+    """
+    values = {"customer": (customer or "").strip(),
+              "project_name": (project_name or "").strip(),
+              "order_date": (order_date or "").strip(),
+              "delivery_date": (delivery_date or "").strip()}
     if contract_no:
         row = conn.execute(
-            "SELECT id FROM orders WHERE contract_no = ?", (contract_no,)
+            "SELECT * FROM orders WHERE contract_no = ?", (contract_no,)
         ).fetchone()
         if row is not None:
-            return int(row["id"])
+            oid = int(row["id"])
+            fill = {k: v for k in _ORDER_BACKFILL
+                    if (v := values[k]) and not str(row[k] or "").strip()}
+            if fill:
+                sets = ", ".join(f"{k} = ?" for k in fill)
+                conn.execute(f"UPDATE orders SET {sets} WHERE id = ?",
+                             (*fill.values(), oid))
+            return oid
     cur = conn.execute(
-        "INSERT INTO orders(contract_no, customer, customer_raw, project_name) VALUES(?,?,?,?)",
-        (contract_no, customer, customer_raw or customer, project_name),
+        "INSERT INTO orders(contract_no, customer, customer_raw, project_name,"
+        " order_date, delivery_date) VALUES(?,?,?,?,?,?)",
+        (contract_no, values["customer"], customer_raw or values["customer"],
+         values["project_name"], values["order_date"], values["delivery_date"]),
     )
     return int(cur.lastrowid)
 

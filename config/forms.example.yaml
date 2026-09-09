@@ -15,6 +15,12 @@
 # source 取值（都是从库里已有数据取，取不到就空着）：
 #   order.contract_no / order.customer / order.project_name /
 #   order.order_date / order.delivery_date / order.requirements（合同→料单表尾→任务单备注）
+#   contract.supplier / contract.pickup_method / contract.deposit / contract.balance_due /
+#   contract.total_area_m2 / contract.total_amount / contract.terms_text
+#                                                这一单**合同上读出来的原值**（2026-09-08）。
+#                                                提货方式与条款原文 contracts 表没有列，
+#                                                从 files.parsed_json 的读数快照里取，
+#                                                见 bll/readout.contract_values。
 #   customer.contact / customer.tel / customer.address / customer.tax_no /
 #   customer.bank / customer.bank_account                客户资料（接单页「客户资料」里录的）
 #   quote.total_area_m2 / quote.total_amount             最新一版报价
@@ -27,6 +33,20 @@
 # 全部选填，答了的附成合同后面一页「下单信息表」。产品表、合计、大写由系统按料单明细与报价填。
 contract:
   title: 工程玻璃定作加工合同
+  # 加工承揽合同上「提货方式」打的钩 → 本表单「交货方式」的哪一项（2026-09-08）。
+  # 为什么要有这张表：合同上写的是「自提（√）」「代办运输（√）」，而合同模板里只有
+  # 方式1（甲方自提）/ 方式2（乙方送货）两条，得二选一删掉另一条。
+  # **认不出的写法一律不预填**，留空让人自己选——bll/exports_contract 那边同样只认
+  # 下面 options 里的三个词，认不得就两条都留着并如实报缺项，绝不替人猜运输责任归谁。
+  # 厂里遇到新写法就往这里加一行，改完即生效（铁律 4：词表禁硬编码）。
+  delivery_mode_from_contract:
+    自提: 甲方自提
+    甲方自提: 甲方自提
+    工厂装柜: 工厂装柜
+    装柜: 工厂装柜
+    送货: 乙方送货
+    乙方送货: 乙方送货
+    代办运输: 乙方送货
   # 生成 docx 用的模板：先找 <data_root>/templates/ 下的同名文件，再用安装包自带的 templates/
   template: 工程玻璃定作加工合同.docx
   groups:
@@ -35,25 +55,25 @@ contract:
         - key: customer
           label: 定作方（甲方）
           kind: text
-          required: true
+          advise: true
           source: order.customer
           hint: 客户公司全称，要与营业执照一致——写简称将来对账容易扯皮。
         - key: project_name
           label: 项目名称
           kind: text
-          required: true
+          advise: true
           source: order.project_name
           hint: 合同第一段「现就____的玻璃产品」里的那个名字，写全称。
         - key: contract_no
           label: 合同编号
           kind: text
-          required: true
+          advise: true
           source: order.contract_no
           hint: 就是单号。ERP 出的 JX 号直接用；临时号（LS 开头）也可以，客户确认后再换。
         - key: sign_date
           label: 签订日期
           kind: date
-          required: true
+          advise: true
           source: order.order_date
           hint: 合同封面「20  年  月  日」。实际签字那天，不是录入那天。
 
@@ -63,7 +83,10 @@ contract:
           label: 交货方式
           kind: choice
           options: ["甲方自提", "乙方送货", "工厂装柜"]
+          source: contract.pickup_method
           hint: 合同第二条二选一：甲方自提（含工厂装柜）或乙方送货；选了之后另一条会从合同里删掉。
+                加工承揽合同上打钩的「提货方式」会**按原词**带出来（如「自提」），
+                请对着上面三项确认一下再生成——原词不替你改成哪一项，那是解释不是读数。
         - key: delivery_address
           label: 送货地址
           kind: multiline
@@ -71,7 +94,7 @@ contract:
         - key: delivery_date
           label: 交期
           kind: text
-          required: true
+          advise: true
           source: order.delivery_date
           hint: 合同第三条「交期」。可填日期（2026-09-30）也可填约定（「定金到账后 15 个工作日」）。
 
@@ -84,7 +107,10 @@ contract:
         - key: deposit_wan
           label: 定金金额（万元）
           kind: number
+          source: contract.deposit
           hint: 填万元；填成元（如 19000）系统会自动换算成 1.9 万元。
+                加工承揽合同上的「预付定金」会带出来（单位是元，会自动换算）；
+                合同上写 0 的按「不收定金」处理，这里留空而不是填 0。
         - key: payment_terms
           label: 付款方式
           kind: multiline

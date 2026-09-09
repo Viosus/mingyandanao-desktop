@@ -256,3 +256,35 @@ def test_extra_charge_rows_never_land_in_the_per_square_metre_price_column():
     assert rows[0]["unit_price"] == "", "单价列必须空着"
     assert rows[0]["amount"] == "2348.25"
     assert "15 元/米" in rows[0]["remark"] and "按米计价" in rows[0]["remark"]
+
+
+# ---------------------------------------------------------------- 交货方式（2026-09-08）
+
+def test_unknown_delivery_mode_keeps_both_clauses_and_says_so(out_dir):
+    """认不得的交货方式**两条都留着并如实报**，绝不替人猜运输责任归谁。
+
+    原先是 `keep_two = mode == "乙方送货"`——除了那四个字之外的任何值都当成甲方自提，
+    静默删掉方式2。这一格是可自己敲的下拉，合同上读出来的提货方式也会往里填，
+    而真实合同的选项里就有「代办运输」：那本该是乙方送货，却会被静默印成
+    「甲方自提，乙方负责装货」。正式合同上印错运输责任，比空着严重得多（铁律 1）。
+    """
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    path, missing, _note = exports_contract.render_contract_docx(
+        conn, oid, {"delivery_mode": "代办运输"})
+    text = _text(path)
+    assert "方式1" in text and "方式2" in text, "认不得的写法必须两条都留着"
+    assert any("代办运输" in m and "没法判断该留哪条" in m for m in missing), missing
+
+
+def test_known_delivery_modes_still_delete_the_other_clause(out_dir):
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    for mode, kept, dropped in (("甲方自提", "方式1", "方式2"),
+                                ("工厂装柜", "方式1", "方式2"),
+                                ("乙方送货", "方式2", "方式1")):
+        path, missing, _note = exports_contract.render_contract_docx(
+            conn, oid, {"delivery_mode": mode, "delivery_address": "北京市朝阳区工地"})
+        text = _text(path)
+        assert kept in text and dropped not in text, mode
+        assert not any("交货方式" in m for m in missing), (mode, missing)

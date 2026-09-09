@@ -360,6 +360,55 @@ QLabel[class="messageBody"] {
     padding: 8px 10px;
 }
 
+/* 「建议填」的缺项 / 生成结果：只是给人看一眼，不是拦路，用中性色不用告警橙
+   （2026-09-08 用户：硬约束只有产品本身的参数）*/
+#formCard #formProblem[missing="false"] {
+    border-left: 3px solid @{accent.chat};
+}
+
+/* ── 「从文件读出来的信息」核对面板（2026-09-08 用户第 2 条）──
+   默认收起；展开后逐项摆解析器读到的原值，没读出来的用告警色点出来。 */
+
+#formCard #readoutPanel {
+    background-color: @{bg.input};
+    border: 1px solid @{border.main};
+    border-radius: 2px;
+}
+
+#formCard #readoutPanel #readoutCaption {
+    color: @{accent.chat};
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#formCard #readoutPanel #readoutFile {
+    color: @{text.primary};
+    font-size: 12px;
+    font-weight: 600;
+    padding-top: 4px;
+}
+
+/* 没解析的文件：文件名本身就该看出来是灰的 */
+#formCard #readoutPanel #readoutFile[parsed="false"] {
+    color: @{text.faint};
+}
+
+/* 为什么没读（扫描件/图纸/认不出的格式）——这是用户最想知道的那句话 */
+#formCard #readoutPanel #readoutReason {
+    color: @{state.warn};
+    font-size: 11px;
+}
+
+#formCard #readoutPanel #readoutRow {
+    color: @{text.secondary};
+    font-size: 11px;
+}
+
+/* 「未读出」的行：不藏起来，标出来 */
+#formCard #readoutPanel #readoutRow[blank="true"] {
+    color: @{text.faint};
+}
+
 /* ── 对话右侧功能栏（用户反馈第 6 条）──
    只在对话被拖得足够宽时出现，见 chat_side_panel.py 的口径。 */
 
