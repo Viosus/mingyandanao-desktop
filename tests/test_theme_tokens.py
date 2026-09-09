@@ -13,6 +13,8 @@
 锁不住「某个控件忘了写 background-color」——那个只能靠截图人工过目。
 """
 
+from __future__ import annotations
+
 import re
 import sys
 from pathlib import Path

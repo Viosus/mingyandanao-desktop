@@ -68,10 +68,15 @@ def test_session_list_has_a_delete_entry() -> None:
     from PySide6.QtWidgets import QApplication
 
     _app = QApplication.instance() or QApplication([])
+    from PySide6.QtCore import Qt
+
     from activity.chat_activity import ChatActivity
 
     page = ChatActivity()
-    assert page._session_list.contextMenuPolicy().name == "CustomContextMenu"  # noqa: SLF001
+    # 枚举名两边取法不同：PySide6 的 .name 是 str，PySide2（Win7 版）是 bytes。
+    # 比对枚举值本身，两个绑定都稳。
+    assert (page._session_list.contextMenuPolicy()                             # noqa: SLF001
+            == Qt.ContextMenuPolicy.CustomContextMenu)
     assert callable(page._session_menu)                                        # noqa: SLF001
     assert callable(page._delete_session)                                      # noqa: SLF001
 

@@ -6,6 +6,8 @@
 3. 纯文字——角标里不许出现 emoji 或图形记号（铁律 5）。
 """
 
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path

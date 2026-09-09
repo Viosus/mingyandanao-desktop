@@ -7,6 +7,8 @@
   这就是「插件」退化成「记录库条目」之后的落点。
 """
 
+from __future__ import annotations
+
 import json
 import os
 import sys

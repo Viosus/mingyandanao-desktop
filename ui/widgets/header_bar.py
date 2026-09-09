@@ -1,5 +1,7 @@
 """顶部栏。改造自 D:\\GlassApp正式版\\ui\\widgets\\header_bar.py（改抬头文案）。"""
 
+from __future__ import annotations
+
 from datetime import datetime
 
 from PySide6.QtCore import QTimer

@@ -6,6 +6,8 @@ seed 写入、被引擎当兜底用而**不**被当成逐行加价、也不会�
 数字全部从显式传入的 params / seed 来，不依赖本机 config 文件。
 """
 
+from __future__ import annotations
+
 import json
 import sys
 from pathlib import Path

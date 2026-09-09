@@ -303,9 +303,16 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
     requirements = requirements_text(conn, order_id)
     if not requirements:
         missing.append("加工要求")
-    # 逐行备注（料单 remark 列）也得进文书
-    line_notes = [f"{it['glass_no'] or f'第 {it["seq"]} 行'}：{it['remark']}"
-                  for it in items if it["remark"].strip()]
+    # 逐行备注（料单 remark 列）也得进文书。
+    # 这里**不要**把同种引号嵌进 f-string（`f"…{x['k'] or f'第 {y["n"]} 行'}…"`）——
+    # 那是 PEP 701，只有 Python 3.12+ 认；Win7 版跑在 Python 3.8 上会直接 SyntaxError
+    # （2026-09-09 打 Win7 包时全仓就撞到这一处）。拆成两句，两个版本都认。
+    line_notes = []
+    for it in items:
+        if not it["remark"].strip():
+            continue
+        who = it["glass_no"] or "第 {} 行".format(it["seq"])
+        line_notes.append(f"{who}：{it['remark']}")
     if line_notes:
         requirements = (requirements + "\n" if requirements else "") + "\n".join(line_notes)
 

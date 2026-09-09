@@ -4,6 +4,8 @@
 拿不到的格式（主题色）不编；Excel 页有「用电脑程序打开」按钮且走 files_open.open_file。
 """
 
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path

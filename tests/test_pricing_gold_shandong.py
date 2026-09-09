@@ -16,6 +16,8 @@
 样例不在本机时整个文件跳过（真实客户单据不进 git）。
 """
 
+from __future__ import annotations
+
 import json
 import sys
 from pathlib import Path

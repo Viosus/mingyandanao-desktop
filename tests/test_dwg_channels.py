@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import subprocess
+import os
 import sys
 import types
 from pathlib import Path
@@ -261,7 +262,8 @@ def test_oda_temp_root_from_config(tmp_path, monkeypatch):
     cfg = _oda_cfg(exe, oda_temp_root=str(temp_root))
     OdaChannel(cfg).dwg_to_dxf(str(src), str(tmp_path / "o.dxf"))
 
-    assert Path(fake.argv[1]).is_relative_to(temp_root)
+    # 不用 Path.is_relative_to：那是 Python 3.9+，Win7 版跑在 3.8 上
+    assert os.path.commonpath([str(Path(fake.argv[1])), str(temp_root)]) == str(temp_root)
 
 
 def test_oda_timeout_and_audit_from_config(tmp_path, monkeypatch):

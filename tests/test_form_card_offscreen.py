@@ -7,6 +7,8 @@
 - **提交仍过确认闸门**：点「生成」先弹确认卡回显最终值，确认才产文件（铁律 2）。
 """
 
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path

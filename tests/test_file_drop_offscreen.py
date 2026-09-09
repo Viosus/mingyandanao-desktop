@@ -9,6 +9,8 @@
 - 用户拖的文件**不套 AI 确认卡片**（那是给模型发起的写操作用的）。
 """
 
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path

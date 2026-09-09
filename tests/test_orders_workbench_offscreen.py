@@ -8,6 +8,8 @@
 - 删除入口齐全；沟通记录最新在底部、本地过滤、导入幂等；PDF 在应用内预览。
 """
 
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path
@@ -533,10 +535,18 @@ def test_chat_tab_timeline_filter_and_import(monkeypatch, tmp_path):
 # ---------------------------------------------------------------- 预览
 
 def test_pdf_preview_dialog_opens_in_app(tmp_path):
+    """带 QtPdf 时应用内预览；没有就必须给中文原因（Win7 版就是后者）。
+
+    QtPdf 是 Qt6.4+ 才有的模块，Qt5 的 Python 绑定里根本没有，所以 Win7 版
+    （PySide2/Qt5.15）恒走降级路径：`available()` 报 False + 中文原因，
+    调用方退回系统程序打开（2026-09-09）。两条路都得是好的，测试都认。
+    """
     from ui.widgets.pdf_viewer import PdfPreviewDialog, available
 
-    ok, _why = available()
-    assert ok, "本机 PySide6 应带 QtPdf"
+    ok, why = available()
+    if not ok:
+        assert "PDF 模块" in why and "系统程序" in why, why
+        return
     pdf = tmp_path / "合同.pdf"
     _minimal_pdf(pdf)
     dlg = PdfPreviewDialog(pdf)
@@ -554,7 +564,9 @@ def test_preview_file_dispatch(monkeypatch, tmp_path):
     _minimal_pdf(pdf)
     said = page._preview_file({"src_path": str(pdf), "archive_path": "",   # noqa: SLF001
                                "preview_kind": "pdf", "id": 1})
-    assert "已预览" in said
+    # 有 QtPdf 就应用内预览；没有（Win7 版的 Qt5）就退回系统程序，两种都算对，
+    # 但都必须给人话交代做了什么——不许静默什么都不发生
+    assert ("已预览" in said) or ("系统程序" in said and "PDF 模块" in said), said
 
     from PySide6.QtGui import QImage
 

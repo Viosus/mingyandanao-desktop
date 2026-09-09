@@ -4,6 +4,8 @@
 测试里独立手算一遍签名来锁死格式，防止日后"优化"导致两端对不上。
 """
 
+from __future__ import annotations
+
 import base64
 import hashlib
 import hmac

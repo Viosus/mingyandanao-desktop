@@ -1,5 +1,7 @@
 """品牌 Logo（PNG）。复制自 D:\\GlassApp正式版\\ui\\widgets\\brand_logo.py。"""
 
+from __future__ import annotations
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QLabel, QWidget

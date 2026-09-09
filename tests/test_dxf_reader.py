@@ -7,6 +7,8 @@
   正好覆盖两条分支）；本机没有 samples 就 skip，不用假数据糊弄过去。
 """
 
+from __future__ import annotations
+
 import re
 import sys
 from pathlib import Path

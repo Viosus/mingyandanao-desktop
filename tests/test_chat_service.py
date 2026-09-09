@@ -3,6 +3,8 @@
 模型用脚本化假实现（monkeypatch chat_service.chat）；另测 llm_client 的 mock 模式直通。
 """
 
+from __future__ import annotations
+
 import json
 import sys
 from pathlib import Path

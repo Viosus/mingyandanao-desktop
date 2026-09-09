@@ -7,6 +7,8 @@
   （口头说的 622384/603384 是抹分约数；铁律 3 保留原值，断言按真值 ±0.01）。
 """
 
+from __future__ import annotations
+
 import sys
 from pathlib import Path
 

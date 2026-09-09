@@ -9,6 +9,8 @@ text、占位符、tooltip），逐字符查违禁区段。运行时扫比正则
 docstring、给模型的提示词、正则表达式里出现星号都是正常的。
 """
 
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path

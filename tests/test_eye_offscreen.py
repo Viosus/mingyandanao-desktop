@@ -7,6 +7,8 @@
 - 引导文案在 config 里，不硬编码——现场改文案不该动代码。
 """
 
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path

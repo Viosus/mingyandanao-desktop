@@ -5,6 +5,8 @@
 就能绕过铁律 2，数字就能被静默落地。
 """
 
+from __future__ import annotations
+
 import json
 import sys
 from pathlib import Path

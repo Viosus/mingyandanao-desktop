@@ -3,6 +3,8 @@
 改造自 D:\\GlassApp正式版\\ui\\widgets\\footer_bar.py（统计文案换成订单口径）。
 """
 
+from __future__ import annotations
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 

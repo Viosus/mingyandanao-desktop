@@ -136,6 +136,18 @@ def generate(conn: sqlite3.Connection) -> tuple[list[Path], str]:
                      f"规矩）,在 {root}。")
 
 
+def _inside(target: Path, base: Path) -> bool:
+    """`target` 是不是在 `base` 目录里面(两者都已 resolve)。
+
+    等价于 Python 3.9 的 `Path.is_relative_to`,但 3.8 也能用——Win7 版跑在 3.8 上
+    (2026-09-09)。os.path.commonpath 对大小写、分隔符的处理与 pathlib 一致。
+    """
+    try:
+        return os.path.commonpath([str(target), str(base)]) == str(base)
+    except ValueError:
+        return False          # 不同盘符,commonpath 会抛;那当然不在里面
+
+
 def expand_includes(text: str, base_dir: str | Path, *, _depth: int = 0,
                     _seen: frozenset = frozenset()) -> str:
     """展开 `{{include: 文件.md}}`。安全三件套见文件头口径 3。
@@ -153,7 +165,10 @@ def expand_includes(text: str, base_dir: str | Path, *, _depth: int = 0,
         target = (base / name).resolve()
         # 路径穿越防护:resolve 之后必须还在 skills 目录里面。
         # 不做字符串检查——「..\\」和软链接字符串上看不出来,resolve 之后藏不住。
-        if not target.is_relative_to(base):
+        # 用 os.path.commonpath 而不是 Path.is_relative_to:后者是 Python 3.9+,
+        # Win7 版跑在 3.8 上会 AttributeError(2026-09-09 打 Win7 包时撞到)。
+        # 语义一样:两条 resolve 过的绝对路径,公共前缀就是 base 才算在里面。
+        if not _inside(target, base):
             raise ValueError(f"规矩文件引用了目录外的路径「{name}」,已拒绝。")
         if str(target) in _seen:
             raise ValueError(f"规矩文件循环引用了「{name}」,请检查 {{include:}} 链条。")

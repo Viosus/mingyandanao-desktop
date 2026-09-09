@@ -150,6 +150,25 @@
   （用户：格式与图纸本是一个功能，就是把各种格式的表格与图纸转成 Excel 与 CAD）；
   `bll/dwg/` 的读图能力保留给格式页与文件预览。
 
+## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
+
+- **Win7 上不去有两道坎**（实测，别重复排查）：① `python314.dll` 要
+  `api-ms-win-core-path-l1-1-0.dll`（PathCch*，Win8 才引入）——这是用户看到的报错；
+  ② **Qt6 的 `qwindows.dll` 平台插件要 WinRT**，这条绕不过，没有平台插件连窗口都开不出来。
+  所以 Win7 版必须 Python 3.8 + PySide2/Qt5.15，缺一不可。那个「丢失的 DLL」是**虚拟 API set**，
+  磁盘上本来就没有文件（Win11 上也没有），报缺失 = 系统的 API set 表里没有这一项 = 早于 Win8。
+- **代码库不分叉**：`packaging/win7/PySide6/` 是个把导入转发给 PySide2 的垫片，
+  Win7 版把它放进 `pathex` 即可，**源码一行不改**。全限定枚举（`Qt.AlignmentFlag.AlignTop`）
+  PySide2 也认，实测过。故意不提供 QtPdf —— 让 `pdf_viewer.available()` 走它已有的降级路径。
+- **构建机必须纯 ASCII 路径**：PySide2/Qt5.15 装在中文路径下 `QApplication` 一构造就
+  0xC0000409 崩（Qt 连日志都来不及打），Python 3.8 的 pathlib 解析中文路径抛 WinError 123。
+  Qt6 没这毛病，所以 Win10 版一直没暴露。构建在 `C:\erpf7\src`（源码）+ `C:\erpf7env`（3.8 环境）。
+- **安装目录也必须 ASCII**：`erpf.iss` 的 `DefaultDirName={autopf}\明之言ERPF系统` 是中文，
+  Win7 版照这个装必崩，故 Win7 的 iss 单独用 ASCII 目录名。
+- 打包：`ERPF_win7.spec`（与 ERPF.spec 只差 pathex / PySide2 / 产物名三处）。
+- **两版本共存**：Win10 版 = Python 3.14 + PySide6，仓库 `.venv`，`ERPF.spec`，照旧发布；
+  Win7 版另出一份包与下载入口，版本号跟随同一个 `bll/version.py`。
+
 ## 常用命令
 
 ```

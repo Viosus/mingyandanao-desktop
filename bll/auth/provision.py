@@ -34,7 +34,10 @@ _LOGIN_PATH = "/api/auth/login"
 _LOGOUT_PATH = "/api/auth/logout"
 
 #: 校验器：原文 → (解析后的对象 | None, 中文原因)
-Validator = Callable[[str], tuple[object | None, str]]
+# 写成字符串(前向引用):**类型别名是普通赋值,`from __future__ import annotations`
+# 管不到它**,`object | None` 会在导入时就求值,Python 3.9 以前直接 TypeError。
+# Win7 版跑在 3.8 上,2026-09-09 打包时撞到。类型检查器照样读得懂字符串形式。
+Validator = Callable[[str], "tuple[object | None, str]"]
 
 
 def install_private_file(raw_text: str, target_name: str) -> tuple[Path, str]:

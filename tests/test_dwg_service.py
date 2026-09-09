@@ -4,6 +4,8 @@
 「通道不可用时如实降级」这条路径用真实样例 DWG 验证（这正是本机的真实状态）。
 """
 
+from __future__ import annotations
+
 import sys
 from pathlib import Path
 

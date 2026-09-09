@@ -9,6 +9,8 @@
 5. 空库仍是「库里还没有订单」。
 """
 
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path

@@ -7,6 +7,8 @@
 - samples/ 不进 git：本套测试要求本机存在样例文件，缺失时跳过。
 """
 
+from __future__ import annotations
+
 import re
 import sys
 from pathlib import Path

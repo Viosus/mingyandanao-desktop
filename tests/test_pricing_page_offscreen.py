@@ -6,6 +6,8 @@
 - 没看价权限时不藏入口，进来如实说没权限（公司文案惯例）。
 """
 
+from __future__ import annotations
+
 import json
 import os
 import sys

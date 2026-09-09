@@ -605,7 +605,11 @@ class ChatActivity(FormFlowMixin, PageActivity):
         # （2026-08-29 在离屏测试的 gc 阶段抓到调用栈确认）。
         if obj is not None and obj is getattr(self, "_input", None):
             if event.type() == QEvent.Type.KeyPress:
-                key = QKeyEvent(event)
+                # 事件本身就是 QKeyEvent 时直接用，别拿它去拷贝构造：
+                # PySide2（Win7 版）没有 `QKeyEvent(QKeyEvent)` 这个构造，会抛
+                # "not enough arguments"，回车发送整个失灵（2026-09-09 打 Win7 包时撞到）。
+                # 两个绑定都会把 KeyPress 直接投递成 QKeyEvent，所以这条是常态路径。
+                key = event if hasattr(event, "key") else QKeyEvent(event)
                 if key.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                     mods = key.modifiers()
                     # Shift+Enter 换行；单 Enter 发送（Claude 手感）

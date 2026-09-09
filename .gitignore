@@ -2,6 +2,8 @@
 __pycache__/
 *.pyc
 .venv/
+# Win7 版的 Python 3.8 环境（怎么建见 tools/build_win7.ps1）
+.venv38/
 .pytest_cache/
 .ruff_cache/
 build/

@@ -1,6 +1,8 @@
 """接单页 2026-09-07 十条改造的离屏闭环：单据号 B 列、四页签、概况、更改记录、改单据类型、
 拖入上传、打开所在订单文件夹、本地改动回传云端。"""
 
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path

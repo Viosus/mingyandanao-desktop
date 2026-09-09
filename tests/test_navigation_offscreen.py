@@ -10,6 +10,8 @@
 4. 提示条的按钮点下去能发出正确的跳转请求。
 """
 
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path
