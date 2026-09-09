@@ -1,3 +1,6 @@
+﻿# 【编码】本文件必须存为 UTF-8 **带 BOM**。Windows PowerShell 5.1 见不到 BOM 就按系统
+#         ANSI 代码页（本机 936/GBK）解析，中文注释会变乱码并直接抛 ParserError
+#         （2026-09-09 第一次跑就撞到）。同 installer/erpf.iss 的老规矩。
 # Win7 版一键构建（2026-09-09）。在**仓库根目录**下用 PowerShell 跑：
 #     .\tools\build_win7.ps1
 #
@@ -18,7 +21,10 @@ param(
     [string]$Venv      = "C:\erpf7\venv"
 )
 
-$ErrorActionPreference = "Stop"
+# 【不要设 ErrorActionPreference = "Stop"】PowerShell 5.1 会把原生程序写到 stderr 的
+# 每一行都包成 ErrorRecord，PyInstaller 的 INFO 全走 stderr，于是构建刚开头就被
+# 当成错误中断（2026-09-09 撞到）。这里一律**显式查 $LASTEXITCODE**。
+$ErrorActionPreference = "Continue"
 $repo = (Get-Location).Path
 $src  = Join-Path $AsciiRoot "src"
 
@@ -34,8 +40,12 @@ if ($LASTEXITCODE -ge 8) { throw "robocopy 失败，退出码 $LASTEXITCODE" }
 Write-Host "[win7] PyInstaller 构建（Python 3.8 + PySide2）"
 Push-Location $src
 try {
-    & "$Venv\Scripts\python.exe" -m PyInstaller ERPF_win7.spec --noconfirm --log-level WARN
-    if ($LASTEXITCODE -ne 0) { throw "PyInstaller 失败，退出码 $LASTEXITCODE" }
+    $buildLog = Join-Path $AsciiRoot "build_win7.log"
+    & "$Venv\Scripts\python.exe" -m PyInstaller ERPF_win7.spec --noconfirm --log-level WARN *> $buildLog
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content $buildLog -Tail 25
+        throw "PyInstaller 失败，退出码 $LASTEXITCODE（完整日志：$buildLog）"
+    }
 } finally { Pop-Location }
 
 $exe = Join-Path $src "dist\ERPF-win7\ERPF.exe"
@@ -45,8 +55,11 @@ Write-Host "[win7] 冒烟自检（离屏）"
 Push-Location (Split-Path $exe)
 try {
     $env:QT_QPA_PLATFORM = "offscreen"
-    & $exe --selftest
-    if ($LASTEXITCODE -ne 0) { throw "自检没过，退出码 $LASTEXITCODE —— 别拿这个包去发版" }
+    # 打出来的是无控制台的窗口程序，PowerShell 不会等它，必须 Start-Process -Wait 取退出码
+    $proc = Start-Process -FilePath $exe -ArgumentList "--selftest" `
+                          -WorkingDirectory (Split-Path $exe) -Wait -PassThru -WindowStyle Hidden
+    if ($proc.ExitCode -ne 0) { throw "自检没过，退出码 $($proc.ExitCode) —— 别拿这个包去发版" }
+    Write-Host "[win7] 自检通过（12 个页面都建得起来）"
 } finally { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue; Pop-Location }
 
 Write-Host "[win7] 把产物取回仓库 dist\ERPF-win7（给 ISCC 用）"
@@ -54,3 +67,6 @@ Write-Host "[win7] 把产物取回仓库 dist\ERPF-win7（给 ISCC 用）"
 if ($LASTEXITCODE -ge 8) { throw "取回产物失败，退出码 $LASTEXITCODE" }
 
 Write-Host "[win7] 完成。下一步：ISCC installer\erpf_win7.iss"
+# robocopy 成功时返回 1~7（1 = 有文件被复制），脚本若就此结束，这个 1 会成为脚本自己的
+# 退出码，看起来像失败（2026-09-09 撞到，白查一轮）。显式归零。
+exit 0

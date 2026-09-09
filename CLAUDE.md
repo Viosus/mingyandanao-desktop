@@ -163,8 +163,10 @@
 - **构建机必须纯 ASCII 路径**：PySide2/Qt5.15 装在中文路径下 `QApplication` 一构造就
   0xC0000409 崩（Qt 连日志都来不及打），Python 3.8 的 pathlib 解析中文路径抛 WinError 123。
   Qt6 没这毛病，所以 Win10 版一直没暴露。构建在 `C:\erpf7\src`（源码）+ `C:\erpf7env`（3.8 环境）。
-- **安装目录也必须 ASCII**：`erpf.iss` 的 `DefaultDirName={autopf}\明之言ERPF系统` 是中文，
-  Win7 版照这个装必崩，故 Win7 的 iss 单独用 ASCII 目录名。
+- **安装目录用 ASCII 是保险，不是必需**：中文路径崩的是**开发环境**（site-packages 里的
+  PySide2）；**打包后的产物实测不受影响**——2026-09-09 在中文路径下离屏自检连过 3 次、
+  真实窗口模式（qwindows.dll）也正常启动。但没有 Win7 真机可验，而这条限制代价为零
+  （界面显示名仍是中文，只有磁盘目录叫 `MZY-ERPF`），故 `erpf_win7.iss` 保留 ASCII 目录。
 - 打包：`ERPF_win7.spec`（与 ERPF.spec 只差 pathex / PySide2 / 产物名三处）。
 - **两版本共存**：Win10 版 = Python 3.14 + PySide6，仓库 `.venv`，`ERPF.spec`，照旧发布；
   Win7 版另出一份包与下载入口，版本号跟随同一个 `bll/version.py`。
