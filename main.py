@@ -60,6 +60,52 @@ def _take_shots(window, out_dir: str) -> None:
     print(f"截图完成：{out.resolve()}")
 
 
+def _selftest_menus(window, QTimer) -> int:
+    """自检时**真的**把几个弹出菜单 exec 一遍，用定时器关掉。返回弹了几个。
+
+    2026-09-09 补。起因：Win7 版发出去之后用户报「点『更多』程序未响应、设置根本
+    打不开」，而当时两个版本的测试都全绿——因为离屏用例一律 `_exec_dialogs = False`，
+    **模态菜单这条路一次都没被真正调用过**。根因是 PySide2 上 `QMenu.exec` 别名丢了
+    self（详见 packaging/win7/PySide6/_qt5_compat.py 文件头），一点就 0xC0000005。
+
+    菜单是最容易被绑定差异咬到的地方（`QMenu.exec_` 在 PySide2 里是 staticmethod），
+    所以把它放进自检：`tools/build_win7.ps1` 的冒烟闸门跑的就是 `--selftest`，
+    这样同类问题在**出包那一刻**就被拦住，不会再等用户去发现。
+
+    任何一个菜单弹不出来都直接抛，让自检失败——**别拿一个点不开菜单的包去发版**。
+    """
+    from PySide6.QtWidgets import QApplication
+
+    def close_popup() -> None:
+        for _ in range(6):
+            w = QApplication.activePopupWidget() or QApplication.activeModalWidget()
+            if w is None:
+                break
+            w.close()
+
+    def exercise(fn) -> None:
+        for ms in (120, 350, 800):
+            QTimer.singleShot(ms, close_popup)
+        fn()
+
+    # 属性名写错就等于没测——所以这里**取不到就抛**，不静默跳过
+    # （第一版把 `_stage_bar` 写成了 `_stage`，结果用户报的那个菜单恰恰没被测到）
+    targets = [
+        ("阶段条『更多』", getattr(window, "_stage_bar", None), "_show_more"),
+        ("接单页『导入资料』", getattr(window, "_pages", {}).get("orders"),
+         "_show_import_menu"),
+    ]
+    n = 0
+    for label, owner, attr in targets:
+        if owner is None or not hasattr(owner, attr):
+            raise RuntimeError(
+                f"自检找不到「{label}」的入口（{attr}）——接口改名了？"
+                "菜单没被真正点过，等于这道闸门是空的，先修这里。")
+        exercise(getattr(owner, attr))
+        n += 1
+    return n
+
+
 def main() -> None:
     selftest = "--selftest" in sys.argv
     shots = _shots_dir()
@@ -96,7 +142,11 @@ def main() -> None:
         # 逐页切换一遍，验证全部页面可建、QSS 可加载
         for key in window._pages:  # noqa: SLF001 - 自检允许触达内部页表
             window._go(key)  # noqa: SLF001
-        print("selftest ok:", ", ".join(window._pages))  # noqa: SLF001
+        n_menus = _selftest_menus(window, QTimer)
+        # 这一行保持**纯 ASCII**：它会被 tests/test_smoke.py 和 CI 当子进程输出读，
+        # 掺中文就得看控制台代码页脸色（2026-09-09 加「弹出菜单」时把冒烟测试撑爆过）
+        print("selftest ok:", ", ".join(window._pages),  # noqa: SLF001
+              f"| menus ok: {n_menus}")
         QTimer.singleShot(0, app.quit)
         app.exec()
         return

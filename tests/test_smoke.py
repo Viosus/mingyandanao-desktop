@@ -33,8 +33,16 @@ def test_selftest_offscreen() -> None:
         [sys.executable, str(ROOT / "main.py"), "--selftest"],
         capture_output=True,
         text=True,
+        # 显式 utf-8 + replace：不指定就按本地代码页解（本机 cp1252），
+        # 子进程输出里只要有一个中文字就 UnicodeDecodeError，proc.stdout 变 None，
+        # 测试炸在解码上而不是它要测的东西（2026-09-09 踩到）
+        encoding="utf-8",
+        errors="replace",
         timeout=120,
         cwd=str(ROOT),
     )
     assert proc.returncode == 0, proc.stderr
     assert "selftest ok" in proc.stdout
+    # 菜单闸门：自检必须真的把弹出菜单 exec 一遍（Win7 版就是栽在这条路上）
+    assert "menus ok:" in proc.stdout, proc.stdout
+    assert "menus ok: 0" not in proc.stdout, "一个菜单都没弹，闸门是空的"
