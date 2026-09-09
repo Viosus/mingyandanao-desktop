@@ -1213,10 +1213,17 @@ class OrdersActivity(PageActivity):
         return (not name.strip()) or (self.current_customer() != "")
 
     def select_order(self, contract_no: str) -> bool:
-        """把单号填进检索栏并刷新。返回是否精确命中（空串 = 清掉，返回 True）。"""
-        self._f_order_no.setText((contract_no or "").strip())
+        """把单号填进检索栏并刷新。返回是否精确命中（空串 = 清掉，返回 True）。
+
+        空串要**连点选的那一行一起解掉**（2026-09-08）：当前单现在有两个来源——单号框文本
+        和订单表里点中的行——只清文本的话，AI 说「取消当前单」之后它其实还锁着。
+        """
+        no = (contract_no or "").strip()
+        if not no:
+            self._picked_order_id = None
+        self._f_order_no.setText(no)
         self.refresh()
-        return (not contract_no.strip()) or (self.current_order_id() is not None)
+        return (not no) or (self.current_order_id() is not None)
 
     def _pick_target_order(self) -> tuple[int | None, bool]:
         """归属目标：有当前单就是它；否则弹单号清单让人挑（含取消归属）。返回 (order_id, 用户没取消)。"""

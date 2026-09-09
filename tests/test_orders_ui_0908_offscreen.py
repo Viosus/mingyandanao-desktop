@@ -183,3 +183,12 @@ def test_clear_filters_also_releases_the_picked_order(monkeypatch, tmp_path) -> 
     assert page.current_order_id() is not None
     page._clear_filters()                                    # noqa: SLF001
     assert page.current_order_id() is None
+
+
+def test_select_order_empty_releases_the_picked_order(monkeypatch, tmp_path) -> None:
+    """当前单有两个来源，「取消当前单」必须两个都解——只清文本框的话它其实还锁着。"""
+    page = _page(monkeypatch, tmp_path)
+    page._on_order_row_clicked(_row_of(page, "未提供"), 0)   # noqa: SLF001
+    assert page.current_order_id() is not None
+    assert page.select_order("")
+    assert page.current_order_id() is None
