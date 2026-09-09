@@ -99,6 +99,12 @@ a = Analysis(
     excludes=["tkinter"],
     noarchive=False,
 )
+# __pycache__ 一律不进包（2026-09-09 审出来的）：`datas` 里 ui/styles 与 ui/assets 是
+# **整目录**收，而仓库里只要有人拿别的解释器跑过一次（做 Win7 版时用 Python 3.8 在仓库
+# 根跑过自检），就会留下 `__pycache__/*.cpython-38.pyc`，跟着进 Win10 安装包。
+# 打包读的是工作树不是 commit，.gitignore 挡不住它——只能在这里滤。
+a.datas = [_d for _d in a.datas if "__pycache__" not in str(_d[0]).replace("\\", "/")]
+
 # PyInstaller 除了分析期 hook，还会按收集到的模块注入**运行时** hook。
 # `hookspath` 盖不住运行时 hook，于是打出来的包一启动就抛：
 #   RuntimeError: Cannot execute run-time hook for 'PySide6' because run-time hook

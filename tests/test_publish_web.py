@@ -241,3 +241,43 @@ def test_gate_reads_each_variant_own_build_info(monkeypatch, tmp_path):
     ok7, why7 = publish_release.check_build_is_publishable(VARIANTS["win7"])
     assert ok10, "Win10 那份干净且 HEAD 对得上，应当放行"
     assert not ok7 and any("不干净" in r for r in why7), why7
+
+
+def test_other_variant_facts_come_from_the_server(monkeypatch, tmp_path):
+    """发一个变体时，**另一个变体**的大小/SHA 以服务器上现挂的那份为准。
+
+    2026-09-09 审出来的：原先两张卡都拿本机 dist_installer 现算。发 --win7 时那等于
+    用本机文件去描述服务器上的 Win10 包——换台机器发、或清过 dist_installer，
+    Win10 那张卡会整个消失（页面上再没有 Win10 的下载入口），或写出对不上的哈希。
+    """
+    from tools import publish_release as pr
+
+    monkeypatch.setattr(pr, "ROOT", tmp_path)
+    (tmp_path / "dist_installer").mkdir()
+    win7 = tmp_path / "dist_installer" / "ERPF-Setup-9.9.9-win7.exe"
+    win7.write_bytes(b"win7 installer")
+    # 本机**没有** Win10 那份——正是会把卡弄丢的情形
+    server_sha = "cd" * 32
+    monkeypatch.setattr(pr, "_remote_facts",
+                        lambda cfg, v: {"size": 104474989, "sha": server_sha, "zip": True}
+                        if v.key == "win10" else None)
+
+    page = pr._page_for_all_variants("9.9.9", _NOW, VARIANTS["win7"], None, {})
+    assert server_sha in page, "Win10 那张卡应当按服务器上的事实写出来"
+    assert VARIANTS["win10"].latest in page, "Win10 的下载入口不能丢"
+    assert VARIANTS["win7"].latest in page
+
+
+def test_missing_everywhere_drops_the_card_but_says_so_loudly(monkeypatch, tmp_path, capsys):
+    """服务器问不到、本机也没有 → 不写猜来的哈希（铁律 3），但必须大声说这个入口没了。"""
+    from tools import publish_release as pr
+
+    monkeypatch.setattr(pr, "ROOT", tmp_path)
+    (tmp_path / "dist_installer").mkdir()
+    (tmp_path / "dist_installer" / "ERPF-Setup-9.9.9-win7.exe").write_bytes(b"x")
+    monkeypatch.setattr(pr, "_remote_facts", lambda cfg, v: None)
+
+    page = pr._page_for_all_variants("9.9.9", _NOW, VARIANTS["win7"], None, {})
+    assert VARIANTS["win10"].latest not in page      # 不编哈希
+    out = capsys.readouterr().out
+    assert "找不到包" in out or "下载入口" in out, out

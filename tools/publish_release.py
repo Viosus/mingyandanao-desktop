@@ -164,9 +164,9 @@ def build_download_page(version: str, now: datetime, cards: "list[tuple]") -> st
     所有事实（版本/大小/SHA-256/时间）在发布时烤进页面——没有服务端进程，
     页面永远和旁边的安装包同一次发布产出，不会互相说不上话。
 
-    2026-09-09 起一页列**两个变体**（Win10/11 与 Win7/8）。发哪一个变体都要重新出这一页，
-    另一个变体的大小与 SHA 从本机 `dist_installer/` 里那份现算——那正是已经传上去的同一个
-    文件，不会说不上话；本机没有那份就整张卡片不出现，绝不写一个猜来的哈希。
+    2026-09-09 起一页列**两个变体**（Win10/11 与 Win7/8）。发哪一个变体都要重新出这一页；
+    另一个变体的事实**以服务器上现挂的那份为准**（见 `_page_for_all_variants`），
+    连不上才退回本机现算并明说。两条都拿不到就不出那张卡，绝不写猜来的哈希。
     """
     cards_html = "".join(_variant_card(version, v, info, now) for v, info in cards)
     return f"""<!DOCTYPE html>
@@ -444,34 +444,79 @@ def main() -> int:
         print("[发布] 本地取包目录（release_dir）未配置，跳过这一路。")
     if web_ready:
         rc |= _publish_web(web, setup, manifest,
-                           _page_for_all_variants(VERSION, now, variant, zip_path),
+                           _page_for_all_variants(VERSION, now, variant, zip_path, web),
                            zip_path, variant)
     else:
         print("[发布] 云服务器（web_release）未配置，跳过这一路。")
     return rc
 
 
+def _remote_facts(cfg: dict, v: Variant) -> dict | None:
+    """问服务器要**另一个变体**当前挂着的那份包的大小与 SHA-256。取不到返回 None。
+
+    2026-09-09 审出来的：原先两张卡都拿**本机** `dist_installer/` 现算。发 `--win7` 时
+    这等于用本机文件去描述服务器上那份 Win10 包——换一台机器发、或清过 dist_installer，
+    Win10 那张卡就会整个消失（页面上再也找不到 Win10 的下载入口），或者更糟：本机那份
+    与服务器上挂着的不是同一次构建，页面写出一个对不上的哈希。
+    页面描述的是**服务器上的东西**，就该以服务器为准。
+    """
+    remote = str(cfg.get("remote_dir") or "").rstrip("/")
+    target = str(cfg.get("ssh_target") or "")
+    if not remote or not target:
+        return None
+    cmd = ["ssh", *_ssh_base(cfg), target,
+           f"cd {remote} && stat -c%s {v.latest} && sha256sum {v.latest} | cut -d' ' -f1"
+           f" && (test -f {v.latest_zip} && echo zip || echo nozip)"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except Exception:  # noqa: BLE001 - 连不上就退回本机那份，下面会说
+        return None
+    if r.returncode != 0:
+        return None
+    lines = [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
+    if len(lines) < 3 or not lines[0].isdigit() or len(lines[1]) != 64:
+        return None
+    return {"size": int(lines[0]), "sha": lines[1], "zip": lines[2] == "zip"}
+
+
 def _page_for_all_variants(version: str, now: datetime, publishing: Variant,
-                           zip_path: Path | None) -> str:
+                           zip_path: Path | None, cfg: dict) -> str:
     """出一张**同时列两个变体**的下载页。
 
-    发 Win7 时也要重出这一页（要把 Win7 那张卡加上去），Win10 那张卡的大小与 SHA 从本机
-    `dist_installer/` 里那份现算——那正是先前已经传上去的同一个文件，说得上话。
-    本机没有某个变体的包就**不出那张卡**，绝不写一个猜来的哈希（铁律 3）。
+    - **正在发的那个变体**：facts 取本机刚打的那份（马上就要传上去，就是它）。
+    - **另一个变体**：先问服务器上现在挂着的那份（页面描述的是服务器上的东西，
+      以服务器为准）；连不上服务器时退回本机 `dist_installer/` 里那份并明说。
+    - 两条都拿不到就**不出那张卡**，绝不写一个猜来的哈希（铁律 3）——
+      但会**大声提醒**：另一张卡消失意味着那个系统的用户在页面上找不到下载入口。
     """
     cards = []
     for v in (VARIANTS["win10"], VARIANTS["win7"]):
         exe = ROOT / "dist_installer" / v.setup_name(version)
-        if not exe.is_file():
-            print(f"[发布] 本机没有 {exe.name}，下载页上不列「{v.title}」那张卡。")
+        if v.key == publishing.key:
+            if not exe.is_file():
+                continue                      # 调用方已经拦过，走不到这里
+            cards.append((v, {"size": exe.stat().st_size,
+                              "sha": hashlib.sha256(exe.read_bytes()).hexdigest(),
+                              "zip": zip_path is not None}))
             continue
-        has_zip = (zip_path is not None) if v.key == publishing.key \
-            else exe.with_suffix(".zip").is_file()
-        cards.append((v, {
-            "size": exe.stat().st_size,
-            "sha": hashlib.sha256(exe.read_bytes()).hexdigest(),
-            "zip": has_zip,
-        }))
+
+        facts = _remote_facts(cfg, v)
+        if facts is not None:
+            print(f"[发布] 「{v.title}」那张卡按**服务器上现挂的** {v.latest} 写"
+                  f"（{facts['size'] / 1048576:.1f} MB）。")
+            cards.append((v, facts))
+            continue
+        if exe.is_file():
+            print(f"[发布] 问不到服务器上的 {v.latest}，「{v.title}」那张卡改用本机"
+                  f" {exe.name} 现算——请发完核对页面上的 SHA-256 与服务器一致。")
+            cards.append((v, {"size": exe.stat().st_size,
+                              "sha": hashlib.sha256(exe.read_bytes()).hexdigest(),
+                              "zip": exe.with_suffix(".zip").is_file()}))
+            continue
+        print(f"[发布] !! 服务器上问不到、本机也没有 {v.setup_name(version)}，"
+              f"下载页上**不会有「{v.title}」的下载入口** !!")
+        print(f"[发布]    用那个系统的人会找不到包。要么先把 {exe.name} 放回"
+              f" dist_installer\\，要么发完手工确认页面。")
     return build_download_page(version, now, cards)
 
 
