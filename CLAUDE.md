@@ -167,6 +167,20 @@
   PySide2）；**打包后的产物实测不受影响**——2026-09-09 在中文路径下离屏自检连过 3 次、
   真实窗口模式（qwindows.dll）也正常启动。但没有 Win7 真机可验，而这条限制代价为零
   （界面显示名仍是中文，只有磁盘目录叫 `MZY-ERPF`），故 `erpf_win7.iss` 保留 ASCII 目录。
+- **垫片补别名必须补成真函数，绝不能直接赋 `exec_`（2026-09-09 用户报「点『更多』程序
+  未响应、设置根本打不开」的根因）**：PySide2 里 `QMenu.exec_` 在 `__dict__` 里是
+  **staticmethod**（有静态重载），通过类取到的是**未绑定的 builtin_function_or_method**，
+  而内建函数**不实现描述符协议**——挂上去当 `exec` 后实例访问不重新绑定，
+  `menu.exec(pos)` 实际调 `exec_(pos)`、**self 丢了**，shiboken 拿错位参数直接
+  0xC0000005 访问违例（实测退出码 -1073741819）。不打这个别名反而更安全（只抛
+  AttributeError）。正确写法：挂 `def exec(self,*a,**k): return self.exec_(*a,**k)`——
+  **走实例属性**，别写 `type(self).exec_(self,...)`（那是静态调用，抛 TypeError）。
+- **离屏测试的盲区：`_exec_dialogs = False` 把模态那条路整个跳过了**。1174 个测试全绿
+  而真机一点就崩，就是漏在这里。`tests/test_win7_shim.py` 补了**真实模态**用例
+  （让菜单真的 exec、用定时器关掉），两个绑定上都跑。以后加弹窗/菜单，别只测打桩那条路。
+- **全仓 Qt 名字扫描**：用「把源码里每个 `from PySide6.X import A` 和 `Qt.Enum.Value`
+  在 PySide2 上取一遍」的办法扫过 165 个文件，除 QtPdf（有意缺，走降级）外**零缺失**。
+  改动 Qt 相关代码后可以再扫一遍。
 - 打包：`ERPF_win7.spec`（与 ERPF.spec 只差 pathex / PySide2 / 产物名三处）。
 - **两版本共存**：Win10 版 = Python 3.14 + PySide6，仓库 `.venv`，`ERPF.spec`，照旧发布；
   Win7 版另出一份包与下载入口，版本号跟随同一个 `bll/version.py`。
