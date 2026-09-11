@@ -212,7 +212,7 @@ class PricingActivity(PageActivity):
         no = str(row["contract_no"] if row else "")
         self._return_to = ""
         self._bar.clear()
-        said = f"报价已就绪，回接单页出单号「{no}」的订单。"
+        said = f"报价已就绪，回接单页出合同号「{no}」的订单。"
         self._hint.setText(said)
         self.go("orders", {"order_no": no, "focus": "export"})
         return said
@@ -742,7 +742,7 @@ class PricingActivity(PageActivity):
         from bll.store import db
 
         if self._order_id is None:
-            self._hint.setText("还没有锁定订单，也就没有料单可搬。到接单页锁一个单号再来。")
+            self._hint.setText("还没有锁定订单，也就没有料单可搬。到接单页锁一个合同号再来。")
             return
         try:
             conn = db.connect()

@@ -1,7 +1,7 @@
 """用系统程序打开文件 / 定位到文件夹 / 在 CAD 里打开。
 
 定位（2026-08-29 用户反馈第 4、7、12 条）：核对页要能点开出问题的那份文件、
-表格右键要能「打开所属文件」、接单页「图纸与合同」里的图纸要能「在 CAD 里打开」。
+表格右键要能「打开所属文件」、接单页「文件」里的图纸要能「在 CAD 里打开」。
 在此之前**全项目零实现**（`QDesktopServices` / `os.startfile` / `ShellExecute` 全部零命中）。
 
 三条口径：
@@ -247,7 +247,7 @@ def order_folder_of(row: dict) -> tuple[str, str]:
     目录还没建时目录为空串，调用方退回文件自己的目录。"""
     oid = row.get("order_id")
     if oid is None:
-        return "", "这条记录没有挂在任何单号下，退回它自己所在的文件夹。"
+        return "", "这条记录没有挂在任何合同号下，退回它自己所在的文件夹。"
     try:
         from bll.sources.importer import archive_dir_for
         from bll.store import db
@@ -265,18 +265,35 @@ def order_folder_of(row: dict) -> tuple[str, str]:
         _log(f"查订单目录失败 {oid}: {exc!r}")
         return "", "打不开数据库，退回文件自己所在的文件夹。"
     if o is None:
-        return "", "这条记录挂的单号已经不在了，退回它自己所在的文件夹。"
+        return "", "这条记录挂的合同号已经不在了，退回它自己所在的文件夹。"
     folder = archive_dir_for(str(o["customer"] or ""), str(o["project_name"] or ""),
                              str(o["contract_no"] or ""))
-    if folder.is_dir():
-        return str(folder), ""
-    # 目录名与当前单号 / 客户 / 项目对不上（改过客户或项目名、或换号时目录没搬成）：
-    # 退回这一单名下已有文件实际所在的文件夹，别报「还没建」（2026-09-07 审计）
+    # 这一单名下的文件实际散在哪几个目录里（去掉算出来的那个）。**目录会对不上是常态**，
+    # 不是异常：改过客户名/项目名、换号时目录没搬成、数据盘换了位置（2026-09-11 从 D 盘搬到
+    # E 盘）、以及给没有合同号的单补 LS 号（补号只写号、不搬目录，见 order_ops.assign_order_no）。
+    # 铁律 3：有文件就绝不能说「没有文件」，散在哪儿要如实报出来，别让人以为文件丢了。
+    strays = []
     for r in existing:
         parent = Path(str(r["archive_path"] or "")).parent
-        if parent.is_dir():
-            return str(parent), "（目录名与当前单号不一致，打开的是这一单已有文件所在的文件夹）"
-    return "", f"单号「{o['contract_no']}」的归档文件夹还没建（还没有文件归到它名下）。"
+        if str(parent) != str(folder) and parent not in strays:
+            strays.append(parent)
+    on_disk = [d for d in strays if d.is_dir()]
+    if folder.is_dir():
+        if on_disk:
+            where = "、".join(str(d) for d in on_disk[:3])
+            return str(folder), f"（这一单还有文件在别的目录：{where}）"
+        return str(folder), ""
+    # 算出来的目录还没建：退回这一单已有文件实际所在的文件夹（2026-09-07 审计）
+    if on_disk:
+        return str(on_disk[0]), "（目录名与当前合同号不一致，打开的是这一单已有文件所在的文件夹）"
+    if existing:
+        # 有归档记录，但那些目录在这台机器上都找不到了——多半是数据盘换过位置。
+        # 这种时候**绝不能**说「没有文件归到它名下」：文件是在的，只是这台机器够不着。
+        gone = "、".join(str(d) for d in strays[:2]) or "未提供"
+        return "", (f"这一单有 {len(existing)} 份文件登记在案，但它们的归档目录在这台机器上找不到"
+                    f"（记录里写的是 {gone}）。多半是数据盘换过位置：请核对 config/app.yaml 的 "
+                    f"data_root，或用「同步到云端」把文件重新取下来。")
+    return "", f"合同号「{o['contract_no']}」的归档文件夹还没建（还没有文件归到它名下）。"
 
 
 def open_order_folder(row: dict) -> tuple[bool, str]:

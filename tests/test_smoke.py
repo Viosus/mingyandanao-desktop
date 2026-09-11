@@ -46,3 +46,25 @@ def test_selftest_offscreen() -> None:
     # 菜单闸门：自检必须真的把弹出菜单 exec 一遍（Win7 版就是栽在这条路上）
     assert "menus ok:" in proc.stdout, proc.stdout
     assert "menus ok: 0" not in proc.stdout, "一个菜单都没弹，闸门是空的"
+
+
+def test_selftest_never_touches_the_real_database() -> None:
+    """`--selftest` 必须连临时库，绝不许碰 `<data_root>/erpf.db` 或公司云库。
+
+    2026-09-11 的事故：自检会把每一页建一遍，而接单页 refresh() 里有「没有合同号的单
+    自动补 LS 号」这条写操作——一次自检就把云库里 84 张单改了。**验证动作不许改生产数据**。
+    这里锁住隔离本身：_isolate_db_for_selftest 把缺省库指到临时目录、并强制 engine=sqlite。
+    """
+    import main as main_mod
+    from bll.store import db as db_mod
+
+    real_path, real_cfg = db_mod.default_db_path, db_mod.load_db_config
+    try:
+        sandbox = main_mod._isolate_db_for_selftest()      # noqa: SLF001
+        assert Path(sandbox).is_dir()
+        assert str(db_mod.default_db_path()).startswith(sandbox)
+        assert db_mod.load_db_config() == {"engine": "sqlite"}   # 绝不走 MySQL 分流
+        # 真实数据盘上的库一个字节都不该被碰
+        assert Path(sandbox) != Path(real_path()).parent
+    finally:
+        db_mod.default_db_path, db_mod.load_db_config = real_path, real_cfg

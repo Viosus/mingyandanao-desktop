@@ -94,6 +94,9 @@ def _selftest_menus(window, QTimer) -> int:
         ("阶段条『更多』", getattr(window, "_stage_bar", None), "_show_more"),
         ("接单页『导入资料』", getattr(window, "_pages", {}).get("orders"),
          "_show_import_menu"),
+        # 核对页点核对框弹的「从哪儿选文件」（2026-09-11 新加的菜单，同样进闸门）
+        ("核对页『点核对框』", getattr(window, "_pages", {}).get("check"),
+         "show_box_menu"),
     ]
     n = 0
     for label, owner, attr in targets:
@@ -106,6 +109,30 @@ def _selftest_menus(window, QTimer) -> int:
     return n
 
 
+def _isolate_db_for_selftest() -> str:
+    """自检**绝不许碰生产库**：把缺省库指到临时目录并强制 engine=sqlite。返回那个目录。
+
+    2026-09-11 的事故（必须留档，别再犯）：`--selftest` 会把每一页都建一遍，而接单页
+    `refresh()` 里有「没有合同号的单自动补 LS 号」这条写操作——于是**一次自检把公司云库里
+    84 张单的合同号改了**，改动本身是对的（用户要的就是这个），但它发生在一个「验证动作」里，
+    在改动还没提交、没人复核的时候，而且当时三个会话都在跑自检，谁干的都分不出来。
+    一个验证动作绝不该改生产数据。
+
+    口径照 `tests/conftest.py::_isolate_real_database`（那条注释记的是同类事故：测试把
+    24 条记录写进了开发机真库）。自检要验的是「每一页建得起来、QSS 加载得上、菜单弹得出来」，
+    这些在空库上一样验得到，不需要真数据。
+    """
+    import tempfile
+    from pathlib import Path as _Path
+
+    from bll.store import db as _db
+
+    sandbox = _Path(tempfile.mkdtemp(prefix="erpf-selftest-"))
+    _db.default_db_path = lambda: sandbox / "erpf.db"
+    _db.load_db_config = lambda: {"engine": "sqlite"}
+    return str(sandbox)
+
+
 def main() -> None:
     selftest = "--selftest" in sys.argv
     shots = _shots_dir()
@@ -114,6 +141,8 @@ def main() -> None:
         import os
 
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if selftest:
+        _isolate_db_for_selftest()      # 必须在建窗口之前——建页就会连库
 
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication

@@ -1,39 +1,59 @@
-"""核对页：展示最近一次核对运行的发现列表（violations 如实列出，不遮不掩）。
+"""核对页：把要对的单据拖进核对框，框与框之间当场对一遍；发现如实列出（不遮不掩）。
 
-两条 2026-08-29 按用户反馈补的（第 4、9 条）：
-- **规则列显示中文名**。用户原话：「规则的名字不是中文实在难懂」。中文名与一句话
-  说明在 `bll/check/rules.py` 的 `RULE_TITLES`/`RULE_DESCS`，原始 `rule_id`
-  存在单元格的 UserRole 里供筛选与追溯——**给人看中文，给机器看 id**。
-- **右键能打开出问题的那份文件**（第 4 条）。靠 `check_findings.file_id`；
-  老数据没这一列的值时降级到订单级并**说清「没记录具体是哪一份」**，
-  不假装打开了正确的那份。
+2026-09-11 用户改了这一页的使用逻辑
+-----------------------------------
+原话：「去掉跑核对按键，把文件拖进核对框1、核对框2进行自动核对，点击核对框可以打开
+当前订单文件夹或者选择一个订单文件夹，以选择其中文件，设置一个右上角按钮增加核对框
+数量。这一步如果有图片或者cad，最好能先提取其中信息、转成文本形式再进行核对。
+这部分最好少用 ai 辅助，能用模块用模块。」
 
-2026-09-08 用户第 4 条「在核对界面做一个订单云文件夹的导入口」
--------------------------------------------------------------
-核对页上看见「合同少一项 / 料单没这行」，补件却要退回接单页去导——所以这里也开一个
-「订单云文件夹」按钮：导进来的文件归到**当前单**名下（壳层 `order_context()` 给的那一单，
-不是本页自己另存一份状态），落库、归档到 客户/项目/单号 三层、上云都走接单页那条路
-（`bll.sources.importer.import_paths`，一份口径两处用）。导完顺手重跑核对——
-补了件不重跑，界面上的发现还是旧的，等于没补。
-没锁定单号时如实说，并指去接单页锁定，**绝不猜是哪一单**（铁律 3）。
+落地成四条：
+
+1. **没有「跑核对」按钮了**。框里文件一变就自动重跑（`_schedule_check`，隔一拍合并
+   连续拖入，避免拖三份文件跑三遍）。`run_check()` 这个方法**留着**——补件导入之后
+   要重跑库里那一单，AI 的 run_check 工具也走同一条路（`bll/check/from_db.py`）。
+2. **点框 = 选文件**：菜单第一项就是「从当前单的文件夹里选」（壳层 `order_context()`
+   给的那一单，本页不自己另存单号状态），另有「选别的订单文件夹」「从已链接的客户
+   文件夹里选」「在文件管理器里打开」。没锁定单号时如实说并指去接单页，**不猜**（铁律 3）。
+3. **右上角「增加核对框」**：想三份四份一起对就加框，两两都会比。
+4. **图片与 CAD 先转文字再对**：DXF/DWG 走 `bll/drawings.open_any_drawing` 读图内
+   文字与图号（确定性解析，零 AI）；文字版 PDF 读文字层。**扫描件与手绘照片没有可靠
+   的自动读取路径**（CLAUDE.md 实测：6 个字段最好只对 1 个），框里如实写明读不出、
+   并指去格式页做「识别 + 逐格人工核对」，绝不偷偷叫模型编一份出来。
+
+两套核对并存，互不替换：
+- **按框核对**（本页主路，`bll/check/from_files.py`）：只读文件，**不落库**。
+- **按库里的单核对**（`bll/check/from_db.py`）：AI 工具、导入后自动重跑、阶段条角标
+  都靠它。进本页时先显示它最近一次的结果；一旦框里有了文件，表格换成按框比对的结果。
+
+2026-08-29 按用户反馈补的两条仍然有效：规则列显示中文名（`rule_title`，原始 rule_id
+留在 UserRole 里供筛选与追溯）、右键能打开出问题的那份文件（靠 `check_findings.file_id`）。
+按框比对的发现**没有库里的主键**，所以「忽略」对它们不适用——界面如实说，不假装忽略了。
+
+2026-09-08 的「订单云文件夹」导入口原样保留（导完自动重跑落到的那一单）。
 """
 
 from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from activity._base import PageActivity
+from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.check_drop_box import CheckDropBox
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
 
@@ -42,6 +62,11 @@ _SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "说明"}
 #: 与接单页「导入资料」同一份（`activity/orders_activity._IMPORT_FILTER`）
 _IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png *.jpg *.jpeg *.bmp)"
                   ";;所有文件 (*.*)")
+#: 开页时摆几个框，也是最少留几个（用户说的「核对框1、核对框2」；
+#: 少于两个就没有「框对框」这回事了）
+_MIN_BOXES = 2
+#: 连续拖入合并成一次核对的等待毫秒数。不是业务限值，是「别跑三遍」的手感参数。
+_DEBOUNCE_MS = 250
 
 
 class _RunCheckWorker(QThread):
@@ -74,6 +99,34 @@ class _RunCheckWorker(QThread):
             self.done.emit(None, "跑核对时出错了，请重试；若反复出现请联系管理员")
 
 
+class _BoxCheckWorker(QThread):
+    """按框核对：读文件 + 跑规则。读一份 380 页的任务单要几秒，绝不能卡界面。
+
+    **只读文件，一个字节都不写**（不落库、不归档、不上云）——要留档走导入那条路。
+    线程里不碰任何 Qt 控件，结果整包 emit 回主线程。
+    """
+
+    done = Signal(object, object, str)   # (boxes | None, CheckReport | None, 中文人话)
+
+    def __init__(self, jobs: list[tuple[str, list[str]]], parent=None) -> None:
+        super().__init__(parent)
+        self._jobs = jobs
+
+    def run(self) -> None:  # noqa: D102
+        try:
+            from bll.check.from_files import read_box, run_box_check
+
+            boxes = [read_box(paths, label=label) for label, paths in self._jobs]
+            report = run_box_check(boxes)
+            self.done.emit(boxes, report, "")
+        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[check] 按框核对异常: {e!r}", file=sys.stderr, flush=True)
+            self.done.emit(None, None,
+                           "读这些文件时出错了，请重试；若反复出现请联系管理员")
+
+
 class CheckActivity(PageActivity):
     page_key = "check"
     theme_key = "check"
@@ -84,12 +137,18 @@ class CheckActivity(PageActivity):
         self._filter = ""
         self._severities: list[str] = []
         self._run_worker: _RunCheckWorker | None = None
+        self._box_worker: _BoxCheckWorker | None = None
+        #: 框里的文件变了但上一次还在跑：跑完再补一次（别丢掉这次改动）
+        self._box_rerun_pending = False
         #: 显示已忽略的发现（v0.4.1：右键可忽略，这个开关把它们找回来看）
         self._show_dismissed = False
+        #: 表格现在显示的是按框比对的结果还是库里那一次的结果
+        self._showing_boxes = False
         #: 上次导入停在哪个目录（同接单页；只是省一次点击，不参与任何判定）
         self._last_import_dir = ""
         #: 测试时置 False：文件对话框与云文件夹菜单只建不弹（模态会把离屏测试卡死）
         self._exec_dialogs = True
+        self._boxes: list[CheckDropBox] = []
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -113,21 +172,14 @@ class CheckActivity(PageActivity):
         head.addWidget(self._summary)
         refresh = QPushButton("刷新")
         set_btn_role(refresh, "ghost")
-        refresh.clicked.connect(self.refresh)
+        refresh.setToolTip("重读库里最近一次核对的结果（核对框里的比对是即时的，不用刷新）")
+        refresh.clicked.connect(self._refresh_clicked)
         head.addWidget(refresh)
-
-        # 跑核对（用户反馈第 9 条最要命的那一层：界面上根本没有发起核对的入口，
-        # 用户看到的永远是导入那一次的陈旧结果）。
-        self._run_btn = QPushButton("跑核对")
-        set_btn_role(self._run_btn, "primary")
-        self._run_btn.setToolTip("拿库里的合同、料单、任务单重新对一遍")
-        self._run_btn.clicked.connect(self.run_check)
-        head.addWidget(self._run_btn)
         # 订单云文件夹（2026-09-08 用户第 4 条）：核对页当场补件，不用退回接单页
         self._folder_btn = QPushButton("订单云文件夹")
         set_btn_role(self._folder_btn, "ghost")
         self._folder_btn.setToolTip("把缺的合同、料单、图纸补进当前单：落库、归档到"
-                                    "客户/项目/单号 三层、同时上云；导完自动重跑核对")
+                                    "客户/项目/合同号 三层、同时上云；导完自动重跑核对")
         self._folder_btn.clicked.connect(self.show_folder_menu)
         head.addWidget(self._folder_btn)
         self._dismissed_btn = QPushButton("看已忽略")
@@ -135,7 +187,37 @@ class CheckActivity(PageActivity):
         self._dismissed_btn.setToolTip("忽略过的发现不在列表里，点这里找回来看或恢复")
         self._dismissed_btn.clicked.connect(self._toggle_dismissed)
         head.addWidget(self._dismissed_btn)
+        # 右上角「增加核对框」（2026-09-11 用户）：三份四份一起对时两两都比
+        self._add_box_btn = QPushButton("增加核对框")
+        set_btn_role(self._add_box_btn, "primary")
+        self._add_box_btn.setToolTip("再加一个框；框与框之间两两都会比对")
+        self._add_box_btn.clicked.connect(lambda: self.add_box())
+        head.addWidget(self._add_box_btn)
         layout.addLayout(head)
+
+        #: 框里文件变动后的合并计时器（拖三份文件只跑一次）。**必须建在加框之前**
+        #: ——框一建好就连着 changed → _schedule_check，计时器还没有就会炸。
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.setInterval(_DEBOUNCE_MS)
+        self._debounce.timeout.connect(self.run_box_check)
+
+        # 核对框一排（框多了横向滚动，不挤扁）
+        self._box_area = QScrollArea()
+        self._box_area.setObjectName("checkBoxArea")
+        self._box_area.setWidgetResizable(True)
+        self._box_area.setFrameShape(QFrame.Shape.NoFrame)
+        self._box_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        holder = QWidget()
+        self._box_row = QHBoxLayout(holder)
+        self._box_row.setContentsMargins(0, 0, 0, 0)
+        self._box_row.setSpacing(10)
+        self._box_row.addStretch()          # 框靠左排，别被拉伸成满屏一个
+        self._box_area.setWidget(holder)
+        self._box_area.setFixedHeight(T.px(196))
+        layout.addWidget(self._box_area)
+        for _ in range(_MIN_BOXES):
+            self.add_box(quiet=True)
 
         self._table = QTableWidget(0, len(_COLUMNS))
         self._table.setHorizontalHeaderLabels(_COLUMNS)
@@ -160,24 +242,240 @@ class CheckActivity(PageActivity):
         self._bar.navigate.connect(self.navigate)
         layout.addWidget(self._bar)
 
-        self._hint = QLabel("尚未加载数据。点「刷新」读取最近一次核对结果。")
+        self._hint = QLabel("把要对的单据拖进上面的核对框，放下就自动核对。")
         self._hint.setProperty("class", "infoText")
+        self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
         wire_button_cursors(self)
 
-    # ---- 跑核对（用户反馈第 9 条） ----
+    # ---- 核对框 ----
+
+    def add_box(self, *, quiet: bool = False) -> CheckDropBox:
+        """加一个核对框。返回新框（测试与 AI 都可能要拿它）。"""
+        box = CheckDropBox(f"核对框 {len(self._boxes) + 1}", self)
+        box.changed.connect(self._schedule_check)
+        box.clicked.connect(lambda b=box: self.show_box_menu(b))
+        self._boxes.append(box)
+        # 插在末尾那根 stretch 之前——直接 addWidget 会排到 stretch 后面，看着像没加上
+        self._box_row.insertWidget(self._box_row.count() - 1, box)
+        wire_button_cursors(box)
+        if not quiet:
+            self._hint.setText(f"已加到 {len(self._boxes)} 个核对框；"
+                               "框与框之间两两都会比对。")
+        return box
+
+    def remove_box(self, box: CheckDropBox) -> str:
+        """去掉一个框。**至少留两个**——少于两个就没有「框对框」这回事了。"""
+        if len(self._boxes) <= _MIN_BOXES:
+            said = f"至少要留 {_MIN_BOXES} 个核对框，不能再少了。"
+            self._hint.setText(said)
+            return said
+        self._boxes.remove(box)
+        self._box_row.removeWidget(box)
+        box.setParent(None)
+        box.deleteLater()
+        for i, b in enumerate(self._boxes, start=1):
+            b.set_title(f"核对框 {i}")
+        self._schedule_check()
+        said = f"已去掉一个框，现在有 {len(self._boxes)} 个。"
+        self._hint.setText(said)
+        return said
+
+    def box_paths(self) -> list[list[str]]:
+        return [b.paths() for b in self._boxes]
+
+    def _refresh_clicked(self) -> None:
+        """「刷新」= 回到库里那一次的结果。框里有东西时顺手再比一遍。"""
+        self._showing_boxes = False
+        self.refresh()
+        if any(b.paths() for b in self._boxes):
+            self._schedule_check()
+
+    def _schedule_check(self) -> None:
+        """框里的文件变了：隔一拍再跑，把连续拖入合并成一次。"""
+        self._debounce.start()
+
+    def run_box_check(self) -> str:
+        """按框核对一次。返回中文人话（AI 走这条路时这句会回灌给模型）。"""
+        jobs = [(b.title(), b.paths()) for b in self._boxes if b.paths()]
+        if not jobs:
+            self._showing_boxes = False
+            self._hint.setText("核对框都是空的。把要对的单据拖进框里，放下就自动核对。")
+            self.refresh()
+            return "核对框都是空的，没有可核对的文件。"
+        if self._box_worker is not None:
+            self._box_rerun_pending = True     # 上一次还在跑，跑完再补一次，不丢这次改动
+            return "上一次按框核对还在跑，等它跑完会自动再对一遍。"
+        for b in self._boxes:
+            if b.paths():
+                b.show_reading()
+        self._hint.setText("正在读这些文件并逐项比对…")
+        self._box_worker = _BoxCheckWorker(jobs, self)
+        self._box_worker.done.connect(self._on_box_checked)
+        self._box_worker.finished.connect(self._clear_box_worker)
+        self._box_worker.start()
+        return "已开始按核对框比对，比完会在下面列出结果。"
+
+    def _clear_box_worker(self) -> None:
+        self._box_worker = None
+        if self._box_rerun_pending:
+            self._box_rerun_pending = False
+            self._schedule_check()
+
+    def _on_box_checked(self, boxes, report, error: str) -> None:
+        if report is None:
+            self._hint.setText(error or "按框核对没有出结果。")
+            return
+        from bll.check.from_files import describe_boxes
+
+        filled = [b for b in boxes if b.files]
+        for widget in self._boxes:
+            box = next((b for b in boxes if b.label == widget.title()), None)
+            if box is None:
+                continue
+            widget.set_result(box.summary_text(),
+                              [(f.name, f.note) for f in box.files])
+
+        self._showing_boxes = True
+        self._show_findings([f.model_dump() for f in report.findings])
+        self._summary.setText(f"按框核对 · {len(filled)} 个框 · "
+                              + ("通过" if report.passed else "未通过"))
+        self._summary.setToolTip("这一次用的是：" + describe_boxes(boxes))
+        # **不落库**要说在明处：人会拿这一页当台账，得知道这些发现关页就没了
+        self._hint.setText(
+            f"{report.summary}这一次用的是：{describe_boxes(boxes)}"
+            "　（按框比对是即时的，不写进数据库；要留档请用「订单云文件夹」导入这一单。）")
+        self._bar.hide()
+
+    # ---- 点框：从哪儿选文件 ----
+
+    def show_box_menu(self, box: CheckDropBox | None = None):
+        """点了某个框：给「从哪儿选文件」的选项。返回菜单（测试查项目用）。
+
+        `box=None` 时用第一个框——`main.py --selftest` 的菜单闸门要能零参数把这个菜单
+        **真的 exec 一遍**（Win7 那次「点了没反应」就是栽在模态菜单从没被真正调用过，
+        见 main.py 的 `_selftest_menus`）。
+        """
+        from PySide6.QtWidgets import QMenu
+
+        box = box or self._boxes[0]
+        ctx = self.order_context()
+        has_order = ctx.get("order_id") is not None
+        menu = QMenu(self)
+        act = menu.addAction("从当前单的文件夹里选")
+        act.setEnabled(has_order)
+        act.setToolTip("打开这一单的归档文件夹（客户/项目/合同号 三层）挑文件"
+                       if has_order else "还没锁定合同号——先到接单页锁定这一单")
+        act.triggered.connect(lambda _=False: self._pick_from_order_folder(box))
+        for text, handler, tip in (
+                ("选择一个订单文件夹…", self._pick_from_any_folder,
+                 "换一个订单文件夹，从里面挑要对的文件"),
+                ("整个文件夹都放进来…", self._pick_whole_folder,
+                 "选一个文件夹，把里面认得出的单据一次全收进这个框"),
+                ("从已链接的客户文件夹里选", self._pick_from_sources,
+                 "从设置页链接过的客户资料文件夹里挑")):
+            a = menu.addAction(text)
+            a.setToolTip(tip)
+            a.triggered.connect(lambda _=False, h=handler, b=box: h(b))
+        menu.addSeparator()
+        a = menu.addAction("在文件管理器里打开当前单文件夹")
+        a.setEnabled(has_order)
+        a.triggered.connect(lambda _=False: self._open_order_folder())
+        a = menu.addAction("清空这个框")
+        a.setEnabled(bool(box.paths()))
+        a.triggered.connect(lambda _=False, b=box: b.clear_files())
+        a = menu.addAction("去掉这个框")
+        a.setEnabled(len(self._boxes) > _MIN_BOXES)
+        a.triggered.connect(lambda _=False, b=box: self.remove_box(b))
+        if self._exec_dialogs:
+            menu.exec(box.mapToGlobal(box.rect().bottomLeft()))
+        return menu
+
+    def order_folder(self) -> tuple[str, str]:
+        """当前单的归档文件夹。返回 (目录, 拿不到时的中文原因)。**不猜是哪一单**。"""
+        from bll.files_open import order_folder_of
+
+        ctx = self.order_context()
+        if ctx.get("order_id") is None:
+            return "", ("还没锁定合同号，不知道该打开哪一单的文件夹。"
+                        "先到接单页在检索栏填上合同号（或点某一行订单），再回来选。")
+        folder, why = order_folder_of({"order_id": ctx.get("order_id")})
+        return folder, why
+
+    def _pick_from_order_folder(self, box: CheckDropBox) -> str:
+        folder, why = self.order_folder()
+        if not folder:
+            self._hint.setText(why)
+            # 「去接单页」只在**真的没锁定单**时给，判据是上下文里的 order_id，
+            # **不是**去 why 里搜文案（2026-09-11 审出来的）。原先写的是
+            # `if "还没锁定合同号" in why`，而 why 有两个产地：这里第 400 行那句，
+            # 和跨模块的 `files_open.order_folder_of`。哪天谁把措辞改一个字
+            # （当天就有一轮「单号」→「合同号」扫过这个文件 5 处），`in` 就静默不成立，
+            # 按钮无声消失——不报错、不红测试，正是本项目最忌讳的那种失败。
+            if self.order_context().get("order_id") is None:
+                self._bar.show_hint(why, action="去接单页", page="orders", kind="warn")
+            return why
+        return self._pick_files(box, folder)
+
+    def _pick_from_any_folder(self, box: CheckDropBox) -> str:
+        return self._pick_files(box, self._last_import_dir)
+
+    def _pick_files(self, box: CheckDropBox, start_dir: str) -> str:
+        from PySide6.QtWidgets import QFileDialog
+
+        if not self._exec_dialogs:
+            return ""
+        paths, _flt = QFileDialog.getOpenFileNames(
+            self, f"选择要放进「{box.title()}」的文件", start_dir, _IMPORT_FILTER)
+        if not paths:
+            self._hint.setText("没有选择文件。")
+            return "没有选择文件。"
+        from pathlib import Path
+
+        self._last_import_dir = str(Path(paths[0]).parent)
+        return self._take(box, paths)
+
+    def _pick_whole_folder(self, box: CheckDropBox) -> str:
+        from PySide6.QtWidgets import QFileDialog
+
+        if not self._exec_dialogs:
+            return ""
+        folder = QFileDialog.getExistingDirectory(
+            self, f"选一个文件夹放进「{box.title()}」", self._last_import_dir)
+        if not folder:
+            self._hint.setText("没有选择文件夹。")
+            return "没有选择文件夹。"
+        self._last_import_dir = folder
+        return self._take(box, [folder])
+
+    def _pick_from_sources(self, box: CheckDropBox) -> str:
+        from ui.widgets.file_drop import SourcePicker
+
+        if not self._exec_dialogs:
+            return ""
+        dialog = SourcePicker(self)
+        if dialog.exec() and dialog.picked():
+            return self._take(box, dialog.picked())
+        self._hint.setText("没有选择文件。")
+        return "没有选择文件。"
+
+    def _take(self, box: CheckDropBox, paths: list[str]) -> str:
+        _n, said = box.add_paths(paths)
+        self._hint.setText(said)
+        return said
+
+    # ---- 跑库里那一单的核对（补件之后用；AI 的 run_check 工具走 bll 同一条路） ----
 
     def run_check(self, order_id: int | None = None) -> str:
-        """发起一次核对。返回中文人话——AI 走这条路时这句会回灌给模型。
+        """发起一次**按库里那一单**的核对。返回中文人话——AI 走这条路时会回灌给模型。
 
-        跑在工作线程里，所以这里只返回「已开始」；结果到了再由 `_on_checked`
-        更新界面。**不假装同步完成**（铁律 3）。
+        页面上已经没有「跑核对」按钮了（2026-09-11 用户），但这条路留着：
+        「订单云文件夹」补件之后必须重跑，不重跑界面上还是补件之前的发现。
+        跑在工作线程里，所以这里只返回「已开始」，**不假装同步完成**（铁律 3）。
         """
         if self._run_worker is not None:
             return "上一次核对还在跑，等它跑完再来。"
-        self._run_btn.setEnabled(False)
-        self._run_btn.setText("正在核对…")
-        self._hint.setText("正在重新核对：先补任务单归属，再逐条跑规则。")
+        self._hint.setText("正在重新核对这一单：先补任务单归属，再逐条跑规则。")
         self._run_worker = _RunCheckWorker(order_id, self)
         self._run_worker.done.connect(self._on_checked)
         self._run_worker.finished.connect(self._clear_run_worker)
@@ -186,8 +484,6 @@ class CheckActivity(PageActivity):
 
     def _clear_run_worker(self) -> None:
         self._run_worker = None
-        self._run_btn.setEnabled(True)
-        self._run_btn.setText("跑核对")
 
     # ---- 订单云文件夹（2026-09-08 用户第 4 条） ----
 
@@ -197,8 +493,8 @@ class CheckActivity(PageActivity):
 
         ctx = self.order_context()
         if ctx.get("order_id") is None:
-            said = ("还没锁定单号，不知道该把文件导到哪一单。"
-                    "先到接单页在检索栏填上单号（或点某一行订单），再回来导。")
+            said = ("还没锁定合同号，不知道该把文件导到哪一单。"
+                    "先到接单页在检索栏填上合同号（或点某一行订单），再回来导。")
             self._hint.setText(said)
             self._bar.show_hint(said, action="去接单页", page="orders", kind="warn")
             return None
@@ -266,7 +562,7 @@ class CheckActivity(PageActivity):
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            said = "还没锁定单号，先到接单页锁定这一单再导。"
+            said = "还没锁定合同号，先到接单页锁定这一单再导。"
             self._hint.setText(said)
             return said
         try:
@@ -295,11 +591,17 @@ class CheckActivity(PageActivity):
         return said
 
     def _on_checked(self, run_id, said: str) -> None:
+        self._showing_boxes = False
         self.refresh()
         self._hint.setText(said)
         self.notify_stage_changed()
 
+    # ---- 表格 ----
+
     def refresh(self) -> None:
+        """读库里最近一次核对的结果。按框比对正显示着时不动表格（别把结果冲掉）。"""
+        if self._showing_boxes:
+            return
         try:
             from bll.store import db
 
@@ -315,9 +617,11 @@ class CheckActivity(PageActivity):
             if run is None:
                 self._hint.setText("")
                 self._bar.show_hint(
-                    "还没有核对记录。导入料单与合同之后，这里会列出所有对不上的地方。",
+                    "还没有核对记录。把要对的单据拖进上面的核对框，放下就自动核对；"
+                    "也可以先把单据导进某一单再核对。",
                     action="去导入单据", page="chat", params={"focus": "import"})
                 self._table.setRowCount(0)
+                self._rows = []
                 self._severities = []
                 return
             wanted = 1 if self._show_dismissed else 0
@@ -334,7 +638,7 @@ class CheckActivity(PageActivity):
         finally:
             conn.close()
 
-        from bll.check.rules import rule_desc, rule_title
+        from bll.check.rules import rule_title
 
         rules = json.loads(run["checked_rules_json"] or "[]")
         verdict = "通过" if run["passed"] else "未通过"
@@ -351,24 +655,7 @@ class CheckActivity(PageActivity):
             tip = f"{tip}{chr(10)}{tip_inputs}" if tip else tip_inputs
         self._summary.setToolTip(tip)
 
-        self._rows = [dict(f) for f in findings]
-        self._table.setRowCount(len(findings))
-        for r, row in enumerate(findings):
-            rid = str(row["rule_id"] or "")
-            values = (
-                _SEVERITY_ZH.get(row["severity"], row["severity"]),
-                rule_title(rid), row["where_text"], row["message"],
-                row["expected"], row["actual"],
-            )
-            for c, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if c == 1:
-                    # 中文给人看，原 id 留在数据里供筛选与追溯
-                    item.setData(Qt.ItemDataRole.UserRole, rid)
-                    desc = rule_desc(rid)
-                    item.setToolTip(f"{desc}（规则 {rid}）" if desc else f"规则 {rid}")
-                self._table.setItem(r, c, item)
-        self._table.resizeColumnsToContents()
+        self._show_findings([dict(f) for f in findings])
         if self._show_dismissed:
             self._hint.setText(f"这里是被忽略的 {len(findings)} 条发现——"
                                "右键可以恢复显示。" if findings
@@ -379,7 +666,31 @@ class CheckActivity(PageActivity):
             if n_dismissed:
                 base += f"　另有 {n_dismissed} 条已忽略（点「看已忽略」查看）。"
             self._hint.setText(base)
-        self._severities = [row["severity"] for row in findings]
+
+    def _show_findings(self, rows: list[dict]) -> None:
+        """把一批发现摆进表格。按框比对与按库核对共用这一份（列的口径只有一份）。"""
+        from bll.check.rules import rule_desc, rule_title
+
+        self._rows = rows
+        self._table.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            rid = str(row.get("rule_id") or "")
+            values = (
+                _SEVERITY_ZH.get(row.get("severity"), row.get("severity") or ""),
+                rule_title(rid),
+                row.get("where_text", row.get("where", "")),
+                row.get("message", ""), row.get("expected", ""), row.get("actual", ""),
+            )
+            for c, value in enumerate(values):
+                item = QTableWidgetItem(str(value if value is not None else ""))
+                if c == 1:
+                    # 中文给人看，原 id 留在数据里供筛选与追溯
+                    item.setData(Qt.ItemDataRole.UserRole, rid)
+                    desc = rule_desc(rid)
+                    item.setToolTip(f"{desc}（规则 {rid}）" if desc else f"规则 {rid}")
+                self._table.setItem(r, c, item)
+        self._table.resizeColumnsToContents()
+        self._severities = [str(row.get("severity") or "") for row in rows]
         if self._filter:
             self._apply_filter()
 
@@ -399,11 +710,20 @@ class CheckActivity(PageActivity):
     def _toggle_dismissed(self) -> None:
         self._show_dismissed = not self._show_dismissed
         self._dismissed_btn.setText("回到未忽略" if self._show_dismissed else "看已忽略")
+        if self._showing_boxes:
+            # 按框比对的发现不落库，没有「已忽略」这回事。如实说，不假装切过去了。
+            self._showing_boxes = False
+            self._hint.setText("按框比对的发现不写进数据库，也就没有「已忽略」一说；"
+                               "下面显示的是库里最近一次核对的结果。")
         self.refresh()
 
     def _extend_menu(self, menu, rows: list[dict]) -> None:
-        """右键补「忽略/恢复」（v0.4.1 用户拍板：右键错误和提醒就能有选项）。"""
-        if not rows:
+        """右键补「忽略/恢复」（v0.4.1 用户拍板：右键错误和提醒就能有选项）。
+
+        按框比对的发现没有库里的主键，忽略无从谈起——那种情况**不加这两项**，
+        免得点了之后弹一句「没有带出主键」（铁律 6：别把内部术语甩给用户）。
+        """
+        if not rows or not any(r.get("id") is not None for r in rows):
             return
         menu.addSeparator()
         zh = {"error": "错误", "warning": "提醒", "info": "说明"}
@@ -449,7 +769,7 @@ class CheckActivity(PageActivity):
             name = rule_title(str(row.get("rule_id") or ""))
             if name and name not in names:
                 names.append(name)
-        where = str(rows[0].get("where_text") or "").strip()
+        where = str(rows[0].get("where_text") or rows[0].get("where") or "").strip()
         head = "、".join(names) or "这几条核对发现"
         tail = f"（位置：{where}）" if where else ""
         return f"核对里的「{head}」{tail}是什么意思？我该怎么处理？"
@@ -471,7 +791,7 @@ class CheckActivity(PageActivity):
 
         total = len(self._severities)
         if not total:
-            return "已打开核对页，但库里还没有核对记录。"
+            return "已打开核对页，但还没有核对结果——把要对的单据拖进核对框就会自动核对。"
         if not self._filter:
             return f"已打开核对页，共 {total} 条发现都列在这里。"
         shown = sum(1 for s in self._severities if s == self._filter)

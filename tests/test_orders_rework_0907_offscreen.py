@@ -64,7 +64,7 @@ def _col(table, header: str) -> int:
 def test_doc_no_is_column_b_and_flows_to_summary_and_log(monkeypatch, tmp_path):
     page = _page(monkeypatch, tmp_path)
     t = page._orders_table  # noqa: SLF001
-    assert t.horizontalHeaderItem(0).text() == "单号" and t.horizontalHeaderItem(1).text() == "单据号"
+    assert t.horizontalHeaderItem(0).text() == "合同号" and t.horizontalHeaderItem(1).text() == "单据号"
     assert page.select_order("LS260907001")
     said = page.set_doc_no("s20260907-01")
     assert "S20260907-01" in said
@@ -78,7 +78,7 @@ def test_doc_no_is_column_b_and_flows_to_summary_and_log(monkeypatch, tmp_path):
 def test_four_tabs_summary_and_log_scopes(monkeypatch, tmp_path):
     page = _page(monkeypatch, tmp_path)
     assert [page._tabs.tabText(i) for i in range(page._tabs.count())] == [  # noqa: SLF001
-        "订单", "图纸与合同", "订单概况", "更改记录"]
+        "订单", "文件", "订单概况", "更改记录"]
     assert "当前范围的概况" in page._summary_title.text() or "概况" in page._summary_title.text()  # noqa: SLF001
     assert "订单：1 个" in page._summary.text()  # noqa: SLF001
     page.select_order("LS260907001")
@@ -102,6 +102,34 @@ def test_change_doc_kind_via_page(monkeypatch, tmp_path):
     assert any("改单据类型" in page._log_table.item(r, 2).text()  # noqa: SLF001
                for r in range(page._log_table.rowCount()))  # noqa: SLF001
     assert "没有指定" in page._change_doc_kind(rows)  # noqa: SLF001 - 离屏不弹框
+
+
+def test_base_sheet_is_one_of_the_doc_kinds(monkeypatch, tmp_path):
+    """2026-09-11 用户第 4 条：「底单」要在「单据类型」的可选项里。"""
+    from bll.sources.scanner import classify_doc_kind
+    from bll.store.customer_overview import DOC_KIND_ZH
+    from activity.orders_activity import _EDITABLE_DOC_KINDS
+
+    assert DOC_KIND_ZH["base_sheet"] == "底单"
+    assert "base_sheet" in _EDITABLE_DOC_KINDS
+    # 插件 erp-assistant 直接写进共库的那两个类型码也得有中文（铁律 6）：
+    # 没有映射时「单据类型」那一列会原样显示英文 customer_source / other
+    assert DOC_KIND_ZH["customer_source"] and DOC_KIND_ZH["other"]
+    assert not any(k.isascii() and v.isascii() for k, v in DOC_KIND_ZH.items() if v)
+    # 文件名里写着「底单」的自动就归这一类（关键词表在 config/sources.yaml，铁律 4）
+    assert classify_doc_kind("2026-09-01 冠鲁底单.pdf") == "base_sheet"
+
+    page = _page(monkeypatch, tmp_path)
+    page.select_order("LS260907001")
+    f = tmp_path / "某某底单.xlsx"
+    f.write_bytes(b"PKjunk")
+    page.import_paths([str(f)])
+    rows = list(page._files)  # noqa: SLF001
+    assert rows
+    said = page._change_doc_kind(rows, kind="base_sheet")  # noqa: SLF001
+    assert "底单" in said
+    kind_col = _col(page._files_table, "单据类型")  # noqa: SLF001
+    assert page._files_table.item(0, kind_col).text() == "底单"  # noqa: SLF001
 
 
 def test_drop_files_imports_them(monkeypatch, tmp_path):

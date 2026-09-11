@@ -29,9 +29,9 @@ def _order(conn, no="LS260907001", customer="甲客户", project="项目一"):
 
 def test_record_never_raises_and_has_actor(conn):
     changelog.record(conn, action="create_order", entity_kind="order", entity_id=1, order_id=1,
-                     field="单号", new="LS1")
+                     field="合同号", new="LS1")
     rows = changelog.list_changes(conn)
-    assert len(rows) == 1 and rows[0]["actor"] and rows[0]["action_zh"] == "新建单号"
+    assert len(rows) == 1 and rows[0]["actor"] and rows[0]["action_zh"] == "新建合同号"
     assert "LS1" in rows[0]["text"]
     # 连接坏了也不抛
     class Broken:
@@ -46,12 +46,12 @@ def test_record_never_raises_and_has_actor(conn):
 
 def test_create_rename_docno_delete_all_leave_trail(conn):
     oid, no = _order(conn)
-    assert order_ops.rename_order_no(conn, oid, "LS260907009").startswith("单号已从")
+    assert order_ops.rename_order_no(conn, oid, "LS260907009").startswith("合同号已从")
     said = order_ops.set_doc_no(conn, oid, "s2026-001")
     assert "S2026-001" in said                       # 首字母统一大写 S
     row = conn.execute("SELECT contract_no, doc_no FROM orders WHERE id = ?", (oid,)).fetchone()
     assert row["contract_no"] == "LS260907009" and row["doc_no"] == "S2026-001"   # 并存不覆盖
-    assert deletes.delete_order(conn, oid).startswith("已删除单号")
+    assert deletes.delete_order(conn, oid).startswith("已删除合同号")
 
     actions = [r["action"] for r in changelog.list_changes(conn, order_id=oid)]
     assert actions == ["delete_order", "set_doc_no", "rename_order", "create_order"]   # 倒序
@@ -80,7 +80,7 @@ def test_file_move_delete_and_doc_kind_leave_trail(conn, tmp_path):
     f.write_bytes(b"x" * 10)
     fid = stores.register_file(conn, src_path=f, kind="xls", order_id=None, parse_status="registered")
     conn.commit()
-    assert "归到单号" in order_ops.bind_files(conn, oid, [fid])
+    assert "归到合同号" in order_ops.bind_files(conn, oid, [fid])
     assert "改成「料单」" in stores.set_doc_kind(conn, fid, "material_list")
     assert "不是已登记" in stores.set_doc_kind(conn, fid, "whatever")
     assert "已删除 1 份文件" in deletes.delete_files(conn, [fid], remove_archive=False)

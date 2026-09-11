@@ -21,17 +21,18 @@ import sys
 
 #: 动作 → 中文（描述与页签显示用）。新增动作记得补这里，否则显示英文原码。
 ACTION_ZH = {
-    "create_order": "新建单号",
-    "rename_order": "换单号",
+    "create_order": "新建合同号",
+    "rename_order": "换合同号",
+    "assign_order_no": "自动补合同号",
     "set_doc_no": "填单据号",
-    "delete_order": "删除单号",
+    "delete_order": "删除合同号",
     "import_file": "导入文件",
     "delete_file": "删除文件",
-    "move_file": "文件归到单号",
+    "move_file": "文件归到合同号",
     "set_doc_kind": "改单据类型",
     "sync_cloud": "回传云端",
     "export_order": "导出订单",
-    "move_task_sheet": "任务单归到单号",
+    "move_task_sheet": "任务单归到合同号",
     "delete_task_sheet": "删除任务单",
     "update_order_field": "改订单字段",
 }

@@ -159,6 +159,7 @@ def test_panel_shows_every_field_the_parser_read(conn, monkeypatch, tmp_path):
     entries = readout.order_readout(conn, res.order_id)
     assert len(entries) == 1 and entries[0]["parsed"]
     rows = dict(entries[0]["rows"])
+    # 合同号一个概念多种写法：这份读出来的 20260818051-1 就是合同号的一种
     assert rows["合同号"] == "20260818051-1"
     assert rows["提货方式"] == "自提"
     assert rows["合计金额（元）"] == "93395.15"
@@ -284,14 +285,14 @@ def test_contract_landing_on_another_order_is_reported(conn, monkeypatch, tmp_pa
     landed = importer.landed_orders(res)
     assert landed and landed != [oid], "合同确实另落了一单（口径 5），前提没变"
     assert parsed_any
-    assert "落到了另外的单号上" in said and "20260818051-1" in said, said
-    assert "归到单号" in said            # 原来那句还在，只是后面补了实情
+    assert "落到了另外的合同号上" in said and "20260818051-1" in said, said
+    assert "归到合同号" in said            # 原来那句还在，只是后面补了实情
 
     # 落对了的情况不加这句噪音
     _res2, said2, _ = importer.import_paths(
         conn, [str(CONTRACT_PDF)], customer="河北金昌达玻璃制品有限公司",
         order_id=landed[0], order_no="20260818051-1")
-    assert "落到了另外的单号上" not in said2, said2
+    assert "落到了另外的合同号上" not in said2, said2
 
 
 # ------------------------------------- 无合同号的合同怎么挂单（2026-09-08 用户拍板）

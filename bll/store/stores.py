@@ -114,7 +114,22 @@ def upsert_order(
         (contract_no, values["customer"], customer_raw or values["customer"],
          values["project_name"], values["order_date"], values["delivery_date"]),
     )
-    return int(cur.lastrowid)
+    oid = int(cur.lastrowid)
+    if not contract_no:
+        # 没有合同号的单一律当场补一个临时号（2026-09-11 用户第 1 条）。绝不 commit——
+        # 本函数向来把事务边界留给调用方（导入一份合同是一整笔）。
+        # 补不上**不拦建单**：号是占位，单和它名下的数据才是要紧的；这一单留着空号，
+        # 接单页下次刷新会再补一遍（assign_missing_order_nos）。吞异常只吞到这一层，
+        # 细节进 stderr——绝不让「导入一份合同」以「解析不了这份文件」的面目失败。
+        from bll.store.order_ops import assign_order_no
+
+        try:
+            assign_order_no(conn, oid, commit=False)
+        except Exception as exc:  # noqa: BLE001 - 见上
+            import sys
+
+            print(f"[stores] 第 {oid} 单没能自动补合同号：{exc!r}", file=sys.stderr, flush=True)
+    return oid
 
 
 def backfill_order(conn: sqlite3.Connection, order_id: int, **values) -> list[str]:
@@ -788,7 +803,7 @@ def backfill_task_sheet_orders(conn: sqlite3.Connection) -> str:
     只要与某订单料单的玻璃编号有交集，就归到那个订单。对不上的**保持 NULL**，
     不猜（铁律 3）。返回中文结果供 CLI/界面显示。
     """
-    from bll.check.rules import _norm_glass_no
+    from bll.check.rules import norm_glass_no
 
     orphans = conn.execute(
         "SELECT id FROM task_sheets WHERE order_id IS NULL"
@@ -803,7 +818,7 @@ def backfill_task_sheet_orders(conn: sqlite3.Connection) -> str:
         " JOIN material_lists ml ON ml.id = l.material_list_id"
         " WHERE ml.order_id IS NOT NULL AND l.glass_no != ''"
     ):
-        norm = _norm_glass_no(r["gno"])
+        norm = norm_glass_no(r["gno"])
         if norm:
             order_nos.setdefault(int(r["oid"]), set()).add(norm)
     if not order_nos:
@@ -813,7 +828,7 @@ def backfill_task_sheet_orders(conn: sqlite3.Connection) -> str:
     for row in orphans:
         sheet_id = int(row["id"])
         nos = {
-            _norm_glass_no(r["glass_no"])
+            norm_glass_no(r["glass_no"])
             for r in conn.execute(
                 "SELECT glass_no FROM task_lines WHERE task_sheet_id = ?", (sheet_id,))
         }

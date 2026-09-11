@@ -172,7 +172,7 @@ def delete_order(conn: sqlite3.Connection, order_id: int) -> str:
     """删一个单号：只删 orders 行，名下的东西全部解绑、不删。"""
     row = conn.execute("SELECT contract_no FROM orders WHERE id = ?", (int(order_id),)).fetchone()
     if row is None:
-        return "这个单号已经不在了。"
+        return "这个合同号已经不在了。"
     no = str(row["contract_no"] or "")
     counts = {}
     with conn:
@@ -188,8 +188,8 @@ def delete_order(conn: sqlite3.Connection, order_id: int) -> str:
 
         # 单号删了之后 order_id 就指向空了，日志仍挂这个 id：按单号看历史时能看到「它被删了」
         changelog.record(conn, action="delete_order", entity_kind="order", entity_id=int(order_id),
-                         order_id=int(order_id), field="单号", old=no, commit=False)
+                         order_id=int(order_id), field="合同号", old=no, commit=False)
         conn.execute("DELETE FROM orders WHERE id = ?", (int(order_id),))
     tail = ("，名下的 " + "、".join(f"{n} 条{zh}" for zh, n in counts.items()) +
             " 已解绑、内容都还在") if counts else ""
-    return f"已删除单号「{no}」{tail}。"
+    return f"已删除合同号「{no}」{tail}。"

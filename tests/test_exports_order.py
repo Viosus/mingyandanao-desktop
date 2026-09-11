@@ -231,5 +231,5 @@ def test_no_material_list_and_no_contract_still_says_so():
     conn = db.connect(":memory:")
     oid, _ = order_ops.create_order(conn, customer="甲", contract_no="N9", order_date="2026-09-06")
     _data, missing = exports_order.collect_order_sheet(conn, oid)
-    assert "明细行（这个单号名下既没有料单明细，也没有合同价档）" in missing
+    assert "明细行（这个合同号名下既没有料单明细，也没有合同价档）" in missing
     conn.close()

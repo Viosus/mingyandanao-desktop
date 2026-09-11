@@ -57,6 +57,16 @@ def run_checks(ctx: CheckContext, rules_cfg: dict | None = None) -> CheckReport:
         checked.append(rule_id)
         findings.extend(fn(ctx, params))
 
+    summary, passed = summarize(findings, checked)
+    return CheckReport(findings=findings, checked_rules=checked,
+                       passed=passed, summary=summary)
+
+
+def summarize(findings: list[CheckFinding],
+              checked: list[str]) -> tuple[str, bool]:
+    """(中文汇总, passed)。**口径只有一份**——按框核对（`bll/check/from_files.py`）
+    把引擎的发现与跨框比对的发现并起来之后要重算一次汇总，两处算法必须是同一个函数，
+    否则同一批发现在两个入口能报出两句不一样的话。"""
     n_err = sum(1 for f in findings if f.severity == "error")
     n_warn = sum(1 for f in findings if f.severity == "warning")
     n_info = sum(1 for f in findings if f.severity == "info")
@@ -68,9 +78,5 @@ def run_checks(ctx: CheckContext, rules_cfg: dict | None = None) -> CheckReport:
     if n_info:
         parts.append(f"{n_info} 处说明")
     if parts:
-        summary = f"核对 {len(checked)} 条规则，发现 " + "、".join(parts) + "。"
-    else:
-        summary = f"核对 {len(checked)} 条规则，全部通过。"
-
-    return CheckReport(findings=findings, checked_rules=checked,
-                       passed=(n_err == 0), summary=summary)
+        return f"核对 {len(checked)} 条规则，发现 " + "、".join(parts) + "。", n_err == 0
+    return f"核对 {len(checked)} 条规则，全部通过。", True

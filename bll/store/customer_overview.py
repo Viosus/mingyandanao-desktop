@@ -52,7 +52,17 @@ _NOT_CUSTOMER_DOC_KINDS = ("export", "ledger")
 
 DOC_KIND_ZH = {
     "contract": "合同", "material_list": "料单", "task_sheet": "任务单",
+    # 底单（2026-09-11 用户第 4 条）：厂里留存的那一联原始单据——分单是按它拆的
+    # （见 bll/check/rules.py「同底单号所有分单」），既不是客户料单也不是生产任务单，
+    # 此前只能标「未分类」。关键词表在 config/sources.yaml 的 doc_kinds（铁律 4）。
+    "base_sheet": "底单",
     "drawing": "图纸", "quote": "报价", "export": "导出产物", "ledger": "台账导出",
+    "customer_list": "客户资料表",
+    # 下面两个不是 ERPF 写的：插件 erp-assistant 直接往共库 erpf_files 里写的 doc_kind
+    # （2026-09-11 实查共库，12 行；全仓搜 customer_source 零命中）。没有这两行的话
+    # 「单据类型」那一列原样显示英文码 customer_source / other，违反铁律 6。
+    # 只做**显示**翻译，不替它改判语义——这批件具体是底单还是料单，由人在「改单据类型」里定。
+    "customer_source": "客户来件", "other": "其他",
     "unknown": "未分类", "": "未分类",
 }
 PREVIEW_ZH = {

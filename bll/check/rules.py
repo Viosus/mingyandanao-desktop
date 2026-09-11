@@ -103,15 +103,17 @@ def _ts_where(ts: TaskSheet, glass_no: str = "", seq: int | None = None) -> str:
 _GLASS_NO_DECOR_RE = re.compile(r"[·，、,\s].*$")
 
 
-def _norm_glass_no(text: str) -> str:
+def norm_glass_no(text: str) -> str:
+    """玻璃编号（=任务单"楼层编号"）剥掉修饰后缀。**关联匹配的唯一口径**——
+    料单、任务单、跨框比对、库里的关联查询（`bll/store/stores.py`）都用这一个。"""
     return _GLASS_NO_DECOR_RE.sub("", (text or "").strip())
 
 
 def _material_glass_nos(ctx: CheckContext) -> set[str]:
     return {
-        _norm_glass_no(ln.glass_no)
+        norm_glass_no(ln.glass_no)
         for ml in ctx.material_lists for sheet in ml.sheets for ln in sheet.lines
-        if _norm_glass_no(ln.glass_no)
+        if norm_glass_no(ln.glass_no)
     }
 
 
@@ -127,7 +129,7 @@ def _matched_task_sheets(ctx: CheckContext) -> list[TaskSheet]:
     out: list[TaskSheet] = []
     for ts in ctx.task_sheets:
         for ln in ts.lines:
-            if _norm_glass_no(ln.glass_no) in mat:
+            if norm_glass_no(ln.glass_no) in mat:
                 out.append(ts)
                 break
     return out
@@ -517,6 +519,15 @@ def check_incoming_material(ctx: CheckContext, params: dict) -> list[CheckFindin
 _DRAWING_RE = re.compile(r"图号[：:]\s*([A-Za-z0-9\-]+)")
 
 
+def drawing_refs_in(text: str) -> list[str]:
+    """一段"加工要求"里引用的图号（按出现顺序，不去重）。
+
+    公开出来是给跨框比对（`bll/check/cross_box.py`）用的——图号的提取口径
+    **只能有一份**，两处各写一个正则迟早会出现「这条规则认得、那条认不得」。
+    """
+    return [m.group(1) for m in _DRAWING_RE.finditer(text or "")]
+
+
 def check_drawing_ref(ctx: CheckContext, params: dict) -> list[CheckFinding]:
     """任务单行"加工要求"引用的图号须存在于料单 drawing_no / frame_drawing_no。"""
     rule_id = "drawing-ref"
@@ -533,8 +544,8 @@ def check_drawing_ref(ctx: CheckContext, params: dict) -> list[CheckFinding]:
     refs: list[tuple[str, str]] = []
     for ts in scoped:
         for ln in ts.lines:
-            for m in _DRAWING_RE.finditer(ln.process_req or ""):
-                refs.append((m.group(1), _ts_where(ts, ln.glass_no, ln.seq), ts))
+            for no in drawing_refs_in(ln.process_req):
+                refs.append((no, _ts_where(ts, ln.glass_no, ln.seq), ts))
     if not refs:
         return []
     known: set[str] = set()
@@ -684,6 +695,13 @@ RULE_TITLES: dict[str, str] = {
     "drawing-ref": "单据图号闭环",
     "drawing-crossref": "图纸对图号",
     "qty-reconcile": "片数对账",
+    # 跨核对框比对（bll/check/cross_box.py，2026-09-11）。实现不在 RULES 注册表里
+    # ——那些按角色对，这些按框对——但**中文名册只有这一份**，界面查名字只查这里。
+    "box-piece-diff": "两框逐片对不上",
+    "box-config-diff": "两框配置写法不同",
+    "box-total-diff": "两框合计对不上",
+    "box-drawing-diff": "两框图号对不上",
+    "box-head-diff": "两框抬头对不上",
 }
 
 #: 一句话说清这条规则在查什么（界面上做 tooltip）。
@@ -702,6 +720,13 @@ RULE_DESCS: dict[str, str] = {
     "drawing-crossref": "真正打开图纸：料单点名的图号图纸里要有，图纸里的图号"
                         "料单里也要有，两边都对。",
     "qty-reconcile": "各表片数之和要等于总计行写的片数。",
+    "box-piece-diff": "按玻璃编号把两个核对框里的明细摆到一起：这边有那边没有、"
+                      "尺寸不一样、片数不一样，都列出来。",
+    "box-config-diff": "同一个玻璃编号，两个框里的玻璃配置写的不是同一串字。",
+    "box-total-diff": "两个框各自的合计片数与合计面积对不对得上。",
+    "box-drawing-diff": "两个框里出现的图号：图纸上的、料单加工图编号、任务单里写的，"
+                        "哪个号只在一边有。",
+    "box-head-diff": "两个框的客户、项目、合同号、供方是不是同一单——拿错单子先在这里拦住。",
 }
 
 

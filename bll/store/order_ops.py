@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import sys
 from datetime import datetime
 
 from bll.config import load_app_config
@@ -122,11 +123,93 @@ def generate_order_no(conn: sqlite3.Connection, when: datetime | None = None) ->
         candidate = f"{base}{n:0{rule['seq_digits']}d}"
         if ext.match(candidate):
             raise ValueError(
-                f"临时单号规则出的号「{candidate}」与 ERP 单号形态撞上了。"
+                f"临时合同号规则出的号「{candidate}」与 ERP 合同号形态撞上了。"
                 "JX 号只能由 ERP 出，请把 config/app.yaml 里 order_no.prefix 改成别的前缀（如 LS）。")
         if candidate not in existing:
             return candidate
         n += 1
+
+
+#: 补号撞号时最多重试几次（并发下另一台机器抢走了同一个号）
+_ASSIGN_TRIES = 20
+
+
+def assign_order_no(conn: sqlite3.Connection, order_id: int, *,
+                    when: datetime | None = None, commit: bool = True) -> str:
+    """给一张**还没有合同号**的订单补一个临时号（LS…）。已经有号的原样返回，一个字都不动。
+
+    为什么要有它（2026-09-11 用户第 1 条「如果没有单号，则自动添加一个 LS 单号」）
+    ------------------------------------------------------------------------------
+    没有号的单是系统里最难伺候的一类：它填不进检索栏的合同号框，于是换号 / 填单据号 /
+    删除 / 导出全都只能靠「在订单表里点中那一行」这条旁路（2026-09-08 才补上的），
+    归档目录也没有第三层可命名。而合同回传、插件送进来的文件又天天造出这种单。
+    补一个临时号就把这一整类麻烦从根上去掉——号本来就是占位用的，客户确认后
+    `rename_order_no` 换成 ERP 的 JX 号即可，名下资料一条不动。
+
+    **一号一单（用户原话「此号必须 one-to-one」）**：号由 `generate_order_no` 在库里现查现出，
+    写入时带 `contract_no = ''` 条件——已经被别人补过号的行一行都改不着；库层还有
+    `idx_orders_contract_uniq` 兜住并发（两台机器同时出同一个号时后写的那个撞 IntegrityError，
+    这里换下一个号重试）。老库没有那个唯一索引，故写完再自查一遍，撞上就退回去换号。
+    """
+    from bll.store import changelog, dbapi
+
+    row = conn.execute("SELECT contract_no FROM orders WHERE id = ?",
+                       (int(order_id),)).fetchone()
+    if row is None:
+        raise ValueError(f"没有 id 为 {order_id} 的订单。")
+    old = str(row["contract_no"] or "").strip()
+    if old:
+        return old
+
+    for _ in range(_ASSIGN_TRIES):
+        candidate = generate_order_no(conn, when)
+        try:
+            cur = conn.execute(
+                "UPDATE orders SET contract_no = ?, updated_at = datetime('now','localtime')"
+                " WHERE id = ? AND contract_no = ''", (candidate, int(order_id)))
+        except dbapi.IntegrityError:
+            continue                     # 号被别的机器抢了；这一行还是空的，换下一个号
+        if not int(cur.rowcount or 0):
+            # 一行都没改着 = 别人刚给它补上了号：以库里的为准，绝不覆盖
+            again = conn.execute("SELECT contract_no FROM orders WHERE id = ?",
+                                 (int(order_id),)).fetchone()
+            return str((again["contract_no"] if again is not None else "") or "")
+        dup = conn.execute("SELECT id FROM orders WHERE contract_no = ? AND id <> ?",
+                           (candidate, int(order_id))).fetchone()
+        if dup is None:
+            changelog.record(conn, action="assign_order_no", entity_kind="order",
+                             entity_id=int(order_id), order_id=int(order_id),
+                             field="合同号", new=candidate,
+                             note="没有合同号，自动补了临时号", commit=False)
+            if commit:
+                conn.commit()
+            return candidate
+        # 老库没有唯一索引时才走得到这里：把刚写的退回去，换个号再来
+        conn.execute("UPDATE orders SET contract_no = '' WHERE id = ?", (int(order_id),))
+    raise ValueError("连着出了好几个临时合同号都和库里已有的号撞上了，没有补号；请稍后重试。")
+
+
+def assign_missing_order_nos(conn: sqlite3.Connection) -> list[tuple[int, str]]:
+    """把库里所有没有合同号的单补上临时号。返回 [(order_id, 新号)]，本来就有号的不在里面。
+
+    插件（erp-assistant）与老数据是直接写库的，走不到 `stores.upsert_order` 那个钩子，
+    所以接单页每次刷新都顺手过一遍——补完之后这条查询就再也捞不到行，代价是一次索引查询。
+    单条补号失败不拦其余的（如实跳过，细节进 stderr）。
+    """
+    from bll.store import dbapi
+
+    ids = [int(r["id"]) for r in conn.execute(
+        "SELECT id FROM orders WHERE contract_no = '' ORDER BY id").fetchall()]
+    out: list[tuple[int, str]] = []
+    for oid in ids:
+        try:
+            no = assign_order_no(conn, oid)
+        except (ValueError, *dbapi.Error) as exc:
+            print(f"[order_ops] 第 {oid} 单补合同号失败：{exc!r}", file=sys.stderr, flush=True)
+            continue
+        if no:
+            out.append((oid, no))
+    return out
 
 
 # ---------------------------------------------------------------- 新建 / 查询
@@ -163,14 +246,14 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
     """
     customer = (customer or "").strip()
     if not customer:
-        raise ValueError("客户名不能为空：单号要归到某个客户名下。")
+        raise ValueError("客户名不能为空：合同号要归到某个客户名下。")
     contract_no = (contract_no or "").strip()
     if contract_no and find_order(conn, contract_no) is not None:
-        raise ValueError(f"单号「{contract_no}」已存在，换一个或留空让系统出号。")
+        raise ValueError(f"合同号「{contract_no}」已存在，换一个或留空让系统出号。")
     if contract_no and is_external_order_no(contract_no) and not external_order_exists(conn, contract_no):
         rule = order_no_rule()
         raise ValueError(
-            f"「{contract_no}」是 ERP 出的单号形态，但库里的任务单和综合管理系统里都没有这个号。"
+            f"「{contract_no}」是 ERP 出的合同号形态，但库里的任务单和综合管理系统里都没有这个号。"
             f"JX 号只能采用、不能编；要临时占位请留空，系统会按 {rule['prefix']} 规则出号。")
     order_date = (order_date or "").strip() or datetime.now().strftime("%Y-%m-%d")
     delivery_date = (delivery_date or "").strip()
@@ -186,16 +269,26 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
         upsert_customer(conn, customer)
     except Exception:  # noqa: BLE001 - 建档失败不该拦住接单
         pass
-    cur = conn.execute(
-        "INSERT INTO orders(contract_no, customer, customer_raw, project_name, status,"
-        " order_date, delivery_date) VALUES(?,?,?,?,'draft',?,?)",
-        (contract_no, customer, customer, (project_name or "").strip(),
-         order_date, delivery_date))
+    from bll.store import dbapi
+
+    try:
+        cur = conn.execute(
+            "INSERT INTO orders(contract_no, customer, customer_raw, project_name, status,"
+            " order_date, delivery_date) VALUES(?,?,?,?,'draft',?,?)",
+            (contract_no, customer, customer, (project_name or "").strip(),
+             order_date, delivery_date))
+    except dbapi.IntegrityError as exc:
+        # 合同号库层唯一（2026-09-11）。上面的 find_order 查过一遍了，还能撞上只有一种情况：
+        # 另一台机器在这两句之间把同一个号占了。把库的异常翻成中文人话（铁律 6），
+        # 界面那层只接 ValueError——不翻的话用户看到的是一个崩溃（口径同 set_doc_no）。
+        conn.rollback()
+        raise ValueError(
+            f"合同号「{contract_no}」刚被别人用掉了，一个号只能对一单，请换一个或重试。") from exc
     oid = int(cur.lastrowid)
     from bll.store import changelog
 
     changelog.record(conn, action="create_order", entity_kind="order", entity_id=oid, order_id=oid,
-                     field="单号", new=contract_no, note=f"客户「{customer}」", commit=False)
+                     field="合同号", new=contract_no, note=f"客户「{customer}」", commit=False)
     conn.commit()
     return oid, contract_no
 
@@ -215,7 +308,7 @@ def orders_for_selector(conn: sqlite3.Connection, names: list[str]) -> list[dict
 
 def order_label(order: dict) -> str:
     """选择器里一条的文字：「单号 · 项目（单据号 S…）」——有单据号时带上，凭 S 号也能挑到单。"""
-    no = str(order.get("contract_no") or "").strip() or "无单号"
+    no = str(order.get("contract_no") or "").strip() or "无合同号"
     project = str(order.get("project_name") or "").strip()
     doc = str(order.get("doc_no") or "").strip()
     text = f"{no} · {project}" if project else no
@@ -230,7 +323,7 @@ def _check_order(conn: sqlite3.Connection, order_id: int | None) -> str:
         return ""
     row = conn.execute("SELECT contract_no FROM orders WHERE id = ?", (int(order_id),)).fetchone()
     if row is None:
-        raise ValueError(f"没有 id 为 {order_id} 的单号。")
+        raise ValueError(f"没有 id 为 {order_id} 的合同号。")
     return str(row["contract_no"] or "")
 
 
@@ -250,12 +343,12 @@ def _bind(conn: sqlite3.Connection, kind: str, order_id: int | None, ids: list[i
     entity = {"files": "file", "task_sheets": "task_sheet"}.get(table, table)
     for i in clean:
         changelog.record(conn, action=action, entity_kind=entity, entity_id=i, order_id=order_id,
-                         field="单号", new=no or "（取消归属）", commit=False)
+                         field="合同号", new=no or "（取消归属）", commit=False)
     conn.commit()
     n = int(cur.rowcount or 0)
     if order_id is None:
-        return f"已取消 {n} 条{zh}的单号归属。"
-    return f"已把 {n} 条{zh}归到单号「{no}」名下。"
+        return f"已取消 {n} 条{zh}的合同号归属。"
+    return f"已把 {n} 条{zh}归到合同号「{no}」名下。"
 
 
 def bind_files(conn: sqlite3.Connection, order_id: int | None, file_ids: list[int]) -> str:
@@ -286,7 +379,7 @@ def bind_files(conn: sqlite3.Connection, order_id: int | None, file_ids: list[in
 
         for fid in clean:
             changelog.record(conn, action="move_file", entity_kind="file", entity_id=fid,
-                             order_id=order_id, field="单号", new=no or "（取消归属）", commit=False)
+                             order_id=order_id, field="合同号", new=no or "（取消归属）", commit=False)
     linked = []
     if n_lists:
         linked.append(f"{n_lists} 份料单")
@@ -296,8 +389,8 @@ def bind_files(conn: sqlite3.Connection, order_id: int | None, file_ids: list[in
         linked.append(f"{n_sheets} 张任务单")
     tail = f"（连带解析出的 {'、'.join(linked)}）" if linked else ""
     if order_id is None:
-        return f"已取消 {n_files} 条文件的单号归属{tail}。"
-    return f"已把 {n_files} 条文件归到单号「{no}」名下{tail}。"
+        return f"已取消 {n_files} 条文件的合同号归属{tail}。"
+    return f"已把 {n_files} 条文件归到合同号「{no}」名下{tail}。"
 
 
 def bind_chat_messages(conn: sqlite3.Connection, order_id: int | None, ids: list[int]) -> str:
@@ -345,16 +438,16 @@ def rename_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str
     """
     new_no = (new_no or "").strip()
     if not new_no:
-        raise ValueError("新单号不能为空。")
+        raise ValueError("新合同号不能为空。")
     row = conn.execute("SELECT contract_no, customer, project_name FROM orders WHERE id = ?",
                        (int(order_id),)).fetchone()
     if row is None:
-        raise ValueError(f"没有 id 为 {order_id} 的单号。")
+        raise ValueError(f"没有 id 为 {order_id} 的合同号。")
     old = str(row["contract_no"] or "")
     if new_no == old:
-        return f"单号还是「{old}」，没有改动。"
+        return f"合同号还是「{old}」，没有改动。"
     if find_order(conn, new_no) is not None:
-        raise ValueError(f"单号「{new_no}」库里已经有了，换不过去——请先确认这两条是不是同一单。")
+        raise ValueError(f"合同号「{new_no}」库里已经有了，换不过去——请先确认这两条是不是同一单。")
     external = is_external_order_no(new_no)
     if external and not external_order_exists(conn, new_no):
         raise ValueError(
@@ -363,26 +456,34 @@ def rename_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str
     if is_external_order_no(old) and not external:
         raise ValueError(
             f"「{old}」是 ERP 出的号，不能换回临时号——那会把 ERP 的事实抹掉。")
-    if external:
-        conn.execute(
-            "UPDATE orders SET contract_no = ?, external_order_no = ?, source = 'lkd',"
-            " updated_at = datetime('now','localtime') WHERE id = ?",
-            (new_no, new_no, int(order_id)))
-    else:
-        conn.execute(
-            "UPDATE orders SET contract_no = ?, updated_at = datetime('now','localtime')"
-            " WHERE id = ?", (new_no, int(order_id)))
+    from bll.store import dbapi
+
+    try:
+        if external:
+            conn.execute(
+                "UPDATE orders SET contract_no = ?, external_order_no = ?, source = 'lkd',"
+                " updated_at = datetime('now','localtime') WHERE id = ?",
+                (new_no, new_no, int(order_id)))
+        else:
+            conn.execute(
+                "UPDATE orders SET contract_no = ?, updated_at = datetime('now','localtime')"
+                " WHERE id = ?", (new_no, int(order_id)))
+    except dbapi.IntegrityError as exc:
+        # 见 create_order 里同样的注释：库层唯一索引兜住并发撞号，这里翻成中文人话
+        conn.rollback()
+        raise ValueError(
+            f"合同号「{new_no}」刚被别人用掉了，一个号只能对一单，请核对后再换。") from exc
     from bll.store import changelog
 
     changelog.record(conn, action="rename_order", entity_kind="order", entity_id=int(order_id),
-                     order_id=int(order_id), field="单号", old=old, new=new_no, commit=False)
+                     order_id=int(order_id), field="合同号", old=old, new=new_no, commit=False)
     conn.commit()
     # 归档目录以单号命名（客户/项目/单号）：换号后目录跟着改名并回写 files.archive_path，
     # 否则「打开订单文件夹」找不到、之后导入的文件另起一个目录，一单被拆成两个文件夹（2026-09-07 审计）
     moved = _move_archive_dir(conn, int(order_id), str(row["customer"] or ""),
                               str(row["project_name"] or ""), old, new_no)
     tail = "（已记为 ERP 出的号）" if external else ""
-    return f"单号已从「{old}」换成「{new_no}」{tail}，名下的资料一条都没动{moved}。"
+    return f"合同号已从「{old}」换成「{new_no}」{tail}，名下的资料一条都没动{moved}。"
 
 
 def _move_archive_dir(conn: sqlite3.Connection, order_id: int, customer: str, project: str,
@@ -440,7 +541,7 @@ def set_doc_no(conn: sqlite3.Connection, order_id: int, doc_no: str) -> str:
     row = conn.execute("SELECT contract_no, doc_no FROM orders WHERE id = ?",
                        (int(order_id),)).fetchone()
     if row is None:
-        raise ValueError(f"没有 id 为 {order_id} 的单号。")
+        raise ValueError(f"没有 id 为 {order_id} 的合同号。")
     old = str(row["doc_no"] or "")
     if new_no == old:
         return f"单据号还是「{old or '（空）'}」，没有改动。"
@@ -448,7 +549,7 @@ def set_doc_no(conn: sqlite3.Connection, order_id: int, doc_no: str) -> str:
         dup = conn.execute("SELECT contract_no FROM orders WHERE doc_no = ? AND id <> ?",
                            (new_no, int(order_id))).fetchone()
         if dup is not None:
-            raise ValueError(f"单据号「{new_no}」已经挂在单号「{dup['contract_no']}」上了，一个单据号只能对一单。")
+            raise ValueError(f"单据号「{new_no}」已经挂在合同号「{dup['contract_no']}」上了，一个单据号只能对一单。")
     from bll.store import dbapi
 
     try:
@@ -462,8 +563,8 @@ def set_doc_no(conn: sqlite3.Connection, order_id: int, doc_no: str) -> str:
                      order_id=int(order_id), field="单据号", old=old, new=new_no, commit=False)
     conn.commit()
     if not new_no:
-        return f"单号「{row['contract_no']}」的单据号「{old}」已清掉。"
-    return f"单号「{row['contract_no']}」的单据号已记为「{new_no}」" + (f"（原为「{old}」）" if old else "") + "。"
+        return f"合同号「{row['contract_no']}」的单据号「{old}」已清掉。"
+    return f"合同号「{row['contract_no']}」的单据号已记为「{new_no}」" + (f"（原为「{old}」）" if old else "") + "。"
 
 
 def validate_order_field(field: str, value: str) -> str:

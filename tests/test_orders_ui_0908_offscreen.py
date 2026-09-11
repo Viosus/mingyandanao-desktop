@@ -1,13 +1,15 @@
-"""接单页 2026-09-08 三条（离屏）：双击进图纸与合同、检索栏可折叠、没有单号的单也能换号。
+"""接单页 2026-09-08 三条（离屏）：双击进文件页签、检索栏可折叠、没有号的单也能换号。
 
 用户原话：
-1. 「双击订单，并没有自动跳转到对应的图纸与合同界面」；
+1. 「双击订单，并没有自动跳转到对应的图纸与合同界面」（那个页签 2026-09-11 改名叫「文件」）；
 2. 「"拖入上传…"、"共44个订单，但…"、"没有锁定客户或单号…"、"2/5步已完成…" 此类提示全部删掉，
    检索栏做成可折叠，折叠到只剩已填写的筛选项」；
 3. 「未提供的单号没法正常更换」。
 
-第 3 条的根因锁在这里：`current_order_id()` 原先只认单号框里的文本，而 `contract_no` 为空的单
+第 3 条的根因锁在这里：`current_order_id()` 原先只认合同号框里的文本，而 `contract_no` 为空的单
 （A 列显示「未提供」）根本填不进那个框，于是换号 / 填单据号 / 删除 / 导出全都对它失效。
+2026-09-11 用户第 1 条把这一类单从源头去掉了（刷新时自动补 LS 临时号），但**点中的行即当前单**
+这条通路必须留着——补号万一失败，那一单不能又被锁在系统外面。
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ _app = QApplication.instance() or QApplication([])
 _NO_COL = 0
 
 
-def _page(monkeypatch, tmp_path):
+def _page(monkeypatch, tmp_path, *, unnumbered: bool = False):
     from bll.store import db as db_mod
 
     db_path = str(tmp_path / "ui0908.db")
@@ -39,8 +41,9 @@ def _page(monkeypatch, tmp_path):
 
     conn = real(db_path)
     conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('JX-1','冠鲁','歇甲庄')")
-    # 没有单号的那一单：ERP 还没出号、或从别处并进来的（A 列会显示「未提供」）
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('','别家','项目二')")
+    # 第二单：unnumbered=True 时模拟「插件/老数据直接写库、没有合同号」那一类（刷新时会被补号）
+    conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES(?,'别家','项目二')",
+                 ("" if unnumbered else "JX-2",))
     conn.commit()
     conn.close()
 
@@ -67,18 +70,31 @@ def test_double_click_jumps_to_files_tab(monkeypatch, tmp_path) -> None:
     page = _page(monkeypatch, tmp_path)
     assert page._tabs.currentIndex() == 0                    # noqa: SLF001
     page._on_order_row_activated(_row_of(page, "JX-1"), 0)   # noqa: SLF001
-    assert page._tabs.tabText(page._tabs.currentIndex()) == "图纸与合同"  # noqa: SLF001
+    assert page._tabs.tabText(page._tabs.currentIndex()) == "文件"  # noqa: SLF001
     assert page.current_order_no() == "JX-1"                 # 跳过去的同时锁定了这一单
 
 
-def test_double_click_on_unnumbered_order_also_jumps_and_locks(monkeypatch, tmp_path) -> None:
-    """没有单号的单双击同样进得去——单号框填不了它，但当前单要认得出来。"""
-    page = _page(monkeypatch, tmp_path)
-    page._on_order_row_activated(_row_of(page, "未提供"), 0)  # noqa: SLF001
-    assert page._tabs.tabText(page._tabs.currentIndex()) == "图纸与合同"  # noqa: SLF001
-    assert page.current_order_id() is not None
-    assert page.current_order_no() == ""                     # 如实：它就是没有单号
-    assert page._f_customer.text() == "别家"                  # noqa: SLF001 - 退而求其次按客户收窄
+def test_order_without_a_number_gets_an_ls_one_on_refresh(monkeypatch, tmp_path) -> None:
+    """2026-09-11 用户第 1 条：没有合同号的单一刷新就自动补一个 LS 临时号，一号一单。"""
+    page = _page(monkeypatch, tmp_path, unnumbered=True)
+    nos = [page._orders_table.item(r, _NO_COL).text()           # noqa: SLF001
+           for r in range(page._orders_table.rowCount())]       # noqa: SLF001
+    assert "未提供" not in nos
+    ls = [n for n in nos if n.startswith("LS")]
+    assert len(ls) == 1 and len(set(nos)) == len(nos)           # 补了号，且没有两单同号
+    assert "自动补上临时号" in page._hint.text()                 # noqa: SLF001 - 号不许自己悄悄冒出来
+
+    # 幂等：再刷一次不会再补、也不会换号
+    page.refresh()
+    again = [page._orders_table.item(r, _NO_COL).text()         # noqa: SLF001
+             for r in range(page._orders_table.rowCount())]     # noqa: SLF001
+    assert sorted(again) == sorted(nos)
+    assert page._hint.text() == ""                              # noqa: SLF001
+
+    # 补出来的号就是个正常合同号：双击进得去，也认得出当前单
+    page._on_order_row_activated(_row_of(page, ls[0]), 0)       # noqa: SLF001
+    assert page._tabs.tabText(page._tabs.currentIndex()) == "文件"  # noqa: SLF001
+    assert page.current_order_no() == ls[0]
 
 
 # ---------------------------------------------------------------- 第 2 条：提示删光 + 检索栏折叠
@@ -148,27 +164,27 @@ def test_stage_footer_only_speaks_when_blocked() -> None:
     assert "核对" in footer._text.text() and "3 条错误" in footer._text.text()  # noqa: SLF001
 
 
-# ---------------------------------------------------------------- 第 3 条：未提供的单号能换
+# ------------------------------------------------------- 第 3 条：点中的那一行就能换号
 
-def test_unnumbered_order_can_be_given_a_number(monkeypatch, tmp_path) -> None:
+def test_picked_order_can_be_renamed(monkeypatch, tmp_path) -> None:
     page = _page(monkeypatch, tmp_path)
-    # 没选任何单：如实拒绝，并说清没有单号的单该怎么选
+    # 没选任何单：如实拒绝，并说清该怎么选
     said = page.rename_current_order("LS-NEW")
     assert "先选一单" in said and "点中那一行" in said
 
-    page._on_order_row_clicked(_row_of(page, "未提供"), 0)   # noqa: SLF001
-    assert page.current_order_id() is not None, "点中没有单号的那一行就该锁定它"
+    page._on_order_row_clicked(_row_of(page, "JX-2"), 0)     # noqa: SLF001
+    assert page.current_order_id() is not None, "点中的那一行就该是当前单"
 
     said = page.rename_current_order("LS260908001")
     assert "LS260908001" in said
     assert page.current_order_no() == "LS260908001"
-    assert _row_of(page, "LS260908001") >= 0                # 表里那一行已经不是「未提供」
+    assert _row_of(page, "LS260908001") >= 0                # 表里那一行已经换成新号
 
 
 def test_picked_order_is_dropped_when_filtered_away(monkeypatch, tmp_path) -> None:
     """点中的单被筛掉就不再算当前单——看不见的单不许被误改。"""
     page = _page(monkeypatch, tmp_path)
-    page._on_order_row_clicked(_row_of(page, "未提供"), 0)   # noqa: SLF001
+    page._on_order_row_clicked(_row_of(page, "JX-2"), 0)     # noqa: SLF001
     assert page.current_order_id() is not None
 
     page._f_customer.setText("冠鲁")                          # noqa: SLF001 - 把它筛出视野
@@ -179,7 +195,7 @@ def test_picked_order_is_dropped_when_filtered_away(monkeypatch, tmp_path) -> No
 
 def test_clear_filters_also_releases_the_picked_order(monkeypatch, tmp_path) -> None:
     page = _page(monkeypatch, tmp_path)
-    page._on_order_row_clicked(_row_of(page, "未提供"), 0)   # noqa: SLF001
+    page._on_order_row_clicked(_row_of(page, "JX-2"), 0)     # noqa: SLF001
     assert page.current_order_id() is not None
     page._clear_filters()                                    # noqa: SLF001
     assert page.current_order_id() is None
@@ -188,7 +204,7 @@ def test_clear_filters_also_releases_the_picked_order(monkeypatch, tmp_path) -> 
 def test_select_order_empty_releases_the_picked_order(monkeypatch, tmp_path) -> None:
     """当前单有两个来源，「取消当前单」必须两个都解——只清文本框的话它其实还锁着。"""
     page = _page(monkeypatch, tmp_path)
-    page._on_order_row_clicked(_row_of(page, "未提供"), 0)   # noqa: SLF001
+    page._on_order_row_clicked(_row_of(page, "JX-2"), 0)     # noqa: SLF001
     assert page.current_order_id() is not None
     assert page.select_order("")
     assert page.current_order_id() is None

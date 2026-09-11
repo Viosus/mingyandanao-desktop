@@ -62,7 +62,7 @@ def test_no_order_locked_says_so_and_points_the_way(monkeypatch, tmp_path):
     page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
     assert page.show_folder_menu() is None
     said = page._hint.text()                             # noqa: SLF001
-    assert "还没锁定单号" in said and "接单页" in said
+    assert "还没锁定合同号" in said and "接单页" in said
 
 
 def test_menu_offers_the_two_import_routes_and_the_folder(monkeypatch, tmp_path):
@@ -83,7 +83,7 @@ def test_import_goes_to_the_current_order_and_reruns_check(monkeypatch, tmp_path
     def fake_import(conn, paths, *, customer="", order_id=None, order_no=""):
         seen.update(paths=list(paths), customer=customer, order_id=order_id,
                     order_no=order_no)
-        return [], f"已处理 {len(paths)} 份文件，已归到单号「{order_no}」名下。", True
+        return [], f"已处理 {len(paths)} 份文件，已归到合同号「{order_no}」名下。", True
 
     monkeypatch.setattr(importer, "import_paths", fake_import)
     reran: list = []
@@ -99,7 +99,7 @@ def test_import_goes_to_the_current_order_and_reruns_check(monkeypatch, tmp_path
 def test_import_without_a_locked_order_is_refused(monkeypatch, tmp_path):
     page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
     said = page.import_paths(["D:/x/料单.xls"])
-    assert "还没锁定单号" in said
+    assert "还没锁定合同号" in said
 
 
 def test_nothing_parsed_says_so_instead_of_rerunning(monkeypatch, tmp_path):

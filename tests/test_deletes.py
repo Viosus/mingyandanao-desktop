@@ -97,7 +97,7 @@ def test_delete_order_only_unbinds():
     conn.commit()
 
     said = deletes.delete_order(conn, oid)
-    assert "已删除单号「N1」" in said and "1 条文件" in said and "1 条任务单" in said and "1 条沟通记录" in said
+    assert "已删除合同号「N1」" in said and "1 条文件" in said and "1 条任务单" in said and "1 条沟通记录" in said
     assert "1 条表单草稿" in said
     assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
     assert conn.execute("SELECT order_id FROM files WHERE id=?", (fid,)).fetchone()[0] is None

@@ -204,7 +204,7 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
     """把一个单号的数据收成文书要的形状。返回 (数据, 缺项中文列表)。"""
     order = conn.execute("SELECT * FROM orders WHERE id = ?", (int(order_id),)).fetchone()
     if order is None:
-        raise ValueError(f"没有 id 为 {order_id} 的单号。")
+        raise ValueError(f"没有 id 为 {order_id} 的合同号。")
     order = dict(order)
     missing: list[str] = []
 
@@ -267,14 +267,14 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
     if not items:
         contract_items, contract_extras, contract_totals = contract_price_items(conn, order_id)
         if contract_items:
-            missing.append("提示：这个单号名下还没有料单，产品表取自合同里的价档"
+            missing.append("提示：这个合同号名下还没有料单，产品表取自合同里的价档"
                            "（配置 / 尺寸档 / 面积 / 单价 / 金额），逐片尺寸以料单为准")
             qty_missing = area_missing = amount_missing = 0
             n_missing = sum(1 for r in contract_items if r["amount"] is None)
             if n_missing:
                 missing.append(f"合同价档里 {n_missing} 行没有金额")
         else:
-            missing.append("明细行（这个单号名下既没有料单明细，也没有合同价档）")
+            missing.append("明细行（这个合同号名下既没有料单明细，也没有合同价档）")
     if qty_missing:
         missing.append(f"{qty_missing} 行的数量")
     if area_missing:
@@ -282,7 +282,7 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
     if amount_missing:
         missing.append(f"{amount_missing} 行的金额（缺单价或面积）")
     if n_lists > 1:
-        missing.append(f"提示：这个单号名下有 {n_lists} 份料单，明细已按导入顺序合并、合计一起算；"
+        missing.append(f"提示：这个合同号名下有 {n_lists} 份料单，明细已按导入顺序合并、合计一起算；"
                        "若其中有同一份料单的不同格式，请先删掉重复的那份再导")
 
     products = []

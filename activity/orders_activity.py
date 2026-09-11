@@ -1,4 +1,4 @@
-"""接单页 = 客户工作台：一条全局检索栏，三个页签（订单 / 图纸与合同 / 沟通记录）同筛。
+"""接单页 = 客户工作台：一条全局检索栏，三个页签（订单 / 文件 / 沟通记录）同筛。
 
 历史
 ----
@@ -65,15 +65,16 @@ _COLUMNS = ("任务单号", "质量等级", "客户名称", "项目名称", "业
 #: 订单主表（2026-09-07 用户：「订单界面没有罗列出所有的订单」——此前这页只画任务单，
 #: 共库后 340 个从 ERP 镜像来的订单没有任务单，整页看着是空的；改成订单为主、任务单为详情）
 #: A 列单号、B 列单据号（2026-09-07 用户第 8 条）；单据号 = ERP 给的 S 打头号
-_ORDER_COLUMNS = ("单号", "单据号", "客户名称", "项目名称", "状态", "来源", "下单日期", "交货日期", "任务单数")
+_ORDER_COLUMNS = ("合同号", "单据号", "客户名称", "项目名称", "状态", "来源", "下单日期", "交货日期", "任务单数")
 _LOG_COLUMNS = ("时间", "谁", "动作", "对象", "内容")
 #: 「改单据类型」可选的类型码（导出产物 / 台账导出是系统自己写的，不给人改）
-_EDITABLE_DOC_KINDS = ("contract", "material_list", "task_sheet", "drawing", "quote", "unknown")
+_EDITABLE_DOC_KINDS = ("contract", "material_list", "task_sheet", "base_sheet",
+                       "drawing", "quote", "unknown")
 _STATUS_ZH = {"draft": "草稿", "confirmed": "已确认", "quoted": "已报价",
               "delivered": "已交付", "closed": "已关闭"}
 _SOURCE_ZH = {"erpf": "本系统", "lkd": "ERP 补片表", "pdteam": "班组订单"}
-_FILE_COLUMNS = ("文件名", "单据类型", "查看方式", "大小", "所属单号", "登记时间")
-_CHAT_COLUMNS = ("时间", "发送人", "类型", "内容", "附件", "单号")
+_FILE_COLUMNS = ("文件名", "单据类型", "查看方式", "大小", "所属合同号", "登记时间")
+_CHAT_COLUMNS = ("时间", "发送人", "类型", "内容", "附件", "合同号")
 
 _IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png *.jpg *.jpeg *.bmp)"
                   ";;所有文件 (*.*)")
@@ -111,13 +112,13 @@ class OrdersActivity(PageActivity):
         self._import_btn = QPushButton("导入资料")
         set_btn_role(self._import_btn, "primary")
         self._import_btn.setToolTip("从电脑上选文件，或从已链接的客户文件夹里挑；"
-                                    "检索栏里填着客户 / 单号时，导进来的资料归到它们名下")
+                                    "检索栏里填着客户 / 合同号时，导进来的资料归到它们名下")
         self._import_btn.clicked.connect(self._show_import_menu)
         head.addWidget(self._import_btn)
         self._export_btn = QPushButton("导出订单")
         set_btn_role(self._export_btn, "ghost")
         self._export_btn.setToolTip("按客户的大合同版式出这一单的订单文书（未盖章）。"
-                                    "还没有单号会先弹出建号对话框（临时号已预填，点一下就行）；"
+                                    "还没有合同号会先弹出建号对话框（临时号已预填，点一下就行）；"
                                     "明细没有价会先转到报价页；价格齐了打开合同表单填合同上的项")
         self._export_btn.clicked.connect(self.export_order)
         head.addWidget(self._export_btn)
@@ -145,7 +146,7 @@ class OrdersActivity(PageActivity):
             return w
 
         self._f_customer = field("客户", "填全名（或简称、别名）即锁定这个客户；填半截按包含匹配")
-        self._f_order_no = field("单号", "填完整单号即为当前单：导入归属、导出订单文书、归到单号都用它；填半截按包含匹配")
+        self._f_order_no = field("合同号", "填完整合同号即为当前单：导入归属、导出订单文书、归到合同号都用它；填半截按包含匹配")
         self._f_task_no = field("任务单号")
         self._f_project = field("项目名称")
         self._f_salesman = field("业务员")
@@ -155,7 +156,7 @@ class OrdersActivity(PageActivity):
         self._f_grade.currentIndexChanged.connect(self.refresh)
         self._f_date_from = field("日期从 2026-01-01",
                                   "订单按下单日期（ERP 镜像来的没填下单日期，按进入本系统的时间）；"
-                                  "任务单按制单日期；「图纸与合同」按登记时间")
+                                  "任务单按制单日期；「文件」按登记时间")
         self._f_date_to = field("到 2026-12-31")
         search = QPushButton("检索")
         set_btn_role(search, "ghost")
@@ -163,25 +164,25 @@ class OrdersActivity(PageActivity):
         clear = QPushButton("清除")
         set_btn_role(clear, "ghost")
         clear.clicked.connect(self._clear_filters)
-        self._new_order_btn = QPushButton("新建单号")
+        self._new_order_btn = QPushButton("新建合同号")
         set_btn_role(self._new_order_btn, "ghost")
-        self._new_order_btn.setToolTip("按厂里的规则出一个临时单号并填进单号框；ERP 的 JX 号只能采用，不能在这里编")
+        self._new_order_btn.setToolTip("按厂里的规则出一个临时合同号并填进合同号框；ERP 的 JX 号只能采用，不能在这里编")
         self._new_order_btn.clicked.connect(self._new_order_dialog)
         # 换单号（2026-09-06）：临时号 LS → 客户确认后 ERP 出的 JX 号，名下资料不动
-        self._rename_order_btn = QPushButton("换单号")
+        self._rename_order_btn = QPushButton("换合同号")
         set_btn_role(self._rename_order_btn, "ghost")
         self._rename_order_btn.setToolTip("把当前单的临时号换成 ERP 出的 JX 号（客户确认、ERP 录入之后）；"
-                                          "只改单号本身，名下的文件、料单、任务单、沟通记录一条都不动")
+                                          "只改合同号本身，名下的文件、料单、任务单、沟通记录一条都不动")
         self._rename_order_btn.clicked.connect(self.rename_current_order)
         # 单据号（2026-09-07 用户第 2、8 条）：ERP 给的 S 打头号，与单号并存、不覆盖
         self._doc_no_btn = QPushButton("填单据号")
         set_btn_role(self._doc_no_btn, "ghost")
-        self._doc_no_btn.setToolTip("给当前单填 ERP 给的单据号（S 打头）；单号本身不动，"
+        self._doc_no_btn.setToolTip("给当前单填 ERP 给的单据号（S 打头）；合同号本身不动，"
                                       "两个号并排显示在订单表的 A、B 两列；改动会进「更改记录」")
         self._doc_no_btn.clicked.connect(self.doc_no_dialog)
-        self._del_order_btn = QPushButton("删除单号")
+        self._del_order_btn = QPushButton("删除合同号")
         set_btn_role(self._del_order_btn, "ghost")
-        self._del_order_btn.setToolTip("只删当前单号本身；名下的文件、任务单、沟通记录都保留，只是解绑")
+        self._del_order_btn.setToolTip("只删当前合同号本身；名下的文件、任务单、沟通记录都保留，只是解绑")
         self._del_order_btn.clicked.connect(self.delete_current_order)
         # 客户资料（2026-09-05 用户第 4 条「录入客户信息」）：看 / 录 / 改联系人、电话、地址、开户行…
         self._customer_btn = QPushButton("客户资料")
@@ -255,7 +256,7 @@ class OrdersActivity(PageActivity):
         # ---- 四个页签（2026-09-07 用户第 6 条：沟通记录下线，换成 订单概况 + 更改记录） ----
         self._tabs = QTabWidget()
         self._tabs.addTab(self._build_ledger_tab(), "订单")
-        self._tabs.addTab(self._build_files_tab(), "图纸与合同")
+        self._tabs.addTab(self._build_files_tab(), "文件")
         self._tabs.addTab(self._build_summary_tab(), "订单概况")
         self._tabs.addTab(self._build_log_tab(), "更改记录")
         # 沟通记录页签只从界面上摘掉：数据、导入（import_chat_path）、若依跟进镜像、AI 查询都保留，
@@ -389,7 +390,7 @@ class OrdersActivity(PageActivity):
         # ---- 订单主表独占页签（2026-09-08 用户：「数据列表太小了，把下面任务单的操作键和操作栏删掉，
         # 只需要知道里面有没有任务单」）。任务单表与它的按钮不再挂进页面（控件仍建着：右键移动 / 删除、
         # 双击定位到页、AI 关键词定位这些既有能力与测试靠它）；有没有任务单看「任务单数」列，
-        # 任务单 PDF 本身在「图纸与合同」页签和单号云文件夹里，与其他文件待在一起。
+        # 任务单 PDF 本身在「文件」页签和单号云文件夹里，与其他文件待在一起。
         orders_box = QWidget()
         ocol = QVBoxLayout(orders_box)
         ocol.setContentsMargins(0, 0, 0, 0)
@@ -417,7 +418,7 @@ class OrdersActivity(PageActivity):
         self._order_rows: list[dict] = []
         # 点一行 = 锁定当前单；解锁走检索栏的「清除」（再点同一行不做反向切换，免得误触）
         self._orders_table.cellClicked.connect(self._on_order_row_clicked)
-        # 双击 = 锁定它并直接进「图纸与合同」（2026-09-08 用户第 1 条：双击订单没有自动跳转）
+        # 双击 = 锁定它并直接进「文件」（2026-09-08 用户第 1 条：双击订单没有自动跳转）
         self._orders_table.cellDoubleClicked.connect(self._on_order_row_activated)
         # 右键菜单（每张表都必须有，tests/test_table_menu 锁着）：删除只删单号本身，
         # 名下文件 / 任务单 / 料单 / 合同 / 沟通记录都保留（口径同「删除当前单」按钮）
@@ -433,7 +434,7 @@ class OrdersActivity(PageActivity):
         obtn = QHBoxLayout()
         self._open_order_folder_btn = QPushButton("打开订单文件夹")
         set_btn_role(self._open_order_folder_btn, "ghost")
-        self._open_order_folder_btn.setToolTip("打开选中订单（或当前单）的归档文件夹：客户/项目/单号 那一层，"
+        self._open_order_folder_btn.setToolTip("打开选中订单（或当前单）的归档文件夹：客户/项目/合同号 那一层，"
                                                "这一单的料单、图纸、合同、截图都在里面")
         self._open_order_folder_btn.clicked.connect(
             lambda: self._open_order_folder_rows(self._selected_order_rows()))
@@ -505,12 +506,12 @@ class OrdersActivity(PageActivity):
         bar.addWidget(open_btn)
         reveal = QPushButton("打开所在订单文件夹")
         set_btn_role(reveal, "ghost")
-        reveal.setToolTip("打开这份文件所属单号的归档文件夹（客户/项目/单号 那一层）；没挂单号就定位到文件本身")
+        reveal.setToolTip("打开这份文件所属合同号的归档文件夹（客户/项目/合同号 那一层）；没挂合同号就定位到文件本身")
         reveal.clicked.connect(lambda: self._reveal_file_row(self._selected_file()))
         bar.addWidget(reveal)
-        bind = QPushButton("归到单号")
+        bind = QPushButton("归到合同号")
         set_btn_role(bind, "ghost")
-        bind.setToolTip("把选中的文件挂到当前单号名下；没有当前单时弹单号清单让你挑")
+        bind.setToolTip("把选中的文件挂到当前合同号名下；没有当前单时弹合同号清单让你挑")
         bind.clicked.connect(self.bind_selected_files_to_order)
         bar.addWidget(bind)
         bar.addStretch()
@@ -581,10 +582,10 @@ class OrdersActivity(PageActivity):
         self._chat_import_btn = QPushButton("导入聊天记录")
         set_btn_role(self._chat_import_btn, "primary")
         self._chat_import_btn.setToolTip("微信电脑版导出的 txt，或表头为「时间、发送人、内容」的 CSV；"
-                                         "归到检索栏里锁定的客户（和单号）名下")
+                                         "归到检索栏里锁定的客户（和合同号）名下")
         self._chat_import_btn.clicked.connect(self._import_chat)
         bar.addWidget(self._chat_import_btn)
-        bind = QPushButton("归到单号")
+        bind = QPushButton("归到合同号")
         set_btn_role(bind, "ghost")
         bind.clicked.connect(self.bind_selected_chat_to_order)
         bar.addWidget(bind)
@@ -623,7 +624,7 @@ class OrdersActivity(PageActivity):
 
     def refresh(self) -> None:
         try:
-            from bll.store import customer_overview, db, order_filter, stores
+            from bll.store import customer_overview, db, order_filter, order_ops, stores
 
             conn = db.connect()
         except OSError as exc:
@@ -635,8 +636,13 @@ class OrdersActivity(PageActivity):
         summary_counts: dict = {}
         log_rows: list[dict] = []
         synced: list[str] = []
+        numbered: list[tuple[int, str]] = []
         try:
             self._fill_grade_choices(conn)
+            # 没有合同号的单当场补上临时号（2026-09-11 用户第 1 条）。插件（erp-assistant）
+            # 与老数据是直接写库的，走不到 stores.upsert_order 那个钩子，只能在这里兜。
+            # 补完这条查询就再也捞不到行；补了几单要如实说，别让号自己冒出来。
+            numbered = order_ops.assign_missing_order_nos(conn)
             self._fill_indexes(conn)
             filters = order_filter.resolve_filters(conn, **self._current_filters())
             self._filters = filters
@@ -645,7 +651,7 @@ class OrdersActivity(PageActivity):
             # 库里的记录始终连着。
             rows = order_filter.filter_task_sheets(conn, **filters.sheet_kwargs())
             total = order_filter.task_sheet_total(conn)
-            self._stats.setText(stores.order_stats_text(conn))
+            self._stats_base = stores.order_stats_text(conn)
             overview = customer_overview.build_overview(conn, filters=filters)
             # 订单主表（2026-09-07）：单号框**精确**锁定了当前单时，列表不按单号缩成一行
             # （否则一点某行就只剩它自己，看不到全部订单），只按客户等其他条件筛；
@@ -657,7 +663,10 @@ class OrdersActivity(PageActivity):
             sheet_counts = order_filter.task_sheet_counts(conn)
             # 本会话打开过的文件：本地改过就回传云端（用户第 3 条）；失败只提示不拦
             synced = self._resync_opened(conn)
-            # 订单概况与更改记录（用户第 6 条）
+            # 订单概况与更改记录（用户第 6 条）跟着**当前单**走——点一行就看那一单的概况，
+            # 这是 0.5.9 的手感，不能因为「点行不再筛选」把它一起丢掉。
+            # 与 `_where_text()` 的分工：那句「XX 名下还没有文件」说的是**列出来的东西**，
+            # 照检索栏说；概况与更改记录讲的是**某一单**，照当前单说。
             current = self.current_order_id()
             summary_counts = customer_overview.order_summary(conn, current) if current is not None else {}
             from bll.store import changelog
@@ -681,14 +690,37 @@ class OrdersActivity(PageActivity):
         self._fill_ledger(rows, total, filters)
         self._fill_summary(overview, order_rows, sheet_counts, summary_counts)
         self._fill_log(log_rows)
-        if synced:
-            self._hint.setText("；".join(synced))
+        said = list(synced)
+        if numbered:
+            nos = "、".join(no for _oid, no in numbered[:5])
+            more = "等" if len(numbered) > 5 else ""
+            said.append(f"有 {len(numbered)} 单原先没有合同号，已自动补上临时号（{nos}{more}）；"
+                        f"客户确认、ERP 出了 JX 号之后用「换合同号」改过来")
+        if said:
+            self._hint.setText("；".join(said))
         self._fill_files(overview)
         self._fill_chat(overview)
+        self._update_stats_text()
         self._del_order_btn.setEnabled(self.current_order_id() is not None)
         # 折叠栏跟着筛选项走：AI 跳转、点订单行、select_order() 都会**程序性**地填字段，
         # 不同步的话那些字填了却仍藏着，人看不见自己正被什么条件筛（2026-09-08）
         self._apply_filter_collapse()
+
+    def _update_stats_text(self) -> None:
+        """页眉那行：库里统计 + **当前单是谁**。
+
+        当前单常显是第 5 条（点行只选中、不筛选）的配套：不这么做，「当前单」就成了
+        只有订单表高亮一处能看出来的隐藏状态——人一切到「文件」页签，
+        「归到合同号 / 导入资料 / 导出订单」到底打在哪一单上就完全看不出来了（2026-09-11 审出）。
+        """
+        base = getattr(self, "_stats_base", "")
+        oid = self.current_order_id()
+        if oid is None:
+            self._stats.setText(base)
+            return
+        no = self._order_contract.get(oid, "") or "未提供合同号"
+        tail = "" if self.scoped_order_id() == oid else "，未按它筛选"
+        self._stats.setText(f"{base}　｜　当前单：{no}{tail}")
 
     def _fill_indexes(self, conn) -> None:
         """客户 / 单号名册与补全器（选项没变就不重建，免得打断正在输入的补全）。"""
@@ -767,11 +799,18 @@ class OrdersActivity(PageActivity):
                       counts: dict) -> None:
         """订单概况：锁定了单号看这一单；否则看当前客户 / 检索范围的汇总。缺值写「未提供」（铁律 3）。"""
         order = overview.get("order") if isinstance(overview, dict) else None
+        if order is None:
+            # `overview["order"]` 是按**检索栏**算的；点中的那一行不写进检索栏（2026-09-11
+            # 第 5 条），这里补上——否则「点订单表里的一行即可看那一单的概况」那句指引是空的
+            oid = self.current_order_id()
+            if oid is not None:
+                order = next((o for o in order_rows
+                              if o.get("id") is not None and int(o["id"]) == oid), None)
         if order:
             status = str(order.get("status") or "")
             source = str(order.get("source") or "")
             lines = [
-                f"单号：{order.get('contract_no') or '未提供'}",
+                f"合同号：{order.get('contract_no') or '未提供'}",
                 f"单据号：{order.get('doc_no') or '未提供'}",
                 f"客户：{order.get('customer') or '未提供'}",
                 f"项目：{order.get('project_name') or '未提供'}",
@@ -800,7 +839,7 @@ class OrdersActivity(PageActivity):
                 f"任务单：{(stats or {}).get('sheet_count', 0)} 张　文件：{(stats or {}).get('file_count', 0)} 份",
                 f"最近制单日期：{(stats or {}).get('last_order_date') or '未提供'}",
                 "",
-                "在检索栏填完整单号（或点订单表里的一行）即可看那一单的概况。",
+                "在检索栏填完整合同号（或点订单表里的一行）即可看那一单的概况。",
             ]
             self._summary_title.setText(f"「{name}」的概况" if name and name != "全部客户" else "当前范围的概况")
         self._summary.setText("\n".join(lines))
@@ -874,7 +913,7 @@ class OrdersActivity(PageActivity):
     def _change_doc_kind(self, rows: list[dict], kind: str = "") -> str:
         """改选中文件的单据类型（用户第 1 条）。`kind` 空则弹选择框（离屏测试直接传码）。"""
         if not rows:
-            said = "先在「图纸与合同」里选中要改类型的文件。"
+            said = "先在「文件」里选中要改类型的文件。"
             self._hint.setText(said)
             return said
         from bll.store.customer_overview import DOC_KIND_ZH
@@ -910,7 +949,7 @@ class OrdersActivity(PageActivity):
         """「填单据号」按钮：给当前单填 S 打头的单据号。返回中文结果。"""
         oid = self.current_order_id()
         if oid is None:
-            said = "在检索栏「单号」里填完整单号（或点订单表里的一行）锁定当前单，再填单据号。"
+            said = "在检索栏「合同号」里填完整合同号（或点订单表里的一行）锁定当前单，再填单据号。"
             self._hint.setText(said)
             return said
         if not self._exec_dialogs:
@@ -928,7 +967,7 @@ class OrdersActivity(PageActivity):
             conn.close()
         current = str(r["doc_no"] or "") if r is not None else ""
         text, ok = QInputDialog.getText(self, "填单据号",
-                                        f"单号「{self.current_order_no()}」的单据号（S 打头；清空即删除）：",
+                                        f"合同号「{self.current_order_no()}」的单据号（S 打头；清空即删除）：",
                                         text=current)
         if not ok:
             return ""
@@ -955,18 +994,44 @@ class OrdersActivity(PageActivity):
         self._hint.setText(said)
         return said
 
+    def _order_row_index(self, row: dict) -> int:
+        """一条订单行在表里的行号（按 id 找；找不到返回 -1）。右键菜单只拿得到行内容。"""
+        oid = (row or {}).get("id")
+        if oid is None:
+            return -1
+        for i, o in enumerate(self._order_rows):
+            if o.get("id") is not None and int(o["id"]) == int(oid):
+                return i
+        return -1
+
     def _orders_menu_extra(self, menu, rows: list[dict]) -> None:
+        # 「按这一单收窄」从单击挪到这里（2026-09-11 用户第 5 条）：单击只选中，
+        # 要改变看到的范围得明确点一下——筛选会让别的订单从眼前消失，不该是误触的结果。
+        i = self._order_row_index(rows[0]) if rows else -1
+        act = menu.addAction("只看这一单", lambda: self._filter_by_order_row(i))
+        act.setEnabled(i >= 0)
+        act.setToolTip("把这一单的合同号填进检索栏，三个页签都只看它；要看全部点「清除」")
+        customer = str((rows[0] if rows else {}).get("customer") or "").strip()
+        act = menu.addAction(f"只看客户「{customer}」" if customer else "只看这个客户",
+                             lambda: self._filter_by_order_row(i, by_customer=True))
+        act.setEnabled(i >= 0 and bool(customer))
+        if not customer:
+            act.setToolTip("这一单没有客户名")
         menu.addAction("打开订单文件夹", lambda: self._open_order_folder_rows(rows))
         menu.addAction("填单据号…", lambda: self._doc_no_for_rows(rows))
 
     def _doc_no_for_rows(self, rows: list[dict]) -> str:
-        """订单行右键「填单据号」：先把这一单锁定为当前单，再走填单据号对话框。"""
+        """订单行右键「填单据号」：先把这一单锁定为当前单，再走填单据号对话框。
+
+        锁定只记 id，**不往检索栏里写字**（2026-09-11 用户第 5 条：右键填个单据号不该
+        顺手把视野筛掉）。要收窄另有「只看这一单」。
+        """
         if not rows:
             return "先选中一单。"
-        no = str(rows[0].get("contract_no") or "").strip()
-        if no and no != self._f_order_no.text().strip():
-            self._f_order_no.setText(no)
-            self.refresh()
+        oid = rows[0].get("id")
+        if oid is not None:
+            self._picked_order_id = int(oid)
+            self._update_stats_text()   # 页眉立刻跟上：对话框上要让人看清填给哪一单
         return self.doc_no_dialog()
 
     def _selected_order_rows(self) -> list[dict]:
@@ -996,38 +1061,78 @@ class OrdersActivity(PageActivity):
         return said
 
     def _on_order_row_clicked(self, row: int, _col: int = 0) -> None:
-        """点订单行 = 锁定当前单：把单号填进检索栏并刷新（各页签随之同筛）。
+        """点订单行 = **只选中它**，不动检索栏、不重新筛选（2026-09-11 用户第 5 条）。
 
-        2026-09-08 用户第 3 条「未提供的单号没法正常更换」的根因就在这里：原先只把单号
-        文本填进检索栏，而**没有单号的那些单**（A 列显示「未提供」）填不进去，于是
-        `current_order_id()` 永远认不出它们，「换单号 / 填单据号 / 删除单号 / 导出订单」
-        一律回「先在检索栏填完整单号」——那一单等于被锁在系统外面，连给它补个号都做不到。
-        现在**点中的行本身就是当前单**（记 id），单号只是顺带填进检索栏做筛选。
+        用户原话：「在点击任意订单文件夹的任意位置的时候，只是单纯选中它而不是选中客户名称
+        进入筛选，把这个功能放进右键里」。原先点一下就往检索栏里写字（有号写合同号、
+        没号写客户名），整页三个页签跟着缩——想看一眼某一单的行，代价是把视野丢掉，
+        还得再去「清除」才能回来。现在点击只做两件事：这一行被选中、它成为**当前单**
+        （换号 / 填单据号 / 删除 / 导出订单 / 别的页面问「当前单是谁」都认它）。
+        要按它收窄视野，右键里有「只看这一单」「只看这个客户」（`_filter_by_order_row`）。
+
+        当前单记的是 id 不是文本（2026-09-08 用户第 3 条留下的口径）：没有合同号的单
+        填不进检索栏，只能靠点中的这一行认出来。2026-09-11 起新单一律自动补 LS 号，
+        但老单在补上号之前仍走这条路。
         """
         if not (0 <= row < len(self._order_rows)):
             return
+        oid = self._order_rows[row].get("id")
+        self._picked_order_id = int(oid) if oid is not None else None
+        # 仍然要刷新：订单概况 / 更改记录 跟着当前单走。筛选条件一个字都没动，
+        # 所以三个页签列出来的东西不变（列表不会在脚下缩掉）。
+        self.refresh()
+
+    def _filter_by_order_row(self, row: int, *, by_customer: bool = False) -> str:
+        """右键「只看这一单 / 只看这个客户」：把条件填进检索栏并刷新（即从前点击的行为）。
+
+        返回中文结果（也写进底栏）——筛选会让别的行消失，不说一声和「订单丢了」长得一样。
+        """
+        if not (0 <= row < len(self._order_rows)):
+            said = "先在订单表里选中一单。"
+            self._hint.setText(said)
+            return said
         picked = self._order_rows[row]
         oid = picked.get("id")
         self._picked_order_id = int(oid) if oid is not None else None
+        customer = str(picked.get("customer") or "").strip()
         no = str(picked.get("contract_no") or "").strip()
-        if no:
-            if no == self._f_order_no.text().strip():
-                return
-            self._f_order_no.setText(no)
+        if by_customer:
+            if not customer:
+                said = "这一单没有客户名，没法按客户筛选。"
+                self._hint.setText(said)
+                return said
+            self._f_order_no.clear()      # 说了只按客户看，就不能还叠着上一个合同号的筛选
+            self._f_customer.setText(customer)
+            self.refresh()
+            said = f"已只看客户「{customer}」的内容；要看全部点检索栏的「清除」。"
         else:
-            # 没有单号的单：单号框留空（填不进去），改用客户名把范围收到它名下，
-            # 「图纸与合同」那一页至少缩到这个客户，不至于还是全库
-            self._f_order_no.clear()
-            customer = str(picked.get("customer") or "").strip()
-            if customer and customer != self._f_customer.text().strip():
-                self._f_customer.setText(customer)
-        self.refresh()
+            if no:
+                self._f_order_no.setText(no)
+            else:
+                # 没有合同号的老单填不进合同号框：退而求其次按客户收窄，并如实说
+                self._f_order_no.clear()
+                if customer:
+                    self._f_customer.setText(customer)
+            self.refresh()
+            if no:
+                said = f"已只看合同号「{no}」的内容；要看全部点检索栏的「清除」。"
+            elif customer:
+                said = (f"这一单还没有合同号，填不进合同号框，已改为只看客户「{customer}」的内容；"
+                        f"要看全部点检索栏的「清除」。")
+            else:
+                said = "这一单既没有合同号也没有客户名，没法收窄视野。"
+        self._hint.setText(said)
+        return said
 
     def _on_order_row_activated(self, row: int, col: int = 0) -> None:
-        """双击订单行 = 锁定它并跳到「图纸与合同」（2026-09-08 用户第 1 条）。"""
+        """双击订单行 = 按这一单收窄并跳到「文件」页签（2026-09-08 用户第 1 条）。
+
+        单击只选中（第 5 条），双击才钻进去——「双击订单要看到对应的图纸与合同」那条需求
+        靠的就是收窄这一步，不筛的话跳过去看到的是全库的文件。
+        """
         if not (0 <= row < len(self._order_rows)):
             return
-        self._on_order_row_clicked(row, col)
+        self._filter_by_order_row(row)
         self._tabs.setCurrentIndex(1)
 
     def _fill_ledger(self, rows, total: int, filters) -> None:
@@ -1055,24 +1160,43 @@ class OrdersActivity(PageActivity):
         self._bar.clear()
 
     def _selection_text(self) -> str:
-        """检索栏当前锁定了谁：给页签内的小字用。什么都没锁定就**什么都不说**（2026-09-08）。"""
-        customer = self.current_customer()
-        no = self.current_order_no()
+        """检索栏锁定了谁、订单表里又选中了哪一单：给页签内的小字用。
+        两样都没有就**什么都不说**（2026-09-08）。
+
+        选中与筛选 2026-09-11 起是两件事（用户第 5 条），所以要分开说——不然
+        「当前单号「X」」会被当成「现在列的就是 X 名下的东西」，而表里其实是全部。
+        """
         bits = []
+        text = self._f_customer.text().strip()
+        customer = self._customer_index.get(text, "") if text else ""
         if customer:
             bits.append(f"当前客户「{customer}」")
-        if no:
-            bits.append(f"当前单号「{no}」")
-        elif self.current_order_id() is not None:
-            bits.append("当前单：这一单还没有单号")
+        scoped = self.scoped_order_id()
+        if scoped is not None:
+            bits.append(f"当前合同号「{self._order_contract.get(scoped, '') or '未提供'}」")
+        picked = self.current_order_id()
+        if picked is not None and picked != scoped:
+            no = self._order_contract.get(picked, "")
+            bits.append(f"订单表里选中了「{no or '还没有合同号的那一单'}」"
+                        f"（只是选中，没有按它筛选；要收窄请右键「只看这一单」）")
         return "，".join(bits)
 
     def _where_text(self) -> str:
-        """「谁名下」的说法：锁定了单号 / 客户就点名，否则说筛选条件，再否则说「库里」。"""
-        no = self.current_order_no()
+        """**列出来的这些东西**是谁名下的：检索栏锁了单号 / 客户就点名，否则说筛选条件，
+        再否则说「库里」。
+
+        照的是 `scoped_order_id()`（检索条件），不是 `current_order_id()`（含点中的行）
+        ——2026-09-11 起单击只选中不筛选，拿当前单说事就会出现「合同号 X 名下还没有文件」
+        配着一张列着全库文件的表，是在报假位置。
+        """
+        oid = self.scoped_order_id()
+        no = self._order_contract.get(oid, "") if oid is not None else ""
         if no:
-            return f"单号「{no}」名下"
-        customer = self.current_customer()
+            return f"合同号「{no}」名下"
+        text = self._f_customer.text().strip()
+        customer = self._customer_index.get(text, "") if text else ""
+        if not customer and oid is not None:
+            customer = self._order_customer.get(oid, "")
         if customer:
             return f"「{customer}」名下"
         active = self._filters.describe() if self._filters is not None else ""
@@ -1144,6 +1268,25 @@ class OrdersActivity(PageActivity):
 
     # ================================================================ 当前客户 / 当前单（从检索栏推）
 
+    def scoped_order_id(self) -> int | None:
+        """**检索栏**锁定的那一单（只认合同号框里的文本）。没锁定返回 None。
+
+        与 `current_order_id()` 的分工（2026-09-11 用户第 5 条之后必须分开）：
+        - 本函数回答「现在列出来的是哪一单的东西」——三个页签的内容由检索条件决定，
+          页签上那几句「XX 名下还没有文件」也必须照它说，否则就是报假位置；
+        - `current_order_id()` 回答「操作打在哪一单上」——点中的那一行也算数。
+        单击只选中、不筛选之后，这两者会不一样（选中了 A 单，列表仍是全部）。
+        """
+        no = self._f_order_no.text().strip()
+        if not no:
+            return None
+        hit = self._order_index.get(no)
+        if hit is None:
+            from bll.store.order_ops import normalize_doc_no
+
+            hit = self._order_index.get(normalize_doc_no(no))
+        return hit
+
     def current_order_id(self) -> int | None:
         """当前单：单号框文本**精确**等于某单的单号或单据号（单据号小写 s 也认）；
         单号框认不出时，退回**订单表里点中的那一行**。
@@ -1152,6 +1295,12 @@ class OrdersActivity(PageActivity):
         永远成不了当前单——填不进去那个框——于是给它换号 / 填单据号 / 删除 / 导出全都做不了。
         点中的行是用户明确指出来的一单，比文本框更硬的凭据。
         """
+        picked = getattr(self, "_picked_order_id", None)
+        if picked is not None:
+            # 点中的那一单被筛掉了就不再算数（免得看不见的单被误改）
+            for row in self._order_rows:
+                if row.get("id") is not None and int(row["id"]) == int(picked):
+                    return int(picked)
         no = self._f_order_no.text().strip()
         if no:
             hit = self._order_index.get(no)
@@ -1161,13 +1310,6 @@ class OrdersActivity(PageActivity):
                 hit = self._order_index.get(normalize_doc_no(no))
             if hit is not None:
                 return hit
-        picked = getattr(self, "_picked_order_id", None)
-        if picked is None:
-            return None
-        # 点中的那一单被筛掉了就不再算数（免得看不见的单被误改）
-        for row in self._order_rows:
-            if row.get("id") is not None and int(row["id"]) == int(picked):
-                return int(picked)
         return None
 
     def current_order_no(self) -> str:
@@ -1232,7 +1374,7 @@ class OrdersActivity(PageActivity):
             return oid, True
         candidates = list(getattr(self, "_order_picker_labels", []))
         if not candidates:
-            self._hint.setText("库里还没有单号，先点「新建单号」。")
+            self._hint.setText("库里还没有合同号，先点「新建合同号」。")
             return None, False
         if self._filters is not None and self._filters.order_ids:
             wanted = set(self._filters.order_ids)
@@ -1241,7 +1383,7 @@ class OrdersActivity(PageActivity):
         from PySide6.QtWidgets import QInputDialog
 
         labels = ["（取消归属）"] + [label for _i, label in candidates]
-        choice, ok = QInputDialog.getItem(self, "归到哪个单号", "把选中的记录归到：",
+        choice, ok = QInputDialog.getItem(self, "归到哪个合同号", "把选中的记录归到：",
                                           labels, 0, False)
         if not ok:
             return None, False
@@ -1279,7 +1421,7 @@ class OrdersActivity(PageActivity):
         from datetime import datetime
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("新建单号")
+        dlg.setWindowTitle("新建合同号")
         form = QFormLayout(dlg)
         if reason:
             why = QLabel(reason)
@@ -1296,7 +1438,7 @@ class OrdersActivity(PageActivity):
         no_edit = QLineEdit(suggested)
         no_edit.setToolTip("按 config/app.yaml 的 order_no 规则出的临时号；ERP 的 JX 号只能采用，"
                            "库里查得到才允许填")
-        form.addRow("单号", no_edit)
+        form.addRow("合同号", no_edit)
         project_edit = QLineEdit()
         project_edit.setPlaceholderText("项目名称，可空")
         form.addRow("项目", project_edit)
@@ -1314,7 +1456,7 @@ class OrdersActivity(PageActivity):
         form.addRow(buttons)
         wire_button_cursors(dlg)
         if not dlg.exec():
-            self._hint.setText("没有新建单号。")
+            self._hint.setText("没有新建合同号。")
             return False
         self.create_order_no(customer=cust_edit.text(), contract_no=no_edit.text(),
                              project_name=project_edit.text(), order_date=od_edit.text(),
@@ -1348,7 +1490,7 @@ class OrdersActivity(PageActivity):
         self._f_order_no.setText(no)
         self.refresh()
         self.notify_stage_changed()
-        said = f"已新建单号「{no}」并填进检索栏。现在导入的资料、聊天记录都会归到它名下。"
+        said = f"已新建合同号「{no}」并填进检索栏。现在导入的资料、聊天记录都会归到它名下。"
         self._hint.setText(said)
         return said
 
@@ -1356,25 +1498,25 @@ class OrdersActivity(PageActivity):
         """把当前单的号换掉（临时号 → ERP 的 JX 号）。`new_no` 为空则弹框问。返回中文结果。"""
         oid = self.current_order_id()
         if oid is None:
-            said = ("先选一单再点「换单号」：在订单表里点中那一行，或在检索栏「单号」里填完整单号。"
-                    "（没有单号的单只能靠点行选中——它填不进单号框。）")
+            said = ("先选一单再点「换合同号」：在订单表里点中那一行，或在检索栏「合同号」里填完整合同号。"
+                    "（没有合同号的单只能靠点行选中——它填不进合同号框。）")
             self._hint.setText(said)
             return said
         old = self.current_order_no()
         new_no = (new_no or "").strip()
         if not new_no:
             if not self._exec_dialogs:
-                said = "离屏模式不弹对话框；请把新单号传给 rename_current_order()。"
+                said = "离屏模式不弹对话框；请把新合同号传给 rename_current_order()。"
                 self._hint.setText(said)
                 return said
             from PySide6.QtWidgets import QInputDialog
 
             # 没有单号的单走的是「补一个号」，别把对话框写成「把单号「」换成」（铁律 3）
-            prompt = (f"把单号「{old}」换成（填 ERP 录入后拿到的 JX 号）：" if old
-                      else "这一单还没有单号，给它填一个（ERP 录入后拿到的 JX 号，或厂里的临时号）：")
-            new_no, ok = QInputDialog.getText(self, "换单号" if old else "填单号", prompt)
+            prompt = (f"把合同号「{old}」换成（填 ERP 录入后拿到的 JX 号）：" if old
+                      else "这一单还没有合同号，给它填一个（ERP 录入后拿到的 JX 号，或厂里的临时号）：")
+            new_no, ok = QInputDialog.getText(self, "换合同号" if old else "填合同号", prompt)
             if not ok or not str(new_no).strip():
-                said = "没有换单号。"
+                said = "没有换合同号。"
                 self._hint.setText(said)
                 return said
             new_no = str(new_no).strip()
@@ -1405,14 +1547,14 @@ class OrdersActivity(PageActivity):
     def delete_current_order(self) -> str:
         oid = self.current_order_id()
         if oid is None:
-            said = "先选一单再点删除：在订单表里点中那一行，或在检索栏「单号」里填完整单号。"
+            said = "先选一单再点删除：在订单表里点中那一行，或在检索栏「合同号」里填完整合同号。"
             self._hint.setText(said)
             return said
         no = self.current_order_no()
-        if not self._confirm("删除单号",
-                             f"要删除单号「{no}」吗？只删单号本身，名下的文件、任务单、"
-                             "料单、合同、沟通记录都保留，只是不再挂在这个单号下。",
-                             "删除单号"):
+        if not self._confirm("删除合同号",
+                             f"要删除合同号「{no}」吗？只删合同号本身，名下的文件、任务单、"
+                             "料单、合同、沟通记录都保留，只是不再挂在这个合同号下。",
+                             "删除合同号"):
             return ""
         from bll.store import db
         from bll.store.deletes import delete_order
@@ -1449,7 +1591,7 @@ class OrdersActivity(PageActivity):
             self._f_order_no.clear()
         self.refresh()
         self.notify_stage_changed()
-        return "；".join(s for s in saids if s) or f"已删除 {len(ids)} 个单号。"
+        return "；".join(s for s in saids if s) or f"已删除 {len(ids)} 个合同号。"
 
     # ================================================================ 检索栏
 
@@ -1688,23 +1830,23 @@ class OrdersActivity(PageActivity):
             # ERP 录一遍才有），拿它当导出的前提是把因果搞反了——订单文书正是用来换那个号的。
             # 所以这里不再拦人，直接把建号对话框端出来：客户与临时号都预填好，点一下就建，
             # 建完接着往下出单。临时号（LS）只是占位，客户确认拿到 JX 号后在这里改过来即可。
-            reason = ("这一单还没有单号。单号是这一单所有资料的连接键，"
+            reason = ("这一单还没有合同号。合同号是这一单所有资料的连接键，"
                       "先出一个临时号占位，出完的订单文书发给客户确认；"
-                      "客户确认、ERP 录入拿到 JX 号之后，回来把单号改成那个号就行。")
+                      "客户确认、ERP 录入拿到 JX 号之后，回来把合同号改成那个号就行。")
             if not self._exec_dialogs:
-                said = ("这一单还没有单号。点「新建单号」出一个临时号（或在单号框里填完整单号），"
+                said = ("这一单还没有合同号。点「新建合同号」出一个临时号（或在合同号框里填完整合同号），"
                         "再点「导出订单」。要导整张台账清单的话，点提示条上的「导出台账」。")
                 self._hint.setText(said)
-                self._bar.show_hint("还没有单号。", alt_action="导出台账", alt_signal="export_ledger")
+                self._bar.show_hint("还没有合同号。", alt_action="导出台账", alt_signal="export_ledger")
                 return said
             if not self._new_order_dialog(reason=reason):
                 said = (self._hint.text()
-                        or "没有建单号，订单文书没有导出。要导整张台账清单的话，点提示条上的「导出台账」。")
-                self._bar.show_hint("还没有单号。", alt_action="导出台账", alt_signal="export_ledger")
+                        or "没有建合同号，订单文书没有导出。要导整张台账清单的话，点提示条上的「导出台账」。")
+                self._bar.show_hint("还没有合同号。", alt_action="导出台账", alt_signal="export_ledger")
                 return said
             oid = self.current_order_id()
             if oid is None:
-                return self._hint.text() or "单号没有建成，订单文书没有导出。"
+                return self._hint.text() or "合同号没有建成，订单文书没有导出。"
         from bll.exports_order import price_status
         from bll.store import db
 
@@ -1720,14 +1862,14 @@ class OrdersActivity(PageActivity):
             conn.close()
         no = self.current_order_no()
         if status["lines"] == 0 and not status["contract_rows"]:
-            said = f"单号「{no}」名下既没有料单明细，也没有合同价档，先把料单或合同导进来再出订单。"
+            said = f"合同号「{no}」名下既没有料单明细，也没有合同价档，先把料单或合同导进来再出订单。"
             self._hint.setText(said)
             self._bar.show_hint(said, alt_action="导入资料", alt_signal="import", kind="warn")
             return said
         if status["lines"] == 0:
             # 2026-09-06 用户点出：明细在合同模板与大合同模板里本来就有——有合同就能出，
             # 不必非等料单。产品表取合同价档，逐片尺寸仍以料单为准（合同上写的就是「见料单」）。
-            said = (f"单号「{no}」名下还没有料单，产品表将取自合同里的价档"
+            said = (f"合同号「{no}」名下还没有料单，产品表将取自合同里的价档"
                     f"（{status['contract_rows']} 行），逐片尺寸以料单为准；已打开合同表单。")
             if status["contract_unpriced"]:
                 said += f" 其中 {status['contract_unpriced']} 行没有金额，文书里会空着并如实列为缺项。"
@@ -1735,12 +1877,12 @@ class OrdersActivity(PageActivity):
             self.go("form", {"form": "contract", "order_id": oid})
             return said
         if status["missing"]:
-            said = (f"单号「{no}」有 {status['missing']} 片玻璃还没有价格（料单不带价，报价也没算出来），"
+            said = (f"合同号「{no}」有 {status['missing']} 片玻璃还没有价格（料单不带价，报价也没算出来），"
                     "已转到报价页；报完价点那里的「报价完成，回去出订单」。")
             self._hint.setText(said)
             self.go("pricing", {"order_id": oid, "focus": "quote", "return_to": "orders_export"})
             return said
-        said = f"单号「{no}」的价格齐了，已打开合同表单：填好合同上的项（下单信息选填），点「生成」出文书。"
+        said = f"合同号「{no}」的价格齐了，已打开合同表单：填好合同上的项（下单信息选填），点「生成」出文书。"
         if status["quote_covers"]:
             said += f" 其中 {status['quote_covers']} 片的价格取自最新一版报价。"
         self._hint.setText(said)
@@ -1780,7 +1922,7 @@ class OrdersActivity(PageActivity):
                             alt_action="打开所在文件夹", alt_signal="reveal_export")
         return said
 
-    # ================================================================ 图纸与合同
+    # ================================================================ 文件
 
     def _file_at(self, index: int) -> dict | None:
         return self._files[index] if 0 <= index < len(self._files) else None
@@ -1789,7 +1931,7 @@ class OrdersActivity(PageActivity):
         row = self._files_table.currentRow()
         f = self._file_at(row)
         if f is None:
-            self._hint.setText("先在「图纸与合同」里选中一份文件。")
+            self._hint.setText("先在「文件」里选中一份文件。")
         return f
 
     def _selected_files(self) -> list[dict]:
@@ -1956,7 +2098,7 @@ class OrdersActivity(PageActivity):
     def bind_selected_files_to_order(self) -> str:
         rows = self._selected_files()
         if not rows:
-            said = "先在「图纸与合同」里选中要归属的文件。"
+            said = "先在「文件」里选中要归属的文件。"
             self._hint.setText(said)
             return said
         target, ok = self._pick_target_order()
@@ -1983,7 +2125,7 @@ class OrdersActivity(PageActivity):
     def delete_selected_files(self) -> str:
         rows = self._selected_files()
         if not rows:
-            said = "先在「图纸与合同」里选中要删除的文件。"
+            said = "先在「文件」里选中要删除的文件。"
             self._hint.setText(said)
             return said
         return self._delete_files([int(r["id"]) for r in rows])
@@ -2017,7 +2159,7 @@ class OrdersActivity(PageActivity):
         from PySide6.QtWidgets import QFileDialog
 
         if not self.current_customer():
-            self._hint.setText("在检索栏「客户」里填客户全名（或填一个完整单号）锁定客户后，再导聊天记录。")
+            self._hint.setText("在检索栏「客户」里填客户全名（或填一个完整合同号）锁定客户后，再导聊天记录。")
             return
         path, _flt = QFileDialog.getOpenFileName(
             self, "选择聊天记录文件", self._last_import_dir, _CHAT_FILTER)
@@ -2034,7 +2176,7 @@ class OrdersActivity(PageActivity):
 
         customer = self.current_customer()
         if not customer:
-            said = "在检索栏「客户」里填客户全名（或填一个完整单号）锁定客户后，再导聊天记录。"
+            said = "在检索栏「客户」里填客户全名（或填一个完整合同号）锁定客户后，再导聊天记录。"
             self._hint.setText(said)
             return said
         cust = self._overview.get("customer") or {}
@@ -2215,7 +2357,7 @@ class OrdersActivity(PageActivity):
         try:
             orders = links.orders_for_picker(conn)
             if not orders:
-                return ("库里还没有订单，没法归属。先点「新建单号」建一个，"
+                return ("库里还没有订单，没法归属。先点「新建合同号」建一个，"
                         "再回来移动。")
             labels = ["（取消归属）"] + [
                 f"{o['customer'] or '未提供客户'} · {o['contract_no'] or '无合同号'}"
@@ -2254,8 +2396,8 @@ class OrdersActivity(PageActivity):
                 said.append(f"已锁定客户「{hit}」" if hit
                             else f"库里没有叫「{customer}」的客户，按包含匹配检索")
             if order_no:
-                said.append(f"已锁定单号「{order_no}」" if self.current_order_id() is not None
-                            else f"库里没有单号「{order_no}」，按包含匹配检索")
+                said.append(f"已锁定合同号「{order_no}」" if self.current_order_id() is not None
+                            else f"库里没有合同号「{order_no}」，按包含匹配检索")
 
         focus = str(params.get("focus") or "").strip()
         tab_index = {"orders": 0, "files": 1, "drawings": 1,
@@ -2300,7 +2442,10 @@ class OrdersActivity(PageActivity):
                 first = self._orders_table.item(order_hits[0], 0)
                 no = first.text() if first else "未提供"
                 # 命中即锁定为当前单（概况 / 更改记录 / 文件三页签随之跟随），不只是高亮（2026-09-07 审计）
-                self._on_order_row_clicked(order_hits[0], 0)
+                # 这里要**真收窄**（不是只选中）：话术说的是「已锁定订单 X」，
+                # 模型会照着说「这一单的图纸和合同在文件页签里」——页签不跟着走就是假话。
+                # 人手点一行只选中（2026-09-11 用户第 5 条），AI 定位是另一回事。
+                self._filter_by_order_row(order_hits[0])
                 if len(order_hits) == 1:
                     said.append(f"已锁定订单「{no}」")
                 else:

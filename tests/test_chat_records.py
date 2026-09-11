@@ -77,7 +77,7 @@ def test_import_is_idempotent_and_reports_unparsed(tmp_path):
 
     oid, _no = create_order(conn, customer="山东冠鲁玻璃", contract_no="N1")
     third = chat_records.import_chat_file(conn, f, customer="冠鲁", order_id=oid)
-    assert third.added == 0 and "4 条已有记录补挂到了当前单号" in third.message
+    assert third.added == 0 and "4 条已有记录补挂到了当前合同号" in third.message
     assert chat_records.count_messages(conn, ["冠鲁"], order_id=oid) == 4
 
     # 同一份文件归给另一个客户是另一回事（群聊里两家都在）

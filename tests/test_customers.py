@@ -195,5 +195,5 @@ def test_ai_customer_tools_store_and_never_delete():
     conn.commit()
     said = tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": "N1"})
     assert "还没有料单明细" in said and "客户资料缺" in said and "open_form" in said
-    assert "没有找到单号" in tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": "zz"})
+    assert "没有找到合同号" in tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": "zz"})
     conn.close()

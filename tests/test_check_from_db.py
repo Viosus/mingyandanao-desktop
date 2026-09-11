@@ -239,8 +239,15 @@ def test_ai_tool_and_page_share_one_code_path() -> None:
     assert "from bll.check.from_db import run_check_from_db" in page_src
 
 
-def test_check_page_has_a_run_button() -> None:
-    """界面上要真的有发起核对的入口——这正是第 9 条最要命的那一层。"""
+def test_check_page_still_has_a_way_to_start_a_check() -> None:
+    """界面上要真的有发起核对的入口——这是第 9 条最要命的那一层，**没有消失**。
+
+    2026-09-11 用户拍板把「跑核对」按钮去掉，改成「文件拖进核对框就自动核对」，
+    所以入口从一个按钮变成了两条路，两条都要在：
+    - 按框核对：框里文件一变就自动跑（`run_box_check`）；
+    - 按库里那一单核对：`run_check()` 留着，补件导入之后要重跑它，AI 工具也走这条。
+    **这条用例不许退回成「有个按钮」**——否则等于把用户拍板的改动又测回去了。
+    """
     import os
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -250,8 +257,10 @@ def test_check_page_has_a_run_button() -> None:
 
     _app = QApplication.instance() or QApplication([])
     page = CheckActivity()
-    assert hasattr(page, "_run_btn") and page._run_btn.text() == "跑核对"  # noqa: SLF001
-    assert callable(page.run_check)
+    assert not hasattr(page, "_run_btn"), "「跑核对」按钮应当已经去掉了（2026-09-11 用户）"
+    assert callable(page.run_check), "按库里那一单核对这条路不能跟着按钮一起没了"
+    assert callable(page.run_box_check), "按核对框自动核对这条路没有接上"
+    assert len(page._boxes) >= 2, "开页至少摆两个核对框"       # noqa: SLF001
 
 
 def test_run_check_does_not_block_the_gui() -> None:

@@ -89,7 +89,7 @@ class ScanResult:
 
 
 _KIND_ZH = {
-    "contract": "合同", "material_list": "料单", "task_sheet": "任务单",
+    "contract": "合同", "material_list": "料单", "task_sheet": "任务单", "base_sheet": "底单",
     "drawing": "图纸", "quote": "报价", "unknown": "未分类",
 }
 

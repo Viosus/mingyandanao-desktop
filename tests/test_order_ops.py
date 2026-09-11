@@ -100,9 +100,9 @@ def test_bind_and_unbind_files_chat_task_sheets():
     tid = conn.execute("INSERT INTO task_sheets(task_no, customer) VALUES('T1','甲')").lastrowid
     conn.commit()
 
-    assert "归到单号「N1」" in order_ops.bind_files(conn, oid, [fid])
+    assert "归到合同号「N1」" in order_ops.bind_files(conn, oid, [fid])
     assert conn.execute("SELECT order_id FROM files WHERE id=?", (fid,)).fetchone()[0] == oid
-    assert "归到单号「N1」" in order_ops.bind_chat_messages(conn, oid, [mid])
+    assert "归到合同号「N1」" in order_ops.bind_chat_messages(conn, oid, [mid])
     assert conn.execute("SELECT order_id FROM chat_messages WHERE id=?", (mid,)).fetchone()[0] == oid
     said = order_ops.bind_task_sheets(conn, oid, [tid])
     assert said and conn.execute("SELECT order_id FROM task_sheets WHERE id=?", (tid,)).fetchone()[0] == oid
@@ -185,3 +185,152 @@ def test_validate_order_field():
     assert "空" in order_ops.validate_order_field("customer", "  ")
     assert "不允许" in order_ops.validate_order_field("total_amount", "1")
     assert order_ops.validate_order_field("project_name", "") == ""
+
+
+# ---------------------------------------------------------------- 自动补合同号（2026-09-11 用户第 1 条）
+
+def test_missing_order_no_is_filled_with_a_temp_ls_number():
+    """「如果没有单号，则自动添加一个 LS 单号」——插件/老数据直接写库的那些单靠这条兜底。"""
+    conn = db.connect(":memory:")
+    ids = []
+    for customer in ("甲公司", "乙公司", "丙公司"):
+        ids.append(int(conn.execute(
+            "INSERT INTO orders(contract_no, customer) VALUES('', ?)", (customer,)).lastrowid))
+    conn.commit()
+
+    filled = order_ops.assign_missing_order_nos(conn)
+    assert [oid for oid, _no in filled] == ids
+    nos = [no for _oid, no in filled]
+    assert all(no.startswith("LS") for no in nos)
+    # one-to-one：三单三个号，一个都不重
+    assert len(set(nos)) == 3
+    # 幂等：再跑一遍不补也不换
+    assert order_ops.assign_missing_order_nos(conn) == []
+    again = [str(r["contract_no"]) for r in conn.execute(
+        "SELECT contract_no FROM orders ORDER BY id")]
+    assert again == nos
+    conn.close()
+
+
+def test_assign_order_no_never_touches_an_order_that_has_one():
+    conn = db.connect(":memory:")
+    oid, no = order_ops.create_order(conn, customer="甲公司", contract_no="JX-KEEP")
+    assert order_ops.assign_order_no(conn, oid) == "JX-KEEP" == no
+    conn.close()
+
+
+def test_two_orders_can_never_share_a_contract_no():
+    """一号一单是**库层**的事：应用层查重拦不住多机并发，唯一索引才拦得住。"""
+    import sqlite3
+
+    conn = db.connect(":memory:")
+    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('LS-1','甲')")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO orders(contract_no, customer) VALUES('LS-1','乙')")
+    # 空号不受限：补号失败的单可以并存，等着下一次补
+    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('','丙')")
+    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('','丁')")
+    conn.commit()
+    conn.close()
+
+
+def test_new_order_from_a_document_gets_a_number_on_the_spot():
+    """合同上没有合同号时 upsert_order 新立的那一单，当场就有号（不再是「未提供」）。"""
+    from bll.store import stores
+
+    conn = db.connect(":memory:")
+    oid = stores.upsert_order(conn, contract_no="", customer="金昌达")
+    conn.commit()
+    no = str(conn.execute("SELECT contract_no FROM orders WHERE id = ?", (oid,)).fetchone()[0])
+    assert no.startswith("LS")
+    conn.close()
+
+
+def test_duplicate_number_never_reaches_the_user_as_a_crash():
+    """库层唯一索引撞号时必须说中文人话，不能把 IntegrityError 抛到界面上。
+
+    界面那层（activity/orders_activity.create_order_no / rename_current_order）只接
+    ValueError 与 OSError；2026-09-11 加了合同号唯一索引之后，并发撞号会抛
+    IntegrityError，不翻译的话用户看到的就是一个崩溃（铁律 6）。
+    """
+    import sqlite3
+
+    conn = db.connect(":memory:")
+    oid, _ = order_ops.create_order(conn, customer="甲", contract_no="DUP-1")
+    order_ops.create_order(conn, customer="乙", contract_no="DUP-2")
+
+    # 应用层的查重先兜住（原有行为，不变）
+    with pytest.raises(ValueError, match="已存在"):
+        order_ops.create_order(conn, customer="丙", contract_no="DUP-1")
+    with pytest.raises(ValueError, match="已经有了"):
+        order_ops.rename_order_no(conn, oid, "DUP-2")
+
+    # 查重被绕过时（模拟另一台机器抢先占号）：仍然是 ValueError + 中文，不是 IntegrityError
+    import bll.store.order_ops as mod
+
+    real_find = mod.find_order
+    try:
+        mod.find_order = lambda *a, **k: None
+        with pytest.raises(ValueError) as e1:
+            order_ops.create_order(conn, customer="丁", contract_no="DUP-1")
+        assert "只能对一单" in str(e1.value)
+        with pytest.raises(ValueError) as e2:
+            order_ops.rename_order_no(conn, oid, "DUP-2")
+        assert "只能对一单" in str(e2.value)
+    finally:
+        mod.find_order = real_find
+
+    assert not isinstance(e1.value, sqlite3.IntegrityError)
+    conn.close()
+
+
+def test_folder_lookup_never_claims_an_order_has_no_files(tmp_path, monkeypatch):
+    """有归档记录就绝不能说「还没有文件归到它名下」（铁律 3）。
+
+    2026-09-11 真机上真的发生了：补 LS 号只写号、不搬归档目录（rename_order_no 是搬的），
+    再叠加数据盘从 D 换到 E，于是算出来的目录和文件实际所在的目录两头都对不上，
+    「打开订单文件夹」对着 4 份文件的单答「还没有文件归到它名下」。
+    """
+    from bll import files_open
+    from bll.sources import importer
+
+    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    # order_folder_of 自己开连接、用完就 close，所以不能把同一个连接塞给它
+    db_path = str(tmp_path / "f.db")
+    real_connect = db.connect
+    db.connect(db_path).close()
+    monkeypatch.setattr(db, "connect", lambda p=None: real_connect(db_path))
+    conn = real_connect(db_path)
+    oid, no = order_ops.create_order(conn, customer="甲公司", project_name="一期",
+                                     contract_no="LS-F1")
+
+    # ① 真的没有文件：照旧说「还没建」
+    folder, why = files_open.order_folder_of({"order_id": oid})
+    assert folder == "" and "还没有文件归到它名下" in why
+
+    # ② 有文件、但归档目录在别处且**盘上还在**：退回那个目录并说明
+    other = tmp_path / "archive" / "甲公司" / "一期" / "未分类"
+    other.mkdir(parents=True)
+    (other / "料单.xlsx").write_bytes(b"x")
+    conn.execute("INSERT INTO files(order_id, archive_path, kind) VALUES(?,?,'material_xls')",
+                 (oid, str(other / "料单.xlsx")))
+    conn.commit()
+    folder, why = files_open.order_folder_of({"order_id": oid})
+    assert folder == str(other) and "不一致" in why
+
+    # ③ 有文件、但那个目录在这台机器上没了（换过数据盘）：如实报，**不许说没有文件**
+    (other / "料单.xlsx").unlink()
+    other.rmdir()
+    folder, why = files_open.order_folder_of({"order_id": oid})
+    assert folder == ""
+    assert "1 份文件登记在案" in why and "找不到" in why
+    assert "还没有文件归到它名下" not in why
+
+    # ④ 算出来的目录有了、但还有文件留在别处：两边都要说
+    want = tmp_path / "archive" / "甲公司" / "一期" / no
+    want.mkdir(parents=True)
+    other.mkdir(parents=True)
+    (other / "料单.xlsx").write_bytes(b"x")
+    folder, why = files_open.order_folder_of({"order_id": oid})
+    assert folder == str(want) and "还有文件在别的目录" in why
+    conn.close()

@@ -69,7 +69,7 @@ contract:
           kind: text
           advise: true
           source: order.contract_no
-          hint: 就是单号。ERP 出的 JX 号直接用；临时号（LS 开头）也可以，客户确认后再换。
+          hint: 就是接单页那个合同号。ERP 出的 JX 号直接用；临时号（LS 开头）也可以，客户确认后再换。
         - key: sign_date
           label: 签订日期
           kind: date

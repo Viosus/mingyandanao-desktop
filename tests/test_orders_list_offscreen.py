@@ -3,8 +3,8 @@
 背景：共库后 RDS 里 347 个订单有 340 个来自 ERP 镜像、一张任务单都没有；此前订单页签只画任务单，
 整页空着、底栏却写「订单 347 个」。锁五件事：
 1. 订单主表列全所有订单，包括没有任务单的；「任务单数」列如实；
-2. 点一行 = 锁定当前单，且列表**不**缩成那一单（还能看到全部）；
-3. 半截单号按包含匹配筛订单列表，且不算锁定；
+2. 点一行 = 只选中它（2026-09-11 用户第 5 条：不再进入筛选；收窄改走右键）；
+3. 半截合同号按包含匹配筛订单列表，且不算锁定；
 4. 有订单没任务单时不再说「库里还没有单据」；
 5. 空库仍是「库里还没有订单」。
 """
@@ -90,19 +90,94 @@ def test_lists_every_order_even_without_task_sheets(monkeypatch, tmp_path) -> No
     assert "任务单 2 张" in page._sheets_note.text()  # noqa: SLF001
 
 
-def test_click_row_locks_current_order_without_collapsing_list(monkeypatch, tmp_path) -> None:
+def test_click_row_only_selects_it_and_changes_no_filter(monkeypatch, tmp_path) -> None:
+    """2026-09-11 用户第 5 条：点一行**只是选中它**，不往检索栏写字、不改变看到的范围。"""
     page = _page(monkeypatch, tmp_path)
     t = page._orders_table  # noqa: SLF001
     row = _col_texts(t, _NO_COL).index("JX260801002")
     page._on_order_row_clicked(row, 0)  # noqa: SLF001
+    # 选中的这一单就是「当前单」（换号 / 填单据号 / 导出订单打在它身上）
     assert page.current_order_no() == "JX260801002"
-    # 列表没有缩成一行，且当前单那一行被选中
     assert t.rowCount() == 3
     selected = t.selectionModel().selectedRows()
     assert len(selected) == 1
     assert t.item(selected[0].row(), _NO_COL).text() == "JX260801002"
-    # 任务单表随当前单同筛：那一单没有任务单
-    assert page._table.rowCount() == 0  # noqa: SLF001
+    # 检索栏一个字都没被写进去，三个页签的范围原样
+    assert page._f_order_no.text() == ""    # noqa: SLF001
+    assert page._f_customer.text() == ""    # noqa: SLF001
+    assert page.scoped_order_id() is None
+    assert page._table.rowCount() == 2      # noqa: SLF001 - 任务单表没被缩掉
+    assert "只是选中" in page._ledger_note.text()   # noqa: SLF001 - 别让人以为已经筛过了
+    assert "名下" not in page._files_note.text()    # noqa: SLF001 - 范围照检索条件说，不照选中说
+
+
+def test_current_order_is_always_visible_in_the_header(monkeypatch, tmp_path) -> None:
+    """点行只选中之后，「当前单」必须常显在页眉——否则切到「文件」页签就成了隐藏状态，
+    而「归到合同号 / 导入资料 / 导出订单」正是打在它身上（2026-09-11 审出的 high）。"""
+    page = _page(monkeypatch, tmp_path)
+    assert "当前单" not in page._stats.text()          # noqa: SLF001 - 没选就不说
+    row = _col_texts(page._orders_table, _NO_COL).index("JX260801002")  # noqa: SLF001
+    page._on_order_row_clicked(row, 0)                 # noqa: SLF001
+    head = page._stats.text()                          # noqa: SLF001
+    assert "当前单：JX260801002" in head
+    assert "未按它筛选" in head                         # 如实说清：选中了，但列表没缩
+    # 概况也跟着这一单走（0.5.9 的手感：点一行就看那一单的概况）
+    assert "JX260801002" in page._summary.text()       # noqa: SLF001
+
+
+def test_picked_row_wins_over_a_locked_search_box(monkeypatch, tmp_path) -> None:
+    """检索栏锁着 A 单时，点 B 行必须选得中 B——否则点了没反应、高亮还跳回 A。"""
+    page = _page(monkeypatch, tmp_path)
+    page._f_order_no.setText("JX260801001")            # noqa: SLF001 - 先锁 A
+    page.refresh()
+    assert page.current_order_no() == "JX260801001"
+    row = _col_texts(page._orders_table, _NO_COL).index("JX260801002")  # noqa: SLF001
+    page._on_order_row_clicked(row, 0)                 # noqa: SLF001
+    assert page.current_order_no() == "JX260801002", "点中的行比检索栏文本更硬"
+    sel = page._orders_table.selectionModel().selectedRows()  # noqa: SLF001
+    assert page._orders_table.item(sel[0].row(), _NO_COL).text() == "JX260801002"  # noqa: SLF001
+
+
+def test_only_this_customer_clears_the_order_no_box(monkeypatch, tmp_path) -> None:
+    """「只看这个客户」说了只按客户看，就不能还叠着上一个合同号的筛选。"""
+    page = _page(monkeypatch, tmp_path)
+    page._f_order_no.setText("JX260801001")            # noqa: SLF001
+    page.refresh()
+    row = _col_texts(page._orders_table, _NO_COL).index("LS260907001")  # noqa: SLF001
+    page._filter_by_order_row(row, by_customer=True)   # noqa: SLF001
+    assert page._f_order_no.text() == ""               # noqa: SLF001
+    assert page._f_customer.text() == "山东冠鲁玻璃"    # noqa: SLF001
+
+
+def test_filter_by_this_order_is_the_right_click_action(monkeypatch, tmp_path) -> None:
+    """从前点击干的事（按这一单收窄）搬到了右键：「只看这一单」「只看这个客户」。"""
+    page = _page(monkeypatch, tmp_path)
+    t = page._orders_table  # noqa: SLF001
+    row = _col_texts(t, _NO_COL).index("JX260801002")
+    said = page._filter_by_order_row(row)   # noqa: SLF001
+    assert "JX260801002" in said
+    assert page._f_order_no.text() == "JX260801002"   # noqa: SLF001
+    assert page.scoped_order_id() is not None
+    assert page._table.rowCount() == 0                # noqa: SLF001 - 那一单没有任务单
+    assert page._orders_table.rowCount() == 3         # noqa: SLF001 - 订单列表仍看得到全部
+
+    page._clear_filters()                             # noqa: SLF001
+    row = _col_texts(t, _NO_COL).index("JX260801001")
+    said = page._filter_by_order_row(row, by_customer=True)   # noqa: SLF001
+    assert "山东冠鲁玻璃" in said
+    assert page._f_customer.text() == "山东冠鲁玻璃"   # noqa: SLF001
+    assert sorted(_col_texts(page._orders_table, _NO_COL)) == ["JX260801001", "LS260907001"]  # noqa: SLF001
+
+
+def test_right_click_menu_carries_the_two_filter_actions(monkeypatch, tmp_path) -> None:
+    from PySide6.QtWidgets import QMenu
+
+    page = _page(monkeypatch, tmp_path)
+    menu = QMenu()
+    page._orders_menu_extra(menu, [page._order_rows[0]])   # noqa: SLF001
+    texts = [a.text() for a in menu.actions()]
+    assert "只看这一单" in texts
+    assert any(t.startswith("只看客户") for t in texts)
 
 
 def test_partial_order_no_filters_list_but_does_not_lock(monkeypatch, tmp_path) -> None:

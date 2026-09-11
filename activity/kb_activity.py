@@ -118,7 +118,7 @@ class KbActivity(PageActivity):
             self._action_page.addItem(f"{PAGE_TITLES[key]}页", key)
         action_row.addWidget(self._action_page)
         self._action_keyword = QLineEdit()
-        self._action_keyword.setPlaceholderText("定位关键词（可留空），如客户名或单号")
+        self._action_keyword.setPlaceholderText("定位关键词（可留空），如客户名或合同号")
         action_row.addWidget(self._action_keyword, stretch=1)
         ev.addLayout(action_row)
         btn_row = QHBoxLayout()

@@ -609,6 +609,10 @@ _INDEXES = (
     # 空串按 NULL 放行多个；函数唯一索引 SQLite 与 MySQL 8.0.13+ 都认（form_drafts 的 COALESCE 已走通这条路）。
     # 不能用部分索引 WHERE（dbapi 翻译时会去掉 UNIQUE），也不能改原名（IF NOT EXISTS 不升级已有索引）。
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_docno_uniq ON orders(NULLIF(doc_no, ''))",
+    # 合同号也**库层唯一**（2026-09-11 用户第 1 条「此号必须 one-to-one」）：没有号的单
+    # 现在一律自动补 LS 临时号（order_ops.assign_order_no），多机同时补号必须撞得出来，
+    # 应用层的「出号前先查一遍」拦不住并发。空串按 NULL 放行多个（补号失败的单还留着空）。
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_contract_uniq ON orders(NULLIF(contract_no, ''))",
 )
 
 # 建表之后要补的列：{表名: {列名: 列定义}}。
@@ -623,7 +627,7 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "review_status": "TEXT NOT NULL DEFAULT ''",          # 识别件的人工复核状态
         # 2026-09-04 客户工作台：接单页选着某客户导入的文件挂到该客户名下
         # （图纸/扫描件只登记档案、没有订单可挂时，靠这一列才能在客户的
-        # 「图纸与合同」页签里找到它）。口径同 orders.customer，存客户名文本。
+        # 「文件」页签里找到它）。口径同 orders.customer，存客户名文本。
         "customer": "TEXT NOT NULL DEFAULT ''",
         # 2026-09-06 所有文件上云：这份文件在 OSS 里的对象键（内容寻址，见 bll/store/oss.blob_key）。
         # 空 = 还没上云（云存储没配 / 上传失败留待重试）。下载走 bll/store/blobs.ensure_local。
@@ -892,12 +896,20 @@ def connect(db_path: str | Path | None = None):
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     """建表 + 补列 + 建索引（全幂等，每次 connect 都跑）。"""
+    import sys
+
     for name, ddl in _TABLES.items():
         conn.execute(ddl.format(name=name))
     added = _ensure_columns(conn)
     for idx in _INDEXES:
-        conn.execute(idx)
+        try:
+            conn.execute(idx)
+        except sqlite3.IntegrityError as exc:
+            # 唯一索引撞上老库里**已有的**重复数据。索引没建成只是少了一道兜底，
+            # 让整个库打不开却会把人挡在系统外面——两害相权，如实记一行、接着跑
+            # （2026-09-11 加合同号唯一索引时补的；重复数据要人工清，程序不替人删）。
+            print(f"[db] 索引没建成（库里已有重复数据，需人工清理）：{idx} —— {exc}",
+                  file=sys.stderr, flush=True)
     conn.commit()
     if added:
-        import sys
         print(f"[db] 已为老库补列：{'、'.join(added)}", file=sys.stderr, flush=True)

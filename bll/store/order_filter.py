@@ -168,7 +168,7 @@ def describe_filters(**filters) -> str:
         bits.append(f"客户「{_clean(names[0])}」")       # 第一个是用户选中的那个名字
     order_no = _clean(filters.get("order_no", ""))
     if order_no:
-        bits.append(f"单号「{order_no}」")
+        bits.append(f"合同号「{order_no}」")
     for key, zh in _FILTER_ZH:
         v = _clean(filters.get(key, ""))
         if v:

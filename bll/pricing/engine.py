@@ -837,7 +837,7 @@ def seed_book_from_material_list(conn: sqlite3.Connection, order_id: int, *,
     book_name = name or f"{customer or '通用'}·料单价 {order['contract_no'] or ''}".strip("· ")
     cur = conn.execute(
         "INSERT INTO price_books(name, customer_id, enabled, note) VALUES(?,?,1,?)",
-        (book_name, customer_id, f"从订单 {order['contract_no'] or '（无单号）'} 的带价料单导入"))
+        (book_name, customer_id, f"从订单 {order['contract_no'] or '（无合同号）'} 的带价料单导入"))
     book_id = int(cur.lastrowid)
     for config, price in seen:
         conn.execute(

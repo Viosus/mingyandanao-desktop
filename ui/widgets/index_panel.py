@@ -68,7 +68,7 @@ class IndexPanel(QFrame):
         # 搜索栏（用户反馈 v0.4 第 2 条）。纯前端过滤不重查库——
         # 树本来就是全量建好的，77 个客户扫一遍毫秒级。
         self._search = QLineEdit()
-        self._search.setPlaceholderText("搜客户或单号…")
+        self._search.setPlaceholderText("搜客户或合同号…")
         self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._apply_filter)
         self._col.addWidget(self._search)

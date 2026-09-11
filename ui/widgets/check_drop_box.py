@@ -1,0 +1,196 @@
+"""核对框：一个能拖文件进来、也能点开选文件的框（2026-09-11 用户改核对页逻辑）。
+
+用户原话：「去掉跑核对按键，把文件拖进核对框1、核对框2进行自动核对，点击核对框可以
+打开当前订单文件夹或者选择一个订单文件夹，以选择其中文件」。
+
+本组件只管三件事，业务一件不碰（铁律 9）：
+1. 收文件——拖进来的、页面塞进来的，文件夹在 `bll.check.from_files.expand_paths`
+   里摊平成文件清单（口径与客户资料源扫描同一份）；
+2. 报状态——框里装着什么、每份文件读出了什么或**为什么没读**，逐行如实列出；
+3. 发信号——`changed`（框里的文件变了，页面据此自动重跑核对）、`clicked`
+   （人点了这个框，页面据此弹「从哪儿选文件」的菜单）。
+
+纯文字，无图标无 emoji（铁律 5）。拖放高亮靠 `dragOver` 属性 + qss，不画图形。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QFrame,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from bll.widgets.theme import T
+from ui.styles.loader import mark_card, refresh_style
+
+_EMPTY_HINT = ("把料单、合同、任务单、图纸拖到这里\n"
+               "或者点一下这个框，从订单文件夹里选")
+
+
+class CheckDropBox(QFrame):
+    """一个核对框。"""
+
+    #: 框里的文件变了（拖进来、选进来、清空）——页面收到就重跑核对
+    changed = Signal()
+    #: 人点了这个框——页面收到就弹「从哪儿选文件」的菜单
+    clicked = Signal()
+
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("checkDropBox")
+        mark_card(self)
+        self.setAcceptDrops(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumWidth(T.px(260))
+        self._paths: list[str] = []
+
+        col = QVBoxLayout(self)
+        col.setContentsMargins(T.px(12), T.px(10), T.px(12), T.px(10))
+        col.setSpacing(T.px(4))
+
+        self._title = QLabel(title)
+        self._title.setObjectName("checkDropTitle")
+        col.addWidget(self._title)
+
+        self._state = QLabel("空的")
+        self._state.setObjectName("checkDropState")
+        self._state.setWordWrap(True)
+        col.addWidget(self._state)
+
+        self._hint = QLabel(_EMPTY_HINT)
+        self._hint.setObjectName("checkDropHint")
+        self._hint.setWordWrap(True)
+        col.addWidget(self._hint)
+
+        self._list = QListWidget()
+        self._list.setObjectName("checkDropList")
+        self._list.setWordWrap(True)
+        self._list.setFrameShape(QFrame.Shape.NoFrame)
+        self._list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        # 竖向 Ignored：文件多了让**列表自己滚**，别把框顶高、顶到被外面那条裁掉
+        # （2026-09-11 截图实见：第 3 份文件的「为什么没读」正好被裁在半句上，
+        #  而「为什么没读」恰恰是这一栏最要紧的一句）
+        self._list.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                 QSizePolicy.Policy.Ignored)
+        # 列表自己不收拖放（dragDropMode 默认 NoDragDrop）——Qt 会把拖放事件交给父级，
+        # 也就是本框；点击则靠 viewport 的事件过滤器转成 clicked。
+        self._list.viewport().installEventFilter(self)
+        self._list.hide()
+        col.addWidget(self._list, stretch=1)
+
+        self._set_drag_over(False)
+
+    # ------------------------------------------------------------ 对外
+
+    def paths(self) -> list[str]:
+        return list(self._paths)
+
+    def add_paths(self, paths) -> tuple[int, str]:
+        """把这些路径加进框里。返回 (新增了几份, 中文说明)。文件夹会摊平成里面的单据。"""
+        from bll.check.from_files import expand_paths
+
+        files, note = expand_paths(paths)
+        known = {p.lower() for p in self._paths}
+        added: list[str] = []
+        for p in files:
+            if p.lower() in known:
+                continue                  # 同一份文件拖两次只算一次
+            known.add(p.lower())
+            added.append(p)
+        if not added:
+            said = "这些文件框里已经有了。" if files else (note or "没有可以核对的文件。")
+            return 0, said
+        self._paths.extend(added)
+        self._show_pending()
+        self.changed.emit()
+        said = f"「{self._title.text()}」收进 {len(added)} 份文件。"
+        return len(added), (f"{said}{note}" if note else said)
+
+    def clear_files(self) -> None:
+        if not self._paths:
+            return
+        self._paths = []
+        self._list.clear()
+        self._list.hide()
+        self._hint.show()
+        self._state.setText("空的")
+        self.changed.emit()
+
+    def set_title(self, text: str) -> None:
+        self._title.setText(text)
+
+    def title(self) -> str:
+        return self._title.text()
+
+    def show_reading(self) -> None:
+        """正在读这一框的文件（读一份 380 页的任务单要几秒，别让框看着像没反应）。"""
+        if self._paths:
+            self._state.setText(f"{len(self._paths)} 份文件，正在读…")
+
+    def set_result(self, state_text: str, entries: list[tuple[str, str]]) -> None:
+        """读完之后的样子。`entries` 是 (文件名, 读出了什么/为什么没读)。"""
+        self._state.setText(state_text or "空的")
+        self._list.clear()
+        for name, note in entries:
+            item = QListWidgetItem(f"{name}\n{note}" if note else name)
+            item.setToolTip(note or name)
+            self._list.addItem(item)
+        self._list.setVisible(bool(entries))
+        self._hint.setVisible(not entries)
+
+    # ------------------------------------------------------------ 交互
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        """点在文件清单上也算点这个框。"""
+        if (obj is self._list.viewport()
+                and event.type() == QEvent.Type.MouseButtonRelease):
+            self.clicked.emit()
+            return True
+        return super().eventFilter(obj, event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+            self._set_drag_over(True)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802
+        self._set_drag_over(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        self._set_drag_over(False)
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+        if not paths:
+            return
+        event.acceptProposedAction()
+        self.add_paths(paths)
+
+    # ------------------------------------------------------------ 内部
+
+    def _set_drag_over(self, on: bool) -> None:
+        self.setProperty("dragOver", "true" if on else "false")
+        refresh_style(self)
+
+    def _show_pending(self) -> None:
+        """还没读之前先把文件名摆出来——拖完一片空白，人会以为没收到。"""
+        self.set_result(f"{len(self._paths)} 份文件，正在读…",
+                        [(Path(p).name, "") for p in self._paths])

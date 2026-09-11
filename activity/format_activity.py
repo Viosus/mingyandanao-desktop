@@ -203,7 +203,7 @@ class FormatActivity(PageActivity):
     def _sync_context(self) -> None:
         ctx = self.order_context()
         if ctx.get("order_id") is None:
-            self._ctx_label.setText("当前单：没有锁定——到接单页检索栏填上单号（或单据号），"
+            self._ctx_label.setText("当前单：没有锁定——到接单页检索栏填上合同号（或单据号），"
                                     "识别出的料单才知道归哪一单。")
             return
         bits = [ctx.get("customer") or "客户未提供", ctx.get("project") or "未命名项目",
@@ -244,12 +244,12 @@ class FormatActivity(PageActivity):
         ctx = self.order_context()
         hint = self._hint if which == "scan" else self._h_hint
         if ctx.get("order_id") is None:
-            hint.setText("还没有锁定单号：先到接单页检索栏填上单号，这里才知道该看哪个文件夹。")
+            hint.setText("还没有锁定合同号：先到接单页检索栏填上合同号，这里才知道该看哪个文件夹。")
             return
         rows = self._order_files(which)
         if not rows:
             what = "图片或扫描件 PDF 料单" if which == "scan" else "DXF / DWG 图纸"
-            hint.setText(f"单号「{ctx.get('order_no') or ''}」的文件夹里还没有{what}。"
+            hint.setText(f"合同号「{ctx.get('order_no') or ''}」的文件夹里还没有{what}。"
                          "先在接单页把文件拖进去（或点「导入资料」）。")
             return
         from bll.files_open import best_path
@@ -257,7 +257,7 @@ class FormatActivity(PageActivity):
         dlg = QDialog(self)
         dlg.setWindowTitle("从本单文件里选")
         v = QVBoxLayout(dlg)
-        v.addWidget(QLabel(f"单号「{ctx.get('order_no') or ''}」名下的文件（选一份）："))
+        v.addWidget(QLabel(f"合同号「{ctx.get('order_no') or ''}」名下的文件（选一份）："))
         lst = QListWidget()
         for r in rows:
             lst.addItem(f"{r.get('doc_kind') or r.get('kind') or ''}　{r['name']}")
@@ -351,7 +351,7 @@ class FormatActivity(PageActivity):
         # 主出口：存为本单料单（落单号文件夹 + 入库 + 上云）；四条导出是副出口
         self._save_btn = QPushButton("存为本单料单")
         set_btn_role(self._save_btn, "primary")
-        self._save_btn.setToolTip("勾选的行写成料单 Excel 放进单号文件夹、入库成这一单的料单并上云，"
+        self._save_btn.setToolTip("勾选的行写成料单 Excel 放进合同号文件夹、入库成这一单的料单并上云，"
                                   "核对页接着跑。有问题的行核对完才能勾")
         self._save_btn.setEnabled(False)
         self._save_btn.clicked.connect(self._save_to_order)
@@ -571,8 +571,8 @@ class FormatActivity(PageActivity):
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            said = ("还没有锁定单号：先到接单页检索栏填上单号（或单据号），再回来点「存为本单料单」。"
-                    "料单必须有归属，这里不会替你编一个单号。")
+            said = ("还没有锁定合同号：先到接单页检索栏填上合同号（或单据号），再回来点「存为本单料单」。"
+                    "料单必须有归属，这里不会替你编一个合同号。")
             self._hint.setText(said)
             return said
         try:

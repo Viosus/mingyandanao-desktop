@@ -135,7 +135,7 @@ def test_new_store_tools_are_write_tools_and_work(monkeypatch, tmp_path):
 
     conn = db.connect(":memory:")
     said = tools.TOOLS["create_order"].handler(conn, {"customer": "甲", "project_name": "P"})
-    assert "已新建单号" in said
+    assert "已新建合同号" in said
     no = conn.execute("SELECT contract_no FROM orders").fetchone()[0]
     assert no in said
     assert "客户名" in tools.TOOLS["create_order"].handler(conn, {"customer": ""})
@@ -144,9 +144,9 @@ def test_new_store_tools_are_write_tools_and_work(monkeypatch, tmp_path):
     fid = conn.execute("INSERT INTO files(sha256, src_path) VALUES('x','a.dwg')").lastrowid
     conn.commit()
     said = tools.TOOLS["assign_to_order"].handler(conn, {"order_no": no, "kind": "file", "ids": [fid]})
-    assert f"归到单号「{no}」" in said
+    assert f"归到合同号「{no}」" in said
     assert conn.execute("SELECT order_id FROM files WHERE id=?", (fid,)).fetchone()[0] is not None
-    assert "没有找到单号" in tools.TOOLS["assign_to_order"].handler(
+    assert "没有找到合同号" in tools.TOOLS["assign_to_order"].handler(
         conn, {"order_no": "没有", "kind": "file", "ids": [fid]})
     assert "kind" in tools.TOOLS["assign_to_order"].handler(conn, {"order_no": no, "kind": "x", "ids": [1]})
     assert "ids" in tools.TOOLS["assign_to_order"].handler(conn, {"order_no": no, "kind": "file", "ids": "1"})
@@ -160,7 +160,7 @@ def test_new_store_tools_are_write_tools_and_work(monkeypatch, tmp_path):
     monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
     said = tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": no})
     assert "还没有料单明细" in said            # 没明细 → 如实说
-    assert "没有找到单号" in tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": "zzz"})
+    assert "没有找到合同号" in tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": "zzz"})
     assert not list((tmp_path / "exports").glob("*")) if (tmp_path / "exports").exists() else True
     conn.close()
 

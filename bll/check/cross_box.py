@@ -1,0 +1,505 @@
+"""框与框之间的逐项比对：同一批玻璃在两份单据里对不对得上（2026-09-11）。
+
+为什么现有十一条规则不够
+------------------------
+`bll/check/rules.py` 的规则是**按角色**对的：合同对料单、任务单对料单。
+可用户拖进核对框的那两份东西，角色常常是一样的——客户发来的料单 × 厂里重打的料单、
+旧版合同 × 改过的新版、微信发来的明细 × ERP 导出的明细。这种「A 对 B」按角色一条都
+匹配不上，全靠这个模块。
+
+口径
+----
+1. **对的是逐片明细，键是玻璃编号**（=任务单「楼层编号」，归一口径复用
+   `rules.norm_glass_no`，剥掉「·1孔」这类修饰后缀）。两边都有的编号比尺寸、比数量；
+   只有一边有的如实报「这边有、那边没有」。
+2. **原值回显**，一个数都不换算、不四舍五入；差多少让人自己看（铁律 3）。
+3. **容差、开关、上限全在 `config/check_rules.yaml`**（铁律 4），缺参数就产出
+   info 级「参数未配置」并跳过该项，**不猜默认值**——判据同 rules.py。
+4. **刷屏要有闸门**。真实任务单一份 380 页，编号对不上时能刷出上千条；
+   每条规则按 `max_report` 截断，并**如实说还剩多少条没列**，绝不静默截断。
+5. 框里有文件却一份都读不出来（全是扫描件/图片）时，如实说这一框没参与比对——
+   不说的话，用户会把「没发现问题」当成「对上了」。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from bll.check.rules import drawing_refs_in, norm_glass_no
+from schemas.order import CheckFinding
+
+#: 本模块的规则 id（与 rules.RULES 分开注册：那些按角色对，这些按框对）
+RULE_IDS = ("box-piece-diff", "box-config-diff", "box-total-diff",
+            "box-drawing-diff", "box-head-diff")
+
+_EPS = 1e-9
+
+
+# ---------------------------------------------------------------- 归一后的明细
+
+@dataclass
+class Piece:
+    """一个框里读出来的一条逐片明细（料单行 / 任务单行 / 合同里的逐片行）。"""
+
+    glass_no: str = ""
+    width_mm: float | None = None
+    height_mm: float | None = None
+    qty: int | None = None
+    area_m2: float | None = None          # 行总面积（原值优先，算不出就留空）
+    config: str = ""
+    where: str = ""
+
+
+@dataclass
+class BoxIndex:
+    """一个框的比对索引。"""
+
+    label: str = ""
+    pieces: dict[str, list[Piece]] = field(default_factory=dict)
+    drawing_nos: dict[str, str] = field(default_factory=dict)   # 图号 → 出处
+    heads: dict[str, list[str]] = field(default_factory=dict)   # 抬头字段 → 值们
+
+    def qty_of(self, no: str) -> int | None:
+        """这个编号在本框里合计多少片。一行都没写数量时返回 None（≠ 0 片）。"""
+        vals = [p.qty for p in self.pieces.get(no, []) if p.qty is not None]
+        return sum(vals) if vals else None
+
+    def sizes_of(self, no: str) -> list[tuple[float, float]]:
+        return sorted({(p.width_mm, p.height_mm) for p in self.pieces.get(no, [])
+                       if p.width_mm is not None and p.height_mm is not None})
+
+    def configs_of(self, no: str) -> list[str]:
+        return sorted({_norm_text(p.config) for p in self.pieces.get(no, [])
+                       if _norm_text(p.config)})
+
+    def where_of(self, no: str) -> str:
+        rows = self.pieces.get(no) or []
+        return rows[0].where if rows else self.label
+
+    def total_qty(self) -> int | None:
+        vals = [p.qty for rows in self.pieces.values() for p in rows if p.qty is not None]
+        return sum(vals) if vals else None
+
+    def total_area(self) -> float | None:
+        vals = [p.area_m2 for rows in self.pieces.values() for p in rows
+                if p.area_m2 is not None]
+        return sum(vals) if vals else None
+
+
+def index_box(box) -> BoxIndex:
+    """把一个 `from_files.Box` 收成比对索引。**只归一，不补值**。"""
+    idx = BoxIndex(label=box.label or "核对框")
+
+    for ml in box.material_lists:
+        src = Path(str(ml.source_file or "")).name or ml.project_name or "料单"
+        _add_head(idx, "项目", ml.project_name)
+        for sheet in ml.sheets:
+            _add_head(idx, "项目", sheet.project_name)
+            for ln in sheet.lines:
+                no = norm_glass_no(ln.glass_no)
+                if not no:
+                    continue
+                area = ln.total_area_m2
+                if area is None and ln.piece_area_m2 is not None and ln.qty is not None:
+                    area = ln.piece_area_m2 * ln.qty
+                _add_piece(idx, Piece(
+                    glass_no=no, width_mm=ln.width_mm, height_mm=ln.height_mm,
+                    qty=ln.qty, area_m2=area, config=ln.product_config,
+                    where=f"{idx.label} / 料单「{src}」/{sheet.sheet_name}/玻璃编号 {no}"))
+                for v in (ln.drawing_no, ln.frame_drawing_no):
+                    _add_drawing_no(idx, v, f"料单「{src}」玻璃编号 {no}")
+
+    for ts in box.task_sheets:
+        src = ts.task_no or Path(str(ts.source_file or "")).name or "任务单"
+        _add_head(idx, "客户", ts.customer)
+        _add_head(idx, "项目", ts.project_name)
+        for ln in ts.lines:
+            no = norm_glass_no(ln.glass_no)
+            if not no:
+                continue
+            area = None
+            if ln.area_m2 is not None and ln.qty is not None:
+                area = ln.area_m2 * ln.qty
+            _add_piece(idx, Piece(
+                glass_no=no, width_mm=ln.width_mm, height_mm=ln.height_mm,
+                qty=ln.qty, area_m2=area, config=ts.product_name,
+                where=f"{idx.label} / 任务单 {src}/楼层编号 {no}"))
+            for v in drawing_refs_in(ln.process_req):
+                _add_drawing_no(idx, v, f"任务单 {src} 楼层编号 {no}")
+
+    for c in box.contracts:
+        # 合同的逐片明细在 `from_files._attach_contract_pieces` 里已经收成料单了，
+        # 这里只取抬头——价档是按尺寸档汇总的，没有玻璃编号，逐片比对用不上。
+        _add_head(idx, "合同号", c.contract_no)
+        _add_head(idx, "客户", c.customer)
+        _add_head(idx, "项目", c.project_name)
+        _add_head(idx, "供方", c.supplier)
+
+    for d in box.drawings:
+        name = Path(str(getattr(d, "path", ""))).name or "图纸"
+        for v in getattr(d, "drawing_nos", []) or []:
+            _add_drawing_no(idx, v, f"图纸「{name}」")
+
+    if box.texts:
+        from bll.dwg.dxf_reader import extract_drawing_nos
+
+        for v in extract_drawing_nos(box.texts):
+            _add_drawing_no(idx, v, "文字稿")
+    return idx
+
+
+def _add_piece(idx: BoxIndex, piece: Piece) -> None:
+    idx.pieces.setdefault(piece.glass_no, []).append(piece)
+
+
+def _add_drawing_no(idx: BoxIndex, value, where: str) -> None:
+    text = str(value or "").strip()
+    if text and text != "-":
+        idx.drawing_nos.setdefault(text, where)
+
+
+def _add_head(idx: BoxIndex, key: str, value) -> None:
+    text = _norm_text(value)
+    if text and text not in idx.heads.setdefault(key, []):
+        idx.heads[key].append(text)
+
+
+def _norm_text(value) -> str:
+    """比字之前只做最轻的归一：去首尾空白、把全角空格与连续空白压成一个。
+    **不做同义词替换、不猜简称**——认不出就如实报差异，由人判断。"""
+    text = str(value or "").replace("　", " ").strip()
+    return " ".join(text.split())
+
+
+# ---------------------------------------------------------------- 入口
+
+def compare_boxes(boxes, cfg: dict | None = None) -> tuple[list[CheckFinding], list[str]]:
+    """两两比对所有框。返回 (发现, 这一次跑了哪几条跨框规则)。"""
+    rules_section = ((cfg or {}).get("rules") or {})
+    findings: list[CheckFinding] = []
+
+    filled = [b for b in boxes if b.files]
+    usable = [b for b in filled if b.has_content()]
+    for b in filled:
+        if b.has_content():
+            continue
+        findings.append(_info(
+            "box-piece-diff",
+            f"「{b.label}」里的 {len(b.files)} 份文件都没读出可核对的内容"
+            "（扫描件、图片、认不出的格式都读不出），这一框没参与比对。",
+            where=b.label))
+
+    checked = [rid for rid in RULE_IDS
+               if bool((rules_section.get(rid) or {}).get("enabled", True))]
+    if len(usable) < 2:
+        who = f"只有「{usable[0].label}」一个框读出了内容" if usable else "一个框都没读出内容"
+        findings.append(_info(
+            "box-piece-diff",
+            f"{who}，框与框之间没得比——至少要两个框里都有读得出来的单据。"
+            "（单份单据自己能查的规则已经查过了。）",
+            where="按框核对"))
+        return findings, checked
+
+    indexes = [index_box(b) for b in usable]
+    for i in range(len(indexes)):
+        for j in range(i + 1, len(indexes)):
+            findings.extend(_compare_pair(indexes[i], indexes[j], rules_section))
+    return findings, checked
+
+
+def _compare_pair(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFinding]:
+    out: list[CheckFinding] = []
+    out.extend(_piece_diff(a, b, rules_section))
+    out.extend(_config_diff(a, b, rules_section))
+    out.extend(_total_diff(a, b, rules_section))
+    out.extend(_drawing_diff(a, b, rules_section))
+    out.extend(_head_diff(a, b, rules_section))
+    return out
+
+
+# ---------------------------------------------------------------- 1 逐片明细
+
+def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFinding]:
+    """两个框的逐片明细：缺行/多行、尺寸、数量。"""
+    rule_id = "box-piece-diff"
+    params = rules_section.get(rule_id) or {}
+    if not params.get("enabled", True):
+        return []
+    tol = _num(params, "size_tol_mm")
+    cap = _int(params, "max_report")
+    missing = [k for k, v in (("size_tol_mm", tol), ("max_report", cap)) if v is None]
+    if missing:
+        return [_missing_param(rule_id, k) for k in missing]
+
+    pair = f"{a.label} × {b.label}"
+    if not a.pieces and not b.pieces:
+        return [_info(rule_id, f"{pair}：两边都没有带玻璃编号的明细"
+                               "（合同只有价档、图纸只有图号都属这种），逐片比对这一项没得比。",
+                      where=pair)]
+    if not a.pieces or not b.pieces:
+        empty, full = (a, b) if not a.pieces else (b, a)
+        return [_info(rule_id, f"{pair}：「{empty.label}」里没有带玻璃编号的明细，"
+                               f"「{full.label}」有 {len(full.pieces)} 个编号，逐片比对这一项没得比。",
+                      where=pair)]
+
+    out: list[CheckFinding] = []
+    omitted = 0
+    for side, other in ((a, b), (b, a)):
+        out.extend(_one_sided(
+            rule_id, params, "玻璃编号", side.label, other.label,
+            sorted(set(side.pieces) - set(other.pieces)), cap, side.where_of,
+            many_note="——两边可能根本不是同一批玻璃"
+                      "（比如其中一份是全厂导出的任务单，里面绝大多数是别的工程）"))
+
+    for no in sorted(set(a.pieces) & set(b.pieces)):
+        sa, sb = a.sizes_of(no), b.sizes_of(no)
+        if sa and sb and _sizes_differ(sa, sb, tol):
+            if len(out) < cap:
+                out.append(_finding(
+                    rule_id, params,
+                    f"玻璃编号「{no}」两边尺寸对不上：{a.label} 是 {_sizes_text(sa)}，"
+                    f"{b.label} 是 {_sizes_text(sb)}",
+                    expected=f"{a.label}：{_sizes_text(sa)}",
+                    actual=f"{b.label}：{_sizes_text(sb)}",
+                    where=f"{a.where_of(no)}　对　{b.where_of(no)}"))
+            else:
+                omitted += 1
+        qa, qb = a.qty_of(no), b.qty_of(no)
+        if qa is not None and qb is not None and qa != qb:
+            if len(out) < cap:
+                out.append(_finding(
+                    rule_id, params,
+                    f"玻璃编号「{no}」两边数量对不上：{a.label} 是 {qa} 片，"
+                    f"{b.label} 是 {qb} 片",
+                    expected=f"{a.label}：{qa}", actual=f"{b.label}：{qb}",
+                    where=f"{a.where_of(no)}　对　{b.where_of(no)}"))
+            else:
+                omitted += 1
+
+    if omitted:
+        out.append(_info(
+            rule_id,
+            f"{pair}：尺寸与片数的差异还有 {omitted} 条没有列出（一次最多列 {cap} 条，"
+            "上限在 config/check_rules.yaml 的 box-piece-diff.max_report）。",
+            where=pair))
+    return out
+
+
+#: 收成一条时举几个例子。**话术参数，不是业务限值**——同 _EPS 的性质，不进 YAML。
+_SAMPLE_N = 5
+
+
+def _one_sided(rule_id: str, params: dict, kind_zh: str, side: str, other: str,
+               names: list[str], cap: int, where_of, *,
+               many_note: str = "") -> list[CheckFinding]:
+    """「这边有、那边没有」的那些号。
+
+    **少就逐条列，多就收成一条**（2026-09-11 拿真实样例实测出来的）：
+    料单（194 片）对全厂导出的 ReportServer.pdf（2880 片）时，逐条列会刷出 700 多条，
+    把真正有用的「尺寸对不上」埋得一条都看不见——同 rules.py 里记着的那次 471 条误报。
+    收成一条也**如实给总数与例子**，绝不静默丢掉（铁律 3）。
+    """
+    if not names:
+        return []
+    if len(names) > cap:
+        sample = "、".join(names[:_SAMPLE_N])
+        return [_finding(
+            rule_id, params,
+            f"「{side}」有 {len(names)} 个{kind_zh}在「{other}」里找不到"
+            f"（例如 {sample} 等）{many_note}",
+            expected=f"{other} 也有这些{kind_zh}",
+            actual=f"{other} 里一个都没有（共 {len(names)} 个）",
+            where=f"{side} × {other}")]
+    return [_finding(
+        rule_id, params,
+        f"「{side}」有{kind_zh}「{no}」，「{other}」里没有这一号",
+        expected=f"{other} 也有 {no}", actual=f"{other} 里没有",
+        where=where_of(no)) for no in names]
+
+
+def _sizes_differ(sa, sb, tol: float) -> bool:
+    """两组尺寸算不算对不上：A 里每个尺寸都要在 B 里找得到同尺寸（容差内），反之亦然。"""
+    def covered(one, many) -> bool:
+        return any(abs(one[0] - other[0]) <= tol + _EPS
+                   and abs(one[1] - other[1]) <= tol + _EPS for other in many)
+
+    return not (all(covered(s, sb) for s in sa) and all(covered(s, sa) for s in sb))
+
+
+def _sizes_text(sizes) -> str:
+    return "、".join(f"{w:g}×{h:g}" for w, h in sizes)
+
+
+# ---------------------------------------------------------------- 2 配置写法
+
+def _config_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFinding]:
+    """同一个编号两边的玻璃配置写法不同。
+
+    **默认关**：料单写的是客户写法、任务单写的是厂内规范式（CONVENTIONS 的
+    product_config ↔ 产品名称），同一片玻璃两边本来就不是同一串字，全开会刷屏。
+    要拿两份同类单据对配置（旧版料单 × 新版料单）时，在 YAML 里打开。
+    """
+    rule_id = "box-config-diff"
+    params = rules_section.get(rule_id) or {}
+    if not params.get("enabled", False):
+        return []
+    cap = _int(params, "max_report")
+    if cap is None:
+        return [_missing_param(rule_id, "max_report")]
+
+    out: list[CheckFinding] = []
+    omitted = 0
+    for no in sorted(set(a.pieces) & set(b.pieces)):
+        ca, cb = a.configs_of(no), b.configs_of(no)
+        if not ca or not cb or set(ca) == set(cb):
+            continue
+        if len(out) >= cap:
+            omitted += 1
+            continue
+        out.append(_finding(
+            rule_id, params,
+            f"玻璃编号「{no}」两边配置写法不同：{a.label} 写「{'；'.join(ca)}」，"
+            f"{b.label} 写「{'；'.join(cb)}」",
+            expected=f"{a.label}：{'；'.join(ca)}", actual=f"{b.label}：{'；'.join(cb)}",
+            where=f"{a.where_of(no)}　对　{b.where_of(no)}"))
+    if omitted:
+        out.append(_info(rule_id, f"{a.label} × {b.label}：配置写法差异还有 {omitted} 条没列出"
+                                  f"（一次最多列 {cap} 条）。", where=f"{a.label} × {b.label}"))
+    return out
+
+
+# ---------------------------------------------------------------- 3 合计
+
+def _total_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFinding]:
+    """两个框的合计片数与合计面积。分批下单时两边本来就不等，故默认只提醒。"""
+    rule_id = "box-total-diff"
+    params = rules_section.get(rule_id) or {}
+    if not params.get("enabled", True):
+        return []
+    tol = _num(params, "area_tol_m2")
+    if tol is None:
+        return [_missing_param(rule_id, "area_tol_m2")]
+
+    pair = f"{a.label} × {b.label}"
+    out: list[CheckFinding] = []
+    qa, qb = a.total_qty(), b.total_qty()
+    if qa is not None and qb is not None and qa != qb:
+        out.append(_finding(
+            rule_id, params,
+            f"合计片数对不上：{a.label} 共 {qa} 片，{b.label} 共 {qb} 片"
+            f"（差 {abs(qa - qb)} 片；分批下单时两边不等属正常，请人工确认）",
+            expected=f"{a.label}：{qa}", actual=f"{b.label}：{qb}", where=pair))
+    ra, rb = a.total_area(), b.total_area()
+    if ra is not None and rb is not None and abs(ra - rb) > tol + _EPS:
+        out.append(_finding(
+            rule_id, params,
+            f"合计面积对不上：{a.label} 共 {ra:.3f}㎡，{b.label} 共 {rb:.3f}㎡"
+            f"（差 {abs(ra - rb):.3f}㎡）",
+            expected=f"{a.label}：{ra:.3f}", actual=f"{b.label}：{rb:.3f}", where=pair))
+    return out
+
+
+# ---------------------------------------------------------------- 4 图号
+
+def _drawing_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFinding]:
+    """两个框里出现的图号集合。图纸、料单的加工图编号、任务单加工要求里的「图号：X」都算。"""
+    rule_id = "box-drawing-diff"
+    params = rules_section.get(rule_id) or {}
+    if not params.get("enabled", True):
+        return []
+    cap = _int(params, "max_report")
+    if cap is None:
+        return [_missing_param(rule_id, "max_report")]
+
+    pair = f"{a.label} × {b.label}"
+    if not a.drawing_nos and not b.drawing_nos:
+        return []                       # 两边都没有图号 = 这一项没得比，不值得刷一条说明
+    if not a.drawing_nos or not b.drawing_nos:
+        empty, full = (a, b) if not a.drawing_nos else (b, a)
+        return [_info(rule_id, f"{pair}：「{empty.label}」里一个图号都没有，"
+                               f"「{full.label}」有 {len(full.drawing_nos)} 个，图号这一项没得比。",
+                      where=pair)]
+
+    out: list[CheckFinding] = []
+    for side, other in ((a, b), (b, a)):
+        out.extend(_one_sided(
+            rule_id, params, "图号", side.label, other.label,
+            sorted(set(side.drawing_nos) - set(other.drawing_nos)), cap,
+            lambda no, s=side: f"{s.label} / {s.drawing_nos[no]}",
+            many_note="——编号图上标的玻璃编号（BL-101 这种）与料单上的加工图编号"
+                      "（BLJG-601 这种）长得像但不是一回事，两边号段不同时这条参考价值有限"))
+    return out
+
+
+# ---------------------------------------------------------------- 5 抬头
+
+def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFinding]:
+    """客户、项目、合同号、供方对不对得上——拿错单子是最贵的错，先在这里拦一道。
+
+    客户名与项目名允许**一边是另一边的开头**（ERP 的项目名字段过短会截断，
+    见 schemas/order.py 的 TaskSheet.project_name 注），这种不报差异；
+    合同号与供方按原字比，不做任何宽容。
+    """
+    rule_id = "box-head-diff"
+    params = rules_section.get(rule_id) or {}
+    if not params.get("enabled", True):
+        return []
+
+    pair = f"{a.label} × {b.label}"
+    out: list[CheckFinding] = []
+    for key in ("合同号", "客户", "项目", "供方"):
+        va, vb = a.heads.get(key) or [], b.heads.get(key) or []
+        if not va or not vb:
+            continue
+        prefix_ok = key in ("客户", "项目")
+        if _values_agree(va, vb, prefix_ok=prefix_ok):
+            continue
+        out.append(_finding(
+            rule_id, params,
+            f"{key}对不上：{a.label} 写的是「{'、'.join(va)}」，"
+            f"{b.label} 写的是「{'、'.join(vb)}」——请先确认这两份单子是不是同一单",
+            expected=f"{a.label}：{'、'.join(va)}", actual=f"{b.label}：{'、'.join(vb)}",
+            where=pair))
+    return out
+
+
+def _values_agree(va: list[str], vb: list[str], *, prefix_ok: bool) -> bool:
+    for x in va:
+        for y in vb:
+            if x == y or (prefix_ok and (x.startswith(y) or y.startswith(x))):
+                return True
+    return False
+
+
+# ---------------------------------------------------------------- 小工具（口径同 rules.py）
+
+def _finding(rule_id: str, params: dict, message: str, *, expected: str = "",
+             actual: str = "", where: str = "") -> CheckFinding:
+    return CheckFinding(rule_id=rule_id, severity=str(params.get("severity") or "error"),
+                        message=message, expected=expected, actual=actual, where=where)
+
+
+def _info(rule_id: str, message: str, *, where: str = "") -> CheckFinding:
+    return CheckFinding(rule_id=rule_id, severity="info", message=message,
+                        expected="", actual="未提供", where=where)
+
+
+def _missing_param(rule_id: str, key: str) -> CheckFinding:
+    return _info(rule_id, f"规则参数「{key}」未配置，此项无法核对，"
+                          "请补全 config/check_rules.yaml",
+                 where="config/check_rules.yaml")
+
+
+def _num(params: dict, key: str) -> float | None:
+    v = params.get(key)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return float(v)
+
+
+def _int(params: dict, key: str) -> int | None:
+    v = params.get(key)
+    if isinstance(v, bool) or not isinstance(v, int):
+        return None
+    return int(v)

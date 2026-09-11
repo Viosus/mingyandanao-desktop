@@ -169,7 +169,7 @@ class ImageViewer(QWidget):
 
 def show_image_dialog(parent: QWidget | None, path, *, title: str = "",
                       exec_: bool = True) -> tuple[bool, str]:
-    """把一张图片文件在弹窗里打开（接单页「图纸与合同」页签，2026-09-04）。
+    """把一张图片文件在弹窗里打开（接单页「文件」页签，2026-09-04）。
 
     返回 (是否打开成功, 中文说明)。读不出来如实说，不弹空窗。
     QPixmap 走 QString 路径，中文路径没问题（铁律 7）。`exec_=False` 给测试用。

@@ -568,7 +568,7 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
 
     if out_path is None:
         tag = safe_part(data.get("customer") or "") or "未提供客户"
-        no = safe_part(data.get("contract_no") or "") or "无单号"
+        no = safe_part(data.get("contract_no") or "") or "无合同号"
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         out_path = _exports.export_root() / f"工程玻璃定作加工合同_{tag}_{no}_{stamp}.docx"
     out = Path(out_path)

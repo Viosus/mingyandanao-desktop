@@ -139,29 +139,36 @@ def save_readout(conn: sqlite3.Connection, file_id: int | None, payload: dict) -
 
 # ---------------------------------------------------------------- 没解析的说辞
 
-def skip_reason(fmt: str) -> str:
+def skip_reason(fmt: str, *, registered: bool = True) -> str:
     """只登记档案、没有解析的文件是**为什么**没解析。中文人话（铁律 6）。
 
     导入时的提示与核对面板共用这一份，免得同一件事两处说法不一致。
+
+    `registered=False` 是给核对框那条路用的（`bll/check/from_files.py`）：那条路
+    **只读文件、一个字节都不写**，跟人说「只登记了档案」是假话。差别只在这半句，
+    「为什么读不了」那半句两处必须一模一样——所以不另写一份说辞（2026-09-11）。
     """
+    kept = "只登记了档案" if registered else "这一次没有读它的内容"
     if fmt in ("pdf_scan", "image"):
         return ("扫描件与图片的识别结果不可靠（会认错公司名、把数字读串），"
-                "不能自动入库，只登记了档案。要录入请人工逐项核对。")
+                f"不能自动入库，{kept}。要录入请人工逐项核对。")
     if fmt in ("dwg", "dxf"):
-        return "图纸不在这里解析，只登记了档案；在接单页「图纸与合同」里可以预览或交给 CAD 打开。"
+        return f"图纸不在这里解析，{kept}；在接单页「文件」里可以预览或交给 CAD 打开。"
     if fmt == "xls_html":
         return ("这份文件名字叫 .xls，内容其实是网页表格（不少 ERP 的「导出 Excel」"
                 "是这么做的）。请在 Excel 或 WPS 里打开它另存为 .xlsx 再导一次；"
-                "本次只登记了档案。")
+                f"本次{kept}。")
     if fmt == "unknown":
-        return "认不出这是什么格式，只登记了档案，没有解析。"
+        return f"认不出这是什么格式，{kept}，没有解析。"
     if fmt == "docx":
-        return "Word 里的表格结构读不出来（能力边界），只登记了全文供检索。"
-    return f"「{fmt}」这种格式还不能自动解析，只登记了档案。"
+        return ("Word 里的表格结构读不出来（能力边界），只登记了全文供检索。"
+                if registered else "Word 里的表格结构读不出来（能力边界），只读到了全文。")
+    return f"「{fmt}」这种格式还不能自动解析，{kept}。"
 
 
 _KIND_ZH = {"contract": "加工承揽合同", "material_list": "料单",
-            "task_sheet": "生产任务单", "customer_list": "客户资料表",
+            "task_sheet": "生产任务单", "base_sheet": "底单",
+            "customer_list": "客户资料表",
             "drawing": "图纸", "export": "本系统导出的文书"}
 
 _FMT_ZH = {"pdf_text": "PDF（文字版）", "pdf_scan": "PDF（扫描件）", "xls": "Excel（xls）",

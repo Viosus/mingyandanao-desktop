@@ -151,11 +151,11 @@ def import_paths(
         parsed_any = parsed_any or bool(getattr(res, "parsed", False))
 
     if order_no:
-        who = f"，已归到单号「{order_no}」名下"
+        who = f"，已归到合同号「{order_no}」名下"
     elif customer:
         who = f"，已归到「{customer}」名下"
     else:
-        who = "（还没锁定客户或单号，先只登记，之后可在接单页「图纸与合同」里归到单号）"
+        who = "（还没锁定客户或合同号，先只登记，之后可在接单页「文件」里归到合同号）"
     head = f"已处理 {len(paths)} 份文件{who}"
     if failed:
         head += f"，其中 {failed} 份没成功"
@@ -183,10 +183,10 @@ def elsewhere_note(conn, results: list[ImportResult], order_id: int | None) -> s
     for oid in others:
         no = _order_no_of(conn, oid) or f"内部编号 {oid}"
         bits.append(f"「{no}」")
-    return ("　注意：其中有单据按它自己写的合同号落到了另外的单号上（"
+    return ("　注意：其中有单据按它自己写的合同号落到了另外的合同号上（"
             + "、".join(bits)
-            + "）——合同挂哪一单由合同上的号决定，不跟当前锁定的单号走。"
-              "要并到当前单，请到接单页「图纸与合同」里用「归到单号」改挂。")
+            + "）——合同挂哪一单由合同上的号决定，不跟当前锁定的合同号走。"
+              "要并到当前单，请到接单页「文件」里用「归到合同号」改挂。")
 
 
 def import_file(
@@ -382,7 +382,10 @@ def contract_order_id(conn, src: Path, contract, order_id: int | None) -> tuple[
         conn, contract_no="", customer=contract.customer,
         project_name=contract.project_name, order_date=contract.order_date,
         delivery_date=contract.delivery_date)
-    return oid, "　这份合同上没有合同号，也没有锁定单号，已另立一单；请在接单页给它填上单号。"
+    # 新单不会再是「没有号」的了：upsert_order 当场补一个 LS 临时号（2026-09-11 用户第 1 条）。
+    # 号要如实报出来——单是程序自己另立的，不说清楚人就找不到它落在哪。
+    return oid, (f"　这份合同上没有合同号，也没有锁定合同号，已另立一单"
+                 f"「{_order_no_of(conn, oid) or '未提供'}」（自动补的临时号）。")
 
 
 def _import_contract(conn, src: Path, fmt: str, source_id, *, contract,
@@ -515,7 +518,7 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
 
     adopt_note = ""
     if adopted:
-        adopt_note = f"按 ERP 单号归到 {len(adopted)} 个订单（新建 {created} 单）。"
+        adopt_note = f"按 ERP 合同号归到 {len(adopted)} 个订单（新建 {created} 单）。"
     return ImportResult(
         True, fid, f"{src.name}：已入库生产任务单 {len(sheets)} 张。{adopt_note}{remarks_note}",
         fmt=fmt, doc_kind="task_sheet", order_id=file_order, parsed=True,

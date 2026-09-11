@@ -83,11 +83,11 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
     from bll.store import stores
 
     if not order_id:
-        return "", "还没有锁定单号：先在接单页检索栏里填上单号（或单据号），再回来存为本单料单。"
+        return "", "还没有锁定合同号：先在接单页检索栏里填上合同号（或单据号），再回来存为本单料单。"
     row = conn.execute("SELECT contract_no, customer, project_name FROM orders WHERE id = ?",
                        (int(order_id),)).fetchone()
     if row is None:
-        return "", "这个单号在库里找不到了，请回接单页重新选一单。"
+        return "", "这个合同号在库里找不到了，请回接单页重新选一单。"
     customer = str(row["customer"] or "")
     project = str(row["project_name"] or "")
     order_no = str(row["contract_no"] or "")
@@ -101,7 +101,7 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        return "", f"单号文件夹建不出来：{exc}"
+        return "", f"合同号文件夹建不出来：{exc}"
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     src_name = Path(source_path).stem if source_path else "识别"
     out = folder / f"料单_{src_name}_核对后_{stamp}.xlsx"
@@ -121,7 +121,7 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
     try:
         written = _write_tables([("识别核对后", SHEET_COLUMNS, items)], out)
     except OSError as exc:
-        return "", f"料单写不进单号文件夹：{exc}"
+        return "", f"料单写不进合同号文件夹：{exc}"
 
     fid = stores.register_file(conn, src_path=written, kind="material_xlsx",
                                order_id=int(order_id), archive_path=str(written),
@@ -154,8 +154,8 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
 
         print(f"[to_order] 料单 {fid} 上云失败（已入库）: {exc!r}", file=sys.stderr, flush=True)
 
-    said = (f"已存为单号「{order_no or '未提供'}」的料单：{written.name}，共 {len(lines)} 行，"
-            f"放在单号文件夹里并已入库")
+    said = (f"已存为合同号「{order_no or '未提供'}」的料单：{written.name}，共 {len(lines)} 行，"
+            f"放在合同号文件夹里并已入库")
     if skipped:
         said += f"（另有 {skipped} 行没勾选、没入库——有问题的行核对完才能勾）"
     said += "。下一步到核对页跑一遍核对。"

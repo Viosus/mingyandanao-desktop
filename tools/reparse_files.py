@@ -152,7 +152,7 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
         n = sum(len(s.lines) for s in parsed.sheets)
         note = f"料单 {n} 行"
     if not apply:
-        return "ok", f"#{fid} {path.name}：会重判为{note}（单号 {order_id or '未挂单'}）"
+        return "ok", f"#{fid} {path.name}：会重判为{note}（合同号 {order_id or '未挂单'}）"
 
     kind = ("contract_pdf" if fmt.startswith("pdf") else "contract_xls") \
         if doc_kind == "contract" else "material_xls"
@@ -193,7 +193,7 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
     conn.commit()
     tail = f"；顺带删掉误判留下的空壳任务单 {dropped} 张" if dropped else ""
     return "ok", (f"#{fid} {path.name}：已重判为{note}"
-                  f"（单号 {order_id or '未挂单'}）{moved}{tail}")
+                  f"（合同号 {order_id or '未挂单'}）{moved}{tail}")
 
 
 def _rows(conn, ids: list[int]):
@@ -216,7 +216,7 @@ def list_files(conn) -> int:
         here = "有" if _readable_copy(row) is not None else "**找不到**"
         _say(f"#{int(row['id']):>3} 判类={str(row['doc_kind'] or '—'):<14}"
              f" 存法={str(row['kind'] or '—'):<14} 状态={str(row['parse_status'] or '—'):<11}"
-             f" 单号={row['order_id'] or '—'} 文件{here}")
+             f" 合同号={row['order_id'] or '—'} 文件{here}")
         _say(f"      {row['src_path']}")
     return 0
 

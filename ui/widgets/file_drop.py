@@ -40,7 +40,7 @@ _FMT_ZH = {
     "dwg": "DWG 图纸", "image": "图片", "unknown": "认不出的格式",
 }
 _KIND_ZH = {
-    "contract": "合同", "material_list": "料单", "task_sheet": "任务单",
+    "contract": "合同", "material_list": "料单", "task_sheet": "任务单", "base_sheet": "底单",
     "drawing": "图纸", "quote": "报价", "unknown": "未分类",
 }
 
@@ -73,7 +73,7 @@ def describe_file(path: str | Path) -> tuple[str, str, str]:
         if fmt in ("pdf_scan", "image"):
             bits.append("扫描件与图片不能自动解析入库，只能先登记档案再人工录入")
         elif fmt in ("dwg", "dxf"):
-            bits.append("图纸这里只登记档案，在接单页「图纸与合同」里预览或交给 CAD 打开")
+            bits.append("图纸这里只登记档案，在接单页「文件」里预览或交给 CAD 打开")
         else:
             bits.append("这个格式不能自动解析，只能登记档案")
     return fmt, kind, "　·　".join(bits)

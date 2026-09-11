@@ -6,7 +6,7 @@
 
 | 代码名 | 叫法 | 说明 |
 |---|---|---|
-| contract_no | 合同号 | 如 `20260814051-1` |
+| contract_no | 合同号 | 如 `20260814051-1`。**2026-09-11 起界面一律叫「合同号」**（此前叫「单号」，与本表不一致；代码注释与旧留档里的「单号」= 本行）。没有号的单会自动补一个 `LS` 临时号，一号一单（`bll/store/order_ops.assign_order_no`） |
 | task_no | 任务单号 | `JX + yyMMdd + nnn + .分单序`，如 `JX260801004.1` |
 | customer | 客户名称 | 归一后标准名；原文另存 customer_raw |
 | project_name | 项目名称 | 全称；project_aliases 存别名/截断变体 |

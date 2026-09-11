@@ -54,7 +54,7 @@ def test_roundtrip_on_mysql(mysql_conn):
     oid, no = order_ops.create_order(conn, customer="集成测试客户", project_name="P", contract_no="LS990101001")
     assert conn.execute("SELECT customer FROM orders WHERE id = ?", (oid,)).fetchone()["customer"] == "集成测试客户"
     # FOUND_ROWS：改到同值也算匹配
-    assert "归到单号" in order_ops.bind_files(conn, oid, [conn.execute(
+    assert "归到合同号" in order_ops.bind_files(conn, oid, [conn.execute(
         "INSERT INTO files(sha256, src_path) VALUES('x','a.dwg')").lastrowid])
     sheet = conn.execute("INSERT INTO task_sheets(task_no, customer, order_id, order_date)"
                          " VALUES('LS990101001.1','集成测试客户',?, '2026-09-05')", (oid,)).lastrowid
@@ -76,5 +76,5 @@ def test_roundtrip_on_mysql(mysql_conn):
     assert ov["order"]["id"] == oid and ov["stats"]["file_count"] == 1 and ov["stats"]["message_count"] == 1
 
     said = deletes.delete_order(conn, oid)
-    assert "已删除单号" in said
+    assert "已删除合同号" in said
     assert conn.execute("SELECT order_id FROM files").fetchone()[0] is None

@@ -313,7 +313,7 @@ def import_chat_file(conn: sqlite3.Connection, path: str | Path, *,
     else:
         bits = [f"{p.name}：这份文件之前已经导入过「{customer}」名下，没有新增（{skipped} 条都已存在）"]
     if rebound:
-        bits.append(f"其中 {rebound} 条已有记录补挂到了当前单号")
+        bits.append(f"其中 {rebound} 条已有记录补挂到了当前合同号")
     if parsed.unparsed:
         bits.append(f"另有 {parsed.unparsed} 行认不出格式，没有入库")
     return ChatImportResult(True, added=added, skipped=skipped, unparsed=parsed.unparsed,

@@ -156,7 +156,7 @@ class DictActivity(PageActivity):
         v.addLayout(bar)
 
         self._r_table = QTableWidget(0, 6)
-        self._r_table.setHorizontalHeaderLabels(("编号", "工序", "状态", "出现次数", "来源单号", "话术正文"))
+        self._r_table.setHorizontalHeaderLabels(("编号", "工序", "状态", "出现次数", "来源合同号", "话术正文"))
         self._r_table.verticalHeader().setVisible(False)
         self._r_table.setAlternatingRowColors(True)
         self._r_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)

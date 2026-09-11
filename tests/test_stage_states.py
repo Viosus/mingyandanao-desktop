@@ -57,9 +57,10 @@ def test_summary_is_chinese_and_counts(tmp_path) -> None:
 
 # ------------------------------------------------------------------ 接单
 
-def _add_order(conn, *, contract=True, mlist=True) -> int:
+def _add_order(conn, *, contract=True, mlist=True, no: str = "HT001") -> int:
+    # 合同号库层唯一（2026-09-11 起，一号一单）：同一个用例里要两张单就得给两个号
     cur = conn.execute(
-        "INSERT INTO orders(contract_no, customer) VALUES('HT001','山东冠鲁')")
+        "INSERT INTO orders(contract_no, customer) VALUES(?,'山东冠鲁')", (no,))
     oid = int(cur.lastrowid)
     if contract:
         conn.execute(
@@ -245,8 +246,8 @@ def test_all_done_summary(tmp_path) -> None:
 def test_order_scoped_view(tmp_path) -> None:
     """限定订单时，别的订单的数据不该影响本单的阶段。"""
     conn = fresh(tmp_path)
-    a = _add_order(conn)
-    b = _add_order(conn)
+    a = _add_order(conn, no="HT001")
+    b = _add_order(conn, no="HT002")
     _add_check_run(conn, a, passed=1)
     _add_check_run(conn, b, passed=0, errors=3)
 

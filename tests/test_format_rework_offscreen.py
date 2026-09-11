@@ -197,7 +197,7 @@ def test_save_to_order_refuses_without_current_order(monkeypatch, tmp_path) -> N
     page, _db = _page(monkeypatch, tmp_path)
     page._table_data = _scan_table("x.jpg")  # noqa: SLF001
     said = page._save_to_order()             # noqa: SLF001
-    assert "还没有锁定单号" in said and "不会替你编" in said
+    assert "还没有锁定合同号" in said and "不会替你编" in said
 
 
 def test_save_to_order_lands_in_order_folder_and_db(monkeypatch, tmp_path) -> None:
@@ -217,7 +217,7 @@ def test_save_to_order_lands_in_order_folder_and_db(monkeypatch, tmp_path) -> No
     page._table_data = _scan_table(str(photo))  # noqa: SLF001
     page._source_path = str(photo)              # noqa: SLF001
     said = page._save_to_order()                # noqa: SLF001
-    assert "已存为单号「JX-9」的料单" in said and "1 行" in said and "1 行没勾选" in said
+    assert "已存为合同号「JX-9」的料单" in said and "1 行" in said and "1 行没勾选" in said
 
     folder = tmp_path / "archive" / "冠鲁" / "歇甲庄" / "JX-9"
     written = list(folder.glob("料单_*_核对后_*.xlsx"))
