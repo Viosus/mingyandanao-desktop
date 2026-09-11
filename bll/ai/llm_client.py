@@ -131,6 +131,7 @@ def chat(
     temperature: float = 0.2,
     stream_cb=None,
     should_stop=None,
+    model: str = "",
 ) -> ChatResult:
     """调模型。stream_cb 非空则走 SSE 流式（每个文本增量回调一次）；
     模型请求工具时 ChatResult.tool_calls 非空（流式下增量已拼装完整）。
@@ -138,11 +139,17 @@ def chat(
 
     should_stop：可选的中断查询函数（UI 停止按钮）。流式时每收一个分片检查一次，
     返回 True 就断开连接并把已收到的内容原样返回——不抛异常，调用方按正常结果处理。
+
+    model：**只覆盖模型名**，base_url / api_key / 超时仍取配置里对应那段
+    （2026-09-11 对话分流用，见 bll/ai/router.py）。空串 = 用配置里的模型。
+    换服务商必须改 llm.yaml——数据口径只授权了 DeepSeek 与阿里百炼两家，
+    这个参数够不着那一层。
     """
     cfg = cfg if cfg is not None else load_llm_config()
     if cfg.get("mock"):
         return _mock_result(messages, stream_cb)
-    base_url, model, api_key, timeout_s = _pick_backend(cfg, use_vision)
+    base_url, default_model, api_key, timeout_s = _pick_backend(cfg, use_vision)
+    model = str(model or "").strip() or default_model
     if not base_url or not model:
         raise LlmError("模型服务未配置——到设置页「大模型」登录公司账号自动连接，"
                        "或手工编辑 config/llm.yaml 的 text/vision 段")

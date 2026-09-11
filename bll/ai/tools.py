@@ -45,6 +45,57 @@ def _db_stats(conn: sqlite3.Connection, args: dict) -> str:
     return _dump(out)
 
 
+#: db_status 探测云库时读的若依表（只 SELECT 1，不取数据）。
+#: 这三张分别代表客户、ERP 订单、补片号——读得到就说明共库这条路是通的。
+_CLOUD_PROBE_TABLES = ("tb_hrmcrm_customer", "tb_hrmpdteam_order", "tb_api_erp_bupian")
+
+
+def _db_status(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
+    """现在连的是本机库还是公司云数据库（只读，不改任何东西）。
+
+    2026-09-11 用户报「内置 AI 无法查看云数据库」之后加的。根因是配置层的**静默降级**
+    （见 bll/store/db.connection_status 的文件内说明），当时 AI 手里没有任何工具能
+    分辨「云库里真没这条数据」和「我压根没连上云库」，只能照着空库如实答「没有」，
+    看着就像它读不了云库。有了这个工具，它能把实话说清楚。
+    """
+    from bll.store.db import connection_status
+
+    st = connection_status(conn)
+    lines: list[str] = []
+    if st["cloud"]:
+        lines.append(f"数据库：公司云数据库 MySQL（主机 {st['host'] or '未提供'}，"
+                     f"库 {st['database'] or '未提供'}，ERPF 表前缀 {st['prefix'] or '未提供'}）")
+    else:
+        lines.append(f"数据库：本机 SQLite（{st['path'] or '未提供'}）")
+        lines.append(st["reason"])
+        lines.append("要连公司云数据库：先核对 config/app.yaml 的 data_root 指向真实存在的"
+                     "数据盘目录，再到设置页「大模型与公司账号」登录公司账号取回连接配置。")
+
+    counts: list[str] = []
+    for table, zh in (("orders", "订单"), ("files", "文件"), ("contracts", "合同"),
+                      ("material_lines", "料单明细行"), ("task_sheets", "生产任务单")):
+        try:
+            counts.append(f"{zh} {conn.execute(f'SELECT COUNT(1) n FROM {table}').fetchone()['n']}")
+        except Exception:  # noqa: BLE001 - 某张表读不到不该把整份体检拖垮
+            counts.append(f"{zh} 读不到")
+    lines.append("ERPF 自己的表：" + "、".join(counts))
+
+    # 综合管理系统（若依）那边读不读得到——财务与 JX 号都靠它
+    probed: list[str] = []
+    for table in _CLOUD_PROBE_TABLES:
+        try:
+            conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+            probed.append(f"{table} 读得到")
+        except Exception as exc:  # noqa: BLE001
+            args_ = getattr(exc, "args", ())
+            code = args_[0] if args_ and isinstance(args_[0], int) else None
+            why = ("没有授权" if code == 1142 else
+                   "这个库里没有这张表" if (code == 1146 or "no such table" in str(exc)) else "读不了")
+            probed.append(f"{table} {why}")
+    lines.append("综合管理系统（若依）的表：" + "、".join(probed))
+    return "\n".join(lines)
+
+
 def _query_task_sheets(conn: sqlite3.Connection, args: dict) -> str:
     keyword = str(args.get("keyword") or "").strip()
     limit = min(int(args.get("limit") or 20), 50)
@@ -863,6 +914,11 @@ def _ui_only(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
 TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("db_stats", "统计数据库里订单/合同/料单/任务单/文件/话术/记录库的条数",
              _p({}), _db_stats, True),
+    ToolSpec("db_status",
+             "查现在连的是本机库还是公司云数据库（主机/库名/各表条数/综合管理系统的表读不读得到）。"
+             "用户问「你能看到云数据库吗」「怎么查不到数据」「是不是没连上」，"
+             "或者你查出来的条数明显不对（比如库里一单都没有）时，先用这个查清楚再回答。只读",
+             _p({}), _db_status, True),
     ToolSpec("query_task_sheets", "按关键词查生产任务单（单号/客户/项目/产品/业务员），返回单头列表",
              _p({"keyword": {"type": "string", "description": "检索关键词，空=全部"},
                  "limit": {"type": "integer", "description": "最多返回条数，默认 20"}}),

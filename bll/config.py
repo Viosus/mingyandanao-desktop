@@ -47,6 +47,14 @@ def _data_root() -> Path:
     return Path(_DEFAULT_DATA_ROOT)
 
 
+def data_root() -> Path:
+    """数据盘根目录（app.yaml 的 data_root）。**不保证存在**——换机 / 换盘之后
+    这一行没跟着改是真发生过的事故（2026-09-11：指着一个不存在的 D 盘路径，
+    于是连接配置找不到、程序静默退回单机空库）。要判在不在用 `.is_dir()`，
+    诊断口径见 `bll/store/db.connection_status`。"""
+    return _data_root()
+
+
 def user_config_dir() -> Path:
     """用户可写配置目录（`<data_root>/config`）。"""
     return _data_root() / "config"
@@ -59,6 +67,11 @@ def _candidates(stem: str) -> list[Path]:
         _CONFIG_DIR / f"{stem}.yaml",
         _CONFIG_DIR / f"{stem}.example.yaml",
     ]
+
+
+def config_search_paths(stem: str) -> list[Path]:
+    """某份配置的查找顺序（诊断用：告诉用户「我按这个顺序找过，都没有」）。"""
+    return _candidates(stem)
 
 
 def _load_yaml(stem: str) -> dict:
@@ -126,6 +139,17 @@ def load_db_config() -> dict:
 
 def load_llm_config() -> dict:
     return _load_yaml("llm")
+
+
+def load_ai_routing_config() -> dict:
+    """对话的模型分流口径：长难问题走强模型、简单问题走快模型（2026-09-11 拍板）。
+
+    **单独一份文件、不并进 llm.yaml**：llm.yaml 由公司服务器整份下发覆盖
+    （bll/auth/llm_provision.py），词表放进去会被下一次登录冲掉。这份没有密钥，
+    服务器不碰；厂里要改就在 `<data_root>/config/ai_routing.yaml` 覆盖。
+    只换模型名不换服务商——base_url / api_key 恒取 llm.yaml 的 text 段。
+    """
+    return _load_yaml("ai_routing")
 
 
 def load_oss_config() -> dict:

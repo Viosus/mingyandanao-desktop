@@ -26,9 +26,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll.ai.llm_client import ChatResult, LlmError, ToolCall, chat, snapshot_messages
+from bll.ai.router import pick_route
 from bll.ai.sanitize import sanitize_reply
 from bll.ai.tools import TOOLS, tool_schemas
 from bll.store import db
+from bll.store.dbapi import DbUnavailable
 
 _ROOT = Path(__file__).resolve().parents[2]
 _PROMPT_PATH = _ROOT / "config" / "prompt_chat.md"
@@ -78,6 +80,9 @@ class TurnState:
     #: 本轮用户那条 chat_turns 的 rowid——skill 条目的 source_ref 用它回指
     #: 「哪次会话的哪一轮」。
     user_turn_id: int = 0
+    #: 用户这一轮说的原话。分流（bll/ai/router.py）按它判长难；**必须存在 state 上**
+    #: ——确认卡片回程时 messages 末尾是 tool 结果，从那儿反推会拿到错的东西。
+    user_text: str = ""
 
 
 def _current_stage_key(conn) -> str:
@@ -252,18 +257,26 @@ class ChatService:
 
     def run_turn(self, session_id: int, user_text: str, on_event) -> TurnState | None:
         """执行一轮。需要确认时返回挂起的 TurnState（UI 拿它调 resume）；否则返回 None。"""
-        history = self.load_history(session_id)[-_HISTORY_TURNS:]
-
-        # 会话模式、当前阶段、skill 条目：一个连接读完，别开三次
-        conn = self._connect()
         try:
-            row = conn.execute("SELECT mode FROM chat_sessions WHERE id = ?",
-                               (session_id,)).fetchone()
-            mode = str(row["mode"] or "normal") if row else "normal"
-            stage = _current_stage_key(conn)
-            prompt, fell_back = build_system_prompt(conn, stage, mode)
-        finally:
-            conn.close()
+            history = self.load_history(session_id)[-_HISTORY_TURNS:]
+
+            # 会话模式、当前阶段、skill 条目：一个连接读完，别开三次
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT mode FROM chat_sessions WHERE id = ?",
+                                   (session_id,)).fetchone()
+                mode = str(row["mode"] or "normal") if row else "normal"
+                stage = _current_stage_key(conn)
+                prompt, fell_back = build_system_prompt(conn, stage, mode)
+            finally:
+                conn.close()
+        except DbUnavailable as exc:
+            # 连不上公司数据库：它自带的就是中文人话（主机名、下一步怎么办），
+            # **原样交给界面**。别让它掉进 stream.py 的兜底 except 变成
+            # 「对话处理出错了，请重试」——那句话把「云库连不上」这个真原因盖掉了，
+            # 正是 2026-09-11「AI 看不到云数据库」查起来绕远路的一半原因。
+            on_event("error", str(exc))
+            return None
         if fell_back:
             # 两份提示词文件都丢了：**显式告知**，不许静默用极简串装没事
             on_event("notice", "找不到提示词文件 prompt_chat.md，本轮用的是内置的"
@@ -277,7 +290,7 @@ class ChatService:
         user_turn_id = self._save_turn(session_id, "user", user_text)
         state = TurnState(session_id=session_id, messages=messages,
                           db_path=self._db_path, mode=mode,
-                          user_turn_id=user_turn_id)
+                          user_turn_id=user_turn_id, user_text=user_text)
         return self._loop(state, on_event)
 
     def resume(self, state: TurnState, approved: bool = True, on_event=None, *,
@@ -354,6 +367,15 @@ class ChatService:
                 partial.append(piece)
                 on_event("chunk", piece)
 
+            # 分流（2026-09-11）：长难活用强模型、简单问题用快模型。
+            # **每轮重算**——本轮已经调过的工具与轮次都是升级信号，
+            # 一道简单问题一旦滚成了跑核对，从第二轮起就该换成强模型。
+            route = pick_route(state.user_text, mode=state.mode, rounds=state.rounds,
+                               tools_used=_tools_used(state.messages))
+            import sys
+            print(f"[route] 第{state.rounds}轮 {route.profile}"
+                  f" model={route.model or '(配置缺省)'} 因为={route.why}",
+                  file=sys.stderr, flush=True)
             try:
                 result: ChatResult = chat(
                     state.messages,
@@ -361,6 +383,7 @@ class ChatService:
                     tools=tool_schemas(state.mode),
                     stream_cb=_emit,
                     should_stop=self._should_stop,
+                    model=route.model,
                 )
             except LlmError as e:
                 on_event("error", str(e))
@@ -488,8 +511,13 @@ class ChatService:
             deny = _deny_reason(spec, state)
             if deny:
                 return deny
-        conn = self._connect()
+        # **连接要开在 try 里面**：`db.connect()` 连不上公司数据库时抛 DbUnavailable，
+        # 原先它开在 try 外面，于是这个异常穿透整个工具循环、把一轮对话整个打断，
+        # 用户只看到一句「对话处理出错了」。现在把中文原因当工具结果回灌给模型，
+        # 模型据此对用户说实话（铁律 3：连不上就说连不上，不许拿空库装没事）。
+        conn = None
         try:
+            conn = self._connect()
             if getattr(spec, "needs_ctx", False):
                 from bll.ai.tools import ToolContext
 
@@ -501,12 +529,18 @@ class ChatService:
                 result = spec.handler(conn, args, ctx)
             else:
                 result = spec.handler(conn, args)
+        except DbUnavailable as e:
+            import sys
+            print(f"[tool] {call.name} 连库失败: {e!r}", file=sys.stderr, flush=True)
+            result = (f"这个工具要读数据库，但现在读不了：{e} "
+                      "请如实把这句话转达给用户，不要拿「库里没有」当答案。")
         except Exception as e:  # noqa: BLE001 - 工具内部错误给模型可读文案，细节进日志
             import sys
             print(f"[tool] {call.name} 执行异常: {e!r}", file=sys.stderr, flush=True)
             result = f"工具执行出错（{call.name}），请换个方式或稍后再试"
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
         return result
 
     def _finish(self, state: TurnState, final: str) -> None:
@@ -563,6 +597,24 @@ def _pretty_args(arguments: str) -> str:
         return json.dumps(obj, ensure_ascii=False, indent=1)
     except ValueError:
         return arguments
+
+
+def _tools_used(messages: list[dict]) -> list[str]:
+    """本轮已经调过的工具名（分流的升级信号之一）。
+
+    **从 messages 里取，不从 state.tool_trace 取**：只读工具走 `_process_queue`
+    那条路时不往 tool_trace 写（那张表只记需要留痕的几类），拿它当信号会漏掉
+    「已经查过一堆数据」这种最该升级的情况。
+    """
+    names: list[str] = []
+    for m in messages:
+        if m.get("role") != "assistant":
+            continue
+        for c in m.get("tool_calls") or []:
+            name = str((c.get("function") or {}).get("name") or "")
+            if name:
+                names.append(name)
+    return names
 
 
 def _trace_from_messages(messages: list[dict]) -> list[dict]:

@@ -802,6 +802,68 @@ def default_db_path() -> Path:
     return root / "erpf.db"
 
 
+def connection_status(conn=None) -> dict:
+    """现在连的是哪个库、为什么——给设置页与 AI 工具 `db_status` 用。
+
+    为什么要有这个函数（2026-09-11 用户报「内置 AI 无法查看云数据库」查明）
+    ----------------------------------------------------------------------
+    `load_db_config` 的 `auto` 在取不到 db.yaml 时**静默**退回单机 SQLite，
+    而 `connect()` 又会把库文件的父目录 `mkdir(parents=True)` 现建出来。两件事
+    叠在一起，一个写错的 `data_root`（当天实际情况：出差包从 D 盘搬到 E 盘，
+    app.yaml 那一行没跟着改）就变成「程序在一个凭空建出来的目录里开了个空库」，
+    界面与 AI 都只看得到空库，**没有任何一处告诉用户这不是公司云库**——
+    AI 于是照着空库如实回答「库里没有」，看起来就像它读不了云数据库。
+
+    单机 SQLite 本身是正当形态（没上云的厂就该这么跑），所以不能把它当错误拦掉；
+    能做也该做的是**让它可被问出来**。本函数只读配置、不建连接，返回：
+      engine/cloud/reason 是给人看的结论，其余是佐证用的路径与主机。
+    传了 `conn` 就以**活连接**上的主机 / 库 / 前缀为准（配置改过但没重连时不会说错）。
+    """
+    from bll import config as _cfg
+    from bll.store import dbapi
+
+    root = _cfg.data_root()
+    out: dict = {
+        "engine": "sqlite", "cloud": False, "reason": "",
+        "data_root": str(root), "data_root_exists": root.is_dir(),
+        "host": "", "database": "", "prefix": "", "path": "",
+    }
+
+    if conn is not None and dbapi.is_mysql(conn):
+        out.update(engine="mysql", cloud=True, host=conn.host,
+                   database=conn.database, prefix=conn.prefix,
+                   reason="已连上公司云数据库。")
+        return out
+
+    cfg = load_db_config()
+    if str(cfg.get("engine") or "sqlite").lower() == "mysql":
+        out.update(engine="mysql", cloud=True, host=str(cfg.get("host") or ""),
+                   database=str(cfg.get("database") or ""),
+                   prefix=str(cfg.get("table_prefix") or dbapi.DEFAULT_PREFIX),
+                   reason="配置指向公司云数据库。")
+        return out
+
+    # 到这里就是单机 SQLite：把「为什么不是云库」查清楚说明白
+    out["path"] = str(default_db_path())
+    out["db_yaml_searched"] = [str(p) for p in _cfg.config_search_paths("db")]
+    section = load_app_config().get("database")
+    app_engine = section.get("engine") if isinstance(section, dict) else None
+    whys = []
+    if not out["data_root_exists"]:
+        whys.append(f"数据根目录 {root} 不存在——换机或换盘之后 config/app.yaml 的 "
+                    "data_root 多半没跟着改，连接配置和业务库都会找不到")
+    if str(app_engine or "").strip().lower() == "sqlite":
+        whys.append("config/app.yaml 里明确指定了 database.engine: sqlite（单机模式）")
+    else:
+        found = next((p for p in _cfg.config_search_paths("db") if p.is_file()), None)
+        if found is None:
+            whys.append(f"没有找到公司数据库的连接配置（按 {_cfg.user_config_dir() / 'db.yaml'} 的顺序找过）")
+        else:
+            whys.append(f"连接配置 {found} 里主机或口令还是占位（TODO），当作没配")
+    out["reason"] = "现在连的是本机 SQLite，不是公司云数据库。原因：" + "；".join(whys) + "。"
+    return out
+
+
 def connect(db_path: str | Path | None = None):
     """打开库并保证 schema 就绪。
 

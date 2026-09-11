@@ -14,6 +14,7 @@ from __future__ import annotations
 from PySide6.QtCore import QThread, Signal
 
 from bll.ai.chat_service import ChatService, TurnState
+from bll.store.dbapi import DbUnavailable
 
 
 class _BaseChatWorker(QThread):
@@ -78,6 +79,11 @@ class ChatTurnWorker(_BaseChatWorker):
     def run(self) -> None:  # noqa: D102
         try:
             self.state = self._service.run_turn(self._session_id, self._user_text, self._on_event)
+        except DbUnavailable as e:
+            # 它的消息本来就是中文人话（主机名 + 下一步怎么办），原样给用户。
+            # 兜底那句「对话处理出错了」会把「连不上公司数据库」这个真原因盖掉
+            # ——2026-09-11「AI 看不到云数据库」查起来绕远路，一半是被它盖的。
+            self.error.emit(str(e))
         except Exception as e:  # noqa: BLE001 - 兜底：异常进日志，界面给人话
             import sys
             print(f"[chat] 轮次异常: {e!r}", file=sys.stderr, flush=True)
@@ -102,6 +108,8 @@ class ChatResumeWorker(_BaseChatWorker):
         try:
             self.state = self._service.resume(
                 self._resume_state, self._approved, self._on_event, result=self._result)
+        except DbUnavailable as e:
+            self.error.emit(str(e))
         except Exception as e:  # noqa: BLE001
             import sys
             print(f"[chat] 确认回程异常: {e!r}", file=sys.stderr, flush=True)
