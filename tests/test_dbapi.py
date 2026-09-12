@@ -42,7 +42,7 @@ def test_translate_placeholders_prefix_time_and_ignore():
     # 限定名 table.col 也加前缀；列名 customer 不会碰到表 customers
     assert _tx("SELECT 1 WHERE d.rule_id = check_findings.rule_id AND customer = ?") == \
         "SELECT 1 WHERE d.rule_id = erpf_check_findings.rule_id AND customer = %s"
-    assert _tx("UPDATE orders SET customer = ?, updated_at = datetime('now', 'localtime') WHERE id = ?") == \
+    assert _tx("UPDATE orders SET customer = ?, updated_at = datetime('now', '+8 hours') WHERE id = ?") == \
         "UPDATE erpf_orders SET customer = %s, updated_at = NOW() WHERE id = %s"
     assert _tx("INSERT OR IGNORE INTO pending_ops(op_id) VALUES(?)") == \
         "INSERT IGNORE INTO erpf_pending_ops(op_id) VALUES(%s)"

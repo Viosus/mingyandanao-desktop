@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from bll import clock
 from bll.config import load_remark_slots
 
 
@@ -505,7 +506,7 @@ def _confirm_remark_template(conn: sqlite3.Connection, args: dict) -> str:
         return f"没有找到话术模板 id={tid}"
     conn.execute(
         "UPDATE remark_templates SET status = 'confirmed',"
-        " updated_at = datetime('now', 'localtime') WHERE id = ?", (tid,))
+        " updated_at = datetime('now', '+8 hours') WHERE id = ?", (tid,))
     conn.commit()
     return f"话术模板 id={tid} 已确认（{row['status']} → confirmed）"
 
@@ -531,7 +532,7 @@ def _update_order_field(conn: sqlite3.Connection, args: dict) -> str:
     if row is None:
         return f"没有找到合同号为 {contract_no} 的订单"
     conn.execute(
-        f"UPDATE orders SET {fld} = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
+        f"UPDATE orders SET {fld} = ?, updated_at = datetime('now', '+8 hours') WHERE id = ?",
         (value, row["id"]),
     )
     conn.commit()
@@ -694,8 +695,6 @@ def _assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
 
 
 def _add_chat_note(conn: sqlite3.Connection, args: dict) -> str:
-    from datetime import datetime
-
     from bll.store.chat_records import add_message
     from bll.store.order_ops import find_order_by_any_no
 
@@ -718,7 +717,7 @@ def _add_chat_note(conn: sqlite3.Connection, args: dict) -> str:
         if not sent_at:
             return f"sent_at 格式不对，请用 YYYY-MM-DD HH:MM:SS（给的是「{args.get('sent_at')}」）"
     else:
-        sent_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        sent_at = clock.now_str()
     try:
         mid = add_message(conn, customer=customer, sender=str(args.get("sender") or "运营"),
                           content=content, sent_at=sent_at, order_id=order_id, source="ai")

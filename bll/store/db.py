@@ -40,8 +40,8 @@ CREATE TABLE IF NOT EXISTS {name} (
     source TEXT NOT NULL DEFAULT 'erpf',
     external_ref TEXT NOT NULL DEFAULT '',
     doc_no TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     size_bytes INTEGER,
     review_status TEXT NOT NULL DEFAULT '',
     customer TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -165,7 +165,7 @@ _CHECK_RUNS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     order_id INTEGER,
-    started_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    started_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
     passed INTEGER NOT NULL DEFAULT 0,
     summary TEXT NOT NULL DEFAULT '',
     checked_rules_json TEXT NOT NULL DEFAULT '[]',
@@ -199,8 +199,8 @@ CREATE TABLE IF NOT EXISTS {name} (
     status TEXT NOT NULL DEFAULT 'seed',
     seen_count INTEGER NOT NULL DEFAULT 1,
     source_ref TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -211,7 +211,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     variant TEXT NOT NULL DEFAULT '',
     standard TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'confirmed',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -220,8 +220,8 @@ CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL DEFAULT '',
     mode TEXT NOT NULL DEFAULT 'normal',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -232,7 +232,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     role TEXT NOT NULL DEFAULT '',
     content TEXT NOT NULL DEFAULT '',
     tool_calls_json TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -254,7 +254,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     sent_at TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT '',
     source_ref TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -270,8 +270,8 @@ CREATE TABLE IF NOT EXISTS {name} (
     sort_order INTEGER NOT NULL DEFAULT 0,
     usage_count INTEGER NOT NULL DEFAULT 0,
     source_ref TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -280,7 +280,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     op_id TEXT PRIMARY KEY,
     op_type TEXT NOT NULL DEFAULT '',
     payload_json TEXT NOT NULL DEFAULT '{{}}',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -310,7 +310,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     source TEXT NOT NULL DEFAULT '',
     profile_json TEXT NOT NULL DEFAULT '{{}}',
     updated_at TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -328,7 +328,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     scan_mode TEXT NOT NULL DEFAULT 'manual',
     last_scan_at TEXT NOT NULL DEFAULT '',
     last_scan_note TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -350,7 +350,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     valid_to TEXT NOT NULL DEFAULT '',
     enabled INTEGER NOT NULL DEFAULT 1,
     note TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -398,7 +398,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     total_area_m2 REAL,
     needs_input_count INTEGER NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -436,7 +436,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     order_id INTEGER,
     title TEXT NOT NULL DEFAULT '',
     values_json TEXT NOT NULL DEFAULT '{{}}',
-    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 
@@ -461,8 +461,8 @@ CREATE TABLE IF NOT EXISTS {name} (
     severity TEXT NOT NULL DEFAULT 'hint',
     seen_count INTEGER NOT NULL DEFAULT 1,
     source_ref TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
     confirmed_at TEXT NOT NULL DEFAULT ''
 )
 """
@@ -476,7 +476,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     rule_id TEXT NOT NULL DEFAULT '',
     where_text TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
 _READ_HINTS_TABLE_SQL = """
@@ -489,8 +489,8 @@ CREATE TABLE IF NOT EXISTS {name} (
     status TEXT NOT NULL DEFAULT 'confirmed',
     seen_count INTEGER NOT NULL DEFAULT 1,
     source_ref TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
     confirmed_at TEXT NOT NULL DEFAULT ''
 )
 """
@@ -503,7 +503,7 @@ CREATE TABLE IF NOT EXISTS {name} (
 _CHANGE_LOG_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
     actor TEXT NOT NULL DEFAULT '',
     action TEXT NOT NULL DEFAULT '',
     entity_kind TEXT NOT NULL DEFAULT '',

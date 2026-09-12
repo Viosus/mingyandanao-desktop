@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 
+from bll import clock
 from bll.version import APP_TITLE
 from bll.widgets.theme import T
 
@@ -48,4 +48,4 @@ class HeaderBar(QFrame):
         self._company.setText(name)
 
     def _tick(self) -> None:
-        self._clock.setText(datetime.now().strftime("%Y/%m/%d %H:%M:%S"))
+        self._clock.setText(clock.now().strftime("%Y/%m/%d %H:%M:%S"))

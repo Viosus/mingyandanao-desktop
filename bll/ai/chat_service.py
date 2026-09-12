@@ -559,7 +559,7 @@ class ChatService:
                  json.dumps(tool_trace or [], ensure_ascii=False)),
             )
             conn.execute(
-                "UPDATE chat_sessions SET updated_at = datetime('now', 'localtime')"
+                "UPDATE chat_sessions SET updated_at = datetime('now', '+8 hours')"
                 " WHERE id = ?", (session_id,))
             conn.commit()
             return int(cur.lastrowid)

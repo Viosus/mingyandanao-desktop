@@ -14,14 +14,14 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
 from pathlib import Path
 
+from bll import clock
 from bll.parsers.scan_table import COLUMNS, ScanTable
 
 
 def _stamp() -> str:
-    return datetime.now().strftime("%Y%m%d_%H%M%S")
+    return clock.stamp()
 
 
 def _selected_rows(table: ScanTable) -> tuple[list[list[str]], int]:
@@ -152,7 +152,7 @@ def export_scan_dxf(table: ScanTable, *, conn: sqlite3.Connection | None = None,
         return "", "勾选的行里没有尺寸完整的，画不了编号图。" + format_skipped(dropped)
     try:
         written = write_numbering_dxf(
-            spec, out, generated_at=datetime.now().strftime("%Y-%m-%d %H:%M"))
+            spec, out, generated_at=clock.now().strftime("%Y-%m-%d %H:%M"))
     except (ValueError, OSError) as exc:
         return "", f"DXF 生成失败:{exc}"
     _register(conn, str(written))

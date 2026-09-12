@@ -28,6 +28,7 @@ import sqlite3
 import sys
 from datetime import datetime
 
+from bll import clock
 from bll.config import load_app_config
 
 _DEFAULT_RULE = {"prefix": "LS", "date_format": "%y%m%d", "seq_digits": 3, "separator": "",
@@ -109,7 +110,7 @@ def generate_order_no(conn: sqlite3.Connection, when: datetime | None = None) ->
     出来的号若命中 ERP 单号形态就拒绝（配置把 prefix 改成 JX 之类会撞号），绝不生成 JX。
     """
     rule = order_no_rule()
-    when = when or datetime.now()
+    when = when or clock.now()
     try:
         stamp = when.strftime(rule["date_format"])
     except (ValueError, TypeError):
@@ -165,7 +166,7 @@ def assign_order_no(conn: sqlite3.Connection, order_id: int, *,
         candidate = generate_order_no(conn, when)
         try:
             cur = conn.execute(
-                "UPDATE orders SET contract_no = ?, updated_at = datetime('now','localtime')"
+                "UPDATE orders SET contract_no = ?, updated_at = datetime('now', '+8 hours')"
                 " WHERE id = ? AND contract_no = ''", (candidate, int(order_id)))
         except dbapi.IntegrityError:
             continue                     # 号被别的机器抢了；这一行还是空的，换下一个号
@@ -255,7 +256,7 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
         raise ValueError(
             f"「{contract_no}」是 ERP 出的合同号形态，但库里的任务单和综合管理系统里都没有这个号。"
             f"JX 号只能采用、不能编；要临时占位请留空，系统会按 {rule['prefix']} 规则出号。")
-    order_date = (order_date or "").strip() or datetime.now().strftime("%Y-%m-%d")
+    order_date = (order_date or "").strip() or clock.today_str()
     delivery_date = (delivery_date or "").strip()
     for label, value in (("下单日期", order_date), ("交货日期", delivery_date)):
         if value and not _DATE_RE.match(value):
@@ -462,11 +463,11 @@ def rename_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str
         if external:
             conn.execute(
                 "UPDATE orders SET contract_no = ?, external_order_no = ?, source = 'lkd',"
-                " updated_at = datetime('now','localtime') WHERE id = ?",
+                " updated_at = datetime('now', '+8 hours') WHERE id = ?",
                 (new_no, new_no, int(order_id)))
         else:
             conn.execute(
-                "UPDATE orders SET contract_no = ?, updated_at = datetime('now','localtime')"
+                "UPDATE orders SET contract_no = ?, updated_at = datetime('now', '+8 hours')"
                 " WHERE id = ?", (new_no, int(order_id)))
     except dbapi.IntegrityError as exc:
         # 见 create_order 里同样的注释：库层唯一索引兜住并发撞号，这里翻成中文人话
@@ -553,7 +554,7 @@ def set_doc_no(conn: sqlite3.Connection, order_id: int, doc_no: str) -> str:
     from bll.store import dbapi
 
     try:
-        conn.execute("UPDATE orders SET doc_no = ?, updated_at = datetime('now','localtime')"
+        conn.execute("UPDATE orders SET doc_no = ?, updated_at = datetime('now', '+8 hours')"
                      " WHERE id = ?", (new_no, int(order_id)))
     except dbapi.IntegrityError as exc:
         # 库层唯一索引兜住并发撞号（另一台机器刚把同一个 S 号挂到别的单上）；说人话（铁律 6）

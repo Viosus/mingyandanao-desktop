@@ -17,7 +17,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import datetime
+from bll import clock
+
 
 #: 可编辑字段：列名 → 中文标签（顺序就是对话框里的顺序）
 EDITABLE_FIELDS: tuple[tuple[str, str], ...] = (
@@ -55,7 +56,7 @@ SOURCE_ZH = {"manual": "手工录入", "lkd_xlsx": "ERP 客户资料表", "crm":
 
 
 def _now() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return clock.now_str()
 
 
 def get_customer(conn: sqlite3.Connection, name: str = "", *, customer_id: int | None = None) -> dict | None:

@@ -186,7 +186,7 @@ def remove_data_source(conn: sqlite3.Connection, source_id: int) -> str:
 
 def mark_scanned(conn: sqlite3.Connection, source_id: int, note: str) -> None:
     conn.execute(
-        "UPDATE data_sources SET last_scan_at = datetime('now','localtime'),"
+        "UPDATE data_sources SET last_scan_at = datetime('now', '+8 hours'),"
         " last_scan_note = ? WHERE id = ?", (note[:500], source_id))
     conn.commit()
 

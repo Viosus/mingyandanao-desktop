@@ -18,9 +18,9 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
 from pathlib import Path
 
+from bll import clock
 from bll.config import load_app_config
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([\w.]+)\s*\}\}")
@@ -61,7 +61,7 @@ def render_form_docx(
         raise RuntimeError("生成 Word 文件需要 python-docx，当前环境里没有装") from None
 
     if out_path is None:
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        stamp = clock.stamp()
         safe = _safe_name(str(values.get("contract_no") or title))
         out_path = exports_dir() / f"{title}_{safe}_{stamp}.docx"
     out_path = Path(out_path)

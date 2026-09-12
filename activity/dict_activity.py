@@ -323,7 +323,7 @@ class DictActivity(PageActivity):
         try:
             conn.executemany(
                 "UPDATE remark_templates SET status='confirmed',"
-                " updated_at=datetime('now','localtime') WHERE id=?",
+                " updated_at=datetime('now', '+8 hours') WHERE id=?",
                 [(i,) for i in ids])
             conn.commit()
         finally:

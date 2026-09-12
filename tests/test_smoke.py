@@ -48,6 +48,22 @@ def test_selftest_offscreen() -> None:
     assert "menus ok: 0" not in proc.stdout, "一个菜单都没弹，闸门是空的"
 
 
+def test_screenshots_are_isolated_from_the_real_database_too() -> None:
+    """`--shots` 与 `--selftest` 走的是同一条「把每一页建一遍」的路，必须同样隔离。
+
+    2026-09-11 那次只堵了 `--selftest`，截图这条一直开着：`_take_shots` 把每一页
+    `_go` 一遍（深浅两套各一遍），接单页 refresh() 里那条「无号单自动补 LS 号」
+    照样写生产库。**凡是验证动作都不许改生产数据**——这条锁的是调用点的守卫条件，
+    上面那条锁的是隔离函数本身，两条缺一不可（只锁函数，漏掉调用点照样出事）。
+    """
+    src = (ROOT / "main.py").read_text(encoding="utf-8")
+    body = src.split("def main()", 1)[1]
+    guard = body.split("_isolate_db_for_selftest()", 1)[0].rstrip().splitlines()
+    guard_if = next(line for line in reversed(guard) if line.strip().startswith("if "))
+    assert "selftest" in guard_if and "shots" in guard_if, (
+        f"隔离只在 {guard_if.strip()} 下生效，截图那条路会写生产库")
+
+
 def test_selftest_never_touches_the_real_database() -> None:
     """`--selftest` 必须连临时库，绝不许碰 `<data_root>/erpf.db` 或公司云库。
 

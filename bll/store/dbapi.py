@@ -77,7 +77,12 @@ LONG_TEXT_COLUMNS = frozenset({
     "remark", "note", "where_text", "message", "detail",
 })
 
-_TIME_FN_RE = re.compile(r"datetime\(\s*'now'\s*,\s*'localtime'\s*\)", re.IGNORECASE)
+# `datetime('now', …)` 整体翻成 MySQL 的 NOW()。修饰词写成通配是有意的：2026-09-11 把
+# 全仓的 `'localtime'` 换成了 `'+8 hours'`（SQLite 的 'now' 是 UTC，加 8 小时才是北京时间，
+# 与共库会话时区 +08:00 对齐，见 bll/clock.py），这里必须两种都认——只认一种的话，
+# 漏改或回滚一处就会让那句 SQL 原样发给 MySQL，`datetime('now','localtime')` 在 MySQL 上
+# 是「参数个数不对」的函数调用，直接 1582 报错。
+_TIME_FN_RE = re.compile(r"datetime\(\s*'now'\s*,\s*'[^']*'\s*\)", re.IGNORECASE)
 _OR_IGNORE_RE = re.compile(r"\bINSERT\s+OR\s+IGNORE\b", re.IGNORECASE)
 _MYSQL_NOW_TEXT = "DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')"
 

@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import re
 import shutil
-from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
+from bll import clock
+
 
 #: 一次批量改格的上限（AI 工具用；防一句话铺满整张表）
 MAX_CELLS_PER_WRITE = 20
@@ -306,7 +307,7 @@ def parse_cell(addr: str) -> tuple[int, int] | None:
 
 def backup_path_of(path: str | Path) -> Path:
     p = Path(str(path))
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stamp = clock.stamp()
     return p.with_name(f"{p.stem}.{stamp}.bak{p.suffix}")
 
 
@@ -470,7 +471,7 @@ def _html_xls_to_xlsx(p: Path, out_dir) -> tuple[Path | None, str]:
         out_dir = export_root()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stamp = clock.stamp()
     out = out_dir / f"{p.stem}_{stamp}.xlsx"
     try:
         wb.save(str(out))
@@ -546,7 +547,7 @@ def convert_xls_to_xlsx(path: str | Path, out_dir: str | Path | None = None,
         out_dir = export_root()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stamp = clock.stamp()
     out = out_dir / f"{p.stem}_{stamp}.xlsx"
     try:
         wb.save(str(out))

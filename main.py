@@ -110,7 +110,7 @@ def _selftest_menus(window, QTimer) -> int:
 
 
 def _isolate_db_for_selftest() -> str:
-    """自检**绝不许碰生产库**：把缺省库指到临时目录并强制 engine=sqlite。返回那个目录。
+    """自检与截图**绝不许碰生产库**：把缺省库指到临时目录并强制 engine=sqlite。返回那个目录。
 
     2026-09-11 的事故（必须留档，别再犯）：`--selftest` 会把每一页都建一遍，而接单页
     `refresh()` 里有「没有合同号的单自动补 LS 号」这条写操作——于是**一次自检把公司云库里
@@ -141,7 +141,10 @@ def main() -> None:
         import os
 
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    if selftest:
+    if selftest or shots:
+        # **截图跑的是同一条路**：`_take_shots` 也把每一页 `_go` 一遍（深浅两套各一遍），
+        # 接单页 refresh() 里那条「无号单自动补 LS 号」照样会写库。2026-09-11 只堵了
+        # `--selftest`，截图这条一直开着——两者都是「验证动作」，都不许改生产数据。
         _isolate_db_for_selftest()      # 必须在建窗口之前——建页就会连库
 
     from PySide6.QtCore import QTimer

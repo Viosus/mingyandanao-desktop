@@ -28,10 +28,10 @@ from __future__ import annotations
 import copy
 import re
 import sqlite3
-from datetime import datetime
 from pathlib import Path
 
 from bll import exports as _exports
+from bll import clock
 from bll.config import load_company_config
 from bll.exports_order import collect_order_sheet, safe_part, zh_date
 
@@ -569,7 +569,7 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
     if out_path is None:
         tag = safe_part(data.get("customer") or "") or "未提供客户"
         no = safe_part(data.get("contract_no") or "") or "无合同号"
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        stamp = clock.stamp()
         out_path = _exports.export_root() / f"工程玻璃定作加工合同_{tag}_{no}_{stamp}.docx"
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)

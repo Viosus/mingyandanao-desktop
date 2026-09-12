@@ -18,9 +18,9 @@ import csv
 import io
 import json
 import sqlite3
-from datetime import datetime
 from pathlib import Path
 
+from bll import clock
 from bll.config import load_app_config
 
 # 表头底色与字色（8 位 ARGB；工控绿黑的表头绿）
@@ -78,7 +78,7 @@ def export_root_writable() -> tuple[bool, str]:
 
 
 def _stamp() -> str:
-    return datetime.now().strftime("%Y%m%d_%H%M%S")
+    return clock.stamp()
 
 
 def export_material_list(

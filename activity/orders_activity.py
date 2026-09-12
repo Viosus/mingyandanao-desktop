@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bll import clock
 from activity._base import PageActivity
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.hint_bar import HintBar
@@ -1418,8 +1419,6 @@ class OrdersActivity(PageActivity):
         finally:
             conn.close()
 
-        from datetime import datetime
-
         dlg = QDialog(self)
         dlg.setWindowTitle("新建合同号")
         form = QFormLayout(dlg)
@@ -1442,7 +1441,7 @@ class OrdersActivity(PageActivity):
         project_edit = QLineEdit()
         project_edit.setPlaceholderText("项目名称，可空")
         form.addRow("项目", project_edit)
-        od_edit = QLineEdit(datetime.now().strftime("%Y-%m-%d"))
+        od_edit = QLineEdit(clock.today_str())
         form.addRow("下单日期", od_edit)
         dd_edit = QLineEdit()
         dd_edit.setPlaceholderText("YYYY-MM-DD，可空")

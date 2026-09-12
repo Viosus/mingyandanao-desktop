@@ -45,7 +45,7 @@ def add_hint(conn: sqlite3.Connection, hint_type: str, pattern: str, meaning: st
     if dup is not None:
         conn.execute(
             "UPDATE read_hints SET seen_count = seen_count + 1,"
-            " updated_at = datetime('now', 'localtime') WHERE id = ?", (dup["id"],))
+            " updated_at = datetime('now', '+8 hours') WHERE id = ?", (dup["id"],))
         conn.commit()
         return False, (f"这条{HINT_TYPES[hint_type]}已经记过了(编号 {dup['id']}),"
                        f"出现次数记到 {int(dup['seen_count'] or 0) + 1}。")
@@ -53,7 +53,7 @@ def add_hint(conn: sqlite3.Connection, hint_type: str, pattern: str, meaning: st
     cur = conn.execute(
         "INSERT INTO read_hints(hint_type, pattern, meaning, scope, status,"
         " source_ref, updated_at)"
-        " VALUES(?,?,?,?,?,?, datetime('now', 'localtime'))",
+        " VALUES(?,?,?,?,?,?, datetime('now', '+8 hours'))",
         (hint_type, pattern, meaning, (scope or "").strip(), status, source_ref))
     conn.commit()
     said = f"已记下{HINT_TYPES[hint_type]}「{pattern}」(编号 {cur.lastrowid}"
@@ -98,7 +98,7 @@ def update_hint(conn: sqlite3.Connection, hint_id: int, *, meaning: str = "",
     if not sets:
         return False, "没有给出任何要改的内容。"
     sets.append("status = 'pending'")
-    sets.append("updated_at = datetime('now', 'localtime')")
+    sets.append("updated_at = datetime('now', '+8 hours')")
     params.append(hint_id)
     conn.execute(f"UPDATE read_hints SET {', '.join(sets)} WHERE id = ?", params)
     conn.commit()
@@ -117,8 +117,8 @@ def confirm_hints(conn: sqlite3.Connection, ids: list[int]) -> str:
                 "先写清这个图层/颜色/前缀是什么意思再确认。")
     conn.executemany(
         "UPDATE read_hints SET status = 'confirmed',"
-        " confirmed_at = datetime('now', 'localtime'),"
-        " updated_at = datetime('now', 'localtime') WHERE id = ?",
+        " confirmed_at = datetime('now', '+8 hours'),"
+        " updated_at = datetime('now', '+8 hours') WHERE id = ?",
         [(i,) for i in ids])
     conn.commit()
     return f"已确认 {len(ids)} 条读图认知,下次读图开始生效。"

@@ -338,7 +338,7 @@ def test_old_db_gets_new_columns(tmp_path) -> None:
         parse_status TEXT NOT NULL DEFAULT 'pending',
         parsed_json TEXT NOT NULL DEFAULT '{}',
         thumbnail_path TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))""")
+        created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')))""")
     old.execute("INSERT INTO files(kind, src_path) VALUES('material_xls','老数据.xls')")
     old.commit()
     old.close()

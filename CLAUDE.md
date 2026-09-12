@@ -199,6 +199,21 @@
   按库里那一单核对的 `from_db` 那条路**原样留着**：AI 的 `run_check` 工具、导入后自动重跑、
   阶段条角标都还靠它，页面上的 `run_check()` 方法只是没有按钮了。
   新弹出菜单（点核对框）已进 `main.py --selftest` 的菜单闸门——Win7 那次就是栽在菜单从没被真正 exec 过。
+- **时间一律走北京时间（2026-09-11 用户「走北京时间就行，但是我不会去动本机时间」）**：
+  业务时间戳有两个产地——云库那边是 MySQL 的 `NOW()`（`@@session.time_zone` 实查 `+08:00`），
+  客户端这边是 Python 的 `datetime.now()`（跟**机器时区**走）。两者不在同一时区就对不上：
+  当天这台开发机在美东（-04:00），**两个钟都是准的**（库端 UTC 与本机 UTC 只差 1 秒），
+  但墙上时间差 12 小时，于是「最近改动」看着像未来、检索栏日期跨午夜分错桶、
+  `LS+yymmdd` 出的号能和厂里差一天。**别去改 RDS 时钟，也别改机器时钟——是代码要对齐共库。**
+  口径落在 `bll/clock.py`：`clock.now()/today_str()/now_str()/stamp()` 恒为 UTC+8，
+  SQL 侧 `datetime('now', '+8 hours')`（SQLite 的 `'now'` 是 UTC；dbapi 把 `datetime('now', …)`
+  整体翻成 MySQL 的 `NOW()`，翻译正则**有意写成通配**，新旧两种写法都认）。
+  `FACTORY_OFFSET_HOURS` 不是可调参数，是「跟共库对齐」这件事实。
+  **例外只有 `bll/auth/`**：token 过期、凭据缓存 TTL 比的是本机时间自己跟自己比，照旧。
+  `tests/test_clock.py` 扫全仓锁定：业务代码里不许再出现 `datetime.now()`、SQL 里不许再有
+  `localtime`。**注意**：`CREATE TABLE IF NOT EXISTS` 不改已存在的表，老 SQLite 库里
+  `created_at` 的默认值仍是当初那个 `localtime`——厂里机器本就是北京时间，看不出差别。
+
 - **阶段五步**（2026-09-05 起）：接单 → 格式 → 核对 → 报价 → 交付。独立的「图纸」页已裁
   （用户：格式与图纸本是一个功能，就是把各种格式的表格与图纸转成 Excel 与 CAD）；
   `bll/dwg/` 的读图能力保留给格式页与文件预览。

@@ -63,7 +63,7 @@ def add_entry(conn: sqlite3.Connection, stage: str, category: str, title: str,
     if dup is not None:
         conn.execute(
             "UPDATE skill_entries SET seen_count = seen_count + 1,"
-            " updated_at = datetime('now', 'localtime') WHERE id = ?", (dup["id"],))
+            " updated_at = datetime('now', '+8 hours') WHERE id = ?", (dup["id"],))
         conn.commit()
         return False, (f"这条规矩已经有了(编号 {dup['id']}),"
                        f"出现次数记到 {int(dup['seen_count'] or 0) + 1}——"
@@ -106,8 +106,8 @@ def confirm_entries(conn: sqlite3.Connection, ids: list[int]) -> str:
         return "没有选中任何规矩。"
     conn.executemany(
         "UPDATE skill_entries SET status = 'confirmed',"
-        " confirmed_at = datetime('now', 'localtime'),"
-        " updated_at = datetime('now', 'localtime') WHERE id = ?",
+        " confirmed_at = datetime('now', '+8 hours'),"
+        " updated_at = datetime('now', '+8 hours') WHERE id = ?",
         [(i,) for i in ids])
     conn.commit()
     return f"已确认 {len(ids)} 条规矩,下一轮对话开始生效。"
@@ -147,7 +147,7 @@ def update_entry(conn: sqlite3.Connection, entry_id: int, *, title: str = "",
     if not sets:
         return False, "没有给出任何要改的内容。"
     sets.append("status = 'pending'")
-    sets.append("updated_at = datetime('now', 'localtime')")
+    sets.append("updated_at = datetime('now', '+8 hours')")
     params.append(entry_id)
     conn.execute(f"UPDATE skill_entries SET {', '.join(sets)} WHERE id = ?", params)
     conn.commit()

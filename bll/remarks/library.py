@@ -49,7 +49,7 @@ def add_template(conn: sqlite3.Connection, process: str, text: str, *,
     if dup is not None:
         conn.execute(
             "UPDATE remark_templates SET seen_count = seen_count + 1,"
-            " updated_at = datetime('now', 'localtime') WHERE id = ?", (dup["id"],))
+            " updated_at = datetime('now', '+8 hours') WHERE id = ?", (dup["id"],))
         conn.commit()
         return False, (f"这条话术库里已经有了（编号 {dup['id']}），"
                        f"出现次数记到 {int(dup['seen_count'] or 0) + 1}。")
@@ -67,7 +67,7 @@ def confirm_templates(conn: sqlite3.Connection, ids: list[int]) -> str:
         return "没有选中任何话术。"
     conn.executemany(
         "UPDATE remark_templates SET status = 'confirmed',"
-        " updated_at = datetime('now', 'localtime') WHERE id = ?",
+        " updated_at = datetime('now', '+8 hours') WHERE id = ?",
         [(i,) for i in ids])
     conn.commit()
     return f"已确认 {len(ids)} 条话术。"

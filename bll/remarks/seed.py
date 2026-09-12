@@ -44,7 +44,7 @@ def seed_templates(conn: sqlite3.Connection, sheets: list[TaskSheet]) -> dict:
             if count > row["seen_count"]:
                 conn.execute(
                     "UPDATE remark_templates SET seen_count = ?,"
-                    " updated_at = datetime('now', 'localtime') WHERE id = ?",
+                    " updated_at = datetime('now', '+8 hours') WHERE id = ?",
                     (count, row["id"]),
                 )
                 updated += 1

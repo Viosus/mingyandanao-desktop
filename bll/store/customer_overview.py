@@ -29,9 +29,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
 from pathlib import Path
 
+from bll import clock
 from bll.config import load_app_config
 from bll.store import chat_records
 from bll.store.order_filter import LedgerFilter
@@ -480,5 +480,5 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
         "files": files,
         "chat": {"messages": messages, "limit": limit, "total": message_total,
                  "order": "desc"},
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_at": clock.now_str(),
     }

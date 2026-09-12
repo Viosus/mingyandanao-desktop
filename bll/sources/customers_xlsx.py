@@ -23,6 +23,8 @@ import json
 import sqlite3
 from datetime import date, datetime
 from pathlib import Path
+from bll import clock
+
 
 #: 表头中文 → customers 列
 _COLUMN_MAP = {
@@ -100,7 +102,7 @@ def import_customer_workbook(conn: sqlite3.Connection, path: str | Path) -> dict
     header, rows, sheet = _locate(path)
     col_index = {h: i for i, h in enumerate(header) if h}
     total = created = linked = updated = skipped = 0
-    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    stamp = clock.now_str()
 
     for row in rows:
         values = {h: _cell_text(row[i]) if i < len(row) else "" for h, i in col_index.items()}

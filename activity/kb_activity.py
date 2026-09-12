@@ -241,7 +241,7 @@ class KbActivity(PageActivity):
             else:
                 conn.execute(
                     "UPDATE kb_entries SET kind=?, title=?, body=?, action_json=?,"
-                    " updated_at=datetime('now','localtime') WHERE id=?",
+                    " updated_at=datetime('now', '+8 hours') WHERE id=?",
                     (kind, title, body, action_json, self._editing_id))
             conn.commit()
         finally:

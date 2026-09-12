@@ -267,7 +267,7 @@ def save_draft(conn: sqlite3.Connection, form_key: str, values: dict, *,
     if row is not None:
         conn.execute(
             "UPDATE form_drafts SET values_json = ?, title = ?,"
-            " updated_at = datetime('now','localtime') WHERE id = ?",
+            " updated_at = datetime('now', '+8 hours') WHERE id = ?",
             (payload, title, int(row["id"])))
         conn.commit()
         return int(row["id"])

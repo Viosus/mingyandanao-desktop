@@ -57,6 +57,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable
 
+from bll import clock
 from bll.config import load_app_config, load_remark_slots
 
 _log = logging.getLogger(__name__)
@@ -147,10 +148,10 @@ class ReplayResult:
 def _now() -> str:
     """本地时间，微秒级。
 
-    表默认值 `datetime('now','localtime')` 只到秒——同一秒入队的多条会并列，重放顺序
+    表默认值 `datetime('now', '+8 hours')` 只到秒——同一秒入队的多条会并列，重放顺序
     就不确定了。这里显式写微秒（格式仍是 `YYYY-MM-DD HH:MM:SS.ffffff`，与表默认值同序）。
     """
-    return datetime.now().isoformat(sep=" ", timespec="microseconds")
+    return clock.now().isoformat(sep=" ", timespec="microseconds")
 
 
 def _canonical(obj: dict) -> str:
@@ -357,7 +358,7 @@ def _local_update_order_field(conn: sqlite3.Connection, payload: dict) -> str:
         return f"没有找到合同号为 {contract_no} 的订单"
     # 字段名来自上面的白名单，不是用户输入直拼——参数值仍走占位符
     conn.execute(
-        f"UPDATE orders SET {fld} = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
+        f"UPDATE orders SET {fld} = ?, updated_at = datetime('now', '+8 hours') WHERE id = ?",
         (value, int(row["id"])),
     )
     conn.commit()
@@ -379,7 +380,7 @@ def _local_add_remark_template(conn: sqlite3.Connection, payload: dict) -> str:
     if dup is not None:
         conn.execute(
             "UPDATE remark_templates SET seen_count = seen_count + 1,"
-            " updated_at = datetime('now', 'localtime') WHERE id = ?",
+            " updated_at = datetime('now', '+8 hours') WHERE id = ?",
             (int(dup["id"]),),
         )
         conn.commit()
@@ -405,7 +406,7 @@ def _local_confirm_remark(conn: sqlite3.Connection, payload: dict) -> str:
         return f"没有找到话术模板 id={tid}"
     conn.execute(
         "UPDATE remark_templates SET status = 'confirmed',"
-        " updated_at = datetime('now', 'localtime') WHERE id = ?",
+        " updated_at = datetime('now', '+8 hours') WHERE id = ?",
         (tid,),
     )
     conn.commit()

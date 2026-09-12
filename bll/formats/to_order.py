@@ -21,9 +21,9 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
 from pathlib import Path
 
+from bll import clock
 from bll.parsers.scan_table import COLUMNS, ScanTable
 from schemas.order import MaterialLine, MaterialList, MaterialSheet
 
@@ -102,7 +102,7 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return "", f"合同号文件夹建不出来：{exc}"
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stamp = clock.stamp()
     src_name = Path(source_path).stem if source_path else "识别"
     out = folder / f"料单_{src_name}_核对后_{stamp}.xlsx"
     items = []
