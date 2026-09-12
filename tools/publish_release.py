@@ -132,8 +132,17 @@ def build_manifest(version: str, setup_name: str, sha: str, now: datetime,
 
 
 def _variant_card(version: str, v: Variant, info: dict, now: datetime) -> str:
-    """下载页上的一张卡片（一个变体一张）。"""
+    """下载页上的一张卡片（一个变体一张）。
+
+    **每张卡说自己那一份的版本与时间**（2026-09-11 修）：两个变体不是同一次发布出来的
+    ——Win7 版要在另一台装了 Python 3.8 的构建机上出，发 Win10 时它根本没重打。
+    原先版本号与发布时间统统按本次发布写，于是「0.6.0·Windows 7」那颗按钮底下挂的
+    其实是 0.5.9 那份包，「带版本号包 ERPF-Setup-0.6.0-win7.exe」更是 404。
+    `info` 里带了版本/时间（从服务器清单读来的）就用它的，没带才退回本次发布的值。
+    """
     mb = info["size"] / 1048576
+    version = str(info.get("version") or version)
+    published = str(info.get("published") or f"{now:%Y-%m-%d %H:%M}")
     setup_name = v.setup_name(version)
     zip_row = (
         f'      <tr><td>备选一</td><td><a href="{v.latest_zip}">{v.latest_zip}</a>'
@@ -145,7 +154,7 @@ def _variant_card(version: str, v: Variant, info: dict, now: datetime) -> str:
     <div class="ver">{v.title}</div>
     <div class="pick">{v.note}</div>
     <table>
-      <tr><td>发布时间</td><td>{now:%Y-%m-%d %H:%M}</td></tr>
+      <tr><td>发布时间</td><td>{published}</td></tr>
       <tr><td>安装包大小</td><td>{mb:.1f} MB</td></tr>
       <tr><td>SHA-256</td><td class="sha">{info["sha"]}</td></tr>
     </table>
@@ -396,6 +405,7 @@ def _passes_publish_gate(variant: "Variant | None" = None) -> bool:
 
 
 def main() -> int:
+    from bll import clock
     from bll.config import load_paths_config
     from bll.version import VERSION
 
@@ -428,7 +438,9 @@ def main() -> int:
     if not _passes_publish_gate(variant):
         return 1
 
-    now = datetime.now()
+    # 下载页与版本清单上的「发布时间」是给厂里人看的，走北京时间（bll/clock.py，
+    # 2026-09-11 用户「走北京时间就行」）。这台发布机若不在北京，本机时间写上去会差半天。
+    now = clock.now()
     sha = hashlib.sha256(setup.read_bytes()).hexdigest()
     manifest = build_manifest(VERSION, setup.name, sha, now, variant)
     try:
@@ -464,9 +476,15 @@ def _remote_facts(cfg: dict, v: Variant) -> dict | None:
     target = str(cfg.get("ssh_target") or "")
     if not remote or not target:
         return None
+    # 连**版本号与发布时间**一起要（2026-09-11 修）：只要大小与哈希是不够的——
+    # 卡片上的版本、时间、「带版本号包」的文件名原先全按**本次发布**写，于是发 Win10 0.6.0
+    # 那一刻，Win7 那张卡被写成「0.6.0 · 22:41 · ERPF-Setup-0.6.0-win7.exe」，
+    # 而服务器上挂着的其实是 0.5.9 那份，那个带版本号的链接直接 404。
+    # 服务器上的清单里本来就写着真话，读它就是了。
     cmd = ["ssh", *_ssh_base(cfg), target,
            f"cd {remote} && stat -c%s {v.latest} && sha256sum {v.latest} | cut -d' ' -f1"
-           f" && (test -f {v.latest_zip} && echo zip || echo nozip)"]
+           f" && (test -f {v.latest_zip} && echo zip || echo nozip)"
+           f" && (cat '{v.manifest}' 2>/dev/null || true)"]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     except Exception:  # noqa: BLE001 - 连不上就退回本机那份，下面会说
@@ -476,7 +494,15 @@ def _remote_facts(cfg: dict, v: Variant) -> dict | None:
     lines = [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
     if len(lines) < 3 or not lines[0].isdigit() or len(lines[1]) != 64:
         return None
-    return {"size": int(lines[0]), "sha": lines[1], "zip": lines[2] == "zip"}
+    facts = {"size": int(lines[0]), "sha": lines[1], "zip": lines[2] == "zip"}
+    # 清单读得到就按它写版本与时间；读不到就**不填**，卡片那边退回本次发布的值并照旧
+    # （缺值宁可退回也不编，铁律 3）。
+    for line in lines[3:]:
+        if line.startswith("版本：") and not facts.get("version"):
+            facts["version"] = line.split("：", 1)[1].strip()
+        elif line.startswith("发布时间：") and not facts.get("published"):
+            facts["published"] = line.split("：", 1)[1].strip()[:16]
+    return facts
 
 
 def _page_for_all_variants(version: str, now: datetime, publishing: Variant,
