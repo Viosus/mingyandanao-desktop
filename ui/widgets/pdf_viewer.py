@@ -29,11 +29,21 @@ _ZOOM_STEP = 1.25
 
 
 def available() -> tuple[bool, str]:
-    """这台机器的 Qt 带不带 PDF 模块。"""
+    """这台机器的 Qt 带不带 PDF 模块。
+
+    Win7 版（PySide2/Qt5）**一定走到这条降级路径**——Qt5 的 Python 绑定里根本没有 QtPdf，
+    垫片也有意不提供（见 packaging/win7/PySide6/__init__.py）。所以这句话不是异常情况的
+    提示，而是那一版的常态说辞，更得说人话：**异常原文只进日志**（里面是
+    「cannot import name 'QtPdf' from 'PySide6' (C:\\erpf7\\src\\...)」这种英文加构建机路径，
+    给用户看没有任何用处，还违反铁律 6；2026-09-12 Win7 排查时扫出来的）。
+    """
     try:
         from PySide6 import QtPdf, QtPdfWidgets  # noqa: F401
     except ImportError as exc:
-        return False, f"这台机器的界面库没有 PDF 模块（{exc}），只能用系统程序打开。"
+        import sys
+
+        print(f"[pdf_viewer] 没有 QtPdf，走降级路径：{exc!r}", file=sys.stderr, flush=True)
+        return False, "这台机器的界面库不带 PDF 预览（Win7 版就是这样），改用系统程序打开。"
     return True, ""
 
 

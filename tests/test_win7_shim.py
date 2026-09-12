@@ -185,3 +185,40 @@ def test_menu_exec_with_a_point_is_callable_on_this_binding():
     QTimer.singleShot(150, lambda: (QApplication.activePopupWidget() or menu).close())
     QTimer.singleShot(600, lambda: (QApplication.activePopupWidget() or menu).close())
     menu.exec(QPoint(0, 0))       # 不崩即可（返回 None 表示没选中）
+
+
+# ---------------------------------------------- 2026-09-12 系统排查扫出来的两处
+
+def test_row_handlers_guard_against_stale_row_cache() -> None:
+    """选中信号越界必须挡住——Qt 槽里抛 IndexError 的表现就是「点了没反应」。
+
+    2026-09-12 用户要求排查 Win7 版「点某个功能没反应」，在 PySide2 上逐张表点右键时
+    扫出来的：`dict_activity._show_slots` 与 `kb_activity._on_select` 直接
+    `self._rows[rows[0].row()]`，没有同仓库其它 9 处都有的 `0 <= i < len(...)` 护栏。
+    表格行数与行缓存是分两步换的，选中信号在中间那一刻触发就会越界。
+    """
+    import re
+
+    for rel in ("activity/dict_activity.py", "activity/kb_activity.py"):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        assert re.search(r"if not 0 <= i < len\(self\._(?:r_)?rows\)", src), \
+            f"{rel} 里取选中行时没有越界护栏"
+
+
+def test_pdf_fallback_says_it_in_chinese_without_leaking_the_exception() -> None:
+    """Win7 版一定走 PDF 降级路径，那句话是常态说辞，不许把英文异常与构建机路径摆给用户。"""
+    src = (ROOT / "ui" / "widgets" / "pdf_viewer.py").read_text(encoding="utf-8")
+    i = src.index("def available(")
+    body = src[i: src.index("class PdfPreviewDialog", i)]
+    assert "改用系统程序打开" in body
+    assert "{exc}" not in body, "异常原文只进日志，不进给用户看的那句话（铁律 6）"
+    assert "file=sys.stderr" in body, "细节要留在日志里，不能一声不响地丢掉"
+
+
+def test_win7_sweep_scripts_are_shipped() -> None:
+    """三个排查脚本要跟着仓库走——改完 Qt 相关代码得能再扫一遍（CLAUDE.md 留档）。"""
+    for name in ("win7_qt_scan.py", "win7_click_sweep.py", "win7_dialog_sweep.py"):
+        p = ROOT / "tools" / name
+        assert p.is_file(), f"缺 tools/{name}"
+        head = p.read_text(encoding="utf-8")[:800]
+        assert "PySide2" in head, f"tools/{name} 的文件头要写明它得用 PySide2 那个环境跑"

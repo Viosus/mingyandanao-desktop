@@ -301,7 +301,13 @@ class DictActivity(PageActivity):
         rows = self._r_table.selectionModel().selectedRows() if self._r_table.selectionModel() else []
         if not rows or not hasattr(self, "_r_rows"):
             return
-        r = self._r_rows[rows[0].row()]
+        # 越界要挡住（2026-09-12 Win7 排查扫出来）：表格行数与行缓存是分两步换的，
+        # 选中信号在中间那一刻触发就会 IndexError——而 Qt 槽里抛异常的表现正是
+        # 「点了没反应」（只在 stderr 留个栈）。同文件 172 行本来就是这么防的。
+        i = rows[0].row()
+        if not 0 <= i < len(self._r_rows):
+            return
+        r = self._r_rows[i]
         slots = json.loads(r.get("slots_json") or "{}")
         if slots:
             text = "；".join(f"{k}＝{v}" for k, v in slots.items())

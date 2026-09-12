@@ -289,9 +289,25 @@
 - **离屏测试的盲区：`_exec_dialogs = False` 把模态那条路整个跳过了**。1174 个测试全绿
   而真机一点就崩，就是漏在这里。`tests/test_win7_shim.py` 补了**真实模态**用例
   （让菜单真的 exec、用定时器关掉），两个绑定上都跑。以后加弹窗/菜单，别只测打桩那条路。
-- **全仓 Qt 名字扫描**：用「把源码里每个 `from PySide6.X import A` 和 `Qt.Enum.Value`
-  在 PySide2 上取一遍」的办法扫过 165 个文件，除 QtPdf（有意缺，走降级）外**零缺失**。
-  改动 Qt 相关代码后可以再扫一遍。
+- **三关排查，改完 Qt 相关代码就再跑一遍（2026-09-12 用户：「win7 的包很可能存在点击某个
+  功能导致应用未响应的问题，做一个系统排查」）**。从这天起本机有了可用的 PySide2 环境
+  （`C:\erpf7\venv`），所以**不再只是静态扫描，是真的在 Qt5 上跑**。三个脚本都在 `tools/`，
+  必须用那个 3.8 环境 + ASCII 工作目录跑，并把 `packaging/win7` 放进 `PYTHONPATH`：
+  ① `win7_qt_scan.py`——源码里每个 `from PySide6.X import A` 与 `Qt.Enum.Value` 在 PySide2 上取一遍
+  （当天 80 个导入名 + 104 条枚举路径**零缺失**，只有 QtPdf 取不到，那是有意的）；
+  ② `win7_click_sweep.py`——12 个页面、每张表的右键菜单 + 3 个弹出菜单**真 exec**（19 处全过）；
+  ③ `win7_dialog_sweep.py`——模态弹窗真 exec（10 个入口全过）。**这一关最要紧**：离屏用例普遍
+  `_exec_dialogs = False`，模态那条路整个被跳过，0.5.9 就是这么全绿着发出去、真机一点就崩的。
+  另外整套 pytest 也能在 PySide2/3.8 上跑（当天 1283 passed；`test_xls_parsers` 那 7 个 error 是
+  同步时按规矩排除了 `samples/`，不是 Win7 的毛病）。
+  **这三关扫出来的两处**（都已修，测试锁定）：`dict_activity._show_slots` 与
+  `kb_activity._on_select` 取选中行时没有 `0 <= i < len(...)` 护栏——表格行数与行缓存分两步换，
+  选中信号在中间那一刻触发就越界，而 **Qt 槽里抛异常的表现正好就是「点了没反应」**（只在
+  stderr 留个栈）；以及 `pdf_viewer.available()` 把英文异常与构建机路径印给用户（铁律 6）
+  ——Win7 版**必然**走这条降级路径，那句话是常态说辞不是异常提示。
+  **仍然验不了的那一条**：真 Win7 上 `qwindows.dll` 平台插件能不能加载。这三关跑在 Win11 的
+  Qt5.15 上，能证明的是「Qt5 这一层的代码路径全部走通、没有 Qt6-only 的名字漏网」，
+  证明不了真机启动。没有 Win7 真机之前，别把「扫过了」说成「在 Win7 上验过了」。
 - 打包：`ERPF_win7.spec`（与 ERPF.spec 只差 pathex / PySide2 / 产物名三处）。
 - **两版本共存**：Win10 版 = Python 3.14 + PySide6，仓库 `.venv`，`ERPF.spec`，照旧发布；
   Win7 版另出一份包与下载入口，版本号跟随同一个 `bll/version.py`。

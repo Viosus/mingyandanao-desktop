@@ -12,7 +12,7 @@ erpf.iss 停在 0.1.0 都没人拦——承诺有测试就必须真有测试）�
 from __future__ import annotations
 
 #: 语义化版本号（与 installer/erpf.iss 的 AppVersion 保持一致）
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 
 #: 界面上显示的短版本（大版本.次版本，不带修订号）
 DISPLAY_VERSION = "V0.6"

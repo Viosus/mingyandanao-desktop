@@ -191,7 +191,12 @@ class KbActivity(PageActivity):
         rows = model.selectedRows() if model else []
         if not rows:
             return
-        r = self._rows[rows[0].row()]
+        # 越界要挡住（2026-09-12 Win7 排查扫出来）：表格行数与行缓存分两步换，
+        # 选中信号在中间那一刻触发就 IndexError；Qt 槽里抛异常 = 用户看到「点了没反应」。
+        i = rows[0].row()
+        if not 0 <= i < len(self._rows):
+            return
+        r = self._rows[i]
         self._editing_id = int(r["id"])
         idx = self._kind.findData(r["kind"])
         if idx >= 0:

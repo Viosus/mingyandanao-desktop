@@ -1,0 +1,109 @@
+# -*- coding: utf-8 -*-
+"""Win7 版排查（第三关）：把**模态弹窗**在 PySide2 上真的 exec 一遍。
+
+为什么单独有这一关
+------------------
+离屏测试普遍 `_exec_dialogs = False`，**模态那条路整个被跳过**——1174 条全绿而真机
+一点就崩，0.5.9 就是这么发出去的（用户报「点『更多』程序未响应、设置根本打不开」）。
+菜单那一关已由 `win7_click_sweep.py` 覆盖；这一关专打 QInputDialog / QMessageBox /
+自家 QDialog 这些**会 exec 的**入口。
+
+做法：把页面的 `_exec_dialogs` 打开，定时器到点就把活着的模态关掉，然后逐个调入口。
+只要构造或 exec 的那一刻用到 Qt5 没有的名字，这里就会抛出来——而不是等用户去点。
+
+文件对话框（QFileDialog）**有意不打**：离屏平台上它走的是 Qt 自己的非原生实现，
+在真机上走的是系统对话框，这里跑通不代表真机跑得通，跑不通也不说明真机有问题。
+
+跑法（PySide2 的 3.8 环境 + ASCII 工作目录）：
+    C:\\erpf7\\venv\\Scripts\\python.exe tools\\win7_dialog_sweep.py
+"""
+from __future__ import annotations
+
+import os
+import sys
+import traceback
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def main() -> int:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from ui.styles.loader import apply_app_styles
+
+    app = QApplication.instance() or QApplication([])
+    app.setStyle("Fusion")
+    apply_app_styles(app)
+
+    from activity.main_window import MainWindow
+
+    window = MainWindow()
+    pages = dict(window._pages)                        # noqa: SLF001
+    for key in pages:
+        window._go(key)                                # noqa: SLF001
+
+    def close_modals() -> None:
+        for _ in range(8):
+            w = QApplication.activeModalWidget() or QApplication.activePopupWidget()
+            if w is None:
+                return
+            w.reject() if hasattr(w, "reject") else w.close()
+
+    orders, check, fmt = pages.get("orders"), pages.get("check"), pages.get("format")
+    for page in (orders, check, fmt):
+        if page is not None and hasattr(page, "_exec_dialogs"):
+            page._exec_dialogs = True                  # noqa: SLF001
+        if page is not None and hasattr(page, "_confirm_dialogs"):
+            page._confirm_dialogs = True               # noqa: SLF001
+
+    # (说明, 可调对象)。全部是**会 exec 模态**的入口；取消/关掉都算通过——
+    # 这一关看的是「弹得出来、不炸」，业务结果另有离屏用例把关。
+    cases = []
+    if orders is not None:
+        cases += [
+            ("接单页 新建合同号", lambda: orders._new_order_dialog()),          # noqa: SLF001
+            ("接单页 换合同号", lambda: orders.rename_current_order()),
+            ("接单页 填单据号", lambda: orders.doc_no_dialog()),
+            ("接单页 客户资料", lambda: orders.customer_profile_dialog()),
+            ("接单页 改单据类型", lambda: orders._change_doc_kind(               # noqa: SLF001
+                [{"id": 1, "doc_kind_zh": "未分类"}])),
+            ("接单页 归到哪个合同号", lambda: orders._pick_target_order()),      # noqa: SLF001
+            ("接单页 删除合同号（确认框）", lambda: orders.delete_current_order()),
+        ]
+    if check is not None:
+        cases += [
+            ("核对页 从这一单的文件里选", lambda: check._pick_from_order_files(  # noqa: SLF001
+                check._boxes[0])),                                               # noqa: SLF001
+            ("核对页 点核对框（菜单）", lambda: check.show_box_menu()),
+        ]
+    if fmt is not None and hasattr(fmt, "_choose_order_file"):
+        cases.append(("格式页 从本单文件里选", lambda: fmt._choose_order_file("scan")))  # noqa: SLF001
+
+    failures, ran = [], 0
+    for label, fn in cases:
+        try:
+            for ms in (80, 260, 600):
+                QTimer.singleShot(ms, close_modals)
+            fn()
+            app.processEvents()
+            ran += 1
+        except Exception:                              # noqa: BLE001
+            failures.append((label, traceback.format_exc()))
+        finally:
+            close_modals()
+
+    print(f"点了 {ran} 个模态入口。")
+    if failures:
+        print(f"\n!! {len(failures)} 个炸了：")
+        for label, tb in failures:
+            print(f"\n--- {label} ---")
+            print(tb.strip())
+        return 1
+    print("全部弹得出来、没有一个抛异常。")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
