@@ -103,10 +103,14 @@ def test_prompt_carries_skills(conn, tmp_path, monkeypatch) -> None:
     prompt, fell_back = build_system_prompt(conn, "check", "normal")
     assert "负色号是关闭层" in prompt
     assert "【本厂的规矩" in prompt
-    # 硬规矩无条件在（提示词被覆盖也删不掉的那四条）
+    # 硬规矩无条件在（提示词被覆盖也删不掉的那三条）
     assert "绝不编数" in prompt
-    # 2026-09-08 第四条：说「没有记录」之前必须先按关键词检索各库（不许不查就漏掉已记录的信息）
-    assert "检索无果才能说没有" in prompt and "不许不查就说" in prompt
+    assert "【以下三条永远有效" in prompt
+    assert "绝不凭记忆编造" in prompt and "不许绕过确认卡片" in prompt
+    # 2026-09-11 用户拍板：检索那条从**代码层硬约束**降级为提示词里的软约束
+    # （原话「硬约束太消耗 token 和时间」）。所以它不该再出现在这三条里——
+    # 「说没有之前先查一次」现在只写在 config/prompt_chat.md 的铁律八。
+    assert "检索无果才能说没有" not in prompt
 
 
 def test_maintenance_prompt_gets_the_whole_book(conn) -> None:

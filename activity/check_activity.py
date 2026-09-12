@@ -219,6 +219,16 @@ class CheckActivity(PageActivity):
         for _ in range(_MIN_BOXES):
             self.add_box(quiet=True)
 
+        # 总结（2026-09-11 用户：「核对功能没有出总结，很难一眼看出问题在哪里」）。
+        # 摆在发现表**正上方**：一眼看见「错在哪一类、几处、举个例」，不用自己去表里翻。
+        # 内容由 bll/check/engine.highlights 归组，数字与措辞全用发现本身带的，一个字不编。
+        self._digest = QLabel("")
+        self._digest.setProperty("class", "infoText")
+        self._digest.setWordWrap(True)
+        self._digest.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._digest.hide()                 # 没跑过核对就什么都不说
+        layout.addWidget(self._digest)
+
         self._table = QTableWidget(0, len(_COLUMNS))
         self._table.setHorizontalHeaderLabels(_COLUMNS)
         self._table.verticalHeader().setVisible(False)
@@ -362,6 +372,15 @@ class CheckActivity(PageActivity):
         ctx = self.order_context()
         has_order = ctx.get("order_id") is not None
         menu = QMenu(self)
+        # 排在最前：按**库里**这一单名下的文件挑，只在云端的也拉得回来。
+        # 2026-09-11 用户报「核对功能没法从云数据库里拉文件」——查实核对页从头到尾没有
+        # 一行走云端，三条挑文件的路全是在本机目录里翻，而真库 79 份文件里 78 份
+        # 本机根本没有实体（都在 OSS 上）。别的路照旧留着，它们各有各的用处。
+        act = menu.addAction("从这一单的文件里选（含云端）")
+        act.setEnabled(has_order)
+        act.setToolTip("按库里这一单名下的文件挑；只在云端的会先拉回本机再读"
+                       if has_order else "还没锁定合同号——先到接单页锁定这一单")
+        act.triggered.connect(lambda _=False: self._pick_from_order_files(box))
         act = menu.addAction("从当前单的文件夹里选")
         act.setEnabled(has_order)
         act.setToolTip("打开这一单的归档文件夹（客户/项目/合同号 三层）挑文件"
@@ -419,6 +438,129 @@ class CheckActivity(PageActivity):
 
     def _pick_from_any_folder(self, box: CheckDropBox) -> str:
         return self._pick_files(box, self._last_import_dir)
+
+    def order_file_rows(self) -> list[dict]:
+        """当前单名下、**库里**登记的单据文件（不含导出产物与台账）。
+
+        认的是 `files` 表而不是某个目录——这条路因此不受「归档目录对不上」影响
+        （改过客户名/项目名、换号没搬目录、数据盘从 D 换到 E 都一样），
+        也是唯一一条能看见**只在云端**那些文件的路。
+        """
+        ctx = self.order_context()
+        oid = ctx.get("order_id")
+        if oid is None:
+            return []
+        from bll.store import db
+        from bll.store.customer_overview import DOC_KIND_ZH
+
+        try:
+            conn = db.connect()
+        except OSError:
+            return []
+        try:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT id, src_path, archive_path, oss_key, kind, doc_kind"
+                " FROM files WHERE order_id = ? AND doc_kind NOT IN ('export', 'ledger')"
+                " ORDER BY id", (int(oid),))]
+        finally:
+            conn.close()
+        from pathlib import Path
+
+        for r in rows:
+            raw = str(r.get("archive_path") or r.get("src_path") or "")
+            r["name"] = Path(raw.replace("\\", "/")).name or "（无文件名）"
+            r["kind_zh"] = DOC_KIND_ZH.get(str(r.get("doc_kind") or ""),
+                                           str(r.get("doc_kind") or "")) or "未分类"
+            r["local"] = bool(next((p for p in (r.get("archive_path"), r.get("src_path"))
+                                    if p and Path(str(p)).is_file()), None))
+        return rows
+
+    def _pick_from_order_files(self, box: CheckDropBox) -> str:
+        """「从这一单的文件里选（含云端）」：按库里的记录挑，只在云端的先拉回来再读。"""
+        from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QLabel,
+                                       QListWidget, QVBoxLayout)
+
+        ctx = self.order_context()
+        no = str(ctx.get("order_no") or "")
+        if ctx.get("order_id") is None:
+            said = ("还没锁定合同号，不知道该看哪一单的文件。"
+                    "先到接单页在检索栏填上合同号（或点某一行订单），再回来选。")
+            self._hint.setText(said)
+            return said
+        rows = self.order_file_rows()
+        if not rows:
+            said = (f"合同号「{no}」名下库里还没有登记任何单据文件。"
+                    "先在接单页把文件导进来，或用下面那几条从文件夹里挑。")
+            self._hint.setText(said)
+            return said
+        if not self._exec_dialogs:
+            return f"{len(rows)} 份可选。"
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"从这一单的文件里选（放进「{box.title()}」）")
+        v = QVBoxLayout(dlg)
+        n_cloud = sum(1 for r in rows if not r["local"])
+        tail = f"，其中 {n_cloud} 份本机没有、要从云端拉回来" if n_cloud else ""
+        v.addWidget(QLabel(f"合同号「{no}」名下共 {len(rows)} 份{tail}。可多选："))
+        lst = QListWidget()
+        lst.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        for r in rows:
+            where = "本机" if r["local"] else ("云端" if r.get("oss_key") else "找不到实体")
+            lst.addItem(f"{r['kind_zh']}　{r['name']}　（{where}）")
+        lst.setCurrentRow(0)
+        v.addWidget(lst)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("放进核对框")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        v.addWidget(buttons)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            self._hint.setText("没有选择文件。")
+            return "没有选择文件。"
+        picked = [rows[i.row()] for i in lst.selectedIndexes()]
+        if not picked:
+            self._hint.setText("没有选择文件。")
+            return "没有选择文件。"
+        return self._take_order_files(box, picked)
+
+    def _take_order_files(self, box: CheckDropBox, rows: list[dict]) -> str:
+        """把库里选中的这几份文件拉到本机再放进框。拉不回来的**如实点名**（铁律 3）。"""
+        from bll.store import blobs, db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，取不了文件：{exc}"
+            self._hint.setText(said)
+            return said
+        paths: list[str] = []
+        failed: list[str] = []
+        try:
+            for r in rows:
+                try:
+                    local, why = blobs.ensure_local(conn, r)
+                except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+                    import sys
+
+                    print(f"[check] 取文件失败 {r.get('id')}: {exc!r}", file=sys.stderr, flush=True)
+                    local, why = "", "取这份文件时出错了，请重试"
+                if local:
+                    paths.append(local)
+                else:
+                    failed.append(f"{r['name']}（{why or '找不到实体'}）")
+        finally:
+            conn.close()
+        if not paths:
+            said = "选中的文件一份都没取回来：" + "；".join(failed)
+            self._hint.setText(said)
+            return said
+        said = self._take(box, paths)
+        if failed:
+            said += f"　另有 {len(failed)} 份没取回来：" + "；".join(failed)
+            self._hint.setText(said)
+        return said
 
     def _pick_files(self, box: CheckDropBox, start_dir: str) -> str:
         from PySide6.QtWidgets import QFileDialog
@@ -668,9 +810,11 @@ class CheckActivity(PageActivity):
             self._hint.setText(base)
 
     def _show_findings(self, rows: list[dict]) -> None:
-        """把一批发现摆进表格。按框比对与按库核对共用这一份（列的口径只有一份）。"""
+        """把一批发现摆进表格，并在表上方出一段总结。
+        按框比对与按库核对共用这一份（列与总结的口径都只有一份）。"""
         from bll.check.rules import rule_desc, rule_title
 
+        self._fill_digest(rows)
         self._rows = rows
         self._table.setRowCount(len(rows))
         for r, row in enumerate(rows):
@@ -759,6 +903,26 @@ class CheckActivity(PageActivity):
         self.refresh()
         self.notify_stage_changed()      # 角标里的错误数会变
         self._hint.setText(said)
+
+    def _fill_digest(self, rows: list[dict]) -> None:
+        """表格上方那段总结：先一句结论，再逐类列「哪一类、几处、举个例」。
+
+        全通过时也要说一句——「跑完了、没问题」和「根本没跑」在界面上必须分得出来。
+        """
+        from bll.check.engine import highlights
+
+        n_err = sum(1 for r in rows if str(r.get("severity") or "") == "error")
+        n_warn = sum(1 for r in rows if str(r.get("severity") or "") == "warning")
+        if not rows:
+            self._digest.setText("总结：这一次没有发现问题。")
+            self._digest.show()
+            return
+        counts = "、".join(p for p in (f"{n_err} 处错误" if n_err else "",
+                                      f"{n_warn} 处提醒" if n_warn else "") if p)
+        lines = [f"总结：{counts or f'{len(rows)} 处说明'}，最集中的几类——"]
+        lines += [f"　· {line}" for line in highlights(rows)]
+        self._digest.setText(chr(10).join(lines))
+        self._digest.show()
 
     def _ask_about(self, rows: list[dict]) -> str:
         """「问 AI」的问句：用中文规则名，别把英文 id 甩给用户看。"""

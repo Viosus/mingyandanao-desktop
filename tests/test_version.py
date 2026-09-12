@@ -32,10 +32,17 @@ def test_display_version_matches_version() -> None:
 
 
 def test_installer_version_matches() -> None:
-    """erpf.iss 的 AppVersion 必须与 bll/version.py 一致——安装包文件名
-    （ERPF-Setup-x.y.z.exe）就是拿它拼的，错了网页上的包名就是错的。"""
-    iss = (ROOT / "installer" / "erpf.iss").read_text(encoding="utf-8")
-    m = re.search(r'#define AppVersion\s+"([^"]+)"', iss)
-    assert m, "erpf.iss 里找不到 AppVersion"
-    assert m.group(1) == VERSION, \
-        f"安装脚本 AppVersion({m.group(1)}) 与 bll/version.py({VERSION}) 不一致"
+    """**两个**安装脚本的 AppVersion 都必须与 bll/version.py 一致——安装包文件名
+    （ERPF-Setup-x.y.z.exe / -win7.exe）就是拿它拼的，错了网页上的包名就是错的。
+
+    2026-09-11 审出来的缺口：这条测试原先只盯 `erpf.iss`，于是 Win10 一路推到 0.6.1、
+    `erpf_win7.iss` 还停在 0.5.9 都没人拦——下一次打 Win7 包会打出一个
+    `ERPF-Setup-0.5.9-win7.exe`，而下载页按 bll/version.py 写成 0.6.1，
+    「标着一个版本、其实是另一个」正是当天在下载页上真出过的事故。
+    """
+    for name in ("erpf.iss", "erpf_win7.iss"):
+        iss = (ROOT / "installer" / name).read_text(encoding="utf-8-sig")
+        m = re.search(r'#define AppVersion\s+"([^"]+)"', iss)
+        assert m, f"{name} 里找不到 AppVersion"
+        assert m.group(1) == VERSION, \
+            f"{name} 的 AppVersion({m.group(1)}) 与 bll/version.py({VERSION}) 不一致"

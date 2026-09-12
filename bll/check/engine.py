@@ -80,3 +80,46 @@ def summarize(findings: list[CheckFinding],
     if parts:
         return f"核对 {len(checked)} 条规则，发现 " + "、".join(parts) + "。", n_err == 0
     return f"核对 {len(checked)} 条规则，全部通过。", True
+
+
+def highlights(findings, *, limit: int = 4) -> list[str]:
+    """把发现按规则归组，给出「哪一类、几处、举个例」——一眼能看出问题在哪儿。
+
+    2026-09-11 用户：「核对功能没有出总结，很难一眼看出问题在哪里」。原先只有
+    `summarize()` 那句计数（「发现 12 处错误、3 处提醒」），人还得自己去表里一行行翻
+    才知道错在尺寸、面积还是图号。这里只做**归组与举例**，不重算对错、不改判严重度
+    ——数字与措辞全用发现本身带的，一个字不编（铁律 3）。
+
+    错误排在提醒前面，同级按条数多的在前；每组带一个真实例子（`where_text` 指到哪一片）。
+    """
+    order = {"error": 0, "warning": 1, "info": 2}
+
+    def get(f, *names: str) -> str:
+        """发现有两种形态：引擎里是 CheckFinding（出处字段叫 `where`），
+        从库里取出来是字典（列名叫 `where_text`）。两边都要认。"""
+        for name in names:
+            value = f.get(name) if isinstance(f, dict) else getattr(f, name, None)
+            if value:
+                return str(value).strip()
+        return ""
+
+    groups: dict[str, list] = {}
+    for f in findings:
+        groups.setdefault(get(f, "rule_id"), []).append(f)
+
+    def sort_key(item):
+        rid, fs = item
+        worst = min(order.get(get(f, "severity") or "error", 3) for f in fs)
+        return (worst, -len(fs), rid)
+
+    from bll.check.rules import rule_title
+
+    out: list[str] = []
+    for rid, fs in sorted(groups.items(), key=sort_key)[:limit]:
+        head = f"{rule_title(rid)} {len(fs)} 处"
+        bits = [b for b in (get(fs[0], "where", "where_text"), get(fs[0], "message")) if b]
+        out.append(f"{head}（例：{'，'.join(bits)}）" if bits else head)
+    left = len(groups) - len(out)
+    if left > 0:
+        out.append(f"另有 {left} 类没列出来，见下面的发现表")
+    return out

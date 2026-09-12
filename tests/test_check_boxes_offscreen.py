@@ -145,7 +145,11 @@ def test_clicking_a_box_offers_where_to_pick_files_from(monkeypatch, tmp_path) -
     menu = page.show_box_menu(page._boxes[0])                 # noqa: SLF001
     assert isinstance(menu, QMenu)
     texts = [a.text() for a in menu.actions() if a.text()]
-    assert texts[0] == "从当前单的文件夹里选"
+    # 2026-09-11 用户报「核对功能没法从云数据库里拉文件」后加的那条排在最前：
+    # 它认的是 files 表而不是某个目录，只在云端的文件也拉得回来（真库 79 份里 78 份
+    # 本机根本没有实体）。原先那几条本地路径照旧留着。
+    assert texts[0] == "从这一单的文件里选（含云端）"
+    assert "从当前单的文件夹里选" in texts
     assert "选择一个订单文件夹…" in texts
     assert "在文件管理器里打开当前单文件夹" in texts
     assert "清空这个框" in texts
@@ -156,9 +160,11 @@ def test_without_a_locked_order_the_current_folder_item_is_disabled(
     """没锁定合同号时**不猜**是哪一单：置灰 + tooltip 说原因（铁律 3）。"""
     page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
     menu = page.show_box_menu(page._boxes[0])                 # noqa: SLF001
-    first = menu.actions()[0]
-    assert first.text() == "从当前单的文件夹里选" and not first.isEnabled()
-    assert "接单页" in first.toolTip()
+    # 前两条都要按「有没有锁定单」置灰：都得知道是哪一单才动得了
+    for act in menu.actions()[:2]:
+        assert act.text() in ("从这一单的文件里选（含云端）", "从当前单的文件夹里选")
+        assert not act.isEnabled(), act.text()
+        assert "接单页" in act.toolTip()
 
 
 def test_picking_from_the_order_folder_without_an_order_points_the_way(
@@ -280,3 +286,57 @@ def test_box_worker_runs_off_the_gui_thread(monkeypatch, tmp_path) -> None:
     src = (ROOT / "activity" / "check_activity.py").read_text(encoding="utf-8")
     assert "class _BoxCheckWorker(QThread)" in src
     assert "线程里不碰任何 Qt 控件" in src
+
+
+# ------------------------------------------------- 2026-09-11 用户报的三件
+
+def test_findings_come_with_a_digest(monkeypatch, tmp_path) -> None:
+    """「核对功能没有出总结，很难一眼看出问题在哪里」——表上方要有一段归组总结。"""
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    page._show_findings([                                        # noqa: SLF001
+        {"rule_id": "piece-size", "severity": "error", "message": "料单 1520，任务单 1540",
+         "where_text": "编号 A-12"},
+        {"rule_id": "piece-size", "severity": "error", "message": "差 20", "where_text": "编号 A-13"},
+        {"rule_id": "remark-slot", "severity": "warning", "message": "包装没写箱数",
+         "where_text": "备注"},
+    ])
+    text = page._digest.text()                                   # noqa: SLF001
+    assert page._digest.isVisible() or not page.isVisible()      # noqa: SLF001
+    assert "2 处错误" in text and "1 处提醒" in text
+    assert "2 处" in text and "编号 A-12" in text                 # 按类归组、还给了例子
+    assert "1 处" in text and "包装没写箱数" in text
+    # 错误排在提醒前面：一眼先看见最要紧的那类
+    assert text.index("编号 A-12") < text.index("包装没写箱数")
+
+
+def test_digest_says_so_when_nothing_is_wrong(monkeypatch, tmp_path) -> None:
+    """全通过也要说一句——「跑完了没问题」和「根本没跑」必须分得出来。"""
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    page._show_findings([])                                      # noqa: SLF001
+    assert "没有发现问题" in page._digest.text()                  # noqa: SLF001
+
+
+def test_box_menu_can_pull_this_orders_files_from_the_cloud(monkeypatch, tmp_path) -> None:
+    """「核对功能没法从云数据库里拉文件」：要有一条按 files 表挑、且会 ensure_local 的路。"""
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    page._exec_dialogs = False                                   # noqa: SLF001
+    # 没有登记文件时如实说，并指路，不猜
+    said = page._pick_from_order_files(page._boxes[0])           # noqa: SLF001
+    assert "库里还没有登记任何单据文件" in said
+
+    # 库里有记录（本机没有实体、只有云端）时，要能列出来
+    from bll.store import db
+
+    conn = db.connect()
+    try:
+        conn.execute("INSERT INTO files(order_id, src_path, oss_key, kind, doc_kind)"
+                     " VALUES(?, 'C:/nowhere/料单.xlsx', 'erpf/blobs/aa/bb.xlsx',"
+                     " 'material_xls', 'material_list')", (_CTX["order_id"],))
+        conn.commit()
+    finally:
+        conn.close()
+    rows = page.order_file_rows()
+    assert len(rows) == 1
+    assert rows[0]["name"] == "料单.xlsx" and rows[0]["kind_zh"] == "料单"
+    assert rows[0]["local"] is False, "本机没有实体——正是要靠云端拉回来的那一类"
+    assert page._pick_from_order_files(page._boxes[0]) == "1 份可选。"   # noqa: SLF001
