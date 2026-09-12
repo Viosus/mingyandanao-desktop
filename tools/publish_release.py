@@ -486,7 +486,12 @@ def _remote_facts(cfg: dict, v: Variant) -> dict | None:
            f" && (test -f {v.latest_zip} && echo zip || echo nozip)"
            f" && (cat '{v.manifest}' 2>/dev/null || true)"]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        # **必须显式 utf-8**：清单里是中文（「版本：0.5.9」），Windows 上 text=True 走的是
+        # 本地 GBK，一解码就炸 → 整个函数返回 None → 另一张卡直接从页面上消失。
+        # 2026-09-11 实发时踩到：Win7 用户在下载页上找不到任何入口。同文件的 `_git()`
+        # 早就为同一个原因写了 encoding="utf-8"，这里漏了。
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=120)
     except Exception:  # noqa: BLE001 - 连不上就退回本机那份，下面会说
         return None
     if r.returncode != 0:

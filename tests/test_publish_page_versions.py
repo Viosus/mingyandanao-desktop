@@ -69,3 +69,35 @@ def test_manifest_parsing_reads_version_and_time() -> None:
         elif line.startswith("发布时间："):
             facts["published"] = line.split("：", 1)[1].strip()[:16]
     assert facts == {"version": "0.5.9", "published": "2026-09-09 08:53"}
+
+
+def test_remote_facts_decodes_utf8(monkeypatch) -> None:
+    """问服务器要事实时必须按 UTF-8 解码——清单里是中文。
+
+    2026-09-11 实发踩到：加了 `cat 清单` 之后输出第一次带中文，而 subprocess 在
+    Windows 上 text=True 走本地 GBK，一解码就抛 → `_remote_facts` 返回 None →
+    **另一张卡直接从下载页上消失**，用那个系统的人找不到任何下载入口。
+    同文件的 `_git()` 早为同一个原因写了 encoding="utf-8"。
+    """
+    import subprocess
+
+    from tools import publish_release as pr
+
+    seen = {}
+
+    class _R:
+        returncode = 0
+        stdout = ("84531581\n" + "9" * 64 + "\nzip\n"
+                  "版本：0.5.9\n适用系统：Windows 7 SP1 / 8\n发布时间：2026-09-09 08:53:09\n")
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        seen.update(kw)
+        return _R()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    facts = pr._remote_facts({"remote_dir": "/srv/erpf", "ssh_target": "u@h"},  # noqa: SLF001
+                             pr.VARIANTS["win7"])
+    assert seen.get("encoding") == "utf-8", "中文清单必须显式 utf-8 解码，否则卡片会整张消失"
+    assert facts["version"] == "0.5.9" and facts["published"] == "2026-09-09 08:53"
+    assert facts["size"] == 84531581 and facts["zip"] is True
