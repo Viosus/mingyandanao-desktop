@@ -26,13 +26,14 @@ from __future__ import annotations
 import re
 import sqlite3
 import sys
+from contextlib import contextmanager
 from datetime import datetime
 
 from bll import clock
 from bll.config import load_app_config
 
 _DEFAULT_RULE = {"prefix": "LS", "date_format": "%y%m%d", "seq_digits": 3, "separator": "",
-                 "external_pattern": r"^JX\d{9}$"}
+                 "external_pattern": r"^JX\d{9}$", "lock_timeout_s": 5}
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 #: 归属对象 → (表名, 中文)
@@ -134,6 +135,71 @@ def generate_order_no(conn: sqlite3.Connection, when: datetime | None = None) ->
 #: 补号撞号时最多重试几次（并发下另一台机器抢走了同一个号）
 _ASSIGN_TRIES = 20
 
+#: 发号的跨机器互斥锁名（MySQL 命名咨询锁；同一个库里唯一即可）
+_NUMBER_LOCK = "erpf_assign_order_no"
+
+
+@contextmanager
+def _number_lock(conn):
+    """把「查下一个流水号 → 写进去」这一段**跨机器**串行化。产出「拿到没拿到」。
+
+    为什么必须有（2026-09-12 查真库查出来的）
+    ----------------------------------------
+    `generate_order_no` 是**先读后写**：先查库里同前缀已有的号、取下一个流水，再 UPDATE。
+    两台机器同时刷接单页时，两边都读到「今天还没有 001」，于是给两张不同的单写下同一个号。
+
+    真库上兜不住这件事：`erpf_orders` 只有 `idx_orders_contract`（`non_unique=1`），
+    CLAUDE.md 里说的那条 `idx_orders_contract_uniq` **根本没建**，而 `erpf_app`
+    只有 `erpf_*` 的 DML、**没有 INDEX 权限**（2026-09-12 SHOW GRANTS 实查），
+    自己建不了。函数末尾那句「写完再查有没有撞号」在 REPEATABLE READ 下也看不见
+    对方尚未提交的行，同样挡不住。
+
+    所以用 MySQL 的命名咨询锁 `GET_LOCK`：任何账号都能用、不需要 DDL、
+    连接一断自动释放（客户端崩了不会在库上留下死锁）。
+
+    三条口径：
+    - **拿不到锁不拦着发号**：超时就退回原先的「重试 + 自查」往下走，并如实记一笔。
+      接单页刷不出来，比偶发重号严重得多。
+    - **SQLite 上直接放行**：没有 GET_LOCK，而单机单文件的写事务本身是串行的。
+    - 这把锁是**补位不是替代**：唯一索引才是最终保障，管理员建上之后它就只省几次重试。
+      建索引的 DDL 见 `tools/db_migrate_to_mysql.py --check` 与 `docs/共库唯一索引_交给管理员.md`。
+    """
+    from bll.store import dbapi
+
+    if not dbapi.is_mysql(conn):
+        yield False
+        return
+
+    timeout = _lock_timeout()
+    got = False
+    try:
+        row = conn.execute("SELECT GET_LOCK(?, ?) AS g", (_NUMBER_LOCK, timeout)).fetchone()
+        got = bool(row is not None and row["g"])
+    except Exception as exc:  # noqa: BLE001 - 锁拿不到不该拦住接单页
+        print(f"[order_ops] 取发号锁出错（改走重试兜底）：{exc!r}", file=sys.stderr, flush=True)
+    if not got:
+        print(f"[order_ops] {timeout}s 内没拿到发号锁，这一次靠重试与自查兜底",
+              file=sys.stderr, flush=True)
+    try:
+        yield got
+    finally:
+        if got:
+            try:
+                conn.execute("SELECT RELEASE_LOCK(?)", (_NUMBER_LOCK,))
+            except Exception as exc:  # noqa: BLE001 - 连接断了库会自己放，不必惊动用户
+                print(f"[order_ops] 释放发号锁出错（连接断开时库会自动释放）：{exc!r}",
+                      file=sys.stderr, flush=True)
+
+
+def _lock_timeout() -> int:
+    """等发号锁等几秒。配置在 config/app.yaml 的 `order_no.lock_timeout_s`（铁律 4）。"""
+    try:
+        value = int(order_no_rule().get("lock_timeout_s"))
+    except (TypeError, ValueError):
+        return int(_DEFAULT_RULE["lock_timeout_s"])
+    return value if value >= 0 else int(_DEFAULT_RULE["lock_timeout_s"])
+
+
 
 def assign_order_no(conn: sqlite3.Connection, order_id: int, *,
                     when: datetime | None = None, commit: bool = True) -> str:
@@ -162,32 +228,33 @@ def assign_order_no(conn: sqlite3.Connection, order_id: int, *,
     if old:
         return old
 
-    for _ in range(_ASSIGN_TRIES):
-        candidate = generate_order_no(conn, when)
-        try:
-            cur = conn.execute(
-                "UPDATE orders SET contract_no = ?, updated_at = datetime('now', '+8 hours')"
-                " WHERE id = ? AND contract_no = ''", (candidate, int(order_id)))
-        except dbapi.IntegrityError:
-            continue                     # 号被别的机器抢了；这一行还是空的，换下一个号
-        if not int(cur.rowcount or 0):
-            # 一行都没改着 = 别人刚给它补上了号：以库里的为准，绝不覆盖
-            again = conn.execute("SELECT contract_no FROM orders WHERE id = ?",
-                                 (int(order_id),)).fetchone()
-            return str((again["contract_no"] if again is not None else "") or "")
-        dup = conn.execute("SELECT id FROM orders WHERE contract_no = ? AND id <> ?",
-                           (candidate, int(order_id))).fetchone()
-        if dup is None:
-            changelog.record(conn, action="assign_order_no", entity_kind="order",
-                             entity_id=int(order_id), order_id=int(order_id),
-                             field="合同号", new=candidate,
-                             note="没有合同号，自动补了临时号", commit=False)
-            if commit:
-                conn.commit()
-            return candidate
-        # 老库没有唯一索引时才走得到这里：把刚写的退回去，换个号再来
-        conn.execute("UPDATE orders SET contract_no = '' WHERE id = ?", (int(order_id),))
-    raise ValueError("连着出了好几个临时合同号都和库里已有的号撞上了，没有补号；请稍后重试。")
+    with _number_lock(conn):
+        for _ in range(_ASSIGN_TRIES):
+            candidate = generate_order_no(conn, when)
+            try:
+                cur = conn.execute(
+                    "UPDATE orders SET contract_no = ?, updated_at = datetime('now', '+8 hours')"
+                    " WHERE id = ? AND contract_no = ''", (candidate, int(order_id)))
+            except dbapi.IntegrityError:
+                continue                     # 号被别的机器抢了；这一行还是空的，换下一个号
+            if not int(cur.rowcount or 0):
+                # 一行都没改着 = 别人刚给它补上了号：以库里的为准，绝不覆盖
+                again = conn.execute("SELECT contract_no FROM orders WHERE id = ?",
+                                     (int(order_id),)).fetchone()
+                return str((again["contract_no"] if again is not None else "") or "")
+            dup = conn.execute("SELECT id FROM orders WHERE contract_no = ? AND id <> ?",
+                               (candidate, int(order_id))).fetchone()
+            if dup is None:
+                changelog.record(conn, action="assign_order_no", entity_kind="order",
+                                 entity_id=int(order_id), order_id=int(order_id),
+                                 field="合同号", new=candidate,
+                                 note="没有合同号，自动补了临时号", commit=False)
+                if commit:
+                    conn.commit()
+                return candidate
+            # 老库没有唯一索引时才走得到这里：把刚写的退回去，换个号再来
+            conn.execute("UPDATE orders SET contract_no = '' WHERE id = ?", (int(order_id),))
+        raise ValueError("连着出了好几个临时合同号都和库里已有的号撞上了，没有补号；请稍后重试。")
 
 
 def assign_missing_order_nos(conn: sqlite3.Connection) -> list[tuple[int, str]]:
