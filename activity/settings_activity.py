@@ -507,10 +507,17 @@ class SettingsActivity(PageActivity):
             cfg = load_auth_config()
             identity = current_identity(cfg)
             price = can_see_price(cfg)
-        except ImportError:
-            return [("状态", "账号模块未就绪，按单机模式运行（全功能可用）")]
+        except ImportError as exc:
+            # 与报价页的看价门同一口径：导入链坏了 = 状态不明 = 按无权限处理，别说成「全功能可用」
+            import sys
+
+            print(f"[settings] 账号模块导入失败: {exc!r}", file=sys.stderr, flush=True)
+            return [("状态", "账号模块加载失败，按无权限处理（单价与金额不可见）。请用安装包重装程序。")]
         except OSError as exc:
-            return [("状态", f"账号配置读取失败：{exc}")]
+            import sys
+
+            print(f"[settings] 账号配置读取失败: {exc!r}", file=sys.stderr, flush=True)
+            return [("状态", "账号配置读不出来，按未登录处理。请到「账号」重新登录一次；若反复出现请联系管理员。")]
 
         mode = {
             "standalone": "单机模式（未启用账号，全功能可用）",
@@ -521,7 +528,8 @@ class SettingsActivity(PageActivity):
             ("运行模式", mode),
             # 未登录必须带原因（Identity.why_not）：「凭证已失效」和「配置文件读坏了」要分得出来
             ("当前身份", identity.label + (f"　{identity.why_not}" if identity.why_not else "")),
-            ("单价与金额", "可查看" if price else "不可查看（需专业及以上权限）"),
+            ("单价与金额", "可查看" if price else
+             ("不可查看（未登录）" if not identity.authenticated else "不可查看（需专业及以上权限）")),
         ]
         if identity.via != "standalone":
             rows.append(("账号服务", str(cfg.get("base_url") or "未配置")))
@@ -539,7 +547,7 @@ class SettingsActivity(PageActivity):
         try:
             from bll.auth.provision import login_and_provision
         except ImportError:
-            self._account_hint.setText("账号模块未就绪，当前是单机模式，不需要登录。")
+            self._account_hint.setText("账号模块加载失败，请用安装包重装程序。")
             return
         user = self._login_user.text().strip()
         password = self._login_pass.text()
@@ -557,7 +565,8 @@ class SettingsActivity(PageActivity):
 
             print(f"[auth] 登录异常: {exc!r}", file=sys.stderr, flush=True)
             self._login_pass.clear()
-            self._account_hint.setText("连不上账号服务，请检查网络后重试。")
+            # 网络异常在 login_and_provision 里就接住了，能逃到这里的恰恰不是网络问题
+            self._account_hint.setText("登录时出了内部错误，请重试；若反复出现请联系管理员。")
             return
         self._login_pass.clear()
         # 四行结果逐行显示：哪一份没取到要看得见，别用一句「登录成功」把它盖过去（铁律 3）
@@ -569,7 +578,7 @@ class SettingsActivity(PageActivity):
         try:
             from bll.auth.service import AuthError, logout
         except ImportError:
-            self._account_hint.setText("账号模块未就绪，当前是单机模式。")
+            self._account_hint.setText("账号模块加载失败，请用安装包重装程序。")
             return
         try:
             logout()

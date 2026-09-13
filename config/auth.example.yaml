@@ -19,10 +19,12 @@
 enabled: false
 
 # 公司统一账号服务地址（云端 8630，nginx 反代）。登录会 POST 到
-# <base_url>/api/auth/login；设置页「连接模型服务」也从这个地址拉模型配置
-# （GET <base_url>/erpf-private/llm.yaml，须带登录 token，见 2026-08-31 拍板）。
+# <base_url>/api/auth/login；设置页「账号」登录一次会从这个地址一并取回
+# auth/db/oss/llm 四份配置（GET <base_url>/erpf-private/<文件>，须带登录 token），
+# 之后「刷新配置」用留着的会话重拉（2026-09-12 合一，见 bll/auth/provision.py）。
 # 这里直接填公司服务器的真实地址——地址本身不是密钥（下载页就挂在同一台上），
-# 装好即用不需要现场改；将来换成备案域名时改这一行即可。
+# 装好即用不需要现场改。**主机必须在代码级白名单里**（bll/auth/auth_provision.py 的
+# _ALLOWED_HOSTS，回环地址放行），否则登录时不会把口令发过去；换备案域名先改白名单发一版。
 base_url: "http://106.15.230.133"
 
 # 这台机器服务的是哪一家客户公司（= glassauth `servers.server_id` = gls1 令牌里的 `s`）。

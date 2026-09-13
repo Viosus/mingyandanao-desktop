@@ -238,7 +238,7 @@ def test_one_missing_piece_does_not_sink_the_others(home, monkeypatch):
 
 def test_bad_password_says_so_and_writes_nothing(home):
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(401, json={"detail": "no"})
+        return httpx.Response(401, json={})           # 服务器没给原因 → 用泛泛那句
 
     ok, lines, _sid = login_and_provision("zhang3", "bad",
                                           transport=httpx.MockTransport(handler))

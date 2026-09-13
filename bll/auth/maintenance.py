@@ -14,8 +14,9 @@
 （`bll/auth/service.py`）,这里不假装做到了做不到的事。
 
 读配置走 `bll.auth.service.load_auth_config`——auth.yaml 的读取口径全项目只能有
-一份（它只读仓库/_internal 的 config 目录,**不看** `<data_root>/config/`;
-两个 loader 两种口径的坑见 service.py 文件头）。
+一份。2026-09-12 起那份是「安装目录为底、数据盘 `<data_root>/config/auth.yaml` 浅覆盖」，
+但 **`maintenance` 段只认安装目录那份**（`service._LOCAL_ONLY_KEYS`）：下发能覆盖它 =
+服务器能替换本机的维护口令。所以这里读到的哈希永远来自安装目录，与本段第一条一致。
 注：import 本模块会触发 `bll/auth/__init__` 把 service 连带 httpx 一起装载;
 httpx 本来就是硬依赖（llm_client 用),不构成额外负担,但别在这里追求「零依赖」。
 """

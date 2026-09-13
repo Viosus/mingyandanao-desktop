@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -70,6 +71,7 @@ STANDALONE_MEMBERSHIP = "admin"
 PRICE_LEVEL = "pro"
 
 _LOGIN_PATH = "/api/auth/login"
+_LOGOUT_PATH = "/api/auth/logout"
 _DEFAULT_TIMEOUT_S = 10.0
 _DEFAULT_DATA_ROOT = "D:/明之言ERPF系统_data"
 
@@ -90,8 +92,10 @@ def _load_yaml(stem: str) -> dict:
     return {}
 
 
-#: 只认安装目录那一份的段（**绝不接受下发覆盖**）
-_LOCAL_ONLY_KEYS = ("maintenance", "credential_path")
+#: 只认安装目录那一份的段（**绝不接受下发覆盖**）。
+#: `data_root` 也在：`credential_path()` 会拿它决定凭证落在哪——不挡的话，服务器下发一个
+#: `data_root` 就等于绕过 `credential_path` 那道禁令（复核 2026-09-13 审出）。
+_LOCAL_ONLY_KEYS = ("maintenance", "credential_path", "data_root")
 
 #: 数据盘那份账号配置**存在但读不出**时打在配置上的记号（值 = 中文原因）。
 #: 带这个记号的配置一律按「已启用鉴权、当前未登录」处理，见 current_identity。
@@ -133,9 +137,9 @@ def load_auth_config() -> dict:
         from bll.config import user_config_dir
 
         path = user_config_dir() / "auth.yaml"
-    except Exception as exc:  # noqa: BLE001 - 连数据盘在哪都算不出来：按从没下发过处理
-        _LOG.warning("算不出数据盘配置目录，用安装目录那份：%s", exc)
-        return base
+    except Exception as exc:  # noqa: BLE001 - 连数据盘在哪都算不出来：状态不明，不放行
+        _LOG.error("算不出数据盘配置目录，按未登录处理：%s", exc)
+        return _broken(base, "这台机器算不出数据盘的位置（config/app.yaml 的 data_root）")
     if not path.is_file():
         return base                     # 从没下发过，正当单机
     try:
@@ -144,8 +148,10 @@ def load_auth_config() -> dict:
     except Exception as exc:  # noqa: BLE001 - 读不出 / 解析不出，都是「判据坏了」
         _LOG.error("数据盘上的账号配置读不出来，按未登录处理：%s（%s）", path, exc)
         return _broken(base, "这台机器数据盘上的账号配置读不出来（文件可能被别的程序改坏了）")
-    if not isinstance(sent, dict) or "enabled" not in sent:
-        _LOG.error("数据盘上的账号配置不完整（不是配置、或没有 enabled），按未登录处理：%s", path)
+    # `enabled` 必须是一个真正的布尔：`enabled:` 后面空着（YAML 解析成 None）或写成别的类型，
+    # 一样是「判据坏了」，不能顺着 falsy 滑进单机 admin。
+    if not isinstance(sent, dict) or not isinstance(sent.get("enabled"), bool):
+        _LOG.error("数据盘上的账号配置不完整（不是配置、或 enabled 不是布尔），按未登录处理：%s", path)
         return _broken(base, "这台机器数据盘上的账号配置不完整")
     merged = dict(base)
     merged.update({k: v for k, v in sent.items() if k not in _LOCAL_ONLY_KEYS})
@@ -252,6 +258,24 @@ def _write_credential(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
+def touch_credential(cfg: dict | None = None) -> None:
+    """「刷新配置」成功回连过账号服务之后，把凭证的 `saved_at` 更新到现在。
+
+    `cache_ttl_s` 那道闸门要的是「至少每 N 天回连一次」——刷新配置就是一次回连，
+    不更新的话超过 N 天顶栏仍会说「离线太久了」。没有凭证 / 写不了只记日志，不抛。
+    """
+    conf = _cfg(cfg)
+    path = credential_path(conf)
+    cred = _read_credential(path)
+    if not cred.get("token"):
+        return
+    cred["saved_at"] = datetime.now().isoformat(timespec="seconds")
+    try:
+        _write_credential(path, cred)
+    except OSError as exc:
+        _LOG.warning("凭证 saved_at 更新失败：%s（%s）", path, exc)
+
+
 def read_credential(cfg: dict | None = None) -> dict:
     """本地凭证的内容（会话令牌、账号名、公司标识…）。没有凭证返回空 dict，不抛。
 
@@ -271,7 +295,9 @@ def _cache_still_valid(saved_at: str, cache_ttl_s: object, now: datetime) -> boo
         ttl = float(cache_ttl_s)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return True
-    if ttl <= 0:
+    if not math.isfinite(ttl) or ttl <= 0:
+        # NaN / inf 与「解析不了」同类：不额外限制。**别让它往下走**——`timedelta(seconds=nan)`
+        # 会抛 ValueError，而这里在取身份的路上，抛出去的表现就是「点了没反应」。
         return True
     try:
         saved = datetime.fromisoformat(str(saved_at))
@@ -356,8 +382,22 @@ def can_see_price(cfg: dict | None = None) -> bool:
 
 
 def logout(cfg: dict | None = None) -> None:
-    """删除本地凭证文件（幂等：本来就没有也不报错）。"""
-    path = credential_path(_cfg(cfg))
+    """删除本地凭证文件（幂等：本来就没有也不报错），并**尽力**通知服务器登出。
+
+    远端登出是尽力而为：连不上、超时、服务器不认，都只记日志——本机凭证删掉才是「登出」
+    这件事的本体；会话在服务器上到期自然失效（30 天）。
+    """
+    conf = _cfg(cfg)
+    path = credential_path(conf)
+    cred = _read_credential(path)
+    session = str(cred.get("session_token") or "")
+    base_url = str(conf.get("base_url") or "").strip().rstrip("/")
+    if session and base_url and not base_url.startswith("TODO"):
+        try:
+            httpx.post(f"{base_url}{_LOGOUT_PATH}", headers={"X-Token": session},
+                       timeout=5.0, trust_env=False)
+        except Exception as exc:  # noqa: BLE001 - 远端登出失败不该拦住本机登出
+            _LOG.info("远端登出没成功（不影响本机登出）：%r", exc)
     try:
         path.unlink()
     except FileNotFoundError:
@@ -404,6 +444,16 @@ def save_session(*, username: str, token: str, session_token: str = "",
                     server_id=got_sid or str(server_id or ""))
 
 
+def _rejection_detail(resp) -> str:
+    """登录被拒时服务器附带的中文原因（glassauth 的 `detail`）。拿不到返回空串。"""
+    try:
+        data = resp.json()
+    except Exception:  # noqa: BLE001 - 不是 JSON 就当没给原因
+        return ""
+    detail = data.get("detail") if isinstance(data, dict) else ""
+    return str(detail or "").strip()
+
+
 def login(username: str, password: str, cfg: dict | None = None) -> Identity:
     """账号密码登录：POST <base_url>/api/auth/login → 存本地凭证 → 返回 Identity。
 
@@ -417,6 +467,15 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
     base_url = str(conf.get("base_url") or "").strip().rstrip("/")
     if not base_url or base_url.startswith("TODO"):
         raise AuthError("还没有配置账号服务地址，请联系管理员填写 config/auth.yaml")
+    # 白名单在**发口令之前**也要查一次（复核 2026-09-13 审出）：下发校验只管服务器给的那份，
+    # 人手改数据盘 auth.yaml 的 base_url 一样能把账号口令送去别的主机——而这套口令是
+    # GlassApp / 明言大脑共用的。
+    from bll.auth.auth_provision import base_url_allowed
+
+    if not base_url_allowed(base_url):
+        _LOG.warning("账号服务地址不在白名单里，不发口令：%s", base_url)
+        raise AuthError("本机配置的账号服务地址不在授权名单里，为安全起见不会把账号口令发过去。"
+                        "请联系管理员核对 config/auth.yaml 的 base_url")
 
     try:
         timeout_s = float(conf.get("timeout_s") or _DEFAULT_TIMEOUT_S)
@@ -437,7 +496,9 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
     status = int(getattr(resp, "status_code", 0))
     if status in (400, 401, 403):
         _LOG.info("登录被拒绝：HTTP %s", status)
-        raise AuthError("账号或密码不对，请重新输入")
+        # 服务器给了中文原因就照说（glassauth 的 403 是「账号已停用」，不是密码错——
+        # 被停用的人一直重输密码是折磨）；没给才用泛泛那句。
+        raise AuthError(_rejection_detail(resp) or "账号或密码不对，请重新输入")
     if status != 200:
         _LOG.warning("账号服务异常响应：HTTP %s", status)
         raise AuthError(f"账号服务返回异常（状态码 {status}），请稍后重试或联系管理员")

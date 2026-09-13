@@ -50,6 +50,10 @@ def install_private_file(raw_text: str, target_name: str) -> tuple[Path, str]:
     if target.is_file():
         bak = target.with_name(f"{target_name}.{datetime.now():%Y%m%d-%H%M%S}.bak")
         bak.write_bytes(target.read_bytes())
+        try:
+            os.chmod(bak, 0o600)        # 备份里是密钥/口令，权限跟正本一样收紧（Windows 上尽力而为）
+        except OSError:
+            pass
         backed = f"（原配置已备份为 {bak.name}）"
     tmp = target.with_name(target.name + ".tmp")
     with open(tmp, "w", encoding="utf-8", newline="") as f:
@@ -125,6 +129,25 @@ def fetch_private_file(username: str, password: str, *, remote_path: str, target
 
 # ---------------------------------------------------------------- 一次登录，四份配置
 
+_BAD_HOST = ("本机配置的账号服务地址不在授权名单里，为安全起见不会把账号口令发过去。"
+             "请联系管理员核对 config/auth.yaml 的 base_url。")
+
+
+def _still_using_old(target_name: str) -> str:
+    """某一份没取回来时，本机数据盘上若还有旧的那份，得说出来（复核 2026-09-13 审出）。
+
+    典型情形：账号已经按新公司登录了，可 db.yaml 在服务器上还没放——本机继续用的是
+    上一家公司的库口令。只说「服务器上还没有」等于把「你现在连的还是旧库」这件事藏起来。
+    """
+    try:
+        from bll.config import user_config_dir
+
+        if (user_config_dir() / target_name).is_file():
+            return "本机仍在用之前取回的那一份。"
+    except Exception:  # noqa: BLE001 - 说不了就不说
+        pass
+    return ""
+
 #: 取配置的顺序。**auth.yaml 必须第一个**：它带着 `cloud_secret` 与 `server_id`，
 #: 后面三份「取回来的是不是本公司那一份」全靠它验；它自己取不回来就别往下走。
 _BUNDLE = (
@@ -162,7 +185,7 @@ def login_and_provision(username: str, password: str, *,
     恢复路径不会被坏配置自己堵死。这是坏配置**唯一的出口**，改这个函数时别把它改成先验本机密钥。
     """
     from bll.auth import service
-    from bll.auth.auth_provision import validate_auth_yaml
+    from bll.auth.auth_provision import base_url_allowed, validate_auth_yaml
     from bll.auth.db_provision import validate_db_yaml
     from bll.auth.llm_provision import validate_llm_yaml
     from bll.auth.oss_provision import validate_oss_yaml
@@ -174,6 +197,8 @@ def login_and_provision(username: str, password: str, *,
     base = str(cfg.get("base_url") or "").strip().rstrip("/")
     if not base or base.startswith("TODO"):
         return False, ["还没有配置账号服务地址（config/auth.yaml 的 base_url）。"], ""
+    if not base_url_allowed(base):
+        return False, [_BAD_HOST], ""
     username = (username or "").strip()
     if not username or not password:
         return False, ["请把账号和密码都填上。"], ""
@@ -187,7 +212,8 @@ def login_and_provision(username: str, password: str, *,
             r = client.post(base + _LOGIN_PATH, json={
                 "username": username, "password": password, "client": "desktop"})
             if r.status_code in (400, 401, 403):
-                return False, ["账号或密码不对，请重新输入。"], ""
+                # 服务器给了中文原因就照说（glassauth 的 403 是「账号已停用」，不是密码错）
+                return False, [service._rejection_detail(r) or "账号或密码不对，请重新输入。"], ""
             if r.status_code != 200:
                 return False, [f"登录失败（服务器返回 {r.status_code}）。"], ""
             data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
@@ -209,16 +235,16 @@ def login_and_provision(username: str, password: str, *,
                         lines.append(f"{what}：这个账号还没有绑定公司，或服务器上还没放这家公司的"
                                      "账号配置，请联系管理员（/opt/erpf/private/<公司>/auth.yaml）。")
                         return False, lines, ""     # 没有它，后面三份没法确认是不是本公司的
-                    lines.append(f"{what}：服务器上还没有这一份，请联系管理员。")
+                    lines.append(f"{what}：服务器上还没有这一份，请联系管理员。{_still_using_old(target)}")
                     continue
                 if fr.status_code != 200:
-                    lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。")
+                    lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。{_still_using_old(target)}")
                     if target == "auth.yaml":
                         return False, lines, ""
                     continue
                 parsed, why = validators[target](fr.text)
                 if parsed is None:
-                    lines.append(f"{what}：{why}")
+                    lines.append(f"{what}：{why}{_still_using_old(target)}")
                     if target == "auth.yaml":
                         return False, lines, ""
                     continue
@@ -257,15 +283,18 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
     会话过期（401/403）时如实说去账号栏重登——别让人对着一句「失败了」猜是网络还是权限。
     """
     from bll.auth import service
+    from bll.auth.auth_provision import base_url_allowed
 
     cfg = service.load_auth_config()
     base = str(cfg.get("base_url") or "").strip().rstrip("/")
     if not base or base.startswith("TODO"):
         return False, ["还没有配置账号服务地址（config/auth.yaml 的 base_url）。"]
+    if not base_url_allowed(base):
+        return False, [_BAD_HOST]
     cred = service.read_credential(cfg)
     session = str(cred.get("session_token") or "")
     if not session:
-        return False, ["这台机器还没有登录过公司账号。请到上面的「账号」面板登录。"]
+        return False, ["这台机器还没有登录过公司账号。请到设置页「账号」登录。"]
 
     from bll.auth.auth_provision import validate_auth_yaml
     from bll.auth.db_provision import validate_db_yaml
@@ -282,16 +311,27 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
             for what, remote, target in _BUNDLE:
                 fr = client.get(base + remote, headers={"X-Token": session})
                 if fr.status_code in (401, 403):
-                    return False, ["登录已经过期了。请到上面的「账号」面板重新登录。"]
+                    return False, ["登录已经过期了。请到设置页「账号」重新登录。"]
+                # **auth.yaml 取不到 / 验不过就停**，与 login_and_provision 同一条口径（复核 2026-09-13
+                # 审出原先这里只 continue）：拒了 auth.yaml 还把 db/oss/llm 换掉，结果正是这轮要防的
+                # 「人属 A 公司、库和桶属 B 公司」。
                 if fr.status_code == 404:
-                    lines.append(f"{what}：服务器上还没有这一份，请联系管理员。")
+                    if target == "auth.yaml":
+                        lines.append(f"{what}：这个账号还没有绑定公司，或服务器上还没放这家公司的"
+                                     "账号配置，请联系管理员（/opt/erpf/private/<公司>/auth.yaml）。")
+                        return False, lines
+                    lines.append(f"{what}：服务器上还没有这一份，请联系管理员。{_still_using_old(target)}")
                     continue
                 if fr.status_code != 200:
-                    lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。")
+                    lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。{_still_using_old(target)}")
+                    if target == "auth.yaml":
+                        return False, lines
                     continue
                 parsed, why = validators[target](fr.text)
                 if parsed is None:
-                    lines.append(f"{what}：{why}")
+                    lines.append(f"{what}：{why}{_still_using_old(target)}")
+                    if target == "auth.yaml":
+                        return False, lines
                     continue
                 if target == "auth.yaml":
                     # 刷新时**也要验公司**：管理员一旦把这台机器挪到另一家的目录下，
@@ -299,7 +339,7 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
                     ok, why = _accept_auth(parsed, str(cred.get("token") or ""))
                     if not ok:
                         lines.append(f"{what}：{why}")
-                        continue
+                        return False, lines
                 _target, backed = install_private_file(fr.text, target)
                 lines.append(f"{what}：已取回并存到本机{backed}。")
                 any_ok = True
@@ -309,6 +349,10 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
     except OSError as exc:
         print(f"[provision] 刷新配置落盘失败: {exc!r}", file=sys.stderr, flush=True)
         return False, lines + ["配置写不进本机数据盘，请检查磁盘后重试。"]
+    if any_ok:
+        # 能走到这里 = auth.yaml 已按新密钥验过、会话有效：这就是一次「回连账号服务」，
+        # cache_ttl_s 那道闸门要记的正是这个时刻。
+        service.touch_credential(cfg)
     return any_ok, lines
 
 
@@ -324,7 +368,9 @@ def _accept_auth(parsed: dict, gls1: str) -> tuple[bool, str]:
                        "——多半是服务器上把别家公司的账号配置放错了目录，请联系管理员核对名册。")
     want = str(parsed.get("server_id") or "").strip()
     got = str(claims.get("server_id") or "").strip()
-    if want and got and want != got:
-        return False, (f"下发的配置写的是公司「{want}」，而这个账号属于「{got}」，整份配置已拒收"
-                       "——请联系管理员核对名册。")
+    # 判据与 save_session / login / current_identity 逐字相同（`want and want != got`）：
+    # 令牌里没有 s 而配置写了公司，这里就得拒——否则 auth.yaml 已经落盘了，save_session 才抛
+    if want and want != got:
+        return False, (f"下发的配置写的是公司「{want}」，而这个账号属于「{got or '未提供'}」，"
+                       "整份配置已拒收——请联系管理员核对名册。")
     return True, ""

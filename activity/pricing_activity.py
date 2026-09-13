@@ -254,12 +254,23 @@ class PricingActivity(PageActivity):
 
     # ------------------------------------------------------------ 刷新
 
+    def _price_denied_text(self) -> str:
+        """看不到价的原因要分「没登录」和「等级不够」：解决路径不同（去登录 vs 找管理员）。"""
+        try:
+            from bll.auth.service import current_identity
+
+            who = current_identity()
+            if not who.authenticated:
+                return ("未登录：单价与金额不可见，报价内容不予显示。"
+                        + (f"{who.why_not}" if who.why_not else "到设置页「账号」登录。"))
+        except Exception:  # noqa: BLE001 - 判不出来就按等级不够说
+            pass
+        return "当前账号没有查看价格的权限，报价内容不予显示。需要看价请联系管理员提升权限。"
+
     def refresh(self) -> None:
         if not self._can_see_price():
             # 不藏入口，进来如实说没权限（公司文案惯例）
-            self._hint.setText(
-                "当前账号没有查看价格的权限，报价内容不予显示。"
-                "需要看价请联系管理员提升权限。")
+            self._hint.setText(self._price_denied_text())
             self._quote_table.setRowCount(0)
             self._items_table.setRowCount(0)
             self._rules_table.setRowCount(0)

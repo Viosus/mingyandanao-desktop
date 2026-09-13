@@ -35,9 +35,13 @@ llm/db/oss 三份配置早就走下发了（`bll/auth/provision.py` 通用通道
   而下发本身被「必须同 host」挡住，于是又要一台台手工改文件，正是这轮下发要消掉的痛点。
   白名单的迁移路径是可控的两步：先发一版把新域名加进白名单的客户端，再切服务器配置。
   写法与 `db_provision` / `llm_provision` 一致，免得同一件事在仓库里有两种形状。
-- 不许带 `maintenance` / `credential_path`：前者是本机维护口令哈希，后者决定凭证往哪写，
-  服务器不该有替客户端决定这两样的权（`service._LOCAL_ONLY_KEYS` 在读取侧也挡了一道，
-  这里再挡一次是因为「落盘了但不生效」比「根本没落盘」更难查）。
+- 不许带 `maintenance` / `credential_path` / `data_root`：第一个是本机维护口令哈希，后两个都决定
+  凭证往哪写（`credential_path()` 先看 `credential_path`、再看 `data_root`），服务器不该有替客户端
+  决定这些的权（`service._LOCAL_ONLY_KEYS` 在读取侧也挡了一道，这里再挡一次是因为
+  「落盘了但不生效」比「根本没落盘」更难查）。
+- **白名单不只在下发时查**：`service.login` / `provision.login_and_provision` / `refresh_provision`
+  发口令之前也用 `base_url_allowed` 查一次——人手改数据盘 auth.yaml 一样能把口令送去别处。
+  回环地址（127.0.0.1 / localhost）放行：那是开发与自托管形态，口令发给本机不构成外泄面。
 
 **下发的密钥要当场验一次**：拿新的 `cloud_secret` 去验刚登录拿到的那个 gls1 令牌，验不过就说明
 服务器上的名册与这个账号对不上——这时候落盘只会让人下次启动发现自己登不进去，
@@ -47,13 +51,16 @@ llm/db/oss 三份配置早就走下发了（`bll/auth/provision.py` 通用通道
 
 from __future__ import annotations
 
+import math
+
 import httpx
 import yaml
 
 _FETCH_PATH = "/erpf-private/auth.yaml"
 TARGET_NAME = "auth.yaml"
 
-_FORBIDDEN_KEYS = ("maintenance", "credential_path")
+#: `data_root` 也禁：`service.credential_path()` 会拿它决定凭证往哪写，不挡就绕过了 `credential_path` 那条
+_FORBIDDEN_KEYS = ("maintenance", "credential_path", "data_root")
 _PLACEHOLDERS = ("", "TODO(plant)", "TODO")
 
 #: 账号服务允许的主机。**代码级白名单，不从配置读**（同 db_provision / llm_provision）。
@@ -76,13 +83,22 @@ def _host_of(url: str) -> str:
     return (urlsplit(str(url or "").strip()).hostname or "").lower()
 
 
+#: 回环地址：开发机 / 自托管把账号服务跑在本机的形态，口令发给自己不构成外泄面
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
 def _host_allowed(host: str) -> bool:
     h = (host or "").strip().lower()
     if not h:
         return False
-    if h in _ALLOWED_HOSTS:
+    if h in _ALLOWED_HOSTS or h in _LOOPBACK_HOSTS:
         return True
     return any(h.endswith(sfx) and len(h) > len(sfx) for sfx in _ALLOWED_HOST_SUFFIXES)
+
+
+def base_url_allowed(url: str) -> bool:
+    """这个账号服务地址能不能把账号口令发过去。给 service.login 与 provision 两条路在发口令前查。"""
+    return _host_allowed(_host_of(url))
 
 
 def _clamp(cfg: dict, key: str, upper: int, what: str) -> str:
@@ -93,10 +109,17 @@ def _clamp(cfg: dict, key: str, upper: int, what: str) -> str:
     """
     if key not in cfg:
         return ""                       # 没下发就用本机的，正常
+    raw = cfg[key]
+    if isinstance(raw, bool):
+        # YAML 的 true/false 在 Python 里是 int 的子类，float(True) == 1.0 会被当成「1 秒」放过
+        return f"下发的{what}（{key}）是 {raw}，不是一个数字，已拒收。"
     try:
-        value = float(cfg[key])
+        value = float(raw)
     except (TypeError, ValueError):
         return f"下发的{what}（{key}）不是一个数字，已拒收。"
+    if not math.isfinite(value):
+        # `.nan` / `.inf` 能过 <= 0 与 > 上限两道比较，然后在客户端 `timedelta(seconds=nan)` 处抛出来
+        return f"下发的{what}（{key}）不是一个有限的数字，已拒收。"
     if value <= 0:
         return (f"下发的{what}（{key}）是 {cfg[key]}，那会把这道闸门整个关掉，已拒收"
                 "——要放宽请填一个具体的秒数。")
