@@ -217,7 +217,12 @@ def test_upload_failure_does_not_raise_and_leaves_key_empty(tmp_path):
 
 
 def test_url_file_without_local_copy_is_not_uploaded():
-    """云端图纸还没下载时没有实体可传，如实说，不报错。"""
+    """云端图纸还没下载时没有实体可传，如实说，不报错。
+
+    2026-09-12 补：现在 `upload_file` 会为白名单里的主机去 URL 取一次本体
+    （插件 erp-assistant 的图纸就放在若依那个公共读桶上）。本用例这条 `example.com`
+    **不在名单里**，所以行为一个字没变——不传、如实说为什么，只是说辞更具体了。
+    """
     conn = _db()
     cur = conn.execute(
         "INSERT INTO files(order_id, sha256, src_path, archive_path, kind, parse_status,"
@@ -225,7 +230,9 @@ def test_url_file_without_local_copy_is_not_uploaded():
         ("deadbeef", "https://example.com/a.pdf"))
     conn.commit()
     ok, said = blobs.upload_file(conn, int(cur.lastrowid), client=_client(lambda r: httpx.Response(200)))
-    assert ok is False and "没有可上传的内容" in said
+    assert ok is False and "不在允许的取件主机名单里" in said
+    assert conn.execute("SELECT oss_key FROM files WHERE id=?",
+                        (int(cur.lastrowid),)).fetchone()["oss_key"] == ""
 
 
 def test_ensure_local_downloads_back_from_cloud(tmp_path, monkeypatch):

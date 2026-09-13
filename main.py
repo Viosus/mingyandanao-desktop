@@ -184,6 +184,9 @@ def main() -> None:
         return
 
     window.show()
+    # 没上云的文件本体补传（2026-09-12）：只在真正启动这条路上发起。自检与截图都在上面
+    # 提前 return 了，碰不到它——**验证动作不许改生产数据**（2026-09-11 那次事故的口径）。
+    QTimer.singleShot(window._SWEEP_DELAY_MS, window.start_blob_sweep)  # noqa: SLF001
     sys.exit(app.exec())
 
 

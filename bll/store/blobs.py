@@ -44,14 +44,119 @@ def _file_row(conn: sqlite3.Connection, file_id: int) -> dict | None:
 
 
 def _local_path_of(row: dict) -> str:
-    """这条记录在本机能读到的路径：归档优先（原件可能被客户挪走），其次原件。URL 不算。"""
-    archive = str(row.get("archive_path") or "").strip()
-    if archive and Path(archive).is_file():
-        return archive
-    src = str(row.get("src_path") or "").strip()
-    if src and not src.lower().startswith(("http://", "https://")) and Path(src).is_file():
-        return src
+    """这条记录在本机能读到的路径：归档优先（原件可能被客户挪走），其次原件。URL 不算。
+
+    记着的路径指向**别的数据盘**时还会再试一次（见 `_relocated`）——
+    出差包从 D 盘搬到 E 盘之后，库里那些老路径全都指不着了。
+    """
+    for key in ("archive_path", "src_path"):
+        raw = str(row.get(key) or "").strip()
+        if not raw or raw.lower().startswith(("http://", "https://")):
+            continue
+        if Path(raw).is_file():
+            return raw
+        moved = _relocated(raw)
+        if moved:
+            return moved
     return ""
+
+
+def _relocated(path: str) -> str:
+    r"""路径记的是另一个数据盘时，按同样的相对位置在当前 data_root 下找一遍。找不到返回空串。
+
+    2026-09-12 实见：exports 那两份记的是 `D:\明之言ERPF系统_data\exports\…`，
+    而出差包早搬到 E 盘了（同 CLAUDE.md「data_root 写错 = 静默退回空库」那条事故的一家人）。
+    文件其实还在，只是路径过期，于是「本机没有实体」，上云也就永远轮不到它。
+
+    **只按 data_root 那一段之后的相对位置找，绝不满盘搜同名文件**——
+    同名的不一定是同一份，猜错了传上去的就是另一份文件的内容（铁律 3）。
+    """
+    try:
+        from bll.config import load_app_config
+
+        root = Path(str(load_app_config().get("data_root") or ""))
+    except Exception:  # noqa: BLE001 - 配置读不到就当重定位不了
+        return ""
+    if not root.name:
+        return ""
+    parts = Path(path.replace("\\", "/")).parts
+    if root.name not in parts:
+        return ""
+    tail = parts[parts.index(root.name) + 1:]
+    if not tail:
+        return ""
+    target = root.joinpath(*tail)
+    return str(target) if target.is_file() else ""
+
+
+def fetch_hosts() -> list[str]:
+    """回补上云时，允许从哪些主机取文件本体。空名单 = 一个 URL 都不取。
+
+    为什么必须是白名单（铁律 4 也要求它在配置里）：插件 erp-assistant 把文件放在若依
+    那个**公共读**桶上，`files.src_path` 记的是一条 URL 而不是本机路径
+    （2026-09-12 实见 8 份图纸都是这样，`https://oceanjacy-big-event.oss-cn-beijing.aliyuncs.com/jxqcsystem/…`）。
+    要把这些本体接进 ERPF 自己的私有桶，就得去那个 URL 取一次。
+    而 `erpf_files` 表**谁都能写**（插件直连、任何有库口令的人也能），
+    不设名单等于让库里的一行字指挥客户端去访问任意地址。
+    """
+    try:
+        from bll.config import load_oss_config
+
+        raw = (load_oss_config() or {}).get("fetch_hosts") or []
+    except Exception:  # noqa: BLE001 - 配置坏了就当不允许取，不猜
+        return []
+    return [str(h).strip().lower() for h in raw if str(h).strip()]
+
+
+def _url_bytes(url: str) -> tuple[bytes | None, str]:
+    """从 URL 取文件本体。返回 (字节, 中文说明)；不允许或取不到时字节为 None。"""
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(url).hostname or "").lower()
+    allowed = fetch_hosts()
+    if not host:
+        return None, "这条记录的地址不是一个能取的网址。"
+    if host not in allowed:
+        return None, (f"不从「{host}」取文件——它不在允许的取件主机名单里"
+                      "（名单在 config/oss.yaml 的 fetch_hosts）。")
+    try:
+        import httpx
+
+        resp = httpx.get(url, timeout=60.0, follow_redirects=True)
+        resp.raise_for_status()
+    except Exception as exc:  # noqa: BLE001 - 取不到就是取不到，如实说
+        _log(f"取件失败 {url}: {exc!r}")
+        return None, "去存放地址取这份文件没取到（网络不通或那边已经删了）。"
+    return resp.content, ""
+
+
+def content_for_upload(row: dict) -> tuple[bytes | None, str, str]:
+    """这条记录要上传的内容。返回 (字节, 用来定后缀的文件名, 中文说明)。
+
+    三个来源，**按可信度排**：本机实体（含数据盘搬家后的重定位）→ 记在 src_path 里的
+    取件网址。都拿不到就如实说是哪一种情况，不猜、不空传。
+    """
+    local = _local_path_of(row)
+    if local:
+        try:
+            return Path(local).read_bytes(), Path(local).name, ""
+        except OSError as exc:
+            _log(f"读不了本机文件 {local}: {exc!r}")
+            return None, "", "读不了本机上的这份文件，没上传。"
+
+    src = str(row.get("src_path") or "").strip()
+    if src.lower().startswith(("http://", "https://")):
+        data, said = _url_bytes(src)
+        if data is None:
+            return None, "", said
+        from urllib.parse import unquote, urlsplit
+
+        return data, unquote(Path(urlsplit(src).path).name), ""
+    return None, "", "本机没有这份文件的实体，也没有可取件的网址，没有可上传的内容。"
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def content_sha256(path: str | Path) -> str:
@@ -74,22 +179,17 @@ def upload_file(conn: sqlite3.Connection, file_id: int, *,
     if str(row.get("oss_key") or "").strip():
         return True, "这份文件已经在云端了。"
 
-    local = _local_path_of(row)
-    if not local:
-        return False, "本机没有这份文件的实体（可能是云端图纸还没下载），没有可上传的内容。"
-
     cli = client or oss.load_client()
     if cli is None:
         return False, oss.status_text()
 
-    try:
-        sha = content_sha256(local)
-        data = Path(local).read_bytes()
-    except OSError as exc:
-        _log(f"读不了本机文件 {local}: {exc!r}")
-        return False, "读不了本机上的这份文件，没上传。"
+    # 内容有三个来源：本机实体、数据盘搬家后的重定位、插件记在 src_path 里的取件网址
+    data, name, why = content_for_upload(row)
+    if data is None:
+        return False, why
 
-    key = oss.blob_key(cli.cfg.key_prefix, sha, Path(local).suffix)
+    sha = sha256_bytes(data)
+    key = oss.blob_key(cli.cfg.key_prefix, sha, Path(name).suffix)
     try:
         if not cli.object_exists(key):
             cli.put_object(key, data)
@@ -99,7 +199,7 @@ def upload_file(conn: sqlite3.Connection, file_id: int, *,
 
     conn.execute("UPDATE files SET oss_key = ? WHERE id = ?", (key, int(file_id)))
     conn.commit()
-    return True, f"已上传到云端：{Path(local).name}"
+    return True, f"已上传到云端：{name}"
 
 
 def upload_pending(conn: sqlite3.Connection, *, limit: int = 200) -> tuple[int, int, str]:
@@ -111,16 +211,26 @@ def upload_pending(conn: sqlite3.Connection, *, limit: int = 200) -> tuple[int, 
     if cli is None:
         return 0, 0, oss.status_text()
     rows = conn.execute(
-        "SELECT id FROM files WHERE oss_key = '' ORDER BY id DESC LIMIT ?", (int(limit),)
-    ).fetchall()
-    ok_n = bad_n = 0
-    for r in rows:
-        ok, _said = upload_file(conn, int(r["id"]), client=cli)
-        ok_n += int(ok)
-        bad_n += int(not ok)
+        "SELECT id FROM files WHERE oss_key IS NULL OR oss_key = ''"
+        " ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
     if not rows:
         return 0, 0, "没有待上传的文件，全都在云端了。"
-    return ok_n, bad_n, f"补传完成：成功 {ok_n} 份，没传成 {bad_n} 份。"
+    ok_n = bad_n = 0
+    reasons: dict[str, int] = {}
+    for r in rows:
+        ok, said = upload_file(conn, int(r["id"]), client=cli)
+        if ok:
+            ok_n += 1
+        else:
+            bad_n += 1
+            reasons[said] = reasons.get(said, 0) + 1
+    said = f"补传完成：成功 {ok_n} 份，没传成 {bad_n} 份。"
+    if reasons:
+        # **没传成的要说清是为什么**，不然人只看到一个数字，不知道是网络、是名单、
+        # 还是文件本体真的没了（铁律 3 / 6）。同一个原因合并计数。
+        said += "　没传成的原因：" + "；".join(
+            f"{why}（{n} 份）" for why, n in sorted(reasons.items(), key=lambda kv: -kv[1]))
+    return ok_n, bad_n, said
 
 
 def _download_target(conn: sqlite3.Connection, row: dict) -> Path:

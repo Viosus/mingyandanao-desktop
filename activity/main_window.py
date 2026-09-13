@@ -29,7 +29,7 @@ v0.1 是「左侧栏并列八页」（改造自 D:\\GlassApp正式版）。v0.2 
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
@@ -75,6 +75,28 @@ _WORK_MIN_W = 560
 #: 索引栏（第三栏）的宽度。**宽度真值只有这一份**——IndexPanel 自己不设宽。
 _INDEX_DEFAULT_W = 240
 _INDEX_MAX_W = 420
+
+
+class _BlobSweepWorker(QThread):
+    """把没上云的文件本体补传到 OSS。本线程不碰任何 Qt 控件（公司 worker 范式）。"""
+
+    done = Signal(int, int, str)      # (成功份数, 没传成份数, 中文人话)
+
+    def run(self) -> None:  # noqa: D102
+        try:
+            from bll.store import blobs, db
+
+            conn = db.connect()
+            try:
+                ok, bad, said = blobs.upload_pending(conn)
+            finally:
+                conn.close()
+            self.done.emit(int(ok), int(bad), said)
+        except Exception as exc:  # noqa: BLE001 - 补传失败绝不该影响用起来
+            import sys
+
+            print(f"[main] 文件补传上云出错: {exc!r}", file=sys.stderr, flush=True)
+            self.done.emit(0, 0, "")
 
 
 class MainWindow(QMainWindow):
@@ -205,6 +227,9 @@ class MainWindow(QMainWindow):
         put = getattr(self._chat, "focus_input", None)
         if callable(put):
             put()
+
+        #: 补传上云的工作线程（由 `main.py` 在真正启动那条路上择时发起，见 start_blob_sweep）
+        self._sweep_worker: _BlobSweepWorker | None = None
 
     # ------------------------------------------------------------ 导航
 
@@ -593,6 +618,52 @@ class MainWindow(QMainWindow):
         if current is not None:
             self._stage_bar.set_active_page(self._page_key_of(current))
 
+    # ------------------------------------------------------------ 文件补传上云
+
+    #: 开窗之后隔多久开始补传（毫秒）。让界面先画完，别跟启动抢 IO。
+    _SWEEP_DELAY_MS = 4000
+
+    def start_blob_sweep(self) -> None:
+        """把还没上云的文件本体补传到 OSS。跑在工作线程，不打扰人。
+
+        为什么要在这儿兜一道（2026-09-12 用户「所有的文件没有都上传到 oss，导致 AI 读不了」）
+        ----------------------------------------------------------------------------
+        ERPF 自己导入的文件，在 `importer._upload_to_cloud` 那一步就传了——实查 85 份里
+        75 份有 `oss_key`，这条路是通的。**漏的是绕过 ERPF 写库的那些**：插件
+        erp-assistant 用 Node + mysql2 直连 `erpf_files`，文件放在若依那个公共读桶上，
+        `src_path` 记的是一条 URL；ERPF 这边既没有本体也没有 `oss_key`，
+        `blobs.ensure_local` 就只能回答「本机没有、云端也没有备份」，AI 自然读不了。
+        这类行永远不会经过 ERPF 的导入口，只能定期扫一遍补上。
+
+        `blobs.upload_pending` 这个函数早就写好了，但**全仓零调用**（同 CLAUDE.md 记的
+        `run_checks` 那次：函数在、没人调、于是功能等于不存在）。这里就是它的调用点。
+
+        三条口径：
+        - **静悄悄**：没有待传的就什么都不说；传成了只记日志。**只有传不上去才在底栏报警**
+          ——每次开机弹一句「已上传 0 份」是噪声。
+        - **不拦启动**：延后几秒、在工作线程里跑，失败只记一笔，绝不弹窗。
+        - **只有真正启动那条路会调它**（`main.py` 里 `window.show()` 之后），自检、截图、
+          离屏测试都碰不到。第一版把计时器埋在 `__init__` 里，结果离屏测试建完窗口就析构、
+          几秒后回调打在已经拆掉的 C++ 对象上，**整个 pytest 进程 access violation**
+          （2026-09-12 当场踩到）。建窗口不该有这种副作用——发起的时机归 main。
+        """
+        if getattr(self, "_sweep_worker", None) is not None:
+            return
+        self._sweep_worker = _BlobSweepWorker(self)
+        self._sweep_worker.done.connect(self._on_blob_sweep_done)
+        self._sweep_worker.finished.connect(self._clear_sweep_worker)
+        self._sweep_worker.start()
+
+    def _clear_sweep_worker(self) -> None:
+        self._sweep_worker = None
+
+    def _on_blob_sweep_done(self, ok: int, bad: int, said: str) -> None:
+        if bad:
+            # 传不上去要让人看见：AI 读不到文件的根因就在这儿
+            self._footer.set_alarm(True, said)
+        elif ok:
+            print(f"[main] {said}", file=__import__("sys").stderr, flush=True)
+
     # ------------------------------------------------------------ 底栏
 
     def refresh_footer_stats(self) -> None:
@@ -642,6 +713,10 @@ class MainWindow(QMainWindow):
         if worker is not None and worker.isRunning():
             worker.requestInterruption()
             worker.wait(self._CLOSE_WAIT_MS)
+        sweep = getattr(self, "_sweep_worker", None)
+        if sweep is not None and sweep.isRunning():
+            sweep.requestInterruption()
+            sweep.wait(self._CLOSE_WAIT_MS)
         eye = getattr(self, "_eye", None)
         if eye is not None:
             eye.hush()          # 气泡是 central 的子控件，别留到窗口拆完之后
