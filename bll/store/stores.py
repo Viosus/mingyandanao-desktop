@@ -262,6 +262,22 @@ def register_export(
         conn.execute(
             "UPDATE files SET doc_kind = ?, mtime = ?, size_bytes = ?"
             " WHERE id = ?", (doc_kind or "export", mtime, size, fid))
+        # 导出产物也上云（2026-09-12 补）：在此之前它只有一行本机路径，换台机器就打不开，
+        # 而且路径一旦过期（数据盘搬家、导出目录改到别处）连补传都找不着本体。
+        # 与登记失败同一条口径：**上不上得去都不影响导出本身**，失败只进日志。
+        try:
+            from bll.store import blobs
+
+            ok, said = blobs.upload_file(conn, fid)
+            if not ok:
+                import sys
+
+                print(f"[export] 导出文件 {fid} 没上成云（已登记，可补传）：{said}",
+                      file=sys.stderr, flush=True)
+        except Exception as exc:  # noqa: BLE001 - 上云是旁路，任何异常都不该拦住导出
+            import sys
+
+            print(f"[export] 上云失败 {path}: {exc!r}", file=sys.stderr, flush=True)
         conn.commit()
         return fid
     except (*dbapi.Error, OSError) as exc:

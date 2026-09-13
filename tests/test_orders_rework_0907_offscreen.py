@@ -191,12 +191,18 @@ def test_local_edit_is_synced_back_on_refresh(monkeypatch, tmp_path):
     row = page._files[0]  # noqa: SLF001
     fid = int(row["id"])
     assert len(store) == 1                                   # 导入即上云
-    # 假装用本地程序打开并改了归档副本
-    monkeypatch.setattr("bll.files_open.open_file", lambda p: (True, "ok"))
+    # 假装用本地程序打开、并改了**打开的那一份**。
+    # 2026-09-12 取件改成云端为真之后，点「打开」交给系统程序的是本机缓存里那份
+    # （`cache/blobs/<键>`），不再是归档副本——所以这里要改的也是它。
+    # 用 open_file 收到的路径当作「人打开的那份」，不去猜内部是哪条路。
+    opened: list[str] = []
+    monkeypatch.setattr("bll.files_open.open_file",
+                        lambda p: (opened.append(str(p)), (True, "ok"))[1])
     page._open_file_row(row)  # noqa: SLF001
-    archive = Path(row["archive_path"])
-    archive.write_bytes(b"v2 changed")
-    os.utime(archive, (archive.stat().st_atime + 5, archive.stat().st_mtime + 5))
+    assert opened, "点了打开却没有把任何路径交给系统程序"
+    edited = Path(opened[0])
+    edited.write_bytes(b"v2 changed")
+    os.utime(edited, (edited.stat().st_atime + 5, edited.stat().st_mtime + 5))
     page.refresh()
     assert len(store) == 2                                   # 新内容上去了
     from bll.store import changelog, db as db_mod
@@ -205,7 +211,7 @@ def test_local_edit_is_synced_back_on_refresh(monkeypatch, tmp_path):
     try:
         assert any(r["action"] == "sync_cloud" for r in changelog.list_changes(conn))
         new_sha = conn.execute("SELECT sha256 FROM files WHERE id = ?", (fid,)).fetchone()["sha256"]
-        assert new_sha == blobs.content_sha256(archive)
+        assert new_sha == blobs.content_sha256(edited)
     finally:
         conn.close()
     assert "回传" in page._hint.text()  # noqa: SLF001

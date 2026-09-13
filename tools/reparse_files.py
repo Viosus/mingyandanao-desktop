@@ -56,15 +56,19 @@ def _connect():
         sys.exit(2)
 
 
-def _readable_copy(row) -> Path | None:
-    """优先用归档副本，其次原路径；都不在返回 None。"""
-    for key in ("archive_path", "src_path"):
-        value = str(row[key] or "").strip()
-        if value and not value.lower().startswith("http"):
-            path = Path(value)
-            if path.is_file():
-                return path
-    return None
+def _readable_copy(conn, row) -> tuple[Path | None, str]:
+    """这份文件在本机哪儿能读到，**需要时从云端取回**。返回 (路径, 中文说明)；取不到路径为 None。
+
+    2026-09-12 改走 `blobs.materialize`：在此之前只看 `archive_path` / `src_path`，
+    于是**只在云端那些文件一律判成「找不到」**——真库 79 份里 78 份本机没有实体，
+    重解析等于什么都没做。取件是只读的，`--dry-run` 照样能跑（不写库、不改归档）。
+    """
+    from bll.store import blobs
+
+    path, said = blobs.materialize(conn, dict(row))
+    if not path:
+        return None, said
+    return Path(path), said
 
 
 def _classify(path: Path) -> tuple[str, object, str]:
@@ -134,9 +138,9 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
     from bll.store import stores
 
     fid = int(row["id"])
-    path = _readable_copy(row)
+    path, why = _readable_copy(conn, row)
     if path is None:
-        return "fail", f"#{fid} 找不到文件（归档与原路径都不在）：{row['src_path']}"
+        return "fail", f"#{fid} 取不到文件：{why or row['src_path']}"
 
     doc_kind, parsed, fmt = _classify(path)
     if not doc_kind and not can_auto_parse(fmt):
@@ -152,7 +156,8 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
         n = sum(len(s.lines) for s in parsed.sheets)
         note = f"料单 {n} 行"
     if not apply:
-        return "ok", f"#{fid} {path.name}：会重判为{note}（合同号 {order_id or '未挂单'}）"
+        tail = f"　[{why}]" if why else ""      # 取件说了什么也印出来（从云端取回 / 读的是本机那份）
+        return "ok", f"#{fid} {path.name}：会重判为{note}（合同号 {order_id or '未挂单'}）{tail}"
 
     kind = ("contract_pdf" if fmt.startswith("pdf") else "contract_xls") \
         if doc_kind == "contract" else "material_xls"
@@ -213,7 +218,8 @@ def list_files(conn) -> int:
     _say("库里现有：" + "、".join(f"{k} {v} 行" for k, v in counts.items()))
     _say("")
     for row in _rows(conn, []):
-        here = "有" if _readable_copy(row) is not None else "**找不到**"
+        got, why = _readable_copy(conn, row)
+        here = "有" if got is not None else f"**取不到**（{why}）"
         _say(f"#{int(row['id']):>3} 判类={str(row['doc_kind'] or '—'):<14}"
              f" 存法={str(row['kind'] or '—'):<14} 状态={str(row['parse_status'] or '—'):<11}"
              f" 合同号={row['order_id'] or '—'} 文件{here}")

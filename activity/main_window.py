@@ -230,6 +230,8 @@ class MainWindow(QMainWindow):
 
         #: 补传上云的工作线程（由 `main.py` 在真正启动那条路上择时发起，见 start_blob_sweep）
         self._sweep_worker: _BlobSweepWorker | None = None
+        #: 周期补传的计时器（第一轮扫过之后才装，见 _arm_sweep_timer）
+        self._sweep_timer = None
 
     # ------------------------------------------------------------ 导航
 
@@ -648,11 +650,30 @@ class MainWindow(QMainWindow):
           （2026-09-12 当场踩到）。建窗口不该有这种副作用——发起的时机归 main。
         """
         if getattr(self, "_sweep_worker", None) is not None:
-            return
+            return                      # 上一轮还在跑，这一轮跳过（别叠着传同一批）
         self._sweep_worker = _BlobSweepWorker(self)
         self._sweep_worker.done.connect(self._on_blob_sweep_done)
         self._sweep_worker.finished.connect(self._clear_sweep_worker)
         self._sweep_worker.start()
+        self._arm_sweep_timer()
+
+    #: 隔多久再扫一遍（毫秒）。开机扫一次不够：插件是随时往 `erpf_files` 里写的，
+    #: 而运营的机器一开就是一整天——只在开机扫，当天回传的件要等到明天才进私有桶。
+    _SWEEP_INTERVAL_MS = 30 * 60 * 1000
+
+    def _arm_sweep_timer(self) -> None:
+        """装一个只装一次的周期计时器。**发起权仍在 main.py**——这里只在真的扫过一轮之后
+        才装，所以自检 / 离屏测试照旧碰不到它（那次 access violation 的教训，见上面 docstring）。
+        """
+        if getattr(self, "_sweep_timer", None) is not None:
+            return
+        from PySide6.QtCore import QTimer
+
+        timer = QTimer(self)            # 父对象是窗口：窗口一析构它跟着走，不会打在野指针上
+        timer.setInterval(self._SWEEP_INTERVAL_MS)
+        timer.timeout.connect(self.start_blob_sweep)
+        timer.start()
+        self._sweep_timer = timer
 
     def _clear_sweep_worker(self) -> None:
         self._sweep_worker = None

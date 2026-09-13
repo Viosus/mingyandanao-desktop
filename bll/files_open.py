@@ -10,9 +10,11 @@
    `QDesktopServices` —— 这样核对引擎、AI 工具、CLI 都能调，不必拖进 Qt。
 2. **打不开就说人话**（铁律 6）。文件不在了、没有关联程序、路径是空的，
    每种都给一句中文；异常类名与堆栈只进日志。
-3. **原件优先、归档兜底**。`files` 表同时记 `src_path`（客户目录里的原件）与
-   `archive_path`（我们复制的副本）。原件可能被客户挪走或共享盘断了，
-   这时用归档副本并**如实告诉用户看的是副本**。
+3. **云端为真，本机是缓存 / 备份**（2026-09-12 用户「绝对不能把读取本地文件变成主要
+   读取方法」）。带 `id` 的行一律走 `local_path_for` → `bll.store.blobs.materialize`，
+   取件顺序与说辞都在那一处；`archive_path` 从此只是本机备份。
+   不带 `id` 的行（测试造的裸 dict、AI 工具拼的行）回不了库，只能走 `_local_only_path`：
+   原件优先、备份兜底，并**如实告诉用户看的是备份**。
 
 `open_in_cad` 的三级降级见该函数 docstring。
 """
@@ -215,8 +217,51 @@ def file_paths(row: dict) -> tuple[str, str]:
     return (str(row.get("src_path") or ""), str(row.get("archive_path") or ""))
 
 
+def local_path_for(file_id_or_row) -> tuple[str, str]:
+    """把一条 files 记录变成本机一个能打开的路径，**需要时从云端取回**。
+    返回 (路径, 中文说明)；拿不到时路径为空串。
+
+    这是 2026-09-12「去本地化」之后打开文件的**正路**（用户：「绝对不能把读取本地文件
+    变成主要读取方法」）。取件口径与顺序全在 `bll.store.blobs.materialize` 那一处，
+    本函数只负责开库、收尾——界面各处不必各自拼一套「先看本机、再看云端」的分支
+    （在此之前接单页就自己拼了一套，而且分支顺序是错的：URL 行有了 `oss_key` 仍去
+    公共读桶拉一遍）。
+
+    传 file_id 或一条 files 行都行；行里带 `id` 就够，其余列会自己补齐。
+    没有 `id`（测试造的裸 dict、AI 工具拼的行）时退回只看本机的老逻辑。
+    """
+    row = dict(file_id_or_row) if isinstance(file_id_or_row, dict) else {"id": int(file_id_or_row)}
+    if row.get("id") is None:
+        return _local_only_path(row)
+    from bll.store import blobs, db
+
+    try:
+        conn = db.connect()
+    except OSError as exc:                      # DbUnavailable 是 OSError 子类
+        _log(f"取件时连不上库 {row.get('id')}: {exc!r}")
+        path, note = _local_only_path(row)
+        if path:
+            return path, "连不上数据库，打开的是本机那份，可能不是最新的。"
+        return "", str(exc)
+    try:
+        return blobs.materialize(conn, row)
+    finally:
+        conn.close()
+
+
 def best_path(row: dict) -> tuple[str, str]:
     """挑一条能用的路径。返回 (路径, 中文说明)；都不可用时路径为空串。
+
+    行里带 `id` 就走 `local_path_for`（云端为真，需要时取回本机缓存）；
+    不带 `id` 的行没法回库里查，只能看本机有什么。
+    """
+    if row.get("id") is not None:
+        return local_path_for(row)
+    return _local_only_path(row)
+
+
+def _local_only_path(row: dict) -> tuple[str, str]:
+    """只看本机有什么，不联网、不开库。
 
     原件优先；原件不在了就用归档副本，**并说清看的是副本**——
     副本是导入那一刻的样子，客户后来改过的话对不上。
@@ -224,18 +269,18 @@ def best_path(row: dict) -> tuple[str, str]:
     src, archive = file_paths(row)
     has_cloud = bool(str(row.get("oss_key") or "").strip())
     if src.lower().startswith(("http://", "https://")):
-        # 云端图纸（综合管理系统同步来的 URL，2026-09-05）：下载过就用归档副本，否则如实说还没下载
+        # 云端图纸（综合管理系统同步来的 URL，2026-09-05）：本机留过副本就用，否则如实说还没取回
         if archive and Path(archive).exists():
             return archive, ""
-        return "", "这份图纸在云端，还没下载到本机；点「预览」会先下载到数据盘归档。"
+        return "", "这份图纸在云端，还没取到本机；点「预览」会先取到本机缓存。"
     if src and Path(src).exists():
         return src, ""
     if archive and Path(archive).exists():
-        return archive, ("原文件已经不在原处了，打开的是导入时留的归档副本——"
-                         "客户后来改过的话，副本对不上。")
+        return archive, ("原文件已经不在原处了，打开的是导入时留的本机备份——"
+                         "客户后来改过的话，备份对不上。")
     # 本机两份都没有，但云端有备份（2026-09-06 所有文件上云）：如实说能取回，别报「文件没了」
     if has_cloud:
-        return "", "这份文件本机没有，云端有备份；点「预览」会先从云端取回到数据盘归档。"
+        return "", "这份文件本机没有，云端有备份；点「预览」会先从云端取到本机缓存。"
     if src:
         return "", f"文件已经不在了：{src}"
     return "", "这条记录没有关联到任何文件。"
@@ -290,9 +335,11 @@ def order_folder_of(row: dict) -> tuple[str, str]:
         # 有归档记录，但那些目录在这台机器上都找不到了——多半是数据盘换过位置。
         # 这种时候**绝不能**说「没有文件归到它名下」：文件是在的，只是这台机器够不着。
         gone = "、".join(str(d) for d in strays[:2]) or "未提供"
-        return "", (f"这一单有 {len(existing)} 份文件登记在案，但它们的归档目录在这台机器上找不到"
-                    f"（记录里写的是 {gone}）。多半是数据盘换过位置：请核对 config/app.yaml 的 "
-                    f"data_root，或用「同步到云端」把文件重新取下来。")
+        # 「用『同步到云端』把文件重新取下来」是错的——那个按钮只往上传，不往下取；
+        # 而 2026-09-12 起本机备份目录本来就不是打开文件的必经之路了（blobs.materialize）。
+        return "", (f"这一单有 {len(existing)} 份文件登记在案，但它们的本机备份目录在这台机器上找不到"
+                    f"（记录里写的是 {gone}）。文件本体在云端，不影响打开：到「文件」页签点预览或打开，"
+                    f"会按需取到本机。想让备份目录也回来，核对 config/app.yaml 的 data_root。")
     return "", f"合同号「{o['contract_no']}」的归档文件夹还没建（还没有文件归到它名下）。"
 
 

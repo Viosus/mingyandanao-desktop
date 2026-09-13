@@ -578,7 +578,8 @@ def test_preview_file_dispatch(monkeypatch, tmp_path):
 
     said = page._preview_file({"src_path": str(tmp_path / "没有.pdf"), "archive_path": "",  # noqa: SLF001
                                "preview_kind": "pdf", "id": 3})
-    assert "不在了" in said
+    # 取件口径 2026-09-12：既没上云、本机也没有，就把这两件事都说清，并点名记录里写的是哪条路径
+    assert "还没上云" in said and "本机也找不到" in said and "没有.pdf" in said
 
     # Excel → 去编辑页（用户第 7 条：要能编辑 + AI 辅助）
     hops: list[tuple[str, object]] = []
@@ -589,7 +590,8 @@ def test_preview_file_dispatch(monkeypatch, tmp_path):
     Workbook().save(str(xlsx))
     said = page._preview_file({"src_path": str(xlsx), "archive_path": "",   # noqa: SLF001
                                "preview_kind": "excel", "id": 4})
-    assert "Excel 编辑页" in said and hops == [("excel", {"path": str(xlsx)})]
+    # file_id 要一起带过去：Excel 编辑页保存之后据它回传云端（2026-09-12）
+    assert "Excel 编辑页" in said and hops == [("excel", {"path": str(xlsx), "file_id": 4})]
 
     # Word → 文字预览
     from docx import Document
@@ -636,8 +638,8 @@ def test_export_order_uses_contract_price_tiers_when_there_is_no_material_list(m
 
 
 def test_preview_pulls_a_cloud_backed_file_when_the_local_copy_is_gone(monkeypatch, tmp_path):
-    """文件上云后，本机没了（换机器/清缓存）仍能预览：_preview_file 走 blobs.ensure_local
-    从 OSS 取回再打开（2026-09-06 与 f6 的 OSS 层接缝）。"""
+    """文件上云后，本机没了（换机器/清缓存）仍能预览：_preview_file 走 blobs.materialize
+    从 OSS 取回再打开（2026-09-06 与 f6 的 OSS 层接缝；2026-09-12 入口改名 materialize）。"""
     import bll.store.blobs as blobs_mod
 
     page, _ = _page(monkeypatch, tmp_path, name="oss_preview.db")
@@ -645,12 +647,12 @@ def test_preview_pulls_a_cloud_backed_file_when_the_local_copy_is_gone(monkeypat
     pulled = tmp_path / "取回的料单.xlsx"
     calls: list[dict] = []
 
-    def fake_ensure_local(conn, row):
+    def fake_materialize(conn, row, **kw):
         calls.append(row)
-        pulled.write_bytes(b"PK\x03\x04fake xlsx")     # best_path 只要文件存在即可
+        pulled.write_bytes(b"PK\x03\x04fake xlsx")     # 只要文件存在即可
         return str(pulled), "已从云端取回 取回的料单.xlsx。"
 
-    monkeypatch.setattr(blobs_mod, "ensure_local", fake_ensure_local)
+    monkeypatch.setattr(blobs_mod, "materialize", fake_materialize)
 
     jumps: list[tuple] = []
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
@@ -665,13 +667,17 @@ def test_preview_pulls_a_cloud_backed_file_when_the_local_copy_is_gone(monkeypat
 
 
 def test_preview_without_oss_key_still_says_the_file_is_gone(monkeypatch, tmp_path):
-    """没有 oss_key 的文件本机没了，照旧如实说「文件已经不在了」，不去碰云端。"""
-    import bll.store.blobs as blobs_mod
+    """没有 oss_key 的文件本机没了，如实说「还没上云、本机也找不到」，**不去碰云端**。
+
+    闸门放在 `oss.load_client` 上而不是取件入口上：取件入口（materialize）本来就该走一遍，
+    该验的是「它没有为了一份压根没上过云的文件去连 OSS」。
+    """
+    import bll.store.oss as oss_mod
 
     page, _ = _page(monkeypatch, tmp_path, name="no_oss.db")
-    monkeypatch.setattr(blobs_mod, "ensure_local",
+    monkeypatch.setattr(oss_mod, "load_client",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("不该碰云端")))
     row = {"id": 1, "src_path": str(tmp_path / "没了.pdf"), "archive_path": "",
            "oss_key": "", "preview_kind": "pdf", "order_id": None, "customer": ""}
     said = page._preview_file(row)                       # noqa: SLF001
-    assert "不在" in said or "没" in said
+    assert "还没上云" in said and "本机也找不到" in said

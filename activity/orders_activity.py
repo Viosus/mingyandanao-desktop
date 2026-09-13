@@ -284,7 +284,10 @@ class OrdersActivity(PageActivity):
             w.setAcceptDrops(True)
             w.installEventFilter(self)
         #: 本会话里用外部程序打开过的文件 id：下次刷新时检查有没有改过、改了就回传云端（第 3 条）
-        self._opened_file_ids: set[int] = set()
+        # 打开过的文件：id → **当时打开的那条路径**。记路径而不只是 id，是因为取件改成
+        # 云端为真之后，人改的那份多半在 `cache/blobs/<键>` 里，而 `archive_path` 指的是
+        # 导入时留的备份——两份不是同一个文件，只按 id 回查会去比错的那一份（2026-09-12）。
+        self._opened_file_ids: dict[int, str] = {}
 
     # ------------------------------------------------------------ 检索栏折叠
 
@@ -868,9 +871,9 @@ class OrdersActivity(PageActivity):
         from bll.store import blobs
 
         said: list[str] = []
-        for fid in list(self._opened_file_ids):
+        for fid, opened_at in list(self._opened_file_ids.items()):
             try:
-                changed, note = blobs.resync_if_changed(conn, fid)
+                changed, note = blobs.resync_if_changed(conn, fid, local_path=opened_at)
             except Exception as exc:  # noqa: BLE001 - 回传是旁路，任何异常都不拦刷新
                 import sys
 
@@ -1937,52 +1940,19 @@ class OrdersActivity(PageActivity):
         rows = sorted({i.row() for i in self._files_table.selectedIndexes()})
         return [f for f in (self._file_at(r) for r in rows) if f is not None]
 
-    def _fetch_from_cloud(self, ensure_local, row: dict) -> tuple[str, str]:
-        """本机没有的文件，用给定的 ensure_local(conn, row) 从云端取回。返回 (本地路径, 中文说明)；
-        取不到时路径为空串、说明已写进提示条。云端图纸走 erp_link.drawings，自己上云的走 store.blobs，
-        两者签名一致（2026-09-06 统一 OSS 后合并的公共前奏）。"""
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            said = f"打不开数据库：{exc}"
-            self._hint.setText(said)
-            return "", said
-        try:
-            local, said = ensure_local(conn, row)
-        finally:
-            conn.close()
-        if not local:
-            self._hint.setText(said)
-        return local, said
-
     def _preview_file(self, row: dict | None) -> str:
         """PDF / 图片在本窗口预览；Excel 去编辑页；Word 看文字；CAD 交给 CAD 通道；
-        其余用系统程序开。返回中文结果。"""
+        其余用系统程序开。返回中文结果。
+
+        取件一律交给 `best_path`（→ `blobs.materialize`），本页不再自己判「本机有没有、
+        该走哪条云端」。2026-09-12 去掉的那三段分支有个一直没人发现的顺序错误：
+        URL 行只要本机没实体就去若依那个公共读桶重拉一遍，**哪怕它早就补传进了
+        ERPF 私有桶**（`oss_key` 那一支写在 `elif` 里，永远轮不到 URL 行）。
+        """
         if row is None:
             return ""
         from bll.files_open import best_path, open_file, open_in_cad
 
-        src = str(row.get("src_path") or "")
-        archive = str(row.get("archive_path") or "")
-        is_url = src.lower().startswith(("http://", "https://"))
-        local_missing = not (archive and Path(archive).exists()) and not (
-            src and not is_url and Path(src).exists())
-        if is_url and local_missing:
-            # 综合管理系统同步来的云端图纸：先下载到数据盘归档再预览（2026-09-05）
-            from bll.erp_link.drawings import ensure_local as ensure_local_url
-            local, said = self._fetch_from_cloud(ensure_local_url, row)
-            if not local:
-                return said
-            row = dict(row, archive_path=local)
-        elif local_missing and str(row.get("oss_key") or "").strip():
-            # ERPF 自己上云的文件，本机没了（换机器 / 清过缓存）：从 OSS 私有桶取回再预览（2026-09-06）
-            from bll.store.blobs import ensure_local as ensure_local_oss
-            local, said = self._fetch_from_cloud(ensure_local_oss, row)
-            if not local:
-                return said
-            row = dict(row, archive_path=local)
         path, note = best_path(row)
         if not path:
             self._hint.setText(note or "文件已经不在了。")
@@ -2007,7 +1977,7 @@ class OrdersActivity(PageActivity):
             _ok, said = show_image_dialog(self, path, exec_=self._exec_dialogs)
         elif kind == "excel":
             # 用户第 7 条：Excel 要能编辑 + AI 辅助——编辑页已有这两样
-            self.go("excel", {"path": path})
+            self.go("excel", {"path": path, "file_id": row.get("id")})
             said = (f"已在 Excel 编辑页打开 {name}，可以直接改格子，或点「问 AI 改这份表」；"
                     "要用电脑上的 Excel / WPS 开，点那一页的「用电脑程序打开」。")
         elif kind == "docx":
@@ -2082,7 +2052,7 @@ class OrdersActivity(PageActivity):
         _ok, said = open_file(path)
         # 记下来：下次刷新 / 点「同步到云端」时检查本地有没有改过，改了就回传（用户第 3 条）
         if row.get("id") is not None:
-            self._opened_file_ids.add(int(row["id"]))
+            self._opened_file_ids[int(row["id"])] = path
         self._hint.setText(f"{note} {said}".strip() if note else said)
 
     def _reveal_file_row(self, row: dict | None) -> None:
@@ -2284,7 +2254,7 @@ class OrdersActivity(PageActivity):
         if not (0 <= i < len(self._rows)):
             return
         row = self._rows[i]
-        from bll.files_open import best_path, open_at_page
+        from bll.files_open import local_path_for, open_at_page
         from bll.store import db, links
 
         try:
@@ -2299,8 +2269,9 @@ class OrdersActivity(PageActivity):
         if not ref.ok:
             self._hint.setText(ref.why_not or "这张任务单没有关联到文件。")
             return
-        path, note = best_path({"src_path": ref.src_path,
-                                "archive_path": ref.archive_path})
+        # 按 file_id 取件，**别拿 src/archive 两列自己拼一个裸 dict**：
+        # 那样的行没有 id，`best_path` 回不了库，云端那份就永远看不见（2026-09-12）。
+        path, note = local_path_for(ref.file_id)
         if not path:
             self._hint.setText(note or "文件已经不在了。")
             return

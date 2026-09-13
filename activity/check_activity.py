@@ -12,9 +12,11 @@
 1. **没有「跑核对」按钮了**。框里文件一变就自动重跑（`_schedule_check`，隔一拍合并
    连续拖入，避免拖三份文件跑三遍）。`run_check()` 这个方法**留着**——补件导入之后
    要重跑库里那一单，AI 的 run_check 工具也走同一条路（`bll/check/from_db.py`）。
-2. **点框 = 选文件**：菜单第一项就是「从当前单的文件夹里选」（壳层 `order_context()`
-   给的那一单，本页不自己另存单号状态），另有「选别的订单文件夹」「从已链接的客户
-   文件夹里选」「在文件管理器里打开」。没锁定单号时如实说并指去接单页，**不猜**（铁律 3）。
+2. **点框 = 选文件**：菜单第一项是「从这一单的文件里选（含云端）」——按 `files` 表里的
+   记录挑，取件走 `blobs.materialize`，因此不受归档目录对不对得上影响；单号取壳层
+   `order_context()` 给的那一单，本页不自己另存单号状态。其余几条走目录：「从本机备份
+   文件夹里选」「选别的订单文件夹」「从已链接的客户文件夹里选」「在文件管理器里打开」。
+   没锁定单号时如实说并指去接单页，**不猜**（铁律 3）。
 3. **右上角「增加核对框」**：想三份四份一起对就加框，两两都会比。
 4. **图片与 CAD 先转文字再对**：DXF/DWG 走 `bll/drawings.open_any_drawing` 读图内
    文字与图号（确定性解析，零 AI）；文字版 PDF 读文字层。**扫描件与手绘照片没有可靠
@@ -381,7 +383,7 @@ class CheckActivity(PageActivity):
         act.setToolTip("按库里这一单名下的文件挑；只在云端的会先拉回本机再读"
                        if has_order else "还没锁定合同号——先到接单页锁定这一单")
         act.triggered.connect(lambda _=False: self._pick_from_order_files(box))
-        act = menu.addAction("从当前单的文件夹里选")
+        act = menu.addAction("从本机备份文件夹里选")
         act.setEnabled(has_order)
         act.setToolTip("打开这一单的归档文件夹（客户/项目/合同号 三层）挑文件"
                        if has_order else "还没锁定合同号——先到接单页锁定这一单")
@@ -450,7 +452,7 @@ class CheckActivity(PageActivity):
         oid = ctx.get("order_id")
         if oid is None:
             return []
-        from bll.store import db
+        from bll.store import blobs, db
         from bll.store.customer_overview import DOC_KIND_ZH
 
         try:
@@ -471,8 +473,13 @@ class CheckActivity(PageActivity):
             r["name"] = Path(raw.replace("\\", "/")).name or "（无文件名）"
             r["kind_zh"] = DOC_KIND_ZH.get(str(r.get("doc_kind") or ""),
                                            str(r.get("doc_kind") or "")) or "未分类"
-            r["local"] = bool(next((p for p in (r.get("archive_path"), r.get("src_path"))
-                                    if p and Path(str(p)).is_file()), None))
+            # 「在哪儿」分三种说法（2026-09-12 取件改成云端为真之后）：
+            # 本机缓存 = 已经取回来过、点了马上能用；本机备份 = 导入时留的那一份；
+            # 云端 = 要现取。**这只是给人看的标注**，真取件一律走 blobs.materialize。
+            r["cached"] = blobs.is_cached(r)
+            r["backup"] = bool(next((p for p in (r.get("archive_path"), r.get("src_path"))
+                                     if p and Path(str(p)).is_file()), None))
+            r["local"] = r["cached"] or r["backup"]
         return rows
 
     def _pick_from_order_files(self, box: CheckDropBox) -> str:
@@ -505,7 +512,14 @@ class CheckActivity(PageActivity):
         lst = QListWidget()
         lst.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         for r in rows:
-            where = "本机" if r["local"] else ("云端" if r.get("oss_key") else "找不到实体")
+            if r["cached"]:
+                where = "本机缓存"
+            elif r.get("oss_key"):
+                where = "云端"
+            elif r["backup"]:
+                where = "本机备份（还没上云）"
+            else:
+                where = "找不到实体"
             lst.addItem(f"{r['kind_zh']}　{r['name']}　（{where}）")
         lst.setCurrentRow(0)
         v.addWidget(lst)

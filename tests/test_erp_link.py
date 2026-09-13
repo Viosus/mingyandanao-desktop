@@ -229,7 +229,7 @@ def test_best_path_explains_cloud_files():
     from bll.files_open import best_path
 
     path, note = best_path({"src_path": f"{OSS}/a.dwg", "archive_path": ""})
-    assert path == "" and "云端" in note and "下载" in note
+    assert path == "" and "云端" in note and "取到本机" in note
 
 
 # ---------------------------------------------------------------- 跟进记录

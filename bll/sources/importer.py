@@ -51,6 +51,8 @@ class ImportResult:
     order_id: int | None = None
     parsed: bool = False
     archived_to: str = ""
+    #: 没上成云时的中文原因（上成了是空串）。**上云失败不拦入库，但必须说出来**
+    cloud_note: str = ""
 
 
 def _archive_root() -> Path:
@@ -159,6 +161,18 @@ def import_paths(
     head = f"已处理 {len(paths)} 份文件{who}"
     if failed:
         head += f"，其中 {failed} 份没成功"
+    # **没上成云的要点名说**（2026-09-12）：入库成功但只存在本机，是「换台机器就看不见」的
+    # 隐性失败——不说的话人以为一切正常（铁律 3）。同一个原因合并计数。
+    why_counts: dict[str, int] = {}
+    for r in results:
+        note = str(getattr(r, "cloud_note", "") or "")
+        if note:
+            why_counts[note] = why_counts.get(note, 0) + 1
+    if why_counts:
+        n = sum(why_counts.values())
+        head += (f"；其中 {n} 份还没上云（文件已入库，之后可在设置页补传）："
+                 + "；".join(f"{why}（{k} 份）" for why, k in
+                             sorted(why_counts.items(), key=lambda kv: -kv[1])))
     return results, head + "。" + " ".join(lines) + elsewhere_note(conn, results, order_id), parsed_any
 
 
@@ -323,7 +337,7 @@ def _register_only(conn, src: Path, fmt: str, doc_kind: str,
         parse_status="registered")
     _tag_file(conn, fid, doc_kind=doc_kind, source_id=source_id, src=src,
               customer=customer)
-    archived = _archive(conn, fid, src, _customer_of(conn, order_id) or customer,
+    archived, cloud_note = _archive(conn, fid, src, _customer_of(conn, order_id) or customer,
                         _order_no_of(conn, order_id), _project_of(conn, order_id))
     conn.commit()
 
@@ -335,7 +349,7 @@ def _register_only(conn, src: Path, fmt: str, doc_kind: str,
         why = "已登记档案（没有解析内容）。"
 
     return ImportResult(True, fid, f"{src.name}：{why}", fmt=fmt, doc_kind=doc_kind,
-                        order_id=order_id, parsed=False, archived_to=archived)
+                        order_id=order_id, parsed=False, archived_to=archived, cloud_note=cloud_note)
 
 
 def _import_customers(conn, src: Path, fmt: str, source_id) -> ImportResult:
@@ -345,9 +359,13 @@ def _import_customers(conn, src: Path, fmt: str, source_id) -> ImportResult:
     fid = stores.register_file(conn, src_path=src, kind="customer_xlsx", parse_status="parsed")
     _tag_file(conn, fid, doc_kind="customer_list", source_id=source_id, src=src)
     result = import_customer_workbook(conn, src)
+    # 客户清单也要上云（2026-09-12 补）：它不归档到某个客户目录，于是一直没走 `_archive`，
+    # 也就从来没上过云——别的机器和 AI 只能看见一条指向本机路径的记录。
+    cloud_note = _upload_to_cloud(conn, fid)
     conn.commit()
     return ImportResult(True, fid, f"{src.name}：{result['message']}", fmt=fmt,
-                        doc_kind="customer_list", order_id=None, parsed=True)
+                        doc_kind="customer_list", order_id=None, parsed=True,
+                        cloud_note=cloud_note)
 
 
 def contract_order_id(conn, src: Path, contract, order_id: int | None) -> tuple[int, str]:
@@ -410,7 +428,7 @@ def _import_contract(conn, src: Path, fmt: str, source_id, *, contract,
     # 读出来的原值留一份快照：contracts 表没有列的字段（提货方式、条款原文）靠它才不丢，
     # 「从文件读出来的信息」面板也读它（bll/readout.py 文件头）
     readout.save_readout(conn, fid, readout.contract_snapshot(contract, piece_lines=lines))
-    archived = _archive(conn, fid, src, contract.customer,
+    archived, cloud_note = _archive(conn, fid, src, contract.customer,
                         contract.contract_no or _order_no_of(conn, order_id),
                         contract.project_name)
     conn.commit()
@@ -421,7 +439,8 @@ def _import_contract(conn, src: Path, fmt: str, source_id, *, contract,
         f"{src.name}：已入库合同「{contract.contract_no or '未提供合同号'}」，"
         f"客户 {contract.customer or '未提供'}，价档 {len(contract.price_rows)} 行"
         f"{piece_note}。{no_no_note}",
-        fmt=fmt, doc_kind="contract", order_id=order_id, parsed=True, archived_to=archived)
+        fmt=fmt, doc_kind="contract", order_id=order_id, parsed=True, archived_to=archived,
+        cloud_note=cloud_note)
 
 
 def save_contract_pieces(conn, src: Path, fmt: str, order_id, file_id) -> int:
@@ -461,7 +480,7 @@ def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
     stores.save_material_list(conn, ml, order_id=order_id, file_id=fid)
     readout.save_readout(conn, fid, readout.material_snapshot(ml))
     n = sum(len(s.lines) for s in ml.sheets)
-    archived = _archive(conn, fid, src, _customer_of(conn, order_id) or customer,
+    archived, cloud_note = _archive(conn, fid, src, _customer_of(conn, order_id) or customer,
                         _order_no_of(conn, order_id), _project_of(conn, order_id))
     conn.commit()
 
@@ -474,7 +493,7 @@ def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
         f"{src.name}：已入库料单，{len(ml.sheets)} 张分表共 {n} 行，{price_note}。"
         f"{warn_note}",
         fmt=fmt, doc_kind="material_list", order_id=order_id, parsed=True,
-        archived_to=archived)
+        archived_to=archived, cloud_note=cloud_note)
 
 
 def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
@@ -508,7 +527,7 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
     file_order = order_id if order_id is not None else (next(iter(adopted)) if len(adopted) == 1 else None)
     if file_order is not None and order_id is None:
         conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (file_order, fid))
-    archived = _archive(conn, fid, src, _customer_of(conn, file_order) or customer,
+    archived, cloud_note = _archive(conn, fid, src, _customer_of(conn, file_order) or customer,
                         _order_no_of(conn, file_order), _project_of(conn, file_order))
     conn.commit()
 
@@ -522,7 +541,7 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
     return ImportResult(
         True, fid, f"{src.name}：已入库生产任务单 {len(sheets)} 张。{adopt_note}{remarks_note}",
         fmt=fmt, doc_kind="task_sheet", order_id=file_order, parsed=True,
-        archived_to=archived)
+        archived_to=archived, cloud_note=cloud_note)
 
 
 def _adopt_enabled() -> bool:
@@ -605,17 +624,23 @@ def _tag_file(conn, file_id: int, *, doc_kind: str, source_id, src: Path,
 
 
 def _archive(conn, file_id: int, src: Path, customer: str, order_no: str,
-             project: str = "") -> str:
-    """复制进归档目录并回填 archive_path，随后（尽力）上传到云端 OSS。
+             project: str = "") -> tuple[str, str]:
+    """上云，并（按配置）在本机留一份备份。返回 (本机备份路径, 没上成云的中文原因)。
 
-    上云失败**不拦流程**（同归档失败不拦的口径）：oss_key 留空，日后可重传。
+    **上云先做、且不受 `archive_on_import` 管**（2026-09-12 修）：原先这个函数开头
+    就是 `if not _archive_enabled(): return ""`，于是关掉「导入时复制一份到归档目录」
+    连带把上云也关掉了——而这两件事的定位早就分开了：云端是真值，归档只是本机备份。
+    关备份的人想省的是磁盘，不是想让文件从此只存在于他这台机器上。
+
+    上云失败**不拦流程**（同归档失败不拦的口径）：`oss_key` 留空，日后可重传；
+    但**原因要带回去**，由 `import_paths` 汇总时如实说（铁律 3）。
     """
+    cloud_note = _upload_to_cloud(conn, file_id)
     if not _archive_enabled():
-        return ""
+        return "", cloud_note
     path = archive_file(src, customer=customer, project=project, order_no=order_no)
     if path:
         conn.execute("UPDATE files SET archive_path = ? WHERE id = ?", (path, file_id))
-    _upload_to_cloud(conn, file_id)
     # 变更日志（2026-09-07）：导入记一笔，挂在所属单号下；写失败不抛
     try:
         from bll.store import changelog
@@ -626,20 +651,26 @@ def _archive(conn, file_id: int, src: Path, customer: str, order_no: str,
                          new=Path(src).name, note=f"归到「{customer or '未分类'}」", commit=False)
     except Exception:  # noqa: BLE001
         pass
-    return path
+    return path, cloud_note
 
 
-def _upload_to_cloud(conn, file_id: int) -> None:
-    """把这份文件传到 OSS（2026-09-06 所有文件上云）。失败只记日志，绝不抛、不拦入库。"""
+def _upload_to_cloud(conn, file_id: int) -> str:
+    """把这份文件传到 OSS（2026-09-06 所有文件上云）。
+
+    返回**没上成的中文原因**（上成了返回空串）。失败绝不抛、不拦入库，
+    但也绝不闷声——2026-09-12 起原因会跟着导入汇总说给人听。
+    """
     try:
         from bll.store import blobs
 
-        blobs.upload_file(conn, file_id)
+        ok, said = blobs.upload_file(conn, file_id)
+        return "" if ok else said
     except Exception as exc:  # noqa: BLE001 - 上云是锦上添花，任何异常都不该拦住入库
         import sys
 
         print(f"[import] 文件 {file_id} 上云失败（已入库，可重传）: {exc!r}",
               file=sys.stderr, flush=True)
+        return "上云时出错了（详见日志），文件已入库，之后可以在设置页补传"
 
 
 def _link_customer(conn, customer: str) -> None:

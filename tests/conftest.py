@@ -54,6 +54,32 @@ def _isolate_real_database(tmp_path_factory, monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _isolate_blob_cache(tmp_path_factory, monkeypatch):
+    """取件缓存落临时目录，绝不写进开发机的 `<data_root>/cache/blobs/`。
+
+    2026-09-12 当场又抓到一次，是同一类伤害的第三回：读取口径改成「云端为真、本机是缓存」之后，
+    `blobs.materialize` 会把取回的字节落进 `<data_root>/cache/blobs/<桶名>/<对象键>`，
+    而 `cache_root()` 走的是真实 `data_root()`——于是 `test_oss_blobs.py` 跑一遍，
+    开发机数据盘上就多出一个 `erpf-private-test` 桶目录。更阴的是**它会让下一次跑变绿得不对**：
+    缓存按内容寻址，键在每次跑里都一样，第二遍就直接命中上一遍留下的缓存、
+    根本不走下载那条路，「已从云端取回」那句断言便扑空了（实测就是这么红的）。
+
+    要验证真实缓存位置的测试自己 monkeypatch `bll.config.data_root` 回去即可
+    ——这里换掉的是 `blobs.cache_root`，**桶名分目录照旧生效**，隔离不掩盖那条口径。
+    """
+    import bll.store.blobs as blobs_mod
+
+    sandbox = tmp_path_factory.mktemp("blob_cache")
+
+    def _fake_root(cfg=None):
+        bucket = blobs_mod._safe_seg(getattr(cfg, "bucket", "")) or "_unconfigured"
+        return Path(sandbox) / bucket
+
+    monkeypatch.setattr(blobs_mod, "cache_root", _fake_root)
+    yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _close_qt_windows_before_exit():
     """跑完把 Qt 的窗口收干净再让解释器退出。

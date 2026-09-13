@@ -324,7 +324,14 @@ def add_message(conn: sqlite3.Connection, *, customer: str, sender: str, content
                 sent_at: str, message_type: str = "text", attachment_path: str = "",
                 customer_id: int | None = None, order_id: int | None = None,
                 source: str = "manual") -> int:
-    """手工记一条（非导入通道；无 source_ref，不参与去重）。"""
+    """手工记一条（非导入通道；无 source_ref，不参与去重）。
+
+    **聊天附件本期没有上云（2026-09-12 拍板，写在这里免得以为已经做了）**：
+    `attachment_path` 是一条本机路径，不是 `files` 表里的一行，因此走不到
+    `blobs.upload_file`——后果是这些截图/语音只在这台机器上有，换台机器打不开、AI 也读不到。
+    要做的话得给 `chat_messages` 加列（存 file_id 或 oss_key），而共库上 `erpf_app`
+    **没有 ALTER 权限**，必须先请管理员执行 DDL，所以不在这一轮里。
+    """
     customer = (customer or "").strip()
     if not customer:
         raise ValueError("客户名不能为空")

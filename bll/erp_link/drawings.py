@@ -50,15 +50,33 @@ def host_allowed(url: str) -> bool:
 
 def register_url_files(conn: sqlite3.Connection, order_id: int | None, customer: str,
                        urls: list[str]) -> int:
-    """把若干云端图纸登记进 files（幂等）。返回本次新登记的份数。"""
+    """把若干云端图纸登记进 files（幂等），并顺手把本体接进 ERPF 私有桶。返回本次新登记的份数。
+
+    **登记完要上云**（2026-09-12 补）：在此之前这条路只写下一条 URL，文件本体一直留在
+    综合管理系统那个公共读桶上——ERPF 库里那 8 份图纸就是这么来的，「RDS 里只有个链接」
+    说的正是它们。`blobs.upload_file` 会按 `config/oss.yaml` 的 `fetch_hosts` 白名单
+    去取件再传进私有桶；主机不在名单里、或取不到，都只记日志不拦登记（登记本身是有效的）。
+    """
+    from bll.store import blobs
     from bll.store.stores import register_url_file
 
     new = 0
     for url in urls:
         before = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
-        register_url_file(conn, url, order_id=order_id, customer=customer)
+        fid = register_url_file(conn, url, order_id=order_id, customer=customer)
         after = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
         new += int(after > before)
+        try:
+            ok, said = blobs.upload_file(conn, int(fid))
+            if not ok:
+                import sys
+
+                print(f"[drawings] 图纸 {fid} 没进私有桶（已登记，可补传）：{said}",
+                      file=sys.stderr, flush=True)
+        except Exception as exc:  # noqa: BLE001 - 上云是旁路，绝不拦住登记
+            import sys
+
+            print(f"[drawings] 上云失败 {url}: {exc!r}", file=sys.stderr, flush=True)
     return new
 
 

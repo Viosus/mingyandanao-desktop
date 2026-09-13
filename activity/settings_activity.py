@@ -604,6 +604,26 @@ class SettingsActivity(PageActivity):
         self._provision_hint.setWordWrap(True)
         grid.addWidget(self._provision_hint, 92, 0, 1, 2)
 
+        # 本机缓存（2026-09-12「去本地化」）：云端是真值，本机这份只是取回来的副本，随时可清。
+        # **只删 cache/blobs，绝不碰 archive/**——那是导入时留的本机备份，清掉就真没了。
+        grid.addWidget(_label("本机缓存"), 95, 0)
+        cache_row = QWidget()
+        cl = QHBoxLayout(cache_row)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(6)
+        self._cache_state = QLabel("")
+        self._cache_state.setProperty("class", "infoText")
+        self._cache_state.setWordWrap(True)
+        self._cache_state.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        cl.addWidget(self._cache_state, stretch=1)
+        clear_btn = QPushButton("清理缓存")
+        set_btn_role(clear_btn, "ghost")
+        clear_btn.setToolTip("只删从云端取回来的副本（cache 目录），不动订单文件夹里的本机备份；"
+                             "下次打开文件会重新取一次")
+        clear_btn.clicked.connect(self._do_clear_cache)
+        cl.addWidget(clear_btn)
+        grid.addWidget(cache_row, 95, 1)
+
         # 共库后的一键同步（2026-09-05）：只读若依的表，写本库镜像；接单页不自动拉（公网慢）
         grid.addWidget(_label("综合管理系统"), 93, 0)
         sync_row = QWidget()
@@ -684,6 +704,86 @@ class SettingsActivity(PageActivity):
         if any_ok:
             self._refresh_model()
 
+    def _pending_note(self) -> str:
+        """「库里还有 N 份没上云」。这是「去本地化」做完没做完的唯一一个可核对的数字。
+
+        读不了库就返回空串——设置页不能因为库连不上就画不出来（同 db_status 的口径）。
+        """
+        from bll.store import blobs, db
+
+        try:
+            conn = db.connect()
+        except OSError:
+            return ""
+        try:
+            n = blobs.pending_count(conn)
+        except Exception:  # noqa: BLE001 - 数不出来就不说，别把页面拖黄
+            return ""
+        finally:
+            conn.close()
+        if not n:
+            return "　库里的文件全都在云端了。"
+        return f"　库里还有 {n} 份没上云（开机与每半小时会自动补传一轮）。"
+
+    def _cache_usage(self) -> tuple[str, int, int]:
+        """本机缓存 (目录, 份数, 占用字节)。目录不在就是 0 份。"""
+        from bll.store import blobs
+
+        try:
+            root = blobs.cache_root()
+        except Exception:  # noqa: BLE001 - 配置坏了就当没有缓存
+            return "", 0, 0
+        n = total = 0
+        if root.is_dir():
+            for f in root.rglob("*"):
+                try:
+                    if f.is_file():
+                        n += 1
+                        total += f.stat().st_size
+                except OSError:
+                    continue
+        return str(root), n, total
+
+    def _refresh_cache_state(self) -> None:
+        root, n, total = self._cache_usage()
+        if not root:
+            self._cache_state.setText("云存储还没配好，本机还没有缓存目录。")
+            return
+        if not n:
+            self._cache_state.setText(f"还没有缓存文件。目录：{root}")
+            return
+        self._cache_state.setText(
+            f"{n} 份、共 {total / 1024 / 1024:.1f} MB。目录：{root}"
+            "　（这些是从云端取回来的副本，清掉不影响云端，下次打开会重新取）")
+
+    def _do_clear_cache(self) -> str:
+        """清掉 `cache/blobs` 下的全部文件。**绝不碰 `archive/`**（那是本机备份，清了就真没了）。"""
+        import shutil
+
+        root, n, _total = self._cache_usage()
+        if not root or not n:
+            said = "本机没有缓存文件，没什么可清的。"
+            self._cache_state.setText(said)
+            return said
+        from pathlib import Path as _P
+
+        failed = 0
+        for child in _P(root).iterdir():
+            try:
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+            except OSError:
+                failed += 1
+        self._refresh_cache_state()
+        if failed:
+            said = f"清了缓存，有 {failed} 项没删掉（多半正被别的程序占着），可以关掉那些文件再清一次。"
+        else:
+            said = f"已清掉 {n} 份缓存。"
+        self._cache_state.setText(self._cache_state.text() + "　" + said)
+        return said
+
     def _refresh_model(self) -> None:
         from bll.config import load_llm_config
 
@@ -702,6 +802,8 @@ class SettingsActivity(PageActivity):
             oss_status = oss_status_text()
         except Exception:  # noqa: BLE001
             oss_status = "云存储配置读取失败，请检查 oss.yaml"
+        oss_status += self._pending_note()
+        self._refresh_cache_state()
         _fill_grid(self._model_grid, [
             ("运行模式", "演示模式（mock：不联网、不出真实数据）"
                         if cfg.get("mock") else "联网调用真实模型"),

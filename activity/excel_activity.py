@@ -78,6 +78,8 @@ class ExcelActivity(PageActivity):
 
     def _build(self) -> None:
         self._path = ""
+        #: 当前这份表在 files 表里的 id（从接单页跳过来时带上）。保存后据它回传云端。
+        self._file_id: int | None = None
         self._editable = False
         #: 未保存的改动 {(行, 列): 新值}（行列从 1 起）
         self._dirty: dict[tuple[int, int], object] = {}
@@ -168,9 +170,15 @@ class ExcelActivity(PageActivity):
         if path:
             self.open_path(path)
 
-    def open_path(self, path: str) -> None:
+    def open_path(self, path: str, file_id: int | None = None) -> None:
+        """打开一份表。`file_id` 是它在 files 表里的 id（接单页跳过来时带上）。
+
+        带了 id，保存之后才回传得了云端——2026-09-12 之前这里是最大的一处断链：
+        人在这一页改完保存，改动只落在本机那份上，别的机器和 AI 看到的还是旧内容。
+        """
         if not self._confirm_discard():
             return
+        self._file_id = int(file_id) if file_id is not None else None
         from bll.excel.session import inspect_book
 
         info, said = inspect_book(path)
@@ -327,8 +335,35 @@ class ExcelActivity(PageActivity):
             total_ok += len(batch)
         self._dirty = {}
         self._sync_save_btn()
-        self._hint.setText(f"已保存 {total_ok} 处改动。原件改动前的备份在同目录的"
-                           " .bak 文件里。")
+        said = (f"已保存 {total_ok} 处改动。原件改动前的备份在同目录的 .bak 文件里。"
+                + self._resync_to_cloud())
+        self._hint.setText(said)
+
+    def _resync_to_cloud(self) -> str:
+        """保存之后把新内容回传云端。返回补在提示后面的一句话（没有 id 就返回空串）。
+
+        **回传的是「刚才编辑的那条路径」**，不是库里的 `archive_path`——取件改成云端为真
+        之后，这一页打开的多半是 `cache/blobs/<键>` 里那份缓存，两者不是同一个文件。
+        回传失败只是多一句话，绝不把「已保存」说成失败：文件确实已经存到磁盘上了（铁律 3）。
+        """
+        if self._file_id is None:
+            return ""
+        from bll.store import blobs, db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            return f"　没能回传云端：{exc}"
+        try:
+            changed, note = blobs.resync_if_changed(conn, self._file_id, local_path=self._path)
+        except Exception as exc:  # noqa: BLE001 - 回传是旁路，不拦保存
+            import sys
+
+            print(f"[excel] 回传失败 {self._file_id}: {exc!r}", file=sys.stderr, flush=True)
+            return "　没能回传云端（详见日志），可以到「文件」页签点「同步到云端」重试。"
+        finally:
+            conn.close()
+        return f"　{note}" if changed else f"　没有回传云端：{note}"
 
     def _confirm_discard(self) -> bool:
         """有未保存改动时问一声，不静默丢。"""
@@ -356,7 +391,8 @@ class ExcelActivity(PageActivity):
     def apply_params(self, params: dict) -> str:
         path = str(params.get("path") or "").strip()
         if path:
-            self.open_path(path)
+            fid = params.get("file_id")
+            self.open_path(path, int(fid) if fid is not None else None)
             return self._hint.text() or f"已尝试打开 {path}。"
         if self._path:
             return f"已打开 Excel 编辑页，当前文件:{Path(self._path).name}。"

@@ -216,14 +216,15 @@ class RowMenu(QObject):
                 act.setToolTip(why or "这一条找不到对应的文件")
 
         # 图纸才有「用 CAD 打开」（用户反馈第 12 条）
+        # **只看记录里那个文件名的后缀，不取件**：菜单是点右键那一刻现搭的，
+        # 为了决定要不要摆一个菜单项而去云端下一份文件，人会以为程序卡死了（2026-09-12）。
         if ok and ref is not None:
             from pathlib import Path
 
-            from bll.files_open import CAD_SUFFIXES, best_path
+            from bll.files_open import CAD_SUFFIXES
 
-            path, _note = best_path({"src_path": ref.src_path,
-                                     "archive_path": ref.archive_path})
-            if path and Path(path).suffix.lower() in CAD_SUFFIXES:
+            named = str(ref.archive_path or ref.src_path or "")
+            if named and Path(named).suffix.lower() in CAD_SUFFIXES:
                 menu.addAction("用 CAD 打开", lambda: self._open(ref, "cad"))
 
     # ---------------------------------------------------------------- 动作
@@ -239,13 +240,13 @@ class RowMenu(QObject):
         self._say(said)
 
     def _open(self, ref, how: str) -> None:
-        from bll.files_open import best_path, open_file, open_in_cad, reveal_in_explorer
+        from bll.files_open import local_path_for, open_file, open_in_cad, reveal_in_explorer
 
         if ref is None:
             self._say("这一条没有关联到任何文件。")
             return
-        path, note = best_path({"src_path": ref.src_path,
-                                "archive_path": ref.archive_path})
+        # 按 file_id 取件：拼 src/archive 两列的裸 dict 回不了库，云端那份看不见（2026-09-12）
+        path, note = local_path_for(ref.file_id)
         if not path:
             self._say(note or "文件已经不在了。")
             return

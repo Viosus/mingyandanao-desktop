@@ -235,8 +235,13 @@ def test_url_file_without_local_copy_is_not_uploaded():
                         (int(cur.lastrowid),)).fetchone()["oss_key"] == ""
 
 
-def test_ensure_local_downloads_back_from_cloud(tmp_path, monkeypatch):
-    """本机文件被删了、云端有备份：能取回来并回填 archive_path。"""
+def test_ensure_local_downloads_back_from_cloud(tmp_path):
+    """本机文件被删了、云端有备份：能取回来，**落缓存、不回填 archive_path**。
+
+    2026-09-12 改口径（用户「绝对不能把读取本地文件变成主要读取方法」）：取回来的那份是
+    `<data_root>/cache/blobs/<桶>/<对象键>` 下的缓存，不是归档。原先回写 `archive_path`
+    正是「云端文件被打开一次就变成本地文件、第二次起再不走云端」的那个机制。
+    """
     src = tmp_path / "被删的料单.xls"
     src.write_bytes(b"cloud-copy")
     conn = _db()
@@ -246,15 +251,15 @@ def test_ensure_local_downloads_back_from_cloud(tmp_path, monkeypatch):
     blobs.upload_file(conn, fid, client=cli)
     src.unlink()                                    # 本机没了
 
-    archive_root = tmp_path / "archive"
-    monkeypatch.setattr("bll.sources.importer._archive_root", lambda: archive_root)
-
     row = dict(conn.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone())
+    before = row["archive_path"]
     got = _client(lambda r: httpx.Response(200, content=b"cloud-copy"))
     path, said = blobs.ensure_local(conn, row, client=got)
     assert path and Path(path).read_bytes() == b"cloud-copy"
     assert "已从云端取回" in said
-    assert conn.execute("SELECT archive_path FROM files WHERE id=?", (fid,)).fetchone()["archive_path"] == path
+    assert Path(path) == blobs.cache_path_for(got.cfg, row["oss_key"])
+    after = conn.execute("SELECT archive_path FROM files WHERE id=?", (fid,)).fetchone()["archive_path"]
+    assert after == before                          # 取件是只读的，一个字都没往库里写
 
 
 def test_preview_url_needs_upload_first(tmp_path):

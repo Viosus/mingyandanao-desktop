@@ -149,7 +149,7 @@ def test_clicking_a_box_offers_where_to_pick_files_from(monkeypatch, tmp_path) -
     # 它认的是 files 表而不是某个目录，只在云端的文件也拉得回来（真库 79 份里 78 份
     # 本机根本没有实体）。原先那几条本地路径照旧留着。
     assert texts[0] == "从这一单的文件里选（含云端）"
-    assert "从当前单的文件夹里选" in texts
+    assert "从本机备份文件夹里选" in texts
     assert "选择一个订单文件夹…" in texts
     assert "在文件管理器里打开当前单文件夹" in texts
     assert "清空这个框" in texts
@@ -162,7 +162,7 @@ def test_without_a_locked_order_the_current_folder_item_is_disabled(
     menu = page.show_box_menu(page._boxes[0])                 # noqa: SLF001
     # 前两条都要按「有没有锁定单」置灰：都得知道是哪一单才动得了
     for act in menu.actions()[:2]:
-        assert act.text() in ("从这一单的文件里选（含云端）", "从当前单的文件夹里选")
+        assert act.text() in ("从这一单的文件里选（含云端）", "从本机备份文件夹里选")
         assert not act.isEnabled(), act.text()
         assert "接单页" in act.toolTip()
 
