@@ -294,7 +294,7 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
     cred = service.read_credential(cfg)
     session = str(cred.get("session_token") or "")
     if not session:
-        return False, ["这台机器还没有登录过公司账号。请到设置页「账号」登录。"]
+        return False, ["这台机器还没有登录过公司账号。请到设置页「账号与权限」登录。"]
 
     from bll.auth.auth_provision import validate_auth_yaml
     from bll.auth.db_provision import validate_db_yaml
@@ -311,7 +311,7 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
             for what, remote, target in _BUNDLE:
                 fr = client.get(base + remote, headers={"X-Token": session})
                 if fr.status_code in (401, 403):
-                    return False, ["登录已经过期了。请到设置页「账号」重新登录。"]
+                    return False, ["登录已经过期了。请到设置页「账号与权限」重新登录。"]
                 # **auth.yaml 取不到 / 验不过就停**，与 login_and_provision 同一条口径（复核 2026-09-13
                 # 审出原先这里只 continue）：拒了 auth.yaml 还把 db/oss/llm 换掉，结果正是这轮要防的
                 # 「人属 A 公司、库和桶属 B 公司」。

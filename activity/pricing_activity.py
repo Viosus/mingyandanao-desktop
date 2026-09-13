@@ -262,7 +262,7 @@ class PricingActivity(PageActivity):
             who = current_identity()
             if not who.authenticated:
                 return ("未登录：单价与金额不可见，报价内容不予显示。"
-                        + (f"{who.why_not}" if who.why_not else "到设置页「账号」登录。"))
+                        + (f"{who.why_not}" if who.why_not else "到设置页「账号与权限」登录。"))
         except Exception:  # noqa: BLE001 - 判不出来就按等级不够说
             pass
         return "当前账号没有查看价格的权限，报价内容不予显示。需要看价请联系管理员提升权限。"

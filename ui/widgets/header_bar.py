@@ -76,11 +76,11 @@ class HeaderBar(QFrame):
             self.set_identity("")
             return
         if who.authenticated:
-            self.set_identity(who.label, "到设置页「账号」可以查看权限与重新登录")
+            self.set_identity(who.label, "到设置页「账号与权限」可以查看权限与重新登录")
             return
-        # why_not 自己就带「到设置页「账号」…」那句，别再说一遍
+        # why_not 自己就带「到设置页「账号与权限」…」那句，别再说一遍
         self.set_identity("未登录：单价与金额不可见",
-                          (who.why_not or "到设置页「账号」登录。") + "　变更记录会记成本机用户。")
+                          (who.why_not or "到设置页「账号与权限」登录。") + "　变更记录会记成本机用户。")
 
     def _tick(self) -> None:
         self._clock.setText(clock.now().strftime("%Y/%m/%d %H:%M:%S"))

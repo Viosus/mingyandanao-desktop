@@ -517,7 +517,7 @@ class SettingsActivity(PageActivity):
             import sys
 
             print(f"[settings] 账号配置读取失败: {exc!r}", file=sys.stderr, flush=True)
-            return [("状态", "账号配置读不出来，按未登录处理。请到「账号」重新登录一次；若反复出现请联系管理员。")]
+            return [("状态", "账号配置读不出来，按未登录处理。请到「账号与权限」重新登录一次；若反复出现请联系管理员。")]
 
         mode = {
             "standalone": "单机模式（未启用账号，全功能可用）",

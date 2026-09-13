@@ -317,7 +317,7 @@ def connect_mysql(cfg: dict, *, tables: Sequence[str],
             # 口令 / 授权被拒：**不是网络问题**，多半是管理员换过口令了（上线日收权靠的就是这一步，
             # 见 docs/账号系统上线_管理员落地.md 第 5 节）。这时说「检查网络」会把人往岔路上引。
             raise DbUnavailable("公司数据库拒绝了这台机器的口令——多半是管理员换过口令了。"
-                                "到设置页「账号」重新登录一次，会取回新的连接配置。") from exc
+                                "到设置页「账号与权限」重新登录一次，会取回新的连接配置。") from exc
         raise DbUnavailable(f"连不上公司数据库（主机 {host}），请检查网络后点「刷新」重试。") from exc
 
     conn = MySqlConn(raw, prefix=prefix, tables=tables, host=host, database=database)

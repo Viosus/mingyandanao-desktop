@@ -223,7 +223,7 @@ class Identity:
 
 
 _ANONYMOUS = Identity(username="", membership="basic", via="cache",
-                      why_not="还没登录公司账号。到设置页「账号」登录。")
+                      why_not="还没登录公司账号。到设置页「账号与权限」登录。")
 
 
 def _anonymous(why: str) -> Identity:
@@ -314,7 +314,7 @@ def current_identity(cfg: dict | None = None) -> Identity:
     broken = str(conf.get(BROKEN_KEY) or "").strip()
     if broken:
         # 下发过、但那份配置现在读不出：**不许退回单机 admin**，按未登录处理并把原因说出来
-        return _anonymous(f"{broken}。到设置页「账号」重新登录一次，会重新取回一份好的。")
+        return _anonymous(f"{broken}。到设置页「账号与权限」重新登录一次，会重新取回一份好的。")
     if not _is_enabled(conf):
         return Identity(
             username=STANDALONE_USERNAME,
@@ -330,7 +330,7 @@ def current_identity(cfg: dict | None = None) -> Identity:
     claims = verify_gls1(str(conf.get("cloud_secret") or ""), token)
     if claims is None:
         _LOG.info("本地凭证验签不通过或已过期，按未登录处理")
-        return _anonymous("登录已过期，或本机的验签密钥与账号对不上。请到设置页「账号」重新登录。")
+        return _anonymous("登录已过期，或本机的验签密钥与账号对不上。请到设置页「账号与权限」重新登录。")
 
     # **公司必须对得上**（2026-09-12 补）。在此之前 `server_id` 解出来就扔了，全仓无人读：
     # 于是判据只剩「用本机这把 cloud_secret 验得过」，而一份 auth.yaml 一旦被复制到另一家
@@ -343,11 +343,11 @@ def current_identity(cfg: dict | None = None) -> Identity:
     if want_sid and want_sid != got_sid:
         _LOG.warning("令牌里的公司(%s)与本机配置(%s)对不上，按未登录处理", got_sid, want_sid)
         return _anonymous("这台机器配的是另一家公司的账号服务，你的账号不属于这家。"
-                          "请联系管理员核对，或到设置页「账号」重新登录取回本公司的配置。")
+                          "请联系管理员核对，或到设置页「账号与权限」重新登录取回本公司的配置。")
 
     if not _cache_still_valid(str(cred.get("saved_at") or ""), conf.get("cache_ttl_s"), datetime.now()):
         _LOG.info("本地凭证超出离线沿用时长（cache_ttl_s），需要重新登录")
-        return _anonymous("离线太久了，需要回连一次公司账号服务。请到设置页「账号」重新登录。")
+        return _anonymous("离线太久了，需要回连一次公司账号服务。请到设置页「账号与权限」重新登录。")
 
     # 等级取签过名的令牌，不取凭证文件里的自述字段（文件用户可改）
     return Identity(
