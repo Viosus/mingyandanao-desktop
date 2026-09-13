@@ -93,6 +93,17 @@ def _load_yaml(stem: str) -> dict:
 #: 只认安装目录那一份的段（**绝不接受下发覆盖**）
 _LOCAL_ONLY_KEYS = ("maintenance", "credential_path")
 
+#: 数据盘那份账号配置**存在但读不出**时打在配置上的记号（值 = 中文原因）。
+#: 带这个记号的配置一律按「已启用鉴权、当前未登录」处理，见 current_identity。
+BROKEN_KEY = "_broken"
+
+
+def _broken(base: dict, why: str) -> dict:
+    out = dict(base)
+    out["enabled"] = True           # 这台机器被下发过 = 本该必须登录；判据坏了不等于可以免登录
+    out[BROKEN_KEY] = why
+    return out
+
 
 def load_auth_config() -> dict:
     """读账号配置：**安装目录那份为底，下发到数据盘的那份浅覆盖在上面**（2026-09-12）。
@@ -105,21 +116,37 @@ def load_auth_config() -> dict:
     **`maintenance` 与 `credential_path` 只取安装目录那份**：前者是维护口令哈希
     （下发能覆盖它 = 服务器能替换本机的维护口令），后者决定凭证落在哪（下发能改它 =
     服务器能指挥客户端往任意路径写文件）。两条都是「服务器不该有的权」。
+
+    **「文件不存在」与「文件存在但读不出」是两回事（2026-09-13 erpf-49 审出，high）**：
+    安装目录那份只是模板（`enabled: false`、密钥占位），`enabled: true` / `cloud_secret` /
+    `server_id` 从 09-12 起**只存在于下发的那一份**。原先这里读不出就静默退回模板 → 单机模式 →
+    `STANDALONE_MEMBERSHIP = "admin"`——一台本该必须登录、按等级分权的现场机，因为记事本按 GBK
+    另存了一次、缩进敲错一格、磁盘截断、0 字节，就**静默变成全功能管理员**，而 db.yaml / oss.yaml
+    仍指着这家公司的真库真桶。`auth_provision` 为了防服务器下发 `enabled: false` 整份拒收，
+    本机一份读不出的文件却走到逐字相同的终点——防住了服务器没防住磁盘。
+    现在：不存在 = 从没下发过 = 正当单机，维持原状；存在但读不出 / 不是 dict / 没有 `enabled` 键
+    = 判据坏了 → 打 `BROKEN_KEY` 记号，`current_identity` 按**已启用、未登录**处理并说清原因，
+    人重新登录一次就会把它覆盖成好的。
     """
     base = _load_yaml("auth")
     try:
         from bll.config import user_config_dir
 
         path = user_config_dir() / "auth.yaml"
-        if not path.is_file():
-            return base
+    except Exception as exc:  # noqa: BLE001 - 连数据盘在哪都算不出来：按从没下发过处理
+        _LOG.warning("算不出数据盘配置目录，用安装目录那份：%s", exc)
+        return base
+    if not path.is_file():
+        return base                     # 从没下发过，正当单机
+    try:
         with open(path, encoding="utf-8") as f:
-            sent = yaml.safe_load(f) or {}
-    except Exception as exc:  # noqa: BLE001 - 取不到/坏文件就用安装目录那份，不拦启动
-        _LOG.warning("数据盘上的 auth.yaml 读不了，用安装目录那份：%s", exc)
-        return base
-    if not isinstance(sent, dict):
-        return base
+            sent = yaml.safe_load(f)
+    except Exception as exc:  # noqa: BLE001 - 读不出 / 解析不出，都是「判据坏了」
+        _LOG.error("数据盘上的账号配置读不出来，按未登录处理：%s（%s）", path, exc)
+        return _broken(base, "这台机器数据盘上的账号配置读不出来（文件可能被别的程序改坏了）")
+    if not isinstance(sent, dict) or "enabled" not in sent:
+        _LOG.error("数据盘上的账号配置不完整（不是配置、或没有 enabled），按未登录处理：%s", path)
+        return _broken(base, "这台机器数据盘上的账号配置不完整")
     merged = dict(base)
     merged.update({k: v for k, v in sent.items() if k not in _LOCAL_ONLY_KEYS})
     return merged
@@ -258,6 +285,10 @@ def _cache_still_valid(saved_at: str, cache_ttl_s: object, now: datetime) -> boo
 def current_identity(cfg: dict | None = None) -> Identity:
     """判定当前身份。完整口径见文件头「权限判定口径」。"""
     conf = _cfg(cfg)
+    broken = str(conf.get(BROKEN_KEY) or "").strip()
+    if broken:
+        # 下发过、但那份配置现在读不出：**不许退回单机 admin**，按未登录处理并把原因说出来
+        return _anonymous(f"{broken}。到设置页「账号」重新登录一次，会重新取回一份好的。")
     if not _is_enabled(conf):
         return Identity(
             username=STANDALONE_USERNAME,

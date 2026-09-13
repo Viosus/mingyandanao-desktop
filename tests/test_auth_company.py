@@ -104,18 +104,58 @@ def test_data_root_auth_yaml_overlays_but_cannot_touch_local_only_keys(tmp_path,
     assert merged["credential_path"] == "C:/local/cred.json", "凭证路径被下发改走了"
 
 
-def test_a_broken_data_root_auth_yaml_falls_back_to_the_installed_one(tmp_path, monkeypatch):
+def _installed_and_sent(tmp_path, monkeypatch):
     import bll.config as config
 
     installed = tmp_path / "installed"
     installed.mkdir()
-    (installed / "auth.yaml").write_text("enabled: false\n", encoding="utf-8")
+    (installed / "auth.yaml").write_text("enabled: false\ncloud_secret: TODO(plant)\n", encoding="utf-8")
     sent = tmp_path / "data" / "config"
     sent.mkdir(parents=True)
-    (sent / "auth.yaml").write_text(": : : not yaml", encoding="utf-8")
     monkeypatch.setattr(service, "_CONFIG_DIR", installed)
     monkeypatch.setattr(config, "user_config_dir", lambda: sent)
-    assert service.load_auth_config() == {"enabled": False}
+    return sent
+
+
+def test_no_data_root_auth_yaml_means_never_provisioned_so_standalone_is_fine(tmp_path, monkeypatch):
+    """从没下发过 = 正当单机，维持原状。"""
+    _installed_and_sent(tmp_path, monkeypatch)
+    conf = service.load_auth_config()
+    assert conf.get("enabled") is False and service.BROKEN_KEY not in conf
+    assert service.current_identity(conf).via == "standalone"
+
+
+@pytest.mark.parametrize("bad", [
+    b": : : not yaml",                                              # 缩进 / 语法敲坏
+    b"",                                                            # 0 字节（磁盘截断、备份软件占用）
+    "enabled: true\n# 中文注释\n".encode("gbk")[:-3] + b"\xff",     # 记事本 GBK 另存 + 截断
+    b"- 1\n- 2\n",                                                  # 不是 dict
+    b"cloud_secret: x\nserver_id: jxqc\n",                          # 是 dict 但没有 enabled 键
+])
+def test_a_broken_data_root_auth_yaml_never_falls_back_to_standalone_admin(tmp_path, monkeypatch, bad):
+    """**下发过但读不出 = 判据坏了，按未登录处理，绝不退回单机 admin**（2026-09-13 erpf-49 审出，high）。
+
+    原先读不出就静默退回安装目录那份模板（`enabled: false`）→ 单机模式 → 全员 admin：
+    记事本按 GBK 另存一次、缩进敲错一格、0 字节，一台本该必须登录的现场机就静默变成全功能管理员，
+    而 db.yaml / oss.yaml 仍指着这家公司的真库真桶。`auth_provision` 为了防服务器下发
+    `enabled: false` 整份拒收，本机一份读坏的文件却走到逐字相同的终点。
+    """
+    sent = _installed_and_sent(tmp_path, monkeypatch)
+    (sent / "auth.yaml").write_bytes(bad)
+    conf = service.load_auth_config()
+    assert conf.get("enabled") is True and conf.get(service.BROKEN_KEY)
+    who = service.current_identity(conf)
+    assert who.via != "standalone" and not who.authenticated
+    assert "重新登录" in who.why_not
+    assert service.can_see_price(conf) is False and service.can("admin", conf) is False
+
+
+def test_an_explicit_enabled_false_on_the_data_root_is_still_honoured(tmp_path, monkeypatch):
+    """人手写一份 `enabled: false` 到数据盘是明确的选择，不算「坏了」。"""
+    sent = _installed_and_sent(tmp_path, monkeypatch)
+    (sent / "auth.yaml").write_text("enabled: false\n", encoding="utf-8")
+    conf = service.load_auth_config()
+    assert service.BROKEN_KEY not in conf and service.current_identity(conf).via == "standalone"
 
 
 # ================================================================ 报价页的 admin 门

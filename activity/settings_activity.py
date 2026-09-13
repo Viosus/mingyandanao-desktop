@@ -519,7 +519,8 @@ class SettingsActivity(PageActivity):
         }.get(identity.via, identity.via)
         rows = [
             ("运行模式", mode),
-            ("当前身份", identity.label),
+            # 未登录必须带原因（Identity.why_not）：「凭证已失效」和「配置文件读坏了」要分得出来
+            ("当前身份", identity.label + (f"　{identity.why_not}" if identity.why_not else "")),
             ("单价与金额", "可查看" if price else "不可查看（需专业及以上权限）"),
         ]
         if identity.via != "standalone":
