@@ -121,3 +121,138 @@ def fetch_private_file(username: str, password: str, *, remote_path: str, target
         print(f"[{tag}_provision] 落盘失败: {exc!r}", file=sys.stderr, flush=True)
         return False, "配置写不进本机数据盘，请检查磁盘后重试。", None, ""
     return True, "", payload, backed
+
+
+# ---------------------------------------------------------------- 一次登录，四份配置
+
+#: 取配置的顺序。**auth.yaml 必须第一个**：它带着 `cloud_secret` 与 `server_id`，
+#: 后面三份「取回来的是不是本公司那一份」全靠它验；它自己取不回来就别往下走。
+_BUNDLE = (
+    ("账号配置", "/erpf-private/auth.yaml", "auth.yaml"),
+    ("公司数据库", "/erpf-private/db.yaml", "db.yaml"),
+    ("云存储", "/erpf-private/oss.yaml", "oss.yaml"),
+    ("模型服务", "/erpf-private/llm.yaml", "llm.yaml"),
+)
+
+
+def login_and_provision(username: str, password: str, *,
+                        transport: httpx.BaseTransport | None = None
+                        ) -> tuple[bool, list[str], str]:
+    r"""**一次登录，把这台机器需要的四份配置一起取回来**。返回 (有没有成功过, 逐行结果, 公司标识)。
+
+    为什么合成一个（2026-09-12「上线账号系统」）
+    -------------------------------------------
+    在此之前设置页有两处要输账号密码：「登录」（拿身份）与「登录并连接」（拿 llm/db/oss）。
+    同一套账号密码输两遍，而且第一处不下发配置、第二处不留身份——人做完一半就以为做完了。
+    现在一次做完：登录 → 取 auth.yaml（**先用下发的密钥当场验一次刚拿到的 gls1 令牌**）→
+    取 db / oss / llm → 把会话令牌留在 `credential.json` 里。
+
+    **下发的密钥验不过就一个字都不落盘**：那说明服务器上的名册与这个账号对不上
+    （典型情形：管理员把 A 公司的 `auth.yaml` 放进了 B 公司的目录）。落了盘只会让人下次启动
+    发现自己登不进去，而且看不出为什么——不如当场拒收并说清（铁律 3 / 6）。
+
+    **不登出**：会话令牌留在凭证文件里，设置页的「刷新配置」据它重拉，不必再输密码。
+    这与 `fetch_private_file` 每次用完就登出的口径不同，是有意的——那条通道是「一次性取一份」，
+    这条是「这台机器从此归这个账号」。
+    """
+    from bll.auth import service
+    from bll.auth.auth_provision import validate_auth_yaml
+    from bll.auth.db_provision import validate_db_yaml
+    from bll.auth.llm_provision import validate_llm_yaml
+    from bll.auth.oss_provision import validate_oss_yaml
+
+    validators = {"auth.yaml": validate_auth_yaml, "db.yaml": validate_db_yaml,
+                  "oss.yaml": validate_oss_yaml, "llm.yaml": validate_llm_yaml}
+
+    cfg = service.load_auth_config()
+    base = str(cfg.get("base_url") or "").strip().rstrip("/")
+    if not base or base.startswith("TODO"):
+        return False, ["还没有配置账号服务地址（config/auth.yaml 的 base_url）。"], ""
+    username = (username or "").strip()
+    if not username or not password:
+        return False, ["请把账号和密码都填上。"], ""
+
+    timeout = float(cfg.get("timeout_s") or 10)
+    lines: list[str] = []
+    any_ok = False
+    server_id = ""
+    try:
+        with httpx.Client(trust_env=False, timeout=timeout, transport=transport) as client:
+            r = client.post(base + _LOGIN_PATH, json={
+                "username": username, "password": password, "client": "desktop"})
+            if r.status_code in (400, 401, 403):
+                return False, ["账号或密码不对，请重新输入。"], ""
+            if r.status_code != 200:
+                return False, [f"登录失败（服务器返回 {r.status_code}）。"], ""
+            data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+            if not isinstance(data, dict):
+                data = {}
+            session = str(data.get("token") or "")
+            if not session:
+                return False, ["登录成功但服务器没有给出会话令牌，请联系管理员。"], ""
+            profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
+            gls1 = str(profile.get("server_token") or "")
+            if not gls1 and session.startswith("gls1."):
+                gls1 = session
+
+            for what, remote, target in _BUNDLE:
+                fr = client.get(base + remote, headers={"X-Token": session})
+                if fr.status_code == 404:
+                    lines.append(f"{what}：服务器上还没有这一份，请联系管理员。")
+                    if target == "auth.yaml":
+                        return False, lines, ""     # 没有它，后面三份没法确认是不是本公司的
+                    continue
+                if fr.status_code != 200:
+                    lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。")
+                    if target == "auth.yaml":
+                        return False, lines, ""
+                    continue
+                parsed, why = validators[target](fr.text)
+                if parsed is None:
+                    lines.append(f"{what}：{why}")
+                    if target == "auth.yaml":
+                        return False, lines, ""
+                    continue
+                if target == "auth.yaml":
+                    ok, why = _accept_auth(parsed, gls1)
+                    if not ok:
+                        lines.append(f"{what}：{why}")
+                        return False, lines, ""
+                    server_id = str(parsed.get("server_id") or "")
+                _target, backed = install_private_file(fr.text, target)
+                lines.append(f"{what}：已取回并存到本机{backed}。")
+                any_ok = True
+    except httpx.HTTPError as exc:
+        print(f"[provision] 网络异常: {exc!r}", file=sys.stderr, flush=True)
+        return False, lines + ["连不上公司服务器，请检查网络后重试。"], server_id
+    except (OSError, ValueError) as exc:
+        print(f"[provision] 取配置失败: {exc!r}", file=sys.stderr, flush=True)
+        return False, lines + ["取配置时出错了，请重试；若反复出现请联系管理员。"], server_id
+
+    # 配置就位了才存凭证：顺序反过来的话，一份取不回来就留下一个「登录了但没配置」的半成品
+    try:
+        who = service.save_session(username=username, token=gls1, session_token=session,
+                                   server_id=server_id)
+        lines.insert(0, f"账号：{who.label}" + (f" · 公司 {server_id}" if server_id else ""))
+    except service.AuthError as exc:
+        lines.insert(0, f"账号：{exc}")
+        return False, lines, server_id
+    return any_ok, lines, server_id
+
+
+def _accept_auth(parsed: dict, gls1: str) -> tuple[bool, str]:
+    """下发的 `cloud_secret` 得能验过刚登录拿到的那个令牌，且公司要对得上。"""
+    from bll.auth.tokens import verify_gls1
+
+    if not gls1:
+        return False, "这个账号没有本系统的使用权限（服务器没有下发离线令牌），请联系管理员。"
+    claims = verify_gls1(str(parsed.get("cloud_secret") or ""), gls1)
+    if claims is None:
+        return False, ("下发的验签密钥与这个账号的令牌对不上，整份配置已拒收"
+                       "——多半是服务器上把别家公司的账号配置放错了目录，请联系管理员核对名册。")
+    want = str(parsed.get("server_id") or "").strip()
+    got = str(claims.get("server_id") or "").strip()
+    if want and got and want != got:
+        return False, (f"下发的配置写的是公司「{want}」，而这个账号属于「{got}」，整份配置已拒收"
+                       "——请联系管理员核对名册。")
+    return True, ""

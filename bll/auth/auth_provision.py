@@ -1,0 +1,181 @@
+# -*- coding: utf-8 -*-
+"""登录公司账号，自动拉取**账号配置本身**（auth.yaml）——「上线账号系统」的鸡生蛋那一步。
+
+来历（2026-09-12 用户「马上要上线账号系统，需要给每一个运营人员和销售人员配一个账号」）
+------------------------------------------------------------------------------------
+`enabled` 与 `cloud_secret` 原先只能手工填进安装目录的 `config/auth.yaml`。于是「启用鉴权」
+这件事必须一台台机器去改文件——而这两样恰恰是**跟着公司走**的：RDS 与 OSS 每家客户公司各一套，
+`cloud_secret` 也是每家一把（= glassauth `servers` 名册里那一行的 `secret`）。
+llm/db/oss 三份配置早就走下发了（`bll/auth/provision.py` 通用通道），这一份补上第四条。
+
+上线动作因此变成：管理员在服务器上放一份 `/opt/erpf/private/<公司>/auth.yaml`，
+每台机器第一次登录就启用了鉴权，**客户端不必重新发版**。
+
+拒收规则（整份拒收，一个字都不落盘）
+----------------------------------
+这份配置比另外三份更要命——它决定「谁算登录成功」。所以校验比它们更严：
+- 必须是 dict；
+- **`enabled` 必须是真**。这一条是**承重的**，措辞别软化：`enabled: false` →
+  `service._is_enabled` 为假 → 走单机模式 → `STANDALONE_MEMBERSHIP = "admin"`，
+  于是**全员满权限、单价金额与财务明细全开**。换句话说，收下一份 `enabled: false`
+  等于让服务器一句话把所有客户端的鉴权关掉。以后谁觉得「太严了放宽点」，先读这一段。
+- `cloud_secret` 非空且不是 `TODO(plant)` 占位；
+- `server_id` 非空——**没有它客户端就认不出自己被配错了公司**（见 service.current_identity）；
+- **`cache_ttl_s` 夹逼**：必须是数字、必须 > 0、必须 <= `_MAX_CACHE_TTL_S`（代码里写死）。
+  这条不是「设大了不好」：`service._cache_still_valid` 里 `ttl <= 0`（以及任何解析不了的值）
+  是**「关掉这道闸门」的哨兵值**。服务器只要下发 `cache_ttl_s: 0`，「至少每 N 天回连一次账号
+  服务」就在所有客户端上静默关掉，此后只剩令牌自身的有效期（可长达 30 天）——
+  **账号被停用、人离职之后，那台机器还能离线用满令牌的整个周期，且没有任何提示**。
+  上限写死在代码里而不是配置里，理由同 `db_provision` 文件头那句：
+  **「配置可改的白名单等于没有白名单」**。本机自己填 0 仍然允许（那是人对自己机器的选择），
+  这里管的只是「服务器能不能替所有人做这个决定」。
+- `timeout_s` 同形但轻得多（设大了只是登录卡很久，不是闸门），也夹一下上限。
+- `base_url` 若给出，host 必须在**代码级白名单**里（`_ALLOWED_HOSTS`）。
+  **不用「必须与当前 base_url 同 host」**——那条会死锁：换备案域名那天，新地址只能靠下发送达，
+  而下发本身被「必须同 host」挡住，于是又要一台台手工改文件，正是这轮下发要消掉的痛点。
+  白名单的迁移路径是可控的两步：先发一版把新域名加进白名单的客户端，再切服务器配置。
+  写法与 `db_provision` / `llm_provision` 一致，免得同一件事在仓库里有两种形状。
+- 不许带 `maintenance` / `credential_path`：前者是本机维护口令哈希，后者决定凭证往哪写，
+  服务器不该有替客户端决定这两样的权（`service._LOCAL_ONLY_KEYS` 在读取侧也挡了一道，
+  这里再挡一次是因为「落盘了但不生效」比「根本没落盘」更难查）。
+
+**下发的密钥要当场验一次**：拿新的 `cloud_secret` 去验刚登录拿到的那个 gls1 令牌，验不过就说明
+服务器上的名册与这个账号对不上——这时候落盘只会让人下次启动发现自己登不进去，
+不如当场整份拒收并说清（铁律 3 / 6）。这一步在 `login_and_provision` 里做，不在校验器里
+（校验器只看文本，拿不到令牌）。
+"""
+
+from __future__ import annotations
+
+import httpx
+import yaml
+
+_FETCH_PATH = "/erpf-private/auth.yaml"
+TARGET_NAME = "auth.yaml"
+
+_FORBIDDEN_KEYS = ("maintenance", "credential_path")
+_PLACEHOLDERS = ("", "TODO(plant)", "TODO")
+
+#: 账号服务允许的主机。**代码级白名单，不从配置读**（同 db_provision / llm_provision）。
+#: 现在是那台阿里云 ECS 的裸 IP；将来换备案域名时把域名加进来、发一版，再切服务器配置。
+_ALLOWED_HOSTS = ("106.15.230.133",)
+#: 备案域名还没有，**故意留空**——绝不预填一个我们并不拥有的域名后缀：
+#: 白名单里写错一个后缀，等于把它的持有者放进来。将来域名备下来了再加，加完发一版。
+_ALLOWED_HOST_SUFFIXES: tuple[str, ...] = ()
+
+#: 离线沿用时长的上限（秒）。写死在代码里，理由见文件头。30 天 = 令牌本身的最长有效期，
+#: 再长就没有意义了（令牌自己先过期）。
+_MAX_CACHE_TTL_S = 30 * 24 * 3600
+#: 登录超时上限（秒）。不是闸门，只是别让人对着一个转三分钟的界面干等。
+_MAX_TIMEOUT_S = 120
+
+
+def _host_of(url: str) -> str:
+    from urllib.parse import urlsplit
+
+    return (urlsplit(str(url or "").strip()).hostname or "").lower()
+
+
+def _host_allowed(host: str) -> bool:
+    h = (host or "").strip().lower()
+    if not h:
+        return False
+    if h in _ALLOWED_HOSTS:
+        return True
+    return any(h.endswith(sfx) and len(h) > len(sfx) for sfx in _ALLOWED_HOST_SUFFIXES)
+
+
+def _clamp(cfg: dict, key: str, upper: int, what: str) -> str:
+    """数字项夹逼：不是数字 / <= 0 / 超上限都拒收。返回中文原因，合规返回空串。
+
+    **`<= 0` 必须拒**：它在 `service._cache_still_valid` 里是「关掉这道闸门」的哨兵值。
+    本机自己填 0 是人对自己机器的选择，服务器替所有人填 0 不是。
+    """
+    if key not in cfg:
+        return ""                       # 没下发就用本机的，正常
+    try:
+        value = float(cfg[key])
+    except (TypeError, ValueError):
+        return f"下发的{what}（{key}）不是一个数字，已拒收。"
+    if value <= 0:
+        return (f"下发的{what}（{key}）是 {cfg[key]}，那会把这道闸门整个关掉，已拒收"
+                "——要放宽请填一个具体的秒数。")
+    if value > upper:
+        return f"下发的{what}（{key}）是 {cfg[key]} 秒，超过了允许的上限 {upper} 秒，已拒收。"
+    return ""
+
+
+def validate_auth_yaml(text: str) -> tuple[dict | None, str]:
+    """校验服务器下发的账号配置。不合规整份拒收，理由用中文说清。"""
+    try:
+        cfg = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None, "服务器下发的内容不是合法的配置格式，已拒收。"
+    if not isinstance(cfg, dict):
+        return None, "服务器下发的内容不是配置文件，已拒收。"
+
+    for key in _FORBIDDEN_KEYS:
+        if key in cfg:
+            return None, (f"下发的账号配置里带了「{key}」，这一项只能由本机决定，已整份拒收"
+                          "——请联系管理员把它从服务器上的配置里去掉。")
+    if not bool(cfg.get("enabled", False)):
+        # 这条拒收是承重的，见文件头：enabled: false = 单机模式 = 全员 admin = 价格财务全开
+        return None, ("下发的账号配置是关闭状态（enabled: false）。收下它等于把这台机器退回"
+                      "单机模式——那种模式下所有人都是管理员，单价、金额、客户财务明细全都可见。"
+                      "已整份拒收；要启用账号系统，请管理员把服务器上那份改成 enabled: true。")
+    secret = str(cfg.get("cloud_secret") or "").strip()
+    if secret in _PLACEHOLDERS or secret.startswith("TODO"):
+        return None, "下发的账号配置里没有填验签密钥（cloud_secret），已拒收。"
+    sid = str(cfg.get("server_id") or "").strip()
+    if not sid:
+        return None, ("下发的账号配置里没有写公司标识（server_id），已拒收"
+                      "——没有它，这台机器认不出自己配的是哪一家公司。")
+
+    sent_base = str(cfg.get("base_url") or "").strip()
+    if sent_base and not _host_allowed(_host_of(sent_base)):
+        return None, (f"下发的账号配置把账号服务指到了不在授权名单里的地址"
+                      f"（{_host_of(sent_base) or '未提供'}），已整份拒收"
+                      "——请联系管理员核对；换新地址需要先更新客户端。")
+    for key, upper, what in (("cache_ttl_s", _MAX_CACHE_TTL_S, "离线沿用时长"),
+                             ("timeout_s", _MAX_TIMEOUT_S, "登录超时")):
+        why = _clamp(cfg, key, upper, what)
+        if why:
+            return None, why
+    return cfg, ""
+
+
+def connect_account_service(username: str, password: str,
+                            *, transport: httpx.BaseTransport | None = None
+                            ) -> tuple[bool, str]:
+    """登录 → 拉 auth.yaml → 校验 → 落盘 → 登出。返回 (成功与否, 中文结果，不含密钥)。
+
+    **与另外三份同构，是有意的**：设置页那颗按钮按同一个形状挨个调。整套流程与文案口径见
+    `bll/auth/provision.fetch_private_file`。想要「顺带用下发的密钥验一次令牌」的完整版，
+    用 `provision.login_and_provision`。
+    """
+    from bll.auth.provision import fetch_private_file
+
+    ok, said, cfg, backed = fetch_private_file(
+        username, password, remote_path=_FETCH_PATH, target_name=TARGET_NAME,
+        validator=validate_auth_yaml, what="账号配置",
+        missing_hint="这个账号还没有绑定公司，或服务器上还没放这家公司的账号配置，"
+                     "请联系管理员（/opt/erpf/private/<公司>/auth.yaml）。",
+        transport=transport)
+    if not ok:
+        return False, said
+    sid = str((cfg or {}).get("server_id") or "")
+    return True, f"账号系统已启用：公司标识 {sid}。配置已存到本机数据盘{backed}。"
+
+
+def status_text() -> str:
+    """设置页显示用（**不含密钥**）。"""
+    from bll.auth.service import current_identity, load_auth_config
+
+    conf = load_auth_config()
+    if not bool(conf.get("enabled", False)):
+        return "单机模式（没有启用账号鉴权）：不需要登录，单价与金额可见，变更记录记成本机用户。"
+    who = current_identity(conf)
+    sid = str(conf.get("server_id") or "") or "未提供"
+    if not who.authenticated:
+        return f"已启用账号鉴权（公司 {sid}），当前未登录：{who.why_not}"
+    return f"已启用账号鉴权（公司 {sid}），当前身份：{who.label}。"

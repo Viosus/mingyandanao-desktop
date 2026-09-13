@@ -524,8 +524,14 @@ class SettingsActivity(PageActivity):
         return rows
 
     def _do_login(self) -> None:
+        """「登录」= 登录 + 把这台机器的四份配置一起取回来（2026-09-12 合一）。
+
+        在此之前这一页有**两处**要输账号密码：这里的「登录」只拿身份、不下发配置，
+        模型面板那颗「登录并连接」只拿 llm/db/oss、不留身份。同一套账号密码输两遍，
+        而且做完任意一半都像是做完了——换台机器装好之后「登录了却连不上库」就是这么来的。
+        """
         try:
-            from bll.auth.service import AuthError, login
+            from bll.auth.provision import login_and_provision
         except ImportError:
             self._account_hint.setText("账号模块未就绪，当前是单机模式，不需要登录。")
             return
@@ -534,13 +540,12 @@ class SettingsActivity(PageActivity):
         if not user or not password:
             self._account_hint.setText("请把账号和密码都填上。")
             return
+        from PySide6.QtWidgets import QApplication
+
+        self._account_hint.setText("正在登录并取回配置…")
+        QApplication.processEvents()
         try:
-            identity = login(user, password)
-        except AuthError as exc:
-            # AuthError 的消息已经是中文人话，直接给用户看
-            self._login_pass.clear()
-            self._account_hint.setText(str(exc))
-            return
+            _ok, lines, _sid = login_and_provision(user, password)
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
 
@@ -549,8 +554,10 @@ class SettingsActivity(PageActivity):
             self._account_hint.setText("连不上账号服务，请检查网络后重试。")
             return
         self._login_pass.clear()
-        self._account_hint.setText(f"已登录：{identity.label}")
+        # 四行结果逐行显示：哪一份没取到要看得见，别用一句「登录成功」把它盖过去（铁律 3）
+        self._account_hint.setText(chr(10).join(lines))
         self._refresh_account()
+        self._refresh_model()
 
     def _do_logout(self) -> None:
         try:

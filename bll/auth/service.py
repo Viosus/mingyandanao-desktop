@@ -90,9 +90,39 @@ def _load_yaml(stem: str) -> dict:
     return {}
 
 
+#: 只认安装目录那一份的段（**绝不接受下发覆盖**）
+_LOCAL_ONLY_KEYS = ("maintenance", "credential_path")
+
+
 def load_auth_config() -> dict:
-    """读 config/auth.yaml（缺失回落 auth.example.yaml）。"""
-    return _load_yaml("auth")
+    """读账号配置：**安装目录那份为底，下发到数据盘的那份浅覆盖在上面**（2026-09-12）。
+
+    为什么要下发（鸡生蛋）：`enabled` 与 `cloud_secret` 原先只能手工填进安装目录，
+    于是「启用鉴权」这件事必须一台台机器去改文件——而这两样恰恰要跟着公司走
+    （每家客户公司一把 `cloud_secret`）。改成走下发之后，上线动作 = 管理员在服务器上
+    放一份 `auth.yaml`，每台机器第一次登录就启用了，客户端不必重新发版。
+
+    **`maintenance` 与 `credential_path` 只取安装目录那份**：前者是维护口令哈希
+    （下发能覆盖它 = 服务器能替换本机的维护口令），后者决定凭证落在哪（下发能改它 =
+    服务器能指挥客户端往任意路径写文件）。两条都是「服务器不该有的权」。
+    """
+    base = _load_yaml("auth")
+    try:
+        from bll.config import user_config_dir
+
+        path = user_config_dir() / "auth.yaml"
+        if not path.is_file():
+            return base
+        with open(path, encoding="utf-8") as f:
+            sent = yaml.safe_load(f) or {}
+    except Exception as exc:  # noqa: BLE001 - 取不到/坏文件就用安装目录那份，不拦启动
+        _LOG.warning("数据盘上的 auth.yaml 读不了，用安装目录那份：%s", exc)
+        return base
+    if not isinstance(sent, dict):
+        return base
+    merged = dict(base)
+    merged.update({k: v for k, v in sent.items() if k not in _LOCAL_ONLY_KEYS})
+    return merged
 
 
 def _cfg(cfg: dict | None) -> dict:
@@ -130,6 +160,12 @@ class Identity:
     username: str
     membership: str
     via: str
+    #: 这个人属于哪家客户公司（= 令牌里的 `s` = glassauth `servers.server_id`）。
+    #: 单机模式与未登录时为空串。RDS 与 OSS 每家公司各一套，这是唯一的公司判别键。
+    server_id: str = ""
+    #: 未登录时的**中文原因**（令牌过期 / 配错了公司 / 根本没登录过）。
+    #: 有身份时恒为空串。铁律 6：说不出为什么的「未登录」没法让人自己解决。
+    why_not: str = ""
 
     @property
     def authenticated(self) -> bool:
@@ -153,7 +189,12 @@ class Identity:
         return self.authenticated and rank_at_least(self.membership, level)
 
 
-_ANONYMOUS = Identity(username="", membership="basic", via="cache")
+_ANONYMOUS = Identity(username="", membership="basic", via="cache",
+                      why_not="还没登录公司账号。到设置页「账号」登录。")
+
+
+def _anonymous(why: str) -> Identity:
+    return Identity(username="", membership="basic", via="cache", why_not=why)
 
 
 # ---------- 凭证文件读写 ----------
@@ -223,17 +264,31 @@ def current_identity(cfg: dict | None = None) -> Identity:
     claims = verify_gls1(str(conf.get("cloud_secret") or ""), token)
     if claims is None:
         _LOG.info("本地凭证验签不通过或已过期，按未登录处理")
-        return _ANONYMOUS
+        return _anonymous("登录已过期，或本机的验签密钥与账号对不上。请到设置页「账号」重新登录。")
+
+    # **公司必须对得上**（2026-09-12 补）。在此之前 `server_id` 解出来就扔了，全仓无人读：
+    # 于是判据只剩「用本机这把 cloud_secret 验得过」，而一份 auth.yaml 一旦被复制到另一家
+    # （换机、照着填、帮别人装机），两家密钥相同 → 互相的令牌都能登进对方的客户端。
+    # 而 db.yaml / oss.yaml 是**按公司分目录下发**的，于是「登进来的人属于哪家」与
+    # 「他手里的库和桶属于哪家」可以不一致，且没有任何一处会报警。
+    # 服务器那边分得再干净，客户端也得认得出自己被配错了公司——这是闭环的最后一环。
+    want_sid = str(conf.get("server_id") or "").strip()
+    got_sid = str(claims.get("server_id") or "").strip()
+    if want_sid and want_sid != got_sid:
+        _LOG.warning("令牌里的公司(%s)与本机配置(%s)对不上，按未登录处理", got_sid, want_sid)
+        return _anonymous("这台机器配的是另一家公司的账号服务，你的账号不属于这家。"
+                          "请联系管理员核对，或到设置页「账号」重新登录取回本公司的配置。")
 
     if not _cache_still_valid(str(cred.get("saved_at") or ""), conf.get("cache_ttl_s"), datetime.now()):
         _LOG.info("本地凭证超出离线沿用时长（cache_ttl_s），需要重新登录")
-        return _ANONYMOUS
+        return _anonymous("离线太久了，需要回连一次公司账号服务。请到设置页「账号」重新登录。")
 
     # 等级取签过名的令牌，不取凭证文件里的自述字段（文件用户可改）
     return Identity(
         username=claims["username"],
         membership=claims["membership"],
         via="cloud",
+        server_id=got_sid,
     )
 
 
@@ -270,6 +325,43 @@ def logout(cfg: dict | None = None) -> None:
     except OSError as exc:
         _LOG.warning("凭证文件删除失败：%s（%s）", path, exc)
         raise AuthError("退出登录失败，本地凭证文件删不掉，请检查文件是否被占用") from exc
+
+
+def save_session(*, username: str, token: str, session_token: str = "",
+                 server_id: str = "", cfg: dict | None = None) -> Identity:
+    """把一次登录的结果存成本地凭证并返回身份。验签不过 / 公司对不上抛 AuthError。
+
+    给 `provision.login_and_provision` 用：那条路自己发登录请求（因为要用同一个会话接着取
+    四份配置），拿到令牌之后由这里统一落盘——**判据与 `login()` 逐条相同**，
+    两条路不能一条严一条松。
+
+    存凭证放在配置落盘**之后**是有意的：顺序反过来的话，某一份配置取不回来就会留下一个
+    「登录了但配置没齐」的半成品，而界面只会显示「已登录」。
+    """
+    conf = _cfg(cfg)
+    claims = verify_gls1(str(conf.get("cloud_secret") or ""), token)
+    if claims is None:
+        raise AuthError("账号服务下发的凭证本机验证不通过，请联系管理员核对本机账号配置")
+    want_sid = str(conf.get("server_id") or "").strip()
+    got_sid = str(claims.get("server_id") or "").strip()
+    if want_sid and want_sid != got_sid:
+        raise AuthError("这台机器配的是另一家公司的账号服务，你的账号不属于这家，请联系管理员核对")
+    membership = claims["membership"] or "basic"
+    resolved_name = claims["username"] or str(username or "")
+    _write_credential(
+        credential_path(conf),
+        {
+            "token": token,
+            "session_token": session_token,
+            "username": resolved_name,
+            "membership": membership,
+            "server_id": got_sid or str(server_id or ""),
+            "expires_at": peek_gls1_expires(token),
+            "saved_at": datetime.now().isoformat(timespec="seconds"),
+        },
+    )
+    return Identity(username=resolved_name, membership=membership, via="cloud",
+                    server_id=got_sid or str(server_id or ""))
 
 
 def login(username: str, password: str, cfg: dict | None = None) -> Identity:
@@ -338,6 +430,16 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
         _LOG.warning("下发的 gls1 令牌本机验签不通过（cloud_secret 不匹配或令牌已过期）")
         raise AuthError("账号服务下发的凭证本机验证不通过，请联系管理员核对本机账号配置")
 
+    # 公司也要对得上，理由与 current_identity 里那段相同。**这里必须一起判**：
+    # 只在取身份时判的话，人会看到「登录成功」然后下一秒显示未登录——正是上面那条注释
+    # 要防的那种静默不一致，只是换了个触发原因。
+    want_sid = str(conf.get("server_id") or "").strip()
+    got_sid = str(claims.get("server_id") or "").strip()
+    if want_sid and want_sid != got_sid:
+        _LOG.warning("登录账号所属公司(%s)与本机配置(%s)对不上", got_sid, want_sid)
+        raise AuthError("这台机器配的是另一家公司的账号服务，你的账号不属于这家，"
+                        "请联系管理员核对")
+
     # 等级与账号名以签过名的令牌为准，profile 只作兜底
     membership = claims["membership"] or str(profile.get("membership") or "basic")
     resolved_name = claims["username"] or str(profile.get("username") or username)
@@ -348,8 +450,10 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
             "session_token": top_token,
             "username": resolved_name,
             "membership": membership,
+            "server_id": got_sid,
             "expires_at": peek_gls1_expires(gls1),
             "saved_at": datetime.now().isoformat(timespec="seconds"),
         },
     )
-    return Identity(username=resolved_name, membership=membership, via="cloud")
+    return Identity(username=resolved_name, membership=membership, via="cloud",
+                    server_id=got_sid)
