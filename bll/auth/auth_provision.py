@@ -169,12 +169,16 @@ def connect_account_service(username: str, password: str,
 
 def status_text() -> str:
     """设置页显示用（**不含密钥**）。"""
-    from bll.auth.service import current_identity, load_auth_config
+    from bll.auth.service import BROKEN_KEY, current_identity, load_auth_config
 
     conf = load_auth_config()
     if not bool(conf.get("enabled", False)):
         return "单机模式（没有启用账号鉴权）：不需要登录，单价与金额可见，变更记录记成本机用户。"
     who = current_identity(conf)
+    if conf.get(BROKEN_KEY):
+        # 配置读坏了时 server_id 已回落到安装目录那份（空）。这时再写「公司 未提供」
+        # 读着像另一个毛病，会把人往岔路上引（erpf-49 2026-09-13 指出）——真原因只有一个，只说它。
+        return f"已启用账号鉴权，当前未登录：{who.why_not}"
     sid = str(conf.get("server_id") or "") or "未提供"
     if not who.authenticated:
         return f"已启用账号鉴权（公司 {sid}），当前未登录：{who.why_not}"

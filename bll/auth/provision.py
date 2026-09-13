@@ -154,6 +154,12 @@ def login_and_provision(username: str, password: str, *,
     **不登出**：会话令牌留在凭证文件里，设置页的「刷新配置」据它重拉，不必再输密码。
     这与 `fetch_private_file` 每次用完就登出的口径不同，是有意的——那条通道是「一次性取一份」，
     这条是「这台机器从此归这个账号」。
+
+    **本机 `auth.yaml` 坏掉时这条路仍然走得通**（erpf-49 2026-09-13 核过，写在这儿免得以后有人
+    以为是死锁）：坏配置让 `load_auth_config` 打上 `BROKEN_KEY`、`cloud_secret` 退回安装目录那份
+    占位——但本函数**验签用的是刚下发的那把密钥**（`_accept_auth`），不是本机那把；从本机配置
+    只取 `base_url`，而它在安装目录那份里就有。所以「配置坏了 → 重新登录 → 取回一份好的」这条
+    恢复路径不会被坏配置自己堵死。这是坏配置**唯一的出口**，改这个函数时别把它改成先验本机密钥。
     """
     from bll.auth import service
     from bll.auth.auth_provision import validate_auth_yaml
