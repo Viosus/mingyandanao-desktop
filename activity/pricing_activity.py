@@ -220,12 +220,37 @@ class PricingActivity(PageActivity):
     # ------------------------------------------------------------ 权限门控
 
     def _can_see_price(self) -> bool:
+        """**导不进账号模块 = 状态不明 = 不放行**（2026-09-13 erpf-49 审出，原先是 fail-open）。
+
+        原先 `except ImportError: return True`，注释说「账号模块未就绪 = 单机模式」——前提是错的：
+        单机模式的信号是 `auth.yaml` 的 `enabled: false`，而 `bll/auth/service.py` 在这个仓库里
+        一直存在，`can_see_price()` 自己就处理了单机（`via == "standalone"` 直接 True）。
+        这条分支只会在**导入链真的坏掉**时触发（打包少了依赖、Win7 那份环境缺模块），
+        而它一触发就是静默把价格全放出去。财务上给错数比不给数严重得多——拒绝并说人话。
+        """
         try:
             from bll.auth.service import can_see_price
 
             return can_see_price()
-        except ImportError:
-            return True         # 账号模块未就绪 → 单机模式缺省可见
+        except ImportError as exc:
+            import sys
+
+            print(f"[pricing] 账号模块导入失败，按无权限处理: {exc!r}", file=sys.stderr, flush=True)
+            return False
+
+    def _can_admin(self) -> bool:
+        """改价盘要管理员。单机模式（没启用账号）恒为真，老机器行为逐字不变；导入链坏了不放行。"""
+        try:
+            from bll.auth.service import can, current_identity
+
+            if current_identity().via == "standalone":
+                return True
+            return can("admin")
+        except ImportError as exc:
+            import sys
+
+            print(f"[pricing] 账号模块导入失败，按无权限处理: {exc!r}", file=sys.stderr, flush=True)
+            return False
 
     # ------------------------------------------------------------ 刷新
 
@@ -761,10 +786,20 @@ class PricingActivity(PageActivity):
             self.refresh()
 
     def _seed_cost_model(self) -> None:
-        """把 config/cost_model.yaml 的价表导入云库「成本模型」价目表（全自动算价的数字来源）。"""
+        """把 config/cost_model.yaml 的价表导入云库「成本模型」价目表（全自动算价的数字来源）。
+
+        **这颗按钮要管理员**（2026-09-12 启用账号系统时加的唯一一道 admin 门）：那份价表里
+        是**内部成本价**（原片元/吨、取材率、利润系数），不是对外报价；而它一导就是整表刷新，
+        全厂之后所有「价目表对不上时自动算出来的价」都从这里来。看价（pro）与改价盘（admin）
+        不是一回事。单机模式仍然放行——那种形态下本来就只有运营自己在用。
+        """
         from bll.pricing.engine import seed_cost_model_book
         from bll.store import db
 
+        if not self._can_admin():
+            self._hint.setText("导入成本模型价表需要管理员权限——那张表里是内部成本价，"
+                               "而且一导就是整表刷新。请联系管理员操作。")
+            return
         try:
             conn = db.connect()
         except OSError as exc:

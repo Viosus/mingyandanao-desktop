@@ -298,6 +298,35 @@
   `tests/conftest.py` 第三条 autouse 隔离把缓存目录指到临时目录——**测试写进真 data_root 的缓存
   会让下一次跑变绿得不对**（缓存按内容寻址，键每次都一样，第二遍直接命中不走下载）。
 
+- **账号系统上线：一套账号跨公司不变，RDS/OSS 按公司分（2026-09-12 用户「rds 和 oss 会随着公司变，
+  但账号系统不会」；三条拍板见 `docs/账号系统上线_管理员落地.md`）**。账号系统 = glassauth
+  （ECS 8630，`D:\GlassApp\server\accounts.py`），明之言所有客户公司共用；公司判别键 =
+  `servers.server_id` = gls1 令牌里的 `s`，签名密钥 = 那一行的 `secret`（每家一把 `cloud_secret`）。
+  **令牌格式一字不改**。客户端侧已落地、服务器侧待管理员（文档里有 patch / nginx / 发号表）：
+  ① **`server_id` 以前解出来就扔了**（`tokens.py:129` 解出、生产代码零消费，erpf-49 复核指出）
+  ——判据只剩「本机这把 cloud_secret 验得过」，一份 auth.yaml 复制到另一家就互相都能登，
+  而 db/oss 是按公司分目录下发的，于是人与库可以不是一家且没有一处报警。现在 `auth.yaml` 有
+  `server_id`，`current_identity` 与 `login()` **各校验一次**（只判前者会出现「登录成功」下一秒
+  「未登录」）；留空 = 不校验，老机器逐字不变。`Identity` 加 `server_id` / `why_not`。
+  ② **auth.yaml 走下发**（`bll/auth/auth_provision.py`）解决鸡生蛋：`load_auth_config` = 安装目录为底、
+  数据盘那份浅覆盖，但 `maintenance` / `credential_path` **只认安装目录**。拒收规则比另外三份严，
+  两条承重：`enabled: false` 必拒（= 单机模式 = 全员 admin = 价格财务全开，错误文案里写明这个后果，
+  别软化）；`cache_ttl_s` 夹逼到 (0, 30 天]——`<= 0` 在 `_cache_still_valid` 里是**关掉回连闸门的
+  哨兵值**，服务器下发一个 0 就能让离职的人离线用满令牌整个周期。`base_url` 走代码级白名单
+  （不是「必须同 host」——那会在换域名时把唯一的送达通道锁死），后缀名单**故意留空**，绝不预填
+  我们并不拥有的域名。③ **一次登录取四份配置**（`provision.login_and_provision`）：设置页原先两处输
+  账号密码（「登录」不下发、「登录并连接」不留身份），现在合一；`auth.yaml` 必须第一个取，且**用
+  下发的密钥当场验一次刚拿到的令牌**，验不过一个字不落盘；配置就位了才存凭证；**不登出**，
+  「刷新配置」用留着的会话重拉。④ 权限：admin=运营、pro=销售主管、basic=销售；`can_see_price`
+  6 处门控不变，只加**一道** admin 门——报价页「导入成本模型价表」（内部成本价、整表刷新）。
+  ⑤ 「未登录：单价与金额不可见」在顶栏 / 设置页 / `db.connection_status` 说同一句；单机模式顶栏
+  **整个标签隐藏**，老机器看不出变化。
+  **三个必须知道的连带**：`membership` 是**跨产品共用的同一个旋钮**（用户拍板 GlassApp 与 ERPF
+  共用一行名册）——销售压成 basic 会同时关掉他在 GlassApp 的 4 个数据调取端点（`server/main.py:255/
+  267/282/395`）；「销售晚一步」**没有任何代码在拦**，靠的是发号先给 basic 到点升 pro；
+  账号服务至今是**明文 HTTP**，根治要备案域名 + 证书，auth.yaml 已走下发故换域名不必发版。
+  测试：`tests/test_auth_provision.py`、`tests/test_auth_company.py`。
+
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 
 - **Win7 上不去有两道坎**（实测，别重复排查）：① `python314.dll` 要

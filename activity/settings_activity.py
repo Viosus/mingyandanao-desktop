@@ -492,6 +492,11 @@ class SettingsActivity(PageActivity):
 
     def _refresh_account(self) -> None:
         _fill_grid(self._account_grid, self._account_rows(), skip_after=89)
+        # 顶栏的身份也一起刷：登录/登出之后不该要人重启才看得到
+        window = self.window()
+        refresh = getattr(window, "refresh_identity", None)
+        if callable(refresh):
+            refresh()
 
     @staticmethod
     def _account_rows() -> list[tuple[str, str]]:
@@ -588,25 +593,26 @@ class SettingsActivity(PageActivity):
         # 连接模型服务（2026-08-31 拍板：所有人同一套百炼/DeepSeek 账号，
         # 密钥集中在公司云服务器，登录公司账号即自动拉取——安装包里不带密钥）。
         # 行号 >= 90：_refresh_model 的 _fill_grid(skip_after=89) 不会清掉它们。
-        grid.addWidget(_label("连接模型服务"), 91, 0)
+        # 2026-09-12 合一：这里**不再有第二个账号密码框**。原先「账号」面板的「登录」只拿身份、
+        # 这颗「登录并连接」只拿配置，同一套账号密码输两遍，做完任意一半都像是做完了
+        # （「登录了却连不上库」就是这么来的）。现在登录一次全拿回，这里只剩「刷新配置」：
+        # 用凭证里留着的会话令牌重拉，不必再输密码。
+        grid.addWidget(_label("公司配置"), 91, 0)
         row = QWidget()
         rl = QHBoxLayout(row)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(6)
-        self._provision_user = QLineEdit()
-        self._provision_user.setPlaceholderText("公司账号")
-        rl.addWidget(self._provision_user, stretch=1)
-        self._provision_pass = QLineEdit()
-        self._provision_pass.setPlaceholderText("密码")
-        self._provision_pass.setEchoMode(QLineEdit.EchoMode.Password)
-        rl.addWidget(self._provision_pass, stretch=1)
-        connect_btn = QPushButton("登录并连接")
-        set_btn_role(connect_btn, "primary")
-        connect_btn.clicked.connect(self._do_connect_model)
-        rl.addWidget(connect_btn)
+        refresh_btn = QPushButton("刷新配置")
+        set_btn_role(refresh_btn, "primary")
+        refresh_btn.setToolTip("用已登录的会话重新取回模型、公司数据库、云存储、账号四份配置；"
+                               "管理员在服务器上换了配置之后点这里")
+        refresh_btn.clicked.connect(self._do_refresh_provision)
+        rl.addWidget(refresh_btn)
+        rl.addStretch()
         grid.addWidget(row, 91, 1)
         self._provision_hint = QLabel(
-            "输入公司账号密码，模型配置与公司数据库的连接配置会从公司服务器自动取回本机，密钥不经人手。")
+            "到「账号」面板登录一次，模型、公司数据库、云存储、账号四份配置会一起取回本机，"
+            "密钥不经人手。之后管理员在服务器上换了配置，点「刷新配置」即可，不必再输密码。")
         self._provision_hint.setProperty("class", "infoText")
         self._provision_hint.setWordWrap(True)
         grid.addWidget(self._provision_hint, 92, 0, 1, 2)
@@ -676,40 +682,29 @@ class SettingsActivity(PageActivity):
         self._sync_hint.setText(said)
         return said
 
-    def _do_connect_model(self) -> None:
-        """同一颗按钮顺序取三份配置：模型（llm.yaml）、公司数据库（db.yaml，2026-09-05 共库）、
-        云存储（oss.yaml，2026-09-06 文件上云）。三条结果分行显示，任一失败不影响其他份。"""
-        from bll.auth.db_provision import connect_company_database
-        from bll.auth.llm_provision import connect_model_service
-        from bll.auth.oss_provision import connect_object_storage
+    def _do_refresh_provision(self) -> str:
+        """「刷新配置」：用凭证里留着的会话令牌重拉四份配置，**不再要账号密码**。
 
-        user = self._provision_user.text().strip()
-        password = self._provision_pass.text()
-        if not user or not password:
-            self._provision_hint.setText("请把账号和密码都填上。")
-            return
+        会话过期（401）时如实说去账号栏重登，别让人对着一句「失败了」猜。
+        """
+        from bll.auth.provision import refresh_provision
         from PySide6.QtWidgets import QApplication
 
-        self._provision_hint.setText("正在连接公司服务器…")
+        self._provision_hint.setText("正在从公司服务器取回配置…")
         QApplication.processEvents()
-        results: list[str] = []
-        any_ok = False
-        for label, fn, tag in (("模型服务", connect_model_service, "llm_provision"),
-                               ("公司数据库", connect_company_database, "db_provision"),
-                               ("云存储", connect_object_storage, "oss_provision")):
-            try:
-                ok, said = fn(user, password)
-            except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-                import sys
+        try:
+            any_ok, results = refresh_provision()
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
 
-                print(f"[{tag}] 异常: {exc!r}", file=sys.stderr, flush=True)
-                ok, said = False, f"连接{label}时出了内部错误，请重试。"
-            any_ok = any_ok or ok
-            results.append(said)
-        self._provision_pass.clear()
-        self._provision_hint.setText("\n".join(results))
+            print(f"[provision] 刷新配置异常: {exc!r}", file=sys.stderr, flush=True)
+            any_ok, results = False, ["取配置时出了内部错误，请重试。"]
+        said = chr(10).join(results)
+        self._provision_hint.setText(said)
         if any_ok:
             self._refresh_model()
+            self._refresh_account()
+        return said
 
     def _pending_note(self) -> str:
         """「库里还有 N 份没上云」。这是「去本地化」做完没做完的唯一一个可核对的数字。

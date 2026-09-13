@@ -1,0 +1,177 @@
+# -*- coding: utf-8 -*-
+"""公司归属校验与账号配置的合并规则（2026-09-12「rds 和 oss 会随着公司变，但账号系统不会」）。
+
+锁四件事：
+- 令牌里的公司与本机配置对不上 → 未登录，并**说得出为什么**（Identity.why_not）；
+- `server_id` 留空 = 不校验（老机器逐字不变）；
+- `load_auth_config`：数据盘那份浅覆盖安装目录那份，但 `maintenance` / `credential_path`
+  **只认安装目录**（服务器不该有替客户端换维护口令、或指挥它往任意路径写文件的权）；
+- 报价页「导入成本模型价表」要 admin，单机模式仍放行。
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bll.auth import service  # noqa: E402
+from bll.auth.tokens import sign_gls1  # noqa: E402
+
+_SECRET = "s3cret-not-real"
+
+
+def _future() -> str:
+    return (datetime.now() + timedelta(days=7)).isoformat(timespec="seconds")
+
+
+def _cred(tmp_path: Path, token: str) -> str:
+    path = tmp_path / "credential.json"
+    path.write_text(json.dumps({"token": token, "saved_at": datetime.now().isoformat(timespec="seconds")}),
+                    encoding="utf-8")
+    return str(path)
+
+
+def _cfg(tmp_path: Path, token: str, **over) -> dict:
+    cfg = {"enabled": True, "cloud_secret": _SECRET, "credential_path": _cred(tmp_path, token)}
+    cfg.update(over)
+    return cfg
+
+
+# ================================================================ 公司校验
+
+def test_a_token_from_another_company_is_not_logged_in(tmp_path):
+    token = sign_gls1(_SECRET, "张三", "admin", "另一家", _future())
+    who = service.current_identity(_cfg(tmp_path, token, server_id="jxqc"))
+    assert not who.authenticated
+    assert "另一家公司" in who.why_not or "不属于" in who.why_not
+    assert not service.can_see_price(_cfg(tmp_path, token, server_id="jxqc"))
+
+
+def test_the_matching_company_logs_in_and_carries_its_server_id(tmp_path):
+    token = sign_gls1(_SECRET, "张三", "pro", "jxqc", _future())
+    who = service.current_identity(_cfg(tmp_path, token, server_id="jxqc"))
+    assert who.authenticated and who.via == "cloud"
+    assert who.server_id == "jxqc" and who.why_not == ""
+
+
+def test_an_empty_server_id_means_no_check(tmp_path):
+    """留空 = 不校验：老机器（配置里没有这一项）行为逐字不变。"""
+    token = sign_gls1(_SECRET, "张三", "pro", "随便哪家", _future())
+    who = service.current_identity(_cfg(tmp_path, token, server_id=""))
+    assert who.authenticated and who.server_id == "随便哪家"
+
+
+def test_every_anonymous_identity_says_why(tmp_path):
+    """「未登录」必须带原因——说不出为什么的未登录没法让人自己解决（铁律 6）。"""
+    expired = sign_gls1(_SECRET, "张三", "pro", "jxqc",
+                        (datetime.now() - timedelta(days=1)).isoformat(timespec="seconds"))
+    assert service.current_identity(_cfg(tmp_path, expired)).why_not
+    assert service.current_identity({"enabled": True, "cloud_secret": _SECRET,
+                                     "credential_path": str(tmp_path / "没有.json")}).why_not
+
+
+# ================================================================ 配置合并
+
+def test_data_root_auth_yaml_overlays_but_cannot_touch_local_only_keys(tmp_path, monkeypatch):
+    import bll.config as config
+
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    (installed / "auth.yaml").write_text(
+        "enabled: false\ncloud_secret: old\nmaintenance:\n  passphrase_hash: LOCAL\n"
+        "credential_path: C:/local/cred.json\n", encoding="utf-8")
+    sent = tmp_path / "data" / "config"
+    sent.mkdir(parents=True)
+    (sent / "auth.yaml").write_text(
+        "enabled: true\nserver_id: jxqc\ncloud_secret: new\n"
+        "maintenance:\n  passphrase_hash: FROM_SERVER\ncredential_path: D:/evil.json\n",
+        encoding="utf-8")
+    monkeypatch.setattr(service, "_CONFIG_DIR", installed)
+    monkeypatch.setattr(config, "user_config_dir", lambda: sent)
+
+    merged = service.load_auth_config()
+    assert merged["enabled"] is True and merged["server_id"] == "jxqc"
+    assert merged["cloud_secret"] == "new"
+    assert merged["maintenance"] == {"passphrase_hash": "LOCAL"}, "维护口令被下发覆盖了"
+    assert merged["credential_path"] == "C:/local/cred.json", "凭证路径被下发改走了"
+
+
+def test_a_broken_data_root_auth_yaml_falls_back_to_the_installed_one(tmp_path, monkeypatch):
+    import bll.config as config
+
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    (installed / "auth.yaml").write_text("enabled: false\n", encoding="utf-8")
+    sent = tmp_path / "data" / "config"
+    sent.mkdir(parents=True)
+    (sent / "auth.yaml").write_text(": : : not yaml", encoding="utf-8")
+    monkeypatch.setattr(service, "_CONFIG_DIR", installed)
+    monkeypatch.setattr(config, "user_config_dir", lambda: sent)
+    assert service.load_auth_config() == {"enabled": False}
+
+
+# ================================================================ 报价页的 admin 门
+
+@pytest.fixture
+def pricing_page():
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    _app = QApplication.instance() or QApplication([])
+    from activity.pricing_activity import PricingActivity
+
+    page = PricingActivity()
+    yield page
+    page.deleteLater()
+    _app.processEvents()
+
+
+def test_cost_model_import_needs_admin_but_standalone_still_passes(pricing_page, monkeypatch):
+    """看价（pro）与改价盘（admin）不是一回事；单机模式恒放行，老机器不变。"""
+    from bll.auth.service import Identity
+
+    calls: list[str] = []
+    monkeypatch.setattr("bll.pricing.engine.seed_cost_model_book",
+                        lambda conn: (calls.append("seeded"), (None, "导入了"))[1])
+
+    monkeypatch.setattr(service, "current_identity",
+                        lambda cfg=None: Identity("李四", "pro", "cloud", server_id="jxqc"))
+    pricing_page._seed_cost_model()                              # noqa: SLF001
+    assert calls == [] and "管理员" in pricing_page._hint.text()  # noqa: SLF001
+
+    monkeypatch.setattr(service, "current_identity",
+                        lambda cfg=None: Identity("本机", "admin", "standalone"))
+    pricing_page._seed_cost_model()                              # noqa: SLF001
+    assert calls == ["seeded"]
+
+
+# ================================================================ 顶栏身份
+
+def test_header_hides_identity_in_standalone_and_explains_when_not_logged_in(monkeypatch):
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    _app = QApplication.instance() or QApplication([])
+    from ui.widgets.header_bar import HeaderBar
+
+    bar = HeaderBar()
+    monkeypatch.setattr(service, "load_auth_config", lambda: {"enabled": False})
+    bar.refresh_identity()
+    assert not bar._identity.isVisibleTo(bar) and bar._identity.text() == ""   # noqa: SLF001
+
+    monkeypatch.setattr(service, "load_auth_config", lambda: {"enabled": True})
+    monkeypatch.setattr(service, "current_identity",
+                        lambda cfg=None: service._anonymous("登录已过期"))       # noqa: SLF001
+    bar.refresh_identity()
+    assert "未登录" in bar._identity.text() and "单价" in bar._identity.text()  # noqa: SLF001
+    assert "登录已过期" in bar._identity.toolTip()                              # noqa: SLF001
+    bar.deleteLater()
+    _app.processEvents()

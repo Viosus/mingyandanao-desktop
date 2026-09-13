@@ -198,9 +198,12 @@ def login_and_provision(username: str, password: str, *,
             for what, remote, target in _BUNDLE:
                 fr = client.get(base + remote, headers={"X-Token": session})
                 if fr.status_code == 404:
-                    lines.append(f"{what}：服务器上还没有这一份，请联系管理员。")
                     if target == "auth.yaml":
+                        # 404 在这里最常见的含义是「账号没绑定公司」（nginx 找不到 <sid>/ 目录）
+                        lines.append(f"{what}：这个账号还没有绑定公司，或服务器上还没放这家公司的"
+                                     "账号配置，请联系管理员（/opt/erpf/private/<公司>/auth.yaml）。")
                         return False, lines, ""     # 没有它，后面三份没法确认是不是本公司的
+                    lines.append(f"{what}：服务器上还没有这一份，请联系管理员。")
                     continue
                 if fr.status_code != 200:
                     lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。")
@@ -238,6 +241,69 @@ def login_and_provision(username: str, password: str, *,
         lines.insert(0, f"账号：{exc}")
         return False, lines, server_id
     return any_ok, lines, server_id
+
+
+def refresh_provision(*, transport: httpx.BaseTransport | None = None
+                      ) -> tuple[bool, list[str]]:
+    """用凭证里留着的会话令牌重拉四份配置，**不要账号密码**。返回 (有没有成功过, 逐行结果)。
+
+    管理员在服务器上换了口令 / 换了桶 / 换了模型密钥之后，现场只要点一下「刷新配置」。
+    会话过期（401/403）时如实说去账号栏重登——别让人对着一句「失败了」猜是网络还是权限。
+    """
+    from bll.auth import service
+
+    cfg = service.load_auth_config()
+    base = str(cfg.get("base_url") or "").strip().rstrip("/")
+    if not base or base.startswith("TODO"):
+        return False, ["还没有配置账号服务地址（config/auth.yaml 的 base_url）。"]
+    cred = service.read_credential(cfg)
+    session = str(cred.get("session_token") or "")
+    if not session:
+        return False, ["这台机器还没有登录过公司账号。请到上面的「账号」面板登录。"]
+
+    from bll.auth.auth_provision import validate_auth_yaml
+    from bll.auth.db_provision import validate_db_yaml
+    from bll.auth.llm_provision import validate_llm_yaml
+    from bll.auth.oss_provision import validate_oss_yaml
+
+    validators = {"auth.yaml": validate_auth_yaml, "db.yaml": validate_db_yaml,
+                  "oss.yaml": validate_oss_yaml, "llm.yaml": validate_llm_yaml}
+    lines: list[str] = []
+    any_ok = False
+    timeout = float(cfg.get("timeout_s") or 10)
+    try:
+        with httpx.Client(trust_env=False, timeout=timeout, transport=transport) as client:
+            for what, remote, target in _BUNDLE:
+                fr = client.get(base + remote, headers={"X-Token": session})
+                if fr.status_code in (401, 403):
+                    return False, ["登录已经过期了。请到上面的「账号」面板重新登录。"]
+                if fr.status_code == 404:
+                    lines.append(f"{what}：服务器上还没有这一份，请联系管理员。")
+                    continue
+                if fr.status_code != 200:
+                    lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。")
+                    continue
+                parsed, why = validators[target](fr.text)
+                if parsed is None:
+                    lines.append(f"{what}：{why}")
+                    continue
+                if target == "auth.yaml":
+                    # 刷新时**也要验公司**：管理员一旦把这台机器挪到另一家的目录下，
+                    # 「刷新配置」会是它第一个发现的地方，别让它闷声把配置换掉。
+                    ok, why = _accept_auth(parsed, str(cred.get("token") or ""))
+                    if not ok:
+                        lines.append(f"{what}：{why}")
+                        continue
+                _target, backed = install_private_file(fr.text, target)
+                lines.append(f"{what}：已取回并存到本机{backed}。")
+                any_ok = True
+    except httpx.HTTPError as exc:
+        print(f"[provision] 刷新配置网络异常: {exc!r}", file=sys.stderr, flush=True)
+        return False, lines + ["连不上公司服务器，请检查网络后重试。"]
+    except OSError as exc:
+        print(f"[provision] 刷新配置落盘失败: {exc!r}", file=sys.stderr, flush=True)
+        return False, lines + ["配置写不进本机数据盘，请检查磁盘后重试。"]
+    return any_ok, lines
 
 
 def _accept_auth(parsed: dict, gls1: str) -> tuple[bool, str]:

@@ -121,6 +121,7 @@ class MainWindow(QMainWindow):
         root.addWidget(self._stage_bar)
 
         self._header = HeaderBar()
+        self._header.refresh_identity()
         root.addWidget(self._header)
 
         # ---- 主体：对话常驻在左，阶段工作区在右 ----
@@ -686,6 +687,13 @@ class MainWindow(QMainWindow):
             print(f"[main] {said}", file=__import__("sys").stderr, flush=True)
 
     # ------------------------------------------------------------ 底栏
+
+    def refresh_identity(self) -> None:
+        """顶栏身份刷一次。设置页登录/登出之后调它，免得人要重启才看得到变化。"""
+        try:
+            self._header.refresh_identity()
+        except Exception:  # noqa: BLE001 - 顶栏刷不出来不该拦住主流程
+            pass
 
     def refresh_footer_stats(self) -> None:
         """底栏统计（读库失败时保持原样，不弹错打断操作）。"""

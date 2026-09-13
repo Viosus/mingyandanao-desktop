@@ -225,6 +225,15 @@ def _write_credential(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
+def read_credential(cfg: dict | None = None) -> dict:
+    """本地凭证的内容（会话令牌、账号名、公司标识…）。没有凭证返回空 dict，不抛。
+
+    给 `provision.refresh_provision` 用：「刷新配置」要拿 `session_token` 重拉，
+    不必再让人输一遍密码。**这里不做任何鉴权判定**——那是 `current_identity` 的事。
+    """
+    return _read_credential(credential_path(_cfg(cfg)))
+
+
 def _cache_still_valid(saved_at: str, cache_ttl_s: object, now: datetime) -> bool:
     """离线沿用闸：凭证存盘超过 cache_ttl_s 就不再认，即使令牌本身还没过期。
 
