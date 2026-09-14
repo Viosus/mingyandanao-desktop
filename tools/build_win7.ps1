@@ -33,7 +33,12 @@ if (-not (Test-Path "$Venv\Scripts\python.exe")) {
 }
 
 Write-Host "[win7] 同步源码到 ASCII 路径 $src"
-$exclude = @('.venv','.venv38','dist','build','dist_installer','__pycache__','.pytest_cache','.ruff_cache','samples')
+# 【`config` 必须排除】`/MIR` 会把「源里没有的」删掉，而真配置（config/*.yaml）是 gitignore 的
+# ——从**干净工作树**打包时源里只有 *.example.yaml，于是 C:\erpf7\src\config 里的 app.yaml /
+# llm.yaml / dwg.yaml / cost_model.yaml 会被整批删掉，其中 llm.yaml 带着模型 API key
+# （2026-09-14 打 0.6.6 时 erpf-35 在跑之前逮到，当次靠手工备份躲过）。
+# 排除它没有副作用：ERPF_win7.spec 本来就只打包 config/*.example.yaml，真配置不进包。
+$exclude = @('.venv','.venv38','dist','build','dist_installer','__pycache__','.pytest_cache','.ruff_cache','samples','config')
 & robocopy $repo $src /MIR /XD $exclude /XF "*.pyc" /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy 失败，退出码 $LASTEXITCODE" }
 
