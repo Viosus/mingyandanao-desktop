@@ -621,7 +621,7 @@ class SettingsActivity(PageActivity):
         rl.addStretch()
         grid.addWidget(row, 91, 1)
         self._provision_hint = QLabel(
-            "到「账号」面板登录一次，模型、公司数据库、云存储、账号四份配置会一起取回本机，"
+            "到「账号与权限」面板登录一次，模型、公司数据库、云存储、账号四份配置会一起取回本机，"
             "密钥不经人手。之后管理员在服务器上换了配置，点「刷新配置」即可，不必再输密码。")
         self._provision_hint.setProperty("class", "infoText")
         self._provision_hint.setWordWrap(True)
