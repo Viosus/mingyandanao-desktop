@@ -57,7 +57,14 @@ def validate_oss_yaml(text: str) -> tuple[dict | None, str]:
 def connect_object_storage(username: str, password: str,
                            *, transport: httpx.BaseTransport | None = None
                            ) -> tuple[bool, str]:
-    """登录 → 拉 oss.yaml → 校验 → 落盘 → 登出。返回 (成功与否, 中文结果，不含密钥)。"""
+    """登录 → 拉 oss.yaml → 校验 → 落盘 → 登出。返回 (成功与否, 中文结果，不含密钥)。
+
+    **生产代码已经不走这条路了**（2026-09-13 登录合一）：设置页那颗「登录并连接」按钮是唯一的
+    调用点，它并进「账号与权限」面板的「登录」之后，本函数只剩测试在调——那几条用例锁着
+    `fetch_private_file` 这条通用通道的真实行为（备份、原子写、用完登出），所以留着。
+    **新代码别用它**：它不验「下发的密钥能不能验过这个账号的令牌」、也不验公司对不对得上，
+    那两道闸门只在 `provision.login_and_provision` / `refresh_provision` 里。要取配置走那两个。
+    """
     from bll.auth.provision import fetch_private_file
     from bll.store.oss import OssConfig
 

@@ -866,7 +866,11 @@ def connection_status(conn=None) -> dict:
             whys.append(f"没有找到公司数据库的连接配置（按 {_cfg.user_config_dir() / 'db.yaml'} 的顺序找过）"
                         "——到设置页「账号与权限」登录一次，配置会自动取回本机")
         else:
-            whys.append(f"连接配置 {found} 里主机或口令还是占位（TODO），当作没配")
+            # **这一支才是新机器实际会命中的那个**（安装包总带着 config/db.example.yaml，
+            # 所以「一个都没找到」几乎不发生）——2026-09-12 加登录提示时只加在了上面那支，
+            # 等于加在了一条基本走不到的路上。两支说同一句。
+            whys.append(f"连接配置 {found} 里主机或口令还是占位（TODO），当作没配"
+                        "——到设置页「账号与权限」登录一次，会取回真正的连接配置")
     out["reason"] = "现在连的是本机 SQLite，不是公司云数据库。原因：" + "；".join(whys) + "。"
     return out
 

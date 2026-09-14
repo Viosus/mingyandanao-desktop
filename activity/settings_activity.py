@@ -532,6 +532,17 @@ class SettingsActivity(PageActivity):
              ("不可查看（未登录）" if not identity.authenticated else "不可查看（需专业及以上权限）")),
         ]
         if identity.via != "standalone":
+            # RDS 与 OSS 每家客户公司各一套，「这台机器配的是哪家」是唯一的公司判别键，
+            # 而界面上至今一处都没显示过它——配错公司时人只看到「你的账号不属于这家」，
+            # 看不到「这家」是哪家，没法自己核对。（`auth_provision.status_text` 本来格式化过
+            # 这句，但那个函数零调用，2026-09-14 删掉了，信息挪到这里。）
+            sid = str(cfg.get("server_id") or "")
+            mine = identity.server_id
+            if sid and mine and sid != mine:
+                shown = f"{sid}（你的账号属于 {mine}，对不上）"
+            else:
+                shown = sid or mine or "未配置（这台机器还没取回账号配置）"
+            rows.append(("所属公司", shown))
             rows.append(("账号服务", str(cfg.get("base_url") or "未配置")))
         rows.append(
             ("下车间视图", "提料分单等下车间单据一律不含价格——与账号权限无关，是单据本身的口径"))

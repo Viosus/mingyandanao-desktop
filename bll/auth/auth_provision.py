@@ -167,42 +167,13 @@ def validate_auth_yaml(text: str) -> tuple[dict | None, str]:
     return cfg, ""
 
 
-def connect_account_service(username: str, password: str,
-                            *, transport: httpx.BaseTransport | None = None
-                            ) -> tuple[bool, str]:
-    """登录 → 拉 auth.yaml → 校验 → 落盘 → 登出。返回 (成功与否, 中文结果，不含密钥)。
-
-    **与另外三份同构，是有意的**：设置页那颗按钮按同一个形状挨个调。整套流程与文案口径见
-    `bll/auth/provision.fetch_private_file`。想要「顺带用下发的密钥验一次令牌」的完整版，
-    用 `provision.login_and_provision`。
-    """
-    from bll.auth.provision import fetch_private_file
-
-    ok, said, cfg, backed = fetch_private_file(
-        username, password, remote_path=_FETCH_PATH, target_name=TARGET_NAME,
-        validator=validate_auth_yaml, what="账号配置",
-        missing_hint="这个账号还没有绑定公司，或服务器上还没放这家公司的账号配置，"
-                     "请联系管理员（/opt/erpf/private/<公司>/auth.yaml）。",
-        transport=transport)
-    if not ok:
-        return False, said
-    sid = str((cfg or {}).get("server_id") or "")
-    return True, f"账号系统已启用：公司标识 {sid}。配置已存到本机数据盘{backed}。"
-
-
-def status_text() -> str:
-    """设置页显示用（**不含密钥**）。"""
-    from bll.auth.service import BROKEN_KEY, current_identity, load_auth_config
-
-    conf = load_auth_config()
-    if not bool(conf.get("enabled", False)):
-        return "单机模式（没有启用账号鉴权）：不需要登录，单价与金额可见，变更记录记成本机用户。"
-    who = current_identity(conf)
-    if conf.get(BROKEN_KEY):
-        # 配置读坏了时 server_id 已回落到安装目录那份（空）。这时再写「公司 未提供」
-        # 读着像另一个毛病，会把人往岔路上引（erpf-49 2026-09-13 指出）——真原因只有一个，只说它。
-        return f"已启用账号鉴权，当前未登录：{who.why_not}"
-    sid = str(conf.get("server_id") or "") or "未提供"
-    if not who.authenticated:
-        return f"已启用账号鉴权（公司 {sid}），当前未登录：{who.why_not}"
-    return f"已启用账号鉴权（公司 {sid}），当前身份：{who.label}。"
+#: 这份配置在服务器上的位置。取它的**唯一**一条路是 `provision.login_and_provision` 与
+#: `refresh_provision`（`_BUNDLE` 里第一项）。
+#:
+#: **别照另外三个 provision 模块的样子再加一个 `connect_account_service`**：那种「单份重取」的
+#: 通道不验「下发的密钥能不能验过这个账号的令牌」、也不验公司对不对得上，而这两道闸门正是这份
+#: 配置存在的理由。2026-09-13 真加过一个，从落地到删除**全程零调用**——同 `blobs.upload_pending`
+#: 那次的教训：写好了没人调，等于这个功能不存在，却让人以为有这条路。
+#: 同一天删掉的还有本模块的 `status_text()`：也是零调用，而设置页显示的是它自己的 `_account_rows`
+#: （我甚至在那个没人看的函数上「修」过一次文案）。它要显示的「这台机器配的是哪家公司」确实该有，
+#: 已经挪进设置页「账号与权限」面板的「所属公司」一行。

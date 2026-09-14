@@ -84,6 +84,12 @@ def connect_model_service(username: str, password: str,
 
     通道在 bll/auth/provision.py（2026-09-05 抽出来与 db.yaml 共用），本函数只管校验规则与文案。
     transport 仅测试注入用（httpx.MockTransport，零联网）。
+
+    **生产代码已经不走这条路了**（2026-09-13 登录合一）：设置页那颗「登录并连接」按钮是唯一的
+    调用点，它并进「账号与权限」面板的「登录」之后，本函数只剩测试在调——那几条用例锁着
+    `fetch_private_file` 这条通用通道的真实行为（备份、原子写、用完登出），所以留着。
+    **新代码别用它**：它不验「下发的密钥能不能验过这个账号的令牌」、也不验公司对不对得上，
+    那两道闸门只在 `provision.login_and_provision` / `refresh_provision` 里。要取配置走那两个。
     """
     from bll.auth.provision import fetch_private_file
 
