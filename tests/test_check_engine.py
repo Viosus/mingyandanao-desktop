@@ -565,6 +565,15 @@ def test_run_checks_all_pass():
     assert "条规则" in report.summary and f"核对 {len(RULES)} 条" in report.summary
 
 
+def test_run_checks_carries_tallies():
+    """报告要能说「比了多少项」——零条发现与一项都没比必须分得开（2026-09-15）。"""
+    report = run_checks(full_pass_context(), CFG)
+    by_rule = {t.rule_id: t for t in report.tallies}
+    assert by_rule["area-formula"].compared > 0, "面积规则逐行比过，必须报出条数"
+    assert by_rule["contract-vs-material"].compared > 0
+    assert by_rule["contract-vs-material"].unit == "个价档"
+
+
 def test_run_checks_counts_and_passed_flag():
     ctx = full_pass_context()
     ctx.task_sheets[0].lines[0].area_m2 = 2.50   # 任务单单件面积错 → error（不影响合同对账）

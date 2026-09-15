@@ -340,3 +340,73 @@ def test_box_menu_can_pull_this_orders_files_from_the_cloud(monkeypatch, tmp_pat
     assert rows[0]["name"] == "料单.xlsx" and rows[0]["kind_zh"] == "料单"
     assert rows[0]["local"] is False, "本机没有实体——正是要靠云端拉回来的那一类"
     assert page._pick_from_order_files(page._boxes[0]) == "1 份可选。"   # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 核对报告（2026-09-15）
+
+def test_copy_report_button_really_runs(monkeypatch, tmp_path) -> None:
+    """「复制核对报告」按钮真按一次。
+
+    离屏用例的老毛病是只测打桩那条路（Win7 那次 1174 个测试全绿、真机一点就崩，
+    根因就是 `_exec_dialogs = False` 把模态整条跳过了）。这里直接 `click()`，
+    走的是真槽函数、真剪贴板。
+    """
+    from schemas.order import CheckTally
+
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    page._report_rules = ["area-formula", "contract-vs-material"]     # noqa: SLF001
+    page._report_tallies = [                                          # noqa: SLF001
+        CheckTally(rule_id="area-formula", compared=75, unit="行"),
+        CheckTally(rule_id="contract-vs-material", compared=8, unit="个价档"),
+    ]
+    page._report_scope = "核对框 1：合同 1 份；核对框 2：料单 1 份（75 行）"  # noqa: SLF001
+    page._show_findings([{"rule_id": "material-dup", "severity": "warning",  # noqa: SLF001
+                          "where_text": "料单「x.xls」/1-玻璃单/玻璃编号 BL-503",
+                          "message": "玻璃编号「BL-503」在这份料单里出现了 2 次"}])
+
+    page._report_btn.click()                                          # noqa: SLF001
+    said = page._hint.text()                                          # noqa: SLF001
+    assert "核对报告已复制" in said or "取不到剪贴板" in said, said
+
+    from PySide6.QtWidgets import QApplication
+
+    board = QApplication.clipboard()
+    if board is None:
+        return                      # 这台机器没有剪贴板，上面那句已经如实说了
+    text = board.text()
+    assert "一、对得上的" in text
+    assert "合同与料单对账：比了 8 个价档，都对" in text
+    assert "面积算得平不平：比了 75 行，都对" in text
+    assert "二、要处理的（1 处）" in text
+    assert "BL-503" in text
+
+
+def test_copy_report_says_so_when_there_is_nothing_to_report(monkeypatch, tmp_path) -> None:
+    """还没跑过核对时按它，要说人话并指路，不许交一份空报告（铁律 3 / 6）。"""
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    said = page._copy_report()                                        # noqa: SLF001
+    assert "还没有核对结果" in said and "拖进核对框" in said
+
+
+def test_digest_says_what_reconciled(monkeypatch, tmp_path) -> None:
+    """总结区要正面说一句「对上了什么」。
+
+    2026-09-15 用户报「核对两个 excel 竟然有 9 处没核对上」的成因：那一跑里
+    8 个价档逐档对上、75 行面积全算平，界面上一个字都没有，只剩 9 条「没核成」。
+    """
+    from schemas.order import CheckTally
+
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    page._report_tallies = [                                          # noqa: SLF001
+        CheckTally(rule_id="contract-vs-material", compared=8, unit="个价档")]
+    page._show_findings([{"rule_id": "drawing-crossref", "severity": "info",  # noqa: SLF001
+                          "where_text": "", "message": "没有图纸参与本次核对"}])
+    assert "对上了：合同与料单对账 8 个价档" in page._digest.text()    # noqa: SLF001
+
+
+def test_digest_never_invents_a_count(monkeypatch, tmp_path) -> None:
+    """没有计数就一个字都不说——不许拿零条发现反推成「都对」。"""
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    page._report_tallies = []                                         # noqa: SLF001
+    page._show_findings([])                                           # noqa: SLF001
+    assert "对上了" not in page._digest.text()                        # noqa: SLF001

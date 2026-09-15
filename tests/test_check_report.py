@@ -1,0 +1,237 @@
+"""核对报告 · 简单版，以及它逼出来的那几处修补（2026-09-15 用户拍板）。
+
+用户给了一份手写核对范本（山东冠鲁那一单，`samples/` 里 26 打头的那两份 Excel，
+正是他报「核对两个 excel 竟然有 9 处没核对上，需要考虑直接走 ai 核对了」的那两份），
+要求出一份**比范本更简洁**的报告。
+
+实跑取证的结论是：**那 9 处不是规则不够，是呈现把干成的活埋了**。
+那一跑里 `contract-vs-material` 把范本第（一）节整节都对出来了——8 个价档逐档对上、
+料单 75 行 0 行跳过、合计 622384.45 元与合同写的一致——而界面上一个字都没说，
+只列了 9 条「任务单未提供」。所以这里锁的第一件事就是：**那些数必须说出来**。
+
+用真文件锁（`samples/` 不在本机时跳过）：范本里的数字与这里的断言是同一批。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import pytest  # noqa: E402
+
+from bll.check.engine import CheckContext, run_checks  # noqa: E402
+from bll.check.from_files import read_box, run_box_check  # noqa: E402
+from bll.check.report_text import build  # noqa: E402
+from bll.check.rules import _fmt  # noqa: E402
+from schemas.order import (  # noqa: E402
+    CheckFinding,
+    CheckTally,
+    MaterialLine,
+    MaterialList,
+    MaterialSheet,
+)
+
+SAMPLES = ROOT / "samples"
+MATERIAL = SAMPLES / "26.8.13山东冠鲁歇甲城料单带单价.xls"
+CONTRACT = SAMPLES / "26.8.13山东冠鲁昌平区北七家镇歇甲庄村(A地块.xls"
+real_files = pytest.mark.skipif(not (MATERIAL.is_file() and CONTRACT.is_file()),
+                                reason="samples/ 不在本机")
+
+
+def _real_report():
+    b1 = read_box([str(CONTRACT)], label="核对框 1")
+    b2 = read_box([str(MATERIAL)], label="核对框 2")
+    return run_box_check([b1, b2])
+
+
+# ─────────────────────────── 范本第（一）节：对得上的 ───────────────────────────
+
+@real_files
+def test_the_real_pair_reports_what_actually_reconciled() -> None:
+    """8 个价档逐档对上——这句话必须能说出口，而不是零条发现默默带过。"""
+    rep = _real_report()
+    t = {x.rule_id: x for x in rep.tallies}
+    assert t["contract-vs-material"].compared == 8, "合同 8 个价档，一档都不能漏"
+    assert t["contract-vs-material"].unit == "个价档"
+    assert "75/75 行" in t["contract-vs-material"].note, "料单 75 行一行没跳过，要说出来"
+    assert "622384.45" in t["contract-vs-material"].note, \
+        "合同合计要原样印出来（范本给的就是这个数）"
+    assert t["area-formula"].compared == 75
+    assert t["area-formula"].skipped == 0
+
+
+@real_files
+def test_report_has_three_sections_and_names_the_reconciled_rule() -> None:
+    rep = _real_report()
+    text = build(rep.findings, checked_rules=rep.checked_rules, tallies=rep.tallies)
+    assert "一、对得上的" in text
+    assert "二、要处理的" in text
+    assert "三、没核成的" in text
+    assert "合同与料单对账：比了 8 个价档" in text, "第一节要点名是哪条规则、比了多少"
+
+
+# ────────────────────── 范本第（二）节：料单里同一个编号写了两遍 ──────────────────
+
+@real_files
+def test_the_duplicate_glass_numbers_the_sample_report_found() -> None:
+    """BL-503 / BL-504 在「1-玻璃单」与「4-南立面玻璃」各写了一遍。
+
+    范本给的数：8 片 / 85.94㎡ / 31798.41 元。**在此之前十条规则一条都查不出来**
+    ——面积逐行算得平，价档也逐档对得上（两边都含着那份重复），
+    于是核对页报「没有要处理的」，而合同里已经多算了三万块钱的玻璃。
+    """
+    rep = _real_report()
+    dups = [f for f in rep.findings if f.rule_id == "material-dup"]
+    assert {f.where.split("玻璃编号 ")[-1] for f in dups} == {"BL-503", "BL-504"}
+    assert all(f.severity == "warning" for f in dups), \
+        "只到提醒级：真实厂里有「同一个编号分两批下」的排法，规则不替人决定删哪一行"
+    both = " ".join(f.message for f in dups)
+    assert "1-玻璃单" in both
+    assert "4-南立面玻璃" in both, "要点名重在哪两张分表"
+    assert "21.17㎡" in both
+    assert "64.77㎡" in both, "合起来 85.94㎡ = 范本给的数"
+    assert "逐字相同" in both, "尺寸数量单价一模一样这件事本身就是判断依据"
+
+
+# ────────────────────── 范本第（三）节：按米按个计费的那几行核不了 ─────────────────
+
+@real_files
+def test_extra_charge_rows_are_declared_uncheckable() -> None:
+    """粘附框 156.55 米、切边 4 个：料单按片记，核不了——必须说，别闷着（铁律 3）。"""
+    rep = _real_report()
+    said = [f for f in rep.findings if f.message.startswith("附加计费行核不了")]
+    assert len(said) == 1, "几行收成一条说，不按行刷屏"
+    assert "粘附框共计156.55米" in said[0].message
+    assert "切边共计4个" in said[0].message
+
+
+# ─────────────────────── 第一节绝不许把「没比过」说成「对上了」 ────────────────────
+
+def test_a_rule_without_a_tally_is_never_claimed_as_all_correct() -> None:
+    """没给计数的规则只能说「跑完没报问题」。
+
+    这是这一整套东西存在的理由：发现列表里只有「对不上的」，所以
+    「比了 75 行行行都对」与「那几列压根没值、一项都没比」长得一模一样。
+    替它吹成「都对」就是编数——同 data_root 那条「全程没有一句话说过这不是云库」。
+    """
+    text = build([], checked_rules=["area-formula"], tallies=[])
+    assert "跑完没报问题" in text
+    assert "没给出比了多少项" in text
+    assert "都对" not in text
+
+
+def test_a_rule_that_compared_nothing_is_not_listed_as_reconciled() -> None:
+    """自报「一项都没比」的规则，第一节里一个字都不提它。"""
+    text = build([], checked_rules=["box-piece-diff"],
+                 tallies=[CheckTally(rule_id="box-piece-diff", compared=0,
+                                     unit="个玻璃编号")])
+    assert "两框逐片对账" not in text
+    assert "这一次没有哪一条规则是跑完又没报问题的。" in text
+
+
+def test_a_rule_can_be_partly_reconciled_and_partly_not() -> None:
+    """一条规则可以一半对得上、一半对不上——范本正是把同一件事拆在两节里说的。
+
+    2026-09-15 实跑照出来的：原先按「这条规则报过东西就整条不提」写，
+    结果这一单最实打实的一条对账（8 个价档逐档对上）从报告里整条消失了。
+    """
+    bad = CheckFinding(rule_id="contract-vs-material", severity="error",
+                       message="价档 370 元/㎡ 面积对不上", where="合同 X")
+    text = build([bad], checked_rules=["contract-vs-material"],
+                 tallies=[CheckTally(rule_id="contract-vs-material", compared=8,
+                                     unit="个价档")])
+    assert "比了 8 个价档，其中 1 处对不上（见下）" in text
+    assert "二、要处理的（1 处）" in text
+
+
+def test_skipped_items_are_not_swallowed() -> None:
+    """缺值跳过的那几项是**没比**，不是「比过且没问题」。"""
+    text = build([], checked_rules=["area-formula"],
+                 tallies=[CheckTally(rule_id="area-formula", compared=70,
+                                     skipped=5, unit="行")])
+    assert "比了 70 行，都对（另有 5 行缺值没比）" in text
+
+
+# ──────────────────────────── 「没核成」按原因归拢 ────────────────────────────
+
+def test_same_reason_findings_collapse_into_one_line() -> None:
+    """7 条「任务单未提供，无法核对 X」收成一行——这正是用户看到的那 9 处的大头。
+
+    归拢靠的是**原文第一个逗号之前那一截逐字相同**，不是我们判断它们是一回事。
+    """
+    rows = [CheckFinding(rule_id=rid, severity="info",
+                         message=f"任务单未提供，无法核对{what}")
+            for rid, what in (("perimeter-formula", "周长公式"),
+                              ("packaging-consistency", "包装方式"),
+                              ("drawing-ref", "图号引用"))]
+    text = build(rows, checked_rules=[r.rule_id for r in rows])
+    assert "任务单未提供——这 3 条没跑：" in text
+    assert text.count("任务单未提供") == 1, "原因只印一遍，不是三遍"
+    assert "周长算得平不平" in text
+    assert "包装说明闭环" in text
+
+
+def test_a_lone_uncheckable_keeps_its_own_words() -> None:
+    """只有一条的那一类原样端出来，不套「这 1 条没跑」的壳子。"""
+    rows = [CheckFinding(rule_id="drawing-crossref", severity="info",
+                         message="没有图纸参与本次核对，图号对不上号这半边查不了")]
+    text = build(rows, checked_rules=["drawing-crossref"])
+    assert "没有图纸参与本次核对，图号对不上号这半边查不了" in text
+    assert "这 1 条没跑" not in text
+
+
+def test_report_does_not_truncate_by_default() -> None:
+    """报告是拿去发给人的，读者没有「点开看全文」那一步——半句话比啰嗦严重得多。"""
+    long_msg = "没有图纸参与本次核对，" + "把 DWG 导进来再重跑。" * 12
+    text = build([CheckFinding(rule_id="drawing-crossref", severity="info",
+                               message=long_msg)],
+                 checked_rules=["drawing-crossref"])
+    assert long_msg in text
+    assert "…" not in text
+
+
+# ──────────────────────── 顺手修掉的两处（都由报告照出来）────────────────────────
+
+@real_files
+def test_full_width_brackets_are_not_a_different_project() -> None:
+    """项目名只差全角/半角括号，不该报「请先确认这两份单子是不是同一单」。
+
+    真事：这一跑里它是**唯一一条「要处理的」**，而它是假的。
+    一份报告里唯一那条待办是误报，比没有报告还糟。
+    """
+    rep = _real_report()
+    heads = [f for f in rep.findings if f.rule_id == "box-head-diff"]
+    assert heads == [], f"不该有抬头差异：{[f.message for f in heads]}"
+
+
+def test_money_is_never_printed_in_scientific_notation() -> None:
+    """`_fmt` 原先是 `%g`（6 位有效数字）：122 万的合计会印成「1.23457e+06 元」，
+    而 622384.45 与 622384.00 印出来一模一样——「对不上」那句话会摆出两个相同的数。"""
+    assert _fmt(1234567.89) == "1234567.89"
+    assert _fmt(622384.45) == "622384.45"
+    assert _fmt(19000.0) == "19000"
+    assert _fmt(4653.8) == "4653.8"
+    assert _fmt(None) == "未提供"
+    assert "e+" not in _fmt(98765432.1)
+
+
+# ──────────────────────────── 计数不许自己长出来 ────────────────────────────
+
+def _one_line_material() -> MaterialList:
+    line = MaterialLine(glass_no="BL-1", width_mm=1000.0, height_mm=2000.0,
+                        qty=2, piece_area_m2=2.0, total_area_m2=4.0)
+    return MaterialList(source_file="料单.xls",
+                        sheets=[MaterialSheet(sheet_name="1-玻璃单", lines=[line])])
+
+
+def test_tally_is_reset_between_runs() -> None:
+    """同一个 ctx 跑两遍，计数不能累加成两倍（那会让报告说「比了 150 行」）。"""
+    ctx = CheckContext(material_lists=[_one_line_material()])
+    first = {t.rule_id: t.compared for t in run_checks(ctx).tallies}
+    second = {t.rule_id: t.compared for t in run_checks(ctx).tallies}
+    assert first == second
+    assert first["area-formula"] == 1

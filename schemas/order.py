@@ -155,6 +155,27 @@ class CheckFinding(BaseModel):
     source_kind: str = ""                 # material_list / task_sheet / contract / ""
 
 
+class CheckTally(BaseModel):
+    """一条规则这一次**真比了多少项**（2026-09-15 加，只为核对报告的「对得上的」那一节）。
+
+    为什么必须有这个东西
+    --------------------
+    发现列表只记「对不上的」。于是「这条规则比了 75 行、行行都对」与
+    「这条规则一项都没比（那几列在这份表里压根没有值）」在界面上长得**一模一样**
+    ——都是零条发现。核对报告要正面说一句「这些是对上的」，靠零条发现说这句话
+    就是编数（铁律 3），同 data_root 那条「全程没有一句话说过这不是云库」的教训。
+
+    规则**可以不报**：报了就说「75 行都对」，没报就只说「跑完没报问题」，
+    两种说法在报告里是分得开的。不许拿零条发现反推比过了多少项。
+    """
+
+    rule_id: str = ""
+    compared: int = 0                     # 真正比过的项数
+    skipped: int = 0                      # 缺值跳过、没参与比对的项数
+    unit: str = "项"                      # 计量单位：行 / 个价档 / 片 / 张…
+    note: str = ""                        # 一句话补充（合计面积、合计金额之类），可空
+
+
 class CheckReport(BaseModel):
     """一次核对运行的结果。"""
 
@@ -162,3 +183,6 @@ class CheckReport(BaseModel):
     checked_rules: list[str] = Field(default_factory=list)
     passed: bool = True                   # 无 error 级发现
     summary: str = ""
+    # 「比了多少项」的台账；按规则 id 一条。**只增不改**：老的调用方不传就是空列表，
+    # 报告那边会退回「跑完没报问题」的说法（见 bll/check/report_text.py）。
+    tallies: list[CheckTally] = Field(default_factory=list)

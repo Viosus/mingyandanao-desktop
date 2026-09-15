@@ -370,7 +370,8 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
     `key_column` 是界面上那个「按哪一列对」选的列名；留空 = 自动猜。
     """
     from bll.check.cross_box import compare_boxes
-    from bll.check.engine import CheckContext, run_checks, summarize
+    from bll.check.engine import (CheckContext, collect_tallies, run_checks,
+                                  summarize)
     from bll.check.from_db import dedupe_material_views
     from bll.config import load_check_rules
     from schemas.order import CheckReport
@@ -427,7 +428,7 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
         # 跨框那 5 条也是**按玻璃对的**（键是玻璃编号、比的是尺寸片数图号）。
         # 一份业务单据都没有时别让它们开口——否则拿两份汽车台账来对，
         # 界面会冒出一句「两边都没有带玻璃编号的明细」，人只会觉得莫名其妙。
-        cross_findings, cross_checked = compare_boxes(boxes, cfg)
+        cross_findings, cross_checked = compare_boxes(boxes, cfg, tally=ctx.tally)
         findings.extend(cross_findings)
         checked.extend(cross_checked)
 
@@ -442,8 +443,22 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
     findings = sorted(findings, key=lambda f: order.get(f.severity, 3))
 
     summary, passed = summarize(findings, checked)
+    # 记账口袋是同一个 `ctx.tally`（引擎那 10 条 + 跨框那几条都往里写），
+    # 所以这里收一次就是全的。`collect_tallies` 只认注册表里的规则 id，
+    # 跨框那几条要另收——它们不在 `rules.RULES` 里。
+    from bll.check.cross_box import RULE_IDS as _CROSS_IDS
+    from schemas.order import CheckTally
+
+    tallies = collect_tallies(ctx)
+    for rid in _CROSS_IDS:
+        got = ctx.tally.get(rid)
+        if isinstance(got, dict):
+            tallies.append(CheckTally(rule_id=rid, compared=int(got.get("compared") or 0),
+                                      skipped=int(got.get("skipped") or 0),
+                                      unit=str(got.get("unit") or "项"),
+                                      note=str(got.get("note") or "")))
     return CheckReport(findings=findings, checked_rules=checked,
-                       passed=passed, summary=summary)
+                       passed=passed, summary=summary, tallies=tallies)
 
 
 def _compare_generic_tables(boxes: list[Box], cfg: dict, vocab, key_column: str = ""):

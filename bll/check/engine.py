@@ -18,7 +18,8 @@ from dataclasses import dataclass, field
 
 from bll.check.rules import RULES
 from bll.config import load_check_rules
-from schemas.order import CheckFinding, CheckReport, Contract, MaterialList, TaskSheet
+from schemas.order import (CheckFinding, CheckReport, CheckTally, Contract,
+                          MaterialList, TaskSheet)
 
 
 @dataclass
@@ -37,6 +38,12 @@ class CheckContext:
     task_sheets: list[TaskSheet] = field(default_factory=list)
     drawings: list = field(default_factory=list)   # list[bll.drawings.AnyDrawing]
 
+    #: 规则往这里记「这一次真比了多少项」（`rules.tally()` 写，`run_checks` 收走）。
+    #: 放在输入对象上是为了**不动规则的签名**——十条规则、两个入口、几十个用例
+    #: 都按 `fn(ctx, params) -> list[CheckFinding]` 写着，改签名的代价远大于这件事本身。
+    #: 规则不报就没有这一条，报告那边照旧说「跑完没报问题」，不反推（铁律 3）。
+    tally: dict = field(default_factory=dict)
+
 
 def run_checks(ctx: CheckContext, rules_cfg: dict | None = None) -> CheckReport:
     """跑全部启用的规则，汇总为 CheckReport。
@@ -50,6 +57,7 @@ def run_checks(ctx: CheckContext, rules_cfg: dict | None = None) -> CheckReport:
 
     findings: list[CheckFinding] = []
     checked: list[str] = []
+    ctx.tally.clear()           # 同一个 ctx 跑第二遍时不许把上一遍的计数留着
     for rule_id, fn in RULES.items():
         params = rules_section.get(rule_id) or {}
         if not params.get("enabled", True):
@@ -59,7 +67,26 @@ def run_checks(ctx: CheckContext, rules_cfg: dict | None = None) -> CheckReport:
 
     summary, passed = summarize(findings, checked)
     return CheckReport(findings=findings, checked_rules=checked,
-                       passed=passed, summary=summary)
+                       passed=passed, summary=summary,
+                       tallies=collect_tallies(ctx))
+
+
+def collect_tallies(ctx: CheckContext) -> list[CheckTally]:
+    """把 `ctx.tally` 里规则记下的计数收成 `CheckTally` 列表（按规则注册表顺序）。
+
+    只搬运，不换算、不补默认值——规则没记的规则就没有这一条。
+    """
+    out: list[CheckTally] = []
+    for rule_id in RULES:
+        got = ctx.tally.get(rule_id)
+        if not isinstance(got, dict):
+            continue
+        out.append(CheckTally(rule_id=rule_id,
+                              compared=int(got.get("compared") or 0),
+                              skipped=int(got.get("skipped") or 0),
+                              unit=str(got.get("unit") or "项"),
+                              note=str(got.get("note") or "")))
+    return out
 
 
 def summarize(findings: list[CheckFinding],

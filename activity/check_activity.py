@@ -278,6 +278,13 @@ class CheckActivity(PageActivity):
         # ——**不是「更多…」那种能被忽视的写法**，铁律 3 不许把问题藏没。
         # 刻意用按钮不用菜单：新增 QMenu 要过 main.py --selftest 的菜单闸门与 Win7 的
         # QMenu.exec 雷区，这里没有用菜单的理由。
+        # 出「核对报告」要用的四样（每跑完一次核对就换一份）。**页面自己不算数**，
+        # 全部原样来自 CheckReport 与 describe_boxes（铁律 3）。
+        self._report_rules: list[str] = []
+        self._report_tallies: list = []
+        self._report_scope = ""
+        self._report_heading = ""
+
         self._bucket = "todo"
         bucket_row = QHBoxLayout()
         bucket_row.setSpacing(8)
@@ -294,6 +301,16 @@ class CheckActivity(PageActivity):
         for b in (self._todo_btn, self._blocked_btn, self._all_btn):
             set_btn_role(b, "ghost")
             bucket_row.addWidget(b)
+        # 「核对报告」（2026-09-15 用户：核对报告要出简单版，比手写范本更简洁）。
+        # 出的是纯文本，直接进剪贴板——能发微信、能贴进邮件。**刻意不弹窗**：
+        # QMessageBox 那条路在 PySide2 + offscreen 上必段错误（CLAUDE.md 比例注记那条），
+        # Win7 版的模态关根本验不到它。
+        self._report_btn = QPushButton("复制核对报告")
+        self._report_btn.setToolTip("把这一次核对写成三段话——对得上的 / 要处理的 / 没核成的"
+                                    "——复制到剪贴板，可以直接发出去")
+        self._report_btn.clicked.connect(self._copy_report)
+        set_btn_role(self._report_btn, "ghost")
+        bucket_row.addWidget(self._report_btn)
         bucket_row.addStretch()
 
         # 「按哪一列对」（2026-09-14 用户：「是要加一个选择器，但是要提供默认选项」）。
@@ -454,6 +471,10 @@ class CheckActivity(PageActivity):
 
         self._showing_boxes = True
         self._sync_key_selector(boxes)
+        self._report_rules = list(report.checked_rules)
+        self._report_tallies = list(getattr(report, "tallies", []) or [])
+        self._report_scope = describe_boxes(boxes)
+        self._report_heading = "核对报告 · 按框核对"
         self._show_findings([f.model_dump() for f in report.findings])
         # 右上角只说「这是谁跑的」，**结论归结论区一处说**（2026-09-14）：
         # 原先这里写「通过」、正下方写「6 处提醒」，同屏打架，而「通过」只表示没有 error
@@ -909,6 +930,13 @@ class CheckActivity(PageActivity):
         names = "、".join(rule_title(r) for r in rules[:6])
         more = f" 等 {len(rules)} 条" if len(rules) > 6 else ""
         # 右上角只说「什么时候、按什么跑的」；**结论归结论区一处说**（2026-09-14）
+        self._report_rules = list(rules)
+        # **按库里那一单核对没有计数**：`CheckTally` 不落库（共库上 erpf_app 没有
+        # ALTER 权限，给 check_runs 加列会让所有客户端连不上库）。报告第一节因此
+        # 只会说「跑完没报问题」——这是如实的，不许反推成「都对」。
+        self._report_tallies = []
+        self._report_scope = self._describe_run_inputs(run) or ""
+        self._report_heading = f"核对报告 · 按库里这一单核对 · {run['started_at']}"
         self._summary.setText(
             f"{run['started_at']} · 按库里这一单核对 · 查了 {len(rules)} 条规则")
         # tooltip 两段：查了什么规则（第 9 条那层）+ 拿什么单据跑的（输入清单）。
@@ -1171,6 +1199,7 @@ class CheckActivity(PageActivity):
         """
         from bll.check.engine import highlights
         from bll.check.present import count_buckets, verdict_line
+        from bll.check.rules import rule_title
 
         try:
             from bll.config import load_check_rules
@@ -1192,12 +1221,57 @@ class CheckActivity(PageActivity):
         lines = [verdict_line(n, cfg=cfg)]
         if counts:
             lines.append(f"这一次：{counts}。")
+        # 「对上了什么」——2026-09-15 补。在此之前总结区只说对不上的与没核成的，
+        # 于是一次把 8 个价档逐档对平、75 行面积全算平的核对，界面上一个字都没有，
+        # 看着就像「啥也没核出来」（用户报「核对两个 excel 竟然有 9 处没核对上」的成因）。
+        # 只列**规则自己报了计数**的那几条，没报计数的一个字不提（不反推）。
+        done = []
+        for t in self._report_tallies:
+            n = int(getattr(t, "compared", 0) or 0)
+            if n > 0:
+                done.append(f"{rule_title(str(getattr(t, 'rule_id', '')))} {n} "
+                            f"{getattr(t, 'unit', '') or '项'}")
+        if done:
+            lines.append("对上了：" + "、".join(done) + "。")
         detail = highlights(rows, cfg=cfg)
         if detail:
             lines.append("最集中的几类——")
             lines += [f"　· {line}" for line in detail]
         self._digest.setText(chr(10).join(lines))
         self._digest.show()
+
+    def _copy_report(self) -> str:
+        """出一份简单版核对报告，放进剪贴板。返回底栏那句话（测试也拿它当返回值）。
+
+        2026-09-15 用户拍板：核对报告要出简单版，**比手写范本更简洁**。
+        内容全部来自这一次的发现与计数，本页一个数都不算（铁律 3）。
+        """
+        from PySide6.QtWidgets import QApplication
+
+        from bll.check.report_text import build
+
+        if not self._rows and not self._report_rules:
+            said = "还没有核对结果，出不了报告。把单据拖进核对框，放下就自动核对。"
+            self._hint.setText(said)
+            return said
+        try:
+            from bll.config import load_check_rules
+
+            cfg = load_check_rules() or {}
+        except Exception:       # noqa: BLE001 - 配置坏了不该让按钮变成死键
+            cfg = {}
+        text = build(self._rows, checked_rules=self._report_rules,
+                     tallies=self._report_tallies, scope=self._report_scope,
+                     heading=self._report_heading or "核对报告", cfg=cfg)
+        clip_board = QApplication.clipboard()
+        if clip_board is None:      # 离屏/无剪贴板的环境（自检、测试）
+            said = "这台机器上取不到剪贴板，报告没能复制。"
+            self._hint.setText(said)
+            return said
+        clip_board.setText(text)
+        said = f"核对报告已复制（{len(text.splitlines())} 行），可以直接粘贴发出去。"
+        self._hint.setText(said)
+        return said
 
     def _empty_digest_text(self) -> str:
         """一条发现都没有时说什么。**四种处境四种说法**，不许共用一句。"""

@@ -189,9 +189,17 @@ def _norm_text(value) -> str:
 
 # ---------------------------------------------------------------- 入口
 
-def compare_boxes(boxes, cfg: dict | None = None) -> tuple[list[CheckFinding], list[str]]:
-    """两两比对所有框。返回 (发现, 这一次跑了哪几条跨框规则)。"""
+def compare_boxes(boxes, cfg: dict | None = None, *,
+                  tally: dict | None = None) -> tuple[list[CheckFinding], list[str]]:
+    """两两比对所有框。返回 (发现, 这一次跑了哪几条跨框规则)。
+
+    `tally` 是调用方给的口袋（就是 `CheckContext.tally` 那一个），跨框规则往里记
+    「这一次真比了多少个编号」。**不传就不记**，老调用方一个字不用改。
+    没有它，核对报告没法把「逐片比了 73 个编号都对」与「逐片比对压根没得比」
+    分开说——两种情形都是零条发现（2026-09-15）。
+    """
     rules_section = ((cfg or {}).get("rules") or {})
+    pocket = tally if isinstance(tally, dict) else None
     findings: list[CheckFinding] = []
 
     filled = [b for b in boxes if b.files]
@@ -219,23 +227,36 @@ def compare_boxes(boxes, cfg: dict | None = None) -> tuple[list[CheckFinding], l
     indexes = [index_box(b) for b in usable]
     for i in range(len(indexes)):
         for j in range(i + 1, len(indexes)):
-            findings.extend(_compare_pair(indexes[i], indexes[j], rules_section))
+            findings.extend(_compare_pair(indexes[i], indexes[j], rules_section, pocket))
     return findings, checked
 
 
-def _compare_pair(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFinding]:
+def _note(pocket, rule_id: str, *, compared: int, unit: str, note: str = "") -> None:
+    """跨框规则记账。口径与 `rules._tally` 一致：只记**真比过的**项数。"""
+    if pocket is None:
+        return
+    cur = pocket.setdefault(rule_id, {"compared": 0, "skipped": 0, "unit": unit, "note": ""})
+    cur["compared"] += int(compared)
+    cur["unit"] = unit
+    if note:
+        cur["note"] = (cur["note"] + "；" + note) if cur["note"] else note
+
+
+def _compare_pair(a: BoxIndex, b: BoxIndex, rules_section: dict,
+                  pocket: dict | None = None) -> list[CheckFinding]:
     out: list[CheckFinding] = []
-    out.extend(_piece_diff(a, b, rules_section))
+    out.extend(_piece_diff(a, b, rules_section, pocket))
     out.extend(_config_diff(a, b, rules_section))
-    out.extend(_total_diff(a, b, rules_section))
+    out.extend(_total_diff(a, b, rules_section, pocket))
     out.extend(_drawing_diff(a, b, rules_section))
-    out.extend(_head_diff(a, b, rules_section))
+    out.extend(_head_diff(a, b, rules_section, pocket))
     return out
 
 
 # ---------------------------------------------------------------- 1 逐片明细
 
-def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFinding]:
+def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
+                pocket: dict | None = None) -> list[CheckFinding]:
     """两个框的逐片明细：缺行/多行、尺寸、数量。"""
     rule_id = "box-piece-diff"
     params = rules_section.get(rule_id) or {}
@@ -248,11 +269,16 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFind
         return [_missing_param(rule_id, k) for k in missing]
 
     pair = f"{a.label} × {b.label}"
+    # 「没得比」这两条也要记一笔 compared=0。否则本条规则既没有发现、又没有计数，
+    # 核对报告会把它算进「跑完没报问题」——而同一份报告的「没核成」那一节
+    # 正写着「逐片比对这一项没得比」，两节自相矛盾（2026-09-15 实跑照出来的）。
     if not a.pieces and not b.pieces:
+        _note(pocket, rule_id, compared=0, unit="个玻璃编号")
         return [_info(NOCOMPARE_ID, f"{pair}：两边都没有带玻璃编号的明细"
                                "（合同只有价档、图纸只有图号都属这种），逐片比对这一项没得比。",
                       where=pair)]
     if not a.pieces or not b.pieces:
+        _note(pocket, rule_id, compared=0, unit="个玻璃编号")
         empty, full = (a, b) if not a.pieces else (b, a)
         return [_info(NOCOMPARE_ID, f"{pair}：「{empty.label}」里没有带玻璃编号的明细，"
                                f"「{full.label}」有 {len(full.pieces)} 个编号，逐片比对这一项没得比。",
@@ -267,7 +293,10 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFind
             many_note="——两边可能根本不是同一批玻璃"
                       "（比如其中一份是全厂导出的任务单，里面绝大多数是别的工程）"))
 
-    for no in sorted(set(a.pieces) & set(b.pieces)):
+    both = sorted(set(a.pieces) & set(b.pieces))
+    _note(pocket, rule_id, compared=len(both), unit="个玻璃编号",
+          note=f"{pair}：两边都有的编号 {len(both)} 个")
+    for no in both:
         sa, sb = a.sizes_of(no), b.sizes_of(no)
         if sa and sb and _sizes_differ(sa, sb, tol):
             if len(out) < cap:
@@ -386,7 +415,8 @@ def _config_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFin
 
 # ---------------------------------------------------------------- 3 合计
 
-def _total_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFinding]:
+def _total_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
+                pocket: dict | None = None) -> list[CheckFinding]:
     """两个框的合计片数与合计面积。分批下单时两边本来就不等，故默认只提醒。"""
     rule_id = "box-total-diff"
     params = rules_section.get(rule_id) or {}
@@ -399,6 +429,8 @@ def _total_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFind
     pair = f"{a.label} × {b.label}"
     out: list[CheckFinding] = []
     qa, qb = a.total_qty(), b.total_qty()
+    # 两侧都拿得到才算「比过」；有一侧是 None 就是没得比，一项都不记（铁律 3）
+    n_cmp = int(qa is not None and qb is not None)
     if qa is not None and qb is not None and qa != qb:
         out.append(_finding(
             rule_id, params,
@@ -412,6 +444,14 @@ def _total_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFind
             f"合计面积对不上：{a.label} 共 {ra:.3f}㎡，{b.label} 共 {rb:.3f}㎡"
             f"（差 {abs(ra - rb):.3f}㎡）",
             expected=f"{a.label}：{ra:.3f}", actual=f"{b.label}：{rb:.3f}", where=pair))
+    n_cmp += int(ra is not None and rb is not None)
+    bits = []
+    if qa is not None and qb is not None:
+        bits.append(f"合计片数 {qa} 对 {qb}")
+    if ra is not None and rb is not None:
+        bits.append(f"合计面积 {ra:.3f}㎡ 对 {rb:.3f}㎡")
+    _note(pocket, rule_id, compared=n_cmp, unit="项合计",
+          note=f"{pair}：{'、'.join(bits)}" if bits else "")
     return out
 
 
@@ -449,7 +489,8 @@ def _drawing_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFi
 
 # ---------------------------------------------------------------- 5 抬头
 
-def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFinding]:
+def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
+               pocket: dict | None = None) -> list[CheckFinding]:
     """客户、项目、合同号、供方对不对得上——拿错单子是最贵的错，先在这里拦一道。
 
     客户名与项目名允许**一边是另一边的开头**（ERP 的项目名字段过短会截断，
@@ -463,10 +504,12 @@ def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFindi
 
     pair = f"{a.label} × {b.label}"
     out: list[CheckFinding] = []
+    done: list[str] = []
     for key in ("合同号", "客户", "项目", "供方"):
         va, vb = a.heads.get(key) or [], b.heads.get(key) or []
         if not va or not vb:
             continue
+        done.append(key)
         prefix_ok = key in ("客户", "项目")
         if _values_agree(va, vb, prefix_ok=prefix_ok):
             continue
@@ -476,6 +519,8 @@ def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFindi
             f"{b.label} 写的是「{'、'.join(vb)}」——请先确认这两份单子是不是同一单",
             expected=f"{a.label}：{'、'.join(va)}", actual=f"{b.label}：{'、'.join(vb)}",
             where=pair))
+    _note(pocket, rule_id, compared=len(done), unit="个抬头字段",
+          note=f"{pair}：核过 {'、'.join(done)}" if done else "")
     return out
 
 

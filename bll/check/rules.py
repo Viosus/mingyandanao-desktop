@@ -71,6 +71,33 @@ def _missing_param(rule_id: str, key: str) -> CheckFinding:
                  where="config/check_rules.yaml")
 
 
+def _tally(ctx, rule_id: str, *, compared: int, unit: str,
+           skipped: int = 0, note: str = "") -> None:
+    """记一笔「这条规则这一次真比了多少项」（2026-09-15）。
+
+    只有**真的逐项比过**才记。发现列表里只有「对不上的」，所以零条发现有两种截然
+    不同的含义——「比了 75 行行行都对」和「那几列压根没值、一项都没比」。核对报告
+    要正面说「这些是对上的」，就必须能把这两种分开（铁律 3）。
+
+    `skipped` 是**缺值跳过、没参与比对**的项数，不是「比过且没问题」的项数。
+    报告里它会原样说出来：「75 行里 3 行缺尺寸没比」。
+
+    写在 `ctx.tally` 上而不是改规则返回值：十条规则、两个入口、几十个用例都按
+    `fn(ctx, params) -> list[CheckFinding]` 写着，改签名的代价远大于这件事本身。
+    `ctx` 可能是测试里手搓的轻量对象，没有 tally 属性时**静默不记**——
+    少一行报告说辞，总比让核对整个抛异常好。
+    """
+    bag = getattr(ctx, "tally", None)
+    if not isinstance(bag, dict):
+        return
+    cur = bag.setdefault(rule_id, {"compared": 0, "skipped": 0, "unit": unit, "note": ""})
+    cur["compared"] += int(compared)
+    cur["skipped"] += int(skipped)
+    cur["unit"] = unit
+    if note:
+        cur["note"] = (cur["note"] + "；" + note) if cur["note"] else note
+
+
 def _num(params: dict, key: str) -> float | None:
     v = params.get(key)
     if isinstance(v, bool) or not isinstance(v, (int, float)):
@@ -94,8 +121,6 @@ def _fmt(v: float | int | None) -> str:
     if isinstance(v, int) or float(v).is_integer():
         return f"{int(v)}"
     return f"{v:.3f}".rstrip("0").rstrip(".")
-
-
 
 
 # ╔══════════════════════════════════════════════════════════════════════════╗
@@ -188,11 +213,14 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
         return [_missing_param(rule_id, k) for k in missing]
 
     findings: list[CheckFinding] = []
+    n_cmp = n_skip = 0          # 逐行记：这一行到底比没比过（给核对报告的「对得上的」那一节）
     for ml in ctx.material_lists:
         for sheet in ml.sheets:
             for ln in sheet.lines:
                 where = _ml_where(ml, sheet.sheet_name, ln.glass_no, ln.seq)
+                touched = False
                 if ln.width_mm is not None and ln.height_mm is not None and ln.piece_area_m2 is not None:
+                    touched = True
                     expect = ln.width_mm * ln.height_mm / 1e6
                     if abs(ln.piece_area_m2 - expect) > mat_tol + _EPS:
                         findings.append(_finding(
@@ -201,6 +229,7 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                             f"应为 {expect:.3f}㎡，表中写的是 {_fmt(ln.piece_area_m2)}㎡",
                             expected=f"{expect:.3f}", actual=_fmt(ln.piece_area_m2), where=where, src=ml))
                 if ln.piece_area_m2 is not None and ln.qty is not None and ln.total_area_m2 is not None:
+                    touched = True
                     expect_total = ln.piece_area_m2 * ln.qty
                     if abs(ln.total_area_m2 - expect_total) > total_tol + _EPS:
                         findings.append(_finding(
@@ -208,9 +237,11 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                             f"行总面积与 单件×数量 不符：{_fmt(ln.piece_area_m2)}㎡ × {ln.qty} 片 "
                             f"应为 {expect_total:.3f}㎡，表中写的是 {_fmt(ln.total_area_m2)}㎡",
                             expected=f"{expect_total:.3f}", actual=_fmt(ln.total_area_m2), where=where, src=ml))
+                n_cmp, n_skip = (n_cmp + 1, n_skip) if touched else (n_cmp, n_skip + 1)
     for ts in ctx.task_sheets:
         for ln in ts.lines:
             if ln.width_mm is not None and ln.height_mm is not None and ln.area_m2 is not None:
+                n_cmp += 1
                 expect = ln.width_mm * ln.height_mm / 1e6
                 if abs(ln.area_m2 - expect) > task_tol + _EPS:
                     findings.append(_finding(
@@ -219,6 +250,9 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                         f"应为 {expect:.2f}㎡，表中写的是 {_fmt(ln.area_m2)}㎡",
                         expected=f"{expect:.2f}", actual=_fmt(ln.area_m2),
                         where=_ts_where(ts, ln.glass_no, ln.seq), src=ts))
+            else:
+                n_skip += 1
+    _tally(ctx, rule_id, compared=n_cmp, skipped=n_skip, unit="行")
     return findings
 
 
@@ -243,6 +277,7 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
         return [_info(rule_id, "料单未提供，无法核对料单内的编号重复")]
 
     findings: list[CheckFinding] = []
+    n_no = 0
     for ml in ctx.material_lists:
         seen: dict[str, list] = {}
         for sheet in ml.sheets:
@@ -250,6 +285,7 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                 key = norm_glass_no(ln.glass_no or "")
                 if key:
                     seen.setdefault(key, []).append((sheet, ln))
+        n_no += len(seen)
         for key, hits in seen.items():
             if len(hits) < 2:
                 continue
@@ -277,6 +313,7 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                 expected="同一个编号只出现一次",
                 actual=f"出现 {len(hits)} 次：{'、'.join(sheets)}",
                 where=_ml_where(ml, sheets[0], key, None), src=ml))
+    _tally(ctx, rule_id, compared=n_no, unit="个玻璃编号")
     return findings
 
 
@@ -291,10 +328,13 @@ def check_perimeter_formula(ctx: CheckContext, params: dict) -> list[CheckFindin
     if tol is None:
         return [_missing_param(rule_id, "tol")]
     findings: list[CheckFinding] = []
+    n_cmp = n_skip = 0
     for ts in ctx.task_sheets:
         for ln in ts.lines:
             if ln.width_mm is None or ln.height_mm is None or ln.perimeter_m is None:
+                n_skip += 1
                 continue
+            n_cmp += 1
             expect = round(2 * (ln.width_mm + ln.height_mm) / 1000, 2)
             if abs(expect - ln.perimeter_m) > tol + _EPS:
                 findings.append(_finding(
@@ -303,6 +343,7 @@ def check_perimeter_formula(ctx: CheckContext, params: dict) -> list[CheckFindin
                     f"应为 {expect:.2f}m，表中写的是 {_fmt(ln.perimeter_m)}m",
                     expected=f"{expect:.2f}", actual=_fmt(ln.perimeter_m),
                     where=_ts_where(ts, ln.glass_no, ln.seq), src=ts))
+    _tally(ctx, rule_id, compared=n_cmp, skipped=n_skip, unit="行")
     return findings
 
 
@@ -329,16 +370,22 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
         findings.append(_info(rule_id, "带价料单未提供，无法核对合同价档面积", where=where_c, src=c))
     else:
         groups: dict[float, float] = {}
+        n_lines = n_lines_used = 0
         for ml in priced:
             for sheet in ml.sheets:
                 for ln in sheet.lines:
+                    n_lines += 1
                     if ln.unit_price is None or ln.total_area_m2 is None:
                         continue
+                    n_lines_used += 1
                     key = round(ln.unit_price, 2)
                     groups[key] = groups.get(key, 0.0) + ln.total_area_m2
+        n_tier = n_tier_skip = 0
         for row in c.price_rows:
             if row.unit_price is None or row.area_m2 is None:
+                n_tier_skip += 1
                 continue
+            n_tier += 1
             key = round(row.unit_price, 2)
             if key not in groups:
                 findings.append(_finding(
@@ -353,6 +400,10 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
                     f"价档 {_fmt(row.unit_price)} 元/㎡ 面积对不上：合同写 {_fmt(row.area_m2)}㎡，"
                     f"带价料单同价行合计 {groups[key]:.3f}㎡",
                     expected=_fmt(row.area_m2), actual=f"{groups[key]:.3f}", where=where_c, src=c))
+        # 记一笔：几个价档真对过、料单那边几行喂进了归组。数字全是刚数出来的，不反推。
+        _tally(ctx, rule_id, compared=n_tier, skipped=n_tier_skip, unit="个价档",
+               note=f"料单 {n_lines_used}/{n_lines} 行带单价参与归组，"
+                    f"合计 {sum(groups.values()):.2f}㎡")
 
     # 一·附：附加计费行（粘附框按米、切边按个）**没有任何规则在看**（2026-09-15 补）。
     # 它们的金额进了下面那条「合计自洽」的加法，于是加得平就算过了；可这几行本身
@@ -376,6 +427,8 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
         findings.append(_info(rule_id, "合同价档/附加行有金额未提供，无法核对合计金额自洽", where=where_c, src=c))
     else:
         total_calc = sum(row_amounts)
+        _tally(ctx, rule_id, compared=0, unit="个价档",
+               note=f"合计金额 {_fmt(c.total_amount)} 元与各行相加核过")
         if abs(total_calc - c.total_amount) > amount_tol + _EPS:
             findings.append(_finding(
                 rule_id, params,
@@ -392,6 +445,8 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
         findings.append(_info(rule_id, "合同合计金额未提供，无法核对定金＋余款", where=where_c, src=c))
     else:
         paid = c.deposit + c.balance_due
+        _tally(ctx, rule_id, compared=0, unit="个价档",
+               note=f"定金 {_fmt(c.deposit)} ＋ 余款 {_fmt(c.balance_due)} 核过")
         if abs(paid - c.total_amount) > amount_tol + _EPS:
             findings.append(_finding(
                 rule_id, params,
@@ -723,6 +778,8 @@ def check_qty_reconcile(ctx: CheckContext, params: dict) -> list[CheckFinding]:
     m_qty = sum(ln.qty for ml in ctx.material_lists for sheet in ml.sheets
                 for ln in sheet.lines if ln.qty is not None)
     t_qty = sum(ln.qty for ts in scoped for ln in ts.lines if ln.qty is not None)
+    _tally(ctx, rule_id, compared=m_qty, unit="片",
+           note=f"料单 {m_qty} 片 对 关联任务单 {t_qty} 片")
     if m_qty != t_qty:
         return [_finding(
             rule_id, params,
