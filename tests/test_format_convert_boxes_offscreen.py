@@ -1,0 +1,227 @@
+"""格式页「料单转换」重做成三个框（2026-09-15 用户）。
+
+用户原话：「我格式里面的转格式功能长得太复杂了，我们根本不需要预览，也不需要三个栏，
+就左边栏里放进去文件，中间有个确认按钮，下面有栏位选择转化格式，右边栏里出现了文件的
+转化完的文件名字，让这个文件可以直接从框里拖出去或者存进选中的云文件夹。」
+
+这份用例替掉了 `test_format_three_pane_offscreen.py`——那份锁的是 09-14 那版的三栏 +
+可展开树 + 常驻预览，正是用户这次要求砍掉的东西。**沿用下来的四条仍然锁着**：
+只列真做得出来的转换、转不了要说清为什么、「做订单和合同要哪种格式」常显、
+原图与核对表并排。
+
+锁住的是：
+1. 版式：左＝放文件的框（一次一份）、中＝确认按钮 + **按钮下面**的格式栏位、右＝转出来的文件；
+2. 页面上**不再常摆预览**，但逐格核对那套一格没少——它挪进了点确认时弹的那扇窗；
+3. **「识别件必须人逐格核对过才转」这道闸门没松**：没勾行就不转，理由说人话；
+4. 右栏能把文件**当真文件拖出去**（`QMimeData.setUrls`），不是拖出一串文本。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+from PySide6.QtWidgets import QApplication, QComboBox, QPushButton  # noqa: E402
+
+
+@pytest.fixture
+def page():
+    from activity.format_activity import FormatActivity
+
+    _app = QApplication.instance() or QApplication([])
+    p = FormatActivity()
+    p._exec_dialogs = False        # noqa: SLF001 - 不真 exec 模态框
+    return p
+
+
+def _tab(page):
+    return page._tabs.widget(0)    # noqa: SLF001
+
+
+def _buttons(page) -> list[str]:
+    return [b.text() for b in _tab(page).findChildren(QPushButton)]
+
+
+# ---------------------------------------------------------------- 版式
+
+def test_three_boxes_left_middle_right(page) -> None:
+    from ui.widgets.check_drop_box import CheckDropBox
+    from ui.widgets.file_drag_table import FileDragTable
+
+    assert isinstance(page._src_box, CheckDropBox)          # noqa: SLF001
+    assert isinstance(page._products, FileDragTable)        # noqa: SLF001
+    assert "确认转换" in _buttons(page)
+
+
+def test_format_field_sits_below_the_confirm_button(page) -> None:
+    """用户原话是「中间有个确认按钮，下面有栏位选择转化格式」——顺序不能反。"""
+    box = page._confirm_btn.parentWidget()                  # noqa: SLF001
+    layout = box.layout()
+    order = [layout.itemAt(i).widget() for i in range(layout.count())]
+    assert page._confirm_btn in order                       # noqa: SLF001
+    assert page._fmt_combo in order                         # noqa: SLF001
+    assert order.index(page._confirm_btn) < order.index(page._fmt_combo)  # noqa: SLF001
+    assert isinstance(page._fmt_combo, QComboBox)           # noqa: SLF001
+
+
+def test_no_preview_left_on_the_page(page) -> None:
+    """「我们根本不需要预览」：页面上不该再常摆着原图查看器与核对表。"""
+    from ui.widgets.image_viewer import ImageViewer
+
+    assert _tab(page).findChildren(ImageViewer) == []
+    # 但它们没被删掉，只是挪进了那扇平时不显示的窗
+    assert page._photo is not None and page._grid is not None   # noqa: SLF001
+    assert not page._review_dlg.isVisible()                     # noqa: SLF001
+
+
+def test_photo_and_grid_stay_side_by_side_in_the_review_window(page) -> None:
+    """2026-09-08 定的核对姿势：原图在左、表格在右。挪进窗口之后仍然并排。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QSplitter
+    from ui.widgets.image_viewer import ImageViewer
+
+    split = page._review_dlg.findChild(QSplitter)           # noqa: SLF001
+    assert split is not None
+    assert split.orientation() == Qt.Orientation.Horizontal
+    assert isinstance(split.widget(0), ImageViewer)
+    assert split.widget(1).findChild(type(page._grid)) is not None   # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 格式栏位
+
+def test_every_real_conversion_is_offered_and_nothing_else(page) -> None:
+    from activity.format_activity import _CONVERT_GROUPS
+
+    keys = [page._fmt_combo.itemData(i)                     # noqa: SLF001
+            for i in range(page._fmt_combo.count())]        # noqa: SLF001
+    wanted = [k for _g, entries in _CONVERT_GROUPS for k, _l, _t in entries]
+    assert keys == wanted
+
+
+def test_confirm_is_dead_until_a_file_is_in_the_box(page) -> None:
+    assert not page._confirm_btn.isEnabled()                # noqa: SLF001
+    assert "框里还没有文件" in page._fmt_why.text()          # noqa: SLF001
+
+
+def test_clicking_confirm_while_blocked_says_why(page) -> None:
+    """按钮灰着也要有话说——点了没反应是最糟的（铁律 6）。"""
+    page._on_confirm()                                      # noqa: SLF001
+    assert "框里还没有文件" in page._hint.text()             # noqa: SLF001
+
+
+def test_unconvertible_file_still_lands_in_the_box(page, tmp_path) -> None:
+    f = tmp_path / "料单.xls"
+    f.write_bytes(b"\xd0\xcf\x11\xe0")
+    said = page.open_path(str(f))
+    assert "不用识别" in said                                # 老口径：Excel 在接单页直接导入
+    assert str(f) in page._src_box.paths()                   # noqa: SLF001 - 文件名要看得见
+    assert not page._confirm_btn.isEnabled()                 # noqa: SLF001
+    assert "只认图片" in page._fmt_why.text()                # noqa: SLF001
+
+
+def test_box_takes_one_file_at_a_time(page, tmp_path) -> None:
+    """转格式整条链只认一份源文件，框里就不该堆着两份。"""
+    a, b = tmp_path / "一.png", tmp_path / "二.png"
+    a.write_bytes(b"x")
+    b.write_bytes(b"y")
+    page._src_box.add_paths([str(a)])                        # noqa: SLF001
+    page._src_box.add_paths([str(b)])                        # noqa: SLF001
+    assert page._src_box.paths() == [str(b)]                 # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 核对闸门
+
+def _fake_table(selected: bool):
+    from bll.parsers.scan_table import ScanRow, ScanTable
+
+    return ScanTable(rows=[ScanRow(index=0, selected=selected)], note="假表")
+
+
+def test_recognized_rows_must_be_reviewed_before_converting(page, tmp_path, monkeypatch) -> None:
+    """一行都没勾＝没有可转的内容。**这道闸门是 2026-08-27 视觉实测顶着的，别放宽。**"""
+    f = tmp_path / "手写料单.png"
+    f.write_bytes(b"x")
+    page._source_path = str(f)                               # noqa: SLF001
+    page._table_data = _fake_table(selected=False)           # noqa: SLF001
+    ran = []
+    monkeypatch.setattr(page, "_export_xlsx", lambda: ran.append("转了"))
+    page._fmt_combo.setCurrentIndex(                         # noqa: SLF001
+        [page._fmt_combo.itemData(i) for i in range(page._fmt_combo.count())].index("scan_xlsx"))
+    page._on_confirm()                                       # noqa: SLF001
+    assert ran == [], "没勾行就不该真转"
+    assert "没勾上" in page._hint.text()                      # noqa: SLF001
+
+
+def test_reviewed_and_ticked_rows_do_convert(page, tmp_path, monkeypatch) -> None:
+    f = tmp_path / "手写料单.png"
+    f.write_bytes(b"x")
+    page._source_path = str(f)                               # noqa: SLF001
+    page._table_data = _fake_table(selected=True)            # noqa: SLF001
+    ran = []
+    monkeypatch.setattr(page, "_export_xlsx", lambda: ran.append("转了"))
+    page._fmt_combo.setCurrentIndex(                         # noqa: SLF001
+        [page._fmt_combo.itemData(i) for i in range(page._fmt_combo.count())].index("scan_xlsx"))
+    page._on_confirm()                                       # noqa: SLF001
+    assert ran == ["转了"]
+    assert page._reviewed_for == str(f)                      # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 右栏
+
+def test_products_are_listed_and_draggable_as_real_files(page, tmp_path) -> None:
+    from PySide6.QtCore import QUrl
+
+    out = tmp_path / "料单_260915.xlsx"
+    out.write_bytes(b"x")
+    page._add_product(str(out), "Excel")                     # noqa: SLF001
+    assert page._products.rowCount() == 1                    # noqa: SLF001
+    assert page._products.item(0, 2).text() == "料单_260915.xlsx"   # noqa: SLF001
+    assert page._products.path_of(0) == str(out)             # noqa: SLF001
+    page._products.selectRow(0)                              # noqa: SLF001
+    assert page._products.selected_paths() == [str(out)]     # noqa: SLF001
+    # 拖出去的是**文件**，不是一串文本
+    from PySide6.QtCore import QMimeData
+
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(p) for p in page._products.selected_paths()])  # noqa: SLF001
+    # QUrl 在 Windows 上把反斜杠换成正斜杠，逐字比会假红——比的是**指到同一个文件**
+    assert Path(mime.urls()[0].toLocalFile()) == out
+
+
+def test_a_product_that_is_gone_is_not_draggable(page, tmp_path) -> None:
+    """本机那份不在了就不给拖——拖过去落一个空文件比拖不动糟。"""
+    out = tmp_path / "没了.xlsx"
+    out.write_bytes(b"x")
+    page._add_product(str(out), "Excel")                     # noqa: SLF001
+    out.unlink()
+    page._products.selectRow(0)                              # noqa: SLF001
+    assert page._products.selected_paths() == []             # noqa: SLF001
+
+
+def test_save_to_order_without_a_locked_order_says_so(page, tmp_path) -> None:
+    out = tmp_path / "料单_260915.xlsx"
+    out.write_bytes(b"x")
+    page._add_product(str(out), "Excel")                     # noqa: SLF001
+    page._products.selectRow(0)                              # noqa: SLF001
+    said = page._save_selected_to_order()                    # noqa: SLF001
+    assert "合同号" in said and "编出来" in said
+
+
+def test_save_to_order_needs_a_selection(page) -> None:
+    said = page._save_selected_to_order()                    # noqa: SLF001
+    assert "先在右边选中" in said
+
+
+# ---------------------------------------------------------------- 老口径没丢
+
+def test_purpose_hint_still_shown(page) -> None:
+    assert "订单和合同" in page._purpose.text()               # noqa: SLF001

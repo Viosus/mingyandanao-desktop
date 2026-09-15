@@ -8,22 +8,33 @@
   **识别恒不可信**（CLAUDE.md 实测：6 个字段最好只对 1 个），有 issue 的行默认不勾选，
   永远没有「识别直接入库」的路径——入库的是人核对、勾选、双击之后的值。
 
-  2026-09-14 用户改成**三栏**：「把所有的按键删掉，只保留『从云库/本单里选文件』。
-  把界面一分为二，左边放要转化的文件，右边放转化好的格式，两瓣页面中间是转格式的
-  可展开列表……然后提示用户如果要用于做订单和合同需要哪一种格式的文件。」落地成：
-    左  = 要转化的文件：文件名 + 原图 + 逐格核对表（原图/表格**仍然并排**——
-          2026-09-08 定的核对姿势，三栏化时特意保住，挤成上下就废了「对着图一格格看」）
-    中  = `_CONVERT_GROUPS` 那棵可展开的树（转 PDF / 转 Excel / 转 Word / 转 DXF），双击即转
-    右  = 本次转出来的文件清单，双击打开，右键有菜单
-  动作按键从 8 个减到 1 个（原先 6 个常年是灰的）。**树里只列真做得出来的转换**，
-  不摆做不到的充数（铁律 3）；转不了的条目置灰，原因写进 tooltip，双击它会把原因写到
-  提示条上——点了没反应是最糟的表现（铁律 6）。**能力边界没变**：这几条转换全部从
-  识别出来的料单表出发，只认图片与扫描件 PDF；xls / 文字版 PDF / DXF 摆进左栏只为让人
-  看见文件名，中间的树会逐条说清为什么转不了。
+  2026-09-15 用户又改了一次：「转格式功能长得太复杂了，我们根本不需要预览，也不需要三个栏，
+  就左边栏里放进去文件，中间有个确认按钮，下面有栏位选择转化格式，右边栏里出现了文件的
+  转化完的文件名字，让这个文件可以直接从框里拖出去或者存进选中的云文件夹。」现在是三个框：
+    左 = 一个拖放框（`CheckDropBox`，与核对页同一个控件，开 `single=True` 只装一份
+         ——转格式整条链只认一份源文件，框里摆两份却只转一份就是界面骗人）；
+         点一下弹菜单：从本单/云端选、从电脑选、清空。
+    中 = 「确认转换」按钮 + **按钮下面**那个格式栏位（用户指定的顺序）。转不了时按钮是灰的，
+         **理由就写在栏位下面**，不只藏在 tooltip 里（铁律 6）。
+    右 = 转出来的文件（`FileDragTable`）：双击打开，**按住一行能直接拖到资源管理器或聊天窗口**
+         （`QMimeData.setUrls`，拖的是真文件），选中点「存进本单」走 `stores.register_export`
+         登记进这一单并上云——不是往某个目录里拷一份（口径「云端为真」）。
+  **砍掉的是「常年摆在页面上的预览与逐格核对表」，不是核对本身**：识别出来的数字不经人
+  逐格核对就落地，这条防线由铁律 1/2/3 与 2026-08-27 视觉实测（6 个字段最好只对 1 个）
+  一起顶着。它现在是点「确认转换」时弹出来的那扇窗（`_ensure_review_dialog`），
+  原图与表格仍然并排（2026-09-08 定的核对姿势），有 issue 的行仍然默认不勾；
+  同一份文件核对过一次，接着转第二种格式不再重复弹（`_reviewed_for`）。
+  「一行都没勾就不转」那道闸门从 `_convert_blocked` 挪进了 `_ensure_reviewed`——留在原处
+  就成了「按钮灰着，而让人去勾的那张表根本不在眼前」。
+  **能力边界没变**：这几条转换全部从识别出来的料单表出发，只认图片与扫描件 PDF；
+  xls / 文字版 PDF / DXF 摆进左框只为让人看见文件名，中间那格会说清为什么转不了。
   常显的 `_PURPOSE_TEXT` 回答「做订单和合同要哪种格式」，口径照 CLAUDE.md：
   Excel 料单与合同、文字版 PDF 合同在接单页「导入资料」直接入库，不必经过这一页；
   扫描件与图片只能在这里识别，且**恒不自动入库**，必须逐格核对、勾选、走
   「转 Excel 并存为本单料单」。
+  拖一份 DWG/DXF 进来**不再自动跳到「读图纠错」页签**（2026-09-15）：文件是人放进转格式
+  那个框的，把人甩到另一个页签会让他以为自己点错了；图照旧读进去，那边要用。
+
 - **读图纠错**：打开一张 DXF（DWG 经 CAD 通道先转），图画在左边，右边列本图的图层：点哪一层
   哪一层亮、其余压暗；含义在清单里双击填、进读图词典（read_hints，pending → confirmed 闭环）；
   confirmed 的认知会拼进读图提示词。**这一步没有 AI 参与**——是人教系统，系统绝不猜（铁律 3），
@@ -285,6 +296,11 @@ class FormatActivity(PageActivity):
         self._drawing_worker: _DrawingWorker | None = None
         self._drawing: dict | None = None
         self._source_path = ""
+        #: 这份识别件人逐格核对过没有（存的是核对过的那份文件路径）。同一份核对一次，
+        #: 接着转第二种格式不再重复弹核对窗
+        self._reviewed_for = ""
+        #: `open_path` 自己往左框里塞文件那一下，别让框的 changed 再走一遍（会重复识别）
+        self._filling_box = False
         self._layer_rows: list[dict] = []
         #: 离屏测试把它置 False，跳过真正 exec 的模态框（约定同 activity/check_activity.py）
         self._exec_dialogs = True
@@ -418,28 +434,49 @@ class FormatActivity(PageActivity):
         self.open_path(paths[0])
 
     def open_path(self, path: str) -> str:
-        """按后缀分流：图纸进读图纠错，图片 / 扫描件 PDF 进料单识别。返回中文说明。
+        """页面级入口（拖到页面上、菜单里选、别的页转过来）：把这一份放进左边那个框。
 
-        2026-09-14 三栏改版后，**认不出的格式也照样摆进左栏**——用户要的是
-        「左边放要转化的文件」，摆上去再由中间那棵树逐条说清哪条转不了、为什么，
-        比当场拒收更有用（在此之前这一页直接不收，人连文件名都看不到）。
+        放进框 → 框发 changed → `_accept_source` 按后缀分流。这里自己先把路由跑一遍
+        并返回中文说明，是因为调用方要那句话；`_filling_box` 挡住框的信号，免得跑两遍。
+        """
+        self._filling_box = True
+        try:
+            self._src_box.add_paths([path])
+        finally:
+            self._filling_box = False
+        return self._accept_source(path)
+
+    def _accept_source(self, path: str) -> str:
+        """按后缀分流：图纸顺带读进「读图纠错」，图片 / 扫描件 PDF 进料单识别。返回中文说明。
+
+        **认不出的格式也照样收**（2026-09-14 定的口径，这次保留）：摆进框里让人看见文件名，
+        再由中间那格逐条说清为什么转不了，比当场拒收有用——在此之前这一页直接不收，
+        人连文件名都看不到。
         """
         suffix = Path(path).suffix.lower()
         if suffix in _DRAWING_SUFFIXES:
-            self._tabs.setCurrentIndex(1)
+            # 2026-09-15 起**不再自动跳到「读图纠错」页签**：文件是人放进转格式那个框的，
+            # 把人甩到另一个页签上，他会以为自己点错了。图仍然读进去（那边要用），
+            # 但眼睛留在这一页——「图纸文字清单」这条转换就在这儿。
+            self._source_path = path
+            self._table_data = None
+            self._reviewed_for = ""
             # 这一行是 2026-09-14 补的：在此之前图纸分支**从不设 `_source_path`**
             # （全文件只有识别那两条设过），而中间那棵树第一句就是 `src = self._source_path`
             # ——于是拖一份 DWG 进来，整棵树恒灰、每一条的理由都是「先选一份文件」。
             # 以前没人发现，是因为在此之前没有任何一条转换是吃图纸的。
-            self._source_path = path
+            self._show_source(path)
             self.load_drawing(path)
-            return f"正在读图纸 {Path(path).name}。"
+            return (f"{Path(path).name} 已收进左边的框，正在读它的图层与文字。"
+                    "要出小图清单，中间选「图纸文字清单」再点确认；"
+                    "要教系统认图层，去「读图纠错」页签。")
         self._tabs.setCurrentIndex(0)
         if suffix in _SCAN_SUFFIXES:
             self._recognize_path(path)
             return f"正在识别料单 {Path(path).name}。"
         self._source_path = path
         self._table_data = None
+        self._reviewed_for = ""
         self._photo.clear()
         self._grid.setRowCount(0)
         self._show_source(path)
@@ -452,70 +489,208 @@ class FormatActivity(PageActivity):
     # ------------------------------------------------------------ 料单转换页签
 
     def _build_convert_tab(self) -> QWidget:
+        """三个框：左边放文件、中间确认 + 选格式、右边是转出来的文件（2026-09-15 用户重做）。
+
+        用户原话：「我格式里面的转格式功能长得太复杂了，我们根本不需要预览，也不需要三个栏，
+        就左边栏里放进去文件，中间有个确认按钮，下面有栏位选择转化格式，右边栏里出现了文件的
+        转化完的文件名字，让这个文件可以直接从框里拖出去或者存进选中的云文件夹。」
+
+        砍掉的是 09-14 那版的**预览与逐格核对表**（原图 + 表格常年占着左半个页面）、
+        以及中间那棵四组可展开的树。
+        """
         page = QWidget()
         v = QVBoxLayout(page)
         v.setSpacing(8)
 
-        # 2026-09-14 用户：「把所有的按键删掉，只保留『从云库/本单里选文件』」。
-        # 原先横着排 8 个按键（选文件 / 从本单选 / 描图底 / 自动描线 / 存为本单料单 / 四条导出），
-        # 其中 6 个常年是灰的——转格式的入口全部挪进中间那棵可展开的树，双击即转。
-        bar = QHBoxLayout()
-        pick = QPushButton("从云库/本单里选文件")
-        set_btn_role(pick, "primary")
-        pick.setToolTip("列当前单名下的文件——认的是库里的记录而不是某个目录，"
-                        "只存在云端的会先取回本机再用。也可以直接把文件拖进这一页。")
-        pick.clicked.connect(self._pick_any_file)
-        bar.addWidget(pick)
-        bar.addStretch()
-        v.addLayout(bar)
+        # 提示条先建——下面几个框的右键菜单、栏位联动都会往它写字
+        self._hint = QLabel(
+            "把要转的文件拖进左边那个框（或者点一下框，从本单/云端选），"
+            "在中间选一种格式，点「确认转换」。转出来的文件出现在右边，可以直接拖出去。")
+        self._hint.setProperty("class", "infoText")
+        self._hint.setWordWrap(True)
 
-        # 一分为二、中间夹转换列表（2026-09-14 用户：「左边放要转化的文件，右边放转化好的格式，
-        # 两瓣页面中间是转格式的可展开列表」）
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setChildrenCollapsible(False)
-        split.addWidget(self._build_source_pane())
-        split.addWidget(self._build_convert_pane())
-        split.addWidget(self._build_product_pane())
-        split.setStretchFactor(0, 5)
-        split.setStretchFactor(1, 2)
-        split.setStretchFactor(2, 3)
-        v.addWidget(split, stretch=1)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addWidget(self._build_source_box(), 4)
+        row.addWidget(self._build_convert_box(), 3)
+        row.addWidget(self._build_product_box(), 4)
+        v.addLayout(row, stretch=1)
 
         # 「要用于做订单和合同需要哪一种格式」——常显，不随操作变（2026-09-14 用户第 4 条）
         self._purpose = QLabel(_PURPOSE_TEXT)
         self._purpose.setProperty("class", "infoText")
         self._purpose.setWordWrap(True)
         v.addWidget(self._purpose)
-
-        self._hint = QLabel(
-            "先点「从云库/本单里选文件」挑一份，或直接把文件拖进来。图片与扫描件 PDF 会自动识别成料单表，"
-            "每一格都要对着左边的原图人工核对、把没问题的行勾上；然后在中间的列表里双击要转的格式。"
-            "转不了的条目是灰的，鼠标停上去会说为什么。")
-        self._hint.setProperty("class", "infoText")
-        self._hint.setWordWrap(True)
         v.addWidget(self._hint)
-        # 一开始什么都没选，整棵树都该是灰的——建完就刷一次，别让人以为点了能转
-        self._sync_convert_tree()
+
+        # 逐格核对那套（原图 + 表格）挪进一个平时不显示的窗口，见 _ensure_review_dialog。
+        # 识别出来的数字**永远要人逐格看过才能落地**，这条没松；松的只是「它是不是一直摆在页面上」。
+        self._ensure_review_dialog()
+        self._sync_convert_choices()
         return page
 
-    # ---- 左：要转化的文件（原图 + 逐格核对表） ----
+    # ---- 左：要转的文件 ----
 
-    def _build_source_pane(self) -> QWidget:
-        from bll.parsers.scan_table import COLUMNS
-        from ui.widgets.image_viewer import ImageViewer
-        from ui.widgets.table_menu import install_row_menu
+    def _build_source_box(self) -> QWidget:
+        """一个拖放框，一次装一份。
+
+        复用核对页那个 `CheckDropBox`（同一种交互：拖进来、点一下弹菜单），
+        但开了 `single=True`——转格式整条链只认一份源文件（`_source_path`），
+        框里摆两份却只转一份，是界面说的和实际做的不一样。
+        """
+        from ui.widgets.check_drop_box import CheckDropBox
+
+        self._src_box = CheckDropBox(
+            "要转的文件",
+            empty_hint=("把要转格式的文件拖到这里\n"
+                        "或者点一下这个框，从本单/云端、电脑上选一份"),
+            single=True)
+        self._src_box.changed.connect(self._on_source_box_changed)
+        self._src_box.clicked.connect(self._show_source_menu)
+        return self._src_box
+
+    def _show_source_menu(self) -> None:
+        """点左框 → 从哪儿拿文件。**这个菜单进了 `main.py --selftest` 的菜单闸门**：
+        Win7 那次就是栽在菜单从没被真正 exec 过（CLAUDE.md Win7 那条）。"""
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self)
+        act_order = menu.addAction("从这一单的文件里选（含云端）")
+        act_local = menu.addAction("从电脑上选一份")
+        menu.addSeparator()
+        act_clear = menu.addAction("清空这个框")
+        act_clear.setEnabled(bool(self._src_box.paths()))
+        if self.order_context().get("order_id") is None:
+            act_order.setEnabled(False)
+            act_order.setToolTip("还没锁定合同号——到接单页检索栏填上合同号，这里才列得出本单的文件。")
+        if not self._exec_dialogs:      # 离屏用例：不真 exec，菜单建出来就算数
+            return
+        picked = menu.exec(self._src_box.mapToGlobal(self._src_box.rect().center()))
+        if picked is act_order:
+            self._choose_order_file("any")
+        elif picked is act_local:
+            path, _ = QFileDialog.getOpenFileName(self, "选一份要转的文件", "", "所有文件 (*)")
+            if path:
+                self.open_path(path)
+        elif picked is act_clear:
+            self._src_box.clear_files()
+
+    def _on_source_box_changed(self) -> None:
+        """框里的文件变了。`open_path` 自己塞进来的那次不在这里再走一遍（会重复识别）。"""
+        if self._filling_box:
+            return
+        paths = self._src_box.paths()
+        if paths:
+            self._accept_source(paths[-1])
+        else:
+            self._source_path = ""
+            self._table_data = None
+            self._reviewed_for = ""
+            self._grid.setRowCount(0)
+            self._photo.clear()
+            self._sync_convert_choices()
+
+    # ---- 中：确认 + 选格式 ----
+
+    def _build_convert_box(self) -> QWidget:
+        from PySide6.QtWidgets import QComboBox
 
         box = QWidget()
         bv = QVBoxLayout(box)
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(6)
-        self._src_label = QLabel("要转化的文件：还没有选")
-        self._src_label.setProperty("class", "infoText")
-        self._src_label.setWordWrap(True)
-        bv.addWidget(self._src_label)
+        bv.addStretch()
 
-        # 原图在左、逐格核对表在右——2026-09-08 用户「原图在左、表格在右逐格核对」定下的姿势，
-        # 这次改三栏时原样保住：核对要对着图一格一格看，把表挤到图下面就废了这件事。
+        self._confirm_btn = QPushButton("确认转换")
+        set_btn_role(self._confirm_btn, "primary")
+        self._confirm_btn.clicked.connect(self._on_confirm)
+        bv.addWidget(self._confirm_btn)
+
+        label = QLabel("转成什么格式")
+        label.setProperty("class", "infoText")
+        bv.addWidget(label)
+
+        # 栏位在按钮**下面**（用户原话：「中间有个确认按钮，下面有栏位选择转化格式」）
+        self._fmt_combo = QComboBox()
+        for group, entries in _CONVERT_GROUPS:
+            for key, text, tip in entries:
+                self._fmt_combo.addItem(f"{group} · {text}", key)
+                self._fmt_combo.setItemData(self._fmt_combo.count() - 1, tip,
+                                            Qt.ItemDataRole.ToolTipRole)
+        self._fmt_combo.currentIndexChanged.connect(lambda _i: self._sync_convert_choices())
+        bv.addWidget(self._fmt_combo)
+
+        # 选中那一条的说明；转不了时这里写**为什么**（铁律 6：点了没反应最糟，
+        # 所以按钮灰掉的同时必须把理由摆在旁边，别只藏在 tooltip 里）
+        self._fmt_why = QLabel("")
+        self._fmt_why.setProperty("class", "infoText")
+        self._fmt_why.setWordWrap(True)
+        bv.addWidget(self._fmt_why)
+        bv.addStretch()
+        return box
+
+    def _current_key(self) -> str:
+        data = self._fmt_combo.currentData() if hasattr(self, "_fmt_combo") else None
+        return str(data or "")
+
+    def _sync_convert_choices(self) -> None:
+        """按「框里放了什么、选了哪种格式」刷新确认按钮与理由。"""
+        key = self._current_key()
+        why = self._convert_blocked(key) if key else "先在下面选一种要转的格式。"
+        self._confirm_btn.setEnabled(not why)
+        tip = _CONVERT_TIPS.get(key, "")
+        self._fmt_why.setText((tip + "　　现在转不了：" + why) if why else tip)
+
+    def _on_confirm(self) -> None:
+        """确认转换。识别类的先弹逐格核对窗，核对过才真转。"""
+        key = self._current_key()
+        why = self._convert_blocked(key)
+        if why:
+            self._hint.setText(why)
+            return
+        if key in _SCAN_KEYS and not self._ensure_reviewed():
+            return
+        handler = {
+            "scan_pdf": self._export_pdf,
+            "scan_xlsx": self._export_xlsx,
+            "scan_docx": self._export_docx,
+            "scan_dxf": self._export_dxf,
+            "save_order": self._save_to_order,
+            "underlay_dxf": self._export_underlay,
+            "sketch_dxf": self._export_sketch,
+            "pdf_vector_dxf": self._export_pdf_dxf,
+            "pdf_vector_dxf_scaled": self._export_pdf_dxf_scaled,
+            "drawing_sheets_xlsx": self._export_sheet_index,
+        }.get(key)
+        if handler is not None:
+            handler()
+
+    # ---- 逐格核对：平时不显示的那个窗口 ----
+
+    def _ensure_review_dialog(self) -> QDialog:
+        """原图在左、识别表在右，逐格核对、勾选无误的行。
+
+        **为什么它还在**：用户说「不需要预览」，指的是这套东西不该常年占着页面。但
+        「识别出来的数字不经人逐格核对就落地」是铁律 1/2/3 与 2026-08-27 视觉实测
+        （6 个字段最好只对 1 个）一起顶着的防线——所以它从「页面的一半」变成
+        「点确认时弹出来的一扇窗」，**一格都没少**：原图与表格仍然并排（2026-09-08 定的
+        核对姿势，挤成上下就废了「对着图一格格看」），有 issue 的行仍然默认不勾。
+        """
+        if getattr(self, "_review_dlg", None) is not None:
+            return self._review_dlg
+        from bll.parsers.scan_table import COLUMNS
+        from ui.widgets.image_viewer import ImageViewer
+        from ui.widgets.table_menu import install_row_menu
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("逐格核对识别结果")
+        dlg.resize(1100, 680)
+        dv = QVBoxLayout(dlg)
+        self._review_head = QLabel("")
+        self._review_head.setProperty("class", "infoText")
+        self._review_head.setWordWrap(True)
+        dv.addWidget(self._review_head)
+
         inner = QSplitter(Qt.Orientation.Horizontal)
         inner.setChildrenCollapsible(False)
         self._photo = ImageViewer(allow_fullscreen=True)
@@ -530,10 +705,8 @@ class FormatActivity(PageActivity):
         self._grid.verticalHeader().setVisible(False)
         self._grid.setAlternatingRowColors(True)
         self._grid.horizontalHeader().setStretchLastSection(True)
-        # 表格可编辑——「逐格人工核对」就是在这里改
         self._grid.itemChanged.connect(self._on_cell_edited)
         mark_table(self._grid)
-        # 右键（第 7 条的覆盖要求）。识别行没入库，「打开所属文件」会置灰说明原因
         g_menu = install_row_menu(
             self._grid, kind="scan_row", label="识别行",
             row_getter=self._scan_row_dict,
@@ -548,63 +721,65 @@ class FormatActivity(PageActivity):
         inner.addWidget(right)
         inner.setStretchFactor(0, 2)
         inner.setStretchFactor(1, 3)
-        bv.addWidget(inner, stretch=1)
-        return box
+        dv.addWidget(inner, stretch=1)
 
-    # ---- 中：转格式的可展开列表 ----
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("用勾上的行转")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        dv.addWidget(buttons)
+        self._review_dlg = dlg
+        return dlg
 
-    def _build_convert_pane(self) -> QWidget:
-        from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
+    def _ensure_reviewed(self) -> bool:
+        """这份识别件人核对过没有。没核对过就把核对窗弹出来；核对完才返回 True。
+
+        同一份文件核对过一次，接着转第二种格式不再重复弹（`_reviewed_for` 记的就是这个）。
+        """
+        table = self._table_data
+        if table is None:
+            self._hint.setText("还没识别出料单表。")
+            return False
+        if self._reviewed_for != self._source_path:
+            dlg = self._ensure_review_dialog()
+            n_issues = sum(1 for r in table.detail_rows if r.issues)
+            self._review_head.setText(
+                f"{Path(self._source_path).name}：{table.note or ''}　"
+                f"自检发现 {n_issues} 行有问题（已标出、默认不勾选）。"
+                "对着左边的原图逐格核对，把没问题的行勾上——识别恒不可信，"
+                "入库的是你核对、勾选之后的值。")
+            if self._exec_dialogs and dlg.exec() != QDialog.DialogCode.Accepted:
+                self._hint.setText("取消了，没有转。")
+                return False
+            self._reviewed_for = self._source_path
+        if not any(r.selected for r in table.detail_rows):
+            self._hint.setText("一行都没勾上，没有可转的内容——有问题的行改好了才让勾。")
+            return False
+        return True
+
+    # ---- 右：转出来的文件 ----
+
+    def _build_product_box(self) -> QWidget:
+        from ui.widgets.file_drag_table import FileDragTable
+        from ui.widgets.table_menu import install_row_menu
 
         box = QWidget()
         bv = QVBoxLayout(box)
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(6)
-        title = QLabel("转格式（双击一条就转）")
+        title = QLabel("转出来的文件（可以直接拖出去）")
         title.setProperty("class", "infoText")
         bv.addWidget(title)
 
-        self._convert_tree = QTreeWidget()
-        self._convert_tree.setHeaderHidden(True)
-        self._convert_tree.setRootIsDecorated(True)
-        self._convert_items: dict[str, QTreeWidgetItem] = {}
-        for group, entries in _CONVERT_GROUPS:
-            node = QTreeWidgetItem([group])
-            self._convert_tree.addTopLevelItem(node)
-            for key, label, tip in entries:
-                child = QTreeWidgetItem([label])
-                child.setData(0, Qt.ItemDataRole.UserRole, key)
-                child.setToolTip(0, tip)
-                node.addChild(child)
-                self._convert_items[key] = child
-            node.setExpanded(True)
-        self._convert_tree.itemDoubleClicked.connect(self._on_convert_activated)
-        bv.addWidget(self._convert_tree, stretch=1)
-        return box
-
-    # ---- 右：转化好的格式 ----
-
-    def _build_product_pane(self) -> QWidget:
-        box = QWidget()
-        bv = QVBoxLayout(box)
-        bv.setContentsMargins(0, 0, 0, 0)
-        bv.setSpacing(6)
-        title = QLabel("转化好的格式（双击打开）")
-        title.setProperty("class", "infoText")
-        bv.addWidget(title)
-
-        self._products = QTableWidget(0, 3)
+        self._products = FileDragTable(0, 3)
         self._products.setHorizontalHeaderLabels(["时间", "格式", "文件名"])
         self._products.verticalHeader().setVisible(False)
         self._products.setAlternatingRowColors(True)
         self._products.horizontalHeader().setStretchLastSection(True)
-        self._products.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._products.itemDoubleClicked.connect(self._open_product)
         mark_table(self._products)
-        # 每张表都要有右键菜单（第 7 条的覆盖要求，tests/test_table_menu.py 全窗口扫描锁定）。
-        # 行取值带 0 <= i < len 护栏：Qt 槽里抛异常的表现正好是「点了没反应」（CLAUDE.md Win7 那条）
-        from ui.widgets.table_menu import install_row_menu
-
         self._product_rows: list[dict] = []
         p_menu = install_row_menu(
             self._products, kind="file", label="转出来的文件",
@@ -613,11 +788,56 @@ class FormatActivity(PageActivity):
         p_menu.ask_ai.connect(self.ask_ai)
         bv.addWidget(self._products, stretch=1)
 
+        self._save_btn = QPushButton("存进本单（云文件夹）")
+        self._save_btn.setToolTip("把选中的文件登记进当前这一单的档案并上云——"
+                                  "登记走 stores.register_export，不是往某个目录里拷一份。")
+        self._save_btn.clicked.connect(self._save_selected_to_order)
+        bv.addWidget(self._save_btn)
+
         self._product_note = QLabel("这一栏列本次在这一页转出来的文件。还没有转过。")
         self._product_note.setProperty("class", "infoText")
         self._product_note.setWordWrap(True)
         bv.addWidget(self._product_note)
         return box
+
+    def _save_selected_to_order(self) -> str:
+        """把右栏选中的文件存进当前单的云文件夹（登记 + 上云，走 stores.register_export）。"""
+        paths = self._products.selected_paths()
+        if not paths:
+            said = "先在右边选中要存的那一份（或几份）。"
+            self._hint.setText(said)
+            return said
+        ctx = self.order_context()
+        oid = ctx.get("order_id")
+        if oid is None:
+            said = ("还没有锁定合同号：先到接单页检索栏填上合同号（或单据号），"
+                    "这里才知道该存进哪一单。文件不会替你归到一个编出来的单上。")
+            self._hint.setText(said)
+            return said
+        from bll.store import db, stores
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return said
+        ok, failed = 0, []
+        try:
+            for path in paths:
+                if stores.register_export(conn, path, order_id=int(oid)) is None:
+                    failed.append(Path(path).name)
+                else:
+                    ok += 1
+        finally:
+            conn.close()
+        said = f"{ok} 份已存进合同号「{ctx.get('order_no') or ''}」名下并上云。"
+        if failed:
+            said += "没存进去的：" + "、".join(failed) + "（原因见日志）。"
+        self._hint.setText(said)
+        if ok:
+            self.notify_stage_changed()
+        return said
 
     def _recognize_path(self, path: str) -> None:
         if self._worker is not None:
@@ -660,7 +880,8 @@ class FormatActivity(PageActivity):
         n_issues = sum(1 for r in table.detail_rows if r.issues)
         self._hint.setText(
             f"{table.note}　自检发现 {n_issues} 行有问题（已标出、默认不勾选）。"
-            "对着左边原图逐格核对、把改好的行勾上，然后「存为本单料单」。")
+            "在中间选一种格式、点「确认转换」，会先弹出逐格核对窗——"
+            "对着原图核对、把没问题的行勾上，勾完才真转。")
 
     def _fill_grid(self) -> None:
         from bll.parsers.scan_table import COLUMNS
@@ -688,7 +909,7 @@ class FormatActivity(PageActivity):
         finally:
             self._grid.blockSignals(False)
         self._sync_issue_label()
-        self._sync_convert_tree()
+        self._sync_convert_choices()
 
     def _on_cell_edited(self, item: QTableWidgetItem) -> None:
         """人工改格/勾选 → 回写 ScanTable → 重跑自检（规则 > AI，改完当场复检）。"""
@@ -714,7 +935,7 @@ class FormatActivity(PageActivity):
                 self._hint.setText("这一行还有问题没解决：" + "；".join(row.issues))
                 return
             row.selected = wanted
-            self._sync_convert_tree()
+            self._sync_convert_choices()
             return
 
         key = COLUMNS[item.column() - 1][0]
@@ -746,18 +967,6 @@ class FormatActivity(PageActivity):
                 bits.append(f"第 {row.index + 1} 行：{issue}")
         self._issues.setText("；".join(bits[:8]) + ("…" if len(bits) > 8 else ""))
 
-    def _sync_convert_tree(self) -> None:
-        """按「现在选了什么文件、识别到哪一步」刷新中间那棵树的可用状态。
-
-        转不了的条目置灰**并把原因写进 tooltip**——双击它也会把原因写到提示条上。
-        点了没反应是最糟的表现（铁律 6），所以宁可啰嗦也要说清为什么。
-        """
-        for key, item in self._convert_items.items():
-            why = self._convert_blocked(key)
-            item.setDisabled(bool(why))
-            tip = _CONVERT_TIPS.get(key, "")
-            item.setToolTip(0, (tip + "　　现在转不了：" + why) if why else tip)
-
     def _convert_blocked(self, key: str) -> str:
         """这一条现在能不能转。能转返回空串，不能转返回中文原因（铁律 6）。"""
         src = self._source_path
@@ -788,7 +997,7 @@ class FormatActivity(PageActivity):
                         "扫描件 PDF 和其它格式都不行。")
             return ""
         if not src:
-            return "先点「从云库/本单里选文件」挑一份，或者把文件拖进来。"
+            return "左边那个框里还没有文件——拖一份进去，或者点一下框从本单/云端选。"
         if suffix not in _SCAN_SUFFIXES:
             return (f"「{name}」这种文件还不能在这里转格式——这几条都是从识别出来的料单表出发的，"
                     "只认图片和扫描件 PDF。Excel 料单与文字版 PDF 合同在接单页「导入资料」"
@@ -797,59 +1006,20 @@ class FormatActivity(PageActivity):
             return "还在识别，等它出来。"
         if self._table_data is None:
             return f"「{name}」还没识别出料单表。"
-        if not any(r.selected for r in self._table_data.detail_rows):
-            return "先对着左边的原图逐格核对，把没问题的行勾上——有问题的行不让勾。"
+        # **「先勾上无误的行」那道闸门没有取消，是挪进了核对窗**（_ensure_reviewed）：
+        # 2026-09-15 重做之后核对表不再常摆在页面上，人没地方勾；在这里拦就成了
+        # 「按钮灰着、而让人去勾的那张表根本不在眼前」。点确认 → 弹核对窗 → 勾完才真转。
         return ""
 
     # ---- 三栏的交互：选文件 / 双击转 / 产物清单 ----
 
-    def _pick_any_file(self) -> None:
-        """唯一保留的按键：从云库/本单里选一份文件（2026-09-14 用户）。
-
-        没锁定合同号时列不出「本单」，这时退回本机选一份并说清为什么——
-        按键只剩这一个，不能让人点了之后无路可走（铁律 6）。
-        """
-        if self.order_context().get("order_id") is None:
-            self._hint.setText(
-                "还没有锁定合同号，列不出这一单名下的文件；这次从本机选一份。"
-                "要用云库里的文件，先到接单页检索栏填上合同号。")
-            path, _ = QFileDialog.getOpenFileName(self, "选一份要转的文件", "", "所有文件 (*)")
-            if path:
-                self.open_path(path)
-            return
-        self._choose_order_file("any")
-
     def _show_source(self, path: str) -> None:
-        """把左栏标题换成当前这份文件，并刷新中间的可用状态。"""
-        if not path:
-            self._src_label.setText("要转化的文件：还没有选")
-        else:
-            self._src_label.setText(f"要转化的文件：{Path(path).name}")
-        self._sync_convert_tree()
+        """换了源文件：刷新中间那两格（按钮能不能点、为什么不能）。
 
-    def _on_convert_activated(self, item, _col: int = 0) -> None:
-        key = item.data(0, Qt.ItemDataRole.UserRole)
-        if not key:                     # 双击组名＝展开/收起
-            item.setExpanded(not item.isExpanded())
-            return
-        why = self._convert_blocked(key)
-        if why:
-            self._hint.setText(why)
-            return
-        handler = {
-            "scan_pdf": self._export_pdf,
-            "scan_xlsx": self._export_xlsx,
-            "scan_docx": self._export_docx,
-            "scan_dxf": self._export_dxf,
-            "save_order": self._save_to_order,
-            "underlay_dxf": self._export_underlay,
-            "sketch_dxf": self._export_sketch,
-            "pdf_vector_dxf": self._export_pdf_dxf,
-            "pdf_vector_dxf_scaled": self._export_pdf_dxf_scaled,
-            "drawing_sheets_xlsx": self._export_sheet_index,
-        }.get(key)
-        if handler is not None:
-            handler()
+        文件名由左边那个框自己显示（`CheckDropBox` 列的就是框里装着什么），
+        这里不再另摆一个标签——两处显示同一件事，迟早有一处忘了更新。
+        """
+        self._sync_convert_choices()
 
     def _export_pdf_dxf(self, mm_per_pt: float | None = None) -> None:
         """矢量 PDF 图纸 → DXF（与另外两条 DXF 出口同口径：不抛，结果写提示条）。"""
@@ -941,15 +1111,15 @@ class FormatActivity(PageActivity):
         self._products.insertRow(row)
         for col, text in enumerate((clock.now_str(), fmt, Path(path).name)):
             self._products.setItem(row, col, _Item(text))
-        self._products.item(row, 2).setData(Qt.ItemDataRole.UserRole, str(path))
+        self._products.set_row_path(row, str(path))
         self._products.scrollToBottom()
         self._product_note.setText(
-            f"这一栏列本次在这一页转出来的文件，共 {self._products.rowCount()} 份。双击打开。")
+            f"这一栏列本次在这一页转出来的文件，共 {self._products.rowCount()} 份。"
+            "双击打开；按住一行可以直接拖到资源管理器或聊天窗口；"
+            "选中后点「存进本单」会登记进这一单并上云。")
 
     def _open_product(self, item) -> None:
-        row = item.row()
-        cell = self._products.item(row, 2)
-        path = cell.data(Qt.ItemDataRole.UserRole) if cell is not None else ""
+        path = self._products.path_of(item.row())
         if not path:
             return
         from bll.files_open import open_file

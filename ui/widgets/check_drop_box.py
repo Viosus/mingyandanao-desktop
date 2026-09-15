@@ -44,8 +44,16 @@ class CheckDropBox(QFrame):
     #: 人点了这个框——页面收到就弹「从哪儿选文件」的菜单
     clicked = Signal()
 
-    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+    def __init__(self, title: str, parent: QWidget | None = None, *,
+                 empty_hint: str = "", single: bool = False) -> None:
+        """`empty_hint` / `single` 是 2026-09-15 给格式页加的两个可选项，缺省行为与核对页逐字不变。
+
+        `single=True` = 这个框只装一份（再拖一份就换掉前一份）。格式页要的是这个：
+        转格式的整条链从头到尾只认一份源文件（`_source_path`），框里摆两份却只转一份，
+        是「界面说的和实际做的不一样」——那比只装一份难用得多。
+        """
         super().__init__(parent)
+        self._single = bool(single)
         self.setObjectName("checkDropBox")
         mark_card(self)
         self.setAcceptDrops(True)
@@ -66,7 +74,7 @@ class CheckDropBox(QFrame):
         self._state.setWordWrap(True)
         col.addWidget(self._state)
 
-        self._hint = QLabel(_EMPTY_HINT)
+        self._hint = QLabel(empty_hint or _EMPTY_HINT)
         self._hint.setObjectName("checkDropHint")
         self._hint.setWordWrap(True)
         col.addWidget(self._hint)
@@ -100,6 +108,11 @@ class CheckDropBox(QFrame):
         from bll.check.from_files import expand_paths
 
         files, note = expand_paths(paths)
+        if self._single and files:
+            # 只装一份：换掉前一份，而不是往上堆。不走 clear_files（那会多发一次 changed，
+            # 页面就会先按「空的」重刷一遍，界面闪一下）
+            self._paths = []
+            self._list.clear()
         known = {p.lower() for p in self._paths}
         added: list[str] = []
         for p in files:
@@ -107,6 +120,10 @@ class CheckDropBox(QFrame):
                 continue                  # 同一份文件拖两次只算一次
             known.add(p.lower())
             added.append(p)
+        if self._single and len(added) > 1:
+            dropped = len(added) - 1
+            added = added[-1:]
+            note = ((note + " ") if note else "") + f"这个框一次只转一份，用最后那份；另外 {dropped} 份没收。"
         if not added:
             said = "这些文件框里已经有了。" if files else (note or "没有可以核对的文件。")
             return 0, said

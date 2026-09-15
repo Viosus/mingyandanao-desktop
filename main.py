@@ -97,6 +97,9 @@ def _selftest_menus(window, QTimer) -> int:
         # 核对页点核对框弹的「从哪儿选文件」（2026-09-11 新加的菜单，同样进闸门）
         ("核对页『点核对框』", getattr(window, "_pages", {}).get("check"),
          "show_box_menu"),
+        # 格式页点左边那个「要转的文件」框弹的菜单（2026-09-15 转格式界面重做时新加）
+        ("格式页『点要转的文件框』", getattr(window, "_pages", {}).get("format"),
+         "_show_source_menu"),
     ]
     n = 0
     for label, owner, attr in targets:
