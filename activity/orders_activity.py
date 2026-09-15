@@ -63,6 +63,7 @@ from PySide6.QtWidgets import (
 from bll import clock
 from activity._base import PageActivity
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
 
@@ -86,7 +87,7 @@ _IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png 
 _CHAT_FILTER = "聊天记录 (*.txt *.csv);;所有文件 (*.*)"
 
 
-class OrdersActivity(PageActivity):
+class OrdersActivity(PageDragFeedback, PageActivity):
     page_key = "orders"
     theme_key = "order"
     page_title = "接单"
@@ -334,21 +335,19 @@ class OrdersActivity(PageActivity):
         if et in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
             if event.mimeData().hasUrls():
                 event.acceptProposedAction()
+                # 子控件也要报位置：本页把**全部**子控件都设成收拖放，指针一压到
+                # 表格上，页面本体就不再收到 dragMove 了，高亮会当场灭掉。
+                self.page_drag_over(True)
                 return True
+        elif et == QEvent.Type.DragLeave:
+            self.page_drag_over(False)          # 延迟关灯，移到下一个子控件会掐掉
         elif et == QEvent.Type.Drop and event.mimeData().hasUrls():
             self.dropEvent(event)
             return True
         return super().eventFilter(obj, event)
 
-    def dragEnterEvent(self, event) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-
-    def dropEvent(self, event) -> None:  # noqa: N802
-        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-        if not paths:
-            return
-        event.acceptProposedAction()
+    # dragEnter / dragMove / dragLeave / drop 都在 PageDragFeedback 里，这里只说收下之后干嘛
+    def on_files_dropped(self, paths: list[str]) -> None:
         self._tabs.setCurrentIndex(1)
         self.import_paths(paths)
 

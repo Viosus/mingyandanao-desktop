@@ -79,6 +79,8 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.busy_spinner import BusyHintRow
+from ui.widgets.drag_feedback import PageDragFeedback
 
 log = logging.getLogger(__name__)
 
@@ -285,7 +287,7 @@ class _DrawingWorker(QThread):
             self.done.emit(None, "读图时出错了，请重试；若反复出现请联系管理员")
 
 
-class FormatActivity(PageActivity):
+class FormatActivity(PageDragFeedback, PageActivity):
     page_key = "format"
     theme_key = "order"
     page_title = "格式"
@@ -422,15 +424,8 @@ class FormatActivity(PageActivity):
 
     # ------------------------------------------------------------ 拖放
 
-    def dragEnterEvent(self, event) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-
-    def dropEvent(self, event) -> None:  # noqa: N802
-        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-        if not paths:
-            return
-        event.acceptProposedAction()
+    # 拖放事件一族（含高亮）在 PageDragFeedback 里
+    def on_files_dropped(self, paths: list[str]) -> None:
         self.open_path(paths[0])
 
     def open_path(self, path: str) -> str:
@@ -521,7 +516,9 @@ class FormatActivity(PageActivity):
         self._purpose.setProperty("class", "infoText")
         self._purpose.setWordWrap(True)
         v.addWidget(self._purpose)
-        v.addWidget(self._hint)
+        #: 转圈：识别 / 图纸清单跑着的时候在提示条左边转（2026-09-15 用户「加载的时候要有转圈的动画」）
+        self._busy = BusyHintRow(self._hint)
+        v.addWidget(self._busy)
 
         # 逐格核对那套（原图 + 表格）挪进一个平时不显示的窗口，见 _ensure_review_dialog。
         # 识别出来的数字**永远要人逐格看过才能落地**，这条没松；松的只是「它是不是一直摆在页面上」。
@@ -852,6 +849,7 @@ class FormatActivity(PageActivity):
             if not pix.isNull():
                 self._photo.set_pixmap(pix)
         self._hint.setText("正在识别……打视觉模型要几秒到几十秒。")
+        self._busy.set_busy(True)
         self._worker = _RecognizeWorker(path, self)
         self._worker.image_ready.connect(self._show_photo_bytes)
         self._worker.done.connect(self._on_recognized)
@@ -866,7 +864,10 @@ class FormatActivity(PageActivity):
             self._photo.set_pixmap(pix)
 
     def _clear_worker(self) -> None:
+        # 接的是 QThread.finished：**成功、失败、异常三条路都会走到这里**，
+        # 只在 _on_recognized 的成功分支里停转圈的话，识别失败时圈会一直转下去。
         self._worker = None
+        self._busy.set_busy(False)
 
     def _on_recognized(self, table, err: str) -> None:
         if table is None:
@@ -1087,12 +1088,17 @@ class FormatActivity(PageActivity):
             self._hint.setText("上一份清单还在整理，等它出来再点。")
             return
         self._hint.setText("正在按小图整理图纸文字……大图要十几秒。")
+        self._busy.set_busy(True)
         self._sheet_worker = _SheetIndexWorker(src, self)
         self._sheet_worker.done.connect(self._on_sheet_index_done)
+        # 线程整个没了也要停圈：done 目前必发（run 里 try/finally 包着），
+        # 但转圈不该指望别人的 run 写得对——停两次是无害的。
+        self._sheet_worker.finished.connect(lambda: self._busy.set_busy(False))
         self._sheet_worker.start()
 
     def _on_sheet_index_done(self, path: str, said: str) -> None:
         self._sheet_worker = None
+        self._busy.set_busy(False)
         self._hint.setText(said)
         self._add_product(path, "Excel（图纸文字清单）")
         if path:
@@ -1363,7 +1369,8 @@ class FormatActivity(PageActivity):
             "把含义填进去。这里没有 AI 参与：是人教系统，系统不猜。")
         self._h_hint.setProperty("class", "infoText")
         self._h_hint.setWordWrap(True)
-        v.addWidget(self._h_hint)
+        self._h_busy = BusyHintRow(self._h_hint)
+        v.addWidget(self._h_busy)
         return page
 
     def _pick_dxf(self) -> None:
@@ -1382,6 +1389,7 @@ class FormatActivity(PageActivity):
                                  "大图可能要半分钟（转过一次后有缓存）。")
         else:
             self._h_hint.setText(f"正在读 {Path(path).name}……大图要一两秒。")
+        self._h_busy.set_busy(True)
         self._drawing_worker = _DrawingWorker(path, self)
         self._drawing_worker.done.connect(self._on_drawing_read)
         self._drawing_worker.finished.connect(self._clear_drawing_worker)
@@ -1393,6 +1401,7 @@ class FormatActivity(PageActivity):
 
     def _clear_drawing_worker(self) -> None:
         self._drawing_worker = None
+        self._h_busy.set_busy(False)
 
     def wait_workers(self, timeout_ms: int = 30000) -> None:
         """等后台识别 / 读图跑完并把结果送进界面（离屏测试用；界面上不需要调）。"""

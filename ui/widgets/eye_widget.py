@@ -8,10 +8,14 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from bll.widgets.theme import T
+from bll.widgets.theme import tokens
 
 class EyeWidget(QWidget):
-    """左下角常驻「眼睛」装饰：蓝底固定，白虹膜与黑瞳孔同向随鼠标转动。"""
+    """左下角常驻「眼睛」装饰：外圈取强调色，白虹膜与黑瞳孔同向随鼠标转动。
+
+    外圈原先写死 ``QColor(31, 111, 235)``（老的 brand.blue），**切主题时它不跟着切**；
+    2026-09-15 整体转橙时改成从 token 取（``accent.primary``）。
+    """
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -50,8 +54,8 @@ class EyeWidget(QWidget):
         rect = self.rect()
         cx, cy = rect.center().x(), rect.center().y()
 
-        # 第 1 层：蓝色外圈（固定）
-        p.setBrush(QColor(31, 111, 235))
+        # 第 1 层：强调色外圈（随主题）
+        p.setBrush(QColor(tokens()["accent.primary"]))
         p.setPen(Qt.PenStyle.NoPen)
         p.drawEllipse(rect.adjusted(1, 1, -1, -1))
 

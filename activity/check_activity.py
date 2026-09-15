@@ -57,6 +57,7 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.busy_spinner import BusyHintRow
 from ui.widgets.check_drop_box import CheckDropBox
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
@@ -378,7 +379,10 @@ class CheckActivity(PageActivity):
         self._hint = QLabel("把要对的单据拖进上面的核对框，放下就自动核对。")
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
-        layout.addWidget(self._hint)
+        #: 转圈：核对跑着的时候在提示条左边转（2026-09-15 用户「加载的时候要有转圈的动画」）。
+        #: 读一份 20MB 图纸十几秒，此前屏幕上只有一行不会动的「正在读…」。
+        self._busy = BusyHintRow(self._hint)
+        layout.addWidget(self._busy)
         wire_button_cursors(self)
 
     # ---- 核对框 ----
@@ -443,6 +447,7 @@ class CheckActivity(PageActivity):
             if b.paths():
                 b.show_reading()
         self._hint.setText("正在读这些文件并逐项比对…")
+        self._busy.set_busy(True)
         self._box_worker = _BoxCheckWorker(jobs, self, key_column=self._key_column)
         self._box_worker.done.connect(self._on_box_checked)
         self._box_worker.finished.connect(self._clear_box_worker)
@@ -450,7 +455,11 @@ class CheckActivity(PageActivity):
         return "已开始按核对框比对，比完会在下面列出结果。"
 
     def _clear_box_worker(self) -> None:
+        # 接的是 QThread.finished，**成功与失败两条路都会到这里**——
+        # 只在 _on_box_checked 的成功分支停圈的话，读不出来时圈会一直转。
+        # 后面那个「跑完再补一次」会重新开圈，所以这里先停是对的。
         self._box_worker = None
+        self._busy.set_busy(False)
         if self._box_rerun_pending:
             self._box_rerun_pending = False
             self._schedule_check()
@@ -761,6 +770,7 @@ class CheckActivity(PageActivity):
         if self._run_worker is not None:
             return "上一次核对还在跑，等它跑完再来。"
         self._hint.setText("正在重新核对这一单：先补任务单归属，再逐条跑规则。")
+        self._busy.set_busy(True)
         self._run_worker = _RunCheckWorker(order_id, self)
         self._run_worker.done.connect(self._on_checked)
         self._run_worker.finished.connect(self._clear_run_worker)
@@ -769,6 +779,7 @@ class CheckActivity(PageActivity):
 
     def _clear_run_worker(self) -> None:
         self._run_worker = None
+        self._busy.set_busy(False)
 
     # ---- 订单云文件夹（2026-09-08 用户第 4 条） ----
 

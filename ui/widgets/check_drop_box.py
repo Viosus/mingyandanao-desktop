@@ -10,7 +10,8 @@
 3. 发信号——`changed`（框里的文件变了，页面据此自动重跑核对）、`clicked`
    （人点了这个框，页面据此弹「从哪儿选文件」的菜单）。
 
-纯文字，无图标无 emoji（铁律 5）。拖放高亮靠 `dragOver` 属性 + qss，不画图形。
+纯文字，无图标无 emoji（铁律 5）。拖放高亮靠 `dragOver` 属性 + qss，不画图形
+（2026-09-15 加强：2px 描边 + 换底 + 标题变色，原先只换 1px 边框，两个框并排时看不出）。
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from bll.widgets.theme import T
-from ui.styles.loader import mark_card, refresh_style
+from ui.styles.loader import mark_card, refresh_style_tree
 
 _EMPTY_HINT = ("把料单、合同、任务单、图纸拖到这里\n"
                "或者点一下这个框，从订单文件夹里选")
@@ -186,8 +187,12 @@ class CheckDropBox(QFrame):
             self._set_drag_over(True)
 
     def dragMoveEvent(self, event) -> None:  # noqa: N802
+        # 这里也置一次位：拖着在两个框之间来回移动时，离开 A 会触发 A 的
+        # dragLeaveEvent，而 B 只在**首次**进入时收到 dragEnterEvent——
+        # 从 B 移回 A 再移回 B，B 的高亮就不再亮了。
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
+            self._set_drag_over(True)
 
     def dragLeaveEvent(self, event) -> None:  # noqa: N802
         self._set_drag_over(False)
@@ -204,8 +209,12 @@ class CheckDropBox(QFrame):
     # ------------------------------------------------------------ 内部
 
     def _set_drag_over(self, on: bool) -> None:
+        if self.property("dragOver") == ("true" if on else "false"):
+            return                      # dragMoveEvent 每动一像素来一次，别白刷样式
         self.setProperty("dragOver", "true" if on else "false")
-        refresh_style(self)
+        # **必须刷整棵树**：标题与提示文字的高亮写成 `[dragOver=true] #checkDropTitle`
+        # 这种后代选择器，Qt 不会因为祖先的动态属性变了就重算后代（见 loader 注释）。
+        refresh_style_tree(self)
 
     def _show_pending(self) -> None:
         """还没读之前先把文件名摆出来——拖完一片空白，人会以为没收到。"""

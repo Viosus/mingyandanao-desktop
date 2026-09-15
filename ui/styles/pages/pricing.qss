@@ -4,7 +4,7 @@
     background-color: @{bg.input};
     border: 1px solid @{border.main};
     border-left: 3px solid @{accent.order};
-    border-radius: 3px;
+    border-radius: 8px;
     color: @{text.secondary};
     font-size: 13px;
     padding: 10px 12px;

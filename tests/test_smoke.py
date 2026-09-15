@@ -24,7 +24,8 @@ def test_theme_tokens() -> None:
     assert T.bg_app == "#05070c"
     assert T.brand_green == "#27c06b"
     assert set(THEME_KEYS) == {"order", "check", "chat", "dwg"}
-    assert ACCENT["chat"] == "#53B2CF"
+    # 2026-09-15 整体转橙：chat 由青蓝 #53B2CF 改成暖橙（见 theme.py 文件头）
+    assert ACCENT["chat"] == "#E0A458"
 
 
 def test_selftest_offscreen() -> None:

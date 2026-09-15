@@ -141,6 +141,10 @@ CONTRAST_PAIRS = [
     ("text.primary", "table.rowAlt", 4.5, "表格斑马行"),
     ("text.primary", "table.sel", 4.5, "表格选中行"),
     ("text.secondary", "table.header", 4.0, "表头"),
+    # 选中态三件套（2026-09-15 由蓝改橙，一起锁上）
+    ("text.primary", "menu.sel", 4.5, "右键菜单选中项"),
+    ("text.primary", "bg.active", 4.5, "阶段按钮/会话列表选中项"),
+    ("text.secondary", "bg.active", 4.0, "选中项上的次要文字"),
     # 分栏底色（用户反馈第 5 条）：每一档上面都要能看清正文与提示文字
     ("text.primary", "bg.rail", 4.5, "会话列表栏正文"),
     ("text.primary", "bg.chat", 4.5, "对话流正文"),
@@ -157,10 +161,20 @@ CONTRAST_PAIRS = [
     ("accent.order", "bg.chrome", 3.0, "侧栏选中绿"),
     ("state.error", "bg.app", 3.0, "错误色"),
     ("state.ok", "bg.app", 3.0, "成功色"),
+    ("state.info", "bg.app", 3.0, "信息色"),
     ("brand.headerGreen", "bg.app", 3.0, "页标题绿"),
+    ("accent.primary", "bg.app", 3.0, "强调橙（主按钮底、焦点框、拖放高亮）"),
+    ("accent.primary", "bg.chrome", 3.0, "侧栏选中项的左竖线"),
+    ("accent.primary", "bg.panel", 3.0, "面板上的强调橙描边"),
     # 反色文字（画在强调色块上）
     ("text.inverse", "accent.order", 3.0, "绿底按钮文字"),
+    ("text.inverse", "accent.primary", 4.5, "橙底按钮文字（白字压亮橙只有 2.59:1，故用 inverse）"),
     ("text.onDanger", "state.errorBg", 4.5, "危险按钮白字（原亮粉底只有 1.9:1）"),
+    # 底条那条满宽色带。**这一组是补上一个一直没人盯着的隐患**：原先底条写死
+    # text.primary，浅色主题下就是深色字压在饱和底上，实测只有 2.46:1
+    # （深色主题 3.94:1 也不达标）。2026-09-15 换色时改成恒白的 text.onBrand。
+    ("text.onBrand", "brand.accent", 4.5, "底条文字与统计（原 2.46:1）"),
+    ("text.onBrand", "brand.alarmRed", 4.5, "告警时底条变红，字还是那一支"),
 ]
 
 

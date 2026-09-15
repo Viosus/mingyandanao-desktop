@@ -1,6 +1,8 @@
 /* 全局基础样式（壳层 + 通用组件，各页独有样式见 pages/*.qss）
    口径：完全沿用 GlassApp 正式版工控绿黑（2026-08-26 拍板）。
-   维度键：order(订单)=绿 @{accent.order} / check(核对)=橙 @{accent.check} / chat(对话)=青 @{accent.chat} / dwg(图纸)=紫 @{accent.dwg} */
+   维度键：order(订单)=绿 @{accent.order} / check(核对)=橙 @{accent.check} /
+           chat(对话)=暖橙 @{accent.chat} / dwg(图纸)=紫 @{accent.dwg}
+   强调色 2026-09-15 由蓝改橙（用户拍板「橙色是新标准」），底色一格没动。 */
 
 QMainWindow {
     background-color: @{bg.app};
@@ -12,8 +14,15 @@ QWidget {
     font-size: 14px;
 }
 
+/* 常态就留着 2px 透明描边：拖放高亮只换颜色不换粗细，页面内容才不会跳一下
+   （拖放反馈见 ui/widgets/drag_feedback.py）。 */
 #pageRoot {
     background-color: @{bg.app};
+    border: 2px solid transparent;
+}
+
+#pageRoot[dragOver="true"] {
+    border: 2px solid @{accent.primary};
 }
 
 /* ── 左侧主导航 ── */
@@ -49,7 +58,7 @@ QWidget {
     background-color: @{bg.chrome|lighten:20};
     color: @{text.primary};
     font-weight: 600;
-    border-left-color: @{brand.blue|lighten:6};
+    border-left-color: @{accent.primary};
 }
 
 #sideNav[navTheme="order"] QPushButton:checked {
@@ -97,9 +106,11 @@ QWidget {
     color: @{text.primary};
 }
 
-/* ── 底条（正常=蓝色长条，告警=红色） ── */
+/* ── 底条（正常=橙色长条，告警=红色） ──
+   字一律用 text.onBrand（恒白）而不是 text.primary：后者在浅色主题下是深色字，
+   压在饱和底上实测只有 2.46:1，一直没有测试盯着。2026-09-15 换色时一并修掉。 */
 #footerBar {
-    background-color: @{brand.blue};
+    background-color: @{brand.accent};
     min-height: 36px;
     max-height: 36px;
     border-top: none;
@@ -110,8 +121,8 @@ QWidget {
 }
 
 #footerBar #alarmStrip {
-    background-color: @{text.primary};
-    border-radius: 2px;
+    background-color: @{text.onBrand};
+    border-radius: 3px;
     min-width: 8px;
     max-width: 8px;
     min-height: 18px;
@@ -119,12 +130,12 @@ QWidget {
 }
 
 #footerBar #alarmText {
-    color: @{text.primary};
+    color: @{text.onBrand};
     font-size: 13px;
 }
 
 #footerBar #footerStats {
-    color: @{text.primary};
+    color: @{text.onBrand};
     font-size: 13px;
 }
 
@@ -132,19 +143,19 @@ QWidget {
 QFrame[zjRole="panel"] {
     background-color: @{bg.panel};
     border: 1px solid @{border.main};
-    border-radius: 3px;
+    border-radius: 8px;
 }
 
 QFrame[zjRole="card"] {
     background-color: @{bg.card};
     border: 1px solid @{border.main};
-    border-radius: 3px;
+    border-radius: 8px;
 }
 
 QFrame[zjRole="infoBox"] {
     background-color: @{bg.panel};
     border: 1px solid @{border.ctrl};
-    border-radius: 2px;
+    border-radius: 6px;
 }
 
 QWidget[themeKey="order"] QFrame[zjRole="infoBox"] { border-left: 3px solid @{accent.order}; }
@@ -194,7 +205,7 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateTimeEdit, QTextEdit, QPlain
     background-color: @{bg.input};
     color: @{text.primary};
     border: 1px solid @{border.ctrl};
-    border-radius: 2px;
+    border-radius: 6px;
     padding: 4px 10px;
     min-height: 28px;
 }
@@ -316,11 +327,14 @@ QLabel[class="infoText"] {
     font-size: 13px;
 }
 
+/* 圆角 6px（2026-09-15 用户「按键要圆角」，原 2px 几乎看不出来）。
+ * 不走 token：_scale_px 只缩 font-size 与 min/max-height，radius 写死在这里最直白。
+ * 六种角色的圆角必须一致，否则同一排按钮看着像两套控件。 */
 QPushButton[btnRole="primary"] {
     background-color: @{accent.order};
     color: @{text.inverse};
     border: none;
-    border-radius: 2px;
+    border-radius: 6px;
     padding: 4px 20px;
     font-weight: 600;
     min-height: 28px;
@@ -328,44 +342,44 @@ QPushButton[btnRole="primary"] {
 
 QPushButton[btnRole="primary"]:hover { background-color: @{accent.order|lighten:12}; }
 
-QPushButton[btnRole="blue"] {
-    background-color: @{brand.blue};
-    color: @{text.primary};
-    border: none;
-    border-radius: 2px;
-    padding: 4px 20px;
-    font-weight: 600;
-    min-height: 28px;
-}
-
-QPushButton[btnRole="blue"]:hover { background-color: @{brand.blue|lighten:12}; }
-
 QPushButton[btnRole="ghost"] {
     background-color: @{bg.hover};
     color: @{text.primary};
     border: 1px solid @{border.ctrl};
-    border-radius: 2px;
+    border-radius: 6px;
     padding: 4px 16px;
     min-height: 28px;
+}
+
+QPushButton[btnRole="ghost"]:hover {
+    background-color: @{bg.hover|lighten:8};
+    border-color: @{accent.primary};
 }
 
 QPushButton[btnRole="muted"] {
     background-color: transparent;
     color: @{text.secondary};
     border: 1px solid @{border.ctrl};
-    border-radius: 2px;
+    border-radius: 6px;
     padding: 4px 16px;
     min-height: 28px;
+}
+
+QPushButton[btnRole="muted"]:hover {
+    background-color: @{bg.hover};
+    color: @{text.primary};
 }
 
 QPushButton[btnRole="outline"] {
     background-color: transparent;
     color: @{accent.order};
     border: 1px solid @{accent.order};
-    border-radius: 2px;
+    border-radius: 6px;
     padding: 4px 16px;
     min-height: 28px;
 }
+
+QPushButton[btnRole="outline"]:hover { background-color: @{bg.hover}; }
 
 QWidget[themeKey="order"] QPushButton[btnRole="primary"] { background-color: @{accent.order}; color: @{text.inverse}; }
 QWidget[themeKey="check"] QPushButton[btnRole="primary"] { background-color: @{accent.check}; color: @{text.inverse}; }
@@ -408,17 +422,21 @@ QPushButton[btnRole="settingsNav"] {
 /* 选中项左侧竖线：细 2px + 50% 透明度（文字仍为实色维度色） */
 QWidget[themeKey="order"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(39, 192, 107, 0.5); color: @{accent.order}; }
 QWidget[themeKey="check"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(241, 145, 52, 0.5); color: @{accent.check}; }
-QWidget[themeKey="chat"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(83, 178, 207, 0.5); color: @{accent.chat}; }
+/* rgba 里的数字 = 对应 accent 的深色主题值（QSS 的 token 替换不带透明度通道，
+ * 只好手抄一遍）。改了 accent.* 的色值，这四行也要跟着改。 */
+QWidget[themeKey="chat"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(224, 164, 88, 0.5); color: @{accent.chat}; }
 QWidget[themeKey="dwg"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(132, 94, 237, 0.5); color: @{accent.dwg}; }
 
 QPushButton[btnRole="fail"] {
     background-color: @{state.errorBg};
     color: @{text.onDanger};
     border: none;
-    border-radius: 2px;
+    border-radius: 6px;
     padding: 4px 16px;
     min-height: 28px;
 }
+
+QPushButton[btnRole="fail"]:hover { background-color: @{state.errorBg|lighten:10}; }
 
 #paginationLabel {
     color: @{text.secondary};
@@ -510,7 +528,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     background-color: @{bg.panel};
     border: 1px solid @{border.main};
     border-left: 3px solid @{accent.chat};
-    border-radius: 3px;
+    border-radius: 8px;
 }
 
 #hintBar[kind="warn"] {
@@ -544,7 +562,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 #stageButton {
     background-color: transparent;
     border: 1px solid transparent;
-    border-radius: 3px;
+    border-radius: 6px;
     text-align: left;
 }
 
@@ -657,7 +675,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     background-color: @{bg.card};
     border: 1px solid @{border.ctrl};
     border-left: 3px solid @{accent.chat};
-    border-radius: 4px;
+    border-radius: 8px;
 }
 
 #eyeBubble #eyeBubbleText {
@@ -668,7 +686,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 #eyeBubble #eyeBubbleBtn {
     background-color: transparent;
     border: 1px solid @{border.ctrl};
-    border-radius: 3px;
+    border-radius: 6px;
     color: @{text.secondary};
     font-size: 12px;
     padding: 4px 12px;
@@ -687,7 +705,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 #navRail {
     background-color: @{bg.rail};
     border: 1px solid @{border.subtle};
-    border-radius: 3px;
+    border-radius: 8px;
 }
 
 

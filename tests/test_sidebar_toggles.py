@@ -103,10 +103,83 @@ def test_ai_jump_to_chat_updates_the_button(win) -> None:
 
 # ---------------------------------------------------------------- 会话列表
 
-def test_session_list_toggle_is_always_available(win) -> None:
-    """会话列表的收放按钮**恒显示**——原先只在窄栏时才露出来。"""
+def test_session_list_toggle_is_reachable_from_the_left_edge(win) -> None:
+    """会话列表的收放按钮仍然随时够得着，只是 2026-09-15 起挪到了最左边缘悬浮。
+
+    锁的还是 v0.4.1 用户反馈第 3 条那条口径——**每个侧边栏都要有收放按钮**。
+    变的只是「按钮摆在哪儿」：原先常驻在输入框那一排（用户 2026-09-15 要求删掉），
+    现在贴着页面左边缘，鼠标靠过去才浮出来。所以这里测的是
+    「碰一下触发带，按钮就出得来、点得动」，不是「按钮一直摆在那儿」。
+    """
     chat = win._chat                           # noqa: SLF001
+    assert chat._sessions_btn.isHidden(), "还没碰就浮出来了，那不叫隐藏侧栏"  # noqa: SLF001
+
+    chat._on_edge_hover(True)                  # noqa: SLF001 - 等同鼠标压上触发带
+    _app.processEvents()
     assert chat._sessions_btn.isVisibleTo(chat)   # noqa: SLF001
+    assert chat._sessions_btn.text() == "会话"     # noqa: SLF001 - 纯文字，不用箭头（铁律 5）
+
+    chat._sessions_btn.click()                 # noqa: SLF001
+    _app.processEvents()
+    assert chat._sidebar.isVisible(), "点了浮出来的按钮，会话栏没开"      # noqa: SLF001
+
+
+def test_the_sidebar_folds_back_when_the_mouse_leaves(win) -> None:
+    """用户 2026-09-15 拍板「鼠标移开就自动收回去」——按钮与侧栏都要收。
+
+    收是**延迟**的（_EDGE_HIDE_MS）：从触发带挪到按钮上的那一瞬两个控件都不在
+    鼠标底下，立刻收的话按钮会在手指够到之前消失。这里直接调收尾那一步，
+    不睡 400ms 等定时器。
+    """
+    chat = win._chat                           # noqa: SLF001
+    chat._on_edge_hover(True)                  # noqa: SLF001
+    chat._toggle_sidebar()                     # noqa: SLF001 - 人点开了
+    _app.processEvents()
+    assert chat._sidebar.isVisible()           # noqa: SLF001
+
+    chat._on_edge_hover(False)                 # noqa: SLF001 - 鼠标移开，起表
+    assert chat._edge_timer.isActive(), "移开了却没安排收起"              # noqa: SLF001
+    chat._collapse_after_hover()               # noqa: SLF001 - 定时器到点
+    _app.processEvents()
+    assert chat._sidebar.isHidden(), "鼠标移开后会话栏没收回去"           # noqa: SLF001
+    assert chat._sessions_btn.isHidden(), "浮动按钮没跟着收"              # noqa: SLF001
+
+
+def test_a_popup_keeps_the_sidebar_from_folding_underneath_it(win) -> None:
+    """右键会话的菜单还开着时不许收侧栏——菜单是独立顶层窗口，鼠标移上去
+    等于离开了侧栏。不拦一下，人正要点「重命名」，底下那栏先没了。
+    """
+    from PySide6.QtWidgets import QMenu
+
+    chat = win._chat                           # noqa: SLF001
+    chat._on_edge_hover(True)                  # noqa: SLF001
+    chat._toggle_sidebar()                     # noqa: SLF001
+    _app.processEvents()
+
+    menu = QMenu(chat)
+    menu.addAction("重命名…")
+    menu.popup(chat.mapToGlobal(chat.rect().center()))
+    _app.processEvents()
+    try:
+        chat._collapse_after_hover()           # noqa: SLF001 - 定时器到点了
+        assert chat._sidebar.isVisible(), "菜单还开着，侧栏就被收走了"      # noqa: SLF001
+        assert chat._edge_timer.isActive(), "没安排等菜单关了再收"          # noqa: SLF001
+    finally:
+        menu.close()
+        menu.deleteLater()
+        _app.processEvents()
+    chat._collapse_after_hover()               # noqa: SLF001 - 菜单关了，这下该收了
+    assert chat._sidebar.isHidden()            # noqa: SLF001
+
+
+def test_hovering_again_cancels_a_pending_collapse(win) -> None:
+    """鼠标从触发带移到按钮上：中间那一瞬会起表，碰到按钮必须把表掐掉。"""
+    chat = win._chat                           # noqa: SLF001
+    chat._on_edge_hover(True)                  # noqa: SLF001
+    chat._on_edge_hover(False)                 # noqa: SLF001 - 离开触发带
+    assert chat._edge_timer.isActive()         # noqa: SLF001
+    chat._on_edge_hover(True)                  # noqa: SLF001 - 进到按钮上
+    assert not chat._edge_timer.isActive(), "表没掐掉，按钮会在手够到之前消失"  # noqa: SLF001
 
 
 def test_manual_toggle_survives_a_resize(win) -> None:

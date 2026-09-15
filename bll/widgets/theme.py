@@ -1,15 +1,24 @@
 """设计 Token：深/浅两套语义色 + 尺寸，是全应用配色的**唯一真值源**。
 
 口径：
-- 深色为主，沿用 GlassApp 正式版"工控绿黑"（2026-08-26 拍板，不用 VI 三蓝）；
+- 深色为主，底色沿用 GlassApp 正式版"工控绿黑"（2026-08-26 拍板，不用 VI 三蓝）；
   浅色是 2026-08-27 按用户第 11 条需求新增的可切换主题。
+- **强调色 2026-09-15 由蓝改橙**（用户："整体配色从蓝色改到橙色"，并拍板"改规矩，
+  橙色是新标准"，范围限"只换强调色"）。改的是 ``brand.accent``（原 ``brand.blue``）、
+  ``table.sel`` / ``menu.sel`` / ``bg.active`` 三个选中态、``accent.chat`` 与 ``state.info``；
+  **底色 / 文字 / 描边 / 四维度里的另外三支 一格没动**。
+  顺手修掉一个一直没人盯着的隐患：底条原先写 ``text.primary``，浅色主题下是深色字压在
+  饱和底上，实测只有 **2.46:1**；现在底条的字一律走 ``text.onBrand``（恒白），两套都 6.25:1。
+  新旧配对都进了 ``tests/test_theme_tokens.py`` 的 ``CONTRAST_PAIRS``，别再退回去。
 - 落在 ``bll.widgets`` 而非 ``ui``：bll 层（导出、报告渲染）也要取色，
   Token 留在 ``ui`` 会形成 ``bll → ui`` 的反向依赖（铁律 9）。
 - QSS 里写 ``@{token}`` 占位符，由 ui/styles/loader.py 在加载时替换成当前主题的值。
   Qt QSS 不支持 CSS 变量，这是业界通行的替代法。
 - Python 侧取色一律走 ``T.xxx``（属性名保持不变，值随当前主题走）。
 
-维度色（themeKey 四维度）：order(订单)绿 / check(核对)橙 / chat(对话)青 / dwg(图纸)紫。
+维度色（themeKey 四维度）：order(订单)绿 / check(核对)橙 / chat(对话)**暖橙** / dwg(图纸)紫。
+chat 与 check 转橙后同族，靠深浅分（check 更红、chat 更黄），区分度不如原先的青蓝；
+这是"整体转橙"的代价，改回去只需动 ``accent.chat`` 一行。
 
 浅色主题的取舍（实测记录 2026-08-27）：
 工控绿 ``#27c06b`` 在白底上对比度只有 2.2:1，远不达标。所以浅色主题的强调色
@@ -27,7 +36,7 @@ DARK: dict[str, str] = {
     "bg.input": "#0a0f18",
     "bg.chrome": "#333333",      # 顶栏/侧栏这类"外壳"灰
     "bg.hover": "#111726",
-    "bg.active": "#12202e",
+    "bg.active": "#2a1f0e",      # 选中态的暖底（2026-09-15 由 #12202e 蓝改橙）
     # 竖向分栏的四档底色（用户反馈第 5 条：每一栏之间底色不要一样）。
     # 从左到右**逐档变亮**，眼睛一扫就知道自己在第几栏；差值要够大能看出来，
     # 又不能大到像四个不同的应用。深色下每档差 3~5 个亮度点。
@@ -49,31 +58,34 @@ DARK: dict[str, str] = {
     # 四维度强调色
     "accent.order": "#27c06b",
     "accent.check": "#F19134",
-    "accent.chat": "#53B2CF",
+    "accent.chat": "#E0A458",    # 原青蓝 #53B2CF（2026-09-15 整体转橙，见文件头）
     "accent.dwg": "#9d7bf2",     # 原 #845EED 压在侧栏灰上只有 2.37:1，提亮到 ≈4.6:1
+    # 与业务维度无关的强调色：主按钮、焦点框、拖放高亮、链接
+    "accent.primary": "#F5822B",
     # 状态色
     "state.ok": "#34c98a",
     "state.warn": "#F19134",
     "state.error": "#ff6b8a",       # 文字用的亮粉（画在暗底上）
     "state.errorBg": "#c0392f",     # 危险按钮的底（配白字 ≈5.3:1；亮粉当底只有 1.9:1）
     "text.onDanger": "#ffffff",     # 深红底上的字：两套主题都用白（text.inverse 深色底时是深色，不通用）
-    "state.info": "#22d3ee",
+    "state.info": "#E0A458",
     # 品牌
     "brand.green": "#27c06b",
-    "brand.blue": "#1f6feb",
+    "brand.accent": "#9A4A10",      # 底条那条满宽色带（原 brand.blue #1f6feb）
+    "text.onBrand": "#ffffff",      # 画在 brand.accent 上的字：两套都用白，见文件头
     "brand.headerGreen": "#53E7A6",
     "brand.alarmRed": "#d83a3a",
     # 表格
     "table.row": "#080c14",
     "table.rowAlt": "#0e131d",
     "table.grid": "#1c2433",
-    "table.sel": "#18324f",
+    "table.sel": "#3a2a15",
     "table.header": "#0c1422",
     "scroll.handle": "#2a3344",
     # 原生弹层（这三族是第 14 条对比度问题的重灾区：Qt 默认给浅色）
     "menu.bg": "#0e131d",
     "menu.text": "#e8edf4",
-    "menu.sel": "#18324f",
+    "menu.sel": "#3a2a15",
     "tooltip.bg": "#111726",
     "tooltip.text": "#e8edf4",
     "tab.bg": "#0a0f18",
@@ -91,7 +103,7 @@ LIGHT: dict[str, str] = {
     "bg.input": "#ffffff",
     "bg.chrome": "#e4e8ee",
     "bg.hover": "#eef1f6",
-    "bg.active": "#dfe9f4",
+    "bg.active": "#fdf0e2",
     # 分栏底色（与深色一一对应）。浅色下反过来：**从左到右逐档变白**，
     # 工作区最白（主角最亮），左侧辅助栏压灰一点。
     "bg.rail": "#e8ecf2",
@@ -110,27 +122,29 @@ LIGHT: dict[str, str] = {
     # 加深版强调色：原色在白底上普遍 2-3:1，不可读
     "accent.order": "#1a8f4d",
     "accent.check": "#a35a09",
-    "accent.chat": "#1c6f8a",
+    "accent.chat": "#9a5b12",
     "accent.dwg": "#5b3bb5",
+    "accent.primary": "#B4530B",
     "state.ok": "#1a8f4d",
     "state.warn": "#a35a09",
     "state.error": "#c2334f",
     "state.errorBg": "#b02a44",     # 浅色主题下的危险按钮底（配白字 ≈6.3:1）
     "text.onDanger": "#ffffff",
-    "state.info": "#1c6f8a",
+    "state.info": "#9a5b12",
     "brand.green": "#1a8f4d",
-    "brand.blue": "#1257c4",
+    "brand.accent": "#9A4A10",      # 两套主题同一支：底条是满宽色带，浅色下也得压得住白字
+    "text.onBrand": "#ffffff",
     "brand.headerGreen": "#127a4a",
     "brand.alarmRed": "#c2334f",
     "table.row": "#ffffff",
     "table.rowAlt": "#f5f7fa",
     "table.grid": "#e2e7ee",
-    "table.sel": "#d3e4f7",
+    "table.sel": "#fbe3c8",
     "table.header": "#eef1f6",
     "scroll.handle": "#c2cad6",
     "menu.bg": "#ffffff",
     "menu.text": "#1b2129",
-    "menu.sel": "#d3e4f7",
+    "menu.sel": "#fbe3c8",
     "tooltip.bg": "#2b323c",     # 浅色主题下 tooltip 反而用深底更醒目
     "tooltip.text": "#f4f6f9",
     "tab.bg": "#e9edf3",
@@ -191,7 +205,7 @@ _ATTR_TO_TOKEN = {
     "text_primary": "text.primary", "text_secondary": "text.secondary",
     "text_hint": "text.hint", "text_faint": "text.faint",
     "brand_green": "brand.green", "header_green": "brand.headerGreen",
-    "blue": "brand.blue", "alarm_red": "brand.alarmRed",
+    "accent": "brand.accent", "alarm_red": "brand.alarmRed",
     "theme_order": "accent.order", "theme_check": "accent.check",
     "theme_chat": "accent.chat", "theme_dwg": "accent.dwg",
     "pass_list": "state.info", "fail_list": "state.error",

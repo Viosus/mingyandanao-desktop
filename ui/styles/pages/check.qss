@@ -9,12 +9,23 @@
 #checkDropBox {
     background-color: @{bg.card};
     border: 1px dashed @{border.ctrl};
-    border-radius: 4px;
+    border-radius: 8px;
 }
 
+/* 拖进来的反馈（2026-09-15 用户「起码让人知道是放进了哪个框」）：
+   原先只把 1px 虚线换成 1px 实线，两个框并排时几乎看不出是哪一个亮了。
+   现在 **2px 实线 + 换底 + 标题跟着变色**，三样一起动才认得出来。 */
 #checkDropBox[dragOver="true"] {
-    border: 1px solid @{accent.check};
+    border: 2px solid @{accent.primary};
     background-color: @{bg.active};
+}
+
+#checkDropBox[dragOver="true"] #checkDropTitle {
+    color: @{accent.primary};
+}
+
+#checkDropBox[dragOver="true"] #checkDropHint {
+    color: @{text.primary};
 }
 
 #checkDropBox:hover {

@@ -32,7 +32,7 @@ from bll.widgets.theme import T, tokens
 
 #: 状态 → (外圈色 token, 中文说明)。纯文字，不用图形记号（铁律 5）。
 _STATES = {
-    "idle": ("brand.blue", ""),
+    "idle": ("accent.primary", ""),
     "thinking": ("accent.chat", "正在想…"),
     "speaking": ("state.ok", "正在回答"),
     "alert": ("state.error", "有问题要看"),
@@ -287,7 +287,7 @@ class EyeAssistant(QWidget):
 
         # 外圈：颜色跟状态走（v0.1 这里硬编码了 QColor，切浅色主题时不跟着变）
         ring_token, _zh = _STATES.get(self._state, _STATES["idle"])
-        p.setBrush(QColor(tk.get(ring_token, tk["brand.blue"])))
+        p.setBrush(QColor(tk.get(ring_token, tk["accent.primary"])))
         p.setPen(Qt.PenStyle.NoPen)
         p.drawEllipse(rect.adjusted(1, 1, -1, -1))
 

@@ -52,6 +52,8 @@ from ui.widgets.chat_bubbles import (
     NoticeLine,
     ToolStrip,
 )
+from ui.widgets.busy_spinner import BusySpinner
+from ui.widgets.drag_feedback import PageDragFeedback
 
 def _session_label(title: str, mode: str) -> str:
     """会话在列表里的显示名。维护模式加纯文字前缀（铁律 5 禁图形记号）。
@@ -67,7 +69,7 @@ _INPUT_MAX_H = 168        # 约 8 行，再多就滚动
 _MESSAGE_SPACING = 18     # 消息间距：Claude 的呼吸感靠这个
 
 
-class ChatActivity(FormFlowMixin, PageActivity):
+class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
     #: 兜底路径下表单仍可开在会话里（测试与旧链路用）；正路是工作区的表单页
     _FORM_WHERE = "会话"
@@ -99,6 +101,7 @@ class ChatActivity(FormFlowMixin, PageActivity):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         self._sidebar = self._build_sidebar()
+        root.addWidget(self._build_edge_trigger())
         root.addWidget(self._sidebar)
         root.addWidget(self._build_main(), stretch=1)
 
@@ -120,11 +123,12 @@ class ChatActivity(FormFlowMixin, PageActivity):
         #: 本轮调过的工具名（右侧功能栏显示）
         self._turn_tools: list = []
         self.setAcceptDrops(True)        # 文件可以直接拖进对话
-        # 会话历史默认收起（v0.4.1 用户拍板：不要默认开启，用「展开会话」按钮开）。
-        # 置 pinned——resize 的自动逻辑从此不碰它，开关全听按钮的。
+        # 会话历史默认收起（v0.4.1 用户拍板：不要默认开启）。开关现在挂在最左边缘，
+        # 鼠标靠过去才浮出那颗「会话」按钮（2026-09-15）。
+        # 置 pinned——resize 的自动逻辑从此不碰它，开关全听人的。
         self._sidebar.hide()
         self._sidebar_pinned = True
-        self._sync_sidebar_btn()
+        self._sidebar.installEventFilter(self)
         self.refresh_banner()
 
     # ---------------- 侧栏 ----------------
@@ -239,6 +243,7 @@ class ChatActivity(FormFlowMixin, PageActivity):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._sync_compact(self.width())
+        self._place_sessions_btn()      # 浮动按钮不在布局里，得自己跟着窗口走
 
     def _sync_compact(self, width: int) -> None:
         panel = getattr(self, "_side_panel", None)
@@ -254,17 +259,89 @@ class ChatActivity(FormFlowMixin, PageActivity):
         # 都按宽度重设一遍可见性，用户点开的会话列表会在下一次拖窗口时被弹回去。
         if not getattr(self, "_sidebar_pinned", False):
             self._sidebar.setVisible(not compact)
-            self._sync_sidebar_btn()
+            self._place_sessions_btn()
 
-    def _sync_sidebar_btn(self) -> None:
-        self._sessions_btn.setText(
-            "收起会话" if self._sidebar.isVisible() else "展开会话")
+    # ---------------- 最左边缘的悬浮触发（2026-09-15） ----------------
+
+    #: 鼠标离开后多久收（毫秒）。要够长，能撑住「从触发带挪到按钮上」中间那一瞬
+    #: ——那一瞬两个控件都不在鼠标底下，收早了按钮会在手指够到之前消失。
+    _EDGE_HIDE_MS = 400
+    #: 触发带宽度。窄到不占地方，又宽到鼠标往左一甩就能压上。
+    _EDGE_W = 10
+
+    def _build_edge_trigger(self) -> QWidget:
+        """贴着页面最左边的一条窄带：鼠标靠近就浮出「会话」按钮。
+
+        用户原话（2026-09-15）：「ai 对话界面的对话管理栏做成隐藏的侧边栏，
+        只有鼠标接近了才会出现展开按钮，把会话输入框里的展开按钮删掉」，
+        并拍板「鼠标移开就自动收回去」。
+
+        **按钮是页面的子控件、不进布局**：它要浮在消息流上面，进了布局就会把
+        消息列往右挤 —— 那就不叫隐藏侧栏了。位置在 `resizeEvent` 里算。
+        文案是「会话」两个字，不用箭头之类的象形记号（铁律 5）。
+        """
+        edge = QWidget()
+        edge.setObjectName("sidebarEdge")
+        edge.setFixedWidth(self._EDGE_W)
+        edge.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        edge.installEventFilter(self)
+        self._edge = edge
+
+        self._sessions_btn = QPushButton("会话", self)
+        self._sessions_btn.setObjectName("sessionsFloatBtn")
+        set_btn_role(self._sessions_btn, "ghost")
+        self._sessions_btn.setToolTip("收起或展开左边的历史会话列表")
+        self._sessions_btn.clicked.connect(self._toggle_sidebar)
+        self._sessions_btn.installEventFilter(self)
+        self._sessions_btn.hide()
+
+        #: 收起用的单发定时器：谁被鼠标碰到就掐掉它，谁被离开就重新起表
+        self._edge_timer = QTimer(self)
+        self._edge_timer.setSingleShot(True)
+        self._edge_timer.timeout.connect(self._collapse_after_hover)
+        return edge
+
+    def _place_sessions_btn(self) -> None:
+        """把浮出来的按钮摆在左边缘、竖向居中。"""
+        btn = getattr(self, "_sessions_btn", None)
+        if btn is None:
+            return
+        btn.adjustSize()
+        x = self._EDGE_W + 2 if not self._sidebar.isVisible() else             self._sidebar.width() + self._EDGE_W + 2
+        btn.move(x, max(0, (self.height() - btn.height()) // 2))
+        btn.raise_()
+
+    def _on_edge_hover(self, inside: bool) -> None:
+        """鼠标进/出「触发带 / 浮动按钮 / 侧栏」三者之一。"""
+        if inside:
+            self._edge_timer.stop()
+            self._place_sessions_btn()
+            self._sessions_btn.show()
+        else:
+            self._edge_timer.start(self._EDGE_HIDE_MS)
+
+    def _collapse_after_hover(self) -> None:
+        """鼠标真的走开了：藏起按钮，并把人点开的侧栏也收回去（用户拍板）。
+
+        **弹出层还开着就不收**：右键会话的那个菜单、重命名的输入框都是独立的顶层窗口，
+        鼠标移上去等于离开了侧栏——不拦一下，人正要点「重命名」，底下的侧栏先没了。
+        """
+        from PySide6.QtWidgets import QApplication
+
+        if QApplication.activePopupWidget() is not None or                 QApplication.activeModalWidget() is not None:
+            self._edge_timer.start(self._EDGE_HIDE_MS)      # 等它关了再说
+            return
+        btn = getattr(self, "_sessions_btn", None)
+        if btn is not None:
+            btn.hide()
+        if self._sidebar.isVisible():
+            self._sidebar.setVisible(False)
 
     def _toggle_sidebar(self) -> None:
-        """收起/展开会话列表。点过之后就由用户说了算，resize 不再覆盖。"""
+        """收起/展开会话列表。点过之后就由人说了算，resize 不再覆盖。"""
         self._sidebar_pinned = True
         self._sidebar.setVisible(not self._sidebar.isVisible())
-        self._sync_sidebar_btn()
+        self._place_sessions_btn()
 
     def _toggle_side_panel(self) -> None:
         """收起/展开右侧功能栏。同样一经手动切换就不再被宽度自动覆盖。"""
@@ -370,13 +447,8 @@ class ChatActivity(FormFlowMixin, PageActivity):
         self._file_btn.clicked.connect(self._pick_from_sources)
         action_row.addWidget(self._file_btn)
 
-        # 会话列表的收起/展开（用户反馈第 3 条）。**恒显示**——原先只在窄栏时
-        # 才露出来，宽栏下用户根本没有收起会话列表的办法。
-        self._sessions_btn = QPushButton("收起会话")
-        set_btn_role(self._sessions_btn, "muted")
-        self._sessions_btn.setToolTip("收起或展开左边的历史会话列表")
-        self._sessions_btn.clicked.connect(self._toggle_sidebar)
-        action_row.addWidget(self._sessions_btn)
+        # 会话列表的收起/展开按钮**不在这一排**（2026-09-15 用户「把会话输入框里的展开按钮删掉」）：
+        # 挪到页面最左边缘，鼠标靠过去才浮出来，见 _build_edge_trigger。
 
         # 右侧功能栏的收起/展开（用户反馈第 3、6 条）
         self._panel_btn = QPushButton("功能栏")
@@ -385,6 +457,10 @@ class ChatActivity(FormFlowMixin, PageActivity):
         self._panel_btn.clicked.connect(self._toggle_side_panel)
         action_row.addWidget(self._panel_btn)
 
+        #: 「正在思考…」旁边转的那个圈（2026-09-15）。眼睛的 thinking 态离输入框很远，
+        #: 人的视线在这一排上，所以这里也要有个动的东西。
+        self._busy_spinner = BusySpinner(self, size=14)
+        action_row.addWidget(self._busy_spinner)
         self._busy_hint = QLabel("")
         self._busy_hint.setObjectName("busyHint")
         action_row.addWidget(self._busy_hint)
@@ -623,6 +699,16 @@ class ChatActivity(FormFlowMixin, PageActivity):
             elif event.type() == QEvent.Type.FocusOut:
                 self._composer.setProperty("focused", "false")
                 refresh_style(self._composer)
+        # 左边缘悬浮：触发带、浮出的按钮、侧栏本身共用一个计时器（见 _on_edge_hover）。
+        # **侧栏也要算进来**，否则鼠标一进侧栏就触发「移开」，人还没点到会话就被收走。
+        # 同样用 getattr：析构期这里照样会被投事件（见上面那段）。
+        elif obj is not None and obj in (getattr(self, "_edge", None),
+                                         getattr(self, "_sessions_btn", None),
+                                         getattr(self, "_sidebar", None)):
+            if event.type() == QEvent.Type.Enter:
+                self._on_edge_hover(True)
+            elif event.type() == QEvent.Type.Leave:
+                self._on_edge_hover(False)
         return super().eventFilter(obj, event)
 
     def apply_params(self, params: dict) -> str:
@@ -821,26 +907,13 @@ class ChatActivity(FormFlowMixin, PageActivity):
     def _on_banner_clicked(self, event) -> None:  # noqa: ARG002
         self.go("settings", {"focus": "sources"})
 
-    def dragEnterEvent(self, event) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-
-    def dragMoveEvent(self, event) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-
-    def dropEvent(self, event) -> None:  # noqa: N802
+    # 拖放事件一族在 PageDragFeedback 里（含高亮），这里只说收下之后干嘛
+    def on_files_dropped(self, paths: list[str]) -> None:
         """文件拖进对话（用户反馈第 2 条的第一个选项）。
 
         每份文件出一张卡片，让用户自己决定「解析入库 / 只登记档案 / 取消」——
         **不自动入库**。是他拖进来的没错，但拖进来 ≠ 认可它的内容进业务库。
         """
-        paths = [
-            u.toLocalFile() for u in event.mimeData().urls()
-            if u.isLocalFile() and u.toLocalFile()]
-        if not paths:
-            return
-        event.acceptProposedAction()
         self.offer_files(paths)
 
     def offer_files(self, paths: list[str]) -> None:
@@ -1069,8 +1142,11 @@ class ChatActivity(FormFlowMixin, PageActivity):
         self._input.setReadOnly(busy)
         if busy:
             self._busy_hint.setText("正在思考…")
-        elif not keep_hint:
-            self._busy_hint.setText("")
+            self._busy_spinner.start()
+        else:
+            self._busy_spinner.stop()
+            if not keep_hint:
+                self._busy_hint.setText("")
         self._sync_eye("thinking" if busy else "idle")
 
     def _sync_eye(self, state: str) -> None:

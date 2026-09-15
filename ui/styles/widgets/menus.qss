@@ -12,7 +12,7 @@ QMenu {
     background-color: @{menu.bg};
     color: @{menu.text};
     border: 1px solid @{border.main};
-    border-radius: 3px;
+    border-radius: 8px;
     padding: 4px 0;
 }
 
@@ -50,7 +50,7 @@ QToolTip {
     background-color: @{tooltip.bg};
     color: @{tooltip.text};
     border: 1px solid @{border.ctrl};
-    border-radius: 3px;
+    border-radius: 6px;
     padding: 5px 8px;
 }
 
@@ -59,7 +59,7 @@ QToolTip {
 QTabWidget::pane {
     background-color: @{tab.paneBg};
     border: 1px solid @{border.main};
-    border-radius: 3px;
+    border-radius: 8px;
     top: -1px;                      /* 与选中标签接缝对齐 */
 }
 

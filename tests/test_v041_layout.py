@@ -107,7 +107,9 @@ def test_index_open_survives_chat_toggle_and_splits_the_rest(win) -> None:
 def test_session_sidebar_is_off_by_default(win) -> None:
     chat = win._chat                                   # noqa: SLF001
     assert chat._sidebar.isHidden()                    # noqa: SLF001
-    assert chat._sessions_btn.text() == "展开会话"      # noqa: SLF001
+    # 2026-09-15 起收放按钮不在输入框那一排了，挪到最左边缘悬浮：没碰之前它也藏着。
+    # 「够不够得着」由 tests/test_sidebar_toggles.py 那几条盯。
+    assert chat._sessions_btn.isHidden()               # noqa: SLF001
     win.resize(1700, 950)
     _app.processEvents()
     assert chat._sidebar.isHidden(), "拖宽窗口自动打开了会话历史"   # noqa: SLF001

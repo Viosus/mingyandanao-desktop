@@ -1,5 +1,11 @@
 /* 可操作按钮按下反馈（触摸 / 鼠标统一样式：略压暗 + 轻量底色）
-   改造自 D:\GlassApp正式版\ui\styles\widgets\buttons.qss，维度键换为 ERPF 四维度。 */
+   改造自 D:\GlassApp正式版\ui\styles\widgets\buttons.qss，维度键换为 ERPF 四维度。
+
+   2026-09-15（用户「点下去有反馈」）在压暗之外再加**1px 下沉**：上内边距 +1、
+   下内边距 -1，文字整体往下挪一格，看着像被按进去了。
+   为什么写成绝对值而不是"+1px"——QSS 没有相对内边距，只能把 base.qss 里那一份
+   padding 抄过来改；**改了 base.qss 的 padding，这里也要跟着改**，否则按下去会跳。
+   写死 px 不受字号缩放影响（_scale_px 只缩 font-size 与 min/max-height）。 */
 
 /* ── 侧栏导航 ── */
 #sideNav QPushButton:pressed {
@@ -11,12 +17,20 @@
 }
 
 /* ── 通用 btnRole ── */
+/* 下沉：primary 的横向内边距是 20px，其余四种是 16px（见 base.qss） */
 QPushButton[btnRole="primary"]:pressed {
-    background-color: @{accent.order|darken:15};
+    padding: 5px 20px 3px 20px;
 }
 
-QPushButton[btnRole="blue"]:pressed {
-    background-color: @{brand.blue|darken:18};
+QPushButton[btnRole="ghost"]:pressed,
+QPushButton[btnRole="muted"]:pressed,
+QPushButton[btnRole="outline"]:pressed,
+QPushButton[btnRole="fail"]:pressed {
+    padding: 5px 16px 3px 16px;
+}
+
+QPushButton[btnRole="primary"]:pressed {
+    background-color: @{accent.order|darken:15};
 }
 
 QPushButton[btnRole="ghost"]:pressed {
@@ -41,7 +55,7 @@ QWidget[themeKey="dwg"] QPushButton[btnRole="primary"]:pressed { background-colo
 
 QWidget[themeKey="order"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(39, 192, 107, 0.18); }
 QWidget[themeKey="check"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(241, 145, 52, 0.18); }
-QWidget[themeKey="chat"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(83, 178, 207, 0.18); }
+QWidget[themeKey="chat"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(224, 164, 88, 0.18); }
 QWidget[themeKey="dwg"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(132, 94, 237, 0.18); }
 
 QPushButton[btnRole="toggle"]:pressed {
@@ -68,5 +82,5 @@ QMessageBox QPushButton:pressed {
 
 QMessageBox QPushButton:default:pressed {
     background-color: @{table.sel|darken:15};
-    border-color: @{brand.blue|darken:18};
+    border-color: @{accent.primary|darken:18};
 }

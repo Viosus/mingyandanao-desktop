@@ -1,9 +1,32 @@
-/* 对话页：Claude 式文档流 × 工控绿黑（themeKey=chat 青色 @{accent.chat} 为强调色）
+/* 对话页：Claude 式文档流 × 工控深色（themeKey=chat 暖橙 @{accent.chat} 为强调色）
  *
  * 版式口径：内容区居中限宽 760px；助手消息无背景、文字直接落在页面上；
- * 用户消息是带青色左边线的浅块；工具调用弱化成一行可展开的条。
+ * 用户消息是带强调色左边线的浅块；工具调用弱化成一行可展开的条。
  * 留白按 Claude 的节奏放大——消息之间 18px，块内行距 1.7，长文才读得下去。
+ * 强调色 2026-09-15 由青蓝转暖橙（用户「整体配色从蓝色改到橙色」）。
  */
+
+/* ── 最左边缘的悬浮触发带（2026-09-15，见 chat_activity._build_edge_trigger） ──
+   平时几乎看不见，只留一道极淡的竖线暗示「这里有东西」；鼠标压上去才亮，
+   同时浮出那颗「会话」按钮。 */
+
+#pageRoot[pageKey="chat"] #sidebarEdge {
+    background-color: @{bg.rail};
+    border-right: 1px solid @{border.subtle};
+}
+
+#pageRoot[pageKey="chat"] #sidebarEdge:hover {
+    background-color: @{bg.active};
+    border-right: 1px solid @{accent.primary};
+}
+
+/* 浮在消息流上面的那颗按钮：要压得住底下的字，所以给实底与描边 */
+#pageRoot[pageKey="chat"] #sessionsFloatBtn {
+    background-color: @{bg.card};
+    border: 1px solid @{accent.primary};
+    color: @{text.primary};
+    padding: 4px 12px;
+}
 
 /* ── 会话侧栏 ── */
 
@@ -32,7 +55,7 @@
 #pageRoot[pageKey="chat"] #sessionPanel QListWidget::item {
     padding: 9px 10px;
     border: none;
-    border-radius: 3px;
+    border-radius: 6px;
     color: @{text.hint};
     margin-bottom: 2px;
 }
@@ -79,7 +102,7 @@ QLabel[class="roleLabel"][role="assistant"] {
     background-color: @{bg.hover};
     border: none;
     border-left: 2px solid @{accent.chat|darken:40};
-    border-radius: 3px;
+    border-radius: 8px;
 }
 
 /* ── 助手消息：无背景，文档流本体 ── */
@@ -104,7 +127,7 @@ QLabel[class="messageBody"] {
 #toolStrip {
     background-color: @{bg.app};
     border: 1px solid @{border.subtle};
-    border-radius: 3px;
+    border-radius: 6px;
 }
 
 #toolStrip QLabel[class="toolTitle"] {
@@ -154,7 +177,7 @@ QLabel[class="messageBody"] {
     background-color: @{bg.app|lighten:8};
     border: 1px solid @{accent.check|darken:45};
     border-left: 3px solid @{accent.check};
-    border-radius: 3px;
+    border-radius: 8px;
 }
 
 #confirmCard QLabel[class="confirmTitle"] {
@@ -180,7 +203,7 @@ QLabel[class="messageBody"] {
     font-family: "Consolas", "Microsoft YaHei", monospace;
     background-color: @{bg.app|lighten:4};
     border: 1px solid @{accent.check|darken:60};
-    border-radius: 2px;
+    border-radius: 6px;
     padding: 8px 10px;
     line-height: 155%;
 }
@@ -235,7 +258,7 @@ QLabel[class="messageBody"] {
 #pageRoot[pageKey="chat"] #composer {
     background-color: @{bg.input};
     border: 1px solid @{border.main};
-    border-radius: 4px;
+    border-radius: 8px;
 }
 
 #pageRoot[pageKey="chat"] #composer[focused="true"] {
@@ -283,7 +306,7 @@ QLabel[class="messageBody"] {
     background-color: @{bg.card};
     border: 1px solid @{border.main};
     border-left: 3px solid @{accent.chat};
-    border-radius: 3px;
+    border-radius: 8px;
 }
 
 #fileDropCard #fileDropName {
@@ -309,7 +332,7 @@ QLabel[class="messageBody"] {
     background-color: @{bg.card};
     border: 1px solid @{border.main};
     border-left: 3px solid @{accent.chat};
-    border-radius: 3px;
+    border-radius: 8px;
 }
 
 #formCard #formTitle {
@@ -354,7 +377,7 @@ QLabel[class="messageBody"] {
 #formCard #formProblem {
     background-color: @{bg.input};
     border-left: 3px solid @{state.warn};
-    border-radius: 2px;
+    border-radius: 6px;
     color: @{text.secondary};
     font-size: 12px;
     padding: 8px 10px;
@@ -372,7 +395,7 @@ QLabel[class="messageBody"] {
 #formCard #readoutPanel {
     background-color: @{bg.input};
     border: 1px solid @{border.main};
-    border-radius: 2px;
+    border-radius: 6px;
 }
 
 #formCard #readoutPanel #readoutCaption {

@@ -38,6 +38,7 @@ from ui.styles.loader import (
     set_btn_role,
     wire_button_cursors,
 )
+from ui.widgets.drag_feedback import PageDragFeedback
 
 
 def _col_letter(index: int) -> str:
@@ -72,7 +73,7 @@ def _apply_style(item: QTableWidgetItem, st: dict) -> None:
         item.setTextAlignment(_ALIGN[st["align"]] | Qt.AlignmentFlag.AlignVCenter)
 
 
-class ExcelActivity(PageActivity):
+class ExcelActivity(PageDragFeedback, PageActivity):
     page_key = "excel"
     theme_key = "order"
     page_title = "Excel 编辑"
@@ -154,15 +155,9 @@ class ExcelActivity(PageActivity):
 
     # ------------------------------------------------------------ 拖放与打开
 
-    def dragEnterEvent(self, event) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-
-    def dropEvent(self, event) -> None:  # noqa: N802
-        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-        if paths:
-            event.acceptProposedAction()
-            self.open_path(paths[0])
+    # 拖放事件一族（含高亮）在 PageDragFeedback 里
+    def on_files_dropped(self, paths: list[str]) -> None:
+        self.open_path(paths[0])
 
     def _pick_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
