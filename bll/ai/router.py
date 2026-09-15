@@ -44,6 +44,38 @@ class Route:
     profile: str
     #: 为什么这么选（中文人话）
     why: str
+    #: True = **分流口径没读进来**（四个信号一个都没武装），这一轮是兜底走的强模型。
+    #: 调用方应当把这件事告诉用户一次，别让它静默（口径同 chat_service 的提示词兜底旁白）。
+    degraded: bool = False
+
+
+#: 判「长难」的四个信号在配置里对应的键。**普通会话只靠这四个**——
+#: `heavy_in_maintenance` 只对维护模式会话生效，护不住日常问答，故不计入。
+_SIGNAL_KEYS = ("heavy_tools", "heavy_tool_rounds", "heavy_keywords", "heavy_min_chars")
+
+
+def _armed_signals(cfg: dict) -> list[str]:
+    """这份配置里真正武装着的信号。全空 = 分流形同虚设（2026-09-13 审计出来的）。
+
+    四个信号原先各自「缺了就当关掉」：词表取不到就是空表、阈值取不到就是 0 而
+    `min_rounds > 0` 又把 0 当成不启用。于是 `<data_root>/config/ai_routing.yaml`
+    只要被写成半份（例如现场只想改个 `fast_model` 就只写了那一行），**所有问题都会走快模型**
+    ——包括用户点名要走强模型的核对、转格式、出文档，而且不报错、不记日志、界面上毫无异样。
+    这不是安全洞，是**静默毁掉用户明确要的那条质量保证**，所以按「判不出就往贵但对的那边倒」处理。
+    """
+    armed: list[str] = []
+    for key in _SIGNAL_KEYS:
+        value = cfg.get(key)
+        if key in ("heavy_tools", "heavy_keywords"):
+            if [x for x in (value or []) if str(x).strip()]:
+                armed.append(key)
+            continue
+        try:
+            if int(value or 0) > 0:
+                armed.append(key)
+        except (TypeError, ValueError):
+            continue
+    return armed
 
 
 def _heavy_reason(text: str, *, mode: str, rounds: int, tools_used, cfg: dict) -> str:
@@ -89,6 +121,12 @@ def pick_route(user_text: str, *, mode: str = "normal", rounds: int = 0,
     heavy = str(cfg.get("heavy_model") or "").strip()
     if not cfg.get("enabled", True) or not fast:
         return Route(heavy, HEAVY, "没有配快模型，按主力模型走")
+
+    if not _armed_signals(cfg):
+        # 分流开着、快模型也配了，但四个判据一个都没有 —— 这时候**不能**默默走快模型：
+        # 那等于把核对/出文档这类活悄悄交给 flash。往贵但对的那边倒，并让调用方说一声。
+        return Route(heavy, HEAVY, "分流口径没读进来（四个信号一个都没配），先按长难问题走",
+                     degraded=True)
 
     why = _heavy_reason(str(user_text or ""), mode=mode, rounds=rounds,
                         tools_used=tools_used, cfg=cfg)

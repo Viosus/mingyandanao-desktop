@@ -165,3 +165,27 @@ def test_missing_opencv_is_reported_not_raised(monkeypatch, tmp_path):
     src.write_bytes(b"\xff\xd8\xff")
     path, said, _ = sv.sketch_to_dxf(src, tmp_path / "out.dxf")
     assert path == "" and "OpenCV" in said and "原图转描图底" in said
+
+
+# ---------------------------------------------------------------- 底图尺寸不许编（2026-09-13 审计）
+
+def test_underlay_refuses_when_image_size_is_unreadable(tmp_path) -> None:
+    """读不出图片尺寸就如实失败，**绝不拿 2000×1500 占位**。
+
+    原先写的是 `except Exception: w_px, h_px = 2000, 1500`（注释「给个占位画幅」）。
+    那是编数（铁律 3），而且同一个函数上面三行刚写着「这里不猜比例」。
+    后果不是报错而是**假成功**：IMAGEDEF 与 IMAGE 都按假画幅写进 DXF，
+    CAD 里底图与「自动描线」层对不上，返回的说明却还是「已生成」。
+    pillow 不在 requirements.txt 里，所以这条路在真实部署里是可达的。
+    """
+    from bll.dwg.raster_underlay import write_underlay_dxf
+
+    fake = tmp_path / "其实是文本.png"          # 后缀像图片，内容不是
+    fake.write_text("这不是图片", encoding="utf-8")
+    out = tmp_path / "底图.dxf"
+
+    path, said = write_underlay_dxf(fake, out)
+    assert path == "", "读不出尺寸时必须失败，不许生成一份画幅是编的 DXF"
+    assert "读不出" in said and fake.name in said
+    assert not out.exists(), "失败就不该留下半成品 DXF"
+    assert "2000" not in said and "1500" not in said

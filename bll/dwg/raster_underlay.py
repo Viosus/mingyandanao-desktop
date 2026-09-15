@@ -36,8 +36,15 @@ def write_underlay_dxf(image_path: str | Path, out_path: str | Path, *,
 
         with Image.open(src) as im:
             w_px, h_px = im.size
-    except Exception:  # noqa: BLE001 - 读不出尺寸就按常见照片给个占位画幅
-        w_px, h_px = 2000, 1500
+    except ImportError:
+        # 2026-09-13 审计修：原先这里 `except Exception: w_px, h_px = 2000, 1500`，
+        # 注释说「给个占位画幅」——那是**编数**（铁律 3），而且这个函数上面三行刚写着
+        # 「这里不猜比例」。后果不是报错是**假成功**：IMAGEDEF 与 IMAGE 都按那个假画幅写，
+        # CAD 里底图与描线层对不上，而返回的说明还是「已生成」。
+        # pillow 不在 requirements.txt 里，所以这条分支在真实部署里是可达的。
+        return "", "没有安装 pillow，读不出图片尺寸，出不了带底图的 DXF。"
+    except Exception:  # noqa: BLE001 - 不是图片/已损坏：如实说，别拿假尺寸糊过去
+        return "", f"读不出这张图的尺寸（不是图片或已损坏）:{src.name}"
 
     try:
         import ezdxf

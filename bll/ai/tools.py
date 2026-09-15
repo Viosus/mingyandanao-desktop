@@ -560,10 +560,15 @@ def _export_material_list(conn: sqlite3.Connection, args: dict) -> str:
         try:
             from bll.auth.service import can_see_price
 
-            if not can_see_price():
-                return "当前账号没有查看价格的权限，只能导出不含单价的提料分单（把 with_price 设为 false）"
-        except ImportError:
-            pass  # 账号模块未就绪时按单机模式放行（缺省口径）
+            allowed = can_see_price()
+        except Exception as exc:  # noqa: BLE001 - 判不出权限一律按没有权限（同 _finance_allowed）
+            import sys
+
+            print(f"[tools] 看价权限判定失败: {exc!r}", file=sys.stderr, flush=True)
+            return ("判不出当前账号有没有看价权限（权限模块没加载起来），带单价的料单先不导。"
+                    "把 with_price 设为 false 可以导不含单价的提料分单。")
+        if not allowed:
+            return "当前账号没有查看价格的权限，只能导出不含单价的提料分单（把 with_price 设为 false）"
     try:
         path = export_material_list(conn, with_price=with_price)
     except ValueError as e:
@@ -793,13 +798,25 @@ def _finance_allowed() -> str:
     """财务数据的看价门控。返回空串 = 放行，否则是中文拒绝理由。
 
     口径同「导出带价文书」：单价金额受 can_see_price 管，回款欠款比单价更敏感，同样受它管。
+
+    **判不出就拒绝，不放行（2026-09-13 修）**：原先写的是 `except ImportError: allowed = True`，
+    注释说「账号模块未就绪 = 单机模式」——这个前提是错的。单机模式的信号是 `auth.yaml` 的
+    `enabled: false`，而 `can_see_price()` 自己已经处理了它（`via == "standalone"` 直接 True）；
+    `bll.auth.service` 在本仓一直存在，所以那条分支只在**导入链真的坏掉**时触发，
+    而它一触发就把回款、应收、发票逐笔明细静默发出去。判不出权限是「缺值」不是「无限制」，
+    按铁律 3 该如实说不确定并拒绝。写法对齐 `activity/deliver_activity._sync_price_permission`
+    ——那一处本来就是 `except Exception: allowed = False`「按保守处理」。
     """
     try:
         from bll.auth.service import can_see_price
 
         allowed = can_see_price()
-    except ImportError:
-        allowed = True          # 账号模块未就绪 = 单机模式，全功能可用
+    except Exception as exc:  # noqa: BLE001 - 判不出权限一律按没有权限
+        import sys
+
+        print(f"[tools] 看价权限判定失败: {exc!r}", file=sys.stderr, flush=True)
+        return ("判不出当前账号有没有看价权限（权限模块没加载起来），财务数据先不显示。"
+                "请联系管理员检查安装是否完整。")
     return "" if allowed else "当前账号没有查看价格的权限，财务数据不予显示。需要请联系管理员。"
 
 

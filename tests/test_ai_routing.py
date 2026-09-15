@@ -178,3 +178,63 @@ def test_prompt_carries_the_brevity_rules() -> None:
     assert "【回答长度 · 越短越好】" in text
     for token in ("3 句以内", "第一句就是结论", "不要主动补充用户没问的事"):
         assert token in text, f"回答长度那一节里少了：{token}"
+
+
+# ---------------------------------------------------------------- 口径读不进来时不许静默走快模型（2026-09-13）
+
+def test_all_signals_blind_falls_back_to_heavy_and_says_so() -> None:
+    """四个判据一个都没配 = 分流形同虚设，这时候**不能**默默走快模型。
+
+    2026-09-13 审计出来的：四个信号原先各自「缺了就当关掉」——词表取不到是空表、
+    阈值取不到是 0 而 `min_rounds > 0` 又把 0 当不启用。于是
+    `<data_root>/config/ai_routing.yaml` 只要被写成半份（现场只想改个 fast_model
+    就只写了那一行），**所有问题都会走快模型**，包括用户点名要走强模型的核对、
+    转格式、出文档，而且不报错、不记日志、界面上毫无异样。
+    往贵但对的那边倒，并让调用方说一声（口径同提示词兜底那条旁白）。
+    """
+    half = {"enabled": True, "fast_model": "qwen3.8-flash"}      # 现场只改了这一行
+    route = pick_route("帮我核对一下这一单", rounds=1, cfg=half)
+    assert route.profile == HEAVY
+    assert route.degraded is True
+    assert "没读进来" in route.why
+
+
+def test_one_armed_signal_is_enough_to_not_be_degraded() -> None:
+    """只要还有一个判据在，就按正常分流走，别把「配得少」当成「没配」。"""
+    cfg = {"enabled": True, "fast_model": "qwen3.8-flash", "heavy_keywords": ["核对"]}
+    assert pick_route("帮我核对一下", rounds=1, cfg=cfg).profile == HEAVY
+    simple = pick_route("这单什么时候交货", rounds=1, cfg=cfg)
+    assert simple.profile == FAST and simple.degraded is False
+
+
+def test_blank_entries_do_not_count_as_armed() -> None:
+    """词表里全是空串 = 等于没配，别被「键在那儿」骗过去。"""
+    cfg = {"enabled": True, "fast_model": "f", "heavy_keywords": ["", "  "],
+           "heavy_tools": [], "heavy_tool_rounds": 0, "heavy_min_chars": 0}
+    assert pick_route("随便问问", rounds=1, cfg=cfg).degraded is True
+
+
+def test_shipped_config_is_not_degraded() -> None:
+    """随包发布的那份口径必须是武装着的——这条一红就说明模板被改坏了。"""
+    assert pick_route("随便问问", rounds=1, cfg=_cfg()).degraded is False
+
+
+def test_turn_tells_the_user_once_when_routing_config_is_blind(tmp_path, monkeypatch) -> None:
+    """降级了要说一句，而且只说一句（别每轮刷屏）。"""
+    import bll.ai.router as router_mod
+
+    svc = _service(tmp_path)
+    monkeypatch.setattr(router_mod, "_load_cfg",
+                        lambda: {"enabled": True, "fast_model": "qwen3.8-flash"})
+    seen: list = []
+    monkeypatch.setattr(cs, "chat", _capture([
+        ChatResult(tool_calls=[ToolCall("c1", "db_stats", "{}")]),
+        ChatResult(content="好"),
+    ], seen))
+    events: list = []
+    svc.run_turn(svc.create_session(), "这单什么时候交货",
+                 lambda k, p: events.append((k, p)))
+
+    notices = [p for k, p in events if k == "notice" and "分流口径" in str(p)]
+    assert len(notices) == 1, f"应当只说一次，实际 {len(notices)} 次"
+    assert seen == ["", ""], "降级时两轮都该走强模型（heavy_model 留空 = llm.yaml 的主力模型）"

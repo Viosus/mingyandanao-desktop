@@ -507,13 +507,20 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
     """出合同版订单文书。返回 (文件路径, 缺项中文列表, 说明)。
 
     带价文书：账号没有看价权限抛 PermissionError（中文）；数据问题抛 ValueError；写盘失败抛 OSError。
+    **判不出权限也抛**（2026-09-13 修）：原先 `except ImportError: allowed = True`，
+    等于导入链一坏就把带价合同放出去。判不出是「缺值」不是「无限制」（铁律 3），
+    口径与 `bll/ai/tools._finance_allowed`、`activity/deliver_activity._sync_price_permission` 一致。
     """
     try:
         from bll.auth.service import can_see_price
 
         allowed = can_see_price()
-    except ImportError:
-        allowed = True
+    except Exception as exc:  # noqa: BLE001 - 判不出权限一律按没有权限
+        import sys
+
+        print(f"[exports_contract] 看价权限判定失败: {exc!r}", file=sys.stderr, flush=True)
+        raise PermissionError("判不出当前账号有没有看价权限（权限模块没加载起来），"
+                              "带单价和金额的订单文书先不生成。请联系管理员检查安装是否完整。") from exc
     if not allowed:
         raise PermissionError("当前账号没有查看价格的权限，导不了带单价和金额的订单文书。")
 

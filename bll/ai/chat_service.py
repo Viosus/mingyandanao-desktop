@@ -378,6 +378,12 @@ class ChatService:
             print(f"[route] 第{state.rounds}轮 {route.profile}"
                   f" model={route.model or '(配置缺省)'} 因为={route.why}",
                   file=sys.stderr, flush=True)
+            if route.degraded and state.rounds == 1:
+                # 口径同上面的提示词兜底：降级了就说一声，别让它静默
+                # （分流口径没读进来时全部问题都会走强模型，贵但不会答错）
+                on_event("notice", "分流口径没读进来（config/ai_routing.yaml 里四个判据一个都没配），"
+                                   "这一轮按长难问题走强模型。不影响回答，但会慢些也贵些，"
+                                   "请检查那份配置。")
             try:
                 result: ChatResult = chat(
                     state.messages,
