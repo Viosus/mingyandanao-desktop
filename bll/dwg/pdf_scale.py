@@ -17,6 +17,14 @@
   而且它有两种会给出**高置信错误答案**的陷阱：① 合并共线线段会把尺寸链并成一条，
   产出离散度 0.000% 却错 91% 的答案（重复不等于共识）；② 只按「文字离哪根线近」配对，
   会自洽地给出错 4.75 倍的答案。第二版要做必须先把这两条堵死。
+**2026-09-15 补的一条（发 0.6.7 前审出来的）**：认出「像比例的两个数」还不够，
+还得判它**是不是真的一个比例**——图签里的图号、日期、时间会被同一条正则抓进来。
+实测 `图号 T6-01/5` 抓成「01/5」，算出的 mm_per_pt 与真实 1:5 **一模一样**，
+图若实为 1:10 就按一半尺寸切；`打印时间 10:30`、`制图 2026/09/14` 同理。
+判据落在 `_is_scale_pair`（前导零、必须有一侧是 1），那里写了为什么。
+**注意 `/` 是有意留着的**——图上确有写 `1/100`，`tests/test_pdf_to_cad.py` 早就锁了它；
+靠「前导零」而不是靠「禁掉斜杠」来挡图号，两者安全性相同但不误伤真写法。
+
 - **拿料单宽高去凑外框**：真实加工图上错 2.2～10.5 倍（59 张图幅共用一个 783.2×441.8
   的占位轮廓），直接否掉。
 
@@ -82,6 +90,39 @@ def load_params(overrides: dict | None = None) -> dict:
     return params
 
 
+def _is_scale_pair(a: str, b: str) -> bool:
+    """这一对数字看着像不像一个**制图比例**（2026-09-15 审出来的两条）。
+
+    `_RATIO_RE` 连 `/` 一起认（图上确有写 `1/100` 的，测试锁着），于是图签里的
+    图号、日期、时间都会被它抓成「比例」。实测三例，后果一个比一个重：
+
+        ['图号 T6-01/5', '材质 6mm']   → 「01/5」  mm_per_pt=1.763889
+        ['打印时间 10:30', 'A3']        → 「10:30」 mm_per_pt=1.058333
+        ['制图 2026/09/14']             → 「2026/09」mm_per_pt=0.001567
+
+    **第一例最凶**：`T6-01/5` 这种图号后缀算出来的数与真实 1:5 **一模一样**，
+    界面上那句「图上写着比例 01/5」只有盯着看的人才分得出它不是 `1:5`——
+    要是那张图真实是 1:10，玻璃就按一半尺寸切出去了。
+    （另外图签里只要有 `yyyy/mm/dd`，就会和真比例一起判成「冲突」而拒绝出数。）
+
+    两条判据，都只会让它**更容易判成「找不到比例」**——而那条路是安全的
+    （明说不给数、退回 1 单位 = 1 点、让人在 CAD 里自己缩放）：
+
+    一、**任一侧带前导零就不是比例**。制图比例没人写 `01`，而图号后缀、月份、
+       分钟天天带前导零。这一条单独就挡掉了 `01/5` 与 `2026/09`。
+    二、**必须有一侧是 1**。真实制图比例就是 1:N 或 N:1（本仓实测那 59 个图框
+       59/59 都是 1:5）；`10:30` 这类两侧都不是 1 的，是时间不是比例。
+       代价是 `2:3` 这种非标准比例也会被拒——但拒了只是退回手工缩放，
+       认错了是切错玻璃，两者不对等。
+
+    这两条不是可调参数，是「什么算一个制图比例」这件事实，所以不进 config
+    （同 `bll/clock.py` 的 `FACTORY_OFFSET_HOURS`）。
+    """
+    if (len(a) > 1 and a[0] == "0") or (len(b) > 1 and b[0] == "0"):
+        return False
+    return a == "1" or b == "1"
+
+
 def mm_per_pt_of(numerator: float, denominator: float) -> float:
     """比例 N:M → 1 点等于多少毫米。1:5 → 5 × 25.4/72 = 1.763889。"""
     return (float(denominator) / float(numerator)) * _MM_PER_PT
@@ -106,9 +147,12 @@ def scale_from_texts(texts, *, cfg: dict | None = None) -> ScaleFinding:
     seen: dict = {}
     for raw_text in texts or []:
         for m in _RATIO_RE.finditer(str(raw_text or "")):
-            num, den = int(m.group(1)), int(m.group(2))
+            raw_a, raw_b = m.group(1), m.group(2)
+            num, den = int(raw_a), int(raw_b)
             if num <= 0 or den < cfg["min_denominator"] or den > cfg["max_denominator"]:
                 continue
+            if not _is_scale_pair(raw_a, raw_b):
+                continue                    # 图号 / 日期 / 时间，不是比例（见 _is_scale_pair）
             key = (num, den)
             hit = seen.setdefault(key, {"text": m.group(0).strip(), "n": 0})
             hit["n"] += 1

@@ -398,3 +398,59 @@ def test_scaled_entry_refuses_without_a_note_and_never_scales_silently(tmp_path,
     page._export_pdf_dxf_scaled()                                  # noqa: SLF001
     assert "1:10" in page._hint.text()                             # noqa: SLF001
     assert len(list((tmp_path / "exports").glob("*.dxf"))) == 1
+
+
+# ---------------------------------------------------------------- 图号/日期/时间不是比例（2026-09-15 审出）
+
+def test_a_drawing_number_suffix_is_not_a_scale() -> None:
+    """`T6-01/5` 这类图号后缀**不许**被当成比例——这是这条链上最危险的一处。
+
+    `_RATIO_RE` 连 `/` 一起认（图上确有写 `1/100` 的，见下面那条测试），
+    于是 `图号 T6-01/5` 会被抓成「01/5」，算出来的 `mm_per_pt` 与真实 1:5
+    **一模一样**（1.763889）。界面上那句「图上写着比例 01/5」只有盯着看的人
+    才分得出它不是 `1:5`——要是那张图真实比例是 1:10，玻璃就按一半尺寸切出去。
+    本仓留档里的 `T6-01 玻璃提料单-分单-0804.xls` 就是这种图号形态，不是极端例子。
+    """
+    from bll.dwg import pdf_scale
+
+    found = pdf_scale.scale_from_texts(["图号 T6-01/5", "材质 6mm"])
+    assert not found.found and found.mm_per_pt is None
+    assert found.source == "none"
+
+
+def test_a_clock_time_is_not_a_scale() -> None:
+    """`10:30` 是打印时间不是比例（两侧都不是 1 的一律不认）。"""
+    from bll.dwg import pdf_scale
+
+    assert pdf_scale.scale_from_texts(["打印时间 10:30", "A3"]).mm_per_pt is None
+
+
+def test_a_slash_date_is_not_a_scale() -> None:
+    """`2026/09/14` 会被抓成「2026/09」。短横那种（`2026-09-14`）原先就挡住了，
+    斜杠这种没有——图签上两种写法都常见。"""
+    from bll.dwg import pdf_scale
+
+    assert pdf_scale.scale_from_texts(["制图 2026/09/14", "审核 张三"]).mm_per_pt is None
+
+
+def test_a_date_in_the_title_block_no_longer_blocks_a_real_scale() -> None:
+    """图签里有日期时，真比例仍要认得出来。
+
+    改之前这两条会一起进候选表 → 判成「冲突」→ 拒绝出数；也就是说**带日期的图签
+    基本都用不上自动比例**。安全但没用，属于这次一并修掉的副作用。
+    """
+    from bll.dwg import pdf_scale
+
+    found = pdf_scale.scale_from_texts(["比例 1:5", "2026/09/14"])
+    assert found.found and found.note_text == "1:5"
+    assert found.mm_per_pt == pdf_scale.mm_per_pt_of(1, 5)
+
+
+def test_real_scale_notations_still_work() -> None:
+    """四种真实写法一个都不许误伤（`1/100` 那条原本就有测试锁着）。"""
+    from bll.dwg import pdf_scale
+
+    for text, (num, den) in (("比例 1:5", (1, 5)), ("1/100", (1, 100)),
+                             ("比例 1：50", (1, 50)), ("比例 2:1", (2, 1))):
+        found = pdf_scale.scale_from_texts([text])
+        assert found.mm_per_pt == pdf_scale.mm_per_pt_of(num, den), text
