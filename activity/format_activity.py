@@ -3,12 +3,27 @@
 
 第二个业务阶段（接单 → **格式** → 核对 → …）的承载页。两个子页签：
 
-- **料单转换**：把手写 / 拍照 / 扫描（PDF 第一页）的料单交给 qwen-vl 识别成表 → 七类硬约束自检
-  （bll/parsers/scan_selfcheck）→ 原图在左、表格在右逐格核对改错 → 勾选无误的行 →
-  「存为本单料单」：xlsx 落到 客户/项目/单号 文件夹、入库成本单料单、上云（bll/formats/to_order）。
-  也保留导出 Excel / Word / PDF / 编号图 DXF、原图转描图底 DXF 几条出口。
+- **料单转换**：把手写 / 拍照 / 扫描（PDF 第一页）的料单交给视觉模型识别成表 → 七类硬约束自检
+  （bll/parsers/scan_selfcheck）→ 原图在左、表格在右逐格核对改错 → 勾选无误的行 → 转格式。
   **识别恒不可信**（CLAUDE.md 实测：6 个字段最好只对 1 个），有 issue 的行默认不勾选，
-  永远没有「识别直接入库」的路径——入库的是人核对、勾选、点按钮之后的值。
+  永远没有「识别直接入库」的路径——入库的是人核对、勾选、双击之后的值。
+
+  2026-09-14 用户改成**三栏**：「把所有的按键删掉，只保留『从云库/本单里选文件』。
+  把界面一分为二，左边放要转化的文件，右边放转化好的格式，两瓣页面中间是转格式的
+  可展开列表……然后提示用户如果要用于做订单和合同需要哪一种格式的文件。」落地成：
+    左  = 要转化的文件：文件名 + 原图 + 逐格核对表（原图/表格**仍然并排**——
+          2026-09-08 定的核对姿势，三栏化时特意保住，挤成上下就废了「对着图一格格看」）
+    中  = `_CONVERT_GROUPS` 那棵可展开的树（转 PDF / 转 Excel / 转 Word / 转 DXF），双击即转
+    右  = 本次转出来的文件清单，双击打开，右键有菜单
+  动作按键从 8 个减到 1 个（原先 6 个常年是灰的）。**树里只列真做得出来的转换**，
+  不摆做不到的充数（铁律 3）；转不了的条目置灰，原因写进 tooltip，双击它会把原因写到
+  提示条上——点了没反应是最糟的表现（铁律 6）。**能力边界没变**：这几条转换全部从
+  识别出来的料单表出发，只认图片与扫描件 PDF；xls / 文字版 PDF / DXF 摆进左栏只为让人
+  看见文件名，中间的树会逐条说清为什么转不了。
+  常显的 `_PURPOSE_TEXT` 回答「做订单和合同要哪种格式」，口径照 CLAUDE.md：
+  Excel 料单与合同、文字版 PDF 合同在接单页「导入资料」直接入库，不必经过这一页；
+  扫描件与图片只能在这里识别，且**恒不自动入库**，必须逐格核对、勾选、走
+  「转 Excel 并存为本单料单」。
 - **读图纠错**：打开一张 DXF（DWG 经 CAD 通道先转），图画在左边，右边列本图的图层：点哪一层
   哪一层亮、其余压暗；含义在清单里双击填、进读图词典（read_hints，pending → confirmed 闭环）；
   confirmed 的认知会拼进读图提示词。**这一步没有 AI 参与**——是人教系统，系统绝不猜（铁律 3），
@@ -27,6 +42,8 @@ worker 不碰控件）。
 """
 
 from __future__ import annotations
+
+import logging
 
 from pathlib import Path
 
@@ -52,12 +69,78 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 
+log = logging.getLogger(__name__)
+
 #: 识别表的列 = ScanTable 的列 + 前置的勾选列
 _CHECK_COL = 0
 
 #: 料单识别接受的后缀（图片 + 扫描件 PDF）；图纸接受的后缀
 _SCAN_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".pdf")
 _DRAWING_SUFFIXES = (".dxf", ".dwg")
+#: 能当「图片」用的后缀（描图底 / 自动描线要真图片，扫描件 PDF 不行）
+_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
+
+#: 中间那棵「转格式」树：组名 → (内部 key, 界面文字, 说明)。
+#: 界面上只出现中文，不放任何图形记号（铁律 5）。**这里只列真的做得出来的**——
+#: 2026-09-14 用户要的四组里，凡是本仓没有对应实现的组合一律不摆在这儿充数（铁律 3）。
+_CONVERT_GROUPS = (
+    ("转 PDF", (
+        ("scan_pdf", "料单转 PDF（勾选的行）",
+         "把核对勾选过的料单行排版成 PDF，落到导出目录并登记档案"),
+    )),
+    ("转 Excel", (
+        ("scan_xlsx", "料单转 Excel（勾选的行）",
+         "把核对勾选过的料单行写成 xlsx，落到导出目录并登记档案"),
+        ("save_order", "转 Excel 并存为本单料单（入库并上云）",
+         "同上，另外把这份料单入库成当前单的料单并上云，核对页接着就能跑。"
+         "要做订单和合同，走的就是这一条"),
+        ("drawing_sheets_xlsx", "图纸文字清单（每张小图一行）",
+         "把 DWG / DXF 里的文字按「大图里的每一张小图」整理成 Excel：一张小图一行，"
+         "带图号/图名/比例/技术要求原文。这一条不经过识别也不猜——小图是图里的图框块或"
+         "图纸空间视口，归属是算出来的。尺寸不出（加工图上画的是占位图形），归不上的文字单列"),
+    )),
+    ("转 Word", (
+        ("scan_docx", "料单转 Word（勾选的行）",
+         "把核对勾选过的料单行写成 docx，落到导出目录并登记档案"),
+    )),
+    ("转 DXF", (
+        ("scan_dxf", "编号图 DXF（勾选的行）",
+         "按核对过的编号与尺寸画一张标准编号图 DXF"),
+        ("underlay_dxf", "原图转描图底 DXF（不识别，直接铺底图）",
+         "把原图铺进 DXF 当参照底图，在 CAD 里照着描。手绘线条自动转 CAD 图做不到，描图是最快的路"),
+        ("sketch_dxf", "手画图自动描线 DXF（参考稿）",
+         "把手绘草图的线条自动抽成 DXF 直线段，同一份 DXF 里附原图底图层。"
+         "这是参考稿：不定比例、圆弧不抽、会有错线，要在 CAD 里对着底图改"),
+        ("pdf_vector_dxf", "PDF 矢量图纸转 DXF",
+         "把 CAD 导出的矢量 PDF 图纸原样抽成 DXF。这一条不经过识别——PDF 里存的就是"
+         "精确坐标，抽出来是等价变换。不定比例：1 个图形单位 = 1 个 PDF 点，在 CAD 里自己缩放"),
+        ("pdf_vector_dxf_scaled", "PDF 矢量图纸转 DXF（按图上的比例）",
+         "同上，另外按图签里的比例注记（1:5 这样的）换算成毫米。比例会先回显给你确认，"
+         "图上没写或写了两个不一样的，就不给数、退回不定比例那一条"),
+    )),
+)
+
+#: 从 ScanTable 出发的几条（要先识别 + 逐格核对 + 勾选）
+_SCAN_KEYS = ("scan_pdf", "scan_xlsx", "save_order", "scan_docx", "scan_dxf")
+#: 直接吃原图的几条（不识别）
+_IMAGE_KEYS = ("underlay_dxf", "sketch_dxf")
+#: 直接吃矢量 PDF 的几条（不识别；判这份 PDF 转不转得了交给 bll，见 _convert_blocked）
+_PDF_KEYS = ("pdf_vector_dxf", "pdf_vector_dxf_scaled")
+#: 直接吃 DWG/DXF 图纸的几条（不识别；切不切得出小图交给 bll，见 bll/dwg/sheets.py）
+_DRAWING_KEYS = ("drawing_sheets_xlsx",)
+
+#: key → 说明（树的 tooltip 底稿）
+_CONVERT_TIPS = {k: tip for _g, entries in _CONVERT_GROUPS for k, _l, tip in entries}
+
+#: 常显提示：要拿去做订单和合同，系统需要哪一种格式的文件（2026-09-14 用户第 4 条）。
+#: 口径照 CLAUDE.md：能自动读出逐片明细/价表的才算数；扫描件与图片恒不自动入库。
+_PURPOSE_TEXT = (
+    "要拿去做订单和合同：系统认的是「能读出逐片明细或价表」的文件。"
+    "Excel 料单与合同（.xls / .xlsx）、文字版 PDF 合同——这三种在接单页「导入资料」直接入库，"
+    "不用经过这一页。手写、拍照、扫描件只能在这一页识别，且识别结果一律不自动入库："
+    "要逐格人工核对、把没问题的行勾上，再用「转 Excel 并存为本单料单」，这一单才算有了料单。"
+    "DXF / DWG 图纸只用来对图号，给不出订单和合同要的明细。"
+)
 
 #: 本图图层表的列
 _LAYER_COLS = ("显示", "图层", "实体数", "含义（双击填写）", "状态")
@@ -99,6 +182,35 @@ class _RecognizeWorker(QThread):
 
             print(f"[format] 识别异常: {e!r}", file=sys.stderr, flush=True)
             self.done.emit(None, "识别时出错了，请重试；若反复出现请联系管理员")
+
+
+class _SheetIndexWorker(QThread):
+    """把一张图纸切成小图并写出文字清单。不碰任何 Qt 控件（结果经 signal 回主线程）。"""
+
+    done = Signal(str, str)        # (产物路径或空串, 中文说明)
+
+    def __init__(self, path: str, parent=None) -> None:
+        super().__init__(parent)
+        self._path = path
+
+    def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
+        from bll.formats.drawing_sheets import export_sheet_index_xlsx
+        from bll.store import db
+
+        conn = None
+        try:
+            try:
+                conn = db.connect()
+            except Exception:       # noqa: BLE001 - 连不上库照样能导，只是不登记档案
+                conn = None
+            path, said = export_sheet_index_xlsx(self._path, conn=conn)
+        except Exception as exc:    # noqa: BLE001 - 线程里抛出去没人接（铁律 6）
+            log.exception("整理图纸文字清单失败：%s", self._path)
+            path, said = "", f"整理不出来：{exc}"
+        finally:
+            if conn is not None:
+                conn.close()
+        self.done.emit(path, said)
 
 
 class _DrawingWorker(QThread):
@@ -174,6 +286,11 @@ class FormatActivity(PageActivity):
         self._drawing: dict | None = None
         self._source_path = ""
         self._layer_rows: list[dict] = []
+        #: 离屏测试把它置 False，跳过真正 exec 的模态框（约定同 activity/check_activity.py）
+        self._exec_dialogs = True
+        self._sheet_worker = None
+        #: 「按图上的比例转 DXF」两步式回显：上一次双击摆出来的比例，再双击一次才用
+        self._pending_scale = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -231,11 +348,12 @@ class FormatActivity(PageActivity):
                 " WHERE order_id = ? ORDER BY id DESC", (int(oid),))]
         finally:
             conn.close()
-        wanted = _SCAN_SUFFIXES if which == "scan" else _DRAWING_SUFFIXES
+        wanted = {"scan": _SCAN_SUFFIXES, "drawing": _DRAWING_SUFFIXES}.get(which)
         out = []
         for r in rows:
             name = Path(str(r.get("archive_path") or r.get("src_path") or "")).name
-            if Path(name).suffix.lower() in wanted:
+            # which == "any"：不按后缀筛，左栏要能放这一单名下的任何一份文件
+            if wanted is None or Path(name).suffix.lower() in wanted:
                 r["name"] = name
                 out.append(r)
         return out
@@ -248,16 +366,19 @@ class FormatActivity(PageActivity):
             return
         rows = self._order_files(which)
         if not rows:
-            what = "图片或扫描件 PDF 料单" if which == "scan" else "DXF / DWG 图纸"
+            what = {"scan": "图片或扫描件 PDF 料单",
+                    "drawing": "DXF / DWG 图纸"}.get(which, "文件")
             hint.setText(f"合同号「{ctx.get('order_no') or ''}」的文件夹里还没有{what}。"
                          "先在接单页把文件拖进去（或点「导入资料」）。")
             return
         from bll.files_open import best_path
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("从本单文件里选")
+        dlg.setWindowTitle("从云库/本单里选文件" if which == "any" else "从本单文件里选")
         v = QVBoxLayout(dlg)
-        v.addWidget(QLabel(f"合同号「{ctx.get('order_no') or ''}」名下的文件（选一份）："))
+        v.addWidget(QLabel(
+            f"合同号「{ctx.get('order_no') or ''}」名下的文件（选一份）。"
+            "认的是库里的记录，不是某个目录；只在云上的会先取回本机。"))
         lst = QListWidget()
         for r in rows:
             lst.addItem(f"{r.get('doc_kind') or r.get('kind') or ''}　{r['name']}")
@@ -278,10 +399,10 @@ class FormatActivity(PageActivity):
         if not path:
             hint.setText(note or "这份文件已经不在了。")
             return
-        if which == "scan":
-            self._recognize_path(path)
-        else:
+        if which == "drawing":
             self.load_drawing(path)
+        else:
+            self.open_path(path)
 
     # ------------------------------------------------------------ 拖放
 
@@ -297,18 +418,34 @@ class FormatActivity(PageActivity):
         self.open_path(paths[0])
 
     def open_path(self, path: str) -> str:
-        """按后缀分流：图纸进读图纠错，图片 / PDF 进料单识别。返回中文说明。"""
+        """按后缀分流：图纸进读图纠错，图片 / 扫描件 PDF 进料单识别。返回中文说明。
+
+        2026-09-14 三栏改版后，**认不出的格式也照样摆进左栏**——用户要的是
+        「左边放要转化的文件」，摆上去再由中间那棵树逐条说清哪条转不了、为什么，
+        比当场拒收更有用（在此之前这一页直接不收，人连文件名都看不到）。
+        """
         suffix = Path(path).suffix.lower()
         if suffix in _DRAWING_SUFFIXES:
             self._tabs.setCurrentIndex(1)
+            # 这一行是 2026-09-14 补的：在此之前图纸分支**从不设 `_source_path`**
+            # （全文件只有识别那两条设过），而中间那棵树第一句就是 `src = self._source_path`
+            # ——于是拖一份 DWG 进来，整棵树恒灰、每一条的理由都是「先选一份文件」。
+            # 以前没人发现，是因为在此之前没有任何一条转换是吃图纸的。
+            self._source_path = path
             self.load_drawing(path)
             return f"正在读图纸 {Path(path).name}。"
+        self._tabs.setCurrentIndex(0)
         if suffix in _SCAN_SUFFIXES:
-            self._tabs.setCurrentIndex(0)
             self._recognize_path(path)
             return f"正在识别料单 {Path(path).name}。"
-        said = (f"{Path(path).name}：这一页只认图片 / 扫描件 PDF（料单识别）和 DXF / DWG（读图）。"
-                "Excel 料单在接单页「导入资料」直接入库，不用识别。")
+        self._source_path = path
+        self._table_data = None
+        self._photo.clear()
+        self._grid.setRowCount(0)
+        self._show_source(path)
+        said = (f"{Path(path).name}：这一页的转格式都是从识别出来的料单表出发的，"
+                "只认图片和扫描件 PDF。Excel 料单与文字版 PDF 合同在接单页「导入资料」"
+                "直接入库，不用识别。")
         self._hint.setText(said)
         return said
 
@@ -319,64 +456,70 @@ class FormatActivity(PageActivity):
         v = QVBoxLayout(page)
         v.setSpacing(8)
 
+        # 2026-09-14 用户：「把所有的按键删掉，只保留『从云库/本单里选文件』」。
+        # 原先横着排 8 个按键（选文件 / 从本单选 / 描图底 / 自动描线 / 存为本单料单 / 四条导出），
+        # 其中 6 个常年是灰的——转格式的入口全部挪进中间那棵可展开的树，双击即转。
         bar = QHBoxLayout()
-        pick = QPushButton("选择料单照片或扫描件")
+        pick = QPushButton("从云库/本单里选文件")
         set_btn_role(pick, "primary")
-        pick.setToolTip("手写、拍照、扫描（PDF 第一页）的料单都可以；Excel 料单不用识别，接单页直接导入")
-        pick.clicked.connect(self._pick_photo)
+        pick.setToolTip("列当前单名下的文件——认的是库里的记录而不是某个目录，"
+                        "只存在云端的会先取回本机再用。也可以直接把文件拖进这一页。")
+        pick.clicked.connect(self._pick_any_file)
         bar.addWidget(pick)
-        from_order = QPushButton("从本单文件里选")
-        set_btn_role(from_order, "ghost")
-        from_order.setToolTip("在当前单（接单页检索栏锁定的那一单）的文件夹里挑一份图片或扫描件来识别")
-        from_order.clicked.connect(lambda: self._choose_order_file("scan"))
-        bar.addWidget(from_order)
-        self._underlay_btn = QPushButton("原图转描图底 DXF")
-        set_btn_role(self._underlay_btn, "ghost")
-        self._underlay_btn.setToolTip(
-            "把原图铺进 DXF 当参照底图，在 CAD 里照着描。手绘线条自动转成 CAD 图做不到，"
-            "描图是能做到的最快路径")
-        self._underlay_btn.setEnabled(False)
-        self._underlay_btn.clicked.connect(self._export_underlay)
-        bar.addWidget(self._underlay_btn)
-        # 2026-09-08 用户「当然不用百分百准确」：在打底旁边加自动描线出口（OpenCV 抽直线段，参考稿）
-        self._sketch_btn = QPushButton("手画图自动描线转 DXF")
-        set_btn_role(self._sketch_btn, "ghost")
-        self._sketch_btn.setToolTip(
-            "把手绘草图的线条自动抽成 DXF 直线段（图层「自动描线」），同一份 DXF 里附原图底图层。"
-            "这是参考稿：不定比例、圆弧不抽、会有错线，在 CAD 里对着底图改")
-        self._sketch_btn.setEnabled(False)
-        self._sketch_btn.clicked.connect(self._export_sketch)
-        bar.addWidget(self._sketch_btn)
         bar.addStretch()
-        # 主出口：存为本单料单（落单号文件夹 + 入库 + 上云）；四条导出是副出口
-        self._save_btn = QPushButton("存为本单料单")
-        set_btn_role(self._save_btn, "primary")
-        self._save_btn.setToolTip("勾选的行写成料单 Excel 放进合同号文件夹、入库成这一单的料单并上云，"
-                                  "核对页接着跑。有问题的行核对完才能勾")
-        self._save_btn.setEnabled(False)
-        self._save_btn.clicked.connect(self._save_to_order)
-        bar.addWidget(self._save_btn)
-        self._export_btns: list[QPushButton] = []
-        for text, handler in (("导出 Excel", self._export_xlsx),
-                              ("导出 Word", self._export_docx),
-                              ("导出 PDF", self._export_pdf),
-                              ("导出编号图 DXF", self._export_dxf)):
-            btn = QPushButton(text)
-            set_btn_role(btn, "ghost")
-            btn.setEnabled(False)
-            btn.clicked.connect(handler)
-            bar.addWidget(btn)
-            self._export_btns.append(btn)
         v.addLayout(bar)
 
-        from bll.parsers.scan_table import COLUMNS
-        from ui.widgets.image_viewer import ImageViewer
-
+        # 一分为二、中间夹转换列表（2026-09-14 用户：「左边放要转化的文件，右边放转化好的格式，
+        # 两瓣页面中间是转格式的可展开列表」）
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setChildrenCollapsible(False)
-        # 左：原图（逐格核对要对着原图看，2026-09-08 之前表格旁边没有图）
+        split.addWidget(self._build_source_pane())
+        split.addWidget(self._build_convert_pane())
+        split.addWidget(self._build_product_pane())
+        split.setStretchFactor(0, 5)
+        split.setStretchFactor(1, 2)
+        split.setStretchFactor(2, 3)
+        v.addWidget(split, stretch=1)
+
+        # 「要用于做订单和合同需要哪一种格式」——常显，不随操作变（2026-09-14 用户第 4 条）
+        self._purpose = QLabel(_PURPOSE_TEXT)
+        self._purpose.setProperty("class", "infoText")
+        self._purpose.setWordWrap(True)
+        v.addWidget(self._purpose)
+
+        self._hint = QLabel(
+            "先点「从云库/本单里选文件」挑一份，或直接把文件拖进来。图片与扫描件 PDF 会自动识别成料单表，"
+            "每一格都要对着左边的原图人工核对、把没问题的行勾上；然后在中间的列表里双击要转的格式。"
+            "转不了的条目是灰的，鼠标停上去会说为什么。")
+        self._hint.setProperty("class", "infoText")
+        self._hint.setWordWrap(True)
+        v.addWidget(self._hint)
+        # 一开始什么都没选，整棵树都该是灰的——建完就刷一次，别让人以为点了能转
+        self._sync_convert_tree()
+        return page
+
+    # ---- 左：要转化的文件（原图 + 逐格核对表） ----
+
+    def _build_source_pane(self) -> QWidget:
+        from bll.parsers.scan_table import COLUMNS
+        from ui.widgets.image_viewer import ImageViewer
+        from ui.widgets.table_menu import install_row_menu
+
+        box = QWidget()
+        bv = QVBoxLayout(box)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.setSpacing(6)
+        self._src_label = QLabel("要转化的文件：还没有选")
+        self._src_label.setProperty("class", "infoText")
+        self._src_label.setWordWrap(True)
+        bv.addWidget(self._src_label)
+
+        # 原图在左、逐格核对表在右——2026-09-08 用户「原图在左、表格在右逐格核对」定下的姿势，
+        # 这次改三栏时原样保住：核对要对着图一格一格看，把表挤到图下面就废了这件事。
+        inner = QSplitter(Qt.Orientation.Horizontal)
+        inner.setChildrenCollapsible(False)
         self._photo = ImageViewer(allow_fullscreen=True)
-        split.addWidget(self._photo)
+        inner.addWidget(self._photo)
 
         right = QWidget()
         rv = QVBoxLayout(right)
@@ -390,8 +533,6 @@ class FormatActivity(PageActivity):
         # 表格可编辑——「逐格人工核对」就是在这里改
         self._grid.itemChanged.connect(self._on_cell_edited)
         mark_table(self._grid)
-        from ui.widgets.table_menu import install_row_menu
-
         # 右键（第 7 条的覆盖要求）。识别行没入库，「打开所属文件」会置灰说明原因
         g_menu = install_row_menu(
             self._grid, kind="scan_row", label="识别行",
@@ -404,34 +545,87 @@ class FormatActivity(PageActivity):
         self._issues.setProperty("class", "infoText")
         self._issues.setWordWrap(True)
         rv.addWidget(self._issues)
-        split.addWidget(right)
-        split.setStretchFactor(0, 2)
-        split.setStretchFactor(1, 3)
-        v.addWidget(split, stretch=1)
+        inner.addWidget(right)
+        inner.setStretchFactor(0, 2)
+        inner.setStretchFactor(1, 3)
+        bv.addWidget(inner, stretch=1)
+        return box
 
-        self._hint = QLabel(
-            "把手写、拍照或扫描的料单拖进来（或点「选择料单照片或扫描件」、「从本单文件里选」）。"
-            "识别只是起个头：每一格都要对着左边的原图人工核对，有问题的行会标出来且默认不勾选；"
-            "核对完点「存为本单料单」。")
-        self._hint.setProperty("class", "infoText")
-        self._hint.setWordWrap(True)
-        v.addWidget(self._hint)
-        return page
+    # ---- 中：转格式的可展开列表 ----
 
-    def _pick_photo(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "选择料单照片或扫描件", "",
-            "图片与扫描件 (*.png *.jpg *.jpeg *.bmp *.webp *.pdf);;所有文件 (*)")
-        if path:
-            self._recognize_path(path)
+    def _build_convert_pane(self) -> QWidget:
+        from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
+
+        box = QWidget()
+        bv = QVBoxLayout(box)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.setSpacing(6)
+        title = QLabel("转格式（双击一条就转）")
+        title.setProperty("class", "infoText")
+        bv.addWidget(title)
+
+        self._convert_tree = QTreeWidget()
+        self._convert_tree.setHeaderHidden(True)
+        self._convert_tree.setRootIsDecorated(True)
+        self._convert_items: dict[str, QTreeWidgetItem] = {}
+        for group, entries in _CONVERT_GROUPS:
+            node = QTreeWidgetItem([group])
+            self._convert_tree.addTopLevelItem(node)
+            for key, label, tip in entries:
+                child = QTreeWidgetItem([label])
+                child.setData(0, Qt.ItemDataRole.UserRole, key)
+                child.setToolTip(0, tip)
+                node.addChild(child)
+                self._convert_items[key] = child
+            node.setExpanded(True)
+        self._convert_tree.itemDoubleClicked.connect(self._on_convert_activated)
+        bv.addWidget(self._convert_tree, stretch=1)
+        return box
+
+    # ---- 右：转化好的格式 ----
+
+    def _build_product_pane(self) -> QWidget:
+        box = QWidget()
+        bv = QVBoxLayout(box)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.setSpacing(6)
+        title = QLabel("转化好的格式（双击打开）")
+        title.setProperty("class", "infoText")
+        bv.addWidget(title)
+
+        self._products = QTableWidget(0, 3)
+        self._products.setHorizontalHeaderLabels(["时间", "格式", "文件名"])
+        self._products.verticalHeader().setVisible(False)
+        self._products.setAlternatingRowColors(True)
+        self._products.horizontalHeader().setStretchLastSection(True)
+        self._products.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._products.itemDoubleClicked.connect(self._open_product)
+        mark_table(self._products)
+        # 每张表都要有右键菜单（第 7 条的覆盖要求，tests/test_table_menu.py 全窗口扫描锁定）。
+        # 行取值带 0 <= i < len 护栏：Qt 槽里抛异常的表现正好是「点了没反应」（CLAUDE.md Win7 那条）
+        from ui.widgets.table_menu import install_row_menu
+
+        self._product_rows: list[dict] = []
+        p_menu = install_row_menu(
+            self._products, kind="file", label="转出来的文件",
+            row_getter=lambda i: self._product_rows[i] if 0 <= i < len(self._product_rows) else None,
+            on_result=lambda t: self._hint.setText(t))
+        p_menu.ask_ai.connect(self.ask_ai)
+        bv.addWidget(self._products, stretch=1)
+
+        self._product_note = QLabel("这一栏列本次在这一页转出来的文件。还没有转过。")
+        self._product_note.setProperty("class", "infoText")
+        self._product_note.setWordWrap(True)
+        bv.addWidget(self._product_note)
+        return box
 
     def _recognize_path(self, path: str) -> None:
         if self._worker is not None:
             self._hint.setText("上一张还在识别，等它出来再拖下一张。")
             return
         self._source_path = path
-        self._underlay_btn.setEnabled(Path(path).suffix.lower() != ".pdf")
-        self._sketch_btn.setEnabled(Path(path).suffix.lower() != ".pdf")
+        self._table_data = None
+        self._show_source(path)
         self._photo.clear()
         if Path(path).suffix.lower() != ".pdf":
             pix = QPixmap(str(path))
@@ -494,7 +688,7 @@ class FormatActivity(PageActivity):
         finally:
             self._grid.blockSignals(False)
         self._sync_issue_label()
-        self._sync_export_buttons()
+        self._sync_convert_tree()
 
     def _on_cell_edited(self, item: QTableWidgetItem) -> None:
         """人工改格/勾选 → 回写 ScanTable → 重跑自检（规则 > AI，改完当场复检）。"""
@@ -520,7 +714,7 @@ class FormatActivity(PageActivity):
                 self._hint.setText("这一行还有问题没解决：" + "；".join(row.issues))
                 return
             row.selected = wanted
-            self._sync_export_buttons()
+            self._sync_convert_tree()
             return
 
         key = COLUMNS[item.column() - 1][0]
@@ -552,13 +746,216 @@ class FormatActivity(PageActivity):
                 bits.append(f"第 {row.index + 1} 行：{issue}")
         self._issues.setText("；".join(bits[:8]) + ("…" if len(bits) > 8 else ""))
 
-    def _sync_export_buttons(self) -> None:
-        table = self._table_data
-        can = bool(table and any(r.selected for r in table.detail_rows))
-        for btn in (*self._export_btns, self._save_btn):
-            btn.setEnabled(can)
-            if not can:
-                btn.setToolTip("先逐格核对并勾选要导出的行")
+    def _sync_convert_tree(self) -> None:
+        """按「现在选了什么文件、识别到哪一步」刷新中间那棵树的可用状态。
+
+        转不了的条目置灰**并把原因写进 tooltip**——双击它也会把原因写到提示条上。
+        点了没反应是最糟的表现（铁律 6），所以宁可啰嗦也要说清为什么。
+        """
+        for key, item in self._convert_items.items():
+            why = self._convert_blocked(key)
+            item.setDisabled(bool(why))
+            tip = _CONVERT_TIPS.get(key, "")
+            item.setToolTip(0, (tip + "　　现在转不了：" + why) if why else tip)
+
+    def _convert_blocked(self, key: str) -> str:
+        """这一条现在能不能转。能转返回空串，不能转返回中文原因（铁律 6）。"""
+        src = self._source_path
+        name = Path(src).name if src else ""
+        suffix = Path(src).suffix.lower() if src else ""
+        if key in _PDF_KEYS:
+            # 这一条的可用性不能只看后缀：图纸 PDF 与合同 PDF 后缀一样，扫描件也一样。
+            # 判据在 bll（数页面对象，真实 11.5MB 图纸 0.12 秒），转不了时它给的就是人话。
+            if not src:
+                return "先选一份文件——这两条要的是 CAD 导出的矢量 PDF 图纸。"
+            if suffix != ".pdf":
+                return f"「{name}」不是 PDF。这两条只认 CAD 导出的矢量 PDF 图纸。"
+            from bll.formats.exporters import can_convert_pdf
+
+            ok, why = can_convert_pdf(src)
+            return "" if ok else why
+        if key in _DRAWING_KEYS:
+            if not src:
+                return "先选一份文件——这一条要的是 DWG 或 DXF 图纸。"
+            if suffix not in _DRAWING_SUFFIXES:
+                return f"「{name}」不是图纸。这一条只认 DWG / DXF。"
+            return ""
+        if key in _IMAGE_KEYS:
+            if not src:
+                return "先选一份文件——这两条要的是一张图片。"
+            if suffix not in _IMAGE_SUFFIXES:
+                return (f"「{name}」不是图片。描图底与自动描线只认 png / jpg 这类图片，"
+                        "扫描件 PDF 和其它格式都不行。")
+            return ""
+        if not src:
+            return "先点「从云库/本单里选文件」挑一份，或者把文件拖进来。"
+        if suffix not in _SCAN_SUFFIXES:
+            return (f"「{name}」这种文件还不能在这里转格式——这几条都是从识别出来的料单表出发的，"
+                    "只认图片和扫描件 PDF。Excel 料单与文字版 PDF 合同在接单页「导入资料」"
+                    "直接入库，本来就不用转。")
+        if self._worker is not None:
+            return "还在识别，等它出来。"
+        if self._table_data is None:
+            return f"「{name}」还没识别出料单表。"
+        if not any(r.selected for r in self._table_data.detail_rows):
+            return "先对着左边的原图逐格核对，把没问题的行勾上——有问题的行不让勾。"
+        return ""
+
+    # ---- 三栏的交互：选文件 / 双击转 / 产物清单 ----
+
+    def _pick_any_file(self) -> None:
+        """唯一保留的按键：从云库/本单里选一份文件（2026-09-14 用户）。
+
+        没锁定合同号时列不出「本单」，这时退回本机选一份并说清为什么——
+        按键只剩这一个，不能让人点了之后无路可走（铁律 6）。
+        """
+        if self.order_context().get("order_id") is None:
+            self._hint.setText(
+                "还没有锁定合同号，列不出这一单名下的文件；这次从本机选一份。"
+                "要用云库里的文件，先到接单页检索栏填上合同号。")
+            path, _ = QFileDialog.getOpenFileName(self, "选一份要转的文件", "", "所有文件 (*)")
+            if path:
+                self.open_path(path)
+            return
+        self._choose_order_file("any")
+
+    def _show_source(self, path: str) -> None:
+        """把左栏标题换成当前这份文件，并刷新中间的可用状态。"""
+        if not path:
+            self._src_label.setText("要转化的文件：还没有选")
+        else:
+            self._src_label.setText(f"要转化的文件：{Path(path).name}")
+        self._sync_convert_tree()
+
+    def _on_convert_activated(self, item, _col: int = 0) -> None:
+        key = item.data(0, Qt.ItemDataRole.UserRole)
+        if not key:                     # 双击组名＝展开/收起
+            item.setExpanded(not item.isExpanded())
+            return
+        why = self._convert_blocked(key)
+        if why:
+            self._hint.setText(why)
+            return
+        handler = {
+            "scan_pdf": self._export_pdf,
+            "scan_xlsx": self._export_xlsx,
+            "scan_docx": self._export_docx,
+            "scan_dxf": self._export_dxf,
+            "save_order": self._save_to_order,
+            "underlay_dxf": self._export_underlay,
+            "sketch_dxf": self._export_sketch,
+            "pdf_vector_dxf": self._export_pdf_dxf,
+            "pdf_vector_dxf_scaled": self._export_pdf_dxf_scaled,
+            "drawing_sheets_xlsx": self._export_sheet_index,
+        }.get(key)
+        if handler is not None:
+            handler()
+
+    def _export_pdf_dxf(self, mm_per_pt: float | None = None) -> None:
+        """矢量 PDF 图纸 → DXF（与另外两条 DXF 出口同口径：不抛，结果写提示条）。"""
+        from bll.formats.exporters import export_pdf_dxf
+        from bll.store import db
+
+        src = self._source_path
+        if not src:
+            return
+        try:
+            conn = db.connect()
+        except OSError:
+            conn = None
+        try:
+            path, said = export_pdf_dxf(src, conn=conn, mm_per_pt=mm_per_pt)
+        finally:
+            if conn is not None:
+                conn.close()
+        self._hint.setText(said)
+        self._add_product(path, "DXF（PDF 图纸）" if mm_per_pt is None else "DXF（PDF 图纸·按比例）")
+        if path:
+            self.notify_stage_changed()
+
+    def _export_pdf_dxf_scaled(self) -> None:
+        """按图上的比例注记转。**比例先回显给人确认才用**（铁律 2）。
+
+        比例错了玻璃就切错，而玻璃是定制品——这是这条链上唯一会害人的一格，
+        所以它和别的转换不一样，多一道确认。图上没写、或写了两个不一样的，就不给数，
+        如实说并让人走不定比例那一条（铁律 3）。
+        """
+        from bll.dwg import pdf_scale
+
+        src = self._source_path
+        if not src:
+            return
+        found = pdf_scale.recover_scale(src)
+        if not found.found:
+            self._hint.setText(found.say)
+            self._pending_scale = None
+            return
+        # 两步式回显：第一次双击只把比例摆出来，再双击一次才真转。
+        # 为什么不用 QMessageBox：2026-09-14 实测 `QMessageBox.exec()` 在 PySide2 + offscreen
+        # 上必段错误（三种关法都炸，拿现成的 orders_activity._confirm 直接调也炸），
+        # 于是 Win7 那一关根本验不到它——本仓所有 QMessageBox 确认框在那一关上都没真 exec 过
+        # （详见 tools/win7_dialog_sweep.py 里记的覆盖缺口）。比例错了玻璃就切错，
+        # 这一格恰恰最不该靠「没验过的模态」把关，所以改成不走模态的两步式。
+        if self._pending_scale != found.mm_per_pt:
+            self._pending_scale = found.mm_per_pt
+            self._hint.setText(found.say + " 确认无误就再双击一次这一条，按它出图。")
+            return
+        self._pending_scale = None
+        self._export_pdf_dxf(mm_per_pt=found.mm_per_pt)
+
+    def _export_sheet_index(self) -> None:
+        """图纸 → 「每张小图一行」的文字清单 xlsx。
+
+        **走后台线程**：真实 20MB 编号图光 ezdxf.readfile 就要 14 秒，在 UI 线程上跑
+        就是用户报过的那个「点了没反应」（CLAUDE.md Win7 那条：Qt 槽里卡住/抛异常，
+        表现完全一样）。同一时刻只许跑一个，第二次点就如实说还在跑。
+        """
+        src = self._source_path
+        if not src:
+            return
+        if self._sheet_worker is not None:
+            self._hint.setText("上一份清单还在整理，等它出来再点。")
+            return
+        self._hint.setText("正在按小图整理图纸文字……大图要十几秒。")
+        self._sheet_worker = _SheetIndexWorker(src, self)
+        self._sheet_worker.done.connect(self._on_sheet_index_done)
+        self._sheet_worker.start()
+
+    def _on_sheet_index_done(self, path: str, said: str) -> None:
+        self._sheet_worker = None
+        self._hint.setText(said)
+        self._add_product(path, "Excel（图纸文字清单）")
+        if path:
+            self.notify_stage_changed()
+
+    def _add_product(self, path: str, fmt: str) -> None:
+        """右栏：记一条「转出来的文件」。只记真转成了的（path 非空）。"""
+        if not path:
+            return
+        from bll import clock
+        from PySide6.QtWidgets import QTableWidgetItem as _Item
+
+        row = self._products.rowCount()
+        self._product_rows.append({"src_path": str(path), "archive_path": "",
+                                   "kind": "export", "doc_kind": "export"})
+        self._products.insertRow(row)
+        for col, text in enumerate((clock.now_str(), fmt, Path(path).name)):
+            self._products.setItem(row, col, _Item(text))
+        self._products.item(row, 2).setData(Qt.ItemDataRole.UserRole, str(path))
+        self._products.scrollToBottom()
+        self._product_note.setText(
+            f"这一栏列本次在这一页转出来的文件，共 {self._products.rowCount()} 份。双击打开。")
+
+    def _open_product(self, item) -> None:
+        row = item.row()
+        cell = self._products.item(row, 2)
+        path = cell.data(Qt.ItemDataRole.UserRole) if cell is not None else ""
+        if not path:
+            return
+        from bll.files_open import open_file
+
+        _ok, said = open_file(str(path))
+        self._hint.setText(said)
 
     # ---- 主出口：存为本单料单（bll/formats/to_order） ----
 
@@ -587,13 +984,14 @@ class FormatActivity(PageActivity):
         finally:
             conn.close()
         self._hint.setText(said)
+        self._add_product(path, "Excel（本单料单）")
         if path:
             self.notify_stage_changed()
         return said
 
     # ---- 四条导出出口（bll/formats/exporters，全部登记档案） ----
 
-    def _export_with(self, fn) -> None:
+    def _export_with(self, fn, fmt: str = "") -> None:
         from bll.store import db
 
         if self._table_data is None:
@@ -604,31 +1002,32 @@ class FormatActivity(PageActivity):
             self._hint.setText(f"打不开数据库：{exc}")
             return
         try:
-            _path, said = fn(self._table_data, conn=conn)
+            path, said = fn(self._table_data, conn=conn)
         finally:
             conn.close()
         self._hint.setText(said)
+        self._add_product(path, fmt)
         self.notify_stage_changed()
 
     def _export_xlsx(self) -> None:
         from bll.formats.exporters import export_scan_xlsx
 
-        self._export_with(export_scan_xlsx)
+        self._export_with(export_scan_xlsx, "Excel")
 
     def _export_docx(self) -> None:
         from bll.formats.exporters import export_scan_docx
 
-        self._export_with(export_scan_docx)
+        self._export_with(export_scan_docx, "Word")
 
     def _export_pdf(self) -> None:
         from bll.formats.exporters import export_scan_pdf
 
-        self._export_with(export_scan_pdf)
+        self._export_with(export_scan_pdf, "PDF")
 
     def _export_dxf(self) -> None:
         from bll.formats.exporters import export_scan_dxf
 
-        self._export_with(export_scan_dxf)
+        self._export_with(export_scan_dxf, "DXF（编号图）")
 
     def _export_underlay(self) -> None:
         from bll.formats.exporters import export_underlay_dxf
@@ -642,11 +1041,12 @@ class FormatActivity(PageActivity):
         except OSError:
             conn = None
         try:
-            _path, said = export_underlay_dxf(src, conn=conn)
+            path, said = export_underlay_dxf(src, conn=conn)
         finally:
             if conn is not None:
                 conn.close()
         self._hint.setText(said)
+        self._add_product(path, "DXF（描图底）")
 
     def _export_sketch(self) -> None:
         """手画图自动描线成 DXF 参考稿（与 _export_underlay 同口径：不抛，结果写提示条）。"""
@@ -666,6 +1066,7 @@ class FormatActivity(PageActivity):
             if conn is not None:
                 conn.close()
         self._hint.setText(said)
+        self._add_product(path, "DXF（自动描线）")
         if path:
             self.notify_stage_changed()
 
@@ -851,6 +1252,13 @@ class FormatActivity(PageActivity):
         said = payload.get("said") or ""
         if geom is not None and geom.note and geom.ok:
             said = (said + "　" if said else "") + geom.note
+        # 核对页跳过来时带的图号：图画完了才挪得过去（2026-09-14）
+        want = getattr(self, "_pending_drawing_no", "")
+        if want:
+            self._pending_drawing_no = ""
+            _found, note = self._view.center_on_text(want)
+            if note:
+                said = (said + "　" if said else "") + note
         self._h_hint.setText(said or "已读入。")
 
     def _hint_index(self) -> dict[tuple[str, str], dict]:
@@ -1107,9 +1515,16 @@ class FormatActivity(PageActivity):
         self.refresh_hints()
 
     def apply_params(self, params: dict) -> str:
+        """`drawing_no` 是 2026-09-14 加的：核对页双击一条图纸类发现跳过来，
+        打开这张图并把视野挪到那个图号上（定位不到就如实说，不假装）。"""
         focus = str(params.get("focus") or "").strip()
         path = str(params.get("path") or "").strip()
+        drawing_no = str(params.get("drawing_no") or "").strip()
         if path:
+            # 读图跑在 QThread 里，`open_path` 返回时图还没画出来——**定位要等读完**，
+            # 当场调 center_on_text 必然落空（2026-09-14 踩到）
+            if drawing_no and Path(path).suffix.lower() in _DRAWING_SUFFIXES:
+                self._pending_drawing_no = drawing_no
             return self.open_path(path)
         if focus == "readhints":
             self._tabs.setCurrentIndex(1)

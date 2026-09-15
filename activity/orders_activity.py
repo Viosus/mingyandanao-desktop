@@ -11,6 +11,10 @@
 - 2026-09-04 晚（用户 8 条反馈）：单号绑定三页签、删除入口、AI 不能删、Excel 可编辑、
   导出订单 = 订单文书（2026-09-05 起按客户大合同版式出：取数 bll/exports_order.py，
   渲染 bll/exports_contract.py，中间经报价页与合同表单）。
+- 2026-09-14（用户「导出订单和导出合同是两回事，应该有两个键」）：顶栏拆成**两个按钮**。
+  「导出订单」出《锦绣前程玻璃有限责任公司订单》（bll/exports_order_xls.py）；
+  「导出合同」出加工承揽合同（bll/exports_contract_xls.py）与 / 或大合同（bll/exports_contract.py），
+  在合同表单的「合同版式」里选，缺省两份都出。两条路前置完全一样，公共件是 `_export_doc`。
 - 2026-09-05（用户 4 条）：**去掉客户 / 单号选择器，概览卡片整个砍掉，筛选栏升级成全局检索**
   （三页签共用，bll/store/order_filter.LedgerFilter）；「导入资料」与「从客户文件夹导入」
   合成一个按钮两个选项。
@@ -21,7 +25,7 @@
   → 当前单；客户框文本精确命中标准名 / 简称 / 别名 / 单据里出现过的名字 → 当前客户，
   否则若有当前单 → 那一单的客户。半截文字只做包含匹配，不算选中（铁律 3：不猜）。
   没有当前单又需要一单（归属）时弹单号清单让人挑；「新建单号」建完把号填进单号框。
-- 「导出订单」出的是当前单的**订单文书**（合同版式、含单价、未盖章，doc_kind='export'）；
+- 「导出订单」/「导出合同」出的都是当前单的**正式单据**（含单价、未盖章，doc_kind='export'）；
   没有当前单时退回导整张台账（doc_kind='ledger'）。交付页的四条出口不动。
 - 导入走 bll/sources/importer.import_file 同一条路：当前客户 / 当前单号随文件带过去
   （files.customer / order_id），图纸这类只登记档案的文件才能在该客户、该单号下找到。
@@ -118,11 +122,21 @@ class OrdersActivity(PageActivity):
         head.addWidget(self._import_btn)
         self._export_btn = QPushButton("导出订单")
         set_btn_role(self._export_btn, "ghost")
-        self._export_btn.setToolTip("按客户的大合同版式出这一单的订单文书（未盖章）。"
+        self._export_btn.setToolTip("出这一单的《锦绣前程玻璃有限责任公司订单》（Excel，一行一片玻璃，"
+                                    "尾部是合计金额 / 预付订金 / 应付余额与业务经理 / 客户确认 / 制单人）。"
                                     "还没有合同号会先弹出建号对话框（临时号已预填，点一下就行）；"
-                                    "明细没有价会先转到报价页；价格齐了打开合同表单填合同上的项")
+                                    "明细没有价会先转到报价页；价格齐了打开订单表单")
         self._export_btn.clicked.connect(self.export_order)
         head.addWidget(self._export_btn)
+        # 2026-09-14 用户：「导出订单和导出合同是两回事，应该有两个键」
+        self._export_contract_btn = QPushButton("导出合同")
+        set_btn_role(self._export_contract_btn, "ghost")
+        self._export_contract_btn.setToolTip("出这一单的合同（未盖章）：加工承揽合同（Excel，逐片明细，"
+                                             "要客户签字盖章回传的那一份）与大合同（Word，按配置汇总、带完整条款），"
+                                             "在合同表单的「合同版式」里选，缺省两份都出。"
+                                             "前面几步与「导出订单」一样")
+        self._export_contract_btn.clicked.connect(self.export_contract)
+        head.addWidget(self._export_contract_btn)
         refresh = QPushButton("刷新")
         set_btn_role(refresh, "ghost")
         refresh.clicked.connect(self.refresh)
@@ -1816,16 +1830,31 @@ class OrdersActivity(PageActivity):
     # ================================================================ 导出订单
 
     def export_order(self) -> str:
-        """「导出订单」（2026-09-05 第 2、3 条 + 2026-09-06 两条）。按下面的顺序自己往下走：
+        """「导出订单」：出厂里那张《锦绣前程玻璃有限责任公司订单》（Excel，逐片明细）。"""
+        return self._export_doc("order")
+
+    def export_contract(self) -> str:
+        """「导出合同」：出加工承揽合同（Excel）与 / 或大合同（Word），在合同表单里选。
+
+        2026-09-14 用户拍板「导出订单和导出合同是两回事，应该有两个键」——在这之前
+        「导出订单」出的其实是合同，名字和产物对不上。两条路前面几步完全一样
+        （建号 → 有没有明细 / 价格 → 报价页），只是最后开哪张表单不同。
+        """
+        return self._export_doc("contract")
+
+    def _export_doc(self, form_key: str) -> str:
+        """「导出订单」/「导出合同」共用的前置（2026-09-05 第 2、3 条 + 2026-09-06 两条）。
+        按下面的顺序自己往下走：
 
         1. 还没有单号 → **弹建号对话框**（客户与临时号已预填），建完接着往下；取消才退出，
            提示条上留「导出台账」的退路。单号不是导出的前提——它是导出过程里顺手办掉的一步。
         2. 既没有料单明细、也没有合同价档 → 如实说，指去「导入资料」。
-        3. 没有料单但有合同价档 → 产品表取合同价档，直接开合同表单（明细在合同模板里本来就有）。
-        4. 有明细但没有价、报价也补不上 → 带着单号转报价页，那边有「报价完成，回去出订单」。
-        5. 价格齐了 → 打开合同表单（工作区），填合同上的项与选填的下单信息，生成大合同版式的文书。
+        3. 没有料单但有合同价档 → 表体取合同价档，直接开表单（明细在合同模板里本来就有）。
+        4. 有明细但没有价、报价也补不上 → 带着单号转报价页，那边有「报价完成，回去出单」。
+        5. 价格齐了 → 打开对应的表单（工作区）。
         返回中文结果。
         """
+        what = "订单" if form_key == "order" else "合同"
         oid = self.current_order_id()
         if oid is None:
             # 2026-09-06 用户拍板：**单号在 ERP 录入前本来就是空的**（JX 号要等客户确认、
@@ -1833,22 +1862,22 @@ class OrdersActivity(PageActivity):
             # 所以这里不再拦人，直接把建号对话框端出来：客户与临时号都预填好，点一下就建，
             # 建完接着往下出单。临时号（LS）只是占位，客户确认拿到 JX 号后在这里改过来即可。
             reason = ("这一单还没有合同号。合同号是这一单所有资料的连接键，"
-                      "先出一个临时号占位，出完的订单文书发给客户确认；"
+                      f"先出一个临时号占位，出完的{what}发给客户确认；"
                       "客户确认、ERP 录入拿到 JX 号之后，回来把合同号改成那个号就行。")
             if not self._exec_dialogs:
                 said = ("这一单还没有合同号。点「新建合同号」出一个临时号（或在合同号框里填完整合同号），"
-                        "再点「导出订单」。要导整张台账清单的话，点提示条上的「导出台账」。")
+                        f"再点「导出{what}」。要导整张台账清单的话，点提示条上的「导出台账」。")
                 self._hint.setText(said)
                 self._bar.show_hint("还没有合同号。", alt_action="导出台账", alt_signal="export_ledger")
                 return said
             if not self._new_order_dialog(reason=reason):
                 said = (self._hint.text()
-                        or "没有建合同号，订单文书没有导出。要导整张台账清单的话，点提示条上的「导出台账」。")
+                        or f"没有建合同号，{what}没有导出。要导整张台账清单的话，点提示条上的「导出台账」。")
                 self._bar.show_hint("还没有合同号。", alt_action="导出台账", alt_signal="export_ledger")
                 return said
             oid = self.current_order_id()
             if oid is None:
-                return self._hint.text() or "合同号没有建成，订单文书没有导出。"
+                return self._hint.text() or f"合同号没有建成，{what}没有导出。"
         from bll.exports_order import price_status
         from bll.store import db
 
@@ -1864,31 +1893,33 @@ class OrdersActivity(PageActivity):
             conn.close()
         no = self.current_order_no()
         if status["lines"] == 0 and not status["contract_rows"]:
-            said = f"合同号「{no}」名下既没有料单明细，也没有合同价档，先把料单或合同导进来再出订单。"
+            said = f"合同号「{no}」名下既没有料单明细，也没有合同价档，先把料单或合同导进来再出{what}。"
             self._hint.setText(said)
             self._bar.show_hint(said, alt_action="导入资料", alt_signal="import", kind="warn")
             return said
         if status["lines"] == 0:
             # 2026-09-06 用户点出：明细在合同模板与大合同模板里本来就有——有合同就能出，
             # 不必非等料单。产品表取合同价档，逐片尺寸仍以料单为准（合同上写的就是「见料单」）。
-            said = (f"合同号「{no}」名下还没有料单，产品表将取自合同里的价档"
-                    f"（{status['contract_rows']} 行），逐片尺寸以料单为准；已打开合同表单。")
+            said = (f"合同号「{no}」名下还没有料单，表体将取自合同里的价档"
+                    f"（{status['contract_rows']} 行），逐片尺寸以料单为准；已打开{what}表单。")
             if status["contract_unpriced"]:
-                said += f" 其中 {status['contract_unpriced']} 行没有金额，文书里会空着并如实列为缺项。"
+                said += f" 其中 {status['contract_unpriced']} 行没有金额，单据里会空着并如实列为缺项。"
             self._hint.setText(said)
-            self.go("form", {"form": "contract", "order_id": oid})
+            self.go("form", {"form": form_key, "order_id": oid})
             return said
         if status["missing"]:
             said = (f"合同号「{no}」有 {status['missing']} 片玻璃还没有价格（料单不带价，报价也没算出来），"
-                    "已转到报价页；报完价点那里的「报价完成，回去出订单」。")
+                    f"已转到报价页；报完价点那里的「报价完成，回去出{what}」。")
             self._hint.setText(said)
-            self.go("pricing", {"order_id": oid, "focus": "quote", "return_to": "orders_export"})
+            self.go("pricing", {"order_id": oid, "focus": "quote",
+                                "return_to": "orders_export", "doc": form_key})
             return said
-        said = f"合同号「{no}」的价格齐了，已打开合同表单：填好合同上的项（下单信息选填），点「生成」出文书。"
+        said = (f"合同号「{no}」的价格齐了，已打开{what}表单：填好要填的项（下单信息选填），"
+                "点「生成」出单据。")
         if status["quote_covers"]:
             said += f" 其中 {status['quote_covers']} 片的价格取自最新一版报价。"
         self._hint.setText(said)
-        self.go("form", {"form": "contract", "order_id": oid})
+        self.go("form", {"form": form_key, "order_id": oid})
         return said
 
     def export_ledger(self) -> str:
@@ -2383,8 +2414,10 @@ class OrdersActivity(PageActivity):
             self._import_btn.setFocus()
             said.append("点「导入资料」选择要导入的文件")
         elif focus == "export":
-            # 报价页「报价完成，回去出订单」跳回来：接着出单（2026-09-05 第 2 条）
-            said.append(self.export_order())
+            # 报价页「报价完成，回去出单」跳回来：接着出**当初点的那一种**（2026-09-05 第 2 条；
+            # 2026-09-14 起订单与合同是两个按钮，`doc` 带着当初点的是哪一个）
+            said.append(self._export_doc("contract" if str(params.get("doc") or "") == "contract"
+                                         else "order"))
         elif focus == "customer":
             said.append(self.customer_profile_dialog())
 

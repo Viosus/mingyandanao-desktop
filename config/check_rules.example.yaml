@@ -7,6 +7,10 @@
 #   其余     — 容差数字与词表（铁律：数字/词表禁写死在 Python 里，全在本文件）
 # 输入缺件（如没有合同）时对应规则产出 severity=info 的「未提供，无法核对」发现，
 # 该 info 级别是固定口径，不受本处 severity 影响。
+#
+# ⚠ severity 只填 error 或 warning。**info 是引擎保留给「这一项没核成」的**
+#   （缺件、没得比、参数没配），界面按它把这类条目收进「没核成的」分区。
+#   把某条规则配成 info，等于让它的真发现被归进折叠区——不是你要的（2026-09-14）。
 
 rules:
 
@@ -202,3 +206,74 @@ scan:
 
   # 合计对账的容差（㎡）。手写单的合计常有几分的舍入差，卡太死会天天误报
   total_tolerance_m2: 0.05
+
+
+# ── 核对结果怎么摆给人看（bll/check/present.py，2026-09-14）──────────────────
+# 这一段**不影响对错判定**，只影响分区、结论措辞、总结里列几类。
+# 是 rules 的兄弟键：引擎只取 cfg["rules"]，加这些键对判定零影响。
+presentation:
+  triage:
+    # 归进「要处理的」分区——真正要人看的
+    todo: [error, warning]
+    # 归进「没核成的」分区：这一项根本没查（缺任务单、缺图纸、两边没得比）。
+    # 认不出的级别一律归 todo，宁可多摆在人眼前，也不悄悄收进折叠区（铁律 3）
+    cannot_check: [info]
+  verdict:
+    # 出现这些级别就说「先别下单」。留成配置是因为各厂对「提醒」的拦截口径不同
+    block_on: [error]
+  digest:
+    max_groups: 4          # 总结里最多列几类
+    example_chars: 40      # 举例时说明截到几个字（全文在发现表与详情条里）
+    # 只拿这些级别归组——不然 info 的「XX未提供」会挤掉一条真问题。
+    # 一条都没有时自动退回全部，否则纯 info 的那一次总结区会空着
+    rank_severities: [error, warning]
+
+# ── 从一条发现回查原文件里的位置（bll/check/locate.py，2026-09-14）────────────
+# 定位信息**哪儿都不存、点的时候才算**：where_text 是忽略签名不能动，
+# 共库又不让给 check_findings 加列。好处是对既有数据一样管用。
+locate:
+  excel:
+    rescan_max_rows: 5000   # 回查行号时最多扫多少行；超了如实说没找到，绝不编一个
+    rescan_max_cols: 60
+    # 与 bll/excel/session.read_sheet 的显示上限保持一致。
+    # 命中行超出它就不假装定位了，改劝人用 Excel 打开
+    preview_max_rows: 500
+  pdf:
+    # 先用内置预览（能停在某一页）；它不可用时（Win7 版没有 QtPdf）退外部程序，
+    # 而外部只有 Edge 认页码，认不了就整份打开并把页码写进那句中文
+    prefer_builtin: true
+
+
+# ── 通用表格比对（bll/check/generic_diff.py，2026-09-14）────────────────────
+# 用户拍板：「核对功能并不是和玻璃行业强绑定的，需要能核对任意两份文件」。
+# 认得出是料单/合同/任务单就走上面那些**认业务**的规则（能查面积公式、工序备注这些
+# 真在拦错的东西）；**认不出才退到这里**，按某一列对齐、逐列比。两条路并存。
+generic:
+  enabled: true
+  severity: error           # 值对不上 / 一边有一边没有
+  severity_broader: warning # 「一边更笼统」——不是错，但值得看一眼（见 semantics 段）
+  number_tol: 0             # 数字容差（绝对值）。料单带小数、ERP 取整时可设 1
+  max_report: 60            # 同一对表最多列多少条差异；超出的会如实说还有更多
+
+# ── 语义比对：两个词意思一样不一样（bll/check/semantics.py，2026-09-14）──────
+# 用户原话：「low-e 玻璃是镀膜玻璃的一种，但是镀膜玻璃不一定是 low-e，
+#            并非只是文字核对」。
+#
+# **判定走人确认过的词表，不叫模型**（铁律 1：核对是拦截性的，判错一次要么放错单
+# 过去、要么把对的单拦下）。词表就存在库里那张 `normalize_dict`：
+#   dict_type = 别的值   → 同义：variant 折到 standard（「超白」=「超白玻璃」）
+#   dict_type = 'is_a'   → 上下位：variant 是 standard 的一种（Low-E → 镀膜玻璃）
+# 词典页上就能增删；**零 DDL**，共库不让加列这条约束天然满足。
+# AI 只能**提议**词条（落成 status='pending'，人点头才生效），同读图词典的闭环。
+semantics:
+  enabled: true
+  # 上下位关系怎么算。两个方向严重程度本来就不一样，所以分开配：
+  #   broader  —— 这边写得更笼统（对方写 Low-E、这边写镀膜）：通常不算错
+  #   narrower —— 这边写得更具体（对方写镀膜、这边写 Low-E）：替对方做了假设
+  severity_broader: warning
+  severity_narrower: warning
+  # 长串里只差一处时，剥掉共同前后缀再查词典
+  # （「双银Low-E」对「双银镀膜玻璃」→ 比「Low-E」与「镀膜玻璃」）。
+  # 差两处及以上一律如实报「对不上」，不逐处判——那样容易把两个真不同的配置
+  # 说成「只是更笼统」。
+  compound: true

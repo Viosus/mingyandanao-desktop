@@ -1,0 +1,190 @@
+"""核对页可读性改造（2026-09-14 用户「现在的核对功能晦涩难懂」）。
+
+改造前实跑取证（同一屏上同时出现）：
+
+    右上角  按框核对 · 2 个框 · 通过
+    总结    总结：6 处提醒，最集中的几类——
+    表格    说明 | 周长算得平不平 | （空） | 任务单未提供，无法核对周长公式 | （空） | 未提供
+    阶段条  还没跑过核对。   [跑一次核对]      ← 而页面上早就没有这个按钮
+
+四类结构性毛病：结论互相打架、没核成的噪音淹掉真问题、话看不全、到不了现场。
+本文件逐条锁住修完之后的样子。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+
+@pytest.fixture
+def page(tmp_path, monkeypatch):
+    from bll.store import db as db_mod
+
+    db_path = str(tmp_path / "c.db")
+    monkeypatch.setattr(db_mod, "default_db_path", lambda: Path(db_path))
+    from activity.check_activity import CheckActivity
+
+    _app = QApplication.instance() or QApplication([])
+    return CheckActivity()
+
+
+def _rows(n_err=0, n_warn=0, n_info=0):
+    out = []
+    for i in range(n_err):
+        out.append({"severity": "error", "rule_id": "area-formula",
+                    "message": f"单件面积与宽×高不符 {i}", "where_text": r"料单「D:\a\b.xls」/1-玻璃单/玻璃编号 A-12",
+                    "expected": "8.079㎡", "actual": "8.579㎡"})
+    for i in range(n_warn):
+        out.append({"severity": "warning", "rule_id": "rescale-gate",
+                    "message": f"料单要求现场复尺 {i}", "where_text": r"料单「D:\a\b.xls」/1-玻璃单/表尾备注"})
+    for i in range(n_info):
+        out.append({"severity": "info", "rule_id": "perimeter-formula",
+                    "message": "任务单未提供，无法核对周长公式", "where_text": "",
+                    "expected": "", "actual": "未提供"})
+    return out
+
+
+def _visible(page) -> int:
+    return sum(not page._table.isRowHidden(r) for r in range(page._table.rowCount()))
+
+
+# ---------------------------------------------------------------- 结论只说一次
+
+def test_the_verdict_is_said_once_and_says_what_to_do(page) -> None:
+    page._show_findings(_rows(n_err=2, n_warn=1, n_info=9))
+    digest = page._digest.text()
+    assert digest.startswith("结论：")
+    assert "先别下单" in digest
+    # 计数三样分开说，「没核成」不再混进「N 处说明」
+    assert "2 处错误" in digest and "1 处提醒" in digest and "9 项没核成" in digest
+    # 右上角只说「谁跑的」，不再同屏给第二个结论
+    assert "通过" not in page._summary.text() and "未通过" not in page._summary.text()
+
+
+def test_all_not_checked_never_reads_as_all_clear(page) -> None:
+    """全是「没核成」时说成「没问题」是这次改造最要紧的一条。"""
+    page._show_findings(_rows(n_info=9))
+    assert "不等于全对" in page._digest.text()
+
+
+def test_empty_says_different_things_in_different_situations(page) -> None:
+    """「看已忽略」里一条都没有 ≠ 核对没问题——原先两种处境共用一句话。"""
+    page._show_findings([])
+    assert "没有发现问题" in page._digest.text()
+    page._show_dismissed = True
+    page._show_findings([])
+    assert "忽略" in page._digest.text() and "没有发现问题" not in page._digest.text()
+
+
+# ---------------------------------------------------------------- 分区
+
+def test_not_checked_is_folded_away_but_counted_in_plain_sight(page) -> None:
+    """9 条噪音不进「要处理的」，但条数明写在按钮上、一点就开（铁律 3 不许藏没）。"""
+    page._show_findings(_rows(n_err=2, n_warn=1, n_info=9))
+    assert _visible(page) == 3, "默认只列要处理的"
+    assert "（9）" in page._blocked_btn.text(), "没核成的条数要明写在按钮上"
+    assert "（3）" in page._todo_btn.text() and "（12）" in page._all_btn.text()
+
+    page._set_bucket("cannot_check")
+    assert _visible(page) == 9
+    page._set_bucket("all")
+    assert _visible(page) == 12
+
+
+def test_clear_filter_resets_the_bucket_too(page) -> None:
+    """「看全部」必须同时清掉级别筛选**和**分区——只清一半就是界面说假话。"""
+    page._show_findings(_rows(n_err=3, n_warn=5, n_info=4))
+    page._set_bucket("todo")
+    page.apply_params({"severity": "error"})
+    assert _visible(page) == 3
+    page._clear_filter()
+    assert _visible(page) == 12, "恢复后要能看见全部 12 条，含 4 条没核成的"
+
+
+# ---------------------------------------------------------------- 位置与详情
+
+def test_location_is_split_and_carries_no_absolute_path(page) -> None:
+    page._show_findings(_rows(n_err=1))
+    headers = [page._table.horizontalHeaderItem(c).text()
+               for c in range(page._table.columnCount())]
+    assert headers == ["要紧程度", "查的是什么", "哪份文件", "哪一处", "怎么回事"]
+    assert page._table.item(0, 2).text() == "b.xls"
+    assert page._table.item(0, 3).text() == "1-玻璃单 · 玻璃编号 A-12"
+    for c in (2, 3):
+        assert "\\" not in page._table.item(0, c).text()
+        assert r"D:\a\b.xls" in page._table.item(0, c).toolTip(), "全貌要在 tooltip 里"
+
+
+def test_every_cell_has_a_tooltip(page) -> None:
+    """列宽上限 320px 是全局的，长文案在表里必然被截——每一格都要能看到全文。"""
+    page._show_findings(_rows(n_err=1))
+    for c in range(page._table.columnCount()):
+        assert page._table.item(0, c).toolTip(), f"第 {c} 列没有 tooltip"
+
+
+def test_rule_tooltip_drops_the_english_id(page) -> None:
+    """受众是运营，「（规则 area-formula）」那半收进 UserRole 就够。"""
+    from PySide6.QtCore import Qt
+
+    page._show_findings(_rows(n_err=1))
+    item = page._table.item(0, 1)
+    assert item.data(Qt.ItemDataRole.UserRole) == "area-formula"
+    assert "area-formula" not in item.toolTip()
+    assert item.toolTip(), "但 tooltip 不能空（test_table_menu 也在看这条）"
+
+
+def test_detail_panel_shows_the_whole_thing(page) -> None:
+    page._show_findings(_rows(n_err=1))
+    page._table.selectRow(0)
+    text = page._detail.text()
+    assert "怎么回事：单件面积与宽×高不符 0" in text
+    assert "应该是：8.079㎡" in text and "实际是：8.579㎡" in text
+    assert "在哪儿：b.xls" in text
+    assert "怎么办：" in text, "末行要说清这一条能定位到哪一层"
+
+
+def test_detail_panel_says_so_when_there_is_no_file(page) -> None:
+    page._show_findings(_rows(n_info=1))
+    page._table.setCurrentCell(0, 0)
+    page._on_row_selected()
+    assert "没有记下是哪份文件" in page._detail.text()
+
+
+# ---------------------------------------------------------------- 没得比 ≠ 对不上
+
+def test_nothing_to_compare_no_longer_wears_the_mismatch_name() -> None:
+    """「…逐片比对这一项没得比」不该顶着「两框逐片对不上」这个名字。"""
+    from bll.check.cross_box import NOCOMPARE_ID, RULE_IDS
+    from bll.check.rules import rule_desc, rule_title
+
+    assert rule_title(NOCOMPARE_ID) == "两框没得比"
+    assert rule_desc(NOCOMPARE_ID)
+    assert NOCOMPARE_ID not in RULE_IDS, \
+        "它不是一条可开关的规则，是结果标签；进了 RULE_IDS 就得在出厂 YAML 里配它"
+
+
+def test_stage_bar_no_longer_points_at_a_button_that_is_gone(tmp_path) -> None:
+    """阶段条说「跑一次核对」，而核对页 2026-09-11 起就没有这个按钮了。"""
+    from bll.store import db as db_mod
+    from bll.workflow.stages import stage_states
+
+    conn = db_mod.connect(str(tmp_path / "s.db"))
+    try:
+        st = next(s for s in stage_states(conn) if s.key == "check")
+    finally:
+        conn.close()
+    assert st.state == "pending"
+    assert "跑一次核对" not in (st.next_hint or "")
+    assert "不写进数据库" in st.detail, "要说清按框比的那次为什么不算数"

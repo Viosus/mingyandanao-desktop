@@ -84,6 +84,19 @@ def _fmt(v: float | int | None) -> str:
     return f"{v:g}"
 
 
+# ╔══════════════════════════════════════════════════════════════════════════╗
+# ║ 下面两个函数的返回值 = `check_findings.where_text`，而 `check_dismissals`   ║
+# ║ 的忽略签名是 `(rule_id, where_text)` 两列（`bll/check/dismiss.py:36-39`）。 ║
+# ║ **改动一个字符 = 现场已经忽略过的发现在下一次重跑时全部复活**，而且是静默的 ║
+# ║ ——不报错、不红测试、没有任何提示。共库上又不能给 check_dismissals 加列      ║
+# ║ （erpf_app 无 ALTER），所以换稳定签名这条路也走不通。                        ║
+# ║                                                                          ║
+# ║ 2026-09-14 用户报「位置列看不懂」（这里塞的是 60 字符绝对路径）时，解法是    ║
+# ║ **在显示层重排**（`bll/check/present.split_where`），这两句一个字没动。      ║
+# ║ 看着像待修的不一致（cross_box.py:110 已经用 `Path(...).name` 只取文件名），  ║
+# ║ 但那是显示口径，不是这里。要改先读 `tests/test_check_where_signature.py`。   ║
+# ╚══════════════════════════════════════════════════════════════════════════╝
+
 def _ml_where(ml: MaterialList, sheet_name: str, glass_no: str, seq: int | None) -> str:
     src = ml.source_file or ml.project_name or "料单"
     row = f"玻璃编号 {glass_no}" if glass_no else f"第 {seq} 行"
@@ -702,6 +715,16 @@ RULE_TITLES: dict[str, str] = {
     "box-total-diff": "两框合计对不上",
     "box-drawing-diff": "两框图号对不上",
     "box-head-diff": "两框抬头对不上",
+    # 2026-09-14：「这一项根本没得比」单独一个名字。在此之前这类说明挂的是
+    # box-piece-diff，于是「两框逐片对不上」这个名字顶在一条写着「…没得比」的
+    # 说明上——规则名替结论说了话，而且说反了。定义见 cross_box.NOCOMPARE_ID。
+    "box-nothing-to-compare": "两框没得比",
+    # 2026-09-14 通用表格比对（`bll/check/generic_diff.py`）：认不出是什么单据时
+    # 退到「按某一列对齐、逐列比」这条路，和玻璃行业无关。
+    "table-row-missing": "这边有那边没有",
+    "table-value-diff": "同一行的值对不上",
+    "table-column-diff": "两边的列不一样",
+    "table-key-dup": "对齐用的那一列有重复",
 }
 
 #: 一句话说清这条规则在查什么（界面上做 tooltip）。
@@ -727,6 +750,15 @@ RULE_DESCS: dict[str, str] = {
     "box-drawing-diff": "两个框里出现的图号：图纸上的、料单加工图编号、任务单里写的，"
                         "哪个号只在一边有。",
     "box-head-diff": "两个框的客户、项目、合同号、供方是不是同一单——拿错单子先在这里拦住。",
+    "box-nothing-to-compare": "两个框里至少有一边没有可比的内容（合同只有价档、"
+                              "图纸只有图号、扫描件读不出），这一项这次核不了。",
+    "table-row-missing": "按对齐的那一列看，某个值只有一边有——多了会收成一条并给总数。",
+    "table-value-diff": "同一行、同一列，两边的值不一样。数字按容差比，"
+                        "文字过归一词典：同义算一样，上下位（如 Low-E 是镀膜的一种）"
+                        "只算「一边更笼统」，不算对不上。",
+    "table-column-diff": "有的列只有一边有，这几列没得比。",
+    "table-key-dup": "用来对齐的那一列里有重复值——重复的键没法一一对上，"
+                     "按它比出来的结论要当心。",
 }
 
 

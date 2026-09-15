@@ -71,14 +71,19 @@ class Box:
     drawings: list = field(default_factory=list)
     #: 读出来的零散文字（文字版 PDF、Word）：只参与图号比对，不当明细用
     texts: list[str] = field(default_factory=list)
+    #: **认不出是什么单据时**读成的通用表格（`bll/check/table_read.GenericTable`）。
+    #: 2026-09-14 用户「核对功能并不是和玻璃行业强绑定的」——业务读取器认不出的表
+    #: 不再是死胡同，退到「按某一列对齐、逐列比」那条路（`bll/check/generic_diff`）。
+    tables: list = field(default_factory=list)
     #: 同一批玻璃的另一种写法被合掉了几份（带价料单 vs 提料分单，见 read_box）
     dropped_views: int = 0
 
     def has_content(self) -> bool:
         """这个框里有没有读出任何可比对的东西。"""
         return bool(self.contracts or self.material_lists or self.task_sheets
-                    or self.texts or any(getattr(d, "readable", False)
-                                         for d in self.drawings))
+                    or self.texts or self.tables
+                    or any(getattr(d, "readable", False)
+                           for d in self.drawings))
 
     def summary_text(self) -> str:
         """一句中文人话：这个框里现在装着什么。"""
@@ -98,6 +103,9 @@ class Box:
             bits.append(f"图纸 {len(self.drawings)} 张"
                         + (f"（其中 {len(self.drawings) - ok} 张读不出文字）"
                            if ok < len(self.drawings) else ""))
+        if self.tables:
+            n = sum(len(t.rows) for t in self.tables)
+            bits.append(f"普通表格 {len(self.tables)} 张（{n} 行）")
         unread = sum(1 for f in self.files if not f.read)
         if not bits:
             return f"{len(self.files)} 份文件都没读出可核对的内容"
@@ -175,10 +183,16 @@ def read_into(box: Box, path: Path) -> None:
         return
 
     fmt = detect_format(path)
-    if path.suffix.lower() == ".dxf":
+    suffix = path.suffix.lower()
+    if suffix == ".dxf":
         fmt = "dxf"
+    elif suffix == ".csv":
+        # CSV 没有魔数，`detect_format` 认不出；它是最典型的「任意一份表」
+        fmt = "csv"
 
-    if fmt in ("xls", "xlsx"):
+    if fmt == "csv":
+        _read_generic_table(box, path, fmt)
+    elif fmt in ("xls", "xlsx"):
         _read_sheet(box, path, fmt)
     elif fmt == "pdf_text":
         _read_pdf_text(box, path, fmt)
@@ -226,9 +240,29 @@ def _read_sheet(box: Box, path: Path, fmt: str) -> None:
         box.files.append(BoxFile(path=str(path), fmt=fmt, doc_kind="material_list",
                                  read=True, note=note))
         return
+    # 2026-09-14：认不出是合同还是料单**不再是死胡同**。退到通用表格那条路，
+    # 按某一列对齐逐列比——用户要的「能核对任意两份文件」就落在这里。
+    _read_generic_table(box, path, fmt,
+                        prefix="这份表格里没读出合同价档、也没读出料单明细，"
+                               "改按普通表格比对：")
+
+
+def _read_generic_table(box: Box, path: Path, fmt: str, *, prefix: str = "") -> None:
+    """把一份表读成通用表格（不认业务，只认表头与行）。读不出就如实说。"""
+    from bll.check.table_read import read_tables
+
+    tables = [t for t in read_tables(path) if t.ok]
+    if not tables:
+        why = next((t.note for t in read_tables(path) if t.note), "没读出表格内容。")
+        box.files.append(BoxFile(path=str(path), fmt=fmt, note=(prefix + why).strip()))
+        return
+    box.tables.extend(tables)
+    head = tables[0]
+    more = f"（共 {len(tables)} 张工作表）" if len(tables) > 1 else ""
     box.files.append(BoxFile(
-        path=str(path), fmt=fmt,
-        note="这份表格里既没读出合同价档、也没读出料单明细，没法参与核对。"))
+        path=str(path), fmt=fmt, doc_kind="table", read=True,
+        note=(prefix + f"普通表格{more}：表头在第 {head.header_row} 行，"
+                       f"{len(head.headers)} 列 {len(head.rows)} 行。{head.note}").strip()))
 
 
 def _read_pdf_text(box: Box, path: Path, fmt: str) -> None:
@@ -320,12 +354,20 @@ def _attach_contract_pieces(box: Box, path: Path, fmt: str) -> int:
 
 # ---------------------------------------------------------------- 跑一次按框核对
 
-def run_box_check(boxes: list[Box], rules_cfg: dict | None = None):
+def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
+                  vocab=None, key_column: str = ""):
     """所有框一起跑一次核对。返回 `schemas.order.CheckReport`。
 
-    两段并起来（**都不落库**）：
+    三段并起来（**都不落库**）：
     - 现有十一条规则：把各框的单据并成一个 CheckContext 照跑，一条都不重写；
-    - 跨框比对：框 1 对框 2 逐片、合计、图号、抬头（`bll/check/cross_box.py`）。
+    - 跨框比对：框 1 对框 2 逐片、合计、图号、抬头（`bll/check/cross_box.py`）；
+    - **通用表格比对**（2026-09-14）：认不出是什么单据的表，按某一列对齐逐列比
+      （`bll/check/generic_diff.py`）。用户「核对功能并不是和玻璃行业强绑定的」。
+
+    `vocab` 是语义词表（`bll/check/semantics.Vocabulary`）。**本模块不连库**
+    （有源码扫描测试锁着），所以词表由调用方装好传进来；不传就退回纯字面比对。
+
+    `key_column` 是界面上那个「按哪一列对」选的列名；留空 = 自动猜。
     """
     from bll.check.cross_box import compare_boxes
     from bll.check.engine import CheckContext, run_checks, summarize
@@ -346,9 +388,27 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None):
         material_lists=merged,
         task_sheets=[ts for b in boxes for ts in b.task_sheets],
         drawings=[d for b in boxes for d in b.drawings])
-    report = run_checks(ctx, cfg)
-    findings = list(report.findings)
-    checked = list(report.checked_rules)
+
+    # 2026-09-14：**认业务那 11 条规则只在真有业务单据时才跑。**
+    # 在此之前无条件跑，于是拿两份跟玻璃毫无关系的表来对（用户要的「任意两份文件」），
+    # 界面上会列出 11 条「料单未提供」「任务单未提供」——每一条都是实话，
+    # 合起来却是句假话：它让人以为系统在等这些玻璃单据，而人压根不在做玻璃。
+    # 现在收成一句，**仍然说明白这套规则没跑**（铁律 3，不许静默）。
+    has_domain = bool(ctx.contract or ctx.material_lists or ctx.task_sheets or ctx.drawings)
+    if has_domain:
+        report = run_checks(ctx, cfg)
+        findings = list(report.findings)
+        checked = list(report.checked_rules)
+    else:
+        from schemas.order import CheckFinding
+
+        findings, checked = [], []
+        if any(getattr(b, "tables", None) for b in boxes):
+            findings.append(CheckFinding(
+                rule_id="table-row-missing", severity="info",
+                message="这几份不是本系统认识的单据（料单 / 合同 / 生产任务单 / 图纸），"
+                        "所以那一套按业务查的规则这次没跑；下面是按普通表格比出来的。",
+                actual="未提供", where="按框核对"))
 
     if len(contracts) > 1:
         # 现有合同规则一次只认一份合同。**如实说另外几份没参与**，
@@ -363,9 +423,17 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None):
                     "其余几份只参与了框与框之间的比对。",
             actual="未提供", where="按框核对"))
 
-    cross_findings, cross_checked = compare_boxes(boxes, cfg)
-    findings.extend(cross_findings)
-    checked.extend(cross_checked)
+    if has_domain:
+        # 跨框那 5 条也是**按玻璃对的**（键是玻璃编号、比的是尺寸片数图号）。
+        # 一份业务单据都没有时别让它们开口——否则拿两份汽车台账来对，
+        # 界面会冒出一句「两边都没有带玻璃编号的明细」，人只会觉得莫名其妙。
+        cross_findings, cross_checked = compare_boxes(boxes, cfg)
+        findings.extend(cross_findings)
+        checked.extend(cross_checked)
+
+    gen_findings, gen_checked = _compare_generic_tables(boxes, cfg, vocab, key_column)
+    findings.extend(gen_findings)
+    checked.extend(gen_checked)
 
     # 错误排前面（口径同核对页读库那条 SQL 的 ORDER BY）：按框比对的发现接在引擎发现
     # 后面，不排一下的话「合计面积差 15000㎡」这种错误会排在一屏「未提供」说明之后。
@@ -376,6 +444,45 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None):
     summary, passed = summarize(findings, checked)
     return CheckReport(findings=findings, checked_rules=checked,
                        passed=passed, summary=summary)
+
+
+def _compare_generic_tables(boxes: list[Box], cfg: dict, vocab, key_column: str = ""):
+    """两两比框里的通用表格。没有通用表格就什么都不做（不刷一条无用的说明）。"""
+    section = (cfg or {}).get("generic") or {}
+    if not bool(section.get("enabled", True)):
+        return [], []
+    withs = [b for b in boxes if getattr(b, "tables", None)]
+    if len(withs) < 2:
+        return [], []
+
+    from bll.check.generic_diff import RULE_IDS, compare_tables
+
+    out = []
+    for i in range(len(withs)):
+        for j in range(i + 1, len(withs)):
+            a, b = withs[i], withs[j]
+            # 一个框里可能有多张工作表，只拿**第一张读得出来的**比——
+            # 全组合会 N×M 爆开，而人拖进来的通常就是一张表。多的如实说一句。
+            found, _how = compare_tables(
+                a.tables[0], b.tables[0], left_label=a.label, right_label=b.label,
+                key_column=key_column, vocab=vocab, cfg=cfg)
+            # 「这一次按哪一列对的」**不做成一条发现**：它不是发现，是口径说明。
+            # 挂在哪条规则名下都是错的（试过挂 table-key-dup，界面上就成了
+            # 「对齐用的那一列有重复」——规则名又替结论说话了，同 box-nothing-to-compare
+            # 那次的教训）。界面上由「按哪一列对」那个选择器常显，人随时看得见。
+            # 猜不出对齐列那一种情形 `compare_tables` 自己会出一条 info，那是真发现。
+            out.extend(found)
+            extra = (len(a.tables) - 1) + (len(b.tables) - 1)
+            if extra:
+                from schemas.order import CheckFinding
+
+                out.append(CheckFinding(
+                    rule_id="table-column-diff", severity="info",
+                    message=f"「{a.label}」与「{b.label}」里还有 {extra} 张工作表没参与比对"
+                            "——一次只比每个框里的第一张表。要比别的表，"
+                            "把那张表单独另存一份再拖进来。",
+                    actual="未提供", where=f"{a.label} × {b.label}"))
+    return out, list(RULE_IDS)
 
 
 def describe_boxes(boxes: list[Box]) -> str:

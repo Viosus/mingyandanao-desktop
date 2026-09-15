@@ -502,14 +502,14 @@ def _append_order_sheet(doc, data: dict, values: dict) -> int:
 
 # ---------------------------------------------------------------- 入口
 
-def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, *,
-                         out_path: str | Path | None = None) -> tuple[Path, list[str], str]:
-    """出合同版订单文书。返回 (文件路径, 缺项中文列表, 说明)。
+def require_price_permission() -> None:
+    """带价文书落地前的看价权限闸门。没有权限 / 判不出权限都抛 PermissionError（中文）。
 
-    带价文书：账号没有看价权限抛 PermissionError（中文）；数据问题抛 ValueError；写盘失败抛 OSError。
     **判不出权限也抛**（2026-09-13 修）：原先 `except ImportError: allowed = True`，
     等于导入链一坏就把带价合同放出去。判不出是「缺值」不是「无限制」（铁律 3），
     口径与 `bll/ai/tools._finance_allowed`、`activity/deliver_activity._sync_price_permission` 一致。
+
+    两种版式（Word 大合同 / Excel 加工承揽合同）共用这一道闸门，别各写各的。
     """
     try:
         from bll.auth.service import can_see_price
@@ -523,6 +523,16 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
                               "带单价和金额的订单文书先不生成。请联系管理员检查安装是否完整。") from exc
     if not allowed:
         raise PermissionError("当前账号没有查看价格的权限，导不了带单价和金额的订单文书。")
+
+
+def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, *,
+                         out_path: str | Path | None = None) -> tuple[Path, list[str], str]:
+    """出合同版订单文书（大合同版式，Word）。返回 (文件路径, 缺项中文列表, 说明)。
+
+    带价文书：账号没有看价权限抛 PermissionError（中文）；数据问题抛 ValueError；写盘失败抛 OSError。
+    逐片明细的《加工承揽合同》是另一种版式，在 `bll/exports_contract_xls.py`（2026-09-14）。
+    """
+    require_price_permission()
 
     template = find_template()
     if template is None:

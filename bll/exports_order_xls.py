@@ -1,0 +1,190 @@
+"""「导出订单」= 《锦绣前程玻璃有限责任公司订单》（Excel，逐片明细）。
+
+拍板（2026-09-14 用户第二轮）
+----------------------------
+「**导出订单和导出合同是两回事，应该有两个键**。」并放进来空白原版 `订单.xls`。
+在这之前 ERPF 的「导出订单」出的其实是**合同**（大合同 Word / 加工承揽合同 Excel），
+名字和产物对不上。现在分开：
+
+    导出订单 → 本模块（订单.xlsx）
+    导出合同 → bll/exports_contract_xls.py（加工承揽合同）+ bll/exports_contract.py（大合同）
+
+订单和合同差在哪（对 `docs/订单.xls` 与 `docs/合同.xls` 逐格比出来的）
+--------------------------------------------------------------------
+- 抬头：「锦绣前程玻璃有限责任公司订单」，**没有合同条款**（只有一句质量说明），
+  也没有「请签字盖章回传」「供方 / 需方」落款——它是下给车间与客户确认的**订货单**，
+  不是要双方盖章的合同。
+- 表体多一个「序号」列，尺寸是两行表头（「规格」下面才是「高度（mm）/ 宽度（mm）」），
+  面积那一列叫「平方米」不叫「面积/㎡」。**所以列位一律按表头文字认**，
+  公共件在 `bll/exports_piece_sheet.py`。
+- 表尾是「合计金额 / 预付订金 / 应付余额」一行 + 「业务经理 / 客户确认 / 制单人」一行。
+  数字写在标签**右边那一格**，不塞进标签文字里（原版就是这么排的）。
+- 「制单人」原版里预印着一个真人姓名，模板生成时已清掉——改由表单 / `company.yaml` 的
+  `default_agent` / 当前登录账号来填，都取不到就空着，**绝不留着别人的名字**（铁律 3）。
+
+口径与合同那两种完全一致：取数只有一份（`exports_order.collect_order_sheet`）、
+缺值空着并如实报、看价权限同一道闸门、生成后登记为交付物。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from bll import clock
+from bll import exports as _exports
+from bll import exports_piece_sheet as sheet
+from bll.exports_contract import find_template, require_price_permission
+from bll.exports_order import collect_order_sheet, safe_part, zh_date
+
+TEMPLATE_NAME = "订单.xlsx"
+_WHAT = "订单"
+
+
+def template_name() -> str:
+    """模板文件名（config/forms.yaml 的 `order.template`，没写就用自带的那份）。"""
+    from bll.config import load_forms_config
+
+    try:
+        cfg = (load_forms_config() or {}).get("order") or {}
+    except Exception:                                   # noqa: BLE001
+        cfg = {}
+    return str(cfg.get("template") or "").strip() or TEMPLATE_NAME
+
+
+def _preparer(values: dict, data: dict) -> str:
+    """制单人：表单填的 → `config/company.yaml` 的 `default_agent` → 当前登录账号 → 空着。
+
+    **绝不留原版里预印的那个人名**——那是别人的名字，印在自己开的单据上是编数（铁律 3）。
+    单机模式下登录账号是空的（`Identity.username` 为空串），那就空着，不编一个。
+    """
+    text = sheet.text_of(values.get("preparer")) or sheet.text_of(data.get("preparer"))
+    if text:
+        return text
+    try:
+        from bll.auth.service import current_identity
+
+        who = current_identity()
+        return sheet.text_of(who.username) if who.authenticated else ""
+    except Exception:                                   # noqa: BLE001 - 取不到就空着
+        return ""
+
+
+def build_values(data: dict, values: dict, requirements: str) -> dict[str, str]:
+    """表单值 + 取数结果 → 模板占位符的值。"""
+    v = {k: sheet.text_of(values.get(k)) for k in values or {}}
+    return {
+        "customer": v.get("customer") or sheet.text_of(data.get("customer")),
+        "order_date": zh_date(v.get("order_date") or data.get("order_date"),
+                              blank="    年    月    日"),
+        "delivery_date": _delivery_text(v, data),
+        "requirements": requirements,
+        "salesman": v.get("salesman") or sheet.text_of(data.get("manager")),
+        "preparer": _preparer(values, data),
+    }
+
+
+def _delivery_text(v: dict, data: dict) -> str:
+    import re
+
+    text = v.get("delivery_date") or sheet.text_of(data.get("delivery_date"))
+    if not text:
+        return "    年    月    日"
+    if re.match(r"^\d{4}-\d{1,2}-\d{1,2}", text):
+        return zh_date(text, blank="")
+    return text
+
+
+def money(data: dict, values: dict) -> tuple[float | None, float | None, float | None]:
+    """(合计金额, 预付订金, 应付余额)，单位元。算不出的那个就是 None，**绝不写 0**。"""
+    from bll.exports_contract_xls import money as contract_money
+
+    deposit, balance = contract_money(data, values)
+    total = data.get("total_amount")
+    return (round(float(total), 2) if total is not None else None, deposit, balance)
+
+
+# ---------------------------------------------------------------- 入口
+
+def render_order_xlsx(conn: sqlite3.Connection, order_id: int, values: dict, *,
+                      out_path: str | Path | None = None) -> tuple[Path, list[str], str]:
+    """出订单（Excel，逐片明细）。返回 (文件路径, 缺项中文列表, 说明)。
+
+    带价单据：没有看价权限抛 PermissionError（中文）；数据问题抛 ValueError；写盘失败抛 OSError。
+    """
+    require_price_permission()
+
+    name = template_name()
+    template = find_template(name)
+    if template is None:
+        raise ValueError(f"找不到订单模板「{name}」：仓库 templates/ 或数据盘 templates/ 里都没有。"
+                         "（可以用 tools/make_xls_templates.py 从原版 Excel 重新生成。）")
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:
+        raise ValueError("这台机器缺少 openpyxl，出不了 Excel 版订单。") from exc
+
+    data, missing = collect_order_sheet(conn, order_id)
+    values = dict(values or {})
+
+    body = sheet.build_body_rows(data)
+    if not body:
+        raise ValueError("这个合同号名下既没有料单明细、也没有合同价档，出不了逐片明细的订单。")
+    requirements, has_req = sheet.build_requirements(data, values)
+    if not has_req:
+        missing.append("加工要求（订单上那一栏空着；下单信息也一项都没填）")
+
+    filled = build_values(data, values, requirements)
+    totals = {"qty": sheet.num_cell(data.get("total_qty")),
+              "area": sheet.num_cell(data.get("total_area")),
+              "amount": sheet.num_cell(data.get("total_amount"))}
+    if totals["amount"] is None:
+        missing.append("合计金额（有明细行没有价，合计不给）")
+
+    wb = load_workbook(str(template))
+    layout = sheet.locate(wb.active, what=_WHAT)
+    out_layout = sheet.render_sheet(wb, wb.active, layout, body, totals, block_text=requirements)
+    ws = wb.active
+
+    total_amount, deposit, balance = money(data, values)
+    sum_row = sheet.row_of(ws, "合计金额", start=out_layout.total_row)
+    if sum_row:
+        for label, value, zh in (("合计金额", total_amount, "合计金额"),
+                                 ("预付订金", deposit, "预付订金"),
+                                 ("应付余额", balance, "应付余额")):
+            if value is None:
+                missing.append(f"{zh}（订单上那一格空着）")
+            elif not sheet.write_after_label(ws, sum_row, label, value):
+                missing.append(f"{zh}（模板上找不到写数的格子，请手工填）")
+
+    blank = sheet.fill_placeholders(ws, filled)
+    labels = {"customer": "客户名称", "order_date": "订货日期", "delivery_date": "交货日期",
+              "salesman": "业务经理", "preparer": "制单人"}
+    blank_labels: list[str] = []
+    for key in blank:
+        label = labels.get(key)
+        if label and label not in blank_labels:
+            blank_labels.append(label)
+    if blank_labels:
+        missing.append("订单上空着的：" + "、".join(blank_labels))
+
+    if out_path is None:
+        tag = safe_part(sheet.text_of(data.get("customer"))) or "未提供客户"
+        no = safe_part(sheet.text_of(data.get("contract_no"))) or "无合同号"
+        out_path = _exports.export_root() / f"订单_{tag}_{no}_{clock.stamp()}.xlsx"
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(str(out))
+
+    from bll.store.stores import register_export
+
+    register_export(conn, out, order_id=int(order_id))
+    pieces = sum(1 for r in body if r["kind"] == "piece")
+    groups = sum(1 for r in body if r["kind"] == "group")
+    source = "料单明细" if data.get("items") else "合同价档"
+    note = (f"已按模板「{template.name}」生成，表体 {groups} 个产品 / {pieces} 行明细"
+            f"（取自{source}）")
+    if data.get("priced_from_quote"):
+        note += f"，其中 {data['priced_from_quote']} 片的价格取自最新一版报价"
+    note += "。"
+    return out, missing, note

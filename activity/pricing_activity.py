@@ -65,8 +65,11 @@ class PricingActivity(PageActivity):
         self._quote = None
         #: 当前显示的报价是不是已存的版本（「回去出订单」前没存就先存一版，导出读的是存的）
         self._quote_saved = False
-        #: 从哪里转过来的（接单页「导出订单」发现没价时带 return_to="orders_export"）
+        #: 从哪里转过来的（接单页「导出订单」/「导出合同」发现没价时带 return_to="orders_export"）
         self._return_to = ""
+        #: 当初点的是哪一个键（"order" / "contract"）——报完价要回到**同一个**，
+        #: 2026-09-14 起这是两种不同的单据，回错一个等于白跑一趟
+        self._return_doc = "order"
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -160,37 +163,48 @@ class PricingActivity(PageActivity):
             except (TypeError, ValueError):
                 pass
         self._return_to = str(params.get("return_to") or "").strip()
+        doc = str(params.get("doc") or "").strip()
+        if doc:
+            self._return_doc = "contract" if doc == "contract" else "order"
         if order_id or self._return_to:
             self.refresh()
         if focus and focus in self._sections:
             self.show_section(focus)
             said = f"已打开报价页的「{dict(_SECTIONS)[focus]}」。"
             if self._return_to == "orders_export":
-                said += "这一单是从「导出订单」转过来的：报完价点提示条上的「报价完成，回去出订单」。"
+                what = self._return_what()
+                said += (f"这一单是从「导出{what}」转过来的："
+                         f"报完价点提示条上的「报价完成，回去出{what}」。")
             return said
         self.refresh()
         return self._hint.text() or "已打开报价页。"
 
     # ------------------------------------------------------------ 从导出订单转来（2026-09-05 第 2 条）
 
+    def _return_what(self) -> str:
+        """回去要出的是「订单」还是「合同」（2026-09-14 起是两种单据，说法不能含糊）。"""
+        return "合同" if self._return_doc == "contract" else "订单"
+
     def _show_return_hint(self, extra: str = "") -> None:
         if self._return_to != "orders_export":
             return
-        text = "这一单是从接单页「导出订单」转过来的，报完价点右边回去接着出订单。"
+        what = self._return_what()
+        text = f"这一单是从接单页「导出{what}」转过来的，报完价点右边回去接着出{what}。"
         if extra:
             text = extra + " " + text
-        self._bar.show_hint(text, alt_action="报价完成，回去出订单", alt_signal="finish_return",
+        self._bar.show_hint(text, alt_action=f"报价完成，回去出{what}", alt_signal="finish_return",
                             kind="warn" if extra else "info")
 
     def finish_and_return(self) -> str:
-        """报价齐了就（没存的先存一版）跳回接单页接着出订单；没齐如实说。返回中文结果。"""
+        """报价齐了就（没存的先存一版）跳回接单页接着出单；没齐如实说。返回中文结果。"""
+        what = self._return_what()
         if self._order_id is None or self._quote is None:
-            said = "还没有可用的报价，回不去出订单。"
+            said = f"还没有可用的报价，回不去出{what}。"
             self._hint.setText(said)
             return said
         bad = len(self._quote.needs_input_lines)
         if bad:
-            said = f"还有 {bad} 行算不出价（选中那几行看缺什么），补齐后再回去出订单。"
+            said = f"还有 {bad} 行算不出价（选中那几行看缺什么），补齐后再回去出{what}。"
             self._hint.setText(said)
             return said
         if not self._quote_saved:
@@ -210,11 +224,13 @@ class PricingActivity(PageActivity):
         finally:
             conn.close()
         no = str(row["contract_no"] if row else "")
+        doc = self._return_doc
         self._return_to = ""
+        self._return_doc = "order"
         self._bar.clear()
-        said = f"报价已就绪，回接单页出合同号「{no}」的订单。"
+        said = f"报价已就绪，回接单页出合同号「{no}」的{what}。"
         self._hint.setText(said)
-        self.go("orders", {"order_no": no, "focus": "export"})
+        self.go("orders", {"order_no": no, "focus": "export", "doc": doc})
         return said
 
     # ------------------------------------------------------------ 权限门控

@@ -28,6 +28,8 @@ _BG = QColor("#000000")
 _DIM_OPACITY = 0.12
 #: 一层里文字太多时只画前这么多条（幕墙图上千条标注，全画拖慢缩放；名单仍在表里）
 _MAX_TEXTS_PER_LAYER = 800
+#: 定位记号的线框色。取工控绿黑主题里的强调绿，不引入新色系（铁律 8）
+_MARK_RGB = (83, 231, 166)
 
 
 class DxfView(QGraphicsView):
@@ -44,12 +46,17 @@ class DxfView(QGraphicsView):
         self._groups: dict[str, QGraphicsItemGroup] = {}
         self._off_layers: set[str] = set()
         self._highlight: set[str] | None = None
+        #: 定位记号（center_on_text 画的那个方框）。**必须在这里初始化**：
+        #: `clear()` 里那一行只在装载新图时跑，没装图就调 center_on_text 会 AttributeError
+        #: ——而 Qt 槽里抛异常的表现正好是「点了没反应」（CLAUDE.md Win7 那条）
+        self._marker = None
         self._image_item: QGraphicsPixmapItem | None = None
         self._geometry = None
 
     # ------------------------------------------------------------ 装载
 
     def clear(self) -> None:
+        self._marker = None
         self._scene.clear()
         self._groups = {}
         self._off_layers = set()
@@ -154,6 +161,49 @@ class DxfView(QGraphicsView):
         if rect.isEmpty():
             return
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def center_on_text(self, needle: str, *, zoom: float = 6.0) -> tuple[bool, str]:
+        """把图挪到某段文字（图号）那里并圈一下。返回 (找到没有, 中文人话)。
+
+        2026-09-14 为「点一条核对发现要能在图上找到那一处」加的。在此之前这个控件
+        只能按**图层**点亮（`highlight`），图号具体画在哪儿一点办法都没有。
+
+        两个必须如实说的边界：
+        - **每层只画前 `_MAX_TEXTS_PER_LAYER` 条文字**（大图会卡死），落在这之外的
+          图号**图上根本没画**，挪过去也是空的——这时要说「这一号在图上没画出来」，
+          不能假装定位了（铁律 3）。
+        - 画的时候 y 取的是负值（CAD 向上为正，见 `load_geometry`），所以这里比对
+          与居中用的都是场景坐标，**不是 DXF 原坐标**。
+        """
+        needle = str(needle or "").strip()
+        if not needle:
+            return False, ""
+        hit = None
+        for item in self._scene.items():
+            if isinstance(item, QGraphicsSimpleTextItem) and needle in item.text():
+                hit = item
+                break
+        if hit is None:
+            return False, (f"图上没找到「{needle}」。"
+                           "可能它不在这张图里，也可能这一层文字太多、超出了显示上限没画出来。")
+        self.resetTransform()
+        self.scale(zoom, zoom)
+        self.centerOn(hit)
+        self._mark(hit)
+        return True, f"已把图挪到「{needle}」。"
+
+    def _mark(self, item) -> None:
+        """在目标外面套一个方框当记号。**纯线框、不加任何图形小图标**（铁律 5）。"""
+        if self._marker is not None:
+            self._scene.removeItem(self._marker)
+            self._marker = None
+        rect = item.sceneBoundingRect()
+        pad = max(rect.width(), rect.height()) * 0.35 or 1.0
+        pen = QPen(QColor(*_MARK_RGB))
+        pen.setCosmetic(True)
+        pen.setWidth(2)
+        self._marker = self._scene.addRect(rect.adjusted(-pad, -pad, pad, pad), pen)
+        self._marker.setZValue(100)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         delta = event.angleDelta().y()

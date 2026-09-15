@@ -390,7 +390,11 @@ def _add_lines(db_path: str, order_id: int, *, priced: bool) -> None:
 
 
 def test_export_order_detours_to_pricing_when_unpriced(monkeypatch, tmp_path):
-    """原信息里不含报价 → 转报价页；有价 → 开合同表单（2026-09-05 第 2、3 条）。"""
+    """原信息里不含报价 → 转报价页；有价 → 开对应的表单（2026-09-05 第 2、3 条）。
+
+    2026-09-14 用户「导出订单和导出合同是两回事，应该有两个键」：两个按钮走同一条前置
+    （`_export_doc`），只是最后开哪张表单不同，转报价页时也要带着「当初点的是哪一个」。
+    """
     page, db_path = _page(monkeypatch, tmp_path)
     page.select_customer("山东冠鲁玻璃")
     page.create_order_no(project_name="歇甲庄二期")
@@ -402,17 +406,26 @@ def test_export_order_detours_to_pricing_when_unpriced(monkeypatch, tmp_path):
 
     said = page.export_order()
     assert "还没有价格" in said and "报价页" in said
-    assert jumps == [("pricing", {"order_id": oid, "focus": "quote", "return_to": "orders_export"})]
+    # 2026-09-14 起订单与合同是两个键：转报价页时把当初点的是哪一个带过去（doc），
+    # 报完价才回得到**同一种**单据上
+    assert jumps == [("pricing", {"order_id": oid, "focus": "quote",
+                                  "return_to": "orders_export", "doc": "order"})]
 
-    # 报价页跳回来（focus=export）：有价了就开合同表单
+    # 报价页跳回来（focus=export + doc）：有价了就开对应的表单
     from bll.store import db as db_mod
 
     conn = db_mod.connect(db_path)
     conn.execute("UPDATE material_lines SET unit_price = 100, amount = 200")
     conn.commit()
     conn.close()
-    said = page.apply_params({"order_no": no, "focus": "export"})
+    said = page.apply_params({"order_no": no, "focus": "export", "doc": "order"})
+    assert "已打开订单表单" in said
+    assert jumps[-1] == ("form", {"form": "order", "order_id": oid})
+
+    said = page.export_contract()
     assert "已打开合同表单" in said
+    assert jumps[-1] == ("form", {"form": "contract", "order_id": oid})
+    said = page.apply_params({"order_no": no, "focus": "export", "doc": "contract"})
     assert jumps[-1] == ("form", {"form": "contract", "order_id": oid})
 
 
@@ -633,8 +646,10 @@ def test_export_order_uses_contract_price_tiers_when_there_is_no_material_list(m
     jumps: list[tuple] = []
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
     said = page.export_order()
-    assert "产品表将取自合同里的价档（1 行）" in said and "逐片尺寸以料单为准" in said
-    assert jumps and jumps[-1][0] == "form" and jumps[-1][1]["form"] == "contract", "该直接进合同表单"
+    assert "表体将取自合同里的价档（1 行）" in said and "逐片尺寸以料单为准" in said
+    assert jumps and jumps[-1][0] == "form" and jumps[-1][1]["form"] == "order", "该直接进订单表单"
+    said = page.export_contract()
+    assert jumps[-1][1]["form"] == "contract", "「导出合同」该进合同表单"
 
 
 def test_preview_pulls_a_cloud_backed_file_when_the_local_copy_is_gone(monkeypatch, tmp_path):

@@ -740,8 +740,8 @@ def _sync_crm(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
 
 
 def _order_export_readiness(conn: sqlite3.Connection, args: dict) -> str:
-    """「导出订单」前的体检（只读）：明细有没有、价格齐不齐、甲方资料缺什么。
-    文书本身由界面出（接单页「导出订单」→ 报价页 / 合同表单），AI 只能带路：open_page / open_form。"""
+    """「导出订单」/「导出合同」前的体检（只读）：明细有没有、价格齐不齐、甲方资料缺什么。
+    单据本身由界面出（接单页那两个按钮 → 报价页 / 表单），AI 只能带路：open_page / open_form。"""
     from bll.exports_order import collect_order_sheet, price_status
     from bll.store.customers import get_customer
     from bll.store.order_ops import find_order_by_any_no
@@ -775,7 +775,11 @@ def _order_export_readiness(conn: sqlite3.Connection, args: dict) -> str:
         lines.append("客户资料缺：" + "、".join(blank) + "。" if blank else "客户资料齐全，甲方落款能自动带出。")
     if missing:
         lines.append("其他缺项：" + "；".join(missing))
-    lines.append("准备好了就用 open_form 打开合同表单（form=contract），用户填完点生成即出文书。")
+    lines.append("准备好了就用 open_form 打开表单，用户填完点生成即出单据。"
+                 "**订单和合同是两种单据**：form=order 出《锦绣前程玻璃有限责任公司订单》"
+                 "（Excel 逐片明细，没有合同条款）；form=contract 出合同，表单顶上的"
+                 "「合同版式」决定出加工承揽合同（Excel 逐片明细）还是大合同（Word 按配置汇总），"
+                 "缺省两份都出。")
     return "\n".join(lines)
 
 

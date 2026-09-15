@@ -92,9 +92,34 @@ def test_entries_without_a_file_say_why(conn) -> None:
 
 
 def test_row_without_primary_key_is_reported(conn) -> None:
-    """行缓存里没带主键就明说，不静默当成「这条没有文件」。"""
+    """行缓存里既没带主键、也没带实路径，就明说，不静默当成「这条没有文件」。
+
+    2026-09-14 改了措辞：原先这句是「这一行没有带出主键，没法回查数据库」，
+    把内部术语直接甩给用户（铁律 6），而且对**按框核对的发现**根本是句错话
+    ——那些行没有主键，但带着 `source_file` 实路径，本来就不用查库。
+    现在断言的是「说清了这一条没有文件可开」这个意图，不再钉死某个词。
+    """
     ref = links.resolve_file(conn, "task_sheet", {})
-    assert not ref.ok and "主键" in ref.why_not
+    assert not ref.ok
+    assert ref.why_not and "文件" in ref.why_not, f"原因没说清：{ref.why_not}"
+    assert "主键" not in ref.why_not and "数据库" not in ref.why_not, \
+        f"内部术语不该出现在给用户看的话里：{ref.why_not}"
+
+
+def test_row_without_id_but_with_a_real_path_can_still_be_opened(conn, tmp_path) -> None:
+    """按框核对的发现没有库主键，但带着实路径——必须能打开（2026-09-14）。
+
+    在此之前这种行的「打开所属文件」恒置灰，而路径就在行里，根本不用查库。
+    """
+    f = tmp_path / "料单.xls"
+    f.write_bytes(b"\xd0\xcf\x11\xe0")
+    ref = links.resolve_file(conn, "check_finding", {"source_file": str(f)})
+    assert ref.ok, ref.why_not
+    assert ref.file_id is None and ref.src_path == str(f)
+
+    # 路径指向的文件已经不在了 → 仍然不 ok，但要说人话
+    gone = links.resolve_file(conn, "check_finding", {"source_file": str(tmp_path / "没了.xls")})
+    assert not gone.ok and "文件" in gone.why_not
 
 
 def test_task_sheet_resolves_to_its_file(conn) -> None:

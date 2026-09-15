@@ -112,13 +112,23 @@ class FormFlowMixin:
             lines.append(f"{label}：{v or '未提供'}")
         if spec.key == "contract" and spec.order_id is not None:
             lines.append("产品表、合计与大写：按这一单的料单明细与最新报价自动填入。")
+            which = self._FORMATS.get(str(values.get("doc_format") or "").strip(),
+                                      ("xlsx", "docx"))
+            from bll.exports_contract_xls import wants_detail
+
+            names = {"xlsx": "加工承揽合同（Excel）" + ("+明细" if wants_detail(values) else ""),
+                     "docx": "大合同（Word）"}
+            lines.append("会生成：" + "、".join(names[k] for k in which))
+        elif spec.key == "order" and spec.order_id is not None:
+            lines.append("明细、合计、合计金额与应付余额：按这一单的料单明细与最新报价自动填入。")
+            lines.append("会生成：订单（Excel）。合同是另一种单据，在接单页点「导出合同」。")
         # 「建议填」的缺项在这里说一次（2026-09-08 用户：硬约束只有产品参数，
         # 所以表单不拦，但人按下确认之前得知道文书上哪几格是空的）
         advice = spec.advice_text()
         if advice:
             lines.append(advice)
         card = ConfirmCard(f"生成{spec.title}",
-                           "确认之后会生成 Word 文件，请核对以下内容：",
+                           "确认之后会生成文件，请核对以下内容：",
                            chr(10).join(lines))
         card.decided.connect(lambda ok, s=spec, v=values: self._do_generate(s, v, ok))
         self._add(card)
@@ -132,14 +142,20 @@ class FormFlowMixin:
             return
         try:
             if spec.key == "contract" and spec.order_id is not None:
-                # 合同版订单文书：按单号取明细与报价，模板是客户的原版合同（2026-09-05 第 3 条）
-                path, note = self._render_contract(spec, values)
+                # 合同：按单号取明细与报价，模板是客户 / 厂里的原版合同（2026-09-05 第 3 条）；
+                # 2026-09-14 起有两种版式，见 _render_contract
+                paths, note = self._render_contract(spec, values)
+            elif spec.key == "order" and spec.order_id is not None:
+                # 订单：厂里那张《锦绣前程玻璃有限责任公司订单》（2026-09-14 用户
+                # 「导出订单和导出合同是两回事」）。与合同**不是一种单据**，别合并。
+                paths, note = self._render_order(spec, values)
             else:
                 from bll.exports_docx import render_form_docx
 
                 labels = {f.key: f.label for f in spec.all_fields()}
                 path, note = render_form_docx(
                     values, title=spec.title, template_name=spec.template, labels=labels)
+                paths = [path]
         except (RuntimeError, ValueError, PermissionError) as exc:
             if card is not None:
                 card.set_result(str(exc))
@@ -148,24 +164,74 @@ class FormFlowMixin:
             if card is not None:
                 card.set_result(f"文件写不出去：{exc}")
             return
+        listed = chr(10).join(str(p) for p in paths)
         if card is not None:
-            card.set_result(f"已生成：{path}{chr(10)}{note}")
+            card.set_result(f"已生成：{chr(10)}{listed}{chr(10)}{note}")
         from ui.widgets.chat_bubbles import NoticeLine
 
-        self._add(NoticeLine(f"已生成{spec.title}：{path}"))
+        for path in paths:
+            self._add(NoticeLine(f"已生成{spec.title}：{path}"))
         self.notify_stage_changed()
         self._scroll_to_bottom()
 
-    def _render_contract(self, spec, values: dict):
-        """合同版订单文书。返回 (路径, 说明)；缺项并进说明里（文书里空着，不编）。"""
-        from bll.exports_contract import render_contract_docx
+    #: 表单「订单版式」的选项 → 出哪几种版式（2026-09-14 用户「必须按照那两个格式来」）。
+    #: 认不得的写法（选项改过、老草稿载回来）一律**两份都出**——少出一份比多出一份糟：
+    #: 人拿不到那份就得回来重出，而多出来的那份不用就是了。
+    _FORMATS = {"加工承揽合同（Excel，逐片明细）": ("xlsx",),
+                "大合同（Word，按配置汇总）": ("docx",),
+                "两份都出": ("xlsx", "docx")}
+
+    def _render_order(self, spec, values: dict):
+        """订单（Excel）。返回 (路径列表, 说明)；缺项并进说明里（单据里空着，不编）。"""
+        from bll.exports_order_xls import render_order_xlsx
         from bll.store import db
 
         conn = db.connect()
         try:
-            path, missing, note = render_contract_docx(conn, int(spec.order_id), values)
+            path, missing, note = render_order_xlsx(conn, int(spec.order_id), values)
         finally:
             conn.close()
         if missing:
-            note += "　要注意（文书里空着，补齐后再发给客户）：" + "；".join(missing)
-        return path, note
+            note += "　要注意（单据里空着，补齐后再发出去）：" + "；".join(missing)
+        return [path], note
+
+    def _render_contract(self, spec, values: dict):
+        """合同版订单文书。返回 (路径列表, 说明)；缺项并进说明里（文书里空着，不编）。
+
+        两种版式（2026-09-14 用户「docs 里有大合同模板和合同模板02.28，必须按照那两个格式来」）：
+        - `xlsx` = 厂里的《加工承揽合同》，逐片明细，客户签字盖章回传的就是这一份；
+        - `docx` = 客户那份《工程玻璃定作加工合同》（大合同），按配置汇总、带完整条款。
+        取数是同一份（`exports_order.collect_order_sheet`），两份的数字不会对不上。
+
+        **一份出不来不该把另一份也拖掉**：逐份收结果，都失败才把错误抛给调用方。
+        """
+        from bll.store import db
+
+        which = self._FORMATS.get(str(values.get("doc_format") or "").strip(),
+                                  ("xlsx", "docx"))
+        paths: list = []
+        notes: list[str] = []
+        failed: list[str] = []
+        conn = db.connect()
+        try:
+            for kind in which:
+                if kind == "xlsx":
+                    from bll.exports_contract_xls import render_contract_xlsx as render
+                    title = "加工承揽合同"
+                else:
+                    from bll.exports_contract import render_contract_docx as render
+                    title = "大合同"
+                try:
+                    path, missing, note = render(conn, int(spec.order_id), values)
+                except (RuntimeError, ValueError, OSError) as exc:
+                    failed.append(f"{title}没出成：{exc}")
+                    continue
+                paths.append(path)
+                if missing:
+                    note += "　要注意（文书里空着，补齐后再发给客户）：" + "；".join(missing)
+                notes.append(f"【{title}】{note}")
+        finally:
+            conn.close()
+        if not paths:
+            raise ValueError("；".join(failed) or "订单文书没有生成。")
+        return paths, chr(10).join(notes + failed)

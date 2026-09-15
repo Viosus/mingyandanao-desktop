@@ -41,6 +41,10 @@ class FormField:
     advise: bool = False
     #: kind=choice 时的候选项
     options: list[str] = field(default_factory=list)
+    #: 预填不出来时的缺省值（config/forms.yaml 的 `default`）。**只用于「选哪种版式」
+    #: 这类纯操作选项**，不许拿来给业务数据兜底——那就成了编数（铁律 3）。
+    #: 有 source 且库里取到了值时，库里的值优先。
+    default: str = ""
     #: 预填出来的值（None = 填不出来，界面显示「未提供」）
     value: str = ""
     #: 这个值是不是预填来的（界面上跟手敲的区分开）
@@ -130,10 +134,15 @@ def load_form_spec(form_key: str, *, conn: sqlite3.Connection | None = None,
                 required=bool(f.get("required")),
                 advise=bool(f.get("advise")),
                 source=str(f.get("source") or ""),
+                default=str(f.get("default") or ""),
                 options=[str(o) for o in (f.get("options") or []) if str(o).strip()])
             if fld.kind not in FIELD_KINDS:
                 fld.kind = "text"
             _apply_source(fld, context)
+            if not fld.value and fld.default:
+                # 缺省值不算「预填来的」：界面上它跟手敲的一样是可改的普通值，
+                # 也不该显示「未提供」的追问（它本来就有值）。
+                fld.value = fld.default
             group.fields.append(fld)
         spec.groups.append(group)
     return spec

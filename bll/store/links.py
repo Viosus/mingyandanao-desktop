@@ -68,7 +68,13 @@ class FileRef:
 
     @property
     def ok(self) -> bool:
-        return self.file_id is not None and not self.why_not
+        """有东西可打开就算 ok。
+
+        2026-09-14 放宽：原先只认 `file_id`，于是**按框核对出来的发现全部打不开**
+        ——它们不落库、没有主键，但 `source_file` 就是磁盘上的实路径。
+        消费方拿到 `file_id is None` 的 ref 时要走 `src_path`（见 `table_menu._open`）。
+        """
+        return (self.file_id is not None or bool(self.src_path)) and not self.why_not
 
 
 def _file_row(conn: sqlite3.Connection, file_id) -> FileRef | None:
@@ -94,7 +100,17 @@ def resolve_file(conn: sqlite3.Connection, kind: str, row: dict) -> FileRef:
     if finder is None:
         return FileRef(kind=kind, why_not=f"还不支持从「{kind}」找所属文件")
     if row_id is None:
-        return FileRef(kind=kind, why_not="这一行没有带出主键，没法回查数据库")
+        # 按框核对的发现没有库主键（它们压根不落库），但行里带着 `source_file`
+        # ——那就是磁盘上的实路径，根本不用查库。2026-09-14 之前这里一律拒绝，
+        # 于是「打开所属文件」对按框发现恒置灰，理由还是「没有带出主键，没法回查数据库」
+        # ——内部术语直接甩给用户（铁律 6），而且那句话本身是多余的。
+        from pathlib import Path
+
+        for key in ("source_ref", "source_file", "src_path"):
+            raw = str(row.get(key) or "").strip()
+            if raw and Path(raw).is_file():
+                return FileRef(kind=kind, src_path=raw)
+        return FileRef(kind=kind, why_not="这一条没有记下它来自哪份文件。")
 
     try:
         ref = finder(conn, int(row_id), row)

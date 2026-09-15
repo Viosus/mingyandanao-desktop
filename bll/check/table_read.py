@@ -1,0 +1,275 @@
+"""把**任意**一张表读成「表头 + 带行号的数据行」——不认识业务，只认表（2026-09-14）。
+
+用户原话：「我想做的核对功能并不是和玻璃行业强绑定的，需要能核对任意两份文件」。
+
+和 `bll/parsers/` 那几个读取器的分工
+------------------------------------
+`bll/parsers/` 里的读取器**认业务**：知道哪列是玻璃编号、哪列是高度、「产品名称：」
+是分组行。认得出就该走它们——那条路能查面积公式、工序备注这些真在拦错的东西。
+本模块是**认不出时的退路**：不问这是什么单据，只问「表头在哪一行、有哪些列、
+每一行是什么」。两条路并存（`from_files` 先试业务读取器，读不出才落到这里）。
+
+**白捡的一个好处：行号是准的。** 玻璃那条路的行号要靠 `locate.find_row_in_xls`
+拿编号回头重扫（`material_lines` 没有行号列、共库又不让加列），而这里是直接读表，
+物理行号当场就在手里，`GenericRow.row_no` 原样带着——定位反而比业务那条路更实。
+
+口径
+----
+- **表头靠猜，但猜不准就说**：取「非空文本格子最多、且下面确实有数据行」的那一行。
+  猜错了不该是个死结——`GenericTable.header_row` 与 `note` 都端出来，界面上可以换。
+- **一个格子都不改**：数字、日期、前后空格原样留成字符串，归一与容差是比对那一步的事
+  （`bll/check/semantics.py` / `generic_diff.py`）。这里只负责「把表摆平」。
+- **空行不算数据行，但行号照原样记**（跳过不等于重新编号）。
+- 读不出来就返回空表 + 中文原因，**不抛**（铁律 6）；调用方照样把这份文件列出来。
+- 纯 bll 零 Qt。
+"""
+
+from __future__ import annotations
+
+import csv
+from dataclasses import dataclass, field
+from pathlib import Path
+
+#: 认得出的表格后缀
+TABLE_SUFFIXES = (".xlsx", ".xlsm", ".xls", ".csv")
+
+#: 找表头时最多往下看几行（真实单据的抬头最多三五行）
+_HEADER_SCAN_ROWS = 12
+#: 一行至少有这么多个非空格子才可能是表头
+_MIN_HEADER_CELLS = 2
+#: 单张表最多读多少行 / 多少列。**超了如实说**，不静默截断（铁律 3）
+MAX_ROWS = 20000
+MAX_COLS = 200
+
+
+@dataclass
+class GenericRow:
+    """一行数据。`row_no` 是**原件里的物理行号（1 起）**，定位就靠它。"""
+
+    row_no: int
+    cells: dict[str, str] = field(default_factory=dict)
+
+    def get(self, header: str) -> str:
+        return self.cells.get(header, "")
+
+
+@dataclass
+class GenericTable:
+    """一张摆平了的表。读不出来时 `headers` 与 `rows` 为空，`note` 说为什么。"""
+
+    source: str = ""            # 文件路径
+    sheet_name: str = ""        # 工作表名（csv 为空）
+    header_row: int = 0         # 表头在第几行（1 起；0 = 没认出来）
+    headers: list[str] = field(default_factory=list)
+    rows: list[GenericRow] = field(default_factory=list)
+    note: str = ""              # 中文人话：哪里没读全、为什么没读出来
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.headers and self.rows)
+
+    def column(self, header: str) -> list[str]:
+        return [r.get(header) for r in self.rows]
+
+    def describe(self) -> str:
+        where = f"「{self.sheet_name}」" if self.sheet_name else ""
+        return (f"{Path(self.source).name}{where}：表头在第 {self.header_row} 行，"
+                f"{len(self.headers)} 列 {len(self.rows)} 行。{self.note}").strip()
+
+
+def _text(value) -> str:
+    """格子转字符串。**不动内容**——整数别变成 `1.0`，日期保持原样。"""
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _looks_numeric(text: str) -> bool:
+    try:
+        float(str(text).replace(",", ""))
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _pick_header(grid: list[list[str]]) -> tuple[int, str]:
+    """猜表头在第几行（返回 0 起的下标）。猜不出返回 (-1, 中文原因)。
+
+    判据刻意简单、可解释：**非空格子最多的那一行，且它下面还有数据行**；
+    一行里数字越多越不像表头（真实单据前几行是抬头，非空格子少）。
+    猜错了不是死结——调用方把 `header_row` 端到界面上让人改。
+    """
+    best, best_score = -1, 0
+    limit = min(len(grid), _HEADER_SCAN_ROWS)
+    # 「至少两个非空格子」是为了挡掉抬头行（「XX公司订单」独占一行）。
+    # 但**单列表本来就只有一列**，一刀切会把它整张判成读不出——所以先看看
+    # 这张表最宽的一行有几格，通篇只有一格时把门槛放到 1。
+    widest = max((sum(1 for c in grid[i] if c) for i in range(limit)), default=0)
+    need = min(_MIN_HEADER_CELLS, widest) or 1
+    for i in range(limit):
+        filled = [c for c in grid[i] if c]
+        if len(filled) < need:
+            continue
+        if not any(any(c for c in later) for later in grid[i + 1:i + 4]):
+            continue                            # 下面没数据，这不是表头
+        numeric = sum(1 for c in filled if _looks_numeric(c))
+        score = len(filled) - numeric * 2
+        if score > best_score:
+            best, best_score = i, score
+    if best < 0:
+        return -1, "这份表里没找到像表头的一行（每行非空格子都太少，或者下面没有数据）。"
+    return best, ""
+
+
+def _dedupe_headers(names: list[str]) -> list[str]:
+    """重名列加后缀；**空列名补成「第N列」**——不能让两个空列名撞在一起。"""
+    out: list[str] = []
+    seen: dict[str, int] = {}
+    for i, raw in enumerate(names, 1):
+        name = raw.strip() or f"第{i}列"
+        if name in seen:
+            seen[name] += 1
+            name = f"{name}({seen[name]})"
+        else:
+            seen[name] = 1
+        out.append(name)
+    return out
+
+
+def _is_second_header(head: list[str], row: list[str], nxt: list[str]) -> bool:
+    """`row` 是不是接着 `head` 的**第二行表头**。
+
+    真实单据的表头常常占两行：上一行写合并了的「规    格」，这一行才写
+    「宽度（mm）/ 高度（mm）」；料单也是「规格尺寸（mm）」下面接「宽度 W / 高度 H」
+    （同 `bll/parsers/piece_table.py` 文件头记的那个版式）。不认这一行的话，
+    第一条「数据」读出来全是表头文字，键列还会对错。
+
+    判据三条，缺一不可：
+    1. 这一行**一个数字都没有**（有数字就是数据行）；
+    2. 非空格子**比第一行少**——第二行表头只补合并格底下那几列，不会更宽；
+    3. 至少有一格**填在第一行空着的位置上**——那正是「合并表头下面细分」的形状。
+
+    第 2、3 条是 2026-09-14 补的：原先只有第 1 条，于是一张纯文字的单列表
+    （编号 / A0 / A1…）的第一条数据被当成了第二行表头吞掉，
+    表头变成「编号 A0」，两张表就再也对不上列了（测试一跑就红）。
+    **宁可漏认（当成一条怪数据，看得见）也不误认（把真数据吞掉）。**
+    """
+    filled = [i for i, c in enumerate(row) if c]
+    if not filled or any(_looks_numeric(row[i]) for i in filled):
+        return False
+    head_filled = {i for i, c in enumerate(head) if c}
+    if len(filled) >= len(head_filled):
+        return False
+    if not any(i not in head_filled for i in filled):
+        return False
+    return any(c for c in nxt)
+
+
+def _merge_headers(first: list[str], second: list[str]) -> list[str]:
+    """两行表头并成一行：两边都有就用空格接，只有一边就用那一边。"""
+    width = max(len(first), len(second))
+    out = []
+    for i in range(width):
+        a = first[i].strip() if i < len(first) else ""
+        b = second[i].strip() if i < len(second) else ""
+        out.append(f"{a} {b}".strip() if a and b else (a or b))
+    return out
+
+
+def _from_grid(grid: list[list[str]], *, source: str, sheet_name: str,
+               truncated: str = "") -> GenericTable:
+    head, why = _pick_header(grid)
+    if head < 0:
+        return GenericTable(source=source, sheet_name=sheet_name,
+                            note=(why + truncated).strip())
+    raw_headers = grid[head]
+    if head + 2 < len(grid) and _is_second_header(raw_headers, grid[head + 1], grid[head + 2]):
+        raw_headers = _merge_headers(raw_headers, grid[head + 1])
+        head += 1                               # 数据从第二行表头的下一行起
+    headers = _dedupe_headers(raw_headers)
+    rows: list[GenericRow] = []
+    for i in range(head + 1, len(grid)):
+        line = grid[i]
+        if not any(line):
+            continue                            # 空行跳过，行号不重编
+        cells = {h: (line[c] if c < len(line) else "") for c, h in enumerate(headers)}
+        rows.append(GenericRow(row_no=i + 1, cells=cells))
+    return GenericTable(source=source, sheet_name=sheet_name, header_row=head + 1,
+                        headers=headers, rows=rows, note=truncated)
+
+
+def _truncated_note(n_rows: int, n_cols: int, max_rows: int, max_cols: int) -> str:
+    bits = []
+    if n_rows > max_rows:
+        bits.append(f"这张表有 {n_rows} 行，只读了前 {max_rows} 行")
+    if n_cols > max_cols:
+        bits.append(f"有 {n_cols} 列，只读了前 {max_cols} 列")
+    return ("；".join(bits) + "。") if bits else ""
+
+
+def read_tables(path: str | Path, *, max_rows: int = MAX_ROWS,
+                max_cols: int = MAX_COLS) -> list[GenericTable]:
+    """读一份表格文件里的所有工作表。**不抛**：读不出就回一张带 note 的空表。"""
+    p = Path(path)
+    suffix = p.suffix.lower()
+    try:
+        if suffix == ".csv":
+            return [_read_csv(p, max_rows, max_cols)]
+        if suffix == ".xls":
+            return _read_xls(p, max_rows, max_cols)
+        if suffix in (".xlsx", ".xlsm"):
+            return _read_xlsx(p, max_rows, max_cols)
+    except Exception as exc:        # noqa: BLE001 - 细节进日志，界面给人话（铁律 6）
+        import sys
+
+        print(f"[table_read] 读 {p.name} 失败: {exc!r}", file=sys.stderr, flush=True)
+        return [GenericTable(source=str(p), note="读这份表格时出错了；"
+                                                 "请确认它没被别的程序占用、也没有损坏。")]
+    return [GenericTable(source=str(p), note=f"「{suffix or '没有后缀'}」这种文件不是表格。")]
+
+
+def _read_csv(p: Path, max_rows: int, max_cols: int) -> GenericTable:
+    # utf-8-sig：Excel 存出来的 CSV 带 BOM（铁律 7）
+    grid: list[list[str]] = []
+    for encoding in ("utf-8-sig", "gbk"):
+        try:
+            with open(p, encoding=encoding, newline="") as f:
+                grid = [[_text(c) for c in line[:max_cols]] for line in csv.reader(f)]
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        return GenericTable(source=str(p),
+                            note="这份 CSV 的编码认不出来（试过 UTF-8 与 GBK）。")
+    note = _truncated_note(len(grid), max((len(r) for r in grid), default=0),
+                           max_rows, max_cols)
+    return _from_grid(grid[:max_rows], source=str(p), sheet_name="", truncated=note)
+
+
+def _read_xls(p: Path, max_rows: int, max_cols: int) -> list[GenericTable]:
+    import xlrd
+
+    book = xlrd.open_workbook(str(p))
+    out = []
+    for sheet in book.sheets():
+        grid = [[_text(sheet.cell_value(r, c)) for c in range(min(sheet.ncols, max_cols))]
+                for r in range(min(sheet.nrows, max_rows))]
+        note = _truncated_note(sheet.nrows, sheet.ncols, max_rows, max_cols)
+        out.append(_from_grid(grid, source=str(p), sheet_name=sheet.name, truncated=note))
+    return out or [GenericTable(source=str(p), note="这份表里一张工作表都没有。")]
+
+
+def _read_xlsx(p: Path, max_rows: int, max_cols: int) -> list[GenericTable]:
+    from openpyxl import load_workbook
+
+    book = load_workbook(str(p), read_only=True, data_only=True)
+    out = []
+    for sheet in book.worksheets:
+        grid = [[_text(v) for v in line]
+                for line in sheet.iter_rows(max_row=max_rows, max_col=max_cols,
+                                            values_only=True)]
+        note = _truncated_note(sheet.max_row or 0, sheet.max_column or 0, max_rows, max_cols)
+        out.append(_from_grid(grid, source=str(p), sheet_name=sheet.title, truncated=note))
+    return out or [GenericTable(source=str(p), note="这份表里一张工作表都没有。")]

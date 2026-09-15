@@ -85,6 +85,9 @@ a = Analysis(
         ("config/prompt_chat.md", "config"),
         # 客户的合同原版（带占位符，tools/make_contract_template.py 生成）：「导出订单」按它出文书（2026-09-05）
         ("templates/*.docx", "templates"),
+        # 厂里的加工承揽合同与订单原版（tools/make_xls_templates.py 生成）：
+        # 「导出合同」的 Excel 版式与「导出订单」（2026-09-14）
+        ("templates/*.xlsx", "templates"),
         ("build/build_info.json", "."),
     ],
     # pymysql 是纯 Python，正常会被自动收集；显式列出以防它内部的按需 import 被漏掉（2026-09-05 共库）

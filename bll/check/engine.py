@@ -82,7 +82,8 @@ def summarize(findings: list[CheckFinding],
     return f"核对 {len(checked)} 条规则，全部通过。", True
 
 
-def highlights(findings, *, limit: int = 4) -> list[str]:
+def highlights(findings, *, limit: int = 4, example_chars: int = 40,
+               cfg: dict | None = None) -> list[str]:
     """把发现按规则归组，给出「哪一类、几处、举个例」——一眼能看出问题在哪儿。
 
     2026-09-11 用户：「核对功能没有出总结，很难一眼看出问题在哪里」。原先只有
@@ -90,9 +91,33 @@ def highlights(findings, *, limit: int = 4) -> list[str]:
     才知道错在尺寸、面积还是图号。这里只做**归组与举例**，不重算对错、不改判严重度
     ——数字与措辞全用发现本身带的，一个字不编（铁律 3）。
 
-    错误排在提醒前面，同级按条数多的在前；每组带一个真实例子（`where_text` 指到哪一片）。
+    错误排在提醒前面，同级按条数多的在前；每组带一个真实例子（出处指到哪一片）。
+
+    2026-09-14 用户报「晦涩难懂」后改了三处（实跑取证，每处都真出现过）：
+
+    1. **「没核成」不再占名额**。原先按 rule_id 单维归组，于是 info 级的
+       「玻璃配置与工序对不对得上 1 处（例：任务单未提供，无法核对…）」
+       能挤掉一条真问题。现在只在 `rank_severities`（默认 error/warning）里归组；
+       一条都没有时才退回全部——否则纯 info 的那一次总结区会空着，那也不诚实。
+    2. **例子不再恒取 `fs[0]`**，改取组内**最严重**的那一条（同级取第一条）。
+    3. **出处不再整串贴**。原先 `where` 打头是 60 字符绝对路径，一行 200+ 字；
+       现在只取 `present.split_where` 拆出来的「文件里的哪一处」那半，
+       message 截到 `example_chars` 字。全文在发现表与详情条里，这里只给印象。
+
+    `limit` / `example_chars` 留形参是为了测试好造；生产调用方传 `cfg`，
+    真值取 `config/check_rules.yaml` 的 `presentation.digest`（铁律 4）。
     """
+    from bll.check.present import clip, split_where
+
     order = {"error": 0, "warning": 1, "info": 2}
+    digest = ((cfg or {}).get("presentation") or {}).get("digest") or {}
+    if isinstance(digest.get("max_groups"), int) and digest["max_groups"] > 0:
+        limit = int(digest["max_groups"])
+    if isinstance(digest.get("example_chars"), int):
+        example_chars = int(digest["example_chars"])
+    ranked = digest.get("rank_severities")
+    ranked = tuple(str(x) for x in ranked) if isinstance(ranked, list) and ranked \
+        else ("error", "warning")
 
     def get(f, *names: str) -> str:
         """发现有两种形态：引擎里是 CheckFinding（出处字段叫 `where`），
@@ -103,8 +128,11 @@ def highlights(findings, *, limit: int = 4) -> list[str]:
                 return str(value).strip()
         return ""
 
+    # 只拿「要处理的」归组；一条都没有时退回全部（否则纯 info 那次总结区会空着）
+    pool = [f for f in findings if (get(f, "severity") or "error") in ranked] or list(findings)
+
     groups: dict[str, list] = {}
-    for f in findings:
+    for f in pool:
         groups.setdefault(get(f, "rule_id"), []).append(f)
 
     def sort_key(item):
@@ -117,7 +145,11 @@ def highlights(findings, *, limit: int = 4) -> list[str]:
     out: list[str] = []
     for rid, fs in sorted(groups.items(), key=sort_key)[:limit]:
         head = f"{rule_title(rid)} {len(fs)} 处"
-        bits = [b for b in (get(fs[0], "where", "where_text"), get(fs[0], "message")) if b]
+        # 例子取组内最严重的那一条，不是恰好排在第一的那条
+        pick = min(fs, key=lambda f: order.get(get(f, "severity") or "error", 3))
+        _file, at = split_where(get(pick, "where", "where_text"),
+                                source_file=get(pick, "source_file", "source_ref"))
+        bits = [b for b in (at, clip(get(pick, "message"), example_chars)) if b]
         out.append(f"{head}（例：{'，'.join(bits)}）" if bits else head)
     left = len(groups) - len(out)
     if left > 0:

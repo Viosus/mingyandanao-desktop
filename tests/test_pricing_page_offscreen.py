@@ -158,11 +158,27 @@ def test_return_to_orders_export_flow(db):
     page.refresh()
     assert page._bar._alt_signal == "finish_return"           # noqa: SLF001 - 没算不出的行也保留回去的入口
     said = page.finish_and_return()
-    assert "回接单页" in said and jumps == [("orders", {"order_no": "HT001", "focus": "export"})]
+    # `doc` 带着当初点的是「导出订单」还是「导出合同」——回错一种等于白跑一趟（2026-09-14）
+    assert "回接单页" in said and jumps == [("orders", {"order_no": "HT001", "focus": "export",
+                                                        "doc": "order"})]
     conn = db_mod.connect(db)
     assert conn.execute("SELECT COUNT(*) FROM quotes").fetchone()[0] == 1   # 自动存了一版
     conn.close()
     assert page._bar.isHidden() or page._bar._alt_signal != "finish_return"   # noqa: SLF001
+
+
+def test_return_remembers_whether_it_was_the_order_or_the_contract(db):
+    """从「导出合同」转过来的，提示与跳回都得说「合同」（2026-09-14 起这是两种单据）。"""
+    _seed(db)
+    page = _page()
+    said = page.apply_params({"order_id": 1, "focus": "quote",
+                              "return_to": "orders_export", "doc": "contract"})
+    assert "回去出合同" in said and "回去出订单" not in said
+    jumps: list[tuple] = []
+    page.navigate.connect(lambda p, q: jumps.append((p, q)))
+    said = page.finish_and_return()
+    assert "的合同" in said
+    assert jumps == [("orders", {"order_no": "HT001", "focus": "export", "doc": "contract"})]
 
 
 # ---------------------------------------------------------------- 维护

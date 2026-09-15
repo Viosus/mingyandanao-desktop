@@ -35,6 +35,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import pdfplumber
@@ -84,12 +85,19 @@ def _text_of(line: list[dict]) -> str:
     return " ".join(w["text"] for w in line)
 
 
-def _split_x(words: list[dict], page_width: float) -> float:
-    """右栏起点：「加工要求」或「提货方式」那个词的 x；都没有就按页宽比例。"""
+def _split_x(words: list[dict], page_width: float) -> tuple[float, bool]:
+    """右栏起点。返回 (x, 是不是按词定出来的)。
+
+    「加工要求」「提货方式」这两个词只印在第 1 页，**续页一个都没有**，
+    于是续页只能退回页宽比例——而那个比例会把表体最右边的「金 额」列
+    切进右栏丢掉（造双页夹具时实测踩到：157.1068 与 95835.15 全跑进了
+    requirements_text）。所以调用方要把第 1 页定出来的 x 带到续页去用：
+    同一份合同的版式不会中途改变（2026-09-14）。
+    """
     for w in words:
         if w["text"].startswith(("加工要求", "提货方式")):
-            return float(w["x0"]) - 4
-    return page_width * _RIGHT_FALLBACK
+            return float(w["x0"]) - 4, True
+    return page_width * _RIGHT_FALLBACK, False
 
 
 def is_contract_pdf(path: str | Path) -> bool:
@@ -110,20 +118,43 @@ def is_contract_pdf(path: str | Path) -> bool:
 
 
 def _parse_page(path: str | Path) -> tuple[Contract, list[PieceRow]]:
-    """读一份合同 PDF，返回 (表头与合计已填好的 Contract, 逐片明细)。"""
+    """读一份合同 PDF，返回 (表头与合计已填好的 Contract, 逐片明细)。
+
+    2026-09-14 改成**读完所有页**。在此之前这里写死 `pdf.pages[0]`，多页合同
+    第 2 页起的明细**根本没进过系统**——不是定位不到，是数据从来没读出来过。
+    单页合同的行为逐字不变（下面的状态在只有一页时与原来完全等价）。
+
+    三个跨页状态（一个都不能少，少一个第 2 页就整页丢）：
+    - `in_body`：表头「编号 高度H…」通常只印在第 1 页，续页直接就是明细行。
+      不带这个状态的话，续页 `body_top` 恒为 0，`if not body_top: continue`
+      会把整页明细静默跳过。
+    - `config`：「产品名称：…」的分组能跨页延续，续页的行属于上一页那个配置。
+    - `table_done`：「合计」一出现表体就结束了，后面几页不再当明细读。
+    """
     contract = Contract(source_file=str(path))
+    rows: list[PieceRow] = []
+    state = _BodyState()
     with pdfplumber.open(str(path)) as pdf:
         if not pdf.pages:
             return contract, []
-        page = pdf.pages[0]
-        words = page.extract_words()
-        right_x = _split_x(words, float(page.width))
+        for page_no, page in enumerate(pdf.pages, 1):
+            words = page.extract_words()
+            if not words:
+                continue
+            right_x, by_word = _split_x(words, float(page.width))
+            if by_word:
+                state.right_x = right_x          # 第 1 页定的分栏位置，续页接着用
+            elif state.right_x is not None:
+                right_x = state.right_x
 
-        _read_header_fields(_group_lines(words), contract)
-        rows, notes_top = _read_body(
-            [w for w in words if float(w["x0"]) < right_x], contract)
-        _read_requirements(
-            [w for w in words if float(w["x0"]) >= right_x], notes_top, contract)
+            # 表头字段**只补空的、不覆盖**：续页若重印抬头，不许把第 1 页读对的值冲掉
+            _read_header_fields(_group_lines(words), contract, fill_only=page_no > 1)
+            page_rows, notes_top = _read_body(
+                [w for w in words if float(w["x0"]) < right_x], contract,
+                state=state, page_no=page_no)
+            rows.extend(page_rows)
+            _read_requirements(
+                [w for w in words if float(w["x0"]) >= right_x], notes_top, contract)
     return contract, rows
 
 
@@ -165,8 +196,16 @@ def parse_material_list_pdf(path: str | Path) -> MaterialList:
     return ml
 
 
-def _read_header_fields(lines: list[list[dict]], contract: Contract) -> None:
-    """整行文本里按标签取表头字段与条款（合同号在右侧，但属表头，故按整行读）。"""
+def _read_header_fields(lines: list[list[dict]], contract: Contract, *,
+                        fill_only: bool = False) -> None:
+    """整行文本里按标签取表头字段与条款（合同号在右侧，但属表头，故按整行读）。
+
+    `fill_only=True`（多页合同的第 2 页起）时**只补空着的字段，不覆盖**——
+    续页重印的抬头常常是截断的，覆盖会把第 1 页读对的值冲掉（口径同
+    `stores.backfill_order` 的「只补空格」）。
+    """
+    if fill_only:
+        before = contract.model_dump()
     terms: list[str] = []
     in_terms = False
     for line in lines:
@@ -196,14 +235,30 @@ def _read_header_fields(lines: list[list[dict]], contract: Contract) -> None:
             terms.append(text.replace(" ", ""))
     if terms:
         contract.terms_text = "".join(terms)
+    if fill_only:
+        _restore_nonempty(contract, before)
 
 
-def _read_body(words: list[dict], contract: Contract) -> tuple[list[PieceRow], float]:
-    """读左栏表体。返回 (逐片明细, 表体起始 top)——右栏注释按这个 top 起收。"""
+@dataclass
+class _BodyState:
+    """跨页延续的表体状态（见 `_parse_page` 的说明）。"""
+
+    in_body: bool = False       # 表头见过没有（续页不重印表头）
+    config: str = ""            # 当前「产品名称：…」分组
+    table_done: bool = False    # 「合计」出现过没有
+    right_x: float | None = None  # 左右分栏位置（第 1 页按词定出来的，续页沿用）
+
+
+def _read_body(words: list[dict], contract: Contract, *,
+               state: "_BodyState | None" = None,
+               page_no: int = 1) -> tuple[list[PieceRow], float]:
+    """读左栏表体。返回 (逐片明细, 表体起始 top)——右栏注释按这个 top 起收。
+
+    `state` 让分组与「表体开始了没有」跨页延续；不传就是单页老行为。
+    """
+    state = state or _BodyState()
     rows: list[PieceRow] = []
-    config = ""
     body_top = 0.0
-    table_done = False
 
     for line in _group_lines(words):
         text = _text_of(line)
@@ -211,12 +266,13 @@ def _read_body(words: list[dict], contract: Contract) -> tuple[list[PieceRow], f
 
         if compact.startswith("编号") and "高度" in compact:
             body_top = float(line[0]["top"])
+            state.in_body = True
             continue
         if compact.startswith("产品名称"):
-            config = _after_colon(compact)
+            state.config = _after_colon(compact)
             continue
         if compact.startswith("合计") and not compact.startswith("合计金额"):
-            table_done = True
+            state.table_done = True
             nums = [v for v in (_to_num(w["text"]) for w in line) if v is not None]
             if len(nums) >= 3:
                 contract.total_area_m2 = nums[-2]
@@ -227,16 +283,26 @@ def _read_body(words: list[dict], contract: Contract) -> tuple[list[PieceRow], f
         if "定金" in compact or "订金" in compact:
             _read_payment_line(line, contract)
             continue
-        if table_done or not body_top:
+        # 续页没有表头行，靠 state.in_body 判「已经在表体里了」
+        if state.table_done or not (body_top or state.in_body):
             continue
 
         nums = [_to_num(w["text"]) for w in line]
         if len(nums) == 6 and all(v is not None for v in nums):
             height, width, qty, area, price, amount = nums
             rows.append(PieceRow(
-                product_config=config, height_mm=height, width_mm=width,
-                qty=int(qty), total_area_m2=area, unit_price=price, amount=amount))
+                product_config=state.config, height_mm=height, width_mm=width,
+                qty=int(qty), total_area_m2=area, unit_price=price, amount=amount,
+                page_no=page_no))
     return rows, body_top
+
+
+def _restore_nonempty(contract: Contract, before: dict) -> None:
+    """把 `before` 里非空的标量字段原样放回去（`fill_only` 用）。"""
+    for key, old in before.items():
+        if isinstance(old, (list, dict)) or not old:
+            continue
+        setattr(contract, key, old)
 
 
 def _read_payment_line(line: list[dict], contract: Contract) -> None:

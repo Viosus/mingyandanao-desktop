@@ -245,8 +245,13 @@ class RowMenu(QObject):
         if ref is None:
             self._say("这一条没有关联到任何文件。")
             return
-        # 按 file_id 取件：拼 src/archive 两列的裸 dict 回不了库，云端那份看不见（2026-09-12）
-        path, note = local_path_for(ref.file_id)
+        # 按 file_id 取件：拼 src/archive 两列的裸 dict 回不了库，云端那份看不见（2026-09-12）。
+        # 没有 file_id 的那种（按框核对的发现不落库）走 ref 里那条实路径——
+        # `local_path_for(None)` 查不出东西，别拿它去问库（2026-09-14）。
+        if ref.file_id is None:
+            path, note = ref.src_path, ""
+        else:
+            path, note = local_path_for(ref.file_id)
         if not path:
             self._say(note or "文件已经不在了。")
             return

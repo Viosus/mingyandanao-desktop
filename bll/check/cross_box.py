@@ -33,6 +33,21 @@ from schemas.order import CheckFinding
 RULE_IDS = ("box-piece-diff", "box-config-diff", "box-total-diff",
             "box-drawing-diff", "box-head-diff")
 
+#: 「这一项根本没得比」的结果标签（2026-09-14）。
+#:
+#: 为什么不复用各自的 rule_id：界面查中文名查的是 `RULE_TITLES`，于是
+#: 「两框逐片对不上」这个名字会顶在一条内容是「…逐片比对这一项没得比」的说明上
+#: ——**规则名替结论说了话，而且说反了**；总结区还会把它当成「最集中的几类」列出来。
+#: 规则名是「在查什么」，判词该由级别列承担。
+#:
+#: 为什么**故意不进 `RULE_IDS`**：它不是一条可独立开关的规则，是「某条规则这次没核成」
+#: 的结果标签。进了 `RULE_IDS` 就得在出厂 YAML 里给它配 enabled/severity
+#: （`tests/test_check_boxes.py` 有两处遍历 `RULE_IDS` 的断言），那是名不副实。
+#:
+#: 改 rule_id **对忽略签名零影响**：跨框发现只在按框核对里产生，而按框核对不落库
+#: （`from_files` 有源码扫描测试锁着），这些 id 从来没进过 `check_findings`。
+NOCOMPARE_ID = "box-nothing-to-compare"
+
 _EPS = 1e-9
 
 
@@ -185,7 +200,7 @@ def compare_boxes(boxes, cfg: dict | None = None) -> tuple[list[CheckFinding], l
         if b.has_content():
             continue
         findings.append(_info(
-            "box-piece-diff",
+            NOCOMPARE_ID,
             f"「{b.label}」里的 {len(b.files)} 份文件都没读出可核对的内容"
             "（扫描件、图片、认不出的格式都读不出），这一框没参与比对。",
             where=b.label))
@@ -195,7 +210,7 @@ def compare_boxes(boxes, cfg: dict | None = None) -> tuple[list[CheckFinding], l
     if len(usable) < 2:
         who = f"只有「{usable[0].label}」一个框读出了内容" if usable else "一个框都没读出内容"
         findings.append(_info(
-            "box-piece-diff",
+            NOCOMPARE_ID,
             f"{who}，框与框之间没得比——至少要两个框里都有读得出来的单据。"
             "（单份单据自己能查的规则已经查过了。）",
             where="按框核对"))
@@ -234,12 +249,12 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFind
 
     pair = f"{a.label} × {b.label}"
     if not a.pieces and not b.pieces:
-        return [_info(rule_id, f"{pair}：两边都没有带玻璃编号的明细"
+        return [_info(NOCOMPARE_ID, f"{pair}：两边都没有带玻璃编号的明细"
                                "（合同只有价档、图纸只有图号都属这种），逐片比对这一项没得比。",
                       where=pair)]
     if not a.pieces or not b.pieces:
         empty, full = (a, b) if not a.pieces else (b, a)
-        return [_info(rule_id, f"{pair}：「{empty.label}」里没有带玻璃编号的明细，"
+        return [_info(NOCOMPARE_ID, f"{pair}：「{empty.label}」里没有带玻璃编号的明细，"
                                f"「{full.label}」有 {len(full.pieces)} 个编号，逐片比对这一项没得比。",
                       where=pair)]
 
@@ -417,7 +432,7 @@ def _drawing_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFi
         return []                       # 两边都没有图号 = 这一项没得比，不值得刷一条说明
     if not a.drawing_nos or not b.drawing_nos:
         empty, full = (a, b) if not a.drawing_nos else (b, a)
-        return [_info(rule_id, f"{pair}：「{empty.label}」里一个图号都没有，"
+        return [_info(NOCOMPARE_ID, f"{pair}：「{empty.label}」里一个图号都没有，"
                                f"「{full.label}」有 {len(full.drawing_nos)} 个，图号这一项没得比。",
                       where=pair)]
 

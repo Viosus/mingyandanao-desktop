@@ -19,6 +19,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -170,8 +171,12 @@ class ExcelActivity(PageActivity):
         if path:
             self.open_path(path)
 
-    def open_path(self, path: str, file_id: int | None = None) -> None:
+    def open_path(self, path: str, file_id: int | None = None, *,
+                  sheet: str = "", focus: tuple | None = None) -> None:
         """打开一份表。`file_id` 是它在 files 表里的 id（接单页跳过来时带上）。
+
+        `sheet` / `focus` 是 2026-09-14 为「核对页双击一条发现要停在那一行」加的。
+        `sheet` 在这份文件里不存在时**如实说并打开第一张**，不静默换表。
 
         带了 id，保存之后才回传得了云端——2026-09-12 之前这里是最大的一处断链：
         人在这一页改完保存，改动只落在本机那份上，别的机器和 AI 看到的还是旧内容。
@@ -209,7 +214,17 @@ class ExcelActivity(PageActivity):
         for name in info["sheets"]:
             self._sheet_box.addItem(name)
         self._sheet_box.blockSignals(False)
-        self._load_sheet(info["sheets"][0])
+        want = str(sheet or "").strip()
+        missing = bool(want) and want not in info["sheets"]
+        picked = want if (want and not missing) else info["sheets"][0]
+        if picked != info["sheets"][0]:
+            self._sheet_box.blockSignals(True)
+            self._sheet_box.setCurrentText(picked)
+            self._sheet_box.blockSignals(False)
+        self._load_sheet(picked, focus=focus)
+        if missing:
+            self._hint.setText(
+                f"这份文件里没有叫「{want}」的分表，打开的是「{picked}」。")
         is_xls = Path(self._path).suffix.lower() == ".xls"
         self._convert_btn.setVisible(not self._editable and is_xls)
         if not self._editable:
@@ -251,7 +266,13 @@ class ExcelActivity(PageActivity):
             return
         self._load_sheet(self._sheet_box.currentText())
 
-    def _load_sheet(self, sheet: str) -> None:
+    def _load_sheet(self, sheet: str, *, focus: tuple | None = None) -> None:
+        """摆一张分表。`focus=(行, 列)`（都是 1 起）时选中并滚到那一格。
+
+        2026-09-14 加 `focus`：核对页双击一条发现要能停在出问题的那一行
+        （用户「可以在文档中找到对应的没过核对的地方」）。
+        超出内置表格显示上限的行**不假装跳到了**，如实说并劝用 Excel 打开。
+        """
         from bll.excel.session import read_sheet
 
         data, said = read_sheet(self._path, sheet)
@@ -301,7 +322,29 @@ class ExcelActivity(PageActivity):
         self._sync_save_btn()
         name = Path(self._path).name
         note = data.get("truncated") or ""
-        self._hint.setText(f"已打开 {name} 的「{sheet}」。{note}".strip())
+        said = f"已打开 {name} 的「{sheet}」。{note}".strip()
+        if focus:
+            said = f"{said}　{self._focus_cell(focus, n_rows, n_cols)}".strip()
+        self._hint.setText(said)
+
+    def _focus_cell(self, focus: tuple, n_rows: int, n_cols: int) -> str:
+        """选中并滚到 (行, 列)（1 起）。返回一句中文说明；跳不过去就说为什么。"""
+        row_no = int(focus[0] or 0)
+        col_no = int(focus[1] or 1) if len(focus) > 1 and focus[1] else 1
+        if row_no <= 0:
+            return ""
+        if row_no > n_rows:
+            # 内置表格有显示上限（bll/excel/session.read_sheet 的 max_rows），
+            # 超了就真的没这一行可选——**不许静默把光标放在别处**（铁律 3）
+            return (f"这一处在第 {row_no} 行，而这里只显示了前 {n_rows} 行，跳不过去；"
+                    "请点「用电脑上的 Excel 打开」。")
+        col_no = max(1, min(col_no, n_cols))
+        self._table.setCurrentCell(row_no - 1, col_no - 1)
+        self._table.selectRow(row_no - 1)
+        item = self._table.item(row_no - 1, col_no - 1)
+        if item is not None:
+            self._table.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
+        return f"已停在第 {row_no} 行。"
 
     # ------------------------------------------------------------ 编辑与保存
 
@@ -389,10 +432,24 @@ class ExcelActivity(PageActivity):
     # ------------------------------------------------------------ 生命周期
 
     def apply_params(self, params: dict) -> str:
+        """`path` / `file_id` 之外还认 `sheet` / `row` / `col` / `cell`（2026-09-14）。
+
+        `cell` 走 `bll/excel/session.parse_cell`（"D5" → (5, 4)），别再各写一套地址解析。
+        核对页双击一条发现就是从这里进来的。
+        """
         path = str(params.get("path") or "").strip()
         if path:
             fid = params.get("file_id")
-            self.open_path(path, int(fid) if fid is not None else None)
+            focus = None
+            cell = str(params.get("cell") or "").strip()
+            if cell:
+                from bll.excel.session import parse_cell
+
+                focus = parse_cell(cell)
+            elif params.get("row"):
+                focus = (int(params["row"]), int(params.get("col") or 1))
+            self.open_path(path, int(fid) if fid is not None else None,
+                           sheet=str(params.get("sheet") or ""), focus=focus)
             return self._hint.text() or f"已尝试打开 {path}。"
         if self._path:
             return f"已打开 Excel 编辑页，当前文件:{Path(self._path).name}。"

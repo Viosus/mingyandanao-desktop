@@ -240,3 +240,22 @@ def test_ai_can_open_the_form():
 
     page, _, err = resolve("open_form", {"form": "报销单"})
     assert page == "" and "没有叫" in err and "contract" in err
+
+
+def test_order_format_choice_defaults_to_both(db):
+    """「订单版式」（2026-09-14 用户「必须按照那两个格式来」）：缺省两份都出，可改。
+
+    这一格的缺省值来自 config/forms.yaml 的 `default`——它只用于「出哪种版式」这类
+    纯操作选项，业务数据一律不许用缺省值兜底（那就成了编数，铁律 3）。
+    """
+    from PySide6.QtWidgets import QComboBox
+
+    card = FormCard(_spec(db))
+    box = card._editors["doc_format"]             # noqa: SLF001
+    assert isinstance(box, QComboBox)
+    assert card.values()["doc_format"] == "两份都出"
+    options = [box.itemText(i) for i in range(box.count())]
+    assert "加工承揽合同（Excel，逐片明细）" in options and "大合同（Word，按配置汇总）" in options
+    # 缺省值不是「预填来的」，不该被当成库里带出来的东西，也不该催人补
+    fld = {f.key: f for f in _spec(db).all_fields()}["doc_format"]
+    assert not fld.prefilled and not fld.missing_reason

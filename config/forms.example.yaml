@@ -49,7 +49,45 @@ contract:
     代办运输: 乙方送货
   # 生成 docx 用的模板：先找 <data_root>/templates/ 下的同名文件，再用安装包自带的 templates/
   template: 工程玻璃定作加工合同.docx
+  # 加工承揽合同（Excel 逐片明细）版的模板，查找顺序同上。
+  # 两种版式都由 docs/ 里的原版单据生成，条款一字不动：
+  #   大合同     docs/大合同模版.docx    → tools/make_contract_template.py
+  #   加工承揽   docs/合同模板02.28.xls  → tools/make_contract_xls_template.py
+  xls_template: 加工承揽合同.xlsx
+  # 《合同+明细》那种形式的第二张表（docs/合同+明细.xls 的「明细」页）。
+  # 合同那张写「产品名称 + 具体尺寸见明细 + 汇总」，逐片尺寸挂这一张；两张表出成**一个工作簿**。
+  detail_template: 明细.xlsx
+  # 加工承揽合同最右边那栏「加工要求」里，除了这一单的加工要求原文，还印哪些下单信息、
+  # 按什么顺序（键取自下面「下单信息」那一组，标签也用它们自己的 label，改一处两处都变）。
+  # 真实签回的合同上那一栏写的就是「精磨四边 / 钢化打3C标 / 铁架裸片运至…」这类加工口径，
+  # 正是 docs/下单信息表.docx 问的那些项。
+  # **rebate（是否有返利）故意不在这张表里**：那是商务价格条款不是加工要求，
+  # 印在要发给客户签章的合同上不合适；它仍然进 Word 版后面的「下单信息表」附件页。
+  order_sheet_in_requirements:
+    [shape, edge, cnc, temper, mark, mark_position, pvb, spacer, gas, fly_edge, packaging]
   groups:
+    - name: 出哪种合同
+      fields:
+        - key: doc_format
+          label: 合同版式
+          kind: choice
+          options: ["两份都出", "加工承揽合同（Excel，逐片明细）", "大合同（Word，按配置汇总）"]
+          default: 两份都出
+          hint: 加工承揽合同 = 厂里天天开出去、要客户「签字盖章回传」的那一份，一行一片玻璃；
+                大合同 = 客户那份《工程玻璃定作加工合同》，按产品配置汇总、带完整条款。
+                两份的数字来自同一份取数，不会对不上。
+                注意：**订单**是另一种单据，在接单页点「导出订单」，不在这张表里。
+        - key: detail_sheet
+          label: 明细表
+          kind: choice
+          options: ["附（合同写汇总、明细挂逐片）", "不附（合同里直接逐片列）"]
+          default: 附（合同写汇总、明细挂逐片）
+          hint: 「合同+明细」是厂里比较常见的形式：加工承揽合同那张按产品写汇总
+                （编号列写「具体尺寸见明细」），逐片尺寸挂在同一个工作簿的第二张「明细」上，
+                每个产品末尾还有一行小计。片数少的时候可以选「不附」，合同里直接把每片列出来。
+                只对加工承揽合同（Excel）有效；大合同（Word）本来就是按配置汇总的。
+                这一单只有合同价档、没有料单逐片明细时，没有明细可挂，会自动只出合同一张并说明。
+
     - name: 合同双方与项目
       fields:
         - key: customer
@@ -154,9 +192,14 @@ contract:
           kind: text
           source: customer.tel
           hint: 从客户资料带出（有手机用手机，否则座机）。
+        - key: customer_tax_no
+          label: 甲方税号
+          kind: text
+          source: customer.tax_no
+          hint: 从客户资料带出。加工承揽合同的需方落款有这一行；大合同落款上没有，填了也不影响。
 
-    - name: 下单信息（合同上没有的项，选填；答了的附成「下单信息表」一页）
-      fields:
+    - name: 下单信息（合同上没有的项，选填；答了的印进「加工要求」栏与「下单信息表」附件页）
+      fields: &order_sheet_fields
         - key: rebate
           label: 是否有返利
           kind: choice
@@ -227,3 +270,60 @@ contract:
           label: 其他说明
           kind: multiline
           hint: 下单信息表里没列到的事。
+
+# ---------------------------------------------------------------------------
+# 订单（2026-09-14 用户「导出订单和导出合同是两回事，应该有两个键」）
+#
+# 版式 = docs/订单.xls 的空白原版，抬头「锦绣前程玻璃有限责任公司订单」：
+# 表体一行一片（多一个「序号」列），表尾是「合计金额 / 预付订金 / 应付余额」与
+# 「业务经理 / 客户确认 / 制单人」，**没有合同条款**。渲染在 bll/exports_order_xls.py。
+#
+# 为什么字段比合同少这么多：订单是下给车间与客户确认的订货单，不是要双方盖章的合同，
+# 定金天数、付款方式、签字人、验收人、甲方落款那些**合同才有的项**这里一个都没有。
+# ---------------------------------------------------------------------------
+order:
+  title: 订单
+  # 生成 xlsx 用的模板：先找 <data_root>/templates/ 下的同名文件，再用安装包自带的 templates/
+  template: 订单.xlsx
+  groups:
+    - name: 客户与日期
+      fields:
+        - key: customer
+          label: 客户名称
+          kind: text
+          advise: true
+          source: order.customer
+          hint: 客户公司全称，印在订单抬头下面第一行。
+        - key: order_date
+          label: 订货日期
+          kind: date
+          advise: true
+          source: order.order_date
+          hint: 订单右上「订货日期」。
+        - key: delivery_date
+          label: 交货日期
+          kind: text
+          advise: true
+          source: order.delivery_date
+          hint: 订单右上「交货日期」。可填日期（2026-09-30）也可填约定（「定金到账后 15 个工作日」）。
+
+    - name: 金额与签字
+      fields:
+        - key: deposit_wan
+          label: 预付订金（万元）
+          kind: number
+          source: contract.deposit
+          hint: 填万元；填成元（如 5000）系统会自动按元处理。订单上印的是元。
+                合计金额与应付余额按明细自动算，算不出就空着，不写 0。
+        - key: salesman
+          label: 业务经理
+          kind: text
+          hint: 订单最下面一行的落款。从任务单上的业务员带出，可改。
+        - key: preparer
+          label: 制单人
+          kind: text
+          hint: 订单最下面一行的落款。不填就用 config/company.yaml 的 default_agent，
+                再取不到就用当前登录账号；都没有就空着，**不会留原版模板上那个人名**。
+
+    - name: 下单信息（选填；答了的印进订单右边的「加工要求」栏）
+      fields: *order_sheet_fields

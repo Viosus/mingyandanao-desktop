@@ -1,4 +1,9 @@
-"""格式页的四条导出路：核对完的 ScanTable → Excel / Word / PDF / DXF。
+"""格式页的导出路：核对完的 ScanTable → Excel / Word / PDF / DXF，外加两条「原件 → DXF」。
+
+2026-09-14 新增第三条 DXF 出口 `export_pdf_dxf`：**矢量 PDF 图纸 → DXF**。
+它与前面几条不同——输入不是识别结果也不是照片，而是一份已经画好的矢量图，
+所以它是唯一不经过「识别」的一条：PDF 里存的就是精确坐标，抽出来是等价变换。
+口径与闸门见 `bll/dwg/pdf_vector.py` 文件头。
 
 四条口径：
 
@@ -176,6 +181,54 @@ def export_underlay_dxf(image_path: str | Path, *,
     if path:
         _register(conn, path)
     return path, said
+
+
+def export_pdf_dxf(pdf_path: str | Path, *,
+                   conn: sqlite3.Connection | None = None,
+                   out_path: str | Path | None = None,
+                   page_no: int = 1,
+                   mm_per_pt: float | None = None) -> tuple[str, str]:
+    """矢量 PDF 图纸 → DXF（2026-09-14 用户「把 pdf 图转 CAD 做进我的应用」）。
+
+    与另外三条 DXF 出口同一口径：返回 `(路径, 中文说明)`，失败路径为空串、**不抛**。
+    真正的算法在 `bll/dwg/pdf_vector.py`（读几何）/ `pdf_classify.py`（这是不是图纸）/
+    `pdf_scale.py`（比例）；本函数只管挑目录、登记档案、把说明拼成人话。
+
+    `mm_per_pt=None` 时**不猜比例**：产物里 1 个图形单位 = 1 个 PDF 点，说明里让人自己缩放。
+    图上写着比例注记时会把建议值附在说明里，但**不自动采用**——那要经确认卡回显给人点头
+    （铁律 2），调用方拿到建议后再带着 `mm_per_pt` 调一次即可。
+
+    转不了的情形（扫描件、扫描图上描过线、顶点太多）一律返回空路径 + 说清为什么的中文，
+    界面据此置灰并显示 tooltip（erpf-5f 2026-09-14 提的要求：别只返回空路径）。
+    """
+    from bll.config import load_dwg_config
+    from bll.dwg import pdf_scale, pdf_vector
+    from bll.exports import export_root
+
+    src = Path(str(pdf_path))
+    if not src.is_file():
+        return "", f"找不到文件：{src.name}"
+    out = Path(out_path) if out_path else export_root() / f"PDF转CAD_{src.stem}_{_stamp()}.dxf"
+    version = str((load_dwg_config() or {}).get("dxf_version") or "ACAD2018")
+    path, said, _stats = pdf_vector.pdf_to_dxf(src, out, page_no=page_no,
+                                               mm_per_pt=mm_per_pt, dxf_version=version)
+    if not path:
+        return "", said
+    _register(conn, path)
+    if mm_per_pt is None:
+        hint = pdf_scale.recover_scale(src, page_no=page_no)
+        if hint.found:
+            said += f"　{hint.say}要按这个比例出图，在下拉里选「按图上的比例」再转一次。"
+        elif hint.source == "conflict":
+            said += f"　{hint.say}"
+    return path, said
+
+
+def can_convert_pdf(pdf_path: str | Path, *, page_no: int = 1) -> tuple[bool, str]:
+    """「这份 PDF 转不转得了 CAD、为什么」——给界面置灰与 tooltip 用（只读，不写盘）。"""
+    from bll.dwg import pdf_classify
+
+    return pdf_classify.can_convert(pdf_path, page_no=page_no)
 
 
 def export_sketch_dxf(image_path: str | Path, *,

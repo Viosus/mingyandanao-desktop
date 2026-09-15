@@ -44,8 +44,10 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QComboBox,
     QPushButton,
     QScrollArea,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -59,8 +61,16 @@ from ui.widgets.check_drop_box import CheckDropBox
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
 
-_COLUMNS = ("级别", "规则", "位置", "说明", "期望", "实际")
-_SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "说明"}
+# 2026-09-14 用户报「晦涩难懂」后重排（原先是 级别/规则/位置/说明/期望/实际 六列）：
+# - 「位置」一列拆成两列——原先整列以 60 字符绝对路径打头，而列宽被 mark_table 全局
+#   钉死在 320px、表格又不折行，真正有用的「1-玻璃单/表尾备注」正好被截在看不见处；
+# - 「期望」「实际」撤进下方的详情条——绝大多数规则的 message 里已经把这两样复述了
+#   一遍（见 rules.py:196-200、cross_box.py:258-262），摆在表里只是白占宽度；
+# - 表头用大白话，受众是运营部门下单核对的人，不是写规则的人。
+_COLUMNS = ("要紧程度", "查的是什么", "哪份文件", "哪一处", "怎么回事")
+#: info 改叫「没核成」——它表示这一项**根本没查**（缺任务单、缺图纸、没得比），
+#: 原先叫「说明」，和真问题摆在同一张表里，运营分不出哪些是结论、哪些是没查成。
+_SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "没核成"}
 #: 与接单页「导入资料」同一份（`activity/orders_activity._IMPORT_FILTER`）
 _IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png *.jpg *.jpeg *.bmp)"
                   ";;所有文件 (*.*)")
@@ -110,16 +120,19 @@ class _BoxCheckWorker(QThread):
 
     done = Signal(object, object, str)   # (boxes | None, CheckReport | None, 中文人话)
 
-    def __init__(self, jobs: list[tuple[str, list[str]]], parent=None) -> None:
+    def __init__(self, jobs: list[tuple[str, list[str]]], parent=None, *,
+                 key_column: str = "") -> None:
         super().__init__(parent)
         self._jobs = jobs
+        self._key_column = key_column
 
     def run(self) -> None:  # noqa: D102
         try:
             from bll.check.from_files import read_box, run_box_check
 
             boxes = [read_box(paths, label=label) for label, paths in self._jobs]
-            report = run_box_check(boxes)
+            report = run_box_check(boxes, vocab=self._vocabulary(),
+                                   key_column=self._key_column)
             self.done.emit(boxes, report, "")
         except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
@@ -127,6 +140,35 @@ class _BoxCheckWorker(QThread):
             print(f"[check] 按框核对异常: {e!r}", file=sys.stderr, flush=True)
             self.done.emit(None, None,
                            "读这些文件时出错了，请重试；若反复出现请联系管理员")
+
+    @staticmethod
+    def _vocabulary():
+        """语义词表（同义 + 上下位），从词典页那张 `normalize_dict` 装。
+
+        **在这里装而不是在 `bll/check/from_files.py` 里装**：那个模块有
+        「按框核对一个字节都不写」的源码扫描测试，连 `db.connect` 这个字样都不许出现。
+        装不上就退回纯字面比对——词表读不到不该让整次核对崩掉（铁律 6）。
+        """
+        from bll.check.semantics import Vocabulary
+
+        conn = None
+        try:
+            from bll.store import db
+
+            conn = db.connect()
+            return Vocabulary.from_db(conn)
+        except Exception as exc:    # noqa: BLE001 - 词表是锦上添花，读不到就比字面
+            import sys
+
+            print(f"[check] 语义词表读不到，本次按字面比: {exc!r}",
+                  file=sys.stderr, flush=True)
+            return Vocabulary()
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:   # noqa: BLE001 - 关不掉也不该让核对崩
+                    pass
 
 
 class CheckActivity(PageActivity):
@@ -231,6 +273,50 @@ class CheckActivity(PageActivity):
         self._digest.hide()                 # 没跑过核对就什么都不说
         layout.addWidget(self._digest)
 
+        # 分区（2026-09-14）：实跑里 15 行发现有 9 行是「XX未提供，无法核对」的没核成条目，
+        # 和真问题挤在一张表里，5 条复尺、1 条抬头被埋掉。按钮上直接写真实条数、一点就开
+        # ——**不是「更多…」那种能被忽视的写法**，铁律 3 不许把问题藏没。
+        # 刻意用按钮不用菜单：新增 QMenu 要过 main.py --selftest 的菜单闸门与 Win7 的
+        # QMenu.exec 雷区，这里没有用菜单的理由。
+        self._bucket = "todo"
+        bucket_row = QHBoxLayout()
+        bucket_row.setSpacing(8)
+        self._todo_btn = QPushButton("要处理的")
+        self._todo_btn.setToolTip("核对出来的错误与提醒——真正要你看的东西")
+        self._todo_btn.clicked.connect(lambda: self._set_bucket("todo"))
+        self._blocked_btn = QPushButton("没核成的")
+        self._blocked_btn.setToolTip("这些项根本没查成：缺任务单、缺图纸、两边没得比。"
+                                     "没核成不等于没问题，只是这一次查不了")
+        self._blocked_btn.clicked.connect(lambda: self._set_bucket("cannot_check"))
+        self._all_btn = QPushButton("全部")
+        self._all_btn.setToolTip("两样都列出来")
+        self._all_btn.clicked.connect(lambda: self._set_bucket("all"))
+        for b in (self._todo_btn, self._blocked_btn, self._all_btn):
+            set_btn_role(b, "ghost")
+            bucket_row.addWidget(b)
+        bucket_row.addStretch()
+
+        # 「按哪一列对」（2026-09-14 用户：「是要加一个选择器，但是要提供默认选项」）。
+        # 只对**通用表格比对**有意义——认得出是料单/合同/任务单时，对齐键是玻璃编号，
+        # 由业务规则定死，不该让人改。所以这一组平时整个藏起来（`_key_row`）。
+        # 第一项恒为「自动（猜出来的那一列）」，就是默认选项；其余是两边都有的列。
+        self._key_column = ""               # ""=自动
+        self._key_label = QLabel("按哪一列对：")
+        self._key_label.setProperty("class", "infoText")
+        self._key_box = QComboBox()
+        self._key_box.setToolTip("两张表按这一列的值一一对上再逐列比。"
+                                 "缺省是自动猜的那一列；猜得不对就在这里换一列。")
+        self._key_box.currentIndexChanged.connect(self._on_key_column_changed)
+        bucket_row.addWidget(self._key_label)
+        bucket_row.addWidget(self._key_box)
+        self._key_label.hide()
+        self._key_box.hide()
+        layout.addLayout(bucket_row)
+
+        # 表在上、详情在下，可拖。详情条是「话看得全」的落点：列宽上限 320px 是全局的
+        # （九张表共用，不能为这一页放开），而最长一条说明 208 字，表里只看得见约 15 个汉字。
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.setChildrenCollapsible(False)
         self._table = QTableWidget(0, len(_COLUMNS))
         self._table.setHorizontalHeaderLabels(_COLUMNS)
         self._table.verticalHeader().setVisible(False)
@@ -239,7 +325,25 @@ class CheckActivity(PageActivity):
         self._table.horizontalHeader().setStretchLastSection(True)
         self._table.setWordWrap(False)
         mark_table(self._table)
-        layout.addWidget(self._table, stretch=1)
+        split.addWidget(self._table)
+
+        self._detail = QLabel("选中上面任意一条，这里会把整段说明摆出来。")
+        self._detail.setProperty("class", "infoText")
+        self._detail.setWordWrap(True)
+        self._detail.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self._detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        detail_box = QScrollArea()
+        detail_box.setWidgetResizable(True)
+        detail_box.setFrameShape(QFrame.Shape.NoFrame)
+        detail_box.setWidget(self._detail)
+        detail_box.setMinimumHeight(T.px(96))
+        split.addWidget(detail_box)
+        split.setStretchFactor(0, 4)
+        split.setStretchFactor(1, 1)
+        self._table.itemSelectionChanged.connect(self._on_row_selected)
+        # 双击 = 打开那份文件并尽量停在出问题的那一处（2026-09-14 用户第 2 条）
+        self._table.itemDoubleClicked.connect(self._locate_row)
+        layout.addWidget(split, stretch=1)
 
         # 右键打开出问题的那份文件（用户反馈第 4 条）
         self._rows: list[dict] = []
@@ -322,7 +426,7 @@ class CheckActivity(PageActivity):
             if b.paths():
                 b.show_reading()
         self._hint.setText("正在读这些文件并逐项比对…")
-        self._box_worker = _BoxCheckWorker(jobs, self)
+        self._box_worker = _BoxCheckWorker(jobs, self, key_column=self._key_column)
         self._box_worker.done.connect(self._on_box_checked)
         self._box_worker.finished.connect(self._clear_box_worker)
         self._box_worker.start()
@@ -349,14 +453,18 @@ class CheckActivity(PageActivity):
                               [(f.name, f.note) for f in box.files])
 
         self._showing_boxes = True
+        self._sync_key_selector(boxes)
         self._show_findings([f.model_dump() for f in report.findings])
-        self._summary.setText(f"按框核对 · {len(filled)} 个框 · "
-                              + ("通过" if report.passed else "未通过"))
+        # 右上角只说「这是谁跑的」，**结论归结论区一处说**（2026-09-14）：
+        # 原先这里写「通过」、正下方写「6 处提醒」，同屏打架，而「通过」只表示没有 error
+        self._summary.setText(f"按框核对 · {len(filled)} 个框")
         self._summary.setToolTip("这一次用的是：" + describe_boxes(boxes))
-        # **不落库**要说在明处：人会拿这一页当台账，得知道这些发现关页就没了
+        # **不落库**要说在明处：人会拿这一页当台账，得知道这些发现关页就没了。
+        # 这句从句尾提到句首——原先它排在 report.summary 与输入清单后面，
+        # 是一行 13px 灰字里最要紧、却最容易被漏掉的一句。
         self._hint.setText(
-            f"{report.summary}这一次用的是：{describe_boxes(boxes)}"
-            "　（按框比对是即时的，不写进数据库；要留档请用「订单云文件夹」导入这一单。）")
+            "按框比对是即时的，不写进数据库（要留档请用「订单云文件夹」把这一单导进去）。"
+            f"这一次用的是：{describe_boxes(boxes)}")
         self._bar.hide()
 
     # ---- 点框：从哪儿选文件 ----
@@ -797,12 +905,12 @@ class CheckActivity(PageActivity):
         from bll.check.rules import rule_title
 
         rules = json.loads(run["checked_rules_json"] or "[]")
-        verdict = "通过" if run["passed"] else "未通过"
         # 汇总行也把规则名翻成中文列出来（第 9 条：不知道触发了什么规则）
         names = "、".join(rule_title(r) for r in rules[:6])
         more = f" 等 {len(rules)} 条" if len(rules) > 6 else ""
+        # 右上角只说「什么时候、按什么跑的」；**结论归结论区一处说**（2026-09-14）
         self._summary.setText(
-            f"{run['started_at']} · 核对 {len(rules)} 条规则 · {verdict}")
+            f"{run['started_at']} · 按库里这一单核对 · 查了 {len(rules)} 条规则")
         # tooltip 两段：查了什么规则（第 9 条那层）+ 拿什么单据跑的（输入清单）。
         # **追加不替换**——规则名那半是先交付的功能。
         tip = f"这一次查了：{names}{more}" if names else ""
@@ -818,7 +926,7 @@ class CheckActivity(PageActivity):
                                else "没有被忽略的发现。")
         else:
             base = run["summary"] or (f"共 {len(findings)} 条发现。" if findings
-                                      else "全部规则通过，无发现。")
+                                      else "查过的规则都没挑出毛病。")
             if n_dismissed:
                 base += f"　另有 {n_dismissed} 条已忽略（点「看已忽略」查看）。"
             self._hint.setText(base)
@@ -826,6 +934,7 @@ class CheckActivity(PageActivity):
     def _show_findings(self, rows: list[dict]) -> None:
         """把一批发现摆进表格，并在表上方出一段总结。
         按框比对与按库核对共用这一份（列与总结的口径都只有一份）。"""
+        from bll.check.present import split_where, where_tooltip
         from bll.check.rules import rule_desc, rule_title
 
         self._fill_digest(rows)
@@ -833,24 +942,154 @@ class CheckActivity(PageActivity):
         self._table.setRowCount(len(rows))
         for r, row in enumerate(rows):
             rid = str(row.get("rule_id") or "")
+            where = str(row.get("where_text", row.get("where", "")) or "")
+            src = str(row.get("source_ref", row.get("source_file", "")) or "")
+            at_file, at = split_where(where, source_file=src)
             values = (
                 _SEVERITY_ZH.get(row.get("severity"), row.get("severity") or ""),
-                rule_title(rid),
-                row.get("where_text", row.get("where", "")),
-                row.get("message", ""), row.get("expected", ""), row.get("actual", ""),
+                rule_title(rid), at_file, at, row.get("message", ""),
             )
             for c, value in enumerate(values):
                 item = QTableWidgetItem(str(value if value is not None else ""))
                 if c == 1:
-                    # 中文给人看，原 id 留在数据里供筛选与追溯
+                    # 中文给人看，原 id 留在数据里供筛选与追溯。
+                    # tooltip 只给中文说明——「（规则 area-formula）」那半是给写规则的人看的，
+                    # 受众是运营，技术词收进 UserRole 就够（2026-09-14）。
                     item.setData(Qt.ItemDataRole.UserRole, rid)
-                    desc = rule_desc(rid)
-                    item.setToolTip(f"{desc}（规则 {rid}）" if desc else f"规则 {rid}")
+                    item.setToolTip(rule_desc(rid) or rule_title(rid))
+                elif c in (2, 3):
+                    # 缩写过的东西必须有地方看到全貌，否则就是把信息藏了（铁律 3）
+                    item.setToolTip(where_tooltip(where, source_file=src) or str(value))
+                else:
+                    # 每一格都给 tooltip：列宽上限 320px 是全局的，长文案在表里必然被截
+                    item.setToolTip(str(value or ""))
                 self._table.setItem(r, c, item)
         self._table.resizeColumnsToContents()
         self._severities = [str(row.get("severity") or "") for row in rows]
-        if self._filter:
-            self._apply_filter()
+        self._refresh_visibility()
+        self._on_row_selected()
+
+    def _on_row_selected(self) -> None:
+        """选中哪一条，详情条就把那一条摆全。
+
+        表里看不全是必然的（列宽上限全局 320px、不折行，最长一条说明 208 字），
+        所以「看全」这件事有一个固定的去处。分段用中文词加全角冒号，
+        不用 `-`/`*` 做项目符号（铁律 5 纯文字）。
+        """
+        rows = self._table.selectionModel().selectedRows() if self._table.selectionModel() else []
+        idx = rows[0].row() if rows else self._table.currentRow()
+        if not (0 <= idx < len(self._rows)):
+            self._detail.setText("选中上面任意一条，这里会把整段说明摆出来。")
+            return
+        from bll.check.present import split_where
+        from bll.check.rules import rule_desc, rule_title
+
+        row = self._rows[idx]
+        rid = str(row.get("rule_id") or "")
+        where = str(row.get("where_text", row.get("where", "")) or "")
+        src = str(row.get("source_ref", row.get("source_file", "")) or "")
+        at_file, at = split_where(where, source_file=src)
+        bits = [f"怎么回事：{row.get('message') or '未提供'}"]
+        if row.get("expected"):
+            bits.append(f"应该是：{row['expected']}")
+        if row.get("actual") and str(row.get("actual")) != "未提供":
+            bits.append(f"实际是：{row['actual']}")
+        at_line = "　".join(x for x in (at_file, at) if x)
+        bits.append(f"在哪儿：{at_line or '这一条没有记下具体出处'}")
+        if rule_desc(rid):
+            bits.append(f"这条在查什么：{rule_desc(rid)}")
+        bits.append(f"怎么办：{self._locate_hint(row)}")
+        self._detail.setText("\n".join(bits))
+        self._detail.setToolTip(rule_title(rid))
+
+    @staticmethod
+    def _locate_hint(row: dict) -> str:
+        """详情条最后那句「怎么办」。**只看文件名后缀，不碰磁盘不查库**
+        ——它随每次选中行触发，不能在这里做 IO。真正的定位在 `_locate_row`。"""
+        from pathlib import Path
+
+        raw = str(row.get("source_ref") or row.get("source_file") or "").strip()
+        if not raw:
+            return "这一条没有记下是哪份文件，只能自己去订单文件夹里翻。"
+        suffix = Path(raw).suffix.lower()
+        if suffix in (".xls", ".xlsx", ".xlsm"):
+            return "双击这一行，我把这份表打开，能定位到哪一行就停在哪一行。"
+        if suffix == ".pdf":
+            return "双击这一行，我把这份 PDF 打开，知道页码就停在那一页。"
+        if suffix == ".dxf":
+            return "双击这一行打开图纸，我把视野挪到那个图号上；图上没画出来的会如实说。"
+        if suffix == ".dwg":
+            return "这是 DWG，只能用电脑上的 CAD 打开，定位不到具体位置。"
+        if suffix in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
+            return "这是图片或扫描件，标不出具体位置；要逐格核对请去格式页。"
+        return "双击这一行，我把这份文件打开。"
+
+    def _locate_row(self, item=None) -> str:
+        """双击一条发现：打开那份文件，能定位到哪一层就停在哪一层。
+
+        每一步降级都如实写进底栏——**点了没反应是最糟的表现**（铁律 6）。
+        """
+        idx = item.row() if item is not None else self._table.currentRow()
+        if not (0 <= idx < len(self._rows)):
+            return ""
+        row = self._rows[idx]
+        conn = None
+        try:
+            if row.get("id") is not None:
+                from bll.store import db
+
+                conn = db.connect()
+            from bll.check.locate import plan_for
+            from bll.config import load_check_rules
+
+            plan = plan_for(row, conn, cfg=load_check_rules() or {})
+        except OSError as exc:
+            said = f"打不开数据库：{exc}"
+            self._hint.setText(said)
+            return said
+        finally:
+            if conn is not None:
+                conn.close()
+
+        if not plan.ok:
+            self._hint.setText(plan.said)
+            return plan.said
+        said = plan.said + self._open_plan(plan)
+        self._hint.setText(said)
+        return said
+
+    def _open_plan(self, plan) -> str:
+        """照计划打开。返回补充说明（打不开时说为什么）。"""
+        from bll.files_open import open_at_page, open_file
+
+        if plan.kind == "excel":
+            params = {"path": plan.path, "file_id": plan.file_id}
+            if plan.sheet_name:
+                params["sheet"] = plan.sheet_name
+            if plan.row_no and plan.depth == "row":
+                params["row"] = plan.row_no
+            self.go("excel", params)
+            return ""
+        if plan.kind == "pdf" and plan.page:
+            # 内置预览优先（能停页）；Win7 版没有 QtPdf，`ok` 为 False 时退外部。
+            # 外部那条只有 Edge 认页码，认不了就整份打开并把页码写进那句中文
+            # ——`open_at_page` 里已有这套降级，不在这里重写。
+            from ui.widgets.pdf_viewer import PdfPreviewDialog
+
+            dlg = PdfPreviewDialog(plan.path, self, page=plan.page)
+            if dlg.ok:
+                dlg.exec()
+                return ""
+            ok, note = open_at_page(plan.path, plan.page)
+            return "" if ok else f"　{note}"
+        if plan.kind == "dxf":
+            # 图纸走格式页的「读图纠错」：那里有现成的 DxfView，能画能点亮能挪视野。
+            # 核对页自己不装预览控件（它一个预览都没有，也不该为这一条破例）
+            self.go("format", {"focus": "readhints", "path": plan.path,
+                               "drawing_no": plan.drawing_no})
+            return ""
+        ok, note = open_file(plan.path)
+        return "" if ok else f"　{note}"
 
     @staticmethod
     def _describe_run_inputs(run) -> str:
@@ -919,24 +1158,53 @@ class CheckActivity(PageActivity):
         self._hint.setText(said)
 
     def _fill_digest(self, rows: list[dict]) -> None:
-        """表格上方那段总结：先一句结论，再逐类列「哪一类、几处、举个例」。
+        """表格上方那段：一句能照着做的结论 + 分级计数 + 最集中的几类。
 
         全通过时也要说一句——「跑完了、没问题」和「根本没跑」在界面上必须分得出来。
+
+        2026-09-14 重做（用户报「晦涩难懂」）：
+        - **结论只在这里说一次**。原先右上角写「通过」、这里写「6 处提醒」，
+          同屏打架；「通过」只表示「没有 error」而界面一个字没解释，那个词已退休。
+        - 「没核成」单独计数，不再混进「N 处说明」——它表示这一项根本没查。
+        - 空表时按处境分四种说法：原先四种处境共用「这一次没有发现问题」，
+          在「看已忽略」里看到这句会以为核对本身没问题。
         """
         from bll.check.engine import highlights
+        from bll.check.present import count_buckets, verdict_line
 
-        n_err = sum(1 for r in rows if str(r.get("severity") or "") == "error")
-        n_warn = sum(1 for r in rows if str(r.get("severity") or "") == "warning")
+        try:
+            from bll.config import load_check_rules
+
+            cfg = load_check_rules() or {}
+        except Exception:       # noqa: BLE001 - 配置坏了不该让页面白屏
+            cfg = {}
+
         if not rows:
-            self._digest.setText("总结：这一次没有发现问题。")
+            self._digest.setText(self._empty_digest_text())
             self._digest.show()
             return
-        counts = "、".join(p for p in (f"{n_err} 处错误" if n_err else "",
-                                      f"{n_warn} 处提醒" if n_warn else "") if p)
-        lines = [f"总结：{counts or f'{len(rows)} 处说明'}，最集中的几类——"]
-        lines += [f"　· {line}" for line in highlights(rows)]
+
+        n = count_buckets(rows, cfg=cfg)
+        counts = "、".join(p for p in (f"{n['error']} 处错误" if n["error"] else "",
+                                       f"{n['warning']} 处提醒" if n["warning"] else "",
+                                       f"{n['cannot_check']} 项没核成" if n["cannot_check"] else "")
+                           if p)
+        lines = [verdict_line(n, cfg=cfg)]
+        if counts:
+            lines.append(f"这一次：{counts}。")
+        detail = highlights(rows, cfg=cfg)
+        if detail:
+            lines.append("最集中的几类——")
+            lines += [f"　· {line}" for line in detail]
         self._digest.setText(chr(10).join(lines))
         self._digest.show()
+
+    def _empty_digest_text(self) -> str:
+        """一条发现都没有时说什么。**四种处境四种说法**，不许共用一句。"""
+        if self._show_dismissed:
+            return ("这里列的是被忽略过的发现。现在一条都没有"
+                    "——说明还没有人忽略过任何东西。")
+        return "结论：这一次没有发现问题。"
 
     def _ask_about(self, rows: list[dict]) -> str:
         """「问 AI」的问句：用中文规则名，别把英文 id 甩给用户看。"""
@@ -978,21 +1246,111 @@ class CheckActivity(PageActivity):
             return f"已打开核对页；这一次没有{zh}级的发现，{total} 条其他发现仍列着。"
         return f"已打开核对页，已筛出 {shown} 条{zh}（共 {total} 条发现）。"
 
-    def _apply_filter(self) -> None:
-        """按当前级别隐藏不相干的行（不动数据，只动可见性）。"""
+    # ---- 「按哪一列对」选择器（2026-09-14）----
+
+    def _sync_key_selector(self, boxes) -> None:
+        """按这一次读到的表刷新选择器。**第一项恒为「自动（…）」，那就是默认值。**
+
+        只有**通用表格比对**才谈得上「按哪一列对」：认得出是料单/合同/任务单时，
+        对齐键是玻璃编号，由业务规则定死，让人改反而是错的——那种情况整组藏起来。
+        """
+        with_tables = [b for b in (boxes or []) if getattr(b, "tables", None)]
+        if len(with_tables) < 2:
+            self._key_label.hide()
+            self._key_box.hide()
+            self._key_column = ""
+            return
+
+        from bll.check.generic_diff import guess_key_column, shared_columns
+
+        left, right = with_tables[0].tables[0], with_tables[1].tables[0]
+        guessed, _r, why = guess_key_column(left, right)
+        options = shared_columns(left, right)
+        # 猜的依据写进 tooltip：自动挑出来的键不说清楚，人没法判断这批「差异」可不可信
+        self._key_box.setToolTip(
+            "两张表按这一列的值一一对上再逐列比。缺省是自动猜的那一列；猜得不对就换一列。"
+            + (chr(10) + why if why else ""))
+
+        self._key_box.blockSignals(True)
+        try:
+            self._key_box.clear()
+            # 默认项：把猜出来的那一列写在名字里，人一眼知道现在按什么对的
+            self._key_box.addItem(f"自动（{guessed}）" if guessed else "自动（猜不出，请选一列）", "")
+            for name in options:
+                self._key_box.addItem(name, name)
+            want = self._key_column
+            idx = self._key_box.findData(want) if want else 0
+            self._key_box.setCurrentIndex(idx if idx >= 0 else 0)
+            if idx < 0:
+                self._key_column = ""       # 选过的那一列这次没有了，退回自动
+        finally:
+            self._key_box.blockSignals(False)
+        self._key_label.show()
+        self._key_box.show()
+
+    def _on_key_column_changed(self, _index: int = 0) -> None:
+        """换了对齐列就重跑一次——**只重跑，不改已经读出来的文件**。"""
+        chosen = str(self._key_box.currentData() or "")
+        if chosen == self._key_column:
+            return
+        self._key_column = chosen
+        said = (f"改成按《{chosen}》列对，正在重比……" if chosen
+                else "改回自动挑对齐列，正在重比……")
+        self._hint.setText(said)
+        self.run_box_check()
+
+    def _set_bucket(self, bucket: str) -> None:
+        """切分区：要处理的 / 没核成的 / 全部。只动可见性，不动数据。"""
+        self._bucket = bucket
+        self._refresh_visibility()
+
+    def _refresh_visibility(self) -> None:
+        """**行可见性只有这一处**（2026-09-14）。
+
+        级别过滤（`_filter`，AI 与阶段条用）与分区（`_bucket`，人点的）取交集。
+        在此之前只有 `_filter` 一个维度，分区是这次新加的——两套各管各的必然打架，
+        所以合并成一个函数，`_apply_filter` 退化成它的别名（外部调用方不必跟着改）。
+        """
+        from bll.check.present import bucket_of
+
         for r, sev in enumerate(self._severities):
-            self._table.setRowHidden(r, bool(self._filter) and sev != self._filter)
+            by_sev = bool(self._filter) and sev != self._filter
+            by_bucket = self._bucket != "all" and bucket_of(sev) != self._bucket
+            self._table.setRowHidden(r, by_sev or by_bucket)
         self._filter_hint.setText(
             f"当前只看「{_SEVERITY_ZH.get(self._filter, self._filter)}」——点「看全部」恢复"
             if self._filter else "")
         self._clear_filter_btn.setVisible(bool(self._filter))
+        self._sync_bucket_buttons()
         if self._filter:
             for r, sev in enumerate(self._severities):
-                if sev == self._filter:
+                if sev == self._filter and not self._table.isRowHidden(r):
                     self._table.scrollToItem(self._table.item(r, 0))
                     self._table.selectRow(r)
                     break
 
+    #: 老名字留成别名——`apply_params` 与测试都在调它，没必要跟着改
+    _apply_filter = _refresh_visibility
+
+    def _sync_bucket_buttons(self) -> None:
+        """按钮上写真实条数，当前分区的那个按下去。条数是数出来的，不估（铁律 3）。"""
+        from bll.check.present import count_buckets
+
+        n = count_buckets([{"severity": s} for s in self._severities])
+        for key, btn, label in (("todo", self._todo_btn, "要处理的"),
+                                ("cannot_check", self._blocked_btn, "没核成的"),
+                                ("all", self._all_btn, "全部")):
+            total = len(self._severities) if key == "all" else n[key]
+            mark = "／当前" if self._bucket == key else ""
+            btn.setText(f"{label}（{total}）{mark}")
+            btn.setEnabled(not (total == 0 and key != "all"))
+
     def _clear_filter(self) -> None:
+        """「看全部」= 级别不筛 **且** 分区回到全部。
+
+        两样必须一起复位：只清 `_filter` 的话，人点了「看全部」还停在「要处理的」分区里，
+        没核成的那几条仍然看不见——那就是又一次「界面说了假话」。
+        """
         self._filter = ""
-        self._apply_filter()
+        self._bucket = "all"
+        self._refresh_visibility()

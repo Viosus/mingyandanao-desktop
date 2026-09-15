@@ -77,6 +77,16 @@ class PieceRow:
     unit_price: float | None = None
     amount: float | None = None
     remark: str = ""
+    #: 这一行来自原件的第几页（PDF 那一路填；xls 没有页的概念，恒 None）。
+    #: 2026-09-14 多页合同支持时加的——在此之前合同 PDF 只读第 1 页，
+    #: 续页的明细根本没读出来过，也就无所谓「来自第几页」。
+    #: **不落库**：`material_lines` 没有这一列，共库上也不能加（erpf_app 无 ALTER）。
+    #:
+    #: 为什么**没有** `row_index`（xls 的物理行号）：那会是一个没人填、没人读的空壳，
+    #: 正是 `bll/parsers/scan_table.ScanCell.bbox` 那个教训（声明了是给高亮用的，
+    #: 全仓零读写）。核对发现回查行号走的是 `bll/check/locate.find_row_in_xls`
+    #: ——拿工作表名 + 玻璃编号现场重扫，**对既有数据也管用**，不需要重新导入。
+    page_no: int | None = None
 
 
 @dataclass

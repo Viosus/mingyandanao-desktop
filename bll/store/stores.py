@@ -297,15 +297,27 @@ def save_material_list(
 ) -> int:
     """存一份料单。
 
-    `replace=True`（缺省）按 (order_id, file_id) 去重：同一份文件重复导入时
-    先删旧的明细再重写，而不是又插一遍——原先重复导入会让明细行成倍增长。
+    `replace=True`（缺省）**只按 file_id 去重**：同一份文件重复导入时先删旧的明细
+    再重写，而不是又插一遍——原先重复导入会让明细行成倍增长。
     file_id 为空时无法判重，一律新建。
+
+    2026-09-14 把 order_id 从去重键里拿掉（用户报「rds 里有脏数据」查出来的）。
+    原先是 `(order_id, file_id)`，于是**同一份文件改挂到另一个单再导一次，键就变了
+    → 不是把明细搬过去，而是再存一份**。真库 9-09 实际发生过一次，change_log 记全了：
+    16:03 建单 395 导入 file 50 → 料单#13；16:46 建单 396 导入**同一个 file 50**
+    → 料单#14；随后两个单都删掉，`delete_order` 按设计把两行的 order_id 都置成 NULL，
+    两份明细塌缩成同一个键 (50, NULL)、从此互相看不见也删不掉对方，
+    75 行明细在库里变成 150 行、每片算两遍。
+
+    只按 file_id 的依据是 `files` 表自身：`register_file` 按 (sha256, 路径) 幂等、
+    `files.order_id` 是单值列——一份文件只有一行、只能挂一个单，那它解析出来的明细
+    就不该有第二份。语义＝**改挂是搬过去，不是复制一份**（2026-09-14 用户拍板）。
+    `tools/reparse_files.py:115` 早就是这个写法，这次是把两处对齐。
+    有号合同那一支（`save_contract` 按 contract_no）不动：那是按合同号认身份，同号必同单。
     """
     if replace and file_id is not None:
-        scope, scope_params = _order_scope(order_id)
         for row in conn.execute(
-            f"SELECT id FROM material_lists WHERE file_id = ? AND {scope}",
-            (file_id, *scope_params),
+            "SELECT id FROM material_lists WHERE file_id = ?", (file_id,)
         ).fetchall():
             conn.execute("DELETE FROM material_lines WHERE material_list_id = ?", (row["id"],))
             conn.execute("DELETE FROM material_lists WHERE id = ?", (row["id"],))
@@ -361,11 +373,9 @@ def save_contract(
             (c.contract_no, *scope_params),
         )
     elif replace and file_id is not None:
-        scope, scope_params = _order_scope(order_id)
-        conn.execute(
-            f"DELETE FROM contracts WHERE file_id = ? AND {scope}",
-            (file_id, *scope_params),
-        )
+        # 无号合同按文件认身份，**不带 order_id**（理由同 save_material_list 的
+        # 2026-09-14 那段：一份文件只有一行 files，改挂是搬过去不是复制一份）
+        conn.execute("DELETE FROM contracts WHERE file_id = ?", (file_id,))
     cur = conn.execute(
         "INSERT INTO contracts(order_id, file_id, contract_no, supplier, customer,"
         " order_date, delivery_date, price_rows_json, extra_rows_json, total_area_m2,"

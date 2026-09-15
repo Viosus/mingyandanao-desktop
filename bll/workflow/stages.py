@@ -221,8 +221,13 @@ def _stage_check(conn: sqlite3.Connection, order_id: int | None) -> StageState:
     ).fetchone()
     if run is None:
         st.state = "pending"
-        st.detail = "还没跑过核对。"
-        st.next_hint = "跑一次核对"
+        # 2026-09-14：原先这里写「还没跑过核对。」+ 按钮「跑一次核对」，而核对页上
+        # **早就没有这个按钮了**（2026-09-11 改成拖进框自动核对）。更糟的是按框核对
+        # 按铁律不落库，于是核对页明明出了结论，阶段条却说「还没跑过」——两处打脸。
+        # 行为不改（不落库这条锁着测试），改说辞：说清「留档」才算数，并指向真实的去处。
+        st.detail = ("这一单还没有留档的核对记录。"
+                     "（核对框里比的那一次是即时的，不写进数据库。）")
+        st.next_hint = "去核对页把单据拖进框"
         return st
 
     # 已忽略的不算数（v0.4.1 用户右键忽略过的），但 detail 里如实带一句

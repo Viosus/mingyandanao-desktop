@@ -1,0 +1,300 @@
+"""「导出合同」的 Excel 版式：厂里的《加工承揽合同》（逐片明细）。
+
+拍板（2026-09-14 用户，两轮）
+----------------------------
+1. 「docs 里有大合同模板和合同模板02.28，订单导出必须按照那两个格式来。」
+   核对下来 Word 那一路（大合同，`bll/exports_contract.py`）本来就是对的，缺的是这一种。
+2. 「**导出订单和导出合同是两回事，应该有两个键**。」于是：
+   - 「导出合同」= 本模块（加工承揽合同，Excel）+ `bll/exports_contract.py`（大合同，Word）
+   - 「导出订单」= `bll/exports_order_xls.py`（《锦绣前程玻璃有限责任公司订单》，Excel）
+
+这张表正是厂里天天开出去、抬头写着「请核对规格、尺寸、数量等签字、盖章回传！」的那一份；
+ERPF 一直**只会读不会出**（读在 `bll/parsers/piece_table.py`，两种载体 XLS 与 PDF 共用）。
+
+口径
+----
+- 版式 = `templates/加工承揽合同.xlsx`（`tools/make_xls_templates.py` 从 `docs/合同.xls` 生成，
+  **条款一字不动**，只把要填的格换成 `{{键}}`）。现场要改就把同名文件放到
+  `<data_root>/templates/`，优先用现场那份（查找顺序同 Word 模板，`exports_contract.find_template`）。
+  用 `合同.xls` 不用老的 `合同模板02.28.xls`：前者与真实开出去的那几份逐项吻合，理由见工具文件头。
+- **取数只有一份**：`exports_order.collect_order_sheet`，与 Word 版、订单版共用；
+  三种单据的数字不可能对不上。
+- **缺值一律空着并如实报**（铁律 3）：模板生成时就把原版预印的 `0` / `0.00` 清掉了
+  ——把「不知道」印成 0，在合同上就是「不收定金 / 金额为零」，比空着严重得多。
+- 价格敏感：没有看价权限抛 PermissionError（与 Word 版共用同一道闸门
+  `exports_contract.require_price_permission`）。
+- 提货方式（代办运输 / 自提）按表单的「交货方式」打勾，**词表与 Word 版同一份**
+  （`exports_contract._DELIVERY_MODES`）；认不得的写法两个框都空着并如实报，绝不替人猜
+  运输责任归谁（2026-09-08 那次「代办运输被静默印成甲方自提」的教训）。
+- 「预付定金」「提(送)货前应结算货款」**写在标签右边那一格**，不塞进标签文字里——
+  真实开出去的合同就是这么排的（`samples/26.8.13 山东冠鲁` 实测）。
+- **合同 + 明细（2026-09-14 用户「合同+明细是比较常见的形式，很多需要把明细的格式也做出来」）**：
+  缺省出成**一个工作簿两张表**——合同那张按产品写汇总（编号列写「具体尺寸见明细」），
+  逐片尺寸挂到第二张《订货明细》（`templates/明细.xlsx`，原版是 `docs/合同+明细.xls` 的第二页），
+  明细上每个产品末尾还有一行**小计**。表单的「明细表」那一格可以改成「不附」，
+  合同里就直接把每片列出来（真实单据两种都有，米兰之窗那份就是直接列的）。
+  这一单只有合同价档、没有逐片料单时没有明细可挂，自动只出合同一张并如实说明。
+  合同那张汇总行的「编号」列只写「具体尺寸见明细」——真实单据写的是「4米以内」这种**价格档**，
+  档位的米数我们手里没有，不编（铁律 3）。
+- 表体与「加工要求」栏的公共口径在 `bll/exports_piece_sheet.py`（写）；
+  那一栏 = 项目名称 + 加工要求原文 + 下单信息表里答了的项。
+- 生成后登记为交付物（doc_kind='export'，挂 order_id），与另外两种版式同一条路。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from bll import clock
+from bll import exports as _exports
+from bll import exports_piece_sheet as sheet
+from bll.exports_contract import (
+    _DELIVERY_MODES,
+    find_template,
+    require_price_permission,
+)
+from bll.exports_order import collect_order_sheet, safe_part, zh_date
+
+TEMPLATE_NAME = "加工承揽合同.xlsx"
+DETAIL_TEMPLATE_NAME = "明细.xlsx"
+_WHAT = "加工承揽合同"
+_DETAIL_TITLE = "明细"
+
+#: 表单「明细表」那一格的选项 → 附不附。认不得的写法一律**附**：
+#: 少一张明细，合同上那句「具体尺寸见明细」就指着一张不存在的纸。
+_DETAIL_CHOICES = {"附（合同写汇总、明细挂逐片）": True, "附": True,
+                   "不附（合同里直接逐片列）": False, "不附": False}
+
+
+def template_name() -> str:
+    """模板文件名（config/forms.yaml 的 `contract.xls_template`，没写就用自带的那份）。"""
+    return str(sheet.contract_config().get("xls_template") or "").strip() or TEMPLATE_NAME
+
+
+def detail_template_name() -> str:
+    """明细表的模板文件名（config/forms.yaml 的 `contract.detail_template`）。"""
+    return str(sheet.contract_config().get("detail_template") or "").strip() or DETAIL_TEMPLATE_NAME
+
+
+def wants_detail(values: dict) -> bool:
+    """表单选的是「附明细」还是「不附」。没选 / 认不得都按**附**。"""
+    return _DETAIL_CHOICES.get(sheet.text_of(values.get("detail_sheet")), True)
+
+
+# ---------------------------------------------------------------- 值
+
+def build_values(data: dict, values: dict, requirements: str) -> tuple[dict[str, str], list[str]]:
+    """表单值 + 取数结果 → 模板占位符的值。返回 (值, 缺项中文列表)。"""
+    v = {k: sheet.text_of(values.get(k)) for k in values or {}}
+    missing: list[str] = []
+
+    mode = v.get("delivery_mode", "")
+    if mode in _DELIVERY_MODES:
+        ship = _DELIVERY_MODES[mode]          # True = 乙方送货 = 代办运输
+        pickup_ship, pickup_self = ("√", " ") if ship else (" ", "√")
+    else:
+        pickup_ship = pickup_self = " "
+        if mode:
+            missing.append(f"提货方式写的是「{mode}」，不是「" + "」「".join(_DELIVERY_MODES)
+                           + "」中的一种，没替你打勾，请手工在「代办运输 / 自提」上打一个")
+        else:
+            missing.append("提货方式（「代办运输 / 自提」两个框都空着，请手工打勾）")
+
+    out = {
+        "contract_no": v.get("contract_no") or sheet.text_of(data.get("contract_no")),
+        "customer": v.get("customer") or sheet.text_of(data.get("customer")),
+        "order_date": zh_date(v.get("sign_date") or data.get("order_date"),
+                              blank="    年    月    日"),
+        "delivery_date": delivery_text(v, data),
+        "pickup_ship": pickup_ship, "pickup_self": pickup_self,
+        "requirements": requirements,
+        "customer_address": v.get("customer_address", ""),
+        "customer_rep": v.get("customer_rep", ""),
+        "customer_bank": v.get("customer_bank", ""),
+        "customer_bank_account": v.get("customer_bank_account", ""),
+        "customer_tax_no": v.get("customer_tax_no", ""),
+        "customer_tel": v.get("customer_tel", ""),
+    }
+    return out, missing
+
+
+def delivery_text(v: dict, data: dict) -> str:
+    """交货时间那一格：日期按「2026 年 09 月 30 日」印；填的是约定（「定金到账后 15 天」）就原样印。"""
+    import re
+
+    text = v.get("delivery_date") or sheet.text_of(data.get("delivery_date"))
+    if not text:
+        return "    年    月    日"
+    if re.match(r"^\d{4}-\d{1,2}-\d{1,2}", text):
+        return zh_date(text, blank="")
+    return text
+
+
+def money(data: dict, values: dict) -> tuple[float | None, float | None]:
+    """(预付定金, 提(送)货前应结算货款)，单位元。算不出就 None，**绝不写 0**。
+
+    定金优先用合同上入库的原值（`contracts.deposit`，元）；合同上没有就用表单那格
+    （单位是万元，与大合同版同一格）。余款 = 合计金额 − 定金，两个都有才给。
+    """
+    deposit = data.get("deposit")
+    if deposit is None and sheet.text_of(values.get("deposit_wan")):
+        from bll.exports_contract import _wan
+
+        try:
+            deposit = float(_wan(values["deposit_wan"])) * 10000
+        except (TypeError, ValueError):
+            deposit = None
+    total = data.get("total_amount")
+    balance = data.get("balance")
+    if balance is None and total is not None and deposit is not None:
+        balance = float(total) - float(deposit)
+    return (round(float(deposit), 2) if deposit is not None else None,
+            round(float(balance), 2) if balance is not None else None)
+
+
+# ---------------------------------------------------------------- 明细那一张
+
+def _append_detail_sheet(wb, template: Path, pieces: list[dict], totals: dict,
+                         filled: dict, requirements: str,
+                         deposit, balance, missing: list[str]) -> None:
+    """把《订货明细》做成同一个工作簿的第二张表（合同 + 明细，一份文件两张纸）。
+
+    版式 = `templates/明细.xlsx`（原版是 `docs/合同+明细.xls` 的第二张表）。
+    与合同那张最大的不同：**每个产品分组末尾有一行「小计」**，由
+    `exports_piece_sheet.with_subtotals` 从这一组真正印出去的那几行加出来。
+
+    openpyxl 不支持跨工作簿移表，所以先把模板那张整表复制进来（`copy_sheet_into`），
+    再在**同一个工作簿里**重排——这样样式索引才是有效的。
+    """
+    from openpyxl import load_workbook
+
+    src_wb = load_workbook(str(template))
+    src = sheet.copy_sheet_into(wb, src_wb.active, _DETAIL_TITLE)
+    layout = sheet.locate(src, what="明细")
+    out_layout = sheet.render_sheet(wb, src, layout, pieces, totals, block_text=requirements)
+    ws = wb[_DETAIL_TITLE]
+
+    sum_row = sheet.row_of(ws, "合计金额", start=out_layout.total_row)
+    if sum_row:
+        for label, value in (("合计金额", totals.get("amount")),
+                             ("预付定金", deposit), ("应付余额", balance)):
+            if value is not None:
+                sheet.write_after_label(ws, sum_row, label, value)
+    blank = sheet.fill_placeholders(ws, filled)
+    labels = {"customer": "需方", "order_date": "订货时间", "delivery_date": "交货时间"}
+    names = [labels[k] for k in blank if k in labels]
+    if names:
+        missing.append("明细表上空着的：" + "、".join(dict.fromkeys(names)))
+
+
+# ---------------------------------------------------------------- 入口
+
+def render_contract_xlsx(conn: sqlite3.Connection, order_id: int, values: dict, *,
+                         out_path: str | Path | None = None) -> tuple[Path, list[str], str]:
+    """出加工承揽合同（Excel，逐片明细）。返回 (文件路径, 缺项中文列表, 说明)。
+
+    带价文书：没有看价权限抛 PermissionError（中文）；数据问题抛 ValueError；写盘失败抛 OSError。
+    """
+    require_price_permission()
+
+    name = template_name()
+    template = find_template(name)
+    if template is None:
+        raise ValueError(f"找不到合同模板「{name}」：仓库 templates/ 或数据盘 templates/ 里都没有。"
+                         "（可以用 tools/make_xls_templates.py 从原版 Excel 重新生成。）")
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:
+        raise ValueError("这台机器缺少 openpyxl，出不了 Excel 版合同。") from exc
+
+    data, missing = collect_order_sheet(conn, order_id)
+    values = dict(values or {})
+
+    pieces = sheet.build_body_rows(data)
+    if not pieces:
+        raise ValueError("这个合同号名下既没有料单明细、也没有合同价档，出不了逐片明细的加工承揽合同。")
+    # 合同 + 明细（2026-09-14 用户「合同+明细是比较常见的形式」）：合同那张写
+    # 「产品名称 + 具体尺寸见明细 + 汇总」，逐片尺寸挂到第二张「明细」上。
+    # 只有料单明细才挂得出明细——手上只有合同价档（本来就是档位粒度）时没有逐片可挂。
+    detail_template = find_template(detail_template_name())
+    with_detail = wants_detail(values) and bool(data.get("items"))
+    if with_detail and detail_template is None:
+        with_detail = False
+        missing.append(f"明细表（找不到模板「{detail_template_name()}」，这次只出了合同一张）")
+    body = sheet.build_summary_rows(data) if with_detail else pieces
+
+    requirements, has_req = sheet.build_requirements(data, values)
+    if not has_req:
+        missing.append("加工要求（合同上那一栏空着；下单信息也一项都没填）")
+
+    filled, mode_missing = build_values(data, values, requirements)
+    missing.extend(mode_missing)
+    totals = {"qty": sheet.num_cell(data.get("total_qty")),
+              "area": sheet.num_cell(data.get("total_area")),
+              "amount": sheet.num_cell(data.get("total_amount"))}
+    if totals["amount"] is None:
+        missing.append("合计金额（有明细行没有价，合计不给）")
+
+    wb = load_workbook(str(template))
+    title = wb.active.title
+    layout = sheet.locate(wb.active, what=_WHAT)
+    out_layout = sheet.render_sheet(wb, wb.active, layout, body, totals, block_text=requirements)
+    ws = wb[title]
+
+    deposit, balance = money(data, values)
+    pay_row = sheet.row_of(ws, "付款方式", start=out_layout.total_row)
+    if pay_row:
+        if deposit is None:
+            missing.append("预付定金（合同上那一格空着）")
+        elif not sheet.write_after_label(ws, pay_row, "预付定金", deposit):
+            missing.append("预付定金（模板上找不到写数的格子，请手工填）")
+        if balance is None:
+            missing.append("提(送)货前应结算货款（合计或定金缺一个，算不出来）")
+        elif not sheet.write_after_label(ws, pay_row, "应结算货款", balance):
+            missing.append("提(送)货前应结算货款（模板上找不到写数的格子，请手工填）")
+
+    blank = sheet.fill_placeholders(ws, filled)
+    labels = {
+        "contract_no": "合同号", "customer": "需方", "order_date": "订货时间",
+        "delivery_date": "交货时间", "customer_address": "需方地址", "customer_rep": "需方代表人",
+        "customer_bank": "需方开户行", "customer_bank_account": "需方账号",
+        "customer_tax_no": "需方税号", "customer_tel": "需方电话",
+    }
+    blank_labels: list[str] = []
+    for key in blank:
+        label = labels.get(key)
+        if label and label not in blank_labels:
+            blank_labels.append(label)
+    if blank_labels:
+        missing.append("合同上空着的：" + "、".join(blank_labels))
+
+    if with_detail:
+        _append_detail_sheet(wb, detail_template, pieces, totals, filled, requirements,
+                             deposit, balance, missing)
+
+    if out_path is None:
+        tag = safe_part(sheet.text_of(data.get("customer"))) or "未提供客户"
+        no = safe_part(sheet.text_of(data.get("contract_no"))) or "无合同号"
+        out_path = _exports.export_root() / f"加工承揽合同_{tag}_{no}_{clock.stamp()}.xlsx"
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(str(out))
+
+    from bll.store.stores import register_export
+
+    register_export(conn, out, order_id=int(order_id))
+    n_pieces = sum(1 for r in pieces if r["kind"] == "piece")
+    groups = sum(1 for r in body if r["kind"] == "group")
+    source = "料单明细" if data.get("items") else "合同价档"
+    if with_detail:
+        note = (f"已按模板「{template.name}」+「{detail_template.name}」生成一个工作簿两张表："
+                f"合同写 {groups} 个产品的汇总（尺寸见明细），明细挂 {n_pieces} 行逐片"
+                f"（取自{source}）")
+    else:
+        note = (f"已按模板「{template.name}」生成，表体 {groups} 个产品 / {n_pieces} 行明细"
+                f"（取自{source}）")
+    if data.get("priced_from_quote"):
+        note += f"，其中 {data['priced_from_quote']} 片的价格取自最新一版报价"
+    note += "。"
+    return out, missing, note
