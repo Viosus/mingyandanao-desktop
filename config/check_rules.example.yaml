@@ -14,13 +14,6 @@
 
 rules:
 
-  # 料单表尾备注含"复尺"字样 → 置顶提醒（闸门条件：现场复尺后方可下单）
-  rescale-gate:
-    enabled: true
-    severity: warning
-    keywords:
-      - 复尺
-
   # 面积公式：单件面积 = 宽×高/1e6；行总面积 = 单件×数量
   area-formula:
     enabled: true

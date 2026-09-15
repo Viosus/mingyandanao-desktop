@@ -131,32 +131,6 @@ def full_pass_context() -> CheckContext:
                         task_sheets=[task], drawings=[drawing])
 
 
-# ------------------------------------------------------------------ 1 rescale-gate
-
-def test_rescale_gate_reports_note():
-    ctx = CheckContext(material_lists=[make_material(
-        [good_material_line()], notes=["待现场复尺、尺寸无误后方可下单!"])])
-    findings = _run_rule("rescale-gate", ctx)
-    assert len(findings) == 1
-    f = findings[0]
-    assert f.severity == "warning"
-    assert "复尺" in f.message and "下单" in f.message
-    assert "1-玻璃单" in f.where
-
-
-def test_rescale_gate_passes_without_keyword():
-    ctx = CheckContext(material_lists=[make_material(
-        [good_material_line()], notes=["下单前请确认颜色封样"])])
-    assert _run_rule("rescale-gate", ctx) == []
-
-
-def test_rescale_gate_missing_material_is_info():
-    findings = _run_rule("rescale-gate", CheckContext())
-    assert len(findings) == 1
-    assert findings[0].severity == "info"
-    assert "未提供" in findings[0].message
-
-
 # ------------------------------------------------------------------ 2 area-formula
 
 def test_area_formula_pass():
@@ -559,7 +533,7 @@ def test_run_checks_all_pass():
     assert report.findings == []
     assert report.passed is True
     assert report.checked_rules == list(RULES)
-    assert report.summary == "核对 11 条规则，全部通过。"
+    assert report.summary == f"核对 {len(RULES)} 条规则，全部通过。"   # 别写死条数
 
 
 def test_run_checks_counts_and_passed_flag():
@@ -598,12 +572,22 @@ def test_run_checks_disabled_rule_skipped():
     assert all(f.rule_id != "qty-reconcile" for f in report.findings)
 
 
-def test_run_checks_rescale_gate_findings_come_first():
+def test_run_checks_orders_findings_by_the_registry():
+    """发现的先后 = 规则注册表的先后。
+
+    原先这条叫 `..._rescale_gate_findings_come_first`，靠「复尺闸门置顶」来验。
+    那条规则 2026-09-15 按用户要求删了，但**排序这件事本身仍要锁住**——
+    删规则时顺手把它一起删掉，就等于悄悄丢了一条覆盖。
+    """
+    from bll.check.rules import RULES
+
     ctx = full_pass_context()
-    ctx.material_lists[0].sheets[0].notes = ["待现场复尺、尺寸无误后方可下单!"]
-    ctx.task_sheets[0].lines[0].perimeter_m = 9.99   # 制造一个 error
+    ctx.material_lists[0].sheets[0].lines[0].piece_area_m2 = 9.99   # area-formula 报 error
+    ctx.task_sheets[0].lines[0].perimeter_m = 9.99          # perimeter-formula 报 error
     report = run_checks(ctx, CFG)
-    assert report.findings[0].rule_id == "rescale-gate"
+    order = list(RULES)
+    seen = [order.index(f.rule_id) for f in report.findings if f.rule_id in order]
+    assert seen == sorted(seen), [f.rule_id for f in report.findings]
     assert report.passed is False
 
 

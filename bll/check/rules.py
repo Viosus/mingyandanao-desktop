@@ -158,31 +158,6 @@ def _scoped_task_sheets(ctx: CheckContext, params: dict) -> list[TaskSheet] | No
     return None
 
 
-# ---------------------------------------------------------------- 1 rescale-gate
-
-def check_rescale_gate(ctx: CheckContext, params: dict) -> list[CheckFinding]:
-    """料单表尾备注含"复尺"字样 → 置顶提醒：现场复尺后方可下单。"""
-    rule_id = "rescale-gate"
-    if not ctx.material_lists:
-        return [_info(rule_id, "料单未提供，无法检查是否有复尺要求")]
-    keywords = [str(k) for k in (params.get("keywords") or [])]
-    if not keywords:
-        return [_missing_param(rule_id, "keywords")]
-    findings: list[CheckFinding] = []
-    for ml in ctx.material_lists:
-        for sheet in ml.sheets:
-            for note in sheet.notes:
-                hit = next((k for k in keywords if k in note), None)
-                if hit is not None:
-                    findings.append(_finding(
-                        rule_id, params,
-                        f"料单要求现场复尺后方可下单，请先确认已复尺：{note}",
-                        expected="下单前完成现场复尺", actual=note,
-                        where=f"料单「{ml.source_file or ml.project_name or '料单'}」"
-                              f"/{sheet.sheet_name}/表尾备注", src=ml))
-    return findings
-
-
 # ---------------------------------------------------------------- 2 area-formula
 
 def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
@@ -673,10 +648,12 @@ def check_qty_reconcile(ctx: CheckContext, params: dict) -> list[CheckFinding]:
 
 
 # ---------------------------------------------------------------- 注册表
-# 顺序即报告内发现的呈现顺序：rescale-gate 是闸门条件，置顶。
+# 顺序即报告内发现的呈现顺序。
+# 2026-09-15 用户拍板删掉 rescale-gate（复尺闸门）：那条发现每次核对都置顶，
+# 而现场复尺本来就是口头确认的事，顶在最上面反而把真问题挤下去（原话「这一栏删掉就行」）。
+# 料单表尾备注照旧解析与落库（bll/exports.py 仍在用），只是不再据它出发现。
 
 RULES: dict[str, Callable[["CheckContext", dict], list[CheckFinding]]] = {
-    "rescale-gate": check_rescale_gate,
     "area-formula": check_area_formula,
     "perimeter-formula": check_perimeter_formula,
     "contract-vs-material": check_contract_vs_material,
@@ -697,7 +674,6 @@ RULES: dict[str, Callable[["CheckContext", dict], list[CheckFinding]]] = {
 #: 范式照抄 `bll/pricing/engine.py` 的 `rule_kind_zh()`：**认不出的 id 原样返回，
 #: 绝不编一个好听的名字**——那会让人以为系统认识这条规则（铁律 3）。
 RULE_TITLES: dict[str, str] = {
-    "rescale-gate": "复尺闸门",
     "area-formula": "面积算得平不平",
     "perimeter-formula": "周长算得平不平",
     "contract-vs-material": "合同与料单对账",
@@ -729,7 +705,6 @@ RULE_TITLES: dict[str, str] = {
 
 #: 一句话说清这条规则在查什么（界面上做 tooltip）。
 RULE_DESCS: dict[str, str] = {
-    "rescale-gate": "料单备注里写了「待现场复尺」这类闸门条件，没复尺就不能下生产。",
     "area-formula": "拿宽×高÷1e6 重算单件面积、再乘数量对总面积，算不平就是抄错了数。",
     "perimeter-formula": "拿 2×(宽+高)÷1000 重算周长，对不上说明尺寸或周长有一个是错的。",
     "contract-vs-material": "合同里每个价档的面积，应该等于料单里按同一单价分组汇总的面积。",

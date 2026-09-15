@@ -235,7 +235,7 @@ def test_dismiss_hides_and_survives_rerun(conn) -> None:
     from bll.check.dismiss import apply_dismissals, dismiss_findings
 
     _seed_run(conn, [("error", "area-formula", "料单/第 3 行"),
-                     ("warning", "rescale-gate", "料单/表尾")])
+                     ("warning", "flow-remark-consistency", "料单/表尾")])
     ids = [r[0] for r in conn.execute(
         "SELECT id FROM check_findings WHERE rule_id='area-formula'")]
     said = dismiss_findings(conn, ids)
@@ -255,13 +255,13 @@ def test_dismiss_hides_and_survives_rerun(conn) -> None:
 def test_restore_undoes_both_row_and_signature(conn) -> None:
     from bll.check.dismiss import apply_dismissals, dismiss_findings, restore_findings
 
-    run1 = _seed_run(conn, [("warning", "rescale-gate", "料单/表尾")])
+    run1 = _seed_run(conn, [("warning", "flow-remark-consistency", "料单/表尾")])
     ids = [r[0] for r in conn.execute("SELECT id FROM check_findings")]
     dismiss_findings(conn, ids)
     said = restore_findings(conn, ids)
     assert "已恢复 1 条" in said
     assert conn.execute("SELECT COUNT(*) FROM check_dismissals").fetchone()[0] == 0
-    run2 = _seed_run(conn, [("warning", "rescale-gate", "料单/表尾")])
+    run2 = _seed_run(conn, [("warning", "flow-remark-consistency", "料单/表尾")])
     assert apply_dismissals(conn, run2) == 0, "恢复之后签名还在，重跑又被吞了"
 
 
@@ -286,7 +286,7 @@ def test_check_report_tool_mentions_ignored(conn) -> None:
     from bll.check.dismiss import dismiss_findings
 
     _seed_run(conn, [("error", "area-formula", "料单/第 3 行"),
-                     ("warning", "rescale-gate", "料单/表尾")])
+                     ("warning", "flow-remark-consistency", "料单/表尾")])
     ids = [r[0] for r in conn.execute(
         "SELECT id FROM check_findings WHERE severity='error'")]
     dismiss_findings(conn, ids)

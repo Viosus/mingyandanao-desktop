@@ -77,24 +77,24 @@ def test_dismiss_survives_a_rerun(conn) -> None:
     """忽略 → 重跑 → 仍然是已忽略。这是签名真正要保证的事。"""
     def _report():
         return CheckReport(findings=[
-            CheckFinding(rule_id="rescale-gate", severity="warning",
+            CheckFinding(rule_id="flow-remark-consistency", severity="warning",
                          message="料单要求现场复尺后方可下单",
                          where=r"料单「E:\单据\a.xls」/1-玻璃单/表尾备注"),
             CheckFinding(rule_id="area-formula", severity="error",
                          message="单件面积与宽×高不符",
                          where=r"料单「E:\单据\a.xls」/1-玻璃单/玻璃编号 BL-101"),
-        ], summary="", passed=False, checked_rules=["rescale-gate", "area-formula"])
+        ], summary="", passed=False, checked_rules=["flow-remark-consistency", "area-formula"])
 
     run1 = stores.save_check_report(conn, _report(), order_id=None)
     rows = conn.execute("SELECT id FROM check_findings WHERE check_run_id = ?"
-                        " AND rule_id = 'rescale-gate'", (run1,)).fetchall()
+                        " AND rule_id = 'flow-remark-consistency'", (run1,)).fetchall()
     dismiss.dismiss_findings(conn, [int(rows[0]["id"])])
 
     run2 = stores.save_check_report(conn, _report(), order_id=None)
     dismiss.apply_dismissals(conn, run2)
     got = {r["rule_id"]: r["dismissed"] for r in conn.execute(
         "SELECT rule_id, dismissed FROM check_findings WHERE check_run_id = ?", (run2,))}
-    assert got["rescale-gate"] == 1, "忽略过的那条重跑后应当仍是已忽略"
+    assert got["flow-remark-consistency"] == 1, "忽略过的那条重跑后应当仍是已忽略"
     assert got["area-formula"] == 0, "没忽略过的那条不该被连累"
 
 

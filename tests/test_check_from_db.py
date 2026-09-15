@@ -9,7 +9,7 @@
 2. **如实交代这一次拿什么跑的**——尤其是「还有多少张任务单没归属、没参与核对」，
    因为「没查出问题」很可能只是材料根本没喂进去（铁律 3）；
 3. 两个 2026-08-29 实测抓到的真缺陷不许回归：
-   - 表尾备注存了却读不回来 → 复尺闸门（下生产的闸门条件）恒零命中；
+   - 表尾备注存了却读不回来（当年表现为复尺闸门恒零命中；那条规则已删，备注仍要读回来）；
    - 带价料单与提料分单一起喂 → 每片玻璃查两遍。
 """
 
@@ -90,21 +90,25 @@ def _seed_order(conn, *, two_views: bool = True) -> int:
 # ---------------------------------------------------------------- 表尾备注回读
 
 def test_material_notes_round_trip(conn) -> None:
-    """存了就要读得回来。这条不成立，复尺闸门规则在库路径下恒零命中。"""
+    """存了就要读得回来。这条不成立，靠备注的东西在库路径下全都落空。"""
     oid = _seed_order(conn, two_views=False)
     loaded = stores.load_material_lists(conn, order_id=oid)
     assert loaded, "料单没读回来"
     assert loaded[0].sheets[0].notes == [_GATE], "表尾备注丢了"
 
 
-def test_rescale_gate_fires_from_the_database(conn) -> None:
-    """下生产的闸门条件必须能在「从库里重跑」这条路上被查出来。"""
+def test_footer_notes_survive_the_database_round_trip(conn) -> None:
+    """料单表尾备注必须能从库里读回来。
+
+    原先这条是 `test_rescale_gate_fires_from_the_database`，靠「复尺闸门查不查得出」
+    间接验它。那条规则 2026-09-15 按用户要求删了，**但它守的那个 bug 是真的**
+    （2026-08-29：`notes_json` 只写不读，从库里重建 CheckContext 时备注恒为空），
+    所以改成直接验读回来这一步——备注现在仍由 `bll/exports.py` 在用。
+    """
     _seed_order(conn, two_views=False)
-    run_id, _said = run_check_from_db(conn)
-    hits = conn.execute(
-        "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ?"
-        " AND rule_id = 'rescale-gate'", (run_id,)).fetchone()[0]
-    assert hits > 0, "复尺闸门一条都没查出来——多半是表尾备注没读回来"
+    ctx, _inputs = context_from_db(conn)
+    notes = [n for ml in ctx.material_lists for sh in ml.sheets for n in sh.notes]
+    assert notes, "表尾备注一条都没读回来——存了读不回来等于没存"
 
 
 # ---------------------------------------------------------------- 同批去重
@@ -286,14 +290,18 @@ def test_findings_carry_their_source_file(conn) -> None:
 
     ml = MaterialList(has_price=True, sheets=[
         MaterialSheet(sheet_name="1-玻璃单", notes=[_GATE], lines=_lines(["A-1"]))])
+    # 故意把单件面积写错，让 area-formula 在**料单侧**报一条 —— 这条测的是
+    # 「发现能不能指回源文件」，得有一条来自料单的发现当载体。原先靠的是
+    # rescale-gate（表尾备注那条），它 2026-09-15 按用户要求删了。
+    ml.sheets[0].lines[0].piece_area_m2 = 9.99
     stores.save_material_list(conn, ml, order_id=oid, file_id=mfid)
     conn.commit()
 
     run_id, _said = run_check_from_db(conn, oid)
     rows = conn.execute(
         "SELECT file_id, source_kind, source_ref FROM check_findings"
-        " WHERE check_run_id = ? AND rule_id = 'rescale-gate'", (run_id,)).fetchall()
-    assert rows, "复尺闸门没查出来"
+        " WHERE check_run_id = ? AND source_kind = 'material_list'", (run_id,)).fetchall()
+    assert rows, "料单侧一条发现都没有，这条测不到「指回源文件」"
     assert rows[0]["file_id"] == mfid, "发现没指回它来自的那份文件"
     assert rows[0]["source_kind"] == "material_list"
     assert rows[0]["source_ref"].endswith("料单.xls")
@@ -308,9 +316,10 @@ def test_right_click_opens_the_exact_file(conn) -> None:
     mfid = conn.execute("SELECT id FROM files").fetchone()[0]
     conn.execute("INSERT INTO orders(contract_no) VALUES('HT-1')")
     oid = conn.execute("SELECT id FROM orders").fetchone()[0]
-    stores.save_material_list(conn, MaterialList(has_price=True, sheets=[
-        MaterialSheet(sheet_name="1-玻璃单", notes=[_GATE], lines=_lines(["A-1"]))]),
-        order_id=oid, file_id=mfid)
+    ml = MaterialList(has_price=True, sheets=[
+        MaterialSheet(sheet_name="1-玻璃单", notes=[_GATE], lines=_lines(["A-1"]))])
+    ml.sheets[0].lines[0].piece_area_m2 = 9.99      # 同上：要一条料单侧的发现当载体
+    stores.save_material_list(conn, ml, order_id=oid, file_id=mfid)
     conn.commit()
 
     run_id, _ = run_check_from_db(conn, oid)

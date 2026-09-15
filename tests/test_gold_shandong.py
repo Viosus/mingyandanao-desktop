@@ -1,7 +1,7 @@
 """山东冠鲁全套样例的金标准集成测试：解析器 × 核对引擎 联通。
 
 口径：合同↔带价料单的数值对称已人工核实 100% 自洽（8 价档、1283.86㎡、622,384.45 元），
-因此对真实数据跑核对引擎，数值类规则必须零错误；复尺闸门必须出现（5 表各 1 条提醒）。
+因此对真实数据跑核对引擎，数值类规则必须零错误。
 samples/ 不进 git：本机无样例时跳过。
 """
 
@@ -34,9 +34,6 @@ def test_contract_vs_material_gold() -> None:
 
     errors = [f for f in report.findings if f.severity == "error"]
     assert errors == [], [f"{f.rule_id}: {f.message}" for f in errors]
-
-    gate = [f for f in report.findings if f.rule_id == "rescale-gate"]
-    assert len(gate) == 5  # 5 个工作表各有一条"待现场复尺"备注
 
     # 有任务单相关规则因缺件产出 info 属正常；info 不影响 passed
     assert report.passed

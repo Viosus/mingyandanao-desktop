@@ -178,7 +178,7 @@ def test_check_run_roundtrip(tmp_path) -> None:
         findings=[
             CheckFinding(rule_id="area-formula", severity="error", message="面积对不上",
                          expected="8.079", actual="8.1", where="料单/1-玻璃单/BL-101"),
-            CheckFinding(rule_id="rescale-gate", severity="warning", message="需现场复尺"),
+            CheckFinding(rule_id="flow-remark-consistency", severity="warning", message="需现场复尺"),
             CheckFinding(rule_id="qty-reconcile", severity="info", message="未提供"),
         ],
     )

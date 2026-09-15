@@ -437,7 +437,7 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
 
     # 错误排前面（口径同核对页读库那条 SQL 的 ORDER BY）：按框比对的发现接在引擎发现
     # 后面，不排一下的话「合计面积差 15000㎡」这种错误会排在一屏「未提供」说明之后。
-    # 用 sorted 保持同级内的原顺序（规则注册表顺序，rescale-gate 置顶那条口径不破）。
+    # 用 sorted 保持同级内的原顺序（= 规则注册表顺序）。
     order = {"error": 0, "warning": 1, "info": 2}
     findings = sorted(findings, key=lambda f: order.get(f.severity, 3))
 

@@ -47,7 +47,7 @@ def _rows(n_err=0, n_warn=0, n_info=0):
                     "message": f"单件面积与宽×高不符 {i}", "where_text": r"料单「D:\a\b.xls」/1-玻璃单/玻璃编号 A-12",
                     "expected": "8.079㎡", "actual": "8.579㎡"})
     for i in range(n_warn):
-        out.append({"severity": "warning", "rule_id": "rescale-gate",
+        out.append({"severity": "warning", "rule_id": "flow-remark-consistency",
                     "message": f"料单要求现场复尺 {i}", "where_text": r"料单「D:\a\b.xls」/1-玻璃单/表尾备注"})
     for i in range(n_info):
         out.append({"severity": "info", "rule_id": "perimeter-formula",

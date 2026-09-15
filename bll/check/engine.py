@@ -9,7 +9,7 @@
   绝不静默跳过装没事（铁律 3）；
 - passed = 无 error 级发现（warning/info 不拦截）；
 - summary 用中文人话汇总（如「核对 N 条规则，发现 2 处错误、1 处提醒」）；
-- findings 顺序按注册表顺序：rescale-gate（复尺闸门）置顶。
+- findings 顺序按注册表顺序（rescale-gate 那条置顶闸门 2026-09-15 已按用户要求删除）。
 """
 
 from __future__ import annotations
