@@ -114,19 +114,42 @@ class ChatSidePanel(QFrame):
     # ---------------------------------------------------------------- 内容
 
     def refresh(self) -> None:
-        try:
-            from bll.store import db
+        """刷新两个区。**连不上库要说出来，不能静默**（2026-09-15）：
 
+        公司库要登录才连（`db.company_db_login_gate`）之后，没登录时 `db.connect()` 抛
+        DbUnavailable。原先这里 `except Exception: return`——侧栏就那么空着或挂着上一次的内容，
+        人不知道是没订单、还是没登录、还是侧栏坏了。0.6.7/0.6.8 已带闸门发到真机，这是常态。
+        现在：连不上库 → 「当前上下文」区只留一句原因 + 一条去登录的链接；其它异常照旧
+        不拖垮对话，但也留一句「侧栏读不出来」而不是什么都不说。
+        """
+        from bll.store import db
+
+        try:
             conn = db.connect()
-        except Exception:  # noqa: BLE001 - 辅助面板失败不该拖垮对话
+        except OSError as exc:
+            self._show_only_note(f"读不到库：{exc}", link=("去设置页登录", "settings", {}))
+            return
+        except Exception as exc:  # noqa: BLE001 - 辅助面板失败不该拖垮对话，但要留一句话
+            self._show_only_note(f"侧栏读不出来（{exc.__class__.__name__}）。")
             return
         try:
             self._fill_context(conn)
             self._fill_actions(conn)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            self._show_only_note(f"侧栏读不出来（{exc.__class__.__name__}）。")
             return
         finally:
             conn.close()
+
+    def _show_only_note(self, text: str, *, link: tuple | None = None) -> None:
+        """两个区都清掉，只在「当前上下文」留一句话（可选一条链接）。"""
+        for key in ("context", "actions"):
+            _clear(self._sections[key])
+        box = self._sections["context"]
+        box.addWidget(_note(text))
+        if link is not None:
+            label, page, params = link
+            box.addWidget(self._link(label, page, params))
 
     def _fill_context(self, conn) -> None:
         from bll.workflow.stages import current_stage, stage_states

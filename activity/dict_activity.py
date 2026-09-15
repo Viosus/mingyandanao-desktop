@@ -216,13 +216,30 @@ class DictActivity(PageActivity):
         v.addWidget(self._r_hint)
         return page
 
+    def _open_db(self, hint):
+        """开库；连不上就把原因写到 `hint` 上并返回 None。
+
+        2026-09-15 起公司库要登录才连（`db.company_db_login_gate`），没登录时 `db.connect()`
+        抛 DbUnavailable。本页原先有 8 处 `conn = db.connect()` 没包 try——在此之前它只在
+        磁盘坏掉时才抛，没人撞上；现在点「确认 / 删除 / 添加」会直接在 Qt 槽里抛，表现就是
+        「点了没反应」（只在 stderr 留个栈，CLAUDE.md Win7 那条）。统一走这里：原因原样给用户。
+        """
+        from bll.store import db
+
+        try:
+            return db.connect()
+        except OSError as exc:
+            hint.setText(f"打不开数据库：{exc}")
+            return None
+
     def _menu_delete_remarks(self, rows: list[dict]) -> str:
         """右键删除选中的话术（确认框由菜单负责弹）。"""
         from bll.remarks.library import delete_templates
-        from bll.store import db
 
         ids = [int(r["id"]) for r in rows if r.get("id") is not None]
-        conn = db.connect()
+        conn = self._open_db(self._r_hint)
+        if conn is None:
+            return self._r_hint.text()
         try:
             said = delete_templates(conn, ids)
         finally:
@@ -323,9 +340,9 @@ class DictActivity(PageActivity):
         ids = self._selected_ids()
         if not ids:
             return
-        from bll.store import db
-
-        conn = db.connect()
+        conn = self._open_db(self._r_hint)
+        if conn is None:
+            return
         try:
             conn.executemany(
                 "UPDATE remark_templates SET status='confirmed',"
@@ -349,9 +366,9 @@ class DictActivity(PageActivity):
         apply_message_box_style(box)
         if box.exec() != QMessageBox.StandardButton.Ok:
             return
-        from bll.store import db
-
-        conn = db.connect()
+        conn = self._open_db(self._r_hint)
+        if conn is None:
+            return
         try:
             conn.executemany("DELETE FROM remark_templates WHERE id=?", [(i,) for i in ids])
             conn.commit()
@@ -465,13 +482,14 @@ class DictActivity(PageActivity):
 
     def _confirm_skills(self) -> None:
         from bll.skills.store import confirm_entries
-        from bll.store import db
 
         ids = self._selected_skill_ids()
         if not ids:
             self._s_hint.setText("先选中要确认的规矩。")
             return
-        conn = db.connect()
+        conn = self._open_db(self._s_hint)
+        if conn is None:
+            return
         try:
             said = confirm_entries(conn, ids)
         finally:
@@ -499,10 +517,11 @@ class DictActivity(PageActivity):
 
     def _menu_delete_skills(self, rows: list[dict]) -> str:
         from bll.skills.store import delete_entries
-        from bll.store import db
 
         ids = [int(r["id"]) for r in rows if r.get("id") is not None]
-        conn = db.connect()
+        conn = self._open_db(self._s_hint)
+        if conn is None:
+            return self._s_hint.text()
         try:
             said = delete_entries(conn, ids)
         finally:
@@ -578,9 +597,9 @@ class DictActivity(PageActivity):
         return page
 
     def refresh_dict(self) -> None:
-        from bll.store import db
-
-        conn = db.connect()
+        conn = self._open_db(self._d_hint)
+        if conn is None:
+            return
         try:
             rows = conn.execute(
                 "SELECT id, dict_type, variant, standard FROM normalize_dict ORDER BY dict_type, id"
@@ -601,9 +620,9 @@ class DictActivity(PageActivity):
         if not variant or not standard:
             self._d_hint.setText("变体与标准名都要填。")
             return
-        from bll.store import db
-
-        conn = db.connect()
+        conn = self._open_db(self._d_hint)
+        if conn is None:
+            return
         try:
             conn.execute(
                 "INSERT INTO normalize_dict(dict_type, variant, standard) VALUES(?,?,?)",
@@ -620,9 +639,9 @@ class DictActivity(PageActivity):
         ids = [self._d_rows[ix.row()]["id"] for ix in rows] if hasattr(self, "_d_rows") else []
         if not ids:
             return
-        from bll.store import db
-
-        conn = db.connect()
+        conn = self._open_db(self._d_hint)
+        if conn is None:
+            return
         try:
             conn.executemany("DELETE FROM normalize_dict WHERE id=?", [(i,) for i in ids])
             conn.commit()
