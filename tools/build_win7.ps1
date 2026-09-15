@@ -33,14 +33,24 @@ if (-not (Test-Path "$Venv\Scripts\python.exe")) {
 }
 
 Write-Host "[win7] 同步源码到 ASCII 路径 $src"
-# 【`config` 必须排除】`/MIR` 会把「源里没有的」删掉，而真配置（config/*.yaml）是 gitignore 的
-# ——从**干净工作树**打包时源里只有 *.example.yaml，于是 C:\erpf7\src\config 里的 app.yaml /
-# llm.yaml / dwg.yaml / cost_model.yaml 会被整批删掉，其中 llm.yaml 带着模型 API key
-# （2026-09-14 打 0.6.6 时 erpf-35 在跑之前逮到，当次靠手工备份躲过）。
-# 排除它没有副作用：ERPF_win7.spec 本来就只打包 config/*.example.yaml，真配置不进包。
-$exclude = @('.venv','.venv38','dist','build','dist_installer','__pycache__','.pytest_cache','.ruff_cache','samples','config')
+$exclude = @('.venv','.venv38','dist','build','dist_installer','__pycache__','.pytest_cache','.ruff_cache','samples')
+# 【config 不能整个排除，也不能整个镜像】2026-09-15 发 0.6.7 时两头都踩到了：
+#   · 整个镜像（09-14 之前）→ /MIR 把 config 下**没进 git 的真配置**当成「源里没有」删光，
+#     其中 llm.yaml 带着模型 API key；
+#   · 整个排除（09-14 的修法）→ 真配置保住了，但**跟踪在 git 里的 *.example.yaml 也不再同步**，
+#     构建树里的模板停在上一版。后果有两层：包会带着旧模板发出去（这一版的核对规则、图纸、
+#     表单参数都在那几份里），而且 `git status` 恒不干净 → 发布闸门拒发（当天就是这么被拦下的）。
+# 所以按文件分：跟踪的模板照常镜像，没进 git 的真配置**先挪走、建完再放回**。
+$realCfg = Join-Path $AsciiRoot "config_kept"
+New-Item -ItemType Directory -Force $realCfg | Out-Null
+Get-ChildItem (Join-Path $src "config") -Filter *.yaml -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notlike '*.example.yaml' } |
+    ForEach-Object { Move-Item $_.FullName $realCfg -Force }
 & robocopy $repo $src /MIR /XD $exclude /XF "*.pyc" /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy 失败，退出码 $LASTEXITCODE" }
+
+Get-ChildItem $realCfg -Filter *.yaml -ErrorAction SilentlyContinue |
+    ForEach-Object { Move-Item $_.FullName (Join-Path $src "config") -Force }
 
 Write-Host "[win7] PyInstaller 构建（Python 3.8 + PySide2）"
 Push-Location $src
