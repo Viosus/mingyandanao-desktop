@@ -3,7 +3,15 @@
 #
 # 干什么：把 /opt/erpf/private/ 下扁平的 auth|db|oss.yaml 搬进 <公司>/ 子目录，
 # 并把 nginx 的 /erpf-private/ 改成按 glassauth 回的公司标识选目录。
-# 对应 docs/账号系统上线_管理员落地.md 第 2、3 节；nginx 那段在 nginx 1.27 上实跑验证过。
+# 对应 docs/账号系统上线_管理员落地.md 第 2、3 节；nginx 那段在 1.27 与 1.18 上都实跑验证过。
+#
+# **第一家（jxqc）不是这个脚本落的**（2026-09-15 手工落，见文档 0.6 节）。这里按那次的真机
+# 情况把三处默认值改对了，本脚本的用途因此变成「接下一家公司」：
+#   · /erpf-private/ 配在 snippets/erpf_dist.conf（被 sites-enabled/annot include），不是 conf.d/erpf.conf；
+#   · map 必须另放一个文件进 conf.d/（nginx.conf 的 include conf.d/*.conf 在 http{} 里，
+#     而那个 snippet 是在 server{} 里被 include 的，map 放不进去）；
+#   · 鉴权子请求早就存在，叫 /_erpf_auth_check —— 别再另起一个 /_glassauth_check，
+#     一个 server 里两个同义 location 只会让下一个人猜哪个在生效。
 #
 # 怎么用（在服务器上，root）：
 #     sh setup_private_routing.sh jxqc            # 只演练，什么都不改，把要做的事打出来
@@ -20,7 +28,9 @@ set -eu
 SID="${1:-}"
 APPLY="${2:-}"
 PRIVATE_DIR="/opt/erpf/private"
-NGINX_CONF="${NGINX_CONF:-/etc/nginx/conf.d/erpf.conf}"
+NGINX_CONF="${NGINX_CONF:-/etc/nginx/snippets/erpf_dist.conf}"
+MAP_CONF="${MAP_CONF:-/etc/nginx/conf.d/erpf_company_map.conf}"
+AUTH_LOC="${AUTH_LOC:-/_erpf_auth_check}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
 if [ -z "$SID" ]; then
@@ -51,6 +61,7 @@ echo "1. 备份"
 run "cp -a '$PRIVATE_DIR' '${PRIVATE_DIR}.bak.$STAMP'"
 if [ -f "$NGINX_CONF" ]; then
     run "cp -a '$NGINX_CONF' '${NGINX_CONF}.bak.$STAMP'"
+    [ -f "$MAP_CONF" ] && run "cp -a '$MAP_CONF' '${MAP_CONF}.bak.$STAMP'"
 else
     say "注意：找不到 $NGINX_CONF —— 用 NGINX_CONF=<路径> 指定，或先确认 /erpf-private/ 现在配在哪个文件里。"
     say "      先别 --apply。"
@@ -76,36 +87,44 @@ run "find '$PRIVATE_DIR' -name '*.yaml' -exec chmod 640 {} +"
 
 # ---------------------------------------------------------------- 3 nginx
 echo "3. nginx 按公司标识选目录"
-say "要写进 $NGINX_CONF 的内容（map 放 http 段，location 放原 /erpf-private/ 那个 server）："
-echo "  ── http 段 ──"
+say "map 写进 $MAP_CONF（http 段）；location 写进 $NGINX_CONF（server 段）："
+echo "  ── $MAP_CONF（http 段）──"
 echo "  map \$erpf_sid \$erpf_dir {"
 echo "      default  \"_unbound\";"
 echo "      \"$SID\"   \"$SID\";"
 echo "  }"
-cat <<'NGINX'
+cat <<NGINX
 
-  ── server 段 ──
-  location = /_glassauth_check {
+  ── $NGINX_CONF（server 段）──
+  # $AUTH_LOC 与 llm.yaml 那两个 location 真机上早就有了，这里只是照录，别重复贴。
+  location = $AUTH_LOC {
       internal;
       proxy_pass              http://127.0.0.1:8630/api/auth/profile;
       proxy_pass_request_body off;
       proxy_set_header        Content-Length "";
-      proxy_set_header        X-Token $http_x_token;
+      proxy_set_header        X-Token \$http_x_token;
   }
   location = /erpf-private/llm.yaml {
-      auth_request /_glassauth_check;
+      auth_request $AUTH_LOC;
       alias /opt/erpf/private/llm.yaml;
+      charset utf-8;
   }
-  location ~ ^/erpf-private/(auth|db|oss)\.yaml$ {
-      auth_request      /_glassauth_check;
-      auth_request_set  $erpf_sid $upstream_http_x_glassauth_server_id;
-      alias /opt/erpf/private/$erpf_dir/$1.yaml;
+  location ~ ^/erpf-private/(auth|db|oss)\.yaml\$ {
+      auth_request      $AUTH_LOC;
+      auth_request_set  \$erpf_sid \$upstream_http_x_glassauth_server_id;
+      alias /opt/erpf/private/\$erpf_dir/\$1.yaml;
+      charset utf-8;
   }
 NGINX
 say ""
-say "**这一段本脚本不替你自动写入**——你现在那份 erpf.conf 里还有下载页等别的 location，"
-say "机器改配置容易把它们弄坏。请手工替换掉原来的 /erpf-private/ 那一段，再回来跑第 4 步。"
-say "（每接一家新公司，只需在 map 里加一行「\"<sid>\"  \"<sid>\";」并建同名目录。）"
+say "**这一段本脚本不替你自动写入**——$NGINX_CONF 里还有安装包下载页等别的 location，"
+say "机器改配置容易把它们弄坏。请手工改完再回来跑第 4 步。"
+if [ -f "$MAP_CONF" ]; then
+    say "注意：$MAP_CONF 已经存在（前面已经接过公司了）。**只在它的 map 里加上面那一行**，"
+    say "      别拿上面整块覆盖——覆盖会把已接的公司挤成 _unbound，那家立刻取不到配置。"
+fi
+say "（每接一家新公司：在 $MAP_CONF 的 map 里加一行「\"<sid>\"  \"<sid>\";」+ 建同名目录，"
+say "  location 那一段一个字都不用动——它对所有公司是同一份。）"
 
 # ---------------------------------------------------------------- 4 验
 echo "4. 校验与生效"
