@@ -580,7 +580,18 @@ class CheckActivity(PageActivity):
         return self._pick_files(box, self._last_import_dir)
 
     def order_file_rows(self) -> list[dict]:
-        """当前单名下、**库里**登记的单据文件（不含导出产物与台账）。
+        """当前单名下、**库里**登记的单据文件（不含导出产物与台账）。只要列表；要原因用下面那个。"""
+        rows, _why = self.order_file_rows_or_why()
+        return rows
+
+    def order_file_rows_or_why(self) -> tuple[list[dict], str]:
+        """同上，多回一句「为什么列不出来」。
+
+        **空列表不等于「没有文件」**（2026-09-15）：公司库要登录才连（`db.company_db_login_gate`），
+        没登录时 `db.connect()` 抛 DbUnavailable，原先这里 `except OSError: return []`，
+        上层就对着一张根本没打开的库说「名下库里还没有登记任何单据文件」。当天用户在格式页
+        报的「读不了文件」就是这一类错话（那边已改），核对页同一条路一并改：
+        连不上库的原因原样带给用户（铁律 6）。
 
         认的是 `files` 表而不是某个目录——这条路因此不受「归档目录对不上」影响
         （改过客户名/项目名、换号没搬目录、数据盘从 D 换到 E 都一样），
@@ -589,14 +600,14 @@ class CheckActivity(PageActivity):
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            return []
+            return [], ""
         from bll.store import blobs, db
         from bll.store.customer_overview import DOC_KIND_ZH
 
         try:
             conn = db.connect()
-        except OSError:
-            return []
+        except OSError as exc:
+            return [], f"列不出这一单的文件——{exc}"
         try:
             rows = [dict(r) for r in conn.execute(
                 "SELECT id, src_path, archive_path, oss_key, kind, doc_kind"
@@ -618,7 +629,7 @@ class CheckActivity(PageActivity):
             r["backup"] = bool(next((p for p in (r.get("archive_path"), r.get("src_path"))
                                      if p and Path(str(p)).is_file()), None))
             r["local"] = r["cached"] or r["backup"]
-        return rows
+        return rows, ""
 
     def _pick_from_order_files(self, box: CheckDropBox) -> str:
         """「从这一单的文件里选（含云端）」：按库里的记录挑，只在云端的先拉回来再读。"""
@@ -632,7 +643,13 @@ class CheckActivity(PageActivity):
                     "先到接单页在检索栏填上合同号（或点某一行订单），再回来选。")
             self._hint.setText(said)
             return said
-        rows = self.order_file_rows()
+        rows, why = self.order_file_rows_or_why()
+        if why:
+            # 库没打开（多半是没登录）——这不是「没有文件」，是「看不到」，两句话不能混。
+            # 指路统一指到设置页「账号与权限」（与顶栏、db.connection_status 同一个出口）
+            self._hint.setText(why)
+            self._bar.show_hint(why, action="去设置页登录", page="settings", kind="warn")
+            return why
         if not rows:
             said = (f"合同号「{no}」名下库里还没有登记任何单据文件。"
                     "先在接单页把文件导进来，或用下面那几条从文件夹里挑。")

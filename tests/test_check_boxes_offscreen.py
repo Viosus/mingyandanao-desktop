@@ -410,3 +410,22 @@ def test_digest_never_invents_a_count(monkeypatch, tmp_path) -> None:
     page._report_tallies = []                                         # noqa: SLF001
     page._show_findings([])                                           # noqa: SLF001
     assert "对上了" not in page._digest.text()                        # noqa: SLF001
+
+
+def test_not_logged_in_is_not_reported_as_no_files(monkeypatch, tmp_path) -> None:
+    """2026-09-15：公司库要登录才连（388d6f8）。没登录时「从这一单的文件里选」原先说
+    「名下库里还没有登记任何单据文件」——对着一张没打开的库说它是空的。原因要原样带给用户。"""
+    from bll.store import db
+    from bll.store.dbapi import DbUnavailable
+
+    page = _page(monkeypatch, tmp_path,
+                 ctx={"order_id": 7, "order_no": "JX-1", "customer": "甲", "project": "乙"})
+
+    def refuse():
+        raise DbUnavailable("这台机器还没登录过公司账号。公司数据库要登录之后才能连。")
+
+    monkeypatch.setattr(db, "connect", refuse)
+    said = page._pick_from_order_files(page._boxes[0])            # noqa: SLF001
+    assert "还没登录" in said, said
+    assert "还没有登记" not in said, "不许把没登录说成没文件"
+    assert page.order_file_rows() == []                           # 老接口照旧只回列表

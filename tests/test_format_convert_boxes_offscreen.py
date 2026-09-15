@@ -225,3 +225,37 @@ def test_save_to_order_needs_a_selection(page) -> None:
 
 def test_purpose_hint_still_shown(page) -> None:
     assert "订单和合同" in page._purpose.text()               # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 没登录 ≠ 没文件
+
+def test_not_logged_in_is_not_reported_as_no_files(page, monkeypatch) -> None:
+    """2026-09-15 用户报「转格式读不了文件」：真因是公司库要登录才连（388d6f8），这台机器没登录，
+    而页面把 DbUnavailable 吞成「文件夹里还没有文件」——对着一张没打开的库说它是空的。
+    OSS 权限当天实测没问题。原因必须原样带给用户（铁律 6）。"""
+    from bll.store import db
+    from bll.store.dbapi import DbUnavailable
+
+    monkeypatch.setattr(page, "order_context",
+                        lambda: {"order_id": 7, "order_no": "JX-1", "customer": "甲", "project": "乙"})
+
+    def refuse():
+        raise DbUnavailable("这台机器还没登录过公司账号。公司数据库要登录之后才能连。")
+
+    monkeypatch.setattr(db, "connect", refuse)
+    page._exec_dialogs = False                                    # noqa: SLF001
+    page._choose_order_file("any")                                # noqa: SLF001
+    said = page._hint.text()                                      # noqa: SLF001
+    assert "还没登录" in said, said
+    assert "还没有" not in said or "文件夹里还没有" not in said, "不许把没登录说成没文件"
+
+
+def test_menu_hint_goes_to_the_convert_tab_not_the_readhints_tab(page, monkeypatch) -> None:
+    """which='any'（转格式那个框的菜单）的提示要落在本页签的提示条上。
+    原先写的是 `which == "scan"` 才用 `_hint`，于是 'any' 的话全写到了「读图纠错」那边——
+    人盯着转格式页，提示却出现在另一个页签里。"""
+    monkeypatch.setattr(page, "order_context", lambda: {"order_id": None})
+    page._h_hint.setText("")                                      # noqa: SLF001
+    page._choose_order_file("any")                                # noqa: SLF001
+    assert "合同号" in page._hint.text()                           # noqa: SLF001
+    assert page._h_hint.text() == ""                              # noqa: SLF001

@@ -348,18 +348,25 @@ class FormatActivity(PageDragFeedback, PageActivity):
             text += f"（单据号 {ctx['doc_no']}）"
         self._ctx_label.setText(text)
 
-    def _order_files(self, which: str) -> list[dict]:
-        """当前单名下可转的文件：which='scan' 给料单识别（图片 / PDF），'drawing' 给读图（DXF / DWG）。"""
+    def _order_files(self, which: str) -> tuple[list[dict], str]:
+        """当前单名下可转的文件：which='scan' 给料单识别（图片 / PDF），'drawing' 给读图（DXF / DWG）。
+
+        返回 (文件行, 为什么列不出来)。**空列表不等于「没有文件」**——2026-09-15 起公司库要登录
+        才连（`db.company_db_login_gate`），没登录时 `db.connect()` 抛 DbUnavailable，原先这里
+        `except OSError: return []`，上层就对着一张根本没打开的库说「文件夹里还没有文件」。
+        用户当天报「转格式读不了文件」，追到底就是这句错话：真因是没登录，OSS 权限根本没问题。
+        连不上库的原因必须原样带给用户（铁律 6），所以多回一个中文说明。
+        """
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            return []
+            return [], ""
         from bll.store import db
 
         try:
             conn = db.connect()
-        except OSError:
-            return []
+        except OSError as exc:
+            return [], f"列不出这一单的文件——{exc}"
         try:
             rows = [dict(r) for r in conn.execute(
                 "SELECT id, kind, doc_kind, src_path, archive_path FROM files"
@@ -374,15 +381,19 @@ class FormatActivity(PageDragFeedback, PageActivity):
             if wanted is None or Path(name).suffix.lower() in wanted:
                 r["name"] = name
                 out.append(r)
-        return out
+        return out, ""
 
     def _choose_order_file(self, which: str) -> None:
         ctx = self.order_context()
-        hint = self._hint if which == "scan" else self._h_hint
+        hint = self._hint if which != "drawing" else self._h_hint
         if ctx.get("order_id") is None:
             hint.setText("还没有锁定合同号：先到接单页检索栏填上合同号，这里才知道该看哪个文件夹。")
             return
-        rows = self._order_files(which)
+        rows, why = self._order_files(which)
+        if why:
+            # 库没打开（多半是没登录）——这不是「没有文件」，是「看不到」，两句话不能混
+            hint.setText(why)
+            return
         if not rows:
             what = {"scan": "图片或扫描件 PDF 料单",
                     "drawing": "DXF / DWG 图纸"}.get(which, "文件")
