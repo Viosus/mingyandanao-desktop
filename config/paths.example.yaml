@@ -27,10 +27,13 @@ release_dir: ""
 # build_installer.bat 出完包自动：生成静态下载页 index.html →
 # scp 传 安装包 + 版本清单 + 下载页 到 remote_dir → 服务器上复制一份恒定名。
 # nginx 侧的静态位置（location /erpf/）是一次性配好的，见 docs/装机与部署.md。
+# 【这一段只给发版的人用】本模板会随安装包装到每一台机器上，所以这里**不写真实地址**
+# ——写了等于把「往哪台机器、用哪个账号传安装包」告诉每一个能打开记事本的人
+# （2026-09-15 放行前审指出）。我们自己的发版地址在内部文档 docs/发版与运维.md 里。
 web_release:
-  ssh_target: ""      # TODO(plant) 例：root@106.15.230.133
-  remote_dir: ""      # TODO(plant) 例：/opt/erpf/dist
-  public_url: ""      # TODO(plant) 例：http://106.15.230.133/erpf/（打印给人核对用）
+  ssh_target: ""      # TODO(plant) 形如 用户名@服务器地址
+  remote_dir: ""      # TODO(plant) 服务器上放安装包的目录绝对路径
+  public_url: ""      # TODO(plant) 下载页网址（打印给人核对用）
   ssh_key: ""         # SSH 私钥路径，留空 = 用 ssh 默认身份文件
 
 # 补传上云时，额外去哪几个目录里找文件本体（2026-09-12「去本地化」）。

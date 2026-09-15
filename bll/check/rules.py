@@ -31,8 +31,21 @@ _EPS = 1e-9
 
 # ---------------------------------------------------------------- 公共小工具
 
-def _sev(params: dict) -> str:
-    return str(params.get("severity") or "error")
+def _sev(params: dict, default: str = "error") -> str:
+    """这条发现算几级。
+
+    **`default` 不是可有可无的装饰**（2026-09-15 放行前审实测复现）：厂里机器上的
+    `config/check_rules.yaml` 是**装机那天**由 `first_run_setup.py` 从模板铺出来的，
+    之后覆盖安装一律**原样保留**（`installer/erpf.iss` 注释里写明了，故意不写
+    `[UninstallDelete]`）。于是**新版里新增的规则段，在所有升级上来的机器上一行都读不到**
+    ——`engine` 对缺失的段按 `{}` 处理，缺省又是 `"error"`，一条设计成「提醒」的规则
+    就在真实现场变成了「错误」，而 `workflow/stages.py` 看见 error 就把核对阶段判成
+    blocked、写「先处理错误再往下走」，这一单卡住进不了报价。
+    仓库里没有 `check_rules.yaml`，测试与离屏自检永远回落到新模板，所以这件事
+    **只在升级态发生，全套测试都是绿的**。
+    结论：**凡是缺省不该是 error 的规则，必须在代码里也写一份缺省**，不能只写在 YAML 里。
+    """
+    return str(params.get("severity") or default)
 
 
 def _source_of(src) -> tuple[str, str]:
@@ -51,9 +64,10 @@ def _source_of(src) -> tuple[str, str]:
 
 def _finding(rule_id: str, params: dict, message: str, *,
              expected: str = "", actual: str = "", where: str = "",
-             src=None) -> CheckFinding:
+             src=None, default_severity: str = "error") -> CheckFinding:
     source_file, source_kind = _source_of(src)
-    return CheckFinding(rule_id=rule_id, severity=_sev(params), message=message,
+    return CheckFinding(rule_id=rule_id, severity=_sev(params, default_severity),
+                        message=message,
                         expected=expected, actual=actual, where=where,
                         source_file=source_file, source_kind=source_kind)
 
@@ -312,7 +326,10 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                 + tail,
                 expected="同一个编号只出现一次",
                 actual=f"出现 {len(hits)} 次：{'、'.join(sheets)}",
-                where=_ml_where(ml, sheets[0], key, None), src=ml))
+                where=_ml_where(ml, sheets[0], key, None), src=ml,
+                # **缺省写在这里、不只写在 YAML 里**：升级上来的机器读的是装机那天铺下的
+                # check_rules.yaml，里面根本没有 material-dup 这一段（见 _sev 的说明）。
+                default_severity="warning"))
     _tally(ctx, rule_id, compared=n_no, unit="个玻璃编号")
     return findings
 

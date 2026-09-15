@@ -174,13 +174,27 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
                    left_label: str = "左边", right_label: str = "右边",
                    key_left: str = "", key_right: str = "", key_column: str = "",
                    vocab: Vocabulary | None = None,
-                   cfg: dict | None = None) -> tuple[list[CheckFinding], str]:
+                   cfg: dict | None = None,
+                   ran: list[str] | None = None) -> tuple[list[CheckFinding], str]:
     """比两张表。返回 (发现, 这一次是怎么对齐的中文说明)。
 
     对齐键三级：`key_left`/`key_right`（两边列名不同时用）→ `key_column`
     （界面上那个选择器选的一个名字，两边同名）→ 都没给就自动猜。
     **猜不出就不比值**，只回一条说明——胡乱对齐出来的「差异」比不比更糟。
+
+    `ran`：传一个列表进来，本函数会把**这一趟真正评过的规则 id** 追加进去
+    （2026-09-15 放行前审加）。调用方原先一律照 `RULE_IDS` 全报，于是
+    「两张表压根没对齐成」时，核对报告照样写「另有 3 条规则跑完没报问题」——
+    那三条一行都没跑过。**「跑完没问题」和「根本没跑」必须分得出来**（铁律 3），
+    而只有这里知道走到了哪一步，所以判据放在这儿、不由调用方猜。
     """
+    def _ran(*ids: str) -> None:
+        if ran is None:
+            return
+        for rid in ids:
+            if rid not in ran:
+                ran.append(rid)
+
     params = ((cfg or {}).get("generic") or {})
     max_report = int(params.get("max_report") or _DEFAULT_MAX_REPORT)
     num_tol = float(params.get("number_tol") or _DEFAULT_NUM_TOL)
@@ -191,6 +205,7 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
     if not left.ok or not right.ok:
         which = left_label if not left.ok else right_label
         note = (left.note if not left.ok else right.note) or "没读出表格内容。"
+        _ran("table-row-missing")       # 只走到「有没有表」这一步，别的一条都没评
         return [_finding("table-row-missing", "info",
                          f"「{which}」没读出可比对的表：{note}",
                          where=f"{left_label} × {right_label}")], note
@@ -203,12 +218,14 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
     if not (key_left and key_right):
         key_left, key_right, why = guess_key_column(left, right)
         if not key_left:
+            _ran("table-row-missing")   # 对不齐就没比值、没比列、没查重复键
             return [_finding("table-row-missing", "info", fallback_note + why,
                              where=f"{left_label} × {right_label}")], fallback_note + why
         how = fallback_note + why
     else:
         how = f"按《{key_left}》列对的（你指定的）。"
 
+    _ran(*RULE_IDS)                    # 对齐成功：下面四类判据都会走一遍
     li = _index(left, key_left)
     ri = _index(right, key_right)
     out: list[CheckFinding] = []

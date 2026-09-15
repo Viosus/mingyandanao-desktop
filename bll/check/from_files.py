@@ -470,9 +470,13 @@ def _compare_generic_tables(boxes: list[Box], cfg: dict, vocab, key_column: str 
     if len(withs) < 2:
         return [], []
 
-    from bll.check.generic_diff import RULE_IDS, compare_tables
+    from bll.check.generic_diff import compare_tables
 
     out = []
+    #: 这一趟**真正评过**的规则 id。原先一律照 `RULE_IDS` 全报，于是两张表压根没
+    #: 对齐成时，报告照样写「另有 3 条规则跑完没报问题」——那三条一行都没跑过
+    #: （2026-09-15 放行前审实测复现）。判据在 compare_tables 里，它才知道走到了哪一步。
+    ran: list[str] = []
     for i in range(len(withs)):
         for j in range(i + 1, len(withs)):
             a, b = withs[i], withs[j]
@@ -480,7 +484,7 @@ def _compare_generic_tables(boxes: list[Box], cfg: dict, vocab, key_column: str 
             # 全组合会 N×M 爆开，而人拖进来的通常就是一张表。多的如实说一句。
             found, _how = compare_tables(
                 a.tables[0], b.tables[0], left_label=a.label, right_label=b.label,
-                key_column=key_column, vocab=vocab, cfg=cfg)
+                key_column=key_column, vocab=vocab, cfg=cfg, ran=ran)
             # 「这一次按哪一列对的」**不做成一条发现**：它不是发现，是口径说明。
             # 挂在哪条规则名下都是错的（试过挂 table-key-dup，界面上就成了
             # 「对齐用的那一列有重复」——规则名又替结论说话了，同 box-nothing-to-compare
@@ -497,7 +501,9 @@ def _compare_generic_tables(boxes: list[Box], cfg: dict, vocab, key_column: str 
                             "——一次只比每个框里的第一张表。要比别的表，"
                             "把那张表单独另存一份再拖进来。",
                     actual="未提供", where=f"{a.label} × {b.label}"))
-    return out, list(RULE_IDS)
+                if "table-column-diff" not in ran:
+                    ran.append("table-column-diff")   # 这一条是本函数自己评的
+    return out, ran
 
 
 def describe_boxes(boxes: list[Box]) -> str:

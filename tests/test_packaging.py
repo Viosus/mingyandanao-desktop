@@ -168,15 +168,63 @@ def test_customer_docs_all_exist() -> None:
         assert (DOCS / name).is_file(), f"erpf.iss 列了 docs/{name}，但仓库里没有这个文件"
 
 
-def test_shipped_install_guide_has_no_internal_infrastructure() -> None:
-    """发给客户的装机文档里不许出现发版服务器与私有配置目录。
+#: 只该内部看的东西。凑齐这几样 + 一个口令，就能替换下载页上的安装包、或者对库账号爆破。
+_INTERNAL_TOKENS = ("/opt/erpf", "annot_deploy_key", "erpf_app", "glassauth", "jxqchrm2026",
+                    "root@")
 
-    2026-09-08：这几节已拆到 docs/发版与运维.md（不打包）。这条锁住它们别再漂回来。
+#: 唯一的例外：账号服务地址。客户机器**必须**够得着它才登得上（登录之前什么配置都还没有），
+#: 而它本来就挂着免登录下载页，不是秘密。只此一处，只许出现在 auth.example.yaml 的 base_url。
+_ADDRESS_OK_IN = {"auth.example.yaml"}
+
+
+def _shipped_text_files() -> list:
+    """**真正会装到客户机器上的**每一份文本文件。
+
+    判据不是"我觉得哪些会发"，而是照着两个安装脚本的 [Files] 段与 spec 的 datas 列的：
+    config/*.example.yaml + config/prompt_chat.md + 显式列出的那三份 docs。
     """
-    text = (DOCS / "装机与部署.md").read_text(encoding="utf-8")
-    for token in ("106.15.230.133", "/opt/erpf/private", "annot_deploy_key",
-                  "erpf_app", "glassauth", "jxqchrm2026"):
-        assert token not in text, f"装机文档里出现了只该内部看的信息：{token}"
+    out = [p for p in sorted((ROOT / "config").glob("*.example.yaml"))]
+    out.append(ROOT / "config" / "prompt_chat.md")
+    out += [DOCS / name for name in ("使用手册.md", "装机与部署.md", "CAD通道装机指引.md")]
+    return [p for p in out if p.is_file()]
+
+
+def test_shipped_files_have_no_internal_infrastructure() -> None:
+    """**随包发出去的每一份文本**里都不许出现发版服务器、私有配置目录、共库名与库账号名。
+
+    2026-09-08 第一版只扫 `docs/装机与部署.md` 一份——那几节当时刚从它里面拆去
+    `docs/发版与运维.md`（不打包），护栏就照着那一份写了。
+    2026-09-15 放行前审查出**同一批词从 config 模板那条路照样进了每一台工厂机器**：
+    装好的机器上 `_internal/config/paths.example.yaml` 里逐字写着
+    「例：root@<发版服务器IP>」「例：/opt/erpf/dist」，llm 模板里写着密钥存在
+    `/opt/erpf/private/llm.yaml`，db 模板里写着共库叫什么、应用账号叫什么。
+    任何能打开记事本的人一次就读全「往哪台机器、用哪个账号传安装包」和「爆破哪个库账号」。
+    在产物里实见（dist/ERPF/_internal/config/ 与 Win7 那份都有），而全套测试与离屏自检全绿
+    ——因为没有任何一条断言看过随包发出去的模板正文。
+    **所以这条测试的射程必须是「会发出去的全部文件」，不是某一份**。
+    新增随包文件时，把它加进 `_shipped_text_files()`。
+    """
+    offenders = []
+    for path in _shipped_text_files():
+        text = path.read_text(encoding="utf-8")
+        for token in _INTERNAL_TOKENS:
+            if token in text:
+                offenders.append(f"{path.name}: {token}")
+        if "106.15.230.133" in text and path.name not in _ADDRESS_OK_IN:
+            offenders.append(f"{path.name}: 服务器地址（只允许出现在 {_ADDRESS_OK_IN}）")
+    assert not offenders, (
+        "这些会装到客户机器上的文件里有只该内部看的信息：" + chr(10) + "  "
+        + (chr(10) + "  ").join(offenders))
+
+
+def test_the_shipped_file_list_is_not_silently_short() -> None:
+    """护栏自身别缩水：config 下每一份 *.example.yaml 都要在射程里。
+
+    上一版的毛病不是判据错，是**射程只有一份文件**。这条盯着射程本身。
+    """
+    listed = {p.name for p in _shipped_text_files()}
+    for tpl in (ROOT / "config").glob("*.example.yaml"):
+        assert tpl.name in listed, f"{tpl.name} 会随包发出去，却不在护栏的射程里"
 
 
 def test_release_ops_doc_exists_and_is_internal() -> None:

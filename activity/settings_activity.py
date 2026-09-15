@@ -546,6 +546,21 @@ class SettingsActivity(PageActivity):
             rows.append(("账号服务", str(cfg.get("base_url") or "未配置")))
         rows.append(
             ("下车间视图", "提料分单等下车间单据一律不含价格——与账号权限无关，是单据本身的口径"))
+        # 「单机模式 · 全功能可用」这句在 2026-09-12 加了登录闸门之后就不再全对了：
+        # `db.company_db_login_gate` 只放 via == "cloud" 过，所以单机形态下**公司云库
+        # 是连不上的**，而这一页却写着「全功能可用」、一个字没提库。装机指引又让人先配
+        # db.yaml 再登录，于是「配好了库、页面说全功能可用、库还是连不上」三件事凑在一起，
+        # 人只会以为是库坏了（2026-09-15 放行前审指出）。把库那边的实话原样搬过来。
+        try:
+            from bll.store import db as _db
+
+            st = _db.connection_status()
+            if not st.get("cloud") and str(st.get("engine") or "") == "mysql":
+                rows.append(("公司数据库", str(st.get("reason") or "连不上，原因未知")))
+        except Exception as exc:      # noqa: BLE001 - 查库状态失败不该拦住这一页
+            import sys
+
+            print(f"[settings] 查连库状态失败: {exc!r}", file=sys.stderr, flush=True)
         return rows
 
     def _do_login(self) -> None:

@@ -1,13 +1,16 @@
 # 公司数据库（阿里云 RDS MySQL）连接配置模板。**真配置不由人手工填**：
 # 登录公司账号后由 bll/auth/db_provision.py 从公司云服务器取回，落到 <数据盘>/config/db.yaml。
 # 这份模板只是占位与说明；db.yaml 含口令，不进 git、不进安装包（config/*.yaml 规则已忽略）。
+# **本模板会随安装包装到每一台工厂机器上**，所以库名、库账号名一律写 TODO(plant)，
+# 真值只在服务器下发的 db.yaml 里（2026-09-15 放行前审指出：写了真值等于把「共库叫什么、
+# 应用账号叫什么」贴在每台机器的记事本里，爆破只差一个口令）。
 #
 # ⚠ 拍板留档（2026-09-04/05，同 docs/锦绣前程综合管理系统_结构说明.md 第十节）：
-#   1. ERPF 业务数据的第二去向 = 阿里云 RDS MySQL 8.0 里 jxqchrm2026 库的 erpf_* 表，
-#      与「锦绣前程综合管理系统」共库；不把数据存在 ECS 上。
+#   1. ERPF 业务数据的第二去向 = 阿里云 RDS MySQL 8.0 里的 erpf_* 表，与工厂现有的
+#      综合管理系统共用同一个库；不把数据存在应用服务器上。
 #   2. ERPF 只读若依的 5 张表（客户 / 班组订单 / 补片 / 跟进 / 附件），对若依表零写入；写回需另拍板。
 #   3. 客户以若依 CRM 为准；单号以 LKD ERP 的 JX 号为准，ERPF 只采用不生成，临时号前缀 LS。
-#   4. 连接口令：专用账号 erpf_app，经公司账号登录下发；服务器上只放这一份连接配置，不放业务数据。
+#   4. 连接口令：一个只给 ERPF 用的专用库账号，经公司账号登录下发；服务器上只放这一份连接配置，不放业务数据。
 #   5. 主机白名单写死在 bll/auth/db_provision.py（阿里云 RDS 地址后缀），服务器被改也不会连去别家。
 #
 # 有没有生效：config/app.yaml 的 database.engine 为 auto（缺省）时，本文件填了真值就走 MySQL，
@@ -16,8 +19,8 @@
 engine: mysql
 host: "TODO(plant)"          # RDS 外网地址，形如 rm-xxxxxxxx.mysql.rds.aliyuncs.com
 port: 3306
-database: jxqchrm2026
-user: erpf_app               # 专用账号，只有 erpf_* 表的读写与若依 5 张表的只读
+database: "TODO(plant)"      # 共用库的库名，登录后由服务器下发，不用手填
+user: "TODO(plant)"          # ERPF 专用库账号，只有 erpf_* 表的读写与综合管理系统那几张表的只读
 password: "TODO(plant)"
 table_prefix: erpf_          # ERPF 的表在共用库里的前缀；改了要连建表脚本一起改
 ssl: true                    # RDS 账号带 REQUIRE SSL；给了 ssl_ca 才校验证书，否则只加密不校验

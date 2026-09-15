@@ -32,7 +32,7 @@
 #define AppName        "ERPF"
 #define AppDisplayName "明之言ERPF系统"
 #define AppPublisher   "明之言"
-#define AppVersion     "0.6.7"
+#define AppVersion     "0.6.8"
 #define AppExe         "ERPF.exe"
 
 [Setup]

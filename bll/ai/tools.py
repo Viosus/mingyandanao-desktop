@@ -70,7 +70,7 @@ def _db_status(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
         lines.append(f"数据库：本机 SQLite（{st['path'] or '未提供'}）")
         lines.append(st["reason"])
         lines.append("要连公司云数据库：先核对 config/app.yaml 的 data_root 指向真实存在的"
-                     "数据盘目录，再到设置页「大模型与公司账号」登录公司账号取回连接配置。")
+                     "数据盘目录，再到设置页「账号与权限」登录公司账号取回连接配置。")
 
     counts: list[str] = []
     for table, zh in (("orders", "订单"), ("files", "文件"), ("contracts", "合同"),
