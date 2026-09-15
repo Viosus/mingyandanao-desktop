@@ -32,7 +32,12 @@ class FooterBar(QFrame):
         layout.addWidget(self._alarm_text)
         layout.addStretch()
 
-        self._stats = QLabel("数据库未连接")
+        # **初始文字必须是「还不知道」，不能是一句结论**（2026-09-15 用户报「为什么一直显示
+        # 数据库未连接」的根因）：原先写死「数据库未连接」，而 `refresh_footer_stats` 只在
+        # 「某页改了影响阶段的数据」时才被调用——开机后没人调过它，于是库明明连得好好的，
+        # 底栏一直挂着那句假话。同 CLAUDE.md 那条「全程没有一句话说过这不是云库」的反面：
+        # 那次是该说没说，这次是没查就说。
+        self._stats = QLabel("正在读取统计…")
         self._stats.setObjectName("footerStats")
         layout.addWidget(self._stats)
 

@@ -841,10 +841,12 @@ def connection_status(conn=None) -> dict:
 
     cfg = load_db_config()
     if str(cfg.get("engine") or "sqlite").lower() == "mysql":
-        out.update(engine="mysql", cloud=True, host=str(cfg.get("host") or ""),
+        blocked = company_db_login_gate(cfg)
+        out.update(engine="mysql", cloud=not blocked, host=str(cfg.get("host") or ""),
                    database=str(cfg.get("database") or ""),
                    prefix=str(cfg.get("table_prefix") or dbapi.DEFAULT_PREFIX),
-                   reason="配置指向公司云数据库。")
+                   reason=(f"配置指向公司云数据库，但还连不上：{blocked}" if blocked
+                           else "配置指向公司云数据库。"))
         return out
 
     # 到这里就是单机 SQLite：把「为什么不是云库」查清楚说明白
@@ -875,6 +877,41 @@ def connection_status(conn=None) -> dict:
     return out
 
 
+def company_db_login_gate(cfg: dict | None = None) -> str:
+    """连**公司云数据库**之前必须先登录公司账号。返回拦住的中文原因；能连就返回空串。
+
+    为什么要有这道闸（2026-09-15 用户「现在我不登陆都能连数据库，不该这样」）
+    ------------------------------------------------------------------------
+    现场机器普遍是这个形态：数据盘上有**老流程下发的 `db.yaml`**（带 RDS 真口令），
+    却没有 `auth.yaml` —— 于是 `current_identity` 判成单机模式、给「本机（管理员）」全权，
+    不登录也能连公司库、看单价与财务。2026-09-13 上账号系统时**有意没堵**这个口，
+    理由写在 `docs/账号系统上线_管理员落地.md` 第 5 节：发号之前堵上会把所有人锁在门外。
+    **2026-09-15 号已发完（12 个真账号），那个理由到期了。**
+
+    判据只有一条：**公司库 = 公司账号**。`via == "cloud"` 才放行；单机 SQLite 不受影响
+    （那是没上云的厂本来就该有的形态）。
+
+    **说清楚这道闸能做什么、不能做什么**：它锁的是**这个应用的前门**。`db.yaml` 还在磁盘上，
+    谁拿它配个 MySQL 客户端照样连得上——**真正收权只有一个动作：在 RDS 上给 `erpf_app`
+    换口令并更新服务器上那份 `db.yaml`**（见管理员落地清单第 5 节第 3 步）。
+    别把这道闸当成权限边界，它是「让应用的行为对得上账号系统」。
+    """
+    try:
+        from bll.auth.service import current_identity
+    except Exception as exc:  # noqa: BLE001 - 账号模块坏了 = 状态不明 = 不放行
+        return f"账号模块加载失败（{exc.__class__.__name__}），为安全起见不连公司数据库。"
+    try:
+        who = current_identity()
+    except Exception as exc:  # noqa: BLE001
+        return f"判不出当前身份（{exc.__class__.__name__}），为安全起见不连公司数据库。"
+    if who.via == "cloud":
+        return ""
+    if who.why_not:
+        return who.why_not
+    return ("这台机器还没登录过公司账号。公司数据库要登录之后才能连"
+            "——到设置页「账号与权限」登录一次，连接配置与权限会一起取回。")
+
+
 def connect(db_path: str | Path | None = None):
     """打开库并保证 schema 就绪。
 
@@ -888,6 +925,9 @@ def connect(db_path: str | Path | None = None):
         if str(cfg.get("engine") or "sqlite").lower() == "mysql":
             from bll.store import dbapi
 
+            blocked = company_db_login_gate(cfg)
+            if blocked:
+                raise dbapi.DbUnavailable(blocked)
             return dbapi.connect_mysql(cfg, tables=tuple(_TABLES), verify=verify_schema)
         path = default_db_path()
     else:

@@ -190,6 +190,10 @@ def main() -> None:
     # 没上云的文件本体补传（2026-09-12）：只在真正启动这条路上发起。自检与截图都在上面
     # 提前 return 了，碰不到它——**验证动作不许改生产数据**（2026-09-11 那次事故的口径）。
     QTimer.singleShot(window._SWEEP_DELAY_MS, window.start_blob_sweep)  # noqa: SLF001
+    # 底栏统计开机就刷一次（2026-09-15）。**发起时机放在这里而不是 MainWindow.__init__**，
+    # 理由同上面那条：建窗口不该有连库这种副作用，离屏测试与截图碰不到才对。
+    # 不刷的话底栏会一直挂着「正在读取统计…」——同样是一句没被核实过的话。
+    QTimer.singleShot(300, window.refresh_footer_stats)
     sys.exit(app.exec())
 
 

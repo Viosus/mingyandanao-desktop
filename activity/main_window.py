@@ -696,15 +696,25 @@ class MainWindow(QMainWindow):
             pass
 
     def refresh_footer_stats(self) -> None:
-        """底栏统计（读库失败时保持原样，不弹错打断操作）。"""
+        """底栏统计。读不了库就**如实说为什么**，不弹窗、不保持原样。
+
+        原先是 `except OSError: return`——连不上时底栏保持原样，于是开机那句写死的初始文字
+        会一直挂着（2026-09-15 用户报「为什么一直显示数据库未连接」）。「保持原样」在这里
+        等于「让上一句话继续代表现在的状态」，而那句话可能从来没对过。
+        """
         try:
             from bll.store import db, stores
 
             conn = db.connect()
-        except OSError:
+        except OSError as exc:
+            # DbUnavailable 的中文原因已经是人话（未登录 / 口令被换 / 连不上），直接摆出来
+            said = str(exc).strip() or "连不上数据库"
+            self._footer.set_stats(said if len(said) <= 40 else said[:38] + "…")
+            self._footer.setToolTip(said)
             return
         try:
             self._footer.set_stats(stores.order_stats_text(conn))
+            self._footer.setToolTip("")
         except Exception:  # noqa: BLE001 - 统计文案失败不该影响主流程
             pass
         finally:

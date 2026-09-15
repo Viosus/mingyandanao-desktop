@@ -294,10 +294,25 @@ def test_connect_mysql_unreachable_host_says_human_words_without_password(monkey
 
 
 def test_db_connect_routes_by_engine(monkeypatch, tmp_path):
-    """没给路径时按配置分流；engine=mysql 但没配置 → DbUnavailable，不静默回落 SQLite。"""
+    """没给路径时按配置分流；engine=mysql 连不上 → DbUnavailable，**不静默回落 SQLite**。
+
+    两条拦截各验一次（2026-09-15 加了登录闸门之后）：
+    ① 没登录公司账号 → 闸门先拦（`company_db_login_gate`）；
+    ② 登录了但连接配置还是占位 → `connect_mysql` 再拦。
+    两条都必须抛 DbUnavailable 并指向设置页——**静默回落到空 SQLite 是这条链上最贵的一种失败**
+    （CLAUDE.md「data_root 写错 = 整个系统静默退回空库」那条事故）。
+    """
     import bll.store.db as db_mod
 
     monkeypatch.setattr(db_mod, "load_db_config", lambda: {"engine": "mysql", "host": "TODO(plant)"})
+
+    # ① 未登录：闸门拦下
+    with pytest.raises(OSError, match="公司账号") as got:
+        db_mod.connect()
+    assert "账号与权限" in str(got.value)
+
+    # ② 假装已登录：轮到连接配置那一关
+    monkeypatch.setattr(db_mod, "company_db_login_gate", lambda cfg=None: "")
     with pytest.raises(OSError, match="登录公司账号"):
         db_mod.connect()
     # 给了路径永远是 sqlite（测试与工具用）
