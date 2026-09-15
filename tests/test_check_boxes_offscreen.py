@@ -237,7 +237,7 @@ def test_box_findings_land_in_the_table_with_chinese_rule_names(
     page._on_box_checked(boxes, report, "")                   # noqa: SLF001
     assert page._table.rowCount() == 1                        # noqa: SLF001
     assert page._table.item(0, 0).text() == "错误"             # noqa: SLF001
-    assert page._table.item(0, 1).text() == "两框逐片对不上"    # noqa: SLF001
+    assert page._table.item(0, 1).text() == "两框逐片对账"      # noqa: SLF001
     from PySide6.QtCore import Qt
 
     rid = page._table.item(0, 1).data(Qt.ItemDataRole.UserRole)   # noqa: SLF001

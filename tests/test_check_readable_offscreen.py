@@ -165,7 +165,7 @@ def test_detail_panel_says_so_when_there_is_no_file(page) -> None:
 # ---------------------------------------------------------------- 没得比 ≠ 对不上
 
 def test_nothing_to_compare_no_longer_wears_the_mismatch_name() -> None:
-    """「…逐片比对这一项没得比」不该顶着「两框逐片对不上」这个名字。"""
+    """「…逐片比对这一项没得比」不该顶着「两框逐片对账」这个名字。"""
     from bll.check.cross_box import NOCOMPARE_ID, RULE_IDS
     from bll.check.rules import rule_desc, rule_title
 

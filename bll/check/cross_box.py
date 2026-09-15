@@ -480,9 +480,32 @@ def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFindi
 
 
 def _values_agree(va: list[str], vb: list[str], *, prefix_ok: bool) -> bool:
+    """两边这一格算不算「对得上」。
+
+    `prefix_ok`（客户 / 项目）这两格另外做一次 **NFKC 归一 + 去空白**（2026-09-15 修）。
+    真事：山东冠鲁那一单的合同与料单，项目名只差**全角括号与半角括号**——
+    「…歇甲庄村(A地块)…」对「…歇甲庄村（A地块）…」，逐字比就报「项目对不上，
+    请先确认这两份单子是不是同一单」。两份单据是人分别在两个输入法状态下敲的，
+    这是同一个项目；而它当时是这次核对**唯一一条「要处理的」**，
+    一份报告里唯一那条待办是假的，比没有报告还糟。
+
+    NFKC 是 Unicode 自己的兼容等价（全角↔半角、①→1 之类），不是我们手写的词表
+    （铁律 4 说的是限值与词表，这里没有可调的东西——「全角括号和半角括号是同一个
+    字符」不是本厂口径，是文字本身的事实）。
+    **合同号与供方仍然逐字比**：那两格是身份，宽容一格就可能把两家的单子对在一起。
+    """
+    def norm(text: str) -> str:
+        import unicodedata
+        return "".join(unicodedata.normalize("NFKC", text or "").split())
+
     for x in va:
         for y in vb:
-            if x == y or (prefix_ok and (x.startswith(y) or y.startswith(x))):
+            if x == y:
+                return True
+            if not prefix_ok:
+                continue
+            nx, ny = norm(x), norm(y)
+            if nx and ny and (nx == ny or nx.startswith(ny) or ny.startswith(nx)):
                 return True
     return False
 
