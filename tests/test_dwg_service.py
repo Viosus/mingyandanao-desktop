@@ -184,12 +184,16 @@ def test_ai_drawing_tools(tmp_path) -> None:
     assert TOOLS["link_drawing_no"].readonly
 
     conn = db.connect(str(tmp_path / "tools.db"))
-    # 读图工具：文件不存在时如实说
-    out = TOOLS["read_drawing_text"].handler(conn, {"path": str(tmp_path / "无.dwg")})
-    assert "找不到图纸文件" in out
-    # 读一个真 DXF
+    # 读图工具只认 file_id（2026-09-15 用户「所有链接本地盘的接口全都弃用」）：
+    # 库里没有这个编号时如实说，并指去 order_files——不再说「找不到图纸文件」，
+    # 那句在文件只在云端时是假话（见 tests/test_ai_file_tools.py）
+    out = TOOLS["read_drawing_text"].handler(conn, {"file_id": 424242})
+    assert "424242" in out and "order_files" in out
+    # 读一个真 DXF：登记成一条还没上云的 files 行，取件走 blobs.materialize 第 1 步（本机那份）
     path = _make_dxf(tmp_path / "t.dxf", ["图号：BLJG-201"])
-    out = TOOLS["read_drawing_text"].handler(conn, {"path": str(path)})
+    fid = conn.execute("INSERT INTO files(sha256, src_path, doc_kind) VALUES(?,?,?)",
+                       ("t", str(path), "drawing")).lastrowid
+    out = TOOLS["read_drawing_text"].handler(conn, {"file_id": fid})
     assert "BLJG-201" in out
     # 图号关联：参数缺失如实说
     assert "参数缺失" in TOOLS["link_drawing_no"].handler(conn, {})

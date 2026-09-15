@@ -190,16 +190,126 @@ def _run_check(conn: sqlite3.Connection, args: dict) -> str:
     return f"{said}（本次核对记录编号 {run_id}）"
 
 
+def _library_file(conn: sqlite3.Connection, args: dict) -> tuple[str, str, int | None]:
+    """工具入参 `file_id` → 本机一个能打开的路径，**需要时从云端取回**。
+
+    返回 (路径, 中文说明, file_id)；拿不到时路径为空串，说明就是要回灌给模型的那句话。
+
+    **只认 file_id，不认本机路径**（2026-09-15 用户两条：「qwen3.8 还是没法读 oss 里面的东西」
+    与「把整个应用里面所有链接本地盘的接口全都弃用」）。在此之前 excel_read /
+    read_drawing_text 都只吃 `path`，第一句就是 `Path(path).is_file()`，不成立就回
+    「找不到文件」——而真库里绝大多数文件本机根本没有实体，只在 OSS 上。那句话是**假的**：
+    文件在，只是不在这台机器上；模型照铁律二转述，就成了「库里没有这份文件」。
+    同一批 2026-09-12「去本地化」的改造，核对页 / 接单页 / 格式页 / 右键菜单全改过来了，
+    唯独 AI 这一层漏了（`bll/ai/` 里 blobs / files_open 零命中）。
+
+    取件走 `blobs.materialize`——用 handler 手上现成的 `conn`，别走 `files_open.local_path_for`
+    （它自己 `db.connect()` 不带参数，连的是缺省库而不是本会话的 `_db_path`）。
+    第二格的说明**必须原样交给模型**：「这份文件还没上云，打开的是本机那份」「本机改过还没同步」
+    这些都是实话（铁律 3），不是可以丢掉的噪音。
+    """
+    fid = args.get("file_id")
+    if fid in (None, ""):
+        return "", "参数缺失：file_id（库里的文件编号）。先用 order_files 列出这一单有哪些文件。", None
+    try:
+        fid = int(fid)
+    except (TypeError, ValueError):
+        return "", f"file_id 要是整数，收到的是 {fid!r}。先用 order_files 列出这一单有哪些文件。", None
+    row = conn.execute("SELECT id FROM files WHERE id = ?", (fid,)).fetchone()
+    if row is None:
+        return "", f"库里没有编号为 {fid} 的文件。用 order_files 查这一单实际有哪些。", fid
+    from bll.store import blobs
+
+    path, note = blobs.materialize(conn, {"id": fid})
+    return path, note, fid
+
+
+def file_label(conn: sqlite3.Connection, file_id) -> str:
+    """一份文件给人看的一句话：「文件 #37《T6-01 玻璃提料单.xls》（料单）」。查不到就返回空串。
+
+    给确认卡片用（铁律 2：参数原值回显）——写操作的参数里只有 `file_id: 37`，
+    人看不出是哪份表，得把文件名一起摆出来。文件名与单据类型的取法和 order_files 一份口径。
+    """
+    from pathlib import Path
+
+    from bll.store.customer_overview import DOC_KIND_ZH
+
+    try:
+        r = conn.execute("SELECT src_path, archive_path, oss_key, doc_kind FROM files WHERE id = ?",
+                         (int(file_id),)).fetchone()
+    except (TypeError, ValueError, sqlite3.Error):
+        return ""
+    if r is None:
+        return ""
+    r = dict(r)
+    raw = str(r.get("archive_path") or r.get("src_path") or "")
+    name = Path(raw.replace(chr(92), "/")).name if raw else ""
+    if not name and r.get("oss_key"):
+        name = str(r["oss_key"]).rsplit("/", 1)[-1]
+    code = str(r.get("doc_kind") or "")
+    kind_zh = DOC_KIND_ZH.get(code) or ("未知类型" if code else "未分类")
+    return f"文件 #{int(file_id)}《{name or '无文件名'}》（{kind_zh}）"
+
+
+def _order_files(conn: sqlite3.Connection, args: dict) -> str:
+    """列一单名下库里登记的文件（含只在云端的），给模型 file_id（只读）。
+
+    在此之前 40 个工具里**没有一个**把 files 表的行交给模型：它能数出「客户资料文件 1 份」，
+    却拿不到任何一份的编号，于是 excel_read / read_drawing_text / assign_to_order 要的
+    file_id 无处可得。**只交 file_id / 单据类型 / 文件名 / 在哪儿**，不交 src_path 与
+    archive_path——交了模型就会拿去当路径用，绕回本机优先那条死路。
+    单据类型翻中文走 DOC_KIND_ZH 并兜住没见过的码（共库那条：插件会写我们没有的码）。
+    """
+    from pathlib import Path
+
+    from bll.store import blobs
+    from bll.store.customer_overview import DOC_KIND_ZH
+    from bll.store.order_ops import find_order_by_any_no
+
+    text = str(args.get("order_no") or "").strip()
+    if not text:
+        return "参数缺失：order_no（合同号或单据号）"
+    order = find_order_by_any_no(conn, text)
+    if order is None:
+        return f"没有找到合同号或单据号「{text}」"
+    rows = [dict(r) for r in conn.execute(
+        "SELECT id, src_path, archive_path, oss_key, kind, doc_kind"
+        " FROM files WHERE order_id = ? ORDER BY id", (int(order["id"]),))]
+    if not rows:
+        return f"合同号 {order.get('contract_no') or '未提供'} 名下库里没有登记任何文件。"
+    out = []
+    for r in rows:
+        raw = str(r.get("archive_path") or r.get("src_path") or "")
+        name = Path(raw.replace(chr(92), "/")).name if raw else ""
+        if not name and r.get("oss_key"):
+            name = str(r["oss_key"]).rsplit("/", 1)[-1]
+        code = str(r.get("doc_kind") or "")
+        kind_zh = DOC_KIND_ZH.get(code) or ("未知类型" if code else "未分类")
+        if r.get("oss_key"):
+            where = "本机缓存（马上能读）" if blobs.is_cached(r) else "云端（读的时候自动取回）"
+        else:
+            where = "还没上云（只在导入它的那台机器上）"
+        out.append({"file_id": int(r["id"]), "单据类型": kind_zh,
+                    "文件名": name or "（无文件名）", "在哪儿": where})
+    return _dump({"合同号": order.get("contract_no") or "未提供",
+                  "文件": out,
+                  "说明": "读内容用 excel_read / read_drawing_text 并传 file_id；文件本体在云端，会自动取回本机。"})
+
+
 def _excel_read(conn: sqlite3.Connection, args: dict) -> str:
-    """读一份 Excel 的内容（只读）。AI 编辑表格前先用这个看清现状。"""
+    """读一份 Excel 的内容（只读）。AI 编辑表格前先用这个看清现状。按 file_id 取件，云端自动取回。"""
     from bll.excel.session import read_sheet
 
-    data, said = read_sheet(str(args.get("path") or ""),
-                            str(args.get("sheet") or ""),
+    path, note, _fid = _library_file(conn, args)
+    if not path:
+        return note
+    data, said = read_sheet(path, str(args.get("sheet") or ""),
                             max_rows=min(int(args.get("max_rows") or 100), 300))
     if data is None:
         return said
     out = {"sheet": data["sheet"], "rows": data["rows"]}
+    if note:
+        out["取件说明"] = note
     if data["truncated"]:
         out["note"] = data["truncated"]
     if not data["editable"]:
@@ -215,10 +325,27 @@ def _excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:
     """
     from bll.excel.session import set_cells
 
-    _ok, said = set_cells(str(args.get("path") or ""),
-                          str(args.get("sheet") or ""),
-                          args.get("cells") if isinstance(args.get("cells"), list) else [])
-    return said
+    path, note, fid = _library_file(conn, args)
+    if not path:
+        return note
+    ok, said = set_cells(path, str(args.get("sheet") or ""),
+                         args.get("cells") if isinstance(args.get("cells"), list) else [])
+    if not ok or fid is None:
+        return said
+    # **写完必须回传**：改的是 cache/blobs/<键> 那份缓存，不回传就只留在本机、云端仍是旧内容，
+    # 别的机器取件核哈希对得上旧对象——人以为 AI 改过了，实际谁都看不见。
+    # 回传的是**刚才编辑的那条路径**（同 activity/excel_activity._resync_to_cloud）。
+    # 回传失败只是多一句话，不把「已保存」说成失败：文件确实已经写到磁盘上了（铁律 3）。
+    from bll.store import blobs
+
+    try:
+        _changed, sync_note = blobs.resync_if_changed(conn, fid, local_path=path)
+    except Exception as exc:  # noqa: BLE001 - 回传是旁路
+        import sys
+
+        print(f"[ai] excel 回传失败 {fid}: {exc!r}", file=sys.stderr, flush=True)
+        sync_note = "没能回传云端，改动只在这台机器上；请到 Excel 页打开这份表再保存一次。"
+    return f"{said}　{sync_note}" if sync_note else said
 
 
 def _read_hint_propose(conn: sqlite3.Connection, args: dict, ctx: "ToolContext") -> str:
@@ -383,13 +510,11 @@ def _compose_remark(conn: sqlite3.Connection, args: dict) -> str:
 
 
 def _read_drawing_text(conn: sqlite3.Connection, args: dict) -> str:
-    """读图纸文字（DWG 需配好 CAD 通道；读不到如实说，不猜图里有什么）。"""
-    path = str(args.get("path") or "").strip()
+    """读图纸文字（DWG 需配好 CAD 通道；读不到如实说，不猜图里有什么）。按 file_id 取件，云端自动取回。"""
+    path, note, _fid = _library_file(conn, args)
     if not path:
-        return "参数缺失：path（图纸文件路径）"
+        return note
     p = Path(path)
-    if not p.is_file():
-        return f"找不到图纸文件：{path}"
     try:
         from bll.dwg.service import open_drawing
 
@@ -402,6 +527,7 @@ def _read_drawing_text(conn: sqlite3.Connection, args: dict) -> str:
     texts = [t.text for t in doc.texts][:limit]
     return _dump({
         "file": p.name,
+        "取件说明": note,
         "dwg_version": doc.dwg_version,
         "dxf_version": doc.dxf_version,
         "layers": doc.layers[:40],
@@ -614,7 +740,6 @@ def _create_order(conn: sqlite3.Connection, args: dict) -> str:
 def _get_order(conn: sqlite3.Connection, args: dict) -> str:
     """按单号或单据号查一单（只读）：基本信息、名下单据数量、归档文件夹在哪（2026-09-07：
     「拿着单据号能到那一单的整个文件夹」——AI 要答得出路径）。"""
-    from bll.sources.importer import archive_dir_for
     from bll.store.customer_overview import order_summary
     from bll.store.order_ops import find_order_by_any_no
 
@@ -626,8 +751,6 @@ def _get_order(conn: sqlite3.Connection, args: dict) -> str:
         return f"没有找到合同号或单据号「{text}」"
     oid = int(order["id"])
     counts = order_summary(conn, oid)
-    folder = archive_dir_for(str(order.get("customer") or ""), str(order.get("project_name") or ""),
-                             str(order.get("contract_no") or ""))
     lines = [
         f"合同号：{order.get('contract_no') or '未提供'}",
         f"单据号：{order.get('doc_no') or '未提供'}",
@@ -637,7 +760,11 @@ def _get_order(conn: sqlite3.Connection, args: dict) -> str:
         f"下单日期：{order.get('order_date') or '未提供'}　交货日期：{order.get('delivery_date') or '未提供'}",
         f"任务单 {counts['task_sheets']} 张、料单 {counts['material_lists']} 份、合同 {counts['contracts']} 份、"
         f"报价 {counts['quotes']} 份、客户资料文件 {counts['files']} 份、导出文书 {counts['exports']} 份",
-        f"归档文件夹：{folder}（{'已建' if folder.is_dir() else '还没建，没有文件归到它名下'}）",
+        # 不再报本机归档目录（2026-09-15 用户「所有链接本地盘的接口全都弃用」）：原先这里按
+        # `folder.is_dir()` 写「还没建，没有文件归到它名下」，而上一行刚说过「客户资料文件 1 份」
+        # ——文件全在云端、本机目录没建时两句必然对打，模型照后一句答就是「这一单没有文件」。
+        (f"文件本体在云端：用 order_files 列出这 {counts['files'] + counts['exports']} 份的编号，"
+         "再按 file_id 读" if counts['files'] + counts['exports'] else "这一单名下还没有任何文件"),
     ]
     return "\n".join(lines)
 
@@ -955,24 +1082,29 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("get_check_report", "取最近一次信息核对的结果（规则/发现/级别）",
              _p({"limit": {"type": "integer", "description": "最多返回发现条数，默认 30"}}),
              _get_check_report, True),
+    ToolSpec("order_files",
+             "列出某一单名下库里登记的全部文件：file_id、单据类型、文件名、在哪儿（云端/本机缓存）。"
+             "要读任何一份文件之前先调这个拿 file_id",
+             _p({"order_no": {"type": "string", "description": "合同号或单据号"}}, ["order_no"]),
+             _order_files, True),
     ToolSpec("excel_read",
              "读一份 Excel 表格的内容（xlsx/xls）。用户让你看或改某份表时，"
-             "先用这个把现状读出来",
-             _p({"path": {"type": "string", "description": "文件完整路径"},
+             "先用这个把现状读出来。文件本体在云端，按 file_id 自动取回，不需要路径",
+             _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files 查得到）"},
                  "sheet": {"type": "string", "description": "工作表名，空=第一张"},
-                 "max_rows": {"type": "integer"}}, ["path"]),
+                 "max_rows": {"type": "integer"}}, ["file_id"]),
              _excel_read, True),
     ToolSpec("excel_set_cells",
              "改一份 xlsx 的若干单元格并保存（保存前自动备份原件）。"
              "一次最多 20 格；单元格地址写 D5 这种格式；值以 = 开头就是写公式。"
              "写操作，需用户确认",
-             _p({"path": {"type": "string", "description": "文件完整路径"},
+             _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files 查得到）；改完自动回传云端"},
                  "sheet": {"type": "string", "description": "工作表名，空=第一张"},
                  "cells": {"type": "array", "description": "要改的格",
                            "items": {"type": "object", "properties": {
                                "cell": {"type": "string"},
                                "value": {}}, "required": ["cell"]}}},
-                ["path", "cells"]),
+                ["file_id", "cells"]),
              _excel_set_cells, False),
     ToolSpec("read_hint_propose",
              "记一条「读图认知」：图纸里的图层名/颜色号/文字前缀是什么意思"
@@ -1035,9 +1167,9 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _compose_remark, True),
     ToolSpec("read_drawing_text",
              "读 DWG/DXF 图纸里的文字与图号（DWG 需已配好 CAD 通道，未配则只返回版本信息与说明）",
-             _p({"path": {"type": "string", "description": "图纸文件完整路径"},
+             _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files 查得到）；云端图纸自动取回"},
                  "limit": {"type": "integer", "description": "最多返回多少条文字，默认 120"}},
-                ["path"]),
+                ["file_id"]),
              _read_drawing_text, True),
     ToolSpec("link_drawing_no", "按图号查库里对应的料单行与任务单行（图纸与单据的连接键）",
              _p({"drawing_nos": {"type": "array", "items": {"type": "string"},

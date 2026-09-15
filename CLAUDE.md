@@ -401,6 +401,29 @@
   （全仓 18 处都写「账号与权限」，只有它写「大模型与公司账号」）；
   《使用手册》还拿已经删掉的「待现场复尺」当提醒级的例子。
 
+- **AI 读文件只认 file_id、从云端取回（2026-09-15 用户「qwen3.8 还是没法读 oss 里面的东西」+
+  「把整个应用里面所有链接本地盘的接口全都弃用」）**。查实 AI 那一层**整个没有走云端取件的路**：
+  `bll/ai/` 里 blobs / files_open / materialize 零命中。三段都断着：① 40 个工具里没有一个把
+  files 行交给模型，它能数出「文件 1 份」却拿不到任何 file_id（`assign_to_order` 要 ids 也无处得）；
+  ② `excel_read` / `read_drawing_text` 只吃 `path`，第一句就是 `Path(path).is_file()`，不成立回
+  「找不到文件」——真库里绝大多数文件本机没有实体，那句是**假话**，模型照铁律二转述就成了
+  「库里没有这份文件」；③ `get_order` 端给模型一条本机归档目录并按 `is_dir()` 写「还没建，没有文件
+  归到它名下」，与上一行「文件 1 份」自相矛盾。同一批 2026-09-12 去本地化的改造，界面各页全改了，
+  唯独 AI 漏了。2026-09-12 用户那次报「所有的文件没有都上传到 oss，导致 AI 读不了」，当时只补了
+  **上传**（`start_blob_sweep`），读的那一侧一直没动——「还是」说的就是这半截。
+  落地：新只读工具 `order_files`（file_id / 单据类型 / 文件名 / 在哪儿，**不交 src_path/archive_path**
+  ——交了模型就拿去当路径用）；三个读写文件的工具**只认 `file_id`、`path` 参数整个删掉**（用户第二条），
+  取件走 `_library_file` → `blobs.materialize(conn, {"id": fid})`（用 handler 手上的 conn，别走
+  `files_open.local_path_for`——它自己 `db.connect()` 不带参数）；materialize 的第二格说明**原样交给模型**；
+  `excel_set_cells` 改完 `resync_if_changed(conn, fid, local_path=刚编辑的那条路径)` 回传（不回传就只留在
+  cache/ 里、云端仍是旧的，别的机器看不见）；确认卡带出 `file_label`（只印 `file_id: 37` 人看不出是哪份表）；
+  `bll/check/from_db.load_drawings` 原先 `SELECT src_path, archive_path` 两列轮流 is_file——**云端图纸一张
+  都进不了核对**，AI `run_check` 与导入后自动重跑都对模型说「没有图纸」，现改走 materialize，
+  `describe_inputs` 把「登记了 N 张但取不到」与「没有图纸」分成两句；提示词铁律二为「取件失败」留例外、
+  新增铁律十教模型 order_files → file_id 这条唯一正路。
+  真云端文件端到端验过（file_id=105 本机无实体：列出→取回→读出 13×8，取件后库里一字未动）。
+  测试 `tests/test_ai_file_tools.py`；`test_no_ai_tool_accepts_a_local_path` 锁死「AI 工具面里不许再有 path」。
+
 - **矢量 PDF 图纸转 CAD（2026-09-14 拍板，两路各六 / 五个探针实测）**：用户「把 pdf 图转 CAD
   做进我的应用，和隔壁的转格式功能对接一下」。**可行，而且是这条链上唯一不用猜的一段**——
   矢量 PDF 里存的就是精确坐标，抽出来写进 DXF 是等价变换，不是识别。实测：真实加工图的一个

@@ -165,6 +165,32 @@ class ChatService:
     def _connect(self) -> sqlite3.Connection:
         return db.connect(self._db_path)
 
+    def _file_arg_note(self, arguments: str) -> str:
+        """写操作参数里带 `file_id` 时，补一句「要改的是哪份文件」给确认卡（2026-09-15）。
+
+        AI 改 Excel 现在按 file_id 取件（云端为真），确认卡上的原值只剩一个数字，
+        人看不出是哪份表。查不到就返回空串——卡片照常弹，别因为这一句拦住确认。
+        """
+        try:
+            fid = json.loads(arguments).get("file_id")
+        except (ValueError, AttributeError):
+            return ""
+        if fid in (None, ""):
+            return ""
+        try:
+            conn = self._connect()
+        except OSError:
+            return ""
+        try:
+            from bll.ai.tools import file_label
+
+            label = file_label(conn, fid)
+        except Exception:  # noqa: BLE001 - 只是补一句说明，出错不拦确认
+            return ""
+        finally:
+            conn.close()
+        return f"\n要改的是：{label}" if label else ""
+
     # ---- 会话管理 ----
 
     def create_session(self, title: str = "", mode: str = "normal") -> int:
@@ -476,7 +502,9 @@ class ChatService:
                 state.awaiting_kind = "confirm"
                 on_event("confirm_required", {
                     "name": call.name,
-                    "description": spec.description,
+                    # 参数里只有 `file_id: 37` 时人看不出是哪份表，把文件名一起摆到卡上
+                    # （铁律 2「参数原值回显」的本意是让人看得懂自己在确认什么）
+                    "description": spec.description + self._file_arg_note(call.arguments),
                     "arguments": _pretty_args(call.arguments),
                     "state": state,
                 })

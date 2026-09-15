@@ -259,16 +259,23 @@ def test_excel_tools_are_graded() -> None:
     assert TOOLS["excel_set_cells"].readonly is False, "改表不过确认卡就是绕开铁律 2"
 
 
-def test_excel_set_cells_tool_end_to_end(tmp_path) -> None:
+def test_excel_set_cells_tool_end_to_end(tmp_path, monkeypatch) -> None:
     from openpyxl import load_workbook
 
     from bll.ai.tools import TOOLS
+    from bll.store import blobs
 
     f = _make_xlsx(tmp_path)
     conn = db.connect(str(tmp_path / "erpf.db"))
+    # 工具只认 file_id（2026-09-15「所有链接本地盘的接口全都弃用」）：登记成一条还没上云的
+    # files 行，取件走 materialize 第 1 步拿到本机那份。回传那一截在 test_ai_file_tools 里锁，
+    # 这里只看「改表 + 备份」端到端，把回传打桩掉免得去碰 OSS。
+    fid = conn.execute("INSERT INTO files(sha256, src_path, doc_kind) VALUES(?,?,?)",
+                       ("x", str(f), "material_list")).lastrowid
+    monkeypatch.setattr(blobs, "resync_if_changed", lambda *a, **k: (False, ""))
     try:
         said = TOOLS["excel_set_cells"].handler(conn, {
-            "path": str(f), "sheet": "料单",
+            "file_id": fid, "sheet": "料单",
             "cells": [{"cell": "B1", "value": 999}]})
     finally:
         conn.close()

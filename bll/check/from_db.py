@@ -76,28 +76,29 @@ def load_drawings(conn: sqlite3.Connection,
     返回 (打开的图纸列表, 其中读不出内容的份数)。
 
     筛选判据**照抄 `bll/workflow/stages._stage_dwg`**（四条 OR），两处必须一致
-    ——否则阶段条说有图纸、核对说没图纸；同样取 src_path 与 archive_path 两列，
-    原件不在了回退归档副本。打不开、读不出的**如实计数**，不假装读到了。
+    ——否则阶段条说有图纸、核对说没图纸。打不开、读不出的**如实计数**，不假装读到了。
+
+    **取件走 `blobs.materialize`，不再看本机两列**（2026-09-15 用户「qwen3.8 还是没法读 oss
+    里面的东西」+「所有链接本地盘的接口全都弃用」）：原先这里 `SELECT src_path, archive_path`
+    只取两列、轮流 `is_file()`，正是 CLAUDE.md 点名禁止的「拿两列拼裸 dict」——真库里图纸
+    全在 OSS 上、本机没有实体，于是**云端图纸一张都进不了核对**，`drawings=0`，
+    `describe_inputs` 接着对模型和核对页说「没有图纸」。用户没点名任何文件、只是让 AI
+    核对一单，就被平静地告知没有图纸。AI 的 `run_check` 工具与导入后自动重跑都走这条路。
     """
     from bll.drawings import open_any_drawing
+    from bll.store import blobs
 
     where = " WHERE" if order_id is None else " WHERE order_id = ? AND"
     params: list = [] if order_id is None else [order_id]
     rows = conn.execute(
-        "SELECT src_path, archive_path FROM files" + where +
+        "SELECT id, src_path, archive_path, oss_key, kind, doc_kind FROM files" + where +
         " (kind LIKE '%dwg%' OR kind LIKE '%dxf%' OR kind LIKE '%drawing%'"
         "  OR doc_kind = 'drawing')", params).fetchall()
-
-    from pathlib import Path
 
     drawings: list = []
     unreadable = 0
     for r in rows:
-        path = ""
-        for candidate in (r["src_path"], r["archive_path"]):
-            if candidate and Path(str(candidate)).is_file():
-                path = str(candidate)
-                break
+        path, _why = blobs.materialize(conn, dict(r))
         if not path:
             unreadable += 1
             continue
@@ -158,10 +159,15 @@ def describe_inputs(inputs) -> str:
     bits.append(f"{n_ts} 张任务单（{inputs.get('task_lines') or 0} 行）"
                 if n_ts else "没有任务单")
     n_dwg = int(inputs.get("drawings") or 0)
+    bad = int(inputs.get("drawings_unreadable") or 0)
     if n_dwg:
-        bad = int(inputs.get("drawings_unreadable") or 0)
         bits.append(f"{n_dwg} 张图纸" + (f"（其中 {bad} 张读不出文字，没参与图号核对）"
                                         if bad else ""))
+    elif bad:
+        # 登记了图纸、但一张都没取到（本机没有、云端也没取回来）——这和「没有图纸」是两回事，
+        # 原先 n_dwg==0 时直接落到下一支说「没有图纸」，unreadable 算出来却一个字说不出口
+        # （2026-09-15 放行前审：图纸明明登记在库里，只是这台机器够不着）
+        bits.append(f"{bad} 张图纸取不到（本机没有、云端也没取回来），没参与图号核对")
     elif "drawings" in inputs:
         # 老记录没有这个键——不知道就不说，别把「没记录」说成「没有」
         bits.append("没有图纸")

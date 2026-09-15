@@ -151,6 +151,7 @@ class ToolStrip(QFrame):
         "update_order_field": "改订单字段", "export_task_sheets_csv": "导出任务单",
         "export_material_list": "导出料单", "read_drawing_text": "读图纸文字",
         "link_drawing_no": "查图号关联",
+        "order_files": "列这一单的文件",
     }
 
     def __init__(self, name: str, arguments: str, parent: QWidget | None = None) -> None:
