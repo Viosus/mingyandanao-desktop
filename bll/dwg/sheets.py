@@ -82,6 +82,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll.dwg.dxf_reader import strip_text_codes
+from bll.dwg.pdf_scale import is_scale_pair
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +113,23 @@ _FIELD_SYNONYMS: dict[str, tuple[str, ...]] = {
 
 #: 比例写法。全角冒号真实存在（另一家绘图室 43/43 写的是「1：2」），先归一再解析。
 _SCALE_RE = re.compile(r"^\s*(\d{1,4})\s*[:：/]\s*(\d{1,5})\s*$")
+
+
+def _parse_scale(text: str) -> str:
+    """整段文字是不是一个制图比例。是就归一成 `N:M`，不是返回空串。
+
+    **判据与 `bll/dwg/pdf_scale.is_scale_pair` 共用一份**（2026-09-15 发 0.6.7 前审出）：
+    光「两个数中间有个冒号或斜杠」不够——图签里的时间与年月也是这个形状。实测这条正则
+    原先认 `10:30`、`2026/09`、`01/5`、`2:3`；前三个显然不是比例，`2:3` 也不是制图比例
+    （真实制图比例是 1:N 或 N:1，本仓实测那 59 个图框 59/59 都是 1:5）。
+    认错的后果分两处：`_is_frame_block` 把不是图框的块当成一张小图（凭空多出假小图，
+    同 CLAUDE.md 里「图名标签不是图框」防的那件事），`_frame_fields` 在清单上印一个错比例。
+    收紧只会让它更容易判成「认不出」，而认不出是安全的（那一格写空，不写一个错数）。
+    """
+    m = _SCALE_RE.match(str(text or "").replace("：", ":"))
+    if not m or not is_scale_pair(m.group(1), m.group(2)):
+        return ""
+    return f"{int(m.group(1))}:{int(m.group(2))}"
 
 
 @dataclass
@@ -263,7 +281,7 @@ def is_frame(insert, params: dict) -> bool:
         return False
     has_no = any(t in tags for t in params["frame_number_tags"])
     has_scale = any(t in tags for t in params["frame_scale_tags"]) or any(
-        _SCALE_RE.match(t) for t in tags)
+        _parse_scale(t) for t in tags)
     if has_no and has_scale:
         return True
     name = str(insert.dxf.name or "").upper()
@@ -342,12 +360,8 @@ def _semantic_fields(raw: dict[str, str]) -> dict[str, str]:
                 break
     scale = out.get("比例", "")
     if scale:
-        m = _SCALE_RE.match(scale.replace("：", ":"))
         # 解析不出就把这一格拿掉——比例错了玻璃就切错，宁可写「未提供」
-        if m:
-            out["比例"] = f"{int(m.group(1))}:{int(m.group(2))}"
-        else:
-            out["比例"] = ""
+        out["比例"] = _parse_scale(scale)
     return {k: v for k, v in out.items() if v}
 
 

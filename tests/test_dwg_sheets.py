@@ -192,3 +192,43 @@ def test_不写库不写文件(tmp_path):
     for banned in ("db.connect", "register_file", "archive_file", "upload_file",
                    "open(", ".write_text(", ".saveas("):
         assert banned not in text, f"sheets.py 里不该出现 {banned}"
+
+
+# ---------------------------------------------------------------- 图签比例的判据（2026-09-15 发版前审出）
+
+def test_scale_field_rejects_times_dates_and_drawing_numbers() -> None:
+    """时间 / 年月 / 带前导零的图号后缀**不是比例**，那一格宁可空着。
+
+    `_SCALE_RE` 只要求「两个数中间有冒号或斜杠」，而图签里的时间与年月正是这个形状。
+    收紧之前它认 `10:30`、`2026/09`、`01/5`、`2:3`。后果分两处：
+    `_is_frame_block` 会把不是图框的块当成一张小图（凭空多出假小图，
+    同「图名标签不是图框」防的那件事）；`_frame_fields` 会在清单上印一个错比例。
+    """
+    from bll.dwg.sheets import _parse_scale
+
+    for bad in ("10:30", "2026/09", "01/5", "2:3", "A3", ""):
+        assert _parse_scale(bad) == "", bad
+
+
+def test_scale_field_keeps_every_real_notation() -> None:
+    """四种真实写法一个不许误伤；全角冒号归一成半角（另一家绘图室 43/43 写「1：2」）。"""
+    from bll.dwg.sheets import _parse_scale
+
+    assert _parse_scale("1:5") == "1:5"
+    assert _parse_scale("1：2") == "1:2"
+    assert _parse_scale("1/5") == "1:5"
+    assert _parse_scale("2:1") == "2:1"
+
+
+def test_both_modules_share_one_judgement() -> None:
+    """图签这边与 PDF 那边用的是**同一个**判据函数——这条判断只该有一份。
+
+    两处各写一份的下场是修了一处、另一处还错着，正是这次审出来的形状。
+    """
+    from bll.dwg import pdf_scale, sheets
+
+    assert sheets.is_scale_pair is pdf_scale.is_scale_pair
+    for a, b in (("1", "5"), ("2", "1")):
+        assert pdf_scale.is_scale_pair(a, b)
+    for a, b in (("10", "30"), ("2026", "09"), ("01", "5"), ("2", "3")):
+        assert not pdf_scale.is_scale_pair(a, b)

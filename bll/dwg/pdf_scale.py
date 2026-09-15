@@ -21,7 +21,8 @@
 还得判它**是不是真的一个比例**——图签里的图号、日期、时间会被同一条正则抓进来。
 实测 `图号 T6-01/5` 抓成「01/5」，算出的 mm_per_pt 与真实 1:5 **一模一样**，
 图若实为 1:10 就按一半尺寸切；`打印时间 10:30`、`制图 2026/09/14` 同理。
-判据落在 `_is_scale_pair`（前导零、必须有一侧是 1），那里写了为什么。
+判据落在 `is_scale_pair`（前导零、必须有一侧是 1），那里写了为什么；
+`bll/dwg/sheets.py` 认图签比例时用的是**同一个函数**——这条判断只该有一份。
 **注意 `/` 是有意留着的**——图上确有写 `1/100`，`tests/test_pdf_to_cad.py` 早就锁了它；
 靠「前导零」而不是靠「禁掉斜杠」来挡图号，两者安全性相同但不误伤真写法。
 
@@ -90,7 +91,7 @@ def load_params(overrides: dict | None = None) -> dict:
     return params
 
 
-def _is_scale_pair(a: str, b: str) -> bool:
+def is_scale_pair(a: str, b: str) -> bool:
     """这一对数字看着像不像一个**制图比例**（2026-09-15 审出来的两条）。
 
     `_RATIO_RE` 连 `/` 一起认（图上确有写 `1/100` 的，测试锁着），于是图签里的
@@ -151,8 +152,8 @@ def scale_from_texts(texts, *, cfg: dict | None = None) -> ScaleFinding:
             num, den = int(raw_a), int(raw_b)
             if num <= 0 or den < cfg["min_denominator"] or den > cfg["max_denominator"]:
                 continue
-            if not _is_scale_pair(raw_a, raw_b):
-                continue                    # 图号 / 日期 / 时间，不是比例（见 _is_scale_pair）
+            if not is_scale_pair(raw_a, raw_b):
+                continue                    # 图号 / 日期 / 时间，不是比例（见 is_scale_pair）
             key = (num, den)
             hit = seen.setdefault(key, {"text": m.group(0).strip(), "n": 0})
             hit["n"] += 1
