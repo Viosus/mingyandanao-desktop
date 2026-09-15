@@ -201,14 +201,42 @@ def test_perimeter_missing_task_is_info():
 
 # ------------------------------------------------------------------ 4 contract-vs-material
 
+def _cvm(ctx):
+    """跑 contract-vs-material，把「附加计费行核不了」那条说明摘掉再断言。
+
+    2026-09-15 起这条规则会**如实说一句**：合同上的粘附框/切边按米按个计费，
+    料单是按片记的，这几行核不了（用户手写核对范本第（三）节列的正是它们）。
+    夹具的合同带着一行 `extra_rows`，所以下面每个用例都会多出这一条。
+    它不是「发现」而是「没核成」，各用例查的是发现，故单独摘出来断言一次。
+    """
+    return [f for f in _run_rule("contract-vs-material", ctx)
+            if not f.message.startswith("附加计费行核不了")]
+
+
 def test_contract_vs_material_pass():
-    assert _run_rule("contract-vs-material", full_pass_context()) == []
+    assert _cvm(full_pass_context()) == []
+
+
+def test_contract_extra_charge_rows_are_reported_as_uncheckable():
+    """合同上按米/按个计费的那几行**必须说一句核不了**（2026-09-15）。
+
+    在此之前它们只是被加进「合计自洽」那道加法里：加得平就算过了，
+    而 156.55 米粘附框到底是不是这一单该有的，从来没有任何规则问过，
+    界面上也没有一个字说过这件事没查（铁律 3）。
+    """
+    ctx = full_pass_context()
+    extra = [f for f in _run_rule("contract-vs-material", ctx)
+             if f.message.startswith("附加计费行核不了")]
+    assert len(extra) == 1, "几行附加计费收成一条说，不按行刷屏"
+    assert extra[0].severity == "info", "这是「没核成」，不是「对不上」"
+    assert "粘附框共计 10 米" in extra[0].message, "要点名是哪几行，不能只说个数"
+    assert extra[0].message.startswith("附加计费行核不了"),         "原因写在开头——报告按第一个逗号前那截归组同因的几条"
 
 
 def test_contract_price_tier_area_mismatch():
     ctx = full_pass_context()
     ctx.contract.price_rows[0].area_m2 = 9.5   # 料单同价合计 5.5
-    findings = _run_rule("contract-vs-material", ctx)
+    findings = _cvm(ctx)
     assert len(findings) == 1
     assert findings[0].severity == "error"
     assert "面积对不上" in findings[0].message
@@ -222,7 +250,7 @@ def test_contract_price_tier_not_found_in_material():
     ctx.contract.total_amount = 960.0
     ctx.contract.deposit = 480.0
     ctx.contract.balance_due = 480.0
-    findings = _run_rule("contract-vs-material", ctx)
+    findings = _cvm(ctx)
     assert len(findings) == 1
     assert "找不到同单价" in findings[0].message
 
@@ -230,7 +258,7 @@ def test_contract_price_tier_not_found_in_material():
 def test_contract_total_amount_mismatch():
     ctx = full_pass_context()
     ctx.contract.total_amount = 700.0   # 550+50=600；定金余款也随之对不上
-    findings = _run_rule("contract-vs-material", ctx)
+    findings = _cvm(ctx)
     assert len(findings) == 2
     assert any("金额不自洽" in f.message for f in findings)
     assert any("定金" in f.message for f in findings)
@@ -239,7 +267,7 @@ def test_contract_total_amount_mismatch():
 def test_contract_deposit_balance_mismatch():
     ctx = full_pass_context()
     ctx.contract.balance_due = 250.0    # 300+250=550 ≠ 600
-    findings = _run_rule("contract-vs-material", ctx)
+    findings = _cvm(ctx)
     assert len(findings) == 1
     assert "定金＋余款" in findings[0].message
 
@@ -255,8 +283,7 @@ def test_contract_missing_is_info():
 def test_contract_present_but_no_priced_material_is_info():
     ctx = full_pass_context()
     ctx.material_lists = []
-    findings = _run_rule("contract-vs-material", ctx)
-    infos = [f for f in findings if f.severity == "info"]
+    infos = [f for f in _cvm(ctx) if f.severity == "info"]
     assert len(infos) == 1
     assert "带价料单未提供" in infos[0].message
 
@@ -530,10 +557,12 @@ def test_qty_reconcile_one_side_missing_is_info():
 
 def test_run_checks_all_pass():
     report = run_checks(full_pass_context(), CFG)
-    assert report.findings == []
+    # 「对不上的」一条都没有；剩下的只有 info 级的「这一项没核成」
+    # （夹具的合同带一行按米计费的附加行，料单按片记，核不了——2026-09-15 起如实说）。
+    assert [f for f in report.findings if f.severity != "info"] == []
     assert report.passed is True
     assert report.checked_rules == list(RULES)
-    assert report.summary == f"核对 {len(RULES)} 条规则，全部通过。"   # 别写死条数
+    assert "条规则" in report.summary and f"核对 {len(RULES)} 条" in report.summary
 
 
 def test_run_checks_counts_and_passed_flag():

@@ -222,6 +222,64 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
     return findings
 
 
+def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
+    """同一份料单里，同一个玻璃编号出现在不止一行（2026-09-15 加）。
+
+    真事，用户手写的那份核对范本第（二）节头一条就是它：山东冠鲁那一单的料单里
+    **BL-503 与 BL-504 在「1-玻璃单」和「4-南立面玻璃」上各写了一遍**，尺寸数量
+    单价逐字相同——多出来的 8 片 / 85.94㎡ / 31798.41 元，而合同的 370 元/㎡ 那一档
+    写的正是含重复的 189.30㎡。也就是说重复已经跟着报价走进合同了。
+    在此之前**十条规则一条都查不出来**：面积逐行都算得平，价档也逐档对得上
+    （两边都含着那份重复），核对页于是报「没有要处理的」。
+
+    判据只有一条：编号归一（`norm_glass_no`）后落在同一份料单的两行以上。
+    **不判对错、不替人决定删哪一行**——真实厂里确实有「同一个编号分两批下」的排法，
+    所以默认只到提醒级（`config/check_rules.yaml` 可改），措辞是「看看是不是写了两遍」。
+    手上 5 份真实料单里只有冠鲁这一单（及其分单副本，同一个工程）命中，
+    另外三份零命中；**对照样本只有这么多，别把它当成已经验过不误报**。
+    """
+    rule_id = "material-dup"
+    if not ctx.material_lists:
+        return [_info(rule_id, "料单未提供，无法核对料单内的编号重复")]
+
+    findings: list[CheckFinding] = []
+    for ml in ctx.material_lists:
+        seen: dict[str, list] = {}
+        for sheet in ml.sheets:
+            for ln in sheet.lines:
+                key = norm_glass_no(ln.glass_no or "")
+                if key:
+                    seen.setdefault(key, []).append((sheet, ln))
+        for key, hits in seen.items():
+            if len(hits) < 2:
+                continue
+            sheets = [sh.sheet_name for sh, _ in hits]
+            # 「多出来的那几行」= 第二次起。片数与面积原样相加，金额只在**每一行都有单价**
+            # 时才给，缺一行就不给（宁可少说一个数，也不给半真的钱数——铁律 3）。
+            extra = [ln for _, ln in hits[1:]]
+            qty = sum(ln.qty for ln in extra if ln.qty is not None)
+            area = sum(ln.total_area_m2 for ln in extra if ln.total_area_m2 is not None)
+            money = None
+            if all(ln.unit_price is not None and ln.total_area_m2 is not None for ln in extra):
+                money = sum(ln.total_area_m2 * ln.unit_price for ln in extra)
+            same = len({(ln.width_mm, ln.height_mm, ln.qty, ln.unit_price)
+                        for _, ln in hits}) == 1
+            where_txt = "、".join(f"「{n}」" for n in sheets)
+            tail = (f"多出来的这 {qty} 片合计 {area:.2f}㎡"
+                    + (f"、按料单单价算 {money:.2f} 元" if money is not None else "")
+                    + "。请确认是不是同一批玻璃写了两遍。")
+            findings.append(_finding(
+                rule_id, params,
+                f"玻璃编号「{key}」在这份料单里出现了 {len(hits)} 次（{where_txt}），"
+                + ("几行的尺寸、数量、单价逐字相同——" if same
+                   else "几行的尺寸或数量并不一致——")
+                + tail,
+                expected="同一个编号只出现一次",
+                actual=f"出现 {len(hits)} 次：{'、'.join(sheets)}",
+                where=_ml_where(ml, sheets[0], key, None), src=ml))
+    return findings
+
+
 # ---------------------------------------------------------------- 3 perimeter-formula
 
 def check_perimeter_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
@@ -295,6 +353,20 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
                     f"价档 {_fmt(row.unit_price)} 元/㎡ 面积对不上：合同写 {_fmt(row.area_m2)}㎡，"
                     f"带价料单同价行合计 {groups[key]:.3f}㎡",
                     expected=_fmt(row.area_m2), actual=f"{groups[key]:.3f}", where=where_c, src=c))
+
+    # 一·附：附加计费行（粘附框按米、切边按个）**没有任何规则在看**（2026-09-15 补）。
+    # 它们的金额进了下面那条「合计自洽」的加法，于是加得平就算过了；可这几行本身
+    # 对不对——156.55 米粘附框、4 个切边到底是不是这一单该有的——从来没人问过。
+    # 料单是按片记的，压根没有「米」和「个」这两种量，**核不了就说核不了**（铁律 3）。
+    # 用户手写的那份核对范本第（三）节列的正是这两行。收成一条，不按行刷屏。
+    if c.extra_rows:
+        names = "、".join(r.name or "（没写名目）" for r in c.extra_rows)
+        findings.append(_info(
+            rule_id,
+            f"附加计费行核不了：合同上有 {len(c.extra_rows)} 行按米/按个计费的"
+            f"（{names}），料单是按片记的、没有「米」「个」这两种量。"
+            "金额已经算进合计自洽那一步，但数量本身要人工确认。",
+            where=where_c, src=c))
 
     # 二、合同金额自洽：Σ价档金额 + Σ附加金额 == 合计
     row_amounts = [r.amount for r in c.price_rows] + [r.amount for r in c.extra_rows]
@@ -669,6 +741,7 @@ def check_qty_reconcile(ctx: CheckContext, params: dict) -> list[CheckFinding]:
 
 RULES: dict[str, Callable[["CheckContext", dict], list[CheckFinding]]] = {
     "area-formula": check_area_formula,
+    "material-dup": check_material_dup,
     "perimeter-formula": check_perimeter_formula,
     "contract-vs-material": check_contract_vs_material,
     "flow-remark-consistency": check_flow_remark,
@@ -689,6 +762,7 @@ RULES: dict[str, Callable[["CheckContext", dict], list[CheckFinding]]] = {
 #: 绝不编一个好听的名字**——那会让人以为系统认识这条规则（铁律 3）。
 RULE_TITLES: dict[str, str] = {
     "area-formula": "面积算得平不平",
+    "material-dup": "料单里编号重不重",
     "perimeter-formula": "周长算得平不平",
     "contract-vs-material": "合同与料单对账",
     "flow-remark-consistency": "工序与备注对不对得上",
@@ -727,6 +801,8 @@ RULE_TITLES: dict[str, str] = {
 #: 一句话说清这条规则在查什么（界面上做 tooltip）。
 RULE_DESCS: dict[str, str] = {
     "area-formula": "拿宽×高÷1e6 重算单件面积、再乘数量对总面积，算不平就是抄错了数。",
+    "material-dup": "同一份料单里，同一个玻璃编号写了不止一行——多半是分表之间抄重了，"
+                    "重复的那几片会跟着报价一起进合同。",
     "perimeter-formula": "拿 2×(宽+高)÷1000 重算周长，对不上说明尺寸或周长有一个是错的。",
     "contract-vs-material": "合同里每个价档的面积，应该等于料单里按同一单价分组汇总的面积。",
     "flow-remark-consistency": "有中空工序就该有「中空：」的备注，反过来也一样——"
