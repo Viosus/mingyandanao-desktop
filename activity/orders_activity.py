@@ -308,6 +308,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 云端为真之后，人改的那份多半在 `cache/blobs/<键>` 里，而 `archive_path` 指的是
         # 导入时留的备份——两份不是同一个文件，只按 id 回查会去比错的那一份（2026-09-12）。
         self._opened_file_ids: dict[int, str] = {}
+        #: refresh() 连不上库时的原因（没登录最常见）。空串 = 上次刷新连上了。
+        #: 「列不出」与「没有」必须分开说（2026-09-15，同 deliver / dict / format 三页）
+        self._db_why = ""
 
     # ------------------------------------------------------------ 检索栏折叠
 
@@ -641,7 +644,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             conn = db.connect()
         except OSError as exc:
             self._hint.setText(f"打不开数据库：{exc}")
+            self._db_why = str(exc)
             return
+        self._db_why = ""
         overview: dict = {}
         order_rows: list[dict] = []
         sheet_counts: dict[int, int] = {}
@@ -897,10 +902,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         rows = self._selected_files() or list(self._files)
         if not rows:
-            said = "文件页签里没有文件。"
+            # 列文件那步连不上库时 self._files 就是空的，「没有文件」是假话（2026-09-15）
+            said = (f"列不出文件：打不开数据库——{self._db_why}" if self._db_why
+                    else "文件页签里没有文件。")
             self._hint.setText(said)
             return said
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，没法补传：{exc}"
+            self._hint.setText(said)
+            return said
         changed: list[str] = []
         failed: list[str] = []
         try:
@@ -945,7 +957,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             kind = _EDITABLE_DOC_KINDS[labels.index(choice)]
         from bll.store import db, stores
 
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            # AI 直传 kind 也走这里：原因要进返回值，模型才拿得到（2026-09-15）
+            said = f"打不开数据库，单据类型没改成：{exc}"
+            self._hint.setText(said)
+            return said
         saids: list[str] = []
         try:
             for r in rows:
@@ -972,7 +990,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 预填成空串再点确定就把已有单据号清掉了（2026-09-07 审计）
         from bll.store import db
 
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，查不到现在的单据号，先不弹填写框：{exc}"
+            self._hint.setText(said)
+            return said
         try:
             r = conn.execute("SELECT doc_no FROM orders WHERE id = ?", (oid,)).fetchone()
         finally:
@@ -995,7 +1018,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             said = "没有锁定当前单，单据号没处填。"
             self._hint.setText(said)
             return said
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，单据号没填成：{exc}"
+            self._hint.setText(said)
+            return said
         try:
             said = set_doc_no(conn, oid, doc_no)
         except ValueError as exc:
@@ -1377,7 +1405,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return oid, True
         candidates = list(getattr(self, "_order_picker_labels", []))
         if not candidates:
-            self._hint.setText("库里还没有合同号，先点「新建合同号」。")
+            # 列不出 ≠ 没有：连不上库时候选表是空的，不能让人去「新建合同号」（2026-09-15）
+            self._hint.setText(f"列不出合同号：打不开数据库——{self._db_why}" if self._db_why
+                               else "库里还没有合同号，先点「新建合同号」。")
             return None, False
         if self._filters is not None and self._filters.order_ids:
             wanted = set(self._filters.order_ids)
@@ -1560,7 +1590,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.store import db
         from bll.store.deletes import delete_order
 
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，合同号「{no}」没删成：{exc}"
+            self._hint.setText(said)
+            return said
         try:
             said = delete_order(conn, oid)
         finally:
@@ -1582,7 +1617,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         current = self.current_order_id()
         saids: list[str] = []
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，{len(ids)} 个合同号都没删成：{exc}"
+            self._hint.setText(said)
+            return said
         try:
             for oid in ids:
                 saids.append(delete_order(conn, oid))
@@ -2076,7 +2116,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.store import db
         from bll.store.order_ops import bind_files
 
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，文件没归到单上：{exc}"
+            self._hint.setText(said)
+            return said
         try:
             said = bind_files(conn, order_id, file_ids)
         except ValueError as exc:
@@ -2108,7 +2153,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.store import db
         from bll.store.deletes import delete_files
 
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，文件没删成：{exc}"
+            self._hint.setText(said)
+            return said
         try:
             said = delete_files(conn, ids)
         finally:
@@ -2183,7 +2233,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.store import db
         from bll.store.order_ops import bind_chat_messages
 
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，沟通记录没归到单上：{exc}"
+            self._hint.setText(said)
+            return said
         try:
             said = bind_chat_messages(conn, order_id, ids)
         except ValueError as exc:
@@ -2210,7 +2265,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.store import db
         from bll.store.deletes import delete_chat_messages
 
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，沟通记录没删成：{exc}"
+            self._hint.setText(said)
+            return said
         try:
             said = delete_chat_messages(conn, ids)
         finally:
@@ -2313,7 +2373,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 "删除任务单", f"要从库里删除选中的 {len(ids)} 张任务单（连同明细）吗？磁盘上的原始文件不动。",
                 "删除"):
             return ""
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，任务单没删成：{exc}"
+            self._hint.setText(said)
+            return said
         try:
             said = delete_task_sheets(conn, ids)
         finally:
@@ -2332,7 +2397,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         ids = [int(r["id"]) for r in rows if r.get("id") is not None]
         if not ids:
             return "选中的行没有带出主键，移不了。"
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            # 先接再弹框：原先在「移动到哪个订单」弹出来之前就抛，右键「移动」没反应（2026-09-15）
+            said = f"打不开数据库，没法移动：{exc}"
+            self._hint.setText(said)
+            return said
         try:
             orders = links.orders_for_picker(conn)
             if not orders:
@@ -2370,11 +2441,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             if order_no:
                 self._f_order_no.setText(order_no)
             self.refresh()
-            if customer:
+            if self._db_why:
+                # 这句回给 AI 转述：库没打开就不能说「库里没有叫 X 的客户」（2026-09-15）
+                said.append(f"没能检索：打不开数据库——{self._db_why}")
+            if customer and not self._db_why:
                 hit = self.current_customer()
                 said.append(f"已锁定客户「{hit}」" if hit
                             else f"库里没有叫「{customer}」的客户，按包含匹配检索")
-            if order_no:
+            if order_no and not self._db_why:
                 said.append(f"已锁定合同号「{order_no}」" if self.current_order_id() is not None
                             else f"库里没有合同号「{order_no}」，按包含匹配检索")
 
@@ -2443,7 +2517,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 else:
                     said.append(f"含「{keyword}」的有 {len(hits)} 张，已定位到第一张「{task_no}」")
         elif not said:
-            if n or n_orders:
+            if self._db_why:
+                # 回给 AI 的话：表是空的只因为列不出来，不是「库里没有单据」（2026-09-15）
+                said.append(f"列不出台账：打不开数据库——{self._db_why}")
+            elif n or n_orders:
                 said.append(f"订单台账共 {n} 张任务单、{n_orders} 个订单")
             else:
                 said.append("订单台账还是空的，库里没有单据")

@@ -6,7 +6,8 @@
 把 `db.connect` 换成抛 DbUnavailable，断言用户 / 模型看到的那句话里带着原因。
 
 覆盖：表格右键菜单的兜底、索引栏、记录库三个槽、表单流两处、交付页 apply_params、
-词典页 apply_params 三个页签、格式页读图纠错四个槽 + apply_params + 三条 DXF 出口的「没登记」提示。
+词典页 apply_params 三个页签、格式页读图纠错四个槽 + apply_params + 三条 DXF 出口的「没登记」提示、
+接单页 12 个裸 `db.connect()` 的槽 + 3 处「列不出却说没有」（erpf-44 2026-09-15 接手）。
 """
 
 from __future__ import annotations
@@ -253,3 +254,70 @@ def test_settings_model_group_mentions_the_gate(gate, monkeypatch) -> None:
     joined = chr(10).join(texts)
     assert REASON in joined, joined
     assert "待上云数量读不出来" in joined
+
+
+# ---------------------------------------------------------------- 接单页（erpf-44 接手的 15 处）
+
+def _orders_page_under_gate():
+    """接单页在闸门下：refresh 连不上，表全空、`_db_why` 记着原因；手工锁定一单（current_order_id 认点中的行）。"""
+    from activity.orders_activity import OrdersActivity
+
+    page = OrdersActivity()
+    page._exec_dialogs = False                                     # noqa: SLF001
+    page._confirm_dialogs = False                                  # noqa: SLF001
+    page.refresh()
+    assert page._db_why == REASON                                  # noqa: SLF001 - refresh 记原因
+    page._order_rows = [{"id": 1, "contract_no": "LS260915001"}]   # noqa: SLF001
+    page._picked_order_id = 1                                      # noqa: SLF001
+    return page
+
+
+def test_orders_page_lists_nothing_but_never_says_there_is_nothing(gate) -> None:
+    """B 类三处：列不出 ≠ 没有。原先分别说「文件页签里没有文件」「库里还没有合同号，先点新建」
+    「订单台账还是空的，库里没有单据」——最后一句回给 AI，模型会原样转述。"""
+    page = _orders_page_under_gate()
+
+    said = page.sync_files_to_cloud()
+    assert REASON in said and "没有文件" not in said
+
+    page._picked_order_id = None                                   # noqa: SLF001 - 没锁单才会去挑
+    assert page._pick_target_order() == (None, False)              # noqa: SLF001
+    assert REASON in page._hint.text() and "新建合同号" not in page._hint.text()   # noqa: SLF001
+
+    said = page.apply_params({})
+    assert REASON in said and "库里没有单据" not in said
+    said = page.apply_params({"customer": "甲公司", "order_no": "JX-1"})
+    assert REASON in said and "库里没有" not in said               # 「库里没有叫甲公司的客户」也是假话
+
+
+@pytest.mark.parametrize("name, call", [
+    ("sync_files_to_cloud", lambda p: (setattr(p, "_files", [{"id": 1, "file_name": "a.xls"}]),
+                                       p.sync_files_to_cloud())[1]),
+    ("_change_doc_kind", lambda p: p._change_doc_kind([{"id": 1}], "contract")),           # noqa: SLF001
+    ("set_doc_no", lambda p: p.set_doc_no("S001")),
+    ("delete_current_order", lambda p: p.delete_current_order()),
+    ("_delete_order_rows", lambda p: p._delete_order_rows([{"id": 1}])),                  # noqa: SLF001
+    ("bind_files_to", lambda p: p.bind_files_to(1, [1])),
+    ("_delete_files", lambda p: p._delete_files([1])),                                     # noqa: SLF001
+    ("bind_chat_to", lambda p: p.bind_chat_to(1, [1])),
+    ("_delete_chat", lambda p: p._delete_chat([1])),                                       # noqa: SLF001
+    ("_delete_rows", lambda p: p._delete_rows([{"id": 1}])),                              # noqa: SLF001
+])
+def test_orders_page_slots_do_not_raise_and_say_why(gate, name, call) -> None:
+    """A 类：这些槽原先 `db.connect()` 裸着，没登录时异常只进 stderr、按钮无声。现在不抛、原因上提示条，
+    也进返回值（`_change_doc_kind` / `set_doc_no` 是 AI 也走的路，模型要拿到原因）。"""
+    page = _orders_page_under_gate()
+    said = call(page)
+    assert isinstance(said, str) and REASON in said, (name, said)
+    assert REASON in page._hint.text(), name                       # noqa: SLF001
+
+
+def test_orders_page_catches_before_opening_a_dialog(gate) -> None:
+    """「填单据号」与右键「移动」都是先查库再弹框：原先在弹出之前就抛，点了什么都不出现。
+    这两条要在 `_exec_dialogs=True` 下验——接在弹框之前，所以弹框根本到不了。"""
+    page = _orders_page_under_gate()
+    page._exec_dialogs = True                                      # noqa: SLF001
+    said = page.doc_no_dialog()
+    assert REASON in said and "没有指定单据号" not in said
+    said = page._move_rows([{"id": 1}])                            # noqa: SLF001
+    assert REASON in said and REASON in page._hint.text()          # noqa: SLF001
