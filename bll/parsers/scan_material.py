@@ -59,7 +59,8 @@ def _prompt(conn: sqlite3.Connection | None) -> str:
 def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
                              conn: sqlite3.Connection | None = None,
                              cfg: dict | None = None,
-                             progress: Callable[[int, int], None] | None = None) -> ScanTable:
+                             progress: Callable[[int, int], None] | None = None,
+                             should_stop=None) -> ScanTable:
     """认一张料单照片。返回 ScanTable（**未经自检**，调用方接着跑 selfcheck）。
 
     **一律走流式**（2026-09-16）：非流式时 `request.timeout_s`（120 秒）盖住的是整次生成，
@@ -92,11 +93,14 @@ def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
         uri = bytes_image_data_uri(image_bytes, max_edge=2560, quality=90)
         messages = attach_images([{"role": "user", "content": _prompt(conn)}], [uri])
         result = chat(messages, cfg=cfg, use_vision=True, json_mode=True,
-                      temperature=0.0, stream_cb=_on_piece)
+                      temperature=0.0, stream_cb=_on_piece, should_stop=should_stop)
     except LlmError as exc:
         table.note = str(exc)
         return table
 
+    if result.finish_reason == "stopped":
+        table.note = "已停下来了，这一次没有识别出结果。"
+        return table
     obj = extract_json_object(result.content) or {}
     raw_rows = obj.get("rows")
     if not isinstance(raw_rows, list) or not raw_rows:

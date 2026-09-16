@@ -34,6 +34,9 @@ from bll.formats.excel_layouts import ExcelLayout, prompt_block
 
 _NUM_RE = re.compile(r"\d+(?:[.,]\d+)*")
 
+#: 用户按了停止时统一的那句话。**说清没有写出任何文件**——半截产物比没有产物糟
+_STOPPED = "已停下来了，这一次没有出文件。"
+
 
 @dataclass
 class AiTable:
@@ -92,7 +95,8 @@ def check_numbers(rows: list[list[str]], source_text: str) -> list[str]:
 # ---------------------------------------------------------------- 提取文字
 
 def extract_text(content: Content, *, cfg: dict | None = None,
-                 progress: Callable[[int], None] | None = None) -> AiText:
+                 progress: Callable[[int], None] | None = None,
+                 should_stop=None) -> AiText:
     """全文文字。文字版直接给（零 token）；图片 / 没有文字层的页让视觉模型逐字抄录。"""
     out = AiText()
     if not content.ok:
@@ -109,6 +113,26 @@ def extract_text(content: Content, *, cfg: dict | None = None,
             out.flags.append("有几页没有文字层，那几页的内容不在这份文字里——"
                              "它们只能靠视觉模型认，要的话把那几页单独放进来")
         return out
+    if content.raw_pdf is not None:
+        # 整份 PDF 直发：平台自己 OCR，比我们渲染成图再打视觉准（2026-09-16 实测：
+        # 同一份扫描合同，直发读对合同号，渲染成图那条把年份抄错了一年）
+        obj, err = _ask_text(
+            "请把这份 PDF 里能看到的全部文字逐字抄录下来，按阅读顺序一行一行写；"
+            "表格按行写、格与格之间用竖线「|」隔开；看不清的字写「？」，"
+            "不要补全、不要翻译、不要解释、不要加任何原件上没有的内容。"
+            "只输出一个 JSON 对象：{\"text\": \"抄录的全文\"}",
+            cfg=cfg, progress=progress, pdf=content.raw_pdf, should_stop=should_stop)
+        if err:
+            out.note = err
+            return out
+        text = str((obj or {}).get("text") or "").strip()
+        if not text:
+            out.note = "模型没从这份 PDF 里抄出文字（可能它是空白的，或者扫得太糊）。"
+            return out
+        out.text, out.method, out.needs_review, out.ok = text, "qwen 直接读 PDF（平台自己 OCR）", True, True
+        out.note = (f"{content.note}。文字是模型认的，每个字都要人对着原件核"
+                    "（2026-08-27 实测：视觉识别会认错、会编造）。")
+        return out
     if not content.images:
         out.note = content.note or "这份文件里既没有文字也没有图。"
         return out
@@ -119,7 +143,8 @@ def extract_text(content: Content, *, cfg: dict | None = None,
               "只输出一个 JSON 对象：{\"text\": \"抄录的全文\"}"
               + ("。这是多页文件，按页顺序抄，每页开头写「【第 N 页】」。"
                  if len(content.images) > 1 else ""))
-    obj, err = _ask_vision(prompt, content.images, cfg=cfg, progress=progress)
+    obj, err = _ask_vision(prompt, content.images, cfg=cfg, progress=progress,
+                           should_stop=should_stop)
     if err:
         out.note = err
         return out
@@ -140,7 +165,8 @@ def extract_text(content: Content, *, cfg: dict | None = None,
 
 def to_table(content: Content, *, cfg: dict | None = None,
              layout: ExcelLayout | None = None,
-             progress: Callable[[int], None] | None = None) -> AiTable:
+             progress: Callable[[int], None] | None = None,
+             should_stop=None) -> AiTable:
     """把内容整理成一张表。Excel / CSV 直接摆；文字与图片交给 qwen。
 
     `layout`：用户在「导出 Excel 的格式」里选的厂里单据版式；给了就把那套表头钉死。
@@ -192,13 +218,19 @@ def to_table(content: Content, *, cfg: dict | None = None,
                     "别照没对齐的那段纯文字重排。")
         prompt = ("下面是从一份文件里抽出来的文字，请把其中的内容整理成一张表。"
                   + hint + template + "\n\n【原文开始】\n" + content.text + "\n【原文结束】")
-        obj, err = _ask_text(prompt, cfg=cfg, progress=progress)
+        obj, err = _ask_text(prompt, cfg=cfg, progress=progress, should_stop=should_stop)
         method = "qwen 整理文字"
+    elif content.raw_pdf is not None:
+        obj, err = _ask_text("请把这份 PDF 里的内容整理成一张表。" + template,
+                             cfg=cfg, progress=progress, pdf=content.raw_pdf,
+                             should_stop=should_stop)
+        method = "qwen 直接读 PDF 整理"
     elif content.images:
         prompt = ("请把图上的内容整理成一张表。" + template
                   + ("这是多页文件，各页的行按顺序接在同一张表里。"
                      if len(content.images) > 1 else ""))
-        obj, err = _ask_vision(prompt, content.images, cfg=cfg, progress=progress)
+        obj, err = _ask_vision(prompt, content.images, cfg=cfg, progress=progress,
+                               should_stop=should_stop)
         method = "qwen 看图整理"
     else:
         out.note = content.note or "这份文件里既没有文字也没有图。"
@@ -285,8 +317,11 @@ def _text_model() -> str:
     return str((_cfg().get("model") or {}).get("text") or "").strip()
 
 
-def _ask_text(prompt: str, *, cfg: dict | None, progress) -> tuple[dict | None, str]:
-    from bll.ai.llm_client import LlmError, chat, extract_json_object
+def _ask_text(prompt: str, *, cfg: dict | None, progress,
+              pdf: tuple[str, bytes] | None = None,
+              should_stop=None) -> tuple[dict | None, str]:
+    """问文本模型。`pdf` 非空时把**整份 PDF** 挂上去（走 text 段——vision 段拒收 PDF）。"""
+    from bll.ai.llm_client import LlmError, attach_pdf, chat, extract_json_object
 
     received: list[str] = []
 
@@ -295,12 +330,17 @@ def _ask_text(prompt: str, *, cfg: dict | None, progress) -> tuple[dict | None, 
         if progress is not None:
             progress(sum(len(x) for x in received))
 
+    messages = [{"role": "user", "content": prompt}]
+    if pdf is not None:
+        messages = attach_pdf(messages, pdf[0], pdf[1])
     try:
-        result = chat([{"role": "user", "content": prompt}], cfg=cfg, json_mode=True,
+        result = chat(messages, cfg=cfg, json_mode=True,
                       temperature=0.0, stream_cb=_cb, model=_text_model(),
-                      thinking=_thinking())
+                      thinking=_thinking(), should_stop=should_stop)
     except LlmError as exc:
         return None, str(exc)
+    if result.finish_reason == "stopped":
+        return None, _STOPPED
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
         print(f"[ai_convert] 模型输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)
@@ -309,7 +349,7 @@ def _ask_text(prompt: str, *, cfg: dict | None, progress) -> tuple[dict | None, 
 
 
 def _ask_vision(prompt: str, images: list[bytes], *, cfg: dict | None,
-                progress) -> tuple[dict | None, str]:
+                progress, should_stop=None) -> tuple[dict | None, str]:
     from bll.ai.llm_client import (
         LlmError,
         attach_images,
@@ -332,9 +372,11 @@ def _ask_vision(prompt: str, images: list[bytes], *, cfg: dict | None,
         uris = [bytes_image_data_uri(b, max_edge=edge, quality=quality) for b in images]
         messages = attach_images([{"role": "user", "content": prompt}], uris)
         result = chat(messages, cfg=cfg, use_vision=True, json_mode=True, temperature=0.0,
-                      stream_cb=_cb, thinking=_thinking())
+                      stream_cb=_cb, thinking=_thinking(), should_stop=should_stop)
     except LlmError as exc:
         return None, str(exc)
+    if result.finish_reason == "stopped":
+        return None, _STOPPED
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
         print(f"[ai_convert] 视觉输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)

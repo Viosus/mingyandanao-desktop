@@ -35,6 +35,12 @@ from pathlib import Path
 from bll.config import load_formats_config
 from bll.formats.sniff import KIND_ZH, Sniff, sniff
 
+#: 整份 PDF 一次最多直发多少页。**平台的硬上限**，不是我们定的：2026-09-16 实测
+#: 380 页那份直接 HTTP 400「Too many PDF pages ... cannot exceed the maximum number of
+#: images allowed (256)」。页数是硬墙，token 不是（输入实测收下过 90 万 token）。
+#: 要调小走 `config/formats.yaml` 的 `pdf.max_direct_pages`（铁律 4）。
+PDF_DIRECT_MAX_PAGES = 256
+
 #: 这一页认得的档（`sniff` 的 kind）。认不出的也收下，由 note 说清为什么转不了。
 READABLE_KINDS = frozenset({
     "image", "pdf_text", "pdf_vector", "pdf_scan", "pdf_scan_marked",
@@ -64,6 +70,10 @@ class Content:
     method: str = ""
     #: 逐页/逐项的如实交代，每条一句人话（产物「说明」页与提示条都用它）
     flags: list[str] = field(default_factory=list)
+    #: 没有文字层、但可以**整份交给模型自己 OCR** 的 PDF：(文件名, 字节)。
+    #: 2026-09-16 实测：同一份扫描合同，整份直发读对了合同号，而我们渲染成图 + 视觉模型
+    #: 那条把年份抄错了一年。平台一次最多 256 页，超了才回落到逐页渲染。
+    raw_pdf: tuple[str, bytes] | None = None
 
     @property
     def zh(self) -> str:
@@ -224,23 +234,31 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff) -> None:
     if text_pages:
         _fill_pdf_text(p, out, cfg, text_pages, got)
     if blank_pages:
-        _fill_pdf_images(p, out, cfg, blank_pages, max_scan_pages)
+        if _wants_direct(cfg) and not text_pages and total <= _direct_cap(cfg):
+            # 整份没有文字层（真扫描件）：**整份交给模型自己 OCR**，比我们渲染成图再打视觉准
+            try:
+                out.raw_pdf = (p.name, p.read_bytes())
+            except OSError as exc:
+                print(f"[content] 读不了 {p}: {exc!r}", file=sys.stderr, flush=True)
+        if out.raw_pdf is None:
+            _fill_pdf_images(p, out, cfg, blank_pages, max_scan_pages)
 
-    if not out.text.strip() and not out.images:
-        out.note = (why or "这份 PDF 里既抽不出文字层，也渲染不出页面。"
-                           "请确认它没有加打开口令、也没有损坏。")
+    if not out.text.strip() and not out.images and out.raw_pdf is None:
+        out.note = (why or "这份 PDF 里既抽不出文字层，也渲染不出页面。")
         return
-
     out.ok = True
-    out.fmt = ("pdf_text" if text_pages and not out.images
-               else "pdf_scan" if out.images and not text_pages else "pdf_mixed")
+    out.fmt = ("pdf_text" if text_pages and not out.images and out.raw_pdf is None
+               else "pdf_scan" if (out.images or out.raw_pdf) and not text_pages else "pdf_mixed")
     bits = [f"{got.zh}，共 {total} 页"]
     if text_pages:
         bits.append(f"其中 {len(text_pages)} 页抽到了文字层")
+    if out.raw_pdf is not None:
+        bits.append("没有文字层，整份交给 qwen 自己认（它会 OCR，比渲染成图再看更准）")
     if out.images:
         bits.append(f"{len(out.images)} 页没有文字层，渲染成图交给视觉模型认")
     out.note = "；".join(bits)
-    if blank_pages and len(out.images) < len(blank_pages):
+    # **走了整份直发就不该再说这句**：那几页不是「没进来」，是整份交给模型自己认了
+    if out.raw_pdf is None and blank_pages and len(out.images) < len(blank_pages):
         missed = blank_pages[len(out.images):]
         out.truncated = True
         out.flags.append(f"第 {_page_list(missed)} 页没有文字层，也超过了这一次渲染的页数上限"
@@ -254,6 +272,16 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff) -> None:
     if got.kind == "pdf_vector":
         out.flags.append("这份被判成矢量图纸，下面的文字是图上散着的标注，本来就不是一张表；"
                          "要把它转成 CAD，选「PDF 矢量图纸转 DXF」那一条")
+
+
+def _wants_direct(cfg: dict) -> bool:
+    """扫描件要不要整份直发给模型（`config/formats.yaml` 的 `pdf.direct`，铁律 4）。"""
+    return bool((cfg.get("pdf") or {}).get("direct", True))
+
+
+def _direct_cap(cfg: dict) -> int:
+    """一次最多直发多少页。缺省取平台实测的硬上限。"""
+    return int((cfg.get("pdf") or {}).get("max_direct_pages", PDF_DIRECT_MAX_PAGES))
 
 
 def _page_list(nums: list[int]) -> str:

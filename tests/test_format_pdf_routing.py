@@ -164,8 +164,10 @@ def test_pdf_pages_are_judged_one_by_one() -> None:
     assert text_only.ok and not text_only.images and text_only.grids, \
         "文字版 PDF 要抽文字层，并把表格的列行划出来"
 
+    # 2026-09-16 起真扫描件**整份交给模型自己 OCR**（比渲染成图 + 视觉准），所以没有 images
     scan_only = read_content(_s(SCAN_PDF))
-    assert scan_only.ok and scan_only.images and not scan_only.text.strip()
+    assert scan_only.ok and not scan_only.text.strip()
+    assert scan_only.raw_pdf is not None and not scan_only.images
 
 
 def test_pdf_tables_keep_row_boundaries() -> None:

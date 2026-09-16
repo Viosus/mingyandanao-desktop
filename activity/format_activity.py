@@ -191,6 +191,11 @@ class _RecognizeWorker(QThread):
         self._path = path
         self._t0 = 0.0
         self._last_progress = 0.0
+        self._stop = False
+
+    def request_stop(self) -> None:
+        """用户按了「停止」。"""
+        self._stop = True
 
     def _on_progress(self, chars: int, rows: int) -> None:
         # 跑在工作线程里：只发信号，不碰控件。
@@ -236,7 +241,8 @@ class _RecognizeWorker(QThread):
                 # 不写死秒数：看图那一步 flash 几秒、max 半分钟，模型名由服务器下发的配置定
                 self.progress.emit("图片已发给模型，等它看图……看完就逐行回传，进度写在这里。")
                 table = recognize_material_photo(data, source_file=self._path,
-                                                 conn=conn, progress=self._on_progress)
+                                                 conn=conn, progress=self._on_progress,
+                                                 should_stop=lambda: self._stop)
                 if table.rows:
                     selfcheck(table, conn=conn)
             finally:
@@ -264,6 +270,11 @@ class _ExportWorker(QThread):
         self._fn = fn
         self._src = src
         self._kwargs = kwargs           # 例如「导出 Excel 的格式」选的那种版式
+        self._stop = False
+
+    def request_stop(self) -> None:
+        """用户按了「停止」。流式那一层每收一个分片查一次，断连后按正常结果返回。"""
+        self._stop = True
 
     def run(self) -> None:  # noqa: D102
         try:
@@ -276,7 +287,7 @@ class _ExportWorker(QThread):
                 conn, no_db = None, str(exc)      # 没登录也能转，只是登记不进档案
             try:
                 path, said = self._fn(self._src, conn=conn, progress=self.progress.emit,
-                                      **self._kwargs)
+                                      should_stop=lambda: self._stop, **self._kwargs)
             finally:
                 if conn is not None:
                     conn.close()
@@ -696,7 +707,19 @@ class FormatActivity(PageDragFeedback, PageActivity):
         v.addWidget(self._purpose)
         #: 转圈：识别 / 图纸清单跑着的时候在提示条左边转（2026-09-15 用户「加载的时候要有转圈的动画」）
         self._busy = BusyHintRow(self._hint)
-        v.addWidget(self._busy)
+        busy_row = QHBoxLayout()
+        busy_row.setContentsMargins(0, 0, 0, 0)
+        busy_row.addWidget(self._busy, stretch=1)
+        # 「停止」：2026-09-16 补。打一次模型要几十秒到几分钟，之前**中途停不掉**
+        # （llm_client 早就支持 should_stop，两个调用点一个都没传），人只能干等。
+        self._stop_btn = QPushButton("停止")
+        set_btn_role(self._stop_btn, "ghost")
+        self._stop_btn.setToolTip("停掉正在跑的那一条。已经收到的半截结果不会写成文件——"
+                                  "半截产物比没有产物糟。")
+        self._stop_btn.clicked.connect(self._on_stop_clicked)
+        self._stop_btn.hide()
+        busy_row.addWidget(self._stop_btn)
+        v.addLayout(busy_row)
 
         # 逐格核对那套（原图 + 表格）挪进一个平时不显示的窗口，见 _ensure_review_dialog。
         # 识别出来的数字**永远要人逐格看过才能落地**，这条没松；松的只是「它是不是一直摆在页面上」。
@@ -978,13 +1001,34 @@ class FormatActivity(PageDragFeedback, PageActivity):
                             getattr(self, "_export_worker", None),
                             getattr(self, "_sheet_worker", None)) if w is not None]
 
+    def _on_stop_clicked(self) -> None:
+        """停掉所有正在跑的后台活。真正停下来要等模型那一侧断开，所以先说一声。"""
+        stopped = 0
+        for w in self._workers():
+            if hasattr(w, "request_stop"):
+                w.request_stop()
+                stopped += 1
+        if stopped:
+            self._hint.setText("正在停……收到模型的下一段就断开，这一次不会出文件。")
+            self._stop_btn.setEnabled(False)
+            self._stop_btn.setText("正在停…")
+
     def _sync_busy(self) -> None:
         """还有活在跑就继续转圈。
 
         2026-09-16 审出来的：原先谁跑完谁就 `set_busy(False)`，于是识别先回来就把圈灭了，
         而「整理成 Excel」还在后台跑一分多钟——页面看着像已经停了。
         """
-        self._busy.set_busy(bool(self._workers()))
+        running = bool(self._workers())
+        self._busy.set_busy(running)
+        btn = getattr(self, "_stop_btn", None)
+        if btn is not None:
+            btn.setVisible(running)
+            if running and not btn.isEnabled():
+                pass                      # 已经按过停止了，保持「正在停…」
+            else:
+                btn.setEnabled(True)
+                btn.setText("停止")
 
     def _note_blocked(self, said: str) -> None:
         """写一句「现在转不了」。**后台有活在跑时不写**——那会盖掉进度。"""

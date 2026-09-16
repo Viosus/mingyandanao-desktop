@@ -3,6 +3,10 @@
 钢化玻璃厂运营部门的订单核对与 AI 交互桌面应用（PySide6 + SQLite）。明之言公司出品。
 实施计划与背景调研见 `docs/`；样例单据在 `samples/`（真实客户数据，不进 git）。
 
+**接手任务前先看代码地图 `docs/claude/`**（索引在 `docs/claude/README.md`）：本文件记的是
+铁律与拍板留档，那套文档记的是「一个大功能由哪几个文件组成、数据怎么流、改它要跑哪些测试」
+——五个阶段各一份 + 平台能力十一份（含账号逻辑）。不随安装包发布。
+
 ## 铁律
 
 1. **规则 > AI**：任何写库/写文件/写 DWG 的产出，落地前必过确定性校验；违规如实呈现并拦截。
@@ -770,9 +774,22 @@
     `enable_thinking` 零命中。已落地成 `chat(thinking=)` + `config/formats.yaml` 的
     `model.thinking: false`，**缺省不传**（对话页与料单识别行为一个字不变）。
     真跑端到端「PDF → 合同 Excel」**211 秒 → 16.1 秒**，每个值仍然正确。
-  **还没做**：扫描件改走「整份 PDF 直发」（更准）、给转换加「停止」按钮
-  （`llm_client` 早就支持 `should_stop`，两个调用点都没传）。
-  测试：`tests/test_format_ai_form.py`。
+  **同日补完那两件**：
+  · **扫描件整份直发**（`Content.raw_pdf` + `llm_client.attach_pdf`）：整份没有文字层的 PDF
+    不再渲染成图打视觉，直接把 PDF 交给 qwen 自己 OCR。实测同一份冠鲁扫描合同——
+    提取文字 39 秒 → 26 秒；**合同号从抄错一年（2025）变成读对（20260814051-1）**；
+    扫描件 → 合同 Excel 23 秒，合计 622384.45 / 面积 1283.86 / 定金 19000 / 余款 603384.45
+    与留档真值逐项吻合。**只能走 text 段**（vision 段实测 HTTP 400 拒收 PDF）；
+    页数上限 `PDF_DIRECT_MAX_PAGES = 256` 是平台的硬墙，超了自动回落逐页渲染；
+    开关 `config/formats.yaml` 的 `pdf.direct` / `pdf.max_direct_pages`。
+    `snapshot_messages` 要把 file 段那一大坨 base64 换成占位（一份合同几 MB，不能落库）。
+  · **停止按钮**：`llm_client` 的 `should_stop` 早就在，两个调用点一个都没传。现在
+    `_RecognizeWorker` / `_ExportWorker` 各有 `request_stop()`，一路透传到 `chat()`；
+    转圈旁边那颗「停止」只在真有活在跑时露出来。**停下来不写半截文件**
+    （半截产物比没有产物糟），话说清「已停下来了，这一次没有出文件」。
+    实测 0.4 秒停下、产物 0 条。
+  顺带修掉一句假话：走了直发之后 note 里还留着「这几页的内容没有进来」，其实整份都交出去了。
+  测试：`tests/test_format_ai_form.py`、`tests/test_format_direct_pdf_and_stop.py`。
 
 - **格式页下拉只剩五条；第二个框跟着目标与文件变；页面能开成独立窗口（2026-09-16 用户五条）**：
   ①「开启 ai 对话框的时候，格式界面的 ui 有重叠」②「没有选到转 excel 的选项时，导出 excel 格式的

@@ -43,14 +43,14 @@ def _out_dir() -> Path:
 def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
                      cfg: dict | None = None, out_path: str | Path | None = None,
                      progress: Callable[[str], None] | None = None,
-                     **_ignored) -> tuple[str, str]:
+                     should_stop=None, **_ignored) -> tuple[str, str]:
     """提取全部文字 → .txt（utf-8-sig，记事本直接打开不乱码）。返回 (路径, 中文说明)。"""
     content = read_content(src)
     if progress is not None:
         progress("已读出文件内容：" + (content.note or "")
                  + ("；正在让视觉模型逐字抄录……" if content.is_visual else ""))
-    text = extract_text(content, cfg=cfg,
-                        progress=(lambda n: progress(f"视觉模型正在抄录：已收到 {n} 字……"))
+    text = extract_text(content, cfg=cfg, should_stop=should_stop,
+                        progress=(lambda n: progress(f"模型正在抄录：已收到 {n} 字……"))
                         if progress is not None else None)
     if not text.ok:
         return "", text.note or "没读出文字。"
@@ -85,7 +85,7 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
                            conn: sqlite3.Connection | None = None,
                            cfg: dict | None = None, out_path: str | Path | None = None,
                            progress: Callable[[str], None] | None = None,
-                           **_ignored) -> tuple[str, str]:
+                           should_stop=None, **_ignored) -> tuple[str, str]:
     """一份文件 → 厂里那种单据（**真模板，不是一张光秃秃的表**）。
 
     2026-09-16 用户：「转化出的 excel 的合同格式完全不对，导出这一步的填表你必须让 ai 来，
@@ -102,12 +102,13 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
     where = _SHEET_RENDERERS.get(layout_key)
     if where is None:
         # 「订货明细」那种没有独立文书，仍走通用表
-        return export_content_as(src, fmt="xlsx", conn=conn, cfg=cfg,
-                                 out_path=out_path, layout_key=layout_key, progress=progress)
+        return export_content_as(src, fmt="xlsx", conn=conn, cfg=cfg, out_path=out_path,
+                                 layout_key=layout_key, progress=progress,
+                                 should_stop=should_stop)
     content = read_content(src)
     if progress is not None:
         progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把它填成单据……")
-    form = fill_doc_form(content, layout_key, cfg=cfg,
+    form = fill_doc_form(content, layout_key, cfg=cfg, should_stop=should_stop,
                          progress=(lambda n: progress(f"qwen 正在填表：已收到 {n} 字……"))
                          if progress is not None else None)
     if not form.ok:
@@ -142,21 +143,21 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
                       cfg: dict | None = None, out_path: str | Path | None = None,
                       layout_key: str = "",
                       progress: Callable[[str], None] | None = None,
-                      **_ignored) -> tuple[str, str]:
+                      should_stop=None, **_ignored) -> tuple[str, str]:
     """把文件内容整理成一张表 → xlsx / pdf / docx。
 
     `layout_key`：用户在第二个下拉里选的厂里单据版式（空 = 不指定，qwen 自己看着整理）。
     2026-09-16 用户「excel 转 pdf 的时候也需要可以选择导出的格式」——所以版式对三种产物都管用，
     不只 Excel。
     """
-    content, table, err = _organize(src, cfg, layout_key, progress, "表")
+    content, table, err = _organize(src, cfg, layout_key, progress, "表", should_stop)
     if err:
         return "", err
     return export_table(table, fmt=fmt, source_name=Path(src).name, conn=conn,
                         out_path=out_path, content=content)
 
 
-def _organize(src, cfg, layout_key: str, progress, doing: str):
+def _organize(src, cfg, layout_key: str, progress, doing: str, should_stop=None):
     """三条「整理成一张表」的出口共用的前半段：读内容 → qwen 整理（可带版式）。
 
     返回 (content, table, 出错时的中文说明)。
@@ -166,7 +167,7 @@ def _organize(src, cfg, layout_key: str, progress, doing: str):
     if progress is not None:
         which = f"，按《{layout.title}》的版式" if (layout is not None and layout.ok) else ""
         progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 整理成{doing}{which}……")
-    table = to_table(content, cfg=cfg, layout=layout,
+    table = to_table(content, cfg=cfg, layout=layout, should_stop=should_stop,
                      progress=(lambda n: progress(f"qwen 正在整理：已收到 {n} 字……"))
                      if progress is not None else None)
     if not table.ok:

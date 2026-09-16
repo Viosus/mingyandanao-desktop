@@ -347,6 +347,32 @@ def attach_images(messages: list[dict], data_uris: list[str]) -> list[dict]:
     return out
 
 
+def attach_pdf(messages: list[dict], filename: str, data: bytes) -> list[dict]:
+    """把**整份 PDF** 挂到最后一条 user 消息上（2026-09-16 实测查实的用法）。
+
+    走的是 OpenAI 兼容的 file 段，平台在服务器端自己解析（usage 里会多出 image_tokens，
+    约 2147 一页），**扫描件它自己会 OCR**——实测同一份扫描合同，直发读对了合同号，
+    而我们「渲染成图 + 视觉模型」那条把年份抄错了一年。
+
+    **只能走 text 段**：vision 段实测拒收 PDF（HTTP 400 "The image format is illegal
+    and cannot be opened"），所以调用方别传 use_vision=True。
+    """
+    if not data:
+        return messages
+    uri = "data:application/pdf;base64," + base64.b64encode(data).decode("ascii")
+    out = [dict(m) for m in messages]
+    for i in range(len(out) - 1, -1, -1):
+        if out[i].get("role") == "user":
+            text = out[i]["content"]
+            parts: list[dict] = [{"type": "text", "text": text}] if isinstance(text, str) else list(text)
+            # file 段要放在文字**前面**：平台按顺序读，文件在后会被当成附注
+            parts.insert(0, {"type": "file",
+                             "file": {"filename": filename or "文件.pdf", "file_data": uri}})
+            out[i] = {"role": "user", "content": parts}
+            break
+    return out
+
+
 def snapshot_messages(messages: list[dict]) -> list[dict]:
     """落库快照：base64 图片段换占位文本（防库膨胀；原图在 files 表可追溯）。"""
     out: list[dict] = []
@@ -359,6 +385,11 @@ def snapshot_messages(messages: list[dict]) -> list[dict]:
                 if isinstance(p, dict) and p.get("type") == "image_url":
                     n_img += 1
                     parts.append({"type": "text", "text": f"<图片{n_img}：base64 已略，原图见文件档案>"})
+                elif isinstance(p, dict) and p.get("type") == "file":
+                    # 整份 PDF 的 base64 同样不能落库（一份合同就是几 MB）
+                    name = ((p.get("file") or {}).get("filename")) or "文件"
+                    parts.append({"type": "text",
+                                  "text": f"<整份 PDF「{name}」：base64 已略，原件见文件档案>"})
                 else:
                     parts.append(p)
             out.append({"role": m.get("role"), "content": parts})

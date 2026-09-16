@@ -117,19 +117,29 @@ def _prompt(kind_zh: str) -> str:
 
 
 def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
-                  progress: Callable[[int], None] | None = None) -> FormResult:
+                  progress: Callable[[int], None] | None = None,
+                  should_stop=None) -> FormResult:
     """让 qwen 把一份文件的内容填成单据表单。返回可直接渲染的 data / values。"""
     out = FormResult()
     if not content.ok:
         out.note = content.note
         return out
-    if not content.text.strip():
-        out.note = ("这份文件没有可读的文字——先用「提取文字」让视觉模型把字抄下来，"
+    if not content.text.strip() and content.raw_pdf is None:
+        out.note = ("这份文件没有可读的文字——先用「提取文字」让模型把字抄下来，"
                     "再拿抄出来的那份文字转。")
         return out
 
-    obj, err = _ask(_prompt(_DOC_ZH.get(layout_key, "单据")) + content.text + "\n【原文结束】",
-                    cfg=cfg, progress=progress)
+    if content.text.strip():
+        obj, err = _ask(_prompt(_DOC_ZH.get(layout_key, "单据")) + content.text + "\n【原文结束】",
+                        cfg=cfg, progress=progress, should_stop=should_stop)
+    else:
+        # 扫描件：**整份 PDF 交给模型自己 OCR 再填**（2026-09-16 实测比渲染成图 + 视觉准：
+        # 同一份扫描合同，直发读对了合同号，渲染那条把年份抄错了一年）
+        head = _prompt(_DOC_ZH.get(layout_key, "单据"))
+        head = head.replace("下面是从一份单据里读出来的全部内容。", "这是一份单据的扫描件。")
+        head = head.replace("\n【原文开始】\n", "")
+        obj, err = _ask(head, cfg=cfg, progress=progress, pdf=content.raw_pdf,
+                        should_stop=should_stop)
     if err:
         out.note = err
         return out
@@ -293,8 +303,11 @@ def _s(value) -> str:
     return "" if text.lower() in ("none", "null", "n/a") else text
 
 
-def _ask(prompt: str, *, cfg: dict | None, progress) -> tuple[dict, str]:
-    from bll.ai.llm_client import LlmError, chat, extract_json_object
+def _ask(prompt: str, *, cfg: dict | None, progress,
+         pdf: tuple[str, bytes] | None = None, should_stop=None) -> tuple[dict, str]:
+    """问文本模型。`pdf` 非空时把**整份 PDF** 挂上去让平台自己 OCR
+    （走 text 段——vision 段实测拒收 PDF）。"""
+    from bll.ai.llm_client import LlmError, attach_pdf, chat, extract_json_object
 
     received: list[str] = []
 
@@ -303,12 +316,17 @@ def _ask(prompt: str, *, cfg: dict | None, progress) -> tuple[dict, str]:
         if progress is not None:
             progress(sum(len(x) for x in received))
 
+    messages = [{"role": "user", "content": prompt}]
+    if pdf is not None:
+        messages = attach_pdf(messages, pdf[0], pdf[1])
     try:
-        result = chat([{"role": "user", "content": prompt}], cfg=cfg, json_mode=True,
+        result = chat(messages, cfg=cfg, json_mode=True,
                       temperature=0.0, stream_cb=_cb, model=_text_model(),
-                      thinking=_thinking())
+                      thinking=_thinking(), should_stop=should_stop)
     except LlmError as exc:
         return {}, str(exc)
+    if result.finish_reason == "stopped":
+        return {}, "已停下来了，这一次没有出文件。"
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
         print(f"[ai_form] 模型输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)
