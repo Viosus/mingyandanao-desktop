@@ -454,8 +454,9 @@
   「存为本单料单」的产物改落 `exports/`；`erp_link.drawings.ensure_local`（把云端图纸下到 archive/
   并回写 `archive_path`）生产代码零调用，删；`first_run_setup` 不再建 archive/。**上云失败仍不拦入库**
   （单机没配云存储的厂要能导），但汇总点名并叮嘱「原件别删别搬」——记录里从此只有 `src_path` 一条线。
-  erpf-21 建议的「上云失败当场拦住」**没采**：那会让没配 OSS 的单机一份都导不进，且几十个用例要
-  全配假 OSS；要拦另拍板。老机器上的 `archive/` 一份不删。
+  erpf-21 曾建议「上云失败当场拦住」，**用户 09-16 拍板不拦**（原话「上云失败了为什么还要拦？
+  不是直接就没上吗」「现在是自动补就可以了」）——ee60b3a 的口径即定案，别再往拦的方向改。
+  老机器上的 `archive/` 一份不删。
   ②「指向本地目录的配置全不留」——`paths.yaml` 的 `export_root` / `skills_root` / `release_dir` /
   `blob_source_dirs` 四项整个删（导出固定 `<data_root>/exports`、规矩 md 固定 `<data_root>/skills`、
   发版只走 `web_release`、补传不再翻本机目录），设置页「高级」里的导出目录选择器与
