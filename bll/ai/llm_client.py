@@ -145,6 +145,7 @@ def chat(
     stream_cb=None,
     should_stop=None,
     model: str = "",
+    thinking: bool | None = None,
 ) -> ChatResult:
     """调模型。stream_cb 非空则走 SSE 流式（每个文本增量回调一次）；
     模型请求工具时 ChatResult.tool_calls 非空（流式下增量已拼装完整）。
@@ -176,6 +177,12 @@ def chat(
         payload["tools"] = tools
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
+    if thinking is not None:
+        # 百炼的思考链开关。**缺省不传**（None）——对话页、料单识别那几条行为逐字不变。
+        # 2026-09-16 实测：同一份一页合同、同一段提示词，开着思考链 216.9 秒
+        #（reasoning_tokens 7766），`enable_thinking: false` 之后 9.5 秒，
+        # 三行明细逐格相同。抽取这类「照抄原文」的活不需要它想。
+        payload["enable_thinking"] = bool(thinking)
 
     t0 = time.monotonic()
     try:

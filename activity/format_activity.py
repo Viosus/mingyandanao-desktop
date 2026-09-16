@@ -620,29 +620,42 @@ class FormatActivity(PageDragFeedback, PageActivity):
                     "要教系统认图层，去「读图纠错」页签。")
         self._tabs.setCurrentIndex(0)
         kind = self._sniff.kind
-        # 只有**真扫描件与图片**才自动去打视觉模型认料单：那才是「拍下来的料单」。
-        # 文字版 PDF 的字 0.1 秒就读得出来，送去看图既慢又会认错（2026-09-16 实测）。
-        if kind in ("image", "pdf_scan", "pdf_scan_marked"):
-            self._recognize_path(path)
-            return f"正在识别料单 {shown}（这是{self._sniff.zh}）。"
         if kind in ("sheet", "csv"):
+            # Excel / CSV 是逐格读出来的（代码解析，毫秒级、零 token），落框就读没有代价
             return self._read_sheet_path(path, shown)
         self._source_path = path
         self._table_data = None
         self._reviewed_for = ""
         self._photo.clear()
         self._grid.setRowCount(0)
+        got = self._sniff
+        if got.kind == "image":
+            pix = QPixmap(str(path))
+            if not pix.isNull():
+                self._photo.set_pixmap(pix)
         self._show_source(path)
         from bll.formats.content import READABLE_KINDS
 
-        if kind in READABLE_KINDS:
-            said = (f"{shown} 是{self._sniff.zh}，已收进左边的框。它的文字读得出来，不用识别——"
-                    "中间选「文件内容整理成 Excel」或「提取文字」，点确认就开始。")
-            if kind == "pdf_vector":
-                said += "要把它转成 CAD，选「PDF 矢量图纸转 DXF」那一条。"
-        else:
+        if kind not in READABLE_KINDS:
             said = (f"{shown}：{self._sniff.why or '这种文件这一页还不会读'}"
                     "。认的是 PDF、Word、txt、Excel / CSV、图片、DWG / DXF。")
+            self._hint.setText(said)
+            return said
+        # **落框只收下，不自动开工**（2026-09-16 用户反复在说的那件事）。
+        # 在此之前图片与扫描件一落框就被送去打一次「玻璃料单」视觉识别：实测 196 秒，
+        # 对一份扫描合同还注定认不出；这期间「提取文字」被拦着，识别完闸门又没重算，
+        # 按钮索性永远灰着——用户报的「pdf 没法提取文字，我怀疑图片也不能」就是它。
+        # 现在：要识别料单，中栏那颗「按料单识别」点一下；别的转换立刻就能用。
+        said = f"{shown} 是{self._sniff.zh}，已收进左边的框。"
+        if kind in ("image", "pdf_scan", "pdf_scan_marked"):
+            said += ("它没有电子文字，内容要靠 qwen 看图认——"
+                     "「提取文字」把上面的字抄下来，「转 Excel」整理成表。"
+                     "要按玻璃料单逐片认（出编号图、存为本单料单），点中间那颗「按料单识别」。")
+        else:
+            said += ("它的文字读得出来，不用识别——中间选「转 Excel」把内容整理成表，"
+                     "或者「提取文字」把字抄下来，点确认就开始。")
+            if kind == "pdf_vector":
+                said += "要把它转成 CAD，选「转 DXF」。"
         self._hint.setText(said)
         return said
 
@@ -800,6 +813,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 「存为本单料单」从格式下拉里搬出来（用户「多余的工作可以在文件转出来以后再说」）：
         # 它不是一种格式，是一个**动作**——把核对过的料单入库成当前单的料单，
         # 核对页与报价页接着才有数可用。只在手上真有料单表时才露出来。
+        # 「按料单识别」：2026-09-16 起识别不再落框就自动跑（那会白等一两分钟、还挡住别的转换），
+        # 改成显式点一下。只在这份文件是图片 / 扫描件时露出来。
+        self._recognize_btn = QPushButton("按料单识别")
+        set_btn_role(self._recognize_btn, "outline")
+        self._recognize_btn.setToolTip("按玻璃料单逐片认这张图（打视觉模型，几十秒到一两分钟）。"
+                                       "认完才能出编号图、存为本单料单。"
+                                       "只想要文字或一张表的话，直接选上面那几种格式，不用先识别。")
+        self._recognize_btn.clicked.connect(self._on_recognize_clicked)
+        self._recognize_btn.hide()
+        bv.addWidget(self._recognize_btn)
+
         self._save_order_btn = QPushButton("存为本单料单")
         set_btn_role(self._save_order_btn, "outline")
         self._save_order_btn.setToolTip("把核对勾选过的料单入库成当前这一单的料单并上云，"
@@ -808,6 +832,22 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._save_order_btn.hide()
         bv.addWidget(self._save_order_btn)
         return box
+
+    def _on_recognize_clicked(self) -> None:
+        """「按料单识别」：显式去打一次视觉模型，认这张图上的玻璃料单。"""
+        src = self._source_path
+        if not src:
+            self._hint.setText("左边那个框里还没有文件。")
+            return
+        got = self._sniff_of(src)
+        if got is None or not got.is_image_like:
+            self._hint.setText(f"这是{got.zh if got else '认不出的文件'}，没有图可认——"
+                               "按料单识别要的是一张图片或扫描件。")
+            return
+        if self._worker is not None:
+            self._hint.setText("还在识别，等它出来。")
+            return
+        self._recognize_path(src)
 
     def _on_target_changed(self, _i: int = 0) -> None:
         """换了「转成什么格式」：第二个框整个重建（能选什么由目标 + 这份文件决定）。"""
@@ -830,15 +870,27 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if target in _TABLE_TARGETS:
             if kind == "drawing" and target == "xlsx":
                 return []           # 图纸转 Excel 只有「每张小图一行」这一种，没得挑
-            out = [("", "不指定",
-                    "不钉死表头，让 qwen 按原文的样子整理成一张表。", True)]
+            tip0 = "不钉死表头，让 qwen 按原文的样子整理成一张表。"
+            if target != "xlsx":
+                tip0 += "（「加工承揽合同」「订单」两种版式的模板本身就是 Excel，只出得了 Excel；"
+                tip0 += "要 PDF 就先出 Excel 再打印成 PDF。）"
+            out = [("", "不指定", tip0, True)]
             for lay in self._layouts():
-                if lay.ok:
-                    how = ("按这几列摆，值取你核对勾选过的那一份，不经过模型："
-                           if has_table else "把这几列交给 qwen，让它照这个整理：")
-                    out.append((lay.key, lay.title, how + "、".join(lay.columns), True))
-                else:
+                if not lay.ok:
                     out.append(("", f"{lay.title}（用不了）", lay.why, False))
+                    continue
+                # 合同与订单是**整份文书**（模板就是 xlsx），只出得了 Excel。
+                # 在「转 PDF / 转 Word」下面摆出来是骗人——要 PDF 就先出 Excel 再打印。
+                if lay.key in ("contract", "order") and target != "xlsx":
+                    continue
+                if lay.key in ("contract", "order"):
+                    how = ("让 qwen 把原文填成这份单据，再套厂里那份真模板出——"
+                           "抬头、合同号、加工要求、合计、条款、落款都在。"
+                           "出来的东西要人逐格核对之后才能签。")
+                else:
+                    how = ("按这几列摆，值取你核对勾选过的那一份，不经过模型："
+                           if has_table else "把这几列交给 qwen，让它照这个整理：") + "、".join(lay.columns)
+                out.append((lay.key, lay.title, how, True))
             return out
         if target == "dxf":
             out = []
@@ -975,10 +1027,18 @@ class FormatActivity(PageDragFeedback, PageActivity):
         why = self._convert_blocked(target) if target else "先在下面选一种要转的格式。"
         self._confirm_btn.setEnabled(not why)
         self._confirm_btn.setToolTip(why or _TARGET_TIPS.get(target, ""))
+        has_table = bool(self._table_data and self._table_data.rows)
         btn = getattr(self, "_save_order_btn", None)
         if btn is not None:
             # 「存为本单料单」只在真有料单表时露出来：它是动作不是格式
-            btn.setVisible(bool(self._table_data and self._table_data.rows))
+            btn.setVisible(has_table)
+        rec = getattr(self, "_recognize_btn", None)
+        if rec is not None:
+            got = self._sniff_of(self._source_path)
+            rec.setVisible(bool(got is not None and got.is_image_like))
+            rec.setEnabled(self._worker is None)
+            rec.setText("正在识别……" if self._worker is not None
+                        else ("重新按料单识别" if has_table else "按料单识别"))
         if why and self._source_path:
             # 已经放了文件却转不了：把原因说出来（放文件那一刻的说明别被覆盖掉）
             self._note_blocked(why)
@@ -1008,6 +1068,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         if target == "xlsx" and kind == "drawing":
             self._export_sheet_index()
+            return
+        if option in ("contract", "order"):
+            # 合同 / 订单是**整份文书**：一律回原文件让 qwen 填表单再套真模板。
+            # 别拿料单表去摆——ScanTable 天生没有单价与金额，摆出来是一份没有钱的「合同」
+            # （2026-09-16 审出来的）。
+            self._export_content(target, option)
             return
         if has_table:
             # 手上有核对过的料单表：**一律用它**，别再去问一遍模型——同一份文件问两遍
@@ -1213,7 +1279,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         self._source_path = path
         self._table_data = None
-        self._show_source(path)
+        self._reviewed_for = ""
         self._photo.clear()
         got = self._sniff_of(path)
         if got is not None and got.kind == "image":   # PDF 的预览由 worker 渲好了再发过来
@@ -1280,6 +1346,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 只在 _on_recognized 的成功分支里停转圈的话，识别失败时圈会一直转下去。
         self._worker = None
         self._sync_busy()          # 别的活还在跑就继续转（2026-09-16）
+        # **识别完了必须把闸门重算一遍**：`_convert_blocked` 在识别期间回的是
+        # 「还在识别，等它出来」，识别结束却没有人再算一次，于是确认按钮**永远灰着**、
+        # tooltip 还挂着那句话——用户报的「pdf 没法提取文字，我怀疑图片也不能」，
+        # 「点不动」那一半就是这一行漏掉造成的（2026-09-16 实测）。
+        self._sync_convert_choices()
 
     def _on_recognized(self, table, err: str) -> None:
         # 识别的结果**不许盖掉还在跑的那条转换**（2026-09-16 审出来的：识别先回来
@@ -1291,6 +1362,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 self._hint.setText(text)
 
         if table is None:
+            # 失败也要把表清空：上一份文件识别出来的行留在格子里，
+            # 人会以为那是这一份的（2026-09-16 审出来的）
+            self._fill_grid()
             say(err or "识别失败")
             return
         self._table_data = table
@@ -1410,8 +1484,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return "左边那个框里还没有文件——拖一份进去，或者点一下框从本单/云端选。"
         if self._export_worker is not None:
             return "上一份还在转，等它出来。"
-        if self._worker is not None:
-            return "还在识别，等它出来。"
+        # **「还在识别」只拦真正要用料单表的目标**（2026-09-16）：
+        # 原先它拦住所有目标，于是一份扫描件在识别那一两分钟里连「提取文字」都点不动
+        # ——而提取文字根本用不上料单表。
+        needs_table = (target == "dxf" and self._current_option() == "numbering") or (
+            target in _TABLE_TARGETS and bool(self._table_data and self._table_data.rows))
+        if self._worker is not None and needs_table:
+            return "还在按料单识别，等它出来再用这一条。"
 
         if target == "dxf":
             opts = self._options_for("dxf")
@@ -1671,11 +1750,25 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._run_export(export_text_file, "文字（txt）")
 
     def _export_content(self, target: str, option: str) -> None:
-        """任何文件 → 一张表 → xlsx / pdf / docx（qwen 主线，跑在线程里）。"""
-        from bll.formats.any_export import TABLE_FORMATS, export_content_as
+        """任何文件 → xlsx / pdf / docx（qwen 主线，跑在线程里）。
 
-        title = self._layout_combo.currentText() if option else ""
+        选了厂里版式（合同 / 订单）时走 `export_doc_with_layout`：qwen 填表单 →
+        **接单页那条路同一份渲染代码**出真模板。不选版式才是通用的那张表。
+        2026-09-16 用户「转化出的 excel 的合同格式完全不对，导出这一步的填表你必须让 ai 来」。
+        """
+        from bll.formats.any_export import (
+            TABLE_FORMATS,
+            _LAYOUT_ZH,
+            export_content_as,
+            export_doc_with_layout,
+        )
+
         what = TABLE_FORMATS.get(target, target)
+        if option and target == "xlsx" and option in ("contract", "order"):
+            self._run_export(export_doc_with_layout,
+                             f"Excel（{_LAYOUT_ZH.get(option, option)}）", layout_key=option)
+            return
+        title = self._layout_combo.currentText() if option else ""
         self._run_export(export_content_as,
                          f"{what}（qwen 整理·{title}）" if option else f"{what}（qwen 整理）",
                          fmt=target, layout_key=option)

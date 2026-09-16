@@ -77,15 +77,20 @@ def test_text_pdf_never_goes_to_vision_recognition(monkeypatch, tmp_path) -> Non
 
     assert not seen.get("calls"), "文字版 PDF 不许打视觉模型：它的字读得出来"
     assert "识别" not in said.replace("不用识别", "")
-    assert "文字版 PDF" in said and "整理成 Excel" in said
+    assert "文字版 PDF" in said and "转 Excel" in said
     assert page._convert_blocked("xlsx") == ""            # noqa: SLF001 - 立刻就能转
     assert page._convert_blocked("text") == ""            # noqa: SLF001
     # 转 DXF 要如实拦住，并说清能转的是哪几种
     assert "转不了 DXF" in page._convert_blocked("dxf")   # noqa: SLF001
 
 
-def test_scanned_pdf_still_goes_to_recognition(monkeypatch, tmp_path) -> None:
-    """扫描件仍然走料单识别——那才是「拍下来的料单」，这条路没有被改掉。"""
+def test_scanned_pdf_waits_for_you_to_ask(monkeypatch, tmp_path) -> None:
+    """扫描件**落框不再自动识别**（2026-09-16）。
+
+    在此之前一落框就去打一次玻璃料单视觉识别：实测 196 秒，对一份扫描合同还注定认不出，
+    而这期间「提取文字」被拦着、识别完闸门又没重算，按钮索性永远灰着——用户报的
+    「pdf 没法提取文字，我怀疑图片也不能」就是它。现在落框只收下，要识别点那颗按钮。
+    """
     from tests.test_format_rework_offscreen import _page
 
     page, _db = _page(monkeypatch, tmp_path)
@@ -93,7 +98,17 @@ def test_scanned_pdf_still_goes_to_recognition(monkeypatch, tmp_path) -> None:
     _stub(monkeypatch, '{"rows": [], "note": "看不清"}', seen)
     said = page.open_path(str(_s(SCAN_PDF)))
     page.wait_workers()
-    assert "正在识别料单" in said
+    assert not seen.get("calls"), "落框不该自动去打模型"
+    assert "扫描件 PDF" in said and "按料单识别" in said
+    # 用 isHidden 不用 isVisible：页面没 show 时子控件的 isVisible 一律 False
+    assert not page._recognize_btn.isHidden()              # noqa: SLF001 - 识别改成显式入口
+    # 别的转换立刻可用，不再被识别挡住
+    for key in ("text", "xlsx", "pdf", "docx"):
+        assert page._convert_blocked(key) == "", key       # noqa: SLF001
+
+    # 点了才识别，而且走的是视觉
+    page._on_recognize_clicked()                           # noqa: SLF001
+    page.wait_workers()
     calls = seen.get("calls") or []
     assert calls and calls[0].get("use_vision") is True
 

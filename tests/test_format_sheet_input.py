@@ -127,7 +127,7 @@ def test_format_page_unknown_suffix_is_kept_but_explained(monkeypatch, tmp_path)
     txt = tmp_path / "说明.txt"
     txt.write_text("一行字", encoding="utf-8")
     said = page.open_path(str(txt))
-    assert "提取文字" in said and "整理成 Excel" in said
+    assert "提取文字" in said and "转 Excel" in said
     assert page._convert_blocked("text") == ""                                      # noqa: SLF001
     assert page._convert_blocked("xlsx") == ""                                      # noqa: SLF001
     assert page._convert_blocked("pdf") == ""                                       # noqa: SLF001

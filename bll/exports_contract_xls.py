@@ -195,8 +195,34 @@ def render_contract_xlsx(conn: sqlite3.Connection, order_id: int, values: dict, 
     """出加工承揽合同（Excel，逐片明细）。返回 (文件路径, 缺项中文列表, 说明)。
 
     带价文书：没有看价权限抛 PermissionError（中文）；数据问题抛 ValueError；写盘失败抛 OSError。
+
+    这一层只做**取数与登记**；真正的渲染在 `render_contract_sheet`，那一半不碰库
+    （2026-09-16 拆开：格式页要拿一份「从文件里读出来的」数据渲同一份版式，
+    它手上根本没有库里的单。拆之前那条路只能自己另写一份，出来的是一张光秃秃的表，
+    用户报「转化出的 excel 的合同格式完全不对」就是这么来的）。
     """
     require_price_permission()
+    data, missing = collect_order_sheet(conn, order_id)
+    out, missing, note = render_contract_sheet(data, values, out_path=out_path, missing=missing)
+
+    from bll.store.stores import register_export
+
+    register_export(conn, out, order_id=int(order_id))
+    return out, missing, note
+
+
+def render_contract_sheet(data: dict, values: dict, *,
+                          out_path: str | Path | None = None,
+                          missing: list[str] | None = None) -> tuple[Path, list[str], str]:
+    """把一份「取数结果」渲成加工承揽合同 xlsx。**不碰数据库、不登记档案。**
+
+    `data` 的形状同 `bll/exports_order.collect_order_sheet` 的第一个返回值
+    （customer / contract_no / order_date / delivery_date / items / total_* / …）；
+    接单页那条路喂的是库里的单，格式页那条喂的是 qwen 从文件里读出来的字典
+    （`bll/formats/ai_form.py`）——**两条路共用这一份渲染代码**，所以出来的是同一种版式。
+    """
+    require_price_permission()
+    missing = list(missing or [])
 
     name = template_name()
     template = find_template(name)
@@ -208,7 +234,6 @@ def render_contract_xlsx(conn: sqlite3.Connection, order_id: int, values: dict, 
     except ImportError as exc:
         raise ValueError("这台机器缺少 openpyxl，出不了 Excel 版合同。") from exc
 
-    data, missing = collect_order_sheet(conn, order_id)
     values = dict(values or {})
 
     pieces = sheet.build_body_rows(data)
@@ -281,9 +306,6 @@ def render_contract_xlsx(conn: sqlite3.Connection, order_id: int, values: dict, 
     out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(out))
 
-    from bll.store.stores import register_export
-
-    register_export(conn, out, order_id=int(order_id))
     n_pieces = sum(1 for r in pieces if r["kind"] == "piece")
     groups = sum(1 for r in body if r["kind"] == "group")
     source = "料单明细" if data.get("items") else "合同价档"

@@ -266,6 +266,16 @@ def _fit(out: AiTable, headers: list[str], rows: list[list[str]],
 
 # ---------------------------------------------------------------- 调模型
 
+def _thinking() -> bool | None:
+    """要不要让模型「想」一遍（`config/formats.yaml` 的 `model.thinking`，铁律 4）。
+
+    抽取这类活是照抄原文，不需要思考链——2026-09-16 实测同一份合同 216.9 秒 → 9.5 秒，
+    结果逐格相同。留空 = 不传这个参数 = 平台缺省（老机器行为逐字不变）。
+    """
+    got = (_cfg().get("model") or {}).get("thinking")
+    return None if got is None else bool(got)
+
+
 def _text_model() -> str:
     """文字整理用哪个模型（`config/formats.yaml` 的 `model.text`，铁律 4）。
 
@@ -287,7 +297,8 @@ def _ask_text(prompt: str, *, cfg: dict | None, progress) -> tuple[dict | None, 
 
     try:
         result = chat([{"role": "user", "content": prompt}], cfg=cfg, json_mode=True,
-                      temperature=0.0, stream_cb=_cb, model=_text_model())
+                      temperature=0.0, stream_cb=_cb, model=_text_model(),
+                      thinking=_thinking())
     except LlmError as exc:
         return None, str(exc)
     obj = extract_json_object(result.content)
@@ -321,7 +332,7 @@ def _ask_vision(prompt: str, images: list[bytes], *, cfg: dict | None,
         uris = [bytes_image_data_uri(b, max_edge=edge, quality=quality) for b in images]
         messages = attach_images([{"role": "user", "content": prompt}], uris)
         result = chat(messages, cfg=cfg, use_vision=True, json_mode=True, temperature=0.0,
-                      stream_cb=_cb)
+                      stream_cb=_cb, thinking=_thinking())
     except LlmError as exc:
         return None, str(exc)
     obj = extract_json_object(result.content)

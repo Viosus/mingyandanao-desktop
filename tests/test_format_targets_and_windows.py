@@ -116,7 +116,13 @@ def test_option_box_hides_when_there_is_nothing_to_choose(page, tmp_path) -> Non
 
 
 def test_layout_applies_to_pdf_and_word_too(page, tmp_path) -> None:
-    """用户第 5 条：转 PDF 的时候也要能选导出的格式，不只 Excel。"""
+    """用户第 5 条：转 PDF 的时候也要能选导出的格式，不只 Excel。
+
+    2026-09-16 收窄了一格：「加工承揽合同」「订单」两种版式的**模板本身就是 Excel**，
+    只出得了 Excel，所以它们不在转 PDF / 转 Word 下面摆出来（摆出来是骗人）；
+    但那个框照样出现，「不指定」与「订货明细」两条对三种产物都管用，
+    并在 tooltip 里说清为什么少了两条。
+    """
     txt = tmp_path / "说明.txt"
     txt.write_text("一行字", encoding="utf-8")
     page.open_path(str(txt))
@@ -128,7 +134,15 @@ def test_layout_applies_to_pdf_and_word_too(page, tmp_path) -> None:
         assert page._option_label.text() == title                   # noqa: SLF001
         keys = [page._layout_combo.itemData(i)                      # noqa: SLF001
                 for i in range(page._layout_combo.count())]         # noqa: SLF001
-        assert "contract" in keys and "order" in keys
+        assert "detail" in keys
+        assert "contract" not in keys and "order" not in keys
+        assert "只出得了 Excel" in page._layout_combo.itemData(0, 3)  # noqa: SLF001 - tooltip 说清为什么
+
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("xlsx"))       # noqa: SLF001
+    _app.processEvents()
+    keys = [page._layout_combo.itemData(i)                          # noqa: SLF001
+            for i in range(page._layout_combo.count())]             # noqa: SLF001
+    assert "contract" in keys and "order" in keys
 
 
 def test_dxf_options_follow_what_the_file_is(page, tmp_path) -> None:

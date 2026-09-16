@@ -111,8 +111,27 @@ def render_order_xlsx(conn: sqlite3.Connection, order_id: int, values: dict, *,
     """出订单（Excel，逐片明细）。返回 (文件路径, 缺项中文列表, 说明)。
 
     带价单据：没有看价权限抛 PermissionError（中文）；数据问题抛 ValueError；写盘失败抛 OSError。
+
+    这一层只做**取数与登记**；渲染在 `render_order_sheet`，那一半不碰库
+    （2026-09-16 拆开，理由同 exports_contract_xls：格式页要拿一份「从文件里读出来的」
+    数据渲同一份版式）。
     """
     require_price_permission()
+    data, missing = collect_order_sheet(conn, order_id)
+    out, missing, note = render_order_sheet(data, values, out_path=out_path, missing=missing)
+
+    from bll.store.stores import register_export
+
+    register_export(conn, out, order_id=int(order_id))
+    return out, missing, note
+
+
+def render_order_sheet(data: dict, values: dict, *,
+                       out_path: str | Path | None = None,
+                       missing: list[str] | None = None) -> tuple[Path, list[str], str]:
+    """把一份「取数结果」渲成订单 xlsx。**不碰数据库、不登记档案。**"""
+    require_price_permission()
+    missing = list(missing or [])
 
     name = template_name()
     template = find_template(name)
@@ -123,8 +142,6 @@ def render_order_xlsx(conn: sqlite3.Connection, order_id: int, values: dict, *,
         from openpyxl import load_workbook
     except ImportError as exc:
         raise ValueError("这台机器缺少 openpyxl，出不了 Excel 版订单。") from exc
-
-    data, missing = collect_order_sheet(conn, order_id)
     values = dict(values or {})
 
     body = sheet.build_body_rows(data)
@@ -176,9 +193,6 @@ def render_order_xlsx(conn: sqlite3.Connection, order_id: int, values: dict, *,
     out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(out))
 
-    from bll.store.stores import register_export
-
-    register_export(conn, out, order_id=int(order_id))
     pieces = sum(1 for r in body if r["kind"] == "piece")
     groups = sum(1 for r in body if r["kind"] == "group")
     source = "料单明细" if data.get("items") else "合同价档"

@@ -1,0 +1,316 @@
+"""让 qwen **填表单**，不是让它「整理成一张表」（2026-09-16 用户两条拍出来的）。
+
+用户原话：
+  「转化出的 excel 的合同格式完全不对，导出这一步的填表你必须让 ai 来，模块理解不了内容。」
+  「现在对于转 excel 的定义可能有歧义，我不仅仅需要数字内容，更需要加工要求等文字信息，
+    这些 qwen3.8 的网页版也没有给我提取，想办法让它提取所有有用的信息。」
+
+**为什么非改不可**：上一版给模型的结构是 `{headers, rows}`——一张平表。
+一张平表**装不下**合同上那些东西：加工要求是一整段文字、合同号与订货时间是一格一值、
+提货方式是两个勾、预付定金与应结算货款在表尾标签的右边。结构里没有它们的位置，
+所以它们必然丢——**不是模型不会，是我们没问**。实测（qwen3.8-flash，真单据）换成这份
+表单式结构之后，12 个字段 + 整段加工要求 + 备注条款 + 供方账户一次全抄出来了。
+
+**分工（铁律 1：规则 > AI）**：
+- qwen 只做它擅长的——**把原文读成一份字段字典**，逐字照抄，没有的填 null；
+- 版式、算术、打勾、缺项如实报，一律归模块：出来的 `data` / `values` 直接喂给
+  `bll/exports_contract_xls.render_contract_sheet`（与接单页「导出合同」**同一份渲染代码**），
+  所以格式页出的合同和厂里天天开的那份是同一种版式。
+- **合计不采信模型**：模型回的合计只当参考，模块拿明细自己加一遍；对不上就两个都不印，
+  并在缺项里说清差在哪（铁律 2/3：数字不由 LLM 静默落地，算不出就空着，绝不写 0）。
+
+零 Qt、不落库。模型调用一律流式 + JSON 模式（非流式会被 120 秒盖死）。
+"""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from bll.config import load_formats_config
+from bll.formats.content import Content
+
+#: 版式 key → 这种单据在提示词里叫什么
+_DOC_ZH = {
+    "contract": "加工承揽合同",
+    "order": "锦绣前程玻璃有限责任公司订单",
+    "detail": "订货明细",
+}
+
+
+@dataclass
+class FormResult:
+    """填出来的表单。`data` / `values` 直接喂渲染件；`flags` 是要如实说给人听的话。"""
+
+    data: dict = field(default_factory=dict)
+    values: dict = field(default_factory=dict)
+    flags: list[str] = field(default_factory=list)
+    ok: bool = False
+    note: str = ""
+    #: 模型原样回的那份 JSON（落档用，出问题时能回查）
+    raw: dict = field(default_factory=dict)
+
+
+def _cfg() -> dict:
+    return load_formats_config() or {}
+
+
+def _text_model() -> str:
+    return str((_cfg().get("model") or {}).get("text") or "").strip()
+
+
+def _thinking() -> bool | None:
+    """同 ai_convert._thinking：填表单是照抄原文，不需要思考链（实测快 20 倍以上）。"""
+    got = (_cfg().get("model") or {}).get("thinking")
+    return None if got is None else bool(got)
+
+
+def _num(value):
+    """读成数。读不出返回 None——**不猜、不用 0 顶替**（铁律 3）。"""
+    s = str(value if value is not None else "").replace(",", "").replace("，", "").strip()
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _prompt(kind_zh: str) -> str:
+    return (
+        f"下面是从一份单据里读出来的全部内容。请把它填成一份《{kind_zh}》要的表单。\n"
+        "只输出一个 JSON 对象：\n"
+        "{\n"
+        '  "customer": "需方（客户）公司全称",\n'
+        '  "supplier": "供方公司全称",\n'
+        '  "contract_no": "合同号 / 单号",\n'
+        '  "project_name": "项目名称",\n'
+        '  "order_date": "订货日期，原样照抄",\n'
+        '  "delivery_date": "交货日期，原样照抄（带着后面的说明也照抄）",\n'
+        '  "delivery_mode": "提货方式，只回「代办运输」或「自提」两者之一",\n'
+        '  "requirements": "加工要求整段原文，一行一条，换行分隔",\n'
+        '  "customer_address": "需方地址", "customer_rep": "需方代表人",\n'
+        '  "customer_tel": "需方电话", "customer_bank": "需方开户行",\n'
+        '  "customer_bank_account": "需方账号", "customer_tax_no": "需方税号",\n'
+        '  "items": [{"product_config": "玻璃配置（产品名称那一行写的）",\n'
+        '             "glass_no": "编号", "height_mm": "高", "width_mm": "宽",\n'
+        '             "qty": "数量", "area_m2": "面积", "unit_price": "单价", "amount": "金额"}],\n'
+        '  "extras": [{"name": "附加计费项（粘附框 / 切边 / 调弧这类）", "qty": "数量",\n'
+        '              "unit": "米 或 个", "unit_price": "单价", "amount": "金额"}],\n'
+        '  "total_qty": "合计数量", "total_area": "合计面积", "total_amount": "合计金额",\n'
+        '  "deposit": "预付定金", "balance": "应结算货款 / 应付余额",\n'
+        '  "texts": [{"title": "这段文字是什么", "body": "整段原文"}],\n'
+        '  "note": "一句话说明这是什么单据"\n'
+        "}\n"
+        "规则：\n"
+        "1. 每一格都逐字照抄原文，不换算、不补全、不润色；\n"
+        "2. **原文里没有的一律填 null**，绝不编、绝不算、也不要写「无」「未提供」这类占位话；\n"
+        "3. requirements 最容易被漏掉——它通常在表格右边那一整栏里，或者表格下方，"
+        "把整段抄全，一条都不要少；\n"
+        "4. items 里**每一行都要带 product_config**（「产品名称：」那一行管到下一个同类行为止，"
+        "这中间的每一片都属于它）；\n"
+        "5. 合计与定金余款照抄原文，**不要自己加**——加法由程序做；\n"
+        "6. texts 放剩下那些成段的文字（付款方式、备注条款、账户信息…），别丢。\n"
+        "\n【原文开始】\n"
+    )
+
+
+def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
+                  progress: Callable[[int], None] | None = None) -> FormResult:
+    """让 qwen 把一份文件的内容填成单据表单。返回可直接渲染的 data / values。"""
+    out = FormResult()
+    if not content.ok:
+        out.note = content.note
+        return out
+    if not content.text.strip():
+        out.note = ("这份文件没有可读的文字——先用「提取文字」让视觉模型把字抄下来，"
+                    "再拿抄出来的那份文字转。")
+        return out
+
+    obj, err = _ask(_prompt(_DOC_ZH.get(layout_key, "单据")) + content.text + "\n【原文结束】",
+                    cfg=cfg, progress=progress)
+    if err:
+        out.note = err
+        return out
+    out.raw = obj
+    out.flags = list(content.flags)
+    _build(out, obj, layout_key)
+    return out
+
+
+def _build(out: FormResult, obj: dict, layout_key: str) -> None:
+    items = []
+    for raw in (obj.get("items") or []):
+        if not isinstance(raw, dict):
+            continue
+        items.append({
+            "product_config": _s(raw.get("product_config")),
+            "glass_no": _s(raw.get("glass_no")),
+            "height_mm": _num(raw.get("height_mm")),
+            "width_mm": _num(raw.get("width_mm")),
+            "qty": _num(raw.get("qty")),
+            "area_m2": _num(raw.get("area_m2")),
+            "unit_price": _num(raw.get("unit_price")),
+            "amount": _num(raw.get("amount")),
+        })
+    extras = []
+    for raw in (obj.get("extras") or []):
+        if not isinstance(raw, dict):
+            continue
+        extras.append({
+            "name": _s(raw.get("name")), "qty": _num(raw.get("qty")),
+            "unit": _s(raw.get("unit")), "unit_price": _num(raw.get("unit_price")),
+            "amount": _num(raw.get("amount")),
+        })
+    if not items:
+        out.note = ("模型没从这份文件里读出逐片明细（可能它本来就不是一份带明细的单据）。"
+                    "把上面那个「导出格式」改成「不指定」，出一张通用的表试试。")
+        return
+
+    data: dict = {
+        "customer": _s(obj.get("customer")),
+        "contract_no": _s(obj.get("contract_no")),
+        "project_name": _s(obj.get("project_name")),
+        "order_date": _s(obj.get("order_date")),
+        "delivery_date": _s(obj.get("delivery_date")),
+        "items": items,
+        "contract_extras": extras,
+        "requirements": _s(obj.get("requirements")),
+    }
+    _totals(out, data, obj, items, extras)
+
+    values = {
+        "customer": data["customer"],
+        "contract_no": data["contract_no"],
+        "order_date": data["order_date"],
+        "delivery_date": data["delivery_date"],
+        "requirements": data["requirements"],
+    }
+    for key in ("customer_address", "customer_rep", "customer_tel",
+                "customer_bank", "customer_bank_account", "customer_tax_no"):
+        values[key] = _s(obj.get(key))
+    mode = _delivery_mode(_s(obj.get("delivery_mode")))
+    if mode:
+        values["delivery_mode"] = mode
+    else:
+        out.flags.append("提货方式认不出来（原文写的不是「代办运输」也不是「自提」），"
+                         "合同上两个框都空着——签之前手工勾一个")
+
+    out.data, out.values, out.ok = data, values, True
+    texts = [t for t in (obj.get("texts") or []) if isinstance(t, dict) and t.get("body")]
+    said = _s(obj.get("note"))
+    bits = [f"qwen 读出 {len(items)} 行明细"]
+    if extras:
+        bits.append(f"{len(extras)} 行附加计费")
+    if data["requirements"]:
+        bits.append(f"加工要求 {len(data['requirements'].splitlines())} 条")
+    if texts:
+        bits.append(f"另有 {len(texts)} 段文字（付款方式 / 备注这类）随产物附出")
+        out.flags.extend(f"{_s(t.get('title')) or '一段文字'}：{_s(t.get('body'))[:60]}" for t in texts[:5])
+    if said:
+        bits.append(f"模型说明：{said}")
+    out.note = "。".join(bits)
+
+
+def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list) -> None:
+    """合计**不采信模型**：拿明细自己加一遍，对不上就两个都不印并说清差多少。
+
+    铁律 2（数字不由 LLM 静默落地）+ 铁律 3（算不出就空着，绝不写 0）。
+    """
+    for key, src_key, zh in (("total_qty", "total_qty", "数量"),
+                             ("total_area", "total_area", "面积"),
+                             ("total_amount", "total_amount", "金额")):
+        field_name = {"total_qty": "qty", "total_area": "area_m2", "total_amount": "amount"}[key]
+        parts = [it.get(field_name) for it in items]
+        if key == "total_amount":
+            parts += [e.get("amount") for e in extras]
+        if any(p is None for p in parts) or not parts:
+            data[key] = None
+            out.flags.append(f"有行没读出{zh}，合计{zh}算不出来，这一格空着")
+            continue
+        got = sum(parts)
+        said = _num(obj.get(src_key))
+        if said is not None and abs(said - got) > max(0.01, abs(said) * 0.001):
+            data[key] = None
+            out.flags.append(f"合计{zh}对不上：原文写的是 {_fmt(said)}，"
+                             f"逐行加出来是 {_fmt(got)}"
+                             "——两个都没往合同上写，请对着原件确认")
+        else:
+            data[key] = round(got, 4) if key != "total_qty" else int(round(got))
+
+    deposit, balance = _num(obj.get("deposit")), _num(obj.get("balance"))
+    if deposit is None or balance is None:
+        if deposit is not None or balance is not None:
+            out.flags.append("预付定金与应结算货款只读出来一个，两个都没往合同上写"
+                             "——缺一个就对不了账")
+        data["deposit"] = data["balance"] = None
+    else:
+        data["deposit"], data["balance"] = deposit, balance
+
+
+def _delivery_mode(text: str) -> str:
+    """模型回的提货方式 → `build_values` 认的那三个词。翻不出返回空串，**绝不猜**。
+
+    2026-09-08 那条教训：合同上真有「代办运输」这种写法，静默当成自提，
+    会把运输责任印错——正式合同上印错运输责任比空着严重得多。
+    翻不出时 `build_values` 自己会把两个勾都留空并报缺项，这里只管别乱翻。
+    """
+    if not text:
+        return ""
+    from bll.exports_contract import _DELIVERY_MODES  # noqa: PLC2701 - 同仓，共用同一张表
+
+    if text in _DELIVERY_MODES:
+        return text
+    # 合同 xls 上印的是「代办运输 / 自提」，而 _DELIVERY_MODES 是大合同那套词
+    if "代办" in text or "送货" in text or "运输" in text:
+        return "乙方送货"          # = 代办运输，build_values 会在「代办运输」上打勾
+    if "自提" in text or "自取" in text:
+        return "甲方自提"
+    return ""
+
+
+def _fmt(value) -> str:
+    """把数印成人话。**别用 `f"{v:g}"`**——那是 6 位有效数字：99999.99 会印成「100000」、
+    122 万会印成「1.23457e+06」（CLAUDE.md 2026-09-15 记过同一个坑）。
+    小数最多留三位，整数不拖 `.0`。
+    """
+    if value is None:
+        return ""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if num == int(num) and abs(num) < 1e15:
+        return str(int(num))
+    return f"{num:.3f}".rstrip("0").rstrip(".")
+
+
+def _s(value) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    return "" if text.lower() in ("none", "null", "n/a") else text
+
+
+def _ask(prompt: str, *, cfg: dict | None, progress) -> tuple[dict, str]:
+    from bll.ai.llm_client import LlmError, chat, extract_json_object
+
+    received: list[str] = []
+
+    def _cb(piece: str) -> None:
+        received.append(piece)
+        if progress is not None:
+            progress(sum(len(x) for x in received))
+
+    try:
+        result = chat([{"role": "user", "content": prompt}], cfg=cfg, json_mode=True,
+                      temperature=0.0, stream_cb=_cb, model=_text_model(),
+                      thinking=_thinking())
+    except LlmError as exc:
+        return {}, str(exc)
+    obj = extract_json_object(result.content)
+    if not isinstance(obj, dict):
+        print(f"[ai_form] 模型输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)
+        return {}, "模型这次没有按格式回答，请再试一次。"
+    return obj, ""

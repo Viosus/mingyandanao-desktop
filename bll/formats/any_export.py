@@ -74,6 +74,69 @@ def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
     return str(out), f"已提取文字：{len(text.text)} 字，出到 {out.name}。{text.note}"
 
 
+#: 版式 key → 渲染那种单据的函数名（都在 bll/exports_*，与接单页「导出合同 / 导出订单」同一份代码）
+_SHEET_RENDERERS = {
+    "contract": ("bll.exports_contract_xls", "render_contract_sheet"),
+    "order": ("bll.exports_order_xls", "render_order_sheet"),
+}
+
+
+def export_doc_with_layout(src: str | Path, *, layout_key: str,
+                           conn: sqlite3.Connection | None = None,
+                           cfg: dict | None = None, out_path: str | Path | None = None,
+                           progress: Callable[[str], None] | None = None,
+                           **_ignored) -> tuple[str, str]:
+    """一份文件 → 厂里那种单据（**真模板，不是一张光秃秃的表**）。
+
+    2026-09-16 用户：「转化出的 excel 的合同格式完全不对，导出这一步的填表你必须让 ai 来，
+    模块理解不了内容。」在此之前选了版式也只是把模板的 7 个表头文字塞进提示词，
+    落文件走的仍是通用两页工作簿——抬头、合同号、提货方式、加工要求、合计、条款、落款全没有，
+    而且**选版式比不选还差**（钉死的 7 列里放不下玻璃配置，产品名称分组行被整段丢掉）。
+
+    现在：qwen 把原文填成一份表单（`bll/formats/ai_form`），再交给接单页那条路**同一份**
+    渲染代码（`render_contract_sheet` / `render_order_sheet`）。版式、算术、打勾、缺项如实报
+    都归模块（铁律 1）。
+    """
+    from bll.formats.ai_form import fill_doc_form
+
+    where = _SHEET_RENDERERS.get(layout_key)
+    if where is None:
+        # 「订货明细」那种没有独立文书，仍走通用表
+        return export_content_as(src, fmt="xlsx", conn=conn, cfg=cfg,
+                                 out_path=out_path, layout_key=layout_key, progress=progress)
+    content = read_content(src)
+    if progress is not None:
+        progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把它填成单据……")
+    form = fill_doc_form(content, layout_key, cfg=cfg,
+                         progress=(lambda n: progress(f"qwen 正在填表：已收到 {n} 字……"))
+                         if progress is not None else None)
+    if not form.ok:
+        return "", form.note or "没填出这份单据。"
+
+    import importlib
+
+    mod = importlib.import_module(where[0])
+    render = getattr(mod, where[1])
+    try:
+        out, missing, note = render(form.data, form.values, out_path=out_path)
+    except PermissionError as exc:
+        return "", str(exc)
+    except (ValueError, OSError) as exc:
+        return "", str(exc)
+    _register(conn, out)
+    said = f"已按《{_LAYOUT_ZH.get(layout_key, layout_key)}》的版式出好：{note}"
+    flags = list(form.flags) + list(missing)
+    if flags:
+        said += "　要注意的：" + "；".join(flags[:3]) + ("…" if len(flags) > 3 else "")
+    said += ("　这份是模型从原文读出来再套版式的，**签字盖章之前逐格核对**"
+             .replace("**", ""))
+    return str(out), said
+
+
+#: 版式 key → 中文名（说话用）
+_LAYOUT_ZH = {"contract": "加工承揽合同", "order": "订单", "detail": "订货明细"}
+
+
 def export_content_as(src: str | Path, *, fmt: str = "xlsx",
                       conn: sqlite3.Connection | None = None,
                       cfg: dict | None = None, out_path: str | Path | None = None,
@@ -277,5 +340,6 @@ def export_content_xlsx(src, **kw):
 
 
 __all__ = ["AiTable", "AiText", "Content", "DOC_KIND", "ExcelLayout", "TABLE_FORMATS",
-           "export_content_as", "export_content_xlsx", "export_scan_table_as", "export_table",
-           "export_text_file", "image_for_cad", "write_table_xlsx"]
+           "export_content_as", "export_content_xlsx", "export_doc_with_layout",
+           "export_scan_table_as", "export_table", "export_text_file", "image_for_cad",
+           "write_table_xlsx"]
