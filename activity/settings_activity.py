@@ -564,12 +564,14 @@ class SettingsActivity(PageActivity):
 
         try:
             conn = db.connect()
-        except OSError:
-            return ""
+        except OSError as exc:
+            # 原先回空串——「云存储」那一行就少掉整句，人不知道是数完了还是没数。
+            # 没登录是现在最常见的失败，原因要写出来（2026-09-15）
+            return f"　待上云数量读不出来：打不开数据库——{exc}"
         try:
             n = blobs.pending_count(conn)
-        except Exception:  # noqa: BLE001 - 数不出来就不说，别把页面拖黄
-            return ""
+        except Exception:  # noqa: BLE001 - 数不出来就不说数字，但要说没数出来
+            return "　待上云数量数不出来（原因见日志）。"
         finally:
             conn.close()
         if not n:
@@ -647,6 +649,16 @@ class SettingsActivity(PageActivity):
             db_status = status_text()
         except Exception:  # noqa: BLE001 - 配置坏了也要把页面画出来
             db_status = "数据库配置读取失败，请检查 config/app.yaml 与 db.yaml"
+        # status_text 只读 db.yaml，不过登录闸门——没登录时它照样印「MySQL：主机 X」，看着像库好好的。
+        # 「账号」分组 09-15 已经补了 connection_status 那一行，「模型」分组这里一并补上
+        try:
+            from bll.store import db as _db
+
+            st = _db.connection_status()
+            if st.get("engine") == "mysql" and not st.get("cloud") and st.get("reason"):
+                db_status += f"　但现在连不上：{st['reason']}"
+        except Exception:  # noqa: BLE001 - 状态算不出来时至少还有上面那行
+            pass
         try:
             from bll.auth.oss_provision import status_text as oss_status_text
 

@@ -188,3 +188,68 @@ def test_form_flow_generate_says_db_not_file(gate) -> None:
     h._do_generate(Spec(), {}, True)                               # noqa: SLF001
     assert REASON in h._form_cards["order"].text                    # noqa: SLF001
     assert "文件写不出去" not in h._form_cards["order"].text         # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 对话页四个槽
+
+def test_chat_page_buttons_say_why(gate, monkeypatch) -> None:
+    """开始新会话 / 维护会话 / 重命名 / 删除：服务层 _connect() 抛 DbUnavailable 时按钮不能无声。"""
+    from PySide6.QtWidgets import QInputDialog, QListWidgetItem
+    from activity.chat_activity import ChatActivity
+    from bll.store.dbapi import DbUnavailable
+
+    page = ChatActivity()
+    page._exec_dialogs = False                                     # noqa: SLF001
+
+    class Svc:
+        def create_session(self, *a, **k): raise DbUnavailable(REASON)
+        def rename_session(self, *a, **k): raise DbUnavailable(REASON)
+        def load_history(self, *a, **k): raise DbUnavailable(REASON)
+        def delete_session(self, *a, **k): raise DbUnavailable(REASON)
+
+    page._service = Svc()                                          # noqa: SLF001
+    page._hint.setText("")                                         # noqa: SLF001
+    page._new_session()                                            # noqa: SLF001
+    assert REASON in page._hint.text()                             # noqa: SLF001
+
+    page._hint.setText("")                                         # noqa: SLF001
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("新名字", True)))
+    item = QListWidgetItem("旧名字")
+    page._rename_session(3, item)                                  # noqa: SLF001
+    assert REASON in page._hint.text() and item.text() == "旧名字"  # noqa: SLF001
+
+    page._hint.setText("")                                         # noqa: SLF001
+    page._delete_session(3, item)                                  # noqa: SLF001 - load_history 先抛，确认框都不弹
+    assert REASON in page._hint.text()                             # noqa: SLF001
+
+    page._hint.setText("")                                         # noqa: SLF001
+    monkeypatch.setattr("bll.auth.maintenance.is_configured", lambda: True)
+    monkeypatch.setattr("bll.auth.maintenance.verify_passphrase", lambda t: (True, ""))
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("口令", True)))
+    page._new_maintenance_session()                                # noqa: SLF001
+    assert REASON in page._hint.text()                             # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 设置页「模型」分组
+
+def test_settings_model_group_mentions_the_gate(gate, monkeypatch) -> None:
+    from activity.settings_activity import SettingsActivity
+    from bll.store import db
+
+    monkeypatch.setattr(db, "connection_status", lambda: {
+        "engine": "mysql", "cloud": False,
+        "reason": "配置指向公司云数据库，但还连不上：" + REASON})
+    page = SettingsActivity()
+    page._exec_dialogs = False                                     # noqa: SLF001
+    page._refresh_model()                                          # noqa: SLF001
+    from PySide6.QtWidgets import QLabel
+
+    grid = page._model_grid                                        # noqa: SLF001 - QGridLayout，格子是 QLabel
+    texts = []
+    for i in range(grid.count()):
+        w = grid.itemAt(i).widget()
+        if isinstance(w, QLabel):
+            texts.append(w.text())
+    joined = chr(10).join(texts)
+    assert REASON in joined, joined
+    assert "待上云数量读不出来" in joined

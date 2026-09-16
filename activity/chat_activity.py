@@ -201,7 +201,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         title = title.strip()
         if not title:
             return
-        self._service.rename_session(session_id, title)
+        try:
+            self._service.rename_session(session_id, title)
+        except OSError as exc:
+            # 没登录时服务层 _connect() 抛 DbUnavailable；原先从 QMenu 的槽里逸出，改名无反应（2026-09-15）
+            self._hint.setText(f"打不开数据库，没改成：{exc}")
+            return
         item.setText(_session_label(title[:20], mode))
         item.setData(Qt.ItemDataRole.UserRole + 2, title[:20])
         if session_id == self._session_id:
@@ -210,7 +215,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     def _delete_session(self, session_id: int, item: QListWidgetItem) -> None:
         """删会话。**必须先确认**（用户反馈第 2 条明确要求），删完不可恢复。"""
         assert self._service is not None
-        n = len(self._service.load_history(session_id))
+        try:
+            n = len(self._service.load_history(session_id))
+        except OSError as exc:
+            # 没登录时这里先抛，连确认框都弹不出来——「点了没反应」（2026-09-15）
+            self._hint.setText(f"打不开数据库，删不了：{exc}")
+            return
         box = QMessageBox(self)
         box.setWindowTitle("确认删除")
         box.setText(f"删除会话「{item.text()}」？"
@@ -223,7 +233,11 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if box.exec() != QMessageBox.StandardButton.Ok:
             return
 
-        said = self._service.delete_session(session_id)
+        try:
+            said = self._service.delete_session(session_id)
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库，删不了：{exc}")
+            return
         if session_id == self._session_id:
             # 删的是当前会话：把这一轮的残留状态一并收干净，
             # 否则挂起上下文会指向一个已经不存在的会话。
@@ -537,7 +551,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     def _new_session(self) -> None:
         if self._service is None:
             return
-        sid = self._service.create_session()
+        try:
+            sid = self._service.create_session()
+        except OSError as exc:
+            # 没登录时 _init_service 已把原因写在提示条上，但点「开始新会话」本身也得有回应，
+            # 不然人以为按钮坏了（2026-09-15，两轮扫描里被反驳过——理由是「原因在别处可见」——
+            # 但按钮无声这件事本身没被反驳）
+            self._hint.setText(f"打不开数据库，开不了新会话：{exc}")
+            return
         self._session_titled = False
         self._reload_sessions(select_id=sid)
 
@@ -568,6 +589,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             sid = self._service.create_session("新会话", mode="maintenance")
         except ValueError as exc:
             self._hint.setText(str(exc))
+            return
+        except OSError as exc:
+            # 口令验过了才走到这里；连不上库要单独说，别让提示条停在上一句「口令不对」上
+            self._hint.setText(f"口令对了，但打不开数据库，开不了维护会话：{exc}")
             return
         self._reload_sessions(select_id=sid)
         # 维护会话不用首条消息改标题——「维护 · 」前缀已经说明了它是什么。
