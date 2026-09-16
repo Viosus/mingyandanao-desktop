@@ -80,23 +80,30 @@ _INDEX_MAX_W = 420
 class _BlobSweepWorker(QThread):
     """把没上云的文件本体补传到 OSS。本线程不碰任何 Qt 控件（公司 worker 范式）。"""
 
-    done = Signal(int, int, str)      # (成功份数, 没传成份数, 中文人话)
+    #: (成功份数, 没传成份数, 中文人话, 没跑成的原因)。第四格 2026-09-15 加：没登录时 db.connect()
+    #: 抛 DbUnavailable，原先吞成 (0, 0, "")，底栏把它当「没有失败」把红清掉——其实是这一轮根本没跑。
+    #: 「没有待传」与「跑不起来」必须分得开：前者 said 有话、第四格空；后者第四格有话。
+    done = Signal(int, int, str, str)
 
     def run(self) -> None:  # noqa: D102
         try:
             from bll.store import blobs, db
 
-            conn = db.connect()
+            try:
+                conn = db.connect()
+            except OSError as exc:
+                self.done.emit(0, 0, "", f"没能补传上云：{exc}")
+                return
             try:
                 ok, bad, said = blobs.upload_pending(conn)
             finally:
                 conn.close()
-            self.done.emit(int(ok), int(bad), said)
+            self.done.emit(int(ok), int(bad), said, "")
         except Exception as exc:  # noqa: BLE001 - 补传失败绝不该影响用起来
             import sys
 
             print(f"[main] 文件补传上云出错: {exc!r}", file=sys.stderr, flush=True)
-            self.done.emit(0, 0, "")
+            self.done.emit(0, 0, "", "")
 
 
 class MainWindow(QMainWindow):
@@ -611,6 +618,13 @@ class MainWindow(QMainWindow):
             from bll.workflow.stages import stage_states
 
             conn = db.connect()
+        except OSError as exc:
+            # 没登录时阶段条会一直停在初始状态、一个字不说（2026-09-15）。不拦主流程，
+            # 但在底栏说一句（几秒后自动回到状态句），人知道阶段条为什么是空的
+            footer = getattr(self, "_footer", None)
+            if footer is not None:
+                footer.notice(f"阶段状态读不出来：{exc}")
+            return
         except Exception:  # noqa: BLE001 - 导航辅助失败不打断主流程
             return
         try:
@@ -684,10 +698,13 @@ class MainWindow(QMainWindow):
     def _clear_sweep_worker(self) -> None:
         self._sweep_worker = None
 
-    def _on_blob_sweep_done(self, ok: int, bad: int, said: str) -> None:
+    def _on_blob_sweep_done(self, ok: int, bad: int, said: str, failed: str = "") -> None:
         if bad:
             # 传不上去要让人看见：AI 读不到文件的根因就在这儿
             self._footer.set_alarm(True, said)
+        elif failed:
+            # 这一轮没跑成（多半是没登录、连不上库）——同样要让人看见，别当「没有失败」清红
+            self._footer.set_alarm(True, failed)
         elif ok:
             # **传成了要把红清掉**：原先只置不清，一次失败底栏红到重启，而计时器每半小时
             # 再跑一次、失败原因早变了它还挂着最初那句（2026-09-15 用户报「一直有红色提示」）

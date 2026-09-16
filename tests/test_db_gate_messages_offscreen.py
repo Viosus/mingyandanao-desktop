@@ -321,3 +321,39 @@ def test_orders_page_catches_before_opening_a_dialog(gate) -> None:
     assert REASON in said and "没有指定单据号" not in said
     said = page._move_rows([{"id": 1}])                            # noqa: SLF001
     assert REASON in said and REASON in page._hint.text()          # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 主窗口：补传 worker 与阶段条
+
+def test_blob_sweep_reports_that_it_could_not_run(gate) -> None:
+    """没登录时补传跑不起来，原先吞成 (0, 0, "")、底栏把红清掉——要说「没能补传上云：原因」。"""
+    from types import SimpleNamespace
+
+    from activity.main_window import MainWindow, _BlobSweepWorker
+
+    got = []
+    w = _BlobSweepWorker()
+    w.done.connect(lambda ok, bad, said, failed: got.append((ok, bad, said, failed)))
+    w.run()                                                        # 直接跑线程体
+    assert got and got[-1][:2] == (0, 0) and REASON in got[-1][3]
+
+    calls = []
+    fake = SimpleNamespace(_footer=SimpleNamespace(set_alarm=lambda active, msg="": calls.append((active, msg))))
+    MainWindow._on_blob_sweep_done(fake, *got[-1])                  # noqa: SLF001
+    assert calls == [(True, got[-1][3])]
+    # 没有待传的那种 (0, 0, 一句话, "") 仍然是「没有失败」，不许报警
+    calls.clear()
+    MainWindow._on_blob_sweep_done(fake, 0, 0, "没有待上传的文件，全都在云端了。", "")   # noqa: SLF001
+    assert calls == [(False, "")]
+
+
+def test_stage_bar_refresh_says_why_it_is_blank(gate) -> None:
+    from types import SimpleNamespace
+
+    from activity.main_window import MainWindow
+
+    notices = []
+    fake = SimpleNamespace(_index=None, _footer=SimpleNamespace(notice=lambda t, ms=0: notices.append(t)),
+                           _stage_bar=SimpleNamespace(set_states=lambda s: notices.append("SET")))
+    MainWindow._refresh_stages(fake)                                # noqa: SLF001
+    assert notices and REASON in notices[-1] and "SET" not in notices
