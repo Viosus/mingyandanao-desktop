@@ -96,10 +96,15 @@ def test_pick_from_order_lists_only_this_orders_fitting_files(monkeypatch, tmp_p
     conn.commit()
     conn.close()
 
-    assert page._order_files("scan") == []            # noqa: SLF001 - 没锁定单号
+    # 2026-09-15 起 _order_files 回 (行, 为什么列不出来)：空列表不等于「没有文件」，
+    # 没登录连不上库时第二格带原因（tests/test_format_convert_boxes_offscreen.py 锁那一半）
+    assert page._order_files("scan") == ([], "")      # noqa: SLF001 - 没锁定单号
     page.context_provider = lambda: _ctx(oid)
-    assert sorted(r["name"] for r in page._order_files("scan")) == ["扫描料单.pdf", "料单拍照.jpg"]  # noqa: SLF001
-    assert [r["name"] for r in page._order_files("drawing")] == ["加工图.dxf"]  # noqa: SLF001
+    rows, why = page._order_files("scan")              # noqa: SLF001
+    assert why == ""
+    assert sorted(r["name"] for r in rows) == ["扫描料单.pdf", "料单拍照.jpg"]
+    rows, why = page._order_files("drawing")           # noqa: SLF001
+    assert why == "" and [r["name"] for r in rows] == ["加工图.dxf"]
 
 
 def _order_other(db_path: str) -> int:
