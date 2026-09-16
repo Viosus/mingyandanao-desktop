@@ -342,3 +342,54 @@ def test_cloud_source_file_id_reaches_save_to_order(page, tmp_path, monkeypatch)
     page._reviewed_for = str(local)                                   # noqa: SLF001
     page._save_to_order()                                             # noqa: SLF001
     assert seen["source_file_id"] is None
+
+
+# ------------------------------------------- 第二个框：选了要能留住（2026-09-16 用户报）
+
+def _pdf(tmp_path):
+    """真实文字版 PDF：samples/ 不在就跳过（真实客户数据，不进 git）。"""
+    src = ROOT / "samples" / "26.8.17金昌达合同带料钢均质夹胶.pdf"
+    if not src.is_file():
+        pytest.skip("samples/ 不在")
+    return src
+
+
+def test_picking_a_layout_sticks(page, tmp_path) -> None:
+    """用户原话：「点了别的格式，但是切不过去」。
+
+    病根：这个框的 currentIndexChanged 接的是 `_sync_convert_choices`，而它第一句
+    就是 `_fill_option_combo()` —— clear() 一下就回到第 0 条「不指定」，signals 还是
+    屏蔽着的，**一声都不吭**。表面是「切不过去」，真后果是他选了合同版式、
+    转出来的却是不指定那条平表（前一天报的「文字一点都没提取出来」就是这么来的）。
+    """
+    page.refresh()
+    page.open_path(str(_pdf(tmp_path)))
+    combo = page._layout_combo                                        # noqa: SLF001
+    i = combo.findData("contract")
+    assert i > 0, "转 Excel 下面要有「加工承揽合同」这一条"
+    combo.setCurrentIndex(i)
+    assert combo.currentData() == "contract", "选了就要留住，不许弹回不指定"
+    assert page._current_option() == "contract"                       # noqa: SLF001
+
+
+def test_a_layout_comes_back_after_switching_targets(page, tmp_path) -> None:
+    """合同只在「转 Excel」下面摆（模板本身是 xlsx）。切去转 PDF 再切回来要接着选上，
+    不然一样是「他选了、我们没用」。"""
+    page.refresh()
+    page.open_path(str(_pdf(tmp_path)))
+    combo = page._layout_combo                                        # noqa: SLF001
+    combo.setCurrentIndex(combo.findData("contract"))
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("pdf"))  # noqa: SLF001
+    assert page._current_option() != "contract", "转 PDF 出不了合同，这时不该还挂着它"
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("xlsx"))  # noqa: SLF001
+    assert page._current_option() == "contract"                       # noqa: SLF001
+
+
+def test_the_box_stops_saying_it_is_still_reading(page, tmp_path) -> None:
+    """左边那个框放文件时自己写「1 份文件，正在读…」，判完档得有人把它收掉——
+    这一页判档只要几十毫秒，那句橙字却一直挂着（2026-09-16 截图看到的）。"""
+    page.refresh()
+    page.open_path(str(_pdf(tmp_path)))
+    said = page._src_box._state.text()                                # noqa: SLF001
+    assert "正在读" not in said, said
+    assert "PDF" in said, said

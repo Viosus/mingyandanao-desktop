@@ -87,7 +87,7 @@ def _prompt(kind_zh: str) -> str:
         '  "contract_no": "合同号 / 单号",\n'
         '  "project_name": "项目名称",\n'
         '  "order_date": "订货日期，原样照抄",\n'
-        '  "delivery_date": "交货日期，原样照抄（带着后面的说明也照抄）",\n'
+        '  "delivery_date": "交货日期本身，只要日期；后面括号里的说明不要抄",\n'
         '  "delivery_mode": "提货方式，只回「代办运输」或「自提」两者之一",\n'
         '  "requirements": "加工要求整段原文，一行一条，换行分隔",\n'
         '  "customer_address": "需方地址", "customer_rep": "需方代表人",\n'
@@ -182,8 +182,8 @@ def _build(out: FormResult, obj: dict, layout_key: str) -> None:
         "customer": _s(obj.get("customer")),
         "contract_no": _s(obj.get("contract_no")),
         "project_name": _s(obj.get("project_name")),
-        "order_date": _s(obj.get("order_date")),
-        "delivery_date": _s(obj.get("delivery_date")),
+        "order_date": _date(obj.get("order_date")),
+        "delivery_date": _date(obj.get("delivery_date")),
         "items": items,
         "contract_extras": extras,
         "requirements": _s(obj.get("requirements")),
@@ -301,6 +301,21 @@ def _s(value) -> str:
         return ""
     text = str(value).strip()
     return "" if text.lower() in ("none", "null", "n/a") else text
+
+
+def _date(value) -> str:
+    """日期那两格：只留日期本身，把后面括号里的说明切掉。
+
+    2026-09-16 实跑看到的：模板上「交货时间:」后面**本来就印着**
+    「（自收到定金之日起）(说明：卸货过程中…)」，而模型把这一串也当成日期的一部分抄了回来，
+    于是正式合同上那句话印了两遍。切的是模型多抄的那一份，模板自己那份一个字没动。
+    """
+    text = _s(value)
+    for mark in ("（", "("):
+        i = text.find(mark)
+        if i > 0:
+            text = text[:i]
+    return text.strip()
 
 
 def _ask(prompt: str, *, cfg: dict | None, progress,

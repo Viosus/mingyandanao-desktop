@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from bll import clock
-from bll.formats.ai_convert import AiTable, AiText, extract_text, to_table
+from bll.formats.ai_convert import AiDoc, AiTable, AiText, extract_text, to_document, to_table
 from bll.formats.content import Content, first_page_png, read_content
 from bll.formats.excel_layouts import ExcelLayout, load_layout
 
@@ -149,7 +149,22 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
     `layout_key`：用户在第二个下拉里选的厂里单据版式（空 = 不指定，qwen 自己看着整理）。
     2026-09-16 用户「excel 转 pdf 的时候也需要可以选择导出的格式」——所以版式对三种产物都管用，
     不只 Excel。
+
+    **不指定那条走 `to_document`，不是平表**（2026-09-16 用户「这次是文字一点都没提取出来」）：
+    平表 {headers, rows} 里没有加工要求、合同号、需方的位置，模型于是一个都不给。
+    钉死了版式的那条仍走 `to_table`——那边列结构是版式说了算，不该由模型另开一套。
     """
+    if not layout_key:
+        content = read_content(src)
+        if progress is not None:
+            progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把有用的信息整理出来……")
+        doc = to_document(content, cfg=cfg, should_stop=should_stop,
+                          progress=(lambda n: progress(f"qwen 正在整理：已收到 {n} 字……"))
+                          if progress is not None else None)
+        if not doc.ok:
+            return "", (doc.note or "没读出内容。")
+        return export_doc(doc, fmt=fmt, source_name=Path(src).name, conn=conn,
+                          out_path=out_path, content=content)
     content, table, err = _organize(src, cfg, layout_key, progress, "表", should_stop)
     if err:
         return "", err
@@ -195,8 +210,13 @@ TABLE_FORMATS = {"xlsx": "Excel", "pdf": "PDF", "docx": "Word"}
 def export_table(table: AiTable, *, fmt: str, source_name: str,
                  conn: sqlite3.Connection | None = None,
                  out_path: str | Path | None = None,
-                 content: Content | None = None) -> tuple[str, str]:
-    """一张已经整理好的表 → xlsx / pdf / docx。三条出口共用，免得三处写法各走各的。"""
+                 content: Content | None = None,
+                 extra_notes: list[str] | None = None) -> tuple[str, str]:
+    """一张已经整理好的表 → xlsx / pdf / docx。三条出口共用，免得三处写法各走各的。
+
+    `extra_notes`：接在说明后面逐条印的内容（PDF / Word 版的字段与成段文字走这里；
+    Excel 版自己有「信息」「文字」两页，不走这条）。
+    """
     if fmt not in TABLE_FORMATS:
         return "", f"还不会出「{fmt}」这种格式。"
     if not table.ok or not table.headers:
@@ -210,6 +230,7 @@ def export_table(table: AiTable, *, fmt: str, source_name: str,
     notes = (_note_lines(table, content, source_name) if content is not None
              else [f"来源：{source_name}", f"整理方式：{table.method}", f"说明：{table.note}",
                    *table.flags])
+    notes = list(notes) + list(extra_notes or [])
     if fmt == "xlsx":
         path = write_table_xlsx(table, out, source_name=source_name, content=content)
         if not path:
@@ -249,6 +270,126 @@ def export_table(table: AiTable, *, fmt: str, source_name: str,
     if table.flags:
         said += "　要注意的：" + "；".join(table.flags[:3]) + ("…" if len(table.flags) > 3 else "")
     return str(path), said
+
+
+def export_doc(doc: AiDoc, *, fmt: str, source_name: str,
+               conn: sqlite3.Connection | None = None,
+               out_path: str | Path | None = None,
+               content: Content | None = None) -> tuple[str, str]:
+    """`AiDoc`（字段 + 表 + 成段文字）→ xlsx / pdf / docx。
+
+    Excel 版分页摆：信息 / 内容（行最多的那张表）/ 其余的表各一页 / 文字 / 说明。
+    PDF 与 Word 只有一条正文，所以主表照摆、字段与成段文字接在表后面逐条印——
+    **一条都不许省**（用户要的就是加工要求这类文字，掉在这一步等于没抽）。
+    """
+    if fmt not in TABLE_FORMATS:
+        return "", f"还不会出「{fmt}」这种格式。"
+    if not doc.ok:
+        return "", doc.note or "没读出内容。"
+    try:
+        folder = _out_dir()
+    except OSError as exc:
+        return "", f"导出目录建不出来：{exc}"
+    stem = Path(source_name).stem or "转换"
+    out = Path(out_path) if out_path else folder / f"{stem}_整理_{clock.stamp()}.{fmt}"
+
+    if fmt != "xlsx":
+        main = doc.main_table
+        if main is not None:
+            _title, headers, rows = main
+        else:
+            # 一张表都没有（纯文字单据）：把字段摆成两列，正文接在后面
+            headers, rows = ["项目", "内容"], [[k, v] for k, v in doc.fields]
+        table = AiTable(headers=headers, rows=rows, ok=bool(headers and rows),
+                        needs_review=doc.needs_review, method=doc.method,
+                        note=doc.note, flags=list(doc.flags))
+        if not table.ok:
+            return "", doc.note or "没有可写的内容。"
+        return export_table(table, fmt=fmt, source_name=source_name, conn=conn,
+                            out_path=out_path, content=content,
+                            extra_notes=_doc_body_lines(doc, skip_main=main is not None))
+
+    path = write_doc_xlsx(doc, out, source_name=source_name, content=content)
+    if not path:
+        return "", "文件写不进导出目录。"
+    _register(conn, path)
+    counted = sum(len(rows) for _t, _h, rows in doc.tables)
+    said = (f"已整理成 Excel：{len(doc.fields)} 个字段、{len(doc.tables)} 张表（共 {counted} 行）、"
+            f"{len(doc.texts)} 段文字，出到 {Path(path).name}。{doc.note}")
+    if doc.flags:
+        said += "　要注意的：" + "；".join(doc.flags[:3]) + ("…" if len(doc.flags) > 3 else "")
+    return str(path), said
+
+
+def _doc_body_lines(doc: AiDoc, *, skip_main: bool) -> list[str]:
+    """PDF / Word 版里接在表后面的那几段：字段、其余的表、成段文字。"""
+    lines: list[str] = []
+    if doc.fields:
+        lines.append("这份单据上的信息：")
+        lines.extend(f"{name}：{value}" for name, value in doc.fields)
+    main = doc.main_table
+    for title, heads, rows in doc.tables:
+        if skip_main and main is not None and (title, heads, rows) == main:
+            continue
+        lines.append(f"另一张表《{title}》：")
+        lines.append(" | ".join(heads))
+        lines.extend(" | ".join(r) for r in rows)
+    for title, body in doc.texts:
+        lines.append(f"{title}：")
+        lines.append(body)
+    return lines
+
+
+def _doc_note_lines(doc: AiDoc, content: Content | None, source_name: str) -> list[str]:
+    """产物「说明」页那几句「怎么来的」。口径与 `_note_lines` 一致。"""
+    lines = [f"来源：{source_name}"]
+    if content is not None:
+        lines.append(f"这份文件是：{content.zh}")
+    if doc.doc_type:
+        lines.append(f"看着是：{doc.doc_type}")
+    lines.append(f"整理方式：{doc.method}")
+    lines.append(f"说明：{doc.note}")
+    if doc.needs_review:
+        lines.append("这份东西要人核对之后才能采信：数字回查只查了每个数字在不在原文里，"
+                     "查不出它落在哪一列哪一行；字段与成段文字是模型从原文里挑出来的，"
+                     "有没有漏、有没有挑错，要对着原件看一眼。")
+    lines.extend(doc.flags)
+    return lines
+
+
+def write_doc_xlsx(doc: AiDoc, out: Path, *, source_name: str = "",
+                   content: Content | None = None) -> str:
+    """`AiDoc` → 分页的 xlsx：信息 / 内容 / 其余的表 / 文字 / 说明。
+
+    **空的页不摆**——摆一页空白表比不摆更容易让人以为「这份单据上就是没有」。
+    """
+    from bll.exports import _write_tables
+
+    sheets: list[tuple[str, tuple, list[dict]]] = []
+    if doc.fields:
+        sheets.append(("信息", (("k", "项目"), ("v", "内容")),
+                       [{"k": name, "v": value} for name, value in doc.fields]))
+    main_i = max(range(len(doc.tables)), key=lambda i: len(doc.tables[i][2]), default=-1)
+    used: set[str] = set()
+    for i, (title, heads, rows) in enumerate(doc.tables):
+        keys = [f"c{j}" for j in range(len(heads))]
+        columns = tuple(zip(keys, [h or f"列{j + 1}" for j, h in enumerate(heads)]))
+        name = "内容" if i == main_i else (title or f"表{i + 1}")
+        while name in used:                       # 同名两张表会被写成一页，宁可后缀编号
+            name = f"{name}_{i + 1}"
+        used.add(name)
+        sheets.append((name, columns, [dict(zip(keys, row)) for row in rows]))
+    if doc.texts:
+        sheets.append(("文字", (("t", "这是什么"), ("b", "原文")),
+                       [{"t": title, "b": body} for title, body in doc.texts]))
+    notes = _doc_note_lines(doc, content, source_name)
+    sheets.append(("说明", (("n", "序"), ("t", "说明")),
+                   [{"n": str(i), "t": t} for i, t in enumerate(notes, start=1)]))
+    try:
+        written = _write_tables(sheets, out)
+    except OSError:
+        return ""
+    return str(written)
 
 
 def export_scan_table_as(src: str | Path = "", *, scan_table=None, fmt: str = "xlsx",
@@ -340,7 +481,7 @@ def export_content_xlsx(src, **kw):
     return export_content_as(src, fmt="xlsx", **kw)
 
 
-__all__ = ["AiTable", "AiText", "Content", "DOC_KIND", "ExcelLayout", "TABLE_FORMATS",
-           "export_content_as", "export_content_xlsx", "export_doc_with_layout",
+__all__ = ["AiDoc", "AiTable", "AiText", "Content", "DOC_KIND", "ExcelLayout", "TABLE_FORMATS",
+           "export_content_as", "export_content_xlsx", "export_doc", "export_doc_with_layout",
            "export_scan_table_as", "export_table", "export_text_file", "image_for_cad",
-           "write_table_xlsx"]
+           "write_doc_xlsx", "write_table_xlsx"]

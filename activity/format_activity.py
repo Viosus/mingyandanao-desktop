@@ -829,7 +829,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         bv.addWidget(self._option_label)
         self._layout_combo = QComboBox()
         _shrinkable(self._layout_combo)
-        self._layout_combo.currentIndexChanged.connect(lambda _i: self._sync_convert_choices())
+        self._layout_combo.currentIndexChanged.connect(self._on_option_changed)
         bv.addWidget(self._layout_combo)
         bv.addStretch()
 
@@ -876,6 +876,19 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """换了「转成什么格式」：第二个框整个重建（能选什么由目标 + 这份文件决定）。"""
         self._fill_option_combo()
         self._sync_convert_choices()
+
+    def _on_option_changed(self, _i: int = 0) -> None:
+        """换了第二个框里的一条：只重算闸门，**不重建这个框**。
+
+        重建会把人刚点的那一条抹掉（见 `_fill_option_combo` 的说明）。闸门要重算是因为
+        有些版式对某些文件转不了，理由得跟着变。
+        """
+        self._option_wanted = str(self._layout_combo.currentData() or "")
+        self._filling_options = True
+        try:
+            self._sync_convert_choices()
+        finally:
+            self._filling_options = False
 
     def _options_for(self, target: str) -> list[tuple[str, str, str, bool]]:
         """第二个框里该摆哪几条：(值, 显示文字, tooltip, 能不能选)。
@@ -939,10 +952,22 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return []
 
     def _fill_option_combo(self) -> None:
-        """重建第二个框。没得选就连标题一起藏起来（用户第 2 条）。"""
+        """重建第二个框。没得选就连标题一起藏起来（用户第 2 条）。
+
+        **重建必须把人选过的那一条接着选上**（2026-09-16 用户「点了别的格式，但是切不过去」）：
+        这个框的 `currentIndexChanged` 接的是 `_sync_convert_choices`，而它第一句就是重建这个框
+        ——于是人在弹出列表里点「加工承揽合同」，`clear()` 一下回到第 0 条「不指定」，
+        signals 又是屏蔽着的，**连一声都不吭**。表面上是「点了切不过去」，
+        实际后果更糟：他明明选了合同版式，转出来的却是不指定那条平表
+        （前一天报的「文字一点都没提取出来」正是这么来的）。
+        """
         target = self._current_target()
         opts = self._options_for(target)
         combo = self._layout_combo
+        # 人明确点过的那一条记着（`_option_wanted`）：在「转 PDF」下面没有合同这一条，
+        # 切过去再切回来时要能接着选上，不然一样是「他选了、我们没用」
+        keep = (str(combo.currentData() or "") if getattr(self, "_option_shown", False) else "") \
+            or getattr(self, "_option_wanted", "")
         combo.blockSignals(True)
         try:
             combo.clear()
@@ -957,7 +982,16 @@ class FormatActivity(PageDragFeedback, PageActivity):
                     item = model.item(i) if hasattr(model, "item") else None
                     if item is not None:
                         item.setEnabled(False)
-            if combo.count() and not opts[0][3]:
+            back = -1
+            if keep:
+                # 换了目标之后这一条可能不在了（合同只在「转 Excel」下面摆），那就不勉强
+                for i, opt in enumerate(opts):
+                    if opt[0] == keep and opt[3]:
+                        back = i
+                        break
+            if back >= 0:
+                combo.setCurrentIndex(back)
+            elif combo.count() and not opts[0][3]:
                 for i, opt in enumerate(opts):
                     if opt[3]:
                         combo.setCurrentIndex(i)
@@ -1572,11 +1606,20 @@ class FormatActivity(PageDragFeedback, PageActivity):
     # ---- 三栏的交互：选文件 / 双击转 / 产物清单 ----
 
     def _show_source(self, path: str) -> None:
-        """换了源文件：刷新中间那两格（按钮能不能点、为什么不能）。
+        """换了源文件：把左边那个框从「正在读…」改成读出来的结果，再刷新中间那两格。
 
         文件名由左边那个框自己显示（`CheckDropBox` 列的就是框里装着什么），
         这里不再另摆一个标签——两处显示同一件事，迟早有一处忘了更新。
+
+        **「正在读…」那句必须有人来收**（2026-09-16 截图看到的）：放文件那一刻框自己写上
+        「1 份文件，正在读…」，而这一页判档只要几十毫秒、判完从没改回来，于是那句橙字
+        一直挂着。人看见的是「它还在读」，其实早就读完了（铁律 3/6：屏幕上不许挂假话）。
         """
+        got = self._sniff_of(path)
+        name = self._source_name or self._src_box.display_name(path)
+        if got is not None:
+            said = got.zh if got.kind != "unknown" else (got.why or "这种文件还不会读")
+            self._src_box.set_result(f"1 份文件：{said}", [(name, said)])
         self._sync_convert_choices()
 
     def _db_or_why(self):

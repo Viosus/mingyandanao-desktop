@@ -11,6 +11,7 @@ pdf/txt/word/图片 转 excel；同日拍板「qwen 是主线，模块只做省 
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -127,6 +128,77 @@ def test_sheet_is_laid_out_directly_without_model(monkeypatch, tmp_path) -> None
     assert t.ok and t.headers == ["编号", "宽"] and t.rows == [["A1", "1000"]]
     assert t.method == "直接摆表" and not t.needs_review
     assert "messages" not in seen                       # 一次模型都没调
+
+
+def test_sheets_go_into_the_document_without_the_model(monkeypatch, tmp_path) -> None:
+    """「读出全部有用信息」那条对 Excel 也不叫模型（2026-09-16）。
+
+    本来就是表的东西，让模型再抄一遍只会多花 token、多一个编数的机会。
+    比老的 `to_table` 多一样：那边只摆第一张工作表，这边几张摆几张。
+    """
+    from bll.formats.ai_convert import to_document
+    from bll.formats.content import read_content
+
+    seen: dict = {}
+    _stub_chat(monkeypatch, "{}", seen)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "料单"
+    ws.append(["编号", "宽"])
+    ws.append(["A1", 1000])
+    second = wb.create_sheet("价表")
+    second.append(["档", "单价"])
+    second.append(["4米以内", 610])
+    path = tmp_path / "两张表.xlsx"
+    wb.save(path)
+    doc = to_document(read_content(path))
+    assert doc.ok and doc.method == "直接摆表" and not doc.needs_review
+    assert [t[0] for t in doc.tables] == ["料单", "价表"], "两张工作表都要摆出来"
+    assert doc.main_table[1] == ["编号", "宽"]
+    assert "messages" not in seen, "Excel 源一次模型都不该调"
+
+
+def test_a_document_carries_fields_and_prose_not_just_numbers(monkeypatch, tmp_path) -> None:
+    """用户 2026-09-16：「我不仅仅需要数字内容，更需要加工要求等文字信息」。
+
+    平表 {headers, rows} 里没有加工要求、合同号、需方的位置，**结构里没有位置，
+    模型就必然不给**——他报的「文字一点都没提取出来」是这么来的，不是模型不会。
+    """
+    from bll.formats.ai_convert import to_document
+    from bll.formats.content import read_content
+
+    seen: dict = {}
+    _stub_chat(monkeypatch, json.dumps({
+        "doc_type": "加工承揽合同",
+        "fields": [{"name": "合同号", "value": "20260818051-1"},
+                   {"name": "需方", "value": "河北金昌达"},
+                   {"name": "没填的", "value": "未提供"}],
+        "tables": [{"title": "明细", "headers": ["编号", "宽"], "rows": [["A1", "1000"]]}],
+        "texts": [{"title": "加工要求", "body": "精磨四边；钢化打客户自带标。"}],
+        "note": "一句话"}, ensure_ascii=False), seen)
+    src = tmp_path / "合同.txt"
+    src.write_text("合同号 20260818051-1 宽 1000 精磨四边", encoding="utf-8")
+    doc = to_document(read_content(src))
+    assert doc.ok and doc.doc_type == "加工承揽合同"
+    assert ("加工要求", "精磨四边；钢化打客户自带标。") in doc.texts
+    assert dict(doc.fields)["需方"] == "河北金昌达"
+    assert "没填的" not in dict(doc.fields), "「未提供」这类占位话当成没有（铁律 3）"
+    assert doc.needs_review, "模型挑出来的东西恒待核"
+
+
+def test_a_flat_answer_is_still_taken(monkeypatch, tmp_path) -> None:
+    """模型回成旧的平表 {headers, rows} 时收下当一张表——整份丢掉长得和「这份文件是空的」
+    一模一样，那是最糟的一种失败。"""
+    from bll.formats.ai_convert import to_document
+    from bll.formats.content import read_content
+
+    seen: dict = {}
+    _stub_chat(monkeypatch, json.dumps({"headers": ["编号"], "rows": [["A1"]]},
+                                       ensure_ascii=False), seen)
+    src = tmp_path / "说明.txt"
+    src.write_text("编号 A1", encoding="utf-8")
+    doc = to_document(read_content(src))
+    assert doc.ok and doc.main_table[1] == ["编号"]
 
 
 def test_text_source_goes_to_qwen_and_numbers_are_checked(monkeypatch, tmp_path) -> None:

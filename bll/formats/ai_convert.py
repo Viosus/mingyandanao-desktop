@@ -161,6 +161,196 @@ def extract_text(content: Content, *, cfg: dict | None = None,
     return out
 
 
+# ---------------------------------------------------------------- 读出全部有用信息
+
+@dataclass
+class AiDoc:
+    """一份文件里**所有有用的信息**：一格一值的字段 + 几张表 + 成段的文字。
+
+    2026-09-16 用户：「现在对于转 excel 的定义可能有歧义，我不仅仅需要数字内容，
+    更需要加工要求等文字信息，这些 qwen3.8 的网页版也没有给我提取，
+    想办法让它提取所有有用的信息。」
+
+    **病根是结构，不是模型**：`to_table` 给模型的是一张平表 {headers, rows}，
+    而单据上最要紧的那几样根本装不进表格——加工要求是整段话、合同号与订货时间是一格一值、
+    提货方式是两个勾。结构里没有它们的位置，模型就必然不给。同一份金昌达合同，
+    平表那条抄回来的 8 个表头里一个字段都没有，用户原话「这次是文字一点都没提取出来」。
+    换成这份结构之后实测（qwen3.8-flash，真合同）一次抄全：12 个字段 + 整段加工要求 +
+    备注条款 + 供方账户。
+
+    `needs_review` 恒 True：数字回查只证明「这个数在原文里出现过」，证明不了它落在对的格
+    （同 `AiTable` 的口径，见 `check_numbers`）。
+    """
+
+    doc_type: str = ""
+    #: [(字段名, 值)]，一格一值的那些
+    fields: list[tuple[str, str]] = field(default_factory=list)
+    #: [(这张表是什么, 表头, 行)]
+    tables: list[tuple[str, list[str], list[list[str]]]] = field(default_factory=list)
+    #: [(这段文字是什么, 整段原文)]
+    texts: list[tuple[str, str]] = field(default_factory=list)
+    note: str = ""
+    method: str = ""
+    needs_review: bool = True
+    flags: list[str] = field(default_factory=list)
+    ok: bool = False
+
+    @property
+    def main_table(self) -> tuple[str, list[str], list[list[str]]] | None:
+        """行最多的那张表（产物里「内容」那一页摆的就是它）。"""
+        return max(self.tables, key=lambda t: len(t[2]), default=None)
+
+
+#: 问法。**texts 那一条要专门催**——实测不催就只回数字表（用户报的正是这个）
+_DOC_TEMPLATE = (
+    '只输出一个 JSON 对象：'
+    '{"doc_type": "这是什么（合同 / 订单 / 料单 / 报价单 / 报表 / 其他）", '
+    '"fields": [{"name": "字段名，照单据上的叫法", "value": "值"}], '
+    '"tables": [{"title": "这张表是什么", "headers": ["列名", ...], "rows": [["格", ...], ...]}], '
+    '"texts": [{"title": "这段文字是什么（加工要求 / 付款方式 / 备注 / 条款 / 说明）", '
+    '"body": "整段原文"}], '
+    '"note": "一句话说明"}。'
+    '规则：'
+    '1. 值逐字照抄原文，不换算、不补全、不润色；原文里没有的一律不写，'
+    '也不要写「无」「未提供」这类占位话。'
+    '2. fields 放一格一值的信息：合同号、需方、供方、项目名称、订货时间、交货时间、'
+    '提货方式、合计金额、预付定金、应结算货款、联系人、电话、地址、开户行，'
+    '单据上有什么就抄什么。'
+    '3. texts 放成段的文字：加工要求、技术要求、付款方式、条款、备注、说明。'
+    '这一项最容易漏，务必找全——它们常在表格右边的一整栏里，或者表格下方。'
+    '4. tables 放表格，一份单据上有几张就写几张。'
+    '5. 宁可多抄，不要漏抄；但绝不许编。'
+)
+
+
+def to_document(content: Content, *, cfg: dict | None = None,
+                progress: Callable[[int], None] | None = None,
+                should_stop=None) -> AiDoc:
+    """把一份文件读成 `AiDoc`——字段 + 表 + 成段文字，不只是一张数字表。
+
+    没有钉死版式（用户在第二个框里选「不指定」）时走这条。选了厂里版式的走 `ai_form`
+    那条：那边是往真模板的格子里填，结构由模板说了算。
+    """
+    out = AiDoc()
+    if not content.ok:
+        out.note = content.note
+        return out
+    out.flags = list(content.flags)
+
+    if content.kind in ("sheet", "csv") and content.grids:
+        # 本来就是表：逐格照搬，**不叫模型**（省 token、也不可能编）。
+        # 比老的 `to_table` 还多一样：那边只摆第一张工作表，这边几张摆几张。
+        for name, grid in content.grids:
+            if not grid:
+                continue
+            heads = [c or f"列{i + 1}" for i, c in enumerate(grid[0])]
+            rows = [list(r) for r in grid[1:]]
+            if heads and rows:
+                out.tables.append((name or "表格", heads, rows))
+        if not out.tables:
+            out.note = content.note or "这份表里一行内容都没有。"
+            return out
+        out.ok, out.method, out.needs_review = True, "直接摆表", False
+        out.note = (f"{content.note}。Excel / CSV 本来就是表，逐格照搬"
+                    f"（共 {len(out.tables)} 张工作表），没有经过模型")
+        return out
+
+    if content.text.strip():
+        hint = ""
+        if content.grids:
+            hint = ("原文里有几段标着「表 N（列已经按版面对齐，以这一份为准）」，"
+                    "那是按页面版面划出来的表格，列与行是准的，以它们为准。")
+        obj, err = _ask_text("下面是从一份文件里抽出来的文字。请把其中所有有用的信息整理出来，"
+                             "不要只挑数字。" + hint + _DOC_TEMPLATE
+                             + "\n\n【原文开始】\n" + content.text + "\n【原文结束】",
+                             cfg=cfg, progress=progress, should_stop=should_stop)
+        method = "qwen 整理文字"
+    elif content.raw_pdf is not None:
+        obj, err = _ask_text("请把这份 PDF 里所有有用的信息整理出来，不要只挑数字。"
+                             + _DOC_TEMPLATE, cfg=cfg, progress=progress,
+                             pdf=content.raw_pdf, should_stop=should_stop)
+        method = "qwen 直接读 PDF"
+    elif content.images:
+        obj, err = _ask_vision("请把图上所有有用的信息整理出来，不要只挑数字。" + _DOC_TEMPLATE,
+                               content.images, cfg=cfg, progress=progress,
+                               should_stop=should_stop)
+        method = "qwen 看图整理"
+    else:
+        out.note = content.note or "这份文件里既没有文字也没有图。"
+        return out
+    if err:
+        out.note = err
+        return out
+
+    obj = obj or {}
+    out.doc_type = _s(obj.get("doc_type"))
+    # fields 要得住两种形状：[{name, value}, ...] 与 {名: 值}。**模型时不时回后一种**，
+    # 只认前一种就会把整份字段静默丢光（而它长得和「这份单据上没有字段」一模一样）
+    raw_fields = obj.get("fields")
+    if isinstance(raw_fields, dict):
+        out.fields = [(_s(k), _s(v)) for k, v in raw_fields.items() if _s(k) and _s(v)]
+    else:
+        out.fields = [(_s(f.get("name")), _s(f.get("value")))
+                      for f in (raw_fields or [])
+                      if isinstance(f, dict) and _s(f.get("name")) and _s(f.get("value"))]
+    raw_texts = obj.get("texts")
+    if isinstance(raw_texts, dict):
+        out.texts = [(_s(k) or "一段文字", _s(v)) for k, v in raw_texts.items() if _s(v)]
+    else:
+        out.texts = [(_s(t.get("title")) or "一段文字", _s(t.get("body")))
+                     for t in (raw_texts or []) if isinstance(t, dict) and _s(t.get("body"))]
+    raw_tables = list(obj.get("tables") or [])
+    if not raw_tables and (obj.get("headers") or obj.get("rows")):
+        # 回成了平表 {headers, rows}（旧形状）：收下当成一张表，别整份丢掉
+        raw_tables = [{"title": _s(obj.get("note")) or "内容", "headers": obj.get("headers"),
+                       "rows": obj.get("rows")}]
+    for raw in raw_tables:
+        if not isinstance(raw, dict):
+            continue
+        heads = [_s(h) for h in (raw.get("headers") or [])]
+        rows: list[list[str]] = []
+        for r in (raw.get("rows") or []):
+            if isinstance(r, list):
+                cells = [_s(c) for c in r][:len(heads)]
+                rows.append(cells + [""] * (len(heads) - len(cells)))
+            elif isinstance(r, dict):
+                rows.append([_s(r.get(h)) for h in heads])
+        if heads and rows:
+            out.tables.append((_s(raw.get("title")) or "表格", heads, rows))
+    if not (out.fields or out.tables or out.texts):
+        out.note = "模型没从这份文件里读出内容（原文可能是空的；或者模型这次没答好，可以再试一次）。"
+        return out
+
+    out.ok, out.method, out.needs_review = True, method, True
+    bits = [content.note]
+    if out.doc_type:
+        bits.append(f"看着是{out.doc_type}")
+    bits.append(f"读出 {len(out.fields)} 个字段、{len(out.tables)} 张表、{len(out.texts)} 段文字")
+    if content.text.strip():
+        bad: list[str] = []
+        for _title, _heads, rows in out.tables:
+            bad.extend(check_numbers(rows, content.text))
+        out.flags.extend(bad)
+        bits.append(f"数字回查：{len(bad)} 行里有原文找不到的数，已经标出来" if bad
+                    else "数字回查：表里每个数字都在原文里找得到")
+        bits.append("回查只查了数字在不在原文里，没查它落在哪一列哪一行，行列对不对要人看一眼")
+    else:
+        bits.append("没有原文可回查，每一格都要人对着原件核")
+    said = _s(obj.get("note"))
+    if said:
+        bits.append(f"模型说明：{said}")
+    out.note = "。".join(b for b in bits if b)
+    return out
+
+
+def _s(value) -> str:
+    """模型回的一格 → 干净字符串。**占位话当成没有**（铁律 3：缺值如实说，不摆「无」）。"""
+    if value is None:
+        return ""
+    text = str(value).strip()
+    return "" if text.lower() in ("none", "null", "n/a", "无", "未提供", "未填写") else text
+
+
 # ---------------------------------------------------------------- 整理成表
 
 def to_table(content: Content, *, cfg: dict | None = None,
