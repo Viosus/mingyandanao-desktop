@@ -1,18 +1,44 @@
-"""底部状态条：左=告警条(蓝/红)+状态文案，右=数据统计。
+"""底部状态条：左=状态色块 + 状态文案，右=数据统计 / 连库状态。
 
-改造自 D:\\GlassApp正式版\\ui\\widgets\\footer_bar.py（统计文案换成订单口径）。
+改造自 D:/GlassApp正式版/ui/widgets/footer_bar.py（统计文案换成订单口径）。
+
+2026-09-15 第二轮改版（用户报「页底一直有红色的数据库链接提示，这个提示一直没正确显示」）
+--------------------------------------------------------------------------------
+查实是三件事叠在一起，不是一个 bug：
+① **常态底色是满宽的 brand.accent #9A4A10**，深褐橙压在深色界面上读作暗红——用户眼里
+   的「红色提示」就是这条常态色带，而真正的 alarm 红底（补传上云失败才亮）在他那台机器上
+   从没出现过。现在常态是壳层灰（同顶栏），只有 alarm 才红。
+② **右边那句被截成 38 字加「…」**（`main_window.refresh_footer_stats` 的老写法）：
+   「这台机器还没登录过公司账号。公司数据库要登录之后才能连——到设置页「账号与权…」
+   ——半句话，指路的那半截正好被切掉。现在**不截断**：短句放在条上、全文放 tooltip、
+   点一下直接去设置页。半句话比啰嗦严重得多，这条口径全仓通用。
+③ **左边那句「系统运行正常」是没查过的话**，而右边同时写着连不上库——同屏自相矛盾。
+   现在左边跟着真实状态走（`set_status`）。
+
+三个写入者、三条通道，**互不覆盖**（原先「返回上一页」那句会把补传报警的文字整个盖掉）：
+- `set_status(text)`：常驻状态（系统正常 / 公司数据库未连接）；
+- `set_alarm(active, message)`：报警（补传上云失败），红底白字，压过状态；**传成了要清**；
+- `notice(text, ms)`：几秒钟的一句话（「没有可返回的上一页」），过时自动回到原来那句，
+  报警亮着时只在报警文字上短暂替换、不改报警状态。
+条上显示的永远是 `_compose()` 算出来的那一句，谁都不直接 setText。
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style
 
+#: 「没有可返回的上一页」这类一句话在条上停多久（毫秒）
+_NOTICE_MS = 4000
+
 
 class FooterBar(QFrame):
+    #: 右边那句连库状态被点了（只在它是「有问题」状态时才发）——壳层接去设置页
+    stats_clicked = Signal()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("footerBar")
@@ -27,7 +53,7 @@ class FooterBar(QFrame):
         self._alarm_strip.setObjectName("alarmStrip")
         layout.addWidget(self._alarm_strip, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        self._alarm_text = QLabel("系统运行正常")
+        self._alarm_text = QLabel("")
         self._alarm_text.setObjectName("alarmText")
         layout.addWidget(self._alarm_text)
         layout.addStretch()
@@ -35,21 +61,88 @@ class FooterBar(QFrame):
         # **初始文字必须是「还不知道」，不能是一句结论**（2026-09-15 用户报「为什么一直显示
         # 数据库未连接」的根因）：原先写死「数据库未连接」，而 `refresh_footer_stats` 只在
         # 「某页改了影响阶段的数据」时才被调用——开机后没人调过它，于是库明明连得好好的，
-        # 底栏一直挂着那句假话。同 CLAUDE.md 那条「全程没有一句话说过这不是云库」的反面：
-        # 那次是该说没说，这次是没查就说。
+        # 底栏一直挂着那句假话。
         self._stats = QLabel("正在读取统计…")
         self._stats.setObjectName("footerStats")
+        self._stats.setProperty("problem", "false")
         layout.addWidget(self._stats)
 
-    def set_stats(self, text: str) -> None:
+        # 三条通道各自的当前值；条上显示的是它们合成出来的那一句
+        self._status = "系统运行正常"
+        self._alarm_msg = ""
+        self._notice_text = ""
+        self._notice_timer = QTimer(self)
+        self._notice_timer.setSingleShot(True)
+        self._notice_timer.timeout.connect(self._end_notice)
+        self._stats_problem = False
+        self._compose()
+
+    # ---- 右边：统计 / 连库状态 ----
+
+    def set_stats(self, text: str, *, tooltip: str = "", problem: bool = False) -> None:
+        """右边那句。`problem=True` 表示这是「连不上库」一类的状态：字色提一档、可点、
+        鼠标变手型。**全文放 tooltip，条上那句不许截成半句**（见文件头 ②）。"""
         self._stats.setText(text)
+        self._stats.setToolTip(tooltip or "")
+        self._stats_problem = bool(problem)
+        self._stats.setProperty("problem", "true" if problem else "false")
+        self._stats.setCursor(Qt.CursorShape.PointingHandCursor if problem
+                              else Qt.CursorShape.ArrowCursor)
+        refresh_style(self._stats)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if self._stats_problem and self._stats.geometry().contains(event.pos()):
+            self.stats_clicked.emit()
+            return
+        super().mousePressEvent(event)
+
+    # ---- 左边：状态 / 报警 / 一句话 ----
+
+    def set_status(self, text: str) -> None:
+        """常驻状态那句（系统正常 / 公司数据库未连接）。报警亮着时先记着，报警清了再露出来。"""
+        self._status = (text or "").strip() or "系统运行正常"
+        self._compose()
 
     def set_alarm(self, active: bool, message: str = "") -> None:
-        self.setProperty("alarm", "true" if active else "false")
         text = (message or "").strip()
-        if not text:
-            text = "系统故障" if active else "系统运行正常"
-        self._alarm_text.setText(text)
+        if active:
+            self._alarm_msg = text or "系统故障"
+        else:
+            self._alarm_msg = ""
+            if text:
+                # 老调用方（「返回上一页」）拿 set_alarm(False, 一句话) 当提示用——
+                # 照旧显示那句，但走 notice 通道，几秒后回到状态句，不再永久盖住
+                self.notice(text)
+                return
+        self._compose()
+
+    def notice(self, text: str, ms: int = _NOTICE_MS) -> None:
+        """在条上说一句几秒钟的话，过时自动回到原来那句。不改报警状态。"""
+        self._notice_text = (text or "").strip()
+        if not self._notice_text:
+            return
+        self._notice_timer.start(max(500, int(ms)))
+        self._compose()
+
+    def _end_notice(self) -> None:
+        self._notice_text = ""
+        self._compose()
+
+    def _compose(self) -> None:
+        alarm = bool(self._alarm_msg)
+        self.setProperty("alarm", "true" if alarm else "false")
+        self._alarm_text.setText(self._notice_text or self._alarm_msg or self._status)
         refresh_style(self)
         refresh_style(self._alarm_strip)
         refresh_style(self._alarm_text)
+        refresh_style(self._stats)
+
+    # ---- 测试与壳层要看的 ----
+
+    @property
+    def alarm_active(self) -> bool:
+        return bool(self._alarm_msg)
+
+    @property
+    def status_text(self) -> str:
+        return self._status

@@ -1,8 +1,10 @@
 /* 全局基础样式（壳层 + 通用组件，各页独有样式见 pages/*.qss）
-   口径：完全沿用 GlassApp 正式版工控绿黑（2026-08-26 拍板）。
-   维度键：order(订单)=绿 @{accent.order} / check(核对)=橙 @{accent.check} /
-           chat(对话)=暖橙 @{accent.chat} / dwg(图纸)=紫 @{accent.dwg}
-   强调色 2026-09-15 由蓝改橙（用户拍板「橙色是新标准」），底色一格没动。 */
+   底色沿用 GlassApp 正式版的工控深色（2026-08-26 拍板）。
+   强调色只有一支：accent.primary 橙（2026-09-15 第二轮拍板——第一轮只换了选中态，
+   四维度绿/橙/琥珀/紫并存，用户报「整体美术设计非常混乱」）。
+   所以本文件里**不再有 QWidget[themeKey=…] 的四族变体**：那套规则靠设置页改主题时的
+   整树重抛光才会翻色，翻出来的是当时窗口键的颜色，正是「颜色来回跳」的机制；
+   收成无前缀单条之后颜色才稳。绿族 token 在 QSS 里一律不许再引用（tests/test_orange_only.py）。 */
 
 QMainWindow {
     background-color: @{bg.app};
@@ -61,26 +63,6 @@ QWidget {
     border-left-color: @{accent.primary};
 }
 
-#sideNav[navTheme="order"] QPushButton:checked {
-    color: @{accent.order};
-    border-left-color: @{accent.order};
-}
-
-#sideNav[navTheme="check"] QPushButton:checked {
-    color: @{accent.check};
-    border-left-color: @{accent.check};
-}
-
-#sideNav[navTheme="chat"] QPushButton:checked {
-    color: @{accent.chat};
-    border-left-color: @{accent.chat};
-}
-
-#sideNav[navTheme="dwg"] QPushButton:checked {
-    color: @{accent.dwg};
-    border-left-color: @{accent.dwg};
-}
-
 /* ── 顶栏 ── */
 #headerBar {
     background-color: @{bg.chrome};
@@ -106,22 +88,24 @@ QWidget {
     color: @{text.primary};
 }
 
-/* ── 底条（正常=橙色长条，告警=红色） ──
-   字一律用 text.onBrand（恒白）而不是 text.primary：后者在浅色主题下是深色字，
-   压在饱和底上实测只有 2.46:1，一直没有测试盯着。2026-09-15 换色时一并修掉。 */
+/* ── 底条：常态是壳层灰（同顶栏），**不是满宽色带**（2026-09-15 第二轮）。
+   原先常态铺 brand.accent #9A4A10，深褐橙压在深色界面上读作暗红——用户报「页底一直有
+   红色的数据库链接提示」，看到的就是这条常态色带，而 alarm 红底在他那台机器上从没亮过。
+   现在：常态灰底 + text.secondary；只有真报警（alarm="true"）才红底白字。 ── */
 #footerBar {
-    background-color: @{brand.accent};
+    background-color: @{bg.chrome};
     min-height: 36px;
     max-height: 36px;
-    border-top: none;
+    border-top: 1px solid @{border.subtle};
 }
 
 #footerBar[alarm="true"] {
     background-color: @{brand.alarmRed};
+    border-top-color: @{brand.alarmRed};
 }
 
 #footerBar #alarmStrip {
-    background-color: @{text.onBrand};
+    background-color: @{accent.primary};
     border-radius: 3px;
     min-width: 8px;
     max-width: 8px;
@@ -129,14 +113,25 @@ QWidget {
     max-height: 18px;
 }
 
-#footerBar #alarmText {
-    color: @{text.onBrand};
+#footerBar[alarm="true"] #alarmStrip {
+    background-color: @{text.onBrand};
+}
+
+#footerBar #alarmText,
+#footerBar #footerStats {
+    color: @{text.secondary};
     font-size: 13px;
 }
 
-#footerBar #footerStats {
+#footerBar[alarm="true"] #alarmText,
+#footerBar[alarm="true"] #footerStats {
     color: @{text.onBrand};
-    font-size: 13px;
+}
+
+/* 连不上库时右边那句可点（去设置页登录）——字色提一档 + 下划线，让人知道它不是死文字 */
+#footerBar #footerStats[problem="true"] {
+    color: @{text.primary};
+    text-decoration: underline;
 }
 
 /* ── 面板 / 表格 ── */
@@ -155,13 +150,9 @@ QFrame[zjRole="card"] {
 QFrame[zjRole="infoBox"] {
     background-color: @{bg.panel};
     border: 1px solid @{border.ctrl};
+    border-left: 3px solid @{accent.primary};
     border-radius: 6px;
 }
-
-QWidget[themeKey="order"] QFrame[zjRole="infoBox"] { border-left: 3px solid @{accent.order}; }
-QWidget[themeKey="check"] QFrame[zjRole="infoBox"] { border-left: 3px solid @{accent.check}; }
-QWidget[themeKey="chat"] QFrame[zjRole="infoBox"] { border-left: 3px solid @{accent.chat}; }
-QWidget[themeKey="dwg"] QFrame[zjRole="infoBox"] { border-left: 3px solid @{accent.dwg}; }
 
 QLabel[class="diagramCaption"] {
     color: @{text.faint};
@@ -235,54 +226,21 @@ QComboBox QAbstractItemView {
     outline: none;
 }
 
-QWidget[themeKey="order"] QLineEdit:focus,
-QWidget[themeKey="order"] QComboBox:focus,
-QWidget[themeKey="order"] QSpinBox:focus,
-QWidget[themeKey="order"] QDoubleSpinBox:focus,
-QWidget[themeKey="order"] QTextEdit:focus,
-QWidget[themeKey="order"] QPlainTextEdit:focus,
-QWidget[themeKey="order"] QDateTimeEdit:focus { border: 1px solid @{accent.order}; }
+QLineEdit:focus,
+QComboBox:focus,
+QSpinBox:focus,
+QDoubleSpinBox:focus,
+QTextEdit:focus,
+QPlainTextEdit:focus,
+QDateTimeEdit:focus { border: 1px solid @{accent.primary}; }
 
-QWidget[themeKey="check"] QLineEdit:focus,
-QWidget[themeKey="check"] QComboBox:focus,
-QWidget[themeKey="check"] QSpinBox:focus,
-QWidget[themeKey="check"] QDoubleSpinBox:focus,
-QWidget[themeKey="check"] QTextEdit:focus,
-QWidget[themeKey="check"] QPlainTextEdit:focus,
-QWidget[themeKey="check"] QDateTimeEdit:focus { border: 1px solid @{accent.check}; }
-
-QWidget[themeKey="chat"] QLineEdit:focus,
-QWidget[themeKey="chat"] QComboBox:focus,
-QWidget[themeKey="chat"] QSpinBox:focus,
-QWidget[themeKey="chat"] QDoubleSpinBox:focus,
-QWidget[themeKey="chat"] QTextEdit:focus,
-QWidget[themeKey="chat"] QPlainTextEdit:focus,
-QWidget[themeKey="chat"] QDateTimeEdit:focus { border: 1px solid @{accent.chat}; }
-
-QWidget[themeKey="dwg"] QLineEdit:focus,
-QWidget[themeKey="dwg"] QComboBox:focus,
-QWidget[themeKey="dwg"] QSpinBox:focus,
-QWidget[themeKey="dwg"] QDoubleSpinBox:focus,
-QWidget[themeKey="dwg"] QTextEdit:focus,
-QWidget[themeKey="dwg"] QPlainTextEdit:focus,
-QWidget[themeKey="dwg"] QDateTimeEdit:focus { border: 1px solid @{accent.dwg}; }
-
-/* 带高亮态的字段（默认橙，按维度覆盖） */
+/* 带高亮态的字段 */
 QDoubleSpinBox[fieldActive="true"],
 QLineEdit[fieldActive="true"] {
-    border: 1px solid @{accent.check};
-    color: @{accent.check};
+    border: 1px solid @{accent.primary};
+    color: @{accent.primary};
     font-weight: 600;
 }
-
-QWidget[themeKey="order"] QDoubleSpinBox[fieldActive="true"],
-QWidget[themeKey="order"] QLineEdit[fieldActive="true"] { border-color: @{accent.order}; color: @{accent.order}; }
-QWidget[themeKey="check"] QDoubleSpinBox[fieldActive="true"],
-QWidget[themeKey="check"] QLineEdit[fieldActive="true"] { border-color: @{accent.check}; color: @{accent.check}; }
-QWidget[themeKey="chat"] QDoubleSpinBox[fieldActive="true"],
-QWidget[themeKey="chat"] QLineEdit[fieldActive="true"] { border-color: @{accent.chat}; color: @{accent.chat}; }
-QWidget[themeKey="dwg"] QDoubleSpinBox[fieldActive="true"],
-QWidget[themeKey="dwg"] QLineEdit[fieldActive="true"] { border-color: @{accent.dwg}; color: @{accent.dwg}; }
 
 QLabel[class="fieldLabel"] {
     color: @{text.secondary};
@@ -303,12 +261,8 @@ QLabel[class="sectionNum"] {
     font-size: 15px;
     font-weight: 700;
     min-width: 24px;
+    color: @{accent.primary};
 }
-
-QWidget[themeKey="order"] QLabel[class="sectionNum"] { color: @{accent.order}; }
-QWidget[themeKey="check"] QLabel[class="sectionNum"] { color: @{accent.check}; }
-QWidget[themeKey="chat"] QLabel[class="sectionNum"] { color: @{accent.chat}; }
-QWidget[themeKey="dwg"] QLabel[class="sectionNum"] { color: @{accent.dwg}; }
 
 QLabel[class="formSectionTitle"] {
     font-size: 14px;
@@ -316,10 +270,12 @@ QLabel[class="formSectionTitle"] {
     color: @{text.primary};
 }
 
+/* 页标题用正文色不用强调色：强调色只给可点的、选中的、当前的东西，
+   静态标题也上橙就满屏都是橙，什么都不突出了。 */
 QLabel[class="pageTitle"] {
     font-size: 18px;
     font-weight: 700;
-    color: @{brand.headerGreen};
+    color: @{text.primary};
 }
 
 QLabel[class="infoText"] {
@@ -331,7 +287,7 @@ QLabel[class="infoText"] {
  * 不走 token：_scale_px 只缩 font-size 与 min/max-height，radius 写死在这里最直白。
  * 六种角色的圆角必须一致，否则同一排按钮看着像两套控件。 */
 QPushButton[btnRole="primary"] {
-    background-color: @{accent.order};
+    background-color: @{accent.primary};
     color: @{text.inverse};
     border: none;
     border-radius: 6px;
@@ -340,7 +296,7 @@ QPushButton[btnRole="primary"] {
     min-height: 28px;
 }
 
-QPushButton[btnRole="primary"]:hover { background-color: @{accent.order|lighten:12}; }
+QPushButton[btnRole="primary"]:hover { background-color: @{accent.primary|lighten:12}; }
 
 QPushButton[btnRole="ghost"] {
     background-color: @{bg.hover};
@@ -372,24 +328,14 @@ QPushButton[btnRole="muted"]:hover {
 
 QPushButton[btnRole="outline"] {
     background-color: transparent;
-    color: @{accent.order};
-    border: 1px solid @{accent.order};
+    color: @{accent.primary};
+    border: 1px solid @{accent.primary};
     border-radius: 6px;
     padding: 4px 16px;
     min-height: 28px;
 }
 
 QPushButton[btnRole="outline"]:hover { background-color: @{bg.hover}; }
-
-QWidget[themeKey="order"] QPushButton[btnRole="primary"] { background-color: @{accent.order}; color: @{text.inverse}; }
-QWidget[themeKey="check"] QPushButton[btnRole="primary"] { background-color: @{accent.check}; color: @{text.inverse}; }
-QWidget[themeKey="chat"] QPushButton[btnRole="primary"] { background-color: @{accent.chat}; color: @{text.inverse}; }
-QWidget[themeKey="dwg"] QPushButton[btnRole="primary"] { background-color: @{accent.dwg}; color: @{text.primary}; }
-
-QWidget[themeKey="order"] QPushButton[btnRole="outline"] { color: @{accent.order}; border-color: @{accent.order}; }
-QWidget[themeKey="check"] QPushButton[btnRole="outline"] { color: @{accent.check}; border-color: @{accent.check}; }
-QWidget[themeKey="chat"] QPushButton[btnRole="outline"] { color: @{accent.chat}; border-color: @{accent.chat}; }
-QWidget[themeKey="dwg"] QPushButton[btnRole="outline"] { color: @{accent.dwg}; border-color: @{accent.dwg}; }
 
 /* 二选一：紧凑分段按钮 */
 QPushButton[btnRole="toggle"] {
@@ -406,7 +352,7 @@ QPushButton[btnRole="toggle"][toggleActive="true"] {
     color: @{text.primary};
     font-weight: 600;
     border: none;
-    background-color: @{accent.order|darken:22};
+    background-color: @{accent.primary|darken:22};
 }
 
 QPushButton[btnRole="settingsNav"] {
@@ -419,13 +365,8 @@ QPushButton[btnRole="settingsNav"] {
     font-size: 13px;
 }
 
-/* 选中项左侧竖线：细 2px + 50% 透明度（文字仍为实色维度色） */
-QWidget[themeKey="order"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(39, 192, 107, 0.5); color: @{accent.order}; }
-QWidget[themeKey="check"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(241, 145, 52, 0.5); color: @{accent.check}; }
-/* rgba 里的数字 = 对应 accent 的深色主题值（QSS 的 token 替换不带透明度通道，
- * 只好手抄一遍）。改了 accent.* 的色值，这四行也要跟着改。 */
-QWidget[themeKey="chat"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(224, 164, 88, 0.5); color: @{accent.chat}; }
-QWidget[themeKey="dwg"] QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: rgba(132, 94, 237, 0.5); color: @{accent.dwg}; }
+/* 选中项：左侧 2px 橙竖线 + 橙字。不再手抄 rgba——那四行是「改了 token 也不跟着变」的老坑 */
+QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: @{accent.primary}; color: @{accent.primary}; }
 
 QPushButton[btnRole="fail"] {
     background-color: @{state.errorBg};
@@ -527,12 +468,12 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 #hintBar {
     background-color: @{bg.panel};
     border: 1px solid @{border.main};
-    border-left: 3px solid @{accent.chat};
+    border-left: 3px solid @{accent.primary};
     border-radius: 8px;
 }
 
 #hintBar[kind="warn"] {
-    border-left-color: @{accent.check};
+    border-left-color: @{state.warn};
 }
 
 #hintBar #hintBarText {
@@ -580,15 +521,17 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     font-size: 11px;
 }
 
-/* 做完了：绿字，不加底色（做完的步骤不该抢注意力） */
-#stageButton[state="done"] #stageTitle { color: @{state.ok}; }
-#stageButton[state="done"] #stageBadge { color: @{state.ok|darken:18}; }
+/* 做完了：次要文字色，不加底色，不上绿（做完的步骤不该抢注意力——
+   绿字曾是这里最常驻的一处「绿色文字」，只要有一单走过接单它就在每一页顶上挂着）。
+   角标仍写「已完成」这类字，状态靠字说，不靠颜色。 */
+#stageButton[state="done"] #stageTitle { color: @{text.secondary}; }
+#stageButton[state="done"] #stageBadge { color: @{text.faint}; }
 
-/* 当前该做的这步：绿下划线 + 亮字。
+/* 当前该做的这步：橙下划线 + 亮字。
    **不给底色**——底色是「你正在看哪一步」的记号（见下面的 :checked），
    两者用不同的视觉语言才分得开：下划线 = 该做这步，底色 = 人在这步。 */
 #stageButton[state="active"] {
-    border-bottom: 2px solid @{brand.green};
+    border-bottom: 2px solid @{accent.primary};
 }
 #stageButton[state="active"] #stageTitle {
     color: @{text.primary};
@@ -634,9 +577,9 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     color: @{text.secondary};
 }
 
-/* 既在看、又是当前该做的那步：底色保留，绿下划线照旧压在上面 */
+/* 既在看、又是当前该做的那步：底色保留，橙下划线照旧压在上面 */
 #stageButton[state="active"]:checked {
-    border-bottom: 2px solid @{brand.green};
+    border-bottom: 2px solid @{accent.primary};
 }
 
 #stageButton[state="blocked"]:checked {

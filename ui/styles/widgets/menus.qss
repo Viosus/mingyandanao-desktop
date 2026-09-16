@@ -79,7 +79,7 @@ QTabBar::tab:selected {
     background-color: @{tab.selBg};
     color: @{tab.selText};
     font-weight: 600;
-    border-bottom: 2px solid @{accent.order};
+    border-bottom: 2px solid @{accent.primary};
 }
 
 QTabBar::tab:hover:!selected {
@@ -90,12 +90,6 @@ QTabBar::tab:hover:!selected {
 QTabBar::tab:disabled {
     color: @{text.hint};
 }
-
-/* 各页按自己的 themeKey 给选中标签着色 */
-QWidget[themeKey="order"] QTabBar::tab:selected { border-bottom-color: @{accent.order}; }
-QWidget[themeKey="check"] QTabBar::tab:selected { border-bottom-color: @{accent.check}; }
-QWidget[themeKey="chat"]  QTabBar::tab:selected { border-bottom-color: @{accent.chat}; }
-QWidget[themeKey="dwg"]   QTabBar::tab:selected { border-bottom-color: @{accent.dwg}; }
 
 /* ── 分隔条（图纸页/记录页的 QSplitter） ── */
 

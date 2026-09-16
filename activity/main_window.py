@@ -209,6 +209,7 @@ class MainWindow(QMainWindow):
         root.addWidget(self._stage_footer)
 
         self._footer = FooterBar()
+        self._footer.stats_clicked.connect(self._on_footer_stats_clicked)
         root.addWidget(self._footer)
 
         # 眼睛助手：**中央控件的无布局子控件**，靠 raise_() 浮在最上层。
@@ -354,9 +355,13 @@ class MainWindow(QMainWindow):
         return False
 
     def _on_back(self) -> None:
-        """阶段条「返回」按钮 / Alt+左：回上一页；没有可回的页就在底栏说一声，不静默。"""
+        """阶段条「返回」按钮 / Alt+左：回上一页；没有可回的页就在底栏说一声，不静默。
+
+        走 `notice`（几秒钟的一句话）而不是 `set_alarm(False, …)`：后者会把补传上云失败的
+        报警文字整个盖掉，人就再也看不到「哪几份没传上去」（2026-09-15 查底栏时发现）。
+        """
         if not self.go_back():
-            self._footer.set_alarm(False, "没有可返回的上一页")
+            self._footer.notice("没有可返回的上一页")
 
     # ------------------------------------------------------------ 对话栏
 
@@ -684,7 +689,12 @@ class MainWindow(QMainWindow):
             # 传不上去要让人看见：AI 读不到文件的根因就在这儿
             self._footer.set_alarm(True, said)
         elif ok:
+            # **传成了要把红清掉**：原先只置不清，一次失败底栏红到重启，而计时器每半小时
+            # 再跑一次、失败原因早变了它还挂着最初那句（2026-09-15 用户报「一直有红色提示」）
+            self._footer.set_alarm(False)
             print(f"[main] {said}", file=__import__("sys").stderr, flush=True)
+        else:
+            self._footer.set_alarm(False)      # 没待传的也算「没有失败」
 
     # ------------------------------------------------------------ 底栏
 
@@ -701,6 +711,12 @@ class MainWindow(QMainWindow):
         原先是 `except OSError: return`——连不上时底栏保持原样，于是开机那句写死的初始文字
         会一直挂着（2026-09-15 用户报「为什么一直显示数据库未连接」）。「保持原样」在这里
         等于「让上一句话继续代表现在的状态」，而那句话可能从来没对过。
+
+        第二轮（同日用户报「这个提示一直没正确显示」）：原先把 DbUnavailable 那句 58 字
+        截成 38 字加「…」——「…到设置页「账号与权…」，指路那半截正好被切掉，人看了只知道
+        连不上、不知道该去哪。现在条上放**第一句**（句号前那截，通常十几个字），全文进
+        tooltip，点一下直接去设置页；左边的状态句同步改成「公司数据库未连接」，
+        不再一边写「系统运行正常」一边写连不上。
         """
         try:
             from bll.store import db, stores
@@ -709,16 +725,22 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             # DbUnavailable 的中文原因已经是人话（未登录 / 口令被换 / 连不上），直接摆出来
             said = str(exc).strip() or "连不上数据库"
-            self._footer.set_stats(said if len(said) <= 40 else said[:38] + "…")
-            self._footer.setToolTip(said)
+            head = said.split("。", 1)[0].strip() or said
+            self._footer.set_stats(f"公司数据库未连接：{head}（点这里去登录）",
+                                   tooltip=said, problem=True)
+            self._footer.set_status("公司数据库未连接")
             return
         try:
             self._footer.set_stats(stores.order_stats_text(conn))
-            self._footer.setToolTip("")
+            self._footer.set_status("系统运行正常")
         except Exception:  # noqa: BLE001 - 统计文案失败不该影响主流程
             pass
         finally:
             conn.close()
+
+    def _on_footer_stats_clicked(self) -> None:
+        """底栏那句「公司数据库未连接」被点了：直接去设置页「账号」那一组，别让人自己找。"""
+        self._go("settings", {"focus": "account"})
 
     def set_footer_stats(self, text: str) -> None:
         self._footer.set_stats(text)

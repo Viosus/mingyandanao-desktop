@@ -152,29 +152,29 @@ CONTRAST_PAIRS = [
     ("text.primary", "bg.work", 4.5, "工作区正文"),
     ("text.hint", "bg.rail", 4.0, "会话列表栏的提示文字"),
     ("text.hint", "bg.chat", 4.0, "对话流的提示文字"),
-    # 强调色（大字/边框级，3.0 足够）
-    ("accent.order", "bg.app", 3.0, "订单绿"),
-    ("accent.check", "bg.app", 3.0, "核对橙"),
-    ("accent.chat", "bg.app", 3.0, "对话青"),
-    ("accent.dwg", "bg.app", 3.0, "图纸紫"),
-    ("accent.dwg", "bg.chrome", 3.0, "侧栏选中紫（原 2.37:1）"),
-    ("accent.order", "bg.chrome", 3.0, "侧栏选中绿"),
+    # 强调色（大字/边框级，3.0 足够）。2026-09-15 第二轮起四维度键都等于 accent.primary，
+    # 这里仍逐个列着——谁要是再给某一维单配一色，这四行会替用户先看一眼对比度
+    ("accent.order", "bg.app", 3.0, "四维度键（=橙）"),
+    ("accent.check", "bg.app", 3.0, "四维度键（=橙）"),
+    ("accent.chat", "bg.app", 3.0, "四维度键（=橙）"),
+    ("accent.dwg", "bg.app", 3.0, "四维度键（=橙）"),
     ("state.error", "bg.app", 3.0, "错误色"),
-    ("state.ok", "bg.app", 3.0, "成功色"),
+    ("state.ok", "bg.app", 3.0, "成功色（语义色，界面上不用，留给报表层）"),
+    ("state.warn", "bg.app", 3.0, "警示黄（与橙拉开，警告才跳得出来）"),
     ("state.info", "bg.app", 3.0, "信息色"),
-    ("brand.headerGreen", "bg.app", 3.0, "页标题绿"),
-    ("accent.primary", "bg.app", 3.0, "强调橙（主按钮底、焦点框、拖放高亮）"),
-    ("accent.primary", "bg.chrome", 3.0, "侧栏选中项的左竖线"),
+    ("accent.primary", "bg.app", 3.0, "强调橙（主按钮底、焦点框、页签、阶段线、拖放高亮）"),
+    ("accent.primary", "bg.chrome", 3.0, "壳层上的橙（底栏色块、阶段条）"),
     ("accent.primary", "bg.panel", 3.0, "面板上的强调橙描边"),
     # 反色文字（画在强调色块上）
-    ("text.inverse", "accent.order", 3.0, "绿底按钮文字"),
     ("text.inverse", "accent.primary", 4.5, "橙底按钮文字（白字压亮橙只有 2.59:1，故用 inverse）"),
     ("text.onDanger", "state.errorBg", 4.5, "危险按钮白字（原亮粉底只有 1.9:1）"),
     # 底条那条满宽色带。**这一组是补上一个一直没人盯着的隐患**：原先底条写死
     # text.primary，浅色主题下就是深色字压在饱和底上，实测只有 2.46:1
     # （深色主题 3.94:1 也不达标）。2026-09-15 换色时改成恒白的 text.onBrand。
-    ("text.onBrand", "brand.accent", 4.5, "底条文字与统计（原 2.46:1）"),
-    ("text.onBrand", "brand.alarmRed", 4.5, "告警时底条变红，字还是那一支"),
+    ("text.onBrand", "brand.alarmRed", 4.5, "告警时底条变红，字用恒白的那一支"),
+    # 第二轮起底条常态是壳层灰（同顶栏），不再是满宽色带——用户把 #9A4A10 看成了红
+    ("text.secondary", "bg.chrome", 4.5, "底条常态文字（灰底）"),
+    ("text.primary", "bg.chrome", 4.5, "底条上可点的那句连库状态"),
 ]
 
 

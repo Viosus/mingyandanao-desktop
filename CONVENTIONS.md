@@ -43,9 +43,12 @@
 
 ## 主题维度（themeKey）
 
-order(订单)=绿 `#27c06b` / check(核对)=橙 `#F19134` / chat(对话)=暖橙 `#E0A458` / dwg(图纸)=紫 `#845EED`
-
-chat 2026-09-15 由青蓝 `#53B2CF` 改成暖橙（用户「整体配色从蓝色改到橙色」）。转橙后与 check 同族、靠深浅分，四维度的区分度低了一档——这是整体转橙的代价，留档在 `bll/widgets/theme.py` 文件头。**色值以 theme.py 为准，这里只是索引。**
+**2026-09-15 第二轮起只有一支强调色**：`accent.primary` 橙（深 `#F5822B` / 浅 `#B4530B`）。
+`accent.order / check / chat / dwg` 四个键仍在，**值全部等于 `accent.primary`**——键名留着只为
+QSS 与测试兼容，不再表示四种颜色；QSS 里四族 `QWidget[themeKey=…]` 规则已删。
+起因：第一轮「整体转橙」只换了选中态，绿页标题 / 绿主按钮 / 绿页签 / 绿阶段线与橙输入框、
+琥珀「发送」并存，用户报「整体美术设计非常混乱」。留档在 `bll/widgets/theme.py` 文件头，
+锁在 `tests/test_orange_only.py`。**色值以 theme.py 为准，这里只是索引。**
 
 ## 数据库
 

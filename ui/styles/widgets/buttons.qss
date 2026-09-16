@@ -30,7 +30,7 @@ QPushButton[btnRole="fail"]:pressed {
 }
 
 QPushButton[btnRole="primary"]:pressed {
-    background-color: @{accent.order|darken:15};
+    background-color: @{accent.primary|darken:15};
 }
 
 QPushButton[btnRole="ghost"]:pressed {
@@ -44,26 +44,18 @@ QPushButton[btnRole="muted"]:pressed {
     color: @{text.primary};
 }
 
+/* 按下铺一层暖底：用选中态那支 bg.active，不再手抄 rgba（token 替换不带透明度，
+   手抄的数字改 token 时不跟着走，浅色主题也不换——2026-09-15 收掉的那一族老坑） */
 QPushButton[btnRole="outline"]:pressed {
-    background-color: rgba(39, 192, 107, 0.18);
+    background-color: @{bg.active};
 }
-
-QWidget[themeKey="order"] QPushButton[btnRole="primary"]:pressed { background-color: @{accent.order|darken:15}; }
-QWidget[themeKey="check"] QPushButton[btnRole="primary"]:pressed { background-color: @{accent.check|darken:25}; }
-QWidget[themeKey="chat"] QPushButton[btnRole="primary"]:pressed { background-color: @{accent.chat|darken:25}; }
-QWidget[themeKey="dwg"] QPushButton[btnRole="primary"]:pressed { background-color: @{accent.dwg|darken:22}; }
-
-QWidget[themeKey="order"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(39, 192, 107, 0.18); }
-QWidget[themeKey="check"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(241, 145, 52, 0.18); }
-QWidget[themeKey="chat"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(224, 164, 88, 0.18); }
-QWidget[themeKey="dwg"] QPushButton[btnRole="outline"]:pressed { background-color: rgba(132, 94, 237, 0.18); }
 
 QPushButton[btnRole="toggle"]:pressed {
     background-color: @{bg.input|darken:10};
 }
 
 QPushButton[btnRole="toggle"][toggleActive="true"]:pressed {
-    background-color: @{accent.order|darken:35};
+    background-color: @{accent.primary|darken:35};
 }
 
 QPushButton[btnRole="settingsNav"]:pressed {

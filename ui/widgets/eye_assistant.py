@@ -33,10 +33,10 @@ from bll.widgets.theme import T, tokens
 #: 状态 → (外圈色 token, 中文说明)。纯文字，不用图形记号（铁律 5）。
 _STATES = {
     "idle": ("accent.primary", ""),
-    "thinking": ("accent.chat", "正在想…"),
-    "speaking": ("state.ok", "正在回答"),
+    "thinking": ("state.warn", "正在想…"),      # 黄：与常态橙拉开，一眼看出它在忙
+    "speaking": ("accent.primary", "正在回答"),  # 原 state.ok 绿圈（2026-09-15 界面退绿）
     "alert": ("state.error", "有问题要看"),
-    "busy": ("accent.check", "正在忙"),
+    "busy": ("state.warn", "正在忙"),
 }
 
 #: 吸附角

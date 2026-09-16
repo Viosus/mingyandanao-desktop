@@ -1,28 +1,40 @@
 """设计 Token：深/浅两套语义色 + 尺寸，是全应用配色的**唯一真值源**。
 
 口径：
-- 深色为主，底色沿用 GlassApp 正式版"工控绿黑"（2026-08-26 拍板，不用 VI 三蓝）；
+- 深色为主，底色沿用 GlassApp 正式版的工控深色（2026-08-26 拍板，不用 VI 三蓝）；
   浅色是 2026-08-27 按用户第 11 条需求新增的可切换主题。
-- **强调色 2026-09-15 由蓝改橙**（用户："整体配色从蓝色改到橙色"，并拍板"改规矩，
-  橙色是新标准"，范围限"只换强调色"）。改的是 ``brand.accent``（原 ``brand.blue``）、
-  ``table.sel`` / ``menu.sel`` / ``bg.active`` 三个选中态、``accent.chat`` 与 ``state.info``；
-  **底色 / 文字 / 描边 / 四维度里的另外三支 一格没动**。
-  顺手修掉一个一直没人盯着的隐患：底条原先写 ``text.primary``，浅色主题下是深色字压在
-  饱和底上，实测只有 **2.46:1**；现在底条的字一律走 ``text.onBrand``（恒白），两套都 6.25:1。
-  新旧配对都进了 ``tests/test_theme_tokens.py`` 的 ``CONTRAST_PAIRS``，别再退回去。
+- **强调色只有一支：橙（2026-09-15 两轮拍板）**。第一轮「整体配色从蓝色改到橙色」只换了
+  ``brand.accent`` 与选中态，四维度色（订单绿 / 核对橙 / 对话暖橙 / 图纸紫）原样留着；
+  用户随后报「整体美术设计非常混乱……还是有很多绿色的文字和按键」——同一屏上绿页标题、
+  绿主按钮、绿页签、绿阶段线与橙输入框、琥珀「发送」并排，四套强调色就是「混乱」本身。
+  第二轮起 ``accent.order / check / chat / dwg`` **全部指向 ``accent.primary`` 那一支**，
+  键名留着只为 QSS 与测试兼容，不再表示四种颜色；``brand.green`` / ``brand.headerGreen`` /
+  ``state.ok`` 三支绿**从界面退休**（值保留：``brand.green`` 有测试锁着，``state.ok`` 是
+  语义成功色，留给报表 / 导出层），``tests/test_orange_only.py`` 锁 QSS 里不许再引用它们。
+  **底色 / 文字 / 描边一格没动**。
+- 两条实测结论，决定了「为什么不是只改四个色值」（2026-09-15 离屏探针，PySide6 与
+  C:/erpf7 的 PySide2 逐行同值）：① 窗口级 ``set_theme_key(win)`` 只 ``refresh_style(win)``，
+  **对已建好的子件不生效**——界面上的绿从来不是 ``_STAGE_THEME`` 给的，是每页页根
+  ``theme_key="order"`` 加 base.qss 里无前缀的缺省规则；② 设置页改主题 / 字号那一刻
+  ``refresh_style_tree`` 整树重抛光，这时窗口键是当前页的 ``theme_for``（设置页 → chat），
+  **全应用一次性翻成琥珀**——用户看到的「颜色来回跳」就是它。所以 QSS 里四族
+  ``QWidget[themeKey=…]`` 规则一并收成无前缀单条，机制拆掉，颜色才稳得住。
+  顺带：收成单条后 ``QPushButton[btnRole="primary"]:hover`` 第一次真正生效
+  （原先被后代双属性规则压住），主按钮悬停会提亮，这是预期内的新反馈不是回归。
+- 顺手修掉一个一直没人盯着的隐患：底条原先写 ``text.primary``，浅色主题下是深色字压在
+  饱和底上，实测只有 **2.46:1**。底条现在常态是壳层灰（同顶栏），字走 ``text.secondary``；
+  只有真报警才变 ``brand.alarmRed`` 配 ``text.onBrand`` 白字。
 - 落在 ``bll.widgets`` 而非 ``ui``：bll 层（导出、报告渲染）也要取色，
   Token 留在 ``ui`` 会形成 ``bll → ui`` 的反向依赖（铁律 9）。
 - QSS 里写 ``@{token}`` 占位符，由 ui/styles/loader.py 在加载时替换成当前主题的值。
   Qt QSS 不支持 CSS 变量，这是业界通行的替代法。
 - Python 侧取色一律走 ``T.xxx``（属性名保持不变，值随当前主题走）。
 
-维度色（themeKey 四维度）：order(订单)绿 / check(核对)橙 / chat(对话)**暖橙** / dwg(图纸)紫。
-chat 与 check 转橙后同族，靠深浅分（check 更红、chat 更黄），区分度不如原先的青蓝；
-这是"整体转橙"的代价，改回去只需动 ``accent.chat`` 一行。
+状态色：``state.error`` 粉红（错 / 卡住）、``state.warn`` 黄（要看一眼，**刻意与橙拉开**——
+四维度并成橙之后，警示若仍是 #F19134 就和主按钮同色，警告再也跳不出来）、``state.info`` = 橙。
 
-浅色主题的取舍（实测记录 2026-08-27）：
-工控绿 ``#27c06b`` 在白底上对比度只有 2.2:1，远不达标。所以浅色主题的强调色
-一律用**加深版**（如 order 用 ``#1a8f4d``），视觉上不如深色精致，但可读性优先。
+浅色主题的取舍（实测记录 2026-08-27）：亮色在白底上对比度普遍 2-3:1，所以浅色主题的
+强调色一律用**加深版**（橙 ``#B4530B`` 压白底 5.0:1），视觉上不如深色精致，但可读性优先。
 """
 
 from __future__ import annotations
@@ -55,25 +67,26 @@ DARK: dict[str, str] = {
     "text.hint": "#8b94a6",
     "text.faint": "#7b8598",     # 原 #5b6577 只有 3.4:1，调亮到 ≈5.4:1
     "text.inverse": "#05070c",   # 画在亮色块上的字
-    # 四维度强调色
-    "accent.order": "#27c06b",
-    "accent.check": "#F19134",
-    "accent.chat": "#E0A458",    # 原青蓝 #53B2CF（2026-09-15 整体转橙，见文件头）
-    "accent.dwg": "#9d7bf2",     # 原 #845EED 压在侧栏灰上只有 2.37:1，提亮到 ≈4.6:1
-    # 与业务维度无关的强调色：主按钮、焦点框、拖放高亮、链接
+    # 唯一强调色：主按钮、焦点框、页签、阶段线、拖放高亮、链接
     "accent.primary": "#F5822B",
-    # 状态色
+    # 四维度键**全部 = accent.primary**（2026-09-15 第二轮，见文件头）。键名留着只为
+    # chat.qss / check.qss 与测试兼容；别再给它们各配一色，那正是「混乱」的来源。
+    "accent.order": "#F5822B",
+    "accent.check": "#F5822B",
+    "accent.chat": "#F5822B",
+    "accent.dwg": "#F5822B",
+    # 状态色。state.ok 是语义成功色，**界面上不用**（test_orange_only 锁着），留给报表层
     "state.ok": "#34c98a",
-    "state.warn": "#F19134",
+    "state.warn": "#F0C24B",        # 黄：与橙拉开，警示才跳得出来（压 bg.app ≈ 12:1）
     "state.error": "#ff6b8a",       # 文字用的亮粉（画在暗底上）
     "state.errorBg": "#c0392f",     # 危险按钮的底（配白字 ≈5.3:1；亮粉当底只有 1.9:1）
     "text.onDanger": "#ffffff",     # 深红底上的字：两套主题都用白（text.inverse 深色底时是深色，不通用）
-    "state.info": "#E0A458",
+    "state.info": "#F5822B",
     # 品牌
-    "brand.green": "#27c06b",
-    "brand.accent": "#9A4A10",      # 底条那条满宽色带（原 brand.blue #1f6feb）
-    "text.onBrand": "#ffffff",      # 画在 brand.accent 上的字：两套都用白，见文件头
-    "brand.headerGreen": "#53E7A6",
+    "brand.green": "#27c06b",       # 界面已退休（tests/test_smoke.py 锁值），仅 T.brand_green 兼容
+    "brand.accent": "#9A4A10",      # 界面已退休：底条不再是满宽色带
+    "text.onBrand": "#ffffff",      # 告警红底上的字：两套都用白
+    "brand.headerGreen": "#53E7A6", # 界面已退休：页标题改 text.primary
     "brand.alarmRed": "#d83a3a",
     # 表格
     "table.row": "#080c14",
@@ -120,21 +133,21 @@ LIGHT: dict[str, str] = {
     "text.faint": "#6b7684",     # 再暗一点才够 4:1（#727d8b 实测 3.86:1）
     "text.inverse": "#ffffff",
     # 加深版强调色：原色在白底上普遍 2-3:1，不可读
-    "accent.order": "#1a8f4d",
-    "accent.check": "#a35a09",
-    "accent.chat": "#9a5b12",
-    "accent.dwg": "#5b3bb5",
     "accent.primary": "#B4530B",
-    "state.ok": "#1a8f4d",
-    "state.warn": "#a35a09",
+    "accent.order": "#B4530B",      # 四维度键全部 = accent.primary（同深色，见文件头）
+    "accent.check": "#B4530B",
+    "accent.chat": "#B4530B",
+    "accent.dwg": "#B4530B",
+    "state.ok": "#1a8f4d",          # 语义成功色，界面上不用
+    "state.warn": "#8a6200",        # 黄的加深版（压白底 ≈ 5.6:1）
     "state.error": "#c2334f",
     "state.errorBg": "#b02a44",     # 浅色主题下的危险按钮底（配白字 ≈6.3:1）
     "text.onDanger": "#ffffff",
-    "state.info": "#9a5b12",
-    "brand.green": "#1a8f4d",
-    "brand.accent": "#9A4A10",      # 两套主题同一支：底条是满宽色带，浅色下也得压得住白字
+    "state.info": "#B4530B",
+    "brand.green": "#1a8f4d",       # 界面已退休
+    "brand.accent": "#9A4A10",      # 界面已退休
     "text.onBrand": "#ffffff",
-    "brand.headerGreen": "#127a4a",
+    "brand.headerGreen": "#127a4a", # 界面已退休
     "brand.alarmRed": "#c2334f",
     "table.row": "#ffffff",
     "table.rowAlt": "#f5f7fa",
@@ -242,7 +255,8 @@ class _ThemeProxy:
 
 T = _ThemeProxy()
 
-# 四维度强调色（值随主题走；THEME_KEYS 供需要遍历维度的地方用）
+# 四维度键（2026-09-15 起四个值相同，都是 accent.primary；THEME_KEYS 供遍历维度的地方用，
+# 只剩 stage_bar / loader.set_theme_key 那条对颜色已无作用的属性链路在用）
 ACCENT = {
     "order": DARK["accent.order"],
     "check": DARK["accent.check"],

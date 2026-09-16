@@ -3,7 +3,7 @@
 #pageRoot[pageKey="pricing"] #quoteExplain {
     background-color: @{bg.input};
     border: 1px solid @{border.main};
-    border-left: 3px solid @{accent.order};
+    border-left: 3px solid @{accent.primary};
     border-radius: 8px;
     color: @{text.secondary};
     font-size: 13px;
@@ -22,5 +22,5 @@
 }
 
 #pageRoot[pageKey="pricing"] #quoteSummary[tone="ok"] {
-    color: @{state.ok};
+    color: @{text.primary};
 }

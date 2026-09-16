@@ -142,7 +142,7 @@ QLabel[class="messageBody"] {
 }
 
 #toolStrip QLabel[class="toolStatus"][state="done"] {
-    color: @{state.ok|darken:25};
+    color: @{text.secondary};
 }
 
 #toolStrip QPushButton[class="toolToggle"] {

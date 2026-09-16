@@ -1,0 +1,214 @@
+"""界面上只剩一支强调色：橙。绿从界面退休（2026-09-15 第二轮拍板）。
+
+用户先拍板「橙色是新标准」，隔壁只换了选中态；用户随后报「整体美术设计非常混乱……
+还是有很多绿色的文字和按键，以及页底一直有红色的数据库链接提示」。
+截图 + 像素普查取证：接单页一屏上绿页标题、绿主按钮、绿页签下划线、绿阶段线，
+配橙输入框、琥珀「发送」、褐橙底栏——四维度色与两支品牌绿一个都没退。
+
+这里锁四件事：
+1. QSS 里不许再引用绿族 token，也不许再手抄绿的 rgba；
+2. QSS 里不许再有 `QWidget[themeKey=…]` 那一族规则——它靠设置页改主题时整树重抛光才翻色，
+   翻出来的是当时窗口键的颜色，正是「颜色来回跳」的机制（离屏探针实测：窗口级
+   set_theme_key 对已建好的子件不生效，PySide6 与 PySide2 同）；
+3. 真渲染出来的颜色是橙不是绿（探针建真控件读 palette，不看源码）；
+4. 底栏：常态不是色带、报警才红、几条通道互不覆盖、连库那句不截断。
+
+**样式表只设在测试自己那棵小控件树上，绝不 `app.setStyleSheet`**（2026-09-15 全量里挂死，
+erpf-44 定位到本文件第 9 个用例）：`app.setStyleSheet` 会把进程里**所有活着的控件**重抛光
+一遍，全量跑到这儿时前面上千个用例漏下的窗口都还在——实测活着 24 个 MainWindow 时铺一次
+要 31 秒、随窗口数超线性涨，几百个就是几分钟一个用例，看着就像等待循环没有出口。
+单跑本文件 10 秒内全过，所以不是逻辑死循环。`widget.setStyleSheet` 只抛光那一棵子树，
+与进程里堆了多少窗口无关。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+from bll.widgets import theme  # noqa: E402
+
+STYLES = ROOT / "ui" / "styles"
+_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+#: 界面上退休的绿族 token
+_RETIRED = ("accent.order", "brand.green", "brand.headerGreen", "state.ok")
+#: 绿的 rgba 手抄值（39,192,107 = 老 accent.order 深色值）
+_GREEN_RGBA = re.compile(r"rgba\(\s*39\s*,\s*192\s*,\s*107")
+
+
+def _qss_bodies():
+    for path in sorted(STYLES.rglob("*.qss")):
+        yield path, _COMMENT_RE.sub("", path.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------- 1. 源码层：绿不再被引用
+
+def test_qss_never_references_a_retired_green_token() -> None:
+    bad = []
+    for path, body in _qss_bodies():
+        for key in _RETIRED:
+            if f"@{{{key}}}" in body or f"@{{{key}|" in body:
+                bad.append(f"{path.name}: @{{{key}}}")
+        if _GREEN_RGBA.search(body):
+            bad.append(f"{path.name}: 手抄的绿 rgba")
+    assert not bad, "QSS 里还在引用绿：\n" + "\n".join(bad)
+
+
+def test_qss_has_no_theme_key_rule_families() -> None:
+    """四族 `QWidget[themeKey=…]` 规则整个退休——留一条就留了一条翻色的口子。"""
+    bad = [f"{path.name}: {m}" for path, body in _qss_bodies()
+           for m in re.findall(r"\[themeKey=\"\w+\"\]", body)]
+    assert not bad, "还有按维度分色的规则：\n" + "\n".join(bad)
+
+
+def test_the_four_dimension_keys_are_one_orange() -> None:
+    for mode in ("dark", "light"):
+        t = theme.tokens(mode)
+        assert t["accent.order"] == t["accent.check"] == t["accent.chat"] == t["accent.dwg"] \
+            == t["accent.primary"], f"{mode}：四维度键不等于 accent.primary"
+
+
+def test_warn_is_not_the_accent() -> None:
+    """四维度并成橙之后，警示色若仍是那支橙，警告就和主按钮同色、再也跳不出来。"""
+    for mode in ("dark", "light"):
+        t = theme.tokens(mode)
+        assert t["state.warn"].lower() != t["accent.primary"].lower(), mode
+
+
+# ---------------------------------------------------------------- 2. 渲染层：真控件真颜色
+
+def _app():
+    """只保证 QApplication 存在。**不碰 app 级样式表**（原因见文件头）。"""
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+def _styled(widget):
+    """把当前（深色）主题的整份样式表设在**这一个控件**上，只抛光它那棵子树。"""
+    from ui.styles.loader import load_app_stylesheet
+
+    theme.set_mode("dark")
+    widget.setStyleSheet(load_app_stylesheet())
+    return widget
+
+
+def _is_green(hex_color: str) -> bool:
+    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+    return g > 110 and g > r + 40 and g > b + 30
+
+
+@pytest.mark.parametrize("role", ["primary", "outline"])
+def test_buttons_render_orange_even_with_no_theme_key_ancestor(role: str) -> None:
+    """阶段底栏「导入第一份单据」那枚按钮建在任何 themeKey 祖先之外，
+    原先命中的是 base.qss 无前缀的缺省绿规则，12 页上都是绿——这条就是照着它写的。"""
+    from PySide6.QtGui import QPalette
+    from PySide6.QtWidgets import QPushButton, QWidget
+
+    _app()
+    host = _styled(QWidget())
+    btn = QPushButton("导入第一份单据", host)
+    from ui.styles.loader import set_btn_role
+
+    set_btn_role(btn, role)
+    host.show()
+    role_key = QPalette.ColorRole.Button if role == "primary" else QPalette.ColorRole.ButtonText
+    got = btn.palette().color(role_key).name()
+    assert not _is_green(got), f"btnRole={role} 渲染出来还是绿：{got}"
+    assert got.lower() == theme.tokens("dark")["accent.primary"].lower(), got
+    host.close()
+
+
+def test_page_title_is_not_green() -> None:
+    from PySide6.QtGui import QPalette
+    from PySide6.QtWidgets import QLabel, QWidget
+
+    _app()
+    host = _styled(QWidget())
+    title = QLabel("接单", host)
+    title.setProperty("class", "pageTitle")
+    host.show()
+    got = title.palette().color(QPalette.ColorRole.WindowText).name()
+    assert not _is_green(got), f"页标题还是绿字：{got}"
+    host.close()
+
+
+# ---------------------------------------------------------------- 3. 底栏
+
+def test_footer_is_grey_by_default_and_red_only_on_alarm() -> None:
+    from PySide6.QtGui import QPalette
+
+    _app()
+    from ui.widgets.footer_bar import FooterBar
+
+    bar = _styled(FooterBar())
+    bar.show()
+    t = theme.tokens("dark")
+    assert bar.palette().color(QPalette.ColorRole.Window).name().lower() == t["bg.chrome"].lower(), \
+        "常态底栏该是壳层灰，不是满宽色带"
+    bar.set_alarm(True, "补传完成：成功 0 份，没传成 3 份。")
+    assert bar.palette().color(QPalette.ColorRole.Window).name().lower() == t["brand.alarmRed"].lower()
+    bar.set_alarm(False)
+    assert bar.palette().color(QPalette.ColorRole.Window).name().lower() == t["bg.chrome"].lower(), \
+        "传成了要把红清掉"
+    bar.close()
+
+
+def test_a_notice_does_not_clobber_an_alarm() -> None:
+    """「没有可返回的上一页」那句原先走 set_alarm(False, …)，会把补传报警的文字整个盖掉。"""
+    _app()
+    from ui.widgets.footer_bar import FooterBar
+
+    bar = FooterBar()
+    bar.set_alarm(True, "补传完成：成功 0 份，没传成 3 份。")
+    bar.notice("没有可返回的上一页", ms=600)
+    assert "没有可返回" in bar._alarm_text.text()          # noqa: SLF001 - 短暂替换
+    assert bar.alarm_active, "一句话不该把报警状态清掉"
+    bar._end_notice()                                       # noqa: SLF001 - 等价于计时器到点
+    assert "没传成 3 份" in bar._alarm_text.text(), "过时要回到报警文字"    # noqa: SLF001
+
+
+def test_legacy_set_alarm_false_with_text_is_a_notice_not_a_status() -> None:
+    """老调用方 set_alarm(False, 一句话) 照旧显示那句，但几秒后回到状态句。"""
+    _app()
+    from ui.widgets.footer_bar import FooterBar
+
+    bar = FooterBar()
+    bar.set_status("公司数据库未连接")
+    bar.set_alarm(False, "没有可返回的上一页")
+    assert "没有可返回" in bar._alarm_text.text()          # noqa: SLF001
+    bar._end_notice()                                       # noqa: SLF001
+    assert bar._alarm_text.text() == "公司数据库未连接"     # noqa: SLF001
+
+
+def test_db_status_line_is_not_truncated_into_half_a_sentence(monkeypatch) -> None:
+    """「…到设置页「账号与权…」——半句话，指路那半截正好被切掉。全文进 tooltip，条上放整句。"""
+    _app()
+    from activity.main_window import MainWindow
+    from bll.store import db, dbapi
+
+    long_reason = ("这台机器还没登录过公司账号。公司数据库要登录之后才能连"
+                   "——到设置页「账号与权限」登录一次，连接配置与权限会一起取回。")
+
+    def boom(*a, **k):
+        raise dbapi.DbUnavailable(long_reason)
+
+    monkeypatch.setattr(db, "connect", boom)
+    win = MainWindow()
+    win.refresh_footer_stats()
+    shown = win._footer._stats.text()                       # noqa: SLF001
+    assert "…" not in shown, f"条上那句被截了：{shown}"
+    assert "这台机器还没登录过公司账号" in shown
+    assert win._footer._stats.toolTip() == long_reason      # noqa: SLF001
+    assert win._footer.status_text == "公司数据库未连接", "左边不能同时写着「系统运行正常」"
+    win.close()

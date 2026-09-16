@@ -55,9 +55,10 @@ def build_palette(tokens: dict[str, str]) -> QPalette:
     # 选中态
     pal.setColor(QPalette.ColorRole.Highlight, c("table.sel"))
     pal.setColor(QPalette.ColorRole.HighlightedText, c("text.primary"))
-    # 链接
-    pal.setColor(QPalette.ColorRole.Link, c("accent.chat"))
-    pal.setColor(QPalette.ColorRole.LinkVisited, c("accent.dwg"))
+    # 链接：同一支橙；访问过的压暗一档（四维度并成一支之后 accent.dwg 与 accent.chat 同色，
+    # 再用它们两个当 Link / LinkVisited 就分不出访问过没有）
+    pal.setColor(QPalette.ColorRole.Link, c("accent.primary"))
+    pal.setColor(QPalette.ColorRole.LinkVisited, c("accent.primary").darker(135))
     # 立体感边（Fusion 用它画分隔线与凹槽）
     pal.setColor(QPalette.ColorRole.Light, c("border.ctrl"))
     pal.setColor(QPalette.ColorRole.Midlight, c("border.main"))

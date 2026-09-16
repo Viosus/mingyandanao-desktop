@@ -1,6 +1,6 @@
 /* 核对页：核对框（ui/widgets/check_drop_box.py）。
    纯文字，无图标无 emoji（铁律 5）；拖入时的高亮靠 dragOver 属性换色，不画图形。
-   主色用 accent.check（本页主题色），与订单页的绿、对话页的青区分开。 */
+   强调色与全应用同一支橙（accent.check 现在就是 accent.primary，2026-09-15 起不再分维度）。 */
 
 #checkBoxArea {
     background: transparent;

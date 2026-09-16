@@ -24,8 +24,10 @@ def test_theme_tokens() -> None:
     assert T.bg_app == "#05070c"
     assert T.brand_green == "#27c06b"
     assert set(THEME_KEYS) == {"order", "check", "chat", "dwg"}
-    # 2026-09-15 整体转橙：chat 由青蓝 #53B2CF 改成暖橙（见 theme.py 文件头）
-    assert ACCENT["chat"] == "#E0A458"
+    # 2026-09-15 第二轮：四维度并成一支橙（用户报「还是有很多绿色的文字和按键」，
+    # 见 theme.py 文件头）。四个键值相同，都是 accent.primary。
+    from bll.widgets.theme import DARK
+    assert ACCENT["order"] == ACCENT["check"] == ACCENT["chat"] == ACCENT["dwg"] == DARK["accent.primary"]
 
 
 def test_selftest_offscreen() -> None:

@@ -781,20 +781,51 @@
 ## 视觉风格（2026-09-15 用户拍板改规矩：橙色是新标准）
 
 用户原话：「整体配色从蓝色改到橙色」，并在被问到与旧规矩冲突时拍板**「改规矩，橙色是新标准」**、
-范围限**「只换强调色」**。所以：
+范围限**「只换强调色」**。第一轮照此只换了选中态；**同日第二轮用户报「现在的整体美术设计
+非常混乱……还是有很多绿色的文字和按键，以及页底一直有红色的数据库链接提示」**，
+截图取证后改成**只留一支强调色**。所以：
 
-- **底色仍是工控深色**（`bg.*` 一格没动），**不引入 VI 三蓝**这条继续有效——只是强调色从蓝转橙。
+- **底色仍是工控深色**（`bg.*` 一格没动），**不引入 VI 三蓝**这条继续有效。
 - 唯一真值源仍是 `bll/widgets/theme.py`；QSS 里一律写 `@{token}`，裸十六进制由
-  `tests/test_theme_tokens.py` 扫。换掉的是 `brand.accent`（原 `brand.blue`）、
-  `table.sel` / `menu.sel` / `bg.active` 三个选中态、`accent.chat` 与 `state.info`，
-  新增 `accent.primary`（与业务维度无关的强调色）与 `text.onBrand`（底条那条色带上的字，恒白）。
-- **四维度色保留**：订单绿 / 核对橙 / 对话暖橙 / 图纸紫。对话由青蓝转暖橙之后与核对橙同族，
-  靠深浅分，区分度低了一档——这是「整体转橙」的代价，回退只需动 `accent.chat` 一行。
+  `tests/test_theme_tokens.py` 扫。第一轮换掉的是 `brand.accent`（原 `brand.blue`）、
+  `table.sel` / `menu.sel` / `bg.active` 三个选中态，新增 `accent.primary` 与 `text.onBrand`。
+- **强调色只有一支 `accent.primary`（第二轮）**。`accent.order / check / chat / dwg` 四个键
+  **值全部 = `accent.primary`**（键留着只为 chat.qss / check.qss 与测试兼容），
+  `brand.green` / `brand.headerGreen` / `state.ok` **从界面退休**（值保留：前者有测试锁着，
+  `state.ok` 是语义成功色留给报表层；`bll/exports.py` 与 `bll/formats/pdf_cn.py` 的交付件
+  表头绿 `#53E7A6`、`tools/publish_release.py` 下载页的绿**没动**——那是发给客户的文件
+  与网页，不在这次「界面」范围里，要不要跟着改另拍板）。`tests/test_orange_only.py`
+  锁 QSS 不许再引用绿族 token 与手抄绿 rgba。页标题改 `text.primary`（静态文字不占强调色，
+  强调色只给可点、选中、当前的东西）；阶段条 done 改 `text.secondary`；`state.warn` 改黄
+  `#F0C24B` / `#8a6200`——四维度并成橙后警示若仍是 `#F19134` 就和主按钮同色，警告跳不出来。
+  **两条离屏探针实测（PySide6 与 C:/erpf7 的 PySide2 逐行同值），决定了修法**：
+  ① 窗口级 `set_theme_key(win)` 只 `refresh_style(win)`，**对已建好的子件不生效**——界面上
+  的绿从来不是 `stage_bar._STAGE_THEME` 给的，是每页页根 `theme_key="order"` 加 base.qss
+  无前缀的缺省规则（`primary` / `outline` 缺省就是 `accent.order`），阶段底栏那枚 outline
+  按钮建在任何 themeKey 之外、12 页上全绿；② 设置页改主题 / 字号那一刻 `refresh_style_tree`
+  整树重抛光，这时窗口键是当前页的 `theme_for`（设置页 → chat），**全应用一次性翻成琥珀**
+  ——「颜色来回跳」就是它，`main.py --shots` 浅色那一轮拍的正是翻色之后的形态，所以浅色
+  截图里的绿严重低估。因此 QSS 里四族 `QWidget[themeKey=…]` 规则**整个删掉**收成无前缀单条
+  （`test_orange_only` 锁着不许再出现），`set_theme_key` / `_STAGE_THEME` 那条属性链路
+  留着但对颜色已无作用。顺带：主按钮 `:hover` 第一次真正生效（原先被后代双属性规则压住），
+  悬停提亮是预期内的新反馈。
+- **底栏不再是满宽色带**：常态壳层灰（同顶栏）+ `text.secondary`，只有 alarm 才红底白字。
+  用户说的「页底一直有红色的数据库链接提示」看到的是常态 `#9A4A10` 深褐橙——alarm 红底
+  （补传上云失败才亮）在他那台机器上从没出现过。同一条上还有三件叠着：右边那句
+  DbUnavailable 58 字被截成 38 字加「…」，指路的半截正好切掉（现在条上放第一句、全文进
+  tooltip、**点一下去设置页**）；左边「系统运行正常」是没查过的话，与右边连不上库同屏
+  自相矛盾（现在跟真实状态走）；「返回上一页」那句走 `set_alarm(False, …)` 会把补传报警
+  整个盖掉、报警亮了又**没人清**（现在三条通道 `set_status` / `set_alarm` / `notice` 互不
+  覆盖，传成了即清）。`tests/test_blob_backfill.py` 锁着 `_on_blob_sweep_done` 里
+  `if bad:` / `elif ok:` 两段字面，改那段别把它们改没。
 - 圆角：按钮 6px、面板与卡片 8px，五种按钮角色**必须一致**；每种角色 hover / pressed 都要有，
   按下再下沉 1px。锁在 `tests/test_ui_feedback_offscreen.py`。
   顺带删掉了 `btnRole="blue"`：它全仓零调用（改名成 `accent` 之后仍然零调用），
   按本仓自己的教训「写好了没人调用 = 这个功能不存在」清掉，真要用时再加。
 - **GlassApp 那边还是绿的，两个产品的视觉从此不统一**。要不要跟着改由用户定，ERPF 不擅自动它。
+- **Win7 包要重打**：QSS / theme 打进 `datas`（`ERPF_win7.spec`），没有运行时从源码重载的路，
+  且 `C:/erpf7/src` 是手工同步副本——改完样式不重新同步、不重打，Win7 包发出去仍是绿；
+  三关排查里没有一关扫 QSS（`win7_qt_scan.py` 只扫导入名与枚举），这条只能靠截图。
 
 **同日落地的三样交互反馈**（用户同一条话里点名的）：
 
