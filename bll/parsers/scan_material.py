@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 
 from bll.store import dbapi
 from pathlib import Path
@@ -57,8 +58,19 @@ def _prompt(conn: sqlite3.Connection | None) -> str:
 
 def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
                              conn: sqlite3.Connection | None = None,
-                             cfg: dict | None = None) -> ScanTable:
-    """认一张料单照片。返回 ScanTable（**未经自检**，调用方接着跑 selfcheck）。"""
+                             cfg: dict | None = None,
+                             progress: Callable[[int, int], None] | None = None) -> ScanTable:
+    """认一张料单照片。返回 ScanTable（**未经自检**，调用方接着跑 selfcheck）。
+
+    **一律走流式**（2026-09-16）：非流式时 `request.timeout_s`（120 秒）盖住的是整次生成，
+    而实测（40 行合成表、2560px、qwen3.8-max）模型看图就要 35 秒、之后每行明细约 1.5 秒
+    ——40 行 96 秒，真实料单 60～75 行必然撞线，人等两分钟换来一句「超时」。流式之后
+    那 120 秒只管「两段回传之间最长多久没有回音」，活多大都不会因为「太大」而超时。
+    图缩到 2000px 首字仍是 34 秒（实测），图不是慢在这里的原因，2560 不动。
+
+    progress(已收到字数, 大约到了第几行)：回传途中每收一段调一次，给界面写进度用；
+    行数是数 `"glass_no"` 出现次数估的（只做进度提示，不是识别结果），不传就不报。
+    """
     from bll.ai.llm_client import (
         LlmError,
         attach_images,
@@ -68,11 +80,19 @@ def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
     )
 
     table = ScanTable(source_path=source_file)
+    received: list[str] = []
+
+    def _on_piece(piece: str) -> None:
+        received.append(piece)
+        if progress is not None:
+            text = "".join(received)
+            progress(len(text), text.count('"glass_no"'))
+
     try:
         uri = bytes_image_data_uri(image_bytes, max_edge=2560, quality=90)
         messages = attach_images([{"role": "user", "content": _prompt(conn)}], [uri])
         result = chat(messages, cfg=cfg, use_vision=True, json_mode=True,
-                      temperature=0.0)
+                      temperature=0.0, stream_cb=_on_piece)
     except LlmError as exc:
         table.note = str(exc)
         return table

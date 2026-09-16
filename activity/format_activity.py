@@ -165,13 +165,33 @@ class _RecognizeWorker(QThread):
 
     done = Signal(object, str)      # (ScanTable | None, 中文错误)
     image_ready = Signal(bytes)     # 读到的图片字节（PDF 是渲染出的第一页），给左侧原图看
+    progress = Signal(str)          # 识别途中的一句进度（中文），给提示条
+
+    #: 进度最快多久刷一次：流式一秒回十几段，段段刷提示条只是闪
+    _PROGRESS_EVERY_S = 0.7
 
     def __init__(self, path: str, parent=None) -> None:
         super().__init__(parent)
         self._path = path
+        self._t0 = 0.0
+        self._last_progress = 0.0
+
+    def _on_progress(self, chars: int, rows: int) -> None:
+        # 跑在工作线程里：只发信号，不碰控件。
+        import time
+
+        now = time.monotonic()
+        if now - self._last_progress < self._PROGRESS_EVERY_S:
+            return
+        self._last_progress = now
+        self.progress.emit(
+            f"模型正在回传识别结果：已到第 {rows} 行左右（已收 {chars} 字，"
+            f"用时 {now - self._t0:.0f} 秒）……")
 
     def run(self) -> None:  # noqa: D102
         try:
+            import time
+
             from bll.parsers.scan_material import read_image_bytes, recognize_material_photo
             from bll.parsers.scan_selfcheck import selfcheck
             from bll.store import db
@@ -188,8 +208,11 @@ class _RecognizeWorker(QThread):
                 self.done.emit(None, f"打不开数据库，没法识别：{exc}")
                 return
             try:
+                self._t0 = time.monotonic()
+                # 不写死秒数：看图那一步 flash 几秒、max 半分钟，模型名由服务器下发的配置定
+                self.progress.emit("图片已发给模型，等它看图……看完就逐行回传，进度写在这里。")
                 table = recognize_material_photo(data, source_file=self._path,
-                                                 conn=conn)
+                                                 conn=conn, progress=self._on_progress)
                 if table.rows:
                     selfcheck(table, conn=conn)
             finally:
@@ -888,10 +911,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
             pix = QPixmap(str(path))
             if not pix.isNull():
                 self._photo.set_pixmap(pix)
-        self._hint.setText("正在识别……打视觉模型要几秒到几十秒。")
+        # 2026-09-16 实测（40 行、2560px）：qwen3.8-max 看图 35 秒、之后每行约 1.5 秒，一张几十行
+        # 的料单要一两分钟；同日拍板视觉换 qwen3.8-flash（首字 4～7 秒、40 行 42～50 秒）。
+        # 原先写「几秒到几十秒」是估的，人等到两分钟只会以为死了——这里只说量级，秒数由进度条说。
+        self._hint.setText("正在读图并发给模型……一张几十行的料单要一分钟上下，进度会写在这里。")
         self._busy.set_busy(True)
         self._worker = _RecognizeWorker(path, self)
         self._worker.image_ready.connect(self._show_photo_bytes)
+        self._worker.progress.connect(self._hint.setText)
         self._worker.done.connect(self._on_recognized)
         self._worker.finished.connect(self._clear_worker)
         self._worker.start()

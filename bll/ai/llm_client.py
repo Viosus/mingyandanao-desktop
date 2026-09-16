@@ -33,11 +33,24 @@ class LlmError(Exception):
 
 # ---------- 报错人话层：给用户看的话里不出现异常类名、上游 JSON、堆栈 ----------
 
-def _conn_error_text(exc: Exception, use_vision: bool) -> str:
+def _conn_error_text(exc: Exception, use_vision: bool, *, timeout_s: float = 0.0,
+                     waited_s: float = 0.0) -> str:
     name = exc.__class__.__name__.lower()
     if "timeout" in name:
-        return ("模型响应超时了" + ("（看图比较慢）" if use_vision else "")
-                + "，请稍后重试" + ("，或少放几张图片" if use_vision else ""))
+        # 把「等了多久、超的是哪条线」说出来（2026-09-16 用户报「几分钟最后说超时」，
+        # 原先这句一个数都没有，人分不清是网断了还是活太大）。timeout_s 是配置里那条
+        # 「最长多久没有回音」；waited_s 是这次从发出请求到放弃一共等了多久——流式时
+        # 后者可以比前者大得多（回传中途断了才算超时）。
+        how_long = ""
+        if timeout_s > 0:
+            how_long = f"（模型 {timeout_s:.0f} 秒没有回音"
+            if waited_s > timeout_s + 1:
+                how_long += f"，这次一共等了 {waited_s:.0f} 秒"
+            how_long += "）"
+        if use_vision:
+            return (f"模型看图超时了{how_long}。行数多的料单本来就要一两分钟，"
+                    "请稍后重试，或少放几张图片")
+        return f"模型响应超时了{how_long}，请稍后重试"
     if "connect" in name or "network" in name or "proxy" in name:
         return "连不上模型服务，请检查网络后重试"
     return "调用模型时网络出错，请稍后重试"
@@ -171,9 +184,11 @@ def chat(
         return _post_stream(base_url, api_key, payload, timeout_s, use_vision, t0,
                             stream_cb, should_stop)
     except httpx.HTTPError as e:
-        print(f"[llm] model={model} vision={use_vision} 耗时={time.monotonic() - t0:.1f}s"
+        waited = time.monotonic() - t0
+        print(f"[llm] model={model} vision={use_vision} 耗时={waited:.1f}s"
               f" 结果=连接失败:{e.__class__.__name__}", file=sys.stderr, flush=True)
-        raise LlmError(_conn_error_text(e, use_vision)) from e
+        raise LlmError(_conn_error_text(e, use_vision, timeout_s=timeout_s,
+                                        waited_s=waited)) from e
 
 
 def _post_once(base_url: str, api_key: str, payload: dict, timeout_s: float,
