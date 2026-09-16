@@ -94,70 +94,72 @@ _CHECK_COL = 0
 #: 拿得到本体那一刻判一次，结果存在 `self._sniff` 上给中间那棵树用。
 _DRAWING_SUFFIXES = (".dxf", ".dwg")
 
-#: 中间那棵「转格式」树：组名 → (内部 key, 界面文字, 说明)。
-#: 界面上只出现中文，不放任何图形记号（铁律 5）。**这里只列真的做得出来的**——
-#: 2026-09-14 用户要的四组里，凡是本仓没有对应实现的组合一律不摆在这儿充数（铁律 3）。
-_CONVERT_GROUPS = (
-    ("转 PDF", (
-        ("scan_pdf", "料单转 PDF（勾选的行）",
-         "把核对勾选过的料单行排版成 PDF，落到导出目录并登记档案"),
-    )),
-    ("转 Excel", (
-        ("scan_xlsx", "料单转 Excel（勾选的行）",
-         "把核对勾选过的料单行写成 xlsx，落到导出目录并登记档案"),
-        ("save_order", "转 Excel 并存为本单料单（入库并上云）",
-         "同上，另外把这份料单入库成当前单的料单并上云，核对页接着就能跑。"
-         "要做订单和合同，走的就是这一条"),
-        ("drawing_sheets_xlsx", "图纸文字清单（每张小图一行）",
-         "把 DWG / DXF 里的文字按「大图里的每一张小图」整理成 Excel：一张小图一行，"
-         "带图号/图名/比例/技术要求原文。这一条不经过识别也不猜——小图是图里的图框块或"
-         "图纸空间视口，归属是算出来的。尺寸不出（加工图上画的是占位图形），归不上的文字单列"),
-        ("any_xlsx", "文件内容整理成 Excel（qwen 整理 + 数字回查）",
-         "PDF / Word / txt / 图片 / 扫描件 / DWG 文字：先用代码把文字抽出来（省 token），再让 qwen 整理成"
-         "一张表；表里每个数字回原文查一遍，查不到的在「说明」页逐条标出。Excel / CSV 本来就是表，"
-         "直接摆、不叫模型。图片没有原文可回查，整张表都要人对着原图核"),
-    )),
-    ("转 Word", (
-        ("scan_docx", "料单转 Word（勾选的行）",
-         "把核对勾选过的料单行写成 docx，落到导出目录并登记档案"),
-    )),
-    ("转 DXF", (
-        ("scan_dxf", "编号图 DXF（勾选的行）",
-         "按核对过的编号与尺寸画一张标准编号图 DXF"),
-        ("underlay_dxf", "图片转描图底 DXF（任何图片 / 扫描件，直接铺底图）",
-         "把图铺进 DXF 当参照底图，在 CAD 里照着描。png / jpg / bmp / webp / gif / tif 与扫描件 PDF"
-         "（取第一页）都收。图片自动转成准确的 CAD 线条做不到（2026-08-28 实测），描图是最快的路"),
-        ("sketch_dxf", "图片自动描线 DXF（参考稿）",
-         "把图上的线条自动抽成 DXF 直线段，同一份 DXF 里附原图底图层。收的格式同上一条。"
-         "这是参考稿：不定比例、圆弧不抽、会有错线，要在 CAD 里对着底图改"),
-        ("pdf_vector_dxf", "PDF 矢量图纸转 DXF",
-         "把 CAD 导出的矢量 PDF 图纸原样抽成 DXF。这一条不经过识别——PDF 里存的就是"
-         "精确坐标，抽出来是等价变换。不定比例：1 个图形单位 = 1 个 PDF 点，在 CAD 里自己缩放"),
-        ("pdf_vector_dxf_scaled", "PDF 矢量图纸转 DXF（按图上的比例）",
-         "同上，另外按图签里的比例注记（1:5 这样的）换算成毫米。比例会先回显给你确认，"
-         "图上没写或写了两个不一样的，就不给数、退回不定比例那一条"),
-    )),
-    # 放在最后：树的第一条仍是「料单转 PDF」，拖进一份料单时缺省选中的还是料单那条路
-    ("提取文字", (
-        ("extract_text", "提取文件里的全部文字（任何格式 → txt）",
-         "文字版 PDF / Word / txt / Excel / DWG 直接抽文字层（不花 token）；图片与扫描件由 qwen 视觉"
-         "逐字抄录，产物标为识别件、要人对着原图核。产物第一段写明是抽的还是模型抄的"),
-    )),
+def _shrinkable(combo) -> None:
+    """让下拉能跟着栏位缩窄。
+
+    QComboBox 的最小宽度默认由**最长的那一条**撑着，于是一条长文案就能把整页的最小宽度
+    顶上去——2026-09-16 用户报的「开对话框时格式界面 ui 有重叠」正是这么来的
+    （那条 39 个字的选项一个人要 498px）。改成按「最少显示几个字」算，长的那条在框里
+    显示成省略号，全文在 tooltip 里。
+    """
+    from PySide6.QtWidgets import QComboBox as _C
+
+    combo.setSizeAdjustPolicy(_C.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(6)
+
+
+#: 「转成什么格式」那个下拉：**只有五条**（2026-09-16 用户「现在转格式的选择栏长得太复杂，
+#: 直接简化成『转excel』『转pdf』『提取文字』『转word』『转dxf』这几个选项。
+#: 多余的工作可以在文件转出来以后再说」）。
+#:
+#: 在此之前是分组的 12 条，最长的一条 39 个字，**光这一个控件的最小宽度就要 498px**，
+#: 把整页的最小宽度顶到 1032px——而外壳给工作区的下限只有 560px，于是一开对话栏
+#: （它占 400px）工作区就不够，页面缩不下去、内容顶出去互相压在一起。用户同日报的
+#: 「在开启 ai 对话框的时候，格式界面的 ui 有重叠」就是这条，实测同一根因；
+#: 换成短名之后这个下拉只要 114px。
+#:
+#: 「具体怎么转」不再让人在这里挑，改由**这份文件是什么**决定（同一天定的按内容判档口径）；
+#: 真正挑不掉的那几种（版式、转 DXF 的做法）摆进第二个框，见 `_options_for`。
+_TARGETS = (
+    ("xlsx", "转 Excel"),
+    ("pdf", "转 PDF"),
+    ("docx", "转 Word"),
+    ("dxf", "转 DXF"),
+    ("text", "提取文字"),
 )
 
-#: 从 ScanTable 出发的几条（要先识别 + 逐格核对 + 勾选）
-_SCAN_KEYS = ("scan_pdf", "scan_xlsx", "save_order", "scan_docx", "scan_dxf")
-#: 直接吃原图的几条（不识别）
-_IMAGE_KEYS = ("underlay_dxf", "sketch_dxf")
-#: 任何文件都收的两条（qwen 主线：读内容 → qwen 整理 → 数字回查，见 bll/formats/any_export.py）
-_ANY_KEYS = ("extract_text", "any_xlsx")
-#: 直接吃矢量 PDF 的几条（不识别；判这份 PDF 转不转得了交给 bll，见 _convert_blocked）
-_PDF_KEYS = ("pdf_vector_dxf", "pdf_vector_dxf_scaled")
-#: 直接吃 DWG/DXF 图纸的几条（不识别；切不切得出小图交给 bll，见 bll/dwg/sheets.py）
-_DRAWING_KEYS = ("drawing_sheets_xlsx",)
+#: 目标 → 一句说明。挂在确认按钮的 tooltip 上，**不占版面**
+#: （用户：「『转成什么格式』的选择框下面保持干净，不要写任何的备注」）
+_TARGET_TIPS = {
+    "xlsx": "把这份文件的内容整理成一张表出成 Excel。图纸出的是「每张小图一行」的文字清单；"
+            "已经认出料单表的，按你勾选的行出。",
+    "pdf": "把这份文件的内容整理成一张表出成 PDF。",
+    "docx": "把这份文件的内容整理成一张表出成 Word。",
+    "dxf": "出 CAD 能打开的 DXF。具体哪一种做法在下面那个框里选——能选哪几种由这份文件本身决定。",
+    "text": "把文件里的文字全部提取出来存成 txt。文字版直接抽（不花 token）；"
+            "图片与扫描件由 qwen 视觉逐字抄录，产物标成识别件。",
+}
 
-#: key → 说明（树的 tooltip 底稿）
-_CONVERT_TIPS = {k: tip for _g, entries in _CONVERT_GROUPS for k, _l, tip in entries}
+#: 三种「整理成一张表」的目标（版式对这三种都管用——2026-09-16 用户
+#: 「excel 转 pdf 的时候也需要可以选择导出的格式」）
+_TABLE_TARGETS = ("xlsx", "pdf", "docx")
+
+#: 第二个框的标题，跟着目标变
+_OPTION_LABEL = {
+    "xlsx": "导出 Excel 的格式",
+    "pdf": "导出 PDF 的格式",
+    "docx": "导出 Word 的格式",
+    "dxf": "转 DXF 的做法",
+}
+
+#: 「转 DXF」下面那几种做法 → 各自的出口方法名
+_DXF_HANDLERS = {
+    "numbering": "_export_dxf",
+    "underlay": "_export_underlay",
+    "sketch": "_export_sketch",
+    "pdf_raw": "_export_pdf_dxf",
+    "pdf_scaled": "_export_pdf_dxf_scaled",
+}
 
 #: 常显提示：要拿去做订单和合同，系统需要哪一种格式的文件（2026-09-14 用户第 4 条）。
 #: 口径照 CLAUDE.md：能自动读出逐片明细/价表的才算数；扫描件与图片恒不自动入库。
@@ -420,7 +422,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._pending_scale = None
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
+        # 左右留白从 24 收到 12（2026-09-16）：页面的最小宽度 = 页签(562) + 左右留白，
+        # 24 的时候是 610，超过外壳给工作区的下限，一开对话栏三栏就互相压住。
+        # 上下不动，看着还是一样的。
+        layout.setContentsMargins(12, 20, 12, 20)
         layout.setSpacing(10)
         head = QHBoxLayout()
         title = QLabel(self.page_title)
@@ -437,6 +442,18 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._tabs = QTabWidget()
         self._tabs.addTab(self._build_convert_tab(), "料单转换")
         self._tabs.addTab(self._build_readhints_tab(), "读图纠错")
+        # **页签容器的最小宽度取两页里大的那个**——「读图纠错」那页里有一根左右分栏，
+        # 它自己要 670px，于是把常用的「料单转换」也一起卡住：一开对话栏（外壳只给工作区
+        # 560px）三栏就互相压在一起，正是用户 2026-09-16 报的「ui 有重叠」。
+        # 明确允许它缩：窄的时候读图那页会挤（人可以拖分隔条或收起对话栏），
+        # 但不该让一个次要页签把主页面挤坏。
+        # **横向尺寸策略必须设成 Ignored，光 setMinimumWidth(0) 没用**：Qt 的 qSmartMinSize
+        # 里 minimumSize 只会**抬高**下限，设成 0 与「没设过」没有区别；只有 Ignored 这一档
+        # 才真的让它按给多少用多少。
+        from PySide6.QtWidgets import QSizePolicy
+
+        hints = self._tabs.widget(1)
+        hints.setSizePolicy(QSizePolicy.Policy.Ignored, hints.sizePolicy().verticalPolicy())
         layout.addWidget(self._tabs, stretch=1)
         wire_button_cursors(self)
         self.setAcceptDrops(True)
@@ -753,66 +770,153 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         label = QLabel("转成什么格式")
         label.setProperty("class", "infoText")
+        label.setWordWrap(True)
         bv.addWidget(label)
 
         # 栏位在按钮**下面**（用户原话：「中间有个确认按钮，下面有栏位选择转化格式」）
         self._fmt_combo = QComboBox()
-        for group, entries in _CONVERT_GROUPS:
-            for key, text, tip in entries:
-                self._fmt_combo.addItem(f"{group} · {text}", key)
-                self._fmt_combo.setItemData(self._fmt_combo.count() - 1, tip,
-                                            Qt.ItemDataRole.ToolTipRole)
-        self._fmt_combo.currentIndexChanged.connect(lambda _i: self._sync_convert_choices())
+        _shrinkable(self._fmt_combo)
+        for key, text in _TARGETS:
+            self._fmt_combo.addItem(text, key)
+        self._fmt_combo.currentIndexChanged.connect(self._on_target_changed)
         bv.addWidget(self._fmt_combo)
 
-        # 2026-09-16 用户：「『转成什么格式』的选择框下面保持干净，不要写任何的备注。
-        # 此选择框下面再加一个框，用来选择导出 excel 的格式」。
-        # 原先这儿摆着一个 `_fmt_why` 标签，写着这一条的说明 + 转不了的理由；
-        # 说明挪进下拉项自己的 tooltip，**理由挪到页面底下那条提示条**——
-        # 理由一句都不能少（铁律 6：按钮灰着却不说为什么最糟），只是不摆在这儿。
-        label2 = QLabel("导出 Excel 的格式")
-        label2.setProperty("class", "infoText")
-        bv.addWidget(label2)
+        # 2026-09-16 用户两条：「『转成什么格式』的选择框下面保持干净，不要写任何的备注。
+        # 此选择框下面再加一个框，用来选择导出 excel 的格式」、
+        # 「在没有选到转 excel 的选项时，导出 excel 格式的选择栏不应该出现」。
+        # 所以：原先那个写说明与理由的 `_fmt_why` 标签删了（说明挪进确认按钮的 tooltip、
+        # 理由挪到页面底下那条提示条——理由一句都不能少，铁律 6），
+        # 这个框**没得选的时候连标题一起藏起来**，不是灰着摆在那儿。
+        self._option_label = QLabel("")
+        self._option_label.setProperty("class", "infoText")
+        self._option_label.setWordWrap(True)
+        bv.addWidget(self._option_label)
         self._layout_combo = QComboBox()
-        self._fill_layout_combo()
+        _shrinkable(self._layout_combo)
         self._layout_combo.currentIndexChanged.connect(lambda _i: self._sync_convert_choices())
         bv.addWidget(self._layout_combo)
         bv.addStretch()
+
+        # 「存为本单料单」从格式下拉里搬出来（用户「多余的工作可以在文件转出来以后再说」）：
+        # 它不是一种格式，是一个**动作**——把核对过的料单入库成当前单的料单，
+        # 核对页与报价页接着才有数可用。只在手上真有料单表时才露出来。
+        self._save_order_btn = QPushButton("存为本单料单")
+        set_btn_role(self._save_order_btn, "outline")
+        self._save_order_btn.setToolTip("把核对勾选过的料单入库成当前这一单的料单并上云，"
+                                        "核对页接着就能跑。要做订单和合同，走的就是这一步。")
+        self._save_order_btn.clicked.connect(self._save_to_order)
+        self._save_order_btn.hide()
+        bv.addWidget(self._save_order_btn)
         return box
 
-    def _fill_layout_combo(self) -> None:
-        """「导出 Excel 的格式」：不指定 + 厂里那几种单据版式（config/formats.yaml 声明，
-        列名现读 templates 里那份原版，见 bll/formats/excel_layouts.py）。
+    def _on_target_changed(self, _i: int = 0) -> None:
+        """换了「转成什么格式」：第二个框整个重建（能选什么由目标 + 这份文件决定）。"""
+        self._fill_option_combo()
+        self._sync_convert_choices()
 
-        读不出列名的版式**照样摆出来但不给选**，并在名字后面写明为什么——
-        悄悄少一项，人只会以为系统没有这个功能（铁律 3/6）。
+    def _options_for(self, target: str) -> list[tuple[str, str, str, bool]]:
+        """第二个框里该摆哪几条：(值, 显示文字, tooltip, 能不能选)。
+
+        **由目标 + 这份文件是什么一起决定**，不是固定一张表：
+        - 转 Excel / PDF / Word：厂里那几种单据版式（图纸走「每张小图一行」那条，没得选）；
+        - 转 DXF：手上有料单表就能出编号图、是图就能铺描图底或自动描线、
+          是矢量图纸 PDF 就能原样转（定不定比例两种）；
+        - 提取文字：没得选。
+        返回空列表或只有一条时，调用方把这个框连标题一起藏起来（用户第 2 条）。
         """
-        from bll.formats.excel_layouts import available
+        got = self._sniff_of(self._source_path)
+        kind = got.kind if got is not None else ""
+        has_table = bool(self._table_data and self._table_data.rows)
+        if target in _TABLE_TARGETS:
+            if kind == "drawing" and target == "xlsx":
+                return []           # 图纸转 Excel 只有「每张小图一行」这一种，没得挑
+            out = [("", "不指定",
+                    "不钉死表头，让 qwen 按原文的样子整理成一张表。", True)]
+            for lay in self._layouts():
+                if lay.ok:
+                    how = ("按这几列摆，值取你核对勾选过的那一份，不经过模型："
+                           if has_table else "把这几列交给 qwen，让它照这个整理：")
+                    out.append((lay.key, lay.title, how + "、".join(lay.columns), True))
+                else:
+                    out.append(("", f"{lay.title}（用不了）", lay.why, False))
+            return out
+        if target == "dxf":
+            out = []
+            if has_table:
+                out.append(("numbering", "编号图（按勾选的行画）",
+                            "按核对过的编号与尺寸画一张标准编号图。", True))
+            if got is not None and got.is_image_like:
+                out.append(("underlay", "描图底（把原图铺进去，照着描）",
+                            "把图铺进 DXF 当参照底图，在 CAD 里照着描。"
+                            "图片自动转成准确的 CAD 线条做不到（2026-08-28 实测），描图是最快的路。",
+                            True))
+                out.append(("sketch", "自动描线（参考稿）",
+                            "把图上的线条自动抽成直线段，同一份 DXF 里附原图底图层。"
+                            "这是参考稿：不定比例、圆弧不抽、会有错线，要在 CAD 里对着底图改。", True))
+            if kind == "pdf_vector":
+                out.append(("pdf_scaled", "按图上的比例换算成毫米",
+                            "按图签里的比例注记（1:5 这样的）换算。比例会先回显给你确认；"
+                            "图上没写或写了两个不一样的，就不给数、退回不定比例那一条。", True))
+                out.append(("pdf_raw", "不定比例（1 个单位 = 1 个点）",
+                            "原样抽成 DXF，在 CAD 里自己缩放。这一条不经过识别——"
+                            "PDF 里存的就是精确坐标，抽出来是等价变换。", True))
+            return out
+        return []
 
-        self._layout_combo.addItem("不指定（qwen 自己看着整理）", "")
-        for lay in available():
-            if lay.ok:
-                self._layout_combo.addItem(lay.title, lay.key)
-                self._layout_combo.setItemData(
-                    self._layout_combo.count() - 1,
-                    "把这种单据的表体列交给 qwen，让它照这几列整理：" + "、".join(lay.columns),
-                    Qt.ItemDataRole.ToolTipRole)
-            else:
-                self._layout_combo.addItem(f"{lay.title}（用不了）", "")
-                i = self._layout_combo.count() - 1
-                self._layout_combo.setItemData(i, lay.why, Qt.ItemDataRole.ToolTipRole)
-                model = self._layout_combo.model()
-                item = model.item(i) if hasattr(model, "item") else None
-                if item is not None:
-                    item.setEnabled(False)
+    def _fill_option_combo(self) -> None:
+        """重建第二个框。没得选就连标题一起藏起来（用户第 2 条）。"""
+        target = self._current_target()
+        opts = self._options_for(target)
+        combo = self._layout_combo
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            for value, text, tip, usable in opts:
+                combo.addItem(text, value)
+                i = combo.count() - 1
+                combo.setItemData(i, tip, Qt.ItemDataRole.ToolTipRole)
+                if not usable:
+                    # 摆出来但点不中，并在 tooltip 里写明为什么——悄悄少一项，
+                    # 人只会以为系统没有这个功能（铁律 3/6）
+                    model = combo.model()
+                    item = model.item(i) if hasattr(model, "item") else None
+                    if item is not None:
+                        item.setEnabled(False)
+            if combo.count() and not opts[0][3]:
+                for i, opt in enumerate(opts):
+                    if opt[3]:
+                        combo.setCurrentIndex(i)
+                        break
+        finally:
+            combo.blockSignals(False)
+        # **别用 isVisible() 当判据**：页面在 QStackedWidget 里不是当前页时，
+        # 子控件的 isVisible() 一律是 False，那会让「选了哪种版式」凭空变成「不指定」。
+        # 记一个自己的标志位。
+        self._option_shown = len(opts) > 1
+        combo.setVisible(self._option_shown)
+        self._option_label.setVisible(self._option_shown)
+        self._option_label.setText(_OPTION_LABEL.get(target, "") if self._option_shown else "")
 
-    def _current_layout_key(self) -> str:
-        combo = getattr(self, "_layout_combo", None)
-        return str(combo.currentData() or "") if combo is not None else ""
+    def _layouts(self) -> list:
+        """厂里那几种版式。**缓存一次**——available() 每次都要开三个 xlsx 读表头，
+        而刷新界面是很频繁的事，每次都读盘会卡。换了模板重启应用即可。"""
+        got = getattr(self, "_layouts_cache", None)
+        if got is None:
+            from bll.formats.excel_layouts import available
 
-    def _current_key(self) -> str:
+            got = available()
+            self._layouts_cache = got
+        return got
+
+    def _current_target(self) -> str:
         data = self._fmt_combo.currentData() if hasattr(self, "_fmt_combo") else None
         return str(data or "")
+
+    def _current_option(self) -> str:
+        combo = getattr(self, "_layout_combo", None)
+        if combo is None or not getattr(self, "_option_shown", False):
+            return ""
+        return str(combo.currentData() or "")
 
     # ---- 提示条与转圈：两条后台路（识别 / 转换）共用一条提示条，谁也不许盖掉谁 ----
 
@@ -854,54 +958,69 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return self._sniff
 
     def _sync_convert_choices(self) -> None:
-        """按「框里放了什么、选了哪种格式」刷新两个下拉与确认按钮。
+        """按「框里放了什么、选了哪个目标」刷新两个框、确认按钮与那个入库按钮。
 
-        转不了的理由写进**页面底下那条提示条**，不再摆在下拉框底下
-        （2026-09-16 用户「选择框下面保持干净」）。理由一句都没少，只是换了地方——
-        按钮灰着却不说为什么，是铁律 6 点名最糟的那种。
+        转不了的理由写进**页面底下那条提示条**与确认按钮的 tooltip，不再摆在下拉框底下
+        （2026-09-16 用户「选择框下面保持干净，不要写任何的备注」）。理由一句都没少，
+        只是换了地方——按钮灰着却不说为什么，是铁律 6 点名最糟的那种。
         """
-        key = self._current_key()
-        why = self._convert_blocked(key) if key else "先在下面选一种要转的格式。"
+        target = self._current_target()
+        # 能选哪几种做法由「目标 + 这份文件是什么」一起决定，所以每次刷新都重建一遍
+        if not getattr(self, "_filling_options", False):
+            self._filling_options = True
+            try:
+                self._fill_option_combo()
+            finally:
+                self._filling_options = False
+        why = self._convert_blocked(target) if target else "先在下面选一种要转的格式。"
         self._confirm_btn.setEnabled(not why)
-        self._confirm_btn.setToolTip(why or _CONVERT_TIPS.get(key, ""))
-        # 「导出 Excel 的格式」只对「文件内容整理成 Excel」有用；别的转换项里它不参与，
-        # 灰掉免得界面说的和实际做的不一样
-        combo = getattr(self, "_layout_combo", None)
-        if combo is not None:
-            usable = key == "any_xlsx"
-            combo.setEnabled(usable)
-            combo.setToolTip("这一条用不到导出版式；选「文件内容整理成 Excel」才管用。"
-                             if not usable else
-                             "选一种厂里单据的版式，就把那套表头交给 qwen，让它照这几列整理。")
+        self._confirm_btn.setToolTip(why or _TARGET_TIPS.get(target, ""))
+        btn = getattr(self, "_save_order_btn", None)
+        if btn is not None:
+            # 「存为本单料单」只在真有料单表时露出来：它是动作不是格式
+            btn.setVisible(bool(self._table_data and self._table_data.rows))
         if why and self._source_path:
             # 已经放了文件却转不了：把原因说出来（放文件那一刻的说明别被覆盖掉）
             self._note_blocked(why)
 
     def _on_confirm(self) -> None:
-        """确认转换。识别类的先弹逐格核对窗，核对过才真转。"""
-        key = self._current_key()
-        why = self._convert_blocked(key)
+        """确认转换。用到料单表的先弹逐格核对窗，核对过才真转。"""
+        target = self._current_target()
+        why = self._convert_blocked(target)
         if why:
             self._hint.setText(why)
             return
-        if key in _SCAN_KEYS and not self._ensure_reviewed():
+        option = self._current_option()
+        got = self._sniff_of(self._source_path)
+        kind = got.kind if got is not None else ""
+        has_table = bool(self._table_data and self._table_data.rows)
+
+        if target == "text":
+            self._export_text()
             return
-        handler = {
-            "scan_pdf": self._export_pdf,
-            "scan_xlsx": self._export_xlsx,
-            "scan_docx": self._export_docx,
-            "scan_dxf": self._export_dxf,
-            "save_order": self._save_to_order,
-            "underlay_dxf": self._export_underlay,
-            "sketch_dxf": self._export_sketch,
-            "pdf_vector_dxf": self._export_pdf_dxf,
-            "pdf_vector_dxf_scaled": self._export_pdf_dxf_scaled,
-            "drawing_sheets_xlsx": self._export_sheet_index,
-            "extract_text": self._export_text,
-            "any_xlsx": self._export_any_xlsx,
-        }.get(key)
-        if handler is not None:
-            handler()
+        if target == "dxf":
+            name = _DXF_HANDLERS.get(option)
+            if name == "_export_dxf" and not self._ensure_reviewed():
+                return
+            handler = getattr(self, name, None) if name else None
+            if handler is not None:
+                handler()
+            return
+        if target == "xlsx" and kind == "drawing":
+            self._export_sheet_index()
+            return
+        if has_table:
+            # 手上有核对过的料单表：**一律用它**，别再去问一遍模型——同一份文件问两遍
+            # 得到两个不一样的答案最糟（铁律 1；2026-09-16）
+            if not self._ensure_reviewed():
+                return
+            if option:
+                self._export_scan_with_layout(target, option)
+            else:
+                {"xlsx": self._export_xlsx, "pdf": self._export_pdf,
+                 "docx": self._export_docx}[target]()
+            return
+        self._export_content(target, option)
 
     # ---- 逐格核对：平时不显示的那个窗口 ----
 
@@ -1013,6 +1132,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         bv.setSpacing(6)
         title = QLabel("转出来的文件（可以直接拖出去）")
         title.setProperty("class", "infoText")
+        title.setWordWrap(True)
         bv.addWidget(title)
 
         self._products = FileDragTable(0, 3)
@@ -1269,68 +1389,62 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 bits.append(f"第 {row.index + 1} 行：{issue}")
         self._issues.setText("；".join(bits[:8]) + ("…" if len(bits) > 8 else ""))
 
-    def _convert_blocked(self, key: str) -> str:
-        """这一条现在能不能转。能转返回空串，不能转返回中文原因（铁律 6）。
+    def _convert_blocked(self, target: str) -> str:
+        """这个目标现在能不能转。能转返回空串，不能转返回中文原因（铁律 6）。
 
         **一律按内容判，不看后缀**（2026-09-16 用户「不要让后缀影响功能」）：
         判据是 `self._sniff`（放文件那一刻就判好了，PDF 走 pdfium 0.01~0.06 秒）。
         在此之前这里逐条比后缀，于是一份没有后缀、或后缀写错的文件，明明读得出来也被拦住。
+
+        同日下拉简化成五条之后，这里也从「逐条判十二个 key」改成「判五个目标」——
+        具体走哪条出口由 `_on_confirm` 按文件类型决定，不再是人选出来的。
         """
+        from bll.formats.content import READABLE_KINDS
+
         src = self._source_path
         name = (self._source_name or Path(src).name) if src else ""
         got = self._sniff_of(src)
         kind = got.kind if got is not None else ""
         zh = got.zh if got is not None else ""
-        if key in _PDF_KEYS:
-            # 这一条的可用性不能只看后缀：图纸 PDF 与合同 PDF 后缀一样，扫描件也一样。
-            # 判据在 bll（数页面对象，真实 11.5MB 图纸 0.12 秒），转不了时它给的就是人话。
-            if not src:
-                return "先选一份文件——这两条要的是 CAD 导出的矢量 PDF 图纸。"
-            if not got.is_pdf:
-                return f"「{name}」是{zh}，不是 PDF。这两条只认 CAD 导出的矢量 PDF 图纸。"
-            from bll.formats.exporters import can_convert_pdf
-
-            ok, why = can_convert_pdf(src)
-            return "" if ok else why
-        if key in _DRAWING_KEYS:
-            if not src:
-                return "先选一份文件——这一条要的是 DWG 或 DXF 图纸。"
-            if kind != "drawing":
-                return f"「{name}」是{zh}，不是 CAD 图纸。这一条只认 DWG / DXF。"
-            return ""
-        if key in _IMAGE_KEYS:
-            if not src:
-                return "先选一份文件——这两条要的是一张图片或扫描件 PDF。"
-            if not got.is_image_like:
-                return (f"「{name}」是{zh}，不是图。描图底与自动描线要的是一张图片，"
-                        "或者一份扫描件 PDF（取第一页）。")
-            return ""
-        if key in _ANY_KEYS:
-            from bll.formats.content import READABLE_KINDS
-
-            if not src:
-                return "左边那个框里还没有文件——拖一份进去，或者点一下框从本单/云端选。"
-            if kind not in READABLE_KINDS:
-                return (f"「{name}」这种文件还不会读。认的是 PDF、Word（.docx）、txt、Excel / CSV、"
-                        "图片、DWG / DXF。")
-            if self._export_worker is not None:
-                return "上一份还在转，等它出来。"
-            return ""
         if not src:
             return "左边那个框里还没有文件——拖一份进去，或者点一下框从本单/云端选。"
-        if kind not in ("image", "pdf_scan", "pdf_scan_marked", "sheet", "csv"):
-            return (f"「{name}」是{zh}，走不了料单这几条——它们都是从料单表出发的，"
-                    "只认图片、扫描件与 Excel 料单。别的文件用「文件内容整理成 Excel」"
-                    "或「提取文字」。")
+        if self._export_worker is not None:
+            return "上一份还在转，等它出来。"
         if self._worker is not None:
             return "还在识别，等它出来。"
-        if self._table_data is None or not self._table_data.rows:
-            # Excel 读不出明细时 `_read_sheet_path` 也会把空表挂上来（note 里说了为什么）——空表不算读出
-            return f"「{name}」还没读出料单表。"
-        # **「先勾上无误的行」那道闸门没有取消，是挪进了核对窗**（_ensure_reviewed）：
-        # 2026-09-15 重做之后核对表不再常摆在页面上，人没地方勾；在这里拦就成了
-        # 「按钮灰着、而让人去勾的那张表根本不在眼前」。点确认 → 弹核对窗 → 勾完才真转。
-        return ""
+
+        if target == "dxf":
+            opts = self._options_for("dxf")
+            if not opts:
+                return (f"「{name}」是{zh}，转不了 DXF。能转的是：认出料单表的（出编号图）、"
+                        "图片或扫描件（铺描图底 / 自动描线）、CAD 导出的矢量 PDF 图纸（原样转）。")
+            if self._current_option() in ("pdf_raw", "pdf_scaled"):
+                # 这份矢量 PDF 到底转不转得了交给 bll 判（数页面对象，真实 11.5MB 图纸 0.12 秒），
+                # 转不了时它给的就是人话
+                from bll.formats.exporters import can_convert_pdf
+
+                ok, why = can_convert_pdf(src)
+                return "" if ok else why
+            return ""
+
+        if kind not in READABLE_KINDS:
+            return (f"「{name}」{got.why or '这种文件还不会读'}。"
+                    "认的是 PDF、Word、txt、Excel / CSV、图片、DWG / DXF。")
+        if target == "text":
+            return ""
+        if target in _TABLE_TARGETS:
+            if kind == "drawing":
+                if target == "xlsx":
+                    return ""       # 图纸 → 每张小图一行的文字清单
+                from bll.formats.any_export import TABLE_FORMATS
+
+                return (f"「{name}」是 CAD 图纸，出不了 {TABLE_FORMATS.get(target, target)}。"
+                        "图纸只出「每张小图一行」的文字清单——把上面那个框改成「转 Excel」。")
+            # 料单那条路（有料单表）在 _on_confirm 里走，闸门是逐格核对窗（_ensure_reviewed）：
+            # 2026-09-15 重做之后核对表不再常摆在页面上，在这里拦就成了
+            # 「按钮灰着、而让人去勾的那张表根本不在眼前」。点确认 → 弹核对窗 → 勾完才真转。
+            return ""
+        return f"还不会转成「{target}」。"
 
     # ---- 三栏的交互：选文件 / 双击转 / 产物清单 ----
 
@@ -1556,16 +1670,36 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         self._run_export(export_text_file, "文字（txt）")
 
-    def _export_any_xlsx(self) -> None:
-        from bll.formats.any_export import export_content_xlsx
+    def _export_content(self, target: str, option: str) -> None:
+        """任何文件 → 一张表 → xlsx / pdf / docx（qwen 主线，跑在线程里）。"""
+        from bll.formats.any_export import TABLE_FORMATS, export_content_as
 
-        key = self._current_layout_key()
-        title = self._layout_combo.currentText() if key else ""
-        self._run_export(export_content_xlsx,
-                         f"Excel（qwen 整理·{title}）" if key else "Excel（qwen 整理）",
-                         layout_key=key)
+        title = self._layout_combo.currentText() if option else ""
+        what = TABLE_FORMATS.get(target, target)
+        self._run_export(export_content_as,
+                         f"{what}（qwen 整理·{title}）" if option else f"{what}（qwen 整理）",
+                         fmt=target, layout_key=option)
 
-    def _run_export(self, fn, fmt: str, **kwargs) -> None:
+    def _export_scan_with_layout(self, target: str, option: str) -> None:
+        """核对过的料单表 + 厂里版式 → xlsx / pdf / docx。**零模型调用**（铁律 1）。
+
+        走线程只是为了和别的出口一个姿势；它其实很快（没有网络往返）。
+        """
+        from bll.formats.any_export import TABLE_FORMATS, export_scan_table_as
+
+        table = self._table_data
+        if table is None:
+            return
+        title = self._layout_combo.currentText()
+        what = TABLE_FORMATS.get(target, target)
+        self._run_export(export_scan_table_as, f"{what}（{title}）",
+                         fmt=target, layout_key=option, scan_table=table,
+                         source_name=self._source_name or Path(self._source_path).name)
+
+    def _run_export(self, fn, label: str, **kwargs) -> None:
+        """起一条后台转换。`label` 只是右栏那一列显示的名字；**别叫 fmt**——
+        出口自己也有一个 `fmt` 参数（要出 xlsx 还是 pdf），重名会撞成
+        「got multiple values for argument」。"""
         src = self._source_path
         if not src:
             return
@@ -1577,7 +1711,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._export_worker = _ExportWorker(fn, src, self, **kwargs)
         self._sync_busy()
         self._export_worker.progress.connect(self._hint.setText)
-        self._export_worker.done.connect(lambda path, said, f=fmt: self._on_export_done(path, said, f))
+        self._export_worker.done.connect(
+            lambda path, said, f=label: self._on_export_done(path, said, f))
         self._export_worker.finished.connect(self._clear_export_worker)
         self._export_worker.start()
 
@@ -1680,14 +1815,20 @@ class FormatActivity(PageDragFeedback, PageActivity):
         v.addLayout(bar)
 
         split = QSplitter(Qt.Orientation.Horizontal)
-        split.setChildrenCollapsible(False)
+        # 2026-09-16：允许折叠、两边都能压到很窄。**页面的最小宽度是两个页签里大的那个**，
+        # 而这根分栏原先把「读图纠错」顶到 670px，于是连「料单转换」那一页都跟着缩不下去，
+        # 一开对话栏（外壳只给工作区 560px）内容就互相压住——用户报的「ui 有重叠」。
+        # 窄的时候人可以自己把分隔条拖开，但不能因为它而让整页挤坏。
+        split.setChildrenCollapsible(True)
         # 左：图（2026-09-08 用户「根本看不到图」）
         self._view = DxfView()
+        self._view.setMinimumWidth(0)
         self._view.setToolTip("滚轮缩放，按住拖动；右边点一层，这一层就亮、其余压暗")
         split.addWidget(self._view)
 
         right = QSplitter(Qt.Orientation.Vertical)
-        right.setChildrenCollapsible(False)
+        right.setChildrenCollapsible(True)
+        right.setMinimumWidth(0)
         # 右上：本图的图层清单（点亮 / 显示 / 填含义）
         top = QWidget()
         tv = QVBoxLayout(top)
@@ -1729,6 +1870,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         bv.setSpacing(4)
         dict_note = QLabel("读图词典（所有图纸共用；含义双击填，「确认选中」后才用于读图）")
         dict_note.setProperty("class", "infoText")
+        # 换行，别让这一句把整页的最小宽度顶上去——页面的最小宽度是两个页签里大的那个，
+        # 而外壳给工作区的下限只有 560px，顶上去就会在开对话栏时内容互相压住（2026-09-16）
+        dict_note.setWordWrap(True)
         bv.addWidget(dict_note)
         self._h_table = QTableWidget(0, 6)
         self._h_table.setHorizontalHeaderLabels(

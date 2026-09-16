@@ -46,12 +46,18 @@ _BLOCK_LABEL_MAX = 8
 
 @dataclass
 class ExcelLayout:
-    """一种可选的导出版式。`ok=False` 时 `why` 是中文原因，界面照实说。"""
+    """一种可选的导出版式。`ok=False` 时 `why` 是中文原因，界面照实说。
+
+    `roles` 与 `columns` 一一对应（seq / glass_no / height / width / qty / area /
+    unit_price / amount / remark），是**把已经核对过的料单表直接摆进这套版式**用的
+    ——那条路一个模型都不叫（铁律 1），也不会出现「同一份文件问两遍得到两个答案」。
+    """
 
     key: str = ""
     title: str = ""
     template: str = ""
     columns: list[str] = field(default_factory=list)
+    roles: list[str] = field(default_factory=list)
     ok: bool = False
     why: str = ""
 
@@ -90,13 +96,16 @@ def _header_text(ws, rows: range, col: int, role: str) -> str:
     return text or _ROLE_FALLBACK.get(role, role)
 
 
-def _columns_of(ws, what: str) -> list[str]:
-    from bll.exports_piece_sheet import locate, squash
+def _columns_of(ws, what: str) -> tuple[list[str], list[str]]:
+    """返回 (列名, 列角色)，两者一一对应。"""
+    from bll.exports_piece_sheet import locate
 
     layout = locate(ws, what=what)
     head_rows = range(max(1, layout.group_row - 3), layout.group_row)
     by_col = {col: role for role, col in layout.cols.items()}
-    cols = [_header_text(ws, head_rows, col, by_col[col]) for col in sorted(by_col)]
+    order = sorted(by_col)
+    cols = [_header_text(ws, head_rows, col, by_col[col]) for col in order]
+    roles = [by_col[col] for col in order]
 
     block_col = getattr(layout, "block_col", 0)
     if block_col:
@@ -104,7 +113,8 @@ def _columns_of(ws, what: str) -> list[str]:
         # 干净的短标签才算一列；合同那格是整块文书（带 {{占位符}}），不算
         if label and "{{" not in label and len(label) <= _BLOCK_LABEL_MAX:
             cols.append(label)
-    return cols
+            roles.append("remark")
+    return cols, roles
 
 
 def load_layout(key: str) -> ExcelLayout:
@@ -126,7 +136,7 @@ def load_layout(key: str) -> ExcelLayout:
 
         wb = load_workbook(str(path))
         try:
-            out.columns = _columns_of(wb.active, row["title"])
+            out.columns, out.roles = _columns_of(wb.active, row["title"])
         finally:
             wb.close()
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
@@ -146,6 +156,50 @@ def load_layout(key: str) -> ExcelLayout:
 def available() -> list[ExcelLayout]:
     """界面上可选的全部版式（含读不出来的那些——如实摆出来并写明为什么）。"""
     return [load_layout(d["key"]) for d in _declared()]
+
+
+#: 版式列角色 ← 料单表（ScanTable）的哪一格。厂里那三张表的「面积」列写的是**该行总面积**
+#: （CLAUDE.md 2026-09-07 逐格实测：3130×1415×2 = 8.8579 ㎡），所以取 total_area_m2 不是单片。
+#: 单价与金额料单上没有，一律留空——缺值如实说，绝不算一个出来（铁律 3）。
+_ROLE_FROM_SCAN = {
+    "glass_no": "glass_no",
+    "height": "height_mm",
+    "width": "width_mm",
+    "qty": "qty",
+    "area": "total_area_m2",
+    "remark": "remark",
+}
+
+
+def rows_from_scan(scan_table, layout: ExcelLayout) -> tuple[list[str], list[list[str]], list[str]]:
+    """把**已经人工核对、勾选过**的料单表按版式摆成行。返回 (列名, 行, 要说的话)。
+
+    这条路**一个模型都不叫**（铁律 1）：料单表里每一格都是人核过的原值，再让 qwen 抄一遍
+    只会多一次出错机会；更要命的是同一份文件会得到两个不一样的答案，谁也不知道该信哪个。
+    版式里料单没有的列（单价、金额）一律留空，不算不补（铁律 3）。
+    """
+    said: list[str] = []
+    rows: list[list[str]] = []
+    picked = [r for r in scan_table.detail_rows if r.selected]
+    for i, row in enumerate(picked, start=1):
+        line: list[str] = []
+        for role in layout.roles:
+            if role == "seq":
+                line.append(str(i))
+                continue
+            key = _ROLE_FROM_SCAN.get(role, "")
+            line.append(row.get(key) if key else "")
+        rows.append(line)
+    missing = [c for c, r in zip(layout.columns, layout.roles)
+               if r not in _ROLE_FROM_SCAN and r != "seq"]
+    if missing:
+        said.append("料单上没有" + "、".join(f"「{m}」" for m in missing) + "，这几列留空没有填")
+    configs = {r.get("product_config") for r in picked if r.get("product_config")}
+    if configs:
+        said.append("玻璃配置（" + "、".join(sorted(configs)[:3])
+                    + ("…" if len(configs) > 3 else "")
+                    + "）在这种单据上是「产品名称」分组行、不是一列，这张表里没有它")
+    return list(layout.columns), rows, said
 
 
 def prompt_block(layout: ExcelLayout) -> str:

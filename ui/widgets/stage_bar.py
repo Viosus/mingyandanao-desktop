@@ -112,6 +112,9 @@ class StageBar(QFrame):
     stage_clicked = Signal(str)
     #: 用户从「更多」里选了某个辅助模块（含 "exit"）
     page_requested = Signal(str)
+
+    #: 「把这一页开到单独的窗口」（2026-09-16 双开窗口）
+    window_requested = Signal()
     #: 用户点了「收起对话 / 展开对话」（用户反馈第 3 条）
     chat_toggled = Signal()
     #: 用户点了「索引 / 收起索引」（用户反馈第 6 条的中间栏）
@@ -255,6 +258,14 @@ class StageBar(QFrame):
 
     def _show_more(self) -> None:
         menu = QMenu(self)
+        # 2026-09-16 用户：「现在没法左边开接单界面，右边开格式界面，于是没法直接拖文件进去，
+        # 这个 erpf 理应支持除了 ai 会话之外的双开窗口。」入口放在这儿——它本来就是
+        # 「这一页还能干什么」的落脚点，不用再往阶段条上加一颗按钮。
+        act_win = menu.addAction("把这一页开到单独的窗口")
+        act_win.setToolTip("开到单独的窗口，就能和主窗口并排摆着用，文件可以从一扇窗拖到另一扇。"
+                           "关掉那扇窗，这一页就回到主窗口。")
+        act_win.triggered.connect(self.window_requested.emit)
+        menu.addSeparator()
         for key, label in MORE_ITEMS:
             if key == "exit":
                 menu.addSeparator()

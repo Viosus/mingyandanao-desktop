@@ -325,35 +325,46 @@ def test_the_convert_tree_offers_pdf_to_dxf_and_greys_it_out_with_a_reason(tmp_p
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
 
-    from activity.format_activity import _CONVERT_GROUPS, _PDF_KEYS, FormatActivity
+    from activity.format_activity import _DXF_HANDLERS, _TARGETS, FormatActivity
 
-    keys = {k for _g, entries in _CONVERT_GROUPS for k, _label, _tip in entries}
-    assert set(_PDF_KEYS) <= keys, "两条 PDF 转 DXF 要挂在树上"
+    # 2026-09-16 下拉简化成五条（用户「直接简化成这几个选项」）：两条 PDF 转 DXF 不再是
+    # 树上的两项，而是「转 DXF」下面那个框里的两种做法——能选哪几种由文件本身决定。
+    assert "dxf" in {k for k, _label in _TARGETS}
+    assert {"pdf_raw", "pdf_scaled"} <= set(_DXF_HANDLERS)
 
     QApplication.instance() or QApplication([])
     page = FormatActivity()
     page._exec_dialogs = False                                     # noqa: SLF001
 
     # 没选文件：说清要选什么，而不是静默
-    why = page._convert_blocked("pdf_vector_dxf")                  # noqa: SLF001
-    assert why and "矢量 PDF" in why
+    why = page._convert_blocked("dxf")                             # noqa: SLF001
+    assert why and "还没有文件" in why
 
-    # 选了一份扫描件：理由要指出它是扫描件
+    # 选了一份扫描件：转 DXF 这条仍然可用（扫描件能铺描图底），但**不提供**矢量那两种做法
     scan = _scan_pdf(tmp_path / "scan.pdf")
-    page._source_path = str(scan)                                  # noqa: SLF001
-    why = page._convert_blocked("pdf_vector_dxf")                  # noqa: SLF001
-    assert why and "扫描件" in why
+    page.open_path(str(scan))                                      # noqa: SLF001
+    page.wait_workers()          # 扫描件会起一条识别线程（mock 模式，很快）
+    ways = {k for k, _t, _tip, _ok in page._options_for("dxf")}    # noqa: SLF001
+    assert "underlay" in ways and "pdf_raw" not in ways, ways
 
-    # 选了一份真图纸：闸门放行
+    # 选了一份真图纸：矢量那两种做法出现，闸门放行
     drawing = _drawing_pdf(tmp_path / "d.pdf")
-    page._source_path = str(drawing)                               # noqa: SLF001
-    assert page._convert_blocked("pdf_vector_dxf") == ""           # noqa: SLF001
+    page.open_path(str(drawing))                                   # noqa: SLF001
+    page.wait_workers()
+    ways = {k for k, _t, _tip, _ok in page._options_for("dxf")}    # noqa: SLF001
+    assert {"pdf_raw", "pdf_scaled"} <= ways, ways
+    assert page._convert_blocked("dxf") == ""                      # noqa: SLF001
 
-    # 不是 PDF：也要说人话
+    # 不是 PDF 的图片：转 DXF 这条仍然可用（能铺描图底 / 自动描线），
+    # 但矢量那两种做法**不出现**——它们只对 CAD 导出的矢量 PDF 成立
+    from PIL import Image
+
     png = tmp_path / "x.png"
-    png.write_bytes(b"\x89PNG\r\n\x1a\n")
-    page._source_path = str(png)                                   # noqa: SLF001
-    assert "不是 PDF" in page._convert_blocked("pdf_vector_dxf")    # noqa: SLF001
+    Image.new("RGB", (8, 8), "white").save(png, format="PNG")
+    page.open_path(str(png))                                       # noqa: SLF001
+    page.wait_workers()
+    ways = {k for k, _t, _tip, _ok in page._options_for("dxf")}    # noqa: SLF001
+    assert "underlay" in ways and "pdf_raw" not in ways, ways
 
 
 def test_scaled_entry_refuses_without_a_note_and_never_scales_silently(tmp_path, monkeypatch):

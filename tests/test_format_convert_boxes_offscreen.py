@@ -99,11 +99,11 @@ def test_photo_and_grid_stay_side_by_side_in_the_review_window(page) -> None:
 # ---------------------------------------------------------------- 格式栏位
 
 def test_every_real_conversion_is_offered_and_nothing_else(page) -> None:
-    from activity.format_activity import _CONVERT_GROUPS
+    from activity.format_activity import _TARGETS
 
     keys = [page._fmt_combo.itemData(i)                     # noqa: SLF001
             for i in range(page._fmt_combo.count())]        # noqa: SLF001
-    wanted = [k for _g, entries in _CONVERT_GROUPS for k, _l, _t in entries]
+    wanted = [k for k, _label in _TARGETS]
     assert keys == wanted
 
 
@@ -178,8 +178,7 @@ def test_recognized_rows_must_be_reviewed_before_converting(page, tmp_path, monk
     page._table_data = _fake_table(selected=False)           # noqa: SLF001
     ran = []
     monkeypatch.setattr(page, "_export_xlsx", lambda: ran.append("转了"))
-    page._fmt_combo.setCurrentIndex(                         # noqa: SLF001
-        [page._fmt_combo.itemData(i) for i in range(page._fmt_combo.count())].index("scan_xlsx"))
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("xlsx"))   # noqa: SLF001
     page._on_confirm()                                       # noqa: SLF001
     assert ran == [], "没勾行就不该真转"
     assert "没勾上" in page._hint.text()                      # noqa: SLF001
@@ -191,8 +190,7 @@ def test_reviewed_and_ticked_rows_do_convert(page, tmp_path, monkeypatch) -> Non
     page._table_data = _fake_table(selected=True)            # noqa: SLF001
     ran = []
     monkeypatch.setattr(page, "_export_xlsx", lambda: ran.append("转了"))
-    page._fmt_combo.setCurrentIndex(                         # noqa: SLF001
-        [page._fmt_combo.itemData(i) for i in range(page._fmt_combo.count())].index("scan_xlsx"))
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("xlsx"))   # noqa: SLF001
     page._on_confirm()                                       # noqa: SLF001
     assert ran == ["转了"]
     assert page._reviewed_for == str(f)                      # noqa: SLF001

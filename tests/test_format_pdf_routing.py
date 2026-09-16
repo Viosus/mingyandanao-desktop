@@ -78,10 +78,10 @@ def test_text_pdf_never_goes_to_vision_recognition(monkeypatch, tmp_path) -> Non
     assert not seen.get("calls"), "文字版 PDF 不许打视觉模型：它的字读得出来"
     assert "识别" not in said.replace("不用识别", "")
     assert "文字版 PDF" in said and "整理成 Excel" in said
-    assert page._convert_blocked("any_xlsx") == ""        # noqa: SLF001 - 立刻就能转
-    assert page._convert_blocked("extract_text") == ""    # noqa: SLF001
-    # 料单那几条要如实拦住，并说清该去哪一条
-    assert "整理成 Excel" in page._convert_blocked("scan_xlsx")   # noqa: SLF001
+    assert page._convert_blocked("xlsx") == ""            # noqa: SLF001 - 立刻就能转
+    assert page._convert_blocked("text") == ""            # noqa: SLF001
+    # 转 DXF 要如实拦住，并说清能转的是哪几种
+    assert "转不了 DXF" in page._convert_blocked("dxf")   # noqa: SLF001
 
 
 def test_scanned_pdf_still_goes_to_recognition(monkeypatch, tmp_path) -> None:

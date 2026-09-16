@@ -71,7 +71,11 @@ _EYE_DEFAULT_OFFSET = (16, 96)
 #: 默认吸附角。对话栏常驻左侧，左下角正好是输入框——眼睛压在
 #: 「Enter 发送，Shift+Enter 换行」那行字上（2026-08-29 截图实见），所以默认放右下。
 _EYE_DEFAULT_CORNER = "br"
-_WORK_MIN_W = 560
+# 2026-09-16 从 560 提到 600：格式页收窄之后最小宽度是 586，给 560 仍会让三栏互相压住
+# （用户报「开启 ai 对话框的时候，格式界面的 ui 有重叠」）。**不要再往上提**——
+# 1440 宽、索引栏开着的时候刨掉索引正好剩 1200，600/600 才守得住 v0.4 那条
+# 「五五分」规则（tests/test_v041_layout.py 锁着）。空间不够时先挤对话栏（下限 320）。
+_WORK_MIN_W = 600
 #: 索引栏（第三栏）的宽度。**宽度真值只有这一份**——IndexPanel 自己不设宽。
 _INDEX_DEFAULT_W = 240
 _INDEX_MAX_W = 420
@@ -112,6 +116,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(APP_TITLE)
         # 1280×800 放不下「对话 400 + 工作区」，v0.2 起默认放大到 1440×900
         self.resize(T.px(1440), T.px(900))
+        # 窗口本身也要有下限：对话栏 320 + 工作区 640，再窄就没法两边都摆得下
+        self.setMinimumWidth(T.px(_CHAT_MIN_W + _WORK_MIN_W + 24))
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -122,6 +128,7 @@ class MainWindow(QMainWindow):
         self._stage_bar = StageBar()
         self._stage_bar.stage_clicked.connect(self._on_stage_bar_click)
         self._stage_bar.page_requested.connect(self._on_nav)
+        self._stage_bar.window_requested.connect(self._open_current_in_window)
         self._stage_bar.chat_toggled.connect(self._on_chat_toggled)
         self._stage_bar.index_toggled.connect(self._on_index_toggled)
         self._stage_bar.back_requested.connect(self._on_back)
@@ -173,6 +180,8 @@ class MainWindow(QMainWindow):
         root.addWidget(self._split, stretch=1)
 
         # 页面表。"chat" 指向常驻面板（不在栈里），其余进栈。
+        #: 被拎到单独窗口里的页面（2026-09-16 双开窗口）：key → PageWindow
+        self._windows: dict = {}
         self._pages: dict[str, QWidget] = {
             "chat": self._chat,
             "orders": OrdersActivity(),
@@ -289,6 +298,20 @@ class MainWindow(QMainWindow):
         if page is None:
             return f"没有叫「{key}」的页面"
 
+        # 这一页正被拎在单独窗口里（2026-09-16 的双开窗口）：把那扇窗抬到前面，
+        # **别去动页面栈**——页面控件此刻不在栈里，setCurrentWidget 会切到一块空白
+        win = self._windows.get(key)
+        if win is not None:
+            win.showNormal()
+            win.raise_()
+            win.activateWindow()
+            title = getattr(page, "page_title", key) or key
+            if params and hasattr(page, "on_enter"):
+                said = page.on_enter(params)
+                if isinstance(said, str) and said:
+                    return said
+            return f"「{title}」正开在单独的窗口里，已经把那扇窗提到前面"
+
         # 启动态是对话独占（工作区宽 0）；去任何工作页的瞬间先把工作区展开，
         # 否则页面切了用户却什么都看不见（v0.4 第 3 条）
         if key != "chat":
@@ -323,6 +346,67 @@ class MainWindow(QMainWindow):
             said = page.on_enter(params)
             return said if isinstance(said, str) and said else fallback
         return fallback
+
+    # ---------------------------------------------------------------- 双开窗口
+    #
+    # 2026-09-16 用户：「现在没法左边开接单界面，右边开格式界面，于是没法直接拖文件进去，
+    # 这个 erpf 理应支持除了 ai 会话之外的双开窗口」。
+
+    def _open_current_in_window(self) -> None:
+        """阶段条「更多」里那一条：把**现在这一页**开到单独的窗口。"""
+        key = self._page_key_of(self._stack.currentWidget())
+        said = self.open_in_window(key) if key else "现在没有可以单独开窗的页面。"
+        self._footer.set_status(said)
+
+    def open_in_window(self, key: str) -> str:
+        """把某一页拎到单独的窗口里。返回一句中文结果。
+
+        **是把同一个页面控件搬过去，不是新建一份**——新建就会有两份状态（当前单、
+        左框里放着的文件、识别出来的表），对不上是迟早的事。所以从栈里摘出来换个爹，
+        关窗时原样放回去。
+        """
+        page = self._pages.get(key)
+        if page is None:
+            return f"没有叫「{key}」的页面"
+        if key == "chat":
+            return "对话栏本来就常驻在左边，不用另开窗口。"
+        win = self._windows.get(key)
+        if win is not None:
+            win.showNormal()
+            win.raise_()
+            win.activateWindow()
+            return f"「{getattr(page, 'page_title', key) or key}」已经开在单独的窗口里了。"
+
+        from ui.widgets.page_window import PageWindow
+
+        title = getattr(page, "page_title", key) or key
+        if self._stack.indexOf(page) >= 0:
+            self._stack.removeWidget(page)
+        win = PageWindow(key, page, f"明之言ERPF系统 · {title}", self._return_page)
+        self._windows[key] = win
+        win.resize(max(self.width() - T.px(120), T.px(900)), max(self.height() - T.px(80), T.px(600)))
+        win.show()
+        win.raise_()
+        # 主窗口这会儿正停在那一页上的话，栈里已经空了一格——切去别处，别让人对着空白发愣
+        if self._stack.count() and self._stack.currentWidget() is None:
+            self._go("orders")
+        self._stage_bar.set_active_page(self._page_key_of(self._stack.currentWidget()))
+        return (f"「{title}」已经开到单独的窗口里，可以和主窗口并排摆着用；"
+                "关掉那扇窗它就回到主窗口。")
+
+    def _return_page(self, key: str) -> None:
+        """单独窗口关掉：把页面放回栈里。漏了这一步，那一页在主窗口里就从此空着。"""
+        win = self._windows.pop(key, None)
+        page = self._pages.get(key)
+        if win is None or page is None:
+            return
+        win.take_page()
+        if self._stack.indexOf(page) < 0:
+            self._stack.addWidget(page)
+
+    def windowed_pages(self) -> list[str]:
+        """现在有哪几页开在单独窗口里（自检与用例要看）。"""
+        return sorted(self._windows)
 
     def order_context(self) -> dict:
         """接单页当前锁定的单：{order_id, order_no, doc_no, customer, project}。

@@ -256,11 +256,11 @@ def test_format_page_runs_both_exports_in_worker(monkeypatch, tmp_path) -> None:
     src = tmp_path / "资料.txt"
     src.write_text("宽 1000", encoding="utf-8")
     page.open_path(str(src))
-    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("extract_text"))   # noqa: SLF001
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("text"))          # noqa: SLF001
     page._on_confirm()                                                            # noqa: SLF001
     page.wait_workers()
     assert page._product_rows and page._product_rows[-1]["src_path"].endswith(".txt")   # noqa: SLF001
-    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("any_xlsx"))        # noqa: SLF001
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("xlsx"))          # noqa: SLF001
     page._on_confirm()                                                            # noqa: SLF001
     page.wait_workers()
     assert page._product_rows[-1]["src_path"].endswith(".xlsx")                  # noqa: SLF001

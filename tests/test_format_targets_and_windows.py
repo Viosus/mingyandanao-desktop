@@ -1,0 +1,214 @@
+"""格式页下拉简化 + 第二个框 + 双开窗口（2026-09-16 用户五条里的 1/2/3/4/5）。
+
+用户原话：
+  1.「在开启 ai 对话框的时候，格式界面的 ui 有重叠。」
+  2.「在没有选到转 excel 的选项时，导出 excel 格式的选择栏不应该出现。」
+  3.「现在没法左边开接单界面，右边开格式界面，于是没法直接拖文件进去，
+     这个 erpf 理应支持除了 ai 会话之外的双开窗口。」
+  4.「现在转格式的选择栏长得太复杂，直接简化成『转excel』『转pdf』『提取文字』『转word』
+     『转dxf』这几个选项。多余的工作可以在文件转出来以后再说。」
+  5.「excel 转 pdf 的时候也需要可以选择导出的格式。」
+
+第 1 条与第 4 条是同一个根因：那条 39 个字的下拉项一个人就要 498px 最小宽度，
+把整页顶到 1032px，而外壳给工作区的下限只有 560px，于是一开对话栏三栏就互相压住。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+_app = QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def page():
+    from activity.format_activity import FormatActivity
+
+    p = FormatActivity()
+    p._exec_dialogs = False        # noqa: SLF001
+    p.refresh()
+    p.show()
+    _app.processEvents()
+    return p
+
+
+def _png(path: Path) -> Path:
+    from PIL import Image
+
+    Image.new("RGB", (16, 8), "white").save(path, format="PNG")
+    return path
+
+
+# ---------------------------------------------------------------- ④ 只剩五条
+
+def test_the_dropdown_has_exactly_the_five_the_user_asked_for(page) -> None:
+    texts = [page._fmt_combo.itemText(i) for i in range(page._fmt_combo.count())]  # noqa: SLF001
+    assert texts == ["转 Excel", "转 PDF", "转 Word", "转 DXF", "提取文字"]
+
+
+def test_short_names_keep_the_page_narrow_enough_for_the_chat_panel(page) -> None:
+    """第 1 条与第 4 条的连接点：下拉短了，页面才缩得进外壳给工作区的那点宽度。"""
+    from activity.main_window import _WORK_MIN_W
+
+    assert page._fmt_combo.minimumSizeHint().width() < 200          # noqa: SLF001 - 原先 498
+    convert_tab = page._tabs.widget(0)                              # noqa: SLF001
+    assert convert_tab.minimumSizeHint().width() <= _WORK_MIN_W, (
+        "料单转换这一页必须塞得进工作区的下限，否则一开对话栏三栏就会互相压住")
+
+
+def test_chat_panel_open_does_not_overlap_the_columns() -> None:
+    """真外壳、真开对话栏，逐个窗口宽度看三栏有没有压在一起（用户第 1 条）。"""
+    from activity.main_window import MainWindow
+
+    win = MainWindow()
+    win.resize(1440, 900)
+    win.show()
+    win._go("format")                                               # noqa: SLF001
+    win.show_chat(focus=False)
+    page = win._pages["format"]                                     # noqa: SLF001
+    for width in (1600, 1440, 1280, 1000):
+        win.resize(width, 800)
+        _app.processEvents()
+        boxes = [page._src_box, page._fmt_combo.parentWidget(),     # noqa: SLF001
+                 page._products.parentWidget()]                     # noqa: SLF001
+        spans = []
+        for b in boxes:
+            left = b.mapTo(page, b.rect().topLeft()).x()
+            spans.append((left, left + b.width()))
+        for i in range(len(spans) - 1):
+            assert spans[i][1] <= spans[i + 1][0], (
+                f"窗口 {width} 宽时第 {i + 1} 栏压住了第 {i + 2} 栏")
+    win.close()
+
+
+# ---------------------------------------------------------------- ② / ⑤ 第二个框
+
+def test_option_box_hides_when_there_is_nothing_to_choose(page, tmp_path) -> None:
+    """用户第 2 条：没什么可选的时候，这个框连标题一起不该出现。"""
+    txt = tmp_path / "说明.txt"
+    txt.write_text("一行字", encoding="utf-8")
+    page.open_path(str(txt))
+    page.wait_workers()
+    _app.processEvents()
+
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("text"))   # noqa: SLF001
+    _app.processEvents()
+    assert not page._layout_combo.isVisible()                       # noqa: SLF001 - 提取文字没得选
+    assert not page._option_label.isVisible()                       # noqa: SLF001
+    assert page._current_option() == ""                             # noqa: SLF001
+
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("xlsx"))   # noqa: SLF001
+    _app.processEvents()
+    assert page._layout_combo.isVisible()                           # noqa: SLF001
+    assert page._option_label.text() == "导出 Excel 的格式"          # noqa: SLF001
+
+
+def test_layout_applies_to_pdf_and_word_too(page, tmp_path) -> None:
+    """用户第 5 条：转 PDF 的时候也要能选导出的格式，不只 Excel。"""
+    txt = tmp_path / "说明.txt"
+    txt.write_text("一行字", encoding="utf-8")
+    page.open_path(str(txt))
+    page.wait_workers()
+    for target, title in (("pdf", "导出 PDF 的格式"), ("docx", "导出 Word 的格式")):
+        page._fmt_combo.setCurrentIndex(page._fmt_combo.findData(target))   # noqa: SLF001
+        _app.processEvents()
+        assert page._layout_combo.isVisible(), target               # noqa: SLF001
+        assert page._option_label.text() == title                   # noqa: SLF001
+        keys = [page._layout_combo.itemData(i)                      # noqa: SLF001
+                for i in range(page._layout_combo.count())]         # noqa: SLF001
+        assert "contract" in keys and "order" in keys
+
+
+def test_dxf_options_follow_what_the_file_is(page, tmp_path) -> None:
+    """转 DXF 能选哪几种做法，由这份文件本身决定——不是固定一张表。"""
+    png = _png(tmp_path / "手绘.png")
+    page.open_path(str(png))
+    page.wait_workers()
+    ways = {k for k, _t, _tip, _ok in page._options_for("dxf")}     # noqa: SLF001
+    assert "underlay" in ways and "sketch" in ways
+    assert "pdf_raw" not in ways and "pdf_scaled" not in ways
+
+    txt = tmp_path / "说明.txt"
+    txt.write_text("一行字", encoding="utf-8")
+    page.open_path(str(txt))
+    page.wait_workers()
+    assert page._options_for("dxf") == []                           # noqa: SLF001
+    assert "转不了 DXF" in page._convert_blocked("dxf")             # noqa: SLF001
+
+
+def test_save_as_order_material_moved_out_of_the_dropdown(page, tmp_path) -> None:
+    """「存为本单料单」不是一种格式，是一个动作——从下拉里搬出来，只在有料单表时露出来。"""
+    keys = [page._fmt_combo.itemData(i) for i in range(page._fmt_combo.count())]  # noqa: SLF001
+    assert "save_order" not in keys
+    assert not page._save_order_btn.isVisible()                     # noqa: SLF001
+    from bll.parsers.scan_table import ScanRow, ScanTable
+
+    page._table_data = ScanTable(rows=[ScanRow(index=0, selected=True)])   # noqa: SLF001
+    page._sync_convert_choices()                                    # noqa: SLF001
+    _app.processEvents()
+    assert page._save_order_btn.isVisible()                         # noqa: SLF001
+
+
+# ---------------------------------------------------------------- ③ 双开窗口
+
+def test_a_page_can_be_opened_in_its_own_window_and_comes_back() -> None:
+    from activity.main_window import MainWindow
+
+    win = MainWindow()
+    win.show()
+    win._go("orders")                                               # noqa: SLF001
+    page = win._pages["format"]                                     # noqa: SLF001
+
+    said = win.open_in_window("format")
+    assert "单独的窗口" in said
+    assert win.windowed_pages() == ["format"]
+    assert win._stack.indexOf(page) < 0, "拎出去之后不该还留在页面栈里"   # noqa: SLF001
+    assert page.window() is not win, "它应该在一扇真正的顶层窗口里"
+
+    # 这时候再跳到这一页：抬那扇窗，别去切栈（栈里根本没有它）
+    said = win._go("format")                                        # noqa: SLF001
+    assert "单独的窗口" in said
+
+    # 关掉那扇窗 → 页面回到主窗口，而且是**同一个对象**（不是新建一份）
+    holder = win._windows["format"]                                 # noqa: SLF001
+    holder.close()
+    assert win.windowed_pages() == []
+    assert win._stack.indexOf(page) >= 0                            # noqa: SLF001
+    assert win._pages["format"] is page                             # noqa: SLF001
+    win.close()
+
+
+def test_opening_two_pages_side_by_side(tmp_path) -> None:
+    """用户要的就是这个：左边接单、右边格式，两扇窗同时开着。"""
+    from activity.main_window import MainWindow
+
+    win = MainWindow()
+    win.show()
+    win.open_in_window("orders")
+    win.open_in_window("format")
+    assert win.windowed_pages() == ["format", "orders"]
+    # 两扇窗是各自独立的顶层窗口，能并排摆
+    a = win._windows["orders"]                                      # noqa: SLF001
+    b = win._windows["format"]                                      # noqa: SLF001
+    assert a is not b and a.isWindow() and b.isWindow()
+    # 拎出去的那一页仍然照常收文件（拖进去是它最主要的入口）
+    txt = tmp_path / "说明.txt"
+    txt.write_text("一行字", encoding="utf-8")
+    said = win._pages["format"].open_path(str(txt))                 # noqa: SLF001
+    assert "已收进左边的框" in said
+    for w in list(win._windows.values()):                           # noqa: SLF001
+        w.close()
+    assert win.windowed_pages() == []
+    win.close()

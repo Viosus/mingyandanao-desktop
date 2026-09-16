@@ -108,9 +108,10 @@ def test_format_page_takes_xlsx_and_exports_without_review(monkeypatch, tmp_path
     assert page._table_data is not None and len(page._table_data.detail_rows) == 3  # noqa: SLF001
     assert page._reviewed_for == str(path)                                          # noqa: SLF001
     assert page._grid.rowCount() == 3                                               # noqa: SLF001
-    for key in ("scan_pdf", "scan_xlsx", "scan_docx", "scan_dxf"):
+    for key in ("pdf", "xlsx", "docx", "dxf"):
         assert page._convert_blocked(key) == "", key                                # noqa: SLF001
-    page._export_xlsx()                                                             # noqa: SLF001
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("xlsx"))               # noqa: SLF001
+    page._on_confirm()                                                              # noqa: SLF001
     products = page._product_rows                                                   # noqa: SLF001
     assert products and products[-1]["src_path"].endswith(".xlsx")
     assert Path(products[-1]["src_path"]).is_file()
@@ -122,11 +123,11 @@ def test_format_page_unknown_suffix_is_kept_but_explained(monkeypatch, tmp_path)
     weird.write_bytes(bytes(range(256)) * 4)      # 真认不出的：二进制垃圾（内容是文字的会被读出来）
     said = page.open_path(str(weird))
     assert "还不会读" in said or "认不出" in said
-    assert page._convert_blocked("extract_text")                                    # noqa: SLF001
+    assert page._convert_blocked("text")                                            # noqa: SLF001
     txt = tmp_path / "说明.txt"
     txt.write_text("一行字", encoding="utf-8")
     said = page.open_path(str(txt))
     assert "提取文字" in said and "整理成 Excel" in said
-    assert page._convert_blocked("extract_text") == ""                              # noqa: SLF001
-    assert page._convert_blocked("any_xlsx") == ""                                  # noqa: SLF001
-    assert "料单" in page._convert_blocked("scan_pdf")                              # noqa: SLF001
+    assert page._convert_blocked("text") == ""                                      # noqa: SLF001
+    assert page._convert_blocked("xlsx") == ""                                      # noqa: SLF001
+    assert page._convert_blocked("pdf") == ""                                       # noqa: SLF001
