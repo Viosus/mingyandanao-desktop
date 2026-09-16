@@ -51,7 +51,7 @@ _DEFAULT_PREVIEW: dict[str, tuple[str, ...]] = {
 #: 这些是**我们自己导出来的**产物，不是客户给的资料——客户台账不列它们。
 #: 新增一种导出时记得加进来（2026-09-15 补 drawing_sheets 时踩到：不加的话
 #: 自己导的图纸文字清单会出现在「客户资料」里，看着像客户传来的件）。
-_NOT_CUSTOMER_DOC_KINDS = ("export", "ledger", "drawing_sheets")
+_NOT_CUSTOMER_DOC_KINDS = ("export", "ledger", "drawing_sheets", "converted")
 
 DOC_KIND_ZH = {
     "contract": "合同", "material_list": "料单", "task_sheet": "任务单",
@@ -63,6 +63,8 @@ DOC_KIND_ZH = {
     # 图纸文字清单（2026-09-15）：单列一种码而不是混进 export——交付阶段的完成判定
     # 数的就是 export，导一份清单就会把交付判成 done。
     "drawing_sheets": "图纸文字清单",
+    # 格式页「提取文字 / 整理成 Excel」的产物（2026-09-16）：同上，单列一种码不混进 export
+    "converted": "转格式产物",
     "customer_list": "客户资料表",
     # 下面两个不是 ERPF 写的：插件 erp-assistant 直接往共库 erpf_files 里写的 doc_kind
     # （2026-09-11 实查共库，12 行；全仓搜 customer_source 零命中）。没有这两行的话

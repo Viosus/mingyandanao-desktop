@@ -1,0 +1,37 @@
+# 格式页「任意文件 → 文字 / Excel」那条 qwen 主线的上限（铁律 4：限值不进代码）。
+# 真配置 formats.yaml 放 <data_root>/config/，没有就用这份模板。
+#
+# 2026-09-16 用户拍板的骨架：**qwen 是主线**，模块只做两件事——
+#   省 token：文字版 PDF / Word / txt / Excel / DWG 先用代码把文字抽出来，只把文字发给模型，
+#            不把整份文件当图片扔过去；
+#   防幻觉：模型整理出的表里每一个数字都回源文查一遍，查不到的标出来（`check_numbers`），
+#            Excel / CSV 本来就是表，直接摆、不叫模型（不可能编）。
+
+model:
+  # 文字整理（PDF / Word / txt → 表）用哪个文本模型。2026-09-16 用户拍板「走 flash」：
+  # 同一份 docx，qwen3.8-max 146.7 秒 20 行、qwen3.8-flash 75.6 秒 16 行（把几项并在一起了），
+  # 数字回查两者全过；速度是眼下最大的痛点，先全走 flash，觉得粗的文件再单独用 max 重跑。
+  # 留空 = 用 llm.yaml text 段的模型（max）。base_url / api_key 恒取 llm.yaml，只换模型名。
+  text: "qwen3.8-flash"
+
+text:
+  # 发给模型的文字上限（字）。超过就截断并在产物里写明「只整理了前 N 字」——截断比静默丢尾巴好
+  max_chars: 60000
+
+pdf:
+  # 文字版 PDF 最多抽多少页文字
+  max_text_pages: 60
+  # 扫描件 PDF 最多渲染多少页发给视觉模型（每页一张图，页多 token 多、也慢）
+  max_scan_pages: 5
+  # 扫描件渲染分辨率（dpi）。A4 在 200dpi 是 1654×2339，再经 image.max_edge 缩放
+  render_dpi: 200
+
+image:
+  # 喂视觉模型前的最长边（像素）。2026-09-16 实测缩到 2000 首字仍 34 秒，图不是慢在这里
+  max_edge: 2560
+  jpeg_quality: 90
+
+table:
+  # 模型整理出的表最多留多少行 / 列（再多就不是「一张表」了，产物里如实写截断）
+  max_rows: 2000
+  max_cols: 60

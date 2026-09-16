@@ -1,0 +1,132 @@
+"""格式页吃 Excel（2026-09-16 用户「xls 需要能提取内容啊，需要能从 xls 转格式啊」）。
+
+锁四件事：
+① `sheet_scan.read_sheet_table`：厂里自己开的订单版式 xlsx → ScanTable，值逐格原文、
+   没问题的行已勾选、合计行进来了、**不 import 模型**；
+② 自检 `verbatim=True`：编号为空不算问题、库内比对不跑（新单的新配置不会被标成可疑）；
+   编号重复照样抓（冠鲁那单 BL-503 写两遍那类）；
+③ 格式页拖进 xlsx：读出行数、无问题时不弹核对窗（`_reviewed_for` 已记）、
+   料单四条出口可用、「料单转 Excel」真能导出；
+④ 拖进不认识的后缀仍然收进框，但话要说清。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+openpyxl = pytest.importorskip("openpyxl")
+
+from tests.test_piece_table import _order_sheet  # noqa: E402
+
+
+def test_sheet_scan_reads_factory_order_sheet(tmp_path) -> None:
+    from bll.parsers.sheet_scan import read_sheet_table
+
+    path = _order_sheet(tmp_path / "订单.xlsx")
+    table = read_sheet_table(path)
+    assert len(table.detail_rows) == 3
+    first = table.detail_rows[0]
+    assert first.get("width_mm") == "1415" and first.get("height_mm") == "3130"   # 1415.0 → 1415
+    assert first.get("qty") == "2" and first.get("total_area_m2") == "8.8579"
+    assert first.get("product_config") == "19mm超白钢化"
+    assert first.get("glass_no") == ""                        # 订单版首列本来就空，不是问题
+    assert all(r.selected for r in table.detail_rows), [r.issues for r in table.detail_rows]
+    assert table.total_row is not None and table.total_row.get("qty") == "5"
+    assert "不经模型" in table.note and "3 行" in table.note
+
+
+def test_sheet_scan_module_never_touches_the_model() -> None:
+    import re
+
+    src = (ROOT / "bll" / "parsers" / "sheet_scan.py").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(from|import)\s+bll\.ai\b", src, re.M)
+    assert "llm_client" not in src
+
+
+def test_sheet_scan_says_why_when_unreadable(tmp_path) -> None:
+    from bll.parsers.sheet_scan import read_sheet_table
+
+    missing = read_sheet_table(tmp_path / "没有.xlsx")
+    assert not missing.rows and "找不到" in missing.note
+    wb = openpyxl.Workbook()
+    wb.active.append(["随便", "两列"])
+    wb.active.append(["a", "b"])
+    plain = tmp_path / "普通表.xlsx"
+    wb.save(plain)
+    t = read_sheet_table(plain)
+    assert not t.rows and "没读出逐片明细" in t.note
+
+
+def test_verbatim_selfcheck_skips_db_and_empty_glass_no(tmp_path) -> None:
+    from bll.parsers.scan_selfcheck import selfcheck
+    from bll.parsers.scan_table import ScanCell, ScanRow, ScanTable
+    from bll.store import db as db_mod
+
+    def _row(i: int, no: str, cfg: str = "6+12A+6") -> ScanRow:
+        r = ScanRow(index=i)
+        for k, v in (("glass_no", no), ("product_config", cfg), ("width_mm", "1000"),
+                     ("height_mm", "500"), ("qty", "2"), ("total_area_m2", "1")):
+            if v:
+                r.cells[k] = ScanCell(key=k, raw=v)
+        return r
+
+    conn = db_mod.connect(str(tmp_path / "t.db"))
+    try:
+        conn.execute("INSERT INTO material_lines (material_list_id, glass_no, product_config)"
+                     " VALUES (1, 'X', '8mm钢化')")
+        conn.commit()
+        table = ScanTable(rows=[_row(0, ""), _row(1, "A"), _row(2, "A")])
+        selfcheck(table, conn=conn, verbatim=True)
+    finally:
+        conn.close()
+    assert table.rows[0].issues == []                                 # 编号空、配置库里没见过：都不算
+    assert table.rows[1].issues == []
+    assert any("重复" in s for s in table.rows[2].issues)             # 重复照样抓
+
+
+def _page(monkeypatch, tmp_path):
+    from tests.test_format_rework_offscreen import _page as build
+
+    return build(monkeypatch, tmp_path)
+
+
+def test_format_page_takes_xlsx_and_exports_without_review(monkeypatch, tmp_path) -> None:
+    page, _db = _page(monkeypatch, tmp_path)
+    path = _order_sheet(tmp_path / "订单.xlsx")
+    said = page.open_path(str(path))
+    assert "3 行" in said and "不经模型" in said
+    assert page._table_data is not None and len(page._table_data.detail_rows) == 3  # noqa: SLF001
+    assert page._reviewed_for == str(path)                                          # noqa: SLF001
+    assert page._grid.rowCount() == 3                                               # noqa: SLF001
+    for key in ("scan_pdf", "scan_xlsx", "scan_docx", "scan_dxf"):
+        assert page._convert_blocked(key) == "", key                                # noqa: SLF001
+    page._export_xlsx()                                                             # noqa: SLF001
+    products = page._product_rows                                                   # noqa: SLF001
+    assert products and products[-1]["src_path"].endswith(".xlsx")
+    assert Path(products[-1]["src_path"]).is_file()
+
+
+def test_format_page_unknown_suffix_is_kept_but_explained(monkeypatch, tmp_path) -> None:
+    page, _db = _page(monkeypatch, tmp_path)
+    weird = tmp_path / "东西.zzz"
+    weird.write_bytes(b"x")
+    said = page.open_path(str(weird))
+    assert "还不会读" in said
+    assert page._convert_blocked("extract_text")                                    # noqa: SLF001
+    txt = tmp_path / "说明.txt"
+    txt.write_text("一行字", encoding="utf-8")
+    said = page.open_path(str(txt))
+    assert "提取文字" in said and "整理成 Excel" in said
+    assert page._convert_blocked("extract_text") == ""                              # noqa: SLF001
+    assert page._convert_blocked("any_xlsx") == ""                                  # noqa: SLF001
+    assert "料单" in page._convert_blocked("scan_pdf")                              # noqa: SLF001

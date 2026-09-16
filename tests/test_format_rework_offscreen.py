@@ -126,9 +126,11 @@ def _order_other(db_path: str) -> int:
 
 
 def test_open_path_routes_by_suffix(monkeypatch, tmp_path) -> None:
+    """2026-09-16 起 xlsx 走代码解析进识别表（此前这里锁的是「去接单页导入，不用识别」）；
+    文件不存在要如实说找不到，不编内容。"""
     page, _db = _page(monkeypatch, tmp_path)
     said = page.open_path(str(tmp_path / "料单.xlsx"))
-    assert "不用识别" in said and page._hint.text() == said  # noqa: SLF001
+    assert "找不到" in said and page._hint.text() == said  # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 读图纠错

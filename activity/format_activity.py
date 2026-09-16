@@ -92,6 +92,10 @@ _SCAN_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".pdf")
 _DRAWING_SUFFIXES = (".dxf", ".dwg")
 #: 能当「图片」用的后缀（描图底 / 自动描线要真图片，扫描件 PDF 不行）
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
+#: 「图片转 CAD」那两条收的：任何图片 + 扫描件 PDF（gif / tif / PDF 先落一张 PNG 再交给原出口）
+_CAD_IMAGE_SUFFIXES = _IMAGE_SUFFIXES + (".gif", ".tif", ".tiff", ".pdf")
+#: Excel 料单 / 合同表体：代码解析器直接读成识别表（不经模型），2026-09-16 用户「xls 需要能提取内容」
+_SHEET_SUFFIXES = (".xls", ".xlsx", ".xlsm")
 
 #: 中间那棵「转格式」树：组名 → (内部 key, 界面文字, 说明)。
 #: 界面上只出现中文，不放任何图形记号（铁律 5）。**这里只列真的做得出来的**——
@@ -111,6 +115,10 @@ _CONVERT_GROUPS = (
          "把 DWG / DXF 里的文字按「大图里的每一张小图」整理成 Excel：一张小图一行，"
          "带图号/图名/比例/技术要求原文。这一条不经过识别也不猜——小图是图里的图框块或"
          "图纸空间视口，归属是算出来的。尺寸不出（加工图上画的是占位图形），归不上的文字单列"),
+        ("any_xlsx", "文件内容整理成 Excel（qwen 整理 + 数字回查）",
+         "PDF / Word / txt / 图片 / 扫描件 / DWG 文字：先用代码把文字抽出来（省 token），再让 qwen 整理成"
+         "一张表；表里每个数字回原文查一遍，查不到的在「说明」页逐条标出。Excel / CSV 本来就是表，"
+         "直接摆、不叫模型。图片没有原文可回查，整张表都要人对着原图核"),
     )),
     ("转 Word", (
         ("scan_docx", "料单转 Word（勾选的行）",
@@ -119,10 +127,11 @@ _CONVERT_GROUPS = (
     ("转 DXF", (
         ("scan_dxf", "编号图 DXF（勾选的行）",
          "按核对过的编号与尺寸画一张标准编号图 DXF"),
-        ("underlay_dxf", "原图转描图底 DXF（不识别，直接铺底图）",
-         "把原图铺进 DXF 当参照底图，在 CAD 里照着描。手绘线条自动转 CAD 图做不到，描图是最快的路"),
-        ("sketch_dxf", "手画图自动描线 DXF（参考稿）",
-         "把手绘草图的线条自动抽成 DXF 直线段，同一份 DXF 里附原图底图层。"
+        ("underlay_dxf", "图片转描图底 DXF（任何图片 / 扫描件，直接铺底图）",
+         "把图铺进 DXF 当参照底图，在 CAD 里照着描。png / jpg / bmp / webp / gif / tif 与扫描件 PDF"
+         "（取第一页）都收。图片自动转成准确的 CAD 线条做不到（2026-08-28 实测），描图是最快的路"),
+        ("sketch_dxf", "图片自动描线 DXF（参考稿）",
+         "把图上的线条自动抽成 DXF 直线段，同一份 DXF 里附原图底图层。收的格式同上一条。"
          "这是参考稿：不定比例、圆弧不抽、会有错线，要在 CAD 里对着底图改"),
         ("pdf_vector_dxf", "PDF 矢量图纸转 DXF",
          "把 CAD 导出的矢量 PDF 图纸原样抽成 DXF。这一条不经过识别——PDF 里存的就是"
@@ -131,12 +140,20 @@ _CONVERT_GROUPS = (
          "同上，另外按图签里的比例注记（1:5 这样的）换算成毫米。比例会先回显给你确认，"
          "图上没写或写了两个不一样的，就不给数、退回不定比例那一条"),
     )),
+    # 放在最后：树的第一条仍是「料单转 PDF」，拖进一份料单时缺省选中的还是料单那条路
+    ("提取文字", (
+        ("extract_text", "提取文件里的全部文字（任何格式 → txt）",
+         "文字版 PDF / Word / txt / Excel / DWG 直接抽文字层（不花 token）；图片与扫描件由 qwen 视觉"
+         "逐字抄录，产物标为识别件、要人对着原图核。产物第一段写明是抽的还是模型抄的"),
+    )),
 )
 
 #: 从 ScanTable 出发的几条（要先识别 + 逐格核对 + 勾选）
 _SCAN_KEYS = ("scan_pdf", "scan_xlsx", "save_order", "scan_docx", "scan_dxf")
 #: 直接吃原图的几条（不识别）
 _IMAGE_KEYS = ("underlay_dxf", "sketch_dxf")
+#: 任何文件都收的两条（qwen 主线：读内容 → qwen 整理 → 数字回查，见 bll/formats/any_export.py）
+_ANY_KEYS = ("extract_text", "any_xlsx")
 #: 直接吃矢量 PDF 的几条（不识别；判这份 PDF 转不转得了交给 bll，见 _convert_blocked）
 _PDF_KEYS = ("pdf_vector_dxf", "pdf_vector_dxf_scaled")
 #: 直接吃 DWG/DXF 图纸的几条（不识别；切不切得出小图交给 bll，见 bll/dwg/sheets.py）
@@ -148,11 +165,11 @@ _CONVERT_TIPS = {k: tip for _g, entries in _CONVERT_GROUPS for k, _l, tip in ent
 #: 常显提示：要拿去做订单和合同，系统需要哪一种格式的文件（2026-09-14 用户第 4 条）。
 #: 口径照 CLAUDE.md：能自动读出逐片明细/价表的才算数；扫描件与图片恒不自动入库。
 _PURPOSE_TEXT = (
-    "要拿去做订单和合同：系统认的是「能读出逐片明细或价表」的文件。"
-    "Excel 料单与合同（.xls / .xlsx）、文字版 PDF 合同——这三种在接单页「导入资料」直接入库，"
-    "不用经过这一页。手写、拍照、扫描件只能在这一页识别，且识别结果一律不自动入库："
-    "要逐格人工核对、把没问题的行勾上，再用「转 Excel 并存为本单料单」，这一单才算有了料单。"
-    "DXF / DWG 图纸只用来对图号，给不出订单和合同要的明细。"
+    "这一页能做三类事：提取任何文件里的文字；把 PDF / Word / txt / 图片 / 扫描件的内容整理成 Excel"
+    "（qwen 整理，数字回原文核查）；把料单（图片、扫描件、Excel）转成 PDF / Word / DXF 编号图或存为本单料单。"
+    "要拿去做订单和合同：系统认的是「能读出逐片明细或价表」的文件——Excel 料单与合同、文字版 PDF 合同"
+    "在接单页「导入资料」直接入库；手写、拍照、扫描件识别出来的一律不自动入库，要逐格人工核对、"
+    "勾上没问题的行，再用「转 Excel 并存为本单料单」。图片转 CAD 只能出描图底与描线参考稿。"
 )
 
 #: 本图图层表的列
@@ -223,6 +240,45 @@ class _RecognizeWorker(QThread):
 
             print(f"[format] 识别异常: {e!r}", file=sys.stderr, flush=True)
             self.done.emit(None, "识别时出错了，请重试；若反复出现请联系管理员")
+
+
+class _ExportWorker(QThread):
+    """任何文件 → 文字 / Excel（bll/formats/any_export）：读内容 + 调 qwen + 落文件都在线程里。
+
+    调 qwen 要几十秒到一两分钟，主线程上跑就是「点了没反应」。与 `_RecognizeWorker` 同一套
+    约定：只发信号不碰控件；`done` 三条路（成功 / 失败 / 异常）都发，收尾接 `finished`。
+    """
+
+    done = Signal(str, str)         # (产物路径，空串=没转成; 中文说明)
+    progress = Signal(str)          # 转换途中的一句进度
+
+    def __init__(self, fn, src: str, parent=None) -> None:
+        super().__init__(parent)
+        self._fn = fn
+        self._src = src
+
+    def run(self) -> None:  # noqa: D102
+        try:
+            from bll.store import db
+
+            no_db = ""
+            try:
+                conn = db.connect()
+            except OSError as exc:
+                conn, no_db = None, str(exc)      # 没登录也能转，只是登记不进档案
+            try:
+                path, said = self._fn(self._src, conn=conn, progress=self.progress.emit)
+            finally:
+                if conn is not None:
+                    conn.close()
+            if path and no_db:
+                said += f"（这份产物没登记进档案：{no_db}）"
+            self.done.emit(path or "", said)
+        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[format] 转换异常: {e!r}", file=sys.stderr, flush=True)
+            self.done.emit("", "转换时出错了，请重试；若反复出现请联系管理员")
 
 
 class _SheetIndexWorker(QThread):
@@ -334,6 +390,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._table_data = None          # 当前的 ScanTable
         self._worker: _RecognizeWorker | None = None
         self._drawing_worker: _DrawingWorker | None = None
+        self._export_worker: _ExportWorker | None = None
         self._drawing: dict | None = None
         self._source_path = ""
         #: 源文件给人看的名字。云端取回的文件本机叫 <sha256>.xlsx，提示条与核对窗要用库里的原名
@@ -532,15 +589,22 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if suffix in _SCAN_SUFFIXES:
             self._recognize_path(path)
             return f"正在识别料单 {shown}。"
+        if suffix in _SHEET_SUFFIXES:
+            return self._read_sheet_path(path, shown)
         self._source_path = path
         self._table_data = None
         self._reviewed_for = ""
         self._photo.clear()
         self._grid.setRowCount(0)
         self._show_source(path)
-        said = (f"{shown}：这一页的转格式都是从识别出来的料单表出发的，"
-                "只认图片和扫描件 PDF。Excel 料单与文字版 PDF 合同在接单页「导入资料」"
-                "直接入库，不用识别。")
+        from bll.formats.content import SUPPORTED_SUFFIXES
+
+        if suffix in SUPPORTED_SUFFIXES:
+            said = (f"{shown} 已收进左边的框。这种文件能做的是「提取文字」和「整理成 Excel」"
+                    "（中间那棵树里选，点确认）；料单那几条要图片、扫描件或 Excel 料单。")
+        else:
+            said = (f"{shown}：这种文件这一页还不会读。认的是 PDF、Word（.docx）、txt、Excel / CSV、"
+                    "图片、DWG / DXF。")
         self._hint.setText(said)
         return said
 
@@ -721,6 +785,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             "pdf_vector_dxf": self._export_pdf_dxf,
             "pdf_vector_dxf_scaled": self._export_pdf_dxf_scaled,
             "drawing_sheets_xlsx": self._export_sheet_index,
+            "extract_text": self._export_text,
+            "any_xlsx": self._export_any_xlsx,
         }.get(key)
         if handler is not None:
             handler()
@@ -805,11 +871,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if self._reviewed_for != self._source_path:
             dlg = self._ensure_review_dialog()
             n_issues = sum(1 for r in table.detail_rows if r.issues)
+            if self._photo.has_image():
+                how = ("对着左边的原图逐格核对，把没问题的行勾上——识别恒不可信，"
+                       "入库的是你核对、勾选之后的值。")
+            else:
+                how = ("这份是 Excel，值是代码逐格读出来的（左边没有原图）；"
+                       "没问题的行已经勾上，只需处理标出的那几行：改好了再勾，或者不勾。")
             self._review_head.setText(
                 f"{self._source_name or Path(self._source_path).name}：{table.note or ''}　"
-                f"自检发现 {n_issues} 行有问题（已标出、默认不勾选）。"
-                "对着左边的原图逐格核对，把没问题的行勾上——识别恒不可信，"
-                "入库的是你核对、勾选之后的值。")
+                f"自检发现 {n_issues} 行有问题（已标出、默认不勾选）。" + how)
             if self._exec_dialogs and dlg.exec() != QDialog.DialogCode.Accepted:
                 self._hint.setText("取消了，没有转。")
                 return False
@@ -922,6 +992,42 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._worker.done.connect(self._on_recognized)
         self._worker.finished.connect(self._clear_worker)
         self._worker.start()
+
+    def _read_sheet_path(self, path: str, shown: str = "") -> str:
+        """Excel 料单 / 合同表体 → 识别表（代码解析，不经模型；bll/parsers/sheet_scan）。
+
+        2026-09-16 用户「xls 需要能提取内容啊，需要能从 xls 转格式啊」。值是逐格读出来的原文，
+        没问题的行已在 bll 里勾上；有问题的行（编号重复、算术对不上）留给核对窗处理——
+        全都没问题就不弹核对窗（`_reviewed_for` 直接记上），让人再逐行点一遍勾是把人当校验器用。
+        """
+        from bll.parsers.sheet_scan import read_sheet_table
+
+        if self._worker is not None:
+            self._hint.setText("上一张还在识别，等它出来再放下一份。")
+            return self._hint.text()
+        self._source_path = path
+        self._table_data = None
+        self._reviewed_for = ""
+        self._photo.clear()
+        self._show_source(path)
+        table = read_sheet_table(path)
+        self._table_data = table
+        self._fill_grid()
+        shown = shown or self._source_name or Path(path).name
+        if not table.rows:
+            said = f"{shown}：{table.note}"
+            self._hint.setText(said)
+            return said
+        n_issues = sum(1 for r in table.detail_rows if r.issues)
+        if not n_issues:
+            self._reviewed_for = path
+            said = (f"{shown}：{table.note}中间选一种格式、点「确认转换」就直接转"
+                    "（值是从 Excel 逐格读出来的，不用逐格核）。")
+        else:
+            said = (f"{shown}：{table.note}点「确认转换」会先弹核对窗——有问题的那几行"
+                    "改好或者不勾，其余已勾上。")
+        self._hint.setText(said)
+        return said
 
     def _show_photo_bytes(self, data: bytes) -> None:
         if self._photo.has_image():
@@ -1061,21 +1167,32 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return ""
         if key in _IMAGE_KEYS:
             if not src:
-                return "先选一份文件——这两条要的是一张图片。"
-            if suffix not in _IMAGE_SUFFIXES:
-                return (f"「{name}」不是图片。描图底与自动描线只认 png / jpg 这类图片，"
-                        "扫描件 PDF 和其它格式都不行。")
+                return "先选一份文件——这两条要的是一张图片或扫描件 PDF。"
+            if suffix not in _CAD_IMAGE_SUFFIXES:
+                return (f"「{name}」不是图片。描图底与自动描线收 png / jpg / bmp / webp / gif / tif "
+                        "与扫描件 PDF（取第一页）；Excel、Word、DWG 这类不是图。")
+            return ""
+        if key in _ANY_KEYS:
+            from bll.formats.content import SUPPORTED_SUFFIXES
+
+            if not src:
+                return "左边那个框里还没有文件——拖一份进去，或者点一下框从本单/云端选。"
+            if suffix not in SUPPORTED_SUFFIXES:
+                return (f"「{name}」这种文件还不会读。认的是 PDF、Word（.docx）、txt、Excel / CSV、"
+                        "图片、DWG / DXF。")
+            if self._export_worker is not None:
+                return "上一份还在转，等它出来。"
             return ""
         if not src:
             return "左边那个框里还没有文件——拖一份进去，或者点一下框从本单/云端选。"
-        if suffix not in _SCAN_SUFFIXES:
-            return (f"「{name}」这种文件还不能在这里转格式——这几条都是从识别出来的料单表出发的，"
-                    "只认图片和扫描件 PDF。Excel 料单与文字版 PDF 合同在接单页「导入资料」"
-                    "直接入库，本来就不用转。")
+        if suffix not in _SCAN_SUFFIXES + _SHEET_SUFFIXES:
+            return (f"「{name}」这种文件走不了料单这几条——它们都是从料单表出发的，"
+                    "只认图片、扫描件 PDF 与 Excel 料单。别的格式用「提取文字」或「整理成 Excel」。")
         if self._worker is not None:
             return "还在识别，等它出来。"
-        if self._table_data is None:
-            return f"「{name}」还没识别出料单表。"
+        if self._table_data is None or not self._table_data.rows:
+            # Excel 读不出明细时 `_read_sheet_path` 也会把空表挂上来（note 里说了为什么）——空表不算读出
+            return f"「{name}」还没读出料单表。"
         # **「先勾上无误的行」那道闸门没有取消，是挪进了核对窗**（_ensure_reviewed）：
         # 2026-09-15 重做之后核对表不再常摆在页面上，人没地方勾；在这里拦就成了
         # 「按钮灰着、而让人去勾的那张表根本不在眼前」。点确认 → 弹核对窗 → 勾完才真转。
@@ -1288,6 +1405,52 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         self._export_with(export_scan_dxf, "DXF（编号图）")
 
+    # ---- 任何文件 → 文字 / Excel（qwen 主线，bll/formats/any_export；跑在线程里） ----
+
+    def _export_text(self) -> None:
+        from bll.formats.any_export import export_text_file
+
+        self._run_export(export_text_file, "文字（txt）")
+
+    def _export_any_xlsx(self) -> None:
+        from bll.formats.any_export import export_content_xlsx
+
+        self._run_export(export_content_xlsx, "Excel（qwen 整理）")
+
+    def _run_export(self, fn, fmt: str) -> None:
+        src = self._source_path
+        if not src:
+            return
+        if self._export_worker is not None:
+            self._hint.setText("上一份还在转，等它出来。")
+            return
+        self._hint.setText("正在读文件内容……文字版几秒钟；要叫 qwen 的（图片、扫描件、整理成表）"
+                           "要几十秒到一两分钟，进度写在这里。")
+        self._busy.set_busy(True)
+        self._export_worker = _ExportWorker(fn, src, self)
+        self._export_worker.progress.connect(self._hint.setText)
+        self._export_worker.done.connect(lambda path, said, f=fmt: self._on_export_done(path, said, f))
+        self._export_worker.finished.connect(self._clear_export_worker)
+        self._export_worker.start()
+
+    def _clear_export_worker(self) -> None:
+        # 接 finished：成功 / 失败 / 异常三条路都走到这里，圈才停得下来
+        self._export_worker = None
+        self._busy.set_busy(False)
+        self._sync_convert_choices()
+
+    def _on_export_done(self, path: str, said: str, fmt: str) -> None:
+        self._hint.setText(said)
+        if path:
+            self._add_product(path, fmt)
+            self.notify_stage_changed()
+
+    def _image_for_cad(self, src: str) -> tuple[str, str]:
+        """扫描件 PDF / gif / tif 先落一张 PNG（bll/formats/any_export.image_for_cad）。"""
+        from bll.formats.any_export import image_for_cad
+
+        return image_for_cad(src)
+
     def _export_underlay(self) -> None:
         from bll.formats.exporters import export_underlay_dxf
         from bll.store import db
@@ -1297,7 +1460,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         conn, no_db = self._db_or_why()
         try:
-            path, said = export_underlay_dxf(src, conn=conn)
+            img, why = self._image_for_cad(src)
+            path, said = export_underlay_dxf(img, conn=conn) if img else ("", why)
         finally:
             if conn is not None:
                 conn.close()
@@ -1314,7 +1478,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         conn, no_db = self._db_or_why()
         try:
-            path, said = export_sketch_dxf(src, conn=conn)
+            img, why = self._image_for_cad(src)
+            path, said = export_sketch_dxf(img, conn=conn) if img else ("", why)
         finally:
             if conn is not None:
                 conn.close()
@@ -1482,7 +1647,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def wait_workers(self, timeout_ms: int = 30000) -> None:
         """等后台识别 / 读图跑完并把结果送进界面（离屏测试用；界面上不需要调）。"""
-        for w in (self._worker, self._drawing_worker):
+        for w in (self._worker, self._drawing_worker, self._export_worker):
             if w is not None:
                 w.wait(timeout_ms)
         app = QApplication.instance()

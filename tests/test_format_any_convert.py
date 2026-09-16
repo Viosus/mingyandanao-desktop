@@ -1,0 +1,257 @@
+"""格式页「任何文件 → 文字 / Excel」（2026-09-16 用户三条：提取所有格式的文字、所有图片转 CAD、
+pdf/txt/word/图片 转 excel；同日拍板「qwen 是主线，模块只做省 token 与防幻觉」）。
+
+三层各锁一条：
+① `content.read_content`：txt / docx / xlsx / csv 读出文字与表，不认识的后缀与老 .doc 说人话；
+② `ai_convert`：Excel 直接摆表不叫模型；文字来源让 qwen 整理（这里用桩），**数字回查**把原文里
+   没有的数标出来；图片来源恒 needs_review；
+③ `any_export`：产物落导出目录、登记 doc_kind='converted'（不是 export，别把交付判成 done）；
+   格式页上两条出口跑在线程里、产物进右栏。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+openpyxl = pytest.importorskip("openpyxl")
+
+
+# ---------------------------------------------------------------- ① 读内容
+
+def test_read_content_txt_docx_xlsx_csv(tmp_path) -> None:
+    from bll.formats.content import read_content
+
+    txt = tmp_path / "说明.txt"
+    txt.write_text("第一行\n第二行 1234", encoding="gbk")          # gbk 也得认（铁律 7 的兄弟）
+    c = read_content(txt)
+    assert c.ok and c.fmt == "txt" and "1234" in c.text and "直接" in c.method
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["编号", "宽", "高"])
+    ws.append(["A1", 1000, 500])
+    xlsx = tmp_path / "表.xlsx"
+    wb.save(xlsx)
+    c = read_content(xlsx)
+    assert c.ok and c.fmt == "sheet" and len(c.grids) == 1
+    assert c.grids[0][1][1][1] == "1000" and "1000" in c.text
+
+    csv = tmp_path / "表.csv"
+    csv.write_text("a,b\n1,2\n", encoding="utf-8-sig")
+    c = read_content(csv)
+    assert c.ok and c.grids and c.grids[0][1][1] == ["1", "2"]
+
+    docx = pytest.importorskip("docx")
+    d = docx.Document()
+    d.add_paragraph("合同编号 20260916")
+    t = d.add_table(rows=2, cols=2)
+    t.cell(0, 0).text, t.cell(0, 1).text = "项目", "数"
+    t.cell(1, 0).text, t.cell(1, 1).text = "面积", "12.5"
+    path = tmp_path / "合同.docx"
+    d.save(path)
+    c = read_content(path)
+    assert c.ok and c.fmt == "docx" and "20260916" in c.text and c.grids and c.grids[0][1][1][1] == "12.5"
+
+
+def test_read_content_refuses_unknown_and_old_doc(tmp_path) -> None:
+    from bll.formats.content import read_content
+
+    odd = tmp_path / "x.zzz"
+    odd.write_bytes(b"?")
+    c = read_content(odd)
+    assert not c.ok and "还不会读" in c.note
+    doc = tmp_path / "老.doc"
+    doc.write_bytes(b"\xd0\xcf\x11\xe0")
+    c = read_content(doc)
+    assert not c.ok and "另存为 .docx" in c.note
+    assert not read_content(tmp_path / "没有.txt").ok
+
+
+def test_content_module_never_calls_the_model() -> None:
+    import re
+
+    src = (ROOT / "bll" / "formats" / "content.py").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(from|import)\s+bll\.ai\b", src, re.M)
+    assert "llm_client" not in src
+
+
+# ---------------------------------------------------------------- ② qwen 主线 + 防幻觉
+
+def _stub_chat(monkeypatch, payload: str, seen: dict) -> None:
+    import bll.ai.llm_client as client
+    from bll.ai.llm_client import ChatResult
+
+    def fake_chat(messages, **kw):
+        seen["messages"] = messages
+        seen.update(kw)
+        cb = kw.get("stream_cb")
+        if cb is not None:
+            for i in range(0, len(payload), 30):
+                cb(payload[i:i + 30])
+        return ChatResult(content=payload, finish_reason="stop")
+
+    monkeypatch.setattr(client, "chat", fake_chat)
+    monkeypatch.setattr(client, "bytes_image_data_uri", lambda *a, **kw: "data:image/jpeg;base64,AA")
+
+
+def test_sheet_is_laid_out_directly_without_model(monkeypatch, tmp_path) -> None:
+    from bll.formats.ai_convert import to_table
+    from bll.formats.content import read_content
+
+    seen: dict = {}
+    _stub_chat(monkeypatch, "{}", seen)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["编号", "宽"])
+    ws.append(["A1", 1000])
+    path = tmp_path / "表.xlsx"
+    wb.save(path)
+    t = to_table(read_content(path))
+    assert t.ok and t.headers == ["编号", "宽"] and t.rows == [["A1", "1000"]]
+    assert t.method == "直接摆表" and not t.needs_review
+    assert "messages" not in seen                       # 一次模型都没调
+
+
+def test_text_source_goes_to_qwen_and_numbers_are_checked(monkeypatch, tmp_path) -> None:
+    from bll.formats.ai_convert import check_numbers, to_table
+    from bll.formats.content import read_content
+
+    txt = tmp_path / "合同.txt"
+    txt.write_text("编号 A1 宽 1,000 高 500\n编号 A2 宽 800 高 600", encoding="utf-8")
+    seen: dict = {}
+    _stub_chat(monkeypatch, '{"headers": ["编号", "宽", "高"], "rows": [["A1", "1000", "500"], '
+                            '["A2", "800", "650"]], "note": "两行"}', seen)
+    t = to_table(read_content(txt), progress=lambda n: None)
+    assert t.ok and t.method == "qwen 整理文字" and len(t.rows) == 2
+    assert seen.get("json_mode") is True and callable(seen.get("stream_cb"))   # 流式 + JSON
+    assert seen.get("model") == "qwen3.8-flash"        # 2026-09-16 拍板：文字整理走 flash（formats.yaml model.text）
+    assert "1,000" in seen["messages"][0]["content"]                            # 原文进了提示词
+    assert t.needs_review and len(t.flags) == 1 and "650" in t.flags[0] and "第 2 行" in t.flags[0]
+    assert check_numbers([["1000"]], "宽 1,000") == []                           # 千分位逗号不算不同
+
+
+def test_image_source_is_always_review(monkeypatch) -> None:
+    from bll.formats.ai_convert import extract_text, to_table
+    from bll.formats.content import Content
+
+    seen: dict = {}
+    _stub_chat(monkeypatch, '{"headers": ["a"], "rows": [["1"]], "text": "图上的字"}', seen)
+    c = Content(path="p.png", fmt="image", images=[b"\x89PNG"], ok=True, note="一张图片")
+    t = to_table(c)
+    assert t.ok and t.method == "qwen 看图整理" and t.needs_review and seen.get("use_vision") is True
+    x = extract_text(c)
+    assert x.ok and x.needs_review and x.text == "图上的字" and "视觉" in x.method
+
+
+def test_text_source_extract_is_free(tmp_path) -> None:
+    from bll.formats.ai_convert import extract_text
+    from bll.formats.content import read_content
+
+    txt = tmp_path / "a.txt"
+    txt.write_text("原文", encoding="utf-8")
+    x = extract_text(read_content(txt))
+    assert x.ok and x.text == "原文" and not x.needs_review and "没有经过模型" in x.note
+
+
+def test_model_failure_is_a_note_not_an_exception(monkeypatch, tmp_path) -> None:
+    import bll.ai.llm_client as client
+    from bll.formats.ai_convert import to_table
+    from bll.formats.content import read_content
+
+    def boom(*a, **kw):
+        raise client.LlmError("模型响应超时了，请稍后重试")
+
+    monkeypatch.setattr(client, "chat", boom)
+    txt = tmp_path / "a.txt"
+    txt.write_text("原文 12", encoding="utf-8")
+    t = to_table(read_content(txt))
+    assert not t.ok and "超时" in t.note
+
+
+# ---------------------------------------------------------------- ③ 落文件 + 格式页
+
+def _use_temp_db(monkeypatch, tmp_path):
+    from bll.store import db as db_mod
+
+    db_path = str(tmp_path / "fmt.db")
+    db_mod.connect(db_path).close()
+    real = db_mod.connect
+    monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
+    monkeypatch.setattr("bll.exports.export_root", lambda: _mk(tmp_path / "exports"))
+    return db_path
+
+
+def _mk(p):
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def test_exports_land_in_export_dir_and_register_as_converted(monkeypatch, tmp_path) -> None:
+    from bll.formats.any_export import export_content_xlsx, export_text_file
+    from bll.store import db as db_mod
+
+    _use_temp_db(monkeypatch, tmp_path)
+    seen: dict = {}
+    _stub_chat(monkeypatch, '{"headers": ["项", "值"], "rows": [["面积", "12.5"]]}', seen)
+    src = tmp_path / "说明.txt"
+    src.write_text("面积 12.5 平方", encoding="utf-8")
+    conn = db_mod.connect()
+    try:
+        notes: list[str] = []
+        path, said = export_text_file(src, conn=conn, progress=notes.append)
+        assert path and Path(path).is_file() and "12.5" in Path(path).read_text(encoding="utf-8-sig")
+        assert "直接" in said and notes
+        path2, said2 = export_content_xlsx(src, conn=conn)
+        assert path2 and Path(path2).suffix == ".xlsx" and "1 行" in said2
+        wb = openpyxl.load_workbook(path2)
+        assert wb.sheetnames == ["内容", "说明"]
+        assert [c.value for c in wb["内容"][2]] == ["面积", "12.5"]
+        assert any("找得到" in str(c.value) for row in wb["说明"].iter_rows() for c in row)
+        kinds = [r[0] for r in conn.execute("SELECT doc_kind FROM files ORDER BY id")]
+        assert kinds == ["converted", "converted"]
+    finally:
+        conn.close()
+
+
+def test_image_for_cad_renders_pdf_first_page(monkeypatch, tmp_path) -> None:
+    from bll.formats.any_export import image_for_cad
+    from tests.test_orders_workbench_offscreen import _minimal_pdf
+
+    _use_temp_db(monkeypatch, tmp_path)
+    pdf = tmp_path / "扫描.pdf"
+    _minimal_pdf(pdf)
+    png, err = image_for_cad(pdf)
+    assert not err and png.endswith(".png") and Path(png).read_bytes()[:4] == b"\x89PNG"
+    same, err2 = image_for_cad(tmp_path / "x.png")
+    assert same.endswith("x.png") and not err2          # 原本就认的格式原样返回
+
+
+def test_format_page_runs_both_exports_in_worker(monkeypatch, tmp_path) -> None:
+    from tests.test_format_rework_offscreen import _page
+
+    page, _db = _page(monkeypatch, tmp_path)
+    seen: dict = {}
+    _stub_chat(monkeypatch, '{"headers": ["项", "值"], "rows": [["宽", "1000"]]}', seen)
+    src = tmp_path / "资料.txt"
+    src.write_text("宽 1000", encoding="utf-8")
+    page.open_path(str(src))
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("extract_text"))   # noqa: SLF001
+    page._on_confirm()                                                            # noqa: SLF001
+    page.wait_workers()
+    assert page._product_rows and page._product_rows[-1]["src_path"].endswith(".txt")   # noqa: SLF001
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("any_xlsx"))        # noqa: SLF001
+    page._on_confirm()                                                            # noqa: SLF001
+    page.wait_workers()
+    assert page._product_rows[-1]["src_path"].endswith(".xlsx")                  # noqa: SLF001
+    assert page._export_worker is None                                            # noqa: SLF001
+    assert "1 行" in page._hint.text()                                            # noqa: SLF001

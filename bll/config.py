@@ -167,6 +167,11 @@ def load_dwg_config() -> dict:
     return _load_yaml("dwg")
 
 
+def load_formats_config() -> dict:
+    """格式页「任意文件 → 文字 / Excel」那条 qwen 主线的上限（formats.yaml，2026-09-16）。"""
+    return _load_yaml("formats")
+
+
 def update_dwg_config(**patch) -> dict:
     """读—改—写 dwg.yaml（落 `<data_root>/config/dwg.yaml`）。浅合并，同 update_paths_config。
 

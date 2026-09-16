@@ -122,10 +122,11 @@ def test_unconvertible_file_still_lands_in_the_box(page, tmp_path) -> None:
     f = tmp_path / "料单.xls"
     f.write_bytes(b"\xd0\xcf\x11\xe0")
     said = page.open_path(str(f))
-    assert "不用识别" in said                                # 老口径：Excel 在接单页直接导入
+    # 2026-09-16 起 Excel 走代码解析进识别表；这份只有 4 个魔数字节的假 xls 读不出来，要如实说
+    assert "读不了" in said or "打不开" in said
     assert str(f) in page._src_box.paths()                   # noqa: SLF001 - 文件名要看得见
     assert not page._confirm_btn.isEnabled()                 # noqa: SLF001
-    assert "只认图片" in page._fmt_why.text()                # noqa: SLF001
+    assert "还没读出料单表" in page._fmt_why.text()          # noqa: SLF001
 
 
 def test_box_takes_one_file_at_a_time(page, tmp_path) -> None:

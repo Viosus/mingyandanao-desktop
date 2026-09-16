@@ -61,8 +61,15 @@ def _limits() -> dict:
 _NUMBER_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
 
-def selfcheck(table: ScanTable, *, conn: sqlite3.Connection | None = None) -> ScanTable:
-    """跑一遍自检，把问题写进每行的 `issues` 与整表的 `issues`。原地改并返回。"""
+def selfcheck(table: ScanTable, *, conn: sqlite3.Connection | None = None,
+              verbatim: bool = False) -> ScanTable:
+    """跑一遍自检，把问题写进每行的 `issues` 与整表的 `issues`。原地改并返回。
+
+    verbatim=True（2026-09-16，格式页吃 Excel 那条路）：值是代码从电子表格逐格读出来的
+    原文，不是模型认的。算术 / 量纲 / 编号重复 / 合计对账照跑（表本身写错了照样要人看），
+    但**不做库内比对**（「可能读错了」对原文不成立，新单的新配置一律会被标成可疑），
+    **编号为空不算问题**（厂里自己开的订单版明细行首列本来就常空）。
+    """
     lim = _limits()
     table.issues = []
 
@@ -73,9 +80,9 @@ def selfcheck(table: ScanTable, *, conn: sqlite3.Connection | None = None) -> Sc
         _check_arithmetic(row, lim)
         _check_thickness(row, lim)
 
-    _check_unique_glass_no(table)
+    _check_unique_glass_no(table, require_no=not verbatim)
     _check_totals(table, lim)
-    if conn is not None:
+    if conn is not None and not verbatim:
         _check_against_db(table, conn)
 
     for row in table.detail_rows:
@@ -184,12 +191,13 @@ def _check_thickness(row: ScanRow, lim: dict) -> None:
 
 # ---------------------------------------------------------------- 唯一性
 
-def _check_unique_glass_no(table: ScanTable) -> None:
+def _check_unique_glass_no(table: ScanTable, *, require_no: bool = True) -> None:
     seen: dict[str, int] = {}
     for row in table.detail_rows:
         no = row.get("glass_no")
         if not no:
-            row.issues.append("玻璃编号没读出来")
+            if require_no:
+                row.issues.append("玻璃编号没读出来")
             continue
         if no in seen:
             row.issues.append(f"玻璃编号「{no}」跟第 {seen[no] + 1} 行重复了")

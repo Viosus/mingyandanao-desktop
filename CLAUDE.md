@@ -648,6 +648,39 @@
   登记用 `doc_kind="drawing_sheets"` 而不是缺省的 `export`——交付阶段数的是后者，
   导一份清单就把交付判成 done。
 
+- **格式页收任何文件：qwen 主线 + 两类辅助模块（2026-09-16 用户三条 + 两句拍板）**：原话
+  「格式功能需要可以提取所有文件格式里面的文字信息、可以把所有格式的图片转化成 CAD、可以把
+  pdf、txt、word、图片内容转化成 excel 格式」；「可能会用到一些模块用于减少 ai 的 token 消耗，
+  或者用到计算的模块防止幻觉，但是必须是 ai 的工作为主线的，其他都是辅助」；「这里的 ai 指的
+  就是 qwen」。落成三层：`bll/formats/content.py`（读内容，**省 token**：文字版 PDF / Word /
+  txt / Excel / DWG 先用代码抽文字，只把文字发给模型；只有图片与扫描件才把图交给视觉模型）→
+  `bll/formats/ai_convert.py`（**qwen 主线**：整理成一张表 / 逐字抄录；Excel、CSV 本来就是表，
+  直接摆、不叫模型）→ `bll/formats/any_export.py`（落 txt / xlsx，登记 `doc_kind="converted"`，
+  同 drawing_sheets 那条：别把交付判成 done）。**防幻觉是 `ai_convert.check_numbers`**：文字来源
+  整理出的表，每个数字回原文查一遍，查不到的逐条写进产物「说明」页；图片没有原文可查，整表恒
+  needs_review（8-27 视觉实测口径不放宽）。格式页多两条：「提取文字」「文件内容整理成 Excel」
+  （`_ANY_KEYS`，跑在 `_ExportWorker` 线程里）；「图片转 CAD」那两条改收所有图片格式 + 扫描件
+  PDF（`any_export.image_for_cad` 先落一张 PNG），仍只出描图底 / 描线参考稿（8-28「准确矢量化
+  做不到」不变）。上限在 `config/formats.yaml`（铁律 4）。**PDF 判文字版 / 扫描件走
+  `pdf_classify`（pdfium）**，别用 `registry.detect_format`（pdfplumber 数对象，真实图纸 89 秒）。
+  **xls / xlsx 另有一条**（同日用户「xls 需要能提取内容啊，需要能从 xls 转格式啊」）：
+  `bll/parsers/sheet_scan.read_sheet_table` 用 `parse_material_list` 把逐片明细读成 ScanTable，
+  接进料单那四条出口（转 PDF / Word / DXF 编号图 / 存为本单料单），**零模型**；自检走
+  `selfcheck(verbatim=True)`（不做库内比对、编号为空不算问题——原文不存在「读错」），
+  没问题的行默认勾上、全无问题不弹核对窗。冠鲁那单 75 行读进来自检当场抓出 BL-503 / BL-504
+  重复（与 09-15 报告口径一致）。**实测（真 qwen，2026-09-16）**：空白下单信息表 docx（465 字）
+  → 表 20 行 × 2 列、数字回查全对，但 qwen3.8-max 用了 **146.7 秒**；12 行合成表格图 → 表
+  18.3 秒 12/12 行对上真值、→ 文字 14.0 秒 214 字全对（视觉已是 flash）。同一份 docx 换
+  qwen3.8-flash 整理：75.6 秒、16 行（比 max 少 4 行，把几个项并在一起了）。**用户同日拍板
+  「那就走 flash」**（问「走 flash 够用吗」，答：看图那路够用；文字整理勉强够用、会并行；建议先全走
+  flash、粗的再单独用 max 重跑）：模型名在 `config/formats.yaml` 的 `model.text`
+  （留空 = llm.yaml 的 text 段），只换模型名不换家。这不推翻 09-11 对话分流的口径——那条管的是
+  对话页，这条管的是格式页。测试：
+  `tests/test_format_sheet_input.py`、`tests/test_format_any_convert.py`。
+  **`tests/test_packaging.py::test_built_package_has_all_templates` 在下一次打包前是红的**
+  ——它对着旧的 dist/ 比 `config/*.example.yaml`，新加的 `formats.example.yaml` 要重打包才进去
+  （spec 用的是通配符，不用改 spec）。
+
 - **阶段五步**（2026-09-05 起）：接单 → 格式 → 核对 → 报价 → 交付。独立的「图纸」页已裁
   （用户：格式与图纸本是一个功能，就是把各种格式的表格与图纸转成 Excel 与 CAD）；
   `bll/dwg/` 的读图能力保留给格式页与文件预览。
