@@ -315,6 +315,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._source_path = ""
         #: 源文件给人看的名字。云端取回的文件本机叫 <sha256>.xlsx，提示条与核对窗要用库里的原名
         self._source_name = ""
+        #: 源文件在 files 表里的 id（从「这一单的文件里选（含云端）」打开的才有；拖进来的本机文件没有）。
+        #: 存为本单料单时按它回标 review_status——云端取回的识别件路径是 cache/ 那份，按路径回标必落空
+        self._source_file_id: int | None = None
         #: 最近一次开库失败的原因（空串 = 上次开成了），apply_params 据此对 AI 说实话
         self._db_why = ""
         #: 这份识别件人逐格核对过没有（存的是核对过的那份文件路径）。同一份核对一次，
@@ -451,7 +454,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self.load_drawing(path)
         else:
             # 云端取回的文件本机叫哈希名，把库里登记的原名带给框与提示条
-            self.open_path(path, name=str(row.get("name") or ""))
+            self.open_path(path, name=str(row.get("name") or ""),
+                           file_id=int(row["id"]) if row.get("id") is not None else None)
 
     # ------------------------------------------------------------ 拖放
 
@@ -459,7 +463,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def on_files_dropped(self, paths: list[str]) -> None:
         self.open_path(paths[0])
 
-    def open_path(self, path: str, name: str = "") -> str:
+    def open_path(self, path: str, name: str = "", file_id: int | None = None) -> str:
         """页面级入口（拖到页面上、菜单里选、别的页转过来）：把这一份放进左边那个框。
 
         放进框 → 框发 changed → `_accept_source` 按后缀分流。这里自己先把路由跑一遍
@@ -472,9 +476,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._src_box.add_paths([path], names={path: name} if name else None)
         finally:
             self._filling_box = False
-        return self._accept_source(path, name)
+        return self._accept_source(path, name, file_id)
 
-    def _accept_source(self, path: str, name: str = "") -> str:
+    def _accept_source(self, path: str, name: str = "", file_id: int | None = None) -> str:
         """按后缀分流：图纸顺带读进「读图纠错」，图片 / 扫描件 PDF 进料单识别。返回中文说明。
 
         **认不出的格式也照样收**（2026-09-14 定的口径，这次保留）：摆进框里让人看见文件名，
@@ -483,6 +487,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """
         suffix = Path(path).suffix.lower()
         self._source_name = name or self._src_box.display_name(path)
+        self._source_file_id = file_id          # 拖进来的本机文件走这里时是 None
         shown = self._source_name
         if suffix in _DRAWING_SUFFIXES:
             # 2026-09-15 起**不再自动跳到「读图纠错」页签**：文件是人放进转格式那个框的，
@@ -1206,7 +1211,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return said
         try:
             path, said = save_scan_as_order_material(
-                self._table_data, conn, order_id=int(oid), source_path=self._source_path)
+                self._table_data, conn, order_id=int(oid), source_path=self._source_path,
+                source_file_id=self._source_file_id)
         finally:
             conn.close()
         self._hint.setText(said)

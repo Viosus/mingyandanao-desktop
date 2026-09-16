@@ -278,3 +278,46 @@ def test_cloud_fetched_file_shows_its_registered_name(page, tmp_path) -> None:
     local.write_bytes(b"\xd0\xcf\x11\xe0")
     page.open_path(str(local))
     assert page._src_box.display_name(str(local)) == "料单.xls"          # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 云端识别件按 id 回标
+
+def test_cloud_source_file_id_reaches_save_to_order(page, tmp_path, monkeypatch) -> None:
+    """从「这一单的文件里选（含云端）」打开的识别件带着 files.id；存为本单料单时要把它传给
+    save_scan_as_order_material(source_file_id=)——云端取回的路径是 cache/ 那份，按路径回标
+    review_status 必落空（2026-09-15，to_order 那边同日加的参数）。拖进来的本机文件没有 id，传 None。"""
+    import bll.formats.to_order as to_order
+    from bll.store import db
+
+    cached = tmp_path / ("ab" * 32 + ".png")
+    cached.write_bytes(b"x")
+    # 不真识别；_source_path 本来由 _recognize_path 设，这里替它设上
+    monkeypatch.setattr(page, "_recognize_path",
+                        lambda p: setattr(page, "_source_path", p))
+    page.open_path(str(cached), name="手写料单.png", file_id=37)
+    page._table_data = _fake_table(selected=True)                     # noqa: SLF001
+    page._reviewed_for = str(cached)                                  # noqa: SLF001
+    monkeypatch.setattr(page, "order_context", lambda: {"order_id": 7, "order_no": "JX-1"})
+
+    class _Conn:
+        def close(self): pass
+
+    monkeypatch.setattr(db, "connect", lambda: _Conn())
+    seen = {}
+
+    def fake_save(table, conn, *, order_id, source_path="", source_file_id=None):
+        seen.update(order_id=order_id, source_path=source_path, source_file_id=source_file_id)
+        return "", "假存"
+
+    monkeypatch.setattr(to_order, "save_scan_as_order_material", fake_save)
+    page._save_to_order()                                             # noqa: SLF001
+    assert seen["source_file_id"] == 37 and seen["source_path"] == str(cached)
+
+    # 拖进来的本机文件：没有 id
+    local = tmp_path / "本机料单.png"
+    local.write_bytes(b"x")
+    page.open_path(str(local))
+    page._table_data = _fake_table(selected=True)                     # noqa: SLF001
+    page._reviewed_for = str(local)                                   # noqa: SLF001
+    page._save_to_order()                                             # noqa: SLF001
+    assert seen["source_file_id"] is None
