@@ -171,11 +171,14 @@ def test_the_check_box_title_really_changes_color_not_just_the_property(app, tmp
     """
     from PySide6.QtGui import QPalette
 
-    from ui.styles.loader import apply_app_styles
+    from ui.styles.loader import load_app_stylesheet
     from ui.widgets.check_drop_box import CheckDropBox
 
-    apply_app_styles(app)
+    # 样式只铺在这棵小控件树上，不碰 app 级样式表：`app.setStyleSheet` 会把进程里所有活着的控件
+    # 重抛光一遍，全量里排到后面时前面漏下几百个窗口，一次要几分钟（erpf-dd 2026-09-15 实测
+    # 24 个 MainWindow 时 30.8 秒），看着就是挂死。子树抛光与进程里堆了多少窗口无关。
     box = CheckDropBox("核对框1")
+    box.setStyleSheet(load_app_stylesheet())
     box.show()
     app.processEvents()
 

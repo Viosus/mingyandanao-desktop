@@ -232,14 +232,19 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         row2.addWidget(search)
         row2.addWidget(clear)
         row2.addStretch()
-        row2.addWidget(self._customer_btn)
-        row2.addWidget(self._new_order_btn)
-        row2.addWidget(self._rename_order_btn)
-        row2.addWidget(self._doc_no_btn)
-        row2.addWidget(self._del_order_btn)
-        # 动作按钮独占第三行、横跨全部六列：原先塞在日期字段右侧四列里，半屏（与会话五五分）时
-        # 七颗按钮挤不下、文字被裁（2026-09-07 用户反馈）
+        # 动作按钮独占一行、横跨全部六列：原先塞在日期字段右侧四列里，半屏（与会话五五分）时
+        # 七颗按钮挤不下、文字被裁（2026-09-07 用户反馈）。2026-09-15 再拆一次：检索三颗一排、
+        # 动作五颗另起一排——八颗挤一排在 670px 宽时又被裁成「客户资」「合同号」了；
+        # 每颗按自己的 sizeHint 定最小宽，布局再挤也不许裁字。
         bar.addLayout(row2, 2, 0, 1, 6)
+        row3 = QHBoxLayout()
+        row3.setSpacing(6)
+        for b in (self._customer_btn, self._new_order_btn, self._rename_order_btn,
+                  self._doc_no_btn, self._del_order_btn):
+            b.setMinimumWidth(b.sizeHint().width())
+            row3.addWidget(b)
+        row3.addStretch()
+        bar.addLayout(row3, 3, 0, 1, 6)
         for c in range(6):
             bar.setColumnStretch(c, 1)
         layout.addWidget(self._filter_box)
@@ -448,16 +453,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             extra=self._orders_menu_extra)
         self._orders_menu.ask_ai.connect(self.ask_ai)
         ocol.addWidget(self._orders_table, stretch=1)
-        obtn = QHBoxLayout()
-        self._open_order_folder_btn = QPushButton("打开订单文件夹")
-        set_btn_role(self._open_order_folder_btn, "ghost")
-        self._open_order_folder_btn.setToolTip("打开选中订单（或当前单）的归档文件夹：客户/项目/合同号 那一层，"
-                                               "这一单的料单、图纸、合同、截图都在里面")
-        self._open_order_folder_btn.clicked.connect(
-            lambda: self._open_order_folder_rows(self._selected_order_rows()))
-        obtn.addWidget(self._open_order_folder_btn)
-        obtn.addStretch()
-        ocol.addLayout(obtn)
+        # 「打开订单文件夹」那颗按钮 2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）：
+        # 它按 archive_dir_for 算本机归档目录再 os.startfile，而文件本体在云端、本机目录
+        # 多半是空的或不存在。要看一单的文件：右键「看这一单的文件」→「文件」页签，列的是库里的。
         col.addWidget(orders_box, stretch=1)
 
         # ---- 任务单明细表：建而不挂（见上） ----
@@ -521,11 +519,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                             "改完保存后本系统会把新内容回传云端")
         open_btn.clicked.connect(lambda: self._open_file_row(self._selected_file()))
         bar.addWidget(open_btn)
-        reveal = QPushButton("打开所在订单文件夹")
-        set_btn_role(reveal, "ghost")
-        reveal.setToolTip("打开这份文件所属合同号的归档文件夹（客户/项目/合同号 那一层）；没挂合同号就定位到文件本身")
-        reveal.clicked.connect(lambda: self._reveal_file_row(self._selected_file()))
-        bar.addWidget(reveal)
+        # 「打开所在订单文件夹」2026-09-15 删（所有链接本地盘的接口全都弃用）：它把人带去看
+        # 本机归档目录或 cache/blobs/ 里的一份缓存；预览 / 用电脑程序打开 / 同步到云端三条正路都在
         bind = QPushButton("归到合同号")
         set_btn_role(bind, "ghost")
         bind.setToolTip("把选中的文件挂到当前合同号名下；没有当前单时弹合同号清单让你挑")
@@ -556,9 +551,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._files_note.setWordWrap(True)
         bar2.addWidget(self._files_note, stretch=2)
         col.addLayout(bar2)
-        for b in (preview, open_btn, reveal, bind, kind_btn, sync_btn, delete):
+        for b in (preview, open_btn, bind, kind_btn, sync_btn, delete):
             b.setMinimumWidth(b.sizeHint().width())
-        self._files_buttons = (preview, open_btn, reveal, bind, kind_btn, sync_btn, delete)
+        self._files_buttons = (preview, open_btn, bind, kind_btn, sync_btn, delete)
 
         self._files_table = QTableWidget(0, len(_FILE_COLUMNS))
         self._files_table.setHorizontalHeaderLabels(_FILE_COLUMNS)
@@ -1034,7 +1029,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         act.setEnabled(i >= 0 and bool(customer))
         if not customer:
             act.setToolTip("这一单没有客户名")
-        menu.addAction("打开订单文件夹", lambda: self._open_order_folder_rows(rows))
+        # 原「打开订单文件夹」（本机归档目录）2026-09-15 删：改成跳到「文件」页签看库里这一单的文件
+        act = menu.addAction("看这一单的文件", lambda: self._filter_by_order_row(i))
+        act.setEnabled(i >= 0)
+        act.setToolTip("跳到「文件」页签，列的是库里这一单名下的文件（含只在云端的）")
         menu.addAction("填单据号…", lambda: self._doc_no_for_rows(rows))
 
     def _doc_no_for_rows(self, rows: list[dict]) -> str:
@@ -1061,21 +1059,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if oid is not None:
             return [o for o in self._order_rows if o.get("id") is not None and int(o["id"]) == oid]
         return []
-
-    def _open_order_folder_rows(self, rows: list[dict]) -> str:
-        """「打开订单文件夹」：单据号 / 单号对应的整个归档文件夹。返回中文结果（也写进底栏）。"""
-        from bll.files_open import open_order_folder
-
-        if not rows:
-            said = "先在订单表里选中一单（或在检索栏锁定当前单）。"
-            self._hint.setText(said)
-            return said
-        row = rows[0]
-        _ok, said = open_order_folder({"order_id": row.get("id")})
-        if len(rows) > 1:
-            said = f"一次只开一个文件夹，打开的是「{row.get('contract_no') or '未提供'}」的。{said}"
-        self._hint.setText(said)
-        return said
 
     def _on_order_row_clicked(self, row: int, _col: int = 0) -> None:
         """点订单行 = **只选中它**，不动检索栏、不重新筛选（2026-09-11 用户第 5 条）。
@@ -1230,7 +1213,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             for c, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 if c == 0:
-                    item.setToolTip(f.get("src_path") or f.get("archive_path") or "")
+                    # 悬停不再显示本机路径（多数是别台机器上的 D:\ 路径或一条若依 URL），
+                    # 说的是这份文件在云端的状态（2026-09-15）
+                    key = str(f.get("oss_key") or "").strip()
+                    item.setToolTip(f"云端：{key}" if key else "还没上云（等补传）")
                 self._files_table.setItem(r, c, item)
         self._files_table.resizeColumnsToContents()
         if not files:
@@ -1676,9 +1662,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _import_menu_actions(self) -> list[tuple[str, object]]:
         """「导入资料」的选项（一个功能两条来路，用户 2026-09-05 第 2 条；第 4 条加客户资料表）。"""
+        # 「从已链接的客户文件夹里选」2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）：
+        # 那是系统去翻本机 / 共享盘目录树，链条的头就是本地盘。当场选文件那条留着，尾巴一样
+        # （登记 + 上云 + 归单）。
         return [
             ("从电脑上选文件", self._import_from_disk),
-            ("从已链接的客户文件夹里选", self._import_from_sources),
             ("导入客户资料表（ERP 导出的客户清单）", self._import_customer_list),
         ]
 
@@ -1697,11 +1685,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._import_from_disk()
         elif signal == "export_ledger":
             self.export_ledger()
-        elif signal == "reveal_export" and self._last_export is not None:
-            from bll.files_open import reveal_in_explorer
-
-            _ok, said = reveal_in_explorer(self._last_export)
-            self._hint.setText(said)
 
     def _import_from_disk(self) -> None:
         from PySide6.QtWidgets import QFileDialog
@@ -1713,15 +1696,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return
         self._last_import_dir = str(Path(paths[0]).parent)
         self.import_paths(paths)
-
-    def _import_from_sources(self) -> None:
-        from ui.widgets.file_drop import SourcePicker
-
-        dialog = SourcePicker(self)
-        if dialog.exec() and dialog.picked():
-            self.import_paths(dialog.picked())
-        else:
-            self._hint.setText("没有选择文件。")
 
     def _import_customer_list(self) -> None:
         """ERP 导出的客户资料表（xlsx）：内容按表头认，走同一条 import_file 路。"""
@@ -1950,8 +1924,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         who = f"「{customer}」的" if customer else "全部客户的"
         said = f"已导出{who}订单台账：{path}"
         self._hint.setText(said)
-        self._bar.show_hint(f"台账已导出为 {Path(path).name}。",
-                            alt_action="打开所在文件夹", alt_signal="reveal_export")
+        # 原先这里给「打开所在文件夹」（explorer /select 定位本机导出目录）——2026-09-15 删，
+        # 导出产物已登记进 files 并上云，到交付页 / 文件页签打开即可
+        self._bar.show_hint(f"台账已导出为 {Path(path).name}，已登记并上云。")
         return said
 
     # ================================================================ 文件
@@ -2084,15 +2059,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if row.get("id") is not None:
             self._opened_file_ids[int(row["id"])] = path
         self._hint.setText(f"{note} {said}".strip() if note else said)
-
-    def _reveal_file_row(self, row: dict | None) -> None:
-        """「打开所在订单文件夹」（用户第 9 条）：客户/项目/单号 那一层；没挂单号退回定位到文件。"""
-        if row is None:
-            return
-        from bll.files_open import open_order_folder
-
-        _ok, said = open_order_folder(row)
-        self._hint.setText(said)
 
     def bind_selected_files_to_order(self) -> str:
         rows = self._selected_files()
@@ -2260,9 +2226,22 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if not attach:
             self._hint.setText("这条记录没有附件。")
             return
-        from bll.files_open import open_file
+        # attachment_path 有两种形态，都不是 files 表里的一行（加列做不到：erpf_app 没有 ALTER）：
+        # ① CRM 跟进镜像来的若依公共桶 URL——原先拿它当本机路径 Path.exists()，必然报
+        #   「文件已经不在了：https:\…」；现在交给浏览器打开。
+        # ② 手工 / 导入记录留下的一条本机路径——只在当初那台机器上有。2026-09-15 起本系统
+        #   不再从本机盘读文件，如实说并指去正路（作为文件导入这一单，任何机器都打得开）。
+        if attach.lower().startswith(("http://", "https://")):
+            import os
 
-        _ok, said = open_file(attach)
+            try:
+                os.startfile(attach)        # noqa: S606 - 交给默认浏览器
+                said = "这条附件在云端，已交给浏览器打开。"
+            except OSError as exc:
+                said = f"打不开这个网址：{exc}"
+        else:
+            said = ("这条附件记的是一条本机路径，只在当初导入它的那台机器上有；本系统不再从本机盘"
+                    "读文件。把它作为文件导入这一单（「导入资料」），就能在任何机器上打开。")
         self._hint.setText(said)
 
     def _chat_menu_extra(self, menu, rows: list[dict]) -> None:

@@ -149,65 +149,32 @@ def test_clicking_a_box_offers_where_to_pick_files_from(monkeypatch, tmp_path) -
     # 它认的是 files 表而不是某个目录，只在云端的文件也拉得回来（真库 79 份里 78 份
     # 本机根本没有实体）。原先那几条本地路径照旧留着。
     assert texts[0] == "从这一单的文件里选（含云端）"
-    assert "从本机备份文件夹里选" in texts
-    assert "选择一个订单文件夹…" in texts
-    assert "在文件管理器里打开当前单文件夹" in texts
+    assert "从电脑上选文件…" in texts
+    assert "整个文件夹都放进来…" in texts
     assert "清空这个框" in texts
+    # 2026-09-15 用户「所有链接本地盘的接口全都弃用」：三条走本机归档目录 / 已链接目录的路删了
+    for gone in ("从本机备份文件夹里选", "从已链接的客户文件夹里选", "在文件管理器里打开当前单文件夹",
+                 "选择一个订单文件夹…"):
+        assert gone not in texts, f"本地盘入口「{gone}」又长回来了"
 
 
-def test_without_a_locked_order_the_current_folder_item_is_disabled(
+def test_without_a_locked_order_the_cloud_item_is_disabled(
         monkeypatch, tmp_path) -> None:
     """没锁定合同号时**不猜**是哪一单：置灰 + tooltip 说原因（铁律 3）。"""
     page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
     menu = page.show_box_menu(page._boxes[0])                 # noqa: SLF001
-    # 前两条都要按「有没有锁定单」置灰：都得知道是哪一单才动得了
-    for act in menu.actions()[:2]:
-        assert act.text() in ("从这一单的文件里选（含云端）", "从本机备份文件夹里选")
-        assert not act.isEnabled(), act.text()
-        assert "接单页" in act.toolTip()
+    act = menu.actions()[0]
+    assert act.text() == "从这一单的文件里选（含云端）"
+    assert not act.isEnabled()
+    assert "接单页" in act.toolTip()
 
 
-def test_picking_from_the_order_folder_without_an_order_points_the_way(
-        monkeypatch, tmp_path) -> None:
-    page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
-    said = page._pick_from_order_folder(page._boxes[0])       # noqa: SLF001
-    assert "还没锁定合同号" in said and "接单页" in said
-
-
-def test_the_go_to_orders_button_does_not_hinge_on_wording(
-        monkeypatch, tmp_path) -> None:
-    """「去接单页」的出现与否只看有没有锁定单，**不看提示语里写了什么字**。
-
-    2026-09-11 审出来的：原先写的是 `if "还没锁定合同号" in why`。而 why 有两个产地
-    （本页那句、跨模块的 files_open.order_folder_of），当天就有一轮改名扫过这个文件
-    5 处文案；哪次只扫中 4 处，这个 `in` 就静默不成立、按钮无声消失——不报错也不红。
-    这条用例故意把措辞换成完全不搭界的字，按钮还得在。
-    """
-    page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
-    monkeypatch.setattr(page, "order_folder", lambda: ("", "随便换过的一句话"))
-    page._pick_from_order_folder(page._boxes[0])          # noqa: SLF001
-    assert not page._bar.isHidden(), "没锁定单却没给「去接单页」的入口"  # noqa: SLF001
-
-
-def test_no_go_to_orders_button_when_the_order_is_locked(
-        monkeypatch, tmp_path) -> None:
-    """锁定了单、只是文件夹还没建——那不该指人去接单页锁单（它已经锁了）。"""
+def test_the_page_no_longer_has_any_local_folder_route(monkeypatch, tmp_path) -> None:
+    """核对页身上不许再有「按本机归档目录找文件」的方法（2026-09-15）。"""
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
-    monkeypatch.setattr(page, "order_folder", lambda: ("", "这一单的归档文件夹还没建。"))
-    page._pick_from_order_folder(page._boxes[0])          # noqa: SLF001
-    assert page._bar.isHidden(), "已经锁定单了，不该再指人去接单页锁单"  # noqa: SLF001
-
-
-def test_order_folder_comes_from_the_shell_context(monkeypatch, tmp_path) -> None:
-    """文件夹按壳层给的当前单算，本页不自己另存一份合同号状态。"""
-    from bll import files_open
-
-    page = _page(monkeypatch, tmp_path, ctx=_CTX)
-    seen: dict = {}
-    monkeypatch.setattr(files_open, "order_folder_of",
-                        lambda row: (seen.update(row) or (str(tmp_path), "")))
-    folder, why = page.order_folder()
-    assert seen == {"order_id": 1} and folder == str(tmp_path) and not why
+    for name in ("order_folder", "_pick_from_order_folder", "_open_order_folder",
+                 "_pick_from_sources", "_import_from_sources"):
+        assert not hasattr(page, name), f"本地盘那条路 {name} 又长回来了"
 
 
 # ---------------------------------------------------------------- 结果呈现

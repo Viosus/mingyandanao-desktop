@@ -286,53 +286,15 @@ def test_duplicate_number_never_reaches_the_user_as_a_crash():
     conn.close()
 
 
-def test_folder_lookup_never_claims_an_order_has_no_files(tmp_path, monkeypatch):
-    """有归档记录就绝不能说「还没有文件归到它名下」（铁律 3）。
+def test_the_local_folder_lookup_is_gone(tmp_path):
+    """「打开订单文件夹」那一族（按 files.archive_path 在本机找目录）2026-09-15 整个删掉。
 
-    2026-09-11 真机上真的发生了：补 LS 号只写号、不搬归档目录（rename_order_no 是搬的），
-    再叠加数据盘从 D 换到 E，于是算出来的目录和文件实际所在的目录两头都对不上，
-    「打开订单文件夹」对着 4 份文件的单答「还没有文件归到它名下」。
+    它曾经是「有归档记录就绝不能说没有文件」（2026-09-11 铁律 3 那次事故）的修补对象——
+    现在这条口径挪到了 AI 的 `order_files` / `get_order`（tests/test_ai_file_tools.py），
+    文件在不在以库里的记录为准，本机目录建没建不再说明任何事。
     """
     from bll import files_open
-    from bll.sources import importer
 
-    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    # order_folder_of 自己开连接、用完就 close，所以不能把同一个连接塞给它
-    db_path = str(tmp_path / "f.db")
-    real_connect = db.connect
-    db.connect(db_path).close()
-    monkeypatch.setattr(db, "connect", lambda p=None: real_connect(db_path))
-    conn = real_connect(db_path)
-    oid, no = order_ops.create_order(conn, customer="甲公司", project_name="一期",
-                                     contract_no="LS-F1")
-
-    # ① 真的没有文件：照旧说「还没建」
-    folder, why = files_open.order_folder_of({"order_id": oid})
-    assert folder == "" and "还没有文件归到它名下" in why
-
-    # ② 有文件、但归档目录在别处且**盘上还在**：退回那个目录并说明
-    other = tmp_path / "archive" / "甲公司" / "一期" / "未分类"
-    other.mkdir(parents=True)
-    (other / "料单.xlsx").write_bytes(b"x")
-    conn.execute("INSERT INTO files(order_id, archive_path, kind) VALUES(?,?,'material_xls')",
-                 (oid, str(other / "料单.xlsx")))
-    conn.commit()
-    folder, why = files_open.order_folder_of({"order_id": oid})
-    assert folder == str(other) and "不一致" in why
-
-    # ③ 有文件、但那个目录在这台机器上没了（换过数据盘）：如实报，**不许说没有文件**
-    (other / "料单.xlsx").unlink()
-    other.rmdir()
-    folder, why = files_open.order_folder_of({"order_id": oid})
-    assert folder == ""
-    assert "1 份文件登记在案" in why and "找不到" in why
-    assert "还没有文件归到它名下" not in why
-
-    # ④ 算出来的目录有了、但还有文件留在别处：两边都要说
-    want = tmp_path / "archive" / "甲公司" / "一期" / no
-    want.mkdir(parents=True)
-    other.mkdir(parents=True)
-    (other / "料单.xlsx").write_bytes(b"x")
-    folder, why = files_open.order_folder_of({"order_id": oid})
-    assert folder == str(want) and "还有文件在别的目录" in why
-    conn.close()
+    for name in ("order_folder_of", "open_order_folder", "open_folder", "reveal_in_explorer",
+                 "_local_only_path", "file_paths"):
+        assert not hasattr(files_open, name), f"本机盘那条路 {name} 又长回来了"

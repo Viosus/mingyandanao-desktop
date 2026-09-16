@@ -505,13 +505,14 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
     现在翻过来：**云端对象（`files.oss_key`）是真值，本机只是按对象键命名的缓存**。
 
     取件顺序（每一步都有理由，别随手调换）：
-    1. **没有 `oss_key`** = 还没上云。本机有就用本机并**如实说它还没上云**；是插件送来的取件网址
-       就先补传一次（取件 + 上云一次办完）；都没有就空手而归并说清楚，指向设置页那个「文件来源目录」。
+    1. **没有 `oss_key`** = 还没上云。有本体（本机文件 / 取件网址）就**先补传**、传成了按云端走；
+       传不上去时本机那份只是暂时的种子，交出去但把「还没上云 + 为什么」说全；连本体都没有就
+       空手而归并说清楚（2026-09-15 起不再把本机那份直接当读取结果——那是「本机为真」）。
     2. **本机改过还没回传**（`has_unsynced_local_change`）→ **读本机那份**并提示同步。
        用户拍板：不覆盖、不弹窗——人刚改完的东西不能被云端的旧内容盖掉。
     3. **缓存命中且哈希对得上** → 用缓存（省流量的效果照旧有，只是不再拿它当真值）。
     4. **本机备份哈希对得上** → 复制成缓存种子，不下载。
-    5. 下载 → 核哈希 → 落缓存。
+    5. 下载 → 核哈希 → 落缓存。**取不到就取不到**，不再退回本机那份（它没过第 4 步的核对）。
 
     **读取路径零写库**：不回写 `archive_path`、不写 `mtime`——那是「本地备份」和「上传基准」的
     语义，取件只是取件。写库留给 `upload_file` / `resync_if_changed`。
@@ -521,23 +522,29 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
     key = str(row.get("oss_key") or "").strip()
     local = _local_path_of(row)
 
-    # ---- 1. 还没上云 ----
+    # ---- 1. 还没上云：先补传，让云端成为真值 ----
+    # 2026-09-15 用户「把整个应用里面所有链接本地盘的接口全都弃用」：原先本机有实体就直接
+    # 当读取结果交出去——那正是「本机为真」。现在有本体（本机文件 / 取件网址）就**先传上去**，
+    # 传成了走下面的缓存流程；传不上去（云存储没配好、网断了）时本机那份只是**暂时的种子**，
+    # 交出去但把「还没上云 + 为什么」说全，人才知道这份文件别的机器还看不见。
     if not key:
-        if local:
-            return local, "这份文件还没上云，打开的是本机那份。"
         src = str(row.get("src_path") or "").strip()
         fid = row.get("id")
-        if fid is not None and src.lower().startswith(("http://", "https://")):
+        is_url = src.lower().startswith(("http://", "https://"))
+        if fid is not None and (local or is_url):
             ok, said = upload_file(conn, int(fid), client=client)
             if ok:
                 row = _full_row(conn, {"id": int(fid)})
                 key = str(row.get("oss_key") or "").strip()
+                local = _local_path_of(row)
+            elif local:
+                return local, f"这份文件还没上云（{said}），暂时读的是本机那份；云存储通了会自动补传。"
             else:
                 return "", said
         if not key:
             where = src or "未提供"
             return "", (f"这份文件还没上云，本机也找不到（记录里写的是 {where}）。"
-                        "可以在设置页「文件来源目录」里指一个存放它的目录，后台会自动补传。")
+                        "请把原件重新导入一次。")
 
     # ---- 2. 本机改过、还没回传 ----
     if has_unsynced_local_change(row, local):
@@ -570,18 +577,17 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
             pass
 
     # ---- 5. 下载 ----
+    # 走到这一步的本机副本**没有通过第 4 步的哈希核对**，与云端真值对不上（或核不了）。
+    # 原先云取不到就把它交出去、加一句「可能不是最新的」——那是拿一份已知对不上的东西
+    # 当结果，2026-09-15 起不再退回本机（用户「所有链接本地盘的接口全都弃用」）。
     cli = client or oss.load_client()
     if cli is None:
-        if local:
-            return local, "云存储没配好，打开的是本机那份，可能不是最新的。"
         return "", oss.status_text()
     try:
         data = cli.get_object(key)
     except oss.OssUnavailable as exc:
         _log(f"下载失败 {key}: {exc!r}")
-        if local:
-            return local, f"云端没取回来（{exc}），打开的是本机那份，可能不是最新的。"
-        return "", str(exc)
+        return "", f"云端没取回来：{exc}"
     if want and sha256_bytes(data) != want:
         # 云上那份与库里记的对不上：**不落盘、不将就**，这是数据完整性问题（铁律 3）
         return "", "云端那份文件与记录的哈希对不上，没有取用；请联系管理员核对。"

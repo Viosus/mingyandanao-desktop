@@ -1,7 +1,11 @@
-"""拖进对话的文件卡片，与「从已链接的文件夹里挑」的选择器。
+"""拖进对话的文件卡片。
 
 定位（2026-08-28 用户反馈第 2 条）：「会话里需要能直接放入文件，放入文件需要有
 两个选项，一个是直接放入，一个是打开已经联通的客户数据库/文件夹」。
+**第二个选项（`SourcePicker`：把已链接的本机 / 共享盘目录扫成一棵树让人挑）2026-09-15 删掉**
+——用户「把整个应用里面所有链接本地盘的接口全都弃用，这些带来的遗留问题太多了」。
+那条链的头是「系统去翻某个本机目录」，正是要弃用的接口；现在对话页「文件」按钮走
+QFileDialog 当场选，尾巴（登记 + 上云）一个不少。
 
 两条口径：
 
@@ -17,16 +21,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QDialog,
-    QDialogButtonBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -161,98 +161,3 @@ def _can_parse(fmt: str) -> bool:
     return can_auto_parse(fmt)
 
 
-class SourcePicker(QDialog):
-    """从**已链接的**客户文件夹里挑文件。
-
-    刻意不用 QFileDialog：用户反馈要的是「打开已经联通的客户数据库/文件夹」——
-    一棵已链接资料源的树，而不是又让人从头找一遍盘符。
-    """
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("从客户文件夹选择")
-        self.resize(T.px(720), T.px(520))
-        self._picked: list[str] = []
-
-        col = QVBoxLayout(self)
-        col.setContentsMargins(T.px(16), T.px(14), T.px(16), T.px(14))
-        col.setSpacing(T.px(8))
-
-        self._hint = QLabel("")
-        self._hint.setProperty("class", "infoText")
-        self._hint.setWordWrap(True)
-        col.addWidget(self._hint)
-
-        self._tree = QTreeWidget()
-        self._tree.setHeaderLabels(("名称", "类型", "位置"))
-        self._tree.setColumnWidth(0, T.px(320))
-        self._tree.itemDoubleClicked.connect(lambda *_: self._accept_if_file())
-        col.addWidget(self._tree, stretch=1)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("选好了")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
-        buttons.accepted.connect(self._accept_if_file)
-        buttons.rejected.connect(self.reject)
-        col.addWidget(buttons)
-
-        wire_button_cursors(self)
-        self._load()
-
-    def _load(self) -> None:
-        from bll.sources.scanner import scan_folder
-        from bll.sources.store import load_data_sources
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
-            return
-        try:
-            sources = load_data_sources(conn, only_enabled=True)
-        finally:
-            conn.close()
-
-        if not sources:
-            self._hint.setText(
-                "还没有链接任何客户资料文件夹。到设置页链接一个之后，"
-                "这里就能直接从里面挑文件了。")
-            return
-
-        found = 0
-        for s in sources:
-            node = QTreeWidgetItem((s.label, "文件夹", s.root_path))
-            self._tree.addTopLevelItem(node)
-            if not s.exists:
-                node.setText(1, "连不上")
-                node.setDisabled(True)
-                continue
-            result = scan_folder(s.root_path)
-            for item in result.items:
-                child = QTreeWidgetItem((
-                    Path(item.path).name,
-                    _KIND_ZH.get(item.doc_kind, item.doc_kind),
-                    item.rel_path))
-                child.setData(0, Qt.ItemDataRole.UserRole, item.path)
-                node.addChild(child)
-                found += 1
-            node.setExpanded(True)
-        self._hint.setText(
-            f"已链接 {len(sources)} 个文件夹，共 {found} 份单据。双击选中。"
-            if found else f"已链接 {len(sources)} 个文件夹，但里面没扫到可识别的单据。")
-
-    def _accept_if_file(self) -> None:
-        items = self._tree.selectedItems()
-        paths = [
-            str(i.data(0, Qt.ItemDataRole.UserRole)) for i in items
-            if i.data(0, Qt.ItemDataRole.UserRole)]
-        if not paths:
-            self._hint.setText("请选中一个文件（文件夹本身不能选）。")
-            return
-        self._picked = paths
-        self.accept()
-
-    def picked(self) -> list[str]:
-        return list(self._picked)

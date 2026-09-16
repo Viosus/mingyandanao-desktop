@@ -76,6 +76,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     page_key = "chat"
     theme_key = "chat"
     page_title = "AI 对话"
+    #: 测试时置 False：「文件」按钮的文件对话框只建不弹（同别的页的口径，模态会把离屏测试卡死）
+    _exec_dialogs = True
 
     def _build(self) -> None:
         self._service: ChatService | None = None
@@ -129,7 +131,6 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._sidebar.hide()
         self._sidebar_pinned = True
         self._sidebar.installEventFilter(self)
-        self.refresh_banner()
 
     # ---------------- 侧栏 ----------------
 
@@ -364,14 +365,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
 
-        # 常驻提示条（用户反馈第 10 条：没链接客户文件夹时要一直有行小字）
-        self._banner = QLabel("")
-        self._banner.setObjectName("chatBanner")
-        self._banner.setWordWrap(True)
-        self._banner.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._banner.mousePressEvent = self._on_banner_clicked  # noqa: SLF001
-        self._banner.hide()
-        v.addWidget(self._banner)
+        # 原先这里有一行常驻小字「还没有链接客户资料文件夹」（用户反馈第 10 条），
+        # 2026-09-15 随「链接本机文件夹」整套功能一起删（用户「所有链接本地盘的接口全都弃用」）
 
         # 消息流：外层滚动，内层居中限宽
         #
@@ -439,12 +434,13 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         action_row = QHBoxLayout()
         action_row.setContentsMargins(6, 0, 0, 0)
         action_row.setSpacing(8)
-        # 「文件」：打开已链接的客户文件夹去挑（用户反馈第 2 条的第二个选项；
-        # 刻意不用 QFileDialog——要的是「已经联通的文件夹」，不是从头找盘符）
+        # 「文件」：从电脑上当场选一份或几份（2026-09-15 改）。原先是「打开已链接的客户文件夹去挑」
+        # ——系统去翻本机 / 共享盘目录树，链条的头就是本地盘，用户拍板全部弃用；当场选的文件
+        # 后续照旧走 offer_files → 卡片 → import_file（登记 + 上云），尾巴一个不少。
         self._file_btn = QPushButton("文件")
         set_btn_role(self._file_btn, "muted")
-        self._file_btn.setToolTip("从已链接的客户文件夹里挑，或直接把文件拖进来")
-        self._file_btn.clicked.connect(self._pick_from_sources)
+        self._file_btn.setToolTip("从电脑上选文件放进对话，或直接把文件拖进来")
+        self._file_btn.clicked.connect(self._pick_from_disk)
         action_row.addWidget(self._file_btn)
 
         # 会话列表的收起/展开按钮**不在这一排**（2026-09-15 用户「把会话输入框里的展开按钮删掉」）：
@@ -589,11 +585,17 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         assert self._service is not None
         self._session_id = session_id
         self._clear_messages()
-        history = self._service.load_history(session_id)
-        # 维护会话恒视为已命名——「维护 · 」前缀已说明身份，
-        # 不然空的维护会话被点开再发言，首条消息会把前缀顶掉
-        self._session_titled = (bool(history)
-                                or self._service.session_mode(session_id) == "maintenance")
+        # 消息区已经清空了，历史读不出来（没登录时 db.connect() 抛 DbUnavailable）必须在流里
+        # 说一句，否则人看到的是一片空白、以为这个会话本来就是空的（2026-09-15）
+        try:
+            history = self._service.load_history(session_id)
+            # 维护会话恒视为已命名——「维护 · 」前缀已说明身份，
+            # 不然空的维护会话被点开再发言，首条消息会把前缀顶掉
+            self._session_titled = (bool(history)
+                                    or self._service.session_mode(session_id) == "maintenance")
+        except OSError as exc:
+            self._add(NoticeLine(f"这个会话的记录读不出来：{exc}", "error"))
+            return
         if not history:
             self._show_empty_hint()
             return
@@ -722,9 +724,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self.navigate.emit("form", {"form": form})
             return f"已请求在工作区打开「{form}」表单。"
         if str(params.get("focus") or "") == "import":
-            self.refresh_banner()
             return ("把料单、合同直接拖进对话就能导入；"
-                    "或者点输入框旁边的「文件」，从已链接的客户文件夹里挑。")
+                    "或者点输入框旁边的「文件」，从电脑上选。")
         return "已展开对话栏。"
 
     def focus_input(self) -> bool:
@@ -767,14 +768,24 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._drop_empty_hint()
         self._add(MessageBlock("user", text))
         if not self._session_titled:
-            self._service.rename_session(self._session_id, text[:20])
-            self._session_titled = True
-            row = self._session_list.currentRow()
-            if row >= 0:
-                item = self._session_list.item(row)
-                mode = str(item.data(Qt.ItemDataRole.UserRole + 1) or "normal")
-                item.setText(_session_label(text[:20], mode))
-                item.setData(Qt.ItemDataRole.UserRole + 2, text[:20])
+            # **给会话起名不许拦住发送**（2026-09-15，erpf-21 复现）：没登录时 rename_session 里的
+            # db.connect() 抛 DbUnavailable，而这时用户那条消息已经上屏、输入框已经清空——异常在
+            # 槽里逸出去，永远没有回复、也没有一行错误。真正能把「连不上库」说给人听的是
+            # run_turn 里那条 on_event("error") 正路，得让它跑到。起名失败就下次再起。
+            try:
+                self._service.rename_session(self._session_id, text[:20])
+            except OSError as exc:
+                import sys
+
+                print(f"[chat] 给会话起名失败（不拦发送）: {exc!r}", file=sys.stderr, flush=True)
+            else:
+                self._session_titled = True
+                row = self._session_list.currentRow()
+                if row >= 0:
+                    item = self._session_list.item(row)
+                    mode = str(item.data(Qt.ItemDataRole.UserRole + 1) or "normal")
+                    item.setText(_session_label(text[:20], mode))
+                    item.setData(Qt.ItemDataRole.UserRole + 2, text[:20])
         self._set_busy(True)
         self._turn_tools = []
         self._current_block = None
@@ -886,27 +897,6 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
     # ---------------- 文件投放（用户反馈第 2、10 条）----------------
 
-    def refresh_banner(self) -> None:
-        """刷新那行常驻小字。没链接文件夹、或资料源连不上时才显示。"""
-        try:
-            from bll.sources.store import sources_banner_text
-            from bll.store import db
-
-            conn = db.connect()
-        except Exception:  # noqa: BLE001 - 提示条失败不该拖垮对话页
-            return
-        try:
-            text = sources_banner_text(conn)
-        except Exception:  # noqa: BLE001
-            return
-        finally:
-            conn.close()
-        self._banner.setText(text + "　点这里去设置页链接")
-        self._banner.setVisible(bool(text))
-
-    def _on_banner_clicked(self, event) -> None:  # noqa: ARG002
-        self.go("settings", {"focus": "sources"})
-
     # 拖放事件一族在 PageDragFeedback 里（含高亮），这里只说收下之后干嘛
     def on_files_dropped(self, paths: list[str]) -> None:
         """文件拖进对话（用户反馈第 2 条的第一个选项）。
@@ -928,12 +918,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._drop_cards[path] = card
         self._scroll_to_bottom()
 
-    def _pick_from_sources(self) -> None:
-        from ui.widgets.file_drop import SourcePicker
+    def _pick_from_disk(self) -> None:
+        """「文件」按钮：从电脑上当场选文件放进对话（2026-09-15，替掉翻已链接文件夹那条）。"""
+        from PySide6.QtWidgets import QFileDialog
 
-        dialog = SourcePicker(self)
-        if dialog.exec() and dialog.picked():
-            self.offer_files(dialog.picked())
+        if not self._exec_dialogs:
+            return
+        paths, _ = QFileDialog.getOpenFileNames(self, "选择要放进对话的文件", "")
+        if paths:
+            self.offer_files(paths)
 
     def _on_file_decided(self, action: str, path: str) -> None:
         card = self._drop_cards.pop(path, None)

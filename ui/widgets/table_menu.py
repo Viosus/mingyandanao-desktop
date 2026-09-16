@@ -30,7 +30,7 @@ from PySide6.QtWidgets import QMenu, QMessageBox, QTableWidget
 from ui.styles.loader import apply_message_box_style
 
 
-#: 没有「所属文件」概念的表：不加「打开所属文件 / 打开所在订单文件夹」两项
+#: 没有「所属文件」概念的表：不加「打开所属文件」那一项
 _NO_FILE_KINDS = ("order", "change_log")
 
 
@@ -203,17 +203,12 @@ class RowMenu(QObject):
                 why = ref.why_not
 
         ok = ref is not None and ref.ok
-        row0 = rows[0] if rows else {}
-        for text, handler in (
-            ("打开所属文件", lambda: self._open(ref, "file")),
-            # 2026-09-07 用户第 9 条：打开的是**所在订单文件夹**（客户/项目/单号 那一层），
-            # 没挂单号才退回文件自己的目录
-            ("打开所在订单文件夹", lambda: self._open_order_folder(row0, ref)),
-        ):
-            act = menu.addAction(text, handler)
-            act.setEnabled(ok)
-            if not ok:
-                act.setToolTip(why or "这一条找不到对应的文件")
+        # 只剩「打开所属文件」：原先还有一项按 files.archive_path 在本机找目录并打开的，
+        # 2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）——文件本体在云端、本机多半没有
+        act = menu.addAction("打开所属文件", lambda: self._open(ref, "file"))
+        act.setEnabled(ok)
+        if not ok:
+            act.setToolTip(why or "这一条找不到对应的文件")
 
         # 图纸才有「用 CAD 打开」（用户反馈第 12 条）
         # **只看记录里那个文件名的后缀，不取件**：菜单是点右键那一刻现搭的，
@@ -229,18 +224,8 @@ class RowMenu(QObject):
 
     # ---------------------------------------------------------------- 动作
 
-    def _open_order_folder(self, row: dict, ref) -> None:
-        from bll.files_open import open_order_folder
-
-        payload = dict(row or {})
-        if ref is not None:
-            payload.setdefault("src_path", ref.src_path)
-            payload.setdefault("archive_path", ref.archive_path)
-        _ok, said = open_order_folder(payload)
-        self._say(said)
-
     def _open(self, ref, how: str) -> None:
-        from bll.files_open import local_path_for, open_file, open_in_cad, reveal_in_explorer
+        from bll.files_open import local_path_for, open_file, open_in_cad
 
         if ref is None:
             self._say("这一条没有关联到任何文件。")
@@ -255,8 +240,7 @@ class RowMenu(QObject):
         if not path:
             self._say(note or "文件已经不在了。")
             return
-        opener = {"file": open_file, "folder": reveal_in_explorer,
-                  "cad": open_in_cad}[how]
+        opener = {"file": open_file, "cad": open_in_cad}[how]
         _ok, said = opener(path)
         self._say(f"{note}{said}" if note else said)
 

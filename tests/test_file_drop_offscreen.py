@@ -165,30 +165,29 @@ def test_register_only_path(tmp_path, monkeypatch):
     conn.close()
 
 
-def test_banner_shows_when_no_sources_linked(tmp_path, monkeypatch):
-    """用户反馈第 10 条：没链接文件夹时对话页要一直有行小字。"""
-    from bll.store import db as db_mod
-
-    db_path = str(tmp_path / "t.db")
-    db_mod.connect(db_path).close()
-    real = db_mod.connect
-    monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
+def test_the_file_button_picks_from_disk_and_the_banner_is_gone(monkeypatch):
+    """2026-09-15「所有链接本地盘的接口全都弃用」：对话页「文件」不再翻已链接的客户文件夹
+    （SourcePicker 整个删了），改成从电脑上当场选；那行「还没有链接客户资料文件夹」的常驻
+    小字（用户反馈第 10 条）随功能一起下线。当场选的文件仍走 offer_files → 卡片 → 登记上云。
+    """
+    from PySide6.QtWidgets import QFileDialog
 
     from activity.chat_activity import ChatActivity
 
     page = ChatActivity()
-    page.refresh_banner()
-    assert not page._banner.isHidden()                      # noqa: SLF001
-    assert "还没有链接" in page._banner.text()               # noqa: SLF001
+    assert not hasattr(page, "_banner") and not hasattr(page, "refresh_banner")
+    assert not hasattr(page, "_pick_from_sources")
+    import ui.widgets.file_drop as file_drop
 
-    # 链接之后就不啰嗦了
-    from bll.sources.store import add_data_source
+    assert not hasattr(file_drop, "SourcePicker")
 
-    folder = tmp_path / "客户"
-    folder.mkdir()
-    conn = real(db_path)
-    add_data_source(conn, folder)
-    conn.close()
-
-    page.refresh_banner()
-    assert page._banner.isHidden()                          # noqa: SLF001
+    offered: list[list[str]] = []
+    monkeypatch.setattr(page, "offer_files", offered.append)
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames",
+                        staticmethod(lambda *a, **k: (["C:/x/料单.xls"], "")))
+    page._exec_dialogs = False                              # noqa: SLF001 - 离屏：不弹
+    page._pick_from_disk()                                  # noqa: SLF001
+    assert offered == [], "_exec_dialogs=False 时不该弹对话框"
+    page._exec_dialogs = True                               # noqa: SLF001
+    page._pick_from_disk()                                  # noqa: SLF001
+    assert offered == [["C:/x/料单.xls"]]

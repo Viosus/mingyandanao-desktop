@@ -34,9 +34,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -47,15 +44,16 @@ from activity._base import PageActivity
 from bll.widgets.theme import T
 from ui.widgets.flow_label import FlowLabel
 from ui.styles.loader import (
-    apply_message_box_style,
     mark_panel,
     set_btn_role,
     wire_button_cursors,
 )
 
+#: 「数据源」（链接本机 / 共享盘目录让系统去扫）2026-09-15 整组摘掉——用户「把整个应用里面
+#: 所有链接本地盘的接口全都弃用」。`data_sources` 表与 bll/sources/store.py 留着不动
+#: （共库没有 ALTER/DROP 权限，customer_overview 还在 JOIN 它），只是界面上没有入口了。
 _SECTIONS = (
     ("appearance", "外观"),
-    ("sources", "数据源"),
     ("account", "账号"),
     ("model", "模型"),
     ("cad", "CAD 通道"),
@@ -152,7 +150,6 @@ class SettingsActivity(PageActivity):
         self.refresh()
 
     def refresh(self) -> None:
-        self._refresh_sources()
         self._refresh_account()
         self._refresh_model()
         self._refresh_cad()
@@ -164,7 +161,7 @@ class SettingsActivity(PageActivity):
         page, grid = _panel("外观")
 
         self._theme_box = QComboBox()
-        self._theme_box.addItem("深色（工控绿黑）", "dark")
+        self._theme_box.addItem("深色", "dark")     # 「工控绿黑」2026-09-15 退休：强调色只剩橙，绿不再是标识
         self._theme_box.addItem("浅色", "light")
         self._theme_box.currentIndexChanged.connect(self._on_appearance_changed)
         grid.addWidget(_label("主题"), 0, 0)
@@ -272,195 +269,6 @@ class SettingsActivity(PageActivity):
             window.refresh_theme()
         self._hint.setText("外观已更新。")
 
-    # ------------------------------------------------------------ 数据源
-
-    def _build_sources(self) -> QWidget:
-        page = QFrame()
-        mark_panel(page)
-        col = QVBoxLayout(page)
-        col.setContentsMargins(14, 10, 14, 12)
-        col.setSpacing(8)
-
-        cap = QLabel("客户资料文件夹")
-        cap.setProperty("class", "formSectionTitle")
-        col.addWidget(cap)
-
-        note = QLabel(
-            "把客户资料所在的文件夹链接进来，料单、合同、图纸就能直接从里面取。"
-            "可以链接多个。系统只读扫描，永远不往这些目录里写东西。")
-        note.setProperty("class", "infoText")
-        note.setWordWrap(True)
-        col.addWidget(note)
-
-        self._source_list = QListWidget()
-        self._source_list.setObjectName("sourceList")
-        col.addWidget(self._source_list, stretch=1)
-
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        add = QPushButton("链接文件夹")
-        set_btn_role(add, "primary")
-        add.clicked.connect(self._add_source)
-        row.addWidget(add)
-
-        self._scan_btn = QPushButton("立即扫描")
-        set_btn_role(self._scan_btn, "ghost")
-        self._scan_btn.clicked.connect(self._scan_selected)
-        row.addWidget(self._scan_btn)
-
-        self._toggle_btn = QPushButton("停用/启用")
-        set_btn_role(self._toggle_btn, "ghost")
-        self._toggle_btn.clicked.connect(self._toggle_selected)
-        row.addWidget(self._toggle_btn)
-
-        unlink = QPushButton("取消链接")
-        set_btn_role(unlink, "fail")
-        unlink.setToolTip("只解除链接，不删任何文件，也不删已入库的单据")
-        unlink.clicked.connect(self._unlink_selected)
-        row.addWidget(unlink)
-        row.addStretch()
-        col.addLayout(row)
-
-        self._source_hint = QLabel("")
-        self._source_hint.setProperty("class", "infoText")
-        self._source_hint.setWordWrap(True)
-        col.addWidget(self._source_hint)
-        return page
-
-    def _refresh_sources(self) -> None:
-        from bll.sources.store import load_data_sources
-        from bll.store import db
-
-        self._source_list.clear()
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._source_hint.setText(f"打不开数据库：{exc}")
-            return
-        try:
-            sources = load_data_sources(conn)
-        finally:
-            conn.close()
-
-        for s in sources:
-            who = f"（{s.customer_name}）" if s.customer_name else ""
-            item = QListWidgetItem(f"{s.label}{who}　·　{s.root_path}　·　{s.status_text()}")
-            item.setData(Qt.ItemDataRole.UserRole, s.id)
-            self._source_list.addItem(item)
-        self._source_hint.setText(
-            f"已链接 {len(sources)} 个文件夹。" if sources
-            else "还没有链接任何文件夹。链接之后，单据可以直接从文件夹里拖进对话。")
-
-    def _selected_source_id(self) -> int | None:
-        item = self._source_list.currentItem()
-        if item is None:
-            self._source_hint.setText("请先在上面选中一个文件夹。")
-            return None
-        return int(item.data(Qt.ItemDataRole.UserRole))
-
-    def _add_source(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "选择客户资料文件夹")
-        if not folder:
-            return
-        from bll.sources.store import add_data_source
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._source_hint.setText(f"打不开数据库：{exc}")
-            return
-        try:
-            add_data_source(conn, folder)
-        finally:
-            conn.close()
-        self._refresh_sources()
-        self._source_hint.setText(
-            f"已链接「{Path(folder).name}」。点「立即扫描」看看里面有什么单据。")
-        self.notify_stage_changed()
-
-    def _scan_selected(self) -> None:
-        source_id = self._selected_source_id()
-        if source_id is None:
-            return
-        from bll.sources.scanner import scan_folder
-        from bll.sources.store import load_data_sources, mark_scanned
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._source_hint.setText(f"打不开数据库：{exc}")
-            return
-        try:
-            target = [s for s in load_data_sources(conn) if s.id == source_id]
-            if not target:
-                self._source_hint.setText("这个文件夹已经不在列表里了。")
-                return
-            # 扫描可能要几十秒（共享盘），先把状态说清楚再动手
-            self._source_hint.setText("正在扫描……共享盘上可能要等一会儿。")
-            self._source_hint.repaint()
-            result = scan_folder(target[0].root_path, conn=conn, source_id=source_id)
-            mark_scanned(conn, source_id, result.summary_text())
-        finally:
-            conn.close()
-        self._refresh_sources()
-        self._source_hint.setText(result.summary_text())
-
-    def _toggle_selected(self) -> None:
-        source_id = self._selected_source_id()
-        if source_id is None:
-            return
-        from bll.sources.store import load_data_sources, set_source_enabled
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._source_hint.setText(f"打不开数据库：{exc}")
-            return
-        try:
-            target = [s for s in load_data_sources(conn) if s.id == source_id]
-            if not target:
-                return
-            set_source_enabled(conn, source_id, not target[0].enabled)
-            now = "启用" if not target[0].enabled else "停用"
-        finally:
-            conn.close()
-        self._refresh_sources()
-        self._source_hint.setText(f"已{now}。")
-
-    def _unlink_selected(self) -> None:
-        source_id = self._selected_source_id()
-        if source_id is None:
-            return
-        box = QMessageBox(self)
-        box.setWindowTitle("取消链接")
-        box.setText("取消链接之后，这个文件夹里的文件一个都不会删，"
-                    "已经入库的单据也仍在库里。只是不再从这里取新文件了。")
-        box.setStandardButtons(
-            QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Ok)
-        box.button(QMessageBox.StandardButton.Ok).setText("取消链接")
-        box.button(QMessageBox.StandardButton.Cancel).setText("再想想")
-        apply_message_box_style(box)
-        if box.exec() != QMessageBox.StandardButton.Ok:
-            return
-
-        from bll.sources.store import remove_data_source
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._source_hint.setText(f"打不开数据库：{exc}")
-            return
-        try:
-            said = remove_data_source(conn, source_id)
-        finally:
-            conn.close()
-        self._refresh_sources()
-        self._source_hint.setText(said)
-
     # ------------------------------------------------------------ 账号
 
     def _build_account(self) -> QWidget:
@@ -497,6 +305,11 @@ class SettingsActivity(PageActivity):
         refresh = getattr(window, "refresh_identity", None)
         if callable(refresh):
             refresh()
+        # 底栏那句连库状态也一起刷（2026-09-15）：公司库要登录才连，登录成功那一刻底栏还写着
+        # 「还没登录过公司账号」，原先要重启才消失
+        refresh_footer = getattr(window, "refresh_footer_stats", None)
+        if callable(refresh_footer):
+            refresh_footer()
 
     @staticmethod
     def _account_rows() -> list[tuple[str, str]]:

@@ -14,8 +14,10 @@
    要重跑库里那一单，AI 的 run_check 工具也走同一条路（`bll/check/from_db.py`）。
 2. **点框 = 选文件**：菜单第一项是「从这一单的文件里选（含云端）」——按 `files` 表里的
    记录挑，取件走 `blobs.materialize`，因此不受归档目录对不对得上影响；单号取壳层
-   `order_context()` 给的那一单，本页不自己另存单号状态。其余几条走目录：「从本机备份
-   文件夹里选」「选别的订单文件夹」「从已链接的客户文件夹里选」「在文件管理器里打开」。
+   `order_context()` 给的那一单，本页不自己另存单号状态。另外两条是**人当场从电脑上选**
+   （「从电脑上选文件…」「整个文件夹都放进来…」）。**2026-09-15 删掉的三条**：「从本机备份
+   文件夹里选」「从已链接的客户文件夹里选」「在文件管理器里打开当前单文件夹」——都是系统
+   自己去翻本机归档目录（用户「所有链接本地盘的接口全都弃用」）。
    没锁定单号时如实说并指去接单页，**不猜**（铁律 3）。
 3. **右上角「增加核对框」**：想三份四份一起对就加框，两两都会比。
 4. **图片与 CAD 先转文字再对**：DXF/DWG 走 `bll/drawings.open_any_drawing` 读图内
@@ -126,14 +128,16 @@ class _BoxCheckWorker(QThread):
         super().__init__(parent)
         self._jobs = jobs
         self._key_column = key_column
+        #: 词表没装上时的中文原因（空串 = 装上了）。主线程在 done 之后拼进提示条。
+        self.vocab_note = ""
 
     def run(self) -> None:  # noqa: D102
         try:
             from bll.check.from_files import read_box, run_box_check
 
             boxes = [read_box(paths, label=label) for label, paths in self._jobs]
-            report = run_box_check(boxes, vocab=self._vocabulary(),
-                                   key_column=self._key_column)
+            vocab, self.vocab_note = self._vocabulary()
+            report = run_box_check(boxes, vocab=vocab, key_column=self._key_column)
             self.done.emit(boxes, report, "")
         except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
@@ -157,13 +161,16 @@ class _BoxCheckWorker(QThread):
             from bll.store import db
 
             conn = db.connect()
-            return Vocabulary.from_db(conn)
+            return Vocabulary.from_db(conn), ""
         except Exception as exc:    # noqa: BLE001 - 词表是锦上添花，读不到就比字面
             import sys
 
             print(f"[check] 语义词表读不到，本次按字面比: {exc!r}",
                   file=sys.stderr, flush=True)
-            return Vocabulary()
+            # **要说出来**（2026-09-15，erpf-21 离屏复现）：没登录时 db.connect() 抛 DbUnavailable，
+            # 原先这里静默退回空词表按字面比，而空词表下 semantics._plain 会对每个不相等的格说
+            # 「词典里也查不到这两个词的关系」——词典根本没打开却宣称查过。
+            return Vocabulary(), f"这一次没用上词典页的语义词表，文字只按字面比——原因：{exc}"
         finally:
             if conn is not None:
                 try:
@@ -492,9 +499,13 @@ class CheckActivity(PageActivity):
         # **不落库**要说在明处：人会拿这一页当台账，得知道这些发现关页就没了。
         # 这句从句尾提到句首——原先它排在 report.summary 与输入清单后面，
         # 是一行 13px 灰字里最要紧、却最容易被漏掉的一句。
+        # 词表没装上要说在提示条上（2026-09-15）：没登录时词典打不开，文字只按字面比，
+        # 而语义规则的措辞会像查过词典一样——人得知道这一次没查
+        vocab_note = str(getattr(self._box_worker, "vocab_note", "") or "")
         self._hint.setText(
             "按框比对是即时的，不写进数据库（要留档请用「订单云文件夹」把这一单导进去）。"
-            f"这一次用的是：{describe_boxes(boxes)}")
+            f"这一次用的是：{describe_boxes(boxes)}"
+            + (f"　{vocab_note}" if vocab_note else ""))
         self._bar.hide()
 
     # ---- 点框：从哪儿选文件 ----
@@ -521,25 +532,18 @@ class CheckActivity(PageActivity):
         act.setToolTip("按库里这一单名下的文件挑；只在云端的会先拉回本机再读"
                        if has_order else "还没锁定合同号——先到接单页锁定这一单")
         act.triggered.connect(lambda _=False: self._pick_from_order_files(box))
-        act = menu.addAction("从本机备份文件夹里选")
-        act.setEnabled(has_order)
-        act.setToolTip("打开这一单的归档文件夹（客户/项目/合同号 三层）挑文件"
-                       if has_order else "还没锁定合同号——先到接单页锁定这一单")
-        act.triggered.connect(lambda _=False: self._pick_from_order_folder(box))
+        # 2026-09-15 删掉三条走本机归档目录的路（用户「所有链接本地盘的接口全都弃用」）：
+        # 「从本机备份文件夹里选」「从已链接的客户文件夹里选」「在文件管理器里打开当前单文件夹」。
+        # 留下的两条是**人当场从电脑上选**——那不是「链接本地盘」，是正当的输入口。
         for text, handler, tip in (
-                ("选择一个订单文件夹…", self._pick_from_any_folder,
-                 "换一个订单文件夹，从里面挑要对的文件"),
+                ("从电脑上选文件…", self._pick_from_any_folder,
+                 "从电脑上挑一份或几份要对的文件"),
                 ("整个文件夹都放进来…", self._pick_whole_folder,
-                 "选一个文件夹，把里面认得出的单据一次全收进这个框"),
-                ("从已链接的客户文件夹里选", self._pick_from_sources,
-                 "从设置页链接过的客户资料文件夹里挑")):
+                 "选一个文件夹，把里面认得出的单据一次全收进这个框")):
             a = menu.addAction(text)
             a.setToolTip(tip)
             a.triggered.connect(lambda _=False, h=handler, b=box: h(b))
         menu.addSeparator()
-        a = menu.addAction("在文件管理器里打开当前单文件夹")
-        a.setEnabled(has_order)
-        a.triggered.connect(lambda _=False: self._open_order_folder())
         a = menu.addAction("清空这个框")
         a.setEnabled(bool(box.paths()))
         a.triggered.connect(lambda _=False, b=box: b.clear_files())
@@ -549,32 +553,6 @@ class CheckActivity(PageActivity):
         if self._exec_dialogs:
             menu.exec(box.mapToGlobal(box.rect().bottomLeft()))
         return menu
-
-    def order_folder(self) -> tuple[str, str]:
-        """当前单的归档文件夹。返回 (目录, 拿不到时的中文原因)。**不猜是哪一单**。"""
-        from bll.files_open import order_folder_of
-
-        ctx = self.order_context()
-        if ctx.get("order_id") is None:
-            return "", ("还没锁定合同号，不知道该打开哪一单的文件夹。"
-                        "先到接单页在检索栏填上合同号（或点某一行订单），再回来选。")
-        folder, why = order_folder_of({"order_id": ctx.get("order_id")})
-        return folder, why
-
-    def _pick_from_order_folder(self, box: CheckDropBox) -> str:
-        folder, why = self.order_folder()
-        if not folder:
-            self._hint.setText(why)
-            # 「去接单页」只在**真的没锁定单**时给，判据是上下文里的 order_id，
-            # **不是**去 why 里搜文案（2026-09-11 审出来的）。原先写的是
-            # `if "还没锁定合同号" in why`，而 why 有两个产地：这里第 400 行那句，
-            # 和跨模块的 `files_open.order_folder_of`。哪天谁把措辞改一个字
-            # （当天就有一轮「单号」→「合同号」扫过这个文件 5 处），`in` 就静默不成立，
-            # 按钮无声消失——不报错、不红测试，正是本项目最忌讳的那种失败。
-            if self.order_context().get("order_id") is None:
-                self._bar.show_hint(why, action="去接单页", page="orders", kind="warn")
-            return why
-        return self._pick_files(box, folder)
 
     def _pick_from_any_folder(self, box: CheckDropBox) -> str:
         return self._pick_files(box, self._last_import_dir)
@@ -622,13 +600,13 @@ class CheckActivity(PageActivity):
             r["name"] = Path(raw.replace("\\", "/")).name or "（无文件名）"
             r["kind_zh"] = DOC_KIND_ZH.get(str(r.get("doc_kind") or ""),
                                            str(r.get("doc_kind") or "")) or "未分类"
-            # 「在哪儿」分三种说法（2026-09-12 取件改成云端为真之后）：
-            # 本机缓存 = 已经取回来过、点了马上能用；本机备份 = 导入时留的那一份；
-            # 云端 = 要现取。**这只是给人看的标注**，真取件一律走 blobs.materialize。
+            # 「在哪儿」三种说法（2026-09-15 收口）：本机缓存 = 已经取回来过、点了马上能用；
+            # 云端 = 要现取；还没上云 = 只在导入它的那台机器上。**不再探本机两列路径**
+            # （原先按 archive_path / src_path is_file() 标「本机备份」——那是按本机目录下结论，
+            # 用户「所有链接本地盘的接口全都弃用」）。这只是给人看的标注，真取件一律走 materialize。
             r["cached"] = blobs.is_cached(r)
-            r["backup"] = bool(next((p for p in (r.get("archive_path"), r.get("src_path"))
-                                     if p and Path(str(p)).is_file()), None))
-            r["local"] = r["cached"] or r["backup"]
+            r["backup"] = not str(r.get("oss_key") or "").strip()
+            r["local"] = r["cached"]
         return rows, ""
 
     def _pick_from_order_files(self, box: CheckDropBox) -> str:
@@ -671,10 +649,8 @@ class CheckActivity(PageActivity):
                 where = "本机缓存"
             elif r.get("oss_key"):
                 where = "云端"
-            elif r["backup"]:
-                where = "本机备份（还没上云）"
             else:
-                where = "找不到实体"
+                where = "还没上云（只在导入它的那台机器上）"
             lst.addItem(f"{r['kind_zh']}　{r['name']}　（{where}）")
         lst.setCurrentRow(0)
         v.addWidget(lst)
@@ -759,17 +735,6 @@ class CheckActivity(PageActivity):
         self._last_import_dir = folder
         return self._take(box, [folder])
 
-    def _pick_from_sources(self, box: CheckDropBox) -> str:
-        from ui.widgets.file_drop import SourcePicker
-
-        if not self._exec_dialogs:
-            return ""
-        dialog = SourcePicker(self)
-        if dialog.exec() and dialog.picked():
-            return self._take(box, dialog.picked())
-        self._hint.setText("没有选择文件。")
-        return "没有选择文件。"
-
     def _take(self, box: CheckDropBox, paths: list[str]) -> str:
         _n, said = box.add_paths(paths)
         self._hint.setText(said)
@@ -813,10 +778,9 @@ class CheckActivity(PageActivity):
             return None
         # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5；同接单页「导入资料」）
         menu = QMenu(self)
-        for text, handler in (
-                ("导入文件到这一单", self._import_from_disk),
-                ("从已链接的客户文件夹里选", self._import_from_sources),
-                ("打开这一单的文件夹", self._open_order_folder)):
+        # 2026-09-15 只剩「导入文件到这一单」：「从已链接的客户文件夹里选」（系统翻本机 / 共享盘目录树）
+        # 与「打开这一单的文件夹」（本机归档目录）都是链接本地盘的接口，用户拍板全部弃用
+        for text, handler in (("导入文件到这一单", self._import_from_disk),):
             act = menu.addAction(text)
             act.triggered.connect(lambda _=False, h=handler: h())
         if self._exec_dialogs:
@@ -838,26 +802,6 @@ class CheckActivity(PageActivity):
 
         self._last_import_dir = str(Path(paths[0]).parent)
         self.import_paths(paths)
-
-    def _import_from_sources(self) -> None:
-        from ui.widgets.file_drop import SourcePicker
-
-        if not self._exec_dialogs:
-            return
-        dialog = SourcePicker(self)
-        if dialog.exec() and dialog.picked():
-            self.import_paths(dialog.picked())
-        else:
-            self._hint.setText("没有选择文件。")
-
-    def _open_order_folder(self) -> str:
-        """打开当前单的归档文件夹（客户/项目/单号 那一层）。返回中文结果。"""
-        from bll.files_open import open_order_folder
-
-        ctx = self.order_context()
-        _ok, said = open_order_folder({"order_id": ctx.get("order_id")})
-        self._hint.setText(said)
-        return said
 
     def import_paths(self, paths: list[str]) -> str:
         """把文件导进当前单（与接单页同一条路），导完重跑核对。返回中文结果。

@@ -147,20 +147,6 @@ def test_drop_files_imports_them(monkeypatch, tmp_path):
     assert page._tabs.currentIndex() == 1  # noqa: SLF001
 
 
-def test_order_folder_resolution(monkeypatch, tmp_path):
-    from bll.files_open import order_folder_of
-
-    page = _page(monkeypatch, tmp_path)
-    page.select_order("LS260907001")
-    f = tmp_path / "立面.dxf"
-    f.write_text("0\nEOF\n", encoding="utf-8")
-    page.import_paths([str(f)])
-    row = page._files[0]  # noqa: SLF001
-    folder, why = order_folder_of(row)
-    assert folder.endswith(os.path.join("山东冠鲁玻璃", "歇甲庄", "LS260907001")), (folder, why)
-    assert order_folder_of({"order_id": None})[0] == ""
-
-
 def test_local_edit_is_synced_back_on_refresh(monkeypatch, tmp_path):
     """打开过的文件本地改了 → 刷新时回传云端（云端用 MockTransport 假装）。"""
     import bll.store.blobs as blobs
@@ -240,12 +226,16 @@ def test_doc_no_in_order_box_locks_order_and_opens_whole_folder(monkeypatch, tmp
     assert t.rowCount() == 1 and t.selectionModel().selectedRows()[0].row() == 0
     assert "S2026-777" in [page._order_completer.model().stringList()][0]  # noqa: SLF001 - 补全器里也有
 
-    opened: list[str] = []
-    monkeypatch.setattr("bll.files_open.open_folder", lambda p: (opened.append(str(p)) or (True, f"已打开文件夹 {p}")))
-    said = page._open_order_folder_rows(page._order_rows)  # noqa: SLF001
-    assert "已打开订单文件夹" in said
-    assert opened and opened[0].endswith(os.path.join("山东冠鲁玻璃", "歇甲庄", "LS260907001"))
-    assert "先在订单表里选中一单" in page._open_order_folder_rows([])  # noqa: SLF001
+    # 「打开订单文件夹」（本机归档目录）2026-09-15 删：用户「所有链接本地盘的接口全都弃用」。
+    # 替它的是右键「看这一单的文件」→「文件」页签，列的是库里的（含只在云端的）
+    assert not hasattr(page, "_open_order_folder_rows")
+    assert not hasattr(page, "_open_order_folder_btn")
+    from PySide6.QtWidgets import QMenu
+
+    menu = QMenu()
+    page._orders_menu_extra(menu, page._order_rows)       # noqa: SLF001
+    texts = [a.text() for a in menu.actions()]
+    assert "看这一单的文件" in texts and "打开订单文件夹" not in texts
 
 
 def test_doc_no_lock_shows_summary_keyword_locks_clear_and_unbuilt_folder(monkeypatch, tmp_path):
@@ -258,9 +248,6 @@ def test_doc_no_lock_shows_summary_keyword_locks_clear_and_unbuilt_folder(monkey
     assert page.select_order("S2026-888")
     assert "当前单「LS260907001」" in page._summary_title.text()  # noqa: SLF001
     assert "单据号：S2026-888" in page._summary.text()  # noqa: SLF001
-
-    said = page._open_order_folder_rows(page._order_rows)  # noqa: SLF001
-    assert "还没建" in said and "没有关联" not in said
 
     page.select_order("")
     said = page.on_enter({"keyword": "S2026-888"})

@@ -157,14 +157,49 @@ class ExcelActivity(PageDragFeedback, PageActivity):
 
     # 拖放事件一族（含高亮）在 PageDragFeedback 里
     def on_files_dropped(self, paths: list[str]) -> None:
-        self.open_path(paths[0])
+        self._import_then_open(paths[0])
 
     def _pick_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, "打开表格文件", "",
             "Excel 表格 (*.xlsx *.xls);;所有文件 (*)")
         if path:
-            self.open_path(path)
+            self._import_then_open(path)
+
+    def _import_then_open(self, path: str) -> str:
+        """本机选的 / 拖进来的表：**先登记进库并上云，再按 file_id 打开**（2026-09-15）。
+
+        原先直接 `open_path(path)`——没有 file_id，改完保存只落本机、不登记、不回传，
+        是「所有链接本地盘的接口」里最容易把人改动弄丢的一处（换台机器就没了）。
+        现在这一页打开的每一份表都是库里的一行：保存后走 `_resync_to_cloud` 回传。
+        只登记档案（`parse=False`）：这里是改表，不是导单据，解析入库由接单页那条路管。
+        """
+        from bll.files_open import local_path_for
+        from bll.sources.importer import import_file
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，这份表没法登记，也就没法在这里改：{exc}"
+            self._hint.setText(said)
+            return said
+        try:
+            result = import_file(conn, path, parse=False)
+        finally:
+            conn.close()
+        if not result.ok or result.file_id is None:
+            self._hint.setText(result.message)
+            return result.message
+        local, note = local_path_for(int(result.file_id))
+        if not local:
+            self._hint.setText(note)
+            return note
+        self.open_path(local, int(result.file_id))
+        cloud = str(getattr(result, "cloud_note", "") or "")
+        said = f"{result.message}{'　' + cloud if cloud else ''}　{self._hint.text()}".strip()
+        self._hint.setText(said)
+        return said
 
     def open_path(self, path: str, file_id: int | None = None, *,
                   sheet: str = "", focus: tuple | None = None) -> None:

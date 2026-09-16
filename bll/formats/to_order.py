@@ -76,8 +76,14 @@ def scan_to_material_list(table: ScanTable, *, source_file: str = "") -> tuple[M
 
 
 def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
-                                order_id: int, source_path: str = "") -> tuple[str, str]:
-    """核对完的识别表存为本单料单：xlsx 落单号文件夹 + 入库 + 上云。"""
+                                order_id: int, source_path: str = "",
+                                source_file_id: int | None = None) -> tuple[str, str]:
+    """核对完的识别表存为本单料单：xlsx 落单号文件夹 + 入库 + 上云。
+
+    `source_file_id`：原始识别件在 files 表里的 id（从「这一单的文件里选（含云端）」打开的
+    识别件带得出来）。有它就按 id 回标 review_status，别只靠 `source_path`——云端取回的
+    识别件路径是 cache/ 那份，与库里两列本机路径都对不上，回标会静默落空（2026-09-15）。
+    """
     from bll.exports import _write_tables
     from bll.sources.importer import archive_dir_for
     from bll.store import stores
@@ -135,7 +141,7 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
         conn.execute("UPDATE files SET doc_kind = 'material_list', customer = ? WHERE id = ?",
                      (customer, fid))
     stores.save_material_list(conn, ml, order_id=int(order_id), file_id=fid)
-    _mark_source_reviewed(conn, source_path, int(order_id))
+    _mark_source_reviewed(conn, source_path, int(order_id), source_file_id=source_file_id)
     try:
         from bll.store import changelog
 
@@ -162,12 +168,24 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
     return str(written), said
 
 
-def _mark_source_reviewed(conn: sqlite3.Connection, source_path: str, order_id: int) -> None:
-    """原始识别件若已登记，标 review_status=done 并挂到本单（格式阶段的完成判定看它）。"""
-    if not source_path:
-        return
-    src = str(source_path)
+def _mark_source_reviewed(conn: sqlite3.Connection, source_path: str, order_id: int, *,
+                          source_file_id: int | None = None) -> None:
+    """原始识别件若已登记，标 review_status=done 并挂到本单（格式阶段的完成判定看它）。
+
+    **有 id 按 id 认**（2026-09-15）：识别件从云端取回时路径是 cache/blobs/ 那份，
+    `src_path = ? OR archive_path = ?` 两列都对不上，原先这里静默回标失败——格式阶段永远做不完，
+    而界面上一个字不说。按路径认只留给没有 id 的老路。
+    """
     try:
+        if source_file_id is not None:
+            conn.execute(
+                "UPDATE files SET review_status = 'done',"
+                " order_id = COALESCE(order_id, ?) WHERE id = ?",
+                (order_id, int(source_file_id)))
+            return
+        if not source_path:
+            return
+        src = str(source_path)
         conn.execute(
             "UPDATE files SET review_status = 'done',"
             " order_id = COALESCE(order_id, ?) WHERE src_path = ? OR archive_path = ?",

@@ -92,8 +92,9 @@ def test_settings_page_only_has_adjustable_groups() -> None:
     """用户反馈第 11 条：设置页只放能调的东西，五组齐全且可切换。"""
     from activity.settings_activity import _SECTIONS, SettingsActivity
 
+    # sources（链接本机 / 共享盘目录让系统扫）2026-09-15 整组摘掉：用户「所有链接本地盘的接口全都弃用」
     assert [k for k, _ in _SECTIONS] == [
-        "appearance", "sources", "account", "model", "cad", "advanced"]   # cad：2026-09-08 通道设置
+        "appearance", "account", "model", "cad", "advanced"]   # cad：2026-09-08 通道设置
 
     page = SettingsActivity()
     page.refresh()
@@ -119,9 +120,11 @@ def test_settings_apply_params_locates_group() -> None:
     from activity.settings_activity import SettingsActivity
 
     page = SettingsActivity()
-    said = page.apply_params({"focus": "sources"})
-    assert "数据源" in said
-    assert page._stack.currentWidget() is page._pages_by_key["sources"]  # noqa: SLF001
+    said = page.apply_params({"focus": "account"})
+    assert "账号" in said
+    assert page._stack.currentWidget() is page._pages_by_key["account"]  # noqa: SLF001
+    # 「数据源」那组 2026-09-15 摘掉了：跳过去要如实说没有这组
+    assert "没有" in page.apply_params({"focus": "sources"})
 
     said = page.apply_params({"focus": "根本没有这组"})
     assert "没有" in said and "外观" in said            # 如实说，并列出有哪些
@@ -211,51 +214,17 @@ def test_dict_page_remarks_tab_lists_templates(monkeypatch, tmp_path) -> None:
     assert all(r["status"] == "confirmed" or r["status"] == "seed" for r in page._r_rows)  # noqa: SLF001
 
 
-def test_settings_sources_panel_lists_and_unlinks(monkeypatch, tmp_path) -> None:
-    """数据源面板：列出已链接的文件夹，取消链接不删任何东西。"""
+def test_settings_has_no_sources_panel_any_more() -> None:
+    """「数据源」组（链接本机 / 共享盘目录、立即扫描）2026-09-15 整组摘掉——
+    用户「所有链接本地盘的接口全都弃用」。表与 bll/sources/store.py 留着（共库不能 DROP），
+    只是界面上没有入口。
+    """
     from activity.settings_activity import SettingsActivity
-    from bll.sources.store import add_data_source
-
-    _use_temp_db(monkeypatch, tmp_path, "sources_ui.db")
-    from bll.store import db as db_mod
-
-    folder = tmp_path / "山东冠鲁"
-    folder.mkdir()
-    (folder / "料单.xls").write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
-
-    conn = db_mod.connect()
-    sid = add_data_source(conn, folder, customer_name="山东冠鲁玻璃")
-    conn.close()
 
     page = SettingsActivity()
-    page._refresh_sources()                       # noqa: SLF001
-    assert page._source_list.count() == 1         # noqa: SLF001
-    row = page._source_list.item(0).text()        # noqa: SLF001
-    assert "山东冠鲁" in row and "山东冠鲁玻璃" in row
-
-    # 没选中就点操作 → 提示先选，不静默什么都不做
-    page._source_list.setCurrentRow(-1)           # noqa: SLF001
-    page._toggle_selected()                       # noqa: SLF001
-    assert "先" in page._source_hint.text()        # noqa: SLF001
-
-    # 停用
-    page._source_list.setCurrentRow(0)            # noqa: SLF001
-    page._toggle_selected()                       # noqa: SLF001
-    assert "停用" in page._source_hint.text()      # noqa: SLF001
-
-    # 扫描：把文件夹里的东西数出来
-    page._source_list.setCurrentRow(0)            # noqa: SLF001
-    page._scan_selected()                         # noqa: SLF001
-    assert "扫到" in page._source_hint.text() or "没有找到" in page._source_hint.text()  # noqa: SLF001
-
-    # 取消链接（跳过确认框：这里测的是取消链接的后果，不是弹框本身）
-    conn = db_mod.connect()
-    from bll.sources.store import remove_data_source
-
-    said = remove_data_source(conn, sid)
-    conn.close()
-    assert "一个字没动" in said
-    assert (folder / "料单.xls").is_file()         # 文件还在
+    for name in ("_refresh_sources", "_source_list", "_add_source", "_scan_selected",
+                 "_toggle_selected", "_unlink_selected", "_build_sources"):
+        assert not hasattr(page, name), f"数据源那一组的 {name} 又长回来了"
 
 
 def test_settings_never_offers_to_edit_keys() -> None:

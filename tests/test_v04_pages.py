@@ -105,9 +105,12 @@ def test_deliver_page_has_the_four_exits(win) -> None:
 
     page = win._pages["deliver"]                      # noqa: SLF001
     texts = [b.text() for b in page.findChildren(QPushButton)]
-    for want in ("导出提料分单", "导出生产任务单", "生成合同文书", "打开导出目录"):
+    for want in ("导出提料分单", "导出生产任务单", "生成合同文书"):
         assert any(want in t for t in texts), f"交付页少了「{want}」:{texts}"
     assert any(t.startswith("导出带价料单") for t in texts)
+    # 「打开导出目录」2026-09-15 删（本机目录入口；导出产物已登记上云，从历史表双击打开）
+    assert not any("打开导出目录" in t for t in texts)
+    assert not hasattr(page, "_open_export_dir")
 
 
 def test_deliver_history_lists_registered_exports(tmp_path, monkeypatch) -> None:

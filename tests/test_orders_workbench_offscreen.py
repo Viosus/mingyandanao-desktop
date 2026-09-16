@@ -102,23 +102,28 @@ def test_intake_page_has_import_export_and_three_tabs(monkeypatch, tmp_path):
     assert not hasattr(page, "_customer_box") and not hasattr(page, "_card_values")
 
 
-def test_import_button_offers_two_sources(monkeypatch, tmp_path):
+def test_import_button_offers_disk_and_customer_list_only(monkeypatch, tmp_path):
+    """「从已链接的客户文件夹里选」2026-09-15 删（系统翻本机 / 共享盘目录树，用户「所有链接
+    本地盘的接口全都弃用」）；当场选文件与导客户清单两条留着。"""
     page, _ = _page(monkeypatch, tmp_path)
     actions = page._import_menu_actions()                  # noqa: SLF001
-    want = ["从电脑上选文件", "从已链接的客户文件夹里选", "导入客户资料表（ERP 导出的客户清单）"]
+    want = ["从电脑上选文件", "导入客户资料表（ERP 导出的客户清单）"]
     assert [t for t, _h in actions] == want
     menu = page._show_import_menu()                        # noqa: SLF001 - _exec_dialogs=False 只建不弹
     assert [a.text() for a in menu.actions()] == want
+    assert not hasattr(page, "_import_from_sources")
 
 
 def test_delete_buttons_and_filter_layout_exist(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
     texts = [b.text() for b in page.findChildren(QPushButton)]
     for want in ("新建合同号", "删除合同号", "删除文件", "填单据号",
-                 "改单据类型", "同步到云端", "打开所在订单文件夹", "打开订单文件夹"):
+                 "改单据类型", "同步到云端"):
         assert want in texts, want
     assert "删除选中任务单" not in texts                  # 2026-09-08：任务单操作栏从订单页签摘掉
-    assert "打开所在文件夹" not in texts                    # 2026-09-07 第 9 条：改成订单文件夹
+    # 2026-09-15 用户「所有链接本地盘的接口全都弃用」：两颗打开本机归档目录的按钮都删了
+    for gone in ("打开所在文件夹", "打开所在订单文件夹", "打开订单文件夹"):
+        assert gone not in texts, f"本机目录入口「{gone}」又长回来了"
     assert texts.count("归到合同号") == 1                     # 沟通页签下线后只剩文件页签那颗
     # 检索栏字段可伸缩（不再固定宽度 → 窄窗口不遮挡）
     assert page._f_task_no.maximumWidth() > 1000            # noqa: SLF001

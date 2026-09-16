@@ -118,4 +118,6 @@ def test_open_file_falls_back_to_shell_execute(tmp_path, monkeypatch):
     assert ok and "已用电脑上的程序打开" in said
     monkeypatch.setattr(fo, "_shell_execute", lambda p: (False, "没有程序与这个扩展名关联"))
     ok, said = fo.open_file(f)
-    assert not ok and "没有程序与这个扩展名关联" in said and "打开所在订单文件夹" in said
+    # 2026-09-15 起不再指人去「打开所在订单文件夹」（那颗按钮删了），改指「预览」这条正路
+    assert not ok and "没有程序与这个扩展名关联" in said and "预览" in said
+    assert "打开所在订单文件夹" not in said

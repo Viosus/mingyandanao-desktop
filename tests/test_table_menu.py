@@ -244,10 +244,12 @@ def test_menu_items_are_plain_chinese() -> None:
     src = (ROOT / "ui" / "widgets" / "table_menu.py").read_text(encoding="utf-8")
     for marker in ("▶", "◀", "→", "★", "✓", "✗"):
         assert marker not in src, f"菜单里出现了图形记号 {marker}"
-    # 2026-09-07 用户第 9 条：「打开所在文件夹」改为「打开所在订单文件夹」（客户/项目/单号 那一层）
-    for item in ("打开所属文件", "打开所在订单文件夹", "全选", "从列表中删除", "问 AI",
-                 "复制这一格", "复制整行"):
+    for item in ("打开所属文件", "全选", "从列表中删除", "问 AI", "复制这一格", "复制整行"):
         assert item in src, f"少了菜单项「{item}」"
+    # 2026-09-07 第 9 条加的「打开所在订单文件夹」2026-09-15 删：它按 files.archive_path 在本机找目录，
+    # 用户「所有链接本地盘的接口全都弃用」。留档在 bll/files_open.py 文件头。
+    assert "打开所在订单文件夹" not in src, "本机目录那一项又长回来了"
+    assert "reveal_in_explorer" not in src and "open_order_folder" not in src
 
 
 # ---------------------------------------------------------------- 第 9 条中文名

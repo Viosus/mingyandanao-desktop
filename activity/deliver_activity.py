@@ -54,10 +54,8 @@ class DeliverActivity(PageActivity):
         self._dir_label = QLabel("")
         self._dir_label.setProperty("class", "infoText")
         head.addWidget(self._dir_label)
-        open_dir = QPushButton("打开导出目录")
-        set_btn_role(open_dir, "ghost")
-        open_dir.clicked.connect(self._open_export_dir)
-        head.addWidget(open_dir)
+        # 「打开导出目录」2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）：导出产物登记进
+        # files 并上云，从下面的历史表双击就能打开，本机目录不再是入口
         change_dir = QPushButton("改导出目录")
         set_btn_role(change_dir, "ghost")
         change_dir.setToolTip("导出目录在设置页的「高级」组里选")
@@ -110,7 +108,7 @@ class DeliverActivity(PageActivity):
         self._table.itemDoubleClicked.connect(self._open_row)
         layout.addWidget(self._table, stretch=1)
 
-        self._hint = QLabel("双击一条记录直接打开文件；右键还能打开所在文件夹。")
+        self._hint = QLabel("双击一条记录直接打开文件（本体在云端，会自动取回本机）。")
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
@@ -135,7 +133,7 @@ class DeliverActivity(PageActivity):
         self._db_why = ""
         try:
             rows = [dict(r) for r in conn.execute(
-                "SELECT id, src_path, archive_path, kind, created_at FROM files"
+                "SELECT id, src_path, archive_path, oss_key, kind, created_at FROM files"
                 " WHERE doc_kind = 'export' ORDER BY id DESC LIMIT 200")]
         finally:
             conn.close()
@@ -150,7 +148,9 @@ class DeliverActivity(PageActivity):
             for c, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 if c == 2:
-                    item.setToolTip(str(r.get("src_path") or ""))
+                    # 悬停说的是云端状态，不再显示导出那一刻的本机路径（2026-09-15）
+                    key = str(r.get("oss_key") or "").strip()
+                    item.setToolTip(f"云端：{key}" if key else "还没上云（等补传）")
                 self._table.setItem(i, c, item)
         self._table.resizeColumnsToContents()
         self._sync_price_permission()
@@ -179,23 +179,27 @@ class DeliverActivity(PageActivity):
         self._priced_btn.setEnabled(allowed)
         self._priced_btn.setText("导出带价料单" if allowed else "导出带价料单（无权限）")
 
-    def _open_export_dir(self) -> None:
-        from bll.exports import export_root
-        from bll.files_open import open_folder
-
-        try:
-            _ok, said = open_folder(export_root())
-        except OSError as exc:
-            said = f"导出目录打不开:{exc}"
-        self._hint.setText(said)
-
     def _open_row(self, item: QTableWidgetItem) -> None:
-        from bll.files_open import open_file
+        """双击一条导出记录：**按 file_id 取件**再打开（2026-09-15）。
+
+        原先直接 `open_file(src_path)`——那是导出那一刻写文件的本机路径，换台机器、
+        改过导出目录、数据盘搬过家就是「文件已经不在了」，而这一行明明带着 id、本体在云端。
+        """
+        from bll.files_open import local_path_for, open_file
 
         i = item.row()
-        if 0 <= i < len(self._rows):
-            _ok, said = open_file(str(self._rows[i].get("src_path") or ""))
-            self._hint.setText(said)
+        if not (0 <= i < len(self._rows)):
+            return
+        fid = self._rows[i].get("id")
+        if fid is None:
+            self._hint.setText("这一条没有带库里的编号，没法取件。")
+            return
+        path, note = local_path_for(int(fid))
+        if not path:
+            self._hint.setText(note or "这份文件取不回来。")
+            return
+        _ok, said = open_file(path)
+        self._hint.setText(f"{note} {said}".strip() if note else said)
 
     def _export_material(self, *, with_price: bool) -> None:
         try:

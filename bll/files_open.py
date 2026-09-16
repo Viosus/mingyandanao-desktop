@@ -1,8 +1,7 @@
-"""用系统程序打开文件 / 定位到文件夹 / 在 CAD 里打开。
+"""用系统程序打开文件 / 在 CAD 里打开；**按 file_id 从云端取件**是唯一的取件正路。
 
 定位（2026-08-29 用户反馈第 4、7、12 条）：核对页要能点开出问题的那份文件、
 表格右键要能「打开所属文件」、接单页「文件」里的图纸要能「在 CAD 里打开」。
-在此之前**全项目零实现**（`QDesktopServices` / `os.startfile` / `ShellExecute` 全部零命中）。
 
 三条口径：
 
@@ -10,11 +9,15 @@
    `QDesktopServices` —— 这样核对引擎、AI 工具、CLI 都能调，不必拖进 Qt。
 2. **打不开就说人话**（铁律 6）。文件不在了、没有关联程序、路径是空的，
    每种都给一句中文；异常类名与堆栈只进日志。
-3. **云端为真，本机是缓存 / 备份**（2026-09-12 用户「绝对不能把读取本地文件变成主要
-   读取方法」）。带 `id` 的行一律走 `local_path_for` → `bll.store.blobs.materialize`，
-   取件顺序与说辞都在那一处；`archive_path` 从此只是本机备份。
-   不带 `id` 的行（测试造的裸 dict、AI 工具拼的行）回不了库，只能走 `_local_only_path`：
-   原件优先、备份兜底，并**如实告诉用户看的是备份**。
+3. **云端为真；本机盘不再是任何一条读取的路**（2026-09-12「绝对不能把读取本地文件变成
+   主要读取方法」→ 2026-09-15「把整个应用里面所有链接本地盘的接口全都弃用，这些带来的遗留
+   问题太多了」）。带 `id` 的行一律 `local_path_for` → `bll.store.blobs.materialize`，取件顺序
+   与说辞都在那一处。**2026-09-15 删掉的**：`_local_only_path` / `file_paths`（不带 id 的行退回
+   看本机两列）、`local_path_for` 连不上库时「打开的是本机那份」的退路、`order_folder_of` /
+   `open_order_folder` / `reveal_in_explorer` / `open_folder`（「打开所在订单文件夹」那一族
+   五个界面入口的后端，按 `files.archive_path` 在本机找目录——真库 79 份文件 78 份本机没有实体，
+   那个目录多半是空的或不存在，函数里堆了四层「目录对不上是常态」的兜底文案）。
+   没有 id 的行现在**如实说没法定位**，不猜、不翻本机盘。
 
 `open_in_cad` 的三级降级见该函数 docstring。
 """
@@ -22,7 +25,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -37,7 +39,11 @@ def _log(msg: str) -> None:
 
 
 def open_file(path: str | Path) -> tuple[bool, str]:
-    """用系统默认程序打开一个文件。返回 (成功与否, 中文说明)。"""
+    """用系统默认程序打开一个文件。返回 (成功与否, 中文说明)。
+
+    传进来的应当是 `local_path_for` 取回来的本机缓存路径（或人当场拖进来的文件），
+    不是库里那两列本机路径——那两列 2026-09-15 起不再当读取来源。
+    """
     p = Path(str(path or "").strip())
     if not str(p).strip():
         return False, "没有记录这条对应的文件路径。"
@@ -54,7 +60,8 @@ def open_file(path: str | Path) -> tuple[bool, str]:
             return True, f"已用电脑上的程序打开 {p.name}"
         _log(f"ShellExecute 也失败 {p}: {why}")
         return False, (f"打不开这个文件（{why}）——电脑上可能没有装能打开 {p.suffix} 的程序，"
-                       f"或者文件关联坏了。你可以先「打开所在订单文件夹」，在资源管理器里双击试试。")
+                       f"或者文件关联坏了。可以到「文件」页签点「预览」在本系统里看，"
+                       f"或换一台装了对应程序的机器。")
     return True, f"已用电脑上的程序打开 {p.name}"
 
 
@@ -73,39 +80,6 @@ def _shell_execute(p: Path) -> tuple[bool, str]:
     reasons = {2: "找不到文件", 3: "找不到路径", 5: "被拒绝访问", 8: "内存不足",
                26: "文件正被别的程序占用", 31: "没有程序与这个扩展名关联", 32: "关联的程序不完整"}
     return False, reasons.get(int(rc), f"ShellExecute 返回 {rc}")
-
-
-def open_folder(path: str | Path) -> tuple[bool, str]:
-    """打开文件所在的文件夹。给的是文件就打开它的父目录。"""
-    p = Path(str(path or "").strip())
-    if not str(p).strip():
-        return False, "没有记录这条对应的文件路径。"
-    target = p if p.is_dir() else p.parent
-    if not target.is_dir():
-        return False, f"文件夹已经不在了：{target}"
-    try:
-        os.startfile(str(target))       # noqa: S606
-    except OSError as exc:
-        _log(f"打开文件夹失败 {target}: {exc!r}")
-        return False, f"打不开这个文件夹：{target}"
-    return True, f"已打开文件夹 {target}"
-
-
-def reveal_in_explorer(path: str | Path) -> tuple[bool, str]:
-    """在资源管理器里打开文件夹并**选中**这个文件。
-
-    比 `open_folder` 好用——文件夹里几十份单据时不用自己找。
-    `explorer /select,` 的退出码不可靠（选中成功也常返回 1），所以不看退出码。
-    """
-    p = Path(str(path or "").strip())
-    if not p.exists():
-        return open_folder(p)           # 文件没了就退而打开目录
-    try:
-        subprocess.Popen(["explorer", f"/select,{p}"])   # noqa: S603,S607
-    except OSError as exc:
-        _log(f"定位失败 {p}: {exc!r}")
-        return open_folder(p)
-    return True, f"已在资源管理器里定位到 {p.name}"
 
 
 def open_in_cad(path: str | Path, *, mode: str = "") -> tuple[bool, str]:
@@ -150,7 +124,7 @@ def open_in_cad(path: str | Path, *, mode: str = "") -> tuple[bool, str]:
     if ok:
         return True, f"已用系统关联的 CAD 打开 {p.name}"
     return False, ("没找到能打开这张图的程序。请确认本机装了 AutoCAD / 中望 / 浩辰，"
-                   "或者先「打开所在文件夹」再手动打开。")
+                   "或者到格式页用「转 CAD」出一份 DXF 再试。")
 
 
 def _open_via_com(p: Path) -> tuple[bool, str]:
@@ -212,11 +186,6 @@ def open_at_page(path: str | Path, page: int | None = None) -> tuple[bool, str]:
 
 # ---------------------------------------------------------------- 从库里找文件
 
-def file_paths(row: dict) -> tuple[str, str]:
-    """从一条 files 记录取 (原件路径, 归档路径)。"""
-    return (str(row.get("src_path") or ""), str(row.get("archive_path") or ""))
-
-
 def local_path_for(file_id_or_row) -> tuple[str, str]:
     """把一条 files 记录变成本机一个能打开的路径，**需要时从云端取回**。
     返回 (路径, 中文说明)；拿不到时路径为空串。
@@ -228,20 +197,20 @@ def local_path_for(file_id_or_row) -> tuple[str, str]:
     公共读桶拉一遍）。
 
     传 file_id 或一条 files 行都行；行里带 `id` 就够，其余列会自己补齐。
-    没有 `id`（测试造的裸 dict、AI 工具拼的行）时退回只看本机的老逻辑。
+    **没有 `id` 的行没法回库、也就没法取件**——如实说，不再退回看本机那两列
+    （2026-09-15 用户「所有链接本地盘的接口全都弃用」；原先那条退路正是「本机为真」）。
+    **连不上库也一样**：原先退回本机那份并说「可能不是最新的」，现在把连不上的原因
+    原样交出去——2026-09-15 起公司库要登录才连，这句多半是「还没登录」，人得看到它。
     """
     row = dict(file_id_or_row) if isinstance(file_id_or_row, dict) else {"id": int(file_id_or_row)}
     if row.get("id") is None:
-        return _local_only_path(row)
+        return "", "这条记录没有带库里的编号，没法按云端取件。到「文件」页签从列表里打开它。"
     from bll.store import blobs, db
 
     try:
         conn = db.connect()
     except OSError as exc:                      # DbUnavailable 是 OSError 子类
         _log(f"取件时连不上库 {row.get('id')}: {exc!r}")
-        path, note = _local_only_path(row)
-        if path:
-            return path, "连不上数据库，打开的是本机那份，可能不是最新的。"
         return "", str(exc)
     try:
         return blobs.materialize(conn, row)
@@ -252,107 +221,7 @@ def local_path_for(file_id_or_row) -> tuple[str, str]:
 def best_path(row: dict) -> tuple[str, str]:
     """挑一条能用的路径。返回 (路径, 中文说明)；都不可用时路径为空串。
 
-    行里带 `id` 就走 `local_path_for`（云端为真，需要时取回本机缓存）；
-    不带 `id` 的行没法回库里查，只能看本机有什么。
+    2026-09-15 起**只有一条路**：行里带 `id` 走 `local_path_for`（云端为真，需要时取回本机缓存）；
+    不带 `id` 的行没法回库里查，如实说，不看本机。名字留给既有调用方。
     """
-    if row.get("id") is not None:
-        return local_path_for(row)
-    return _local_only_path(row)
-
-
-def _local_only_path(row: dict) -> tuple[str, str]:
-    """只看本机有什么，不联网、不开库。
-
-    原件优先；原件不在了就用归档副本，**并说清看的是副本**——
-    副本是导入那一刻的样子，客户后来改过的话对不上。
-    """
-    src, archive = file_paths(row)
-    has_cloud = bool(str(row.get("oss_key") or "").strip())
-    if src.lower().startswith(("http://", "https://")):
-        # 云端图纸（综合管理系统同步来的 URL，2026-09-05）：本机留过副本就用，否则如实说还没取回
-        if archive and Path(archive).exists():
-            return archive, ""
-        return "", "这份图纸在云端，还没取到本机；点「预览」会先取到本机缓存。"
-    if src and Path(src).exists():
-        return src, ""
-    if archive and Path(archive).exists():
-        return archive, ("原文件已经不在原处了，打开的是导入时留的本机备份——"
-                         "客户后来改过的话，备份对不上。")
-    # 本机两份都没有，但云端有备份（2026-09-06 所有文件上云）：如实说能取回，别报「文件没了」
-    if has_cloud:
-        return "", "这份文件本机没有，云端有备份；点「预览」会先从云端取到本机缓存。"
-    if src:
-        return "", f"文件已经不在了：{src}"
-    return "", "这条记录没有关联到任何文件。"
-
-
-def order_folder_of(row: dict) -> tuple[str, str]:
-    """一条记录所属订单的归档文件夹 `<data_root>/archive/<客户>/<项目>/<单号>/`（2026-09-07 用户
-    第 9 条「打开所在文件夹」应是「打开所在订单文件夹」）。返回 (目录, 中文说明)；没挂单号或
-    目录还没建时目录为空串，调用方退回文件自己的目录。"""
-    oid = row.get("order_id")
-    if oid is None:
-        return "", "这条记录没有挂在任何合同号下，退回它自己所在的文件夹。"
-    try:
-        from bll.sources.importer import archive_dir_for
-        from bll.store import db
-
-        conn = db.connect()
-        try:
-            o = conn.execute("SELECT customer, project_name, contract_no FROM orders WHERE id = ?",
-                             (int(oid),)).fetchone()
-            existing = conn.execute(
-                "SELECT archive_path FROM files WHERE order_id = ? AND archive_path <> ''"
-                " ORDER BY id DESC LIMIT 20", (int(oid),)).fetchall()
-        finally:
-            conn.close()
-    except OSError as exc:
-        _log(f"查订单目录失败 {oid}: {exc!r}")
-        return "", "打不开数据库，退回文件自己所在的文件夹。"
-    if o is None:
-        return "", "这条记录挂的合同号已经不在了，退回它自己所在的文件夹。"
-    folder = archive_dir_for(str(o["customer"] or ""), str(o["project_name"] or ""),
-                             str(o["contract_no"] or ""))
-    # 这一单名下的文件实际散在哪几个目录里（去掉算出来的那个）。**目录会对不上是常态**，
-    # 不是异常：改过客户名/项目名、换号时目录没搬成、数据盘换了位置（2026-09-11 从 D 盘搬到
-    # E 盘）、以及给没有合同号的单补 LS 号（补号只写号、不搬目录，见 order_ops.assign_order_no）。
-    # 铁律 3：有文件就绝不能说「没有文件」，散在哪儿要如实报出来，别让人以为文件丢了。
-    strays = []
-    for r in existing:
-        parent = Path(str(r["archive_path"] or "")).parent
-        if str(parent) != str(folder) and parent not in strays:
-            strays.append(parent)
-    on_disk = [d for d in strays if d.is_dir()]
-    if folder.is_dir():
-        if on_disk:
-            where = "、".join(str(d) for d in on_disk[:3])
-            return str(folder), f"（这一单还有文件在别的目录：{where}）"
-        return str(folder), ""
-    # 算出来的目录还没建：退回这一单已有文件实际所在的文件夹（2026-09-07 审计）
-    if on_disk:
-        return str(on_disk[0]), "（目录名与当前合同号不一致，打开的是这一单已有文件所在的文件夹）"
-    if existing:
-        # 有归档记录，但那些目录在这台机器上都找不到了——多半是数据盘换过位置。
-        # 这种时候**绝不能**说「没有文件归到它名下」：文件是在的，只是这台机器够不着。
-        gone = "、".join(str(d) for d in strays[:2]) or "未提供"
-        # 「用『同步到云端』把文件重新取下来」是错的——那个按钮只往上传，不往下取；
-        # 而 2026-09-12 起本机备份目录本来就不是打开文件的必经之路了（blobs.materialize）。
-        return "", (f"这一单有 {len(existing)} 份文件登记在案，但它们的本机备份目录在这台机器上找不到"
-                    f"（记录里写的是 {gone}）。文件本体在云端，不影响打开：到「文件」页签点预览或打开，"
-                    f"会按需取到本机。想让备份目录也回来，核对 config/app.yaml 的 data_root。")
-    return "", f"合同号「{o['contract_no']}」的归档文件夹还没建（还没有文件归到它名下）。"
-
-
-def open_order_folder(row: dict) -> tuple[bool, str]:
-    """打开所在订单文件夹；订单行没有文件字段时如实报原因；文件行则退回定位到文件本身。"""
-    folder, why = order_folder_of(row)
-    if folder:
-        ok, said = open_folder(folder)
-        return ok, said.replace("已打开文件夹", "已打开订单文件夹") + why
-    if not any(row.get(k) for k in ("src_path", "archive_path", "oss_key")):
-        return False, why                       # 订单行：没有文件可退，直接说原因
-    path, note = best_path(row)
-    if not path:
-        return False, note or why
-    ok, said = reveal_in_explorer(path)
-    return ok, f"{why} {said}".strip()
+    return local_path_for(row)

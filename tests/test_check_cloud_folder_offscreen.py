@@ -22,7 +22,6 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
@@ -65,12 +64,14 @@ def test_no_order_locked_says_so_and_points_the_way(monkeypatch, tmp_path):
     assert "还没锁定合同号" in said and "接单页" in said
 
 
-def test_menu_offers_the_two_import_routes_and_the_folder(monkeypatch, tmp_path):
+def test_menu_offers_only_the_import_route(monkeypatch, tmp_path):
+    """2026-09-15「所有链接本地盘的接口全都弃用」：「从已链接的客户文件夹里选」（系统翻本机 /
+    共享盘目录树）与「打开这一单的文件夹」（本机归档目录）都删了，只剩当场导入。"""
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
     menu = page.show_folder_menu()
     assert menu is not None
     texts = [a.text() for a in menu.actions()]
-    assert texts == ["导入文件到这一单", "从已链接的客户文件夹里选", "打开这一单的文件夹"]
+    assert texts == ["导入文件到这一单"]
 
 
 def test_import_goes_to_the_current_order_and_reruns_check(monkeypatch, tmp_path):
@@ -129,15 +130,14 @@ def test_orders_page_and_check_page_share_one_import_path(monkeypatch, tmp_path)
         assert "import_file(" not in src, f"{cls.__name__} 又自己写了一遍导入循环"
 
 
-@pytest.mark.parametrize("row", [{"order_id": 1}])
-def test_open_folder_reports_in_chinese(monkeypatch, tmp_path, row):
-    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+def test_open_folder_route_is_gone(monkeypatch, tmp_path):
+    """「打开这一单的文件夹」= 本机归档目录，2026-09-15 随「所有链接本地盘的接口」一起删。"""
     from bll import files_open
 
-    monkeypatch.setattr(files_open, "open_order_folder",
-                        lambda r: (True, f"已打开订单文件夹（{r['order_id']}）"))
-    said = page._open_order_folder()                     # noqa: SLF001
-    assert "已打开订单文件夹" in said and said == page._hint.text()   # noqa: SLF001
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    assert not hasattr(page, "_open_order_folder")
+    assert not hasattr(files_open, "open_order_folder")
+    assert not hasattr(files_open, "order_folder_of")
 
 
 def test_rerun_targets_the_order_the_files_actually_landed_on(monkeypatch, tmp_path):
