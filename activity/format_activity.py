@@ -181,7 +181,12 @@ class _RecognizeWorker(QThread):
                 self.done.emit(None, err)
                 return
             self.image_ready.emit(bytes(data))
-            conn = db.connect()
+            try:
+                conn = db.connect()
+            except OSError as exc:
+                # 没登录时原先落进下面那句「识别时出错了，请重试」——重试也一样（2026-09-15）
+                self.done.emit(None, f"打不开数据库，没法识别：{exc}")
+                return
             try:
                 table = recognize_material_photo(data, source_file=self._path,
                                                  conn=conn)
@@ -211,12 +216,17 @@ class _SheetIndexWorker(QThread):
         from bll.store import db
 
         conn = None
+        no_db = ""
         try:
             try:
                 conn = db.connect()
-            except Exception:       # noqa: BLE001 - 连不上库照样能导，只是不登记档案
+            except Exception as exc:  # noqa: BLE001 - 连不上库照样能导，只是不登记档案
                 conn = None
+                no_db = str(exc)
             path, said = export_sheet_index_xlsx(self._path, conn=conn)
+            if path and no_db:
+                # 导是导出来了，但没登记进档案——不说的话人以为它已经在这一单名下了（2026-09-15）
+                said += f"　没登记进档案（打不开数据库：{no_db}）。"
         except Exception as exc:    # noqa: BLE001 - 线程里抛出去没人接（铁律 6）
             log.exception("整理图纸文字清单失败：%s", self._path)
             path, said = "", f"整理不出来：{exc}"
@@ -264,7 +274,12 @@ class _DrawingWorker(QThread):
             from bll.readhints.survey import record_survey, survey_dxf
             from bll.store import db
 
-            conn = db.connect()
+            try:
+                conn = db.connect()
+            except OSError as exc:
+                # 没登录时原先落进「读图时出错了，请重试」（2026-09-15）
+                self.done.emit(None, f"打不开数据库，没法读图：{exc}")
+                return
             try:
                 survey = survey_dxf(conn, payload["dxf"])
                 said = survey.note
@@ -298,6 +313,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._drawing_worker: _DrawingWorker | None = None
         self._drawing: dict | None = None
         self._source_path = ""
+        #: 最近一次开库失败的原因（空串 = 上次开成了），apply_params 据此对 AI 说实话
+        self._db_why = ""
         #: 这份识别件人逐格核对过没有（存的是核对过的那份文件路径）。同一份核对一次，
         #: 接着转第二种格式不再重复弹核对窗
         self._reviewed_for = ""
@@ -964,8 +981,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 selfcheck(table, conn=conn)
             finally:
                 conn.close()
-        except OSError:
+        except OSError as exc:
+            # 没库也自检（算术/量纲那几条不靠库），但要说清词典那几条没跑（2026-09-15）
             selfcheck(table)
+            self._hint.setText(f"这次自检没用上库里的词典（打不开数据库：{exc}），只查了算术与量纲。")
         self._fill_grid()
 
     def _sync_issue_label(self) -> None:
@@ -1033,6 +1052,22 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """
         self._sync_convert_choices()
 
+    def _db_or_why(self):
+        """三条「连不上库照样能导」的 DXF 出口共用：返回 (conn 或 None, 连不上的原因)。"""
+        from bll.store import db
+
+        try:
+            return db.connect(), ""
+        except OSError as exc:
+            return None, str(exc)
+
+    @staticmethod
+    def _note_unregistered(said: str, path: str, no_db: str) -> str:
+        """导出来了但没登记进档案，要说出来——不说的话人以为它已经在这一单名下了（2026-09-15）。"""
+        if path and no_db:
+            return f"{said}　没登记进档案（打不开数据库：{no_db}）。"
+        return said
+
     def _export_pdf_dxf(self, mm_per_pt: float | None = None) -> None:
         """矢量 PDF 图纸 → DXF（与另外两条 DXF 出口同口径：不抛，结果写提示条）。"""
         from bll.formats.exporters import export_pdf_dxf
@@ -1041,16 +1076,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         src = self._source_path
         if not src:
             return
-        try:
-            conn = db.connect()
-        except OSError:
-            conn = None
+        conn, no_db = self._db_or_why()
         try:
             path, said = export_pdf_dxf(src, conn=conn, mm_per_pt=mm_per_pt)
         finally:
             if conn is not None:
                 conn.close()
-        self._hint.setText(said)
+        self._hint.setText(self._note_unregistered(said, path, no_db))
         self._add_product(path, "DXF（PDF 图纸）" if mm_per_pt is None else "DXF（PDF 图纸·按比例）")
         if path:
             self.notify_stage_changed()
@@ -1223,16 +1255,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         src = self._source_path
         if not src:
             return
-        try:
-            conn = db.connect()
-        except OSError:
-            conn = None
+        conn, no_db = self._db_or_why()
         try:
             path, said = export_underlay_dxf(src, conn=conn)
         finally:
             if conn is not None:
                 conn.close()
-        self._hint.setText(said)
+        self._hint.setText(self._note_unregistered(said, path, no_db))
         self._add_product(path, "DXF（描图底）")
 
     def _export_sketch(self) -> None:
@@ -1243,16 +1272,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         src = self._source_path
         if not src:
             return
-        try:
-            conn = db.connect()
-        except OSError:
-            conn = None
+        conn, no_db = self._db_or_why()
         try:
             path, said = export_sketch_dxf(src, conn=conn)
         finally:
             if conn is not None:
                 conn.close()
-        self._hint.setText(said)
+        self._hint.setText(self._note_unregistered(said, path, no_db))
         self._add_product(path, "DXF（自动描线）")
         if path:
             self.notify_stage_changed()
@@ -1575,14 +1601,29 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._fill_layer_table()
         self._h_hint.setText(said)
 
-    def refresh_hints(self) -> None:
-        from bll.readhints.library import HINT_TYPES, STATUS_ZH, list_hints
+    def _open_db(self, hint):
+        """开库；连不上就把原因写到 `hint` 上、记进 `_db_why`、返回 None。
+
+        2026-09-15：公司库要登录才连之后，读图纠错页签里四处 `conn = db.connect()` 没包 try，
+        没登录时点「确认 / 删除」、改「含义」那一格，异常直接从 Qt 槽里抛——「点了没反应」。
+        与词典页同一个小助手（那边同一天同一批修的）。
+        """
         from bll.store import db
 
         try:
             conn = db.connect()
         except OSError as exc:
-            self._h_hint.setText(f"打不开数据库：{exc}")
+            hint.setText(f"打不开数据库：{exc}")
+            self._db_why = str(exc)
+            return None
+        self._db_why = ""
+        return conn
+
+    def refresh_hints(self) -> None:
+        from bll.readhints.library import HINT_TYPES, STATUS_ZH, list_hints
+
+        conn = self._open_db(self._h_hint)
+        if conn is None:
             return
         try:
             rows = list_hints(conn)
@@ -1613,9 +1654,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if not (0 <= item.row() < len(rows)):
             return
         from bll.readhints.library import update_hint
-        from bll.store import db
 
-        conn = db.connect()
+        conn = self._open_db(self._h_hint)
+        if conn is None:
+            return
         try:
             _ok, said = update_hint(conn, int(rows[item.row()]["id"]),
                                     meaning=item.text())
@@ -1642,13 +1684,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _confirm_hints(self) -> None:
         from bll.readhints.library import confirm_hints
-        from bll.store import db
 
         ids = self._selected_hint_ids()
         if not ids:
             self._h_hint.setText("先选中要确认的条目（词典表或本图图层表都行）。")
             return
-        conn = db.connect()
+        conn = self._open_db(self._h_hint)
+        if conn is None:
+            return
         try:
             said = confirm_hints(conn, ids)
         finally:
@@ -1660,12 +1703,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _delete_hints(self) -> None:
         from bll.readhints.library import delete_hints
-        from bll.store import db
 
         ids = self._selected_hint_ids()
         if not ids:
             return
-        conn = db.connect()
+        conn = self._open_db(self._h_hint)
+        if conn is None:
+            return
         try:
             said = delete_hints(conn, ids)
         finally:
@@ -1685,10 +1729,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _menu_delete_hints(self, rows: list[dict]) -> str:
         from bll.readhints.library import delete_hints
-        from bll.store import db
 
         ids = [int(r["id"]) for r in rows if r.get("id") is not None]
-        conn = db.connect()
+        conn = self._open_db(self._h_hint)
+        if conn is None:
+            return self._h_hint.text()
         try:
             said = delete_hints(conn, ids)
         finally:
@@ -1719,6 +1764,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if focus == "readhints":
             self._tabs.setCurrentIndex(1)
             self.refresh_hints()
+            if self._db_why:
+                # 回给 AI 的话：库没打开时「共 0 条读图认知」是假话（2026-09-15）
+                return f"已打开格式页的「读图纠错」，但列不出内容：打不开数据库——{self._db_why}"
             n = self._h_table.rowCount()
             pending = sum(1 for r in getattr(self, "_h_rows", [])
                           if r.get("status") == "pending")

@@ -236,7 +236,12 @@ class KbActivity(PageActivity):
         from bll.store import db
 
         action_json = self._collect_action_json(kind)
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            # 没登录时这里原先直接在「保存」的槽里抛，表现是「点了没反应」（2026-09-15）
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
         try:
             if self._editing_id is None:
                 conn.execute(
@@ -282,7 +287,10 @@ class KbActivity(PageActivity):
         ids = [int(r["id"]) for r in rows if r.get("id") is not None]
         if not ids:
             return "选中的行没有带出主键，删不了。"
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            return f"打不开数据库：{exc}"
         try:
             conn.executemany("DELETE FROM kb_entries WHERE id=?", [(i,) for i in ids])
             conn.commit()
@@ -309,7 +317,11 @@ class KbActivity(PageActivity):
             return
         from bll.store import db
 
-        conn = db.connect()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
         try:
             conn.executemany("DELETE FROM kb_entries WHERE id=?", [(i,) for i in ids])
             conn.commit()

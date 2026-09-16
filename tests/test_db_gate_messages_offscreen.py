@@ -1,0 +1,190 @@
+"""公司库连不上（没登录）时，各页要说出真原因——不许「点了没反应」，也不许说成「没有文件 / 共 0 条」。
+
+2026-09-15 起公司库要登录才连（`db.company_db_login_gate`，388d6f8），0.6.7 / 0.6.8 已带着它发到真机。
+在此之前 `db.connect()` 只在磁盘坏掉时才抛，全仓 20 个文件里 `except OSError: return []` 那类分支
+从没被走到过；现在「没登录」是最常见的情况。两轮扫描（71 处疑似）之后归我的这几处，每处一条：
+把 `db.connect` 换成抛 DbUnavailable，断言用户 / 模型看到的那句话里带着原因。
+
+覆盖：表格右键菜单的兜底、索引栏、记录库三个槽、表单流两处、交付页 apply_params、
+词典页 apply_params 三个页签、格式页读图纠错四个槽 + apply_params + 三条 DXF 出口的「没登记」提示。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+REASON = "这台机器还没登录过公司账号。公司数据库要登录之后才能连。"
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    """把 db.connect 换成抛 DbUnavailable（原因 = 闸门那句）。"""
+    from bll.store import db
+    from bll.store.dbapi import DbUnavailable
+
+    _app = QApplication.instance() or QApplication([])
+
+    def refuse(*_a, **_k):
+        raise DbUnavailable(REASON)
+
+    monkeypatch.setattr(db, "connect", refuse)
+    return _app
+
+
+# ---------------------------------------------------------------- 表格右键菜单的兜底
+
+def test_row_menu_run_surfaces_db_reason_instead_of_generic_retry(gate) -> None:
+    from PySide6.QtWidgets import QTableWidget
+    from ui.widgets.table_menu import install_row_menu
+
+    table = QTableWidget(1, 1)
+    said = []
+    menu = install_row_menu(table, kind="file", label="x", row_getter=lambda i: {"id": 1},
+                            on_result=said.append)
+
+    def handler(rows):
+        from bll.store import db
+        db.connect()
+
+    menu._run(handler, [{"id": 1}])                                # noqa: SLF001
+    assert said and REASON in said[-1], said
+    assert "请重试" not in said[-1]                                 # 重试一百次也一样
+
+
+# ---------------------------------------------------------------- 索引栏
+
+def test_index_panel_says_why(gate) -> None:
+    from ui.widgets.index_panel import IndexPanel
+
+    panel = IndexPanel()
+    panel.refresh()
+    assert REASON in panel._stage_note.text()                      # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 记录库
+
+def test_kb_save_and_delete_say_why(gate, monkeypatch) -> None:
+    from activity.kb_activity import KbActivity
+
+    page = KbActivity()
+    page._exec_dialogs = False                                     # noqa: SLF001
+    page._title.setText("t")                                       # noqa: SLF001
+    page._body.setPlainText("b")                                   # noqa: SLF001
+    page._save()                                                   # noqa: SLF001 - 原先这里直接抛
+    assert REASON in page._hint.text()                             # noqa: SLF001
+    said = page._menu_delete([{"id": 1}])                          # noqa: SLF001
+    assert REASON in said
+
+
+# ---------------------------------------------------------------- 交付页
+
+def test_deliver_apply_params_does_not_claim_no_exports(gate) -> None:
+    from activity.deliver_activity import DeliverActivity
+
+    page = DeliverActivity()
+    page.refresh()
+    said = page.apply_params({})
+    assert REASON in said
+    assert "还没有导出记录" not in said
+
+
+# ---------------------------------------------------------------- 词典页三个页签的 apply_params
+
+@pytest.mark.parametrize("tab,bad", [
+    ("remarks", "没有匹配"),
+    ("skills", "共 0 条"),
+    ("normalize", "共 0 条"),
+])
+def test_dict_apply_params_says_why_per_tab(gate, tab, bad) -> None:
+    from activity.dict_activity import DictActivity
+
+    page = DictActivity()
+    page._exec_dialogs = False                                     # noqa: SLF001
+    said = page.apply_params({"tab": tab, "keyword": "充氩气"})
+    assert REASON in said, said
+    assert bad not in said, said
+
+
+# ---------------------------------------------------------------- 格式页
+
+def test_format_readhints_slots_say_why(gate) -> None:
+    from activity.format_activity import FormatActivity
+
+    page = FormatActivity()
+    page._exec_dialogs = False                                     # noqa: SLF001
+    page.refresh_hints()
+    assert REASON in page._h_hint.text()                           # noqa: SLF001
+    page._h_hint.setText("")                                       # noqa: SLF001
+    page._delete_hints()                                           # noqa: SLF001 - 没选中就早退，不碰库
+    said = page._menu_delete_hints([{"id": 3}])                    # noqa: SLF001
+    assert REASON in said
+    said = page.apply_params({"focus": "readhints"})
+    assert REASON in said and "共 0 条" not in said
+
+
+def test_format_dxf_exports_say_they_were_not_registered(gate, monkeypatch, tmp_path) -> None:
+    """连不上库照样能导，但「没登记进档案」得说出来。"""
+    from activity.format_activity import FormatActivity
+    import bll.formats.exporters as ex
+
+    out = tmp_path / "x.dxf"
+    out.write_bytes(b"0")
+    monkeypatch.setattr(ex, "export_underlay_dxf", lambda src, conn=None: (str(out), "描图底已生成"))
+    page = FormatActivity()
+    page._exec_dialogs = False                                     # noqa: SLF001
+    page._source_path = str(tmp_path / "a.png")                    # noqa: SLF001
+    page._export_underlay()                                        # noqa: SLF001
+    text = page._hint.text()                                       # noqa: SLF001
+    assert "描图底已生成" in text and "没登记进档案" in text and REASON in text
+
+
+def test_format_recognize_worker_reports_db_reason(gate, monkeypatch, tmp_path) -> None:
+    """识别 worker：连不上库不再是「识别时出错了，请重试」。"""
+    from activity import format_activity as fa
+
+    img = tmp_path / "p.png"
+    img.write_bytes(b"x")
+    monkeypatch.setattr("bll.parsers.scan_table.read_image_bytes", lambda p: (b"x", ""), raising=False)
+    got = []
+    w = fa._RecognizeWorker(str(img))                              # noqa: SLF001
+    w.done.connect(lambda table, err: got.append((table, err)))
+    w.run()                                                        # 直接跑线程体，不 start
+    assert got and got[-1][0] is None
+    assert REASON in got[-1][1] and "请重试" not in got[-1][1]
+
+
+# ---------------------------------------------------------------- 表单流
+
+def test_form_flow_generate_says_db_not_file(gate) -> None:
+    """DbUnavailable 是 OSError 子类，原先落进「文件写不出去」——原因对、标签错。"""
+    from activity.form_flow import FormFlowMixin
+
+    class Card:
+        def __init__(self): self.text = ""
+        def set_result(self, t): self.text = t
+
+    class Spec:
+        key, order_id, title = "order", 7, "订单"
+
+    class Host(FormFlowMixin):
+        def __init__(self):
+            self._form_cards = {"order": Card()}
+            self._added = []
+        def _add(self, w): self._added.append(w)
+
+    h = Host()
+    h._do_generate(Spec(), {}, True)                               # noqa: SLF001
+    assert REASON in h._form_cards["order"].text                    # noqa: SLF001
+    assert "文件写不出去" not in h._form_cards["order"].text         # noqa: SLF001

@@ -107,8 +107,9 @@ class IndexPanel(QFrame):
             from bll.store import db
 
             conn = db.connect()
-        except OSError:
-            self._stage_note.setText("打不开数据库。")
+        except OSError as exc:
+            # 「打不开数据库。」四个字没有原因——没登录时人不知道该去登录（2026-09-15）
+            self._stage_note.setText(f"打不开数据库：{exc}")
             return
         try:
             self._fill_tree(conn)

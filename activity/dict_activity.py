@@ -56,6 +56,8 @@ class DictActivity(PageActivity):
     page_title = "词典与话术库"
 
     def _build(self) -> None:
+        #: 最近一次开库失败的原因（空串 = 上次开成了）。apply_params 回给 AI 的那句话据此说实话
+        self._db_why = ""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(10)
@@ -93,6 +95,8 @@ class DictActivity(PageActivity):
 
         if tab == "skills":
             self.refresh_skills()
+            if self._db_why:
+                return f"已打开「AI 规矩」，但列不出内容：打不开数据库——{self._db_why}"
             keyword_note = (f"（这个页签暂不支持按「{keyword}」定位，请在表里找）"
                             if keyword else "")
             n = self._s_table.rowCount()
@@ -102,6 +106,10 @@ class DictActivity(PageActivity):
             # 话术库有检索框，直接填进去查
             self._r_keyword.setText(keyword)
             self.refresh_remarks()
+            if self._db_why:
+                # 这句回给 AI 转述：库没打开时说「没有匹配的话术」是假话（2026-09-15，
+                # 两轮扫描里独立反驳后仍成立的一条），模型会照铁律二原样转述给用户
+                return f"已打开「{where}」，但没能检索「{keyword}」：打不开数据库——{self._db_why}"
             n = self._r_table.rowCount()
             if not n:
                 return f"已打开「{where}」，但没有匹配「{keyword}」的话术。"
@@ -109,6 +117,8 @@ class DictActivity(PageActivity):
 
         # 归一词典是全量表、没有检索框，改成在表里找并选中第一条
         self.refresh_dict()
+        if self._db_why:
+            return f"已打开「{where}」，但列不出内容：打不开数据库——{self._db_why}"
         for r in range(self._d_table.rowCount()):
             row_text = " ".join(
                 (self._d_table.item(r, c).text() if self._d_table.item(r, c) else "")
@@ -227,10 +237,13 @@ class DictActivity(PageActivity):
         from bll.store import db
 
         try:
-            return db.connect()
+            conn = db.connect()
         except OSError as exc:
             hint.setText(f"打不开数据库：{exc}")
+            self._db_why = str(exc)
             return None
+        self._db_why = ""
+        return conn
 
     def _menu_delete_remarks(self, rows: list[dict]) -> str:
         """右键删除选中的话术（确认框由菜单负责弹）。"""
@@ -275,12 +288,8 @@ class DictActivity(PageActivity):
         self.refresh_remarks()
 
     def refresh_remarks(self) -> None:
-        try:
-            from bll.store import db
-
-            conn = db.connect()
-        except OSError as exc:
-            self._r_hint.setText(f"打不开数据库：{exc}")
+        conn = self._open_db(self._r_hint)
+        if conn is None:
             return
         try:
             sql = ("SELECT id, process, status, seen_count, source_ref, text, slots_json"
@@ -442,12 +451,8 @@ class DictActivity(PageActivity):
 
     def refresh_skills(self) -> None:
         from bll.skills.store import SEVERITY_ZH, STAGE_ZH, STATUS_ZH, list_entries
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._s_hint.setText(f"打不开数据库：{exc}")
+        conn = self._open_db(self._s_hint)
+        if conn is None:
             return
         try:
             rows = list_entries(conn, keyword=self._s_keyword.text().strip())

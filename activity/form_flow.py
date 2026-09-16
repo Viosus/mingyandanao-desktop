@@ -28,7 +28,13 @@ class FormFlowMixin:
         try:
             conn = db.connect()
         except OSError as exc:
-            return f"打不开数据库：{exc}"
+            # 返回值回给 AI / 调用方；页面本身也得有一句，不然工作区切过来是空的（2026-09-15）
+            said = f"打不开数据库：{exc}"
+            if hasattr(self, "_add"):
+                from ui.widgets.chat_bubbles import NoticeLine
+
+                self._add(NoticeLine(said, kind="error"))
+            return said
         try:
             if order_id is None:
                 row = conn.execute(
@@ -135,6 +141,8 @@ class FormFlowMixin:
         self._scroll_to_bottom()
 
     def _do_generate(self, spec, values: dict, approved: bool) -> None:
+        from bll.store.dbapi import DbUnavailable
+
         card = self._form_cards.get(spec.key)
         if not approved:
             if card is not None:
@@ -159,6 +167,12 @@ class FormFlowMixin:
         except (RuntimeError, ValueError, PermissionError) as exc:
             if card is not None:
                 card.set_result(str(exc))
+            return
+        except DbUnavailable as exc:
+            # 没登录时 _render_order / _render_contract 里的 db.connect() 抛它；
+            # 它是 OSError 子类，原先落进下面那句「文件写不出去」——原因对、标签错（2026-09-15）
+            if card is not None:
+                card.set_result(f"打不开数据库：{exc}")
             return
         except OSError as exc:
             if card is not None:

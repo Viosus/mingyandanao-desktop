@@ -130,7 +130,9 @@ class DeliverActivity(PageActivity):
             conn = db.connect()
         except OSError as exc:
             self._hint.setText(f"打不开数据库:{exc}")
+            self._db_why = str(exc)
             return
+        self._db_why = ""
         try:
             rows = [dict(r) for r in conn.execute(
                 "SELECT id, src_path, archive_path, kind, created_at FROM files"
@@ -156,6 +158,10 @@ class DeliverActivity(PageActivity):
             self._hint.setText("还没有导出过任何交付文件。上面四枚按钮就是出口。")
 
     def apply_params(self, params: dict) -> str:
+        why = getattr(self, "_db_why", "")
+        if why:
+            # 这句会回给 AI 转述给用户：库没打开就不能说「还没有导出记录」（2026-09-15）
+            return f"已打开交付页，但列不出导出历史：打不开数据库——{why}"
         n = self._table.rowCount()
         return (f"已打开交付页，导出历史共 {n} 条。" if n
                 else "已打开交付页，还没有导出记录——四枚导出按钮在页面上方。")

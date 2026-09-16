@@ -290,6 +290,11 @@ class RowMenu(QObject):
     def _run(self, handler, rows: list[dict]) -> None:
         try:
             said = handler(rows)
+        except OSError as exc:
+            # 2026-09-15：公司库要登录才连之后，没登录时 handler 里的 db.connect() 抛
+            # DbUnavailable（OSError 子类），原先被下面那句「这个操作没做成，请重试」盖掉
+            # ——重试一百次也一样，人不知道是要去登录。原因原样给人（铁律 6）。
+            said = f"打不开数据库：{exc}"
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
 
