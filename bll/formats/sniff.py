@@ -206,20 +206,35 @@ def _as_dwg(p: Path, head: bytes) -> tuple[str, str]:
     return "", ""
 
 
-def _decode(head: bytes) -> str:
+def _decode(head: bytes, *, truncated: bool = False) -> str:
+    """把开头这段字节解成文字。解不出返回空串。
+
+    `truncated`：这段是从一份更长的文件里**切**出来的。切点会落在一个汉字中间
+    （UTF-8 一个汉字三字节、GBK 两字节），末尾那半个字会让 `decode` 整份抛
+    UnicodeDecodeError——2026-09-16 对抗式复核实测：同一份中文 CSV 造 24 份，
+    UTF-8 有 14 份、GBK 有 6 份因此判成「认不出」，格式页五条转换全部拦住，
+    而提示条对着一份普普通通的 csv 说「不是能读的文本」（假话，铁律 3/6）。
+    **只在真的切过时才容忍末尾的残字**——没切过还解不出，那就真不是文本
+    （4 字节的 OLE2 残片一容忍就会被当成文本，测试锁着这一条）。
+    """
     for enc in ("utf-8-sig", "utf-8", "gbk"):
         try:
             return head.decode(enc)
         except UnicodeDecodeError:
+            if truncated:
+                got = head.decode(enc, errors="ignore")
+                if got.strip():
+                    return got
             continue
     return ""
 
 
 def _as_text(p: Path, head: bytes) -> tuple[str, str]:
     chunk = head[:_TEXT_SCAN_BYTES]
+    cut = len(head) > _TEXT_SCAN_BYTES
     if b"\x00" in chunk:
         return "", ""                       # 有 NUL 就不是文本
-    text = _decode(chunk)
+    text = _decode(chunk, truncated=cut)
     if not text.strip():
         return "", ""
     lowered = text.lstrip()[:512].lower()

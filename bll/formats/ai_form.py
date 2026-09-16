@@ -62,7 +62,10 @@ def _text_model() -> str:
 
 def _thinking() -> bool | None:
     """同 ai_convert._thinking：填表单是照抄原文，不需要思考链（实测快 20 倍以上）。"""
-    got = (_cfg().get("model") or {}).get("thinking")
+    model = _cfg().get("model") or {}
+    if "thinking" not in model:
+        return False        # 老配置里没有这一格：按关的算，别把 211 秒还给人
+    got = model.get("thinking")
     return None if got is None else bool(got)
 
 
@@ -249,14 +252,34 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list) -
         else:
             data[key] = round(got, 4) if key != "total_qty" else int(round(got))
 
+    # 定金与余款：**这两格是客户照着付款的数，不能原样采信模型**
+    # （2026-09-16 对抗式复核查出的洞：它们此前是 ai_form 里唯一不与合计对账的钱。
+    #  真实合同上「预付定金: 0.00  提(送)货前应结算货款： 93395.15」并排写在一行，
+    #  串格是最常见的一种读错；串了之后合同纸面上「合计 93395.15 / 定金 19000 /
+    #  应结算 93395.15」当着客户的面加不平，而 flags 一个字都不说。
+    #  库里那条路（exports_order.collect_order_sheet）恒 balance = 合计 − 定金，永远自洽。）
     deposit, balance = _num(obj.get("deposit")), _num(obj.get("balance"))
-    if deposit is None or balance is None:
+    total = data.get("total_amount")
+    if total is None:
+        # 合计都没写上去，这两个钱更不能单独印——合计空着而余款印着，
+        # 比两格都空更容易被当成真数（铁律 3）
         if deposit is not None or balance is not None:
-            out.flags.append("预付定金与应结算货款只读出来一个，两个都没往合同上写"
+            out.flags.append("合计金额没能确定，预付定金与应结算货款也一并留空"
+                             "——只印其中一个更容易被当成对过的数")
+        data["deposit"] = data["balance"] = None
+        return
+    if deposit is None:
+        if balance is not None:
+            out.flags.append("只读出应结算货款、没读出预付定金，两个都没往单据上写"
                              "——缺一个就对不了账")
         data["deposit"] = data["balance"] = None
-    else:
-        data["deposit"], data["balance"] = deposit, balance
+        return
+    got = round(total - deposit, 2)
+    if balance is not None and abs(balance - got) > max(0.01, abs(balance) * 0.001):
+        out.flags.append(f"应结算货款对不上：原文写的是 {_fmt(balance)}，"
+                         f"合计 {_fmt(total)} 减去定金 {_fmt(deposit)} 是 {_fmt(got)}"
+                         "——单据上写的是算出来的那个，请对着原件确认")
+    data["deposit"], data["balance"] = deposit, got
 
 
 def _delivery_mode(text: str) -> str:

@@ -58,8 +58,16 @@ def read_sheet_table(path: str | Path) -> ScanTable:
         table.note = f"找不到文件：{p.name}"
         return table
     if p.suffix.lower() not in SHEET_SUFFIXES:
-        table.note = f"{p.suffix} 不是 Excel 表格，这条路只认 .xls / .xlsx。"
-        return table
+        # **后缀不对不等于不是 Excel**（2026-09-16 用户「不要让后缀影响功能」）：
+        # 云端取回的文件按 oss_key 命名、天然没有原后缀。按内容再判一次，
+        # 真是表格就照读；真不是才说那句话。
+        from bll.formats.sniff import sniff
+
+        got = sniff(p)
+        if not got.is_table_file:
+            table.note = (f"「{p.name}」看内容是{got.zh}，不是 Excel 表格，"
+                          "这条路要的是逐片明细的表。")
+            return table
 
     try:
         from bll.parsers.xls_material import parse_material_list

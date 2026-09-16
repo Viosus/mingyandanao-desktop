@@ -331,8 +331,7 @@ def to_document(content: Content, *, cfg: dict | None = None,
         for _title, _heads, rows in out.tables:
             bad.extend(check_numbers(rows, content.text))
         out.flags.extend(bad)
-        bits.append(f"数字回查：{len(bad)} 行里有原文找不到的数，已经标出来" if bad
-                    else "数字回查：表里每个数字都在原文里找得到")
+        bits.append(_recheck_said(bad, [r for _t, _h, rs in out.tables for r in rs]))
         bits.append("回查只查了数字在不在原文里，没查它落在哪一列哪一行，行列对不对要人看一眼")
     else:
         bits.append("没有原文可回查，每一格都要人对着原件核")
@@ -429,19 +428,44 @@ def to_table(content: Content, *, cfg: dict | None = None,
         out.note = err
         return out
 
-    headers = [str(h) if h is not None else "" for h in ((obj or {}).get("headers") or [])]
-    if pinned:
-        # 表头不采信模型回的，一律用版式那一份（模型常把列名改写或漏掉一列）
-        if [h.strip() for h in headers] != [h.strip() for h in pinned]:
-            out.flags.append(f"模型回的表头与《{layout.title}》的不一样，已经按版式那一份摆正")
-        headers = list(pinned)
+    said_heads = [str(h) if h is not None else "" for h in ((obj or {}).get("headers") or [])]
+    headers = list(pinned) if pinned else said_heads
     raw_rows = (obj or {}).get("rows") or []
     rows: list[list[str]] = []
+    # **钉死版式时按列名对位，不按位置贴**（2026-09-16 对抗式复核查出）：
+    # 原先把模型回的表头整份丢弃、行却仍按原位置贴，于是模型少回一列就整行系统性错位
+    # （宽度落进「高度」、数量落进「宽度」、金额落进「单价」…），而唯一的提示是
+    # 「已经按版式那一份摆正」——代码只换了表头文字，**没有做任何摆正**，这句话本身
+    # 说的是一件没发生的事。模型自己回的列名明明在手上，按名字对位是确定性的活（铁律 1）。
+    # **判据是「对得上的那几列还在不在原来的位置」**，不是列数、也不是名字像不像：
+    # 提示词钉的就是这个列序，模型多半只是把列名简写了（「高」= 「高度H（mm）」），
+    # 这时守着位置是对的；一旦有一列被认出来却挪了位，就说明整片是串的，
+    # 那才按列名搬（搬不到的列留空并点名）。
+    order: list[int] = []
+    if pinned and said_heads:
+        matched = [_find_head(h, said_heads) for h in pinned]
+        lost = [pinned[i] for i, j in enumerate(matched) if j < 0]
+        moved = [i for i, j in enumerate(matched) if j >= 0 and j != i]
+        if [_norm_head(h) for h in said_heads] == [_norm_head(h) for h in pinned]:
+            pass                                    # 逐字一样，按位置就是按列名
+        elif moved:
+            order = matched
+            said_lost = (f"，这几列没对上、留空了：{'、'.join(lost)}" if lost else "")
+            out.flags.append(f"模型回的表头与《{layout.title}》的列序对不上，"
+                             f"已经按列名把每一格挪到对应的列上{said_lost}——请逐列核对")
+        else:
+            out.flags.append(f"模型回的表头与《{layout.title}》的不一样，已经按版式那一份摆正"
+                             "（认得出的列都还在原来的位置，值按原序对位）——逐列核对一眼")
     for r in raw_rows:
         if isinstance(r, list):
-            rows.append(["" if c is None else str(c) for c in r])
+            cells = ["" if c is None else str(c) for c in r]
+            if order:
+                rows.append([cells[j] if 0 <= j < len(cells) else "" for j in order])
+            else:
+                rows.append(cells)
         elif isinstance(r, dict):
-            rows.append(["" if r.get(h) is None else str(r.get(h)) for h in headers])
+            got = {_norm_head(str(k)): ("" if v is None else str(v)) for k, v in r.items()}
+            rows.append([got.get(_norm_head(h), "") for h in headers])
     if not headers or not rows:
         out.note = "模型没整理出表格内容（原文里可能没有表；或者模型这次没答好，可以再试一次）。"
         return out
@@ -459,13 +483,42 @@ def to_table(content: Content, *, cfg: dict | None = None,
     if content.text.strip():
         bad = check_numbers(out.rows, content.text)
         out.flags.extend(bad)
-        bits.append(f"数字回查：{len(bad)} 行里有原文找不到的数，已经标出来"
-                    if bad else "数字回查：表里每个数字都在原文里找得到")
+        bits.append(_recheck_said(bad, out.rows))
         bits.append("回查只查了数字在不在原文里，没查它落在哪一列哪一行，行列对不对要人看一眼")
     else:
         bits.append("图片没有原文可回查，每一格都要人对着原图核")
     out.note = "。".join(b for b in bits if b)
     return out
+
+
+def _recheck_said(bad: list[str], rows: list[list[str]]) -> str:
+    """回查那句话。**表里一个数字都没有时不许说「每个数字都找得到」**
+    （2026-09-16 对抗式复核：零条发现不等于对上了，那是空过）。"""
+    if bad:
+        return f"数字回查：{len(bad)} 行里有原文找不到的数，已经标出来"
+    if not any(_NUM_RE.search(str(c)) for row in rows for c in row):
+        return "数字回查：这张表里一个数字都没有，没什么可回查的——它是不是空的，要人看一眼"
+    return "数字回查：表里每个数字都在原文里找得到"
+
+
+def _norm_head(text: str) -> str:
+    """列名归一：NFKC（全角括号 → 半角）+ 去掉空白。**只用来对位，不改产物里的字**。
+
+    版式那三张表的列名全角半角括号各不相同（`excel_layouts` 文件头有留档），
+    模型照抄时最容易在这里差一个字符。
+    """
+    import unicodedata
+
+    return "".join(unicodedata.normalize("NFKC", str(text)).split())
+
+
+def _find_head(want: str, said: list[str]) -> int:
+    """钉死的这一列，在模型回的表头里排第几。找不到返回 -1（那一列留空，如实说）。"""
+    key = _norm_head(want)
+    for i, h in enumerate(said):
+        if _norm_head(h) == key:
+            return i
+    return -1
 
 
 def _fit(out: AiTable, headers: list[str], rows: list[list[str]],
@@ -492,9 +545,16 @@ def _thinking() -> bool | None:
     """要不要让模型「想」一遍（`config/formats.yaml` 的 `model.thinking`，铁律 4）。
 
     抽取这类活是照抄原文，不需要思考链——2026-09-16 实测同一份合同 216.9 秒 → 9.5 秒，
-    结果逐格相同。留空 = 不传这个参数 = 平台缺省（老机器行为逐字不变）。
+    结果逐格相同。写成 null = 不传这个参数 = 平台缺省。
+
+    **「配置里没有这一格」判成 False，不是 None**（2026-09-16 对抗式复核查出）：
+    装机时铺过 formats.yaml 的机器升级后读不到新加的这一行，思考链就一直开着，
+    人还是等三分半，而界面上一个字都不说。缺省只写在 YAML 里 = 升级机器上不存在。
     """
-    got = (_cfg().get("model") or {}).get("thinking")
+    model = _cfg().get("model") or {}
+    if "thinking" not in model:
+        return False        # 老配置里没有这一格：按关的算，别把 211 秒还给人
+    got = model.get("thinking")
     return None if got is None else bool(got)
 
 

@@ -231,7 +231,8 @@ def read_tables(path: str | Path, *, max_rows: int = MAX_ROWS,
 
 
 def read_grids(path: str | Path, *, max_rows: int = MAX_ROWS,
-               max_cols: int = MAX_COLS) -> list[tuple[str, list[list[str]], int, int]]:
+               max_cols: int = MAX_COLS,
+               fmt: str = "") -> list[tuple[str, list[list[str]], int, int]]:
     """原始格子，**不认表头**：[(工作表名, 格子, 原表总行数, 原表总列数)]。
 
     给「AI 先看文件」那条路用（`bll/check/ai_review.py`，2026-09-16）：模型要看的是
@@ -239,9 +240,16 @@ def read_grids(path: str | Path, *, max_rows: int = MAX_ROWS,
     格子里的值与 `read_tables` 过同一个 `_text`（数字不带尾零、日期不改），所以模型
     引用的一格原文能在这里逐字找到——AI 意见的数字闸门靠的就是这一点。
     读不出返回 []（原因进日志），**不抛**。
+
+    `fmt`：调用方已经**按内容**判出来的格式（"csv" / "xls" / "xlsx"）。
+    给了就按它走，不看后缀——2026-09-16 对抗式复核查出：格式页判档早就改成看内容，
+    读的这一侧还在 `p.suffix.lower()`，于是一份去掉后缀或改名的 xls
+    「判得出、读不了」，还对着一份完好的 BIFF8 说它是「网页伪装的假 Excel」（假话）。
+    云端取回的文件按 oss_key 命名，天然可能没有原后缀，不是只有手工改名才撞得上。
+    留空 = 仍按后缀（老调用方一个字不用改）。
     """
     p = Path(path)
-    suffix = p.suffix.lower()
+    suffix = (f".{fmt.lstrip('.')}" if fmt else p.suffix).lower()
     try:
         if suffix == ".csv":
             grid = _csv_grid(p, max_cols)
@@ -258,9 +266,16 @@ def read_grids(path: str | Path, *, max_rows: int = MAX_ROWS,
                       for r in range(min(s.nrows, max_rows))],
                      s.nrows, s.ncols) for s in book.sheets()]
         if suffix in (".xlsx", ".xlsm"):
+            import io as _io
+
             from openpyxl import load_workbook
 
-            book = load_workbook(str(p), read_only=True, data_only=True)
+            # **openpyxl 自己也按后缀拦**（InvalidFileException: does not support .dat）。
+            # 这一份是按内容判出来的 xlsx，名字叫什么不作数——交给它一个文件对象就不拦了。
+            src = str(p)
+            if p.suffix.lower() not in (".xlsx", ".xlsm"):
+                src = _io.BytesIO(p.read_bytes())
+            book = load_workbook(src, read_only=True, data_only=True)
             out = []
             for s in book.worksheets:
                 n_rows, n_cols = int(s.max_row or 0), int(s.max_column or 0)

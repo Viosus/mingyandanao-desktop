@@ -1022,8 +1022,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return str(data or "")
 
     def _current_option(self) -> str:
+        """第二个框里现在是哪一条。
+
+        **「藏起来」是因为没得挑，不是因为没有值**（2026-09-16 对抗式复核查出的
+        「点了没反应」）：原先这里拿 `_option_shown` 当「人有没有选过」，而那个标志的含义
+        是 `len(opts) > 1`——一份 Excel 料单转 DXF 时只有「编号图」一条、框被藏起来，
+        于是值被读成空串，`_DXF_HANDLERS.get("")` 拿不到出口，`_on_confirm` 一声不吭地
+        return：按钮亮着、点下去不出文件、提示条一个字不变。
+        判据改成「框里有条目就回它的值」，显不显示仍按 `len(opts) > 1`——两件事分开。
+        """
         combo = getattr(self, "_layout_combo", None)
-        if combo is None or not getattr(self, "_option_shown", False):
+        if combo is None or not combo.count():
             return ""
         return str(combo.currentData() or "")
 
@@ -1141,8 +1150,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
             if name == "_export_dxf" and not self._ensure_reviewed():
                 return
             handler = getattr(self, name, None) if name else None
-            if handler is not None:
-                handler()
+            if handler is None:
+                # **静默 return 是这一页最糟的失败**：按钮亮着、点下去什么都不发生
+                self._hint.setText(f"「{self._source_name or '这份文件'}」还没有可用的转 DXF 做法"
+                                   "——中间那个框里挑一条（编号图 / 描图底 / 自动描线 / "
+                                   "矢量图纸原样转），挑不出来说明这份文件转不了 DXF。")
+                return
+            handler()
             return
         if target == "xlsx" and kind == "drawing":
             self._export_sheet_index()
@@ -1375,6 +1389,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._worker.done.connect(self._on_recognized)
         self._worker.finished.connect(self._clear_worker)
         self._worker.start()
+        # **起完线程要把界面同步一遍**（2026-09-16 对抗式复核查出）：`_stop_btn` 的可见性
+        # 全仓只有 `_sync_busy` 一处在管，而这两行原先只在 `_clear_worker` 里跑
+        # ——等于只在识别**结束之后**才对。于是识别那一两分钟里没有「停止」可按
+        # （`request_stop` 与 `should_stop` 早就接好了，就是没有按钮去触发），
+        # 「按料单识别」也还是可点的、文案没变。
+        self._sync_busy()
+        self._sync_convert_choices()
 
     def _read_sheet_path(self, path: str, shown: str = "") -> str:
         """Excel 料单 / 合同表体 → 识别表（代码解析，不经模型；bll/parsers/sheet_scan）。
@@ -1708,6 +1729,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 但转圈不该指望别人的 run 写得对——停两次是无害的。
         self._sheet_worker.finished.connect(self._clear_sheet_worker)
         self._sheet_worker.start()
+        self._sync_busy()               # 同上：停止键只有它在管
 
     def _clear_sheet_worker(self) -> None:
         self._sheet_worker = None

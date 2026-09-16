@@ -34,6 +34,18 @@ def _register(conn: sqlite3.Connection | None, path: Path | str) -> None:
     register_export(conn, str(path), doc_kind=DOC_KIND)
 
 
+#: 钱字样。带这些字的提示**必须排在最前面**：它们说的是「这一格为什么空着」，
+#: 被省略号吃掉就等于活没干成而没人说得清哪儿没干成（2026-09-16 对抗式复核）。
+_MONEY_WORDS = ("合计", "定金", "货款", "余款", "金额", "单价")
+
+
+def _money_first(flags: list[str]) -> list[str]:
+    """带钱字样的排前面，其余按原序跟在后面。只换顺序，一条不删、一个字不改。"""
+    money = [f for f in flags if any(w in f for w in _MONEY_WORDS)]
+    rest = [f for f in flags if f not in money]
+    return money + rest
+
+
 def _out_dir() -> Path:
     from bll.exports import export_root
 
@@ -128,7 +140,11 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
     said = f"已按《{_LAYOUT_ZH.get(layout_key, layout_key)}》的版式出好：{note}"
     flags = list(form.flags) + list(missing)
     if flags:
-        said += "　要注意的：" + "；".join(flags[:3]) + ("…" if len(flags) > 3 else "")
+        # **这条出口一句都不截**：产物是一份要签字盖章的文书，模板里没有「说明」页可以兜底，
+        # 提示条是唯一的交代通道。2026-09-16 对抗式复核实跑：文字版 PDF 天然占掉 1 条
+        # （版面划表那句），模型漏抄一行就再占 3 条，于是最要紧的「合计金额对不上」
+        # 正好被第 4 条的省略号吃掉——合同上合计三格空着，而没有一句话说得清为什么。
+        said += "　要注意的：" + "；".join(_money_first(flags))
     said += ("　这份是模型从原文读出来再套版式的，**签字盖章之前逐格核对**"
              .replace("**", ""))
     return str(out), said
@@ -268,7 +284,8 @@ def export_table(table: AiTable, *, fmt: str, source_name: str,
     said = (f"已整理成 {TABLE_FORMATS[fmt]}：{len(table.rows)} 行 {len(table.headers)} 列，"
             f"出到 {Path(path).name}。{table.note}")
     if table.flags:
-        said += "　要注意的：" + "；".join(table.flags[:3]) + ("…" if len(table.flags) > 3 else "")
+        shown = _money_first(table.flags)
+        said += "　要注意的：" + "；".join(shown[:3]) + ("…" if len(shown) > 3 else "")
     return str(path), said
 
 
@@ -317,7 +334,8 @@ def export_doc(doc: AiDoc, *, fmt: str, source_name: str,
     said = (f"已整理成 Excel：{len(doc.fields)} 个字段、{len(doc.tables)} 张表（共 {counted} 行）、"
             f"{len(doc.texts)} 段文字，出到 {Path(path).name}。{doc.note}")
     if doc.flags:
-        said += "　要注意的：" + "；".join(doc.flags[:3]) + ("…" if len(doc.flags) > 3 else "")
+        shown = _money_first(doc.flags)
+        said += "　要注意的：" + "；".join(shown[:3]) + ("…" if len(shown) > 3 else "")
     return str(path), said
 
 

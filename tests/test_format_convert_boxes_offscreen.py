@@ -385,6 +385,23 @@ def test_a_layout_comes_back_after_switching_targets(page, tmp_path) -> None:
     assert page._current_option() == "contract"                       # noqa: SLF001
 
 
+def test_a_single_option_still_counts_as_chosen(page) -> None:
+    """Excel 料单 + 转 DXF：第二个框里只有「编号图」一条，按「没得挑就藏起来」被藏了，
+    而 `_current_option()` 原先拿那个「藏没藏」的标志当「有没有选过」，于是值成了空串，
+    `_DXF_HANDLERS.get("")` 拿不到出口，`_on_confirm` 一声不吭地 return
+    ——按钮亮着、点下去不出文件、提示条一个字不变（2026-09-16 对抗式复核查出）。
+    """
+    src = ROOT / "samples" / "26.8.13山东冠鲁歇甲城料单带单价.xls"
+    if not src.is_file():
+        pytest.skip("samples/ 不在")
+    page.refresh()
+    page.open_path(str(src))
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("dxf"))    # noqa: SLF001
+    assert page._layout_combo.count() == 1                             # noqa: SLF001
+    assert page._layout_combo.isHidden(), "只有一条时这个框仍然该藏起来"   # noqa: SLF001
+    assert page._current_option() == "numbering", "藏起来不等于没选"      # noqa: SLF001
+
+
 def test_the_box_stops_saying_it_is_still_reading(page, tmp_path) -> None:
     """左边那个框放文件时自己写「1 份文件，正在读…」，判完档得有人把它收掉——
     这一页判档只要几十毫秒，那句橙字却一直挂着（2026-09-16 截图看到的）。"""

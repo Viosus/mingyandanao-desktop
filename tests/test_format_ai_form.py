@@ -146,12 +146,29 @@ def test_totals_that_disagree_are_left_blank_with_a_reason(monkeypatch) -> None:
 
 
 def test_missing_deposit_or_balance_drops_both(monkeypatch) -> None:
+    """定金没读出来，余款也不许单独印——缺一个就对不了账。
+
+    2026-09-16 对抗式复核之后措辞变了：余款不再原样采信模型，一律 `合计 − 定金` 自己算，
+    所以「只读出来一个」的两半不再对称（定金缺 = 两个都空；余款缺 = 自己算得出来）。
+    """
     from bll.formats.ai_form import fill_doc_form
 
     _stub(monkeypatch, _payload(deposit=None))
     form = fill_doc_form(_content(), "contract")
     assert form.data["deposit"] is None and form.data["balance"] is None
-    assert any("只读出来一个" in f for f in form.flags), form.flags
+    assert any("没读出预付定金" in f for f in form.flags), form.flags
+
+
+def test_balance_is_recomputed_from_the_total(monkeypatch) -> None:
+    """模型把并排写的那两个钱读串时，单据上写的是算出来的那个，并如实说一句（铁律 2）。"""
+    from bll.formats.ai_form import fill_doc_form
+
+    _stub(monkeypatch, _payload(deposit="19000", balance="99999.99"))
+    form = fill_doc_form(_content(), "contract")
+    total = form.data["total_amount"]
+    assert total is not None
+    assert form.data["balance"] == pytest.approx(round(total - 19000, 2))
+    assert any("应结算货款对不上" in f for f in form.flags), form.flags
 
 
 def test_unknown_delivery_mode_is_not_guessed(monkeypatch) -> None:

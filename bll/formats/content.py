@@ -126,7 +126,7 @@ def read_content(path: str | Path, *, known: Sniff | None = None) -> Content:
         if got.kind == "text":
             _read_text(p, out, cfg)
         elif got.kind in ("sheet", "csv"):
-            _read_sheet(p, out, cfg)
+            _read_sheet(p, out, cfg, got)
         elif got.kind == "docx":
             _read_docx(p, out, cfg)
         elif got.kind.startswith("pdf_"):
@@ -168,13 +168,20 @@ def _trim_grid(grid) -> list[list[str]]:
     return [r[:width] + [""] * (width - len(r[:width])) for r in rows]
 
 
-def _read_sheet(p: Path, out: Content, cfg: dict) -> None:
-    """Excel / CSV：本来就是表，逐格读出来摆着，不需要模型。"""
+def _read_sheet(p: Path, out: Content, cfg: dict, got: Sniff | None = None) -> None:
+    """Excel / CSV：本来就是表，逐格读出来摆着，不需要模型。
+
+    **按内容判出来的格式要一路交到读的那一步**（2026-09-16 对抗式复核查出）：
+    `read_grids` 原先只看 `p.suffix`，于是一份改名成「料单.txt」或从云端取回来
+    （按 oss_key 命名、没有后缀）的 xls，判档判对了、读出来是 0 张表，
+    note 还说它「是不是网页伪装的假 Excel」——对一份完好的 BIFF8 说假话（铁律 3/6），
+    人照着那句去「另存为真 .xlsx」也救不了。
+    """
     from bll.check.table_read import read_grids
 
     out.fmt = "sheet"
     lines: list[str] = []
-    for name, grid, _n_rows, _n_cols in read_grids(p):
+    for name, grid, _n_rows, _n_cols in read_grids(p, fmt=_sheet_fmt(p, got)):
         cells = _trim_grid(grid)
         if not cells:
             continue
@@ -186,8 +193,42 @@ def _read_sheet(p: Path, out: Content, cfg: dict) -> None:
     out.ok = bool(out.grids)
     out.method = "逐格读取（xlrd / openpyxl / csv）"
     out.note = (f"读出 {len(out.grids)} 张表、共 {sum(len(g) for _n, g in out.grids)} 行"
-                if out.ok else "这份表格里没读出任何有内容的格子（是不是网页伪装的假 Excel？"
-                               "在 Excel 里另存为真 .xlsx 再试）。")
+                if out.ok else _sheet_why(p, got))
+
+
+def _sheet_why(p: Path, got: "Sniff | None") -> str:
+    """一张表读不出格子时说什么。
+
+    **「是不是网页伪装的假 Excel」只在真判成那一档时才成立**（2026-09-16 对抗式复核）：
+    在此之前它是通用说辞，于是一份完好的 BIFF8（只是没带后缀）、一份 utf-8-sig 的 csv
+    都被这么说，还把人往「另存为真 .xlsx」这个解决不了问题的方向指（铁律 3/6）。
+    """
+    if got is not None and got.kind == "xls_html":
+        return ("这其实是一张网页表格改了名字（不少 ERP 的「导出 Excel」就是这样），"
+                "用 Excel 或 WPS 打开、另存为真 .xlsx 再放进来。")
+    return ("这份表格里没读出任何有内容的格子——它可能是空的，"
+            "也可能整张表都是图片或公式截图。用 Excel 打开看一眼里面有没有字。")
+
+
+def _sheet_fmt(p: Path, got: "Sniff | None") -> str:
+    """这份表是 csv / xls / xlsx 里的哪一种——**看内容，不看后缀**。
+
+    sniff 只分到「sheet / csv」，容器类型要在这里再看一眼魔数：OLE2 = 老 xls，
+    ZIP = xlsx。读不出就回空串，`read_grids` 退回按后缀判（老行为）。
+    """
+    from bll.parsers.registry import _OLE2_MAGIC, _ZIP_MAGIC  # noqa: PLC2701 - 同一张魔数表
+
+    if got is not None and got.kind == "csv":
+        return "csv"
+    try:
+        head = p.open("rb").read(8)
+    except OSError:
+        return ""
+    if head.startswith(_OLE2_MAGIC):
+        return "xls"
+    if head.startswith(_ZIP_MAGIC):
+        return "xlsx"
+    return ""
 
 
 def _read_docx(p: Path, out: Content, cfg: dict) -> None:
@@ -263,7 +304,11 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff) -> None:
         out.truncated = True
         out.flags.append(f"第 {_page_list(missed)} 页没有文字层，也超过了这一次渲染的页数上限"
                          f"（{max_scan_pages} 页），这几页的内容没有进来")
-    if beyond:
+    if beyond and out.raw_pdf is None:
+        # **走了整份直发就不该说这句**（2026-09-16 对抗式复核查出的第二处，
+        # f7ea661 只给上面那一支加了守卫）：整份 70 页都挂给模型了，
+        # 而产物上一行刚说完「整份交给 qwen 自己认」，下一行说「第 61 页往后没有进来」
+        # ——两行自相矛盾，后一句是假话，人会照着去拆 PDF 重跑或手工补录已经在里面的那几页。
         out.truncated = True
         out.flags.append(f"这份 PDF 共 {total} 页，这一次只处理了前 {len(pages)} 页，"
                          f"第 {len(pages) + 1} 页往后没有进来")
@@ -339,7 +384,13 @@ def _fill_pdf_text(p: Path, out: Content, cfg: dict, pages: list[tuple[int, str]
         out.flags.append(f"第 {_page_list(broken)} 页的字体缺编码表，抽出来是乱码，"
                          "这几页的文字不可信——要这几页的内容，把它们截图之后单独放进来")
 
-    tables = _pdf_tables(p, cfg, [i for i, _t in pages]) if got.kind == "pdf_text" else {}
+    # **划不划表看这几页有没有文字层，不看整份判成了什么**（2026-09-16 对抗式复核查出）：
+    # 整份的 `got.kind` 由 `classify_pdf` **只看第 1 页**定下来，于是第 1 页是扫描页 /
+    # 空白页 / 整页底图时，后面真正的合同正文页一张表都不划——而这条划表正是为了
+    # 挡住「只抽纯文字层会把表格的行边界拼没」（本文件头有留档，真实合同上实测过）。
+    # 实测：同一页单独放进来划出 12×8，拼在一张扫描页后面就是 0 张。
+    # 要挡的只有矢量图纸（pdfplumber 在那上面有 89 秒的记录）。
+    tables = _pdf_tables(p, cfg, [i for i, _t in pages]) if got.kind != "pdf_vector" else {}
     chunks: list[str] = []
     for i, text in pages:
         if not text.strip():

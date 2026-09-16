@@ -62,11 +62,27 @@ class ExcelLayout:
     why: str = ""
 
 
+#: 代码层缺省的版式清单。**别指望 YAML 里有这一段**（2026-09-16 对抗式复核查出，
+#: 与 CLAUDE.md 记的 `material-dup` 缺省严重度是同一个坑的第二次）：
+#: 厂里机器上的 `config/formats.yaml` 是**装机那天**铺出来的，之后覆盖安装一律原样保留，
+#: 而 `bll/config` 是「命中第一份就整份返回、不与模板合并」——新版里新增的段，
+#: 在装过 0.6.12 的机器上一行都读不到，于是「导出 Excel 的格式」那个框整个消失、
+#: 合同版式那条路点不到，**而且一句话都不说**。仓库里没有真配置，测试永远回落到新模板，
+#: 所以这件事只在升级态发生、全套测试都是绿的。
+_BUILTIN_LAYOUTS = (
+    {"key": "order", "title": "订单", "template": "订单.xlsx"},
+    {"key": "contract", "title": "加工承揽合同", "template": "加工承揽合同.xlsx"},
+    {"key": "detail", "title": "订货明细", "template": "明细.xlsx"},
+)
+
+
 def _declared() -> list[dict]:
-    """配置里声明的版式清单（铁律 4）。没配就是空——这时界面上只有「不指定」。"""
+    """版式清单。配置里写了就按配置（铁律 4），**没这一段就用代码层缺省**。"""
     from bll.config import load_formats_config
 
-    rows = (load_formats_config() or {}).get("excel_layouts") or []
+    rows = (load_formats_config() or {}).get("excel_layouts")
+    if not rows:
+        rows = [dict(row) for row in _BUILTIN_LAYOUTS]
     out = []
     for row in rows:
         if not isinstance(row, dict):
