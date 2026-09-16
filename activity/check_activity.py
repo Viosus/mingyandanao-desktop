@@ -179,6 +179,38 @@ class _BoxCheckWorker(QThread):
                     pass
 
 
+class _AiCheckWorker(QThread):
+    """AI 核对（2026-09-16 用户：「ai 先看文件、理解语义，遇到数字内容分配给模块去做」）。
+
+    线程里读文件、让模型看、按它的认法读表、跑规则——一个 Qt 控件都不碰；
+    **不落库**（同按框核对）。真正的逻辑在 `bll/check/ai_review.run_ai_check`。
+    """
+
+    done = Signal(object, object, str)   # (boxes | None, AiCheckResult | None, 中文人话)
+
+    def __init__(self, jobs: list[tuple[str, list[str]]], parent=None, *,
+                 key_column: str = "") -> None:
+        super().__init__(parent)
+        self._jobs = jobs
+        self._key_column = key_column
+        self.vocab_note = ""
+
+    def run(self) -> None:  # noqa: D102
+        try:
+            from bll.check.ai_review import run_ai_check
+            from bll.check.from_files import read_box
+
+            boxes = [read_box(paths, label=label) for label, paths in self._jobs]
+            vocab, self.vocab_note = _BoxCheckWorker._vocabulary()   # noqa: SLF001 - 同页共用
+            result = run_ai_check(boxes, vocab=vocab, key_column=self._key_column)
+            self.done.emit(boxes, result, "")
+        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[check] AI 核对异常: {e!r}", file=sys.stderr, flush=True)
+            self.done.emit(None, None, "AI 核对时出错了，请重试；若反复出现请联系管理员")
+
+
 class CheckActivity(PageActivity):
     page_key = "check"
     theme_key = "check"
@@ -190,6 +222,7 @@ class CheckActivity(PageActivity):
         self._severities: list[str] = []
         self._run_worker: _RunCheckWorker | None = None
         self._box_worker: _BoxCheckWorker | None = None
+        self._ai_worker: _AiCheckWorker | None = None
         #: 框里的文件变了但上一次还在跑：跑完再补一次（别丢掉这次改动）
         self._box_rerun_pending = False
         #: 显示已忽略的发现（v0.4.1：右键可忽略，这个开关把它们找回来看）
@@ -239,6 +272,16 @@ class CheckActivity(PageActivity):
         self._dismissed_btn.setToolTip("忽略过的发现不在列表里，点这里找回来看或恢复")
         self._dismissed_btn.clicked.connect(self._toggle_dismissed)
         head.addWidget(self._dismissed_btn)
+        # 「AI 核对」（2026-09-16 用户：「ai 先看文件、理解语义，遇到数字内容分配给模块去做」）。
+        # 拖进框自动跑的那条路仍是零 AI（即时、不花钱）；这枚按钮才叫模型，
+        # AI 认单据、认列、比文字的意思，数字仍由模块算，结果不落库。
+        self._ai_btn = QPushButton("AI 核对")
+        set_btn_role(self._ai_btn, "outline")
+        self._ai_btn.setToolTip("让 AI 先看框里的文件：认出是什么单据、哪一列是哪一样、"
+                                "两份单据的文字是不是一个意思；数字仍由模块算。"
+                                "AI 的意见都标「需人工核实」，不写进数据库")
+        self._ai_btn.clicked.connect(self.run_ai_check)
+        head.addWidget(self._ai_btn)
         # 右上角「增加核对框」（2026-09-11 用户）：三份四份一起对时两两都比
         self._add_box_btn = QPushButton("增加核对框")
         set_btn_role(self._add_box_btn, "primary")
@@ -507,6 +550,66 @@ class CheckActivity(PageActivity):
             f"这一次用的是：{describe_boxes(boxes)}"
             + (f"　{vocab_note}" if vocab_note else ""))
         self._bar.hide()
+
+    # ---- AI 核对（2026-09-16）：AI 先看、模块算 ----
+
+    def run_ai_check(self) -> str:
+        """让 AI 看框里的文件一次。返回中文人话（测试也拿它当返回值）。"""
+        jobs = [(b.title(), b.paths()) for b in self._boxes if b.paths()]
+        if not jobs:
+            said = "核对框都是空的，AI 没有可看的文件。把要对的单据拖进框里再点「AI 核对」。"
+            self._hint.setText(said)
+            return said
+        if self._ai_worker is not None:
+            said = "上一次 AI 核对还在跑，请稍等。"
+            self._hint.setText(said)
+            return said
+        if self._box_worker is not None:
+            said = "自动核对还在跑，等它跑完再点「AI 核对」。"
+            self._hint.setText(said)
+            return said
+        for b in self._boxes:
+            if b.paths():
+                b.show_reading()
+        self._hint.setText("AI 正在看这些文件：认单据、认列、比文字的意思；数字交给模块算……"
+                           "要十几秒到一分钟。")
+        self._busy.set_busy(True)
+        self._ai_btn.setEnabled(False)
+        self._ai_worker = _AiCheckWorker(jobs, self, key_column=self._key_column)
+        self._ai_worker.done.connect(self._on_ai_checked)
+        self._ai_worker.finished.connect(self._clear_ai_worker)
+        self._ai_worker.start()
+        return "已开始 AI 核对，比完会在下面列出结果。"
+
+    def _clear_ai_worker(self) -> None:
+        # 接的是 QThread.finished：成功与失败两条路都到这里，圈才停得下来
+        self._ai_worker = None
+        self._ai_btn.setEnabled(True)
+        if self._box_worker is None:
+            self._busy.set_busy(False)
+
+    def _on_ai_checked(self, boxes, result, error: str) -> None:
+        if result is None or getattr(result, "report", None) is None:
+            self._hint.setText(error or "AI 核对没有出结果。")
+            return
+        from bll.check.from_files import describe_boxes
+
+        vocab_note = str(getattr(self._ai_worker, "vocab_note", "") or "")
+        # 表格、总结、报告四样全走按框核对那条路（口径只有一份）；下面只补 AI 那几句
+        self._on_box_checked(boxes, result.report, "")
+        self._report_heading = "核对报告 · AI 核对"
+        ai_lines = result.describe_lines()
+        self._report_scope = describe_boxes(boxes) + "。" + ai_lines[0]
+        current = self._digest.text()
+        self._digest.setText(chr(10).join(ai_lines + ([current] if current else [])))
+        self._digest.show()
+        filled = [b for b in boxes if b.files]
+        self._summary.setText(f"AI 核对 · {len(filled)} 个框")
+        self._hint.setText(
+            ("AI 这一步没成：" + result.error + " 下面的结果全是模块算的。" if not result.ok
+             else "AI 的意见都标着「需人工核实」，数字全部由模块算。")
+            + "结果不写进数据库。"
+            + (f"　{vocab_note}" if vocab_note else ""))
 
     # ---- 点框：从哪儿选文件 ----
 

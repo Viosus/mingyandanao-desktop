@@ -168,8 +168,8 @@ def read_box(paths, *, label: str = "") -> Box:
 
     # 同一个框里同时有「带价料单」和「提料分单」是常事——分单就是带价版删掉单价列
     # 做出来的，**同一批玻璃两种写法**。两份一起算，这一框的片数与面积直接翻倍。
-    # 判据与去重口径与 `from_db.dedupe_material_views` 同一份（按玻璃编号集合判，
-    # 不同楼栋的几份料单不会被误删）。
+    # 判据与去重口径与 `from_db.dedupe_material_views` 同一份（按逐行「编号 + 宽 + 高 +
+    # 数量」的集合判——不同楼栋的几份料单、编号相同但尺寸不同的两批玻璃都不会被误删）。
     from bll.check.from_db import dedupe_material_views
 
     box.material_lists, box.dropped_views = dedupe_material_views(box.material_lists)

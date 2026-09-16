@@ -230,6 +230,64 @@ def read_tables(path: str | Path, *, max_rows: int = MAX_ROWS,
     return [GenericTable(source=str(p), note=f"「{suffix or '没有后缀'}」这种文件不是表格。")]
 
 
+def read_grids(path: str | Path, *, max_rows: int = MAX_ROWS,
+               max_cols: int = MAX_COLS) -> list[tuple[str, list[list[str]], int, int]]:
+    """原始格子，**不认表头**：[(工作表名, 格子, 原表总行数, 原表总列数)]。
+
+    给「AI 先看文件」那条路用（`bll/check/ai_review.py`，2026-09-16）：模型要看的是
+    抬头、表头、前若干行原样的格子，而 `read_tables` 已经把表头猜掉、抬头几行丢掉了。
+    格子里的值与 `read_tables` 过同一个 `_text`（数字不带尾零、日期不改），所以模型
+    引用的一格原文能在这里逐字找到——AI 意见的数字闸门靠的就是这一点。
+    读不出返回 []（原因进日志），**不抛**。
+    """
+    p = Path(path)
+    suffix = p.suffix.lower()
+    try:
+        if suffix == ".csv":
+            grid = _csv_grid(p, max_cols)
+            if grid is None:
+                return []
+            n_rows, n_cols = len(grid), max((len(r) for r in grid), default=0)
+            return [("", grid[:max_rows], n_rows, n_cols)]
+        if suffix == ".xls":
+            import xlrd
+
+            book = xlrd.open_workbook(str(p))
+            return [(s.name,
+                     [[_text(s.cell_value(r, c)) for c in range(min(s.ncols, max_cols))]
+                      for r in range(min(s.nrows, max_rows))],
+                     s.nrows, s.ncols) for s in book.sheets()]
+        if suffix in (".xlsx", ".xlsm"):
+            from openpyxl import load_workbook
+
+            book = load_workbook(str(p), read_only=True, data_only=True)
+            out = []
+            for s in book.worksheets:
+                n_rows, n_cols = int(s.max_row or 0), int(s.max_column or 0)
+                grid = [[_text(v) for v in line]
+                        for line in s.iter_rows(max_row=min(max_rows, n_rows or max_rows),
+                                                max_col=max_cols, values_only=True)]
+                out.append((s.title, grid, n_rows, n_cols))
+            return out
+    except Exception as exc:        # noqa: BLE001 - 细节进日志，调用方如实说读不出
+        import sys
+
+        print(f"[table_read] 读 {p.name} 的格子失败: {exc!r}", file=sys.stderr, flush=True)
+        return []
+    return []
+
+
+def _csv_grid(p: Path, max_cols: int) -> list[list[str]] | None:
+    """CSV 的格子；编码认不出返回 None。utf-8-sig 在前：Excel 存出来的 CSV 带 BOM（铁律 7）。"""
+    for encoding in ("utf-8-sig", "gbk"):
+        try:
+            with open(p, encoding=encoding, newline="") as f:
+                return [[_text(c) for c in line[:max_cols]] for line in csv.reader(f)]
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
 def _read_csv(p: Path, max_rows: int, max_cols: int) -> GenericTable:
     # utf-8-sig：Excel 存出来的 CSV 带 BOM（铁律 7）
     grid: list[list[str]] = []

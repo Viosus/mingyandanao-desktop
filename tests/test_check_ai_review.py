@@ -1,0 +1,286 @@
+"""AI 核对（bll/check/ai_review.py）：AI 先看、模块算——不联网，模型是假的。
+
+2026-09-16 用户：「ai 先看文件、理解语义，遇到数字内容分配给模块去做。」锁住：
+- AI 认出模块没认出的表 → 模块照它的列映射读表 → **规则**算数（面积错的是规则报的）；
+- 映射指向文字列 → 拒绝并说为什么，一行都不读；
+- AI 不能推翻模块自己读出的东西，只能说一句「认法不一致」；
+- AI 意见里出现原文没有的数字 → 整条丢掉并说明（它不许算数）；
+- mock / 没东西可看 → 如实说，规则照跑；
+- 语义比对 → 每条以「AI 看出来的，需人工核实」开头，级别按配置；
+- 给模型看的东西有上限、扫描件不给看；拖进框自动跑的那条路仍然零 AI。
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bll.check import ai_review as ar                          # noqa: E402
+from bll.check.from_files import Box, BoxFile, read_box        # noqa: E402
+from schemas.order import MaterialLine, MaterialList, MaterialSheet   # noqa: E402
+
+
+def _cfg() -> dict:
+    with open(ROOT / "config" / "check_rules.example.yaml", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+CFG = _cfg()
+LLM = {"text": {"model": "fake-model"}}
+HEADERS = ["玻璃号", "玻璃宽", "玻璃高", "片数", "单片平米", "说明"]
+ROWS = [("A-1", 1000, 2000, 2, 2.0, "阳台"), ("A-2", 1500, 2000, 1, 9.99, "客厅")]
+
+
+def _fake(payload: dict):
+    """假模型：把 payload 当成模型回的 JSON（带代码围栏，验 extract_json_object 剥得掉）。"""
+    def chat(messages, **kw):
+        from bll.ai.llm_client import ChatResult
+
+        chat.calls.append(messages)
+        body = json.dumps(payload, ensure_ascii=False)
+        return ChatResult(content="```json\n" + body + "\n```", finish_reason="stop")
+    chat.calls = []
+    return chat
+
+
+def _csv(tmp_path: Path, rows, *, name: str = "odd.csv", headers=HEADERS,
+         title: str = "某某项目玻璃清单") -> Path:
+    p = tmp_path / name
+    with open(p, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        if title:
+            w.writerow([title])
+        w.writerow(headers)
+        for r in rows:
+            w.writerow(list(r))
+        w.writerow(["合计", "", "", sum(int(r[3]) for r in rows), "", ""])
+    return p
+
+
+def _mapping(file: int = 1, sheet: str = "", **over) -> dict:
+    cols = {"glass_no": "玻璃号", "width_mm": "玻璃宽", "height_mm": "玻璃高", "qty": "片数",
+            "piece_area_m2": "单片平米", "remark": "说明"}
+    cols.update(over)
+    return {"files": [{"file": file, "doc_kind": "material_list", "why": "表体是编号、尺寸、数量",
+                       "tables": [{"sheet": sheet, "role": "piece_list", "header_row": 2,
+                                   "columns": cols}]}],
+            "pairs": [], "tasks": [], "notes": []}
+
+
+# ---------------------------------------------------------------- AI 认表、模块算数
+
+def test_ai_maps_an_unrecognized_table_and_the_rules_do_the_arithmetic(tmp_path) -> None:
+    p = _csv(tmp_path, ROWS)
+    box = read_box([str(p)], label="核对框 1")
+    assert not box.material_lists and box.tables, "前提：模块自己认不出这张表（列名是生造的）"
+
+    res = ar.run_ai_check([box], rules_cfg=CFG, llm_cfg=LLM, chat_fn=_fake(_mapping()))
+    assert res.ok, res.error
+    assert len(box.material_lists) == 1 and box.files[0].doc_kind == "material_list"
+    assert not box.tables, "读成料单的那张表要从通用表格里摘掉，免得两条路各比一遍"
+    lines = box.material_lists[0].sheets[0].lines
+    assert [ln.glass_no for ln in lines] == ["A-1", "A-2"], "合计行不算明细"
+    assert lines[1].width_mm == 1500 and lines[1].piece_area_m2 == 9.99
+
+    area = [f for f in res.report.findings if f.rule_id == "area-formula"]
+    assert len(area) == 1 and area[0].severity == "error"
+    assert "9.99" in area[0].message, "面积不平是**规则**算出来的，数字是表里的原值"
+    assert any("读出 2 行" in n for n in res.notes)
+    assert "ai-semantic" in res.report.checked_rules
+
+
+def test_a_mapping_that_points_width_at_a_text_column_is_refused(tmp_path) -> None:
+    p = _csv(tmp_path, ROWS)
+    box = read_box([str(p)], label="核对框 1")
+    res = ar.run_ai_check([box], rules_cfg=CFG, llm_cfg=LLM,
+                          chat_fn=_fake(_mapping(width_mm="说明")))
+    assert res.ok
+    assert not box.material_lists and box.tables, "没过校验就一行都不读，通用表格原样留着"
+    assert any("没过校验" in n and "不像宽" in n for n in res.notes), res.notes
+
+
+def test_a_mapping_whose_column_names_are_not_in_the_header_is_refused(tmp_path) -> None:
+    p = _csv(tmp_path, ROWS)
+    box = read_box([str(p)], label="核对框 1")
+    res = ar.run_ai_check([box], rules_cfg=CFG, llm_cfg=LLM,
+                          chat_fn=_fake(_mapping(glass_no="编号")))
+    assert res.ok and not box.material_lists
+    assert any("找不到 AI 说的列名" in n for n in res.notes), res.notes
+
+
+def test_ai_cannot_override_what_the_module_already_read(tmp_path) -> None:
+    p = _csv(tmp_path, ROWS)
+    ml = MaterialList(source_file=str(p), has_price=True, sheets=[MaterialSheet(
+        sheet_name="1-玻璃单", lines=[MaterialLine(seq=1, glass_no="BL-1", width_mm=1000,
+                                                 height_mm=2000, qty=1, piece_area_m2=2.0,
+                                                 total_area_m2=2.0, unit_price=100.0)])])
+    box = Box(label="核对框 1", material_lists=[ml],
+              files=[BoxFile(path=str(p), fmt="csv", doc_kind="material_list", read=True,
+                             note="料单")])
+    payload = _mapping()
+    payload["files"][0]["doc_kind"] = "drawing"
+    payload["files"][0]["why"] = "像一张图纸"
+    res = ar.run_ai_check([box], rules_cfg=CFG, llm_cfg=LLM, chat_fn=_fake(payload))
+    assert res.ok
+    assert box.material_lists == [ml] and box.files[0].doc_kind == "material_list"
+    assert any("以模块读出的为准" in n for n in res.notes)
+    mapped = [f for f in res.report.findings if f.rule_id == "ai-mapping"]
+    assert len(mapped) == 1 and mapped[0].message.startswith(ar.AI_PREFIX)
+    assert "AI 认为是图纸" in mapped[0].message and "以模块读出的为准" in mapped[0].message
+
+
+# ---------------------------------------------------------------- 数字闸门与语义发现
+
+def test_numbers_the_ai_did_not_read_from_the_files_are_dropped(tmp_path) -> None:
+    p = _csv(tmp_path, ROWS)
+    box = read_box([str(p)], label="核对框 1")
+    payload = {"files": [], "tasks": [],
+               "pairs": [{"a": {"file": 1, "field": "说明"}, "b": {"file": 1, "field": "说明"},
+                          "a_text": "阳台", "b_text": "客厅", "verdict": "differ",
+                          "why": "面积应为 123.45"}],
+               "notes": ["合计片数应是 77", "两行的说明写的不是同一个房间"]}
+    res = ar.run_ai_check([box], rules_cfg=CFG, llm_cfg=LLM, chat_fn=_fake(payload))
+    sem = [f for f in res.report.findings if f.rule_id == "ai-semantic"]
+    assert len(sem) == 1 and "同一个房间" in sem[0].message, "只剩没带生造数字的那一条"
+    assert any("2 条意见里写了原文里没有的数字" in n for n in res.notes), res.notes
+
+
+def test_semantic_pairs_become_marked_findings_with_configured_severity(tmp_path) -> None:
+    a = _csv(tmp_path, ROWS, name="a.csv")
+    b = _csv(tmp_path, ROWS, name="b.csv")
+    boxes = [read_box([str(a)], label="核对框 1"), read_box([str(b)], label="核对框 2")]
+    payload = {"files": [], "tasks": [], "notes": [],
+               "pairs": [
+                   {"a": {"file": 1, "field": "加工要求"}, "b": {"file": 2, "field": "配置"},
+                    "a_text": "精磨四边", "b_text": "粗磨四边", "verdict": "differ",
+                    "why": "磨边工艺不同"},
+                   {"a": {"file": 1, "field": "配置"}, "b": {"file": 2, "field": "配置"},
+                    "a_text": "镀膜", "b_text": "Low-E", "verdict": "broader",
+                    "why": "Low-E 是镀膜的一种"},
+                   {"a": {"file": 1, "field": "客户"}, "b": {"file": 2, "field": "客户"},
+                    "a_text": "山东冠鲁", "b_text": "山东冠鲁建设", "verdict": "same",
+                    "why": "同一家的全称与简称"}]}
+    res = ar.run_ai_check(boxes, rules_cfg=CFG, llm_cfg=LLM, chat_fn=_fake(payload))
+    sem = [f for f in res.report.findings if f.rule_id == "ai-semantic"]
+    assert len(sem) == 2, "same 的不出发现，只计数"
+    assert all(f.message.startswith(ar.AI_PREFIX) for f in sem)
+    by_sev = {f.severity: f for f in sem}
+    assert set(by_sev) == {"warning", "info"}
+    assert "不是一回事" in by_sev["warning"].message and "精磨四边" in by_sev["warning"].message
+    assert "笼统" in by_sev["info"].message
+    tally = {t.rule_id: t for t in res.report.tallies}["ai-semantic"]
+    assert tally.compared == 3 and tally.unit == "处文字" and "需人工核实" in tally.note
+    assert any("比了 3 处文字，1 处认为是一个意思，2 处列在下面" in n for n in res.notes)
+
+
+def test_ai_can_name_the_key_columns_for_two_plain_tables(tmp_path) -> None:
+    """两张普通表对齐列叫法不同（编号 / 玻璃编号）：AI 说按哪两列对，模块拿 generic_diff 比。"""
+    a = _csv(tmp_path, [("A-1", 1000, 2000, 2, 2.0, "x")], name="a.csv",
+             headers=["编号", "宽", "高", "片数", "面积", "说明"], title="")
+    b = _csv(tmp_path, [("A-1", 1000, 2100, 2, 2.1, "x")], name="b.csv",
+             headers=["玻璃编号", "宽", "高", "片数", "面积", "说明"], title="")
+    boxes = [read_box([str(a)], label="核对框 1"), read_box([str(b)], label="核对框 2")]
+    payload = {"files": [], "pairs": [], "notes": [],
+               "tasks": [{"task": "compare_tables",
+                          "a": {"file": 1, "sheet": "", "key": "编号"},
+                          "b": {"file": 2, "sheet": "", "key": "玻璃编号"}}]}
+    res = ar.run_ai_check(boxes, rules_cfg=CFG, llm_cfg=LLM, chat_fn=_fake(payload))
+    assert res.ok
+    assert any("对齐列「编号」↔「玻璃编号」" in n for n in res.notes), res.notes
+
+
+# ---------------------------------------------------------------- 没成也要说清
+
+def test_mock_mode_says_the_ai_did_not_look_and_the_rules_still_run(tmp_path) -> None:
+    p = _csv(tmp_path, ROWS)
+    box = read_box([str(p)], label="核对框 1")
+    res = ar.run_ai_check([box], rules_cfg=CFG, llm_cfg={"mock": True})
+    assert not res.ok and "mock" in res.error
+    assert res.report is not None, "AI 没成，模块那份报告照样有"
+    assert res.describe_lines()[0].startswith("AI 这一步没成")
+
+
+def test_a_model_that_returns_prose_instead_of_json_is_reported(tmp_path) -> None:
+    p = _csv(tmp_path, ROWS)
+    box = read_box([str(p)], label="核对框 1")
+
+    def prose(messages, **kw):
+        from bll.ai.llm_client import ChatResult
+
+        return ChatResult(content="这份表看着像料单。", finish_reason="stop")
+
+    res = ar.run_ai_check([box], rules_cfg=CFG, llm_cfg=LLM, chat_fn=prose)
+    assert not res.ok and "不是可解析的结构" in res.error
+
+
+def test_scans_are_not_shown_to_the_model(tmp_path) -> None:
+    box = Box(label="核对框 1", files=[BoxFile(path=str(tmp_path / "x.png"), fmt="image",
+                                              read=False, note="扫描件读不出")])
+    views = ar.render_boxes([box], CFG)
+    assert views[0].text == "" and not views[0].tables and "AI 也没看" in views[0].note
+    res = ar.run_ai_check([box], rules_cfg=CFG, llm_cfg=LLM, chat_fn=_fake({}))
+    assert not res.ok and "没有东西可看" in res.error
+
+
+# ---------------------------------------------------------------- 给模型看什么
+
+def test_the_model_sees_a_bounded_slice_and_is_told_so(tmp_path) -> None:
+    rows = [(f"A-{i}", 1000, 2000, 1, 2.0, "x") for i in range(200)]
+    p = _csv(tmp_path, rows)
+    box = read_box([str(p)], label="核对框 1")
+    views = ar.render_boxes([box], {"ai_review": {"max_rows_per_table": 50}})
+    t = views[0].tables[0]
+    assert len(t.grid) == 50 and t.total_rows == 203
+    assert "只给模型看了前 50 行" in t.note
+    text = ar.render_prompt_text(views)
+    assert "【文件 1】核对框 1 / odd.csv" in text
+    assert "r2: 玻璃号\t玻璃宽\t玻璃高\t片数\t单片平米\t说明" in text
+    assert "r53:" not in text
+    assert "模块判成：普通表格" in text
+
+
+def test_the_full_table_is_read_by_the_module_even_though_the_model_saw_a_slice(tmp_path) -> None:
+    rows = [(f"A-{i}", 1000, 2000, 1, 2.0, "x") for i in range(200)]
+    p = _csv(tmp_path, rows)
+    box = read_box([str(p)], label="核对框 1")
+    cfg = dict(CFG)
+    cfg["ai_review"] = {"max_rows_per_table": 50}
+    res = ar.run_ai_check([box], rules_cfg=cfg, llm_cfg=LLM, chat_fn=_fake(_mapping()))
+    assert res.ok
+    assert sum(len(s.lines) for s in box.material_lists[0].sheets) == 200
+
+
+def test_validation_drops_what_it_does_not_recognise() -> None:
+    views = [ar.FileView(index=1, box="核对框 1", path="a.csv", name="a.csv")]
+    raw = {"files": [{"file": 9, "doc_kind": "material_list"}],
+           "pairs": [{"a": {"file": 1, "field": "x"}, "b": {"file": 1, "field": "y"},
+                      "verdict": "maybe", "why": "说不清"}],
+           "tasks": [{"task": "sum_column"}],
+           "notes": ["ok", ""]}
+    u, dropped = ar.validate_understanding(raw, views)
+    assert u["files"] == [] and u["tasks"] == [] and u["notes"] == ["ok"]
+    assert u["pairs"][0]["verdict"] == "differ"
+    assert len(dropped) == 3, dropped
+
+
+def test_prompt_forbids_arithmetic_and_demands_json() -> None:
+    text = (ROOT / "config" / "prompt_check_ai.md").read_text(encoding="utf-8")
+    assert "一个数都不算" in text and "JSON" in text and "认不出就写认不出" in text
+
+
+def test_the_automatic_box_check_stays_free_of_ai() -> None:
+    """拖进框自动跑的那条路仍然零 AI：from_files / cross_box 不许 import 本模块。"""
+    import re
+
+    for name in ("from_files.py", "cross_box.py", "generic_diff.py", "rules.py", "engine.py"):
+        src = (ROOT / "bll" / "check" / name).read_text(encoding="utf-8")
+        assert not re.search(r"^\s*(from|import)\s+.*ai_review", src, re.M), name
+        assert not re.search(r"^\s*(from|import)\s+bll\.ai\b", src, re.M), name

@@ -142,6 +142,34 @@ def test_lists_without_glass_numbers_are_kept(conn) -> None:
     assert len(kept) == 2 and dropped == 0
 
 
+def test_same_numbers_with_different_sizes_are_two_batches_and_both_kept() -> None:
+    """2026-09-16 用户报：两批玻璃编号一样、尺寸不同，第二批被当成「另一种写法」整份丢掉。
+
+    「同一批玻璃的两种写法」要逐行（编号 + 宽 + 高 + 数量）都一样才算；
+    只有编号一样的，是两批玻璃，两份都得留下。
+    """
+    first = [MaterialLine(seq=1, glass_no="A-1", width_mm=1200, height_mm=2400, qty=2),
+             MaterialLine(seq=2, glass_no="A-2", width_mm=1200, height_mm=2400, qty=2)]
+    second = [MaterialLine(seq=1, glass_no="A-1", width_mm=1000, height_mm=2000, qty=2),
+              MaterialLine(seq=2, glass_no="A-2", width_mm=1000, height_mm=2000, qty=2)]
+    a = MaterialList(has_price=True, sheets=[MaterialSheet(sheet_name="一批", lines=first)])
+    b = MaterialList(has_price=False, sheets=[MaterialSheet(sheet_name="二批", lines=second)])
+    kept, dropped = dedupe_material_views([a, b])
+    assert len(kept) == 2 and dropped == 0
+
+
+def test_the_priced_list_and_its_split_copy_still_collapse_to_one() -> None:
+    """分单 = 带价版删掉单价列：编号、尺寸、数量逐行相同，单价一列没了——照旧只算一份。"""
+    a = MaterialList(has_price=True, sheets=[
+        MaterialSheet(sheet_name="1-玻璃单", lines=_lines(["A-1", "A-2"]))])
+    b = MaterialList(has_price=False, sheets=[
+        MaterialSheet(sheet_name="1-玻璃单", lines=[
+            ln.model_copy(update={"unit_price": None}) for ln in _lines(["A-1", "A-2"])])])
+    kept, dropped = dedupe_material_views([b, a])
+    assert len(kept) == 1 and dropped == 1
+    assert kept[0].has_price
+
+
 # ---------------------------------------------------------------- 如实交代输入
 
 def test_inputs_are_recorded_on_the_run(conn) -> None:

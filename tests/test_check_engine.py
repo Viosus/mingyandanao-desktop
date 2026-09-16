@@ -476,6 +476,72 @@ def test_incoming_material_glass_context_triggers():
     assert "切割" in findings[0].message
 
 
+# ------------------------------------------------------------------ material-dup
+
+def _dup_line(no: str, w: float, h: float, *, qty: int = 4,
+              price: float | None = 370.0) -> MaterialLine:
+    return MaterialLine(glass_no=no, width_mm=w, height_mm=h, qty=qty,
+                        piece_area_m2=w * h / 1e6, total_area_m2=w * h / 1e6 * qty,
+                        unit_price=price, product_config="6+12A+6")
+
+
+def _two_sheets(first: list[MaterialLine], second: list[MaterialLine]) -> MaterialList:
+    return MaterialList(source_file="料单.xls", has_price=True, sheets=[
+        MaterialSheet(sheet_name="1-玻璃单", lines=first),
+        MaterialSheet(sheet_name="4-南立面玻璃", lines=second)])
+
+
+def test_material_dup_same_number_same_size_written_twice_is_flagged():
+    """冠鲁那一单的形态：编号、尺寸、数量、单价逐字相同的两行——提醒级，说清多出来多少。"""
+    ml = _two_sheets([_dup_line("BL-503", 1500, 2000)], [_dup_line("BL-503", 1500, 2000)])
+    ctx = CheckContext(material_lists=[ml])
+    out = _run_rule("material-dup", ctx)
+    assert len(out) == 1 and out[0].severity == "warning"
+    assert "1-玻璃单" in out[0].message and "4-南立面玻璃" in out[0].message
+    assert "逐字相同" in out[0].message
+    assert "多出来的这 4 片合计 12.00㎡、按料单单价算 4440.00 元" in out[0].message
+    assert ctx.tally["material-dup"]["note"] == "", "没有尺寸不同的编号就别多说那一句"
+
+
+def test_material_dup_same_number_different_size_is_two_batches_not_a_dup():
+    """2026-09-16 用户报：两批玻璃工艺相同、尺寸不同，被判成「同一批写了两次」。
+
+    尺寸不同就是两片不同的玻璃，不出发现；但要在计数说明里说一句「按不同批次算」，
+    读报告的人才知道这条规则看见了它们、而且是有意不报的（铁律 3：说在明处）。
+    """
+    ml = _two_sheets([_dup_line("BL-503", 1500, 2000)], [_dup_line("BL-503", 1200, 1800)])
+    ctx = CheckContext(material_lists=[ml])
+    assert _run_rule("material-dup", ctx) == []
+    t = ctx.tally["material-dup"]
+    assert t["compared"] == 1 and t["unit"] == "个玻璃编号"
+    assert "1 个编号下写着几种不同尺寸，按不同批次算、不算写重" in t["note"]
+
+
+def test_material_dup_only_the_size_that_repeats_is_reported():
+    """同一个编号三行：两种尺寸，其中一种写了两遍——只报那一种，并把尺寸印在编号后面。"""
+    ml = _two_sheets([_dup_line("BL-503", 1500, 2000), _dup_line("BL-503", 1200, 1800)],
+                     [_dup_line("BL-503", 1200, 1800)])
+    ctx = CheckContext(material_lists=[ml])
+    out = _run_rule("material-dup", ctx)
+    assert len(out) == 1
+    assert out[0].message.startswith("玻璃编号「BL-503」（1200×1800）在这份料单里出现了 2 次")
+    assert "1500" not in out[0].message
+    assert "1 个编号下写着几种不同尺寸" in ctx.tally["material-dup"]["note"]
+
+
+def test_material_dup_rows_without_full_size_still_get_a_reminder_that_says_so():
+    """宽或高没写的两行分不出是不是同一批：照旧提醒，但要说明是「没写全尺寸」，
+    片数 / 面积缺值时不写 0（铁律 3）。"""
+    rows = [MaterialLine(glass_no="BL-9", width_mm=1500, height_mm=None, qty=None),
+            MaterialLine(glass_no="BL-9", width_mm=1500, height_mm=None, qty=None)]
+    ml = _two_sheets(rows[:1], rows[1:])
+    out = _run_rule("material-dup", CheckContext(material_lists=[ml]))
+    assert len(out) == 1
+    assert "没写全尺寸" in out[0].message
+    assert "0 片" not in out[0].message and "0.00㎡" not in out[0].message
+    assert "多出来的那几行。请确认是不是同一批玻璃写了两遍。" in out[0].message
+
+
 # ------------------------------------------------------------------ 9 drawing-ref
 
 def test_drawing_ref_pass():

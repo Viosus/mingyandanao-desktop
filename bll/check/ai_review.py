@@ -1,0 +1,814 @@
+"""AI 先看文件、理解语义，遇到数字交给模块算（2026-09-16 用户拍板）。
+
+用户原话：「ai 先看文件、理解语义，遇到数字内容分配给模块去做。」
+在此之前核对页是零 AI（2026-09-11「能用模块用模块」）——十一条业务规则 + 五条跨框
+规则 + 通用表格比对，全是确定性的。它们算数算得准，但**认不出内容**：列叫「高度」
+还是「玻璃高」、这份表是料单还是报价单、「钢化打 3C 标」和「3C 认证钢化」是不是一回事，
+规则只会按字面比，认不出就报「对不上」或「读不出」。这一层补的就是这件事。
+
+分工（这是本模块的全部要点）
+--------------------------
+1. **模块先把文件摊成文字**（`render_boxes`）：表格给原始格子（截前若干行）、PDF 与
+   Word 给正文、图纸给图上的文字。扫描件与图片**不给模型看**（2026-08-27 实测视觉识别
+   不可用，口径不动），如实写「模块读不出、AI 也没看」。
+2. **AI 看文字、只做语义判断**（`understand`）：这份是什么单据、哪张表是逐片明细、
+   哪一列是编号 / 宽 / 高 / 数量 / 单价，两份单据的文字字段（加工要求、配置、备注）
+   是不是一个意思。它**一个数都不算**：提示词禁算，代码层再守一道——它的意见里出现的
+   数字必须能在给它看的原文里逐字找到，找不到整条丢掉并说明（铁律 2 / 3）。
+3. **模块按 AI 的认法算数**（`apply_mapping` → `from_files.run_box_check`）：AI 说
+   「这张表是料单、编号在『编号』列、宽在『玻璃宽』列」，模块就照这个映射把格子读成
+   料单行，然后**现有的规则原样跑**——面积、价档、片数、重复编号全由规则算。映射先过
+   确定性校验（列名要真的在表头里、数字列要真的是数字），过不了就不照做并说为什么。
+4. **AI 不能推翻模块读出来的东西**：模块自己认出的料单 / 合同 / 任务单一行不动；AI 只能
+   给模块**没认出来**的表补认法，认法不一致时**说一句**（info 级）。规则 > AI（铁律 1）：
+   AI 判错一次是一条「需人工核实」的提醒，规则判错一次是放错单。
+
+产出
+----
+AI 的语义意见成为 `CheckFinding`（rule_id `ai-semantic`），**每条都以「AI 看出来的，
+需人工核实」开头**，级别缺省 differ → 提醒、其余 → 说明（`config/check_rules.yaml` 的
+`ai_review` 段，铁律 4；代码层有同样的缺省——升级机器读不到那一段也不会变成错误）。
+AI 认表的经过（照做了哪些、拒了哪些、模型是哪个）以中文写进 `AiCheckResult.notes`，
+界面与报告原样列出；AI 这一步没成（没配模型、mock、超时）也如实说，规则照跑。
+
+不做的
+------
+- 不落库、不上云、不归档（同按框核对）；不写词典（词条提议留给下一步）。
+- 不给模型看整表：默认每张表前 120 行——它要理解的是「这是什么、哪列是哪列」，
+  算数的是模块，模块读的是全表。
+- 不叫视觉模型。
+- 纯 bll 零 Qt。`from_files.py` / `cross_box.py` **不许反过来 import 本模块**
+  ——那两份有「零 AI」的源码扫描测试锁着，拖进框自动跑的那条路仍是零 AI。
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from schemas.order import (
+    CheckFinding,
+    CheckReport,
+    CheckTally,
+    MaterialLine,
+    MaterialList,
+    MaterialSheet,
+)
+
+RULE_AI_SEMANTIC = "ai-semantic"
+RULE_AI_MAPPING = "ai-mapping"
+#: 每条 AI 意见的开头。界面与报告靠这几个字分辨「这是 AI 说的」。
+AI_PREFIX = "AI 看出来的，需人工核实："
+
+#: `config/check_rules.yaml` 的 `ai_review` 段读不到时的缺省（升级机器上那份 YAML
+#: 是装机那天铺的，新增的段一行都读不到——2026-09-15 放行前审那条教训）。
+_DEFAULTS: dict = {
+    "enabled": True,
+    "max_rows_per_table": 120,
+    "max_cols_per_table": 30,
+    "max_chars_per_file": 12000,
+    "severity_differ": "warning",
+    "severity_other": "info",
+}
+
+DOC_KINDS = ("contract", "material_list", "task_sheet", "order", "quote", "drawing", "other")
+DOC_KIND_ZH = {
+    "contract": "合同", "material_list": "料单", "task_sheet": "生产任务单", "order": "订单",
+    "quote": "报价单", "drawing": "图纸", "other": "其他", "table": "普通表格",
+    "text": "文字稿", "": "认不出",
+}
+TABLE_ROLES = ("piece_list", "price_tiers", "other")
+COLUMN_ROLES = ("glass_no", "width_mm", "height_mm", "qty", "piece_area_m2", "total_area_m2",
+                "unit_price", "amount", "product_config", "drawing_no", "frame_drawing_no",
+                "remark")
+NUMERIC_ROLES = frozenset({"width_mm", "height_mm", "qty", "piece_area_m2", "total_area_m2",
+                           "unit_price", "amount"})
+_REQUIRED_ROLES = ("glass_no", "width_mm", "height_mm")
+ROLE_ZH = {
+    "glass_no": "玻璃编号", "width_mm": "宽", "height_mm": "高", "qty": "数量",
+    "piece_area_m2": "单件面积", "total_area_m2": "总面积", "unit_price": "单价",
+    "amount": "金额", "product_config": "玻璃配置", "drawing_no": "加工图编号",
+    "frame_drawing_no": "副框图编号", "remark": "备注",
+}
+VERDICTS = ("same", "broader", "narrower", "differ")
+VERDICT_ZH = {
+    "same": "是一个意思", "broader": "前者比后者笼统", "narrower": "前者比后者具体",
+    "differ": "不是一回事（或认不出关系）",
+}
+
+#: 数字列校验：非空格子里至少这么大比例能解析成数字，才信 AI 说的「这一列是宽/高/数量」
+_MIN_NUMERIC_SHARE = 0.6
+#: 找表头最多往下看几行
+_HEADER_SCAN = 40
+_TOTAL_WORDS = ("合计", "总计", "小计")
+_GROUP_PREFIX = "产品名称"
+_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+_CELL_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
+_WS_RE = re.compile(r"[\s　]+")
+
+_PROMPT_PATH = Path(__file__).resolve().parents[2] / "config" / "prompt_check_ai.md"
+_FALLBACK_PROMPT = (
+    "你只做语义判断：认出每份文件是什么单据、表格里哪一列是哪一样、两份单据的文字是不是"
+    "一个意思。你一个数都不算，输出里的数字必须是原文里逐字有的。只输出一个 JSON 对象，"
+    "键为 files / pairs / tasks / notes。认不出就写认不出，不要猜。"
+)
+
+
+# ---------------------------------------------------------------- 给模型看的东西
+
+@dataclass
+class TableView:
+    """一张工作表给模型看的样子：原始格子（截过），以及原表有多大。"""
+
+    sheet: str = ""
+    grid: list[list[str]] = field(default_factory=list)
+    total_rows: int = 0
+    total_cols: int = 0
+    note: str = ""
+
+
+@dataclass
+class FileView:
+    """框里一份文件给模型看的样子。`index` 从 1 起，模型就用它指代文件。"""
+
+    index: int
+    box: str
+    path: str
+    name: str
+    module_kind: str = ""          # 模块判成什么（BoxFile.doc_kind）
+    module_note: str = ""
+    tables: list[TableView] = field(default_factory=list)
+    text: str = ""
+    note: str = ""                 # 截了多少、为什么没给模型看
+
+    def all_text(self) -> str:
+        """给模型看过的全部文字（数字闸门拿它查「这个数原文里有没有」）。"""
+        parts = [self.text]
+        for t in self.tables:
+            parts.extend("\t".join(str(c) for c in row) for row in t.grid)
+        return "\n".join(p for p in parts if p)
+
+
+@dataclass
+class AiCheckResult:
+    """一次 AI 核对的产出。`report` 永远有（AI 没成时是模块自己跑的那份）。"""
+
+    boxes: list
+    report: CheckReport | None
+    views: list[FileView] = field(default_factory=list)
+    understanding: dict = field(default_factory=dict)
+    ai_findings: list[CheckFinding] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    model: str = ""
+    ok: bool = False
+    error: str = ""
+
+    def describe_lines(self) -> list[str]:
+        """给界面总结区与报告用的几行中文。第一行说 AI 这一步成没成、看了什么。"""
+        if not self.ok:
+            return [f"AI 这一步没成：{self.error} 下面的结果全是模块算的。"]
+        by_index = {v.index: v for v in self.views}
+        kinds: list[str] = []
+        for f in self.understanding.get("files") or []:
+            v = by_index.get(f.get("file"))
+            if v is None:
+                continue
+            ak = DOC_KIND_ZH.get(f.get("doc_kind", ""), "其他")
+            mk = DOC_KIND_ZH.get(v.module_kind, v.module_kind or "认不出")
+            same = f.get("doc_kind") == v.module_kind
+            kinds.append(f"文件 {v.index}「{v.name}」是{ak}"
+                         + ("（模块也是）" if same else f"（模块判成{mk}）"))
+        head = (f"AI 核对（模型 {self.model or '配置缺省'}）：AI 看了 {len(self.views)} 份文件"
+                + (f"，认为：{'；'.join(kinds)}" if kinds else "") + "。数字全部由模块算。")
+        return [head] + [f"　· {n}" for n in self.notes]
+
+
+def _params(cfg: dict | None) -> dict:
+    section = ((cfg or {}).get("ai_review") or {})
+    out = dict(_DEFAULTS)
+    for k in _DEFAULTS:
+        if isinstance(section, dict) and section.get(k) is not None:
+            out[k] = section[k]
+    return out
+
+
+def render_boxes(boxes, cfg: dict | None = None) -> list[FileView]:
+    """把各框里的文件摊成模型能看的文字。**只读，不改框里的任何东西。**"""
+    p = _params(cfg)
+    views: list[FileView] = []
+    for box in boxes:
+        for bf in getattr(box, "files", []) or []:
+            v = FileView(index=len(views) + 1, box=str(getattr(box, "label", "") or "核对框"),
+                         path=str(bf.path), name=str(bf.name or Path(str(bf.path)).name),
+                         module_kind=str(bf.doc_kind or ""), module_note=str(bf.note or ""))
+            _fill_view(v, box, bf, p)
+            views.append(v)
+    return views
+
+
+def _fill_view(v: FileView, box, bf, p: dict) -> None:
+    fmt = str(getattr(bf, "fmt", "") or "")
+    max_rows = int(p["max_rows_per_table"])
+    max_cols = int(p["max_cols_per_table"])
+    max_chars = int(p["max_chars_per_file"])
+    suffix = Path(v.path).suffix.lower()
+    if fmt in ("xls", "xlsx", "csv") or suffix in (".xls", ".xlsx", ".xlsm", ".csv"):
+        from bll.check.table_read import read_grids
+
+        for name, grid, n_rows, n_cols in read_grids(v.path, max_rows=max_rows,
+                                                     max_cols=max_cols):
+            note = ""
+            if n_rows > max_rows or n_cols > max_cols:
+                note = (f"原表 {n_rows} 行 {n_cols} 列，只给模型看了前 {min(n_rows, max_rows)} 行"
+                        f" {min(n_cols, max_cols)} 列（模块读的是全表）")
+            v.tables.append(TableView(sheet=str(name), grid=grid, total_rows=n_rows,
+                                      total_cols=n_cols, note=note))
+        if not v.tables:
+            v.note = "这份表格没读出格子。"
+        return
+    if fmt in ("pdf_scan", "image"):
+        v.note = "扫描件或图片：模块读不出文字，AI 也没看（不叫视觉模型）。"
+        return
+    text = ""
+    if fmt == "docx" or suffix == ".docx":
+        try:
+            from bll.parsers.docx_io import docx_full_text
+
+            text = docx_full_text(Path(v.path))
+        except Exception:       # noqa: BLE001 - 读不出就按没文字处理
+            text = ""
+    else:
+        doc = next((d for d in (getattr(box, "drawings", []) or [])
+                    if str(getattr(d, "path", "")) == v.path), None)
+        if doc is None and (fmt == "pdf_text" or suffix == ".pdf"):
+            try:
+                from bll.drawings import open_any_drawing
+
+                doc = open_any_drawing(v.path)
+            except Exception:   # noqa: BLE001 - 同上
+                doc = None
+        text = "\n".join(str(t) for t in (getattr(doc, "texts", []) or []) if str(t).strip())
+    if not text.strip():
+        v.note = v.note or "这份文件没读出可给模型看的文字。"
+        return
+    if len(text) > max_chars:
+        v.note = f"正文 {len(text)} 字，只给模型看了前 {max_chars} 字"
+        text = text[:max_chars]
+    v.text = text
+
+
+def render_prompt_text(views: list[FileView]) -> str:
+    """模型收到的那段用户消息。行号 `r3:` 是格子的物理行号，模型用它指表头在哪一行。"""
+    out: list[str] = []
+    for v in views:
+        out.append(f"【文件 {v.index}】{v.box} / {v.name}")
+        out.append(f"模块判成：{DOC_KIND_ZH.get(v.module_kind, v.module_kind or '认不出')}。"
+                   f"模块说明：{v.module_note or '无'}")
+        if v.note:
+            out.append(f"注意：{v.note}")
+        for t in v.tables:
+            head = f"表「{t.sheet or '（无名）'}」（原表 {t.total_rows} 行 {t.total_cols} 列"
+            head += f"；{t.note}）" if t.note else "）"
+            out.append(head)
+            for i, row in enumerate(t.grid, start=1):
+                cells = [str(c) for c in row]
+                while cells and not cells[-1].strip():
+                    cells.pop()
+                if not any(c.strip() for c in cells):
+                    continue
+                out.append(f"r{i}: " + "\t".join(cells))
+        if v.text:
+            out.append("正文：")
+            out.append(v.text)
+        out.append("")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------- 让模型看
+
+def _prompt() -> str:
+    """提示词三级回落：用户配置目录 → 仓库 config → 内置一句话（同 chat_service）。"""
+    try:
+        from bll import config as _cfg
+
+        candidates = [_cfg.user_config_dir() / "prompt_check_ai.md", _PROMPT_PATH]
+    except Exception:           # noqa: BLE001 - data_root 读不到也不该让核对崩
+        candidates = [_PROMPT_PATH]
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate.read_text(encoding="utf-8")
+        except OSError:
+            continue
+    return _FALLBACK_PROMPT
+
+
+def understand(views: list[FileView], *, cfg: dict | None = None,
+               llm_cfg: dict | None = None, chat_fn=None) -> tuple[dict | None, str, str]:
+    """让模型看一遍。返回 (校验过的理解 | None, 用的模型名, 没成的中文原因)。
+
+    `chat_fn` 留给测试塞假模型；缺省是 `bll.ai.llm_client.chat`。
+    走对话分流的强模型档（核对是长难活，`bll/ai/router.py`）；分流配置读不到就用
+    llm.yaml 的缺省模型。**不用 json_mode**：两家服务商对它的支持不一致，一旦拒收就是
+    整次作废；靠提示词 + `extract_json_object`（能剥代码围栏）够用。
+    """
+    p = _params(cfg)
+    if not p.get("enabled", True):
+        return None, "", "AI 核对在 config/check_rules.yaml 的 ai_review 段被关掉了。"
+    if llm_cfg is None:
+        try:
+            from bll.config import load_llm_config
+
+            llm_cfg = load_llm_config()
+        except Exception as exc:    # noqa: BLE001 - 配置坏了如实说
+            print(f"[ai_check] 读模型配置失败: {exc!r}", file=sys.stderr, flush=True)
+            return None, "", "读不到模型配置，AI 这一步作废。"
+    if llm_cfg.get("mock"):
+        return None, "", "模型是演示（mock）模式，AI 这一步没有真的看文件。"
+
+    from bll.ai.llm_client import LlmError, chat, extract_json_object
+
+    fn = chat_fn or chat
+    model = ""
+    try:
+        from bll.ai.router import pick_route
+
+        model = pick_route("核对这几份单据", rounds=1, tools_used=("run_check",)).model
+    except Exception:           # noqa: BLE001 - 分流读不到就用缺省模型
+        model = ""
+    shown = model or str(((llm_cfg.get("text") or {}).get("model")) or "")
+    messages = [{"role": "system", "content": _prompt()},
+                {"role": "user", "content": render_prompt_text(views)}]
+    try:
+        result = fn(messages, cfg=llm_cfg, temperature=0.0, model=model)
+    except LlmError as e:
+        return None, shown, f"连模型没成：{e}"
+    except Exception as e:      # noqa: BLE001 - 细节进日志，界面给人话（铁律 6）
+        print(f"[ai_check] 调模型异常: {e!r}", file=sys.stderr, flush=True)
+        return None, shown, "调模型时出错了，AI 这一步作废。"
+    raw = extract_json_object(str(getattr(result, "content", "") or ""))
+    if raw is None:
+        return None, shown, "模型返回的不是可解析的结构，AI 这一步作废。"
+    u, dropped = validate_understanding(raw, views)
+    u["_dropped"] = dropped
+    return u, shown, ""
+
+
+def _s(value) -> str:
+    return str(value or "").strip() if not isinstance(value, (dict, list)) else ""
+
+
+def _as_int(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _as_list(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def validate_understanding(raw: dict, views: list[FileView]) -> tuple[dict, list[str]]:
+    """把模型的 JSON 收成固定形状。认不得的字段丢掉并记一句为什么，**不猜**。"""
+    by_index = {v.index: v for v in views}
+    u: dict = {"files": [], "pairs": [], "tasks": [], "notes": []}
+    dropped: list[str] = []
+
+    for f in _as_list(raw.get("files")):
+        if not isinstance(f, dict):
+            continue
+        idx = _as_int(f.get("file"))
+        if idx not in by_index:
+            dropped.append(f"AI 提到了不存在的文件 {f.get('file')!r}，这一段没用")
+            continue
+        kind = _s(f.get("doc_kind"))
+        if kind not in DOC_KINDS:
+            if kind:
+                dropped.append(f"文件 {idx}：AI 写的单据类型「{kind}」不在名册里，按「其他」算")
+            kind = "other"
+        entry = {"file": idx, "doc_kind": kind, "why": _s(f.get("why")),
+                 "customer": _s(f.get("customer")), "supplier": _s(f.get("supplier")),
+                 "project": _s(f.get("project")), "tables": [], "text_fields": []}
+        for t in _as_list(f.get("tables")):
+            if not isinstance(t, dict):
+                continue
+            role = _s(t.get("role")) or "other"
+            if role not in TABLE_ROLES:
+                role = "other"
+            cols_raw = t.get("columns") if isinstance(t.get("columns"), dict) else {}
+            cols = {k: _s(val) for k, val in cols_raw.items() if k in COLUMN_ROLES and _s(val)}
+            entry["tables"].append({"sheet": _s(t.get("sheet")), "role": role,
+                                    "header_row": _as_int(t.get("header_row")) or 0,
+                                    "columns": cols})
+        for tf in _as_list(f.get("text_fields")):
+            if isinstance(tf, dict) and _s(tf.get("name")):
+                entry["text_fields"].append({"name": _s(tf.get("name")),
+                                             "text": _s(tf.get("text"))})
+        u["files"].append(entry)
+
+    for pr in _as_list(raw.get("pairs")):
+        if not isinstance(pr, dict):
+            continue
+        a, b = pr.get("a"), pr.get("b")
+        if not (isinstance(a, dict) and isinstance(b, dict)):
+            dropped.append("AI 的一条语义比对缺少两边的出处，丢掉")
+            continue
+        ia, ib = _as_int(a.get("file")), _as_int(b.get("file"))
+        if ia not in by_index or ib not in by_index:
+            dropped.append("AI 的一条语义比对指向不存在的文件，丢掉")
+            continue
+        verdict = _s(pr.get("verdict"))
+        if verdict not in VERDICTS:
+            dropped.append(f"AI 的一条语义比对结论「{verdict or '空'}」不在四种之内，按「认不出关系」算")
+            verdict = "differ"
+        u["pairs"].append({"a": {"file": ia, "field": _s(a.get("field"))},
+                           "b": {"file": ib, "field": _s(b.get("field"))},
+                           "a_text": _s(pr.get("a_text")), "b_text": _s(pr.get("b_text")),
+                           "verdict": verdict, "why": _s(pr.get("why"))})
+
+    for t in _as_list(raw.get("tasks")):
+        if not isinstance(t, dict):
+            continue
+        if _s(t.get("task")) != "compare_tables":
+            dropped.append(f"AI 要求的算法「{_s(t.get('task')) or '空'}」模块没有，没做")
+            continue
+        a, b = t.get("a"), t.get("b")
+        if not (isinstance(a, dict) and isinstance(b, dict)):
+            continue
+        ia, ib = _as_int(a.get("file")), _as_int(b.get("file"))
+        if ia not in by_index or ib not in by_index or not (_s(a.get("key")) and _s(b.get("key"))):
+            dropped.append("AI 的一条对表任务缺文件或缺对齐列，没做")
+            continue
+        u["tasks"].append({"task": "compare_tables",
+                           "a": {"file": ia, "sheet": _s(a.get("sheet")), "key": _s(a.get("key"))},
+                           "b": {"file": ib, "sheet": _s(b.get("sheet")), "key": _s(b.get("key"))}})
+
+    for n in _as_list(raw.get("notes")):
+        if _s(n):
+            u["notes"].append(_s(n))
+    return u, dropped
+
+
+# ---------------------------------------------------------------- 模块照 AI 的认法读表
+
+def _compact(text) -> str:
+    return _WS_RE.sub("", str(text or ""))
+
+
+def _num(text) -> float | None:
+    s = str(text or "").strip().replace(",", "").replace("，", "")
+    if not s or not _CELL_NUM_RE.fullmatch(s):
+        return None
+    return float(s)
+
+
+def _cell(row: list, ci: int | None) -> str:
+    if ci is None or ci < 0 or ci >= len(row):
+        return ""
+    return str(row[ci] or "").strip()
+
+
+def _find_header_row(grid: list[list[str]], cols: dict, preferred: int) -> int | None:
+    """表头在第几行（0 起）：AI 说的那一行先看，不对就往下扫。判据只有一条：
+    编号、宽、高三个列名都得逐字在那一行里。"""
+    wanted = [_compact(cols[r]) for r in _REQUIRED_ROLES if cols.get(r)]
+
+    def ok(r: int) -> bool:
+        cells = [_compact(c) for c in grid[r]]
+        return all(w in cells for w in wanted)
+
+    order: list[int] = []
+    if 1 <= preferred <= len(grid):
+        order.append(preferred - 1)
+    order.extend(r for r in range(min(len(grid), _HEADER_SCAN)) if r not in order)
+    for r in order:
+        if ok(r):
+            return r
+    return None
+
+
+def build_material_list(grid: list[list[str]], mapping: dict, *, sheet: str = "",
+                        source: str = "") -> tuple[MaterialList | None, str]:
+    """按 AI 给的列映射把格子读成料单。返回 (料单 | None, 用了什么映射 / 为什么没照做)。
+
+    **每一步都是确定性校验，不信任映射本身**：列名要逐字在表头里、宽高数量单价这些
+    列非空格子里至少六成得是数字。任一条不过就不读——按错的列算出来的「面积不平」
+    比不算糟得多。合计 / 小计行与「产品名称：」分组行按料单读取器同一套口径认。
+    """
+    cols = dict(mapping.get("columns") or {})
+    for need in _REQUIRED_ROLES:
+        if not cols.get(need):
+            return None, f"缺「{ROLE_ZH[need]}」这一列的映射，至少要有编号、宽、高三列才算逐片明细"
+    header_idx = _find_header_row(grid, cols, preferred=int(mapping.get("header_row") or 0))
+    if header_idx is None:
+        names = "、".join(f"「{cols[r]}」" for r in _REQUIRED_ROLES)
+        return None, f"表头里找不到 AI 说的列名（{names}）"
+    header = [_compact(c) for c in grid[header_idx]]
+    col_at: dict[str, int] = {}
+    for role, name in cols.items():
+        try:
+            col_at[role] = header.index(_compact(name))
+        except ValueError:
+            continue            # 选填的列名对不上就当没映射，不算错
+    body = grid[header_idx + 1:]
+    for role in [r for r in col_at if r in NUMERIC_ROLES]:
+        filled = [x for x in (_cell(row, col_at[role]) for row in body) if x]
+        nums = [x for x in filled if _num(x) is not None]
+        if not filled:
+            if role in _REQUIRED_ROLES:
+                return None, f"「{cols[role]}」列整列是空的，不像{ROLE_ZH[role]}"
+            col_at.pop(role)
+            continue
+        if len(nums) < _MIN_NUMERIC_SHARE * len(filled):
+            return None, (f"「{cols[role]}」列 {len(filled)} 格里只有 {len(nums)} 格是数字，"
+                          f"不像{ROLE_ZH[role]}")
+
+    lines: list[MaterialLine] = []
+    group_config = ""
+    for offset, row in enumerate(body):
+        cells = [str(c or "").strip() for c in row]
+        if not any(cells):
+            continue
+        if any(c.startswith(_TOTAL_WORDS) for c in cells):
+            continue
+        group = next((c for c in cells if c.startswith(_GROUP_PREFIX)), "")
+        if group:
+            group_config = group.split("：", 1)[-1].split(":", 1)[-1].strip()
+            continue
+        glass_no = _cell(row, col_at.get("glass_no"))
+        w = _num(_cell(row, col_at.get("width_mm")))
+        h = _num(_cell(row, col_at.get("height_mm")))
+        if not glass_no and w is None and h is None:
+            continue
+        qty_f = _num(_cell(row, col_at.get("qty")))
+        qty = int(qty_f) if qty_f is not None and float(qty_f).is_integer() else None
+        lines.append(MaterialLine(
+            seq=header_idx + 2 + offset, glass_no=glass_no, width_mm=w, height_mm=h, qty=qty,
+            piece_area_m2=_num(_cell(row, col_at.get("piece_area_m2"))),
+            total_area_m2=_num(_cell(row, col_at.get("total_area_m2"))),
+            unit_price=_num(_cell(row, col_at.get("unit_price"))),
+            product_config=_cell(row, col_at.get("product_config")) or group_config,
+            drawing_no=_cell(row, col_at.get("drawing_no")),
+            frame_drawing_no=_cell(row, col_at.get("frame_drawing_no")),
+            remark=_cell(row, col_at.get("remark"))))
+    if not lines:
+        return None, "按这个映射一行明细都读不出来"
+    has_price = "unit_price" in col_at and any(ln.unit_price is not None for ln in lines)
+    ml = MaterialList(source_file=source, project_name="", has_price=has_price,
+                      sheets=[MaterialSheet(sheet_name=sheet, lines=lines)])
+    used = "、".join(f"{ROLE_ZH[r]}=「{cols[r]}」" for r in col_at)
+    return ml, used
+
+
+def _locate(boxes, path: str):
+    for box in boxes:
+        for bf in getattr(box, "files", []) or []:
+            if str(bf.path) == path:
+                return box, bf
+    return None
+
+
+def apply_mapping(boxes, views: list[FileView], u: dict, cfg: dict | None = None) -> list[str]:
+    """AI 认成逐片明细、而模块没认出来的表 → 按映射读成料单挂进框里，规则随后照跑。
+
+    **模块已经按料单 / 合同 / 任务单读出的文件一律不动**（铁律 1）。
+    读成料单的那张表从 `box.tables`（通用表格）里摘掉，免得同一张表两条路各比一遍。
+    返回中文说明（照做了哪些、拒了哪些、为什么）。
+    """
+    notes: list[str] = []
+    by_index = {v.index: v for v in views}
+    for f in u.get("files") or []:
+        v = by_index.get(f.get("file"))
+        hit = _locate(boxes, v.path) if v is not None else None
+        if v is None or hit is None:
+            continue
+        box, bf = hit
+        for t in f.get("tables") or []:
+            if t.get("role") != "piece_list":
+                continue
+            if bf.doc_kind in ("material_list", "contract", "task_sheet"):
+                notes.append(f"文件 {v.index}「{v.name}」模块已经按{DOC_KIND_ZH[bf.doc_kind]}读出，"
+                             "AI 给的列映射没用上——以模块读出的为准。")
+                continue
+            tv = next((x for x in v.tables if x.sheet == t.get("sheet")), None)
+            if tv is None:
+                notes.append(f"AI 说文件 {v.index}「{v.name}」里有一张表「{t.get('sheet')}」，"
+                             "模块没读到这张表，没照做。")
+                continue
+            from bll.check.table_read import MAX_COLS, MAX_ROWS, read_grids
+
+            # 模型看的是截过的前几行；模块读的是**全表**
+            full = next((g for g in read_grids(v.path, max_rows=MAX_ROWS, max_cols=MAX_COLS)
+                         if g[0] == tv.sheet), None)
+            grid = full[1] if full is not None else tv.grid
+            ml, said = build_material_list(grid, t, sheet=tv.sheet, source=v.path)
+            if ml is None:
+                notes.append(f"文件 {v.index}「{v.name}」表「{tv.sheet}」：AI 给的列映射没过校验"
+                             f"（{said}），没照做。")
+                continue
+            n = sum(len(s.lines) for s in ml.sheets)
+            box.material_lists.append(ml)
+            box.tables = [x for x in (getattr(box, "tables", []) or [])
+                          if not (str(getattr(x, "source", "")) == v.path
+                                  and str(getattr(x, "sheet_name", "")) == tv.sheet)]
+            bf.doc_kind = "material_list"
+            bf.read = True
+            bf.note = ((bf.note + " ") if bf.note else "") + \
+                f"AI 认成料单，模块照它的列映射读出 {n} 行并跑了规则。"
+            notes.append(f"文件 {v.index}「{v.name}」表「{tv.sheet}」：AI 认成逐片明细（{said}），"
+                         f"模块照这个映射读出 {n} 行，规则照跑。")
+    return notes
+
+
+def _find_table(boxes, view: FileView | None, sheet: str):
+    if view is None:
+        return None
+    hit = _locate(boxes, view.path)
+    if hit is None:
+        return None
+    box, _bf = hit
+    for t in getattr(box, "tables", []) or []:
+        if str(getattr(t, "source", "")) == view.path and \
+                (not sheet or str(getattr(t, "sheet_name", "")) == sheet):
+            return box, t
+    return None
+
+
+def _run_compare_tasks(boxes, views: list[FileView], u: dict, *, vocab,
+                       cfg: dict | None) -> tuple[list[CheckFinding], list[str]]:
+    """AI 说「这两张普通表按『编号』↔『玻璃编号』对齐再比」→ 模块拿 generic_diff 比。
+    与模块自动猜的对齐列一致时不重复比（自动那趟已经在 run_box_check 里跑过）。"""
+    out: list[CheckFinding] = []
+    notes: list[str] = []
+    tasks = u.get("tasks") or []
+    if not tasks:
+        return out, notes
+    from bll.check.generic_diff import compare_tables, guess_key_column
+
+    by_index = {v.index: v for v in views}
+    for t in tasks:
+        a, b = t["a"], t["b"]
+        ha = _find_table(boxes, by_index.get(a["file"]), a["sheet"])
+        hb = _find_table(boxes, by_index.get(b["file"]), b["sheet"])
+        if ha is None or hb is None:
+            notes.append(f"AI 要求把文件 {a['file']} 与文件 {b['file']} 按列对齐再比，"
+                         "但其中一张不是模块读出的普通表格，没做。")
+            continue
+        (box_a, ta), (box_b, tb) = ha, hb
+        try:
+            guessed = guess_key_column(ta, tb)[:2]
+        except Exception:       # noqa: BLE001 - 猜不出就当没猜
+            guessed = ("", "")
+        if tuple(guessed) == (a["key"], b["key"]):
+            notes.append(f"AI 指定的对齐列「{a['key']}」↔「{b['key']}」与模块自动猜的一致，没有重复比。")
+            continue
+        found, how = compare_tables(ta, tb, left_label=str(box_a.label), right_label=str(box_b.label),
+                                    key_left=a["key"], key_right=b["key"], vocab=vocab, cfg=cfg)
+        out.extend(found)
+        notes.append(f"按 AI 指定的对齐列「{a['key']}」↔「{b['key']}」模块又比了一遍：{how}"
+                     f"{len(found)} 条发现。")
+    return out, notes
+
+
+# ---------------------------------------------------------------- AI 的意见 → 发现
+
+def _foreign_numbers(text: str, corpus: str) -> list[str]:
+    """AI 文字里哪些数字在给它看的原文里找不到。找得到 = 它在引用，找不到 = 它在算或编。"""
+    return [tok for tok in _NUM_RE.findall(text or "") if tok not in corpus]
+
+
+def ai_findings(u: dict, views: list[FileView],
+                cfg: dict | None = None) -> tuple[list[CheckFinding], list[str], CheckTally | None]:
+    """语义比对与 AI 的其它意见 → 发现。每条以 AI_PREFIX 开头；数字闸门在这里。"""
+    from bll.ai.sanitize import sanitize_reply
+
+    p = _params(cfg)
+    sev_differ = str(p["severity_differ"] or "warning")
+    sev_other = str(p["severity_other"] or "info")
+    corpus = "\n".join(v.all_text() for v in views)
+    by_index = {v.index: v for v in views}
+    out: list[CheckFinding] = []
+    notes: list[str] = []
+    n_dropped = n_same = n_listed = 0
+
+    for pr in u.get("pairs") or []:
+        va, vb = by_index.get(pr["a"]["file"]), by_index.get(pr["b"]["file"])
+        if va is None or vb is None:
+            continue
+        why = sanitize_reply(pr["why"])
+        a_text, b_text = sanitize_reply(pr["a_text"]), sanitize_reply(pr["b_text"])
+        if _foreign_numbers(" ".join((why, a_text, b_text)), corpus):
+            n_dropped += 1
+            continue
+        if pr["verdict"] == "same":
+            n_same += 1
+            continue
+        n_listed += 1
+        quoted = ""
+        if a_text or b_text:
+            quoted = f"前者写「{a_text or '未提供'}」，后者写「{b_text or '未提供'}」。"
+        msg = (f"{AI_PREFIX}文件 {va.index}「{va.name}」的「{pr['a']['field']}」与"
+               f"文件 {vb.index}「{vb.name}」的「{pr['b']['field']}」{VERDICT_ZH[pr['verdict']]}。"
+               f"{quoted}" + (f"AI 的理由：{why}" if why else ""))
+        out.append(CheckFinding(
+            rule_id=RULE_AI_SEMANTIC,
+            severity=sev_differ if pr["verdict"] == "differ" else sev_other,
+            message=msg, expected=a_text, actual=b_text,
+            where=f"{va.box} / {va.name} / {pr['a']['field'] or '文字'}",
+            source_file=va.path))
+
+    for n in u.get("notes") or []:
+        text = sanitize_reply(n)
+        if not text:
+            continue
+        if _foreign_numbers(text, corpus):
+            n_dropped += 1
+            continue
+        out.append(CheckFinding(rule_id=RULE_AI_SEMANTIC, severity=sev_other,
+                                message=f"{AI_PREFIX}{text}", where="AI 核对"))
+
+    for f in u.get("files") or []:
+        v = by_index.get(f.get("file"))
+        if v is None:
+            continue
+        mk, ak = v.module_kind, f.get("doc_kind", "")
+        if mk in ("contract", "material_list", "task_sheet", "drawing") and ak not in ("other", mk):
+            why = sanitize_reply(f.get("why", ""))
+            if _foreign_numbers(why, corpus):
+                why = ""
+            out.append(CheckFinding(
+                rule_id=RULE_AI_MAPPING, severity=sev_other,
+                message=(f"{AI_PREFIX}文件 {v.index}「{v.name}」AI 认为是{DOC_KIND_ZH.get(ak, '其他')}"
+                         + (f"（{why}）" if why else "")
+                         + f"，模块是按{DOC_KIND_ZH.get(mk, mk)}读的；以模块读出的为准，"
+                           "请人工看一眼是不是读对了。"),
+                where=f"{v.box} / {v.name}", source_file=v.path))
+
+    n_pairs = len(u.get("pairs") or [])
+    tally = None
+    if n_pairs:
+        kept = n_same + n_listed
+        notes.append(f"AI 语义比对：比了 {n_pairs} 处文字，{n_same} 处认为是一个意思，"
+                     f"{n_listed} 处列在下面（都标「需人工核实」）。")
+        tally = CheckTally(rule_id=RULE_AI_SEMANTIC, compared=kept, unit="处文字",
+                           note="AI 的判断，需人工核实")
+    if n_dropped:
+        notes.append(f"AI 有 {n_dropped} 条意见里写了原文里没有的数字，已整条丢掉（它不许算数）。")
+    for d in u.get("_dropped") or []:
+        notes.append(d)
+    return out, notes, tally
+
+
+# ---------------------------------------------------------------- 入口
+
+def run_ai_check(boxes, *, rules_cfg: dict | None = None, vocab=None, key_column: str = "",
+                 llm_cfg: dict | None = None, chat_fn=None) -> AiCheckResult:
+    """AI 核对一次：摊文字 → AI 看 → 模块照它的认法读表 → 规则照跑 → 并上 AI 的意见。
+
+    调用方（核对页的工作线程）先 `read_box` 好各框再传进来；本函数**会改框**
+    （给模块没认出的表补上料单），所以别拿同一批 Box 再跑一次自动核对。
+    AI 那一步没成时 `ok=False`、`error` 是中文原因，`report` 仍是模块跑出来的那份。
+    """
+    from bll.check.engine import summarize
+    from bll.check.from_files import run_box_check
+
+    if rules_cfg is None:
+        from bll.config import load_check_rules
+
+        rules_cfg = load_check_rules() or {}
+    views = render_boxes(boxes, rules_cfg)
+    notes: list[str] = []
+    if not views:
+        u, model, err = None, "", "核对框里没有文件，AI 没有东西可看。"
+    elif not any(v.tables or v.text for v in views):
+        u, model, err = None, "", "这些文件里没有一份读得出文字或表格，AI 没有东西可看。"
+    else:
+        u, model, err = understand(views, cfg=rules_cfg, llm_cfg=llm_cfg, chat_fn=chat_fn)
+
+    if u is not None:
+        notes.extend(apply_mapping(boxes, views, u, rules_cfg))
+    report = run_box_check(boxes, rules_cfg, vocab=vocab, key_column=key_column)
+    ai_f: list[CheckFinding] = []
+    if u is not None:
+        extra, n2 = _run_compare_tasks(boxes, views, u, vocab=vocab, cfg=rules_cfg)
+        notes.extend(n2)
+        ai_f, n3, tally = ai_findings(u, views, rules_cfg)
+        notes.extend(n3)
+        order = {"error": 0, "warning": 1, "info": 2}
+        findings = sorted(list(report.findings) + extra + ai_f,
+                          key=lambda f: order.get(f.severity, 3))
+        checked = list(report.checked_rules) + [RULE_AI_SEMANTIC]
+        tallies = list(report.tallies) + ([tally] if tally is not None else [])
+        summary, passed = summarize(findings, checked)
+        report = CheckReport(findings=findings, checked_rules=checked, passed=passed,
+                             summary=summary, tallies=tallies)
+    return AiCheckResult(boxes=boxes, report=report, views=views, understanding=u or {},
+                         ai_findings=ai_f, notes=notes, model=model, ok=u is not None, error=err)

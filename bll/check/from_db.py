@@ -118,27 +118,35 @@ def dedupe_material_views(lists: list) -> tuple[list, int]:
     两份一起喂进核对，每片玻璃会被查两遍（发现翻倍），片数对账更是直接对不上。
     与 v0.2 修掉的报价翻倍、v0.3 修掉的编号图画两遍是同一族根因。
 
-    判据是**玻璃编号集合相同**，不是「有两份就删一份」——一个订单完全可能
-    有几份互不相同的料单（不同楼栋、不同批次），那种情况必须都留下。
+    判据是**逐行「编号 + 宽 + 高 + 数量」的集合相同**，不是「有两份就删一份」——
+    一个订单完全可能有几份互不相同的料单（不同楼栋、不同批次），那种情况必须都留下。
+    **2026-09-16 之前只比编号集合**：两批玻璃编号一样、尺寸不一样（用户报「两批玻璃虽然
+    工艺相同，但是尺寸不同，会被认为成同一批玻璃订单被填写了两次」），第二批会被当成
+    「另一种写法」整份丢掉，而界面上只有一句「只算一份」。分单是从带价版**删列**做出来的，
+    尺寸与数量本来就逐行相同，加上这两样不影响真正的两个视图去重；不同的那一批则留得下。
     留哪一份：**带价版优先**（它是原始版本，分单是从它删列做出来的），
     口径与 `bll/pricing/engine.pick_material_list` 一致。
     """
     kept: list = []
     dropped = 0
     for ml in sorted(lists, key=lambda m: (not m.has_price,)):
-        nos = frozenset(
-            line.glass_no for sheet in ml.sheets for line in sheet.lines
-            if line.glass_no)
-        if not nos:
+        rows = _view_rows(ml)
+        if not rows:
             kept.append(ml)          # 认不出编号的照单收，不擅自丢
             continue
-        if any(nos == frozenset(
-                line.glass_no for sheet in k.sheets for line in sheet.lines
-                if line.glass_no) for k in kept):
+        if any(rows == _view_rows(k) for k in kept):
             dropped += 1
             continue
         kept.append(ml)
     return kept, dropped
+
+
+def _view_rows(ml) -> frozenset:
+    """一份料单「写了哪些行」：(编号, 宽, 高, 数量) 的集合，没编号的行不算。"""
+    return frozenset(
+        (line.glass_no, line.width_mm, line.height_mm, line.qty)
+        for sheet in ml.sheets for line in sheet.lines
+        if line.glass_no)
 
 
 def describe_inputs(inputs) -> str:

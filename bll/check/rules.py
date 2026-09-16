@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Callable
 
 from bll.config import load_remark_slots
 from bll.remarks.split import split_remark_block
-from schemas.order import CheckFinding, MaterialList, TaskSheet
+from schemas.order import CheckFinding, MaterialLine, MaterialList, TaskSheet
 
 if TYPE_CHECKING:  # 仅供类型标注，避免与 engine 的运行时循环导入
     from bll.check.engine import CheckContext
@@ -280,7 +280,13 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
     在此之前**十条规则一条都查不出来**：面积逐行都算得平，价档也逐档对得上
     （两边都含着那份重复），核对页于是报「没有要处理的」。
 
-    判据只有一条：编号归一（`norm_glass_no`）后落在同一份料单的两行以上。
+    判据：编号归一（`norm_glass_no`）后**同一个编号、同一个尺寸**落在同一份料单的
+    两行以上。**同一个编号下写着几种不同尺寸的，不算写重**（2026-09-16 用户报
+    「两批玻璃虽然工艺相同，但是尺寸不同，会被认为成同一批玻璃订单被填写了两次」）
+    ——原先只按编号判，那两批被指成「写了两遍」还把第二批算成「多出来的片数」。
+    尺寸不同就是两片不同的玻璃，这件事从数上就能确定，不用人再判；这类编号只在
+    计数说明里如实说一句「按不同批次算」，不出发现。尺寸没写全的行分不出是不是
+    同一批，照旧提醒并说明「没写全尺寸」。
     **不判对错、不替人决定删哪一行**——真实厂里确实有「同一个编号分两批下」的排法，
     所以默认只到提醒级（`config/check_rules.yaml` 可改），措辞是「看看是不是写了两遍」。
     手上 5 份真实料单里只有冠鲁这一单（及其分单副本，同一个工程）命中，
@@ -292,46 +298,76 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
 
     findings: list[CheckFinding] = []
     n_no = 0
+    n_multi_size = 0
     for ml in ctx.material_lists:
-        seen: dict[str, list] = {}
+        # 编号 → 尺寸 → 落在哪几行。尺寸键 None = 这一行宽或高没写。
+        seen: dict[str, dict[tuple | None, list]] = {}
         for sheet in ml.sheets:
             for ln in sheet.lines:
                 key = norm_glass_no(ln.glass_no or "")
                 if key:
-                    seen.setdefault(key, []).append((sheet, ln))
+                    seen.setdefault(key, {}).setdefault(_size_key(ln), []).append((sheet, ln))
         n_no += len(seen)
-        for key, hits in seen.items():
-            if len(hits) < 2:
-                continue
-            sheets = [sh.sheet_name for sh, _ in hits]
-            # 「多出来的那几行」= 第二次起。片数与面积原样相加，金额只在**每一行都有单价**
-            # 时才给，缺一行就不给（宁可少说一个数，也不给半真的钱数——铁律 3）。
-            extra = [ln for _, ln in hits[1:]]
-            qty = sum(ln.qty for ln in extra if ln.qty is not None)
-            area = sum(ln.total_area_m2 for ln in extra if ln.total_area_m2 is not None)
-            money = None
-            if all(ln.unit_price is not None and ln.total_area_m2 is not None for ln in extra):
-                money = sum(ln.total_area_m2 * ln.unit_price for ln in extra)
-            same = len({(ln.width_mm, ln.height_mm, ln.qty, ln.unit_price)
-                        for _, ln in hits}) == 1
-            where_txt = "、".join(f"「{n}」" for n in sheets)
-            tail = (f"多出来的这 {qty} 片合计 {area:.2f}㎡"
-                    + (f"、按料单单价算 {money:.2f} 元" if money is not None else "")
-                    + "。请确认是不是同一批玻璃写了两遍。")
-            findings.append(_finding(
-                rule_id, params,
-                f"玻璃编号「{key}」在这份料单里出现了 {len(hits)} 次（{where_txt}），"
-                + ("几行的尺寸、数量、单价逐字相同——" if same
-                   else "几行的尺寸或数量并不一致——")
-                + tail,
-                expected="同一个编号只出现一次",
-                actual=f"出现 {len(hits)} 次：{'、'.join(sheets)}",
-                where=_ml_where(ml, sheets[0], key, None), src=ml,
-                # **缺省写在这里、不只写在 YAML 里**：升级上来的机器读的是装机那天铺下的
-                # check_rules.yaml，里面根本没有 material-dup 这一段（见 _sev 的说明）。
-                default_severity="warning"))
-    _tally(ctx, rule_id, compared=n_no, unit="个玻璃编号")
+        for key, by_size in seen.items():
+            if len([s for s in by_size if s is not None]) > 1:
+                n_multi_size += 1
+            for size, hits in by_size.items():
+                if len(hits) < 2:
+                    continue
+                sheets = [sh.sheet_name for sh, _ in hits]
+                # 「多出来的那几行」= 第二次起。片数 / 面积 / 金额各自只在**每一行都有值**
+                # 时才给，缺一行就不给——宁可少说一个数，也不把缺值加成 0（铁律 3）。
+                extra = [ln for _, ln in hits[1:]]
+                qty = (sum(ln.qty for ln in extra)
+                       if all(ln.qty is not None for ln in extra) else None)
+                area = (sum(ln.total_area_m2 for ln in extra)
+                        if all(ln.total_area_m2 is not None for ln in extra) else None)
+                money = None
+                if all(ln.unit_price is not None and ln.total_area_m2 is not None
+                       for ln in extra):
+                    money = sum(ln.total_area_m2 * ln.unit_price for ln in extra)
+                same = len({(ln.width_mm, ln.height_mm, ln.qty, ln.unit_price)
+                            for _, ln in hits}) == 1
+                where_txt = "、".join(f"「{n}」" for n in sheets)
+                if size is None:
+                    label = f"玻璃编号「{key}」"
+                    why = "这几行没写全尺寸，分不出是不是同一批玻璃——"
+                else:
+                    label = f"玻璃编号「{key}」（{_fmt(size[0])}×{_fmt(size[1])}）"
+                    why = ("几行的尺寸、数量、单价逐字相同——" if same
+                           else "几行尺寸相同、数量或单价不同——")
+                tail = f"多出来的这 {qty} 片" if qty is not None else "多出来的那几行"
+                if area is not None:
+                    tail += f"合计 {area:.2f}㎡"
+                if money is not None:
+                    tail += f"、按料单单价算 {money:.2f} 元"
+                tail += "。请确认是不是同一批玻璃写了两遍。"
+                findings.append(_finding(
+                    rule_id, params,
+                    f"{label}在这份料单里出现了 {len(hits)} 次（{where_txt}），{why}{tail}",
+                    expected="同一个编号、同一个尺寸只写一行",
+                    actual=f"出现 {len(hits)} 次：{'、'.join(sheets)}",
+                    where=_ml_where(ml, sheets[0], key, None), src=ml,
+                    # **缺省写在这里、不只写在 YAML 里**：升级上来的机器读的是装机那天铺下的
+                    # check_rules.yaml，里面根本没有 material-dup 这一段（见 _sev 的说明）。
+                    default_severity="warning"))
+    # 编号相同、尺寸不同的那些**说在明处**：报告第一节会把这句接在「比了 N 个玻璃编号」后面，
+    # 读的人才知道这条规则看见了它们、而且是有意不报的。
+    note = (f"其中 {n_multi_size} 个编号下写着几种不同尺寸，按不同批次算、不算写重"
+            if n_multi_size else "")
+    _tally(ctx, rule_id, compared=n_no, unit="个玻璃编号", note=note)
     return findings
+
+
+def _size_key(ln: MaterialLine) -> tuple | None:
+    """料单行的尺寸键：宽、高都写了才有；缺一个就是 None（「没写全尺寸」）。
+
+    逐字相等，不带容差——同一份料单是同一个人写的，同一片玻璃不会一行 4653.8
+    一行 4654；差了哪怕 0.1 也按两片不同的玻璃算，往「不指人写重」那一边错。
+    """
+    if ln.width_mm is None or ln.height_mm is None:
+        return None
+    return (ln.width_mm, ln.height_mm)
 
 
 # ---------------------------------------------------------------- 3 perimeter-formula
@@ -870,6 +906,9 @@ RULE_TITLES: dict[str, str] = {
     "table-value-diff": "同一行的值对不上",
     "table-column-diff": "两边的列不一样",
     "table-key-dup": "对齐用的那一列有重复",
+    # AI 核对（bll/check/ai_review.py，2026-09-16）：AI 只做语义判断，每条都标「需人工核实」
+    "ai-semantic": "AI 语义比对",
+    "ai-mapping": "AI 认表",
 }
 
 #: 一句话说清这条规则在查什么（界面上做 tooltip）。
@@ -905,6 +944,10 @@ RULE_DESCS: dict[str, str] = {
     "table-column-diff": "有的列只有一边有，这几列没得比。",
     "table-key-dup": "用来对齐的那一列里有重复值——重复的键没法一一对上，"
                      "按它比出来的结论要当心。",
+    "ai-semantic": "AI 看过两份单据的文字后给的意见：加工要求、配置、备注这类文字是不是"
+                   "一个意思。是意见不是结论，每条都要人再看一眼；数字不由它算。",
+    "ai-mapping": "AI 认这份文件是什么、哪一列是哪一样，与模块读出的不一致时在这里说一句；"
+                  "以模块读出的为准。",
 }
 
 
