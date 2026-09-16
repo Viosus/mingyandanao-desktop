@@ -107,9 +107,32 @@ def test_every_real_conversion_is_offered_and_nothing_else(page) -> None:
     assert keys == wanted
 
 
+def _put(page, path):
+    """把一份文件「放进框」但**不触发后台识别**：判一次档、记下源路径就够了。
+    真走 open_path 会起一个识别线程，那不是这两条用例要验的东西。"""
+    from bll.formats.sniff import sniff
+
+    page._sniff = sniff(path)          # noqa: SLF001
+    page._source_path = str(path)      # noqa: SLF001
+    return path
+
+
+def _real_png(path):
+    """造一张**真** PNG。2026-09-16 起格式页按内容判档（用户「不要让后缀影响功能」），
+    `b"x"` 改名叫 .png 不再算图片——那是对的，但下面几条用例要的是真图片。"""
+    from PIL import Image
+
+    Image.new("RGB", (40, 20), "white").save(path, format="PNG")
+    return path
+
+
 def test_confirm_is_dead_until_a_file_is_in_the_box(page) -> None:
+    """2026-09-16 用户「『转成什么格式』的选择框下面保持干净，不要写任何的备注」：
+    原先那个 `_fmt_why` 标签没了，理由改写进提示条与按钮的 tooltip——**一句都不能少**
+    （按钮灰着却不说为什么，是铁律 6 点名最糟的那种）。"""
     assert not page._confirm_btn.isEnabled()                # noqa: SLF001
-    assert "框里还没有文件" in page._fmt_why.text()          # noqa: SLF001
+    assert not hasattr(page, "_fmt_why"), "下拉框下面不许再摆备注标签"
+    assert "框里还没有文件" in page._confirm_btn.toolTip()   # noqa: SLF001
 
 
 def test_clicking_confirm_while_blocked_says_why(page) -> None:
@@ -122,11 +145,12 @@ def test_unconvertible_file_still_lands_in_the_box(page, tmp_path) -> None:
     f = tmp_path / "料单.xls"
     f.write_bytes(b"\xd0\xcf\x11\xe0")
     said = page.open_path(str(f))
-    # 2026-09-16 起 Excel 走代码解析进识别表；这份只有 4 个魔数字节的假 xls 读不出来，要如实说
-    assert "读不了" in said or "打不开" in said
+    # 2026-09-16 起按内容判（用户「不要让后缀影响功能」）：这份只有 4 个字节，
+    # 连 OLE2 的 8 字节魔数都不完整，认不出是什么——如实说，别照后缀当成 Excel
+    assert "认不出" in said
     assert str(f) in page._src_box.paths()                   # noqa: SLF001 - 文件名要看得见
     assert not page._confirm_btn.isEnabled()                 # noqa: SLF001
-    assert "还没读出料单表" in page._fmt_why.text()          # noqa: SLF001
+    assert "认不出" in page._hint.text()                      # noqa: SLF001 - 理由摆在提示条上
 
 
 def test_box_takes_one_file_at_a_time(page, tmp_path) -> None:
@@ -149,9 +173,8 @@ def _fake_table(selected: bool):
 
 def test_recognized_rows_must_be_reviewed_before_converting(page, tmp_path, monkeypatch) -> None:
     """一行都没勾＝没有可转的内容。**这道闸门是 2026-08-27 视觉实测顶着的，别放宽。**"""
-    f = tmp_path / "手写料单.png"
-    f.write_bytes(b"x")
-    page._source_path = str(f)                               # noqa: SLF001
+    f = _real_png(tmp_path / "手写料单.png")
+    _put(page, f)                                            # 判档但不真去识别
     page._table_data = _fake_table(selected=False)           # noqa: SLF001
     ran = []
     monkeypatch.setattr(page, "_export_xlsx", lambda: ran.append("转了"))
@@ -163,9 +186,8 @@ def test_recognized_rows_must_be_reviewed_before_converting(page, tmp_path, monk
 
 
 def test_reviewed_and_ticked_rows_do_convert(page, tmp_path, monkeypatch) -> None:
-    f = tmp_path / "手写料单.png"
-    f.write_bytes(b"x")
-    page._source_path = str(f)                               # noqa: SLF001
+    f = _real_png(tmp_path / "手写料单.png")
+    _put(page, f)                                            # 判档但不真去识别
     page._table_data = _fake_table(selected=True)            # noqa: SLF001
     ran = []
     monkeypatch.setattr(page, "_export_xlsx", lambda: ran.append("转了"))
@@ -272,8 +294,8 @@ def test_cloud_fetched_file_shows_its_registered_name(page, tmp_path) -> None:
     said = page.open_path(str(cached), name="20260911 奥特 苏州梦之缘 整单外协9.xlsx")
     assert said.startswith("20260911 奥特 苏州梦之缘 整单外协9.xlsx")
     assert page._src_box.display_name(str(cached)) == "20260911 奥特 苏州梦之缘 整单外协9.xlsx"   # noqa: SLF001
-    assert "6e6e6e" not in page._fmt_why.text()                          # noqa: SLF001 - 理由里也不许摆哈希
-    assert "整单外协9" in page._fmt_why.text()                            # noqa: SLF001
+    assert "6e6e6e" not in page._hint.text()                             # noqa: SLF001 - 理由里也不许摆哈希
+    assert "整单外协9" in page._hint.text()                               # noqa: SLF001
     # 拖进来的本机文件不传名字，照旧用文件名
     local = tmp_path / "料单.xls"
     local.write_bytes(b"\xd0\xcf\x11\xe0")

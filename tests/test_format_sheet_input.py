@@ -119,9 +119,9 @@ def test_format_page_takes_xlsx_and_exports_without_review(monkeypatch, tmp_path
 def test_format_page_unknown_suffix_is_kept_but_explained(monkeypatch, tmp_path) -> None:
     page, _db = _page(monkeypatch, tmp_path)
     weird = tmp_path / "东西.zzz"
-    weird.write_bytes(b"x")
+    weird.write_bytes(bytes(range(256)) * 4)      # 真认不出的：二进制垃圾（内容是文字的会被读出来）
     said = page.open_path(str(weird))
-    assert "还不会读" in said
+    assert "还不会读" in said or "认不出" in said
     assert page._convert_blocked("extract_text")                                    # noqa: SLF001
     txt = tmp_path / "说明.txt"
     txt.write_text("一行字", encoding="utf-8")

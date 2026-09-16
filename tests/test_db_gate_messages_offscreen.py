@@ -145,7 +145,13 @@ def test_format_dxf_exports_say_they_were_not_registered(gate, monkeypatch, tmp_
     monkeypatch.setattr(ex, "export_underlay_dxf", lambda src, conn=None: (str(out), "描图底已生成"))
     page = FormatActivity()
     page._exec_dialogs = False                                     # noqa: SLF001
-    page._source_path = str(tmp_path / "a.png")                    # noqa: SLF001
+    # 2026-09-16 起按内容判档（用户「不要让后缀影响功能」）：得是一张**真**图片，
+    # 一个不存在的 a.png 现在会如实回「找不到文件」——那是对的，但不是这条用例要验的
+    from PIL import Image
+
+    png = tmp_path / "a.png"
+    Image.new("RGB", (8, 8), "white").save(png, format="PNG")
+    page._source_path = str(png)                                   # noqa: SLF001
     page._export_underlay()                                        # noqa: SLF001
     text = page._hint.text()                                       # noqa: SLF001
     assert "描图底已生成" in text and "没登记进档案" in text and REASON in text
@@ -155,9 +161,11 @@ def test_format_recognize_worker_reports_db_reason(gate, monkeypatch, tmp_path) 
     """识别 worker：连不上库不再是「识别时出错了，请重试」。"""
     from activity import format_activity as fa
 
+    # 按内容判档之后，b"x" 改名叫 .png 不再算图片（2026-09-16）——要一张真 PNG
+    from PIL import Image
+
     img = tmp_path / "p.png"
-    img.write_bytes(b"x")
-    monkeypatch.setattr("bll.parsers.scan_table.read_image_bytes", lambda p: (b"x", ""), raising=False)
+    Image.new("RGB", (8, 8), "white").save(img, format="PNG")
     got = []
     w = fa._RecognizeWorker(str(img))                              # noqa: SLF001
     w.done.connect(lambda table, err: got.append((table, err)))

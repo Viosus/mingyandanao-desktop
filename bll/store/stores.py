@@ -179,13 +179,23 @@ def register_file(
     parse_status: str = "parsed",
     parsed_json: str = "{}",
 ) -> int:
-    """登记文件档案（同 sha256+路径已登记则直接返回旧 id）。"""
+    """登记文件档案（同 sha256+路径已登记则直接返回旧 id）。
+
+    命中已有行时**只补空着的 order_id，不覆盖已有的**（2026-09-16 补，口径同
+    `register_url_file`）：格式页转出来的产物在转换那一刻就已经登记过一次（那时还没挂单），
+    人再点「存进本单」时原先只拿到旧 id 就返回，单号一直是空的，界面却照样报
+    「已存进合同号 X 名下并上云」——说了一件没发生的事。已经挂在别的单上的不动，
+    那要由人去「改归属」，不该被一次导出悄悄改掉。
+    """
     sha = file_sha256(src_path)
     row = conn.execute(
-        "SELECT id FROM files WHERE sha256 = ? AND src_path = ?", (sha, str(src_path))
+        "SELECT id, order_id FROM files WHERE sha256 = ? AND src_path = ?", (sha, str(src_path))
     ).fetchone()
     if row is not None:
-        return int(row["id"])
+        fid = int(row["id"])
+        if order_id is not None and row["order_id"] is None:
+            conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (int(order_id), fid))
+        return fid
     cur = conn.execute(
         "INSERT INTO files(order_id, sha256, src_path, archive_path, kind, parse_status, parsed_json)"
         " VALUES(?,?,?,?,?,?,?)",

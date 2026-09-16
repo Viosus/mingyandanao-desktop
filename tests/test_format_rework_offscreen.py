@@ -105,11 +105,15 @@ def test_pick_from_order_lists_only_this_orders_fitting_files(monkeypatch, tmp_p
 
     # 2026-09-15 起 _order_files 回 (行, 为什么列不出来)：空列表不等于「没有文件」，
     # 没登录连不上库时第二格带原因（tests/test_format_convert_boxes_offscreen.py 锁那一半）
-    assert page._order_files("scan") == ([], "")      # noqa: SLF001 - 没锁定单号
+    assert page._order_files("any") == ([], "")       # noqa: SLF001 - 没锁定单号
     page.context_provider = lambda: _ctx(oid)
-    rows, why = page._order_files("scan")              # noqa: SLF001
+    # 2026-09-16 起「从这一单的文件里选」**列这一单名下的全部文件**（用户「不要让后缀影响功能」）：
+    # 那张列表来自 files 表，真库里绝大多数文件本机没有实体，按后缀筛只会把认得出来的挡在外面；
+    # 到底能不能转，由文件落进框、拿得到本体那一刻的 sniff 说了算。
+    rows, why = page._order_files("any")               # noqa: SLF001
     assert why == ""
-    assert sorted(r["name"] for r in rows) == ["扫描料单.pdf", "料单拍照.jpg"]
+    assert sorted(r["name"] for r in rows) == ["加工图.dxf", "扫描料单.pdf", "料单.xlsx", "料单拍照.jpg"]
+    # 「读图纠错」那边仍然只列图纸（那一页本来就只吃 DWG / DXF）
     rows, why = page._order_files("drawing")           # noqa: SLF001
     assert why == "" and [r["name"] for r in rows] == ["加工图.dxf"]
 

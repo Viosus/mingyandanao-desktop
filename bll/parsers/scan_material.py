@@ -100,8 +100,12 @@ def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
     obj = extract_json_object(result.content) or {}
     raw_rows = obj.get("rows")
     if not isinstance(raw_rows, list) or not raw_rows:
-        table.note = ("模型没认出表格内容。照片太糊、太斜或者根本不是料单——"
-                      "拍正一点、光线亮一点再试，或者直接手工录入。")
+        # 措辞只说查得到的事：这条路上的输入**一定**是图片或真扫描件（文字版 PDF 走不到这里，
+        # 2026-09-16 起按内容分流），所以「糊 / 斜」是有可能的猜测，但不能只给这一个出路——
+        # 「它根本不是料单」同样常见，那时候该去转格式那条路（铁律 6：说人话并指路）。
+        table.note = ("模型没认出料单表格。可能这张图太糊、太斜，也可能它本来就不是料单——"
+                      "是料单就拍正一点、光线亮一点再试；不是料单的话，"
+                      "中间选「文件内容整理成 Excel」把它整理成表。")
         return table
 
     for i, raw in enumerate(raw_rows):
@@ -134,16 +138,19 @@ _PDF_RENDER_DPI = 200
 def read_image_bytes(path: str | Path) -> tuple[bytes, str]:
     """读一份要识别的料单：图片直接读字节；扫描件 PDF 取第一页成图（2026-09-08：料单也常是扫描件）。
 
+    **按内容认，不看后缀**（2026-09-16 用户「不要让后缀影响功能」）。
     中文路径必须走字节读取（铁律 7），返回 (字节, 错误说明)。
     """
+    from bll.formats.sniff import sniff
+
     p = Path(str(path))
     if not p.is_file():
         return b"", f"找不到文件:{p}"
-    suffix = p.suffix.lower()
-    if suffix == ".pdf":
+    got = sniff(p)
+    if got.is_pdf:
         return pdf_first_page_image(p)
-    if suffix not in IMAGE_SUFFIXES:
-        return b"", (f"{p.suffix} 不是图片或扫描件。手写 / 拍照 / 扫描的料单请给图片或 PDF；"
+    if got.kind != "image":
+        return b"", (f"这是{got.zh}，不是图片或扫描件。手写 / 拍照 / 扫描的料单请给图片或 PDF；"
                      "Excel 料单在接单页「导入资料」直接入库，不用识别。")
     try:
         return p.read_bytes(), ""
@@ -151,35 +158,29 @@ def read_image_bytes(path: str | Path) -> tuple[bytes, str]:
         return b"", f"读不了这个文件:{exc}"
 
 
+def pdf_page_count(path: str | Path) -> int:
+    """这份 PDF 有几页。读不出返回 0（不抛）。"""
+    try:
+        import pypdfium2 as pdfium
+
+        doc = pdfium.PdfDocument(str(path))
+        try:
+            return len(doc)
+        finally:
+            doc.close()
+    except Exception:  # noqa: BLE001 - 读不出就不说页数，别编一个
+        return 0
+
+
 def pdf_first_page_image(path: str | Path) -> tuple[bytes, str]:
-    """扫描件 PDF 的第一页 → PNG 字节。
+    """扫描件 PDF 的**第一页** → PNG 字节。
 
-    先取 PDF 里内嵌的整页 JPEG（扫描仪出的 PDF 就是一页一张 JPEG，零转码），取不到再用
-    pdfplumber（底层 pdfium）渲染。多页料单只识别第一页，其余页如实在说明里提醒。
+    2026-09-16 修：原先先试 `extract_jpeg_from_pdf`——那个函数在**整份文件的字节流**里找
+    JPEG 标记、取最大的一张。于是合同发出去的是里面那枚倒着的公章、价格表发出去的是车间照片，
+    而模型当然「认不出表格内容」，界面还回一句「照片太糊、太斜」。那不是第一页，
+    甚至不一定是页面。现在一律渲染第 1 页（pdfium，实测毫秒级），零猜。
+    多页只渲第 1 页，页数由 `pdf_page_count` 另外报给用户（别再让它悄悄丢页）。
     """
-    p = Path(str(path))
-    try:
-        from bll.parsers.pdf_scan import extract_jpeg_from_pdf
+    from bll.formats.content import first_page_png
 
-        data = extract_jpeg_from_pdf(p)
-    except Exception:  # noqa: BLE001 - 取不到就走渲染
-        data = None
-    if data:
-        return data, ""
-    try:
-        import io
-
-        import pdfplumber
-
-        with pdfplumber.open(str(p)) as pdf:
-            if not pdf.pages:
-                return b"", "这份 PDF 没有页面。"
-            image = pdf.pages[0].to_image(resolution=_PDF_RENDER_DPI).original
-            buf = io.BytesIO()
-            image.convert("RGB").save(buf, format="PNG")
-            return buf.getvalue(), ""
-    except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-        import sys
-
-        print(f"[scan_material] PDF 渲染失败 {p}: {exc!r}", file=sys.stderr, flush=True)
-        return b"", "这份 PDF 打不开或渲染不了，请另存为图片再识别。"
+    return first_page_png(path)

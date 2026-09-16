@@ -87,15 +87,12 @@ log = logging.getLogger(__name__)
 #: 识别表的列 = ScanTable 的列 + 前置的勾选列
 _CHECK_COL = 0
 
-#: 料单识别接受的后缀（图片 + 扫描件 PDF）；图纸接受的后缀
-_SCAN_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".pdf")
+#: **后缀只用来在「从这一单的文件里选」里粗筛文件名，不再决定任何功能能不能用**
+#: （2026-09-16 用户「不要让后缀影响功能，就算我没放『料单』的后缀，也要可以正常转格式」）。
+#: 那张列表来自 files 表，绝大多数文件本机没有实体（都在 OSS 上），逐份取回来判内容
+#: 等于把整单下载一遍。真正的判据一律是 `bll/formats/sniff.sniff`，在文件落进框、
+#: 拿得到本体那一刻判一次，结果存在 `self._sniff` 上给中间那棵树用。
 _DRAWING_SUFFIXES = (".dxf", ".dwg")
-#: 能当「图片」用的后缀（描图底 / 自动描线要真图片，扫描件 PDF 不行）
-_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
-#: 「图片转 CAD」那两条收的：任何图片 + 扫描件 PDF（gif / tif / PDF 先落一张 PNG 再交给原出口）
-_CAD_IMAGE_SUFFIXES = _IMAGE_SUFFIXES + (".gif", ".tif", ".tiff", ".pdf")
-#: Excel 料单 / 合同表体：代码解析器直接读成识别表（不经模型），2026-09-16 用户「xls 需要能提取内容」
-_SHEET_SUFFIXES = (".xls", ".xlsx", ".xlsm")
 
 #: 中间那棵「转格式」树：组名 → (内部 key, 界面文字, 说明)。
 #: 界面上只出现中文，不放任何图形记号（铁律 5）。**这里只列真的做得出来的**——
@@ -218,6 +215,14 @@ class _RecognizeWorker(QThread):
                 self.done.emit(None, err)
                 return
             self.image_ready.emit(bytes(data))
+            # 多页扫描件只识别第 1 页。以前这件事**一个字都不说**（函数 docstring 写着
+            # 「其余页如实在说明里提醒」，而那句提醒从来没实现过），2026-09-16 补上。
+            from bll.parsers.scan_material import pdf_page_count
+
+            pages = pdf_page_count(self._path)
+            if pages > 1:
+                self.progress.emit(f"这份 PDF 共 {pages} 页，只识别第 1 页；"
+                                   "其余页要单独放进来。正在发给模型……")
             try:
                 conn = db.connect()
             except OSError as exc:
@@ -252,10 +257,11 @@ class _ExportWorker(QThread):
     done = Signal(str, str)         # (产物路径，空串=没转成; 中文说明)
     progress = Signal(str)          # 转换途中的一句进度
 
-    def __init__(self, fn, src: str, parent=None) -> None:
+    def __init__(self, fn, src: str, parent=None, **kwargs) -> None:
         super().__init__(parent)
         self._fn = fn
         self._src = src
+        self._kwargs = kwargs           # 例如「导出 Excel 的格式」选的那种版式
 
     def run(self) -> None:  # noqa: D102
         try:
@@ -267,7 +273,8 @@ class _ExportWorker(QThread):
             except OSError as exc:
                 conn, no_db = None, str(exc)      # 没登录也能转，只是登记不进档案
             try:
-                path, said = self._fn(self._src, conn=conn, progress=self.progress.emit)
+                path, said = self._fn(self._src, conn=conn, progress=self.progress.emit,
+                                      **self._kwargs)
             finally:
                 if conn is not None:
                     conn.close()
@@ -475,7 +482,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 " WHERE order_id = ? ORDER BY id DESC", (int(oid),))]
         finally:
             conn.close()
-        wanted = {"scan": _SCAN_SUFFIXES, "drawing": _DRAWING_SUFFIXES}.get(which)
+        wanted = {"drawing": _DRAWING_SUFFIXES}.get(which)
         out = []
         for r in rows:
             name = Path(str(r.get("archive_path") or r.get("src_path") or "")).name
@@ -559,17 +566,26 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return self._accept_source(path, name, file_id)
 
     def _accept_source(self, path: str, name: str = "", file_id: int | None = None) -> str:
-        """按后缀分流：图纸顺带读进「读图纠错」，图片 / 扫描件 PDF 进料单识别。返回中文说明。
+        """**按内容**分流：图纸顺带读进「读图纠错」，只有真扫描件才进料单识别。返回中文说明。
+
+        2026-09-16 用户「不要让后缀影响功能，就算我没放『料单』的后缀，也要可以正常转格式」。
+        在此之前这里按后缀判，`.pdf` 在 `_SCAN_SUFFIXES` 里，于是**任何 PDF 一落进框就被自动
+        送去打视觉模型**（玻璃料单专用提示词、只看第 1 页），文字版 PDF 的文字层整个被绕过，
+        用户等一分钟拿到一句「照片太糊、太斜或者根本不是料单」——他报的「pdf 表格转 excel
+        没法识别文字」就是这句话。`bll/dwg/pdf_classify.py` 的文件头 2026-09-14 就点名过这条。
+        现在一律走 `bll/formats/sniff.sniff`（PDF 走 pdfium，0.01~0.06 秒）。
 
         **认不出的格式也照样收**（2026-09-14 定的口径，这次保留）：摆进框里让人看见文件名，
-        再由中间那格逐条说清为什么转不了，比当场拒收有用——在此之前这一页直接不收，
+        再由提示条说清为什么转不了，比当场拒收有用——在此之前这一页直接不收，
         人连文件名都看不到。
         """
-        suffix = Path(path).suffix.lower()
+        from bll.formats.sniff import sniff
+
         self._source_name = name or self._src_box.display_name(path)
         self._source_file_id = file_id          # 拖进来的本机文件走这里时是 None
+        self._sniff = sniff(path)
         shown = self._source_name
-        if suffix in _DRAWING_SUFFIXES:
+        if self._sniff.kind == "drawing":
             # 2026-09-15 起**不再自动跳到「读图纠错」页签**：文件是人放进转格式那个框的，
             # 把人甩到另一个页签上，他会以为自己点错了。图仍然读进去（那边要用），
             # 但眼睛留在这一页——「图纸文字清单」这条转换就在这儿。
@@ -586,10 +602,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
                     "要出小图清单，中间选「图纸文字清单」再点确认；"
                     "要教系统认图层，去「读图纠错」页签。")
         self._tabs.setCurrentIndex(0)
-        if suffix in _SCAN_SUFFIXES:
+        kind = self._sniff.kind
+        # 只有**真扫描件与图片**才自动去打视觉模型认料单：那才是「拍下来的料单」。
+        # 文字版 PDF 的字 0.1 秒就读得出来，送去看图既慢又会认错（2026-09-16 实测）。
+        if kind in ("image", "pdf_scan", "pdf_scan_marked"):
             self._recognize_path(path)
-            return f"正在识别料单 {shown}。"
-        if suffix in _SHEET_SUFFIXES:
+            return f"正在识别料单 {shown}（这是{self._sniff.zh}）。"
+        if kind in ("sheet", "csv"):
             return self._read_sheet_path(path, shown)
         self._source_path = path
         self._table_data = None
@@ -597,14 +616,16 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._photo.clear()
         self._grid.setRowCount(0)
         self._show_source(path)
-        from bll.formats.content import SUPPORTED_SUFFIXES
+        from bll.formats.content import READABLE_KINDS
 
-        if suffix in SUPPORTED_SUFFIXES:
-            said = (f"{shown} 已收进左边的框。这种文件能做的是「提取文字」和「整理成 Excel」"
-                    "（中间那棵树里选，点确认）；料单那几条要图片、扫描件或 Excel 料单。")
+        if kind in READABLE_KINDS:
+            said = (f"{shown} 是{self._sniff.zh}，已收进左边的框。它的文字读得出来，不用识别——"
+                    "中间选「文件内容整理成 Excel」或「提取文字」，点确认就开始。")
+            if kind == "pdf_vector":
+                said += "要把它转成 CAD，选「PDF 矢量图纸转 DXF」那一条。"
         else:
-            said = (f"{shown}：这种文件这一页还不会读。认的是 PDF、Word（.docx）、txt、Excel / CSV、"
-                    "图片、DWG / DXF。")
+            said = (f"{shown}：{self._sniff.why or '这种文件这一页还不会读'}"
+                    "。认的是 PDF、Word、txt、Excel / CSV、图片、DWG / DXF。")
         self._hint.setText(said)
         return said
 
@@ -744,26 +765,117 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._fmt_combo.currentIndexChanged.connect(lambda _i: self._sync_convert_choices())
         bv.addWidget(self._fmt_combo)
 
-        # 选中那一条的说明；转不了时这里写**为什么**（铁律 6：点了没反应最糟，
-        # 所以按钮灰掉的同时必须把理由摆在旁边，别只藏在 tooltip 里）
-        self._fmt_why = QLabel("")
-        self._fmt_why.setProperty("class", "infoText")
-        self._fmt_why.setWordWrap(True)
-        bv.addWidget(self._fmt_why)
+        # 2026-09-16 用户：「『转成什么格式』的选择框下面保持干净，不要写任何的备注。
+        # 此选择框下面再加一个框，用来选择导出 excel 的格式」。
+        # 原先这儿摆着一个 `_fmt_why` 标签，写着这一条的说明 + 转不了的理由；
+        # 说明挪进下拉项自己的 tooltip，**理由挪到页面底下那条提示条**——
+        # 理由一句都不能少（铁律 6：按钮灰着却不说为什么最糟），只是不摆在这儿。
+        label2 = QLabel("导出 Excel 的格式")
+        label2.setProperty("class", "infoText")
+        bv.addWidget(label2)
+        self._layout_combo = QComboBox()
+        self._fill_layout_combo()
+        self._layout_combo.currentIndexChanged.connect(lambda _i: self._sync_convert_choices())
+        bv.addWidget(self._layout_combo)
         bv.addStretch()
         return box
+
+    def _fill_layout_combo(self) -> None:
+        """「导出 Excel 的格式」：不指定 + 厂里那几种单据版式（config/formats.yaml 声明，
+        列名现读 templates 里那份原版，见 bll/formats/excel_layouts.py）。
+
+        读不出列名的版式**照样摆出来但不给选**，并在名字后面写明为什么——
+        悄悄少一项，人只会以为系统没有这个功能（铁律 3/6）。
+        """
+        from bll.formats.excel_layouts import available
+
+        self._layout_combo.addItem("不指定（qwen 自己看着整理）", "")
+        for lay in available():
+            if lay.ok:
+                self._layout_combo.addItem(lay.title, lay.key)
+                self._layout_combo.setItemData(
+                    self._layout_combo.count() - 1,
+                    "把这种单据的表体列交给 qwen，让它照这几列整理：" + "、".join(lay.columns),
+                    Qt.ItemDataRole.ToolTipRole)
+            else:
+                self._layout_combo.addItem(f"{lay.title}（用不了）", "")
+                i = self._layout_combo.count() - 1
+                self._layout_combo.setItemData(i, lay.why, Qt.ItemDataRole.ToolTipRole)
+                model = self._layout_combo.model()
+                item = model.item(i) if hasattr(model, "item") else None
+                if item is not None:
+                    item.setEnabled(False)
+
+    def _current_layout_key(self) -> str:
+        combo = getattr(self, "_layout_combo", None)
+        return str(combo.currentData() or "") if combo is not None else ""
 
     def _current_key(self) -> str:
         data = self._fmt_combo.currentData() if hasattr(self, "_fmt_combo") else None
         return str(data or "")
 
+    # ---- 提示条与转圈：两条后台路（识别 / 转换）共用一条提示条，谁也不许盖掉谁 ----
+
+    def _workers(self) -> list:
+        """现在还在跑的后台活。转圈停不停、提示条能不能改，都看它。"""
+        return [w for w in (getattr(self, "_worker", None),
+                            getattr(self, "_export_worker", None),
+                            getattr(self, "_sheet_worker", None)) if w is not None]
+
+    def _sync_busy(self) -> None:
+        """还有活在跑就继续转圈。
+
+        2026-09-16 审出来的：原先谁跑完谁就 `set_busy(False)`，于是识别先回来就把圈灭了，
+        而「整理成 Excel」还在后台跑一分多钟——页面看着像已经停了。
+        """
+        self._busy.set_busy(bool(self._workers()))
+
+    def _note_blocked(self, said: str) -> None:
+        """写一句「现在转不了」。**后台有活在跑时不写**——那会盖掉进度。"""
+        if not self._workers():
+            self._hint.setText(said)
+
+    def _sniff_of(self, src: str):
+        """这份源文件是什么（按内容判）。没有源文件返回 None。
+
+        缓存一次就够（`_accept_source` 放文件那一刻已经判好），但**别假设一定有**：
+        别的代码路径（AI 的 `apply_params`、离屏用例）会直接设 `_source_path`，
+        那时缓存是空的或指着上一份文件——不补判就会 `NoneType has no attribute`，
+        而 Qt 槽里抛异常的表现正好是「点了没反应」（CLAUDE.md Win7 那条记的同一种事故）。
+        """
+        if not src:
+            return None
+        got = getattr(self, "_sniff", None)
+        if got is not None and got.path == str(src):
+            return got
+        from bll.formats.sniff import sniff
+
+        self._sniff = sniff(src)
+        return self._sniff
+
     def _sync_convert_choices(self) -> None:
-        """按「框里放了什么、选了哪种格式」刷新确认按钮与理由。"""
+        """按「框里放了什么、选了哪种格式」刷新两个下拉与确认按钮。
+
+        转不了的理由写进**页面底下那条提示条**，不再摆在下拉框底下
+        （2026-09-16 用户「选择框下面保持干净」）。理由一句都没少，只是换了地方——
+        按钮灰着却不说为什么，是铁律 6 点名最糟的那种。
+        """
         key = self._current_key()
         why = self._convert_blocked(key) if key else "先在下面选一种要转的格式。"
         self._confirm_btn.setEnabled(not why)
-        tip = _CONVERT_TIPS.get(key, "")
-        self._fmt_why.setText((tip + "　　现在转不了：" + why) if why else tip)
+        self._confirm_btn.setToolTip(why or _CONVERT_TIPS.get(key, ""))
+        # 「导出 Excel 的格式」只对「文件内容整理成 Excel」有用；别的转换项里它不参与，
+        # 灰掉免得界面说的和实际做的不一样
+        combo = getattr(self, "_layout_combo", None)
+        if combo is not None:
+            usable = key == "any_xlsx"
+            combo.setEnabled(usable)
+            combo.setToolTip("这一条用不到导出版式；选「文件内容整理成 Excel」才管用。"
+                             if not usable else
+                             "选一种厂里单据的版式，就把那套表头交给 qwen，让它照这几列整理。")
+        if why and self._source_path:
+            # 已经放了文件却转不了：把原因说出来（放文件那一刻的说明别被覆盖掉）
+            self._note_blocked(why)
 
     def _on_confirm(self) -> None:
         """确认转换。识别类的先弹逐格核对窗，核对过才真转。"""
@@ -952,10 +1064,16 @@ class FormatActivity(PageDragFeedback, PageActivity):
             said = f"打不开数据库：{exc}"
             self._hint.setText(said)
             return said
+        # 每一行按**它自己**的单据类型登记：转换那一刻登的是 converted / drawing_sheets，
+        # 这里再登一次若用缺省的 export，就把码改写了——交付阶段数的正是 export，
+        # 转一份 PDF 就能把交付判成 done（2026-09-16 审出来的）
+        kinds = {str(r.get("src_path")): str(r.get("doc_kind") or "export")
+                 for r in self._product_rows}
         ok, failed = 0, []
         try:
             for path in paths:
-                if stores.register_export(conn, path, order_id=int(oid)) is None:
+                if stores.register_export(conn, path, order_id=int(oid),
+                                          doc_kind=kinds.get(str(path), "export")) is None:
                     failed.append(Path(path).name)
                 else:
                     ok += 1
@@ -977,7 +1095,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._table_data = None
         self._show_source(path)
         self._photo.clear()
-        if Path(path).suffix.lower() != ".pdf":
+        got = self._sniff_of(path)
+        if got is not None and got.kind == "image":   # PDF 的预览由 worker 渲好了再发过来
             pix = QPixmap(str(path))
             if not pix.isNull():
                 self._photo.set_pixmap(pix)
@@ -1040,20 +1159,27 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 接的是 QThread.finished：**成功、失败、异常三条路都会走到这里**，
         # 只在 _on_recognized 的成功分支里停转圈的话，识别失败时圈会一直转下去。
         self._worker = None
-        self._busy.set_busy(False)
+        self._sync_busy()          # 别的活还在跑就继续转（2026-09-16）
 
     def _on_recognized(self, table, err: str) -> None:
+        # 识别的结果**不许盖掉还在跑的那条转换**（2026-09-16 审出来的：识别先回来
+        # 就把提示条改成失败句，而「整理成 Excel」还在后台跑一分多钟）
+        busy = self._export_worker is not None
+
+        def say(text: str) -> None:
+            if not busy:
+                self._hint.setText(text)
+
         if table is None:
-            self._hint.setText(err or "识别失败")
+            say(err or "识别失败")
             return
         self._table_data = table
         self._fill_grid()
         if not table.rows:
-            self._hint.setText(table.note or "没识别出内容。")
+            say(table.note or "没识别出内容。")
             return
         n_issues = sum(1 for r in table.detail_rows if r.issues)
-        self._hint.setText(
-            f"{table.note}　自检发现 {n_issues} 行有问题（已标出、默认不勾选）。"
+        say(f"{table.note}　自检发现 {n_issues} 行有问题（已标出、默认不勾选）。"
             "在中间选一种格式、点「确认转换」，会先弹出逐格核对窗——"
             "对着原图核对、把没问题的行勾上，勾完才真转。")
 
@@ -1144,17 +1270,24 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._issues.setText("；".join(bits[:8]) + ("…" if len(bits) > 8 else ""))
 
     def _convert_blocked(self, key: str) -> str:
-        """这一条现在能不能转。能转返回空串，不能转返回中文原因（铁律 6）。"""
+        """这一条现在能不能转。能转返回空串，不能转返回中文原因（铁律 6）。
+
+        **一律按内容判，不看后缀**（2026-09-16 用户「不要让后缀影响功能」）：
+        判据是 `self._sniff`（放文件那一刻就判好了，PDF 走 pdfium 0.01~0.06 秒）。
+        在此之前这里逐条比后缀，于是一份没有后缀、或后缀写错的文件，明明读得出来也被拦住。
+        """
         src = self._source_path
         name = (self._source_name or Path(src).name) if src else ""
-        suffix = Path(src).suffix.lower() if src else ""
+        got = self._sniff_of(src)
+        kind = got.kind if got is not None else ""
+        zh = got.zh if got is not None else ""
         if key in _PDF_KEYS:
             # 这一条的可用性不能只看后缀：图纸 PDF 与合同 PDF 后缀一样，扫描件也一样。
             # 判据在 bll（数页面对象，真实 11.5MB 图纸 0.12 秒），转不了时它给的就是人话。
             if not src:
                 return "先选一份文件——这两条要的是 CAD 导出的矢量 PDF 图纸。"
-            if suffix != ".pdf":
-                return f"「{name}」不是 PDF。这两条只认 CAD 导出的矢量 PDF 图纸。"
+            if not got.is_pdf:
+                return f"「{name}」是{zh}，不是 PDF。这两条只认 CAD 导出的矢量 PDF 图纸。"
             from bll.formats.exporters import can_convert_pdf
 
             ok, why = can_convert_pdf(src)
@@ -1162,22 +1295,22 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if key in _DRAWING_KEYS:
             if not src:
                 return "先选一份文件——这一条要的是 DWG 或 DXF 图纸。"
-            if suffix not in _DRAWING_SUFFIXES:
-                return f"「{name}」不是图纸。这一条只认 DWG / DXF。"
+            if kind != "drawing":
+                return f"「{name}」是{zh}，不是 CAD 图纸。这一条只认 DWG / DXF。"
             return ""
         if key in _IMAGE_KEYS:
             if not src:
                 return "先选一份文件——这两条要的是一张图片或扫描件 PDF。"
-            if suffix not in _CAD_IMAGE_SUFFIXES:
-                return (f"「{name}」不是图片。描图底与自动描线收 png / jpg / bmp / webp / gif / tif "
-                        "与扫描件 PDF（取第一页）；Excel、Word、DWG 这类不是图。")
+            if not got.is_image_like:
+                return (f"「{name}」是{zh}，不是图。描图底与自动描线要的是一张图片，"
+                        "或者一份扫描件 PDF（取第一页）。")
             return ""
         if key in _ANY_KEYS:
-            from bll.formats.content import SUPPORTED_SUFFIXES
+            from bll.formats.content import READABLE_KINDS
 
             if not src:
                 return "左边那个框里还没有文件——拖一份进去，或者点一下框从本单/云端选。"
-            if suffix not in SUPPORTED_SUFFIXES:
+            if kind not in READABLE_KINDS:
                 return (f"「{name}」这种文件还不会读。认的是 PDF、Word（.docx）、txt、Excel / CSV、"
                         "图片、DWG / DXF。")
             if self._export_worker is not None:
@@ -1185,9 +1318,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return ""
         if not src:
             return "左边那个框里还没有文件——拖一份进去，或者点一下框从本单/云端选。"
-        if suffix not in _SCAN_SUFFIXES + _SHEET_SUFFIXES:
-            return (f"「{name}」这种文件走不了料单这几条——它们都是从料单表出发的，"
-                    "只认图片、扫描件 PDF 与 Excel 料单。别的格式用「提取文字」或「整理成 Excel」。")
+        if kind not in ("image", "pdf_scan", "pdf_scan_marked", "sheet", "csv"):
+            return (f"「{name}」是{zh}，走不了料单这几条——它们都是从料单表出发的，"
+                    "只认图片、扫描件与 Excel 料单。别的文件用「文件内容整理成 Excel」"
+                    "或「提取文字」。")
         if self._worker is not None:
             return "还在识别，等它出来。"
         if self._table_data is None or not self._table_data.rows:
@@ -1292,19 +1426,29 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._sheet_worker.done.connect(self._on_sheet_index_done)
         # 线程整个没了也要停圈：done 目前必发（run 里 try/finally 包着），
         # 但转圈不该指望别人的 run 写得对——停两次是无害的。
-        self._sheet_worker.finished.connect(lambda: self._busy.set_busy(False))
+        self._sheet_worker.finished.connect(self._clear_sheet_worker)
         self._sheet_worker.start()
+
+    def _clear_sheet_worker(self) -> None:
+        self._sheet_worker = None
+        self._sync_busy()
 
     def _on_sheet_index_done(self, path: str, said: str) -> None:
         self._sheet_worker = None
-        self._busy.set_busy(False)
+        self._sync_busy()
         self._hint.setText(said)
-        self._add_product(path, "Excel（图纸文字清单）")
+        self._add_product(path, "Excel（图纸文字清单）", doc_kind="drawing_sheets")
         if path:
             self.notify_stage_changed()
 
-    def _add_product(self, path: str, fmt: str) -> None:
-        """右栏：记一条「转出来的文件」。只记真转成了的（path 非空）。"""
+    def _add_product(self, path: str, fmt: str, *, doc_kind: str = "export") -> None:
+        """右栏：记一条「转出来的文件」。只记真转成了的（path 非空）。
+
+        `doc_kind` 要跟着这一条转换走（2026-09-16 审出来的）：转换那一刻已经按
+        `converted` / `drawing_sheets` 登记过了，右栏原先一律硬写 `export`，
+        再点「存进本单」就把它改写成 `export`——交付阶段数的正是那个码，
+        转一份 PDF 就能把交付判成 done。
+        """
         if not path:
             return
         from bll import clock
@@ -1312,7 +1456,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         row = self._products.rowCount()
         self._product_rows.append({"src_path": str(path), "archive_path": "",
-                                   "kind": "export", "doc_kind": "export"})
+                                   "kind": "export", "doc_kind": doc_kind})
         self._products.insertRow(row)
         for col, text in enumerate((clock.now_str(), fmt, Path(path).name)):
             self._products.setItem(row, col, _Item(text))
@@ -1415,9 +1559,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _export_any_xlsx(self) -> None:
         from bll.formats.any_export import export_content_xlsx
 
-        self._run_export(export_content_xlsx, "Excel（qwen 整理）")
+        key = self._current_layout_key()
+        title = self._layout_combo.currentText() if key else ""
+        self._run_export(export_content_xlsx,
+                         f"Excel（qwen 整理·{title}）" if key else "Excel（qwen 整理）",
+                         layout_key=key)
 
-    def _run_export(self, fn, fmt: str) -> None:
+    def _run_export(self, fn, fmt: str, **kwargs) -> None:
         src = self._source_path
         if not src:
             return
@@ -1426,8 +1574,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         self._hint.setText("正在读文件内容……文字版几秒钟；要叫 qwen 的（图片、扫描件、整理成表）"
                            "要几十秒到一两分钟，进度写在这里。")
-        self._busy.set_busy(True)
-        self._export_worker = _ExportWorker(fn, src, self)
+        self._export_worker = _ExportWorker(fn, src, self, **kwargs)
+        self._sync_busy()
         self._export_worker.progress.connect(self._hint.setText)
         self._export_worker.done.connect(lambda path, said, f=fmt: self._on_export_done(path, said, f))
         self._export_worker.finished.connect(self._clear_export_worker)
@@ -1436,13 +1584,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _clear_export_worker(self) -> None:
         # 接 finished：成功 / 失败 / 异常三条路都走到这里，圈才停得下来
         self._export_worker = None
-        self._busy.set_busy(False)
+        self._sync_busy()
         self._sync_convert_choices()
 
     def _on_export_done(self, path: str, said: str, fmt: str) -> None:
         self._hint.setText(said)
         if path:
-            self._add_product(path, fmt)
+            from bll.formats.any_export import DOC_KIND
+
+            self._add_product(path, fmt, doc_kind=DOC_KIND)
             self.notify_stage_changed()
 
     def _image_for_cad(self, src: str) -> tuple[str, str]:

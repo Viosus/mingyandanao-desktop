@@ -128,7 +128,16 @@ def classify_pdf(pdf_path: str | Path, *, page_no: int = 1,
     try:
         doc = pdfium.PdfDocument(str(p))
     except Exception as exc:                # noqa: BLE001 - 坏 PDF 说人话，不抛
-        return PdfKind(error=f"这份 PDF 打不开（可能已损坏）：{type(exc).__name__}")
+        # 异常类名只进日志（铁律 6）。原先这句把 `PdfiumError` 直接印给用户看，
+        # 而且不管什么原因都说「可能已损坏」——有打开口令的 PDF 最常见，说损坏会让人
+        # 去修一份根本没坏的文件（2026-09-16 审出来的）。
+        import sys as _sys
+
+        print(f"[pdf_classify] 打不开 {p}: {exc!r}", file=_sys.stderr, flush=True)
+        text = str(exc).lower()
+        if "password" in text or "encrypt" in text:
+            return PdfKind(error="这份 PDF 有打开口令，先用 Acrobat / WPS 去掉口令再放进来。")
+        return PdfKind(error="这份 PDF 打不开——可能没传完、已损坏，或者加了打开口令。")
     try:
         n_pages = len(doc)
         if n_pages == 0:

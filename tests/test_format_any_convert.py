@@ -64,14 +64,21 @@ def test_read_content_txt_docx_xlsx_csv(tmp_path) -> None:
 
 
 def test_read_content_refuses_unknown_and_old_doc(tmp_path) -> None:
+    """2026-09-16 起按内容判：一份内容是文字的文件**不管叫什么后缀都按文字读**
+    （用户「不要让后缀影响功能」），所以「认不出」这一档要拿真二进制垃圾来试。"""
     from bll.formats.content import read_content
 
     odd = tmp_path / "x.zzz"
-    odd.write_bytes(b"?")
+    odd.write_bytes(bytes(range(256)) * 4)
     c = read_content(odd)
-    assert not c.ok and "还不会读" in c.note
+    assert not c.ok and c.note and "Traceback" not in c.note
+    readable = tmp_path / "y.zzz"
+    readable.write_text("这是一段话\n第二行\n", encoding="utf-8")
+    assert read_content(readable).ok                 # 后缀再怪，内容是文字就读得出来
+    from bll.parsers.registry import _OLE2_MAGIC  # noqa: PLC2701 - 同仓，共用同一张魔数表
+
     doc = tmp_path / "老.doc"
-    doc.write_bytes(b"\xd0\xcf\x11\xe0")
+    doc.write_bytes(_OLE2_MAGIC + "WordDocument".encode("utf-16-le"))
     c = read_content(doc)
     assert not c.ok and "另存为 .docx" in c.note
     assert not read_content(tmp_path / "没有.txt").ok
@@ -232,8 +239,12 @@ def test_image_for_cad_renders_pdf_first_page(monkeypatch, tmp_path) -> None:
     _minimal_pdf(pdf)
     png, err = image_for_cad(pdf)
     assert not err and png.endswith(".png") and Path(png).read_bytes()[:4] == b"\x89PNG"
-    same, err2 = image_for_cad(tmp_path / "x.png")
-    assert same.endswith("x.png") and not err2          # 原本就认的格式原样返回
+    real_png = tmp_path / "x.png"
+    real_png.write_bytes(Path(png).read_bytes())
+    same, err2 = image_for_cad(real_png)
+    assert same == str(real_png) and not err2           # 原本就认的格式原样返回，不多转一道
+    missing, why = image_for_cad(tmp_path / "没有这份.png")
+    assert not missing and "找不到" in why              # 不存在就说不存在，别当成能用
 
 
 def test_format_page_runs_both_exports_in_worker(monkeypatch, tmp_path) -> None:
