@@ -268,16 +268,21 @@ def _publish_web(cfg: dict, setup: Path, manifest: str, page: str,
     payload += [str(staging / v.manifest), str(staging / "index.html")]
     rename_zip = f" && cp -f {zip_path.name} {v.latest_zip}" if zip_path is not None else ""
 
+    # 上传那一步的时限单独给（2026-09-16 发 0.6.11 实测）：这条线路当天只有约 0.13 MB/s，
+    # exe + zip 两百多 MB 在 600 秒里只传了 75 MB 就被本脚本自己掐断，服务器上留下一个
+    # 半截的带版本号文件（恒定名与页面没动，因为它们排在大文件后面）；两个变体各撞一次。
+    # 上传慢不是错，掐断才是——时限只该挡「连接死了」，不该挡「文件大、线路慢」。
+    # ssh 那两步照旧 600 秒（它们只是 mkdir / cp / chmod）。
     steps = [
-        (["ssh", *opts, target, f"mkdir -p {remote}"], "建远端目录"),
-        (["scp", *opts, *payload, f"{target}:{remote}/"], "上传安装包与下载页"),
+        (["ssh", *opts, target, f"mkdir -p {remote}"], "建远端目录", 600),
+        (["scp", *opts, *payload, f"{target}:{remote}/"], "上传安装包与下载页", 6 * 3600),
         (["ssh", *opts, target,
           f"cd {remote} && cp -f {setup.name} {v.latest}"
           f" && cp -f {setup.name} {v.latest_raw}{rename_zip}"
-          f" && chmod 644 * && chmod 755 ."], "服务器上落恒定名"),
+          f" && chmod 644 * && chmod 755 ."], "服务器上落恒定名", 600),
     ]
-    for cmd, said in steps:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    for cmd, said, limit_s in steps:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit_s)
         if r.returncode != 0:
             err = (r.stderr or r.stdout or "").strip().splitlines()
             print(f"[发布] 云端发布在「{said}」这步失败：{err[-1] if err else '无输出'}")
