@@ -47,9 +47,34 @@ def test_spec_uses_glob_for_templates() -> None:
     assert "config/*.example.yaml" in text
 
 
-def test_spec_includes_prompt_file() -> None:
-    """prompt_chat.md 必须打包：缺了它 chat_service 会静默回落到极简提示词。"""
-    assert "config/prompt_chat.md" in _spec_text()
+#: 打包清单要列文件的四处：两份 spec 的 datas、两份安装脚本的 [Files]
+_PACK_LISTS = (ROOT / "ERPF.spec", ROOT / "ERPF_win7.spec",
+               ROOT / "installer" / "erpf.iss", ROOT / "installer" / "erpf_win7.iss")
+
+
+def test_spec_includes_prompt_files_by_glob() -> None:
+    """提示词按 `config/prompt_*.md` 通配打包，四处清单都是。
+
+    2026-09-16 发 0.6.11 前审出：`prompt_chat.md` 按名单列着，新加的 `prompt_check_ai.md`
+    四处都漏了，包里没有它，装出来的 AI 核对只剩内置的一句话兜底——全套测试与离屏自检全绿。
+    与 08-27「逐个列 example 文件名会漏」是同一个教训，yaml 当时改了通配、md 没改。
+    """
+    for path in _PACK_LISTS:
+        text = path.read_text(encoding="utf-8-sig")
+        assert "prompt_*.md" in text, f"{path.name} 里提示词没有按 prompt_*.md 通配打包"
+        assert "prompt_chat.md" not in "\n".join(
+            line for line in text.splitlines()
+            if not line.lstrip().startswith(("#", ";"))), \
+            f"{path.name} 还在按文件名单列 prompt_chat.md（该走通配）"
+
+
+def test_every_prompt_file_would_be_packed() -> None:
+    """仓库 config 下的每一份提示词都要能被 `prompt_*.md` 通配覆盖到——起名跑偏就漏打。"""
+    prompts = sorted(p.name for p in CONFIG_DIR.glob("*.md"))
+    assert "prompt_chat.md" in prompts and "prompt_check_ai.md" in prompts
+    for name in prompts:
+        assert name.startswith("prompt_") and name.endswith(".md"), \
+            f"config/{name} 不匹配 prompt_*.md，不会进安装包"
 
 
 def test_every_template_would_be_packed() -> None:
@@ -110,7 +135,8 @@ def test_built_package_has_all_templates() -> None:
     expected = {p.name for p in CONFIG_DIR.glob("*.example.yaml")}
     missing = expected - packed
     assert not missing, f"包内缺少模板：{missing}"
-    assert "prompt_chat.md" in packed
+    prompts = {p.name for p in CONFIG_DIR.glob("prompt_*.md")}
+    assert prompts <= packed, f"包内缺少提示词：{prompts - packed}"
     # 合同原版模板（2026-09-05「导出订单」按大合同版式出）也得在包里
     dist_templates = DIST_CONFIG.parent / "templates"
     assert (dist_templates / "工程玻璃定作加工合同.docx").is_file(), "包内缺少合同模板 templates/工程玻璃定作加工合同.docx"
@@ -181,10 +207,10 @@ def _shipped_text_files() -> list:
     """**真正会装到客户机器上的**每一份文本文件。
 
     判据不是"我觉得哪些会发"，而是照着两个安装脚本的 [Files] 段与 spec 的 datas 列的：
-    config/*.example.yaml + config/prompt_chat.md + 显式列出的那三份 docs。
+    config/*.example.yaml + config/prompt_*.md + 显式列出的那三份 docs。
     """
     out = [p for p in sorted((ROOT / "config").glob("*.example.yaml"))]
-    out.append(ROOT / "config" / "prompt_chat.md")
+    out += sorted((ROOT / "config").glob("prompt_*.md"))
     out += [DOCS / name for name in ("使用手册.md", "装机与部署.md", "CAD通道装机指引.md")]
     return [p for p in out if p.is_file()]
 

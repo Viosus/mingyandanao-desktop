@@ -85,7 +85,9 @@ Source: "..\dist\ERPF\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdi
 ; TODO：等 ERPF.spec 的 datas 改成 ("config", "config") 整目录后，这一行可以删掉。
 Source: "..\config\*.example.yaml"; DestDir: "{app}\_internal\config"; Flags: ignoreversion
 ; 对话提示词模板同理，是程序资产不是用户配置。
-Source: "..\config\prompt_chat.md";  DestDir: "{app}\_internal\config"; Flags: ignoreversion
+; 提示词按通配打包（2026-09-16 发 0.6.11 前审出：新加的 prompt_check_ai.md 按名单列时漏了，
+; 装出来的 AI 核对只剩内置的一句话兜底——与 yaml 模板 08-27 改通配是同一个教训）
+Source: "..\config\prompt_*.md";     DestDir: "{app}\_internal\config"; Flags: ignoreversion
 
 ; 实施人员在现场要看的东西：装机文档 + 首次运行配置向导。
 ; 向导是 .py，需要现场有 Python 才跑得起来（安装包本身不带解释器）；

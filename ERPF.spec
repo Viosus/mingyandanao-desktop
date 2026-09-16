@@ -79,7 +79,9 @@ a = Analysis(
         ("ui/styles", "ui/styles"),
         ("ui/assets", "ui/assets"),
         ("config/*.example.yaml", "config"),
-        ("config/prompt_chat.md", "config"),
+        # 提示词也按通配（2026-09-16 发 0.6.11 前审出：新加的 prompt_check_ai.md 按名单列时漏了，
+        # 装出来的 AI 核对只剩内置的一句话兜底——与上面坑一是同一个教训，只是 md 那一行当时没跟着改）
+        ("config/prompt_*.md", "config"),
         # 客户的合同原版（带占位符，tools/make_contract_template.py 生成）：「导出订单」按它出文书（2026-09-05）
         ("templates/*.docx", "templates"),
         # 厂里的加工承揽合同与订单原版（tools/make_xls_templates.py 生成）：

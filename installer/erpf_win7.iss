@@ -105,7 +105,8 @@ Source: "..\dist\ERPF-win7\*"; DestDir: "{app}"; Flags: recursesubdirs createall
 ; TODO：等 ERPF.spec 的 datas 改成 ("config", "config") 整目录后，这一行可以删掉。
 Source: "..\config\*.example.yaml"; DestDir: "{app}\_internal\config"; Flags: ignoreversion
 ; 对话提示词模板同理，是程序资产不是用户配置。
-Source: "..\config\prompt_chat.md";  DestDir: "{app}\_internal\config"; Flags: ignoreversion
+; 提示词按通配打包（2026-09-16，理由见 erpf.iss 同一行）
+Source: "..\config\prompt_*.md";     DestDir: "{app}\_internal\config"; Flags: ignoreversion
 
 ; 实施人员在现场要看的东西：装机文档 + 首次运行配置向导。
 ; 向导是 .py，需要现场有 Python 才跑得起来（安装包本身不带解释器）；

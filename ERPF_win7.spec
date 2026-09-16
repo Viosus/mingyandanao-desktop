@@ -82,7 +82,7 @@ a = Analysis(
         ("ui/styles", "ui/styles"),
         ("ui/assets", "ui/assets"),
         ("config/*.example.yaml", "config"),
-        ("config/prompt_chat.md", "config"),
+        ("config/prompt_*.md", "config"),      # 通配，理由见 ERPF.spec 同一行（2026-09-16）
         # 客户的合同原版（带占位符，tools/make_contract_template.py 生成）：「导出订单」按它出文书（2026-09-05）
         ("templates/*.docx", "templates"),
         # 厂里的加工承揽合同与订单原版（tools/make_xls_templates.py 生成）：
