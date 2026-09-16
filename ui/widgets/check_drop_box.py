@@ -34,7 +34,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import mark_card, refresh_style_tree
 
 _EMPTY_HINT = ("把料单、合同、任务单、图纸拖到这里\n"
-               "或者点一下这个框，从订单文件夹里选")
+               "或者点一下这个框，从这一单的文件里选（含云端）")
 
 
 class CheckDropBox(QFrame):
@@ -55,6 +55,9 @@ class CheckDropBox(QFrame):
         """
         super().__init__(parent)
         self._single = bool(single)
+        #: 路径 → 给人看的名字。云端取回的文件在缓存里叫 <sha256>.xlsx（内容寻址），
+        #: 框里要显示它在库里登记的原名，不然人看到的是一串哈希（2026-09-15 实测踩到）
+        self._names: dict[str, str] = {}
         self.setObjectName("checkDropBox")
         mark_card(self)
         self.setAcceptDrops(True)
@@ -104,8 +107,15 @@ class CheckDropBox(QFrame):
     def paths(self) -> list[str]:
         return list(self._paths)
 
-    def add_paths(self, paths) -> tuple[int, str]:
-        """把这些路径加进框里。返回 (新增了几份, 中文说明)。文件夹会摊平成里面的单据。"""
+    def display_name(self, path: str) -> str:
+        """这份文件给人看的名字：登记过原名的用原名，否则用文件名。"""
+        return self._names.get(path) or Path(path).name
+
+    def add_paths(self, paths, *, names: dict | None = None) -> tuple[int, str]:
+        """把这些路径加进框里。返回 (新增了几份, 中文说明)。文件夹会摊平成里面的单据。
+
+        `names`：路径 → 原名（可选）。从云端取回的文件本机叫哈希名，调用方把库里的原名带过来。
+        """
         from bll.check.from_files import expand_paths
 
         files, note = expand_paths(paths)
@@ -113,7 +123,11 @@ class CheckDropBox(QFrame):
             # 只装一份：换掉前一份，而不是往上堆。不走 clear_files（那会多发一次 changed，
             # 页面就会先按「空的」重刷一遍，界面闪一下）
             self._paths = []
+            self._names = {}
             self._list.clear()
+        for p, n in (names or {}).items():
+            if n:
+                self._names[str(p)] = str(n)
         known = {p.lower() for p in self._paths}
         added: list[str] = []
         for p in files:
@@ -138,6 +152,7 @@ class CheckDropBox(QFrame):
         if not self._paths:
             return
         self._paths = []
+        self._names = {}
         self._list.clear()
         self._list.hide()
         self._hint.show()
@@ -219,4 +234,4 @@ class CheckDropBox(QFrame):
     def _show_pending(self) -> None:
         """还没读之前先把文件名摆出来——拖完一片空白，人会以为没收到。"""
         self.set_result(f"{len(self._paths)} 份文件，正在读…",
-                        [(Path(p).name, "") for p in self._paths])
+                        [(self.display_name(p), "") for p in self._paths])

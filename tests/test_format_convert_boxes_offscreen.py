@@ -259,3 +259,22 @@ def test_menu_hint_goes_to_the_convert_tab_not_the_readhints_tab(page, monkeypat
     page._choose_order_file("any")                                # noqa: SLF001
     assert "合同号" in page._hint.text()                           # noqa: SLF001
     assert page._h_hint.text() == ""                              # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 云端文件显示原名
+
+def test_cloud_fetched_file_shows_its_registered_name(page, tmp_path) -> None:
+    """从云端取回的文件在缓存里叫 <sha256>.xlsx（内容寻址）。左框与提示条要显示库里登记的原名，
+    不然人看到的是一串哈希（2026-09-15 登录后端到端实测踩到）。"""
+    cached = tmp_path / ("6e" * 32 + ".xlsx")
+    cached.write_bytes(b"\xd0\xcf\x11\xe0")
+    said = page.open_path(str(cached), name="20260911 奥特 苏州梦之缘 整单外协9.xlsx")
+    assert said.startswith("20260911 奥特 苏州梦之缘 整单外协9.xlsx")
+    assert page._src_box.display_name(str(cached)) == "20260911 奥特 苏州梦之缘 整单外协9.xlsx"   # noqa: SLF001
+    assert "6e6e6e" not in page._fmt_why.text()                          # noqa: SLF001 - 理由里也不许摆哈希
+    assert "整单外协9" in page._fmt_why.text()                            # noqa: SLF001
+    # 拖进来的本机文件不传名字，照旧用文件名
+    local = tmp_path / "料单.xls"
+    local.write_bytes(b"\xd0\xcf\x11\xe0")
+    page.open_path(str(local))
+    assert page._src_box.display_name(str(local)) == "料单.xls"          # noqa: SLF001

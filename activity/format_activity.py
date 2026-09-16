@@ -313,6 +313,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._drawing_worker: _DrawingWorker | None = None
         self._drawing: dict | None = None
         self._source_path = ""
+        #: 源文件给人看的名字。云端取回的文件本机叫 <sha256>.xlsx，提示条与核对窗要用库里的原名
+        self._source_name = ""
         #: 最近一次开库失败的原因（空串 = 上次开成了），apply_params 据此对 AI 说实话
         self._db_why = ""
         #: 这份识别件人逐格核对过没有（存的是核对过的那份文件路径）。同一份核对一次，
@@ -448,7 +450,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if which == "drawing":
             self.load_drawing(path)
         else:
-            self.open_path(path)
+            # 云端取回的文件本机叫哈希名，把库里登记的原名带给框与提示条
+            self.open_path(path, name=str(row.get("name") or ""))
 
     # ------------------------------------------------------------ 拖放
 
@@ -456,20 +459,22 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def on_files_dropped(self, paths: list[str]) -> None:
         self.open_path(paths[0])
 
-    def open_path(self, path: str) -> str:
+    def open_path(self, path: str, name: str = "") -> str:
         """页面级入口（拖到页面上、菜单里选、别的页转过来）：把这一份放进左边那个框。
 
         放进框 → 框发 changed → `_accept_source` 按后缀分流。这里自己先把路由跑一遍
         并返回中文说明，是因为调用方要那句话；`_filling_box` 挡住框的信号，免得跑两遍。
+        `name` 是这份文件给人看的名字：从云端取回的文件本机叫 <sha256>.xlsx（内容寻址），
+        「从这一单的文件里选」会把库里登记的原名带过来；拖进来的本机文件不用传。
         """
         self._filling_box = True
         try:
-            self._src_box.add_paths([path])
+            self._src_box.add_paths([path], names={path: name} if name else None)
         finally:
             self._filling_box = False
-        return self._accept_source(path)
+        return self._accept_source(path, name)
 
-    def _accept_source(self, path: str) -> str:
+    def _accept_source(self, path: str, name: str = "") -> str:
         """按后缀分流：图纸顺带读进「读图纠错」，图片 / 扫描件 PDF 进料单识别。返回中文说明。
 
         **认不出的格式也照样收**（2026-09-14 定的口径，这次保留）：摆进框里让人看见文件名，
@@ -477,6 +482,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         人连文件名都看不到。
         """
         suffix = Path(path).suffix.lower()
+        self._source_name = name or self._src_box.display_name(path)
+        shown = self._source_name
         if suffix in _DRAWING_SUFFIXES:
             # 2026-09-15 起**不再自动跳到「读图纠错」页签**：文件是人放进转格式那个框的，
             # 把人甩到另一个页签上，他会以为自己点错了。图仍然读进去（那边要用），
@@ -490,20 +497,20 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 以前没人发现，是因为在此之前没有任何一条转换是吃图纸的。
             self._show_source(path)
             self.load_drawing(path)
-            return (f"{Path(path).name} 已收进左边的框，正在读它的图层与文字。"
+            return (f"{shown} 已收进左边的框，正在读它的图层与文字。"
                     "要出小图清单，中间选「图纸文字清单」再点确认；"
                     "要教系统认图层，去「读图纠错」页签。")
         self._tabs.setCurrentIndex(0)
         if suffix in _SCAN_SUFFIXES:
             self._recognize_path(path)
-            return f"正在识别料单 {Path(path).name}。"
+            return f"正在识别料单 {shown}。"
         self._source_path = path
         self._table_data = None
         self._reviewed_for = ""
         self._photo.clear()
         self._grid.setRowCount(0)
         self._show_source(path)
-        said = (f"{Path(path).name}：这一页的转格式都是从识别出来的料单表出发的，"
+        said = (f"{shown}：这一页的转格式都是从识别出来的料单表出发的，"
                 "只认图片和扫描件 PDF。Excel 料单与文字版 PDF 合同在接单页「导入资料」"
                 "直接入库，不用识别。")
         self._hint.setText(said)
@@ -771,7 +778,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             dlg = self._ensure_review_dialog()
             n_issues = sum(1 for r in table.detail_rows if r.issues)
             self._review_head.setText(
-                f"{Path(self._source_path).name}：{table.note or ''}　"
+                f"{self._source_name or Path(self._source_path).name}：{table.note or ''}　"
                 f"自检发现 {n_issues} 行有问题（已标出、默认不勾选）。"
                 "对着左边的原图逐格核对，把没问题的行勾上——识别恒不可信，"
                 "入库的是你核对、勾选之后的值。")
@@ -1001,7 +1008,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _convert_blocked(self, key: str) -> str:
         """这一条现在能不能转。能转返回空串，不能转返回中文原因（铁律 6）。"""
         src = self._source_path
-        name = Path(src).name if src else ""
+        name = (self._source_name or Path(src).name) if src else ""
         suffix = Path(src).suffix.lower() if src else ""
         if key in _PDF_KEYS:
             # 这一条的可用性不能只看后缀：图纸 PDF 与合同 PDF 后缀一样，扫描件也一样。
