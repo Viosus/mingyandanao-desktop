@@ -40,17 +40,11 @@ _HEADER_NOTICE = (
 
 
 def skills_root() -> Path:
-    """md 的落盘目录。`config/paths.yaml` 的 skills_root 可改,留空用
-    `<data_root>/skills`。**不建目录**（见文件头口径）。"""
+    """md 的落盘目录 = `<data_root>/skills`，**不可配、不建目录**（见文件头口径）。
+    2026-09-15 起 `paths.yaml` 的 `skills_root` 整项删掉（用户「指向本地目录的配置全不留」）。"""
     # 延迟到函数属性查找:conftest 对 bll.config 的 monkeypatch 才拦得住
     from bll import config as _cfg
 
-    try:
-        custom = str((_cfg.load_paths_config() or {}).get("skills_root") or "").strip()
-    except Exception:  # noqa: BLE001 - 配置坏了用默认
-        custom = ""
-    if custom:
-        return Path(custom)
     root = Path(str(_cfg.load_app_config().get("data_root") or "D:/明之言ERPF系统_data"))
     return root / "skills"
 

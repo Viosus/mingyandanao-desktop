@@ -1,8 +1,10 @@
 # 应用配置模板：复制为 config/app.yaml 后按现场填写（app.yaml 不进 git）。
 # 每次使用按需读取，改完即生效，无需重启。
 
-# 数据根目录（专门硬盘）：SQLite 库与原始文件归档都放这里。
-# 归档结构：<data_root>/erpf.db + <data_root>/archive/<客户>/<订单>/...
+# 数据根目录（专门硬盘）：SQLite 库、云端文件的本机缓存、导出产物都放这里。
+# 结构：<data_root>/erpf.db + <data_root>/cache/blobs/ + <data_root>/exports/ + <data_root>/config/
+# （2026-09-15 起不再有 archive/ 备份目录：文件本体在云端，用户「本机备份目录去掉」。
+#  这是唯一一个指向本机目录的配置项，别再加第二个。）
 data_root: "D:/明之言ERPF系统_data"
 
 # 公司抬头（顶栏右侧显示；样例场景为锦绣前程玻璃有限责任公司）

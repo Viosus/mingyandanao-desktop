@@ -847,89 +847,30 @@ class SettingsActivity(PageActivity):
         page, grid = _panel("数据存放")
         self._advanced_grid = grid
 
-        # 导出目录（用户反馈第 15 条：导出的文件夹需要可以选择，就在设置里选）。
-        # 存 paths.yaml 而不是 app.yaml——`_data_root()` 只读仓库那份 app.yaml，
-        # 写进 data_root 的根本不会被读到（见 config/paths.example.yaml 头部）。
-        grid.addWidget(_label("导出目录"), 80, 0)
-        row = QWidget()
-        rl = QHBoxLayout(row)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(6)
-        self._export_dir = QLineEdit()
-        self._export_dir.setPlaceholderText("留空即用默认的 <数据盘>/exports")
-        self._export_dir.setReadOnly(True)
-        rl.addWidget(self._export_dir, stretch=1)
-        pick = QPushButton("选择…")
-        set_btn_role(pick, "ghost")
-        pick.clicked.connect(self._pick_export_dir)
-        rl.addWidget(pick)
-        reset = QPushButton("恢复默认")
-        set_btn_role(reset, "ghost")
-        reset.clicked.connect(lambda: self._save_export_dir(""))
-        rl.addWidget(reset)
-        grid.addWidget(row, 80, 1)
-
+        # 原先这里有「导出目录」选择器（用户反馈第 15 条），2026-09-15 随 paths.yaml 的 export_root
+        # 一起删（用户「指向本地目录的配置全不留」）：导出固定落 <数据盘>/exports 并登记上云，
+        # 交付页按 file_id 从云端取，目录指到哪儿已经不重要。数据盘根本身仍在 app.yaml 里。
         note = QLabel(
-            "数据盘位置在 config/app.yaml 的 data_root。改它要重启，且不要指到"
-            "客户共享盘——那样系统会往人家目录里写库和缓存。"
-            "导出目录可以随便指，选完会当场试写一下，写不进去会告诉你。")
+            "数据盘位置在 config/app.yaml 的 data_root，是唯一一个指向本机目录的配置。改它要重启，"
+            "且不要指到客户共享盘——那样系统会往人家目录里写库和缓存。"
+            "文件本体都在云端；下面列的目录只是缓存与导出落点，不用管、可以清。")
         note.setProperty("class", "infoText")
         note.setWordWrap(True)
         grid.addWidget(note, 90, 0, 1, 2)
         return page
 
-    def _pick_export_dir(self) -> None:
-        from bll.exports import export_root
-
-        start = self._export_dir.text().strip() or str(export_root())
-        chosen = QFileDialog.getExistingDirectory(self, "选择导出目录", start)
-        if chosen:
-            self._save_export_dir(chosen)
-
-    def _save_export_dir(self, path: str) -> None:
-        """存导出目录，并**当场试写一次**——选到断了的网络盘或只读 U 盘时
-        要现在就说清楚，而不是等用户点导出才失败（铁律 6）。"""
-        from bll.config import load_paths_config, update_paths_config
-        from bll.exports import export_root_writable
-
-        before = str((load_paths_config() or {}).get("export_root") or "")
-        try:
-            update_paths_config(export_root=path)
-        except OSError as exc:
-            self._hint.setText(f"导出目录存不下来：{exc}")
-            return
-
-        ok, said = export_root_writable()
-        if not ok:
-            update_paths_config(export_root=before)     # 写不进去就退回原来的
-            self._hint.setText(f"{said}（已保留原来的导出目录）")
-            self._refresh_advanced()
-            return
-        if path and _looks_like_share(path):
-            self._hint.setText(f"已把导出目录改到 {said}。"
-                               "注意：这看着像客户共享盘，导出的带价文件会落到人家目录里。")
-        else:
-            self._hint.setText(f"已把导出目录改到 {said}。" if path
-                               else f"已恢复默认导出目录：{said}")
-        self._refresh_advanced()
-
     def _refresh_advanced(self) -> None:
         from bll.config import load_app_config, user_config_dir
-
-        from bll.config import load_paths_config
         from bll.exports import export_root
 
         app_cfg = load_app_config()
         data_root = Path(str(app_cfg.get("data_root") or ""))
         db_path = data_root / "erpf.db"
-        custom = str((load_paths_config() or {}).get("export_root") or "").strip()
-        self._export_dir.setText(custom)
-        self._export_dir.setToolTip(f"当前实际导出到：{export_root()}")
         _fill_grid(self._advanced_grid, [
             ("数据根目录", f"{data_root}　（{'已就绪' if data_root.is_dir() else '尚未创建（首次写入时自动建）'}）"),
             ("数据库", f"{db_path}　（{'已建库' if db_path.is_file() else '尚未建库'}）"),
-            ("归档目录", str(data_root / "archive")),
-            ("实际导出到", str(export_root())),
+            ("云端文件缓存", str(data_root / "cache" / "blobs")),
+            ("导出落点", str(export_root())),
             ("规矩文件目录", str(_skills_root_text())),
             ("界面配置", str(user_config_dir() / "ui.yaml")),
         ], skip_after=79)
@@ -943,12 +884,6 @@ def _skills_root_text() -> str:
         return str(skills_root())
     except Exception:  # noqa: BLE001 - 显示不出来不该拖垮设置页
         return "（读取失败）"
-
-
-def _looks_like_share(path: str) -> bool:
-    """像不像客户共享盘。只是提醒，不拦——用户可能就是要导到共享盘上。"""
-    p = str(path).replace("/", "\\")
-    return p.startswith("\\\\") or "共享" in p or "客户" in p
 
 
 # ---------------------------------------------------------------- 小工具

@@ -99,62 +99,69 @@ def test_unconfigured_publish_skips_honestly(monkeypatch, capsys):
     assert publish_release.main() == 0
     out = capsys.readouterr().out
     assert "跳过发布" in out
-    assert "release_dir" in out and "web_release" in out
+    assert "web_release" in out
+    # 本地 / 共享盘取包目录那一路 2026-09-15 整条删了（用户「指向本地目录的配置全不留」）
+    assert "release_dir" not in out and not hasattr(publish_release, "_publish_local")
 
 
-def test_partial_web_config_does_not_upload(monkeypatch, capsys, tmp_path):
-    """只填了一半的 web_release 不上传（也不猜缺的那半），但不拦本地一路。"""
-    import bll.config
-    from tools import publish_release
+_WEB = {"ssh_target": "root@example", "remote_dir": "/srv/erpf", "public_url": "http://example/erpf/"}
 
+
+def _fake_setup(tmp_path):
     fake_setup = tmp_path / "dist_installer" / "ERPF-Setup-9.9.9.exe"
     fake_setup.parent.mkdir()
     fake_setup.write_bytes(b"not a real installer")
-    local = tmp_path / "release"
+    return fake_setup
+
+
+def _record_web(monkeypatch, publish_release) -> list:
+    """把真正 scp/ssh 那一步换成记录器：这些用例验的是分路与闸门，不联网。"""
+    calls: list = []
+    monkeypatch.setattr(publish_release, "_publish_web", lambda *a, **k: (calls.append(a), 0)[1])
+    monkeypatch.setattr(publish_release, "_page_for_all_variants", lambda *a, **k: "<html></html>")
+    return calls
+
+
+def test_partial_web_config_does_not_upload(monkeypatch, capsys, tmp_path):
+    """只填了一半的 web_release 不上传（也不猜缺的那半）。release_dir 那条本地路没了，
+    所以「只有云端一半配置」= 没有任何发布目标 = 如实跳过。"""
+    import bll.config
+    from tools import publish_release
+
+    _fake_setup(tmp_path)
     monkeypatch.setattr(bll.config, "load_paths_config", lambda: {
-        "release_dir": str(local),
         "web_release": {"ssh_target": "root@example", "remote_dir": ""},
     })
     monkeypatch.setattr(publish_release, "ROOT", tmp_path)
     monkeypatch.setattr("bll.version.VERSION", "9.9.9")
-    # 这条用例验的是**发布分路**，与「包干不干净」那道闸门无关；tmp_path 不是 git 仓库、
-    # 也没有 build_info.json，闸门会如实拒发（fail-closed 就该这样），所以这里显式放行它。
-    # 闸门本身的行为另有用例锁：tests/test_packaging.py 的三条 + 本文件末尾那条。
     monkeypatch.setattr(publish_release, "check_build_is_publishable", lambda *_a, **_k: (True, []))
+    calls = _record_web(monkeypatch, publish_release)
     assert publish_release.main() == 0
     out = capsys.readouterr().out
-    assert "web_release）未配置，跳过" in out
-    assert (local / "ERPF-Setup-latest.exe").is_file()
-    # 本地取包目录也放两条备选，且都是同一份包
-    assert (local / LATEST_ZIP_NAME).is_file()
-    assert (local / LATEST_RAW_NAME).read_bytes() == fake_setup.read_bytes()
-    assert (local / MANIFEST_NAME).read_text(encoding="utf-8").startswith("版本：9.9.9")
+    assert "跳过发布" in out and not calls
 
 
 def test_dirty_build_is_not_published_anywhere(monkeypatch, capsys, tmp_path):
-    """闸门拒发时**一个文件都不落地**——本地取包目录也算发布渠道（2026-09-08）。
+    """闸门拒发时**一个字节都不上传**（2026-09-08）。
 
     背景：打包读的是工作树不是 commit，谁没提交的改动只要构建那一刻在磁盘上就进了包。
-    实施人员就是从取包目录拿包去装机的，所以它和云端一路同等对待。
     """
     import bll.config
     from tools import publish_release
 
-    fake_setup = tmp_path / "dist_installer" / "ERPF-Setup-9.9.9.exe"
-    fake_setup.parent.mkdir()
-    fake_setup.write_bytes(b"not a real installer")
-    local = tmp_path / "release"
-    monkeypatch.setattr(bll.config, "load_paths_config", lambda: {"release_dir": str(local)})
+    _fake_setup(tmp_path)
+    monkeypatch.setattr(bll.config, "load_paths_config", lambda: {"web_release": dict(_WEB)})
     monkeypatch.setattr(publish_release, "ROOT", tmp_path)
     monkeypatch.setattr("bll.version.VERSION", "9.9.9")
     monkeypatch.setattr(publish_release, "check_build_is_publishable",
                         lambda *_a, **_k: (False, ["构建那一刻工作树不干净：包里可能夹带了没提交的改动。"]))
     monkeypatch.setattr(publish_release.sys, "argv", ["publish_release.py"])
+    calls = _record_web(monkeypatch, publish_release)
 
     assert publish_release.main() == 1
     out = capsys.readouterr().out
     assert "不能发给客户" in out and "什么都没上传" in out
-    assert not local.exists(), "拒发时不该往取包目录里放任何东西"
+    assert not calls, "拒发时不该调到上传那一步"
 
 
 def test_allow_dirty_publishes_but_leaves_a_trace(monkeypatch, capsys, tmp_path):
@@ -162,19 +169,17 @@ def test_allow_dirty_publishes_but_leaves_a_trace(monkeypatch, capsys, tmp_path)
     import bll.config
     from tools import publish_release
 
-    fake_setup = tmp_path / "dist_installer" / "ERPF-Setup-9.9.9.exe"
-    fake_setup.parent.mkdir()
-    fake_setup.write_bytes(b"not a real installer")
-    local = tmp_path / "release"
-    monkeypatch.setattr(bll.config, "load_paths_config", lambda: {"release_dir": str(local)})
+    _fake_setup(tmp_path)
+    monkeypatch.setattr(bll.config, "load_paths_config", lambda: {"web_release": dict(_WEB)})
     monkeypatch.setattr(publish_release, "ROOT", tmp_path)
     monkeypatch.setattr("bll.version.VERSION", "9.9.9")
     monkeypatch.setattr(publish_release, "check_build_is_publishable",
                         lambda *_a, **_k: (False, ["构建那一刻工作树不干净。"]))
     monkeypatch.setattr(publish_release.sys, "argv", ["publish_release.py", "--allow-dirty"])
+    calls = _record_web(monkeypatch, publish_release)
 
     assert publish_release.main() == 0
-    assert (local / "ERPF-Setup-latest.exe").is_file()
+    assert len(calls) == 1, "放行后应当走到上传那一步"
     log = (tmp_path / "dist_installer" / "publish.log").read_text(encoding="utf-8")
     assert "--allow-dirty" in log and "不干净" in log
 

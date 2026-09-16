@@ -205,8 +205,8 @@ def register_url_file(
 ) -> int:
     """登记一份**云端**文件（综合管理系统里的图纸 URL，2026-09-05 共库）。
 
-    sha256 取 URL 本身（文件还没下载，内容哈希要等 bll/erp_link/drawings.ensure_local 落地后
-    才有）；(sha256, src_path) 幂等。已登记过的行只补空着的 order_id / customer，不覆盖。
+    sha256 取 URL 本身（文件本体在对方的桶上，`blobs.upload_file` 按 fetch_hosts 白名单取回来
+    接进私有桶之后才有 oss_key）；(sha256, src_path) 幂等。已登记过的行只补空着的 order_id / customer，不覆盖。
     """
     url = str(url or "").strip()
     if not url:

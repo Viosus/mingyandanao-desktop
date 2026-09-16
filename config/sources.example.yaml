@@ -74,6 +74,5 @@ auto_parse:
   xls_html: false   # 网页伪装的假 .xls：导入时会提示在 Excel 里另存为 .xlsx
   unknown: false
 
-# 采纳入库的文件是否复制一份到 <data_root>/archive/<客户>/<订单号>/。
-# 理由：共享盘断了、客户改了文件，历史单据仍可回溯。原文件不动不删。
-archive_on_import: true
+# （原 archive_on_import 2026-09-15 删：用户「本机备份目录去掉」。导入不再复制到 <data_root>/archive/，
+#  文件只上云；老机器上已有的 archive/ 目录不删也不再写。）

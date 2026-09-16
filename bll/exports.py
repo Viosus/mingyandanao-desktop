@@ -41,22 +41,16 @@ _MATERIAL_COLUMNS_PLAIN = tuple(
 
 
 def export_root() -> Path:
-    """导出目录。设置页可改（用户反馈第 15 条），留空则用 `<data_root>/exports`。
+    """导出目录 = `<data_root>/exports`，**不可配**。
 
     **全项目唯一的导出目录真值源**——`bll/exports_docx.py` 与格式页都调这个函数。
     2026-08-29 之前 exports_docx 里另写了一份同样的逻辑，改设置只会对一半导出生效。
+    2026-09-15 起 `paths.yaml` 的 `export_root` 整项删掉（用户「指向本地目录的配置全不留」）：
+    导出产物登记进 files 并上云，交付页按 file_id 从云端取，这个目录只是写文件那一刻的落点，
+    没有理由让人把它指到别处（2026-09-12 实见两份导出物因目录被改到 data_root 之外而永远补传不上）。
     """
-    from bll.config import load_paths_config
-
-    try:
-        custom = str((load_paths_config() or {}).get("export_root") or "").strip()
-    except Exception:  # noqa: BLE001 - 配置坏了用默认，不让导出瘫掉
-        custom = ""
-    if custom:
-        out = Path(custom)
-    else:
-        root = Path(str(load_app_config().get("data_root") or "D:/明之言ERPF系统_data"))
-        out = root / "exports"
+    root = Path(str(load_app_config().get("data_root") or "D:/明之言ERPF系统_data"))
+    out = root / "exports"
     out.mkdir(parents=True, exist_ok=True)
     return out
 

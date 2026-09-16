@@ -132,7 +132,8 @@ Filename: "{app}\{#AppExe}"; Description: "立即运行 {#AppDisplayName}"; Flag
 
 ; ── 卸载口径：不删用户数据（重要，别随手往下面加 [UninstallDelete]）────────────
 ;
-; 1) 业务数据根本不在安装目录。库 <data_root>\erpf.db 和归档 <data_root>\archive\
+; 1) 业务数据根本不在安装目录。库 <data_root>\erpf.db、云端文件缓存 <data_root>\cache\
+;    与老机器上的 <data_root>\archive\（2026-09-15 起不再写入，只是不删）
 ;    都在 config\app.yaml 指定的 data_root（专门硬盘）。安装程序从头到尾不碰那个盘，
 ;    卸载自然一根汗毛都动不了。
 ;

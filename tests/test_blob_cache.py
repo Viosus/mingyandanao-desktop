@@ -388,63 +388,20 @@ def test_pending_count_counts_what_is_not_in_the_cloud(tmp_path):
     assert blobs.pending_count(conn) == 0
 
 
-# ---------------------------------------------------------------- 找件目录
+# ---------------------------------------------------------------- 找件目录（2026-09-15 删）
 
-def test_source_dirs_accept_only_a_byte_for_byte_match(tmp_path, monkeypatch):
-    """人指定的找件目录里，**只认内容哈希逐位相符的那一份**。
-
-    同名、甚至同名同大小都不算数：认错了不是「没传」，是把另一份文件的内容传上去并从此
-    以假乱真（同 `_relocated` 那条的理由，铁律 3）。
-    """
+def test_there_is_no_source_dir_lookup_any_more(tmp_path, monkeypatch):
+    """「补传时去人指定的本机目录里翻本体」（`blob_source_dirs`）2026-09-15 删：用户「指向本地目录的
+    配置全不留」。云端为真、本机不再留备份之后，本体只认原件路径与取件网址；配置里写了目录也不认，
+    哪怕那个目录里就躺着内容哈希逐位相符的一份。"""
     box = tmp_path / "老导出目录"
     box.mkdir()
     real = box / "提料单.xlsx"
     real.write_bytes(b"the genuine article")
-    fake = tmp_path / "别处"
-    fake.mkdir()
-    (fake / "提料单.xlsx").write_bytes(b"a different file!!!")   # 同名同长度
-    monkeypatch.setattr("bll.config.load_paths_config",
-                        lambda: {"blob_source_dirs": [str(fake), str(box)]})
-
-    row = {"kind": "export", "sha256": blobs.content_sha256(real),
-           "src_path": r"D:\早就没了\exports\提料单.xlsx", "archive_path": "",
-           "size_bytes": real.stat().st_size}
-    data, name, _why = blobs.content_for_upload(row)
-    assert data == b"the genuine article" and name == "提料单.xlsx"
-
-
-def test_source_dirs_are_off_by_default(tmp_path, monkeypatch):
-    """缺省空名单 = 一个目录都不翻。多一个会翻的目录就多一分认错的机会。"""
-    box = tmp_path / "x"
-    box.mkdir()
-    (box / "提料单.xlsx").write_bytes(b"whatever")
-    monkeypatch.setattr("bll.config.load_paths_config", lambda: {})
+    monkeypatch.setattr("bll.config.load_paths_config", lambda: {"blob_source_dirs": [str(box)]})
+    assert not hasattr(blobs, "_from_source_dirs") and not hasattr(blobs, "blob_source_dirs")
     data, _n, why = blobs.content_for_upload(
-        {"kind": "export", "sha256": "ab" * 32,
-         "src_path": r"D:\没了\提料单.xlsx", "archive_path": "", "size_bytes": 8})
+        {"kind": "export", "sha256": blobs.content_sha256(real),
+         "src_path": r"D:\早就没了\exports\提料单.xlsx", "archive_path": "",
+         "size_bytes": real.stat().st_size})
     assert data is None and "没有可上传的内容" in why
-
-
-def test_source_dirs_refuse_url_rows(tmp_path, monkeypatch):
-    """`kind='url'` 的行不走找件目录：它的 `files.sha256` 是 URL 的哈希，核不了内容。"""
-    box = tmp_path / "x"
-    box.mkdir()
-    (box / "一期.dwg").write_bytes(b"drawing")
-    monkeypatch.setattr("bll.config.load_paths_config",
-                        lambda: {"blob_source_dirs": [str(box)]})
-    assert blobs._from_source_dirs(                     # noqa: SLF001
-        {"kind": "url", "sha256": blobs.content_sha256(box / "一期.dwg"),
-         "src_path": "https://example.com/一期.dwg", "size_bytes": 7}) == ""
-
-
-@pytest.mark.parametrize("sha", ["", "短的", "zz" * 32])
-def test_source_dirs_need_a_content_hash_to_compare_against(tmp_path, monkeypatch, sha):
-    """`files.sha256` 不是一个像样的内容哈希（插件直写的行什么都可能有）→ 不核对就不敢认。"""
-    box = tmp_path / "x"
-    box.mkdir()
-    (box / "a.xlsx").write_bytes(b"x")
-    monkeypatch.setattr("bll.config.load_paths_config",
-                        lambda: {"blob_source_dirs": [str(box)]})
-    assert blobs._from_source_dirs(                     # noqa: SLF001
-        {"kind": "export", "sha256": sha, "archive_path": str(tmp_path / "a.xlsx"),
-         "size_bytes": 1}) == ""

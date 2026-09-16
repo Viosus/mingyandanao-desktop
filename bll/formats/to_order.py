@@ -1,14 +1,15 @@
-"""格式页闭环：人工核对完的识别表 → 本单料单（落到单号文件夹 + 入库 + 上云）。
+"""格式页闭环：人工核对完的识别表 → 本单料单（写进导出目录 + 入库 + 上云）。
 
 背景（2026-09-08 用户：「AI 识别不仅要做图纸的，也要做料单的。有些料单是手写的。格式界面的
 操作逻辑要修改」）：此前格式页识别完只能「导出 Excel 到导出目录」，产物与订单没有关系——
 料单识别出来了、核对完了，接单页里这一单还是没有料单，核对页也跑不起来。本模块把这一步接上：
 
 1. 勾选的行（有 issue 的行 scan_table 闸门恒不勾）写成一份带「序号 / 玻璃编号 / …」表头的
-   xlsx，**直接落在这一单的归档文件夹**（客户/项目/单号 那一层，与图纸、截图待在一起）；
+   xlsx，写进 `<data_root>/exports/`（2026-09-15 起不再落本机备份目录，用户「本机备份目录去掉」；
+   别的机器按 file_id 从云端取）；
 2. 同一批行组装成 MaterialList 存进 material_lists / material_lines（走 stores.save_material_list，
    与导入 xls 料单入的是同一张表、同一粒度），文件登记为 material_list 档案挂在本单名下；
-3. 归档路径回填、上云（尽力，失败不拦）、变更日志记一笔；
+3. 上云（尽力，失败不拦）、变更日志记一笔；
 4. 原始识别件（照片 / 扫描件）若已登记在库，review_status 置 done——格式阶段的完成判定看的就是它。
 
 口径：
@@ -85,7 +86,6 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
     识别件路径是 cache/ 那份，与库里两列本机路径都对不上，回标会静默落空（2026-09-15）。
     """
     from bll.exports import _write_tables
-    from bll.sources.importer import archive_dir_for
     from bll.store import stores
 
     if not order_id:
@@ -103,11 +103,14 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
         return "", "没有勾选任何行，没什么可存的。先逐格核对并勾选要入库的行。"
     lines = ml.sheets[0].lines
 
-    folder = archive_dir_for(customer, project, order_no)
+    # 2026-09-15 起不落合同号的本机备份目录（用户「本机备份目录去掉」）：产物写进导出目录，
+    # 登记进 files 并上云，别的机器按 file_id 从云端取
+    from bll.exports import export_root
+
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = export_root()
     except OSError as exc:
-        return "", f"合同号文件夹建不出来：{exc}"
+        return "", f"导出目录建不出来：{exc}"
     stamp = clock.stamp()
     src_name = Path(source_path).stem if source_path else "识别"
     out = folder / f"料单_{src_name}_核对后_{stamp}.xlsx"
@@ -127,11 +130,10 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
     try:
         written = _write_tables([("识别核对后", SHEET_COLUMNS, items)], out)
     except OSError as exc:
-        return "", f"料单写不进合同号文件夹：{exc}"
+        return "", f"料单写不进导出目录：{exc}"
 
     fid = stores.register_file(conn, src_path=written, kind="material_xlsx",
-                               order_id=int(order_id), archive_path=str(written),
-                               parse_status="parsed")
+                               order_id=int(order_id), parse_status="parsed")
     try:
         stat = written.stat()
         conn.execute(
@@ -161,7 +163,7 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
         print(f"[to_order] 料单 {fid} 上云失败（已入库）: {exc!r}", file=sys.stderr, flush=True)
 
     said = (f"已存为合同号「{order_no or '未提供'}」的料单：{written.name}，共 {len(lines)} 行，"
-            f"放在合同号文件夹里并已入库")
+            f"已入库并上云")
     if skipped:
         said += f"（另有 {skipped} 行没勾选、没入库——有问题的行核对完才能勾）"
     said += "。下一步到核对页跑一遍核对。"

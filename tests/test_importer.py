@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 
 import pytest  # noqa: E402
 
-from bll.sources.importer import archive_file, import_file  # noqa: E402
+from bll.sources.importer import import_file  # noqa: E402
 from bll.store import db as db_mod  # noqa: E402
 
 SAMPLES = ROOT / "samples"
@@ -172,52 +172,29 @@ def test_register_only_mode(conn):
     assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
 
 
-# ---------------------------------------------------------------- 归档
+# ---------------------------------------------------------------- 不再留本机备份（2026-09-15）
 
-def test_archive_copies_never_moves(tmp_path, monkeypatch):
-    """**原文件一个字节不动**——客户目录是只读的地盘。"""
+def test_import_leaves_no_archive_copy_and_keeps_the_source_untouched(conn, tmp_path, monkeypatch):
+    """用户「本机备份目录去掉」：导入不再往 <data_root>/archive/ 复制；**原文件仍一个字节不动**
+    （客户目录是只读的地盘）。老备份目录哪怕建不出来（盘满）也与导入无关。"""
     from bll.sources import importer
 
-    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    monkeypatch.setattr(importer, "_archive_root",
+                        lambda: (_ for _ in ()).throw(OSError("盘满了")))
     src = tmp_path / "客户目录" / "料单.xls"
     src.parent.mkdir()
     src.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"content")
     before = src.read_bytes()
 
-    dest = archive_file(src, customer="山东冠鲁", order_no="HT001")
-    assert dest and Path(dest).is_file()
-    assert src.is_file()                    # 原件还在
-    assert src.read_bytes() == before       # 一个字节没变
-    assert Path(dest).read_bytes() == before
-    assert "山东冠鲁" in dest and "HT001" in dest
-
-
-def test_archive_handles_illegal_chars(tmp_path, monkeypatch):
-    """客户名/合同号里带路径非法字符时不能让归档炸掉。"""
-    from bll.sources import importer
-
-    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    src = tmp_path / "料单.xls"
-    src.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
-
-    dest = archive_file(src, customer='山东/冠鲁:玻璃*', order_no="HT?001")
-    assert dest and Path(dest).is_file()
-    assert "冠鲁" in dest
-
-
-def test_archive_failure_does_not_block_import(conn, tmp_path, monkeypatch):
-    """归档失败不许拦住入库——数据进库才是要紧的。"""
-    from bll.sources import importer
-
-    monkeypatch.setattr(importer, "_archive_root",
-                        lambda: (_ for _ in ()).throw(OSError("盘满了")))
-    junk = tmp_path / "料单.xls"
-    junk.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
-
-    res = import_file(conn, junk, parse=False)
-    assert res.ok is True
-    assert res.archived_to == ""
+    res = import_file(conn, src, parse=False)
+    assert res.ok is True and res.archived_to == ""
+    assert src.is_file() and src.read_bytes() == before
+    assert not (tmp_path / "archive").exists(), "又往本机备份目录里复制了"
+    row = conn.execute("SELECT src_path, archive_path FROM files").fetchone()
+    assert row["src_path"] == str(src) and row["archive_path"] == ""
     assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
+    # 非法字符的客户名 / 合同号也不再有目录名可炸：这一层整个没了
+    assert not hasattr(importer, "archive_file")
 
 
 @needs_samples
@@ -228,7 +205,7 @@ def test_imported_file_gets_doc_kind_and_size(conn):
         "SELECT doc_kind, mtime, size_bytes, archive_path FROM files").fetchone()
     assert row["doc_kind"] == "contract"
     assert row["mtime"] and row["size_bytes"]
-    assert row["archive_path"]              # 归档路径不再恒空
+    assert row["archive_path"] == ""        # 2026-09-15 起不再留本机备份，这一列不写
 
 
 # ---------------------------------------------------------------- 回归：文件名不可靠

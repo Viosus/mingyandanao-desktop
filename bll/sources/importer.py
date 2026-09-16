@@ -1,4 +1,4 @@
-"""导入一份文件：识别格式 → 选解析器 → 入库 → 归档。
+"""导入一份文件：识别格式 → 选解析器 → 入库 → 上云。
 
 三个入口共用这一条路（别再各写一遍）：
 - 用户把文件拖进对话（`FileDropCard`）
@@ -15,25 +15,27 @@
 2. **扫描件与图片永远不自动解析入库**——2026-08-27 实测 qwen-vl 会把供需方认反、
    编造不存在的公司名，6 个字段最好只对 1 个（CLAUDE.md）。它们只能登记档案，
    识别结果另走「人工逐项核对」那条路。
-3. **归档只复制不移动**：采纳入库的文件复制一份到 `<data_root>/archive/<客户>/
-   <订单号>/`，原文件一个字节不动、绝不删。理由是共享盘断了、客户改了文件之后，
-   历史单据仍要能回溯。
+3. **不再在本机留备份**（2026-09-15 用户「本机备份目录去掉」）：原先采纳入库的文件会复制
+   一份到 `<data_root>/archive/<客户>/<项目>/<单号>/` 并回写 `archive_path`，现在只上云。
+   `archive_path` 列留着不再写入；老机器上已有的 `archive/` 一份不删（老记录还指着它）。
+   原文件仍然一个字节不动、绝不删。上云失败**不拦入库、但必须说出来**（导入汇总点名 + 原因，
+   并叮嘱原件别删别搬）——单机没配云存储的厂照样要能导，云存储通了 `blobs.materialize`
+   的补传与补传队列会把它接上。
 4. **重复导入不产生重复数据**：register_file 按 (sha256, 路径) 幂等，
    save_* 按 (order_id, file_id) 覆盖重写。
 5. **`customer` 参数只是「归到谁名下」的标签**（2026-09-04 接单页客户工作台）：
-   选着某客户点「导入资料」时传进来，写到 files.customer、并决定没有订单可挂时
-   的归档目录。它**不覆盖单据里读出来的客户名**——合同里写谁就是谁（铁律 3）。
+   选着某客户点「导入资料」时传进来，写到 files.customer。
+   它**不覆盖单据里读出来的客户名**——合同里写谁就是谁（铁律 3）。
 """
 
 from __future__ import annotations
 
-import shutil
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
 from bll import readout
-from bll.config import load_app_config, load_sources_config
+from bll.config import load_app_config
 from bll.parsers.registry import detect_format
 from bll.sources.scanner import can_auto_parse, classify_doc_kind
 from bll.store import dbapi, stores
@@ -51,22 +53,17 @@ class ImportResult:
     doc_kind: str = ""
     order_id: int | None = None
     parsed: bool = False
+    #: 2026-09-15 起恒为空串（本机备份目录去掉，导入不再复制到 archive/）；字段留着只为兼容老调用方
     archived_to: str = ""
     #: 没上成云时的中文原因（上成了是空串）。**上云失败不拦入库，但必须说出来**
     cloud_note: str = ""
 
 
 def _archive_root() -> Path:
+    """老备份目录 `<data_root>/archive/` 的位置。**2026-09-15 起不再往里写**（用户「本机备份目录去掉」），
+    只给两处老数据维护用：换号时搬旧目录（`order_ops.rename_order_no`）、删文件时清旧副本（`deletes`）。"""
     root = Path(str(load_app_config().get("data_root") or "D:/明之言ERPF系统_data"))
     return root / "archive"
-
-
-def _archive_enabled() -> bool:
-    try:
-        cfg = load_sources_config() or {}
-    except Exception:  # noqa: BLE001
-        return True
-    return bool(cfg.get("archive_on_import", True))
 
 
 def _safe_dir_name(text: str) -> str:
@@ -82,33 +79,10 @@ _NO_PROJECT = "未命名项目"
 
 
 def archive_dir_for(customer: str = "", project: str = "", order_no: str = "") -> Path:
-    """某一单的归档目录 `<data_root>/archive/<客户>/<项目>/<单号>/`（不建目录）。
-    「打开所在订单文件夹」（2026-09-07 用户第 9 条）与回传云端都按这里算。"""
+    """某一单**老备份目录**的位置 `<data_root>/archive/<客户>/<项目>/<单号>/`（不建目录、不再写入）。
+    2026-09-15 起只用于按老记录搬目录 / 清副本；新导入的文件不落这里（`archive_file` 已删）。"""
     return (_archive_root() / _safe_dir_name(customer)
             / _safe_dir_name(project or _NO_PROJECT) / _safe_dir_name(order_no))
-
-
-def archive_file(src: str | Path, *, customer: str = "", project: str = "",
-                 order_no: str = "") -> str:
-    """把文件复制进归档目录。返回归档路径；复制不了就返回空串（不抛，不拦流程）。
-
-    **只复制，不移动、不删原件**——原文件在客户目录里，那是只读的地盘。
-    归档三层：`<data_root>/archive/<客户>/<项目>/<单号>/`（2026-09-06 用户拍板，
-    与接单页「客户→项目→单号」文件夹分层一致；项目为空用占位「未命名项目」保持层数不变）。
-    """
-    src_path = Path(src)
-    try:
-        target_dir = (_archive_root() / _safe_dir_name(customer)
-                      / _safe_dir_name(project or _NO_PROJECT) / _safe_dir_name(order_no))
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / src_path.name
-        if target.exists() and target.stat().st_size == src_path.stat().st_size:
-            return str(target)          # 已归档过同名同大小的，不重复复制
-        shutil.copy2(src_path, target)
-        return str(target)
-    except OSError:
-        # 归档失败不该拦住入库——数据进了库才是要紧的，归档是锦上添花
-        return ""
 
 
 def import_paths(
@@ -123,7 +97,7 @@ def import_paths(
 
     2026-09-08 从 `activity/orders_activity.import_paths` 抽出来：用户要求核对页也要有
     「订单云文件夹」的导入口，两页要走**同一条路、说同一套话**——一份文件在哪个页面导入，
-    落库、归档（客户/项目/单号 三层）、上云都该一模一样，界面只管拿路径和显示结果。
+    落库、上云都该一模一样，界面只管拿路径和显示结果。
     单份文件的异常在这里兜住并如实转述，不让一份坏文件把整批拖黄。
 
     **汇总话术按文件真正落到哪一单来说**（2026-09-08 审出来的）：合同**不认调用方传的
@@ -171,7 +145,9 @@ def import_paths(
             why_counts[note] = why_counts.get(note, 0) + 1
     if why_counts:
         n = sum(why_counts.values())
-        head += (f"；其中 {n} 份还没上云（文件已入库，之后可在设置页补传）："
+        # 2026-09-15 起本机不再留备份：记录里只有原件那一条路径，原件一动这份文件就补传不上了
+        head += (f"；其中 {n} 份还没上云（记录已入库，但本机不再留备份——原件先别删别搬，"
+                 f"云存储通了会自动补传）："
                  + "；".join(f"{why}（{k} 份）" for why, k in
                              sorted(why_counts.items(), key=lambda kv: -kv[1])))
     return results, head + "。" + " ".join(lines) + elsewhere_note(conn, results, order_id), parsed_any
@@ -338,8 +314,7 @@ def _register_only(conn, src: Path, fmt: str, doc_kind: str,
         parse_status="registered")
     _tag_file(conn, fid, doc_kind=doc_kind, source_id=source_id, src=src,
               customer=customer)
-    archived, cloud_note = _archive(conn, fid, src, _customer_of(conn, order_id) or customer,
-                        _order_no_of(conn, order_id), _project_of(conn, order_id))
+    cloud_note = _upload_and_log(conn, fid, src, _customer_of(conn, order_id) or customer)
     conn.commit()
 
     if asked_to_parse and not can_auto_parse(fmt):
@@ -350,7 +325,7 @@ def _register_only(conn, src: Path, fmt: str, doc_kind: str,
         why = "已登记档案（没有解析内容）。"
 
     return ImportResult(True, fid, f"{src.name}：{why}", fmt=fmt, doc_kind=doc_kind,
-                        order_id=order_id, parsed=False, archived_to=archived, cloud_note=cloud_note)
+                        order_id=order_id, parsed=False, cloud_note=cloud_note)
 
 
 def _import_customers(conn, src: Path, fmt: str, source_id) -> ImportResult:
@@ -429,9 +404,7 @@ def _import_contract(conn, src: Path, fmt: str, source_id, *, contract,
     # 读出来的原值留一份快照：contracts 表没有列的字段（提货方式、条款原文）靠它才不丢，
     # 「从文件读出来的信息」面板也读它（bll/readout.py 文件头）
     readout.save_readout(conn, fid, readout.contract_snapshot(contract, piece_lines=lines))
-    archived, cloud_note = _archive(conn, fid, src, contract.customer,
-                        contract.contract_no or _order_no_of(conn, order_id),
-                        contract.project_name)
+    cloud_note = _upload_and_log(conn, fid, src, contract.customer)
     conn.commit()
 
     piece_note = f"，另存逐片明细 {lines} 行" if lines else ""
@@ -440,8 +413,7 @@ def _import_contract(conn, src: Path, fmt: str, source_id, *, contract,
         f"{src.name}：已入库合同「{contract.contract_no or '未提供合同号'}」，"
         f"客户 {contract.customer or '未提供'}，价档 {len(contract.price_rows)} 行"
         f"{piece_note}。{no_no_note}",
-        fmt=fmt, doc_kind="contract", order_id=order_id, parsed=True, archived_to=archived,
-        cloud_note=cloud_note)
+        fmt=fmt, doc_kind="contract", order_id=order_id, parsed=True, cloud_note=cloud_note)
 
 
 def save_contract_pieces(conn, src: Path, fmt: str, order_id, file_id) -> int:
@@ -481,8 +453,7 @@ def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
     stores.save_material_list(conn, ml, order_id=order_id, file_id=fid)
     readout.save_readout(conn, fid, readout.material_snapshot(ml))
     n = sum(len(s.lines) for s in ml.sheets)
-    archived, cloud_note = _archive(conn, fid, src, _customer_of(conn, order_id) or customer,
-                        _order_no_of(conn, order_id), _project_of(conn, order_id))
+    cloud_note = _upload_and_log(conn, fid, src, _customer_of(conn, order_id) or customer)
     conn.commit()
 
     price_note = "带单价" if ml.has_price else "无单价（下车间版）"
@@ -493,8 +464,7 @@ def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
         True, fid,
         f"{src.name}：已入库料单，{len(ml.sheets)} 张分表共 {n} 行，{price_note}。"
         f"{warn_note}",
-        fmt=fmt, doc_kind="material_list", order_id=order_id, parsed=True,
-        archived_to=archived, cloud_note=cloud_note)
+        fmt=fmt, doc_kind="material_list", order_id=order_id, parsed=True, cloud_note=cloud_note)
 
 
 def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
@@ -528,8 +498,7 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
     file_order = order_id if order_id is not None else (next(iter(adopted)) if len(adopted) == 1 else None)
     if file_order is not None and order_id is None:
         conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (file_order, fid))
-    archived, cloud_note = _archive(conn, fid, src, _customer_of(conn, file_order) or customer,
-                        _order_no_of(conn, file_order), _project_of(conn, file_order))
+    cloud_note = _upload_and_log(conn, fid, src, _customer_of(conn, file_order) or customer)
     conn.commit()
 
     # 备注在这里才真正「接住」（用户反馈第 19、1 条）：拆槽位回填 + 给话术库播种。
@@ -541,8 +510,7 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
         adopt_note = f"按 ERP 合同号归到 {len(adopted)} 个订单（新建 {created} 单）。"
     return ImportResult(
         True, fid, f"{src.name}：已入库生产任务单 {len(sheets)} 张。{adopt_note}{remarks_note}",
-        fmt=fmt, doc_kind="task_sheet", order_id=file_order, parsed=True,
-        archived_to=archived, cloud_note=cloud_note)
+        fmt=fmt, doc_kind="task_sheet", order_id=file_order, parsed=True, cloud_note=cloud_note)
 
 
 def _adopt_enabled() -> bool:
@@ -624,24 +592,18 @@ def _tag_file(conn, file_id: int, *, doc_kind: str, source_id, src: Path,
         conn.execute("UPDATE files SET customer = ? WHERE id = ?", (customer, file_id))
 
 
-def _archive(conn, file_id: int, src: Path, customer: str, order_no: str,
-             project: str = "") -> tuple[str, str]:
-    """上云，并（按配置）在本机留一份备份。返回 (本机备份路径, 没上成云的中文原因)。
+def _upload_and_log(conn, file_id: int, src: Path, customer: str) -> str:
+    """上云 + 记一笔变更日志。返回没上成云的中文原因（上成了是空串）。
 
-    **上云先做、且不受 `archive_on_import` 管**（2026-09-12 修）：原先这个函数开头
-    就是 `if not _archive_enabled(): return ""`，于是关掉「导入时复制一份到归档目录」
-    连带把上云也关掉了——而这两件事的定位早就分开了：云端是真值，归档只是本机备份。
-    关备份的人想省的是磁盘，不是想让文件从此只存在于他这台机器上。
+    **2026-09-15 起不再在本机留备份**（用户「本机备份目录去掉」）：在此之前这里还会把原件
+    复制进 `<data_root>/archive/<客户>/<项目>/<单号>/` 并回写 `archive_path`（`archive_on_import`
+    可关）。云端为真之后那份备份只剩遗留问题——换机器看不见、换号后目录对不上、
+    「打开所在文件夹」一族按它下假结论。现在记录里只有 `src_path` 与 `oss_key` 两条线。
 
-    上云失败**不拦流程**（同归档失败不拦的口径）：`oss_key` 留空，日后可重传；
-    但**原因要带回去**，由 `import_paths` 汇总时如实说（铁律 3）。
+    上云失败**不拦流程**：单机没配云存储的厂照样要能导入，`oss_key` 留空、日后补传；
+    但**原因要带回去**，由 `import_paths` 汇总时点名说并叮嘱原件别删别搬（铁律 3）。
     """
     cloud_note = _upload_to_cloud(conn, file_id)
-    if not _archive_enabled():
-        return "", cloud_note
-    path = archive_file(src, customer=customer, project=project, order_no=order_no)
-    if path:
-        conn.execute("UPDATE files SET archive_path = ? WHERE id = ?", (path, file_id))
     # 变更日志（2026-09-07）：导入记一笔，挂在所属单号下；写失败不抛
     try:
         from bll.store import changelog
@@ -652,7 +614,7 @@ def _archive(conn, file_id: int, src: Path, customer: str, order_no: str,
                          new=Path(src).name, note=f"归到「{customer or '未分类'}」", commit=False)
     except Exception:  # noqa: BLE001
         pass
-    return path, cloud_note
+    return cloud_note
 
 
 def _upload_to_cloud(conn, file_id: int) -> str:

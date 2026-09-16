@@ -354,14 +354,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if warning:
         print(f"  【提醒】{warning}")
-    archive = data_root / "archive"
-    try:
-        archive.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        archive = None  # 不致命，程序首次归档时自己会建
+    # 2026-09-15 起不再建 archive/ 备份目录（用户「本机备份目录去掉」）：文件本体在云端，
+    # cache/ exports/ 由程序首次用到时自己建
     print(f"  已确认可用：{data_root}")
-    if archive:
-        print(f"  已建好归档目录：{archive}")
     print()
 
     # ---- 2/4 铺配置 -------------------------------------------------------

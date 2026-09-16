@@ -273,3 +273,45 @@ def test_chat_open_session_explains_when_history_cannot_be_read(monkeypatch):
     page._open_session(3)                                               # noqa: SLF001
     notices = [w for w in page.findChildren(NoticeLine)]
     assert notices and "还没登录" in notices[-1].text(), "消息区清空了却一个字不说"
+
+
+# ================================================================ 写入侧：本机备份目录与指向本机目录的配置（当晚拍板）
+
+def test_no_module_writes_a_local_backup_any_more():
+    """用户「本机备份目录去掉」：复制进 archive/ 的函数、开关、把云端图纸下到 archive/ 的函数全没了。"""
+    from bll.erp_link import drawings
+    from bll.sources import importer
+
+    for mod, names in ((importer, ("archive_file", "_archive_enabled", "_archive")),
+                       (drawings, ("ensure_local", "_target_path"))):
+        for name in names:
+            assert not hasattr(mod, name), f"{mod.__name__}.{name} 又长回来了"
+    src = (ROOT / "tools" / "first_run_setup.py").read_text(encoding="utf-8")
+    assert 'data_root / "archive"' not in src, "装机脚本又去建 archive/ 了"
+
+
+def test_no_config_key_points_at_a_local_directory():
+    """用户「指向本地目录的配置全不留」：paths.example.yaml 只剩发版那一段；四个键与其读取函数全没了。"""
+    import yaml
+
+    from bll.store import blobs
+
+    cfg = yaml.safe_load((ROOT / "config" / "paths.example.yaml").read_text(encoding="utf-8")) or {}
+    for key in ("export_root", "skills_root", "release_dir", "blob_source_dirs"):
+        assert key not in cfg, f"paths.example.yaml 又出现了 {key}"
+    src_cfg = yaml.safe_load((ROOT / "config" / "sources.example.yaml").read_text(encoding="utf-8")) or {}
+    assert "archive_on_import" not in src_cfg
+    assert not hasattr(blobs, "blob_source_dirs") and not hasattr(blobs, "_from_source_dirs")
+
+
+def test_export_and_skills_roots_ignore_paths_yaml(tmp_path, monkeypatch):
+    from bll import exports
+    from bll.skills import render
+
+    monkeypatch.setattr("bll.exports.load_app_config", lambda: {"data_root": str(tmp_path / "d")})
+    monkeypatch.setattr("bll.config.load_app_config", lambda: {"data_root": str(tmp_path / "d")})
+    monkeypatch.setattr("bll.config.load_paths_config",
+                        lambda: {"export_root": str(tmp_path / "x"), "skills_root": str(tmp_path / "y")})
+    assert exports.export_root() == tmp_path / "d" / "exports"
+    assert render.skills_root() == tmp_path / "d" / "skills"
+    assert not (tmp_path / "x").exists() and not (tmp_path / "y").exists()

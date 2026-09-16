@@ -204,14 +204,17 @@ def test_include_reports_missing_file(tmp_path) -> None:
         render.expand_includes("{{include: 没有的.md}}", base)
 
 
-def test_skills_root_does_not_mkdir(tmp_path, monkeypatch) -> None:
-    """只显示路径不建目录——设置页 refresh 不该在数据盘上留空目录。"""
+def test_skills_root_is_fixed_and_does_not_mkdir(tmp_path, monkeypatch) -> None:
+    """只显示路径不建目录——设置页 refresh 不该在数据盘上留空目录。
+    且 2026-09-15 起 `paths.yaml` 的 skills_root 不再认（用户「指向本地目录的配置全不留」）。"""
     import bll.config as cfg_mod
 
+    monkeypatch.setattr(cfg_mod, "load_app_config", lambda: {"data_root": str(tmp_path / "data")})
     monkeypatch.setattr(cfg_mod, "load_paths_config",
-                        lambda: {"skills_root": str(tmp_path / "不该被建出来")})
+                        lambda: {"skills_root": str(tmp_path / "不该被认的")})
     p = render.skills_root()
-    assert not p.exists()
+    assert p == tmp_path / "data" / "skills"
+    assert not p.exists() and not (tmp_path / "不该被认的").exists()
 
 
 # ---------------------------------------------------------------- 名册一致性

@@ -170,59 +170,16 @@ def test_split_urls_and_host_whitelist():
     assert not drawings.host_allowed("")
 
 
-def test_ensure_local_downloads_into_archive_and_backfills(conn, monkeypatch, tmp_path):
-    from bll.sources import importer
-
-    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+def test_drawings_no_longer_download_into_a_local_archive(conn):
+    """`drawings.ensure_local`（把云端图纸下到 <data_root>/archive/ 并回写 archive_path）2026-09-15 删：
+    用户「本机备份目录去掉」，且它在生产代码里早已零调用——取件统一走 `blobs.materialize`（落 cache/，
+    不写库）。登记那条路（register_url_files → 私有桶）不变。"""
+    assert not hasattr(drawings, "ensure_local") and not hasattr(drawings, "_target_path")
     oid, _ = order_ops.create_order(conn, customer="甲公司", contract_no="LS260905001")
     url = f"{OSS}/drawings/%E4%B8%80%E6%9C%9F.dwg"
-    fid = drawings.register_url_files(conn, oid, "甲公司", [url])
-    assert fid == 1
-    row = dict(conn.execute("SELECT * FROM files").fetchone())
-
-    calls = []
-
-    def handler(request):
-        calls.append(str(request.url))
-        return httpx.Response(200, content=b"DWG-BYTES")
-
-    path, said = drawings.ensure_local(conn, row, transport=httpx.MockTransport(handler))
-    assert calls == [url]
-    assert path == str(tmp_path / "archive" / "甲公司" / "LS260905001" / "一期.dwg")
-    assert Path(path).read_bytes() == b"DWG-BYTES"
-    assert "已从云端下载" in said
-    stored = conn.execute("SELECT archive_path, size_bytes FROM files WHERE id = ?", (row["id"],)).fetchone()
-    assert stored["archive_path"] == path and stored["size_bytes"] == 9
-    # 第二次直接用归档副本，不再联网
-    again, note = drawings.ensure_local(conn, dict(stored, src_path=url, id=row["id"]),
-                                        transport=httpx.MockTransport(handler))
-    assert again == path and note == "" and len(calls) == 1
-
-
-def test_ensure_local_refuses_foreign_host_and_reports_http_errors(conn, monkeypatch, tmp_path):
-    from bll.sources import importer
-
-    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    bad = {"id": None, "src_path": "https://evil.example.com/a.dwg", "archive_path": "", "customer": "甲"}
-    called = []
-    path, said = drawings.ensure_local(conn, bad, transport=httpx.MockTransport(lambda r: called.append(1)))
-    assert path == "" and "不在允许下载的名单" in said and not called
-    assert not (tmp_path / "archive").exists()
-
-    row = {"id": None, "src_path": f"{OSS}/gone.dwg", "archive_path": "", "customer": "甲"}
-    path, said = drawings.ensure_local(conn, row, transport=httpx.MockTransport(lambda r: httpx.Response(404)))
-    assert path == "" and "404" in said
-    assert not list((tmp_path / "archive").rglob("*.dwg"))
-
-    def boom(request):
-        raise httpx.ConnectError("no route")
-
-    path, said = drawings.ensure_local(conn, row, transport=httpx.MockTransport(boom))
-    assert path == "" and "连不上云端" in said
-    assert "ConnectError" not in said
-
-    local = {"id": None, "src_path": "D:/x/a.dwg", "archive_path": "", "customer": ""}
-    assert drawings.ensure_local(conn, local)[0] == ""
+    assert drawings.register_url_files(conn, oid, "甲公司", [url]) == 1
+    row = conn.execute("SELECT src_path, archive_path FROM files").fetchone()
+    assert row["src_path"] == url and row["archive_path"] == ""
 
 
 def test_best_path_explains_cloud_files():
@@ -369,7 +326,6 @@ def test_import_task_sheet_pdf_binds_sheets_to_adopted_order(conn, monkeypatch, 
     from schemas.order import TaskSheet
 
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    monkeypatch.setattr(importer, "_archive_enabled", lambda: False)
     monkeypatch.setattr(importer, "load_app_config",
                         lambda: {"data_root": str(tmp_path), "order_no": {"adopt_from_task_sheets": True}})
     sheets = [TaskSheet(task_no="JX260801001.1", customer="甲公司", project_name="一期"),

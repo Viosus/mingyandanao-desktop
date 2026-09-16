@@ -74,7 +74,9 @@
   `<data_root>/config/llm.yaml`——这是 `_WRITABLE` 白名单外**唯一**的人工发起写密钥通道，
   AI 工具够不着；客户端带两家官方 https 白名单（测试锁定，不得放宽）。安装包/git 仍然绝不带 key。
 - 数据根目录由 `config/app.yaml` 的 `data_root` 指定（专门硬盘）；库 = `<data_root>/erpf.db`，
-  原始文件按订单归档到 `<data_root>/archive/`。仓库目录内不落业务数据。
+  云端文件的本机缓存在 `<data_root>/cache/blobs/`，导出产物在 `<data_root>/exports/`。
+  **2026-09-15 起不再有 `archive/` 备份目录**（用户「本机备份目录去掉」，见「本机盘的接口全部弃用」
+  那条末尾），`data_root` 是唯一一个指向本机目录的配置项。仓库目录内不落业务数据。
   **`data_root` 写错 = 整个系统静默退回空库（2026-09-11 用户报「内置 AI 无法查看云数据库」的真因）**：
   出差包从 D 盘搬到 E 盘，app.yaml 那一行没跟着改 → `<data_root>/config/db.yaml` 找不到 →
   `load_db_config` 的 `auto` 判成 sqlite → `connect()` 又把那个不存在的目录 `mkdir` 出来、
@@ -446,10 +448,18 @@
   临时种子并把原因说全。
   **两个代价说在明处**：网断了就是打不开，不再「打开一份可能过期的」——这正是用户要的；这台机器没装
   对应程序时 `open_file` 指去「文件」页签的「预览」。
-  **本轮没动、要用户拍板的两类**：写入侧的本机备份（`archive/` 副本、`archive_on_import`、
-  `_archive` 以 `src_path` 为文件名来源、`export_root` 下的导出产物、上传时的本机种子）与配置项
-  （`blob_source_dirs`、`skills_root`、`docs/装机与部署.md` 教人建目录的段落）——它们是「写到本机
-  再上云」不是「从本机读」，关掉要先定「本机一份都不留」还是「留备份但界面不再指向它」。
+  **两类当晚拍板（用户两句原话，经 erpf-21 转达）**：①「本机备份目录去掉」——导入不再复制到
+  `<data_root>/archive/`、不写 `archive_path`（`importer.archive_file` 与 `archive_on_import` 删；
+  `_archive_root` / `archive_dir_for` 留作老目录定位，只给换号搬旧目录、删文件清旧副本用）；格式页
+  「存为本单料单」的产物改落 `exports/`；`erp_link.drawings.ensure_local`（把云端图纸下到 archive/
+  并回写 `archive_path`）生产代码零调用，删；`first_run_setup` 不再建 archive/。**上云失败仍不拦入库**
+  （单机没配云存储的厂要能导），但汇总点名并叮嘱「原件别删别搬」——记录里从此只有 `src_path` 一条线。
+  erpf-21 建议的「上云失败当场拦住」**没采**：那会让没配 OSS 的单机一份都导不进，且几十个用例要
+  全配假 OSS；要拦另拍板。老机器上的 `archive/` 一份不删。
+  ②「指向本地目录的配置全不留」——`paths.yaml` 的 `export_root` / `skills_root` / `release_dir` /
+  `blob_source_dirs` 四项整个删（导出固定 `<data_root>/exports`、规矩 md 固定 `<data_root>/skills`、
+  发版只走 `web_release`、补传不再翻本机目录），设置页「高级」里的导出目录选择器与
+  `publish_release._publish_local` 随之删；`data_root` 是数据盘根本身，留，且是唯一一个指向本机目录的配置项。
   **用户当场拖进来 / 从电脑上选那条路保留**——那是把文件交进系统的唯一入口，不是「链接本地盘」。
   顺带修掉的三处（erpf-21「没登录 ≠ 没文件」清单里落在这批文件上的）：`_BoxCheckWorker._vocabulary`
   连不上库时返回说明并拼进提示（原先静默按字面比，语义规则的措辞会像查过词典一样）；对话页

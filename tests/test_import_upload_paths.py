@@ -6,10 +6,11 @@
 漏一个，那条路以后写进去的每一行都是「只有这台机器看得见的文件」。
 
 本文件锁三个当时实际漏着的口子：
-- `archive_on_import: false`（关掉本机备份）连带把上云也关掉了；
+- 导入照样上云，且 **2026-09-15 起不再在本机留备份**（用户「本机备份目录去掉」；此前是
+  `archive_on_import: false` 连带把上云也关掉了那个 bug）；
 - 客户清单（`_import_customers`）不归档到某个客户目录，于是从来没走过上云那一步；
 - 导出产物（`stores.register_export`）只登记本机路径。
-以及一条说辞：没上成云的**必须出现在导入汇总里**（铁律 3）。
+以及一条说辞：没上成云的**必须出现在导入汇总里**，并叮嘱原件别删别搬（铁律 3）。
 
 零联网：OSS 走 httpx.MockTransport。
 """
@@ -74,31 +75,23 @@ def _keys(conn) -> list[str]:
     return [str(r["oss_key"] or "") for r in conn.execute("SELECT oss_key FROM files ORDER BY id")]
 
 
-# ---------------------------------------------------------------- 关掉本机备份 ≠ 关掉上云
+# ---------------------------------------------------------------- 不再留本机备份，但照样上云
 
-def test_turning_off_local_archiving_does_not_turn_off_the_cloud(conn, cloud, tmp_path, monkeypatch):
-    """`archive_on_import: false` 只是不在本机留备份，**文件照样要上云**。
+def test_import_uploads_and_leaves_no_local_backup(conn, cloud, tmp_path):
+    """2026-09-15 用户「本机备份目录去掉」：导入只上云，archive/ 一个目录都不建、archive_path 不写。
 
-    原先 `_archive` 开头就是 `if not _archive_enabled(): return ""`，上云那一句写在它后面
-    ——关备份的人想省的是磁盘，不是想让文件从此只存在于他这台机器上。
+    （在此之前这里锁的是「`archive_on_import: false` 不许连带关掉上云」——备份整个没了之后
+    那个开关也没了，上云是导入的唯一去向。）
     """
-    monkeypatch.setattr(importer, "_archive_enabled", lambda: False)
     f = tmp_path / "客户来的图.png"
     f.write_bytes(b"\x89PNG fake")
 
     res = importer.import_file(conn, f, parse=False)
-    assert res.ok
-    assert len(cloud) == 1, "关掉归档把上云也关掉了"
-    assert res.archived_to == "" and res.cloud_note == ""
-    assert _keys(conn) == [next(iter(cloud))]
-
-
-def test_archiving_on_still_uploads_and_keeps_a_local_backup(conn, cloud, tmp_path):
-    f = tmp_path / "客户来的图.png"
-    f.write_bytes(b"\x89PNG fake")
-    res = importer.import_file(conn, f, parse=False)
-    assert res.ok and res.archived_to and Path(res.archived_to).is_file()
-    assert len(cloud) == 1
+    assert res.ok and res.archived_to == "" and res.cloud_note == ""
+    assert len(cloud) == 1 and _keys(conn) == [next(iter(cloud))]
+    assert not (tmp_path / "archive").exists(), "又往本机备份目录里复制了"
+    assert conn.execute("SELECT archive_path FROM files").fetchone()["archive_path"] == ""
+    assert not hasattr(importer, "archive_file") and not hasattr(importer, "_archive_enabled")
 
 
 # ---------------------------------------------------------------- 没上成云要说出来
@@ -116,6 +109,8 @@ def test_the_summary_names_what_did_not_reach_the_cloud(conn, tmp_path, monkeypa
     assert results[0].ok
     assert results[0].cloud_note
     assert "还没上云" in said and "1 份" in said
+    # 2026-09-15 起本机不留备份：记录里只有原件那条路径，得叮嘱人别动原件
+    assert "别删别搬" in said
 
 
 def test_a_clean_import_says_nothing_about_the_cloud(conn, cloud, tmp_path):

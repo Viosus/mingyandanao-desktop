@@ -39,11 +39,18 @@ def _use_temp_db(monkeypatch, tmp_path) -> str:
     return db_path
 
 
+def _mkdir(p):
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def _page(monkeypatch, tmp_path):
     from bll.sources import importer
 
     db_path = _use_temp_db(monkeypatch, tmp_path)
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    # 「存为本单料单」2026-09-15 起写进导出目录（不再落本机备份目录）——指到临时盘，别写进真数据盘
+    monkeypatch.setattr("bll.exports.export_root", lambda: _mkdir(tmp_path / "exports"))
     from activity.format_activity import FormatActivity
 
     page = FormatActivity()
@@ -224,9 +231,10 @@ def test_save_to_order_lands_in_order_folder_and_db(monkeypatch, tmp_path) -> No
     said = page._save_to_order()                # noqa: SLF001
     assert "已存为合同号「JX-9」的料单" in said and "1 行" in said and "1 行没勾选" in said
 
-    folder = tmp_path / "archive" / "冠鲁" / "歇甲庄" / "JX-9"
-    written = list(folder.glob("料单_*_核对后_*.xlsx"))
+    # 2026-09-15 起产物写进导出目录、登记上云，不再落 archive/<客户>/<项目>/<单号>/（本机备份目录去掉）
+    written = list((tmp_path / "exports").glob("料单_*_核对后_*.xlsx"))
     assert len(written) == 1
+    assert not (tmp_path / "archive").exists()
 
     conn = db_mod.connect(db_path)
     try:

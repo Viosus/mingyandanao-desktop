@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""把刚出炉的安装包发布出去：本地取包目录 + 云服务器网页下载（两路各自可配可跳）。
+"""把刚出炉的安装包发布出去：云服务器网页下载（没配就如实跳过）。
 
 v0.4.1 收尾（2026-08-30）补的本地目录发布；2026-08-31 用户拍板「和明言大脑
 一样开放网页下载」，加了云端一路——同一台阿里云 ECS，照明言大脑的路子：
@@ -9,9 +9,10 @@ ERPF 没有服务端进程，用 nginx 静态目录 + 发布时现生成的 inde
 用法：`build_installer.bat` 出完安装包后自动调用；也可手动跑。
 
 配置都在 `config/paths.yaml`（模板见 paths.example.yaml）：
-- `release_dir`  —— 本地/共享盘取包目录，留空跳过；
 - `web_release:` —— ssh_target / remote_dir / public_url 三项全填才上传，
   任一留空**如实说并跳过**——不猜地址、不往任何没被指定的地方传文件。
+- （原 `release_dir` 本地 / 共享盘取包目录 2026-09-15 删：用户「指向本地目录的配置全不留」。
+  实施人员从下载页取包。）
 
 云端发布动作：
 1. 生成静态下载页 index.html（版本号/大小/SHA-256/发布时间都烤在页里，
@@ -28,7 +29,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import subprocess
 import sys
 import zipfile
@@ -243,26 +243,6 @@ def build_download_page(version: str, now: datetime, cards: "list[tuple]") -> st
 """
 
 
-def _publish_local(release_dir: str, setup: Path, manifest: str,
-                   zip_path: Path | None = None,
-                   variant: "Variant | None" = None) -> int:
-    v = variant or VARIANTS["win10"]
-    target = Path(release_dir)
-    try:
-        target.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(setup, target / setup.name)
-        shutil.copy2(setup, target / v.latest)
-        shutil.copy2(setup, target / v.latest_raw)
-        if zip_path is not None:
-            shutil.copy2(zip_path, target / v.latest_zip)
-        (target / v.manifest).write_text(manifest, encoding="utf-8")
-    except OSError as exc:
-        print(f"[发布] 本地取包目录发布失败（{exc}），请检查 {target}。")
-        return 1
-    print(f"[发布] 已发布 {setup.name}（{setup.stat().st_size / 1048576:.1f} MB）到 {target}")
-    return 0
-
-
 def _ssh_base(cfg: dict) -> list[str]:
     base = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
     key = str(cfg.get("ssh_key") or "").strip()
@@ -410,14 +390,13 @@ def main() -> int:
     from bll.version import VERSION
 
     cfg = load_paths_config() or {}
-    release_dir = str(cfg.get("release_dir") or "").strip()
     web = cfg.get("web_release") or {}
     web_ready = all(str(web.get(k) or "").strip()
                     for k in ("ssh_target", "remote_dir"))
 
-    if not release_dir and not web_ready:
-        print("[发布] 没有配置发布目标（config/paths.yaml 的 release_dir 或 web_release），跳过发布。")
-        print("[发布] 填好其中任意一路再重跑本脚本，网页/取包目录就会自动拿到新版。")
+    if not web_ready:
+        print("[发布] 没有配置发布目标（config/paths.yaml 的 web_release），跳过发布。")
+        print("[发布] 填好 ssh_target / remote_dir 再重跑本脚本，下载页就会自动拿到新版。")
         return 0
 
     # 发哪个变体：默认 Win10（历史行为一字不变），`--win7` 发 Win7 那份。
@@ -434,7 +413,7 @@ def main() -> int:
         return 1
 
     # 闸门放在这里：**确实有东西要发**才查（没配发布目标时上面已经如实跳过、什么都不会发出去，
-    # 那种情况下拦一道只会吵人）。本地取包目录同样要过闸门——那也是实施人员拿包去装机的地方。
+    # 那种情况下拦一道只会吵人）。
     if not _passes_publish_gate(variant):
         return 1
 
@@ -449,18 +428,9 @@ def main() -> int:
         print(f"[发布] zip 备份包没打成（{exc}），本次只发 exe。")
         zip_path = None
 
-    rc = 0
-    if release_dir:
-        rc |= _publish_local(release_dir, setup, manifest, zip_path, variant)
-    else:
-        print("[发布] 本地取包目录（release_dir）未配置，跳过这一路。")
-    if web_ready:
-        rc |= _publish_web(web, setup, manifest,
-                           _page_for_all_variants(VERSION, now, variant, zip_path, web),
-                           zip_path, variant)
-    else:
-        print("[发布] 云服务器（web_release）未配置，跳过这一路。")
-    return rc
+    return _publish_web(web, setup, manifest,
+                        _page_for_all_variants(VERSION, now, variant, zip_path, web),
+                        zip_path, variant)
 
 
 def _remote_facts(cfg: dict, v: Variant) -> dict | None:

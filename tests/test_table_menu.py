@@ -306,43 +306,20 @@ def test_open_in_cad_refuses_non_cad_files(tmp_path) -> None:
     assert not ok and "已经不在了" in said
 
 
-# ---------------------------------------------------------------- 第 15 条导出目录
+# ---------------------------------------------------------------- 导出目录不可配（2026-09-15）
 
-def test_export_dir_can_be_changed_and_reset(tmp_path, monkeypatch) -> None:
-    import bll.config as cfg_mod
-    from bll.config import update_paths_config
+def test_export_root_is_fixed_under_data_root(tmp_path, monkeypatch) -> None:
+    """第 15 条「导出目录可在设置里选」2026-09-15 撤：用户「指向本地目录的配置全不留」。
+    `paths.yaml` 里写了 export_root 也不认，导出恒落 <data_root>/exports（登记进 files 并上云）。"""
     from bll.exports import export_root
 
-    monkeypatch.setattr(cfg_mod, "user_config_dir", lambda: tmp_path / "cfg")
-    target = tmp_path / "我的导出"
-    update_paths_config(export_root=str(target))
-    assert export_root() == target and target.is_dir()
-
-    update_paths_config(export_root="")
-    assert export_root() != target, "留空没有回到默认目录"
+    monkeypatch.setattr("bll.exports.load_app_config", lambda: {"data_root": str(tmp_path / "data")})
+    monkeypatch.setattr("bll.config.load_paths_config", lambda: {"export_root": str(tmp_path / "别处")})
+    assert export_root() == tmp_path / "data" / "exports"
+    assert not (tmp_path / "别处").exists()
 
 
-def test_unwritable_dir_is_reported_before_saving(tmp_path, monkeypatch) -> None:
-    """选到断了的网络盘要**当场**说清楚，不能等用户点导出才失败。"""
-    import bll.config as cfg_mod
-    from bll.config import update_paths_config
-    from bll.exports import export_root_writable
-
-    monkeypatch.setattr(cfg_mod, "user_config_dir", lambda: tmp_path / "cfg")
-    update_paths_config(export_root="Z:/断了的网络盘/导出")
-    ok, said = export_root_writable()
-    assert not ok and ("建不出来" in said or "写不进去" in said)
-
-
-def test_settings_page_has_the_export_dir_control(win) -> None:
+def test_settings_page_has_no_export_dir_control(win) -> None:
     page = win._pages["settings"]                 # noqa: SLF001
-    assert hasattr(page, "_export_dir"), "设置页没有导出目录这一项"
-    assert callable(page._pick_export_dir)        # noqa: SLF001
-
-
-def test_share_drive_warning() -> None:
-    from activity.settings_activity import _looks_like_share
-
-    assert _looks_like_share(r"\\\\NAS\\客户资料\\导出")
-    assert _looks_like_share("D:/客户共享/导出")
-    assert not _looks_like_share("D:/明之言ERPF系统_data/exports")
+    for name in ("_export_dir", "_pick_export_dir", "_save_export_dir"):
+        assert not hasattr(page, name), f"设置页又长出了导出目录控件 {name}"

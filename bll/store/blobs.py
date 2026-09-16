@@ -133,90 +133,15 @@ def _url_bytes(url: str) -> tuple[bytes | None, str]:
     return resp.content, ""
 
 
-def blob_source_dirs() -> list[str]:
-    r"""补传找不着本体时，还允许去哪几个目录里翻。空名单（缺省）= 一个都不翻。
-
-    2026-09-12 实见的历史包袱：#48 / #51 两份导出物的 `src_path` 记的是
-    `D:\明之言ERPF系统_data\exports\…`，而那台机器的 data_root 早搬到 E 盘、
-    导出目录也被人改到了 data_root 之外——`_relocated` 按 data_root 相对位置找不着，
-    于是这两份永远补传不上去。给人一个「就在这几个目录里找」的出口。
-    目录由人在设置页选（`paths.yaml` 在 `_WRITABLE` 白名单里，铁律 4）。
-    """
-    try:
-        from bll.config import load_paths_config
-
-        raw = (load_paths_config() or {}).get("blob_source_dirs") or []
-    except Exception:  # noqa: BLE001 - 配置坏了就当没配，不猜
-        return []
-    return [str(d).strip() for d in raw if str(d).strip()]
-
-
-_SOURCE_SCAN_CAP = 20000
-
-
-def _from_source_dirs(row: dict) -> str:
-    """在 `blob_source_dirs` 里找这份文件的本体。**找不到、或认不准，一律返回空串。**
-
-    认定条件是**内容哈希逐位相符**，不是「同名」也不是「同名且同大小」：
-    猜错的代价不是「没传」，是**把另一份文件的内容传上去并从此以假乱真**（铁律 3，
-    同 `_relocated` 那条注释的理由）。所以：
-    - `kind == 'url'` 的行不走这条路——那种行的 `files.sha256` 是 **URL 的哈希**
-      （见 `stores.register_url_file`），拿它核内容永远不符，白扫一遍；况且它本来就有取件网址。
-    - `files.sha256` 不是 64 位十六进制（插件直写的行可能什么都有）→ 不核对就不敢认，直接放弃。
-    同名只是**便宜的预筛**：先按文件名找候选，`size_bytes` 有值就再筛一道大小，最后才算哈希。
-    """
-    if str(row.get("kind") or "") == "url":
-        return ""
-    want_sha = str(row.get("sha256") or "").strip().lower()
-    if len(want_sha) != 64 or any(c not in "0123456789abcdef" for c in want_sha):
-        return ""
-    dirs = blob_source_dirs()
-    if not dirs:
-        return ""
-    name = ""
-    for key in ("archive_path", "src_path"):
-        raw = str(row.get(key) or "").strip()
-        if raw and not raw.lower().startswith(("http://", "https://")):
-            name = Path(raw.replace("\\", "/")).name
-            if name:
-                break
-    if not name:
-        return ""
-    try:
-        want_size = int(row.get("size_bytes")) if row.get("size_bytes") is not None else None
-    except (TypeError, ValueError):
-        want_size = None
-
-    seen = 0
-    for d in dirs:
-        base = Path(d)
-        try:
-            if not base.is_dir():
-                continue
-            for cand in base.rglob(name):
-                seen += 1
-                if seen > _SOURCE_SCAN_CAP:
-                    _log(f"在 {d} 下翻得太久了，停在 {_SOURCE_SCAN_CAP} 个候选")
-                    return ""
-                if not cand.is_file():
-                    continue
-                if want_size is not None and cand.stat().st_size != want_size:
-                    continue
-                if content_sha256(cand) == want_sha:
-                    return str(cand)
-        except OSError as exc:
-            _log(f"翻 {d} 出错: {exc!r}")
-    return ""
-
-
 def content_for_upload(row: dict) -> tuple[bytes | None, str, str]:
     """这条记录要上传的内容。返回 (字节, 用来定后缀的文件名, 中文说明)。
 
-    三个来源，**按可信度排**：本机实体（含数据盘搬家后的重定位）→ 人指定的找件目录里
-    **内容哈希相符**的那一份 → 记在 src_path 里的取件网址。
+    两个来源，**按可信度排**：本机实体（含数据盘搬家后的重定位）→ 记在 src_path 里的取件网址。
     都拿不到就如实说是哪一种情况，不猜、不空传。
+    （原第三个来源「人指定的找件目录 `blob_source_dirs` 里内容哈希相符的那一份」2026-09-15 删：
+    用户「指向本地目录的配置全不留」。本机不再留备份之后，也没有「别处还有一份」可翻。）
     """
-    local = _local_path_of(row) or _from_source_dirs(row)
+    local = _local_path_of(row)
     if local:
         try:
             return Path(local).read_bytes(), Path(local).name, ""

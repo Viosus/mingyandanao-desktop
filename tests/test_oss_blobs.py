@@ -271,32 +271,19 @@ def test_preview_url_needs_upload_first(tmp_path):
     assert url == "" and "还没上云" in said
 
 
-# ---------------------------------------------------------------- 三层归档目录
+# ---------------------------------------------------------------- 老备份目录只剩定位，不再写入
 
-def test_archive_path_is_three_levels(tmp_path, monkeypatch):
-    """归档目录必须是 客户/项目/单号 三层（2026-09-06 用户拍板）。"""
+def test_archive_dir_for_is_only_a_legacy_locator(tmp_path, monkeypatch):
+    """2026-09-15 用户「本机备份目录去掉」：`archive_file` 删了；`archive_dir_for` 只算老备份目录的位置
+    （换号搬旧目录 / 删文件清旧副本要用），三层 客户/项目/单号 的口径不变（2026-09-06 拍板），且**不建目录**。"""
     from bll.sources import importer
 
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    src = tmp_path / "料单.xls"
-    src.write_bytes(b"x")
-
-    got = importer.archive_file(src, customer="信义玻璃", project="北七家A地块", order_no="JX260901001")
-    rel = Path(got).relative_to(tmp_path / "archive")
-    assert rel.parts[:3] == ("信义玻璃", "北七家A地块", "JX260901001")
-
-
-def test_archive_path_keeps_three_levels_without_project(tmp_path, monkeypatch):
-    """没有项目名时用占位，层数不变——接单页的树才不会时深时浅。"""
-    from bll.sources import importer
-
-    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    src = tmp_path / "b.xls"
-    src.write_bytes(b"x")
-
-    got = importer.archive_file(src, customer="某客户", project="", order_no="LS260906001")
-    rel = Path(got).relative_to(tmp_path / "archive")
-    assert rel.parts[:3] == ("某客户", importer._NO_PROJECT, "LS260906001")
+    assert not hasattr(importer, "archive_file") and not hasattr(importer, "_archive_enabled")
+    got = importer.archive_dir_for("信义玻璃", "北七家A地块", "JX260901001")
+    assert got.relative_to(tmp_path / "archive").parts == ("信义玻璃", "北七家A地块", "JX260901001")
+    assert importer.archive_dir_for("某客户", "", "LS260906001").parts[-2] == importer._NO_PROJECT
+    assert not (tmp_path / "archive").exists()
 
 
 # ---------------------------------------------------------------- 打开路径的如实提示

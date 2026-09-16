@@ -1,29 +1,24 @@
-"""云端图纸：综合管理系统里的图纸 URL 登记进 files，预览时按需下载到数据盘归档（2026-09-05）。
+"""云端图纸：综合管理系统里的图纸 URL 登记进 files，并接进 ERPF 私有桶（2026-09-05 起）。
 
 口径
 ----
 - `tb_hrmpdteam_order.drawing_url` 是英文逗号分隔的多个阿里云 OSS URL（桶公共读）。登记走
-  `stores.register_url_file`（kind='url'，sha256 取 URL），不下载。
+  `stores.register_url_file`（kind='url'，sha256 取 URL）；登记完 `blobs.upload_file` 按
+  `config/oss.yaml` 的 `fetch_hosts` 白名单取回本体传进私有桶。
 - **下载来源白名单写死在代码里**（同 llm_provision 的做法）：只允许若依系统那个 OSS 桶的主机；
-  别的主机一律不下——服务器被改了也不会把任意网址的东西拉进数据盘。
-- 落到 `<data_root>/archive/<客户>/<单号>/<原文件名>`，与本地导入的归档同一套目录；下载后回填
-  `files.archive_path / size_bytes / mtime`，之后 bll/files_open.best_path 就能像本地文件一样打开。
-- httpx 一律 `trust_env=False`；`transport` 只给测试注入。失败如实说（铁律 3 / 6）。
+  别的主机一律不认——服务器被改了也不会把任意网址的东西拉进数据盘。
+- 取件（打开 / 核对 / AI 读）统一走 `blobs.materialize`：落 `<data_root>/cache/blobs/`、不写库。
+  原先这里的 `ensure_local`（把云端图纸下到 `<data_root>/archive/<客户>/<单号>/` 并回写
+  `files.archive_path`）2026-09-15 删——用户「本机备份目录去掉」，且它在生产代码里早已零调用。
 """
 
 from __future__ import annotations
 
-import hashlib
-import os
 import sqlite3
-from pathlib import Path
-from urllib.parse import unquote, urlparse
-
-import httpx
+from urllib.parse import urlparse
 
 #: 允许下载的主机（若依系统的 OSS 桶，见结构说明第四节）
 _ALLOWED_DOWNLOAD_HOSTS = ("oceanjacy-big-event.oss-cn-beijing.aliyuncs.com",)
-_TIMEOUT_S = 30.0
 
 
 def split_urls(text) -> list[str]:
@@ -79,67 +74,3 @@ def register_url_files(conn: sqlite3.Connection, order_id: int | None, customer:
             print(f"[drawings] 上云失败 {url}: {exc!r}", file=sys.stderr, flush=True)
     return new
 
-
-def _target_path(conn: sqlite3.Connection, file_row: dict, url: str) -> Path:
-    from bll.sources.importer import _archive_root, _safe_dir_name
-
-    customer = str(file_row.get("customer") or "")
-    order_no = ""
-    oid = file_row.get("order_id")
-    if oid is not None:
-        row = conn.execute("SELECT contract_no, customer FROM orders WHERE id = ?", (int(oid),)).fetchone()
-        if row is not None:
-            order_no = str(row["contract_no"] or "")
-            customer = customer or str(row["customer"] or "")
-    name = unquote(Path(urlparse(url).path).name)
-    if not name:
-        name = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12] + ".bin"
-    return _archive_root() / _safe_dir_name(customer) / _safe_dir_name(order_no) / name
-
-
-def ensure_local(conn: sqlite3.Connection, file_row: dict, *,
-                 transport: httpx.BaseTransport | None = None) -> tuple[str, str]:
-    """云端图纸落到本机归档。返回 (本地路径, 中文说明)；失败时路径为空串。已下载的直接返回。"""
-    archive = str(file_row.get("archive_path") or "")
-    if archive and Path(archive).exists():
-        return archive, ""
-    url = str(file_row.get("src_path") or "").strip()
-    if not is_url(url):
-        return "", "这不是云端文件，没有可下载的地址。"
-    if not host_allowed(url):
-        return "", ("这份图纸的地址不在允许下载的名单里（只认综合管理系统的文件桶），"
-                    "没有下载。请联系管理员核对。")
-    target = _target_path(conn, file_row, url)
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(target.name + ".part")
-        with httpx.Client(trust_env=False, timeout=_TIMEOUT_S, transport=transport,
-                          follow_redirects=False) as client:
-            with client.stream("GET", url) as resp:
-                if resp.status_code != 200:
-                    return "", f"云端返回 {resp.status_code}，图纸没下载下来（文件可能已被移走）。"
-                with open(tmp, "wb") as f:
-                    for chunk in resp.iter_bytes():
-                        f.write(chunk)
-        os.replace(tmp, target)
-    except httpx.HTTPError as exc:
-        import sys
-
-        print(f"[erp_link] 下载失败 {url}: {exc!r}", file=sys.stderr, flush=True)
-        return "", "连不上云端，图纸没下载下来，请检查网络后重试。"
-    except OSError as exc:
-        import sys
-
-        print(f"[erp_link] 落盘失败 {url}: {exc!r}", file=sys.stderr, flush=True)
-        return "", "图纸下载了但写不进数据盘，请检查磁盘后重试。"
-    try:
-        stat = target.stat()
-        mtime, size = stat.st_mtime, stat.st_size
-    except OSError:
-        mtime, size = None, None
-    fid = file_row.get("id")
-    if fid is not None:
-        conn.execute("UPDATE files SET archive_path = ?, mtime = ?, size_bytes = ? WHERE id = ?",
-                     (str(target), mtime, size, int(fid)))
-        conn.commit()
-    return str(target), f"已从云端下载 {target.name} 到数据盘归档。"

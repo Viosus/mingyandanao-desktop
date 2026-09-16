@@ -9,7 +9,9 @@
 #   4. 密钥走公司账号登录下发（同 llm.yaml / db.yaml）；过渡期可先在本机手工填这份 oss.yaml 测试。
 #   5. endpoint 白名单写死在 bll/store/oss.py（阿里云 OSS 地域域名）；桶被改也发不去别家。
 #
-# 有没有生效：填了真桶名与真密钥即启用；enabled: false 或占位符未填 = 不上云，文件仍只存本机 archive。
+# 有没有生效：填了真桶名与真密钥即启用；enabled: false 或占位符未填 = 不上云——
+# 2026-09-15 起本机也不再留备份（用户「本机备份目录去掉」），记录里只剩原件路径，导入汇总会点名说
+# 「还没上云」并叮嘱原件别删别搬，云存储通了自动补传。
 
 enabled: true
 endpoint: "oss-cn-beijing.aliyuncs.com"   # 桶所在地域的 OSS 域名（公网），形如 oss-cn-<地域>.aliyuncs.com

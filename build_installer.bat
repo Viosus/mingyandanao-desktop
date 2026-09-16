@@ -114,9 +114,10 @@ if errorlevel 1 (
   exit /b 1
 )
 
-rem ── 发布到网页取包目录（config/paths.yaml 的 release_dir，没配会如实跳过）──
+rem ── 发布到云服务器下载页（config/paths.yaml 的 web_release，没配会如实跳过；
+rem     本地取包目录 release_dir 2026-09-15 删：用户「指向本地目录的配置全不留」）──
 echo.
-echo [3/3] 发布到网页取包目录 ...
+echo [3/3] 发布到云服务器下载页 ...
 ".venv\Scripts\python.exe" "tools\publish_release.py"
 rem 发布脚本会在「包里可能夹带没提交的改动」时拒发并返回 1（2026-09-08 加的闸门）。
 rem 这里必须接住它：不接的话本脚本照样打印「完成」、返回 0，等于把拒发悄悄吞掉，
@@ -137,7 +138,7 @@ echo.
 echo ============================================================
 echo  完成。安装包在：dist_installer\ERPF-Setup-*.exe
 echo  （版本号在 bll\version.py 与 installer\erpf.iss，两处必须一致，
-echo    tests\test_version.py 盯着；发布目录在 config\paths.yaml 的 release_dir）
+echo    tests\test_version.py 盯着；发布目标在 config\paths.yaml 的 web_release）
 echo  装机步骤见：docs\装机与部署.md
 echo ============================================================
 pause
