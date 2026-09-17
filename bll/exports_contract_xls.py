@@ -116,6 +116,13 @@ def build_values(data: dict, values: dict, requirements: str) -> tuple[dict[str,
         "customer_tax_no": v.get("customer_tax_no", ""),
         "customer_tel": v.get("customer_tel", ""),
     }
+    # **模板上有、这里没写到的空格照样填得进去**（2026-09-16）：模板里的占位符由
+    # `bll/formats/excel_layouts.template_blanks` 逐格扫出来交给模型，模型回什么这里就带什么。
+    # 写死一份 key 表的代价是「模板加一格 = 那一格从此静默空着」，而没人会发现。
+    # 上面那几项仍然优先（它们要过日期格式化、打勾、缺项如实报这些确定性处理）。
+    for key, said in v.items():
+        if key not in out and said:
+            out[key] = said
     return out, missing
 
 

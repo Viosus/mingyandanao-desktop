@@ -80,43 +80,81 @@ def _num(value):
         return None
 
 
-def _prompt(kind_zh: str) -> str:
+#: 模板读不出来时的兜底字段表（老写法，逐字保留）。**只在读不到空白原版时用**
+_FALLBACK_FIELDS = (
+    '  "customer": "需方（客户）公司全称",\n'
+    '  "contract_no": "合同号 / 单号",\n'
+    '  "order_date": "订货日期，原样照抄",\n'
+    '  "delivery_date": "交货日期本身，只要日期；后面括号里的说明不要抄",\n'
+    '  "requirements": "加工要求整段原文，一行一条，换行分隔",\n'
+    '  "customer_address": "需方地址", "customer_rep": "需方代表人",\n'
+    '  "customer_tel": "需方电话", "customer_bank": "需方开户行",\n'
+    '  "customer_bank_account": "需方账号",\n'
+)
+
+#: 表体与钱那几项：**它们不是模板上的空格**（表体是逐行摆进去的，合计与定金余款由模块算），
+#: 所以不随模板走，固定问。
+_BODY_FIELDS = (
+    '  "items": [{"product_config": "玻璃配置（产品名称那一行写的）",\n'
+    '             "glass_no": "编号", "height_mm": "高", "width_mm": "宽",\n'
+    '             "qty": "数量", "area_m2": "面积", "unit_price": "单价", "amount": "金额"}],\n'
+    '  "extras": [{"name": "附加计费项（粘附框 / 切边 / 调弧这类）", "qty": "数量",\n'
+    '              "unit": "米 或 个", "unit_price": "单价", "amount": "金额"}],\n'
+    '  "total_qty": "合计数量", "total_area": "合计面积", "total_amount": "合计金额",\n'
+    '  "deposit": "预付定金", "balance": "应结算货款 / 应付余额",\n'
+    '  "texts": [{"title": "这段文字是什么", "body": "整段原文"}],\n'
+    '  "note": "一句话说明这是什么单据"\n'
+)
+
+
+def _fields_block(layout) -> tuple[str, list[str]]:
+    """要问模型的那几格，**由空白原版说了算**。返回 (JSON 片段, 空格 key 列表)。
+
+    2026-09-16 用户：「没有把 samples 里的合同.xls 喂给 ai，让它用提取到的信息去填这个模板。」
+    在此之前问的是一份**写死在代码里**的字段清单，模板长什么样、上面有几个空、
+    每个空的标签写的是什么，模型从头到尾没见过。实测的代价：订单模板上的
+    `salesman`（业务经理）与 `preparer`（制单人）两个空**从来没被问过**，出来的单子那两格恒空。
+    现在逐格扫模板里的 `{{key}}`，把 key 与它在表上的那句话一起交给模型。
+    """
+    from bll.formats.excel_layouts import _ASK_EXTRA, template_blanks  # noqa: PLC2701
+
+    blanks = template_blanks(layout) if layout is not None else []
+    if not blanks:
+        return _FALLBACK_FIELDS, []
+    lines = [f'  "{b.key}": "{b.ask}",\n' for b in blanks]
+    lines += [f'  "{k}": "{ask}",\n' for k, ask in _ASK_EXTRA.items()]
+    return "".join(lines), [b.key for b in blanks]
+
+
+def _prompt(kind_zh: str, layout=None) -> tuple[str, list[str]]:
+    """问法。返回 (提示词, 这份模板上的空格 key)。"""
+    from bll.formats.excel_layouts import template_picture
+
+    fields, keys = _fields_block(layout)
+    picture = template_picture(layout) if layout is not None else ""
+    head = f"下面是从一份单据里读出来的全部内容。请把它填成厂里那份《{kind_zh}》。\n"
+    if picture:
+        # **把空白原版本身摆给模型看**：光给一串字段名，模型不知道这张表长什么样、
+        # 自己抄回来的东西该是什么粒度。「＿＿」就是要它填的空。
+        head += (f"\n【这份《{kind_zh}》的空白原版长这样，「＿＿」是要填的空】\n"
+                 f"{picture}\n【原版到此为止】\n\n")
     return (
-        f"下面是从一份单据里读出来的全部内容。请把它填成一份《{kind_zh}》要的表单。\n"
-        "只输出一个 JSON 对象：\n"
-        "{\n"
-        '  "customer": "需方（客户）公司全称",\n'
-        '  "supplier": "供方公司全称",\n'
-        '  "contract_no": "合同号 / 单号",\n'
-        '  "project_name": "项目名称",\n'
-        '  "order_date": "订货日期，原样照抄",\n'
-        '  "delivery_date": "交货日期本身，只要日期；后面括号里的说明不要抄",\n'
-        '  "delivery_mode": "提货方式，只回「代办运输」或「自提」两者之一",\n'
-        '  "requirements": "加工要求整段原文，一行一条，换行分隔",\n'
-        '  "customer_address": "需方地址", "customer_rep": "需方代表人",\n'
-        '  "customer_tel": "需方电话", "customer_bank": "需方开户行",\n'
-        '  "customer_bank_account": "需方账号", "customer_tax_no": "需方税号",\n'
-        '  "items": [{"product_config": "玻璃配置（产品名称那一行写的）",\n'
-        '             "glass_no": "编号", "height_mm": "高", "width_mm": "宽",\n'
-        '             "qty": "数量", "area_m2": "面积", "unit_price": "单价", "amount": "金额"}],\n'
-        '  "extras": [{"name": "附加计费项（粘附框 / 切边 / 调弧这类）", "qty": "数量",\n'
-        '              "unit": "米 或 个", "unit_price": "单价", "amount": "金额"}],\n'
-        '  "total_qty": "合计数量", "total_area": "合计面积", "total_amount": "合计金额",\n'
-        '  "deposit": "预付定金", "balance": "应结算货款 / 应付余额",\n'
-        '  "texts": [{"title": "这段文字是什么", "body": "整段原文"}],\n'
-        '  "note": "一句话说明这是什么单据"\n'
-        "}\n"
+        head
+        + "只输出一个 JSON 对象（每一项后面那句话是它在表上的位置与填法）：\n{\n"
+        + fields
+        + _BODY_FIELDS
+        + "}\n"
         "规则：\n"
         "1. 每一格都逐字照抄原文，不换算、不补全、不润色；\n"
         "2. **原文里没有的一律填 null**，绝不编、绝不算、也不要写「无」「未提供」这类占位话；\n"
-        "3. requirements 最容易被漏掉——它通常在表格右边那一整栏里，或者表格下方，"
-        "把整段抄全，一条都不要少；\n"
+        "3. 表上印好的固定文字（供方的名称地址电话、条款、括号里的说明）**不要抄进来**，"
+        "它们本来就在表上；\n"
         "4. items 里**每一行都要带 product_config**（「产品名称：」那一行管到下一个同类行为止，"
         "这中间的每一片都属于它）；\n"
         "5. 合计与定金余款照抄原文，**不要自己加**——加法由程序做；\n"
         "6. texts 放剩下那些成段的文字（付款方式、备注条款、账户信息…），别丢。\n"
         "\n【原文开始】\n"
-    )
+    ), keys
 
 
 def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
@@ -132,13 +170,16 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                     "再拿抄出来的那份文字转。")
         return out
 
+    from bll.formats.excel_layouts import load_layout
+
+    layout = load_layout(layout_key)
+    head, blank_keys = _prompt(_DOC_ZH.get(layout_key, "单据"), layout if layout.ok else None)
     if content.text.strip():
-        obj, err = _ask(_prompt(_DOC_ZH.get(layout_key, "单据")) + content.text + "\n【原文结束】",
+        obj, err = _ask(head + content.text + "\n【原文结束】",
                         cfg=cfg, progress=progress, should_stop=should_stop)
     else:
         # 扫描件：**整份 PDF 交给模型自己 OCR 再填**（2026-09-16 实测比渲染成图 + 视觉准：
         # 同一份扫描合同，直发读对了合同号，渲染那条把年份抄错了一年）
-        head = _prompt(_DOC_ZH.get(layout_key, "单据"))
         head = head.replace("下面是从一份单据里读出来的全部内容。", "这是一份单据的扫描件。")
         head = head.replace("\n【原文开始】\n", "")
         obj, err = _ask(head, cfg=cfg, progress=progress, pdf=content.raw_pdf,
@@ -148,11 +189,12 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         return out
     out.raw = obj
     out.flags = list(content.flags)
-    _build(out, obj, layout_key)
+    _build(out, obj, layout_key, blank_keys)
     return out
 
 
-def _build(out: FormResult, obj: dict, layout_key: str) -> None:
+def _build(out: FormResult, obj: dict, layout_key: str,
+           blank_keys: list[str] | None = None) -> None:
     items = []
     for raw in (obj.get("items") or []):
         if not isinstance(raw, dict):
@@ -203,6 +245,13 @@ def _build(out: FormResult, obj: dict, layout_key: str) -> None:
     for key in ("customer_address", "customer_rep", "customer_tel",
                 "customer_bank", "customer_bank_account", "customer_tax_no"):
         values[key] = _s(obj.get(key))
+    # **空白原版上有几个空就收几个**（2026-09-16）：模板里新加一格、或者这一种单据本来就有
+    # 我们没写进代码的格子（订单的「业务经理 / 制单人」就是），照样接得住——
+    # 日期那两格仍走 `_date`（切掉模型顺手抄回来的那段表上印好的说明）。
+    for key in blank_keys or ():
+        if key in values:
+            continue
+        values[key] = _date(obj.get(key)) if key.endswith("_date") else _s(obj.get(key))
     mode = _delivery_mode(_s(obj.get("delivery_mode")))
     if mode:
         values["delivery_mode"] = mode

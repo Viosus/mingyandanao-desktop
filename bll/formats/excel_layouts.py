@@ -174,6 +174,130 @@ def available() -> list[ExcelLayout]:
     return [load_layout(d["key"]) for d in _declared()]
 
 
+# ---------------------------------------------------------------- 把空白原版喂给模型
+
+#: 模板里那两个打勾的格子由**模块**决定，不问模型（2026-09-08 口径：
+#: 合同上印错运输责任比空着严重得多，认不出两个框都留空）。
+#: 它们对应的语义问题是「提货方式」，在 `_ASK_EXTRA` 里问。
+_MODULE_FILLS = ("pickup_ship", "pickup_self")
+
+#: 模板上没有空格、但渲染那边要用的几项（问法与模板上的空格并列交给模型）
+_ASK_EXTRA = {
+    "delivery_mode": "提货方式，只回「代办运输」或「自提」两者之一；原文两个框都没打勾就填 null",
+    "supplier": "供方公司全称",
+    "project_name": "项目名称",
+    "customer_tax_no": "需方税号",
+}
+
+#: 占位符 key → 问模型时补一句怎么填（模板上的标签已经说明了「这一格是什么」，
+#: 这里只补「要填成什么样子」）。没列到的 key 按标签原样问。
+_BLANK_HINT = {
+    "customer": "公司全称，照原文抄",
+    "contract_no": "合同号 / 单号，照原文抄",
+    "order_date": "订货日期，照原文抄",
+    "delivery_date": "交货日期本身，只要日期；后面括号里的固定说明是表上印好的，不要抄进来",
+    "requirements": "整段加工要求原文，一行一条、换行分隔；**这一项最容易漏**，"
+                    "它通常在表格右边那一整栏里或者表格下方，抄全、一条不许少",
+}
+
+
+@dataclass
+class Blank:
+    """空白原版上的一个空格：`key` 是模板里的占位符名，`label` 是它在表上的那句话。"""
+
+    key: str = ""
+    label: str = ""
+    cell: str = ""
+
+    @property
+    def ask(self) -> str:
+        hint = _BLANK_HINT.get(self.key, "")
+        said = f"表上写着「{self.label}」" if self.label else "表上这一格没有标签"
+        return f"{said}；{hint}" if hint else said
+
+
+def _clean_label(text: str, key: str) -> str:
+    """一格的原文 → 给模型看的标签。把占位符抹掉、只留人看得懂的那句话。"""
+    import re
+
+    said = re.sub(r"\{\{[a-zA-Z0-9_]+\}\}", "＿＿", str(text or ""))
+    said = " ".join(said.split())
+    return said[:60]
+
+
+def template_blanks(layout: ExcelLayout) -> list[Blank]:
+    """**把空白原版上的每一个空格读出来**（2026-09-16 用户：「没有把 samples 里的合同.xls
+    喂给 ai，让它用提取到的信息去填这个模板」）。
+
+    在此之前问模型的是**我们自己写死的一份字段清单**——模板长什么样、上面有几个空、
+    每个空的标签是什么，模型从头到尾没见过。两个后果：模板改一格（加一项、改个叫法），
+    问法不会跟着改，那一格从此静默空着；而模型也不知道自己填的东西要落到哪儿。
+    现在逐格扫 `{{key}}`，把 key 与它在表上的那句话一起交出去。
+
+    同一个 key 在表上出现两次（「需方：」与落款「需方 单位：」都是 customer）只问一次。
+    `_MODULE_FILLS` 那两个打勾的格子不问模型（铁律 1：打勾由模块按提货方式定）。
+    """
+    import re
+
+    from bll.exports_contract import find_template
+
+    path = find_template(layout.template) if layout.template else None
+    if path is None:
+        return []
+    try:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(str(path))
+    except Exception as exc:  # noqa: BLE001 - 细节进日志，调用方退回老问法
+        import sys
+
+        print(f"[excel_layouts] 读不了模板空格 {path}: {exc!r}", file=sys.stderr, flush=True)
+        return []
+    out: list[Blank] = []
+    seen: set[str] = set()
+    try:
+        for row in wb.active.iter_rows():
+            for cell in row:
+                text = str(cell.value or "")
+                for key in re.findall(r"\{\{([a-zA-Z0-9_]+)\}\}", text):
+                    if key in seen or key in _MODULE_FILLS:
+                        continue
+                    seen.add(key)
+                    out.append(Blank(key=key, label=_clean_label(text, key),
+                                     cell=cell.coordinate))
+    finally:
+        wb.close()
+    return out
+
+
+def template_picture(layout: ExcelLayout, *, max_rows: int = 40) -> str:
+    """空白原版的**版面**，摆成一段文字交给模型：每行一句，空格写成「＿＿」。
+
+    光给一串 key 不够——模型要知道这张表长什么样（抬头、表体那几列、合计行、
+    付款方式行、落款），才知道自己抄回来的东西该是什么粒度。
+    """
+    from bll.exports_contract import find_template
+
+    path = find_template(layout.template) if layout.template else None
+    if path is None:
+        return ""
+    try:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(str(path))
+    except Exception:  # noqa: BLE001 - 给不出版面就退回只给空格清单
+        return ""
+    lines: list[str] = []
+    try:
+        for row in wb.active.iter_rows(max_row=max_rows):
+            cells = [_clean_label(c.value, "") for c in row if str(c.value or "").strip()]
+            if cells:
+                lines.append(" | ".join(cells))
+    finally:
+        wb.close()
+    return "\n".join(lines)
+
+
 #: 版式列角色 ← 料单表（ScanTable）的哪一格。厂里那三张表的「面积」列写的是**该行总面积**
 #: （CLAUDE.md 2026-09-07 逐格实测：3130×1415×2 = 8.8579 ㎡），所以取 total_area_m2 不是单片。
 #: 单价与金额料单上没有，一律留空——缺值如实说，绝不算一个出来（铁律 3）。

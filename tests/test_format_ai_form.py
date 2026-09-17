@@ -221,3 +221,100 @@ def test_the_layout_path_goes_through_the_real_template(monkeypatch, tmp_path) -
     wb = openpyxl.load_workbook(path)
     assert "加工承揽合同" in wb.sheetnames
     assert "逐格核对" in said and "**" not in said          # 铁律 5：产物文案纯文字
+
+
+# ------------------------------------------ ④ 把空白原版本身喂给模型（2026-09-17 用户）
+
+def _prompt_of(seen: dict) -> str:
+    content = seen["messages"][0]["content"]
+    return content if isinstance(content, str) else "".join(
+        p.get("text", "") for p in content if isinstance(p, dict))
+
+
+def test_the_blank_form_itself_goes_into_the_prompt(monkeypatch) -> None:
+    """用户原话：「没有把 samples 里的合同.xls 喂给 ai，让它用提取到的信息去填这个模板。」
+
+    在此之前问的是一份**写死在代码里**的字段清单——模板长什么样、上面有几个空、
+    每个空的标签写的是什么，模型从头到尾没见过。现在把空白原版的版面摆进提示词，
+    空格写成「＿＿」。
+    """
+    from bll.formats.ai_form import fill_doc_form
+
+    seen = _stub(monkeypatch, _payload())
+    fill_doc_form(_content(), "contract")
+    prompt = _prompt_of(seen)
+    assert "空白原版长这样" in prompt
+    assert "锦绣前程玻璃有限责任公司加工承揽合同" in prompt      # 抬头
+    assert "需方：＿＿" in prompt                              # 空格标成了「＿＿」
+    assert "备注：1.本合同所述部分商品" in prompt               # 表上印好的条款也看得见
+
+
+def test_every_blank_in_the_template_is_asked_for(monkeypatch) -> None:
+    """模板里有几个 `{{占位符}}` 就问几个。**打勾那两个不问**——提货方式由模块按词定，
+    认不出两个框都空着（2026-09-08：正式合同上印错运输责任比空着严重得多）。"""
+    import re
+
+    from bll.exports_contract import find_template
+    from bll.formats.ai_form import fill_doc_form
+
+    seen = _stub(monkeypatch, _payload())
+    fill_doc_form(_content(), "contract")
+    prompt = _prompt_of(seen)
+    path = find_template("加工承揽合同.xlsx")
+    assert path is not None
+    wb = openpyxl.load_workbook(str(path))
+    keys = set()
+    for row in wb.active.iter_rows():
+        for cell in row:
+            keys.update(re.findall(r"\{\{([a-zA-Z0-9_]+)\}\}", str(cell.value or "")))
+    assert keys, "模板里应该有占位符"
+    for key in keys - {"pickup_ship", "pickup_self"}:
+        assert f'"{key}"' in prompt, f"模板上有 {key} 这个空，提示词里却没问"
+    assert '"pickup_ship"' not in prompt and '"pickup_self"' not in prompt
+
+
+def test_order_blanks_reach_the_sheet(monkeypatch, tmp_path) -> None:
+    """订单模板上的「业务经理」「制单人」两个空，写死那份清单里根本没有，
+    于是出来的单子那两格恒空。现在由模板说了算，它们一路填到纸面上。"""
+    from bll.exports_order_xls import render_order_sheet
+    from bll.formats.ai_form import fill_doc_form
+
+    seen = _stub(monkeypatch, _payload(salesman="李四", preparer="王五"))
+    form = fill_doc_form(_content(), "order")
+    assert '"salesman"' in _prompt_of(seen) and '"preparer"' in _prompt_of(seen)
+    assert form.values.get("salesman") == "李四"
+    assert form.values.get("preparer") == "王五"
+    out, _missing, _note = render_order_sheet(form.data, form.values,
+                                              out_path=tmp_path / "订单.xlsx")
+    said = "\n".join(str(c.value) for row in openpyxl.load_workbook(out).active.iter_rows()
+                     for c in row if c.value)
+    assert "业务经理：李四" in said and "制单人：王五" in said
+
+
+def test_a_new_blank_needs_no_code_change(monkeypatch, tmp_path) -> None:
+    """模板加一格就该能用——**写死一份 key 表的代价是「模板加一格 = 那一格从此静默空着」**，
+    而没有人会发现。这条用一份临时模板证明整条链是模板说了算。"""
+    import shutil
+
+    from bll.exports_contract import find_template
+    from bll.formats import excel_layouts
+    from bll.formats.ai_form import fill_doc_form
+
+    src = find_template("加工承揽合同.xlsx")
+    assert src is not None
+    fake = tmp_path / "加工承揽合同.xlsx"
+    shutil.copyfile(src, fake)
+    wb = openpyxl.load_workbook(str(fake))
+    wb.active["A30"] = "监理单位：{{supervisor}}"      # 表尾之外的空行，避开合并区
+    wb.save(str(fake))
+    monkeypatch.setattr(excel_layouts, "find_template", lambda _n: fake, raising=False)
+    monkeypatch.setattr("bll.exports_contract.find_template", lambda _n: fake)
+
+    seen = _stub(monkeypatch, _payload(supervisor="河北某监理"))
+    form = fill_doc_form(_content(), "contract")
+    assert '"supervisor"' in _prompt_of(seen), "模板上新加的空要跟着被问"
+    assert form.values.get("supervisor") == "河北某监理"
+    from bll.exports_contract_xls import build_values
+
+    filled, _missing = build_values(form.data, form.values, "加工要求")
+    assert filled.get("supervisor") == "河北某监理", "渲染那边也要接得住"
