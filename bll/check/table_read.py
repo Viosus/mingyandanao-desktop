@@ -30,9 +30,6 @@ import csv
 from dataclasses import dataclass, field
 from pathlib import Path
 
-#: 认得出的表格后缀
-TABLE_SUFFIXES = (".xlsx", ".xlsm", ".xls", ".csv")
-
 #: 找表头时最多往下看几行（真实单据的抬头最多三五行）
 _HEADER_SCAN_ROWS = 12
 #: 一行至少有这么多个非空格子才可能是表头
@@ -210,10 +207,16 @@ def _truncated_note(n_rows: int, n_cols: int, max_rows: int, max_cols: int) -> s
 
 
 def read_tables(path: str | Path, *, max_rows: int = MAX_ROWS,
-                max_cols: int = MAX_COLS) -> list[GenericTable]:
-    """读一份表格文件里的所有工作表。**不抛**：读不出就回一张带 note 的空表。"""
+                max_cols: int = MAX_COLS, fmt: str = "") -> list[GenericTable]:
+    """读一份表格文件里的所有工作表。**不抛**：读不出就回一张带 note 的空表。
+
+    `fmt`：调用方**按内容**判出来的格式（"csv" / "xls" / "xlsx"），口径与说辞同
+    `read_grids`——2026-09-17 核对框也改成按内容判档，这一侧不跟着改就又是
+    「判得出、读不了」（云端取回的文件按 oss_key 命名，天然可能没有原后缀）。
+    留空 = 仍按后缀，老调用方一个字不用改。
+    """
     p = Path(path)
-    suffix = p.suffix.lower()
+    suffix = (f".{fmt.lstrip('.')}" if fmt else p.suffix).lower()
     try:
         if suffix == ".csv":
             return [_read_csv(p, max_rows, max_cols)]
@@ -335,9 +338,17 @@ def _read_xls(p: Path, max_rows: int, max_cols: int) -> list[GenericTable]:
 
 
 def _read_xlsx(p: Path, max_rows: int, max_cols: int) -> list[GenericTable]:
+    import io as _io
+
     from openpyxl import load_workbook
 
-    book = load_workbook(str(p), read_only=True, data_only=True)
+    # **openpyxl 自己也按后缀拦**（InvalidFileException: does not support .dat）。
+    # 按内容判出来的 xlsx，名字叫什么不作数——交给它一个文件对象就不拦了
+    # （同 `read_grids` 里那一处，2026-09-17 补到这一条路上）。
+    src = str(p)
+    if p.suffix.lower() not in (".xlsx", ".xlsm"):
+        src = _io.BytesIO(p.read_bytes())
+    book = load_workbook(src, read_only=True, data_only=True)
     out = []
     for sheet in book.worksheets:
         grid = [[_text(v) for v in line]

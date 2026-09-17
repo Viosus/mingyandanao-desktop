@@ -394,9 +394,14 @@ def validate_understanding(raw: dict, views: list[FileView]) -> tuple[dict, list
             if kind:
                 dropped.append(f"文件 {idx}：AI 写的单据类型「{kind}」不在名册里，按「其他」算")
             kind = "other"
-        entry = {"file": idx, "doc_kind": kind, "why": _s(f.get("why")),
-                 "customer": _s(f.get("customer")), "supplier": _s(f.get("supplier")),
-                 "project": _s(f.get("project")), "tables": [], "text_fields": []}
+        # **只留下游真读的那几样**（2026-09-16 排查）：`why` 进「AI 认表」那条发现，
+        # `tables` 给 `apply_mapping` 认列。原先还收 `customer` / `supplier` / `project`
+        # 与 `text_fields`（提示词里要求「逐字抄的原文」，冠鲁那份加工要求 374 字），
+        # 收下来之后**全仓没有一处读过**——白烧模型的输出 token，还让它在抄原文上
+        # 分心；抬头那几格本来就由 `cross_box._head_diff` 确定性地比（铁律 1），
+        # 文字原文由 `pairs` 的 `a_text` / `b_text` 带着，两处都不缺它。
+        # 提示词里同批删掉了这四项，两边要一起改，别只改一边。
+        entry = {"file": idx, "doc_kind": kind, "why": _s(f.get("why")), "tables": []}
         for t in _as_list(f.get("tables")):
             if not isinstance(t, dict):
                 continue
@@ -408,10 +413,6 @@ def validate_understanding(raw: dict, views: list[FileView]) -> tuple[dict, list
             entry["tables"].append({"sheet": _s(t.get("sheet")), "role": role,
                                     "header_row": _as_int(t.get("header_row")) or 0,
                                     "columns": cols})
-        for tf in _as_list(f.get("text_fields")):
-            if isinstance(tf, dict) and _s(tf.get("name")):
-                entry["text_fields"].append({"name": _s(tf.get("name")),
-                                             "text": _s(tf.get("text"))})
         u["files"].append(entry)
 
     for pr in _as_list(raw.get("pairs")):

@@ -162,3 +162,69 @@ def test_semantics_never_calls_a_model() -> None:
     src = (ROOT / "bll" / "check" / "semantics.py").read_text(encoding="utf-8")
     for banned in ("llm_client", "bll.ai.", "qwen", "vision", "requests", "httpx"):
         assert banned not in src, f"semantics.py 里出现了模型调用：{banned}"
+
+
+# ---------------------------------------------------------------- 配置那四个旋钮
+
+def test_the_semantics_knobs_are_actually_read() -> None:
+    """`config/check_rules.yaml` 的 semantics 段**真的管用**（2026-09-17 接上）。
+
+    在此之前那四项一处也没人读：enabled 关不掉词典、compound 关不掉切段、
+    severity_narrower 是空的（broader 与 narrower 共用 generic.severity_broader）。
+    **旋钮转了没反应比没有旋钮糟**——配置要现读、改完即生效（铁律 4）。
+    """
+    from bll.check.semantics import load_params
+
+    # 缺省 = 接上之前的行为；narrower 没写就跟 broader 同值
+    assert load_params(None) == {"enabled": True, "compound": True,
+                                 "severity_broader": "warning", "severity_narrower": "warning"}
+    # 老配置里只有 generic.severity_broader 时仍按它走（不推翻现场 yaml）
+    assert load_params(None, fallback_severity="error")["severity_narrower"] == "error"
+    got = load_params({"semantics": {"enabled": False, "compound": False,
+                                     "severity_broader": "info",
+                                     "severity_narrower": "error"}})
+    assert got == {"enabled": False, "compound": False,
+                   "severity_broader": "info", "severity_narrower": "error"}
+
+
+def test_turning_the_knobs_changes_what_the_vocabulary_says() -> None:
+    """三个旋钮各自的效果，逐个验一遍——**只验行为，不验措辞以外的东西**。"""
+    from bll.check.semantics import DIFFER, NARROWER, SAME, Vocabulary
+
+    vocab = Vocabulary({"超白": "超白玻璃"}, {"low-e": ["镀膜玻璃"]})
+    assert vocab.compare("双银Low-E", "双银镀膜玻璃")[0] == NARROWER
+
+    no_compound = vocab.configured({"enabled": True, "compound": False})
+    assert no_compound.compare("双银Low-E", "双银镀膜玻璃")[0] == DIFFER
+    assert no_compound.compare("超白", "超白玻璃")[0] == SAME, "关的是切段，不是词典"
+
+    off = vocab.configured({"enabled": False, "compound": True})
+    verdict, why = off.compare("超白", "超白玻璃")
+    assert verdict == DIFFER
+    assert "没查语义词典" in why, "关了词典要说在明处，不许让人以为查过了"
+
+    # **不许就地改调用方那一份**：同一份词表可能同时给几处用
+    assert vocab.compare("超白", "超白玻璃")[0] == SAME
+
+
+def test_broader_and_narrower_can_have_different_severities() -> None:
+    """「这边写得更具体」是替对方定死了口径，本来就该比「更笼统」重。"""
+    from bll.check.generic_diff import compare_tables
+    from bll.check.semantics import Vocabulary
+    from bll.check.table_read import GenericRow, GenericTable
+
+    def table(config: str) -> GenericTable:
+        return GenericTable(source="t.csv", headers=["编号", "配置"],
+                            rows=[GenericRow(row_no=2, cells={"编号": "A1", "配置": config})])
+
+    cfg = {"generic": {"enabled": True, "severity": "error"},
+           "semantics": {"severity_broader": "info", "severity_narrower": "warning"}}
+    vocab = Vocabulary({}, {"low-e": ["镀膜玻璃"]})
+    got, _how = compare_tables(table("镀膜玻璃"), table("Low-E"), cfg=cfg,
+                               left_label="框 1", right_label="框 2", vocab=vocab)
+    sev = {f.severity for f in got if f.rule_id == "table-value-diff"}
+    assert sev == {"info"}, "左边更笼统 = broader"
+    got, _how = compare_tables(table("Low-E"), table("镀膜玻璃"), cfg=cfg,
+                               left_label="框 1", right_label="框 2", vocab=vocab)
+    sev = {f.severity for f in got if f.rule_id == "table-value-diff"}
+    assert sev == {"warning"}, "左边更具体 = narrower，两个方向不许共用一个值"

@@ -266,7 +266,9 @@ locate:
 generic:
   enabled: true
   severity: error           # 值对不上 / 一边有一边没有
-  severity_broader: warning # 「一边更笼统」——不是错，但值得看一眼（见 semantics 段）
+  # 「一边更笼统」——不是错，但值得看一眼。**下面 semantics 段写了就以那份为准**
+  # （2026-09-17：那一段以前一处也没人读，现在接上了；这一格留着是为了不推翻老配置）
+  severity_broader: warning
   number_tol: 0             # 数字容差（绝对值）。料单带小数、ERP 取整时可设 1
   max_report: 60            # 同一对表最多列多少条差异；超出的会如实说还有更多
 
@@ -280,8 +282,13 @@ generic:
 #   dict_type = 'is_a'   → 上下位：variant 是 standard 的一种（Low-E → 镀膜玻璃）
 # 词典页上就能增删；**零 DDL**，共库不让加列这条约束天然满足。
 # AI 只能**提议**词条（落成 status='pending'，人点头才生效），同读图词典的闭环。
+#
+# 这四项 2026-09-17 才真正接上代码（在此之前**一处也没人读**：关不掉词典、关不掉切段，
+# broader 与 narrower 共用 generic.severity_broader 一个值）。缺省在
+# `bll/check/semantics.DEFAULTS`，**逐项等于接上之前的行为**——升级上来的机器上
+# 这一段根本不存在（装机那天铺的 yaml 覆盖安装原样保留），行为一个字不变。
 semantics:
-  enabled: true
+  enabled: true             # false = 不查词典，只按字面比（界面上会说明这一次没查）
   # 上下位关系怎么算。两个方向严重程度本来就不一样，所以分开配：
   #   broader  —— 这边写得更笼统（对方写 Low-E、这边写镀膜）：通常不算错
   #   narrower —— 这边写得更具体（对方写镀膜、这边写 Low-E）：替对方做了假设

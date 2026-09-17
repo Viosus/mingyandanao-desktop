@@ -142,14 +142,18 @@ def probe_channel() -> tuple[bool, str]:
 
 
 def open_drawing(path: str | Path, *, thumbnail_dir: str | Path | None = None,
-                 convert_dwg: bool = True) -> DrawingDoc:
+                 convert_dwg: bool = True, fmt: str = "") -> DrawingDoc:
     """读一张图纸（DXF 直读；DWG 视配置自动转换后读）。
 
     转换不可用时不抛异常：返回 read_drawing() 的基础信息版并把中文原因放进 warnings，
     界面据此提示用户去设置页配 CAD 通道。
+
+    `fmt`：调用方按内容判好的格式（"dxf" / "dwg"），留空 = 老行为（detect_format +
+    后缀兜底）。2026-09-17 随核对框「按内容判档」补上：没这个口子的话，一份没有后缀的
+    DXF 判得出也读不了（`detect_format` 对 DXF 返回 unknown，它没有魔数）。
     """
     src = Path(path)
-    fmt = detect_format(src)
+    fmt = str(fmt or "").strip() or detect_format(src)
     if fmt == "dxf" or src.suffix.lower() == ".dxf":
         doc = read_dxf(src)
         doc.channel = "dxf"

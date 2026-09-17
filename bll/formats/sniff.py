@@ -1,7 +1,8 @@
 """这份文件到底是什么：**只看内容，不看后缀**（2026-09-16 用户「不要让后缀影响功能，
 就算我没放『料单』的后缀，也要可以正常转格式」）。
 
-为什么不直接用 `bll/parsers/registry.detect_format`（那份仍然是导入链路与核对框的判据，不动）：
+为什么不直接用 `bll/parsers/registry.detect_format`（那份仍然是导入链路的判据；核对框
+2026-09-17 也改成走本模块了，见 `bll/check/from_files.read_into`）：
 - 它对 **OLE2 与 ZIP 两种容器仍然要看后缀**来分 xls / doc、xlsx / docx。实测把
   `26.8.13山东冠鲁歇甲城料单带单价.xls` 改名成 `表.txt`、把 `下单信息表.docx` 改名成 `东西.dat`，
   它一律返回 `unknown`——正是用户说的「后缀影响功能」。这里改成**往容器里看一眼**：
@@ -12,7 +13,8 @@
   顺带拿到四档（文字版 / 矢量图纸 / 扫描件 / 扫描图上描过线）。
 - 它对 DXF、txt、csv 这类**纯文本格式**返回 `unknown`（它们没有魔数）。这里按内容认：
   DXF 看有没有 `SECTION` + `$ACADVER` / `ENTITIES` 这组标记，其余可解码的按文本算，
-  能用 csv.Sniffer 认出分隔符的再细分成 csv。
+  分隔符由 `_pick_delimiter` 自己挑（不用 csv.Sniffer，它对「抬头独占一行」的表整份判不出），
+  大多数行同宽且不止一列才细分成 csv。
 
 **魔数常量从 registry 借**（`_OLE2_MAGIC` 那几个），不另抄一份——两份魔数表迟早走样。
 
@@ -99,6 +101,32 @@ class Sniff:
     def is_table_file(self) -> bool:
         """本来就是一张表（逐格读得出来，不用模型）。"""
         return self.kind in ("sheet", "csv")
+
+
+def sheet_format(path: str | Path, got: "Sniff | None" = None) -> str:
+    """一份表是 csv / xls / xlsx 里的哪一种——**看内容，不看后缀**。返回 "" = 判不出。
+
+    `sniff` 只分到「sheet / csv」两档，容器类型要再看一眼魔数：OLE2 = 老 xls，ZIP = xlsx。
+    产物交给 `table_read.read_grids/read_tables` 的 `fmt=`，那边判不出就退回按后缀（老行为）。
+
+    **这份判据只此一处**（2026-09-17 从 `bll/formats/content._sheet_fmt` 搬来，那边改为
+    委托本函数）：核对框 2026-09-17 也改成按内容判档之后，同一句判据就会有三个抄本，
+    而本仓的教训是「两处各写一份判据的下场就是修了一处、另一处还错着」
+    （`pdf_scale.is_scale_pair` 与 `sheets` 那一对）。
+    """
+    p = Path(str(path))
+    if got is not None and got.kind == "csv":
+        return "csv"
+    try:
+        with p.open("rb") as fh:
+            head = fh.read(8)
+    except OSError:
+        return ""
+    if head.startswith(_OLE2_MAGIC):
+        return "xls"
+    if head.startswith(_ZIP_MAGIC):
+        return "xlsx"
+    return ""
 
 
 def sniff(path: str | Path) -> Sniff:
@@ -256,18 +284,46 @@ def _looks_like_dxf(text: str) -> bool:
     return any(w in head for w in ("$ACADVER", "HEADER", "ENTITIES", "AutoCAD"))
 
 
+def _pick_delimiter(lines: list[str]) -> str:
+    """这堆行是用哪个分隔符分列的。认不出返回空串。
+
+    **不用 `csv.Sniffer`**（2026-09-17 换掉）：它要求各行的分隔符个数一致，而真实表格
+    第一行常常是独占一格的抬头（「某某项目玻璃清单」），它当场 `Could not determine
+    delimiter` 整份判成纯文本——核对框改成按内容判档之后，这种文件会被当文字读，
+    明细一行都进不了比对（`tests/test_check_ai_review.py` 造的那份 odd.csv 就是）。
+    这里改成看**哪个分隔符在大多数行里出现同样多次**，抬头与末行的「合计」不作数。
+    """
+    best, best_score = "", ()
+    for delim in (",", ";", "\t"):
+        counts = [ln.count(delim) for ln in lines]
+        nonzero = [c for c in counts if c]
+        if len(nonzero) < 2:
+            continue
+        common = max(set(nonzero), key=nonzero.count)
+        hits = nonzero.count(common)
+        if hits < 2 or hits < len(lines) * 0.6:
+            continue
+        score = (hits, common)
+        if score > best_score:
+            best, best_score = delim, score
+    return best
+
+
 def _looks_like_csv(text: str) -> bool:
-    sample = "\n".join(text.splitlines()[:20])
-    if sample.count("\n") < 1:
+    lines = [ln for ln in text.splitlines()[:20] if ln.strip()]
+    if len(lines) < 2:
         return False
-    try:
-        dialect = _csv.Sniffer().sniff(sample, delimiters=",;\t")
-    except Exception:  # noqa: BLE001 - 认不出就是普通文本
+    delim = _pick_delimiter(lines)
+    if not delim:
         return False
-    rows = list(_csv.reader(io.StringIO(sample), dialect))
-    rows = [r for r in rows if any(c.strip() for c in r)]
+    rows = [r for r in _csv.reader(io.StringIO("\n".join(lines)), delimiter=delim)
+            if any(c.strip() for c in r)]
     if len(rows) < 2:
         return False
-    widths = {len(r) for r in rows}
-    # 每一行的格数一致、且真的不止一列，才算一张表
-    return len(widths) == 1 and next(iter(widths)) >= 2
+    # **不要求每一行都一样宽**：抬头一行、末尾「合计」一行都可以不同宽，
+    # 但一份没有表格结构的散文照样过不了（大多数行必须同宽且不止一列）。
+    widths: dict[int, int] = {}
+    for r in rows:
+        widths[len(r)] = widths.get(len(r), 0) + 1
+    width, n = max(widths.items(), key=lambda kv: (kv[1], kv[0]))
+    return width >= 2 and n >= 2 and n >= len(rows) * 0.6

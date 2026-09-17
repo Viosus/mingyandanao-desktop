@@ -60,6 +60,43 @@ _MAX_HOPS = 8
 #: 这几个字符本身**不进内容**，只用来切；切完两边段数不一致就不往下判。
 _SEPARATORS = "+/、，,；;　 ()（）[]【】"
 
+#: 语义比对那几个旋钮的**代码层缺省**（2026-09-17 接上）。
+#:
+#: 这四项在 `config/check_rules.yaml` 的 `semantics:` 段里躺了三天**一处也没人读**
+#: ——`enabled` 关不掉词典、`compound` 关不掉切段、`severity_narrower` 更是空的：
+#: broader 与 narrower 一直共用 `generic.severity_broader` 那一个值，而 YAML 注释
+#: 明写着「两个方向严重程度本来就不一样，所以分开配」。**旋钮转了没反应比没有旋钮糟**
+#: （铁律 4 的反面：配置要现读、改完即生效）。
+#:
+#: 缺省**逐项等于接上之前的行为**，所以升级上来的机器（yaml 里根本没有这一段，
+#: `bll/config` 命中第一份就整份返回、不与模板合并）行为一个字不变——
+#: 同 `material-dup` 缺省严重度那个坑，别把缺省只写在 YAML 里。
+DEFAULTS = {"enabled": True, "compound": True,
+            "severity_broader": "warning", "severity_narrower": ""}
+
+
+def load_params(cfg: dict | None, *, fallback_severity: str = "") -> dict:
+    """读 `semantics:` 段。**认不出的值一律退回缺省，不猜**。
+
+    `fallback_severity` 是调用方那一族原有的严重度（`generic.severity_broader`），
+    留着是为了不推翻现场 yaml：`semantics:` 段没写时仍按它走；写了就以它为准
+    （更具体的那一份说了算）。narrower 没单独写时跟 broader 同值——
+    **这正是接上之前的行为**，不是新判断。
+    """
+    sec = ((cfg or {}).get("semantics") or {})
+    got = dict(DEFAULTS)
+    if not isinstance(sec, dict):
+        sec = {}
+    for key in ("enabled", "compound"):
+        val = sec.get(key)
+        if isinstance(val, bool):
+            got[key] = val
+    broader = str(sec.get("severity_broader") or "").strip()
+    got["severity_broader"] = broader or fallback_severity or DEFAULTS["severity_broader"]
+    narrower = str(sec.get("severity_narrower") or "").strip()
+    got["severity_narrower"] = narrower or got["severity_broader"]
+    return got
+
 
 def _split(text: str) -> list[str]:
     """按分隔符切段，空段丢掉。"""
@@ -103,13 +140,33 @@ class Vocabulary:
     词典页改完即生效，口径同 `load_check_rules`（铁律 4）。
     """
 
-    def __init__(self, synonyms: dict | None = None, is_a: dict | None = None) -> None:
+    def __init__(self, synonyms: dict | None = None, is_a: dict | None = None,
+                 *, enabled: bool = True, compound: bool = True) -> None:
         self._syn = {_clean(k): _clean(v) for k, v in (synonyms or {}).items() if k and v}
         self._is_a: dict[str, set[str]] = {}
         for narrow, wide in (is_a or {}).items():
             for w in ([wide] if isinstance(wide, str) else list(wide or [])):
                 if narrow and w:
                     self._is_a.setdefault(_clean(narrow), set()).add(_clean(w))
+        #: 两个旋钮来自 `config/check_rules.yaml` 的 `semantics:` 段（`load_params`）。
+        #: 缺省都是 True = 接上这两个旋钮之前的行为。
+        self._enabled = bool(enabled)
+        self._compound = bool(compound)
+
+    def configured(self, params: dict | None) -> "Vocabulary":
+        """按 `load_params` 给的那几项返回一份同词条、不同旋钮的词表。
+
+        **不改自己**：词表由调用方（核对页）从库里装好传进来，同一份可能同时给几处用；
+        就地改旗标会让另一处莫名其妙换了行为。旗标没变就原样返回自己。
+        """
+        want_on = bool((params or {}).get("enabled", True))
+        want_compound = bool((params or {}).get("compound", True))
+        if want_on == self._enabled and want_compound == self._compound:
+            return self
+        out = Vocabulary(enabled=want_on, compound=want_compound)
+        out._syn = dict(self._syn)                       # noqa: SLF001 - 同类
+        out._is_a = {k: set(v) for k, v in self._is_a.items()}   # noqa: SLF001
+        return out
 
     @classmethod
     def from_db(cls, conn, *, dict_types=None) -> "Vocabulary":
@@ -183,15 +240,28 @@ class Vocabulary:
         结果四选一：`same` / `broader`（左边更笼统）/ `narrower`（左边更具体）/ `differ`。
         **认不出关系一律 `differ`，不猜**——但措辞要说清是「看不出关系」而不是「肯定不同」。
         """
+        if not self._enabled:
+            # 词典被关掉了（`semantics.enabled: false`）：只按字面比，**并说清没查过词典**
+            # ——空词表那条路会说「词典里也查不到这两个词的关系」，那是句假话
+            # （同 2026-09-15 没登录时静默按字面比那一处的教训）。
+            a_raw, b_raw = str(left or "").strip(), str(right or "").strip()
+            if _clean(a_raw) == _clean(b_raw):
+                return SAME, ""
+            return DIFFER, (f"「{a_raw or '空着'}」与「{b_raw or '空着'}」对不上"
+                            "（这一次没查语义词典，只按字面比）。")
         verdict, why = self._plain(left, right)
         if verdict != DIFFER:
             return verdict, why
-        return self._compound(str(left or "").strip(), str(right or "").strip())
+        if not self._compound:
+            return verdict, why
+        return self._compound_verdict(str(left or "").strip(), str(right or "").strip())
 
     def _plain(self, left, right) -> tuple[str, str]:
         """整格直接比：归一 → 相等 → 上下位。**不切段、不递归。**
 
-        `compare` 与 `_compound` 都走这一支。分出来是因为 `_compound` 切完段之后
+        `compare` 与 `_compound_verdict` 都走这一支（后者 2026-09-17 从 `_compound`
+        改名——`self._compound` 现在是那个开关旗标，同名会把方法盖掉）。
+        分出来是因为切完段之后
         还要再比一次，而它当初直接回调 `compare` 造成了无限递归
         （`钢化` 对 `Low-E` 切不开、剥不掉，原样再比一遍就自己叫自己）——
         测试一跑就红，值得留个记号。
@@ -216,7 +286,7 @@ class Vocabulary:
 
     # ---- 长串里的一小处差异 ----
 
-    def _compound(self, a_raw: str, b_raw: str) -> tuple[str, str]:
+    def _compound_verdict(self, a_raw: str, b_raw: str) -> tuple[str, str]:
         """整格对不上时，再看看**差异是不是只落在其中一段上**。
 
         真实的玻璃配置是一长串：

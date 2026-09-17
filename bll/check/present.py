@@ -47,9 +47,6 @@ _PAIR_SEP = "　对　"
 _PART_SEP = "/"
 _SHOW_SEP = " · "
 
-#: 认得出的几种前缀：前缀 → 这一段是不是「文件」
-_KIND_PREFIXES = ("料单", "任务单", "合同", "图纸")
-
 
 def _basename(text: str) -> str:
     """路径取文件名；不是路径就原样返回。"""

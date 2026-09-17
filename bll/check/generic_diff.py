@@ -30,9 +30,15 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from pathlib import Path
 
-from bll.check.semantics import BROADER, DIFFER, NARROWER, SAME, Vocabulary
+from bll.check.semantics import (
+    BROADER,
+    DIFFER,
+    NARROWER,
+    SAME,
+    Vocabulary,
+    load_params as semantic_params,
+)
 from bll.check.table_read import GenericTable
 from schemas.order import CheckFinding
 
@@ -199,8 +205,12 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
     max_report = int(params.get("max_report") or _DEFAULT_MAX_REPORT)
     num_tol = float(params.get("number_tol") or _DEFAULT_NUM_TOL)
     sev_diff = str(params.get("severity") or "error")
-    sev_broader = str(params.get("severity_broader") or "warning")
-    vocab = vocab or Vocabulary()
+    # `semantics:` 段 2026-09-17 接上（在此之前那四项没有一处代码读）：
+    # broader 与 narrower 从此各有各的严重度——「这边写得更具体」是替对方定死了口径，
+    # 本来就比「这边写得更笼统」重。没写 narrower 就跟 broader 同值 = 接上之前的行为。
+    sem = semantic_params(cfg, fallback_severity=str(params.get("severity_broader") or ""))
+    sev_broader, sev_narrower = sem["severity_broader"], sem["severity_narrower"]
+    vocab = (vocab or Vocabulary()).configured(sem)
 
     if not left.ok or not right.ok:
         which = left_label if not left.ok else right_label
@@ -224,6 +234,11 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
         how = fallback_note + why
     else:
         how = f"按《{key_left}》列对的（你指定的）。"
+
+    if not sem["enabled"]:
+        # 关了词典就**说在明处**：措辞与「没登录时词表装不上」那句同一族口径
+        # ——不说的话，逐格结论看着像查过词典才判的（铁律 3）。
+        how += "这一次没查语义词典（config 的 semantics.enabled 关着），文字只按字面比。"
 
     _ran(*RULE_IDS)                    # 对齐成功：下面四类判据都会走一遍
     li = _index(left, key_left)
@@ -276,7 +291,11 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
             if verdict == SAME:
                 continue
             reported += 1
-            sev = sev_broader if verdict in (BROADER, NARROWER) else sev_diff
+            sev = sev_diff
+            if verdict == BROADER:
+                sev = sev_broader
+            elif verdict == NARROWER:
+                sev = sev_narrower
             out.append(_finding(
                 "table-value-diff", sev,
                 f"《{key_left}》「{key}」的《{lh}》两边对不上：{why}"
@@ -317,9 +336,3 @@ def _cell_verdict(a: str, b: str, vocab: Vocabulary, num_tol: float) -> tuple[st
         return DIFFER, f"{a or '空着'} 对 {b or '空着'}（一边是数字、一边不是）"
     return vocab.compare(a, b)
 
-
-def describe_source(table: GenericTable) -> str:
-    """给界面用的一句话：这一份读成了什么。"""
-    if not table.ok:
-        return f"{Path(table.source).name}：{table.note or '没读出表格内容。'}"
-    return table.describe()

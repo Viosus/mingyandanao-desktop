@@ -222,7 +222,14 @@ def compare_boxes(boxes, cfg: dict | None = None, *,
             f"{who}，框与框之间没得比——至少要两个框里都有读得出来的单据。"
             "（单份单据自己能查的规则已经查过了。）",
             where="按框核对"))
-        return findings, checked
+        # **一条都没跑过就不许报进 checked**（2026-09-16）。原先这里照样把 5 条
+        # 跨框规则的名字交出去，于是只在一个框里放了东西时，核对报告第一节写着
+        # 「另有 3 条规则跑完没报问题：两框逐片对账、两框合计对账、两框抬头对不对得上」
+        # ——而同一份报告第三节正写着「框与框之间没得比」，**两节自相矛盾，
+        # 且第一节那句是假话**：这几条压根没有比过任何东西。
+        # 判据同 `generic_diff.compare_tables`（2026-09-15 发版前审第 ③ 条修的
+        # 「回报这一趟真正评过的规则 id」），当时只修了那一个模块，这里漏了。
+        return findings, []
 
     indexes = [index_box(b) for b in usable]
     for i in range(len(indexes)):

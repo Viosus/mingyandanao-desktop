@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll import readout
-from bll.parsers.registry import detect_format
+from bll.formats.sniff import sheet_format, sniff
 from bll.sources.scanner import classify_doc_kind
 from schemas.order import Contract, MaterialList, TaskSheet
 
@@ -177,42 +177,67 @@ def read_box(paths, *, label: str = "") -> Box:
 
 
 def read_into(box: Box, path: Path) -> None:
-    """读一份文件并挂进框里。认不出、读不出的照样登在 `box.files` 上并说清原因。"""
+    """读一份文件并挂进框里。认不出、读不出的照样登在 `box.files` 上并说清原因。
+
+    **判档只看内容，后缀一个字都不看**（2026-09-17 拍板，与格式页同一套判据）。
+    在此之前这里走 `registry.detect_format` 再用 `path.suffix` 给 `.dxf` / `.csv` 兜底，
+    两处都要命：
+    - 后缀那半截——核对框菜单第一条就是「从这一单的文件里选（含云端）」，而**云端取回的
+      文件按 oss_key 命名、天然可能没有原后缀**（插件写的那批是 UUID），于是一份 DXF 图纸
+      或 CSV 会掉进「认不出」，界面说一句读不出，人以为是文件坏了；
+    - `detect_format` 那半截——它判 PDF 用 pdfplumber 抽文字，CLAUDE.md 记的真实矢量图纸上
+      **89 秒**（`sniff` 转交 pdfium 的 `classify_pdf`，实测 0.01~0.06 秒），而且它对 OLE2/ZIP
+      两种容器仍然看后缀分 xls/doc、xlsx/docx。
+    格式页 2026-09-16 已经这么改过一轮，核对框是同一个病的第二处（同 `is_scale_pair`
+    那对：判据只该有一份）。
+    """
     if not path.is_file():
         box.files.append(BoxFile(path=str(path), note="找不到这个文件（是不是被移走了）。"))
         return
 
-    fmt = detect_format(path)
-    suffix = path.suffix.lower()
-    if suffix == ".dxf":
-        fmt = "dxf"
-    elif suffix == ".csv":
-        # CSV 没有魔数，`detect_format` 认不出；它是最典型的「任意一份表」
-        fmt = "csv"
-
-    if fmt == "csv":
-        _read_generic_table(box, path, fmt)
-    elif fmt in ("xls", "xlsx"):
-        _read_sheet(box, path, fmt)
-    elif fmt == "pdf_text":
-        _read_pdf_text(box, path, fmt)
-    elif fmt in ("dwg", "dxf"):
-        _read_drawing(box, path, fmt)
-    elif fmt == "docx":
-        _read_docx(box, path, fmt)
-    elif fmt in ("pdf_scan", "image"):
+    got = sniff(path)
+    kind = got.kind
+    # 下面这几个 `fmt` 字串是**给人看的与给读表那一侧用的**，沿用老名字
+    # （`readout.skip_reason` 与 BoxFile.fmt 都按这套词写着，别改词）。
+    if kind == "csv":
+        _read_generic_table(box, path, "csv")
+    elif kind == "sheet":
+        # 容器是 OLE2 还是 ZIP 再看一眼魔数：老 xls 与 xlsx 的读法不同
+        _read_sheet(box, path, sheet_format(path, got) or "xlsx")
+    elif kind == "pdf_text":
+        _read_pdf_text(box, path, "pdf_text")
+    elif kind in ("drawing", "pdf_vector"):
+        # 矢量图纸 PDF 也走读图那条路（`open_any_drawing` 读得出图上文字与图号），
+        # 别再丢给任务单解析器——那正是 CLAUDE.md 记的「存成 0 行明细的空壳任务单」。
+        _read_drawing(box, path, "dxf" if kind == "drawing" else "pdf_text")
+    elif kind == "docx":
+        _read_docx(box, path, "docx")
+    elif kind in ("pdf_scan", "pdf_scan_marked", "image"):
+        fmt = "image" if kind == "image" else "pdf_scan"
         # 扫描件与手绘照片：只留一张预览，**不假装读出了内容**（CLAUDE.md 实测结论）。
         # 说辞与导入链路共用一份（readout.skip_reason），免得两处说法不一致。
         from bll.drawings import open_any_drawing
 
-        box.drawings.append(open_any_drawing(path))
+        box.drawings.append(open_any_drawing(path, fmt=fmt))
         box.files.append(BoxFile(
             path=str(path), fmt=fmt, doc_kind="drawing", read=False,
             note=readout.skip_reason(fmt, registered=False)
             + "要把上面的内容录进来，去格式页做「识别 + 逐格人工核对」。"))
+    elif kind == "text":
+        # 纯文本（含改了名的 txt）：当文字读，参与图号与文字比对
+        _read_text(box, path)
     else:
-        box.files.append(BoxFile(path=str(path), fmt=fmt,
-                                 note=readout.skip_reason(fmt, registered=False)))
+        # doc（老版 Word）/ xls_html（网页表格改名的假 xls）/ unknown：读不了就如实说。
+        # `skip_reason` 认得 xls_html 与 unknown 这两个词，别的照「这种格式还不能解析」说；
+        # **判出来是什么就说是什么**（`got.zh` 是中文档名），不许把「认得出但读不了」
+        # 说成「认不出这是什么格式」。
+        if kind in ("xls_html", "unknown"):
+            why = readout.skip_reason(kind, registered=False)
+            if kind == "unknown" and got.why:
+                why = f"{why}（{got.why}）"
+        else:
+            why = f"这是{got.zh}，还不能在核对里解析，这一次没有读它的内容。"
+        box.files.append(BoxFile(path=str(path), fmt=kind, note=why))
 
 
 def _read_sheet(box: Box, path: Path, fmt: str) -> None:
@@ -251,9 +276,11 @@ def _read_generic_table(box: Box, path: Path, fmt: str, *, prefix: str = "") -> 
     """把一份表读成通用表格（不认业务，只认表头与行）。读不出就如实说。"""
     from bll.check.table_read import read_tables
 
-    tables = [t for t in read_tables(path) if t.ok]
+    # `fmt` 是按内容判出来的（"csv" / "xls" / "xlsx"），交给读表那一侧当判据——
+    # 不交的话它仍按后缀走，一份改过名或云端取回的没后缀的表就「判得出、读不了」。
+    tables = [t for t in read_tables(path, fmt=fmt) if t.ok]
     if not tables:
-        why = next((t.note for t in read_tables(path) if t.note), "没读出表格内容。")
+        why = next((t.note for t in read_tables(path, fmt=fmt) if t.note), "没读出表格内容。")
         box.files.append(BoxFile(path=str(path), fmt=fmt, note=(prefix + why).strip()))
         return
     box.tables.extend(tables)
@@ -300,12 +327,41 @@ def _read_pdf_text(box: Box, path: Path, fmt: str) -> None:
 def _read_drawing(box: Box, path: Path, fmt: str) -> None:
     from bll.drawings import open_any_drawing
 
-    doc = open_any_drawing(path)
+    # 判档已经按内容做过了，把结论交给它——不交就又退回按后缀（没后缀的 DXF 读不了）
+    doc = open_any_drawing(path, fmt=fmt)
     box.drawings.append(doc)
     box.files.append(BoxFile(
         path=str(path), fmt=fmt, doc_kind="drawing",
         read=bool(getattr(doc, "readable", False)),
         note=str(getattr(doc, "note", "") or "")))
+
+
+def _read_text(box: Box, path: Path) -> None:
+    """纯文本：当文字读，参与图号与文字比对（2026-09-17 随按内容判档补上）。
+
+    在此之前 txt 一律落进「认不出这是什么格式」——`detect_format` 对没有魔数的纯文本
+    返回 unknown。判档改成看内容之后它认得出来了，读法照 `_read_docx` 那一份
+    （只进 `box.texts`，不冒充明细：一份自由格式的文本里没有可靠的逐片结构，硬解就是编）。
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        try:
+            text = path.read_text(encoding="gbk")
+        except Exception:       # noqa: BLE001 - 读不出就如实说，不抛
+            text = ""
+    except OSError:
+        text = ""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        box.files.append(BoxFile(path=str(path), fmt="text",
+                                 note="这份文本里没有可读的文字，没法参与核对。"))
+        return
+    box.texts.extend(lines)
+    box.files.append(BoxFile(
+        path=str(path), fmt="text", doc_kind="text", read=True,
+        note=f"读出 {len(text)} 字文字（只参与图号与文字比对；"
+             "要对明细请给 Excel 版）。"))
 
 
 def _read_docx(box: Box, path: Path, fmt: str) -> None:

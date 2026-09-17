@@ -43,16 +43,26 @@ class AnyDrawing:
 
 
 def open_any_drawing(path: str | Path, *,
-                     thumbnail_dir: str | Path | None = None) -> AnyDrawing:
-    """打开任意格式的图纸。**认不出就如实说**，不硬塞给某个解析器。"""
+                     thumbnail_dir: str | Path | None = None,
+                     fmt: str = "") -> AnyDrawing:
+    """打开任意格式的图纸。**认不出就如实说**，不硬塞给某个解析器。
+
+    `fmt`：调用方已经**按内容**判出来的格式（"dxf" / "dwg" / "pdf_text" / "pdf_scan" /
+    "image"）。给了就按它走，不再看后缀——2026-09-17 核对框改成按内容判档之后，
+    一份改过名或云端取回的没后缀的 DXF 在这里仍会掉进「认不出这是什么格式的图纸」
+    （路由对了、读的这一侧还按后缀，同 `read_grids` 那一处的病）。
+    留空 = 老行为（detect_format + 后缀兜底），别的调用方一个字不用改。
+    """
     src = Path(path)
     if not src.is_file():
         return AnyDrawing(path=str(src), fmt="unknown",
                           note=f"找不到文件：{src}")
 
-    fmt = detect_format(src)
-    if src.suffix.lower() == ".dxf":
-        fmt = "dxf"
+    fmt = str(fmt or "").strip()
+    if not fmt:
+        fmt = detect_format(src)
+        if src.suffix.lower() == ".dxf":
+            fmt = "dxf"
 
     if fmt in ("dwg", "dxf"):
         return _open_cad(src, fmt, thumbnail_dir)
@@ -73,7 +83,7 @@ def _open_cad(src: Path, fmt: str, thumbnail_dir) -> AnyDrawing:
 
     out = AnyDrawing(path=str(src), fmt=fmt)
     try:
-        doc = open_drawing(src, thumbnail_dir=thumbnail_dir)
+        doc = open_drawing(src, thumbnail_dir=thumbnail_dir, fmt=fmt)
     except ValueError as exc:
         out.note = str(exc)
         return out

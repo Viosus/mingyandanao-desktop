@@ -342,6 +342,31 @@ def test_cad_is_turned_into_text_before_comparing() -> None:
     assert box.has_content()
 
 
+def test_rules_that_never_ran_are_not_reported_as_checked() -> None:
+    """只有一个框读出内容时，那 5 条跨框规则**一条都没跑过**，不许报进 checked。
+
+    2026-09-16 用户报「什么都不放会出现两框逐片对账」。查实：`checked` 是照
+    「YAML 里开着的」算出来的，与跑没跑无关，于是核对报告第一节写着
+    「另有 3 条规则跑完没报问题：两框逐片对账、两框合计对账、两框抬头对不对得上」，
+    而第三节同时写着「框与框之间没得比」——第一节那句是假话。
+    判据同 `generic_diff.compare_tables`（回报这一趟真正评过的规则 id）。
+    """
+    a = _box("核对框 1", mls=[_ml([("BL-1", 1000, 2000, 2, "6+12A+6", "T6-01")])])
+    findings, checked = compare_boxes([a], CFG)
+    assert checked == [], checked
+    assert [f.rule_id for f in findings] == ["box-nothing-to-compare"]
+
+    # 一个框都没有内容时同理（框里放的全是扫描件、图片）
+    blind = Box(label="核对框 2")
+    blind.files.append(BoxFile(path="扫描件.pdf", name="扫描件.pdf", read=False,
+                               note="（测试造的）"))
+    assert compare_boxes([a, blind], CFG)[1] == []
+
+    # 真比过的那一趟照旧报（这条是上面那条的反面，缺了就会被「一律返回空」骗过去）
+    b = _box("核对框 2", mls=[_ml([("BL-1", 1000, 2000, 2, "6+12A+6", "T6-01")])])
+    assert "box-piece-diff" in compare_boxes([a, b], CFG)[1]
+
+
 @pytest.mark.skipif(not (MATERIAL.is_file() and CONTRACT.is_file()),
                     reason="samples/ 不在本机")
 def test_run_box_check_also_runs_the_existing_rules() -> None:
@@ -352,3 +377,56 @@ def test_run_box_check_also_runs_the_existing_rules() -> None:
     assert "contract-vs-material" in report.checked_rules
     assert "box-piece-diff" in report.checked_rules
     assert report.summary
+
+
+# ---------------------------------------------------------------- 按内容判档（2026-09-17）
+
+@pytest.mark.skipif(not (MATERIAL.is_file() and CONTRACT.is_file() and DXF.is_file()),
+                    reason="samples/ 不在本机")
+def test_the_box_judges_by_content_not_by_the_file_name(tmp_path) -> None:
+    """改了名、去掉后缀的真文件照样认得出（2026-09-17 拍板，与格式页同一套判据）。
+
+    要紧的不是手工改名，是**云端取回的文件按 oss_key 命名、天然可能没有原后缀**
+    ——核对框菜单第一条就是「从这一单的文件里选（含云端）」。原先这里走
+    `registry.detect_format` + `path.suffix` 兜底，那条路上这四份全部读不出来，
+    界面只说一句「认不出这是什么格式」，人以为文件坏了。
+    """
+    import shutil
+
+    cases = [(MATERIAL, "没有后缀", "material_list"),
+             (CONTRACT, "改名.txt", "contract"),
+             (DXF, "图.bin", "drawing")]
+    for src, name, want in cases:
+        dst = tmp_path / name
+        shutil.copy(src, dst)
+        box = read_box([str(dst)], label="核对框 1")
+        got = box.files[0]
+        assert got.doc_kind == want, f"{name} 判成了 {got.doc_kind}：{got.note}"
+        assert got.read, f"{name} 判得出却读不出来：{got.note}"
+
+
+def test_a_text_file_renamed_to_xls_is_not_forced_into_excel(tmp_path) -> None:
+    """反过来也要守住：名字叫 .xls 的纯文本**不许**被当成 Excel 硬解。
+
+    硬解出来的是假数据，比读不出糟得多（铁律 3）。
+    """
+    p = tmp_path / "其实是文本.xls"
+    p.write_text("这是一段说明文字，不是表格。\n第二行。\n", encoding="utf-8")
+    box = read_box([str(p)], label="核对框 1")
+    got = box.files[0]
+    assert got.fmt == "text" and got.doc_kind == "text"
+    assert not box.material_lists and not box.contracts and not box.tables
+
+
+def test_a_csv_with_a_title_row_is_still_a_table(tmp_path) -> None:
+    """抬头独占一行的 CSV 仍然是表（2026-09-17）。
+
+    `csv.Sniffer` 对这种文件当场「Could not determine delimiter」，整份判成纯文本
+    ——明细一行都进不了比对，而真实导出的表**几乎都带抬头**。
+    """
+    p = tmp_path / "带抬头.csv"
+    p.write_text("某某项目玻璃清单\n编号,宽度,高度,片数\nA-1,1000,2000,2\nA-2,900,1800,3\n",
+                 encoding="utf-8-sig")
+    box = read_box([str(p)], label="核对框 1")
+    assert box.tables, box.files[0].note
+    assert box.files[0].doc_kind == "table"

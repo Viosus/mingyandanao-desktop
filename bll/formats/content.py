@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll.config import load_formats_config
-from bll.formats.sniff import KIND_ZH, Sniff, sniff
+from bll.formats.sniff import KIND_ZH, Sniff, sheet_format, sniff
 
 #: 整份 PDF 一次最多直发多少页。**平台的硬上限**，不是我们定的：2026-09-16 实测
 #: 380 页那份直接 HTTP 400「Too many PDF pages ... cannot exceed the maximum number of
@@ -213,22 +213,10 @@ def _sheet_why(p: Path, got: "Sniff | None") -> str:
 def _sheet_fmt(p: Path, got: "Sniff | None") -> str:
     """这份表是 csv / xls / xlsx 里的哪一种——**看内容，不看后缀**。
 
-    sniff 只分到「sheet / csv」，容器类型要在这里再看一眼魔数：OLE2 = 老 xls，
-    ZIP = xlsx。读不出就回空串，`read_grids` 退回按后缀判（老行为）。
+    2026-09-17 判据搬去 `bll/formats/sniff.sheet_format`（核对框那边也要用同一句），
+    这里只剩委托。名字留着：本模块内几处调用与测试都按这个名字写着。
     """
-    from bll.parsers.registry import _OLE2_MAGIC, _ZIP_MAGIC  # noqa: PLC2701 - 同一张魔数表
-
-    if got is not None and got.kind == "csv":
-        return "csv"
-    try:
-        head = p.open("rb").read(8)
-    except OSError:
-        return ""
-    if head.startswith(_OLE2_MAGIC):
-        return "xls"
-    if head.startswith(_ZIP_MAGIC):
-        return "xlsx"
-    return ""
+    return sheet_format(p, got)
 
 
 def _read_docx(p: Path, out: Content, cfg: dict) -> None:

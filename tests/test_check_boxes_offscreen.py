@@ -379,6 +379,26 @@ def test_digest_never_invents_a_count(monkeypatch, tmp_path) -> None:
     assert "对上了" not in page._digest.text()                        # noqa: SLF001
 
 
+def test_emptying_the_boxes_clears_the_report(monkeypatch, tmp_path) -> None:
+    """把框清空之后，「复制核对报告」不许再出上一次那份报告。
+
+    2026-09-16 用户报「什么都不放会出现两框逐片对账」的另一半：出报告要用的那四样
+    只在跑出结果时换，没人在「这一次没结果」时清过。于是拿掉文件后表格空了，
+    报告却照出——抬头「按框核对」、第一节点名「两框逐片对账…跑完没报问题」，
+    而框里此刻什么都没放；更糟的是 `_rows` 已空，第二三节全空，
+    **残留下来的恰好只有报喜的那一半**。
+    """
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    page._report_rules = ["area-formula", "box-piece-diff"]        # noqa: SLF001
+    page._report_scope = "核对框 1：料单 1 份（75 行）"              # noqa: SLF001
+    page._report_heading = "核对报告 · 按框核对"                    # noqa: SLF001
+
+    said = page.run_box_check()                     # 框里一份文件都没有
+    assert "都是空的" in said, said
+    assert page._report_rules == [] and not page._report_scope     # noqa: SLF001
+    assert "还没有核对结果" in page._copy_report()                  # noqa: SLF001
+
+
 def test_not_logged_in_is_not_reported_as_no_files(monkeypatch, tmp_path) -> None:
     """2026-09-15：公司库要登录才连（388d6f8）。没登录时「从这一单的文件里选」原先说
     「名下库里还没有登记任何单据文件」——对着一张没打开的库说它是空的。原因要原样带给用户。"""

@@ -427,6 +427,58 @@
   一句话兜底），而全套测试与离屏自检全绿。现在四处都改成 `config/prompt_*.md` 通配，
   `tests/test_packaging.py` 盯着四处清单与 config 下每份 md 的命名。新加提示词文件一律叫
   `prompt_*.md`。
+
+- **「什么都不放却出现两框逐片对账」是两条假话叠出来的；顺带清了一轮多余代码与 prompt
+  （2026-09-17 用户：「系统性排查核对和格式功能中多余的代码和 ai 用的 prompt，
+  然后处理核对中一个 bug」）**。
+  **那个 bug 的两半，都属于「没跑过的活被说成跑完没问题」**：
+  ① `compare_boxes` 的 `checked` 是照「YAML 里开着的」算的，**与跑没跑无关**——只有一个框
+  有内容（另一个框空着、或放的是扫描件）时它照样交出那 5 条跨框规则，于是核对报告第一节写
+  「另有 3 条规则跑完没报问题：两框逐片对账、两框合计对账、两框抬头对不对得上」，而同一份
+  报告第三节正写着「框与框之间没得比」。判据同 2026-09-15 给 `generic_diff.compare_tables`
+  修的那条（只回报**这一趟真正评过的**规则 id），当时只修了那一个模块。
+  ② 出报告要用的那四样（规则名单 / 计数 / 比的是什么 / 抬头）**只在跑出结果时换，从没有人
+  在「这一次没有结果」时清过**。把框里的文件拿掉之后表格空了、`_rows` 空了，而
+  `_report_rules` 还是上一次那 14 条——点「复制核对报告」出来的是一份抬头写着「按框核对」、
+  比的是「核对框 1：料单 1 份（75 行）」的**干净报告**，而框里此刻什么都没放；更糟的是二三节
+  因为 `_rows` 已空而全空，**残留下来的恰好只剩报喜的那一半**。修法：`_clear_report_state()`，
+  在「框都是空的」与「库里一次核对记录都没有」两条早退路上都清。
+  **排查删掉的**：`generic_diff.describe_source` / `present._KIND_PREFIXES` /
+  `table_read.TABLE_SUFFIXES` / `check_activity.box_paths` 四个全仓零引用的名字（含测试与
+  spec/yaml），外加跟着失效的一个 import；提示词 `prompt_check_ai.md` 里
+  `customer` / `supplier` / `project` / `text_fields` 四项——模型抄回来、`validate_understanding`
+  收进结构，**下游一处也没读过**（抬头本来就由 `cross_box._head_diff` 确定性地比，文字原文由
+  `pairs` 的 `a_text`/`b_text` 带着）。`text_fields` 还要求「逐字抄的原文」，冠鲁那份加工要求
+  374 字，白烧输出 token。**提示词与归一函数要一起改，别只改一边。**
+  **没删、按用户拍板接上的**：`config/check_rules.yaml` 的 `semantics:` 段那四项
+  （`enabled` / `compound` / `severity_broader` / `severity_narrower`）**一处也没人读**
+  ——关不掉词典、关不掉切段，broader 与 narrower 一直共用 `generic.severity_broader` 一个值，
+  而 YAML 注释明写着「两个方向严重程度本来就不一样，所以分开配」。**旋钮转了没反应比没有
+  旋钮糟**（铁律 4 的反面）。现在 `semantics.load_params` + `Vocabulary(enabled=, compound=)`
+  + `Vocabulary.configured()`（**不就地改调用方那一份**：同一份词表同时给几处用）；
+  缺省在 `bll/check/semantics.DEFAULTS`、**逐项等于接上之前的行为**（升级机器上这一段根本
+  不存在，同 `material-dup` 缺省严重度那个坑）；关了词典要说在明处，不许让人以为查过了。
+  `locate.pdf.prefer_builtin` 同样零读取，**这一条没动**（留着当已知项）。
+  **核对框也改成按内容判档（用户拍板「复用 formats/sniff」）**：`from_files.read_into` 原先走
+  `registry.detect_format` 再用 `path.suffix` 给 `.dxf` / `.csv` 兜底，两半都要命——云端取回的
+  文件按 oss_key 命名、**天然可能没有原后缀**（核对框菜单第一条就是「从这一单的文件里选
+  （含云端）」），而 `detect_format` 判 PDF 走 pdfplumber（真实矢量图纸 89 秒）。
+  **判档改了，读的那一侧也必须跟着改**，否则就是「判得出、读不了」（2026-09-16 那条同名教训
+  的第二次）：`table_read.read_tables` 补 `fmt=`（`read_grids` 早有）、`_read_xlsx` 补上
+  openpyxl 的 BytesIO 绕法、`drawings.open_any_drawing` 与 `dwg.service.open_drawing` 各补
+  `fmt=`（DXF 没有魔数，`detect_format` 对它返回 unknown）。判「表是 csv/xls/xlsx」那一句
+  **只此一处**：`formats/sniff.sheet_format`（从 `content._sheet_fmt` 搬来，那边改为委托）。
+  实测六份真文件改名/去后缀：料单、合同、DXF（361 条文字 73 个图号）、扫描件、xlsx 全部认对，
+  反过来 `CONVENTIONS.md` 改名叫 `.xls` 被当文本读、**不硬解成表**（硬解出来是假数据）。
+  顺带两处：`csv.Sniffer` 对「抬头独占一行」的表当场 `Could not determine delimiter`、整份判成
+  纯文本（真实导出的表几乎都带抬头），改成 `_pick_delimiter` 自己挑 + 「大多数行同宽且不止
+  一列」；纯文本从此当文字读（进 `box.texts` 参与图号比对，**不冒充明细**）。
+  **没改、说在明处的一条**：文字版 PDF 发给模型时同一页内容发两遍（纯文字一遍 + 按版面划出的
+  表一遍，金昌达那份 2173 字里 1048 字重复），用户拍板**保持现状**——提示词已点名「以对齐那份
+  为准」，而纯文字那份装着表格外的正文（抬头、条款、落款），删了会丢东西。
+  测试：`test_check_boxes.py`（新增 4 条）、`test_check_boxes_offscreen.py`、
+  `test_check_semantics.py`（新增 3 条）。
+
 - **发版前的放行前审（2026-09-15 起，发 0.6.8 之前跑的第一轮就捞出 6 条）**：打包之前按
   六个维度各审一遍——版本号与发布链 / 打包清单完整性 / 打包成 exe 才暴露的问题 /
   一台干净机器第一次装上会看到什么 / 包里不该有的东西 / 说出去的话和代码对不对得上；

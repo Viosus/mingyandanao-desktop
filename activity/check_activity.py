@@ -487,6 +487,7 @@ class CheckActivity(PageActivity):
         jobs = [(b.title(), b.paths()) for b in self._boxes if b.paths()]
         if not jobs:
             self._showing_boxes = False
+            self._clear_report_state()
             self._hint.setText("核对框都是空的。把要对的单据拖进框里，放下就自动核对。")
             self.refresh()
             return "核对框都是空的，没有可核对的文件。"
@@ -503,6 +504,25 @@ class CheckActivity(PageActivity):
         self._box_worker.finished.connect(self._clear_box_worker)
         self._box_worker.start()
         return "已开始按核对框比对，比完会在下面列出结果。"
+
+    def _clear_report_state(self) -> None:
+        """把「出报告要用的那四样」清干净（2026-09-16）。
+
+        用户报「什么都不放会出现两框逐片对账」的另一半就在这里：这四样只在**跑出
+        一次结果**时被换掉，从没有人在「这一次没有结果」时清过。于是把框里的文件
+        拿掉之后，表格空了、`_rows` 空了，而 `_report_rules` 还是上一次按框核对那
+        14 条——点「复制核对报告」出来的是一份抬头写着「按框核对」、比的是
+        「核对框 1：料单 1 份（75 行）」、第一节点名「两框逐片对账…跑完没报问题」的
+        **干净报告**，而框里此刻什么都没放。
+
+        比留着旧发现更糟的是：`_rows` 已经空了，第二、三节于是全空，只剩第一节那份
+        「12 条规则跑完没报问题」——**残留状态恰好只留下了报喜的那一半**。
+        清空之后 `_copy_report` 的守卫会如实说「还没有核对结果，出不了报告」。
+        """
+        self._report_rules = []
+        self._report_tallies = []
+        self._report_scope = ""
+        self._report_heading = ""
 
     def _clear_box_worker(self) -> None:
         # 接的是 QThread.finished，**成功与失败两条路都会到这里**——
@@ -975,6 +995,9 @@ class CheckActivity(PageActivity):
                 " inputs_json FROM check_runs ORDER BY id DESC LIMIT 1"
             ).fetchone()
             if run is None:
+                # 库里一次核对记录都没有：**报告状态也要跟着空**，否则这一页会拿
+                # 上一次按框核对的规则名单出一份报告（见 `_clear_report_state`）。
+                self._clear_report_state()
                 self._hint.setText("")
                 self._bar.show_hint(
                     "还没有核对记录。把要对的单据拖进上面的核对框，放下就自动核对；"

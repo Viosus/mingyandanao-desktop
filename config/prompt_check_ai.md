@@ -10,15 +10,13 @@
 {
   "files": [
     {"file": 1, "doc_kind": "material_list", "why": "抬头写着玻璃单，表体是编号、尺寸、数量",
-     "customer": "原文里的客户名，没有就空串", "supplier": "", "project": "",
      "tables": [
        {"sheet": "1-玻璃单", "role": "piece_list", "header_row": 3,
         "columns": {"glass_no": "编号", "width_mm": "宽度", "height_mm": "高度", "qty": "数量",
                     "piece_area_m2": "面积", "total_area_m2": "", "unit_price": "单价",
                     "amount": "金额", "product_config": "产品名称", "drawing_no": "",
                     "frame_drawing_no": "", "remark": "备注"}}
-     ],
-     "text_fields": [{"name": "加工要求", "text": "逐字抄的原文"}]}
+     ]}
   ],
   "pairs": [
     {"a": {"file": 1, "field": "加工要求"}, "b": {"file": 2, "field": "产品名称"},
