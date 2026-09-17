@@ -575,3 +575,54 @@ def test_one_format_failing_does_not_take_the_other_down(out_dir, real_db, monke
     paths, note = _Host()._render_contract(_Spec(real_db), dict(_VALUES, doc_format="两份都出"))
     assert [p.suffix for p in paths] == [".xlsx"]
     assert "大合同没出成" in note and "找不到合同模板" in note
+
+
+def test_a_long_product_name_gets_a_taller_row(out_dir):
+    """产品名称那一行是整行合并 + 自动换行，而**合并格在 Excel 里不会自动撑高**。
+
+    2026-09-17 用户报「产品名称过长，框过小，第二行被遮挡」。真实玻璃配置动辄
+    60 个字（「19mm超白钢化均质+1.52SGP（透明）+…」），合并宽度约 92 个字符位只装得下一行，
+    行高却是从模板那一行原样抄来的固定值——第二行就被裁掉，人看到的是半截产品名。
+    合同与明细两张表用的是同一份渲染代码，所以两张都要撑开。
+    """
+    long_name = ("19mm超白钢化均质+1.52SGP（透明）+19mm超白钢化均质+1.52SGP（透明）"
+                 "+19mm超白钢化均质，边部精磨，打3C标")
+    conn = db.connect(":memory:")
+    oid = _seed(conn, lines=[("10mm超白钢化", 500, 400, 1, 0.2, 100.0),
+                             (long_name, 600, 500, 1, 0.3, 200.0)])
+    path, _missing, _note = exports_contract_xls.render_contract_xlsx(conn, oid, _VALUES)
+    conn.close()
+
+    import openpyxl
+
+    wb = openpyxl.load_workbook(path)
+    for name in wb.sheetnames:
+        ws = wb[name]
+        short_h = long_h = None
+        for row in ws.iter_rows():
+            for cell in row:
+                said = str(cell.value or "")
+                if not said.startswith("产品名称："):
+                    continue
+                height = ws.row_dimensions[cell.row].height
+                if long_name in said:
+                    long_h = height
+                else:
+                    short_h = height
+        assert short_h and long_h, f"{name}：两个分组行都该在"
+        assert long_h > short_h * 1.4, (f"{name}：长名字那一行没撑开（{long_h} vs {short_h}），"
+                                        "第二行会被裁掉")
+
+
+def test_a_short_product_name_keeps_the_template_height(out_dir):
+    """短名字一行装得下，就别动模板给的行高——**只加不减**，模板那份高度是排版留的。"""
+    import openpyxl
+
+    conn = db.connect(":memory:")
+    oid = _seed(conn, lines=[("10mm超白钢化", 500, 400, 1, 0.2, 100.0)])
+    path, _missing, _note = exports_contract_xls.render_contract_xlsx(conn, oid, _VALUES)
+    conn.close()
+    ws = openpyxl.load_workbook(path)["加工承揽合同"]
+    tpl = openpyxl.load_workbook(str(TEMPLATE))["加工承揽合同"]
+    row = _row_of(ws, "产品名称：")
+    assert ws.row_dimensions[row].height == tpl.row_dimensions[7].height

@@ -23,6 +23,10 @@
    照着别的列一起 blank 就整栏没了。
 3. **合并格在 Excel 里不会自动撑高**，块装不下就把字裁掉（账号印一半）。所以按
    **填完之后的全文**估行数，不够就多留几行表体。
+   同一条毛病 2026-09-17 在**产品名称那一行**上又犯了一次（用户报「产品名称过长、框过小，
+   第二行被遮挡」）：那一行是整行合并 + 自动换行，行高却是从模板原样抄来的固定值，
+   而真实配置动辄 60 个字。`fit_row_height` 按合并宽度算行数、把行高加够，
+   短名字仍守模板那份高度（只加不减）。**以后凡是往合并格里写不定长的文字，都要过这一句。**
 """
 
 from __future__ import annotations
@@ -364,6 +368,43 @@ def block_capacity_lines(ws, layout: Layout) -> tuple[int, float]:
     return int(footer_rows * 1.5), max(6.0, width / 2.0)
 
 
+def merged_width(ws, first_col: int, last_col: int) -> float:
+    """一片合并格横跨的列宽合计（Excel 的「字符位」，一个汉字约两位）。"""
+    from openpyxl.utils import get_column_letter
+
+    width = 0.0
+    for c in range(first_col, last_col + 1):
+        dim = ws.column_dimensions.get(get_column_letter(c))
+        width += float(dim.width) if (dim is not None and dim.width) else 8.43
+    return width
+
+
+def fit_row_height(ws, row: int, text: str, width: float,
+                   base: float | None, font_size: float | None = None) -> None:
+    """一行文字折行之后撑不开的话，把行高加够。
+
+    **合并格在 Excel 里不会自动撑高**（CLAUDE.md 2026-09-14 已为「加工要求」那一块记过一次）：
+    产品名称那一行是整行合并 + 自动换行，行高却是从模板那一行原样抄来的固定值。
+    真实配置动辄 70 多个字（「19mm超白钢化均质+1.52SGP（透明）+…」），
+    合并宽度约 92 个字符位只装得下一行——**第二行就被裁掉，人看到的是半截产品名**
+    （2026-09-17 用户报「产品名称过长，框过小，第二行被遮挡」）。
+
+    行高按「模板那一行的高度 + 多出来的行数 × 单行高」给：模板那份高度里含着上下留白，
+    直接乘行数会偏高，而单行高按字号估（11pt 约 14.3）够用。**只加不减**——
+    模板给得比算出来的高，说明那是排版留的，别动它。
+    """
+    # 留 5% 余量：格子左右有边距，字体也不是每个字都正好半位 / 整位。
+    # **宁可高一点**——高了只是白一条，矮了就是把字裁掉，而那正是这条要修的毛病。
+    lines = block_lines(text, max(6.0, float(width) * 0.95 / 2.0))
+    if lines <= 1:
+        return
+    line_h = max(14.0, float(font_size or 11.0) * 1.3)
+    want = (float(base) if base else line_h) + (lines - 1) * line_h
+    now = ws.row_dimensions[row].height
+    if not now or float(now) < want:
+        ws.row_dimensions[row].height = round(want, 1)
+
+
 def block_lines(text: str, chars_per_line: float) -> int:
     """一段文字按列宽折行之后大概占几行（估算，只用来决定表体留多少行）。"""
     n = 0
@@ -524,9 +565,16 @@ def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
         if data is None:
             continue
         if kind == "group":
-            dst.cell(row=r, column=1).value = GROUP_PREFIX + (data.get("config") or "")
+            said = GROUP_PREFIX + (data.get("config") or "")
+            cell = dst.cell(row=r, column=1)
+            cell.value = said
             dst.merge_cells(start_row=r, start_column=1, end_row=r,
                             end_column=layout.table_last_col)
+            # 真实玻璃配置动辄 70 多个字，一行装不下——**合并格不会自己撑高**，
+            # 不加这一句第二行就被裁掉，人看到的是半截产品名（2026-09-17 用户报的）
+            # 宽度在**模板那张表**上量：新表的列宽是这个循环跑完之后才拷过去的
+            fit_row_height(dst, r, said, merged_width(src, 1, layout.table_last_col),
+                           src.row_dimensions[group_row].height, cell.font.size)
             continue
         if kind == "subtotal":
             dst.cell(row=r, column=1).value = _SUBTOTAL_ANCHOR

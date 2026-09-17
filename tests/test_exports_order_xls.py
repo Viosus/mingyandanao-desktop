@@ -300,3 +300,33 @@ def test_form_flow_routes_the_order_form_to_the_order_renderer(monkeypatch, tmp_
     assert [p.suffix for p in paths] == [".xlsx"]
     assert paths[0].name.startswith("订单_")
     assert "订单.xlsx" in note
+
+
+def test_a_long_product_name_gets_a_taller_row_on_the_order(out_dir):
+    """订单那张也一样：产品名称整行合并 + 自动换行，合并格不会自己撑高。
+
+    用户 2026-09-17 点名「不管是出合同还是出订单」都有这个毛病，所以两张表各锁一条。
+    """
+    import openpyxl
+
+    long_name = ("19mm超白钢化均质+1.52SGP（透明）+19mm超白钢化均质+1.52SGP（透明）"
+                 "+19mm超白钢化均质，边部精磨，打3C标")
+    conn = db.connect(":memory:")
+    oid = _seed(conn, lines=[("10mm超白钢化", 500, 400, 1, 0.2, 100.0),
+                             (long_name, 600, 500, 1, 0.3, 200.0)])
+    path, _missing, _note = exports_order_xls.render_order_xlsx(conn, oid, _VALUES)
+    conn.close()
+
+    ws = openpyxl.load_workbook(path).active
+    short_h = long_h = None
+    for row in ws.iter_rows():
+        for cell in row:
+            said = str(cell.value or "")
+            if not said.startswith("产品名称"):
+                continue
+            if long_name in said:
+                long_h = ws.row_dimensions[cell.row].height
+            else:
+                short_h = ws.row_dimensions[cell.row].height
+    assert short_h and long_h, "两个分组行都该在"
+    assert long_h > short_h * 1.4, f"长名字那一行没撑开（{long_h} vs {short_h}）"
