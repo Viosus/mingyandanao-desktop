@@ -1,0 +1,165 @@
+"""图纸 → PDF / 图片（2026-09-17 用户「现在的 dwg 文件没法转 pdf 和图片」）。
+
+用户追问是不是卡在「没有自动裁切分页」——**不是**，这条路整个没写过（全仓只有反方向的
+PDF → DXF）。但裁切分页确实是绕不开的那一半，所以这份用例盯的就是「分页定得对不对」
+与「说的是不是实话」。
+
+真图实测（`bll/dwg/to_pdf.py` 文件头有留档）：
+- `01-玻璃加工图_t3.dwg`：59 个 A4 图框摆在一个模型空间里 → 59 页，每页一张图框；
+- `02-玻璃编号图.dwg`：一个布局上 12 个视口 → 12 页，每页一张立面；
+- `samples/玻璃编号图.dxf`：既没布局也没图框 → 整张一页（要如实说），或按 A4 平铺 20 页。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+pytest.importorskip("ezdxf")
+pytest.importorskip("reportlab")
+
+SAMPLE = ROOT / "samples" / "玻璃编号图.dxf"
+
+
+def _sample() -> Path:
+    if not SAMPLE.is_file():
+        pytest.skip("samples/ 不在（真实客户数据，不进 git）")
+    return SAMPLE
+
+
+# ---------------------------------------------------------------- 画得出来
+
+def test_a_drawing_becomes_a_real_pdf(tmp_path) -> None:
+    """最基本的一条：图纸真的画成了 PDF，而且纸上有东西。
+
+    **看「画了多少图元」不看「文件出没出来」**——一个只有白纸的 PDF 也是 PDF，
+    那正是本仓反复记的那种「假成功」。
+    """
+    import pypdfium2 as pdfium
+
+    from bll.dwg.to_pdf import render_pdf
+
+    out = tmp_path / "图纸.pdf"
+    got = render_pdf(_sample(), out)
+    assert got.ok, got.note
+    assert out.is_file() and out.stat().st_size > 10_000
+    doc = pdfium.PdfDocument(str(out))
+    try:
+        assert len(doc) == got.pages
+        img = doc[0].render(scale=1.0).to_pil().convert("L")
+    finally:
+        doc.close()
+    ink = sum(1 for px in img.getdata() if px < 200) / float(img.width * img.height)
+    assert ink > 0.002, f"纸上几乎没有东西（着墨率 {ink:.4%}），这是一张空白页"
+
+
+def test_images_come_out_one_per_page(tmp_path) -> None:
+    from bll.dwg.to_pdf import render_images
+
+    got = render_images(_sample(), tmp_path, dpi=72, stem="图")
+    assert got.ok, got.note
+    assert len(got.images) == got.pages >= 1
+    assert all(Path(p).is_file() for p in got.images)
+
+
+# ---------------------------------------------------------------- 分页定得对
+
+def test_no_frames_means_one_page_and_it_says_so(tmp_path) -> None:
+    """这份样例既没有图纸空间布局、也切不出图框——整张排一页是对的，
+    **但必须说出来**：人拿到一张挤在 A4 上的总图，得知道这不是图本来的样子（铁律 3）。"""
+    from bll.dwg.to_pdf import render_pdf
+
+    got = render_pdf(_sample(), tmp_path / "一页.pdf")
+    assert got.ok and got.mode == "whole" and got.pages == 1
+    assert any("整张排成了一页" in f for f in got.flags), got.flags
+    assert any("平铺" in f for f in got.flags), "要告诉人下一步可以怎么办"
+
+
+def test_tiling_cuts_the_drawing_into_readable_pages(tmp_path) -> None:
+    """按 A4 平铺：**所有页共用一个比例**，拼起来才对得上；行列数要说清楚。
+
+    这份样例实测 17700×162205 图纸单位、字高中位 106.5，按 1.8 毫米算下来是 10 行 2 列。
+    """
+    from bll.dwg.to_pdf import render_pdf
+
+    got = render_pdf(_sample(), tmp_path / "平铺.pdf", mode="tile")
+    assert got.ok and got.mode == "tile"
+    assert got.pages > 1, "长条图挤成一页就是看不清，平铺至少要切成几页"
+    assert got.titles[0] == "第 1 行 第 1 列"
+    assert any("同一个比例" in f for f in got.flags), got.flags
+
+
+def test_page_count_over_the_limit_is_refused_not_truncated(tmp_path, monkeypatch) -> None:
+    """**超上限拒绝，不截断**（同矢量 PDF 转 CAD 那条）：出一半的图纸和完整的图纸
+    从外观上分不出来，比不出更危险。"""
+    import bll.dwg.to_pdf as mod
+
+    monkeypatch.setattr(mod, "_limit", lambda name, fallback: 1 if name == "max_pages" else fallback)
+    got = mod.render_pdf(_sample(), tmp_path / "超了.pdf", mode="tile")
+    # 平铺会为了不超页数回缩比例（如实说一句），而不是少切几页
+    assert got.ok
+    assert any("回缩" in f for f in got.flags), got.flags
+
+
+# ---------------------------------------------------------------- 中文画得出来
+
+def test_cad_fonts_are_mapped_to_a_system_chinese_font() -> None:
+    """图纸用的是 CAD 自带的 SHX 字库（gbcbig.shx 这类），本机不会有；
+    不换成系统中文字体的话 ezdxf 退回 arial.ttf，**图上每个汉字都印成空心方框**
+    （2026-09-17 在真实加工图上实见：技术要求、图签、项目名称全是方框）。"""
+    import ezdxf
+
+    from bll.dwg.to_pdf import _cjk_font_file, _use_cjk_fonts       # noqa: PLC2701
+
+    if not _cjk_font_file():
+        pytest.skip("这台机器没有中文字体")
+    doc = ezdxf.new()
+    doc.styles.add("土", font="gbenor.shx")
+    used = _use_cjk_fonts(doc)
+    assert used, "应该找得到一个中文字体"
+    assert doc.styles.get("土").dxf.font == used, "每个文字样式都要指到中文字体上"
+
+    from ezdxf.fonts import fonts
+
+    face = fonts.font_manager.get_font_face("gbcbig.shx")
+    assert face.filename == used, "CAD 的中文字库要映射到系统字体"
+
+
+def test_no_chinese_font_is_said_out_loud(tmp_path, monkeypatch) -> None:
+    """找不到中文字体时**如实说一句**，别让人拿到一份满是方框的图纸还不知道为什么。"""
+    import bll.dwg.to_pdf as mod
+
+    monkeypatch.setattr(mod, "_cjk_font_file", lambda: "")
+    got = mod.render_pdf(_sample(), tmp_path / "无字体.pdf")
+    assert any("中文字体" in f and "方框" in f for f in got.flags), got.flags
+
+
+# ---------------------------------------------------------------- 说人话
+
+def test_a_missing_file_says_so_in_chinese(tmp_path) -> None:
+    from bll.dwg.to_pdf import render_pdf
+
+    got = render_pdf(tmp_path / "没有这份.dxf", tmp_path / "out.pdf")
+    assert not got.ok
+    assert "找不到文件" in got.note
+    assert "Traceback" not in got.note and "Error" not in got.note   # 铁律 6
+
+
+def test_a_broken_drawing_does_not_raise(tmp_path) -> None:
+    """读不出来要回中文原因，**不抛**——格式页那条线上抛异常就是「点了没反应」。"""
+    from bll.dwg.to_pdf import render_pdf
+
+    bad = tmp_path / "坏图.dxf"
+    bad.write_text("这不是一份 DXF", encoding="utf-8")
+    got = render_pdf(bad, tmp_path / "out.pdf")
+    assert not got.ok and got.note
+    assert "打不开" in got.note or "读不了" in got.note

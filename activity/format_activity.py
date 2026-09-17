@@ -125,6 +125,7 @@ _TARGETS = (
     ("pdf", "转 PDF"),
     ("docx", "转 Word"),
     ("dxf", "转 DXF"),
+    ("image", "转图片"),
     ("text", "提取文字"),
 )
 
@@ -136,9 +137,24 @@ _TARGET_TIPS = {
     "pdf": "把这份文件的内容整理成一张表出成 PDF。",
     "docx": "把这份文件的内容整理成一张表出成 Word。",
     "dxf": "出 CAD 能打开的 DXF。具体哪一种做法在下面那个框里选——能选哪几种由这份文件本身决定。",
+    "image": "出 PNG 图片。CAD 图纸按小图一页一张画出来；PDF 是逐页渲成图。"
+             "下面那个框里选怎么分页。",
     "text": "把文件里的文字全部提取出来存成 txt。文字版直接抽（不花 token）；"
             "图片与扫描件由 qwen 视觉逐字抄录，产物标成识别件。",
 }
+
+#: 图纸转 PDF / 图片时怎么分页（值对上 `bll/dwg/to_pdf.PAGE_MODES`）
+_PAGE_MODES = (
+    ("auto", "自动分页（有图框就按图框切）",
+     "先按图框 / 视口逐张裁；切不出来就退到图纸空间的布局；都没有就整张排一页。"),
+    ("tile", "按 A4 平铺切页",
+     "没有图框可切、整张又挤得看不清时用这条：按「纸上的字不小于 1.8 毫米」定比例，"
+     "把图切成一格一格的 A4，所有页同一个比例，可以拼起来看。"),
+    ("layout", "按图纸的布局（整张图纸）",
+     "一个布局出一页，出来的是设计师排好的那整张图纸（含图签）。"),
+    ("whole", "整张图挤成一页",
+     "不分页，整张图缩到一页 A4 上——只适合先看个大概。"),
+)
 
 #: 三种「整理成一张表」的目标（版式对这三种都管用——2026-09-16 用户
 #: 「excel 转 pdf 的时候也需要可以选择导出的格式」）
@@ -150,6 +166,7 @@ _OPTION_LABEL = {
     "pdf": "导出 PDF 的格式",
     "docx": "导出 Word 的格式",
     "dxf": "转 DXF 的做法",
+    "image": "怎么分页",
 }
 
 #: 「转 DXF」下面那几种做法 → 各自的出口方法名
@@ -903,6 +920,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         got = self._sniff_of(self._source_path)
         kind = got.kind if got is not None else ""
         has_table = bool(self._table_data and self._table_data.rows)
+        # 图纸转 PDF / 图片：挑的是**怎么分页**（2026-09-17 用户「dwg 没法转 pdf 和图片」）
+        if kind == "drawing" and target in ("pdf", "image"):
+            return [(key, zh, tip, True) for key, zh, tip in _PAGE_MODES]
+        if target == "image":
+            if got is not None and got.is_pdf:
+                return []           # PDF 逐页渲图，没什么可挑的
+            return []
         if target in _TABLE_TARGETS:
             if kind == "drawing" and target == "xlsx":
                 return []           # 图纸转 Excel 只有「每张小图一行」这一种，没得挑
@@ -1157,6 +1181,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
                                    "矢量图纸原样转），挑不出来说明这份文件转不了 DXF。")
                 return
             handler()
+            return
+        if kind == "drawing" and target in ("pdf", "image"):
+            # 图纸画成 PDF / 图片（2026-09-17）。大图要一两分钟，走后台线程 + 停止键。
+            self._export_drawing(target, option or "auto")
+            return
+        if target == "image":
+            self._export_pdf_images()
             return
         if target == "xlsx" and kind == "drawing":
             self._export_sheet_index()
@@ -1610,14 +1641,20 @@ class FormatActivity(PageDragFeedback, PageActivity):
                     "认的是 PDF、Word、txt、Excel / CSV、图片、DWG / DXF。")
         if target == "text":
             return ""
+        if target == "image":
+            # 2026-09-17 用户「dwg 没法转 pdf 和图片」：图纸画出来，PDF 逐页渲
+            if kind == "drawing" or (got is not None and got.is_pdf):
+                return ""
+            return (f"「{name}」是{zh}，这一条出不了图片。能出图片的是 CAD 图纸（画出来）"
+                    "和 PDF（逐页渲成图）。")
         if target in _TABLE_TARGETS:
             if kind == "drawing":
-                if target == "xlsx":
-                    return ""       # 图纸 → 每张小图一行的文字清单
+                if target in ("xlsx", "pdf"):
+                    return ""       # Excel = 每张小图一行的文字清单；PDF = 画出来
                 from bll.formats.any_export import TABLE_FORMATS
 
                 return (f"「{name}」是 CAD 图纸，出不了 {TABLE_FORMATS.get(target, target)}。"
-                        "图纸只出「每张小图一行」的文字清单——把上面那个框改成「转 Excel」。")
+                        "图纸能出的是 PDF、图片，和「每张小图一行」的文字清单（转 Excel）。")
             # 料单那条路（有料单表）在 _on_confirm 里走，闸门是逐格核对窗（_ensure_reviewed）：
             # 2026-09-15 重做之后核对表不再常摆在页面上，在这里拦就成了
             # 「按钮灰着、而让人去勾的那张表根本不在眼前」。点确认 → 弹核对窗 → 勾完才真转。
@@ -1857,6 +1894,26 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from bll.formats.any_export import export_text_file
 
         self._run_export(export_text_file, "文字（txt）")
+
+    def _export_drawing(self, target: str, page_mode: str) -> None:
+        """CAD 图纸 → PDF / 图片。分页方式是第二个框里选的那一条。
+
+        **一定走后台线程**：真实 19MB 编号图光读文件就要 14 秒，整份画完要几分钟
+        （CLAUDE.md Win7 那条：UI 线程上卡住，表现就是「点了没反应」）。
+        `_run_export` 那条路自带进度条与「停止」。
+        """
+        from bll.formats.any_export import export_drawing_images, export_drawing_pdf
+
+        if target == "pdf":
+            self._run_export(export_drawing_pdf, "PDF（图纸）", page_mode=page_mode)
+        else:
+            self._run_export(export_drawing_images, "图片（图纸）", page_mode=page_mode)
+
+    def _export_pdf_images(self) -> None:
+        """PDF → 图片（逐页渲，不经过模型）。"""
+        from bll.formats.any_export import pdf_to_images
+
+        self._run_export(pdf_to_images, "图片（PDF 逐页）")
 
     def _export_content(self, target: str, option: str) -> None:
         """任何文件 → xlsx / pdf / docx（qwen 主线，跑在线程里）。

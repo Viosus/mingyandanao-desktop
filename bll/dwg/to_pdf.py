@@ -1,0 +1,680 @@
+"""图纸 → PDF / 图片（2026-09-17 用户「现在的 dwg 文件没法转 pdf 和图片」）。
+
+在此之前这条路**一行代码都没有**：全仓只有反方向的 PDF → DXF（`pdf_vector.py`），
+格式页对图纸明确拦住并说「图纸只出每张小图一行的文字清单」。用户追问是不是卡在
+「没有自动裁切分页」——查下来不是，是整条没写；但**裁切分页确实是绕不开的那一半**，
+所以这个模块从一开始就按「先分页、再画」来写。
+
+怎么分页（`mode="auto"` 时从上往下试，第一条成立就用它）
+--------------------------------------------------------
+1. **图框 / 视口**（`sheet`）：按 `bll/dwg/sheets.py` 切出来的那几张小图逐张裁。
+   真实 `01-玻璃加工图_t3.dwg` 是 59 个 A4 图框摆在一个模型空间里，不裁就是一张糊成一团的巨图；
+   真实 `02-玻璃编号图.dwg` 是一个布局上摆着 12 个视口（12 张立面图），按布局出就是把一整张 A0
+   挤进一页 A4（25 MB 且看不清），按视口切才是 12 页各一张立面。切图那一半已实测 59/59。
+   视口的矩形是**图纸空间**坐标，裁的是布局那份记录，所以图签与图框跟着留在页上。
+2. **图纸空间布局**（`layout`）：切不出小图时退到这里——一个布局本来就是一张纸。
+   也可以明确选它，用来出「整张图纸」那种版式。
+3. **整张一页**（`whole`）：既没有布局也切不出图框（手上 6 份真实图纸里有 2 份没有块）。
+   **这一条要如实说一句**——人拿到一张挤在 A4 上的总图，得知道这是没分成页，不是图就这样。
+4. **按 A4 平铺**（`tile`，要人明确选）：没有图框可切、但整张挤成一页看不清时，
+   按「纸上的字不小于 `min_text_mm` 毫米」定一个比例，再把图切成一格一格的 A4。
+   `samples/玻璃编号图.dxf` 实测 17700×162205 图纸单位（长条，宽高比 1:9.2）、字高中位 106.5，
+   按 1.8 毫米算下来十几页——**所有页共用同一个比例**，拼起来才对得上。
+   页数超上限时**回缩比例并如实说字会变小**，不偷偷少切几页。
+
+为什么用 reportlab 不装新东西
+----------------------------
+- `ezdxf.addons.drawing` 的三个现成后端：matplotlib（没装、重）、pymupdf（**AGPL，商业产品不能用**）、
+  svg（零依赖，但只出 SVG，而本仓没有任何 SVG → PDF/PNG 的路）。
+- reportlab **本来就是依赖**（`bll/formats/pdf_cn.py` 的表格 PDF 出口），中文字体注册那件麻烦事
+  也早在那边解决过。所以这里写一个把 ezdxf 的绘图记录replay 到 reportlab 画布上的后端，
+  **不新增任何依赖**；图片再用 `pypdfium2` 把自己出的 PDF 渲成 PNG（那也是现成的）。
+- 文字一律按**轮廓**画（`TextPolicy.OUTLINE`）：这样后端只要会画线与多边形就够了，
+  不用在 PDF 里凑 CAD 字体——而 CAD 字体（尤其天正那些）本机多半没有，凑必然凑错。
+  代价是文字不可选中、文件更大；这是给人看的图纸，不是给人复制文字的（要文字走「提取文字」）。
+
+三条口径
+--------
+- **只画，不判业务**：不认玻璃编号、不读尺寸、不改一个坐标。图上有什么画什么。
+- **超上限拒绝，不截断**（同 `pdf_vector` 那条）：截了一半的图纸与完整的图纸从外观上分不出来，
+  比不转危险。上限在 `config/dwg.yaml` 的 `render` 段（铁律 4）。
+- 读不出 / 画不出一律回中文原因，**不抛**（铁律 6）。
+
+零 Qt、不联网、不落库。
+"""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+#: A4，单位是 PDF 点（1/72 英寸）
+_A4_SHORT, _A4_LONG = 595.28, 841.89
+#: 页边距（点）
+_MARGIN = 18.0
+#: 曲线拍平的精度（图纸单位）。越小越圆滑、点越多
+_FLATTEN = 0.05
+
+PAGE_MODES = ("auto", "layout", "sheet", "whole", "tile")
+
+#: 分页方式 → 给人看的说法
+MODE_ZH = {
+    "layout": "按图纸空间的布局分页",
+    "sheet": "按图框 / 视口逐张裁切分页",
+    "whole": "整张图排成一页",
+    "tile": "按 A4 平铺切页",
+}
+
+#: 平铺时纸面上的字至少这么高（毫米）。太小就是印出来看不清，等于白印
+_MIN_TEXT_MM = 1.8
+
+
+@dataclass
+class RenderResult:
+    """转出来的结果。`ok=False` 时 `note` 是中文原因。"""
+
+    path: str = ""
+    images: list[str] = field(default_factory=list)
+    pages: int = 0
+    mode: str = ""
+    titles: list[str] = field(default_factory=list)
+    note: str = ""
+    flags: list[str] = field(default_factory=list)
+    ok: bool = False
+
+
+def _cfg() -> dict:
+    from bll.config import load_dwg_config
+
+    try:
+        return (load_dwg_config() or {}).get("render") or {}
+    except Exception:  # noqa: BLE001 - 配置坏了不该拦住出图
+        return {}
+
+
+def _limit(name: str, fallback: int) -> int:
+    try:
+        return int(_cfg().get(name, fallback))
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _min_text_mm() -> float:
+    """平铺时纸面上的字至少多高（毫米）。**代码层有缺省**——别指望 YAML 里有这一段
+    （2026-09-16 对抗式复核记过：升级上来的机器读不到新增的配置段）。"""
+    try:
+        return max(0.5, float(_cfg().get("min_text_mm", _MIN_TEXT_MM)))
+    except (TypeError, ValueError):
+        return _MIN_TEXT_MM
+
+
+# ---------------------------------------------------------------- reportlab 后端
+
+class _Canvas:
+    """把 ezdxf 的绘图记录画到 reportlab 画布上。
+
+    只实现「画线 / 画路径 / 填充」这几样——文字已经在前端被转成轮廓路径了。
+    `_scale` / `_dx` / `_dy` 把图纸坐标换算成页面上的点。
+    """
+
+    def __init__(self, canvas, scale: float, dx: float, dy: float,
+                 min_width: float = 0.24) -> None:
+        self.c = canvas
+        self.k, self.dx, self.dy = scale, dx, dy
+        self.min_width = min_width
+        self.drawn = 0
+
+    # -- 坐标 --
+    def _pt(self, p) -> tuple[float, float]:
+        return (p.x * self.k + self.dx, p.y * self.k + self.dy)
+
+    def _pen(self, properties) -> None:
+        r, g, b = properties.rgb
+        self.c.setStrokeColorRGB(r / 255.0, g / 255.0, b / 255.0)
+        self.c.setFillColorRGB(r / 255.0, g / 255.0, b / 255.0)
+        # 线宽是毫米，换成点；太细的线打印出来会断，给一个下限
+        self.c.setLineWidth(max(self.min_width, float(properties.lineweight) * 72.0 / 25.4))
+
+    # -- BackendInterface --
+    def configure(self, config) -> None:
+        return
+
+    def set_background(self, color) -> None:
+        return          # 白纸，不铺底色（铺了打印会整页糊墨）
+
+    def enter_entity(self, entity, properties) -> None:
+        return
+
+    def exit_entity(self, entity) -> None:
+        return
+
+    def clear(self) -> None:
+        return
+
+    def finalize(self) -> None:
+        return
+
+    def draw_point(self, pos, properties) -> None:
+        self._pen(properties)
+        x, y = self._pt(pos)
+        self.c.circle(x, y, max(0.3, self.min_width), stroke=0, fill=1)
+        self.drawn += 1
+
+    def draw_line(self, start, end, properties) -> None:
+        self._pen(properties)
+        x1, y1 = self._pt(start)
+        x2, y2 = self._pt(end)
+        self.c.line(x1, y1, x2, y2)
+        self.drawn += 1
+
+    def draw_solid_lines(self, lines, properties) -> None:
+        self._pen(properties)
+        for start, end in lines:
+            x1, y1 = self._pt(start)
+            x2, y2 = self._pt(end)
+            self.c.line(x1, y1, x2, y2)
+            self.drawn += 1
+
+    def draw_path(self, path, properties) -> None:
+        pts = list(path.flattening(distance=_FLATTEN))
+        if len(pts) < 2:
+            return
+        self._pen(properties)
+        p = self.c.beginPath()
+        x, y = self._pt(pts[0])
+        p.moveTo(x, y)
+        for q in pts[1:]:
+            x, y = self._pt(q)
+            p.lineTo(x, y)
+        self.c.drawPath(p, stroke=1, fill=0)
+        self.drawn += 1
+
+    def draw_filled_polygon(self, points, properties) -> None:
+        pts = list(points.vertices())
+        if len(pts) < 3:
+            return
+        self._pen(properties)
+        p = self.c.beginPath()
+        x, y = self._pt(pts[0])
+        p.moveTo(x, y)
+        for q in pts[1:]:
+            x, y = self._pt(q)
+            p.lineTo(x, y)
+        p.close()
+        self.c.drawPath(p, stroke=0, fill=1)
+        self.drawn += 1
+
+    def draw_filled_paths(self, paths, properties) -> None:
+        # 文字走的就是这一条（前端把字转成了轮廓）。外圈与内圈（「口」字中间那个洞）
+        # 一起交给 reportlab，靠 even-odd 填充规则自己挖洞。
+        self._pen(properties)
+        p = self.c.beginPath()
+        got = False
+        for path in paths:
+            pts = list(path.flattening(distance=_FLATTEN))
+            if len(pts) < 3:
+                continue
+            x, y = self._pt(pts[0])
+            p.moveTo(x, y)
+            for q in pts[1:]:
+                x, y = self._pt(q)
+                p.lineTo(x, y)
+            p.close()
+            got = True
+        if got:
+            self.c.drawPath(p, stroke=0, fill=1, fillMode=0)   # 0 = even-odd
+            self.drawn += 1
+
+    def draw_image(self, image_data, properties) -> None:
+        return          # 图纸里嵌的位图暂不画，见模块文件头「只画不判」
+
+
+# ---------------------------------------------------------------- 分页
+
+def _open(src: Path) -> tuple[object, str]:
+    """打开图纸（dwg 先转 dxf）。返回 (doc, 中文原因)。"""
+    import ezdxf
+
+    path = src
+    if src.suffix.lower() == ".dwg" or _looks_dwg(src):
+        from bll.dwg.service import convert_dwg_to_dxf
+
+        try:
+            path = Path(convert_dwg_to_dxf(src))
+        except Exception as exc:  # noqa: BLE001 - 通道没配好是常态，说人话
+            return None, (f"这份 DWG 转不成 DXF，画不出来：{exc}。"
+                          "到设置页看一眼 DWG 转换器配好了没有。")
+    try:
+        return ezdxf.readfile(str(path)), ""
+    except Exception as exc:  # noqa: BLE001
+        print(f"[to_pdf] 读不了 {path}: {exc!r}", file=sys.stderr, flush=True)
+        return None, "这份图纸打不开（文件可能损坏，或者是这个版本还读不了）。"
+
+
+def _looks_dwg(p: Path) -> bool:
+    try:
+        return p.open("rb").read(6).startswith(b"AC10")
+    except OSError:
+        return False
+
+
+def _paper_layouts(doc) -> list:
+    """有内容的图纸空间布局。空布局不算——它不是一页，只是个没用上的壳。"""
+    out = []
+    for name in doc.layout_names():
+        if name == "Model":
+            continue
+        lay = doc.layout(name)
+        if any(True for _ in lay):
+            out.append(lay)
+    return out
+
+
+def _pages_of(doc, src: Path, mode: str) -> tuple[str, list[tuple[str, object, tuple | None]]]:
+    """定分页。返回 (真正用的 mode, [(页名, 要画的 layout, 裁切矩形或 None)])。
+
+    **auto 先按小图切、再退回布局**（2026-09-17 在两份真实图纸上比过）：
+    真实 `02-玻璃编号图.dwg` 只有一个布局，上面摆着 12 个视口（12 张立面图）——
+    按布局出就是把一整张 A0 挤进一页 A4，25 MB 且看不清；按视口切是 12 页，每页一张立面。
+    视口的矩形是**图纸空间**坐标，所以裁的是布局那一份记录，**图签与图框跟着留在页上**。
+    """
+    if mode in ("auto", "sheet"):
+        from bll.dwg.sheets import read_sheet_index
+
+        try:
+            index = read_sheet_index(src, doc=doc)
+        except Exception as exc:  # noqa: BLE001 - 切不出来就退回整张
+            print(f"[to_pdf] 切图失败 {src}: {exc!r}", file=sys.stderr, flush=True)
+            index = None
+        sheets = list(getattr(index, "sheets", []) or [])
+        if sheets:
+            pages = []
+            for s in sheets:
+                space = doc.modelspace() if s.space == "Model" else doc.layout(s.space)
+                pages.append((s.title or f"第 {s.idx} 张", space, s.rect))
+            return "sheet", pages
+        if mode == "sheet":
+            return "sheet", []
+    if mode in ("auto", "layout"):
+        layouts = _paper_layouts(doc)
+        if layouts:
+            return "layout", [(lay.name, lay, None) for lay in layouts]
+        if mode == "layout":
+            return "layout", []
+    return "whole", [("整张图", doc.modelspace(), None)]
+
+
+# ---------------------------------------------------------------- 出 PDF
+
+def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto") -> RenderResult:
+    """图纸 → PDF。一页一张小图（怎么分页见模块文件头）。"""
+    out = RenderResult(mode=mode)
+    p = Path(str(src))
+    if not p.is_file():
+        out.note = f"找不到文件：{p.name}"
+        return out
+    doc, why = _open(p)
+    if doc is None:
+        out.note = why
+        return out
+    if not _use_cjk_fonts(doc):
+        # 说在明处：这台机器没有中文字体，图上的汉字会印成空心方框（铁律 3/6）
+        out.flags.append("这台机器上没找到中文字体（simhei / 微软雅黑 / 宋体），"
+                         "图纸上的汉字会印成空心方框——装一个中文字体再转")
+    masks = _drop_wipeouts(doc)
+    if masks:
+        out.flags.append(f"图上有 {masks} 处白色遮罩（索引符号那种），打印时去掉了——"
+                         "留着会被一起印成黑块、把符号里的编号盖没")
+
+    max_pages = _limit("max_pages", 200)
+    if mode == "tile":
+        try:
+            from reportlab.pdfgen import canvas as _canvas
+        except ImportError:
+            out.note = "这台机器缺少 reportlab，出不了 PDF 版图纸。"
+            return out
+        target = Path(str(out_path))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        c = _canvas.Canvas(str(target))
+        out.mode = "tile"
+        try:
+            drawn = _draw_tiles(c, doc, doc.modelspace(), out, max_pages)
+            c.save()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[to_pdf] 平铺 {p} 失败: {exc!r}", file=sys.stderr, flush=True)
+            out.note = "这份图纸画不出来（图里可能有还不支持的实体）。"
+            return out
+        if not drawn:
+            out.note = "整份图纸一个图元都没画出来（可能是天正这类用代理实体画的图，读不出来）。"
+            return out
+        out.path, out.ok = str(target), True
+        out.note = f"{MODE_ZH['tile']}，共 {out.pages} 页"
+        return out
+
+    used, pages = _pages_of(doc, p, mode if mode in PAGE_MODES else "auto")
+    out.mode = used
+    if not pages:
+        out.note = ("这份图纸里没有" + ("图纸空间布局" if used == "layout" else "图框或视口")
+                    + "，这一次没出 PDF。把分页方式改成「整张图一页」可以出一张总图。")
+        return out
+    if len(pages) > max_pages:
+        out.note = (f"这份图纸要出 {len(pages)} 页，超过上限 {max_pages} 页，没有出。"
+                    "**不截断**：出一半的图纸和完整的图纸从外观上分不出来，比不出更危险。"
+                    .replace("**", ""))
+        return out
+
+    try:
+        from reportlab.pdfgen import canvas as _canvas
+    except ImportError:
+        out.note = "这台机器缺少 reportlab，出不了 PDF 版图纸。"
+        return out
+
+    target = Path(str(out_path))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    c = _canvas.Canvas(str(target))
+    drawn_total = 0
+    try:
+        # **一片空间只录一遍**：59 个图框那张图如果每页重录一次整个模型空间，
+        # 就是把最贵的那一步做 59 遍（实测卡到十分钟以上）。录一次，之后每页只
+        # 复制记录再裁 —— `Player.copy()` 复制的是画好的图元，不是 DXF 实体。
+        recorded: dict[int, object] = {}
+        for title, space, rect in pages:
+            key = id(space)
+            if key not in recorded:
+                recorded[key] = _record(doc, space)[0]
+            n = _draw_page(c, recorded[key], rect)
+            drawn_total += n
+            out.titles.append(title)
+            if not n:
+                out.flags.append(f"「{title}」这一页上没画出任何东西（这张小图可能本来就是空的）")
+            c.showPage()
+        c.save()
+    except Exception as exc:  # noqa: BLE001 - 画不出来说人话，别把异常摆给用户
+        print(f"[to_pdf] 画 {p} 失败: {exc!r}", file=sys.stderr, flush=True)
+        out.note = "这份图纸画不出来（图里可能有还不支持的实体）。"
+        return out
+
+    out.path, out.pages, out.ok = str(target), len(pages), True
+    out.note = f"{MODE_ZH.get(used, used)}，共 {len(pages)} 页"
+    if used == "whole":
+        # 没分成页要如实说——人拿到一张挤在 A4 上的总图，得知道这不是图本来的样子
+        out.flags.append("这份图纸里既没有图纸空间布局、也没切出图框，所以整张排成了一页，"
+                         "看着会比较挤——要看清就把分页方式改成「按 A4 平铺」")
+    if not drawn_total:
+        out.ok = False
+        out.note = "整份图纸一个图元都没画出来（可能是天正这类用代理实体画的图，读不出来）。"
+    return out
+
+
+def _text_height(space) -> float:
+    """这一片里文字的中位高度（图纸单位）。没有文字返回 0。"""
+    import statistics
+
+    hs: list[float] = []
+    for e in space:
+        t = e.dxftype()
+        if t == "TEXT" and hasattr(e.dxf, "height"):
+            hs.append(float(e.dxf.height or 0))
+        elif t == "MTEXT" and hasattr(e.dxf, "char_height"):
+            hs.append(float(e.dxf.char_height or 0))
+    hs = [h for h in hs if h > 0]
+    return statistics.median(hs) if hs else 0.0
+
+
+def _tile_plan(box, text_h: float, max_pages: int) -> tuple[float, int, int, float, float, bool]:
+    """定平铺方案。返回 (比例, 列数, 行数, 页宽, 页高, 是不是为了不超页数缩过)。
+
+    比例由「纸上的字不小于 `_MIN_TEXT_MM` 毫米」定；两种纸张方向各算一遍，取页数少的那个。
+    """
+    w = max(float(box.size.x), 1e-9)
+    h = max(float(box.size.y), 1e-9)
+    min_mm = _min_text_mm()
+    want = (min_mm * 72.0 / 25.4) / text_h if text_h > 0 else 0.0
+    best = None
+    for page_w, page_h in ((_A4_SHORT, _A4_LONG), (_A4_LONG, _A4_SHORT)):
+        usable_w, usable_h = page_w - 2 * _MARGIN, page_h - 2 * _MARGIN
+        k = want or min(usable_w / w, usable_h / h)
+        cols = max(1, int(-(-(w * k) // usable_w)))
+        rows = max(1, int(-(-(h * k) // usable_h)))
+        cand = (cols * rows, cols, rows, k, page_w, page_h)
+        if best is None or cand[0] < best[0]:
+            best = cand
+    _n, cols, rows, k, page_w, page_h = best
+    shrunk = False
+    while cols * rows > max_pages and k > 1e-9:
+        # **不偷偷少切几页**：回缩比例，页数降下来，字变小这件事由调用方如实说出去
+        k *= 0.8
+        shrunk = True
+        usable_w, usable_h = page_w - 2 * _MARGIN, page_h - 2 * _MARGIN
+        cols = max(1, int(-(-(w * k) // usable_w)))
+        rows = max(1, int(-(-(h * k) // usable_h)))
+    return k, cols, rows, page_w, page_h, shrunk
+
+
+def _draw_tiles(c, doc, space, out: RenderResult, max_pages: int) -> int:
+    """按 A4 平铺画。**所有页共用一个比例**，拼起来才对得上。返回画了多少图元。"""
+    player, _cfg_unused = _record(doc, space)
+    box = player.bbox()
+    if not box.has_data:
+        return 0
+    k, cols, rows, page_w, page_h, shrunk = _tile_plan(box, _text_height(space), max_pages)
+    usable_w, usable_h = page_w - 2 * _MARGIN, page_h - 2 * _MARGIN
+    tile_w, tile_h = usable_w / k, usable_h / k
+    x0, y0 = float(box.extmin.x), float(box.extmin.y)
+    drawn = 0
+    c.setPageSize((page_w, page_h))
+    for r in range(rows):
+        for col in range(cols):
+            # 从上往下、从左往右排，和人看图的顺序一致
+            left = x0 + col * tile_w
+            top = y0 + (rows - r) * tile_h
+            part = player.copy()
+            part.crop_rect((left, top - tile_h), (left + tile_w, top), distance=_FLATTEN)
+            back = _Canvas(c, k, _MARGIN - left * k, _MARGIN - (top - tile_h) * k)
+            part.replay(back)
+            drawn += back.drawn
+            out.titles.append(f"第 {r + 1} 行 第 {col + 1} 列")
+            c.showPage()
+            c.setPageSize((page_w, page_h))
+    out.pages = cols * rows
+    out.flags.append(f"整张图按 A4 切成 {rows} 行 {cols} 列，所有页是同一个比例，可以拼起来看")
+    if shrunk:
+        out.flags.append(f"为了不超过 {max_pages} 页，比例回缩过，纸面上的字会比 "
+                         f"{_min_text_mm()} 毫米小——要看清就单独转某一块")
+    return drawn
+
+
+#: AutoCAD / 天正那边常见的中文字形文件。**本机不会有**（它们是 CAD 自带的 SHX 矢量字库），
+#: 不换成系统字体的话，ezdxf 退回 arial.ttf——而 Arial 没有中文，图上每个汉字都印成空心方框。
+_CAD_FONTS = (
+    "gbcbig.shx", "gbenor.shx", "hztxt.shx", "hzfs.shx", "hzst.shx", "hzdx.shx",
+    "txt.shx", "simplex.shx", "romans.shx", "st.shx", "chinese.shx",
+    "tssdeng.shx", "tssdchn.shx", "superos.shx",
+)
+
+
+def _cjk_font_file() -> str:
+    """本机能画中文的字体文件名。找不到返回空串。
+
+    顺序与 `bll/formats/pdf_cn.py` 那边一致：配置指定的 → Windows 自带的那三个。
+    """
+    from ezdxf.fonts import fonts
+
+    names = []
+    try:
+        from bll import config as _cfg
+
+        said = str((_cfg.load_paths_config() or {}).get("pdf_font_path") or "").strip()
+        if said:
+            names.append(Path(said).name)
+    except Exception:  # noqa: BLE001 - 配置坏了就用系统字体
+        pass
+    names += ["simhei.ttf", "msyh.ttc", "simsun.ttc"]
+    fm = fonts.font_manager
+    for name in names:
+        try:
+            if fm.has_font(name):
+                return name
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def _use_cjk_fonts(doc) -> str:
+    """让图上的中文画得出来。返回用的字体文件名；找不到返回空串（调用方要如实说一句）。
+
+    两件事一起做，缺一不可（2026-09-17 在真实加工图上逐张试出来的）：
+    1. **把 CAD 的 SHX 字库映射到系统中文字体**（`add_synonyms`），并把兜底字体也换成它；
+    2. **把每个文字样式的字体都改成它**——真实图纸里有个样式名就叫「黑体」，
+       而它的 font 写的是 `arial.ttf`；只做第 1 步的话，那一族文字仍然是方框
+       （实测：图签整行、项目名称、「外视面」都还是方框，技术要求那几条倒是好了）。
+
+    **只改内存里这一份**，不写回 DXF（转换缓存里那份一个字节不动）。
+    代价：英文数字也跟着用中文字体画，字形与原图略有出入——比印成方框强得多。
+    """
+    from ezdxf.fonts import fonts
+
+    ttf = _cjk_font_file()
+    if not ttf:
+        return ""
+    fm = fonts.font_manager
+    try:
+        fm.add_synonyms({ttf: name for name in _CAD_FONTS})
+        fm._fallback_font_name = ttf        # noqa: SLF001 - 没有公开接口设兜底字体
+    except Exception as exc:  # noqa: BLE001 - 映射不上还有第 2 步兜着
+        print(f"[to_pdf] 字体映射失败: {exc!r}", file=sys.stderr, flush=True)
+    for style in doc.styles:
+        try:
+            style.dxf.font = ttf
+            if style.dxf.hasattr("bigfont"):
+                style.dxf.bigfont = ""
+        except Exception:  # noqa: BLE001 - 单个样式改不了就算了，别拖垮整张图
+            continue
+    return ttf
+
+
+def _drop_wipeouts(doc) -> int:
+    """把 WIPEOUT（白色遮罩）从这份内存副本里删掉。返回删了几个。
+
+    **不删就是一团团黑疙瘩**（2026-09-17 在真实编号图上实见）：ezdxf 画 WIPEOUT 的做法是
+    「把颜色设成当前布局的背景色，再填一个多边形」——也就是拿白色盖掉底下的东西；
+    而我们为了打印把颜色策略设成了「一律黑」，那块白就被一起涂成了黑。
+    真实图上 34 个遮罩，每个都是索引符号（「1 / JD-607」这种）身上的一块，
+    盖出来的效果是：符号变成实心黑饼，编号看不见了。
+
+    遮罩的用处只是让符号压在图上时底下干净，**打印时丢掉它只会露出底图**，
+    信息只多不少；而涂黑是实打实地盖掉内容。删了要如实说一句。
+    """
+    n = 0
+    spaces = [doc.modelspace()]
+    spaces += [doc.layout(name) for name in doc.layout_names() if name != "Model"]
+    for space in spaces:
+        for e in list(space.query("WIPEOUT")):
+            try:
+                space.delete_entity(e)
+                n += 1
+            except Exception:  # noqa: BLE001 - 删不掉就留着，别拖垮整张图
+                continue
+    for blk in doc.blocks:
+        for e in list(blk.query("WIPEOUT")):
+            try:
+                blk.delete_entity(e)
+                n += 1
+            except Exception:  # noqa: BLE001
+                continue
+    return n
+
+
+def _record(doc, space):
+    """把一片空间录一遍（文字转轮廓、黑白）。返回 (player, 配置)。"""
+    from ezdxf.addons.drawing import Frontend, RenderContext
+    from ezdxf.addons.drawing.config import (
+        BackgroundPolicy,
+        ColorPolicy,
+        Configuration,
+        TextPolicy,
+    )
+    from ezdxf.addons.drawing.recorder import Recorder
+
+    cfg = Configuration(
+        text_policy=TextPolicy.OUTLINE,      # 文字转轮廓：后端只要会画线就够（见文件头）
+        background_policy=BackgroundPolicy.WHITE,
+        color_policy=ColorPolicy.BLACK,      # 一律黑白：图纸是拿去打印看的
+    )
+    rec = Recorder()
+    Frontend(RenderContext(doc), rec, config=cfg).draw_layout(space, finalize=True)
+    return rec.player(), cfg
+
+
+def _draw_page(c, source, rect) -> int:
+    """画一页。`source` 是已经录好的 Player；`rect` 非空就先裁到那一块。
+
+    返回画了多少个图元。**裁之前先复制**——Player 的裁切是原地改的，
+    不复制就会把后面几页要用的那份记录一起裁没。
+    """
+    player = source.copy() if rect else source
+    if rect:
+        x0, y0, x1, y1 = rect
+        player.crop_rect((x0, y0), (x1, y1), distance=_FLATTEN)
+    box = player.bbox()
+    if not box.has_data:
+        return 0
+
+    size = box.size
+    w, h = max(float(size.x), 1e-9), max(float(size.y), 1e-9)
+    page_w, page_h = ((_A4_LONG, _A4_SHORT) if w >= h else (_A4_SHORT, _A4_LONG))
+    k = min((page_w - 2 * _MARGIN) / w, (page_h - 2 * _MARGIN) / h)
+    dx = (page_w - w * k) / 2.0 - float(box.extmin.x) * k
+    dy = (page_h - h * k) / 2.0 - float(box.extmin.y) * k
+
+    c.setPageSize((page_w, page_h))
+    back = _Canvas(c, k, dx, dy)
+    player.replay(back)
+    return back.drawn
+
+
+# ---------------------------------------------------------------- 出图片
+
+def render_images(src: str | Path, out_dir: str | Path, *, mode: str = "auto",
+                  dpi: int = 150, stem: str = "") -> RenderResult:
+    """图纸 → PNG（一页一张）。
+
+    **先出 PDF 再渲成图**：PDF 那一步已经把分页与排版做完了，渲图用的是本仓一直在用的
+    pypdfium2，不另起一套（两套排版迟早不一样）。
+    """
+    import tempfile
+
+    out = RenderResult(mode=mode)
+    folder = Path(str(out_dir))
+    folder.mkdir(parents=True, exist_ok=True)
+    name = stem or Path(str(src)).stem
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = render_pdf(src, Path(tmp) / "图纸.pdf", mode=mode)
+        if not pdf.ok:
+            return pdf
+        out.mode, out.titles, out.flags = pdf.mode, pdf.titles, list(pdf.flags)
+        try:
+            import pypdfium2 as pdfium
+        except ImportError:
+            out.note = "这台机器缺少 pypdfium2，出不了图片。"
+            return out
+        scale = max(0.5, min(float(dpi), float(_limit("max_dpi", 600)))) / 72.0
+        try:
+            doc = pdfium.PdfDocument(str(pdf.path))
+            try:
+                for i in range(len(doc)):
+                    img = doc[i].render(scale=scale).to_pil()
+                    one = folder / (f"{name}_第{i + 1}页.png" if len(doc) > 1 else f"{name}.png")
+                    img.save(str(one))
+                    out.images.append(str(one))
+            finally:
+                doc.close()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[to_pdf] 渲图失败 {src}: {exc!r}", file=sys.stderr, flush=True)
+            out.note = "图画出来了，但渲成图片这一步失败了。"
+            return out
+    out.pages, out.ok = len(out.images), bool(out.images)
+    out.path = out.images[0] if out.images else ""
+    out.note = f"{MODE_ZH.get(out.mode, out.mode)}，共 {out.pages} 张图（{dpi} dpi）"
+    return out

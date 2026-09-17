@@ -459,6 +459,100 @@ def write_table_xlsx(table: AiTable, out: Path, *, source_name: str = "",
     return str(written)
 
 
+def export_drawing_pdf(src: str | Path, *, conn: sqlite3.Connection | None = None,
+                       out_path: str | Path | None = None, page_mode: str = "auto",
+                       progress: Callable[[str], None] | None = None,
+                       **_ignored) -> tuple[str, str]:
+    """CAD 图纸 → PDF（2026-09-17 用户「dwg 没法转 pdf 和图片」）。
+
+    分页怎么定、为什么不装新依赖，全在 `bll/dwg/to_pdf.py` 的文件头。
+    """
+    from bll.dwg.to_pdf import render_pdf
+
+    if progress is not None:
+        progress("正在读图并排版……大图要一两分钟，进度写在这里。")
+    try:
+        folder = _out_dir()
+    except OSError as exc:
+        return "", f"导出目录建不出来：{exc}"
+    stem = Path(str(src)).stem or "图纸"
+    out = Path(out_path) if out_path else folder / f"{stem}_图纸_{clock.stamp()}.pdf"
+    got = render_pdf(src, out, mode=page_mode)
+    if not got.ok:
+        return "", got.note or "这份图纸没转出来。"
+    _register(conn, got.path)
+    said = f"已转成 PDF：{got.note}，出到 {Path(got.path).name}。"
+    if got.flags:
+        said += "　要注意的：" + "；".join(got.flags[:3])
+    return got.path, said
+
+
+def export_drawing_images(src: str | Path, *, conn: sqlite3.Connection | None = None,
+                          page_mode: str = "auto", dpi: int = 150,
+                          progress: Callable[[str], None] | None = None,
+                          **_ignored) -> tuple[str, str]:
+    """CAD 图纸 → PNG（一页一张）。**登记的是第一张**，其余在同一个目录里。"""
+    from bll.dwg.to_pdf import render_images
+
+    if progress is not None:
+        progress("正在读图并排版……大图要一两分钟，进度写在这里。")
+    try:
+        folder = _out_dir()
+    except OSError as exc:
+        return "", f"导出目录建不出来：{exc}"
+    stem = Path(str(src)).stem or "图纸"
+    got = render_images(src, folder, mode=page_mode, dpi=dpi, stem=f"{stem}_{clock.stamp()}")
+    if not got.ok:
+        return "", got.note or "这份图纸没转出来。"
+    for one in got.images:
+        _register(conn, one)
+    said = f"已转成图片：{got.note}，出到 {Path(got.images[0]).name} 那一批。"
+    if got.flags:
+        said += "　要注意的：" + "；".join(got.flags[:3])
+    return got.images[0], said
+
+
+def pdf_to_images(src: str | Path, *, conn: sqlite3.Connection | None = None,
+                  dpi: int = 150, progress: Callable[[str], None] | None = None,
+                  **_ignored) -> tuple[str, str]:
+    """PDF → PNG（一页一张）。**不经过模型**，就是把每一页渲出来。"""
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return "", "这台机器缺少 pypdfium2，出不了图片。"
+    try:
+        folder = _out_dir()
+    except OSError as exc:
+        return "", f"导出目录建不出来：{exc}"
+    p = Path(str(src))
+    stem = f"{p.stem}_{clock.stamp()}"
+    made: list[str] = []
+    try:
+        doc = pdfium.PdfDocument(str(p))
+        try:
+            total = len(doc)
+            for i in range(total):
+                if progress is not None:
+                    progress(f"正在渲第 {i + 1} / {total} 页……")
+                img = doc[i].render(scale=max(0.5, float(dpi)) / 72.0).to_pil()
+                one = folder / (f"{stem}_第{i + 1}页.png" if total > 1 else f"{stem}.png")
+                img.save(str(one))
+                made.append(str(one))
+        finally:
+            doc.close()
+    except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+        import sys
+
+        print(f"[any_export] PDF 渲图失败 {p}: {exc!r}", file=sys.stderr, flush=True)
+        return "", "这份 PDF 渲不成图片（文件可能损坏或加了密）。"
+    if not made:
+        return "", "这份 PDF 一页都没有。"
+    for one in made:
+        _register(conn, one)
+    return made[0], (f"已转成图片：{len(made)} 张（{dpi} dpi），"
+                     f"出到 {Path(made[0]).name} 那一批。")
+
+
 def image_for_cad(src: str | Path) -> tuple[str, str]:
     """「图片转 CAD」那两条吃扫描件 PDF / gif / tif 时，先落一张 PNG 再交给原有出口。
 

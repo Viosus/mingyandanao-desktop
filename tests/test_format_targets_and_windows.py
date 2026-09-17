@@ -54,8 +54,15 @@ def _png(path: Path) -> Path:
 # ---------------------------------------------------------------- ④ 只剩五条
 
 def test_the_dropdown_has_exactly_the_five_the_user_asked_for(page) -> None:
+    """2026-09-16 用户点名的那五条，**一条不能少、不能改名**。
+
+    2026-09-17 加了第六条「转图片」——同样是用户点名的（「dwg 文件没法转 pdf 和图片」）。
+    **别把这条用例当成「不许再加」**：它锁的是那五条还在、名字还短
+    （下一条用例盯着宽度，长名字会把整页顶宽、一开对话栏就三栏互压）。
+    """
     texts = [page._fmt_combo.itemText(i) for i in range(page._fmt_combo.count())]  # noqa: SLF001
-    assert texts == ["转 Excel", "转 PDF", "转 Word", "转 DXF", "提取文字"]
+    assert texts == ["转 Excel", "转 PDF", "转 Word", "转 DXF", "转图片", "提取文字"]
+    assert all(len(t) <= 8 for t in texts), "名字要短——长了会把整页的最小宽度顶上去"
 
 
 def test_short_names_keep_the_page_narrow_enough_for_the_chat_panel(page) -> None:
