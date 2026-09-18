@@ -29,9 +29,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import shlex
 import subprocess
 import sys
 import zipfile
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -45,6 +48,17 @@ LATEST_ZIP_NAME = "ERPF-Setup-latest.zip"
 #: 同一个安装包、换个浏览器不认识的扩展名（2026-09-06 加，理由见下载页「下载被拦住了」段）。
 #: SmartScreen 盯的是 exe/msi/zip 这些眼熟的容器；.dat 不在名单里，下下来改回 .exe 就能装。
 LATEST_RAW_NAME = "ERPF-Setup-latest.dat"
+
+#: 下载目录里每个变体最多留几版（2026-09-16 用户：「留0.6.12，以后最多只留两版，其他删除」）。
+#: 当天实查：`/opt/erpf/dist` 从 0.4.1 一路堆到 0.6.12 共 5.8 GiB，发版脚本、cron、
+#: 运维文档三处都没有任何清理动作，而下载页只链**恒定名**与**当前这一版**的带版本号文件
+#: （实查 href 共 10 条），更早的带版本号包从页面上根本够不着；nginx 近两周日志里
+#: `latest.*` 一族 89 次下载，旧版每个 1～3 次（就是我们自己发版后核验的那几次）。
+#: 照 09-16 那天一天四版、每版两变体约 380 MB 的节奏，40G 的盘两周就满。
+#: **按变体各留两版，不是整个目录留两版**——Win7 有时落后 Win10 好几版（0.5.9 之后直接
+#: 跳到 0.6.2），按目录统一算会把 Win7 现役那份删掉；这也正是 `_publish_web`
+#: 「只碰这个变体自己的文件名」的既有口径（2026-09-09「win10 版本不变」）。
+KEEP_VERSIONS = 2
 
 
 class Variant:
@@ -292,9 +306,106 @@ def _publish_web(cfg: dict, setup: Path, manifest: str, page: str,
     print(f"[发布] 云端已更新：{setup.name} 已上传，{v.latest} 已指向它。")
     if zip_path is not None:
         print(f"[发布] 同时放了 {v.latest_zip} 与 {v.latest_raw}（浏览器拦 exe 时的两条备选）。")
+    _prune_remote(cfg, v)
     if url:
         print(f"[发布] 下载页：{url}")
     return 0
+
+
+def _version_key(ver: str) -> tuple:
+    """「0.6.10 比 0.6.9 新」——按段比数字，不按字符串（字符串比会把 0.6.9 排在最后）。"""
+    out = []
+    for part in ver.split("."):
+        out.append((0, int(part), "") if part.isdigit() else (1, 0, part))
+    return tuple(out)
+
+
+def files_to_prune(names: Iterable[str], v: Variant,
+                   keep: int = KEEP_VERSIONS) -> list[str]:
+    """从服务器上的文件名清单里挑出这个变体该删的那几份（纯函数，零联网，测试锁定）。
+
+    判据全在这里，远端只负责列目录和照名删——**能删的名字只可能是这个函数吐出来的**，
+    不存在「通配符在服务器上多扫到一个」的余地。四条：
+    - **只认自己变体的带版本号文件名**：`ERPF-Setup-<版本><后缀>.exe/.zip`，版本必须**数字开头**。
+      于是 `ERPF-Setup-latest*`（下载页那几个按钮真正指向的文件）天然进不了名单；
+      Win10 的后缀是空串，但版本那一段不许带连字符，所以 `-win7` 那几份也天然落选
+      （「只碰这个变体自己的文件名」，2026-09-09「win10 版本不变」的同一条口径）。
+    - **按版本号留最近 keep 版，不按 mtime**：mtime 说的是「哪份传得晚」，补传一份旧包
+      就会把现役那版顶下去删掉。
+    - **一版的 exe 与 zip 同进同出**，老版本没打过 zip（0.4.1 / 0.4.2）也不影响。
+    - 认不出的文件名一律不动（index.html、两份清单、别人放的东西）。
+    """
+    if keep < 1:
+        return []
+    pat = re.compile(r"^ERPF-Setup-(\d[0-9A-Za-z.]*)" + re.escape(v.suffix) + r"\.(exe|zip)$")
+    by_ver: dict[str, list[str]] = {}
+    for name in names:
+        m = pat.match(name.strip())
+        if m:
+            by_ver.setdefault(m.group(1), []).append(name.strip())
+    doomed = sorted(by_ver, key=_version_key)[:-keep]
+    return sorted((f for ver in doomed for f in by_ver[ver]), key=str.lower)
+
+
+def prune_enabled(argv: "list[str] | None" = None) -> bool:
+    """这一次发布要不要顺手清旧包。**默认不清，加 `--prune` 才清**（2026-09-17）。
+
+    为什么默认关：上面那套判据（`files_to_prune`）有 5 条单测钉着，是纯函数、离线可验；
+    而 `_prune_remote` 这条**真往服务器 `rm` 的路一次都没跑过**（作者那条会话已结束，
+    在场的三个会话都不认领，erpf-55 明确说没验过）。发一版新包本身就是一次没验过的事，
+    **别让同一次发布顺带第一次去删服务器上的文件**——删错了下载页当场断链，而
+    「清不干净」只是多占些地方，两种失败的代价差着量级。
+
+    验过一次之后想改回默认开，把这里改成 `"--no-prune" not in argv` 就行，
+    别顺手把 `_prune_remote` 里那几条判据也一起动了。
+    """
+    return "--prune" in list(sys.argv if argv is None else argv)
+
+
+def _prune_remote(cfg: dict, v: Variant, keep: int = KEEP_VERSIONS) -> None:
+    """清掉这个变体在服务器上多余的历史包（2026-09-16 用户「以后最多只留两版」）。
+
+    两步走：先 `ls -1` 把目录列回来交给 `files_to_prune` 定夺，再照着名字删。多一趟
+    往返换来的是**判据在本机、可离线单测**，且删谁在日志里写得出名字。
+
+    **失败一律不影响发布结果**：包已经传上去、恒定名也已经指过去了，清不干净只是多占地方。
+    所以这里只如实说一句就返回，不回错误码——让「没清干净」看着像「没发出去」更糟。
+    """
+    if not prune_enabled():
+        print("[发布] 旧包清理这次没开（要清加 --prune）：真往服务器删文件那条路还没验过。")
+        return
+    remote = str(cfg.get("remote_dir") or "").rstrip("/")
+    target = str(cfg.get("ssh_target") or "")
+    if not remote or not target or keep < 1:
+        return
+
+    def _ssh(script: str) -> subprocess.CompletedProcess | None:
+        try:
+            # 显式 utf-8：Windows 上 text=True 走 GBK，同文件的 `_remote_facts` 为此栽过一次。
+            return subprocess.run(["ssh", *_ssh_base(cfg), target, script],
+                                  capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", timeout=600)
+        except Exception:  # noqa: BLE001 - 连不上就当没清成，下面如实说
+            return None
+
+    def _failed(why: str) -> None:
+        print(f"[发布] 旧包没清成（{why}）；包已经发出去了，只是服务器上多占些地方。")
+
+    listed = _ssh(f"cd {remote} && ls -1")
+    if listed is None or listed.returncode != 0:
+        err = ((listed.stderr or listed.stdout) if listed else "").strip().splitlines()
+        _failed(err[-1] if err else "连不上服务器")
+        return
+    doomed = files_to_prune(listed.stdout.splitlines(), v, keep)
+    if not doomed:
+        return
+    quoted = " ".join(shlex.quote(name) for name in doomed)
+    r = _ssh(f"cd {remote} && rm -f -- {quoted}")
+    if r is None or r.returncode != 0:
+        err = ((r.stderr or r.stdout) if r else "").strip().splitlines()
+        _failed(err[-1] if err else "连不上服务器")
+        return
+    print(f"[发布] 清掉 {len(doomed)} 份旧包（每个变体只留最近 {keep} 版）：{'、'.join(doomed)}")
 
 
 def _git(*args: str) -> str:

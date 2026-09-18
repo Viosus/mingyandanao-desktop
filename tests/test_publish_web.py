@@ -286,3 +286,120 @@ def test_missing_everywhere_drops_the_card_but_says_so_loudly(monkeypatch, tmp_p
     assert VARIANTS["win10"].latest not in page      # 不编哈希
     out = capsys.readouterr().out
     assert "找不到包" in out or "下载入口" in out, out
+
+
+# ---- 只留最近两版（2026-09-16 用户「留0.6.12，以后最多只留两版，其他删除」）----
+#
+# 背景：当天实查服务器，`/opt/erpf/dist` 从 0.4.1 堆到 0.6.12 共 5.8 GiB，发版脚本 /
+# cron / 运维文档三处都没有清理动作。判据做成纯函数就是为了能在这里离线锁住——
+# 远端只负责列目录与照名删，**能删的名字只可能是 files_to_prune 吐出来的**。
+
+def _dir_listing():
+    """还原清理前那份真实目录（含两个变体、恒定名、清单与下载页）。"""
+    names = []
+    for v in ("0.4.1", "0.4.2", "0.5.7", "0.5.9", "0.6.0", "0.6.1",
+              "0.6.2", "0.6.3", "0.6.9", "0.6.10", "0.6.11", "0.6.12"):
+        names.append(f"ERPF-Setup-{v}.exe")
+        if v not in ("0.4.1", "0.4.2"):          # 这两版当年还没打 zip
+            names.append(f"ERPF-Setup-{v}.zip")
+    for v in ("0.5.9", "0.6.2", "0.6.11", "0.6.12"):   # Win7 是 0.5.9 才有的，且会落后好几版
+        names += [f"ERPF-Setup-{v}-win7.exe", f"ERPF-Setup-{v}-win7.zip"]
+    names += [VARIANTS["win10"].latest, VARIANTS["win10"].latest_zip,
+              VARIANTS["win10"].latest_raw, VARIANTS["win7"].latest,
+              VARIANTS["win7"].latest_zip, VARIANTS["win7"].latest_raw,
+              VARIANTS["win10"].manifest, VARIANTS["win7"].manifest, "index.html"]
+    return names
+
+
+def test_prune_keeps_the_newest_two_versions_of_each_variant():
+    from tools.publish_release import KEEP_VERSIONS, files_to_prune
+
+    assert KEEP_VERSIONS == 2
+    names = _dir_listing()
+    for key in ("win10", "win7"):
+        v = VARIANTS[key]
+        left = set(names) - set(files_to_prune(names, v))
+        for keep in ("0.6.11", "0.6.12"):
+            assert f"ERPF-Setup-{keep}{v.suffix}.exe" in left
+            assert f"ERPF-Setup-{keep}{v.suffix}.zip" in left
+        # 上一版（这个变体自己的上一版）必须被清掉，否则「只留两版」没生效
+        gone = "0.6.10" if key == "win10" else "0.6.2"
+        assert f"ERPF-Setup-{gone}{v.suffix}.exe" not in left
+        assert f"ERPF-Setup-{gone}{v.suffix}.zip" not in left
+
+
+def test_prune_sorts_by_version_not_by_string():
+    """0.6.10 比 0.6.9 新。按字符串排会把 0.6.9 当成最新的留下、把现役那版删掉。"""
+    from tools.publish_release import files_to_prune
+
+    names = [f"ERPF-Setup-{v}.exe" for v in ("0.6.8", "0.6.9", "0.6.10", "0.6.11")]
+    assert files_to_prune(names, VARIANTS["win10"]) == [
+        "ERPF-Setup-0.6.8.exe", "ERPF-Setup-0.6.9.exe"]
+
+
+def test_prune_never_touches_the_constant_names_or_the_page():
+    """恒定名是下载页那几个按钮真正指向的文件，删了页面当场全断；清单与 index.html 同理。"""
+    from tools.publish_release import files_to_prune
+
+    names = _dir_listing()
+    doomed = files_to_prune(names, VARIANTS["win10"]) + files_to_prune(names, VARIANTS["win7"])
+    for name in doomed:
+        assert "latest" not in name, name
+        assert name.endswith((".exe", ".zip")), name
+    assert "index.html" not in doomed
+    assert VARIANTS["win10"].manifest not in doomed
+    assert VARIANTS["win7"].manifest not in doomed
+
+
+def test_prune_leaves_the_other_variant_alone():
+    """「只碰这个变体自己的文件名」——2026-09-09「win10 版本不变」的同一条口径。
+
+    Win10 的后缀是空串，一不小心就会把 `-win7` 那几份也算进自己的版本序列里；
+    而 Win7 常落后好几版（0.5.9 之后直接跳到 0.6.2），按整个目录统一算会把
+    Win7 现役那份删掉。
+    """
+    from tools.publish_release import files_to_prune
+
+    names = _dir_listing()
+    assert not [x for x in files_to_prune(names, VARIANTS["win10"]) if "win7" in x]
+    assert all("win7" in x for x in files_to_prune(names, VARIANTS["win7"]))
+    left = set(names) - set(files_to_prune(names, VARIANTS["win10"]))
+    assert "ERPF-Setup-0.5.9-win7.exe" in left, "发 Win10 不该动到 Win7 的包"
+
+
+def test_prune_is_a_no_op_when_there_is_nothing_old():
+    """刚清理过 / 头两次发版：没得删就一个字都不说（别拿噪音填发版日志）。"""
+    from tools.publish_release import files_to_prune
+
+    names = ["ERPF-Setup-0.6.12.exe", "ERPF-Setup-0.6.12.zip",
+             VARIANTS["win10"].latest, "index.html"]
+    assert files_to_prune(names, VARIANTS["win10"]) == []
+    assert files_to_prune(names, VARIANTS["win7"]) == []
+    # 认不出的文件名一律不动（别人放在同一个目录里的东西）
+    assert files_to_prune(["ERPF-Setup-latest.dat", "readme.txt", "ERPF-Setup-.exe"],
+                          VARIANTS["win10"]) == []
+
+
+def test_pruning_is_off_unless_you_ask_for_it(monkeypatch, capsys):
+    """清旧包**默认不做**，加 `--prune` 才做（2026-09-17）。
+
+    判据那半（`files_to_prune`）有上面 5 条用例钉着、是纯函数；而真往服务器 `rm`
+    的那条路**一次都没跑过**。发一版新包本身就是一次没验过的事，别让同一次发布
+    顺带第一次去删服务器上的文件——删错了下载页当场断链，而「没清干净」只是多占地方。
+
+    这条用例锁的是**默认值**：谁想改回默认开，先让 `_prune_remote` 对着真服务器跑过一次。
+    """
+    from tools import publish_release as pr
+
+    monkeypatch.setattr(pr.sys, "argv", ["publish_release.py"])
+    assert pr.prune_enabled() is False
+    monkeypatch.setattr(pr.sys, "argv", ["publish_release.py", "--win7", "--prune"])
+    assert pr.prune_enabled() is True
+
+    # 没开时**一步都不许往服务器走**：连 ls 都不发（`_ssh_base` 一碰就说明走过了）
+    monkeypatch.setattr(pr.sys, "argv", ["publish_release.py"])
+    monkeypatch.setattr(pr, "_ssh_base", lambda cfg: (_ for _ in ()).throw(
+        AssertionError("清理没开，却还是连了服务器")))
+    pr._prune_remote({"remote_dir": "/opt/erpf/dist", "ssh_target": "root@例子"},
+                     VARIANTS["win10"])
+    assert "没开" in capsys.readouterr().out, "没清就要说一句，别让人以为清过了"
