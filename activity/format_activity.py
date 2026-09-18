@@ -930,20 +930,25 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if target in _TABLE_TARGETS:
             if kind == "drawing" and target == "xlsx":
                 return []           # 图纸转 Excel 只有「每张小图一行」这一种，没得挑
+            from bll.formats.any_export import DOC_LAYOUTS
+
+            docs = [lay for lay in self._layouts() if lay.ok and lay.key in DOC_LAYOUTS]
             tip0 = "不钉死表头，让 qwen 按原文的样子整理成一张表。"
-            if target != "xlsx":
-                tip0 += "（「加工承揽合同」「订单」两种版式的模板本身就是 Excel，只出得了 Excel；"
+            if target != "xlsx" and docs:
+                # 名字从版式清单现取，别再手写一份——加一种单据时手写的那份必然走样
+                said = "」「".join(lay.title for lay in docs)
+                tip0 += f"（「{said}」这几种版式的模板本身就是 Excel，只出得了 Excel；"
                 tip0 += "要 PDF 就先出 Excel 再打印成 PDF。）"
             out = [("", "不指定", tip0, True)]
             for lay in self._layouts():
                 if not lay.ok:
                     out.append(("", f"{lay.title}（用不了）", lay.why, False))
                     continue
-                # 合同与订单是**整份文书**（模板就是 xlsx），只出得了 Excel。
+                # 合同 / 订单 / 对账单是**整份文书**（模板就是 xlsx），只出得了 Excel。
                 # 在「转 PDF / 转 Word」下面摆出来是骗人——要 PDF 就先出 Excel 再打印。
-                if lay.key in ("contract", "order") and target != "xlsx":
+                if lay.key in DOC_LAYOUTS and target != "xlsx":
                     continue
-                if lay.key in ("contract", "order"):
+                if lay.key in DOC_LAYOUTS:
                     how = ("让 qwen 把原文填成这份单据，再套厂里那份真模板出——"
                            "抬头、合同号、加工要求、合计、条款、落款都在。"
                            "出来的东西要人逐格核对之后才能签。")
@@ -1192,8 +1197,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if target == "xlsx" and kind == "drawing":
             self._export_sheet_index()
             return
-        if option in ("contract", "order"):
-            # 合同 / 订单是**整份文书**：一律回原文件让 qwen 填表单再套真模板。
+        from bll.formats.any_export import DOC_LAYOUTS
+
+        if option in DOC_LAYOUTS:
+            # 合同 / 订单 / 对账单是**整份文书**：一律回原文件让 qwen 填表单再套真模板。
             # 别拿料单表去摆——ScanTable 天生没有单价与金额，摆出来是一份没有钱的「合同」
             # （2026-09-16 审出来的）。
             self._export_content(target, option)
@@ -1923,6 +1930,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         2026-09-16 用户「转化出的 excel 的合同格式完全不对，导出这一步的填表你必须让 ai 来」。
         """
         from bll.formats.any_export import (
+            DOC_LAYOUTS,
             TABLE_FORMATS,
             _LAYOUT_ZH,
             export_content_as,
@@ -1930,7 +1938,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         )
 
         what = TABLE_FORMATS.get(target, target)
-        if option and target == "xlsx" and option in ("contract", "order"):
+        if option and target == "xlsx" and option in DOC_LAYOUTS:
             self._run_export(export_doc_with_layout,
                              f"Excel（{_LAYOUT_ZH.get(option, option)}）", layout_key=option)
             return

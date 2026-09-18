@@ -90,7 +90,15 @@ def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
 _SHEET_RENDERERS = {
     "contract": ("bll.exports_contract_xls", "render_contract_sheet"),
     "order": ("bll.exports_order_xls", "render_order_sheet"),
+    "statement": ("bll.exports_statement_xls", "render_statement_sheet"),
+    "statement_plain": ("bll.exports_statement_xls", "render_statement_plain_sheet"),
 }
+
+#: 有独立文书渲染器的那几种版式 = **整份文书**（模板本身就是 xlsx，只出得了 Excel；
+#: 走的是「qwen 填表单 → 套厂里那份真模板」那条路，不是通用摆表）。
+#: 界面上有三处要按它分支，**判据只此一份**——各写一份的下场是加一种单据时
+#: 修了一处、另外两处还错着（2026-09-17 加对账单时差点又这样）。
+DOC_LAYOUTS = frozenset(_SHEET_RENDERERS)
 
 
 def export_doc_with_layout(src: str | Path, *, layout_key: str,
@@ -151,7 +159,8 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
 
 
 #: 版式 key → 中文名（说话用）
-_LAYOUT_ZH = {"contract": "加工承揽合同", "order": "订单", "detail": "订货明细"}
+_LAYOUT_ZH = {"contract": "加工承揽合同", "order": "订单", "detail": "订货明细",
+              "statement": "对账单（带序号）", "statement_plain": "对账单（不带序号）"}
 
 
 def export_content_as(src: str | Path, *, fmt: str = "xlsx",

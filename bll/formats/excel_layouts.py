@@ -58,6 +58,8 @@ class ExcelLayout:
     template: str = ""
     columns: list[str] = field(default_factory=list)
     roles: list[str] = field(default_factory=list)
+    #: 这张表的金额列右边有没有「加工要求 / 备注」栏（对账单没有）
+    block: bool = True
     ok: bool = False
     why: str = ""
 
@@ -69,20 +71,40 @@ class ExcelLayout:
 #: 在装过 0.6.12 的机器上一行都读不到，于是「导出 Excel 的格式」那个框整个消失、
 #: 合同版式那条路点不到，**而且一句话都不说**。仓库里没有真配置，测试永远回落到新模板，
 #: 所以这件事只在升级态发生、全套测试都是绿的。
+#:
+#: `block: false` = **这种单据本来就没有「加工要求 / 备注」那一栏**（对账单的金额就是
+#: 最后一列）。缺省 true：那道「金额右边必须有栏位」的护栏对合同 / 订单 / 明细是有用的
+#: ——它们真要有地方放加工要求，栏没了要当场说，不能默默印一份没有加工要求的合同。
 _BUILTIN_LAYOUTS = (
     {"key": "order", "title": "订单", "template": "订单.xlsx"},
     {"key": "contract", "title": "加工承揽合同", "template": "加工承揽合同.xlsx"},
     {"key": "detail", "title": "订货明细", "template": "明细.xlsx"},
+    {"key": "statement", "title": "对账单（带序号）", "template": "对账单.xlsx",
+     "block": False},
+    {"key": "statement_plain", "title": "对账单（不带序号）",
+     "template": "对账单（不带序号）.xlsx", "block": False},
 )
 
 
 def _declared() -> list[dict]:
-    """版式清单。配置里写了就按配置（铁律 4），**没这一段就用代码层缺省**。"""
+    """版式清单。配置里写了就按配置（铁律 4），**没这一段就用代码层缺省**。
+
+    **新版新增的版式要补进去**（2026-09-17 加对账单时踩到的第三次）：厂里机器上的
+    `config/formats.yaml` 是装机那天铺出来的，之后覆盖安装一律原样保留，而
+    `bll/config` 是「命中第一份就整份返回、不与模板合并」。于是装过 0.6.12 的机器上
+    那一段**已经存在**（老三种），照「有就整份按配置」写下去，新加的对账单在那些机器上
+    一条都不会出现，**而且一句话都不说**——和缺省严重度、`model.thinking` 是同一个坑。
+    所以：配置里写了的按配置（顺序、名字都听它的），**配置里没提到的内置版式补在后面**。
+    代价是没法靠删配置来藏掉某一种版式；少一种能选的比「新单据静默消失」轻得多。
+    """
     from bll.config import load_formats_config
 
     rows = (load_formats_config() or {}).get("excel_layouts")
     if not rows:
         rows = [dict(row) for row in _BUILTIN_LAYOUTS]
+    else:
+        said = {str(r.get("key") or "").strip() for r in rows if isinstance(r, dict)}
+        rows = list(rows) + [dict(b) for b in _BUILTIN_LAYOUTS if b["key"] not in said]
     out = []
     for row in rows:
         if not isinstance(row, dict):
@@ -92,7 +114,10 @@ def _declared() -> list[dict]:
         if not key or not template:
             continue
         out.append({"key": key, "title": str(row.get("title") or key).strip(),
-                    "template": template})
+                    "template": template,
+                    # 配置里没写就按「有备注栏」——升级上来的机器读到的是老那一段，
+                    # 而老那三种确实都有（同 `_BUILTIN_LAYOUTS` 上面那条注释）
+                    "block": bool(row.get("block", True))})
     return out
 
 
@@ -112,11 +137,11 @@ def _header_text(ws, rows: range, col: int, role: str) -> str:
     return text or _ROLE_FALLBACK.get(role, role)
 
 
-def _columns_of(ws, what: str) -> tuple[list[str], list[str]]:
+def _columns_of(ws, what: str, *, block: bool = True) -> tuple[list[str], list[str]]:
     """返回 (列名, 列角色)，两者一一对应。"""
     from bll.exports_piece_sheet import locate
 
-    layout = locate(ws, what=what)
+    layout = locate(ws, what=what, block=block)
     head_rows = range(max(1, layout.group_row - 3), layout.group_row)
     by_col = {col: role for role, col in layout.cols.items()}
     order = sorted(by_col)
@@ -124,7 +149,11 @@ def _columns_of(ws, what: str) -> tuple[list[str], list[str]]:
     roles = [by_col[col] for col in order]
 
     block_col = getattr(layout, "block_col", 0)
-    if block_col:
+    # **`block_col` 落在表外 = 这张表根本没有那一栏**（对账单的金额就是最后一列，
+    # 那时 `locate` 把它记成 ncols + 1）。只判真假的话会去读一个不存在的格子，
+    # 读出空串再退回 `_ROLE_FALLBACK`，凭空多出一列叫「remark」的英文列喂给模型
+    # ——模型就会真的去给对账单逐行填备注（2026-09-17 实跑看到的）。
+    if 0 < block_col <= layout.ncols:
         label = _header_text(ws, head_rows, block_col, "remark")
         # 干净的短标签才算一列；合同那格是整块文书（带 {{占位符}}），不算
         if label and "{{" not in label and len(label) <= _BLOCK_LABEL_MAX:
@@ -139,7 +168,8 @@ def load_layout(key: str) -> ExcelLayout:
     if row is None:
         return ExcelLayout(key=key, ok=False,
                            why=f"配置里没有「{key}」这种版式（config/formats.yaml 的 excel_layouts）。")
-    out = ExcelLayout(key=row["key"], title=row["title"], template=row["template"])
+    out = ExcelLayout(key=row["key"], title=row["title"], template=row["template"],
+                      block=bool(row.get("block", True)))
     from bll.exports_contract import find_template
 
     path = find_template(row["template"])
@@ -152,7 +182,7 @@ def load_layout(key: str) -> ExcelLayout:
 
         wb = load_workbook(str(path))
         try:
-            out.columns, out.roles = _columns_of(wb.active, row["title"])
+            out.columns, out.roles = _columns_of(wb.active, row["title"], block=out.block)
         finally:
             wb.close()
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
@@ -179,7 +209,9 @@ def available() -> list[ExcelLayout]:
 #: 模板里那两个打勾的格子由**模块**决定，不问模型（2026-09-08 口径：
 #: 合同上印错运输责任比空着严重得多，认不出两个框都留空）。
 #: 它们对应的语义问题是「提货方式」，在 `_ASK_EXTRA` 里问。
-_MODULE_FILLS = ("pickup_ship", "pickup_self")
+#: `summary` 是对账单结语那一句（「共计 X 元。已付定金 Y 元，还需支付货款 Z 元。」）
+#: ——**那句话里全是钱，一个字都不能问模型**（铁律 2），由 `exports_statement_xls` 拼。
+_MODULE_FILLS = ("pickup_ship", "pickup_self", "summary")
 
 #: 模板上没有空格、但渲染那边要用的几项（问法与模板上的空格并列交给模型）
 _ASK_EXTRA = {
@@ -268,6 +300,35 @@ def template_blanks(layout: ExcelLayout) -> list[Blank]:
     finally:
         wb.close()
     return out
+
+
+def template_has(layout: ExcelLayout, key: str) -> bool:
+    """这份模板上到底有没有 `{{key}}` 这一格。
+
+    用来**按单据本身决定要不要问 / 要不要报缺**，而不是按 key 硬分支：对账单上没有
+    提货方式那两个打勾的格子，照合同那样无条件报一句「两个框都空着——签之前手工勾一个」
+    就是对着一份根本没有那两个框的单据说瞎话（铁律 6）。
+    """
+    from bll.exports_contract import find_template
+
+    path = find_template(layout.template) if layout and layout.template else None
+    if path is None:
+        return False
+    try:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(str(path))
+    except Exception:      # noqa: BLE001 - 读不了就当没有，调用方少说一句话而已
+        return False
+    needle = "{{" + key + "}}"
+    try:
+        for row in wb.active.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str) and needle in cell.value:
+                    return True
+    finally:
+        wb.close()
+    return False
 
 
 def template_picture(layout: ExcelLayout, *, max_rows: int = 40) -> str:

@@ -36,6 +36,8 @@ _DOC_ZH = {
     "contract": "加工承揽合同",
     "order": "锦绣前程玻璃有限责任公司订单",
     "detail": "订货明细",
+    "statement": "对账单",
+    "statement_plain": "对账单",
 }
 
 
@@ -170,7 +172,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                     "再拿抄出来的那份文字转。")
         return out
 
-    from bll.formats.excel_layouts import load_layout
+    from bll.formats.excel_layouts import load_layout, template_has
 
     layout = load_layout(layout_key)
     head, blank_keys = _prompt(_DOC_ZH.get(layout_key, "单据"), layout if layout.ok else None)
@@ -189,12 +191,13 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         return out
     out.raw = obj
     out.flags = list(content.flags)
-    _build(out, obj, layout_key, blank_keys)
+    _build(out, obj, layout_key, blank_keys,
+           needs_pickup=layout.ok and template_has(layout, "pickup_ship"))
     return out
 
 
 def _build(out: FormResult, obj: dict, layout_key: str,
-           blank_keys: list[str] | None = None) -> None:
+           blank_keys: list[str] | None = None, *, needs_pickup: bool = True) -> None:
     items = []
     for raw in (obj.get("items") or []):
         if not isinstance(raw, dict):
@@ -255,7 +258,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     mode = _delivery_mode(_s(obj.get("delivery_mode")))
     if mode:
         values["delivery_mode"] = mode
-    else:
+    elif needs_pickup:
+        # **这份单据上真有那两个框才说**：对账单上压根没有提货方式，照说一句
+        # 「两个框都空着」是对着一份没有那两个框的单据说瞎话（铁律 6）
         out.flags.append("提货方式认不出来（原文写的不是「代办运输」也不是「自提」），"
                          "合同上两个框都空着——签之前手工勾一个")
 

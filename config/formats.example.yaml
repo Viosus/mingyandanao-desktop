@@ -81,3 +81,15 @@ excel_layouts:
   - key: detail
     title: 订货明细
     template: 明细.xlsx
+  # 对账单（2026-09-17 加）。原版四份在 samples/对账单.xlsx，列位只有两种，
+  # 模板由 tools/make_statement_templates.py 生成。
+  # block: false = 这种单据的金额就是最后一列，右边本来就没有「加工要求 / 备注」栏
+  # ——不写这一句，取列位时会当成「模板被改坏了」。
+  - key: statement
+    title: 对账单（带序号）
+    template: 对账单.xlsx
+    block: false
+  - key: statement_plain
+    title: 对账单（不带序号）
+    template: 对账单（不带序号）.xlsx
+    block: false

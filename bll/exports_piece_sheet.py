@@ -292,8 +292,16 @@ class Layout:
         return max(1, self.block_col - 1)
 
 
-def locate(ws, *, what: str = "这张表") -> Layout:
-    """找出模板的行列角色。模板被改坏了就抛 ValueError（中文人话）。"""
+def locate(ws, *, what: str = "这张表", block: bool = True) -> Layout:
+    """找出模板的行列角色。模板被改坏了就抛 ValueError（中文人话）。
+
+    `block=False` = **这种单据本来就没有「加工要求 / 备注」那一栏**（对账单就是：
+    金额就是最后一列）。缺省仍是 True——那道护栏对合同 / 订单 / 明细是有用的，
+    它们真要有地方放加工要求，栏没了要当场说，不能默默印一份没有加工要求的合同。
+    没有这一栏时 `block_col` 记成 `ncols + 1`（「最后一列的再右边」），于是
+    `render_sheet` 里那两段 `range(1, block_col)` / `range(block_col, ncols + 1)`
+    自然就是「表体全清、块那边什么都不做」，那边一行都不用改。
+    """
     group_row = 0
     for r in range(1, min(ws.max_row, _HEAD_SCAN_ROWS) + 1):
         if squash(ws.cell(row=r, column=1).value).startswith(_GROUP_ANCHOR):
@@ -336,7 +344,7 @@ def locate(ws, *, what: str = "这张表") -> Layout:
     # 「加工要求：」，订单上写「备注」，明细上什么标题都没有（直接就是正文）——
     # 位置是三张表唯一一致的判据（2026-09-14 对三份原版逐格核对）。
     block_col = cols["amount"] + 1
-    if block_col > ncols:
+    if block_col > ncols and block:
         raise ValueError(f"{what}的模板里「金额」右边没有栏位，放不下加工要求。")
     block_row = group_row
     block_end_row = block_row
