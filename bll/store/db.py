@@ -908,6 +908,19 @@ def company_db_login_gate(cfg: dict | None = None) -> str:
         return ""
     if who.why_not:
         return who.why_not
+    if who.via == "standalone":
+        # **单机这条分支不带 `why_not`，而它根本没看过凭据文件**——原先在这儿一律回
+        # 「这台机器还没登录过公司账号」，对着一台登录过的机器就是假话（2026-09-18 用户
+        # 报「分明已经登录了」）。现在去看两份文件（凭据 / 启用配置）到底哪份不在，
+        # 并把路径点名说出来（铁律 6）。
+        try:
+            from bll.auth.service import standalone_diagnosis
+
+            said = standalone_diagnosis()
+        except Exception:      # noqa: BLE001 - 说不清就退回通用那句，别在这条路上抛
+            said = ""
+        if said:
+            return "公司数据库要登录之后才能连。" + said
     return ("这台机器还没登录过公司账号。公司数据库要登录之后才能连"
             "——到设置页「账号与权限」登录一次，连接配置与权限会一起取回。")
 

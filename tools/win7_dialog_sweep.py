@@ -91,6 +91,23 @@ def main() -> int:
         ]
     if fmt is not None and hasattr(fmt, "_choose_order_file"):
         cases.append(("格式页 从本单文件里选", lambda: fmt._choose_order_file("scan")))  # noqa: SLF001
+    if fmt is not None:
+        # PDF 方向确认窗（2026-09-18 加）。**它是 QDialog 不是 QMessageBox**，
+        # 所以上面那条「QMessageBox 在 PySide2 + offscreen 上必段错误」的缺口不适用，
+        # 这一关对它是真 exec 得到的。样本用仓库里的真 PDF；samples 不在就跳过这一条
+        # （samples 是真实客户数据、不进 git，别因为它缺就让整关变红）。
+        from pathlib import Path
+
+        sample = (Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                  / "samples" / "26.8.17金昌达合同带料钢均质夹胶.pdf")
+        if sample.is_file():
+            def _pdf_rotate_dialog():
+                from ui.widgets.pdf_rotate_dialog import PdfRotateDialog
+
+                dlg = PdfRotateDialog(sample, parent=fmt)
+                return dlg.exec()
+
+            cases.append(("格式页 PDF 方向确认窗", _pdf_rotate_dialog))
 
     failures, ran = [], 0
     for label, fn in cases:

@@ -435,6 +435,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         #: 转 DXF 这些一次只对一份的事情照旧只看它；只有「提取文字」与
         #: 「转 Excel / PDF / Word」那条内容路会把这一串全部读进去。
         self._source_paths: list[str] = []
+        #: 原件路径 → 转正之后那份副本的路径（2026-09-18 用户「pdf 在转换前给用户一个
+        #: 自动预览弹窗，让用户确定旋转就行」）。只在 `_run_export` 那一处顶掉原件；
+        #: 判档、计数、界面上显示的名字一律仍看原件。
+        self._rotated: dict[str, str] = {}
         #: 源文件给人看的名字。云端取回的文件本机叫 <sha256>.xlsx，提示条与核对窗要用库里的原名
         self._source_name = ""
         #: 源文件在 files 表里的 id（从「这一单的文件里选（含云端）」打开的才有；拖进来的本机文件没有）。
@@ -1218,6 +1222,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         got = self._sniff_of(self._source_path)
         kind = got.kind if got is not None else ""
         one = len(self._all_sources()) <= 1
+        # **方向先确认，再转**（2026-09-18 用户拍板）：躺着的页转出来的表是转置的、
+        # 数字可能是倒的，而防幻觉那道闸门拦不住——所以这一步在所有出口之前
+        if not self._confirm_pdf_rotation(target):
+            return
         # **框里不止一份时，这两条只对一份的捷径要让开**（2026-09-18）：
         # ① 料单表是从**某一份**文件里识别出来的，拿它去摆表就等于把另外几份整份丢掉
         #    （而产物上一个字都不会说）；② 图纸那两条同理。多份一律走内容那条路，
@@ -1338,6 +1346,69 @@ class FormatActivity(PageDragFeedback, PageActivity):
         dv.addWidget(buttons)
         self._review_dlg = dlg
         return dlg
+
+    #: 会真的去读 PDF 内容的那几个目标。**转 DXF 不在里面**：矢量图纸转 CAD 那条
+    #: 自己按 `/Rotate` 算坐标（`bll/dwg/pdf_vector._rotate_page`），再给它一份转过的
+    #: 副本等于转两次。
+    _ROTATE_TARGETS = ("text", "xlsx", "pdf", "docx", "image")
+
+    def _confirm_pdf_rotation(self, target: str) -> bool:
+        """转换之前，逐份 PDF 弹预览窗让人确认方向。人取消就返回 False（这一趟不转）。
+
+        2026-09-18 用户：「很简单，pdf 在转换前给用户一个自动预览弹窗，让用户确定旋转就行。」
+        起因是他报「pdf 有些时候如果没有旋转过就读不出来了」。
+
+        **为什么值得每次都问一遍**（同日 21 个 agent 实测出来的）：一页横躺着的 PDF，
+        pdfplumber 划出来的表会**整张转置**，其中一个躺向上每一格的字符串还是**倒着的**
+        （93395.15 会变成 51.59339），而 `check_numbers` 那道防幻觉闸门**拦不住**
+        ——倒过来的数本来就在原文里，回查必然查得到。转正之后一个数不差。
+        所以这一下确认的不是「好不好看」，是**数对不对**。
+
+        关掉走 `config/formats.yaml` 的 `pdf.confirm_rotation`（铁律 4）；
+        离屏用例里 `_exec_dialogs=False`，不弹窗、按「不转」走，老用例逐字不变。
+        """
+        self._rotated = {}
+        if target not in self._ROTATE_TARGETS or not self._ask_rotation_on():
+            return True
+        from bll.formats import pdf_rotate
+
+        pdfs = [p for p in self._all_sources() if pdf_rotate.is_pdf(p)]
+        if not pdfs or not self._exec_dialogs:
+            return True
+        from PySide6.QtWidgets import QDialog
+
+        from ui.widgets.pdf_rotate_dialog import PdfRotateDialog
+
+        said: list[str] = []
+        for i, path in enumerate(pdfs, start=1):
+            dlg = PdfRotateDialog(path, index=i, total=len(pdfs),
+                                  display_name=self._src_box.display_name(path), parent=self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                self._hint.setText("这一次没转——你在方向确认那一步点了取消。")
+                return False
+            turn = dlg.turn()
+            if not turn:
+                continue
+            out, why = pdf_rotate.rotated_copy(path, turn)
+            if str(out) != str(path):
+                self._rotated[str(path)] = str(out)
+            if why:
+                said.append(f"{Path(path).name}：{why}")
+        if said:
+            self._hint.setText("　".join(said))
+        return True
+
+    def _ask_rotation_on(self) -> bool:
+        """要不要弹方向确认窗。**代码层缺省是弹**——升级上来的机器读不到新增的配置段
+        （`bll/config` 命中第一份就整份返回、不与模板合并，这个坑本仓踩过三次），
+        缺省不弹的话这个功能在那些机器上等于不存在，而且一句话都不会说。"""
+        try:
+            from bll.config import load_formats_config
+
+            return bool(((load_formats_config() or {}).get("pdf") or {})
+                        .get("confirm_rotation", True))
+        except Exception:      # noqa: BLE001 - 配置读不出就按弹处理
+            return True
 
     def _ensure_reviewed(self) -> bool:
         """这份识别件人核对过没有。没核对过就把核对窗弹出来；核对完才返回 True。
@@ -2036,6 +2107,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         src = self._all_sources() if multi else self._source_path
         if not src:
             return
+        # **转正的副本在这里顶掉原件**（2026-09-18）。替换只放这一处：所有后台转换都
+        # 从这个漏斗走，放在这儿改一次就够，判档 / 计数那些仍然看原件（不然文件名都变了）。
+        src = ([self._rotated.get(p, p) for p in src] if isinstance(src, list)
+               else self._rotated.get(src, src))
         if self._export_worker is not None:
             self._hint.setText("上一份还在转，等它出来。")
             return

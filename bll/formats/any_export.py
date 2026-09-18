@@ -82,6 +82,41 @@ def _src_stem(src) -> str:
     return items[0].stem if len(items) == 1 else f"{items[0].stem}等{len(items)}份"
 
 
+def _salvage_doc(content: Content, why: str) -> AiDoc | None:
+    """模型那一步没成，但文件里**确实读出了东西**时，兜一份半成品出来。
+
+    2026-09-18 用户：「转格式的时候信息不全也需要能出一张填了一点但是没填完的表，
+    不要直接不出了。」在此之前这几条出口是**整趟作废**：模型没整理出表、没读出逐片明细，
+    就一个文件都不出，人手里什么都没有——而 `content` 里明明躺着抽出来的全文和几张表。
+
+    **这不违背铁律 3**：铁律 3 禁的是「编一个数填进去」，不是「少填几格」。
+    空着的格子仍然空着，**这里一个字都不补**；把读到的原文原样摆进去，
+    再把「哪一步没成、为什么」写进 `flags`，读的人一眼看得出这是半成品。
+
+    真的一个字都没读出来时返回 None——那时出一份空表只会让人以为转成功了。
+    """
+    grids = [(name, rows) for name, rows in (content.grids or []) if rows]
+    text = (content.text or "").strip()
+    if not grids and not text:
+        return None
+    tables = [(name, [str(c) for c in rows[0]], [[str(c) for c in r] for r in rows[1:]])
+              for name, rows in grids if len(rows) >= 2]
+    texts = [("从文件里读到的原文", text)] if text else []
+    return AiDoc(
+        doc_type="没整理完的半成品",
+        tables=tables, texts=texts,
+        note="这一份没有整理完：" + why,
+        method=content.method or "只抽了文字，没经过模型整理",
+        needs_review=True,
+        flags=[why,
+               "这是半成品：模型那一步没成，下面摆的是从文件里原样读到的内容，"
+               "没有按单据的格式整理过，也没有逐格核对。缺的格子就空着——一个数都没有补。",
+               "想要整理好的版本：换一种转法（比如先「提取文字」），"
+               "或者把原件补全了再转一次。"],
+        ok=True,
+    )
+
+
 def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
                      cfg: dict | None = None, out_path: str | Path | None = None,
                      progress: Callable[[str], None] | None = None,
@@ -169,7 +204,11 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
     mod = importlib.import_module(where[0])
     render = getattr(mod, where[1])
     try:
-        out, missing, note = render(form.data, form.values, out_path=out_path)
+        # `allow_empty=True`：格式页这条路是「从一份文件里读出多少算多少」，
+        # 读不出逐片明细也要出一份表体空着的单据（2026-09-18 用户「不要直接不出了」）。
+        # 接单页那条路不传它，没有明细照旧当场拦住。
+        out, missing, note = render(form.data, form.values, out_path=out_path,
+                                    allow_empty=True)
     except PermissionError as exc:
         return "", str(exc)
     except (ValueError, OSError) as exc:
@@ -217,12 +256,20 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
                           progress=(lambda n: progress(f"qwen 正在整理：已收到 {n} 字……"))
                           if progress is not None else None)
         if not doc.ok:
-            return "", (doc.note or "没读出内容。")
+            # **整理没成也要出一份半成品**（2026-09-18 用户「不要直接不出了」）：
+            # 文件里读到的原文与表原样摆进去，缺的格子空着，说明里写清是半成品。
+            doc = _salvage_doc(content, doc.note or "模型没整理出内容。")
+            if doc is None:
+                return "", (content.note or "这份文件里一个字都没读出来，没东西可转。")
         return export_doc(doc, fmt=fmt, source_name=_src_label(src), conn=conn,
                           out_path=out_path, content=content)
     content, table, err = _organize(src, cfg, layout_key, progress, "表", should_stop)
     if err:
-        return "", err
+        doc = _salvage_doc(content, err)
+        if doc is None:
+            return "", err
+        return export_doc(doc, fmt=fmt, source_name=_src_label(src), conn=conn,
+                          out_path=out_path, content=content)
     return export_table(table, fmt=fmt, source_name=_src_label(src), conn=conn,
                         out_path=out_path, content=content)
 

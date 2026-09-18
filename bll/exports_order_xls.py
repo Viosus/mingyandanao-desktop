@@ -128,8 +128,15 @@ def render_order_xlsx(conn: sqlite3.Connection, order_id: int, values: dict, *,
 
 def render_order_sheet(data: dict, values: dict, *,
                        out_path: str | Path | None = None,
-                       missing: list[str] | None = None) -> tuple[Path, list[str], str]:
-    """把一份「取数结果」渲成订单 xlsx。**不碰数据库、不登记档案。**"""
+                       missing: list[str] | None = None,
+                       allow_empty: bool = False) -> tuple[Path, list[str], str]:
+    """把一份「取数结果」渲成订单 xlsx。**不碰数据库、不登记档案。**
+
+    `allow_empty=True`：**没有明细也照样出，表体空着**（2026-09-18 用户「转格式的时候
+    信息不全也需要能出一张填了一点但是没填完的表，不要直接不出了」）。
+    缺省 False——接单页那条路（从库里那一单取数）没有明细就该当场拦住，
+    那是「这一单还不能出单据」，不是「这份文件没读全」。空格子仍然空着，一个数都不补。
+    """
     require_price_permission()
     missing = list(missing or [])
 
@@ -146,7 +153,11 @@ def render_order_sheet(data: dict, values: dict, *,
 
     body = sheet.build_body_rows(data)
     if not body:
-        raise ValueError("这个合同号名下既没有料单明细、也没有合同价档，出不了逐片明细的订单。")
+        if not allow_empty:
+            raise ValueError("这个合同号名下既没有料单明细、也没有合同价档，"
+                             "出不了逐片明细的订单。")
+        missing.append("没有逐片明细，表体整个是空的——这一份只填了抬头那几格，"
+                       "空着的格子一个都没有补。")
     requirements, has_req = sheet.build_requirements(data, values)
     if not has_req:
         missing.append("加工要求（订单上那一栏空着；下单信息也一项都没填）")
@@ -195,9 +206,11 @@ def render_order_sheet(data: dict, values: dict, *,
 
     pieces = sum(1 for r in body if r["kind"] == "piece")
     groups = sum(1 for r in body if r["kind"] == "group")
+    # 一行都没有的时候说「取自合同价档」是假话——那时哪儿都没取到（2026-09-18）
     source = "料单明细" if data.get("items") else "合同价档"
+    where = f"（取自{source}）" if body else "（表体是空的：这份原件里没有可用的明细）"
     note = (f"已按模板「{template.name}」生成，表体 {groups} 个产品 / {pieces} 行明细"
-            f"（取自{source}）")
+            + where)
     if data.get("priced_from_quote"):
         note += f"，其中 {data['priced_from_quote']} 片的价格取自最新一版报价"
     note += "。"

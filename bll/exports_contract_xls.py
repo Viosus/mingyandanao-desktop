@@ -220,7 +220,8 @@ def render_contract_xlsx(conn: sqlite3.Connection, order_id: int, values: dict, 
 
 def render_contract_sheet(data: dict, values: dict, *,
                           out_path: str | Path | None = None,
-                          missing: list[str] | None = None) -> tuple[Path, list[str], str]:
+                          missing: list[str] | None = None,
+                          allow_empty: bool = False) -> tuple[Path, list[str], str]:
     """把一份「取数结果」渲成加工承揽合同 xlsx。**不碰数据库、不登记档案。**
 
     `data` 的形状同 `bll/exports_order.collect_order_sheet` 的第一个返回值
@@ -245,7 +246,14 @@ def render_contract_sheet(data: dict, values: dict, *,
 
     pieces = sheet.build_body_rows(data)
     if not pieces:
-        raise ValueError("这个合同号名下既没有料单明细、也没有合同价档，出不了逐片明细的加工承揽合同。")
+        # `allow_empty=True`：**没有明细也照样出，表体空着**（2026-09-18 用户「信息不全
+        # 也需要能出一张填了一点但是没填完的表」）。缺省 False——接单页那条路没有明细
+        # 就该当场拦住，那是「这一单还不能出单据」，不是「这份文件没读全」。
+        if not allow_empty:
+            raise ValueError("这个合同号名下既没有料单明细、也没有合同价档，"
+                             "出不了逐片明细的加工承揽合同。")
+        missing.append("没有逐片明细，表体整个是空的——这一份只填了抬头那几格，"
+                       "空着的格子一个都没有补。")
     # 合同 + 明细（2026-09-14 用户「合同+明细是比较常见的形式」）：合同那张写
     # 「产品名称 + 具体尺寸见明细 + 汇总」，逐片尺寸挂到第二张「明细」上。
     # 只有料单明细才挂得出明细——手上只有合同价档（本来就是档位粒度）时没有逐片可挂。
@@ -315,14 +323,16 @@ def render_contract_sheet(data: dict, values: dict, *,
 
     n_pieces = sum(1 for r in pieces if r["kind"] == "piece")
     groups = sum(1 for r in body if r["kind"] == "group")
+    # 一行都没有的时候说「取自合同价档」是假话——那时哪儿都没取到（2026-09-18）
     source = "料单明细" if data.get("items") else "合同价档"
+    where = f"（取自{source}）" if pieces else "（表体是空的：这份原件里没有可用的明细）"
     if with_detail:
         note = (f"已按模板「{template.name}」+「{detail_template.name}」生成一个工作簿两张表："
                 f"合同写 {groups} 个产品的汇总（尺寸见明细），明细挂 {n_pieces} 行逐片"
-                f"（取自{source}）")
+                + where)
     else:
         note = (f"已按模板「{template.name}」生成，表体 {groups} 个产品 / {n_pieces} 行明细"
-                f"（取自{source}）")
+                + where)
     if data.get("priced_from_quote"):
         note += f"，其中 {data['priced_from_quote']} 片的价格取自最新一版报价"
     note += "。"

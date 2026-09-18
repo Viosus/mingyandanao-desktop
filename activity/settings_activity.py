@@ -344,7 +344,24 @@ class SettingsActivity(PageActivity):
             ("单价与金额", "可查看" if price else
              ("不可查看（未登录）" if not identity.authenticated else "不可查看（需专业及以上权限）")),
         ]
-        if identity.via != "standalone":
+        if identity.via == "standalone":
+            # **单机模式要说清「为什么没在用公司账号」**（2026-09-18 用户报「在其他电脑上
+            # 出现此机器没有登陆过公司账号的问题，分明已经登录了」）：单机这条分支
+            # 不带 `why_not`，而且根本没看过凭据文件，于是登录过的人和没登录过的人
+            # 在这一页看到的是同一句「单机模式（未启用账号，全功能可用）」。
+            # 凭据在不在是分得出来的，点名把两条路径摆出来。
+            try:
+                from bll.auth.service import standalone_diagnosis
+
+                said = standalone_diagnosis(cfg)
+            except Exception as exc:      # noqa: BLE001 - 说不清就不摆这一行，别拦住这一页
+                import sys
+
+                print(f"[settings] 单机诊断失败: {exc!r}", file=sys.stderr, flush=True)
+                said = ""
+            if said:
+                rows.append(("为什么没在用公司账号", said))
+        else:
             # RDS 与 OSS 每家客户公司各一套，「这台机器配的是哪家」是唯一的公司判别键，
             # 而界面上至今一处都没显示过它——配错公司时人只看到「你的账号不属于这家」，
             # 看不到「这家」是哪家，没法自己核对。（`auth_provision.status_text` 本来格式化过

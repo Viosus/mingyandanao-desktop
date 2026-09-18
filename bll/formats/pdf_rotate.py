@@ -1,0 +1,219 @@
+"""转换之前先把 PDF 摆正：渲一张预览图，把人选的旋转真正写进一份副本。
+
+拍板（2026-09-18 用户）
+----------------------
+用户报「pdf 有些时候如果没有旋转过就读不出来了」，随后拍板做法：
+**「很简单，pdf 在转换前给用户一个自动预览弹窗，让用户确定旋转就行。」**
+
+为什么是「写一份转好的副本」而不是「往下游传一个角度」
+------------------------------------------------------
+下游要看这份 PDF 的地方有四处，各自对旋转的态度还不一样：
+  · pdfium 抽文字 / 渲染 —— **不应用 `/Rotate`**（渲染时要显式传 rotation）
+  · pdfplumber 划表      —— **应用 `/Rotate`**
+  · 整份直发给 qwen 让它自己 OCR —— 那是**平台在读这份文件**，我们传什么参数都没用
+  · 判档 `classify_pdf`
+往下游加一个 `rotate=` 形参，就要在这四处各写一遍、还要保证四处口径一致——
+而第三处**根本传不进去**（文件是整份发出去的）。所以这里走「把 `/Rotate` 写进一份副本」：
+这正是人在看图软件里转一下再另存的那个动作（用户现在的土办法），一次改完，
+四条路看到的都是同一份摆正了的文件。
+
+**不改原件**：副本落 `<data_root>/cache/rotated/`，按「原文件 + 大小 + 改动时间 + 角度」
+取名，同一份文件转同一个角度第二次直接命中，不会越堆越多。
+
+纯 bll：零 Qt、不联网、不落库。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import sys
+from pathlib import Path
+
+#: 允许的角度（顺时针度数）。PDF 的 `/Rotate` 本来就只认这四个
+TURNS = (0, 90, 180, 270)
+
+#: 预览图最长边（像素）。够看清方向就行，不必看清字——这一步问的是「正没正」
+PREVIEW_MAX_PX = 1100
+
+
+def _norm(deg) -> int:
+    """归一成 0 / 90 / 180 / 270。认不出就当 0（不猜）。"""
+    try:
+        got = int(round(float(deg))) % 360
+    except (TypeError, ValueError):
+        return 0
+    return got if got in TURNS else 0
+
+
+def is_pdf(path: str | Path) -> bool:
+    """这份文件是不是 PDF——**看内容不看后缀**（同格式页那条口径）。"""
+    try:
+        from bll.formats.sniff import sniff
+
+        return str(sniff(Path(str(path))).kind or "").startswith("pdf")
+    except Exception:      # noqa: BLE001 - 判不出就当不是，调用方不弹窗而已
+        return False
+
+
+def page_count(path: str | Path) -> int:
+    """几页。读不出返回 0。"""
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return 0
+    try:
+        doc = pdfium.PdfDocument(str(path))
+    except Exception:      # noqa: BLE001
+        return 0
+    try:
+        return len(doc)
+    finally:
+        try:
+            doc.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def current_rotation(path: str | Path, page_no: int = 1) -> int:
+    """这一页在 PDF 里本来就写着的 `/Rotate`（度）。读不出返回 0。
+
+    预览窗要把它当**起点**：人看到的本来就是转过之后的样子，
+    我们再在这上面加人选的那一下（不然预览和最终产物会差一个角度）。
+    """
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return 0
+    try:
+        doc = pdfium.PdfDocument(str(path))
+    except Exception:      # noqa: BLE001
+        return 0
+    try:
+        if not len(doc):
+            return 0
+        page = doc[max(0, min(int(page_no) - 1, len(doc) - 1))]
+        try:
+            return _norm(int(page.get_rotation()))
+        finally:
+            page.close()
+    except Exception:      # noqa: BLE001
+        return 0
+    finally:
+        try:
+            doc.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def preview_png(path: str | Path, *, page_no: int = 1, turn: int = 0,
+                max_px: int = PREVIEW_MAX_PX) -> tuple[bytes, str]:
+    """渲一页给人看。返回 (png 字节, 中文说明)；渲不出时字节为空、说明写清为什么。
+
+    `turn` 是**人在预览窗里额外转的那一下**，叠在这一页本来的 `/Rotate` 上面
+    ——渲染时一并传给 pdfium，所见即最终副本的样子。
+    """
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return b"", "这台机器缺少 pypdfium2，看不了 PDF 预览。"
+    try:
+        doc = pdfium.PdfDocument(str(path))
+    except Exception as exc:      # noqa: BLE001 - 细节进日志，界面给人话
+        print(f"[pdf_rotate] 打不开 {path}: {exc!r}", file=sys.stderr, flush=True)
+        return b"", "这份 PDF 打不开——可能没传完、已损坏，或者加了打开口令。"
+    try:
+        total = len(doc)
+        if not total:
+            return b"", "这份 PDF 一页都没有。"
+        idx = max(0, min(int(page_no) - 1, total - 1))
+        page = doc[idx]
+        try:
+            base = _norm(int(page.get_rotation()))
+            w, h = float(page.get_width()), float(page.get_height())
+            long_pt = max(w, h) or 1.0
+            scale = max(0.2, min(4.0, float(max_px) / long_pt))
+            # **渲染要把本来的 /Rotate 一起传**：pdfium 渲染不会自己应用它
+            bitmap = page.render(scale=scale, rotation=_norm(base + _norm(turn)))
+            img = bitmap.to_pil()
+        finally:
+            page.close()
+        import io
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        said = f"第 {idx + 1} 页 / 共 {total} 页"
+        if base:
+            said += f"（这一页在 PDF 里本来就写着旋转 {base} 度）"
+        return buf.getvalue(), said
+    except Exception as exc:      # noqa: BLE001
+        print(f"[pdf_rotate] 渲不出 {path} 第 {page_no} 页: {exc!r}", file=sys.stderr, flush=True)
+        return b"", "这一页渲染不出来（文件可能损坏）。"
+    finally:
+        try:
+            doc.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _cache_dir() -> Path:
+    from bll.config import data_root
+
+    return data_root() / "cache" / "rotated"
+
+
+def _cache_name(p: Path, turn: int) -> str:
+    """副本文件名：认「哪份文件 + 转了多少」。
+
+    把大小与改动时间也算进去——同名文件被换过内容时不能命中旧副本
+    （那会拿着上一份文件的内容去转，而且一个字都不会说）。
+    """
+    try:
+        st = p.stat()
+        sig = f"{p.resolve()}|{st.st_size}|{int(st.st_mtime)}|{turn}"
+    except OSError:
+        sig = f"{p}|{turn}"
+    return hashlib.sha1(sig.encode("utf-8")).hexdigest()[:20] + ".pdf"
+
+
+def rotated_copy(path: str | Path, turn: int, *, out_dir: Path | None = None) -> tuple[Path, str]:
+    """把人选的角度写进一份副本，返回 (要拿去转的那份, 中文说明)。
+
+    `turn == 0` 时**原样返回原文件**，一个字节都不动、也不复制
+    ——绝大多数单据本来就是正的，不该为它们平白生一份副本。
+    写不出副本时同样退回原文件并说清为什么：**转出来的东西方向不对，比转不出来轻**，
+    但人得知道这一次没转成（铁律 6）。
+    """
+    p = Path(str(path))
+    turn = _norm(turn)
+    if not turn:
+        return p, ""
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return p, "这台机器缺少 pypdfium2，没能把这份 PDF 转正，按原方向转的。"
+    folder = out_dir or _cache_dir()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        out = folder / _cache_name(p, turn)
+        if out.is_file() and out.stat().st_size > 0:
+            return out, f"已按你选的方向（顺时针 {turn} 度）转正。"
+        doc = pdfium.PdfDocument(str(p))
+        try:
+            for i in range(len(doc)):
+                page = doc[i]
+                try:
+                    page.set_rotation(_norm(int(page.get_rotation()) + turn))
+                finally:
+                    page.close()
+            doc.save(str(out))
+        finally:
+            try:
+                doc.close()
+            except Exception:      # noqa: BLE001
+                pass
+        if not out.is_file() or not out.stat().st_size:
+            return p, "没能把这份 PDF 转正（写副本失败），按原方向转的。"
+        return out, f"已按你选的方向（顺时针 {turn} 度）转正。"
+    except Exception as exc:      # noqa: BLE001 - 细节进日志，界面给人话
+        print(f"[pdf_rotate] 转不动 {p}: {exc!r}", file=sys.stderr, flush=True)
+        return p, "没能把这份 PDF 转正（文件可能有写保护或已损坏），按原方向转的。"

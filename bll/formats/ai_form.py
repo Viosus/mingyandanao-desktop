@@ -258,10 +258,16 @@ def _build(out: FormResult, obj: dict, layout_key: str,
             "amount": _num(raw.get("amount")),
         })
     if not items:
-        out.note = ("模型没从这份文件里读出逐片明细（可能它本来就不是一份带明细的单据）。"
-                    "把上面那个「导出格式」改成「不指定」，出一张通用的表试试。")
-        return
+        # **照样往下走，出一份表体空着的单据**（2026-09-18 用户「转格式的时候信息不全
+        # 也需要能出一张填了一点但是没填完的表，不要直接不出了」）。在此之前这里直接
+        # return，于是抬头、合同号、加工要求这些**模型已经抄回来的东西一并作废**，
+        # 人手里什么都没有。空着的格子仍然空着——这里一个数都不补（铁律 3 禁的是编数，
+        # 不是少填）。
+        out.flags.append("没从原文里读出逐片明细，这份单据的表体是空的"
+                         "（可能它本来就不是一份带明细的单据）。要一张通用的表，"
+                         "把「导出格式」改成「不指定」再转一次。")
 
+    mode = _delivery_mode(_s(obj.get("delivery_mode")))
     data: dict = {
         "customer": _s(obj.get("customer")),
         "contract_no": _s(obj.get("contract_no")),
@@ -334,7 +340,11 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list) -
         parts = [it.get(field_name) for it in items]
         if key == "total_amount":
             parts += [e.get("amount") for e in extras]
-        if any(p is None for p in parts) or not parts:
+        if not parts:
+            # 一行明细都没有：说「有行没读出」是假的，本来就没有行（2026-09-18）
+            data[key] = None
+            continue
+        if any(p is None for p in parts):
             data[key] = None
             out.flags.append(f"有行没读出{zh}：原文的合计{zh}核不出来，这一次不采用它")
             continue

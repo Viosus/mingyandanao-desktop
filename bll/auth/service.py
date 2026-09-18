@@ -358,6 +358,44 @@ def current_identity(cfg: dict | None = None) -> Identity:
     )
 
 
+def standalone_diagnosis(cfg: dict | None = None) -> str:
+    """单机模式下**为什么没在用公司账号**，一句中文人话。非单机时返回空串。
+
+    2026-09-18 用户报「在其他电脑上使用应用的时候会出现此机器没有登陆过公司账号的问题，
+    分明已经登录了」。查下来是这么回事：`current_identity` 里**只有单机这一条分支
+    不带 `why_not`**（其余每一条都带），于是 `company_db_login_gate` 只能退回那句通用的
+    「这台机器还没登录过公司账号」——**而单机模式这条路根本不看凭据文件**，
+    人登录过与没登录过，它说的是同一句话。那句话对登录过的人来说就是假的（铁律 6）。
+
+    分得出来：**登录成功会在 `<data_root>/auth/credential.json` 留下凭据**，而
+    「启用账号系统」这件事写在**另一份**文件 `<data_root>/config/auth.yaml` 里
+    （由登录那一步下发）。两份都看一眼，就能说清到底卡在哪一步：
+    - 凭据在、配置不在 → 登过了，但这台机器没读到那份启用配置（多半是 `data_root`
+      指错了地方，或者那次登录只拿到了一半）；
+    - 两份都不在 → 真的没登录过。
+    路径一律**点名写出来**，这类问题最后都是靠「到底找的是哪个目录」定位的
+    （同 data_root 那条：不说清指向哪儿，人只能猜）。
+    """
+    conf = _cfg(cfg)
+    if _is_enabled(conf):
+        return ""
+    try:
+        from bll.config import data_root, user_config_dir
+
+        where = user_config_dir() / "auth.yaml"
+        root = data_root()
+    except Exception as exc:  # noqa: BLE001 - 连数据盘都算不出来，说这件事本身
+        return f"这台机器算不出数据盘的位置（config/app.yaml 的 data_root）：{exc}"
+    cred = credential_path(conf)
+    said = f"这台机器现在跑在单机模式：没有在 {where} 读到启用公司账号的配置。"
+    if cred.is_file():
+        return (said + f"　但 {cred} 在——说明这台机器**登录过**。"
+                "多半是两种情况：config/app.yaml 的 data_root 指到了别的目录（换机换盘最常见），"
+                "或者那次登录只取回了一半配置。到设置页「账号与权限」重新登录一次；"
+                "还是这样就把这两条路径发给管理员。")
+    return said + "　凭据文件也不在，看起来是真的还没登录过——到设置页「账号与权限」登录一次。"
+
+
 def is_authenticated(cfg: dict | None = None) -> bool:
     """是否有可用身份（单机模式恒为 True）。"""
     return current_identity(cfg).authenticated

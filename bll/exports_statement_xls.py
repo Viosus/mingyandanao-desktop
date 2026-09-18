@@ -48,6 +48,13 @@ LAYOUTS = {
     "statement_plain": ("对账单（不带序号）.xlsx", "对账单（不带序号）"),
 }
 
+#: 表体空着时那一句（三份文书共用一个口径）。2026-09-18 用户：「转格式的时候信息不全
+#: 也需要能出一张填了一点但是没填完的表，不要直接不出了。」
+#: **`allow_empty` 缺省 False**：接单页那条路（从库里那一单取数）没有明细就该当场拦住
+#: ——那是「这一单还不能出单据」，不是「这份文件没读全」。只有格式页那条路传 True。
+_EMPTY_BODY = ("没有逐片明细，表体整个是空的——这一份只填了抬头那几格，"
+               "空着的格子一个都没有补。")
+
 #: 原版那条最小计费面积：不足这么多平米的，按这么多算
 MIN_AREA_M2 = 0.5
 
@@ -79,6 +86,7 @@ def statement_totals(body: list[dict]) -> dict:
     """
     qty = area = amount = 0.0
     complete = True
+    counted = 0
     for row in body:
         kind = row.get("kind")
         if kind == "extra":                             # 附加计费行（运费、粘附框…）
@@ -87,6 +95,7 @@ def statement_totals(body: list[dict]) -> dict:
                 complete = False
             else:
                 amount += got
+                counted += 1
             continue
         if kind != "piece":
             continue
@@ -99,6 +108,12 @@ def statement_totals(body: list[dict]) -> dict:
         qty += q
         area += a
         amount += a * price
+        counted += 1
+    if not counted:
+        # **一行都没有 ≠ 合计是 0**（2026-09-18 表体空着那条用例当场抓到的）：
+        # 循环一次没跑，三个累加器还停在 0.0，照原样返回就会把 0 写进合计行、
+        # 把「本次对账单玻璃款共计0元。」印在结语上——那是编数，正是铁律 3 禁的事。
+        return {"qty": None, "area": None, "amount": None, "complete": False}
     if not complete:
         return {"qty": None, "area": None, "amount": None, "complete": False}
     return {"qty": sheet.num_cell(qty), "area": round(area, 4),
@@ -183,21 +198,26 @@ def _write_total_formulas(ws, layout, first_row: int, last_row: int, total_row: 
 # ---------------------------------------------------------------- 入口
 
 def render_statement_sheet(data: dict, values: dict, *, out_path: str | Path | None = None,
-                           missing: list[str] | None = None) -> tuple[Path, list[str], str]:
+                           missing: list[str] | None = None,
+                           allow_empty: bool = False) -> tuple[Path, list[str], str]:
     """出对账单（带序号那种版式）。**不碰数据库、不登记档案。**"""
-    return _render("statement", data, values, out_path=out_path, missing=missing)
+    return _render("statement", data, values, out_path=out_path, missing=missing,
+                   allow_empty=allow_empty)
 
 
 def render_statement_plain_sheet(data: dict, values: dict, *,
                                  out_path: str | Path | None = None,
-                                 missing: list[str] | None = None) -> tuple[Path, list[str], str]:
+                                 missing: list[str] | None = None,
+                                 allow_empty: bool = False) -> tuple[Path, list[str], str]:
     """出对账单（不带序号那种版式）。**不碰数据库、不登记档案。**"""
-    return _render("statement_plain", data, values, out_path=out_path, missing=missing)
+    return _render("statement_plain", data, values, out_path=out_path, missing=missing,
+                   allow_empty=allow_empty)
 
 
 def _render(layout_key: str, data: dict, values: dict, *,
             out_path: str | Path | None = None,
-            missing: list[str] | None = None) -> tuple[Path, list[str], str]:
+            missing: list[str] | None = None,
+            allow_empty: bool = False) -> tuple[Path, list[str], str]:
     """把一份「取数结果」渲成对账单 xlsx。返回 (文件路径, 缺项中文列表, 说明)。"""
     require_price_permission()
     missing = list(missing or [])
@@ -215,7 +235,9 @@ def _render(layout_key: str, data: dict, values: dict, *,
     values = dict(values or {})
     body = sheet.build_body_rows(data)
     if not body:
-        raise ValueError("这份单据里既没有逐片明细、也没有价档，出不了对账单。")
+        if not allow_empty:
+            raise ValueError("这份单据里既没有逐片明细、也没有价档，出不了对账单。")
+        missing.append(_EMPTY_BODY)
 
     tally = statement_totals(body)
     total_amount = tally["amount"]
@@ -277,7 +299,10 @@ def _render(layout_key: str, data: dict, values: dict, *,
     pieces = sum(1 for r in body if r.get("kind") == "piece")
     groups = sum(1 for r in body if r.get("kind") == "group")
     note = (f"已按模板「{template.name}」生成，表体 {groups} 个产品 / {pieces} 行明细，"
-            f"面积与金额是原版那条公式（不足 {MIN_AREA_M2} ㎡ 的按 {MIN_AREA_M2} ㎡ 计）")
+            f"面积与金额是原版那条公式（不足 {MIN_AREA_M2} ㎡ 的按 {MIN_AREA_M2} ㎡ 计）"
+            if body else
+            f"已按模板「{template.name}」生成，"
+            "但表体是空的：这份原件里没有可用的逐片明细")
     said_total = data.get("total_amount")
     if total_amount is not None and said_total is not None and \
             abs(float(said_total) - float(total_amount)) > 0.01:
