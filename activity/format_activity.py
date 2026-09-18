@@ -915,7 +915,28 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._save_order_btn.clicked.connect(self._save_to_order)
         self._save_order_btn.hide()
         bv.addWidget(self._save_order_btn)
+
+        # 「转换规则」（2026-09-18 用户：「规则需要能在应用里面改，在格式界面里面设置一个按键，
+        # 可以打开规则进行修改」）。改的是 config/prompt_doc_format.md ——转成厂里那几种单据时
+        # 喂给模型的格式细节。**常驻**，不跟着选了什么格式露出 / 藏起来：人多半是先看见
+        # 转出来的东西不对，才想起来去改规矩，那时候他手上未必正选着合同。
+        self._rules_btn = QPushButton("转换规则")
+        set_btn_role(self._rules_btn, "ghost")
+        self._rules_btn.setToolTip("改「转成合同 / 订单 / 对账单」时喂给 AI 的那份格式细节："
+                                   "需方和项目名称怎么分、日期写成什么样子、加工要求怎么排。"
+                                   "存完下一次转换就按新的来，不用重启。")
+        self._rules_btn.clicked.connect(self._open_rules)
+        bv.addWidget(self._rules_btn)
         return box
+
+    def _open_rules(self) -> None:
+        """打开「转换规则」窗。存过就在提示条里说一句——改完没反馈，人会以为没存上。"""
+        from ui.widgets.rules_dialog import RulesDialog
+
+        dlg = RulesDialog(self)
+        dlg.exec()
+        if getattr(dlg, "changed", False):
+            self._hint.setText("转换规则已经存好了，下一次转换就按新的来。")
 
     def _on_recognize_clicked(self) -> None:
         """「按料单识别」：显式去打一次视觉模型，认这张图上的玻璃料单。"""

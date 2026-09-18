@@ -258,8 +258,13 @@ def _copy_sheet(book, sheet, spec: "Spec", ws) -> None:
             cell.value = text or None
             xf = book.xf_list[sheet.cell_xf_index(r, c)]
             src_font = book.font_list[xf.font_index]
+            # **加粗看 weight，不能只看 `bold`**（2026-09-18 比对人工开出去的那份查出来的）：
+            # xlrd 的 `font.bold` 是 BIFF 里那个早就不写的老标志位，厂里这几份空白原版上
+            # 它逐格都是 0，真正带加粗的是 `weight`（正常 400 / 加粗 700）。只看 bold 的
+            # 结果是**整张单据一格不加粗**——模板照搬版式这件事，字重是其中一格。
             cell.font = Font(name=src_font.name, size=src_font.height / 20.0,
-                             bold=bool(src_font.bold), italic=bool(src_font.italic),
+                             bold=bool(src_font.bold) or src_font.weight >= 600,
+                             italic=bool(src_font.italic),
                              underline="single" if src_font.underline_type else None)
             al = xf.alignment
             cell.alignment = Alignment(horizontal=_H_ALIGN.get(al.hor_align),

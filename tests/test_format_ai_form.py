@@ -104,7 +104,8 @@ def test_the_model_is_asked_for_a_form_not_a_flat_table(monkeypatch) -> None:
 
     assert form.data["customer"] == "河北金昌达玻璃制品有限公司"
     assert form.data["contract_no"] == "20260818051-1"
-    assert form.values["requirements"] == _REQ          # 加工要求整段，不是被切掉的一行
+    # 加工要求整段都在，不是被切掉的一行；后面跟着模块贴的那段固定话术（2026-09-18）
+    assert form.values["requirements"].startswith(_REQ)
     assert len(form.data["items"]) == 3
     # 每一行都带配置：合同上「产品名称：」那一行靠它分组，丢了就整段没了
     assert all(it["product_config"] for it in form.data["items"])
@@ -318,3 +319,205 @@ def test_a_new_blank_needs_no_code_change(monkeypatch, tmp_path) -> None:
 
     filled, _missing = build_values(form.data, form.values, "加工要求")
     assert filled.get("supervisor") == "河北某监理", "渲染那边也要接得住"
+
+
+# ---------------------------------------------------------------- ④ 格式细节知识库
+#
+# 2026-09-18 用户在「规则用」里放了三份文件（原件 PDF、人工开出去的那份 xlsx、
+# 机器转出来的那份 xlsx），要求「比较两个 xls 文件，总结出格式上的具体规则，
+# 然后放进合同转换的功能里……给 ai 额外喂一个 prompt，里面都是关于格式的细节，
+# 这样可以通过知识库维护 prompt，通过 prompt 维护功能」。
+#
+# 比出来的差异分两半：**写法**那一半交给 `config/prompt_doc_format.md`（模型看），
+# **固定不变**那一半交给模块（固定话术、日期归一、中空缺省交期）——每份合同都一样的
+# 商务话术交给模型，每次都可能被改写一遍，而这是要签字盖章的文书（铁律 1）。
+
+
+def test_the_format_rules_file_reaches_the_prompt(monkeypatch) -> None:
+    """知识库里 common + 这一种单据那一节，原样接进提示词；别的单据那一节不许串进来。"""
+    from bll.formats.ai_form import fill_doc_form
+
+    seen = _stub(monkeypatch, _payload())
+    fill_doc_form(_content(), "contract")
+    prompt = _prompt_of(seen)
+    assert "格式上的细节" in prompt
+    assert "需方和项目名称是两样东西" in prompt, "common 那一节没接进来"
+    assert "加工承揽合同" in prompt
+    # 对账单那一节只该出现在对账单的提示词里
+    assert "本次对账单玻璃款共计" not in prompt
+
+    seen2 = _stub(monkeypatch, _payload())
+    fill_doc_form(_content(), "statement_plain")
+    assert "本次对账单玻璃款共计" in _prompt_of(seen2), "statement_plain 该用 statement 那一节"
+
+
+def test_a_missing_rules_file_is_said_out_loud(monkeypatch, tmp_path) -> None:
+    """知识库找不到就如实说一句——静默少接一段，差在哪人是看不出来的（铁律 6）。"""
+    import bll.formats.ai_form as ai_form
+
+    monkeypatch.setattr(ai_form, "_RULES_PATH", tmp_path / "没有这份.md")
+    monkeypatch.setattr(ai_form, "_rules_text", lambda: "")
+    _stub(monkeypatch, _payload())
+    form = ai_form.fill_doc_form(_content(), "contract")
+    assert form.ok
+    assert any("没找到格式规矩文件" in f for f in form.flags)
+
+
+def test_dates_are_rewritten_the_way_the_factory_writes_them(monkeypatch) -> None:
+    """原件写「2026.09.16」，厂里三种单据上都写「2026 年 09月 16日」。
+
+    **只改写法不改日子**：认不出来的原样留着，空的仍然空着。
+    """
+    from bll.formats.ai_form import _norm_date, fill_doc_form
+
+    assert _norm_date("2026.09.16") == "2026 年 09月 16日"
+    assert _norm_date("2026/9/6") == "2026 年 09月 06日"
+    assert _norm_date("26年9月16日") == "2026 年 09月 16日"
+    assert _norm_date("2026 年 09月 18日") == "2026 年 09月 18日"
+    assert _norm_date("见附件") == "见附件"        # 认不出就别动
+    assert _norm_date("") == ""
+
+    _stub(monkeypatch, _payload(order_date="2026.09.16", delivery_date="2026.9.30"))
+    form = fill_doc_form(_content(), "contract")
+    assert form.values["order_date"] == "2026 年 09月 16日"
+    assert form.values["delivery_date"] == "2026 年 09月 30日"
+
+
+def test_the_fixed_tail_is_pasted_by_the_module_not_the_model(monkeypatch) -> None:
+    """加工要求末尾那段固定话术（2026-09-18 用户「此段为固定格式」）。
+
+    原件写「此单价含自爆。」→ 并成「此单价含税含自爆。」；后面固定跟两句。
+    """
+    from bll.formats.ai_form import fill_doc_form
+
+    _stub(monkeypatch, _payload(requirements="1、磨边：精磨四边；\n裸片，自提\n此单价含自爆。"))
+    form = fill_doc_form(_content(), "contract")
+    lines = form.values["requirements"].splitlines()
+    assert lines == ["1、磨边：精磨四边；", "裸片，自提", "此单价含税含自爆。",
+                     "发货前付清余款", "如需代办运输运费另计。"]
+
+
+def test_the_freight_line_goes_away_when_the_factory_ships(monkeypatch) -> None:
+    """用户原话：「如订单为代办运输则删掉这句」。"""
+    from bll.formats.ai_form import fill_doc_form
+
+    _stub(monkeypatch, _payload(delivery_mode="代办运输", requirements="1、磨边：精磨四边；"))
+    form = fill_doc_form(_content(), "contract")
+    text = form.values["requirements"]
+    assert "如需代办运输运费另计" not in text
+    assert "发货前付清余款" in text and "此单价含税。" in text
+
+
+def test_the_model_copying_the_tail_does_not_print_it_twice(monkeypatch) -> None:
+    from bll.formats.ai_form import fill_doc_form
+
+    _stub(monkeypatch, _payload(
+        requirements="1、磨边：精磨四边；\n发货前付清余款\n如需代办运输运费另计。"))
+    form = fill_doc_form(_content(), "contract")
+    text = form.values["requirements"]
+    assert text.count("发货前付清余款") == 1
+    assert text.count("如需代办运输运费另计。") == 1
+
+
+def test_the_tail_is_only_for_the_contract(monkeypatch) -> None:
+    """对账单那一路一个字都不贴——那份固定话术说的是加工承揽合同。"""
+    from bll.formats.ai_form import fill_doc_form
+
+    _stub(monkeypatch, _payload(requirements="1、磨边：精磨四边；"))
+    form = fill_doc_form(_content(), "statement")
+    assert form.data["requirements"] == "1、磨边：精磨四边；"
+
+
+def test_hollow_glass_with_no_delivery_date_gets_the_default_lead_time(monkeypatch) -> None:
+    """用户：「交期中空玻璃无要求默认12天」。真实那一单 09-18 订货、09-30 交货。
+
+    补了就要说出来——单据上凭空多一个日子而没人提过，比空着糟。
+    """
+    from bll.formats.ai_form import fill_doc_form
+
+    items = [dict(_ITEMS[0], product_config="15mm超白钢化+18Ar暖边(结)+15mm超白钢化")]
+    _stub(monkeypatch, _payload(order_date="2026.09.18", delivery_date=None, items=items))
+    form = fill_doc_form(_content(), "contract")
+    assert form.values["delivery_date"] == "2026 年 09月 30日"
+    assert any("12 天" in f for f in form.flags)
+
+
+def test_the_lead_time_is_not_invented_for_anything_else(monkeypatch) -> None:
+    """看不出是中空、或者订货日期本身就没读出来：交期照旧空着（铁律 3）。"""
+    from bll.formats.ai_form import fill_doc_form
+
+    _stub(monkeypatch, _payload(order_date="2026.09.18", delivery_date=None))  # 单片钢化
+    assert fill_doc_form(_content(), "contract").values["delivery_date"] == ""
+
+    items = [dict(_ITEMS[0], product_config="15mm超白钢化+18Ar暖边(结)+15mm超白钢化")]
+    _stub(monkeypatch, _payload(order_date=None, delivery_date=None, items=items))
+    assert fill_doc_form(_content(), "contract").values["delivery_date"] == ""
+
+
+def test_the_rules_file_still_has_the_sections_the_code_asks_for() -> None:
+    """节名改了 / 删了要当场红——静默少接一段是这条链上最难发现的失败。"""
+    from bll.formats.ai_form import _RULES_PATH, _sections
+
+    got = _sections(_RULES_PATH.read_text(encoding="utf-8"))
+    for key in ("common", "contract", "order", "statement"):
+        assert got.get(key), f"config/{_RULES_PATH.name} 里缺「{key}」这一节"
+    assert "prompt_" in _RULES_PATH.name and _RULES_PATH.suffix == ".md", \
+        "提示词文件要叫 prompt_*.md，否则进不了安装包"
+
+
+def test_one_or_two_pieces_do_not_get_a_separate_detail_sheet(monkeypatch) -> None:
+    """2026-09-18 用户拍板「少于 N 行就不附」。
+
+    一两片玻璃另起一张《订货明细》，合同正面就只剩「具体尺寸见明细」——人工开出去那份
+    只有 1 行的合同，C001 的高宽是直接写在合同上的。
+    表单里**明确选了**「附」的照办（接单页那条路走的就是这一支，行为逐字不变）。
+    """
+    from bll.exports_contract_xls import render_contract_sheet, wants_detail
+    from bll.formats.ai_form import fill_doc_form
+
+    assert wants_detail({}, rows=1) is False
+    assert wants_detail({}, rows=9) is True
+    assert wants_detail({"detail_sheet": "附"}, rows=1) is True     # 明确选了就照办
+    assert wants_detail({}) is True                                 # 不知道行数：照旧附
+
+    _stub(monkeypatch, _payload(items=[_ITEMS[0]]))
+    form = fill_doc_form(_content(), "contract")
+    out = Path(tempfile.mkdtemp()) / "合同.xlsx"
+    path, _missing, _note = render_contract_sheet(form.data, form.values, out_path=out,
+                                                 allow_empty=True)
+    wb = openpyxl.load_workbook(str(path))
+    assert len(wb.sheetnames) == 1, f"一行明细不该另起一张表：{wb.sheetnames}"
+    text = "\n".join(str(c.value) for row in wb.active.iter_rows() for c in row if c.value)
+    assert "具体尺寸见明细" not in text
+    assert "7920" in text, "尺寸要直接写在合同上"
+
+    _stub(monkeypatch, _payload())                                  # 3 行
+    form = fill_doc_form(_content(), "contract")
+    out2 = Path(tempfile.mkdtemp()) / "合同.xlsx"
+    path2, _m, _n = render_contract_sheet(form.data, form.values, out_path=out2)
+    assert len(openpyxl.load_workbook(str(path2)).sheetnames) == 2
+
+
+def test_the_project_name_is_not_printed_twice(monkeypatch) -> None:
+    """2026-09-18 真跑看到的：提示词里写着「项目名称单独填」，模型仍顺手抄进加工要求，
+    而模块又会把它摆在第一行——正式合同上那一行印了两遍。
+
+    该作数的是结构化的那一格；`project_name` 为空时原文那一行是唯一来源，一行不摘。
+    """
+    from bll.exports_piece_sheet import build_requirements
+    from bll.formats.ai_form import fill_doc_form
+
+    _stub(monkeypatch, _payload(project_name="青岛沐鑫家居",
+                                requirements="项目名称：青岛沐鑫家居\n1、磨边：精磨四边；"))
+    form = fill_doc_form(_content(), "contract")
+    text, has_req = build_requirements(form.data, form.values)
+    assert text.count("项目名称：") == 1, text
+    assert text.splitlines()[0] == "项目名称：青岛沐鑫家居"
+    assert has_req
+
+    # 结构化那一格空着：原文那一行照旧留着，别把唯一的来源摘没了
+    _stub(monkeypatch, _payload(project_name=None,
+                                requirements="项目名称：青岛沐鑫家居\n1、磨边：精磨四边；"))
+    form = fill_doc_form(_content(), "contract")
+    text, _has = build_requirements(form.data, form.values)
+    assert "项目名称：青岛沐鑫家居" in text

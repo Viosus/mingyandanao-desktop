@@ -24,9 +24,11 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from bll.config import load_formats_config
 from bll.formats.content import Content
@@ -69,6 +71,199 @@ def _thinking() -> bool | None:
         return False        # 老配置里没有这一格：按关的算，别把 211 秒还给人
     got = model.get("thinking")
     return None if got is None else bool(got)
+
+
+# ---------------------------------------------------------------- 格式细节知识库
+
+#: 版式上的格式细节写在这份 md 里，不写在代码里（2026-09-18 用户：「预想的是给 ai 额外喂
+#: 一个 prompt，里面都是关于格式的细节，这样可以通过知识库维护 prompt，通过 prompt 维护功能」）。
+_RULES_PATH = Path(__file__).resolve().parents[2] / "config" / "prompt_doc_format.md"
+
+#: 没有自己那一节的版式，用同族那一节
+_RULES_ALIAS = {"statement_plain": "statement"}
+
+
+def _rules_text() -> str:
+    """现在生效的那一份规矩：用户配置目录 → 仓库 config → 空串。
+
+    **查找顺序只此一处**（`bll.config.load_prompt_text`）——格式页那扇「转换规则」窗
+    改的必须正是这里读的那一份，两边各写一份判据的下场就是「改了没反应」。
+    """
+    try:
+        from bll.config import load_prompt_text
+
+        return load_prompt_text(_RULES_PATH.name)[0]
+    except Exception:           # noqa: BLE001 - data_root 读不到也不该让转换崩
+        try:
+            return _RULES_PATH.read_text(encoding="utf-8") if _RULES_PATH.is_file() else ""
+        except OSError:
+            return ""
+
+
+def _sections(text: str) -> dict[str, str]:
+    """`## <键> 中文标题` 起一节，键只认第一个词。第一个 `## ` 之前的是文件头，丢掉。"""
+    out: dict[str, str] = {}
+    key = ""
+    body: list[str] = []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            if key:
+                out[key] = "\n".join(body).strip()
+            key = line[3:].split()[0] if line[3:].split() else ""
+            body = []
+        elif key:
+            body.append(line)
+    if key:
+        out[key] = "\n".join(body).strip()
+    return out
+
+
+def format_rules(layout_key: str) -> tuple[str, str]:
+    """这种单据在格式上的细节。返回 (接进提示词的那一段, 没取到时的中文原因)。
+
+    取 `common` 那一节 + 这一种单据自己那一节，原样接在提示词后面。
+    **取不到要如实说**（铁律 6）：静默少接一段，出来的单据和厂里开的那份差在哪，
+    人是看不出来的——同 CLAUDE.md 反复记的「没跑过的活被说成跑完没问题」那一族。
+    """
+    text = _rules_text()
+    if not text.strip():
+        return "", (f"没找到格式规矩文件 {_RULES_PATH.name}，这一次按内置的通用规则转"
+                    "——版式细节可能和厂里开出去的那份不一样。")
+    got = _sections(text)
+    want = ("common", _RULES_ALIAS.get(layout_key, layout_key))
+    parts = [got[k] for k in want if got.get(k)]
+    if not parts:
+        return "", (f"{_RULES_PATH.name} 里没有「{want[1]}」这一节，"
+                    "这一次只按通用规则转。")
+    return "\n\n".join(parts), ""
+
+
+# ---------------------------------------------------------------- 固定话术与交期
+
+#: 加工要求栏尾部那几句固定话术，与「中空玻璃默认交期」。
+#: **代码层有同样一份**——厂里机器上的 `config/formats.yaml` 是装机那天铺出来的，
+#: 之后覆盖安装一律原样保留，而 `bll/config` 是「命中第一份就整份返回、不与模板合并」，
+#: 新版新增的段在升级上来的机器上一行都读不到（CLAUDE.md 记过的同一个坑，这是第五次）。
+#: 哪几种单据要贴这段固定话术。**只有合同**——用户 2026-09-18 给的那份固定段说的是
+#: 加工承揽合同；订单那张表最右栏虽然也装加工要求，但没有样本，不擅自贴。
+_WORDING_LAYOUTS = ("contract",)
+
+_WORDING_DEFAULTS = {
+    "price_note": "此单价含税",
+    "tail": ["发货前付清余款", "如需代办运输运费另计。"],
+    "drop_when_ship": ["如需代办运输运费另计。"],
+    "insulated_lead_days": 12,
+    "insulated_marks": ["中空", "暖边", "空气层", "Ar", "氩"],
+}
+
+
+def _wording() -> dict:
+    """逐项覆盖，不整段替换：配置里只写了一格，别的仍按缺省。"""
+    got = _cfg().get("contract_wording")
+    out = dict(_WORDING_DEFAULTS)
+    if isinstance(got, dict):
+        for key, value in got.items():
+            if key in out and value is not None:
+                out[key] = value
+    return out
+
+
+def _apply_wording(text: str, mode: str) -> str:
+    """加工要求栏尾部的固定段（2026-09-18 用户「此段为固定格式」）。
+
+    **这几句由模块贴，不问模型**（铁律 1）：它是每份合同都一样的商务话术，
+    交给模型每次都可能被改写一遍，而这是要签字盖章的文书。模型只管把原件上
+    真写了的抄回来——写了「此单价含自爆。」就并成「此单价含税含自爆。」。
+
+    `如需代办运输运费另计。` 在提货方式已经是代办运输时去掉（用户原话：
+    「如订单为代办运输则删掉这句」）。
+    """
+    w = _wording()
+    base = str(w.get("price_note") or "").strip()
+    tail = [str(x).strip() for x in (w.get("tail") or []) if str(x).strip()]
+    drop = {str(x).strip() for x in (w.get("drop_when_ship") or [])}
+
+    kept: list[str] = []
+    extras: list[str] = []
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if s in tail:
+            continue                    # 模型自己抄了一遍，别印两遍
+        if base and s.startswith("此单价"):
+            # 「此单价含自爆。」→ 记下「自爆」，「含税」由固定话术出
+            extras.extend(x for x in re.findall(r"含([^含。；，、\s]+)", s) if x != "税")
+            continue
+        kept.append(line.rstrip())
+    while kept and not kept[-1]:
+        kept.pop()
+    if base:
+        kept.append(base + "".join(f"含{x}" for x in dict.fromkeys(extras)) + "。")
+    for line in tail:
+        if mode == "乙方送货" and line in drop:
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+_DATE_RE = re.compile(r"(\d{2,4})\s*[.\-/年]\s*(\d{1,2})\s*[.\-/月]\s*(\d{1,2})\s*日?")
+
+
+def _norm_date(text: str) -> str:
+    """日期写成厂里那三种单据上的样子：`2026 年 09月 18日`。
+
+    **只改写法，不改日期本身**；认不出来的原样返回（认不出就别动，乱改比不改糟）。
+    """
+    got = _DATE_RE.search(text or "")
+    if not got:
+        return text
+    year, month, day = (int(x) for x in got.groups())
+    if year < 100:
+        year += 2000
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return text
+    return f"{year} 年 {month:02d}月 {day:02d}日"
+
+
+def _is_insulated(items: list[dict]) -> bool:
+    marks = [str(x) for x in (_wording().get("insulated_marks") or []) if str(x).strip()]
+    for it in items:
+        config = str(it.get("product_config") or "")
+        if any(m in config for m in marks):
+            return True
+    return False
+
+
+def _lead_delivery(order_date: str, items: list[dict]) -> tuple[str, str]:
+    """原件没写交货时间、这一单又是中空玻璃：按订货日期往后 N 天补。
+
+    返回 (日期, 要说给人听的那句话)。补不出来就两个都是空串——**日子不许硬凑**：
+    订货日期没读出来、或者看不出是不是中空，都如实空着（铁律 3）。
+
+    依据：2026-09-18 用户「交期中空玻璃无要求默认12天」。真实那一单 09-18 订货、
+    09-30 交货，正好 12 天。
+    """
+    days = _wording().get("insulated_lead_days")
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        return "", ""
+    if days <= 0 or not _is_insulated(items):
+        return "", ""
+    got = _DATE_RE.search(order_date or "")
+    if not got:
+        return "", ""
+    from datetime import date, timedelta
+
+    year, month, day = (int(x) for x in got.groups())
+    if year < 100:
+        year += 2000
+    try:
+        when = date(year, month, day) + timedelta(days=days)
+    except ValueError:
+        return "", ""
+    text = f"{when.year} 年 {when.month:02d}月 {when.day:02d}日"
+    return text, (f"原件没写交货时间，这一单是中空玻璃，按订货日期往后 {days} 天"
+                  f"填的「{text}」——不对就在单据上改掉")
 
 
 def _num(value):
@@ -158,10 +353,11 @@ def _file_count(content: Content) -> int:
     return int(got.group(1)) if got else 2
 
 
-def _prompt(kind_zh: str, layout=None, *, files: int = 1) -> tuple[str, list[str]]:
+def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "") -> tuple[str, list[str]]:
     """问法。返回 (提示词, 这份模板上的空格 key)。
 
     `files`：这一次并了几份文件（>1 时多给三条「怎么合」的规矩，见 `_MULTI_RULES`）。
+    `rules`：`config/prompt_doc_format.md` 里这种单据的格式细节，原样接在规则后面。
     """
     from bll.formats.excel_layouts import template_picture
 
@@ -190,6 +386,11 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1) -> tuple[str, list[str
         "5. 合计与定金余款照抄原文，**不要自己加**——加法由程序做；\n"
         "6. texts 放剩下那些成段的文字（付款方式、备注条款、账户信息…），别丢。\n"
         + (_MULTI_RULES if files > 1 else "")
+        + (("\n【这种单据在格式上的细节】\n"
+            "下面这几条讲的是**写法**。它们和上面第 1 条「逐字照抄」冲突的时候以下面为准，"
+            "但**只在下面点名的那几格上改写法**，别的一律仍然逐字照抄；"
+            "下面提到过的东西，原文里没有的照样填 null。\n"
+            f"{rules}\n") if rules.strip() else "")
         + "\n【原文开始】\n"
     ), keys
 
@@ -210,8 +411,9 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     from bll.formats.excel_layouts import load_layout, template_has
 
     layout = load_layout(layout_key)
+    rules, why_no_rules = format_rules(layout_key)
     head, blank_keys = _prompt(_DOC_ZH.get(layout_key, "单据"), layout if layout.ok else None,
-                               files=_file_count(content))
+                               files=_file_count(content), rules=rules)
     if content.text.strip():
         obj, err = _ask(head + content.text + "\n【原文结束】",
                         cfg=cfg, progress=progress, should_stop=should_stop)
@@ -227,6 +429,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         return out
     out.raw = obj
     out.flags = list(content.flags)
+    if why_no_rules:
+        out.flags.append(why_no_rules)
     _build(out, obj, layout_key, blank_keys,
            needs_pickup=layout.ok and template_has(layout, "pickup_ship"))
     return out
@@ -278,6 +482,14 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         "contract_extras": extras,
         "requirements": _s(obj.get("requirements")),
     }
+    if not data["delivery_date"]:
+        # 中空玻璃、原件又没写交期：按厂里的缺省天数补，**并且说出来**
+        when, said = _lead_delivery(data["order_date"], items)
+        if when:
+            data["delivery_date"] = when
+            out.flags.append(said)
+    if layout_key in _WORDING_LAYOUTS:
+        data["requirements"] = _apply_wording(data["requirements"], mode)
     _totals(out, data, obj, items, extras)
 
     values = {
@@ -297,7 +509,6 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         if key in values:
             continue
         values[key] = _date(obj.get(key)) if key.endswith("_date") else _s(obj.get(key))
-    mode = _delivery_mode(_s(obj.get("delivery_mode")))
     if mode:
         values["delivery_mode"] = mode
     elif needs_pickup:
@@ -444,7 +655,9 @@ def _date(value) -> str:
         i = text.find(mark)
         if i > 0:
             text = text[:i]
-    return text.strip()
+    # 写法归一（2026-09-18）：原件写「2026.09.16」，厂里三种单据上都写「2026 年 09月 16日」。
+    # 提示词里也说了这一条，这里再兜一道——模型偶尔会照抄原件那种写法。
+    return _norm_date(text.strip())
 
 
 def _ask(prompt: str, *, cfg: dict | None, progress,

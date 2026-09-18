@@ -109,6 +109,10 @@ def main() -> int:
 
             cases.append(("格式页 PDF 方向确认窗", _pdf_rotate_dialog))
 
+    if fmt is not None and hasattr(fmt, "_open_rules"):
+        # 「转换规则」编辑窗（2026-09-18 加）。同样是 QDialog，这一关真 exec 得到。
+        cases.append(("格式页 转换规则", lambda: fmt._open_rules()))          # noqa: SLF001
+
     failures, ran = [], 0
     for label, fn in cases:
         try:

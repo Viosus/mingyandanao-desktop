@@ -77,9 +77,36 @@ def detail_template_name() -> str:
     return str(sheet.contract_config().get("detail_template") or "").strip() or DETAIL_TEMPLATE_NAME
 
 
-def wants_detail(values: dict) -> bool:
-    """表单选的是「附明细」还是「不附」。没选 / 认不得都按**附**。"""
-    return _DETAIL_CHOICES.get(sheet.text_of(values.get("detail_sheet")), True)
+#: 表单里没明确选过时，少于这么多行逐片明细就不另起一张表（可在
+#: `config/forms.yaml` 的 `contract.min_detail_rows` 改；代码层有同样的缺省
+#: ——厂里机器上的 forms.yaml 是装机那天铺出来的，新增的格子读不到）
+_MIN_DETAIL_ROWS = 2
+
+
+def min_detail_rows() -> int:
+    got = sheet.contract_config().get("min_detail_rows")
+    try:
+        return max(0, int(got))
+    except (TypeError, ValueError):
+        return _MIN_DETAIL_ROWS
+
+
+def wants_detail(values: dict, rows: int | None = None) -> bool:
+    """表单选的是「附明细」还是「不附」。没选 / 认不得都按**附**。
+
+    `rows` = 这一单有几行逐片明细。**表单里没明确选过**、行数又少于
+    `min_detail_rows()` 时不附（2026-09-18 用户拍板「少于 N 行就不附」）：一两片玻璃
+    另起一张表，合同正面反而看不见尺寸——人工开出去那份只有 1 行的合同，
+    C001 的高宽就是直接写在合同上的。
+    表单里**明确选了**「附」的照办，不替人改主意（接单页那条路表单有缺省值，
+    走的就是这一支，行为逐字不变）。
+    """
+    said = sheet.text_of(values.get("detail_sheet"))
+    if said in _DETAIL_CHOICES:
+        return _DETAIL_CHOICES[said]
+    if rows is not None and rows < min_detail_rows():
+        return False
+    return True
 
 
 # ---------------------------------------------------------------- 值
@@ -258,7 +285,8 @@ def render_contract_sheet(data: dict, values: dict, *,
     # 「产品名称 + 具体尺寸见明细 + 汇总」，逐片尺寸挂到第二张「明细」上。
     # 只有料单明细才挂得出明细——手上只有合同价档（本来就是档位粒度）时没有逐片可挂。
     detail_template = find_template(detail_template_name())
-    with_detail = wants_detail(values) and bool(data.get("items"))
+    n_rows = sum(1 for r in pieces if r["kind"] == "piece")
+    with_detail = wants_detail(values, rows=n_rows) and bool(data.get("items"))
     if with_detail and detail_template is None:
         with_detail = False
         missing.append(f"明细表（找不到模板「{detail_template_name()}」，这次只出了合同一张）")

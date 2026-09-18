@@ -244,6 +244,11 @@ def build_requirements(data: dict, values: dict) -> tuple[str, bool]:
         lines.extend(line.rstrip() for line in free.splitlines() if line.strip())
     project = text_of(values.get("project_name")) or text_of(data.get("project_name"))
     if project:
+        # **原文里已经有「项目名称：…」那一行就先摘掉**（2026-09-18 真跑看到的）：
+        # 提示词里写着「项目名称单独填，别写进加工要求」，模型仍会顺手抄一遍，于是正式合同上
+        # 那一行印两遍。摘的时候不看值——两行写着不同的项目名，比印两遍同一个还糟，
+        # 该作数的是结构化的那一格。`project` 为空时一行不摘：那时原文那一行是唯一的来源。
+        lines = [ln for ln in lines if not ln.lstrip().startswith("项目名称：")]
         # 真实开出去的单据（samples/26.8.13 山东冠鲁、26.8.19 米兰之窗，以及空白的
         # `订单.xls` 里预印的提示）这一栏第一行写的就是「项目名称：…」——同一批玻璃
         # 配同一个项目，车间靠它认活。
