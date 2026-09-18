@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSplitter,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -67,6 +68,10 @@ from ui.widgets.table_menu import install_row_menu
 # 2026-09-14 用户报「晦涩难懂」后重排（原先是 级别/规则/位置/说明/期望/实际 六列）：
 # - 「位置」一列拆成两列——原先整列以 60 字符绝对路径打头，而列宽被 mark_table 全局
 #   钉死在 320px、表格又不折行，真正有用的「1-玻璃单/表尾备注」正好被截在看不见处；
+#   （2026-09-16 更正：那个上限管的是**前四列**，最后一列被压是 `resizeColumnsToContents()`
+#   顺手把它也 resize 了一道所致，见 `_build` 与 `_fit_columns` 的留档。本表现在解除了
+#   上限、逐列自己夹。**别再照着去改 `mark_table`**——放开全局会把 2026-08-29
+#   接单页项目名撑爆视区那次事故原样带回来。）
 # - 「期望」「实际」撤进下方的详情条——绝大多数规则的 message 里已经把这两样复述了
 #   一遍（见 rules.py:196-200、cross_box.py:258-262），摆在表里只是白占宽度；
 # - 表头用大白话，受众是运营部门下单核对的人，不是写规则的人。
@@ -82,6 +87,56 @@ _IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png 
 _MIN_BOXES = 2
 #: 连续拖入合并成一次核对的等待毫秒数。不是业务限值，是「别跑三遍」的手感参数。
 _DEBOUNCE_MS = 250
+
+#: 发现表各列的宽度口径（2026-09-16 用户报「『怎么回事』一栏总是不拉伸，
+#: 以至于只能显示前几个字」）。真值以 `config/check_rules.yaml` 的
+#: `presentation.table` 为准，**这里的缺省是代码层的同一份**——
+#: 现场机器上的 check_rules.yaml 是装机那天铺的，覆盖安装原样保留，
+#: 新增的段在所有升级上来的机器上一行都读不到（0.6.8 那次 material-dup
+#: 缺省严重度的教训，见 `bll/check/rules._sev` 的留档）。
+_TABLE_W = {
+    "rule_max_w_px": 220,      # 「查的是什么」最宽
+    "file_max_w_px": 320,      # 「哪份文件」最宽
+    "where_max_w_px": 320,     # 「哪一处」最宽
+    "file_min_w_px": 140,      # 挤的时候「哪份文件」收到这么窄为止
+    "where_min_w_px": 240,     # 挤的时候「哪一处」收到这么窄为止
+    "message_w_px": 480,       # 「怎么回事」想要这么宽
+    "message_min_w_px": 320,   # 实在挤不出来就横向滚动，不把它压成几个字
+}
+
+#: 拖窗口时重排列宽的防抖毫秒数。手感参数，不是业务限值。
+_FIT_DEBOUNCE_MS = 120
+
+
+def _table_w() -> dict:
+    """现读发现表的列宽口径，逐格回落代码层缺省。配置坏了也不许白屏。"""
+    out = dict(_TABLE_W)
+    try:
+        from bll.config import load_check_rules
+
+        got = ((load_check_rules() or {}).get("presentation") or {}).get("table") or {}
+        for key in out:
+            val = got.get(key)
+            if isinstance(val, (int, float)) and val > 0:
+                out[key] = int(val)
+    except Exception:
+        pass
+    return out
+
+
+class _MiddleElide(QStyledItemDelegate):
+    """文字太长时从**中间**收，不从末尾收（2026-09-16）。
+
+    只给发现表的「哪份文件」那一列用。真实单据的文件名前缀常常一模一样
+    （`26.8.13山东冠鲁昌平区…` 与 `26.8.13山东冠鲁歇甲城…` 前九个字逐字相同），
+    默认的 ElideRight 把两行画成同一串字，人分不出哪条发现是哪份单子。
+    **在画的时候收，不改格子里的文字**——改文字就要自己管幂等，
+    而且会让按文本断言的测试与「复制这一格」的人拿到带省略号的假名字。
+    """
+
+    def initStyleOption(self, option, index):    # noqa: N802  (Qt 的名字)
+        super().initStyleOption(option, index)
+        option.textElideMode = Qt.TextElideMode.ElideMiddle
 
 
 class _RunCheckWorker(QThread):
@@ -130,6 +185,8 @@ class _BoxCheckWorker(QThread):
         self._key_column = key_column
         #: 词表没装上时的中文原因（空串 = 装上了）。主线程在 done 之后拼进提示条。
         self.vocab_note = ""
+        #: 行号补得怎么样（`bll/check/rowhint.say` 的那句话）。同上，拼进提示条。
+        self.row_note = ""
 
     def run(self) -> None:  # noqa: D102
         try:
@@ -138,6 +195,7 @@ class _BoxCheckWorker(QThread):
             boxes = [read_box(paths, label=label) for label, paths in self._jobs]
             vocab, self.vocab_note = self._vocabulary()
             report = run_box_check(boxes, vocab=vocab, key_column=self._key_column)
+            self._add_row_hints(report)
             self.done.emit(boxes, report, "")
         except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
@@ -145,6 +203,25 @@ class _BoxCheckWorker(QThread):
             print(f"[check] 按框核对异常: {e!r}", file=sys.stderr, flush=True)
             self.done.emit(None, None,
                            "读这些文件时出错了，请重试；若反复出现请联系管理员")
+
+    def _add_row_hints(self, report) -> None:
+        """把位置精确到行号（2026-09-16 用户「位置确实要精确到行号」）。
+
+        **在这里做而不是在 `bll/check/from_files.run_box_check` 里做**：跟装词表
+        同一个理由——那个模块有「按框核对一个字节都不写」的源码扫描测试，
+        而 `rowhint` 调的 `locate.py` 那一头是会连库的。行号算不出来不该让
+        整次核对崩掉，所以整段用 try 包住，细节只进日志（铁律 6）。
+        """
+        try:
+            from bll.check.rowhint import annotate, say
+            from bll.config import load_check_rules
+
+            self.row_note = say(annotate(getattr(report, "findings", None) or [],
+                                         cfg=load_check_rules() or {}))
+        except Exception as e:      # noqa: BLE001 - 补不上行号就不补，核对结果照出
+            import sys
+
+            print(f"[check] 补行号失败: {e!r}", file=sys.stderr, flush=True)
 
     @staticmethod
     def _vocabulary():
@@ -296,6 +373,12 @@ class CheckActivity(PageActivity):
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(_DEBOUNCE_MS)
         self._debounce.timeout.connect(self.run_box_check)
+        #: 窗口宽度变了要重排列宽（stretch 只管最后一列，前四列的挤压得自己重算）。
+        #: 防抖是因为拖窗口会连着来几十个 resizeEvent，每个都重排会卡。
+        self._fit_timer = QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.setInterval(_FIT_DEBOUNCE_MS)
+        self._fit_timer.timeout.connect(self._fit_columns)
 
         # 核对框一排（框多了横向滚动，不挤扁）
         self._box_area = QScrollArea()
@@ -337,6 +420,8 @@ class CheckActivity(PageActivity):
         self._report_heading = ""
 
         self._bucket = "todo"
+        #: 人自己点过分区按钮没有。点过就不再替他挑缺省分区（见 `_pick_default_bucket`）
+        self._bucket_touched = False
         bucket_row = QHBoxLayout()
         bucket_row.setSpacing(8)
         self._todo_btn = QPushButton("要处理的")
@@ -381,8 +466,8 @@ class CheckActivity(PageActivity):
         self._key_box.hide()
         layout.addLayout(bucket_row)
 
-        # 表在上、详情在下，可拖。详情条是「话看得全」的落点：列宽上限 320px 是全局的
-        # （九张表共用，不能为这一页放开），而最长一条说明 208 字，表里只看得见约 15 个汉字。
+        # 表在上、详情在下，可拖。详情条是「话看得全」的落点：最后一列虽然已经吃掉了
+        # 剩余全部宽度（2026-09-16），窄窗下 127 字的说明仍看不全，tooltip 与这里是去处。
         split = QSplitter(Qt.Orientation.Vertical)
         split.setChildrenCollapsible(False)
         self._table = QTableWidget(0, len(_COLUMNS))
@@ -393,6 +478,23 @@ class CheckActivity(PageActivity):
         self._table.horizontalHeader().setStretchLastSection(True)
         self._table.setWordWrap(False)
         mark_table(self._table)
+        # **本表解除全局 320px 列宽上限**（2026-09-16）。`mark_table` 给九张表统一钉了
+        # 320px，那个上限本身是对的——接单页的项目名能量到 547px，不兜着会把七列撑出
+        # 视区（2026-08-29 那次事故）。但它同时夹住了**这张表最后一列**：
+        # `_fill_rows` 末尾的 `resizeColumnsToContents()` 对每一列调 `resizeSection`，
+        # 而 `resizeSection` 内部 `qBound(min, size, maximumSectionSize())`，
+        # 于是 min(内容 1651px, 上限 320) = 320，把建表时 stretch 好的 1198px 整个盖掉。
+        # 实测：调用前 [100,100,100,100,1198]，调用后 [52,151,320,235,320]，
+        # 表格右边空着 520px，而 127 字的说明只看得见 24 个字。
+        # 这里解除上限、改由 `_fit_columns` 逐列夹更紧的值（前四列各有显式上限，
+        # 没有一列跑得飞）。**只解这一张表**——写进 `mark_table` 会一次改掉全部 19 张。
+        # 注意：`setMaximumSectionSize` 传 16777215 这类大数会被 Qt **静默忽略**，
+        # 只有 -1 有效（实测，PySide6 与 PySide2 一致）。
+        self._table.horizontalHeader().setMaximumSectionSize(-1)
+        #: 「哪份文件」那一列从中间收（真实文件名前缀常常一模一样，见 `_MiddleElide`）。
+        #: delegate 存成属性，否则 PySide 那头没人持有引用会被回收掉。
+        self._file_elide = _MiddleElide(self._table)
+        self._table.setItemDelegateForColumn(2, self._file_elide)
         split.addWidget(self._table)
 
         self._detail = QLabel("选中上面任意一条，这里会把整段说明摆出来。")
@@ -467,9 +569,6 @@ class CheckActivity(PageActivity):
         said = f"已去掉一个框，现在有 {len(self._boxes)} 个。"
         self._hint.setText(said)
         return said
-
-    def box_paths(self) -> list[list[str]]:
-        return [b.paths() for b in self._boxes]
 
     def _refresh_clicked(self) -> None:
         """「刷新」= 回到库里那一次的结果。框里有东西时顺手再比一遍。"""
@@ -565,9 +664,13 @@ class CheckActivity(PageActivity):
         # 词表没装上要说在提示条上（2026-09-15）：没登录时词典打不开，文字只按字面比，
         # 而语义规则的措辞会像查过词典一样——人得知道这一次没查
         vocab_note = str(getattr(self._box_worker, "vocab_note", "") or "")
+        # 行号补得怎么样也说在明处：有几条查不到行号是常态（缺件说明、跨框合成出处
+        # 本来就不指向某一行），但人得看得出「这一次到底有没有查」（铁律 3）
+        row_note = str(getattr(self._box_worker, "row_note", "") or "")
         self._hint.setText(
             "按框比对是即时的，不写进数据库（要留档请用「订单云文件夹」把这一单导进去）。"
             f"这一次用的是：{describe_boxes(boxes)}"
+            + (f"　{row_note}" if row_note else "")
             + (f"　{vocab_note}" if vocab_note else ""))
         self._bar.hide()
 
@@ -1060,17 +1163,25 @@ class CheckActivity(PageActivity):
     def _show_findings(self, rows: list[dict]) -> None:
         """把一批发现摆进表格，并在表上方出一段总结。
         按框比对与按库核对共用这一份（列与总结的口径都只有一份）。"""
-        from bll.check.present import split_where, where_tooltip
+        from bll.check.present import location_cells, sort_findings, where_tooltip
         from bll.check.rules import rule_desc, rule_title
 
+        # 行序按要紧程度（2026-09-16）：按框那条路的原序是**规则注册表顺序**，
+        # 一条错误能排在九条「任务单未提供」下面；按库那条是 SQL 的 ORDER BY severity。
+        # 同一张表两副面孔，这本身就是用户说的「紊乱」的一部分。
+        rows = sort_findings(rows)
         self._fill_digest(rows)
         self._rows = rows
+        self._severities = [str(row.get("severity") or "") for row in rows]
         self._table.setRowCount(len(rows))
         for r, row in enumerate(rows):
             rid = str(row.get("rule_id") or "")
             where = str(row.get("where_text", row.get("where", "")) or "")
             src = str(row.get("source_ref", row.get("source_file", "")) or "")
-            at_file, at = split_where(where, source_file=src)
+            at_file, at = location_cells(
+                where, source_file=src, severity=str(row.get("severity") or ""),
+                at_hint=str(row.get("at_hint") or ""),
+                at_where=str(row.get("at_where") or ""))
             values = (
                 _SEVERITY_ZH.get(row.get("severity"), row.get("severity") or ""),
                 rule_title(rid), at_file, at, row.get("message", ""),
@@ -1087,18 +1198,54 @@ class CheckActivity(PageActivity):
                     # 缩写过的东西必须有地方看到全貌，否则就是把信息藏了（铁律 3）
                     item.setToolTip(where_tooltip(where, source_file=src) or str(value))
                 else:
-                    # 每一格都给 tooltip：列宽上限 320px 是全局的，长文案在表里必然被截
+                    # 每一格都给 tooltip：窄窗下最后一列仍可能被截，全文要有去处
                     item.setToolTip(str(value or ""))
                 self._table.setItem(r, c, item)
-        self._table.resizeColumnsToContents()
-        self._severities = [str(row.get("severity") or "") for row in rows]
+        # **这里原先是 `resizeColumnsToContents()`**——它把最后一列也一并 resize，
+        # 被全局 320px 上限夹住，于是把建表时 stretch 好的宽度整个盖掉（见 `_build`
+        # 里那段留档）。现在只量前四列、最后一列留给 stretch，由 `_fit_columns` 做。
+        self._pick_default_bucket()
         self._refresh_visibility()
         self._on_row_selected()
+
+    def _pick_default_bucket(self) -> None:
+        """人没点过分区按钮时，替他挑一个**表里有东西**的分区（2026-09-16）。
+
+        缺省是「要处理的」，而真实一跑里这一格常常是 0 条（12 条发现里 8 条是
+        「没核成」）——于是人打开看到的是一张空表，三个分区按钮里两个还被
+        `setEnabled(False)` 置灰，看上去就是「一个位置都没列出来」。
+        有要处理的就停在要处理的，一条都没有就退到「全部」。
+        **人点过一次分区按钮就再不替他做主**（`_bucket_touched`）。
+        """
+        if getattr(self, "_bucket_touched", False):
+            return
+        if not self._severities:
+            # 一条发现都没有时**不动分区**。空结果不该把人挪到别的分区去——
+            # 而且这里一动，下一次真有发现时看到的就是上一次空跑留下的那个分区。
+            return
+        from bll.check.present import count_buckets
+
+        n = count_buckets([{"severity": s} for s in self._severities], cfg=self._cfg())
+        self._bucket = "todo" if n["todo"] else "all"
+
+    @staticmethod
+    def _cfg() -> dict:
+        """现读核对配置。**分区判定的三处必须用同一份**——`_refresh_visibility` 的
+        `bucket_of`、`_sync_bucket_buttons` 的 `count_buckets`、`_pick_default_bucket`
+        原先都不传 cfg，而 `_fill_digest` 传了；现场改过 `presentation.triage` 之后
+        按钮上的条数、实际过滤、总结区三者会各说各话。配置坏了用缺省，不让页面白屏。
+        """
+        try:
+            from bll.config import load_check_rules
+
+            return load_check_rules() or {}
+        except Exception:       # noqa: BLE001 - 铁律 6：细节进日志，界面不炸
+            return {}
 
     def _on_row_selected(self) -> None:
         """选中哪一条，详情条就把那一条摆全。
 
-        表里看不全是必然的（列宽上限全局 320px、不折行，最长一条说明 208 字），
+        表格不折行，而最长一条说明 208 字——窄窗下必然看不全，
         所以「看全」这件事有一个固定的去处。分段用中文词加全角冒号，
         不用 `-`/`*` 做项目符号（铁律 5 纯文字）。
         """
@@ -1107,14 +1254,19 @@ class CheckActivity(PageActivity):
         if not (0 <= idx < len(self._rows)):
             self._detail.setText("选中上面任意一条，这里会把整段说明摆出来。")
             return
-        from bll.check.present import split_where
+        from bll.check.present import location_cells
         from bll.check.rules import rule_desc, rule_title
 
         row = self._rows[idx]
         rid = str(row.get("rule_id") or "")
         where = str(row.get("where_text", row.get("where", "")) or "")
         src = str(row.get("source_ref", row.get("source_file", "")) or "")
-        at_file, at = split_where(where, source_file=src)
+        # 与表里那两格同一份口径（2026-09-16）——同一条发现在表里写「本次没有」、
+        # 在详情条里写另一句话，人会以为是两回事
+        at_file, at = location_cells(where, source_file=src,
+                                     severity=str(row.get("severity") or ""),
+                                     at_hint=str(row.get("at_hint") or ""),
+                                     at_where=str(row.get("at_where") or ""))
         bits = [f"怎么回事：{row.get('message') or '未提供'}"]
         if row.get("expected"):
             bits.append(f"应该是：{row['expected']}")
@@ -1289,14 +1441,16 @@ class CheckActivity(PageActivity):
         全通过时也要说一句——「跑完了、没问题」和「根本没跑」在界面上必须分得出来。
 
         2026-09-14 重做（用户报「晦涩难懂」）：
-        - **结论只在这里说一次**。原先右上角写「通过」、这里写「6 处提醒」，
-          同屏打架；「通过」只表示「没有 error」而界面一个字没解释，那个词已退休。
+        - 原先右上角写「通过」、这里写「结论：…」，同屏打架；「通过」只表示
+          「没有 error」而界面一个字没解释，那个词已退休。
+          **「结论：…」那一行 2026-09-16 也按用户要求删掉了**——现在这一段
+          只报数（几处错误、几项没核成、对上了什么），不替人下结论。
         - 「没核成」单独计数，不再混进「N 处说明」——它表示这一项根本没查。
         - 空表时按处境分四种说法：原先四种处境共用「这一次没有发现问题」，
           在「看已忽略」里看到这句会以为核对本身没问题。
         """
         from bll.check.engine import highlights
-        from bll.check.present import count_buckets, verdict_line
+        from bll.check.present import count_buckets
         from bll.check.rules import rule_title
 
         try:
@@ -1316,9 +1470,19 @@ class CheckActivity(PageActivity):
                                        f"{n['warning']} 处提醒" if n["warning"] else "",
                                        f"{n['cannot_check']} 项没核成" if n["cannot_check"] else "")
                            if p)
-        lines = [verdict_line(n, cfg=cfg)]
+        # **「结论：…」那一行 2026-09-16 按用户要求删掉了**（原话「把结论的这一栏
+        # 直接删掉不要了」）。它由 `present.verdict_line` 出，说的是「先别下单 /
+        # 有几处要先看一眼」这类替人做主的话。`verdict_line` 本身留着——
+        # 它是纯函数、有测试锁着，将来别处要用还在；这里只是不再摆在总结区。
+        lines = []
         if counts:
             lines.append(f"这一次：{counts}。")
+        # **这一句不是结论，是覆盖率**：一跑下来没有错误没有提醒、却有几项根本没核成时，
+        # 光报数会被读成「全对」。「没查过」和「查过没问题」必须分得出来（铁律 3，
+        # 同 2026-09-15「零条发现不等于对上了」那条）。删掉的是替人做主的那句
+        # 「先别下单 / 要先看一眼」，不是这一句。
+        if n["cannot_check"] and not n["todo"]:
+            lines.append("没核成的那几项不等于全对——缺的东西补齐再核一遍才算数。")
         # 「对上了什么」——2026-09-15 补。在此之前总结区只说对不上的与没核成的，
         # 于是一次把 8 个价档逐档对平、75 行面积全算平的核对，界面上一个字都没有，
         # 看着就像「啥也没核出来」（用户报「核对两个 excel 竟然有 9 处没核对上」的成因）。
@@ -1376,7 +1540,7 @@ class CheckActivity(PageActivity):
         if self._show_dismissed:
             return ("这里列的是被忽略过的发现。现在一条都没有"
                     "——说明还没有人忽略过任何东西。")
-        return "结论：这一次没有发现问题。"
+        return "这一次没有发现问题。"
 
     def _ask_about(self, rows: list[dict]) -> str:
         """「问 AI」的问句：用中文规则名，别把英文 id 甩给用户看。"""
@@ -1473,8 +1637,88 @@ class CheckActivity(PageActivity):
 
     def _set_bucket(self, bucket: str) -> None:
         """切分区：要处理的 / 没核成的 / 全部。只动可见性，不动数据。"""
+        self._bucket_touched = True
         self._bucket = bucket
         self._refresh_visibility()
+
+    def resizeEvent(self, event):    # noqa: N802  (Qt 的名字)
+        """窗口一变宽就重排列宽。**防抖**，拖窗口时不会每帧重排。
+
+        必要性：`stretchLastSection` 只让最后一列吃掉剩余宽度，前四列的挤压
+        （见 `_fit_columns`）是我们自己算的，窗口变了不重算就会一直停在
+        窄窗时收下去的那一档。顺带兜住「页面还没布局完、viewport 偏小
+        导致一次性收到下限」那一下。
+        """
+        super().resizeEvent(event)
+        timer = getattr(self, "_fit_timer", None)
+        if timer is not None:
+            timer.start()
+
+    def _fit_columns(self) -> None:
+        """排发现表的列宽：前四列量内容并各自封顶，**最后一列吃掉剩下的全部宽度**。
+
+        2026-09-16 用户报「『怎么回事』一栏总是不拉伸，以至于只能显示前几个字」。
+        根因与修法见 `_build` 里 `setMaximumSectionSize(-1)` 那段留档。这里只做三件事：
+
+        1. **只量前四列**。`resizeColumnsToContents()` 连最后一列一起量，
+           量出来的是整句话的宽度（127 字那条要 1651px），再被上限夹回 320——
+           正是「总是不拉伸」。最后一列一格都不碰，`stretchLastSection` 自己会铺满。
+        2. **挤压**。前四列加起来太宽时，依次把「哪份文件」「哪一处」往下限收，
+           腾出来的宽度全给最后一列。收到下限还不够就**宁可横向滚动**，
+           也不把说明压成几个字（关掉 stretch、给最后一列一个显式下限宽度）。
+           这里绝不能退回 `resizeColumnToContents(最后一列)`——那正是在修的那个 bug。
+        3. 文件名那一列**从中间收**——两份真实单据的文件名前九个字逐字相同
+           （`26.8.13山东冠鲁…`），默认的 ElideRight 会把两行显示成同一串字，
+           人分不出哪条是哪份。这件事由 `_MiddleElide` 这个 delegate 在**画的时候**做，
+           **不改格子里的文字**（改文字就要管幂等、还会让按文本断言的测试看到省略号）。
+
+        实测（13px 字号、1600px 视区）：五列合计恰好等于视区、零横向滚动，
+        最后一列 805px，127 字的说明看得见 61 字；1920 下 1125px、85 字。
+        PySide6 与 Win7 那套 PySide2 逐条同结论。
+        """
+        head = self._table.horizontalHeader()
+        if head is None or self._table.columnCount() < len(_COLUMNS):
+            return
+        w = _table_w()
+        for c in range(len(_COLUMNS) - 1):
+            self._table.resizeColumnToContents(c)
+        for c, cap in ((1, w["rule_max_w_px"]), (2, w["file_max_w_px"]),
+                       (3, w["where_max_w_px"])):
+            if self._table.columnWidth(c) > cap:
+                self._table.setColumnWidth(c, cap)
+
+        view = self._table.viewport().width()
+        if view <= 0:
+            # 还没布局（离屏、刚建好还没 show）。这时量出来的宽度没有意义，
+            # 挤压会把列收到下限并留在那儿。等 resizeEvent 再来一次。
+            return
+        used = sum(self._table.columnWidth(c) for c in range(len(_COLUMNS) - 1))
+        spare = view - used
+        if spare < w["message_w_px"]:
+            # **只收缺的那一点，不要整列砸到下限**（2026-09-16 复核实测捞出来的）。
+            # 原先是 `setColumnWidth(c, floor)` 无条件到底：缺 1px 也把「哪份文件」
+            # 那 180px 整段收走，于是**窗口变窄反而让最后一列变宽**——
+            # 实测 1366 宽时 [52,151,283,320,510]，缩到 1280 变成 [52,151,140,320,567]，
+            # 窄了 86px、最后一列却宽了 57px。更糟的是「哪份文件」恒定停在 140px，
+            # 而真实两份单据的名字在 140px 上用 ElideMiddle 画出来**逐字相同**
+            # （`26.8.1….xls`）——正是 `_MiddleElide` 写了一整段留档要防的那件事，
+            # 被这里的下限自己打掉了。现在按需取，宽度随窗口单调。
+            for c, floor in ((2, w["file_min_w_px"]), (3, w["where_min_w_px"])):
+                need = w["message_w_px"] - spare
+                if need <= 0:
+                    break
+                give = self._table.columnWidth(c) - floor
+                take = min(give, need)
+                if take > 0:
+                    self._table.setColumnWidth(c, self._table.columnWidth(c) - take)
+                    spare += take
+        if spare >= w["message_min_w_px"]:
+            head.setStretchLastSection(True)
+        else:
+            # 窄到连下限都给不出：关掉 stretch、显式给下限宽，出横向滚动条。
+            # 半句话比多一根滚动条严重得多（同「回答长度」那条的口径）。
+            head.setStretchLastSection(False)
+            self._table.setColumnWidth(len(_COLUMNS) - 1, w["message_min_w_px"])
 
     def _refresh_visibility(self) -> None:
         """**行可见性只有这一处**（2026-09-14）。
@@ -1485,15 +1729,18 @@ class CheckActivity(PageActivity):
         """
         from bll.check.present import bucket_of
 
+        cfg = self._cfg()
         for r, sev in enumerate(self._severities):
             by_sev = bool(self._filter) and sev != self._filter
-            by_bucket = self._bucket != "all" and bucket_of(sev) != self._bucket
+            by_bucket = self._bucket != "all" and bucket_of(sev, cfg=cfg) != self._bucket
             self._table.setRowHidden(r, by_sev or by_bucket)
         self._filter_hint.setText(
             f"当前只看「{_SEVERITY_ZH.get(self._filter, self._filter)}」——点「看全部」恢复"
             if self._filter else "")
         self._clear_filter_btn.setVisible(bool(self._filter))
         self._sync_bucket_buttons()
+        # 列宽在这里算：要等隐藏行定下来，否则量的是上一批残留的行
+        self._fit_columns()
         if self._filter:
             for r, sev in enumerate(self._severities):
                 if sev == self._filter and not self._table.isRowHidden(r):
@@ -1508,7 +1755,7 @@ class CheckActivity(PageActivity):
         """按钮上写真实条数，当前分区的那个按下去。条数是数出来的，不估（铁律 3）。"""
         from bll.check.present import count_buckets
 
-        n = count_buckets([{"severity": s} for s in self._severities])
+        n = count_buckets([{"severity": s} for s in self._severities], cfg=self._cfg())
         for key, btn, label in (("todo", self._todo_btn, "要处理的"),
                                 ("cannot_check", self._blocked_btn, "没核成的"),
                                 ("all", self._all_btn, "全部")):
@@ -1525,4 +1772,5 @@ class CheckActivity(PageActivity):
         """
         self._filter = ""
         self._bucket = "all"
+        self._bucket_touched = True
         self._refresh_visibility()

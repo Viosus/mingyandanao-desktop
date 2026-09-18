@@ -169,14 +169,32 @@ def build(findings, *, checked_rules=(), tallies=(), scope: str = "",
         extra = ""
         if t is not None and int(getattr(t, "compared", 0)) > 0:
             extra = f"，这条共比了 {int(t.compared)} {t.unit}"
-        out.append(f"{_BULLET}[{worst}] {rule_title(rid)} {len(fs)} 处{extra}")
-        for f in fs:
+        # 文件名放哪儿（2026-09-16）：这一组全来自同一份单据时写进抬头，逐条就不必重复；
+        # 来自好几份时逐条写在前面——不然读报告的人不知道该去翻哪一份。
+        # 报告里文件名**不收字**：它是拿去发给人的，读者没有「点开看全文」那一步。
+        places = [split_where(_get(f, "where", "where_text"),
+                              source_file=_get(f, "source_file", "source_ref")) for f in fs]
+        files = []
+        for name, _at in places:
+            if name and name not in files:
+                files.append(name)
+        # **抬头点名一份单据，必须组里每一条都确实来自它**（2026-09-16 复核捞出来的）。
+        # 原先只判 `len(files) == 1`，而 `files` 只收「拆得出文件名」的那几条——
+        # 拆不出的（`核对框 2 × 核对框 1` 这种收成一条的形态）既不计入也不排除，
+        # 于是「组里只有一条带文件名」和「组里每条都是这份文件」完全等价。
+        # 实跑复现：box-piece-diff 一组两条，一条是尺寸差（有文件名）、
+        # 一条是「核对框 2 有 708 个编号核对框 1 里没有」（任务单那一侧的事，没有文件名），
+        # 报告出的却是「两框逐片对账（甲料单.xls） 2 处」——**点名让人去翻一份不相干的单据**。
+        # 报告是拿去发给人的，读者没有第二处可核对（2026-09-15 那条口径）。
+        head_file = (f"（{files[0]}）"
+                     if len(files) == 1 and all(name for name, _ in places) else "")
+        out.append(f"{_BULLET}[{worst}] {rule_title(rid)}{head_file} {len(fs)} 处{extra}")
+        for f, (name, at) in zip(fs, places):
             if shown >= lim["max_todo"]:
                 break
             shown += 1
-            _file, at = split_where(_get(f, "where", "where_text"),
-                                    source_file=_get(f, "source_file", "source_ref"))
-            body = "　".join(x for x in (at, _get(f, "message")) if x)
+            lead = name if not head_file and name else ""
+            body = "　".join(x for x in (lead, at, _get(f, "message")) if x)
             out.append(_INDENT + body)
     if len(todo) > lim["max_todo"]:
         out.append(_BULLET + f"另有 {len(todo) - lim['max_todo']} 处没逐条列出，见发现表。")

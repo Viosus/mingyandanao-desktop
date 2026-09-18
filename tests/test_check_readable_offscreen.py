@@ -62,12 +62,17 @@ def _visible(page) -> int:
 
 # ---------------------------------------------------------------- 结论只说一次
 
-def test_the_verdict_is_said_once_and_says_what_to_do(page) -> None:
+def test_the_digest_counts_but_does_not_pronounce_a_verdict(page) -> None:
+    """总结区只报数，**不再替人下结论**（2026-09-16 用户「把结论的这一栏直接删掉不要了」）。
+
+    删的是 `present.verdict_line` 出的那句「先别下单 / 有 N 处要先看一眼」。
+    那个函数本身留着（纯函数，别处将来还可能用），只是不再摆在这一段里。
+    """
     page._show_findings(_rows(n_err=2, n_warn=1, n_info=9))
     digest = page._digest.text()
-    assert digest.startswith("结论：")
-    assert "先别下单" in digest
-    # 计数三样分开说，「没核成」不再混进「N 处说明」
+    assert "结论：" not in digest
+    assert "先别下单" not in digest
+    # 计数三样照旧分开说，「没核成」不混进「N 处说明」
     assert "2 处错误" in digest and "1 处提醒" in digest and "9 项没核成" in digest
     # 右上角只说「谁跑的」，不再同屏给第二个结论
     assert "通过" not in page._summary.text() and "未通过" not in page._summary.text()
@@ -76,6 +81,8 @@ def test_the_verdict_is_said_once_and_says_what_to_do(page) -> None:
 def test_all_not_checked_never_reads_as_all_clear(page) -> None:
     """全是「没核成」时说成「没问题」是这次改造最要紧的一条。"""
     page._show_findings(_rows(n_info=9))
+    # 「结论」那一行删掉之后这句话换了个落点，但**必须还在**——
+    # 没有它，一屏「9 项没核成」会被读成「查完了没问题」
     assert "不等于全对" in page._digest.text()
 
 

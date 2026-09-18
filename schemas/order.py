@@ -153,6 +153,22 @@ class CheckFinding(BaseModel):
     # 解析不牢靠；规则产出发现时就把来源带上，落库时按 source_file 回查 files.id。
     source_file: str = ""                 # 这条发现来自哪个源文件（路径原文）
     source_kind: str = ""                 # material_list / task_sheet / contract / ""
+    # 「在第几行」——2026-09-16 用户「位置确实要精确到行号」。
+    # **不落库**：`stores.save_check_report` 的 INSERT 列名是写死的十列，这一格不在里面；
+    # 共库 RDS 上 `erpf_app` 没有 ALTER 权限，给 check_findings 加列会让所有客户端连不上库。
+    # 所以它只活在「这一次按框核对」的内存里，由 `bll/check/rowhint.py` 在摆表之前算上去。
+    # **不进 `where`**：`where` 落库成 `where_text` 是「忽略」功能的持久化签名
+    # （`bll/check/dismiss.py:36-39`），改它的文案 = 现场已忽略的发现全部复活。
+    # 算不出就留空——绝不编一个行号（铁律 3）。
+    at_hint: str = ""                     # 如「第 28 行」；算不出就空
+    # 「只看哪半截出处」——跨框比对的 `where` 是「A　对　B」两边拼起来的一句话，
+    # 而定位只能指向**一份**文件。2026-09-16 用户拍板「核对框1为范本，检查核对框2的
+    # 错误，这样依旧只用弹出一个文件」，所以这里存被查那一侧自己的半截。
+    # **不拆半截会给出看着对的错行号**：`locate.sheet_of()` 用 `re.search` 取第一个
+    # 匹配，拿范本框的分表名去被查框的文件里找行——实测 BL-503 定位到「1-玻璃单
+    # 第 28 行」，而真值是「4-南立面玻璃第 5 行」，两行都真实存在、界面上看不出错。
+    # 同 `at_hint`：不落库、不进 `where`、算不出就留空。
+    at_where: str = ""                    # 被查那一侧的半截出处；跨框之外恒空
 
 
 class CheckTally(BaseModel):

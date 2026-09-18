@@ -55,7 +55,23 @@ _EPS = 1e-9
 
 @dataclass
 class Piece:
-    """一个框里读出来的一条逐片明细（料单行 / 任务单行 / 合同里的逐片行）。"""
+    """一个框里读出来的一条逐片明细（料单行 / 任务单行 / 合同里的逐片行）。
+
+    `src_path` / `src_kind` / `at_where` 是 2026-09-16 加的**定位三件套**
+    （用户「点击只会弹出其中一个文件，另一个文件上对应的错误并不知道在哪里，
+    可以设计成核对框1为范本，检查核对框2的错误」）：
+
+    - `where` 是**给人看的那句话**，跨框时会拼成「A　对　B」——它落库成
+      `where_text` 是忽略签名，一个字符不能动；
+    - `at_where` 是**这一侧自己那半截**，给 `bll/check/locate` 用。
+      不拆半截的话，`locate.sheet_of()` 用的是 `re.search` 取**第一个**匹配，
+      拿框 1 的分表名去框 2 的文件里找行 —— 实测 BL-503 会定位到
+      「1-玻璃单第 28 行」，而真值是「4-南立面玻璃第 5 行」，**两行都真实存在**，
+      界面上看不出错。给一个看着对的错行号比不给糟得多（铁律 3）。
+    - `src_path` 是**绝对路径**。`where` 里印的是 `Path(...).name`（给人看，不摆 60 字
+      的路径），而定位要的是真路径——`cross_box._finding` 原先连 `src` 参数都没有，
+      于是跨框发现的 `source_file` 恒空，实测双击一个文件都打不开。
+    """
 
     glass_no: str = ""
     width_mm: float | None = None
@@ -63,7 +79,10 @@ class Piece:
     qty: int | None = None
     area_m2: float | None = None          # 行总面积（原值优先，算不出就留空）
     config: str = ""
-    where: str = ""
+    where: str = ""                       # 给人看的一句话（会被拼成「A　对　B」）
+    at_where: str = ""                    # 只属于这一侧的半截，给定位用
+    src_path: str = ""                    # 绝对路径（`where` 里只印文件名）
+    src_kind: str = ""                    # material_list / task_sheet / contract
 
 
 @dataclass
@@ -74,6 +93,18 @@ class BoxIndex:
     pieces: dict[str, list[Piece]] = field(default_factory=dict)
     drawing_nos: dict[str, str] = field(default_factory=dict)   # 图号 → 出处
     heads: dict[str, list[str]] = field(default_factory=dict)   # 抬头字段 → 值们
+    #: 图号 / 抬头字段各自的定位落点（2026-09-16）。与上面两张表分开放，
+    #: 是为了**不动它们的形状**——测试与调用方都按 `dict[str, str]` / `dict[str, list]` 写着。
+    drawing_spot: dict[str, tuple] = field(default_factory=dict)   # 图号 → (路径, 类型, 半截出处)
+    head_spot: dict[str, tuple] = field(default_factory=dict)      # 抬头字段 → (路径, 类型)
+    #: 单据上那几块**大段文字**：合同右栏「加工要求」、料单表尾备注、任务单「加工要求/备注」。
+    #: 2026-09-16 用户「有些额外项，比如加工要求…要么识别不到要么没识别」——
+    #: 查实**读出来了，但一条规则都没看过它**（全仓 `bll/check/` 里 `requirements_text`
+    #: 零命中）。这一轮先**如实说一句读到了什么、还没有规则在判**，不硬上一条会刷屏的规则：
+    #: 语义判定要走人确认过的词表（铁律 1），而真云库的 `normalize_dict` 现在是空的，
+    #: 逐条比会把「精磨四边」对「磨边」一路判成对不上。
+    #: 形态：[(这一块叫什么, 正文, 来源路径, 来源类型)]
+    text_blocks: list[tuple] = field(default_factory=list)
 
     def qty_of(self, no: str) -> int | None:
         """这个编号在本框里合计多少片。一行都没写数量时返回 None（≠ 0 片）。"""
@@ -92,6 +123,28 @@ class BoxIndex:
         rows = self.pieces.get(no) or []
         return rows[0].where if rows else self.label
 
+    def spot_of(self, no: str) -> tuple[str, str, str]:
+        """这个编号在本框里的 (绝对路径, 来源类型, 本侧半截出处)。没有就三个空串。
+
+        「核对框 1 当范本、错误记在核对框 2 上」靠的就是它：一条跨框发现
+        **只取被查那一侧**的这三样，双击就能直接开到那一份文件的那一行。
+        """
+        rows = self.pieces.get(no) or []
+        if not rows:
+            return "", "", ""
+        r = rows[0]
+        return r.src_path, r.src_kind, r.at_where
+
+    def only_file(self) -> tuple[str, str]:
+        """本框恰好只有一份可读单据时返回它的 (路径, 类型)，否则两个空串。
+
+        给「两边各一个数」那几条用（合计、抬头）——它们在文件里没有对应的某一格，
+        只能给个**整份**落点；本框有两份以上时连整份都说不准，那就不给（铁律 3）。
+        """
+        seen = {(p.src_path, p.src_kind) for rows in self.pieces.values() for p in rows
+                if p.src_path}
+        return seen.pop() if len(seen) == 1 else ("", "")
+
     def total_qty(self) -> int | None:
         vals = [p.qty for rows in self.pieces.values() for p in rows if p.qty is not None]
         return sum(vals) if vals else None
@@ -107,10 +160,15 @@ def index_box(box) -> BoxIndex:
     idx = BoxIndex(label=box.label or "核对框")
 
     for ml in box.material_lists:
-        src = Path(str(ml.source_file or "")).name or ml.project_name or "料单"
+        path = str(ml.source_file or "")
+        src = Path(path).name or ml.project_name or "料单"
         _add_head(idx, "项目", ml.project_name)
         for sheet in ml.sheets:
             _add_head(idx, "项目", sheet.project_name)
+            for note in sheet.notes or []:
+                if str(note or "").strip():
+                    idx.text_blocks.append((f"表尾备注（{sheet.sheet_name}）",
+                                            str(note).strip(), path, "material_list"))
             for ln in sheet.lines:
                 no = norm_glass_no(ln.glass_no)
                 if not no:
@@ -118,17 +176,28 @@ def index_box(box) -> BoxIndex:
                 area = ln.total_area_m2
                 if area is None and ln.piece_area_m2 is not None and ln.qty is not None:
                     area = ln.piece_area_m2 * ln.qty
+                # `where` 印文件名（给人看），`at_where` 带绝对路径（给定位用）。
+                # 两条都必须有分表名——`locate.find_row_in_xls` 空表名一律拒答，
+                # 因为同一个编号常常在几张分表上都有（BL-503 就是）。
                 _add_piece(idx, Piece(
                     glass_no=no, width_mm=ln.width_mm, height_mm=ln.height_mm,
                     qty=ln.qty, area_m2=area, config=ln.product_config,
-                    where=f"{idx.label} / 料单「{src}」/{sheet.sheet_name}/玻璃编号 {no}"))
+                    where=f"{idx.label} / 料单「{src}」/{sheet.sheet_name}/玻璃编号 {no}",
+                    at_where=f"{idx.label} / 料单「{path}」/{sheet.sheet_name}/玻璃编号 {no}",
+                    src_path=path, src_kind="material_list"))
                 for v in (ln.drawing_no, ln.frame_drawing_no):
-                    _add_drawing_no(idx, v, f"料单「{src}」玻璃编号 {no}")
+                    _add_drawing_no(idx, v, f"料单「{src}」玻璃编号 {no}",
+                                    path=path, kind="material_list",
+                                    at_where=f"{idx.label} / 料单「{path}」/{sheet.sheet_name}/玻璃编号 {no}")
 
     for ts in box.task_sheets:
-        src = ts.task_no or Path(str(ts.source_file or "")).name or "任务单"
-        _add_head(idx, "客户", ts.customer)
-        _add_head(idx, "项目", ts.project_name)
+        path = str(ts.source_file or "")
+        src = ts.task_no or Path(path).name or "任务单"
+        _add_head(idx, "客户", ts.customer, path=path, kind="task_sheet")
+        _add_head(idx, "项目", ts.project_name, path=path, kind="task_sheet")
+        if str(ts.remark_raw or "").strip():
+            idx.text_blocks.append((f"任务单 {src} 的加工要求/备注",
+                                    str(ts.remark_raw).strip(), path, "task_sheet"))
         for ln in ts.lines:
             no = norm_glass_no(ln.glass_no)
             if not no:
@@ -136,25 +205,37 @@ def index_box(box) -> BoxIndex:
             area = None
             if ln.area_m2 is not None and ln.qty is not None:
                 area = ln.area_m2 * ln.qty
+            # 任务单那半截 `where` 里本来就没有路径（`rules._ts_where` 也是这样），
+            # 定位靠 `src_path` + 单号；页码由 `locate.page_of_task_sheet` 查库，
+            # 而按框核对不连库——那一半只能到整份，如实说（见 plan_for）。
             _add_piece(idx, Piece(
                 glass_no=no, width_mm=ln.width_mm, height_mm=ln.height_mm,
                 qty=ln.qty, area_m2=area, config=ts.product_name,
-                where=f"{idx.label} / 任务单 {src}/楼层编号 {no}"))
+                where=f"{idx.label} / 任务单 {src}/楼层编号 {no}",
+                at_where=f"{idx.label} / 任务单 {src}/楼层编号 {no}",
+                src_path=path, src_kind="task_sheet"))
             for v in drawing_refs_in(ln.process_req):
-                _add_drawing_no(idx, v, f"任务单 {src} 楼层编号 {no}")
+                _add_drawing_no(idx, v, f"任务单 {src} 楼层编号 {no}",
+                                path=path, kind="task_sheet",
+                                at_where=f"{idx.label} / 任务单 {src}/楼层编号 {no}")
 
     for c in box.contracts:
         # 合同的逐片明细在 `from_files._attach_contract_pieces` 里已经收成料单了，
         # 这里只取抬头——价档是按尺寸档汇总的，没有玻璃编号，逐片比对用不上。
-        _add_head(idx, "合同号", c.contract_no)
-        _add_head(idx, "客户", c.customer)
-        _add_head(idx, "项目", c.project_name)
-        _add_head(idx, "供方", c.supplier)
+        cpath = str(c.source_file or "")
+        if str(c.requirements_text or "").strip():
+            idx.text_blocks.append(("加工要求", str(c.requirements_text).strip(),
+                                    cpath, "contract"))
+        _add_head(idx, "合同号", c.contract_no, path=cpath, kind="contract")
+        _add_head(idx, "客户", c.customer, path=cpath, kind="contract")
+        _add_head(idx, "项目", c.project_name, path=cpath, kind="contract")
+        _add_head(idx, "供方", c.supplier, path=cpath, kind="contract")
 
     for d in box.drawings:
-        name = Path(str(getattr(d, "path", ""))).name or "图纸"
+        dpath = str(getattr(d, "path", "") or "")
+        name = Path(dpath).name or "图纸"
         for v in getattr(d, "drawing_nos", []) or []:
-            _add_drawing_no(idx, v, f"图纸「{name}」")
+            _add_drawing_no(idx, v, f"图纸「{name}」", path=dpath, kind="drawing")
 
     if box.texts:
         from bll.dwg.dxf_reader import extract_drawing_nos
@@ -168,16 +249,20 @@ def _add_piece(idx: BoxIndex, piece: Piece) -> None:
     idx.pieces.setdefault(piece.glass_no, []).append(piece)
 
 
-def _add_drawing_no(idx: BoxIndex, value, where: str) -> None:
+def _add_drawing_no(idx: BoxIndex, value, where: str, *, path: str = "",
+                    kind: str = "", at_where: str = "") -> None:
     text = str(value or "").strip()
     if text and text != "-":
-        idx.drawing_nos.setdefault(text, where)
+        if text not in idx.drawing_nos:
+            idx.drawing_nos[text] = where
+            idx.drawing_spot[text] = (path, kind, at_where)
 
 
-def _add_head(idx: BoxIndex, key: str, value) -> None:
+def _add_head(idx: BoxIndex, key: str, value, *, path: str = "", kind: str = "") -> None:
     text = _norm_text(value)
     if text and text not in idx.heads.setdefault(key, []):
         idx.heads[key].append(text)
+        idx.head_spot.setdefault(key, (path, kind))
 
 
 def _norm_text(value) -> str:
@@ -238,12 +323,20 @@ def compare_boxes(boxes, cfg: dict | None = None, *,
     return findings, checked
 
 
-def _note(pocket, rule_id: str, *, compared: int, unit: str, note: str = "") -> None:
-    """跨框规则记账。口径与 `rules._tally` 一致：只记**真比过的**项数。"""
+def _note(pocket, rule_id: str, *, compared: int, unit: str, skipped: int = 0,
+          note: str = "") -> None:
+    """跨框规则记账。口径与 `rules._tally` 一致：只记**真比过的**项数。
+
+    `skipped` 是「有这一格、但缺值比不了」的项数（2026-09-16 补）。
+    `CheckTally.skipped` 与核对报告里「另有 N 项缺值没比」那句早就写好了，
+    只有跨框这一族一直没往里写数——于是报告上「比了 1 个抬头字段，都对」
+    底下藏着三格根本没比。
+    """
     if pocket is None:
         return
     cur = pocket.setdefault(rule_id, {"compared": 0, "skipped": 0, "unit": unit, "note": ""})
     cur["compared"] += int(compared)
+    cur["skipped"] += int(skipped)
     cur["unit"] = unit
     if note:
         cur["note"] = (cur["note"] + "；" + note) if cur["note"] else note
@@ -257,6 +350,49 @@ def _compare_pair(a: BoxIndex, b: BoxIndex, rules_section: dict,
     out.extend(_total_diff(a, b, rules_section, pocket))
     out.extend(_drawing_diff(a, b, rules_section))
     out.extend(_head_diff(a, b, rules_section, pocket))
+    out.extend(_text_blocks(a, b))
+    return out
+
+
+def _text_blocks(a: BoxIndex, b: BoxIndex) -> list[CheckFinding]:
+    """把两边的大段文字（加工要求、表尾备注）**如实列出来，并说明还没有规则在判**。
+
+    2026-09-16 用户：「现在的核对功能可能过于专注数字和表格中的项目，有些额外项，
+    比如加工要求、甲方乙方公司名字等这些要么识别不到要么没识别。」
+
+    查实：**加工要求读出来了**（合同 `requirements_text`，冠鲁那份 374 字、金昌达 189 字，
+    内容是「精磨四边 / 钢化打CCC标 / 双银膜系为XDTN0080」这些真加工口径），
+    只是全仓 `bll/check/` 里一条规则都没碰过它——**读到了却装作不存在，
+    比读不出来更容易让人以为系统看过了**（铁律 3）。
+
+    **这一轮为什么只列不判**：语义判定必须走人确认过的词表（铁律 1，核对是拦截性的），
+    而真云库的 `normalize_dict` 现在是空的——现在就逐条比，「精磨四边」对「磨边」
+    会一路判成对不上，刷屏且全是误报，比不判糟得多。所以先把这一块摆到人眼前、
+    说清楚「读到了 N 条、还没有规则在判」，判不判留给词表攒起来之后。
+
+    级别固定 info：它不是发现，是「这一项还没核」。
+    """
+    out: list[CheckFinding] = []
+    for idx in (a, b):
+        if not idx.text_blocks:
+            continue
+        names: list[str] = []
+        for name, _text, _p, _k in idx.text_blocks:
+            if name not in names:       # 同一张分表两条备注，名字只印一遍
+                names.append(name)
+        chars = sum(len(text) for _n, text, _p, _k in idx.text_blocks)
+        path, kind = idx.only_file()
+        shown = "、".join(names[:_SAMPLE_N])
+        if len(names) > _SAMPLE_N:
+            shown += f" 等 {len(names)} 处"
+        # 文案里**不用 `**` 这类记号**（铁律 5：UI 纯文字，禁 Markdown 与象形字符）
+        out.append(_info(
+            NOCOMPARE_ID,
+            f"「{idx.label}」读到了 {len(idx.text_blocks)} 段文字说明"
+            f"（{shown}，共 {chars} 字），但还没有规则在核对这些文字，请人工过一遍。"
+            "（加工要求这类口径要比对，得先攒词典：「精磨四边」与「磨边」是不是一回事，"
+            "要由人在词典页确认过才算数，不由模型说了算。）",
+            where=idx.label, spot=(path, kind, "") if path else ()))
     return out
 
 
@@ -298,7 +434,8 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
             rule_id, params, "玻璃编号", side.label, other.label,
             sorted(set(side.pieces) - set(other.pieces)), cap, side.where_of,
             many_note="——两边可能根本不是同一批玻璃"
-                      "（比如其中一份是全厂导出的任务单，里面绝大多数是别的工程）"))
+                      "（比如其中一份是全厂导出的任务单，里面绝大多数是别的工程）",
+            spot_of=side.spot_of, only_file=side.only_file()))
 
     both = sorted(set(a.pieces) & set(b.pieces))
     _note(pocket, rule_id, compared=len(both), unit="个玻璃编号",
@@ -313,7 +450,8 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
                     f"{b.label} 是 {_sizes_text(sb)}",
                     expected=f"{a.label}：{_sizes_text(sa)}",
                     actual=f"{b.label}：{_sizes_text(sb)}",
-                    where=f"{a.where_of(no)}　对　{b.where_of(no)}"))
+                    where=f"{a.where_of(no)}　对　{b.where_of(no)}",
+                    spot=b.spot_of(no)))
             else:
                 omitted += 1
         qa, qb = a.qty_of(no), b.qty_of(no)
@@ -324,7 +462,8 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
                     f"玻璃编号「{no}」两边数量对不上：{a.label} 是 {qa} 片，"
                     f"{b.label} 是 {qb} 片",
                     expected=f"{a.label}：{qa}", actual=f"{b.label}：{qb}",
-                    where=f"{a.where_of(no)}　对　{b.where_of(no)}"))
+                    where=f"{a.where_of(no)}　对　{b.where_of(no)}",
+                    spot=b.spot_of(no)))
             else:
                 omitted += 1
 
@@ -343,13 +482,20 @@ _SAMPLE_N = 5
 
 def _one_sided(rule_id: str, params: dict, kind_zh: str, side: str, other: str,
                names: list[str], cap: int, where_of, *,
-               many_note: str = "") -> list[CheckFinding]:
+               many_note: str = "", spot_of=None, only_file=()) -> list[CheckFinding]:
     """「这边有、那边没有」的那些号。
 
     **少就逐条列，多就收成一条**（2026-09-11 拿真实样例实测出来的）：
     料单（194 片）对全厂导出的 ReportServer.pdf（2880 片）时，逐条列会刷出 700 多条，
     把真正有用的「尺寸对不上」埋得一条都看不见——同 rules.py 里记着的那次 471 条误报。
     收成一条也**如实给总数与例子**，绝不静默丢掉（铁律 3）。
+
+    **定位指向「有这一号的那一侧」（2026-09-16）**：这一条说的是
+    「`side` 有、`other` 没有」，`other` 那份文件里**根本没有可停的行**——
+    指过去等于打开一份文件却指不出任何位置。用户要的「只弹一个文件、
+    还看得见哪里有问题」，在这一类上只有指 `side` 才成立。
+    收成一条的那种没有具体某一行，只能给整份落点（`only_file`），
+    给不出就不给——不编（铁律 3）。
     """
     if not names:
         return []
@@ -361,12 +507,14 @@ def _one_sided(rule_id: str, params: dict, kind_zh: str, side: str, other: str,
             f"（例如 {sample} 等）{many_note}",
             expected=f"{other} 也有这些{kind_zh}",
             actual=f"{other} 里一个都没有（共 {len(names)} 个）",
-            where=f"{side} × {other}")]
+            where=f"{side} × {other}",
+            spot=tuple(only_file) if only_file else ())]
     return [_finding(
         rule_id, params,
         f"「{side}」有{kind_zh}「{no}」，「{other}」里没有这一号",
         expected=f"{other} 也有 {no}", actual=f"{other} 里没有",
-        where=where_of(no)) for no in names]
+        where=where_of(no),
+        spot=spot_of(no) if spot_of else ()) for no in names]
 
 
 def _sizes_differ(sa, sb, tol: float) -> bool:
@@ -413,11 +561,23 @@ def _config_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFin
             f"玻璃编号「{no}」两边配置写法不同：{a.label} 写「{'；'.join(ca)}」，"
             f"{b.label} 写「{'；'.join(cb)}」",
             expected=f"{a.label}：{'；'.join(ca)}", actual=f"{b.label}：{'；'.join(cb)}",
-            where=f"{a.where_of(no)}　对　{b.where_of(no)}"))
+            where=f"{a.where_of(no)}　对　{b.where_of(no)}",
+            spot=b.spot_of(no)))
     if omitted:
         out.append(_info(rule_id, f"{a.label} × {b.label}：配置写法差异还有 {omitted} 条没列出"
                                   f"（一次最多列 {cap} 条）。", where=f"{a.label} × {b.label}"))
     return out
+
+
+def _whole_file(idx: BoxIndex) -> tuple:
+    """「两边各一个数」那几条（合计、抬头）的落点：**只能到整份文件**。
+
+    这类发现在文件里没有对应的某一格——合计是算出来的、抬头是一行字。
+    被查那一框恰好只有一份可读单据时给它一个整份落点（双击至少能把那份打开）；
+    有两份以上就连整份都说不准，那就不给（铁律 3：宁可点了没反应也不指错地方）。
+    """
+    path, kind = idx.only_file()
+    return (path, kind, "") if path else ()
 
 
 # ---------------------------------------------------------------- 3 合计
@@ -443,14 +603,16 @@ def _total_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
             rule_id, params,
             f"合计片数对不上：{a.label} 共 {qa} 片，{b.label} 共 {qb} 片"
             f"（差 {abs(qa - qb)} 片；分批下单时两边不等属正常，请人工确认）",
-            expected=f"{a.label}：{qa}", actual=f"{b.label}：{qb}", where=pair))
+            expected=f"{a.label}：{qa}", actual=f"{b.label}：{qb}", where=pair,
+            spot=_whole_file(b)))
     ra, rb = a.total_area(), b.total_area()
     if ra is not None and rb is not None and abs(ra - rb) > tol + _EPS:
         out.append(_finding(
             rule_id, params,
             f"合计面积对不上：{a.label} 共 {ra:.3f}㎡，{b.label} 共 {rb:.3f}㎡"
             f"（差 {abs(ra - rb):.3f}㎡）",
-            expected=f"{a.label}：{ra:.3f}", actual=f"{b.label}：{rb:.3f}", where=pair))
+            expected=f"{a.label}：{ra:.3f}", actual=f"{b.label}：{rb:.3f}", where=pair,
+            spot=_whole_file(b)))
     n_cmp += int(ra is not None and rb is not None)
     bits = []
     if qa is not None and qb is not None:
@@ -490,7 +652,9 @@ def _drawing_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFi
             sorted(set(side.drawing_nos) - set(other.drawing_nos)), cap,
             lambda no, s=side: f"{s.label} / {s.drawing_nos[no]}",
             many_note="——编号图上标的玻璃编号（BL-101 这种）与料单上的加工图编号"
-                      "（BLJG-601 这种）长得像但不是一回事，两边号段不同时这条参考价值有限"))
+                      "（BLJG-601 这种）长得像但不是一回事，两边号段不同时这条参考价值有限",
+            spot_of=lambda no, s=side: s.drawing_spot.get(no, ()),
+            only_file=side.only_file()))
     return out
 
 
@@ -512,9 +676,21 @@ def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
     pair = f"{a.label} × {b.label}"
     out: list[CheckFinding] = []
     done: list[str] = []
+    #: 「一边有一边没有」的那几格。**2026-09-16 之前这里是一句 `continue`，
+    #: 界面上一个字都没有**——用户报「甲方乙方公司名字等这些要么识别不到要么没识别」，
+    #: 最大的一块就是它：实测合同 × 料单只比了「项目」一格，合同号 / 客户 / 供方
+    #: 三格悄悄跳过，而报告第一节还写着「比了 1 个抬头字段，都对」。
+    #: 「比过了都对」与「压根没得比」必须分得出来（铁律 3，同 2026-09-15
+    #: 「零条发现不等于对上了」那条）。
+    lonely: list[str] = []
     for key in ("合同号", "客户", "项目", "供方"):
         va, vb = a.heads.get(key) or [], b.heads.get(key) or []
+        if not va and not vb:
+            continue                    # 两边都没有：这一格两份单据上都不印，不值得说
         if not va or not vb:
+            have, miss = (a, b) if va else (b, a)
+            vals = va or vb
+            lonely.append(f"{key}（只有「{have.label}」写了：{'、'.join(vals)[:40]}）")
             continue
         done.append(key)
         prefix_ok = key in ("客户", "项目")
@@ -525,8 +701,16 @@ def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
             f"{key}对不上：{a.label} 写的是「{'、'.join(va)}」，"
             f"{b.label} 写的是「{'、'.join(vb)}」——请先确认这两份单子是不是同一单",
             expected=f"{a.label}：{'、'.join(va)}", actual=f"{b.label}：{'、'.join(vb)}",
+            where=pair, spot=_whole_file(b)))
+    if lonely:
+        out.append(_info(
+            NOCOMPARE_ID,
+            f"{pair}：这几格只有一边写了，核不了——{'；'.join(lonely)}。"
+            "（两份单据的版式本来就不一样：客户发来的采购订单上常常不印公司名，"
+            "厂里开的订单才有「客户名称」那一行。）",
             where=pair))
     _note(pocket, rule_id, compared=len(done), unit="个抬头字段",
+          skipped=len(lonely),
           note=f"{pair}：核过 {'、'.join(done)}" if done else "")
     return out
 
@@ -565,14 +749,29 @@ def _values_agree(va: list[str], vb: list[str], *, prefix_ok: bool) -> bool:
 # ---------------------------------------------------------------- 小工具（口径同 rules.py）
 
 def _finding(rule_id: str, params: dict, message: str, *, expected: str = "",
-             actual: str = "", where: str = "") -> CheckFinding:
+             actual: str = "", where: str = "", spot: tuple = ()) -> CheckFinding:
+    """`spot` = (绝对路径, 来源类型, 本侧半截出处)——**指向被查的那一框**。
+
+    2026-09-16 用户：「点击只会弹出其中一个文件，另一个文件上对应的错误并不知道在哪里，
+    可以设计成核对框1为范本，检查核对框2的错误。」在此之前这两个工厂函数的签名里
+    **压根没有来源参数**，所以每一条跨框发现的 `source_file` 都是空串，
+    `locate._resolve_path` 一律返回「这一条没有记下它来自哪份文件」——
+    实测 10 种去重后的出处形态**双击全部打不开任何文件**。
+    （`rules._finding(src=)` 与 `generic_diff._finding(src=)` 早就这么写了，只有这里没写。）
+    """
     return CheckFinding(rule_id=rule_id, severity=str(params.get("severity") or "error"),
-                        message=message, expected=expected, actual=actual, where=where)
+                        message=message, expected=expected, actual=actual, where=where,
+                        source_file=str(spot[0]) if len(spot) > 0 else "",
+                        source_kind=str(spot[1]) if len(spot) > 1 else "",
+                        at_where=str(spot[2]) if len(spot) > 2 else "")
 
 
-def _info(rule_id: str, message: str, *, where: str = "") -> CheckFinding:
+def _info(rule_id: str, message: str, *, where: str = "", spot: tuple = ()) -> CheckFinding:
     return CheckFinding(rule_id=rule_id, severity="info", message=message,
-                        expected="", actual="未提供", where=where)
+                        expected="", actual="未提供", where=where,
+                        source_file=str(spot[0]) if len(spot) > 0 else "",
+                        source_kind=str(spot[1]) if len(spot) > 1 else "",
+                        at_where=str(spot[2]) if len(spot) > 2 else "")
 
 
 def _missing_param(rule_id: str, key: str) -> CheckFinding:

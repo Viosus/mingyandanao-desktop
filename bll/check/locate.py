@@ -131,11 +131,23 @@ def find_row_in_xls(path: str | Path, sheet_name: str, glass_no: str, *,
     只在用户点击时跑一次，命中即停。
 
     ⚠️ 绝不拿 `material_lines.seq` 顶替——它是单据上印的序号列，常常整列为空。
+
+    ⚠️ **工作表名给空一律拒答**（2026-09-16 实测补的）：原先空表名会退到
+    `sheet_by_index(0)`，于是给出「第一张表里的第几行」——而真实料单里
+    **同一个玻璃编号在多张分表上都存在**（冠鲁那单 BL-503 在「1-玻璃单」第 28 行、
+    在「4-南立面玻璃」第 5 行，正是 material-dup 报的那个重号）。
+    实测 `find_row_in_xls(冠鲁料单, "", "BL-503")` 静默返回 28，两个行号都真实存在、
+    界面上看不出哪个是对的。**给一个看着对的错行号，比不给行号糟得多**（铁律 3）：
+    人照着去翻单据，翻到的是另一张表上另一片玻璃。
+    跨框图号那一族的出处正好抽不出表名（`」` 后面没有 `/`），直通这个洞。
     """
     p = Path(path)
     glass_no = (glass_no or "").strip()
     if not glass_no:
         return None, "这一条没有点名是哪一片玻璃，只能定位到工作表。"
+    if not str(sheet_name or "").strip():
+        return None, ("这一条没有点名是哪一张分表，而同一个编号常常在几张分表上都有，"
+                      "猜一个就可能翻错地方——只能定位到整份文件。")
     if not p.is_file():
         return None, "这份文件在本机找不到了。"
     suffix = p.suffix.lower()
@@ -220,7 +232,13 @@ def plan_for(row: dict, conn=None, *, cfg: dict | None = None) -> LocatePlan:
     """一条发现 → 打开什么、停在哪。**每一步降级都如实写进 `said`。**"""
     opts = ((cfg or {}).get("locate") or {})
     xls_opts = opts.get("excel") or {}
-    where = str(row.get("where_text") or row.get("where") or "")
+    # **跨框发现优先用 `at_where`（被查那一侧的半截）**，2026-09-16。
+    # 整条 `where` 是「A　对　B」，而下面 `sheet_of` / `glass_no_of` 用的是
+    # `re.search` 取**第一个**匹配——拿范本框的分表名去被查框的文件里找行，
+    # 会给出一个**看着对的错行号**（实测 BL-503：算出「1-玻璃单第 28 行」，
+    # 真值是「4-南立面玻璃第 5 行」，两行都真实存在）。`where` 本身一个字符不动。
+    where = (str(row.get("at_where") or "")
+             or str(row.get("where_text") or row.get("where") or ""))
     path, file_id, why = _resolve_path(row, conn)
     if not path:
         return LocatePlan(said=why or "这一条没法定位到文件。", file_id=file_id)
