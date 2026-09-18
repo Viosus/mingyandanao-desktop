@@ -71,6 +71,15 @@ _DEFAULTS: dict = {
     "max_chars_per_file": 12000,
     "severity_differ": "warning",
     "severity_other": "info",
+    # **思考链缺省关掉**（2026-09-17 用户报「ai核对功能没有正常运作」的根因之一）。
+    # 实跑取证：冠鲁「合同 + 带价料单」摊出来约 1.5 万字，走 qwen3.8-max 带思考链，
+    # **每一次都是 120.1 秒 ReadTimeout**，界面只留一句「模型响应超时」、
+    # ai-* 发现 0 条。CLAUDE.md 2026-09-16 已经量过同一件事：同一份合同
+    # 216.9 秒 → 关掉之后 9.5 秒，三行明细逐格相同。格式页那一批当天就改了
+    # （`config/formats.yaml` 的 `model.thinking`），**AI 核对这条路漏了**。
+    # 这一步做的是「这是什么单据、哪一列是哪一列、两句话是不是一个意思」，
+    # 照着文本认，不需要它想。真要开就在 YAML 里写 true。
+    "thinking": False,
 }
 
 DOC_KINDS = ("contract", "material_list", "task_sheet", "order", "quote", "drawing", "other")
@@ -166,7 +175,7 @@ class AiCheckResult:
     error: str = ""
 
     def describe_lines(self) -> list[str]:
-        """给界面总结区与报告用的几行中文。第一行说 AI 这一步成没成、看了什么。"""
+        """给界面 AI 输出区与报告用的几行中文。第一行说 AI 这一步成没成、看了什么。"""
         if not self.ok:
             return [f"AI 这一步没成：{self.error} 下面的结果全是模块算的。"]
         by_index = {v.index: v for v in self.views}
@@ -182,7 +191,31 @@ class AiCheckResult:
                          + ("（模块也是）" if same else f"（模块判成{mk}）"))
         head = (f"AI 核对（模型 {self.model or '配置缺省'}）：AI 看了 {len(self.views)} 份文件"
                 + (f"，认为：{'；'.join(kinds)}" if kinds else "") + "。数字全部由模块算。")
-        return [head] + [f"　· {n}" for n in self.notes]
+        return [head] + [f"　· {n}" for n in dedupe_notes(self.notes)]
+
+
+def dedupe_notes(notes) -> list[str]:
+    """同一句话说了几遍就收成一句，后面缀上「（N 处）」。**保持原序，一句都不丢。**
+
+    2026-09-17 真跑冠鲁那一对文件取证：12 条 notes 里，
+    「文件 2…模块已经按料单读出，AI 给的列映射没用上」重复 **5 遍**（料单 5 张分表各一次）、
+    「AI 要求把文件 1 与文件 2 按列对齐再比…没做」也重复 **5 遍**——
+    真正要看的那句「AI 语义比对：比了 4 处文字…」被顶到最后一行。
+    AI 的输出这一轮刚有了自己的地方（用户「没有一个地方专门贴 ai 的输出」），
+    第一眼就是同一句话刷十行，等于白给。
+
+    **只按逐字相同收**，不做归并、不改措辞——两句话像不像是一回事不由这里判（铁律 3）。
+    """
+    seen: dict[str, int] = {}
+    order: list[str] = []
+    for n in notes or []:
+        text = str(n or "").strip()
+        if not text:
+            continue
+        if text not in seen:
+            order.append(text)
+        seen[text] = seen.get(text, 0) + 1
+    return [t if seen[t] == 1 else f"{t}（{seen[t]} 处）" for t in order]
 
 
 def _params(cfg: dict | None) -> dict:
@@ -306,7 +339,8 @@ def _prompt() -> str:
 
 
 def understand(views: list[FileView], *, cfg: dict | None = None,
-               llm_cfg: dict | None = None, chat_fn=None) -> tuple[dict | None, str, str]:
+               llm_cfg: dict | None = None, chat_fn=None,
+               progress=None, should_stop=None) -> tuple[dict | None, str, str]:
     """让模型看一遍。返回 (校验过的理解 | None, 用的模型名, 没成的中文原因)。
 
     `chat_fn` 留给测试塞假模型；缺省是 `bll.ai.llm_client.chat`。
@@ -341,8 +375,22 @@ def understand(views: list[FileView], *, cfg: dict | None = None,
     shown = model or str(((llm_cfg.get("text") or {}).get("model")) or "")
     messages = [{"role": "system", "content": _prompt()},
                 {"role": "user", "content": render_prompt_text(views)}]
+    # **一律流式**（2026-09-17）。非流式时 `request.timeout_s` 的 120 秒是**整次生成的
+    # 上限**，流式时它只是「两段回传之间最长多久没有回音」——同 CLAUDE.md 2026-09-16
+    # 给看图那条记的机制。这一步的输入是整份单据摊平的一两万字，非流式必撞墙。
+    # `progress` 是可选的进度回调（界面拿它往提示条上写字数），给了才走流式；
+    # 没给也走流式，只是没人接那些增量。
+    def _sink(chunk: str) -> None:
+        if progress is not None:
+            try:
+                progress(str(chunk or ""))
+            except Exception:       # noqa: BLE001 - 进度回调出错不该拖垮整次核对
+                pass
+
     try:
-        result = fn(messages, cfg=llm_cfg, temperature=0.0, model=model)
+        result = fn(messages, cfg=llm_cfg, temperature=0.0, model=model,
+                    stream_cb=_sink, thinking=p.get("thinking"),
+                    should_stop=should_stop)
     except LlmError as e:
         return None, shown, f"连模型没成：{e}"
     except Exception as e:      # noqa: BLE001 - 细节进日志，界面给人话（铁律 6）
@@ -771,7 +819,8 @@ def ai_findings(u: dict, views: list[FileView],
 # ---------------------------------------------------------------- 入口
 
 def run_ai_check(boxes, *, rules_cfg: dict | None = None, vocab=None, key_column: str = "",
-                 llm_cfg: dict | None = None, chat_fn=None) -> AiCheckResult:
+                 llm_cfg: dict | None = None, chat_fn=None,
+                 progress=None, should_stop=None) -> AiCheckResult:
     """AI 核对一次：摊文字 → AI 看 → 模块照它的认法读表 → 规则照跑 → 并上 AI 的意见。
 
     调用方（核对页的工作线程）先 `read_box` 好各框再传进来；本函数**会改框**
@@ -792,7 +841,8 @@ def run_ai_check(boxes, *, rules_cfg: dict | None = None, vocab=None, key_column
     elif not any(v.tables or v.text for v in views):
         u, model, err = None, "", "这些文件里没有一份读得出文字或表格，AI 没有东西可看。"
     else:
-        u, model, err = understand(views, cfg=rules_cfg, llm_cfg=llm_cfg, chat_fn=chat_fn)
+        u, model, err = understand(views, cfg=rules_cfg, llm_cfg=llm_cfg, chat_fn=chat_fn,
+                                   progress=progress, should_stop=should_stop)
 
     if u is not None:
         notes.extend(apply_mapping(boxes, views, u, rules_cfg))

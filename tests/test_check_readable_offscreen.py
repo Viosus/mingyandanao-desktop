@@ -60,39 +60,53 @@ def _visible(page) -> int:
     return sum(not page._table.isRowHidden(r) for r in range(page._table.rowCount()))
 
 
-# ---------------------------------------------------------------- 结论只说一次
+# ------------------------------------------------- 页面上不再有第二处结论
 
-def test_the_digest_counts_but_does_not_pronounce_a_verdict(page) -> None:
-    """总结区只报数，**不再替人下结论**（2026-09-16 用户「把结论的这一栏直接删掉不要了」）。
+def test_the_page_carries_no_summary_block_at_all(page) -> None:
+    """总结区 2026-09-17 按用户要求整块砍掉（原话「总结的功能也没有砍掉」）。
 
-    删的是 `present.verdict_line` 出的那句「先别下单 / 有 N 处要先看一眼」。
-    那个函数本身留着（纯函数，别处将来还可能用），只是不再摆在这一段里。
+    这是 09-16「把结论的这一栏直接删掉不要了」那句的完整范围——那一轮只删了
+    「结论：…」那一行，整块还在。它摆的三样都没有丢：**条数**在分区按钮上，
+    **对上了什么 / 最集中的几类**在「复制核对报告」那三节里。
     """
     page._show_findings(_rows(n_err=2, n_warn=1, n_info=9))
-    digest = page._digest.text()
-    assert "结论：" not in digest
-    assert "先别下单" not in digest
-    # 计数三样照旧分开说，「没核成」不混进「N 处说明」
-    assert "2 处错误" in digest and "1 处提醒" in digest and "9 项没核成" in digest
-    # 右上角只说「谁跑的」，不再同屏给第二个结论
+    assert not hasattr(page, "_digest")
+    # 条数仍然看得见，而且是数出来的
+    assert "要处理的（3）" in page._todo_btn.text()
+    assert "没核成的（9）" in page._blocked_btn.text()
+    # 右上角照旧只说「谁跑的」，不给第二个结论
     assert "通过" not in page._summary.text() and "未通过" not in page._summary.text()
 
 
 def test_all_not_checked_never_reads_as_all_clear(page) -> None:
-    """全是「没核成」时说成「没问题」是这次改造最要紧的一条。"""
+    """全是「没核成」时说成「没问题」是最要紧的一条（铁律 3）。
+
+    这条保证原先靠总结区那句「不等于全对」。总结区砍掉之后落在两处，
+    **都必须在**：① 分区按钮上「要处理的（0）／没核成的（9）」两个数摆着；
+    ② 核对报告第一节如实说没有哪条规则是跑完又没报问题的，第三节逐条列没核成的。
+    """
     page._show_findings(_rows(n_info=9))
-    # 「结论」那一行删掉之后这句话换了个落点，但**必须还在**——
-    # 没有它，一屏「9 项没核成」会被读成「查完了没问题」
-    assert "不等于全对" in page._digest.text()
+    assert "要处理的（0）" in page._todo_btn.text()
+    assert "没核成的（9）" in page._blocked_btn.text()
+
+    from bll.check.report_text import build
+
+    text = build(page._rows, checked_rules=["perimeter-formula"], tallies=[])
+    assert "没有哪一条规则是跑完又没报问题的" in text
+    assert "三、没核成的（9 项）" in text
+    assert "都对" not in text
 
 
 def test_empty_says_different_things_in_different_situations(page) -> None:
-    """「看已忽略」里一条都没有 ≠ 核对没问题——原先两种处境共用一句话。"""
+    """「看已忽略」里一条都没有 ≠ 核对没问题——不许两种处境共用一句话。
+
+    这句话原先住在总结区的 `_empty_digest_text` 里，砍掉之后挪到了提示条。
+    """
     page._show_findings([])
-    assert "没有发现问题" in page._digest.text()
+    assert "没有发现问题" in page._hint.text()
     page._show_dismissed = True
     page._show_findings([])
-    assert "忽略" in page._digest.text() and "没有发现问题" not in page._digest.text()
+    assert "忽略" in page._hint.text() and "没有发现问题" not in page._hint.text()
 
 
 # ---------------------------------------------------------------- 分区

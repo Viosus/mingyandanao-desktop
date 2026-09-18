@@ -397,15 +397,38 @@ class CheckActivity(PageActivity):
         for _ in range(_MIN_BOXES):
             self.add_box(quiet=True)
 
-        # 总结（2026-09-11 用户：「核对功能没有出总结，很难一眼看出问题在哪里」）。
-        # 摆在发现表**正上方**：一眼看见「错在哪一类、几处、举个例」，不用自己去表里翻。
-        # 内容由 bll/check/engine.highlights 归组，数字与措辞全用发现本身带的，一个字不编。
-        self._digest = QLabel("")
-        self._digest.setProperty("class", "infoText")
-        self._digest.setWordWrap(True)
-        self._digest.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self._digest.hide()                 # 没跑过核对就什么都不说
-        layout.addWidget(self._digest)
+        # **总结区 2026-09-17 按用户要求砍掉了**（原话「总结的功能也没有砍掉」，
+        # 是 09-16「把结论的这一栏直接删掉不要了」那句的完整范围——上一轮我只删了
+        # 「结论：…」那一行，没把整块拿掉）。它原先摆的三样（分级计数 / 对上了什么 /
+        # 最集中的几类）**都没有丢**：全在「复制核对报告」出的那三节里
+        # （`bll/check/report_text.build`），而那份报告本来就是拿去发给人的。
+        # 页面上不再摆第二处结论——同一件事两个地方说，正是 09-14「晦涩难懂」的成因。
+        #
+        # 原地换成**只给 AI 用**的一块（用户同日第二条：「没有一个地方专门贴 ai 的输出」）。
+        # 在此之前 AI 的话是**塞进总结区**的（`_on_ai_checked` 往 `_digest` 前面插几行），
+        # 于是 AI 说的和模块算的混在一段灰字里分不出谁说的；总结区一砍，AI 的输出
+        # 连唯一的落点都没了。所以这两件事是同一件事。
+        self._ai_panel = QWidget()
+        self._ai_panel.setObjectName("aiOutput")
+        ai_box = QVBoxLayout(self._ai_panel)
+        ai_box.setContentsMargins(T.px(10), T.px(8), T.px(10), T.px(8))
+        ai_box.setSpacing(T.px(4))
+        self._ai_title = QLabel("AI 核对")
+        self._ai_title.setProperty("class", "infoText")
+        ai_box.addWidget(self._ai_title)
+        self._ai_text = QLabel("")
+        self._ai_text.setProperty("class", "infoText")
+        self._ai_text.setWordWrap(True)
+        self._ai_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        ai_box.addWidget(self._ai_text)
+        ai_scroll = QScrollArea()
+        ai_scroll.setWidgetResizable(True)
+        ai_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        ai_scroll.setWidget(self._ai_panel)
+        ai_scroll.setMaximumHeight(T.px(150))   # 话多了自己滚，别把发现表挤没
+        self._ai_scroll = ai_scroll
+        ai_scroll.hide()                        # 没点过「AI 核对」就整块不出现
+        layout.addWidget(ai_scroll)
 
         # 分区（2026-09-14）：实跑里 15 行发现有 9 行是「XX未提供，无法核对」的没核成条目，
         # 和真问题挤在一张表里，5 条复尺、1 条抬头被埋掉。按钮上直接写真实条数、一点就开
@@ -622,6 +645,8 @@ class CheckActivity(PageActivity):
         self._report_tallies = []
         self._report_scope = ""
         self._report_heading = ""
+        # AI 那块同理：框空了还挂着上一次 AI 的话，看着就像它刚看过这一次（2026-09-17）
+        self._clear_ai_output()
 
     def _clear_box_worker(self) -> None:
         # 接的是 QThread.finished，**成功与失败两条路都会到这里**——
@@ -648,6 +673,9 @@ class CheckActivity(PageActivity):
                               [(f.name, f.note) for f in box.files])
 
         self._showing_boxes = True
+        # 上一次 AI 说的话不许留在屏幕上配这一次模块跑的结果（同「残留报告」那个病）。
+        # `_on_ai_checked` 会在这之后再把 AI 那块摆回来。
+        self._clear_ai_output()
         self._sync_key_selector(boxes)
         self._report_rules = list(report.checked_rules)
         self._report_tallies = list(getattr(report, "tallies", []) or [])
@@ -718,14 +746,12 @@ class CheckActivity(PageActivity):
         from bll.check.from_files import describe_boxes
 
         vocab_note = str(getattr(self._ai_worker, "vocab_note", "") or "")
-        # 表格、总结、报告四样全走按框核对那条路（口径只有一份）；下面只补 AI 那几句
+        # 表格与报告走按框核对那条路（口径只有一份）；AI 说的话单独摆
         self._on_box_checked(boxes, result.report, "")
         self._report_heading = "核对报告 · AI 核对"
         ai_lines = result.describe_lines()
         self._report_scope = describe_boxes(boxes) + "。" + ai_lines[0]
-        current = self._digest.text()
-        self._digest.setText(chr(10).join(ai_lines + ([current] if current else [])))
-        self._digest.show()
+        self._show_ai_output(ai_lines)
         filled = [b for b in boxes if b.files]
         self._summary.setText(f"AI 核对 · {len(filled)} 个框")
         self._hint.setText(
@@ -733,6 +759,31 @@ class CheckActivity(PageActivity):
              else "AI 的意见都标着「需人工核实」，数字全部由模块算。")
             + "结果不写进数据库。"
             + (f"　{vocab_note}" if vocab_note else ""))
+
+    def _show_ai_output(self, lines: list[str]) -> None:
+        """把 AI 说的话摆进它自己那块（2026-09-17 用户「没有一个地方专门贴 ai 的输出」）。
+
+        在此之前 AI 的话是塞进总结区的，和模块算出来的数字混在一段灰字里，
+        分不出哪句是谁说的——而总结区这一轮按用户要求整块砍掉了，
+        不给它另开一块，AI 的输出就一个字都没地方去。
+        标题里带上模型名与成没成，正文逐行原样摆（**一句都不改写**，铁律 3）。
+        """
+        lines = [str(x) for x in (lines or []) if str(x).strip()]
+        if not lines:
+            self._clear_ai_output()
+            return
+        self._ai_title.setText(lines[0])
+        self._ai_text.setText(chr(10).join(lines[1:]) if len(lines) > 1 else
+                              "（AI 这一次没有别的话要说。）")
+        self._ai_scroll.show()
+
+    def _clear_ai_output(self) -> None:
+        """把 AI 那块收起来。**每次重新按框核对都要收**——上一次 AI 说的话留在屏幕上，
+        配着这一次模块刚跑出来的发现，看着就像 AI 也参与了这一次（同「残留报告」那个病）。
+        """
+        self._ai_title.setText("AI 核对")
+        self._ai_text.setText("")
+        self._ai_scroll.hide()
 
     # ---- 点框：从哪儿选文件 ----
 
@@ -1170,7 +1221,14 @@ class CheckActivity(PageActivity):
         # 一条错误能排在九条「任务单未提供」下面；按库那条是 SQL 的 ORDER BY severity。
         # 同一张表两副面孔，这本身就是用户说的「紊乱」的一部分。
         rows = sort_findings(rows)
-        self._fill_digest(rows)
+        # 一条都没有时按处境说一句（2026-09-17 总结区砍掉之后，这句话挪到了提示条）。
+        # **不许两种处境共用一句**：在「看已忽略」里看到「这一次没有发现问题」，
+        # 人会以为核对本身没问题，其实只是没人忽略过任何东西。
+        if not rows:
+            self._hint.setText(
+                "这里列的是被忽略过的发现。现在一条都没有——说明还没有人忽略过任何东西。"
+                if self._show_dismissed else
+                "这一次没有发现问题。要看这一次到底核了什么、哪些对上了，点「复制核对报告」。")
         self._rows = rows
         self._severities = [str(row.get("severity") or "") for row in rows]
         self._table.setRowCount(len(rows))
@@ -1232,7 +1290,8 @@ class CheckActivity(PageActivity):
     def _cfg() -> dict:
         """现读核对配置。**分区判定的三处必须用同一份**——`_refresh_visibility` 的
         `bucket_of`、`_sync_bucket_buttons` 的 `count_buckets`、`_pick_default_bucket`
-        原先都不传 cfg，而 `_fill_digest` 传了；现场改过 `presentation.triage` 之后
+        原先都不传 cfg（`_fill_digest` 那时传了，它 2026-09-17 随总结区一起删了）；
+        现场改过 `presentation.triage` 之后
         按钮上的条数、实际过滤、总结区三者会各说各话。配置坏了用缺省，不让页面白屏。
         """
         try:
@@ -1435,73 +1494,6 @@ class CheckActivity(PageActivity):
         self.notify_stage_changed()      # 角标里的错误数会变
         self._hint.setText(said)
 
-    def _fill_digest(self, rows: list[dict]) -> None:
-        """表格上方那段：一句能照着做的结论 + 分级计数 + 最集中的几类。
-
-        全通过时也要说一句——「跑完了、没问题」和「根本没跑」在界面上必须分得出来。
-
-        2026-09-14 重做（用户报「晦涩难懂」）：
-        - 原先右上角写「通过」、这里写「结论：…」，同屏打架；「通过」只表示
-          「没有 error」而界面一个字没解释，那个词已退休。
-          **「结论：…」那一行 2026-09-16 也按用户要求删掉了**——现在这一段
-          只报数（几处错误、几项没核成、对上了什么），不替人下结论。
-        - 「没核成」单独计数，不再混进「N 处说明」——它表示这一项根本没查。
-        - 空表时按处境分四种说法：原先四种处境共用「这一次没有发现问题」，
-          在「看已忽略」里看到这句会以为核对本身没问题。
-        """
-        from bll.check.engine import highlights
-        from bll.check.present import count_buckets
-        from bll.check.rules import rule_title
-
-        try:
-            from bll.config import load_check_rules
-
-            cfg = load_check_rules() or {}
-        except Exception:       # noqa: BLE001 - 配置坏了不该让页面白屏
-            cfg = {}
-
-        if not rows:
-            self._digest.setText(self._empty_digest_text())
-            self._digest.show()
-            return
-
-        n = count_buckets(rows, cfg=cfg)
-        counts = "、".join(p for p in (f"{n['error']} 处错误" if n["error"] else "",
-                                       f"{n['warning']} 处提醒" if n["warning"] else "",
-                                       f"{n['cannot_check']} 项没核成" if n["cannot_check"] else "")
-                           if p)
-        # **「结论：…」那一行 2026-09-16 按用户要求删掉了**（原话「把结论的这一栏
-        # 直接删掉不要了」）。它由 `present.verdict_line` 出，说的是「先别下单 /
-        # 有几处要先看一眼」这类替人做主的话。`verdict_line` 本身留着——
-        # 它是纯函数、有测试锁着，将来别处要用还在；这里只是不再摆在总结区。
-        lines = []
-        if counts:
-            lines.append(f"这一次：{counts}。")
-        # **这一句不是结论，是覆盖率**：一跑下来没有错误没有提醒、却有几项根本没核成时，
-        # 光报数会被读成「全对」。「没查过」和「查过没问题」必须分得出来（铁律 3，
-        # 同 2026-09-15「零条发现不等于对上了」那条）。删掉的是替人做主的那句
-        # 「先别下单 / 要先看一眼」，不是这一句。
-        if n["cannot_check"] and not n["todo"]:
-            lines.append("没核成的那几项不等于全对——缺的东西补齐再核一遍才算数。")
-        # 「对上了什么」——2026-09-15 补。在此之前总结区只说对不上的与没核成的，
-        # 于是一次把 8 个价档逐档对平、75 行面积全算平的核对，界面上一个字都没有，
-        # 看着就像「啥也没核出来」（用户报「核对两个 excel 竟然有 9 处没核对上」的成因）。
-        # 只列**规则自己报了计数**的那几条，没报计数的一个字不提（不反推）。
-        done = []
-        for t in self._report_tallies:
-            n = int(getattr(t, "compared", 0) or 0)
-            if n > 0:
-                done.append(f"{rule_title(str(getattr(t, 'rule_id', '')))} {n} "
-                            f"{getattr(t, 'unit', '') or '项'}")
-        if done:
-            lines.append("对上了：" + "、".join(done) + "。")
-        detail = highlights(rows, cfg=cfg)
-        if detail:
-            lines.append("最集中的几类——")
-            lines += [f"　· {line}" for line in detail]
-        self._digest.setText(chr(10).join(lines))
-        self._digest.show()
-
     def _copy_report(self) -> str:
         """出一份简单版核对报告，放进剪贴板。返回底栏那句话（测试也拿它当返回值）。
 
@@ -1534,13 +1526,6 @@ class CheckActivity(PageActivity):
         said = f"核对报告已复制（{len(text.splitlines())} 行），可以直接粘贴发出去。"
         self._hint.setText(said)
         return said
-
-    def _empty_digest_text(self) -> str:
-        """一条发现都没有时说什么。**四种处境四种说法**，不许共用一句。"""
-        if self._show_dismissed:
-            return ("这里列的是被忽略过的发现。现在一条都没有"
-                    "——说明还没有人忽略过任何东西。")
-        return "这一次没有发现问题。"
 
     def _ask_about(self, rows: list[dict]) -> str:
         """「问 AI」的问句：用中文规则名，别把英文 id 甩给用户看。"""

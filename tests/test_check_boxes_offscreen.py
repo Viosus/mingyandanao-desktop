@@ -257,30 +257,47 @@ def test_box_worker_runs_off_the_gui_thread(monkeypatch, tmp_path) -> None:
 
 # ------------------------------------------------- 2026-09-11 用户报的三件
 
-def test_findings_come_with_a_digest(monkeypatch, tmp_path) -> None:
-    """「核对功能没有出总结，很难一眼看出问题在哪里」——表上方要有一段归组总结。"""
+def test_counts_are_on_the_bucket_buttons(monkeypatch, tmp_path) -> None:
+    """条数明写在分区按钮上——**总结区 2026-09-17 砍掉之后，这是条数唯一的落点**。
+
+    用户 2026-09-11 报「核对功能没有出总结，很难一眼看出问题在哪里」时加的那段总结区，
+    2026-09-17 按用户要求整块砍掉（「总结的功能也没有砍掉」）。它原先摆的三样都没有丢：
+    **条数**在这三个按钮上，**对上了什么 / 最集中的几类**在「复制核对报告」那三节里
+    （`bll/check/report_text.build`，有 `tests/test_check_report.py` 钉着）。
+    页面上不再摆第二处结论——同一件事两个地方说，正是 09-14「晦涩难懂」的成因。
+    """
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    page._set_bucket("all")                                      # noqa: SLF001
     page._show_findings([                                        # noqa: SLF001
         {"rule_id": "piece-size", "severity": "error", "message": "料单 1520，任务单 1540",
          "where_text": "编号 A-12"},
         {"rule_id": "piece-size", "severity": "error", "message": "差 20", "where_text": "编号 A-13"},
         {"rule_id": "remark-slot", "severity": "warning", "message": "包装没写箱数",
          "where_text": "备注"},
+        {"rule_id": "qty-reconcile", "severity": "info", "message": "任务单未提供",
+         "where_text": ""},
     ])
-    text = page._digest.text()                                   # noqa: SLF001
-    assert page._digest.isVisible() or not page.isVisible()      # noqa: SLF001
-    assert "2 处错误" in text and "1 处提醒" in text
-    assert "2 处" in text and "编号 A-12" in text                 # 按类归组、还给了例子
-    assert "1 处" in text and "包装没写箱数" in text
-    # 错误排在提醒前面：一眼先看见最要紧的那类
-    assert text.index("编号 A-12") < text.index("包装没写箱数")
+    assert "要处理的（3）" in page._todo_btn.text()               # noqa: SLF001
+    assert "没核成的（1）" in page._blocked_btn.text()            # noqa: SLF001
+    assert "全部（4）" in page._all_btn.text()                    # noqa: SLF001
+    assert not hasattr(page, "_digest"), "总结区应该已经没有了"
 
 
-def test_digest_says_so_when_nothing_is_wrong(monkeypatch, tmp_path) -> None:
-    """全通过也要说一句——「跑完了没问题」和「根本没跑」必须分得出来。"""
+def test_an_empty_result_says_which_kind_of_empty_it_is(monkeypatch, tmp_path) -> None:
+    """一条发现都没有时，「核对没问题」与「没人忽略过东西」必须分得出来。
+
+    这条保证原先住在总结区的 `_empty_digest_text` 里；总结区砍掉之后挪到了提示条。
+    两种处境共用一句话的话，人在「看已忽略」里看到「这一次没有发现问题」
+    会以为核对本身没问题（铁律 3）。
+    """
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
     page._show_findings([])                                      # noqa: SLF001
-    assert "没有发现问题" in page._digest.text()                  # noqa: SLF001
+    assert "没有发现问题" in page._hint.text()                    # noqa: SLF001
+
+    page._show_dismissed = True                                  # noqa: SLF001
+    page._show_findings([])                                      # noqa: SLF001
+    said = page._hint.text()                                     # noqa: SLF001
+    assert "忽略" in said and "没有发现问题" not in said
 
 
 def test_box_menu_can_pull_this_orders_files_from_the_cloud(monkeypatch, tmp_path) -> None:
@@ -355,28 +372,37 @@ def test_copy_report_says_so_when_there_is_nothing_to_report(monkeypatch, tmp_pa
     assert "还没有核对结果" in said and "拖进核对框" in said
 
 
-def test_digest_says_what_reconciled(monkeypatch, tmp_path) -> None:
-    """总结区要正面说一句「对上了什么」。
+def test_the_report_says_what_reconciled(monkeypatch, tmp_path) -> None:
+    """要正面说一句「对上了什么」——**总结区砍掉之后这句话住在核对报告第一节**。
 
     2026-09-15 用户报「核对两个 excel 竟然有 9 处没核对上」的成因：那一跑里
     8 个价档逐档对上、75 行面积全算平，界面上一个字都没有，只剩 9 条「没核成」。
+    那次的修法是在总结区正面说一句；2026-09-17 总结区按用户要求砍掉，
+    这句话**没有跟着丢**，它本来就同时写进了报告（报告才是拿去发给人的那份）。
     """
     from schemas.order import CheckTally
 
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
     page._report_tallies = [                                          # noqa: SLF001
         CheckTally(rule_id="contract-vs-material", compared=8, unit="个价档")]
+    page._report_rules = ["contract-vs-material", "drawing-crossref"]  # noqa: SLF001
+    page._report_heading = "核对报告 · 按框核对"                       # noqa: SLF001
     page._show_findings([{"rule_id": "drawing-crossref", "severity": "info",  # noqa: SLF001
                           "where_text": "", "message": "没有图纸参与本次核对"}])
-    assert "对上了：合同与料单对账 8 个价档" in page._digest.text()    # noqa: SLF001
+    page._copy_report()                                               # noqa: SLF001
+    from bll.check.report_text import build
+
+    text = build(page._rows, checked_rules=page._report_rules,        # noqa: SLF001
+                 tallies=page._report_tallies)                        # noqa: SLF001
+    assert "合同与料单对账：比了 8 个价档，都对" in text
 
 
-def test_digest_never_invents_a_count(monkeypatch, tmp_path) -> None:
-    """没有计数就一个字都不说——不许拿零条发现反推成「都对」。"""
-    page = _page(monkeypatch, tmp_path, ctx=_CTX)
-    page._report_tallies = []                                         # noqa: SLF001
-    page._show_findings([])                                           # noqa: SLF001
-    assert "对上了" not in page._digest.text()                        # noqa: SLF001
+def test_the_report_never_invents_a_count(monkeypatch, tmp_path) -> None:
+    """没有计数就一个字都不说——不许拿零条发现反推成「都对」（铁律 3）。"""
+    from bll.check.report_text import build
+
+    text = build([], checked_rules=[], tallies=[])
+    assert "对上了" not in text and "都对" not in text
 
 
 def test_emptying_the_boxes_clears_the_report(monkeypatch, tmp_path) -> None:
