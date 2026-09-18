@@ -53,6 +53,7 @@ KIND_ZH = {
     "text": "文本",
     "xls_html": "网页表格改名的假 Excel",
     "unknown": "认不出",
+    "multi": "多份文件",
 }
 
 #: 会被当成「图片」的魔数

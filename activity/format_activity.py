@@ -430,6 +430,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._export_worker: _ExportWorker | None = None
         self._drawing: dict | None = None
         self._source_path = ""
+        #: 框里的**全部**文件（2026-09-18 用户「那就改成接受多份转」）。
+        #: `_source_path` 仍然是「主文件」= 最后放进来的那一份，图纸 / 料单识别 /
+        #: 转 DXF 这些一次只对一份的事情照旧只看它；只有「提取文字」与
+        #: 「转 Excel / PDF / Word」那条内容路会把这一串全部读进去。
+        self._source_paths: list[str] = []
         #: 源文件给人看的名字。云端取回的文件本机叫 <sha256>.xlsx，提示条与核对窗要用库里的原名
         self._source_name = ""
         #: 源文件在 files 表里的 id（从「这一单的文件里选（含云端）」打开的才有；拖进来的本机文件没有）。
@@ -593,7 +598,35 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     # 拖放事件一族（含高亮）在 PageDragFeedback 里
     def on_files_dropped(self, paths: list[str]) -> None:
-        self.open_path(paths[0])
+        """拖到页面空白处 = 拖进那个框，**几份就收几份**。
+
+        2026-09-18 之前这里写的是 `open_path(paths[0])`：一声不吭丢掉其余的，而且取的是
+        **第一份**——而拖到框上走的是另一条路，它会如实说「一次只转一份，用最后那份」。
+        同一个动作两种结果、其中一条还不说话，是这仓库反复记的那类毛病。
+        """
+        self.open_paths(paths)
+
+    def open_paths(self, paths: list[str]) -> str:
+        """一次收几份进框（拖进来、或者从文件对话框里多选）。返回中文说明。
+
+        逐份塞进框、只在最后跑一次路由（`_accept_source`）——每塞一份就判一次档，
+        一份 PDF 就白判好几次；而框里已有的那几份也没必要重判。
+        """
+        paths = [p for p in paths if p]
+        if not paths:
+            return "没有可收的文件。"
+        if len(paths) == 1:
+            return self.open_path(paths[0])
+        self._filling_box = True
+        try:
+            self._src_box.add_paths(paths)
+        finally:
+            self._filling_box = False
+        said = self._accept_source(self._src_box.paths()[-1])
+        n = len(self._source_paths)
+        return (f"收进 {n} 份文件。「提取文字」与「转 Excel / PDF / Word」会把这 {n} 份"
+                f"一起读、并成一份产物；一次只对一份的那几种（转 DXF、图纸转 PDF / 图片、"
+                f"按料单识别）只认最后那份。　{said}")
 
     def open_path(self, path: str, name: str = "", file_id: int | None = None) -> str:
         """页面级入口（拖到页面上、菜单里选、别的页转过来）：把这一份放进左边那个框。
@@ -628,6 +661,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         self._source_name = name or self._src_box.display_name(path)
         self._source_file_id = file_id          # 拖进来的本机文件走这里时是 None
+        # 框里可能不止这一份：内容那条路要读全部，别的路只认这一份（见 `_source_paths`）
+        self._source_paths = list(self._src_box.paths()) or [path]
         self._sniff = sniff(path)
         shown = self._source_name
         if self._sniff.kind == "drawing":
@@ -747,19 +782,22 @@ class FormatActivity(PageDragFeedback, PageActivity):
     # ---- 左：要转的文件 ----
 
     def _build_source_box(self) -> QWidget:
-        """一个拖放框，一次装一份。
+        """一个拖放框，可以装几份。
 
-        复用核对页那个 `CheckDropBox`（同一种交互：拖进来、点一下弹菜单），
-        但开了 `single=True`——转格式整条链只认一份源文件（`_source_path`），
-        框里摆两份却只转一份，是界面说的和实际做的不一样。
+        复用核对页那个 `CheckDropBox`（同一种交互：拖进来、点一下弹菜单）。
+        **2026-09-18 之前这里是 `single=True`**：转格式整条链只认一份源文件，框里摆两份
+        却只转一份，界面说的和实际做的不一样。用户那天问「现在是否不支持多个文件转成
+        一个文件」，答「不支持」，他说「那就改成接受多份转」——于是整条链（`read_contents`
+        → qwen → 渲染）都收多份，这个框跟着放开。
+        一次只对一份的那几种转换（图纸、料单识别、转 DXF）仍然只认**最后放进来的那一份**，
+        并且在框里放着好几份时会**明说**，不静默挑一份就转（`_convert_blocked`）。
         """
         from ui.widgets.check_drop_box import CheckDropBox
 
         self._src_box = CheckDropBox(
             "要转的文件",
-            empty_hint=("把要转格式的文件拖到这里\n"
-                        "或者点一下这个框，从本单/云端、电脑上选一份"),
-            single=True)
+            empty_hint=("把要转格式的文件拖到这里（可以放几份）\n"
+                        "或者点一下这个框，从本单/云端、电脑上选"))
         self._src_box.changed.connect(self._on_source_box_changed)
         self._src_box.clicked.connect(self._show_source_menu)
         return self._src_box
@@ -771,7 +809,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         menu = QMenu(self)
         act_order = menu.addAction("从这一单的文件里选（含云端）")
-        act_local = menu.addAction("从电脑上选一份")
+        act_local = menu.addAction("从电脑上选（可以多选）")
         menu.addSeparator()
         act_clear = menu.addAction("清空这个框")
         act_clear.setEnabled(bool(self._src_box.paths()))
@@ -784,9 +822,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if picked is act_order:
             self._choose_order_file("any")
         elif picked is act_local:
-            path, _ = QFileDialog.getOpenFileName(self, "选一份要转的文件", "", "所有文件 (*)")
-            if path:
-                self.open_path(path)
+            paths, _ = QFileDialog.getOpenFileNames(self, "选要转的文件（可以多选）", "",
+                                                    "所有文件 (*)")
+            if paths:
+                self._hint.setText(self.open_paths(list(paths)))
         elif picked is act_clear:
             self._src_box.clear_files()
 
@@ -798,6 +837,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if paths:
             self._accept_source(paths[-1])
         else:
+            self._source_paths = []
             self._source_path = ""
             self._table_data = None
             self._reviewed_for = ""
@@ -1107,6 +1147,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if not self._workers():
             self._hint.setText(said)
 
+    def _all_sources(self) -> list[str]:
+        """框里的全部文件。**别直接读 `_source_paths`**——别的代码路径（AI 的
+        `apply_params`、离屏用例）会只设 `_source_path` 不设这一串，那时要退回它那一份，
+        否则「点了没反应」（同 `_sniff_of` 那条记的事故）。"""
+        if self._source_paths:
+            return list(self._source_paths)
+        return [self._source_path] if self._source_path else []
+
     def _sniff_of(self, src: str):
         """这份源文件是什么（按内容判）。没有源文件返回 None。
 
@@ -1169,7 +1217,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
         option = self._current_option()
         got = self._sniff_of(self._source_path)
         kind = got.kind if got is not None else ""
-        has_table = bool(self._table_data and self._table_data.rows)
+        one = len(self._all_sources()) <= 1
+        # **框里不止一份时，这两条只对一份的捷径要让开**（2026-09-18）：
+        # ① 料单表是从**某一份**文件里识别出来的，拿它去摆表就等于把另外几份整份丢掉
+        #    （而产物上一个字都不会说）；② 图纸那两条同理。多份一律走内容那条路，
+        #    它会把每一份都读进去并标明出处。
+        has_table = bool(self._table_data and self._table_data.rows) and one
 
         if target == "text":
             self._export_text()
@@ -1187,14 +1240,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 return
             handler()
             return
-        if kind == "drawing" and target in ("pdf", "image"):
+        if kind == "drawing" and target in ("pdf", "image") and one:
             # 图纸画成 PDF / 图片（2026-09-17）。大图要一两分钟，走后台线程 + 停止键。
             self._export_drawing(target, option or "auto")
             return
-        if target == "image":
+        if target == "image" and one:
             self._export_pdf_images()
             return
-        if target == "xlsx" and kind == "drawing":
+        if target == "xlsx" and kind == "drawing" and one:
             self._export_sheet_index()
             return
         from bll.formats.any_export import DOC_LAYOUTS
@@ -1628,6 +1681,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
             target in _TABLE_TARGETS and bool(self._table_data and self._table_data.rows))
         if self._worker is not None and needs_table:
             return "还在按料单识别，等它出来再用这一条。"
+        n = len(self._all_sources())
+        if n > 1 and target in ("dxf", "image"):
+            # **说清楚，别静默挑一份就转**（2026-09-18）：转 DXF 与转图片都是「一份图对一份
+            # 产物」，几份并不起来。挑一份转出来的东西和框里摆着的不是一回事，
+            # 而人不会知道转的是哪一份。
+            return (f"框里放着 {n} 份文件，而这一条一次只对一份。点一下框选「清空这个框」，"
+                    "再只放要转的那一份；「提取文字」和「转 Excel / PDF / Word」"
+                    "可以几份一起转成一份。")
 
         if target == "dxf":
             opts = self._options_for("dxf")
@@ -1900,7 +1961,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _export_text(self) -> None:
         from bll.formats.any_export import export_text_file
 
-        self._run_export(export_text_file, "文字（txt）")
+        self._run_export(export_text_file, "文字（txt）", multi=True)
 
     def _export_drawing(self, target: str, page_mode: str) -> None:
         """CAD 图纸 → PDF / 图片。分页方式是第二个框里选的那一条。
@@ -1940,12 +2001,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         what = TABLE_FORMATS.get(target, target)
         if option and target == "xlsx" and option in DOC_LAYOUTS:
             self._run_export(export_doc_with_layout,
-                             f"Excel（{_LAYOUT_ZH.get(option, option)}）", layout_key=option)
+                             f"Excel（{_LAYOUT_ZH.get(option, option)}）", multi=True,
+                             layout_key=option)
             return
         title = self._layout_combo.currentText() if option else ""
         self._run_export(export_content_as,
                          f"{what}（qwen 整理·{title}）" if option else f"{what}（qwen 整理）",
-                         fmt=target, layout_key=option)
+                         multi=True, fmt=target, layout_key=option)
 
     def _export_scan_with_layout(self, target: str, option: str) -> None:
         """核对过的料单表 + 厂里版式 → xlsx / pdf / docx。**零模型调用**（铁律 1）。
@@ -1963,11 +2025,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
                          fmt=target, layout_key=option, scan_table=table,
                          source_name=self._source_name or Path(self._source_path).name)
 
-    def _run_export(self, fn, label: str, **kwargs) -> None:
+    def _run_export(self, fn, label: str, *, multi: bool = False, **kwargs) -> None:
         """起一条后台转换。`label` 只是右栏那一列显示的名字；**别叫 fmt**——
         出口自己也有一个 `fmt` 参数（要出 xlsx 还是 pdf），重名会撞成
-        「got multiple values for argument」。"""
-        src = self._source_path
+        「got multiple values for argument」。
+
+        `multi=True`：把**框里全部文件**交给出口（`read_contents` 并成一份内容）。
+        只有内容那条路这么传；一次只对一份的那几种照旧传主文件。
+        """
+        src = self._all_sources() if multi else self._source_path
         if not src:
             return
         if self._export_worker is not None:

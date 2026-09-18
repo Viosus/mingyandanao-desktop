@@ -128,13 +128,47 @@ def _fields_block(layout) -> tuple[str, list[str]]:
     return "".join(lines), [b.key for b in blanks]
 
 
-def _prompt(kind_zh: str, layout=None) -> tuple[str, list[str]]:
-    """问法。返回 (提示词, 这份模板上的空格 key)。"""
+#: 几份文件并在一起时补的那一段。**2026-09-18 真跑逼出来的**：把冠鲁那一单的
+#: 「合同 + 带价料单」两份一起转成对账单，模型挑了**合同上那 8 档价表**当逐片明细
+#: （一档一行、只有面积和单价，没有编号与高宽），于是公式写不了、合计给不出。
+#: 不是模型不会，是我们没说该拿哪一份当明细。
+#: 最后一句是钱上的要害：两份都列进去就是把同一批玻璃算两遍。
+_MULTI_RULES = (
+    "\n这一次给了你**几份文件**，每份前面都有「第 N 份 / 共 M 份：文件名」。再加三条：\n"
+    "7. items 取**最细的那一份**——料单那种一片一行、带编号与高宽的才是逐片明细；\n"
+    "8. 合同上那种「一档一行、只有面积和单价」的价表**不要当成 items**，"
+    "它是同一批货的汇总；\n"
+    "9. **同一片玻璃只列一次**：几份文件说的往往是同一批货，两份都列进去就是把钱算两遍。"
+    "抬头、合同号、日期、定金这类一格一个值的，取合同 / 订单那一份。\n"
+)
+
+
+def _file_count(content: Content) -> int:
+    """这份内容是几份文件并出来的。
+
+    `read_contents` 并多份时把 kind 记成 `multi`，并在正文里给每份加一行
+    「第 N 份 / 共 M 份：文件名」——份数就从那行里数，不另存一个字段
+    （另存一个字段就会有「两处说法不一致」的那一天）。
+    """
+    if content.kind != "multi":
+        return 1
+    import re
+
+    got = re.search(r"共 (\d+) 份", content.text or "")
+    return int(got.group(1)) if got else 2
+
+
+def _prompt(kind_zh: str, layout=None, *, files: int = 1) -> tuple[str, list[str]]:
+    """问法。返回 (提示词, 这份模板上的空格 key)。
+
+    `files`：这一次并了几份文件（>1 时多给三条「怎么合」的规矩，见 `_MULTI_RULES`）。
+    """
     from bll.formats.excel_layouts import template_picture
 
     fields, keys = _fields_block(layout)
     picture = template_picture(layout) if layout is not None else ""
-    head = f"下面是从一份单据里读出来的全部内容。请把它填成厂里那份《{kind_zh}》。\n"
+    where = f"{files} 份单据" if files > 1 else "一份单据"
+    head = f"下面是从{where}里读出来的全部内容。请把它填成厂里那份《{kind_zh}》。\n"
     if picture:
         # **把空白原版本身摆给模型看**：光给一串字段名，模型不知道这张表长什么样、
         # 自己抄回来的东西该是什么粒度。「＿＿」就是要它填的空。
@@ -155,7 +189,8 @@ def _prompt(kind_zh: str, layout=None) -> tuple[str, list[str]]:
         "这中间的每一片都属于它）；\n"
         "5. 合计与定金余款照抄原文，**不要自己加**——加法由程序做；\n"
         "6. texts 放剩下那些成段的文字（付款方式、备注条款、账户信息…），别丢。\n"
-        "\n【原文开始】\n"
+        + (_MULTI_RULES if files > 1 else "")
+        + "\n【原文开始】\n"
     ), keys
 
 
@@ -175,7 +210,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     from bll.formats.excel_layouts import load_layout, template_has
 
     layout = load_layout(layout_key)
-    head, blank_keys = _prompt(_DOC_ZH.get(layout_key, "单据"), layout if layout.ok else None)
+    head, blank_keys = _prompt(_DOC_ZH.get(layout_key, "单据"), layout if layout.ok else None,
+                               files=_file_count(content))
     if content.text.strip():
         obj, err = _ask(head + content.text + "\n【原文结束】",
                         cfg=cfg, progress=progress, should_stop=should_stop)
@@ -281,9 +317,15 @@ def _build(out: FormResult, obj: dict, layout_key: str,
 
 
 def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list) -> None:
-    """合计**不采信模型**：拿明细自己加一遍，对不上就两个都不印并说清差多少。
+    """合计**不采信模型**：拿明细自己加一遍，对不上就两个都不采用并说清差多少。
 
     铁律 2（数字不由 LLM 静默落地）+ 铁律 3（算不出就空着，绝不写 0）。
+
+    **这里的话只说「原文那个数核没核出来」，不说「产物上那一格空不空」**
+    （2026-09-18 真跑两份并一张对账单时看到的）：这一层不知道下游是哪种版式。
+    合同 / 订单那两条确实会把格子留空，而对账单的合计是渲染那边按最低计费面积**自己算的**
+    ——照旧说「这一格空着」，就会出现「提示说合计算不出来，而单据上合计印着 590584.14」
+    这种自相矛盾。产物上哪一格空着，由渲染那边自己报（它们本来就报）。
     """
     for key, src_key, zh in (("total_qty", "total_qty", "数量"),
                              ("total_area", "total_area", "面积"),
@@ -294,7 +336,7 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list) -
             parts += [e.get("amount") for e in extras]
         if any(p is None for p in parts) or not parts:
             data[key] = None
-            out.flags.append(f"有行没读出{zh}，合计{zh}算不出来，这一格空着")
+            out.flags.append(f"有行没读出{zh}：原文的合计{zh}核不出来，这一次不采用它")
             continue
         got = sum(parts)
         said = _num(obj.get(src_key))
@@ -302,7 +344,7 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list) -
             data[key] = None
             out.flags.append(f"合计{zh}对不上：原文写的是 {_fmt(said)}，"
                              f"逐行加出来是 {_fmt(got)}"
-                             "——两个都没往合同上写，请对着原件确认")
+                             "——两个都没采用，请对着原件确认")
         else:
             data[key] = round(got, 4) if key != "total_qty" else int(round(got))
 
@@ -318,8 +360,8 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list) -
         # 合计都没写上去，这两个钱更不能单独印——合计空着而余款印着，
         # 比两格都空更容易被当成真数（铁律 3）
         if deposit is not None or balance is not None:
-            out.flags.append("合计金额没能确定，预付定金与应结算货款也一并留空"
-                             "——只印其中一个更容易被当成对过的数")
+            out.flags.append("原文的合计金额没核出来，预付定金与应结算货款也一并不采用"
+                             "——只采用其中一个更容易被当成对过的数")
         data["deposit"] = data["balance"] = None
         return
     if deposit is None:

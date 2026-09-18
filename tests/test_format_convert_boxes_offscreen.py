@@ -153,14 +153,40 @@ def test_unconvertible_file_still_lands_in_the_box(page, tmp_path) -> None:
     assert "认不出" in page._hint.text()                      # noqa: SLF001 - 理由摆在提示条上
 
 
-def test_box_takes_one_file_at_a_time(page, tmp_path) -> None:
-    """转格式整条链只认一份源文件，框里就不该堆着两份。"""
+def test_the_box_now_holds_several_files(page, tmp_path) -> None:
+    """**2026-09-18 起这个框装得下几份**（用户「那就改成接受多份转」）。
+
+    在这之前它是 `single=True`，第二份会把第一份顶掉——那时整条链
+    （`read_content` → qwen → 渲染）也只认一份，框里摆两份却只转一份更糟。
+    现在链路收多份（`read_contents`），框跟着放开；`_source_path` 仍然是「主文件」
+    = 最后放进来的那份，一次只对一份的那几种转换照旧只认它。
+    """
     a, b = tmp_path / "一.png", tmp_path / "二.png"
     a.write_bytes(b"x")
     b.write_bytes(b"y")
     page._src_box.add_paths([str(a)])                        # noqa: SLF001
     page._src_box.add_paths([str(b)])                        # noqa: SLF001
-    assert page._src_box.paths() == [str(b)]                 # noqa: SLF001
+    assert page._src_box.paths() == [str(a), str(b)]         # noqa: SLF001
+    QApplication.processEvents()
+    assert page._all_sources() == [str(a), str(b)]           # noqa: SLF001
+    assert page._source_path == str(b), "主文件是最后放进来的那一份"   # noqa: SLF001
+
+
+def test_dropping_several_on_the_page_keeps_them_all(page, tmp_path) -> None:
+    """拖到页面空白处 = 拖进框，**几份就收几份**。
+
+    2026-09-18 之前这里是 `open_path(paths[0])`：一声不吭丢掉其余的，而且取的是
+    **第一份**——而拖到框上走的是另一条路，它会如实说「一次只转一份，用最后那份」。
+    同一个动作两种结果、其中一条还不说话。
+    """
+    a, b = tmp_path / "甲.txt", tmp_path / "乙.txt"
+    a.write_text("一", encoding="utf-8")
+    b.write_text("二", encoding="utf-8")
+    said = page.open_paths([str(a), str(b)])
+    page.wait_workers()
+    assert page._all_sources() == [str(a), str(b)]           # noqa: SLF001
+    assert "2 份" in said, said
+    assert "一起" in said, "要说清楚哪几条是几份一起转的"
 
 
 # ---------------------------------------------------------------- 核对闸门

@@ -110,10 +110,15 @@ def _clip_text(text: str, cfg: dict) -> tuple[str, bool]:
     return text[:limit], True
 
 
-def read_content(path: str | Path, *, known: Sniff | None = None) -> Content:
+def read_content(path: str | Path, *, known: Sniff | None = None,
+                 allow_direct: bool = True) -> Content:
     """读一份文件。永不抛；读不出在 note 里说清。
 
     `known`：调用方（格式页）已经判过档就传进来，省一次判档。
+    `allow_direct=False`：**不许走「整份 PDF 直发给模型」那条**。几份文件一起转的时候
+    要这么传——直发是一次只挂得上一份的，若一份扫描件走了直发，它的内容就既不在
+    `text` 里也不在 `images` 里，几份并起来时那一份等于凭空消失（而且不会报错）。
+    关掉之后它回落到现成的「扫描页渲染成图」那条路，图能并、也说得清。
     """
     p = Path(str(path))
     got = known if known is not None and known.path == str(p) else sniff(p)
@@ -130,7 +135,7 @@ def read_content(path: str | Path, *, known: Sniff | None = None) -> Content:
         elif got.kind == "docx":
             _read_docx(p, out, cfg)
         elif got.kind.startswith("pdf_"):
-            _read_pdf(p, out, cfg, got)
+            _read_pdf(p, out, cfg, got, allow_direct=allow_direct)
         elif got.kind == "image":
             _read_image(p, out, cfg)
         elif got.kind == "drawing":
@@ -143,6 +148,74 @@ def read_content(path: str | Path, *, known: Sniff | None = None) -> Content:
 
 
 # ---------------------------------------------------------------- 各格式
+
+def read_contents(paths, *, known: Sniff | None = None) -> Content:
+    """几份文件读成**一份**内容（2026-09-18 用户「那就改成接受多份转」）。
+
+    合并的口径，四条：
+    1. **每一份都标明出处**：正文里每份前面加一行「第 N 份 / 共 M 份：文件名」，
+       表名也贴上文件名。产物里要分得出哪一段来自哪份单据——几份并成一张对账单时，
+       人回头核对靠的就是这个。
+    2. **读不出来的那几份要点名**，不是少读一份就算了。几份一起转最容易出的事故就是
+       「少了一份而没人发现」（同本仓反复记的那类假成功）。全部读不出才 `ok=False`。
+    3. **扫描件不走整份直发**（`allow_direct=False`）：直发一次只挂得上一份，走了直发
+       的那一份内容既不在 `text` 里也不在 `images` 里，几份并起来时它等于凭空消失，
+       而且一句话都不会说。关掉之后回落到现成的「扫描页渲染成图」，图能并、也说得清。
+    4. 只有一份时**原样退回单份那条路**（含直发），行为逐字不变。
+    """
+    items = [Path(str(p)) for p in paths]
+    if not items:
+        return Content(note="一份文件都没有。")
+    if len(items) == 1:
+        return read_content(items[0], known=known)
+
+    out = Content(path=str(items[0]), kind="multi", fmt="multi")
+    cfg = _cfg()
+    chunks: list[str] = []
+    methods: list[str] = []
+    ok_names: list[str] = []
+    bad: list[str] = []
+    for i, p in enumerate(items, start=1):
+        got = read_content(p, allow_direct=False)
+        head = f"【第 {i} 份 / 共 {len(items)} 份：{p.name}】"
+        if not got.ok:
+            bad.append(p.name)
+            out.flags.append(f"{p.name}：没读出内容——{got.note or '这一份没能读'}")
+            continue
+        ok_names.append(p.name)
+        out.pages += got.pages
+        out.images.extend(got.images)
+        out.truncated = out.truncated or got.truncated
+        if got.method and got.method not in methods:
+            methods.append(got.method)
+        for name, grid in got.grids:
+            out.grids.append((f"{p.name}·{name}" if name else p.name, grid))
+        if got.text.strip():
+            chunks.append(head + "\n" + got.text)
+        else:
+            chunks.append(head + "\n（这一份没有可读的电子文字："
+                          + (got.note or "只有图") + "）")
+        out.flags.extend(f"{p.name}：{flag}" for flag in got.flags)
+
+    if not ok_names:
+        out.note = f"{len(items)} 份文件一份都没读出来：" + "、".join(bad)
+        return out
+    text, clipped = _clip_text("\n\n".join(chunks), cfg)
+    out.text = text
+    out.truncated = out.truncated or clipped
+    if clipped:
+        out.flags.append("几份文件加起来太长，超出上限的那部分没有进来"
+                         "（上限在 config/formats.yaml 的 text.max_chars）")
+    out.method = "；".join(methods) or "逐份读出"
+    out.ok = True
+    bits = [f"{len(items)} 份文件", f"{len(ok_names)} 份读出了内容"]
+    if bad:
+        bits.append(f"{len(bad)} 份没读出来（" + "、".join(bad) + "）")
+    if out.images:
+        bits.append(f"{len(out.images)} 页只能靠视觉模型认")
+    out.note = "；".join(bits)
+    return out
+
 
 def _read_text(p: Path, out: Content, cfg: dict) -> None:
     out.fmt = "txt"
@@ -244,7 +317,8 @@ def _read_docx(p: Path, out: Content, cfg: dict) -> None:
 
 # ---------------------------------------------------------------- PDF
 
-def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff) -> None:
+def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
+              allow_direct: bool = True) -> None:
     """PDF：**逐页**决定走文字还是走图，两种页并进同一份 Content。"""
     pdf_cfg = cfg.get("pdf") or {}
     max_text_pages = int(pdf_cfg.get("max_text_pages", 60))
@@ -263,7 +337,7 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff) -> None:
     if text_pages:
         _fill_pdf_text(p, out, cfg, text_pages, got)
     if blank_pages:
-        if _wants_direct(cfg) and not text_pages and total <= _direct_cap(cfg):
+        if allow_direct and _wants_direct(cfg) and not text_pages and total <= _direct_cap(cfg):
             # 整份没有文字层（真扫描件）：**整份交给模型自己 OCR**，比我们渲染成图再打视觉准
             try:
                 out.raw_pdf = (p.name, p.read_bytes())

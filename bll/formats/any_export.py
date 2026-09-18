@@ -19,7 +19,7 @@ from pathlib import Path
 
 from bll import clock
 from bll.formats.ai_convert import AiDoc, AiTable, AiText, extract_text, to_document, to_table
-from bll.formats.content import Content, first_page_png, read_content
+from bll.formats.content import Content, first_page_png, read_contents
 from bll.formats.excel_layouts import ExcelLayout, load_layout
 
 #: 这两条出口登记用的单据类型。别改成 export（交付阶段数的是那个码）
@@ -52,12 +52,42 @@ def _out_dir() -> Path:
     return export_root()
 
 
+def _paths_of(src) -> list[Path]:
+    """`src` 可以是一份，也可以是几份（2026-09-18 用户「那就改成接受多份转」）。
+
+    三条出口的签名一直写的是 `src: str | Path`，外面传进来的也一直是一份。现在允许
+    传一串，**判据是「是不是字符串 / Path」而不是「是不是列表」**——路径本身就是可迭代的，
+    照 `isinstance(src, Iterable)` 判会把一条路径拆成一串单字符。
+    """
+    if isinstance(src, (str, Path)):
+        return [Path(str(src))]
+    return [Path(str(p)) for p in src]
+
+
+def _src_label(src) -> str:
+    """产物里那句「来源：」。几份的时候**把每一份都列出来**。
+
+    只写第一份的名字，就等于产物上说「来源：A.pdf」而里面其实并着 B 和 C 的内容
+    ——那是一句假话，而且拿到产物的人没法回头核对（同本仓反复记的那类）。
+    """
+    items = _paths_of(src)
+    if len(items) == 1:
+        return items[0].name
+    return f"{len(items)} 份文件：" + "、".join(p.name for p in items)
+
+
+def _src_stem(src) -> str:
+    """产物文件名用的那一截（几份时用第一份加份数，免得文件名长得没法看）。"""
+    items = _paths_of(src)
+    return items[0].stem if len(items) == 1 else f"{items[0].stem}等{len(items)}份"
+
+
 def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
                      cfg: dict | None = None, out_path: str | Path | None = None,
                      progress: Callable[[str], None] | None = None,
                      should_stop=None, **_ignored) -> tuple[str, str]:
     """提取全部文字 → .txt（utf-8-sig，记事本直接打开不乱码）。返回 (路径, 中文说明)。"""
-    content = read_content(src)
+    content = read_contents(_paths_of(src))
     if progress is not None:
         progress("已读出文件内容：" + (content.note or "")
                  + ("；正在让视觉模型逐字抄录……" if content.is_visual else ""))
@@ -70,8 +100,8 @@ def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
         folder = _out_dir()
     except OSError as exc:
         return "", f"导出目录建不出来：{exc}"
-    out = Path(out_path) if out_path else folder / f"{Path(src).stem}_文字_{clock.stamp()}.txt"
-    head = [f"来源：{Path(src).name}", f"这份文件是：{content.zh}",
+    out = Path(out_path) if out_path else folder / f"{_src_stem(src)}_文字_{clock.stamp()}.txt"
+    head = [f"来源：{_src_label(src)}", f"这份文件是：{content.zh}",
             f"读取方式：{text.method}", f"说明：{text.note}"]
     if text.needs_review:
         head.append("注意：以下文字里有模型认出来的部分，属于识别件，逐字核对后才能采信。")
@@ -125,7 +155,7 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
         return export_content_as(src, fmt="xlsx", conn=conn, cfg=cfg, out_path=out_path,
                                  layout_key=layout_key, progress=progress,
                                  should_stop=should_stop)
-    content = read_content(src)
+    content = read_contents(_paths_of(src))
     if progress is not None:
         progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把它填成单据……")
     form = fill_doc_form(content, layout_key, cfg=cfg, should_stop=should_stop,
@@ -180,7 +210,7 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
     钉死了版式的那条仍走 `to_table`——那边列结构是版式说了算，不该由模型另开一套。
     """
     if not layout_key:
-        content = read_content(src)
+        content = read_contents(_paths_of(src))
         if progress is not None:
             progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把有用的信息整理出来……")
         doc = to_document(content, cfg=cfg, should_stop=should_stop,
@@ -188,12 +218,12 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
                           if progress is not None else None)
         if not doc.ok:
             return "", (doc.note or "没读出内容。")
-        return export_doc(doc, fmt=fmt, source_name=Path(src).name, conn=conn,
+        return export_doc(doc, fmt=fmt, source_name=_src_label(src), conn=conn,
                           out_path=out_path, content=content)
     content, table, err = _organize(src, cfg, layout_key, progress, "表", should_stop)
     if err:
         return "", err
-    return export_table(table, fmt=fmt, source_name=Path(src).name, conn=conn,
+    return export_table(table, fmt=fmt, source_name=_src_label(src), conn=conn,
                         out_path=out_path, content=content)
 
 
@@ -202,7 +232,7 @@ def _organize(src, cfg, layout_key: str, progress, doing: str, should_stop=None)
 
     返回 (content, table, 出错时的中文说明)。
     """
-    content = read_content(src)
+    content = read_contents(_paths_of(src))
     layout = load_layout(layout_key) if layout_key else None
     if progress is not None:
         which = f"，按《{layout.title}》的版式" if (layout is not None and layout.ok) else ""
@@ -433,7 +463,7 @@ def export_scan_table_as(src: str | Path = "", *, scan_table=None, fmt: str = "x
 
     if scan_table is None:
         return "", "没有料单表，出不了这一份。"
-    source_name = source_name or Path(src).name
+    source_name = source_name or _src_label(src)
     layout = load_layout(layout_key)
     if not layout.ok:
         return "", layout.why or f"版式「{layout_key}」用不了。"

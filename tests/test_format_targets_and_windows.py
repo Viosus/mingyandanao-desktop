@@ -161,6 +161,10 @@ def test_dxf_options_follow_what_the_file_is(page, tmp_path) -> None:
     assert "underlay" in ways and "sketch" in ways
     assert "pdf_raw" not in ways and "pdf_scaled" not in ways
 
+    # 2026-09-18 框放开成多份之后，这里要先清空——否则框里是「手绘.png + 说明.txt」两份，
+    # 挡住转 DXF 的理由就变成「一次只对一份」，盖住了这条用例真正想验的那一条
+    page._src_box.clear_files()                                     # noqa: SLF001
+    _app.processEvents()
     txt = tmp_path / "说明.txt"
     txt.write_text("一行字", encoding="utf-8")
     page.open_path(str(txt))

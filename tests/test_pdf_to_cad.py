@@ -348,6 +348,9 @@ def test_the_convert_tree_offers_pdf_to_dxf_and_greys_it_out_with_a_reason(tmp_p
     assert "underlay" in ways and "pdf_raw" not in ways, ways
 
     # 选了一份真图纸：矢量那两种做法出现，闸门放行
+    # 2026-09-18 框放开成多份之后要先清空：不清的话框里是「扫描件 + 图纸」两份，
+    # 挡住转 DXF 的理由会变成「一次只对一份」，盖住这条用例真正想验的那一条
+    page._src_box.clear_files()                                    # noqa: SLF001
     drawing = _drawing_pdf(tmp_path / "d.pdf")
     page.open_path(str(drawing))                                   # noqa: SLF001
     page.wait_workers()
