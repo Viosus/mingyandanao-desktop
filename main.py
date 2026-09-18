@@ -197,5 +197,128 @@ def main() -> None:
     sys.exit(app.exec())
 
 
+def _crash_log_path() -> Path:
+    """启动出错时详情写到哪儿。
+
+    首选数据盘（`<data_root>/启动出错.log`），读不出来就退到程序目录——
+    **这条路上不许再抛第二个异常**，第二个异常会把第一个吃掉，
+    而第一个才是人要看的那个。
+    """
+    try:
+        from bll.config import data_root
+
+        root = data_root()
+        if root.is_dir():
+            return root / "启动出错.log"
+    except Exception:      # noqa: BLE001 - 配置本身坏了也要留下日志
+        pass
+    return SRC / "启动出错.log"
+
+
+def _write_crash_log(exc: BaseException) -> str:
+    """把堆栈与环境写进日志，返回日志路径（写不下去就返回空串）。
+
+    堆栈只进日志，不给用户看（铁律 6）。
+    """
+    import platform
+    import traceback
+
+    path = _crash_log_path()
+    try:
+        # **这个 import 必须在 try 里**：坏掉的很可能正是 bll 那一层（缺依赖、装坏了），
+        # 放外面的话记日志这一步自己先抛，就又回到「一个字都不留」——
+        # 那正是这段代码要治的病。取不到就退回本机时间并标明。
+        try:
+            from bll.clock import now_str        # 业务时间一律北京时间
+            when = now_str()
+        except Exception:      # noqa: BLE001
+            import datetime
+            when = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S") + "（本机时间）"
+        lines = [
+            "=" * 60,
+            f"启动失败 {when}",
+            f"python  {sys.version}",
+            f"系统    {platform.platform()}",
+            f"入口    {sys.executable}",
+            f"参数    {' '.join(sys.argv[1:]) or '（无）'}",
+            f"工作目录 {Path.cwd()}",
+            "-" * 60,
+            "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
+        ]
+        with open(path, "a", encoding="utf-8") as fh:      # 铁律 7：显式 utf-8
+            fh.write("\n".join(lines) + "\n")
+        return str(path)
+    except Exception:      # noqa: BLE001
+        return ""
+
+
+def _say_startup_failed(log_path: str) -> None:
+    """告诉用户「没起来，原因写在这儿」。
+
+    **不用 QMessageBox**：启动失败时坏掉的很可能正是 Qt 那一层，再去构造一个
+    Qt 弹窗要么第二次崩、要么直接挂住（PySide2 + offscreen 上 `exec()` 必段错误，
+    CLAUDE.md 有留档）。这里走 Win32 原生弹窗，不依赖任何已加载的库。
+    `启动.bat` 用的是 pythonw，没有控制台——不弹这一下，用户那边就真的是
+    「双击了，什么都没发生」。
+    """
+    where = f"\n\n详情已经写到：\n{log_path}" if log_path else ""
+    # 装出来的版本没有那个 bat（它只在源码目录里），**别叫人去双击一个不存在的文件**
+    bat = SRC / "启动（看报错）.bat"
+    retry = "，或者双击「启动（看报错）.bat」再起一次，错误会留在黑窗口里" if bat.is_file() else ""
+    said = ("明之言ERPF系统 没能启动。" + where
+            + "\n\n可以先试：把这份日志发给管理员" + retry + "。")
+    print(said, file=sys.stderr)
+    if _has_console():
+        return            # 看得见就够了，不必再弹一下
+    try:
+        import ctypes
+        import threading
+
+        def _pop() -> None:
+            # 0x10 = 错误图标，0x1000 = 置顶（pythonw 起的进程没有前台窗口）
+            ctypes.windll.user32.MessageBoxW(0, said, "明之言ERPF系统", 0x10 | 0x1000)
+
+        # **跑在守护线程上、等一阵就放行**：MessageBoxW 是阻塞的，而
+        # `_has_console()` 在自动化壳里起的 python.exe 上同样返回 False（实测），
+        # 真让它无限等下去，一次无人值守的跑批就被这个弹窗焊死了
+        # ——本仓最不想再有的就是「点了没反应」。人看得见就够久，看不见也不许卡住。
+        t = threading.Thread(target=_pop, daemon=True)
+        t.start()
+        t.join(600)
+    except Exception:      # noqa: BLE001 - 非 Windows 或 user32 取不到
+        pass
+
+
+def _has_console() -> bool:
+    """这个进程有没有控制台。
+
+    **弹不弹窗就看它**：pythonw / 打包出来的 exe 没有控制台，stderr 整个丢掉，
+    不弹就是「双击了什么都没发生」；有控制台时话已经印在那儿了，不必再弹。
+
+    **它不是「是不是人在看」的可靠判据**（2026-09-17 实测）：从自动化壳里起的
+    `python.exe` 同样没有控制台窗口，这里一样返回 False。所以弹窗那一侧另外
+    做了「守护线程 + 等一阵就放行」的兜底，别指望这个函数把自动化全挡掉。
+    """
+    if "--selftest" in sys.argv or "pytest" in sys.modules:
+        return True       # 验证动作一律当成看得见，绝不弹窗
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.kernel32.GetConsoleWindow())
+    except Exception:      # noqa: BLE001 - 非 Windows
+        return True
+
+
 if __name__ == "__main__":
-    main()
+    # 2026-09-17 用户报「应用重启不出来了」时查实：这里原先一个 except 都没有、
+    # 一行日志都不写，而 `启动.bat` 用的 pythonw 没有控制台、stderr 直接丢掉
+    # ——启动路上出任何错，进程就这么没了，**不留一个字**。那种形态下
+    # 「为什么起不来」在设计上就问不出来，同 data_root 那条「全程没有一句话
+    # 说过这不是云库」是一族（铁律 6）。
+    try:
+        main()
+    except (SystemExit, KeyboardInterrupt):
+        raise              # 这两个是正常退出（sys.exit / Ctrl+C），不是崩溃，别记成事故
+    except BaseException as exc:               # noqa: BLE001 - 其余一切都要留下痕迹
+        _say_startup_failed(_write_crash_log(exc))
+        sys.exit(1)
