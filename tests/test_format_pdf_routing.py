@@ -170,6 +170,60 @@ def test_pdf_pages_are_judged_one_by_one() -> None:
     assert scan_only.raw_pdf is not None and not scan_only.images
 
 
+def _scan_like_pdf(path: Path, watermark: str) -> None:
+    """造一份「整页就是一张图 + 一行文字」的 PDF（图铺满页面，cover ≈ 1）。"""
+    from io import BytesIO
+
+    from PIL import Image
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    buf = BytesIO()
+    Image.new("RGB", (600, 850), (235, 235, 235)).save(buf, format="PNG")
+    buf.seek(0)
+    c = canvas.Canvas(str(path), pagesize=A4)
+    c.drawImage(ImageReader(buf), 0, 0, width=A4[0], height=A4[1])
+    c.setFont("Helvetica", 7)
+    c.drawString(20, 10, watermark)
+    c.showPage()
+    c.save()
+
+
+def test_a_scanner_watermark_is_not_a_text_layer(tmp_path) -> None:
+    """扫描 App 的水印顶穿 `min_page_chars`（默认 8），整页是图的扫描件就被当成文字版。
+
+    2026-09-18 真踩到的：「扫描全能王 创建」正好 8 个字符，于是那一页既不整份直发、
+    也不渲染成图，交给模型的全部内容就是那 8 个字的水印（`text` 一共 16 字），
+    而单据上的 1 行明细与 7 条加工要求一个字都没进来。
+    """
+    from bll.formats.content import read_content
+
+    p = tmp_path / "扫描件.pdf"
+    _scan_like_pdf(p, "sao miao quan neng wang chuang jian")  # 34 字符，仍在水印量级
+    c = read_content(p)
+    assert c.ok, c.note
+    assert not c.text.strip(), f"水印不许当文字层用：{c.text!r}"
+    assert c.raw_pdf is not None or c.images, "改判之后要么整份直发、要么渲染成图"
+    # **说在明处**：明明抽到了字却当它没有，不说一句人会以为文字层已经用上了
+    assert any("水印" in f and "整页就是一张图" in f for f in c.flags), c.flags
+
+
+def test_a_real_ocr_text_layer_on_a_scan_is_still_used(tmp_path) -> None:
+    """**别把「扫描件 + 完整 OCR 文字层」也当成图**——那种页的文字层有几百上千字，能直接用。
+
+    改判只对「水印量级」的文字生效，这条守着阈值别被往上乱调。
+    """
+    from bll.formats.content import read_content
+
+    p = tmp_path / "带OCR层的扫描件.pdf"
+    _scan_like_pdf(p, "C001 6451 1782 2 pian 22.9914 ping fang mi 700 yuan 16093.98 yuan he ji")
+    c = read_content(p)
+    assert c.ok, c.note
+    assert "16093.98" in c.text, "够长的文字层仍然当文字用，不白扔"
+    assert c.raw_pdf is None
+
+
 def test_pdf_tables_keep_row_boundaries() -> None:
     """只抽纯文字会把表格的行边界拼没——真实合同上「产品名称：」组头被拼到上一条明细的行尾。
 
@@ -185,6 +239,53 @@ def test_pdf_tables_keep_row_boundaries() -> None:
     for row in group_rows:
         # 分组行自己占一行：后面那几个尺寸格是空的
         assert not any(str(c).strip() for c in row[1:4]), f"分组行被拼进了明细行：{row[:4]}"
+
+
+def _rotated_copy(src: Path, out: Path, deg: int) -> Path:
+    """把一份 PDF 的 /Rotate 改成 deg 存一份副本（造「躺着 / 倒着的页」）。"""
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+
+    doc = pdfium.PdfDocument(str(src))
+    try:
+        for i in range(len(doc)):
+            raw.FPDFPage_SetRotation(doc[i].raw, {0: 0, 90: 1, 180: 2, 270: 3}[deg])
+        doc.save(str(out))
+    finally:
+        doc.close()
+    return out
+
+
+def test_a_tilted_page_gets_no_table_and_says_why(tmp_path) -> None:
+    """躺着 / 倒着的页**一张表都不划**——原先无条件说「以对齐好的那几张为准」。
+
+    2026-09-18 erpf-55 实测报出、本会话用同一份真实合同造四向复验：
+    正立 12×8 → 躺着（90/270）划出来的是 8×18（整张转置）；倒置（180）形状看着正常，
+    但每一格逐字倒读（`93395.15` → `51.59339`）。`check_numbers` 拦不住——倒过来那串
+    本来就在原文里，回查必然命中。模块把没校验过的东西标成权威交给 AI 就是铁律 1 的反面。
+    """
+    from bll.formats.content import read_content
+
+    src = _s(TEXT_PDF)
+    upright = read_content(_rotated_copy(src, tmp_path / "正立.pdf", 0))
+    assert upright.grids, "正立那一路行为一个字不变：照划表"
+    assert any("以对齐好的那几张为准" in f for f in upright.flags)
+
+    for deg, word in ((90, "横躺"), (270, "横躺"), (180, "倒过来")):
+        c = read_content(_rotated_copy(src, tmp_path / f"转{deg}.pdf", deg))
+        assert c.ok, c.note
+        assert not c.grids, f"/Rotate={deg}：不正的页不许划表"
+        assert not any("以对齐好的那几张为准" in f for f in c.flags), \
+            f"/Rotate={deg}：一张表都没划，不许再说「以对齐好的那几张为准」"
+        assert any(word in f for f in c.flags), f"/Rotate={deg} 要说清为什么：{c.flags}"
+
+    # 倒置那一页连纯文字都是倒的（pdfium 逐字倒着抽），这件事必须单独说
+    flipped = read_content(_rotated_copy(src, tmp_path / "倒置说法.pdf", 180))
+    assert any("连纯文字都是逐字倒着抽出来的" in f for f in flipped.flags), flipped.flags
+    # 躺着那一路纯文字是好的（实测 pdfium 在 90/270 上抽得对），别连它一起否掉
+    sideways = read_content(_rotated_copy(src, tmp_path / "横躺说法.pdf", 90))
+    assert "93395.15" in sideways.text, "躺着的页纯文字仍然可用，不该被一并否掉"
+    assert any("纯文字那一份是好的" in f for f in sideways.flags), sideways.flags
 
 
 def test_truncation_is_reported_with_where_it_stopped() -> None:

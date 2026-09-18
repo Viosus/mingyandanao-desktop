@@ -197,6 +197,76 @@ def classify_pdf(pdf_path: str | Path, *, page_no: int = 1,
     return out
 
 
+def image_cover_of_pages(pdf_path: str | Path, pages) -> dict[int, float]:
+    """这几页各被**单张**图片盖住多少面积（页码从 1 起，一次开文档）。
+
+    给 `bll/formats/content._read_pdf` 逐页判「这一页是不是扫描页」用：`classify_pdf`
+    只看一页，而那边要按页分流，逐页重开文档不值当。判据与 `_decide` 里那条
+    `cover >= scan_cover_floor` 是同一个数，**别在调用方另写一个阈值**。
+
+    读不了就返回空 dict（判不出时调用方照旧按字数判，最保守）。
+    """
+    import ctypes
+
+    p = Path(str(pdf_path))
+    want = sorted({int(n) for n in pages})
+    if not want or not p.is_file():
+        return {}
+    try:
+        import pypdfium2 as pdfium
+        import pypdfium2.raw as raw
+    except ImportError:
+        return {}
+    try:
+        doc = pdfium.PdfDocument(str(p))
+    except Exception as exc:                # noqa: BLE001 - 细节进日志，判不出就算了
+        import sys as _sys
+
+        print(f"[pdf_classify] 打不开 {p}: {exc!r}", file=_sys.stderr, flush=True)
+        return {}
+    out: dict[int, float] = {}
+    left, bottom = ctypes.c_float(), ctypes.c_float()
+    right, top = ctypes.c_float(), ctypes.c_float()
+    try:
+        total = len(doc)
+        for no in want:
+            if not 1 <= no <= total:
+                continue
+            page = doc[no - 1]
+            try:
+                area = (float(page.get_width()) * float(page.get_height())) or 1.0
+                cover = 0.0
+
+                def walk(obj) -> None:
+                    nonlocal cover
+                    kind = raw.FPDFPageObj_GetType(obj)
+                    if kind == raw.FPDF_PAGEOBJ_IMAGE:
+                        if raw.FPDFPageObj_GetBounds(obj, ctypes.byref(left), ctypes.byref(bottom),
+                                                     ctypes.byref(right), ctypes.byref(top)):
+                            w = abs(right.value - left.value)
+                            h = abs(top.value - bottom.value)
+                            cover = max(cover, (w * h) / area)
+                    elif kind == raw.FPDF_PAGEOBJ_FORM:
+                        for k in range(raw.FPDFFormObj_CountObjects(obj)):
+                            walk(raw.FPDFFormObj_GetObject(obj, k))
+
+                for i in range(raw.FPDFPage_CountObjects(page.raw)):
+                    walk(raw.FPDFPage_GetObject(page.raw, i))
+                out[no] = round(cover, 4)
+            finally:
+                page.close()
+    except Exception as exc:                # noqa: BLE001 - 同上，判不出不抛
+        import sys as _sys
+
+        print(f"[pdf_classify] {p.name} 逐页算图片覆盖出错: {exc!r}", file=_sys.stderr, flush=True)
+    finally:
+        try:
+            doc.close()
+        except Exception:                   # noqa: BLE001
+            pass
+    return out
+
+
 def _decide(counts: dict, vectors: int, cover: float, cfg: dict) -> str:
     if cover >= cfg["scan_cover_floor"]:
         # 整页被一张图盖住：图纸内容在位图里，矢量只可能是别人后来描的几条线

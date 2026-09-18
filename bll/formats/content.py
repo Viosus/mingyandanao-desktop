@@ -41,6 +41,12 @@ from bll.formats.sniff import KIND_ZH, Sniff, sheet_format, sniff
 #: 要调小走 `config/formats.yaml` 的 `pdf.max_direct_pages`（铁律 4）。
 PDF_DIRECT_MAX_PAGES = 256
 
+#: 整页被一张图盖住时，页上的文字层少于这么多字就当它是扫描 App 的水印，不当文字层用
+#: （扫描全能王「扫描全能王 创建」8 字、CamScanner「Scanned by CamScanner」21 字，
+#: 加上页码日期也就几十字；一页真正的正文 OCR 不可能只有这么点）。见
+#: `_watermark_only_pages`。要调走 `config/formats.yaml` 的 `pdf.scan_watermark_chars`。
+PDF_WATERMARK_CHARS = 40
+
 #: 这一页认得的档（`sniff` 的 kind）。认不出的也收下，由 note 说清为什么转不了。
 READABLE_KINDS = frozenset({
     "image", "pdf_text", "pdf_vector", "pdf_scan", "pdf_scan_marked",
@@ -330,8 +336,10 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
     if why and not pages:
         # 判档那边已经说过原因；仍然试过文字层了，抽不出就按扫描件走图
         out.flags.append(why)
-    text_pages = [(i, t) for i, t in pages if len(t.strip()) >= min_chars]
-    blank_pages = [i for i, t in pages if len(t.strip()) < min_chars]
+    watermarked = _watermark_only_pages(p, pages, cfg, min_chars)
+    text_pages = [(i, t) for i, t in pages
+                  if len(t.strip()) >= min_chars and i not in watermarked]
+    blank_pages = [i for i, t in pages if len(t.strip()) < min_chars or i in watermarked]
     beyond = [i for i in range(len(pages) + 1, total + 1)]
 
     if text_pages:
@@ -360,6 +368,13 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
     if out.images:
         bits.append(f"{len(out.images)} 页没有文字层，渲染成图交给视觉模型认")
     out.note = "；".join(bits)
+    if watermarked:
+        # **说在明处**：这几页明明抽到了字，我们却当它没有文字层——不说一句，
+        # 人会以为文字层已经用上了（同本仓那条「全程没有一句话说过这不是云库」）。
+        sizes = "、".join(f"第 {no} 页 {n} 字" for no, n in sorted(watermarked.items())[:8])
+        out.flags.append(f"第 {_page_list(sorted(watermarked))} 页整页就是一张图，"
+                         f"页上那点文字（{sizes}）是扫描 App 的水印，不是单据内容，"
+                         "已按扫描页处理")
     # **走了整份直发就不该再说这句**：那几页不是「没进来」，是整份交给模型自己认了
     if out.raw_pdf is None and blank_pages and len(out.images) < len(blank_pages):
         missed = blank_pages[len(out.images):]
@@ -379,6 +394,44 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
     if got.kind == "pdf_vector":
         out.flags.append("这份被判成矢量图纸，下面的文字是图上散着的标注，本来就不是一张表；"
                          "要把它转成 CAD，选「PDF 矢量图纸转 DXF」那一条")
+
+
+def _watermark_only_pages(p: Path, pages: list[tuple[int, str]], cfg: dict,
+                          min_chars: int) -> dict[int, int]:
+    """哪几页「整页就是一张图，页上那几个字只是扫描 App 的水印」。返回 {页码: 字数}。
+
+    2026-09-18 用户「看一看下单资料-青岛沐鑫这个文件，转出一个正常合同」查出来的：
+    `min_page_chars` 默认 8，而**扫描全能王的水印「扫描全能王 创建」正好 8 个字符**
+    ——顶穿了那道闸门，于是整页是图的扫描件被判成「抽到了文字层」，既不走整份直发、
+    也不渲染成图，交给模型的**全部内容就是那 8 个字的水印**。真跑过：这份单据
+    （1 行明细 + 7 条加工要求）读出来 `text` 只有 16 字，模型什么都看不见。
+    调大 `min_page_chars` 不是办法（别家的水印更长，而调大会把内容稀疏的正文页也当成图）。
+
+    判据回到本质，**与 `pdf_classify._decide` 用同一个阈值**（`scan_cover_floor`）：
+    整页被单张图片盖住 → 内容在位图里，文字层顶多是水印或不可见 OCR 层
+    （同 2026-09-14 留档：「扫描件 + 不可见 OCR 文字层按『有没有文字』判会判成文字版，
+    是错的」）。**再加一条「字数少到只可能是水印」才改判**，这样带完整 OCR 文字层的
+    扫描件行为逐字不变——那种页的文字层有几百上千字，仍然当文字用，不白扔。
+    """
+    if not pages:
+        return {}
+    pdf_cfg = cfg.get("pdf") or {}
+    # 升级上来的机器上 `config/formats.yaml` 里没有这一格（bll/config 命中第一份就整份返回、
+    # 不与模板合并），所以**代码层必须有同样的缺省**——这个坑本仓已经踩过三次。
+    cap = int(pdf_cfg.get("scan_watermark_chars", PDF_WATERMARK_CHARS))
+    suspect = [i for i, t in pages if min_chars <= len(t.strip()) <= cap]
+    if not suspect:
+        return {}
+    try:
+        from bll.dwg.pdf_classify import image_cover_of_pages, load_params
+
+        floor = float(load_params()["scan_cover_floor"])
+        covers = image_cover_of_pages(p, suspect)
+    except Exception as exc:                # noqa: BLE001 - 判不出就照旧按字数判
+        print(f"[content] 算不出 {p.name} 的图片覆盖: {exc!r}", file=sys.stderr, flush=True)
+        return {}
+    sizes = {i: len(t.strip()) for i, t in pages}
+    return {i: sizes[i] for i in suspect if covers.get(i, 0.0) >= floor}
 
 
 def _wants_direct(cfg: dict) -> bool:
@@ -452,7 +505,8 @@ def _fill_pdf_text(p: Path, out: Content, cfg: dict, pages: list[tuple[int, str]
     # 挡住「只抽纯文字层会把表格的行边界拼没」（本文件头有留档，真实合同上实测过）。
     # 实测：同一页单独放进来划出 12×8，拼在一张扫描页后面就是 0 张。
     # 要挡的只有矢量图纸（pdfplumber 在那上面有 89 秒的记录）。
-    tables = _pdf_tables(p, cfg, [i for i, _t in pages]) if got.kind != "pdf_vector" else {}
+    tables, tilted = (_pdf_tables(p, cfg, [i for i, _t in pages])
+                      if got.kind != "pdf_vector" else ({}, {}))
     chunks: list[str] = []
     for i, text in pages:
         if not text.strip():
@@ -470,27 +524,64 @@ def _fill_pdf_text(p: Path, out: Content, cfg: dict, pages: list[tuple[int, str]
     if out.grids:
         out.flags.append(f"这份 PDF 上划出了 {len(out.grids)} 张表，列与行已经按版面对齐——"
                          "整理的时候以对齐好的那几张为准")
+    if tilted:
+        # **这句断言只对正立的页成立**，所以躺着 / 倒着的页一张表都不划，并且说出来
+        # （2026-09-18 erpf-55 实测报出、本会话用 /Rotate 四向复验）。
+        sideways = sorted(i for i, how in tilted.items() if how == "sideways")
+        flipped = sorted(i for i, how in tilted.items() if how == "flipped")
+        if sideways:
+            out.flags.append(f"第 {_page_list(sideways)} 页的内容是横躺着的，按版面划出来的表会"
+                             "整张转置（行列对调），所以这几页没有划表——纯文字那一份是好的；"
+                             "要这几页的表格，先把这份 PDF 的方向转正再放进来")
+        if flipped:
+            out.flags.append(f"第 {_page_list(flipped)} 页的内容是倒过来的（上下颠倒），"
+                             "这几页没有划表，而且**连纯文字都是逐字倒着抽出来的**"
+                             "（93395.15 会变成 51.59339）——这几页的内容一概不可信，"
+                             "先把方向转正再放进来".replace("**", ""))
 
 
-def _pdf_tables(p: Path, cfg: dict, page_nos: list[int]) -> dict[int, list[list[list[str]]]]:
+def _pdf_tables(p: Path, cfg: dict,
+                page_nos: list[int]) -> tuple[dict[int, list[list[list[str]]]], dict[int, str]]:
     """用 pdfplumber 逐页划表。**只给 pdf_text 用**（矢量图纸上它有 89 秒的记录）。
 
-    划不出来就返回空——那不是错，很多 PDF 本来就没有表格线。
+    返回 `(逐页的表, 逐页不正的朝向)`。划不出来就返回空——那不是错，很多 PDF 本来就没有表格线。
+
+    **页面不正立的一张都不划**（2026-09-18 erpf-55 实测报出，本会话用同一份真实合同
+    造 /Rotate 0/90/180/270 四向复验）：
+    - 躺着（90 / 270）：划出来的表**整张转置**（正立 12×8 → 8×18），行列对调；
+    - 倒置（180）：形状看着正常（仍是 12×8），但**每一格的字符串逐字倒读**
+      （`93395.15` → `51.59339`、`0.00` → `00.0`）。
+    要命的地方在于 `ai_convert.check_numbers` 那道防幻觉闸门**拦不住**：倒过来那串本来
+    就在 `Content.text` 里（它就是原文抽出来的），回查必然命中——正是 CLAUDE.md 写明的
+    盲区「数字回查证明不了行列对不对」。而 `_fill_pdf_text` 原先**无条件**给这几张表贴
+    「列与行已经按版面对齐，以这一份为准」，等于模块把没校验过的东西标成权威交给 AI
+    （铁律 1 的反面）。所以不正的页不划表、并如实说为什么。
+
+    判据取 pdfplumber 看到的字符朝向（**已经应用过 `/Rotate`**，所以人在预览里把方向转正
+    之后这里自然就放行，与「转换前确认方向」那条改动咬合，不是两套判据）：
+    `upright=False` 占多数 = 躺着；`upright` 为真但字符矩阵的 a/d 为负 = 倒置。
+    `page.chars` 与 `extract_tables` 共享同一份对象缓存，所以这一判几乎不花钱（实测 87ms/页，
+    与随后的划表共用）。
     """
     pdf_cfg = cfg.get("pdf") or {}
     if not bool(pdf_cfg.get("tables", True)):
-        return {}
+        return {}, {}
     cap = int(pdf_cfg.get("max_table_pages", 20))
     wanted = set(page_nos[:cap])
     out: dict[int, list[list[list[str]]]] = {}
+    tilted: dict[int, str] = {}
     try:
         import pdfplumber
     except ImportError:
-        return {}
+        return {}, {}
     try:
         with pdfplumber.open(str(p)) as pdf:
             for i, page in enumerate(pdf.pages, start=1):
                 if i not in wanted:
+                    continue
+                how = _page_tilt(page)
+                if how:
+                    tilted[i] = how
                     continue
                 for raw in page.extract_tables() or []:
                     grid = [[("" if c is None else str(c).replace("\n", " ").strip())
@@ -500,8 +591,34 @@ def _pdf_tables(p: Path, cfg: dict, page_nos: list[int]) -> dict[int, list[list[
                         out.setdefault(i, []).append(grid)
     except Exception as exc:  # noqa: BLE001 - 划不出表不该让整份读取失败
         print(f"[content] pdfplumber 划表失败 {p}: {exc!r}", file=sys.stderr, flush=True)
-        return {}
-    return out
+        return {}, {}
+    return out, tilted
+
+
+def _page_tilt(page) -> str:
+    """这一页的字符朝向：""（正立）/ "sideways"（横躺）/ "flipped"（上下颠倒）。
+
+    判不出来一律当正立——**这道判据只用来收回一句断言，不该反过来把好页子拦掉**。
+    """
+    try:
+        chars = page.chars or []
+    except Exception as exc:                # noqa: BLE001 - 读不了就当正立
+        print(f"[content] 读不出第 {getattr(page, 'page_number', '?')} 页的字符: {exc!r}",
+              file=sys.stderr, flush=True)
+        return ""
+    if len(chars) < 8:                      # 字太少判不准（页码、水印那种）
+        return ""
+    half = len(chars) / 2.0
+    if sum(1 for c in chars if not c.get("upright")) > half:
+        return "sideways"
+    # 倒置的页 `upright` 仍是真（字还是横着写的，只是整页转了 180 度），
+    # 要看矩阵：(a, b, c, d) 里 a 与 d 同时为负
+    flipped = 0
+    for c in chars:
+        m = c.get("matrix") or (1, 0, 0, 1, 0, 0)
+        if len(m) >= 4 and m[0] < 0 and m[3] < 0:
+            flipped += 1
+    return "flipped" if flipped > half else ""
 
 
 def _fill_pdf_images(p: Path, out: Content, cfg: dict, page_nos: list[int],
