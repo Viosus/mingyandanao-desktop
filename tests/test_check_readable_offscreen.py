@@ -57,7 +57,34 @@ def _rows(n_err=0, n_warn=0, n_info=0):
 
 
 def _visible(page) -> int:
-    return sum(not page._table.isRowHidden(r) for r in range(page._table.rowCount()))
+    """看得见**几条发现**。
+
+    2026-09-20 报告取代发现表之后，一条发现占好几行（编号那行 + 说明 + 应为/实际），
+    而抬头、小标题这些行恒可见——数行数已经不等于数发现了，
+    所以经 `_finding_at` 换算回发现下标再去重。
+    """
+    seen = set()
+    for r in range(page._table.rowCount()):
+        if page._table.isRowHidden(r):
+            continue
+        idx = page._finding_at(r)
+        if idx >= 0:
+            seen.add(idx)
+    return len(seen)
+
+
+def _row_of(page, idx: int) -> int:
+    """第 idx 条发现在报告里的第一行（选中 / 双击要用行号）。"""
+    for r in range(page._table.rowCount()):
+        if page._finding_at(r) == idx:
+            return r
+    raise AssertionError(f"报告里找不到第 {idx} 条发现")
+
+
+def _report(page) -> str:
+    """报告整段文字（逐行拼起来）。"""
+    return "\n".join((page._table.item(r, 0).text() if page._table.item(r, 0) else "")
+                      for r in range(page._table.rowCount()))
 
 
 # ------------------------------------------------- 页面上不再有第二处结论
@@ -122,10 +149,14 @@ def test_not_checked_is_folded_away_but_counted_in_plain_sight(page) -> None:
     assert "（9）" in page._blocked_btn.text(), "没核成的条数要明写在按钮上"
     assert "（3）" in page._todo_btn.text() and "（12）" in page._all_btn.text()
 
+    # 2026-09-20 换成报告之后，**同因的几条按设计归拢成一行**（2026-09-15 立的口径：
+    # 7 条「任务单未提供」收成一行）。所以「切过去能看见 9 条」变成
+    # 「那一行明写着这 9 条」——条数一个都没藏，只是不再刷 9 行屏。
     page._set_bucket("cannot_check")
-    assert _visible(page) == 9
+    assert "这 9 条没跑" in _report(page)
     page._set_bucket("all")
-    assert _visible(page) == 12
+    assert _visible(page) >= 3, "全部分区里要处理的那几条要回来"
+    assert "这 9 条没跑" in _report(page)
 
 
 def test_clear_filter_resets_the_bucket_too(page) -> None:
@@ -135,28 +166,38 @@ def test_clear_filter_resets_the_bucket_too(page) -> None:
     page.apply_params({"severity": "error"})
     assert _visible(page) == 3
     page._clear_filter()
-    assert _visible(page) == 12, "恢复后要能看见全部 12 条，含 4 条没核成的"
+    # 8 条要处理的逐条列出 + 没核成那 4 条归拢成的**一行**（它挂着其中一条，
+    # 所以按发现数去重是 8 + 1 = 9）。条数一个都没藏，只是不再刷 4 行屏。
+    assert _visible(page) == 9, "恢复后要处理的 8 条都要回来（加上归拢那一行）"
+    assert "这 4 条没跑" in _report(page), "没核成的 4 条一个都没藏，只是收成一行"
 
 
 # ---------------------------------------------------------------- 位置与详情
 
-def test_location_is_split_and_carries_no_absolute_path(page) -> None:
+def test_the_page_shows_a_report_not_a_findings_table(page) -> None:
+    """2026-09-20 用户：「核对完只给用户看报告，现在的错误表可以弃用。」
+
+    五列的发现表没了，换成一列的报告；出处仍然要摆出来，而且**不许带绝对路径**
+    （原先那一列以 60 字符的绝对路径打头，2026-09-14 收掉的）。
+    """
     page._show_findings(_rows(n_err=1))
-    headers = [page._table.horizontalHeaderItem(c).text()
-               for c in range(page._table.columnCount())]
-    assert headers == ["要紧程度", "查的是什么", "哪份文件", "哪一处", "怎么回事"]
-    assert page._table.item(0, 2).text() == "b.xls"
-    assert page._table.item(0, 3).text() == "1-玻璃单 · 玻璃编号 A-12"
-    for c in (2, 3):
-        assert "\\" not in page._table.item(0, c).text()
-        assert r"D:\a\b.xls" in page._table.item(0, c).toolTip(), "全貌要在 tooltip 里"
+    assert page._table.columnCount() == 1
+    head = page._table.horizontalHeaderItem(0).text()
+    assert "报告" in head and "双击" in head
+
+    text = _report(page)
+    assert "一、要核实的" in text and "二、其他可关注的" in text
+    assert "b.xls" in text and "1-玻璃单 · 玻璃编号 A-12" in text
+    assert "\\" not in text, "报告里不许出现绝对路径"
+    at = _row_of(page, 0)
+    assert r"D:\a\b.xls" in page._table.item(at, 0).toolTip(), "全貌要在 tooltip 里"
 
 
-def test_every_cell_has_a_tooltip(page) -> None:
-    """列宽上限 320px 是全局的，长文案在表里必然被截——每一格都要能看到全文。"""
+def test_every_finding_line_has_a_tooltip(page) -> None:
+    """窄窗下长说明仍可能看不全——带编号的那几行都要能看到全文。"""
     page._show_findings(_rows(n_err=1))
-    for c in range(page._table.columnCount()):
-        assert page._table.item(0, c).toolTip(), f"第 {c} 列没有 tooltip"
+    at = _row_of(page, 0)
+    assert page._table.item(at, 0).toolTip(), "带编号的那一行没有 tooltip"
 
 
 def test_rule_tooltip_drops_the_english_id(page) -> None:
@@ -164,7 +205,7 @@ def test_rule_tooltip_drops_the_english_id(page) -> None:
     from PySide6.QtCore import Qt
 
     page._show_findings(_rows(n_err=1))
-    item = page._table.item(0, 1)
+    item = page._table.item(_row_of(page, 0), 0)
     assert item.data(Qt.ItemDataRole.UserRole) == "area-formula"
     assert "area-formula" not in item.toolTip()
     assert item.toolTip(), "但 tooltip 不能空（test_table_menu 也在看这条）"
@@ -172,7 +213,7 @@ def test_rule_tooltip_drops_the_english_id(page) -> None:
 
 def test_detail_panel_shows_the_whole_thing(page) -> None:
     page._show_findings(_rows(n_err=1))
-    page._table.selectRow(0)
+    page._table.selectRow(_row_of(page, 0))
     text = page._detail.text()
     assert "怎么回事：单件面积与宽×高不符 0" in text
     assert "应该是：8.079㎡" in text and "实际是：8.579㎡" in text
@@ -182,9 +223,18 @@ def test_detail_panel_shows_the_whole_thing(page) -> None:
 
 def test_detail_panel_says_so_when_there_is_no_file(page) -> None:
     page._show_findings(_rows(n_info=1))
-    page._table.setCurrentCell(0, 0)
+    page._table.setCurrentCell(_row_of(page, 0), 0)
     page._on_row_selected()
     assert "没有记下是哪份文件" in page._detail.text()
+
+
+def test_double_clicking_a_heading_says_so_instead_of_doing_nothing(page) -> None:
+    """报告里抬头、小标题、「对上了」那几行没有出处——**双击要说一句**，
+    别让人以为坏了（铁律 6：点了没反应是最糟的表现）。"""
+    page._show_findings(_rows(n_err=1))
+    said = page._locate_row(page._table.item(0, 0))     # 第 0 行是抬头
+    assert "抬头" in said or "小结" in said
+    assert "双击带编号的那几条" in said
 
 
 # ---------------------------------------------------------------- 没得比 ≠ 对不上

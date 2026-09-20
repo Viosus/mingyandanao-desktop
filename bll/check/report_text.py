@@ -52,7 +52,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from bll.check.present import bucket_of, clip, split_where
+from bll.check.present import bucket_of, clip
 
 #: 排版用的缩进（UI 纯文字，不用符号图标——铁律 5）
 _BULLET = "　· "
@@ -134,6 +134,28 @@ def _reason_key(message: str) -> str:
 
 def _add(out: list, text: str, kind: str = "text", finding: int = -1) -> None:
     out.append(ReportLine(text=text, kind=kind, finding=finding))
+
+
+def _place_of(f, cfg: dict | None) -> str:
+    """一条发现的出处，写进报告那一行的括号里。
+
+    **走 `location_cells` 那一份判据，不自己拆 `where`**（2026-09-20 实测踩到）：
+    跨框发现的 `where` 是「核对框 1 · A　对　核对框 2 · B」两边拼起来的一句话，
+    而 2026-09-16 用户拍板「核对框 1 为范本，检查核对框 2 的错误，这样依旧只用弹出
+    一个文件」——被查的是哪一侧存在 `at_where` 里。自己 `split_where` 会把**范本那侧**
+    的文件名与位置摆出来，于是报告点名让人去翻一份不相干的单据，
+    双击打开的却是另一份。行号（`at_hint`）也在这一份判据里。
+    """
+    from bll.check.present import location_cells
+
+    name, at = location_cells(
+        _get(f, "where", "where_text"),
+        source_file=_get(f, "source_file", "source_ref"),
+        severity=_get(f, "severity"),
+        at_hint=_get(f, "at_hint"),
+        at_where=_get(f, "at_where"),
+        cfg=cfg)
+    return "　".join(x for x in (name, at) if x)
 
 
 def _opening(n_main: int, n_cannot: int, n_ok: int) -> str:
@@ -225,11 +247,7 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
             break
         shown += 1
         mark = _MARKS["error"] if _get(f, "severity") == "error" else _MARKS["warn"]
-        # 出处**不收字**：报告是拿去发给人的，读者没有「点开看全文」那一步
-        # （2026-09-15 那条口径）。`at_hint` 里的行号由 rowhint 事先算好接在后面。
-        name, at = split_where(_get(f, "where", "where_text"),
-                               source_file=_get(f, "source_file", "source_ref"))
-        place = "　".join(x for x in (name, at) if x)
+        place = _place_of(f, cfg)
         head = f"{n}. [{mark}] {rule_title(_get(f, 'rule_id'))}"
         _add(out, head + (f"（{place}）" if place else ""), "item", idx)
         body = clip(_get(f, "message"), lim["example_chars"])
@@ -270,9 +288,7 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
                             "（这几条没给出比了多少项）", "detail")
         wrote = True
     for idx, f in soft[: lim["max_todo"]]:
-        name, at = split_where(_get(f, "where", "where_text"),
-                               source_file=_get(f, "source_file", "source_ref"))
-        place = "　".join(x for x in (name, at) if x)
+        place = _place_of(f, cfg)       # 同上：出处的判据只此一份
         said = clip(_get(f, "message"), lim["example_chars"])
         _add(out, _BULLET + (f"{said}（{place}）" if place else said), "item", idx)
         wrote = True
@@ -290,7 +306,11 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
                 name = rule_title(_get(f, "rule_id"))
                 if name not in names:
                     names.append(name)          # 同一条规则报了两次，名字只印一遍
-            _add(out, _BULLET + f"{key}——这 {len(fs)} 条没跑：{'、'.join(names)}", "detail")
+            # 归拢成一行的也要**挂着其中一条**：不挂的话这一行既点不动、也不算数
+            # （界面按 `finding >= 0` 判可点、按它换算分区可见性）。挂第一条，
+            # 它们本来就是同因同类的几条。
+            _add(out, _BULLET + f"{key}——这 {len(fs)} 条没跑：{'、'.join(names)}",
+                 "detail", fs[0][0])
         wrote = True
     if len(groups) > lim["max_cannot"]:
         _add(out, _BULLET + f"另有 {len(groups) - lim['max_cannot']} 类没列出来。", "detail")

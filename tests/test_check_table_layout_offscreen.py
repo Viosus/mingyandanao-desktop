@@ -92,85 +92,45 @@ def _widths(page):
     return [page._table.columnWidth(c) for c in range(page._table.columnCount())]
 
 
-def test_the_message_column_takes_the_leftover_width(shown) -> None:
-    """「怎么回事」吃掉前四列用剩的全部宽度，而不是停在 320px。"""
-    page, host, app = shown
-    page._set_bucket("all")
-    page._show_findings(_rows_mixed())
-    app.processEvents()
-
-    w = _widths(page)
-    assert w[4] > 320, f"最后一列还是被 320 顶着：{w}"
-    # 五列加起来铺满视区，不多不少（±4px 是边框与取整）
-    assert abs(sum(w) - page._table.viewport().width()) <= 4, w
-    assert page._table.horizontalScrollBar().maximum() == 0, f"不该出横向滚动条：{w}"
-
-
-def test_widening_the_window_widens_the_message_column(shown) -> None:
-    """窗口拉宽，最后一列跟着变宽——列宽不是只在填表那一刻算一次。"""
-    page, host, app = shown
-    page._set_bucket("all")
-    page._show_findings(_rows_mixed())
-    app.processEvents()
-    before = _widths(page)[4]
-
-    host.resize(1920, 760)
-    app.processEvents()
-    page._fit_columns()          # resizeEvent 是防抖的，这里直接催一次
-    app.processEvents()
-
-    assert _widths(page)[4] > before
-    assert page._table.horizontalScrollBar().maximum() == 0
-
-
-def test_the_front_columns_stay_within_their_caps(shown) -> None:
-    """前四列各自封顶——把 320 上限解除之后，没有一列能跑飞。"""
-    page, host, app = shown
-    page._set_bucket("all")
-    page._show_findings(_rows_mixed())
-    app.processEvents()
-
-    from activity.check_activity import _table_w
-
-    lim = _table_w()
-    w = _widths(page)
-    assert w[1] <= lim["rule_max_w_px"], w
-    assert w[2] <= lim["file_max_w_px"], w
-    assert w[3] <= lim["where_max_w_px"], w
+def _report(page) -> str:
+    """报告整段文字（逐行拼起来）。2026-09-20 起这张表装的是报告，不是五列发现表。"""
+    return "\n".join((page._table.item(r, 0).text() if page._table.item(r, 0) else "")
+                      for r in range(page._table.rowCount()))
 
 
 def test_a_cross_box_finding_shows_which_file_and_where(shown) -> None:
-    """跨框发现要拆得出文件名与位置——原先这两格是「空 + 九十几个字挤一格」。"""
-    page, host, app = shown
-    page._set_bucket("all")
-    page._show_findings(_rows_mixed())
-    app.processEvents()
+    """跨框发现的文件名与位置要摆出来，而且**不许带绝对路径**。
 
-    at_file = page._table.item(0, 2).text()
-    at = page._table.item(0, 3).text()
-    assert at_file == "26.8.13山东冠鲁歇甲城料单带单价.xls", at_file
-    assert "BL-503" in at, at
-    assert "核对框 1" in at, at
-    # 绝对路径不许出现在表里（2026-09-14 那条护栏，这次不能破）
-    assert "\\" not in at_file and "\\" not in at
-
-
-def test_a_row_with_no_place_says_why_instead_of_going_blank(shown) -> None:
-    """没有出处的那几行要说明白为什么没有，不留白格。
-
-    空白格看着像「系统查不出位置」，实际是「这一项根本没查」——两件事在界面上
-    必须分得出来（同 data_root 那条「全程没有一句话说过这不是云库」的教训）。
+    2026-09-20 起这两样不再是两个格子，而是写在报告那一条的抬头括号里。
+    要守的事没变：看得出是哪份单据、哪一处，且路径不许露出来。
     """
     page, host, app = shown
     page._set_bucket("all")
     page._show_findings(_rows_mixed())
     app.processEvents()
 
-    r = next(r for r in range(page._table.rowCount())
-             if page._table.item(r, 0).text() == "没核成")
-    assert page._table.item(r, 2).text().strip() == "本次没有"
-    assert page._table.item(r, 3).text().strip() == "不指向某一处"
-    assert page._table.item(r, 3).toolTip().strip()
+    text = _report(page)
+    assert "26.8.13山东冠鲁歇甲城料单带单价.xls" in text
+    assert "BL-503" in text and "核对框 1" in text
+    # 绝对路径不许出现（2026-09-14 那条护栏，这次不能破）
+    assert "\\" not in text
+
+
+def test_a_row_with_no_place_says_why_instead_of_going_blank(shown) -> None:
+    """没有出处的那几条要说明白为什么，不留白。
+
+    空白看着像「系统查不出位置」，实际是「这一项根本没查」——两件事在界面上
+    必须分得出来（同 data_root 那条「全程没有一句话说过这不是云库」的教训）。
+    2026-09-20 起这件事由报告第二节那句「…——这 N 条没跑：…」扛。
+    """
+    page, host, app = shown
+    page._set_bucket("all")
+    page._show_findings(_rows_mixed())
+    app.processEvents()
+
+    text = _report(page)
+    assert "二、其他可关注的" in text
+    assert "没跑" in text or "没核成" in text, text
 
 
 def test_rows_are_ordered_by_how_much_they_matter(shown) -> None:
@@ -178,18 +138,22 @@ def test_rows_are_ordered_by_how_much_they_matter(shown) -> None:
 
     按框那条路的原序是**规则注册表顺序**，一条错误能排在九条「任务单未提供」下面；
     按库那条是 SQL 的 ORDER BY severity。同一张表两副面孔本身就是「紊乱」。
+    2026-09-20 起这件事由报告的分节扛：要核实的在第一节（错误标「必改」排在
+    提醒前面），没核成的在第二节。
     """
     page, host, app = shown
     page._set_bucket("all")
     page._show_findings(_rows_mixed())
     app.processEvents()
 
-    got = [page._table.item(r, 0).text() for r in range(page._table.rowCount())]
-    assert got == ["错误", "提醒", "没核成", "没核成", "没核成"], got
+    text = _report(page)
+    assert text.index("一、要核实的") < text.index("二、其他可关注的")
+    assert text.index("[必改]") < text.index("[要核实]"), "错误要排在提醒前面"
+    assert text.index("[要核实]") < text.index("没跑"), "没核成的殿后"
 
 
 def test_an_all_not_checked_run_does_not_open_on_an_empty_table(shown) -> None:
-    """一跑下来全是「没核成」时，别停在空的「要处理的」分区上。
+    """一跑下来全是「没核成」时，别停在空的分区上。
 
     缺省分区是「要处理的」，而真实一跑里这一格常常是 0 条——于是人看到一张空表，
     分区按钮还被置灰，看上去就是「一个位置都没列出来」。
@@ -199,8 +163,9 @@ def test_an_all_not_checked_run_does_not_open_on_an_empty_table(shown) -> None:
     page._show_findings(rows)
     app.processEvents()
 
-    visible = sum(not page._table.isRowHidden(r) for r in range(page._table.rowCount()))
-    assert visible == len(rows), f"自动退到「全部」才对，现在只看得见 {visible} 行"
+    text = _report(page)
+    assert "没跑" in text or "没核成" in text, "自动退到「全部」才对，现在报告里什么都没有"
+    assert any(not page._table.isRowHidden(r) for r in range(page._table.rowCount()))
 
 
 def test_the_user_s_own_bucket_choice_is_not_overridden(shown) -> None:
@@ -227,33 +192,6 @@ def test_layout_defaults_survive_a_config_without_the_new_section(monkeypatch) -
     assert all(isinstance(v, int) and v > 0 for v in got.values()), got
 
 
-def test_squeezing_a_column_takes_only_what_is_needed(shown) -> None:
-    """窗口越窄，「怎么回事」只能越窄——**不许反过来**。
-
-    2026-09-16 对抗式复核实测捞出来的：原先挤压是 `setColumnWidth(c, floor)`
-    无条件砸到下限，缺 1px 也把「哪份文件」那 180px 整段收走，于是
-    窗宽 1366 时最后一列 510px、缩到 1280 反而变成 567px（窄了 86px、宽了 57px），
-    而「哪份文件」恒定停在 140px —— 在 140px 上两份真实单据的名字用 ElideMiddle
-    画出来**逐字相同**，正是 `_MiddleElide` 写了一整段留档要防的那件事。
-    """
-    page, host, app = shown
-    page._set_bucket("all")
-    page._show_findings(_rows_mixed())
-    app.processEvents()
-
-    seen = []
-    for w in (1600, 1500, 1400, 1300, 1280, 1200, 1100):
-        host.resize(w, 760)
-        app.processEvents()
-        page._fit_columns()
-        app.processEvents()
-        seen.append((w, _widths(page)))
-
-    for (w1, a), (w2, b) in zip(seen, seen[1:]):
-        assert b[4] <= a[4], f"窗口从 {w1} 缩到 {w2}，最后一列却从 {a[4]} 变宽到 {b[4]}"
-        assert b[2] <= a[2], f"窗口从 {w1} 缩到 {w2}，「哪份文件」却从 {a[2]} 变宽到 {b[2]}"
-
-
 def test_a_cross_box_finding_points_at_the_box_being_checked(shown) -> None:
     """跨框发现指向**被查的那一框**（核对框 1 当范本）——只弹一份文件，还看得见哪一行。
 
@@ -274,10 +212,11 @@ def test_a_cross_box_finding_points_at_the_box_being_checked(shown) -> None:
     page._show_findings([row])
     app.processEvents()
 
-    at_file = page._table.item(0, 2).text()
-    at = page._table.item(0, 3).text()
-    assert at_file == "ReportServer.pdf", at_file      # 框 2 那一份，不是框 1 的料单
-    assert at.startswith("核对框 2"), at
-    assert "核对框 1" not in at, f"表里只摆被查那一侧：{at}"
-    # 完整的「A 对 B」没有丢——tooltip 拿的是原串
-    assert "核对框 1" in page._table.item(0, 3).toolTip()
+    # 2026-09-20 起出处写在报告那一条的抬头括号里（不再是两个格子），要守的没变：
+    # 摆出来的是**被查那一侧**，完整的「A 对 B」留在 tooltip 里
+    at = next(r for r in range(page._table.rowCount()) if page._finding_at(r) == 0)
+    line = page._table.item(at, 0).text()
+    assert "ReportServer.pdf" in line, line      # 框 2 那一份，不是框 1 的料单
+    assert "核对框 2" in line, line
+    assert "核对框 1" not in line, f"报告里只摆被查那一侧：{line}"
+    assert "核对框 1" in page._table.item(at, 0).toolTip()

@@ -338,15 +338,24 @@ def test_check_page_filters_by_severity(tmp_path, monkeypatch) -> None:
     said = page.on_enter({"severity": "error"})
 
     assert "3" in said and "错误" in said
-    visible = [r for r in range(page._table.rowCount())      # noqa: SLF001
-               if not page._table.isRowHidden(r)]            # noqa: SLF001
-    assert len(visible) == 3
+
+    # 2026-09-20 起这张表装的是**报告**：一条发现占好几行，抬头与小标题那几行
+    # 恒可见（藏掉报告就散架）——所以数的是**看得见几条发现**，不是几行。
+    def _findings_on_screen() -> int:
+        seen = set()
+        for r in range(page._table.rowCount()):              # noqa: SLF001
+            if page._table.isRowHidden(r):                   # noqa: SLF001
+                continue
+            idx = page._finding_at(r)                        # noqa: SLF001
+            if idx >= 0:
+                seen.add(idx)
+        return len(seen)
+
+    assert _findings_on_screen() == 3
 
     # 「看全部」恢复
     page._clear_filter()                                     # noqa: SLF001
-    visible = [r for r in range(page._table.rowCount())      # noqa: SLF001
-               if not page._table.isRowHidden(r)]            # noqa: SLF001
-    assert len(visible) == 8
+    assert _findings_on_screen() == 8
 
 
 def test_check_page_reports_when_no_such_severity(tmp_path, monkeypatch) -> None:

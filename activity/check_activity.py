@@ -45,12 +45,12 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QComboBox,
     QPushButton,
     QScrollArea,
     QSplitter,
-    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -75,7 +75,13 @@ from ui.widgets.table_menu import install_row_menu
 # - 「期望」「实际」撤进下方的详情条——绝大多数规则的 message 里已经把这两样复述了
 #   一遍（见 rules.py:196-200、cross_box.py:258-262），摆在表里只是白占宽度；
 # - 表头用大白话，受众是运营部门下单核对的人，不是写规则的人。
-_COLUMNS = ("要紧程度", "查的是什么", "哪份文件", "哪一处", "怎么回事")
+#: 2026-09-20 用户：「核对完只给用户看报告，现在的错误表可以弃用。」
+#: 于是这张表从「五列的发现表」变成**一列的报告**——每一行就是报告里的一行，
+#: 逐条编号、带「应为 / 实际」，由 `bll/check/report_text.build_lines` 排好。
+#: **仍然是 QTableWidget 不是 QListWidget**：右键菜单（忽略 / 恢复 / 问 AI / 打开文件）、
+#: 多选、双击跳转这一整套都挂在 `install_row_menu(table…)` 上，换控件等于把它们全重写一遍，
+#: 而那几样都是真在用的功能。一列的表在外观上就是一段报告。
+_COLUMNS = ("核对报告（双击一条，跳到原件里出问题的那一处）",)
 #: info 改叫「没核成」——它表示这一项**根本没查**（缺任务单、缺图纸、没得比），
 #: 原先叫「说明」，和真问题摆在同一张表里，运营分不出哪些是结论、哪些是没查成。
 _SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "没核成"}
@@ -122,21 +128,6 @@ def _table_w() -> dict:
     except Exception:
         pass
     return out
-
-
-class _MiddleElide(QStyledItemDelegate):
-    """文字太长时从**中间**收，不从末尾收（2026-09-16）。
-
-    只给发现表的「哪份文件」那一列用。真实单据的文件名前缀常常一模一样
-    （`26.8.13山东冠鲁昌平区…` 与 `26.8.13山东冠鲁歇甲城…` 前九个字逐字相同），
-    默认的 ElideRight 把两行画成同一串字，人分不出哪条发现是哪份单子。
-    **在画的时候收，不改格子里的文字**——改文字就要自己管幂等，
-    而且会让按文本断言的测试与「复制这一格」的人拿到带省略号的假名字。
-    """
-
-    def initStyleOption(self, option, index):    # noqa: N802  (Qt 的名字)
-        super().initStyleOption(option, index)
-        option.textElideMode = Qt.TextElideMode.ElideMiddle
 
 
 class _RunCheckWorker(QThread):
@@ -514,10 +505,11 @@ class CheckActivity(PageActivity):
         # 注意：`setMaximumSectionSize` 传 16777215 这类大数会被 Qt **静默忽略**，
         # 只有 -1 有效（实测，PySide6 与 PySide2 一致）。
         self._table.horizontalHeader().setMaximumSectionSize(-1)
-        #: 「哪份文件」那一列从中间收（真实文件名前缀常常一模一样，见 `_MiddleElide`）。
-        #: delegate 存成属性，否则 PySide 那头没人持有引用会被回收掉。
-        self._file_elide = _MiddleElide(self._table)
-        self._table.setItemDelegateForColumn(2, self._file_elide)
+        # 报告那一列要能折行：逐条说明本来就长（最长 208 字），一列摆不下就得折，
+        # 不然又回到「只看得见前几个字」（2026-09-16 用户报过一次）
+        self._table.setWordWrap(True)
+        self._table.verticalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents)
         split.addWidget(self._table)
 
         self._detail = QLabel("选中上面任意一条，这里会把整段说明摆出来。")
@@ -542,7 +534,10 @@ class CheckActivity(PageActivity):
         self._rows: list[dict] = []
         self._menu = install_row_menu(
             self._table, kind="check_finding", label="核对发现",
-            row_getter=lambda i: self._rows[i] if 0 <= i < len(self._rows) else None,
+            # 报告一条占好几行，所以经 `_finding_at` 换算；抬头那几行给 None，
+            # 右键菜单自己会因为拿不到行而不摆「忽略」那几项
+            row_getter=lambda i: (self._rows[self._finding_at(i)]
+                                  if self._finding_at(i) >= 0 else None),
             on_ask=self._ask_about, on_result=lambda s: self._hint.setText(s),
             extra=self._extend_menu)
         self._menu.ask_ai.connect(self.ask_ai)
@@ -1231,40 +1226,58 @@ class CheckActivity(PageActivity):
                 "这一次没有发现问题。要看这一次到底核了什么、哪些对上了，点「复制核对报告」。")
         self._rows = rows
         self._severities = [str(row.get("severity") or "") for row in rows]
-        self._table.setRowCount(len(rows))
-        for r, row in enumerate(rows):
-            rid = str(row.get("rule_id") or "")
-            where = str(row.get("where_text", row.get("where", "")) or "")
-            src = str(row.get("source_ref", row.get("source_file", "")) or "")
-            at_file, at = location_cells(
-                where, source_file=src, severity=str(row.get("severity") or ""),
-                at_hint=str(row.get("at_hint") or ""),
-                at_where=str(row.get("at_where") or ""))
-            values = (
-                _SEVERITY_ZH.get(row.get("severity"), row.get("severity") or ""),
-                rule_title(rid), at_file, at, row.get("message", ""),
-            )
-            for c, value in enumerate(values):
-                item = QTableWidgetItem(str(value if value is not None else ""))
-                if c == 1:
-                    # 中文给人看，原 id 留在数据里供筛选与追溯。
-                    # tooltip 只给中文说明——「（规则 area-formula）」那半是给写规则的人看的，
-                    # 受众是运营，技术词收进 UserRole 就够（2026-09-14）。
-                    item.setData(Qt.ItemDataRole.UserRole, rid)
-                    item.setToolTip(rule_desc(rid) or rule_title(rid))
-                elif c in (2, 3):
-                    # 缩写过的东西必须有地方看到全貌，否则就是把信息藏了（铁律 3）
-                    item.setToolTip(where_tooltip(where, source_file=src) or str(value))
-                else:
-                    # 每一格都给 tooltip：窄窗下最后一列仍可能被截，全文要有去处
-                    item.setToolTip(str(value or ""))
-                self._table.setItem(r, c, item)
-        # **这里原先是 `resizeColumnsToContents()`**——它把最后一列也一并 resize，
-        # 被全局 320px 上限夹住，于是把建表时 stretch 好的宽度整个盖掉（见 `_build`
-        # 里那段留档）。现在只量前四列、最后一列留给 stretch，由 `_fit_columns` 做。
+        # 报告排版归 `report_text`（核对页与对话那条路共用同一份，不会出两种报告）。
+        # 每一行带着它对应 `self._rows` 里第几条，`_line_finding` 就是那份对照表
+        # ——双击跳转、右键忽略、按分区隐藏都照它走。
+        lines = self._build_report_lines()
+        self._line_finding = [int(getattr(ln, "finding", -1)) for ln in lines]
+        self._table.setRowCount(len(lines))
+        for r, ln in enumerate(lines):
+            item = QTableWidgetItem(ln.text)
+            idx = int(getattr(ln, "finding", -1))
+            if 0 <= idx < len(rows):
+                row = rows[idx]
+                rid = str(row.get("rule_id") or "")
+                where = str(row.get("where_text", row.get("where", "")) or "")
+                src = str(row.get("source_ref", row.get("source_file", "")) or "")
+                item.setData(Qt.ItemDataRole.UserRole, rid)
+                # 缩写过的东西必须有地方看到全貌，否则就是把信息藏了（铁律 3）
+                item.setToolTip("\n".join(x for x in (
+                    rule_desc(rid) or rule_title(rid),
+                    where_tooltip(where, source_file=src),
+                    str(row.get("message") or ""),
+                ) if x))
+            self._table.setItem(r, 0, item)
         self._pick_default_bucket()
         self._refresh_visibility()
         self._on_row_selected()
+
+    def _build_report_lines(self) -> list:
+        """这一次的报告有哪几行。排版归 `bll/check/report_text`，本页一个数都不算。"""
+        from bll.check.report_text import build_lines
+
+        try:
+            from bll.config import load_check_rules
+
+            cfg = load_check_rules() or {}
+        except Exception:       # noqa: BLE001 - 配置坏了不该让报告整个出不来
+            cfg = {}
+        return build_lines(self._rows, checked_rules=self._report_rules,
+                           tallies=self._report_tallies, scope=self._report_scope,
+                           heading=self._report_heading or "核对报告", cfg=cfg)
+
+    def _finding_at(self, idx: int) -> int:
+        """报告第 idx 行对应 `self._rows` 里第几条。-1 = 抬头 / 小标题这类，点了没意义。
+
+        **这一处是「表格行号 = 发现下标」那个老假设的唯一替身**：换成报告之后
+        一条发现占好几行（编号那行 + 说明 + 应为 / 实际），两者再也不是一一对应。
+        """
+        got = getattr(self, "_line_finding", [])
+        if 0 <= idx < len(got):
+            n = int(got[idx])
+            if 0 <= n < len(self._rows):
+                return n
+        return -1
 
     def _pick_default_bucket(self) -> None:
         """人没点过分区按钮时，替他挑一个**表里有东西**的分区（2026-09-16）。
@@ -1309,9 +1322,10 @@ class CheckActivity(PageActivity):
         不用 `-`/`*` 做项目符号（铁律 5 纯文字）。
         """
         rows = self._table.selectionModel().selectedRows() if self._table.selectionModel() else []
-        idx = rows[0].row() if rows else self._table.currentRow()
-        if not (0 <= idx < len(self._rows)):
-            self._detail.setText("选中上面任意一条，这里会把整段说明摆出来。")
+        at = rows[0].row() if rows else self._table.currentRow()
+        idx = self._finding_at(at)
+        if idx < 0:
+            self._detail.setText("选中报告里带编号的那几条，这里会把整段说明摆出来。")
             return
         from bll.check.present import location_cells
         from bll.check.rules import rule_desc, rule_title
@@ -1366,9 +1380,14 @@ class CheckActivity(PageActivity):
 
         每一步降级都如实写进底栏——**点了没反应是最糟的表现**（铁律 6）。
         """
-        idx = item.row() if item is not None else self._table.currentRow()
-        if not (0 <= idx < len(self._rows)):
-            return ""
+        at = item.row() if item is not None else self._table.currentRow()
+        idx = self._finding_at(at)
+        if idx < 0:
+            # 抬头、小标题、「对上了」那几行本来就没有出处——**说一句**，
+            # 别让人双击了以为坏了（铁律 6：点了没反应是最糟的表现）
+            said = "这一行是报告的抬头或小结，没有对应的出处。双击带编号的那几条。"
+            self._hint.setText(said)
+            return said
         row = self._rows[idx]
         conn = None
         try:
@@ -1648,70 +1667,15 @@ class CheckActivity(PageActivity):
             timer.start()
 
     def _fit_columns(self) -> None:
-        """排发现表的列宽：前四列量内容并各自封顶，**最后一列吃掉剩下的全部宽度**。
+        """报告只有一列，铺满就行。
 
-        2026-09-16 用户报「『怎么回事』一栏总是不拉伸，以至于只能显示前几个字」。
-        根因与修法见 `_build` 里 `setMaximumSectionSize(-1)` 那段留档。这里只做三件事：
-
-        1. **只量前四列**。`resizeColumnsToContents()` 连最后一列一起量，
-           量出来的是整句话的宽度（127 字那条要 1651px），再被上限夹回 320——
-           正是「总是不拉伸」。最后一列一格都不碰，`stretchLastSection` 自己会铺满。
-        2. **挤压**。前四列加起来太宽时，依次把「哪份文件」「哪一处」往下限收，
-           腾出来的宽度全给最后一列。收到下限还不够就**宁可横向滚动**，
-           也不把说明压成几个字（关掉 stretch、给最后一列一个显式下限宽度）。
-           这里绝不能退回 `resizeColumnToContents(最后一列)`——那正是在修的那个 bug。
-        3. 文件名那一列**从中间收**——两份真实单据的文件名前九个字逐字相同
-           （`26.8.13山东冠鲁…`），默认的 ElideRight 会把两行显示成同一串字，
-           人分不出哪条是哪份。这件事由 `_MiddleElide` 这个 delegate 在**画的时候**做，
-           **不改格子里的文字**（改文字就要管幂等、还会让按文本断言的测试看到省略号）。
-
-        实测（13px 字号、1600px 视区）：五列合计恰好等于视区、零横向滚动，
-        最后一列 805px，127 字的说明看得见 61 字；1920 下 1125px、85 字。
-        PySide6 与 Win7 那套 PySide2 逐条同结论。
+        2026-09-20 报告取代发现表之后，原先那一大套「前四列量内容 + 挤压 + 文件名
+        从中间收」整个不需要了——那几条是为五列表写的（留档见 git 历史）。
+        **行高交给 ResizeToContents**（`_build` 里设的）：逐条说明最长 208 字，
+        一列摆不下要折行，折了才看得全。
         """
         head = self._table.horizontalHeader()
-        if head is None or self._table.columnCount() < len(_COLUMNS):
-            return
-        w = _table_w()
-        for c in range(len(_COLUMNS) - 1):
-            self._table.resizeColumnToContents(c)
-        for c, cap in ((1, w["rule_max_w_px"]), (2, w["file_max_w_px"]),
-                       (3, w["where_max_w_px"])):
-            if self._table.columnWidth(c) > cap:
-                self._table.setColumnWidth(c, cap)
-
-        view = self._table.viewport().width()
-        if view <= 0:
-            # 还没布局（离屏、刚建好还没 show）。这时量出来的宽度没有意义，
-            # 挤压会把列收到下限并留在那儿。等 resizeEvent 再来一次。
-            return
-        used = sum(self._table.columnWidth(c) for c in range(len(_COLUMNS) - 1))
-        spare = view - used
-        if spare < w["message_w_px"]:
-            # **只收缺的那一点，不要整列砸到下限**（2026-09-16 复核实测捞出来的）。
-            # 原先是 `setColumnWidth(c, floor)` 无条件到底：缺 1px 也把「哪份文件」
-            # 那 180px 整段收走，于是**窗口变窄反而让最后一列变宽**——
-            # 实测 1366 宽时 [52,151,283,320,510]，缩到 1280 变成 [52,151,140,320,567]，
-            # 窄了 86px、最后一列却宽了 57px。更糟的是「哪份文件」恒定停在 140px，
-            # 而真实两份单据的名字在 140px 上用 ElideMiddle 画出来**逐字相同**
-            # （`26.8.1….xls`）——正是 `_MiddleElide` 写了一整段留档要防的那件事，
-            # 被这里的下限自己打掉了。现在按需取，宽度随窗口单调。
-            for c, floor in ((2, w["file_min_w_px"]), (3, w["where_min_w_px"])):
-                need = w["message_w_px"] - spare
-                if need <= 0:
-                    break
-                give = self._table.columnWidth(c) - floor
-                take = min(give, need)
-                if take > 0:
-                    self._table.setColumnWidth(c, self._table.columnWidth(c) - take)
-                    spare += take
-        if spare >= w["message_min_w_px"]:
-            head.setStretchLastSection(True)
-        else:
-            # 窄到连下限都给不出：关掉 stretch、显式给下限宽，出横向滚动条。
-            # 半句话比多一根滚动条严重得多（同「回答长度」那条的口径）。
-            head.setStretchLastSection(False)
-            self._table.setColumnWidth(len(_COLUMNS) - 1, w["message_min_w_px"])
+        head.setStretchLastSection(True)
 
     def _refresh_visibility(self) -> None:
         """**行可见性只有这一处**（2026-09-14）。
@@ -1723,7 +1687,14 @@ class CheckActivity(PageActivity):
         from bll.check.present import bucket_of
 
         cfg = self._cfg()
-        for r, sev in enumerate(self._severities):
+        for r in range(self._table.rowCount()):
+            idx = self._finding_at(r)
+            if idx < 0:
+                # **抬头、小标题、「对上了」那几行一律留着**：把它们跟着藏掉，
+                # 剩下的就是一堆没有上下文的碎句子，报告整个散架
+                self._table.setRowHidden(r, False)
+                continue
+            sev = self._severities[idx] if idx < len(self._severities) else ""
             by_sev = bool(self._filter) and sev != self._filter
             by_bucket = self._bucket != "all" and bucket_of(sev, cfg=cfg) != self._bucket
             self._table.setRowHidden(r, by_sev or by_bucket)
@@ -1735,8 +1706,12 @@ class CheckActivity(PageActivity):
         # 列宽在这里算：要等隐藏行定下来，否则量的是上一批残留的行
         self._fit_columns()
         if self._filter:
-            for r, sev in enumerate(self._severities):
-                if sev == self._filter and not self._table.isRowHidden(r):
+            # 滚到**报告里**那一级的第一行（行号已不等于发现下标，经 `_finding_at` 换算）
+            for r in range(self._table.rowCount()):
+                idx = self._finding_at(r)
+                if idx < 0 or self._table.isRowHidden(r):
+                    continue
+                if self._severities[idx] == self._filter:
                     self._table.scrollToItem(self._table.item(r, 0))
                     self._table.selectRow(r)
                     break

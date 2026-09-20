@@ -202,12 +202,18 @@ def test_box_findings_land_in_the_table_with_chinese_rule_names(
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
     boxes, report = _report_and_boxes()
     page._on_box_checked(boxes, report, "")                   # noqa: SLF001
-    assert page._table.rowCount() == 1                        # noqa: SLF001
-    assert page._table.item(0, 0).text() == "错误"             # noqa: SLF001
-    assert page._table.item(0, 1).text() == "两框逐片对账"      # noqa: SLF001
+    # 2026-09-20 起这张表装的是**报告**（一列、一条发现占好几行），不再是五列发现表
     from PySide6.QtCore import Qt
 
-    rid = page._table.item(0, 1).data(Qt.ItemDataRole.UserRole)   # noqa: SLF001
+    assert page._table.columnCount() == 1                     # noqa: SLF001
+    text = "\n".join(page._table.item(r, 0).text()            # noqa: SLF001
+                     for r in range(page._table.rowCount())    # noqa: SLF001
+                     if page._table.item(r, 0))                # noqa: SLF001
+    assert "两框逐片对账" in text, "规则名要用中文摆出来"
+    assert "[必改]" in text, "错误那一条要标出来"
+    at = next(r for r in range(page._table.rowCount())         # noqa: SLF001
+              if page._finding_at(r) == 0)                     # noqa: SLF001
+    rid = page._table.item(at, 0).data(Qt.ItemDataRole.UserRole)   # noqa: SLF001
     assert rid == "box-piece-diff", "原始 rule_id 要留在数据里供追溯"
 
 
@@ -245,7 +251,9 @@ def test_refresh_does_not_wipe_the_box_results(monkeypatch, tmp_path) -> None:
     boxes, report = _report_and_boxes()
     page._on_box_checked(boxes, report, "")                   # noqa: SLF001
     page.refresh()
-    assert page._table.rowCount() == 1                        # noqa: SLF001
+    assert page._table.rowCount() > 1, "报告至少有抬头 + 那一条"   # noqa: SLF001
+    assert any(page._finding_at(r) == 0                        # noqa: SLF001
+               for r in range(page._table.rowCount())), "那一条发现还在"  # noqa: SLF001
 
 
 def test_box_worker_runs_off_the_gui_thread(monkeypatch, tmp_path) -> None:
