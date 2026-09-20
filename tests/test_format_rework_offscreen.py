@@ -271,3 +271,47 @@ def test_read_image_bytes_accepts_pdf_and_rejects_others(tmp_path) -> None:
     _minimal_pdf(pdf)
     data, err = read_image_bytes(pdf)
     assert not err and data[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+# ------------------------------- 接单页「导出订单/合同」跳过来就把挑文件端出来（2026-09-20）
+
+def test_arriving_from_the_intake_page_opens_the_order_file_picker(monkeypatch, tmp_path) -> None:
+    """用户 2026-09-20：「点击就会跳转到格式页并且自动打开『从这一单的文件里选』功能」。
+
+    离屏这里 `_exec_dialogs=False`，所以不真 exec——验的是落对页签、说对话、
+    **并且真的排了那个弹窗**（排没排用一个假的 `_choose_order_file` 记下来）。
+    """
+    page, db_path = _page(monkeypatch, tmp_path)
+    page._exec_dialogs = False                              # noqa: SLF001
+    page._tabs.setCurrentIndex(1)                           # 先待在「读图纠错」上，看它切不切回来
+    oid = _order_other(db_path)
+    page.context_provider = lambda: _ctx(oid)
+
+    called: list[str] = []
+    monkeypatch.setattr(page, "_choose_order_file", lambda which: called.append(which))
+    said = page.apply_params({"focus": "pick_order_file"})
+
+    assert page._tabs.currentIndex() == 0                   # noqa: SLF001 - 回「料单转换」
+    assert "JX-9" in said and "导出 Excel 的格式" in said
+    assert called == [], "_exec_dialogs=False 时不该真去弹"
+
+    # 真会弹的那一路：排进事件循环下一轮（不能当场 exec，那会把导航卡在半路）
+    page._exec_dialogs = True                               # noqa: SLF001
+    page.apply_params({"focus": "pick_order_file"})
+    assert called == [], "应当是 singleShot 排队，不是当场调用"
+    _app.processEvents()
+    assert called == ["any"]
+
+
+def test_arriving_without_a_locked_order_says_how_to_lock_one(monkeypatch, tmp_path) -> None:
+    """没锁定单时**不许假装列过**：说清回接单页怎么锁，且一个弹窗都不排。"""
+    page, _db = _page(monkeypatch, tmp_path)
+    page._exec_dialogs = True                               # noqa: SLF001
+    called: list[str] = []
+    monkeypatch.setattr(page, "_choose_order_file", lambda which: called.append(which))
+
+    said = page.apply_params({"focus": "pick_order_file"})
+    _app.processEvents()
+    assert called == []
+    assert "合同号" in said and "接单页" in said
+    assert "正在列" not in said

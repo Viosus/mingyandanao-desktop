@@ -91,7 +91,9 @@ def _minimal_pdf(path: Path) -> None:
 def test_intake_page_has_import_export_and_three_tabs(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
     texts = [b.text() for b in page.findChildren(QPushButton)]
-    assert "导入资料" in texts and "导出订单" in texts
+    # 2026-09-20 用户：两个键并成「导出订单/合同」（点它跳格式页挑这一单的文件）
+    assert "导入资料" in texts and "导出订单/合同" in texts
+    assert "导出合同" not in texts                            # 并进上面那一个了
     assert "从客户文件夹导入" not in texts                    # 合进「导入资料」里了
     # 2026-09-07 用户第 6 条：沟通记录页签下线，换成 订单概况 + 更改记录
     assert [page._tabs.tabText(i) for i in range(page._tabs.count())] == [  # noqa: SLF001
@@ -701,3 +703,67 @@ def test_preview_without_oss_key_still_says_the_file_is_gone(monkeypatch, tmp_pa
            "oss_key": "", "preview_kind": "pdf", "order_id": None, "customer": ""}
     said = page._preview_file(row)                       # noqa: SLF001
     assert "还没上云" in said and "本机也找不到" in said
+
+
+# ------------------------------------------- 顶栏那两个键并成一个，跳格式页（2026-09-20）
+
+def test_the_merged_button_jumps_to_the_format_page_with_this_order(monkeypatch, tmp_path):
+    """用户：「两个按键并成『导出订单/合同』，点击就会跳转到格式页并且自动打开
+    『从这一单的文件里选』功能」。"""
+    page, _ = _page(monkeypatch, tmp_path)
+    page.select_customer("山东冠鲁玻璃")
+    page.create_order_no(project_name="歇甲庄二期")
+    oid = page.current_order_id()
+    no = page.current_order_no()
+    jumps: list[tuple] = []
+    page.navigate.connect(lambda p, q: jumps.append((p, q)))
+
+    said = page.export_doc_via_format()
+    assert jumps == [("format", {"focus": "pick_order_file"})]
+    assert no in said and "格式页" in said
+    # 顶栏那颗键连的就是它
+    btn = next(b for b in page.findChildren(QPushButton) if b.text() == "导出订单/合同")
+    btn.click()
+    assert jumps[-1] == ("format", {"focus": "pick_order_file"})
+
+
+def test_the_merged_button_does_not_mint_a_number_just_to_list_files(monkeypatch, tmp_path):
+    """**这条路不建号**（和 `_export_doc` 那条不同）：给一张刚建号的空单列文件，
+    列出来必然是空的，等于白弹一个对话框。没锁定就说清楚怎么锁定，且不跳页。"""
+    page, _ = _page(monkeypatch, tmp_path)
+    assert page.current_order_id() is None
+    jumps: list[tuple] = []
+    page.navigate.connect(lambda p, q: jumps.append((p, q)))
+
+    said = page.export_doc_via_format()
+    assert jumps == [], "没锁定单就不该跳走"
+    assert "合同号" in said and "订单表" in said
+
+
+def test_the_database_path_is_still_reachable_from_the_row_menu(monkeypatch, tmp_path):
+    """**按库里这一单直接出单据那条没删**，挪到订单表右键。
+
+    它读的是人核过的库内明细与报价、零模型（铁律 1），而且报价页
+    「报价完成，回去出单」整条回程全靠它起头——没有起头的人，那条回程就是
+    本仓反复记的「写好了没人调用 = 这个功能不存在」。
+    """
+    from PySide6.QtWidgets import QMenu
+
+    page, db_path = _page(monkeypatch, tmp_path)
+    page.select_customer("山东冠鲁玻璃")
+    page.create_order_no(project_name="歇甲庄二期")
+    oid = page.current_order_id()
+    _add_lines(db_path, oid, priced=True)
+    rows = [o for o in page._order_rows if o.get("id") == oid]   # noqa: SLF001
+    assert rows
+
+    menu = QMenu()
+    page._orders_menu_extra(menu, rows)                          # noqa: SLF001
+    texts = [a.text() for a in menu.actions()]
+    assert "按库里这一单出订单…" in texts and "按库里这一单出合同…" in texts
+
+    jumps: list[tuple] = []
+    page.navigate.connect(lambda p, q: jumps.append((p, q)))
+    said = page._export_row_doc(rows, "contract")                # noqa: SLF001
+    assert "已打开合同表单" in said
+    assert jumps[-1] == ("form", {"form": "contract", "order_id": oid})

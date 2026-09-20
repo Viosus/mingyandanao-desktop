@@ -2724,6 +2724,32 @@ class FormatActivity(PageDragFeedback, PageActivity):
             if drawing_no and Path(path).suffix.lower() in _DRAWING_SUFFIXES:
                 self._pending_drawing_no = drawing_no
             return self.open_path(path)
+        if focus == "pick_order_file":
+            # 接单页「导出订单/合同」跳过来（2026-09-20 用户拍板）：落到「料单转换」那一页签，
+            # 把「从这一单的文件里选（含云端）」**直接端出来**——人在接单页已经表达过
+            # 「要出这一单的单据」，到了这儿再叫他点一次框、再从菜单里挑一次，就是让他
+            # 把同一件事说两遍。
+            from PySide6.QtCore import QTimer
+
+            self._tabs.setCurrentIndex(0)
+            ctx = self.order_context()
+            if ctx.get("order_id") is None:
+                # 这一句和接单页那边说的是同一件事，但**指路不同**：那边人还在能填的地方，
+                # 这边得把他指回去（同本仓「措辞不同，指路必须一致」那条）
+                said = ("已打开「格式」页，但还不知道是哪一单："
+                        "回接单页在检索栏的「合同号」里填上，或点中订单表里那一行，再点「导出订单/合同」。")
+                self._hint.setText(said)
+                return said
+            if self._exec_dialogs:
+                # **要等这一页真的显示出来再弹**：apply_params 还在壳层切页那一串调用里，
+                # 当场 exec 会把导航卡在半路——调用方拿不到返回值（接单页那句提示条就写不出来），
+                # 而人看到的是一个浮在旧页面上的对话框。singleShot(0) 排到事件循环下一轮。
+                QTimer.singleShot(0, lambda: self._choose_order_file("any"))
+            said = (f"已打开「格式」页，正在列合同号「{ctx.get('order_no') or ''}」名下的文件"
+                    "（认的是库里的记录，不是某个目录；只在云上的会先取回本机）："
+                    "选一份，再在「导出 Excel 的格式」里选出订单 / 合同 / 明细 / 对账单哪一种。")
+            self._hint.setText(said)
+            return said
         if focus == "readhints":
             self._tabs.setCurrentIndex(1)
             self.refresh_hints()

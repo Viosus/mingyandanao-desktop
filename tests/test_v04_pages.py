@@ -97,7 +97,8 @@ def test_orders_page_no_longer_exports_deliverables(win) -> None:
     texts = [b.text() for b in page.findChildren(QPushButton)]
     for deliverable in ("提料分单", "带价料单", "生产任务单", "合同文书"):
         assert not any(deliverable in t for t in texts), f"接单页出现交付物导出:{texts}"
-    assert "导出订单" in texts and "导入资料" in texts
+    # 2026-09-20 用户：「导出订单」「导出合同」并成「导出订单/合同」（点它跳格式页挑本单文件）
+    assert "导出订单/合同" in texts and "导入资料" in texts
 
 
 def test_deliver_page_has_the_four_exits(win) -> None:

@@ -15,6 +15,12 @@
   「导出订单」出《锦绣前程玻璃有限责任公司订单》（bll/exports_order_xls.py）；
   「导出合同」出加工承揽合同（bll/exports_contract_xls.py）与 / 或大合同（bll/exports_contract.py），
   在合同表单的「合同版式」里选，缺省两份都出。两条路前置完全一样，公共件是 `_export_doc`。
+- 2026-09-20（用户「两个按键并成『导出订单/合同』，点击就会跳转到格式页并且自动打开
+  『从这一单的文件里选』功能」）：顶栏那两个键**并回一个**，点它走
+  `export_doc_via_format` → 格式页 `focus="pick_order_file"`；出哪一种单据在格式页的
+  「导出 Excel 的格式」里选（那里比这儿分得细：订单 / 合同附明细 / 合同不附 / 明细 / 对账单两种）。
+  **`_export_doc` 那条（按库里这一单的明细与报价出单据，零模型）没删**，挪到订单表右键
+  「按库里这一单出订单 / 合同」——它是报价页「报价完成，回去出单」整条回程的起头。
 - 2026-09-05（用户 4 条）：**去掉客户 / 单号选择器，概览卡片整个砍掉，筛选栏升级成全局检索**
   （三页签共用，bll/store/order_filter.LedgerFilter）；「导入资料」与「从客户文件夹导入」
   合成一个按钮两个选项。
@@ -121,23 +127,19 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                                     "检索栏里填着客户 / 合同号时，导进来的资料归到它们名下")
         self._import_btn.clicked.connect(self._show_import_menu)
         head.addWidget(self._import_btn)
-        self._export_btn = QPushButton("导出订单")
+        # 2026-09-20 用户：「两个按键并成『导出订单/合同』，点击就会跳转到格式页并且
+        # 自动打开『从这一单的文件里选』功能」。09-14 拆出来的那两个键在这里并回一个
+        # ——**出哪一种单据的选择挪到格式页**，那里的「导出 Excel 的格式」现在摆着
+        # 订单 / 加工承揽合同（附明细 / 不附）/ 订货明细 / 对账单（两种列位），
+        # 比接单页两个按钮分得细，再在这儿分一次就是两处各写一份。
+        self._export_btn = QPushButton("导出订单/合同")
         set_btn_role(self._export_btn, "ghost")
-        self._export_btn.setToolTip("出这一单的《锦绣前程玻璃有限责任公司订单》（Excel，一行一片玻璃，"
-                                    "尾部是合计金额 / 预付订金 / 应付余额与业务经理 / 客户确认 / 制单人）。"
-                                    "还没有合同号会先弹出建号对话框（临时号已预填，点一下就行）；"
-                                    "明细没有价会先转到报价页；价格齐了打开订单表单")
-        self._export_btn.clicked.connect(self.export_order)
+        self._export_btn.setToolTip("跳到格式页，并把这一单名下的文件（含只在云端的）端出来挑一份；"
+                                    "选好之后在那里的「导出 Excel 的格式」里选订单 / 合同 / 明细 / 对账单。"
+                                    "要按库里这一单的明细与报价直接出单据（不读文件、不过模型），"
+                                    "在订单那张表上右键")
+        self._export_btn.clicked.connect(self.export_doc_via_format)
         head.addWidget(self._export_btn)
-        # 2026-09-14 用户：「导出订单和导出合同是两回事，应该有两个键」
-        self._export_contract_btn = QPushButton("导出合同")
-        set_btn_role(self._export_contract_btn, "ghost")
-        self._export_contract_btn.setToolTip("出这一单的合同（未盖章）：加工承揽合同（Excel，逐片明细，"
-                                             "要客户签字盖章回传的那一份）与大合同（Word，按配置汇总、带完整条款），"
-                                             "在合同表单的「合同版式」里选，缺省两份都出。"
-                                             "前面几步与「导出订单」一样")
-        self._export_contract_btn.clicked.connect(self.export_contract)
-        head.addWidget(self._export_contract_btn)
         refresh = QPushButton("刷新")
         set_btn_role(refresh, "ghost")
         refresh.clicked.connect(self.refresh)
@@ -1062,6 +1064,32 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         act.setEnabled(i >= 0)
         act.setToolTip("跳到「文件」页签，列的是库里这一单名下的文件（含只在云端的）")
         menu.addAction("填单据号…", lambda: self._doc_no_for_rows(rows))
+        # 2026-09-20：顶栏那两个键并成「导出订单/合同」跳格式页之后，**按库里这一单直接出单据**
+        # 那条路（建号 → 没价转报价页 → 表单 → 确定性渲染，零模型）在界面上就没有入口了。
+        # 它不是旧功能的残余：它读的是人核过的库内明细与报价，比「让模型再读一遍原件」确定
+        # （铁律 1），而且报价页的「报价完成，回去出单」整条回程全靠它起头——没有起头的人，
+        # 那条回程就是本仓反复记的「写好了没人调用 = 这个功能不存在」。所以挪到这儿，没有删。
+        menu.addSeparator()
+        for key, what in (("order", "订单"), ("contract", "合同")):
+            act = menu.addAction(f"按库里这一单出{what}…",
+                                 lambda _=False, k=key, r=rows: self._export_row_doc(r, k))
+            act.setEnabled(bool(rows))
+            act.setToolTip(f"不读文件、不过模型：直接拿库里这一单的逐片明细与报价出{what}。"
+                           "没有合同号会先建号，明细没有价会先转报价页")
+
+    def _export_row_doc(self, rows: list[dict], form_key: str) -> str:
+        """订单行右键「按库里这一单出订单 / 合同」：先把这一行锁成当前单，再走 `_export_doc`。
+
+        锁定只记 id、**不往检索栏里写字**（同 `_doc_no_for_rows`，2026-09-11 第 5 条：
+        右键出一份单据不该顺手把视野筛掉）。
+        """
+        if not rows:
+            return "先选中一单。"
+        oid = rows[0].get("id")
+        if oid is not None:
+            self._picked_order_id = int(oid)
+            self._update_stats_text()   # 页眉立刻跟上：让人看清这一份出给哪一单
+        return self._export_doc(form_key)
 
     def _doc_no_for_rows(self, rows: list[dict]) -> str:
         """订单行右键「填单据号」：先把这一单锁定为当前单，再走填单据号对话框。
@@ -1841,6 +1869,39 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return said
 
     # ================================================================ 导出订单
+
+    def export_doc_via_format(self) -> str:
+        """顶栏「导出订单/合同」：跳到格式页，并把这一单名下的文件端出来挑。
+
+        2026-09-20 用户拍板：「两个按键并成『导出订单/合同』，点击就会跳转到格式页
+        并且自动打开『从这一单的文件里选』功能」。
+
+        **和下面 `_export_doc` 那条路是两回事，别混**：
+        · 这条读的是**这一单名下的某一份原件**（合同扫描件、料单、下单资料…），
+          由 qwen 抄成表单再套真模板——原件上写了什么就出什么；
+        · `_export_doc` 那条读的是**库里这一单的明细与报价**，零模型、确定性，
+          没明细 / 没价会先转报价页。它现在挂在订单表的右键上（`_orders_menu_extra`）。
+        两条出的都是厂里那几种版式，用的还是同一份渲染代码，差别只在数从哪儿来。
+
+        **这里不建号**（与 `_export_doc` 不同）：那边建号是因为单号是出单据的连接键，
+        而这边要的是「这一单名下已经有的文件」——给一张刚建号的空单列文件，
+        列出来必然是空的，等于白弹一个对话框。没锁定就说清楚怎么锁定。
+        """
+        oid = self.current_order_id()
+        if oid is None:
+            said = ("还没有锁定是哪一单：在上面检索栏的「合同号」里填上，"
+                    "或者在订单表里点中那一行，再点「导出订单/合同」。")
+            self._hint.setText(said)
+            return said
+        no = self.current_order_no()
+        said = (f"已跳到格式页，正在列合同号「{no}」名下的文件（含只在云端的）："
+                "选一份要转的原件，再在那里的「导出 Excel 的格式」里选出哪一种单据。")
+        self._hint.setText(said)
+        # **不带 order_id**：格式页认的是壳层 `order_context()`，而它正是照
+        # `current_order_id()` 算的（含这里点中的那一行）——同一件事已经说过一遍了。
+        # 多传一个没人读的参数，就是本仓记的那种「旋钮转了没反应」。
+        self.go("format", {"focus": "pick_order_file"})
+        return said
 
     def export_order(self) -> str:
         """「导出订单」：出厂里那张《锦绣前程玻璃有限责任公司订单》（Excel，逐片明细）。"""
