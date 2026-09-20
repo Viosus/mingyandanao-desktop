@@ -69,6 +69,11 @@ class LocatePlan:
     sheet_name: str = ""        # Excel 分表名
     row_no: int | None = None   # 1 起
     drawing_no: str = ""
+    #: 要在页上点亮的那串字（玻璃编号 / 单号这类）。**只给 PDF 那一路用**，
+    #: 而且**只是看的时候亮着**——`ui/widgets/pdf_viewer` 走 Qt 自带的搜索高亮，
+    #: 画在视图上，这份 PDF 一个字节都不动（2026-09-20 用户点名：「高亮不能修改 pdf」）。
+    #: 算不出就空着：找不到时预览会如实说「只停到了页」，绝不假装点亮过。
+    highlight: str = ""
     depth: str = "none"         # row / sheet / page / drawing_no / file / none
     said: str = ""              # 中文人话：定位到了哪一层、为什么只到这一层
     ok: bool = False            # 有没有东西可打开
@@ -251,6 +256,10 @@ def plan_for(row: dict, conn=None, *, cfg: dict | None = None) -> LocatePlan:
     if kind == "pdf":
         task_no = task_no_of(where)
         page = page_of_task_sheet(conn, task_no, file_id) if task_no else None
+        # 页上点亮哪一串：优先玻璃编号（它在页面上是逐片印着的、最好找），
+        # 没有就退回单号。**两样都取自出处原文，不拼不猜**（铁律 3）——
+        # 找不到时预览会如实说「只停到了页」，所以这里宁可给空。
+        plan.highlight = glass_no_of(where) or task_no
         if page:
             plan.page, plan.depth = page, "page"
             plan.said = (f"已打开 {name} 并停在第 {page} 页（任务单 {task_no} 在这一页）。"

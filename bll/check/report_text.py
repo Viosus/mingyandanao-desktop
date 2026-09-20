@@ -305,8 +305,10 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
         _add(out, "")
         n = min(len(main), lim["max_todo"])
         which = "、".join(str(i) for i in range(1, n + 1))
+        # **说的动作要与真的能做的那个一致**：界面上跳转接的是双击（与全应用一致），
+        # 写「点一条」的话人点一下没反应，就成了自己给自己制造的「点了没反应」
         _add(out, f"上面第 {which} 条要你来定：规则只能指出两边对不上，"
-                  "改成哪一个得人拍板。点一条可以跳到原件里出问题的那一处。", "tail")
+                  "改成哪一个得人拍板。双击一条可以跳到原件里出问题的那一处。", "tail")
 
     while out and not out[-1].text:
         out.pop()

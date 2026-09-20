@@ -1413,10 +1413,18 @@ class CheckActivity(PageActivity):
             # ——`open_at_page` 里已有这套降级，不在这里重写。
             from ui.widgets.pdf_viewer import PdfPreviewDialog
 
-            dlg = PdfPreviewDialog(plan.path, self, page=plan.page)
+            # `highlight` 只是**看的时候**亮着（Qt 的搜索高亮画在视图上），
+            # 这份 PDF 一个字节都不动（2026-09-20 用户点名）
+            dlg = PdfPreviewDialog(plan.path, self, page=plan.page,
+                                   highlight=plan.highlight)
             if dlg.ok:
-                dlg.exec()
-                return ""
+                # **先 exec 再问点亮了几处**：搜索是异步的，模态循环转起来结果才回得来。
+                # 反过来当场问，拿到的恒是 0，会说出一句「没在这份 PDF 里找到」的假话。
+                if self._exec_dialogs:
+                    dlg.exec()
+                else:
+                    dlg.wait_for_highlight()    # 离屏：没有模态循环，自己等一下
+                return dlg.highlight_note()
             ok, note = open_at_page(plan.path, plan.page)
             return "" if ok else f"　{note}"
         if plan.kind == "dxf":
