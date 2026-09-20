@@ -153,7 +153,8 @@ def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
 
 #: 版式 key → 渲染那种单据的函数名（都在 bll/exports_*，与接单页「导出合同 / 导出订单」同一份代码）
 _SHEET_RENDERERS = {
-    "contract": ("bll.exports_contract_xls", "render_contract_sheet"),
+    "contract": ("bll.exports_contract_xls", "render_contract_with_detail_sheet"),
+    "contract_flat": ("bll.exports_contract_xls", "render_contract_flat_sheet"),
     "order": ("bll.exports_order_xls", "render_order_sheet"),
     "statement": ("bll.exports_statement_xls", "render_statement_sheet"),
     "statement_plain": ("bll.exports_statement_xls", "render_statement_plain_sheet"),
@@ -228,7 +229,9 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
 
 
 #: 版式 key → 中文名（说话用）
-_LAYOUT_ZH = {"contract": "加工承揽合同", "order": "订单", "detail": "订货明细",
+_LAYOUT_ZH = {"contract": "加工承揽合同（附明细表）",
+              "contract_flat": "加工承揽合同（不附明细）",
+              "order": "订单", "detail": "订货明细",
               "statement": "对账单（带序号）", "statement_plain": "对账单（不带序号）"}
 
 

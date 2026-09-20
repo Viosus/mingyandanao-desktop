@@ -1225,6 +1225,27 @@
   对账日期缺省填今天（北京时间）——**只有这一格可以这么补**，它是「这份对账单哪天开的」，
   不是从原始单据上抄来的业务日期。测试 `tests/test_exports_statement_xls.py`。
 
+- **合同在格式页摆成两条：附明细 / 不附（2026-09-20 用户「当填写合同的时候，需要有两个选项，
+  一个是带明细一个是不带。不带就等于所有信息写第一页上」）**。在此之前格式页只有一条
+  「加工承揽合同」，附不附由 `wants_detail` 自己判（表单没选过就按行数，2026-09-18 立的
+  `min_detail_rows`）——**而格式页那条路上根本没有表单**，人没有任何办法说了算。
+  现在 `excel_layouts` 摆两条、**同一份模板** `加工承揽合同.xlsx`：`contract`（附明细表）与
+  `contract_flat`（不附，全写在第一页）。
+  **判据仍然只有 `wants_detail` 一处**：两个新出口 `render_contract_with_detail_sheet` /
+  `render_contract_flat_sheet` 只是把 `values["detail_sheet"]` 钉成 `DETAIL_YES` / `DETAIL_NO`
+  再调同一个 `render_contract_sheet`。**别在渲染器里另写一个 if**——本仓反复吃过
+  「两处各写一份判据，修了一处另一处还错着」的亏（`pdf_scale.is_scale_pair` 那条）。
+  **接单页那条路一个字没动**：它的 `detail_sheet` 由 `config/forms.yaml` 的表单给，
+  没给时仍然走行数自动判，41 条既有测试全绿。
+  连带四处：`any_export._SHEET_RENDERERS` / `DOC_LAYOUTS`（「哪几种是整份文书」判据只此一份）、
+  `_LAYOUT_ZH`、`ai_form._DOC_ZH` 与 `_RULES_ALIAS`（`contract_flat` 的格式规矩**共用
+  `prompt_doc_format.md` 的 `## contract` 那一节**，不另起一节：附不附是版式不是写法）。
+  `_declared()` 那条「配置里没提到的内置版式补在后面」2026-09-17 就加了，所以
+  **老机器上那份只列着一条 contract 的 `formats.yaml` 也能看见新的 `contract_flat`**
+  （升级机器读不到新增配置段那个坑，这次没再踩）。
+  测试 `tests/test_exports_contract_xls.py` 末四条：附 → 两张表且合同那张写「具体尺寸见明细」、
+  不附 → 一张表且逐片编号直接在第一页、两条都摆在下拉里且都是整份文书、接单页自动判不变。
+
 - **起不来的时候必须留下一个字（2026-09-17 用户报「应用重启不出来了」查出来的洞）**：
   那次事故本身**没复现**——四条启动路各试了两到五次全都正常起来（`python main.py`、
   `pythonw main.py`、`启动.bat`、装在 `C:\Program Files` 的 exe），RDS 实测

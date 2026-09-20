@@ -37,6 +37,7 @@ from bll.formats.content import Content
 #: 版式 key → 这种单据在提示词里叫什么
 _DOC_ZH = {
     "contract": "加工承揽合同",
+    "contract_flat": "加工承揽合同",
     "order": "锦绣前程玻璃有限责任公司订单",
     "detail": "订货明细",
     "statement": "对账单",
@@ -81,7 +82,7 @@ def _thinking() -> bool | None:
 _RULES_PATH = Path(__file__).resolve().parents[2] / "config" / "prompt_doc_format.md"
 
 #: 没有自己那一节的版式，用同族那一节
-_RULES_ALIAS = {"statement_plain": "statement"}
+_RULES_ALIAS = {"statement_plain": "statement", "contract_flat": "contract"}
 
 
 def _rules_text() -> str:

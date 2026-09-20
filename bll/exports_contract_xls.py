@@ -245,6 +245,29 @@ def render_contract_xlsx(conn: sqlite3.Connection, order_id: int, values: dict, 
     return out, missing, note
 
 
+#: 「附 / 不附」这两个词的规范写法（`_DETAIL_CHOICES` 认得的那两个长的）
+DETAIL_YES = "附（合同写汇总、明细挂逐片）"
+DETAIL_NO = "不附（合同里直接逐片列）"
+
+
+def render_contract_with_detail_sheet(data: dict, values: dict, **kw):
+    """加工承揽合同 + 《订货明细》第二张表。
+
+    2026-09-20 用户：「当填写合同的时候，需要有两个选项，一个是带明细一个是不带。」
+    格式页那条路的 `values` 是 qwen 从原件里读出来的，里面**不会有**表单那一格
+    `detail_sheet`，于是一直走「行数少就不附」那条**自动判**——人从来没得选。
+    现在格式页摆两条版式，各自把那一格钉死；**判据仍然只有 `wants_detail` 一处**
+    （不另写一套），接单页那条路一个字没动。
+    """
+    return render_contract_sheet(data, {**(values or {}), "detail_sheet": DETAIL_YES}, **kw)
+
+
+def render_contract_flat_sheet(data: dict, values: dict, **kw):
+    """加工承揽合同，**不附明细**——逐片尺寸直接列在合同这一张上（用户：「不带就等于
+    所有信息写第一页上」）。真实单据两种都有，这一种是一两片玻璃时更常见的那种。"""
+    return render_contract_sheet(data, {**(values or {}), "detail_sheet": DETAIL_NO}, **kw)
+
+
 def render_contract_sheet(data: dict, values: dict, *,
                           out_path: str | Path | None = None,
                           missing: list[str] | None = None,

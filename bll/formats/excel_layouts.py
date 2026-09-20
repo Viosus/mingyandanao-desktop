@@ -77,7 +77,12 @@ class ExcelLayout:
 #: ——它们真要有地方放加工要求，栏没了要当场说，不能默默印一份没有加工要求的合同。
 _BUILTIN_LAYOUTS = (
     {"key": "order", "title": "订单", "template": "订单.xlsx"},
-    {"key": "contract", "title": "加工承揽合同", "template": "加工承揽合同.xlsx"},
+    # 合同摆两条（2026-09-20 用户：「当填写合同的时候，需要有两个选项，一个是带明细一个
+    # 是不带。不带就等于所有信息写第一页上」）。**同一份模板**，差别只在附不附第二张明细表。
+    {"key": "contract", "title": "加工承揽合同（附明细表）",
+     "template": "加工承揽合同.xlsx"},
+    {"key": "contract_flat", "title": "加工承揽合同（不附，全写在第一页）",
+     "template": "加工承揽合同.xlsx"},
     {"key": "detail", "title": "订货明细", "template": "明细.xlsx"},
     {"key": "statement", "title": "对账单（带序号）", "template": "对账单.xlsx",
      "block": False},

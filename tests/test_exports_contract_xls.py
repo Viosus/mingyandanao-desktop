@@ -626,3 +626,81 @@ def test_a_short_product_name_keeps_the_template_height(out_dir):
     tpl = openpyxl.load_workbook(str(TEMPLATE))["加工承揽合同"]
     row = _row_of(ws, "产品名称：")
     assert ws.row_dimensions[row].height == tpl.row_dimensions[7].height
+
+
+# ---------------------------------------------------------------- 附 / 不附，两个选项
+
+def _two_pieces() -> tuple[dict, dict]:
+    """一单两片玻璃，两种版式各渲一次用。"""
+    data = {
+        "customer": "河北金昌达玻璃制品有限公司", "contract_no": "JX20260920001",
+        "items": [
+            {"product_config": "12mm超白钢化", "glass_no": "BL-01",
+             "height_mm": 4653, "width_mm": 1736, "qty": 2, "unit_price": 570,
+             "area_m2": 16.16, "amount": 9211.2},
+            {"product_config": "12mm超白钢化", "glass_no": "BL-02",
+             "height_mm": 3554, "width_mm": 1614, "qty": 3, "unit_price": 570,
+             "area_m2": 17.21, "amount": 9809.7},
+        ],
+        "contract_extras": [],
+    }
+    return data, {"customer": data["customer"], "contract_no": data["contract_no"],
+                  "requirements": "精磨四边"}
+
+
+def test_with_detail_puts_the_pieces_on_a_second_sheet(tmp_path) -> None:
+    """「附明细表」：合同那张按产品写汇总，逐片挂第二张《订货明细》。"""
+    import openpyxl
+
+    from bll.exports_contract_xls import render_contract_with_detail_sheet
+
+    data, values = _two_pieces()
+    out, _missing, note = render_contract_with_detail_sheet(
+        data, values, out_path=tmp_path / "附.xlsx")
+    wb = openpyxl.load_workbook(out)
+    assert wb.sheetnames == ["加工承揽合同", "明细"], wb.sheetnames
+    said = "".join(str(c.value) for r in wb["加工承揽合同"].iter_rows() for c in r if c.value)
+    assert "具体尺寸见明细" in said
+    assert "BL-01" not in said, "逐片编号应当在明细那张上，不在合同这张"
+    assert "BL-01" in "".join(str(c.value) for r in wb["明细"].iter_rows() for c in r if c.value)
+    assert "明细" in note
+
+
+def test_without_detail_writes_everything_on_the_first_page(tmp_path) -> None:
+    """**用户 2026-09-20 点名的那一半**：「不带就等于所有信息写第一页上」。"""
+    import openpyxl
+
+    from bll.exports_contract_xls import render_contract_flat_sheet
+
+    data, values = _two_pieces()
+    out, _missing, _note = render_contract_flat_sheet(
+        data, values, out_path=tmp_path / "不附.xlsx")
+    wb = openpyxl.load_workbook(out)
+    assert wb.sheetnames == ["加工承揽合同"], "不附就只该有一张表"
+    said = "".join(str(c.value) for r in wb["加工承揽合同"].iter_rows() for c in r if c.value)
+    assert "BL-01" in said and "BL-02" in said, "逐片编号要直接写在第一页上"
+    assert "具体尺寸见明细" not in said, "没有第二张表了，就别再让人去看明细"
+
+
+def test_the_two_choices_are_both_offered_and_both_are_real_documents() -> None:
+    """两条都要摆在格式页那个下拉里，而且都得是「整份文书」那一路。"""
+    from bll.formats.any_export import DOC_LAYOUTS, _LAYOUT_ZH   # noqa: PLC2701
+    from bll.formats.excel_layouts import available
+
+    keys = {lay.key: lay for lay in available()}
+    assert "contract" in keys and "contract_flat" in keys
+    assert keys["contract"].ok and keys["contract_flat"].ok
+    assert keys["contract"].template == keys["contract_flat"].template, "同一份模板"
+    assert {"contract", "contract_flat"} <= set(DOC_LAYOUTS)
+    assert "附" in _LAYOUT_ZH["contract"] and "不附" in _LAYOUT_ZH["contract_flat"]
+
+
+def test_the_order_page_form_still_decides_for_itself(tmp_path) -> None:
+    """**接单页那条路一个字没动**：它的 `detail_sheet` 由表单给，
+    没给时仍然走「行数少就不附」那条自动判（2026-09-18 的口径）。"""
+    from bll.exports_contract_xls import wants_detail
+
+    assert wants_detail({"detail_sheet": "附"}) is True
+    assert wants_detail({"detail_sheet": "不附"}) is False
+    assert wants_detail({}, rows=1) is False, "没选过、又只有一行：不附"
+    assert wants_detail({}, rows=9) is True
