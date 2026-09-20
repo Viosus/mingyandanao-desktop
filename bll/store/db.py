@@ -516,6 +516,33 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
+# 转换规则，**按人存**（2026-09-20 用户：「把转换规则绑定用户，每个用户都有自己的规则……
+# 所以只是本地保存规则不可取」）。一行 = 一个人的一份提示词；`owner` 是登录账号，
+# 单机模式下是空串（那台机器上只有一个「人」）。正文整份存，不拆条目——拆了之后
+# 「同一条规矩在两台机器上被改成两样」要合并，而这是一份给模型看的文字，没有可合并的语义。
+_DOC_RULES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_by TEXT NOT NULL DEFAULT ''
+)
+"""
+
+#: **不进 `verify_schema` 那张必需名单**的表（2026-09-20 立）。
+#:
+#: 为什么要有这一档：`verify_schema` 缺一张表就抛 `DbUnavailable`，而共库上 `erpf_app`
+#: **没有建表权**——把新表加进 `_TABLES`，所有客户端在管理员执行那条 DDL 之前**直接连不上库**
+#: （同 CLAUDE.md 记的「往 `_ADDED_COLUMNS` 加列」那个坑，代价是一样的）。
+#: 所以：SQLite 上照建（`ensure_schema`）、DDL 照进 `--print-ddl` 给管理员，
+#: 但**核对时不要求它在**。用它的那条路自己兜住「表还没建」并如实说（`bll/formats/rules_store`）。
+#: 一句话：**没有这张表只是少一个功能，不能变成「谁都连不上库」。**
+_OPTIONAL_TABLES: dict[str, str] = {
+    "doc_rules": _DOC_RULES_TABLE_SQL,
+}
+
 _TABLES: dict[str, str] = {
     "orders": _ORDERS_TABLE_SQL,
     "form_drafts": _FORM_DRAFTS_TABLE_SQL,
@@ -761,9 +788,10 @@ def mysql_schema(prefix: str = "erpf_") -> dict:
     """
     from bll.store import dbapi
 
+    # 可选表也要进 DDL：管理员照着建了，「规则跟着人走」才成立；没建也不影响连库
     tables = [(name, dbapi.to_mysql_ddl(name, ddl.format(name=name), prefix=prefix,
                                         column_types=_MYSQL_COLUMN_TYPES))
-              for name, ddl in _TABLES.items()]
+              for name, ddl in {**_TABLES, **_OPTIONAL_TABLES}.items()]
     indexes = [dbapi.to_mysql_index(sql, prefix=prefix) for sql in _INDEXES]
     columns = [(table, col, dbapi.mysql_column_ddl(table, col, ddl, column_types=_MYSQL_COLUMN_TYPES))
                for table, cols in _ADDED_COLUMNS.items() for col, ddl in cols.items()]
@@ -941,7 +969,13 @@ def connect(db_path: str | Path | None = None):
             blocked = company_db_login_gate(cfg)
             if blocked:
                 raise dbapi.DbUnavailable(blocked)
-            return dbapi.connect_mysql(cfg, tables=tuple(_TABLES), verify=verify_schema)
+            # **可选表也要进这张名单**：它只管「SQL 里这个名字要不要加 erpf_ 前缀」，
+            # 与「必须存在」无关（那是 verify_schema 的事，它只看 _TABLES）。
+            # 漏了的后果很隐蔽：`SELECT … FROM doc_rules` 不会被翻成 `erpf_doc_rules`，
+            # 于是 1146 报的是 `doc_rules` ——看着正好像「表还没建」，
+            # 管理员照着建了 `erpf_doc_rules` 也永远好不了（2026-09-20 写规则同步时差点漏掉）。
+            return dbapi.connect_mysql(cfg, tables=tuple({**_TABLES, **_OPTIONAL_TABLES}),
+                                       verify=verify_schema)
         path = default_db_path()
     else:
         path = Path(db_path)
@@ -958,7 +992,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     """建表 + 补列 + 建索引（全幂等，每次 connect 都跑）。"""
     import sys
 
-    for name, ddl in _TABLES.items():
+    for name, ddl in {**_TABLES, **_OPTIONAL_TABLES}.items():
         conn.execute(ddl.format(name=name))
     added = _ensure_columns(conn)
     for idx in _INDEXES:

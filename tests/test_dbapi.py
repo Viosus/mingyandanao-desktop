@@ -21,7 +21,11 @@ import pytest  # noqa: E402
 
 from bll.store import db, dbapi  # noqa: E402
 
-TABLES = tuple(db._TABLES)  # noqa: SLF001
+# 2026-09-20 起还有一档「可选表」（`doc_rules`，转换规则按人存）：**SQL 翻译要认它**
+# （不然 `FROM doc_rules` 不会被翻成 `erpf_doc_rules`），但 `verify_schema`
+# 不要求它存在——共库上 erpf_app 没有建表权，要求它存在就是「谁都连不上库」。
+TABLES = tuple({**db._TABLES, **db._OPTIONAL_TABLES})  # noqa: SLF001
+REQUIRED_TABLES = tuple(db._TABLES)  # noqa: SLF001
 PREFIX = "erpf_"
 
 
@@ -126,9 +130,13 @@ def test_no_sqlite_only_null_safe_equality():
 # ---------------------------------------------------------------- DDL
 
 def test_mysql_ddl_for_every_table():
+    """建表语句要覆盖**每一张**表，含可选那一档——管理员照着建了，
+    「规则跟着人走」才成立；漏了它，那个功能在所有云端机器上永远是本机模式。"""
     schema = db.mysql_schema(PREFIX)
     names = [n for n, _ in schema["tables"]]
     assert names == list(TABLES)
+    assert "doc_rules" in names
+    assert "doc_rules" not in REQUIRED_TABLES, "可选表不许进 verify_schema 的必需名单"
     for name, ddl in schema["tables"]:
         assert ddl.startswith(f"CREATE TABLE IF NOT EXISTS {PREFIX}{name} (")
         assert ddl.endswith("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci")

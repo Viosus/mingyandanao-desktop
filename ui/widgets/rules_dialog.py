@@ -130,6 +130,20 @@ class RulesDialog(QDialog):
                                    "点了还要再按「保存」才落盘。")
         self._reset_btn.clicked.connect(self._on_reset)
         row.addWidget(self._reset_btn)
+        # 导出 / 导入（2026-09-20 用户：「此规则可以导出给别的用户，所以导出导入功能也要做」）
+        self._export_btn = QPushButton("导出给别人")
+        set_btn_role(self._export_btn, "ghost")
+        self._export_btn.setToolTip("把现在这些规矩写成一份文件，发给别人。"
+                                    "文件开头有一行来历注释（谁、什么时候），正文就是规矩原文。")
+        self._export_btn.clicked.connect(self._on_export)
+        row.addWidget(self._export_btn)
+        self._import_btn = QPushButton("从文件导入")
+        set_btn_role(self._import_btn, "ghost")
+        self._import_btn.setToolTip("读别人给的那一份规矩。**读进来只是放进这个窗**——"
+                                    "看一眼没问题再按「保存」，才会覆盖你自己的那一份。"
+                                    .replace("**", ""))
+        self._import_btn.clicked.connect(self._on_import)
+        row.addWidget(self._import_btn)
         row.addStretch()
 
         buttons = QDialogButtonBox()
@@ -146,7 +160,48 @@ class RulesDialog(QDialog):
 
     # ------------------------------------------------------------------ 读写
 
+    # -------------------------------------------------- 跟着人走（公司库那一份）
+
+    def _owner(self):
+        from bll.formats.rules_store import current_owner
+
+        got = getattr(self, "_owner_cache", None)
+        if got is None:
+            got = current_owner()
+            self._owner_cache = got
+        return got
+
+    def _with_conn(self, fn):
+        """借一次数据库连接。**连不上不是错误**——规则本来就有本机那一份可用。"""
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except Exception:  # noqa: BLE001 - 没登录 / 网断 / 单机没配库，都走本机那一份
+            return fn(None)
+        try:
+            return fn(conn)
+        finally:
+            conn.close()
+
+    def _pull_once(self) -> str:
+        """打开窗时从公司库取一次这个人的规则。返回要显示的那句话。
+
+        **只在打开那一刻拉**：窗开着的时候后台去改人正在编辑的东西，是最难查的一类事故。
+        """
+        from bll.formats.rules_store import pull
+
+        who = self._owner()
+        if not who.username:
+            # 单机 / 没登录：云端根本没有「这个人」的那一份，**连都不用连**。
+            # 这一句省掉的不是零点几秒：`db.connect` 的 connect_timeout 是 8 秒，
+            # 配了云库而网不通的机器上，每开一次这个窗就是 8 秒的「点了没反应」。
+            return ""
+        got = self._with_conn(lambda conn: pull(conn, owner=who))
+        return got.said
+
     def _load(self) -> None:
+        self._sync_said = self._pull_once()        # 先拉，再读本机那一份（拉下来会写它）
         text, where = _cfg.load_prompt_text(RULES_NAME)
         target = _cfg.user_config_dir() / RULES_NAME
         if where is None:
@@ -157,7 +212,20 @@ class RulesDialog(QDialog):
             self._where.setText(f"现在生效的是：{where}\n保存会写到：{target}"
                                 + ("（就是这一份）" if where == target else
                                    "（存了之后就按数据盘那一份来，随程序发的那份不动）"))
+        self._where.setText(self._where.text() + "\n" + self._owner_line())
         self._set_doc(_rules.parse(text))
+
+    def _owner_line(self) -> str:
+        """「这是谁的规则、存在哪儿」——一句话说清，别让人以为改的是全厂共用的那一份。"""
+        who = self._owner()
+        said = f"这一份是「{who.label}」的规矩"
+        if who.standalone:
+            said += "：这台机器没有登录公司账号，所以只存在本机，换台机器不会跟过去。"
+        elif not who.username:
+            said += f"：{who.why_not or '还没登录'}——只存在本机，换台机器不会跟过去。"
+        else:
+            said += "，保存时会一并存进公司库，换台机器登同一个账号就是这一份。"
+        return said + ("　" + self._sync_said if getattr(self, "_sync_said", "") else "")
 
     def _set_doc(self, doc: _rules.RulesDoc) -> None:
         self._doc = doc
@@ -332,8 +400,64 @@ class RulesDialog(QDialog):
                                "数据盘可能不在、或者这个目录没有写权限。")
             return
         self.changed = True
-        self._where.setText(f"现在生效的是：{path}\n保存会写到：{path}（就是这一份）")
-        self._note.setText(f"已经存好了：{path}。下一次转换就按新的来。" + self._missing_note())
+        self._where.setText(f"现在生效的是：{path}\n保存会写到：{path}（就是这一份）\n"
+                            + self._owner_line())
+        # 再推一份到公司库这个人名下。**两件事分开报**：存本机成了而云端没成，
+        # 人下次换机器才会发现规则没跟过来，而当时一个字都没说（2026-09-20 口径）。
+        from bll.formats.rules_store import push
+
+        said = f"已经存好了：{path}。下一次转换就按新的来。"
+        who = self._owner()
+        if who.username:
+            got = self._with_conn(lambda conn: push(conn, text, owner=who))
+            said += "　" + got.said
+        self._note.setText(said + self._missing_note())
+
+    # ------------------------------------------------------------------ 导出 / 导入
+
+    def _on_export(self) -> None:
+        """写一份给别人。**导出的是窗里现在这一份**（含还没保存的改动）——
+        人点「导出给别人」想给的就是眼前看到的东西。"""
+        from PySide6.QtWidgets import QFileDialog
+
+        from bll.formats.rules_store import EXPORT_SUFFIX, export_to
+
+        text = self.text()
+        if not text.strip():
+            self._note.setText("现在一条规矩都没有，没什么可导出的。")
+            return
+        who = self._owner()
+        stem = (who.username or "本机") + "的转换规则"
+        path, _ = QFileDialog.getSaveFileName(self, "导出转换规则", stem + EXPORT_SUFFIX,
+                                              f"转换规则 (*{EXPORT_SUFFIX});;所有文件 (*)")
+        if not path:
+            return
+        try:
+            out = export_to(path, text, owner=who)
+        except OSError as exc:
+            self._note.setText(f"导出没成：写不了那个位置（{exc}）。换一个目录试试。")
+            return
+        self._note.setText(f"已导出：{out}。把这份文件发给别人，"
+                           "他在这个窗里点「从文件导入」就能用上。")
+
+    def _on_import(self) -> None:
+        """读别人给的那一份。**只放进窗里，不落盘**——同「恢复出厂那一份」那条口径：
+        覆不覆盖自己那一份，由人看过之后按保存决定。"""
+        from PySide6.QtWidgets import QFileDialog
+
+        from bll.formats.rules_store import EXPORT_SUFFIX, import_from
+
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选别人给的那份转换规则", "",
+            f"转换规则 (*{EXPORT_SUFFIX} *.md);;所有文件 (*)")
+        if not path:
+            return
+        body, said = import_from(path)
+        if not body:
+            self._note.setText(said)
+            return
+        self._set_doc(_rules.parse(body))
+        self._note.setText(said + self._missing_note())
 
     # ------------------------------------------------------------------ 说人话
 

@@ -92,7 +92,9 @@ def print_grants(user: str, host: str, database: str, prefix: str) -> None:
     _say(f"-- 专用账号（口令自己定，与 /opt/erpf/private/db.yaml 里的一致；不要用 root）")
     _say(f"CREATE USER '{user}'@'{host}' IDENTIFIED BY '<口令>' REQUIRE SSL;")
     _say(f"-- ERPF 自己的表：只给 DML（建表 / 补列由管理员执行 --print-ddl 的输出）")
-    for name in db._TABLES:  # noqa: SLF001
+    # **可选表也要给**（2026-09-20）：实测 `erpf_app` 的授权是**逐表**的，
+    # 只建表不授权 = 表在那儿而应用读不到，症状与「没建」一模一样，却更难查。
+    for name in {**db._TABLES, **db._OPTIONAL_TABLES}:  # noqa: SLF001
         _say(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {database}.{prefix}{name} TO '{user}'@'{host}';")
     _say("-- 若依的表：只读，且只给 ERPF 真会读的这几张（写回是第 2 期，另拍板另授权）")
     for name in RUOYI_READ_TABLES:
