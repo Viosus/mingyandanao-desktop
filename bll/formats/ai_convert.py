@@ -223,6 +223,45 @@ _DOC_TEMPLATE = (
 )
 
 
+def transcribe_first(content: Content, *, cfg: dict | None = None,
+                     progress: Callable[[int], None] | None = None,
+                     should_stop=None) -> tuple[Content, str]:
+    """**只有图的内容，先让视觉模型逐字抄一道**，再把抄出来的文字当正文用。
+
+    返回 `(带上文字的 Content, 中文说明)`；不是纯图、或抄不出来时原样返回、说明为空串。
+
+    2026-09-18 用户：「图片直接转化为 excel，中间没有自动提取文字。」
+    **这不是省事，是准确度**——本仓 2026-08-27 的实测口径写着：视觉模型**抽结构化业务
+    数据不可靠**（对真实回传合同两轮实测，6 个字段最好只对 1 个，还编造过不存在的公司名），
+    而**逐字抄录是准的**（2026-09-16：一张 12 行合成表 → 文字 14.0 秒 214 字全对）。
+    所以「看图直接吐 JSON」是把模型摆在它最不擅长的位置上；拆成两步——
+    视觉只管抄字、文字模型只管把字排进结构——每一步都落在各自擅长的那一格。
+
+    **抄出来的东西恒 `needs_review`**：它毕竟是模型认的，不是文件里本来就有的电子文字
+    （8-27 那条护栏不放宽）。调用方要把这一点原样写进产物。
+    """
+    if content.text.strip() or not content.images:
+        return content, ""
+    said = extract_text(content, cfg=cfg, progress=progress, should_stop=should_stop)
+    if not said.ok or not said.text.strip():
+        # 抄不出来就照旧走看图那条（总比什么都不出强），但要说清这一步没成
+        return content, (said.note or "这张图上的文字没抄出来。")
+    import copy
+
+    got = copy.copy(content)
+    got.text = said.text
+    got.flags = list(content.flags) + list(said.flags)
+    got.flags.append(
+        "这份的文字是视觉模型逐字抄出来的，不是文件里本来就有的电子文字"
+        "——下面的每一格都要对着原图核一遍。"
+        # **这一句非说不可**：`check_numbers` 的「原文」从这一刻起指的是抄出来的那份文字，
+        # 不是那张图。不说的话，产物上「每个数字都在原文里找得到」会被读成「和原图对过了」
+        # ——那是这条链上最像真话的一句假话（同本仓「数字回查证明不了行列对不对」那族）。
+        "所以产物里那句「数字回查」查的是抄出来的这份文字，不是原图：抄错了的数，回查照样说找得到。")
+    got.method = (content.method or "") + "；" + (said.method or "视觉模型抄录")
+    return got, f"先让视觉模型把图上的字抄了一道（{len(said.text)} 字），再按这些字整理。"
+
+
 def to_document(content: Content, *, cfg: dict | None = None,
                 progress: Callable[[int], None] | None = None,
                 should_stop=None) -> AiDoc:
@@ -235,7 +274,13 @@ def to_document(content: Content, *, cfg: dict | None = None,
     if not content.ok:
         out.note = content.note
         return out
+    # **只有图的先抄一道文字**（2026-09-18 用户点名）：看图直接吐结构化 JSON 是视觉模型
+    # 最不擅长的活（8-27 实测 6 个字段最好只对 1 个），逐字抄录才是它准的那一格。
+    content, said_first = transcribe_first(content, cfg=cfg, progress=progress,
+                                           should_stop=should_stop)
     out.flags = list(content.flags)
+    if said_first:
+        out.flags.append(said_first)
 
     if content.kind in ("sheet", "csv") and content.grids:
         # 本来就是表：逐格照搬，**不叫模型**（省 token、也不可能编）。

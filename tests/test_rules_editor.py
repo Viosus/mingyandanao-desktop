@@ -113,8 +113,15 @@ def test_the_dialog_saves_and_takes_effect(dlg) -> None:
 
 
 def test_a_missing_section_is_said_out_loud(dlg) -> None:
-    """节名被改没了 = 那一种单据的规矩整段不发给模型。照存，但要当场说。"""
-    dlg._edit.setPlainText("## common 通用\n只剩通用这一节\n")   # noqa: SLF001
+    """节名被改没了 = 那一种单据的规矩整段不发给模型。照存，但要当场说。
+
+    2026-09-18 这扇窗改成按条目编辑之后，「整份文件」不再摆在一个文本框里
+    （那正是用户点名要改掉的「裸露的 prompt」），所以这一条改从**文档模型**那一侧造场景
+    ——验的还是同一件事：少了 `## contract` 就要当场说出来。
+    """
+    from bll.formats import rules_doc
+
+    dlg._set_doc(rules_doc.parse("## common 通用\n\n- 只剩通用这一节\n"))   # noqa: SLF001
     dlg._on_save()                                              # noqa: SLF001
     said = dlg._note.text()                                     # noqa: SLF001
     assert "contract" in said and "一条都不会发给模型" in said, said

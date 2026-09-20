@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll.config import load_formats_config
+from bll.formats.ai_convert import transcribe_first
 from bll.formats.content import Content
 
 #: 版式 key → 这种单据在提示词里叫什么
@@ -404,9 +405,18 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         out.note = content.note
         return out
     if not content.text.strip() and content.raw_pdf is None:
-        out.note = ("这份文件没有可读的文字——先用「提取文字」让模型把字抄下来，"
-                    "再拿抄出来的那份文字转。")
-        return out
+        # **自己先抄一道，别让人去手动点「提取文字」**（2026-09-18 用户：「图片直接转化为
+        # excel，中间没有自动提取文字」）。原先这里直接回一句「先用『提取文字』…」，
+        # 于是一张料单照片想套厂里的版式，人得自己跑两趟——而那两趟我们完全做得了。
+        content, said_first = transcribe_first(content, cfg=cfg, should_stop=should_stop,
+                                               progress=(lambda n: progress(n))
+                                               if progress is not None else None)
+        if said_first:
+            out.flags.append(said_first)
+        if not content.text.strip():
+            out.note = ("这份文件没有可读的文字，视觉模型也没从图上抄出字来"
+                        "——换一张更清楚的照片，或者先用「提取文字」看看抄不抄得出来。")
+            return out
 
     from bll.formats.excel_layouts import load_layout, template_has
 

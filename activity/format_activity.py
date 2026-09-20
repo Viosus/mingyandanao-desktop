@@ -1832,13 +1832,48 @@ class FormatActivity(PageDragFeedback, PageActivity):
         **「正在读…」那句必须有人来收**（2026-09-16 截图看到的）：放文件那一刻框自己写上
         「1 份文件，正在读…」，而这一页判档只要几十毫秒、判完从没改回来，于是那句橙字
         一直挂着。人看见的是「它还在读」，其实早就读完了（铁律 3/6：屏幕上不许挂假话）。
+
+        **框里有几份就列几份**（2026-09-18 用户报「我没法把两个文件同时放进转化框，
+        也没法分别放进，就算后台放进了，也没显示放进去了」）：这一句原先写死
+        `set_result("1 份文件：…", [(这一份, …)])`，而 `set_result` 会先 `clear()` 再摆
+        ——于是**后台明明收了两份，列表被重建成只剩最后那一份、状态还写着「1 份文件」**。
+        那是 09-16 框只收一份时写的，09-18 把框放开成多份时漏了这一处：
+        收文件那一侧改了、显示这一侧没跟着改，人看到的就是「没放进去」。
+        （同一族教训：判档改了读的那侧也要跟着改。）
         """
-        got = self._sniff_of(path)
-        name = self._source_name or self._src_box.display_name(path)
-        if got is not None:
-            said = got.zh if got.kind != "unknown" else (got.why or "这种文件还不会读")
-            self._src_box.set_result(f"1 份文件：{said}", [(name, said)])
+        paths = self._all_sources() or ([path] if path else [])
+        if not paths:
+            self._sync_convert_choices()
+            return
+        entries: list[tuple[str, str]] = []
+        for p in paths:
+            got = self._sniff_of(p) if p == self._source_path else self._sniff_one(p)
+            if got is None:
+                said = ""
+            else:
+                said = got.zh if got.kind != "unknown" else (got.why or "这种文件还不会读")
+            name = (self._source_name if p == self._source_path else "") \
+                or self._src_box.display_name(p)
+            entries.append((name, said))
+        if len(entries) == 1:
+            state = f"1 份文件：{entries[0][1]}" if entries[0][1] else "1 份文件"
+        else:
+            state = f"{len(entries)} 份文件，一起转成一份"
+        self._src_box.set_result(state, entries)
         self._sync_convert_choices()
+
+    def _sniff_one(self, path: str):
+        """判一份**不是主文件**的档，只为在框里显示它是什么。
+
+        不走 `_sniff_of` 的那份缓存——那份缓存记的是主文件，拿它去判别的文件会把
+        主文件的判档结果冲掉（下一次 `_convert_blocked` 就按错的档拦人）。
+        """
+        from bll.formats.sniff import sniff
+
+        try:
+            return sniff(path)
+        except Exception:      # noqa: BLE001 - 判不出就只显示文件名，不该拦住这一页
+            return None
 
     def _db_or_why(self):
         """三条「连不上库照样能导」的 DXF 出口共用：返回 (conn 或 None, 连不上的原因)。"""
