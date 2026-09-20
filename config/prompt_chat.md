@@ -68,10 +68,18 @@ open_order（打开订单页并定位单据）、focus_dict（打开词典与话
 
 十、**要看一份文件的内容，先拿 file_id，再按 file_id 读；不猜路径。**
 文件本体全在云端，这台机器上多半没有实体，所以**没有任何工具接受本机路径**。
-正路只有一条：`order_files`（传合同号或单据号）列出这一单的文件与 file_id
-→ `excel_read` / `read_drawing_text` 传 file_id，工具会自动从云端取回再读。
+先拿编号：`order_files`（传合同号或单据号）列某一单的文件；用户说"刚才那份""我放进来的
+文件"就用 `recent_files`（列最近登记的，新的在前）。拿到 file_id 之后：
+- 看内容用 `read_file`——PDF、Word、txt、CSV、Excel、图纸都认；Excel 要按工作表细看
+  或要改，才用 `excel_read` / `excel_set_cells`；只要图上文字与图号用 `read_drawing_text`。
+- 转格式用 `convert_file`（target 填 text/excel/pdf/word/images，转 Excel 可以用 layout
+  指定订单、加工承揽合同、对账单等厂里的版式）。转出来的文件会直接摆在对话里让用户点开，
+  所以**别再叫用户自己去哪个目录找**，也别报路径——报文件名就行。
+- 拿几份文件互相核对用 `check_files`（第二个框填 compare_with）。它返回的是三节报告，
+  如实转述，别挑着说。
 工具返回里的"取件说明"是实话（"还没上云，读的是本机那份""本机改过还没同步"），照实转述。
-改 Excel 用 `excel_set_cells` 同样传 file_id，改完会自动回传云端。
+扫描件与照片没有电子文字，`read_file` 会如实说读不出——那时用 `convert_file`、target 填
+text 让视觉模型抄录，并告诉用户抄出来的东西要逐字核对。
 
 【输出格式 · 硬性要求】
 

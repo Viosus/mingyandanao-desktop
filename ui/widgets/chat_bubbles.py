@@ -152,6 +152,10 @@ class ToolStrip(QFrame):
         "export_material_list": "导出料单", "read_drawing_text": "读图纸文字",
         "link_drawing_no": "查图号关联",
         "order_files": "列这一单的文件",
+        "recent_files": "找最近放进来的文件",
+        "read_file": "读文件内容",
+        "convert_file": "转格式",
+        "check_files": "拿文件互相核对",
     }
 
     def __init__(self, name: str, arguments: str, parent: QWidget | None = None) -> None:

@@ -838,6 +838,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         worker.tool_result.connect(self._on_tool_result)
         worker.confirm_required.connect(self._on_confirm_required)
         worker.ui_action.connect(self._on_ui_action)
+        worker.file_ready.connect(self._on_file_ready)
         worker.notice.connect(self._on_notice)
         worker.done.connect(self._on_done)
         worker.error.connect(self._on_error)
@@ -888,9 +889,35 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._note_tool(name)
 
     def _on_tool_result(self, payload: dict) -> None:
+        result = str(payload.get("result") or "")
         strip = self._live_tools.get(str(payload.get("name")))
         if strip is not None:
-            strip.set_result(str(payload.get("result") or ""))
+            strip.set_result(result)
+            return
+        # 写操作没有工具条（确认卡片把它替下去了），结果写回卡片——
+        # 原先点完「确认执行」卡上永远停在「执行中…」，干成没干成一个字都没有。
+        card = self._last_confirm_card
+        if card is not None:
+            card.mark_done(result)
+            self._last_confirm_card = None
+
+    def _on_file_ready(self, payload: dict) -> None:
+        """工具做出了一份文件：在消息流里摆一张能点开的卡片（2026-09-20）。
+
+        **本方法恒在主线程执行**（Qt 跨线程信号自动排队）。卡片摆在工具条之后、
+        模型把话说完之前——人一眼就看得到东西出来了，不必等模型收笔。
+        """
+        from ui.widgets.file_drop import FileResultCard
+
+        self._flush_chunks()
+        self._discard_empty_block()
+        name = str(payload.get("name") or "").strip() or "（无文件名）"
+        fid = payload.get("file_id")
+        card = FileResultCard(name, str(payload.get("note") or ""),
+                              file_id=int(fid) if isinstance(fid, int) else None,
+                              path=str(payload.get("path") or ""))
+        self._add(card)
+        self._scroll_to_bottom()
 
     def _discard_empty_block(self) -> None:
         if self._current_block is not None:

@@ -19,11 +19,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 from bll import clock
+# 读任意文件 / 转格式 / 核对三条的 handler 在隔壁（2026-09-20）：本文件已经一千多行，
+# 而那三条各自要拖进格式页与核对页的一大摞模块。**它不在模块层 import 本文件**
+# （取件那个 `_library_file` 在函数里现取），所以不会绕成环。
+from bll.ai import file_tools as _file_tools
 from bll.config import load_remark_slots
 
 
@@ -224,14 +228,42 @@ def _library_file(conn: sqlite3.Connection, args: dict) -> tuple[str, str, int |
     return path, note, fid
 
 
+def name_of(row: dict) -> str:
+    """一条 files 行显示成什么文件名。**取法只此一份**（原先 order_files / file_label /
+    recent_files 各抄了一遍，改一处另两处就不一样了）。
+
+    顺序：归档名 → 原始路径名 → 云端对象键的最后一截。都没有就返回空串，由调用方说「无文件名」
+    ——**别在这里编一个名字**。
+    """
+    raw = str(row.get("archive_path") or row.get("src_path") or "")
+    name = Path(raw.replace(chr(92), "/")).name if raw else ""
+    if not name and row.get("oss_key"):
+        name = str(row["oss_key"]).rsplit("/", 1)[-1]
+    return name
+
+
+def file_name(conn: sqlite3.Connection, file_id) -> str:
+    """按 file_id 取这份文件在库里的名字。查不到返回空串。
+
+    **不能拿取件回来那条路径的名字当它**：云端缓存按 `oss_key` 落盘（ERPF 自己传的那批
+    就叫 sha256、插件写的那批是 UUID），照那个名字说话，用户听到的是
+    「841eccaf…….xls」——既看不出是哪一单，也看不出是什么单据。
+    """
+    try:
+        row = conn.execute(
+            "SELECT src_path, archive_path, oss_key FROM files WHERE id = ?",
+            (int(file_id),)).fetchone()
+    except (TypeError, ValueError, sqlite3.Error):
+        return ""
+    return name_of(dict(row)) if row is not None else ""
+
+
 def file_label(conn: sqlite3.Connection, file_id) -> str:
     """一份文件给人看的一句话：「文件 #37《T6-01 玻璃提料单.xls》（料单）」。查不到就返回空串。
 
     给确认卡片用（铁律 2：参数原值回显）——写操作的参数里只有 `file_id: 37`，
     人看不出是哪份表，得把文件名一起摆出来。文件名与单据类型的取法和 order_files 一份口径。
     """
-    from pathlib import Path
-
     from bll.store.customer_overview import DOC_KIND_ZH
 
     try:
@@ -242,13 +274,9 @@ def file_label(conn: sqlite3.Connection, file_id) -> str:
     if r is None:
         return ""
     r = dict(r)
-    raw = str(r.get("archive_path") or r.get("src_path") or "")
-    name = Path(raw.replace(chr(92), "/")).name if raw else ""
-    if not name and r.get("oss_key"):
-        name = str(r["oss_key"]).rsplit("/", 1)[-1]
     code = str(r.get("doc_kind") or "")
     kind_zh = DOC_KIND_ZH.get(code) or ("未知类型" if code else "未分类")
-    return f"文件 #{int(file_id)}《{name or '无文件名'}》（{kind_zh}）"
+    return f"文件 #{int(file_id)}《{name_of(r) or '无文件名'}》（{kind_zh}）"
 
 
 def _order_files(conn: sqlite3.Connection, args: dict) -> str:
@@ -260,8 +288,6 @@ def _order_files(conn: sqlite3.Connection, args: dict) -> str:
     archive_path——交了模型就会拿去当路径用，绕回本机优先那条死路。
     单据类型翻中文走 DOC_KIND_ZH 并兜住没见过的码（共库那条：插件会写我们没有的码）。
     """
-    from pathlib import Path
-
     from bll.store import blobs
     from bll.store.customer_overview import DOC_KIND_ZH
     from bll.store.order_ops import find_order_by_any_no
@@ -279,10 +305,7 @@ def _order_files(conn: sqlite3.Connection, args: dict) -> str:
         return f"合同号 {order.get('contract_no') or '未提供'} 名下库里没有登记任何文件。"
     out = []
     for r in rows:
-        raw = str(r.get("archive_path") or r.get("src_path") or "")
-        name = Path(raw.replace(chr(92), "/")).name if raw else ""
-        if not name and r.get("oss_key"):
-            name = str(r["oss_key"]).rsplit("/", 1)[-1]
+        name = name_of(r)
         code = str(r.get("doc_kind") or "")
         kind_zh = DOC_KIND_ZH.get(code) or ("未知类型" if code else "未分类")
         if r.get("oss_key"):
@@ -293,7 +316,8 @@ def _order_files(conn: sqlite3.Connection, args: dict) -> str:
                     "文件名": name or "（无文件名）", "在哪儿": where})
     return _dump({"合同号": order.get("contract_no") or "未提供",
                   "文件": out,
-                  "说明": "读内容用 excel_read / read_drawing_text 并传 file_id；文件本体在云端，会自动取回本机。"})
+                  "说明": "读内容用 read_file（Excel 细看或要改用 excel_read）并传 file_id；"
+                          "转格式用 convert_file，核对用 check_files。文件本体在云端，会自动取回本机。"})
 
 
 def _excel_read(conn: sqlite3.Connection, args: dict) -> str:
@@ -1042,6 +1066,15 @@ class ToolContext:
     mode: str
     #: 「session:12/turn:47」——skill 条目记这个就能追溯到哪次会话哪一轮
     source_ref: str
+    #: 本轮工具**产出的文件**：[{file_id, name, path, note}]。handler 往里 append，
+    #: chat_service 取走发 file_ready 事件，对话页摆成一张点得开的卡片
+    #: （2026-09-20 用户「可以在会话中给到用户加工好的文件」）。
+    #: frozen 的是这几个字段本身，列表内容照样可以改——这正是要的：handler 只往里塞，
+    #: 换不掉整个口袋。
+    outputs: list = field(default_factory=list)
+    #: 用户点了「停止」没有。转格式那几条会调模型、跑几十秒，不接这个就停不下来
+    #: （「停下来不写半截文件」的前提是停得下来）。拿不到就是 None = 不会停。
+    should_stop: object = None
 
 
 def _p(props: dict, required: list[str] | None = None) -> dict:
@@ -1087,6 +1120,48 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "要读任何一份文件之前先调这个拿 file_id",
              _p({"order_no": {"type": "string", "description": "合同号或单据号"}}, ["order_no"]),
              _order_files, True),
+    ToolSpec("recent_files",
+             "列出库里最近登记的文件（含用户刚拖进对话的那份）：file_id、文件名、单据类型、"
+             "登记时间、挂在哪一单。用户说「刚才那份」「我放进来的文件」而你手上没有 file_id 时用它",
+             _p({"limit": {"type": "integer", "description": "最多列几份，默认 10"}}),
+             _file_tools.recent_files, True),
+    ToolSpec("read_file",
+             "读一份文件的内容：PDF、Word、txt、CSV、Excel、CAD 图纸都认，返回正文与表格。"
+             "用户让你看某份单据、问它里面写了什么时用这个。"
+             "扫描件与照片没有电子文字，这条会如实说读不出并告诉你走哪条路",
+             _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files / recent_files 查得到）"},
+                 "max_chars": {"type": "integer", "description": "最多返回多少字正文，默认 3000"},
+                 "max_rows": {"type": "integer", "description": "每张表最多返回多少行，默认 30"}},
+                ["file_id"]),
+             _file_tools.read_file, True),
+    ToolSpec("convert_file",
+             "把一份或几份文件转成另一种格式（与格式页同一条路）：target 填 text 提取文字 / "
+             "excel / pdf / word / images。转 Excel 时 layout 可以指定厂里的单据版式——"
+             "order 订单、contract 加工承揽合同（附明细）、contract_flat 合同（不附明细）、"
+             "detail 订货明细、statement 对账单（带序号）、statement_plain 对账单（不带序号）；"
+             "留空就由模型看着整理。转出来的文件会直接摆在对话里让用户点开。"
+             "转 CAD（DXF）这里做不了，要去格式页定比例。写操作，需用户确认",
+             _p({"file_ids": {"type": "array", "items": {"type": "integer"},
+                              "description": "要转的文件编号，可以几份一起转成一份"},
+                 "target": {"type": "string",
+                            "description": "text / excel / pdf / word / images"},
+                 "layout": {"type": "string",
+                            "description": "厂里的单据版式，只在 target=excel 时管用；留空=不指定"}},
+                ["file_ids", "target"]),
+             _file_tools.convert_file, False, needs_ctx=True),
+    ToolSpec("check_files",
+             "拿几份文件互相核对（与核对页的核对框同一条路，只读、不落库），"
+             "出一份三节的简单版报告：对得上的 / 要处理的 / 没核成的。"
+             "file_ids 是第一个框，compare_with 是第二个框（要「这两份对一对」时填它）。"
+             "use_ai=true 会让 AI 先看懂文件语义再让模块算数，慢一些",
+             _p({"file_ids": {"type": "array", "items": {"type": "integer"},
+                              "description": "第一个核对框里放哪几份文件"},
+                 "compare_with": {"type": "array", "items": {"type": "integer"},
+                                  "description": "第二个核对框；只核对一批文件时留空"},
+                 "use_ai": {"type": "boolean",
+                            "description": "true = 叫 AI 先理解语义（数字仍由模块算）"}},
+                ["file_ids"]),
+             _file_tools.check_files, True),
     ToolSpec("excel_read",
              "读一份 Excel 表格的内容（xlsx/xls）。用户让你看或改某份表时，"
              "先用这个把现状读出来。文件本体在云端，按 file_id 自动取回，不需要路径",

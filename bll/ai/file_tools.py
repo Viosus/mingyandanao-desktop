@@ -1,0 +1,457 @@
+"""对话里的「读任意文件 / 转格式 / 核对」三件事（2026-09-20 用户：「现在对话框的
+qwen3.8 读文件读不了，也不能使用转格式和核对的功能，但这些功能都在软件中存在。
+需要把它和这一切打通，并且可以在会话中给到用户加工好的文件」）。
+
+在此之前对话那一侧只有两条读文件的路：`excel_read`（只吃 Excel）与 `read_drawing_text`
+（只吃 DWG/DXF）。库里最常见的那几种——合同 PDF、Word 下单资料、扫描件、图片、txt
+——**一条工具都没有**；模型照铁律二只能回「读不了」，而这句话在用户眼里就是
+「这个 AI 连文件都打不开」。转格式与核对更彻底：40 个工具里一条都不沾
+（`bll/ai/` 里 `any_export` / `from_files` 零命中），**能力早就有，缺的是对话这一侧的入口**
+——格式页 2026-09-16 起就读得了这些格式（`bll/formats/content.read_content` 三层：
+能用代码抽的绝不打模型），核对页 2026-09-11 起就能拿几份文件互相对
+（`bll/check/from_files`）。
+
+五条口径，都跟着已有的那套走，不另起一份：
+
+1. **仍然只认 file_id，不认本机路径**（2026-09-15 用户「所有链接本地盘的接口全都弃用」）。
+   取件一律走 `tools._library_file` → `blobs.materialize`，取件说明**原样回灌给模型**
+   （`tests/test_ai_file_tools.py::test_no_ai_tool_accepts_a_local_path` 盯着工具面，
+   这里一个 `path` 参数都不许有）。
+2. **转格式与核对都不另写一份逻辑**：转走 `bll/formats/any_export` 那几条出口，核对走
+   `bll/check/from_files.run_box_check` + `report_text.build`——与格式页、核对页点按钮
+   走的是同一份代码。同一件事两处各写一份、修了一处另一处还错着，本仓记了好几回。
+3. **产物要真的到用户手里**：`convert_file` 把产出的文件挂在 `ToolContext.outputs` 上，
+   对话服务据此发 `file_ready`，对话页摆一张点得开的卡片。只在工具结果里写一句
+   「已导出到 X」而人打不开，等于没交付——这正是用户那句「可以在会话中给到用户
+   加工好的文件」要的东西。
+4. **转格式是写操作**（`readonly=False`，过确认卡片）：它落文件、登记档案、上云，还要
+   花模型的钱与几十秒。读文件与核对不写业务库，当场执行。
+5. **做不到的当场说清，不静默降级**：转 DXF 这一条**有意不放进来**——矢量 PDF 转 CAD
+   要先定比例，而「比例错了玻璃就切错」（CLAUDE.md 留档），格式页为此特地做成双击两步
+   回显确认；对话里没有那一步，宁可指去格式页，也不拿一个没人确认过的比例出图。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+#: read_file 一次最多回给模型多少正文 / 表格行。上下文是钱，缺省给够看清一份单据即可，
+#: 模型嫌不够可以自己加大到上限。
+_TEXT_DEFAULT, _TEXT_CAP = 3000, 20000
+_ROWS_DEFAULT, _ROWS_CAP = 30, 200
+#: 一次最多摆几张表（一份 Excel 十几个工作表是常事，全摆出来一轮就把上下文吃光）
+_GRID_CAP = 6
+
+#: 对话这一侧能转成什么。key 是给模型的 target，值是说给人听的名字。
+#: **与格式页那个下拉同一批出口**，少了「转 DXF」一条（见文件头口径 5）。
+TARGETS = {
+    "text": "纯文字（txt）",
+    "excel": "Excel（xlsx）",
+    "pdf": "PDF",
+    "word": "Word（docx）",
+    "images": "图片（一页一张 png）",
+}
+
+#: `any_export.export_content_as` 的 fmt 名
+_FMT_OF = {"excel": "xlsx", "pdf": "pdf", "word": "docx"}
+
+
+def _dump(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False, default=str)
+
+
+class Got:
+    """取回来的那几份文件：本机路径、**库里的名字**、取件说明。
+
+    为什么名字要单独带着：取件回来的是 `cache/blobs/<对象键>` 那条路径，而对象键是
+    内容寻址的（ERPF 自己传的那批就叫 sha256，插件写的那批是 UUID）。照它的 `name`
+    说话，用户听到的是「841eccaf…….xls」；照它的 stem 给产物命名，转出来的文件就叫
+    「841eccaf…._文字_….txt」——既看不出是哪一单，也看不出是什么单据。
+    """
+
+    def __init__(self, paths: list[str], names: list[str], notes: list[str]) -> None:
+        self.paths, self.names, self.notes = paths, names, notes
+
+    @property
+    def stem(self) -> str:
+        """产物文件名用的那一截（几份时用第一份加份数，同 `any_export._src_stem`）。"""
+        first = Path(self.names[0]).stem if self.names else "转换"
+        return first if len(self.names) == 1 else f"{first}等{len(self.names)}份"
+
+
+def _fetch(conn: sqlite3.Connection, ids, *, what: str = "file_ids") -> tuple[Got | None, str]:
+    """一串 file_id → 本机能读的路径（需要时从云端取回）。
+
+    返回 (Got, 出错时那句中文)。**一份取不到就整趟停下并点名**——几份一起转最凶的
+    失败是「少了一份而没人发现」（同 `content.read_contents` 那条口径），悄悄按剩下的
+    几份转出来的东西，人不会知道少了什么。
+    """
+    from bll.ai.tools import _library_file, file_name
+
+    if isinstance(ids, (int, str)):
+        ids = [ids]
+    if not isinstance(ids, list) or not ids:
+        return None, (f"参数缺失：{what}（库里的文件编号列表）。"
+                      "先用 order_files 列这一单的文件，或用 recent_files 找刚放进来的那份。")
+    paths: list[str] = []
+    names: list[str] = []
+    notes: list[str] = []
+    for one in ids:
+        path, note, fid = _library_file(conn, {"file_id": one})
+        if not path:
+            # 取件失败原样交给模型（提示词铁律二的那个例外：这不是「库里没有这份文件」）
+            return None, note
+        paths.append(path)
+        names.append(file_name(conn, fid) or Path(path).name)
+        if note:
+            notes.append(f"{names[-1]}：{note}")
+    return Got(paths, names, notes), ""
+
+
+def _kinds(paths: list[str]) -> list[str]:
+    """每份文件是什么档。**按内容判，后缀一个字都不看**——云端取回的文件按 oss_key
+    命名、天然可能没有原后缀（2026-09-17 口径，判据只此一处：`formats.sniff`）。"""
+    from bll.formats.sniff import sniff
+
+    return [sniff(Path(p)).kind for p in paths]
+
+
+# ---------------------------------------------------------------- 读任意文件
+
+def read_file(conn: sqlite3.Connection, args: dict) -> str:
+    """读一份文件的内容（只读）：PDF / Word / txt / Excel / CSV / 图纸都认。
+
+    走的是格式页那条「省 token」的路（`content.read_content`）：能用代码抽出来的文字
+    与表格直接抽，**一个模型都不叫**。扫描件与图片没有电子文字，如实说没有并指路
+    ——它们要靠视觉模型逐字抄录，那条在 `convert_file(target="text")` 上。
+    """
+    from bll.formats.content import read_content
+
+    got, why = _fetch(conn, args.get("file_id"), what="file_id")
+    if got is None:
+        return why
+    path = got.paths[0]
+    max_chars = _clamp(args.get("max_chars"), _TEXT_DEFAULT, _TEXT_CAP)
+    max_rows = _clamp(args.get("max_rows"), _ROWS_DEFAULT, _ROWS_CAP)
+
+    content = read_content(path)
+    out: dict = {"文件": got.names[0], "这份是": content.zh}
+    if got.notes:
+        out["取件说明"] = "；".join(got.notes)
+    if content.method:
+        out["读法"] = content.method
+    if content.note:
+        out["说明"] = content.note
+    if content.flags:
+        out["要注意的"] = list(content.flags)
+    if not content.ok:
+        out["读出来了吗"] = "没有"
+        return _dump(out)
+
+    text = content.text or ""
+    if len(text) > max_chars:
+        out["正文"] = text[:max_chars]
+        out["正文还没给完"] = (f"这份一共 {len(text)} 字，上面只给了前 {max_chars} 字。"
+                               f"要接着看就把 max_chars 加大（最多 {_TEXT_CAP}）。")
+    elif text:
+        out["正文"] = text
+    if content.grids:
+        tables = []
+        for name, rows in content.grids[:_GRID_CAP]:
+            one: dict = {"表名": name, "总行数": len(rows),
+                         "行": [[str(c) for c in r] for r in rows[:max_rows]]}
+            if len(rows) > max_rows:
+                one["没给完"] = f"只给了前 {max_rows} 行"
+            tables.append(one)
+        out["表格"] = tables
+        if len(content.grids) > _GRID_CAP:
+            out["还有表没给"] = f"这份一共 {len(content.grids)} 张表，上面只给了前 {_GRID_CAP} 张。"
+    if content.is_visual:
+        # 有图没字 = 扫描件或照片。**别装作读出来了**（8-27 视觉实测口径不放宽）
+        out["正文"] = ""
+        out["怎么办"] = ("这份没有电子文字（扫描件或照片），内容全在图里，这条工具读不出来。"
+                         "要把它逐字抄出来，用 convert_file、target 填 text——那条会叫视觉模型"
+                         "抄录，抄出来的东西恒需人工核对。")
+    elif content.has_visual_pages:
+        out["还要注意"] = "这份里有几页只有图、没有文字层，那几页的内容不在上面的正文里。"
+    return _dump(out)
+
+
+def _clamp(value, default: int, cap: int) -> int:
+    try:
+        got = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(got, cap))
+
+
+# ---------------------------------------------------------------- 转格式
+
+def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
+    """把一份 / 几份文件转成另一种格式（**写操作**：落文件、登记档案、上云）。
+
+    出口全部是格式页那几条（`bll/formats/any_export`），一条都不重写。产物挂到
+    `ctx.outputs` 上，由对话服务发给界面摆成一张点得开的卡片。
+    """
+    from bll.formats import any_export
+
+    target = str(args.get("target") or "").strip().lower()
+    if target not in TARGETS:
+        return ("target 只能是：" + "、".join(f"{k}（{v}）" for k, v in TARGETS.items())
+                + f"。收到的是「{args.get('target')}」。"
+                  "转 CAD（DXF）这里做不了——那一条要先定图上的比例，比例错了玻璃就切错，"
+                  "必须在格式页当面确认；用 open_page 打开 format 页做。")
+    layout = str(args.get("layout") or "").strip()
+    if layout:
+        why = _check_layout(layout, target)
+        if why:
+            return why
+
+    got, why = _fetch(conn, args.get("file_ids"))
+    if got is None:
+        return why
+    paths, kinds = got.paths, _kinds(got.paths)
+    stop = getattr(ctx, "should_stop", None)
+    out_path = _product_path(got, target, layout)
+
+    if target == "text":
+        path, said = any_export.export_text_file(paths, conn=conn, out_path=out_path,
+                                                 should_stop=stop)
+    elif target == "images":
+        path, said = _to_images(any_export, paths, kinds, conn)
+    elif target == "pdf" and all(k == "drawing" for k in kinds):
+        if len(paths) > 1:
+            return "图纸一次只转一份（几张图要分几次转）。"
+        path, said = any_export.export_drawing_pdf(paths[0], conn=conn, out_path=out_path)
+    elif layout in any_export.DOC_LAYOUTS:
+        # 厂里那几种单据（合同 / 订单 / 对账单）**只出得了 Excel**：模板本身就是 xlsx
+        if target != "excel":
+            return (f"《{_layout_title(layout)}》是照厂里那份真模板填出来的，模板本身就是 Excel，"
+                    f"出不了{TARGETS[target]}。要这一种版式就把 target 改成 excel。")
+        path, said = any_export.export_doc_with_layout(
+            paths, layout_key=layout, conn=conn, out_path=out_path, should_stop=stop)
+    else:
+        path, said = any_export.export_content_as(
+            paths, fmt=_FMT_OF[target], conn=conn, layout_key=layout, out_path=out_path,
+            should_stop=stop)
+
+    if not path:
+        return said or "这一次没转出文件来。"
+    fid = _registered_id(conn, path)
+    _offer(ctx, file_id=fid, name=Path(path).name, path=path, note=said)
+    tail = (f"　这份文件已经放进对话里了（文件 #{fid}），用户点卡片上的「打开」就能看。"
+            if fid else "　这份文件已经放进对话里了，用户点卡片上的「打开」就能看。")
+    if got.notes:
+        tail += "　取件说明：" + "；".join(got.notes)
+    return said + tail
+
+
+#: 产物的扩展名（转图片一次出一批，名字不归我们定，所以不在表里）
+_EXT_OF = {"text": "txt", "excel": "xlsx", "pdf": "pdf", "word": "docx"}
+
+
+def _product_path(got: Got, target: str, layout: str) -> Path | None:
+    """产物落哪儿、叫什么。返回 None = 让出口按自己那套命名。
+
+    **按库里那份文件的名字命名，不按取件回来那条路径**（见 `Got` 的口径）：
+    云端取回的缓存是内容寻址的，照它命名，用户在对话里收到的文件会叫
+    「841eccaf…._文字_20260920.txt」。名字是这份产物唯一的自述——转出来一份连
+    「这是谁家哪一单的什么单据」都看不出的文件，等于没转。
+    """
+    ext = _EXT_OF.get(target)
+    if not ext:
+        return None
+    from bll import clock
+    from bll.exports import export_root
+
+    what = "文字" if target == "text" else (_layout_title(layout) if layout else "整理")
+    try:
+        return Path(export_root()) / f"{got.stem}_{what}_{clock.stamp()}.{ext}"
+    except OSError:
+        return None          # 导出目录建不出来：交给出口自己去报那句话，别在这里吞掉
+
+
+def _to_images(any_export, paths: list[str], kinds: list[str],
+               conn: sqlite3.Connection) -> tuple[str, str]:
+    """转图片：图纸走排版渲染，PDF 逐页渲。两条都**不经过模型**。"""
+    if len(paths) > 1:
+        return "", "转图片一次只转一份（几份要分几次转）。"
+    if kinds[0] == "drawing":
+        return any_export.export_drawing_images(paths[0], conn=conn)
+    if kinds[0].startswith("pdf_"):
+        return any_export.pdf_to_images(paths[0], conn=conn)
+    return "", (f"「{Path(paths[0]).name}」是{kinds[0]}，不是 PDF 也不是 CAD 图纸，"
+                "转不成一页一张的图片。")
+
+
+def _check_layout(layout: str, target: str) -> str:
+    """版式名对不对。对不上就把能选的逐条摆出来（认不出的版式也摆，并写明为什么）。"""
+    from bll.formats.excel_layouts import available
+
+    rows = available()
+    if any(r.key == layout for r in rows):
+        return ""
+    return ("没有叫「{}」的导出版式。能选的是：{}。不指定版式就把 layout 留空，"
+            "由模型自己看着整理。".format(
+                layout, "、".join(f"{r.key}（{r.title}）" for r in rows)))
+
+
+def _layout_title(layout: str) -> str:
+    from bll.formats.excel_layouts import available
+
+    for row in available():
+        if row.key == layout:
+            return row.title
+    return layout
+
+
+def _registered_id(conn: sqlite3.Connection, path: str) -> int | None:
+    """刚写出来的产物在 `files` 里的编号。
+
+    `any_export` 那几条出口内部已经 `register_export` 过了（产物要上云，换台机器也打得开），
+    但它们只返回路径。这里按 `src_path` 回查——`register_file` 存的就是 `str(path)`，
+    对得上。查不着返回 None：**那时一个字都不许提「文件 #N」**，卡片照样能按路径打开。
+    """
+    try:
+        row = conn.execute(
+            "SELECT id FROM files WHERE src_path = ? ORDER BY id DESC LIMIT 1",
+            (str(Path(path)),)).fetchone()
+    except sqlite3.Error:
+        return None
+    return int(row["id"]) if row is not None else None
+
+
+def _offer(ctx, *, file_id: int | None, name: str, path: str, note: str) -> None:
+    """把产物挂到本轮的产出清单上（对话服务取走，发 file_ready 给界面摆卡片）。
+
+    `ctx` 拿不到（有人直接调 handler、或旧签名）时**静默跳过**：文件本来就已经写出来了，
+    卡片摆不出来不该把一次成功的转换说成失败（同 `register_export` 那条：记账失败不影响导出）。
+    """
+    outputs = getattr(ctx, "outputs", None)
+    if outputs is None:
+        return
+    outputs.append({"file_id": file_id, "name": name, "path": path, "note": note})
+
+
+# ---------------------------------------------------------------- 核对
+
+def check_files(conn: sqlite3.Connection, args: dict) -> str:
+    """拿几份文件互相核对（只读，**不落库**），出一份简单版核对报告。
+
+    与核对页「把文件拖进核对框」走同一份代码：`read_box` 读框 → `run_box_check` 跑规则
+    → `report_text.build` 出三节报告（对得上的 / 要处理的 / 没核成的）。
+    `use_ai=true` 时改走 `ai_review.run_ai_check`——AI 先看文件理解语义，**数字仍然由
+    模块算**（铁律 1），AI 的意见单列成「AI 看出来的，需人工核实」。
+    """
+    from bll.check.from_files import describe_boxes, read_box
+
+    got, why = _fetch(conn, args.get("file_ids"))
+    if got is None:
+        return why
+    notes = list(got.notes)
+    jobs = [("核对框 1", got.paths)]
+    if args.get("compare_with"):
+        other, why_b = _fetch(conn, args.get("compare_with"), what="compare_with")
+        if other is None:
+            return why_b
+        jobs.append(("核对框 2", other.paths))
+        notes.extend(other.notes)
+
+    boxes = [read_box(paths, label=label) for label, paths in jobs]
+    if not any(b.has_content() for b in boxes):
+        return ("这几份文件里没有一份读得出可核对的内容（扫描件与照片读不出，"
+                "得人工核对）。各框的情况：" + describe_boxes(boxes))
+
+    vocab, vocab_note = _vocabulary(conn)
+    cfg = _rules_cfg()
+    ai_note = ""
+    if bool(args.get("use_ai")):
+        from bll.check.ai_review import run_ai_check
+
+        got = run_ai_check(boxes, rules_cfg=cfg, vocab=vocab)
+        report = got.report
+        ai_note = (f"AI 那一步：用的是 {got.model or '未提供'}。" if got.ok
+                   else f"AI 那一步没成：{got.error or '未提供原因'}；下面这份是模块按规则跑出来的。")
+        if got.notes:
+            ai_note += "　" + "；".join(got.notes[:5])
+    else:
+        from bll.check.from_files import run_box_check
+
+        report = run_box_check(boxes, cfg, vocab=vocab)
+
+    from bll.check.report_text import build
+
+    text = build(report.findings, checked_rules=report.checked_rules,
+                 tallies=report.tallies, scope=describe_boxes(boxes),
+                 heading="核对报告", cfg=cfg)
+    tail = [text]
+    if ai_note:
+        tail.append(ai_note)
+    if vocab_note:
+        tail.append(vocab_note)
+    if notes:
+        tail.append("取件说明：" + "；".join(notes))
+    tail.append("这份报告是按规则确定性跑出来的，上面的数字一个都没有重算；"
+                "如实转述给用户，别挑着说。")
+    return "\n".join(tail)
+
+
+def _rules_cfg() -> dict:
+    try:
+        from bll.config import load_check_rules
+
+        return load_check_rules() or {}
+    except Exception:  # noqa: BLE001 - 配置坏了不该让核对整个跑不起来
+        return {}
+
+
+def _vocabulary(conn: sqlite3.Connection):
+    """语义词表（词典页那张 `normalize_dict`）。装不上就按字面比，**并且说出来**。
+
+    口径与核对页 `_BoxCheckWorker._vocabulary` 同一份：空词表下 `semantics._plain` 会对
+    每个不相等的格说「词典里也查不到这两个词的关系」——词典根本没打开却宣称查过，
+    那是假话（2026-09-17 修过一次）。
+    """
+    from bll.check.semantics import Vocabulary
+
+    try:
+        return Vocabulary.from_db(conn), ""
+    except Exception as exc:  # noqa: BLE001 - 词表是锦上添花，读不到不该拦住核对
+        import sys
+
+        print(f"[ai] 语义词表读不到，本次按字面比: {exc!r}", file=sys.stderr, flush=True)
+        return Vocabulary(), f"这一次没用上词典页的语义词表，文字只按字面比——原因：{exc}"
+
+
+# ---------------------------------------------------------------- 刚放进来的那份
+
+def recent_files(conn: sqlite3.Connection, args: dict) -> str:
+    """最近登记进库的文件（只读）：给模型 file_id。
+
+    为什么要有这一条：用户把一份合同**拖进对话**、点了「解析入库 / 只登记档案」之后，
+    那份文件就有了 file_id，但模型无从得知——`order_files` 要先有合同号，而刚拖进来的
+    文件多半还没挂到任何一单上。没有这条，用户说「把刚才那份转成订单」时模型只能猜。
+    """
+    from bll.ai.tools import name_of
+    from bll.store.customer_overview import DOC_KIND_ZH
+
+    limit = _clamp(args.get("limit"), 10, 50)
+    rows = [dict(r) for r in conn.execute(
+        "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, f.created_at,"
+        " o.contract_no FROM files f LEFT JOIN orders o ON o.id = f.order_id"
+        " ORDER BY f.id DESC LIMIT ?", (limit,))]
+    if not rows:
+        return "库里还没有登记任何文件。"
+    out = []
+    for r in rows:
+        name = name_of(r)
+        code = str(r.get("doc_kind") or "")
+        out.append({"file_id": int(r["id"]), "文件名": name or "（无文件名）",
+                    "单据类型": DOC_KIND_ZH.get(code) or ("未知类型" if code else "未分类"),
+                    "登记时间": r.get("created_at") or "未提供",
+                    "挂在哪一单": r.get("contract_no") or "还没挂单"})
+    return _dump({"说明": f"库里最近登记的 {len(out)} 份文件，新的排在前面。"
+                          "读内容用 read_file，转格式用 convert_file，核对用 check_files。",
+                  "文件": out})

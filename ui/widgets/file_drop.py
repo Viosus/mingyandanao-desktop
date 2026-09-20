@@ -155,6 +155,84 @@ class FileDropCard(QFrame):
         self.layout().addWidget(done)
 
 
+class FileResultCard(QFrame):
+    """AI 在对话里**做出来**的那份文件：文件名 + 一句说明 + 「打开」。
+
+    定位（2026-09-20 用户「可以在会话中给到用户加工好的文件」）：在此之前转格式那几条
+    出口只在工具结果里留一句「已导出到 <路径>」——而 2026-09-15 起「打开导出目录」
+    那一族按钮全删了，用户拿着那句话**没有任何办法打开它**，等于没交付。
+
+    两条口径：
+    - **优先按刚写出来的那条路径打开**（同格式页 `_open_product`：产物就在这台机器上，
+      刚写完，不必绕一趟云端）；路径不在了再按 file_id 走 `local_path_for` 取件。
+    - 打不开要**说人话**（铁律 6）：没装对应程序、文件被占用，每种都有一句中文，
+      异常只进日志。
+    """
+
+    def __init__(self, name: str, note: str = "", *, file_id: int | None = None,
+                 path: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("fileDropCard")
+        mark_card(self)
+        self._file_id = file_id
+        self._path = path
+
+        col = QVBoxLayout(self)
+        col.setContentsMargins(T.px(14), T.px(12), T.px(14), T.px(12))
+        col.setSpacing(T.px(6))
+
+        head = QLabel(f"给你做好的文件：{name}")
+        head.setObjectName("fileDropName")
+        head.setWordWrap(True)
+        col.addWidget(head)
+
+        if note:
+            info = QLabel(note)
+            info.setObjectName("fileDropInfo")
+            info.setWordWrap(True)
+            col.addWidget(info)
+
+        row = QHBoxLayout()
+        row.setSpacing(T.px(8))
+        row.addStretch()
+        self._open_btn = QPushButton("打开")
+        set_btn_role(self._open_btn, "primary")
+        self._open_btn.clicked.connect(self._open)
+        row.addWidget(self._open_btn)
+        col.addLayout(row)
+
+        self._said = QLabel("")
+        self._said.setObjectName("fileDropInfo")
+        self._said.setWordWrap(True)
+        self._said.hide()
+        col.addWidget(self._said)
+        wire_button_cursors(self)
+
+    def _open(self) -> str:
+        """打开这份文件。返回那句中文（离屏测试拿它当返回值）。"""
+        from bll.files_open import open_file
+
+        path = self._path
+        if not path or not Path(path).exists():
+            if self._file_id is None:
+                said = "这份文件已经不在了，也没有库里的编号可以重新取回。"
+                self._say(said)
+                return said
+            from bll.files_open import local_path_for
+
+            path, why = local_path_for(int(self._file_id))
+            if not path:
+                self._say(why)
+                return why
+        _ok, said = open_file(path)
+        self._say(said)
+        return said
+
+    def _say(self, text: str) -> None:
+        self._said.setText(text)
+        self._said.show()
+
+
 def _can_parse(fmt: str) -> bool:
     from bll.sources.scanner import can_auto_parse
 

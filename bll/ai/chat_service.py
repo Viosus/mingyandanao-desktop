@@ -8,8 +8,8 @@
   「用户取消了该操作」的工具结果，模型继续把话说完。
 事件回调 on_event(kind, payload)：
   chunk(str) / tool_call(dict) / tool_result(dict) / confirm_required(dict) /
-  ui_action(dict) / notice(str 流内旁白，非终局) / done(str 最终回复) /
-  error(str 中文人话)。
+  ui_action(dict) / file_ready(dict 工具产出的文件，界面摆成能点开的卡片) /
+  notice(str 流内旁白，非终局) / done(str 最终回复) / error(str 中文人话)。
 
 skill 权限（2026-08-30，用户反馈第 13 条）：工具可声明 requires_mode="maintenance"，
 只有维护模式会话（chat_sessions.mode）能用；闸门有两道——_process_queue 在弹确认
@@ -166,17 +166,22 @@ class ChatService:
         return db.connect(self._db_path)
 
     def _file_arg_note(self, arguments: str) -> str:
-        """写操作参数里带 `file_id` 时，补一句「要改的是哪份文件」给确认卡（2026-09-15）。
+        """写操作参数里带 `file_id` / `file_ids` 时，补一句「动的是哪几份文件」给确认卡
+        （2026-09-15 立，2026-09-20 补上复数那条）。
 
-        AI 改 Excel 现在按 file_id 取件（云端为真），确认卡上的原值只剩一个数字，
-        人看不出是哪份表。查不到就返回空串——卡片照常弹，别因为这一句拦住确认。
+        AI 读写文件一律按 file_id 取件（云端为真），确认卡上的原值只剩一个数字——
+        转格式那条更是一串数字，人看不出自己在确认什么，铁律 2 的「参数原值回显」就落空了。
+        查不到就返回空串——卡片照常弹，别因为这一句拦住确认。
         """
         try:
-            fid = json.loads(arguments).get("file_id")
+            args = json.loads(arguments)
+            ids = args.get("file_ids") or args.get("file_id")
         except (ValueError, AttributeError):
             return ""
-        if fid in (None, ""):
+        if ids in (None, "", []):
             return ""
+        if not isinstance(ids, list):
+            ids = [ids]
         try:
             conn = self._connect()
         except OSError:
@@ -184,12 +189,12 @@ class ChatService:
         try:
             from bll.ai.tools import file_label
 
-            label = file_label(conn, fid)
+            labels = [lab for lab in (file_label(conn, one) for one in ids) if lab]
         except Exception:  # noqa: BLE001 - 只是补一句说明，出错不拦确认
             return ""
         finally:
             conn.close()
-        return f"\n要改的是：{label}" if label else ""
+        return ("\n动的是：" + "；".join(labels)) if labels else ""
 
     # ---- 会话管理 ----
 
@@ -552,6 +557,7 @@ class ChatService:
         # 用户只看到一句「对话处理出错了」。现在把中文原因当工具结果回灌给模型，
         # 模型据此对用户说实话（铁律 3：连不上就说连不上，不许拿空库装没事）。
         conn = None
+        ctx = None
         try:
             conn = self._connect()
             if getattr(spec, "needs_ctx", False):
@@ -561,7 +567,8 @@ class ChatService:
                     session_id=state.session_id if state else 0,
                     mode=state.mode if state else "normal",
                     source_ref=(f"session:{state.session_id}/turn:{state.user_turn_id}"
-                                if state else ""))
+                                if state else ""),
+                    should_stop=self._should_stop)
                 result = spec.handler(conn, args, ctx)
             else:
                 result = spec.handler(conn, args)
@@ -577,6 +584,17 @@ class ChatService:
         finally:
             if conn is not None:
                 conn.close()
+        if on_event is not None:
+            # **产出的文件要真的送到用户手里**（2026-09-20）：工具结果里写一句
+            # 「已导出到 X」而人打不开，等于没交付。转格式那条把产物挂在 ctx.outputs 上，
+            # 这里翻成 file_ready 事件，对话页摆一张点得开的卡片。
+            for item in list(getattr(ctx, "outputs", None) or []):
+                on_event("file_ready", dict(item))
+            # 工具条原先永远停在「进行中」：`_process_queue` 发了 tool_call 就没有下文，
+            # 而 ToolStrip 的「展开看结果」本来就是为「这个数是查来的还是编的」设计的
+            # （见 ui/widgets/chat_bubbles.ToolStrip）。写操作那条更要紧——确认卡点完
+            # 只显示「执行中…」，干成没干成一个字都没有。
+            on_event("tool_result", {"name": call.name, "result": result})
         return result
 
     def _finish(self, state: TurnState, final: str) -> None:
