@@ -199,8 +199,16 @@ def read_contents(paths, *, known: Sniff | None = None) -> Content:
         if got.text.strip():
             chunks.append(head + "\n" + got.text)
         else:
-            chunks.append(head + "\n（这一份没有可读的电子文字："
-                          + (got.note or "只有图") + "）")
+            # **没有电子文字的那几份，一个字都不往正文里塞**（2026-09-20 用户报
+            # 「放进了两张图片，结果没法一起提取文字，也没法一起转成 excel，出的文件全是空，
+            # 一个字都没读出来，反而是分别放进去还能读」）。
+            # 原先这里写一句「（这一份没有可读的电子文字：…）」当占位——那句话本身**是文字**，
+            # 于是两张图片并起来 `text` 有 106 个字、`is_visual` 变成假、抄字那一步早退，
+            # 模型收到的就是那两句占位话，出来的产物当然是空的。单张能读，
+            # 正因为一份时根本不走这条合并的路。
+            # 现在只记在 `flags` 里（人看得见），正文留给真正的内容。
+            out.flags.append(f"{p.name}：没有可读的电子文字（{got.note or '只有图'}）"
+                             "——它的内容要靠视觉模型认")
         out.flags.extend(f"{p.name}：{flag}" for flag in got.flags)
 
     if not ok_names:

@@ -95,6 +95,57 @@ def test_one_file_behaves_exactly_as_before(tmp_path) -> None:
     assert (same.ok, same.kind, same.text, same.note) == (one.ok, one.kind, one.text, one.note)
 
 
+def test_images_together_leave_the_text_empty_so_they_still_get_read(tmp_path) -> None:
+    """**两张图片并起来，正文必须还是空的。**
+
+    2026-09-20 用户：「我放进了两张图片，结果没法一起提取文字，也没法一起转成 excel，
+    出的文件全是空，一个字都没读出来，反而是分别放进去还能读。」
+    病根在这儿：合并时给「没有电子文字」的那几份往 `text` 里塞了一句
+    「（这一份没有可读的电子文字：…）」当占位——**那句话本身就是文字**，
+    于是 `is_visual` 变成假、抄字那一步早退，模型收到的就是那两句占位话。
+    单张能读，正因为一份时根本不走合并这条路。
+    """
+    from PIL import Image
+
+    from bll.formats.content import read_contents
+
+    a, b = tmp_path / "一.png", tmp_path / "二.png"
+    for p in (a, b):
+        Image.new("RGB", (60, 40), "white").save(p)
+    got = read_contents([a, b])
+    assert got.ok and len(got.images) == 2
+    assert got.text.strip() == "", f"图片并起来不该有正文：{got.text!r}"
+    assert got.is_visual, "这样才轮得到视觉模型去抄字"
+    # 没有电子文字这件事要说在明处，只是不该塞进正文
+    assert any("没有可读的电子文字" in f for f in got.flags), got.flags
+
+
+def test_a_photo_mixed_with_a_text_file_is_not_silently_dropped(tmp_path, monkeypatch) -> None:
+    """一份有文字的 + 一张照片：**照片那一半不许被静默丢掉**。
+
+    抄字那一步原先的判据是「有没有文字」——混着的时候正文是那份文字文件的，
+    于是照片一个字都没进来，而产物还照样说「文字是从文件里直接抽出来的」。
+    判据改成「有没有图」。
+    """
+    from PIL import Image
+
+    import bll.formats.ai_convert as mod
+    from bll.formats.content import read_contents
+
+    txt = tmp_path / "说明.txt"
+    txt.write_text("电子文字那一半", encoding="utf-8")
+    png = tmp_path / "照片.png"
+    Image.new("RGB", (60, 40), "white").save(png)
+
+    monkeypatch.setattr(mod, "_ask_vision",
+                        lambda *a, **k: ({"text": "图上抄下来的那一半"}, ""))
+    got = mod.extract_text(read_contents([txt, png]))
+    assert got.ok
+    assert "电子文字那一半" in got.text, "本来就有的文字不许丢"
+    assert "图上抄下来的那一半" in got.text, "照片那一半也要在"
+    assert got.needs_review, "里面有模型认的字，恒需人核"
+
+
 def test_a_scan_in_a_group_does_not_vanish_into_direct_send(tmp_path) -> None:
     """**扫描件不许走「整份 PDF 直发」**。
 

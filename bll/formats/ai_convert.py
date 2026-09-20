@@ -103,7 +103,12 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         out.note = content.note
         return out
     out.flags = list(content.flags)
-    if content.text.strip():
+    if content.text.strip() and not content.images:
+        # **只有「有文字、而且没有图」才走这条零 token 的近路**（2026-09-20 修）：
+        # 原先只判有没有文字，于是「一份文字版 PDF + 一张照片」并起来时，
+        # 照片上的字一个都不抄，而这里还照样报「文字是从文件里直接抽出来的」——
+        # 交出去的那份文字缺了一整张图的内容，且没有一句话说过（本仓最忌的那种假话）。
+        # 有图的一律往下走，抄完再把两半接起来。
         out.text = content.text
         out.method = content.method
         out.ok = True
@@ -112,6 +117,17 @@ def extract_text(content: Content, *, cfg: dict | None = None,
             out.needs_review = True
             out.flags.append("有几页没有文字层，那几页的内容不在这份文字里——"
                              "它们只能靠视觉模型认，要的话把那几页单独放进来")
+        return out
+    if content.text.strip() and content.images:
+        # 两半都要：文件里本来就有的电子文字 + 图上抄下来的字，接起来一并交出去
+        got, said = transcribe_first(content, cfg=cfg, progress=progress,
+                                     should_stop=should_stop)
+        out.text = got.text
+        out.method = (got.method or content.method)
+        out.needs_review = True
+        out.flags = list(got.flags)
+        out.ok = bool(out.text.strip())
+        out.note = content.note + "。" + (said or "图上的字没能抄下来，只交出了电子文字那一半。")
         return out
     if content.raw_pdf is not None:
         # 整份 PDF 直发：平台自己 OCR，比我们渲染成图再打视觉准（2026-09-16 实测：
@@ -240,16 +256,25 @@ def transcribe_first(content: Content, *, cfg: dict | None = None,
     **抄出来的东西恒 `needs_review`**：它毕竟是模型认的，不是文件里本来就有的电子文字
     （8-27 那条护栏不放宽）。调用方要把这一点原样写进产物。
     """
-    if content.text.strip() or not content.images:
+    if not content.images:
         return content, ""
-    said = extract_text(content, cfg=cfg, progress=progress, should_stop=should_stop)
-    if not said.ok or not said.text.strip():
-        # 抄不出来就照旧走看图那条（总比什么都不出强），但要说清这一步没成
-        return content, (said.note or "这张图上的文字没抄出来。")
+    # **有图就抄，别因为「已经有文字」就早退**（2026-09-20）：几份并在一起时，
+    # 一份文字版 PDF + 一张照片这种组合里，正文是那份 PDF 的，照片的内容**一个字都没进来**，
+    # 而 `to_document` 看到有文字就走文字那条、图整个被无视——照片就此静默消失。
+    # 现在：图上的字照抄，抄出来的**接在已有正文后面**（原有的一个字不动）。
     import copy
 
+    shot = copy.copy(content)
+    shot.text = ""                       # 让 extract_text 走「看图抄录」那一支
+    said = extract_text(shot, cfg=cfg, progress=progress, should_stop=should_stop)
+    if not said.ok or not said.text.strip():
+        # 抄不出来就照旧往下走（总比什么都不出强），但要说清这一步没成
+        return content, (said.note or "图上的文字没抄出来。")
+
     got = copy.copy(content)
-    got.text = said.text
+    head = "【以下是图片 / 扫描页上的字，由视觉模型逐字抄录】\n"
+    got.text = (content.text.rstrip() + "\n\n" + head + said.text) if content.text.strip() \
+        else said.text
     got.flags = list(content.flags) + list(said.flags)
     got.flags.append(
         "这份的文字是视觉模型逐字抄出来的，不是文件里本来就有的电子文字"
