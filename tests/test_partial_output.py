@@ -93,14 +93,27 @@ def test_the_order_page_gate_is_untouched(tmp_path, mod, fn, zh) -> None:
         _render(mod, fn, tmp_path, zh + "_不该出现")
 
 
-def test_the_format_page_asks_for_the_lenient_behaviour() -> None:
-    """格式页那条出口要真的传 `allow_empty=True`，不然上面几条等于白写。"""
-    import inspect
+def test_the_format_page_asks_for_the_lenient_behaviour(tmp_path) -> None:
+    """格式页那条出口要真的宽容，不然上面几条等于白写。
 
-    import bll.formats.any_export as mod
+    2026-09-20：那一句 `allow_empty=True` 从 `export_doc_with_layout` 搬到了
+    `render_plan`（「填」与「落文件」劈开，中间要给人弹一次确认窗）。
+    **这条跟着改成按行为验**——原先扫的是函数源码里有没有那个字面，
+    代码一搬家它就红，而红的原因与它要守的那件事无关。
+    """
+    from openpyxl import load_workbook
 
-    src = inspect.getsource(mod.export_doc_with_layout)
-    assert "allow_empty=True" in src
+    from bll.formats.ai_form import FormResult
+    from bll.formats.any_export import DocPlan, render_plan
+
+    # 抬头有、明细一行都没有：这正是「信息不全」那一种，要出一份表体空着的单据
+    form = FormResult(ok=True, data={"customer": "河北金昌达", "items": []},
+                      values={"customer": "河北金昌达"})
+    plan = DocPlan(layout_key="contract", title="加工承揽合同（附明细表）", form=form, ok=True)
+    out, said = render_plan(plan, out_path=tmp_path / "半成品.xlsx")
+    assert out and Path(out).is_file(), said
+    assert "河北金昌达" in "".join(
+        str(c.value) for r in load_workbook(out).active.iter_rows() for c in r if c.value)
 
 
 # ---------------------------------------------------------------- 通用那条

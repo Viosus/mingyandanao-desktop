@@ -113,6 +113,20 @@ def main() -> int:
         # 「转换规则」编辑窗（2026-09-18 加）。同样是 QDialog，这一关真 exec 得到。
         cases.append(("格式页 转换规则", lambda: fmt._open_rules()))          # noqa: SLF001
 
+    if fmt is not None:
+        # 缺漏确认窗（2026-09-20 加）。它在**落文件之前**挡着，Win7 上要是它一弹就崩，
+        # 人就再也出不了一份合同——所以这一条必须进这关。QDialog，真 exec 得到。
+        def _missing_dialog():
+            from ui.widgets.missing_info_dialog import MissingInfoDialog
+
+            dlg = MissingInfoDialog("加工承揽合同（附明细表）",
+                                    [("contract_no", "合同号：＿＿", ""),
+                                     ("order_date", "订货时间：＿＿", "")],
+                                    ["合计金额对不上：原文写 100，明细加出来 90"], fmt)
+            return dlg.exec()
+
+        cases.append(("格式页 缺漏确认窗", _missing_dialog))
+
     failures, ran = [], 0
     for label, fn in cases:
         try:

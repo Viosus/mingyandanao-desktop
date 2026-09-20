@@ -160,6 +160,15 @@ _PAGE_MODES = (
 #: 「excel 转 pdf 的时候也需要可以选择导出的格式」）
 _TABLE_TARGETS = ("xlsx", "pdf", "docx")
 
+#: 「其他」：人自己放一张空白表当版式（2026-09-20 用户第 2 条）。
+#: **这个字面量与 `bll.formats.any_export.CUSTOM_LAYOUT` 必须一样**，两边不一致时
+#: 界面选了「其他」而 bll 认不出，是那种一声不吭的失败。
+#: 为什么不直接 import 过来：这个文件**一个模块级的 bll import 都没有**（四十多处全是
+#: 函数里现导），而 `any_export` 一进来就拖着 openpyxl / ai_convert / content / excel_layouts
+#: ——页面建得起来是在启动路上的事。所以照本仓已有的办法：各写一份 + 用例钉死两边相等
+#: （同 `sheets.is_scale_pair is pdf_scale.is_scale_pair` 那条）。
+_CUSTOM_LAYOUT = "other"
+
 #: 第二个框的标题，跟着目标变
 _OPTION_LABEL = {
     "xlsx": "导出 Excel 的格式",
@@ -316,6 +325,40 @@ class _ExportWorker(QThread):
 
             print(f"[format] 转换异常: {e!r}", file=sys.stderr, flush=True)
             self.done.emit("", "转换时出错了，请重试；若反复出现请联系管理员")
+
+
+class _DocPlanWorker(QThread):
+    """「填单据」那一半（读文件 + 调 qwen），**不落文件**。
+
+    2026-09-20 用户「如果 ai 转格式遇到缺漏信息，需要弹窗向用户确认」：确认窗只能在
+    GUI 线程上弹，而填表要几十秒必须在线程里——所以劈成两半，线程只管填，
+    主线程拿着 `plan.asks` 弹一次窗，人补的值并回去再渲染（渲染是纯 openpyxl，快）。
+    """
+
+    done = Signal(object, str)      # (DocPlan 或 None, 出岔子时的中文说明)
+    progress = Signal(str)
+
+    def __init__(self, src, parent=None, **kwargs) -> None:
+        super().__init__(parent)
+        self._src = src
+        self._kwargs = kwargs
+        self._stop = False
+
+    def request_stop(self) -> None:
+        self._stop = True
+
+    def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
+        try:
+            from bll.formats.any_export import plan_doc_with_layout
+
+            plan = plan_doc_with_layout(self._src, progress=self.progress.emit,
+                                        should_stop=lambda: self._stop, **self._kwargs)
+            self.done.emit(plan, "")
+        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[format] 填单据异常: {e!r}", file=sys.stderr, flush=True)
+            self.done.emit(None, "填这份单据的时候出错了，请重试；若反复出现请联系管理员")
 
 
 class _SheetIndexWorker(QThread):
@@ -892,6 +935,22 @@ class FormatActivity(PageDragFeedback, PageActivity):
         _shrinkable(self._layout_combo)
         self._layout_combo.currentIndexChanged.connect(self._on_option_changed)
         bv.addWidget(self._layout_combo)
+
+        # 选了「其他」才露出来的那个框（2026-09-20 用户：「导出格式加一个『其他』，
+        # 选择『其他』时会出现文件框，可以把其他格式的文件放进去，让 ai 填写放进去的格式」）。
+        # 放进来的是一张**空白表**（当版式用），不是要转的资料——两个框装的东西不是一回事，
+        # 所以另起一个，不往左边那个框里混。
+        from ui.widgets.check_drop_box import CheckDropBox
+
+        self._tpl_box = CheckDropBox(
+            "当版式的空白表",
+            empty_hint="把要照着填的那张空白表拖到这里（.xlsx），或者点一下从电脑上选",
+            single=True)
+        self._tpl_box.setMinimumHeight(88)
+        self._tpl_box.clicked.connect(self._pick_custom_template)
+        self._tpl_box.changed.connect(self._on_custom_template_changed)
+        self._tpl_box.hide()
+        bv.addWidget(self._tpl_box)
         bv.addStretch()
 
         # 「存为本单料单」从格式下拉里搬出来（用户「多余的工作可以在文件转出来以后再说」）：
@@ -1021,6 +1080,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
                     how = ("按这几列摆，值取你核对勾选过的那一份，不经过模型："
                            if has_table else "把这几列交给 qwen，让它照这个整理：") + "、".join(lay.columns)
                 out.append((lay.key, lay.title, how, True))
+            if target == "xlsx":
+                # 2026-09-20 用户：「导出格式加一个『其他』，选择『其他』时会出现文件框，
+                # 可以把其他格式的文件放进去，让 ai 填写放进去的格式」。
+                # **只在转 Excel 下面**：这条是往那张表的副本上逐格写字，产物只能是 xlsx。
+                out.append((_CUSTOM_LAYOUT, "其他（自己放一张表当版式）",
+                            "下面会多出一个框：把要照着填的那张空白表（.xlsx）放进去，"
+                            "qwen 按它的样子逐格填。表上原本印着字的格子一个都不会动，"
+                            "数字要在原文里查得到才填——落在哪一格对不对，要你自己看一遍。",
+                            True))
             return out
         if target == "dxf":
             out = []
@@ -1213,6 +1281,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 self._fill_option_combo()
             finally:
                 self._filling_options = False
+        self._sync_template_box()
         why = self._convert_blocked(target) if target else "先在下面选一种要转的格式。"
         self._confirm_btn.setEnabled(not why)
         self._confirm_btn.setToolTip(why or _TARGET_TIPS.get(target, ""))
@@ -1281,10 +1350,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         from bll.formats.any_export import DOC_LAYOUTS
 
-        if option in DOC_LAYOUTS:
+        if option in DOC_LAYOUTS or option == _CUSTOM_LAYOUT:
             # 合同 / 订单 / 对账单是**整份文书**：一律回原文件让 qwen 填表单再套真模板。
             # 别拿料单表去摆——ScanTable 天生没有单价与金额，摆出来是一份没有钱的「合同」
-            # （2026-09-16 审出来的）。
+            # （2026-09-16 审出来的）。「其他」（人自己放的那张版式）同理，也走这条。
             self._export_content(target, option)
             return
         if has_table:
@@ -2126,10 +2195,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
         )
 
         what = TABLE_FORMATS.get(target, target)
-        if option and target == "xlsx" and option in DOC_LAYOUTS:
-            self._run_export(export_doc_with_layout,
-                             f"Excel（{_LAYOUT_ZH.get(option, option)}）", multi=True,
-                             layout_key=option)
+        if option and target == "xlsx" and (option in DOC_LAYOUTS or option == _CUSTOM_LAYOUT):
+            # 2026-09-20 起走「填 → 问缺漏 → 落文件」那条（`_run_doc_plan`），
+            # 不再一口气跑完 `export_doc_with_layout`——那个函数留给用例与别的调用方。
+            zh = ("其他（自己放的版式）" if option == _CUSTOM_LAYOUT
+                  else _LAYOUT_ZH.get(option, option))
+            self._run_doc_plan(f"Excel（{zh}）", layout_key=option)
             return
         title = self._layout_combo.currentText() if option else ""
         self._run_export(export_content_as,
@@ -2179,6 +2250,129 @@ class FormatActivity(PageDragFeedback, PageActivity):
             lambda path, said, f=label: self._on_export_done(path, said, f))
         self._export_worker.finished.connect(self._clear_export_worker)
         self._export_worker.start()
+
+    # ---------------------------------------------------- 「其他」：人自己放的那张版式
+
+    def _sync_template_box(self) -> None:
+        """「其他」那个框跟着选中的版式露出 / 收起（用户 2026-09-20 第 2 条）。
+
+        **必须挂在 `_sync_convert_choices` 上，不能写在 `_fill_option_combo` 里**：
+        换第二个框里那一条时走的是 `_on_option_changed`，而它**有意不重建那个框**
+        （2026-09-16「点了别的格式，但是切不过去」那条修法），于是写在重建函数里的
+        这一句在「人刚选中『其他』」那一刻根本不会执行——选了「其他」而框不出来，
+        正是第一版实测到的样子。
+
+        判据也**不能用 `combo.isVisible()`**：页面在 QStackedWidget 里不是当前页时
+        子控件一律 False（同 `_current_option` 那条）。用 `_option_shown` 与当前值。
+        """
+        tpl = getattr(self, "_tpl_box", None)
+        if tpl is None:
+            return
+        tpl.setVisible(bool(getattr(self, "_option_shown", False))
+                       and self._current_option() == _CUSTOM_LAYOUT)
+
+    def _custom_template_path(self) -> str:
+        paths = self._tpl_box.paths() if hasattr(self, "_tpl_box") else []
+        return paths[-1] if paths else ""
+
+    def _pick_custom_template(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "选一张当版式的空白表", "",
+                                              "Excel 工作簿 (*.xlsx);;所有文件 (*)")
+        if path:
+            self._tpl_box.add_paths([path])
+
+    def _on_custom_template_changed(self) -> None:
+        """放进来就**当场读一遍**，读不了立刻说——别等人点了「确认转换」、
+        白等一分钟的模型调用之后才告诉他这份表用不了。"""
+        path = self._custom_template_path()
+        if not path:
+            self._sync_convert_choices()
+            return
+        from bll.formats.custom_form import read_blank_form
+
+        got = read_blank_form(path)
+        if not got.ok:
+            self._hint.setText(got.why)
+        else:
+            said = (f"这张表读出来 {got.nrows} 行 × {got.ncols} 列，"
+                    f"上面印着字的格子有 {len(got.printed)} 个——那些一个都不会动，"
+                    "只往空格里填。")
+            self._hint.setText(said + ("　" + got.truncated if got.truncated else ""))
+        self._sync_convert_choices()
+
+    # ---------------------------------------------------- 填单据 → 确认缺漏 → 落文件
+
+    def _run_doc_plan(self, label: str, *, layout_key: str) -> None:
+        """厂里那几种版式 / 「其他」那条：先填，**缺漏先问人**，确认了才落文件。"""
+        src = self._all_sources()
+        if not src:
+            return
+        src = [self._rotated.get(p, p) for p in src]
+        if self._export_worker is not None:
+            self._hint.setText("上一份还在转，等它出来。")
+            return
+        template = self._custom_template_path() if layout_key == _CUSTOM_LAYOUT else None
+        if layout_key == _CUSTOM_LAYOUT and not template:
+            self._hint.setText("选了「其他」，先把当版式的那份空白表放进下面那个框里"
+                               "（要 .xlsx，我们会往它的副本上逐格填，表上原有的字一个都不动）。")
+            return
+        self._hint.setText("正在读文件内容……要叫 qwen 的要几十秒到一两分钟，进度写在这里。")
+        self._export_worker = _DocPlanWorker(src, self, layout_key=layout_key,
+                                             template=template)
+        self._sync_busy()
+        self._export_worker.progress.connect(self._hint.setText)
+        self._export_worker.done.connect(
+            lambda plan, why, f=label: self._on_doc_planned(plan, why, f))
+        self._export_worker.finished.connect(self._clear_export_worker)
+        self._export_worker.start()
+
+    def _on_doc_planned(self, plan, why: str, label: str) -> None:
+        """填完了。缺了格子就先弹窗问，确认了才渲染（渲染不调模型，主线程上就够快）。"""
+        if plan is None or not getattr(plan, "ok", False):
+            self._hint.setText(why or getattr(plan, "note", "") or "没填出这份单据。")
+            return
+        filled: dict = {}
+        if plan.asks and self._confirm_missing() and self._exec_dialogs:
+            from ui.widgets.missing_info_dialog import MissingInfoDialog
+
+            dlg = MissingInfoDialog(plan.title, plan.asks, plan.flags, self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                # **「先不出」就真的不出**：半份单据比没有单据糟
+                self._hint.setText(f"这一次没有出文件（有 {len(plan.asks)} 格没读出来，"
+                                   "你选了先不出）。")
+                return
+            filled = dlg.filled()
+        from bll.formats.any_export import render_plan
+
+        conn, no_db = self._db_or_why()
+        try:
+            path, said = render_plan(plan, conn=conn, filled=filled)
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[format] 落单据异常: {exc!r}", file=sys.stderr, flush=True)
+            self._hint.setText("写这份单据的时候出错了，请重试；若反复出现请联系管理员")
+            return
+        finally:
+            if conn is not None:
+                conn.close()
+        if path and no_db:
+            said += f"（这份产物没登记进档案：{no_db}）"
+        if not filled and plan.asks:
+            # 弹窗关掉 / 离屏时也要把「有几格空着」说出来，别只在窗里说过
+            said += f"　有 {len(plan.asks)} 格没读出来，单据上空着。"
+        self._on_export_done(path, said, label)
+
+    def _confirm_missing(self) -> bool:
+        """缺漏要不要弹窗问。**代码层缺省是弹**——升级上来的机器读不到新增的配置段
+        （`bll/config` 命中第一份就整份返回、不与模板合并），这个坑本仓已经踩过五次。"""
+        from bll.formats.content import load_formats_config
+
+        cfg = load_formats_config() or {}
+        got = cfg.get("confirm_missing")
+        if got is None:
+            return True
+        return bool(got)
 
     def _clear_export_worker(self) -> None:
         # 接 finished：成功 / 失败 / 异常三条路都走到这里，圈才停得下来

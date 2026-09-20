@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll import clock
@@ -167,6 +168,191 @@ _SHEET_RENDERERS = {
 DOC_LAYOUTS = frozenset(_SHEET_RENDERERS)
 
 
+#: 「其他」：人自己放一份空白表当版式（2026-09-20 用户）。不在 `DOC_LAYOUTS` 里
+#: ——它没有固定模板、也没有独立渲染器，走 `bll/formats/custom_form` 那条逐格填的路。
+CUSTOM_LAYOUT = "other"
+
+
+@dataclass
+class DocPlan:
+    """**还没落文件**的一份单据：qwen 已经填完，等人确认缺漏（2026-09-20 用户第 1 条）。
+
+    为什么要把「填」和「落文件」劈开：填要调模型，几十秒，必须在线程里；而「缺了哪几格，
+    要不要就这样出」得问人，弹窗只能在 GUI 线程上。劈开之后线程只管填，主线程拿着
+    `asks` 弹一次窗，把人补的值并回 `values` 再渲染——渲染是纯 openpyxl，快，
+    接单页那条路本来就在主线程上做。
+
+    `asks` = **模板上有这一格、而模型没填出来**的那些（key, 表上的标签, 现在的值）。
+    判据是确定性的（扫模板的 `{{key}}`，减掉模块自己填的那几格），不是让模型自评缺不缺。
+    """
+
+    kind: str = "layout"          # layout = 厂里那几种版式；custom = 人放进来的空白表
+    layout_key: str = ""
+    title: str = ""
+    form: object = None           # FormResult（layout）/ CustomFill（custom）
+    blank: object = None          # custom 那条的 BlankForm
+    asks: list = field(default_factory=list)      # [(key, label, value)]
+    flags: list = field(default_factory=list)
+    ok: bool = False
+    note: str = ""
+
+
+def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
+    """模板上有、模型没填出来的那几格。`_MODULE_FILLS` 已在 `template_blanks` 里剔掉。"""
+    from bll.formats.excel_layouts import template_blanks
+
+    values = getattr(form, "values", {}) or {}
+    out: list[tuple[str, str, str]] = []
+    for blank in template_blanks(layout):
+        if str(values.get(blank.key) or "").strip():
+            continue
+        out.append((blank.key, blank.label or blank.key, ""))
+    return out
+
+
+def plan_doc_with_layout(src: str | Path, *, layout_key: str,
+                         template: str | Path | None = None,
+                         cfg: dict | None = None,
+                         progress: Callable[[str], None] | None = None,
+                         should_stop=None, **_ignored) -> DocPlan:
+    """读文件 + 让 qwen 填表单，**到此为止不落文件**。慢的那一半都在这里，放线程里跑。"""
+    if layout_key == CUSTOM_LAYOUT:
+        return _plan_custom(src, template, cfg=cfg, progress=progress, should_stop=should_stop)
+
+    from bll.formats.ai_form import fill_doc_form
+
+    plan = DocPlan(layout_key=layout_key, title=_LAYOUT_ZH.get(layout_key, layout_key))
+    content = read_contents(_paths_of(src))
+    if progress is not None:
+        progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把它填成单据……")
+    form = fill_doc_form(content, layout_key, cfg=cfg, should_stop=should_stop,
+                         progress=(lambda n: progress(f"qwen 正在填表：已收到 {n} 字……"))
+                         if progress is not None else None)
+    plan.form = form
+    if not form.ok:
+        plan.note = form.note or "没填出这份单据。"
+        return plan
+    plan.flags = list(form.flags)
+    layout = load_layout(layout_key)
+    if layout.ok:
+        plan.asks = _plan_asks(form, layout)
+    plan.ok = True
+    return plan
+
+
+def _plan_custom(src: str | Path, template: str | Path | None, *, cfg: dict | None,
+                 progress: Callable[[str], None] | None, should_stop) -> DocPlan:
+    """「其他」：人放进来的那张空白表当版式，让 qwen 逐格填。"""
+    from bll.formats.custom_form import fill_blank_form, read_blank_form
+
+    plan = DocPlan(kind="custom", layout_key=CUSTOM_LAYOUT, title="其他（自己放的版式）")
+    if not template:
+        plan.note = "选了「其他」，但还没把当版式的那份空白表放进框里。"
+        return plan
+    blank = read_blank_form(template)
+    plan.blank = blank
+    if not blank.ok:
+        plan.note = blank.why
+        return plan
+    plan.title = f"其他（按「{blank.name}」）"
+    content = read_contents(_paths_of(src))
+    if progress is not None:
+        progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 按「{blank.name}」逐格填……")
+    got = fill_blank_form(content, blank, cfg=cfg, should_stop=should_stop,
+                          progress=(lambda n: progress(f"qwen 正在填表：已收到 {n} 字……"))
+                          if progress is not None else None)
+    plan.form = got
+    plan.flags = list(got.flags)
+    if blank.truncated:
+        plan.flags.append(blank.truncated)
+    if not got.ok:
+        plan.note = got.note or "没按这张表填出任何一格。"
+        return plan
+    plan.ok = True
+    return plan
+
+
+def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
+                out_path: str | Path | None = None,
+                filled: dict | None = None) -> tuple[str, str]:
+    """把 `plan_doc_with_layout` 的结果落成文件。`filled` 是人在确认窗里补的那几格。
+
+    **人补的值优先**（铁律 2：数字不由 LLM 静默落地——人明确写进去的那一份才作数）。
+    """
+    if not plan.ok:
+        return "", plan.note or "没填出这份单据。"
+    if plan.kind == "custom":
+        return _render_custom(plan, conn=conn, out_path=out_path, filled=filled)
+
+    import importlib
+
+    form = plan.form
+    values = dict(getattr(form, "values", {}) or {})
+    data = dict(getattr(form, "data", {}) or {})
+    said_filled = ""
+    if filled:
+        got = {k: str(v).strip() for k, v in filled.items() if str(v or "").strip()}
+        if got:
+            values.update(got)
+            # `data` 与 `values` 有几格是同一件事（渲染件两边都读），人补了就一起补上
+            for key in ("customer", "contract_no", "order_date", "delivery_date",
+                        "requirements", "project_name"):
+                if key in got:
+                    data[key] = got[key]
+            said_filled = f"　其中 {len(got)} 格是你在确认窗里手填的。"
+
+    where = _SHEET_RENDERERS.get(plan.layout_key)
+    mod = importlib.import_module(where[0])
+    render = getattr(mod, where[1])
+    try:
+        # `allow_empty=True`：格式页这条路是「从一份文件里读出多少算多少」，
+        # 读不出逐片明细也要出一份表体空着的单据（2026-09-18 用户「不要直接不出了」）。
+        # 接单页那条路不传它，没有明细照旧当场拦住。
+        out, missing, note = render(data, values, out_path=out_path, allow_empty=True)
+    except PermissionError as exc:
+        return "", str(exc)
+    except (ValueError, OSError) as exc:
+        return "", str(exc)
+    _register(conn, out)
+    said = f"已按《{plan.title}》的版式出好：{note}{said_filled}"
+    flags = list(plan.flags) + list(missing)
+    if flags:
+        said += "　要注意的：" + "；".join(_money_first(flags))
+    said += "　这份是模型从原文读出来再套版式的，签字盖章之前逐格核对"
+    return str(out), said
+
+
+def _render_custom(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tuple[str, str]:
+    """「其他」：把填好的格子写进那张空白表的副本。`filled` 的 key 就是格子号（A1 这样）。"""
+    from bll.exports import export_root
+    from bll.formats.custom_form import render_blank_form
+
+    blank, got = plan.blank, plan.form
+    cells = list(got.cells)
+    said_filled = ""
+    if filled:
+        by_ref = {str(k).strip().upper(): str(v).strip() for k, v in filled.items()
+                  if str(v or "").strip()}
+        if by_ref:
+            cells = [(ref, by_ref.pop(ref, value)) for ref, value in cells]
+            cells.extend(by_ref.items())
+            said_filled = f"　其中 {len(filled)} 格是你在确认窗里手填的。"
+    if out_path is None:
+        out_path = Path(export_root()) / f"{Path(blank.name).stem}-已填-{clock.stamp()}.xlsx"
+    try:
+        out, notes = render_blank_form(blank, cells, out_path)
+    except (OSError, ValueError) as exc:
+        return "", f"写不出这份表：{exc}"
+    _register(conn, out)
+    said = f"已按你放进来的《{blank.name}》填好：{'；'.join(notes)}{said_filled}"
+    flags = list(plan.flags)
+    if flags:
+        said += "　要注意的：" + "；".join(_money_first(flags))
+    said += ("　这一条是模型照着你那张表逐格填的，我们只保证没覆盖表上原有的字、"
+             "数字在原文里查得到——落在哪一格对不对，要你自己看一遍")
+    return str(out), said
+
+
 def export_doc_with_layout(src: str | Path, *, layout_key: str,
                            conn: sqlite3.Connection | None = None,
                            cfg: dict | None = None, out_path: str | Path | None = None,
@@ -182,50 +368,25 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
     现在：qwen 把原文填成一份表单（`bll/formats/ai_form`），再交给接单页那条路**同一份**
     渲染代码（`render_contract_sheet` / `render_order_sheet`）。版式、算术、打勾、缺项如实报
     都归模块（铁律 1）。
-    """
-    from bll.formats.ai_form import fill_doc_form
 
+    2026-09-20 起这个函数**只是把 `plan_doc_with_layout` + `render_plan` 串起来**
+    （界面那条路要在两者中间弹一次确认窗，见 DocPlan）。**别再往这儿加逻辑**——
+    加在这里界面那条路就读不到，两条路出来的单据会不一样，正是本仓反复记的
+    「同一份文件两个答案」。不弹窗的调用方（用例、AI 工具）行为逐字不变。
+
+    这条出口的提示**一句都不截**：产物是一份要签字盖章的文书，模板里没有「说明」页
+    可以兜底，提示条是唯一的交代通道（2026-09-16 对抗式复核：最要紧的「合计金额对不上」
+    正好被省略号吃掉，而合同上合计三格空着、没人说得清为什么）。
+    """
     where = _SHEET_RENDERERS.get(layout_key)
-    if where is None:
+    if where is None and layout_key != CUSTOM_LAYOUT:
         # 「订货明细」那种没有独立文书，仍走通用表
         return export_content_as(src, fmt="xlsx", conn=conn, cfg=cfg, out_path=out_path,
                                  layout_key=layout_key, progress=progress,
                                  should_stop=should_stop)
-    content = read_contents(_paths_of(src))
-    if progress is not None:
-        progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把它填成单据……")
-    form = fill_doc_form(content, layout_key, cfg=cfg, should_stop=should_stop,
-                         progress=(lambda n: progress(f"qwen 正在填表：已收到 {n} 字……"))
-                         if progress is not None else None)
-    if not form.ok:
-        return "", form.note or "没填出这份单据。"
-
-    import importlib
-
-    mod = importlib.import_module(where[0])
-    render = getattr(mod, where[1])
-    try:
-        # `allow_empty=True`：格式页这条路是「从一份文件里读出多少算多少」，
-        # 读不出逐片明细也要出一份表体空着的单据（2026-09-18 用户「不要直接不出了」）。
-        # 接单页那条路不传它，没有明细照旧当场拦住。
-        out, missing, note = render(form.data, form.values, out_path=out_path,
-                                    allow_empty=True)
-    except PermissionError as exc:
-        return "", str(exc)
-    except (ValueError, OSError) as exc:
-        return "", str(exc)
-    _register(conn, out)
-    said = f"已按《{_LAYOUT_ZH.get(layout_key, layout_key)}》的版式出好：{note}"
-    flags = list(form.flags) + list(missing)
-    if flags:
-        # **这条出口一句都不截**：产物是一份要签字盖章的文书，模板里没有「说明」页可以兜底，
-        # 提示条是唯一的交代通道。2026-09-16 对抗式复核实跑：文字版 PDF 天然占掉 1 条
-        # （版面划表那句），模型漏抄一行就再占 3 条，于是最要紧的「合计金额对不上」
-        # 正好被第 4 条的省略号吃掉——合同上合计三格空着，而没有一句话说得清为什么。
-        said += "　要注意的：" + "；".join(_money_first(flags))
-    said += ("　这份是模型从原文读出来再套版式的，**签字盖章之前逐格核对**"
-             .replace("**", ""))
-    return str(out), said
+    plan = plan_doc_with_layout(src, layout_key=layout_key, cfg=cfg, progress=progress,
+                                should_stop=should_stop, **_ignored)
+    return render_plan(plan, conn=conn, out_path=out_path)
 
 
 #: 版式 key → 中文名（说话用）
