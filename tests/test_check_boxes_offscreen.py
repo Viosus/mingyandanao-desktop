@@ -358,10 +358,10 @@ def test_copy_report_button_really_runs(monkeypatch, tmp_path) -> None:
     if board is None:
         return                      # 这台机器没有剪贴板，上面那句已经如实说了
     text = board.text()
-    assert "一、对得上的" in text
+    assert "二、其他可关注的" in text
     assert "合同与料单对账：比了 8 个价档，都对" in text
     assert "面积算得平不平：比了 75 行，都对" in text
-    assert "二、要处理的（1 处）" in text
+    assert "一、要核实的（1 处）" in text
     assert "BL-503" in text
 
 

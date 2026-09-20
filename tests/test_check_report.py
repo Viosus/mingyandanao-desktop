@@ -68,9 +68,10 @@ def test_the_real_pair_reports_what_actually_reconciled() -> None:
 def test_report_has_three_sections_and_names_the_reconciled_rule() -> None:
     rep = _real_report()
     text = build(rep.findings, checked_rules=rep.checked_rules, tallies=rep.tallies)
-    assert "一、对得上的" in text
-    assert "二、要处理的" in text
-    assert "三、没核成的" in text
+    # 2026-09-20 换形状：两节（要核实的 / 其他可关注的）。「对得上的」那一整段
+    # 并进第二节——范本就是这么排的，判据一个字没动。
+    assert "一、要核实的" in text
+    assert "二、其他可关注的" in text
     assert "合同与料单对账：比了 8 个价档" in text, "第一节要点名是哪条规则、比了多少"
 
 
@@ -130,7 +131,7 @@ def test_a_rule_that_compared_nothing_is_not_listed_as_reconciled() -> None:
                  tallies=[CheckTally(rule_id="box-piece-diff", compared=0,
                                      unit="个玻璃编号")])
     assert "两框逐片对账" not in text
-    assert "这一次没有哪一条规则是跑完又没报问题的。" in text
+    assert "没有别的要说的。" in text
 
 
 def test_a_rule_can_be_partly_reconciled_and_partly_not() -> None:
@@ -144,8 +145,8 @@ def test_a_rule_can_be_partly_reconciled_and_partly_not() -> None:
     text = build([bad], checked_rules=["contract-vs-material"],
                  tallies=[CheckTally(rule_id="contract-vs-material", compared=8,
                                      unit="个价档")])
-    assert "比了 8 个价档，其中 1 处对不上（见下）" in text
-    assert "二、要处理的（1 处）" in text
+    assert "比了 8 个价档，其中 1 处对不上（见上）" in text
+    assert "一、要核实的（1 处）" in text
 
 
 def test_skipped_items_are_not_swallowed() -> None:
@@ -235,3 +236,78 @@ def test_tally_is_reset_between_runs() -> None:
     second = {t.rule_id: t.compared for t in run_checks(ctx).tallies}
     assert first == second
     assert first["area-formula"] == 1
+
+
+# ---------------------------------------------- 新形状（2026-09-20 用户给的范本）
+
+def _one(rule_id="contract-vs-material", severity="error", message="价档 370 元/㎡ 面积对不上",
+         where="合同 X", expected="", actual=""):
+    from schemas.order import CheckFinding
+
+    return CheckFinding(rule_id=rule_id, severity=severity, message=message,
+                        where=where, expected=expected, actual=actual)
+
+
+def test_the_report_is_two_sections_and_never_claims_a_confirmation() -> None:
+    """用户 2026-09-20 拍板：核对页**只出两节**。
+
+    范本里还有一节「必改项（你已确认）」，那一节装的是用户在对话里给的指令
+    （「粗磨边改为精磨边」）。核对页没有对话、没有那句指令，**硬填一个
+    「你已确认」是假话**——这条盯着它别长回来。
+    """
+    from bll.check.report_text import build
+
+    text = build([_one()], checked_rules=["contract-vs-material"], tallies=[])
+    assert "一、要核实的" in text and "二、其他可关注的" in text
+    assert "三、" not in text, "核对页不该出第三节"
+    assert "你已确认" not in text and "必改项" not in text
+
+
+def test_every_item_line_remembers_which_finding_it_came_from() -> None:
+    """**报告要能点回出错的地方**（用户同日第 2 条）——一段纯文本点不了，
+    所以每一行记着自己对应 `findings` 里第几条。"""
+    from bll.check.report_text import build_lines
+
+    rows = [_one(message="第一条"), _one(message="第二条", severity="warning")]
+    lines = build_lines(rows, checked_rules=["contract-vs-material"], tallies=[])
+    hits = {ln.finding for ln in lines if ln.finding >= 0}
+    assert hits == {0, 1}, "两条发现都要有行指得回去"
+    # 抬头、时间、小标题这些不对应任何一条，点了没有意义
+    for ln in lines:
+        if ln.kind in ("title", "meta", "head"):
+            assert ln.finding == -1
+
+
+def test_expected_and_actual_are_copied_verbatim_never_invented() -> None:
+    """范本那张对照表落得了地的那一半 = 发现自带的「应为 / 实际」。
+    **两边都原样取自发现**；发现没带就不摆——编一张看着很像真的对照表最糟。"""
+    from bll.check.report_text import build, build_lines
+
+    text = build([_one(expected="1.52SGP", actual="1.9SGP")],
+                 checked_rules=["contract-vs-material"], tallies=[])
+    assert "应为：1.52SGP" in text and "实际：1.9SGP" in text
+
+    lines = build_lines([_one()], checked_rules=["contract-vs-material"], tallies=[])
+    assert not [ln for ln in lines if ln.kind == "table"], "没带这两格就不该摆对照"
+
+
+def test_the_report_carries_no_emoji_or_pictographs() -> None:
+    """范本用的是 ⚠️ ✓ → ～，那几个撞铁律 5；而且 `sanitize.py` 会剥、
+    `test_plain_text_ui` 会扫——照抄出来走对话那条路会被剥成半残。
+    当天用户拍板守铁律 5，这条钉着别退回去。"""
+    from bll.check.report_text import build
+
+    text = build([_one(expected="甲", actual="乙")],
+                 checked_rules=["contract-vs-material"], tallies=[])
+    for bad in ("⚠", "✓", "→", "～", "✗", "●", "▲"):
+        assert bad not in text, f"报告里出现了 {bad}"
+
+
+def test_the_closing_does_not_promise_what_the_system_cannot_do() -> None:
+    """范本末尾问「要不要我直接按这套改动生成新版合同」。**那个能力现在没有**
+    ——按核对发现改出一版合同系统做不到，写出来就是空头支票。"""
+    from bll.check.report_text import build
+
+    text = build([_one()], checked_rules=["contract-vs-material"], tallies=[])
+    assert "要你来定" in text
+    assert "生成新版" not in text and "改出新版" not in text

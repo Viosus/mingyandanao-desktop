@@ -92,8 +92,12 @@ def test_all_not_checked_never_reads_as_all_clear(page) -> None:
     from bll.check.report_text import build
 
     text = build(page._rows, checked_rules=["perimeter-formula"], tallies=[])
-    assert "没有哪一条规则是跑完又没报问题的" in text
-    assert "三、没核成的（9 项）" in text
+    # 2026-09-20 换形状之后这件事由**开场那一句**扛：一上来就说「没核成的 9 类」。
+    # 原先钉的那句「没有哪一条规则是跑完又没报问题的」只在第二节整段空着时才出现，
+    # 而这一单第二节正列着那 9 条——要守的是「不许读成一切正常」，不是那句话本身。
+    assert "没核成的 9 类" in text
+    assert "二、其他可关注的" in text
+    assert "没核成" in text or "没跑" in text
     assert "都对" not in text
 
 
