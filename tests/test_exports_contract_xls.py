@@ -704,3 +704,17 @@ def test_the_order_page_form_still_decides_for_itself(tmp_path) -> None:
     assert wants_detail({"detail_sheet": "不附"}) is False
     assert wants_detail({}, rows=1) is False, "没选过、又只有一行：不附"
     assert wants_detail({}, rows=9) is True
+
+
+def test_every_renderer_named_in_the_table_really_exists() -> None:
+    """`_SHEET_RENDERERS` 里写的是**模块名 + 函数名两个字符串**，`export_doc_with_layout`
+    到点了才 importlib 取——名字打错了在这之前一个字都不会报，人点下去才炸成
+    AttributeError（本仓反复吃过「写好了没人调用 = 这个功能不存在」的亏）。"""
+    import importlib
+
+    from bll.formats.any_export import _SHEET_RENDERERS   # noqa: PLC2701
+
+    for key, (mod_name, fn_name) in _SHEET_RENDERERS.items():
+        mod = importlib.import_module(mod_name)
+        fn = getattr(mod, fn_name, None)
+        assert callable(fn), f"版式 {key} 指着 {mod_name}.{fn_name}，取不到"
