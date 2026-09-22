@@ -1,0 +1,268 @@
+"""拖进对话的文件卡片改主次；解析入库要问挂哪一单；核对框说清谁是范本（2026-09-20 用户三条）。
+
+用户原话：「对话框中如果放进文件，高亮『让 ai 读』按键，其功能就和『只登记档案』一样，
+替代了这个按键，『解析入库反而不要高亮』，而且解析入库需要让用户选择入哪个库，
+现在完全不知道解析成什么样、到了哪里。核对功能里面，核对框 1 应该是正确的文件，
+核对框 2 才是需要核对的文件，这个逻辑要和用户理清楚，可以在框里的描述里简短说一下。」
+
+锁四件事：
+1. **主次对调**——「让 AI 读」是高亮的那个，「解析入库」不是；前者干的就是原先
+   「只登记档案」那件事（登记、上云、拿 file_id），不解析、不写业务数据。
+2. **解析入库先问挂哪一单**，取消就真的什么都不做（不能悄悄按「不挂单」导进去）。
+3. **结果要说去向**——`result.message` 本来就说了「解析成什么、几行」，缺的一直是
+   「落到哪一单」；合同按自己的合同号另落一单时要点名，不许照「我让它挂哪」说。
+4. **核对框 1 = 范本、框 2 = 被查**，写在框里；第三个框起不许说成「只跟框 1 比」。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from activity.check_activity import box_role_text  # noqa: E402
+from ui.widgets.file_drop import FileDropCard  # noqa: E402
+
+_app = QApplication.instance() or QApplication([])
+
+_XLS = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64
+
+
+def _xls(tmp_path, name="26.8.13山东冠鲁料单.xls") -> Path:
+    p = tmp_path / name
+    p.write_bytes(_XLS)
+    return p
+
+
+# ---------------------------------------------------------------- 卡片主次
+
+def test_let_ai_read_is_the_highlighted_button(tmp_path):
+    card = FileDropCard(str(_xls(tmp_path)))
+
+    assert card._read_btn.text() == "让 AI 读"                       # noqa: SLF001
+    assert card._read_btn.property("btnRole") == "primary"           # noqa: SLF001
+    # 「解析入库」会改库、还牵出「挂到哪一单」，不该是引着人去点的那个
+    assert card._parse_btn.property("btnRole") != "primary"          # noqa: SLF001
+    assert "解析入库" in card._parse_btn.text()                       # noqa: SLF001
+
+
+def test_the_register_only_button_is_gone_and_let_ai_read_does_its_job(tmp_path):
+    """「让 AI 读」替掉了「只登记档案」——发的还是 register（登记、不解析）。"""
+    card = FileDropCard(str(_xls(tmp_path)))
+    got: list[tuple[str, str]] = []
+    card.decided.connect(lambda a, p: got.append((a, p)))
+
+    labels = [b.text() for b in card._buttons]                       # noqa: SLF001
+    assert "只登记档案" not in labels
+
+    card._read_btn.click()                                           # noqa: SLF001
+    assert got and got[0][0] == "register"
+
+
+def test_a_scan_still_cannot_be_parsed_but_ai_can_still_read_it(tmp_path):
+    """扫描件的「解析入库」照旧禁用，而说辞要指向界面上真有的那个按钮。"""
+    from ui.widgets.file_drop import describe_file
+
+    png = tmp_path / "回传合同.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+    card = FileDropCard(str(png))
+
+    assert card._parse_btn.isEnabled() is False                      # noqa: SLF001
+    assert card._read_btn.isEnabled() is True                        # noqa: SLF001
+    _fmt, _kind, detail = describe_file(png)
+    assert "让 AI 读" in detail and "只登记档案" not in detail
+
+
+# ---------------------------------------------------------------- 挂到哪一单
+
+def test_the_dialog_defaults_to_the_locked_order_and_never_guesses(tmp_path):
+    from ui.widgets.parse_target_dialog import ParseTargetDialog
+
+    orders = [{"id": 7, "contract_no": "LS260920002", "doc_no": "", "project_name": "别家的单"}]
+    with_lock = ParseTargetDialog(
+        "料单.xls", "老版 Excel", orders=orders,
+        current={"order_id": 3, "order_no": "LS260920001", "project": "歇甲庄村"})
+    assert with_lock.chosen()[0] == 3
+
+    # 没锁定单时**默认先不挂单**，绝不替人从列表里挑一个
+    no_lock = ParseTargetDialog("料单.xls", "老版 Excel", orders=orders, current={})
+    assert no_lock.chosen()[0] is None
+
+
+def test_picking_from_the_list_returns_that_order(tmp_path):
+    from ui.widgets.parse_target_dialog import ParseTargetDialog
+
+    dlg = ParseTargetDialog(
+        "料单.xls", "老版 Excel",
+        orders=[{"id": 7, "contract_no": "LS260920002", "doc_no": "", "project_name": "歇甲庄村"}],
+        current={})
+    dlg._pick_btn.setChecked(True)                                   # noqa: SLF001
+
+    oid, said = dlg.chosen()
+    assert oid == 7 and "LS260920002" in said
+
+
+def test_cancelling_the_dialog_imports_nothing(tmp_path, monkeypatch):
+    """取消要真的什么都不做——**不能悄悄按「不挂单」导进去**；
+    而选了某一单时，那个 order_id 要真的传下去（不然这扇窗就是个摆设）。"""
+    from activity import chat_activity
+    from activity.chat_activity import ChatActivity
+    from bll.sources.importer import ImportResult
+    from bll.store import db
+
+    db.connect(str(tmp_path / "c.db")).close()
+    page = ChatActivity()
+    src = str(_xls(tmp_path))
+    seen: list = []
+    monkeypatch.setattr("bll.sources.importer.import_file",
+                        lambda conn, path, **kw: (seen.append(kw.get("order_id"))
+                                                  or ImportResult(True, 1, "导了。")))
+
+    monkeypatch.setattr(page, "_ask_parse_target",
+                        lambda conn, path: (chat_activity._CANCELLED, ""))
+    page.offer_files([src])
+    page._on_file_decided("parse", src)                              # noqa: SLF001
+    assert seen == []
+
+    monkeypatch.setattr(page, "_ask_parse_target", lambda conn, path: (42, "挂到某一单"))
+    page.offer_files([src])
+    page._on_file_decided("parse", src)                              # noqa: SLF001
+    assert seen == [42]
+
+
+def test_the_card_says_where_the_data_landed(tmp_path):
+    """「完全不知道……到了哪里」：结果里必须有落到哪一单。"""
+    from activity.chat_activity import ChatActivity
+    from bll.sources.importer import ImportResult
+    from bll.store import db
+
+    conn = db.connect(str(tmp_path / "c.db"))
+    try:
+        conn.execute("INSERT INTO orders(contract_no, customer) VALUES(?,?)",
+                     ("LS260920001", "山东冠鲁"))
+        conn.commit()
+        oid = int(conn.execute("SELECT id FROM orders").fetchone()["id"])
+        page = ChatActivity()
+        said = page._import_said(                                    # noqa: SLF001
+            conn, ImportResult(True, 5, "料单.xls：已入库料单，3 张分表共 75 行。",
+                               order_id=oid, parsed=True),
+            "parse", oid, "挂到当前这一单")
+
+        assert "75 行" in said                    # 解析成了什么
+        assert "LS260920001" in said              # 到了哪里
+    finally:
+        conn.close()
+
+
+def test_a_contract_landing_elsewhere_is_named_not_glossed_over(tmp_path):
+    """合同按它自己的合同号另落一单——照「我让它挂哪」说就是报了个假位置。"""
+    from activity.chat_activity import ChatActivity
+    from bll.sources.importer import ImportResult
+    from bll.store import db
+
+    conn = db.connect(str(tmp_path / "c.db"))
+    try:
+        conn.execute("INSERT INTO orders(contract_no, customer) VALUES(?,?)",
+                     ("LS260920001", "山东冠鲁"))
+        conn.execute("INSERT INTO orders(contract_no, customer) VALUES(?,?)",
+                     ("20260814051-1", "山东冠鲁"))
+        conn.commit()
+        rows = [dict(r) for r in conn.execute("SELECT id, contract_no FROM orders ORDER BY id")]
+        asked, landed = int(rows[0]["id"]), int(rows[1]["id"])
+        page = ChatActivity()
+        said = page._import_said(                                    # noqa: SLF001
+            conn, ImportResult(True, 5, "合同.xls：已入库合同「20260814051-1」。",
+                               order_id=landed, parsed=True),
+            "parse", asked, "挂到当前这一单")
+
+        assert "20260814051-1" in said
+        assert "另外的合同号" in said
+    finally:
+        conn.close()
+
+
+def test_let_ai_read_tells_you_the_file_id(tmp_path):
+    """登记完要给出编号并说「可以直接问我」——否则人不知道下一步能干嘛。"""
+    from activity.chat_activity import ChatActivity
+    from bll.sources.importer import ImportResult
+    from bll.store import db
+
+    conn = db.connect(str(tmp_path / "c.db"))
+    try:
+        page = ChatActivity()
+        said = page._import_said(                                    # noqa: SLF001
+            conn, ImportResult(True, 37, "合同.pdf：已登记档案（没有解析内容）。"),
+            "register", None, "")
+
+        assert "#37" in said and "问我" in said
+    finally:
+        conn.close()
+
+
+def test_a_file_that_did_not_reach_the_cloud_says_so(tmp_path):
+    """只存在这台机器上，是「换台机器就看不见」的隐性失败，得说出来。"""
+    from activity.chat_activity import ChatActivity
+    from bll.sources.importer import ImportResult
+    from bll.store import db
+
+    conn = db.connect(str(tmp_path / "c.db"))
+    try:
+        page = ChatActivity()
+        said = page._import_said(                                    # noqa: SLF001
+            conn, ImportResult(True, 37, "合同.pdf：已登记档案（没有解析内容）。",
+                               cloud_note="云存储还没配好"),
+            "register", None, "")
+
+        assert "还没上云" in said and "云存储还没配好" in said
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- 核对框角色
+
+def test_box_one_is_the_reference_and_box_two_is_the_one_being_checked():
+    assert "范本" in box_role_text(1)
+    assert "被查" in box_role_text(2)
+    # 第三个框起**不许说成只跟框 1 比**：compare_boxes 是两两都比的
+    assert "两两" in box_role_text(3)
+
+
+def test_the_role_line_shows_up_in_the_check_boxes(tmp_path):
+    from activity.check_activity import CheckActivity
+
+    page = CheckActivity()
+    boxes = page._boxes                                              # noqa: SLF001
+
+    assert len(boxes) >= 2
+    assert "范本" in boxes[0].role()
+    assert "被查" in boxes[1].role()
+
+
+def test_removing_a_box_moves_the_reference_role_along(tmp_path):
+    """去掉框 1 之后，剩下的第一个框才是范本——角色跟着编号走，不留在原来那个框上。"""
+    from activity.check_activity import CheckActivity
+
+    page = CheckActivity()
+    page.add_box(quiet=True)                     # 先加到 3 个，才删得动（至少留 2 个）
+    first = page._boxes[0]                       # noqa: SLF001
+    page.remove_box(first)
+
+    assert "范本" in page._boxes[0].role()        # noqa: SLF001
+    assert "被查" in page._boxes[1].role()        # noqa: SLF001
+
+
+def test_the_format_page_boxes_have_no_role_line():
+    """范本 / 被查是核对页的事；格式页那两个框没有这回事，别摆一行没意义的话。"""
+    from ui.widgets.check_drop_box import CheckDropBox
+
+    box = CheckDropBox("放文件", empty_hint="把要转的文件拖到这里", single=True)
+
+    assert box.role() == ""

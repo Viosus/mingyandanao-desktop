@@ -94,6 +94,27 @@ _MIN_BOXES = 2
 #: 连续拖入合并成一次核对的等待毫秒数。不是业务限值，是「别跑三遍」的手感参数。
 _DEBOUNCE_MS = 250
 
+
+def box_role_text(index: int) -> str:
+    """第 index 个核对框在比对里是什么角色（1 起数）。
+
+    2026-09-20 用户：「核对框 1 应该是正确的文件，核对框 2 才是需要核对的文件，
+    这个逻辑要和用户理清楚，可以在框里的描述里简短说一下。」
+
+    **说的是代码本来就在做的事**，不是新规矩：`cross_box._piece_diff` 里 `expected`
+    取前一个框、`actual` 与 `spot`（双击跳过去打开的那一份）取后一个框，
+    「框 1 当范本、错误记在框 2 上」2026-09-16 就落了代码——界面上却一个字没写。
+
+    第三个框起**不能只说「和范本比」**：`compare_boxes` 是**两两都比**的
+    （(1,2)、(1,3)、(2,3)…），通则是「编号小的那一框当范本」。说成只跟框 1 比，
+    是一句好听的假话。
+    """
+    if index <= 1:
+        return "范本：放你确认没问题的那一份"
+    if index == 2:
+        return "被查：放要核对的那一份，差异算在这一框头上"
+    return "也参与：与前面每个框两两都比，编号小的那框当范本"
+
 #: 发现表各列的宽度口径（2026-09-16 用户报「『怎么回事』一栏总是不拉伸，
 #: 以至于只能显示前几个字」）。真值以 `config/check_rules.yaml` 的
 #: `presentation.table` 为准，**这里的缺省是代码层的同一份**——
@@ -560,6 +581,7 @@ class CheckActivity(PageActivity):
     def add_box(self, *, quiet: bool = False) -> CheckDropBox:
         """加一个核对框。返回新框（测试与 AI 都可能要拿它）。"""
         box = CheckDropBox(f"核对框 {len(self._boxes) + 1}", self)
+        box.set_role(box_role_text(len(self._boxes) + 1))
         box.changed.connect(self._schedule_check)
         box.clicked.connect(lambda b=box: self.show_box_menu(b))
         self._boxes.append(box)
@@ -583,6 +605,7 @@ class CheckActivity(PageActivity):
         box.deleteLater()
         for i, b in enumerate(self._boxes, start=1):
             b.set_title(f"核对框 {i}")
+            b.set_role(box_role_text(i))      # 去掉一个框之后，谁是范本跟着变
         self._schedule_check()
         said = f"已去掉一个框，现在有 {len(self._boxes)} 个。"
         self._hint.setText(said)

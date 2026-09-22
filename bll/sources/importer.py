@@ -663,6 +663,15 @@ def _order_no_of(conn, order_id) -> str:
     return (row["contract_no"] if row else "") or ""
 
 
+def order_no_of(conn, order_id) -> str:
+    """这一单的合同号（查不到返回空串）。
+
+    给界面说「这份文件落到了哪一单」用（2026-09-20 对话页「解析入库」要如实报去向）。
+    公开的只是这个名字——**判据仍然只有一处**，`elsewhere_note` 与它读的是同一行。
+    """
+    return _order_no_of(conn, order_id)
+
+
 def _project_of(conn, order_id) -> str:
     if not order_id:
         return ""

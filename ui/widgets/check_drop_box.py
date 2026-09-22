@@ -73,6 +73,18 @@ class CheckDropBox(QFrame):
         self._title.setObjectName("checkDropTitle")
         col.addWidget(self._title)
 
+        # 这一框是干嘛的（2026-09-20 用户：「核对框 1 应该是正确的文件，核对框 2 才是
+        # 需要核对的文件，这个逻辑要和用户理清楚，可以在框里的描述里简短说一下」）。
+        # **这不是新规矩，是把已经在跑的规矩说出来**：`cross_box._piece_diff` 里
+        # `expected` 取的是前一个框、`actual` 与 `spot`（双击打开的那一份）取的是后一个框
+        # ——「框 1 当范本、错误记在框 2 上」2026-09-16 就落了代码，只是界面上一个字没写，
+        # 人只能靠猜。空串 = 不显示（格式页那两个框没有范本/被查之分）。
+        self._role = QLabel("")
+        self._role.setObjectName("checkDropHint")
+        self._role.setWordWrap(True)
+        self._role.hide()
+        col.addWidget(self._role)
+
         self._state = QLabel("空的")
         self._state.setObjectName("checkDropState")
         self._state.setWordWrap(True)
@@ -164,6 +176,14 @@ class CheckDropBox(QFrame):
 
     def title(self) -> str:
         return self._title.text()
+
+    def set_role(self, text: str) -> None:
+        """这一框在核对里是什么角色（范本 / 被查）。空串 = 不显示这一行。"""
+        self._role.setText(text or "")
+        self._role.setVisible(bool(text))
+
+    def role(self) -> str:
+        return self._role.text()
 
     def show_reading(self) -> None:
         """正在读这一框的文件（读一份 380 页的任务单要几秒，别让框看着像没反应）。"""

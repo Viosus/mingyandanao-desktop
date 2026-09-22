@@ -14,6 +14,7 @@ llm mock=true 时全流程可离线演示。
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QKeyEvent
@@ -67,6 +68,10 @@ def _session_label(title: str, mode: str) -> str:
 _INPUT_MIN_H = 44
 _INPUT_MAX_H = 168        # 约 8 行，再多就滚动
 _MESSAGE_SPACING = 18     # 消息间距：Claude 的呼吸感靠这个
+
+#: 「挂到哪一单」那扇窗里按了取消。**不能用 None 表示**——None 是一个正经的选择
+#: （「先不挂单」），两者混在一起就会把「他不想导了」做成「导，但不挂单」。
+_CANCELLED = object()
 
 
 class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
@@ -997,7 +1002,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 card.set_result(f"打不开数据库：{exc}")
             return
         try:
-            result = import_file(conn, path, parse=(action == "parse"))
+            order_id, where_said = (self._ask_parse_target(conn, path)
+                                    if action == "parse" else (None, ""))
+            if order_id is _CANCELLED:
+                if card is not None:
+                    card.set_result("已取消，这份文件没有动。")
+                return
+            result = import_file(conn, path, parse=(action == "parse"),
+                                 order_id=order_id)
+            said = self._import_said(conn, result, action, order_id, where_said)
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
 
@@ -1009,7 +1022,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             conn.close()
 
         if card is not None:
-            card.set_result(result.message)
+            card.set_result(said)
         # 入库可能改变阶段完成度（接单那步就是看有没有单据）
         self.notify_stage_changed()
 
@@ -1018,6 +1031,64 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if action == "parse" and getattr(result, "parsed", False):
             self._run_pipeline()
         self._scroll_to_bottom()
+
+    def _ask_parse_target(self, conn, path: str):
+        """解析入库前问一句：挂到哪一单（2026-09-20 用户「需要让用户选择入哪个库」）。
+
+        返回 (order_id | None | `_CANCELLED`, 中文说明)。弹不了窗的环境（离屏自检、
+        测试）退回**老行为**——不挂单，与这一改之前逐字相同，不凭空替人挑一单。
+        """
+        if not self._exec_dialogs:
+            return None, ""
+        from bll.store.order_ops import orders_for_selector
+        from ui.widgets.file_drop import describe_file
+        from ui.widgets.parse_target_dialog import ParseTargetDialog
+
+        try:
+            orders = orders_for_selector(conn, [])
+        except Exception as exc:  # noqa: BLE001 - 列不出单子不该拦住导入
+            import sys
+
+            print(f"[chat] 列订单失败: {exc!r}", file=sys.stderr, flush=True)
+            orders = []
+        _fmt, _kind, detail = describe_file(path)
+        dialog = ParseTargetDialog(Path(path).name, detail, orders=orders,
+                                   current=self.order_context(), parent=self)
+        if not dialog.exec():
+            return _CANCELLED, ""
+        return dialog.chosen()
+
+    def _import_said(self, conn, result, action: str, asked_order_id, where_said: str) -> str:
+        """卡片上那句话：干了什么 **＋ 东西到了哪儿**（2026-09-20 用户「完全不知道解析成
+        什么样、到了哪里」）。
+
+        `result.message` 本来就说清了「解析成什么、几行」，缺的一直是去向：
+        料单 / 任务单挂在调用方给的那一单上，而**合同按它自己写的合同号另落一单**
+        （`contract_order_id`，2026-09-08 留档）。所以这里一律照 `result.order_id`
+        ——**真正落到的那一单**——说话，选的和落的不是同一单时再由 `elsewhere_note`
+        点名。照「我让它挂哪」说话就是报了个假位置。
+        """
+        from bll.sources.importer import elsewhere_note, order_no_of
+
+        bits = [str(result.message or "").strip()]
+        if not result.ok:
+            return " ".join(b for b in bits if b)
+        if action == "register" and result.file_id:
+            bits.append(f"（文件编号 #{int(result.file_id)}）现在直接问我这份文件的内容就行。")
+        if action == "parse":
+            if result.order_id:
+                no = order_no_of(conn, result.order_id) or f"内部编号 {int(result.order_id)}"
+                bits.append(f"已归到合同号「{no}」名下。")
+            else:
+                bits.append("还没挂到任何一单——要挂就到接单页「文件」里用「归到合同号」。"
+                            + (f"（这次选的是：{where_said}）" if where_said else ""))
+            note = elsewhere_note(conn, [result], asked_order_id)
+            if note:
+                bits.append(note.strip())
+        if getattr(result, "cloud_note", ""):
+            # 入库成功而只存在这台机器上，是「换台机器就看不见」的隐性失败（铁律 3）
+            bits.append(f"还没上云：{result.cloud_note}　原件先别删别搬，云存储通了会自动补传。")
+        return " ".join(b for b in bits if b)
 
     def _run_pipeline(self) -> None:
         """导入后的自动接力。每步一条 NoticeLine，如实报；建议动作给按钮。"""

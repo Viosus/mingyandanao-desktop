@@ -70,12 +70,14 @@ def describe_file(path: str | Path) -> tuple[str, str, str]:
         bits.append(f"{size_mb:.1f} MB")
 
     if not can_auto_parse(fmt):
+        # 说辞跟着按钮走（2026-09-20「只登记档案」改叫「让 AI 读」）：指路指向一个
+        # 界面上已经没有的按钮名，人会以为功能没了（同本仓「措辞不同，指路必须一致」那条）
         if fmt in ("pdf_scan", "image"):
-            bits.append("扫描件与图片不能自动解析入库，只能先登记档案再人工录入")
+            bits.append("扫描件与图片不能自动解析入库；点「让 AI 读」交给我看，或人工录入")
         elif fmt in ("dwg", "dxf"):
-            bits.append("图纸这里只登记档案，在接单页「文件」里预览或交给 CAD 打开")
+            bits.append("图纸不解析成业务数据；点「让 AI 读」我能读图上的文字与图号")
         else:
-            bits.append("这个格式不能自动解析，只能登记档案")
+            bits.append("这个格式不能自动解析；点「让 AI 读」我照样读得了它的内容")
     return fmt, kind, "　·　".join(bits)
 
 
@@ -117,19 +119,27 @@ class FileDropCard(QFrame):
         row.setSpacing(T.px(8))
         row.addStretch()
 
-        self._parse_btn = QPushButton("解析入库")
-        set_btn_role(self._parse_btn, "primary")
+        # **主按钮是「让 AI 读」**（2026-09-20 用户拍板）：它干的就是原先「只登记档案」
+        # 那件事——登记进档案、上云、拿到 file_id——**替掉了那个按钮**。
+        # 为什么这才该是高亮的那个：人在对话里放文件，十次有九次是想让 AI 看看它，
+        # 而「解析入库」是把内容写成业务数据（料单行、合同价档）、会改库、还会牵出
+        # 「挂到哪一单」这一串后果。**把重的那个做成主按钮，等于引着人去点它。**
+        self._read_btn = QPushButton("让 AI 读")
+        set_btn_role(self._read_btn, "primary")
+        self._read_btn.setToolTip("登记进档案并上云，随后直接问我这份文件的内容就行。"
+                                  "不解析、不写业务数据。")
+        self._read_btn.clicked.connect(lambda: self._decide("register"))
+        row.addWidget(self._read_btn)
+
+        # 末尾的「…」是实话：点它会先问一句「解析出来的数据挂到哪一单」再开工
+        self._parse_btn = QPushButton("解析入库…")
+        set_btn_role(self._parse_btn, "ghost")
         self._parse_btn.setEnabled(self._can_parse)
-        if not self._can_parse:
-            self._parse_btn.setToolTip("这个格式不能自动解析——识别结果会有错，必须人工录入")
+        self._parse_btn.setToolTip(
+            "这个格式不能自动解析——识别结果会有错，必须人工录入" if not self._can_parse
+            else "把内容读成料单 / 合同 / 任务单写进业务库。点了会先问挂到哪一单。")
         self._parse_btn.clicked.connect(lambda: self._decide("parse"))
         row.addWidget(self._parse_btn)
-
-        reg = QPushButton("只登记档案")
-        set_btn_role(reg, "ghost")
-        reg.setToolTip("不解析内容，只留档：记路径与 sha256，将来可追溯")
-        reg.clicked.connect(lambda: self._decide("register"))
-        row.addWidget(reg)
 
         cancel = QPushButton("取消")
         set_btn_role(cancel, "muted")
@@ -137,7 +147,7 @@ class FileDropCard(QFrame):
         row.addWidget(cancel)
 
         col.addLayout(row)
-        self._buttons = (self._parse_btn, reg, cancel)
+        self._buttons = (self._read_btn, self._parse_btn, cancel)
         wire_button_cursors(self)
 
     def _decide(self, action: str) -> None:

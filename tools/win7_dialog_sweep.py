@@ -127,6 +127,20 @@ def main() -> int:
 
         cases.append(("格式页 缺漏确认窗", _missing_dialog))
 
+    # 对话页「解析入库 · 挂到哪一单」（2026-09-20 加）。它挡在解析入库之前，
+    # 崩了就等于对话页再也导不进一份单据。QDialog，真 exec 得到。
+    def _parse_target_dialog():
+        from ui.widgets.parse_target_dialog import ParseTargetDialog
+
+        dlg = ParseTargetDialog(
+            "26.8.13山东冠鲁料单.xls", "老版 Excel　·　看文件名像料单",
+            orders=[{"id": 1, "contract_no": "LS260920001", "doc_no": "",
+                     "project_name": "歇甲庄村 A 地块"}],
+            current={"order_id": 1, "order_no": "LS260920001", "project": "歇甲庄村 A 地块"})
+        return dlg.exec()
+
+    cases.append(("对话页 解析入库挂哪一单", _parse_target_dialog))
+
     failures, ran = [], 0
     for label, fn in cases:
         try:
