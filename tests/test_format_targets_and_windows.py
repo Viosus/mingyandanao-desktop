@@ -103,18 +103,28 @@ def test_chat_panel_open_does_not_overlap_the_columns() -> None:
 # ---------------------------------------------------------------- ② / ⑤ 第二个框
 
 def test_option_box_hides_when_there_is_nothing_to_choose(page, tmp_path) -> None:
-    """用户第 2 条：没什么可选的时候，这个框连标题一起不该出现。"""
+    """用户第 2 条：没什么可选的时候，这个框连标题一起不该出现。
+
+    2026-09-22 起「提取文字」也有得选了（输出文本的格式：原样 / qwen 整理成文字 / Excel / Word），
+    所以「没得选」的例子换成一份 txt 转图片——那条本来就转不了，框自然没东西可摆。
+    """
     txt = tmp_path / "说明.txt"
     txt.write_text("一行字", encoding="utf-8")
     page.open_path(str(txt))
     page.wait_workers()
     _app.processEvents()
 
-    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("text"))   # noqa: SLF001
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("image"))  # noqa: SLF001
     _app.processEvents()
-    assert not page._layout_combo.isVisible()                       # noqa: SLF001 - 提取文字没得选
+    assert not page._layout_combo.isVisible()                       # noqa: SLF001 - txt 转图片没得选
     assert not page._option_label.isVisible()                       # noqa: SLF001
     assert page._current_option() == ""                             # noqa: SLF001
+
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("text"))   # noqa: SLF001
+    _app.processEvents()
+    assert page._layout_combo.isVisible()                           # noqa: SLF001 - 提取文字选输出格式
+    assert page._option_label.text() == "输出文本的格式"              # noqa: SLF001
+    assert page._current_option() == ""                             # noqa: SLF001 - 文字文件缺省原样
 
     page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("xlsx"))   # noqa: SLF001
     _app.processEvents()

@@ -320,6 +320,56 @@ def test_read_drawing_on_missing_file_raises_chinese(tmp_path: Path) -> None:
     _assert_chinese_message(exc)
 
 
+# ── 2026-09-21：图纸空间也要读、OCS 反向要纠正 ───────────────────────────
+
+
+def test_paper_space_texts_and_blocks_are_read(tmp_path: Path) -> None:
+    """真实编号图的 194 片玻璃（带属性的块）全在图纸空间布局里，只读 Model 就是 0 片。"""
+    import ezdxf
+
+    doc = ezdxf.new("R2013", setup=False)
+    doc.modelspace().add_text("Model 里的字").set_placement((0, 0))
+    blk = doc.blocks.new("PIECE")
+    blk.add_attdef("BH", dxfattribs={"height": 100})
+    lay = doc.layouts.new("玻璃编号")
+    lay.add_text("BL-201").set_placement((10, 10))
+    ins = lay.add_blockref("PIECE", (500, 500))
+    ins.add_auto_attribs({"BH": "BL-105"})
+    path = tmp_path / "两个空间.dxf"
+    doc.saveas(str(path))
+
+    out = read_dxf(path)
+    assert out.layouts[0] == "Model" and "玻璃编号" in out.layouts   # ezdxf 新建的文档还带一个空的 Layout1
+    by_text = {t.text: t for t in out.texts}
+    assert by_text["Model 里的字"].space == "Model"
+    assert by_text["BL-201"].space == "玻璃编号"
+    assert by_text["BL-105"].space == "玻璃编号" and by_text["BL-105"].kind == "ATTRIB"
+    assert [b.space for b in out.blocks] == ["玻璃编号"]
+    assert "BL-105" in out.drawing_nos and "BL-201" in out.drawing_nos
+
+
+def test_ocs_mirrored_text_lands_on_the_right_side(tmp_path: Path) -> None:
+    """extrusion=(0,0,-1) 的实体存的 x 是反号的；真实加工图里一条文字因此偏了 35.4 米。"""
+    import ezdxf
+
+    doc = ezdxf.new("R2013", setup=False)
+    txt = doc.modelspace().add_text("镜像层的字", dxfattribs={"extrusion": (0, 0, -1)})
+    txt.set_placement((-700.0, 500.0))
+    path = tmp_path / "镜像.dxf"
+    doc.saveas(str(path))
+
+    out = read_dxf(path)
+    got = _only(out.texts, kind="TEXT")
+    assert got.x == pytest.approx(700.0) and got.y == pytest.approx(500.0)
+
+
+def test_proxy_entities_are_counted_in_warnings(tmp_path: Path) -> None:
+    """天正 / 代理实体读不出字，要报数——「读出来的文字里没有它们，不是图上没有」。"""
+    path = _make_dxf(tmp_path)
+    out = read_dxf(path)
+    assert not any("代理实体" in w for w in out.warnings)     # 夹具里没有，不许凭空说有
+
+
 # ── 小工具 ───────────────────────────────────────────────────────────────
 
 

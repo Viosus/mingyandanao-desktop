@@ -239,6 +239,24 @@ _DOC_TEMPLATE = (
 )
 
 
+#: 原文来自 CAD 图纸时给 `to_document` 的提示（2026-09-22）。图纸的正文是「模块整理的玻璃清单」+
+#: 「每张小图」+ 散着的标注文字，和一份单据长得完全不一样；不说清骨架，模型会把散句当成内容乱摆。
+_DRAWING_HINT = (
+    "这份原文来自 CAD 图纸。开头「模块从图上读出的玻璃清单」那几行是程序按块属性 / 轮廓整理的"
+    "逐片明细（玻璃编号 | 数量 | 宽 | 高 | 玻璃配置 | 加工图号 | 备注 | 在哪几张小图上 | 要注意的），"
+    "照它出一张表、一片一行；「每张小图」那几行每行是一张小图（序号 | 图号 | 图名 | 比例 | 日期 | 项目 | "
+    "玻璃配置 | 技术要求），也出一张表、一张小图一行。后面「图上的文字」是散着的标注：图签里的"
+    "项目名称、图号、日期、单位放进 fields；技术要求、加工要求、说明这类成段的话按它属于哪张小图归好、"
+    "放进 texts（title 写清是哪张小图的什么）；纯尺寸数字和「W」「H」这种字面标注不要单独列。"
+    "写着「-」的格子就是图上没有，别补。"
+)
+
+
+def from_drawing(content: Content) -> bool:
+    """这份内容是不是从 CAD 图纸读出来的（几份并在一起时看正文里有没有那段清单的标题）。"""
+    return content.fmt == "drawing" or "【模块从图上读出的玻璃清单" in (content.text or "")
+
+
 def transcribe_first(content: Content, *, cfg: dict | None = None,
                      progress: Callable[[int], None] | None = None,
                      should_stop=None) -> tuple[Content, str]:
@@ -330,6 +348,10 @@ def to_document(content: Content, *, cfg: dict | None = None,
         if content.grids:
             hint = ("原文里有几段标着「表 N（列已经按版面对齐，以这一份为准）」，"
                     "那是按页面版面划出来的表格，列与行是准的，以它们为准。")
+        if from_drawing(content):
+            # 2026-09-22 用户「提取文字这个功能也要过模型……信息的对应是需要自动切割和语义理解的」：
+            # 图上的文字是散着的标注，得告诉模型开头那两段是程序整理的骨架、散文字要按语义归位
+            hint += _DRAWING_HINT
         obj, err = _ask_text("下面是从一份文件里抽出来的文字。请把其中所有有用的信息整理出来，"
                              "不要只挑数字。" + hint + _DOC_TEMPLATE
                              + "\n\n【原文开始】\n" + content.text + "\n【原文结束】",

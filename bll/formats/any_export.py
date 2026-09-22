@@ -549,7 +549,7 @@ def export_doc(doc: AiDoc, *, fmt: str, source_name: str,
     PDF 与 Word 只有一条正文，所以主表照摆、字段与成段文字接在表后面逐条印——
     **一条都不许省**（用户要的就是加工要求这类文字，掉在这一步等于没抽）。
     """
-    if fmt not in TABLE_FORMATS:
+    if fmt != "txt" and fmt not in TABLE_FORMATS:
         return "", f"还不会出「{fmt}」这种格式。"
     if not doc.ok:
         return "", doc.note or "没读出内容。"
@@ -559,6 +559,39 @@ def export_doc(doc: AiDoc, *, fmt: str, source_name: str,
         return "", f"导出目录建不出来：{exc}"
     stem = Path(source_name).stem or "转换"
     out = Path(out_path) if out_path else folder / f"{stem}_整理_{clock.stamp()}.{fmt}"
+
+    if fmt == "txt":
+        # 「提取文字 → 整理成文字」（2026-09-22）：字段、每张表、成段文字全摆进一份 txt，
+        # 表格用竖线排成行；末尾接「说明」（怎么来的、要不要核）。一条都不省。
+        lines = [f"【{doc.doc_type or '整理结果'}】来源：{source_name}", ""]
+        if doc.fields:
+            lines.append("【信息】")
+            lines.extend(f"{name}：{value}" for name, value in doc.fields)
+            lines.append("")
+        for title, heads, rows in doc.tables:
+            lines.append(f"【表：{title}】（{len(rows)} 行）")
+            lines.append(" | ".join(heads))
+            lines.extend(" | ".join(str(c) for c in r) for r in rows)
+            lines.append("")
+        for title, body in doc.texts:
+            lines.append(f"【{title}】")
+            lines.append(body)
+            lines.append("")
+        lines.append("【说明】")
+        lines.extend(_doc_note_lines(doc, content, source_name))
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")   # 记事本直接打开不乱码
+        except OSError:
+            return "", "文件写不进导出目录。"
+        _register(conn, out)
+        counted = sum(len(rows) for _t, _h, rows in doc.tables)
+        said = (f"已整理成文字：{len(doc.fields)} 个字段、{len(doc.tables)} 张表（共 {counted} 行）、"
+                f"{len(doc.texts)} 段文字，出到 {out.name}。{doc.note}")
+        if doc.flags:
+            shown = _money_first(doc.flags)
+            said += "　要注意的：" + "；".join(shown[:3]) + ("…" if len(shown) > 3 else "")
+        return str(out), said
 
     if fmt != "xlsx":
         main = doc.main_table

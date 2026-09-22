@@ -340,6 +340,27 @@ _MULTI_RULES = (
 )
 
 
+#: 原文来自 CAD 图纸时多给的几条（2026-09-22 用户「CAD 里面的信息很多是要写进合同的」）。
+#: 图纸的正文是「模块整理的玻璃清单」+ 散着的标注文字，和一份单据长得完全不一样，
+#: 不说清哪几行是逐片明细，模型会拿散文字去凑。
+_DRAWING_RULES = (
+    "\n这份原文来自 **CAD 图纸**（不是一份单据），再加三条：\n"
+    "7. 逐片明细（items）优先从开头那段「模块从图上读出的玻璃清单」取：那几行是"
+    "「玻璃编号 | 数量 | 宽 | 高 | 玻璃配置 | 加工图号 | 备注 | 在哪几张小图上 | 要注意的」，"
+    "对应 glass_no / qty / width_mm / height_mm / product_config，加工图号与备注写进该行的备注；"
+    "写着「-」的格子就是图上没有，填 null；\n"
+    "8. 「每张小图」里的技术要求、以及「图上的文字」里成段的说明（玻璃配置为…、加工要求、"
+    "3C 标识、均质、磨边这类）进 texts，图签里的项目名称 / 图号填对应的格；\n"
+    "9. 需方只在图签里明确写着单位名称时才填（图签上的单位多半就是需方）；合同号、单价、金额、"
+    "定金、提货方式一律 null——图纸上本来就没有这些，别从散文字里凑。\n"
+)
+
+
+def _from_drawing(content: Content) -> bool:
+    """这份内容是不是从 CAD 图纸读出来的（几份并在一起时看有没有那段清单的标题）。"""
+    return content.fmt == "drawing" or "【模块从图上读出的玻璃清单" in (content.text or "")
+
+
 def _file_count(content: Content) -> int:
     """这份内容是几份文件并出来的。
 
@@ -355,11 +376,13 @@ def _file_count(content: Content) -> int:
     return int(got.group(1)) if got else 2
 
 
-def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "") -> tuple[str, list[str]]:
+def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
+            drawing: bool = False) -> tuple[str, list[str]]:
     """问法。返回 (提示词, 这份模板上的空格 key)。
 
     `files`：这一次并了几份文件（>1 时多给三条「怎么合」的规矩，见 `_MULTI_RULES`）。
     `rules`：`config/prompt_doc_format.md` 里这种单据的格式细节，原样接在规则后面。
+    `drawing`：原文来自 CAD 图纸（多给 `_DRAWING_RULES` 那三条）。
     """
     from bll.formats.excel_layouts import template_picture
 
@@ -388,6 +411,7 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "") -> tu
         "5. 合计与定金余款照抄原文，**不要自己加**——加法由程序做；\n"
         "6. texts 放剩下那些成段的文字（付款方式、备注条款、账户信息…），别丢。\n"
         + (_MULTI_RULES if files > 1 else "")
+        + (_DRAWING_RULES if drawing else "")
         + (("\n【这种单据在格式上的细节】\n"
             "下面这几条讲的是**写法**。它们和上面第 1 条「逐字照抄」冲突的时候以下面为准，"
             "但**只在下面点名的那几格上改写法**，别的一律仍然逐字照抄；"
@@ -427,7 +451,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     layout = load_layout(layout_key)
     rules, why_no_rules = format_rules(layout_key)
     head, blank_keys = _prompt(_DOC_ZH.get(layout_key, "单据"), layout if layout.ok else None,
-                               files=_file_count(content), rules=rules)
+                               files=_file_count(content), rules=rules,
+                               drawing=_from_drawing(content))
     if content.text.strip():
         obj, err = _ask(head + content.text + "\n【原文结束】",
                         cfg=cfg, progress=progress, should_stop=should_stop)
@@ -445,6 +470,12 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     out.flags = list(content.flags)
     if why_no_rules:
         out.flags.append(why_no_rules)
+    if _from_drawing(content) and isinstance(obj, dict) and _s(obj.get("delivery_mode")):
+        # **图纸上不会写提货方式，模型给的那一个没有依据**（2026-09-22 真跑：客户的窗型图填成合同，
+        # 「自提」被打了勾，图上一个字都没提过）。正式合同上印错运输责任比空着严重得多——
+        # 规则 > AI（铁律 1）：不采信，两个框都空着，签之前人手工勾。
+        obj["delivery_mode"] = None
+        out.flags.append("提货方式图纸上不会写，模型给的那一个没有依据、不采信——合同上两个框都空着，签之前手工勾一个")
     _build(out, obj, layout_key, blank_keys,
            needs_pickup=layout.ok and template_has(layout, "pickup_ship"))
     return out

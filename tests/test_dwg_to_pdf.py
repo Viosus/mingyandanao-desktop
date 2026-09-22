@@ -62,6 +62,43 @@ def test_a_drawing_becomes_a_real_pdf(tmp_path) -> None:
     assert ink > 0.002, f"纸上几乎没有东西（着墨率 {ink:.4%}），这是一张空白页"
 
 
+def test_every_page_gets_a_bookmark_with_the_sheet_title(tmp_path) -> None:
+    """「每一张图的编号和信息对应上」在 PDF 这一侧 = 左栏书签按小图标题跳页（2026-09-21）。"""
+    import ezdxf
+    import pypdfium2 as pdfium
+
+    from bll.dwg.to_pdf import render_pdf
+
+    doc = ezdxf.new(setup=True)
+    blk = doc.blocks.new(name="JGTK-A4")
+    blk.add_lwpolyline([(0, 0), (297, 0), (297, 210), (0, 210), (0, 0)])
+    for tag in ("图号", "图名", "比例"):
+        blk.add_attdef(tag=tag, insert=(1, 1), height=2.0)
+    msp = doc.modelspace()
+    for i, no in enumerate(("BLJG-101", "BLJG-102J", "BLJG-103J")):
+        ins = msp.add_blockref("JGTK-A4", (i * 1485.0, 0), dxfattribs={"xscale": 5.0, "yscale": 5.0})
+        ins.add_auto_attribs({"图号": no, "图名": "幕墙玻璃加工图", "比例": "1:5"})
+        msp.add_line((i * 1485.0 + 100, 100), (i * 1485.0 + 900, 800))
+    src = tmp_path / "三张.dxf"
+    doc.saveas(str(src))
+
+    out = tmp_path / "三张.pdf"
+    got = render_pdf(src, out)
+    assert got.ok and got.pages == 3 and got.mode == "sheet"
+    pdf = pdfium.PdfDocument(str(out))
+    try:
+        toc = list(pdf.get_toc())
+        # pypdfium2 5.x 给的是 PdfBookmark（get_title / get_dest），4.x 是带 title / page_index 的元组
+        titles = [b.get_title() if hasattr(b, "get_title") else b.title for b in toc]
+        pages = [(b.get_dest().get_index() if hasattr(b, "get_dest") else b.page_index) for b in toc]
+    finally:
+        pdf.close()
+    assert len(toc) == 3
+    assert titles == [f"{i}. {no} 幕墙玻璃加工图"
+                      for i, no in enumerate(("BLJG-101", "BLJG-102J", "BLJG-103J"), 1)]
+    assert pages == [0, 1, 2]
+
+
 def test_images_come_out_one_per_page(tmp_path) -> None:
     from bll.dwg.to_pdf import render_images
 

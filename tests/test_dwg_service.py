@@ -132,7 +132,8 @@ def test_convert_uses_cache(tmp_path, monkeypatch) -> None:
 
         def dwg_to_dxf(self, s, out):
             calls["n"] += 1
-            Path(out).write_text("dxf", encoding="utf-8")
+            # 产物得像一份写完的 DXF（以 EOF 收尾），2026-09-21 起半截产物会被拒
+            Path(out).write_text("  0\nSECTION\n  0\nENDSEC\n  0\nEOF\n", encoding="utf-8")
             return out
 
     monkeypatch.setattr(svc, "get_channel", lambda cfg=None: CountingChannel())
@@ -142,6 +143,173 @@ def test_convert_uses_cache(tmp_path, monkeypatch) -> None:
     second = svc.convert_dwg_to_dxf(src)
     assert first == second
     assert calls["n"] == 1, "第二次应命中缓存不再调转换器"
+
+
+def test_truncated_cached_dxf_is_reconverted(tmp_path, monkeypatch) -> None:
+    """缓存里躺着一份没写完的 DXF（2026-09-21 在 cache/dxf 里实见一份缺 ENDSEC/EOF 的）：
+    命中它就等于这张图永远打不开。要扔掉重转；转出来仍是半截的要如实拒绝，不交半截。"""
+    import bll.dwg.service as svc
+    from bll.dwg.channels import DwgChannelError
+
+    src = tmp_path / "图.dwg"
+    src.write_bytes(b"AC1032" + b"\x00" * 100)
+    cache = tmp_path / "cache" / "dxf"
+    cache.mkdir(parents=True)
+    stale = cache / f"{src.stem}_{svc._file_key(src)}.dxf"
+    stale.write_text("  0\nSECTION\n  2\nENTITIES\n", encoding="utf-8")     # 半截
+    products = iter(["  0\nSECTION\n  0\nENDSEC\n  0\nEOF\n", "  0\nSECTION\n"])
+    calls = {"n": 0}
+
+    class Channel:
+        name = "oda"
+        label = "ODA 转换器"
+
+        def available(self):
+            return True, ""
+
+        def require(self):
+            return None
+
+        def dwg_to_dxf(self, s, out):
+            calls["n"] += 1
+            Path(out).write_text(next(products), encoding="utf-8")
+            return out
+
+    monkeypatch.setattr(svc, "get_channel", lambda cfg=None: Channel())
+    monkeypatch.setattr(svc, "_cache_root", lambda: tmp_path / "cache")
+
+    assert not svc.dxf_complete(stale)
+    got = svc.convert_dwg_to_dxf(src)
+    assert calls["n"] == 1 and svc.dxf_complete(got)
+    # 第二份图：转换器只吐半截 → 拒绝，且说的是中文人话
+    src2 = tmp_path / "图2.dwg"
+    src2.write_bytes(b"AC1032" + b"\x01" * 100)
+    with pytest.raises(DwgChannelError) as ei:
+        svc.convert_dwg_to_dxf(src2)
+    assert "不完整" in str(ei.value)
+
+
+def test_half_dxf_from_oda_is_retried_with_audit_and_the_report_is_told(tmp_path, monkeypatch) -> None:
+    """真实案例（2026-09-22，客户微信发来的「格拉斯1045」加工图）：图里一批面域实体让转换器建模失败，
+    缺省设置吐出半截 DXF 却退出码 0；开「审核并修复」才转全。转出半截 → 自动按审核修复重转；
+    转换器的报告要随产物留下并在读图时说出来。"""
+    import bll.dwg.service as svc
+    from bll.dwg.channels import OdaChannel
+
+    src = tmp_path / "格拉斯.dwg"
+    src.write_bytes(b"AC1024" + b"\x00" * 100)
+    seen: list[dict] = []
+
+    class HalfThenFull(OdaChannel):
+        def available(self):
+            return True, ""
+
+        def dwg_to_dxf(self, s, out, **opts):
+            seen.append(dict(opts))
+            p = Path(out)
+            if opts.get("audit"):
+                p.write_text("  0\nSECTION\n  0\nENDSEC\n  0\nEOF\n", encoding="utf-8")
+                OdaChannel.report_path(p).write_text(
+                    "# audit=1 version=ACAD2018\nODA Warning: General modeling failure\nAcDbRegion(55F7B1)\n"
+                    "ODA Warning: General modeling failure\nAcDbRegion(55F7B4)\n", encoding="utf-8")
+            else:
+                p.write_text("  0\nSECTION\n  2\nTABLES\n", encoding="utf-8")      # 半截
+            return out
+
+    monkeypatch.setattr(svc, "get_channel", lambda cfg=None: HalfThenFull())
+    monkeypatch.setattr(svc, "_cache_root", lambda: tmp_path / "cache")
+
+    got = svc.convert_dwg_to_dxf(src)
+    assert svc.dxf_complete(got)
+    assert seen == [{}, {"audit": True}], "第一次按缺省，半截了才按审核修复补一枪"
+    notes = svc.conversion_notes(got)
+    assert len(notes) == 1
+    assert "2 处实体转换失败" in notes[0] and "面域" in notes[0] and "审核并修复" in notes[0]
+    # 第二次命中缓存：产物完整，不再叫转换器
+    seen.clear()
+    assert svc.convert_dwg_to_dxf(src) == got and seen == []
+
+
+def test_half_dxf_even_after_audit_is_refused_and_not_cached(tmp_path, monkeypatch) -> None:
+    import bll.dwg.service as svc
+    from bll.dwg.channels import DwgChannelError, OdaChannel
+
+    src = tmp_path / "坏图.dwg"
+    src.write_bytes(b"AC1024" + b"\x01" * 100)
+
+    class AlwaysHalf(OdaChannel):
+        def available(self):
+            return True, ""
+
+        def dwg_to_dxf(self, s, out, **opts):
+            Path(out).write_text("  0\nSECTION\n", encoding="utf-8")
+            return out
+
+    monkeypatch.setattr(svc, "get_channel", lambda cfg=None: AlwaysHalf())
+    monkeypatch.setattr(svc, "_cache_root", lambda: tmp_path / "cache")
+    with pytest.raises(DwgChannelError) as ei:
+        svc.convert_dwg_to_dxf(src)
+    assert "不完整" in str(ei.value) and "审核并修复" in str(ei.value) and "另存" in str(ei.value)
+    assert not list((tmp_path / "cache" / "dxf").glob("*.dxf")), "半截产物不许留在缓存里"
+
+
+def test_channel_hint_points_to_settings_only_when_the_channel_is_down(monkeypatch) -> None:
+    """2026-09-22 用户「说是要配通道，但是通道已经有了」：通道通着时不许再让人去设置页。"""
+    import bll.dwg.service as svc
+
+    monkeypatch.setattr(svc, "channel_status", lambda: {"ok": True})
+    up = svc.channel_hint()
+    assert "不是通道没配" in up and "设置页" not in up
+    monkeypatch.setattr(svc, "channel_status", lambda: {"ok": False, "why": "没装"})
+    down = svc.channel_hint()
+    assert "设置页" in down and "CAD 通道" in down
+
+
+def test_oda_subprocess_does_not_inherit_our_qt_environment(monkeypatch, tmp_path) -> None:
+    """ODA File Converter 是 Qt 程序：继承 QT_QPA_PLATFORM=offscreen 会当场崩（0xC0000409，2026-09-22 实测）。"""
+    from bll.dwg import channels
+
+    captured: dict = {}
+
+    class Done:
+        returncode = 0
+        stderr = b""
+
+    def fake_run(argv, **kwargs):
+        captured.update(kwargs)
+        return Done()
+
+    monkeypatch.setattr(channels.subprocess, "run", fake_run)
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("QT_PLUGIN_PATH", r"C:\nowhere")
+    channels.OdaChannel()._run(["oda.exe"], 5.0, tmp_path / "x.dwg")
+    env = captured.get("env")
+    assert env is not None
+    assert not any(k.upper().startswith("QT_") for k in env), sorted(k for k in env if k.upper().startswith("QT"))
+    assert "PATH" in env or "Path" in env
+
+
+def test_open_drawing_full_reads_text_sheets_and_pieces_in_one_pass(tmp_path) -> None:
+    import ezdxf
+
+    from bll.dwg.service import open_drawing_full
+
+    doc = ezdxf.new(setup=True)
+    msp = doc.modelspace()
+    msp.add_lwpolyline([(0, 0), (1500, 0), (1500, 2000), (0, 2000)], close=True)
+    msp.add_text("C001", dxfattribs={"height": 100}).set_placement((700, 1000))
+    msp.add_text("图号：BLJG-201").set_placement((0, -500))
+    path = tmp_path / "图.dxf"
+    doc.saveas(str(path))
+
+    got = open_drawing_full(path)
+    assert got.doc is not None and not got.why
+    assert "BLJG-201" in got.doc.drawing_nos
+    assert got.sheets is not None and got.sheets.sheets == []
+    assert got.pieces is not None and [p.glass_no for p in got.pieces.pieces] == ["C001"]
+    # 读不了要说人话，不抛
+    bad = open_drawing_full(tmp_path / "没有.dwg")
+    assert bad.doc is None and "找不到" in bad.why
 
 
 def test_link_drawing_nos(tmp_path) -> None:

@@ -1,0 +1,184 @@
+# -*- coding: utf-8 -*-
+"""图纸清单 xlsx（`bll/formats/drawing_sheets.py`，2026-09-21 重写）的护栏。
+
+锁的是「合适的格式」那半句：玻璃清单一片一行、每张小图带图上的玻璃编号与配置原文、
+加工图 + 编号图一起放才有的图号对照、没切出小图也要出、什么都没读出才不出。
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import ezdxf
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from bll.formats.drawing_sheets import digest_lines, export_sheet_index_xlsx  # noqa: E402
+
+openpyxl = pytest.importorskip("openpyxl")
+
+CONFIG = "8超白+1.9PVB+8超白（双银Low-E）+18Ar+12钢化夹层双中空玻璃"
+
+
+def _processing_drawing(path: Path) -> Path:
+    """加工图：两个 A4 图框块（BLJG-101 / BLJG-102J），每张里一条「玻璃选用…」的说明。"""
+    doc = ezdxf.new(setup=True)
+    blk = doc.blocks.new(name="JGTK-A4")
+    blk.add_lwpolyline([(0, 0), (297, 0), (297, 210), (0, 210), (0, 0)])
+    for tag in ("图号", "图名", "比例", "日期"):
+        blk.add_attdef(tag=tag, insert=(1, 1), height=2.0)
+    msp = doc.modelspace()
+    for i, no in enumerate(("BLJG-101", "BLJG-102J")):
+        ins = msp.add_blockref("JGTK-A4", (i * 1485.0, 0), dxfattribs={"xscale": 5.0, "yscale": 5.0})
+        ins.add_auto_attribs({"图号": no, "图名": "幕墙玻璃加工图", "比例": "1:5", "日期": "2026-7"})
+        msp.add_text(f"1、玻璃选用 {CONFIG},色号按封样样板；2、加工偏差按行业标准",
+                     dxfattribs={"height": 10}).set_placement((i * 1485.0 + 100, 100))
+    doc.saveas(path)
+    return path
+
+
+def _numbering_drawing(path: Path) -> Path:
+    """编号图：图纸空间一个视口，三片玻璃是块，指向 BLJG-101 / BLJG-102J / BLJG-999（后者没有加工图）。"""
+    doc = ezdxf.new(setup=True)
+    blk = doc.blocks.new(name="PIECE")
+    blk.add_lwpolyline([(0, 0), (1736, 0), (1736, 4653.8), (0, 4653.8)], close=True)
+    for tag in ("BH", "BZ", "JGTH", "BZ2"):
+        blk.add_attdef(tag, insert=(100, 100), height=100)
+    lay = doc.layouts.new("玻璃编号")
+    lay.add_viewport(center=(20000, 5000), size=(50000, 20000),
+                     view_center_point=(20000, 5000), view_height=20000)   # 伪视口
+    lay.add_viewport(center=(5000, 3000), size=(10000, 6000),
+                     view_center_point=(5000, 3000), view_height=6000)
+    for x, bh, jg in ((500, "BL-105", "BLJG-101"), (2500, "BL-105", "BLJG-101"),
+                      (4500, "BL-101", "BLJG-102J"), (6500, "BL-999", "BLJG-999")):
+        ins = lay.add_blockref("PIECE", (x, 500))
+        ins.add_auto_attribs({"BH": bh, "BZ": CONFIG, "JGTH": jg, "BZ2": "XC23-上下"})
+    doc.saveas(path)
+    return path
+
+
+def _rows(ws) -> list[dict]:
+    head = [c.value for c in ws[1]]
+    return [dict(zip(head, r)) for r in ws.iter_rows(min_row=2, values_only=True)]
+
+
+def test_加工图与编号图一起出一份清单_玻璃小图对照都在(tmp_path):
+    a = _processing_drawing(tmp_path / "01-加工图.dxf")
+    b = _numbering_drawing(tmp_path / "02-编号图.dxf")
+    path, said = export_sheet_index_xlsx([a, b], out_path=tmp_path / "清单.xlsx")
+    assert path, said
+    wb = openpyxl.load_workbook(path)
+    for name in ("玻璃清单", "每张小图", "图号对照", "没归到小图的文字", "这份清单读了什么"):
+        assert name in wb.sheetnames, wb.sheetnames
+
+    glass = {r["玻璃编号"]: r for r in _rows(wb["玻璃清单"])}
+    assert set(glass) == {"BL-105", "BL-101", "BL-999"}
+    assert glass["BL-105"]["数量（片）"] == 2
+    assert glass["BL-105"]["宽（mm）"] == 1736 and glass["BL-105"]["高（mm）"] == 4653.8
+    assert glass["BL-105"]["玻璃配置"] == CONFIG
+    assert glass["BL-105"]["加工图号"] == "BLJG-101"
+    assert glass["BL-105"]["尺寸怎么来的"] == "块内矩形"
+    assert glass["BL-105"]["来源文件"] == "02-编号图.dxf"
+    assert glass["BL-105"]["在哪几张小图上"]          # 归到了视口那张小图
+
+    sheets = _rows(wb["每张小图"])
+    frames = [r for r in sheets if r["图号"] == "BLJG-101"]
+    assert frames and frames[0]["图名"] == "幕墙玻璃加工图"
+    assert CONFIG in (frames[0]["玻璃配置（图上原文）"] or ""), "图上「玻璃选用…」那一句要照原文截出来"
+    vp = [r for r in sheets if r["来源文件"] == "02-编号图.dxf"]
+    assert vp and "BL-105" in vp[0]["图上的玻璃编号"] and "BL-101" in vp[0]["图上的玻璃编号"]
+    assert sheets[0]["序号（= 按图框分页出 PDF 时的页码）"] == 1
+
+    xref = {r["加工图号"]: r for r in _rows(wb["图号对照"])}
+    assert xref["BLJG-101"]["指向它的玻璃编号（编号图上）"] == "BL-105"
+    assert xref["BLJG-101"]["片数合计"] == 2
+    assert "01-加工图.dxf" in xref["BLJG-101"]["这张加工图在哪"]
+    assert xref["BLJG-999"]["这张加工图在哪"] in (None, "")
+    assert "没有这个图号" in xref["BLJG-999"]["说明"]
+    assert "2 个加工图号找到了对应的小图" in said and "1 个没找到" in said
+
+
+def test_没切出小图的编号图照样出清单并如实说(tmp_path):
+    from bll.dwg.numbering_plan import build_numbering_dxf
+    from schemas.dwg import GlassPiece, NumberingPlanSpec
+
+    spec = NumberingPlanSpec(title="t", drawing_no="LS-1", pieces=[
+        GlassPiece(glass_no="BL-101", width_mm=1736.0, height_mm=4653.8, qty=1),
+        GlassPiece(glass_no="BL-105", width_mm=1971.0, height_mm=4653.8, qty=8),
+    ])
+    src = tmp_path / "自己出的编号图.dxf"
+    build_numbering_dxf(spec, generated_at="2026-09-21 00:00").saveas(src)
+    path, said = export_sheet_index_xlsx(src, out_path=tmp_path / "清单.xlsx")
+    assert path, said
+    wb = openpyxl.load_workbook(path)
+    glass = {r["玻璃编号"]: r for r in _rows(wb["玻璃清单"])}
+    assert glass["BL-105"]["数量（片）"] == 8 and glass["BL-105"]["宽（mm）"] == 1971
+    assert _rows(wb["每张小图"]) == []
+    assert "没切出小图" in said and "从整张图读的" in said
+    # 没切出小图的那份，图上全部文字都列在「没归到小图的文字」里，不许是一张空表
+    loose = _rows(wb["没归到小图的文字"])
+    assert any(r["文字"] == "BL-105" for r in loose)
+    assert all("没切出小图" in (r["为什么归不上"] or "") for r in loose)
+
+
+def test_只有加工图没有编号图时不出图号对照并说明(tmp_path):
+    a = _processing_drawing(tmp_path / "01-加工图.dxf")
+    path, said = export_sheet_index_xlsx(a, out_path=tmp_path / "清单.xlsx")
+    assert path, said
+    wb = openpyxl.load_workbook(path)
+    assert "图号对照" not in wb.sheetnames
+    assert "图号对照那张表没出" in said
+    assert _rows(wb["玻璃清单"]) == []         # 加工图上没有玻璃编号，就是空，不编
+
+
+def test_什么都没读出来才不出文件(tmp_path):
+    doc = ezdxf.new(setup=True)
+    doc.modelspace().add_line((0, 0), (100, 100))
+    src = tmp_path / "纯线条.dxf"
+    doc.saveas(src)
+    path, said = export_sheet_index_xlsx(src, out_path=tmp_path / "清单.xlsx")
+    assert path == ""
+    assert "一条文字、一张小图、一片玻璃都没读出来" in said
+    assert not (tmp_path / "清单.xlsx").exists()
+
+
+def test_找不到的文件与读不了的文件都点名(tmp_path):
+    path, said = export_sheet_index_xlsx([tmp_path / "没有.dwg"], out_path=tmp_path / "x.xlsx")
+    assert path == "" and "找不到文件" in said and "没有.dwg" in said
+
+
+def test_登记进档案用的是_drawing_sheets_不是_export(tmp_path):
+    from bll.store import db
+
+    src = _numbering_drawing(tmp_path / "02-编号图.dxf")
+    conn = db.connect(str(tmp_path / "t.db"))
+    try:
+        path, _said = export_sheet_index_xlsx(src, conn=conn, out_path=tmp_path / "清单.xlsx")
+        assert path
+        row = conn.execute("SELECT doc_kind FROM files WHERE src_path = ?", (path,)).fetchone()
+        assert row is not None and row[0] == "drawing_sheets"
+    finally:
+        conn.close()
+
+
+def test_digest_给模型看的摘要第一行就说是模块读出的(tmp_path):
+    from bll.dwg.service import open_drawing_full
+
+    src = _numbering_drawing(tmp_path / "02-编号图.dxf")
+    lines = digest_lines(open_drawing_full(src))
+    assert lines[0].startswith("【模块从图上读出的玻璃清单")
+    assert any(line.startswith("BL-105 | 2 | 1736 | 4653.8") for line in lines)
+    assert any(line.startswith("BLJG-101：BL-105") for line in lines)
+    assert any(line.startswith("【每张小图】") for line in lines)
+
+
+def test_提取文字对图纸也带上玻璃清单(tmp_path):
+    from bll.formats.content import read_content
+
+    src = _numbering_drawing(tmp_path / "02-编号图.dxf")
+    c = read_content(src)
+    assert c.ok
+    assert "BL-105" in c.text and "【模块从图上读出的玻璃清单" in c.text
+    assert "整理出 2 种玻璃编号共 4 片" in c.note or "整理出 3 种玻璃编号共 4 片" in c.note
+    assert any("未经核对" in f for f in c.flags)

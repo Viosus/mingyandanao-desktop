@@ -82,6 +82,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll.dwg.dxf_reader import strip_text_codes
+from bll.dwg.geom import anchor, flip, xy
 from bll.dwg.pdf_scale import is_scale_pair
 
 log = logging.getLogger(__name__)
@@ -109,7 +110,13 @@ _FIELD_SYNONYMS: dict[str, tuple[str, ...]] = {
     "日期": ("日期", "制图日期"),
     "原材料": ("原材料", "材料"),
     "项目": ("项目名称", "工程名称", "工程编号", "项目"),
+    # 2026-09-21 补：济钢那份的图框块（`82A4图框`）图签里有「数量」「版本号」两格
+    "数量": ("数量", "SL"),
+    "版本": ("版本号", "版本"),
 }
+
+#: 全部已知的 tag 名，`_semantic_fields` 的「图名兜底」用来排除已经认得的那些
+_KNOWN_TAGS = frozenset(t for names in _FIELD_SYNONYMS.values() for t in names)
 
 #: 比例写法。全角冒号真实存在（另一家绘图室 43/43 写的是「1：2」），先归一再解析。
 _SCALE_RE = re.compile(r"^\s*(\d{1,4})\s*[:：/]\s*(\d{1,5})\s*$")
@@ -140,6 +147,7 @@ class SheetText:
     layer: str = ""
     x: float | None = None
     y: float | None = None
+    height: float = 0.0         # 字高（图纸单位）；同一行的判据要用它（2026-09-22）
     kind: str = "TEXT"          # TEXT / MTEXT / ATTRIB / DIMENSION
     tag: str = ""               # ATTRIB 的 tag，原样不翻译
     owner: str = ""             # 宿主块名
@@ -187,6 +195,7 @@ class SheetIndex:
     unassigned: list[SheetText] = field(default_factory=list)
     unreadable: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
+    caveats: list[str] = field(default_factory=list)     # 读出来了、但把握不足的地方（如几何图框）
     note: str = ""
 
     @property
@@ -219,37 +228,11 @@ def load_params(overrides: dict | None = None) -> dict:
 
 
 # ── 坐标 ──────────────────────────────────────────────────────────────────
-def _flip(entity) -> bool:
-    """这个实体的坐标是不是 OCS 反向的（extrusion 的 Z 为负）。见文件头口径 3。"""
-    try:
-        return float(entity.dxf.extrusion[2]) < 0
-    except Exception:                        # noqa: BLE001 - 取不到就按正向算
-        return False
-
-
-def _xy(entity, point) -> tuple[float, float]:
-    """实体上的一个点 → WCS 的 (x, y)。反向挤出时 x 取负。"""
-    try:
-        x, y = float(point[0]), float(point[1])
-    except (TypeError, ValueError, IndexError):
-        return 0.0, 0.0
-    return (-x, y) if _flip(entity) else (x, y)
-
-
-def _anchor(entity) -> tuple[float, float] | None:
-    """文字的锚点：有对齐点就用对齐点（居中/右对齐时 insert 是空的 0,0）。"""
-    for name in ("align_point", "insert"):
-        try:
-            pt = entity.dxf.get(name)
-        except Exception:                    # noqa: BLE001 - 该类型没这属性
-            continue
-        if pt is None:
-            continue
-        x, y = _xy(entity, pt)
-        if name == "align_point" and x == 0.0 and y == 0.0:
-            continue
-        return x, y
-    return None
+# OCS 纠正 / 锚点这几把小工具 2026-09-21 起收进 `bll/dwg/geom.py`，与 `pieces.py` 共用一份判据
+# （文件头口径 3 的实现就在那边）。这里留别名，本模块内部与老用例照旧叫 `_xy` / `_anchor`。
+_flip = flip
+_xy = xy
+_anchor = anchor
 
 
 def _contains(rect: tuple[float, float, float, float], x: float, y: float) -> bool:
@@ -362,6 +345,15 @@ def _semantic_fields(raw: dict[str, str]) -> dict[str, str]:
     if scale:
         # 解析不出就把这一格拿掉——比例错了玻璃就切错，宁可写「未提供」
         out["比例"] = _parse_scale(scale)
+    if "图名" not in out:
+        # 图名兜底（2026-09-21 济钢那份实见）：图签块里有个 tag 就叫「玻璃加工图」，值也是
+        # 「玻璃加工图」——绘图室把图名做成了 tag 名本身。tag 与值相同、以「图」结尾、
+        # 又不是我们认得的任何一个字段名，那它就是图名。只认这一种形状，别放宽。
+        for tag, value in raw.items():
+            t = str(tag).strip()
+            if t and str(value).strip() == t and t.endswith("图") and t not in _KNOWN_TAGS:
+                out["图名"] = t
+                break
     return {k: v for k, v in out.items() if v}
 
 
@@ -434,7 +426,21 @@ def read_sheet_index(path: str | Path, *, doc=None, params: dict | None = None
         # 这一页没有图框，但开着视口：那是编号图那种形态，一个视口 = 一张小图。
         # **只在没有图框时才退到这一路**——两种判据同时命中会把同一页数两遍。
         if not frames:
+            before = len(sheets)
             sheets.extend(_viewport_sheets(space_name, space, cfg, start=len(sheets) + 1))
+            if len(sheets) == before:
+                # 块也没有、视口也没有：最后看有没有**画出来的**图框（2026-09-21）
+                geo = _geometric_frames(space, cfg)
+                if geo:
+                    out.caveats.append(
+                        f"{space_name}：这 {len(geo)} 张小图是按画出来的矩形加框内「图号」字样认的"
+                        "（图框不是块），图签字段是从框内文字里对出来的，未在真实图纸上验过，"
+                        "请核一下。")
+                    for rect, raw in geo:
+                        sheets.append(Sheet(
+                            idx=len(sheets) + 1, space=space_name, kind="frame",
+                            block_name="画出来的矩形图框", rect=rect,
+                            raw_attribs=raw, fields=_semantic_fields(raw)))
 
     out.sheets = sheets
     if not sheets:
@@ -482,8 +488,12 @@ def _place_text(e, kind: str, owners_of, out: SheetIndex) -> None:
     pt = _anchor(e)
     if pt is None:
         return
+    try:
+        height = float(getattr(e.dxf, "char_height" if kind == "MTEXT" else "height", 0) or 0)
+    except (TypeError, ValueError):
+        height = 0.0
     item = SheetText(text=text, layer=str(e.dxf.layer or ""), x=pt[0], y=pt[1],
-                     kind=kind, tier="coord")
+                     height=height, kind=kind, tier="coord")
     _hand_out(owners_of(*pt), item, out, "落在所有小图之外")
 
 
@@ -574,7 +584,17 @@ def _viewport_sheets(space_name: str, space, cfg: dict, *, start: int) -> list[S
     if not vps:
         return []
     widest = max(a for _i, a, _r in vps)
-    keep = [v for v in vps if v[0] != 1 and v[1] <= widest * cfg["pseudo_viewport_cover"]]
+
+    def encloses_others(rect) -> bool:
+        return all(rect[0] <= o[0] and rect[1] <= o[1] and rect[2] >= o[2] and rect[3] >= o[3]
+                   for _i, _a, o in vps if o is not rect)
+
+    # 伪视口 = id 是 1，或者「比别的都大**而且**把别的都套在里面」（那是图纸本身那个窗口）。
+    # 2026-09-21 收紧：原先只看「面积到了最大那个的九成」，几个视口一样大时会**全部**当成伪视口、
+    # 一张小图都不剩；ezdxf 新建的布局又没有那个 id=1 的主视口，合成用例当场踩到。
+    keep = [v for v in vps
+            if v[0] != 1 and not (len(vps) > 1 and v[1] >= widest * cfg["pseudo_viewport_cover"]
+                                  and encloses_others(v[2]))]
     if not keep:
         return []
 
@@ -593,6 +613,99 @@ def _viewport_sheets(space_name: str, space, cfg: dict, *, start: int) -> list[S
         sheets.append(Sheet(idx=start + n, space=space_name, kind="viewport",
                             block_name=f"视口{vid}", rect=rect, fields=fields))
     return sheets
+
+
+def _geometric_frames(space, cfg: dict
+                      ) -> list[tuple[tuple[float, float, float, float], dict[str, str]]]:
+    """块也没有、视口也没有时，按**画出来的正放矩形 + 框内「图号」字样**认图框（2026-09-21）。
+
+    判据故意收得窄：矩形要闭合、正放，框里要有一条文字**就是**「图号 / 图纸编号 / 比例」
+    这几个字（或以它加冒号开头）——光「一堆同样大的矩形」不够：本仓自己出的编号图就是
+    150 个同样大的矩形、每个里面写着编号，按大小认会把每片玻璃都认成一张小图。
+    双线图框（内框套在外框里）只留最外那一层。
+
+    图签字段从框内文字里对：「图号：BLJG-01」整条带值的直接取；「图号」单独一条的，
+    取**同一行右边最近**的那条文字当值（图签就是这么排的）。这一步带着「就近」，所以
+    调用方要把这几张标成 caveat，别和块图框混为一谈。**至今没有一份真实图纸走到这一路**
+    （手上 7 份：3 份块图框、1 份视口、3 份什么框都没有），合成样本验过，仅此而已。
+    """
+    from bll.dwg.geom import bbox, is_axis_rect, poly_points
+
+    words = [_norm(w) for w in list(cfg["frame_number_tags"]) + list(cfg["frame_scale_tags"])]
+
+    def is_label(text: str) -> bool:
+        n = _norm(text)
+        return any(n == w or n.startswith(w + ":") for w in words)
+
+    texts: list[tuple[str, float, float, float]] = []
+    for e in space.query("TEXT MTEXT"):
+        if e.dxftype() == "MTEXT":
+            try:
+                raw = e.plain_text()
+            except Exception:                # noqa: BLE001 - 畸形 MTEXT 退回原文
+                raw = str(getattr(e.dxf, "text", "") or "")
+            h = float(getattr(e.dxf, "char_height", 0) or 0)
+        else:
+            raw = strip_text_codes(str(e.dxf.text or ""))
+            h = float(getattr(e.dxf, "height", 0) or 0)
+        text = raw.strip()
+        pt = _anchor(e)
+        if text and pt is not None:
+            texts.append((text, pt[0], pt[1], h))
+    if not any(is_label(t[0]) for t in texts):
+        return []
+
+    rects: list[tuple[float, float, float, float]] = []
+    for e in space.query("LWPOLYLINE POLYLINE"):
+        pts = poly_points(e)
+        if pts and is_axis_rect(pts):
+            rects.append(bbox(pts))
+    cands: list[tuple[tuple[float, float, float, float], list]] = []
+    for r in rects:
+        inside = [t for t in texts if _contains(r, t[1], t[2])]
+        if any(is_label(t[0]) for t in inside):
+            cands.append((r, inside))
+    keep = []
+    for r, inside in cands:
+        nested = any(o != r and o[0] <= r[0] and o[1] <= r[1] and o[2] >= r[2] and o[3] >= r[3]
+                     for o, _i in cands)
+        if not nested:
+            keep.append((r, inside))
+    keep.sort(key=lambda k: (-round(k[0][3], 3), k[0][0]))      # 从上往下、从左往右
+    return [(r, _fields_from_texts(inside)) for r, inside in keep]
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", "", str(text or "").replace("：", ":"))
+
+
+def _fields_from_texts(inside: list[tuple[str, float, float, float]]) -> dict[str, str]:
+    """框内文字 → 图签 tag 原文表（喂 `_semantic_fields`）。
+
+    「图号:BLJG-01」整条带值的直接取值；「图号」单独一条的，取同一行右边最近的一条
+    **不是标签**的文字当值。取不到就不写这一格（铁律 3）。
+    """
+    label_norms = {_norm(t) for names in _FIELD_SYNONYMS.values() for t in names}
+
+    def is_any_label(text: str) -> bool:
+        n = _norm(text)
+        return n in label_norms or any(n.startswith(a + ":") for a in label_norms)
+
+    raw: dict[str, str] = {}
+    for text, x, y, h in inside:
+        n = _norm(text)
+        for names in _FIELD_SYNONYMS.values():
+            for w in names:
+                wn = _norm(w)
+                if n.startswith(wn + ":") and len(n) > len(wn) + 1:
+                    raw.setdefault(w, text.replace("：", ":").split(":", 1)[1].strip())
+                elif n == wn:
+                    right = [(tx - x, tt) for tt, tx, ty, th in inside
+                             if tx > x and abs(ty - y) <= max(h, th, 1e-9) * 0.8
+                             and not is_any_label(tt)]
+                    if right:
+                        raw.setdefault(w, min(right)[1].strip())
+    return raw
 
 
 def _collect_conflicts(out: SheetIndex) -> None:
@@ -658,7 +771,6 @@ def _summary(out: SheetIndex, proxy: int) -> str:
                      "每张下面都列了一份并标了出处。")
     if out.conflicts:
         parts.append(f"发现 {len(out.conflicts)} 处图上自己说不清的地方，已逐条列出。")
-    if any(s.dim_count for s in out.sheets):
-        parts.append("尺寸只给条数不给数值：加工图上的玻璃轮廓是参数化占位图形，"
-                     "标注量的是占位框，图里本来就没有这片玻璃的真实宽高。")
+    # 「尺寸只给条数」那句 2026-09-21 起不在这里说：玻璃尺寸由 `pieces.py` 从块 / 轮廓里读，
+    # 读得出读不出各有各的说法，由 `drawing_sheets` 按实际结果写进清单的说明页。
     return "".join(parts)

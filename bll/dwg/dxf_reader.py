@@ -14,8 +14,16 @@
   我们既读不到也不许编（铁律 3）——直接跳过。
 - ATTRIB（块属性）一鸭两吃：既进所属 BlockRef.attributes（tag→value），
   也各自作为一条 TextEntity(kind='ATTRIB') 进 texts，这样"找图号"只扫 texts 一处就够。
-- entity_counts 统计的是 modelspace 顶层实体的 dxftype()；ATTRIB 挂在 INSERT 下面不是顶层实体，
+- **遍历 Model 加全部图纸空间布局（2026-09-21 起）**。此前只看 modelspace，而真实
+  `02-玻璃编号图.dwg` 的 194 片玻璃（带 BH/BZ/JGTH 属性的块）**全在图纸空间布局「玻璃编号」里**
+  ——老写法对那张 20MB 的图读出 0 片玻璃、0 个真图号，AI 的 read_drawing_text 与格式页的
+  「提取文字」跟着一起瞎（CLAUDE.md 2026-09-14 记的「当前读图链路最大的一个洞」）。
+  每条 TextEntity / BlockRef 带 `space`，调用方分得清哪条在哪个布局。
+- entity_counts 统计的是各布局顶层实体的 dxftype()；ATTRIB 挂在 INSERT 下面不是顶层实体，
   所以计数里只会看到 INSERT，不会看到 ATTRIB —— 这是有意的，别改成两头都算。
+- **坐标是 WCS**：extrusion 的 Z 为负（OCS 镜像）的实体存的 x 是反号的，`_point()` 纠正回来
+  （2026-09-14 留档「7.6% 的文字受影响、整图包围盒虚胖 99.1%」那个 bug，2026-09-21 修）。
+- 天正 / 代理实体（`TCH_*`、`ACAD_PROXY_ENTITY`）读不出文字，**要报数**进 warnings。
 - 抽不到的字段留 schema 默认值（空串 / None），不填占位数字。
 
 踩坑（2026-08-27）：
@@ -68,10 +76,12 @@ _DIM_NO_OVERRIDE = frozenset({"", "<>", " "})
 _DWG_NEEDS_CONVERT = "DWG 需先转 DXF（见设置页 CAD 通道），本次未读取图内文字"
 
 
-def read_dxf(path: str | Path) -> DrawingDoc:
+def read_dxf(path: str | Path, *, doc=None) -> DrawingDoc:
     """读一个 DXF 文件，返回 DrawingDoc。
 
     文件不存在 / 不是 DXF / 结构损坏 一律抛 ValueError，message 是中文人话（铁律 6）。
+    `doc` 传已经 `ezdxf.readfile` 好的 Drawing 可以省一次解析（真实 20MB 编号图光
+    readfile 就要 15 秒；`service.open_drawing_full` 一次解析喂三个读法）。
     """
     p = Path(path)
     _assert_readable_dxf(p)
@@ -79,11 +89,12 @@ def read_dxf(path: str | Path) -> DrawingDoc:
     import ezdxf
     from ezdxf.lldxf.const import DXFError
 
-    try:
-        doc = ezdxf.readfile(str(p))
-    except (DXFError, UnicodeDecodeError, OSError) as exc:
-        log.exception("ezdxf 打开 DXF 失败：%s", p)
-        raise ValueError("这个文件不是有效的 DXF 图纸") from exc
+    if doc is None:
+        try:
+            doc = ezdxf.readfile(str(p))
+        except (DXFError, UnicodeDecodeError, OSError) as exc:
+            log.exception("ezdxf 打开 DXF 失败：%s", p)
+            raise ValueError("这个文件不是有效的 DXF 图纸") from exc
 
     out = DrawingDoc(
         source_file=str(p),
@@ -93,23 +104,48 @@ def read_dxf(path: str | Path) -> DrawingDoc:
         layers=[layer.dxf.name for layer in doc.layers],
     )
 
-    msp = doc.modelspace()
-    for entity in msp:
-        dxftype = entity.dxftype()
-        out.entity_counts[dxftype] = out.entity_counts.get(dxftype, 0) + 1
-        if dxftype == "TEXT":
-            out.texts.append(_text_entity(entity))
-        elif dxftype == "MTEXT":
-            out.texts.append(_mtext_entity(entity))
-        elif dxftype == "INSERT":
-            block, attrib_texts = _block_ref(entity)
-            out.blocks.append(block)
-            out.texts.extend(attrib_texts)
-        elif dxftype == "DIMENSION":
-            dim_text = _dimension_entity(entity)
-            if dim_text is not None:
-                out.texts.append(dim_text)
+    # Model + 全部图纸空间布局：真实编号图的整份载荷在图纸空间里（见文件头口径）
+    spaces: list[tuple[str, object]] = [("Model", doc.modelspace())]
+    try:
+        for name in doc.layout_names():
+            if name != "Model":
+                spaces.append((str(name), doc.layout(name)))
+    except Exception:  # noqa: BLE001 - 布局表坏了就只读 Model，别整份读不了
+        log.exception("列布局失败：%s", p)
+    out.layouts = [n for n, _ in spaces]
 
+    proxy = 0
+    for space_name, space in spaces:
+        for entity in space:
+            dxftype = entity.dxftype()
+            out.entity_counts[dxftype] = out.entity_counts.get(dxftype, 0) + 1
+            if dxftype.startswith("ACAD_PROXY") or dxftype.startswith("TCH_"):
+                proxy += 1
+            elif dxftype == "TEXT":
+                te = _text_entity(entity)
+                te.space = space_name
+                out.texts.append(te)
+            elif dxftype == "MTEXT":
+                te = _mtext_entity(entity)
+                te.space = space_name
+                out.texts.append(te)
+            elif dxftype == "INSERT":
+                block, attrib_texts = _block_ref(entity)
+                block.space = space_name
+                for te in attrib_texts:
+                    te.space = space_name
+                out.blocks.append(block)
+                out.texts.extend(attrib_texts)
+            elif dxftype == "DIMENSION":
+                dim_text = _dimension_entity(entity)
+                if dim_text is not None:
+                    dim_text.space = space_name
+                    out.texts.append(dim_text)
+
+    if proxy:
+        out.warnings.append(
+            f"图里有 {proxy} 个天正/代理实体（TCH_* 之类），它们的文字读不出来——"
+            "读出来的文字里没有它们，不是图上没有")
     out.drawing_nos = extract_drawing_nos(t.text for t in out.texts)
     return out
 
@@ -303,13 +339,25 @@ def _number(entity, key: str) -> float | None:
 
 
 def _point(entity, key: str) -> tuple[float | None, float | None]:
+    """实体上的一个点 → WCS 的 (x, y)。
+
+    **OCS 反向（extrusion 的 Z 为负）时 x 取负**：那种实体存的 x 是镜像坐标，原样取出来
+    就会落到图的另一头（真实加工图里一条文字偏了 35.4 米）。与 `bll/dwg/sheets._xy` 同一判据。
+    """
     value = _attr(entity, key)
     if value is None:
         return None, None
     try:
-        return float(value[0]), float(value[1])
+        x, y = float(value[0]), float(value[1])
     except (TypeError, ValueError, IndexError):
         return None, None
+    ext = _attr(entity, "extrusion")
+    try:
+        if ext is not None and float(ext[2]) < 0:
+            x = -x
+    except (TypeError, ValueError, IndexError):
+        pass
+    return x, y
 
 
 def _assert_readable_dxf(p: Path) -> None:

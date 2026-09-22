@@ -238,18 +238,26 @@ def _open(src: Path) -> tuple[object, str]:
 
     path = src
     if src.suffix.lower() == ".dwg" or _looks_dwg(src):
-        from bll.dwg.service import convert_dwg_to_dxf
+        from bll.dwg.service import channel_hint, convert_dwg_to_dxf
 
         try:
             path = Path(convert_dwg_to_dxf(src))
         except Exception as exc:  # noqa: BLE001 - 通道没配好是常态，说人话
-            return None, (f"这份 DWG 转不成 DXF，画不出来：{exc}。"
-                          "到设置页看一眼 DWG 转换器配好了没有。")
+            # 往哪儿指按通道现状说（2026-09-22）：通道通着时别让人去设置页白跑一趟
+            return None, f"这份 DWG 转不成 DXF，画不出来：{exc}　{channel_hint()}"
     try:
-        return ezdxf.readfile(str(path)), ""
+        doc = ezdxf.readfile(str(path))
     except Exception as exc:  # noqa: BLE001
         print(f"[to_pdf] 读不了 {path}: {exc!r}", file=sys.stderr, flush=True)
         return None, "这份图纸打不开（文件可能损坏，或者是这个版本还读不了）。"
+    if path != src:
+        from bll.dwg.service import conversion_notes
+
+        # 转换器报告过「几处实体转换失败」的，画出来的图那几处可能缺；说在 flags 里（2026-09-22）
+        notes = conversion_notes(path)
+        if notes:
+            return doc, "NOTE:" + "　".join(notes)
+    return doc, ""
 
 
 def _looks_dwg(p: Path) -> bool:
@@ -318,6 +326,8 @@ def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto") -> 
     if doc is None:
         out.note = why
         return out
+    if why.startswith("NOTE:"):
+        out.flags.append(why[len("NOTE:"):])      # 转换器报告的那几处失败实体，随产物一起说
     if not _use_cjk_fonts(doc):
         # 说在明处：这台机器没有中文字体，图上的汉字会印成空心方框（铁律 3/6）
         out.flags.append("这台机器上没找到中文字体（simhei / 微软雅黑 / 宋体），"
@@ -373,13 +383,17 @@ def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto") -> 
     target = Path(str(out_path))
     target.parent.mkdir(parents=True, exist_ok=True)
     c = _canvas.Canvas(str(target))
+    try:
+        c.setTitle(p.name)
+    except Exception:  # noqa: BLE001 - 元数据写不进去不影响出图
+        pass
     drawn_total = 0
     try:
         # **一片空间只录一遍**：59 个图框那张图如果每页重录一次整个模型空间，
         # 就是把最贵的那一步做 59 遍（实测卡到十分钟以上）。录一次，之后每页只
         # 复制记录再裁 —— `Player.copy()` 复制的是画好的图元，不是 DXF 实体。
         recorded: dict[int, object] = {}
-        for title, space, rect in pages:
+        for n_page, (title, space, rect) in enumerate(pages, start=1):
             key = id(space)
             if key not in recorded:
                 recorded[key] = _record(doc, space)[0]
@@ -388,6 +402,15 @@ def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto") -> 
             out.titles.append(title)
             if not n:
                 out.flags.append(f"「{title}」这一页上没画出任何东西（这张小图可能本来就是空的）")
+            # 书签：每一页挂上小图的标题（图号 + 图名），PDF 阅读器左栏能按图号直接跳
+            # ——「每一张图的编号和信息对应上」在 PDF 这一侧就是这个（2026-09-21）。
+            # 页序与 Excel 清单「每张小图」的序号一致，两边按序号就能对上。
+            try:
+                mark = f"p{n_page}"
+                c.bookmarkPage(mark)
+                c.addOutlineEntry(f"{n_page}. {title}", mark, level=0, closed=False)
+            except Exception:  # noqa: BLE001 - 书签失败不该拦住出图
+                pass
             c.showPage()
         c.save()
     except Exception as exc:  # noqa: BLE001 - 画不出来说人话，别把异常摆给用户

@@ -534,33 +534,79 @@ def _compose_remark(conn: sqlite3.Connection, args: dict) -> str:
 
 
 def _read_drawing_text(conn: sqlite3.Connection, args: dict) -> str:
-    """读图纸文字（DWG 需配好 CAD 通道；读不到如实说，不猜图里有什么）。按 file_id 取件，云端自动取回。"""
+    """读图纸文字 + 小图 + 玻璃清单（DWG 需配好 CAD 通道；读不到如实说，不猜图里有什么）。
+
+    按 file_id 取件，云端自动取回。2026-09-21 起一次解析读全三样（`open_drawing_full`）：
+    `texts` 是图上的文字（含图纸空间布局里的，此前只读 Model、真实编号图 0 片玻璃），
+    `sheets` 是切出来的小图（图号 / 图名 / 比例 / 项目），`pieces` 是模块按块属性 / 轮廓
+    读出来的玻璃（编号 / 数量 / 宽高 / 配置 / 加工图号）。**pieces 未经核对**——转述时要说
+    「图上读出来的」，不许当成料单里的数（铁律 3）。
+    """
     path, note, _fid = _library_file(conn, args)
     if not path:
         return note
     p = Path(path)
-    try:
-        from bll.dwg.service import open_drawing
+    from bll.dwg.service import open_drawing, open_drawing_full
 
-        doc = open_drawing(p, convert_dwg=bool(args.get("convert_dwg", True)))
-    except ValueError as e:
-        return str(e)
-    except OSError as e:
-        return f"读取图纸出错：{e}"
+    got = open_drawing_full(p)
+    if got.doc is not None:
+        doc = got.doc
+    else:
+        # 通道没配好 / DWG 转不了：退回老路，拿到版本号 + 缩略图 + 中文原因（不抛）
+        try:
+            doc = open_drawing(p, convert_dwg=bool(args.get("convert_dwg", True)))
+        except ValueError as e:
+            return str(e)
+        except OSError as e:
+            return f"读取图纸出错：{e}"
+        if got.why and got.why not in doc.warnings:
+            doc.warnings.append(got.why)
     limit = min(int(args.get("limit") or 120), 400)
     texts = [t.text for t in doc.texts][:limit]
-    return _dump({
+    payload = {
         "file": p.name,
         "取件说明": note,
         "dwg_version": doc.dwg_version,
         "dxf_version": doc.dxf_version,
+        "layouts": list(getattr(doc, "layouts", []) or []),
         "layers": doc.layers[:40],
         "drawing_nos": doc.drawing_nos,
         "text_count": len(doc.texts),
         "texts": texts,
         "truncated": len(doc.texts) > limit,
         "warnings": doc.warnings,
-    })
+    }
+    if got.sheets is not None:
+        idx = got.sheets
+        payload["sheets_note"] = idx.note
+        payload["sheets"] = [
+            {"idx": s.idx, "title": s.title, "fields": dict(s.fields), "space": s.space,
+             "how": "图框块" if s.kind == "frame" else "视口"}
+            for s in idx.sheets[:limit]]
+        payload["sheets_truncated"] = len(idx.sheets) > limit
+        if idx.unreadable or idx.caveats:
+            payload["sheets_caveats"] = list(idx.unreadable) + list(idx.caveats)
+    if got.pieces is not None:
+        px = got.pieces
+        payload["pieces_note"] = px.note
+        payload["pieces"] = [
+            {"glass_no": x.glass_no, "qty": x.qty, "width": x.width, "height": x.height,
+             "config": x.config, "drawing_no": x.drawing_no, "note": x.note,
+             "sheets": x.sheets, "size_from": x.size_from, "flags": x.flags}
+            for x in px.pieces[:limit]]
+        payload["pieces_truncated"] = len(px.pieces) > limit
+        if px.labels_only:
+            payload["labels_only"] = [{"glass_no": x.glass_no, "qty": x.qty}
+                                      for x in px.labels_only[:60]]
+        if px.others:
+            payload["others"] = [x.glass_no for x in px.others[:30]]
+        if px.drawing_refs:
+            payload["drawing_refs"] = dict(list(px.drawing_refs.items())[:80])
+        if px.config_texts:
+            payload["config_texts"] = px.config_texts[:20]
+        payload["pieces_说明"] = ("玻璃清单是模块从图上按块属性 / 轮廓读出来的，未经核对；"
+                                "转述时说明来自图纸，不要当成料单里的数")
+    return _dump(payload)
 
 
 def _link_drawing_no(conn: sqlite3.Connection, args: dict) -> str:
@@ -1241,9 +1287,11 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "process": {"type": "string"}, "text": {"type": "string"}}}}}, ["entries"]),
              _compose_remark, True),
     ToolSpec("read_drawing_text",
-             "读 DWG/DXF 图纸里的文字与图号（DWG 需已配好 CAD 通道，未配则只返回版本信息与说明）",
+             "读 DWG/DXF 图纸：图上文字与图号、切出的每张小图（图号/图名/比例/项目）、"
+             "模块从图上读出的玻璃清单（编号/数量/宽高/配置/加工图号，未经核对）。"
+             "DWG 需已配好 CAD 通道，未配则只返回版本信息与说明",
              _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files 查得到）；云端图纸自动取回"},
-                 "limit": {"type": "integer", "description": "最多返回多少条文字，默认 120"}},
+                 "limit": {"type": "integer", "description": "文字 / 小图 / 玻璃各最多返回多少条，默认 120"}},
                 ["file_id"]),
              _read_drawing_text, True),
     ToolSpec("link_drawing_no", "按图号查库里对应的料单行与任务单行（图纸与单据的连接键）",

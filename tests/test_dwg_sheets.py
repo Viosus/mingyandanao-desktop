@@ -232,3 +232,74 @@ def test_both_modules_share_one_judgement() -> None:
         assert pdf_scale.is_scale_pair(a, b)
     for a, b in (("10", "30"), ("2026", "09"), ("01", "5"), ("2", "3")):
         assert not pdf_scale.is_scale_pair(a, b)
+
+
+# ---------------------------------------------------------------- 2026-09-21：画出来的图框、图签兜底、视口过滤
+
+def test_画出来的矩形图框按框内图号字样认_并标成要注意(tmp_path):
+    """块也没有、视口也没有、图框是散画的矩形：框里写着「图号」才算图框。"""
+    doc = ezdxf.new(setup=True)
+    msp = doc.modelspace()
+    for i, no in enumerate(("BLJG-01", "BLJG-02")):
+        x0 = i * 1485.0
+        msp.add_lwpolyline([(x0, 0), (x0 + 1485, 0), (x0 + 1485, 1050), (x0, 1050)], close=True)
+        msp.add_lwpolyline([(x0 + 20, 20), (x0 + 1465, 20), (x0 + 1465, 1030), (x0 + 20, 1030)],
+                           close=True)                                   # 双线图框的内框
+        msp.add_text("图号", dxfattribs={"height": 10}).set_placement((x0 + 1000, 50))
+        msp.add_text(no, dxfattribs={"height": 10}).set_placement((x0 + 1100, 50))
+        msp.add_text("比例：1:5", dxfattribs={"height": 10}).set_placement((x0 + 1000, 30))
+        msp.add_text("图名：玻璃加工图", dxfattribs={"height": 10}).set_placement((x0 + 1000, 70))
+    src = tmp_path / "散画图框.dxf"
+    doc.saveas(src)
+
+    idx = sheets.read_sheet_index(src)
+    assert len(idx.sheets) == 2, "双线图框只留最外那一层"
+    assert [s.fields.get("图号") for s in idx.sheets] == ["BLJG-01", "BLJG-02"]
+    assert idx.sheets[0].fields.get("比例") == "1:5"
+    assert idx.sheets[0].fields.get("图名") == "玻璃加工图"
+    assert idx.sheets[0].kind == "frame"
+    assert idx.caveats and "未在真实图纸上验过" in idx.caveats[0]
+
+
+def test_一堆同样大的矩形里只有编号不算图框(tmp_path):
+    """本仓自己出的编号图就是 150 个同样大的矩形、每个里面写着编号——不许被认成 150 张小图。"""
+    doc = ezdxf.new(setup=True)
+    msp = doc.modelspace()
+    for i in range(6):
+        x0 = i * 3000.0
+        msp.add_lwpolyline([(x0, 0), (x0 + 1736, 0), (x0 + 1736, 4653.8), (x0, 4653.8)], close=True)
+        msp.add_text(f"BL-10{i}", dxfattribs={"height": 138}).set_placement((x0 + 800, 2300))
+    src = tmp_path / "编号图.dxf"
+    doc.saveas(src)
+    idx = sheets.read_sheet_index(src)
+    assert idx.sheets == []
+    assert not idx.ok
+
+
+def test_图签里把图名做成了tag名本身时兜得住():
+    """济钢那份：tag 叫「玻璃加工图」、值也是「玻璃加工图」。只认「tag == 值、以图结尾、不是已知字段」。"""
+    raw = {"图纸编号": "JG-BL-01", "玻璃加工图": "玻璃加工图", "比例": "1：2",
+           "项目名称": "济钢3200高炉", "材料": "", "数量": "", "日期": "2026.06"}
+    got = sheets._semantic_fields(raw)
+    assert got["图号"] == "JG-BL-01" and got["图名"] == "玻璃加工图" and got["比例"] == "1:2"
+    # 值等于 tag 的普通格（未填的模板格）不许被当成图名
+    assert "图名" not in sheets._semantic_fields({"日期": "日期", "图号": "X-01"})
+    assert sheets._semantic_fields({"数量": "12", "图号": "X-01"})["数量"] == "12"
+
+
+def test_几个一样大的视口不许全被当成伪视口(tmp_path):
+    doc = ezdxf.new(setup=True)
+    lay = doc.layouts.new("布局")
+    lay.add_viewport(center=(5000, 3000), size=(10000, 6000),
+                     view_center_point=(5000, 3000), view_height=6000)
+    lay.add_viewport(center=(20000, 3000), size=(10000, 6000),
+                     view_center_point=(20000, 3000), view_height=6000)
+    src = tmp_path / "两个视口.dxf"
+    doc.saveas(src)
+    idx = sheets.read_sheet_index(src)
+    assert len(idx.sheets) == 2
+    # 套着全部的那个才是伪视口
+    lay.add_viewport(center=(12500, 3000), size=(40000, 20000),
+                     view_center_point=(12500, 3000), view_height=20000)
+    doc.saveas(src)
+    assert len(sheets.read_sheet_index(src).sheets) == 2

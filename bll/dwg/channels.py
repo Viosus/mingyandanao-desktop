@@ -290,11 +290,13 @@ class OdaChannel(DwgChannel):
 
     # -- 对外 --
 
-    def dwg_to_dxf(self, dwg_path: str, out_dxf: str) -> str:
-        return self._convert(dwg_path, out_dxf, "DXF")
+    def dwg_to_dxf(self, dwg_path: str, out_dxf: str, **opts) -> str:
+        """`opts`：`audit=True` 强制开「审核并修复」、`version="ACAD2013"` 换输出版本——
+        给 `service.convert_dwg_to_dxf` 在转出半截文件时重试用（2026-09-22）。"""
+        return self._convert(dwg_path, out_dxf, "DXF", **opts)
 
-    def dxf_to_dwg(self, dxf_path: str, out_dwg: str) -> str:
-        return self._convert(dxf_path, out_dwg, "DWG")
+    def dxf_to_dwg(self, dxf_path: str, out_dwg: str, **opts) -> str:
+        return self._convert(dxf_path, out_dwg, "DWG", **opts)
 
     # -- 内部 --
 
@@ -315,13 +317,15 @@ class OdaChannel(DwgChannel):
                 "建不了临时工作目录（磁盘可能满了或没有写入权限），转换没能开始。"
             ) from e
 
-    def _convert(self, src_path: str, out_path: str, out_type: str) -> str:
+    def _convert(self, src_path: str, out_path: str, out_type: str, *,
+                 audit: bool | None = None, version: str | None = None) -> str:
         self.require()
         cfg = self._conf()
         exe = self._exe(cfg)
-        version = _dxf_version(cfg)
+        version = _dxf_version({"dxf_version": version} if version else cfg)
         timeout_s = _as_float(cfg.get("oda_timeout_s"), _DEFAULTS["oda_timeout_s"])
-        audit = "1" if cfg.get("oda_audit", _DEFAULTS["oda_audit"]) else "0"
+        audit_on = cfg.get("oda_audit", _DEFAULTS["oda_audit"]) if audit is None else audit
+        audit = "1" if audit_on else "0"
 
         src = Path(src_path)
         if not src.is_file():
@@ -363,14 +367,54 @@ class OdaChannel(DwgChannel):
                     "这份图纸可能已损坏，或版本太新转换器还不认；"
                     "建议用 CAD 打开另存一次再试，或改用 CAD 通道。"
                 )
-            return self._deliver(produced, out)
+            delivered = self._deliver(produced, out)
+            # 转换器的错误报告（`<产物>.err`）随产物一起留下：有产物不等于转全了
+            # ——2026-09-22 实见「General modeling failure AcDbRegion」×N 外加一份半截 DXF，退出码 0。
+            self._deliver_report(out_dir, out, audit=audit, version=version)
+            return delivered
         finally:
             shutil.rmtree(str(base), ignore_errors=True)
 
+    @staticmethod
+    def report_path(out: Path) -> Path:
+        """转换器错误报告落在产物旁边的位置：`<产物>.err.txt`。"""
+        return out.with_name(out.name + ".err.txt")
+
+    @classmethod
+    def _deliver_report(cls, out_dir: Path, out: Path, *, audit: str, version: str) -> None:
+        """把 ODA 留在输出目录里的报告（*.err / *.txt / *.log）抄到产物旁边；这次没报告就把旧的删掉。
+
+        第一行写这次用的参数（`# audit=1 version=ACAD2018`），读图那一侧据此说人话
+        （`service.conversion_notes`）。报告只是记录，写不出来不影响转换本身。
+        """
+        target = cls.report_path(out)
+        chunks: list[str] = []
+        try:
+            for p in sorted(out_dir.iterdir()):
+                if p.is_file() and p.suffix.lower() in (".txt", ".err", ".log"):
+                    chunks.append(p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            chunks = []
+        try:
+            if chunks:
+                target.write_text(f"# audit={audit} version={version}\n" + "\n".join(chunks),
+                                  encoding="utf-8")
+            elif target.exists():
+                target.unlink()
+        except OSError as e:
+            _log(f"写转换报告失败: {e.__class__.__name__}: {e}")
+
     def _run(self, argv: list[str], timeout_s: float, src: Path) -> None:
-        """跑转换器。命令行/退出码/stderr 只进日志，抛出去的全是中文人话。"""
+        """跑转换器。命令行/退出码/stderr 只进日志，抛出去的全是中文人话。
+
+        **不把我们自己的 Qt 环境变量传给它**（2026-09-22 实测）：ODA File Converter 本身是个
+        Qt 程序，继承了 `QT_QPA_PLATFORM=offscreen`（`main.py --selftest` 与离屏测试会设）
+        就当场崩（退出码 0xC0000409），界面上看到的是「转换器没能正常完成」外加一句「配好 CAD 通道」，
+        而通道明明是通的。凡 `QT_` 打头的一律剥掉，转换器按自己的缺省起。
+        """
         _log(f"ODA 命令: {argv}")
-        kwargs: dict = {"capture_output": True, "timeout": timeout_s, "check": False}
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("QT_")}
+        kwargs: dict = {"capture_output": True, "timeout": timeout_s, "check": False, "env": env}
         if os.name == "nt":
             # 转换器自带界面，这里只是不让它再闪一个控制台黑窗
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)

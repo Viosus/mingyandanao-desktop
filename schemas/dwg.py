@@ -24,6 +24,7 @@ class TextEntity(BaseModel):
     kind: str = "TEXT"                   # TEXT / MTEXT / ATTRIB / DIMENSION
     block_name: str = ""                 # kind=ATTRIB 时所属块名
     tag: str = ""                        # kind=ATTRIB 时的属性标签
+    space: str = ""                      # 在哪个布局里：Model / 图纸空间布局名（2026-09-21）
 
 
 class BlockRef(BaseModel):
@@ -34,6 +35,7 @@ class BlockRef(BaseModel):
     x: float | None = None
     y: float | None = None
     attributes: dict[str, str] = Field(default_factory=dict)
+    space: str = ""                      # 在哪个布局里（2026-09-21）
 
 
 class DrawingDoc(BaseModel):
@@ -45,6 +47,7 @@ class DrawingDoc(BaseModel):
     dxf_version: str = ""                # AC1027 等（转换/读取到的 DXF 版本）
     channel: str = ""                    # oda / com / dxf（直接读 DXF）
     layers: list[str] = Field(default_factory=list)
+    layouts: list[str] = Field(default_factory=list)              # Model + 图纸空间布局名
     texts: list[TextEntity] = Field(default_factory=list)
     blocks: list[BlockRef] = Field(default_factory=list)
     entity_counts: dict[str, int] = Field(default_factory=dict)   # 实体类型 → 个数

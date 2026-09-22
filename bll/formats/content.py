@@ -699,19 +699,54 @@ def _read_image(p: Path, out: Content, cfg: dict) -> None:
 
 
 def _read_drawing(p: Path, out: Content, cfg: dict) -> None:
-    from bll.drawings import open_any_drawing
+    """图纸：图上文字 + 模块整理的玻璃清单与每张小图（2026-09-21）。
+
+    此前只给图上散着的文字。真实编号图的 194 片玻璃全在图纸空间布局里、一条都没读到；
+    读到了也是 900 多条散文字，模型要自己猜哪几条是一片。现在一次解析读全
+    （`service.open_drawing_full`），文字后面接上 `drawing_sheets.digest_lines` 整理好的
+    「玻璃编号 | 数量 | 宽 | 高 | 配置 | 加工图号 | 所在小图」，**第一行就写着是模块读出、未经核对**。
+    """
+    from bll.dwg.service import open_drawing_full
 
     out.fmt = "drawing"
-    drawing = open_any_drawing(p)
-    texts = [t for t in (drawing.texts or []) if str(t).strip()]
-    text = "\n".join(str(t) for t in texts)
+    read = open_drawing_full(p)
+    if read.doc is None:
+        from bll.drawings import open_any_drawing
+
+        drawing = open_any_drawing(p)      # 老路：通道没配好 / 文件坏了，它给的是中文原因
+        texts = [str(t) for t in (drawing.texts or []) if str(t).strip()]
+        note_when_empty = drawing.note or read.why
+        warnings = list(drawing.warnings or [])
+    else:
+        texts = [str(t.text) for t in read.doc.texts if str(t.text or "").strip()]
+        note_when_empty = "这份图纸里没读出文字（天正代理实体或纯线条图）。"
+        warnings = list(read.doc.warnings or [])
+
+    from bll.formats.drawing_sheets import digest_lines
+
+    digest = digest_lines(read) if read.doc is not None else []
+    # 整理好的清单摆在**前面**、散文字在后面：文字超长被截的是尾巴，而拿图去填合同时最要紧的
+    # 正是清单那几行（编号 / 数量 / 宽高 / 配置）——2026-09-22 用户「CAD 里面的信息很多是要写进合同的」
+    text = "\n".join(digest)
+    if texts:
+        text = (text + "\n\n" if text else "") + "【图上的文字（散着的标注，按读到的顺序）】\n" + "\n".join(texts)
     out.text, out.truncated = _clip_text(text, cfg)
-    out.ok = bool(texts)
-    out.method = "读图纸里的文字实体（TEXT / MTEXT / 块属性）"
-    out.note = (f"图纸里读出 {len(texts)} 条文字" if out.ok
-                else (drawing.note or "这份图纸里没读出文字（天正代理实体或纯线条图）。"))
-    if out.ok:
+    out.ok = bool(texts or digest)
+    out.method = "读图纸里的文字实体（TEXT / MTEXT / 块属性，含图纸空间布局）+ 模块按块属性 / 轮廓整理的玻璃清单"
+    bits = []
+    if texts:
+        bits.append(f"图纸里读出 {len(texts)} 条文字")
+    if read.pieces is not None and read.pieces.ok:
+        bits.append(f"整理出 {len(read.pieces.pieces)} 种玻璃编号共 {read.pieces.total_qty} 片")
+    if read.sheets is not None and read.sheets.sheets:
+        bits.append(f"切出 {len(read.sheets.sheets)} 张小图")
+    out.note = "，".join(bits) if bits else note_when_empty
+    if texts:
         out.flags.append("图纸上的文字是散着的标注，本来就不是一张表；整理出来的行列要人核对")
+    if digest:
+        out.flags.append("末尾那段「玻璃清单 / 每张小图」是模块从块属性与轮廓里读出来的，未经核对，"
+                         "转述时要说明来自图纸")
+    out.flags.extend(w for w in warnings if w not in out.flags)
 
 
 def first_page_png(path: str | Path) -> tuple[bytes, str]:

@@ -101,8 +101,11 @@ def _open_cad(src: Path, fmt: str, thumbnail_dir) -> AnyDrawing:
         out.note = (f"读出 {len(out.texts)} 条图内文字"
                     + (f"、{len(out.drawing_nos)} 个图号。" if out.drawing_nos else "。"))
     elif fmt == "dwg":
-        out.note = ("这是 DWG，读图内文字需要 CAD 通道。"
-                    "通道没配好时只能看缩略图与版本号——具体原因见下面的提示。")
+        # 往哪儿指按通道现状说（2026-09-22 用户「说是要配通道，但是通道已经有了」）
+        from bll.dwg.service import channel_hint
+
+        out.note = ("这是 DWG，转成 DXF 那一步没成，图内文字读不出来，只有缩略图与版本号"
+                    "——具体原因见下面的提示。" + channel_hint())
     else:
         out.note = "这张图里没有文字对象。"
     return out

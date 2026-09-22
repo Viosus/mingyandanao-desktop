@@ -132,15 +132,26 @@ _TARGETS = (
 #: 目标 → 一句说明。挂在确认按钮的 tooltip 上，**不占版面**
 #: （用户：「『转成什么格式』的选择框下面保持干净，不要写任何的备注」）
 _TARGET_TIPS = {
-    "xlsx": "把这份文件的内容整理成一张表出成 Excel。图纸出的是「每张小图一行」的文字清单；"
+    "xlsx": "把这份文件的内容整理成一张表出成 Excel。图纸缺省出「玻璃清单 + 每张小图 + 图号对照」"
+            "（加工图与编号图一起放进来，图号才对得上），下面选合同 / 订单版式就让 qwen 从图上填单据；"
             "已经认出料单表的，按你勾选的行出。",
     "pdf": "把这份文件的内容整理成一张表出成 PDF。",
     "docx": "把这份文件的内容整理成一张表出成 Word。",
     "dxf": "出 CAD 能打开的 DXF。具体哪一种做法在下面那个框里选——能选哪几种由这份文件本身决定。",
     "image": "出 PNG 图片。CAD 图纸按小图一页一张画出来；PDF 是逐页渲成图。"
              "下面那个框里选怎么分页。",
-    "text": "把文件里的文字全部提取出来存成 txt。文字版直接抽（不花 token）；"
-            "图片与扫描件由 qwen 视觉逐字抄录，产物标成识别件。",
+    "text": "把文件里的文字提取出来。下面那个框选输出的格式：原样纯文字（不花 token），"
+            "或让 qwen 按语义整理成分段文字 / Excel 表格 / Word（图纸缺省走整理那条：图上的文字是散着的，"
+            "哪条标注属于哪片玻璃要靠语义对应）。图片与扫描件由 qwen 视觉逐字抄录，产物标成识别件。",
+}
+
+#: 「提取文字」下面那个框：输出文本的格式（2026-09-22 用户「提取文字这个功能也要过模型，因为需要
+#: 整理成表格……也要有框可以选输出文本的格式」）。值 → (落地格式, 右栏显示的名字)。
+#: 空串 = 原样纯文字（不经过模型，老行为）；其余三条走 `export_content_as`（qwen 的 `to_document`）。
+_TEXT_OPTIONS = {
+    "ai_txt": ("txt", "文字（qwen 整理）"),
+    "ai_xlsx": ("xlsx", "Excel（qwen 整理）"),
+    "ai_docx": ("docx", "Word（qwen 整理）"),
 }
 
 #: 图纸转 PDF / 图片时怎么分页（值对上 `bll/dwg/to_pdf.PAGE_MODES`）
@@ -176,6 +187,7 @@ _OPTION_LABEL = {
     "docx": "导出 Word 的格式",
     "dxf": "转 DXF 的做法",
     "image": "怎么分页",
+    "text": "输出文本的格式",
 }
 
 #: 「转 DXF」下面那几种做法 → 各自的出口方法名
@@ -362,13 +374,16 @@ class _DocPlanWorker(QThread):
 
 
 class _SheetIndexWorker(QThread):
-    """把一张图纸切成小图并写出文字清单。不碰任何 Qt 控件（结果经 signal 回主线程）。"""
+    """把一份或几份图纸读成「玻璃清单 + 每张小图 + 图号对照」的 xlsx。不碰任何 Qt 控件。
+
+    2026-09-21 起接受几份一起（加工图 + 编号图放一起，图号对照才对得上）。
+    """
 
     done = Signal(str, str)        # (产物路径或空串, 中文说明)
 
-    def __init__(self, path: str, parent=None) -> None:
+    def __init__(self, path, parent=None) -> None:
         super().__init__(parent)
-        self._path = path
+        self._path = list(path) if isinstance(path, (list, tuple)) else path
 
     def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
         from bll.formats.drawing_sheets import export_sheet_index_xlsx
@@ -411,7 +426,7 @@ class _DrawingWorker(QThread):
             src = Path(self._path)
             if src.suffix.lower() == ".dwg":
                 from bll.dwg.channels import DwgChannelError
-                from bll.dwg.service import _cache_root, convert_dwg_to_dxf
+                from bll.dwg.service import _cache_root, channel_hint, convert_dwg_to_dxf
                 from bll.dwg.thumbnails import extract_dwg_thumbnail
 
                 try:
@@ -419,10 +434,12 @@ class _DrawingWorker(QThread):
                 except (DwgChannelError, OSError) as exc:
                     thumb = extract_dwg_thumbnail(src, _cache_root() / "thumbs" / f"{src.stem}.png")
                     payload["thumbnail"] = thumb or ""
+                    # 原因在前；往哪儿指按通道现状说（2026-09-22 用户「说是要配通道，但是通道已经有了」：
+                    # 那次是转换器对这份图吐了半截文件，通道是通的，一句「配好 CAD 通道」把人指错了地方）
                     payload["said"] = (f"{exc}　" if str(exc) else "") + (
-                        "这张 DWG 没转成 DXF，只能看内嵌缩略图，图层读不出来；配好 CAD 通道再来读。"
+                        "这张 DWG 没转成 DXF，只能看内嵌缩略图，图层读不出来。"
                         if thumb else
-                        "这张 DWG 没转成 DXF，也没有内嵌缩略图；配好 CAD 通道（设置页）再来读。")
+                        "这张 DWG 没转成 DXF，也没有内嵌缩略图。") + channel_hint()
                     self.done.emit(payload, "")
                     return
             else:
@@ -447,6 +464,11 @@ class _DrawingWorker(QThread):
             finally:
                 conn.close()
             payload["survey"] = survey
+            from bll.dwg.service import conversion_notes
+
+            # 转换器留下的报告（哪几处实体转换失败）要说在明处：有图不等于图是全的（2026-09-22）
+            for note in conversion_notes(payload["dxf"]):
+                said = (said + "　" if said else "") + note
             payload["said"] = said
             payload["geometry"] = extract_geometry(payload["dxf"])
             try:
@@ -726,8 +748,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._show_source(path)
             self.load_drawing(path)
             return (f"{shown} 已收进左边的框，正在读它的图层与文字。"
-                    "要出小图清单，中间选「图纸文字清单」再点确认；"
-                    "要教系统认图层，去「读图纠错」页签。")
+                    "选「转 Excel」出玻璃清单 / 每张小图 / 图号对照（加工图与编号图可以一起放）；"
+                    "选「转 PDF」按小图分页画出来；要教系统认图层，去「读图纠错」页签。")
         self._tabs.setCurrentIndex(0)
         kind = self._sniff.kind
         if kind in ("sheet", "csv"):
@@ -1031,6 +1053,27 @@ class FormatActivity(PageDragFeedback, PageActivity):
         finally:
             self._filling_options = False
 
+    @staticmethod
+    def _text_options(kind: str) -> list[tuple[str, str, str, bool]]:
+        """「提取文字」下面那个框：输出文本的格式（2026-09-22 用户点名）。
+
+        四条：原样纯文字（不经过模型）、qwen 整理成分段文字 / Excel 表格 / Word。
+        **图纸缺省走整理那条**——图上的文字是散着的标注，哪条说明属于哪片玻璃、哪张小图，
+        得靠语义对应，原样抽出来只是一堆散句；别的文件缺省仍是原样（文字版直接抽是准的、不花 token）。
+        """
+        raw = ("", "纯文字 txt（原样，不经过模型）",
+               "文字版直接抽出来存成 txt，不花 token；图纸出的是模块读出的玻璃清单加图上散着的文字。", True)
+        ai = [
+            ("ai_txt", "整理成文字 txt（qwen 按语义分段）",
+             "让 qwen 把散着的文字按语义归拢：抬头字段、表格、成段说明各归各处，表格用竖线排成行。"
+             "图纸按每张小图与每片玻璃整理。数字回原文查一遍，查不到的写进说明；整理结果要人核对。", True),
+            ("ai_xlsx", "整理成表格 Excel（qwen）",
+             "同上，落成 Excel：信息 / 内容 / 其余的表 / 文字 / 说明各一页。", True),
+            ("ai_docx", "整理成 Word（qwen）",
+             "同上，落成 Word：字段与表接在正文里逐条印。", True),
+        ]
+        return ai + [raw] if kind == "drawing" else [raw] + ai
+
     def _options_for(self, target: str) -> list[tuple[str, str, str, bool]]:
         """第二个框里该摆哪几条：(值, 显示文字, tooltip, 能不能选)。
 
@@ -1044,6 +1087,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         got = self._sniff_of(self._source_path)
         kind = got.kind if got is not None else ""
         has_table = bool(self._table_data and self._table_data.rows)
+        if target == "text":
+            return self._text_options(kind)
         # 图纸转 PDF / 图片：挑的是**怎么分页**（2026-09-17 用户「dwg 没法转 pdf 和图片」）
         if kind == "drawing" and target in ("pdf", "image"):
             return [(key, zh, tip, True) for key, zh, tip in _PAGE_MODES]
@@ -1052,18 +1097,26 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 return []           # PDF 逐页渲图，没什么可挑的
             return []
         if target in _TABLE_TARGETS:
-            if kind == "drawing" and target == "xlsx":
-                return []           # 图纸转 Excel 只有「每张小图一行」这一种，没得挑
             from bll.formats.any_export import DOC_LAYOUTS
 
             docs = [lay for lay in self._layouts() if lay.ok and lay.key in DOC_LAYOUTS]
-            tip0 = "不钉死表头，让 qwen 按原文的样子整理成一张表。"
+            if kind == "drawing" and target == "xlsx":
+                # 2026-09-22 用户「CAD 文件一旦放进转化框，就没有了转化成 excel 合同的选项……CAD 里面的
+                # 信息很多是要写进合同的」：此前图纸转 Excel 只有图纸清单那一条、版式框整个藏起来。
+                # 现在缺省仍是图纸清单（不经过模型），厂里那几种版式照样摆出来——选了就让 qwen 拿
+                # 图上的文字加模块读出的玻璃清单去填真模板。
+                tip0 = ("不经过模型：模块按块属性与轮廓读出的「玻璃清单 + 每张小图 + 图号对照」"
+                        "（加工图与编号图一起放进来，图号才对得上）。")
+                first = ("", "图纸清单（玻璃 / 小图 / 图号对照）", tip0, True)
+            else:
+                tip0 = "不钉死表头，让 qwen 按原文的样子整理成一张表。"
+                first = None
             if target != "xlsx" and docs:
                 # 名字从版式清单现取，别再手写一份——加一种单据时手写的那份必然走样
                 said = "」「".join(lay.title for lay in docs)
                 tip0 += f"（「{said}」这几种版式的模板本身就是 Excel，只出得了 Excel；"
                 tip0 += "要 PDF 就先出 Excel 再打印成 PDF。）"
-            out = [("", "不指定", tip0, True)]
+            out = [first or ("", "不指定", tip0, True)]
             for lay in self._layouts():
                 if not lay.ok:
                     out.append(("", f"{lay.title}（用不了）", lay.why, False))
@@ -1076,6 +1129,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
                     how = ("让 qwen 把原文填成这份单据，再套厂里那份真模板出——"
                            "抬头、合同号、加工要求、合计、条款、落款都在。"
                            "出来的东西要人逐格核对之后才能签。")
+                    if kind == "drawing":
+                        how = ("让 qwen 拿图上的文字（技术要求、图签）加模块从图上读出的玻璃清单"
+                               "（编号 / 数量 / 宽高 / 配置）填成这份单据，再套厂里那份真模板出。"
+                               "图上没有的（需方、合同号、单价）会空着或弹窗问你；"
+                               "出来的东西要人逐格核对之后才能签。")
                 else:
                     how = ("按这几列摆，值取你核对勾选过的那一份，不经过模型："
                            if has_table else "把这几列交给 qwen，让它照这个整理：") + "、".join(lay.columns)
@@ -1323,6 +1381,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         has_table = bool(self._table_data and self._table_data.rows) and one
 
         if target == "text":
+            if option in _TEXT_OPTIONS:
+                # 2026-09-22：让 qwen 按语义整理（分段文字 / Excel / Word），走「不指定版式」那条
+                from bll.formats.any_export import export_content_as
+
+                fmt, label = _TEXT_OPTIONS[option]
+                self._run_export(export_content_as, label, multi=True, fmt=fmt, layout_key="")
+                return
             self._export_text()
             return
         if target == "dxf":
@@ -1345,7 +1410,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if target == "image" and one:
             self._export_pdf_images()
             return
-        if target == "xlsx" and kind == "drawing" and one:
+        if target == "xlsx" and kind == "drawing" and not option and (one or self._drawing_sources()):
+            # 一份图纸，或框里**全是**图纸（加工图 + 编号图一起出一份清单，图号对照才对得上）。
+            # 选了合同 / 订单这些版式的不走这条（2026-09-22），往下交给 qwen 填真模板。
             self._export_sheet_index()
             return
         from bll.formats.any_export import DOC_LAYOUTS
@@ -1879,11 +1946,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if target in _TABLE_TARGETS:
             if kind == "drawing":
                 if target in ("xlsx", "pdf"):
-                    return ""       # Excel = 每张小图一行的文字清单；PDF = 画出来
+                    return ""       # Excel = 玻璃清单 + 每张小图 + 图号对照；PDF = 画出来
                 from bll.formats.any_export import TABLE_FORMATS
 
                 return (f"「{name}」是 CAD 图纸，出不了 {TABLE_FORMATS.get(target, target)}。"
-                        "图纸能出的是 PDF、图片，和「每张小图一行」的文字清单（转 Excel）。")
+                        "图纸能出的是 PDF、图片，和「玻璃清单 + 每张小图 + 图号对照」的清单（转 Excel）。")
             # 料单那条路（有料单表）在 _on_confirm 里走，闸门是逐格核对窗（_ensure_reviewed）：
             # 2026-09-15 重做之后核对表不再常摆在页面上，在这里拦就成了
             # 「按钮灰着、而让人去勾的那张表根本不在眼前」。点确认 → 弹核对窗 → 勾完才真转。
@@ -2009,22 +2076,38 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._pending_scale = None
         self._export_pdf_dxf(mm_per_pt=found.mm_per_pt)
 
+    def _drawing_sources(self) -> list[str]:
+        """框里**全部**文件都是图纸时返回全部路径，否则返回空表。
+
+        加工图 DWG 与编号图 DWG 一起放进框里，清单里的「图号对照」才对得上
+        （编号图上的加工图号 → 加工图那份文件的第几张）。混着别的文件就不走这条。
+        """
+        paths = self._all_sources()
+        if not paths:
+            return []
+        for p in paths:
+            got = self._sniff_of(p) if p == self._source_path else self._sniff_one(p)
+            if got is None or got.kind != "drawing":
+                return []
+        return list(paths)
+
     def _export_sheet_index(self) -> None:
-        """图纸 → 「每张小图一行」的文字清单 xlsx。
+        """图纸 → 「玻璃清单 + 每张小图 + 图号对照」的 xlsx（2026-09-21 起，此前只出「每张小图一行」）。
 
         **走后台线程**：真实 20MB 编号图光 ezdxf.readfile 就要 14 秒，在 UI 线程上跑
         就是用户报过的那个「点了没反应」（CLAUDE.md Win7 那条：Qt 槽里卡住/抛异常，
         表现完全一样）。同一时刻只许跑一个，第二次点就如实说还在跑。
+        框里全是图纸时几份一起出一份清单。
         """
-        src = self._source_path
+        src = self._drawing_sources() or ([self._source_path] if self._source_path else [])
         if not src:
             return
         if self._sheet_worker is not None:
             self._hint.setText("上一份清单还在整理，等它出来再点。")
             return
-        self._hint.setText("正在按小图整理图纸文字……大图要十几秒。")
+        self._hint.setText("正在读图纸、切小图、按块属性与轮廓整理玻璃清单……大图要十几秒。")
         self._busy.set_busy(True)
-        self._sheet_worker = _SheetIndexWorker(src, self)
+        self._sheet_worker = _SheetIndexWorker(src if len(src) > 1 else src[0], self)
         self._sheet_worker.done.connect(self._on_sheet_index_done)
         # 线程整个没了也要停圈：done 目前必发（run 里 try/finally 包着），
         # 但转圈不该指望别人的 run 写得对——停两次是无害的。
@@ -2040,7 +2123,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._sheet_worker = None
         self._sync_busy()
         self._hint.setText(said)
-        self._add_product(path, "Excel（图纸文字清单）", doc_kind="drawing_sheets")
+        self._add_product(path, "Excel（图纸清单：玻璃 / 小图 / 图号对照）", doc_kind="drawing_sheets")
         if path:
             self.notify_stage_changed()
 
