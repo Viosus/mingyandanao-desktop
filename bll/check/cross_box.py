@@ -29,9 +29,37 @@ from pathlib import Path
 from bll.check.rules import drawing_refs_in, norm_glass_no
 from schemas.order import CheckFinding
 
-#: 本模块的规则 id（与 rules.RULES 分开注册：那些按角色对，这些按框对）
+#: 本模块的规则 id（与 rules.RULES 分开注册：那些按角色对，这些按框对）。
+#: **这是「本模块一共有哪几条」**，给三处用：中文名与说明的名册检查、出厂 YAML 的
+#: 声明检查、`from_files` 收 tally。**不是「compare_boxes 这一趟跑了哪几条」**——
+#: 那是下面那一份。
 RULE_IDS = ("box-piece-diff", "box-config-diff", "box-total-diff",
-            "box-drawing-diff", "box-head-diff")
+            "box-drawing-diff", "box-head-diff", "box-text-diff")
+
+#: `compare_boxes` **自己**跑的那几条（两两比逐片 / 配置 / 合计 / 图号 / 抬头）。
+#:
+#: 为什么要跟 `RULE_IDS` 分开（2026-09-23 放行前审第二条 blocker）：`box-text-diff`
+#: 不在 `compare_boxes` 里跑，它在 `compare_documents` 里（`from_files.run_box_check`
+#: 另外调一次）。而 `compare_boxes` 的 `checked` 是照「名册里有、YAML 里开着」算的，
+#: 于是**一条它从没执行过的规则被它报成了「跑过」**：厂里最常见的「合同 + 料单」组合
+#: 里一份纯文本都没有，报告照样印「另有 1 条规则跑完没报问题：两框文本逐行对账」——
+#: 确凿的假话；框 1 有文本框 2 没有时更难看，同一份报告里一行说「跑完没报问题」、
+#: 另一行说「逐行对账这一项没得比」，自己跟自己打架。
+#:
+#: **这正是 CLAUDE.md 2026-09-17 记的那条**（「`checked` 照 YAML 里开着的算，与跑没跑无关」）
+#: 从另一头漏回来：当时按「只有一个框有内容」那条早退路修的，没动规则清单这一头。
+#: 升级机器更跑不掉——`check_rules.yaml` 里没有 box-text-diff 这一段，
+#: `.get("enabled", True)` 照样判成开着。
+#:
+#: 往本模块加规则时想清楚它归哪一边：`compare_boxes` 跑的才进这一份。
+_PAIR_RULE_IDS = ("box-piece-diff", "box-config-diff", "box-total-diff",
+                  "box-drawing-diff", "box-head-diff")
+
+#: `box-text-diff` 读不到配置时的缺省。**别指望 YAML 里有这一段**——厂里机器上的
+#: `config/check_rules.yaml` 是装机那天铺出来的，之后覆盖安装原样保留，而 `bll/config`
+#: 命中第一份就整份返回、不与模板合并（`material-dup` 缺省严重度那个坑，这是第 N 次）。
+_TEXT_DEFAULTS = {"enabled": True, "severity": "warning", "max_examples": 5,
+                  "max_lines": 20000}
 
 #: 「这一项根本没得比」的结果标签（2026-09-14）。
 #:
@@ -298,7 +326,8 @@ def compare_boxes(boxes, cfg: dict | None = None, *,
             "（扫描件、图片、认不出的格式都读不出），这一框没参与比对。",
             where=b.label))
 
-    checked = [rid for rid in RULE_IDS
+    # 只报**本函数自己**跑的那几条（见 `_PAIR_RULE_IDS` 的留档）。
+    checked = [rid for rid in _PAIR_RULE_IDS
                if bool((rules_section.get(rid) or {}).get("enabled", True))]
     if len(usable) < 2:
         who = f"只有「{usable[0].label}」一个框读出了内容" if usable else "一个框都没读出内容"
@@ -747,6 +776,240 @@ def _values_agree(va: list[str], vb: list[str], *, prefix_ok: bool) -> bool:
 
 
 # ---------------------------------------------------------------- 小工具（口径同 rules.py）
+
+# ---------------------------------------------------------------- 6 整份文本逐行对账
+
+def _text_params(cfg: dict | None) -> dict:
+    """`box-text-diff` 的参数：配置里写了的逐项覆盖代码层缺省（铁律 4 + 升级机器那个坑）。"""
+    section = ((cfg or {}).get("rules") or {}).get("box-text-diff") or {}
+    out = dict(_TEXT_DEFAULTS)
+    for key in out:
+        if isinstance(section, dict) and section.get(key) is not None:
+            out[key] = section[key]
+    out["enabled"] = bool(out["enabled"])
+    for key in ("max_examples", "max_lines"):
+        try:
+            out[key] = max(1, int(out[key]))
+        except (TypeError, ValueError):
+            out[key] = _TEXT_DEFAULTS[key]
+    return out
+
+
+def _norm_line(line: str) -> str:
+    """比对用的行：去两端空白、内部连续空白收成一个、全角半角归一。
+
+    **归一到此为止**：不去标点、不改大小写、不动数字——那几样一动，「1200」与「1200.0」、
+    「甲方」与「甲 方」之外的真差异就会被抹掉，而这条规则的全部价值就是把真差异端出来。
+    NFKC 与 `_values_agree` 那处同一个理由（全角括号不该算成另一个项目）。
+    """
+    import unicodedata
+
+    return " ".join(unicodedata.normalize("NFKC", str(line or "")).split())
+
+
+def _doc_lines(doc, cap: int) -> tuple[list[str], int, dict[str, str]]:
+    """一份文本摊成归一后的行（空行不算）。
+    返回 (拿去比的那些行, 这份一共有多少非空行, 归一后的行 → 原文那一行)。
+
+    **两个数都要回**（2026-09-23 放行前审逮到的 blocker）：原先只回截断后的那一截，
+    而 docstring 写着「超过 cap 行就截断——调用方负责说出来」，**调用方一个字都没说**。
+    实跑复现过：两份各 20001 行、只有最后一行不同（合计 622384.45 对 999999.99），
+    出来 0 条发现，报告写「比了 20000 行文字，都对」——差的那一行从头到尾没进过比对，
+    而它是钱。这正是本仓反复记的那一族「没跑过的活被说成跑完没问题」，
+    且比之前两次更糟：那两次是「没得比却说跑完没问题」，这次是**「比了一半说全对」**。
+    光回一个「截没截」的布尔也不够——人要看到「一共多少行、比了多少行」两个数才知道漏了多少。
+
+    超过 cap 之后**只数不归一**：`_norm_line` 的 NFKC 是这里最贵的一步，而那条上限
+    本来就是为了「别让一份几十万行的日志把核对拖垮」。`strip()` 便宜，数得起。
+    """
+    out: list[str] = []
+    seen: dict[str, str] = {}
+    total = 0
+    for raw in (getattr(doc, "text", "") or "").splitlines():
+        if len(out) >= cap:
+            if raw.strip():
+                total += 1
+            continue
+        line = _norm_line(raw)
+        if line:
+            out.append(line)
+            seen.setdefault(line, raw.strip())   # 举例要印原文，**第一次出现的那一行**
+            total += 1
+    return out, total, seen
+
+
+def _box_lines(docs, cap: int) -> tuple[list[str], list[tuple[str, int, int]], dict[str, str]]:
+    """一个框里几份文本并起来的行、「哪几份被截了」(文件名, 一共几行, 比了几行)，
+    以及「归一后的行 → 原文那一行」（举例要印原文，见 `_examples`）。
+
+    上限是**按份**算的（`max_lines` 的注释写的就是「一份文本最多读多少行」），
+    所以两份各自最多 cap 行；截断情况逐份记，报出来时才点得出是哪一份。
+    """
+    lines: list[str] = []
+    cut: list[tuple[str, int, int]] = []
+    originals: dict[str, str] = {}
+    for d in docs:
+        got, total, seen = _doc_lines(d, cap)
+        lines.extend(got)
+        for norm, raw in seen.items():
+            originals.setdefault(norm, raw)
+        if total > len(got):
+            cut.append((getattr(d, "name", "") or "这份文本", total, len(got)))
+    return lines, cut, originals
+
+
+def _cut_note(cut: list[tuple[str, int, int]]) -> str:
+    """把截断说成一句人话。没截返回空串。"""
+    bits = [f"「{name}」一共 {total} 行，只比了前 {used} 行" for name, total, used in cut]
+    return "；".join(bits)
+
+
+def compare_documents(boxes, cfg: dict | None = None, *,
+                      tally: dict | None = None) -> tuple[list[CheckFinding], list[str]]:
+    """两两比各框里**整份就是文字**的那些文件，逐行对账。返回 (发现, 这一趟真评过的规则 id)。
+
+    2026-09-23 用户：「现在需要能核对所有格式的文件，以及所有的文件类型（不管是图纸、
+    聊天记录还是一个 json 文件等等等等）都要能核对。」图纸早就能对，**文本一直不能**：
+    `_read_text` 把行摊进 `box.texts`，而 `texts` 只喂给图号比对——两份聊天记录放进两个框，
+    跑完一条发现都没有。
+
+    **四条别退回去的**：
+    ① **只比整份文本文件**（`Box.documents`），不碰从合同 / Word / 料单表尾抽出来的说明文字
+    （`box.texts`）。后者 2026-09-16 用户拍板**只列不判**：「精磨四边」对「磨边」逐字比
+    会刷屏误报，要判得先攒词典（铁律 1）。整份文本没有这个歧义——人放两份进来就是要看
+    哪几行不一样。
+    ② **JSON 跳过**（`TextDoc.structured`）：它另走「字段 | 值」那张表按字段比。逐行比对
+    JSON 是下策——格式化换一下、键序动一动就满篇飘红，而真正变了的那两个键淹在里面。
+    ③ **差异收成一条，不逐行刷屏**：聊天记录每行都带时间戳，两份之间动辄几百行不同，
+    逐条列出来等于把报告冲垮（同 `_one_sided` 那条 2026-09-11 拿真实样例实测出来的口径）。
+    给总数 + 几个例子，例子取**原样那一行**。
+    ④ **只有一边有文本时如实说「没得比」**，不静默跳过——静默跳过就是「跑完没报问题」，
+    而它其实一项都没比。
+    """
+    params = _text_params(cfg)
+    if not params["enabled"]:
+        return [], []
+    withs = [b for b in boxes if getattr(b, "documents", None)]
+    if not withs:
+        return [], []
+    if len(withs) < 2:
+        return [_info(NOCOMPARE_ID,
+                      f"只有「{withs[0].label}」里有纯文本文件（txt / json / 聊天记录这类），"
+                      "另一个框里没有，逐行对账这一项没得比。",
+                      where=withs[0].label)], []
+
+    out: list[CheckFinding] = []
+    ran: list[str] = []
+    for i in range(len(withs)):
+        for j in range(i + 1, len(withs)):
+            found, did = _compare_doc_pair(withs[i], withs[j], params, tally)
+            out.extend(found)
+            if did and "box-text-diff" not in ran:
+                ran.append("box-text-diff")
+    return out, ran
+
+
+def _compare_doc_pair(a, b, params: dict, tally: dict | None) -> tuple[list[CheckFinding], bool]:
+    """一对框之间逐行比。**编号小的那框当范本**（与逐片、合计那几条同一个口径）。"""
+    out: list[CheckFinding] = []
+    left = [d for d in a.documents if not getattr(d, "structured", False)]
+    right = [d for d in b.documents if not getattr(d, "structured", False)]
+    pair = f"{a.label} × {b.label}"
+    if not left or not right:
+        skipped = [d.name for d in (a.documents + b.documents)
+                   if getattr(d, "structured", False)]
+        why = ("两边的文本文件都是 JSON，已经按字段逐项比过了（见上面按字段对账那几条），"
+               "这里不再逐行比一遍。" if skipped and not (left or right)
+               else f"{pair}：有一边没有可逐行比的纯文本文件，这一项没得比。")
+        return [_info(NOCOMPARE_ID, why, where=pair)], False
+
+    cap = int(params["max_lines"])
+    # 一个框里几份文本**并起来当一份比**：人往框里放两份聊天记录、对面放一份合并版，
+    # 逐份配对要先解决「哪份对哪份」，而那件事图省事就会猜错（同「绝不就近归属」）。
+    a_lines, a_cut, a_raw = _box_lines(left, cap)
+    b_lines, b_cut, b_raw = _box_lines(right, cap)
+    a_names = "、".join(d.name for d in left)
+    b_names = "、".join(d.name for d in right)
+
+    from collections import Counter
+
+    ca, cb = Counter(a_lines), Counter(b_lines)
+    same = sum((ca & cb).values())
+    only_a = ca - cb
+    only_b = cb - ca
+    n_a, n_b = sum(only_a.values()), sum(only_b.values())
+    cut_said = _cut_note(a_cut + b_cut)
+    _note(tally, "box-text-diff", compared=len(a_lines), unit="行文字",
+          note=f"{pair}：{a_names} {len(a_lines)} 行对 {b_names} {len(b_lines)} 行，"
+               f"对得上 {same} 行" + (f"；{cut_said}" if cut_said else ""))
+    if cut_said:
+        # **一条独立的发现**，不只是计数里那半句：计数那一行写的是「比了 N 行，都对」，
+        # 而「都对」只对比过的那 N 行成立。这一条进报告里「没核成的」那一节，
+        # 人一眼看得见后面还有多少行根本没参与（铁律 3）。
+        out.append(_info(
+            NOCOMPARE_ID,
+            f"{pair}：{cut_said}——后面那些行没有参与比对，"
+            f"上面那句「都对」只说得了比过的这些。上限在 config/check_rules.yaml 的 "
+            f"box-text-diff.max_lines（现在是 {cap}），要全比就把它调大。",
+            where=pair))
+
+    cap_eg = int(params["max_examples"])
+    if n_a:
+        out.append(_finding(
+            "box-text-diff", params,
+            f"{a_names} 里有 {n_a} 行在 {b_names} 里找不到" + _examples(only_a, cap_eg, a_raw),
+            expected=f"{a.label}：{len(a_lines)} 行", actual=f"{b.label}：{len(b_lines)} 行",
+            where=pair, spot=_doc_spot(right)))
+    if n_b:
+        out.append(_finding(
+            "box-text-diff", params,
+            f"{b_names} 里有 {n_b} 行是 {a_names} 里没有的" + _examples(only_b, cap_eg, b_raw),
+            expected=f"{a.label}：{len(a_lines)} 行", actual=f"{b.label}：{len(b_lines)} 行",
+            where=pair, spot=_doc_spot(right)))
+    if not n_a and not n_b:
+        # 一条发现都不出，但**计数已经记上了**——报告第一节据此写「比了 N 行，都对」，
+        # 而不是那句什么都没证明的「跑完没报问题」（2026-09-15 那条口径）。
+        return out, True
+    return out, True
+
+
+def _examples(counter, cap: int, originals: dict[str, str] | None = None) -> str:
+    """举几个例子，印的是**原文那一行**，长了就截。
+
+    2026-09-23 放行前审逮到的：这句 docstring 原先写着「原样那一行（归一只用于比，
+    不用于展示）」，**而代码印的正是归一之后的字**——`Counter` 里装的就是归一结果。
+    真实差异「合计面积：1283.86㎡（A地块）」在报告上印成「合计面积:1283.86m2(A地块)」：
+    ㎡ 变 m2、全角冒号括号变半角。**人拿这句话去原文里搜是搜不到的**，
+    而报告的第一用途就是「照着去原件里找那一行」。
+    与 `_doc_lines` 那条同一族毛病：docstring 写了义务，代码没做到（同一天第三次）。
+    """
+    originals = originals or {}
+    names = [originals.get(n, n) for n in list(counter.elements())[:cap]]
+    if not names:
+        return "。"
+    shown = "；".join(f"「{clip_line(n)}」" for n in names)
+    more = f"　等 {sum(counter.values())} 行" if sum(counter.values()) > len(names) else ""
+    return f"，例如：{shown}{more}。"
+
+
+def clip_line(text: str, limit: int = 60) -> str:
+    """一行太长就收一收（报告里一行占几屏比啰嗦严重）。"""
+    line = str(text or "")
+    return line if len(line) <= limit else line[:limit] + "…"
+
+
+def _doc_spot(docs) -> tuple:
+    """双击跳转落到**被查那一侧**的文件上（只有一份时才给得准，几份就不猜）。
+
+    第三格（`at_where`）**留空**：它是「本侧自己那半截出处」，报告的出处那一栏会把它
+    印在文件名旁边——而对一份纯文本来说这一栏只能再写一遍文件名，印出来就是
+    「聊天记录.txt、聊天记录.txt」。逐行比对没有「第几行」这种锚（同一行文字可能出现多次），
+    宁可不给（铁律 3），双击照样按路径打开。
+    """
+    if len(docs) == 1:
+        return (docs[0].path, "text", "")
+    return ()
+
 
 def _finding(rule_id: str, params: dict, message: str, *, expected: str = "",
              actual: str = "", where: str = "", spot: tuple = ()) -> CheckFinding:

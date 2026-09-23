@@ -1,8 +1,13 @@
 """「返回」入口（离屏，2026-09-07）。
 
 背景：MainWindow.go_back() 与 20 步跳转历史从 2026-08-28 起就在，但全仓没有任何调用方——
-用户实测「没有做任何返回键」。现在阶段条上有纯文字「返回」按钮、壳层挂 Alt+左 快捷键，
+用户实测「没有做任何返回键」。现在阶段条上有「返回」按钮、壳层挂 Alt+左 快捷键，
 两者都走 _on_back；没有历史时按钮置灰、点了也只在底栏说一句而不静默。
+
+2026-09-23 用户点名「很多界面根本没有返回上一步的箭头」，这颗按钮因此配了一枚
+**画出来的**箭头图标。下面那条用例的本意一直是「按钮上不许出现箭头**字符**」
+（铁律 5 扫的是文字），不是「不许有图标」——判据跟着 2026-09-15
+「禁 emoji 继续，只放行界面元素」那条拍板走，见 ui/widgets/arrow_marks.py。
 """
 
 import os
@@ -49,12 +54,18 @@ def test_back_button_returns_to_previous_page() -> None:
     assert not win._stage_bar._back_btn.isEnabled()  # noqa: SLF001
 
 
-def test_back_shortcut_is_alt_left_and_button_is_plain_text() -> None:
+def test_back_shortcut_is_alt_left_and_the_button_says_返回_with_an_arrow() -> None:
     win = _window()
     assert win._back_shortcut.key().toString() == "Alt+Left"  # noqa: SLF001
-    text = win._stage_bar._back_btn.text()  # noqa: SLF001
-    assert text == "返回"
-    assert win._stage_bar._back_btn.icon().isNull()  # noqa: SLF001 - 铁律 5：无图形记号
+    btn = win._stage_bar._back_btn  # noqa: SLF001
+
+    assert btn.text() == "返回"          # 字还在，箭头是加的不是换的
+    # 铁律 5 管的是**文字**：箭头（U+2190–U+21FF）与几何图形（U+25A0–U+25FF）
+    # 不许出现在 text / tooltip 里。`tests/test_plain_text_ui.py` 扫的也是这些。
+    banned = set(range(0x2190, 0x2200)) | set(range(0x25A0, 0x2600))
+    assert not [c for c in btn.text() + btn.toolTip() if ord(c) in banned]
+    # 而箭头本身**必须在**：2026-09-23 用户要的就是它，图标哪天被谁顺手删了要当场红
+    assert not btn.icon().isNull()
 
 
 def test_back_with_no_history_says_so_in_footer() -> None:

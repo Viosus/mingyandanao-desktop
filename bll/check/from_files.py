@@ -70,6 +70,31 @@ class BoxFile:
 
 
 @dataclass
+class TextDoc:
+    """一份**整个文件就是文字**的东西：txt / json / md / log / html / 聊天记录导出……
+
+    2026-09-23 用户：「所有的文件类型（不管是图纸、聊天记录还是一个 json 文件等等等等）
+    都要能核对」。在此之前这类文件**读是读了**（`_read_text` 把行摊进 `box.texts`），
+    但 `texts` 只喂给图号比对——两份聊天记录放进两个框，跑完一条发现都没有，
+    而 `_read_text` 的说明里还写着「参与图号与文字比对」，**那个「文字比对」当时并不存在**。
+
+    **为什么另起一个字段、不直接拿 `box.texts` 比**：`texts` 里还混着从合同 / Word /
+    料单表尾抽出来的**说明文字**（加工要求、备注），而 2026-09-16 用户拍板那些
+    **只列不判**——「精磨四边」对「磨边」逐字比会刷屏误报，要判得先攒词典（铁律 1）。
+    整份文本文件不一样：它没有上下文歧义，人放两份进来就是要看哪几行不一样。
+    所以**逐行比只比这里的**，`texts` 那一半的口径一个字没动。
+
+    `structured=True` = 这份已经另外摊成表按字段比过了（JSON），逐行比对跳过它，
+    免得同一份文件报两遍。
+    """
+
+    name: str = ""
+    path: str = ""
+    text: str = ""
+    structured: bool = False
+
+
+@dataclass
 class Box:
     """一个核对框读完之后的样子。"""
 
@@ -86,13 +111,15 @@ class Box:
     #: 2026-09-14 用户「核对功能并不是和玻璃行业强绑定的」——业务读取器认不出的表
     #: 不再是死胡同，退到「按某一列对齐、逐列比」那条路（`bll/check/generic_diff`）。
     tables: list = field(default_factory=list)
+    #: 整份就是文字的那些文件（txt / json / md / log / 聊天记录…），逐行比（见 TextDoc）
+    documents: list[TextDoc] = field(default_factory=list)
     #: 同一批玻璃的另一种写法被合掉了几份（带价料单 vs 提料分单，见 read_box）
     dropped_views: int = 0
 
     def has_content(self) -> bool:
         """这个框里有没有读出任何可比对的东西。"""
         return bool(self.contracts or self.material_lists or self.task_sheets
-                    or self.texts or self.tables
+                    or self.texts or self.tables or self.documents
                     or any(getattr(d, "readable", False)
                            for d in self.drawings))
 
@@ -114,9 +141,26 @@ class Box:
             bits.append(f"图纸 {len(self.drawings)} 张"
                         + (f"（其中 {len(self.drawings) - ok} 张读不出文字）"
                            if ok < len(self.drawings) else ""))
-        if self.tables:
-            n = sum(len(t.rows) for t in self.tables)
-            bits.append(f"普通表格 {len(self.tables)} 张（{n} 行）")
+        # JSON 摊出来的那张「字段 | 值」表不算「普通表格」——它在下面按 JSON 报，
+        # 两处都数就成了「普通表格 1 张 + JSON 文件 1 份」，一份文件被说成两份。
+        plain_tables = [t for t in self.tables
+                        if getattr(t, "sheet_name", "") != JSON_SHEET]
+        if plain_tables:
+            n = sum(len(t.rows) for t in plain_tables)
+            bits.append(f"普通表格 {len(plain_tables)} 张（{n} 行）")
+        if self.documents:
+            # **这一句是 2026-09-23 补的**：在此之前放两份 txt 进来，这里一个字都不写，
+            # 于是核对报告的「比的是」那一行写着「1 份文件，都没读出可核对的内容」
+            # ——而同一跑里逐行对账正报着差异，两句话自相矛盾。
+            flat = [d for d in self.documents if not d.structured]
+            structured = [d for d in self.documents if d.structured]
+            if flat:
+                n = sum(len(d.text.splitlines()) for d in flat)
+                bits.append(f"文本文件 {len(flat)} 份（{n} 行）")
+            if structured:
+                fields = sum(len(t.rows) for t in self.tables
+                             if getattr(t, "sheet_name", "") == JSON_SHEET)
+                bits.append(f"JSON 文件 {len(structured)} 份（{fields} 个字段）")
         unread = sum(1 for f in self.files if not f.read)
         by_model = sum(1 for f in self.files if f.read and f.by_model)
         if not bits:
@@ -471,31 +515,132 @@ def _read_drawing(box: Box, path: Path, fmt: str) -> None:
 
 
 def _read_text(box: Box, path: Path) -> None:
-    """纯文本：当文字读，参与图号与文字比对（2026-09-17 随按内容判档补上）。
+    """纯文本：整份留下来逐行比，行里的图号照旧参与图号比对。
 
-    在此之前 txt 一律落进「认不出这是什么格式」——`detect_format` 对没有魔数的纯文本
-    返回 unknown。判档改成看内容之后它认得出来了，读法照 `_read_docx` 那一份
-    （只进 `box.texts`，不冒充明细：一份自由格式的文本里没有可靠的逐片结构，硬解就是编）。
+    2026-09-17 随「按内容判档」补上这条时，读法照 `_read_docx` 抄的——只把行摊进
+    `box.texts`（不冒充明细：一份自由格式的文本里没有可靠的逐片结构，硬解就是编）。
+    **但 `texts` 只喂给图号比对**，于是两份聊天记录 / 两份 json 放进两个框，
+    跑完一条发现都没有，而这里的说明还写着「参与图号与文字比对」——那句话当时是假的。
+    2026-09-23 用户点名要「所有文件类型都要能核对」，现在整份文本也进 `box.documents`
+    逐行比（`cross_box.compare_documents`），这句话才算数。
+
+    JSON 另外摊成「字段 | 值」一张表（`_json_table`）走通用表格那条按字段比——
+    对 JSON 来说逐行比是下策：格式化换一下、键序动一动，逐行比会满篇飘红，
+    而按字段比只报真正变了的那几个键。两条都挂上，逐行那条**对 JSON 自动跳过**
+    （`TextDoc.structured`），免得同一份文件报两遍。
     """
-    try:
-        text = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        try:
-            text = path.read_text(encoding="gbk")
-        except Exception:       # noqa: BLE001 - 读不出就如实说，不抛
-            text = ""
-    except OSError:
-        text = ""
+    text = _decode_text_file(path)
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not lines:
         box.files.append(BoxFile(path=str(path), fmt="text",
                                  note="这份文本里没有可读的文字，没法参与核对。"))
         return
+
+    table, json_note = _json_table(path, text)
     box.texts.extend(lines)
+    box.documents.append(TextDoc(name=path.name, path=str(path), text=text,
+                                 structured=table is not None))
+    if table is not None:
+        box.tables.append(table)
+    how = json_note or f"{len(lines)} 行逐行比对（行里的图号也参与图号比对）"
     box.files.append(BoxFile(
         path=str(path), fmt="text", doc_kind="text", read=True,
-        note=f"读出 {len(text)} 字文字（只参与图号与文字比对；"
-             "要对明细请给 Excel 版）。"))
+        note=f"读出 {len(text)} 字文字：{how}。要对逐片明细请给 Excel 版。"))
+
+
+def _decode_text_file(path: Path) -> str:
+    """把一份文本文件读成字符串。两种编码都不成就返回空串，**不抛**。
+
+    `utf-8-sig` 而不是 `utf-8`：记事本另存的 UTF-8 带 BOM，带着它第一行会多一个看不见的
+    字符，逐行比时那一行永远「对不上」而肉眼看一模一样。
+    """
+    for enc in ("utf-8-sig", "gbk"):
+        try:
+            return path.read_text(encoding=enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+        except OSError:
+            return ""
+    return ""
+
+
+#: 一份 JSON 摊平之后最多取多少个字段（防一份几万行的导出把核对拖垮）
+_JSON_MAX_FIELDS = 3000
+
+#: JSON 摊出来那张表的表名。**判据只此一处**：`summary_text` 靠它把 JSON 从
+#: 「普通表格」里摘出来单独说，两处各写一份字面量的下场就是改了一处另一处还数着。
+JSON_SHEET = "JSON 字段"
+
+
+def _json_table(path: Path, text: str):
+    """这份文本要是 JSON，就摊成「字段 | 值」一张表。不是 JSON 返回 (None, "")。
+
+    返回 (GenericTable | None, 给人看的一句话)。**只认真正解析得动的**——
+    「看着像 JSON」不算数（以 `{` 开头的日志多得是），解析不动就当普通文本走。
+    """
+    import json
+
+    head = (text or "").lstrip()[:1]
+    if head not in ("{", "["):
+        return None, ""
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        return None, ""
+
+    from bll.check.table_read import GenericRow, GenericTable
+
+    pairs: list[tuple[str, str]] = []
+    _flatten_json(data, "", pairs)
+    if not pairs:
+        return None, ""
+    cut = len(pairs) > _JSON_MAX_FIELDS
+    pairs = pairs[:_JSON_MAX_FIELDS]
+    table = GenericTable(
+        source=str(path), sheet_name=JSON_SHEET, header_row=1,
+        headers=["字段", "值"],
+        rows=[GenericRow(row_no=i, cells={"字段": k, "值": v})
+              for i, (k, v) in enumerate(pairs, start=1)],
+        note=(f"字段太多，只取了前 {_JSON_MAX_FIELDS} 个。" if cut else ""))
+    return table, (f"JSON，摊成 {len(pairs)} 个字段按字段比对"
+                   + ("（字段太多，只取了前 %d 个）" % _JSON_MAX_FIELDS if cut else ""))
+
+
+def _flatten_json(node, prefix: str, out: list[tuple[str, str]]) -> None:
+    """把嵌套的 JSON 摊成「字段路径 → 值」。
+
+    路径写成 `明细[0].编号` 这种人看得懂的样子——比对报告要把它端给人看，
+    写成内部记号（`$.a.b`）人对不上原文件。空对象 / 空数组**也要落一行**：
+    「这个键存在但是空的」与「这个键没有」是两件事，后者才该报「这边有那边没有」。
+    """
+    if len(out) >= _JSON_MAX_FIELDS:
+        return
+    if isinstance(node, dict):
+        if not node and prefix:
+            out.append((prefix, "（空对象）"))
+        for key, value in node.items():
+            _flatten_json(value, f"{prefix}.{key}" if prefix else str(key), out)
+    elif isinstance(node, list):
+        if not node and prefix:
+            out.append((prefix, "（空数组）"))
+        for i, value in enumerate(node):
+            _flatten_json(value, f"{prefix}[{i}]", out)
+    else:
+        out.append((prefix or "（整份）", _json_value(node)))
+
+
+def _json_value(node) -> str:
+    """一个 JSON 标量写成什么字样。
+
+    两处**有意不用 Python 的写法**：`True` 要写成 JSON 里的 `true`（原文件里就是这么写的，
+    比对报告端给人看时得对得上原文）；`null` 写成「（null）」而不是空串——`null` 与
+    `""`（真的空字符串）是两个不同的值，都渲染成空串就会把一处真差异说成「两边一样」。
+    """
+    if node is None:
+        return "（null）"
+    if isinstance(node, bool):
+        return "true" if node else "false"
+    return str(node)
 
 
 def _read_docx(box: Box, path: Path, fmt: str) -> None:
@@ -625,6 +770,15 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
     gen_findings, gen_checked = _compare_generic_tables(boxes, cfg, vocab, key_column)
     findings.extend(gen_findings)
     checked.extend(gen_checked)
+
+    # 整份文本逐行对账（2026-09-23 用户「所有的文件类型都要能核对」）。
+    # **放在 `has_domain` 外面**：两份聊天记录、两份 json 之间一片玻璃都没有，
+    # 而那正是这条规则存在的场合——挪进上面那个 if 里它就永远不会跑。
+    from bll.check.cross_box import compare_documents
+
+    doc_findings, doc_checked = compare_documents(boxes, cfg, tally=ctx.tally)
+    findings.extend(doc_findings)
+    checked.extend(doc_checked)
 
     # 错误排前面（口径同核对页读库那条 SQL 的 ORDER BY）：按框比对的发现接在引擎发现
     # 后面，不排一下的话「合计面积差 15000㎡」这种错误会排在一屏「未提供」说明之后。

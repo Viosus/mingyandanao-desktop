@@ -291,25 +291,33 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     #: 鼠标离开后多久收（毫秒）。要够长，能撑住「从触发带挪到按钮上」中间那一瞬
     #: ——那一瞬两个控件都不在鼠标底下，收早了按钮会在手指够到之前消失。
     _EDGE_HIDE_MS = 400
-    #: 触发带宽度。窄到不占地方，又宽到鼠标往左一甩就能压上。
-    _EDGE_W = 10
+    #: 触发带宽度。窄到不占地方，又宽到鼠标往左一甩就能压上；
+    #: 2026-09-23 从 10 提到 14——里面要画得下一个看得清的小箭头。
+    _EDGE_W = 14
 
     def _build_edge_trigger(self) -> QWidget:
-        """贴着页面最左边的一条窄带：鼠标靠近就浮出「会话」按钮。
+        """贴着页面最左边的一条窄带：**画着一个小箭头**，点它开合，鼠标靠近也浮出「会话」。
 
         用户原话（2026-09-15）：「ai 对话界面的对话管理栏做成隐藏的侧边栏，
         只有鼠标接近了才会出现展开按钮，把会话输入框里的展开按钮删掉」，
         并拍板「鼠标移开就自动收回去」。
+        **2026-09-23 用户**：「会话管理栏太隐蔽了，藏在左边完全没有图标提示，
+        来一个经典的左侧边栏小箭头做提示。」——在此之前这条带子是
+        `QWidget` + 透明背景、**什么都不画**：一个没有任何提示的热区，
+        只有知道它在那儿的人才找得到。现在它自己是一颗画着箭头的按钮
+        （`ui/widgets/arrow_marks.EdgeArrowTab`，QPainter 自绘，不是箭头字符——
+        铁律 5 管的是文字，`tests/test_plain_text_ui.py` 扫的也是文字）。
+        悬浮那条逻辑一个字没动，只是触发它的东西从此看得见。
 
         **按钮是页面的子控件、不进布局**：它要浮在消息流上面，进了布局就会把
         消息列往右挤 —— 那就不叫隐藏侧栏了。位置在 `resizeEvent` 里算。
-        文案是「会话」两个字，不用箭头之类的象形记号（铁律 5）。
         """
-        edge = QWidget()
-        edge.setObjectName("sidebarEdge")
-        edge.setFixedWidth(self._EDGE_W)
+        from ui.widgets.arrow_marks import EdgeArrowTab
+
+        edge = EdgeArrowTab(width=self._EDGE_W)
         edge.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         edge.installEventFilter(self)
+        edge.toggled_by_click.connect(self._toggle_sidebar)
         self._edge = edge
 
         self._sessions_btn = QPushButton("会话", self)
@@ -327,7 +335,17 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         return edge
 
     def _place_sessions_btn(self) -> None:
-        """把浮出来的按钮摆在左边缘、竖向居中。"""
+        """把浮出来的按钮摆在左边缘、竖向居中；顺手让边上那个箭头指对方向。
+
+        **箭头方向挂在这里**（而不是各处 `setVisible` 旁边各写一句）：这个方法本来就在
+        每次侧栏开合之后被调一遍，判据只留一处，少一处就会出现「侧栏开着、箭头还指着展开」。
+        """
+        edge = getattr(self, "_edge", None)
+        if edge is not None and hasattr(edge, "set_direction"):
+            # **判「侧栏开着没有」用 isHidden 不用 isVisible**：页面没 show 时
+            # `isVisible()` 恒 False（同 test_chat_ui_offscreen 里记的那条），
+            # 箭头就会一直指着「展开」——包括离屏自检与刚建页那一刻。
+            edge.set_direction("right" if self._sidebar.isHidden() else "left")
         btn = getattr(self, "_sessions_btn", None)
         if btn is None:
             return
@@ -361,6 +379,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             btn.hide()
         if self._sidebar.isVisible():
             self._sidebar.setVisible(False)
+        self._place_sessions_btn()          # 收回去之后箭头要指回「展开」
 
     def _toggle_sidebar(self) -> None:
         """收起/展开会话列表。点过之后就由人说了算，resize 不再覆盖。"""

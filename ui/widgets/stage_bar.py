@@ -137,13 +137,19 @@ class StageBar(QFrame):
 
         # 「返回」（2026-09-07 用户：「没有做任何返回键」）：壳层的 go_back() 与 20 步跳转历史
         # 早就写好，却一直没有任何调用方。放在 logo 之后、阶段之前；没有可回的页就置灰。
-        # 纯文字、无箭头图形（铁律 5）；快捷键 Alt+左 在壳层挂。
+        # 快捷键 Alt+左 在壳层挂。
+        # **2026-09-23 补上箭头**（用户：「很多界面根本没有返回上一步的箭头，只能用返回键，
+        # 这样太不方便」）：原先只有「返回」两个字，混在一排同样是文字的 ghost 按钮里
+        # 根本认不出是导航。箭头走 QPainter 画的图标（`ui/widgets/arrow_marks`），
+        # **不是箭头字符**——铁律 5 与 `tests/test_plain_text_ui.py` 管的是控件的文字，
+        # 自绘的界面元素 2026-09-15 用户拍板放行（判例是那个转圈）。
         self._back_btn = QPushButton("返回")
         set_btn_role(self._back_btn, "ghost")
         self._back_btn.setObjectName("stageBack")
         self._back_btn.setToolTip("回到上一页（快捷键 Alt+左）")
         self._back_btn.setEnabled(False)
         self._back_btn.clicked.connect(self.back_requested)
+        self._sync_back_icon()
         row.addWidget(self._back_btn)
         row.addSpacing(T.px(8))
 
@@ -197,6 +203,38 @@ class StageBar(QFrame):
     def set_back_enabled(self, enabled: bool) -> None:
         """有没有可回的上一页（壳层每次切页 / 返回后调一次）。"""
         self._back_btn.setEnabled(bool(enabled))
+        self._sync_back_icon()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        """换主题 / 换字号之后把箭头重画一遍。
+
+        2026-09-23 放行前审逮到的：`arrow_marks` 那边为颜色特地写了「每次现画、不缓存」，
+        **而这一处只在建按钮和 `set_back_enabled` 时调过它**——设置页换主题走的是
+        `reload_app_styles`（重设 app 样式表 + `refresh_style_tree`），那两步只重抛光 QSS，
+        按钮上那枚**位图**不跟着变，于是浅色主题里留着一枚深色主题的浅灰箭头，看不见。
+        实测复现：换主题前后 `icon().pixmap()` 逐像素相同。
+
+        接 `StyleChange`：`app.setStyleSheet(...)` 会把它发给每个控件，这是「样式换过了」
+        唯一一个不用调用方记得来通知的信号。`FontChange` 一并接上——箭头尺寸走 `T.px`，
+        字号变了它也该跟着变。`setIcon` 不会再发这两个事件，不会打转。
+        """
+        from PySide6.QtCore import QEvent
+
+        if event.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange):
+            self._sync_back_icon()
+        super().changeEvent(event)
+
+    def _sync_back_icon(self) -> None:
+        """重画返回键上那枚箭头。
+
+        **每次都重画、不缓存**：颜色现取主题（置灰时用 `text.faint`，能点时用
+        `text.secondary`），而设置页换主题 / 换字号只会重抛光 QSS——缓存下来的位图
+        不会跟着变，浅色主题上就成了一枚看不见的箭头。
+        """
+        from ui.widgets.arrow_marks import arrow_icon
+
+        token = "text.secondary" if self._back_btn.isEnabled() else "text.faint"
+        self._back_btn.setIcon(arrow_icon("left", token=token))
 
     def set_chat_open(self, is_open: bool) -> None:
         """按对话栏当前状态更新按钮文案。"""
