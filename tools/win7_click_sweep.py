@@ -88,6 +88,7 @@ def main() -> int:
         ("阶段条『更多』", getattr(window, "_stage_bar", None), "_show_more"),
         ("接单页『导入资料』", pages.get("orders"), "_show_import_menu"),
         ("核对页『点核对框』", pages.get("check"), "show_box_menu"),
+        ("眼睛的右键菜单", getattr(window, "_eye", None), "show_menu"),
     ]
     for label, owner, attr in targets:
         fn = getattr(owner, attr, None)

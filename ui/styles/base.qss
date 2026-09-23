@@ -642,6 +642,65 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     border-color: @{accent.chat};
 }
 
+/* ── 点眼睛冒出来的那四个泡（2026-09-23，见 ui/widgets/eye_bubbles.py） ──
+ * 容器透明：要的是四片各自浮着的小泡，不是一整块面板。
+ * 选择器**不以 QPushButton[btnRole="X"] 结尾**，所以不进
+ * tests/test_ui_feedback_offscreen.py 那套「五种按钮角色圆角与三态一致」的射程
+ * ——这几颗本来就该比正文按钮更圆更小。 */
+
+#eyeBubbleMenu {
+    background: transparent;
+}
+
+#eyeBubbleKey {
+    background-color: @{bg.card};
+    border: 1px solid @{accent.primary};
+    border-radius: 14px;
+    color: @{text.primary};
+    font-size: 13px;
+    padding: 5px 18px;
+    min-height: 28px;
+    min-width: 76px;
+}
+
+#eyeBubbleKey:hover {
+    background-color: @{bg.active};
+    border-color: @{accent.primary};
+}
+
+/* 按下去时橙底上的字用 text.inverse 不用 text.onBrand：前者两套主题各有一个值
+ * （深色下是深字压亮橙、浅色下是白字压深橙），后者恒为白——深色主题里白压 #F5822B
+ * 只有 2.9:1，看不清。主按钮那条规则用的就是 text.inverse。 */
+#eyeBubbleKey:pressed {
+    background-color: @{accent.primary};
+    color: @{text.inverse};
+}
+
+/* ── 泡点开之后那个小浮层（2026-09-23，见 ui/widgets/eye_dock.py） ──
+ * 外框由 mark_card 的 QFrame[zjRole="card"] 给（bg.card + 1px border.main + 8px 圆角）；
+ * 这里只补「必须不透明」与里面那几行字。浮层盖在工作区上，底透一点点都会串字。 */
+
+#eyeDock {
+    background-color: @{bg.card};
+}
+
+#eyeDock #eyeDockTitle {
+    color: @{text.primary};
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#eyeDock #eyeDockNote {
+    color: @{text.secondary};
+    font-size: 12px;
+}
+
+#eyeDock #eyeDockBody,
+#eyeDock #eyeDockScroll {
+    background: transparent;
+    border: none;
+}
+
 /* ── 页内二级导航栏（设置页 / 定价页；见 ui/widgets/nav_rail.py） ──
  * 用户反馈第 3 条要收起按钮、第 5 条要各栏底色不同。原先这一列是裸的
  * QVBoxLayout，既没容器也没底色，和右边的内容区糊成一片。 */

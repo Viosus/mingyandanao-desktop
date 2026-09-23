@@ -242,7 +242,9 @@ def test_opening_two_pages_side_by_side(tmp_path) -> None:
     txt = tmp_path / "说明.txt"
     txt.write_text("一行字", encoding="utf-8")
     said = win._pages["format"].open_path(str(txt))                 # noqa: SLF001
-    assert "已收进左边的框" in said
+    # 说的是**框的名字**不是它在哪一边：同样三个框，眼睛那个小浮层是竖着摆的
+    # （2026-09-23），写「左边那个框」在那儿就是一句对不上的话
+    assert "已收进「要转的文件」那个框" in said
     for w in list(win._windows.values()):                           # noqa: SLF001
         w.close()
     assert win.windowed_pages() == []

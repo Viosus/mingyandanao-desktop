@@ -148,7 +148,17 @@ class MainWindow(QMainWindow):
         # AI 发起的跳转要**同步拿回一句中文结果**回灌给模型（「已打开核对页并定位
         # 到 8 条错误」），而 navigate 是无返回值的信号——所以另挂一个回调位。
         self._chat.navigate_handler = self._go
-        self._split.addWidget(self._chat)
+        # 对话栏外面套一个空壳（2026-09-23）。**分栏里的三格从此一格都不许少**：
+        # 眼睛那个小浮层要把对话页整页借走（`ui/widgets/eye_dock.py`），而本文件里
+        # `is_chat_open()` / `show_chat()` / `toggle_chat()` / `toggle_index()` 全都
+        # 按「分栏恰好三格」写着——真把对话页从分栏里摘走，`setSizes([…])` 的第一个数
+        # 就落到索引栏头上，索引会被莫名唤出（v0.4 第 1 条那次事故的翻版）。
+        # 套上空壳之后借走的是壳里那一页，分栏结构一动不动。
+        self._chat_holder = QWidget()
+        chat_holder_col = QVBoxLayout(self._chat_holder)
+        chat_holder_col.setContentsMargins(0, 0, 0, 0)
+        chat_holder_col.addWidget(self._chat)
+        self._split.addWidget(self._chat_holder)
 
         # 中间栏：常用功能与索引（用户反馈第 6 条「展开的时候夹在 ai 会话界面
         # 和功能界面中间」）。默认收起，阶段条上的「索引」按钮展开。
@@ -234,6 +244,23 @@ class MainWindow(QMainWindow):
         self._eye.clicked.connect(self._on_eye_clicked)
         self._eye.bubble_action.connect(self._on_eye_action)
         self._eye.menu_action.connect(self._on_eye_menu)
+
+        # 点眼睛冒出来的那四个泡，以及泡点开之后的小浮层（2026-09-23 用户拍板）。
+        # 两个都是**中央控件的无布局子控件**，与眼睛同一个爹——挂在眼睛身上会被它那个
+        # 圆形遮罩裁掉（`EyeAssistant._apply_mask`），做成顶层窗又会进任务栏、不跟着主窗口走。
+        from ui.widgets.eye_bubbles import EyeBubbleMenu
+        from ui.widgets.eye_dock import EyeDock
+
+        #: 对话页被浮层整页借走之前，分栏是什么比例（还回去时照原样摆回来）
+        self._chat_docked_sizes: list | None = None
+        self._bubbles = EyeBubbleMenu(central)
+        self._bubbles.picked.connect(self._on_bubble_picked)
+        self._bubbles.hide()
+        self._eye.attach_popup(self._bubbles)
+        self._dock = EyeDock(lambda key: self._pages.get(key), central)
+        self._dock.open_page.connect(self._on_dock_open_page)
+        self._dock.closed.connect(self._on_dock_closed)
+
         self._load_eye_position()
 
         self._stage_bar.set_chat_open(True)
@@ -297,6 +324,9 @@ class MainWindow(QMainWindow):
         page = self._pages.get(key)
         if page is None:
             return f"没有叫「{key}」的页面"
+
+        # 这一页的控件正被眼睛那个小浮层借着：先还回去，否则切过去看到的是缺了几块的页面
+        self._return_dock_for(key)
 
         # 这一页正被拎在单独窗口里（2026-09-16 的双开窗口）：把那扇窗抬到前面，
         # **别去动页面栈**——页面控件此刻不在栈里，setCurrentWidget 会切到一块空白
@@ -370,6 +400,8 @@ class MainWindow(QMainWindow):
             return f"没有叫「{key}」的页面"
         if key == "chat":
             return "对话栏本来就常驻在左边，不用另开窗口。"
+        # 正被小浮层借着的那几件先还回去，否则搬到新窗口里的是一页缺了几块的东西
+        self._return_dock_for(key)
         win = self._windows.get(key)
         if win is not None:
             win.showNormal()
@@ -473,6 +505,8 @@ class MainWindow(QMainWindow):
         工作区开着就与它五五分。绝不把收起前的旧宽度（也就是「老界面」）还原
         回来，索引更不许被顺手唤出（它只听自己的按钮）。
         """
+        # 对话页正被浮层借着的话，这里要展开的是个空壳——先把它还回来
+        self._return_dock_for("chat")
         if not self.is_chat_open():
             sizes = self._split.sizes()
             total = sum(sizes) or self.width()
@@ -498,6 +532,15 @@ class MainWindow(QMainWindow):
         不然收完就是一整屏空白。展开走 show_chat 的 v0.4.1 语义
         （工作区没开→对话独占；开着→五五分），**不还原收起前的旧宽度**。
         """
+        if self._dock.current_key() == "chat":
+            # 对话正浮在小页面里，阶段条上那颗键此刻写的是「展开对话」——**把它还回来就是展开**。
+            # 照常往下走会立刻再折一次（还回来时分栏恢复成开着的），
+            # 于是人点了「展开对话」，对话反而整个不见了。
+            self._return_dock_for("chat")
+            if not self.is_chat_open():
+                self.show_chat()
+            self._stage_bar.set_chat_open(True)
+            return True
         if self.is_chat_open() and not self.is_workspace_open():
             self.show_workspace()
         if self.is_chat_open():
@@ -551,6 +594,13 @@ class MainWindow(QMainWindow):
 
     def _ask_ai(self, question: str) -> None:
         """把一句话丢进对话栏的输入框（不自动发送——发不发由用户决定）。"""
+        if getattr(self, "_dock", None) is not None and self._dock.current_key() == "chat":
+            # 对话正浮在小页面里：就填在那儿，别把人正用着的浮层收掉再展开左边那一栏
+            self._dock.raise_()
+            prefill = getattr(self._chat, "prefill_input", None)
+            if callable(prefill):
+                prefill(question)
+            return
         self.show_chat(focus=True)
         prefill = getattr(self._chat, "prefill_input", None)
         if callable(prefill):
@@ -569,6 +619,14 @@ class MainWindow(QMainWindow):
         if not cfg.get("enabled", True):
             self._eye.hush()
             self._eye.hide()
+            # 眼睛关掉了，从它身上长出来的那两层也要收干净——尤其浮层，
+            # 借着页面控件不还的话那一页就空着一块
+            bubbles = getattr(self, "_bubbles", None)
+            if bubbles is not None:
+                bubbles.hide()
+            dock = getattr(self, "_dock", None)
+            if dock is not None:
+                dock.close_dock()
             return
         offset = cfg.get("offset") or _EYE_DEFAULT_OFFSET
         try:
@@ -580,34 +638,125 @@ class MainWindow(QMainWindow):
         self._eye.raise_()
 
     def _on_eye_clicked(self) -> None:
-        """点眼睛要**看得见变化**（用户反馈第 18 条：点它没有任何功能）。
+        """点眼睛 = **在它头上冒四个泡**（2026-09-23 用户拍板）。
 
-        原先接的是 `show_chat(focus=True)`，而 v0.2 起对话栏常驻展开，
-        `is_chat_open()` 恒为真 → 整段跳过；且 `setFocus` 打在容器上不是输入框
-        → 界面零变化，看着就像点了个死物。
+        原话：「单击它的时候它头上会冒出四个泡，对话、格式、核对、工作台，点击就可以使用功能。」
+        在此之前这里接的是「展开对话栏并把光标放进输入框」——而 v0.2 起对话栏常驻展开，
+        那一下多半只换来一句气泡话。现在它是这四样功能的入口；再点一次收起来。
         """
-        was_open = self.is_chat_open()
-        self.show_chat()
-        focused = False
-        put_focus = getattr(self._chat, "focus_input", None)
-        if callable(put_focus):
-            focused = bool(put_focus())
-        if not was_open:
-            return                       # 对话栏刚展开，变化已经够明显
-        if focused:
-            self._eye.say("光标已经放到输入框里了，直接说你要做什么。")
-        else:
-            self._eye.say("对话栏就在左边，有事直接问我。")
+        if self._eye.isHidden():
+            return
+        # 判 isHidden 不判 isVisible：主窗口还没 show 的时候（自检、离屏用例）
+        # 子控件的 isVisible 恒为假，拿它当「泡露着没有」会让这颗开关永远只会开
+        if not self._bubbles.isHidden():
+            self._bubbles.hide()
+            return
+        self._eye.hush()             # 引导气泡与四个泡不同时摆，会互相盖住
+        self._bubbles.show_at(self._eye)
+
+    def _on_bubble_picked(self, key: str) -> None:
+        """点了某一个泡。前三个开小浮层，「工作台」回完整界面。"""
+        if key == "workbench":
+            self._footer.set_status(self.open_workbench())
+            return
+        # **那一页正摆在人眼前时不借**——借了他正看着的那一页当场空掉一块。
+        # 两种情形：拎在单独的窗口里，或者工作区正停在这一页上。
+        # （同 `page_window` 那条「一次只能有一份，搬家不是新建」；
+        #  2026-09-23 对抗式复核实跑逮到，两半都逮到了。）
+        title = getattr(self._pages.get(key), "page_title", key) or key
+        if key in self._windows:
+            said = (f"「{title}」正开在单独的窗口里，小页面用的是同一份东西，"
+                    "两边摆不了。先关掉那扇窗再点这个泡。")
+            self._bubbles.hide()
+            self._footer.set_status(said)
+            return
+        if (key != "chat" and self.is_workspace_open()
+                and self._page_key_of(self._stack.currentWidget()) == key):
+            said = (f"你正开着「{title}」这一页，小页面用的就是这一页上的那几件东西。"
+                    "眼前这一页更宽敞；要用小页面，先切到别的页面再点这个泡。")
+            self._bubbles.hide()
+            self._footer.set_status(said)
+            return
+        said = self._dock.open_for(key, self._eye)
+        # 对话页是**整页**借走的，左边那一栏这会儿是个空壳：把它折起来、让工作区铺满。
+        # 不折的话人对着一整片空白，而他要的对话正浮在上面（截图上看就是「对话没了」）。
+        if self._dock.current_key() == "chat":
+            if self._chat_docked_sizes is None:
+                self._chat_docked_sizes = list(self._split.sizes())
+            sizes = self._split.sizes()
+            self._split.setSizes([0, sizes[1], sum(sizes) - sizes[1]])
+            self._stage_bar.set_chat_open(False)
+        self._footer.set_status(said)
+
+    def open_workbench(self) -> str:
+        """收起浮层，回到完整的工作界面，停在现在这一页。
+
+        **不做成开关**：同一颗泡有时候把工作区收掉的话，就成了「点了以后东西没了」。
+        """
+        self._dock.close_dock()
+        self._bubbles.hide()
+        key = self._page_key_of(self._stack.currentWidget()) or "orders"
+        return self._go(key)
+
+    def _on_dock_open_page(self, key: str) -> None:
+        """小浮层上的「在工作台打开」。东西已经在 `close_dock` 里还回去了。"""
+        self._bubbles.hide()
+        self._footer.set_status(self._go(key))
+
+    def _on_dock_closed(self) -> None:
+        """浮层收起来了：对话页是整页借走的，把对话那一格补回来。
+
+        **只补对话那一格，别把整份旧尺寸灌回去**（2026-09-23 对抗式复核实跑逮到）：
+        浮着的那段时间里人可能开了索引栏、拖过分隔条，整份灌回去会把这些静默抹掉
+        ——实测索引栏被收掉、而阶段条那颗键还写着「收起索引」。
+        索引宽与工作区宽一律**按现在这一刻算**，同 `_Loan.give_back` 里
+        「藏没藏按现在这一刻算」是一条口径。
+        """
+        want = self._chat_docked_sizes
+        if want is None:
+            return
+        self._chat_docked_sizes = None
+        sizes = self._split.sizes()
+        total = sum(sizes) or self.width()
+        mid = sizes[1]
+        chat = max(0, min(int(want[0]), max(0, total - mid)))
+        self._split.setSizes([chat, mid, max(0, total - mid - chat)])
+        self._stage_bar.set_chat_open(chat > 0)
+
+    def _return_dock_for(self, key: str) -> None:
+        """有人要去某一页：这一页的控件正被浮层借着的话，先还回去。
+
+        少了这一步，那一页上就会空着一块——人会以为功能没了（同 `page_window`
+        那条「关窗必须把页面还回去」）。
+        """
+        dock = getattr(self, "_dock", None)
+        if dock is not None and dock.current_key() == key:
+            dock.close_dock()
 
     def _on_eye_menu(self, action: str) -> None:
         """眼睛右键菜单的动作。配置由壳层来存（控件不碰业务配置）。"""
         from bll.config import update_ui_config
 
         try:
+            if action == "chat":
+                # 右键里那条快捷方式：直接开小对话框（与点泡走的是同一条路）。
+                # **已经开着就只把它抬到前面**——那一条写的是「打开」，
+                # 顺手当成开关的话，按了「打开」反而把它关掉了。
+                if self._dock.current_key() == "chat":
+                    self._dock.raise_()
+                    put = getattr(self._chat, "focus_input", None)
+                    if callable(put):
+                        put()
+                    return
+                self._on_bubble_picked("chat")
+                return
             if action == "hide":
                 update_ui_config(eye={"enabled": False})
-                self._eye.hush()
-                self._eye.hide()
+                # **走 `_load_eye_position` 那一条，别在这儿自己藏一遍**：
+                # 它会连带把四个泡收掉、把浮层借走的控件还回去。
+                # 自己只写 `hide()` 的话，眼睛没了而浮层还浮着，
+                # 那一页也一直缺着几块（2026-09-23 对抗式复核实跑逮到）。
+                self._load_eye_position()
             elif action == "reset_tips":
                 update_ui_config(eye={"seen": []})
                 self._eye.say("好，各页的引导提示都会重新出现一次。")
@@ -617,10 +766,16 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        # 窗口缩小后眼睛不许跑到可视区外，否则再也点不着
+        # 窗口缩小后眼睛不许跑到可视区外，否则再也点不着（气泡与四个泡跟着它走）
         eye = getattr(self, "_eye", None)
         if eye is not None:
             eye.reposition()
+        # 浮层不跟着眼睛走（它是个要打字、要放文件的小页面，跟着跳会晃），
+        # 但**必须跟着窗口重算大小并钳回可视区**——窗口缩到比它还小时，跑到窗外的
+        # 那一半里可能正好是「确认转换」
+        dock = getattr(self, "_dock", None)
+        if dock is not None:
+            dock.reclamp()
 
     def _maybe_guide(self, page_key: str) -> None:
         """首次进入某页时冒个引导气泡（用户反馈第 5 条）。
@@ -879,7 +1034,15 @@ class MainWindow(QMainWindow):
         if sweep is not None and sweep.isRunning():
             sweep.requestInterruption()
             sweep.wait(self._CLOSE_WAIT_MS)
+        # 浮层借着的那几件先还回它们自己那一页去：拆窗口的顺序由 Qt 定，
+        # 借着不还的话，析构时那几件的爹与页面对不上（同「关窗必须交还」那条）
+        dock = getattr(self, "_dock", None)
+        if dock is not None:
+            dock.close_dock()
         eye = getattr(self, "_eye", None)
         if eye is not None:
             eye.hush()          # 气泡是 central 的子控件，别留到窗口拆完之后
+        bubbles = getattr(self, "_bubbles", None)
+        if bubbles is not None:
+            bubbles.hide()      # 连带摘掉它装在 QApplication 上的那道事件过滤器
         super().closeEvent(event)

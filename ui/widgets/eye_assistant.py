@@ -58,7 +58,8 @@ class EyeAssistant(QWidget):
         self.setObjectName("eyeAssistant")
         self.setFixedSize(T.px(44), T.px(44))
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.setToolTip("点我开对话，拖我换位置")
+        # 2026-09-23 起点它是**选功能**（头上冒四个泡），不再是「开对话」
+        self.setToolTip("点我选功能：对话、格式、核对、工作台。拖我换位置")
 
         self._angle = 0.6
         self._offset = 0.0
@@ -68,6 +69,10 @@ class EyeAssistant(QWidget):
         self._corner = "br"          # 默认右下（左下角是对话输入框，见 main_window）
         self._margin = (T.px(16), T.px(96))
         self._bubble: EyeBubble | None = None
+        #: 挂在它身上、要跟着它走的那几层（四个泡的菜单等）。**只此一份清单**——
+        #: 原先「气泡跟着走」这句话在 reposition 与 mouseMoveEvent 里各写了一遍，
+        #: 再加一层就成了三处，改一处漏两处是迟早的事（2026-09-23）。
+        self._popups: list[QWidget] = []
 
         # 圆外点击穿透：不设遮罩的话方形四角会吃掉下层内容的点击
         self._apply_mask()
@@ -75,6 +80,23 @@ class EyeAssistant(QWidget):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._track_cursor)
         self._timer.start(60)
+
+    def attach_popup(self, widget: QWidget) -> None:
+        """让某一层跟着眼睛走（它得有 `point_at(eye)`）。壳层建好四个泡之后调一次。"""
+        if widget is not None and widget not in self._popups:
+            self._popups.append(widget)
+
+    def _follow_popups(self) -> None:
+        """眼睛挪了：把跟着它的那几层重新摆一遍。露着的才摆。"""
+        if self._bubble is not None:
+            self._bubble.point_at(self)
+        for widget in self._popups:
+            try:
+                # 判 isHidden 不判 isVisible：窗口还没 show 的时候后者恒为假
+                if not widget.isHidden():
+                    widget.point_at(self)
+            except RuntimeError:
+                pass        # 控件已经销毁（关窗时）
 
     def _apply_mask(self) -> None:
         path = QPainterPath()
@@ -152,8 +174,7 @@ class EyeAssistant(QWidget):
         y = max(0, min(y, max(0, ph - h)))
         self.move(x, y)
         self.raise_()
-        if self._bubble is not None:
-            self._bubble.point_at(self)
+        self._follow_popups()
 
     def _nearest_corner(self) -> str:
         parent = self.parentWidget()
@@ -201,8 +222,7 @@ class EyeAssistant(QWidget):
             return          # 手抖不算拖动，否则点一下就被当成拖
         self._moved = True
         self.move(self.pos() + delta)
-        if self._bubble is not None:
-            self._bubble.point_at(self)
+        self._follow_popups()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         was_drag = self._moved
@@ -220,16 +240,32 @@ class EyeAssistant(QWidget):
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         """右键菜单（用户反馈第 18 条：点它没有任何功能，也没法让它别出现）。"""
+        self.show_menu(event.globalPos())
+
+    def show_menu(self, at=None):
+        """把右键菜单真的弹出来。`at` 缺省是眼睛自己的中心。
+
+        单拆出来是为了**让它进得了闸门**：`main.py --selftest` 与
+        `tools/win7_click_sweep.py` 那两关是按「对象 + 方法名」去 exec 菜单的，
+        而 `contextMenuEvent` 要一个事件对象，喂不进去——于是这个菜单从 2026-08-28
+        建起来那天起就没被任何一关真正 exec 过（2026-09-23 对抗式复核点出来的）。
+        Win7 那次事故（PySide2 上 `QMenu.exec` 别名丢了 self，一点就访问违例）
+        栽的正是「菜单从没被真正 exec 过」。
+        """
         from PySide6.QtWidgets import QMenu
 
         menu = QMenu(self)
-        menu.addAction("打开对话", self.clicked.emit)
+        # 「打开对话」原先发的是 clicked，而 2026-09-23 起 clicked 是「冒四个泡」
+        # ——那样这一条就成了「打开对话」却冒出一列泡，说的和做的不是一回事。
+        # 现在它是一条真的快捷方式：直接开那个小对话框。
+        menu.addAction("打开小对话框", lambda: self.menu_action.emit("chat"))
         menu.addAction("回到左下角", lambda: self._snap_to("bl"))
         menu.addAction("回到右下角", lambda: self._snap_to("br"))
         menu.addSeparator()
         menu.addAction("重新显示各页引导", lambda: self.menu_action.emit("reset_tips"))
         menu.addAction("不显示眼睛助手", lambda: self.menu_action.emit("hide"))
-        menu.exec(event.globalPos())
+        menu.exec(at if at is not None else self.mapToGlobal(self.rect().center()))
+        return menu
 
     def _snap_to(self, corner: str) -> None:
         self.set_corner(corner, (16, 16))

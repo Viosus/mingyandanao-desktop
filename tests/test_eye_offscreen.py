@@ -285,11 +285,19 @@ def test_eye_can_be_turned_off(monkeypatch):
     assert not win._eye.is_talking()    # noqa: SLF001
 
 
-def test_clicking_the_eye_opens_chat(monkeypatch):
+def test_clicking_the_eye_offers_four_things_to_do(monkeypatch):
+    """点眼睛 = 头上冒四个泡（2026-09-23 用户改的口径）。
+
+    在此之前这一下是「展开对话栏」，而 v0.2 起对话栏常驻展开，于是那一下多半什么都没变。
+    现在它是四样功能的入口；点「对话」那个泡才开对话（小浮层）。
+    完整的行为锁在 `tests/test_eye_dock_offscreen.py`，这里只钉住「点它有东西出来」。
+    """
     from activity.main_window import MainWindow
 
     win = MainWindow()
-    win.toggle_chat()                              # 先折起来
-    assert win.is_chat_open() is False
+    # 这一份用例不 show 窗口，所以判 isHidden 不判 isVisible（后者在隐藏窗口下恒为假）
+    assert win._bubbles.isHidden()                 # noqa: SLF001
     win._eye.clicked.emit()                        # noqa: SLF001
-    assert win.is_chat_open() is True
+    assert not win._bubbles.isHidden()             # noqa: SLF001
+    assert [b.text() for b in win._bubbles.buttons()] == [   # noqa: SLF001
+        "对话", "格式", "核对", "工作台"]

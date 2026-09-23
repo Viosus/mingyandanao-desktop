@@ -747,9 +747,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 以前没人发现，是因为在此之前没有任何一条转换是吃图纸的。
             self._show_source(path)
             self.load_drawing(path)
-            return (f"{shown} 已收进左边的框，正在读它的图层与文字。"
+            # 说框的名字、不说它在左边（小浮层里这三个框是竖着摆的）；
+            # 「读图纠错」那一页签**只有整页上才有**，浮层里指过去等于指了个不存在的地方，
+            # 所以那句改成「到格式页」（2026-09-23 对抗式复核点出来的）
+            return (f"{shown} 已收进「要转的文件」那个框，正在读它的图层与文字。"
                     "选「转 Excel」出玻璃清单 / 每张小图 / 图号对照（加工图与编号图可以一起放）；"
-                    "选「转 PDF」按小图分页画出来；要教系统认图层，去「读图纠错」页签。")
+                    "选「转 PDF」按小图分页画出来；要教系统认图层，到格式页的「读图纠错」页签。")
         self._tabs.setCurrentIndex(0)
         kind = self._sniff.kind
         if kind in ("sheet", "csv"):
@@ -778,13 +781,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 对一份扫描合同还注定认不出；这期间「提取文字」被拦着，识别完闸门又没重算，
         # 按钮索性永远灰着——用户报的「pdf 没法提取文字，我怀疑图片也不能」就是它。
         # 现在：要识别料单，中栏那颗「按料单识别」点一下；别的转换立刻就能用。
-        said = f"{shown} 是{self._sniff.zh}，已收进左边的框。"
+        said = f"{shown} 是{self._sniff.zh}，已收进「要转的文件」那个框。"
         if kind in ("image", "pdf_scan", "pdf_scan_marked"):
             said += ("它没有电子文字，内容要靠 qwen 看图认——"
                      "「提取文字」把上面的字抄下来，「转 Excel」整理成表。"
-                     "要按玻璃料单逐片认（出编号图、存为本单料单），点中间那颗「按料单识别」。")
+                     "要按玻璃料单逐片认（出编号图、存为本单料单），点那颗「按料单识别」。")
         else:
-            said += ("它的文字读得出来，不用识别——中间选「转 Excel」把内容整理成表，"
+            said += ("它的文字读得出来，不用识别——在「转成什么格式」里选「转 Excel」把内容整理成表，"
                      "或者「提取文字」把字抄下来，点确认就开始。")
             if kind == "pdf_vector":
                 said += "要把它转成 CAD，选「转 DXF」。"
@@ -808,17 +811,29 @@ class FormatActivity(PageDragFeedback, PageActivity):
         v.setSpacing(8)
 
         # 提示条先建——下面几个框的右键菜单、栏位联动都会往它写字
+        # **说框的名字，不说它在左边还是中间**（2026-09-23）：同样这三个框，
+        # 眼睛那个小浮层是把它们竖着摆的（见 `compact_parts`），
+        # 写「左边那个框」在那儿就是一句对不上的话。同眼睛引导文案那条口径
+        # ——「不写按钮长什么样，界面会变」。
         self._hint = QLabel(
-            "把要转的文件拖进左边那个框（或者点一下框，从本单/云端选），"
-            "在中间选一种格式，点「确认转换」。转出来的文件出现在右边，可以直接拖出去。")
+            "把要转的文件放进「要转的文件」那个框（或者点一下它，从本单/云端选），"
+            "在「转成什么格式」里选一种，点「确认转换」。"
+            "转出来的文件出现在「转出来的文件」那一栏，可以直接拖出去。")
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
 
         row = QHBoxLayout()
         row.setSpacing(12)
-        row.addWidget(self._build_source_box(), 4)
-        row.addWidget(self._build_convert_box(), 3)
-        row.addWidget(self._build_product_box(), 4)
+        # 三个框各留一个引用：眼睛那个小浮层要把它们**借走**竖着摆
+        # （见 ui/widgets/eye_dock.py 与本类的 `compact_parts`）。同一个对象搬家，
+        # 不是新建一份——新建就会有两份状态，而这一页的状态（框里放了什么、
+        # 识别出的表、能选哪几种格式）正是整条链的判据。
+        self._src_box_w = self._build_source_box()
+        self._convert_box_w = self._build_convert_box()
+        self._product_box_w = self._build_product_box()
+        row.addWidget(self._src_box_w, 4)
+        row.addWidget(self._convert_box_w, 3)
+        row.addWidget(self._product_box_w, 4)
         v.addLayout(row, stretch=1)
 
         # 「要用于做订单和合同需要哪一种格式」——常显，不随操作变（2026-09-14 用户第 4 条）
@@ -847,6 +862,24 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._ensure_review_dialog()
         self._sync_convert_choices()
         return page
+
+    def compact_parts(self) -> dict:
+        """眼睛那个小浮层要借走的那几件，按它从上到下摆的顺序（2026-09-23）。
+
+        用户要的小页面是「一个放文件的框 + 下面转成什么格式的选择框 + 选中格式后的额外框
+        + 转换规则按键」——正好就是这一页左边那个框加中间那一栏，竖着摆。
+        所以**把这几件借给它，不是照着再写一份**：`_options_for` / `_convert_blocked` /
+        `_on_confirm` 这三段判据加起来三百行、读六样页面状态，抄一份就会出现
+        「同一份文件，大页面零模型摆表、小页面花几十秒叫 qwen」这种两个答案（铁律 1）。
+
+        借出去期间这一页上就少了这三栏，所以壳层**必须在有人要来这一页之前还回去**
+        （`MainWindow._return_dock_for`）。`foot` 那两件（提示条带转圈、停止键）不能省：
+        「为什么不能转」那句话就写在提示条上，按钮灰着却不说为什么是铁律 6 点名最糟的那种。
+        """
+        return {
+            "body": [self._src_box_w, self._convert_box_w, self._product_box_w],
+            "foot": [self._busy, self._stop_btn],
+        }
 
     # ---- 左：要转的文件 ----
 
@@ -1023,7 +1056,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """「按料单识别」：显式去打一次视觉模型，认这张图上的玻璃料单。"""
         src = self._source_path
         if not src:
-            self._hint.setText("左边那个框里还没有文件。")
+            self._hint.setText("「要转的文件」那个框里还没有文件。")
             return
         got = self._sniff_of(src)
         if got is None or not got.is_image_like:
@@ -1398,7 +1431,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             if handler is None:
                 # **静默 return 是这一页最糟的失败**：按钮亮着、点下去什么都不发生
                 self._hint.setText(f"「{self._source_name or '这份文件'}」还没有可用的转 DXF 做法"
-                                   "——中间那个框里挑一条（编号图 / 描图底 / 自动描线 / "
+                                   "——在「转 DXF 的做法」那个框里挑一条（编号图 / 描图底 / 自动描线 / "
                                    "矢量图纸原样转），挑不出来说明这份文件转不了 DXF。")
                 return
             handler()
@@ -1899,7 +1932,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         kind = got.kind if got is not None else ""
         zh = got.zh if got is not None else ""
         if not src:
-            return "左边那个框里还没有文件——拖一份进去，或者点一下框从本单/云端选。"
+            return "「要转的文件」那个框里还没有文件——拖一份进去，或者点一下它从本单/云端选。"
         if self._export_worker is not None:
             return "上一份还在转，等它出来。"
         # **「还在识别」只拦真正要用料单表的目标**（2026-09-16）：

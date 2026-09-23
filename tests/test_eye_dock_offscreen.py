@@ -1,0 +1,793 @@
+"""点眼睛冒四个泡、泡开小浮层（离屏）。2026-09-23 用户拍板。
+
+原话：「单击它的时候它头上会冒出四个泡，对话、格式、核对、工作台，点击就可以使用功能」，
+外加对话 / 格式 / 核对三个小页面各自长什么样。
+
+**这一份用例真正盯着的是「借了要还」**——浮层不自己写业务，它把三页上的控件借过来摆；
+借了不还，那一页就从此少一块，而人会以为功能没了（同 `page_window` 那条
+「关窗必须把页面还回去」）。所以每一条都比「原来在哪一格、stretch 多少、藏没藏」。
+
+另外四条：
+- 四个泡的字就是用户说的那四个词，顺序也是他说的那个顺序；
+- 浮层不许跑出窗口（跑出去的那一半里可能正好是「确认转换」）；
+- 核对那个小页面**不自动跑**，框里那句「正在读…」要跟着改掉（没人在读却说正在读是假话）；
+- 泡与浮层上的字守纯文字铁律（这几个新控件不在 `test_plain_text_ui` 的射程里，自己扫）。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QBoxLayout,
+    QComboBox,
+    QLabel,
+    QPushButton,
+    QWidget,
+)
+
+_app = QApplication.instance() or QApplication([])
+
+
+def _win():
+    """一条用例一扇窗（照 `test_v041_layout.py` 的 `win` fixture）。
+
+    **不要把它们攒进一个模块级清单**：主窗口带着 12 个页面，一扇就是几十 MB，
+    而眼睛那只 60ms 的计时器在它活着的时候一直在跑——攒满一整个文件之后，
+    后面所有用例都被这几十扇窗拖着走（实测整套 pytest 的常驻内存涨到 1.6GB）。
+    用例里的局部变量在这一条跑完之前一直持着它，`test_eye_offscreen` 那个
+    「宿主被回收、子控件成野指针」的坑在这儿不成立——那边回收的是**别人**的爹。
+    """
+    from activity.main_window import MainWindow
+
+    win = MainWindow()
+    win.resize(1440, 900)
+    win.show()
+    return win
+
+
+def _seat(widget: QWidget):
+    """这件控件此刻坐在哪一格：(装着它的 layout, 下标, stretch, 藏没藏)。"""
+    parent = widget.parentWidget()
+    if parent is None or parent.layout() is None:
+        return None
+    stack = [parent.layout()]
+    while stack:
+        lay = stack.pop()
+        for i in range(lay.count()):
+            item = lay.itemAt(i)
+            if item is None:
+                continue
+            if item.widget() is widget:
+                stretch = lay.stretch(i) if isinstance(lay, QBoxLayout) else 0
+                return (lay, i, stretch, widget.isHidden())
+            sub = item.layout()
+            if sub is not None:
+                stack.append(sub)
+    return None
+
+
+def _seats(widgets):
+    return {id(w): _seat(w) for w in widgets}
+
+
+# ---------------------------------------------------------------- 四个泡
+
+def test_clicking_the_eye_pops_four_bubbles() -> None:
+    win = _win()
+    assert not win._bubbles.isVisible()                      # noqa: SLF001
+    win._eye.clicked.emit()                                  # noqa: SLF001
+    assert win._bubbles.isVisible()                          # noqa: SLF001
+    assert [b.text() for b in win._bubbles.buttons()] == [    # noqa: SLF001
+        "对话", "格式", "核对", "工作台"]
+
+
+def test_clicking_the_eye_again_puts_them_away() -> None:
+    win = _win()
+    win._eye.clicked.emit()                                  # noqa: SLF001
+    win._eye.clicked.emit()                                  # noqa: SLF001
+    assert not win._bubbles.isVisible()                      # noqa: SLF001
+
+
+def test_the_bubbles_sit_above_the_eye_and_inside_the_window() -> None:
+    win = _win()
+    win._eye.set_corner("br", (16, 96))                      # noqa: SLF001
+    win._eye.clicked.emit()                                  # noqa: SLF001
+    bubbles, eye = win._bubbles, win._eye                    # noqa: SLF001
+    assert bubbles.y() + bubbles.height() <= eye.y() + 1, "泡该冒在眼睛头上"
+    parent = eye.parentWidget()
+    assert bubbles.x() >= 0 and bubbles.y() >= 0
+    assert bubbles.x() + bubbles.width() <= parent.width() + 1
+    assert bubbles.y() + bubbles.height() <= parent.height() + 1
+
+
+def test_bubbles_flip_below_when_the_eye_is_at_the_top() -> None:
+    """眼睛贴着窗口顶时头上没地方——摆到它脚下，别摆到窗外（摆出去等于没冒）。"""
+    win = _win()
+    win._eye.set_corner("tl", (16, 0))                       # noqa: SLF001
+    win._eye.clicked.emit()                                  # noqa: SLF001
+    bubbles, eye = win._bubbles, win._eye                    # noqa: SLF001
+    assert bubbles.y() >= eye.y(), "顶上放不下就该翻到下面"
+    assert bubbles.y() >= 0
+
+
+def test_the_bubbles_go_away_when_one_is_picked() -> None:
+    win = _win()
+    win._eye.clicked.emit()                                  # noqa: SLF001
+    win._bubbles.buttons()[0].click()                        # noqa: SLF001
+    assert not win._bubbles.isVisible()                      # noqa: SLF001
+    assert win._dock.current_key() == "chat"                 # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 借了要还
+
+def test_the_format_panel_borrows_and_gives_everything_back() -> None:
+    win = _win()
+    page = win._pages["format"]                              # noqa: SLF001
+    parts = page.compact_parts()
+    watched = list(parts["body"]) + list(parts["foot"])
+    before = _seats(watched)
+
+    win._dock.open_for("format", win._eye)                   # noqa: SLF001
+    for widget in watched:
+        assert widget.parentWidget() is not None
+        # 借走了：此刻坐的不是原来那一格
+        assert _seat(widget) != before[id(widget)]
+    # 用户点名的那几件都在浮层里：放文件的框、选格式的下拉、转换规则那颗键
+    assert page._src_box_w.isVisible()                       # noqa: SLF001
+    assert page._fmt_combo.isVisible()                       # noqa: SLF001
+    assert page._rules_btn.isVisible()                       # noqa: SLF001
+
+    win._dock.close_dock()                                   # noqa: SLF001
+    for widget in watched:
+        assert _seat(widget) == before[id(widget)], "借走的没还回原来那一格"
+
+
+def test_the_chat_panel_borrows_the_whole_page_and_restores_the_splitter() -> None:
+    win = _win()
+    chat = win._pages["chat"]                                # noqa: SLF001
+    before = _seat(chat)
+    sizes_before = list(win._split.sizes())                  # noqa: SLF001
+
+    win._on_bubble_picked("chat")                            # noqa: SLF001
+    assert win._dock.current_key() == "chat"                 # noqa: SLF001
+    assert win._split.sizes()[0] == 0, "对话页借走了，左边那一栏该折起来"  # noqa: SLF001
+    assert len(win._split.sizes()) == 3, "分栏永远三格"       # noqa: SLF001
+
+    win._dock.close_dock()                                   # noqa: SLF001
+    assert _seat(chat) == before
+    assert list(win._split.sizes()) == sizes_before           # noqa: SLF001
+
+
+def test_going_to_a_page_gives_its_widgets_back_first() -> None:
+    """有人要去那一页：先还回去，否则切过去看到的是缺了几块的页面。"""
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    before = _seat(page._boxes[0])                           # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    assert _seat(page._boxes[0]) != before                   # noqa: SLF001
+
+    win._go("check")                                         # noqa: SLF001
+    assert win._dock.current_key() == ""                     # noqa: SLF001
+    assert _seat(page._boxes[0]) == before                   # noqa: SLF001
+
+
+def test_opening_another_bubble_closes_the_first_one() -> None:
+    """同一个控件不可能同时在两个地方——开第二个先把第一个还了。"""
+    win = _win()
+    fmt = win._pages["format"]                               # noqa: SLF001
+    before = _seat(fmt._src_box_w)                           # noqa: SLF001
+    win._dock.open_for("format", win._eye)                   # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    assert win._dock.current_key() == "check"                # noqa: SLF001
+    assert _seat(fmt._src_box_w) == before                   # noqa: SLF001
+
+
+def test_picking_the_same_bubble_twice_closes_the_panel() -> None:
+    win = _win()
+    win._dock.open_for("format", win._eye)                   # noqa: SLF001
+    said = win._dock.open_for("format", win._eye)            # noqa: SLF001
+    assert win._dock.current_key() == ""                     # noqa: SLF001
+    assert "收起" in said
+
+
+def test_turning_the_eye_off_puts_the_panel_away(monkeypatch) -> None:
+    """眼睛关掉了，从它身上长出来的那两层要收干净——借着不还那一页就空着一块。"""
+    win = _win()
+    page = win._pages["format"]                              # noqa: SLF001
+    before = _seat(page._src_box_w)                          # noqa: SLF001
+    win._dock.open_for("format", win._eye)                   # noqa: SLF001
+
+    import bll.config as cfg_mod
+
+    monkeypatch.setattr(cfg_mod, "load_ui_config", lambda: {"eye": {"enabled": False}})
+    win._load_eye_position()                                 # noqa: SLF001
+    assert win._eye.isHidden()                               # noqa: SLF001
+    assert win._dock.current_key() == ""                     # noqa: SLF001
+    assert _seat(page._src_box_w) == before                  # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 核对那一页
+
+def test_the_check_panel_does_not_run_by_itself(tmp_path) -> None:
+    """这个小页面上人要的是一颗「核对」键。自动跑的话，放一份扫描件进去就先花几十秒
+    打一次视觉模型，人还没点任何东西。"""
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    assert page._auto_box_check is True                      # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    assert page._auto_box_check is False                     # noqa: SLF001
+
+    sample = tmp_path / "料单.csv"
+    sample.write_text("编号,宽,高\nBL-1,100,200\n", encoding="utf-8-sig")
+    page._boxes[0].add_paths([str(sample)])                  # noqa: SLF001
+    assert not page._debounce.isActive(), "关掉自动核对之后不该还排着一拍"  # noqa: SLF001
+    # 框里那句话要跟着改：没人在读却说「正在读」，是本仓最不想再有的那种假话
+    assert "正在读" not in page._boxes[0]._state.text()      # noqa: SLF001
+    assert "核对" in page._boxes[0]._state.text()            # noqa: SLF001
+
+    win._dock.close_dock()                                   # noqa: SLF001
+    assert page._auto_box_check is True, "还回去要原样打开"   # noqa: SLF001
+
+
+def test_the_check_panel_turns_into_a_report_and_back() -> None:
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    dock = win._dock                                         # noqa: SLF001
+    assert dock._inputs.isVisible()                          # noqa: SLF001
+    assert not dock._report.isVisible()                      # noqa: SLF001
+
+    page.box_check_shown.emit(True)          # 跑完一次（真跑在 test_check_boxes 里锁着）
+    assert not dock._inputs.isVisible(), "框和键该收起来"     # noqa: SLF001
+    assert dock._report.isVisible(), "该换成那段报告"         # noqa: SLF001
+
+    # 「改文件重核」回到框那一面
+    for btn in dock._report.findChildren(QPushButton):       # noqa: SLF001
+        if btn.text() == "改文件重核":
+            btn.click()
+            break
+    assert dock._inputs.isVisible()                          # noqa: SLF001
+    assert not dock._report.isVisible()                      # noqa: SLF001
+
+
+def test_a_failed_check_stays_on_the_boxes() -> None:
+    """没出结果就留在框这一面：让人看得见自己放进去的是什么，别换成一张空报告。"""
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    page.box_check_shown.emit(False)
+    assert win._dock._inputs.isVisible()                     # noqa: SLF001
+    assert not win._dock._report.isVisible()                 # noqa: SLF001
+
+
+def test_pressing_check_with_empty_boxes_says_so_and_stays() -> None:
+    win = _win()
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    win._dock._run_btn.click()                               # noqa: SLF001
+    assert win._dock._inputs.isVisible()                     # noqa: SLF001
+    assert "空的" in win._dock._note.text()                  # noqa: SLF001
+
+
+def test_adding_a_box_puts_it_in_the_panel_not_on_the_hidden_page() -> None:
+    """浮层里点「增加核对框」，新框要出现在浮层里——出现在藏着的那一页上等于点了没反应。"""
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    before = len(page._boxes)                                # noqa: SLF001
+    dock = win._dock                                         # noqa: SLF001
+    for btn in dock._inputs.findChildren(QPushButton):       # noqa: SLF001
+        if btn.text() == "增加核对框":
+            btn.click()
+            break
+    assert len(page._boxes) == before + 1                    # noqa: SLF001
+    new_box = page._boxes[-1]                                # noqa: SLF001
+    assert dock.isAncestorOf(new_box), "新框没摆进浮层里"
+
+    win._dock.close_dock()                                   # noqa: SLF001
+    assert page.isAncestorOf(new_box), "关掉浮层，新框要回到那一页上"
+
+
+# ---------------------------------------------------------------- 摆位与大小
+
+def test_the_panel_stays_inside_the_window_when_it_shrinks() -> None:
+    """三个小页面都要跟着缩回可视区——跑到窗外的那一半里可能正好是「确认转换」。"""
+    for key in ("chat", "format", "check"):
+        win = _win()
+        win._dock.open_for(key, win._eye)                    # noqa: SLF001
+        win.resize(520, 420)
+        _app.processEvents()
+        dock = win._dock                                     # noqa: SLF001
+        parent = dock.parentWidget()
+        assert dock.x() >= 0 and dock.y() >= 0, key
+        assert dock.x() + dock.width() <= parent.width() + 1, key
+        assert dock.y() + dock.height() <= parent.height() + 1, key
+        win._dock.close_dock()                               # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 纯文字
+
+def test_the_new_surfaces_are_plain_text() -> None:
+    """铁律 5：界面文字里不许有 emoji 与象形字符。判据取 `test_plain_text_ui` 那一份，
+    不另写——两处各写一份判据的下场本仓记了一整页。"""
+    from tests.test_plain_text_ui import _MARKDOWN_MARKERS, _pictograph_in
+
+    win = _win()
+    win._eye.clicked.emit()                                  # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+
+    texts: list[str] = []
+    for root in (win._bubbles, win._dock, win._eye):         # noqa: SLF001
+        for widget in [root, *root.findChildren(QWidget)]:
+            for getter in ("text", "toolTip", "placeholderText"):
+                fn = getattr(widget, getter, None)
+                if callable(fn):
+                    texts.append(str(fn() or ""))
+            if isinstance(widget, QComboBox):
+                texts.extend(widget.itemText(i) for i in range(widget.count()))
+            if isinstance(widget, QLabel):
+                texts.append(widget.text())
+    for text in texts:
+        assert not _pictograph_in(text), f"界面文字里有象形字符: {text!r}"
+        # Markdown 记号同样禁（`test_plain_text_ui` 扫的是同一份名单）：
+        # 星号会原样印在界面上，也会跟着「复制核对报告」被发出去
+        for marker in _MARKDOWN_MARKERS:
+            assert marker not in text, f"界面文字里有 Markdown 记号 {marker!r}: {text!r}"
+
+
+def test_expanding_the_chat_column_while_it_is_docked_really_expands_it() -> None:
+    """对话浮着的时候，阶段条上那颗键写的是「展开对话」——按下去必须真的看见对话。
+
+    照常走的话会先「还回来」（分栏恢复成开着的）再折一次，人点了「展开对话」
+    对话反而整个不见了。
+    """
+    win = _win()
+    win._on_bubble_picked("chat")                            # noqa: SLF001
+    assert win._dock.current_key() == "chat"                 # noqa: SLF001
+    assert win._split.sizes()[0] == 0                        # noqa: SLF001
+
+    assert win.toggle_chat() is True
+    assert win._dock.current_key() == ""                     # noqa: SLF001
+    assert win._split.sizes()[0] > 0, "点了「展开对话」，对话栏却是空的"  # noqa: SLF001
+
+
+def test_asking_ai_from_a_table_goes_to_the_docked_chat() -> None:
+    """对话正浮在小页面里时，右键「问 AI」填在那儿——别把人正用着的浮层收掉。"""
+    win = _win()
+    win._on_bubble_picked("chat")                            # noqa: SLF001
+    win._ask_ai("这一单的料单有几行？")                        # noqa: SLF001
+    assert win._dock.current_key() == "chat", "浮层被收掉了"  # noqa: SLF001
+    assert "料单" in win._chat._input.toPlainText()          # noqa: SLF001
+
+
+def test_the_how_to_sentence_follows_the_mode() -> None:
+    """「这几个框该怎么用」那句话跟着当前模式走。
+
+    浮层里是手动的，别处还照着老样子写「放下就自动核对」，人照着做却什么都不会发生。
+    """
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    assert "自动核对" in page._hint.text()                    # noqa: SLF001
+
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    assert "点「核对」" in page._hint.text()                   # noqa: SLF001
+    assert "自动核对" not in page._hint.text()                # noqa: SLF001
+    win._dock._run_btn.click()          # 空框：这条路也不许说「自动」  # noqa: SLF001
+    assert "自动核对" not in page._hint.text()                # noqa: SLF001
+
+    win._dock.close_dock()                                   # noqa: SLF001
+    assert "自动核对" in page._hint.text()                    # noqa: SLF001
+
+
+def test_a_real_check_keeps_its_own_sentence() -> None:
+    """跑完一次核对之后提示条上写的是「不写进数据库」那句——**换模式不许把它抹掉**，
+    那句比「该怎么用」要紧得多。"""
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    page._hint.setText("按框比对是即时的，不写进数据库（要留档请用「订单云文件夹」）。")  # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    assert "不写进数据库" in page._hint.text()                # noqa: SLF001
+
+
+def test_a_broken_panel_size_in_the_config_still_opens(monkeypatch) -> None:
+    """ui.yaml 被写歪（负数、空、写成字符串）也得开得出来——开成一个看不见的点
+    就是「点了没反应」，而那正是这一整笔要治的病。"""
+    import bll.config as cfg_mod
+
+    for bad in ({"width": -5, "height": 0}, {"width": "abc"}, {"width": None}):
+        monkeypatch.setattr(cfg_mod, "load_ui_config",
+                            lambda bad=bad: {"eye": {"enabled": True, "panel": bad}})
+        win = _win()
+        win._dock.open_for("format", win._eye)               # noqa: SLF001
+        assert win._dock.width() >= 200 and win._dock.height() >= 160, bad
+        win._dock.close_dock()                               # noqa: SLF001
+
+
+def test_a_file_dropped_into_the_docked_chat_shows_a_card(tmp_path) -> None:
+    """小对话框里放文件要看得见那张卡片。
+
+    浮层里装的就是对话页本人，所以这一条真正证明的是「借过来之后它照常干活」
+    ——卡片、按钮、后面那条登记上云的链一样都没换。
+    """
+    from ui.widgets.file_drop import FileDropCard
+
+    win = _win()
+    win._on_bubble_picked("chat")                            # noqa: SLF001
+    chat = win._pages["chat"]                                # noqa: SLF001
+    sample = tmp_path / "料单.csv"
+    sample.write_text("编号,宽,高\nBL-1,100,200\n", encoding="utf-8-sig")
+
+    chat.offer_files([str(sample)])
+    cards = chat.findChildren(FileDropCard)
+    assert cards, "文件卡片没出来"
+    assert win._dock.isAncestorOf(cards[0]), "卡片不在小页面里"  # noqa: SLF001
+    assert "让 AI 读" in [b.text() for b in cards[0].findChildren(QPushButton)]
+
+
+def test_every_borrowed_check_widget_lands_back_in_its_own_slot() -> None:
+    """同一条 layout 里借走好几件时，**每一件**都要回原格，不能只有第一件对。
+
+    核对页那一排是 [框1, 框2, 撑开的空白]：还错顺序的话第二个框会落到空白后面，
+    贴在最右边——而它的下标与 stretch 看上去还都是对的，光看第一个框发现不了。
+    """
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    watched = [*page._boxes, page._report_split,             # noqa: SLF001
+               page._report_btn, page._busy]                 # noqa: SLF001
+    before = _seats(watched)
+
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    win._dock.close_dock()                                   # noqa: SLF001
+    for widget in watched:
+        assert _seat(widget) == before[id(widget)]
+
+    # 浮层里加出来的框，关掉之后要排在原有那几个后面、且在末尾那段空白之前
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    for btn in win._dock._inputs.findChildren(QPushButton):  # noqa: SLF001
+        if btn.text() == "增加核对框":
+            btn.click()
+            break
+    added = page._boxes[-1]                                  # noqa: SLF001
+    win._dock.close_dock()                                   # noqa: SLF001
+    seats = [_seat(b) for b in page._boxes]                  # noqa: SLF001
+    assert [s[1] for s in seats] == list(range(len(page._boxes))), seats  # noqa: SLF001
+    assert _seat(added)[1] == len(page._boxes) - 1           # noqa: SLF001
+
+
+def test_a_file_the_ai_made_shows_up_in_the_small_chat(tmp_path) -> None:
+    """用户点名的那一句：「它也会直接给输出的文件」——做好的文件要摆在小对话框里，
+    带一颗「打开」。摆在别处等于没交付（2026-09-15 起「打开导出目录」那一族按钮全删了）。"""
+    from ui.widgets.file_drop import FileResultCard
+
+    win = _win()
+    win._on_bubble_picked("chat")                            # noqa: SLF001
+    chat = win._pages["chat"]                                # noqa: SLF001
+    made = tmp_path / "加工承揽合同.xlsx"
+    made.write_bytes(b"x")
+
+    chat._on_file_ready({"name": made.name, "note": "已登记进档案",  # noqa: SLF001
+                         "file_id": 7, "path": str(made)})
+    cards = chat.findChildren(FileResultCard)
+    assert cards, "做好的文件没摆出来"
+    assert win._dock.isAncestorOf(cards[-1]), "卡片不在小页面里"   # noqa: SLF001
+    assert "打开" in [b.text() for b in cards[-1].findChildren(QPushButton)]
+
+
+def test_the_right_click_shortcut_opens_and_never_closes() -> None:
+    """眼睛右键那条写的是「打开小对话框」——按两次也还是开着。
+
+    顺手把它当成开关的话，按了「打开」反而把它关掉了（说的和做的不是一回事）。
+    """
+    win = _win()
+    win._eye.menu_action.emit("chat")                        # noqa: SLF001
+    assert win._dock.current_key() == "chat"                 # noqa: SLF001
+    win._eye.menu_action.emit("chat")                        # noqa: SLF001
+    assert win._dock.current_key() == "chat"                 # noqa: SLF001
+
+
+def test_every_bubble_leads_somewhere() -> None:
+    """四个泡的 key 与浮层认得的那几个必须对得上。
+
+    key 列在两个模块里（eye_bubbles.BUBBLES 与 eye_dock._TITLE），加一个泡却忘了另一边，
+    表现是「点了那个泡，底栏说『没有叫 xxx 的页面』」——本仓为「同一件事两处各写一份」
+    吃过好几次亏，这一条就是那道钉子。
+    """
+    from ui.widgets.eye_bubbles import EyeBubbleMenu
+    from ui.widgets.eye_dock import _TITLE
+
+    win = _win()
+    keys = EyeBubbleMenu.keys()
+    assert keys == ["chat", "format", "check", "workbench"]
+    for key in keys:
+        if key == "workbench":
+            continue
+        assert key in _TITLE, f"泡「{key}」没有对应的小页面标题"
+        assert key in win._pages, f"泡「{key}」指的页面不存在"     # noqa: SLF001
+    assert set(_TITLE) <= set(keys), "浮层认得的 key 里有泡上没有的"
+
+
+def test_a_real_mouse_click_on_a_bubble_actually_opens_the_panel() -> None:
+    """**走窗口系统那条路**点泡，不是 btn.click()。
+
+    2026-09-23 对抗式复核实跑逮到的那条：真鼠标按下时 Qt 第一个 notify 的是
+    QWidgetWindow（QWindow，不是 QWidget），泡那道「点了别处就收起来」的过滤器
+    照着它找不到爹，于是按下那一刻泡就没了、松手时按钮已经不在——四个泡点哪个
+    都没反应，而所有 `btn.click()` 的用例照样全绿（那条路不经过应用级过滤器）。
+    这一条必须走 windowHandle，别改回 btn.click()。
+    """
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+
+    win = _win()
+    QTest.qWaitForWindowExposed(win)
+    _app.processEvents()
+    win._eye.clicked.emit()                                  # noqa: SLF001
+    _app.processEvents()
+    assert not win._bubbles.isHidden()                       # noqa: SLF001
+
+    btn = win._bubbles.buttons()[0]                          # noqa: SLF001
+    at = btn.mapTo(win, btn.rect().center())
+    QTest.mouseClick(win.windowHandle(), Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.NoModifier, QPoint(at.x(), at.y()))
+    _app.processEvents()
+    assert win._dock.current_key() == "chat", "真鼠标点了泡，浮层没开出来"  # noqa: SLF001
+
+
+def test_a_real_mouse_click_on_the_eye_toggles_the_bubbles() -> None:
+    """同一条路的另一半症状：连点两次眼睛，泡要收得起来。"""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+
+    win = _win()
+    QTest.qWaitForWindowExposed(win)
+    _app.processEvents()
+    eye = win._eye                                           # noqa: SLF001
+    at = eye.mapTo(win, eye.rect().center())
+    for expect in (True, False):
+        QTest.mouseClick(win.windowHandle(), Qt.MouseButton.LeftButton,
+                         Qt.KeyboardModifier.NoModifier, QPoint(at.x(), at.y()))
+        _app.processEvents()
+        assert (not win._bubbles.isHidden()) is expect       # noqa: SLF001
+
+
+def test_hiding_the_eye_from_its_menu_also_puts_the_panel_away() -> None:
+    """右键「不显示眼睛助手」要把从眼睛长出来的两层都收干净。
+
+    只藏眼睛的话：浮层还浮着、唤它的那只眼睛已经不在，而那一页一直缺着几块
+    （2026-09-23 对抗式复核实跑逮到；老用例盯的是 `_load_eye_position`，恰好绕开了
+    人真正会点的那条路）。
+    """
+    win = _win()
+    page = win._pages["format"]                              # noqa: SLF001
+    before = _seat(page._src_box_w)                          # noqa: SLF001
+    win._dock.open_for("format", win._eye)                   # noqa: SLF001
+    win._eye.clicked.emit()                                  # noqa: SLF001
+
+    win._eye.menu_action.emit("hide")                        # noqa: SLF001
+    assert win._eye.isHidden()                               # noqa: SLF001
+    assert win._bubbles.isHidden()                           # noqa: SLF001
+    assert win._dock.current_key() == ""                     # noqa: SLF001
+    assert _seat(page._src_box_w) == before                  # noqa: SLF001
+
+
+def test_the_second_check_click_keeps_its_promise(tmp_path) -> None:
+    """上一次还在跑时再点「核对」，页面说「跑完会自动再对一遍」——那一遍必须真跑。
+
+    手动模式下 `_schedule_check` 是空操作，兑现那句承诺的路原先是断的：
+    屏幕上写着还会再对一遍，人就不会再点，而他改过的文件根本没进过这一趟。
+    """
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    sample = tmp_path / "料单.csv"
+    sample.write_text("编号,宽,高\nBL-1,100,200\n", encoding="utf-8-sig")
+    page._boxes[0].add_paths([str(sample)])                  # noqa: SLF001
+
+    page._box_worker = object()          # 假装上一次还在跑     # noqa: SLF001
+    said = page.run_box_check()
+    assert "还在跑" in said
+    assert page._box_rerun_pending is True                   # noqa: SLF001
+
+    ran: list[str] = []
+    page.run_box_check = lambda: ran.append("跑了") or "跑了"  # type: ignore[method-assign]
+    page._clear_box_worker()                                 # noqa: SLF001
+    assert ran == ["跑了"], "承诺了再对一遍，结果一遍都没跑"
+
+
+def test_a_page_open_in_its_own_window_is_not_torn_in_half() -> None:
+    """那一页已经被拎到单独窗口里时，泡要如实拒绝，不许把那扇窗掏空。"""
+    win = _win()
+    page = win._pages["format"]                              # noqa: SLF001
+    win.open_in_window("format")
+    before = _seat(page._src_box_w)                          # noqa: SLF001
+
+    win._on_bubble_picked("format")                          # noqa: SLF001
+    assert win._dock.current_key() == ""                     # noqa: SLF001
+    assert _seat(page._src_box_w) == before, "那扇窗被掏空了"  # noqa: SLF001
+    win._return_page("format")                               # noqa: SLF001
+
+
+def test_a_new_box_lands_after_the_boxes_even_if_one_was_removed() -> None:
+    """人在浮层里从框自己的菜单去掉一个框之后，再「增加核对框」，新框仍要排在框那一摞里。
+
+    按「浮层接过几个框」数是不行的——去掉框这件事浮层收不到任何通知，
+    下一个新框就会插到「核对 / 增加核对框」那一排底下去
+    （2026-09-23 对抗式复核实跑逮到）。
+    """
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    dock = win._dock                                         # noqa: SLF001
+
+    add = next(b for b in dock._inputs.findChildren(QPushButton)   # noqa: SLF001
+               if b.text() == "增加核对框")
+    add.click()
+    add.click()
+    assert len(page._boxes) == 4                             # noqa: SLF001
+    page.remove_box(page._boxes[1])                          # noqa: SLF001
+    add.click()
+
+    col = dock._box_col                                      # noqa: SLF001
+    alive = {id(b) for b in page._boxes}                     # noqa: SLF001
+    rows = [i for i in range(col.count())
+            if col.itemAt(i).widget() is not None and id(col.itemAt(i).widget()) in alive]
+    keys_row = next(i for i in range(col.count()) if col.itemAt(i).layout() is not None)
+    assert rows, "框都不见了"
+    assert max(rows) < keys_row, "新框排到那一排按钮下面去了"
+
+
+def test_the_small_report_shows_every_row() -> None:
+    """浮层里**整份报告都摆出来**：分区那三颗键留在藏着的那一页上，这里一颗都没有。
+
+    不解开筛选的话，报告自己写着「没核成的 N 类。下面逐条摆出来」，而那 N 类一行都不摆
+    ——借来的「复制核对报告」出的又是完整的，同一个小页面上屏幕与剪贴板对不上
+    （2026-09-23 对抗式复核用真文件实跑逮到：30 行里藏了 7 行）。
+    """
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    before = (page._bucket, page._filter)                    # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+
+    rows = [{"severity": "error", "rule_id": "r1", "message": "要处理的一条",
+             "where_text": "", "expected": "", "actual": ""},
+            {"severity": "cannot_check", "rule_id": "r2", "message": "没核成的一条",
+             "where_text": "", "expected": "", "actual": ""}]
+    page._show_findings(rows)                                # noqa: SLF001
+    hidden = [i for i in range(page._table.rowCount())       # noqa: SLF001
+              if page._table.isRowHidden(i)]                 # noqa: SLF001
+    assert page._table.rowCount() > 0                        # noqa: SLF001
+    assert hidden == [], f"浮层里还藏着 {len(hidden)} 行"
+
+    win._dock.close_dock()                                   # noqa: SLF001
+    assert (page._bucket, page._filter) == before, "还回去要把这一页的筛选复位"  # noqa: SLF001
+
+
+def test_files_left_unchecked_go_back_to_the_pages_own_rule(tmp_path) -> None:
+    """在浮层里放了文件却一次没核就收起来：那一页的规矩是「放下就自动核对」，
+    收起时要把这一趟交回去。
+
+    不补这一下的话，框上留着「等你点「核对」」而核对页根本没有那颗键，
+    提示条同屏还写着「放下就自动核对」——两句话打架，而那两份单据一次都没核过。
+    """
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    sample = tmp_path / "料单.csv"
+    sample.write_text("编号,宽,高\nBL-1,100,200\n", encoding="utf-8-sig")
+    page._boxes[0].add_paths([str(sample)])                  # noqa: SLF001
+    assert "等你点" in page._boxes[0]._state.text()           # noqa: SLF001
+
+    win._dock.close_dock()                                   # noqa: SLF001
+    assert page._debounce.isActive(), "收起浮层之后没人管这几份文件了"  # noqa: SLF001
+
+
+def test_opening_the_index_while_the_chat_floats_is_not_swallowed() -> None:
+    """对话浮着的时候开索引栏，收浮层时索引要还在。
+
+    原先是把折叠前那一整份分栏尺寸灌回去，中间人做过的事（开索引、拖分隔条）
+    被静默抹掉，而阶段条那颗键还写着「收起索引」。
+    """
+    win = _win()
+    win._on_bubble_picked("chat")                            # noqa: SLF001
+    win.toggle_index()
+    assert win.is_index_open()
+
+    win._dock.close_dock()                                   # noqa: SLF001
+    assert win.is_index_open(), "收浮层把人开的索引栏吞了"
+    assert win._split.sizes()[0] > 0, "对话那一格没补回来"     # noqa: SLF001
+
+
+def test_the_file_list_inside_a_borrowed_box_is_actually_visible(tmp_path) -> None:
+    """框里那张文件清单在浮层里要真的画得出来。
+
+    `CheckDropBox` 里那张清单是 (Expanding, Ignored)——它指望外面给高度。一放文件、
+    空框提示被藏起来，整个框的 sizeHint 塌成 52px（跟装了几份文件无关），清单就是 0 高：
+    放了哪几份、每份是什么、为什么没读，一个字都不画（2026-09-23 对抗式复核实测）。
+    那几行恰恰是这条链上最要紧的交代通道。
+    """
+    win = _win()
+    page = win._pages["format"]                              # noqa: SLF001
+    page._exec_dialogs = False                               # noqa: SLF001
+    win._dock.open_for("format", win._eye)                   # noqa: SLF001
+    a = tmp_path / "料单甲.csv"
+    b = tmp_path / "料单乙.csv"
+    for f in (a, b):
+        f.write_text("编号,宽,高\nBL-1,100,200\n", encoding="utf-8-sig")
+    page.open_paths([str(a), str(b)])
+    for _ in range(3):
+        _app.processEvents()
+
+    box = page._src_box_w                                    # noqa: SLF001
+    lst = box._list                                          # noqa: SLF001
+    assert lst.count() == 2, "两份文件没都列出来"
+    assert lst.height() > 40, f"文件清单高 {lst.height()}px，等于没画"
+    last = lst.visualItemRect(lst.item(lst.count() - 1))
+    assert last.bottom() <= lst.height(), "最后一行落在可视区外面"
+
+
+def test_the_panel_config_matches_the_code_default() -> None:
+    """`eye.panel` 那一段的每一格都是限值，要在 config 里；代码层必须有同样一份缺省。
+
+    升级上来的机器那份 ui.yaml 是当初写出来的，新加的键一行都读不到——只认配置的话，
+    浮层在那些机器上会开成一个看不见的点、框里的文件清单也压不住高度，而一个字都不说
+    （这个坑本仓踩过六次）。**两份必须逐格相等。**
+    """
+    import yaml
+
+    from ui.widgets.eye_dock import PANEL_DEFAULT
+
+    text = (ROOT / "config" / "ui.example.yaml").read_text(encoding="utf-8")
+    got = ((yaml.safe_load(text) or {}).get("eye") or {}).get("panel") or {}
+    assert "min_box_height" in got
+    assert got == PANEL_DEFAULT
+
+
+def test_the_page_you_are_looking_at_is_not_hollowed_out() -> None:
+    """人正开着那一页时点同名的泡：如实拒绝，别把他眼前那一页掏空。
+
+    与「那一页开在单独窗口里」是同一条规矩的两半（2026-09-23 对抗式复核两半都逮到）。
+    """
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    win._go("check")                                         # noqa: SLF001
+    before = _seat(page._boxes[0])                           # noqa: SLF001
+
+    win._on_bubble_picked("check")                           # noqa: SLF001
+    assert win._dock.current_key() == ""                     # noqa: SLF001
+    assert _seat(page._boxes[0]) == before, "眼前那一页被掏空了"  # noqa: SLF001
+
+    # 切去别的页面之后照常开得出来
+    win._go("orders")                                        # noqa: SLF001
+    win._on_bubble_picked("check")                           # noqa: SLF001
+    assert win._dock.current_key() == "check"                # noqa: SLF001
+
+
+def test_closing_the_panel_does_not_restore_stale_severity_counts() -> None:
+    """还回去时不许把「借之前那一次」的级别覆盖回来——那会让三颗分区键报假数。
+
+    `_severities` 是**这一次跑出来的发现有哪些级别**，由 `_show_findings` 每次重算；
+    存下来再还回去，等于用旧的级别去配新的结果（这条是修「报告被藏了 7 行」时
+    自己引进来的，复核当场逮到）。
+    """
+    win = _win()
+    page = win._pages["check"]                               # noqa: SLF001
+    page._show_findings([])                                  # noqa: SLF001
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+
+    rows = [{"severity": "error", "rule_id": "r1", "message": "一条错误",
+             "where_text": "", "expected": "", "actual": ""}]
+    page._show_findings(rows)                                # noqa: SLF001
+    assert page._severities == ["error"]                     # noqa: SLF001
+
+    win._dock.close_dock()                                   # noqa: SLF001
+    assert page._severities == ["error"], "还回去把这一次的级别覆盖掉了"  # noqa: SLF001

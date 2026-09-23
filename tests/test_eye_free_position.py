@@ -103,11 +103,26 @@ def test_margin_is_actually_saved(win) -> None:
 
 # ---------------------------------------------------------------- 点它有反应
 
-def test_clicking_the_eye_focuses_the_input(win) -> None:
-    """点眼睛必须有看得见的变化：光标进输入框。"""
+def test_clicking_the_eye_shows_something(win) -> None:
+    """点眼睛必须有看得见的变化。
+
+    2026-09-23 起那个变化是**头上冒四个泡**（用户拍板），不再是「光标进输入框」
+    ——对话栏常驻展开之后，那一下在屏幕上几乎什么都不变，正是用户反馈第 18 条
+    「点它没有任何功能」的由来。选了「对话」那个泡，焦点照旧会进输入框，
+    锁在 `tests/test_eye_dock_offscreen.py`。
+    """
     win._on_eye_clicked()                          # noqa: SLF001
     _app.processEvents()
-    assert win._chat._input.hasFocus(), "点了眼睛，输入框却没拿到焦点"  # noqa: SLF001
+    assert win._bubbles.isVisible(), "点了眼睛，头上什么都没冒出来"      # noqa: SLF001
+
+
+def test_picking_the_chat_bubble_focuses_the_input(win) -> None:
+    """点「对话」那个泡：小浮层出来，光标落进输入框本身（不是容器）。"""
+    win._on_eye_clicked()                          # noqa: SLF001
+    win._bubbles.buttons()[0].click()              # noqa: SLF001
+    _app.processEvents()
+    assert win._dock.current_key() == "chat"       # noqa: SLF001
+    assert win._chat._input.hasFocus(), "开了小对话框，输入框却没拿到焦点"  # noqa: SLF001
 
 
 def test_chat_focus_input_targets_the_editor_not_the_container(win) -> None:

@@ -305,6 +305,11 @@ class CheckActivity(PageActivity):
     theme_key = "check"
     page_title = "信息核对"
 
+    #: 按框核对跑完了，报告已经摆上（True）或者这一次没出结果（False）。
+    #: 2026-09-23 给眼睛那个小浮层加的：它要在「跑完」那一刻把几个框换成报告，
+    #: 而这一页此前没有任何一个「跑完了」的出口，浮层只能去盯它的私有 worker。
+    box_check_shown = Signal(bool)
+
     def _build(self) -> None:
         #: 当前只看哪一级（""=看全部）。AI 跳转与阶段条都通过 apply_params 设它。
         self._filter = ""
@@ -323,6 +328,13 @@ class CheckActivity(PageActivity):
         #: 测试时置 False：文件对话框与云文件夹菜单只建不弹（模态会把离屏测试卡死）
         self._exec_dialogs = True
         self._boxes: list[CheckDropBox] = []
+        #: 浮层借走报告时存下来的「这一页原本按什么筛」（见 show_whole_report）
+        self._saved_view = None
+        #: 「拖进框就自动对」开着没有（2026-09-11 用户拍板的本页规矩，缺省开）。
+        #: 眼睛那个小浮层借走这几个框时会关掉它——那个小页面上用户要的是一个「核对」键，
+        #: 不关的话放一份扫描件进去就先花几十秒打一次视觉模型，人还没点任何东西。
+        #: 还回去时原样打开，本页行为逐字不变。
+        self._auto_box_check = True
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -546,6 +558,8 @@ class CheckActivity(PageActivity):
         split.addWidget(detail_box)
         split.setStretchFactor(0, 4)
         split.setStretchFactor(1, 1)
+        #: 报告 + 详情那一整块。眼睛那个小浮层要借它当「核对完的那段报告」（见 compact_parts）
+        self._report_split = split
         self._table.itemSelectionChanged.connect(self._on_row_selected)
         # 双击 = 打开那份文件并尽量停在出问题的那一处（2026-09-14 用户第 2 条）
         self._table.itemDoubleClicked.connect(self._locate_row)
@@ -567,7 +581,7 @@ class CheckActivity(PageActivity):
         self._bar.navigate.connect(self.navigate)
         layout.addWidget(self._bar)
 
-        self._hint = QLabel("把要对的单据拖进上面的核对框，放下就自动核对。")
+        self._hint = QLabel(self._AUTO_HINT)
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
         #: 转圈：核对跑着的时候在提示条左边转（2026-09-15 用户「加载的时候要有转圈的动画」）。
@@ -619,8 +633,114 @@ class CheckActivity(PageActivity):
             self._schedule_check()
 
     def _schedule_check(self) -> None:
-        """框里的文件变了：隔一拍再跑，把连续拖入合并成一次。"""
+        """框里的文件变了：隔一拍再跑，把连续拖入合并成一次。
+
+        关掉自动核对的时候（框被眼睛那个小浮层借走了）这里什么都不做——**跑不跑由那颗
+        「核对」键说了算**。注意浮层那边会把框里「正在读…」那句话改掉：没人在读却说
+        正在读，是本仓最不想再有的那种假话。
+        """
+        if not getattr(self, "_auto_box_check", True):
+            return
         self._debounce.start()
+
+    #: 两种模式下提示条上那句话。**换模式必须换这句**——框被浮层借走之后不自动跑了，
+    #: 提示条却还写着「放下就自动核对」，就成了屏幕上两行字互相打架
+    #: （浮层那边正写着「点核对」）。人照着做的是提示条说的那一句。
+    _AUTO_HINT = "把要对的单据拖进上面的核对框，放下就自动核对。"
+    _MANUAL_HINT = "两个框各放一份要对的单据，然后点「核对」。"
+
+    def _how_to_hint(self) -> str:
+        """「这几个框该怎么用」那半句。**跟着当前模式走，只此一处**——
+        自动核对被浮层关掉之后，别处还照着老样子写「放下就自动核对」，
+        人照着做却什么都不会发生（本仓记了一整页的那种假话）。
+        """
+        return self._AUTO_HINT if getattr(self, "_auto_box_check", True) else self._MANUAL_HINT
+
+    def set_auto_box_check(self, on: bool) -> str:
+        """开关「拖进框就自动对」。返回一句中文（调用方要说给人听时用得上）。
+
+        只有眼睛那个小浮层会关它（借走框的那段时间），还回去时原样打开。
+        关掉的同时把已经排上队的那一拍撤掉，否则刚借走就会自己跑一次。
+
+        改提示条**只改自己写上去的那一句**：跑完一次核对之后那里写的是
+        「按框比对是即时的，不写进数据库…」，那句话两种模式下都成立且更要紧，
+        无条件覆盖等于把它抹掉。
+        """
+        self._auto_box_check = bool(on)
+        if not self._auto_box_check and self._debounce.isActive():
+            self._debounce.stop()
+        said = self._how_to_hint()
+        now = self._hint.text()
+        if now in (self._AUTO_HINT, self._MANUAL_HINT, ""):
+            self._hint.setText(said)
+        return said
+
+    def show_whole_report(self, on: bool) -> None:
+        """整份报告摆出来，不按分区也不按级别筛（浮层借走报告的那段时间）。
+
+        **为什么非做不可**：报告自己第一句就写着「没核成的 13 类。下面逐条摆出来」，
+        而这一页缺省停在「要处理的」分区，`_refresh_visibility` 会把另外那十几行
+        `setRowHidden`。整页上人还有三颗带条数的分区键可以调出来，**浮层里一颗都没有**
+        ——于是那 13 类一条都不摆、一个字也不提，读起来像「这一单没什么事」。
+        借来的「复制核对报告」出的又是完整的 30 行，同一个小页面上屏幕与剪贴板对不上。
+        （2026-09-23 对抗式复核用冠鲁那两份真文件实跑逮到：30 行里藏了 7 行。）
+
+        还回去时原样复位——这一页上那三颗键是它自己的规矩，不因为借过一次就变了。
+        """
+        if on:
+            if getattr(self, "_saved_view", None) is None:
+                # **只存「人挑的那几样」，不存 `_severities`**：那一格是**这一次跑出来的
+                # 发现有哪些级别**，由 `_show_findings` 每次重算。把它一起存下来再还回去，
+                # 等于用「借之前那一次」的级别去配「借着的时候跑出来的」那份结果，
+                # 三颗分区键当场报假数（0 条 error 时写 2 条）——2026-09-23 对抗式复核逮到，
+                # 而这条是修上一条的时候自己引进来的。
+                self._saved_view = (self._bucket, self._bucket_touched, self._filter)
+            self._bucket = "all"
+            # 置 touched：不然 `_show_findings` 里的 `_pick_default_bucket` 会把它挑回「要处理的」
+            self._bucket_touched = True
+            self._filter = ""
+        else:
+            saved = getattr(self, "_saved_view", None)
+            if saved is None:
+                return
+            self._bucket, self._bucket_touched, self._filter = saved
+            self._saved_view = None
+        self._refresh_visibility()
+        self._sync_bucket_buttons()
+
+    def recheck_soon(self) -> None:
+        """隔一拍按框重跑一次（走本页自己的防抖）。
+
+        浮层收起来时用它把「在小页面里放进去却一次没核过」的那几份交回本页的规矩
+        ——那一页的规矩是「放下就自动核对」。公开一个名字是为了**别让别处去碰
+        `_schedule_check`**：那是私有的防抖闸门，什么时候是空操作由本页说了算。
+        """
+        self._schedule_check()
+
+    def is_box_check_running(self) -> bool:
+        """按框核对这会儿跑着没有。浮层拿它判「这一下到底跑起来没有」——
+        **别去在返回的那句人话里找子串**，那句话改一个字，浮层就哑了。"""
+        return self._box_worker is not None
+
+    def compact_parts(self) -> dict:
+        """眼睛那个小浮层要借走的那几件（2026-09-23）。
+
+        用户要的小页面是「两个框 + 一个核对键 + 一个添加核对框键，点了以后这些框和键都
+        消失，变成一段核对完的报告」。报告那一段**借这一页现成的**（`_report_split`）：
+        它已经是 `report_text.build_lines` 排好的逐条报告，每一行记着自己是第几条发现，
+        双击跳原件、右键那一套都挂在上面——照着再写一份就会两边不一样，而不一样的那一份
+        不会有任何一句话说出来。
+
+        「核对」与「增加核对框」两颗键由浮层自己摆：前者这一页压根没有（这一页的规矩是
+        拖进去就自动对），后者按下去会把新框插进这一页那一排（此刻正藏着），人看不见。
+        两颗都只是转身调本页的 `run_box_check()` / `add_box()`，规矩仍只有一份。
+        """
+        return {
+            "boxes": list(self._boxes),
+            "report": self._report_split,
+            "copy_btn": self._report_btn,
+            "foot": [self._busy],
+        }
 
     def run_box_check(self) -> str:
         """按框核对一次。返回中文人话（AI 走这条路时这句会回灌给模型）。"""
@@ -628,7 +748,7 @@ class CheckActivity(PageActivity):
         if not jobs:
             self._showing_boxes = False
             self._clear_report_state()
-            self._hint.setText("核对框都是空的。把要对的单据拖进框里，放下就自动核对。")
+            self._hint.setText("核对框都是空的。" + self._how_to_hint())
             self.refresh()
             return "核对框都是空的，没有可核对的文件。"
         if self._box_worker is not None:
@@ -674,11 +794,19 @@ class CheckActivity(PageActivity):
         self._busy.set_busy(False)
         if self._box_rerun_pending:
             self._box_rerun_pending = False
-            self._schedule_check()
+            if self._auto_box_check:
+                self._schedule_check()
+            else:
+                # **手动模式下这一趟是人明确点过的**，`_schedule_check` 在那时是空操作，
+                # 于是「等它跑完会自动再对一遍」成了一句永远不会兑现的承诺——
+                # 人看到那句话就不会再点，而他改过的文件根本没进过这一趟
+                # （2026-09-23 对抗式复核实跑逮到）。承诺过就得跑。
+                self.run_box_check()
 
     def _on_box_checked(self, boxes, report, error: str) -> None:
         if report is None:
             self._hint.setText(error or "按框核对没有出结果。")
+            self.box_check_shown.emit(False)
             return
         from bll.check.from_files import describe_boxes
 
@@ -719,6 +847,8 @@ class CheckActivity(PageActivity):
             + (f"　{row_note}" if row_note else "")
             + (f"　{vocab_note}" if vocab_note else ""))
         self._bar.hide()
+        # 报告摆好了才说「跑完了」——放在最后一句，中途 return 的那几条路不会误报成功
+        self.box_check_shown.emit(True)
 
     # ---- AI 核对（2026-09-16）：AI 先看、模块算 ----
 
@@ -1172,8 +1302,8 @@ class CheckActivity(PageActivity):
                 self._clear_report_state()
                 self._hint.setText("")
                 self._bar.show_hint(
-                    "还没有核对记录。把要对的单据拖进上面的核对框，放下就自动核对；"
-                    "也可以先把单据导进某一单再核对。",
+                    "还没有核对记录。" + self._how_to_hint()
+                    + "也可以先把单据导进某一单再核对。",
                     action="去导入单据", page="chat", params={"focus": "import"})
                 self._table.setRowCount(0)
                 self._rows = []
@@ -1555,7 +1685,7 @@ class CheckActivity(PageActivity):
         from bll.check.report_text import build
 
         if not self._rows and not self._report_rules:
-            said = "还没有核对结果，出不了报告。把单据拖进核对框，放下就自动核对。"
+            said = "还没有核对结果，出不了报告。把单据拖进核对框。" + self._how_to_hint()
             self._hint.setText(said)
             return said
         try:
