@@ -168,12 +168,11 @@ def _numbers_of(value) -> list[str]:
 
 
 def _num_in_text(num: str, text: str) -> bool:
-    """「1000」在原文里找得到吗。原文里写 1000.0 / 1000.00 也算，反过来 100 不算 1000 的一部分。"""
-    if num in text:
-        return True
-    if "." in num:
-        return num.rstrip("0").rstrip(".") in text
-    return bool(re.search(r"(?<![\d.])" + re.escape(num) + r"(?:\.0+)?(?![\d])", text))
+    """「1000」在原文里找得到吗。**判据只此一处**——2026-09-23 收口到
+    `ai_convert.num_in_text`（`check_numbers` 的老家），`form_check` 用的也是那一份。"""
+    from bll.formats.ai_convert import num_in_text
+
+    return num_in_text(num, text)
 
 
 def _verify_items(raw_items, text: str) -> tuple[list[dict], int]:

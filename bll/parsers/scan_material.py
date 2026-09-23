@@ -98,8 +98,12 @@ def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
         table.note = str(exc)
         return table
 
-    if result.finish_reason == "stopped":
+    if result.stopped:
         table.note = "已停下来了，这一次没有识别出结果。"
+        return table
+    if result.truncated:
+        # 截断 ≠ 没认出来（2026-09-23，判据在 llm_client.ChatResult.truncated 一处）
+        table.note = result.truncated_note
         return table
     obj = extract_json_object(result.content) or {}
     raw_rows = obj.get("rows")

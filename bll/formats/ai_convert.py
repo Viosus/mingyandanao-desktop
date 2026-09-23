@@ -70,6 +70,56 @@ def _norm_num(s: str) -> str:
     return s.replace(",", "").replace("，", "")
 
 
+#: **占位话当成没填**（铁律 3：缺值如实说，绝不摆「无」「未提供」放行）。
+#: 2026-09-23 收成一份：此前 `ai_form._s` 只剥 none/null/n/a，`ai_convert._s` 剥得多几个，
+#: 而弱的那一份正好在往签章合同的抬头写字的路上——实跑 `_build({"customer": "未提供"})`
+#: 拿到的 values 里 customer 就是「未提供」，`any_export._plan_asks` 判它「填过了」、
+#: 缺漏确认窗不问、提示条不说，那四个字会原样印上合同。两边现在 import 同一份。
+#: 判据是**整格逐字相等**（不是包含）：一份配置叫「无」是荒唐的，而「无框」不该被剥掉。
+PLACEHOLDERS = frozenset({
+    "none", "null", "nil", "n/a", "na", "nan", "undefined",
+    "无", "無", "没有", "未提供", "未填写", "未填", "未知", "未注明", "不详",
+    "暂无", "暫無", "待定", "空", "缺", "略",
+    "-", "--", "---", "—", "——", "/", "／", "\\", "、", "。",
+})
+
+
+def is_placeholder(text: str) -> bool:
+    """这一格填的是不是占位话（整格逐字比，先 casefold）。"""
+    return str(text or "").strip().casefold() in PLACEHOLDERS
+
+
+#: 一个数在原文里找不找得到，**判据只此一处**（`check_numbers` 用它、`form_check` 用它、
+#: `drawing_brief._num_in_text` 委托它）。口径与 `check_numbers` 一致：去千分位逗号之后
+#: 比数字串，宽松匹配——目的是抓「原文里根本没有这个数」的编造，不是对账。
+#: 比 `check_numbers` 多一层：`1000` 要能匹配原文里的 `1000.0` / `1000.00`，
+#: 反过来 `100` 不许匹配 `1000` 的前三位（`check_numbers` 的裸 `in` 会，那是它的已知宽松）。
+def num_in_text(num: str, source_text: str) -> bool:
+    """`num` 这个数字串在 `source_text` 里出现过吗。两边都先去千分位逗号、做 NFKC 归一。
+
+    **NFKC 那一步是给扫描件与 OCR 准备的**：真实单据上「６４５１」「１，７８２」这种全角数字
+    很常见，不归一就会把模型正确读出来的数判成「原文里没有」——而这条判据的下游是
+    「清空那一格」，误判的代价是把对的值抹掉。归一用 Unicode 自己的兼容等价，
+    不是我们手写的对照表（同 2026-09-15 客户/项目那两格的口径）。
+    """
+    import unicodedata
+
+    n = _norm_num(unicodedata.normalize("NFKC", str(num or "")).strip())
+    if not n:
+        return False
+    src = _norm_num(unicodedata.normalize("NFKC", source_text or ""))
+    if re.search(r"(?<![\d.])" + re.escape(n) + r"(?![\d])", src):
+        return True
+    if "." in n:
+        # 原文写 1000、模型回 1000.00：去掉尾零再试一次
+        trimmed = n.rstrip("0").rstrip(".")
+        if trimmed and re.search(r"(?<![\d.])" + re.escape(trimmed) + r"(?![\d.])", src):
+            return True
+        return False
+    # 原文写 1000.0 / 1000.00、模型回 1000
+    return bool(re.search(r"(?<![\d.])" + re.escape(n) + r"\.0+(?![\d])", src))
+
+
 def check_numbers(rows: list[list[str]], source_text: str) -> list[str]:
     """表里每个数字回源文查一遍。返回查不到的提示（每条一句），空列表 = 全查到。
 
@@ -460,11 +510,14 @@ def to_document(content: Content, *, cfg: dict | None = None,
 
 
 def _s(value) -> str:
-    """模型回的一格 → 干净字符串。**占位话当成没有**（铁律 3：缺值如实说，不摆「无」）。"""
+    """模型回的一格 → 干净字符串。**占位话当成没有**（铁律 3：缺值如实说，不摆「无」）。
+
+    词表是 `PLACEHOLDERS` 一份（2026-09-23 与 `ai_form._s` 收口，见那份的说明）。
+    """
     if value is None:
         return ""
     text = str(value).strip()
-    return "" if text.lower() in ("none", "null", "n/a", "无", "未提供", "未填写") else text
+    return "" if is_placeholder(text) else text
 
 
 # ---------------------------------------------------------------- 整理成表
@@ -706,8 +759,11 @@ def _ask_text(prompt: str, *, cfg: dict | None, progress,
                       thinking=_thinking(), should_stop=should_stop)
     except LlmError as exc:
         return None, str(exc)
-    if result.finish_reason == "stopped":
+    if result.stopped:
         return None, _STOPPED
+    if result.truncated:
+        print(f"[ai_convert] 输出被截断: {len(result.content)} 字", file=sys.stderr, flush=True)
+        return None, result.truncated_note
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
         print(f"[ai_convert] 模型输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)
@@ -742,8 +798,11 @@ def _ask_vision(prompt: str, images: list[bytes], *, cfg: dict | None,
                       stream_cb=_cb, thinking=_thinking(), should_stop=should_stop)
     except LlmError as exc:
         return None, str(exc)
-    if result.finish_reason == "stopped":
+    if result.stopped:
         return None, _STOPPED
+    if result.truncated:
+        print(f"[ai_convert] 视觉输出被截断: {len(result.content)} 字", file=sys.stderr, flush=True)
+        return None, result.truncated_note
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
         print(f"[ai_convert] 视觉输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)

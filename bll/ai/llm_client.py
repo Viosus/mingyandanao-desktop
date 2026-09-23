@@ -111,6 +111,32 @@ class ChatResult:
     tool_calls: list[ToolCall] = field(default_factory=list)
     finish_reason: str = ""
 
+    @property
+    def stopped(self) -> bool:
+        """用户按了「停止」。"""
+        return self.finish_reason == "stopped"
+
+    @property
+    def truncated(self) -> bool:
+        """**输出被平台的长度上限截断了**（2026-09-23 补，判据收在这一处）。
+
+        四个消费方原先一律只判 `== "stopped"`，从没有人判过 `"length"`。
+        被截断时回来的是半截 JSON，`extract_json_object` 返 None，调用方于是打
+        「模型这次没有按格式回答，请再试一次」——**那句话是假的，而且重试不可能好转**
+        （同一份原件、同一个上限，下一次照样在同一处断）。人看到那句话，读到的意思
+        正是「模型又忘了规矩」。判据只此一处，别在四个消费方各写一遍。
+        """
+        return self.finish_reason == "length"
+
+    @property
+    def truncated_note(self) -> str:
+        """被截断时说给人听的那句话（铁律 6）。没被截断返回空串。"""
+        if not self.truncated:
+            return ""
+        return ("这一次的输出被模型平台按长度截断了，交回来的内容是半截的——"
+                "多半是这份原件太长、或者逐片明细太多。"
+                "把文件拆成两份分别转，或者只放要出单据的那一份再试。")
+
 
 # ---------- mock ----------
 

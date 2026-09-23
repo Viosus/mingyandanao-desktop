@@ -1,0 +1,306 @@
+"""填签章单据之前那道闸门，与提示词寻址收口（2026-09-23 用户「规则太多，qwen3.8 忘记规则」）。
+
+查下来最要紧的不是「记不住」，是**这条路上一道确定性校验都没有**：`check_numbers` 的调用方
+在 ai_convert / custom_form / drawing_brief 都有，唯独 `ai_form` 零命中，而唯一的算术闸门
+`_totals` 比的是「逐行之和 vs 模型给的合计」——两边出自同一次生成，自洽的编造必然放行。
+
+这份用例钉住的：
+- **复现的那一笔**：6451×1782×2 片，模型回面积 11.4957 / 金额 8047（真值 22.9914 / 16093.98），
+  必须变成两格空着 + 中文说明，**不是悄悄改成正确值**；
+- 正确的那一份一格都不许被清（误清比不查还糟）；
+- 原文没有、但算得平的面积照样放行（真实下单资料常常只给宽高数量）；
+- 占位话「未提供」「无」不许当成填过了（两个 `_s` 收成一份词表）；
+- 没有原文（整份 PDF 直发）就一格都不查，**并且说出来**；
+- 提示词里序号唯一且连号、每节有横幅、原文之后重述的那几条与前面同源；
+- 输出被平台截断说成截断，不说成「模型没按格式回答」；
+- 规则窗的提醒只报真问题（第一版在真文件上精度 40%，误报会让人学会忽略）。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+from bll.formats import ai_form, form_check  # noqa: E402
+from bll.formats.excel_layouts import load_layout  # noqa: E402
+
+#: 真值来自 samples 里青岛沐鑫那一单
+SRC = ("产品名称：5+24A+5\n"
+       "编号 C001  宽 6451  高 1782  数量 2  单价 700\n"
+       "需方：青岛沐鑫家居\n加工要求：精磨四边\n")
+
+
+def _row(**kw) -> dict:
+    row = {"glass_no": "C001", "width_mm": "6451", "height_mm": "1782",
+           "qty": "2", "unit_price": "700"}
+    row.update(kw)
+    return row
+
+
+# ---------------------------------------------------------------- 那道闸门
+
+def test_the_reproduced_fabrication_is_caught_and_the_cells_are_left_empty() -> None:
+    """自洽但错一半的面积与金额：清空 + 说清差多少，**不是替人改成对的**。"""
+    obj = {"items": [_row(area_m2="11.4957", amount="8047.00")]}
+    rep = form_check.verify(obj, SRC, layout_key="contract")
+
+    assert rep.checked and rep.cleared == 2
+    assert obj["items"][0]["area_m2"] is None and obj["items"][0]["amount"] is None
+    said = " ".join(rep.flags)
+    assert "22.991" in said and "16093" in said, said
+    # **绝不把算出来的值写回去**：程序填一个数与模型编一个数，人眼里一样看不出来
+    assert obj["items"][0]["area_m2"] != 22.991364
+
+
+def test_a_correct_answer_is_left_alone() -> None:
+    obj = {"items": [_row(area_m2="22.9914", amount="16093.98")]}
+    rep = form_check.verify(obj, SRC, layout_key="contract")
+    assert rep.cleared == 0 and rep.compared > 0
+    assert obj["items"][0]["area_m2"] == "22.9914"
+
+
+def test_an_area_that_is_computed_not_copied_still_passes() -> None:
+    """真实下单资料常常只给宽高数量，面积本来就该由模型算——**算得平就放行**。
+    一律要求「在原文里逐字出现」会把对的值误清。"""
+    src = "编号 C001 宽 6451 高 1782 数量 2\n"      # 原文里没有面积，也没有单价
+    obj = {"items": [{"glass_no": "C001", "width_mm": "6451", "height_mm": "1782",
+                      "qty": "2", "area_m2": "22.991364"}]}
+    rep = form_check.verify(obj, src, layout_key="contract")
+    assert rep.cleared == 0, rep.flags
+
+
+def test_the_statement_minimum_charge_area_is_accepted() -> None:
+    """对账单口径：不足 0.5 ㎡ 按 0.5 计（厂里真实的计费公式）。两种算法都收。"""
+    src = "编号 X1 宽 300 高 400 数量 4\n"
+    raw = 300 * 400 * 4 / 1_000_000            # 0.48
+    obj = {"items": [{"glass_no": "X1", "width_mm": "300", "height_mm": "400",
+                      "qty": "4", "area_m2": "2.0"}]}          # 0.5 × 4
+    assert form_check.verify(obj, src, layout_key="statement").cleared == 0
+    obj2 = {"items": [{"glass_no": "X1", "width_mm": "300", "height_mm": "400",
+                       "qty": "4", "area_m2": str(raw)}]}
+    assert form_check.verify(obj2, src, layout_key="statement").cleared == 0
+
+
+def test_a_width_that_is_not_in_the_source_is_cleared_but_the_row_survives() -> None:
+    """推不出来的那几格必须在原文里。**只清那一格，不丢整行**。"""
+    obj = {"items": [_row(width_mm="9999")]}
+    rep = form_check.verify(obj, SRC, layout_key="contract")
+    assert rep.cleared == 1
+    assert obj["items"][0]["width_mm"] is None
+    assert obj["items"][0]["glass_no"] == "C001", "整行不许丢"
+    assert obj["items"][0]["height_mm"] == "1782"
+
+
+def test_a_contract_number_the_model_invented_is_cleared() -> None:
+    obj = {"contract_no": "20260918051-2"}
+    rep = form_check.verify(obj, SRC, layout_key="contract")
+    assert obj["contract_no"] is None
+    assert "合同号" in " ".join(rep.flags)
+    # 原文里真有那个号就留着
+    obj2 = {"contract_no": "20260918051-2"}
+    assert form_check.verify(obj2, SRC + "合同号：20260918051-2\n",
+                             layout_key="contract").cleared == 0
+
+
+def test_a_pickup_tick_with_no_word_in_the_source_is_not_believed() -> None:
+    """2026-09-22 那条「原文来自图纸就不采信」推广成通则：原文一个提货词都没提过就不采信。
+    正式合同上印错运输责任比空着严重得多。"""
+    obj = {"delivery_mode": "自提"}
+    assert form_check.verify(obj, SRC, layout_key="contract").cleared == 1
+    assert obj["delivery_mode"] is None
+    obj2 = {"delivery_mode": "自提"}
+    assert form_check.verify(obj2, SRC + "包装：裸片，自提\n", layout_key="contract").cleared == 0
+
+
+def test_text_printed_on_the_blank_form_is_not_taken_as_this_order() -> None:
+    """判据是「在空白模板里、而且不在原文里」**两个条件都要**——只判前者会把
+    「需方恰好和表上印的某几个字相同」误清。"""
+    obj = {"customer": "锦绣前程玻璃有限责任公司"}
+    rep = form_check.verify(obj, SRC, layout_key="contract",
+                            template="供方：锦绣前程玻璃有限责任公司　地址：…")
+    assert obj["customer"] is None and rep.cleared == 1
+    # 原文里也有就不清（那是这一单真写着的）
+    obj2 = {"customer": "锦绣前程玻璃有限责任公司"}
+    assert form_check.verify(obj2, SRC + "需方：锦绣前程玻璃有限责任公司\n",
+                             layout_key="contract",
+                             template="供方：锦绣前程玻璃有限责任公司").cleared == 0
+
+
+def test_with_no_source_nothing_is_checked_and_it_says_so() -> None:
+    """整份 PDF 直发那条路 content.text 是空的：一格都查不了，**要说出来**，
+    不许清空一堆格子，更不许装作查过了。"""
+    obj = {"items": [_row(area_m2="11.4957")], "contract_no": "编的号"}
+    rep = form_check.verify(obj, "", layout_key="contract")
+    assert not rep.checked and rep.cleared == 0
+    assert obj["items"][0]["area_m2"] == "11.4957" and obj["contract_no"] == "编的号"
+    assert "没法逐格核对" in " ".join(rep.flags)
+
+
+def test_text_that_came_from_the_model_says_so() -> None:
+    obj = {"items": [_row(area_m2="22.9914")]}
+    rep = form_check.verify(obj, SRC, layout_key="contract", from_model_text=True)
+    assert any("抄下来" in f and "不是原图" in f for f in rep.flags), rep.flags
+
+
+def test_the_row_count_only_reports_and_never_changes_anything() -> None:
+    """漏抄是逐格回查结构性够不着的一半（留档：75 行料单读回 73 行）。只报一句。"""
+    src = "\n".join(f"BL-{i:03d} 1000 2000 2 2.0 300 600" for i in range(1, 21))
+    obj = {"items": [{"glass_no": "BL-001", "width_mm": "1000", "height_mm": "2000",
+                      "qty": "2", "unit_price": "300"}]}
+    rep = form_check.verify(obj, src, layout_key="contract")
+    said = " ".join(rep.flags)
+    assert "20 行" in said and "只交回 1 行" in said, said
+    assert len(obj["items"]) == 1, "一格都不许动"
+
+
+def test_the_switch_turns_it_off_and_says_so() -> None:
+    obj = {"items": [_row(area_m2="11.4957")]}
+    rep = form_check.verify(obj, SRC, layout_key="contract",
+                            cfg={"verify": {"enabled": False}})
+    assert not rep.checked and rep.cleared == 0
+    assert "关掉了" in " ".join(rep.flags)
+    assert obj["items"][0]["area_m2"] == "11.4957"
+
+
+def test_params_fall_back_to_code_defaults() -> None:
+    """升级机器上 formats.yaml 没有 verify 段：按代码缺省开着，不许静默变成关。"""
+    assert form_check.load_params({}) == form_check.DEFAULTS
+    got = form_check.load_params({"verify": {"tol": "0.05", "row_margin": "9"}})
+    assert got["enabled"] is True and got["tol"] == 0.05 and got["row_margin"] == 9
+
+
+# ---------------------------------------------------------------- 占位话
+
+def test_placeholders_never_reach_the_contract() -> None:
+    """实跑过的活违例：「需方：未提供」原样印上合同，而缺漏确认窗判它「填过了」。"""
+    out = ai_form.FormResult()
+    ai_form._build(out, {"customer": "未提供", "contract_no": "无",             # noqa: SLF001
+                         "project_name": "／", "items": []}, "contract", [])
+    assert out.values["customer"] == "" and out.values["contract_no"] == ""
+    assert out.data["project_name"] == ""
+
+
+def test_both_modules_share_one_placeholder_list() -> None:
+    from bll.formats import ai_convert
+
+    assert ai_form.is_placeholder is ai_convert.is_placeholder
+    for word in ("无", "未提供", "N/A", "未填写"):
+        assert ai_convert.is_placeholder(word)
+    assert not ai_convert.is_placeholder("无框")       # 整格逐字比，不是包含
+
+
+# ---------------------------------------------------------------- 提示词寻址
+
+@pytest.mark.parametrize("kw", [{}, {"files": 3}, {"drawing": True},
+                                {"files": 3, "drawing": True}, {"files": 3, "mixed": True}])
+def test_rule_numbers_are_unique_and_sequential(kw) -> None:
+    """2026-09-23 实测：多份那组与图纸那组都从「7.」起编，两份图纸一起转时同时在场，
+    于是同一份提示词里真的有两条「7.」——「第 7 条」这个引用手段就此失效。"""
+    rules, _ = ai_form.format_rules("contract", drawing=kw.get("drawing", False))
+    head, _ = ai_form._prompt("加工承揽合同", load_layout("contract"),      # noqa: SLF001
+                              rules=rules, **kw)
+    nums = [int(m.group(1)) for m in re.finditer(r"^(\d{1,2})\. ", head, re.M)]
+    assert nums == list(range(1, len(nums) + 1)), nums
+
+
+def test_each_rules_section_gets_a_banner() -> None:
+    """不补横幅的话，两串各自从「一、」起的序号会焊在一起，模型分不出哪条属于哪节。"""
+    rules, _ = ai_form.format_rules("contract", drawing=True)
+    for key in ("common", "contract", "drawing"):
+        assert f"〔{key}" in rules, key
+    assert rules.count("以下每条的序号只在本节内有效") == 3
+
+
+def test_the_money_rules_say_who_wins_when_the_knowledge_base_disagrees() -> None:
+    """厂里的人在规则窗里写过「如果信息充分，先计算好价格再填表」，与第 5 条正面打架，
+    而原先的前言只裁决了第 1 条——模型照哪条做都算守规矩。"""
+    rules, _ = ai_form.format_rules("contract")
+    head, _ = ai_form._prompt("加工承揽合同", load_layout("contract"), rules=rules)  # noqa: SLF001
+    assert "下面这些规矩推不翻" in head and "第 5 条" in head
+
+
+def test_the_tail_restates_the_hard_rules_from_the_same_source() -> None:
+    tail = ai_form.restate_tail()
+    assert tail and len(tail) < 400
+    for i in ai_form._TAIL_RULES:                                       # noqa: SLF001
+        assert ai_form._BASE_RULES[i] in tail                           # noqa: SLF001
+    # **有意不含「逐字照抄」**：那条正是规则窗里的写法规矩要覆盖的
+    assert ai_form._BASE_RULES[0] not in tail                           # noqa: SLF001
+    assert ai_form.restate_tail({"prompt": {"restate_after_text": False}}) == ""
+    assert ai_form.restate_tail({}), "老配置没有这一格时按开"
+
+
+# ---------------------------------------------------------------- 截断
+
+def test_truncation_is_called_truncation_not_a_format_error() -> None:
+    """被平台按长度截断 ≠ 模型没按格式回答。重试不可能好转（同一份原件在同一处断），
+    而那句「请再试一次」读起来正像「模型又忘了规矩」。"""
+    from bll.ai.llm_client import ChatResult
+
+    cut = ChatResult(content='{"items": [{"glass_no": "BL-1"', finish_reason="length")
+    assert cut.truncated and not cut.stopped
+    assert "截断" in cut.truncated_note
+    assert ChatResult(content="{}", finish_reason="stop").truncated_note == ""
+    assert ChatResult(finish_reason="stopped").stopped
+
+
+def test_every_consumer_uses_the_shared_judgement() -> None:
+    """判据只此一处：四个消费方不许各写一遍 `== "length"`。"""
+    for name in ("bll/formats/ai_form.py", "bll/formats/ai_convert.py",
+                 "bll/parsers/scan_material.py"):
+        src = (ROOT / name).read_text(encoding="utf-8")
+        assert 'finish_reason == "length"' not in src, name
+        assert "result.truncated" in src, name
+
+
+# ---------------------------------------------------------------- 规则窗的提醒
+
+def test_the_lint_only_reports_what_is_really_broken() -> None:
+    """第一版在真文件上命中 5 条而只有 2 条是真的（精度 40%）——误报会让人学会忽略提醒。
+    现在只查两件可判定的事，且随程序发的那份模板必须一条都不报。"""
+    from bll.formats import rules_lint
+
+    shipped = (ROOT / "config" / "prompt_doc_format.md").read_text(encoding="utf-8")
+    assert rules_lint.lint_text(shipped) == [], "随程序发的那份自己要干净"
+
+    # **歧义要两节都有那个序号才成立**：只有 common 有「四」时，一句裸的「第四条」
+    # 指得唯一，不该报——这正是判据该有的样子
+    bad = ("## common 通用\n一、第一条。\n二、第二条。\n三、第三条。\n四、第四条。\n\n"
+           "## contract 合同\n一、照上面第四条排。\n"
+           "二、合计那一格你自己加一遍写进去。\n三、照 common 第四条排。\n"
+           "四、本节自己的第四条内容。\n")
+    notes = rules_lint.lint_text(bad)
+    where = [(n.where, n.what) for n in notes]
+    assert any("contract 第 1 条" == w and "分不出你指的是哪一条" in t for w, t in where), where
+    assert any("contract 第 2 条" == w and "合计" in t for w, t in where), where
+    assert not any("contract 第 3 条" == w for w, _t in where), "带了节名的互指不许报"
+
+    # 只有 common 有那个序号时，裸的「第四条」指得唯一，不报
+    only_one = ("## common 通用\n一、甲。\n二、乙。\n三、丙。\n四、丁。\n\n"
+                "## contract 合同\n一、照上面第四条排。\n")
+    assert rules_lint.lint_text(only_one) == []
+
+
+def test_the_lint_does_not_flag_telling_the_model_to_fill_null() -> None:
+    """图纸那节写着「合同号、单价、金额、定金一律 null」——那是对的写法，报它是误伤。"""
+    from bll.formats import rules_lint
+
+    notes = rules_lint.lint_text("## drawing 图纸\n一、合同号、定金、金额一律 null。\n")
+    assert notes == [], notes
+
+
+def test_chinese_ordinals_parse() -> None:
+    from bll.formats.rules_lint import cn_to_int
+
+    assert [cn_to_int(x) for x in ("一", "四", "十", "十一", "二十一", "9")] == [1, 4, 10, 11, 21, 9]
+    assert cn_to_int("一之二") is None and cn_to_int("") is None

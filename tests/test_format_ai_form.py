@@ -81,7 +81,32 @@ def _stub(monkeypatch, payload: str) -> dict:
     return seen
 
 
-def _content(text: str = "随便一段原文"):
+#: 这份假原文里**要有 `_ITEMS` 与合计那几个数**（2026-09-23）：落地前那道闸门
+#: （`form_check`）会把模型给的每一格回原文查一遍，查不到就清空。一份「随便一段原文」
+#: 配一份带真数字的模型回答，在现实里根本不会同时出现——那正是闸门要抓的编造。
+#: **由 `_ITEMS` 自己生成**，免得哪天改了明细而原文没跟着改（两处各写一份的老毛病）。
+def _fake_source() -> str:
+    lines = ["合同号：20260818051-1",
+             "需方：河北金昌达玻璃制品有限公司　　供方：锦绣前程玻璃有限责任公司",
+             "订货时间：2026 年 08月 17日　　交货时间：2026 年 08月 25日",
+             "提货方式：自提"]
+    seen = ""
+    for i, it in enumerate(_ITEMS, start=1):
+        if it["product_config"] != seen:
+            seen = it["product_config"]
+            lines.append(f"产品名称：{seen}")
+        lines.append(f"{i}  {it['height_mm']}  {it['width_mm']}  {it['qty']}  "
+                     f"{it['area_m2']}  {it['unit_price']}  {it['amount']}")
+    lines += ["合计：数量 7　面积 153.1068　金额 93395.15",
+              "预付定金 0.00　应结算货款 93395.15",
+              "加工要求：" + _REQ]
+    return "\n".join(lines) + "\n"
+
+
+_SOURCE = _fake_source()
+
+
+def _content(text: str = _SOURCE):
     from bll.formats.content import Content
 
     return Content(path="x.pdf", kind="pdf_text", fmt="pdf_text", text=text, ok=True,

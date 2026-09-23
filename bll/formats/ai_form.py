@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from collections.abc import Callable
@@ -31,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll.config import load_formats_config
-from bll.formats.ai_convert import transcribe_first
+from bll.formats.ai_convert import is_placeholder, transcribe_first
 from bll.formats.content import Content
 
 #: 版式 key → 这种单据在提示词里叫什么
@@ -120,6 +121,29 @@ def _sections(text: str) -> dict[str, str]:
     return out
 
 
+def _section_titles(text: str) -> dict[str, str]:
+    """`## <键> <中文标题>` 里的中文标题。给提示词里那行节名横幅用。"""
+    out: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        if line.startswith("## "):
+            bits = line[3:].split(None, 1)
+            if bits:
+                out[bits[0]] = (bits[1].strip() if len(bits) > 1 else "")
+    return out
+
+
+def _banner(key: str, title: str) -> str:
+    """一节规矩前面那行横幅。
+
+    2026-09-23 补：`format_rules` 原先只取每节的**正文**，`## common` / `## contract`
+    的标题整个丢掉，于是模型看到的是两串各自从「一、」重新开始的序号焊在一起
+    （实测一次提示词里「一、」出现三次）。正文里还有「按上面第四条排好」这种互指，
+    在拼出来的文本里同时命中两条说相反事情的「四、」。横幅补不回互指的歧义
+    （那要改厂里的人自己写的正文，归规则窗那道提醒），但至少让「哪条属于哪节」是清楚的。
+    """
+    return f"〔{key}{('　' + title) if title else ''}　以下每条的序号只在本节内有效〕"
+
+
 #: 图纸那一节的 key（2026-09-23 用户「给图纸一个专门的规则区」）
 DRAWING_SECTION = "drawing"
 
@@ -144,6 +168,15 @@ def drawing_rules() -> tuple[str, str]:
     return "", f"{_RULES_PATH.name} 里没有「{DRAWING_SECTION}」（图纸）这一节，这次图纸只按通用规则转"
 
 
+def _rule_sections(layout_key: str, *, drawing: bool = False) -> list[str]:
+    """这一次真正接进提示词的是哪几节（回执里记这个：带了几条规矩是可量的）。"""
+    got = _sections(_rules_text())
+    want = ["common", _RULES_ALIAS.get(layout_key, layout_key)]
+    if drawing:
+        want.append(DRAWING_SECTION)
+    return [k for k in dict.fromkeys(want) if got.get(k, "").strip()]
+
+
 def format_rules(layout_key: str, *, drawing: bool = False) -> tuple[str, str]:
     """这种单据在格式上的细节。返回 (接进提示词的那一段, 要说给人听的中文原因，没有就空串)。
 
@@ -157,12 +190,15 @@ def format_rules(layout_key: str, *, drawing: bool = False) -> tuple[str, str]:
         return "", (f"没找到格式规矩文件 {_RULES_PATH.name}，这一次按内置的通用规则转"
                     "——版式细节可能和厂里开出去的那份不一样。")
     got = _sections(text)
+    titles = _section_titles(text)
     want = ("common", _RULES_ALIAS.get(layout_key, layout_key))
-    parts = [got[k] for k in want if got.get(k)]
+    # **每节前面补一行横幅**（2026-09-23）：不补的话两串各自从「一、」起的序号会焊在一起
+    parts = [_banner(k, titles.get(k, "")) + "\n" + got[k] for k in want if got.get(k)]
     if drawing:
         section, why = drawing_rules()
         if section:
-            parts.append("【图纸规矩（转换规则里的 drawing 一节）】\n" + section)
+            parts.append(_banner(DRAWING_SECTION, titles.get(DRAWING_SECTION, "图纸（CAD）"))
+                         + "\n" + section)
         if why:
             return "\n\n".join(parts), why
     if not parts:
@@ -361,13 +397,18 @@ def _fields_block(layout) -> tuple[str, list[str]]:
 #: （一档一行、只有面积和单价，没有编号与高宽），于是公式写不了、合计给不出。
 #: 不是模型不会，是我们没说该拿哪一份当明细。
 #: 最后一句是钱上的要害：两份都列进去就是把同一批玻璃算两遍。
+#: **序号不写死**（2026-09-23）：多份那组与图纸那组原先都从「7.」起编，两份图纸一起转时
+#: 两块会同时进提示词，于是同一份提示词里真的有两条「7.」、两条「8.」、两条「9.」，
+#: 讲的还都是 items 该怎么取——「第 7 条」这个最省 token 的引用手段就此失效。
+#: 现在每块只写引子与条目本身，序号由 `_numbered` 在渲染时连号算。
 _MULTI_RULES = (
-    "\n这一次给了你**几份文件**，每份前面都有「第 N 份 / 共 M 份：文件名」。再加三条：\n"
-    "7. items 取**最细的那一份**——料单那种一片一行、带编号与高宽的才是逐片明细；\n"
-    "8. 合同上那种「一档一行、只有面积和单价」的价表**不要当成 items**，"
-    "它是同一批货的汇总；\n"
-    "9. **同一片玻璃只列一次**：几份文件说的往往是同一批货，两份都列进去就是把钱算两遍。"
-    "抬头、合同号、日期、定金这类一格一个值的，取合同 / 订单那一份。\n"
+    "这一次给了你**几份文件**，每份前面都有「第 N 份 / 共 M 份：文件名」。再加三条：",
+    (
+        "items 取**最细的那一份**——料单那种一片一行、带编号与高宽的才是逐片明细；",
+        "合同上那种「一档一行、只有面积和单价」的价表**不要当成 items**，它是同一批货的汇总；",
+        "**同一片玻璃只列一次**：几份文件说的往往是同一批货，两份都列进去就是把钱算两遍。"
+        "抬头、合同号、日期、定金这类一格一个值的，取合同 / 订单那一份。",
+    ),
 )
 
 
@@ -375,28 +416,105 @@ _MULTI_RULES = (
 #: 图纸的正文是「模块整理的玻璃清单」+ 散着的标注文字，和一份单据长得完全不一样，
 #: 不说清哪几行是逐片明细，模型会拿散文字去凑。
 _DRAWING_RULES = (
-    "\n这份原文来自 **CAD 图纸**（不是一份单据），再加三条：\n"
-    "7. 逐片明细（items）优先从开头那段「模块从图上读出的玻璃清单」取：那几行是"
-    "「玻璃编号 | 数量 | 宽 | 高 | 玻璃配置 | 加工图号 | 备注 | 在哪几张小图上 | 要注意的」，"
-    "对应 glass_no / qty / width_mm / height_mm / product_config，加工图号与备注写进该行的备注；"
-    "写着「-」的格子就是图上没有，填 null；\n"
-    "8. 「每张小图」里的技术要求、以及「图上的文字」里成段的说明（玻璃配置为…、加工要求、"
-    "3C 标识、均质、磨边这类）进 texts，图签里的项目名称 / 图号填对应的格；\n"
-    "9. 需方只在图签里明确写着单位名称时才填（图签上的单位多半就是需方）；合同号、单价、金额、"
-    "定金、提货方式一律 null——图纸上本来就没有这些，别从散文字里凑。\n"
+    "这份原文来自 **CAD 图纸**（不是一份单据），再加三条：",
+    (
+        "逐片明细（items）优先从开头那段「模块从图上读出的玻璃清单」取：那几行是"
+        "「玻璃编号 | 数量 | 宽 | 高 | 玻璃配置 | 加工图号 | 备注 | 在哪几张小图上 | 要注意的」，"
+        "对应 glass_no / qty / width_mm / height_mm / product_config，加工图号与备注写进该行的备注；"
+        "写着「-」的格子就是图上没有，填 null；",
+        "「每张小图」里的技术要求、以及「图上的文字」里成段的说明（玻璃配置为…、加工要求、"
+        "3C 标识、均质、磨边这类）进 texts，图签里的项目名称 / 图号填对应的格；",
+        "需方只在图签里明确写着单位名称时才填（图签上的单位多半就是需方）；合同号、单价、金额、"
+        "定金、提货方式一律 null——图纸上本来就没有这些，别从散文字里凑。",
+    ),
 )
 
 
 #: 图纸先单独过了一层、这一层拿到的是「料单 + 图纸信息」时多给的几条（2026-09-23）。
 #: 谁是明细、谁是补充要说死：图纸信息是模型整理的、料单是人开的，尺寸数量以料单为准。
 _MIXED_RULES = (
-    "\n原文末尾那段「图纸信息」是图纸**先单独按图纸规矩整理出来的**（模型认的，不是原件）。再加三条：\n"
-    "10. 逐片明细、尺寸、数量、编号一律以料单 / 合同那几份为准；图纸信息里的逐片只用来"
-    "对照，对不上的写进 texts 说明，**不要**拿图纸上的数顶掉料单上的数；\n"
-    "11. 图纸信息里的加工要求 / 技术要求、玻璃配置、项目名称，料单里没有的就补进 requirements / "
-    "product_config / project_name，有的以料单为准；\n"
-    "12. 合同号、单价、金额、定金、提货方式仍然只取合同 / 订单那几份，图纸信息里不会有。\n"
+    "原文末尾那段「图纸信息」是图纸**先单独按图纸规矩整理出来的**（模型认的，不是原件）。再加三条：",
+    (
+        "逐片明细、尺寸、数量、编号一律以料单 / 合同那几份为准；图纸信息里的逐片只用来"
+        "对照，对不上的写进 texts 说明，**不要**拿图纸上的数顶掉料单上的数；",
+        "图纸信息里的加工要求 / 技术要求、玻璃配置、项目名称，料单里没有的就补进 requirements / "
+        "product_config / project_name，有的以料单为准；",
+        "合同号、单价、金额、定金、提货方式仍然只取合同 / 订单那几份，图纸信息里不会有。",
+    ),
 )
+
+
+#: 每次都发的那六条。**第 1 条与第 5 条是 md 规矩不许推翻的**（见 `_RULES_PREAMBLE`）。
+_BASE_RULES = (
+    "每一格都逐字照抄原文，不换算、不补全、不润色；",
+    "**原文里没有的一律填 null**，绝不编、绝不算、也不要写「无」「未提供」这类占位话；",
+    "表上印好的固定文字（供方的名称地址电话、条款、括号里的说明）**不要抄进来**，"
+    "它们本来就在表上；",
+    "items 里**每一行都要带 product_config**（「产品名称：」那一行管到下一个同类行为止，"
+    "这中间的每一片都属于它）；",
+    "合计、定金、余款、每一行的面积与金额**照抄原文，一个都不要自己算**——"
+    "加法与面积由程序做，你算出来的数程序会当场查出来并把那一格清空；",
+    "texts 放剩下那些成段的文字（付款方式、备注条款、账户信息…），别丢。",
+)
+
+#: 接 md 规矩之前那段话。**冲突时谁说了算，要逐条说死**（2026-09-23）：
+#: 原先只写「和上面第 1 条冲突时以下面为准」，于是厂里的人在规则窗里写下
+#: 「当提到了面积单价的信息的时候，如果信息充分，先计算好价格再填表」之后，
+#: 它与第 5 条（合计不要自己算）正面打架而提示词没裁决——模型照哪条做都算守规矩。
+#: 现在：第 5 条那一族（钱与面积）md 推不翻，并说明为什么（程序会算、会查、会清）。
+_RULES_PREAMBLE = (
+    "\n【这种单据在格式上的细节】\n"
+    "下面这几条讲的是**写法**。它们和上面第 1 条「逐字照抄」冲突的时候以下面为准，"
+    "但**只在下面点名的那几格上改写法**，别的一律仍然逐字照抄；"
+    "下面提到过的东西，原文里没有的照样填 null。\n"
+    "**例外：第 5 条（钱与面积不要自己算）下面这些规矩推不翻。**"
+    "无论下面怎么说，合计、定金、余款、每一行的面积与金额都只照抄原文——"
+    "程序会拿明细自己算一遍并逐格回原文核对，你算出来的数会被清空，于是那一格反而空着。\n"
+)
+
+
+#: **原文之后重述的那几条**（2026-09-23）。实测一次真单据（冠鲁合同 + 带价料单）整份输入
+#: 20073 字，指令全在前 5617 字，之后 14456 字全是原文——模型开始生成之前读到的最后一行
+#: 是「审核　日期　批准　日期」。这里在原文后面把**最硬的那几条**再说一遍。
+#:
+#: **只放 md 规矩推不翻的那几条**：原文没有的填 null（第 2 条）、表上印好的不抄（第 3 条）、
+#: 钱与面积不要自己算（第 5 条，`_RULES_PREAMBLE` 里已声明 md 推不翻）。
+#: **有意不放第 1 条「逐字照抄」**——那一条正是厂里的人在规则窗里写的写法规矩要覆盖的
+#: （配置写全称、日期归一都是改写法），按近因摆在最后会把他维护的东西压掉而一句话不说。
+#: 下标取自 `_BASE_RULES`，与前面同源——两处各写一份的下场是改了一处另一处还旧着。
+_TAIL_RULES = (1, 2, 4)
+
+#: 这一段与前面同源渲染。`prompt.restate_after_text` 关掉 = 回到只在前面说一遍。
+_TAIL_HEAD = "\n【再说一遍，上面那份原文里没有的东西一个都不许填】\n"
+
+
+def restate_tail(cfg: dict | None = None) -> str:
+    """原文之后重述的那一小段。关掉或取不到就返回空串。"""
+    section = ((cfg if cfg is not None else _cfg()) or {}).get("prompt")
+    if isinstance(section, dict) and section.get("restate_after_text") is not None:
+        if not section.get("restate_after_text"):
+            return ""
+    lines = [f"{i + 1}. {_BASE_RULES[i]}" for i in _TAIL_RULES]
+    return (_TAIL_HEAD + "\n".join(lines)
+            + "\n只输出那一个 JSON 对象，不要写别的话。\n")
+
+
+def _numbered(*blocks) -> str:
+    """把「引子 + 条目」的几块拼成**连号**的规则段。
+
+    2026-09-23 立：序号写死在字符串里的下场是同一份提示词里出现两个「7.」
+    （多份那组与图纸那组都从 7 起编，两份图纸一起转时同时在场）。
+    序号在这里统一算，加一块规则不用再去数上一块编到几。
+    """
+    lines: list[str] = []
+    n = 0
+    for intro, rules in blocks:
+        if intro:
+            lines.append(intro)
+        for rule in rules:
+            n += 1
+            lines.append(f"{n}. {rule}")
+    return "\n".join(lines) + "\n"
 
 
 def _from_drawing(content: Content) -> bool:
@@ -446,22 +564,11 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
         + _BODY_FIELDS
         + "}\n"
         "规则：\n"
-        "1. 每一格都逐字照抄原文，不换算、不补全、不润色；\n"
-        "2. **原文里没有的一律填 null**，绝不编、绝不算、也不要写「无」「未提供」这类占位话；\n"
-        "3. 表上印好的固定文字（供方的名称地址电话、条款、括号里的说明）**不要抄进来**，"
-        "它们本来就在表上；\n"
-        "4. items 里**每一行都要带 product_config**（「产品名称：」那一行管到下一个同类行为止，"
-        "这中间的每一片都属于它）；\n"
-        "5. 合计与定金余款照抄原文，**不要自己加**——加法由程序做；\n"
-        "6. texts 放剩下那些成段的文字（付款方式、备注条款、账户信息…），别丢。\n"
-        + (_MULTI_RULES if files > 1 else "")
-        + (_DRAWING_RULES if drawing else "")
-        + (_MIXED_RULES if mixed else "")
-        + (("\n【这种单据在格式上的细节】\n"
-            "下面这几条讲的是**写法**。它们和上面第 1 条「逐字照抄」冲突的时候以下面为准，"
-            "但**只在下面点名的那几格上改写法**，别的一律仍然逐字照抄；"
-            "下面提到过的东西，原文里没有的照样填 null。\n"
-            f"{rules}\n") if rules.strip() else "")
+        + _numbered(("", _BASE_RULES),
+                    *([_MULTI_RULES] if files > 1 else []),
+                    *([_DRAWING_RULES] if drawing else []),
+                    *([_MIXED_RULES] if mixed else []))
+        + ((_RULES_PREAMBLE + f"{rules}\n") if rules.strip() else "")
         + "\n【原文开始】\n"
     ), keys
 
@@ -474,6 +581,9 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if not content.ok:
         out.note = content.note
         return out
+    #: 原文是不是模型自己抄出来的（图片那条走过 transcribe_first）。
+    #: 落地前那道回查要靠它说一句「查的是抄出来的字、不是原图」。
+    transcribed = False
     if content.images:
         # **自己先抄一道，别让人去手动点「提取文字」**（2026-09-18 用户：「图片直接转化为
         # excel，中间没有自动提取文字」）。原先这里直接回一句「先用『提取文字』…」，
@@ -486,6 +596,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                                                if progress is not None else None)
         if said_first:
             out.flags.append(said_first)
+            transcribed = True
     if not content.text.strip() and content.raw_pdf is None:
         out.note = ("这份文件没有可读的文字，视觉模型也没从图上抄出字来"
                     "——换一张更清楚的照片，或者先用「提取文字」看看抄不抄得出来。")
@@ -509,11 +620,15 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                                files=_file_count(content), rules=rules,
                                drawing=from_drawing, mixed=mixed)
     if content.text.strip():
-        obj, err = _ask(head + content.text + "\n【原文结束】",
+        # **原文之后再说一遍最硬的那几条**（2026-09-23）：指令全在前面、原文一万多字在后面，
+        # 模型动笔前读到的最后一行是原件的落款行。扫描件直发那一支不接（见下面那支的说明）。
+        obj, err = _ask(head + content.text + "\n【原文结束】" + restate_tail(cfg),
                         cfg=cfg, progress=progress, should_stop=should_stop)
     else:
         # 扫描件：**整份 PDF 交给模型自己 OCR 再填**（2026-09-16 实测比渲染成图 + 视觉准：
-        # 同一份扫描合同，直发读对了合同号，渲染那条把年份抄错了一年）
+        # 同一份扫描合同，直发读对了合同号，渲染那条把年份抄错了一年）。
+        # **这一支不接 `restate_tail`**：`attach_pdf` 把 file 段插在这条消息的最前面，
+        # 所以这条路上指令本来就在内容之后，近因已经在指令这一边，再重述一遍是白花 token。
         head = head.replace("下面是从一份单据里读出来的全部内容。", "这是一份单据的扫描件。")
         head = head.replace("\n【原文开始】\n", "")
         obj, err = _ask(head, cfg=cfg, progress=progress, pdf=content.raw_pdf,
@@ -522,7 +637,10 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         out.note = err
         return out
     out.raw = obj
-    out.flags = list(content.flags) + [f for f in said_mixed if f not in content.flags]
+    # **append，不是整份重新赋值**（2026-09-23 修）：原先这里写 `out.flags = list(...)`，
+    # 把上面刚 append 的 `said_first`（视觉模型抄录那句）静默吞掉——干了的活说不出来。
+    out.flags.extend(f for f in content.flags if f not in out.flags)
+    out.flags.extend(f for f in said_mixed if f not in out.flags)
     if why_no_rules:
         out.flags.append(why_no_rules)
     if from_drawing and isinstance(obj, dict) and _s(obj.get("delivery_mode")):
@@ -531,6 +649,32 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 规则 > AI（铁律 1）：不采信，两个框都空着，签之前人手工勾。
         obj["delivery_mode"] = None
         out.flags.append("提货方式图纸上不会写，模型给的那一个没有依据、不采信——合同上两个框都空着，签之前手工勾一个")
+    # **落地前逐格核对**（2026-09-23 用户「规则太多，qwen3.8 忘记规则」查出来的真问题）：
+    # 这条出签章单据的路此前一道确定性校验都没有——`check_numbers` 的调用方在
+    # ai_convert / custom_form / drawing_brief 都有，唯独这里零命中，而唯一的算术闸门
+    # `_totals` 比的是「逐行之和 vs 模型给的合计」，两边出自同一次生成，自洽的编造必然放行。
+    # 跑在 `_build` 之前、只看模型原样回的 obj：程序自己补的东西（固定话术、归一后的日期、
+    # 中空默认交期）天然在射程之外，不用维护白名单。**只清格、不改数**（铁律 2）。
+    if isinstance(obj, dict):
+        from bll.formats.excel_layouts import template_picture
+        from bll.formats.form_check import verify
+
+        try:
+            picture = template_picture(layout) if layout.ok else ""
+        except Exception:      # noqa: BLE001 - 读不出空白原版只少一条检查，不该让转换崩
+            picture = ""
+        checked = verify(obj, content.text, layout_key=layout_key, template=picture,
+                         cfg=cfg, from_model_text=transcribed)
+        out.flags.extend(checked.flags)
+        # 留一条回执（**只记长度与字段名，不记原文与值**）：「这一次忘了哪条」在此之前
+        # 是量不出来的——`out.raw` 全仓没有一处读它，改动的收益只能凭感觉。
+        from bll.formats.convert_log import record
+
+        record(layout_key=layout_key, model=_text_model(),
+               prompt_chars=len(head), source_chars=len(content.text),
+               reply_chars=len(json.dumps(obj, ensure_ascii=False)) if obj else 0,
+               obj=obj, sections=_rule_sections(layout_key, drawing=from_drawing),
+               verify=checked, note=why_no_rules)
     _build(out, obj, layout_key, blank_keys,
            needs_pickup=layout.ok and template_has(layout, "pickup_ship"))
     return out
@@ -737,10 +881,18 @@ def _fmt(value) -> str:
 
 
 def _s(value) -> str:
+    """模型回的一格 → 干净字符串。**占位话当成没有**（铁律 3）。
+
+    2026-09-23：词表与 `ai_convert._s` 收成一份（`ai_convert.PLACEHOLDERS`）。
+    在此之前这里只剥 none/null/n/a，而这条路是往**要签字盖章的单据**上写字的那一条——
+    实跑 `_build({"customer": "未提供", "contract_no": "无"})`，那两句占位话原样进了 values，
+    `any_export._plan_asks` 看见非空就判「填过了」，缺漏确认窗不问、提示条不说，
+    于是「需方：未提供」印上合同。两处各写一份判据，弱的那份在最要命的路上。
+    """
     if value is None:
         return ""
     text = str(value).strip()
-    return "" if text.lower() in ("none", "null", "n/a") else text
+    return "" if is_placeholder(text) else text
 
 
 def _date(value) -> str:
@@ -782,8 +934,13 @@ def _ask(prompt: str, *, cfg: dict | None, progress,
                       thinking=_thinking(), should_stop=should_stop)
     except LlmError as exc:
         return {}, str(exc)
-    if result.finish_reason == "stopped":
+    if result.stopped:
         return {}, "已停下来了，这一次没有出文件。"
+    if result.truncated:
+        # **被平台按长度截断 ≠ 模型没按格式回答**（2026-09-23）：半截 JSON 解不出来，
+        # 原先一律打「请再试一次」，而重试不可能好转——同一份原件在同一处断。
+        print(f"[ai_form] 输出被截断: {len(result.content)} 字", file=sys.stderr, flush=True)
+        return {}, result.truncated_note
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
         print(f"[ai_form] 模型输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)

@@ -556,13 +556,26 @@ class RulesDialog(QDialog):
     # ------------------------------------------------------------------ 说人话
 
     def _missing_note(self) -> str:
-        """节名少了就当场说——静默不生效是这条链上最难发现的失败。"""
+        """节名少了、或者有条目指不明白 / 写了也不生效，就当场说。
+
+        **静默不生效是这条链上最难发现的失败**：规矩是厂里的人在这扇窗里一条条长出来的，
+        闸门就该架在源头（2026-09-23）。只提醒、不拦、不改一个字——`rules_lint` 那边
+        只查两件可判定的事，判据收得很窄（第一版在真文件上精度只有 40%，误报会让人
+        学会忽略提醒，那比没有提醒还糟）。
+        """
         got = {s.key for s in self._doc.sections if s.entries or s.lead}
         missing = [k for k in _WANT_SECTIONS if k not in got]
-        if not missing:
-            return ""
-        return ("　要注意的：这份规矩里没有「## " + "」「## ".join(missing)
-                + "」这一节，对应的那些规矩这一次一条都不会发给模型。")
+        said = ""
+        if missing:
+            said = ("　要注意的：这份规矩里没有「## " + "」「## ".join(missing)
+                    + "」这一节，对应的那些规矩这一次一条都不会发给模型。")
+        try:
+            from bll.formats.rules_lint import lint, say
+
+            said += say(lint(self._doc))
+        except Exception:  # noqa: BLE001 - 提醒坏了不该让人存不了规矩
+            pass
+        return said
 
     def _say(self) -> None:
         if not self._doc.sections:

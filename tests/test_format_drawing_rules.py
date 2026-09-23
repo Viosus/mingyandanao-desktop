@@ -87,7 +87,8 @@ def test_the_shipped_rules_have_a_drawing_section() -> None:
 
 def test_drawing_rules_join_only_when_the_source_is_a_drawing() -> None:
     with_drawing, why = ai_form.format_rules("contract", drawing=True)
-    assert DRAWING_SENTENCE in with_drawing and "图纸规矩" in with_drawing and not why
+    # 2026-09-23 起每节前面是一行横幅（原先那句「图纸规矩」标题被横幅替下去了）
+    assert DRAWING_SENTENCE in with_drawing and "〔drawing" in with_drawing and not why
     plain, why = ai_form.format_rules("contract")
     assert DRAWING_SENTENCE not in plain and not why
 
