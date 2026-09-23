@@ -52,8 +52,9 @@ from ui.styles.loader import set_btn_role
 #: 这扇窗改的是哪一份
 RULES_NAME = "prompt_doc_format.md"
 
-#: 这份文件非有不可的那几节（少一节就是那一种单据的规矩整段不生效）
-_WANT_SECTIONS = ("common", "contract")
+#: 这份文件非有不可的那几节（少一节就是那一种单据的规矩整段不生效）。
+#: `drawing` 是图纸那一节（2026-09-23 用户「给图纸一个专门的规则区」）：CAD 来的原文都接它。
+_WANT_SECTIONS = ("common", "contract", "drawing")
 
 
 class RulesDialog(QDialog):
@@ -228,7 +229,39 @@ class RulesDialog(QDialog):
                                 + ("（就是这一份）" if where == target else
                                    "（存了之后就按数据盘那一份来，随程序发的那份不动）"))
         self._where.setText(self._where.text() + "\n" + self._owner_line())
-        self._set_doc(_rules.parse(text))
+        doc = _rules.parse(text)
+        added = self._append_missing_sections(doc) if where is not None else []
+        self._set_doc(doc)
+        if added:
+            self._note.setText(
+                "随程序发的规矩里有「## " + "」「## ".join(added) + "」这几节，你这份里没有，"
+                "已经从出厂那一份补进来（放在最后）。看一眼没问题按「保存」就落盘；"
+                "不保存的话，转换时这几节仍用随程序发的那份。")
+
+    def _append_missing_sections(self, doc: _rules.RulesDoc) -> list[str]:
+        """把出厂版里有、这份里没有的**必有节**补到末尾（2026-09-23 加 drawing 一节时立的）。
+
+        用户机器上那份规矩是他自己攒的、从不与模板合并（`bll/config` 命中第一份就整份返回），
+        于是新版新增的一节在每台老机器上都不存在——转换那边会退回出厂那份并说一句，
+        但人在这扇窗里**看不见、也改不了**那一节。只补 `_WANT_SECTIONS` 里的，
+        人自己删掉的别的节不替他加回来；补的是整节原文，他自己的条目一字不动。
+        """
+        shipped = _rules.parse(_cfg.builtin_prompt_text(RULES_NAME))
+        added: list[str] = []
+        for key in _WANT_SECTIONS:
+            if doc.section(key) is not None:
+                continue
+            src = shipped.section(key)
+            if src is None:
+                continue
+            if doc.sections and doc.sections[-1].entries and doc.sections[-1].entries[-1].lines \
+                    and doc.sections[-1].entries[-1].lines[-1].strip():
+                doc.sections[-1].entries[-1].lines.append("")     # 节与节之间留一行空
+            doc.sections.append(_rules.Section(
+                key=src.key, title=src.title, header=src.header, lead=list(src.lead),
+                entries=[_rules.Entry(lines=list(e.lines)) for e in src.entries]))
+            added.append(key)
+        return added
 
     def _owner_line(self) -> str:
         """「这是谁的规则、存在哪儿」——一句话说清，别让人以为改的是全厂共用的那一份。"""

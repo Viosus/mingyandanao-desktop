@@ -120,10 +120,35 @@ def _sections(text: str) -> dict[str, str]:
     return out
 
 
-def format_rules(layout_key: str) -> tuple[str, str]:
-    """这种单据在格式上的细节。返回 (接进提示词的那一段, 没取到时的中文原因)。
+#: 图纸那一节的 key（2026-09-23 用户「给图纸一个专门的规则区」）
+DRAWING_SECTION = "drawing"
 
-    取 `common` 那一节 + 这一种单据自己那一节，原样接在提示词后面。
+
+def drawing_rules() -> tuple[str, str]:
+    """图纸规矩：`## drawing` 那一节。返回 (那一节的正文, 要说给人听的一句)。
+
+    **只要原文来自 CAD 图纸就接这一节**，不管人选的是合同、订单还是「整理成 Excel」
+    （2026-09-23 用户「只要是 CAD 格式的都要走图纸规则」）。
+    用户机器上那份规矩文件是他自己攒的、不与模板合并，所以老机器上多半**没有**这一节
+    ——那时退回随程序发的那份并说一句（规则窗打开会把这一节补进他的文件里）。
+    """
+    from bll.config import builtin_prompt_text
+
+    got = _sections(_rules_text()).get(DRAWING_SECTION, "")
+    if got.strip():
+        return got, ""
+    shipped = _sections(builtin_prompt_text(_RULES_PATH.name)).get(DRAWING_SECTION, "")
+    if shipped.strip():
+        return shipped, (f"这台机器的规矩文件里还没有「{DRAWING_SECTION}」（图纸）这一节，"
+                         "这次图纸规矩用的是随程序发的那份；打开「转换规则」窗会把它补进来")
+    return "", f"{_RULES_PATH.name} 里没有「{DRAWING_SECTION}」（图纸）这一节，这次图纸只按通用规则转"
+
+
+def format_rules(layout_key: str, *, drawing: bool = False) -> tuple[str, str]:
+    """这种单据在格式上的细节。返回 (接进提示词的那一段, 要说给人听的中文原因，没有就空串)。
+
+    取 `common` 那一节 + 这一种单据自己那一节，原样接在提示词后面；`drawing=True`
+    （原文来自 CAD 图纸）再接 `## drawing` 那一节。
     **取不到要如实说**（铁律 6）：静默少接一段，出来的单据和厂里开的那份差在哪，
     人是看不出来的——同 CLAUDE.md 反复记的「没跑过的活被说成跑完没问题」那一族。
     """
@@ -134,6 +159,12 @@ def format_rules(layout_key: str) -> tuple[str, str]:
     got = _sections(text)
     want = ("common", _RULES_ALIAS.get(layout_key, layout_key))
     parts = [got[k] for k in want if got.get(k)]
+    if drawing:
+        section, why = drawing_rules()
+        if section:
+            parts.append("【图纸规矩（转换规则里的 drawing 一节）】\n" + section)
+        if why:
+            return "\n\n".join(parts), why
     if not parts:
         return "", (f"{_RULES_PATH.name} 里没有「{want[1]}」这一节，"
                     "这一次只按通用规则转。")
@@ -356,6 +387,18 @@ _DRAWING_RULES = (
 )
 
 
+#: 图纸先单独过了一层、这一层拿到的是「料单 + 图纸信息」时多给的几条（2026-09-23）。
+#: 谁是明细、谁是补充要说死：图纸信息是模型整理的、料单是人开的，尺寸数量以料单为准。
+_MIXED_RULES = (
+    "\n原文末尾那段「图纸信息」是图纸**先单独按图纸规矩整理出来的**（模型认的，不是原件）。再加三条：\n"
+    "10. 逐片明细、尺寸、数量、编号一律以料单 / 合同那几份为准；图纸信息里的逐片只用来"
+    "对照，对不上的写进 texts 说明，**不要**拿图纸上的数顶掉料单上的数；\n"
+    "11. 图纸信息里的加工要求 / 技术要求、玻璃配置、项目名称，料单里没有的就补进 requirements / "
+    "product_config / project_name，有的以料单为准；\n"
+    "12. 合同号、单价、金额、定金、提货方式仍然只取合同 / 订单那几份，图纸信息里不会有。\n"
+)
+
+
 def _from_drawing(content: Content) -> bool:
     """这份内容是不是从 CAD 图纸读出来的（几份并在一起时看有没有那段清单的标题）。"""
     return content.fmt == "drawing" or "【模块从图上读出的玻璃清单" in (content.text or "")
@@ -377,12 +420,13 @@ def _file_count(content: Content) -> int:
 
 
 def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
-            drawing: bool = False) -> tuple[str, list[str]]:
+            drawing: bool = False, mixed: bool = False) -> tuple[str, list[str]]:
     """问法。返回 (提示词, 这份模板上的空格 key)。
 
     `files`：这一次并了几份文件（>1 时多给三条「怎么合」的规矩，见 `_MULTI_RULES`）。
     `rules`：`config/prompt_doc_format.md` 里这种单据的格式细节，原样接在规则后面。
     `drawing`：原文来自 CAD 图纸（多给 `_DRAWING_RULES` 那三条）。
+    `mixed`：图纸先单独过了一层，这一层拿到的是「料单 + 图纸信息」（多给 `_MIXED_RULES`）。
     """
     from bll.formats.excel_layouts import template_picture
 
@@ -412,6 +456,7 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
         "6. texts 放剩下那些成段的文字（付款方式、备注条款、账户信息…），别丢。\n"
         + (_MULTI_RULES if files > 1 else "")
         + (_DRAWING_RULES if drawing else "")
+        + (_MIXED_RULES if mixed else "")
         + (("\n【这种单据在格式上的细节】\n"
             "下面这几条讲的是**写法**。它们和上面第 1 条「逐字照抄」冲突的时候以下面为准，"
             "但**只在下面点名的那几格上改写法**，别的一律仍然逐字照抄；"
@@ -446,13 +491,23 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                     "——换一张更清楚的照片，或者先用「提取文字」看看抄不抄得出来。")
         return out
 
+    from bll.formats.drawing_brief import prepare_mixed
     from bll.formats.excel_layouts import load_layout, template_has
 
+    # **图纸和别的文件一起转时，图纸先单独过一层图纸规矩**（2026-09-23 用户拍板）：
+    # 第二层拿到的是「料单 + 一小段图纸信息」，不再是「料单 + 几百条散着的标注」。
+    content, brief, said_mixed = prepare_mixed(content, cfg=cfg, progress=progress,
+                                               should_stop=should_stop)
+    out.flags.extend(said_mixed)
+    mixed = brief is not None and brief.ok
+    from_drawing = _from_drawing(content) and not mixed
+
     layout = load_layout(layout_key)
-    rules, why_no_rules = format_rules(layout_key)
+    # 只要原文来自 CAD 图纸，就把规矩文件里 `## drawing` 那一节也接上（2026-09-23）
+    rules, why_no_rules = format_rules(layout_key, drawing=from_drawing)
     head, blank_keys = _prompt(_DOC_ZH.get(layout_key, "单据"), layout if layout.ok else None,
                                files=_file_count(content), rules=rules,
-                               drawing=_from_drawing(content))
+                               drawing=from_drawing, mixed=mixed)
     if content.text.strip():
         obj, err = _ask(head + content.text + "\n【原文结束】",
                         cfg=cfg, progress=progress, should_stop=should_stop)
@@ -467,10 +522,10 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         out.note = err
         return out
     out.raw = obj
-    out.flags = list(content.flags)
+    out.flags = list(content.flags) + [f for f in said_mixed if f not in content.flags]
     if why_no_rules:
         out.flags.append(why_no_rules)
-    if _from_drawing(content) and isinstance(obj, dict) and _s(obj.get("delivery_mode")):
+    if from_drawing and isinstance(obj, dict) and _s(obj.get("delivery_mode")):
         # **图纸上不会写提货方式，模型给的那一个没有依据**（2026-09-22 真跑：客户的窗型图填成合同，
         # 「自提」被打了勾，图上一个字都没提过）。正式合同上印错运输责任比空着严重得多——
         # 规则 > AI（铁律 1）：不采信，两个框都空着，签之前人手工勾。

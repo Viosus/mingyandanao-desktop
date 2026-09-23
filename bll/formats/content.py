@@ -80,6 +80,10 @@ class Content:
     #: 2026-09-16 实测：同一份扫描合同，整份直发读对了合同号，而我们渲染成图 + 视觉模型
     #: 那条把年份抄错了一年。平台一次最多 256 页，超了才回落到逐页渲染。
     raw_pdf: tuple[str, bytes] | None = None
+    #: 几份并成一份时，**每一份各自的 Content**（只有读出内容的那几份），按放进来的顺序。
+    #: 2026-09-23 图纸要单独过一层 prompt：下游得分得出哪几份是图纸、哪几份是料单，
+    #: 光看拼好的正文分不出（`bll/formats/drawing_brief.split_parts`）。单份内容这里是空的。
+    parts: list = field(default_factory=list)
 
     @property
     def zh(self) -> str:
@@ -189,6 +193,7 @@ def read_contents(paths, *, known: Sniff | None = None) -> Content:
             out.flags.append(f"{p.name}：没读出内容——{got.note or '这一份没能读'}")
             continue
         ok_names.append(p.name)
+        out.parts.append(got)
         out.pages += got.pages
         out.images.extend(got.images)
         out.truncated = out.truncated or got.truncated

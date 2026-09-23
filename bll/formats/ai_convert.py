@@ -252,6 +252,14 @@ _DRAWING_HINT = (
 )
 
 
+#: 图纸先单独过了一层、这一层拿到的是「别的文件 + 图纸信息」时的提示（2026-09-23）
+_MIXED_HINT = (
+    "原文末尾那段「图纸信息」是图纸先单独按图纸规矩整理出来的（模型认的，不是原件）：逐片、尺寸、"
+    "数量以料单 / 单据那几份为准，图纸信息只用来补加工要求、玻璃配置、项目名称，对不上的写进 texts 说明；"
+    "「图纸上由程序整理的清单」那一段是确定性读出来的骨架，可以照它出一张表。"
+)
+
+
 def from_drawing(content: Content) -> bool:
     """这份内容是不是从 CAD 图纸读出来的（几份并在一起时看正文里有没有那段清单的标题）。"""
     return content.fmt == "drawing" or "【模块从图上读出的玻璃清单" in (content.text or "")
@@ -324,6 +332,13 @@ def to_document(content: Content, *, cfg: dict | None = None,
     out.flags = list(content.flags)
     if said_first:
         out.flags.append(said_first)
+    # 图纸和别的文件一起时，图纸先单独过一层图纸规矩（2026-09-23，同 ai_form.fill_doc_form）
+    from bll.formats.drawing_brief import prepare_mixed
+
+    content, brief, said_mixed = prepare_mixed(content, cfg=cfg, progress=progress,
+                                               should_stop=should_stop)
+    out.flags.extend(f for f in said_mixed if f not in out.flags)
+    mixed = brief is not None and brief.ok
 
     if content.kind in ("sheet", "csv") and content.grids:
         # 本来就是表：逐格照搬，**不叫模型**（省 token、也不可能编）。
@@ -348,10 +363,20 @@ def to_document(content: Content, *, cfg: dict | None = None,
         if content.grids:
             hint = ("原文里有几段标着「表 N（列已经按版面对齐，以这一份为准）」，"
                     "那是按页面版面划出来的表格，列与行是准的，以它们为准。")
-        if from_drawing(content):
+        if from_drawing(content) and not mixed:
             # 2026-09-22 用户「提取文字这个功能也要过模型……信息的对应是需要自动切割和语义理解的」：
             # 图上的文字是散着的标注，得告诉模型开头那两段是程序整理的骨架、散文字要按语义归位
             hint += _DRAWING_HINT
+            # 只要原文来自 CAD 图纸，规矩文件里 `## drawing` 那一节也接上（2026-09-23）
+            from bll.formats.ai_form import drawing_rules
+
+            rules, why = drawing_rules()
+            if rules:
+                hint += "\n【图纸规矩（转换规则里的 drawing 一节）】\n" + rules + "\n"
+            if why:
+                out.flags.append(why)
+        if mixed:
+            hint += _MIXED_HINT
         obj, err = _ask_text("下面是从一份文件里抽出来的文字。请把其中所有有用的信息整理出来，"
                              "不要只挑数字。" + hint + _DOC_TEMPLATE
                              + "\n\n【原文开始】\n" + content.text + "\n【原文结束】",
