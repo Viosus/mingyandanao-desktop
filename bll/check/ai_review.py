@@ -262,7 +262,18 @@ def _fill_view(v: FileView, box, bf, p: dict) -> None:
             v.note = "这份表格没读出格子。"
         return
     if fmt in ("pdf_scan", "image"):
-        v.note = "扫描件或图片：模块读不出文字，AI 也没看（不叫视觉模型）。"
+        # 2026-09-23 起扫描件与图片由 `from_files._read_visual` 先让视觉模型逐字抄成文字
+        # （用户「什么格式都要读内容，至于是图还是文字，都要读」），抄出来的字挂在
+        # `BoxFile.text` 上，这里给模型看的就是那一份；没抄出来的照旧说 AI 也没看。
+        text = str(getattr(bf, "text", "") or "")
+        if not text.strip():
+            v.note = "扫描件或图片：视觉模型没抄出文字，AI 也没看。"
+            return
+        v.note = "扫描件或图片：下面的文字是视觉模型逐字抄的，不是原件里的电子文字，要人核。"
+        if len(text) > max_chars:
+            v.note += f"　正文 {len(text)} 字，只给模型看了前 {max_chars} 字"
+            text = text[:max_chars]
+        v.text = text
         return
     text = ""
     if fmt == "docx" or suffix == ".docx":

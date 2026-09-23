@@ -64,6 +64,12 @@ class RulesDialog(QDialog):
         self.changed = False
         self._doc = _rules.RulesDoc()
         self._at = -1                      # 当前选中第几条（-1 = 没选）
+        #: **列表里此刻摆的是哪一节**（section key）。`_commit` 只许写回这一节——
+        #: 2026-09-23 用户报「common 的规则被自动放进 contract，contract 也交换了一个规则
+        #: 回去，甚至顶掉了用户写的一条」：`currentIndexChanged` 是下拉**已经换到新一节之后**
+        #: 才发的，那时按 `_current_section()` 写回，就把编辑框里（旧一节第 N 条）的正文
+        #: 写进了新一节的第 N 条。写回的目标必须是「人刚才在改的那一节」，不是「下拉现在指的那一节」。
+        self._shown_key = ""
         self._filling = False              # 正在重填控件，别把信号当成人的操作
         self.setWindowTitle("转换规则（喂给 AI 的格式细节）")
         self.setMinimumSize(880, 600)
@@ -144,6 +150,15 @@ class RulesDialog(QDialog):
                                     .replace("**", ""))
         self._import_btn.clicked.connect(self._on_import)
         row.addWidget(self._import_btn)
+        # 与公司库同步（2026-09-23 用户：「同一账号在不同电脑上需要用到同一个规则，
+        # 即是说账号内要云同步，需要有一个云同步的按键」）
+        self._sync_btn = QPushButton("与公司库同步")
+        set_btn_role(self._sync_btn, "ghost")
+        self._sync_btn.setToolTip("把这个账号在公司库里存的那一份取回来（公司库那份为准，"
+                                  "本机原来那份先备份）；公司库里还没有就把眼前这份存上去。"
+                                  "要以本机这份为准，改完按「保存」就推上去了。")
+        self._sync_btn.clicked.connect(self._on_sync)
+        row.addWidget(self._sync_btn)
         row.addStretch()
 
         buttons = QDialogButtonBox()
@@ -230,6 +245,7 @@ class RulesDialog(QDialog):
     def _set_doc(self, doc: _rules.RulesDoc) -> None:
         self._doc = doc
         self._at = -1
+        self._shown_key = ""
         self._filling = True
         try:
             self._sec.clear()
@@ -249,6 +265,10 @@ class RulesDialog(QDialog):
         key = self._sec.currentData()
         return self._doc.section(str(key)) if key else None
 
+    def _shown_section(self) -> _rules.Section | None:
+        """列表与编辑框此刻摆的那一节（写回只认它，见 `_shown_key`）。"""
+        return self._doc.section(self._shown_key) if self._shown_key else None
+
     # ------------------------------------------------------------------ 列表
 
     def _has_lead(self, sec) -> bool:
@@ -262,6 +282,7 @@ class RulesDialog(QDialog):
 
     def _fill_list(self, keep: int = 0) -> None:
         sec = self._current_section()
+        self._shown_key = sec.key if sec is not None else ""
         self._filling = True
         try:
             self._list.clear()
@@ -282,12 +303,14 @@ class RulesDialog(QDialog):
 
     def _offset(self) -> int:
         """列表里第 0 行是不是「开头的说明」（是的话条目从第 1 行起）。"""
-        return 1 if self._has_lead(self._current_section()) else 0
+        return 1 if self._has_lead(self._shown_section()) else 0
 
     def _commit(self) -> None:
         """把编辑框里的内容写回当前那一条。**换选中项 / 保存之前都要先走这一句**
         ——不然人刚改完就切走，那几个字一声不吭地没了。"""
-        sec = self._current_section()
+        # **只写回列表此刻摆的那一节**（`_shown_section`），不看下拉指到哪儿了：
+        # 换节时下拉已经先变了，按它写回就是把旧一节的正文塞进新一节同一位置。
+        sec = self._shown_section()
         if sec is None or self._at < 0:
             return
         off = self._offset()
@@ -308,7 +331,7 @@ class RulesDialog(QDialog):
         if self._filling:
             return
         self._commit()
-        sec = self._current_section()
+        sec = self._shown_section()
         self._at = row
         off = self._offset()
         if sec is not None and off and row == 0:
@@ -320,7 +343,7 @@ class RulesDialog(QDialog):
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
-        sec = self._current_section()
+        sec = self._shown_section()
         n = len(sec.entries) if sec is not None else 0
         off = self._offset()
         i = self._at - off
@@ -336,7 +359,7 @@ class RulesDialog(QDialog):
     # ------------------------------------------------------------------ 增删挪
 
     def _on_add(self) -> None:
-        sec = self._current_section()
+        sec = self._shown_section()
         if sec is None:
             return
         self._commit()
@@ -347,7 +370,7 @@ class RulesDialog(QDialog):
         self._note.setText("加了一条。改完按「保存」才落盘。")
 
     def _on_del(self) -> None:
-        sec = self._current_section()
+        sec = self._shown_section()
         at = self._at - self._offset()
         if sec is None or not (0 <= at < len(sec.entries)):
             return
@@ -358,7 +381,7 @@ class RulesDialog(QDialog):
         self._note.setText(f"已经删掉：{gone[:30]}。没保存之前按「关闭」就不算数。")
 
     def _move(self, step: int) -> None:
-        sec = self._current_section()
+        sec = self._shown_section()
         at = self._at - self._offset()
         if sec is None or not (0 <= at < len(sec.entries)):
             return
@@ -413,6 +436,38 @@ class RulesDialog(QDialog):
             said += "　" + got.said
         self._note.setText(said + self._missing_note())
 
+    # ------------------------------------------------------------------ 与公司库同步
+
+    def _on_sync(self) -> None:
+        """「与公司库同步」：公司库那一份为准换进窗里并存到本机；公司库没有就把眼前这份存上去。
+
+        判据在 `rules_store.sync` 一处（**不比时间戳挑新的**，那边写着为什么）。
+        换进来的先把本机原来那份备份，备份在哪写在提示里——人一眼看得见退路。
+        """
+        from bll.formats.rules_store import sync
+
+        who = self._owner()
+        text = self.text()
+        got = self._with_conn(lambda conn: sync(conn, text, owner=who))
+        if got.body:
+            try:
+                path = _cfg.save_prompt_text(RULES_NAME, got.body)
+            except (PermissionError, OSError) as exc:
+                self._note.setText(f"取回了公司库那一份，但存不进本机：{exc}")
+                return
+            self._set_doc(_rules.parse(got.body))
+            self.changed = True
+            self._where.setText(f"现在生效的是：{path}\n保存会写到：{path}（就是这一份）\n"
+                                + self._owner_line())
+        elif got.pushed:
+            # 公司库原来没有、推上去了：本机也要落这一份，不然两边又不一样
+            try:
+                _cfg.save_prompt_text(RULES_NAME, text)
+                self.changed = True
+            except (PermissionError, OSError) as exc:
+                got.said += f"　但本机这份没存下来：{exc}"
+        self._note.setText(got.said + self._missing_note())
+
     # ------------------------------------------------------------------ 导出 / 导入
 
     def _on_export(self) -> None:
@@ -437,7 +492,11 @@ class RulesDialog(QDialog):
         except OSError as exc:
             self._note.setText(f"导出没成：写不了那个位置（{exc}）。换一个目录试试。")
             return
-        self._note.setText(f"已导出：{out}。把这份文件发给别人，"
+        from bll.formats.rules_store import outline
+
+        # **把导出了什么报出来**（2026-09-23 用户「导出规则的功能现在只能错误的导出一部分规则」）：
+        # 导出本来就是整份逐字，但人拿到文件看不出全不全，节数条数摆出来少一节当场看得见
+        self._note.setText(f"已导出：{out}。{outline(text)}。把这份文件发给别人，"
                            "他在这个窗里点「从文件导入」就能用上。")
 
     def _on_import(self) -> None:
@@ -456,8 +515,10 @@ class RulesDialog(QDialog):
         if not body:
             self._note.setText(said)
             return
+        from bll.formats.rules_store import outline
+
         self._set_doc(_rules.parse(body))
-        self._note.setText(said + self._missing_note())
+        self._note.setText(said + outline(body) + "。" + self._missing_note())
 
     # ------------------------------------------------------------------ 说人话
 

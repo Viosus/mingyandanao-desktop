@@ -185,6 +185,12 @@ def make_entry(sec: Section) -> Entry:
     **序号只是新造这一条的起手**，别处的序号一个字都不动（正文里有「按上面第四条」
     这种互相指路的说法）；号码撞了人一眼看得见，自己改就是了。
     """
+    if not uses_ordinals(sec):
+        # 按 `- ` 切的节里，新条目的第二行「- 依据：」也是顶格条目符号，会被切成**第二条**
+        # （2026-09-23 修掉换节写错节那个 bug 之后才暴露：原先 order 那一节先被 common 的
+        # 序号条目顶掉、变成按序号切，用例是靠那个 bug 过的）。缩进两格就是这一条的细则。
+        body = NEW_BODY.replace("\n- ", "\n  - ")
+        return Entry(lines=("- " + body).split("\n") + [""])
     if uses_ordinals(sec):
         head = _cn_number(len(sec.entries) + 1) + "、"
     else:

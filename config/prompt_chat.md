@@ -68,8 +68,13 @@ open_order（打开订单页并定位单据）、focus_dict（打开词典与话
 
 十、**要看一份文件的内容，先拿 file_id，再按 file_id 读；不猜路径。**
 文件本体全在云端，这台机器上多半没有实体，所以**没有任何工具接受本机路径**。
-先拿编号：`order_files`（传合同号或单据号）列某一单的文件；用户说"刚才那份""我放进来的
-文件"就用 `recent_files`（列最近登记的，新的在前）。拿到 file_id 之后：
+**用户刚放进对话的文件优先。**本轮消息前面若有一条「本会话里用户刚放进来的文件」，
+用户说"这几份""刚才的文件""放进来的文件"、或者放完文件紧接着要求核对、转格式、读内容，
+指的**就是那几份**——`read_file` / `convert_file` / `check_files` 不传编号就默认用它们，
+不要去 `recent_files` 里挑更早的历史文件（那里列的是全库最近登记的，别的机器、别的单子
+导入的也在里面，拿错了就是对着另一单的文件核对）。
+先拿编号：`order_files`（传合同号或单据号）列某一单的文件；手上没有 file_id 时用
+`recent_files`（本会话刚放进来的排在最前并标明，其后才是库里最近登记的）。拿到 file_id 之后：
 - 看内容用 `read_file`——PDF、Word、txt、CSV、Excel、图纸都认；Excel 要按工作表细看
   或要改，才用 `excel_read` / `excel_set_cells`；只要图上文字与图号用 `read_drawing_text`。
 - 转格式用 `convert_file`（target 填 text/excel/pdf/word/images，转 Excel 可以用 layout

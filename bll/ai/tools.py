@@ -1121,6 +1121,10 @@ class ToolContext:
     #: 用户点了「停止」没有。转格式那几条会调模型、跑几十秒，不接这个就停不下来
     #: （「停下来不写半截文件」的前提是停得下来）。拿不到就是 None = 不会停。
     should_stop: object = None
+    #: **这个会话里用户刚放进对话的文件**，新的在前：[{file_id, name}]（2026-09-23 用户
+    #: 「如果一个两个或者三个文件被前后脚放进对话框，然后马上要求使用功能，那么默认只读这几个」）。
+    #: read_file / convert_file / check_files 不传编号时默认用它们，不去库里翻历史文件。
+    context_files: list = field(default_factory=list)
 
 
 def _p(props: dict, required: list[str] | None = None) -> dict:
@@ -1167,19 +1171,19 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"order_no": {"type": "string", "description": "合同号或单据号"}}, ["order_no"]),
              _order_files, True),
     ToolSpec("recent_files",
-             "列出库里最近登记的文件（含用户刚拖进对话的那份）：file_id、文件名、单据类型、"
-             "登记时间、挂在哪一单。用户说「刚才那份」「我放进来的文件」而你手上没有 file_id 时用它",
-             _p({"limit": {"type": "integer", "description": "最多列几份，默认 10"}}),
-             _file_tools.recent_files, True),
+             "列出文件编号：先列本会话里用户刚放进对话的那几份（标着「本会话刚放进来的」），"
+             "再列库里最近登记的：file_id、文件名、单据类型、登记时间、挂在哪一单。"
+             "用户说「刚才那份」「我放进来的文件」而你手上没有 file_id 时用它；刚放进来的优先",
+             _p({"limit": {"type": "integer", "description": "库里最近登记的最多列几份，默认 10"}}),
+             _file_tools.recent_files, True, needs_ctx=True),
     ToolSpec("read_file",
              "读一份文件的内容：PDF、Word、txt、CSV、Excel、CAD 图纸都认，返回正文与表格。"
-             "用户让你看某份单据、问它里面写了什么时用这个。"
-             "扫描件与照片没有电子文字，这条会如实说读不出并告诉你走哪条路",
-             _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files / recent_files 查得到）"},
+             "用户让你看某份单据、问它里面写了什么时用这个。file_id 不传 = 用户本会话刚放进来的"
+             "最近那一份。扫描件与照片没有电子文字，这条会如实说读不出并告诉你走哪条路",
+             _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files / recent_files 查得到）；不传 = 本会话刚放进来的最近那份"},
                  "max_chars": {"type": "integer", "description": "最多返回多少字正文，默认 3000"},
-                 "max_rows": {"type": "integer", "description": "每张表最多返回多少行，默认 30"}},
-                ["file_id"]),
-             _file_tools.read_file, True),
+                 "max_rows": {"type": "integer", "description": "每张表最多返回多少行，默认 30"}}),
+             _file_tools.read_file, True, needs_ctx=True),
     ToolSpec("convert_file",
              "把一份或几份文件转成另一种格式（与格式页同一条路）：target 填 text 提取文字 / "
              "excel / pdf / word / images。转 Excel 时 layout 可以指定厂里的单据版式——"
@@ -1188,26 +1192,26 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "留空就由模型看着整理。转出来的文件会直接摆在对话里让用户点开。"
              "转 CAD（DXF）这里做不了，要去格式页定比例。写操作，需用户确认",
              _p({"file_ids": {"type": "array", "items": {"type": "integer"},
-                              "description": "要转的文件编号，可以几份一起转成一份"},
+                              "description": "要转的文件编号，可以几份一起转成一份；不传 = 用户本会话刚放进来的那几份"},
                  "target": {"type": "string",
                             "description": "text / excel / pdf / word / images"},
                  "layout": {"type": "string",
                             "description": "厂里的单据版式，只在 target=excel 时管用；留空=不指定"}},
-                ["file_ids", "target"]),
+                ["target"]),
              _file_tools.convert_file, False, needs_ctx=True),
     ToolSpec("check_files",
              "拿几份文件互相核对（与核对页的核对框同一条路，只读、不落库），"
-             "出一份三节的简单版报告：对得上的 / 要处理的 / 没核成的。"
-             "file_ids 是第一个框，compare_with 是第二个框（要「这两份对一对」时填它）。"
+             "出一份简单版报告。file_ids 是第一个框，compare_with 是第二个框"
+             "（要「这两份对一对」时填它）；file_ids 不传 = 用户本会话刚放进来的那几份一起核对。"
+             "扫描件与照片也读：先让视觉模型抄成文字（恒需人工核对）。"
              "use_ai=true 会让 AI 先看懂文件语义再让模块算数，慢一些",
              _p({"file_ids": {"type": "array", "items": {"type": "integer"},
-                              "description": "第一个核对框里放哪几份文件"},
+                              "description": "第一个核对框里放哪几份文件；不传 = 本会话刚放进来的那几份"},
                  "compare_with": {"type": "array", "items": {"type": "integer"},
                                   "description": "第二个核对框；只核对一批文件时留空"},
                  "use_ai": {"type": "boolean",
-                            "description": "true = 叫 AI 先理解语义（数字仍由模块算）"}},
-                ["file_ids"]),
-             _file_tools.check_files, True),
+                            "description": "true = 叫 AI 先理解语义（数字仍由模块算）"}}),
+             _file_tools.check_files, True, needs_ctx=True),
     ToolSpec("excel_read",
              "读一份 Excel 表格的内容（xlsx/xls）。用户让你看或改某份表时，"
              "先用这个把现状读出来。文件本体在云端，按 file_id 自动取回，不需要路径",

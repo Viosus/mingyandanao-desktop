@@ -269,11 +269,27 @@ def test_box_check_never_touches_the_database() -> None:
 
 
 def test_box_check_never_calls_a_model() -> None:
-    """用户：「这部分最好少用 ai 辅助，能用模块用模块」。这里是零 AI。"""
-    for name in ("from_files.py", "cross_box.py"):
-        src = (ROOT / "bll" / "check" / name).read_text(encoding="utf-8")
-        for banned in ("llm_client", "bll.ai.", "vision", "qwen"):
-            assert banned not in src, f"{name} 里出现了模型调用：{banned}"
+    """用户：「这部分最好少用 ai 辅助，能用模块用模块」。电子文字这里是零 AI。
+
+    2026-09-23 起**唯一的例外**是扫描件与图片（用户「不能因为给的是 pdf 或者 png 文件就不读
+    其中文字了……至于是图还是文字，都要读」）：`from_files._transcribe` / `_recognize_table`
+    借格式页那条路让视觉模型抄字。所以这条用例改成：模块顶层不许 import 模型那一层，
+    模型相关的 import 只许出现在那两个函数体里（缩进的）；`cross_box` 仍然一字不许碰。
+    """
+    import re
+
+    src = (ROOT / "bll" / "check" / "from_files.py").read_text(encoding="utf-8")
+    for banned in ("llm_client", "bll.ai.", "qwen"):
+        assert banned not in src, f"from_files.py 里出现了模型调用：{banned}"
+    top_level = [ln for ln in src.splitlines() if re.match(r"^(from|import)\s", ln)]
+    assert not any("ai_convert" in ln or "scan_material" in ln or "formats.content" in ln
+                   for ln in top_level), top_level
+    inside = re.findall(r"^\s+from bll\.(formats\.ai_convert|parsers\.scan_material) import",
+                        src, re.M)
+    assert inside, "扫描件抄录那条路应该存在，且只在函数体里 import"
+    src = (ROOT / "bll" / "check" / "cross_box.py").read_text(encoding="utf-8")
+    for banned in ("llm_client", "bll.ai.", "vision", "qwen", "ai_convert", "scan_material"):
+        assert banned not in src, f"cross_box.py 里出现了模型调用：{banned}"
 
 
 def test_cross_box_rules_have_chinese_names() -> None:
@@ -323,13 +339,19 @@ def test_read_box_recognises_a_contract_by_content_not_by_filename() -> None:
 
 
 @pytest.mark.skipif(not SCAN.is_file(), reason="samples/ 不在本机")
-def test_scanned_pdf_is_reported_as_unreadable_not_guessed() -> None:
-    """扫描件没有可靠的自动读取路径（CLAUDE.md 实测），如实说，且**不能说「已登记档案」**
-    ——按框核对一个字节都没写，那句是假话。"""
+def test_scanned_pdf_is_reported_as_unreadable_not_guessed(monkeypatch) -> None:
+    """扫描件 2026-09-23 起先让视觉模型抄字；模型抄不出（这里打桩成没成）就如实说没读，
+    且**不能说「已登记档案」**——按框核对一个字节都没写，那句是假话。
+    （2026-09-23 第一次跑时这条真打了模型：本机 llm.yaml 是真配置，`conftest` 从此把模型
+    钉成 mock；这里再打一道桩，别让一条判扫描件的用例去等四分钟的真模型。）"""
+    from bll.check import from_files as ff
+
+    monkeypatch.setattr(ff, "_transcribe", lambda path: ("", "", "模型服务没配"))
     box = read_box([str(SCAN)], label="核对框 2")
     note = box.files[0].note
+    assert box.files[0].fmt == "pdf_scan"
     assert not box.files[0].read and not box.has_content()
-    assert "识别结果不可靠" in note and "人工" in note
+    assert "视觉模型抄录也没成" in note and "模型服务没配" in note
     assert "只登记了档案" not in note, note
 
 

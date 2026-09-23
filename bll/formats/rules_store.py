@@ -213,7 +213,8 @@ def import_from(path: str | Path) -> tuple[str, str]:
     """
     p = Path(path)
     try:
-        raw = p.read_text(encoding="utf-8")
+        # `utf-8-sig`：记事本另存的 UTF-8 带 BOM，带着它来历那一行认不出、第一行也不再顶格
+        raw = p.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
         # 别人用记事本另存过：Windows 记事本的「ANSI」就是本机代码页
         try:
@@ -232,3 +233,86 @@ def import_from(path: str | Path) -> tuple[str, str]:
     else:
         said = f"已读入「{p.name}」（这份文件里没写来历，当成一份规则原文收下）。"
     return body, said + "还没保存——看一眼没问题再按保存。"
+
+
+def outline(text: str) -> str:
+    """这份规矩里有几节、每节几条——一句人话，导出 / 导入时说给人听。
+
+    2026-09-23 用户报「导出规则的功能现在只能错误的导出一部分规则」：导出本来就是整份
+    （`export_text` 正文逐字），但人拿到一份文件看不出「全不全」。现在导出与导入都把
+    节数与条数报出来，少了一节当场看得见。
+    """
+    from bll.formats import rules_doc
+
+    doc = rules_doc.parse(text or "")
+    if not doc.sections:
+        return "里面一节都没有"
+    bits = []
+    for sec in doc.sections:
+        n = len(sec.entries)
+        lead = 1 if any(ln.strip() for ln in sec.lead) else 0
+        bits.append(f"{sec.key} {n} 条" + ("（另有开头的说明）" if lead else ""))
+    total = sum(len(s.entries) for s in doc.sections)
+    return f"共 {len(doc.sections)} 节 {total} 条：" + "、".join(bits)
+
+
+def backup_local() -> Path | None:
+    """把本机工作副本另存一份再动它。返回备份路径；本机没有那一份就返回 None。"""
+    here, path = load_prompt_text(RULES_NAME)
+    if path is None or not here:
+        return None
+    from bll.config import user_config_dir
+
+    out = user_config_dir() / f"{RULES_NAME}.{clock.stamp()}.bak"
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(here, encoding="utf-8")
+    except OSError:
+        return None
+    return out
+
+
+@dataclass
+class SyncOutcome:
+    """「与公司库同步」按下去之后发生了什么。`body` 非空 = 公司库那一份要换进窗里。"""
+
+    ok: bool = False
+    said: str = ""
+    body: str = ""
+    backup: str = ""
+    #: 公司库原来没有、这一次把眼前这份推上去了（调用方据此把本机那份也落盘）
+    pushed: bool = False
+
+
+def sync(conn, text: str, *, owner: Owner | None = None) -> SyncOutcome:
+    """同一个账号在几台机器上用同一份规则（2026-09-23 用户：「账号内要云同步，
+    需要有一个云同步的按键」）。
+
+    判据只有一条：**公司库那一份是这个人的规则的真身**（2026-09-20「拉下来才是权威」）。
+    - 公司库有、且与眼前这份不一样 → 取回公司库那一份（先把本机那份备份，`backup` 里说在哪）；
+    - 公司库有、与眼前这份一样 → 什么都不动，说一句一致；
+    - 公司库没有（第一次用） → 把眼前这份存上去（存本机由调用方按保存那条路做）；
+    - 表还没建 / 连不上 → 如实说，一个字都不动。
+    **不做「比时间戳挑新的」**：本机文件的改动时间在换机器、复制、恢复之后都不可信，
+    按它挑会把人刚在另一台机器上存的规矩冲掉。要以本机为准，改完按保存就推上去了。
+    """
+    who = owner or current_owner()
+    if not who.username:
+        return SyncOutcome(said="这台机器没有登录公司账号，公司库里没有「这个人」的那一份，同步不了。"
+                                "登录之后再点。")
+    body, when, why = fetch(conn, who)
+    if why:
+        return SyncOutcome(said=why)
+    if not body:
+        got = push(conn, text, owner=who)
+        return SyncOutcome(ok=got.ok, pushed=got.ok,
+                           said=("公司库里原来没有你的规则，已把眼前这一份存上去。" + got.said)
+                           if got.ok else got.said)
+    if body == (text or ""):
+        return SyncOutcome(ok=True, said=f"与公司库一致（云端存于 {when or '未知时间'}），不用动。")
+    kept = backup_local()
+    return SyncOutcome(ok=True, body=body, backup=str(kept or ""),
+                       said=(f"公司库里那一份（存于 {when or '未知时间'}）与这台机器上的不一样，"
+                             "已按公司库那一份为准换进来并存到本机"
+                             + (f"；本机原来那一份备份在 {kept}" if kept else "")
+                             + "。要是本机这份才是你要的，改回去按「保存」就会推上去。"))

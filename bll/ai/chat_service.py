@@ -85,6 +85,32 @@ class TurnState:
     #: 用户这一轮说的原话。分流（bll/ai/router.py）按它判长难；**必须存在 state 上**
     #: ——确认卡片回程时 messages 末尾是 tool 结果，从那儿反推会拿到错的东西。
     user_text: str = ""
+    #: 这个会话里用户刚放进对话的文件（新的在前，[{file_id, name}]）。工具不传编号时
+    #: 默认用它们（`ToolContext.context_files`）；确认卡片回程也从这里带，别从 messages 反推。
+    context_files: list = field(default_factory=list)
+
+
+def context_files_note(files: list[dict]) -> str:
+    """摆在用户这句话前面的那条 system 提示：本会话刚放进来的是哪几份（2026-09-23）。
+
+    用户原话：「当 ai 会话窗使用核对和格式功能的时候，时常读错文件，引用错误的历史文件。
+    如果一个两个或者三个文件被前后脚放进对话框，然后马上要求使用功能，那么默认只读这几个。」
+    模型此前只能靠 `recent_files` 猜——那里列的是**全库**最近登记的文件，别的机器、别的单子
+    导入的也在里面，于是「刚放进来的两份」常常被换成库里更早的历史文件。
+    """
+    rows = []
+    for f in files[:12]:
+        try:
+            fid = int(f.get("file_id"))
+        except (TypeError, ValueError):
+            continue
+        rows.append(f"#{fid} {str(f.get('name') or '').strip() or '（无文件名）'}")
+    if not rows:
+        return ""
+    return ("【本会话里用户刚放进来的文件，新的在前】" + "、".join(rows)
+            + "。用户说「这几份」「刚才的文件」「放进来的文件」，或放完文件紧接着要求核对、"
+              "转格式、读内容，指的就是它们：read_file / convert_file / check_files 不传编号"
+              "就默认用这几份，不要去 recent_files 里挑更早的历史文件。")
 
 
 def _current_stage_key(conn) -> str:
@@ -288,8 +314,15 @@ class ChatService:
 
     # ---- 一轮对话 ----
 
-    def run_turn(self, session_id: int, user_text: str, on_event) -> TurnState | None:
-        """执行一轮。需要确认时返回挂起的 TurnState（UI 拿它调 resume）；否则返回 None。"""
+    def run_turn(self, session_id: int, user_text: str, on_event, *,
+                 context_files: list | None = None) -> TurnState | None:
+        """执行一轮。需要确认时返回挂起的 TurnState（UI 拿它调 resume）；否则返回 None。
+
+        `context_files`：这个会话里用户刚放进对话的文件（新的在前，[{file_id, name}]），
+        对话页从拖进来的卡片上收的。**只挂在本轮**：写成一条 system 提示摆在用户这句话前面、
+        并交给工具当缺省——不进 chat_turns（历史里那几份文件是「当时的」，下一轮用户再放
+        别的文件时不该还指着旧的）。
+        """
         try:
             history = self.load_history(session_id)[-_HISTORY_TURNS:]
 
@@ -318,12 +351,17 @@ class ChatService:
         messages: list[dict] = [{"role": "system", "content": prompt}]
         for turn in history:
             messages.append({"role": turn["role"], "content": turn["content"]})
+        files = [dict(f) for f in (context_files or []) if isinstance(f, dict) and f.get("file_id")]
+        if files:
+            # 刚放进来的那几份**摆在用户这句话前面**，模型一眼看得到；不存历史（见 docstring）
+            messages.append({"role": "system", "content": context_files_note(files)})
         messages.append({"role": "user", "content": user_text})
 
         user_turn_id = self._save_turn(session_id, "user", user_text)
         state = TurnState(session_id=session_id, messages=messages,
                           db_path=self._db_path, mode=mode,
-                          user_turn_id=user_turn_id, user_text=user_text)
+                          user_turn_id=user_turn_id, user_text=user_text,
+                          context_files=files)
         return self._loop(state, on_event)
 
     def resume(self, state: TurnState, approved: bool = True, on_event=None, *,
@@ -568,7 +606,8 @@ class ChatService:
                     mode=state.mode if state else "normal",
                     source_ref=(f"session:{state.session_id}/turn:{state.user_turn_id}"
                                 if state else ""),
-                    should_stop=self._should_stop)
+                    should_stop=self._should_stop,
+                    context_files=list(getattr(state, "context_files", []) or []))
                 result = spec.handler(conn, args, ctx)
             else:
                 result = spec.handler(conn, args)

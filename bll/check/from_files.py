@@ -16,10 +16,16 @@ AI 辅助，能用模块用模块」。
 1. **一律不落库、不归档、不上云**。`read_box` 只读文件，一个字节都不写；
    框里的比对结果是即时的，看完就没了。要留档仍走接单页/核对页的「订单云文件夹」
    导入口（`bll.sources.importer.import_paths`）——两件事分开，别混。
-2. **零 AI**。认格式、选解析器、读图纸文字全是确定性模块（`parsers/registry`、
+2. **电子文字一律零 AI**。认格式、选解析器、读图纸文字全是确定性模块（`parsers/registry`、
    `parsers/xls_*`、`parsers/pdf_*`、`bll/drawings.open_any_drawing`）。
-   扫描件与图片没有可靠的自动读取路径（CLAUDE.md 实测：6 个字段最好只对 1 个），
-   这里**如实说读不出**并指去格式页那条「识别 + 逐格人工核对」的路，绝不偷偷叫模型。
+   **唯一的例外是扫描件与图片**（2026-09-23 用户：「核对功能不应该受到文件本身的 tag 的
+   影响……不能因为给的是 pdf 或者 png 文件就不读其中文字了，而是什么格式都要读内容，
+   至于是图还是文字，都要读」）：它们没有电子文字，`_read_visual` 先让视觉模型把图上的字
+   逐字抄下来（与格式页「提取文字」同一条路 `bll/formats/ai_convert.extract_text`），
+   抄出来的字像逐片明细时再按料单识别一遍读成料单行；**两步的产物都是模型认的、恒需人工
+   核对**，`BoxFile.by_model` 标着、报告里说着。2026-08-27「视觉识别不可用于自动抽取业务
+   数据」的口径没有推翻：这里不入库、不落档，只是把它们摆进核对里让规则去比。
+   开关与阈值在 `config/check_rules.yaml` 的 `visual` 段（代码层同样缺省）。
 3. **判据一份**。判一份 xls 是合同还是料单用的是导入链路那同一个 `_sniff_xls`
    （看内容不看文件名）；PDF 分合同/任务单用的是 `pdf_contract.is_contract_pdf`。
    两处判据分家，就会出现「导进去认成合同、拖进框认成料单」这种鬼事。
@@ -31,6 +37,7 @@ AI 辅助，能用模块用模块」。
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -52,6 +59,10 @@ class BoxFile:
     #: 有没有读出可核对的内容。False 的照样列在界面上，配 note 说清原因（铁律 3）
     read: bool = False
     note: str = ""
+    #: 内容是**模型认的**（扫描件 / 图片让视觉模型抄的），不是文件里的电子文字——恒需人工核对
+    by_model: bool = False
+    #: 视觉模型抄出来的全文（只有 by_model 的那几份有），给 AI 核对看的就是它
+    text: str = ""
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -107,9 +118,12 @@ class Box:
             n = sum(len(t.rows) for t in self.tables)
             bits.append(f"普通表格 {len(self.tables)} 张（{n} 行）")
         unread = sum(1 for f in self.files if not f.read)
+        by_model = sum(1 for f in self.files if f.read and f.by_model)
         if not bits:
             return f"{len(self.files)} 份文件都没读出可核对的内容"
         said = "、".join(bits)
+        if by_model:
+            said += f"（其中 {by_model} 份是扫描件或图片，内容由视觉模型抄录、需人工核对）"
         if self.dropped_views:
             said += (f"（其中 {self.dropped_views} 份是同一批玻璃的另一种写法，"
                      "只算一份）")
@@ -213,16 +227,8 @@ def read_into(box: Box, path: Path) -> None:
     elif kind == "docx":
         _read_docx(box, path, "docx")
     elif kind in ("pdf_scan", "pdf_scan_marked", "image"):
-        fmt = "image" if kind == "image" else "pdf_scan"
-        # 扫描件与手绘照片：只留一张预览，**不假装读出了内容**（CLAUDE.md 实测结论）。
-        # 说辞与导入链路共用一份（readout.skip_reason），免得两处说法不一致。
-        from bll.drawings import open_any_drawing
-
-        box.drawings.append(open_any_drawing(path, fmt=fmt))
-        box.files.append(BoxFile(
-            path=str(path), fmt=fmt, doc_kind="drawing", read=False,
-            note=readout.skip_reason(fmt, registered=False)
-            + "要把上面的内容录进来，去格式页做「识别 + 逐格人工核对」。"))
+        # 扫描件与照片：先让视觉模型把字抄下来再比（2026-09-23，见文件头第 2 条）
+        _read_visual(box, path, "image" if kind == "image" else "pdf_scan")
     elif kind == "text":
         # 纯文本（含改了名的 txt）：当文字读，参与图号与文字比对
         _read_text(box, path)
@@ -238,6 +244,134 @@ def read_into(box: Box, path: Path) -> None:
         else:
             why = f"这是{got.zh}，还不能在核对里解析，这一次没有读它的内容。"
         box.files.append(BoxFile(path=str(path), fmt=kind, note=why))
+
+
+#: `config/check_rules.yaml` 的 `visual` 段读不到时的缺省（升级机器上那份 YAML 是装机那天
+#: 铺的，新增的段一行都读不到——放行前审那条教训）。
+_VISUAL_DEFAULTS: dict = {"enabled": True, "material_table": True, "min_piece_lines": 3}
+
+#: 一行里「数字 × 数字」这样的尺寸（宽高都是三四位毫米数，中间是 × x * | 或空白）
+_SIZE_PAIR_RE = re.compile(r"(?<!\d)\d{3,4}(?:\.\d+)?\s*(?:[×xX*|]|\s)\s*\d{3,4}(?:\.\d+)?(?!\d)")
+
+
+def visual_params(cfg: dict | None = None) -> dict:
+    """`visual` 段逐项覆盖缺省；不传 cfg 就现读 check_rules.yaml（铁律 4）。"""
+    if cfg is None:
+        try:
+            from bll.config import load_check_rules
+
+            cfg = load_check_rules() or {}
+        except Exception:  # noqa: BLE001 - 配置坏了按缺省走，别让核对整个跑不起来
+            cfg = {}
+    section = (cfg or {}).get("visual") or {}
+    out = dict(_VISUAL_DEFAULTS)
+    for key in _VISUAL_DEFAULTS:
+        if isinstance(section, dict) and section.get(key) is not None:
+            out[key] = section[key]
+    out["enabled"] = bool(out["enabled"])
+    out["material_table"] = bool(out["material_table"])
+    try:
+        out["min_piece_lines"] = max(1, int(out["min_piece_lines"]))
+    except (TypeError, ValueError):
+        out["min_piece_lines"] = _VISUAL_DEFAULTS["min_piece_lines"]
+    return out
+
+
+def looks_like_piece_list(text: str, min_lines: int = 3) -> bool:
+    """抄出来的字像不像逐片明细：至少 `min_lines` 行里各有一对「数字 × 数字」的尺寸。
+    像才叫第二次模型按料单识别（一次几十秒），合同 / 说明 / 照片上的几行字不叫。"""
+    n = sum(1 for line in (text or "").splitlines() if _SIZE_PAIR_RE.search(line))
+    return n >= max(1, int(min_lines))
+
+
+def _transcribe(path: Path) -> tuple[str, str, str]:
+    """让视觉模型把这份扫描件 / 图片上的字逐字抄下来。返回 (全文, 用的什么法子, 没成的原因)。
+
+    走的是格式页「提取文字」那条路（`content.read_content` → `ai_convert.extract_text`）：
+    整份扫描 PDF 直发文字模型自己 OCR、图片交给视觉模型，判据与上限都在那边，这里不另写一份。
+    **用例靠打桩这个函数**，别把它内联进 `_read_visual`。
+    """
+    from bll.formats.ai_convert import extract_text
+    from bll.formats.content import read_content
+
+    content = read_content(path)
+    if not content.ok:
+        return "", "", content.note or "这份文件打不开。"
+    got = extract_text(content)
+    if not got.ok or not (got.text or "").strip():
+        return "", "", got.note or "模型没抄出文字。"
+    return got.text, got.method or "视觉模型逐字抄录", ""
+
+
+def _recognize_table(path: Path):
+    """抄出来的字像料单时，再按料单识别一遍（`scan_material.recognize_material_photo`，
+    只看第 1 页），读成 MaterialList 交给规则算。返回 (料单 | None, 一句中文说明)。
+
+    每一行都勾上（`selected=True`）：核对要看全表，自检有疑问的行也要进规则去比，
+    而不是像入库那条路那样先剔掉——这里一个字都不入库。
+    """
+    from bll.formats.content import first_page_png
+    from bll.formats.to_order import scan_to_material_list
+    from bll.parsers.scan_material import recognize_material_photo
+    from bll.parsers.scan_selfcheck import selfcheck
+
+    png, why = first_page_png(path)
+    if not png:
+        return None, why
+    table = recognize_material_photo(png, source_file=str(path))
+    if not table.detail_rows:
+        return None, table.note or "模型没认出料单表格。"
+    selfcheck(table)                 # 不带 conn：不做库内比对（这条路一个字节都不碰库）
+    for row in table.detail_rows:
+        row.selected = True
+    ml, _skipped = scan_to_material_list(table, source_file=str(path))
+    if not ml.sheets:
+        return None, "识别出来的行一行都没有编号与尺寸。"
+    n = sum(len(sh.lines) for sh in ml.sheets)
+    bad = len(table.problem_rows)
+    ml.warnings.append("这份料单是视觉模型从扫描件 / 图片上认出来的（只看了第 1 页），"
+                       "每一格都要人对着原件核，不能直接入库")
+    said = (f"读成 {n} 行料单（只看第 1 页）"
+            + (f"，其中 {bad} 行自检有疑问" if bad else "")
+            + (f"，整表 {len(table.issues)} 处对不上" if table.issues else "")
+            + "；这些数都是模型认的")
+    return ml, said
+
+
+def _read_visual(box: Box, path: Path, fmt: str) -> None:
+    """扫描件 / 图片：先让视觉模型抄成文字，像料单再识别成料单行。开关在 `visual` 段。"""
+    from bll.drawings import open_any_drawing
+
+    box.drawings.append(open_any_drawing(path, fmt=fmt))       # 预览照旧留着（双击能打开）
+    cfg = visual_params()
+    what = "图片" if fmt == "image" else "扫描件"
+    if not cfg["enabled"]:
+        box.files.append(BoxFile(
+            path=str(path), fmt=fmt, doc_kind="drawing", read=False,
+            note=readout.skip_reason(fmt, registered=False)
+            + "（check_rules.yaml 的 visual 段把「让视觉模型抄录」关掉了，这一次没读它的内容。）"))
+        return
+    text, how, why = _transcribe(path)
+    if not text.strip():
+        box.files.append(BoxFile(
+            path=str(path), fmt=fmt, doc_kind="drawing", read=False,
+            note=f"{what}：没有电子文字，让视觉模型抄录也没成——{why}"
+                 "　这一次没有读它的内容。"))
+        return
+    box.texts.append(text)
+    note = (f"{what}：没有电子文字，视觉模型逐字抄出 {len(text)} 字（{how}），"
+            "每个字都要人对着原件核。")
+    doc_kind = "text"
+    if cfg["material_table"] and looks_like_piece_list(text, cfg["min_piece_lines"]):
+        ml, said = _recognize_table(path)
+        if ml is not None:
+            box.material_lists.append(ml)
+            doc_kind = "material_list"
+            note += "　抄出来的字像逐片明细，又按料单识别了一遍：" + said + "。"
+        else:
+            note += "　抄出来的字像逐片明细，但按料单识别没成：" + (said or "未提供原因") + "。"
+    box.files.append(BoxFile(path=str(path), fmt=fmt, doc_kind=doc_kind, read=True,
+                             by_model=True, text=text, note=note))
 
 
 def _read_sheet(box: Box, path: Path, fmt: str) -> None:

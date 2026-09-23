@@ -1782,6 +1782,67 @@
   Win7 三关都重跑过（PySide2：14 个模态入口全通——比上次多的那个就是这扇新窗；20 处右键全通；
   导入名与枚举零缺失）。测试 `tests/test_chat_drop_and_box_roles_offscreen.py`。
 
+- **一句话报的六条（2026-09-23）：规则窗换节写错节、云同步键、导出导入、对话默认用刚放进来的文件、
+  核对框也读扫描件与图片**。逐条与结论：
+  ① **「common 的规则被自动放进 contract，contract 也交换了一个规则回去，甚至顶掉了用户写的一条……
+  ai 会话框和 ai 转格式功能可以有读规则的权限，但不能有改写权限」——不是 AI 写的，是规则窗自己
+  写错了节**。`RulesDialog._on_section` 先 `_commit()` 再换列表，而 `currentIndexChanged` 是下拉
+  **已经指到新一节之后**才发的，`_commit` 按 `_current_section()` 写回，就把编辑框里（旧一节第 N 条）
+  的正文写进了新一节第 N 条。离屏复现一次就中；用户数据盘那份的伤口逐条对得上：contract 的
+  「一、抬头那几格」进了 common 与 statement 的第 1 条、common 的「七」顶掉了 contract 的「八」
+  （用户那条**找不回来了**，contract 现在是 四五六七九 没有八）、common 的「三、玻璃配置」被一条
+  草稿顶掉。修法：`_shown_key` 记着列表此刻摆的是哪一节，写回只认它（`_shown_section()`），
+  `_offset` / 增删挪同理。**已把用户那份修回来**（备份 `prompt_doc_format.md.20260923-before-repair.bak`，
+  同目录）：放回 common 一、三与 statement 那一条，去掉 contract 里那份 common 七的复制件，用户自己写的
+  四五六七九一字没动。全仓 `bll/ai`、`bll/formats`、`activity` 里没有一处写规则文件
+  （`test_ai_and_conversion_code_only_read_the_rules_never_write` 钉着）。
+  修掉之后**暴露一条老的**：`make_entry` 给按 `- ` 切的节造的新条目，第二行「- 依据：」也是顶格
+  条目符号，一存就成两条——`test_a_new_entry_survives_being_reparsed[order]` 此前是**靠那个 bug 过的**
+  （order 那一节先被 common 的序号条目顶掉、变成按序号切）。现在细则行缩进两格。
+  ② **「同一账号在不同电脑上需要用到同一个规则……需要有一个云同步的按键」**：规则窗多一颗
+  「与公司库同步」（`rules_store.sync`）——公司库有且不同 → 备份本机那份、按公司库为准换进窗里并存本机；
+  一样 → 说一致；公司库没有 → 把眼前这份推上去。**不比时间戳挑新的**（本机文件的改动时间在换机、
+  复制、恢复之后都不可信）。**但 RDS 上 `erpf_doc_rules` 至今没建**（当天 SHOW GRANTS 实查，
+  `erpf_app` 只有逐表 DML、没有 CREATE），所以打开窗时的自动拉取、保存时的推送、这颗新键此刻在每台机器上
+  都只能说「表还没建」——**云同步真正生效要管理员执行 `tools/db_migrate_to_mysql.py --print-ddl`
+  里 doc_rules 那一条 + `--print-grants` 里对应的 GRANT**，缺一不可（只建不授的症状与没建一样）。
+  ③ **「导出规则的功能现在只能错误的导出一部分规则」**：导出本来就是整份逐字（真文件上四节 20 条
+  往返相同）——用户看到的「一部分」是 ① 顶坏之后的内容。现在导出 / 导入的提示都写「共 N 节 M 条：
+  common 8 条、contract 8 条…」（`rules_store.outline`），少一节当场看得见；
+  ④ **「没有测试过导入规则的功能」**：`import_from` 改 `utf-8-sig`（记事本另存的 UTF-8 带 BOM，
+  带着它来历那一行认不出、第一行不再顶格），四种样子（原样 / BOM / CRLF / GBK）的导入都拆成同样的节与条，
+  锁在 `tests/test_rules_sync_and_sections.py`。
+  ⑤ **「当 ai 会话窗使用核对和格式功能的时候，时常读错文件，引用错误的历史文件……前后脚放进对话框，
+  然后马上要求使用功能，那么默认只读这几个」**：模型此前只能靠 `recent_files` 猜，而那里列的是
+  **全库**最近登记的文件（别的机器、别的单子导入的也在）。现在对话页记住本会话里拿到 file_id 的文件
+  （`_session_files`，只在内存、换会话就换一份），每轮随消息交给 `run_turn(context_files=)`：
+  用户那句话前面多一条 system 提示（`chat_service.context_files_note`，**不进历史**），
+  `ToolContext.context_files` 交给工具，`read_file` / `convert_file` / `check_files` 不传编号就默认用
+  它们（`file_tools._default_ids`，工具面上那几个 `required` 随之放开），`recent_files` 先列它们并标明。
+  提示词铁律十加了「刚放进对话的文件优先」。
+  ⑥ **「核对功能不应该受到文件本身的 tag 的影响……不能因为给的是 pdf 或者 png 文件就不读其中文字了，
+  而是什么格式都要读内容，至于是图还是文字，都要读」**：核对框里的扫描件与图片此前只留预览、如实说读不出
+  （2026-09-11「零 AI」）。现在 `from_files._read_visual`：先让视觉模型逐字抄字（借格式页「提取文字」
+  那条 `ai_convert.extract_text`，整份扫描 PDF 直发、图片走视觉），抄出来的字进 `box.texts`
+  （参与图号比对）、挂 `BoxFile.text`（AI 核对 `ai_review._fill_view` 从此看得到扫描件）；
+  像逐片明细（`looks_like_piece_list`，至少 3 行「数字×数字」）再按料单识别一遍
+  （`scan_material.recognize_material_photo`，只看第 1 页，每行都勾上）读成料单行交给规则算。
+  **两步的产物都是模型认的**：`BoxFile.by_model`、料单 `warnings`、`summary_text` /
+  报告 scope 里写着「视觉模型抄录、需人工核对」；抄不出来照旧如实说没读。开关与阈值在
+  `check_rules.yaml` 的 `visual` 段（代码层同样缺省，升级机器读不到那一段也是开着的）。
+  **零 AI 那条测试改成「模型 import 只许在那两个函数体里」**，`cross_box` 一字不许碰；
+  2026-08-27「视觉识别不可用于自动抽取业务数据」没推翻——这里不入库、不落档。
+  **真跑过一次（无意的）**：`test_scanned_pdf_is_reported_as_unreadable_not_guessed` 第一次跑时
+  真打了模型——冠鲁那份回传合同扫描件直发 qwen3.8-flash 28.8 秒抄出全文（供需方、地址、电话逐行），
+  接着 qwen3.8-max 视觉按料单识别 234.9 秒。抄字那一半好用；四分钟那一半要人等。
+  **顺带查实并堵上的一个洞**：全套测试「零联网」此前**没有任何一处在守**——CLAUDE.md 写着
+  「llm mock 模式」，靠的是各用例自己打桩；开发机数据盘 llm.yaml 是真配置，一条没打桩的用例就打网。
+  现在 `tests/conftest.py` 的 autouse `_never_call_the_real_model` 把 `llm_client.load_llm_config`
+  钉成带 `mock: true` 的真配置（模型名、家都在，只是不打网）。要真跑请写脚本，别进 pytest。
+  测试：`tests/test_rules_sync_and_sections.py`、`tests/test_check_visual_and_chat_context.py`。
+  **没做的**：`erpf_doc_rules` 仍要管理员建；对话里的 `check_files(use_ai=true)` 与扫描件料单识别
+  那条没在对话里真跑过（只在核对框那条路无意跑到过一次）。
+
 - **阶段五步**（2026-09-05 起）：接单 → 格式 → 核对 → 报价 → 交付。独立的「图纸」页已裁
   （用户：格式与图纸本是一个功能，就是把各种格式的表格与图纸转成 Excel 与 CAD）；
   `bll/dwg/` 的读图能力保留给格式页与文件预览。

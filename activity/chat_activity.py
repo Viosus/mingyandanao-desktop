@@ -125,6 +125,11 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._compact = False
         #: 拖进来还没处理完的文件卡片 {路径: 卡片}
         self._drop_cards: dict = {}
+        #: 每个会话里用户放进对话、已经拿到 file_id 的文件 {session_id: [{file_id, name}, …]}，
+        #: 先放的在前。每一轮发给对话服务，工具不传编号时默认只用这几份（2026-09-23 用户
+        #: 「时常读错文件，引用错误的历史文件……前后脚放进对话框……默认只读这几个」）。
+        #: 只在内存里：换个会话、重开程序就从头记——历史里那几份是「当时的」。
+        self._session_files: dict = {}
         #: 会话里开着的表单卡片 {form_key: 卡片}
         self._form_cards: dict = {}
         #: 本轮调过的工具名（右侧功能栏显示）
@@ -819,7 +824,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._set_busy(True)
         self._turn_tools = []
         self._current_block = None
-        worker = ChatTurnWorker(self._service, self._session_id, text, self)
+        worker = ChatTurnWorker(self._service, self._session_id, text, self,
+                                context_files=self.context_files())
         self._wire_worker(worker)
         self._worker = worker
         worker.start()
@@ -975,6 +981,27 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._drop_cards[path] = card
         self._scroll_to_bottom()
 
+    def _remember_file(self, result, path: str) -> None:
+        """这份文件在本会话里拿到了 file_id：记下来，下一轮发给对话服务当缺省（2026-09-23）。
+
+        只记**拿到编号的**（登记成了、或解析入库成了）；取消的、导入失败的没有编号，
+        模型也读不了它。同一份放两次只记一次，但挪到最后——「刚放进来的」按最近那次算。
+        """
+        if self._session_id is None or not getattr(result, "ok", False):
+            return
+        fid = getattr(result, "file_id", None)
+        if not fid:
+            return
+        rows = self._session_files.setdefault(self._session_id, [])
+        rows[:] = [r for r in rows if r.get("file_id") != int(fid)]
+        rows.append({"file_id": int(fid), "name": Path(path).name})
+
+    def context_files(self) -> list[dict]:
+        """本会话里用户放进对话、已有 file_id 的文件，**新的在前**（每轮随消息发给对话服务）。"""
+        if self._session_id is None:
+            return []
+        return [dict(r) for r in reversed(self._session_files.get(self._session_id, []))]
+
     def _pick_from_disk(self) -> None:
         """「文件」按钮：从电脑上当场选文件放进对话（2026-09-15，替掉翻已链接文件夹那条）。"""
         from PySide6.QtWidgets import QFileDialog
@@ -1023,6 +1050,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
         if card is not None:
             card.set_result(said)
+        self._remember_file(result, path)
         # 入库可能改变阶段完成度（接单那步就是看有没有单据）
         self.notify_stage_changed()
 

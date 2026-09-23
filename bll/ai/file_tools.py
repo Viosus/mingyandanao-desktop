@@ -81,6 +81,34 @@ class Got:
         return first if len(self.names) == 1 else f"{first}等{len(self.names)}份"
 
 
+def context_ids(ctx) -> list[int]:
+    """本会话里用户刚放进对话的文件编号（新的在前）。拿不到 ctx 就是空。"""
+    out: list[int] = []
+    for f in (getattr(ctx, "context_files", None) or []):
+        try:
+            fid = int(f.get("file_id") if isinstance(f, dict) else f)
+        except (TypeError, ValueError):
+            continue
+        if fid not in out:
+            out.append(fid)
+    return out
+
+
+def _default_ids(args: dict, key: str, ctx, *, first_only: bool = False):
+    """`args[key]` 没给时退回本会话刚放进来的那几份（2026-09-23 用户「默认只读这几个」）。
+    返回 (编号或编号列表, 用了缺省时的一句说明)。"""
+    given = args.get(key)
+    if given not in (None, "", []):
+        return given, ""
+    ids = context_ids(ctx)
+    if not ids:
+        return given, ""
+    if first_only:
+        return ids[0], f"没传 {key}，按用户本会话刚放进来的最近那一份（#{ids[0]}）。"
+    return ids, ("没传 file_ids，按用户本会话刚放进来的这几份："
+                 + "、".join(f"#{i}" for i in ids) + "。")
+
+
 def _fetch(conn: sqlite3.Connection, ids, *, what: str = "file_ids") -> tuple[Got | None, str]:
     """一串 file_id → 本机能读的路径（需要时从云端取回）。
 
@@ -120,7 +148,7 @@ def _kinds(paths: list[str]) -> list[str]:
 
 # ---------------------------------------------------------------- 读任意文件
 
-def read_file(conn: sqlite3.Connection, args: dict) -> str:
+def read_file(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     """读一份文件的内容（只读）：PDF / Word / txt / Excel / CSV / 图纸都认。
 
     走的是格式页那条「省 token」的路（`content.read_content`）：能用代码抽出来的文字
@@ -129,9 +157,12 @@ def read_file(conn: sqlite3.Connection, args: dict) -> str:
     """
     from bll.formats.content import read_content
 
-    got, why = _fetch(conn, args.get("file_id"), what="file_id")
+    fid, defaulted = _default_ids(args, "file_id", ctx, first_only=True)
+    got, why = _fetch(conn, fid, what="file_id")
     if got is None:
         return why
+    if defaulted:
+        got.notes.insert(0, defaulted)
     path = got.paths[0]
     max_chars = _clamp(args.get("max_chars"), _TEXT_DEFAULT, _TEXT_CAP)
     max_rows = _clamp(args.get("max_rows"), _ROWS_DEFAULT, _ROWS_CAP)
@@ -209,9 +240,12 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
         if why:
             return why
 
-    got, why = _fetch(conn, args.get("file_ids"))
+    ids, defaulted = _default_ids(args, "file_ids", ctx)
+    got, why = _fetch(conn, ids)
     if got is None:
         return why
+    if defaulted:
+        got.notes.insert(0, defaulted)
     paths, kinds = got.paths, _kinds(got.paths)
     stop = getattr(ctx, "should_stop", None)
     out_path = _product_path(got, target, layout)
@@ -337,7 +371,7 @@ def _offer(ctx, *, file_id: int | None, name: str, path: str, note: str) -> None
 
 # ---------------------------------------------------------------- 核对
 
-def check_files(conn: sqlite3.Connection, args: dict) -> str:
+def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     """拿几份文件互相核对（只读，**不落库**），出一份简单版核对报告。
 
     与核对页「把文件拖进核对框」走同一份代码：`read_box` 读框 → `run_box_check` 跑规则
@@ -347,10 +381,11 @@ def check_files(conn: sqlite3.Connection, args: dict) -> str:
     """
     from bll.check.from_files import describe_boxes, read_box
 
-    got, why = _fetch(conn, args.get("file_ids"))
+    ids, defaulted = _default_ids(args, "file_ids", ctx)
+    got, why = _fetch(conn, ids)
     if got is None:
         return why
-    notes = list(got.notes)
+    notes = ([defaulted] if defaulted else []) + list(got.notes)
     jobs = [("核对框 1", got.paths)]
     if args.get("compare_with"):
         other, why_b = _fetch(conn, args.get("compare_with"), what="compare_with")
@@ -361,8 +396,10 @@ def check_files(conn: sqlite3.Connection, args: dict) -> str:
 
     boxes = [read_box(paths, label=label) for label, paths in jobs]
     if not any(b.has_content() for b in boxes):
-        return ("这几份文件里没有一份读得出可核对的内容（扫描件与照片读不出，"
-                "得人工核对）。各框的情况：" + describe_boxes(boxes))
+        # 扫描件与照片 2026-09-23 起也读（先让视觉模型抄成文字）；走到这儿是连抄都没抄出来
+        return ("这几份文件里没有一份读得出可核对的内容（扫描件与照片靠视觉模型抄录，"
+                "这一次没抄出来，就算读不出，得人工核对）。各框的情况："
+                + describe_boxes(boxes))
 
     vocab, vocab_note = _vocabulary(conn)
     cfg = _rules_cfg()
@@ -427,7 +464,7 @@ def _vocabulary(conn: sqlite3.Connection):
 
 # ---------------------------------------------------------------- 刚放进来的那份
 
-def recent_files(conn: sqlite3.Connection, args: dict) -> str:
+def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     """最近登记进库的文件（只读）：给模型 file_id。
 
     为什么要有这一条：用户把一份合同**拖进对话**、点了「解析入库 / 只登记档案」之后，
@@ -438,20 +475,35 @@ def recent_files(conn: sqlite3.Connection, args: dict) -> str:
     from bll.store.customer_overview import DOC_KIND_ZH
 
     limit = _clamp(args.get("limit"), 10, 50)
+    mine = context_ids(ctx)
     rows = [dict(r) for r in conn.execute(
         "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, f.created_at,"
         " o.contract_no FROM files f LEFT JOIN orders o ON o.id = f.order_id"
         " ORDER BY f.id DESC LIMIT ?", (limit,))]
-    if not rows:
+    if not rows and not mine:
         return "库里还没有登记任何文件。"
-    out = []
-    for r in rows:
+
+    def _row(r: dict) -> dict:
         name = name_of(r)
         code = str(r.get("doc_kind") or "")
-        out.append({"file_id": int(r["id"]), "文件名": name or "（无文件名）",
-                    "单据类型": DOC_KIND_ZH.get(code) or ("未知类型" if code else "未分类"),
-                    "登记时间": r.get("created_at") or "未提供",
-                    "挂在哪一单": r.get("contract_no") or "还没挂单"})
-    return _dump({"说明": f"库里最近登记的 {len(out)} 份文件，新的排在前面。"
-                          "读内容用 read_file，转格式用 convert_file，核对用 check_files。",
-                  "文件": out})
+        return {"file_id": int(r["id"]), "文件名": name or "（无文件名）",
+                "单据类型": DOC_KIND_ZH.get(code) or ("未知类型" if code else "未分类"),
+                "登记时间": r.get("created_at") or "未提供",
+                "挂在哪一单": r.get("contract_no") or "还没挂单"}
+
+    out = [_row(r) for r in rows if int(r["id"]) not in mine]
+    payload: dict = {"说明": f"库里最近登记的 {len(out)} 份文件，新的排在前面。"
+                             "读内容用 read_file，转格式用 convert_file，核对用 check_files。"}
+    if mine:
+        # **本会话刚放进来的单列在前**（2026-09-23）：用户说「这几份」指的就是它们，
+        # 别拿库里更早的历史文件顶上——那正是「时常读错文件，引用错误的历史文件」的来处
+        marks = ",".join("?" for _ in mine)
+        got = {int(r["id"]): dict(r) for r in conn.execute(
+            "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, f.created_at,"
+            f" o.contract_no FROM files f LEFT JOIN orders o ON o.id = f.order_id"
+            f" WHERE f.id IN ({marks})", tuple(mine))}
+        payload["本会话刚放进来的（新的在前，用户说「这几份」指的就是它们）"] = [
+            _row(got[i]) if i in got else {"file_id": i, "文件名": "（库里查不到这条记录）"}
+            for i in mine]
+    payload["文件"] = out
+    return _dump(payload)

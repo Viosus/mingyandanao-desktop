@@ -277,7 +277,14 @@ def test_prompt_forbids_arithmetic_and_demands_json() -> None:
 
 
 def test_the_automatic_box_check_stays_free_of_ai() -> None:
-    """拖进框自动跑的那条路仍然零 AI：from_files / cross_box 不许 import 本模块。"""
+    """拖进框自动跑的那条路对**电子文字**仍然零 AI：from_files / cross_box 不许 import 本模块，
+    规则与跨框比对不许碰 `bll.ai`。
+
+    2026-09-23 起唯一的例外是扫描件与图片（用户「什么格式都要读内容，至于是图还是文字，
+    都要读」）：`from_files._transcribe` / `_recognize_table` 借格式页那条路让视觉模型抄字，
+    产物恒标「模型认的」。那两处的 import 只许写在函数体里（缩进的），模块顶层仍然干净——
+    `tests/test_check_boxes.py::test_box_check_never_calls_a_model` 钉着这一半。
+    """
     import re
 
     for name in ("from_files.py", "cross_box.py", "generic_diff.py", "rules.py", "engine.py"):

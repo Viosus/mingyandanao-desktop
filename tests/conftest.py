@@ -108,3 +108,28 @@ def _close_qt_windows_before_exit():
         except RuntimeError:
             pass            # 已经被 Qt 释放过了，跳过
     app.processEvents()
+
+
+@pytest.fixture(autouse=True)
+def _never_call_the_real_model(monkeypatch):
+    """全套测试零联网：模型一律 mock。
+
+    2026-09-23 查实这一条此前**没有任何一处在守**——CLAUDE.md 写着「测试（零联网：llm mock 模式）」，
+    靠的是各用例自己打桩；开发机数据盘上的 llm.yaml 是真配置，一条没打桩的用例
+    （核对框读扫描件那条）当场打了两次真模型、等了四分钟。现在把 `chat()` 取缺省配置的那一格
+    钉成 mock：真配置照读（模型名、家、上限都在），只是加一面 `mock: true` 的旗，
+    `llm_client.chat` 见旗就回演示样例、不打网。用例要真模型的没有——要真跑请写脚本，别进 pytest。
+    """
+    from bll.ai import llm_client
+
+    real = llm_client.load_llm_config
+
+    def mocked():
+        try:
+            cfg = dict(real() or {})
+        except Exception:  # noqa: BLE001 - 配置读不出也照样 mock
+            cfg = {}
+        cfg["mock"] = True
+        return cfg
+
+    monkeypatch.setattr(llm_client, "load_llm_config", mocked)
