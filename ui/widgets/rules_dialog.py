@@ -272,7 +272,14 @@ class RulesDialog(QDialog):
         elif not who.username:
             said += f"：{who.why_not or '还没登录'}——只存在本机，换台机器不会跟过去。"
         else:
-            said += "，保存时会一并存进公司库，换台机器登同一个账号就是这一份。"
+            # **表还没建的时候别先许诺**（2026-09-23 放行前审逮到的）：这半句原先无条件拼上去，
+            # 而下半句紧接着是「公司库里还没有存规则的那张表……只存在这台机器上」
+            # ——一行字里自己打自己的脸。读完整行能读出真相，所以不算假话，但那是最难读的一种话。
+            # 判据只看「这一次拉取有没有撞上『表还没建』」，不另开一次连库（开窗只连一次的口径不动）。
+            said += ("，保存时会一并存进公司库，换台机器登同一个账号就是这一份。"
+                     if "还没有存规则的那张表" not in getattr(self, "_sync_said", "")
+                     else "。公司库上那张表还没建好，所以这一份**暂时只存在这台机器上**："
+                          .replace("**", ""))
         return said + ("　" + self._sync_said if getattr(self, "_sync_said", "") else "")
 
     def _set_doc(self, doc: _rules.RulesDoc) -> None:

@@ -169,12 +169,20 @@ def drawing_rules() -> tuple[str, str]:
 
 
 def _rule_sections(layout_key: str, *, drawing: bool = False) -> list[str]:
-    """这一次真正接进提示词的是哪几节（回执里记这个：带了几条规矩是可量的）。"""
+    """这一次真正接进提示词的是哪几节（回执里记这个：带了几条规矩是可量的）。
+
+    **judge 要和 `format_rules` 真正接进去的那几节一致**（2026-09-23 放行前审逮到的）：
+    原先只看用户那份文件，而 `drawing_rules()` 在用户那份**没有** drawing 节时会退回
+    随程序发的那一份——升级上来的机器正是这个形态，于是提示词里明明带着图纸规矩，
+    回执却记成没带。回执记错比不记更糟：以后拿它比「带了规矩有没有用」会比出假结论。
+    """
     got = _sections(_rules_text())
     want = ["common", _RULES_ALIAS.get(layout_key, layout_key)]
-    if drawing:
-        want.append(DRAWING_SECTION)
-    return [k for k in dict.fromkeys(want) if got.get(k, "").strip()]
+    out = [k for k in dict.fromkeys(want) if got.get(k, "").strip()]
+    if drawing and drawing_rules()[0].strip():
+        out.append(DRAWING_SECTION + ("" if got.get(DRAWING_SECTION, "").strip()
+                                      else "（用的是随程序发的那一份）"))
+    return out
 
 
 def format_rules(layout_key: str, *, drawing: bool = False) -> tuple[str, str]:

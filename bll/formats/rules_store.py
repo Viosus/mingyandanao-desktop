@@ -16,6 +16,10 @@
 
 三条别退回去的
 --------------
+**指路只指《装机与部署》，不指脚本**（2026-09-23 放行前审逮到的）：`tools/db_migrate_to_mysql.py`
+**不在安装包里**（两份 iss 的 [Files] 段只装 `toolsirst_run_setup.py` 一个），
+内勤照着那句话去工厂机器上找，找不到。现场机器上有的是 docs 那三份。
+
 · **`doc_rules` 不进 `verify_schema` 的必需名单**（`db._OPTIONAL_TABLES`）：共库上
   `erpf_app` 没有建表权，加进必需名单就是「管理员执行 DDL 之前谁都连不上库」。
   表还没建的时候这里**如实说一句、退回只存本机**，不假装同步过。
@@ -107,8 +111,8 @@ def fetch(conn, owner: Owner) -> tuple[str, str, str]:
     except Exception as exc:  # noqa: BLE001 - 表没建 / 库不通都不该让规则窗打不开
         if _missing_table(exc):
             return "", "", ("公司库里还没有存规则的那张表（erpf_doc_rules），"
-                            "所以规则现在只存在这台机器上。请管理员执行 "
-                            "tools/db_migrate_to_mysql.py --print-ddl 里 doc_rules 那一条。")
+                            "所以规则现在只存在这台机器上。请管理员照《装机与部署》里"
+                            "「公司库上要建的可选表」那一节做（要建表**并且**授权，缺一不可）。")
         return "", "", f"从公司库读规则没成（{exc.__class__.__name__}），这一次只看本机那一份。"
     if row is None:
         return "", "", ""
@@ -159,7 +163,8 @@ def push(conn, text: str, *, owner: Owner | None = None) -> SyncResult:
             return SyncResult(ok=False, said=(
                 "已存在这台机器上，但**没能**存进公司库：那张表还没建（erpf_doc_rules）。"
                 "换一台机器登录就看不到这次的改动。"
-                "请管理员执行 tools/db_migrate_to_mysql.py --print-ddl 里 doc_rules 那一条。"
+                "请管理员照《装机与部署》里「公司库上要建的可选表」那一节做"
+                "（要建表**并且**授权，缺一不可）。"
             ).replace("**", ""))
         return SyncResult(ok=False, said=f"已存在这台机器上，但没能存进公司库"
                                          f"（{exc.__class__.__name__}）——换机器就看不到这次的改动。")

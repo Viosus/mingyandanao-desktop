@@ -195,7 +195,7 @@ def build_prompt(form: BlankForm) -> str:
 def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
                     progress=None, should_stop=None) -> CustomFill:
     """让 qwen 把 `content` 填进 `form` 那张空白表。返回逐格的值（已过数字回查）。"""
-    from bll.formats.ai_convert import check_numbers, transcribe_first
+    from bll.formats.ai_convert import check_numbers, is_placeholder, transcribe_first
     from bll.formats.ai_form import _ask  # noqa: PLC2701 - 同一套模型调用，别写第二份
 
     out = CustomFill()
@@ -232,11 +232,23 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
 
     cells: list[tuple[str, str]] = []
     bad_ref = 0
+    placeholders = 0
     for raw in (obj.get("cells") or []):
         if not isinstance(raw, dict):
             continue
         ref = str(raw.get("ref") or "").strip().upper()
         value = _text(raw.get("value"))
+        if is_placeholder(value):
+            # **占位话当没填**（2026-09-23 复核抓出来的，铁律 3）：这条路上此前**一道判据都没有**
+            # ——`check_numbers` 那道闸门只查数字，「未提供」「无」「/」里没有数字，一律放行，
+            # 于是原样写进人放进来的那张空白表。同一份输入在合同那条路被 `ai_form._s` 剥成空，
+            # 在这条路却印出去，而 flags 一个字不说。
+            # **判据用 `ai_convert.is_placeholder` 那一份**，不另写；
+            # **绝不在 `_text` 里剥**——`_text` 同时给 `read_blank_form` 读「空白模板上原本印着
+            # 的字」用，在那儿剥掉，模板里内容是 `/` `—` 的格子会从 `form.printed` 里掉出去，
+            # 「不覆盖原有文字」那道闸门当场失效，出来的是一份改坏了人家表头、外观上看不出来的废表。
+            placeholders += 1
+            continue
         if not value:
             continue
         row, col = parse_ref(ref)
@@ -246,6 +258,9 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
         cells.append((ref, value))
     if bad_ref:
         out.flags.append(f"模型回了 {bad_ref} 个认不出的格子号，已丢掉。")
+    if placeholders:
+        out.flags.append(f"有 {placeholders} 格模型填的是「无」「未提供」这类占位话，按没填处理"
+                         "——那几格空着，不往表上写（原文里没有的一个字都不补）。")
 
     # **数字回原文查**（铁律 1 那道闸门：提示词里禁算只是第一道）。
     # **一格一次调用**：`check_numbers` 按「第 N 行」回报，一次全送进去就得从那句中文里

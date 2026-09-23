@@ -19,9 +19,15 @@
 ② **回原文查与算术是互为替补的，不是都要**。`w / h / qty / unit_price` 推不出来，
    必须在原文里找得到；`area_m2 / amount` **算得平就放行**——真实下单资料常常只给
    宽高数量，面积本来就该由模型算，一律要求「在原文里」会把对的值误清。
-③ **没有原文就一格都不查，并如实说**。整份扫描 PDF 直发那条 `content.text` 是空的；
+③ **没有原文时，能算的照算，不能查的如实说**。整份扫描 PDF 直发那条 `content.text` 是空的
+   ——2026-09-23 第一版在这里整趟早退、一格不查，而 samples 里三份真 PDF 有**两份**走这条路
+   （回传合同扫描件、下单资料），其中一份正是本模块开头举的那个例子的出处：**最要命的那条路上
+   反而一道闸门都没有**。现在算术那两条照跑（面积 = 高 × 宽 × 数量、金额 = 面积 × 单价，
+   一个字的原文都不需要），① 那段与合同号 / 提货方式 / 行数整条跳过——原文是空的，
+   `num_in_text` 必然返回 False，跑下去是把正确的宽高数量单价全清掉。跳了要**改口**，
+   别再说「每一格都没法核对」（那在改完之后是反向的假话）。
    图片走过 `transcribe_first` 之后，原文是模型自己抄的那份字，回查变成拿模型的输出
-   查模型的输出——两条都只说一句，不假装查过（同本仓「零条发现不等于对上了」那一族）。
+   查模型的输出——那一条只说一句，不假装查过（同本仓「零条发现不等于对上了」那一族）。
 ④ **行数只报不改**。留档记着模型在 75 行的真实料单上读回 73 行，而漏掉的那两行里
    每个数都回查得到、每行都算得平——逐格查对「漏抄」的覆盖率是结构性的零。
    所以另数一遍原文，只说一句「原文看着有 N 行，交回 M 行」，一格都不动。
@@ -172,13 +178,20 @@ def _charge_areas(h, w, q) -> list[float]:
     return out
 
 
-def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport) -> None:
-    """逐片那几格。**只清那一格，不丢整行**（丢整行等于替人删了一片玻璃）。"""
+def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport, *,
+                 has_source: bool = True) -> None:
+    """逐片那几格。**只清那一格，不丢整行**（丢整行等于替人删了一片玻璃）。
+
+    `has_source=False`（整份扫描 PDF 直发，手上没有可回查的原文）时**只跑算术那两段**：
+    面积 = 高 × 宽 × 数量、金额 = 面积 × 单价，这两条一个字的原文都不需要。
+    ① 那段（宽 / 高 / 数量 / 单价必须在原文里）**必须整条跳过**——原文是空的，
+    `num_in_text` 必然返回 False，跑下去会把正确的宽高数量单价四格全清掉（实跑验证过）。
+    """
     for i, raw in enumerate(obj.get("items") or [], start=1):
         if not isinstance(raw, dict):
             continue
-        # ① 推不出来的那几格：必须在原文里逐字找得到
-        for key in _MUST_BE_IN_SOURCE:
+        # ① 推不出来的那几格：必须在原文里逐字找得到（没有原文时整条跳过，见 docstring）
+        for key in (_MUST_BE_IN_SOURCE if has_source else ()):
             text = str(raw.get(key) or "").strip()
             if not text or is_placeholder(text):
                 continue
@@ -298,10 +311,23 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
         rep.flags.append(rep.why_not)
         return rep
     source = str(source_text or "")
-    if not source.strip():
-        rep.why_not = ("这一次是把整份文件直接交给模型认的（没有可回查的原文），"
-                       "所以模型填的每一格都没法逐格核对——请对着原件逐项核。")
+    has_source = bool(source.strip())
+    if not has_source:
+        # **整份扫描 PDF 直发：没有可回查的原文，但算术那两条照跑**（2026-09-23 复核抓出来的）。
+        # 原先这里整趟早退、一格不查，而 samples 里三份真 PDF 有**两份**走这条路
+        # （回传合同扫描件、下单资料），其中一份正是这道闸门要拦的那个例子的出处
+        # ——于是最要命的那条路上反而一道闸门都没有。
+        # 面积 = 高 × 宽 × 数量、金额 = 面积 × 单价，这两条不需要原文；别的几条需要，跳过。
+        rep.checked = True
+        rep.why_not = ("这一次是把整份文件直接交给模型认的（没有可回查的原文）："
+                       "面积与金额按每一行的宽高数量算过一遍，"
+                       "而宽 / 高 / 数量 / 单价、合同号、提货方式这几样没法回原文核对"
+                       "——请对着原件逐项核。")
         rep.flags.append(rep.why_not)
+        _check_items(obj, source, float(params["tol"]), rep, has_source=False)
+        if rep.cleared:
+            rep.flags.insert(0, f"落地前逐格核对：{rep.cleared} 格没通过，已经空着"
+                                "（程序不替你填一个算出来的数，铁律：算不出就空着）。")
         return rep
 
     rep.checked = True

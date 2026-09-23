@@ -110,7 +110,11 @@ def test_a_missing_table_degrades_to_local_and_says_the_exact_fix(tmp_path, monk
         conn.execute("DROP TABLE doc_rules")
         conn.commit()
         _body, _when, why = fetch(conn, Owner(username="zhangsan"))
-        assert "erpf_doc_rules" in why and "db_migrate_to_mysql" in why
+        # 指路指的是**现场机器上真有的那份文档**，不是只在开发机上的脚本
+        # （2026-09-23 放行前审：两份 iss 的 [Files] 只装 tools/first_run_setup.py，
+        # 内勤照着 db_migrate_to_mysql.py 去工厂机器上找，找不到）
+        assert "erpf_doc_rules" in why and "装机与部署" in why
+        assert "db_migrate_to_mysql" not in why
         got = push(conn, "x", owner=Owner(username="zhangsan"))
         assert not got.ok
         assert "这台机器" in got.said and "erpf_doc_rules" in got.said

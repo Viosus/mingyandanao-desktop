@@ -89,8 +89,11 @@ def is_placeholder(text: str) -> bool:
     return str(text or "").strip().casefold() in PLACEHOLDERS
 
 
-#: 一个数在原文里找不找得到，**判据只此一处**（`check_numbers` 用它、`form_check` 用它、
-#: `drawing_brief._num_in_text` 委托它）。口径与 `check_numbers` 一致：去千分位逗号之后
+#: 一个数在原文里找不找得到。`form_check` 与 `drawing_brief._num_in_text` 直接用它；
+#: **`check_numbers` 没有换成它，而是与它取并集**（2026-09-23 复核订正：原先这行注释写着
+#: 「判据只此一处」，而四行之后自己又说 `check_numbers` 的裸 `in` 是「已知宽松」
+#: ——同一段注释自相矛盾，读到上半句的人不会再去看下半句）。两条各有各的宽处：
+#: 这一份认「模型规范化成两位小数」，裸 `in` 认「短数出现在长数里」（日期分量靠它）。口径与 `check_numbers` 一致：去千分位逗号之后
 #: 比数字串，宽松匹配——目的是抓「原文里根本没有这个数」的编造，不是对账。
 #: 比 `check_numbers` 多一层：`1000` 要能匹配原文里的 `1000.0` / `1000.00`，
 #: 反过来 `100` 不许匹配 `1000` 的前三位（`check_numbers` 的裸 `in` 会，那是它的已知宽松）。
@@ -137,7 +140,13 @@ def check_numbers(rows: list[list[str]], source_text: str) -> list[str]:
         for cell in row:
             for m in _NUM_RE.findall(str(cell)):
                 n = _norm_num(m)
-                if n and n not in src:
+                # **两边都认的并集**（2026-09-23 复核抓出来的）：裸子串只认「原文里带尾零」
+                # 那一个方向，反过来「模型把 700 规范成 700.00」必判找不到，而这一条的下游
+                # （`custom_form`）是**整格丢掉**——人看到的是一张莫名其妙缺格的送货单，
+                # 而给的理由是假的。并集是单调放松：旧版放行的一个都不会变成拦下。
+                # **别改成直接换成 `num_in_text`**：那会把日期分量（「9」对原文「2026.09.16」）
+                # 判成找不到，于是月和日整格被丢掉。两条各有各的宽处，取并集。
+                if n and n not in src and not num_in_text(n, source_text):
                     bad.append(m)
         if bad:
             out.append(f"第 {i} 行的数字 {' / '.join(sorted(set(bad)))} 在原文里找不到，"

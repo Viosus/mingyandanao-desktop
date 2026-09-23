@@ -136,14 +136,20 @@ def test_text_printed_on_the_blank_form_is_not_taken_as_this_order() -> None:
                              template="供方：锦绣前程玻璃有限责任公司").cleared == 0
 
 
-def test_with_no_source_nothing_is_checked_and_it_says_so() -> None:
-    """整份 PDF 直发那条路 content.text 是空的：一格都查不了，**要说出来**，
-    不许清空一堆格子，更不许装作查过了。"""
+def test_with_no_source_only_the_arithmetic_runs_and_it_says_which() -> None:
+    """整份 PDF 直发那条路 content.text 是空的。
+
+    **2026-09-23 复核之后改过**：第一版在这里整趟早退、一格不查，而那正是最要命的一条路
+    （samples 三份真 PDF 有两份走它）。现在算术那两条照跑，回原文查那几条跳过，
+    **并且要说清哪些查了哪些没查**——不许再笼统说「每一格都没法核对」。
+    """
     obj = {"items": [_row(area_m2="11.4957")], "contract_no": "编的号"}
     rep = form_check.verify(obj, "", layout_key="contract")
-    assert not rep.checked and rep.cleared == 0
-    assert obj["items"][0]["area_m2"] == "11.4957" and obj["contract_no"] == "编的号"
-    assert "没法逐格核对" in " ".join(rep.flags)
+    assert rep.checked
+    assert obj["items"][0]["area_m2"] is None, "算得出来的那一格照查"
+    assert obj["contract_no"] == "编的号", "查不了的那几格一个都不许清"
+    said = " ".join(rep.flags)
+    assert "没有可回查的原文" in said and "没法回原文核对" in said
 
 
 def test_text_that_came_from_the_model_says_so() -> None:
@@ -336,3 +342,84 @@ def test_the_loose_end_of_the_judgement_is_still_held() -> None:
     assert not num_in_text("100", "宽 1000 高 2000")
     assert not num_in_text("11.4957", "面积 22.9914")
     assert not num_in_text("6451", "值 64510")
+
+
+# ---------------------------------------------------------------- 复核抓出来的三条
+
+def test_the_direct_send_path_still_runs_the_arithmetic() -> None:
+    """**复核抓出来最严重的一条**：整份扫描 PDF 直发时 `content.text` 是空的，
+    第一版在这里整趟早退、一格不查——而 samples 里三份真 PDF 有**两份**走这条路，
+    其中一份正是本模块举的那个例子的出处。最要命的路上反而一道闸门都没有。
+
+    面积 = 高 × 宽 × 数量、金额 = 面积 × 单价，这两条一个字的原文都不需要，照跑。
+    """
+    bad = {"items": [_row(area_m2="11.4957", amount="8047.00")]}
+    rep = form_check.verify(bad, "", layout_key="contract")
+    assert rep.checked and rep.cleared == 2
+    assert bad["items"][0]["area_m2"] is None and bad["items"][0]["amount"] is None
+    assert "按每一行的宽高数量算过一遍" in " ".join(rep.flags)
+
+
+def test_the_direct_send_path_never_clears_what_it_cannot_check() -> None:
+    """没有原文时，**推不出来的那几格整条跳过**——`num_in_text` 对空原文必然返回 False，
+    跑下去是把正确的宽高数量单价、合同号、提货方式全清掉（纯误清）。"""
+    good = {"items": [_row(area_m2="22.9914", amount="16093.98")],
+            "delivery_mode": "自提", "contract_no": "20260918051-1", "customer": "青岛沐鑫"}
+    rep = form_check.verify(good, "", layout_key="contract")
+    assert rep.cleared == 0, rep.flags
+    row = good["items"][0]
+    assert row["width_mm"] == "6451" and row["height_mm"] == "1782"
+    assert row["qty"] == "2" and row["unit_price"] == "700"
+    assert good["delivery_mode"] == "自提" and good["contract_no"] == "20260918051-1"
+    # 说辞要改口：不许再说「每一格都没法核对」（改完之后那是反向的假话）
+    said = " ".join(rep.flags)
+    assert "没法回原文核对" in said and "每一格都没法逐格核对" not in said
+
+
+def test_check_numbers_is_a_union_not_a_replacement() -> None:
+    """`custom_form` 拿 `check_numbers` 当闸门，查不到就**整格丢掉**。
+    裸子串只认「原文里带尾零」一个方向，模型把 700 规范成 700.00 必判找不到。
+    **并集是单调放松**：旧版放行的一个都不会变成拦下；而直接换成 `num_in_text`
+    会把日期分量（「9」对原文「2026.09.16」）判成找不到，月日整格被丢。
+    """
+    from bll.formats.ai_convert import check_numbers
+
+    for num, src in [("700.00", "单价 700 元"), ("610.0", "单价 610.00 元"),
+                     ("9", "订货时间 2026.09.16"), ("16", "订货时间 2026.09.16"),
+                     ("1000", "宽 1,000"), ("22.9914", "面积 22.99140")]:
+        assert check_numbers([[num]], src) == [], (num, src)
+    # 编造的仍然拦得住
+    assert check_numbers([["8047"]], "面积 22.9914 单价 700") != []
+
+
+def test_the_custom_form_path_drops_placeholders_too(tmp_path, monkeypatch) -> None:
+    """第三个往文书里写字的出口此前**一道占位话判据都没有**：`check_numbers` 只查数字，
+    「未提供」里没有数字，于是原样写进人放进来的那张空白表，而 flags 一个字不说。
+    同一份输入在合同那条路被 `ai_form._s` 剥成空。
+    """
+    from openpyxl import Workbook
+
+    from bll.formats.content import Content
+    from bll.formats.custom_form import fill_blank_form, read_blank_form
+
+    wb = Workbook()
+    ws = wb.active
+    ws["A2"] = "客户名称："
+    ws["A3"] = "合同号："
+    ws["C2"] = "/"                      # 模板上原本印着的那种占位符号
+    path = tmp_path / "送货单空白.xlsx"
+    wb.save(path)
+
+    blank = read_blank_form(path)
+    # **`_text` 一个字没动**：模板上印着的 `/`（C2）仍在 printed 里，
+    # 「不覆盖原有文字」那道闸门还在。在 `_text` 里剥占位话会把这一格弄丢，闸门当场失效。
+    assert (2, 3) in blank.printed, blank.printed
+
+    # 模型那一次调用换成固定答案（custom_form 与 ai_form 共用 ai_form._ask）
+    monkeypatch.setattr(ai_form, "_ask", lambda prompt, **kw: (
+        {"cells": [{"ref": "B2", "value": "未提供"}, {"ref": "B3", "value": "无"}]}, ""))
+    content = Content(path="x.txt", kind="text", fmt="txt", text="客户名称：青岛沐鑫", ok=True)
+    got = fill_blank_form(content, blank)
+    refs = [ref for ref, _v in got.cells]
+    assert refs == [], f"占位话不许写进表里：{got.cells}"
+    assert any("占位话" in f and "按没填处理" in f for f in got.flags), got.flags
