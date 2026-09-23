@@ -137,7 +137,7 @@ if errorlevel 1 (
 echo.
 echo ============================================================
 echo  完成。安装包在：dist_installer\ERPF-Setup-*.exe
-echo  （版本号在 bll\version.py 与 installer\erpf.iss，两处必须一致，
+echo  （版本号三处一起改：bll\version.py、installer\erpf.iss、installer\erpf_win7.iss，
 echo    tests\test_version.py 盯着；发布目标在 config\paths.yaml 的 web_release）
 echo  装机步骤见：docs\装机与部署.md
 echo ============================================================

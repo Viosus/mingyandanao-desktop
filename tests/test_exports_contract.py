@@ -288,3 +288,31 @@ def test_known_delivery_modes_still_delete_the_other_clause(out_dir):
         text = _text(path)
         assert kept in text and dropped not in text, mode
         assert not any("交货方式" in m for m in missing), (mode, missing)
+
+
+def test_the_contract_carries_no_strangers_name_in_its_properties(out_dir):
+    """出去的合同里不许带着别人的名字（2026-09-23 放行前审查出来的）。
+
+    `templates/工程玻璃定作加工合同.docx` 是从客户发来的那份大合同模版生成的，
+    python-docx 打开模板填完直接另存，`docProps/core.xml` 一个字节不动——于是当初
+    发模版过来那台机器上的**真人名字**原样印进每一份发给客户的合同，客户右键
+    「属性 - 详细信息」就看得到「上次保存者：…」和一个 2020 年的打印时间。
+
+    **判据放在落地那一处**（不是只把模板重新生成一遍）：现场可以把改好的同名模板
+    放进数据盘的 `templates/`，模板换了人、出去的文书仍然要干净。
+    """
+    import docx
+
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    tpl = docx.Document(str(exports_contract.find_template()))
+    assert (tpl.core_properties.last_modified_by or tpl.core_properties.author), \
+        "模板本身已经没有人名了？那这条用例就失去了它要守的东西，去看模板是不是换过"
+
+    path, _missing, _note = exports_contract.render_contract_docx(
+        conn, oid, {"customer": "甲公司", "contract_no": "JX260811001"})
+    cp = docx.Document(str(path)).core_properties
+    assert not (cp.author or "").strip(), f"合同属性里还留着作者：{cp.author!r}"
+    assert not (cp.last_modified_by or "").strip(), f"合同属性里还留着上次保存者：{cp.last_modified_by!r}"
+    assert cp.last_printed is None, f"合同属性里还留着打印时间：{cp.last_printed!r}"
+    conn.close()

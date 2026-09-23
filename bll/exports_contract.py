@@ -502,6 +502,46 @@ def _append_order_sheet(doc, data: dict, values: dict) -> int:
 
 # ---------------------------------------------------------------- 入口
 
+def _wipe_doc_properties(doc) -> None:
+    """把文档属性里那几格人名 / 公司 / 时间抹掉再存（2026-09-23 放行前审查出来的）。
+
+    `templates/工程玻璃定作加工合同.docx` 是从 `docs/大合同模版.docx` 生成的，
+    python-docx 打开模板、填完占位符直接另存，`docProps/core.xml` 一个字节不动
+    ——于是**当初把模版发过来的那台机器上的真人名字，原样印进每一份发给客户的合同**
+    （实跑验过：另存出来的文书 `last_modified_by` 仍是那个人，`last_printed` 是 2020 年）。
+    客户右键「属性 - 详细信息」就看得到，对着要签章的文书，这一栏比什么都难看。
+
+    **落地这一处必须自己兜住**，不能只靠重新生成模板：模板将来被谁换过一次
+    （现场可以把改好的同名文件放进数据盘的 `templates/`），出去的文书仍然要干净。
+    只抹属性，正文与版式一个字不动。
+    """
+    try:
+        cp = doc.core_properties
+    except Exception:  # noqa: BLE001 - 抹不掉属性不该让一份合同出不来
+        return
+    for name in ("author", "last_modified_by", "title", "subject", "comments",
+                 "category", "keywords"):
+        try:
+            setattr(cp, name, "")
+        except (AttributeError, ValueError, TypeError):
+            pass
+    # 日期那几格 python-docx 的 setter 不收 None（它按 datetime 写元素），
+    # 只能把 XML 里那个节点整个摘掉——实测 `cp.last_printed = None` 不报错也不生效，
+    # 存出来的文书里 2020 年那个打印时间照旧在
+    try:
+        element = cp._element  # noqa: SLF001 - 没有公开入口能删这几个节点
+        for child in list(element):
+            tag = str(getattr(child, "tag", ""))
+            if tag.rsplit("}", 1)[-1] in ("lastPrinted", "created", "modified"):
+                element.remove(child)
+    except Exception:  # noqa: BLE001 - 删不掉不该让一份合同出不来
+        pass
+    try:
+        cp.revision = 1
+    except (AttributeError, ValueError, TypeError):
+        pass
+
+
 def require_price_permission() -> None:
     """带价文书落地前的看价权限闸门。没有权限 / 判不出权限都抛 PermissionError（中文）。
 
@@ -590,6 +630,7 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
         out_path = _exports.export_root() / f"工程玻璃定作加工合同_{tag}_{no}_{stamp}.docx"
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    _wipe_doc_properties(doc)
     doc.save(str(out))
 
     from bll.store.stores import register_export
