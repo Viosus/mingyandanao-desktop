@@ -304,3 +304,35 @@ def test_chinese_ordinals_parse() -> None:
 
     assert [cn_to_int(x) for x in ("一", "四", "十", "十一", "二十一", "9")] == [1, 4, 10, 11, 21, 9]
     assert cn_to_int("一之二") is None and cn_to_int("") is None
+
+
+# ---------------------------------------------------------------- 回原文查的两个方向
+
+def test_a_trailing_zero_in_the_source_does_not_clear_a_correct_value() -> None:
+    """**这是复核当场抓出来的真错**：第一版只处理「模型多写了尾零」，漏了反过来的
+    「原文里带尾零」——真实表格与文本抽取常给 `22.99140`，而模型规规矩矩回 `22.9914`，
+    第一版判「原文里找不到」，下游就把一个**正确的面积**清空了。
+    误清是这道闸门最怕的失败：人看到的是一份莫名其妙缺格的合同，还会以为是模型又忘了。
+    """
+    from bll.formats.ai_convert import num_in_text
+
+    assert num_in_text("22.9914", "面积 22.99140")     # 原文带尾零
+    assert num_in_text("22.99140", "面积 22.9914")     # 模型带尾零
+    assert num_in_text("1000", "宽 1000.00 高")
+    assert num_in_text("1000.00", "宽 1000 高")
+    # 整格走一遍：不许因为原文那个尾零就把面积清掉
+    obj = {"items": [{"glass_no": "C001", "width_mm": "6451", "height_mm": "1782",
+                      "qty": "2", "area_m2": "22.9914"}]}
+    rep = form_check.verify(obj, "编号 C001 宽 6451 高 1782 数量 2 面积 22.99140\n",
+                            layout_key="contract")
+    assert rep.cleared == 0, rep.flags
+    assert obj["items"][0]["area_m2"] == "22.9914"
+
+
+def test_the_loose_end_of_the_judgement_is_still_held() -> None:
+    """放松尾零不许把底线一起放掉：短数仍然不许匹配长数的前几位。"""
+    from bll.formats.ai_convert import num_in_text
+
+    assert not num_in_text("100", "宽 1000 高 2000")
+    assert not num_in_text("11.4957", "面积 22.9914")
+    assert not num_in_text("6451", "值 64510")

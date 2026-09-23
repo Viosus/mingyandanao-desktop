@@ -101,6 +101,12 @@ def num_in_text(num: str, source_text: str) -> bool:
     很常见，不归一就会把模型正确读出来的数判成「原文里没有」——而这条判据的下游是
     「清空那一格」，误判的代价是把对的值抹掉。归一用 Unicode 自己的兼容等价，
     不是我们手写的对照表（同 2026-09-15 客户/项目那两格的口径）。
+
+    **尾零两个方向都要认**（2026-09-23 复核当场改出来的）：第一版只处理「模型多写了尾零」
+    （`1000.00` 对原文 `1000`），漏了反过来的「原文里带尾零」——真实表格与文本抽取给出
+    `22.99140` 而模型规规矩矩回 `22.9914` 时，第一版判「找不到」，于是**把一个正确的面积
+    清空**。280 组输入的差分实测见 `tests/test_form_check.py` 末两条。
+    代价是退化输入上更松（`0.00` 会在含 `0.5` 的原文里算找到），那一族由算术那道闸门兜着。
     """
     import unicodedata
 
@@ -110,14 +116,11 @@ def num_in_text(num: str, source_text: str) -> bool:
     src = _norm_num(unicodedata.normalize("NFKC", source_text or ""))
     if re.search(r"(?<![\d.])" + re.escape(n) + r"(?![\d])", src):
         return True
-    if "." in n:
-        # 原文写 1000、模型回 1000.00：去掉尾零再试一次
-        trimmed = n.rstrip("0").rstrip(".")
-        if trimmed and re.search(r"(?<![\d.])" + re.escape(trimmed) + r"(?![\d.])", src):
-            return True
-        return False
-    # 原文写 1000.0 / 1000.00、模型回 1000
-    return bool(re.search(r"(?<![\d.])" + re.escape(n) + r"\.0+(?![\d])", src))
+    trimmed = n.rstrip("0").rstrip(".") if "." in n else n
+    if not trimmed:
+        trimmed = "0"
+    tail = r"0*(?![\d])" if "." in trimmed else r"(?:\.0+)?(?![\d])"
+    return bool(re.search(r"(?<![\d.])" + re.escape(trimmed) + tail, src))
 
 
 def check_numbers(rows: list[list[str]], source_text: str) -> list[str]:
