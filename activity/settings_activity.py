@@ -161,8 +161,9 @@ class SettingsActivity(PageActivity):
         page, grid = _panel("外观")
 
         self._theme_box = QComboBox()
-        self._theme_box.addItem("深色", "dark")     # 「工控绿黑」2026-09-15 退休：强调色只剩橙，绿不再是标识
+        # 2026-09-24 起浅色是缺省（照抄得到大脑），排在前面；深色留作可选
         self._theme_box.addItem("浅色", "light")
+        self._theme_box.addItem("深色", "dark")
         self._theme_box.currentIndexChanged.connect(self._on_appearance_changed)
         grid.addWidget(_label("主题"), 0, 0)
         grid.addWidget(self._theme_box, 0, 1)
@@ -201,8 +202,8 @@ class SettingsActivity(PageActivity):
         grid.addWidget(self._eye_corner_box, 4, 1)
 
         note = QLabel(
-            "改动即时生效并写入配置。浅色主题下工控绿会压得比较暗（白底上的亮绿"
-            "对比度不够），这是刻意为之——浅色不如深色精致，但看得清。"
+            "改动即时生效并写入配置。按钮与链接上的紫比图标上的深一档——"
+            "原色压白字看不清，这是刻意为之。"
             "眼睛可以直接拖到任意位置，这里选的是它靠哪个角；右键眼睛也有同样的选项。")
         note.setProperty("class", "infoText")
         note.setWordWrap(True)
@@ -213,17 +214,19 @@ class SettingsActivity(PageActivity):
 
     def _load_appearance(self) -> None:
         """从配置回填（**回填期间不触发保存**，否则会把缺省值写回去）。"""
-        from bll.config import load_ui_config
+        from bll.config import load_ui_config, ui_theme
 
         cfg = load_ui_config() or {}
         eye = cfg.get("eye") or {}
         self._loading_appearance = True
         try:
-            _select_by_data(self._theme_box, str(cfg.get("theme") or "dark"))
+            _select_by_data(self._theme_box, ui_theme(cfg))
             _select_by_data(self._scale_box, float(cfg.get("font_scale") or 1.0))
             _select_by_data(self._font_box, str(cfg.get("font_family") or ""))
             _select_by_data(self._eye_box, bool(eye.get("enabled", True)))
-            _select_by_data(self._eye_corner_box, str(eye.get("corner") or "bl"))
+            # 缺省角与壳层一致是右下（原先这里写的 bl，与 main_window 的 br 对不上，
+            # 没存过吸附角的机器上设置页显示「左下角」而眼睛其实在右下）
+            _select_by_data(self._eye_corner_box, str(eye.get("corner") or "br"))
         finally:
             self._loading_appearance = False
 
@@ -248,13 +251,15 @@ class SettingsActivity(PageActivity):
     def _on_appearance_changed(self) -> None:
         if getattr(self, "_loading_appearance", False):
             return
-        from bll.config import update_ui_config
+        from bll.config import UI_CONFIG_VERSION, update_ui_config
 
         theme = self._theme_box.currentData()
         scale = self._scale_box.currentData()
         family = self._font_box.currentData()
         try:
-            update_ui_config(theme=theme, font_scale=scale, font_family=family)
+            # 版本号一起写：这一刻的 theme 是人选的，别让 ui_theme() 当成老模板抄出来的再改判浅色
+            update_ui_config(theme=theme, font_scale=scale, font_family=family,
+                             ui_version=UI_CONFIG_VERSION)
         except OSError as exc:
             self._hint.setText(f"外观设置存不下来：{exc}")
             return

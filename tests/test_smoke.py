@@ -19,10 +19,12 @@ def test_third_party_imports() -> None:
 
 def test_theme_tokens() -> None:
     sys.path.insert(0, str(ROOT))
-    from bll.widgets.theme import ACCENT, T, THEME_KEYS
+    from bll.widgets.theme import ACCENT, THEME_KEYS, tokens
 
-    assert T.bg_app == "#05070c"
-    assert T.brand_green == "#27c06b"
+    # 深色那套的底色与退休绿锁值不变；2026-09-24 起缺省是浅色，所以显式取深色那套
+    assert tokens("dark")["bg.app"] == "#05070c"
+    assert tokens("dark")["brand.green"] == "#27c06b"
+    assert tokens("light")["bg.app"].upper() == "#FFFFFF", "浅色正文区照得到是纯白"
     assert set(THEME_KEYS) == {"order", "check", "chat", "dwg"}
     # 2026-09-15 第二轮：四维度并成一支橙（用户报「还是有很多绿色的文字和按键」，
     # 见 theme.py 文件头）。四个键值相同，都是 accent.primary。

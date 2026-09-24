@@ -334,3 +334,106 @@ def update_ui_config(**patch) -> dict:
             data[key] = value
     save_ui_config(data)
     return data
+
+
+# ── 界面配置的版本与一次性迁移（2026-09-24 改版：明言大脑电脑版照抄得到大脑） ──────────
+#
+# 为什么要迁移，而不是改模板就完了：`load_ui_config()` 读到**第一份存在的文件就整份返回**，
+# 不与模板合并；而 `update_ui_config()` 第一次写的时候会把**整份模板**抄进用户的 ui.yaml
+# （拖一下眼睛、点一次「别再提示」都算）。于是几乎每台老机器的 ui.yaml 里都写着
+# `theme: dark`、`eye.offset: [16, 96]` 和一整份当时的引导文案——**都不是人选的**，
+# 是模板被抄了一遍。只改模板，这些机器一辈子看不到新界面。
+
+#: 界面配置的版本。2 = 明言大脑电脑版（浅色为缺省、得到式外壳）
+UI_CONFIG_VERSION = 2
+
+#: 老模板里眼睛的缺省偏移。等于它就说明「没人拖过」，迁移时交还给代码缺省
+_OLD_EYE_OFFSET = [16, 96]
+
+
+def _ui_version(cfg) -> int:
+    if not isinstance(cfg, dict):
+        return 1
+    try:
+        return int(cfg.get("ui_version") or 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def ui_theme(cfg: dict | None = None) -> str:
+    """当前该用哪套主题（light / dark）。
+
+    老文件（没有 `ui_version: 2`）里的 `theme` 是模板抄出来的、不是人选的，一律按浅色；
+    新版写过的文件照它写的来（人在设置页选了深色就是深色）。**只读，不写文件**——
+    自检与截图也走这一条，验证动作不许改用户配置。
+    """
+    if cfg is None:
+        cfg = load_ui_config() or {}
+    if not isinstance(cfg, dict):
+        return "light"          # 手改坏了的 ui.yaml（写成了列表 / 一句话）不许把启动拖垮
+    if _ui_version(cfg) < UI_CONFIG_VERSION:
+        return "light"
+    theme = str(cfg.get("theme") or "light")
+    return theme if theme in ("light", "dark") else "light"
+
+
+def load_ui_template() -> dict:
+    """界面配置的**模板**：只读 `config/ui.example.yaml`，跳过用户那份、也跳过仓库 ui.yaml。
+
+    引导文案（`eye.tips`）从这里取：用户 ui.yaml 里那份是当初抄下来的旧文案，
+    说的还是「格式页」「关于页」「数据源」，改版后全是指错的路。
+    **不读 `config/ui.yaml`**（2026-09-24 对抗式复核逮到）：`tools/first_run_setup.py` 装机时把
+    每份模板抄成 `_internal/config/*.yaml` 且从不覆盖，那份就是一辈子不更新的旧模板——
+    读它等于又绕回了「抄下来的旧文案」。安装包每次升级都会换新的只有 example 这一份。
+    """
+    path = _CONFIG_DIR / "ui.example.yaml"
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        return data if isinstance(data, dict) else {}
+    except (OSError, yaml.YAMLError):
+        return {}
+
+
+def migrate_ui_config() -> bool:
+    """老机器的 ui.yaml 升到 `UI_CONFIG_VERSION`。改了返回 True；不用改 / 改不了返回 False。
+
+    只在**真正启动**那条路上调（`main.py`），自检、截图、测试都不调——验证动作不许改用户配置。
+    做三件事，都只动「模板抄出来的、没人选过的」那几格：
+    1. `theme` → light（人后来想要深色，到设置页再选一次，选了就会写上新版本号）；
+    2. `eye.offset` 还是老模板那个 [16, 96] 的就删掉，交还给代码里的缺省位置；
+    3. 删掉 `eye.tips`——引导文案一律从模板读（`load_ui_template`）。
+    写不下去（盘只读、没权限）就算了，不拦启动。
+    """
+    path = user_config_dir() / "ui.yaml"
+    if not path.is_file():
+        return False                  # 没有用户文件 = 读的就是新模板，不用迁
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    except (OSError, yaml.YAMLError):
+        return False
+    if not isinstance(data, dict) or _ui_version(data) >= UI_CONFIG_VERSION:
+        return False
+    data["theme"] = "light"
+    eye = data.get("eye")
+    if isinstance(eye, dict):
+        eye = dict(eye)
+        if list(eye.get("offset") or []) == _OLD_EYE_OFFSET:
+            eye.pop("offset", None)
+        eye.pop("tips", None)
+        data["eye"] = eye
+    data["ui_version"] = UI_CONFIG_VERSION
+    # 先留一份原样备份再改（同 db.yaml 下发时的 `.bak` 惯例）：tips 在注释里一直写着「现场可改」，
+    # 手改过的文案、人当初真选过的深色，删掉之后要能找回来
+    try:
+        backup = path.with_name(path.name + ".v1.bak")
+        if not backup.exists():
+            backup.write_bytes(path.read_bytes())
+    except OSError:
+        return False                  # 连备份都留不下就别改——宁可按老样子起
+    try:
+        save_ui_config(data)
+    except OSError:
+        return False
+    return True

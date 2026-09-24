@@ -147,6 +147,18 @@ def main() -> int:
 
     cases.append(("对话页 解析入库挂哪一单", _parse_target_dialog))
 
+    # 确认小窗（2026-09-24 起替掉三处 QMessageBox：表格删除、资源页删除类、退出；另有五处未换，
+    # 见 ui/widgets/confirm_dialog.py 文件头）。
+    # 它是 QDialog，这一关**真 exec 得到**——以前那三处在这里要么早退空跑、要么根本没登记。
+    def _confirm_danger():
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        return ConfirmDialog(window, "确认删除", "从列表中删除选中的 1 条订单？删除后不可恢复。",
+                             confirm_text="删除", danger=True).exec()
+
+    cases.append(("通用确认小窗（删除类）", _confirm_danger))
+    cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
+
     failures, ran = [], 0
     for label, fn in cases:
         try:

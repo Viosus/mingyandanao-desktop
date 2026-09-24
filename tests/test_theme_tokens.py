@@ -81,13 +81,20 @@ def test_substitution_produces_valid_colors() -> None:
     """替换后的样式表里不该残留占位符，且色值合法。"""
     from ui.styles.loader import load_app_stylesheet
 
+    before = theme.current_mode()
     for mode in ("dark", "light"):
         theme.set_mode(mode)
         qss = load_app_stylesheet()
         assert "@{" not in qss, f"{mode} 模式下仍有未替换的占位符"
         for color in _HEX_RE.findall(qss):
             assert len(color) == 7, f"{mode}: 非法色值 {color}"
-    theme.set_mode("dark")
+    theme.set_mode(before)          # 还回原来那套，别让后面的用例在另一套主题里跑
+
+
+def test_default_mode_is_light() -> None:
+    """2026-09-24 起浅色是缺省（照抄得到大脑）；未知模式回落缺省，不回落深色。"""
+    assert theme.DEFAULT_MODE == "light"
+    assert theme.tokens("no-such-mode") == theme.tokens("light")
 
 
 def test_unknown_token_raises_with_location() -> None:
@@ -175,6 +182,22 @@ CONTRAST_PAIRS = [
     # 第二轮起底条常态是壳层灰（同顶栏），不再是满宽色带——用户把 #9A4A10 看成了红
     ("text.secondary", "bg.chrome", 4.5, "底条常态文字（灰底）"),
     ("text.primary", "bg.chrome", 4.5, "底条上可点的那句连库状态"),
+    # 2026-09-24 得到式外壳（明言大脑电脑版）新增的底与字，一律先过对比度再上界面
+    ("text.primary", "bg.sidebar", 4.5, "侧栏导航文字"),
+    ("text.faint", "bg.sidebar", 4.0, "侧栏分组小标题"),
+    ("text.primary", "bg.navActive", 4.5, "侧栏选中项"),
+    ("text.primary", "bg.navHover", 4.5, "侧栏悬停项"),
+    ("text.faint", "bg.search", 4.0, "侧栏搜索框占位字"),
+    ("text.hint", "bg.card", 4.0, "卡片上的客户 / 合同号 / 日期"),
+    ("text.faint", "bg.card", 4.0, "卡片上的弱提示"),
+    ("text.secondary", "bg.chip", 4.5, "标签与快捷 chip"),
+    ("text.hint", "bg.badge", 4.0, "计数角标"),
+    ("text.hint", "bg.chrome", 4.0, "底条与时钟"),
+    ("accent.icon", "accent.soft", 3.0, "画在淡紫圆底上的图标（图形 3:1 即可）"),
+    ("accent.primary", "accent.soft", 4.5, "选中的切换键：紫字压淡紫底"),
+    ("accent.primary", "bg.sidebar", 3.0, "侧栏上的焦点框"),
+    ("state.error", "bg.sidebar", 3.0, "侧栏上的卡住角标"),
+    ("text.primary", "accent.soft", 4.5, "淡紫底上的正文"),
 ]
 
 
@@ -235,6 +258,7 @@ def test_scale_px_only_touches_heights() -> None:
 
 def test_theme_proxy_keeps_legacy_attrs() -> None:
     """既有调用点（side_nav/header_bar 等）的属性名必须继续可用。"""
+    before = theme.current_mode()
     theme.set_mode("dark")
     assert theme.T.bg_app == "#05070c"
     assert theme.T.brand_green == "#27c06b"
@@ -243,7 +267,7 @@ def test_theme_proxy_keeps_legacy_attrs() -> None:
     # 切到浅色后同名属性给出浅色值
     theme.set_mode("light")
     assert theme.T.bg_app == theme.tokens("light")["bg.app"]
-    theme.set_mode("dark")
+    theme.set_mode(before)
 
 
 def test_theme_proxy_rejects_unknown_attr() -> None:

@@ -96,6 +96,21 @@ def _isolate_convert_log(tmp_path_factory, monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _restore_theme_state():
+    """每个用例跑完把主题模式与字号缩放还回原样（2026-09-24 缺省改成浅色时加）。
+
+    `bll.widgets.theme` 的当前模式是进程级全局量：某个用例切到深色没切回来，后面所有
+    按「当前主题」取色的断言都在另一套主题里跑——红得莫名其妙，还跟用例顺序有关。
+    """
+    from bll.widgets import theme
+
+    mode, scale = theme.current_mode(), theme.font_scale()
+    yield
+    theme.set_mode(mode)
+    theme.set_font_scale(scale)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _close_qt_windows_before_exit():
     """跑完把 Qt 的窗口收干净再让解释器退出。

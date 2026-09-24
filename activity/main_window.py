@@ -32,7 +32,6 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QMainWindow,
-    QMessageBox,
     QSplitter,
     QStackedWidget,
     QVBoxLayout,
@@ -53,7 +52,7 @@ from activity.pricing_activity import PricingActivity
 from activity.settings_activity import SettingsActivity
 from bll.version import APP_NAME, APP_TITLE
 from bll.widgets.theme import T
-from ui.styles.loader import apply_message_box_style, set_theme_key
+from ui.styles.loader import set_theme_key
 from ui.widgets.eye_assistant import EyeAssistant
 from ui.widgets.footer_bar import FooterBar
 from ui.widgets.header_bar import HeaderBar
@@ -794,7 +793,12 @@ class MainWindow(QMainWindow):
             return
         if page_key in (cfg.get("seen") or []):
             return
-        tip = (cfg.get("tips") or {}).get(page_key)
+        # 文案**从模板读**，不从用户 ui.yaml 读：用户那份是当初抄下来的旧文案，
+        # 说的还是「格式页」「关于页」（2026-09-24 改版，见 bll/config.migrate_ui_config）
+        from bll.config import load_ui_template
+
+        tips = (load_ui_template().get("eye") or {}).get("tips") or {}
+        tip = tips.get(page_key)
         if not tip or not str(tip).strip():
             return
         self._guiding_page = page_key
@@ -1002,16 +1006,11 @@ class MainWindow(QMainWindow):
         self._footer.set_stats(text)
 
     def _confirm_exit(self) -> None:
-        box = QMessageBox(self)
-        box.setWindowTitle("提示")
-        box.setText("是否确认退出软件？")
-        box.setStandardButtons(
-            QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Ok
-        )
-        box.button(QMessageBox.StandardButton.Ok).setText("确认")
-        box.button(QMessageBox.StandardButton.Cancel).setText("取消")
-        apply_message_box_style(box)
-        if box.exec() == QMessageBox.StandardButton.Ok:
+        # QDialog 不是 QMessageBox（2026-09-24）：后者在 PySide2 + offscreen 上必段错误，
+        # 退出确认从来没在 Win7 弹窗关里真 exec 过（doc 21 §4.4 第 8 处）
+        from ui.widgets.confirm_dialog import ask
+
+        if ask(self, "提示", "是否确认退出软件？", confirm_text="退出"):
             self.close()
 
     #: 退出时最多等工作线程收尾多久（毫秒）。等不到就不再等——

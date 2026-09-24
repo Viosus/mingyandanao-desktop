@@ -259,14 +259,19 @@ def test_nav_rail_has_its_own_background() -> None:
 
 # ---------------------------------------------------------------- 第 5 条底色
 
-def test_each_column_has_a_different_background() -> None:
-    """四档分栏底色互不相同，且深浅两套都定义了。"""
+def test_columns_are_told_apart() -> None:
+    """第 5 条（「每一栏之间底色不要一样」）的意图：一眼分得出几栏。
+
+    2026-09-24 照抄得到大脑之后换了做法：面板都是白的，**面板之间隔一条外壳色的缝**
+    （得到2 里左边内容与右边 AI 栏之间那条 #F5F5F6）。所以不再要求四档底色互不相同，
+    改成锁：会话列表与消息流分得开，缝的颜色与两边的面板都不一样。深浅两套都锁。
+    """
     from bll.widgets.theme import DARK, LIGHT
 
-    keys = ("bg.rail", "bg.chat", "bg.index", "bg.work")
-    for name, table in (("深色", DARK), ("浅色", LIGHT)):
-        values = [table[k] for k in keys]
-        assert len(set(values)) == len(values), f"{name}下有两栏底色一样：{values}"
+    for name, t in (("深色", DARK), ("浅色", LIGHT)):
+        assert t["bg.rail"] != t["bg.chat"], f"{name}：会话列表与消息流一个底色"
+        for panel in ("bg.work", "bg.chat"):
+            assert t["bg.strip"] != t[panel], f"{name}：面板之间那条缝与 {panel} 同色，看不出分栏"
 
 
 def test_chat_columns_use_the_new_tokens() -> None:

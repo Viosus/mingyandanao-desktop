@@ -285,7 +285,8 @@ QLabel[class="infoText"] {
 
 /* 圆角 6px（2026-09-15 用户「按键要圆角」，原 2px 几乎看不出来）。
  * 不走 token：_scale_px 只缩 font-size 与 min/max-height，radius 写死在这里最直白。
- * 六种角色的圆角必须一致，否则同一排按钮看着像两套控件。 */
+ * 五种角色（primary / ghost / muted / outline / fail）的圆角必须一致，否则同一排按钮
+ * 看着像两套控件（tests/test_ui_feedback_offscreen.py 检的就是这五种）。 */
 QPushButton[btnRole="primary"] {
     background-color: @{accent.primary};
     color: @{text.inverse};
@@ -348,11 +349,13 @@ QPushButton[btnRole="toggle"] {
     max-height: 26px;
 }
 
+/* 选中那一段：淡强调色底 + 强调色字（2026-09-24 改）。原先是正文色压在压暗的强调色上，
+ * 浅色主题下只有约 2.4:1——一直没人盯着，因为这一对不在对比度配对表里 */
 QPushButton[btnRole="toggle"][toggleActive="true"] {
-    color: @{text.primary};
+    color: @{accent.primary};
     font-weight: 600;
-    border: none;
-    background-color: @{accent.primary|darken:22};
+    border: 1px solid @{accent.primary};
+    background-color: @{accent.soft};
 }
 
 QPushButton[btnRole="settingsNav"] {
@@ -739,4 +742,14 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 #indexPanel QTreeWidget::item:selected {
     background-color: @{bg.active};
     color: @{text.primary};
+}
+
+/* ── 确认小窗（ui/widgets/confirm_dialog.py，2026-09-24 起替掉三处 QMessageBox 确认框） ── */
+QDialog#confirmDialog {
+    background-color: @{bg.panel};
+}
+
+QLabel#confirmBody {
+    color: @{text.primary};
+    font-size: 14px;
 }

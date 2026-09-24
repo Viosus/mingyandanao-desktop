@@ -25,9 +25,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import QMenu, QMessageBox, QTableWidget
-
-from ui.styles.loader import apply_message_box_style
+from PySide6.QtWidgets import QMenu, QTableWidget
 
 
 #: 没有「所属文件」概念的表：不加「打开所属文件」那一项
@@ -247,17 +245,13 @@ class RowMenu(QObject):
     def _delete(self, rows: list[dict]) -> None:
         if not rows or self._on_delete is None:
             return
-        box = QMessageBox(self._table)
-        box.setWindowTitle("确认删除")
-        box.setText(f"从列表中删除选中的 {len(rows)} 条{self._label}？"
-                    f"{chr(10)}只删库里的记录，不会动磁盘上的原始文件。"
-                    f"{chr(10)}删除后不可恢复。")
-        box.setStandardButtons(QMessageBox.StandardButton.Cancel
-                               | QMessageBox.StandardButton.Ok)
-        box.button(QMessageBox.StandardButton.Ok).setText("删除")
-        box.button(QMessageBox.StandardButton.Cancel).setText("取消")
-        apply_message_box_style(box)
-        if box.exec() != QMessageBox.StandardButton.Ok:
+        # QDialog 不是 QMessageBox（2026-09-24）：后者在 PySide2 + offscreen 上必段错误，
+        # Win7 弹窗关一次都没真 exec 过它；改版后「···」按钮与卡片右键也会走到这里，入口更多了
+        from ui.widgets.confirm_dialog import ask
+
+        body = (f"从列表中删除选中的 {len(rows)} 条{self._label}？\n"
+                "只删库里的记录，不会动磁盘上的原始文件。\n删除后不可恢复。")
+        if not ask(self._table, "确认删除", body, confirm_text="删除", danger=True):
             return
         self._run(self._on_delete, rows)
 

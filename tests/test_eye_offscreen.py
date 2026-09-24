@@ -210,10 +210,13 @@ def test_empty_text_says_nothing():
 # ---------------------------------------------------------------- 引导
 
 def test_guidance_text_lives_in_config_not_code():
-    """引导文案在 config/ui.example.yaml 里——现场改文案不该动代码。"""
-    from bll.config import load_ui_config
+    """引导文案在 config/ui.example.yaml 里——现场改文案不该动代码。
 
-    tips = ((load_ui_config() or {}).get("eye") or {}).get("tips") or {}
+    2026-09-24 起文案一律从模板读（`load_ui_template`），不从用户 ui.yaml 读——
+    用户那份是当初抄下来的旧文案。"""
+    from bll.config import load_ui_template
+
+    tips = ((load_ui_template() or {}).get("eye") or {}).get("tips") or {}
     assert tips, "config 里应当有 eye.tips"
     for key in ("dict", "pricing", "format"):
         assert key in tips, key
@@ -265,7 +268,9 @@ def test_no_tip_no_bubble(monkeypatch):
     import bll.config as cfg_mod
 
     monkeypatch.setattr(cfg_mod, "load_ui_config",
-                        lambda: {"eye": {"enabled": True, "seen": [], "tips": {}}})
+                        lambda: {"eye": {"enabled": True, "seen": []}})
+    # 文案 2026-09-24 起从模板读：把模板打成「这一页没文案」，别靠模板里恰好没写 orders
+    monkeypatch.setattr(cfg_mod, "load_ui_template", lambda: {"eye": {"tips": {}}})
     from activity.main_window import MainWindow
 
     win = MainWindow()

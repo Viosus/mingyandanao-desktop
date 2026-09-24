@@ -182,12 +182,14 @@ def apply_app_styles(app: QApplication, *, sync_config: bool = True) -> None:
 def _sync_theme_from_config() -> None:
     """把 config/ui.yaml 的主题与字号同步进 theme 模块。读不到就用缺省。"""
     try:
-        from bll.config import load_ui_config
+        from bll.config import load_ui_config, ui_theme
 
         cfg = load_ui_config()
     except Exception:  # noqa: BLE001
         return
-    theme.set_mode(str(cfg.get("theme") or "dark"))
+    # 走 ui_theme 而不是直接读 theme：老机器 ui.yaml 里的 `theme: dark` 是模板抄出来的，
+    # 不是人选的（2026-09-24 改版起浅色为缺省，见 bll/config.migrate_ui_config）
+    theme.set_mode(ui_theme(cfg))
     theme.set_font_scale(cfg.get("font_scale", 1.0))
 
 

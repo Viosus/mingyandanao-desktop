@@ -1,0 +1,456 @@
+"""线条图标：侧栏导航、首页「你还可以」、工具栏、AI 面板头用的那一套（2026-09-24 改版）。
+
+用户要求界面「完全照抄得到大脑的设计」，得到那一套是细线条图标（首页 / 小步AI / 知识库 /
+标签……），我们这边要一套意思对得上的：首页、资源（文件夹）、明言AI（眼睛）、整理、核对、
+知识库、客户、会话记录、设置，外加搜索、收起侧栏、网格 / 列表切换、筛选、排序、刷新、更多、
+展开、发送、附件、导出合同、图纸、加客户、加知识库、新建对话、对话历史……
+
+**为什么是画出来的、不是打字符、也不是 SVG**
+- 铁律 5：界面**文字**里禁 emoji 与象形字符（`tests/test_plain_text_ui.py` 扫文字），
+  界面元素走 QPainter 不在此限——同 `arrow_marks.py`、`busy_spinner.py` 的判例。
+  所以本模块里一个图形字符都不许出现，图标只存「怎么画」的数据。
+- 不用 QtSvg：Win7 版的垫片（`packaging/win7/PySide6/`）只转发 QtCore / QtGui /
+  QtWidgets / QtTest，`ERPF_win7.spec` 也只收这几个；上 SVG 要另加垫片、改 spec、多打一个 DLL。
+  QPainterPath 在 Qt5.15 与 Qt6 上一模一样，零打包改动。
+
+**图标怎么存**：24×24 的格子上的几笔，每笔一个元组：
+- ``("P", "M4 10 L12 4 ...")``   描边路径（只认绝对坐标的 M L H V C Q Z）
+- ``("F", "M...Z")``             填充路径
+- ``("C", cx, cy, r)``           描边圆；``("D", cx, cy, r)`` 实心点
+- ``("R", x, y, w, h, r)``       描边圆角矩形；``("RF", ...)`` 实心圆角矩形
+- ``("A", x, y, w, h, 起角, 扫角)`` 弧（`arcMoveTo` + `arcTo`，角度同 Qt：逆时针为正）
+- ``("G", cx, cy, 外径, 内径, 齿数)`` 齿轮外廓
+- ``("V", 方向)``                 折线箭头，交给 `arrow_marks.paint_chevron`（同一套口径）
+
+**颜色每次画的时候现取主题**（`T.token`），不缓存——同 `arrow_marks` 那条：换主题时
+`refresh_style_tree` 只重抛光 QSS，缓存下来的位图不会跟着变色。按钮上的图标用 `bind_icon`
+挂一个事件过滤器，风格一变（换主题 / 换字号）就重画一枚。
+
+认不得的名字**什么都不画、只记一行日志**，绝不抛——一枚图标画不出来不该拖垮整个页面。
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import (
+    QColor,
+    QGuiApplication,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QTransform,
+)
+from PySide6.QtWidgets import QPushButton, QWidget
+
+from bll.widgets.theme import T
+from ui.widgets.arrow_marks import paint_chevron
+
+#: 格子边长。所有坐标都写在 24×24 上，画的时候按目标矩形等比缩放、居中。
+_GRID = 24.0
+
+#: 图标名对应的几笔。改这里时用 `main.py --shots` 截图对着得到1/2 调，别凭想象。
+_ICONS: dict = {
+    "home": (("P", "M4 10.5 L12 4 L20 10.5 V19 Q20 20 19 20 H5 Q4 20 4 19 Z"),
+             ("P", "M9.5 20 V14.5 H14.5 V20")),
+    "folder": (("P", "M3.5 7 Q3.5 5.5 5 5.5 H9.5 L11.5 7.5 H19 Q20.5 7.5 20.5 9 V17.5 "
+                     "Q20.5 19 19 19 H5 Q3.5 19 3.5 17.5 Z"),),
+    "eye": (("P", "M2.5 12 Q7 5.5 12 5.5 Q17 5.5 21.5 12 Q17 18.5 12 18.5 Q7 18.5 2.5 12 Z"),
+            ("C", 12, 12, 3), ("D", 12, 12, 1.1)),
+    "convert": (("P", "M4 8 H18"), ("P", "M15 5 L18 8 L15 11"),
+                ("P", "M20 16 H6"), ("P", "M9 13 L6 16 L9 19")),
+    "check": (("R", 5, 4.5, 14, 16, 2), ("P", "M9 3.5 H15 V6 H9 Z"),
+              ("P", "M8.5 13 L11 15.5 L15.5 10.5")),
+    "book": (("P", "M12 6.5 Q10 4.5 4 4.5 V18.5 Q10 18.5 12 20 Q14 18.5 20 18.5 V4.5 "
+                   "Q14 4.5 12 6.5 Z"), ("P", "M12 6.5 V20")),
+    "users": (("C", 9, 8.5, 3.2), ("P", "M3.5 19.5 Q3.5 14.5 9 14.5 Q14.5 14.5 14.5 19.5"),
+              ("P", "M15.5 5.6 Q18 6.2 18 8.5 Q18 10.8 15.5 11.4"),
+              ("P", "M17 14.7 Q20.5 15.4 20.5 19.5")),
+    "chat": (("P", "M4 6 Q4 4.5 5.5 4.5 H18.5 Q20 4.5 20 6 V15 Q20 16.5 18.5 16.5 H10 "
+                   "L6 19.5 V16.5 H5.5 Q4 16.5 4 15 Z"),
+             ("P", "M8 9 H16"), ("P", "M8 12.5 H13")),
+    "gear": (("G", 12, 12, 8.6, 6.6, 8), ("C", 12, 12, 2.8)),
+    "search": (("C", 11, 11, 6.2), ("P", "M15.6 15.6 L20 20")),
+    "sidebar": (("R", 3.5, 4.5, 17, 15, 2.5), ("P", "M9.5 4.5 V19.5")),
+    "grid": (("R", 4, 4, 7, 7, 1.5), ("R", 13, 4, 7, 7, 1.5),
+             ("R", 4, 13, 7, 7, 1.5), ("R", 13, 13, 7, 7, 1.5)),
+    "list": (("P", "M9 6.5 H20"), ("P", "M9 12 H20"), ("P", "M9 17.5 H20"),
+             ("D", 5, 6.5, 1.1), ("D", 5, 12, 1.1), ("D", 5, 17.5, 1.1)),
+    "filter": (("P", "M4 5 H20 L14 12.5 V18.5 L10 20 V12.5 Z"),),
+    "sort": (("P", "M8 4.5 V19.5"), ("P", "M4.5 8 L8 4.5 L11.5 8"),
+             ("P", "M16 19.5 V4.5"), ("P", "M12.5 16 L16 19.5 L19.5 16")),
+    "refresh": (("A", 5, 5, 14, 14, 60, 290), ("P", "M15.8 2.8 L15.5 5.9 L18.6 6.4")),
+    "more": (("D", 6, 12, 1.4), ("D", 12, 12, 1.4), ("D", 18, 12, 1.4)),
+    "expand": (("P", "M14 4 H20 V10"), ("P", "M20 4 L13.5 10.5"),
+               ("P", "M10 20 H4 V14"), ("P", "M4 20 L10.5 13.5")),
+    "collapse": (("P", "M20 4 L14 10"), ("P", "M14 5.5 V10 H18.5"),
+                 ("P", "M4 20 L10 14"), ("P", "M10 18.5 V14 H5.5")),
+    "send": (("F", "M5 4.5 L20 12 L5 19.5 L7.5 12 Z"),),
+    "plus": (("P", "M12 5 V19"), ("P", "M5 12 H19")),
+    "paperclip": (("P", "M15.5 7.5 L9 14 Q7.6 15.4 9 16.8 Q10.4 18.2 11.8 16.8 L18 10.6 "
+                        "Q20.6 8 18 5.4 Q15.4 2.8 12.8 5.4 L6.4 11.8 Q2.8 15.4 6.4 19 "
+                        "Q10 22.6 13.6 19 L19 13.6"),),
+    "contract": (("P", "M14 3.5 H7 Q5.5 3.5 5.5 5 V19 Q5.5 20.5 7 20.5 H17 Q18.5 20.5 18.5 19 "
+                       "V8 Z"), ("P", "M14 3.5 V8 H18.5"), ("P", "M8.5 12 H15.5"),
+                 ("P", "M8.5 17 Q10 14.8 11.2 16.8 Q12.2 18.2 13.6 16.2 L15.5 16.8")),
+    "drawing": (("R", 4, 4, 16, 16, 2), ("P", "M7.5 16.5 L16.5 7.5"),
+                ("P", "M7.5 12.5 V16.5 H11.5"), ("P", "M12.5 7.5 H16.5 V11.5")),
+    "user-plus": (("C", 10, 8.5, 3.2),
+                  ("P", "M4 19.5 Q4 14.5 10 14.5 Q12.8 14.5 14.3 15.6"),
+                  ("P", "M18 13 V19"), ("P", "M15 16 H21")),
+    "book-plus": (("P", "M5 5.5 Q5 4 6.5 4 H17.5 V15.5 H6.5 Q5 15.5 5 17 Q5 18.5 6.5 18.5 H11"),
+                  ("P", "M5 5.5 V17"), ("P", "M17.5 14.5 V20.5"), ("P", "M14.5 17.5 H20.5")),
+    "new-chat": (("P", "M4 6 Q4 4.5 5.5 4.5 H18.5 Q20 4.5 20 6 V15 Q20 16.5 18.5 16.5 H10 "
+                       "L6 19.5 V16.5 H5.5 Q4 16.5 4 15 Z"),
+                 ("P", "M12 7.5 V13.5"), ("P", "M9 10.5 H15")),
+    "history": (("C", 12, 12, 8), ("P", "M12 7.5 V12 L15 14")),
+    "window": (("R", 4, 7, 12, 13, 2), ("P", "M11 4 H20 V13"), ("P", "M20 4 L12.5 11.5")),
+    "logout": (("P", "M10 4.5 H6 Q4.5 4.5 4.5 6 V18 Q4.5 19.5 6 19.5 H10"),
+               ("P", "M15 8 L19 12 L15 16"), ("P", "M19 12 H9.5")),
+    "user": (("C", 12, 9, 3.6), ("P", "M5 20 Q5 14.5 12 14.5 Q19 14.5 19 20")),
+    "stop": (("RF", 7, 7, 10, 10, 2),),
+    "close": (("P", "M6 6 L18 18"), ("P", "M18 6 L6 18")),
+    "play": (("F", "M8 5.5 L18.5 12 L8 18.5 Z"),),
+    "workbench": (("R", 3.5, 4.5, 17, 11.5, 2), ("P", "M9 20 H15"), ("P", "M12 16 V20")),
+    "chevron-left": (("V", "left"),),
+    "chevron-right": (("V", "right"),),
+    "chevron-up": (("V", "up"),),
+    "chevron-down": (("V", "down"),),
+}
+
+#: 别名：同一个意思的几种叫法指到同一枚（整理 = 转换）
+_ALIASES = {"format": "convert", "organize": "convert", "resources": "folder",
+            "settings": "gear", "attach": "paperclip", "customers": "users",
+            "meetings": "chat", "knowledge": "book"}
+
+#: 认得的全部名字（测试逐个画一遍）
+ICON_NAMES = tuple(sorted(set(_ICONS) | set(_ALIASES)))
+
+_TOKEN_RE = re.compile(r"[MLHVCQZ]|-?\d+(?:\.\d+)?")
+_WARNED: set = set()
+
+
+def _parse_path(d: str) -> QPainterPath:
+    """把一段只含绝对坐标的 M L H V C Q Z 解析成 QPainterPath（格子坐标）。"""
+    path = QPainterPath()
+    toks = _TOKEN_RE.findall(d)
+    i, cmd = 0, ""
+    x = y = 0.0
+
+    def num() -> float:
+        nonlocal i
+        v = float(toks[i])
+        i += 1
+        return v
+
+    while i < len(toks):
+        if toks[i].isalpha():
+            cmd = toks[i]
+            i += 1
+            if cmd == "Z":
+                path.closeSubpath()
+                continue
+        if cmd == "M":
+            x, y = num(), num()
+            path.moveTo(x, y)
+            cmd = "L"                       # 同 SVG：M 后面跟的数对当作 L
+        elif cmd == "L":
+            x, y = num(), num()
+            path.lineTo(x, y)
+        elif cmd == "H":
+            x = num()
+            path.lineTo(x, y)
+        elif cmd == "V":
+            y = num()
+            path.lineTo(x, y)
+        elif cmd == "C":
+            c1x, c1y, c2x, c2y, x, y = (num() for _ in range(6))
+            path.cubicTo(c1x, c1y, c2x, c2y, x, y)
+        elif cmd == "Q":
+            cx, cy, x, y = (num() for _ in range(4))
+            path.quadTo(cx, cy, x, y)
+        else:                               # 没有命令的裸数字：跳过，别死循环
+            i += 1
+    return path
+
+
+def _gear_path(cx: float, cy: float, ro: float, ri: float, n: int) -> QPainterPath:
+    """齿轮外廓：n 个梯形齿，齿顶占每格的四成。"""
+    import math
+
+    path = QPainterPath()
+    step = 2 * math.pi / max(3, int(n))
+    pts = []
+    for k in range(max(3, int(n))):
+        a0 = k * step
+        for frac, r in ((0.0, ri), (0.18, ro), (0.58, ro), (0.76, ri)):
+            a = a0 + frac * step
+            pts.append(QPointF(cx + r * math.cos(a), cy + r * math.sin(a)))
+    path.moveTo(pts[0])
+    for p in pts[1:]:
+        path.lineTo(p)
+    path.closeSubpath()
+    return path
+
+
+def _resolve(name: str):
+    return _ICONS.get(_ALIASES.get(name, name))
+
+
+def paint_icon(painter: QPainter, rect: QRectF, name: str, color: QColor, *,
+               stroke: float | None = None) -> None:
+    """把名叫 `name` 的图标画进 `rect`（等比、居中）。调用方负责 save/restore。
+
+    认不得的名字只记一行日志、什么都不画——一枚图标画不出来不该拖垮页面。
+    """
+    spec = _resolve(name)
+    if spec is None:
+        if name not in _WARNED:
+            _WARNED.add(name)
+            print(f"[line_icons] 没有叫 {name!r} 的图标，跳过", file=sys.stderr, flush=True)
+        return
+    rect = QRectF(rect)
+    side = min(rect.width(), rect.height())
+    if side <= 0:
+        return
+    scale = side / _GRID
+    ox = rect.x() + (rect.width() - side) / 2.0
+    oy = rect.y() + (rect.height() - side) / 2.0
+    xf = QTransform(scale, 0, 0, scale, ox, oy)
+    width = float(stroke) if stroke else max(1.0, side * 0.083)
+
+    pen = QPen(QColor(color))
+    pen.setWidthF(width)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    for part in spec:
+        kind = part[0]
+        filled = kind in ("F", "D", "RF")
+        if kind in ("P", "F"):
+            path = _parse_path(part[1])
+        elif kind in ("C", "D"):
+            path = QPainterPath()
+            path.addEllipse(QPointF(part[1], part[2]), part[3], part[3])
+        elif kind in ("R", "RF"):
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(part[1], part[2], part[3], part[4]), part[5], part[5])
+        elif kind == "A":
+            box = QRectF(part[1], part[2], part[3], part[4])
+            path = QPainterPath()
+            path.arcMoveTo(box, part[5])
+            path.arcTo(box, part[5], part[6])
+        elif kind == "G":
+            path = _gear_path(*part[1:6])
+        elif kind == "V":
+            inset = side * 0.28
+            box = QRectF(ox + inset, oy + inset * 0.8, side - inset * 2, side - inset * 1.6)
+            paint_chevron(painter, box, part[1], QColor(color), width)
+            continue
+        else:
+            continue
+        mapped = xf.map(path)
+        if filled:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(color))
+        else:
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(mapped)
+
+
+def token_color(token: str) -> QColor:
+    """按 token 取当前主题色；配错 token 退一个中性灰，不抛（同 arrow_marks._color）。"""
+    try:
+        return QColor(T.token(token))
+    except (KeyError, AttributeError):
+        return QColor("#8b94a6")
+
+
+def _ratio(widget: QWidget | None = None) -> float:
+    if widget is not None:
+        try:
+            return max(1.0, float(widget.devicePixelRatioF()))
+        except (AttributeError, RuntimeError):
+            pass
+    app = QGuiApplication.instance()
+    try:
+        return max(1.0, float(app.devicePixelRatio())) if app is not None else 1.0
+    except AttributeError:
+        return 1.0
+
+
+def icon_pixmap(name: str, *, size: int = 0, token: str = "text.secondary",
+                color: QColor | None = None, ratio: float | None = None) -> QPixmap:
+    """一枚图标位图。`size` 留 0 = 跟着字号走（`T.px(16)`）。"""
+    side = max(8, int(size or T.px(16)))
+    r = float(ratio or _ratio())
+    pm = QPixmap(int(round(side * r)), int(round(side * r)))
+    pm.setDevicePixelRatio(r)
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    try:
+        paint_icon(painter, QRectF(0, 0, side, side), name,
+                   QColor(color) if color is not None else token_color(token))
+    finally:
+        painter.end()
+    return pm
+
+
+def line_icon(name: str, *, size: int = 0, token: str = "text.secondary",
+              disabled_token: str = "text.faint") -> QIcon:
+    """给按钮配的图标：常态一枚、置灰一枚（置灰时 Qt 自动换那一枚）。"""
+    icon = QIcon()
+    icon.addPixmap(icon_pixmap(name, size=size, token=token), QIcon.Mode.Normal)
+    icon.addPixmap(icon_pixmap(name, size=size, token=disabled_token), QIcon.Mode.Disabled)
+    return icon
+
+
+class _IconRefresher(QObject):
+    """风格一变（换主题 / 换字号）就给挂了图标的按钮重画一枚。全模块共用一个。"""
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange):
+            spec = getattr(obj, "_line_icon_spec", None)
+            if spec is not None:
+                name, token, size = spec
+                obj.setIcon(line_icon(name, size=size, token=token))
+        return False
+
+
+_REFRESHER: _IconRefresher | None = None
+
+
+def bind_icon(button, name: str, *, token: str = "text.secondary", size: int = 0) -> None:
+    """给按钮挂一枚图标，并在换主题 / 换字号时自动重画（颜色跟着主题走）。"""
+    global _REFRESHER
+    button._line_icon_spec = (name, token, size)       # noqa: SLF001
+    button.setIcon(line_icon(name, size=size, token=token))
+    side = int(size or T.px(16))
+    button.setIconSize(QSize(side, side))
+    if _REFRESHER is None:
+        _REFRESHER = _IconRefresher()
+    button.installEventFilter(_REFRESHER)
+
+
+class IconButton(QPushButton):
+    """只有图标的扁平按钮（得到的工具栏那种）：悬停一块浅灰圆角底、图标提一档颜色。
+
+    **说明文字在 tooltip 与 accessibleName 里**——按钮上不写字，但读屏与悬停都说得出它是干什么的。
+    可以设成可勾选（`setCheckable(True)`），勾上时底色换成浅强调色、图标用强调色
+    （网格 / 列表那一对切换键就是这么用的）。颜色全在画的时候现取，换主题不用重建。
+    """
+
+    def __init__(self, name: str, tooltip: str = "", parent: QWidget | None = None, *,
+                 size: int = 0, icon_size: int = 0) -> None:
+        super().__init__(parent)
+        self._name = name
+        self._icon_side = int(icon_size or T.px(16))
+        side = int(size or T.px(28))
+        self.setFixedSize(side, side)
+        self.setFlat(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setObjectName("iconButton")
+        if tooltip:
+            self.setToolTip(tooltip)
+            self.setAccessibleName(tooltip)
+
+    def icon_name(self) -> str:
+        return self._name
+
+    def set_icon_name(self, name: str) -> None:
+        self._name = name
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            radius = float(T.px(6))
+            if self.isChecked():
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(token_color("accent.soft"))
+                painter.drawRoundedRect(r, radius, radius)
+            elif self.isEnabled() and (self.underMouse() or self.isDown()):
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(token_color("bg.active" if self.isDown() else "bg.hover"))
+                painter.drawRoundedRect(r, radius, radius)
+            if not self.isEnabled():
+                token = "text.faint"
+            elif self.isChecked():
+                token = "accent.primary"
+            elif self.underMouse():
+                token = "text.primary"
+            else:
+                token = "text.secondary"
+            s = float(self._icon_side)
+            box = QRectF((self.width() - s) / 2.0, (self.height() - s) / 2.0, s, s)
+            paint_icon(painter, box, self._name, token_color(token))
+            if self.hasFocus() and self.focusPolicy() != Qt.FocusPolicy.NoFocus:
+                pen = QPen(token_color("accent.primary"))
+                pen.setWidthF(1.0)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(r, radius, radius)
+        finally:
+            painter.end()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self.update()                       # 画出来的东西，悬停要自己重画
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self.update()
+        super().leaveEvent(event)
+
+
+class IconBadge(QWidget):
+    """首页「你还可以」卡片上那枚：浅强调色的圆底 + 强调色的线条图标（得到1 里那种淡紫圆）。"""
+
+    def __init__(self, name: str, parent: QWidget | None = None, *, size: int = 0) -> None:
+        super().__init__(parent)
+        self._name = name
+        side = int(size or T.px(34))
+        self.setFixedSize(side, side)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def icon_name(self) -> str:
+        return self._name
+
+    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(token_color("accent.soft"))
+            painter.drawEllipse(QRectF(self.rect()))
+            s = self.width() * 0.52
+            box = QRectF((self.width() - s) / 2.0, (self.height() - s) / 2.0, s, s)
+            paint_icon(painter, box, self._name, token_color("accent.icon"),
+                       stroke=max(1.2, s * 0.085))
+        finally:
+            painter.end()
+
+
+def paint_app_mark(painter: QPainter, rect: QRectF) -> None:
+    """侧栏左上角那枚应用标：深色圆角方块里一只眼睛（明言AI 的眼睛，与桌面上那只同源）。
+
+    得到那枚是黑底白字的方块 logo；我们的公司 logo 横版太宽，28px 放不下且 VI 规矩不许裁切，
+    所以这里画一枚图形标，字标「明言大脑」由旁边的文字给。
+    """
+    rect = QRectF(rect)
+    side = min(rect.width(), rect.height())
+    box = QRectF(rect.x() + (rect.width() - side) / 2.0,
+                 rect.y() + (rect.height() - side) / 2.0, side, side)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(token_color("text.primary"))
+    painter.drawRoundedRect(box, side * 0.24, side * 0.24)
+    inner = box.adjusted(side * 0.16, side * 0.16, -side * 0.16, -side * 0.16)
+    paint_icon(painter, inner, "eye", token_color("bg.app"), stroke=max(1.2, side * 0.07))

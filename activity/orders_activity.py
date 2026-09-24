@@ -1713,18 +1713,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """删除前的确认。测试把 _confirm_dialogs 置 False 直接放行。"""
         if not self._confirm_dialogs:
             return True
-        from PySide6.QtWidgets import QMessageBox
+        # QDialog 不是 QMessageBox（2026-09-24）：后者在 PySide2 + offscreen 上必段错误，
+        # 「删除合同号」这扇确认框在 Win7 弹窗关里一直是空跑（doc 21 §4.2）
+        from ui.widgets.confirm_dialog import ask
 
-        from ui.styles.loader import apply_message_box_style
-
-        box = QMessageBox(self)
-        box.setWindowTitle(title)
-        box.setText(text)
-        box.setStandardButtons(QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Ok)
-        box.button(QMessageBox.StandardButton.Ok).setText(ok_label)
-        box.button(QMessageBox.StandardButton.Cancel).setText("再想想")
-        apply_message_box_style(box)
-        return box.exec() == QMessageBox.StandardButton.Ok
+        return ask(self, title, text, confirm_text=ok_label, cancel_text="再想想", danger=True)
 
     # ================================================================ 导入资料
 

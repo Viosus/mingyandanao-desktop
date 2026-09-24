@@ -1,5 +1,10 @@
-"""界面上只剩一支强调色：橙。绿从界面退休（2026-09-15 第二轮拍板）。
+"""界面上只留一支强调色（2026-09-15 立的纪律）；这支颜色 2026-09-24 起是得到大脑的紫。
 
+**2026-09-24 改名重写**（原 test_orange_only.py）：用户要明言大脑电脑版「完全照抄得到大脑」，
+被问到配色时拍板「连强调色也照抄得到」——橙退休，换成得到紫。**「只留一支」这条纪律不变**，
+下面锁的四件事照旧，只把「是不是橙」换成「是不是得到紫」，渲染层深浅两套都验。
+
+以下是 2026-09-15 的原始留档：
 用户先拍板「橙色是新标准」，隔壁只换了选中态；用户随后报「整体美术设计非常混乱……
 还是有很多绿色的文字和按键，以及页底一直有红色的数据库链接提示」。
 截图 + 像素普查取证：接单页一屏上绿页标题、绿主按钮、绿页签下划线、绿阶段线，
@@ -71,11 +76,34 @@ def test_qss_has_no_theme_key_rule_families() -> None:
     assert not bad, "还有按维度分色的规则：\n" + "\n".join(bad)
 
 
-def test_the_four_dimension_keys_are_one_orange() -> None:
+def test_the_four_dimension_keys_are_one_accent() -> None:
     for mode in ("dark", "light"):
         t = theme.tokens(mode)
         assert t["accent.order"] == t["accent.check"] == t["accent.chat"] == t["accent.dwg"] \
             == t["accent.primary"], f"{mode}：四维度键不等于 accent.primary"
+
+
+def _hls(hex_color: str):
+    import colorsys
+
+    r, g, b = (int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    h, lum, s = colorsys.rgb_to_hls(r, g, b)
+    return h * 360, lum, s
+
+
+def test_the_accent_is_dedao_lavender() -> None:
+    """2026-09-24 用户拍板「连强调色也照抄得到」：强调色与图标色都是得到那支紫（色相 240–250°），
+    深浅两套都是；任何一支 accent.* / state.info 都不许再是橙（色相 15–45° 且饱和）。"""
+    for mode in ("dark", "light"):
+        t = theme.tokens(mode)
+        for key in ("accent.primary", "accent.icon"):
+            hue, _lum, sat = _hls(t[key])
+            assert 240 <= hue <= 250 and sat > 0.5, f"{mode} {key}={t[key]} 不是得到紫"
+        for key in [k for k in t if k.startswith("accent.")] + ["state.info"]:
+            hue, _lum, sat = _hls(t[key])
+            assert not (15 <= hue <= 45 and sat > 0.5), f"{mode} {key}={t[key]} 还是橙"
+    # 图标用得到原色；浅色下按钮用同色相的加深版（原色压白字只有 3.56:1，见 theme.py 文件头）
+    assert theme.tokens("light")["accent.icon"].upper() == "#8277F5"
 
 
 def test_warn_is_not_the_accent() -> None:
@@ -94,11 +122,11 @@ def _app():
     return QApplication.instance() or QApplication([])
 
 
-def _styled(widget):
-    """把当前（深色）主题的整份样式表设在**这一个控件**上，只抛光它那棵子树。"""
+def _styled(widget, mode: str = "dark"):
+    """把某套主题的整份样式表设在**这一个控件**上，只抛光它那棵子树。"""
     from ui.styles.loader import load_app_stylesheet
 
-    theme.set_mode("dark")
+    theme.set_mode(mode)
     widget.setStyleSheet(load_app_stylesheet())
     return widget
 
@@ -108,15 +136,16 @@ def _is_green(hex_color: str) -> bool:
     return g > 110 and g > r + 40 and g > b + 30
 
 
+@pytest.mark.parametrize("mode", ["light", "dark"])
 @pytest.mark.parametrize("role", ["primary", "outline"])
-def test_buttons_render_orange_even_with_no_theme_key_ancestor(role: str) -> None:
+def test_buttons_render_the_accent_even_with_no_theme_key_ancestor(role: str, mode: str) -> None:
     """阶段底栏「导入第一份单据」那枚按钮建在任何 themeKey 祖先之外，
     原先命中的是 base.qss 无前缀的缺省绿规则，12 页上都是绿——这条就是照着它写的。"""
     from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QPushButton, QWidget
 
     _app()
-    host = _styled(QWidget())
+    host = _styled(QWidget(), mode)
     btn = QPushButton("导入第一份单据", host)
     from ui.styles.loader import set_btn_role
 
@@ -125,16 +154,17 @@ def test_buttons_render_orange_even_with_no_theme_key_ancestor(role: str) -> Non
     role_key = QPalette.ColorRole.Button if role == "primary" else QPalette.ColorRole.ButtonText
     got = btn.palette().color(role_key).name()
     assert not _is_green(got), f"btnRole={role} 渲染出来还是绿：{got}"
-    assert got.lower() == theme.tokens("dark")["accent.primary"].lower(), got
+    assert got.lower() == theme.tokens(mode)["accent.primary"].lower(), got
     host.close()
 
 
-def test_page_title_is_not_green() -> None:
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_page_title_is_not_green(mode: str) -> None:
     from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QLabel, QWidget
 
     _app()
-    host = _styled(QWidget())
+    host = _styled(QWidget(), mode)
     title = QLabel("接单", host)
     title.setProperty("class", "pageTitle")
     host.show()

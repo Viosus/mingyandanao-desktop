@@ -151,16 +151,20 @@ def test_the_back_arrow_is_repainted_when_the_theme_changes():
     from ui.widgets.stage_bar import StageBar
 
     apply_app_styles(_app)
+    original = theme.current_mode()
     bar = StageBar()
     bar.set_back_enabled(True)
     before = bar._back_btn.icon().pixmap(16, 16).toImage()   # noqa: SLF001
     try:
-        theme.set_mode("light")
+        # 切到**另一套**（2026-09-24 起缺省是浅色，写死「切到浅色」就等于没切）
+        theme.set_mode("dark" if original == "light" else "light")
         reload_app_styles(_app)
         after = bar._back_btn.icon().pixmap(16, 16).toImage()  # noqa: SLF001
-        assert before != after, "换了主题箭头还是原来那一枚，浅色主题上就看不见了"
+        assert before != after, "换了主题箭头还是原来那一枚，换过去的主题上就看不见了"
     finally:
-        theme.set_mode("dark")
+        # 主题与 app 样式表**一起**还回原样：只还模式不重载样式表的话，后面的用例拿到的是
+        # 另一套主题的样式表配这一套的 token
+        theme.set_mode(original)
         reload_app_styles(_app)
 
 

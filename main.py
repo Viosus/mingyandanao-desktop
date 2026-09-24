@@ -166,6 +166,16 @@ def main() -> None:
         # 接单页 refresh() 里那条「无号单自动补 LS 号」照样会写库。2026-09-11 只堵了
         # `--selftest`，截图这条一直开着——两者都是「验证动作」，都不许改生产数据。
         _isolate_db_for_selftest()      # 必须在建窗口之前——建页就会连库
+    else:
+        # 老机器的 ui.yaml 迁一次（2026-09-24 改版：浅色为缺省、老的眼睛缺省位置与旧引导文案交还）。
+        # **只在真正启动这条路上迁**：自检与截图是验证动作，不许改用户配置——它们读的时候
+        # 走 ui_theme() 照样按浅色显示，不需要先写文件。必须在 apply_app_styles 之前（它要读主题）。
+        try:
+            from bll.config import migrate_ui_config
+
+            migrate_ui_config()
+        except Exception:  # noqa: BLE001 - 迁不动就按老样子起，不拦启动
+            pass
 
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
