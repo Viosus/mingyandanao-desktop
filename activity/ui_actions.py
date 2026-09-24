@@ -46,6 +46,26 @@ PAGE_TITLES = {
     "home": "首页",
 }
 
+#: 并进别处的页面：「打开它」实际落到哪一页、带什么参数（2026-09-24 并页，改版 P5）。
+#: 关于成了设置页左边的一组，侧栏高亮也亮在「设置」上（`activity/nav_map.FOLDED_OWNER`）——
+#: AI 说「打开关于」却摆出一张侧栏上找不到入口的独立页，人下回就不知道去哪儿找它。
+#: `about` 仍留在 `KNOWN_PAGES`（AI 契约），`MainWindow._go("about")` 也照旧摆独立的关于页
+#: （自检遍历、旧调用不破）；这张表只管「人或 AI 说要打开它」的那条路，壳层的人点入口
+#: （侧栏右键、头像菜单、Ctrl+K）走同一份（`open_page_target`），判据只此一处。
+#: 词典与话术库**不在**这里：它是知识库里一张真页面（顶上那排页签），不是别处的一组。
+_OPEN_PAGE_ALIASES = {"about": ("settings", {"focus": "about"})}
+
+
+def open_page_target(page: str) -> tuple[str, dict]:
+    """「打开 `page`」实际去哪儿：(页面 key, 参数)。不在别名表里的原样返回、参数为空。
+
+    参数每次给一份新的 dict——调用方往里加东西不许改到表里那一份。
+    """
+    target = _OPEN_PAGE_ALIASES.get(page)
+    if target is None:
+        return (page, {})
+    return (target[0], dict(target[1]))
+
 
 def resolve(action: str, args: dict) -> tuple[str, dict, str]:
     """把一条界面动作翻成 (页面 key, 参数, 出错时的中文说明)。
@@ -60,7 +80,8 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
         if page not in KNOWN_PAGES:
             return ("", {}, f"没有叫「{page or '未提供'}」的页面，可用的是："
                             + "、".join(f"{k}（{PAGE_TITLES[k]}）" for k in KNOWN_PAGES))
-        return (page, {}, "")
+        target, params = open_page_target(page)
+        return (target, params, "")
 
     if action == "show_check_errors":
         severity = str(args.get("severity") or "").strip()
@@ -87,8 +108,9 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
     if action == "focus_dict":
         tab = str(args.get("tab") or "").strip()
         if tab and tab not in ("remarks", "normalize", "skills"):
-            return ("", {}, f"词典页只有 remarks（话术库）、normalize（归一词典）和"
-                            f" skills（AI 规矩）三个页签，收到的是「{tab}」")
+            return ("", {}, f"知识库里只有 remarks（话术库）、normalize（归一词典）和"
+                            f" skills（AI 规矩）三个页签能用 focus_dict 打开"
+                            f"（记录库用 open_page kb），收到的是「{tab}」")
         params: dict = {"focus": tab or "remarks"}
         keyword = str(args.get("keyword") or "").strip()
         if keyword:

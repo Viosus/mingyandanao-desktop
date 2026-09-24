@@ -549,6 +549,42 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     border-radius: 8px;
 }
 
+/* ── 分段页签（ui/widgets/segmented_tabs.py，2026-09-24 并页：知识库顶上那四段） ──
+ * 照侧栏的口径：一条浅灰底槽，亮着的那段是白底圆角胶囊 + 加粗（同 #navItem:checked），
+ * 不上强调色——强调色只给可点的主按钮，四段都可点、都上紫就什么都不突出了。
+ * 它不是五种 btnRole 之一，所以用 #segmentedTabs 这一段单独管。 */
+#segmentedTabs {
+    background-color: @{bg.chip};
+    border: 1px solid @{border.card};
+    border-radius: 8px;
+}
+
+#segmentedTabs QPushButton {
+    background-color: transparent;
+    color: @{text.secondary};
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 4px 14px;
+    min-height: 26px;
+    font-size: 13px;
+}
+
+#segmentedTabs QPushButton:hover {
+    background-color: @{bg.navHover};
+    color: @{text.primary};
+}
+
+#segmentedTabs QPushButton:pressed {
+    background-color: @{bg.active};
+}
+
+#segmentedTabs QPushButton:checked {
+    background-color: @{bg.navActive};
+    border-color: @{border.card};
+    color: @{text.primary};
+    font-weight: 600;
+}
+
 
 /* ── 确认小窗（ui/widgets/confirm_dialog.py，2026-09-24 起替掉三处 QMessageBox 确认框） ── */
 QDialog#confirmDialog {

@@ -35,11 +35,14 @@ class FormFlowMixin:
 
                 self._add(NoticeLine(said, kind="error"))
             return said
+        picked_newest = False
         try:
             if order_id is None:
                 row = conn.execute(
                     "SELECT id FROM orders ORDER BY id DESC LIMIT 1").fetchone()
                 order_id = int(row["id"]) if row else None
+                # 没点名哪一单就按最新录入的那一单预填——这是替人选的，要说出来（P5 复核）
+                picked_newest = order_id is not None
             spec = load_form_spec(form_key, conn=conn, order_id=order_id)
             if spec is None:
                 return f"没有叫「{form_key}」的表单。"
@@ -59,8 +62,12 @@ class FormFlowMixin:
             drop_hint()
         card = FormCard(spec, readout=entries)
         card.offer_draft(when)
-        card.saved.connect(lambda v, k=form_key, o=order_id: self._save_form_draft(k, o, v))
-        card.submitted.connect(lambda v, s=spec: self._confirm_form(s, v))
+        # 回调里带上**这一张**卡：同一种表单可以为不同的单各开一张（2026-09-24 P5，交付页
+        # 「生成合同文书」按当前单开），按表单名去 `_form_cards` 里找只找得到最后开的那张，
+        # 结果与草稿提示就会写到别的单的卡上
+        card.saved.connect(lambda v, k=form_key, o=order_id, c=card:
+                           self._save_form_draft(k, o, v, card=c))
+        card.submitted.connect(lambda v, s=spec, c=card: self._confirm_form(s, v, card=c))
         card.cancelled.connect(lambda c=card: c.set_result("已取消，什么都没生成。"))
         card.load_draft_requested.connect(lambda c=card, d=draft: c.set_values(d))
         self._add(card)
@@ -69,6 +76,8 @@ class FormFlowMixin:
 
         where = (f"已在{self._FORM_WHERE}里打开「{spec.title}」表单，"
                  "点表单上的「从文件读出来的信息」可以核对文件里读到的每一项。")
+        if picked_newest:
+            where += " 没有指定哪一单，按最新录入的那一单预填，不对的话先在资源里点中那一单再开。"
         blank = spec.missing_required()
         if blank:
             return (where + f" 其中 {len(blank)} 项必填还带不出来"
@@ -81,11 +90,11 @@ class FormFlowMixin:
                     "填了更完整，不填也能生成（文书里照样空着）。")
         return where + " 能带的都带出来了，请核对后生成。"
 
-    def _save_form_draft(self, form_key: str, order_id, values: dict) -> None:
+    def _save_form_draft(self, form_key: str, order_id, values: dict, *, card=None) -> None:
         from bll.forms import save_draft
         from bll.store import db
 
-        card = self._form_cards.get(form_key)
+        card = card if card is not None else self._form_cards.get(form_key)
         try:
             conn = db.connect()
         except OSError as exc:
@@ -100,7 +109,7 @@ class FormFlowMixin:
         if card is not None:
             card.offer_draft("刚刚")
 
-    def _confirm_form(self, spec, values: dict) -> None:
+    def _confirm_form(self, spec, values: dict, *, card=None) -> None:
         """**提交仍过确认闸门**：把最终值原样回显，确认才产出（铁律 2）。
 
         表单是人填的没错，但产出的是要签出去的正式单据，值得再看一眼。
@@ -133,17 +142,18 @@ class FormFlowMixin:
         advice = spec.advice_text()
         if advice:
             lines.append(advice)
-        card = ConfirmCard(f"生成{spec.title}",
-                           "确认之后会生成文件，请核对以下内容：",
-                           chr(10).join(lines))
-        card.decided.connect(lambda ok, s=spec, v=values: self._do_generate(s, v, ok))
-        self._add(card)
+        confirm = ConfirmCard(f"生成{spec.title}",
+                              "确认之后会生成文件，请核对以下内容：",
+                              chr(10).join(lines))
+        confirm.decided.connect(lambda ok, s=spec, v=values, c=card:
+                                self._do_generate(s, v, ok, card=c))
+        self._add(confirm)
         self._scroll_to_bottom()
 
-    def _do_generate(self, spec, values: dict, approved: bool) -> None:
+    def _do_generate(self, spec, values: dict, approved: bool, *, card=None) -> None:
         from bll.store.dbapi import DbUnavailable
 
-        card = self._form_cards.get(spec.key)
+        card = card if card is not None else self._form_cards.get(spec.key)
         if not approved:
             if card is not None:
                 card.set_result("已取消，没有生成文件。")

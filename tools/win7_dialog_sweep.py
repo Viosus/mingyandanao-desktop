@@ -159,6 +159,17 @@ def main() -> int:
     cases.append(("通用确认小窗（删除类）", _confirm_danger))
     cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
 
+    # 知识库与词典的删除确认（2026-09-24 P5 并页时从 QMessageBox 换成 ConfirmDialog）：
+    # 以前那三处在这一关上一个都 exec 不到。关掉窗返回 False，什么都不删。
+    for key, label in (("kb", "知识库 删除记录（确认框）"), ("dict", "知识库 删除话术 / 规矩（确认框）")):
+        page = pages.get(key)
+        if page is not None and hasattr(page, "_confirm_delete"):
+            for attr in ("_exec_dialogs", "_confirm_dialogs"):
+                if hasattr(page, attr):
+                    setattr(page, attr, True)
+            cases.append((label, lambda p=page: p._confirm_delete(      # noqa: SLF001
+                "删除选中的 1 条？删除后不可恢复。")))
+
     # 2026-09-24 得到式外壳新加的两扇窗：侧栏「搜索」/ Ctrl+K 的快速跳转、首页「导出合同」挑一单
     cases.append(("壳层 快速跳转（Ctrl+K）", lambda: window.open_switcher()))
 

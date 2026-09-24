@@ -4,6 +4,12 @@
 - AI/导入产生的新话术标「待确认」，本页人工确认后转正；
 - 槽位 JSON 只读展示（槽位词表在 config/remark_slots.yaml，改词表即时生效）。
 本页操作由人直接发起，不走 AI 确认卡片（人已在环）。
+
+2026-09-24 明言大脑电脑版改版「并页」：侧栏上只剩一项「知识库」，本页的三个页签是它的
+后三段。顶上换成与记录库页共用的页头（`activity/knowledge_header.py`），自己的 tabBar 藏起来
+——同一排东西摆两遍，人会以为是两层导航。**`_tabs`、`_TAB_INDEX`、`_TAB_ZH` 与三个页签名
+一个字没动**：AI 的 `focus_dict` 按它们定位（AI 契约，「改名就是改名」）。页头的高亮跟着
+`_tabs.currentChanged` 走，所以 AI 切页签时页头一起挪；点「记录库」那一段跳回 kb 页。
 """
 
 from __future__ import annotations
@@ -16,7 +22,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -26,7 +31,8 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
-from ui.styles.loader import apply_message_box_style, mark_table, set_btn_role, wire_button_cursors
+from activity.knowledge_header import KnowledgeHeader
+from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.table_menu import install_row_menu
 
 _STATUS_ZH = {"seed": "种子", "pending": "待确认", "confirmed": "已确认"}
@@ -55,26 +61,67 @@ class DictActivity(PageActivity):
     theme_key = "order"
     page_title = "词典与话术库"
 
+    #: 测试时置 False：删除不弹确认框、直接放行（同资源页的 `_confirm_dialogs`）
+    _confirm_dialogs = True
+    #: 测试时置 False：确认框只建不 exec、按「取消」算——离屏跑模态会卡住，而没人点确认就不该删
+    _exec_dialogs = True
+
     def _build(self) -> None:
         #: 最近一次开库失败的原因（空串 = 上次开成了）。apply_params 回给 AI 的那句话据此说实话
         self._db_why = ""
+        #: 最近一次删除确认框（离屏用例看它说了什么）
+        self._last_confirm = None
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
+        # 左右留白 12（同整理页 2026-09-16 那次）：带样式时话术库那一排原先要 643px，
+        # 超过工作区下限 600——AI 栏五五分一开，这一页就把对话栏往右挤（2026-09-24 P5 量出来的）
+        layout.setContentsMargins(12, 20, 12, 20)
         layout.setSpacing(10)
-        title = QLabel(self.page_title)
-        title.setProperty("class", "pageTitle")
-        layout.addWidget(title)
+        self._header = KnowledgeHeader("remarks", self._on_pick_segment)
+        layout.addWidget(self._header)
 
         self._tabs = QTabWidget()
         self._tabs.addTab(self._build_remarks_tab(), "话术库")
         self._tabs.addTab(self._build_dict_tab(), "归一词典")
         self._tabs.addTab(self._build_skills_tab(), "AI 规矩")
+        # 页签条藏起来、换成页头那一排（页签名还在，AI 契约按它们认）；documentMode 去掉
+        # 页签区的外框，不然藏了页签条还剩一圈空框
+        self._tabs.tabBar().hide()
+        self._tabs.setDocumentMode(True)
+        # 三个页签页的左右边距归零：页头已经在这一页的留白里了，页签页再缩 9px，
+        # 下面的内容就比页头往右错开一截（切段时看得见跳一下）
+        for i in range(self._tabs.count()):
+            inner = self._tabs.widget(i).layout()
+            if inner is not None:
+                m = inner.contentsMargins()
+                inner.setContentsMargins(0, m.top(), 0, m.bottom())
+        self._tabs.currentChanged.connect(self._sync_header)
+        self._sync_header(self._tabs.currentIndex())
         layout.addWidget(self._tabs, stretch=1)
         wire_button_cursors(self)
 
     #: 页签 key → 索引（AI 用 focus_dict 定位时按 key 找）
     _TAB_INDEX = {"remarks": 0, "normalize": 1, "skills": 2}
     _TAB_ZH = {"remarks": "话术库", "normalize": "归一词典", "skills": "AI 规矩"}
+
+    def _tab_key(self, index: int) -> str:
+        return next((k for k, i in self._TAB_INDEX.items() if i == index), "")
+
+    def _sync_header(self, index: int) -> None:
+        """页签换了（人点页头、AI `focus_dict`、apply_params）→ 页头的高亮跟过去。"""
+        self._header.set_current(self._tab_key(index))
+
+    def _on_pick_segment(self, key: str) -> None:
+        """页头上点了哪一段。「记录库」在 kb 页，跳过去；另外三段是本页的页签，只切不跳。
+
+        跳之前把高亮放回本页正摆着的那个页签：跳过去之后本页未必就从人眼前消失了
+        （它可能开在单独的窗口里），页头不能亮着一段本页没有的内容。
+        """
+        if key in self._TAB_INDEX:
+            self._tabs.setCurrentIndex(self._TAB_INDEX[key])
+            return
+        self._sync_header(self._tabs.currentIndex())
+        if key == "kb":
+            self.go("kb")
 
     def apply_params(self, params: dict) -> str:
         """切到某个页签并按关键词检索。
@@ -84,14 +131,23 @@ class DictActivity(PageActivity):
         """
         tab = str(params.get("focus") or params.get("tab") or "").strip()
         if tab and tab not in self._TAB_INDEX:
-            return f"词典页只有话术库、归一词典、AI 规矩三个页签，没有「{tab}」。"
+            # 2026-09-24 并页：这一页在界面上叫知识库，「词典页」这个名字人已经找不到了
+            # 页头上摆着四段（含记录库），所以要说清记录库是另一页、怎么去（P5 复核）
+            return (f"知识库里这一页只有话术库、归一词典、AI 规矩三栏，没有「{tab}」；"
+                    "记录库是另一页（open_page kb）。")
+        keyword = str(params.get("keyword") or "").strip()
+        if not tab and keyword:
+            # 没说哪个页签、只带了关键词：下面按话术库检索，就把话术库摆出来。原先不切，
+            # 检索跑在一个看不见的页签上，回的话却说「已打开话术库」（2026-09-24 页头会亮着
+            # 真正摆着的那一段，这句假话就当面对不上了）
+            tab = "remarks"
         if tab:
             self._tabs.setCurrentIndex(self._TAB_INDEX[tab])
 
-        keyword = str(params.get("keyword") or "").strip()
-        where = self._TAB_ZH.get(tab or "remarks", "话术库")
+        # 没指定页签时说真正摆着的那一个，不一律说「话术库」
+        where = self._TAB_ZH.get(tab or self._tab_key(self._tabs.currentIndex()), "话术库")
         if not keyword:
-            return f"已打开词典与话术库页的「{where}」。"
+            return f"已打开知识库的「{where}」。"
 
         if tab == "skills":
             self.refresh_skills()
@@ -160,6 +216,10 @@ class DictActivity(PageActivity):
         delete = QPushButton("删除选中")
         set_btn_role(delete, "fail")
         delete.clicked.connect(self._delete_selected)
+        for combo in (self._r_process, self._r_status):
+            # 按内容最窄能摆多窄就多窄（选中项仍完整显示在下拉里），这一排才进得了 600
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(4)
         for w in (self._r_process, self._r_status, self._r_keyword, search, confirm, delete):
             bar.addWidget(w)
         bar.addStretch()
@@ -362,18 +422,36 @@ class DictActivity(PageActivity):
             conn.close()
         self.refresh_remarks()
 
+    def _confirm_delete(self, body: str) -> bool:
+        """删之前问一句（话术、规矩两处共用）。QDialog 不是 QMessageBox（2026-09-24）：后者在
+        PySide2 + offscreen 上必段错误，Win7 弹窗关里这两扇确认框一直验不到
+        （`ui/widgets/confirm_dialog.py` 文件头）。
+
+        危险动作：确认键红、缺省焦点在「取消」。`_confirm_dialogs=False` 直接放行（测试用）；
+        `_exec_dialogs=False` 只建不弹、按没确认算——没人点「删除」就不该删。
+        """
+        if not self._confirm_dialogs:
+            return True
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        dlg = ConfirmDialog(self, "确认删除", body, confirm_text="删除",
+                            cancel_text="取消", danger=True)
+        if not self._exec_dialogs:
+            if self._last_confirm is not None:
+                self._last_confirm.deleteLater()
+            self._last_confirm = dlg
+            return False
+        try:
+            # 直接比 1（= Accepted）：枚举转 int 在 PySide2 / PySide6 上口径不一
+            return int(dlg.exec()) == 1
+        finally:
+            dlg.deleteLater()
+
     def _delete_selected(self) -> None:
         ids = self._selected_ids()
         if not ids:
             return
-        box = QMessageBox(self)
-        box.setWindowTitle("确认删除")
-        box.setText(f"删除选中的 {len(ids)} 条话术？删除后不可恢复。")
-        box.setStandardButtons(QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Ok)
-        box.button(QMessageBox.StandardButton.Ok).setText("删除")
-        box.button(QMessageBox.StandardButton.Cancel).setText("取消")
-        apply_message_box_style(box)
-        if box.exec() != QMessageBox.StandardButton.Ok:
+        if not self._confirm_delete(f"删除选中的 {len(ids)} 条话术？删除后不可恢复。"):
             return
         conn = self._open_db(self._r_hint)
         if conn is None:
@@ -507,16 +585,8 @@ class DictActivity(PageActivity):
         ids = self._selected_skill_ids()
         if not ids:
             return
-        box = QMessageBox(self)
-        box.setWindowTitle("确认删除")
-        box.setText(f"删除选中的 {len(ids)} 条规矩？删除后不可恢复，"
-                    "AI 从下一轮对话起就不再受它们约束。")
-        box.setStandardButtons(QMessageBox.StandardButton.Cancel
-                               | QMessageBox.StandardButton.Ok)
-        box.button(QMessageBox.StandardButton.Ok).setText("删除")
-        box.button(QMessageBox.StandardButton.Cancel).setText("取消")
-        apply_message_box_style(box)
-        if box.exec() != QMessageBox.StandardButton.Ok:
+        if not self._confirm_delete(f"删除选中的 {len(ids)} 条规矩？删除后不可恢复，"
+                                    "AI 从下一轮对话起就不再受它们约束。"):
             return
         self._menu_delete_skills([{"id": i} for i in ids])
 

@@ -11,9 +11,21 @@
 带价版才查账号权限 `can_see_price`，无权限**不藏按钮**、标注说明（公司文案惯例）。
 导出历史读 `files` 里 doc_kind='export' 的登记（`register_export` 落的），
 交付阶段的完成判定（`bll/workflow/stages._stage_deliver`）数的就是它。
+
+2026-09-24 并页（P5）：交付不在侧栏上了，收在「资源」下面（`activity/nav_map.FOLDED_OWNER`）。
+这里的三条导出都是**全库导出**，不按单分（`bll/exports.py` 取数不带 material_list_id），
+所以不许把它说成「这一单的交付物」。同一笔顺手补的三处：
+- 「导出带价料单」灰着时**悬停说为什么**（没登录 / 等级不够 / 判不出），原先理由只写在按钮
+  文字后缀「（无权限）」里（改版前留档 §3.5、§五-1 点名的缺口）；
+- 「生成合同文书」带上资源里当前那一单的 `order_id`——原先不带，表单那边就按
+  「库里最新建的那一单」预填，人正对着哪一单它不管，也不说；
+- 原先那颗「改导出目录」：设置页「高级」里的导出目录选择器 2026-09-15 就删了
+  （导出固定落 <数据盘>/exports 并登记上云），按钮字面与悬停说的都是做不到的事，改成照实说。
 """
 
 from __future__ import annotations
+
+import sys
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -55,10 +67,13 @@ class DeliverActivity(PageActivity):
         self._dir_label.setProperty("class", "infoText")
         head.addWidget(self._dir_label)
         # 「打开导出目录」2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）：导出产物登记进
-        # files 并上云，从下面的历史表双击就能打开，本机目录不再是入口
-        change_dir = QPushButton("改导出目录")
+        # files 并上云，从下面的历史表双击就能打开，本机目录不再是入口。
+        # 这一颗原先叫「改导出目录」、悬停写「在设置页的「高级」组里选」——那个选择器同日也删了，
+        # 设置页「高级」里现在只**列着**导出落点。字面照实改（2026-09-24），去处不变
+        change_dir = QPushButton("看导出落点")
         set_btn_role(change_dir, "ghost")
-        change_dir.setToolTip("导出目录在设置页的「高级」组里选")
+        change_dir.setToolTip("导出固定落在数据盘的 exports 目录，不能改；导出的文件同时登记上云，"
+                              "从导出历史双击就能打开。设置页「高级」里列着它在哪儿。")
         change_dir.clicked.connect(
             lambda: self.go("settings", {"focus": "advanced"}))
         head.addWidget(change_dir)
@@ -81,9 +96,9 @@ class DeliverActivity(PageActivity):
         bar.addWidget(sheets)
         self._contract_btn = QPushButton("生成合同文书")
         set_btn_role(self._contract_btn, "ghost")
+        # 悬停说这一次会按哪一单预填，refresh 时按当前单重算（_sync_contract_target）
         self._contract_btn.setToolTip("在工作区打开合同表单，预填后确认生成 Word")
-        self._contract_btn.clicked.connect(
-            lambda: self.go("form", {"form": "contract"}))
+        self._contract_btn.clicked.connect(self._open_contract_form)
         bar.addWidget(self._contract_btn)
         bar.addStretch()
         layout.addLayout(bar)
@@ -124,6 +139,10 @@ class DeliverActivity(PageActivity):
             self._dir_label.setText(f"导出到:{export_root()}")
         except OSError:
             self._dir_label.setText("导出目录建不出来，去设置页检查")
+        # 这两样不看库：放在连库之前，库打不开时按钮也照样说得清（原先权限只在列完历史之后才同步，
+        # 库一打不开，带价那颗就一直亮着、也不说为什么）
+        self._sync_price_permission()
+        self._sync_contract_target()
         try:
             conn = db.connect()
         except OSError as exc:
@@ -153,7 +172,6 @@ class DeliverActivity(PageActivity):
                     item.setToolTip(f"云端：{key}" if key else "还没上云（等补传）")
                 self._table.setItem(i, c, item)
         self._table.resizeColumnsToContents()
-        self._sync_price_permission()
         if not rows:
             self._hint.setText("还没有导出过任何交付文件。上面四枚按钮就是出口。")
 
@@ -169,15 +187,78 @@ class DeliverActivity(PageActivity):
     # ------------------------------------------------------------ 动作
 
     def _sync_price_permission(self) -> None:
-        """带价版按权限标注（不藏入口，公司文案惯例；口径与原订单页一致）。"""
+        """带价版按权限标注（不藏入口，公司文案惯例；口径与原订单页一致）。
+
+        灰着一定要说为什么（铁律 6，2026-09-24 补）：原先理由只有按钮文字后缀「（无权限）」，
+        而没登录与等级不够是两条不同的路（去登录 / 找管理员），只说「无权限」人不知道下一步。
+        文字后缀留着（改版若把按钮换成短文案，理由至少还在悬停里）。
+        """
+        broken = ""
         try:
             from bll.auth.service import can_see_price
 
             allowed = can_see_price()
-        except Exception:  # noqa: BLE001 - 鉴权模块出问题时按保守处理
+        except Exception as exc:  # noqa: BLE001 - 鉴权模块出问题时按保守处理
             allowed = False
+            print(f"[deliver] 看价权限判定失败，按无权限处理: {exc!r}", file=sys.stderr, flush=True)
+            # 判不出 ≠ 没有权限：这时不说「没有看价权限」，照实说判不出（铁律 3）
+            broken = "判不出当前账号有没有看价权限：账号模块没加载起来，带单价的料单先不导。"
         self._priced_btn.setEnabled(allowed)
         self._priced_btn.setText("导出带价料单" if allowed else "导出带价料单（无权限）")
+        if allowed:
+            tip = "带单价与金额的料单，只给有看价权限的账号"
+        elif broken:
+            tip = broken
+        else:
+            tip = f"没有看价权限（{self._price_denied_reason()}）"
+        self._priced_btn.setToolTip(tip)
+
+    @staticmethod
+    def _price_denied_reason() -> str:
+        """看不到价的**真原因**，一句中文。来源与报价页 `_price_denied_text` 同一份：
+        没登录 → `current_identity().why_not`（令牌过期 / 配错公司 / 根本没登录过，各有各的话）；
+        登录了 → 等级不够，说清现在是哪一级、要哪一级。判不出就照实说判不出，不猜。"""
+        try:
+            from bll.auth.service import PRICE_LEVEL, current_identity
+            from bll.auth.tokens import membership_label
+
+            who = current_identity()
+        except Exception as exc:  # noqa: BLE001 - 取不到身份：说判不出，不编一个原因
+            print(f"[deliver] 取当前身份失败: {exc!r}", file=sys.stderr, flush=True)
+            return "判不出当前账号是谁：账号模块没加载起来"
+        if not who.authenticated:
+            return who.why_not or "还没登录公司账号。到设置页「账号与权限」登录。"
+        return (f"当前账号是「{membership_label(who.membership)}」，"
+                f"看价要「{membership_label(PRICE_LEVEL)}」及以上，需要看价请联系管理员提升权限。")
+
+    def _contract_target(self) -> tuple[int | None, str]:
+        """「生成合同文书」这一次按哪一单预填：(order_id 或 None, 一句中文)。
+
+        交付页自己不记当前单（页面之间不互相引用），经壳层 `order_context()` 取资源里当前那一单
+        ——与整理页「存为本单料单」、核对页「从这一单的文件里选」同一份判据。
+        没有当前单时表单那边会按库里最新建的那一单预填（`form_flow.open_form`），这里把它说出来。
+        """
+        ctx = self.order_context()
+        oid = ctx.get("order_id")
+        if isinstance(oid, int) and not isinstance(oid, bool):
+            no = str(ctx.get("order_no") or "").strip() or "未提供"
+            return oid, f"合同表单按资源里当前那一单（合同号 {no}）预填。"
+        return None, ("资源里没有点中哪一单，合同表单会按库里最新建的那一单预填；"
+                      "要换一单，先到资源里点中它再来。")
+
+    def _sync_contract_target(self) -> None:
+        _oid, said = self._contract_target()
+        self._contract_btn.setToolTip("在工作区打开合同表单，预填后确认生成 Word。" + said)
+
+    def _open_contract_form(self) -> None:
+        """带上当前单的 id 开合同表单（2026-09-24）。原先只发 {"form": "contract"}，表单那边拿不到
+        单就取库里最新的一单，人正对着哪一单它不管、也一句不说。"""
+        oid, said = self._contract_target()
+        params: dict = {"form": "contract"}
+        if oid is not None:
+            params["order_id"] = oid
+        self._hint.setText(said)
+        self.go("form", params)
 
     def _open_row(self, item: QTableWidgetItem) -> None:
         """双击一条导出记录：**按 file_id 取件**再打开（2026-09-15）。

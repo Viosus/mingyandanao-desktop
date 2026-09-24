@@ -1,11 +1,21 @@
-"""关于页：**只能看不能改的东西全在这**（用户反馈第 11 条）。
+"""关于：**只能看不能改的东西全在这**（用户反馈第 11 条）。
 
 设置页只留可调项，剩下的信息类内容——版本、数据口径声明、CAD 通道状态、
-库统计、文档入口——都挪到这里。
+库统计、文档入口——都放在这里。
 
 数据口径那一段是**必须一直显示的**：订单内容（含客户名与单价）会发给国内大模型
 服务，这是 2026-08-26 用户明确拍板的授权，照公司惯例要在界面上留档可查，
 不能只藏在配置文件注释里。
+
+2026-09-24 并页（明言大脑电脑版改版 P5）：侧栏上没有「关于」这一项了，它成了**设置页左边
+最后一组**。内容整块收进 `AboutPanel`，设置页那一组与独立的关于页**用的是同一个类**——
+抄一份摆进设置页，就是给同一件事造第二份，改了一处另一处还是旧的。
+- `AboutActivity`（page key "about"）**留着**：`about` 是 AI 侧的对外契约（`KNOWN_PAGES`），
+  `_go("about")` 是自检遍历与旧调用的路，都不许断。它只是把一个 `AboutPanel` 包成一页。
+- 人点出来的入口（侧栏右键、头像菜单、Ctrl+K）与 AI 的 open_page 都落到设置页的「关于」一组
+  （`activity/ui_actions._OPEN_PAGE_ALIASES`），跟侧栏高亮说的是同一个地方。
+- `refresh()` 要扫 ODA 目录、读库统计，**建的时候不跑**：设置页每次启动都建，而多数人打开设置
+  从不点「关于」。谁把它摆出来，谁负责叫它 refresh（关于页在 showEvent 里，设置页在切到这一组时）。
 """
 
 from __future__ import annotations
@@ -29,19 +39,19 @@ from ui.styles.loader import mark_panel
 from ui.widgets.flow_label import FlowLabel
 
 
-class AboutActivity(PageActivity):
-    page_key = "about"
-    theme_key = "chat"
-    page_title = "关于"
+class AboutPanel(QWidget):
+    """「关于」的全部内容：五个信息框（软件 / 数据口径 / CAD 通道 / 数据库 / 文档）。
 
-    def _build(self) -> None:
+    只有看的，没有一个按钮、输入框或下拉——这一组就是「只能看不能改」的那一半，
+    有测试锁着。建好时框里只有标题，`refresh()` 之后才有内容。
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("aboutPanel")
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 20, 24, 20)
-        outer.setSpacing(10)
-
-        title = QLabel(self.page_title)
-        title.setProperty("class", "pageTitle")
-        outer.addWidget(title)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -80,10 +90,6 @@ class AboutActivity(PageActivity):
         v.addLayout(grid)
         self._col.addWidget(panel)
         return grid
-
-    def showEvent(self, event) -> None:  # noqa: N802
-        super().showEvent(event)
-        self.refresh()
 
     def refresh(self) -> None:
         self._fill("app", [
@@ -200,3 +206,46 @@ class AboutActivity(PageActivity):
             val.setProperty("class", "infoText")
             grid.addWidget(lab, i, 0)
             grid.addWidget(val, i, 1)
+
+
+class AboutActivity(PageActivity):
+    """独立的关于页（page key "about"）：页标题 + 一个 `AboutPanel`。
+
+    2026-09-24 起人点不到它了（入口都落到设置页的「关于」一组），留着是因为 `about` 是 AI 契约里的
+    页面 key、`_go("about")` 是自检遍历的路。
+    """
+
+    page_key = "about"
+    theme_key = "chat"
+    page_title = "关于"
+
+    #: 老测试直接从页面类上取这一格（`AboutActivity._cad_rows()`），真身在 AboutPanel
+    _cad_rows = staticmethod(AboutPanel._cad_rows)
+
+    def _build(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 20, 24, 20)
+        outer.setSpacing(10)
+
+        title = QLabel(self.page_title)
+        title.setProperty("class", "pageTitle")
+        outer.addWidget(title)
+
+        self._panel = AboutPanel()
+        outer.addWidget(self._panel, stretch=1)
+
+    @property
+    def panel(self) -> AboutPanel:
+        return self._panel
+
+    @property
+    def _grids(self) -> dict[str, QGridLayout]:
+        """老测试按格子取「出品」那一行（`page._grids["app"]`），真身在 AboutPanel。"""
+        return self._panel._grids   # noqa: SLF001
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.refresh()
+
+    def refresh(self) -> None:
+        self._panel.refresh()

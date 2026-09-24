@@ -14,6 +14,11 @@ v0.1 的设置页是一张只读信息表（数据盘状态、模型配置、CAD
 CAD 通道状态、数据口径声明、库统计、版本、文档入口这些**只能看不能改**的，
 全部挪到关于页。
 
+2026-09-24 并页（明言大脑电脑版改版 P5）：侧栏上不再有「关于」，它成了本页左边**最后一组**
+（`_INFO_SECTIONS`），内容就是 `activity/about_activity.AboutPanel`——与独立的关于页同一个类。
+上面那五组**一格没动**（`_SECTIONS` 有测试锁着「设置只放能调的东西」）：关于只是住进来，
+不是可调项，所以单放一份名单。它要扫 ODA 目录、读库统计，建页时不读，切到这一组才读。
+
 两条安全口径（别放宽）：
 - **key 只读打码，界面里不给编辑**。`bll/config.py` 的白名单只允许写 `ui.yaml`，
   含 API key 的 `llm.yaml` 与含 cloud_secret 的 `auth.yaml` 程序永远不写。
@@ -41,6 +46,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from activity.about_activity import AboutPanel
 from bll.widgets.theme import T
 from ui.widgets.flow_label import FlowLabel
 from ui.styles.loader import (
@@ -59,6 +65,10 @@ _SECTIONS = (
     ("cad", "CAD 通道"),
     ("advanced", "高级"),
 )
+
+#: 只能看、不能调的那几组，摆在可调的五组后面（2026-09-24 并页：关于页并进设置）。
+#: 不并进 `_SECTIONS`：那一份说的是「设置只放能调的东西」，关于那一组只是住在这里。
+_INFO_SECTIONS = (("about", "关于"),)
 
 _FONT_SCALES = (("小", 0.9), ("标准", 1.0), ("大", 1.15), ("特大", 1.3))
 
@@ -91,7 +101,7 @@ class SettingsActivity(PageActivity):
         title.setProperty("class", "pageTitle")
         head.addWidget(title)
         head.addStretch()
-        more = QLabel("只列可调项；版本、数据口径、CAD 通道状态等在「关于」页")
+        more = QLabel("只列可调项；版本、数据口径、CAD 通道状态等在左边「关于」一组")
         more.setProperty("class", "infoText")
         head.addWidget(more)
         layout.addLayout(head)
@@ -103,14 +113,15 @@ class SettingsActivity(PageActivity):
         # 裸布局没有容器，既没地方挂收起按钮（第 3 条），也没有自己的底色（第 5 条）。
         from ui.widgets.nav_rail import NavRail
 
-        self._nav = NavRail(list(_SECTIONS), caption="收起设置分组", min_width=120)
+        self._nav = NavRail(list(_SECTIONS) + list(_INFO_SECTIONS),
+                            caption="收起设置分组", min_width=120)
         self._nav.selected.connect(self.show_section)
         self._nav_buttons = self._nav.buttons
         body.addWidget(self._nav)
 
         self._stack = QStackedWidget()
         self._pages_by_key: dict[str, QWidget] = {}
-        for key, _label in _SECTIONS:
+        for key, _label in _SECTIONS + _INFO_SECTIONS:
             page = getattr(self, f"_build_{key}")()
             self._pages_by_key[key] = page
             self._stack.addWidget(page)
@@ -132,22 +143,38 @@ class SettingsActivity(PageActivity):
         self._stack.setCurrentWidget(page)
         for k, btn in self._nav_buttons.items():
             btn.setChecked(k == key)
+        if page is self._about:
+            # 关于那一组只在真切过来时才读（扫 ODA 目录、读库统计），建页时一次都不读
+            self._about.refresh()
+
+    def current_section(self) -> str:
+        """左边现在选中的是哪一组（key）。"""
+        page = self._stack.currentWidget()
+        for key, w in self._pages_by_key.items():
+            if w is page:
+                return key
+        return ""
 
     def apply_params(self, params: dict) -> str:
-        """AI 或提示条跳过来时定位到某一组。"""
+        """AI 或提示条跳过来时定位到某一组（含 2026-09-24 并进来的「关于」）。"""
         focus = str(params.get("focus") or "").strip()
         if not focus:
             return "已打开设置页。"
+        groups = _SECTIONS + _INFO_SECTIONS
         if focus not in self._pages_by_key:
-            names = "、".join(label for _k, label in _SECTIONS)
+            names = "、".join(label for _k, label in groups)
             return f"设置页没有「{focus}」这一组，只有：{names}。"
         self.show_section(focus)
-        label = dict(_SECTIONS)[focus]
+        label = dict(groups)[focus]
         return f"已打开设置页的「{label}」。"
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self.refresh()
+        # 上次停在「关于」、这次没带 focus 直接回到设置页：那一组也要是新的（库统计会变），
+        # 不然摆着的是上一次进来时读的数。停在别的组时不读，理由同 show_section
+        if self._stack.currentWidget() is self._about:
+            self._about.refresh()
 
     def refresh(self) -> None:
         self._refresh_account()
@@ -896,6 +923,16 @@ class SettingsActivity(PageActivity):
             ("规矩文件目录", str(_skills_root_text())),
             ("界面配置", str(user_config_dir() / "ui.yaml")),
         ], skip_after=79)
+
+    # ------------------------------------------------------------ 关于（只能看）
+
+    def _build_about(self) -> QWidget:
+        """「关于」那一组：整块用 `AboutPanel`，与独立的关于页同一个类，不在这里抄第二份。
+
+        **这里不 refresh**——读的时机在 `show_section` / `showEvent`，只在这一组真摆出来时读。
+        """
+        self._about = AboutPanel()
+        return self._about
 
 
 def _skills_root_text() -> str:

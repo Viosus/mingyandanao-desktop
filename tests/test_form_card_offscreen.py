@@ -259,3 +259,33 @@ def test_order_format_choice_defaults_to_both(db):
     # 缺省值不是「预填来的」，不该被当成库里带出来的东西，也不该催人补
     fld = {f.key: f for f in _spec(db).all_fields()}["doc_format"]
     assert not fld.prefilled and not fld.missing_reason
+
+
+def test_form_page_opens_a_second_card_for_another_order(db):
+    """点名另一单时另开一张，不把第一单那张当成「已经开着了」（2026-09-24 P5 复核）。
+
+    交付页「生成合同文书」说按资源里当前那一单预填；表单页原先只认表单名，第二次点出来的
+    还是第一单的那张——要签出去的合同按错单预填。结果与草稿提示也要写回**各自那张卡**。
+    """
+    from activity.form_activity import FormActivity
+
+    conn = db_mod.connect(db)
+    conn.execute(
+        "INSERT INTO orders(contract_no, customer, project_name, order_date,"
+        " delivery_date) VALUES('HT002','米兰之窗','乙工程','2026-08-19','2026-09-30')")
+    conn.commit()
+    conn.close()
+
+    page = FormActivity()
+    page.apply_params({"form": "contract", "order_id": 1})
+    first = page._form_cards["contract"]                              # noqa: SLF001
+    said = page.apply_params({"form": "contract", "order_id": 1})
+    assert "已经开着了" in said and page._form_cards["contract"] is first  # noqa: SLF001
+
+    page.apply_params({"form": "contract", "order_id": 2})
+    second = page._form_cards["contract"]                             # noqa: SLF001
+    assert second is not first and second._spec.order_id == 2         # noqa: SLF001
+
+    page._do_generate(first._spec, {}, False, card=first)             # noqa: SLF001
+    assert "已取消" in first._problem.text()                           # noqa: SLF001
+    assert "已取消" not in second._problem.text(), "第一张的结果写到了第二张卡上"  # noqa: SLF001

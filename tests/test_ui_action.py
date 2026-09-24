@@ -251,6 +251,9 @@ def test_resolve_maps_actions():
     page, params, err = resolve("focus_dict", {"tab": "normalize", "keyword": "夹胶"})
     assert page == "dict" and params == {"focus": "normalize", "keyword": "夹胶"}
 
+    # 2026-09-24 并页：关于成了设置页左边的一组，open_page about 落到那里
+    assert resolve("open_page", {"page": "about"}) == ("settings", {"focus": "about"}, "")
+
 
 def test_resolve_rejects_unknown_and_says_why():
     """不认识的页面/动作要如实说，不静默跳到别处装作成功（铁律 3）。"""

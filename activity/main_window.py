@@ -441,12 +441,32 @@ class MainWindow(QMainWindow):
         return self._page_key_of(self._stack.currentWidget())
 
     def _on_nav(self, key: str) -> None:
-        """侧栏点了某一项——这是人主动切页，可以冒引导气泡。"""
+        """侧栏点了某一项——这是人主动切页，可以冒引导气泡。
+
+        也接侧栏右键里「打开『关于』」这类并进别处的页面：落到它现在住的地方（`_human_target`）。
+        """
         if key == "exit":
             self._confirm_exit()
             return
-        self._go(key)
-        self._maybe_guide(key)
+        target, params = self._human_target(key)
+        self._go(target, params)
+        self._maybe_guide(target)
+
+    @staticmethod
+    def _human_target(key: str, params: dict | None = None) -> tuple[str, dict | None]:
+        """人点出来的入口（侧栏与它的右键、头像菜单、Ctrl+K）要打开 `key`：实际去哪一页、带什么参数。
+
+        2026-09-24 并页：关于成了设置页左边的一组，人点「关于」要落到那一组，跟 AI 的 open_page
+        查的是同一张表（`ui_actions.open_page_target`），判据只此一处。**`_go` 本身不改道**：
+        `_go("about")` 照旧摆独立的关于页，自检遍历与旧调用靠它。已经带着参数的跳转原样走
+        （参数是调用方定的，不替它换页）。
+        """
+        if params:
+            return key, params
+        from activity.ui_actions import open_page_target
+
+        target, extra = open_page_target(key)
+        return target, (extra or None)
 
     def _go(self, key: str, params: dict | None = None) -> str:
         """切到某页，可带参数。返回中文结果（AI 跳转时会把它回灌给模型）。"""
@@ -618,12 +638,16 @@ class MainWindow(QMainWindow):
         return ""
 
     def _on_page_navigate(self, key: str, params) -> None:
-        """页面请求跳转（PageActivity.navigate 的接收端）。"""
-        self._go(key, params if isinstance(params, dict) else None)
+        """页面请求跳转（PageActivity.navigate 的接收端）。
+
+        页面上人点出来的跳转也过 `_human_target`：知识库里绑了「关于」的常用功能、页面上的链接
+        要落到设置页那一组，跟侧栏右键与头像菜单是同一个地方（P5 复核）。
+        """
+        self._go(*self._human_target(key, params if isinstance(params, dict) else None))
 
     def _on_chat_navigate(self, key: str, params) -> None:
         """对话页自己请求跳转（功能栏、「打开合同表单」）：对话留在右边（复核 #14）。"""
-        self._go_keep_chat(key, params if isinstance(params, dict) else None)
+        self._go_keep_chat(*self._human_target(key, params if isinstance(params, dict) else None))
 
     def go_back(self) -> bool:
         """回到上一页。没有历史时返回 False。
@@ -798,7 +822,9 @@ class MainWindow(QMainWindow):
         if hit is None:
             return ""
         if hit.page:
-            said = self._go(hit.page, dict(hit.params) or None)
+            # 「页面」那一组的条目不带参数（`bll.search.quick.match_pages`），「关于」这类并进别处的
+            # 页面由 `_human_target` 改道（落到设置页的「关于」一组，同头像菜单与侧栏右键）
+            said = self._go(*self._human_target(hit.page, dict(hit.params)))
             self._footer.set_status(said)
             return said
         if hit.ask:
@@ -820,7 +846,8 @@ class MainWindow(QMainWindow):
         if action == "account":
             self._go("settings", {"focus": "account"})
         elif action == "about":
-            self._go("about")
+            # 2026-09-24 并页：关于是设置页的一组 → _go("settings", {"focus": "about"})
+            self._go(*self._human_target("about"))
         elif action == "exit":
             self._confirm_exit()
 

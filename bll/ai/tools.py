@@ -1187,12 +1187,12 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "max_rows": {"type": "integer", "description": "每张表最多返回多少行，默认 30"}}),
              _file_tools.read_file, True, needs_ctx=True),
     ToolSpec("convert_file",
-             "把一份或几份文件转成另一种格式（与格式页同一条路）：target 填 text 提取文字 / "
+             "把一份或几份文件转成另一种格式（与整理页同一条路）：target 填 text 提取文字 / "
              "excel / pdf / word / images。转 Excel 时 layout 可以指定厂里的单据版式——"
              "order 订单、contract 加工承揽合同（附明细）、contract_flat 合同（不附明细）、"
              "detail 订货明细、statement 对账单（带序号）、statement_plain 对账单（不带序号）；"
              "留空就由模型看着整理。转出来的文件会直接摆在对话里让用户点开。"
-             "转 CAD（DXF）这里做不了，要去格式页定比例。写操作，需用户确认",
+             "转 CAD（DXF）这里做不了，要去整理页定比例。写操作，需用户确认",
              _p({"file_ids": {"type": "array", "items": {"type": "integer"},
                               "description": "要转的文件编号，可以几份一起转成一份；不传 = 用户本会话刚放进来的那几份"},
                  "target": {"type": "string",
@@ -1235,7 +1235,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _excel_set_cells, False),
     ToolSpec("read_hint_propose",
              "记一条「读图认知」：图纸里的图层名/颜色号/文字前缀是什么意思"
-             "（如「!ZN3-玻璃幕墙-4 是玻璃轮廓层」）。记成待确认,在格式页的"
+             "（如「!ZN3-玻璃幕墙-4 是玻璃轮廓层」）。记成待确认,在整理页的"
              "「读图纠错」里人工确认后,下次读图才会用上。写操作,需用户确认",
              _p({"hint_type": {"type": "string",
                                "description": "layer 图层名 / color 颜色号 / prefix 文字前缀"},
@@ -1246,8 +1246,10 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("skill_propose",
              "把一条「AI 的规矩」记成待确认的提议（发现 AI 哪里做错了就用这个记下来）。"
              "要在维护模式会话里确认之后才会真正约束 AI。写操作，需用户确认",
+             # 阶段 key 以 bll/workflow/stages.STAGE_ORDER 为准（skills.store 只认那五个 + global）。
+             # 原先这里写着「dwg 图纸」——那一步 2026-09-05 就裁了，模型照着填只会被拒（2026-09-24 删）
              _p({"stage": {"type": "string",
-                           "description": "属于哪一步：intake 接单 / check 核对 / dwg 图纸"
+                           "description": "属于哪一步：intake 接单 / format 格式 / check 核对"
                                           " / quote 报价 / deliver 交付 / global 全阶段通用"},
                  "category": {"type": "string", "description": "问题类别（如 读表格/读图/备注）"},
                  "title": {"type": "string", "description": "一句话标题"},
@@ -1314,9 +1316,10 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "写操作，需用户确认",
              _p({"kind": {"type": "string"}, "title": {"type": "string"},
                  "body": {"type": "string"},
+                 # 照 _ACTION_PAGES 生成（2026-09-24）：原先手抄一份，里面还留着早就不存在的 dwg，
+                 # 模型照着填只会被 _kb_add 拒掉；新加的 home 也没跟上
                  "page": {"type": "string",
-                          "description": "常用功能要打开的页面：orders/format/check/"
-                                         "dwg/pricing/dict/kb/settings/about"},
+                          "description": "常用功能要打开的页面 key：" + "/".join(_ACTION_PAGES)},
                  "keyword": {"type": "string", "description": "打开后定位的关键词"}},
                 ["title", "body"]),
              _kb_add, False),
@@ -1421,13 +1424,24 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     # 这几个的 handler 永远不会被调用（chat_service 见 surface="ui" 就改抛事件），
     # 但仍给一个诚实的兜底：万一将来有人绕过 chat_service 直接调 handler，
     # 得到的是一句「这条要由界面执行」，而不是一个假的成功。
-    ToolSpec("open_page", "切换到某个界面（对话/订单/核对/图纸/词典/记录/设置/关于）",
+    # 2026-09-24 改版（P5 并页）：页名换成侧栏上的新名字，并说清哪几页收在别的页里——
+    # 用户只看得见侧栏，模型说「已打开订单页」「去词典页」，人照着找是找不到的。
+    # **key 一个没改**（AI 侧的对外契约），`dwg` 删掉：图纸页 2026-09-05 就裁了，
+    # 写在这里只会让模型去开一个不存在的页、被 ui_actions.resolve 拒掉。
+    # 这里列的 key 必须覆盖 activity/ui_actions.KNOWN_PAGES（tests/test_p5_contract_text.py 锁着）。
+    ToolSpec("open_page",
+             "切换到某个界面。侧栏上的：首页、资源、明言AI、整理、核对、知识库、设置；"
+             "报价和交付收在资源里，话术库、归一词典、AI 规矩收在知识库里，关于收在设置里；"
+             "Excel 编辑和表单不在侧栏上，按需打开",
              _p({"page": {"type": "string",
-                          "description": "页面：chat 对话 / orders 订单 / format 格式 /"
-                                         " check 核对 / dwg 图纸 / pricing 报价 /"
-                                         " deliver 交付 / excel Excel 编辑 /"
-                                         " dict 词典与话术库 /"
-                                         " kb 记录库 / settings 设置 / about 关于"}},
+                          "description": "页面 key：home 首页 / orders 资源 / chat 明言AI（就是你所在的对话） /"
+                                         " format 整理 / check 核对 / kb 知识库 / settings 设置 /"
+                                         " pricing 报价（在资源里） / deliver 交付（在资源里） /"
+                                         " dict 话术库、归一词典、AI 规矩（在知识库里，"
+                                         "要定位到其中一栏用 focus_dict） /"
+                                         " about 关于（在设置里） /"
+                                         " excel Excel 编辑（按需打开） /"
+                                         " form 表单（按需打开，开合同表单用 open_form）"}},
                 ["page"]),
              _ui_only, True, surface="ui", ui_action="open_page"),
     ToolSpec("show_check_errors",
@@ -1436,7 +1450,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"severity": {"type": "string",
                               "description": "只看哪一级：error 错误 / warning 提醒，空=全部"}}),
              _ui_only, True, surface="ui", ui_action="show_check_errors"),
-    ToolSpec("open_order", "打开订单页并定位到某张单据（关键词命中订单时会把它锁定为当前单）",
+    ToolSpec("open_order", "打开资源页并定位到某张单据（关键词命中订单时会把它锁定为当前单）",
              _p({"keyword": {"type": "string", "description": "任务单号/合同号/单据号（S 打头）/客户名"}},
                 ["keyword"]),
              _ui_only, True, surface="ui", ui_action="open_order"),
@@ -1446,9 +1460,13 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "再确认生成。**开表单不写任何数据**，生成时另有确认闸门",
              _p({"form": {"type": "string", "description": "表单名，如 contract"}}),
              _ui_only, True, surface="ui", ui_action="open_form"),
+    # 2026-09-24 并页：词典与话术库那一页收进了知识库，描述跟着改；三个页签名与 tab 的取值一个没动
+    #（ui_actions.resolve 认 remarks / normalize / skills 三个，原先这里漏了 skills）
     ToolSpec("focus_dict",
-             "打开词典与话术库页并定位（用户问话术/归一词典怎么用时带他过去）",
-             _p({"tab": {"type": "string", "description": "remarks 话术库 / normalize 归一词典"},
+             "打开知识库里的话术库 / 归一词典 / AI 规矩并定位"
+             "（用户问话术、归一词典、AI 规矩怎么用时带他过去）",
+             _p({"tab": {"type": "string",
+                         "description": "remarks 话术库 / normalize 归一词典 / skills AI 规矩"},
                  "keyword": {"type": "string", "description": "定位关键词，可空"}}),
              _ui_only, True, surface="ui", ui_action="focus_dict"),
 )}

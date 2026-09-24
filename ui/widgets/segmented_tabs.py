@@ -1,0 +1,75 @@
+"""一排分段页签（2026-09-24 明言大脑电脑版改版「并页」：知识库顶上那四段）。
+
+为什么不用 QTabBar
+------------------
+知识库的四段横跨**两个页面**：「记录库」是 kb 页，「话术库 / 归一词典 / AI 规矩」是 dict 页的三个
+页签（`dict_activity._tabs`，AI 契约锁着页签名，不能拆）。QTabBar 长在某一个 QTabWidget 上，
+没法让一排页签里有一段是「跳到别的页」——所以这里是一排自己管的按钮，两页各摆一份，
+由 `activity/knowledge_header.py` 决定点了哪段做什么。
+
+口径：
+- 按钮是可勾选的 QPushButton，每颗接自己的 lambda（同 `ui/widgets/nav_rail.py`）。
+  **不用 `QButtonGroup.idClicked`**：Win7 版跑的是 PySide2 / Qt5，那个信号在 Qt5 上不保险，
+  逐颗接 lambda 在两个绑定上是同一个写法；
+- 点一下：先把亮着的那段挪过来（再点亮着的那段不会把它点灭——可勾选按钮自己会翻转），
+  再发 `picked(key)`。`set_current()` 只挪高亮、**不发信号**——页面按内容同步高亮时
+  （AI 用 `focus_dict` 切页签）不许反过来又触发一次跳转；
+- 样式在 `base.qss` 的 `#segmentedTabs` 那一段，只用 token；它不是五种 `btnRole` 之一；
+- 文字纯中文（铁律 5），图形一个都不画。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QWidget
+
+from bll.widgets.theme import T
+
+
+class SegmentedTabs(QFrame):
+    """`SegmentedTabs([("kb", "记录库"), ...])`；`picked` 带出被点的那一段的 key。"""
+
+    picked = Signal(str)
+
+    def __init__(self, items: list[tuple[str, str]], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("segmentedTabs")
+        self._items = list(items)
+        #: 明确记着亮的是哪一段。**不从按钮的勾选状态反推**：点亮着的那段时按钮会先翻成不勾，
+        #: 那一刻反推出来的是「一段都没亮」。
+        self._current = ""
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(T.px(3), T.px(3), T.px(3), T.px(3))
+        row.setSpacing(T.px(2))
+
+        self.buttons: dict[str, QPushButton] = {}
+        for key, label in self._items:
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda _=False, k=key: self._on_click(k))
+            row.addWidget(btn)
+            self.buttons[key] = btn
+
+    # ---------------------------------------------------------------- 取值 / 设值
+
+    def keys(self) -> list[str]:
+        return [k for k, _label in self._items]
+
+    def labels(self) -> list[str]:
+        return [label for _k, label in self._items]
+
+    def current(self) -> str:
+        return self._current
+
+    def set_current(self, key: str) -> None:
+        """只挪高亮，不发 `picked`。认不得的 key：一段都不亮（不猜一段来亮）。"""
+        self._current = key if key in self.buttons else ""
+        for k, btn in self.buttons.items():
+            btn.setChecked(k == self._current)
+
+    # ---------------------------------------------------------------- 点
+
+    def _on_click(self, key: str) -> None:
+        self.set_current(key)
+        self.picked.emit(key)

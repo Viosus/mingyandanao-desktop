@@ -57,6 +57,7 @@ _PAGE_CLASSES = (
     ("activity.orders_activity", "OrdersActivity"),
     ("activity.check_activity", "CheckActivity"),
     ("activity.pricing_activity", "PricingActivity"),
+    ("activity.deliver_activity", "DeliverActivity"),
     ("activity.dict_activity", "DictActivity"),
     ("activity.kb_activity", "KbActivity"),
     ("activity.settings_activity", "SettingsActivity"),

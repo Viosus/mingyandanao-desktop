@@ -5,6 +5,11 @@
 - kind=note「罕见情况」：遇到过的特殊单据/处理办法，AI 对话可检索（kb_search）；
 - kind=action「常用功能」：把一段常做的操作记下来（含步骤/参数），下次让 AI 照做。
 AI 也能通过 kb_add 工具往这里写，但那条路径要过确认卡片；本页是人直接操作（人已在环）。
+
+2026-09-24 明言大脑电脑版改版「并页」：侧栏上只剩一项「知识库」，本页是它的第一段「记录库」，
+顶上换成与词典页共用的页头（`activity/knowledge_header.py`：知识库 + 四段页签）。
+点另外三段 = 跳到词典页那个页签（`go("dict", {"focus": ...})`），页面 key、动作名、
+AI 契约一个都没改；`page_title` 跟着侧栏叫「知识库」。
 """
 
 from __future__ import annotations
@@ -14,7 +19,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -26,7 +30,8 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt
 
 from activity._base import PageActivity
-from ui.styles.loader import apply_message_box_style, mark_table, set_btn_role, wire_button_cursors
+from activity.knowledge_header import KnowledgeHeader
+from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.table_menu import install_row_menu
 
 _KIND_ZH = {"note": "罕见情况", "action": "常用功能"}
@@ -45,23 +50,33 @@ def _as_int(value) -> int | None:
 class KbActivity(PageActivity):
     page_key = "kb"
     theme_key = "order"
-    page_title = "记录库"
+    #: 2026-09-24 改版：侧栏上叫「知识库」，本页是它的第一段「记录库」（段名在页头上）
+    page_title = "知识库"
+
+    #: 测试时置 False：删除不弹确认框、直接放行（同资源页的 `_confirm_dialogs`）
+    _confirm_dialogs = True
+    #: 测试时置 False：确认框只建不 exec、按「取消」算——离屏跑模态会卡住，而没人点确认就不该删
+    _exec_dialogs = True
 
     def _build(self) -> None:
         self._rows: list[dict] = []
         self._editing_id: int | None = None
         #: 上一次 refresh 为什么没列出来（空串 = 列出来了）
         self._db_why = ""
+        #: 最近一次删除确认框（离屏用例看它说了什么）
+        self._last_confirm = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(10)
 
+        # 页头单独占一行、检索那一排挪到它下面（2026-09-24）：「知识库」+ 四段页签 + 240 宽的
+        # 检索框 + 两颗键挤在一行要七百多像素，而工作区的下限是 600（`main_window._WORK_MIN_W`），
+        # 一开右半边的明言AI 页面就被顶宽、互相压住（格式页 2026-09-16 那次就是这么坏的）。
+        self._header = KnowledgeHeader("kb", self._on_pick_segment)
+        layout.addWidget(self._header)
+
         head = QHBoxLayout()
-        title = QLabel(self.page_title)
-        title.setProperty("class", "pageTitle")
-        head.addWidget(title)
-        head.addStretch()
         self._search = QLineEdit()
         self._search.setPlaceholderText("按标题或正文检索…")
         self._search.setFixedWidth(240)
@@ -71,6 +86,7 @@ class KbActivity(PageActivity):
         set_btn_role(btn_search, "ghost")
         btn_search.clicked.connect(self.refresh)
         head.addWidget(btn_search)
+        head.addStretch()
         head.addWidget(self._make_btn("删除选中", "fail", self._delete_selected))
         layout.addLayout(head)
 
@@ -157,6 +173,17 @@ class KbActivity(PageActivity):
         set_btn_role(btn, role)
         btn.clicked.connect(slot)
         return btn
+
+    def _on_pick_segment(self, key: str) -> None:
+        """页头上点了哪一段。「记录库」就是本页，什么都不做；另外三段在词典页，跳过去。
+
+        高亮先放回「记录库」再跳：这一页摆的永远是记录库，而跳过去之后本页未必就从人眼前
+        消失了（它可能开在单独的窗口里，词典页出现在主窗口），页头不能亮着一段本页没有的内容。
+        """
+        if key == "kb":
+            return
+        self._header.set_current("kb")
+        self.go("dict", {"focus": key})
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -395,20 +422,37 @@ class KbActivity(PageActivity):
         self.refresh()
         return f"已删除 {len(ids)} 条记录。"
 
+    def _confirm_delete(self, body: str) -> bool:
+        """删之前问一句。QDialog 不是 QMessageBox（2026-09-24）：后者在 PySide2 + offscreen 上
+        必段错误，Win7 弹窗关里这扇确认框一直验不到（`ui/widgets/confirm_dialog.py` 文件头）。
+
+        危险动作：确认键红、缺省焦点在「取消」。`_confirm_dialogs=False` 直接放行（测试用）；
+        `_exec_dialogs=False` 只建不弹、按没确认算——没人点「删除」就不该删。
+        """
+        if not self._confirm_dialogs:
+            return True
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        dlg = ConfirmDialog(self, "确认删除", body, confirm_text="删除",
+                            cancel_text="取消", danger=True)
+        if not self._exec_dialogs:
+            if self._last_confirm is not None:
+                self._last_confirm.deleteLater()
+            self._last_confirm = dlg
+            return False
+        try:
+            # 直接比 1（= Accepted）：枚举转 int 在 PySide2 / PySide6 上口径不一
+            return int(dlg.exec()) == 1
+        finally:
+            dlg.deleteLater()
+
     def _delete_selected(self) -> None:
         model = self._table.selectionModel()
         rows = model.selectedRows() if model else []
         ids = [self._rows[ix.row()]["id"] for ix in rows]
         if not ids:
             return
-        box = QMessageBox(self)
-        box.setWindowTitle("确认删除")
-        box.setText(f"删除选中的 {len(ids)} 条记录？删除后不可恢复。")
-        box.setStandardButtons(QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Ok)
-        box.button(QMessageBox.StandardButton.Ok).setText("删除")
-        box.button(QMessageBox.StandardButton.Cancel).setText("取消")
-        apply_message_box_style(box)
-        if box.exec() != QMessageBox.StandardButton.Ok:
+        if not self._confirm_delete(f"删除选中的 {len(ids)} 条记录？删除后不可恢复。"):
             return
         from bll.store import db
 

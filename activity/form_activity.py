@@ -72,11 +72,18 @@ class FormActivity(FormFlowMixin, PageActivity):
             return (f"已打开表单页，当前有 {n} 张表单。" if n
                     else "已打开表单页，还没有打开任何表单。")
         order_id = params.get("order_id")
-        # 同一张表单已开着就不重复开，把已有那张滚出来
-        if form in self._form_cards:
-            self._scroll_to_bottom()
-            return f"「{form}」表单已经开着了，就在表单页里。"
-        return self.open_form(form, order_id if isinstance(order_id, int) else None)
+        order_id = order_id if isinstance(order_id, int) and not isinstance(order_id, bool) else None
+        # 同一张表单**为同一单**已开着就不重复开，把已有那张滚出来。点名了另一单就另开一张
+        # （2026-09-24 P5 复核：交付页「生成合同文书」说按当前单预填，而这里只认表单名，
+        # 第二次点出来的还是第一单的那张——要签出去的合同按错单预填，比多一张卡糟得多）
+        card = self._form_cards.get(form)
+        if card is not None:
+            spec = getattr(card, "_spec", None)
+            open_for = getattr(spec, "order_id", None)
+            if order_id is None or order_id == open_for:
+                self._scroll_to_bottom()
+                return f"「{form}」表单已经开着了，就在表单页里。"
+        return self.open_form(form, order_id)
 
     def refresh(self) -> None:
         """不自动刷新：表单里可能有人填了一半的值，重建会冲掉。"""
