@@ -193,25 +193,33 @@ def test_cost_model_import_needs_admin_but_standalone_still_passes(pricing_page,
     assert calls == ["seeded"]
 
 
-# ================================================================ 顶栏身份
+# ================================================================ 侧栏头像块的身份
 
-def test_header_hides_identity_in_standalone_and_explains_when_not_logged_in(monkeypatch):
+def test_sidebar_account_shows_standalone_and_explains_when_not_logged_in(monkeypatch):
+    """身份原先在顶栏，2026-09-24 改版顶栏退休、搬进侧栏最底下的头像块（`ui/widgets/sidebar.py`）。
+
+    口径随改版变了一处，是**有意的**：单机模式原先整块藏起来（老机器看不出变化），现在**也显示**
+    「本机 · 单机模式」——得到侧栏底部永远有头像，藏起来会空一块（CLAUDE.md 2026-09-24 外壳那条第 5 点）。
+    没变的是另一半：未登录要说出「看不到单价」，并且**说得出为什么**（why_not 进悬停说明）。
+    """
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
 
     _app = QApplication.instance() or QApplication([])
-    from ui.widgets.header_bar import HeaderBar
+    from ui.widgets.sidebar import Sidebar
 
-    bar = HeaderBar()
+    bar = Sidebar()
     monkeypatch.setattr(service, "load_auth_config", lambda: {"enabled": False})
     bar.refresh_identity()
-    assert not bar._identity.isVisibleTo(bar) and bar._identity.text() == ""   # noqa: SLF001
+    assert not bar._account.isHidden(), "单机模式也要摆着头像块"                  # noqa: SLF001
+    assert bar.account_text() == "本机" and bar.account_detail() == "单机模式"
+    assert "全功能可用" in bar._account.toolTip()                               # noqa: SLF001
 
     monkeypatch.setattr(service, "load_auth_config", lambda: {"enabled": True})
     monkeypatch.setattr(service, "current_identity",
                         lambda cfg=None: service._anonymous("登录已过期"))       # noqa: SLF001
     bar.refresh_identity()
-    assert "未登录" in bar._identity.text() and "单价" in bar._identity.text()  # noqa: SLF001
-    assert "登录已过期" in bar._identity.toolTip()                              # noqa: SLF001
+    assert bar.account_text() == "未登录" and "单价" in bar.account_detail()
+    assert "登录已过期" in bar._account.toolTip()                               # noqa: SLF001
     bar.deleteLater()
     _app.processEvents()

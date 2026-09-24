@@ -126,9 +126,20 @@ def test_picking_the_chat_bubble_focuses_the_input(win) -> None:
 
 
 def test_chat_focus_input_targets_the_editor_not_the_container(win) -> None:
-    """`focus_input()` 要把焦点放到输入框本身——放在容器上等于什么都没做。"""
+    """`focus_input()` 要把焦点放到输入框本身——放在容器上等于什么都没做。
+
+    2026-09-24 改版起启动在首页、明言AI 收着（原先对话栏常驻展开，建窗就能放焦点）。
+    收着的时候 `focus_input()` 要如实返回 False：看不见的输入框放了焦点也没用，
+    不许报「放进去了」。打开右边的 AI 栏之后才放得进去，而且落在输入框上、不在容器上。
+    """
+    assert not win.is_chat_open()
+    assert win._chat.focus_input() is False, "明言AI 收着，却说光标放进去了"  # noqa: SLF001
+
+    win.open_ai_panel(focus=False)
+    _app.processEvents()
     assert win._chat.focus_input() is True         # noqa: SLF001
     assert win._chat._input.hasFocus()             # noqa: SLF001
+    assert not win._chat.hasFocus(), "焦点落在了容器上"  # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 关得掉

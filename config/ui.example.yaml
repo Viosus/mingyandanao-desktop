@@ -84,3 +84,25 @@ chat:
 window:
   width: 1440
   height: 900
+
+# 首页（2026-09-24 明言大脑电脑版改版）。**代码里有同一份缺省**（activity/home_actions.py 的
+# HOME_DEFAULT，测试拿两份比着钉住）：升级上来的机器那份 ui.yaml 是当初写出来的，这一段读不到，
+# 照代码缺省摆。
+home:
+  # 「你还可以」那一排卡，按这里的顺序摆，最多五张；认不得的 key 跳过，
+  # 要去的那一页还没落地的卡不显示。加第五张：代码里登记一条，再把 key 写到这里
+  quick_actions: [export_contract, drawing_extract, add_customer, add_kb]
+  # 首页中间那一列最宽多少像素（按字号缩放）。写坏了退回 1120，越界夹到 600–4000
+  column_max_width: 1120
+  # 会话框最多长到几行再出滚动条。写坏了退回 6，越界夹到 2–20
+  prompt_max_lines: 6
+
+# 快速跳转（侧栏「搜索」/ Ctrl+K）。代码里有同一份缺省（ui/widgets/quick_switcher.py 的 SEARCH_DEFAULT）
+search:
+  debounce_ms: 200        # 停手多少毫秒再查（0–2000）
+  per_group: 6            # 每一组最多列几条（1–30）
+
+# 左边的侧栏。代码里有同一份缺省（activity/main_window.py 的 SIDEBAR_DEFAULT）
+sidebar:
+  collapsed: false        # 人点「收起侧栏」之后由程序写成 true
+  autofold_below: 1180    # 窗口比这个宽度（按字号缩放）窄时自动收成一条窄栏

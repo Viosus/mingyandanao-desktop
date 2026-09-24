@@ -159,6 +159,19 @@ def main() -> int:
     cases.append(("通用确认小窗（删除类）", _confirm_danger))
     cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
 
+    # 2026-09-24 得到式外壳新加的两扇窗：侧栏「搜索」/ Ctrl+K 的快速跳转、首页「导出合同」挑一单
+    cases.append(("壳层 快速跳转（Ctrl+K）", lambda: window.open_switcher()))
+
+    def _order_picker():
+        from ui.widgets.order_picker_dialog import OrderPickerDialog
+
+        dlg = OrderPickerDialog([{"id": 1, "contract_no": "LS260920001", "doc_no": "",
+                                  "project_name": "歇甲庄村 A 地块", "customer": "山东冠鲁"}],
+                                window, title="导出合同 · 挑一单", confirm_text="导出合同")
+        return dlg.exec()
+
+    cases.append(("首页 导出合同 · 挑一单", _order_picker))
+
     failures, ran = [], 0
     for label, fn in cases:
         try:

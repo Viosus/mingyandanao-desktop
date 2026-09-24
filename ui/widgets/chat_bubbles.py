@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -305,8 +305,98 @@ class NoticeLine(QLabel):
         _fill_width(self)
 
 
+#: 空对话时摆出来的示例问题（点了就发这一句）
+EXAMPLE_QUESTIONS = (
+    "任务单 JX260801004.1 是哪个客户的？有几片玻璃？",
+    "最近一次信息核对发现了什么问题？",
+    "中空工序关于充氩气的话术，挑一条常用的",
+    "把「客户带料要去掉切割工序」记进知识库",
+)
+
+
+class SuggestChip(QPushButton):
+    """一颗示例问题：**跟着栏宽折行**，不在窄栏里被裁掉（2026-09-24 对抗式复核 #25）。
+
+    `QPushButton` 自己不会折行，而它的 `minimumSizeHint` 就是整句一行那么宽——AI 栏拖到最窄
+    （320）时整张引导的最小宽度被这一颗撑到 390，比滚动区的可视宽度还宽，横向滚动条又是关着的，
+    问题的后半句就看不见了。改版前那张引导用的是折行的 QLabel，没有这个毛病。
+
+    做法：仍是 `QPushButton`（`#suggestChip` 那套样式、光标、点击都不用动），只是
+    ① 最小宽度只要几个字，布局可以把它压窄；② 按拿到的宽度把整句**在字与字之间**断成几行
+    （按钮认 `\\n`），高度按行数算（heightForWidth）。点了发出去的永远是**原句**，不是断过行的。
+    """
+
+    #: 最窄压到几个字宽（再窄一行就放不下一个词了）
+    _MIN_CHARS = 6
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._full = text
+        policy = QSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def full_text(self) -> str:
+        return self._full
+
+    def _extra(self) -> tuple[int, int]:
+        """按钮在文字之外多占的宽高（内边距、边框，随样式变），拿当前这段字反推。"""
+        base = QPushButton.sizeHint(self)
+        text = self.fontMetrics().size(0, self.text())
+        return max(0, base.width() - text.width()), max(0, base.height() - text.height())
+
+    def _wrapped(self, width: int) -> str:
+        """把原句按 `width` 像素断成几行：逐字往下排，排不下就换行（中文句子没有空格可断）。"""
+        fm = self.fontMetrics()
+        avail = max(1, width - self._extra()[0])
+        lines: list[str] = []
+        line = ""
+        for ch in self._full:
+            if line and fm.horizontalAdvance(line + ch) > avail:
+                lines.append(line)
+                line = ch
+            else:
+                line += ch
+        if line:
+            lines.append(line)
+        return "\n".join(lines)
+
+    def sizeHint(self):  # noqa: N802 - Qt 的名字
+        """想要的大小 = 整句一行。**按原句算、不按断过行的字算**，否则越断越窄、布局来回抖。"""
+        ew, eh = self._extra()
+        text = self.fontMetrics().size(0, self._full)
+        return QSize(text.width() + ew, text.height() + eh)
+
+    def minimumSizeHint(self):  # noqa: N802
+        ew, eh = self._extra()
+        fm = self.fontMetrics()
+        narrow = min(fm.horizontalAdvance(self._full[:self._MIN_CHARS]) + ew, self.sizeHint().width())
+        return QSize(narrow, fm.size(0, "字").height() + eh)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        eh = self._extra()[1]
+        return self.fontMetrics().size(0, self._wrapped(width)).height() + eh
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        wrapped = self._wrapped(self.width())
+        if wrapped != self.text():
+            self.setText(wrapped)
+
+
 class EmptyHint(QWidget):
-    """空会话时的引导：说清能问什么，比一片空白友好。"""
+    """空对话时的引导（2026-09-24 照抄得到2：一句问候 + 几颗可点的示例问题）。
+
+    得到2 右半边 AI 栏空着时是「Hi, 来和小步聊聊」加两颗浅灰圆角的示例问题，点一颗就问那一句。
+    我们一样：问候、四颗示例 chip（点了发出去，`picked`），再一句说清查数与改数的规矩。
+    AI 栏再窄，问候与示例问题都跟着折行，不被裁掉（复核 #25，见 `SuggestChip`）。
+    """
+
+    #: 点了哪一颗示例问题
+    picked = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -315,24 +405,28 @@ class EmptyHint(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 40, 2, 0)
         layout.setSpacing(10)
-        title = QLabel("可以这样问我")
+        title = QLabel("你好，来和明言AI聊聊")
+        title.setObjectName("greeting")
         title.setProperty("class", "emptyTitle")
+        title.setWordWrap(True)          # 22px 的问候在最窄的 AI 栏里也要放得下
         layout.addWidget(title)
-        for line in (
-            "任务单 JX260801004.1 是哪个客户的？有几片玻璃？",
-            "最近一次信息核对发现了什么问题？",
-            "中空工序关于充氩气的话术，挑一条常用的",
-            "把「客户带料要去掉切割工序」记进记录库",
-        ):
-            item = QLabel(line)
-            item.setProperty("class", "emptyItem")
-            item.setWordWrap(True)
-            layout.addWidget(item)
+        self.chips: list[QPushButton] = []
+        for line in EXAMPLE_QUESTIONS:
+            chip = SuggestChip(line)
+            chip.setObjectName("suggestChip")
+            chip.setToolTip("点一下就问这一句")
+            chip.clicked.connect(lambda _=False, t=line: self.picked.emit(t))
+            self.chips.append(chip)
+            layout.addWidget(chip, alignment=Qt.AlignmentFlag.AlignLeft)
+        # 2026-09-24 对抗式复核 #44：原先写「点左边的导航或直接吩咐我：页面在左边打开，我留在右边」，
+        # 而在占满工作区的明言AI 页上点侧栏导航，AI 栏是跟着收起的（CLAUDE.md「人从明言AI 页点去别处
+        # AI 栏跟着收」）——空对话最常出现的正是那一页。只留真话：**吩咐我**开页面时我才留在右边。
         tail = QLabel("查库里的数据我一定先调工具再回答；要改数据会先弹卡片给你过目。"
-                      "点上方阶段条或直接吩咐我，右边会展开对应的工作界面。")
+                      "直接吩咐我开哪一页：页面在左边打开，我留在右边。")
         tail.setProperty("class", "emptyTail")
         tail.setWordWrap(True)
         layout.addWidget(tail)
+        wire_button_cursors(self)
 
 
 def _clip(text: str, limit: int) -> str:

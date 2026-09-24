@@ -9,7 +9,7 @@
 1. 箭头是**画**出来的，不是打一个「←」——后者会当场踩红 `test_plain_text_ui`
    （U+2190–U+21FF 在那条护栏里），而 2026-09-15 用户拍板「界面元素放行」；
 2. 侧栏那个箭头**跟着侧栏状态换方向**，且它本身就是开关（原先那条 10px 带子什么都不画）；
-3. 返回键带箭头，且能不能点跟着历史走；
+3. 返回键带箭头，且能不能点跟着历史走（2026-09-24 起返回键在内容区顶上那条细栏上）；
 4. 两份聊天记录 / 两份 JSON 放进两个框，**真的比出差异**——在此之前这两种文件
    读是读了，却一条发现都出不来。
 """
@@ -126,12 +126,16 @@ def test_the_edge_arrow_follows_the_sidebar(tmp_path):
 
 
 # ---------------------------------------------------------------- 返回键的箭头
+#
+# 2026-09-24 明言大脑电脑版改版：顶部阶段条（ui/widgets/stage_bar.py）退休，返回键搬到内容区顶上
+# 那条细栏（ui/widgets/content_header.py 的 `ContentHeader._back_btn`）。下面三条原样搬过去，
+# 换主题重画的那道闸门也跟着搬了（`ContentHeader.changeEvent`）。
 
 def test_the_back_button_has_an_arrow_and_still_says_返回():
-    from ui.widgets.stage_bar import StageBar
+    from ui.widgets.content_header import ContentHeader
 
-    bar = StageBar()
-    btn = bar._back_btn                      # noqa: SLF001
+    head = ContentHeader()
+    btn = head._back_btn                     # noqa: SLF001
 
     assert btn.text() == "返回"               # 字还在，箭头是加的不是换的
     assert not btn.icon().isNull(), "返回键上没有箭头"
@@ -141,25 +145,26 @@ def test_the_back_button_has_an_arrow_and_still_says_返回():
 def test_the_back_arrow_is_repainted_when_the_theme_changes():
     """换主题 / 换字号之后箭头要重画（2026-09-23 放行前审第二条与我这批相关的）。
 
-    `arrow_marks` 那边为颜色特地写了「每次现画、不缓存」，而阶段条**只在建按钮和
+    `arrow_marks` 那边为颜色特地写了「每次现画、不缓存」，而当年的阶段条**只在建按钮和
     `set_back_enabled` 时调过它**——设置页换主题走 `reload_app_styles`（重设 app 样式表
     + `refresh_style_tree`），那两步只重抛光 QSS，按钮上那枚**位图**不跟着变，
-    于是浅色主题里留着一枚深色主题的浅灰箭头，看不见。
+    于是浅色主题里留着一枚深色主题的浅灰箭头，看不见。内容区顶栏接手后同一个坑照样在，
+    所以这条锁的是 `ContentHeader`。
     """
     from bll.widgets import theme
     from ui.styles.loader import apply_app_styles, reload_app_styles
-    from ui.widgets.stage_bar import StageBar
+    from ui.widgets.content_header import ContentHeader
 
     apply_app_styles(_app)
     original = theme.current_mode()
-    bar = StageBar()
-    bar.set_back_enabled(True)
-    before = bar._back_btn.icon().pixmap(16, 16).toImage()   # noqa: SLF001
+    head = ContentHeader()
+    head.set_back_enabled(True)
+    before = head._back_btn.icon().pixmap(16, 16).toImage()   # noqa: SLF001
     try:
         # 切到**另一套**（2026-09-24 起缺省是浅色，写死「切到浅色」就等于没切）
         theme.set_mode("dark" if original == "light" else "light")
         reload_app_styles(_app)
-        after = bar._back_btn.icon().pixmap(16, 16).toImage()  # noqa: SLF001
+        after = head._back_btn.icon().pixmap(16, 16).toImage()  # noqa: SLF001
         assert before != after, "换了主题箭头还是原来那一枚，换过去的主题上就看不见了"
     finally:
         # 主题与 app 样式表**一起**还回原样：只还模式不重载样式表的话，后面的用例拿到的是
@@ -169,15 +174,15 @@ def test_the_back_arrow_is_repainted_when_the_theme_changes():
 
 
 def test_the_back_arrow_greys_out_with_the_button():
-    from ui.widgets.stage_bar import StageBar
+    from ui.widgets.content_header import ContentHeader
 
-    bar = StageBar()
-    bar.set_back_enabled(False)
-    off = bar._back_btn.icon().pixmap(16, 16).toImage()   # noqa: SLF001
-    bar.set_back_enabled(True)
-    on = bar._back_btn.icon().pixmap(16, 16).toImage()    # noqa: SLF001
+    head = ContentHeader()
+    head.set_back_enabled(False)
+    off = head._back_btn.icon().pixmap(16, 16).toImage()   # noqa: SLF001
+    head.set_back_enabled(True)
+    on = head._back_btn.icon().pixmap(16, 16).toImage()    # noqa: SLF001
 
-    assert bar._back_btn.isEnabled()                      # noqa: SLF001
+    assert head._back_btn.isEnabled()                      # noqa: SLF001
     assert off != on, "能点与不能点画的是同一枚箭头，等于没告诉人现在能不能回去"
 
 

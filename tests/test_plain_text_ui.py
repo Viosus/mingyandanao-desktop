@@ -51,6 +51,8 @@ _PICTOGRAPH_RANGES = (
 _MARKDOWN_MARKERS = ("**", "##", "```", "|---", "- [ ]", "- [x]")
 
 _PAGE_CLASSES = (
+    # 首页 2026-09-24 明言大脑电脑版改版新加（启动就落在这一页）
+    ("activity.home_activity", "HomeActivity"),
     ("activity.chat_activity", "ChatActivity"),
     ("activity.orders_activity", "OrdersActivity"),
     ("activity.check_activity", "CheckActivity"),
@@ -99,38 +101,100 @@ def _visible_texts(root) -> list[tuple[str, str]]:
     return out
 
 
+def _offenders(pairs) -> list[str]:
+    """(来源描述, 文字) 里违反铁律 5 的那几条，逐条说清是哪个字、哪个记号。"""
+    out: list[str] = []
+    for where, text in pairs:
+        if not text:
+            continue
+        bad = _pictograph_in(text)
+        if bad:
+            out.append(f"{where}「{text[:40]}」含图形记号 {bad!r}")
+        for marker in _MARKDOWN_MARKERS:
+            if marker in text:
+                out.append(f"{where}「{text[:40]}」含 Markdown 记号 {marker!r}")
+    return out
+
+
 @pytest.mark.parametrize(("module", "cls"), _PAGE_CLASSES)
 def test_page_text_is_plain(module: str, cls: str) -> None:
     import importlib
 
     page = getattr(importlib.import_module(module), cls)()
-    offenders: list[str] = []
-    for where, text in _visible_texts(page):
-        bad = _pictograph_in(text)
-        if bad:
-            offenders.append(f"{where}「{text[:40]}」含图形记号 {bad!r}")
-        for marker in _MARKDOWN_MARKERS:
-            if marker in text:
-                offenders.append(f"{where}「{text[:40]}」含 Markdown 记号 {marker!r}")
+    offenders = _offenders(_visible_texts(page))
     assert not offenders, f"{cls} 违反铁律 5：\n" + "\n".join(offenders)
 
 
-def test_stage_bar_and_footer_text_is_plain() -> None:
+def test_shell_text_is_plain(tmp_path) -> None:
+    """壳层自己的文案：侧栏（导航项、阶段角标与悬停、头像块、两个菜单）、内容区顶栏、
+    阶段底栏、底部状态条。
+
+    原先扫的是顶部阶段条 + 阶段底栏（`test_stage_bar_and_footer_text_is_plain`）。
+    2026-09-24 改版阶段条退休，阶段状态挂到侧栏角标上、返回键进了内容区顶栏、时钟进了底部状态条，
+    所以改成建一个**真的** MainWindow、扫它的壳层几件。阶段状态喂两种：空库（有下一步可指）与
+    真库算出来的「卡在核对」（红角标、悬停里的原因、底栏红字）——角标与原因都是
+    `bll.workflow.stages` 拼出来的句子，只有喂进去才扫得到。
+    菜单项不是控件文字，`_visible_texts` 扫不到，单独取；头像块下面那行小字是画出来的，也单独取。
+    """
+    from activity.main_window import MainWindow
     from bll.store import db as db_mod
     from bll.workflow.stages import stage_states
-    from ui.widgets.stage_bar import StageBar
-    from ui.widgets.stage_footer import StageFooter
 
     conn = db_mod.connect(":memory:")
-    states = stage_states(conn)
+    fresh = stage_states(conn)
     conn.close()
 
-    for widget in (StageBar(), StageFooter()):
-        widget.set_states(states)
-        for where, text in _visible_texts(widget):
-            assert not _pictograph_in(text), f"{where}「{text}」"
-            for marker in _MARKDOWN_MARKERS:
-                assert marker not in text, f"{where}「{text}」含 {marker!r}"
+    conn = db_mod.connect(str(tmp_path / "t.db"))
+    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT1','冠鲁')")
+    conn.execute("INSERT INTO contracts(order_id, contract_no) VALUES(1,'HT1')")
+    conn.execute("INSERT INTO material_lists(order_id, project_name) VALUES(1,'歇甲庄')")
+    rid = int(conn.execute(
+        "INSERT INTO check_runs(order_id, passed, summary, checked_rules_json)"
+        " VALUES(1, 0, '结论', '[]')").lastrowid)
+    for _ in range(3):
+        conn.execute(
+            "INSERT INTO check_findings(check_run_id, severity, rule_id, message)"
+            " VALUES(?, 'error', 'r', '对不上')", (rid,))
+    conn.commit()
+    blocked = stage_states(conn)
+    conn.close()
+
+    win = MainWindow()
+    found: list[tuple[str, str]] = []
+
+    def scan() -> None:
+        sidebar = win._sidebar                                        # noqa: SLF001
+        for part in (sidebar, win._content_header, win._stage_footer,  # noqa: SLF001
+                     win._footer, getattr(win._chat, "_header", None)):  # noqa: SLF001
+            if part is not None:
+                found.extend(_visible_texts(part))
+        found.append(("头像", sidebar.account_text()))
+        found.append(("头像小字", sidebar.account_detail()))
+        menus = [sidebar._build_nav_menu(k) for k in sidebar.buttons]    # noqa: SLF001
+        menus.append(sidebar._build_account_menu())                      # noqa: SLF001
+        for menu in menus:
+            for act in menu.actions():
+                found.append(("菜单项", act.text()))
+                found.append(("菜单悬停", act.toolTip()))
+
+    try:
+        for states in (fresh, blocked):
+            win._sidebar.set_states(states)                               # noqa: SLF001
+            win._stage_footer.set_states(states)                          # noqa: SLF001
+            scan()
+        assert not win._stage_footer.isHidden(), "卡住了底栏却没出来，底栏那句就没扫到"  # noqa: SLF001
+        assert any("错误" in text for _w, text in found), "卡住的角标与原因没扫到"
+        # 换个样子再扫一遍：侧栏收成图标轨（悬停里拼上了名字）、AI 栏开着（开关换了一句悬停）、
+        # 返回键能点（换了一句悬停）
+        win._sidebar.set_collapsed(True)                                  # noqa: SLF001
+        win.open_ai_panel(focus=False)
+        win._go("check")                                                  # noqa: SLF001
+        scan()
+    finally:
+        win.close()
+
+    offenders = _offenders(found)
+    assert not offenders, "壳层违反铁律 5：\n" + "\n".join(offenders)
 
 
 def test_the_guard_actually_catches_things() -> None:

@@ -32,6 +32,16 @@ from ui.widgets.table_menu import install_row_menu
 _KIND_ZH = {"note": "罕见情况", "action": "常用功能"}
 
 
+def _as_int(value) -> int | None:
+    """条目编号；认不成整数（空、None、乱写的串）一律当没有。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class KbActivity(PageActivity):
     page_key = "kb"
     theme_key = "order"
@@ -40,6 +50,8 @@ class KbActivity(PageActivity):
     def _build(self) -> None:
         self._rows: list[dict] = []
         self._editing_id: int | None = None
+        #: 上一次 refresh 为什么没列出来（空串 = 列出来了）
+        self._db_why = ""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -114,8 +126,9 @@ class KbActivity(PageActivity):
 
         for key in KNOWN_PAGES:
             if key == "chat":
-                continue          # 对话常驻左侧，绑它没有意义
-            self._action_page.addItem(f"{PAGE_TITLES[key]}页", key)
+                continue          # 明言AI 随时能在右边打开，绑它没有意义
+            # 直接用页面名，不再拼「页」字：2026-09-24 加了「首页」，拼出来就是「首页页」
+            self._action_page.addItem(PAGE_TITLES[key], key)
         action_row.addWidget(self._action_page)
         self._action_keyword = QLineEdit()
         self._action_keyword.setPlaceholderText("定位关键词（可留空），如客户名或合同号")
@@ -159,7 +172,10 @@ class KbActivity(PageActivity):
             conn = db.connect()
         except OSError as exc:
             self._hint.setText(f"打不开数据库：{exc}")
+            # 记下来给 apply_params 用：列不出来的时候不能说「没找到那一条」（铁律：列不出 ≠ 没有）
+            self._db_why = str(exc)
             return
+        self._db_why = ""
         try:
             keyword = self._search.text().strip()
             if keyword:
@@ -191,9 +207,12 @@ class KbActivity(PageActivity):
         rows = model.selectedRows() if model else []
         if not rows:
             return
+        self._load_row(rows[0].row())
+
+    def _load_row(self, i: int) -> None:
+        """把第 i 行装进编辑区（点选与 apply_params 的 entry_id 共用这一份）。"""
         # 越界要挡住（2026-09-12 Win7 排查扫出来）：表格行数与行缓存分两步换，
         # 选中信号在中间那一刻触发就 IndexError；Qt 槽里抛异常 = 用户看到「点了没反应」。
-        i = rows[0].row()
         if not 0 <= i < len(self._rows):
             return
         r = self._rows[i]
@@ -225,6 +244,82 @@ class KbActivity(PageActivity):
         self._action_keyword.clear()
         self._editing_hint.setText("新建条目")
         self._table.clearSelection()
+
+    # ---- 别的页 / 首页 / Ctrl+K / AI 跳过来 ----
+
+    def apply_params(self, params: dict) -> str:
+        """按参数定位。返回中文人话（AI 跳过来时回灌给模型，首页写在卡片下面）。
+
+        2026-09-24 对抗式复核 #5 / #24 / #36：这一页原先**没有** apply_params，带什么参数都只回
+        一句「已打开」——
+        - 首页「添加知识库」带的 `focus=new` 被丢掉，而编辑区可能还停在上一回点选的条目上
+          （「正在编辑条目 1」）：人照着卡片名字写一条新的、点保存，走的是 UPDATE，
+          **把条目 1 覆盖掉了**。所以 `new` 必须先清编辑区（`_editing_id` 归 None，保存才是 INSERT）；
+        - Ctrl+K 的知识库结果带的 `keyword` / `entry_id` 也被丢掉，那一组只是个开页按钮。
+
+        认得的几样：
+        - `focus="new"`：清空编辑区、光标放进标题；可带 `kind` / `title` / `body` 预填；
+        - `keyword`：填进检索框再列一遍；
+        - `entry_id`：选中那一条并装进编辑区，找没找到都说；只给 id 不给关键词时先清掉检索框
+          （框里留着上一回的字，那一条就可能被筛掉，说成「没找到」是假话）。
+        其余交给基类（只说已打开）。
+        """
+        params = params or {}
+        name = self.page_title or self.page_key
+        focus = str(params.get("focus") or "").strip()
+        if focus == "new":
+            self._clear_editor()
+            kind = str(params.get("kind") or "").strip()
+            if kind:
+                idx = self._kind.findData(kind)
+                if idx >= 0:
+                    self._kind.setCurrentIndex(idx)
+            title = str(params.get("title") or "").strip()
+            body = str(params.get("body") or "").strip()
+            if title:
+                self._title.setText(title)
+            if body:
+                self._body.setPlainText(body)
+            self._title.setFocus()
+            if title or body:
+                return f"已打开「{name}」页，新建一条：标题与正文已经填好，看一眼再点「保存」。"
+            return f"已打开「{name}」页，编辑区已清空，可以新建一条：写好标题和正文点「保存」。"
+
+        keyword = str(params.get("keyword") or "").strip()
+        entry_id = _as_int(params.get("entry_id"))
+        if not keyword and entry_id is None:
+            return super().apply_params(params)
+        self._search.setText(keyword)
+        self.refresh()
+        if self._db_why:
+            # 列不出来 ≠ 没有：库没打开时不许说「没找到那一条」（铁律）
+            return f"已打开「{name}」页，但列不出条目：打不开数据库——{self._db_why}"
+        said: list[str] = []
+        if keyword:
+            said.append(f"已按「{keyword}」检索，列出 {len(self._rows)} 条" if self._rows
+                        else f"没有标题或正文含「{keyword}」的条目")
+        if entry_id is not None:
+            i = next((k for k, r in enumerate(self._rows)
+                      if _as_int(r.get("id")) == entry_id), -1)
+            if i < 0:
+                said.append(f"列出来的条目里没有编号 {entry_id} 的那一条（可能已经删了或改过）")
+            else:
+                self._select_row(i)
+                if self._editing_id != entry_id:
+                    self._load_row(i)
+                said.append(f"已选中条目 {entry_id}「{self._rows[i].get('title') or '未提供'}」，"
+                            "内容在右边的编辑区")
+        return f"已打开「{name}」页，" + "，".join(said) + "。"
+
+    def _select_row(self, i: int) -> None:
+        """只选这一行（不受键盘修饰键影响——`selectRow` 在 Shift 按着时会变成扩选）。"""
+        from PySide6.QtCore import QItemSelectionModel
+
+        index = self._table.model().index(i, 0)
+        flags = (QItemSelectionModel.SelectionFlag.ClearAndSelect
+                 | QItemSelectionModel.SelectionFlag.Rows)
+        self._table.selectionModel().setCurrentIndex(index, flags)
+        self._table.scrollTo(index)
 
     def _save(self) -> None:
         title = self._title.text().strip()

@@ -42,7 +42,8 @@ class FooterBar(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("footerBar")
-        self.setFixedHeight(T.footer_height)
+        # 2026-09-24 改版：36 → 30，得到式外壳里它是内容区底下一条细状态条
+        self.setFixedHeight(T.px(30))
         self.setProperty("alarm", "false")
 
         layout = QHBoxLayout(self)
@@ -66,6 +67,17 @@ class FooterBar(QFrame):
         self._stats.setObjectName("footerStats")
         self._stats.setProperty("problem", "false")
         layout.addWidget(self._stats)
+
+        # 时钟（2026-09-24 改版从退休的顶栏搬来，**不是删掉**）：显示的是厂里的时间（北京时间，
+        # 与公司库一致），不跟这台电脑的时区走——开发机在美东时差 12 小时，看错过不止一次。
+        self._clock = QLabel("")
+        self._clock.setObjectName("footerClock")
+        self._clock.setToolTip("厂里的时间（北京时间，与公司库一致），不跟这台电脑的时区走")
+        layout.addWidget(self._clock)
+        self._clock_timer = QTimer(self)
+        self._clock_timer.timeout.connect(self._tick)
+        self._clock_timer.start(1000)
+        self._tick()
 
         # 三条通道各自的当前值；条上显示的是它们合成出来的那一句
         self._status = "系统运行正常"
@@ -136,6 +148,13 @@ class FooterBar(QFrame):
         refresh_style(self._alarm_strip)
         refresh_style(self._alarm_text)
         refresh_style(self._stats)
+
+    def _tick(self) -> None:
+        from bll import clock
+
+        text = clock.now().strftime("%Y/%m/%d %H:%M")
+        if text != self._clock.text():          # 一分钟才变一次，别每秒重排一遍
+            self._clock.setText(text)
 
     # ---- 测试与壳层要看的 ----
 

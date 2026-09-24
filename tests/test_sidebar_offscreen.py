@@ -1,0 +1,163 @@
+"""左侧边栏（ui/widgets/sidebar.py，2026-09-24 照抄得到大脑的侧栏）。
+
+原先顶部阶段条那一批测试的意图搬到这里：
+- 阶段状态**只读**地挂在导航项上：卡住的那一步红角标、悬停说为什么；点一下只是去那一页，不改状态；
+- 头像块三种状态：单机（改版起也显示，不再藏）/ 已登录 / 未登录（说清看不到单价、为什么）；
+- 双开窗口的入口（导航项右键）与退出（头像菜单最后一条）；
+- 收成图标轨；
+- 所有文字纯中文、没有图形字符（铁律 5）。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from bll.workflow.stages import StageState  # noqa: E402
+from tests.test_plain_text_ui import _pictograph_in  # noqa: E402
+from ui.widgets.sidebar import STAGE_TO_NAV, Sidebar  # noqa: E402
+
+_app = QApplication.instance() or QApplication([])
+
+_ALL = ["home", "orders", "chat", "format", "check", "kb", "customers", "meetings", "settings"]
+
+
+def _states(**overrides):
+    base = {
+        "intake": StageState("intake", "接单", state="done", detail="已导入 3 份"),
+        "format": StageState("format", "格式", state="done"),
+        "check": StageState("check", "核对", state="blocked", badge="8 个错误",
+                            detail="料单与合同有 8 处对不上"),
+        "quote": StageState("quote", "报价", state="pending", detail="等核对通过"),
+        "deliver": StageState("deliver", "交付", state="pending"),
+    }
+    base.update(overrides)
+    return list(base.values())
+
+
+def test_only_the_pages_passed_in_get_an_item() -> None:
+    bar = Sidebar(pages=["home", "orders", "chat", "settings"])
+    assert set(bar.buttons) == {"home", "orders", "chat", "settings"}
+    full = Sidebar(pages=_ALL)
+    assert list(full.buttons) == _ALL
+    assert [full.buttons[k].label for k in _ALL] == [
+        "首页", "资源", "明言AI", "整理", "核对", "知识库", "客户", "会话记录", "设置"]
+
+
+def test_every_stage_lands_on_a_nav_item() -> None:
+    assert set(STAGE_TO_NAV.values()) <= set(_ALL)
+
+
+def test_a_blocked_stage_shows_its_badge_and_why() -> None:
+    bar = Sidebar(pages=_ALL)
+    bar.set_states(_states())
+    check = bar.buttons["check"]
+    assert check.badge_text() == "8 个错误" and check.badge_tone() == "blocked"
+    assert "料单与合同有 8 处对不上" in check.toolTip()
+    assert bar.buttons["orders"].badge_text() == "", "资源那一项没卡住，不挂红"
+    assert "等核对通过" in bar.buttons["orders"].toolTip(), "报价归资源：悬停说得出来"
+
+
+def test_clicking_only_navigates_and_never_changes_states() -> None:
+    bar = Sidebar(pages=_ALL)
+    states = _states()
+    bar.set_states(states)
+    got = []
+    bar.nav_requested.connect(got.append)
+    bar.buttons["check"].click()
+    assert got == ["check"]
+    assert states[2].state == "blocked", "界面上的点击绝不写阶段状态"
+    assert not bar.buttons["check"].isChecked(), "高亮由壳层切过去之后再设，点了没切成不许亮"
+
+
+def test_set_current_maps_folded_and_transient_pages() -> None:
+    bar = Sidebar(pages=_ALL)
+    bar.set_current("pricing")
+    assert bar.current() == "orders" and bar.buttons["orders"].isChecked()
+    bar.set_current("check")
+    bar.set_current("excel")
+    assert bar.current() == "check", "过路页不改高亮"
+    assert sum(b.isChecked() for b in bar.buttons.values()) == 1
+
+
+def test_rail_mode_hides_words_and_shows_only_blocked_dots() -> None:
+    bar = Sidebar(pages=_ALL)
+    bar.set_states(_states(format=StageState("format", "格式", state="active", badge="2/3")))
+    bar.set_collapsed(True)
+    assert bar.is_rail()
+    assert bar.buttons["check"].text() == "" and "核对" in bar.buttons["check"].toolTip()
+    assert not bar.buttons["check"]._badge.isHidden(), "卡住的那一项在图标轨上也要亮红点"   # noqa: SLF001
+    assert bar.buttons["format"]._badge.isHidden(), "正在做的那一步不在图标轨上点红点（那是误报）"  # noqa: SLF001
+    bar.set_collapsed(False)
+    assert bar.buttons["check"].text() == "核对"
+
+
+def test_identity_three_states(monkeypatch) -> None:
+    import bll.auth.service as svc
+
+    bar = Sidebar(pages=_ALL)
+    monkeypatch.setattr(svc, "load_auth_config", lambda: {"enabled": False})
+    bar.refresh_identity()
+    assert bar.account_text() == "本机" and bar.account_detail() == "单机模式"
+
+    monkeypatch.setattr(svc, "load_auth_config", lambda: {"enabled": True})
+    monkeypatch.setattr(svc, "current_identity", lambda conf=None: svc.Identity(
+        username="张三", membership="pro", via="cloud", server_id="jxqc"))
+    bar.refresh_identity()
+    assert bar.account_text() == "张三" and "jxqc" in bar.account_detail()
+
+    monkeypatch.setattr(svc, "current_identity", lambda conf=None: svc.Identity(
+        username="", membership="basic", via="cache", why_not="登录已过期，请重新登录。"))
+    bar.refresh_identity()
+    assert bar.account_text() == "未登录" and "单价" in bar.account_detail()
+    assert "登录已过期" in bar._account.toolTip()                                   # noqa: SLF001
+
+
+def test_menus_offer_separate_windows_and_exit_last() -> None:
+    bar = Sidebar(pages=_ALL)
+    nav = [a.text() for a in bar._build_nav_menu("orders").actions()]               # noqa: SLF001
+    assert any("单独的窗口" in t for t in nav)
+    chat_menu = bar._build_nav_menu("chat")                                           # noqa: SLF001
+    window_action = next(a for a in chat_menu.actions() if "单独的窗口" in a.text())
+    assert not window_action.isEnabled() and window_action.toolTip(), "明言AI 不单独开窗，灰着也说为什么"
+    account = [a.text() for a in bar._build_account_menu().actions() if a.text()]   # noqa: SLF001
+    assert account[-1] == "退出" and "关于" in account
+
+
+def test_folded_pages_can_be_opened_from_their_owner_menu() -> None:
+    """报价 / 交付 / 词典 / 关于在侧栏上没有自己的项：右键它们的归属项要点得到（「更多」退休之后
+    它们原本只剩 Ctrl+K 与 AI 两条路）。窗口里没有的页不摆。"""
+    bar = Sidebar(pages=_ALL + ["pricing", "deliver", "dict", "about"])
+    got = []
+    bar.nav_requested.connect(got.append)
+    orders = {a.text(): a for a in bar._build_nav_menu("orders").actions()}      # noqa: SLF001
+    assert "打开「报价」" in orders and "打开「交付」" in orders
+    orders["打开「交付」"].trigger()
+    kb = [a.text() for a in bar._build_nav_menu("kb").actions()]                 # noqa: SLF001
+    assert "打开「词典与话术库」" in kb
+    assert got == ["deliver"]
+    bare = Sidebar(pages=_ALL)
+    assert not [a for a in bare._build_nav_menu("orders").actions()              # noqa: SLF001
+                if "报价" in a.text()], "窗口里没有的页不摆"
+
+
+def test_all_sidebar_text_is_plain() -> None:
+    bar = Sidebar(pages=_ALL)
+    bar.set_states(_states())
+    texts = [bar._wordmark.text(), bar._search.toolTip(), bar.account_text(),  # noqa: SLF001
+             bar.account_detail()]
+    for btn in bar.buttons.values():
+        texts += [btn.label, btn.toolTip(), btn.badge_text()]
+    for menu in (bar._build_nav_menu("orders"), bar._build_account_menu()):   # noqa: SLF001
+        texts += [a.text() for a in menu.actions()] + [a.toolTip() for a in menu.actions()]
+    offenders = [t for t in texts if t and _pictograph_in(t)]
+    assert not offenders, offenders

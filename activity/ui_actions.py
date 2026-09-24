@@ -26,18 +26,24 @@
 from __future__ import annotations
 
 #: 合法的页面 key（与 MainWindow._pages 对齐）。不在表里的一律拒绝，不猜。
+#: **旧的 12 个一个都不许删**（AI 侧的对外契约）；2026-09-24 改版新加的页面追加在后面，
+#: 每加一个要在**同一次提交**里同步 `PAGE_TITLES` 与 `bll/ai/tools._ACTION_PAGES`
+#: （`tests/test_kb_actions_and_roster.py` 锁着两份名册一致）。
 KNOWN_PAGES = ("chat", "orders", "format", "check", "pricing",
-               "deliver", "excel", "form", "dict", "kb", "settings", "about")
+               "deliver", "excel", "form", "dict", "kb", "settings", "about",
+               "home")
 
 #: 能在会话里打开的表单（与 config/forms.yaml 的键对齐）
 KNOWN_FORMS = {"contract": "工程玻璃定作加工合同（订单）"}
 
-#: 页面的中文名，用于回灌给模型的结果文案
+#: 页面的中文名，用于回灌给模型的结果文案。2026-09-24 改版起用侧栏上的新名字：
+#: 对话 → 明言AI、订单（接单）→ 资源、格式 → 整理、信息核对 → 核对、记录库 → 知识库
 PAGE_TITLES = {
-    "chat": "对话", "orders": "订单", "format": "格式", "check": "信息核对",
+    "chat": "明言AI", "orders": "资源", "format": "整理", "check": "核对",
     "pricing": "报价", "deliver": "交付", "excel": "Excel 编辑",
     "form": "表单",
-    "dict": "词典与话术库", "kb": "记录库", "settings": "设置", "about": "关于",
+    "dict": "词典与话术库", "kb": "知识库", "settings": "设置", "about": "关于",
+    "home": "首页",
 }
 
 

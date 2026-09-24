@@ -305,7 +305,7 @@ class _ThemeProxy:
 T = _ThemeProxy()
 
 # 四维度键（2026-09-15 起四个值相同，都是 accent.primary；THEME_KEYS 供遍历维度的地方用，
-# 只剩 stage_bar / loader.set_theme_key 那条对颜色已无作用的属性链路在用）
+# 只剩 loader.set_theme_key 那条对颜色已无作用的属性链路在用；阶段条 2026-09-24 随改版退休）
 ACCENT = {
     "order": DARK["accent.order"],
     "check": DARK["accent.check"],

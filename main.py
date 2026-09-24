@@ -40,23 +40,38 @@ def _take_shots(window, out_dir: str) -> None:
     out.mkdir(parents=True, exist_ok=True)
     app = QApplication.instance()
 
-    for mode in ("dark", "light"):
+    def settle() -> None:
+        # 跑够几轮事件循环再抓：自动换行的标签要靠 heightForWidth 迭代收敛，
+        # 只跑一轮会拍到「文字没换行、行高塌陷互相重叠」的**假象**
+        # （2026-08-28 差点照着这个假象去改本来没问题的布局）
+        for _ in range(4):
+            app.processEvents()
+
+    def shoot(name: str) -> None:
+        settle()
+        path = out / f"{name}.png"
+        # grab() 抓的是控件自身的渲染，离屏平台下同样有效
+        window.grab().save(str(path))
+        print(f"  {path}")
+
+    # 浅色在前：2026-09-24 起浅色是缺省（照抄得到大脑），截图先对着得到1/2 看这一套
+    for mode in ("light", "dark"):
         from bll.widgets import theme
 
         theme.set_mode(mode)
         reload_app_styles(app)
-        window.refresh_theme()      # QSS 管不着图片资产：logo 要换变体
+        window.refresh_theme()      # QSS 管不着画出来的东西：侧栏应用标、头像要重画
         for key in window._pages:  # noqa: SLF001
             window._go(key)  # noqa: SLF001
-            # 跑够几轮事件循环再抓：自动换行的标签要靠 heightForWidth 迭代收敛，
-            # 只跑一轮会拍到「文字没换行、行高塌陷互相重叠」的**假象**
-            # （2026-08-28 差点照着这个假象去改本来没问题的布局）
-            for _ in range(4):
-                app.processEvents()
-            path = out / f"{mode}_{key}.png"
-            # grab() 抓的是控件自身的渲染，离屏平台下同样有效
-            window.grab().save(str(path))
-            print(f"  {path}")
+            shoot(f"{mode}_{key}")
+        # 两个得到式的形态也拍下来：首页 + 右半边 AI 栏（对着得到2 看）、侧栏收成图标轨
+        window._go(window._start_page)  # noqa: SLF001
+        window.open_ai_panel(focus=False)
+        shoot(f"{mode}_home_ai")
+        window.hide_ai_panel()
+        window._sidebar.set_collapsed(True)  # noqa: SLF001
+        shoot(f"{mode}_rail")
+        window._sidebar.set_collapsed(False)  # noqa: SLF001
     print(f"截图完成：{out.resolve()}")
 
 
@@ -104,15 +119,19 @@ def selftest_menu_targets(window) -> list:
     属性名写错就等于没测——第一版把 `_stage_bar` 写成了 `_stage`，结果用户报的那个菜单
     恰恰没被测到，所以缺一条就让自检失败。
     """
+    # 2026-09-24 改版：阶段条（连同它的「更多」菜单）退休，换成侧栏的两个菜单——
+    # 导航项右键（「在单独窗口打开」，双开窗口的入口搬到了这里）与头像菜单（关于 / 退出）
+    sidebar = getattr(window, "_sidebar", None)
     targets = [
-        ("阶段条『更多』", getattr(window, "_stage_bar", None), "_show_more"),
-        ("接单页『导入资料』", getattr(window, "_pages", {}).get("orders"),
+        ("侧栏『导航项右键』", sidebar, "show_nav_menu"),
+        ("侧栏『头像菜单』", sidebar, "show_account_menu"),
+        ("资源页『导入资料』", getattr(window, "_pages", {}).get("orders"),
          "_show_import_menu"),
         # 核对页点核对框弹的「从哪儿选文件」（2026-09-11 新加的菜单，同样进闸门）
         ("核对页『点核对框』", getattr(window, "_pages", {}).get("check"),
          "show_box_menu"),
-        # 格式页点左边那个「要转的文件」框弹的菜单（2026-09-15 转格式界面重做时新加）
-        ("格式页『点要转的文件框』", getattr(window, "_pages", {}).get("format"),
+        # 整理页点左边那个「要转的文件」框弹的菜单（2026-09-15 转格式界面重做时新加）
+        ("整理页『点要转的文件框』", getattr(window, "_pages", {}).get("format"),
          "_show_source_menu"),
         # 眼睛的右键菜单（2026-09-23 补进闸门）：它从 2026-08-28 建起来那天起就没被
         # 任何一关真正 exec 过——`contextMenuEvent` 要一个事件对象，喂不进这份名单，
@@ -215,6 +234,9 @@ def main() -> None:
         return
 
     window.show()
+    # 首页（启动页）的 on_enter 在 show 之后才发起（2026-09-24 改版）：建窗口不碰库，
+    # 离屏测试与自检建窗口不许触发任何一页的 refresh（资源页那里有补 LS 号的写库）
+    QTimer.singleShot(0, lambda: window._go(window._start_page))  # noqa: SLF001
     # 没上云的文件本体补传（2026-09-12）：只在真正启动这条路上发起。自检与截图都在上面
     # 提前 return 了，碰不到它——**验证动作不许改生产数据**（2026-09-11 那次事故的口径）。
     QTimer.singleShot(window._SWEEP_DELAY_MS, window.start_blob_sweep)  # noqa: SLF001

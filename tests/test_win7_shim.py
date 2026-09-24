@@ -148,18 +148,16 @@ def test_event_alias_also_forwards_self():
 
 # ---------------------------------------------------------------- 真实模态
 
-def test_more_menu_really_execs_without_hanging():
-    """**真的**把「更多」菜单 exec 起来（不打桩），用定时器关掉。
+def _exec_and_close(run) -> list[str]:
+    """跑 `run()`（里面会真 exec 一个菜单），期间每隔一会儿把弹出来的那个关掉。
 
-    仓库里其它离屏用例一律 `_exec_dialogs = False`，把这条路跳过了——
-    用户真机上崩的恰恰就是这条。两个绑定上都要跑得通。
+    原先写的是三个 `QTimer.singleShot(150 / 400 / 900)`：连着 exec 两个菜单时，没用上的那几枪
+    会留到后面别的用例的事件循环里去关人家的弹窗。这里换成一个**用完就停**的重复定时器，
+    意思不变（不同平台弹出时机不同，多打几枪总能关到）。
     """
     from PySide6.QtCore import QTimer
 
-    from ui.widgets.stage_bar import StageBar
-
-    bar = StageBar()
-    closed = []
+    closed: list[str] = []
 
     def close_it():
         w = QApplication.activePopupWidget() or QApplication.activeModalWidget()
@@ -167,9 +165,33 @@ def test_more_menu_really_execs_without_hanging():
             closed.append(type(w).__name__)
             w.close()
 
-    for ms in (150, 400, 900):
-        QTimer.singleShot(ms, close_it)
-    bar._show_more()          # noqa: SLF001 - 就是要走真实那条路
+    timer = QTimer()
+    timer.setInterval(150)
+    timer.timeout.connect(close_it)
+    timer.start()
+    try:
+        run()
+    finally:
+        timer.stop()
+    return closed
+
+
+def test_sidebar_menus_really_exec_without_hanging():
+    """**真的**把侧栏的两个菜单 exec 起来（不打桩），用定时器关掉。
+
+    仓库里其它离屏用例一律 `_exec_dialogs = False`，把这条路跳过了——
+    用户真机上崩的恰恰就是这条。两个绑定上都要跑得通。
+
+    原先 exec 的是顶部阶段条的「更多」菜单（用户报「点『更多』程序未响应」的那一个）。
+    2026-09-24 改版阶段条退休，「更多」里的东西分进了侧栏的两个菜单：导航项右键
+    （「在单独窗口打开」，双开窗口的入口）与头像菜单（关于 / 退出）——两个都走真 exec。
+    `main.py` 的 `selftest_menu_targets` 与 `tools/win7_click_sweep.py` 真 exec 的也是这两个。
+    """
+    from ui.widgets.sidebar import Sidebar
+
+    bar = Sidebar()
+    _exec_and_close(bar.show_account_menu)
+    _exec_and_close(lambda: bar.show_nav_menu("orders"))
     # 跑到这里没崩、没挂死就算过；菜单有没有被关到不强求（不同平台弹出时机不同）
 
 

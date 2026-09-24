@@ -1,36 +1,50 @@
-"""应用外壳：顶部阶段条 + 常驻对话 + 阶段工作区 + 底栏。
+"""应用外壳：左侧边栏 + 内容列（工作区 | 右半边明言AI）+ 底部细状态条。
 
-v0.1 是「左侧栏并列八页」（改造自 D:\\GlassApp正式版）。v0.2 按用户 2026-08-28 的
-第 1、9 条反馈重做——业务本身是线性的（接单→核对→图纸→报价→交付），并列的页面
-让人「在板块间迷路」；对话是中枢而不是并列的一页，随时要能边看边问。
+2026-09-24 明言大脑电脑版改版，照抄得到大脑电脑版（参考图 docs/明言大脑电脑版ui设计/）：
 
-现在的结构：
+    ┌──────────┬───────────────────────────────┬──────────────────────┐
+    │ 明言大脑  │ 返回                  开窗  明言AI │  （右半边 AI 栏，     │
+    │ 搜索 Ctrl K│                               │   得到2 那样；        │
+    │ 首页      │     当前页面（页面栈）            │   默认收着）          │
+    │ 资源      │                               │                      │
+    │ 明言AI    │                               │                      │
+    │ 文件与知识 │                               │                      │
+    │  整理 核对 知识库                           │                      │
+    │ 客户与拜访 │    阶段底栏（卡住 / 有下一步时才出来）                      │
+    │ 设置 头像  ├──────────────── 细状态条：状态 · 库统计 · 时钟 ─────────────┤
+    └──────────┴──────────────────────────────────────────────────────┘
 
-    ┌──────────────────────────────────────────────┐
-    │ 阶段条：接单 › 核对 › 图纸 › 报价 › 交付  更多 │
-    ├───────────────┬──────────────────────────────┤
-    │  对话（常驻）  │  当前阶段的工作区（页面栈）    │
-    │  约 400px      │                              │
-    │  可折叠        │                              │
-    ├───────────────┴──────────────────────────────┤
-    │ 阶段底栏：本阶段摘要 · 下一步 · 问 AI          │
-    ├──────────────────────────────────────────────┤
-    │ 底栏：库统计                                   │
-    └──────────────────────────────────────────────┘
+**取代了什么**（CLAUDE.md 2026-09-24 那一条留档）：
+- 顶部阶段条（接单 › 格式 › 核对 › 报价 › 交付 + 返回 + 更多）→ 侧栏（阶段角标挂在导航项上）、
+  内容区顶上那条细栏（返回、单独开窗、明言AI 开关）、头像菜单（关于、退出）；
+- 顶栏（标题、时钟、身份、公司）→ 窗口标题、底部状态条的时钟、侧栏最下面的头像块；
+- 索引栏（客户 → 合同树、常用功能）→ Ctrl+K 快速跳转；
+- 启动即全屏对话（v0.4 第 3 条）→ 启动在首页，AI 栏收着（照得到1）；
+- 对话常驻左栏 → 明言AI 在**右半边**（得到2），或者点侧栏「明言AI」占满工作区。
 
 几条不能破的约定：
-- **`_pages` 仍含 "chat"**，指向常驻对话面板本身。`main.py --selftest` 要遍历
-  `_pages` 逐页 `_go()`，而对话不在页面栈里，所以 `_go("chat")` 走的是「展开并
-  聚焦对话栏」这条路，不是切栈。
-- **阶段状态只读**：`_refresh_stages()` 每次都重新从库里算（`bll.workflow.stages`），
-  界面上任何点击都不会写它。AI 也不行。
-- 工作线程收尾（AI 请求线程等）在 closeEvent 里等待完成。
+- **`_pages` 仍含 "chat"**，指向对话页本身。`main.py --selftest` 要遍历 `_pages` 逐页 `_go()`，
+  对话不在页面栈里，`_go("chat")` 走的是「占满工作区打开明言AI」这条路，不是切栈。
+- **`_chat_holder` 这个空壳不许拆**（2026-09-23 那条）：眼睛那个小浮层要把对话页整页借走，
+  借的是壳里那一页，分栏结构一动不动。
+- **分栏两格判「开没开」一律看 `isHidden()`**，不看宽度、更不看 `sizes()[0]`：窗口还没 show 的时候
+  （自检、离屏测试）宽度全是 0，判宽度等于没判；收起 = `hide()`，不留一根孤零零的分隔条。
+- **阶段状态只读**：`_refresh_stages()` 每次都重新从库里算（`bll.workflow.stages`），界面上任何
+  点击都不会写它。AI 也不行。
+- **建窗口不碰库**：首页、各页的 `on_enter` 由 `main.py` 在 `show()` 之后发起（资源页 refresh 里有
+  「补 LS 号」这条写操作，离屏测试与自检建窗口不许触发它）。
+- 工作线程收尾（AI 请求线程、补传、快速跳转）在 closeEvent 里等待完成；单独开着的页面窗口
+  也在那儿一起关（它们是顶层窗，不关的话进程退不了）。
+- **切栈只有 `_switch_stack` 一处**：`_go` 与 `go_back` 都走它（2026-09-24 对抗式复核 #13，
+  go_back 原先自己抄了一份，漏了还浮层、降对话摆位那两步）。
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
     QMainWindow,
     QSplitter,
     QStackedWidget,
@@ -46,38 +60,51 @@ from activity.dict_activity import DictActivity
 from activity.excel_activity import ExcelActivity
 from activity.form_activity import FormActivity
 from activity.format_activity import FormatActivity
+from activity.home_activity import HomeActivity
 from activity.kb_activity import KbActivity
 from activity.orders_activity import OrdersActivity
 from activity.pricing_activity import PricingActivity
 from activity.settings_activity import SettingsActivity
-from bll.version import APP_NAME, APP_TITLE
+from bll.version import AI_NAME, APP_NAME, APP_TITLE
 from bll.widgets.theme import T
-from ui.styles.loader import set_theme_key
+from ui.widgets.content_header import ContentHeader
 from ui.widgets.eye_assistant import EyeAssistant
 from ui.widgets.footer_bar import FooterBar
-from ui.widgets.header_bar import HeaderBar
-from ui.widgets.stage_bar import StageBar
+from ui.widgets.sidebar import Sidebar
 from ui.widgets.stage_footer import StageFooter
 
-#: 对话栏的宽度范围。低于下限消息列会被压得没法读（实测 1280 窗口下加右栏会把
-#: 消息列压到 614px），高于上限就把工作区挤没了。
+#: 对话（右半边 AI 栏）的最小宽度。低于它消息列没法读。
 _CHAT_MIN_W = 320
-_CHAT_DEFAULT_W = 400
-#: 眼睛的默认边距。y=96 是为了避开底部两条栏（阶段底栏 48 + 状态栏 36），
-#: 否则它正好压在「系统运行正常」上。与 config/ui.example.yaml 保持一致
-#: ——2026-08-29 之前代码里写的是 [16,16]，跟配置模板对不上。
+#: 眼睛的默认边距。与 config/ui.example.yaml 保持一致（tests/test_eye_free_position.py 锁着）。
 _EYE_DEFAULT_OFFSET = (16, 96)
-#: 默认吸附角。对话栏常驻左侧，左下角正好是输入框——眼睛压在
-#: 「Enter 发送，Shift+Enter 换行」那行字上（2026-08-29 截图实见），所以默认放右下。
+#: 默认吸附角（右下）。
 _EYE_DEFAULT_CORNER = "br"
-# 2026-09-16 从 560 提到 600：格式页收窄之后最小宽度是 586，给 560 仍会让三栏互相压住
-# （用户报「开启 ai 对话框的时候，格式界面的 ui 有重叠」）。**不要再往上提**——
-# 1440 宽、索引栏开着的时候刨掉索引正好剩 1200，600/600 才守得住 v0.4 那条
-# 「五五分」规则（tests/test_v041_layout.py 锁着）。空间不够时先挤对话栏（下限 320）。
+# 2026-09-16 从 560 提到 600：整理页（原格式页）收窄之后最小宽度是 586，给 560 会让三栏互相压住
+# （用户报「开启 ai 对话框的时候，格式界面的 ui 有重叠」）。**不要再往上提**——1440 宽、
+# 侧栏展开、AI 栏半屏时工作区正好剩 600 上下（tests/test_v041_layout.py 锁五五分）。
 _WORK_MIN_W = 600
-#: 索引栏（第三栏）的宽度。**宽度真值只有这一份**——IndexPanel 自己不设宽。
-_INDEX_DEFAULT_W = 240
-_INDEX_MAX_W = 420
+#: 面板之间那条缝（得到2 里内容与 AI 栏之间那条 8px 的外壳灰）
+_PANEL_GAP = 8
+#: 打开 AI 栏时它占几成——**五五分**（v0.4.1 用户拍板，得到2 也是半屏）
+_CHAT_PANEL_RATIO = 0.5
+#: 窗口比这窄就把侧栏自动收成图标轨（ui.yaml 的 sidebar.autofold_below 可改）
+SIDEBAR_DEFAULT = {"collapsed": False, "autofold_below": 1180}
+
+#: 快速跳转里「页面」那一组：(key, 显示名, 别名, 在哪儿)。表单页不列（它要带着一单才开得起来）
+_SWITCHER_PAGES = (
+    ("home", "首页", ("主页",), ""),
+    ("orders", "资源", ("接单", "订单", "台账", "文件"), ""),
+    ("chat", AI_NAME, ("对话", "AI", "问问"), ""),
+    ("format", "整理", ("格式", "转格式", "转换"), ""),
+    ("check", "核对", ("信息核对",), ""),
+    ("kb", "知识库", ("记录库",), ""),
+    ("pricing", "报价", ("价目表", "加价", "算价"), "在「资源」里"),
+    ("deliver", "交付", ("导出", "料单", "任务单"), "在「资源」里"),
+    ("excel", "Excel 编辑", ("Excel", "表格"), "在「资源」里"),
+    ("dict", "词典与话术库", ("话术", "词典", "归一", "AI 规矩"), "在「知识库」里"),
+    ("settings", "设置", ("账号", "登录", "外观", "主题"), ""),
+    ("about", "关于", ("版本", "数据口径"), "在「设置」里"),
+)
 
 
 class _BlobSweepWorker(QThread):
@@ -110,94 +137,49 @@ class _BlobSweepWorker(QThread):
 
 
 class MainWindow(QMainWindow):
+    #: 测试时置 False：快速跳转那扇窗只建不弹（同各页的口径，模态会把离屏测试卡死）
+    _exec_dialogs = True
+
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE)
-        # 1280×800 放不下「对话 400 + 工作区」，v0.2 起默认放大到 1440×900
         self.resize(T.px(1440), T.px(900))
-        # 窗口本身也要有下限：对话栏 320 + 工作区 640，再窄就没法两边都摆得下
-        self.setMinimumWidth(T.px(_CHAT_MIN_W + _WORK_MIN_W + 24))
+        # 窗口下限：图标轨 + 工作区 600 + AI 栏 320 + 两条缝，再窄就两边都摆不下
+        self.setMinimumWidth(T.sider_width + T.px(_WORK_MIN_W + _CHAT_MIN_W + 2 * _PANEL_GAP))
 
         central = QWidget()
+        central.setObjectName("shellRoot")
+        central.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCentralWidget(central)
-        root = QVBoxLayout(central)
+        root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        self._stage_bar = StageBar()
-        self._stage_bar.stage_clicked.connect(self._on_stage_bar_click)
-        self._stage_bar.page_requested.connect(self._on_nav)
-        self._stage_bar.window_requested.connect(self._open_current_in_window)
-        self._stage_bar.chat_toggled.connect(self._on_chat_toggled)
-        self._stage_bar.index_toggled.connect(self._on_index_toggled)
-        self._stage_bar.back_requested.connect(self._on_back)
-        root.addWidget(self._stage_bar)
-
-        self._header = HeaderBar()
-        self._header.refresh_identity()
-        root.addWidget(self._header)
-
-        # ---- 主体：对话常驻在左，阶段工作区在右 ----
-        self._split = QSplitter(Qt.Orientation.Horizontal)
-        self._split.setChildrenCollapsible(True)      # 对话栏要能折起来
-        self._split.setHandleWidth(1)
-
+        # ---- 对话页（右半边 AI 栏 / 占满工作区的明言AI 页，同一个对象） ----
         self._chat = ChatActivity()
         self._chat.setMinimumWidth(_CHAT_MIN_W)
-        # AI 发起的跳转要**同步拿回一句中文结果**回灌给模型（「已打开核对页并定位
-        # 到 8 条错误」），而 navigate 是无返回值的信号——所以另挂一个回调位。
-        self._chat.navigate_handler = self._go
-        # 对话栏外面套一个空壳（2026-09-23）。**分栏里的三格从此一格都不许少**：
-        # 眼睛那个小浮层要把对话页整页借走（`ui/widgets/eye_dock.py`），而本文件里
-        # `is_chat_open()` / `show_chat()` / `toggle_chat()` / `toggle_index()` 全都
-        # 按「分栏恰好三格」写着——真把对话页从分栏里摘走，`setSizes([…])` 的第一个数
-        # 就落到索引栏头上，索引会被莫名唤出（v0.4 第 1 条那次事故的翻版）。
-        # 套上空壳之后借走的是壳里那一页，分栏结构一动不动。
-        self._chat_holder = QWidget()
+        # AI 发起的跳转要**同步拿回一句中文结果**回灌给模型——navigate 是无返回值的信号，
+        # 所以另挂一个回调位。走 `_go_keep_chat`：AI 开某一页时对话留在右边，不跟着收掉。
+        self._chat.navigate_handler = self._go_keep_chat
+        self._chat.collapse_requested.connect(self._on_chat_collapse)
+        self._chat.open_full_requested.connect(self._on_chat_open_full)
+        # 对话页外面套一个空壳（2026-09-23）：眼睛那个小浮层要把对话页整页借走，借的是壳里那一页
+        self._chat_holder = QFrame()
+        self._chat_holder.setObjectName("chatCell")
+        self._chat_holder.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         chat_holder_col = QVBoxLayout(self._chat_holder)
         chat_holder_col.setContentsMargins(0, 0, 0, 0)
         chat_holder_col.addWidget(self._chat)
-        self._split.addWidget(self._chat_holder)
 
-        # 中间栏：常用功能与索引（用户反馈第 6 条「展开的时候夹在 ai 会话界面
-        # 和功能界面中间」）。默认收起，阶段条上的「索引」按钮展开。
-        from ui.widgets.index_panel import IndexPanel
-
-        self._index = IndexPanel()
-        self._index.setMaximumWidth(T.px(_INDEX_MAX_W))
-        self._index.navigate.connect(self._on_page_navigate)
-        self._index.ask.connect(self._ask_ai)
-        self._split.addWidget(self._index)
-        # 收起 = hide()（2026-08-30 修，用户反馈 v0.4 第 1 条）：只留宽 0 的话，
-        # 它两侧的两根 handle 会重叠在会话栏右缘（实测 398/399px），用户拖
-        # 「会话栏的分隔条」实际拖的是索引——索引被莫名唤出。hide 掉，多余的
-        # 那根 handle 就彻底消失。展开时**必须先 show() 再 setSizes**：
-        # 隐藏的 splitter 子控件宽度恒为 0，先 setSizes 会白写。
-        self._index.hide()
-
-        self._stack = QStackedWidget()
-        self._stack.setMinimumWidth(_WORK_MIN_W)
-        self._split.addWidget(self._stack)
-        self._split.setStretchFactor(0, 0)            # 对话栏不跟着窗口长
-        self._split.setStretchFactor(1, 0)            # 索引栏也不跟着长
-        self._split.setStretchFactor(2, 1)
-        self._split.setSizes([T.px(_CHAT_DEFAULT_W), 0, T.px(900)])
-        #: 折叠前的对话栏宽度，展开时照原样还原（P2 接设置页后存进 ui.yaml）
-        self._chat_width = T.px(_CHAT_DEFAULT_W)
-        #: 折叠前的索引栏宽度
-        self._index_width = T.px(_INDEX_DEFAULT_W)
-        root.addWidget(self._split, stretch=1)
-
-        # 页面表。"chat" 指向常驻面板（不在栈里），其余进栈。
+        # ---- 页面表。"chat" 指向对话页（不在栈里），其余进栈 ----
         #: 被拎到单独窗口里的页面（2026-09-16 双开窗口）：key → PageWindow
         self._windows: dict = {}
         self._pages: dict[str, QWidget] = {
             "chat": self._chat,
+            "home": HomeActivity(),
             "orders": OrdersActivity(),
             "format": FormatActivity(),
             "check": CheckActivity(),
-            # 「图纸」页 2026-09-05 裁掉（用户：格式与图纸本是一个功能——把各种格式的
-            # 表格和图纸转成 Excel 与 CAD，格式页已覆盖；读图/CAD 通道等底层能力保留）
             "pricing": PricingActivity(),
             "deliver": DeliverActivity(),
             "excel": ExcelActivity(),
@@ -207,51 +189,108 @@ class MainWindow(QMainWindow):
             "settings": SettingsActivity(),
             "about": AboutActivity(),
         }
+        #: 启动落在哪一页（照得到1：首页）
+        self._start_page = "home" if "home" in self._pages else "orders"
+
+        # ---- 左侧边栏 ----
+        self._sidebar = Sidebar(pages=list(self._pages))
+        self._sidebar.nav_requested.connect(self._on_nav)
+        self._sidebar.window_requested.connect(self._on_window_requested)
+        self._sidebar.search_requested.connect(self.open_switcher)
+        self._sidebar.account_requested.connect(self._on_account_action)
+        self._sidebar.collapse_toggled.connect(self._on_sidebar_collapsed)
+        root.addWidget(self._sidebar)
+
+        # ---- 内容列：分栏 [工作区 | AI 栏] + 底部细状态条 ----
+        column = QWidget()
+        column.setObjectName("contentColumn")
+        col = QVBoxLayout(column)
+        col.setContentsMargins(0, T.px(_PANEL_GAP), T.px(_PANEL_GAP), 0)
+        col.setSpacing(0)
+
+        self._split = QSplitter(Qt.Orientation.Horizontal)
+        self._split.setChildrenCollapsible(False)
+        self._split.setHandleWidth(T.px(_PANEL_GAP))
+
+        self._work_cell = QFrame()
+        self._work_cell.setObjectName("workCell")
+        self._work_cell.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        work_col = QVBoxLayout(self._work_cell)
+        work_col.setContentsMargins(0, 0, 0, 0)
+        work_col.setSpacing(0)
+        self._content_header = ContentHeader()
+        self._content_header.back_requested.connect(self._on_back)
+        self._content_header.window_requested.connect(self._open_current_in_window)
+        self._content_header.chat_toggled.connect(self._on_chat_toggled)
+        work_col.addWidget(self._content_header)
+        self._stack = QStackedWidget()
+        self._stack.setMinimumWidth(_WORK_MIN_W)
+        work_col.addWidget(self._stack, stretch=1)
+        self._stage_footer = StageFooter()
+        self._stage_footer.navigate.connect(self._on_page_navigate)
+        self._stage_footer.ask_ai.connect(self._ask_ai)
+        work_col.addWidget(self._stage_footer)
+
+        self._split.addWidget(self._work_cell)
+        self._split.addWidget(self._chat_holder)
+        self._split.setStretchFactor(0, 1)
+        self._split.setStretchFactor(1, 0)
+        col.addWidget(self._split, stretch=1)
+
+        self._footer = FooterBar()
+        self._footer.stats_clicked.connect(self._on_footer_stats_clicked)
+        col.addWidget(self._footer)
+        root.addWidget(column, stretch=1)
+
         for key, page in self._pages.items():
             if key != "chat":
                 self._stack.addWidget(page)
-            # 页面 → 壳层的反向通道（页面之间不互相持有引用）
-            page.navigate.connect(self._on_page_navigate)
+            # 页面 → 壳层的反向通道（页面之间不互相持有引用）。**对话页自己发的跳转**（功能栏的链接、
+            # 导入后那颗「打开合同表单」）走 `_go_keep_chat`：人正跟 AI 说着话，页面开在左边、对话
+            # 留在右边——同 AI 发起的跳转（2026-09-24 对抗式复核 #14：原先走通用那条，在明言AI 页上
+            # 点一下功能栏，对话整个收掉了；同一页里 apply_params 开表单却是留着的，自相矛盾）
+            page.navigate.connect(self._on_chat_navigate if key == "chat"
+                                  else self._on_page_navigate)
             page.stage_changed.connect(self._on_stage_changed)
-            # 壳层 → 页面：「当前单」由接单页的检索栏决定，其他页（格式页存料单）经壳层问它
+            # 壳层 → 页面：「当前单」由资源页决定，其他页经壳层问它
             if hasattr(page, "context_provider"):
                 page.context_provider = self.order_context
             # 表格右键的「问 AI」（用户反馈第 7 条）：填进输入框，不自动发送
             page.ask_ai.connect(self._ask_ai)
 
+        home = self._pages.get("home")
+        if home is not None:
+            home.navigate_handler = self._go
+            home.ai_submitter = self.submit_to_ai
+            home.ai_expander = self.expand_to_ai
+            home.available_pages = tuple(self._pages)
+            home.rebuild_actions()
+
         # 跳转历史（供「返回」用；上限防无限增长）
         self._history: list[tuple[str, dict | None]] = []
-        # 「返回」的快捷键 Alt+左（与浏览器一致；按钮在阶段条上，两者都走 _on_back）。
-        # 2026-09-07 之前 go_back() 没有任何入口——机制建了、门没开。
         from PySide6.QtGui import QKeySequence, QShortcut
 
+        # 「返回」的快捷键 Alt+左（与浏览器一致；按钮在内容区顶上那条细栏上，两者都走 _on_back）
         self._back_shortcut = QShortcut(QKeySequence("Alt+Left"), self)
         self._back_shortcut.activated.connect(self._on_back)
+        # 快速跳转（得到侧栏那个搜索框写着「Ctrl K」）
+        self._switch_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
+        self._switch_shortcut.activated.connect(self.open_switcher)
+        #: 快速跳转关窗时还没回来的查询线程（收养到这里，关窗口时等它们）
+        self._adopted_workers: list = []
 
-        self._stage_footer = StageFooter()
-        self._stage_footer.navigate.connect(self._on_page_navigate)
-        self._stage_footer.ask_ai.connect(self._ask_ai)
-        root.addWidget(self._stage_footer)
-
-        self._footer = FooterBar()
-        self._footer.stats_clicked.connect(self._on_footer_stats_clicked)
-        root.addWidget(self._footer)
-
-        # 眼睛助手：**中央控件的无布局子控件**，靠 raise_() 浮在最上层。
-        # 放进布局的话 move() 会被下一次布局复位（v0.1 就是这么被钉死在侧栏里的）。
+        # 眼睛助手：**中央控件的无布局子控件**，靠 raise_() 浮在最上层（改版第七步挪到桌面上）。
         self._eye = EyeAssistant(central)
         self._eye.clicked.connect(self._on_eye_clicked)
         self._eye.bubble_action.connect(self._on_eye_action)
         self._eye.menu_action.connect(self._on_eye_menu)
 
         # 点眼睛冒出来的那四个泡，以及泡点开之后的小浮层（2026-09-23 用户拍板）。
-        # 两个都是**中央控件的无布局子控件**，与眼睛同一个爹——挂在眼睛身上会被它那个
-        # 圆形遮罩裁掉（`EyeAssistant._apply_mask`），做成顶层窗又会进任务栏、不跟着主窗口走。
         from ui.widgets.eye_bubbles import EyeBubbleMenu
         from ui.widgets.eye_dock import EyeDock
 
-        #: 对话页被浮层整页借走之前，分栏是什么比例（还回去时照原样摆回来）
-        self._chat_docked_sizes: list | None = None
+        #: 对话页被浮层整页借走之前，它摆在哪儿（closed / panel / page；还回去时照原样摆回来）
+        self._chat_docked_mode: str | None = None
         self._bubbles = EyeBubbleMenu(central)
         self._bubbles.picked.connect(self._on_bubble_picked)
         self._bubbles.hide()
@@ -261,79 +300,170 @@ class MainWindow(QMainWindow):
         self._dock.closed.connect(self._on_dock_closed)
 
         self._load_eye_position()
+        self._load_sidebar_state()
 
-        self._stage_bar.set_chat_open(True)
+        # 启动态：首页，AI 栏收着（照得到1）。**不在这里 on_enter**——建窗口不碰库，
+        # 首页的数据由 main.py 在 show() 之后 `_go(_start_page)` 发起
+        self._stack.setCurrentWidget(self._pages[self._start_page])
+        self._apply_cells(work=self.width(), chat=None)
         self._refresh_stages()
-        # 启动 = 对话独占（用户反馈 v0.4 第 3 条：「一打开就进订单界面非常杂乱，
-        # 最好一进应用是全屏的会话界面」，2026-08-30 拍板：对话独占 + 阶段条保留）。
-        # 工作区折到 0；点阶段条/索引/AI 跳转的瞬间由 _go() 自动展开。
-        self._split.setSizes([self.width(), 0, 0])
-        put = getattr(self._chat, "focus_input", None)
-        if callable(put):
-            put()
 
         #: 补传上云的工作线程（由 `main.py` 在真正启动那条路上择时发起，见 start_blob_sweep）
         self._sweep_worker: _BlobSweepWorker | None = None
         #: 周期补传的计时器（第一轮扫过之后才装，见 _arm_sweep_timer）
         self._sweep_timer = None
 
+    # ------------------------------------------------------------ 分栏（工作区 | AI 栏）
+
+    def is_workspace_open(self) -> bool:
+        return not self._work_cell.isHidden()
+
+    def is_chat_open(self) -> bool:
+        """AI 栏（或占满工作区的明言AI 页）开着没有。**判 isHidden 不判宽度**（见文件头）。"""
+        return not self._chat_holder.isHidden()
+
+    def is_chat_page(self) -> bool:
+        """明言AI 占满了工作区（侧栏点「明言AI」的样子）。"""
+        return self.is_chat_open() and not self.is_workspace_open()
+
+    def chat_mode(self) -> str:
+        """对话页现在在哪儿：dock（被眼睛的小浮层借走）/ page / panel / closed。"""
+        dock = getattr(self, "_dock", None)
+        if dock is not None and dock.current_key() == "chat":
+            return "dock"
+        if self.is_chat_page():
+            return "page"
+        return "panel" if self.is_chat_open() else "closed"
+
+    def work_width(self) -> int:
+        return 0 if self._work_cell.isHidden() else self._split.sizes()[0]
+
+    def chat_width(self) -> int:
+        return 0 if self._chat_holder.isHidden() else self._split.sizes()[1]
+
+    def _split_total(self) -> int:
+        total = sum(self._split.sizes())
+        if total > 0:
+            return total
+        return max(self._split.width(),
+                   self.width() - self._sidebar.width() - T.px(_PANEL_GAP) * 2, 1)
+
+    def _apply_cells(self, *, work: int | None, chat: int | None) -> None:
+        """摆两格：None = 藏起来。**先 show 再 setSizes**（藏着的格子 setSizes 白写）。"""
+        self._work_cell.setVisible(work is not None)
+        self._chat_holder.setVisible(chat is not None)
+        self._split.setSizes([max(0, int(work or 0)), max(0, int(chat or 0))])
+        self._sync_chrome_state()
+
+    def open_ai_panel(self, *, focus: bool = True) -> str:
+        """在右边半屏打开明言AI（得到2 那样）。已经开着就只把光标放进去。"""
+        self._return_dock_for("chat")
+        if not (self.is_chat_open() and self.is_workspace_open()):
+            total = self._split_total()
+            half = int(total * _CHAT_PANEL_RATIO)
+            self._apply_cells(work=total - half, chat=half)
+        if focus:
+            self._focus_chat()
+        return f"已在右边打开{AI_NAME}"
+
+    def hide_ai_panel(self) -> None:
+        """收起右边的 AI 栏（面板头的收起键、内容区顶上的开关都走这里）。"""
+        if self.is_chat_page():
+            self.show_workspace()
+            return
+        self._apply_cells(work=self._split_total(), chat=None)
+
+    def show_chat_page(self, *, focus: bool = True) -> None:
+        """明言AI 占满工作区（侧栏点「明言AI」）。"""
+        self._return_dock_for("chat")
+        self._apply_cells(work=None, chat=self._split_total())
+        if focus:
+            self._focus_chat()
+
+    def show_workspace(self) -> None:
+        """把工作区露出来。已经开着就不动；从明言AI 页离开时 AI 栏一并收起。"""
+        if self.is_workspace_open():
+            return
+        self._apply_cells(work=self._split_total(), chat=None)
+
+    def show_chat(self, *, focus: bool = False) -> None:
+        """旧名字（眼睛、老调用方）：工作区开着就半屏打开，否则占满工作区。"""
+        if self.is_workspace_open():
+            self.open_ai_panel(focus=focus)
+        else:
+            self.show_chat_page(focus=focus)
+
+    def toggle_chat(self) -> bool:
+        """开 / 收 AI 栏。返回开合之后「开着没有」。"""
+        if self._dock.current_key() == "chat":
+            # 对话正浮在小页面里：**把它还回来就是展开**（照常往下走会立刻再收一次）
+            self._return_dock_for("chat")
+            self.open_ai_panel(focus=False)
+            return True
+        if self.is_chat_page():
+            self.show_workspace()
+            return False
+        if self.is_chat_open():
+            self.hide_ai_panel()
+            return False
+        self.open_ai_panel(focus=True)
+        return True
+
+    def _on_chat_toggled(self) -> None:
+        self.toggle_chat()
+
+    def _focus_chat(self) -> None:
+        put = getattr(self._chat, "focus_input", None)
+        if callable(put):
+            put()
+        else:
+            self._chat.setFocus()
+
+    def _sync_chrome_state(self) -> None:
+        """分栏变了之后：对话页的面板头、内容区的开关、侧栏的高亮跟着对上。"""
+        if self.chat_mode() != "dock":
+            self._chat.set_host_mode("page" if self.is_chat_page() else "panel")
+        self._content_header.set_chat_open(self.is_chat_open() and self.is_workspace_open())
+        # 明言AI 页占满时「返回」= 把底下那一页露出来（go_back 的第一条），没有历史也回得去
+        self._content_header.set_back_enabled((bool(self._history) or self.is_chat_page())
+                                              if hasattr(self, "_history") else False)
+        key = self.current_page_key()
+        self._content_header.set_window_allowed(bool(key) and key != "chat",
+                                                "明言AI 不单独开窗")
+        self._sidebar.set_current("chat" if self.is_chat_page() else key)
+
     # ------------------------------------------------------------ 导航
 
+    _HISTORY_MAX = 20
+
+    def current_page_key(self) -> str:
+        """工作区里现在摆着的是哪一页（明言AI 占满时也返回栈里那一页）。"""
+        return self._page_key_of(self._stack.currentWidget())
+
     def _on_nav(self, key: str) -> None:
+        """侧栏点了某一项——这是人主动切页，可以冒引导气泡。"""
         if key == "exit":
             self._confirm_exit()
             return
         self._go(key)
         self._maybe_guide(key)
 
-    def _on_stage_bar_click(self, page_key: str) -> None:
-        """用户点阶段标签——这是主动切页，可以冒引导气泡。"""
-        self._go(page_key)
-        self._maybe_guide(page_key)
-
-    _HISTORY_MAX = 20
-
-    def is_workspace_open(self) -> bool:
-        sizes = self._split.sizes()
-        return len(sizes) > 2 and sizes[2] > 0
-
-    def show_workspace(self) -> None:
-        """展开右侧工作区。**与会话五五分**（v0.4.1 用户拍板：
-        「开启任何界面以后自动把其和会话界面五五分」）。
-
-        对话收着时不动对话（工作区独占）；索引开着就把它的宽度先刨掉再对半分。
-        """
-        if self.is_workspace_open():
-            return
-        total = sum(self._split.sizes()) or self.width()
-        mid = self._split.sizes()[1] if self.is_index_open() else 0
-        if not self.is_chat_open():
-            self._split.setSizes([0, mid, total - mid])
-            return
-        half = (total - mid) // 2
-        self._split.setSizes([half, mid, total - mid - half])
-        self._stage_bar.set_chat_open(True)
-
     def _go(self, key: str, params: dict | None = None) -> str:
-        """切到某页，可带参数。返回中文结果（AI 跳转时会把它回灌给模型）。
-
-        `params` 缺省为 None，所以 `_go(key)` 的旧调用（含 main.py 的自检循环）
-        一字不用改。
-        """
+        """切到某页，可带参数。返回中文结果（AI 跳转时会把它回灌给模型）。"""
         page = self._pages.get(key)
         if page is None:
             return f"没有叫「{key}」的页面"
 
         # 这一页的控件正被眼睛那个小浮层借着：先还回去，否则切过去看到的是缺了几块的页面
         self._return_dock_for(key)
+        if self.isMinimized():
+            # 主窗口最小化着（人在桌面上点了眼睛的「工作台」、AI 要开某一页）：先拉回来
+            self._bring_forward()
 
-        # 这一页正被拎在单独窗口里（2026-09-16 的双开窗口）：把那扇窗抬到前面，
-        # **别去动页面栈**——页面控件此刻不在栈里，setCurrentWidget 会切到一块空白
+        # 这一页正被拎在单独窗口里：把那扇窗抬到前面，**别去动页面栈**
         win = self._windows.get(key)
         if win is not None:
-            win.showNormal()
-            win.raise_()
-            win.activateWindow()
+            self._raise_window(win)
             title = getattr(page, "page_title", key) or key
             if params and hasattr(page, "on_enter"):
                 said = page.on_enter(params)
@@ -341,49 +471,43 @@ class MainWindow(QMainWindow):
                     return said
             return f"「{title}」正开在单独的窗口里，已经把那扇窗提到前面"
 
-        # 启动态是对话独占（工作区宽 0）；去任何工作页的瞬间先把工作区展开，
-        # 否则页面切了用户却什么都看不见（v0.4 第 3 条）
-        if key != "chat":
-            self.show_workspace()
-
-        # 对话不在页面栈里（它常驻左侧），"切到对话" = 展开并聚焦
         if key == "chat":
-            self.show_chat(focus=True)
+            self.show_chat_page(focus=True)
             if params:
                 said = self._chat.on_enter(params)
                 if isinstance(said, str) and said:
                     return said
-            return "已展开对话栏"
+            return f"已打开{AI_NAME}对话"
 
-        current = self._stack.currentWidget()
-        if current is not None and current is not page:
-            self._history.append((self._page_key_of(current), None))
-            del self._history[:-self._HISTORY_MAX]
-            if hasattr(current, "on_leave"):
-                current.on_leave()
-
-        self._stack.setCurrentWidget(page)
-        self._stage_bar.set_active_page(key)
-        self._stage_bar.set_back_enabled(bool(self._history))
-        # 整窗 accent 跟着当前阶段走（订单绿 / 核对橙 / 图纸紫）
-        set_theme_key(self, self._stage_bar.theme_for(key))
-
+        # 露出工作区、压历史、切栈、on_enter——与 go_back 共用一份（复核 #13）
+        said = self._switch_stack(key, params, record=True)
         fallback = f"已打开「{getattr(page, 'page_title', key) or key}」页"
-        if hasattr(page, "on_enter"):
-            # 参数只由 on_enter 消化一次；这里绝不再调 apply_params
-            # （2026-08-28：两处各调一次，有副作用的动作会执行两遍）
-            said = page.on_enter(params)
-            return said if isinstance(said, str) and said else fallback
-        return fallback
+        return said if isinstance(said, str) and said else fallback
+
+    def _go_keep_chat(self, key: str, params: dict | None = None) -> str:
+        """AI 发起的跳转：页面开在左边，**对话留在右边**（五五分，v0.4.1 那条的新形态）。
+
+        人在明言AI 页上让 AI「打开核对页」：工作区露出来、对话收到右半边，不是整个收掉——
+        他正跟 AI 说着话呢。
+        """
+        was_open = self.is_chat_open()
+        said = self._go(key, params)
+        if key != "chat" and was_open and not self.is_chat_open() and key not in self._windows:
+            self.open_ai_panel(focus=False)
+        return said
+
+    def _on_window_requested(self, key: str) -> None:
+        self._footer.set_status(self.open_in_window(key))
 
     # ---------------------------------------------------------------- 双开窗口
     #
     # 2026-09-16 用户：「现在没法左边开接单界面，右边开格式界面，于是没法直接拖文件进去，
-    # 这个 erpf 理应支持除了 ai 会话之外的双开窗口」。
+    # 这个 erpf 理应支持除了 ai 会话之外的双开窗口」。2026-09-24 起入口是侧栏导航项右键与
+    # 内容区顶上那颗「开窗」键（原先唯一的入口是阶段条「更多」菜单里那一条）。
 
     def _open_current_in_window(self) -> None:
-        """阶段条「更多」里那一条：把**现在这一页**开到单独的窗口。"""
-        key = self._page_key_of(self._stack.currentWidget())
+        """内容区顶上那颗「开窗」键：把**现在这一页**开到单独的窗口。"""
+        key = "chat" if self.is_chat_page() else self.current_page_key()
         said = self.open_in_window(key) if key else "现在没有可以单独开窗的页面。"
         self._footer.set_status(said)
 
@@ -398,19 +522,27 @@ class MainWindow(QMainWindow):
         if page is None:
             return f"没有叫「{key}」的页面"
         if key == "chat":
-            return "对话栏本来就常驻在左边，不用另开窗口。"
+            return f"{AI_NAME} 随时能在右边打开，不用另开窗口。"
         # 正被小浮层借着的那几件先还回去，否则搬到新窗口里的是一页缺了几块的东西
         self._return_dock_for(key)
         win = self._windows.get(key)
         if win is not None:
-            win.showNormal()
-            win.raise_()
-            win.activateWindow()
+            self._raise_window(win)
             return f"「{getattr(page, 'page_title', key) or key}」已经开在单独的窗口里了。"
 
         from ui.widgets.page_window import PageWindow
 
         title = getattr(page, "page_title", key) or key
+        # 主窗口这会儿正停在这一页上：摘走之后要落在一个**正经进过门**的页面上（复核 #12）。
+        # 原先的判据是「摘完之后栈的当前页是 None」，而 QStackedWidget 摘掉当前页时会自己挑个
+        # 邻居顶上——只要还剩别的页，那个判据永远不成立，主窗口就停在一页从没 on_enter 过的邻居上
+        # （资源页那样看着像个空台账）。所以先把栈静悄悄停到落脚页上再摘，摘完走一遍 `_go`：
+        # 当前页已经是它，不压历史、不调谁的 on_leave，只做 on_enter、还浮层、对侧栏这几步。
+        landing = ""
+        if self._stack.currentWidget() is page:
+            landing = self._landing_page(key)
+            if landing:
+                self._stack.setCurrentWidget(self._pages[landing])
         if self._stack.indexOf(page) >= 0:
             self._stack.removeWidget(page)
         win = PageWindow(key, page, f"{APP_NAME} · {title}", self._return_page)
@@ -418,12 +550,45 @@ class MainWindow(QMainWindow):
         win.resize(max(self.width() - T.px(120), T.px(900)), max(self.height() - T.px(80), T.px(600)))
         win.show()
         win.raise_()
-        # 主窗口这会儿正停在那一页上的话，栈里已经空了一格——切去别处，别让人对着空白发愣
-        if self._stack.count() and self._stack.currentWidget() is None:
-            self._go("orders")
-        self._stage_bar.set_active_page(self._page_key_of(self._stack.currentWidget()))
+        if landing:
+            # 明言AI 正占满工作区时（侧栏右键把底下那一页开出去）落脚页照样进门，但人看着的
+            # 仍是明言AI——`_go` 会把工作区露出来，走完再摆回去，别替他换掉眼前这一页
+            chat_page = self.is_chat_page()
+            self._go(landing)
+            if chat_page:
+                self.show_chat_page(focus=False)
+        self._sync_chrome_state()
         return (f"「{title}」已经开到单独的窗口里，可以和主窗口并排摆着用；"
                 "关掉那扇窗它就回到主窗口。")
+
+    def _landing_page(self, leaving: str) -> str:
+        """某一页被拎进单独窗口之后，主窗口落在哪一页：首页，首页自己被拎走了就资源页，
+        都不在就栈里随便哪一页（明言AI 不在栈里，不算）。"""
+        for cand in (self._start_page, "orders", *self._pages):
+            if cand in ("chat", leaving) or cand in self._windows:
+                continue
+            page = self._pages.get(cand)
+            if page is not None and self._stack.indexOf(page) >= 0:
+                return cand
+        return ""
+
+    @staticmethod
+    def _raise_window(win) -> None:
+        """把一扇窗抬到人眼前。**只在最小化着的时候才还原**（复核 #19）：原先一律 `showNormal()`，
+        人自己最大化的那扇单独窗口，点一下侧栏或 Ctrl+K 去那一页就被弄回普通大小。
+        最小化之前是最大化的，还原回最大化（`isMaximized()` 在最小化时仍记着这一位）。"""
+        if win.isMinimized():
+            win.showMaximized() if win.isMaximized() else win.showNormal()
+        win.raise_()
+        win.activateWindow()
+
+    def _bring_forward(self) -> None:
+        """把主窗口拉到人眼前（复核 #20）：首页开在单独窗口里时，从那儿发出去 / 展开的话落在主窗口
+        右边的明言AI 上——主窗口最小化着或压在后面，人就看着自己的话从框里消失、回答在看不见的地方
+        流。还没 show 过的主窗口（离屏自检、用例）不动它，别替谁把窗口弹出来。"""
+        if self.isHidden():
+            return
+        self._raise_window(self)
 
     def _return_page(self, key: str) -> None:
         """单独窗口关掉：把页面放回栈里。漏了这一步，那一页在主窗口里就从此空着。"""
@@ -440,8 +605,8 @@ class MainWindow(QMainWindow):
         return sorted(self._windows)
 
     def order_context(self) -> dict:
-        """接单页当前锁定的单：{order_id, order_no, doc_no, customer, project}。
-        格式页「存为本单料单」、「从本单文件里选」靠它——页面之间不互相引用，经壳层转一手。"""
+        """资源页当前锁定的单：{order_id, order_no, doc_no, customer, project}。
+        整理页「存为本单料单」、「从本单文件里选」靠它——页面之间不互相引用，经壳层转一手。"""
         orders = self._pages.get("orders")
         getter = getattr(orders, "current_order_context", None)
         return dict(getter() or {}) if callable(getter) else {}
@@ -456,154 +621,239 @@ class MainWindow(QMainWindow):
         """页面请求跳转（PageActivity.navigate 的接收端）。"""
         self._go(key, params if isinstance(params, dict) else None)
 
+    def _on_chat_navigate(self, key: str, params) -> None:
+        """对话页自己请求跳转（功能栏、「打开合同表单」）：对话留在右边（复核 #14）。"""
+        self._go_keep_chat(key, params if isinstance(params, dict) else None)
+
     def go_back(self) -> bool:
-        """回到上一页。没有历史时返回 False。"""
+        """回到上一页。没有历史时返回 False。
+
+        **明言AI 页占满时，底下压着的就是人来的那一页**（2026-09-24 对抗式复核 #16）：`_go("chat")`
+        不压历史、也不换栈，栈里当前那一页正是他点「明言AI」之前看着的那一页。原先照常弹历史，
+        于是从「整理」去明言AI 再按 Alt+左，落在整理之前的那一页上，整理被跳过去了——而这一页上
+        内容区顶上那条（含「返回」键）是藏着的，Alt+左是唯一的回路。现在只把工作区露出来，不弹历史。
+        """
+        if self.is_chat_page():
+            # 底下那一页的控件可能正被眼睛浮层借着（明言AI 页占满时工作区是藏着的，泡可以借它）：
+            # 先还回来，否则露出来的是缺了几块的一页。只还这一页的——写进 show_workspace 的话，
+            # 人从这一页切去别处时也会把别的页借走的东西收掉
+            self._return_dock_for(self.current_page_key())
+            self.show_workspace()
+            return True
+        here = self.current_page_key()
         while self._history:
             key, params = self._history.pop()
-            if key and key in self._pages and key != "chat":
+            # 「回到」眼前这一页不算回去（某一页被拎进单独窗口、主窗口落回它之前那一页时，
+            # 历史末尾就是眼前这一页），跳过它接着往前找
+            if (key and key in self._pages and key != "chat" and key not in self._windows
+                    and key != here):
                 # 直接切，不再压历史（否则会在两页之间来回弹）
-                page = self._pages[key]
-                current = self._stack.currentWidget()
-                if current is not None and hasattr(current, "on_leave"):
-                    current.on_leave()
-                self._stack.setCurrentWidget(page)
-                self._stage_bar.set_active_page(key)
-                set_theme_key(self, self._stage_bar.theme_for(key))
-                if hasattr(page, "on_enter"):
-                    page.on_enter(params)
-                self._stage_bar.set_back_enabled(bool(self._history))
+                self._switch_stack(key, params, record=False)
                 return True
-        self._stage_bar.set_back_enabled(False)
+        self._sync_chrome_state()
         return False
 
+    def _switch_stack(self, key: str, params: dict | None, *, record: bool):
+        """把页面栈切到 `key` 那一页——`_go` 的第 4、6、7、8 步，**`_go` 与 `go_back` 共用这一份**。
+
+        2026-09-24 对抗式复核 #13：`go_back` 原先自己抄了一份切栈，漏了两步——
+        ① 这一页的控件正被眼睛浮层借着时先还回来（漏了就落在一页缺了几块的页面上）；
+        ② 对话是从「占满工作区」借进浮层的，人这会儿切去了别的页，就等于离开了明言AI 页，
+        记着的 `page` 要降成 `closed`（漏了的话浮层一收，对话又把他刚回到的那一页整个盖住）。
+        两条路各写一份迟早还会走岔，所以收成一处。`record` = 要不要把离开的那一页压进历史
+        （`go_back` 不压，否则会在两页之间来回弹）。返回那一页 `on_enter` 的话（没有就 None）。
+        """
+        page = self._pages[key]
+        # 这一页的控件正被小浮层借着：先还回去（`_go` 在第 2 步已经还过，再调一次是空操作）
+        self._return_dock_for(key)
+        # 从明言AI 页去任何工作页：先把工作区露出来，否则页面切了人却看不见
+        self.show_workspace()
+        # 对话正借在眼睛浮窗里、借之前占满工作区：人这会儿切去了别的页，就等于离开了明言AI 页
+        # ——浮窗收起时不许再把他刚切过去的这一页盖住（不借的时候离开明言AI 页也是收起对话）
+        if self._chat_docked_mode == "page":
+            self._chat_docked_mode = "closed"
+        current = self._stack.currentWidget()
+        if current is not None and current is not page:
+            if record:
+                self._history.append((self._page_key_of(current), None))
+                del self._history[:-self._HISTORY_MAX]
+            if hasattr(current, "on_leave"):
+                current.on_leave()
+
+        self._stack.setCurrentWidget(page)
+        self._sync_chrome_state()
+
+        if hasattr(page, "on_enter"):
+            # 参数只由 on_enter 消化一次；这里绝不再调 apply_params
+            # （2026-08-28：两处各调一次，有副作用的动作会执行两遍）
+            return page.on_enter(params)
+        return None
+
     def _on_back(self) -> None:
-        """阶段条「返回」按钮 / Alt+左：回上一页；没有可回的页就在底栏说一声，不静默。
+        """「返回」/ Alt+左：回上一页；没有可回的页就在底栏说一声，不静默。
 
         走 `notice`（几秒钟的一句话）而不是 `set_alarm(False, …)`：后者会把补传上云失败的
-        报警文字整个盖掉，人就再也看不到「哪几份没传上去」（2026-09-15 查底栏时发现）。
+        报警文字整个盖掉（2026-09-15 查底栏时发现）。
         """
         if not self.go_back():
             self._footer.notice("没有可返回的上一页")
 
-    # ------------------------------------------------------------ 对话栏
-
-    def is_chat_open(self) -> bool:
-        """对话栏是否展开着。
-
-        **判 0 而不是判「小于最小宽度」**：QSplitter 折叠时给的恰好是 0，而正常
-        展开的宽度在窄窗口下会被按比例压到最小宽度以下（实测 319px），拿阈值判
-        会把「正常但窄」误当成「已折叠」，于是折叠键第一下没反应（2026-08-28）。
-        """
-        sizes = self._split.sizes()
-        return bool(sizes) and sizes[0] > 0
-
-    def show_chat(self, *, focus: bool = False) -> None:
-        """展开对话栏（已展开则只聚焦，不改宽度）。
-
-        v0.4.1 语义：**会话展开时优先级最高**——工作区没开就让对话独占全宽；
-        工作区开着就与它五五分。绝不把收起前的旧宽度（也就是「老界面」）还原
-        回来，索引更不许被顺手唤出（它只听自己的按钮）。
-        """
-        # 对话页正被浮层借着的话，这里要展开的是个空壳——先把它还回来
-        self._return_dock_for("chat")
-        if not self.is_chat_open():
-            sizes = self._split.sizes()
-            total = sum(sizes) or self.width()
-            mid = sizes[1] if self.is_index_open() else 0
-            if not self.is_workspace_open():
-                self._split.setSizes([total - mid, mid, 0])
-            else:
-                half = (total - mid) // 2
-                self._split.setSizes([half, mid, total - mid - half])
-            self._stage_bar.set_chat_open(True)
-        if focus:
-            # 焦点要落到输入框本身，不是容器（见 ChatActivity.focus_input）
-            put = getattr(self._chat, "focus_input", None)
-            if callable(put):
-                put()
-            else:
-                self._chat.setFocus()
-
-    def toggle_chat(self) -> bool:
-        """折叠/展开对话栏。返回展开后的状态。
-
-        对话独占态（工作区宽 0）下点「收起对话」：先把工作区展开再收对话，
-        不然收完就是一整屏空白。展开走 show_chat 的 v0.4.1 语义
-        （工作区没开→对话独占；开着→五五分），**不还原收起前的旧宽度**。
-        """
-        if self._dock.current_key() == "chat":
-            # 对话正浮在小页面里，阶段条上那颗键此刻写的是「展开对话」——**把它还回来就是展开**。
-            # 照常往下走会立刻再折一次（还回来时分栏恢复成开着的），
-            # 于是人点了「展开对话」，对话反而整个不见了。
-            self._return_dock_for("chat")
-            if not self.is_chat_open():
-                self.show_chat()
-            self._stage_bar.set_chat_open(True)
-            return True
-        if self.is_chat_open() and not self.is_workspace_open():
-            self.show_workspace()
-        if self.is_chat_open():
-            sizes = self._split.sizes()
-            mid = sizes[1] if self.is_index_open() else 0
-            rest = (sum(sizes) or self.width()) - mid
-            self._split.setSizes([0, mid, rest])
-            open_now = False
-        else:
-            self.show_chat()
-            open_now = True
-        self._stage_bar.set_chat_open(open_now)
-        return open_now
-
-    def _on_chat_toggled(self) -> None:
-        """阶段条上那枚按钮（用户反馈第 3 条）。"""
-        self.toggle_chat()
-
-    # ------------------------------------------------------------ 索引栏（第 6 条）
-
-    def is_index_open(self) -> bool:
-        """索引栏开没开。收起态是 hide()（见构造处注释），先判可见性。"""
-        sizes = self._split.sizes()
-        return self._index.isVisible() and len(sizes) > 2 and sizes[1] > 0
-
-    def toggle_index(self) -> bool:
-        """折叠/展开中间的索引栏。返回展开后的状态。"""
-        sizes = self._split.sizes()
-        total = sum(sizes) or self.width()
-        if self.is_index_open():
-            self._index_width = sizes[1]
-            self._index.hide()          # handle 随之消失，分隔条不再劫持拖动
-            self._split.setSizes([sizes[0], 0, total - sizes[0]])
-            self._stage_bar.set_index_open(False)
-            return False
-        w = self._index_width or T.px(_INDEX_DEFAULT_W)
-        # 工作区保持现状：收着就继续收着（对话独占时开索引 = 从对话让出宽度），
-        # 开着就从两边按比例让
-        work = sizes[2] if sizes[2] > 0 else 0
-        chat = max(0, total - w - work) if sizes[0] > 0 else 0
-        if work > 0 and chat == 0 and sizes[0] == 0:
-            work = total - w
-        self._index.show()              # 必须先 show 再 setSizes，反了 setSizes 白写
-        self._split.setSizes([chat, w, max(work, total - chat - w)])
-        self._index.refresh()          # 展开那一刻刷新，不然显示的是建窗时的旧数据
-        self._stage_bar.set_index_open(True)
-        return True
-
-    def _on_index_toggled(self) -> None:
-        self.toggle_index()
+    # ------------------------------------------------------------ 交给明言AI
 
     def _ask_ai(self, question: str) -> None:
-        """把一句话丢进对话栏的输入框（不自动发送——发不发由用户决定）。"""
+        """把一句话丢进对话输入框（**不自动发送**——发不发由用户决定）。"""
+        # 问的那一页可能开在单独窗口里，而对话在主窗口上：先把主窗口拉到眼前（复核 #20）
+        self._bring_forward()
         if getattr(self, "_dock", None) is not None and self._dock.current_key() == "chat":
-            # 对话正浮在小页面里：就填在那儿，别把人正用着的浮层收掉再展开左边那一栏
+            # 对话正浮在小页面里：就填在那儿，别把人正用着的浮层收掉再展开右边那一栏
             self._dock.raise_()
             prefill = getattr(self._chat, "prefill_input", None)
             if callable(prefill):
                 prefill(question)
             return
-        self.show_chat(focus=True)
+        if not self.is_chat_open():
+            self.open_ai_panel(focus=True)
         prefill = getattr(self._chat, "prefill_input", None)
         if callable(prefill):
             prefill(question)
+
+    def submit_to_ai(self, text: str, paths=()) -> str:
+        """首页会话框按了发送。返回空串 = 交出去了（框可以清空）；否则是为什么没发。
+
+        **带附件时只放进对话、不替人按发送**：附件那张卡上有「让 AI 读 / 解析入库」两条路，
+        选哪条是人的事（铁律 2 的人在环）。话填进输入框，等他在卡片上选好再发。
+
+        **填之前先问对话接不接得住**（2026-09-24 对抗式复核 #3 / #15）：明言AI 正在回答、或者
+        对话框里还有人没发的半句时，`prefill_input` 一个字都不填，而这里原先照样回空串，首页就把
+        话和附件一起清了。现在与不带附件那条同一份判据（`ChatActivity.refusal_reason`）：接不住
+        就一样都不放（附件也不放——话和附件留在首页框里，下次再发不会多出一套附件卡），回原因。
+        只有附件没有话时不问：放附件卡碰不到输入框，什么都丢不了。
+        """
+        self._bring_forward()
+        paths = [str(p) for p in (paths or []) if p]
+        self.open_ai_panel(focus=False)
+        if paths:
+            if text and text.strip():
+                why = self._chat.refusal_reason()
+                if why:
+                    self._footer.notice(why)
+                    return why
+            self._chat.offer_files(paths)
+            if text:
+                self._chat.prefill_input(text)
+            return ""
+        said = self._chat.submit(text)
+        if said:
+            self._footer.notice(said)
+        return said
+
+    def expand_to_ai(self, text: str, paths=()) -> str:
+        """首页会话框右上角「展开」：去明言AI 页接着写（话与附件带过去，不发）。
+
+        返回空串 = 带过去了（首页可以清框）；否则是为什么没带（复核 #3 / #15，同 `submit_to_ai`
+        那条：填之前先问对话接不接得住，接不住就一样都不带、哪儿都不去，原因写进底栏；AI 栏没开
+        就在右边打开，人看得见它正在回答、或者输入框里那半句，好去处理）。
+        """
+        self._bring_forward()
+        paths = [str(p) for p in (paths or []) if p]
+        if text and text.strip():
+            why = self._chat.refusal_reason()
+            if why:
+                if self.chat_mode() == "closed":      # 借在浮窗里、已经开着的都不动它
+                    self.open_ai_panel(focus=False)
+                self.show_status(why)
+                return why
+        self._go("chat")
+        if paths:
+            self._chat.offer_files(paths)
+        if text:
+            self._chat.prefill_input(text)
+        return ""
+
+    def show_status(self, text: str) -> None:
+        self._footer.set_status(text)
+
+    # ------------------------------------------------------------ 快速跳转（Ctrl+K）
+
+    def _switcher_pages(self) -> list:
+        return [(k, t, a, w) for k, t, a, w in _SWITCHER_PAGES if k in self._pages]
+
+    def open_switcher(self) -> str:
+        """侧栏「搜索」/ Ctrl+K：弹快速跳转，选了哪条就去哪儿。返回一句中文结果。"""
+        from ui.widgets.quick_switcher import QuickSwitcher
+
+        dlg = QuickSwitcher(self, pages=self._switcher_pages(), run_search=self._exec_dialogs)
+        dlg.move(self.geometry().center().x() - dlg.sizeHint().width() // 2,
+                 self.geometry().top() + T.px(80))
+        if not self._exec_dialogs:
+            self._last_switcher = dlg          # 测试拿去看，不 exec（模态会卡死离屏）
+            return ""
+        dlg.exec()
+        # 收养还没跑完的查询线程：Python 这边攥着引用，关窗口时等它们（复核 #29）。
+        # 早先收养的、已经跑完的先放掉，免得这张单子只进不出
+        self._adopted_workers = [w for w in self._adopted_workers if self._still_running(w)]
+        self._adopted_workers.extend(dlg.adopt_workers(self))
+        hit = dlg.choice()
+        dlg.deleteLater()
+        if hit is None:
+            return ""
+        if hit.page:
+            said = self._go(hit.page, dict(hit.params) or None)
+            self._footer.set_status(said)
+            return said
+        if hit.ask:
+            self._ask_ai(hit.ask)
+            return f"已把「{hit.title}」填进{AI_NAME}的输入框"
+        return ""
+
+    @staticmethod
+    def _still_running(worker) -> bool:
+        """收养来的线程还在跑没有。已经被 Qt 释放了（跑完自己 deleteLater）当没在跑。"""
+        try:
+            return bool(worker.isRunning())
+        except RuntimeError:
+            return False
+
+    # ------------------------------------------------------------ 侧栏与头像
+
+    def _on_account_action(self, action: str) -> None:
+        if action == "account":
+            self._go("settings", {"focus": "account"})
+        elif action == "about":
+            self._go("about")
+        elif action == "exit":
+            self._confirm_exit()
+
+    def _sidebar_setting(self, key: str):
+        try:
+            from bll.config import load_ui_config
+
+            value = ((load_ui_config() or {}).get("sidebar") or {}).get(key, SIDEBAR_DEFAULT[key])
+        except Exception:  # noqa: BLE001 - 配置读不出按缺省摆
+            value = SIDEBAR_DEFAULT[key]
+        return value if value is not None else SIDEBAR_DEFAULT[key]
+
+    def _load_sidebar_state(self) -> None:
+        self._sidebar.set_collapsed(bool(self._sidebar_setting("collapsed")))
+        self._load_autofold_below()
+
+    def _load_autofold_below(self) -> None:
+        """窗口窄到多少就自动收侧栏：**读一次记在窗口上**，resizeEvent 只用记下的数
+        （2026-09-24 对抗式复核 #42：原先每个 resize 事件都现读一遍 ui.yaml，拖一下窗口边就是几十次
+        读盘解析——同 09-23 从 reclamp 里拿掉的那一处）。建窗口时读、界面配置重载时
+        （`refresh_theme`，设置页改外观走这里）再读一次。"""
+        try:
+            self._autofold_below = int(self._sidebar_setting("autofold_below"))
+        except (TypeError, ValueError):
+            self._autofold_below = SIDEBAR_DEFAULT["autofold_below"]
+
+    def _on_sidebar_collapsed(self, collapsed: bool) -> None:
+        from bll.config import update_ui_config
+
+        try:
+            update_ui_config(sidebar={"collapsed": bool(collapsed)})
+        except OSError:
+            self._footer.notice("侧栏收放的设置没能存下来，重启后会恢复原样。")
 
     # ------------------------------------------------------------ 眼睛助手
 
@@ -637,12 +887,7 @@ class MainWindow(QMainWindow):
         self._eye.raise_()
 
     def _on_eye_clicked(self) -> None:
-        """点眼睛 = **在它头上冒四个泡**（2026-09-23 用户拍板）。
-
-        原话：「单击它的时候它头上会冒出四个泡，对话、格式、核对、工作台，点击就可以使用功能。」
-        在此之前这里接的是「展开对话栏并把光标放进输入框」——而 v0.2 起对话栏常驻展开，
-        那一下多半只换来一句气泡话。现在它是这四样功能的入口；再点一次收起来。
-        """
+        """点眼睛 = **在它头上冒四个泡**（2026-09-23 用户拍板）。再点一次收起来。"""
         if self._eye.isHidden():
             return
         # 判 isHidden 不判 isVisible：主窗口还没 show 的时候（自检、离屏用例）
@@ -659,9 +904,6 @@ class MainWindow(QMainWindow):
             self._footer.set_status(self.open_workbench())
             return
         # **那一页正摆在人眼前时不借**——借了他正看着的那一页当场空掉一块。
-        # 两种情形：拎在单独的窗口里，或者工作区正停在这一页上。
-        # （同 `page_window` 那条「一次只能有一份，搬家不是新建」；
-        #  2026-09-23 对抗式复核实跑逮到，两半都逮到了。）
         title = getattr(self._pages.get(key), "page_title", key) or key
         if key in self._windows:
             said = (f"「{title}」正开在单独的窗口里，小页面用的是同一份东西，"
@@ -670,64 +912,78 @@ class MainWindow(QMainWindow):
             self._footer.set_status(said)
             return
         if (key != "chat" and self.is_workspace_open()
-                and self._page_key_of(self._stack.currentWidget()) == key):
+                and self.current_page_key() == key):
             said = (f"你正开着「{title}」这一页，小页面用的就是这一页上的那几件东西。"
                     "眼前这一页更宽敞；要用小页面，先切到别的页面再点这个泡。")
             self._bubbles.hide()
             self._footer.set_status(said)
             return
+        mode_before = self.chat_mode()
         said = self._dock.open_for(key, self._eye)
-        # 对话页是**整页**借走的，左边那一栏这会儿是个空壳：把它折起来、让工作区铺满。
-        # 不折的话人对着一整片空白，而他要的对话正浮在上面（截图上看就是「对话没了」）。
+        # 对话页是**整页**借走的，右边那一格这会儿是个空壳：收起来、让工作区铺满
         if self._dock.current_key() == "chat":
-            if self._chat_docked_sizes is None:
-                self._chat_docked_sizes = list(self._split.sizes())
-            sizes = self._split.sizes()
-            self._split.setSizes([0, sizes[1], sum(sizes) - sizes[1]])
-            self._stage_bar.set_chat_open(False)
+            self._park_chat_column(mode_before)
         self._footer.set_status(said)
 
-    def open_workbench(self) -> str:
-        """收起浮层，回到完整的工作界面，停在现在这一页。
+    def _park_chat_column(self, mode_before: str) -> None:
+        """对话被浮层借走了：记下它原来摆在哪儿，右边那一格（空壳）收起来。"""
+        if self._chat_docked_mode is None:
+            self._chat_docked_mode = mode_before if mode_before != "dock" else "closed"
+        self._work_cell.setVisible(True)
+        self._chat_holder.setVisible(False)
+        self._split.setSizes([self._split_total(), 0])
+        self._content_header.set_chat_open(False)
+        self._sidebar.set_current(self.current_page_key())
+        # 面板头换成浮窗那一套：「收起」收的是浮窗、多一颗「在工作台打开」。
+        # 不换的话它还是 panel 那一套，「收起」去收一个此刻本来就藏着的右栏——点了什么都不发生
+        self._chat.set_host_mode("dock")
 
-        **不做成开关**：同一颗泡有时候把工作区收掉的话，就成了「点了以后东西没了」。
-        """
+    def _unpark_chat_column(self) -> None:
+        """浮层收了、对话还回来了：**只补对话那一格**，照它原来的样子摆回去。"""
+        mode = self._chat_docked_mode
+        self._chat_docked_mode = None
+        if mode == "panel":
+            self.open_ai_panel(focus=False)
+        elif mode == "page":
+            self.show_chat_page(focus=False)
+        else:
+            self._sync_chrome_state()
+
+    def open_workbench(self) -> str:
+        """收起浮层，回到完整的工作界面，停在现在这一页。**不做成开关**。"""
         self._dock.close_dock()
         self._bubbles.hide()
-        key = self._page_key_of(self._stack.currentWidget()) or "orders"
+        key = self.current_page_key() or self._start_page
         return self._go(key)
+
+    def _on_chat_collapse(self) -> None:
+        """对话面板头的「收起」：借在浮窗里时收那扇浮窗（对话照借之前的样子还回来），否则收右栏。"""
+        if self.chat_mode() == "dock":
+            self._dock.close_dock()
+            return
+        self.hide_ai_panel()
+
+    def _on_chat_open_full(self) -> None:
+        """浮窗里对话面板头的「在工作台打开」：与浮窗标题栏那一颗走同一条路。"""
+        if self.chat_mode() == "dock":
+            self._dock.close_dock()
+            self._on_dock_open_page("chat")
 
     def _on_dock_open_page(self, key: str) -> None:
         """小浮层上的「在工作台打开」。东西已经在 `close_dock` 里还回去了。"""
         self._bubbles.hide()
+        if key == "chat":
+            self._footer.set_status(self.open_ai_panel(focus=True))
+            return
         self._footer.set_status(self._go(key))
 
     def _on_dock_closed(self) -> None:
-        """浮层收起来了：对话页是整页借走的，把对话那一格补回来。
-
-        **只补对话那一格，别把整份旧尺寸灌回去**（2026-09-23 对抗式复核实跑逮到）：
-        浮着的那段时间里人可能开了索引栏、拖过分隔条，整份灌回去会把这些静默抹掉
-        ——实测索引栏被收掉、而阶段条那颗键还写着「收起索引」。
-        索引宽与工作区宽一律**按现在这一刻算**，同 `_Loan.give_back` 里
-        「藏没藏按现在这一刻算」是一条口径。
-        """
-        want = self._chat_docked_sizes
-        if want is None:
-            return
-        self._chat_docked_sizes = None
-        sizes = self._split.sizes()
-        total = sum(sizes) or self.width()
-        mid = sizes[1]
-        chat = max(0, min(int(want[0]), max(0, total - mid)))
-        self._split.setSizes([chat, mid, max(0, total - mid - chat)])
-        self._stage_bar.set_chat_open(chat > 0)
+        """浮层收起来了：对话页是整页借走的，把对话那一格按原样补回来。"""
+        if self._chat_docked_mode is not None:
+            self._unpark_chat_column()
 
     def _return_dock_for(self, key: str) -> None:
-        """有人要去某一页：这一页的控件正被浮层借着的话，先还回去。
-
-        少了这一步，那一页上就会空着一块——人会以为功能没了（同 `page_window`
-        那条「关窗必须把页面还回去」）。
-        """
+        """有人要去某一页：这一页的控件正被浮层借着的话，先还回去。"""
         dock = getattr(self, "_dock", None)
         if dock is not None and dock.current_key() == key:
             dock.close_dock()
@@ -738,23 +994,16 @@ class MainWindow(QMainWindow):
 
         try:
             if action == "chat":
-                # 右键里那条快捷方式：直接开小对话框（与点泡走的是同一条路）。
-                # **已经开着就只把它抬到前面**——那一条写的是「打开」，
-                # 顺手当成开关的话，按了「打开」反而把它关掉了。
+                # 右键里那条快捷方式：直接开小对话框。**已经开着就只把它抬到前面**
                 if self._dock.current_key() == "chat":
                     self._dock.raise_()
-                    put = getattr(self._chat, "focus_input", None)
-                    if callable(put):
-                        put()
+                    self._focus_chat()
                     return
                 self._on_bubble_picked("chat")
                 return
             if action == "hide":
                 update_ui_config(eye={"enabled": False})
-                # **走 `_load_eye_position` 那一条，别在这儿自己藏一遍**：
-                # 它会连带把四个泡收掉、把浮层借走的控件还回去。
-                # 自己只写 `hide()` 的话，眼睛没了而浮层还浮着，
-                # 那一页也一直缺着几块（2026-09-23 对抗式复核实跑逮到）。
+                # **走 `_load_eye_position` 那一条**：它会连带把四个泡收掉、把浮层借走的控件还回去
                 self._load_eye_position()
             elif action == "reset_tips":
                 update_ui_config(eye={"seen": []})
@@ -765,13 +1014,15 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        # 窗口窄了侧栏自动收成图标轨（得到那样）；人手收起的另记，不被这里覆盖
+        sidebar = getattr(self, "_sidebar", None)
+        if sidebar is not None:
+            below = getattr(self, "_autofold_below", SIDEBAR_DEFAULT["autofold_below"])
+            sidebar.set_auto_folded(self.width() < T.px(below))
         # 窗口缩小后眼睛不许跑到可视区外，否则再也点不着（气泡与四个泡跟着它走）
         eye = getattr(self, "_eye", None)
         if eye is not None:
             eye.reposition()
-        # 浮层不跟着眼睛走（它是个要打字、要放文件的小页面，跟着跳会晃），
-        # 但**必须跟着窗口重算大小并钳回可视区**——窗口缩到比它还小时，跑到窗外的
-        # 那一半里可能正好是「确认转换」
         dock = getattr(self, "_dock", None)
         if dock is not None:
             dock.reclamp()
@@ -779,8 +1030,7 @@ class MainWindow(QMainWindow):
     def _maybe_guide(self, page_key: str) -> None:
         """首次进入某页时冒个引导气泡（用户反馈第 5 条）。
 
-        文案在 `config/ui.yaml` 的 `eye.tips` 里，看过的页面记在 `eye.seen`，
-        不重复啰嗦。**只在用户主动切页时冒**——AI 跳转时冒气泡会盖住它要给人
+        看过的页面记在 `eye.seen`，不重复啰嗦。**只在用户主动切页时冒**——AI 跳转时冒气泡会盖住它要给人
         看的东西。
         """
         eye = getattr(self, "_eye", None)
@@ -832,14 +1082,18 @@ class MainWindow(QMainWindow):
     def refresh_theme(self) -> None:
         """主题（深/浅、字号）改完之后调一次。
 
-        QSS 与 QPalette 由 `reload_app_styles` 负责，但**图片资产 QSS 管不着**——
-        logo 有深底白字与浅底深字两个变体，不在这里换的话浅色主题下「DECISION」
-        字样几乎看不见（2026-08-28 截图实见）。设置页改外观后走这个入口。
+        QSS 与 QPalette 由 `reload_app_styles` 负责，但**画出来的东西 QSS 管不着**——侧栏的应用标、
+        搜索框、头像，都要重画；单独开着的窗口一起刷。设置页改外观后走这个入口。
         """
         from ui.styles.loader import refresh_style_tree
 
-        self._stage_bar.refresh_logo()
+        # 界面配置刚重载过：自动收侧栏的宽度也重读一次（resizeEvent 只用记下的数，复核 #42）
+        self._load_autofold_below()
+        self._sidebar.set_auto_folded(self.width() < T.px(self._autofold_below))
+        self._sidebar.refresh_theme()
         refresh_style_tree(self)
+        for win in self._windows.values():
+            refresh_style_tree(win)
 
     # ------------------------------------------------------------ 阶段
 
@@ -849,11 +1103,9 @@ class MainWindow(QMainWindow):
         self.refresh_footer_stats()
 
     def _refresh_stages(self) -> None:
-        if getattr(self, "_index", None) is not None and self.is_index_open():
-            self._index.refresh()
         """从库里重算阶段状态。**只读**——界面永远不写阶段状态。
 
-        读库失败时保持原样并不弹错：阶段条是导航辅助，不该因为库暂时打不开就
+        读库失败时保持原样并不弹错：阶段角标是导航辅助，不该因为库暂时打不开就
         拦住整个界面（真打不开库时，页面自己会说人话）。
         """
         try:
@@ -862,8 +1114,8 @@ class MainWindow(QMainWindow):
 
             conn = db.connect()
         except OSError as exc:
-            # 没登录时阶段条会一直停在初始状态、一个字不说（2026-09-15）。不拦主流程，
-            # 但在底栏说一句（几秒后自动回到状态句），人知道阶段条为什么是空的
+            # 没登录时阶段角标会一直是空的、一个字不说（2026-09-15）。不拦主流程，
+            # 但在底栏说一句（几秒后自动回到状态句），人知道角标为什么是空的
             footer = getattr(self, "_footer", None)
             if footer is not None:
                 footer.notice(f"阶段状态读不出来：{exc}")
@@ -877,11 +1129,8 @@ class MainWindow(QMainWindow):
         finally:
             conn.close()
 
-        self._stage_bar.set_states(states)
+        self._sidebar.set_states(states)
         self._stage_footer.set_states(states)
-        current = self._stack.currentWidget()
-        if current is not None:
-            self._stage_bar.set_active_page(self._page_key_of(current))
 
     # ------------------------------------------------------------ 文件补传上云
 
@@ -900,17 +1149,11 @@ class MainWindow(QMainWindow):
         `blobs.ensure_local` 就只能回答「本机没有、云端也没有备份」，AI 自然读不了。
         这类行永远不会经过 ERPF 的导入口，只能定期扫一遍补上。
 
-        `blobs.upload_pending` 这个函数早就写好了，但**全仓零调用**（同 CLAUDE.md 记的
-        `run_checks` 那次：函数在、没人调、于是功能等于不存在）。这里就是它的调用点。
-
         三条口径：
-        - **静悄悄**：没有待传的就什么都不说；传成了只记日志。**只有传不上去才在底栏报警**
-          ——每次开机弹一句「已上传 0 份」是噪声。
+        - **静悄悄**：没有待传的就什么都不说；传成了只记日志。**只有传不上去才在底栏报警**。
         - **不拦启动**：延后几秒、在工作线程里跑，失败只记一笔，绝不弹窗。
         - **只有真正启动那条路会调它**（`main.py` 里 `window.show()` 之后），自检、截图、
-          离屏测试都碰不到。第一版把计时器埋在 `__init__` 里，结果离屏测试建完窗口就析构、
-          几秒后回调打在已经拆掉的 C++ 对象上，**整个 pytest 进程 access violation**
-          （2026-09-12 当场踩到）。建窗口不该有这种副作用——发起的时机归 main。
+          离屏测试都碰不到。
         """
         if getattr(self, "_sweep_worker", None) is not None:
             return                      # 上一轮还在跑，这一轮跳过（别叠着传同一批）
@@ -920,14 +1163,11 @@ class MainWindow(QMainWindow):
         self._sweep_worker.start()
         self._arm_sweep_timer()
 
-    #: 隔多久再扫一遍（毫秒）。开机扫一次不够：插件是随时往 `erpf_files` 里写的，
-    #: 而运营的机器一开就是一整天——只在开机扫，当天回传的件要等到明天才进私有桶。
+    #: 隔多久再扫一遍（毫秒）。开机扫一次不够：插件是随时往 `erpf_files` 里写的。
     _SWEEP_INTERVAL_MS = 30 * 60 * 1000
 
     def _arm_sweep_timer(self) -> None:
-        """装一个只装一次的周期计时器。**发起权仍在 main.py**——这里只在真的扫过一轮之后
-        才装，所以自检 / 离屏测试照旧碰不到它（那次 access violation 的教训，见上面 docstring）。
-        """
+        """装一个只装一次的周期计时器。**发起权仍在 main.py**。"""
         if getattr(self, "_sweep_timer", None) is not None:
             return
         from PySide6.QtCore import QTimer
@@ -949,34 +1189,28 @@ class MainWindow(QMainWindow):
             # 这一轮没跑成（多半是没登录、连不上库）——同样要让人看见，别当「没有失败」清红
             self._footer.set_alarm(True, failed)
         elif ok:
-            # **传成了要把红清掉**：原先只置不清，一次失败底栏红到重启，而计时器每半小时
-            # 再跑一次、失败原因早变了它还挂着最初那句（2026-09-15 用户报「一直有红色提示」）
+            # **传成了要把红清掉**：原先只置不清，一次失败底栏红到重启（2026-09-15）
             self._footer.set_alarm(False)
             print(f"[main] {said}", file=__import__("sys").stderr, flush=True)
         else:
             self._footer.set_alarm(False)      # 没待传的也算「没有失败」
 
-    # ------------------------------------------------------------ 底栏
+    # ------------------------------------------------------------ 身份与底栏
 
     def refresh_identity(self) -> None:
-        """顶栏身份刷一次。设置页登录/登出之后调它，免得人要重启才看得到变化。"""
+        """侧栏头像块刷一次。设置页登录/登出之后调它，免得人要重启才看得到变化。"""
         try:
-            self._header.refresh_identity()
-        except Exception:  # noqa: BLE001 - 顶栏刷不出来不该拦住主流程
+            self._sidebar.refresh_identity()
+        except Exception:  # noqa: BLE001 - 头像块刷不出来不该拦住主流程
             pass
 
     def refresh_footer_stats(self) -> None:
         """底栏统计。读不了库就**如实说为什么**，不弹窗、不保持原样。
 
         原先是 `except OSError: return`——连不上时底栏保持原样，于是开机那句写死的初始文字
-        会一直挂着（2026-09-15 用户报「为什么一直显示数据库未连接」）。「保持原样」在这里
-        等于「让上一句话继续代表现在的状态」，而那句话可能从来没对过。
-
-        第二轮（同日用户报「这个提示一直没正确显示」）：原先把 DbUnavailable 那句 58 字
-        截成 38 字加「…」——「…到设置页「账号与权…」，指路那半截正好被切掉，人看了只知道
-        连不上、不知道该去哪。现在条上放**第一句**（句号前那截，通常十几个字），全文进
-        tooltip，点一下直接去设置页；左边的状态句同步改成「公司数据库未连接」，
-        不再一边写「系统运行正常」一边写连不上。
+        会一直挂着（2026-09-15 用户报「为什么一直显示数据库未连接」）。
+        条上放 DbUnavailable 的**第一句**（句号前那截），全文进 tooltip，点一下直接去设置页；
+        左边的状态句同步改成「公司数据库未连接」，不再一边写「系统运行正常」一边写连不上。
         """
         try:
             from bll.store import db, stores
@@ -1013,18 +1247,37 @@ class MainWindow(QMainWindow):
         if ask(self, "提示", "是否确认退出软件？", confirm_text="退出"):
             self.close()
 
-    #: 退出时最多等工作线程收尾多久（毫秒）。等不到就不再等——
+    #: 退出时最多等 AI 请求与补传线程收尾多久（毫秒）。等不到就不再等——
     #: 线程只在分片之间检查中断标志，卡在一次 HTTP 上时拖不动它。
+    #: 快速跳转收养来的查询线程**不用这个时限**，一直等到它停（见 closeEvent，复核 #29）。
     _CLOSE_WAIT_MS = 3000
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        """退出前把在跑的工作线程收干净。
-
-        本模块的注释从 v0.2 起就写着「工作线程收尾在 closeEvent 里等待完成」，
-        但**这个方法一直不存在**（2026-08-29 查出来的）。没有它，退出时 worker
-        还在跑就会被析构，Qt 会打印 QThread: Destroyed while thread is still
-        running，运气不好直接崩。
-        """
+        """退出前把单独开着的窗口关掉、把在跑的工作线程收干净（快速跳转的查询、AI 请求、补传）。"""
+        # 单独开着的页面窗口一起关（2026-09-24 对抗式复核 #17）：它们是 parent=None 的顶层窗，
+        # 只要还有一扇开着，「最后一扇窗关了就退出」永远等不到——人点了「退出」、确认了，主窗口没了，
+        # 进程却还在，那几扇窗也还在。PageWindow 关的时候会把页面还回栈里（`_return_page`）。
+        for win in list(getattr(self, "_windows", {}).values()):
+            try:
+                win.close()
+            except RuntimeError:
+                pass
+        # 周期补传的计时器也停掉：窗口都要没了，别再起一轮补传
+        timer = getattr(self, "_sweep_timer", None)
+        if timer is not None:
+            timer.stop()
+            self._sweep_timer = None
+        # 快速跳转收养来的查询线程：**不设短时限，等到它自己停**（复核 #29）。它们卡在一次连库上时
+        # 不看中断标志，3 秒等不完就丢下不管的话，进程退出时 Qt 析构一条还在跑的 QThread 直接
+        # qFatal（0xC0000409）。它们已经从快速跳转那扇窗上摘下来、不挂任何 Qt 父对象，Python 这边
+        # 的引用在 `_adopted_workers` 里攥着；上限由连库超时兜着（connect 8 秒、读 30 秒），不会等到天荒。
+        for worker in list(getattr(self, "_adopted_workers", [])):
+            try:
+                if worker.isRunning():
+                    worker.requestInterruption()
+                    worker.wait()
+            except RuntimeError:
+                pass          # 已经被 Qt 释放了
         worker = getattr(self._chat, "_worker", None)
         if worker is not None and worker.isRunning():
             worker.requestInterruption()
@@ -1033,14 +1286,13 @@ class MainWindow(QMainWindow):
         if sweep is not None and sweep.isRunning():
             sweep.requestInterruption()
             sweep.wait(self._CLOSE_WAIT_MS)
-        # 浮层借着的那几件先还回它们自己那一页去：拆窗口的顺序由 Qt 定，
-        # 借着不还的话，析构时那几件的爹与页面对不上（同「关窗必须交还」那条）
+        # 浮层借着的那几件先还回它们自己那一页去（同「关窗必须交还」那条）
         dock = getattr(self, "_dock", None)
         if dock is not None:
             dock.close_dock()
         eye = getattr(self, "_eye", None)
         if eye is not None:
-            eye.hush()          # 气泡是 central 的子控件，别留到窗口拆完之后
+            eye.hush()
         bubbles = getattr(self, "_bubbles", None)
         if bubbles is not None:
             bubbles.hide()      # 连带摘掉它装在 QApplication 上的那道事件过滤器

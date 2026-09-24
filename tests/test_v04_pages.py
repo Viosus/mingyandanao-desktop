@@ -1,5 +1,10 @@
-"""v0.4 的形态与新页：启动对话独占（第 3 条）、交付页分家（第 5 条）、
+"""v0.4 的形态与新页：启动形态（第 3 条）、交付页分家（第 5 条）、
 图纸查看器与提取（第 6 条）、Excel 页与工具（第 7 条）、半自动流水线（第 4 条）。
+
+第 3 条「一进应用是全屏的会话界面」2026-09-24 被用户明说取代（照抄得到大脑改版，CLAUDE.md
+「外壳换成得到大脑那样」第 1 点）：**启动在首页、AI 栏收着**。那一段现在锁新的启动形态，以及
+「去任何一页的那一瞬工作区要露出来」这条没变的意图（工作区收着的形态从「对话独占」变成了
+侧栏点「明言AI」占满工作区）。
 """
 
 from __future__ import annotations
@@ -31,47 +36,83 @@ def win():
     w.resize(1440, 900)
     w.show()
     _app.processEvents()
-    return w
+    yield w
+    w.close()
 
 
 # ---------------------------------------------------------------- 第 3 条 启动形态
 
-def test_startup_is_chat_exclusive(win) -> None:
-    """启动 = 对话独占：工作区宽 0、阶段条保留（状态角标照常能看）。"""
-    sizes = win._split.sizes()                        # noqa: SLF001
-    assert sizes[2] == 0, f"启动时工作区没收起:{sizes}"
-    assert not win.is_workspace_open()
-    assert win._stage_bar.isVisibleTo(win)            # noqa: SLF001
+def test_startup_is_home_with_the_chat_closed(win) -> None:
+    """启动 = 首页、AI 栏收着、工作区开着；阶段状态照常能看。
+
+    原先是「对话独占、工作区宽 0、阶段条保留」。阶段条退休后阶段角标挂在侧栏导航项上
+    （只读，tests/test_sidebar_offscreen.py 锁角标本身），所以这里只看侧栏在、
+    阶段落到的那几项都摆着。
+    """
+    from ui.widgets.sidebar import STAGE_TO_NAV
+
+    assert win.current_page_key() == "home"
+    assert win.is_workspace_open() and not win.is_chat_open()
+    assert win.work_width() > 0 and win.chat_width() == 0, (
+        f"启动时 AI 栏没收:{[win.work_width(), win.chat_width()]}")
+    assert win._sidebar.isVisibleTo(win)              # noqa: SLF001
+    for stage, key in STAGE_TO_NAV.items():
+        btn = win._sidebar.buttons.get(key)           # noqa: SLF001
+        assert btn is not None and btn.isVisibleTo(win), f"阶段「{stage}」的角标没处挂"
 
 
 def test_going_anywhere_expands_the_workspace(win) -> None:
-    """点阶段条/AI 跳转的瞬间工作区自动展开——不然页面切了什么都看不见。"""
+    """点侧栏 / AI 跳转的瞬间工作区自动展开——不然页面切了什么都看不见。
+
+    工作区收着的形态 2026-09-24 起是「明言AI 占满工作区」，就从那里出发。
+    """
+    win._go("chat")                                   # noqa: SLF001
+    _app.processEvents()
+    assert not win.is_workspace_open()
     said = win._go("check")                           # noqa: SLF001
     _app.processEvents()
     assert win.is_workspace_open()
-    assert win._split.sizes()[2] >= 560               # noqa: SLF001
+    assert win.work_width() >= 560
     assert win._stack.currentWidget() is win._pages["check"]  # noqa: SLF001
     assert "核对" in said
 
 
 def test_ai_jump_expands_the_workspace(win) -> None:
-    """AI 的 ui_action 链路（经 _on_ui_action → navigate → _go）同样生效。"""
+    """AI 的 ui_action 链路（经 _on_ui_action、navigate、_go 这一串）同样生效。
+
+    从明言AI 页出发（人正跟 AI 说着话）：工作区露出来，对话留在右边不被收掉。
+    """
+    win._go("chat")                                   # noqa: SLF001
+    _app.processEvents()
     said_box = []
     win._chat._resume_with = said_box.append          # noqa: SLF001 - 只验展开，不跑模型
     win._chat._on_ui_action({"action": "open_page", "name": "open_page",  # noqa: SLF001
                              "arguments": {"page": "orders"}})
     _app.processEvents()
     assert win.is_workspace_open()
+    assert win.current_page_key() == "orders"
+    assert win.chat_mode() == "panel", "AI 开页面把对话收掉了"
     assert said_box and "订单" in said_box[0]
 
 
-def test_collapse_chat_from_exclusive_shows_workspace(win) -> None:
-    """对话独占态点「收起对话」：先展开工作区再收，不许留一整屏空白。"""
-    assert not win.is_workspace_open()
-    win.toggle_chat()
+def test_collapse_chat_from_the_ai_page_shows_workspace(win) -> None:
+    """对话占满工作区时点收起：工作区露出来，不许留一整屏空白。
+
+    原先是「对话独占态点收起对话」；那个形态现在是侧栏点「明言AI」。
+    收的路有两条：开关（`toggle_chat`）与面板头 / 眼睛那边走的 `hide_ai_panel`，都要露出工作区。
+    """
+    win._go("chat")                                   # noqa: SLF001
     _app.processEvents()
-    sizes = win._split.sizes()                        # noqa: SLF001
-    assert sizes[0] == 0 and sizes[2] > 0, f"收完对话是空白屏:{sizes}"
+    assert win.toggle_chat() is False
+    _app.processEvents()
+    assert win.work_width() > 0 and win.chat_width() == 0, (
+        f"收完对话是空白屏:{[win.work_width(), win.chat_width()]}")
+
+    win._go("chat")                                   # noqa: SLF001
+    win.hide_ai_panel()
+    _app.processEvents()
+    assert win.is_workspace_open() and not win.is_chat_open()
+    assert win.work_width() > 0
 
 
 # ---------------------------------------------------------------- 第 5 条 交付分家

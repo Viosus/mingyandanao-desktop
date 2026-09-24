@@ -229,21 +229,14 @@ QLabel[class="messageBody"] {
 };
 }
 
-/* ── 空会话引导 ── */
+/* ── 空会话引导（2026-09-24 照得到2：一句大字问候，正文色、不加粗、不上强调色——
+   强调色只给可点的东西；示例问题是可点的 chip，样式见 base.qss 的 #suggestChip） ── */
 
 #emptyHint QLabel[class="emptyTitle"] {
-    color: @{accent.chat};
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 1px;
-}
-
-#emptyHint QLabel[class="emptyItem"] {
-    color: @{text.hint};
-    font-size: 13px;
-    padding: 3px 0 3px 12px;
-    border-left: 1px solid @{border.subtle};
-    line-height: 160%;
+    color: @{text.primary};
+    font-size: 22px;
+    font-weight: normal;
+    padding-bottom: 6px;
 }
 
 #emptyHint QLabel[class="emptyTail"] {

@@ -101,14 +101,23 @@ def test_no_localtime_left_in_sql() -> None:
     assert not hits, f"这些文件里还有 localtime：{hits}"
 
 
-def test_header_clock_shows_factory_time() -> None:
-    """页眉那只钟给人看的也是厂里的时间——否则业务员对着一个和单据差半天的钟干活。"""
+def test_footer_clock_shows_factory_time(monkeypatch) -> None:
+    """界面上那只钟给人看的也是厂里的时间——否则业务员对着一个和单据差半天的钟干活。
+
+    2026-09-24 改版顶栏退休，钟**搬到底部状态条**（`FooterBar._clock`），不是删掉。
+    """
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
-    from ui.widgets.header_bar import HeaderBar
+    from ui.widgets.footer_bar import FooterBar
 
-    bar = HeaderBar()
+    bar = FooterBar()
     bar._tick()                                   # noqa: SLF001
     assert bar._clock.text().startswith(clock.now().strftime("%Y/%m/%d"))  # noqa: SLF001
+
+    # 钉死一个时刻再走一次：钟读的是 clock.now()，不是本机时间（本机在美东，差 12 小时）
+    monkeypatch.setattr(clock, "now", lambda: datetime(2031, 1, 2, 3, 4, 5))
+    bar._tick()                                   # noqa: SLF001
+    assert bar._clock.text() == "2031/01/02 03:04"  # noqa: SLF001
+    bar.deleteLater()

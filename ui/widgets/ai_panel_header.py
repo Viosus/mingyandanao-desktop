@@ -1,0 +1,117 @@
+"""明言AI 的面板头（照抄得到2 那一条）：左边收起、中间眼睛与名字、右边新建对话与对话历史。
+
+2026-09-24 明言大脑电脑版改版。得到2 右半屏的 AI 栏顶上一条：左上角一个「收起」图标、
+正中是吉祥物加「小步AI」、右上角「新建对话」「对话历史」。我们这边吉祥物是那只小眼睛。
+
+**只有一份**，归对话页所有（`ChatActivity` 把它摆在消息流上面）。对话页会出现在三个地方，
+面板头跟着它走、按位置换一两颗键（`set_host_mode`）：
+- ``page``：侧栏点「明言AI」，对话占满工作区——**不要收起键**（没处可收）；
+- ``panel``：别的页面右半边的 AI 栏——收起键收的是这半边栏；
+- ``dock``：桌面上小眼睛开出来的浮窗——收起键收浮窗，另多一颗「在工作台打开」。
+为什么不各做一份：同一个对话页借来借去（眼睛那边的 `_Loan`），两份面板头会同时出现、
+各连各的信号，谁都说不清点的是哪一份（2026-09-24 设计审查逮到的冲突）。
+
+纯界面：它只发信号，不碰会话、不碰壳层。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
+
+from bll.version import AI_NAME
+from bll.widgets.theme import T
+from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.widgets.line_icons import IconButton, bind_icon, paint_icon, token_color
+
+HOST_MODES = ("page", "panel", "dock")
+
+
+class _EyeMark(QWidget):
+    """标题左边那只小眼睛（画出来的，颜色现取主题）。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        side = T.px(22)
+        self.setFixedSize(side, side)
+
+    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
+        painter = QPainter(self)
+        try:
+            paint_icon(painter, QRectF(self.rect()), "eye", token_color("accent.icon"),
+                       stroke=max(1.4, self.width() * 0.09))
+        finally:
+            painter.end()
+
+
+class AiPanelHeader(QWidget):
+    """面板头。信号全在这里，谁持有谁去接。"""
+
+    collapse_requested = Signal()
+    new_session_requested = Signal()
+    history_requested = Signal()
+    #: 只在 dock 模式出现：「在工作台打开」
+    open_full_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("aiPanelHeader")
+        self.setFixedHeight(T.px(48))
+        self._mode = "page"
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(T.px(12), 0, T.px(12), 0)
+        row.setSpacing(T.px(6))
+
+        self._collapse_btn = IconButton("collapse", "收起明言AI")
+        self._collapse_btn.clicked.connect(self.collapse_requested)
+        row.addWidget(self._collapse_btn)
+        row.addStretch(1)
+
+        self._mark = _EyeMark()
+        row.addWidget(self._mark)
+        self._title = QLabel(AI_NAME)
+        self._title.setObjectName("aiHeadTitle")
+        row.addWidget(self._title)
+        row.addStretch(1)
+
+        self._open_full_btn = QPushButton("在工作台打开")
+        self._open_full_btn.setObjectName("aiHeadBtn")
+        self._open_full_btn.setToolTip("收起这个小窗口，回到主窗口里接着聊")
+        bind_icon(self._open_full_btn, "window")
+        self._open_full_btn.clicked.connect(self.open_full_requested)
+        row.addWidget(self._open_full_btn)
+
+        self._new_btn = QPushButton("新建对话")
+        self._new_btn.setObjectName("aiHeadBtn")
+        self._new_btn.setToolTip("开一个新的对话；之前的对话都留在「对话历史」里")
+        bind_icon(self._new_btn, "new-chat")
+        self._new_btn.clicked.connect(self.new_session_requested)
+        row.addWidget(self._new_btn)
+
+        self._history_btn = QPushButton("对话历史")
+        self._history_btn.setObjectName("aiHeadBtn")
+        self._history_btn.setToolTip("显示或收起以前的对话")
+        bind_icon(self._history_btn, "history")
+        self._history_btn.clicked.connect(self.history_requested)
+        row.addWidget(self._history_btn)
+
+        for btn in (self._open_full_btn, self._new_btn, self._history_btn):
+            set_btn_role(btn, "ghost")
+            btn.setProperty("flat", "true")
+        wire_button_cursors(self)
+        self.set_host_mode("page")
+
+    def set_host_mode(self, mode: str) -> None:
+        """对话页被摆到哪儿了：page / panel / dock。认不得的值当 page。"""
+        mode = mode if mode in HOST_MODES else "page"
+        self._mode = mode
+        self._collapse_btn.setVisible(mode != "page")
+        tip = "收起这个小窗口（按 Esc 也一样）" if mode == "dock" else f"收起{AI_NAME}"
+        self._collapse_btn.setToolTip(tip)
+        self._collapse_btn.setAccessibleName(tip)
+        self._open_full_btn.setVisible(mode == "dock")
+
+    def host_mode(self) -> str:
+        return self._mode

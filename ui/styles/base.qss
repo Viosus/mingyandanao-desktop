@@ -1,13 +1,13 @@
 /* 全局基础样式（壳层 + 通用组件，各页独有样式见 pages/*.qss）
-   底色沿用 GlassApp 正式版的工控深色（2026-08-26 拍板）。
-   强调色只有一支：accent.primary 橙（2026-09-15 第二轮拍板——第一轮只换了选中态，
-   四维度绿/橙/琥珀/紫并存，用户报「整体美术设计非常混乱」）。
+   2026-09-24 明言大脑电脑版改版：照抄得到大脑——浅色为缺省、强调色是得到紫、外壳是左侧边栏
+   + 白色面板（面板之间隔一条外壳灰的缝）。强调色仍只有一支 accent.primary（2026-09-15 立的纪律，
+   颜色 09-24 由橙换紫；tests/test_single_accent.py）。
    所以本文件里**不再有 QWidget[themeKey=…] 的四族变体**：那套规则靠设置页改主题时的
    整树重抛光才会翻色，翻出来的是当时窗口键的颜色，正是「颜色来回跳」的机制；
    收成无前缀单条之后颜色才稳。绿族 token 在 QSS 里一律不许再引用（tests/test_orange_only.py）。 */
 
 QMainWindow {
-    background-color: @{bg.app};
+    background-color: @{bg.chrome};
 }
 
 QWidget {
@@ -19,73 +19,12 @@ QWidget {
 /* 常态就留着 2px 透明描边：拖放高亮只换颜色不换粗细，页面内容才不会跳一下
    （拖放反馈见 ui/widgets/drag_feedback.py）。 */
 #pageRoot {
-    background-color: @{bg.app};
+    background-color: @{bg.work};
     border: 2px solid transparent;
 }
 
 #pageRoot[dragOver="true"] {
     border: 2px solid @{accent.primary};
-}
-
-/* ── 左侧主导航 ── */
-#sideNav {
-    background-color: @{bg.chrome};
-    border-right: 1px solid @{border.subtle};
-}
-
-#sideNav #navLogo {
-    background: transparent;
-    border: none;
-}
-
-#sideNav #navLogoImg {
-    max-width: 64px;
-}
-
-#sideNav QPushButton {
-    background-color: transparent;
-    color: @{text.secondary};
-    border: none;
-    border-left: 3px solid transparent;
-    padding: 10px 2px;
-    font-size: 13px;
-    min-height: 42px;
-}
-
-#sideNav QPushButton:hover {
-    background-color: @{bg.chrome|lighten:12};
-}
-
-#sideNav QPushButton:checked {
-    background-color: @{bg.chrome|lighten:20};
-    color: @{text.primary};
-    font-weight: 600;
-    border-left-color: @{accent.primary};
-}
-
-/* ── 顶栏 ── */
-#headerBar {
-    background-color: @{bg.chrome};
-    border-bottom: 1px solid @{border.subtle};
-    min-height: 48px;
-    max-height: 48px;
-}
-
-#headerBar #headerTitle {
-    font-size: 16px;
-    font-weight: 600;
-    letter-spacing: 0.5px;
-}
-
-#headerBar #headerClock,
-#headerBar #headerCompany {
-    color: @{text.secondary};
-    font-size: 13px;
-}
-
-#headerBar #headerCompany {
-    margin-left: 16px;
-    color: @{text.primary};
 }
 
 /* ── 底条：常态是壳层灰（同顶栏），**不是满宽色带**（2026-09-15 第二轮）。
@@ -94,9 +33,9 @@ QWidget {
    现在：常态灰底 + text.secondary；只有真报警（alarm="true"）才红底白字。 ── */
 #footerBar {
     background-color: @{bg.chrome};
-    min-height: 36px;
-    max-height: 36px;
-    border-top: 1px solid @{border.subtle};
+    min-height: 30px;
+    max-height: 30px;
+    border: none;
 }
 
 #footerBar[alarm="true"] {
@@ -120,7 +59,13 @@ QWidget {
 #footerBar #alarmText,
 #footerBar #footerStats {
     color: @{text.secondary};
-    font-size: 13px;
+    font-size: 12px;
+}
+
+#footerBar #footerClock {
+    color: @{text.hint};
+    font-size: 12px;
+    padding-left: 12px;
 }
 
 #footerBar[alarm="true"] #alarmText,
@@ -484,120 +429,11 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     font-size: 13px;
 }
 
-/* ── 顶部阶段条：接单 › 核对 › 图纸 › 报价 › 交付 ──
-   状态靠底色与字色区分，纯文字角标带数字，不用图形记号（铁律 5）。
-   五种状态：done 做完 / active 当前 / pending 没轮到 / blocked 卡住 / skipped 用不上。 */
-
-#stageBar {
-    background-color: @{bg.panel};
-    border-bottom: 1px solid @{border.main};
-}
-
-#stageBar #navLogoImg {
-    max-width: 40px;
-}
-
-#stageBar #stageSep {
-    color: @{text.faint};
-    font-size: 15px;
-    padding: 0 2px;
-}
-
-#stageButton {
-    background-color: transparent;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    text-align: left;
-}
-
-#stageButton:hover {
-    background-color: @{bg.hover};
-}
-
-#stageButton #stageTitle {
-    color: @{text.faint};
-    font-size: 14px;
-}
-
-#stageButton #stageBadge {
-    color: @{text.faint};
-    font-size: 11px;
-}
-
-/* 做完了：次要文字色，不加底色，不上绿（做完的步骤不该抢注意力——
-   绿字曾是这里最常驻的一处「绿色文字」，只要有一单走过接单它就在每一页顶上挂着）。
-   角标仍写「已完成」这类字，状态靠字说，不靠颜色。 */
-#stageButton[state="done"] #stageTitle { color: @{text.secondary}; }
-#stageButton[state="done"] #stageBadge { color: @{text.faint}; }
-
-/* 当前该做的这步：橙下划线 + 亮字。
-   **不给底色**——底色是「你正在看哪一步」的记号（见下面的 :checked），
-   两者用不同的视觉语言才分得开：下划线 = 该做这步，底色 = 人在这步。 */
-#stageButton[state="active"] {
-    border-bottom: 2px solid @{accent.primary};
-}
-#stageButton[state="active"] #stageTitle {
-    color: @{text.primary};
-    font-weight: 600;
-}
-#stageButton[state="active"] #stageBadge { color: @{text.secondary}; }
-
-/* 卡住了：红下划线红字，最显眼——错着的数据不许往下走（铁律 1） */
-#stageButton[state="blocked"] {
-    border-bottom: 2px solid @{state.error};
-}
-#stageButton[state="blocked"] #stageTitle {
-    color: @{state.error};
-    font-weight: 600;
-}
-#stageButton[state="blocked"] #stageBadge { color: @{state.error}; }
-
-/* 还没轮到：灰着 */
-#stageButton[state="pending"] #stageTitle { color: @{text.faint}; }
-
-/* 本单用不上：比 pending 更淡，且角标写清楚 */
-#stageButton[state="skipped"] #stageTitle { color: @{border.ctrl|lighten:22}; }
-#stageButton[state="skipped"] #stageBadge { color: @{border.ctrl|lighten:22}; }
-
-/* 正在看的那一步 —— 与"当前该做的那一步"是两回事：你完全可以站在一个已完成的
-   阶段上翻旧账，那时它 checked 但 state=done。
-   2026-08-28 截图实见：原先只给了 2px 左边线，站在图纸页时阶段条上根本看不出
-   人在第 3 步——而"永远知道自己在第几步"正是这条阶段条存在的全部理由。
-   改成整块底色 + 边框 + 亮字，一眼可辨。 */
-/* 底色用 bg.active 而不是 bg.card：浅色主题下 bg.card 与阶段条底色同为 #ffffff，
-   「你在这一步」等于没画（2026-08-28 截图实见）。bg.active 深浅两套都有对比。 */
-#stageButton:checked {
-    background-color: @{bg.active};
-    border: 1px solid @{border.ctrl};
-}
-
-#stageButton:checked #stageTitle {
-    color: @{text.primary};
-    font-weight: 600;
-}
-
-#stageButton:checked #stageBadge {
-    color: @{text.secondary};
-}
-
-/* 既在看、又是当前该做的那步：底色保留，橙下划线照旧压在上面 */
-#stageButton[state="active"]:checked {
-    border-bottom: 2px solid @{accent.primary};
-}
-
-#stageButton[state="blocked"]:checked {
-    border-bottom: 2px solid @{state.error};
-}
-
-#stageButton[state="blocked"]:checked #stageTitle {
-    color: @{state.error};
-}
-
 /* ── 阶段底栏：本阶段摘要 + 下一步引导 ── */
 
 #stageFooter {
-    background-color: @{bg.panel};
-    border-top: 1px solid @{border.main};
+    background-color: @{bg.work};
+    border-top: 1px solid @{border.subtle};
 }
 
 #stageFooter #stageFooterText {
@@ -714,36 +550,6 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 }
 
 
-/* ── 常用功能与索引栏（第三栏，见 ui/widgets/index_panel.py） ──
- * 用第 5 条那套分层 token 里预留的 bg.index——四档分栏底色的第三档。 */
-#indexPanel {
-    background-color: @{bg.index};
-    border-left: 1px solid @{border.subtle};
-    border-right: 1px solid @{border.subtle};
-}
-
-#indexPanel QTreeWidget {
-    background: transparent;
-    border: none;
-    font-size: 13px;
-    outline: none;
-}
-
-#indexPanel QTreeWidget::item {
-    padding: 5px 4px;
-    color: @{text.hint};
-}
-
-#indexPanel QTreeWidget::item:hover {
-    background-color: @{bg.card};
-    color: @{text.primary};
-}
-
-#indexPanel QTreeWidget::item:selected {
-    background-color: @{bg.active};
-    color: @{text.primary};
-}
-
 /* ── 确认小窗（ui/widgets/confirm_dialog.py，2026-09-24 起替掉三处 QMessageBox 确认框） ── */
 QDialog#confirmDialog {
     background-color: @{bg.panel};
@@ -752,4 +558,239 @@ QDialog#confirmDialog {
 QLabel#confirmBody {
     color: @{text.primary};
     font-size: 14px;
+}
+/* ── 得到式外壳（2026-09-24 明言大脑电脑版改版，见 activity/main_window.py 文件头） ──
+   窗口底与侧栏是外壳灰，工作区与右半边 AI 栏是白色圆角面板，两块之间隔一条 8px 的缝（得到2）。 */
+#shellRoot,
+#contentColumn {
+    background-color: @{bg.chrome};
+}
+
+#workCell {
+    background-color: @{bg.work};
+    border: 1px solid @{border.subtle};
+    border-radius: 8px;
+}
+
+#chatCell {
+    background-color: @{bg.chat};
+    border: 1px solid @{border.subtle};
+    border-radius: 8px;
+}
+
+#pageWindow {
+    background-color: @{bg.work};
+}
+
+/* 左侧边栏（ui/widgets/sidebar.py）：选中那一项是白底圆角胶囊，分组小标题是灰色小字 */
+#sidebar {
+    background-color: @{bg.sidebar};
+    border: none;
+}
+
+QLabel#sidebarWordmark {
+    color: @{text.primary};
+    font-size: 16px;
+    font-weight: 600;
+}
+
+QLabel#navSection {
+    color: @{text.faint};
+    font-size: 12px;
+    padding-left: 8px;
+}
+
+QPushButton#navItem {
+    background-color: transparent;
+    color: @{text.primary};
+    border: none;
+    border-radius: 8px;
+    text-align: left;
+    padding: 0px 12px;
+    min-height: 40px;
+    font-size: 14px;
+}
+
+QPushButton#navItem:hover {
+    background-color: @{bg.navHover};
+}
+
+QPushButton#navItem:checked {
+    background-color: @{bg.navActive};
+    font-weight: 600;
+}
+
+QPushButton#navItem[rail="true"] {
+    text-align: center;
+    padding: 0px;
+}
+
+QLabel#navBadge {
+    background-color: @{bg.badge};
+    color: @{text.hint};
+    border-radius: 8px;
+    padding: 0px 6px;
+    font-size: 11px;
+}
+
+QLabel#navBadge[tone="blocked"] {
+    color: @{state.error};
+}
+
+QLabel#navBadge[dot="true"] {
+    background-color: @{state.error};
+    border-radius: 4px;
+    padding: 0px;
+}
+
+/* 内容区顶上那条细栏（ui/widgets/content_header.py） */
+#contentHeader {
+    background-color: transparent;
+}
+
+QPushButton#contentBack {
+    background-color: transparent;
+    color: @{text.secondary};
+    border: none;
+    border-radius: 6px;
+    padding: 2px 10px;
+    min-height: 26px;
+}
+
+QPushButton#contentBack:hover {
+    background-color: @{bg.hover};
+    color: @{text.primary};
+}
+
+QPushButton#contentBack:disabled {
+    color: @{text.faint};
+}
+
+/* 明言AI 面板头（ui/widgets/ai_panel_header.py，照得到2） */
+#aiPanelHeader {
+    background-color: @{bg.chat};
+    border-bottom: 1px solid @{border.subtle};
+}
+
+QLabel#aiHeadTitle {
+    color: @{text.primary};
+    font-size: 15px;
+    font-weight: 600;
+}
+
+QPushButton#aiHeadBtn {
+    background-color: transparent;
+    color: @{text.secondary};
+    border: none;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 13px;
+}
+
+QPushButton#aiHeadBtn:hover {
+    background-color: @{bg.hover};
+    color: @{text.primary};
+}
+
+QPushButton#aiHeadBtn:pressed {
+    background-color: @{bg.active};
+}
+
+/* 空对话：一句问候 + 几颗可点的示例问题（得到2「Hi, 来和小步聊聊」） */
+QLabel#greeting {
+    color: @{text.primary};
+    font-size: 22px;
+}
+
+QPushButton#suggestChip {
+    background-color: @{bg.chip};
+    color: @{text.secondary};
+    border: 1px solid @{border.subtle};
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-size: 13px;
+    text-align: left;
+}
+
+QPushButton#suggestChip:hover {
+    background-color: @{bg.hover};
+    color: @{text.primary};
+    border-color: @{accent.primary};
+}
+
+/* 首页（activity/home_activity.py）：顶上的大会话框、「你还可以」、结果那一行 */
+#homeScroll,
+#homeCanvas {
+    background-color: transparent;
+}
+
+#promptBox {
+    background-color: @{bg.input};
+    border: 1px solid @{border.main};
+    border-radius: 12px;
+}
+
+#promptBox[focused="true"] {
+    border-color: @{accent.primary};
+}
+
+QPlainTextEdit#promptInput {
+    background-color: transparent;
+    border: none;
+    font-size: 14px;
+}
+
+QLabel#homeSectionTitle {
+    color: @{text.hint};
+    font-size: 13px;
+}
+
+QLabel#homeNote {
+    color: @{text.secondary};
+    font-size: 13px;
+}
+
+#attachmentChip {
+    background-color: @{bg.chip};
+    border: 1px solid @{border.subtle};
+    border-radius: 6px;
+}
+
+/* 快速跳转（Ctrl+K，ui/widgets/quick_switcher.py）：不透明、不做圆角窗（Win7 没开合成时四角是黑的） */
+#quickSwitcher {
+    background-color: @{bg.panel};
+    border: 1px solid @{border.main};
+}
+
+QLineEdit#switcherInput {
+    background-color: transparent;
+    border: none;
+    border-bottom: 1px solid @{border.subtle};
+    font-size: 16px;
+    padding: 6px 2px;
+}
+
+QListWidget#switcherList {
+    background-color: transparent;
+    border: none;
+}
+
+QListWidget#switcherList::item {
+    padding: 6px 8px;
+    border-radius: 6px;
+}
+
+QListWidget#switcherList::item:selected {
+    background-color: @{bg.active};
+    color: @{text.primary};
+}
+
+QLabel#switcherNote {
+    color: @{state.error};
+    font-size: 12px;
+}
+
+/* 挑单小窗（首页「导出合同」没有当前单时） */
+#orderPicker {
+    background-color: @{bg.panel};
 }

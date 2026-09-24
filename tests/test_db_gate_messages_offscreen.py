@@ -5,7 +5,7 @@
 从没被走到过；现在「没登录」是最常见的情况。两轮扫描（71 处疑似）之后归我的这几处，每处一条：
 把 `db.connect` 换成抛 DbUnavailable，断言用户 / 模型看到的那句话里带着原因。
 
-覆盖：表格右键菜单的兜底、索引栏、记录库三个槽、表单流两处、交付页 apply_params、
+覆盖：表格右键菜单的兜底、快速跳转（2026-09-24 接替索引栏）、记录库三个槽、表单流两处、交付页 apply_params、
 词典页 apply_params 三个页签、格式页读图纠错四个槽 + apply_params + 三条 DXF 出口的「没登记」提示、
 接单页 12 个裸 `db.connect()` 的槽 + 3 处「列不出却说没有」（erpf-44 2026-09-15 接手）。
 """
@@ -64,14 +64,31 @@ def test_row_menu_run_surfaces_db_reason_instead_of_generic_retry(gate) -> None:
     assert "请重试" not in said[-1]                                 # 重试一百次也一样
 
 
-# ---------------------------------------------------------------- 索引栏
+# ---------------------------------------------------------------- 快速跳转（接替退休的索引栏）
 
-def test_index_panel_says_why(gate) -> None:
-    from ui.widgets.index_panel import IndexPanel
+def test_quick_switcher_says_why_instead_of_nothing_found(gate) -> None:
+    """索引栏 2026-09-24 退休，它的「客户到合同」树与搜索框进了 Ctrl+K 快速跳转。原先锁的是
+    「索引栏打不开库要说出原因」，搬过来锁同一件事：**列不出 ≠ 没有**——没登录时不许说
+    「没有找到和某某相关的东西」，要说「列不出来：原因」。
 
-    panel = IndexPanel()
-    panel.refresh()
-    assert REASON in panel._stage_note.text()                      # noqa: SLF001
+    查询层 `search_local` 某一组查不出来的那条在 `tests/test_quick_search.py`；这里走的是
+    **库压根连不上**那一支（工作线程 `db.connect()` 就抛），一路到对话框上那行字。
+    """
+    from ui.widgets.quick_switcher import QuickSwitcher, _LocalSearchWorker
+
+    dlg = QuickSwitcher(run_search=False)
+    dlg._input.setText("冠鲁")                                     # noqa: SLF001
+    worker = _LocalSearchWorker(dlg._seq, "冠鲁", 6)               # noqa: SLF001
+    got = []
+    worker.done.connect(lambda seq, hits, problems: got.append(problems))
+    worker.done.connect(dlg._on_done)                              # noqa: SLF001
+    worker.run()                                                   # 直接跑线程体，不 start
+    assert got and any(REASON in p and "列不出来" in p for p in got[-1]), got
+
+    note = dlg._note                                               # noqa: SLF001
+    assert not note.isHidden() and REASON in note.text() and "列不出来" in note.text()
+    assert not any("没有找到" in t for t in dlg.all_texts()), dlg.all_texts()
+    dlg.deleteLater()
 
 
 # ---------------------------------------------------------------- 记录库
@@ -331,7 +348,7 @@ def test_orders_page_catches_before_opening_a_dialog(gate) -> None:
     assert REASON in said and REASON in page._hint.text()          # noqa: SLF001
 
 
-# ---------------------------------------------------------------- 主窗口：补传 worker 与阶段条
+# ---------------------------------------------------------------- 主窗口：补传 worker 与阶段角标
 
 def test_blob_sweep_reports_that_it_could_not_run(gate) -> None:
     """没登录时补传跑不起来，原先吞成 (0, 0, "")、底栏把红清掉——要说「没能补传上云：原因」。"""
@@ -355,13 +372,19 @@ def test_blob_sweep_reports_that_it_could_not_run(gate) -> None:
     assert calls == [(False, "")]
 
 
-def test_stage_bar_refresh_says_why_it_is_blank(gate) -> None:
+def test_stage_refresh_says_why_the_badges_are_blank(gate) -> None:
+    """没登录时阶段状态读不出来：底栏说一句为什么，**不拿空状态去刷**。
+
+    2026-09-24 改版阶段条退休：阶段状态挂在侧栏导航项的角标上（`_sidebar.set_states`）、
+    卡住时底下那条 `_stage_footer` 出来；两处都不许在读库失败时被刷成空。
+    """
     from types import SimpleNamespace
 
     from activity.main_window import MainWindow
 
     notices = []
-    fake = SimpleNamespace(_index=None, _footer=SimpleNamespace(notice=lambda t, ms=0: notices.append(t)),
-                           _stage_bar=SimpleNamespace(set_states=lambda s: notices.append("SET")))
+    fake = SimpleNamespace(_footer=SimpleNamespace(notice=lambda t, ms=0: notices.append(t)),
+                           _sidebar=SimpleNamespace(set_states=lambda s: notices.append("SET")),
+                           _stage_footer=SimpleNamespace(set_states=lambda s: notices.append("SET")))
     MainWindow._refresh_stages(fake)                                # noqa: SLF001
     assert notices and REASON in notices[-1] and "SET" not in notices

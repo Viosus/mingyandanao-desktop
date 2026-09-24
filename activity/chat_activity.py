@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -80,9 +80,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     _FORM_WHERE = "会话"
     page_key = "chat"
     theme_key = "chat"
-    page_title = "AI 对话"
+    page_title = "明言AI"
     #: 测试时置 False：「文件」按钮的文件对话框只建不弹（同别的页的口径，模态会把离屏测试卡死）
     _exec_dialogs = True
+    #: 面板头上的「收起」被点了（2026-09-24 改版）。壳层接去收右半边的 AI 栏；
+    #: 桌面浮窗里接去收浮窗。对话页自己不知道自己摆在哪儿，所以只发信号。
+    collapse_requested = Signal()
+    #: 借在眼睛浮窗里时面板头的「在工作台打开」（只在 dock 模式露出来）
+    open_full_requested = Signal()
 
     def _build(self) -> None:
         self._service: ChatService | None = None
@@ -408,6 +413,17 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
 
+        # 面板头（2026-09-24 照抄得到2 右半边 AI 栏顶上那一条）：收起、眼睛 + 明言AI、
+        # 新建对话、对话历史。只有一份，对话页摆到哪儿它跟到哪儿（见 set_host_mode）。
+        from ui.widgets.ai_panel_header import AiPanelHeader
+
+        self._header = AiPanelHeader()
+        self._header.collapse_requested.connect(self.collapse_requested)
+        self._header.open_full_requested.connect(self.open_full_requested)
+        self._header.new_session_requested.connect(self.new_session)
+        self._header.history_requested.connect(self.toggle_history)
+        v.addWidget(self._header)
+
         # 原先这里有一行常驻小字「还没有链接客户资料文件夹」（用户反馈第 10 条），
         # 2026-09-15 随「链接本机文件夹」整套功能一起删（用户「所有链接本地盘的接口全都弃用」）
 
@@ -567,18 +583,46 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             if mode == "maintenance":
                 item.setToolTip("维护模式会话：可以确认或修改 AI 的规矩")
             self._session_list.addItem(item)
+        if self._worker is not None and self._select_session_row(self._session_id):
+            # 正在回答时**只刷新列表、不重开会话**（2026-09-24 对抗式复核 #11）：重开会把消息区
+            # 清空，正往里写的那条回答跟着没了。走到这里的只剩「右键删掉另一个会话」那一条
+            # ——换会话、新建对话在回答期间都已经拦住了。
+            return
         if not sessions:
             self._new_session()
             return
         target = select_id if select_id is not None else sessions[0]["id"]
-        for i in range(self._session_list.count()):
-            if self._session_list.item(i).data(Qt.ItemDataRole.UserRole) == target:
-                self._session_list.setCurrentRow(i)
-                break
+        self._select_session_row(target)
         self._open_session(target)
+
+    def _select_session_row(self, session_id) -> bool:
+        """在历史列表里把某个会话选中。返回找没找到这一行。"""
+        if session_id is None:
+            return False
+        for i in range(self._session_list.count()):
+            if self._session_list.item(i).data(Qt.ItemDataRole.UserRole) == session_id:
+                self._session_list.setCurrentRow(i)
+                return True
+        return False
+
+    def _busy_refusal(self, then: str) -> str:
+        """明言AI 正在回答时，换会话、开新对话、从别处交话过来一律拦住。返回原因（空串 = 不忙）。
+
+        2026-09-24 对抗式复核 #11：回答途中点「新建对话」或换一个会话，`_clear_messages` 把正在
+        流式写入的那条回答删掉了，而 `_current_block` 还指着它——下一段分片与收尾时
+        `set_streaming` 都撞上已经释放的控件抛异常，收尾抛在 `_set_busy(False)` 之前，于是输入框
+        一直只读、「停止」一直亮着、提示一直「正在思考…」。原先只有 `submit()` 看 `_worker`。
+        措辞与 `submit()` 那句同一个样子，只换最后那个动作；原因同时写在底下那行提示里。
+        """
+        if self._worker is None:
+            return ""
+        return self._refuse(f"明言AI 正在回答上一个问题，等它说完或先点「停止」{then}。")
 
     def _new_session(self) -> None:
         if self._service is None:
+            return
+        # 面板头「新建对话」、侧栏「开始新会话」都走这里：回答途中不许换（复核 #11）
+        if self._busy_refusal("再开新对话"):
             return
         try:
             sid = self._service.create_session()
@@ -597,6 +641,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         口令原文只在这个函数的局部变量里走一遭——不存、不回显、不进日志。
         """
         if self._service is None:
+            return
+        if self._busy_refusal("再开维护会话"):      # 同「新建对话」（复核 #11）
             return
         from bll.auth.maintenance import is_configured, verify_passphrase
 
@@ -631,9 +677,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
     def _on_session_clicked(self, item: QListWidgetItem) -> None:
         sid = item.data(Qt.ItemDataRole.UserRole)
-        if sid != self._session_id:
-            self._session_titled = True
-            self._open_session(sid)
+        if sid == self._session_id:
+            return
+        if self._busy_refusal("再换到别的对话"):
+            # 列表上的高亮已经跟着鼠标挪过去了：挪回正在回答的那一个，别让人以为已经换了
+            self._select_session_row(self._session_id)
+            return
+        self._session_titled = True
+        self._open_session(sid)
 
     def _open_session(self, session_id: int) -> None:
         assert self._service is not None
@@ -666,6 +717,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
     def _show_empty_hint(self) -> None:
         self._empty_hint = EmptyHint()
+        # 示例问题是可点的 chip（得到2 那样）：点了就是替人发这一句——话是现成的、人点的
+        picked = getattr(self._empty_hint, "picked", None)
+        if picked is not None:
+            picked.connect(self.submit)
         self._add(self._empty_hint)
 
     def _drop_empty_hint(self) -> None:
@@ -683,9 +738,17 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         （2026-08-27 截图实测到）。必须先 setParent(None) 断开再排队删除。
 
         注：消息列里已**没有末尾 stretch**（移到 canvas 层了），所以清到 0 为止。
+
+        **指着被清掉的控件的那几个引用一并放掉**（2026-09-24 对抗式复核 #11）：`_current_block`
+        留着的话，下一段分片（`_flush_chunks`）与收尾（`_on_worker_finished`）都会去碰一个已经释放的
+        控件抛 RuntimeError；攒着没写的分片与那只 50ms 的计时器是上一个会话的，也不许写进这一个。
         """
         self._empty_hint = None
         self._live_tools.clear()
+        self._current_block = None
+        self._last_confirm_card = None
+        self._flush_timer.stop()
+        self._chunk_buffer.clear()
         while self._messages.count() > 0:
             item = self._messages.takeAt(0)
             w = item.widget()
@@ -780,7 +843,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if str(params.get("focus") or "") == "import":
             return ("把料单、合同直接拖进对话就能导入；"
                     "或者点输入框旁边的「文件」，从电脑上选。")
-        return "已展开对话栏。"
+        return "已打开明言AI对话。"
 
     def focus_input(self) -> bool:
         """把光标放进输入框。返回是否真的放进去了。
@@ -810,6 +873,82 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         cursor.movePosition(cursor.MoveOperation.End)
         self._input.setTextCursor(cursor)
         self._input.setFocus()
+
+    # ---------------- 2026-09-24 改版：面板头与首页会话框用的几个口 ----------------
+
+    def new_session(self) -> str:
+        """面板头「新建对话」。返回空串 = 开了（或者本来就开不了、原因已写在提示里）；
+        回答途中返回为什么没开（复核 #11，拦在 `_new_session` 里，侧栏那颗键一样拦）。"""
+        if self._service is None:
+            self._init_service()
+        why = self._busy_refusal("再开新对话")
+        if why:
+            return why
+        self._new_session()
+        return ""
+
+    def toggle_history(self) -> None:
+        """面板头「对话历史」：显示 / 收起以前的对话（原先那条左边缘侧栏）。"""
+        self._toggle_sidebar()
+
+    def set_host_mode(self, mode: str) -> None:
+        """对话页被摆到哪儿了：page（占满工作区）/ panel（右半边 AI 栏）/ dock（桌面浮窗）。
+
+        面板头跟着换键；摆在半边栏或浮窗里时**历史列表一律先收着**（得到2 只在点「对话历史」时
+        才露出来）——那两处本来就窄，212px 的列表常开会把消息列压到没法读。
+        """
+        self._header.set_host_mode(mode)
+        if mode in ("panel", "dock") and self._sidebar.isVisible():
+            self._sidebar.setVisible(False)
+            self._place_sessions_btn()
+
+    def host_mode(self) -> str:
+        return self._header.host_mode()
+
+    def submit(self, text: str, *, new_session: bool = False) -> str:
+        """替人把一句话**发出去**（首页会话框用）。返回空串 = 发出去了；否则是为什么没发。
+
+        与 `prefill_input` 分工：那一条是「替人起个头、发不发由人定」（表格右键的「问 AI」、
+        阶段底栏），这一条是人自己在首页会话框里按了发送——话是他写的，发送是他按的。
+        每条拒绝都同时写在对话页底下那行提示里。
+        """
+        text = (text or "").strip()
+        if not text:
+            return self._refuse("没有要发的内容。")
+        why = self.refusal_reason()
+        if why:
+            return why
+        if new_session:
+            self._new_session()
+        if self._session_id is None:
+            return self._refuse("还没有可用的对话，发不出去。")
+        self._input.setPlainText(text)
+        self._send()
+        return ""
+
+    def refusal_reason(self) -> str:
+        """现在往对话里交一句话会不会被拒：拒就返回原因（同时写在底下那行提示里），能交返回空串。
+
+        `submit()` 与首页会话框另外两条交接（带附件发送、「展开」）**共用这一份判据**
+        （2026-09-24 对抗式复核 #3 / #15）。那两条原先直接 `prefill_input`，而它在「正在回答」或
+        「输入框里已经有半句」时只把光标放进去就返回——话一个字没填，壳层照样回「交出去了」，
+        首页把框清空，话就这么没了，一句都没说。三条路说同一句话，判据只此一处。
+        """
+        if self._service is None:
+            self._init_service()
+        if self._service is None:
+            return self._refuse(self._hint.text() or "打不开数据库，发不出去。")
+        why = self._busy_refusal("再发")
+        if why:
+            return why
+        if self._input.toPlainText().strip():
+            self._input.setFocus()
+            return self._refuse("对话框里还有你没发的半句，先处理掉再从这里发。")
+        return ""
+
+    def _refuse(self, why: str) -> str:
+        self._hint.setText(why)
+        return why
 
     def _send(self) -> None:
         if self._service is None or self._session_id is None or self._worker is not None:

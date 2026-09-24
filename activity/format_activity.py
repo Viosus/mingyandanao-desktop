@@ -108,7 +108,8 @@ def _shrinkable(combo) -> None:
     combo.setMinimumContentsLength(6)
 
 
-#: 「转成什么格式」那个下拉：**只有五条**（2026-09-16 用户「现在转格式的选择栏长得太复杂，
+#: 「转成什么格式」那个下拉：**六条**（09-16 定的五条，09-17 加了「转图片」；
+#: 2026-09-16 用户「现在转格式的选择栏长得太复杂，
 #: 直接简化成『转excel』『转pdf』『提取文字』『转word』『转dxf』这几个选项。
 #: 多余的工作可以在文件转出来以后再说」）。
 #:
@@ -486,7 +487,7 @@ class _DrawingWorker(QThread):
 class FormatActivity(PageDragFeedback, PageActivity):
     page_key = "format"
     theme_key = "order"
-    page_title = "格式"
+    page_title = "整理"          # 2026-09-24 改版：侧栏上叫「整理」（原「格式」），key 不变
 
     def _build(self) -> None:
         self._table_data = None          # 当前的 ScanTable
@@ -3022,12 +3023,73 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._sync_context()
         self.refresh_hints()
 
+    def choose_target(self, target: str, option: str = "") -> str:
+        """代人选「转成什么格式」与第二个框。成了返回空串；认不得那个目标就说为什么。
+
+        第二个框的值**先记进 `_option_wanted` 再换目标**：换目标会整个重建第二个框，
+        重建时认的就是这个「想要哪一条」（那条「选了却被弹回去」的修法，doc 21 §六-6）。
+        """
+        i = self._fmt_combo.findData(target)
+        if i < 0:
+            return f"不认识「{target}」这种格式。"
+        self._option_wanted = option
+        if self._fmt_combo.currentIndex() == i:
+            self._on_target_changed()
+        else:
+            self._fmt_combo.setCurrentIndex(i)
+        j = self._layout_combo.findData(option)
+        if j >= 0:
+            self._layout_combo.setCurrentIndex(j)
+        return ""
+
     def apply_params(self, params: dict) -> str:
         """`drawing_no` 是 2026-09-14 加的：核对页双击一条图纸类发现跳过来，
-        打开这张图并把视野挪到那个图号上（定位不到就如实说，不假装）。"""
+        打开这张图并把视野挪到那个图号上（定位不到就如实说，不假装）。
+
+        `paths` / `target` / `option` / `run` 是 2026-09-24 加的：首页「图纸信息提取」那张卡
+        把选好的图纸交过来、选好「转 Excel」、直接开跑。**开跑走的是这一页自己的「确认」**
+        （`_on_confirm`），`_convert_blocked` 那十道拦截一道不少；拦下了就说为什么、不开跑。
+        """
         focus = str(params.get("focus") or "").strip()
         path = str(params.get("path") or "").strip()
         drawing_no = str(params.get("drawing_no") or "").strip()
+        many = [str(p) for p in (params.get("paths") or []) if p]
+        target = str(params.get("target") or "").strip()
+        if many or target:
+            from PySide6.QtCore import QTimer
+
+            self._tabs.setCurrentIndex(0)
+            # 交过来一批文件**并且要直接开跑**时，框里只能是这一批（2026-09-24 对抗式复核 #1）：
+            # 这个框一个会话里一直留着人放过的文件（那是正常用法），`open_paths` 又只会往里加——
+            # 于是框里原先有一份合同 PDF 时，首页「图纸信息提取」交过来的图纸被并在它后面，
+            # 开跑的不是图纸清单、是花钱的通用转格式（合同 + 图纸并成一份），还登记成产物。
+            # 清框走框自己的 `clear_files`：它发 changed，`_on_source_box_changed` 把
+            # `_source_paths / _source_path / _table_data / _reviewed_for` 一并归零，
+            # 这一页的状态与框里摆着的东西不会对不上。清掉了几份要说出来，不许悄悄换掉。
+            dropped = 0
+            if many and params.get("run"):
+                # 两边按框自己存路径的写法比（`str(Path(p))`、不分大小写）：文件对话框给的是正斜杠，
+                # 框里存的是反斜杠，照字面比会把「交过来的正是框里那份」也数成「拿出去了」
+                handed = {str(Path(p)).lower() for p in many}
+                dropped = sum(1 for p in self._src_box.paths()
+                              if str(Path(p)).lower() not in handed)
+                self._src_box.clear_files()
+            said = self.open_paths(many) if many else ""
+            if dropped:
+                said = (f"框里原先的 {dropped} 份文件已先拿出去，这一趟只转刚交过来的这 "
+                        f"{len(many)} 份。　{said}")
+            if target:
+                wrong = self.choose_target(target, str(params.get("option") or ""))
+                if wrong:
+                    return (f"{said}　{wrong}").strip()
+            if params.get("run"):
+                why = self._convert_blocked(self._current_target())
+                if why:
+                    return (f"{said}　没有开始转：{why}").strip()
+                # 同「从这一单的文件里选」那条：排到事件循环下一轮再开跑，别把壳层的切页卡在半路
+                QTimer.singleShot(0, self._on_confirm)
+                said = (f"{said}　已经开始转，进度写在下面的提示条里。").strip()
+            return said
         if path:
             # 读图跑在 QThread 里，`open_path` 返回时图还没画出来——**定位要等读完**，
             # 当场调 center_on_text 必然落空（2026-09-14 踩到）

@@ -303,7 +303,7 @@ class _AiCheckWorker(QThread):
 class CheckActivity(PageActivity):
     page_key = "check"
     theme_key = "check"
-    page_title = "信息核对"
+    page_title = "核对"          # 2026-09-24 改版：与侧栏一致（原「信息核对」）
 
     #: 按框核对跑完了，报告已经摆上（True）或者这一次没出结果（False）。
     #: 2026-09-23 给眼睛那个小浮层加的：它要在「跑完」那一刻把几个框换成报告，

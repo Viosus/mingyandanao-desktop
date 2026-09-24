@@ -7,6 +7,14 @@
 3. 会话展开时优先级最高——表单这类功能占**工作区**的位置，不占会话；
 4. 订单页双击 → 打开文件并**精准定位到那张任务单所在的页**；
 5. 核对页右键错误/提醒 → 「忽略」；忽略跨核对生效、可恢复、如实计数。
+
+2026-09-24 照抄得到大脑改版（CLAUDE.md「外壳换成得到大脑那样」第 2、4 点，用户明说要照抄才改的）
+把规则 1 换成了新形态：「没开功能时对话全屏」变成「侧栏点明言AI 时对话占满工作区」；
+「开任何界面就五五分」变成「**AI 栏打开时五五分；AI 开页面时对话留在右边**」。启动态改成
+首页、AI 栏收着（tests/test_v04_pages.py 与 tests/test_shell_layout_offscreen.py 锁）。
+索引栏退休，规则 2 里「索引不自动开」那半句没有对象了（索引的活由 Ctrl+K 快速跳转接了，
+tests/test_quick_search.py 锁）；「会话历史 / 功能栏只听按钮」照旧。
+判「开没开、多宽」一律走 `is_*()` / `work_width()` / `chat_width()`，不拿 `sizes()[n]` 数格子。
 """
 
 from __future__ import annotations
@@ -38,74 +46,102 @@ def win():
     w.resize(1440, 900)
     w.show()
     _app.processEvents()
-    return w
+    yield w
+    w.close()
+
+
+#: 五五分的容差：两格中间那条 8px 的缝（`main_window._PANEL_GAP`）怎么摊是 Qt 的事，
+#: 摊不匀最多差这一条缝；老界面（400 对 1000 上下）差的是几百像素，一眼分得出来
+_HALF_SLACK = 8
 
 
 # ---------------------------------------------------------------- 规则 1：五五分
 
-def test_opening_a_page_splits_fifty_fifty(win) -> None:
-    win._go("check")                                   # noqa: SLF001
+def test_opening_a_page_from_the_ai_page_splits_fifty_fifty(win) -> None:
+    """人在明言AI 页上（对话占满），AI 开核对页：页面在左、对话留在右，**五五分**。
+
+    这是「开启任何界面就与会话五五分」的新形态（`_go_keep_chat`）。从 AI 栏收着的状态
+    打开 AI 栏那条五五分由 tests/test_shell_layout_offscreen.py 锁。
+    """
+    win._go("chat")                                    # noqa: SLF001
     _app.processEvents()
-    chat, _mid, work = win._split.sizes()              # noqa: SLF001
-    assert abs(chat - work) <= 2, f"不是五五分:{[chat, work]}"
+    said = win._chat.navigate_handler("check", None)   # noqa: SLF001 - AI 发起的跳转
+    _app.processEvents()
+    assert said
+    assert win.current_page_key() == "check"
+    assert win.chat_mode() == "panel", "AI 开了页面，对话被整个收掉了"
+    work, chat = win.work_width(), win.chat_width()
+    assert abs(chat - work) <= _HALF_SLACK, f"不是五五分:{[work, chat]}"
 
 
 def test_expand_after_collapse_is_fifty_fifty_not_the_old_layout(win) -> None:
     """收起对话再展开 → 五五分。**不许还原收起前的 400px 老界面**（用户抱怨原话）。"""
     win._go("check")                                   # noqa: SLF001
-    win._split.setSizes([400, 0, 1038])                # noqa: SLF001 - 模拟老宽度
+    win.open_ai_panel(focus=False)
+    win._split.setSizes([1038, 400])                   # noqa: SLF001 - 模拟老宽度
     _app.processEvents()
-    win.toggle_chat()      # 收
-    win.toggle_chat()      # 展
+    assert win.toggle_chat() is False      # 收
+    assert win.toggle_chat() is True       # 展
     _app.processEvents()
-    chat, _mid, work = win._split.sizes()              # noqa: SLF001
-    assert abs(chat - work) <= 2, f"展开回到了老界面:{[chat, work]}"
+    work, chat = win.work_width(), win.chat_width()
+    assert chat > 0 and abs(chat - work) <= _HALF_SLACK, f"展开回到了老界面:{[work, chat]}"
 
 
-def test_expand_with_no_workspace_goes_fullscreen(win) -> None:
-    """工作区没开时展开对话 = 全屏对话，不是五五分一片空工作区。"""
-    assert not win.is_workspace_open()
-    win.toggle_chat()      # 收（会先展开工作区）
+def test_the_ai_page_fills_the_column_not_half_an_empty_workspace(win) -> None:
+    """工作区没开时对话 = 占满，不是五五分摆半边空工作区。
+
+    旧版这条锁的是「启动态本身就是全屏对话」；启动改成首页之后（2026-09-24），
+    工作区收着的唯一形态是侧栏点「明言AI」。旧名字 `show_chat()`（眼睛、老调用方还在用）
+    在这种形态下也只许保持占满，不许劈出一半空白。
+    """
+    win._go("chat")                                    # noqa: SLF001
     _app.processEvents()
-    # 手动把工作区收回去再展对话：模拟「对话收着、工作区也收着」不可达，
-    # 直接验证启动态本身就是全屏
-    from activity.main_window import MainWindow
+    assert win.is_chat_page() and not win.is_workspace_open()
+    assert win.work_width() == 0
+    assert win.chat_width() >= win._split.width() - 2, (    # noqa: SLF001
+        f"对话没占满:{win.chat_width()} / {win._split.width()}")   # noqa: SLF001
 
-    w2 = MainWindow()
-    w2.resize(1440, 900)
-    w2.show()
+    win.show_chat()
     _app.processEvents()
-    sizes = w2._split.sizes()                          # noqa: SLF001
-    assert sizes[2] == 0 and sizes[0] > 1200
+    assert win.is_chat_page() and win.work_width() == 0, "工作区没开，展开对话却劈出了半边空白"
 
 
-def test_expanding_chat_never_summons_the_index(win) -> None:
-    """展开对话不许把索引顺手唤出（用户抱怨「甚至还有老的索引界面」）。"""
+def test_expanding_chat_never_summons_other_panels(win) -> None:
+    """展开对话不许把别的栏顺手唤出（用户抱怨「甚至还有老的索引界面」）。
+
+    索引栏 2026-09-24 退休，分栏里只剩 [工作区 | AI 栏] 两格；AI 栏里的会话列表、
+    右侧功能栏也一样——展开对话只展开对话，别的都还是人上次摆的样子（这里是收着）。
+    """
     win._go("check")                                   # noqa: SLF001
     win.toggle_chat()
     win.toggle_chat()
-    _app.processEvents()
-    assert not win.is_index_open()
-    assert win._index.isHidden()                       # noqa: SLF001
-
-
-def test_index_open_survives_chat_toggle_and_splits_the_rest(win) -> None:
-    """索引是用户自己开的就保持；五五分是刨掉索引后的对半。"""
-    win._go("check")                                   # noqa: SLF001
-    win.toggle_index()
-    _app.processEvents()
-    win.toggle_chat()
     win.toggle_chat()
     _app.processEvents()
-    chat, mid, work = win._split.sizes()               # noqa: SLF001
-    assert win.is_index_open() and mid > 0
-    assert abs(chat - work) <= 2
+    chat = win._chat                                   # noqa: SLF001
+    assert win.chat_mode() == "panel"
+    assert win._split.count() == 2, "分栏里多出了一格"   # noqa: SLF001
+    assert not hasattr(win, "_index"), "老的索引栏又回来了"
+    assert chat._sidebar.isHidden(), "展开对话顺手把会话历史打开了"   # noqa: SLF001
+    assert chat._side_panel.isHidden(), "展开对话顺手把功能栏打开了"  # noqa: SLF001
+
+
+# 原先这里还有 test_index_open_survives_chat_toggle_and_splits_the_rest（索引开着时五五分
+# 刨掉索引再对半）。索引栏 2026-09-24 整个退休（ui/widgets/index_panel.py 已删），这条组合
+# 没有对象了；索引「客户、合同树、常用功能」的活由 Ctrl+K 快速跳转接了，见
+# tests/test_quick_search.py 与 tests/test_shell_layout_offscreen.py 的 test_ctrl_k_opens_the_quick_switcher。
 
 
 # ---------------------------------------------------------------- 规则 2：不自动开
 
 def test_session_sidebar_is_off_by_default(win) -> None:
+    """会话历史默认收着，拖宽窗口也不自动开。
+
+    2026-09-24 起启动时对话整个收着：先把它摆成最宽的那种（占满工作区）再看，
+    不然测的是一个藏着的东西；再挪到右半边看一次。
+    """
     chat = win._chat                                   # noqa: SLF001
+    win.show_chat_page(focus=False)
+    _app.processEvents()
     assert chat._sidebar.isHidden()                    # noqa: SLF001
     # 2026-09-15 起收放按钮不在输入框那一排了，挪到最左边缘悬浮：没碰之前它也藏着。
     # 「够不够得着」由 tests/test_sidebar_toggles.py 那几条盯。
@@ -114,10 +150,16 @@ def test_session_sidebar_is_off_by_default(win) -> None:
     _app.processEvents()
     assert chat._sidebar.isHidden(), "拖宽窗口自动打开了会话历史"   # noqa: SLF001
 
+    win.open_ai_panel(focus=False)
+    _app.processEvents()
+    assert chat._sidebar.isHidden(), "挪到右半边时自动打开了会话历史"  # noqa: SLF001
+
 
 def test_side_panel_never_auto_shows(win) -> None:
-    """功能栏也只听按钮——对话全屏够宽也不自动冒出来。"""
+    """功能栏也只听按钮——对话占满够宽也不自动冒出来。"""
     chat = win._chat                                   # noqa: SLF001
+    win.show_chat_page(focus=False)                    # 先把对话摆出来（启动时收着）
+    _app.processEvents()
     assert chat._side_panel.isHidden()                 # noqa: SLF001
     chat._sync_compact(1400)                           # noqa: SLF001 - 模拟超宽
     assert chat._side_panel.isHidden()                 # noqa: SLF001
@@ -128,9 +170,15 @@ def test_side_panel_never_auto_shows(win) -> None:
 # ---------------------------------------------------------------- 规则 3：表单进工作区
 
 def test_form_opens_in_workspace_not_in_chat(win) -> None:
-    """交付页点「生成合同文书」→ 表单页占工作区，会话一根手指都不动。"""
+    """交付页点「生成合同文书」，表单页占工作区，会话一根手指都不动。
+
+    2026-09-24 起会话在右半边、启动时收着：先把它打开，才谈得上「不动它」。
+    """
+    win.open_ai_panel(focus=False)
     win._go("deliver")                                 # noqa: SLF001
-    chat_before = win._split.sizes()[0]                # noqa: SLF001
+    _app.processEvents()
+    chat_before = win.chat_width()
+    assert chat_before > 0
     n_msgs = win._chat._messages.count()               # noqa: SLF001
 
     page = win._pages["deliver"]                       # noqa: SLF001
@@ -139,7 +187,8 @@ def test_form_opens_in_workspace_not_in_chat(win) -> None:
 
     assert win._stack.currentWidget() is win._pages["form"]   # noqa: SLF001
     assert win._pages["form"]._form_cards, "表单没开出来"      # noqa: SLF001
-    assert win._split.sizes()[0] == chat_before, "开表单动了会话的宽度"  # noqa: SLF001
+    assert win.chat_mode() == "panel", "开表单把会话收掉了"
+    assert win.chat_width() == chat_before, "开表单动了会话的宽度"
     assert win._chat._messages.count() == n_msgs, "表单挤进会话消息流了"  # noqa: SLF001
 
 
@@ -153,11 +202,15 @@ def test_ai_open_form_lands_on_the_form_page() -> None:
 
 
 def test_chat_form_param_redirects_to_workspace(win) -> None:
-    """旧链路 `_go("chat", {"form": …})` 也要转到工作区的表单页。"""
+    """旧链路 `_go("chat", {"form": …})` 也要转到工作区的表单页。
+
+    会话优先级最高：表单占工作区，对话留在右边（2026-09-24 起对话在右半边），不是被表单顶掉。
+    """
     said = win._go("chat", {"form": "contract"})       # noqa: SLF001
     _app.processEvents()
     assert win._stack.currentWidget() is win._pages["form"]   # noqa: SLF001
     assert "表单" in said
+    assert win.chat_mode() == "panel", "开表单把对话收掉了"
 
 
 # ---------------------------------------------------------------- 规则 4：双击定位到页

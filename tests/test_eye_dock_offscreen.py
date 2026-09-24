@@ -20,6 +20,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -79,6 +81,20 @@ def _seat(widget: QWidget):
 
 def _seats(widgets):
     return {id(w): _seat(w) for w in widgets}
+
+
+#: 对话借走之前可能摆着的三种样子（2026-09-24 改版）：收着 / 右边半屏 / 占满工作区（侧栏「明言AI」）
+_CHAT_MODES = ("closed", "panel", "page")
+
+
+def _put_chat(win, mode: str) -> None:
+    """把对话摆成 `mode` 那个样子（启动时是收着的）。"""
+    if mode == "panel":
+        win.open_ai_panel(focus=False)
+    elif mode == "page":
+        win.show_chat_page(focus=False)
+    _app.processEvents()
+    assert win.chat_mode() == mode
 
 
 # ---------------------------------------------------------------- 四个泡
@@ -153,20 +169,40 @@ def test_the_format_panel_borrows_and_gives_everything_back() -> None:
         assert _seat(widget) == before[id(widget)], "借走的没还回原来那一格"
 
 
-def test_the_chat_panel_borrows_the_whole_page_and_restores_the_splitter() -> None:
+@pytest.mark.parametrize("mode_before", _CHAT_MODES)
+def test_the_chat_panel_borrows_the_whole_page_and_restores_the_splitter(mode_before) -> None:
+    """对话页整页借进小浮层，分栏结构一动不动；收浮层时照借之前的样子摆回去。
+
+    2026-09-24 改版起分栏只有两格 [工作区 | AI 栏]，对话在右边（原先三格、对话在最左）。
+    借走期间右边那一格是个空壳：收起来（hide，不是宽 0），工作区铺满，内容区顶上那颗
+    明言AI 开关也不许说「开着」。对话原先是收着 / 半屏 / 占满工作区哪一种，还回来就是哪一种。
+    """
     win = _win()
+    _put_chat(win, mode_before)
     chat = win._pages["chat"]                                # noqa: SLF001
     before = _seat(chat)
     sizes_before = list(win._split.sizes())                  # noqa: SLF001
 
     win._on_bubble_picked("chat")                            # noqa: SLF001
     assert win._dock.current_key() == "chat"                 # noqa: SLF001
-    assert win._split.sizes()[0] == 0, "对话页借走了，左边那一栏该折起来"  # noqa: SLF001
-    assert len(win._split.sizes()) == 3, "分栏永远三格"       # noqa: SLF001
+    assert win.chat_mode() == "dock"
+    assert win._dock.isAncestorOf(chat), "对话页没进小浮层"   # noqa: SLF001
+    assert not win.is_chat_open(), "对话页借走了，右边那一格该收起来"
+    assert win._chat_holder.isHidden(), "收起 = hide()，不是宽 0"  # noqa: SLF001
+    assert win.is_workspace_open(), "对话借走了，工作区该铺满"
+    assert win._split.count() == 2, "分栏永远两格"            # noqa: SLF001
+    assert not win._content_header._chat_btn.isChecked(), \
+        "对话浮在小页面里，顶上的开关还说右边开着"            # noqa: SLF001
 
     win._dock.close_dock()                                   # noqa: SLF001
-    assert _seat(chat) == before
-    assert list(win._split.sizes()) == sizes_before           # noqa: SLF001
+    _app.processEvents()
+    assert _seat(chat) == before, "对话页没还回壳里那一格"
+    assert win._chat_holder.isAncestorOf(chat)               # noqa: SLF001
+    assert win.chat_mode() == mode_before, "还回来没照借之前的样子摆"
+    assert win._split.count() == 2                           # noqa: SLF001
+    # 半屏那一格还回来是按五五分重算的，差一两个像素的取整不算没还（同 test_shell_layout 的 4px 容差）
+    after = list(win._split.sizes())                         # noqa: SLF001
+    assert all(abs(a - b) <= 4 for a, b in zip(after, sizes_before)), (after, sizes_before)
 
 
 def test_going_to_a_page_gives_its_widgets_back_first() -> None:
@@ -345,20 +381,29 @@ def test_the_new_surfaces_are_plain_text() -> None:
             assert marker not in text, f"界面文字里有 Markdown 记号 {marker!r}: {text!r}"
 
 
-def test_expanding_the_chat_column_while_it_is_docked_really_expands_it() -> None:
-    """对话浮着的时候，阶段条上那颗键写的是「展开对话」——按下去必须真的看见对话。
+@pytest.mark.parametrize("mode_before", _CHAT_MODES)
+def test_expanding_the_chat_column_while_it_is_docked_really_expands_it(mode_before) -> None:
+    """对话浮着的时候，明言AI 开关写的是「打开」——按下去必须真的看见对话。
 
-    照常走的话会先「还回来」（分栏恢复成开着的）再折一次，人点了「展开对话」
-    对话反而整个不见了。
+    照常走的话会先「还回来」（照借之前的样子摆回去，可能正是开着的）再收一次，
+    人点了「打开」对话反而整个不见了。2026-09-24 改版起这颗键从阶段条挪到内容区顶上那条
+    细栏（ContentHeader），打开 = 右边半屏；借之前是哪种样子都一样。
     """
     win = _win()
+    _put_chat(win, mode_before)
     win._on_bubble_picked("chat")                            # noqa: SLF001
     assert win._dock.current_key() == "chat"                 # noqa: SLF001
-    assert win._split.sizes()[0] == 0                        # noqa: SLF001
+    assert not win.is_chat_open()
+    assert "打开" in win._content_header._chat_btn.toolTip()  # noqa: SLF001
 
     assert win.toggle_chat() is True
+    _app.processEvents()
     assert win._dock.current_key() == ""                     # noqa: SLF001
-    assert win._split.sizes()[0] > 0, "点了「展开对话」，对话栏却是空的"  # noqa: SLF001
+    assert win._chat_holder.isAncestorOf(win._chat)          # noqa: SLF001
+    assert win.chat_mode() == "panel", "该在右边半屏打开"
+    assert win.chat_width() > 0 and win._chat.isVisible(), \
+        "点了「打开明言AI」，AI 栏却是空的"                    # noqa: SLF001
+    assert win._content_header._chat_btn.isChecked()         # noqa: SLF001
 
 
 def test_asking_ai_from_a_table_goes_to_the_docked_chat() -> None:
@@ -691,20 +736,58 @@ def test_files_left_unchecked_go_back_to_the_pages_own_rule(tmp_path) -> None:
     assert page._debounce.isActive(), "收起浮层之后没人管这几份文件了"  # noqa: SLF001
 
 
-def test_opening_the_index_while_the_chat_floats_is_not_swallowed() -> None:
-    """对话浮着的时候开索引栏，收浮层时索引要还在。
+@pytest.mark.parametrize("mode_before", _CHAT_MODES)
+def test_navigating_while_the_chat_floats_is_not_swallowed(mode_before) -> None:
+    """对话浮着的时候切去别的页面，收浮层时只补对话那一格，人切去的那一页要还摆在眼前。
 
-    原先是把折叠前那一整份分栏尺寸灌回去，中间人做过的事（开索引、拖分隔条）
-    被静默抹掉，而阶段条那颗键还写着「收起索引」。
+    接替原先那条「对话浮着的时候开索引栏，收浮层时索引要还在」（索引栏 2026-09-24 改版退休，
+    快速跳转与分栏两格的口径见 test_quick_search.py、test_shell_layout_offscreen.py）。
+    意图不变：原先是把折叠前那一整份分栏尺寸灌回去，中间人做过的事（那时是开索引、拖分隔条，
+    现在是切页面）被静默抹掉。
+    page 那一格是改版当天写这条用例时逮到的：对话借之前占满工作区，借着的时候切去核对页，
+    收浮层时照记下的 page 把工作区又藏掉了（不借的时候离开明言AI 页，对话是跟着收起的）。
     """
     win = _win()
+    _put_chat(win, mode_before)
     win._on_bubble_picked("chat")                            # noqa: SLF001
-    win.toggle_index()
-    assert win.is_index_open()
+    win._go("check")                                         # noqa: SLF001
+    _app.processEvents()
+    assert win.current_page_key() == "check"
+    assert win._dock.current_key() == "chat", "切页面不该把浮着的对话收掉"  # noqa: SLF001
 
     win._dock.close_dock()                                   # noqa: SLF001
-    assert win.is_index_open(), "收浮层把人开的索引栏吞了"
-    assert win._split.sizes()[0] > 0, "对话那一格没补回来"     # noqa: SLF001
+    _app.processEvents()
+    assert win._chat_holder.isAncestorOf(win._chat), "对话没还回壳里那一格"  # noqa: SLF001
+    assert win.current_page_key() == "check", "收浮层把人切去的那一页换掉了"
+    assert win.is_workspace_open(), "收浮层把人切去的那一页盖住了"
+    if mode_before == "panel":
+        assert win.chat_mode() == "panel", "对话那一格没补回来"
+        assert win.chat_width() > 0
+    else:
+        assert win.chat_mode() == "closed", "原先收着 / 人已经离开明言AI 页，还回来不该自己打开"
+
+
+def test_the_chat_header_inside_the_dock_speaks_for_the_dock() -> None:
+    """借在浮窗里时，对话面板头换成浮窗那一套：「收起」收的是浮窗，「在工作台打开」真打开。
+
+    改版当天复核逮到：借走时没人把面板头切到 dock，它还是 panel 那一套，「收起」去收一个
+    此刻本来就藏着的右栏——点了什么都不发生。
+    """
+    win = _win()
+    _put_chat(win, "panel")
+    win._on_bubble_picked("chat")                            # noqa: SLF001
+    _app.processEvents()
+    assert win._chat.host_mode() == "dock"                   # noqa: SLF001
+    win._chat._header._collapse_btn.click()                  # noqa: SLF001
+    _app.processEvents()
+    assert win._dock.current_key() == "", "「收起」没收浮窗"  # noqa: SLF001
+    assert win.chat_mode() == "panel" and win._chat.host_mode() == "panel"  # noqa: SLF001
+
+    win._on_bubble_picked("chat")                            # noqa: SLF001
+    win._chat._header._open_full_btn.click()                 # noqa: SLF001
+    _app.processEvents()
+    assert win._dock.current_key() == ""                     # noqa: SLF001
+    assert win.is_chat_open() and win._chat_holder.isAncestorOf(win._chat)  # noqa: SLF001
 
 
 def test_the_file_list_inside_a_borrowed_box_is_actually_visible(tmp_path) -> None:

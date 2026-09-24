@@ -57,6 +57,7 @@ class StageFooter(QFrame):
         self._target: tuple[str, dict] | None = None
         self._question = ""
         wire_button_cursors(self)
+        self.hide()             # 还没算过阶段就不说话（set_states 之后按实际情况出来）
 
     def set_states(self, states: list[StageState]) -> None:
         cur = current_stage(states)
@@ -82,6 +83,16 @@ class StageFooter(QFrame):
         self._question = (
             f"我现在在「{cur.title}」这一步：{cur.detail}我该怎么做？"
             if cur is not None else "我现在该做什么？")
+        self._sync_visibility(blocked)
+
+    def _sync_visibility(self, blocked: bool) -> None:
+        """没卡住、也没有「下一步」可指的时候，整条收起来（2026-09-24 改版）。
+
+        得到式外壳的内容区底下不该常挂一条只有「问 AI」的色带——那颗键平时的活儿已经由
+        内容区顶上的明言AI 开关接了；**卡住时与有下一步可指时照旧出来**（被拦下来不说话，
+        人会以为是自己的操作没生效）。
+        """
+        self.setVisible(bool(blocked or self._target is not None))
 
     def _on_next(self) -> None:
         if self._target is not None:

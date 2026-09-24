@@ -7,13 +7,13 @@
    padding 抄过来改；**改了 base.qss 的 padding，这里也要跟着改**，否则按下去会跳。
    写死 px 不受字号缩放影响（_scale_px 只缩 font-size 与 min/max-height）。 */
 
-/* ── 侧栏导航 ── */
-#sideNav QPushButton:pressed {
-    background-color: @{bg.chrome|darken:12};
+/* ── 侧栏导航（2026-09-24 得到式侧栏，见 ui/widgets/sidebar.py）：按下压一档 ── */
+QPushButton#navItem:pressed {
+    background-color: @{bg.navHover|darken:6};
 }
 
-#sideNav QPushButton:checked:pressed {
-    background-color: @{bg.chrome|darken:6};
+QPushButton#navItem:checked:pressed {
+    background-color: @{bg.navActive|darken:4};
 }
 
 /* ── 通用 btnRole ── */

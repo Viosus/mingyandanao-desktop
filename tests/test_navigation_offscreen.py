@@ -8,6 +8,11 @@
 2. `_go(key)` 的旧调用不破（main.py 的自检循环依赖它）；
 3. 带参数跳转会走到 on_enter/apply_params，并返回中文结果（AI 回灌用）；
 4. 提示条的按钮点下去能发出正确的跳转请求。
+
+这一份的窗口都**不 show**（`main.py --selftest` 走的就是这种窗口）：分栏开没开只能判
+`is_*()`（看 isHidden），宽度在没 show 的窗口上不可信（2026-09-24 改版那条约定）。
+2026-09-24 起对话从左边常驻栏挪到右半边、启动时收着；`_go("chat")` 打开的是占满工作区的
+明言AI 页（照抄得到大脑，CLAUDE.md「外壳换成得到大脑那样」第 2 点）。
 """
 
 from __future__ import annotations
@@ -38,19 +43,23 @@ def _window():
 def test_legacy_go_still_works() -> None:
     """`_go(key)` 不带参数的旧调用必须继续可用（main.py 自检循环靠它）。
 
-    v0.2 起对话常驻左侧、不在页面栈里，所以 `_go("chat")` 走的是「展开对话栏」
-    那条路——`_pages` 里仍有它（自检要遍历），但栈不会切过去。
+    对话不在页面栈里，所以 `_go("chat")` 不切栈——`_pages` 里仍有它（自检要遍历）。
+    2026-09-24 起它打开的是**占满工作区的明言AI 页**（原先是「展开左边的对话栏」）；
+    新加的首页 "home" 也在 `_pages` 里，同样要走得通。
     """
     win = _window()
-    for key in win._pages:  # noqa: SLF001
+    keys = list(win._pages)  # noqa: SLF001
+    assert "home" in keys and "chat" in keys
+    for key in keys:
         said = win._go(key)  # noqa: SLF001
-        assert isinstance(said, str) and said
+        assert isinstance(said, str) and said, f"_go({key!r}) 没回话"
         if key == "chat":
-            # 窗口没 show 时分栏按比例缩到实际宽度，所以只断言「没被折叠」，
-            # 不断言绝对像素（那会锁死一个跟窗口尺寸相关的偶然值）
-            assert win._split.sizes()[0] > 0      # noqa: SLF001
+            # 窗口没 show：判开没开只看 isHidden（is_chat_page），不看宽度
+            assert win.is_chat_page(), "_go('chat') 没把明言AI 页打开"
         else:
+            assert win.is_workspace_open(), f"_go({key!r}) 之后工作区还收着"
             assert win._stack.currentWidget() is win._pages[key]  # noqa: SLF001
+            assert win.current_page_key() == key
 
 
 def test_go_returns_chinese_result() -> None:
@@ -136,7 +145,8 @@ def test_enter_leave_lifecycle() -> None:
 
 
 def test_history_and_back() -> None:
-    """历史只记页面栈里的页；对话常驻不参与前进后退。"""
+    """历史只记页面栈里的页；对话不在栈里，不参与前进后退
+    （从明言AI 页返回那一截由 tests/test_shell_layout_offscreen.py 锁）。"""
     win = _window()
     win._go("pricing")  # noqa: SLF001
     win._go("orders")   # noqa: SLF001
@@ -223,27 +233,37 @@ def test_pages_show_actionable_hint_when_empty(tmp_path, monkeypatch) -> None:
     assert not check._bar.isHidden()           # noqa: SLF001
 
 
-# ---------------------------------------------------------------- 对话常驻
+# ---------------------------------------------------------------- 明言AI 栏（原「对话常驻」）
 
 def test_chat_panel_collapses_and_reopens() -> None:
-    """对话栏可折叠：折起来工作区占满，再展开回来。"""
-    win = _window()
-    assert win._split.sizes()[0] > 0        # noqa: SLF001 - 默认展开
+    """对话栏可折叠：折起来工作区占满，再展开回来。
 
-    assert win.toggle_chat() is False
-    assert win._split.sizes()[0] == 0       # noqa: SLF001 - 真折没了
+    2026-09-24 起启动时 AI 栏收着，所以先展开再收。窗口没 show（自检那种）：
+    「真折没了」= 那一格 `isHidden()`，不是宽度 0（没 show 的窗口宽度本来就不可信，
+    收起也不许只把宽度拖成 0、留一根孤零零的分隔条）。
+    """
+    win = _window()
+    assert not win.is_chat_open()           # 启动收着
 
     assert win.toggle_chat() is True
-    assert win._split.sizes()[0] > 0        # noqa: SLF001
+    assert win.is_chat_open() and win.is_workspace_open(), "展开应是右半边，工作区还在"
+
+    assert win.toggle_chat() is False
+    assert win._chat_holder.isHidden(), "没真折没"          # noqa: SLF001
+    assert win.is_workspace_open() and win.chat_width() == 0
+
+    assert win.toggle_chat() is True
+    assert win.is_chat_open()
 
 
 def test_go_chat_expands_collapsed_panel() -> None:
-    """折起来之后 AI 说「我们聊聊」也能把它叫回来。"""
+    """折起来之后 AI 说「我们聊聊」也能把它叫回来（现在叫回来的是明言AI 页）。"""
     win = _window()
     win.toggle_chat()
-    assert win._split.sizes()[0] == 0       # noqa: SLF001
+    win.toggle_chat()
+    assert not win.is_chat_open()
     said = win._go("chat")                  # noqa: SLF001
-    assert win._split.sizes()[0] > 0        # noqa: SLF001
+    assert win.is_chat_open() and win.is_chat_page()
     assert "对话" in said
 
 

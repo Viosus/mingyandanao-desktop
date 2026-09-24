@@ -648,7 +648,8 @@ def _kb_search(conn: sqlite3.Connection, args: dict) -> str:
 #: kb_add 可绑定的页面（与 activity/ui_actions.KNOWN_PAGES 保持一致，测试锁定；
 #: 不含 chat——对话常驻左侧，绑它没有意义）
 _ACTION_PAGES = ("orders", "format", "check", "pricing", "deliver",
-                 "excel", "form", "dict", "kb", "settings", "about")
+                 "excel", "form", "dict", "kb", "settings", "about",
+                 "home")
 
 
 def _kb_add(conn: sqlite3.Connection, args: dict) -> str:
@@ -659,7 +660,8 @@ def _kb_add(conn: sqlite3.Connection, args: dict) -> str:
         return "参数缺失：title 与 body 都必填"
     if kind not in ("note", "action"):
         return "kind 只能是 note（知识条目）或 action（常用功能）"
-    # 常用功能可绑页面（第 8 条）：绑了之后索引栏里点一下就带参数跳过去。
+    # 常用功能可绑页面（第 8 条）：绑了之后侧栏「搜索」（Ctrl+K）的「常用功能」里点一下就带参数跳过去
+    # （原先是索引栏，2026-09-24 改版退休）。
     # 页面名册与界面动作同一份（activity/ui_actions.KNOWN_PAGES 是 UI 层的表，
     # bll 不许 import ui/activity——这里按约定复刻同一组 key，有测试锁两边一致）。
     action_json = ""
@@ -679,7 +681,7 @@ def _kb_add(conn: sqlite3.Connection, args: dict) -> str:
     conn.commit()
     said = f"已记入记录库（条目 id={cur.lastrowid}）"
     if action_json:
-        said += f"，已绑定到「{page}」页——索引栏的常用功能里点一下就能跳"
+        said += f"，已绑定到「{page}」页——侧栏「搜索」（Ctrl+K）的「常用功能」里点一下就能跳"
     return said
 
 
@@ -1307,7 +1309,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"keyword": {"type": "string"}}, ["keyword"]), _kb_search, True),
     ToolSpec("kb_add",
              "往记录库添加条目（kind=note 罕见情况知识 / action 常用功能）。"
-             "常用功能可用 page（+可选 keyword）绑定一个页面，索引栏里点一下就跳。"
+             "常用功能可用 page（+可选 keyword）绑定一个页面，"
+             "侧栏「搜索」（Ctrl+K）的「常用功能」里点一下就跳。"
              "写操作，需用户确认",
              _p({"kind": {"type": "string"}, "title": {"type": "string"},
                  "body": {"type": "string"},

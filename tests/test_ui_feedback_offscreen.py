@@ -72,6 +72,7 @@ _DRAG_PAGES = [
     ("activity.chat_activity", "ChatActivity"),
     ("activity.format_activity", "FormatActivity"),
     ("activity.excel_activity", "ExcelActivity"),
+    ("activity.home_activity", "HomeActivity"),    # 2026-09-24 首页：拖进来挂成会话框附件
 ]
 
 

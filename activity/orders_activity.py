@@ -36,7 +36,7 @@
 - 导入走 bll/sources/importer.import_file 同一条路：当前客户 / 当前单号随文件带过去
   （files.customer / order_id），图纸这类只登记档案的文件才能在该客户、该单号下找到。
 - 「导入资料」按钮点开是手工 QMenu（不用 setMenu：Qt 会画三角箭头，违反铁律 5；
-  写法照 ui/widgets/stage_bar.py 的「更多」）。
+  写法照 ui/widgets/sidebar.py 的右键菜单；原先照的阶段条「更多」2026-09-24 随改版退休）。
 - 价格字段本页不显示；订单文书含价，导出前查看价权限（口径同带价料单）。
 - 阶段条 / AI 带的 {"focus": "import"} 落到本页：**不弹文件框**，只把焦点放到按钮并说清。
 - 三个页签的数据出自 bll/store/customer_overview.build_overview 一次取齐。
@@ -96,7 +96,7 @@ _CHAT_FILTER = "聊天记录 (*.txt *.csv);;所有文件 (*.*)"
 class OrdersActivity(PageDragFeedback, PageActivity):
     page_key = "orders"
     theme_key = "order"
-    page_title = "接单"
+    page_title = "资源"          # 2026-09-24 改版：侧栏上叫「资源」（原「接单」），key 不变
 
     #: 测试时置 False：预览弹窗只建不 exec，「导入资料」的菜单只建不弹（模态会把离屏测试卡死）
     _exec_dialogs = True
@@ -2483,17 +2483,89 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     # ================================================================ 定位（AI 跳转与阶段条都走这里）
 
     def apply_params(self, params: dict) -> str:
-        """按参数定位：填客户 / 单号进检索栏、切页签、按关键词定位到某一行。返回中文人话。"""
+        """按参数定位：锁定某一单（`order_id`）、填客户 / 单号进检索栏、切页签、按关键词定位到某一行。
+        返回中文人话。"""
         params = params or {}
         said: list[str] = []
 
+        def _clear_locating_filters(keep_customer: str = "", keep_order_no: str = "") -> None:
+            """检索栏只留这一趟点名的那一格，其余的定位条件清掉（2026-09-24 对抗式复核 #21）。
+
+            原先只写给到的那一格、别的格原样留着：先从 Ctrl+K 点了客户「米兰之窗」，再点合同号
+            「JX-B-002」（另一家的单），客户框里的米兰之窗还在，订单表只剩米兰之窗那一单、
+            要找的那一单被筛没了——而这边回的话是「已锁定合同号 JX-B-002」。
+            点名了合同号就不再按客户筛，点名了客户就不再按合同号筛；任务单号、项目名、业务员、
+            日期、等级这些是上一回留下的，一样会把要看的那一行筛掉。
+            """
+            self._f_customer.setText(keep_customer)
+            self._f_order_no.setText(keep_order_no)
+            for w in (self._f_task_no, self._f_project, self._f_salesman,
+                      self._f_date_from, self._f_date_to):
+                w.clear()
+            self._f_grade.blockSignals(True)
+            self._f_grade.setCurrentIndex(0)
+            self._f_grade.blockSignals(False)
+
+        # ---- 按主键锁定一单（首页「导出合同」按 id 交接，2026-09-24 对抗式复核 #2 / #7）----
+        # 合同号会重（老库没有唯一索引）、会带空白、会在别的机器上刚换过号，也可能压根是空的；
+        # 按号反查就会认错单或查不到、当场弹建号框。id 就是这一单本身。
+        # 锁定只记 id、**不往合同号框里写字**（同 `_export_row_doc`）；这一单被检索栏筛掉了
+        # 才清掉定位条件再列一遍（`current_order_id` 只认列出来的行），清了要说。
+        order_missing = False
+        raw_id = params.get("order_id")
+        order_id: int | None = None
+        if raw_id is not None and not isinstance(raw_id, bool):
+            try:
+                order_id = int(raw_id)
+            except (TypeError, ValueError):
+                order_id = None
+        if raw_id is not None and order_id is None:
+            order_missing = True
+            said.append(f"没认出要锁定的是哪一单（编号「{raw_id}」不是一个订单编号）")
+        elif order_id is not None:
+            self._picked_order_id = order_id
+            self.refresh()
+            if not self._db_why and self.current_order_id() != order_id:
+                boxes = (self._f_customer, self._f_order_no, self._f_task_no, self._f_project,
+                         self._f_salesman, self._f_date_from, self._f_date_to)
+                before = ([w.text() for w in boxes], self._f_grade.currentIndex())
+                _clear_locating_filters()
+                self._picked_order_id = order_id
+                self.refresh()
+                if not self._db_why and self.current_order_id() == order_id:
+                    said.append("检索栏里原先的条件把这一单筛掉了，已清掉")
+                elif not self._db_why:
+                    # 清了也找不到 = 库里本来就没有这一单：人原先的检索条件原样放回去，
+                    # 不为一个不存在的单把他的视野换掉
+                    for w, text in zip(boxes, before[0]):
+                        w.setText(text)
+                    self._f_grade.blockSignals(True)
+                    self._f_grade.setCurrentIndex(before[1])
+                    self._f_grade.blockSignals(False)
+                    self._picked_order_id = None
+                    self.refresh()
+            if self._db_why:
+                order_missing = True
+                said.append(f"没能定位这一单：打不开数据库——{self._db_why}")
+            elif self.current_order_id() != order_id:
+                # 删掉了（或别的机器上刚删）：别让一个不存在的 id 挂着，更别让导出落到别的单上
+                self._picked_order_id = None
+                order_missing = True
+                said.append(f"库里已经找不到这一单了（订单编号 {order_id}），可能刚被删掉")
+            else:
+                no = self.current_order_no()
+                said.append(f"已锁定合同号「{no}」" if no
+                            else f"已锁定这一单（订单编号 {order_id}，还没有合同号）")
+
         customer = str(params.get("customer") or "").strip()
         order_no = str(params.get("order_no") or "").strip()
-        if customer or order_no:
-            if customer:
-                self._f_customer.setText(customer)
+        if order_id is None and not order_missing and (customer or order_no):
+            _clear_locating_filters(customer, order_no)
             if order_no:
-                self._f_order_no.setText(order_no)
+                # 明说了哪一单就是哪一单：之前人手点中的那一行不许再压过它（2026-09-24 查出：
+                # `current_order_id` 优先认点中的行，于是「先点了 B、再从首页 / 报价页回程点名 A
+                # 出合同」出的是 B）
+                self._picked_order_id = None
             self.refresh()
             if self._db_why:
                 # 这句回给 AI 转述：库没打开就不能说「库里没有叫 X 的客户」（2026-09-15）
@@ -2522,8 +2594,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         elif focus == "export":
             # 报价页「报价完成，回去出单」跳回来：接着出**当初点的那一种**（2026-09-05 第 2 条；
             # 2026-09-14 起订单与合同是两个按钮，`doc` 带着当初点的是哪一个）
-            said.append(self._export_doc("contract" if str(params.get("doc") or "") == "contract"
-                                         else "order"))
+            what = "合同" if str(params.get("doc") or "") == "contract" else "订单"
+            if order_missing:
+                # 点名的那一单锁不上：此刻的「当前单」是别的（或没有），照出就出错单、或弹一个
+                # 不相干的建号框（2026-09-24 对抗式复核 #2）
+                said.append(f"{what}没有导出")
+            else:
+                said.append(self._export_doc("contract" if what == "合同" else "order"))
         elif focus == "customer":
             said.append(self.customer_profile_dialog())
 

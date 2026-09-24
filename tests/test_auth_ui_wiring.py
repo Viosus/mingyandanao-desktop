@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """账号系统在界面上真的接通了没有（2026-09-14 补的那批测试缺口）。
 
-复核指出这几处「代码写了、没有任何用例走到」：顶栏的「已登录」那一支、`MainWindow.refresh_identity`
-的转发、设置页账号面板的内容、`db.connection_status` 里那句登录提示。
+复核指出这几处「代码写了、没有任何用例走到」：顶栏的「已登录」那一支（2026-09-24 改版后是侧栏
+头像块）、`MainWindow.refresh_identity` 的转发、设置页账号面板的内容、`db.connection_status` 里那句登录提示。
 **「零调用 / 零用例」这件事在这个仓库咬过两次**（`blobs.upload_pending` 写好没人调；
 `auth_provision.connect_account_service` 与 `status_text` 从落地到删除全程零调用），所以补上。
 
@@ -50,39 +50,44 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-# ================================================================ 顶栏
+# ================================================================ 侧栏头像块（原顶栏身份，2026-09-24 改版搬来）
 
-def test_header_shows_the_name_when_logged_in(app, tmp_path, monkeypatch):
-    """「已登录」那一支此前没有任何用例——只测过「隐藏」和「未登录」两态。"""
-    from ui.widgets.header_bar import HeaderBar
+def test_sidebar_account_shows_the_name_when_logged_in(app, tmp_path, monkeypatch):
+    """「已登录」那一支此前没有任何用例——只测过「隐藏」和「未登录」两态。
+
+    顶栏 2026-09-24 退休，身份搬进侧栏最底下的头像块；这条仍走**真签的令牌**一路过
+    `current_identity`（不是手捏一个 Identity），锁的是「登录了，界面上真的看得到是谁、哪家公司」。
+    """
+    from ui.widgets.sidebar import Sidebar
 
     cfg = _cfg(tmp_path)
     monkeypatch.setattr(service, "load_auth_config", lambda: cfg)
-    bar = HeaderBar()
+    bar = Sidebar()
     bar.refresh_identity()
-    assert bar._identity.isVisibleTo(bar)                      # noqa: SLF001
-    assert "张三" in bar._identity.text()                       # noqa: SLF001
-    assert "未登录" not in bar._identity.text()                 # noqa: SLF001
+    assert not bar._account.isHidden()                         # noqa: SLF001
+    assert bar.account_text() == "张三"
+    assert "专业" in bar.account_detail() and "jxqc" in bar.account_detail()
+    assert "未登录" not in bar.account_text() + bar.account_detail()
     bar.deleteLater()
     app.processEvents()
 
 
 def test_main_window_forwards_refresh_identity(app, monkeypatch):
-    """设置页登录/登出后靠 MainWindow.refresh_identity 刷顶栏；这条转发此前没测过。"""
+    """设置页登录/登出后靠 MainWindow.refresh_identity 刷身份（改版后是侧栏头像块）；这条转发此前没测过。"""
     from activity.main_window import MainWindow
 
     win = MainWindow()
     calls: list[int] = []
-    monkeypatch.setattr(win._header, "refresh_identity",                 # noqa: SLF001
+    monkeypatch.setattr(win._sidebar, "refresh_identity",                # noqa: SLF001
                         lambda: calls.append(1))
     win.refresh_identity()
     assert calls == [1]
 
-    # 顶栏刷不出来不该拦住主流程（构造窗口时也调它，异常吞掉）
+    # 头像块刷不出来不该拦住主流程（设置页登录/登出之后调它，异常吞掉）
     def boom():
-        raise RuntimeError("顶栏炸了")
+        raise RuntimeError("头像块炸了")
 
-    monkeypatch.setattr(win._header, "refresh_identity", boom)           # noqa: SLF001
+    monkeypatch.setattr(win._sidebar, "refresh_identity", boom)          # noqa: SLF001
     win.refresh_identity()                                               # 不抛就算过
     win.close()
     win.deleteLater()
