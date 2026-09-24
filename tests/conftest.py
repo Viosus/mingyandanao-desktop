@@ -80,6 +80,22 @@ def _isolate_blob_cache(tmp_path_factory, monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _isolate_convert_log(tmp_path_factory, monkeypatch):
+    """`转格式记录.log` 落临时目录，绝不追加到开发机的 `<data_root>/转格式记录.log`。
+
+    2026-09-24 迁仓比对 E 盘与抢救副本时抓到的，是同一类伤害的第四回：`convert_log.log_path()`
+    走真实 `data_root()`，于是**每跑一遍全套测试，真数据盘上的回执就多出几十条测试产生的记录**
+    ——那份日志本来是拿来数「模型忘了哪几条规矩」的，混进测试数据，数出来的就不是真事。
+    要验证真实日志位置的测试自己 monkeypatch `log_path` 回去即可。
+    """
+    from bll.formats import convert_log
+
+    sandbox = tmp_path_factory.mktemp("convert_log")
+    monkeypatch.setattr(convert_log, "log_path", lambda: Path(sandbox) / convert_log.LOG_NAME)
+    yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _close_qt_windows_before_exit():
     """跑完把 Qt 的窗口收干净再让解释器退出。

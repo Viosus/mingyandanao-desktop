@@ -29,6 +29,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def main() -> int:
+    # **先隔离库，再建窗口**（2026-09-24 补）：这个脚本会把每一页 `_go` 一遍，而接单页
+    # refresh() 里有「无号单自动补 LS 号」这条写操作——2026-09-11 一次自检就这样改了公司云库
+    # 84 张单的合同号。`main.py --selftest` 当天就堵上了，这里一直没堵：构建树的 data_root
+    # 指着真数据、机器又登录着，跑一次排查就是一次生产写入。**验证动作不许改生产数据。**
+    from main import _isolate_db_for_selftest, selftest_menu_targets
+
+    print("库已隔离到临时目录：", _isolate_db_for_selftest())
+
     from PySide6.QtCore import QPoint, QTimer
     from PySide6.QtWidgets import QApplication, QTableWidget
 
@@ -83,18 +91,14 @@ def main() -> int:
             finally:
                 close_popups()
 
-    # ---- 已知的三个弹出菜单（与 main.py 的闸门同一批，这里再点一次） ----
-    targets = [
-        ("阶段条『更多』", getattr(window, "_stage_bar", None), "_show_more"),
-        ("接单页『导入资料』", pages.get("orders"), "_show_import_menu"),
-        ("核对页『点核对框』", pages.get("check"), "show_box_menu"),
-        ("眼睛的右键菜单", getattr(window, "_eye", None), "show_menu"),
-    ]
-    for label, owner, attr in targets:
-        fn = getattr(owner, attr, None)
-        if fn is None:
-            failures.append((label, "找不到入口，接口改名了？"))
-            continue
+    # ---- 已知的弹出菜单：与 main.py 自检闸门**同一份名单**（2026-09-24 起不再各抄一份：
+    # 以前这里手抄了四条，自检那边已经五条，改版时两边各改各的就会漏） ----
+    try:
+        targets = selftest_menu_targets(window)
+    except RuntimeError as exc:
+        failures.append(("弹出菜单名单", str(exc)))
+        targets = []
+    for label, fn in targets:
         try:
             for ms in (60, 200, 500):
                 QTimer.singleShot(ms, close_popups)
@@ -106,7 +110,7 @@ def main() -> int:
         finally:
             close_popups()
 
-    print(f"\n点了 {checked} 处（每张表的右键 + 三个弹出菜单）。")
+    print(f"\n点了 {checked} 处（每张表的右键 + {len(targets)} 个弹出菜单）。")
     if failures:
         print(f"\n!! {len(failures)} 处点不动：")
         for what, why in failures:

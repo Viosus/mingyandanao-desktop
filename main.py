@@ -73,6 +73,7 @@ def _selftest_menus(window, QTimer) -> int:
     这样同类问题在**出包那一刻**就被拦住，不会再等用户去发现。
 
     任何一个菜单弹不出来都直接抛，让自检失败——**别拿一个点不开菜单的包去发版**。
+    名单见 `selftest_menu_targets`，`tools/win7_click_sweep.py` 用的是同一份。
     """
     from PySide6.QtWidgets import QApplication
 
@@ -88,8 +89,21 @@ def _selftest_menus(window, QTimer) -> int:
             QTimer.singleShot(ms, close_popup)
         fn()
 
-    # 属性名写错就等于没测——所以这里**取不到就抛**，不静默跳过
-    # （第一版把 `_stage_bar` 写成了 `_stage`，结果用户报的那个菜单恰恰没被测到）
+    n = 0
+    for _label, fn in selftest_menu_targets(window):
+        exercise(fn)
+        n += 1
+    return n
+
+
+def selftest_menu_targets(window) -> list:
+    """要真 exec 一遍的弹出菜单名单：[(说明, 可调用对象)]。**取不到就抛**，不静默跳过。
+
+    自检（`_selftest_menus`）与 Win7 排查（`tools/win7_click_sweep.py`）共用这一份
+    （2026-09-24 收成一份：以前那边手抄四条、这边五条，改版时两边各改各的必然漏）。
+    属性名写错就等于没测——第一版把 `_stage_bar` 写成了 `_stage`，结果用户报的那个菜单
+    恰恰没被测到，所以缺一条就让自检失败。
+    """
     targets = [
         ("阶段条『更多』", getattr(window, "_stage_bar", None), "_show_more"),
         ("接单页『导入资料』", getattr(window, "_pages", {}).get("orders"),
@@ -105,15 +119,14 @@ def _selftest_menus(window, QTimer) -> int:
         # 所以另拆了 `show_menu()`。Win7 那次事故栽的正是「菜单从没被真正 exec 过」。
         ("眼睛的右键菜单", getattr(window, "_eye", None), "show_menu"),
     ]
-    n = 0
+    out = []
     for label, owner, attr in targets:
         if owner is None or not hasattr(owner, attr):
             raise RuntimeError(
                 f"自检找不到「{label}」的入口（{attr}）——接口改名了？"
                 "菜单没被真正点过，等于这道闸门是空的，先修这里。")
-        exercise(getattr(owner, attr))
-        n += 1
-    return n
+        out.append((label, getattr(owner, attr)))
+    return out
 
 
 def _isolate_db_for_selftest() -> str:

@@ -1,0 +1,169 @@
+"""工具与验证动作的护栏：**验证动作不许改生产数据**、排查脚本与自检用同一份菜单名单、
+Win7 构建脚本不许拿坏掉的 .git 去盖好的。
+
+2026-09-24 迁仓时补（E 盘文件系统损坏，仓库搬到 D:\\明言大脑电脑版）。当天查出三处口子：
+
+1. `tools/win7_click_sweep.py` / `win7_dialog_sweep.py` 建 MainWindow 之前**没隔离库**。
+   两个脚本都把每一页 `_go` 一遍，而接单页 refresh() 里有「无号单自动补 LS 号」这条写操作
+   ——2026-09-11 一次 `--selftest` 就这样改了公司云库 84 张单的合同号。自检当天堵上了，
+   这两个脚本一直开着：构建树的 data_root 指着真数据、机器登录着，跑一次排查就是一次生产写入。
+2. 两个脚本与 `main.py --selftest` **各抄一份弹出菜单名单**（这边四条、那边五条），
+   改版时各改各的必然漏。现在只有 `main.selftest_menu_targets(window)` 一份。
+3. `tools/build_win7.ps1` 的 `/MIR` 连 .git 一起镜像到 `C:\\erpf7\\src`。**.git 不能排除**
+   （ERPF_win7.spec 的 `_git_state` 在那里读 HEAD 写进 build_info.json，publish_release 的
+   放行审拿它比对仓库，排除了每个 Win7 包都发不出去），要防的是「坏 .git 盖掉好 .git」
+   ——所以镜像之前先体检，不过就停。
+
+另外把 `转格式记录.log` 也隔离进沙盒：之前每跑一遍全套测试都往真实 data_root 追加几十条
+测试产生的回执（同 conftest 里 ui.yaml / 真库 / 取件缓存那三回是一类伤害）。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+_app = QApplication.instance() or QApplication([])
+
+
+def _src(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8-sig")
+
+
+def test_both_sweeps_isolate_the_database_before_building_the_window() -> None:
+    """排查脚本先隔离库、后建窗口——顺序反了等于没隔离（建页就会连库）。"""
+    for rel in ("tools/win7_click_sweep.py", "tools/win7_dialog_sweep.py"):
+        src = _src(rel)
+        body = src[src.index("def main("):]
+        assert "_isolate_db_for_selftest()" in body, f"{rel} 没有隔离库"
+        assert body.index("_isolate_db_for_selftest()") < body.index("MainWindow()"), \
+            f"{rel} 在建 MainWindow 之后才隔离库，建页那一刻已经连上真库了"
+
+
+def test_click_sweep_uses_the_same_menu_list_as_selftest() -> None:
+    """弹出菜单名单只有一份：click sweep 从 main.selftest_menu_targets 取，不再手抄。"""
+    src = _src("tools/win7_click_sweep.py")
+    assert "selftest_menu_targets(window)" in src
+    assert "_show_more" not in src, "click sweep 里又手抄了菜单入口，改版时两边会各改各的"
+
+
+def test_selftest_uses_the_shared_menu_list() -> None:
+    src = _src("main.py")
+    body = src[src.index("def _selftest_menus("):]
+    body = body[:body.index("\ndef ")]
+    assert "selftest_menu_targets(window)" in body
+
+
+def test_every_selftest_menu_target_resolves_on_a_real_window() -> None:
+    """名单上每一条都取得到、都是可调用的——取不到要抛，不许静默跳过（空闸门）。"""
+    import main
+    from activity.main_window import MainWindow
+
+    win = MainWindow()
+    try:
+        targets = main.selftest_menu_targets(win)
+        assert len(targets) >= 5
+        labels = [label for label, _ in targets]
+        assert len(set(labels)) == len(labels), "名单里有重复的条目"
+        for label, fn in targets:
+            assert callable(fn), f"「{label}」的入口不可调用"
+    finally:
+        win.close()
+
+
+def test_selftest_menu_targets_raises_when_an_entry_is_missing() -> None:
+    """接口改名时要让自检失败，而不是少测一个菜单还报绿。"""
+    import pytest
+
+    import main
+
+    class _Bare:
+        _pages: dict = {}
+
+    with pytest.raises(RuntimeError, match="自检找不到"):
+        main.selftest_menu_targets(_Bare())
+
+
+def _step(src: str, needle: str) -> int:
+    """脚本里某一步**代码**的位置（跳过注释行，注释里常常提到同样的字样）。"""
+    pos = 0
+    for line in src.splitlines(keepends=True):
+        if needle in line and not line.lstrip().startswith("#"):
+            return pos + line.index(needle)
+        pos += len(line)
+    raise AssertionError(f"build_win7.ps1 里找不到这一步：{needle}")
+
+
+def test_build_win7_checks_git_health_before_touching_anything() -> None:
+    """体检在**挪真配置、镜像之前**；不过就 throw。.git 不在排除表里（排除了发不了版）。"""
+    src = _src("tools/build_win7.ps1")
+    check = _step(src, 'Assert-GitHealthy $repo "源仓库"')
+    move_cfg = _step(src, 'Get-ChildItem (Join-Path $src "config")')
+    mir = _step(src, "& robocopy $repo $src /MIR")
+    assert check < move_cfg < mir, "体检必须在挪配置与镜像之前，不过就一个字节都不动"
+    exclude_line = next(line for line in src.splitlines() if line.startswith("$exclude"))
+    assert "'.git'" not in exclude_line, \
+        ".git 不能排除：ERPF_win7.spec 的 _git_state 与 publish_release 放行审都靠它"
+
+
+def test_build_win7_git_check_is_real() -> None:
+    """三处坑都堵上：git 找不到不许空过；全量 fsck（不是 --connectivity-only）；
+    仓库根按脚本位置取（从 tools\\ 里跑时 `git -C` 往上找得到仓库，体检照过而 /MIR 只镜像 tools\\）。"""
+    src = _src("tools/build_win7.ps1")
+    func = src[src.index("function Assert-GitHealthy"):]
+    func = func[:func.index("\n}\n") if "\n}\n" in func else func.index("\r\n}\r\n")]
+    assert "rev-parse --verify HEAD" in func and "fsck --no-dangling" in func
+    assert "--connectivity-only" not in func, "只查连通性看不出「.idx 完好、包里数据坏了」"
+    assert "*> $null" not in func, "git 自己说的原因要带进报错，不能扔掉"
+    assert _step(src, "Get-Command git") < _step(src, 'Assert-GitHealthy $repo "源仓库"')
+    assert "$repo = Split-Path $PSScriptRoot -Parent" in src
+    assert "(Get-Location).Path" not in src
+
+
+def test_build_win7_rechecks_the_mirrored_git_after_restoring_configs() -> None:
+    """镜像那几秒里别的会话提交或 gc，目标那份 refs 会指向没拷过去的对象——拷完再查一次；
+    而且要在真配置放回去之后查，查不过也不能把 llm.yaml 困在 config_kept 里。"""
+    src = _src("tools/build_win7.ps1")
+    mir = _step(src, "& robocopy $repo $src /MIR")
+    restore = _step(src, 'ForEach-Object { Move-Item $_.FullName (Join-Path $src "config")')
+    recheck = _step(src, 'Assert-GitHealthy $src "构建树"')
+    sync_exit = _step(src, "if ($SyncOnly)")
+    assert mir < restore < recheck < sync_exit
+
+
+def test_build_win7_has_a_sync_only_switch() -> None:
+    src = _src("tools/build_win7.ps1")
+    assert re.search(r"\[switch\]\$SyncOnly", src)
+    restore = _step(src, 'ForEach-Object { Move-Item $_.FullName (Join-Path $src "config")')
+    sync_exit = _step(src, "if ($SyncOnly)")
+    assert restore < sync_exit, "-SyncOnly 要在真配置放回去之后才退出，否则 llm.yaml 困在 config_kept 里"
+    assert sync_exit < _step(src, "PyInstaller ERPF_win7.spec"), "-SyncOnly 要在构建之前就停"
+
+
+def test_build_win7_keeps_its_bom() -> None:
+    """PowerShell 5.1 见不到 BOM 就按 GBK 解析，中文注释直接抛 ParserError（2026-09-09 撞过）。"""
+    assert (ROOT / "tools" / "build_win7.ps1").read_bytes()[:3] == b"\xef\xbb\xbf"
+
+
+def test_convert_log_never_lands_in_the_real_data_root() -> None:
+    """跑测试时 `转格式记录.log` 落沙盒，绝不追加到开发机的真数据盘。"""
+    from bll.config import data_root
+    from bll.formats import convert_log
+
+    path = convert_log.log_path()
+    assert path is not None
+    try:
+        real = data_root().resolve()
+    except OSError:
+        return
+    assert real not in path.resolve().parents, f"测试的转格式回执写进了真数据盘：{path}"

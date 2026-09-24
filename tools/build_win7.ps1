@@ -16,21 +16,61 @@
 #
 # 前置：Python 3.8 环境在 $Venv（建法见 docs/发版与运维.md）。
 
+#
+# 只同步不构建：`.\tools\build_win7.ps1 -SyncOnly`——把源码镜像到 $src 就停，给 Win7 三关排查
+# （win7_qt_scan / win7_click_sweep / win7_dialog_sweep）准备好 ASCII 路径下的最新源码，
+# 不跑 PyInstaller（2026-09-24 加：改版期间每个阶段都要跑三关，不必每次都出一个包）。
+
 param(
     [string]$AsciiRoot = "C:\erpf7",
-    [string]$Venv      = "C:\erpf7\venv"
+    [string]$Venv      = "C:\erpf7\venv",
+    [switch]$SyncOnly
 )
 
 # 【不要设 ErrorActionPreference = "Stop"】PowerShell 5.1 会把原生程序写到 stderr 的
 # 每一行都包成 ErrorRecord，PyInstaller 的 INFO 全走 stderr，于是构建刚开头就被
 # 当成错误中断（2026-09-09 撞到）。这里一律**显式查 $LASTEXITCODE**。
 $ErrorActionPreference = "Continue"
-$repo = (Get-Location).Path
+# 仓库根按**脚本自己的位置**取，不按当前目录（2026-09-24 对抗式复核逮到）：从 tools\ 里跑的话
+# 当前目录是 tools，`git -C` 会往上找到仓库、下面的体检照样通过，接着 /MIR 只把 tools\
+# 镜像过去——反手就把 C:\erpf7\src\.git 删了，正是那道体检要防的事。
+$repo = Split-Path $PSScriptRoot -Parent
 $src  = Join-Path $AsciiRoot "src"
 
 if (-not (Test-Path "$Venv\Scripts\python.exe")) {
     throw "找不到 Python 3.8 环境：$Venv。先按 docs/发版与运维.md 建好再跑。"
 }
+
+# 【先体检 .git 再镜像】2026-09-24 E 盘文件系统损坏时查明：下面那条 /MIR **连 .git 一起镜像**，
+# 而那份镜像过去的 .git 是构建树 `C:\erpf7\src` 里唯一的历史——ERPF_win7.spec 的 `_git_state`
+# 在那里读 HEAD 与工作树干净与否写进 build_info.json，publish_release 的放行审拿它比对仓库。
+# 所以 .git **不能排除**（排除了每个 Win7 包都会被拒发，理由还指向一个不存在的脏树），
+# 要防的是「拿一份坏掉的 .git 盖掉好的」：当天 E 盘那份父提交读不出来，从它跑一次构建，
+# 就会把缺对象的历史整份盖到 C 盘。体检不过就停，一个字节都不同步。
+# 注意：C:\erpf7\src\.git 是**镜像目标，不是备份**——体检只保证不用坏的盖好的，
+# 保证不了它一直在；真正的备份另放（见 CLAUDE.md 迁仓那一条）。
+#
+# 体检的三处细节（2026-09-24 对抗式复核逮到，PowerShell 5.1 实测）：
+# ① **先确认 git 在**：`& 不存在的命令 *> $null` 只报一句 CommandNotFound、脚本照走，
+#    `$LASTEXITCODE` 还是上一个程序留下的 0——两道体检就这么空过了。
+# ② **不用 --connectivity-only**：它不读对象内容、不验包校验和，「.idx 完好、包里数据坏了」
+#    （正是 E 盘那种坏法）它看不出来。全量 fsck 在这个仓库上约 3 秒，值得。
+# ③ **把 git 自己的话带进报错**：原先 `*> $null` 把原因（不是仓库 / 所有权 / 缺对象）一并扔了。
+function Assert-GitHealthy([string]$where, [string]$what) {
+    $out = & git -C $where rev-parse --verify HEAD 2>&1
+    if ($LASTEXITCODE -eq 0) { $out = & git -C $where fsck --no-dangling 2>&1 }
+    if ($LASTEXITCODE -ne 0) {
+        $why = ($out | Select-Object -Last 4 | ForEach-Object { "$_" }) -join "；"
+        throw "$what（$where）的 .git 读不全：$why"
+    }
+}
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    throw "找不到 git，没法先体检仓库的 .git——为了不拿一份坏掉的历史去盖 $src，这次不同步。"
+}
+if (-not (Test-Path (Join-Path $repo ".git") -PathType Container)) {
+    throw "$repo 下面没有 .git——这个脚本得放在仓库的 tools\ 里跑。"
+}
+Assert-GitHealthy $repo "源仓库"
 
 Write-Host "[win7] 同步源码到 ASCII 路径 $src"
 $exclude = @('.venv','.venv38','dist','build','dist_installer','__pycache__','.pytest_cache','.ruff_cache','samples')
@@ -51,6 +91,16 @@ if ($LASTEXITCODE -ge 8) { throw "robocopy 失败，退出码 $LASTEXITCODE" }
 
 Get-ChildItem $realCfg -Filter *.yaml -ErrorAction SilentlyContinue |
     ForEach-Object { Move-Item $_.FullName (Join-Path $src "config") -Force }
+
+# 镜像完再体检一次**目标那份**：/MIR 先拷 objects 再拷 refs，拷的那几秒里别的会话要是
+# 提交了或跑了 gc，refs 就会指向没拷过去的对象。真配置已经放回去了才查，查不过也不会把
+# llm.yaml 这些困在 config_kept 里。查不过就再跑一次本脚本（从健康的源重新镜像即可）。
+Assert-GitHealthy $src "构建树"
+
+if ($SyncOnly) {
+    Write-Host "[win7] 只同步（-SyncOnly）：源码已在 $src，没有构建。三关排查照 CLAUDE.md「Win7 版」那一节跑。"
+    exit 0
+}
 
 Write-Host "[win7] PyInstaller 构建（Python 3.8 + PySide2）"
 Push-Location $src
@@ -74,7 +124,7 @@ try {
     $proc = Start-Process -FilePath $exe -ArgumentList "--selftest" `
                           -WorkingDirectory (Split-Path $exe) -Wait -PassThru -WindowStyle Hidden
     if ($proc.ExitCode -ne 0) { throw "自检没过，退出码 $($proc.ExitCode) —— 别拿这个包去发版" }
-    Write-Host "[win7] 自检通过（12 个页面都建得起来）"
+    Write-Host "[win7] 自检通过（全部页面都建得起来）"
 } finally { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue; Pop-Location }
 
 Write-Host "[win7] 把产物取回仓库 dist\ERPF-win7（给 ISCC 用）"

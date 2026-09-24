@@ -28,6 +28,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def main() -> int:
+    # **先隔离库，再建窗口**（2026-09-24 补，理由同 win7_click_sweep.py 开头那段：
+    # 逐页 `_go` 会触发接单页「无号单自动补 LS 号」的写库，验证动作不许改生产数据）
+    from main import _isolate_db_for_selftest
+
+    print("库已隔离到临时目录：", _isolate_db_for_selftest())
+
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
