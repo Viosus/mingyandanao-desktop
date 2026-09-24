@@ -300,7 +300,7 @@ def _ask_data_root(assume_yes: bool, cli_value: str | None) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="first_run_setup.py",
-        description="明之言ERPF系统 首次运行配置向导",
+        description="明言大脑电脑版 首次运行配置向导",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--yes", "-y", action="store_true",
@@ -315,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     print(LINE)
-    print(" 明之言ERPF系统 首次运行配置向导")
+    print(" 明言大脑电脑版 首次运行配置向导")
     print(LINE)
     print()
 

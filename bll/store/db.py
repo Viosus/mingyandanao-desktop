@@ -813,7 +813,7 @@ def verify_schema(conn) -> None:
     missing = [n for n in _TABLES if conn.prefix + n not in existing]
     if missing:
         raise dbapi.DbUnavailable(
-            f"公司数据库里还没有 ERPF 的表（缺 {'、'.join(missing[:3])} 等 {len(missing)} 张）。"
+            f"公司数据库里还没有本程序的表（缺 {'、'.join(missing[:3])} 等 {len(missing)} 张）。"
             "请管理员执行 tools/db_migrate_to_mysql.py --print-ddl 的输出后再试。")
     have = {(str(r[0]), str(r[1])) for r in conn.execute(
         "SELECT table_name, column_name FROM information_schema.columns"
@@ -822,7 +822,7 @@ def verify_schema(conn) -> None:
                     for c in cols if (conn.prefix + t, c) not in have]
     if missing_cols:
         raise dbapi.DbUnavailable(
-            f"公司数据库里 ERPF 的表缺列：{'、'.join(missing_cols[:4])}"
+            f"公司数据库里本程序的表缺列：{'、'.join(missing_cols[:4])}"
             f"{' 等' if len(missing_cols) > 4 else ''}。"
             "请管理员执行 tools/db_migrate_to_mysql.py --check 按提示补列。")
     _VERIFIED.add(key)

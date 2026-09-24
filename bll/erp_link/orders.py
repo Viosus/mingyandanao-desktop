@@ -114,7 +114,7 @@ def pull_external_orders(conn: sqlite3.Connection) -> str:
     stuck = int(conn.execute(
         "SELECT COUNT(1) FROM files WHERE kind = 'url'"
         " AND (oss_key IS NULL OR oss_key = '')").fetchone()[0])
-    tail = f"云端图纸里还有 {stuck} 份没进 ERPF 私有桶（只有链接）。" if stuck else ""
+    tail = f"云端图纸里还有 {stuck} 份没进本程序的私有桶（只有链接）。" if stuck else ""
     return (f"订单：班组订单 {pd_total} 单（新采用 {pd_new}，图纸新登记 {files_new} 份）。"
             f"补片表只作查号用，不再自动建单。{tail}")
 

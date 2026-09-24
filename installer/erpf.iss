@@ -1,4 +1,4 @@
-﻿; 明之言ERPF系统 —— Windows 安装包脚本（Inno Setup 6；本机用 6.7.3 编译验证通过）
+﻿; 明言大脑电脑版（原 ERPF）—— Windows 安装包脚本（Inno Setup 6；本机用 6.7.3 编译验证通过）
 
 ;
 
@@ -28,7 +28,13 @@
 
 #define AppName        "ERPF"
 
-#define AppDisplayName "明之言ERPF系统"
+; 显示名 2026-09-24 起为「明言大脑电脑版」（原名 ERPF）。**只换显示名**：
+
+; AppId、AppName "ERPF"（安装包文件名 ERPF-Setup-* 靠它）、ERPF.exe、安装目录一概不动，
+
+; 否则升级会装出第二份程序、网页上的下载链接断掉。tests/test_rename.py 锁着。
+
+#define AppDisplayName "明言大脑电脑版"
 
 #define AppPublisher   "明之言"
 
@@ -48,9 +54,19 @@ AppVersion={#AppVersion}
 
 AppPublisher={#AppPublisher}
 
-DefaultDirName={autopf}\{#AppDisplayName}
+; 安装目录**写死旧名字**，不跟显示名走：装机文档、first_run_setup.py 都指着它，
+
+; 升级也要装回同一个位置（显示名改了，目录不改）。
+
+DefaultDirName={autopf}\明之言ERPF系统
 
 DefaultGroupName={#AppDisplayName}
+
+; 不沿用上一次的程序组（改名那一版起）：缺省沿用时升级会把新快捷方式建进旧名字的文件夹，
+
+; 旧名字从此留在开始菜单上。旧文件夹里那枚与空文件夹由下面 [InstallDelete] 收掉。
+
+UsePreviousGroup=no
 
 DisableProgramGroupPage=yes
 
@@ -209,6 +225,20 @@ Source: "..\docs\装机与部署.md";         DestDir: "{app}\docs";  Flags: ign
 Source: "..\docs\CAD通道装机指引.md";    DestDir: "{app}\docs";  Flags: ignoreversion
 
 Source: "..\tools\first_run_setup.py";   DestDir: "{app}\tools"; Flags: ignoreversion
+
+
+
+; 改名那一版（0.8）起：旧名字的开始菜单文件夹与桌面快捷方式要显式删掉，不然新旧两个并排摆着，
+
+; 点哪个都是同一个程序，却像装了两份。文件夹只在删空了之后才删（dirifempty），别人放进去的东西不碰。
+
+[InstallDelete]
+
+Type: files; Name: "{autoprograms}\明之言ERPF系统\明之言ERPF系统.lnk"
+
+Type: dirifempty; Name: "{autoprograms}\明之言ERPF系统"
+
+Type: files; Name: "{autodesktop}\明之言ERPF系统.lnk"
 
 
 

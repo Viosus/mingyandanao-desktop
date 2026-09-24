@@ -1,5 +1,5 @@
 @echo off
-rem 明之言ERPF系统 安装包一条龙：PyInstaller -> Inno Setup -> dist_installer\ERPF-Setup-*.exe
+rem 明言大脑电脑版 安装包一条龙：PyInstaller -> Inno Setup -> dist_installer\ERPF-Setup-*.exe
 rem 体例照抄 D:\GlassApp\build_installer.bat，提示文案改成中文人话（铁律 6）。
 rem 需要 Inno Setup 6（免费）：https://jrsoftware.org/isdl.php
 rem
@@ -10,7 +10,7 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 echo ============================================================
-echo  明之言ERPF系统 安装包构建
+echo  明言大脑电脑版 安装包构建
 echo ============================================================
 echo.
 echo [1/2] 先用 PyInstaller 打程序包 ...

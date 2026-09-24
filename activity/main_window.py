@@ -51,7 +51,7 @@ from activity.kb_activity import KbActivity
 from activity.orders_activity import OrdersActivity
 from activity.pricing_activity import PricingActivity
 from activity.settings_activity import SettingsActivity
-from bll.version import APP_TITLE
+from bll.version import APP_NAME, APP_TITLE
 from bll.widgets.theme import T
 from ui.styles.loader import apply_message_box_style, set_theme_key
 from ui.widgets.eye_assistant import EyeAssistant
@@ -414,7 +414,7 @@ class MainWindow(QMainWindow):
         title = getattr(page, "page_title", key) or key
         if self._stack.indexOf(page) >= 0:
             self._stack.removeWidget(page)
-        win = PageWindow(key, page, f"明之言ERPF系统 · {title}", self._return_page)
+        win = PageWindow(key, page, f"{APP_NAME} · {title}", self._return_page)
         self._windows[key] = win
         win.resize(max(self.width() - T.px(120), T.px(900)), max(self.height() - T.px(80), T.px(600)))
         win.show()

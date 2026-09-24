@@ -1,4 +1,4 @@
-"""明之言ERPF系统 显示端入口。
+"""明言大脑电脑版（原名 ERPF）显示端入口。
 
 用法：
     python main.py                  正常启动
@@ -171,10 +171,11 @@ def main() -> None:
     from PySide6.QtWidgets import QApplication
 
     from activity.main_window import MainWindow
+    from bll.version import APP_NAME
     from ui.styles.loader import apply_app_styles
 
     app = QApplication(sys.argv)
-    app.setApplicationName("明之言ERPF系统")
+    app.setApplicationName(APP_NAME)
     # Fusion 之后必须铺 QPalette（apply_app_styles 内部会做）：否则 QSS 没显式
     # 给背景的控件会掉进系统浅色，白字画在白底上（详见 ui/styles/palette.py）
     app.setStyle("Fusion")
@@ -282,7 +283,9 @@ def _say_startup_failed(log_path: str) -> None:
     # 装出来的版本没有那个 bat（它只在源码目录里），**别叫人去双击一个不存在的文件**
     bat = SRC / "启动（看报错）.bat"
     retry = "，或者双击「启动（看报错）.bat」再起一次，错误会留在黑窗口里" if bat.is_file() else ""
-    said = ("明之言ERPF系统 没能启动。" + where
+    # 名字**写字面量**、不从 bll.version 取：走到这儿时坏掉的很可能正是 bll 那一层
+    # （tests/test_rename.py 锁着它与 APP_NAME 一致）
+    said = ("明言大脑电脑版 没能启动。" + where
             + "\n\n可以先试：把这份日志发给管理员" + retry + "。")
     print(said, file=sys.stderr)
     if _has_console():
@@ -293,7 +296,7 @@ def _say_startup_failed(log_path: str) -> None:
 
         def _pop() -> None:
             # 0x10 = 错误图标，0x1000 = 置顶（pythonw 起的进程没有前台窗口）
-            ctypes.windll.user32.MessageBoxW(0, said, "明之言ERPF系统", 0x10 | 0x1000)
+            ctypes.windll.user32.MessageBoxW(0, said, "明言大脑电脑版", 0x10 | 0x1000)
 
         # **跑在守护线程上、等一阵就放行**：MessageBoxW 是阻塞的，而
         # `_has_console()` 在自动化壳里起的 python.exe 上同样返回 False（实测），

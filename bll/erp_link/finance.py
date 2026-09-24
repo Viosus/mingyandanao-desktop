@@ -186,7 +186,7 @@ def customer_finance(conn: sqlite3.Connection, customer: str, *, limit: int = 20
         "回款笔数": int(n_pay), "开票张数": int(n_inv),
         "合同": contracts, "销售订单": orders, "回款": payments,
         "发票": invoices, "回款计划": plans, "分期记录": installments,
-        "口径": ("数据来自综合管理系统 CRM，ERPF 只读不改；金额缺失时留空而不是 0；"
+        "口径": ("数据来自综合管理系统 CRM，本程序只读不改；金额缺失时留空而不是 0；"
                  "**已作废（del_flag）的记录一律不计入**。「欠款」= 合同总额 − 已回款，"
                  "「回款计划未收合计」是 CRM 自己填的未收金额，两者口径不同，对不上时以计划为准。"),
     }

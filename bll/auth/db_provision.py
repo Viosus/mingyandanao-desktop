@@ -63,7 +63,7 @@ def validate_db_yaml(text: str) -> tuple[dict | None, str]:
     if not user:
         return None, "下发的配置没写数据库账号，已拒收。"
     if user.lower() in _ROOT_LIKE or user.lower().startswith("root"):
-        return None, f"下发的数据库账号「{user}」是管理员账号，ERPF 只能用专用账号，已拒收。"
+        return None, f"下发的数据库账号「{user}」是管理员账号，本程序只能用专用账号，已拒收。"
     password = str(cfg.get("password") or "")
     if not password or password.startswith("TODO"):
         return None, "下发的配置里口令是空的或占位符，已拒收。"

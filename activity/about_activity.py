@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from bll.store import dbapi
-from bll.version import APP_NAME, APP_TITLE, VERSION
+from bll.version import APP_TITLE, VENDOR_NAME, VERSION
 from ui.styles.loader import mark_panel
 from ui.widgets.flow_label import FlowLabel
 
@@ -90,7 +90,7 @@ class AboutActivity(PageActivity):
             ("名称", APP_TITLE),
             ("版本", VERSION),
             ("定位", "钢化玻璃厂运营部门的订单核对与 AI 交互工作台"),
-            ("出品", f"{APP_NAME[:3]}公司"),
+            ("出品", f"{VENDOR_NAME}公司"),
         ])
 
         self._fill("policy", [

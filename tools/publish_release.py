@@ -197,7 +197,7 @@ def build_download_page(version: str, now: datetime, cards: "list[tuple]") -> st
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>明之言ERPF系统 下载</title>
+<title>明言大脑电脑版 下载</title>
 <style>
   body {{ background: #05070c; color: #e8edf4; margin: 0;
          font-family: "Microsoft YaHei", "PingFang SC", sans-serif; }}
@@ -228,7 +228,7 @@ def build_download_page(version: str, now: datetime, cards: "list[tuple]") -> st
 </head>
 <body>
 <div class="wrap">
-  <h1>明之言ERPF系统</h1>
+  <h1>明言大脑电脑版</h1>
   <div class="sub">钢化玻璃厂订单核对与 AI 交互桌面应用（Windows 64 位）· 当前版本 {version}</div>
 {cards_html}  <div class="note">
     <b>不知道该下哪个</b><br>

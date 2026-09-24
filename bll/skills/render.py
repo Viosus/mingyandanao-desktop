@@ -26,6 +26,7 @@ import sqlite3
 from pathlib import Path
 
 from bll.skills.store import SEVERITY_ZH, STAGE_ZH, confirmed_for_prompt
+from bll.version import APP_NAME
 from bll.workflow.stages import STAGE_ORDER
 
 #: {{include: 文件名.md}}
@@ -35,7 +36,7 @@ _INCLUDE_RE = re.compile(r"\{\{\s*include\s*:\s*([^{}]+?)\s*\}\}")
 _MAX_DEPTH = 3
 
 _HEADER_NOTICE = (
-    "<!-- 本文件由明之言ERPF系统从 skill 库自动生成,手改会在下次生成时被覆盖。\n"
+    f"<!-- 本文件由{APP_NAME}从 skill 库自动生成,手改会在下次生成时被覆盖。\n"
     "     要改规矩:在应用里开一个维护模式会话,或到「词典与话术库 → AI 规矩」页。 -->\n")
 
 
@@ -110,7 +111,7 @@ def generate(conn: sqlite3.Connection) -> tuple[list[Path], str]:
     global_entries = [e for e in confirmed_for_prompt(conn, "all")
                       if e.get("stage") == "global"]
     n_entries += len(global_entries)
-    toc = [f"{_HEADER_NOTICE}", "# 明之言ERPF系统 · AI 的规矩（总则）", ""]
+    toc = [f"{_HEADER_NOTICE}", f"# {APP_NAME} · AI 的规矩（总则）", ""]
     if global_entries:
         toc.append("## 全阶段通用")
         toc.append("")

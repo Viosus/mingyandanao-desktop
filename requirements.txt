@@ -1,4 +1,4 @@
-# 明之言ERPF系统 依赖（Python 3.14，venv：.venv）
+# 明言大脑电脑版 依赖（Python 3.14，venv：.venv）
 # 已于 2026-08-26 在 Python 3.14.6 全量验证可导入。
 PySide6
 pydantic

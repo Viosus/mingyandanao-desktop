@@ -69,7 +69,7 @@ def _db_status(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
     lines: list[str] = []
     if st["cloud"]:
         lines.append(f"数据库：公司云数据库 MySQL（主机 {st['host'] or '未提供'}，"
-                     f"库 {st['database'] or '未提供'}，ERPF 表前缀 {st['prefix'] or '未提供'}）")
+                     f"库 {st['database'] or '未提供'}，本程序的表前缀 {st['prefix'] or '未提供'}）")
     else:
         lines.append(f"数据库：本机 SQLite（{st['path'] or '未提供'}）")
         lines.append(st["reason"])
@@ -83,7 +83,7 @@ def _db_status(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
             counts.append(f"{zh} {conn.execute(f'SELECT COUNT(1) n FROM {table}').fetchone()['n']}")
         except Exception:  # noqa: BLE001 - 某张表读不到不该把整份体检拖垮
             counts.append(f"{zh} 读不到")
-    lines.append("ERPF 自己的表：" + "、".join(counts))
+    lines.append("本程序自己的表：" + "、".join(counts))
 
     # 综合管理系统（若依）那边读不读得到——财务与 JX 号都靠它
     probed: list[str] = []

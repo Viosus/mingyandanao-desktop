@@ -1,4 +1,4 @@
-# 明之言ERPF系统 — AI 协作规范
+# 明言大脑电脑版（原名 明之言ERPF系统）— AI 协作规范
 
 钢化玻璃厂运营部门的订单核对与 AI 交互桌面应用（PySide6 + SQLite）。明之言公司出品。
 实施计划与背景调研见 `docs/`；样例单据在 `samples/`（真实客户数据，不进 git）。
@@ -2264,6 +2264,36 @@
   不生效、原因未查清）。调试时 `add_header` 看到的变量值是对的但文件照样 404——只能看实际返回内容。
   **另一条给自己的**：我写的那段 nginx 标了「未在真机验证」，实际是完全不工作的；配置片段没跑过
   就交给管理员，「未验证」这个标签会让人以为「大概能用」。以后没跑过的服务器配置一律先 Docker 跑。
+- **仓库迁到 `D:\明言大脑电脑版`（2026-09-24，E 盘移动硬盘文件系统损坏）**：E 盘 7 天 1422 条
+  磁盘 I/O 错误、卷状态 Full Repair Needed，10 个跟踪文件被删或**零填充**（大小不变、内容成了
+  0x00）、`.git` 缺对象（父提交读不出）、`.venv` 的 python.exe 成了 0 字节。会话 erpf-03 按 HEAD
+  记录的 blob 哈希从 `C:\erpf7\src` 逐字恢复，抢救副本在 `D:\ERPF抢救备份_20260924\`。新仓库 =
+  抢救副本的工作树（与 E 盘比对 540 个文件零差异）+ **历史取自 `…\git历史备份_来自C盘erpf7src`**
+  （203 个提交，fsck 通过）+ 新建的 `.venv`（按抢救副本那份的 `pip freeze` 加约束装）；
+  `data_root` 同时搬到 `D:\明言大脑电脑版_data`（`config/app.yaml`，**搬盘后第一件事照旧是核对这一行**，
+  只读验法：`db.connection_status()` 必须是 mysql / cloud，是 sqlite 就停——2026-09-11 那条静默退回空库）。
+  **E 盘那棵树在 chkdsk 之前一个字节都不写**；抢救副本在新仓库验通之前不许删；
+  `E:\GlassAgents出差包\同步到硬盘.ps1` 会把 08-31 的旧树 `/MIR` 盖到 E 盘，**别跑**。
+  **两条要记住的**：① 本仓库**没有 git 远端**，`C:\erpf7\src\.git` 是 Win7 构建的**镜像目标、不是备份**
+  （每次构建整份盖掉），真正的备份是 D 盘那份历史，外加每阶段提交后 `git bundle` 到
+  `D:\明言大脑电脑版_git备份\`；② `tools/build_win7.ps1` 的 `/MIR` 连 .git 一起镜像，**.git 不能排除**
+  （ERPF_win7.spec 的 `_git_state` 在构建树读 HEAD 与干净与否，`publish_release` 放行审拿它比对，
+  排除了每个 Win7 包都被拒发），所以改成镜像前体检源仓库、镜像后体检目标（`tests/test_tooling_guards.py`）。
+  同日顺手堵上的：两个 Win7 排查脚本建窗口前没隔离库（逐页 `_go` 会触发补 LS 号的写库）；
+  跑测试往真数据盘追加 `转格式记录.log`。Claude Code 的 memory 按路径分目录，新键是 `D---------`。
+- **改名：明之言ERPF系统 → 明言大脑电脑版（2026-09-24 用户：「erpf 不再用这个名字，而是明言大脑电脑版」）**。
+  口径照 memory「改名就是改名」：**只换显示出来的字**。`bll/version.py` 的 `APP_NAME` 换了，另加
+  `VENDOR_NAME = "明之言"`（关于页「出品」原先切 `APP_NAME[:3]`，名字一换就成「明言大公司」）与
+  `AI_NAME = "明言AI"`（提示词第一句、兜底提示词里 AI 对自己的称呼）。**一个都没动的稳定标识**：
+  缺省数据目录 `D:/明之言ERPF系统_data`（11 处，已装机器没 app.yaml 时就靠它）、`erpf.db`、表前缀
+  `erpf_` / 账号 `erpf_app` / 锁名、OSS 前缀 `erpf/blobs/`、`/erpf-private` 与 `/opt/erpf`、发版文件名
+  `ERPF-Setup-*`、两个 AppId、`AppName "ERPF"`、`ERPF.exe`、spec 与 iss 文件名、DXF 图层 `ERPF-*`、
+  字体 `ERPF-CJK`。安装器：`AppDisplayName` 换了，Win10 版 `DefaultDirName` **写死旧目录名**
+  （装机文档与 first_run_setup 都指着它，升级也要装回原处）；两份 iss 都设了 `UsePreviousGroup=no`
+  （缺省沿用上一次的程序组，新快捷方式会建进**旧名字的文件夹**，旧名字永远留在开始菜单上——对抗式复核
+  逮到）并用 `[InstallDelete]` 删旧文件夹里那枚快捷方式、删空了的旧文件夹（`dirifempty`）与桌面那枚。界面与 AI 看得到的裸词
+  「ERPF」（7 处，库缺表、账号被拒、私有桶、CRM 口径、db 体检）改成「本程序」；注释、运维工具、
+  历史留档里的「ERPF」不动。`tests/test_rename.py` 两边都锁：该换的换干净了，不该换的一个没动。
 
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 

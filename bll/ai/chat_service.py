@@ -31,12 +31,14 @@ from bll.ai.sanitize import sanitize_reply
 from bll.ai.tools import TOOLS, tool_schemas
 from bll.store import db
 from bll.store.dbapi import DbUnavailable
+from bll.version import AI_NAME, APP_NAME
 
 _ROOT = Path(__file__).resolve().parents[2]
 _PROMPT_PATH = _ROOT / "config" / "prompt_chat.md"
 
 #: 极简兜底提示词（三级回落的最后一级）
-_FALLBACK_PROMPT = "你是明之言ERPF系统的 AI 助手。数字只能来自工具返回或用户原话，查不到如实说。"
+_FALLBACK_PROMPT = (f"你是「{AI_NAME}」，{APP_NAME}里的 AI 助手。"
+                    "数字只能来自工具返回或用户原话，查不到如实说。")
 
 #: **无条件追加**在任何来源的提示词之后的硬规矩。
 #: 为什么要有这一段（2026-08-30）：提示词现在可以被 <data_root>/config/ 里的

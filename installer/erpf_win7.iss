@@ -14,7 +14,7 @@
 
 ;      路径下离屏自检连过 3 次、真实窗口模式也正常启动。但手上没有 Win7 机器可验，
 
-;      而这条限制的代价是零（界面显示名仍是「明之言ERPF系统」，只有磁盘目录是 ASCII），
+;      而这条限制的代价是零（界面显示名仍是中文，只有磁盘目录是 ASCII），
 
 ;      故保留为保险。哪天在真机上验过了，可以放心改回 {autopf}\明之言ERPF系统。
 
@@ -28,11 +28,11 @@
 
 ;
 
-; 界面上的显示名仍是「明之言ERPF系统」，只有磁盘路径是 ASCII——用户看到的还是中文。
+; 界面上的显示名仍是中文，只有磁盘路径是 ASCII——用户看到的还是中文。
 
 
 
-; 明之言ERPF系统 —— Windows 安装包脚本（Inno Setup 6；本机用 6.7.3 编译验证通过）
+; 明言大脑电脑版（原 ERPF）—— Windows 安装包脚本（Inno Setup 6；本机用 6.7.3 编译验证通过）
 
 ;
 
@@ -62,7 +62,11 @@
 
 #define AppName        "ERPF"
 
-#define AppDisplayName "明之言ERPF系统"
+; 显示名 2026-09-24 起为「明言大脑电脑版」（原名 ERPF）。**只换显示名**：
+
+; AppId、AppName "ERPF"、ERPF.exe、安装目录 MZY-ERPF 一概不动（同 erpf.iss，tests/test_rename.py 锁着）。
+
+#define AppDisplayName "明言大脑电脑版"
 
 #define AppPublisher   "明之言"
 
@@ -87,6 +91,10 @@ AppPublisher={#AppPublisher}
 DefaultDirName={autopf}\MZY-ERPF
 
 DefaultGroupName={#AppDisplayName}
+
+; 不沿用上一次的程序组（改名那一版起，理由同 erpf.iss）
+
+UsePreviousGroup=no
 
 DisableProgramGroupPage=yes
 
@@ -247,6 +255,18 @@ Source: "..\docs\装机与部署.md";         DestDir: "{app}\docs";  Flags: ign
 Source: "..\docs\CAD通道装机指引.md";    DestDir: "{app}\docs";  Flags: ignoreversion
 
 Source: "..\tools\first_run_setup.py";   DestDir: "{app}\tools"; Flags: ignoreversion
+
+
+
+; 改名那一版（0.8）起：旧名字的开始菜单文件夹与桌面快捷方式显式删掉（同 erpf.iss）。
+
+[InstallDelete]
+
+Type: files; Name: "{autoprograms}\明之言ERPF系统\明之言ERPF系统.lnk"
+
+Type: dirifempty; Name: "{autoprograms}\明之言ERPF系统"
+
+Type: files; Name: "{autodesktop}\明之言ERPF系统.lnk"
 
 
 
