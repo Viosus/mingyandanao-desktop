@@ -437,20 +437,3 @@ class IconBadge(QWidget):
         finally:
             painter.end()
 
-
-def paint_app_mark(painter: QPainter, rect: QRectF) -> None:
-    """侧栏左上角那枚应用标：深色圆角方块里一只眼睛（明言AI 的眼睛，与桌面上那只同源）。
-
-    得到那枚是黑底白字的方块 logo；我们的公司 logo 横版太宽，28px 放不下且 VI 规矩不许裁切，
-    所以这里画一枚图形标，字标「明言大脑」由旁边的文字给。
-    """
-    rect = QRectF(rect)
-    side = min(rect.width(), rect.height())
-    box = QRectF(rect.x() + (rect.width() - side) / 2.0,
-                 rect.y() + (rect.height() - side) / 2.0, side, side)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(token_color("text.primary"))
-    painter.drawRoundedRect(box, side * 0.24, side * 0.24)
-    inner = box.adjusted(side * 0.16, side * 0.16, -side * 0.16, -side * 0.16)
-    paint_icon(painter, inner, "eye", token_color("bg.app"), stroke=max(1.2, side * 0.07))

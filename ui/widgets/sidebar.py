@@ -6,7 +6,9 @@
 3. 导航项（图标 + 名字，选中那一项是白底圆角胶囊），中间夹两行灰色小标题分组；
 4. 最底下是「下载App」和头像 + 昵称。
 我们照着摆，意思对上（用户定的）：
-1. 应用标（深色方块里一只眼睛）+「明言大脑」+ 收起侧栏；收起后变成 72px 的图标轨；
+1. 公司 logo +「明言大脑」+ 收起侧栏；收起后变成 72px 的图标轨（logo 在上、收起键在下）。
+   2026-09-25 用户拍板「放回侧栏顶上」：原先这里是一枚画出来的眼睛标，公司 logo 改版后哪儿都不显示；
+   现在按主题取那一版 PNG 等比缩进来（`brand_logo.BrandLogo`，VI 禁拉伸、禁改色、禁裁切）；
 2. 搜索框就是 Ctrl+K 快速跳转的入口（`quick_switcher.py`）；
 3. 首页 / 资源 / 明言AI，「文件与知识」整理 / 核对 / 知识库，「客户与拜访」客户 / 会话记录；
 4. 「下载App」的位置换成「设置」（用户：「当然还包括设置和用户的头像和 id」），下面头像 + 名字。
@@ -27,7 +29,7 @@ from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QCursor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
-    QHBoxLayout,
+    QGridLayout,
     QLabel,
     QMenu,
     QPushButton,
@@ -44,7 +46,8 @@ from activity.nav_map import (
 )
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style
-from ui.widgets.line_icons import IconButton, bind_icon, paint_app_mark, paint_icon, token_color
+from ui.widgets.brand_logo import BrandLogo
+from ui.widgets.line_icons import IconButton, bind_icon, paint_icon, token_color
 
 #: 阶段 → 它挂在哪一项上（报价与交付都在「资源」里）
 STAGE_TO_NAV = {"intake": "orders", "format": "format", "check": "check",
@@ -52,6 +55,13 @@ STAGE_TO_NAV = {"intake": "orders", "format": "format", "check": "check",
 
 #: 侧栏宽度（展开时，随字号缩放前的基准）；收起时是 `T.sider_width`
 SIDEBAR_WIDTH = 220
+
+#: 展开时 logo 最高多高、最宽多宽（缩放前的基准）。220 宽的侧栏里要同时放下 logo、
+#: 「明言大脑」四个字与收起键：深色版（2.7:1）顶到宽度上限、浅色版（2.1:1）顶到高度上限
+LOGO_HEIGHT = 32
+LOGO_MAX_WIDTH = 68
+#: 收成图标轨时 logo 最高多高（宽度就是图标轨里能用的那么宽）
+RAIL_LOGO_HEIGHT = 28
 
 
 def _standalone_tip() -> str:
@@ -78,19 +88,6 @@ def _standalone_tip() -> str:
         print(f"[sidebar] 查库配置失败: {exc!r}", file=sys.stderr, flush=True)
         return "这台电脑没启用公司账号。账号与数据库的现状到设置页「账号与权限」查看。"
     return "这台电脑没启用公司账号，全功能可用（用的是本机的数据库）。要用公司账号，到设置页「账号与权限」登录。"
-
-
-class _AppMark(QWidget):
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setFixedSize(T.px(28), T.px(28))
-
-    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
-        painter = QPainter(self)
-        try:
-            paint_app_mark(painter, QRectF(self.rect()))
-        finally:
-            painter.end()
 
 
 class SidebarSearch(QPushButton):
@@ -355,22 +352,22 @@ class Sidebar(QFrame):
         self._section_labels: list[QLabel] = []
 
         col = QVBoxLayout(self)
+        self._col = col
         col.setContentsMargins(T.px(12), T.px(12), T.px(12), T.px(12))
         col.setSpacing(T.px(4))
 
-        head = QHBoxLayout()
-        head.setContentsMargins(T.px(4), 0, 0, 0)
-        head.setSpacing(T.px(8))
-        self._mark = _AppMark()
-        head.addWidget(self._mark)
+        # 顶上那一行：展开时「logo 明言大脑 ……… 收起键」一行摆开；收成图标轨时 72px 里放不下两样
+        # （原先那枚 28px 眼睛标 + 28px 收起键就已经挤出了右边距），改成 logo 在上、收起键在下，
+        # 换行在 `_lay_out_head` 里做
+        self._head = QGridLayout()
+        self._head.setHorizontalSpacing(T.px(8))
+        self._head.setVerticalSpacing(T.px(8))
+        self._logo = BrandLogo()
         self._wordmark = QLabel("明言大脑")
         self._wordmark.setObjectName("sidebarWordmark")
-        head.addWidget(self._wordmark)
-        head.addStretch()
         self._collapse_btn = IconButton("sidebar", "收起侧栏")
         self._collapse_btn.clicked.connect(self._on_collapse_clicked)
-        head.addWidget(self._collapse_btn)
-        col.addLayout(head)
+        col.addLayout(self._head)
         col.addSpacing(T.px(10))
 
         self._search = SidebarSearch()
@@ -482,9 +479,42 @@ class Sidebar(QFrame):
     def is_rail(self) -> bool:
         return self._collapsed or self._auto_folded
 
+    def _lay_out_head(self, rail: bool) -> None:
+        """顶上那一行按展开 / 图标轨重新摆（logo 的大小跟着换，等比缩，不拉伸）。"""
+        head = self._head
+        for w in (self._logo, self._wordmark, self._collapse_btn):
+            head.removeWidget(w)
+        for c in range(4):
+            head.setColumnStretch(c, 0)
+        head.setHorizontalSpacing(T.px(8))
+        head.setVerticalSpacing(T.px(8))
+        # 这一行的高度**不跟着 logo 走**：深浅两版一个顶到高度（32）、一个顶到宽度（25 高），
+        # 行高跟着图走的话，换主题时下面搜索框、每一个导航项都会上下跳 4～5 像素（2026-09-25 复核实测）
+        head.setRowMinimumHeight(1, 0)
+        center = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+        if rail:
+            head.setContentsMargins(0, 0, 0, 0)
+            head.setRowMinimumHeight(0, T.px(RAIL_LOGO_HEIGHT))
+            self._logo.fit_into(T.sider_width - 2 * T.px(12), T.px(RAIL_LOGO_HEIGHT))
+            head.addWidget(self._logo, 0, 0, 1, 4, center)
+            head.addWidget(self._collapse_btn, 1, 0, 1, 4, center)
+        else:
+            head.setContentsMargins(T.px(4), 0, 0, 0)
+            head.setRowMinimumHeight(0, T.px(LOGO_HEIGHT))
+            self._logo.fit_into(T.px(LOGO_MAX_WIDTH), T.px(LOGO_HEIGHT))
+            left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            head.addWidget(self._logo, 0, 0, left)
+            head.addWidget(self._wordmark, 0, 1, left)
+            head.setColumnStretch(2, 1)
+            head.addWidget(self._collapse_btn, 0, 3, center)
+
     def _apply_width(self) -> None:
         rail = self.is_rail()
         self.setFixedWidth(T.sider_width if rail else T.px(SIDEBAR_WIDTH))
+        # 边距也按现在的字号重算：logo 的上限是照「侧栏宽 − 两边边距」算的，两头都得跟着字号走
+        self._col.setContentsMargins(T.px(12), T.px(12), T.px(12), T.px(12))
+        self._col.setSpacing(T.px(4))
+        self._lay_out_head(rail)
         self._wordmark.setVisible(not rail)
         # 窗口太窄自动收起时（2026-09-24 复核）：「展开侧栏」原先点了没反应（窗口还是窄，
         # 自动收起照样压着），却把「人手收起」写进了 ui.yaml，窗口拉宽之后侧栏也展不开。
@@ -555,8 +585,17 @@ class Sidebar(QFrame):
         return self._account.detail()
 
     def refresh_theme(self) -> None:
-        """换主题 / 换字号之后：画出来的东西（应用标、搜索框、头像）重画一遍。"""
-        for w in (self._mark, self._search, self._account, self._collapse_btn):
+        """换主题 / 换字号之后：画出来的东西（logo、搜索框、头像）重画一遍。
+
+        logo 深浅两版宽高比不一样（深色版 2.7:1、浅色版 2.1:1），换主题要按新那一版重新定大小，
+        不能只重画——只重画就是把新图塞进旧图的格子里。
+
+        **走整套 `_apply_width`，不只重摆那一行**（2026-09-25 复核）：换字号时 logo 按新字号放大，
+        而侧栏宽度（220 / 72 乘字号）只有 `_apply_width` 才重设——只重摆那一行，调到「特大」时
+        logo 压住「明言大脑」、图标轨上 logo 伸出侧栏被裁掉一截（VI 禁裁切）。
+        """
+        self._apply_width()
+        for w in (self._logo, self._search, self._account, self._collapse_btn):
             w.update()
 
     # ---- 两个菜单（自检与 Win7 排查会真 exec 它们） ----

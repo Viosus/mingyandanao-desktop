@@ -92,7 +92,7 @@ VersionInfoVersion={#AppVersion}
 
 ;
 
-; SetupIconFile：本项目暂时没有 .ico（ui\assets\ 里只有 logo.png），先不设，用 Inno 默认图标。
+; SetupIconFile：本项目暂时没有 .ico（ui\assets\ 里只有 PNG：logo / logo_light / logo_dark / down_arrow），先不设，用 Inno 默认图标。
 
 ; 以后补了图标再放开下一行：
 

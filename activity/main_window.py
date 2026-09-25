@@ -1036,7 +1036,7 @@ class MainWindow(QMainWindow):
     def refresh_theme(self) -> None:
         """主题（深/浅、字号）改完之后调一次。
 
-        QSS 与 QPalette 由 `reload_app_styles` 负责，但**画出来的东西 QSS 管不着**——侧栏的应用标、
+        QSS 与 QPalette 由 `reload_app_styles` 负责，但**画出来的东西 QSS 管不着**——侧栏的 logo、
         搜索框、头像，都要重画；单独开着的窗口一起刷。设置页改外观后走这个入口。
         """
         from ui.styles.loader import refresh_style_tree

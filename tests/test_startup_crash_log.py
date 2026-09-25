@@ -82,6 +82,35 @@ def test_a_normal_exit_is_not_recorded_as_a_crash(tmp_path) -> None:
     assert not (tmp_path / "启动出错.log").exists()
 
 
+def _load_main():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_erpf_main_probe", MAIN)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)          # main() 在 __main__ 守卫里，不会跑起来
+    return mod
+
+
+def test_a_failed_selftest_never_writes_the_real_data_disk(tmp_path, monkeypatch) -> None:
+    """自检 / 截图起不来时日志写系统临时目录，不写数据盘（2026-09-25：一次串了 PYTHONPATH 的自检
+    往真数据盘的 `启动出错.log` 里追加了一条假事故）。正常启动仍然写数据盘。"""
+    import tempfile
+
+    import bll.config as cfg
+
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setattr(cfg, "data_root", lambda: data)
+    mod = _load_main()
+    for argv in (["main.py", "--selftest"], ["main.py", "--shots", str(tmp_path / "shots")]):
+        monkeypatch.setattr(sys, "argv", argv)
+        got = mod._crash_log_path()       # noqa: SLF001
+        assert got.parent == Path(tempfile.gettempdir()), argv
+        assert data not in got.parents
+    monkeypatch.setattr(sys, "argv", ["main.py"])
+    assert mod._crash_log_path() == data / "启动出错.log"   # noqa: SLF001
+
+
 def test_the_dialog_only_pops_when_nobody_can_see_the_console() -> None:
     """弹窗是阻塞的：有控制台时印出来就够了，再弹一个会把自动化挂死；
     **没有控制台（pythonw / 打包出来的 exe）才必须弹**，那正是用户什么都看不见的情形。"""

@@ -63,7 +63,7 @@ def _take_shots(window, out_dir: str) -> None:
 
         theme.set_mode(mode)
         reload_app_styles(app)
-        window.refresh_theme()      # QSS 管不着画出来的东西：侧栏应用标、头像要重画
+        window.refresh_theme()      # QSS 管不着画出来的东西：侧栏 logo、头像要重画
         for key in window._pages:  # noqa: SLF001
             window._go(key)  # noqa: SLF001
             shoot(f"{mode}_{key}")
@@ -409,7 +409,17 @@ def _crash_log_path() -> Path:
     首选数据盘（`<data_root>/启动出错.log`），读不出来就退到程序目录——
     **这条路上不许再抛第二个异常**，第二个异常会把第一个吃掉，
     而第一个才是人要看的那个。
+
+    **自检与截图（`--selftest` / `--shots`）一律写系统临时目录**（2026-09-25）：那两条是验证动作，
+    验证动作不许碰真数据盘（P9 已经查出过第四回）。当天一次自检因为 PYTHONPATH 串进了 Win7 的
+    PySide2 垫片而起不来，这一段就往真数据盘的 `启动出错.log` 里追加了一条——而那份日志是厂里
+    机器真起不来时给人看的，混进一条开发机上的假事故，下次就不知道哪条是真的。
+    路径照样印在屏幕上（`_say_startup_failed`），找得到。
     """
+    if "--selftest" in sys.argv or "--shots" in sys.argv:
+        import tempfile
+
+        return Path(tempfile.gettempdir()) / "明言大脑电脑版-自检出错.log"
     try:
         from bll.config import data_root
 
