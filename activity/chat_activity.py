@@ -77,7 +77,7 @@ _CANCELLED = object()
 class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
     #: 兜底路径下表单仍可开在会话里（测试与旧链路用）；正路是工作区的表单页
-    _FORM_WHERE = "会话"
+    _FORM_WHERE = "对话"
     page_key = "chat"
     theme_key = "chat"
     page_title = "明言AI"
@@ -157,20 +157,20 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         v.setContentsMargins(10, 14, 10, 12)
         v.setSpacing(8)
 
-        new_btn = QPushButton("开始新会话")
+        new_btn = QPushButton("开始新对话")
         set_btn_role(new_btn, "outline")
         new_btn.clicked.connect(self._new_session)
         v.addWidget(new_btn)
 
         # 维护模式会话（用户反馈第 13 条：只有高权限对话可以更改 skill）。
         # 不用 QPushButton.setMenu 做下拉——Qt 会画一个三角箭头，违反铁律 5。
-        self._maint_btn = QPushButton("维护模式会话…")
+        self._maint_btn = QPushButton("维护模式对话…")
         set_btn_role(self._maint_btn, "muted")
-        self._maint_btn.setToolTip("需要维护口令。只有这种会话能确认或修改 AI 的规矩")
+        self._maint_btn.setToolTip("需要维护口令。只有这种对话能确认或修改 AI 的规矩")
         self._maint_btn.clicked.connect(self._new_maintenance_session)
         v.addWidget(self._maint_btn)
 
-        cap = QLabel("历史会话")
+        cap = QLabel("对话历史")
         cap.setProperty("class", "panelCaption")
         v.addWidget(cap)
 
@@ -181,7 +181,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._session_list.customContextMenuRequested.connect(self._session_menu)
         v.addWidget(self._session_list, stretch=1)
 
-        hint = QLabel("右键会话可重命名或删除")
+        hint = QLabel("右键对话可重命名或删除")
         hint.setProperty("class", "panelCaption")
         hint.setWordWrap(True)
         v.addWidget(hint)
@@ -196,11 +196,11 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         sid = item.data(Qt.ItemDataRole.UserRole)
         menu = QMenu(self)
         menu.addAction("重命名…", lambda: self._rename_session(sid, item))
-        act_del = menu.addAction("删除这个会话", lambda: self._delete_session(sid, item))
+        act_del = menu.addAction("删除这个对话", lambda: self._delete_session(sid, item))
         if self._worker is not None and sid == self._session_id:
             # 正在生成的会话不许删：worker 还会往它里面写轮次
             act_del.setEnabled(False)
-            act_del.setToolTip("这个会话正在生成回复，等它说完再删")
+            act_del.setToolTip("这个对话正在生成回复，等它说完再删")
         menu.exec(self._session_list.viewport().mapToGlobal(pos))
 
     def _rename_session(self, session_id: int, item: QListWidgetItem) -> None:
@@ -209,7 +209,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 用户直接点确定的话前缀就被落进库里，下次显示变成「维护 · 维护 · …」
         original = str(item.data(Qt.ItemDataRole.UserRole + 2) or item.text())
         mode = str(item.data(Qt.ItemDataRole.UserRole + 1) or "normal")
-        title, ok = QInputDialog.getText(self, "重命名会话", "新的名字：",
+        title, ok = QInputDialog.getText(self, "重命名对话", "新的名字：",
                                          text=original)
         if not ok:
             return
@@ -238,7 +238,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return
         box = QMessageBox(self)
         box.setWindowTitle("确认删除")
-        box.setText(f"删除会话「{item.text()}」？"
+        box.setText(f"删除对话「{item.text()}」？"
                     f"{chr(10)}连同里面的 {n} 条对话记录一起删掉，删除后不可恢复。")
         box.setStandardButtons(QMessageBox.StandardButton.Cancel
                                | QMessageBox.StandardButton.Ok)
@@ -325,10 +325,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         edge.toggled_by_click.connect(self._toggle_sidebar)
         self._edge = edge
 
-        self._sessions_btn = QPushButton("会话", self)
+        self._sessions_btn = QPushButton("对话历史", self)
         self._sessions_btn.setObjectName("sessionsFloatBtn")
         set_btn_role(self._sessions_btn, "ghost")
-        self._sessions_btn.setToolTip("收起或展开左边的历史会话列表")
+        self._sessions_btn.setToolTip("收起或展开左边的对话历史列表")
         self._sessions_btn.clicked.connect(self._toggle_sidebar)
         self._sessions_btn.installEventFilter(self)
         self._sessions_btn.hide()
@@ -581,7 +581,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             # 原始标题单独存一份：重命名预填要用它，不能用带前缀的显示名
             item.setData(Qt.ItemDataRole.UserRole + 2, s["title"])
             if mode == "maintenance":
-                item.setToolTip("维护模式会话：可以确认或修改 AI 的规矩")
+                item.setToolTip("维护模式对话：可以确认或修改 AI 的规矩")
             self._session_list.addItem(item)
         if self._worker is not None and self._select_session_row(self._session_id):
             # 正在回答时**只刷新列表、不重开会话**（2026-09-24 对抗式复核 #11）：重开会把消息区
@@ -630,7 +630,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             # 没登录时 _init_service 已把原因写在提示条上，但点「开始新会话」本身也得有回应，
             # 不然人以为按钮坏了（2026-09-15，两轮扫描里被反驳过——理由是「原因在别处可见」——
             # 但按钮无声这件事本身没被反驳）
-            self._hint.setText(f"打不开数据库，开不了新会话：{exc}")
+            self._hint.setText(f"打不开数据库，开不了新对话：{exc}")
             return
         self._session_titled = False
         self._reload_sessions(select_id=sid)
@@ -642,7 +642,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """
         if self._service is None:
             return
-        if self._busy_refusal("再开维护会话"):      # 同「新建对话」（复核 #11）
+        if self._busy_refusal("再开维护对话"):      # 同「新建对话」（复核 #11）
             return
         from bll.auth.maintenance import is_configured, verify_passphrase
 
@@ -650,10 +650,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._hint.setText(
                 "还没有配置维护口令。请让管理员在这台机器上跑一次 "
                 "tools/maintenance_passphrase.py，按它的提示把哈希写进 "
-                "config/auth.yaml，再来开维护会话。")
+                "config/auth.yaml，再来开维护对话。")
             return
         text, ok = QInputDialog.getText(
-            self, "维护模式会话", "输入维护口令：", QLineEdit.EchoMode.Password)
+            self, "维护模式对话", "输入维护口令：", QLineEdit.EchoMode.Password)
         if not ok:
             return
         passed, why = verify_passphrase(text)
@@ -661,19 +661,19 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._hint.setText(why or "口令不对。")
             return
         try:
-            sid = self._service.create_session("新会话", mode="maintenance")
+            sid = self._service.create_session("新对话", mode="maintenance")
         except ValueError as exc:
             self._hint.setText(str(exc))
             return
         except OSError as exc:
             # 口令验过了才走到这里；连不上库要单独说，别让提示条停在上一句「口令不对」上
-            self._hint.setText(f"口令对了，但打不开数据库，开不了维护会话：{exc}")
+            self._hint.setText(f"口令对了，但打不开数据库，开不了维护对话：{exc}")
             return
         self._reload_sessions(select_id=sid)
         # 维护会话不用首条消息改标题——「维护 · 」前缀已经说明了它是什么。
         # 必须放在 _reload_sessions 之后：_open_session 会把这个标志按历史重置。
         self._session_titled = True
-        self._hint.setText("已开维护模式会话。这里可以确认、修改或删除 AI 的规矩。")
+        self._hint.setText("已开维护模式对话。这里可以确认、修改或删除 AI 的规矩。")
 
     def _on_session_clicked(self, item: QListWidgetItem) -> None:
         sid = item.data(Qt.ItemDataRole.UserRole)
@@ -699,7 +699,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._session_titled = (bool(history)
                                     or self._service.session_mode(session_id) == "maintenance")
         except OSError as exc:
-            self._add(NoticeLine(f"这个会话的记录读不出来：{exc}", "error"))
+            self._add(NoticeLine(f"这个对话的记录读不出来：{exc}", "error"))
             return
         if not history:
             self._show_empty_hint()

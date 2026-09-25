@@ -172,7 +172,7 @@ def test_session_list_toggle_is_reachable_from_the_left_edge(win) -> None:
     chat._on_edge_hover(True)                  # noqa: SLF001 - 等同鼠标压上触发带
     _app.processEvents()
     assert chat._sessions_btn.isVisibleTo(chat)   # noqa: SLF001
-    assert chat._sessions_btn.text() == "会话"     # noqa: SLF001 - 纯文字，不用箭头（铁律 5）
+    assert chat._sessions_btn.text() == "对话历史"     # noqa: SLF001 - 纯文字，不用箭头（铁律 5）
 
     chat._sessions_btn.click()                 # noqa: SLF001
     _app.processEvents()

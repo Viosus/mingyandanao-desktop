@@ -66,7 +66,7 @@ def verify_passphrase(passphrase: str) -> tuple[bool, str]:
     if not stored:
         return False, ("还没有配置维护口令。请让管理员在这台机器上跑一次 "
                        "tools/maintenance_passphrase.py,按它的提示把哈希"
-                       "写进 config/auth.yaml,再来开维护会话。")
+                       "写进 config/auth.yaml,再来开维护对话。")
     parts = stored.split("$")
     if len(parts) != 4 or parts[0] != _PREFIX:
         return False, ("config/auth.yaml 里的维护口令哈希格式不对——"

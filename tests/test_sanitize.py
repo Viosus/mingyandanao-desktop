@@ -43,10 +43,28 @@ def test_strip_heading_and_bullets() -> None:
     assert "· 第一条" in out and "· 第二条" in out
 
 
+def test_heading_removal_keeps_the_blank_line_before_it() -> None:
+    """2026-09-25 复核 C7：`^\\s{0,3}` 在空行开头把那个空行的换行也吃掉，
+    「正文\\n\\n## 纪要」剥完成了「正文\\n纪要」，节与节贴在一起分不出段。"""
+    assert strip_markdown("第一节正文\n\n## 纪要\n第二节") == "第一节正文\n\n纪要\n第二节"
+    assert sanitize_reply("甲\n\n\n### 乙\n丙") == "甲\n\n乙\n丙"            # 三连空行仍收成一个
+    assert strip_markdown("  ## 缩进的标题\n正文") == "缩进的标题\n正文"      # 同一行的缩进照旧剥
+    assert strip_markdown("甲\n## 乙") == "甲\n乙"                            # 本来就没空行的不多出一个
+
+
 def test_strip_code_fence_keeps_code_text() -> None:
     out = strip_markdown("示例：\n```json\n{\"a\": 1}\n```\n完")
     assert "```" not in out
     assert '{"a": 1}' in out
+
+
+def test_single_line_code_fence_keeps_its_content() -> None:
+    """单行的 ```370``` 只剥三个反引号，370 留着（2026-09-25 复核 R3#10：原先当语言标记整段删了）。"""
+    assert strip_markdown("单价 ```370``` 元/㎡") == "单价 370 元/㎡"
+    assert sanitize_reply("```JX260801004.1```") == "JX260801004.1"
+    assert strip_markdown("```python```") == "python"                 # 单行的字母也是正文
+    assert strip_markdown("```370\n```") == "370\n"                    # 数字开头不算语言标记
+    assert strip_markdown("```python\nx = 1\n```") == "x = 1\n"        # 真语言标记照旧去掉
 
 
 def test_strip_table_keeps_data() -> None:

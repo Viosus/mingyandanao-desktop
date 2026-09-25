@@ -77,7 +77,7 @@ def add_entry(conn: sqlite3.Connection, stage: str, category: str, title: str,
     said = (f"已记下「{STAGE_ZH[stage]}」的规矩(编号 {cur.lastrowid},"
             f"状态:{STATUS_ZH[status]})")
     if status == "pending":
-        said += "。要在维护模式会话里确认之后,才会真正开始约束 AI。"
+        said += "。要在维护模式对话里确认之后,才会真正开始约束 AI。"
     return True, said
 
 

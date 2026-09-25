@@ -51,10 +51,14 @@ PAGE_STYLES: dict[str, str] = {
     "settings": "settings.qss",
     "about": "about.qss",
     "home": "home.qss",
+    # 2026-09-25 改版 P8a：明言大脑的两页（数据在手机版服务器上）。文件先由第一波建空、登记在这里，
+    # 两页的作者各填各的——本表只此一处，两页并行写时谁都不用再动 loader.py
+    "customers": "customers.qss",
+    "meetings": "meetings.qss",
 }
 
-# 组件级 qss（按顺序拼在 base 之后）
-WIDGET_STYLES: tuple[str, ...] = ("buttons", "menus", "message_box")
+# 组件级 qss（按顺序拼在 base 之后）。brain = 两页共用的小控件（ui/widgets/brain/）
+WIDGET_STYLES: tuple[str, ...] = ("buttons", "menus", "message_box", "brain")
 
 
 def _shift(hex_color: str, mode: str, percent: int) -> str:

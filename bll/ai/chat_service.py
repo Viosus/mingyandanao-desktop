@@ -239,12 +239,12 @@ class ChatService:
             from bll.auth.maintenance import is_configured
 
             if not is_configured():
-                raise ValueError("还没有配置维护口令，暂时不能开维护模式会话。")
+                raise ValueError("还没有配置维护口令，暂时不能开维护模式对话。")
         conn = self._connect()
         try:
             cur = conn.execute(
                 "INSERT INTO chat_sessions(title, mode) VALUES(?,?)",
-                (title or "新会话", mode))
+                (title or "新对话", mode))
             conn.commit()
             return int(cur.lastrowid)
         finally:
@@ -263,7 +263,7 @@ class ChatService:
         conn = self._connect()
         try:
             conn.execute("UPDATE chat_sessions SET title = ? WHERE id = ?",
-                         (title.strip()[:40] or "新会话", session_id))
+                         (title.strip()[:40] or "新对话", session_id))
             conn.commit()
         finally:
             conn.close()
@@ -280,14 +280,14 @@ class ChatService:
             row = conn.execute("SELECT title FROM chat_sessions WHERE id = ?",
                                (session_id,)).fetchone()
             if row is None:
-                return "这个会话已经不在了。"
+                return "这个对话已经不在了。"
             n = conn.execute("SELECT COUNT(*) FROM chat_turns WHERE session_id = ?",
                              (session_id,)).fetchone()[0]
             with conn:                      # 一个事务，中途出错整体回滚
                 conn.execute("DELETE FROM chat_turns WHERE session_id = ?", (session_id,))
                 conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
-            title = str(row["title"] or "新会话")
-            return f"已删除会话「{title}」，连同 {n} 条对话记录。"
+            title = str(row["title"] or "新对话")
+            return f"已删除对话「{title}」，连同 {n} 条对话记录。"
         finally:
             conn.close()
 
@@ -670,9 +670,9 @@ def _deny_reason(spec, state: TurnState) -> str:
     """
     required = getattr(spec, "requires_mode", "")
     if required and required != state.mode:
-        return (f"{spec.name} 只能在维护模式会话里用。请在会话列表点"
-                "「维护模式会话…」、输入维护口令新开一个会话再来改规矩；"
-                "在普通会话里你可以用 skill_propose 先把问题记成待确认的提议。")
+        return (f"{spec.name} 只能在维护模式对话里用。请在「对话历史」里点"
+                "「维护模式对话…」、输入维护口令新开一个对话再来改规矩；"
+                "在普通对话里你可以用 skill_propose 先把问题记成待确认的提议。")
     return ""
 
 

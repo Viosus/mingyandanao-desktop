@@ -231,6 +231,17 @@ def load_dwg_config() -> dict:
     return _load_yaml("dwg")
 
 
+def load_brain_config() -> dict:
+    """明言大脑（手机版服务器）接口配置（brain.yaml，2026-09-25 改版 P8a）。
+
+    「客户」「会话记录」两页的数据在手机版服务器上，这份只有地址、超时、分页与界面枚举，
+    **没有密钥**（会话令牌在凭证文件里）。服务器下发的只有 auth/db/oss/llm 四份，这份不会被覆盖。
+    **不在 `_WRITABLE` 里**：地址改了等于换一台主机收凭证，只许人手工改（主机另有代码级白名单把关）。
+    取用一律走 `bll.brain.settings.load_settings()`——那里校验类型、坏值退回代码缺省。
+    """
+    return _load_yaml("brain")
+
+
 def load_formats_config() -> dict:
     """格式页「任意文件 → 文字 / Excel」那条 qwen 主线的上限（formats.yaml，2026-09-16）。"""
     return _load_yaml("formats")

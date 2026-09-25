@@ -31,7 +31,7 @@ from __future__ import annotations
 #: （`tests/test_kb_actions_and_roster.py` 锁着两份名册一致）。
 KNOWN_PAGES = ("chat", "orders", "format", "check", "pricing",
                "deliver", "excel", "form", "dict", "kb", "settings", "about",
-               "home")
+               "home", "customers", "meetings")
 
 #: 能在会话里打开的表单（与 config/forms.yaml 的键对齐）
 KNOWN_FORMS = {"contract": "工程玻璃定作加工合同（订单）"}
@@ -43,7 +43,7 @@ PAGE_TITLES = {
     "pricing": "报价", "deliver": "交付", "excel": "Excel 编辑",
     "form": "表单",
     "dict": "词典与话术库", "kb": "知识库", "settings": "设置", "about": "关于",
-    "home": "首页",
+    "home": "首页", "customers": "客户", "meetings": "会话记录",
 }
 
 #: 并进别处的页面：「打开它」实际落到哪一页、带什么参数（2026-09-24 并页，改版 P5）。

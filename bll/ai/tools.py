@@ -649,7 +649,7 @@ def _kb_search(conn: sqlite3.Connection, args: dict) -> str:
 #: 不含 chat——对话常驻左侧，绑它没有意义）
 _ACTION_PAGES = ("orders", "format", "check", "pricing", "deliver",
                  "excel", "form", "dict", "kb", "settings", "about",
-                 "home")
+                 "home", "customers", "meetings")
 
 
 def _kb_add(conn: sqlite3.Connection, args: dict) -> str:
@@ -1245,7 +1245,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _read_hint_propose, False, needs_ctx=True),
     ToolSpec("skill_propose",
              "把一条「AI 的规矩」记成待确认的提议（发现 AI 哪里做错了就用这个记下来）。"
-             "要在维护模式会话里确认之后才会真正约束 AI。写操作，需用户确认",
+             "要在维护模式对话里确认之后才会真正约束 AI。写操作，需用户确认",
              # 阶段 key 以 bll/workflow/stages.STAGE_ORDER 为准（skills.store 只认那五个 + global）。
              # 原先这里写着「dwg 图纸」——那一步 2026-09-05 就裁了，模型照着填只会被拒（2026-09-24 删）
              _p({"stage": {"type": "string",
@@ -1264,17 +1264,17 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "keyword": {"type": "string"}}),
              _skill_list, True),
     ToolSpec("skill_confirm",
-             "把规矩标记为已确认（开始约束 AI）。只有维护模式会话可用。写操作，需用户确认",
+             "把规矩标记为已确认（开始约束 AI）。只有维护模式对话可用。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
              _skill_confirm, False, requires_mode="maintenance"),
     ToolSpec("skill_update",
-             "修改一条规矩（改完退回待确认）。只有维护模式会话可用。写操作，需用户确认",
+             "修改一条规矩（改完退回待确认）。只有维护模式对话可用。写操作，需用户确认",
              _p({"id": {"type": "integer"}, "title": {"type": "string"},
                  "body": {"type": "string"}, "category": {"type": "string"},
                  "severity": {"type": "string"}, "stage": {"type": "string"}}, ["id"]),
              _skill_update, False, requires_mode="maintenance"),
     ToolSpec("skill_delete",
-             "删除规矩。只有维护模式会话可用。写操作，需用户确认",
+             "删除规矩。只有维护模式对话可用。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
              _skill_delete, False, requires_mode="maintenance"),
     ToolSpec("run_check",
@@ -1430,12 +1430,14 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     # 写在这里只会让模型去开一个不存在的页、被 ui_actions.resolve 拒掉。
     # 这里列的 key 必须覆盖 activity/ui_actions.KNOWN_PAGES（tests/test_p5_contract_text.py 锁着）。
     ToolSpec("open_page",
-             "切换到某个界面。侧栏上的：首页、资源、明言AI、整理、核对、知识库、设置；"
+             "切换到某个界面。侧栏上的：首页、资源、明言AI、整理、核对、知识库、客户、会话记录、设置；"
              "报价和交付收在资源里，话术库、归一词典、AI 规矩收在知识库里，关于收在设置里；"
              "Excel 编辑和表单不在侧栏上，按需打开",
              _p({"page": {"type": "string",
                           "description": "页面 key：home 首页 / orders 资源 / chat 明言AI（就是你所在的对话） /"
                                          " format 整理 / check 核对 / kb 知识库 / settings 设置 /"
+                                         " customers 客户（明言大脑服务器上的客户档案，与手机端同一份） /"
+                                         " meetings 会话记录（手机上录的拜访录音、转写与复盘） /"
                                          " pricing 报价（在资源里） / deliver 交付（在资源里） /"
                                          " dict 话术库、归一词典、AI 规矩（在知识库里，"
                                          "要定位到其中一栏用 focus_dict） /"

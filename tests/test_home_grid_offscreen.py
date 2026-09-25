@@ -257,7 +257,7 @@ def test_entering_home_lists_the_folders_through_the_feed(home) -> None:
     said = home.on_enter({"prefill": "看一下"})
     assert feed.calls == ["refresh"], "进首页列一次，只一次"
     assert home._count_badge.text() == "3" and not home._count_badge.isHidden()  # noqa: SLF001
-    assert "订单文件夹 3 个" in said and "话已经填在会话框里" in said
+    assert "订单文件夹 3 个" in said and "话已经填在输入框里" in said
     assert home.folder_grid().card_keys() == [1, 2, 3]
 
 

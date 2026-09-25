@@ -143,7 +143,7 @@ def test_normal_session_calling_skill_confirm_is_denied_before_the_card(
     assert state is None, "被拒的调用不该挂起等确认"
     assert "confirm_required" not in ev.kinds(), "居然弹了确认卡片——用户会确认一个执行不了的操作"
     denied = [p for k, p in ev.items if k == "tool_result"]
-    assert denied and "维护模式会话" in str(denied[0].get("result"))
+    assert denied and "维护模式对话" in str(denied[0].get("result"))
 
 
 def test_denied_call_does_not_touch_the_database(tmp_path, monkeypatch) -> None:
@@ -172,7 +172,7 @@ def test_exec_tool_gate_holds_even_if_queue_gate_is_bypassed(tmp_path) -> None:
     state = cs.TurnState(session_id=1, messages=[], mode="normal")
     call = ToolCall(call_id="c1", name="skill_confirm", arguments='{"ids": [1]}')
     result = svc._exec_tool(call, Events(), state)   # noqa: SLF001
-    assert "维护模式会话" in result
+    assert "维护模式对话" in result
 
 
 # ---------------------------------------------------------------- 维护会话真链路

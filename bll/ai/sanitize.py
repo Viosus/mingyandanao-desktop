@@ -34,14 +34,21 @@ _EMOJI_RE = re.compile(
 )
 
 # 行首标题井号：# ~ ###### 后跟空格
-_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+", flags=re.MULTILINE)
+# 井号前的缩进只认**同一行**的空白（`[^\S\n]` = 除换行外的空白）。2026-09-25 复核 C7：原先写成
+# `^\s{0,3}`，多行模式下 `^` 落在空行开头、`\s` 把那个空行的换行也吃掉——「正文\n\n## 纪要」
+# 剥完成了「正文\n纪要」，各节标题和上一节正文贴在一起、分不出段（明言大脑「复制纪要」实测）。
+_HEADING_RE = re.compile(r"^[^\S\n]{0,3}#{1,6}\s+", flags=re.MULTILINE)
 # 行首列表符号：- * + 后跟空格（保留缩进层级感，换成中文间隔号）
 _BULLET_RE = re.compile(r"^(\s*)[-*+]\s+", flags=re.MULTILINE)
 # 行内强调：**粗** __粗__ *斜* _斜_（成对才处理，避免误伤乘号/下划线命名）
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*|__(.+?)__", flags=re.DOTALL)
 _ITALIC_RE = re.compile(r"(?<![\w*])\*([^*\n]+?)\*(?![\w*])")
 # 代码：```块``` 与 `行内`
-_FENCE_RE = re.compile(r"```[a-zA-Z0-9_-]*\n?(.*?)```", flags=re.DOTALL)
+# 语言标记（```python）只在它以字母开头、**后面紧跟换行**时才算标记、一并去掉；否则那是正文。
+# 2026-09-25 复核 R3#10：原先写成 ```[a-zA-Z0-9_-]*\n? ——单行的 ```370``` 里那个 370
+# 被当成语言标记吃掉，正文整段没了，违反上面「数字一个字不改」的承诺。
+_FENCE_RE = re.compile(r"```(?:[A-Za-z][A-Za-z0-9_+-]*[ \t]*\n|[ \t]*\n)?(.*?)```",
+                       flags=re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+?)`")
 # 表格分隔行：|---|:--:|
 _TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$", flags=re.MULTILINE)

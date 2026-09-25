@@ -248,5 +248,5 @@ def test_entering_home_alone_touches_no_database(home, monkeypatch) -> None:
         raise AssertionError("单独建的首页进门就连库了")
 
     monkeypatch.setattr(db, "connect", boom)
-    assert home.on_enter({"prefill": "问一句"}) == "已打开首页。话已经填在会话框里。"
+    assert home.on_enter({"prefill": "问一句"}) == "已打开首页。话已经填在输入框里。"
     assert home.on_enter() == ""

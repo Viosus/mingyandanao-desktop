@@ -199,8 +199,42 @@ _INTERNAL_TOKENS = ("/opt/erpf", "annot_deploy_key", "erpf_app", "glassauth", "j
                     "root@")
 
 #: 唯一的例外：账号服务地址。客户机器**必须**够得着它才登得上（登录之前什么配置都还没有），
-#: 而它本来就挂着免登录下载页，不是秘密。只此一处，只许出现在 auth.example.yaml 的 base_url。
-_ADDRESS_OK_IN = {"auth.example.yaml"}
+#: 而它本来就挂着免登录下载页，不是秘密。只许出现在 auth.example.yaml 的 base_url。
+#: 2026-09-25（改版 P8a）加第二处 brain.example.yaml：「客户」「会话记录」两页的数据在明言大脑手机版
+#: 服务器上，那是**同一台主机**的 /sales 路径（手机端装机时人人都要填的地址），客户机器同样必须够得着；
+#: 那份模板里没有任何账号、口令或目录，主机另有代码级白名单（auth_provision.base_url_allowed）把关。
+_ADDRESS_OK_IN = {"auth.example.yaml", "brain.example.yaml"}
+
+
+def _without_base_url_line(text: str) -> str:
+    """摘掉顶格的 `base_url:` 那一行之后剩下的内容（2026-09-25 复核 R3#9）。
+
+    例外只放行**那一行**：只按文件名放行等于整份文件里写多少遍地址都行——注释里再点一遍
+    「服务器在某某地址」，就又成了一份随包发出去的内部说明。
+    """
+    return "\n".join(line for line in text.splitlines() if not line.startswith("base_url:"))
+
+
+def _address_offense(name: str, text: str) -> str:
+    """这份随包文件里服务器地址出现得对不对；对返回空串，不对返回原因。"""
+    if "106.15.230.133" not in text:
+        return ""
+    if name not in _ADDRESS_OK_IN:
+        return f"服务器地址（只允许出现在 {_ADDRESS_OK_IN} 的 base_url 那一行）"
+    if "106.15.230.133" in _without_base_url_line(text):
+        return "服务器地址出现在 base_url 那一行之外（注释里也不行）"
+    return ""
+
+
+def test_the_address_exception_covers_only_the_base_url_line() -> None:
+    """放行的只是 base_url 那一行：同一份模板的注释里再写一遍地址照样拦（R3#9）。"""
+    ok = 'base_url: "http://106.15.230.133/sales"\ntimeout:\n  read_s: 20\n'
+    assert _address_offense("brain.example.yaml", ok) == ""
+    in_comment = "# 服务器在 106.15.230.133，别外传\n" + ok
+    assert _address_offense("brain.example.yaml", in_comment)
+    indented = 'meetings:\n  base_url: "http://106.15.230.133/x"\n'      # 不是顶格那一行也不放行
+    assert _address_offense("brain.example.yaml", indented)
+    assert _address_offense("llm.example.yaml", ok)                          # 名单外的文件一行都不行
 
 
 def _shipped_text_files() -> list:
@@ -236,8 +270,9 @@ def test_shipped_files_have_no_internal_infrastructure() -> None:
         for token in _INTERNAL_TOKENS:
             if token in text:
                 offenders.append(f"{path.name}: {token}")
-        if "106.15.230.133" in text and path.name not in _ADDRESS_OK_IN:
-            offenders.append(f"{path.name}: 服务器地址（只允许出现在 {_ADDRESS_OK_IN}）")
+        why = _address_offense(path.name, text)
+        if why:
+            offenders.append(f"{path.name}: {why}")
     assert not offenders, (
         "这些会装到客户机器上的文件里有只该内部看的信息：" + chr(10) + "  "
         + (chr(10) + "  ").join(offenders))

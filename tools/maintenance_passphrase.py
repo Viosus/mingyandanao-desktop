@@ -26,7 +26,7 @@ if str(ROOT) not in sys.path:
 def main() -> int:
     from bll.auth.maintenance import make_hash
 
-    print("为「维护模式会话」设置口令。口令不会显示、不会存盘,只打印哈希。")
+    print("为「维护模式对话」设置口令。口令不会显示、不会存盘,只打印哈希。")
     one = getpass.getpass("输入口令: ")
     if not one.strip():
         print("口令不能是空的。")

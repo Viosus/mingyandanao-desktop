@@ -34,7 +34,14 @@
 - **建窗口不碰库**：首页、各页的 `on_enter` 由 `main.py` 在 `show()` 之后发起（资源页 refresh 里有
   「补 LS 号」这条写操作，离屏测试与自检建窗口不许触发它）。
 - 工作线程收尾（AI 请求线程、补传、快速跳转）在 closeEvent 里等待完成；单独开着的页面窗口
-  也在那儿一起关（它们是顶层窗，不关的话进程退不了）。
+  也在那儿一起关（它们是顶层窗，不关的话进程退不了）。**closeEvent 的顺序**（2026-09-25 P8a 第二轮复核）：
+  没保存的草稿先问（× / Alt+F4 / 任务栏关闭这几条窗口系统发来的，与菜单「退出」共用 `_ask_to_exit`；
+  代码里调的 `close()` 不问，见 `_closing_from_window_system`）→ 打开 `brain_tasks` 的「正在退出」开关
+  → 各页 `on_leave` → 关单独窗口、等快速跳转 → 有明言大脑任务在跑就先把主窗口、眼睛、小窗、四个泡藏起来
+  → `wait_all(None)` → 对话、补传线程 → 眼睛 dispose。`main.py` 在 `app.exec()` 之后再 `wait_all(None)` 一次。
+- **页面进出单独窗口也算进门 / 离开**：`open_in_window` 把一页从别页拎出来（它不是栈的当前页）时补一次
+  `on_enter(None)`；`_return_page` 放回栈里、它不是当前页时补一次 `on_leave()`（客户、会话记录两页的
+  「本页露着」全靠这两个钩子）。
 - **切栈只有 `_switch_stack` 一处**：`_go` 与 `go_back` 都走它（2026-09-24 对抗式复核 #13，
   go_back 原先自己抄了一份，漏了还浮层、降对话摆位那两步）。
 - **小眼睛浮在桌面上**（2026-09-25 P7）：眼睛、四个泡、小窗是没有父控件的顶层窗，主窗口最小化了
@@ -59,6 +66,7 @@ from PySide6.QtWidgets import (
 from activity.about_activity import AboutActivity
 from activity.chat_activity import ChatActivity
 from activity.check_activity import CheckActivity
+from activity.customers_activity import CustomersActivity
 from activity.deliver_activity import DeliverActivity
 from activity.dict_activity import DictActivity
 from activity.excel_activity import ExcelActivity
@@ -66,6 +74,7 @@ from activity.form_activity import FormActivity
 from activity.format_activity import FormatActivity
 from activity.home_activity import HomeActivity
 from activity.kb_activity import KbActivity
+from activity.meetings_activity import MeetingsActivity
 from activity.orders_activity import OrdersActivity
 from activity.pricing_activity import PricingActivity
 from activity.settings_activity import SettingsActivity
@@ -97,6 +106,10 @@ _SWITCHER_PAGES = (
     ("format", "整理", ("格式", "转格式", "转换"), ""),
     ("check", "核对", ("信息核对",), ""),
     ("kb", "知识库", ("记录库",), ""),
+    # 客户与拜访两页（P8a 第二轮复核 C36：三张 AI 名册都加了，这第四份漏了——侧栏搜「客户」「会话记录」
+    # 都出不来）。tests/test_p8a_registration_offscreen.py 锁着：侧栏上的每一项这里都要有
+    ("customers", "客户", ("客户档案", "联系人"), ""),
+    ("meetings", "会话记录", ("拜访", "录音", "复盘", "纪要"), ""),
     ("pricing", "报价", ("价目表", "加价", "算价"), "在「资源」里"),
     ("deliver", "交付", ("导出", "料单", "任务单"), "在「资源」里"),
     ("excel", "Excel 编辑", ("Excel", "表格"), "在「资源」里"),
@@ -141,6 +154,13 @@ class MainWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
+        #: 菜单「退出」已经问过了（closeEvent 看到它就不再问第二遍，C9 / C35）
+        self._exit_confirmed = False
+        # 新建主窗口 = 程序在跑：「正在退出」开关一律从关着开始（C32；正常那条路上只建一次，
+        # 这一句只防同一进程里前面有人关过一扇主窗口）
+        from activity import brain_tasks
+
+        brain_tasks.end_quit()
         self.setWindowTitle(APP_TITLE)
         self.resize(T.px(1440), T.px(900))
         # 窗口下限：图标轨 + 工作区 600 + AI 栏 320 + 两条缝，再窄就两边都摆不下
@@ -188,6 +208,10 @@ class MainWindow(QMainWindow):
             "kb": KbActivity(),
             "settings": SettingsActivity(),
             "about": AboutActivity(),
+            # 客户与拜访（2026-09-25 P8a）：数据在明言大脑手机版服务器上，建页不联网——
+            # 进页那一刻才在后台线程里去取（activity/brain_tasks.py）
+            "customers": CustomersActivity(),
+            "meetings": MeetingsActivity(),
         }
         #: 启动落在哪一页（照得到1：首页）
         self._start_page = "home" if "home" in self._pages else "orders"
@@ -570,7 +594,10 @@ class MainWindow(QMainWindow):
         # （资源页那样看着像个空台账）。所以先把栈静悄悄停到落脚页上再摘，摘完走一遍 `_go`：
         # 当前页已经是它，不压历史、不调谁的 on_leave，只做 on_enter、还浮层、对侧栏这几步。
         landing = ""
-        if self._stack.currentWidget() is page:
+        #: 这一页摘出来之前是不是栈的当前页——不是的话它此刻多半「没进门」（从没进过、或者人早切走了、
+        #: on_leave 过了），搬进窗里之后要补一次 on_enter（下面 C37）
+        was_current = self._stack.currentWidget() is page
+        if was_current:
             landing = self._landing_page(key)
             if landing:
                 self._stack.setCurrentWidget(self._pages[landing])
@@ -588,6 +615,13 @@ class MainWindow(QMainWindow):
             self._go(landing)
             if chat_page:
                 self.show_chat_page(focus=False)
+        if not was_current and hasattr(page, "on_enter"):
+            # 2026-09-25 P8a 第二轮复核 C8 / C37：从别页把它拎出来（侧栏右键「在单独窗口打开」）时，
+            # 这一页从没进过门——客户、会话记录两页全靠 on_enter 取数、置「本页露着」，窗里原先只剩
+            # 一个标题和空网格，读起来像「你名下没有客户」；在窗里保存也按「没露着」处理、一个字不说。
+            # 这是外壳的老行为（资源、核对页也一样），所以补在这里，所有页都受益。
+            # 刚才是当前页的不补：它进过门、一直露着（换个窗而已），再进一次就是白取一遍数
+            page.on_enter(None)
         self._sync_chrome_state()
         return (f"「{title}」已经开到单独的窗口里，可以和主窗口并排摆着用；"
                 "关掉那扇窗它就回到主窗口。")
@@ -630,6 +664,12 @@ class MainWindow(QMainWindow):
         win.take_page()
         if self._stack.indexOf(page) < 0:
             self._stack.addWidget(page)
+        if self._stack.currentWidget() is not page and hasattr(page, "on_leave"):
+            # 2026-09-25 P8a 第二轮复核 C8 / C38（与 open_in_window 补 on_enter 成对）：放回栈里之后它是
+            # 藏着的，得有人告诉它「人已经看不见你了」。漏了的话客户页 `_active`、会话记录页 `_entered`
+            # 一直是真——关窗之后「建档并关联」回来把主窗口从首页拽去会话记录，「已保存」说给藏着的
+            # 列表、下次进页被清掉。on_leave 只作废读、停轮询，写的结果照样交代（brain_tasks 规矩 3）
+            page.on_leave()
 
     def windowed_pages(self) -> list[str]:
         """现在有哪几页开在单独窗口里（自检与用例要看）。"""
@@ -1119,6 +1159,16 @@ class MainWindow(QMainWindow):
             self._sidebar.refresh_identity()
         except Exception:  # noqa: BLE001 - 头像块刷不出来不该拦住主流程
             pass
+        # 客户 / 会话记录两页的数据是按账号取的（2026-09-25 P8a）：换了人、登出了，
+        # 手上那份是上一个人的，要清掉重取。有这个方法的页才调；一页出错不拦别的页
+        for page in list(self._pages.values()):
+            hook = getattr(page, "on_identity_changed", None)
+            if callable(hook):
+                try:
+                    hook()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[main] {type(page).__name__}.on_identity_changed 出错：{exc}",
+                          file=__import__("sys").stderr, flush=True)
 
     def refresh_footer_stats(self) -> None:
         """底栏统计。读不了库就**如实说为什么**，不弹窗、不保持原样。
@@ -1156,12 +1206,91 @@ class MainWindow(QMainWindow):
         self._footer.set_stats(text)
 
     def _confirm_exit(self) -> None:
-        # QDialog 不是 QMessageBox（2026-09-24）：后者在 PySide2 + offscreen 上必段错误，
-        # 退出确认从来没在 Win7 弹窗关里真 exec 过（doc 21 §4.4 第 8 处）
+        """侧栏与头像菜单的「退出」：问一句，确认了才关。
+
+        关窗会再进一次 `closeEvent`，那边看到 `_exit_confirmed` 就不再问第二遍（C9 / C35）。
+        """
+        if not self._ask_to_exit():
+            return
+        self._exit_confirmed = True
+        try:
+            self.close()
+        finally:
+            self._exit_confirmed = False
+
+    def _unsaved_reasons(self) -> list:
+        """各页攥着的没保存的改动（客户页的草稿），每条一句；没有就是空列表。"""
+        out = []
+        for page in list(self._pages.values()):
+            probe = getattr(page, "unsaved_reason", None)
+            if not callable(probe):
+                continue
+            try:
+                said = str(probe() or "").strip()
+            except Exception:  # noqa: BLE001 - 问不出来就不提，不拦退出
+                said = ""
+            if said:
+                out.append(said)
+        return out
+
+    @staticmethod
+    def _write_wait_note(busy: str) -> str:
+        """正往明言大脑写东西时退出，照实说会发生什么（2026-09-25 P8a 第二轮复核 C34）。
+
+        原先说「现在退出会把它打断」——而 closeEvent 的 `wait_all(None)` 只请求中断，写请求的 job
+        不看它（httpx 的一次请求也打断不了），会一直跑完，只是结果不再告诉人。对「正在新建客户」来说，
+        那句话会让人以为没存上、下次进来再建一家，正是要防的重复建档。等多久说个数：一次请求最多等
+        连接 + 读取两个超时（`config/brain.yaml`，取不到按缺省）。
+        """
+        secs = 25
+        try:
+            from bll.brain.settings import load_settings
+
+            s = load_settings()
+            secs = max(1, int(round(float(s.connect_s) + float(s.read_s))))
+        except Exception:  # noqa: BLE001 - 读不出配置按缺省说，不拦退出
+            pass
+        wait = f"约 {secs} 秒" if secs < 120 else f"约 {round(secs / 60)} 分钟"
+        return (f"{busy}，还没做完。退出会等它做完再关（网络慢时要等到它超时，每次请求最多{wait}），"
+                "只是这次看不到结果；下次打开先刷新看看存上没有，别重复新建。")
+
+    def _ask_to_exit(self, unsaved: list | None = None) -> bool:
+        """退出前问一句。菜单「退出」与标题栏 × / Alt+F4 **共用这一份问法**（C9 / C35）。
+
+        QDialog 不是 QMessageBox（2026-09-24）：后者在 PySide2 + offscreen 上必段错误，
+        退出确认从来没在 Win7 弹窗关里真 exec 过（doc 21 §4.4 第 8 处）。
+        正文里有客户名（服务器来的、或人填的草稿），ConfirmDialog 的正文缺省按纯文字画（C29）。
+        """
+        from activity import brain_tasks
         from ui.widgets.confirm_dialog import ask
 
-        if ask(self, "提示", "是否确认退出软件？", confirm_text="退出"):
-            self.close()
+        warns = []
+        # 正往明言大脑服务器写东西时（保存客户、改本场信息…）要说出来（2026-09-25 P8a）
+        busy = brain_tasks.busy_reason()
+        if busy:
+            warns.append(self._write_wait_note(busy))
+        # 有页面攥着没保存的改动（客户页的草稿）也要说——退出就没了（P8a 复核 R2#14）
+        for said in (self._unsaved_reasons() if unsaved is None else unsaved):
+            warns.append(f"{said}，退出就丢了。")
+        body = "是否确认退出软件？"
+        if warns:
+            body = "\n".join(warns) + "\n\n" + body
+        return bool(ask(self, "提示", body, confirm_text="退出"))
+
+    @staticmethod
+    def _closing_from_window_system(event) -> bool:
+        """这一下关窗是不是窗口系统发来的（标题栏 ×、Alt+F4、任务栏「关闭窗口」）。
+
+        这几条在 Qt5 / Qt6 上都是 spontaneous 的关窗事件（WM_CLOSE → `handleClose(CloseWithSpontaneousEvent)`）；
+        我们自己代码里调的 `close()` 不是——`_confirm_exit` 问过了才调它，另外就是用例、conftest 会话收尾
+        挨个关窗、`QApplication.quit()`。后面这几条不许弹模态：没人点，进程就卡在那儿（2026-09-25 实测：
+        conftest 收尾时关一扇带草稿的主窗口，整轮 pytest 挂死）。已知代价：Windows 注销 / 关机时 Qt 挨个
+        关窗走的也是 `close()`，那一刻不问草稿——与改之前一样，没有变差。用例换掉这个函数模拟 ×。
+        """
+        try:
+            return bool(event.spontaneous())
+        except (AttributeError, RuntimeError):
+            return False
 
     #: 退出时最多等 AI 请求与补传线程收尾多久（毫秒）。等不到就不再等——
     #: 线程只在分片之间检查中断标志，卡在一次 HTTP 上时拖不动它。
@@ -1170,6 +1299,33 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         """退出前把单独开着的窗口关掉、把在跑的工作线程收干净（快速跳转的查询、AI 请求、补传）。"""
+        # 标题栏 ×、Alt+F4、任务栏关闭直接进这里（2026-09-25 P8a 第二轮复核 C9 / C35）：原先只有菜单
+        # 「退出」那条路问过没保存的客户草稿，这几条一声不响就丢了。从 `_confirm_exit` 进来的已经问过，
+        # 不问第二遍；没有草稿时照旧不问（× 历来不确认，别给每次关窗都加一道）
+        if not getattr(self, "_exit_confirmed", False) and self._closing_from_window_system(event):
+            unsaved = self._unsaved_reasons()
+            if unsaved and not self._ask_to_exit(unsaved):
+                event.ignore()
+                return
+        from activity import brain_tasks
+
+        # 「正在退出」开关（C32）：从这一刻起不再起新的明言大脑任务——下面等到全停之后，排队的 done
+        # 还会在 closeEvent 返回后送到页面，页面照常收尾又起一个，进程退出时它还在跑就是 qFatal。
+        # **只在事件循环转着的时候打开**：那才是「关完窗还会接着派发排队信号、然后退出进程」的情形；
+        # 用例里直接调 close() / closeEvent 不在任何循环里，打开这个进程级开关只会让同一进程里
+        # 后面的用例一个任务都起不了
+        if QThread.currentThread().loopLevel() > 0:
+            brain_tasks.begin_quit()
+        # 各页都算「离开」了（C32）：读的代次作废、轮询与防抖停掉，「本页露着」的判据变假——
+        # 客户页保存完不再重取列表、会话记录页写完不再重取。写的结果照样交代（brain_tasks 规矩 3）
+        for page in list(self._pages.values()):
+            leave = getattr(page, "on_leave", None)
+            if callable(leave):
+                try:
+                    leave()
+                except Exception as exc:  # noqa: BLE001 - 一页出错不拦退出
+                    print(f"[main] {type(page).__name__}.on_leave 出错：{exc}",
+                          file=__import__("sys").stderr, flush=True)
         # 单独开着的页面窗口一起关（2026-09-24 对抗式复核 #17）：它们是 parent=None 的顶层窗，
         # 只要还有一扇开着，「最后一扇窗关了就退出」永远等不到——人点了「退出」、确认了，主窗口没了，
         # 进程却还在，那几扇窗也还在。PageWindow 关的时候会把页面还回栈里（`_return_page`）。
@@ -1194,6 +1350,25 @@ class MainWindow(QMainWindow):
                     worker.wait()
             except RuntimeError:
                 pass          # 已经被 Qt 释放了
+        # 客户 / 会话记录两页去明言大脑服务器的任务（2026-09-25 P8a，改版计划「closeEvent 顺序」：
+        # 快速跳转 → brain_tasks.wait_all → 对话）。它们没有 Qt 父对象、由 `_LIVE` 攥着，进程退出时
+        # 还在跑的 QThread 被析构就是 qFatal（0xC0000409）——**所以不设短时限，等到全停**：
+        # 复核实测过，等 3 秒就放手、而那次请求卡在网络上（读超时 20 秒），退出必崩，两个绑定都一样。
+        # 上限由请求自己的超时兜着。有任务在跑时先把窗口和眼睛藏起来，人看到的是「已经关了」。
+        # **眼睛头上的小窗和四个泡也一起藏**（C33）：它们是桌面上的顶层窗，原先要等到下面 dispose 才藏，
+        # 等待期间界面线程堵在 wait_all 里，小窗挂在桌面上一动不动、点不了。这里只藏；小窗借走的
+        # 那几件仍由 dispose 在等完之后还回去（同「关窗必须交还」那条）
+        if brain_tasks.live_tasks():
+            self.hide()
+            for name in ("_eye", "_dock", "_bubbles"):
+                widget = getattr(self, name, None)
+                if widget is None:
+                    continue
+                try:
+                    widget.hide()
+                except RuntimeError:
+                    pass
+        brain_tasks.wait_all(None)
         worker = getattr(self._chat, "_worker", None)
         if worker is not None and worker.isRunning():
             worker.requestInterruption()

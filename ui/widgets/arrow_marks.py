@@ -136,8 +136,8 @@ class EdgeArrowTab(QPushButton):
 
     def _sync_tip(self) -> None:
         # 纯中文，不写箭头字符（铁律 5：tooltip 也在那条护栏的射程里）
-        self.setToolTip("展开历史会话列表" if self._direction == "right"
-                        else "收起历史会话列表")
+        self.setToolTip("展开对话历史列表" if self._direction == "right"
+                        else "收起对话历史列表")
 
     def paintEvent(self, event) -> None:  # noqa: N802, ARG002
         painter = QPainter(self)

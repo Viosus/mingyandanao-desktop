@@ -1,0 +1,362 @@
+/* 「会话记录」页（页面 key = meetings，2026-09-25 改版 P8a 第二波）。
+ * 列表是得到大脑那种录音笔记卡（docs/明言大脑电脑版ui设计/得到2.png）：白卡、浅描边、8px 圆角，
+ * 卡里一条浅灰播放条，底下一排浅灰小标签，右下角淡灰的时间。
+ * 两页共用的小控件（状态条、选项 chip、单选小窗、挑客户小窗、状态徽章）的样式在
+ * widgets/brain.qss，这里不重写。只用主题 token（表在 bll/widgets/theme.py），不写裸色值；
+ * 页面上的规则一律挂在本页（#pageRoot[pageKey="meetings"]）上，「本场信息」小窗是顶层窗，按它自己的名字挂。 */
+
+/* ── 标题行 ── */
+#pageRoot[pageKey="meetings"] QLabel#visitCountBadge {
+    background-color: @{bg.badge};
+    color: @{text.hint};
+    border-radius: 4px;
+    padding: 0px 6px;
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="meetings"] QLineEdit#visitSearch {
+    background-color: @{bg.input};
+    border: 1px solid @{border.search};
+    border-radius: 6px;
+    padding: 4px 8px;
+    min-height: 22px;
+}
+
+#pageRoot[pageKey="meetings"] QLineEdit#visitSearch:focus {
+    border-color: @{accent.primary};
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitFilterNote {
+    color: @{text.secondary};
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitSearchHint {
+    color: @{text.hint};
+    font-size: 12px;
+}
+
+/* 「清除」「纪要」「转写」「本场信息」这类：一个字的链接样子，不是实心按钮 */
+#pageRoot[pageKey="meetings"] QPushButton#visitClearFilter,
+#pageRoot[pageKey="meetings"] QPushButton#visitLink,
+#pageRoot[pageKey="meetings"] QPushButton#visitFoldToggle {
+    background-color: transparent;
+    border: none;
+    color: @{accent.primary};
+    padding: 0px 4px;
+    font-size: 13px;
+    min-height: 0px;
+}
+
+#pageRoot[pageKey="meetings"] QPushButton#visitClearFilter:hover,
+#pageRoot[pageKey="meetings"] QPushButton#visitLink:hover,
+#pageRoot[pageKey="meetings"] QPushButton#visitFoldToggle:hover {
+    text-decoration: underline;
+}
+
+#pageRoot[pageKey="meetings"] QPushButton#visitClearFilter:pressed,
+#pageRoot[pageKey="meetings"] QPushButton#visitLink:pressed,
+#pageRoot[pageKey="meetings"] QPushButton#visitFoldToggle:pressed {
+    color: @{text.primary};
+}
+
+/* ── 列表：月份头 ── */
+#pageRoot[pageKey="meetings"] QLabel#visitMonth {
+    color: @{text.hint};
+    font-size: 12px;
+    padding-top: 6px;
+}
+
+/* ── 列表：一张录音笔记卡 ── */
+#pageRoot[pageKey="meetings"] QFrame#visitCard {
+    background-color: @{bg.card};
+    border: 1px solid @{border.card};
+    border-radius: 8px;
+}
+
+#pageRoot[pageKey="meetings"] QFrame#visitCard:hover {
+    border-color: @{border.ctrl};
+    background-color: @{bg.panel};
+}
+
+#pageRoot[pageKey="meetings"] QFrame#visitCard:focus {
+    border-color: @{accent.primary};
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitCardTitle {
+    color: @{text.primary};
+    font-size: 15px;
+    font-weight: 700;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitCardSub {
+    color: @{text.faint};
+    font-size: 12px;
+}
+
+/* 灰色播放条 */
+#pageRoot[pageKey="meetings"] QFrame#visitPlayBar {
+    background-color: @{bg.chip};
+    border-radius: 6px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitPlayText {
+    color: @{text.secondary};
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="meetings"] QPushButton#visitBarLink {
+    background-color: transparent;
+    border: none;
+    color: @{text.secondary};
+    text-decoration: underline;
+    padding: 0px 3px;
+    font-size: 12px;
+    min-height: 0px;
+}
+
+#pageRoot[pageKey="meetings"] QPushButton#visitBarLink:hover {
+    color: @{accent.primary};
+}
+
+#pageRoot[pageKey="meetings"] QPushButton#visitBarLink:disabled {
+    color: @{text.faint};
+    text-decoration: none;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitMeta {
+    color: @{text.secondary};
+    font-size: 13px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitWorkingNote {
+    color: @{accent.primary};
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitFailNote {
+    color: @{state.error};
+    font-size: 12px;
+}
+
+/* 小标签：目的 / 性质 / 导入录音 / 笔记（浅灰底）；本场主题标签（淡强调色底） */
+#pageRoot[pageKey="meetings"] QLabel#visitTag {
+    background-color: @{bg.chip};
+    color: @{text.secondary};
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitTopicTag {
+    background-color: @{accent.soft};
+    color: @{accent.primary};
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitWhen {
+    color: @{text.faint};
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitOpenLink {
+    color: @{accent.primary};
+    font-size: 12px;
+    padding-left: 6px;
+}
+
+/* ── 详情 ── */
+#pageRoot[pageKey="meetings"] QLabel#visitDetailTitle {
+    color: @{text.primary};
+    font-size: 20px;
+    font-weight: 700;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitDetailSub,
+#pageRoot[pageKey="meetings"] QLabel#visitDetailNote {
+    color: @{text.hint};
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitDetailSummary {
+    color: @{text.secondary};
+    font-size: 13px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitWarnText,
+#pageRoot[pageKey="meetings"] QLabel#visitWarnTitle {
+    color: @{state.warn};
+    font-size: 13px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitWarnTitle,
+#pageRoot[pageKey="meetings"] QLabel#visitErrorTitle {
+    font-weight: 600;
+    font-size: 14px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitErrorTitle,
+#pageRoot[pageKey="meetings"] QLabel#visitErrorText {
+    color: @{state.error};
+}
+
+#pageRoot[pageKey="meetings"] QPushButton#visitDeleteBtn {
+    color: @{state.error};
+}
+
+/* 说明条：info 浅灰、warn / error 左边一道色边、accent 淡强调色底（建档引导） */
+#pageRoot[pageKey="meetings"] QFrame#visitBar {
+    background-color: @{bg.chip};
+    border-radius: 6px;
+}
+
+#pageRoot[pageKey="meetings"] QFrame#visitBar[tone="warn"] {
+    border-left: 3px solid @{state.warn};
+}
+
+#pageRoot[pageKey="meetings"] QFrame#visitBar[tone="error"] {
+    border-left: 3px solid @{state.error};
+}
+
+#pageRoot[pageKey="meetings"] QFrame#visitBar[tone="accent"] {
+    background-color: @{accent.soft};
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitBarText,
+#pageRoot[pageKey="meetings"] QLabel#visitCardBarTitle {
+    color: @{text.primary};
+    font-size: 13px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitCardBarTitle {
+    font-weight: 600;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitSectionTitle {
+    color: @{text.primary};
+    font-size: 15px;
+    font-weight: 700;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitSectionNote,
+#pageRoot[pageKey="meetings"] QLabel#visitMuted {
+    color: @{text.hint};
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitSubTitle,
+#pageRoot[pageKey="meetings"] QLabel#visitTopicTitle {
+    color: @{text.primary};
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitBody {
+    color: @{text.primary};
+    font-size: 14px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitClock {
+    color: @{text.faint};
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitTodoTitle {
+    color: @{text.primary};
+    font-size: 14px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitTodoTitle[done="true"] {
+    color: @{text.hint};
+    text-decoration: line-through;
+}
+
+/* 「订单信息核对」的折叠头：浅灰底一条 */
+#pageRoot[pageKey="meetings"] QFrame#visitFoldHead {
+    background-color: @{bg.chip};
+    border-radius: 8px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitKvLabel {
+    color: @{text.hint};
+    font-size: 13px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitKvValue {
+    color: @{text.primary};
+    font-size: 13px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitKvValue[missing="true"] {
+    color: @{text.faint};
+}
+
+#pageRoot[pageKey="meetings"] QFrame#visitAttachment {
+    background-color: @{bg.card};
+    border: 1px solid @{border.card};
+    border-radius: 8px;
+}
+
+#pageRoot[pageKey="meetings"] QLabel#visitAttachName {
+    color: @{text.primary};
+    font-size: 14px;
+    font-weight: 600;
+}
+
+/* ── 「本场信息」小窗（顶层窗，不在 #pageRoot 里） ── */
+QDialog#brainVisitInfo {
+    background-color: @{bg.panel};
+}
+
+QDialog#brainVisitInfo QLabel#visitInfoTitle {
+    color: @{text.primary};
+    font-size: 16px;
+    font-weight: 700;
+}
+
+QDialog#brainVisitInfo QLabel#visitInfoLabel {
+    color: @{text.hint};
+    font-size: 13px;
+}
+
+QDialog#brainVisitInfo QLabel#visitInfoValue {
+    color: @{text.primary};
+    font-size: 14px;
+}
+
+QDialog#brainVisitInfo QLabel#visitInfoValue[muted="true"] {
+    color: @{text.faint};
+}
+
+QDialog#brainVisitInfo QLabel#visitInfoNote {
+    color: @{text.hint};
+    font-size: 12px;
+}
+
+QDialog#brainVisitInfo QPushButton#visitInfoAction {
+    background-color: transparent;
+    border: none;
+    color: @{accent.primary};
+    padding: 0px 4px;
+    font-size: 13px;
+    min-height: 0px;
+}
+
+QDialog#brainVisitInfo QPushButton#visitInfoAction:hover {
+    text-decoration: underline;
+}
+
+QDialog#brainVisitInfo QPushButton#visitInfoAction:disabled {
+    color: @{text.faint};
+}
+
+QDialog#brainVisitInfo QPushButton#visitInfoDelete {
+    color: @{state.error};
+}
+
+QDialog#brainVisitInfo QFrame#visitInfoRule {
+    background-color: @{border.card};
+    border: none;
+}

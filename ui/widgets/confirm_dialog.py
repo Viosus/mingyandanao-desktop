@@ -16,6 +16,11 @@
 - 危险动作（删）用 `danger=True`：确认键走 fail 红，**缺省焦点落在「取消」**——
   手滑回车不该把东西删掉。
 - 文字全是纯中文（铁律 5），按钮文字由调用方给，别写「OK / Cancel」。
+- **正文一律按纯文字画**（2026-09-25 P8a 第二轮复核 C29）：QLabel 缺省是 AutoText，靠
+  `Qt::mightBeRichText` 猜——正文里只要夹着服务器来的客户名「<b>重点</b>」，整段就按 HTML 画，
+  标签被吃掉、换行塌成空格（退出确认就是这么把客户名画成粗体的）。全仓调用方的正文都是纯文字
+  （删除确认、退出确认、客户页三扇、会话记录页的删除与生成复盘），没有谁往里塞富文本，所以缺省
+  设成 PlainText，一处改完各处都不用再补。
 - 零业务逻辑：它只问、只回一个真假。
 """
 
@@ -44,8 +49,11 @@ class ConfirmDialog(QDialog):
         v.setContentsMargins(T.px(20), T.px(18), T.px(20), T.px(16))
         v.setSpacing(T.px(14))
 
-        self._body = QLabel(body or "")
+        self._body = QLabel()
         self._body.setObjectName("confirmBody")
+        # 先定格式再放字（C29）：正文里有服务器来的名字，不许被当成富文本
+        self._body.setTextFormat(Qt.TextFormat.PlainText)
+        self._body.setText(body or "")
         self._body.setWordWrap(True)
         self._body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         v.addWidget(self._body)

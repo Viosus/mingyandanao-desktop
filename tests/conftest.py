@@ -96,6 +96,85 @@ def _isolate_convert_log(tmp_path_factory, monkeypatch):
     yield
 
 
+#: 全套测试里明言大脑的断网原因（用例里有断言原样找这句话的）
+BRAIN_BLOCK_REASON = "测试不联网"
+
+
+def _block_the_brain_server() -> None:
+    from bll.brain import client as brain_client
+
+    brain_client.block_network(BRAIN_BLOCK_REASON)
+
+
+# conftest 一被导入就断网，不等第一条用例的夹具：收集阶段导入的模块、模块级建的页面也挡在里面
+_block_the_brain_server()
+
+
+@pytest.fixture(autouse=True)
+def _never_call_the_brain_server():
+    """全套测试不连明言大脑服务器（2026-09-25 改版 P8a 加）。
+
+    「客户」「会话记录」两页的数据在手机版服务器上，页面一建出来就会去取。开发机上登录过公司账号，
+    凭证里有真的会话令牌——一条没打桩的用例就会拿着它去打真服务器（读到真客户数据、甚至改了它）。
+    所以这里把 `bll.brain.client` 的全局断网开关打开：`BrainClient.from_login()` 一律抛
+    `BrainError("blocked", …)`，页面照「没取回来」的样子建出来。
+    用例要验证请求本身的，直接 `BrainClient(..., transport=httpx.MockTransport(...))`——
+    断网开关只挡 `from_login()` 这条路，不挡显式给了 transport 的客户端。
+
+    **收尾时是重新断网，不是放开**（2026-09-25 复核）：原先用例一结束就 `unblock_network()`，
+    而上一条用例起的 `BrainTask` 线程可能还活着——它在网放开之后才跑到 `from_login()`，
+    就拿着真令牌去打真服务器了；两条用例之间、整个会话收尾时也都是放开的。
+    现在从 conftest 导入那一刻起到进程退出一直断着。用例自己调了 `unblock_network()` 的，
+    收尾这一步会把它重新断上（不管它自己恢复没恢复）。
+    """
+    _block_the_brain_server()
+    yield
+    _block_the_brain_server()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_brain_cache(tmp_path_factory, monkeypatch):
+    """明言大脑的录音 / 资料缓存落临时目录，绝不写进开发机的 `<data_root>/cache/brain/`。
+
+    同 `_isolate_blob_cache` 那一类伤害（第五回防在前头）：下载测试会真的写文件，
+    走真实 `data_root()` 就写进了数据盘，而且按账号分目录、按 sha 命中缓存——
+    第二次跑会直接命中上一次留下的文件、不走下载那条路，断言变绿得不对。
+    """
+    from bll.brain import cache as brain_cache
+
+    sandbox = tmp_path_factory.mktemp("brain_cache")
+    monkeypatch.setattr(brain_cache, "_root", lambda: Path(sandbox))
+    yield
+
+
+@pytest.fixture
+def no_slot_errors(monkeypatch):
+    """槽里抛过异常的用例判红（**不是 autouse**：明言大脑那几份测试用 `pytestmark` 挂上）。
+
+    Qt 把槽里抛的异常只往 stderr 打一段堆栈、然后吞掉，用例照样是绿的。2026-09-25 第二轮核验逮到：
+    客户页 `_on_created_checked` 末尾留着一句 `self._start(job, …)`，每次「没存上」都抛 NameError，
+    三条用例跑的时候都打着堆栈、全是绿的。明言大脑两页全是线程回调驱动的，这一类漏洞最容易藏。
+    收尾先等后台任务停、把排队的信号送完，再看有没有接到异常。
+    """
+    import sys
+
+    caught = []
+    monkeypatch.setattr(sys, "excepthook", lambda *exc: caught.append(exc))
+    yield caught
+    try:
+        from activity import brain_tasks
+        from PySide6.QtWidgets import QApplication
+
+        brain_tasks.wait_all(3000)
+        app = QApplication.instance()
+        if app is not None:
+            app.processEvents()
+    except ImportError:
+        pass
+    assert not caught, "槽里抛了异常：" + "; ".join(
+        f"{t.__name__}: {v}" for t, v, _tb in caught)
+
+
 @pytest.fixture(autouse=True)
 def _restore_theme_state():
     """每个用例跑完把主题模式与字号缩放还回原样（2026-09-24 缺省改成浅色时加）。

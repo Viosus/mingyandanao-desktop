@@ -229,6 +229,10 @@ def selftest_menu_targets(window) -> list:
         # 所以另拆了 `show_menu()`。Win7 那次事故栽的正是「菜单从没被真正 exec 过」。
         # 2026-09-25 眼睛浮到桌面上（没有父控件的顶层窗），`window._eye` 这个名字照旧留着指它。
         ("眼睛的右键菜单", getattr(window, "_eye", None), "show_menu"),
+        # 客户 / 会话记录两页的卡片「···」（2026-09-25 P8a）：自检时断网，列表是空的，
+        # 两个菜单走的是「一张卡片都没有」那条路——全置灰、每项带理由，同样要真 exec 过
+        ("客户页『卡片···』", getattr(window, "_pages", {}).get("customers"), "show_card_menu"),
+        ("会话记录『卡片···』", getattr(window, "_pages", {}).get("meetings"), "show_card_menu"),
     ]
     out = []
     for label, owner, attr in targets:
@@ -278,6 +282,14 @@ def _isolate_db_for_selftest() -> str:
     except OSError:
         pass
     _cfg.user_config_dir = lambda: cfg_box
+
+    # **明言大脑服务器也不去**（2026-09-25 P8a）：客户、会话记录两页一进页就去服务器取数，
+    # 而自检 / 截图 / 两个 Win7 排查脚本都会把每一页 `_go` 一遍——验证动作不联网，更不许借着它
+    # 往服务器上写。挡的是「拿登录凭证建 client」那一条路（`BrainClient.from_login`），
+    # 两页于是如实显示屏蔽的原因。**不吞异常**：import 不进来就是真出错了，吞掉等于放行联网。
+    from bll.brain.client import block_network
+
+    block_network("自检与截图不联网，这里不去取明言大脑的数据。")
     return str(sandbox)
 
 
@@ -353,7 +365,23 @@ def main() -> None:
     # 理由同上面那条：建窗口不该有连库这种副作用，离屏测试与截图碰不到才对。
     # 不刷的话底栏会一直挂着「正在读取统计…」——同样是一句没被核实过的话。
     QTimer.singleShot(300, window.refresh_footer_stats)
-    sys.exit(app.exec())
+    sys.exit(_run_event_loop(app))
+
+
+def _run_event_loop(app) -> int:
+    """跑事件循环；循环停了之后**再等一次明言大脑的后台任务全停**，返回退出码。
+
+    2026-09-25 P8a 第二轮复核 C32：closeEvent 里的 `wait_all(None)` 只盖得住「关窗那一刻已经在跑的」
+    任务。任务的 done 是排队送到主线程的，closeEvent 返回之后事件循环还会把它交给页面，页面照常收尾、
+    又起一个新任务；紧接着循环停了、`sys.exit` 退出进程，那条 QThread 还在跑 → qFatal（0xC0000409）。
+    壳层那边另有「正在退出」开关（`brain_tasks.begin_quit`）挡住新任务，这里兜住开关打开之前漏进来的。
+    不设时限：上限由请求自己的超时兜着（同 closeEvent 那一处）。
+    """
+    rc = app.exec()
+    from activity import brain_tasks
+
+    brain_tasks.wait_all(None)
+    return rc
 
 
 def _crash_log_path() -> Path:

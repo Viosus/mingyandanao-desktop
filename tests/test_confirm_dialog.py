@@ -60,9 +60,11 @@ def test_ask_really_execs_and_returns_the_choice() -> None:
 
 
 def test_the_three_old_message_boxes_are_gone() -> None:
+    # 退出确认 2026-09-25（P8a 第二轮复核 C9 / C35）收成 `_ask_to_exit` 一份问法，菜单「退出」与
+    # 标题栏 × 共用它；`_confirm_exit` 只剩「问过了才关」，所以看的是问法那一处
     for rel, fn in (("ui/widgets/table_menu.py", "def _delete("),
                     ("activity/orders_activity.py", "def _confirm("),
-                    ("activity/main_window.py", "def _confirm_exit(")):
+                    ("activity/main_window.py", "def _ask_to_exit(")):
         src = (ROOT / rel).read_text(encoding="utf-8")
         body = src[src.index(fn):]
         body = body[:body.index("\n    def ", 1)]

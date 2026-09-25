@@ -856,7 +856,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         if text:
             self._prompt.set_text(text)
             self._prompt.focus_input()
-            return opened + "话已经填在会话框里。"
+            return opened + "话已经填在输入框里。"
         return opened
 
     def focus_prompt(self) -> None:

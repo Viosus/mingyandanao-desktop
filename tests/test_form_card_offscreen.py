@@ -162,7 +162,7 @@ def test_save_and_load_draft_through_the_card(db):
 
     page = ChatActivity()
     said = page.open_form("contract", order_id=1)
-    assert "已在会话里打开" in said
+    assert "已在对话里打开" in said
     card = page._form_cards["contract"]            # noqa: SLF001
 
     card.set_values({"deposit_wan": "19000"})
