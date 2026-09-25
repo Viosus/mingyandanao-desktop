@@ -1,0 +1,534 @@
+"""资源卡片上写什么：一张卡片的数据与文字，一处算好，界面只管画（2026-09-24 明言大脑电脑版改版）。
+
+用户原话：文件夹要摆成「大的圆角卡片，一行最多五六个（右半边开着明言AI 时两三个）」，
+**每张卡片三样最要紧的是项目名称（最大、加粗）、客户、合同号**；像 Windows 资源管理器那样
+能在「卡片」与「一行一条」之间切换；点进文件夹，文件也是卡片（加粗的文件名、文件类型、最后修改日期）。
+
+为什么单拎一个纯 Python 模块（不 import Qt、不 import ui）：
+- 卡片视图与表格视图（「详细信息」）要摆**同一份**数：表格那一行复制出来是什么，卡片「复制全部信息」
+  就是什么——所以表格的格子也从这里取（`order_values` / `file_values`），两边不会各写一份判据；
+- 文字要能不开窗口就测（月份标题、页脚、缺值的写法），`bll` 层也不许 import `ui`（铁律 9）。
+
+**几条口径，别退回去：**
+1. **缺值如实说**（铁律 3）：项目名空着写「项目名：未提供」，**绝不拿合同号顶上**——卡片上
+   最大的那行字写着一个合同号，人会以为那就是项目名；缺日期写「日期未提供」，不编一个今天。
+2. **时间一律按厂里的北京时间**（`bll.clock`）：库里的时间戳本来就是北京时间的文本，照原样认；
+   文件的 `mtime` 是 epoch 秒，换墙上时间时用 `clock.FACTORY_TZ`，**不跟机器时区走**
+   （开发机在美东，按本机时区换会差 12 小时，2026-09-11 那条）。0、负数、乱值一律当没量到。
+3. **分组看的时间就是页脚写的那个时间**：按下单日期排时组头与页脚都用「下单日期，没有就录入时间」，
+   按最近改动排时都用「改动时间，没有就录入时间」——组头说「9月」而卡片页脚写着 8 月，是自己打自己的脸。
+4. **表格与卡片同一个顺序**：`sort_orders` 是唯一的排序判据，`folder_cards` 里也调它
+   （稳定排序、判据全序，调两遍结果一样），资源页的表格与卡片、首页的卡片不会各排各的。
+5. **界面文字纯文字**（铁律 5）：没有图形记号、没有 Markdown。文件类型那枚角标只写 ASCII 字母
+   （PDF / XLS / DWG / DOC / IMG），图形由界面层用 QPainter 画。
+6. **单据类型的中文只有一个出处**（2026-09-24）：`bll/store/customer_overview.doc_kind_zh`。表格那一格、
+   卡片上那行、复制出来的字都走 `doc_kind_text`，翻不出的码三处都写「未知类型」——以前这里另写了
+   一道「英文码改写成其他」的判断，表格与复制出来的却原样是英文码，同一份文件说两样话。
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import PurePath
+
+from bll import clock
+from bll.store.customer_overview import doc_kind_zh
+
+# ---------------------------------------------------------------- 码到中文
+
+#: 订单状态码 → 中文。**从资源页（activity/orders_activity.py 的 `_STATUS_ZH`）搬来**，
+#: 那边之后改成转引这里；值一个字不许改，`tests/test_card_text.py` 拿两份比着钉住。
+STATUS_ZH = {"draft": "草稿", "confirmed": "已确认", "quoted": "已报价",
+             "delivered": "已交付", "closed": "已关闭"}
+#: 订单来源码 → 中文（同上，来自 `_SOURCE_ZH`）
+SOURCE_ZH = {"erpf": "本系统", "lkd": "ERP 补片表", "pdteam": "班组订单"}
+
+#: 排序方式。`order_date` 是缺省（2026-09-24 改版：原先按最近改动，改成按下单日期、按月分组）
+SORT_KEYS = ("order_date", "updated", "contract_no")
+DEFAULT_SORT = "order_date"
+
+#: 文件类型角标：扩展名 → 几个 ASCII 字母。认不得的扩展名取前四个字母；没有扩展名写 FILE
+_BADGES = {
+    "pdf": "PDF",
+    "xls": "XLS", "xlsx": "XLS", "xlsm": "XLS", "csv": "CSV",
+    "dwg": "DWG", "dxf": "DXF",
+    "doc": "DOC", "docx": "DOC",
+    "png": "IMG", "jpg": "IMG", "jpeg": "IMG", "bmp": "IMG", "gif": "IMG",
+    "tif": "IMG", "tiff": "IMG", "webp": "IMG",
+    "txt": "TXT", "md": "TXT", "log": "TXT",
+}
+
+@dataclass(frozen=True)
+class CardItem:
+    """一张卡片（或一行月份组头）。
+
+    - `kind`：`"folder"` 一单的文件夹 / `"file"` 一份文件 / `"header"` 月份组头；
+    - `key`：文件夹是订单 id（int），文件是文件 id（int），组头是 `"header:<月份>"`；
+    - `title` / `title_missing`：最大那行字；缺了为真，界面用浅灰、不加粗画，免得像真名字；
+    - `lines`：标题下面那一两行（客户；合同号 · 单据号 / 文件类型）；
+    - `footer`：左下角那行时间（「9月23日 下单」）；
+    - `badge`：文件类型角标的字母（只有文件卡片有）；
+    - `tooltip`：悬停时的全文；
+    - `copy_values`：「复制全部信息」复制的那几格，**与表格那一行逐格相同**；
+    - `row`：原始数据行，**不参与比较**（`compare=False`）——界面判「这回的卡片与上回一样」
+      时只看画出来的东西，行里别的字段（如 sha256）变了不该让整张网格重置、丢了选中。
+    """
+
+    kind: str
+    key: object
+    title: str
+    title_missing: bool = False
+    lines: tuple = ()
+    footer: str = ""
+    badge: str = ""
+    tooltip: str = ""
+    copy_values: tuple = ()
+    row: object = field(default=None, compare=False)
+
+    @property
+    def is_card(self) -> bool:
+        """组头不是卡片：不能选中、键盘跳过它。"""
+        return self.kind != "header"
+
+
+# ---------------------------------------------------------------- 表格格子（与卡片共用）
+
+def order_values(o: dict, n_sheets: int) -> tuple:
+    """订单表一行的九格（合同号 / 单据号 / 客户名称 / 项目名称 / 状态 / 来源 / 下单日期 /
+    交货日期 / 任务单数）。**与资源页 `_fill_orders` 今天写进表格的逐格相同**，测试钉着。
+
+    缺值写法照表格原样（合同号、客户、下单日期缺了写「未提供」，其余留空），不在这里改口径——
+    改了表格与卡片复制出来的就不是一回事了。
+    """
+    status = str(o.get("status") or "")
+    source = str(o.get("source") or "")
+    values = (
+        o.get("contract_no") or "未提供",
+        o.get("doc_no") or "",
+        o.get("customer") or "未提供",
+        o.get("project_name") or "",
+        STATUS_ZH.get(status, status),
+        SOURCE_ZH.get(source, source),
+        o.get("order_date") or "未提供",
+        o.get("delivery_date") or "",
+        str(n_sheets),
+    )
+    return tuple(str(v) for v in values)
+
+
+def file_values(f: dict) -> tuple:
+    """文件表一行的七格。前六格（文件名 / 单据类型 / 查看方式 / 大小 / 所属合同号 / 登记时间）
+    **与资源页 `_fill_files` 今天写进表格的逐格相同**；第七格是改版新加的「最后修改」
+    （`mtime` 按北京时间写成 `YYYY-MM-DD HH:MM:SS`，没量到写「未提供」）。
+    """
+    stamp = epoch_local(f.get("mtime"))
+    values = (
+        f.get("file_name") or "未提供",
+        doc_kind_text(f),
+        f.get("preview_zh") or "",
+        f.get("size_text") or "未提供",
+        f.get("order_label") or "未归属",
+        f.get("created_at") or "",
+        stamp.strftime("%Y-%m-%d %H:%M:%S") if stamp is not None else "未提供",
+    )
+    return tuple(str(v) for v in values)
+
+
+# ---------------------------------------------------------------- 时间
+
+#: 日与时刻之间的空白只许由「时刻」那一段吃：日那一段若把空格吞了，可选的时刻段匹配不上
+#: 也不会回退，`2026-09-16 10:36:02` 就被读成没有时刻（写测试时当场撞到）
+_DATE_RE = re.compile(
+    r"^\s*(\d{4})\s*[-/.年]\s*(\d{1,2})"
+    r"(?:\s*[-/.月]\s*(\d{1,2})(?:\s*日)?)?"
+    r"(?:[\sT]+(\d{1,2})\s*[:：]\s*(\d{1,2})(?:\s*[:：]\s*(\d{1,2}))?)?")
+_COMPACT_RE = re.compile(r"^\s*(\d{4})(\d{2})(\d{2})(?!\d)")
+
+
+@dataclass(frozen=True)
+class _Stamp:
+    at: datetime
+    has_day: bool
+    has_time: bool
+
+
+def _parse(value) -> _Stamp | None:
+    """认一个时间：库里的文本（`2026-09-23 10:36:02`、`2026-09-23`、`2026.9.23`、`2026年9月`、
+    `20260923`）或 datetime / date 对象。认不得返回 None——**不猜**。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, datetime):
+        return _Stamp(value.replace(tzinfo=None), True, True)
+    if isinstance(value, date):
+        return _Stamp(datetime(value.year, value.month, value.day), True, False)
+    text = str(value).strip()
+    if not text:
+        return None
+    m = _DATE_RE.match(text)
+    groups = m.groups() if m else None
+    if groups is None:
+        c = _COMPACT_RE.match(text)
+        if not c:
+            return None
+        groups = (c.group(1), c.group(2), c.group(3), None, None, None)
+    y, mo, d, hh, mm, ss = groups
+    try:
+        at = datetime(int(y), int(mo), int(d) if d else 1,
+                      int(hh) if hh else 0, int(mm) if mm else 0, int(ss) if ss else 0)
+    except ValueError:
+        return None
+    return _Stamp(at, d is not None, hh is not None)
+
+
+def _year_of(today) -> int:
+    if today is None:
+        today = clock.now()
+    return int(today.year)
+
+
+def epoch_local(mtime) -> datetime | None:
+    """文件的 `mtime`（epoch 秒）→ 厂里的墙上时间（北京时间，朴素 datetime）。
+
+    0、负数、认不成数、NaN / 无穷、超出范围一律返回 None（= 没量到）：
+    `files.mtime` 大量是 None（取件网址来的文件本机没有实体，写一个 mtime 就是编一个事实，
+    2026-09-12 那条），0 则是 1970 年——两样都不是「这份文件最后改在哪天」。
+    """
+    if mtime is None or isinstance(mtime, bool):
+        return None
+    try:
+        value = float(mtime)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(value, clock.FACTORY_TZ).replace(tzinfo=None)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def month_key(value) -> str:
+    """`YYYY-MM`；认不出日期返回空串（= 日期未提供）。"""
+    st = _parse(value)
+    return f"{st.at.year:04d}-{st.at.month:02d}" if st is not None else ""
+
+
+def month_header(key: str, today=None) -> str:
+    """月份组头：今年写「9月」，别的年写「2025年12月」，空 key 写「日期未提供」。"""
+    m = re.match(r"^(\d{4})-(\d{2})$", str(key or ""))
+    if not m:
+        return "日期未提供"
+    y, mo = int(m.group(1)), int(m.group(2))
+    return f"{mo}月" if y == _year_of(today) else f"{y}年{mo}月"
+
+
+def short_date(value, today=None) -> str:
+    """「9月23日」；不是今年写「2025年12月23日」；只有年月写「9月」；认不出返回空串。"""
+    st = _parse(value)
+    if st is None:
+        return ""
+    at = st.at
+    head = f"{at.month}月" if at.year == _year_of(today) else f"{at.year}年{at.month}月"
+    return f"{head}{at.day}日" if st.has_day else head
+
+
+def short_datetime(value, today=None) -> str:
+    """「9月23日 10:36」；原文没有时刻就只写日期；认不出返回空串。"""
+    st = _parse(value)
+    if st is None:
+        return ""
+    text = short_date(value, today)
+    return f"{text} {st.at.hour:02d}:{st.at.minute:02d}" if st.has_time else text
+
+
+def _norm_sort(sort_key: str) -> str:
+    return sort_key if sort_key in SORT_KEYS else DEFAULT_SORT
+
+
+def _date_chain(sort_key: str) -> tuple:
+    """这种排法下，这一单看哪几个时间（按先后退）。"""
+    if _norm_sort(sort_key) == "updated":
+        return (("updated_at", "改动"), ("created_at", "录入"))
+    return (("order_date", "下单"), ("created_at", "录入"))
+
+
+def effective_date(o: dict, sort_key: str = DEFAULT_SORT) -> str:
+    """这一单拿来排序、分组的那个时间的原文：按下单日期排时是下单日期、没有（或认不出）就退录入时间；
+    按最近改动排时是改动时间、没有就退录入时间。都没有返回空串。"""
+    for col, _verb in _date_chain(sort_key):
+        value = o.get(col)
+        if _parse(value) is not None:
+            return str(value)
+    return ""
+
+
+def _order_id(o: dict) -> int:
+    try:
+        return int(o.get("id"))
+    except (TypeError, ValueError):
+        return -1
+
+
+def sort_orders(orders, sort_key: str = DEFAULT_SORT) -> list:
+    """资源页表格、资源页卡片、首页卡片共用的那一个顺序（见文件头第 4 条）。
+
+    - `order_date`（缺省）/ `updated`：按 `effective_date` 新的在前，同一天再按录入时间、id 新的在前；
+      一个日期都认不出的排最后；
+    - `contract_no`：按合同号，没有合同号的排最后。
+    """
+    rows = list(orders or [])
+    key = _norm_sort(sort_key)
+    if key == "contract_no":
+        def by_no(o):
+            no = str(o.get("contract_no") or "").strip()
+            return (no == "", no.casefold(), -_order_id(o))
+        return sorted(rows, key=by_no)
+
+    dated, undated = [], []
+    for o in rows:
+        st = _parse(effective_date(o, key))
+        (dated if st is not None else undated).append((st, o))
+    floor = datetime(1, 1, 1)
+
+    def by_time(pair):
+        st, o = pair
+        created = _parse(o.get("created_at"))
+        return (st.at, created.at if created is not None else floor, _order_id(o))
+
+    dated.sort(key=by_time, reverse=True)
+    undated.sort(key=lambda pair: _order_id(pair[1]), reverse=True)
+    return [o for _st, o in dated] + [o for _st, o in undated]
+
+
+# ---------------------------------------------------------------- 文件夹卡片
+
+def folder_title(o: dict) -> tuple:
+    """`(项目名称, False)`；项目名空着返回 `("项目名：未提供", True)`。**不拿合同号顶上**（见文件头）。"""
+    name = str(o.get("project_name") or "").strip()
+    if name:
+        return name, False
+    return "项目名：未提供", True
+
+
+def folder_footer(o: dict, sort_key: str = DEFAULT_SORT, today=None) -> str:
+    """左下角那行时间：「9月23日 下单」/「9月23日 10:36 录入」/ 按最近改动排时「… 改动」；
+    一个都认不出写「日期未提供」。"""
+    for col, verb in _date_chain(sort_key):
+        value = o.get(col)
+        st = _parse(value)
+        if st is None:
+            continue
+        text = short_date(value, today) if col == "order_date" else short_datetime(value, today)
+        return f"{text} {verb}"
+    return "日期未提供"
+
+
+def _folder_lines(o: dict) -> tuple:
+    customer = str(o.get("customer") or "").strip()
+    contract = str(o.get("contract_no") or "").strip()
+    doc_no = str(o.get("doc_no") or "").strip()
+    second = customer or "客户：未提供"
+    third = contract or "合同号：未提供"
+    if doc_no:
+        third = f"{third} · {doc_no}"
+    return (second, third)
+
+
+def _folder_tooltip(o: dict, n_sheets: int) -> str:
+    status = str(o.get("status") or "")
+    status_zh = STATUS_ZH.get(status, status)
+    parts = [
+        f"项目名称：{str(o.get('project_name') or '').strip() or '未提供'}",
+        f"客户：{str(o.get('customer') or '').strip() or '未提供'}",
+        f"合同号：{str(o.get('contract_no') or '').strip() or '未提供'}",
+        f"单据号：{str(o.get('doc_no') or '').strip() or '未提供'}",
+        f"状态：{status_zh or '未提供'}",
+        f"下单日期：{str(o.get('order_date') or '').strip() or '未提供'}",
+        f"交货日期：{str(o.get('delivery_date') or '').strip() or '未提供'}",
+        f"任务单：{n_sheets} 张",
+    ]
+    return "\n".join(parts)
+
+
+def _sheet_count(o: dict, sheet_counts) -> int:
+    oid = o.get("id")
+    if oid is None or not sheet_counts:
+        return 0
+    try:
+        return int(sheet_counts.get(int(oid), 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def folder_card(o: dict, *, n_sheets: int = 0, sort_key: str = DEFAULT_SORT, today=None) -> CardItem:
+    title, missing = folder_title(o)
+    oid = _order_id(o)
+    return CardItem(
+        kind="folder",
+        key=oid if oid >= 0 else None,
+        title=title,
+        title_missing=missing,
+        lines=_folder_lines(o),
+        footer=folder_footer(o, sort_key, today),
+        tooltip=_folder_tooltip(o, n_sheets),
+        copy_values=order_values(o, n_sheets),
+        row=o,
+    )
+
+
+def header_card(key: str, today=None) -> CardItem:
+    return CardItem(kind="header", key=f"header:{key or '-'}", title=month_header(key, today))
+
+
+def folder_cards(orders, *, sheet_counts=None, sort_key: str = DEFAULT_SORT, today=None) -> list:
+    """资源页 / 首页那一网格的全部卡片：按 `sort_orders` 的顺序，每换一个月插一行组头；
+    按合同号排时**不分组**（合同号的先后与月份无关，插组头会把同一个月拆成好几段）。
+
+    没有「未归属的文件」那张伪卡片（2026-09-24 计划的「不做」清单：「当前范围的全部文件」
+    视图已经覆盖它）。
+    """
+    key = _norm_sort(sort_key)
+    out: list = []
+    last = None
+    for o in sort_orders(orders, key):
+        if key != "contract_no":
+            month = month_key(effective_date(o, key))
+            if month != last:
+                out.append(header_card(month, today))
+                last = month
+        out.append(folder_card(o, n_sheets=_sheet_count(o, sheet_counts), sort_key=key, today=today))
+    return out
+
+
+# ---------------------------------------------------------------- 文件卡片
+
+def _ext(f: dict) -> str:
+    name = str(f.get("file_name") or "").strip()
+    if not name or name == "未提供":
+        return ""
+    return PurePath(name).suffix.lstrip(".").lower()
+
+
+def file_badge(f: dict) -> str:
+    """文件类型角标上的字母（纯 ASCII）。"""
+    ext = _ext(f)
+    if not ext:
+        return "FILE"
+    if ext in _BADGES:
+        return _BADGES[ext]
+    return ext[:4].upper() if ext.isascii() and ext.isalnum() else "FILE"
+
+
+def doc_kind_text(f: dict) -> str:
+    """这份文件的单据类型（中文）。表格那一格、卡片上那行、复制出来的字都用它（见文件头第 6 条）。
+
+    取数据层已经翻好的 `doc_kind_zh`；那一格空着（行不是从 `customer_overview` 来的）就按码现翻。
+    两条路都落在 `customer_overview.doc_kind_zh` 上：翻不出的码写「未知类型」，**不把英文码摆给人看**
+    （铁律 6，CLAUDE.md「共库」那条：真库里有什么不由我们的代码决定）。
+
+    那一格里交来的若是码本身（纯 ASCII——登记过的中文说法没有一个是 ASCII），同样按码现翻
+    （2026-09-24）：别的地方拼行时照老写法 `DOC_KIND_ZH.get(码, 码)` 填过这一格，表格、卡片、
+    复制出来的字就会原样露出 `customer_source` 这类码；判据放在这一处，三处自然说同一句话，
+    不必每个页面各兜一道底。
+    """
+    zh = str(f.get("doc_kind_zh") or "").strip()
+    if zh and not zh.isascii():
+        return zh
+    code = str(f.get("doc_kind") or "").strip()
+    return doc_kind_zh(code or zh)
+
+
+def file_type_label(f: dict) -> str:
+    """「合同 · PDF」；没有扩展名写「合同 · 无扩展名」。单据类型与表格那一格是同一句（`doc_kind_text`）。"""
+    ext = _ext(f)
+    return f"{doc_kind_text(f)} · {ext.upper() if ext else '无扩展名'}"
+
+
+def _file_stamp(f: dict):
+    """(时间, 说法)：先看文件自己的修改时间，再看登记进系统的时间。"""
+    at = epoch_local(f.get("mtime"))
+    if at is not None:
+        return at, "修改"
+    st = _parse(f.get("created_at"))
+    if st is not None:
+        return st.at, "登记"
+    return None, ""
+
+
+def file_footer(f: dict, today=None) -> str:
+    """「9月23日 10:36 修改」/「… 登记」/「日期未提供」。"""
+    at = epoch_local(f.get("mtime"))
+    if at is not None:
+        return f"{short_datetime(at, today)} 修改"
+    created = f.get("created_at")
+    if _parse(created) is not None:
+        return f"{short_datetime(created, today)} 登记"
+    return "日期未提供"
+
+
+def _file_tooltip(f: dict) -> str:
+    cells = file_values(f)
+    key = str(f.get("oss_key") or "").strip()
+    parts = [
+        f"文件名：{cells[0]}",
+        f"单据类型：{cells[1]}",
+        f"所属合同号：{cells[4]}",
+        f"大小：{cells[3]}",
+        f"最后修改：{cells[6]}",
+        f"登记时间：{cells[5] or '未提供'}",
+        # 同文件表那一格的悬停说明：说这份文件在云端的状态，不露本机路径（2026-09-15）
+        f"云端：{key}" if key else "还没上云（等补传）",
+    ]
+    return "\n".join(parts)
+
+
+def _file_id(f: dict):
+    try:
+        return int(f.get("id"))
+    except (TypeError, ValueError):
+        return None
+
+
+def file_card(f: dict, *, today=None) -> CardItem:
+    name = str(f.get("file_name") or "").strip()
+    missing = not name or name == "未提供"
+    return CardItem(
+        kind="file",
+        key=_file_id(f),
+        title="文件名：未提供" if missing else name,
+        title_missing=missing,
+        lines=(file_type_label(f),),
+        footer=file_footer(f, today),
+        badge=file_badge(f),
+        tooltip=_file_tooltip(f),
+        copy_values=file_values(f),
+        row=f,
+    )
+
+
+def file_cards(files, *, today=None) -> list:
+    """文件夹里的文件卡片：按页脚写的那个时间新的在前，每换一个月插一行组头；
+    一个时间都认不出的排最后，归在「日期未提供」下面。"""
+    dated, undated = [], []
+    for f in files or []:
+        at, _verb = _file_stamp(f)
+        (dated if at is not None else undated).append((at, f))
+
+    def fid(f):
+        value = _file_id(f)
+        return value if value is not None else -1
+
+    dated.sort(key=lambda pair: (pair[0], fid(pair[1])), reverse=True)
+    undated.sort(key=lambda pair: fid(pair[1]), reverse=True)
+    out: list = []
+    last = None
+    for at, f in dated + undated:
+        month = f"{at.year:04d}-{at.month:02d}" if at is not None else ""
+        if month != last:
+            out.append(header_card(month, today))
+            last = month
+        out.append(file_card(f, today=today))
+    return out

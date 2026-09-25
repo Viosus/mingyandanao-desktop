@@ -304,7 +304,7 @@ def test_arriving_from_the_intake_page_opens_the_order_file_picker(monkeypatch, 
 
 
 def test_arriving_without_a_locked_order_says_how_to_lock_one(monkeypatch, tmp_path) -> None:
-    """没锁定单时**不许假装列过**：说清回接单页怎么锁，且一个弹窗都不排。"""
+    """没锁定单时**不许假装列过**：说清回资源页（原接单页）怎么锁，且一个弹窗都不排。"""
     page, _db = _page(monkeypatch, tmp_path)
     page._exec_dialogs = True                               # noqa: SLF001
     called: list[str] = []
@@ -313,5 +313,5 @@ def test_arriving_without_a_locked_order_says_how_to_lock_one(monkeypatch, tmp_p
     said = page.apply_params({"focus": "pick_order_file"})
     _app.processEvents()
     assert called == []
-    assert "合同号" in said and "接单页" in said
+    assert "合同号" in said and "资源页" in said
     assert "正在列" not in said

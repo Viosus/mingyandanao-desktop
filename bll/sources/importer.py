@@ -132,7 +132,7 @@ def import_paths(
     elif customer:
         who = f"，已归到「{customer}」名下"
     else:
-        who = "（还没锁定客户或合同号，先只登记，之后可在接单页「文件」里归到合同号）"
+        who = "（还没锁定客户或合同号，先只登记，之后可在资源页「更多」里的「当前范围的全部文件」归到合同号）"
     head = f"已处理 {len(paths)} 份文件{who}"
     if failed:
         head += f"，其中 {failed} 份没成功"
@@ -177,7 +177,7 @@ def elsewhere_note(conn, results: list[ImportResult], order_id: int | None) -> s
     return ("　注意：其中有单据按它自己写的合同号落到了另外的合同号上（"
             + "、".join(bits)
             + "）——合同挂哪一单由合同上的号决定，不跟当前锁定的合同号走。"
-              "要并到当前单，请到接单页「文件」里用「归到合同号」改挂。")
+              "要并到当前单，请在资源页进那一单的文件夹，在「文件」里用「归到合同号」改挂。")
 
 
 def import_file(

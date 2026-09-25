@@ -217,7 +217,8 @@ def test_check_worker_says_when_the_vocabulary_could_not_be_loaded(monkeypatch):
         dbapi.DbUnavailable("这台机器还没登录过公司账号。")))
     vocab, note = _BoxCheckWorker._vocabulary()                          # noqa: SLF001
     assert vocab is not None
-    assert "没用上词典" in note and "还没登录" in note
+    # 2026-09-24 改版：词典页收进知识库，那句话改说「知识库「归一词典」」
+    assert "没用上知识库「归一词典」" in note and "还没登录" in note
 
 
 def test_chat_send_survives_a_failed_session_rename(monkeypatch):

@@ -1266,7 +1266,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 no = order_no_of(conn, result.order_id) or f"内部编号 {int(result.order_id)}"
                 bits.append(f"已归到合同号「{no}」名下。")
             else:
-                bits.append("还没挂到任何一单——要挂就到接单页「文件」里用「归到合同号」。"
+                bits.append("还没挂到任何一单——要挂就到资源页「更多」里的「当前范围的全部文件」，选中它点「归到合同号」。"
                             + (f"（这次选的是：{where_said}）" if where_said else ""))
             note = elsewhere_note(conn, [result], asked_order_id)
             if note:

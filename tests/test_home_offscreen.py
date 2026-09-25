@@ -237,3 +237,16 @@ def test_format_unknown_target_is_reported() -> None:
 
     page = FormatActivity()
     assert "不认识" in page.apply_params({"target": "mp4"})
+
+
+def test_entering_home_alone_touches_no_database(home, monkeypatch) -> None:
+    """2026-09-24 第六步：进首页会列订单文件夹——但那是资源页那一份在列；单独建的首页没接上它，
+    进门什么库都不碰，回话也不替没列过的东西报数。"""
+    from bll.store import db
+
+    def boom(*a, **k):
+        raise AssertionError("单独建的首页进门就连库了")
+
+    monkeypatch.setattr(db, "connect", boom)
+    assert home.on_enter({"prefill": "问一句"}) == "已打开首页。话已经填在会话框里。"
+    assert home.on_enter() == ""

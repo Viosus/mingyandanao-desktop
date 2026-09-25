@@ -96,7 +96,7 @@ class ParseTargetDialog(QDialog):
             self._combo.setEnabled(False)
         col.addWidget(self._combo)
 
-        self._none_btn = QRadioButton("先不挂单（解析入库，之后在接单页「文件」里归属）")
+        self._none_btn = QRadioButton("先不挂单（解析入库，之后在资源页用「归到合同号」归属）")
         self._group.addButton(self._none_btn)
         col.addWidget(self._none_btn)
 

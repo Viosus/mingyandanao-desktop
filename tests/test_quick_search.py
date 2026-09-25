@@ -70,6 +70,23 @@ def test_files_match_by_file_name_and_skip_products(conn) -> None:
     assert files[0].params == {"order_no": "HT-1", "focus": "files"}
 
 
+def test_a_file_hit_lands_where_that_file_is_listed(conn) -> None:
+    """跳过去之后要看得见这份文件（2026-09-24 P6 复核）：资源页改版后 focus=files 是「进当前单的
+    文件夹」，没挂单的文件原先也带它，于是进了人上回点中的那一单、列的是别家的文件。
+    没挂单的走「当前范围的全部文件」；挂在一张还没有合同号的单上的按订单编号锁（空号锁不上）。"""
+    oid = conn.execute("INSERT INTO orders(contract_no, customer) VALUES('', '无号客户')").lastrowid
+    conn.execute("INSERT INTO files(src_path, order_id, doc_kind) VALUES(?,?,?)",
+                  (r"D:\客户\无号\无号单的图纸.dxf", oid, "drawing"))
+    conn.execute("INSERT INTO files(src_path, doc_kind) VALUES(?,?)",
+                  (r"D:\客户\散件\没挂单的图纸.dxf", "drawing"))
+    conn.commit()
+    hits, _ = search_local(conn, "图纸")
+    by_title = {h.title: h for h in hits if h.group == "文件"}
+    assert by_title["没挂单的图纸.dxf"].params == {"focus": "scope"}
+    assert by_title["没挂单的图纸.dxf"].subtitle == "还没归到哪一单"
+    assert by_title["无号单的图纸.dxf"].params == {"order_id": oid, "focus": "files"}
+
+
 def test_kb_and_actions(conn) -> None:
     hits, _ = search_local(conn, "冠鲁")
     kb = next(h for h in hits if h.group == "知识库")

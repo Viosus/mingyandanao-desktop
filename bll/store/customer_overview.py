@@ -19,6 +19,14 @@
     任务单号 / 项目 / 业务员 / 等级经 task_sheets 反查，**日期 = 文件登记时间**；
   - 沟通记录：客户 / 单号直接筛，任务单条件经 task_sheets 反查到 order_id，**日期 = 发送时间**。
   **导出产物不算文件**（doc_kind 为 export / ledger 的是交付页与台账的事）。
+- **所属订单那一格按五路并集写**（2026-09-24 资源页）：文件自己没挂单号、只经它解析出来的
+  任务单 / 料单 / 合同进了某一单的，「所属订单」写那一单，不写「未归属」——同一份文件在
+  那一单的文件夹里列着、那一格却说它哪一单都不属于，是自己打自己的脸。按单号收窄时只写
+  收窄的那几单（它就是经这几单被列出来的）；没收窄时写所有够得着它的单。五路一路都够不着
+  的才空着（界面写「未归属」）。「在这一单里」与「写哪一单」共用 `_FILE_REFS` 一份清单。
+- **单据类型码一律翻成中文**（`doc_kind_zh`）：插件写进来的、我们没见过的码写「未知类型」，
+  **不把英文码原样交出去**——表格、卡片、复制出来的字都从这一格取，翻不出时三处说同一句人话
+  （CLAUDE.md 2026-09-11「翻不出就说人话、别显示原码」）。不改表结构（`erpf_app` 没有 ALTER）。
 - 预览分类按后缀名查 config/app.yaml 的 `workbench.preview`（铁律 4）。
 - 沟通记录取最近 N 条（`workbench.chat_limit`，缺省 50），按时间倒序返回；页面自己倒过来画。
 - `order` = 单号框**精确**等于某 contract_no 的那一单；没有就是 None，**不编**（铁律 3）。
@@ -73,6 +81,22 @@ DOC_KIND_ZH = {
     "customer_source": "客户来件", "other": "其他",
     "unknown": "未分类", "": "未分类",
 }
+#: 单据类型码不在 DOC_KIND_ZH 里时的说法（2026-09-24）。与 AI 工具 order_files / recent_files
+#: 对同一份文件的说法一字不差（bll/ai/tools.py、file_tools.py 写的就是「未知类型」）：人在资源页
+#: 看到的与问 AI 听到的是同一句话。**不用「其他」**——那是已知码 `other` 的译名，插件明确标成
+#: 「其他」的件与我们根本认不出的码会被说成一回事。
+UNKNOWN_DOC_KIND_ZH = "未知类型"
+
+
+def doc_kind_zh(code) -> str:
+    """单据类型码 → 中文。空码是「未分类」；翻不出（插件新写进来的码）是「未知类型」，
+    **绝不返回英文码本身**（2026-09-24 以前是 `DOC_KIND_ZH.get(code, code)`：卡片那边另写了一道
+    判断改成「其他」，表格与复制出来的字却原样是英文码——同一份文件三处说两样话）。"""
+    key = str(code or "").strip()
+    zh = DOC_KIND_ZH.get(key)
+    return zh if zh else UNKNOWN_DOC_KIND_ZH
+
+
 PREVIEW_ZH = {
     "pdf": "应用内预览", "image": "应用内预览", "cad": "用 CAD 打开",
     "excel": "Excel 编辑页", "docx": "文字预览", "other": "系统程序打开",
@@ -321,8 +345,22 @@ def _orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
-           limit: int) -> list[dict]:
+#: 一份文件除了自己的 files.order_id，还会经「由它解析出来的单据」挂到某一单上——这四处
+#: 引用加上 files.order_id，就是「这份文件归哪一单」的五路并集。
+#: 按单号列文件用它取「在这一单里」，「所属订单」那一格用它查「经哪一单被列出来」（2026-09-24）。
+#: 两处**共用这一份清单**：本仓反复吃过「两处各写一份判据，修了一处另一处还错着」的亏——
+#: 列的时候经任务单进了这一单、写的时候却说它哪一单都不属于，就是这么来的。
+#: 将来多一种单据引用文件，只加这里一行。
+_FILE_REFS: tuple[tuple[str, str], ...] = (
+    ("task_sheets", "file_id"),
+    ("material_lists", "file_id"),
+    ("contracts", "file_id"),
+    ("contracts", "scan_file_id"),
+)
+
+
+def _files_where(f: LedgerFilter) -> tuple[list[str], list]:
+    """文件列表的 WHERE（条件 + 参数）。"""
     not_kinds = ",".join("?" * len(_NOT_CUSTOMER_DOC_KINDS))
     conds = [f"doc_kind NOT IN ({not_kinds})"]
     params: list = list(_NOT_CUSTOMER_DOC_KINDS)
@@ -331,14 +369,11 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
         if f.order_ids:
             holes = ",".join("?" * len(f.order_ids))
             # 单号维度：文件自己挂在单号下，或它解析出的任务单 / 料单 / 合同挂在单号下
-            conds.append(
-                f"(order_id IN ({holes})"
-                f" OR id IN (SELECT file_id FROM task_sheets WHERE order_id IN ({holes}) AND file_id IS NOT NULL)"
-                f" OR id IN (SELECT file_id FROM material_lists WHERE order_id IN ({holes}) AND file_id IS NOT NULL)"
-                f" OR id IN (SELECT file_id FROM contracts WHERE order_id IN ({holes}) AND file_id IS NOT NULL)"
-                f" OR id IN (SELECT scan_file_id FROM contracts WHERE order_id IN ({holes})"
-                f"           AND scan_file_id IS NOT NULL))")
-            params += list(f.order_ids) * 5
+            parts = [f"order_id IN ({holes})"] + [
+                f"id IN (SELECT {col} FROM {table} WHERE order_id IN ({holes}) AND {col} IS NOT NULL)"
+                for table, col in _FILE_REFS]
+            conds.append("(" + " OR ".join(parts) + ")")
+            params += list(f.order_ids) * (1 + len(_FILE_REFS))
         else:
             conds.append("0 = 1")
 
@@ -379,35 +414,101 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
     if f.date_to:
         conds.append("created_at <= ?")
         params.append(f.date_to + " 23:59:59")
+    return conds, params
 
+
+def _order_label_text(contract_no, project_name) -> str:
+    """文件所属那一单的显示名：「合同号 · 项目名」，缺哪样就不写哪样；两样都缺写「合同号：未提供」
+    ——那一单是在的，空着的话界面会写成「未归属」，说它哪一单都不属于（2026-09-24）。"""
+    text = " · ".join(str(x) for x in (contract_no, project_name) if x)
+    return text or "合同号：未提供"
+
+
+#: 补查所属订单名时一次最多带几个 id（老 SQLite 一句 SQL 最多 999 个参数，Win7 那套 Python 3.8
+#: 带的正是老版本；file_limit 可以在配置里调大）
+_LABEL_CHUNK = 500
+#: 查「经哪一单够得着」时一次最多带几个文件 id：一句 SQL 里四路各带一遍，四倍之后仍在 999 以内
+_REACH_CHUNK = 240
+
+
+def _reaching_orders(conn: sqlite3.Connection, file_ids, scope) -> dict[int, list[int]]:
+    """自己没挂单号的那几份文件，经 `_FILE_REFS` 四路各被哪几单够着：`{文件 id: [订单 id…]}`。
+
+    `scope` 不是 None 时只认这几单：按单号收窄时文件就是经这几单被列出来的，写成别的单
+    会让人以为串了单。一个分块一句 SQL（四路 UNION ALL），**不逐行查**——资源页不按单号列文件时
+    一次几百份，逐行查就是几百次往返共库（2026-09-24）。
+    """
+    found: dict[int, set] = {}
+    ids = sorted({int(i) for i in file_ids})
+    for start in range(0, len(ids), _REACH_CHUNK):
+        chunk = ids[start:start + _REACH_CHUNK]
+        holes = ",".join("?" * len(chunk))
+        sql = " UNION ALL ".join(
+            f"SELECT {col} AS fid, order_id AS oid FROM {table}"
+            f" WHERE order_id IS NOT NULL AND {col} IN ({holes})"
+            for table, col in _FILE_REFS)
+        for hit in conn.execute(sql, chunk * len(_FILE_REFS)):
+            oid = int(hit["oid"])
+            if scope is None or oid in scope:
+                found.setdefault(int(hit["fid"]), set()).add(oid)
+    return {fid: sorted(oids) for fid, oids in found.items()}
+
+
+def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
+           limit: int) -> list[dict]:
+    conds, params = _files_where(f)
     sql = f"SELECT * FROM files WHERE {' AND '.join(conds)} ORDER BY id DESC LIMIT ?"
     params.append(max(1, int(limit)))
 
     order_label = {
-        int(o["id"]): " · ".join(x for x in (o.get("contract_no"), o.get("project_name")) if x)
+        int(o["id"]): _order_label_text(o.get("contract_no"), o.get("project_name"))
         for o in orders}
+    rows = [dict(r) for r in conn.execute(sql, params)]
+    # 自己没挂单号的文件：经五路并集的另外四路够得着哪一单（见文件头「所属订单那一格」）。
+    # 按单号收窄时只认收窄的那几单；列表为空的真没有任何一单够得着它，才写「未归属」。
+    scope = set(int(i) for i in f.order_ids) if f.order_ids else None
+    reached = _reaching_orders(
+        conn, [int(r["id"]) for r in rows if r.get("order_id") is None], scope)
+    # 所属订单不在 orders 里的（没按单号收窄时 orders 本来就不全），一次补查齐。
+    # 2026-09-24 以前是逐行各查一次、且只取合同号：资源页不按单号列文件时就是几百次
+    # 往返共库，而同一份文件在两条路上显示成「JX-1 · 歇甲庄」与「JX-1」两个样子。
+    wanted = {int(r["order_id"]) for r in rows if r.get("order_id") is not None}
+    for oids in reached.values():
+        wanted.update(oids)
+    missing = sorted(wanted - set(order_label))
+    for start in range(0, len(missing), _LABEL_CHUNK):
+        chunk = missing[start:start + _LABEL_CHUNK]
+        holes = ",".join("?" * len(chunk))
+        for hit in conn.execute(
+                f"SELECT id, contract_no, project_name FROM orders WHERE id IN ({holes})", chunk):
+            order_label[int(hit["id"])] = _order_label_text(hit["contract_no"], hit["project_name"])
     out: list[dict] = []
-    for r in conn.execute(sql, params):
-        row = dict(r)
+    for row in rows:
         src, archive = str(row.get("src_path") or ""), str(row.get("archive_path") or "")
         file_name = Path(src or archive).name if (src or archive) else "未提供"
         kind = preview_kind(file_name)
         oid = row.get("order_id")
-        label = order_label.get(int(oid)) if oid is not None else ""
-        if oid is not None and not label:
-            hit = conn.execute("SELECT contract_no FROM orders WHERE id = ?", (int(oid),)).fetchone()
-            label = str(hit["contract_no"]) if hit and hit["contract_no"] else ""
+        if oid is not None:
+            label = order_label.get(int(oid), "")
+        else:
+            # 同一份文件被好几单够着（合同在甲单、任务单在乙单）就都写上：只写一单是说了一半
+            label = "、".join(order_label[o] for o in reached.get(int(row["id"]), ())
+                             if order_label.get(o))
         out.append({
             "id": int(row["id"]),
             "file_name": file_name,
             "doc_kind": str(row.get("doc_kind") or ""),
-            "doc_kind_zh": DOC_KIND_ZH.get(str(row.get("doc_kind") or ""), str(row.get("doc_kind") or "")),
+            "doc_kind_zh": doc_kind_zh(row.get("doc_kind")),
             "kind": str(row.get("kind") or ""),
             "preview_kind": kind,
             "preview_zh": PREVIEW_ZH.get(kind, PREVIEW_ZH["other"]),
             "size_bytes": row.get("size_bytes"),
             "size_text": size_text(row.get("size_bytes")),
             "created_at": str(row.get("created_at") or ""),
+            # 文件自己的修改时间（epoch 秒，REAL；没量到是 None）。2026-09-24 起透传：资源页的
+            # 文件卡片页脚写「…修改」用它，**原值交出去、不在这里换算**——换成哪个时区的
+            # 墙上时间是 bll/widgets/card_text 的事（按厂里的北京时间），0 / 负数 / 乱值也由那边判缺。
+            "mtime": row.get("mtime"),
             "src_path": src,
             "archive_path": archive,
             "sha256": str(row.get("sha256") or ""),

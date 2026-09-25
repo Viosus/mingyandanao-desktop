@@ -259,7 +259,7 @@ class _BoxCheckWorker(QThread):
             # **要说出来**（2026-09-15，erpf-21 离屏复现）：没登录时 db.connect() 抛 DbUnavailable，
             # 原先这里静默退回空词表按字面比，而空词表下 semantics._plain 会对每个不相等的格说
             # 「词典里也查不到这两个词的关系」——词典根本没打开却宣称查过。
-            return Vocabulary(), f"这一次没用上词典页的语义词表，文字只按字面比——原因：{exc}"
+            return Vocabulary(), f"这一次没用上知识库「归一词典」里的语义词表，文字只按字面比——原因：{exc}"
         finally:
             if conn is not None:
                 try:
@@ -955,7 +955,7 @@ class CheckActivity(PageActivity):
         act = menu.addAction("从这一单的文件里选（含云端）")
         act.setEnabled(has_order)
         act.setToolTip("按库里这一单名下的文件挑；只在云端的会先拉回本机再读"
-                       if has_order else "还没锁定合同号——先到接单页锁定这一单")
+                       if has_order else "还没锁定合同号——先到资源页点中那一单")
         act.triggered.connect(lambda _=False: self._pick_from_order_files(box))
         # 2026-09-15 删掉三条走本机归档目录的路（用户「所有链接本地盘的接口全都弃用」）：
         # 「从本机备份文件夹里选」「从已链接的客户文件夹里选」「在文件管理器里打开当前单文件夹」。
@@ -1043,7 +1043,7 @@ class CheckActivity(PageActivity):
         no = str(ctx.get("order_no") or "")
         if ctx.get("order_id") is None:
             said = ("还没锁定合同号，不知道该看哪一单的文件。"
-                    "先到接单页在检索栏填上合同号（或点某一行订单），再回来选。")
+                    "先到资源页点中那一行或那张卡片（或在检索栏「合同号」里填上），再回来选。")
             self._hint.setText(said)
             return said
         rows, why = self.order_file_rows_or_why()
@@ -1055,7 +1055,7 @@ class CheckActivity(PageActivity):
             return why
         if not rows:
             said = (f"合同号「{no}」名下库里还没有登记任何单据文件。"
-                    "先在接单页把文件导进来，或用下面那几条从文件夹里挑。")
+                    "先在资源页把文件导进来，或用下面那几条从文件夹里挑。")
             self._hint.setText(said)
             return said
         if not self._exec_dialogs:
@@ -1197,9 +1197,9 @@ class CheckActivity(PageActivity):
         ctx = self.order_context()
         if ctx.get("order_id") is None:
             said = ("还没锁定合同号，不知道该把文件导到哪一单。"
-                    "先到接单页在检索栏填上合同号（或点某一行订单），再回来导。")
+                    "先到资源页点中那一行或那张卡片（或在检索栏「合同号」里填上），再回来导。")
             self._hint.setText(said)
-            self._bar.show_hint(said, action="去接单页", page="orders", kind="warn")
+            self._bar.show_hint(said, action="去资源页", page="orders", kind="warn")
             return None
         # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5；同接单页「导入资料」）
         menu = QMenu(self)
@@ -1244,7 +1244,7 @@ class CheckActivity(PageActivity):
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            said = "还没锁定合同号，先到接单页锁定这一单再导。"
+            said = "还没锁定合同号，先到资源页点中那一单再导。"
             self._hint.setText(said)
             return said
         try:
@@ -1525,7 +1525,7 @@ class CheckActivity(PageActivity):
         if suffix == ".dwg":
             return "这是 DWG，只能用电脑上的 CAD 打开，定位不到具体位置。"
         if suffix in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
-            return "这是图片或扫描件，标不出具体位置；要逐格核对请去格式页。"
+            return "这是图片或扫描件，标不出具体位置；要逐格核对请去整理页。"
         return "双击这一行，我把这份文件打开。"
 
     def _locate_row(self, item=None) -> str:

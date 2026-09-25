@@ -159,7 +159,8 @@ def test_return_to_orders_export_flow(db):
     assert page._bar._alt_signal == "finish_return"           # noqa: SLF001 - 没算不出的行也保留回去的入口
     said = page.finish_and_return()
     # `doc` 带着当初点的是「导出订单」还是「导出合同」——回错一种等于白跑一趟（2026-09-14）
-    assert "回接单页" in said and jumps == [("orders", {"order_no": "HT001", "focus": "export",
+    # 2026-09-24 改版：接单页改叫资源页（页面 key 仍是 orders）
+    assert "回资源页" in said and jumps == [("orders", {"order_no": "HT001", "focus": "export",
                                                         "doc": "order"})]
     conn = db_mod.connect(db)
     assert conn.execute("SELECT COUNT(*) FROM quotes").fetchone()[0] == 1   # 自动存了一版

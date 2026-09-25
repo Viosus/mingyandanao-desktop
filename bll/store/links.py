@@ -181,7 +181,7 @@ def _from_check_finding(conn, row_id: int, row: dict) -> FileRef | None:
         return None
     return FileRef(why_not=(
         f"这条发现是核对多份单据时产生的，没记录具体是哪一份"
-        f"（这一单共有 {n} 份文件）。请在订单页按文件逐一查看。"))
+        f"（这一单共有 {n} 份文件）。请在资源页进这一单的文件夹，按文件逐一查看。"))
 
 
 def _from_file(conn, row_id: int, row: dict) -> FileRef | None:

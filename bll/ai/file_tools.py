@@ -233,7 +233,7 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
         return ("target 只能是：" + "、".join(f"{k}（{v}）" for k, v in TARGETS.items())
                 + f"。收到的是「{args.get('target')}」。"
                   "转 CAD（DXF）这里做不了——那一条要先定图上的比例，比例错了玻璃就切错，"
-                  "必须在格式页当面确认；用 open_page 打开 format 页做。")
+                  "必须在整理页当面确认；用 open_page 打开 format（整理页）做。")
     layout = str(args.get("layout") or "").strip()
     if layout:
         why = _check_layout(layout, target)
@@ -459,7 +459,7 @@ def _vocabulary(conn: sqlite3.Connection):
         import sys
 
         print(f"[ai] 语义词表读不到，本次按字面比: {exc!r}", file=sys.stderr, flush=True)
-        return Vocabulary(), f"这一次没用上词典页的语义词表，文字只按字面比——原因：{exc}"
+        return Vocabulary(), f"这一次没用上知识库「归一词典」里的语义词表，文字只按字面比——原因：{exc}"
 
 
 # ---------------------------------------------------------------- 刚放进来的那份

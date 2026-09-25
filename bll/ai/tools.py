@@ -453,7 +453,7 @@ def _regen_note(conn: sqlite3.Connection) -> str:
         _files, said = generate(conn)
         return "　" + said
     except OSError as exc:
-        return f"　（md 册子没生成出来：{exc}。库里已经改了，稍后可在词典页重新生成。）"
+        return f"　（md 册子没生成出来：{exc}。库里已经改了，稍后可在知识库「AI 规矩」里重新生成。）"
 
 
 def _get_check_report(conn: sqlite3.Connection, args: dict) -> str:
@@ -462,7 +462,7 @@ def _get_check_report(conn: sqlite3.Connection, args: dict) -> str:
         "SELECT id, started_at, passed, summary FROM check_runs ORDER BY id DESC LIMIT 1"
     ).fetchone()
     if run is None:
-        return "还没有核对记录（先在订单页导入单据并跑核对）"
+        return "还没有核对记录（先在资源页导入单据并跑核对）"
     findings = _rows(conn.execute(
         "SELECT severity, rule_id, where_text, message, expected, actual"
         " FROM check_findings WHERE check_run_id = ? AND dismissed = 0"
@@ -957,7 +957,7 @@ def _order_export_readiness(conn: sqlite3.Connection, args: dict) -> str:
     _data, missing = collect_order_sheet(conn, oid)
     lines = [f"合同号「{order_no}」出订单文书的准备情况："]
     if status["lines"] == 0:
-        lines.append("还没有料单明细，先在接单页导入料单。")
+        lines.append("还没有料单明细，先在资源页导入料单。")
     elif status["missing"]:
         lines.append(f"共 {status['lines']} 片，其中 {status['missing']} 片没有价格"
                      "（料单不带价、报价也没算出来）——请用 open_page 打开报价页（pricing）报价。")

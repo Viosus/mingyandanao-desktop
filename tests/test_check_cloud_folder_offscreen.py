@@ -57,11 +57,11 @@ def test_button_exists_on_the_check_page(monkeypatch, tmp_path):
 
 
 def test_no_order_locked_says_so_and_points_the_way(monkeypatch, tmp_path):
-    """没锁定单号时不弹菜单、不猜是哪一单，如实说并给去接单页的入口。"""
+    """没锁定单号时不弹菜单、不猜是哪一单，如实说并给去资源页（原接单页）的入口。"""
     page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
     assert page.show_folder_menu() is None
     said = page._hint.text()                             # noqa: SLF001
-    assert "还没锁定合同号" in said and "接单页" in said
+    assert "还没锁定合同号" in said and "资源页" in said
 
 
 def test_menu_offers_only_the_import_route(monkeypatch, tmp_path):

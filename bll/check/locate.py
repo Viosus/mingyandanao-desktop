@@ -314,7 +314,7 @@ def plan_for(row: dict, conn=None, *, cfg: dict | None = None) -> LocatePlan:
 
     if kind == "image":
         plan.said = (f"{name} 是图片或扫描件，标不出具体位置。"
-                     "要逐格核对请去格式页把它识别出来。")
+                     "要逐格核对请去整理页把它识别出来。")
         return plan
 
     return plan

@@ -123,8 +123,10 @@ def open_in_cad(path: str | Path, *, mode: str = "") -> tuple[bool, str]:
     ok, said = open_file(p)
     if ok:
         return True, f"已用系统关联的 CAD 打开 {p.name}"
+    # 别指去「转 DXF」：整理页对一张 DWG 本来就拦着「转 DXF」（它已经是 CAD 图纸），
+    # 那是一条走不通的路；「转 PDF / 转图片」对图纸是真能出东西的（P6 复核）
     return False, ("没找到能打开这张图的程序。请确认本机装了 AutoCAD / 中望 / 浩辰，"
-                   "或者到格式页用「转 CAD」出一份 DXF 再试。")
+                   "或者到整理页用「转 PDF」或「转图片」把图画出来看。")
 
 
 def _open_via_com(p: Path) -> tuple[bool, str]:

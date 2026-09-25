@@ -159,7 +159,7 @@ def read_image_bytes(path: str | Path) -> tuple[bytes, str]:
         return pdf_first_page_image(p)
     if got.kind != "image":
         return b"", (f"这是{got.zh}，不是图片或扫描件。手写 / 拍照 / 扫描的料单请给图片或 PDF；"
-                     "Excel 料单在接单页「导入资料」直接入库，不用识别。")
+                     "Excel 料单在资源页「导入资料」直接入库，不用识别。")
     try:
         return p.read_bytes(), ""
     except OSError as exc:

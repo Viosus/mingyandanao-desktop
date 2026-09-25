@@ -76,11 +76,17 @@ def test_doc_no_is_column_b_and_flows_to_summary_and_log(monkeypatch, tmp_path):
 
 
 def test_four_tabs_summary_and_log_scopes(monkeypatch, tmp_path):
+    """四块（2026-09-24 改版后：订单文件夹列表 + 文件夹里三个页签）；没锁定单时概况讲范围，
+    「当前范围」视图里强制讲范围。"""
     page = _page(monkeypatch, tmp_path)
-    assert [page._tabs.tabText(i) for i in range(page._tabs.count())] == [  # noqa: SLF001
-        "订单", "文件", "订单概况", "更改记录"]
+    assert page.section_titles() == ["订单文件夹", "文件", "订单概况", "更改记录"]
     assert "当前范围的概况" in page._summary_title.text() or "概况" in page._summary_title.text()  # noqa: SLF001
     assert "订单：1 个" in page._summary.text()  # noqa: SLF001
+    page.enter_scope_view()
+    page.show_section("summary")
+    assert page.current_section() == "summary" and page.folder_key() == "scope"
+    assert "订单：1 个" in page._summary.text()  # noqa: SLF001
+    page.leave_folder()
     page.select_order("LS260907001")
     assert "当前单「LS260907001」" in page._summary_title.text()  # noqa: SLF001
     assert "下单日期：2026-09-07" in page._summary.text()  # noqa: SLF001
@@ -144,7 +150,9 @@ def test_drop_files_imports_them(monkeypatch, tmp_path):
     page.dropEvent(ev)
     assert page.acceptDrops()
     assert any(r["file_name"] == "拖进来的图.dxf" for r in page._files)  # noqa: SLF001
-    assert page._tabs.currentIndex() == 1  # noqa: SLF001
+    # 2026-09-24：拖进来 = 进当前单的文件夹、停在「文件」页签，刚导进来的就在眼前
+    assert page.current_section() == "files"
+    assert page.folder_key() == page._order_index["LS260907001"]  # noqa: SLF001
 
 
 def test_local_edit_is_synced_back_on_refresh(monkeypatch, tmp_path):

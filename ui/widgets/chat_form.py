@@ -84,7 +84,7 @@ class ReadoutPanel(QFrame):
         body.setContentsMargins(0, T.px(4), 0, 0)
         body.setSpacing(T.px(8))
         if not entries:
-            body.addWidget(FlowLabel("这一单名下还没有登记任何文件。到接单页「导入资料」"
+            body.addWidget(FlowLabel("这一单名下还没有登记任何文件。到资源页「导入资料」"
                                      "把合同或料单导进来，这里就会列出读到的每一项。"))
         for e in entries:
             body.addWidget(self._build_entry(e))

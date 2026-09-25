@@ -206,7 +206,7 @@ _PURPOSE_TEXT = (
     "这一页能做三类事：提取任何文件里的文字；把 PDF / Word / txt / 图片 / 扫描件的内容整理成 Excel"
     "（qwen 整理，数字回原文核查）；把料单（图片、扫描件、Excel）转成 PDF / Word / DXF 编号图或存为本单料单。"
     "要拿去做订单和合同：系统认的是「能读出逐片明细或价表」的文件——Excel 料单与合同、文字版 PDF 合同"
-    "在接单页「导入资料」直接入库；手写、拍照、扫描件识别出来的一律不自动入库，要逐格人工核对、"
+    "在资源页「导入资料」直接入库；手写、拍照、扫描件识别出来的一律不自动入库，要逐格人工核对、"
     "勾上没问题的行，再用「转 Excel 并存为本单料单」。图片转 CAD 只能出描图底与描线参考稿。"
 )
 
@@ -567,7 +567,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _sync_context(self) -> None:
         ctx = self.order_context()
         if ctx.get("order_id") is None:
-            self._ctx_label.setText("当前单：没有锁定——到接单页检索栏填上合同号（或单据号），"
+            self._ctx_label.setText("当前单：没有锁定——到资源页点中那一单（或在检索栏填上合同号、单据号），"
                                     "识别出的料单才知道归哪一单。")
             return
         bits = [ctx.get("customer") or "客户未提供", ctx.get("project") or "未命名项目",
@@ -616,7 +616,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         ctx = self.order_context()
         hint = self._hint if which != "drawing" else self._h_hint
         if ctx.get("order_id") is None:
-            hint.setText("还没有锁定合同号：先到接单页检索栏填上合同号，这里才知道该看哪个文件夹。")
+            hint.setText("还没有锁定合同号：先到资源页点中那一单（或在检索栏填上合同号），这里才知道该看哪个文件夹。")
             return
         rows, why = self._order_files(which)
         if why:
@@ -627,7 +627,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             what = {"scan": "图片或扫描件 PDF 料单",
                     "drawing": "DXF / DWG 图纸"}.get(which, "文件")
             hint.setText(f"合同号「{ctx.get('order_no') or ''}」的文件夹里还没有{what}。"
-                         "先在接单页把文件拖进去（或点「导入资料」）。")
+                         "先在资源页把文件拖到这一单的卡片上（或点「导入资料」）。")
             return
         from bll.files_open import best_path
 
@@ -753,7 +753,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 所以那句改成「到格式页」（2026-09-23 对抗式复核点出来的）
             return (f"{shown} 已收进「要转的文件」那个框，正在读它的图层与文字。"
                     "选「转 Excel」出玻璃清单 / 每张小图 / 图号对照（加工图与编号图可以一起放）；"
-                    "选「转 PDF」按小图分页画出来；要教系统认图层，到格式页的「读图纠错」页签。")
+                    "选「转 PDF」按小图分页画出来；要教系统认图层，到整理页的「读图纠错」页签。")
         self._tabs.setCurrentIndex(0)
         kind = self._sniff.kind
         if kind in ("sheet", "csv"):
@@ -918,7 +918,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         act_clear.setEnabled(bool(self._src_box.paths()))
         if self.order_context().get("order_id") is None:
             act_order.setEnabled(False)
-            act_order.setToolTip("还没锁定合同号——到接单页检索栏填上合同号，这里才列得出本单的文件。")
+            act_order.setToolTip("还没锁定合同号——到资源页点中那一单（或在检索栏填上合同号），这里才列得出本单的文件。")
         if not self._exec_dialogs:      # 离屏用例：不真 exec，菜单建出来就算数
             return
         picked = menu.exec(self._src_box.mapToGlobal(self._src_box.rect().center()))
@@ -1683,7 +1683,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            said = ("还没有锁定合同号：先到接单页检索栏填上合同号（或单据号），"
+            said = ("还没有锁定合同号：先到资源页点中那一单（或在检索栏填上合同号、单据号），"
                     "这里才知道该存进哪一单。文件不会替你归到一个编出来的单上。")
             self._hint.setText(said)
             return said
@@ -2207,7 +2207,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            said = ("还没有锁定合同号：先到接单页检索栏填上合同号（或单据号），再回来点「存为本单料单」。"
+            said = ("还没有锁定合同号：先到资源页点中那一单（或在检索栏填上合同号、单据号），再回来点「存为本单料单」。"
                     "料单必须有归属，这里不会替你编一个合同号。")
             self._hint.setText(said)
             return said
@@ -3108,8 +3108,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
             if ctx.get("order_id") is None:
                 # 这一句和接单页那边说的是同一件事，但**指路不同**：那边人还在能填的地方，
                 # 这边得把他指回去（同本仓「措辞不同，指路必须一致」那条）
-                said = ("已打开「格式」页，但还不知道是哪一单："
-                        "回接单页在检索栏的「合同号」里填上，或点中订单表里那一行，再点「导出订单/合同」。")
+                said = ("已打开「整理」页，但还不知道是哪一单："
+                        "回资源页点中那一行或那张卡片（或在检索栏「合同号」里填完整合同号），"
+                        "进它的文件夹再点「导出订单/合同」。")
                 self._hint.setText(said)
                 return said
             if self._exec_dialogs:
@@ -3117,7 +3118,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 # 当场 exec 会把导航卡在半路——调用方拿不到返回值（接单页那句提示条就写不出来），
                 # 而人看到的是一个浮在旧页面上的对话框。singleShot(0) 排到事件循环下一轮。
                 QTimer.singleShot(0, lambda: self._choose_order_file("any"))
-            said = (f"已打开「格式」页，正在列合同号「{ctx.get('order_no') or ''}」名下的文件"
+            said = (f"已打开「整理」页，正在列合同号「{ctx.get('order_no') or ''}」名下的文件"
                     "（认的是库里的记录，不是某个目录；只在云上的会先取回本机）："
                     "选一份，再在「导出 Excel 的格式」里选出订单 / 合同 / 明细 / 对账单哪一种。")
             self._hint.setText(said)
@@ -3127,11 +3128,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self.refresh_hints()
             if self._db_why:
                 # 回给 AI 的话：库没打开时「共 0 条读图认知」是假话（2026-09-15）
-                return f"已打开格式页的「读图纠错」，但列不出内容：打不开数据库——{self._db_why}"
+                return f"已打开整理页的「读图纠错」，但列不出内容：打不开数据库——{self._db_why}"
             n = self._h_table.rowCount()
             pending = sum(1 for r in getattr(self, "_h_rows", [])
                           if r.get("status") == "pending")
-            return (f"已打开格式页的「读图纠错」，共 {n} 条读图认知"
+            return (f"已打开整理页的「读图纠错」，共 {n} 条读图认知"
                     + (f"，其中 {pending} 条待确认" if pending else "") + "。")
         self._tabs.setCurrentIndex(0)
-        return "已打开「格式」页——手写 / 拍照 / 扫描的料单在这里识别、核对、存为本单料单。"
+        return "已打开「整理」页——手写 / 拍照 / 扫描的料单在这里识别、核对、存为本单料单。"

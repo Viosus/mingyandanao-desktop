@@ -19,6 +19,18 @@ if str(ROOT) not in sys.path:
 
 import pytest  # noqa: E402
 
+
+
+def _list_files(conn, f, *, limit=None):
+    """资源页文件夹里那份文件清单走的那段代码（`build_overview` 里的 `_files`），不带概况与统计。
+
+    2026-09-24 P6 复核：原先另有一个公开的 `customer_overview.list_files`，生产代码一处都没调用
+    （资源页进文件夹用的是 build_overview），删了；这些用例锁的是 `_files` 本身，照原样调它。
+    """
+    from bll.store import customer_overview as _co
+
+    orders = _co._orders(conn, f) if f.order_ids is not None else []
+    return _co._files(conn, f, orders, limit or _co.file_limit())
 pytestmark = pytest.mark.skipif(not os.environ.get("ERPF_TEST_MYSQL"),
                                 reason="需要 ERPF_TEST_MYSQL=1 与本机 db.yaml 才跑")
 
@@ -74,6 +86,18 @@ def test_roundtrip_on_mysql(mysql_conn):
     f = order_filter.resolve_filters(conn, order_no=no)
     ov = customer_overview.build_overview(conn, filters=f)
     assert ov["order"]["id"] == oid and ov["stats"]["file_count"] == 1 and ov["stats"]["message_count"] == 1
+    # 资源页进文件夹的文件清单（2026-09-24，`_files`）：与 build_overview 同一份文件，带 mtime
+    listed = _list_files(conn, f)
+    assert [x["id"] for x in listed] == [x["id"] for x in ov["files"]] and "mtime" in listed[0]
+    # 只经任务单挂进这一单的文件：五路并集那句 UNION ALL 在 MySQL 上真跑一遍，「所属订单」写这一单
+    reached = conn.execute("INSERT INTO files(sha256, src_path, doc_kind)"
+                           " VALUES('y','b.pdf','plugin_new_kind')").lastrowid
+    conn.execute("UPDATE task_sheets SET file_id = ? WHERE id = ?", (reached, sheet))
+    conn.commit()
+    for scope in (f, order_filter.LedgerFilter()):
+        by_id = {x["id"]: x for x in _list_files(conn, scope)}
+        assert by_id[reached]["order_label"].startswith(no), scope
+        assert by_id[reached]["doc_kind_zh"] == "未知类型"
 
     said = deletes.delete_order(conn, oid)
     assert "已删除合同号" in said

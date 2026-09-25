@@ -248,7 +248,7 @@ def _apply_source(fld: FormField, ctx: dict) -> None:
     elif fld.source.startswith("quote."):
         fld.missing_reason = "这个订单还没有报价"
     elif fld.source.startswith("customer."):
-        fld.missing_reason = "客户资料里还没录这一项（接单页「客户资料」可以录）"
+        fld.missing_reason = "客户资料里还没录这一项（资源页「客户资料」可以录）"
 
 
 def _num(value) -> str:

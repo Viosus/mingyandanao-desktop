@@ -1,0 +1,1111 @@
+"""资源卡片网格：文件夹与文件摆成得到那样的圆角卡片（2026-09-24 明言大脑电脑版改版）。
+
+用户原话：文件夹要摆成「大的圆角卡片，一行最多五六个（右半边开着明言AI 时两三个）」，
+每张卡片上最要紧的是**项目名称（最大、加粗）、客户、合同号**；能像 Windows 资源管理器那样在
+「大图标」与「详细信息」之间切换；点进文件夹，文件也是卡片（加粗的文件名、文件类型、最后修改日期）。
+样子照 `docs/明言大脑电脑版ui设计/得到1.png`、`得到2.png` 的笔记卡：白底圆角、一圈很淡的描边、
+留白足、标题加粗、次要信息灰字、日期更浅的灰。
+
+三样东西，资源页与首页各摆一份，**共用同一个模型与选中**（下一阶段在资源页里接）：
+- `CardListModel`：卡片数据（`bll.widgets.card_text.CardItem`）。**内容没变不重置**——
+  刷新时选中与滚动位置不能跳；
+- `CardDelegate`：一张卡片怎么画。全部自己画（QPainter），**颜色画的那一刻现取主题**
+  （`T.token`），不缓存——同 `arrow_marks.py` 那条：换主题只重抛光 QSS，缓存的颜色不会跟着变；
+- `CardGridView`：一个 `QListView`（列表模式、从左到右、自动换行）。选中、滚动、键盘、
+  悬停提示、无障碍都是 Qt 自带的，而且**只画看得见的那几张**——上千单也不卡。
+  手写一个滚动区就得把选中、键盘、命中测试全重写一遍。
+
+几条实测 / 读源码踩出来的口径，别退回去：
+1. **每行几张由这里算，不交给 Qt**：`cols = (可用宽 - 1) // (最小卡宽 + 间距)`，封顶
+   `max_columns`；再把卡宽撑满一行（Qt 的 spacing 在卡片两边各留一份，所以设成间距的一半，
+   见 `_apply_geometry`）。「可用宽」**必须先扣掉竖滚动条那一条**：Qt 在从左到右、
+   换行的布局里是按「滚动条出现之后」的宽度排的（`QListViewPrivate::prepareItemsLayout` 扣的就是
+   `PM_ScrollBarExtent`），这里不扣，卡片就会滑到滚动条底下、最右那一列被切掉半张。
+   `tests/test_card_grid_offscreen.py` 钉着「没有一张卡片越过视区右边」。
+2. **月份组头是一行里唯一的一项**：组头的宽度 = 整行卡片的宽度，换行规则自然把它挤到单独一行；
+   组头不能选中（只有 `ItemIsEnabled`），键盘上下左右都跳过它。
+3. **点空白处不清选中**：资源页点中的那一张就是「当前单」，点一下空白就把当前单丢了、
+   而界面上一个字都不说，这比没反应还糟（同 2026-09-11 第 5 条「点一行只是选中」）。
+4. **「···」就是右键菜单**：按下「···」发的是同一个 `customContextMenuRequested`，
+   菜单由 `ui/widgets/table_menu.install_card_menu` 装，与右键、与「详细信息」那张表的菜单是同一份。
+5. **Win7 版（Python 3.8 + PySide2）**：鼠标位置用 `event.position()`（垫片转成 `localPos()`），
+   **不用** `QHoverEvent.position()`（Qt5 的 QHoverEvent 没有 `localPos`，垫片接不上）；
+   悬停由 Qt 自己给 `State_MouseOver`，「···」上的悬停用 `mouseMoveEvent` 自己记。
+6. **图形不是文字**（铁律 5）：「···」是画出来的三个点，文件类型角标写 ASCII 字母，
+   本模块里一个图形字符都不许出现。
+7. **分批排版时「滚到那一张」要等排到它**（2026-09-24 实测）：网格用 `Batched` 排版（上千单
+   不卡），模型一重置，排过的只有第一批 100 张；`QListView.scrollTo` 对还没排到的那张拿到的是
+   空矩形，**一声不响地什么都不做**。资源页「重选当前单并滚到它」、按 End、按合同号排序后的
+   当前单都撞得上——当前卡片停在视区外，人以为没选中。所以 `scrollTo` 排不到时先记下
+   （`QPersistentModelIndex`），`updateGeometries`（最后一批排完 Qt 会调它）里再滚一次；
+   更新的滚动请求顶掉旧的，模型重置时清掉。同理，拖放高亮与「···」悬停记的是**行号**，
+   重置之后那一行已是另一张卡片，一并清掉。
+
+尺寸在 `config/ui.yaml` 的 `cards` 段（铁律 4），`GRID_DEFAULT` 是同一份代码缺省——
+升级上来的机器那份 ui.yaml 是当初抄出来的，这一段读不到，照代码缺省摆；
+`tests/test_card_grid_offscreen.py` 拿两份比着钉住。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import (
+    QAbstractListModel,
+    QEvent,
+    QItemSelectionModel,
+    QModelIndex,
+    QPersistentModelIndex,
+    QPoint,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QTextLayout, QTextOption
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QFrame,
+    QListView,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOption,
+)
+
+from bll.widgets.card_text import SORT_KEYS, CardItem
+from bll.widgets.theme import T
+
+#: 卡片网格的缺省配置（`ui.yaml` 的 `cards` 段读不出时用；与 config/ui.example.yaml 同值，
+#: `tests/test_card_grid_offscreen.py` 拿两份比着钉住）。像素值是字号 1.0 时的，画的时候按字号缩放
+GRID_DEFAULT = {
+    "max_columns": 6,
+    "min_card_width": 168,
+    "gap": 12,
+    "folder_card_height": 136,
+    "file_card_height": 116,
+    "view": "cards",
+    "sort": "order_date",
+}
+
+#: 数字项的上下限：人手改 ui.yaml 写出 `168px`、`六`、10**12、负数时不能让页面建不起来
+#: （同首页 `HOME_INT_LIMITS` 那条）。读不成整数退回缺省，读成了但越界的夹到范围里
+GRID_INT_LIMITS = {
+    "max_columns": (1, 12),
+    "min_card_width": (120, 600),
+    "gap": (4, 48),
+    "folder_card_height": (80, 400),
+    "file_card_height": (72, 400),
+}
+
+#: 两个选择项认得的值；认不得退回缺省
+GRID_CHOICES = {
+    "view": ("cards", "rows"),
+    "sort": SORT_KEYS,
+}
+
+#: 模型里取整张卡片（`CardItem`）用的角色
+ROLE_ITEM = Qt.ItemDataRole.UserRole + 1
+
+
+def grid_config() -> dict:
+    """现读 `ui.yaml` 的 `cards` 段，逐项校验、夹紧；读不出的项用 `GRID_DEFAULT`。"""
+    try:
+        from bll.config import load_ui_config
+
+        section = (load_ui_config() or {}).get("cards")
+    except Exception:  # noqa: BLE001 - 配置坏了按缺省摆，不拦页面
+        section = None
+    if not isinstance(section, dict):
+        section = {}
+    out = {}
+    for key, (lo, hi) in GRID_INT_LIMITS.items():
+        value = section.get(key, GRID_DEFAULT[key])
+        try:
+            if isinstance(value, bool):
+                raise TypeError(key)
+            number = int(value)
+        except (TypeError, ValueError, OverflowError):
+            number = int(GRID_DEFAULT[key])
+        out[key] = max(lo, min(number, hi))
+    for key, choices in GRID_CHOICES.items():
+        value = str(section.get(key) or "").strip()
+        out[key] = value if value in choices else GRID_DEFAULT[key]
+    return out
+
+
+def _color(token: str) -> QColor:
+    """当前主题的色（每次现取）；配错 token 退一个中性灰，不抛（同 line_icons.token_color）。"""
+    try:
+        return QColor(T.token(token))
+    except (KeyError, AttributeError):
+        return QColor("#8b94a6")
+
+
+def _align(*flags) -> int:
+    value = 0
+    for flag in flags:
+        value |= int(flag)
+    return value
+
+
+_LEFT_MID = _align(Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag.AlignVCenter)
+_LEFT_BOTTOM = _align(Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag.AlignBottom)
+_CENTER = _align(Qt.AlignmentFlag.AlignCenter)
+_WRAP_CENTER = _align(Qt.AlignmentFlag.AlignCenter, Qt.TextFlag.TextWordWrap)
+
+
+# ================================================================ 模型
+
+class CardListModel(QAbstractListModel):
+    """一列卡片。`set_items` 内容没变就不重置（选中、滚动位置不跳）。"""
+
+    def __init__(self, parent=None, items=()) -> None:
+        super().__init__(parent)
+        self._items: list = list(items or ())
+
+    # ---- Qt 接口 ----
+
+    def rowCount(self, parent=QModelIndex()) -> int:  # noqa: N802, B008
+        return 0 if parent.isValid() else len(self._items)
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        item = self.item(index.row()) if index.isValid() else None
+        if item is None:
+            return None
+        if role == ROLE_ITEM:
+            return item
+        if role == Qt.ItemDataRole.DisplayRole:
+            # 组头不给显示文字（P6 复核）：Qt 自带的「打字跳到那一项」按显示文字找，组头的
+            # 「9月」「2025年12月」也在里头——打一个数字就落到组头上、选中被清掉，页面却还当
+            # 原来那一单是当前单。组头是委托自己按 ROLE_ITEM 画的，读屏走 AccessibleTextRole
+            return item.title if item.is_card else None
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return item.tooltip or None
+        if role == Qt.ItemDataRole.AccessibleTextRole:
+            return "，".join(x for x in (item.title, *item.lines, item.footer) if x)
+        return None
+
+    def flags(self, index):
+        item = self.item(index.row()) if index.isValid() else None
+        if item is None:
+            return Qt.ItemFlag.NoItemFlags
+        if not item.is_card:
+            return Qt.ItemFlag.ItemIsEnabled          # 组头：看得见、选不中
+        return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+
+    # ---- 自己的接口 ----
+
+    def set_items(self, items) -> bool:
+        """换一批卡片。内容与上回相同（`CardItem` 相等，`row` 不参与比较）返回 False、**不重置**；
+        不同就重置模型并返回 True。
+
+        相等时也把新的那批收下（不发任何信号）：画出来的一样，但行里别的字段（sha256、oss_key……）
+        可能换了，菜单与预览拿的得是新的那份。
+        """
+        items = list(items or ())
+        if items == self._items:
+            self._items = items
+            return False
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+        return True
+
+    def items(self) -> list:
+        return list(self._items)
+
+    def item(self, n: int):
+        """第 n 项（`CardItem`）；越界返回 None。"""
+        if 0 <= n < len(self._items):
+            return self._items[n]
+        return None
+
+    def row_of_key(self, key) -> int:
+        """key 对应的那张卡片在第几行（组头不算）；没有返回 -1。"""
+        if key is None:
+            return -1
+        for n, item in enumerate(self._items):
+            if item.is_card and item.key == key:
+                return n
+        return -1
+
+    def card_rows(self) -> list:
+        """所有卡片（不含组头）的行号，按顺序。"""
+        return [n for n, item in enumerate(self._items) if item.is_card]
+
+    def has_cards(self) -> bool:
+        return any(item.is_card for item in self._items)
+
+
+# ================================================================ 画一张卡片
+
+def _outline(box: QRectF, kind: str, radius: float) -> QPainterPath:
+    """卡片外轮廓。文件夹左上角多一个小耳朵，一眼看得出是文件夹。"""
+    path = QPainterPath()
+    if kind == "folder":
+        tab_h = float(T.px(6))
+        tab_w = min(box.width() * 0.42, float(T.px(72)))
+        path.addRoundedRect(QRectF(box.x(), box.y() + tab_h, box.width(), box.height() - tab_h),
+                            radius, radius)
+        tab = QPainterPath()
+        small = min(radius, float(T.px(6)))
+        tab.addRoundedRect(QRectF(box.x(), box.y(), tab_w, tab_h + radius * 2), small, small)
+        return path.united(tab)
+    path.addRoundedRect(box, radius, radius)
+    return path
+
+
+def _wrap(text: str, font: QFont, widths: list) -> list:
+    """把 `text` 折成至多 `len(widths)` 行（第 i 行宽 `widths[i]`），最后一行放不下就省略成「…」。
+
+    中文没有空格，按「词边界，不行就任意处」折。遇到 BMP 以外的字（QTextLayout 按 UTF-16 数位置，
+    Python 按码点数，对不齐）就退成一行省略，不冒险切出半个字。
+    """
+    text = (text or "").replace("\n", " ").strip()
+    if not text or not widths:
+        return []
+    fm = QFontMetrics(font)
+    if any(ord(ch) > 0xFFFF for ch in text):
+        return [fm.elidedText(text, Qt.TextElideMode.ElideRight, max(1, int(widths[0])))]
+    layout = QTextLayout(text, font)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    layout.setTextOption(option)
+    spans = []
+    layout.beginLayout()
+    try:
+        for width in widths:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(max(1.0, float(width)))
+            spans.append((line.textStart(), line.textLength()))
+    finally:
+        layout.endLayout()
+    out = [text[start:start + length].strip() for start, length in spans]
+    if spans:
+        start, length = spans[-1]
+        if start + length < len(text):
+            out[-1] = fm.elidedText(text[start:].strip(), Qt.TextElideMode.ElideRight,
+                                    max(1, int(widths[len(spans) - 1])))
+    return [line for line in out if line]
+
+
+class _Geometry:
+    """一张卡片上各块的位置。画与「点在哪一格上」共用这一份，两边不会对不上。"""
+
+    __slots__ = ("badge", "badge_text", "titles", "lines", "footer", "more")
+
+    def __init__(self) -> None:
+        self.badge = QRect()
+        self.badge_text = ""
+        self.titles: list = []      # [(QRect, 文字)]
+        self.lines: list = []       # [(QRect, 文字, 第几行)]
+        self.footer = QRect()
+        self.more = QRect()
+
+
+class CardDelegate(QStyledItemDelegate):
+    """卡片的画法。父对象是那张 `CardGridView`（尺寸、拖放高亮、「···」悬停都问它）。"""
+
+    def __init__(self, view: "CardGridView") -> None:
+        super().__init__(view)
+        self._view = view
+
+    # ---- 字体（跟着视图的字体与字号缩放走） ----
+
+    def _font(self, px: int, *, bold: bool = False) -> QFont:
+        font = QFont(self._view.font())
+        font.setPixelSize(max(8, T.px(px)))
+        font.setBold(bold)
+        return font
+
+    def _fonts(self) -> dict:
+        return {
+            "title": self._font(15, bold=True),
+            "title_missing": self._font(15),
+            "line": self._font(13),
+            "foot": self._font(12),
+            "badge": self._font(10, bold=True),
+            "header": self._font(12),
+        }
+
+    # ---- 尺寸 ----
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802, ARG002
+        item = index.data(ROLE_ITEM)
+        if isinstance(item, CardItem) and not item.is_card:
+            return QSize(self._view.row_width(), T.px(32))
+        return QSize(self._view.card_width(), self._view.card_height())
+
+    # ---- 位置 ----
+
+    @staticmethod
+    def more_rect(card_rect: QRect) -> QRect:
+        """「···」那一小块（右下角）。按下它 = 打开这张卡片的菜单。"""
+        rect = QRect(card_rect)
+        w, h = T.px(28), T.px(22)
+        right = rect.right() - T.px(8)
+        bottom = rect.bottom() - T.px(8)
+        return QRect(right - w + 1, bottom - h + 1, w, h)
+
+    def _geometry(self, item: CardItem, rect: QRect, fonts: dict | None = None) -> _Geometry:
+        fonts = fonts or self._fonts()
+        geo = _Geometry()
+        rect = QRect(rect)
+        pad_x, pad_y = T.px(14), T.px(12)
+        tab_h = T.px(6) if item.kind == "folder" else 0
+        left = rect.left() + pad_x
+        right = rect.right() - pad_x
+        inner_w = max(1, right - left + 1)
+        top = rect.top() + tab_h + pad_y
+
+        geo.more = self.more_rect(rect)
+        geo.footer = QRect(left, geo.more.top(), max(1, geo.more.left() - T.px(6) - left),
+                           geo.more.height())
+        limit = geo.footer.top() - T.px(2)
+
+        title_font = fonts["title_missing"] if item.title_missing else fonts["title"]
+        title_fm = QFontMetrics(title_font)
+        line_h = title_fm.height()
+        widths = [inner_w, inner_w]
+        first_x = left
+        if item.kind == "file":
+            bfm = QFontMetrics(fonts["badge"])
+            geo.badge_text = item.badge or "FILE"
+            bw = bfm.horizontalAdvance(geo.badge_text) + T.px(12)
+            bh = max(T.px(18), bfm.height() + T.px(4))
+            geo.badge = QRect(left, top + max(0, (line_h - bh) // 2), bw, bh)
+            first_x = geo.badge.right() + 1 + T.px(8)
+            widths = [max(1, right - first_x + 1), inner_w]
+        y = top
+        for i, text in enumerate(_wrap(item.title, title_font, widths)):
+            x = first_x if i == 0 else left
+            geo.titles.append((QRect(x, y, right - x + 1, line_h), text))
+            y += line_h
+        if not geo.titles:
+            y += line_h
+        y += T.px(6)
+
+        line_font = fonts["line"]
+        lfm = QFontMetrics(line_font)
+        lh = lfm.height()
+        for n, text in enumerate(item.lines):
+            if y + lh > limit:
+                break            # 放不下的那行不画（悬停提示里有全文），不压到页脚上
+            shown = lfm.elidedText(text, Qt.TextElideMode.ElideRight, inner_w)
+            geo.lines.append((QRect(left, y, inner_w, lh), shown, n))
+            y += lh + T.px(3)
+        return geo
+
+    def field_at(self, item, rect: QRect, pos: QPoint) -> str:
+        """指针下面那一格的原值（右键菜单「复制「…」」用）。
+
+        - 标题上：项目名 / 文件名（缺了就不算，退到下面的缺省）；
+        - 客户那行：客户名；合同号那行：合同号，指在「·」右边的单据号上就是单据号；
+        - 别处：文件夹给合同号，文件给文件名；组头给空串。
+        """
+        if not isinstance(item, CardItem) or not item.is_card:
+            return ""
+        row = item.row if isinstance(item.row, dict) else {}
+        geo = self._geometry(item, rect)
+        if not item.title_missing:
+            for box, _text in geo.titles:
+                if box.contains(pos):
+                    return item.title
+        for box, _shown, n in geo.lines:
+            if not box.contains(pos):
+                continue
+            if item.kind == "folder" and n == 0:
+                value = str(row.get("customer") or "").strip()
+                if value:
+                    return value
+            elif item.kind == "folder" and n == 1:
+                contract = str(row.get("contract_no") or "").strip()
+                doc_no = str(row.get("doc_no") or "").strip()
+                if doc_no and contract:
+                    fm = QFontMetrics(self._fonts()["line"])
+                    split = box.left() + fm.horizontalAdvance(f"{contract} ·")
+                    if pos.x() > split:
+                        return doc_no
+                if contract:
+                    return contract
+                if doc_no:
+                    return doc_no
+            elif item.kind == "file":
+                return item.lines[n] if n < len(item.lines) else ""
+        if item.kind == "folder":
+            return str(row.get("contract_no") or "").strip()
+        if item.kind == "file":
+            return "" if item.title_missing else item.title
+        return ""
+
+    # ---- 描边口径（画与测试共用） ----
+
+    def border_style(self, index, state=None) -> tuple:
+        """`(token, 线宽, 是否虚线)`：拖放目标 > 选中 > 悬停 > 常态。"""
+        selected = hover = False
+        if state is not None:
+            selected = bool(state & QStyle.StateFlag.State_Selected)
+            hover = bool(state & QStyle.StateFlag.State_MouseOver)
+        else:
+            sm = self._view.selectionModel()
+            selected = bool(sm is not None and sm.isSelected(index))
+        if self._view.drop_row() == index.row():
+            return ("accent.primary", 2, True)
+        if selected:
+            return ("accent.primary", 2, False)
+        if hover:
+            return ("text.hint", 1, False)
+        return ("border.card", 1, False)
+
+    # ---- 画 ----
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        item = index.data(ROLE_ITEM)
+        if not isinstance(item, CardItem):
+            return
+        painter.save()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+            if item.is_card:
+                self._paint_card(painter, option, index, item)
+            else:
+                self._paint_header(painter, QRect(option.rect), item)
+        finally:
+            painter.restore()
+
+    def _paint_header(self, painter: QPainter, rect: QRect, item: CardItem) -> None:
+        painter.setFont(self._fonts()["header"])
+        painter.setPen(_color("text.faint"))
+        box = QRect(rect).adjusted(T.px(2), 0, 0, -T.px(6))
+        fm = QFontMetrics(painter.font())
+        painter.drawText(box, _LEFT_BOTTOM,
+                         fm.elidedText(item.title, Qt.TextElideMode.ElideRight, max(1, box.width())))
+
+    def _paint_card(self, painter: QPainter, option, index, item: CardItem) -> None:
+        rect = QRect(option.rect)
+        state = option.state
+        selected = bool(state & QStyle.StateFlag.State_Selected)
+        hover = bool(state & QStyle.StateFlag.State_MouseOver)
+        focus = bool(state & QStyle.StateFlag.State_HasFocus)
+        token, width, dashed = self.border_style(index, state)
+
+        radius = float(T.px(10))
+        half = width / 2.0
+        box = QRectF(rect).adjusted(half, half, -half, -half)
+        path = _outline(box, item.kind, radius)
+        fill = "bg.active" if selected else ("bg.hover" if hover else "bg.card")
+        painter.fillPath(path, _color(fill))
+        pen = QPen(_color(token))
+        pen.setWidthF(float(width))
+        if dashed:
+            pen.setStyle(Qt.PenStyle.DashLine)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.strokePath(path, pen)
+
+        # 键盘焦点落在一张没选中的卡片上（Ctrl+方向键）时，画一圈细的内环——否则看不出焦点在哪
+        if focus and not selected and token != "accent.primary":
+            ring = QColor(_color("accent.primary"))
+            ring.setAlpha(150)
+            inset = float(T.px(3))
+            inner = _outline(QRectF(rect).adjusted(inset, inset, -inset, -inset), item.kind,
+                             max(2.0, radius - inset))
+            ring_pen = QPen(ring)
+            ring_pen.setWidthF(1.0)
+            painter.strokePath(inner, ring_pen)
+
+        fonts = self._fonts()
+        geo = self._geometry(item, rect, fonts)
+
+        if not geo.badge.isNull():
+            badge_path = QPainterPath()
+            badge_path.addRoundedRect(QRectF(geo.badge), float(T.px(4)), float(T.px(4)))
+            painter.fillPath(badge_path, _color("accent.soft"))
+            painter.setFont(fonts["badge"])
+            painter.setPen(_color("accent.primary"))
+            painter.drawText(geo.badge, _CENTER, geo.badge_text)
+
+        painter.setFont(fonts["title_missing"] if item.title_missing else fonts["title"])
+        painter.setPen(_color("text.hint" if item.title_missing else "text.primary"))
+        for box_rect, text in geo.titles:
+            painter.drawText(box_rect, _LEFT_MID, text)
+
+        painter.setFont(fonts["line"])
+        painter.setPen(_color("text.secondary"))
+        for box_rect, text, _n in geo.lines:
+            painter.drawText(box_rect, _LEFT_MID, text)
+
+        if item.footer:
+            painter.setFont(fonts["foot"])
+            painter.setPen(_color("text.hint"))
+            fm = QFontMetrics(fonts["foot"])
+            painter.drawText(geo.footer, _LEFT_MID,
+                             fm.elidedText(item.footer, Qt.TextElideMode.ElideRight,
+                                           max(1, geo.footer.width())))
+
+        self._paint_more(painter, geo.more, self._view.more_hover_row() == index.row())
+
+    @staticmethod
+    def _paint_more(painter: QPainter, rect: QRect, hot: bool) -> None:
+        """「···」：三个实心小圆点（画出来的界面元素，不是文字）。"""
+        if hot:
+            bg = QPainterPath()
+            bg.addRoundedRect(QRectF(rect), float(T.px(5)), float(T.px(5)))
+            painter.fillPath(bg, _color("bg.navHover"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(_color("text.secondary" if hot else "text.hint"))
+        r = max(1.2, T.px(3) / 2.0)
+        step = float(T.px(5))
+        cx, cy = QRectF(rect).center().x(), QRectF(rect).center().y()
+        for dx in (-step, 0.0, step):
+            painter.drawEllipse(QRectF(cx + dx - r, cy - r, r * 2, r * 2))
+
+
+# ================================================================ 网格
+
+_CARD_KINDS = ("folder", "file")
+
+
+class CardGridView(QListView):
+    """卡片网格。`kind="folder"` 摆文件夹，`kind="file"` 摆文件。
+
+    信号：
+    - `open_requested(CardItem)`：双击卡片、或选中后按回车——打开它（进文件夹 / 预览文件）；
+    - `card_clicked(CardItem)`：左键单击一张卡片（不带 Ctrl / Shift）——资源页据此定「当前单」；
+    - `customContextMenuRequested(QPoint)`（Qt 自带，视区坐标）：右键、按「···」、菜单键、
+      Shift+F10 都发这一个，菜单由 `table_menu.install_card_menu` 接。
+    """
+
+    open_requested = Signal(object)
+    card_clicked = Signal(object)
+
+    def __init__(self, parent=None, *, kind: str = "folder") -> None:
+        super().__init__(parent)
+        self._kind = kind if kind in _CARD_KINDS else "folder"
+        self._cfg = grid_config()
+        self._cols = 1
+        self._card_w = T.px(self._cfg["min_card_width"])
+        self._row_w = self._card_w
+        self._empty_text = ""
+        self._drop_row = -1
+        self._more_hover = -1
+        self._blank_press = False
+        self._focus_entering = False
+        self._pending_scroll = None     # (QPersistentModelIndex, 滚动方式)：排到它再滚（文件头第 7 条）
+        self._applying_scroll = False
+
+        self.setObjectName("cardGrid")
+        self.setViewMode(QListView.ViewMode.ListMode)
+        self.setFlow(QListView.Flow.LeftToRight)
+        self.setWrapping(True)
+        self.setMovement(QListView.Movement.Static)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setLayoutMode(QListView.LayoutMode.Batched)
+        self.setUniformItemSizes(False)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.setMouseTracking(True)
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        # 不往外拖：云端的文件拖出去要先同步下载，拖的那一下界面会卡住
+        self.setDragEnabled(False)
+        # 收拖放：拖进来的文件由所在页面的事件过滤器处理（导进哪一单）
+        self.setAcceptDrops(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        # 底色跟所在页面走（得到的正文区是白的，卡片是 #FCFCFC 一圈淡描边），视区自己不铺底
+        self.setAutoFillBackground(False)
+        self.viewport().setAutoFillBackground(False)
+        self.setItemDelegate(CardDelegate(self))
+        self.setModel(CardListModel(self))
+        self._apply_geometry()
+
+    # ---- 配置与尺寸 ----
+
+    def reload_config(self) -> None:
+        """重读 `ui.yaml` 的 `cards` 段（改完即生效，铁律 4）；尺寸变了就重排。"""
+        self._cfg = grid_config()
+        if self._apply_geometry():
+            self.scheduleDelayedItemsLayout()
+        self.viewport().update()
+
+    def config(self) -> dict:
+        return dict(self._cfg)
+
+    def _available_width(self) -> int:
+        """Qt 排版时实际用的宽度：视区最大宽度，**再扣掉竖滚动条那一条**（见文件头第 1 条）。
+
+        与 `QListViewPrivate::prepareItemsLayout` 同一个算法：滚动条按需出现、又不是浮在内容上的
+        那种时扣 `PM_ScrollBarExtent`（外加只画在内容外面的那圈边框）。
+        """
+        width = self.maximumViewportSize().width()
+        style = self.style()
+        bar = self.verticalScrollBar()
+        overlap = style.pixelMetric(QStyle.PixelMetric.PM_ScrollView_ScrollBarOverlap, None, bar)
+        if self.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded and not overlap:
+            frame = 0
+            if style.styleHint(QStyle.StyleHint.SH_ScrollView_FrameOnlyAroundContents, None, self):
+                opt = QStyleOption()
+                opt.initFrom(self)
+                frame = style.pixelMetric(QStyle.PixelMetric.PM_DefaultFrameWidth, opt, self) * 2
+            width -= style.pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, bar) + frame
+        return max(1, int(width))
+
+    def _apply_geometry(self) -> bool:
+        """按现在的宽度算每行几张、卡片多宽。变了返回 True。
+
+        **Qt 的 `spacing` 在每张卡片两边各留一份**（实测 PySide6 6.11：第二张卡片的 x = 第一张
+        + 卡宽 + 2×spacing，下一行的 y 同理；`QListModeViewBase::doStaticLayout` 里步长是
+        `spacing + (宽 + spacing)`），所以 `setSpacing(间距 / 2)`，卡片之间看上去才是配置里那个间距。
+        一行放得下 `cols` 张的条件是 `cols × (卡宽 + 间距) < 可用宽`，放不下第 `cols + 1` 张的条件是
+        `(cols + 1) × (卡宽 + 间距) ≥ 可用宽`——卡宽取 `(可用宽 - 1) // cols - 间距` 两条同时成立，
+        组头宽 = 整行卡片宽，它前后的卡片都会被挤到别的行。
+        """
+        cfg = self._cfg
+        half = max(1, (T.px(cfg["gap"]) + 1) // 2)
+        gap = 2 * half
+        min_w = T.px(cfg["min_card_width"])
+        vw = self._available_width()
+        cols = max(1, min(int(cfg["max_columns"]), (vw - 1) // (min_w + gap)))
+        card_w = max(1, (vw - 1) // cols - gap)
+        row_w = cols * (card_w + gap) - gap
+        # 卡片高度也算在「变了」里（P6 复核）：只改了配置里的卡片高度时宽度一格没变，原先就不重排，
+        # 卡片变高了却还摆在老位置上、上下两排叠在一起（「改完即生效」成了假话）
+        height = self.card_height()
+        changed = (cols, card_w, row_w, half, height) != (
+            self._cols, self._card_w, self._row_w, self.spacing(), getattr(self, "_laid_height", None))
+        self._cols, self._card_w, self._row_w = cols, card_w, row_w
+        self._laid_height = height
+        if self.spacing() != half:
+            self.setSpacing(half)
+        return changed
+
+    def columns(self) -> int:
+        return self._cols
+
+    def card_width(self) -> int:
+        return self._card_w
+
+    def row_width(self) -> int:
+        """一整行卡片的宽度（= 月份组头的宽度，这样它总是独占一行）。"""
+        return self._row_w
+
+    def card_height(self) -> int:
+        key = "file_card_height" if self._kind == "file" else "folder_card_height"
+        return T.px(self._cfg[key])
+
+    def relayout(self) -> None:
+        """立刻按现在的宽度重排（测试与「刚换了配置」时用；平时 Qt 在改尺寸后自己排）。"""
+        self._apply_geometry()
+        self.doItemsLayout()
+        self.viewport().update()
+
+    # ---- 数据 ----
+
+    def card_model(self):
+        model = self.model()
+        return model if isinstance(model, CardListModel) else None
+
+    def set_items(self, items) -> bool:
+        """换卡片（见 `CardListModel.set_items`）。模型不是 `CardListModel` 时什么都不做。"""
+        model = self.card_model()
+        return model.set_items(items) if model is not None else False
+
+    def item_at(self, pos: QPoint):
+        """视区坐标下的那一项（`CardItem`，组头也算）；空白处返回 None。"""
+        index = self.indexAt(pos)
+        return index.data(ROLE_ITEM) if index.isValid() else None
+
+    def current_item(self):
+        """当前那张卡片（组头不算）。"""
+        index = self.currentIndex()
+        item = index.data(ROLE_ITEM) if index.isValid() else None
+        return item if isinstance(item, CardItem) and item.is_card else None
+
+    def selected_rows(self) -> list:
+        """选中的卡片的行号（按顺序，组头不算）。"""
+        sm = self.selectionModel()
+        model = self.card_model()
+        if sm is None or model is None:
+            return []
+        rows = sorted({i.row() for i in sm.selectedIndexes()})
+        out = []
+        for n in rows:
+            item = model.item(n)
+            if item is not None and item.is_card:
+                out.append(n)
+        return out
+
+    def selected_items(self) -> list:
+        model = self.card_model()
+        if model is None:
+            return []
+        return [model.item(n) for n in self.selected_rows()]
+
+    def card_keys(self) -> list:
+        """所有卡片的 key（按顺序，组头不算）。"""
+        model = self.card_model()
+        if model is None:
+            return []
+        return [model.item(n).key for n in model.card_rows()]
+
+    def card_rect(self, key) -> QRect:
+        """key 那张卡片在视区里的位置；没有返回空 QRect。"""
+        model = self.card_model()
+        row = model.row_of_key(key) if model is not None else -1
+        if row < 0:
+            return QRect()
+        return self.visualRect(model.index(row, 0))
+
+    def select_key(self, key, *, scroll: bool = True) -> bool:
+        """选中 key 那张卡片并设为当前（其余的取消选中）；没有这张返回 False。
+
+        `scroll=True` 时滚到它；刚换过一批卡片、分批排版还没排到它时，排到了再滚（文件头第 7 条）。"""
+        model = self.card_model()
+        row = model.row_of_key(key) if model is not None else -1
+        sm = self.selectionModel()
+        if row < 0 or sm is None:
+            return False
+        index = model.index(row, 0)
+        sm.setCurrentIndex(index, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        if scroll:
+            self.scrollTo(index)
+        return True
+
+    # ---- 滚到某一张（分批排版时等排到它，见文件头第 7 条） ----
+
+    def scrollTo(self, index, hint=QAbstractItemView.ScrollHint.EnsureVisible) -> None:  # noqa: N802
+        """滚到 `index` 那一张。Qt 自己也走这里（当前项变了、按 End……）。
+
+        分批排版还没排到它（位置是空矩形）时记下来，排到了由 `updateGeometries` 再滚一次；
+        之后再有一次滚动请求就顶掉这一个（人点了别的卡片，不能被拽回旧的那张）。
+        """
+        if index.isValid():
+            if self.visualRect(index).isValid():
+                self._pending_scroll = None
+            else:
+                self._pending_scroll = (QPersistentModelIndex(index), hint)
+        super().scrollTo(index, hint)
+
+    def updateGeometries(self) -> None:  # noqa: N802
+        super().updateGeometries()
+        self._apply_pending_scroll()
+
+    def _apply_pending_scroll(self) -> None:
+        pending = self._pending_scroll
+        if pending is None or self._applying_scroll:
+            return
+        persistent, hint = pending
+        model = self.model()
+        if model is None or not persistent.isValid():
+            self._pending_scroll = None
+            return
+        index = model.index(persistent.row(), persistent.column())
+        self._applying_scroll = True     # 取位置可能触发排版、排版又会调回这里
+        try:
+            if not self.visualRect(index).isValid():
+                return                   # 还没排到它，等下一批排完
+            self._pending_scroll = None
+            super().scrollTo(index, hint)
+        finally:
+            self._applying_scroll = False
+
+    def reset(self) -> None:
+        """模型重置（`set_items` 换了一批卡片）：记着行号的那几样一并清掉（文件头第 7 条）。"""
+        super().reset()
+        self._pending_scroll = None
+        self._drop_row = -1
+        if self._more_hover >= 0:
+            self._more_hover = -1
+            self.viewport().unsetCursor()
+
+    # ---- 空态与拖放高亮 ----
+
+    def set_empty_text(self, text: str) -> None:
+        """一张卡片都没有时，视区正中写的那句话（「列不出订单：…」这类）。空串 = 什么都不写。"""
+        self._empty_text = str(text or "")
+        self.viewport().update()
+
+    def empty_text(self) -> str:
+        return self._empty_text
+
+    def showing_empty_text(self) -> bool:
+        """此刻视区正中是不是写着那句空态的话（有话、且一张卡片都没有）。"""
+        model = self.card_model()
+        return bool(self._empty_text) and not (model is not None and model.has_cards())
+
+    def set_drop_row(self, n: int) -> None:
+        """拖文件经过第 n 张卡片时把它圈成虚线（-1 = 不圈）。组头不圈。"""
+        model = self.card_model()
+        item = model.item(n) if model is not None else None
+        n = n if item is not None and item.is_card else -1
+        if n == self._drop_row:
+            return
+        old, self._drop_row = self._drop_row, n
+        for row in (old, n):
+            if row >= 0 and model is not None:
+                self.viewport().update(self.visualRect(model.index(row, 0)))
+
+    def clear_drop(self) -> None:
+        self.set_drop_row(-1)
+
+    def drop_row(self) -> int:
+        return self._drop_row
+
+    def more_hover_row(self) -> int:
+        """指针正停在哪张卡片的「···」上（-1 = 没有）。"""
+        return self._more_hover
+
+    # ---- 键盘 ----
+
+    def _is_card_row(self, n: int) -> bool:
+        model = self.card_model()
+        item = model.item(n) if model is not None else None
+        return item is not None and item.is_card
+
+    def _step(self, start: int, direction: int) -> int:
+        """从 start 往 direction（±1）找下一张卡片；没有返回 -1。"""
+        model = self.card_model()
+        if model is None:
+            return -1
+        n = start + direction
+        while 0 <= n < model.rowCount():
+            if self._is_card_row(n):
+                return n
+            n += direction
+        return -1
+
+    def _vertical(self, current: int, direction: int) -> int:
+        """上一行 / 下一行里横向离得最近的那张卡片（组头那一行自然跳过：它不是卡片）。"""
+        model = self.card_model()
+        cur = self.visualRect(model.index(current, 0))
+        cx = cur.center().x()
+        target_top = None
+        best, best_dx = -1, None
+        n = current + direction
+        while 0 <= n < model.rowCount():
+            if self._is_card_row(n):
+                rect = self.visualRect(model.index(n, 0))
+                if rect.isValid():
+                    beyond = rect.top() > cur.bottom() if direction > 0 else rect.bottom() < cur.top()
+                    if beyond:
+                        if target_top is None:
+                            target_top = rect.top()
+                        elif rect.top() != target_top:
+                            break
+                        dx = abs(rect.center().x() - cx)
+                        if best_dx is None or dx < best_dx:
+                            best, best_dx = n, dx
+            n += direction
+        return best
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        """焦点进来时**不**替人定一张「当前卡片」。
+
+        Qt 的缺省做法是：没有当前项时，键盘焦点一进来就把第一项设成当前（不选中）。资源页把
+        「当前项变了」接成「换当前单」——Tab 一下就悄悄把第一单变成了当前单，而人什么都没点
+        （同文件头第 3 条：当前单不能在人不知道的时候变）。这里让那一步取不到项；
+        之后按方向键仍会从第一张开始走（`moveCursor` 在没有当前项时给第一张）。
+        """
+        self._focus_entering = True
+        try:
+            super().focusInEvent(event)
+        finally:
+            self._focus_entering = False
+
+    def moveCursor(self, action, modifiers):  # noqa: N802
+        """方向键只在卡片之间走，组头一律跳过；Home / End 到第一张 / 最后一张卡片。"""
+        if self._focus_entering:
+            return QModelIndex()
+        model = self.card_model()
+        if model is None:
+            return super().moveCursor(action, modifiers)
+        cards = model.card_rows()
+        if not cards:
+            return QModelIndex()
+        current = self.currentIndex()
+        cur = current.row() if current.isValid() and self._is_card_row(current.row()) else -1
+        A = QAbstractItemView.CursorAction
+        if action == A.MoveHome:
+            return model.index(cards[0], 0)
+        if action == A.MoveEnd:
+            return model.index(cards[-1], 0)
+        if cur < 0:
+            return model.index(cards[0], 0)
+        if action in (A.MoveLeft, A.MovePrevious):
+            n = self._step(cur, -1)
+        elif action in (A.MoveRight, A.MoveNext):
+            n = self._step(cur, 1)
+        elif action in (A.MoveUp, A.MoveDown):
+            n = self._vertical(cur, -1 if action == A.MoveUp else 1)
+        else:
+            index = super().moveCursor(action, modifiers)
+            direction = -1 if action == A.MovePageUp else 1
+            if not index.isValid():
+                n = cards[0] if direction < 0 else cards[-1]
+            elif self._is_card_row(index.row()):
+                n = index.row()
+            else:
+                n = self._step(index.row(), direction)
+                if n < 0:
+                    n = self._step(index.row(), -direction)
+        return model.index(n if n >= 0 else cur, 0)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        key = event.key()
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            item = self.current_item()
+            if item is not None:
+                self.open_requested.emit(item)
+                event.accept()
+                return
+        shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        if key == Qt.Key.Key_Menu or (key == Qt.Key.Key_F10 and shift):
+            self._menu_from_keyboard()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _menu_from_keyboard(self) -> None:
+        index = self.currentIndex()
+        if index.isValid() and self._is_card_row(index.row()):
+            pos = self.visualRect(index).center()
+        else:
+            pos = self.viewport().rect().center()
+        self.customContextMenuRequested.emit(pos)
+
+    # ---- 鼠标 ----
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        pos = event.position().toPoint()
+        index = self.indexAt(pos)
+        item = index.data(ROLE_ITEM) if index.isValid() else None
+        if not isinstance(item, CardItem) or not item.is_card:
+            # 空白处与组头：不清选中（见文件头第 3 条），只拿焦点
+            self._blank_press = True
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
+            event.accept()
+            return
+        self._blank_press = False
+        if event.button() == Qt.MouseButton.LeftButton:
+            more = self.itemDelegate().more_rect(self.visualRect(index))
+            if more.contains(pos):
+                sm = self.selectionModel()
+                if sm is not None and not sm.isSelected(index):
+                    sm.setCurrentIndex(index, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+                elif sm is not None:
+                    sm.setCurrentIndex(index, QItemSelectionModel.SelectionFlag.NoUpdate)
+                self.setFocus(Qt.FocusReason.MouseFocusReason)
+                event.accept()
+                self.customContextMenuRequested.emit(more.bottomLeft())
+                return
+        super().mousePressEvent(event)
+        plain = not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier
+                                          | Qt.KeyboardModifier.ShiftModifier))
+        if event.button() == Qt.MouseButton.LeftButton and plain:
+            self.card_clicked.emit(item)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        pos = event.position().toPoint()
+        self._track_more(pos)
+        if self._blank_press and event.buttons() != Qt.MouseButton.NoButton:
+            # 在空白处按下后拖动：不拉框选（按下时就没交给 Qt，拉框的起点是上一次的旧位置）
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._blank_press:
+            self._blank_press = False
+            event.accept()
+            return
+        # 在已选中的卡片上按下、手一抖松在了卡片外面（空隙或组头）：Qt 会按「松开处没有东西」
+        # 把选中清掉——「点空白处不清选中」那条规矩被从后门破了（P6 复核）。没在拉框选时一律不交给 Qt
+        pos = event.position().toPoint()
+        index = self.indexAt(pos)
+        on_card = index.isValid() and self._is_card_row(index.row())
+        if not on_card and self.state() != QAbstractItemView.State.DragSelectingState:
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        pos = event.position().toPoint()
+        index = self.indexAt(pos)
+        item = index.data(ROLE_ITEM) if index.isValid() else None
+        if not isinstance(item, CardItem) or not item.is_card:
+            event.accept()
+            return
+        if self.itemDelegate().more_rect(self.visualRect(index)).contains(pos):
+            event.accept()                 # 在「···」上连点两下不算「打开」
+            return
+        super().mouseDoubleClickEvent(event)
+        self.open_requested.emit(item)
+
+    def _track_more(self, pos) -> None:
+        row = -1
+        if pos is not None:
+            index = self.indexAt(pos)
+            if index.isValid() and self._is_card_row(index.row()):
+                if self.itemDelegate().more_rect(self.visualRect(index)).contains(pos):
+                    row = index.row()
+        if row == self._more_hover:
+            return
+        old, self._more_hover = self._more_hover, row
+        model = self.card_model()
+        for n in (old, row):
+            if n >= 0 and model is not None:
+                self.viewport().update(self.visualRect(model.index(n, 0)))
+        if row >= 0:
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.viewport().unsetCursor()
+
+    def viewportEvent(self, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.Leave:
+            self._track_more(None)
+        return super().viewportEvent(event)
+
+    # ---- 尺寸、主题、空态 ----
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        changed = self._apply_geometry()
+        super().resizeEvent(event)
+        if changed:
+            self.scheduleDelayedItemsLayout()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        # 每次露出来重读一遍配置（改完即生效）；只在露出来时读，不在每次改尺寸时读（那是白花的 IO）
+        cfg = grid_config()
+        if cfg != self._cfg:
+            self._cfg = cfg
+        if self._apply_geometry():
+            self.scheduleDelayedItemsLayout()
+        super().showEvent(event)
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        kind = event.type()
+        if kind in (QEvent.Type.StyleChange, QEvent.Type.PaletteChange, QEvent.Type.FontChange):
+            # 换主题 / 换字号：颜色本来就是画的时候现取的，重画一遍就跟上；字号变了卡片尺寸也要重算
+            if self._apply_geometry():
+                self.scheduleDelayedItemsLayout()
+            self.viewport().update()
+        super().changeEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        if not self.showing_empty_text():
+            return
+        painter = QPainter(self.viewport())
+        try:
+            font = QFont(self.font())
+            font.setPixelSize(max(8, T.px(13)))
+            painter.setFont(font)
+            painter.setPen(_color("text.hint"))
+            box = self.viewport().rect().adjusted(T.px(24), T.px(24), -T.px(24), -T.px(24))
+            painter.drawText(box, _WRAP_CENTER, self._empty_text)
+        finally:
+            painter.end()

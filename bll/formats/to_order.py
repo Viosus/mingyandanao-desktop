@@ -89,11 +89,11 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
     from bll.store import stores
 
     if not order_id:
-        return "", "还没有锁定合同号：先在接单页检索栏里填上合同号（或单据号），再回来存为本单料单。"
+        return "", "还没有锁定合同号：先到资源页点中那一单（或在检索栏填上合同号、单据号），再回来存为本单料单。"
     row = conn.execute("SELECT contract_no, customer, project_name FROM orders WHERE id = ?",
                        (int(order_id),)).fetchone()
     if row is None:
-        return "", "这个合同号在库里找不到了，请回接单页重新选一单。"
+        return "", "这个合同号在库里找不到了，请回资源页重新选一单。"
     customer = str(row["customer"] or "")
     project = str(row["project_name"] or "")
     order_no = str(row["contract_no"] or "")

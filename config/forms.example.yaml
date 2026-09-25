@@ -80,7 +80,7 @@ contract:
           hint: 加工承揽合同 = 厂里天天开出去、要客户「签字盖章回传」的那一份，一行一片玻璃；
                 大合同 = 客户那份《工程玻璃定作加工合同》，按产品配置汇总、带完整条款。
                 两份的数字来自同一份取数，不会对不上。
-                注意：**订单**是另一种单据，在接单页点「导出订单」，不在这张表里。
+                注意：「订单」是另一种单据，在资源页那一单的卡片或那一行上右键点「按库里这一单出订单…」，不在这张表里。
         - key: detail_sheet
           label: 明细表
           kind: choice
@@ -112,7 +112,7 @@ contract:
           kind: text
           advise: true
           source: order.contract_no
-          hint: 就是接单页那个合同号。ERP 出的 JX 号直接用；临时号（LS 开头）也可以，客户确认后再换。
+          hint: 就是资源页里那一单的合同号。ERP 出的 JX 号直接用；临时号（LS 开头）也可以，客户确认后再换。
         - key: sign_date
           label: 签订日期
           kind: date
@@ -181,7 +181,7 @@ contract:
           label: 甲方地址
           kind: text
           source: customer.address
-          hint: 从客户资料带出；没有就去接单页「客户资料」里录一次，以后每张合同都能带。
+          hint: 从客户资料带出；没有就去资源页「客户资料」里录一次，以后每张合同都能带。
         - key: customer_bank
           label: 甲方开户银行
           kind: text

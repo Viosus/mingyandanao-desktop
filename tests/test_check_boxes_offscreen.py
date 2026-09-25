@@ -166,7 +166,7 @@ def test_without_a_locked_order_the_cloud_item_is_disabled(
     act = menu.actions()[0]
     assert act.text() == "从这一单的文件里选（含云端）"
     assert not act.isEnabled()
-    assert "接单页" in act.toolTip()
+    assert "资源页" in act.toolTip()                      # 2026-09-24 改版：接单页改叫资源页
 
 
 def test_the_page_no_longer_has_any_local_folder_route(monkeypatch, tmp_path) -> None:

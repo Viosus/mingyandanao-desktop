@@ -1,4 +1,4 @@
-"""接单页 2026-09-08 三条（离屏）：双击进文件页签、检索栏可折叠、没有号的单也能换号。
+"""接单页（2026-09-24 起叫资源页）2026-09-08 三条（离屏）：双击进文件夹、检索栏可折叠、没有号的单也能换号。
 
 用户原话：
 1. 「双击订单，并没有自动跳转到对应的图纸与合同界面」（那个页签 2026-09-11 改名叫「文件」）；
@@ -67,10 +67,12 @@ def _row_of(page, no: str) -> int:
 # ---------------------------------------------------------------- 第 1 条：双击跳转
 
 def test_double_click_jumps_to_files_tab(monkeypatch, tmp_path) -> None:
+    """2026-09-24 改版起双击 = 进这一单的文件夹，停在「文件」页签（原来是跳到「文件」页签）。"""
     page = _page(monkeypatch, tmp_path)
-    assert page._tabs.currentIndex() == 0                    # noqa: SLF001
+    assert page.current_section() == "orders" and page.folder_key() is None
     page._on_order_row_activated(_row_of(page, "JX-1"), 0)   # noqa: SLF001
-    assert page._tabs.tabText(page._tabs.currentIndex()) == "文件"  # noqa: SLF001
+    oid = page._order_index["JX-1"]                          # noqa: SLF001
+    assert page.current_section() == "files" and page.folder_key() == oid
     assert page.current_order_no() == "JX-1"                 # 跳过去的同时锁定了这一单
 
 
@@ -93,7 +95,8 @@ def test_order_without_a_number_gets_an_ls_one_on_refresh(monkeypatch, tmp_path)
 
     # 补出来的号就是个正常合同号：双击进得去，也认得出当前单
     page._on_order_row_activated(_row_of(page, ls[0]), 0)       # noqa: SLF001
-    assert page._tabs.tabText(page._tabs.currentIndex()) == "文件"  # noqa: SLF001
+    assert page.current_section() == "files"
+    assert page.folder_key() == page._order_index[ls[0]]        # noqa: SLF001
     assert page.current_order_no() == ls[0]
 
 

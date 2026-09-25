@@ -153,7 +153,7 @@ def skip_reason(fmt: str, *, registered: bool = True) -> str:
         return ("扫描件与图片的识别结果不可靠（会认错公司名、把数字读串），"
                 f"不能自动入库，{kept}。要录入请人工逐项核对。")
     if fmt in ("dwg", "dxf"):
-        return f"图纸不在这里解析，{kept}；在接单页「文件」里可以预览或交给 CAD 打开。"
+        return f"图纸不在这里解析，{kept}；在资源页的「文件」里可以预览或交给 CAD 打开。"
     if fmt == "xls_html":
         return ("这份文件名字叫 .xls，内容其实是网页表格（不少 ERP 的「导出 Excel」"
                 "是这么做的）。请在 Excel 或 WPS 里打开它另存为 .xlsx 再导一次；"

@@ -420,7 +420,7 @@ def _text_blocks(a: BoxIndex, b: BoxIndex) -> list[CheckFinding]:
             f"「{idx.label}」读到了 {len(idx.text_blocks)} 段文字说明"
             f"（{shown}，共 {chars} 字），但还没有规则在核对这些文字，请人工过一遍。"
             "（加工要求这类口径要比对，得先攒词典：「精磨四边」与「磨边」是不是一回事，"
-            "要由人在词典页确认过才算数，不由模型说了算。）",
+            "要由人在知识库「归一词典」里确认过才算数，不由模型说了算。）",
             where=idx.label, spot=(path, kind, "") if path else ()))
     return out
 

@@ -134,8 +134,20 @@ def _files(conn, text: str, n: int) -> list[Hit]:
             if not name or folded not in _fold(name):   # 命中的是目录名而不是文件名：不算
                 continue
             no = str(r["contract_no"] or "")
-            where = f"合同号 {no}" if no else "还没归到哪一单"
-            params = {"order_no": no, "focus": "files"} if no else {"focus": "files"}
+            oid = r["order_id"]
+            # 跳过去之后要**看得见这份文件**（2026-09-24 P6 复核）：资源页改版后 focus=files 的意思是
+            # 「进当前单的文件夹」，没挂单的文件原先也带它，于是跳进了人上回点中的那一单、
+            # 列的是别家的文件，这一份根本不在里面。没挂单的走「当前范围的全部文件」（scope）；
+            # 挂了单但那一单还没有合同号的，按订单编号锁（按号锁不上一个空号）
+            if no:
+                params = {"order_no": no, "focus": "files"}
+                where = f"合同号 {no}"
+            elif oid is not None:
+                params = {"order_id": int(oid), "focus": "files"}
+                where = "所属那一单还没有合同号"
+            else:
+                params = {"focus": "scope"}
+                where = "还没归到哪一单"
             out.append(Hit("文件", name, where, "orders", params))
             if len(out) >= n:
                 break

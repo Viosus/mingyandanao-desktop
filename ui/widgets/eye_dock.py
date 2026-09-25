@@ -530,7 +530,7 @@ class EyeDock(QFrame):
         body = list(got.get("body") or [])
         foot = list(got.get("foot") or [])
         if not body:
-            return "格式页没有可以借出来的那几件控件。"
+            return "整理页没有可以借出来的那几件控件。"
         # 放文件的框与产物那一栏**要分到高度**（stretch），中间那一栏按自己的个头摆；
         # 末尾**不留空撑**——留了的话多出来的高度全给空撑，两个框只拿到 sizeHint，
         # 框里那张文件清单就是 0 高（见 `_borrow` 的 min_height 那段）

@@ -323,3 +323,337 @@ def test_settings_page_has_no_export_dir_control(win) -> None:
     page = win._pages["settings"]                 # noqa: SLF001
     for name in ("_export_dir", "_pick_export_dir", "_save_export_dir"):
         assert not hasattr(page, name), f"设置页又长出了导出目录控件 {name}"
+
+
+# ---------------------------------------------------------------- 卡片也用同一份菜单（2026-09-24）
+#
+# 资源页与首页的文件夹、文件改成得到那样的卡片（ui/widgets/card_grid.py），「详细信息」那张表照旧在。
+# 卡片右键、卡片上的「···」、表格右键必须是**同一份菜单**：各写一份，迟早一边多一项、一边少一项，
+# 人换个视图就找不到那个功能了。差别只许有两处叫法（「复制整行」在卡片上叫「复制全部信息」、
+# 「复制「…」」复制的是指针下面那一项）。这几条不建 MainWindow、不建资源页。
+
+from datetime import datetime as _dt  # noqa: E402
+
+from PySide6.QtCore import QPoint, Qt, QTimer  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QAbstractItemView, QTableWidgetItem, QWidget  # noqa: E402
+
+from bll.widgets import card_text as _ct  # noqa: E402
+from ui.widgets.card_grid import CardGridView  # noqa: E402
+from ui.widgets.table_menu import install_card_menu  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _release_stale_input():
+    """每条用例之后把 QTest 留下的「还按着」放掉（2026-09-24 实测）。
+
+    QTest 模拟 Shift+F10、Ctrl+C 时，松开修饰键那一下的事件里仍带着修饰键，Qt 就把全局的
+    `keyboardModifiers()` 记成 Shift / Ctrl 一直按着；双击之后 `mouseButtons()` 也记成左键按着。
+    同一进程里后面别的文件 `table.selectRow(...)` 会按「Shift 还按着」去扩选，选中的就不是那一行
+    （test_check_readable_offscreen、test_orders_workbench_offscreen 排在这里之后跑就红）。
+    对一个临时窗口松一次 Shift、松一次左键（都不带修饰键），两样都回到「没按」。
+    """
+    yield
+    probe = QWidget()
+    probe.resize(10, 10)
+    probe.show()
+    QTest.keyRelease(probe, Qt.Key.Key_Shift)
+    QTest.mouseRelease(probe, Qt.MouseButton.LeftButton)
+    probe.close()
+    probe.deleteLater()
+
+_TODAY = _dt(2026, 9, 24)
+_COPY_ROW = ("复制整行", "复制全部信息")
+
+
+def _orders_for_menu() -> list:
+    return [
+        {"id": 1, "contract_no": "LS260900001", "doc_no": "S26001", "customer": "山东冠鲁玻璃",
+         "project_name": "歇甲庄", "status": "draft", "source": "erpf", "order_date": "2026-09-16"},
+        {"id": 2, "contract_no": "LS260900002", "doc_no": "", "customer": "金昌达",
+         "project_name": "", "status": "quoted", "source": "lkd", "order_date": "2026-09-10"},
+    ]
+
+
+def _files_for_menu() -> list:
+    return [
+        {"id": 1, "file_name": "合同.pdf", "doc_kind": "contract", "doc_kind_zh": "合同",
+         "preview_zh": "应用内预览", "size_text": "1 KB", "order_label": "", "created_at": "2026-09-16"},
+        {"id": 2, "file_name": "料单.xls", "doc_kind": "material_list", "doc_kind_zh": "料单",
+         "preview_zh": "Excel 编辑页", "size_text": "2 KB", "order_label": "", "created_at": "2026-09-15"},
+    ]
+
+
+def _settle(view) -> None:
+    for _ in range(4):
+        _app.processEvents()
+    view.relayout()
+    for _ in range(4):
+        _app.processEvents()
+
+
+def _pair(kind: str, calls: list, *, with_extra: bool = True):
+    """同一批数据：一张表 + 一张卡片网格，装上同样的回调。返回 (表, 表菜单, 网格, 卡片菜单, 行)。"""
+    if kind == "order":
+        rows = _ct.sort_orders(_orders_for_menu())
+        values = [_ct.order_values(o, 0) for o in rows]
+        cards = _ct.folder_cards(rows, today=_TODAY)
+    else:
+        rows = sorted(_files_for_menu(), key=lambda f: f["created_at"], reverse=True)
+        values = [_ct.file_values(f) for f in rows]
+        cards = _ct.file_cards(rows, today=_TODAY)
+    table = QTableWidget(len(rows), len(values[0]))
+    for r, cells in enumerate(values):
+        for c, v in enumerate(cells):
+            table.setItem(r, c, QTableWidgetItem(v))
+    grid = CardGridView(kind="folder" if kind == "order" else "file")
+    grid.resize(640, 500)
+    grid.show()
+    grid.set_items(cards)
+    _settle(grid)
+
+    def extra(menu, picked):
+        if with_extra:
+            menu.addAction("按库里这一单出合同…", lambda: calls.append(("extra", picked)))
+
+    common = dict(label="订单" if kind == "order" else "文件",
+                  on_delete=lambda picked: calls.append(("delete", picked)) or "删了",
+                  on_open=lambda target: calls.append(("open", target)) or "开了",
+                  on_result=lambda said: calls.append(("said", said)), extra=extra)
+    tmenu = install_row_menu(table, kind=kind,
+                             row_getter=lambda i: rows[i] if 0 <= i < len(rows) else None, **common)
+    cmenu = install_card_menu(grid, kind=kind, **common)
+    return table, tmenu, grid, cmenu, rows
+
+
+def _shape(menu) -> list:
+    out = []
+    for act in menu.actions():
+        if act.isSeparator():
+            out.append("----")
+        else:
+            out.append((act.text(), act.isEnabled(), act.toolTip()))
+    return out
+
+
+def _without_copy_labels(shape: list) -> list:
+    return [x for x in shape
+            if not (isinstance(x, tuple) and (x[0].startswith("复制「") or x[0] == "复制这一格"
+                                              or x[0].startswith(_COPY_ROW)))]
+
+
+def _table_pos(table, r: int) -> QPoint:
+    return table.visualItemRect(table.item(r, 0)).center()
+
+
+@pytest.mark.parametrize("kind", ["order", "file"])
+def test_card_and_row_menus_offer_the_same_items(kind: str) -> None:
+    calls: list = []
+    table, tmenu, grid, cmenu, rows = _pair(kind, calls)
+    key = rows[0]["id"]
+    tshape = _shape(tmenu.build_menu(_table_pos(table, 0)))
+    cshape = _shape(cmenu.build_menu(grid.card_rect(key).center()))
+    assert _without_copy_labels(tshape) == _without_copy_labels(cshape)
+    texts = [x[0] for x in cshape if isinstance(x, tuple)]
+    assert texts[0] == ("打开" if kind == "order" else "预览") and cshape[1] == "----"
+    assert "复制全部信息" in texts and "复制整行" in [x[0] for x in tshape if isinstance(x, tuple)]
+    if kind == "order":
+        assert "按库里这一单出合同…" in texts
+    else:
+        assert "打开所属文件" in texts, "文件卡片与文件表一样有「打开所属文件」"
+
+    # 多选：叫法跟着张数 / 行数走，其余照旧一样
+    table.selectAll()
+    grid.selectAll()
+    tshape = _shape(tmenu.build_menu(_table_pos(table, 0)))
+    cshape = _shape(cmenu.build_menu(grid.card_rect(key).center()))
+    assert _without_copy_labels(tshape) == _without_copy_labels(cshape)
+    assert "复制全部信息（2 张）" in [x[0] for x in cshape if isinstance(x, tuple)]
+    assert "复制整行（2 行）" in [x[0] for x in tshape if isinstance(x, tuple)]
+
+
+def test_card_menu_open_item_hands_over_the_card() -> None:
+    calls: list = []
+    _table, tmenu, grid, cmenu, rows = _pair("order", calls)
+    menu = cmenu.build_menu(grid.card_rect(rows[1]["id"]).center())
+    first = menu.actions()[0]
+    assert first.text() == "打开" and first.isEnabled()
+    first.trigger()
+    kind, target = calls[0]
+    assert kind == "open" and target.key == rows[1]["id"] and target.kind == "folder"
+    assert ("said", "开了") in calls
+
+    # 表格那边交的是行缓存
+    calls.clear()
+    tmenu.build_menu(_table_pos(_table, 0)).actions()[0].trigger()
+    assert calls[0] == ("open", rows[0])
+
+
+def test_a_month_header_is_not_a_card_for_the_menu() -> None:
+    """月份组头不是一单：右键点在组头上与点在空白处一样（「打开」说先选一张、没有可复制的格），
+    全选之后「选中的行」只有那几单的原始行，一个空位都不混进来（删、移动、问 AI 拿的就是它）。"""
+    calls: list = []
+    grid = CardGridView(kind="folder")
+    grid.resize(640, 500)
+    grid.show()
+    rows = _ct.sort_orders(_orders_for_menu())
+    grid.set_items(_ct.folder_cards(rows, today=_TODAY))
+    _settle(grid)
+    menu_obj = install_card_menu(grid, kind="order", label="订单",
+                                 on_open=lambda target: calls.append(target) or "")
+    model = grid.card_model()
+    assert not model.item(0).is_card, "前提：第一行是月份组头"
+    menu = menu_obj.build_menu(grid.visualRect(model.index(0, 0)).center())
+    acts = {a.text(): a for a in menu.actions() if not a.isSeparator()}
+    assert not acts["打开"].isEnabled() and acts["打开"].toolTip() == "先选中一张卡片"
+    assert not acts["复制这一格"].isEnabled()
+    assert grid.selected_rows() == [], "点组头不替人选中什么"
+    assert not grid.currentIndex().isValid(), "也不把当前项挪到组头上（当前项就是当前单）"
+
+    grid.selectAll()
+    assert menu_obj.selected_rows() == rows
+
+
+def test_card_copy_all_is_the_table_row_and_ctrl_c_copies_it() -> None:
+    calls: list = []
+    table, tmenu, grid, cmenu, rows = _pair("order", calls)
+    menu = cmenu.build_menu(grid.card_rect(rows[0]["id"]).center())
+    next(a for a in menu.actions() if a.text() == "复制全部信息").trigger()
+    assert QApplication.clipboard().text() == tmenu.row_text(0)
+    assert "已复制全部信息" in calls[-1][1]
+
+    grid.selectAll()
+    QApplication.clipboard().setText("")
+    QTest.keyClick(grid, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert QApplication.clipboard().text() == f"{tmenu.row_text(0)}\n{tmenu.row_text(1)}"
+
+
+def test_card_copy_cell_is_the_item_under_the_pointer() -> None:
+    calls: list = []
+    _table, _tmenu, grid, cmenu, rows = _pair("order", calls)
+    rect = grid.card_rect(rows[0]["id"])
+    item = grid.card_model().item(grid.card_model().row_of_key(rows[0]["id"]))
+    geo = grid.itemDelegate()._geometry(item, rect)          # noqa: SLF001
+    menu = cmenu.build_menu(geo.titles[0][0].center())
+    assert menu.actions()[2].text() == "复制「歇甲庄」"
+    menu = cmenu.build_menu(rect.center() + QPoint(0, rect.height() // 2 - 4))
+    assert menu.actions()[2].text() == "复制「LS260900001」", "别处缺省复制合同号"
+
+
+def test_open_item_says_why_when_it_cannot_open() -> None:
+    """指在空白处弹菜单（菜单键）时：没选中就说先选一张，选了好几张就说一次只能开一张——
+    不给一个点了没反应的菜单项（铁律 3）。"""
+    calls: list = []
+    _table, _tmenu, grid, cmenu, _rows = _pair("order", calls)
+    blank = QPoint(grid.viewport().width() - 3, grid.viewport().height() - 3)
+    assert grid.item_at(blank) is None
+    first = cmenu.build_menu(blank).actions()[0]
+    assert first.text() == "打开" and not first.isEnabled() and first.toolTip() == "先选中一张卡片"
+    grid.selectAll()
+    first = cmenu.build_menu(blank).actions()[0]
+    assert not first.isEnabled() and "只能打开一张" in first.toolTip()
+
+
+def test_every_card_grid_has_a_row_menu(win) -> None:
+    """同「每张表都有右键菜单」：页面上**每一张**卡片网格都要装上菜单、能多选——
+    漏一张，那张上的「···」按下去就什么都不出（改版后资源页、首页都会摆卡片网格）。"""
+    missing = []
+    for key, page in win._pages.items():          # noqa: SLF001
+        for grid in page.findChildren(CardGridView):
+            if not any(isinstance(c, RowMenu) for c in grid.children()):
+                missing.append(f"{key}/{grid.objectName() or '未命名网格'}")
+            elif grid.selectionMode() != QAbstractItemView.SelectionMode.ExtendedSelection:
+                missing.append(f"{key}/{grid.objectName()}（不能多选）")
+    assert not missing, f"这些卡片网格没有右键菜单：{missing}"
+
+
+def test_install_card_menu_makes_the_grid_multi_select() -> None:
+    grid = CardGridView(kind="folder")
+    grid.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    menu = install_card_menu(grid, kind="order")
+    assert grid.selectionMode() == QAbstractItemView.SelectionMode.ExtendedSelection
+    assert menu.parent() is grid and any(isinstance(c, RowMenu) for c in grid.children())
+    assert grid.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
+
+
+def _capture_popup(into: list) -> None:
+    def grab():
+        popup = QApplication.activePopupWidget()
+        into.append(None if popup is None else _shape(popup))
+        if popup is not None:
+            popup.close()
+    QTimer.singleShot(0, grab)
+
+
+def test_more_button_menu_equals_the_right_click_menu() -> None:
+    """「···」、右键、菜单键弹的是同一份菜单（真 exec，定时器读完就关）。"""
+    calls: list = []
+    _table, _tmenu, grid, _cmenu, rows = _pair("order", calls)
+    key = rows[0]["id"]
+    rect = grid.card_rect(key)
+    shown: list = []
+
+    _capture_popup(shown)
+    grid.customContextMenuRequested.emit(rect.center())          # 右键
+    more = grid.itemDelegate().more_rect(rect)
+    _capture_popup(shown)
+    QTest.mousePress(grid.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     more.center())                               # 按「···」
+    QTest.mouseRelease(grid.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                       more.center())
+    _capture_popup(shown)
+    QTest.keyClick(grid, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)   # Shift+F10
+    _app.processEvents()
+
+    assert len(shown) == 3 and all(s is not None for s in shown), shown
+    assert _without_copy_labels(shown[0]) == _without_copy_labels(shown[1]) \
+        == _without_copy_labels(shown[2])
+    assert shown[0][0][0] == "打开"
+
+
+# ---------------------------------------------------------------- 「这一单」是哪一单（2026-09-24 P6 复核）
+# 多选了 C、B，在 B 上右键：「打开」「复制」打在 B 上，页面自己加的「这一单」那几项（extra）原先却拿
+# 选中的第一行（C）——同一份菜单里两种「这一单」。菜单对象上的 `anchor_row` 告诉 extra 是哪一行；
+# extra 的签名不变（两个参数），不读它的调用方照旧。
+
+def test_the_menu_tells_extra_which_row_it_is_about() -> None:
+    from PySide6.QtCore import QItemSelectionModel
+
+    calls: list = []
+    table, tmenu, grid, cmenu, rows = _pair("order", calls)
+    table.selectAll()
+    menu = tmenu.build_menu(_table_pos(table, 1))
+    assert menu.anchor_row is rows[1], "点在第二行上，「这一单」就是第二行"
+    assert "复制整行（2 行）" in [a.text() for a in menu.actions()], "批量项照旧打在选中的几行上"
+    next(a for a in menu.actions() if a.text() == "按库里这一单出合同…").trigger()
+    assert calls[-1] == ("extra", rows), "extra 的两个参数不变"
+
+    grid.selectAll()
+    menu = cmenu.build_menu(grid.card_rect(rows[1]["id"]).center())
+    assert menu.anchor_row["id"] == rows[1]["id"]
+
+    # 没指着哪一行（菜单键）：键盘停着的那一行，它得在选中里；说不清就是 None
+    table.setCurrentCell(0, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
+    assert tmenu.build_menu(QPoint(-10, -10)).anchor_row is rows[0]
+    table.clearSelection()
+    table.selectRow(1)
+    table.setCurrentCell(0, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
+    assert tmenu.build_menu(QPoint(-10, -10)).anchor_row is rows[1], "只选中一行时就是它"
+
+
+def test_a_menu_built_for_given_rows_ignores_and_keeps_the_selection() -> None:
+    """`build_menu(pos, only=[n])`：只讲这几行（面包屑上的「···」只讲开着的那个文件夹），
+    不看、也不改选中。"""
+    calls: list = []
+    _table, _tmenu, grid, cmenu, rows = _pair("order", calls)
+    grid.selectAll()
+    n = grid.card_model().row_of_key(rows[1]["id"])
+    menu = cmenu.build_menu(QPoint(-10, -10), only=[n])
+    texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert "复制全部信息" in texts and "从列表中删除" in texts, texts
+    assert menu.anchor_row["id"] == rows[1]["id"]
+    opener = menu.actions()[0]
+    assert opener.text() == "打开" and opener.isEnabled()
+    opener.trigger()
+    assert calls[0][0] == "open" and calls[0][1].key == rows[1]["id"]
+    assert len(grid.selected_rows()) == 2, "选中原样留着"

@@ -189,7 +189,7 @@ class PricingActivity(PageActivity):
         if self._return_to != "orders_export":
             return
         what = self._return_what()
-        text = f"这一单是从接单页「导出{what}」转过来的，报完价点右边回去接着出{what}。"
+        text = f"这一单是从资源页出{what}时转过来的，报完价点右边回去接着出{what}。"
         if extra:
             text = extra + " " + text
         self._bar.show_hint(text, alt_action=f"报价完成，回去出{what}", alt_signal="finish_return",
@@ -228,7 +228,7 @@ class PricingActivity(PageActivity):
         self._return_to = ""
         self._return_doc = "order"
         self._bar.clear()
-        said = f"报价已就绪，回接单页出合同号「{no}」的{what}。"
+        said = f"报价已就绪，回资源页出合同号「{no}」的{what}。"
         self._hint.setText(said)
         self.go("orders", {"order_no": no, "focus": "export", "doc": doc})
         return said
@@ -794,7 +794,7 @@ class PricingActivity(PageActivity):
         from bll.store import db
 
         if self._order_id is None:
-            self._hint.setText("还没有锁定订单，也就没有料单可搬。到接单页锁一个合同号再来。")
+            self._hint.setText("还没有锁定订单，也就没有料单可搬。到资源页点中一单再来。")
             return
         try:
             conn = db.connect()

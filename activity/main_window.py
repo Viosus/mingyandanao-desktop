@@ -265,6 +265,12 @@ class MainWindow(QMainWindow):
             home.ai_expander = self.expand_to_ai
             home.available_pages = tuple(self._pages)
             home.rebuild_actions()
+            # 首页下面那一块是资源页的订单文件夹（2026-09-24 改版第六步）：同一个模型、同一个选中，
+            # 当前单只有资源页一个主人。**只接线、不列**——建窗口不碰库（资源页 refresh 会补 LS 号），
+            # 列是进首页那一刻由首页的 on_enter 发起的
+            feed_of = getattr(self._pages.get("orders"), "folder_feed", None)
+            if callable(feed_of) and hasattr(home, "bind_folder_feed"):
+                home.bind_folder_feed(feed_of())
 
         # 跳转历史（供「返回」用；上限防无限增长）
         self._history: list[tuple[str, dict | None]] = []

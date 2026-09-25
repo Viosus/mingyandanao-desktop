@@ -104,6 +104,19 @@ home:
   # 会话框最多长到几行再出滚动条。写坏了退回 6，越界夹到 2–20
   prompt_max_lines: 6
 
+# 资源页与首页的卡片网格（2026-09-24 明言大脑电脑版改版：文件夹、文件摆成得到那样的圆角卡片）。
+# **代码里有同一份缺省**（ui/widgets/card_grid.py 的 GRID_DEFAULT，测试拿两份比着钉住）：
+# 升级上来的机器那份 ui.yaml 是当初写出来的，这一段读不到，照代码缺省摆。
+# 像素值是字号 1.0 时的，字号放大时跟着放大。写坏了（不是整数）退回缺省，越界的夹到括号里的范围
+cards:
+  max_columns: 6            # 一行最多几张卡片（1–12）。窗口窄了（右边开着明言AI）自动少摆几张
+  min_card_width: 168       # 一张卡片最窄多宽（120–600）；每行几张 = 可用宽度能放下几张这么宽的
+  gap: 12                   # 卡片之间的空隙（4–48）
+  folder_card_height: 136   # 文件夹卡片多高（80–400）
+  file_card_height: 116     # 文件卡片多高（72–400）
+  view: cards               # cards 大图标 | rows 详细信息。人在资源页点切换键后由程序写
+  sort: order_date          # order_date 按下单日期 | updated 按最近改动 | contract_no 按合同号（程序写）
+
 # 快速跳转（侧栏「搜索」/ Ctrl+K）。代码里有同一份缺省（ui/widgets/quick_switcher.py 的 SEARCH_DEFAULT）
 search:
   debounce_ms: 200        # 停手多少毫秒再查（0–2000）

@@ -91,6 +91,28 @@ def main() -> int:
             finally:
                 close_popups()
 
+    # ---- 每一张卡片网格的右键菜单（2026-09-24 资源页改版：订单文件夹与文件摆成卡片）----
+    # 卡片的右键、卡片上的「···」、菜单键 / Shift+F10 发的都是这一个信号，菜单与表格那份共用
+    # （ui/widgets/table_menu.install_card_menu）；它在点下去那一刻查库、拼中文、判置灰，
+    # 任何一步用到 Qt5 没有的名字都会在这里炸。空网格也点：「先选中一张卡片」那条置灰路径同样要走通。
+    from ui.widgets.card_grid import CardGridView
+
+    n_grids = 0
+    for key, page in pages.items():
+        for grid in page.findChildren(CardGridView):
+            name = grid.objectName() or grid.__class__.__name__
+            try:
+                for ms in (60, 200, 500):
+                    QTimer.singleShot(ms, close_popups)
+                grid.customContextMenuRequested.emit(QPoint(4, 4))
+                app.processEvents()
+                checked += 1
+                n_grids += 1
+            except Exception:                         # noqa: BLE001
+                failures.append((f"{key} 页的卡片网格 {name} 右键", traceback.format_exc()))
+            finally:
+                close_popups()
+
     # ---- 已知的弹出菜单：与 main.py 自检闸门**同一份名单**（2026-09-24 起不再各抄一份：
     # 以前这里手抄了四条，自检那边已经五条，改版时两边各改各的就会漏） ----
     try:
@@ -110,7 +132,7 @@ def main() -> int:
         finally:
             close_popups()
 
-    print(f"\n点了 {checked} 处（每张表的右键 + {len(targets)} 个弹出菜单）。")
+    print(f"\n点了 {checked} 处（每张表的右键 + {n_grids} 张卡片网格的右键 + {len(targets)} 个弹出菜单）。")
     if failures:
         print(f"\n!! {len(failures)} 处点不动：")
         for what, why in failures:

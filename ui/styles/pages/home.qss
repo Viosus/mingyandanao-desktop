@@ -1,0 +1,41 @@
+/* 首页「订单文件夹」那一行表头（2026-09-24 改版第六步，照得到1「笔记列表 3 刷新 …… 筛选 排序」）。
+   卡片本身是 ui/widgets/card_grid.py 画的（QPainter，颜色画的时候现取主题），这里只管表头几样。
+   颜色一律写 token，深浅两套主题都跟着走。 */
+
+/* 「笔记列表 3」那种计数角标：浅灰底、灰字、小圆角 */
+#pageRoot[pageKey="home"] QLabel#homeCountBadge {
+    background-color: @{bg.badge};
+    color: @{text.hint};
+    border-radius: 4px;
+    padding: 0px 6px;
+    font-size: 12px;
+}
+
+/* 「当前单：X」：比筛选那句重一档（它说的是之后各页的操作打在哪一单上） */
+#pageRoot[pageKey="home"] QLabel#homeCurrentNote {
+    color: @{text.secondary};
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="home"] QLabel#homeFilterNote {
+    color: @{text.hint};
+    font-size: 12px;
+}
+
+/* 「清除」：一个字的链接样子，不是一颗实心按钮（它跟在那句筛选说明后面） */
+#pageRoot[pageKey="home"] QPushButton#homeClearFilter {
+    background-color: transparent;
+    border: none;
+    color: @{accent.primary};
+    padding: 0px 4px;
+    font-size: 12px;
+    min-height: 0px;
+}
+
+#pageRoot[pageKey="home"] QPushButton#homeClearFilter:hover {
+    text-decoration: underline;
+}
+
+#pageRoot[pageKey="home"] QPushButton#homeClearFilter:pressed {
+    color: @{text.primary};
+}

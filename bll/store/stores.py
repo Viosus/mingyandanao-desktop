@@ -519,7 +519,7 @@ def set_doc_kind(conn: sqlite3.Connection, file_id: int, doc_kind: str) -> str:
     """改一份文件的单据类型（2026-09-07 用户第 1 条「单据类型需要可以编辑」）。
     值只能是 customer_overview.DOC_KIND_ZH 里登记过的类型码；改动进变更日志。返回中文结果。"""
     from bll.store import changelog
-    from bll.store.customer_overview import DOC_KIND_ZH
+    from bll.store.customer_overview import DOC_KIND_ZH, doc_kind_zh
 
     kind = (doc_kind or "").strip()
     if kind not in DOC_KIND_ZH:
@@ -530,12 +530,16 @@ def set_doc_kind(conn: sqlite3.Connection, file_id: int, doc_kind: str) -> str:
     old = str(row["doc_kind"] or "")
     if old == kind:
         return f"单据类型还是「{DOC_KIND_ZH[kind]}」，没有改动。"
+    # 旧值翻中文走 `doc_kind_zh`（2026-09-24 P6 复核）：原先是 `DOC_KIND_ZH.get(old, old)`，
+    # 插件新写进来的码（如 plugin_new_code）翻不出就把英文码原样写进提示与更改记录（铁律 6）；
+    # 与资源页表格、卡片、AI 工具同一句「未知类型」
+    old_zh = doc_kind_zh(old)
     conn.execute("UPDATE files SET doc_kind = ? WHERE id = ?", (kind, int(file_id)))
     changelog.record(conn, action="set_doc_kind", entity_kind="file", entity_id=int(file_id),
                      order_id=row["order_id"], field="单据类型",
-                     old=DOC_KIND_ZH.get(old, old), new=DOC_KIND_ZH[kind], commit=False)
+                     old=old_zh, new=DOC_KIND_ZH[kind], commit=False)
     conn.commit()
-    return f"单据类型已从「{DOC_KIND_ZH.get(old, old) or '未分类'}」改成「{DOC_KIND_ZH[kind]}」。"
+    return f"单据类型已从「{old_zh}」改成「{DOC_KIND_ZH[kind]}」。"
 
 
 # ==================================================================

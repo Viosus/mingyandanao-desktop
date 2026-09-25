@@ -58,7 +58,7 @@ def add_hint(conn: sqlite3.Connection, hint_type: str, pattern: str, meaning: st
     conn.commit()
     said = f"已记下{HINT_TYPES[hint_type]}「{pattern}」(编号 {cur.lastrowid}"
     if status == "pending":
-        said += ",状态:待确认——在格式页的「读图纠错」里确认后才会用于读图)"
+        said += ",状态:待确认——在整理页的「读图纠错」里确认后才会用于读图)"
     else:
         said += ",已确认)"
     return True, said + "。"

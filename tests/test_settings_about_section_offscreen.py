@@ -90,6 +90,18 @@ def test_about_section_keeps_the_data_policy_visible() -> None:
         assert bit in texts, f"设置页的「关于」一组里找不到「{bit}」"
 
 
+def test_about_section_no_longer_vouches_for_linked_customer_folders() -> None:
+    """2026-09-24 改版 P6：「客户资料文件夹：系统只读扫描」说的是 09-15 就删掉的「数据源」一组
+    （链接本机的客户文件夹让系统扫）。数据口径不许对一个不存在的功能作保证——改写成今天的真实做法。"""
+    from activity.settings_activity import SettingsActivity
+
+    page = SettingsActivity()
+    page.apply_params({"focus": "about"})
+    texts = _texts(page._about)                                 # noqa: SLF001
+    assert "客户资料文件夹" not in texts and "只读扫描" not in texts
+    assert "不链接" in texts and "当场拖进来" in texts
+
+
 def test_about_section_has_nothing_to_adjust() -> None:
     """只能看：这一组里没有按钮、输入框、下拉（能调的都在上面五组）。"""
     from activity.settings_activity import SettingsActivity

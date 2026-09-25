@@ -50,6 +50,7 @@ PAGE_STYLES: dict[str, str] = {
     "kb": "kb.qss",
     "settings": "settings.qss",
     "about": "about.qss",
+    "home": "home.qss",
 }
 
 # 组件级 qss（按顺序拼在 base 之后）

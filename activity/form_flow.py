@@ -136,7 +136,8 @@ class FormFlowMixin:
             lines.append("会生成：" + "、".join(names[k] for k in which))
         elif spec.key == "order" and spec.order_id is not None:
             lines.append("明细、合计、合计金额与应付余额：按这一单的料单明细与最新报价自动填入。")
-            lines.append("会生成：订单（Excel）。合同是另一种单据，在接单页点「导出合同」。")
+            lines.append("会生成：订单（Excel）。合同是另一种单据：在资源页那一单的卡片或那一行上右键，"
+                         "点「按库里这一单出合同…」。")
         # 「建议填」的缺项在这里说一次（2026-09-08 用户：硬约束只有产品参数，
         # 所以表单不拦，但人按下确认之前得知道文书上哪几格是空的）
         advice = spec.advice_text()

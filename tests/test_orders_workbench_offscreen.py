@@ -88,16 +88,18 @@ def _minimal_pdf(path: Path) -> None:
 
 # ---------------------------------------------------------------- 结构
 
-def test_intake_page_has_import_export_and_three_tabs(monkeypatch, tmp_path):
+def test_intake_page_has_import_export_and_sections(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
     texts = [b.text() for b in page.findChildren(QPushButton)]
     # 2026-09-20 用户：两个键并成「导出订单/合同」（点它跳格式页挑这一单的文件）
     assert "导入资料" in texts and "导出订单/合同" in texts
     assert "导出合同" not in texts                            # 并进上面那一个了
     assert "从客户文件夹导入" not in texts                    # 合进「导入资料」里了
-    # 2026-09-07 用户第 6 条：沟通记录页签下线，换成 订单概况 + 更改记录
-    assert [page._tabs.tabText(i) for i in range(page._tabs.count())] == [  # noqa: SLF001
-        "订单", "文件", "订单概况", "更改记录"]
+    assert "更多" in texts                                    # 2026-09-24：报价、交付、台账、范围视图收进「更多」
+    # 2026-09-07 用户第 6 条：沟通记录下线，换成 订单概况 + 更改记录；
+    # 2026-09-24 改版：四个页签变成「订单文件夹」列表 + 文件夹里的三个页签
+    assert page.section_titles() == ["订单文件夹", "文件", "订单概况", "更改记录"]
+    assert page.current_section() == "orders"
     assert page._table.rowCount() == 3                     # noqa: SLF001
     # 客户补全器 = 档案 + 单据里出现过的名字
     assert page._customer_completer.model().rowCount() == 3   # noqa: SLF001
@@ -212,7 +214,9 @@ def test_apply_params_customer_order_focus_keyword(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
     said = page.apply_params({"customer": "山东冠鲁玻璃", "focus": "overview"})
     assert "已锁定客户「山东冠鲁玻璃」" in said and "订单概况" in said
-    assert page._tabs.currentIndex() == 2 and page._f_customer.text() == "山东冠鲁玻璃"  # noqa: SLF001
+    # 没有当前单：落在「当前范围」视图的「订单概况」页签（2026-09-24 改版）
+    assert page.current_section() == "summary" and page.folder_key() == "scope"
+    assert page._f_customer.text() == "山东冠鲁玻璃"          # noqa: SLF001
     said = page.apply_params({"focus": "chat"})
     assert "沟通记录页签已下线" in said                      # 2026-09-07 第 6 条
     said = page.apply_params({"order_no": "没有的"})
@@ -220,7 +224,7 @@ def test_apply_params_customer_order_focus_keyword(monkeypatch, tmp_path):
 
     page._clear_filters()
     said = page.on_enter({"keyword": "JX260801003.1"})
-    assert "JX260801003.1" in said and page._tabs.currentIndex() == 0  # noqa: SLF001
+    assert "JX260801003.1" in said and page.current_section() == "orders"
     said = page.on_enter({"keyword": "查无此单"})
     assert "没找到" in said and "查无此单" in said
 
@@ -330,7 +334,6 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
     page._files_table.selectRow(0)                               # noqa: SLF001
     said = page.delete_selected_files()
     assert "已删除 1 份文件" in said and page._files_table.rowCount() == 0   # noqa: SLF001
-    page._tabs.setCurrentIndex(2)                                # noqa: SLF001
     page._chat_table.selectRow(0)                                # noqa: SLF001
     assert "1 条沟通记录" in page.delete_selected_chat()
     assert page._chat_table.rowCount() == 0                      # noqa: SLF001
@@ -565,7 +568,7 @@ def test_pdf_preview_dialog_opens_in_app(tmp_path):
 
     ok, why = available()
     if not ok:
-        assert "PDF 模块" in why and "系统程序" in why, why
+        assert "PDF" in why and "系统程序" in why, why
         return
     pdf = tmp_path / "合同.pdf"
     _minimal_pdf(pdf)
@@ -586,7 +589,7 @@ def test_preview_file_dispatch(monkeypatch, tmp_path):
                                "preview_kind": "pdf", "id": 1})
     # 有 QtPdf 就应用内预览；没有（Win7 版的 Qt5）就退回系统程序，两种都算对，
     # 但都必须给人话交代做了什么——不许静默什么都不发生
-    assert ("已预览" in said) or ("系统程序" in said and "PDF 模块" in said), said
+    assert ("已预览" in said) or ("系统程序" in said and "PDF" in said), said
 
     from PySide6.QtGui import QImage
 
@@ -720,7 +723,7 @@ def test_the_merged_button_jumps_to_the_format_page_with_this_order(monkeypatch,
 
     said = page.export_doc_via_format()
     assert jumps == [("format", {"focus": "pick_order_file"})]
-    assert no in said and "格式页" in said
+    assert no in said and "整理页" in said                  # 2026-09-24 改版：格式页改叫整理页
     # 顶栏那颗键连的就是它
     btn = next(b for b in page.findChildren(QPushButton) if b.text() == "导出订单/合同")
     btn.click()
@@ -737,7 +740,7 @@ def test_the_merged_button_does_not_mint_a_number_just_to_list_files(monkeypatch
 
     said = page.export_doc_via_format()
     assert jumps == [], "没锁定单就不该跳走"
-    assert "合同号" in said and "订单表" in said
+    assert "合同号" in said and "资源页" in said
 
 
 def test_the_database_path_is_still_reachable_from_the_row_menu(monkeypatch, tmp_path):

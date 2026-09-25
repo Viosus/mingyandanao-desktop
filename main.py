@@ -54,6 +54,9 @@ def _take_shots(window, out_dir: str) -> None:
         window.grab().save(str(path))
         print(f"  {path}")
 
+    # 资源页的卡片要有东西才看得出样子：往**自检沙盒库**里放几单演示数据（真库一行不碰）
+    _seed_shot_demo()
+
     # 浅色在前：2026-09-24 起浅色是缺省（照抄得到大脑），截图先对着得到1/2 看这一套
     for mode in ("light", "dark"):
         from bll.widgets import theme
@@ -64,6 +67,18 @@ def _take_shots(window, out_dir: str) -> None:
         for key in window._pages:  # noqa: SLF001
             window._go(key)  # noqa: SLF001
             shoot(f"{mode}_{key}")
+        # 资源页另外两个样子：详细信息（一行一条）、进了一单的文件夹（文件卡片）
+        orders = window._pages.get("orders")  # noqa: SLF001
+        if orders is not None:
+            window._go("orders")  # noqa: SLF001
+            orders.set_view_mode("rows", remember=False)
+            shoot(f"{mode}_orders_rows")
+            orders.set_view_mode("cards", remember=False)
+            rows = list(getattr(orders, "_order_rows", []))
+            if rows:
+                orders.enter_folder(rows[0].get("id"))
+                shoot(f"{mode}_orders_folder")
+                orders.leave_folder()
         # 两个得到式的形态也拍下来：首页 + 右半边 AI 栏（对着得到2 看）、侧栏收成图标轨
         window._go(window._start_page)  # noqa: SLF001
         window.open_ai_panel(focus=False)
@@ -73,6 +88,46 @@ def _take_shots(window, out_dir: str) -> None:
         shoot(f"{mode}_rail")
         window._sidebar.set_collapsed(False)  # noqa: SLF001
     print(f"截图完成：{out.resolve()}")
+
+
+def _seed_shot_demo() -> bool:
+    """截图用的几单演示数据，**只写进自检沙盒库**（`_isolate_db_for_selftest` 指的那个临时目录）。
+
+    2026-09-24 资源页改版：卡片网格空着拍不出样子，而截图是对着得到1 / 得到2 验收视觉的唯一手段。
+    库路径不在 `erpf-selftest-` 临时目录里就一行不写（验证动作绝不许改生产数据，2026-09-11 那条）；
+    沙盒里已经有订单也不写。返回写了没有。演示文字全是编的，一眼看得出不是真客户。
+    """
+    try:
+        from bll.store import db as _db
+
+        if "erpf-selftest-" not in str(_db.default_db_path()):
+            return False
+        conn = _db.connect()
+    except Exception:  # noqa: BLE001 - 放不进演示数据就照空库拍，不拦截图
+        return False
+    try:
+        if conn.execute("SELECT COUNT(*) AS n FROM orders").fetchone()["n"]:
+            return False
+        demo = (("JX-DEMO-01", "演示客户甲", "演示项目一期（A地块）", "2026-09-20", "quoted"),
+                ("JX-DEMO-02", "演示客户乙", "演示幕墙工程", "2026-09-18", "confirmed"),
+                ("LS-DEMO-03", "演示客户丙", "", "2026-09-15", "draft"),
+                ("JX-DEMO-04", "演示客户丁", "演示广场玻璃改造工程", "2026-08-28", "delivered"),
+                ("JX-DEMO-05", "演示客户戊", "演示大厦", "2026-08-10", "closed"))
+        for no, customer, project, order_date, status in demo:
+            conn.execute("INSERT INTO orders(contract_no, customer, project_name, order_date, status)"
+                         " VALUES(?,?,?,?,?)", (no, customer, project, order_date, status))
+        oid = conn.execute("SELECT id FROM orders WHERE contract_no = 'JX-DEMO-01'").fetchone()["id"]
+        for name, kind, mtime in (("演示合同.pdf", "contract", 1790000000.0),
+                                  ("演示料单.xls", "material_list", 1789000000.0),
+                                  ("演示编号图.dwg", "drawing", None)):
+            conn.execute("INSERT INTO files(order_id, sha256, src_path, doc_kind, mtime, size_bytes)"
+                         " VALUES(?,?,?,?,?,?)", (oid, name, f"D:/演示/{name}", kind, mtime, 123456))
+        conn.commit()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        conn.close()
 
 
 def _selftest_menus(window, QTimer) -> int:
@@ -127,6 +182,14 @@ def selftest_menu_targets(window) -> list:
         ("侧栏『头像菜单』", sidebar, "show_account_menu"),
         ("资源页『导入资料』", getattr(window, "_pages", {}).get("orders"),
          "_show_import_menu"),
+        # 资源页改版（2026-09-24）新加的三个：「更多」（价目表、交付、台账、范围视图、客户资料）、
+        # 「排序」（逐项可勾选，没用 QActionGroup——Win7 垫片的 QtGui 没转发它）、订单卡片的右键
+        # （卡片右键、「···」、菜单键走的是同一份，这里从当前那张卡片弹一次）
+        ("资源页『更多』", getattr(window, "_pages", {}).get("orders"), "_show_more_menu"),
+        ("资源页『排序』", getattr(window, "_pages", {}).get("orders"), "_show_sort_menu"),
+        ("资源页『卡片右键』", getattr(window, "_pages", {}).get("orders"), "show_card_menu"),
+        # 首页订单文件夹那一行的「排序」（与资源页同一份排法，首页自己弹菜单）
+        ("首页『排序』", getattr(window, "_pages", {}).get("home"), "_show_sort_menu"),
         # 核对页点核对框弹的「从哪儿选文件」（2026-09-11 新加的菜单，同样进闸门）
         ("核对页『点核对框』", getattr(window, "_pages", {}).get("check"),
          "show_box_menu"),

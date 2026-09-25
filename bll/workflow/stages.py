@@ -190,7 +190,7 @@ def _stage_format(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         st.badge = f"{rejected} 张废件"
         st.detail = (f"有 {rejected} 张识别件被标记为不可用（照片太糊或不是料单），"
                      "请重拍或改走手工录入。")
-        st.next_hint = "去格式页处理"
+        st.next_hint = "去整理页处理"
         return st
 
     done_n = _count(conn, "SELECT COUNT(*) " + base
@@ -200,7 +200,7 @@ def _stage_format(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         st.badge = f"{done_n}/{wanted}"
         st.detail = (f"有 {wanted - done_n} 张手写/拍照单据还没人逐格核对完，"
                      "核完才能入库参与核对。")
-        st.next_hint = "去格式页核对"
+        st.next_hint = "去整理页核对"
         st.next_page = "format"
         return st
 

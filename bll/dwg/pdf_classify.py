@@ -290,7 +290,7 @@ def _say(kind: PdfKind, cfg: dict) -> str:
         return f"这是一份矢量图纸，可以转成 CAD。{tail}{raster}"
     if kind.kind == "pdf_scan_marked":
         return ("这份 PDF 是一张扫描图上描了几条线：图纸本身是图片，转出来只会有那几条描线，"
-                f"图纸内容一条都拿不到。请用格式页的扫描件那条路人工核对。{tail}")
+                f"图纸内容一条都拿不到。请用整理页的扫描件那条路人工核对。{tail}")
     if kind.kind == "pdf_scan":
         return f"这是扫描件（整页就是一张图片），没有矢量图元，转不了 CAD。{tail}"
     if kind.segments >= cfg["min_convertible_segs"]:
