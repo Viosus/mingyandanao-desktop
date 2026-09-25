@@ -2564,7 +2564,7 @@
   **本期不发版**：打包（`build_windows.bat` 的 PyInstaller 那一步、`tools/build_win7.ps1`）+ 两份 ISCC 编译到
   Successful compile 为止，**不跑 `build_installer.bat`**（它配了 `web_release` 就会自动发布）、不跑 `publish_release.py`。
   （后来用户要求把 0.8.0 发出去：P9 打的那两份包在 logo 之前、作废不发，logo 提交之后两份**重打**再发；
-  发完在 `docs/发版与运维.md` 第三节补一条发版记录。）
+  2026-09-25 两份都发了，记录在 `docs/发版与运维.md` 第三节「0.8.0」那一条。）
 
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 
