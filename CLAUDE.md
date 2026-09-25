@@ -156,7 +156,7 @@
   明细行首列常空、尺寸格有时是文本格式的数字。读取集中在 `bll/parsers/piece_table.py`
   （XLS）与 `bll/parsers/pdf_contract.py`（PDF），料单/合同两个解析器共用；这种合同同时存
   合同（并档进价表）与料单（逐片明细）、共用一个 file_id。解析器修过之后用
-  `tools/reparse_files.py` 按归档副本重解析已登记的文件，别重新导入（会多出重复档案）。
+  `tools/reparse_files.py` 重解析已登记的文件（取件经 `blobs.materialize`，云端为真；2026-09-15 起没有归档副本了），别重新导入（会多出重复档案）。`--list` / `--dry-run` 一个字都不写库、不补传（2026-09-25 P9 修：原先也会补传上云并回填 `files`），只有 `--apply` 才补传。
   **SQL 里禁写 `列 IS ?`**（SQLite 专有的 NULL 安全等于，MySQL 上绑真实值就 1064——
   这正是合同/料单在共库上一行都存不进去的根因；`tests/test_dbapi.py` 全仓扫描锁定）。
 - **导出订单与导出合同是两回事，两个键（2026-09-14 第二轮拍板）**：用户原话
@@ -2523,6 +2523,34 @@
   **测试里 `QTest.keyClicks` 打中文会让 PySide6 离屏进程直接退出**（退出码 127、一行输出都没有）——防抖用例改成
   `setText` + 手发 `textEdited`。
 
+- **改版收尾 P9：0.8.0 只打包、不发版；验收记在 doc 23，doc 21 一个字不改（2026-09-25 用户「继续p9」）**。
+  版本号三处（`bll/version.py` 的 `VERSION` / `DISPLAY_VERSION`、两份 `.iss` 的 `AppVersion`）一起改到 0.8.0 / V0.8。
+  文档：`docs/claude` 全套跟上改版（00、README、阶段 01–05、平台 10–20、22），**使用手册按新界面重写**
+  （装机与部署、CAD 指引只改旧名与已不存在的界面元素）；新增 `docs/claude/平台/23-改版验收记录.md`——
+  doc 21（改版前的界面留档，原作者会话 erpf-03 的东西）列的 325 条逐条在新代码里找去向：保留 / 搬家 /
+  按拍板改掉 / **丢了 0 条** / 待确认 1 条（见下），每条带证据，并列了「只有真机验得了的」清单。
+  **验收时查出、当场修掉的，别退回去**：
+  ① **空库时三处「去导入单据」跳进整页明言AI**（核对页、报价页、明言AI 功能栏）：外壳改版后 `_go("chat")` 开的是整页
+  对话，对话页回的那句导入指引被壳层丢掉，人落在一整页对话上一个字的指引都没有——改去资源页「导入资料」。
+  ② **「存为本单料单」绕过了逐格核对窗**：09-16 把它从下拉搬成按钮时核对闸门没跟着搬，识别出来的行不经人看一眼
+  就入库（铁律 1/3）——现在先弹核对窗。
+  ③ **验证动作又在碰真数据盘**（第四回）：关于页自己拼 `erpf.db` 直接 `sqlite3.connect` 真库（WAL 会在数据盘上
+  建删 `-wal/-shm`）；自检建窗口时 `export_root()` / `templates_dir()` 会在真数据盘下 mkdir——关于页改问
+  `db.default_db_path()`，隔离函数把后两个换成沙箱（`tests/test_selftest_isolation_about_db.py`）。
+  `tools/reparse_files.py --list / --dry-run` 原先会补传上云、回填 `files`，嘴上却打印「一个字都不写」——
+  现在只有 `--apply` 补传（`tests/test_doc_claims_match_code.py` 用真库文件钉着）。
+  ④ 列不出说成没有：明言AI 功能栏读常用操作出错时说「还没有记下」，另两条路把英文类名摆上屏——都改说「读不出来」。
+  ⑤ 核对报告第二节的软提醒超上限原先只切片、一个字不提；按图上比例转 DXF 的回显只记比例不记是哪份图
+  （换一份同比例的图点一次就出图）；两处悬停、几处提示还指着已退休的界面（「三段」报告、归档三层、「双击这一条」、
+  「中间 / 右边」、「选『对话』」）。死配置 `check_rules` 的 `presentation.table`（五列发现表列宽，09-20 起没人读）删掉。
+  ⑥ Win7 模态关补登记 doc 21 点名风险最高的「逐格核对识别结果」与 PDF 预览：PySide6 上 30 个入口，PySide2 上
+  29 个外加 1 行降级说明（没有 QtPdf，PDF 预览走系统程序）。
+  **待用户拍板的一条**（doc 23「待确认」第 1 条）：原阶段条上的**公司品牌 logo**（`ui/assets/logo*.png`）新外壳哪儿都
+  不显示了——spec 把它列为要问用户的开放问题，侧栏那只眼睛是另一个东西、`brand_logo.py` 现在没人调用。
+  另一条「测试里绝不 `app.setStyleSheet`」主会话判了：两条验真实换主题 / 换字号那条路的用例是有意的例外，理由写在 doc 23。
+  **本期不发版**：打包（`build_windows.bat` 的 PyInstaller 那一步、`tools/build_win7.ps1`）+ 两份 ISCC 编译到
+  Successful compile 为止，**不跑 `build_installer.bat`**（它配了 `web_release` 就会自动发布）、不跑 `publish_release.py`。
+
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 
 - **Win7 上不去有两道坎**（实测，别重复排查）：① `python314.dll` 要
@@ -2597,7 +2625,7 @@
 **2026-09-24 用户拍板（明言大脑电脑版改版）**：界面「完全照抄得到大脑的设计」，被问到配色时选了
 **「连强调色也照抄得到」**——明知这推翻了 09-15 那条「橙色是新标准」。所以：
 - **浅色是缺省**（`bll/widgets/theme.py` 的 `DEFAULT_MODE`、`loader`、设置页、`ui.example.yaml`
-  四处一致）；深色留作设置页里的可选项，底色一格没动、只把强调色换成紫。
+  四处一致）；深色留作设置页里的可选项：强调色换成紫，外壳几格（`bg.chrome` / `bg.strip`）由灰改成冷深 `#10151f`，侧栏、搜索框等新 token 深色也各配了一份（以 `theme.py` 的 DARK 表为准，2026-09-25 P9 更正「底色一格没动」那句）。
 - **强调色换成得到紫，「只留一支」的纪律不变**：`tests/test_orange_only.py` 改名
   `test_single_accent.py`，四维度键仍全部 = `accent.primary`，另锁色相 240–250°、任何 accent 不许再是橙。
 - **浅色表逐像素取自两张参考图**（取色表在 theme.py 文件头）。**两处刻意没照抄**，都是对比度护栏逼的：
@@ -2615,8 +2643,11 @@
   隔一条外壳色（`bg.strip` = `bg.chrome`）的缝；测试改成锁「缝与两边面板颜色不同」。
 - 同日顺手：三处 QMessageBox 确认框（表格删除、资源页删除类、退出）换成
   `ui/widgets/confirm_dialog.py` 的 QDialog——前者在 PySide2 + offscreen 上必段错误，Win7 弹窗关一次都
-  没真 exec 过它们；危险动作缺省焦点在「取消」。**还剩五处没换**（对话页、词典页两处、Excel 页、
-  记录库页），随各自页面改版时换；新代码不许再新增 QMessageBox。切换键选中态原先是正文色压压暗的强调色（浅色约 2.4:1，
+  没真 exec 过它们；危险动作缺省焦点在「取消」。**还剩两处没换**（2026-09-25 P9 按代码数过：
+  明言AI 页删对话 `activity/chat_activity._delete_session`、Excel 页未保存挽留
+  `activity/excel_activity._confirm_discard`；当初记的另外三处——词典页两处、记录库页——P5 并页时
+  已换成 `ConfirmDialog`），随各自页面改版时换；新代码不许再新增 QMessageBox
+  （`tests/test_doc_claims_match_code.py` 按代码数这一句，换掉一处要同时改这里的数）。切换键选中态原先是正文色压压暗的强调色（浅色约 2.4:1，
   不在配对表里所以没人盯着），改成淡紫底紫字。线条图标一律 QPainter 画（`ui/widgets/line_icons.py`；
   Win7 垫片不转发 QtSvg，所以不用 SVG），颜色画的时候现取。
 

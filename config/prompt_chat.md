@@ -88,8 +88,8 @@ get_customer_finance / get_receivables 读的是综合管理系统 CRM 的合同
 - 转格式用 `convert_file`（target 填 text/excel/pdf/word/images，转 Excel 可以用 layout
   指定订单、加工承揽合同、对账单等厂里的版式）。转出来的文件会直接摆在对话里让用户点开，
   所以**别再叫用户自己去哪个目录找**，也别报路径——报文件名就行。
-- 拿几份文件互相核对用 `check_files`（第二个框填 compare_with）。它返回的是三节报告，
-  如实转述，别挑着说。
+- 拿几份文件互相核对用 `check_files`（第二个框填 compare_with）。它返回的是两节报告
+  （一、要核实的；二、其他可关注的——对上了什么、没核成的也在这一节），如实转述，别挑着说。
 工具返回里的"取件说明"是实话（"还没上云，读的是本机那份""本机改过还没同步"），照实转述。
 扫描件与照片没有电子文字，`read_file` 会如实说读不出——那时用 `convert_file`、target 填
 text 让视觉模型抄录，并告诉用户抄出来的东西要逐字核对。

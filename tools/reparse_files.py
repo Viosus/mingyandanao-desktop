@@ -1,15 +1,21 @@
-r"""按归档副本**重新解析**已登记的文件，把结果绑回原有的 file_id 与单号（2026-09-07）。
+r"""把已登记的文件**重新解析**一遍（取件经 `blobs.materialize`，云端为真），结果绑回原有的
+file_id 与单号（2026-09-07）。
 
 为什么要有这个工具
 ------------------
 解析器修好之后，库里那些「当初没读出来」的文件不会自己变好：`files` 行还在、
 `contracts` / `material_lists` 还是空的。而且原件常常已经不在原路径上了
 （真实情况：三份单据的 `src_path` 在 `F:\custom_app\...`，那块盘早就不在），
-用户在界面上重导也找不到文件——但**归档副本一直在**。
+用户在界面上重导也找不到文件——当时**归档副本一直在**，所以最初是拿归档副本重解析。
+2026-09-12 起取件改走 `blobs.materialize`（云端对象为真、本机只是缓存：真库 79 份里 78 份
+本机没有实体，只看归档副本等于什么都没做），2026-09-15 起导入也不再写归档副本。
 
-所以这个工具做的是「拿归档副本重解析、结果写回原来那条档案」，而**不是**再导入一遍：
+所以这个工具做的是「把这份文件取回来重解析、结果写回原来那条档案」，而**不是**再导入一遍：
 - 不新建 `files` 行（重新 import_file 会因 src_path 不同而多出一条同 sha 的重复档案）；
-- 不重新归档、不重传 OSS（文件一个字节没变，没必要）；
+- 不重新归档；已在云端的不重传（文件一个字节没变，没必要）。**例外**：`--apply` 时，还没上云、
+  本机又有本体（或取件网址）的那几份，`materialize` 取件第一步会先补传并回填 `files.oss_key`
+  （本机有实体时连带 `mtime` / `size_bytes`）。**`--list` 与 `--dry-run` 不补传、一个字都不写库**
+  （2026-09-25 P9：原先它们也走补传，却打印「一个字都不写」），没上云的只读本机那份；
 - `save_*` 按 (order_id, file_id) 覆盖重写，跑几遍结果都一样。
 
 一并清掉**误判留下的空壳**：合同 PDF 从前被当成生产任务单，会留下一张 0 明细行的
@@ -22,11 +28,12 @@ r"""按归档副本**重新解析**已登记的文件，把结果绑回原有的
 边界（照 CLAUDE.md 数据口径）
 - 只读写 ERPF 自己的 `erpf_*` 表，**综合管理系统的表一张不碰**；
 - 不删业务数据，除了上面那种「由本工具重判的文件自己产生的空壳任务单」；
-- 缺归档副本又找不到原件的，如实报「找不到文件」，跳过，不猜。
+- `materialize` 取不到的（没上云本机也没有、云存储没配好、云端没取回来、哈希对不上），
+  把它给的那句原因原样报出来（「取不到文件：…」），跳过，不猜。
 
 用法
     python tools/reparse_files.py --list                 看库里每份文件现在判成什么
-    python tools/reparse_files.py --dry-run [--id N …]   只说会怎么改，一个字都不写
+    python tools/reparse_files.py --dry-run [--id N …]   只说会怎么改，库一个字都不写（不补传）
     python tools/reparse_files.py --apply   [--id N …]   真改（逐份打印结果）
 不给 --id 就是全部「可自动解析」的文件。退出码：0 正常 / 1 有文件没处理成 / 2 连不上库。
 """
@@ -56,15 +63,38 @@ def _connect():
         sys.exit(2)
 
 
-def _readable_copy(conn, row) -> tuple[Path | None, str]:
+#: 试跑 / 列清单遇到「还没上云、只有取件网址」的行时的说明：`--apply` 会从网址取件并补传，
+#: 试跑不去取（取了就得落缓存、补传就得写库）——这一行按「跳过」算，不算「没处理成」
+URL_DEFERRED = "只有取件网址：试跑与列清单不去取（--apply 时从网址取件并补传）"
+
+
+def _readable_copy(conn, row, *, may_upload: bool) -> tuple[Path | None, str]:
     """这份文件在本机哪儿能读到，**需要时从云端取回**。返回 (路径, 中文说明)；取不到路径为 None。
 
     2026-09-12 改走 `blobs.materialize`：在此之前只看 `archive_path` / `src_path`，
     于是**只在云端那些文件一律判成「找不到」**——真库 79 份里 78 份本机没有实体，
-    重解析等于什么都没做。取件是只读的，`--dry-run` 照样能跑（不写库、不改归档）。
+    重解析等于什么都没做。取件不改归档、不回写 `archive_path`。
+
+    **`may_upload=False`（`--list` / `--dry-run`）一个字都不写库**（2026-09-25 P9 验收查出）：
+    `materialize` 对还没上云、本机又有本体或取件网址的那几份，第一步会先补传并回填
+    `files.oss_key`（连带 `mtime` / `size_bytes`）再提交——而试跑当着人的面打印「一个字都不写」，
+    这是「验证动作改了生产数据」的同一类事故。所以试跑遇到没上云的只读本机那份（只读、不补传），
+    本机也没有就如实说取不到；只有 `--apply` 才走补传。已在云端的行照常经 `materialize` 取件
+    （那条路零写库，只往本机缓存目录落一份）。
     """
     from bll.store import blobs
 
+    if not may_upload:
+        full = blobs._full_row(conn, dict(row))  # noqa: SLF001 - 同仓工具，与取件同一套判据
+        if not str(full.get("oss_key") or "").strip():
+            local = blobs._local_path_of(full)   # noqa: SLF001
+            if local:
+                return Path(local), "这份还没上云；试跑只读本机那份、不补传（--apply 时才补传）"
+            src = str(full.get("src_path") or "").strip().lower()
+            if src.startswith(("http://", "https://")):
+                # 只有取件网址：--apply 会从网址取件并补传，试跑不去取——这不是「没处理成」
+                return None, URL_DEFERRED
+            return None, "这份还没上云，本机也找不到；试跑不补传、不下载（--apply 时会补传或说清原因）"
     path, said = blobs.materialize(conn, dict(row))
     if not path:
         return None, said
@@ -138,7 +168,9 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
     from bll.store import stores
 
     fid = int(row["id"])
-    path, why = _readable_copy(conn, row)
+    path, why = _readable_copy(conn, row, may_upload=apply)
+    if path is None and why == URL_DEFERRED:
+        return "skip", f"#{fid} {why}"
     if path is None:
         return "fail", f"#{fid} 取不到文件：{why or row['src_path']}"
 
@@ -218,8 +250,13 @@ def list_files(conn) -> int:
     _say("库里现有：" + "、".join(f"{k} {v} 行" for k, v in counts.items()))
     _say("")
     for row in _rows(conn, []):
-        got, why = _readable_copy(conn, row)
-        here = "有" if got is not None else f"**取不到**（{why}）"
+        got, why = _readable_copy(conn, row, may_upload=False)
+        if got is not None:
+            here = "有"
+        elif why == URL_DEFERRED:
+            here = "只有取件网址（列清单不去取，--apply 时取）"
+        else:
+            here = f"**取不到**（{why}）"
         _say(f"#{int(row['id']):>3} 判类={str(row['doc_kind'] or '—'):<14}"
              f" 存法={str(row['kind'] or '—'):<14} 状态={str(row['parse_status'] or '—'):<11}"
              f" 合同号={row['order_id'] or '—'} 文件{here}")
@@ -232,7 +269,8 @@ def reparse(conn, ids: list[int], *, apply: bool) -> int:
     if not rows:
         _say("没有要处理的文件。")
         return 0
-    _say(("真改：" if apply else "试跑（一个字都不写）：") + f"{len(rows)} 份文件")
+    _say(("真改：" if apply else "试跑（库一个字都不写、不补传；已在云端的会取到本机缓存来读）：")
+         + f"{len(rows)} 份文件")
     failed = 0
     for row in rows:
         status, note = _reparse_one(conn, row, apply=apply)

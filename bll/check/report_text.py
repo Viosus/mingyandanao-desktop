@@ -292,6 +292,10 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
         said = clip(_get(f, "message"), lim["example_chars"])
         _add(out, _BULLET + (f"{said}（{place}）" if place else said), "item", idx)
         wrote = True
+    if len(soft) > lim["max_todo"]:
+        # 超出上限的也要说一句（2026-09-25 P9 验收查出）：原先这里只切片、一个字不提，
+        # 与模板那句「一条都不会悄悄消失」、与第一节 / 没核成那两处的写法都对不上
+        _add(out, _BULLET + f"另有 {len(soft) - lim['max_todo']} 条可关注的没逐条列出来。", "detail")
     # 没核成的：按原因归拢（靠原文第一个逗号之前那一截逐字相同，不认词、不判语义）
     groups: dict[str, list] = {}
     for idx, f in cannot:

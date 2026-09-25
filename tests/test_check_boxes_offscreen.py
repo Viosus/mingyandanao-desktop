@@ -373,6 +373,29 @@ def test_copy_report_button_really_runs(monkeypatch, tmp_path) -> None:
     assert "BL-503" in text
 
 
+def test_report_button_tooltip_names_the_sections_the_report_really_has(monkeypatch, tmp_path) -> None:
+    """「复制核对报告」的 tooltip 照报告真有的那几节说（P9 文档审计查出）。
+
+    原先写「三段话——对得上的 / 要处理的 / 没核成的」，而报告 2026-09-20 起只有两节
+    （要核实的 / 其他可关注的，对上了什么与没核成的都并进第二节）。节名从
+    `report_text.build_lines` 真出的小标题里取，报告再换形状这里当场红。
+    """
+    import re
+
+    from bll.check.report_text import build_lines
+
+    heads = [ln.text for ln in build_lines([]) if ln.kind == "head"]
+    names = [re.split("[（：]", h.split("、", 1)[1])[0] for h in heads]
+    assert names == ["要核实的", "其他可关注的"], names
+
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    tip = page._report_btn.toolTip()                                   # noqa: SLF001
+    for name in names:
+        assert name in tip, (name, tip)
+    assert "两节" in tip, tip
+    assert "三段" not in tip and "对得上的" not in tip, tip
+
+
 def test_copy_report_says_so_when_there_is_nothing_to_report(monkeypatch, tmp_path) -> None:
     """还没跑过核对时按它，要说人话并指路，不许交一份空报告（铁律 3 / 6）。"""
     page = _page(monkeypatch, tmp_path, ctx=_CTX)

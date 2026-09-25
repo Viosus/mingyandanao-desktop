@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
@@ -130,13 +131,16 @@ class ChatSidePanel(QFrame):
             self._show_only_note(f"读不到库：{exc}", link=("去设置页登录", "settings", {}))
             return
         except Exception as exc:  # noqa: BLE001 - 辅助面板失败不该拖垮对话，但要留一句话
-            self._show_only_note(f"侧栏读不出来（{exc.__class__.__name__}）。")
+            # 英文类名只进日志（铁律 6；2026-09-25 P9 复核查出原先「侧栏读不出来（RuntimeError）」上了屏）
+            print(f"[chat_side_panel] 连库出错：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            self._show_only_note(_UNREADABLE)
             return
         try:
             self._fill_context(conn)
             self._fill_actions(conn)
         except Exception as exc:  # noqa: BLE001
-            self._show_only_note(f"侧栏读不出来（{exc.__class__.__name__}）。")
+            print(f"[chat_side_panel] 读侧栏出错：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            self._show_only_note(_UNREADABLE)
             return
         finally:
             conn.close()
@@ -161,8 +165,10 @@ class ChatSidePanel(QFrame):
             "SELECT contract_no, customer FROM orders ORDER BY id DESC LIMIT 1"
         ).fetchone()
         if row is None:
-            box.addWidget(_note("库里还没有订单。"))
-            box.addWidget(self._link("去导入单据", "chat", {"focus": "import"}))
+            box.addWidget(_note("库里还没有订单。可以把单据直接拖进对话，或到资源页用「导入资料」。"))
+            # 原先指向 chat 自己（2026-09-25 P9 查出）：点了只调对话页 apply_params，回的那句又被壳层
+            # 丢掉，界面上什么都不变。去资源页的「导入资料」（对话留在右边，走 _go_keep_chat）
+            box.addWidget(self._link("去资源页导入", "orders", {"focus": "import"}))
             return
 
         who = row["customer"] or "未提供客户名"
@@ -191,8 +197,14 @@ class ChatSidePanel(QFrame):
             rows = conn.execute(
                 "SELECT title, body, action_json FROM kb_entries"
                 " WHERE kind = 'action' ORDER BY updated_at DESC LIMIT 8").fetchall()
-        except Exception:  # noqa: BLE001
-            rows = []
+        except Exception as exc:  # noqa: BLE001
+            # **列不出不等于没有**（2026-09-25 P9 验收查出）：原先吞掉异常、照「一条都没有」说
+            # 「还没有记下常用操作」——库里明明记着，人却被告知没有、还被指去重新建一遍
+            print(f"[chat_side_panel] 读常用操作出错：{type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
+            box.addWidget(_note("常用操作这会儿读不出来，不等于没有记下。稍后再看，或到知识库「记录库」里找。"))
+            box.addWidget(self._link("去记录库", "kb", {}))
+            return
 
         if not rows:
             box.addWidget(_note(
@@ -235,6 +247,10 @@ class ChatSidePanel(QFrame):
             lambda _=False, p=page, q=dict(params or {}): self.navigate.emit(p, q))
         btn.setCursor(btn.cursor())
         return btn
+
+
+#: 侧栏自己读不出来时那一句（不是「没有」，是这会儿读不出来；原因只进日志）
+_UNREADABLE = "侧栏这会儿读不出来，不等于没有内容。稍后再看，或直接问明言AI。"
 
 
 def _note(text: str) -> QWidget:

@@ -167,3 +167,172 @@ def test_convert_log_never_lands_in_the_real_data_root() -> None:
     except OSError:
         return
     assert real not in path.resolve().parents, f"测试的转格式回执写进了真数据盘：{path}"
+
+
+# ---------------------------------------------------------------- Win7 模态那一关的名单（P9）
+#
+# doc 21 §4.3 与改版验收审计都点名：整理页「逐格核对识别结果」（识别件转换前挡着的那一扇，
+# **风险最高**——它是铁律 1/2/3 的人工防线）与 `PdfPreviewDialog` 不在 `win7_dialog_sweep.py`
+# 的名单里；后者在 Win7 上本来就走不到（QtPdf 有意缺失），但名单里连一行说明都没有。
+
+class _CloseModals:
+    """照排查脚本的做法：三个定时器把活着的模态关掉，顺手记下关掉的是哪一扇（`seen`）。
+
+    用得着 `with`：**离开时把没到点的定时器停掉**。用 `QTimer.singleShot` 的话，上一条用例
+    剩下的 260 / 600 毫秒那两个会在下一条用例的模态里到点，把窗关掉、记进上一条的名单，
+    这一条自己的名单反而是空的（实测撞到：单跑绿、整份跑红）。"""
+
+    def __init__(self) -> None:
+        self.seen: list = []
+        self._timers: list = []
+
+    def _close(self) -> None:
+        for _ in range(8):
+            w = QApplication.activeModalWidget()
+            if w is None:
+                return
+            self.seen.append(w.windowTitle())
+            w.reject() if hasattr(w, "reject") else w.close()
+
+    def __enter__(self) -> "_CloseModals":
+        from PySide6.QtCore import QTimer
+
+        for ms in (80, 260, 600):
+            t = QTimer()
+            t.setSingleShot(True)
+            t.timeout.connect(self._close)
+            t.start(ms)
+            self._timers.append(t)
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        for t in self._timers:
+            t.stop()
+
+
+def test_dialog_sweep_really_pops_the_scan_review_dialog() -> None:
+    """逐格核对窗走真入口 `_ensure_reviewed`、真 exec 到，关掉之后整理页原样复位。"""
+    from activity.main_window import MainWindow
+    from tools import win7_dialog_sweep as sweep
+
+    win = MainWindow()
+    try:
+        fmt = win._pages["format"]                                    # noqa: SLF001
+        before = (fmt._source_path, fmt._table_data, fmt._reviewed_for,  # noqa: SLF001
+                  fmt._exec_dialogs)                                   # noqa: SLF001
+        label, run = sweep.review_dialog_case(fmt)
+        assert "逐格核对识别结果" in label
+        with _CloseModals() as closer:
+            run()
+        assert "逐格核对识别结果" in closer.seen, f"核对窗没有真弹出来：{closer.seen}"
+        after = (fmt._source_path, fmt._table_data, fmt._reviewed_for,   # noqa: SLF001
+                 fmt._exec_dialogs)                                    # noqa: SLF001
+        assert after == before, "排查用的假数据要清干净，别留在整理页上"
+        assert fmt._grid.rowCount() == 0                              # noqa: SLF001
+        assert not fmt._photo.has_image()                             # noqa: SLF001
+    finally:
+        win.close()
+
+
+def test_dialog_sweep_review_case_fails_when_it_would_run_empty() -> None:
+    """入口早退、窗根本没弹时要报错——「删除合同号」那条空跑了很久没人发现，不许再来一次。"""
+    import pytest
+
+    from activity.main_window import MainWindow
+    from tools import win7_dialog_sweep as sweep
+
+    win = MainWindow()
+    try:
+        fmt = win._pages["format"]                                    # noqa: SLF001
+        fmt._ensure_reviewed = lambda: False                          # noqa: SLF001
+        _label, run = sweep.review_dialog_case(fmt)
+        with pytest.raises(RuntimeError, match="没弹出来"):
+            run()
+    finally:
+        win.close()
+
+
+def _no_external_programs(monkeypatch) -> None:
+    """预览没建起来时核对页会退回系统程序——排查与测试绝不替人打开外部程序。"""
+    import bll.files_open as files_open
+
+    def refuse(*_a, **_k):
+        raise RuntimeError("走到了系统程序那条退路")
+
+    monkeypatch.setattr(files_open, "open_at_page", refuse)
+    monkeypatch.setattr(files_open, "open_file", refuse)
+
+
+def test_dialog_sweep_pdf_preview_is_a_real_modal_where_qtpdf_exists(monkeypatch, tmp_path) -> None:
+    """带 QtPdf（Win10 版）：走核对页「跳到某页并点亮」那条真入口，真 exec 到。"""
+    import pytest
+
+    from activity.main_window import MainWindow
+    from tools import win7_dialog_sweep as sweep
+    from ui.widgets.pdf_viewer import available
+
+    if not available()[0]:
+        pytest.skip("这套 Qt 不带 QtPdf，下一条用例管降级那一半")
+    _no_external_programs(monkeypatch)
+    win = MainWindow()
+    try:
+        check = win._pages["check"]                                   # noqa: SLF001
+        check._exec_dialogs = False                                   # noqa: SLF001  排查自己会打开
+        label, run, modal = sweep.pdf_preview_entry(check, tmp_path)
+        assert modal and "PDF 预览" in label
+        with _CloseModals() as closer:
+            run()
+        assert any(t.startswith("预览：") for t in closer.seen), f"PDF 预览没有真弹出来：{closer.seen}"
+        assert check._exec_dialogs is False                           # noqa: SLF001  借完还原
+    finally:
+        win.close()
+
+
+def test_dialog_sweep_pdf_case_fails_when_it_would_run_empty(monkeypatch, tmp_path) -> None:
+    """核对页那条入口早退、预览窗根本没露面时要报错，不许空跑报绿。"""
+    import pytest
+
+    from activity.main_window import MainWindow
+    from tools import win7_dialog_sweep as sweep
+    from ui.widgets.pdf_viewer import available
+
+    if not available()[0]:
+        pytest.skip("这套 Qt 不带 QtPdf，没有模态那一半")
+    _no_external_programs(monkeypatch)
+    win = MainWindow()
+    try:
+        check = win._pages["check"]                                   # noqa: SLF001
+        check._open_plan = lambda plan: ""                            # noqa: SLF001
+        _label, run, _modal = sweep.pdf_preview_entry(check, tmp_path)
+        with pytest.raises(RuntimeError, match="没弹出来"):
+            run()
+    finally:
+        win.close()
+
+
+def test_dialog_sweep_says_so_when_pdf_preview_is_degraded(monkeypatch, tmp_path) -> None:
+    """没有 QtPdf（Win7 版）：不弹、不算模态入口，但**要登记一行说明**，而不是静默不登记。"""
+    import ui.widgets.pdf_viewer as pdf_viewer
+    from activity.main_window import MainWindow
+    from tools import win7_dialog_sweep as sweep
+
+    why = "这台机器的界面库不带 PDF 预览（Win7 版就是这样），改用系统程序打开。"
+    monkeypatch.setattr(pdf_viewer, "available", lambda: (False, why))
+    _no_external_programs(monkeypatch)
+    win = MainWindow()
+    try:
+        label, run, modal = sweep.pdf_preview_entry(win._pages["check"], tmp_path)  # noqa: SLF001
+        assert not modal and "PDF 预览" in label
+        note = run()
+        assert "Win7 上走降级、不弹" in note and why in note
+    finally:
+        win.close()
+
+
+def test_dialog_sweep_registers_both_and_prints_the_degraded_note() -> None:
+    """main() 真把这两条登记进去，降级那一条的说明印在「点了 N 个模态入口」后面。"""
+    src = _src("tools/win7_dialog_sweep.py")
+    body = src[src.index("def main("):]
+    assert "review_dialog_case(fmt)" in body
+    assert "pdf_preview_entry(" in body
+    assert "本来就不弹" in body

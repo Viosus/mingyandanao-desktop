@@ -409,8 +409,10 @@ class PricingActivity(PageActivity):
             self._quote = None
             self._quote_table.setRowCount(0)
             self._quote_summary.setText("")
-            self._bar.show_hint("库里还没有订单，无从报价。",
-                                action="去导入单据", page="chat",
+            # 去资源页的「导入资料」（2026-09-25 P9）：原先跳 page="chat"，外壳改版后那是整页明言AI，
+            # 对话页回的导入指引被壳层丢掉、人落在一整页对话上一个字的指引都没有（核对页同一处已改）
+            self._bar.show_hint("库里还没有订单，无从报价。先到资源页用「导入资料」把单据导进来。",
+                                action="去资源页导入", page="orders",
                                 params={"focus": "import"})
             return
 

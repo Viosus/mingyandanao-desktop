@@ -31,7 +31,8 @@
   常显的 `_PURPOSE_TEXT` 回答「做订单和合同要哪种格式」，口径照 CLAUDE.md：
   Excel 料单与合同、文字版 PDF 合同在接单页「导入资料」直接入库，不必经过这一页；
   扫描件与图片只能在这里识别，且**恒不自动入库**，必须逐格核对、勾选、走
-  「转 Excel 并存为本单料单」。
+  「存为本单料单」（2026-09-16 之前是格式下拉里的「转 Excel 并存为本单料单」一条，
+  下拉简化后搬成中栏一颗按钮；P9 把常显那段话与按钮前的核对闸门一起补回来）。
   拖一份 DWG/DXF 进来**不再自动跳到「读图纠错」页签**（2026-09-15）：文件是人放进转格式
   那个框的，把人甩到另一个页签会让他以为自己点错了；图照旧读进去，那边要用。
 
@@ -91,7 +92,8 @@ _CHECK_COL = 0
 #: （2026-09-16 用户「不要让后缀影响功能，就算我没放『料单』的后缀，也要可以正常转格式」）。
 #: 那张列表来自 files 表，绝大多数文件本机没有实体（都在 OSS 上），逐份取回来判内容
 #: 等于把整单下载一遍。真正的判据一律是 `bll/formats/sniff.sniff`，在文件落进框、
-#: 拿得到本体那一刻判一次，结果存在 `self._sniff` 上给中间那棵树用。
+#: 拿得到本体那一刻判一次，结果存在 `self._sniff` 上给格式框的判据用
+#: （`_options_for` / `_convert_blocked`；原先那棵转换树 2026-09-16 已换成下拉）。
 _DRAWING_SUFFIXES = (".dxf", ".dwg")
 
 def _shrinkable(combo) -> None:
@@ -206,8 +208,8 @@ _PURPOSE_TEXT = (
     "这一页能做三类事：提取任何文件里的文字；把 PDF / Word / txt / 图片 / 扫描件的内容整理成 Excel"
     "（qwen 整理，数字回原文核查）；把料单（图片、扫描件、Excel）转成 PDF / Word / DXF 编号图或存为本单料单。"
     "要拿去做订单和合同：系统认的是「能读出逐片明细或价表」的文件——Excel 料单与合同、文字版 PDF 合同"
-    "在资源页「导入资料」直接入库；手写、拍照、扫描件识别出来的一律不自动入库，要逐格人工核对、"
-    "勾上没问题的行，再用「转 Excel 并存为本单料单」。图片转 CAD 只能出描图底与描线参考稿。"
+    "在资源页「导入资料」直接入库；手写、拍照、扫描件先点「按料单识别」，识别出来的一律不自动入库："
+    "点「存为本单料单」会先弹逐格核对窗，勾上没问题的行才存。图片转 CAD 只能出描图底与描线参考稿。"
 )
 
 #: 本图图层表的列
@@ -521,7 +523,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         #: 离屏测试把它置 False，跳过真正 exec 的模态框（约定同 activity/check_activity.py）
         self._exec_dialogs = True
         self._sheet_worker = None
-        #: 「按图上的比例转 DXF」两步式回显：上一次双击摆出来的比例，再双击一次才用
+        #: 「按图上的比例转 DXF」两步式回显：上一次点「确认转换」摆出来的是哪一份图的哪个比例
+        #: （(源路径, mm_per_pt)），同一份、同一个数再点一次才用。只记数不记文件的话，
+        #: 换一份写着同样比例的图点一次就出图了，那份图上的比例人一眼都没看过（2026-09-25 P9）
         self._pending_scale = None
 
         layout = QVBoxLayout(self)
@@ -1608,10 +1612,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
         except Exception:      # noqa: BLE001 - 配置读不出就按弹处理
             return True
 
-    def _ensure_reviewed(self) -> bool:
+    def _ensure_reviewed(self, doing: str = "转") -> bool:
         """这份识别件人核对过没有。没核对过就把核对窗弹出来；核对完才返回 True。
 
         同一份文件核对过一次，接着转第二种格式不再重复弹（`_reviewed_for` 记的就是这个）。
+        `doing` 只管那两句话里的动词：「存为本单料单」也走这道闸门（P9），
+        它被取消时要说「没有存」，不说「没有转」。
         """
         table = self._table_data
         if table is None:
@@ -1630,11 +1636,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 f"{self._source_name or Path(self._source_path).name}：{table.note or ''}　"
                 f"自检发现 {n_issues} 行有问题（已标出、默认不勾选）。" + how)
             if self._exec_dialogs and dlg.exec() != QDialog.DialogCode.Accepted:
-                self._hint.setText("取消了，没有转。")
+                self._hint.setText(f"取消了，没有{doing}。")
                 return False
             self._reviewed_for = self._source_path
         if not any(r.selected for r in table.detail_rows):
-            self._hint.setText("一行都没勾上，没有可转的内容——有问题的行改好了才让勾。")
+            self._hint.setText(f"一行都没勾上，没有可{doing}的内容——有问题的行改好了才让勾。")
             return False
         return True
 
@@ -1684,7 +1690,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """把右栏选中的文件存进当前单的云文件夹（登记 + 上云，走 stores.register_export）。"""
         paths = self._products.selected_paths()
         if not paths:
-            said = "先在右边选中要存的那一份（或几份）。"
+            # 叫那一栏的名字、不说「右边」（P9）：眼睛的小浮层把三个框竖着摆，它在最底下
+            said = "先在「转出来的文件」那一栏里选中要存的那一份（或几份）。"
             self._hint.setText(said)
             return said
         ctx = self.order_context()
@@ -1785,7 +1792,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         n_issues = sum(1 for r in table.detail_rows if r.issues)
         if not n_issues:
             self._reviewed_for = path
-            said = (f"{shown}：{table.note}中间选一种格式、点「确认转换」就直接转"
+            said = (f"{shown}：{table.note}在「转成什么格式」里选一种、点「确认转换」就直接转"
                     "（值是从 Excel 逐格读出来的，不用逐格核）。")
         else:
             said = (f"{shown}：{table.note}点「确认转换」会先弹核对窗——有问题的那几行"
@@ -1833,8 +1840,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         n_issues = sum(1 for r in table.detail_rows if r.issues)
         say(f"{table.note}　自检发现 {n_issues} 行有问题（已标出、默认不勾选）。"
-            "在中间选一种格式、点「确认转换」，会先弹出逐格核对窗——"
-            "对着原图核对、把没问题的行勾上，勾完才真转。")
+            "在「转成什么格式」里选一种、点「确认转换」，或者点「存为本单料单」，"
+            "都会先弹出逐格核对窗——对着原图核对、把没问题的行勾上，勾完才真转、真存。")
 
     def _fill_grid(self) -> None:
         from bll.parsers.scan_table import COLUMNS
@@ -1998,7 +2005,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return ""
         return f"还不会转成「{target}」。"
 
-    # ---- 三栏的交互：选文件 / 双击转 / 产物清单 ----
+    # ---- 三栏的交互：选文件 / 点确认转 / 产物清单 ----
 
     def _show_source(self, path: str) -> None:
         """换了源文件：把左边那个框从「正在读…」改成读出来的结果，再刷新中间那两格。
@@ -2104,15 +2111,18 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._hint.setText(found.say)
             self._pending_scale = None
             return
-        # 两步式回显：第一次双击只把比例摆出来，再双击一次才真转。
+        # 两步式回显：第一次点「确认转换」只把比例摆出来，再点一次才真转。
+        # （2026-09-14 定的时候入口是中间那棵树上的一项、双击它；2026-09-16 下拉简化之后
+        # 入口是「转 DXF 的做法」选这一条 + 「确认转换」按钮，回显那句话 P9 才跟着改过来。）
         # 为什么不用 QMessageBox：2026-09-14 实测 `QMessageBox.exec()` 在 PySide2 + offscreen
         # 上必段错误（三种关法都炸，拿现成的 orders_activity._confirm 直接调也炸），
         # 于是 Win7 那一关根本验不到它——本仓所有 QMessageBox 确认框在那一关上都没真 exec 过
         # （详见 tools/win7_dialog_sweep.py 里记的覆盖缺口）。比例错了玻璃就切错，
         # 这一格恰恰最不该靠「没验过的模态」把关，所以改成不走模态的两步式。
-        if self._pending_scale != found.mm_per_pt:
-            self._pending_scale = found.mm_per_pt
-            self._hint.setText(found.say + " 确认无误就再双击一次这一条，按它出图。")
+        shown = (src, found.mm_per_pt)
+        if self._pending_scale != shown:
+            self._pending_scale = shown
+            self._hint.setText(found.say + " 没问题就再点一次「确认转换」，按这个比例出图。")
             return
         self._pending_scale = None
         self._export_pdf_dxf(mm_per_pt=found.mm_per_pt)
@@ -2206,6 +2216,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
     # ---- 主出口：存为本单料单（bll/formats/to_order） ----
 
     def _save_to_order(self) -> str:
+        """「存为本单料单」：把核对勾选过的料单入库成当前这一单的料单。
+
+        **先过逐格核对窗**（P9，2026-09-25 补回来的）：2026-09-16 之前它是格式下拉里的一条，
+        和别的料单出口一起走 `_SCAN_KEYS` → `_ensure_reviewed`；搬成按钮时那道闸门没跟着搬，
+        于是识别完直接点它，没问题的行（默认勾着）就不经人看一眼入了库，识别件还被回标成
+        「核对过了」——文件头写着「永远没有」的那条「识别直接入库」。
+        先查合同号再弹核对窗：没锁定单就让人核对一遍、最后才说存不进去，是白让人干活。
+        """
         from bll.formats.to_order import save_scan_as_order_material
         from bll.store import db
 
@@ -2218,6 +2236,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
                     "料单必须有归属，这里不会替你编一个合同号。")
             self._hint.setText(said)
             return said
+        if not self._ensure_reviewed("存"):
+            return self._hint.text()
         try:
             conn = db.connect()
         except OSError as exc:

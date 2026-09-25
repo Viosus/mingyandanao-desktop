@@ -222,6 +222,74 @@ def test_reviewed_and_ticked_rows_do_convert(page, tmp_path, monkeypatch) -> Non
     assert page._reviewed_for == str(f)                      # noqa: SLF001
 
 
+def test_recognized_hint_names_the_format_box_not_its_position(page, tmp_path) -> None:
+    """P9（2026-09-25）：识别完那句话叫格式框的名字，不说「在中间」（小浮层里没有中间）；
+    也要说清「存为本单料单」同样先过核对窗——那颗按钮就是这时候露出来的。"""
+    f = _real_png(tmp_path / "手写料单.png")
+    _put(page, f)
+    page._on_recognized(_fake_table(selected=True), "")      # noqa: SLF001
+    said = page._hint.text()                                 # noqa: SLF001
+    assert "「转成什么格式」" in said and "「确认转换」" in said, said
+    assert "中间" not in said, said
+    assert "「存为本单料单」" in said, said
+
+
+def _refusing_review_window(page, monkeypatch) -> list:
+    """把逐格核对窗换成一扇「人点了关掉」的假窗，返回记着它被弹过几次的列表。"""
+    from PySide6.QtWidgets import QDialog
+
+    shown: list = []
+
+    class _Dlg:
+        def exec(self):
+            shown.append(1)
+            return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(page, "_ensure_review_dialog", lambda: _Dlg())
+    page._exec_dialogs = True                                # noqa: SLF001 - 这一条要走真的「弹窗」分支
+    return shown
+
+
+def test_save_to_order_goes_through_the_review_window_too(page, tmp_path, monkeypatch) -> None:
+    """P9（2026-09-25）：「存为本单料单」是把识别出来的数字落进库的那一步，它也得先过逐格核对窗。
+
+    2026-09-16 它从格式下拉里搬成中栏一颗按钮时，原先那道 `_SCAN_KEYS` → `_ensure_reviewed`
+    的闸门没跟着搬：识别完直接点它，没问题的行（默认勾着）就不经人看一眼入了库，
+    识别件还被回标成「核对过了」——正是页面文件头写着「永远没有」的那条「识别直接入库」（铁律 1/3）。
+    """
+    import bll.formats.to_order as to_order
+
+    f = _real_png(tmp_path / "手写料单.png")
+    _put(page, f)                                            # 判档但不真去识别
+    page._table_data = _fake_table(selected=True)            # noqa: SLF001
+    monkeypatch.setattr(page, "order_context", lambda: {"order_id": 7, "order_no": "JX-1"})
+    saved: list = []
+    monkeypatch.setattr(to_order, "save_scan_as_order_material",
+                        lambda *a, **k: saved.append(1) or ("", "假存"))
+    shown = _refusing_review_window(page, monkeypatch)
+    said = page._save_to_order()                             # noqa: SLF001
+    assert shown == [1], "没核对过就该先弹逐格核对窗"
+    assert saved == [], "核对窗被关掉了就不许存"
+    assert "没有存" in said and "没有转" not in said, said
+    assert page._reviewed_for != str(f)                      # noqa: SLF001
+
+
+def test_save_to_order_refuses_when_no_row_is_ticked(page, tmp_path, monkeypatch) -> None:
+    """核对过、但一行都没勾：没有可存的内容，照实说「存」不说「转」。"""
+    import bll.formats.to_order as to_order
+
+    f = _real_png(tmp_path / "手写料单.png")
+    _put(page, f)
+    page._table_data = _fake_table(selected=False)           # noqa: SLF001
+    monkeypatch.setattr(page, "order_context", lambda: {"order_id": 7, "order_no": "JX-1"})
+    saved: list = []
+    monkeypatch.setattr(to_order, "save_scan_as_order_material",
+                        lambda *a, **k: saved.append(1) or ("", "假存"))
+    said = page._save_to_order()                             # noqa: SLF001
+    assert saved == []
+    assert "没勾上" in said and "可存" in said, said
+
+
 # ---------------------------------------------------------------- 右栏
 
 def test_products_are_listed_and_draggable_as_real_files(page, tmp_path) -> None:
@@ -264,14 +332,28 @@ def test_save_to_order_without_a_locked_order_says_so(page, tmp_path) -> None:
 
 
 def test_save_to_order_needs_a_selection(page) -> None:
+    """P9（2026-09-25）：叫那一栏的名字，不说「右边」——眼睛的小浮层把三个框竖着摆，
+    「转出来的文件」那一栏在最底下，说「右边」就是指了个不存在的地方（同 2026-09-23 那条口径）。"""
     said = page._save_selected_to_order()                    # noqa: SLF001
-    assert "先在右边选中" in said
+    assert "先在「转出来的文件」那一栏里选中" in said, said
+    assert "右边" not in said
 
 
 # ---------------------------------------------------------------- 老口径没丢
 
 def test_purpose_hint_still_shown(page) -> None:
     assert "订单和合同" in page._purpose.text()               # noqa: SLF001
+
+
+def test_purpose_hint_names_the_save_button_as_it_is_now(page) -> None:
+    """P9（2026-09-25）：常显那段话原先叫人去用「转 Excel 并存为本单料单」——那是 2026-09-16
+    之前格式下拉里的一条，下拉简化成六条时它搬成了中栏一颗按钮，名字叫「存为本单料单」。
+    照着一个已经不存在的名字去找，人只会以为这个功能没了。"""
+    text = page._purpose.text()                              # noqa: SLF001
+    assert "转 Excel 并存为本单料单" not in text
+    assert f"「{page._save_order_btn.text()}」" in text, text   # noqa: SLF001
+    # 那颗按钮只在认出料单表之后才露出来，话里要说清先「按料单识别」
+    assert f"「{page._recognize_btn.text()}」" in text, text    # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 没登录 ≠ 没文件

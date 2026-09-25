@@ -112,6 +112,16 @@ def test_selecting_a_line_shows_the_calculation_chain(db):
     assert "None" not in text                          # 中文人话，不漏 Python 记号
 
 
+def test_empty_db_points_at_the_resource_page_import(db):
+    """库里一张单都没有：提示条的键去资源页的「导入资料」（2026-09-25 P9）。原先跳 page="chat"——
+    外壳改版后那是整页明言AI，对话页回的导入指引被壳层丢掉，人落在一整页对话上一个字的指引都没有。"""
+    page = _page()
+    page.refresh()
+    assert not page._bar.isHidden()                                   # noqa: SLF001
+    assert page._bar._target == ("orders", {"focus": "import"})       # noqa: SLF001
+    assert "资源页" in page._bar._text.text()                         # noqa: SLF001
+
+
 def test_no_price_book_says_so_not_zero(db):
     _seed(db, with_price=False)
     page = _page()

@@ -62,7 +62,7 @@ def _run(conn, monkeypatch, tmp_path, row, parsed, src, times: int) -> list[str]
     from bll.sources import importer
 
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    monkeypatch.setattr(rp, "_readable_copy", lambda c, r: (src, ""))
+    monkeypatch.setattr(rp, "_readable_copy", lambda c, r, **_kw: (src, ""))
     monkeypatch.setattr(rp, "_classify", lambda p: ("contract", parsed, "xls"))
     said = []
     for _ in range(times):

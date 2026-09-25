@@ -263,6 +263,19 @@ def test_the_report_is_two_sections_and_never_claims_a_confirmation() -> None:
     assert "你已确认" not in text and "必改项" not in text
 
 
+def test_the_chat_check_tool_describes_the_report_it_really_builds() -> None:
+    """对话那条核对工具（`file_tools.check_files`）的说明照报告真有的那两节写（P9 文档审计查出）。
+
+    原先写「三节报告（对得上的 / 要处理的 / 没核成的）」——那是 2026-09-15 的形状，
+    2026-09-20 换成两节之后这句没跟着改。改代码的人读说明就会照着三节去找。
+    """
+    from bll.ai.file_tools import check_files
+
+    doc = check_files.__doc__ or ""
+    assert "三节" not in doc and "对得上的" not in doc, doc
+    assert "两节" in doc and "要核实的" in doc and "其他可关注的" in doc, doc
+
+
 def test_every_item_line_remembers_which_finding_it_came_from() -> None:
     """**报告要能点回出错的地方**（用户同日第 2 条）——一段纯文本点不了，
     所以每一行记着自己对应 `findings` 里第几条。"""
@@ -276,6 +289,21 @@ def test_every_item_line_remembers_which_finding_it_came_from() -> None:
     for ln in lines:
         if ln.kind in ("title", "meta", "head"):
             assert ln.finding == -1
+
+
+def test_soft_items_over_the_limit_are_counted_not_silently_dropped() -> None:
+    """第二节的软提醒超过 `max_todo` 时要说「另有 N 条」（2026-09-25 P9）：原先只切片、一个字不提，
+    模板写着「一条都不会悄悄消失」。软提醒只在厂里把 info 归进「要处理的」时才出现，照那样配。"""
+    from bll.check.report_text import build
+
+    # cannot_check 给空清单会回落缺省（info 进「没核成」），所以填一个用不到的级别
+    cfg = {"presentation": {"triage": {"todo": ["error", "warning", "info"],
+                                       "cannot_check": ["skipped"]},
+                            "report": {"max_todo": 2}}}
+    rows = [_one(message=f"可关注第{i}条", severity="info") for i in range(1, 4)]
+    text = build(rows, checked_rules=["contract-vs-material"], tallies=[], cfg=cfg)
+    assert "可关注第1条" in text and "可关注第2条" in text and "可关注第3条" not in text
+    assert "另有 1 条可关注的没逐条列出来" in text
 
 
 def test_expected_and_actual_are_copied_verbatim_never_invented() -> None:

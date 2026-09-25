@@ -121,3 +121,55 @@ def test_open_file_falls_back_to_shell_execute(tmp_path, monkeypatch):
     # 2026-09-15 起不再指人去「打开所在订单文件夹」（那颗按钮删了），改指「预览」这条正路
     assert not ok and "没有程序与这个扩展名关联" in said and "预览" in said
     assert "打开所在订单文件夹" not in said
+
+
+def _long_book(path: Path, n: int) -> None:
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    for i in range(1, n + 1):
+        ws.cell(row=i, column=1, value=f"行{i}")
+    wb.save(str(path))
+
+
+def test_jump_past_preview_names_the_real_external_button(tmp_path):
+    """跳不过去那句话叫人点的，必须是这一页上真有的那颗按钮（P9 审计，2026-09-25）。
+
+    修前写的是「用电脑上的 Excel 打开」，而页面上那颗按钮叫「用电脑程序打开」——
+    人照着那句话在页面上找，找不到那颗键。
+    """
+    import re
+
+    from activity.excel_activity import ExcelActivity
+
+    f = tmp_path / "长表.xlsx"
+    _long_book(f, 510)              # 超过内置表格的显示上限（read_sheet 缺省 500 行）
+    page = ExcelActivity()
+    page.open_path(str(f), focus=(505, 1))
+    said = page._hint.text()  # noqa: SLF001
+    assert "跳不过去" in said
+    assert "请点「用电脑程序打开」" in said
+    assert "用电脑上的 Excel 打开" not in said
+    buttons = {b.text() for b in page.findChildren(QPushButton)}
+    named = re.findall(r"点「([^」]+)」", said)
+    assert named and all(n in buttons for n in named), (named, sorted(buttons))
+
+
+def test_every_button_the_excel_page_points_at_exists():
+    """整页扫一遍：Excel 页的话里「点「X」」点名的按钮，要么是这一页上真有的，
+    要么是资源页「文件」页签里真有的（「同步到云端」）。点名一颗不存在的键 = 死路。"""
+    import re
+
+    from activity.excel_activity import ExcelActivity
+
+    src = (ROOT / "activity" / "excel_activity.py").read_text(encoding="utf-8")
+    orders_src = (ROOT / "activity" / "orders_activity.py").read_text(encoding="utf-8")
+    page = ExcelActivity()
+    buttons = {b.text() for b in page.findChildren(QPushButton)}
+    # {…} 是运行时拼进去的按钮名，由上一条用例在真页面上核
+    named = set(re.findall(r"点「([^」{}]+)」", src))
+    assert named
+    dead = [n for n in sorted(named)
+            if n not in buttons and f'QPushButton("{n}")' not in orders_src]
+    assert not dead, dead

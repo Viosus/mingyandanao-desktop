@@ -5,7 +5,7 @@
 
 用法：
     bar = HintBar()
-    bar.show_hint("库里还没有料单明细。", action="去接单页导入",
+    bar.show_hint("库里还没有料单明细。", action="去资源页导入",
                   page="orders", params={"focus": "import"})
     bar.navigate.connect(page.navigate)      # 转发给页面的导航信号
 

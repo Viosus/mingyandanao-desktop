@@ -56,6 +56,19 @@ def test_button_exists_on_the_check_page(monkeypatch, tmp_path):
     assert page._folder_btn.text() == "订单云文件夹"      # noqa: SLF001
 
 
+def test_folder_tooltip_describes_what_importing_does_now(monkeypatch, tmp_path):
+    """tooltip 照现在的行为说（P9 文档审计查出）：原先写「归档到客户/项目/合同号 三层」，
+    而本机 archive/ 目录 2026-09-15 已随「本机盘的接口全部弃用」删掉——导入不再往本机
+    复制一份，记录里只有原件那一条路径。照旧那么写，人会去本机找一个不存在的目录。"""
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    tip = page._folder_btn.toolTip()                     # noqa: SLF001
+    assert "归档" not in tip and "三层" not in tip, tip
+    assert "传上云" in tip and "本机不再另存一份" in tip, tip
+    # 合同按自己写的合同号归单（口径 5），另落一单是常态——事前就要说
+    assert "合同号归单" in tip, tip
+    assert "重跑" in tip, tip
+
+
 def test_no_order_locked_says_so_and_points_the_way(monkeypatch, tmp_path):
     """没锁定单号时不弹菜单、不猜是哪一单，如实说并给去资源页（原接单页）的入口。"""
     page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
@@ -179,3 +192,36 @@ def test_rerun_prefers_the_current_order_when_it_did_receive_something(monkeypat
 
     page.import_paths(["D:/x/料单.xls", "D:/x/合同.pdf"])
     assert reran == [1]
+
+
+# ---------------------------------------------------------------- 空库提示条的导入键（原「去导入单据」）
+
+def test_empty_hint_points_at_the_resource_page_import(monkeypatch, tmp_path):
+    """库里一次核对都没有时，提示条那颗键要去**资源页的「导入资料」**（P9 核实）。
+
+    原先是 `page="chat", focus=import`：那是 P0 时代对话栏还兼着导入口的遗留。2026-09-24
+    外壳改版之后 `_go("chat")` 打开的是占满工作区的明言AI 页，对话页 `apply_params` 回的那句
+    「拖进对话就能导入」被 `_on_page_navigate` 丢掉——人点了「去导入单据」，落在一整页 AI 对话上，
+    一个字的指引都没有；而同一页「还没锁定合同号」那条指的是资源页，同一件事两处指路不一。
+    """
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    page.refresh()
+    bar = page._bar                                      # noqa: SLF001
+    assert not bar.isHidden()
+    assert bar._target == ("orders", {"focus": "import"}), bar._target   # noqa: SLF001
+    assert "资源页" in bar._text.text(), bar._text.text()               # noqa: SLF001
+    assert "资源页" in bar._action.text(), bar._action.text()           # noqa: SLF001
+
+
+def test_clicking_the_empty_hint_lands_on_the_resource_page_not_the_ai_page():
+    """壳层里真点一次：落在资源页，不是明言AI 页（修前 is_chat_page() 为真、栈还停在核对页）。"""
+    from activity.main_window import MainWindow
+
+    win = MainWindow()
+    win._go("check")                                     # noqa: SLF001
+    bar = win._pages["check"]._bar                       # noqa: SLF001
+    assert not bar.isHidden() and not bar._action.isHidden()   # noqa: SLF001
+    bar._action.click()                                  # noqa: SLF001
+    _app.processEvents()
+    assert not win.is_chat_page(), "点提示条那颗导入键落到了明言AI 页"
+    assert win.current_page_key() == "orders"

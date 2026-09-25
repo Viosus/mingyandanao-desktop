@@ -115,40 +115,11 @@ def box_role_text(index: int) -> str:
         return "被查：放要核对的那一份，差异算在这一框头上"
     return "也参与：与前面每个框两两都比，编号小的那框当范本"
 
-#: 发现表各列的宽度口径（2026-09-16 用户报「『怎么回事』一栏总是不拉伸，
-#: 以至于只能显示前几个字」）。真值以 `config/check_rules.yaml` 的
-#: `presentation.table` 为准，**这里的缺省是代码层的同一份**——
-#: 现场机器上的 check_rules.yaml 是装机那天铺的，覆盖安装原样保留，
-#: 新增的段在所有升级上来的机器上一行都读不到（0.6.8 那次 material-dup
-#: 缺省严重度的教训，见 `bll/check/rules._sev` 的留档）。
-_TABLE_W = {
-    "rule_max_w_px": 220,      # 「查的是什么」最宽
-    "file_max_w_px": 320,      # 「哪份文件」最宽
-    "where_max_w_px": 320,     # 「哪一处」最宽
-    "file_min_w_px": 140,      # 挤的时候「哪份文件」收到这么窄为止
-    "where_min_w_px": 240,     # 挤的时候「哪一处」收到这么窄为止
-    "message_w_px": 480,       # 「怎么回事」想要这么宽
-    "message_min_w_px": 320,   # 实在挤不出来就横向滚动，不把它压成几个字
-}
-
 #: 拖窗口时重排列宽的防抖毫秒数。手感参数，不是业务限值。
+#: （原先这里还有五列发现表的列宽口径 `_TABLE_W` / `_table_w()` 与 check_rules.yaml 的
+#: `presentation.table`。2026-09-20 报告取代发现表、只剩一列铺满，它们从此没人调用——
+#: 2026-09-25 P9 验收查出后连同那段配置一起删掉：写好了没人调用 = 这个功能不存在。）
 _FIT_DEBOUNCE_MS = 120
-
-
-def _table_w() -> dict:
-    """现读发现表的列宽口径，逐格回落代码层缺省。配置坏了也不许白屏。"""
-    out = dict(_TABLE_W)
-    try:
-        from bll.config import load_check_rules
-
-        got = ((load_check_rules() or {}).get("presentation") or {}).get("table") or {}
-        for key in out:
-            val = got.get(key)
-            if isinstance(val, (int, float)) and val > 0:
-                out[key] = int(val)
-    except Exception:
-        pass
-    return out
 
 
 class _RunCheckWorker(QThread):
@@ -364,8 +335,13 @@ class CheckActivity(PageActivity):
         # 订单云文件夹（2026-09-08 用户第 4 条）：核对页当场补件，不用退回接单页
         self._folder_btn = QPushButton("订单云文件夹")
         set_btn_role(self._folder_btn, "ghost")
-        self._folder_btn.setToolTip("把缺的合同、料单、图纸补进当前单：落库、归档到"
-                                    "客户/项目/合同号 三层、同时上云；导完自动重跑核对")
+        # 照现在的行为说（P9 审计查出）：原先写「归档到 客户/项目/合同号 三层」，而本机
+        # archive/ 目录 2026-09-15 已删（本机盘的接口全部弃用），记录里只有原件那一条路径；
+        # 合同按自己写的合同号归单（口径 5），另落一单是常态，事前就说
+        self._folder_btn.setToolTip("把缺的合同、料单、图纸补进当前单：能解析的解析落库，原件传上云"
+                                    "（本机不再另存一份，没传上的会在结果里点名）。合同按它上面写的"
+                                    "合同号归单，可能落到另一单，结果里会说清；解析出单据就自动重跑"
+                                    "那一单的核对")
         self._folder_btn.clicked.connect(self.show_folder_menu)
         head.addWidget(self._folder_btn)
         self._dismissed_btn = QPushButton("看已忽略")
@@ -424,8 +400,9 @@ class CheckActivity(PageActivity):
         # **总结区 2026-09-17 按用户要求砍掉了**（原话「总结的功能也没有砍掉」，
         # 是 09-16「把结论的这一栏直接删掉不要了」那句的完整范围——上一轮我只删了
         # 「结论：…」那一行，没把整块拿掉）。它原先摆的三样（分级计数 / 对上了什么 /
-        # 最集中的几类）**都没有丢**：全在「复制核对报告」出的那三节里
-        # （`bll/check/report_text.build`），而那份报告本来就是拿去发给人的。
+        # 最集中的几类）**都没有丢**：全在「复制核对报告」出的那份报告里
+        # （`bll/check/report_text.build`；当时是三节，2026-09-20 起并成两节，
+        # 分级计数进了开场那句、对上了什么进了第二节），而那份报告本来就是拿去发给人的。
         # 页面上不再摆第二处结论——同一件事两个地方说，正是 09-14「晦涩难懂」的成因。
         #
         # 原地换成**只给 AI 用**的一块（用户同日第二条：「没有一个地方专门贴 ai 的输出」）。
@@ -489,8 +466,10 @@ class CheckActivity(PageActivity):
         # QMessageBox 那条路在 PySide2 + offscreen 上必段错误（CLAUDE.md 比例注记那条），
         # Win7 版的模态关根本验不到它。
         self._report_btn = QPushButton("复制核对报告")
-        self._report_btn.setToolTip("把这一次核对写成三段话——对得上的 / 要处理的 / 没核成的"
-                                    "——复制到剪贴板，可以直接发出去")
+        # 报告 2026-09-20 起只有两节（`report_text.build_lines`）：对上了什么与没核成的
+        # 都并在第二节里。原先这里写「三段话——对得上的 / 要处理的 / 没核成的」，P9 审计查出
+        self._report_btn.setToolTip("把这一次核对写成一份两节的报告——要核实的 / 其他可关注的"
+                                    "（对上了什么、没核成的也在这一节）——复制到剪贴板，可以直接发出去")
         self._report_btn.clicked.connect(self._copy_report)
         set_btn_role(self._report_btn, "ghost")
         bucket_row.addWidget(self._report_btn)
@@ -1301,10 +1280,14 @@ class CheckActivity(PageActivity):
                 # 上一次按框核对的规则名单出一份报告（见 `_clear_report_state`）。
                 self._clear_report_state()
                 self._hint.setText("")
+                # 去资源页的「导入资料」（P9 核实）：原先是 page="chat"——P0 时对话栏兼着导入口，
+                # 2026-09-24 外壳改版后 `_go("chat")` 开的是整页明言AI，对话页回的那句导入指引
+                # 被壳层丢掉，人落在一整页 AI 对话上一个字的指引都没有；同一页「还没锁定合同号」
+                # 那条指的也是资源页，指路要一致。资源页 apply_params 认 focus="import"
                 self._bar.show_hint(
                     "还没有核对记录。" + self._how_to_hint()
-                    + "也可以先把单据导进某一单再核对。",
-                    action="去导入单据", page="chat", params={"focus": "import"})
+                    + "也可以先到资源页用「导入资料」把单据导进某一单再核对。",
+                    action="去资源页导入", page="orders", params={"focus": "import"})
                 self._table.setRowCount(0)
                 self._rows = []
                 self._severities = []

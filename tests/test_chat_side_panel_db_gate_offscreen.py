@@ -68,4 +68,6 @@ def test_side_panel_other_errors_still_do_not_crash_but_say_so(monkeypatch) -> N
     monkeypatch.setattr(db, "connect", boom)
     panel.refresh()
     texts = _texts(panel._sections["context"])                 # noqa: SLF001
-    assert any("侧栏读不出来" in t for t in texts), texts
+    assert any("读不出来" in t and "不等于没有" in t for t in texts), texts
+    # 英文类名只进日志，不上屏（铁律 6；2026-09-25 P9 复核：原先写「侧栏读不出来（RuntimeError）」）
+    assert not any("RuntimeError" in t for t in texts), texts

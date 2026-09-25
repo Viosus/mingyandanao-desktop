@@ -178,18 +178,14 @@ def test_the_user_s_own_bucket_choice_is_not_overridden(shown) -> None:
     assert page._bucket == "cannot_check"
 
 
-def test_layout_defaults_survive_a_config_without_the_new_section(monkeypatch) -> None:
-    """现场机器的 check_rules.yaml 读不到 `presentation.table` 也要有一份宽度。
-
-    装机那天铺的配置覆盖安装原样保留，新增的段在所有升级上来的机器上一行都读不到
-    （0.6.8 那次 material-dup 缺省严重度的教训）。所以代码层必须有同一份缺省。
-    """
+def test_the_retired_findings_table_widths_are_gone_from_code_and_template() -> None:
+    """五列发现表的列宽口径 2026-09-20 起没人读（报告只剩一列铺满）；2026-09-25 P9 删掉。
+    钉住的是「旋钮不能转了没反应」：模板里不许再摆那一段，代码里也不许再留没人调用的读取函数。"""
     import activity.check_activity as mod
 
-    monkeypatch.setattr("bll.config.load_check_rules", lambda: {})
-    got = mod._table_w()
-    assert set(got) == set(mod._TABLE_W)
-    assert all(isinstance(v, int) and v > 0 for v in got.values()), got
+    assert not hasattr(mod, "_table_w") and not hasattr(mod, "_TABLE_W")
+    template = (ROOT / "config" / "check_rules.example.yaml").read_text(encoding="utf-8")
+    assert "rule_max_w_px" not in template and "message_min_w_px" not in template
 
 
 def test_a_cross_box_finding_points_at_the_box_being_checked(shown) -> None:

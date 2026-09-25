@@ -79,12 +79,13 @@ def test_empty_db_offers_to_import(db):
     panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
 
     captions = [b.text() for b in _buttons(panel)]
-    assert "去导入单据" in captions
+    assert "去资源页导入" in captions
 
+    # 去资源页的「导入资料」（2026-09-25 P9）：原先指向 chat 自己，点了界面上什么都不变
     got: list[tuple] = []
     panel.navigate.connect(lambda p, q: got.append((p, q)))
-    next(b for b in _buttons(panel) if b.text() == "去导入单据").click()
-    assert got == [("chat", {"focus": "import"})]
+    next(b for b in _buttons(panel) if b.text() == "去资源页导入").click()
+    assert got == [("orders", {"focus": "import"})]
 
 
 def test_context_shows_current_order_and_stage(db):
@@ -163,6 +164,26 @@ def test_no_actions_points_at_the_kb(db):
     texts = " ".join(w.text() for w in panel.findChildren(FlowLabel) if w.text())
     assert "还没有记下常用操作" in texts
     assert "去记录库" in [b.text() for b in _buttons(panel)]
+
+
+def test_actions_that_cannot_be_read_are_not_called_missing(db, capsys):
+    """列不出不等于没有（2026-09-25 P9）：读常用操作那一句 SQL 出错时，原先吞掉异常、照「一条都没有」
+    说「还没有记下常用操作」——库里明明记着，人却被告知没有。现在说读不出来，英文只进日志。"""
+    from ui.widgets.flow_label import FlowLabel
+
+    class _Broken:
+        def execute(self, *_a, **_k):
+            raise RuntimeError("no such table: kb_entries")
+
+    panel = ChatSidePanel()
+    panel._fill_actions(_Broken())          # noqa: SLF001
+    box = panel._sections["actions"]        # noqa: SLF001
+    texts = " ".join(w.text() for w in panel.findChildren(FlowLabel)
+                     if w.text() and box.indexOf(w) >= 0)
+    assert "读不出来" in texts and "不等于没有" in texts
+    assert "还没有记下常用操作" not in texts
+    assert "RuntimeError" not in texts and "kb_entries" not in texts
+    assert "RuntimeError" in capsys.readouterr().err
 
 
 def test_broken_action_json_does_not_crash(db):

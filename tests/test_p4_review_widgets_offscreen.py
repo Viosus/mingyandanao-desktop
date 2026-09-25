@@ -12,7 +12,8 @@
 - #26 / #39：读不出账号模块 / 配置时头像块画成「本机 · 单机模式」（= 全权）。
 - #32：窗口太窄自动收起时「展开侧栏」点了没反应，还把「人手收起」写进了配置。
 - #35：单机 + 配着公司云库时，悬停还说「全功能可用」（公司库其实被登录闸挡着）。
-- #40：「明言AI 不单独开窗」那句悬停说了一个现在没有的「双击桌面上的小眼睛」。
+- #40：「明言AI 不单独开窗」那句悬停说了一个当时没有的「双击桌面上的小眼睛」。P7 起眼睛上了桌面、
+  双击真能开明言AI，泡也改叫「明言AI」，P9 按今天的真实行为把那句改回来（判据仍是「只说真有的入口」）。
 """
 
 from __future__ import annotations
@@ -519,10 +520,28 @@ def test_expand_button_is_disabled_while_auto_folded_and_never_persists() -> Non
 
 
 def test_chat_window_tooltip_only_describes_what_exists() -> None:
+    """意图一直是「只说今天真有的入口」，判据跟着真实行为走（P9 改）。
+
+    P4 复核那会儿眼睛还在主窗口里、没有双击，所以删掉了「双击桌面上的小眼睛」；
+    P7 起眼睛是桌面顶层窗，双击开明言AI（`EyeAssistant.double_clicked`），单击冒出来的泡
+    也改叫「明言AI」——原先那句「选『对话』」反倒指向一个已经没有的泡了。
+    """
+    import re
+
+    from ui.widgets.content_header import ContentHeader
+    from ui.widgets.eye_assistant import EyeAssistant
+    from ui.widgets.eye_bubbles import BUBBLES
+
     bar = Sidebar(pages=_ALL)
     menu = bar._build_nav_menu("chat")                                           # noqa: SLF001
     act = next(a for a in menu.actions() if "单独的窗口" in a.text())
     tip = act.toolTip()
     assert not act.isEnabled()
-    assert "双击" not in tip and "桌面" not in tip, tip
-    assert "明言AI" in tip and "对话" in tip and _is_plain(tip)
+    assert "明言AI" in tip and _is_plain(tip), tip
+    # 说到的每一条入口今天都真有：内容区顶上的开关、双击桌面上的眼睛、眼睛冒出来的泡
+    assert "「明言AI」开关" in tip and hasattr(ContentHeader, "chat_toggled"), tip
+    assert "双击桌面上的小眼睛" in tip and hasattr(EyeAssistant, "double_clicked"), tip
+    named = re.findall(r"「([^」]+)」那个泡", tip)
+    real = {label for _key, label, _why in BUBBLES}
+    assert named and set(named) <= real, (named, real)
+    assert "「对话」" not in tip, "眼睛的泡早就不叫「对话」了"

@@ -2,12 +2,22 @@
 
 这是全仓「插件」的可维护形态：不做真正的脚本插件（与「规则 > AI、人在环」冲突且维护成本高），
 退化成「记下来的常用操作」——一条记录绑一个页面与参数，点了就跳过去；没绑页面的那条，
-它的正文当一句话交给 AI。**写入口只有一处**：记录库（知识库）页给条目绑页面
-（doc 21 §六-12：这一对关系断了不会报错，只是读的地方从此永远是空的）。
+它的正文当一句话交给 AI。**写 `action_json`（给条目绑页面）的有两处**（2026-09-25 P9 按代码核过，
+原先这里写的「写入口只有一处」漏了 AI 那一处）：
+① 知识库页的保存（`activity/kb_activity.py`，新建走 INSERT、改走 UPDATE）；
+② AI 工具 `kb_add`（`bll/ai/tools._kb_add`，写操作过确认卡片，能绑的页面在 `_ACTION_PAGES`）。
+（doc 21 §六-12：这一对关系断了不会报错，只是读的地方从此永远是空的。）
+`bll/store/sync._local_add_kb_entry`（断网先落本机）也能写 kind='action'，但它不写 `action_json`，
+而且生产代码里没人调 `sync.local_apply`，不算一个入口。
 
-在此之前同一条 SQL 抄在两处（`ui/widgets/index_panel._fill_actions`、
-`ui/widgets/chat_side_panel._fill_actions`）。2026-09-24 改版索引栏退休，读的地方变成
-Ctrl+K 快速跳转、对话功能栏、对话输入框上方的快捷 chip——三处读同一份，所以收到这里。
+读的一侧**以代码为准**（原先写的「三处读同一份」不成立）：
+- 本模块的 `list_actions` 眼下只有 Ctrl+K 快速跳转一个调用方（`bll/search/quick._actions`）；
+- 对话功能栏 `ui/widgets/chat_side_panel._fill_actions` **仍自己查**一份同样的 SQL（LIMIT 8），
+  没收到这里来；
+- 对话输入框上方那几颗示例 chip（`ui/widgets/chat_bubbles.EmptyHint`）读的是写死的
+  `EXAMPLE_QUESTIONS`，不读常用功能。
+来历：同一条 SQL 原先抄在两处（`ui/widgets/index_panel._fill_actions`、`chat_side_panel._fill_actions`）；
+2026-09-24 改版索引栏退休、`index_panel.py` 删掉，Ctrl+K 那一处改走这里，对话功能栏那一处至今没跟上。
 
 纯 bll、零 Qt。`action_json` 解析不了的条目当作「没绑页面」，不抛。
 """

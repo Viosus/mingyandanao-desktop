@@ -147,6 +147,19 @@ def _isolate_brain_cache(tmp_path_factory, monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _restore_export_dirs():
+    """`main._isolate_db_for_selftest()` 把导出目录与用户模板目录换成沙箱（2026-09-25 P9）——它是直接
+    赋值模块属性的（自检进程里本来就该一直换着）。用例里直接调它的，收尾把这两个函数放回原样，
+    免得沙箱路径漏到后面的用例里。"""
+    import bll.exports as exports_mod
+    import bll.exports_docx as exports_docx_mod
+
+    saved = (exports_mod.export_root, exports_docx_mod.templates_dir)
+    yield
+    exports_mod.export_root, exports_docx_mod.templates_dir = saved
+
+
 @pytest.fixture
 def no_slot_errors(monkeypatch):
     """槽里抛过异常的用例判红（**不是 autouse**：明言大脑那几份测试用 `pytestmark` 挂上）。

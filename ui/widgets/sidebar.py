@@ -571,10 +571,11 @@ class Sidebar(QFrame):
         act = menu.addAction(f"把「{label}」开到单独的窗口", lambda: self.window_requested.emit(key))
         if key == "chat":
             act.setEnabled(False)
-            # 只说今天真有的两条路（2026-09-24 复核）：原先写「双击桌面上的小眼睛」，那是后面
-            # 桌面眼睛那一期才有的；现在的眼睛在主窗口里、没有双击，双击是开了又收
+            # 只说今天真有的入口。2026-09-24 复核时眼睛还在主窗口里、没有双击，所以删过「双击桌面上
+            # 的小眼睛」；P7 起眼睛是桌面顶层窗，双击就开明言AI（eye_controller.on_eye_double_clicked），
+            # 单击冒出来的泡也改叫「明言AI」（eye_bubbles.BUBBLES），再说「选『对话』」就指向一个没有的泡
             act.setToolTip("明言AI 不单独开窗：在别的页面点内容区顶上的「明言AI」开关，就在右边打开；"
-                           "也可以点小眼睛，选「对话」。")
+                           "也可以双击桌面上的小眼睛，或者单击它、点「明言AI」那个泡。")
         else:
             act.setToolTip("开成一扇单独的窗口，可以和主窗口并排摆着用；关掉那扇窗它就回到主窗口。")
         # 收进这一项的那几页也摆在这里（报价 / 交付归资源、词典归知识库、关于归设置）：

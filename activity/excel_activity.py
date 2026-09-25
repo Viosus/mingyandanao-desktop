@@ -301,7 +301,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
 
         2026-09-14 加 `focus`：核对页双击一条发现要能停在出问题的那一行
         （用户「可以在文档中找到对应的没过核对的地方」）。
-        超出内置表格显示上限的行**不假装跳到了**，如实说并劝用 Excel 打开。
+        超出内置表格显示上限的行**不假装跳到了**，如实说并劝点「用电脑程序打开」。
         """
         from bll.excel.session import read_sheet
 
@@ -366,8 +366,10 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         if row_no > n_rows:
             # 内置表格有显示上限（bll/excel/session.read_sheet 的 max_rows），
             # 超了就真的没这一行可选——**不许静默把光标放在别处**（铁律 3）
+            # 按钮名直接取那颗按钮上的字（2026-09-25 P9 审计：这里原写「用电脑上的 Excel 打开」，
+            # 而按钮叫「用电脑程序打开」，人照着找找不到）。两处各写一份迟早又对不上。
             return (f"这一处在第 {row_no} 行，而这里只显示了前 {n_rows} 行，跳不过去；"
-                    "请点「用电脑上的 Excel 打开」。")
+                    f"请点「{self._external_btn.text()}」。")
         col_no = max(1, min(col_no, n_cols))
         self._table.setCurrentCell(row_no - 1, col_no - 1)
         self._table.selectRow(row_no - 1)

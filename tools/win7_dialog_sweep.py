@@ -27,12 +27,198 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+# ---------------------------------------------------------------- 单拆出来的两条（P9）
+#
+# doc 21 §4.3 与改版验收审计都点名这两扇窗不在名单里。拆成模块级函数是为了
+# `tests/test_tooling_guards.py` 能在 .venv 上把它们真跑一遍——名单里的条目要是早退空跑，
+# 这一关照样报绿（「删除合同号」那条就是这么空跑了很久）。
+
+def review_dialog_case(fmt):
+    """整理页「逐格核对识别结果」：识别件转换前挡着的那一扇，doc 21 说**风险最高**。
+
+    它是铁律 1/2/3 的人工防线（左原图 + 右识别表 + 勾选），崩了人就再也转不出一份识别件。
+    走**真入口** `_ensure_reviewed`（`_on_confirm` 用到料单表时调的就是它），不直接 exec 那扇窗：
+    入口前面那几道判断（有没有表、这一份核对过没有）也要在 PySide2 上走一遍。
+    数据全是静态假数据——两行料单（一行自检没过、默认不勾）+ 一张纯色图，不读任何文件、不联网。
+    窗真没弹出来就抛：入口早退也算失败，不许空跑报绿。跑完把整理页原样复位。
+    返回 (说明, 可调对象)。
+    """
+    label = "整理页 逐格核对识别结果（识别件转换前挡着的那一扇）"
+
+    def run() -> None:
+        from PySide6.QtGui import QColor, QPixmap
+
+        from bll.parsers.scan_table import ScanCell, ScanRow, ScanTable
+
+        def cells(**values):
+            return {k: ScanCell(key=k, raw=v, confidence="medium") for k, v in values.items()}
+
+        fake = "win7_sweep_fake_photo.jpg"      # 只当「这一份」的名字用，这个文件不存在、也不去读
+        table = ScanTable(source_path=fake, note="识别出 2 行（排查用的静态假数据）。", rows=[
+            ScanRow(index=1, selected=True,
+                    cells=cells(glass_no="BL-101", product_config="6+12A+6", width_mm="1200",
+                                height_mm="1500", qty="2", piece_area_m2="1.8", total_area_m2="3.6")),
+            ScanRow(index=2, issues=["单件面积对不上：1.2 × 1.0 = 1.2，写的是 1.5"],
+                    cells=cells(glass_no="BL-102", product_config="6+12A+6", width_mm="1200",
+                                height_mm="1000", qty="1", piece_area_m2="1.5", total_area_m2="1.5")),
+        ])
+        keys = ("_source_path", "_source_name", "_table_data", "_reviewed_for", "_exec_dialogs")
+        saved = {k: getattr(fmt, k) for k in keys}
+        old_hint = fmt._hint.text()                                  # noqa: SLF001
+        dlg = fmt._ensure_review_dialog()                            # noqa: SLF001
+        shown: list = []
+
+        def _seen(code) -> None:
+            shown.append(code)
+
+        dlg.finished.connect(_seen)
+        try:
+            fmt._exec_dialogs = True                                 # noqa: SLF001
+            fmt._source_path = fmt._source_name = fake               # noqa: SLF001
+            fmt._table_data, fmt._reviewed_for = table, ""           # noqa: SLF001
+            fmt._fill_grid()                                         # noqa: SLF001
+            pix = QPixmap(320, 240)
+            pix.fill(QColor(200, 200, 200))
+            fmt._photo.clear()                                       # noqa: SLF001
+            fmt._photo.set_pixmap(pix)                               # noqa: SLF001
+            passed = fmt._ensure_reviewed()                          # noqa: SLF001
+            if not shown:
+                raise RuntimeError("核对窗没弹出来：入口早退了，这一条是空跑。"
+                                   f"提示条写的是「{fmt._hint.text()}」")  # noqa: SLF001
+            if passed:
+                raise RuntimeError("核对窗关掉（取消）之后入口却放行了——没核对过的识别件会被转出去。")
+        finally:
+            try:
+                dlg.finished.disconnect(_seen)
+            except (RuntimeError, TypeError):
+                pass
+            for k, v in saved.items():
+                setattr(fmt, k, v)
+            fmt._photo.clear()                                       # noqa: SLF001
+            fmt._fill_grid()                                         # noqa: SLF001
+            fmt._hint.setText(old_hint)                              # noqa: SLF001
+
+    return label, run
+
+
+def _tiny_pdf(path, text: str = "BL-503"):
+    """手搓一份单页 PDF，页上印一串 `text`（给高亮去找）。xref 偏移量算准，PDFium 不用重建。"""
+    from pathlib import Path
+
+    stream = ("BT /F1 18 Tf 20 100 Td (%s) Tj ET" % text).encode("latin-1")
+    objs = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]"
+        b"/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>",
+        b"<</Length %d>>\nstream\n" % len(stream) + stream + b"\nendstream",
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, body in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n" % (len(objs) + 1)
+    out += b"0000000000 65535 f \n"
+    for off in offsets:
+        out += b"%010d 00000 n \n" % off
+    out += b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    p = Path(str(path))
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(bytes(out))
+    return p
+
+
+def pdf_preview_entry(check, workdir):
+    """`PdfPreviewDialog`：接单页双击 PDF、核对页「跳到某页并点亮」两个真实入口共用的那扇窗。
+
+    **带 QtPdf（Win10 版）**：走核对页 `_open_plan` 那条真入口（一份手搓的单页 PDF，停第 1 页、
+    点亮「BL-503」），真 exec 到——返回的第三格是 True，算进「点了 N 个模态入口」。
+    **没有 QtPdf（Win7 版，垫片有意不提供）**：两个入口本来就走降级、不弹窗，退回系统程序打开。
+    这时不 exec、不算模态入口，但**要登记一行说明**（第三格 False，可调对象返回那一行），
+    而不是静默不登记——doc 21 点名的就是「名单里没有一行字说明这一点」。
+    降级那一半仍然把窗构造一遍：核对页在 Win7 上真会构造它（`ok` 为假才退回系统程序），
+    构造在 PySide2 上抛了就是真问题。
+
+    两条路都**绝不替人打开外部程序**：预览没建起来时核对页会退回系统程序，这里临时把那两个
+    出口换成抛错——走到那一步就是这一条失败，而不是在排查机器上弹出一个 Edge。
+    返回 (说明, 可调对象, 是不是模态入口)。
+    """
+    from pathlib import Path
+
+    import ui.widgets.pdf_viewer as pdf_viewer
+
+    pdf = _tiny_pdf(Path(str(workdir)) / "win7_sweep" / "sweep_sample.pdf")
+    ok, why = pdf_viewer.available()
+    label = "PDF 预览（接单页双击 PDF / 核对页跳到某页并点亮）"
+
+    if not ok:
+        def degraded() -> str:
+            parent = check.dialog_parent()
+            dlg = pdf_viewer.PdfPreviewDialog(pdf, parent, page=1, highlight="BL-503")
+            try:
+                if dlg.ok:
+                    raise RuntimeError("available() 说这套 Qt 没有 QtPdf，预览窗却建起来了。")
+                if "系统程序" not in dlg.why_not:
+                    raise RuntimeError(f"降级那句话没指去系统程序：「{dlg.why_not}」")
+            finally:
+                dlg.deleteLater()
+            return ("没有 QtPdf，Win7 上走降级、不弹：两个入口都退回系统程序打开，"
+                    f"窗构造得出来、降级那句人话在——「{why}」")
+
+        return label, degraded, False
+
+    def run() -> None:
+        from PySide6.QtCore import QEvent, QObject
+        from PySide6.QtWidgets import QApplication
+
+        import bll.files_open as files_open
+        from bll.check.locate import LocatePlan
+
+        def refuse(*_a, **_k):
+            raise RuntimeError("PDF 预览没建起来，走到了系统程序那条退路（排查不替人打开外部程序）。")
+
+        shown: list = []
+
+        class _Watch(QObject):
+            """窗是在入口里面建的，拿不到它本人——就在全应用上看「有没有一扇预览窗露出来」。
+            **不用定时器去瞄**：外面那三个关窗的定时器先到期的话，窗已经被关了才轮到瞄，
+            明明弹过也会判成空跑（实测撞到：入口里第一次 import 就要几十毫秒）。"""
+
+            def eventFilter(self, obj, ev):                          # noqa: N802 - Qt 的名字
+                if ev.type() == QEvent.Type.Show and isinstance(obj, pdf_viewer.PdfPreviewDialog):
+                    shown.append(obj.windowTitle())
+                return False
+
+        app = QApplication.instance()
+        watch = _Watch()
+        saved = (files_open.open_at_page, files_open.open_file, check._exec_dialogs)  # noqa: SLF001
+        files_open.open_at_page = files_open.open_file = refuse
+        check._exec_dialogs = True                                   # noqa: SLF001
+        app.installEventFilter(watch)
+        try:
+            plan = LocatePlan(kind="pdf", path=str(pdf), page=1, highlight="BL-503",
+                              depth="page", ok=True)
+            check._open_plan(plan)                                   # noqa: SLF001
+            if not shown:
+                raise RuntimeError("PDF 预览窗没弹出来：核对页那条入口早退了，这一条是空跑。")
+        finally:
+            app.removeEventFilter(watch)
+            files_open.open_at_page, files_open.open_file = saved[0], saved[1]
+            check._exec_dialogs = saved[2]                           # noqa: SLF001
+
+    return label, run, True
+
+
 def main() -> int:
     # **先隔离库，再建窗口**（2026-09-24 补，理由同 win7_click_sweep.py 开头那段：
     # 逐页 `_go` 会触发接单页「无号单自动补 LS 号」的写库，验证动作不许改生产数据）
     from main import _isolate_db_for_selftest
 
-    print("库已隔离到临时目录：", _isolate_db_for_selftest())
+    sandbox = _isolate_db_for_selftest()
+    print("库已隔离到临时目录：", sandbox)
 
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
@@ -76,7 +262,8 @@ def main() -> int:
     #    所以本仓所有基于 QMessageBox 的确认框，在这一关上**一个都没真正 exec 过**。
     #    真机（Qt5.15 有平台插件）上会不会炸没有证据——没有 Win7 真机之前别下结论。
     #    新功能因此**不再新增 QMessageBox 确认框**：格式页「按图上的比例转 DXF」改成
-    #    「双击一次回显比例、再双击一次才转」的两步式，不走模态（2026-09-14）。
+    #    「点一次「确认转换」回显比例、再点一次才转」的两步式，不走模态（2026-09-14 定的时候
+    #    入口还是双击转换树上那一条，2026-09-16 下拉取代转换树之后改成点「确认转换」）。
     cases = []
     if orders is not None:
         cases += [
@@ -118,6 +305,20 @@ def main() -> int:
     if fmt is not None and hasattr(fmt, "_open_rules"):
         # 「转换规则」编辑窗（2026-09-18 加）。同样是 QDialog，这一关真 exec 得到。
         cases.append(("格式页 转换规则", lambda: fmt._open_rules()))          # noqa: SLF001
+
+    # 整理页「逐格核对识别结果」（2026-09-25 P9 补登记，doc 21 §4.3 说它是**风险最高的遗漏**）：
+    # 识别件转换前挡着的那一扇，铁律 1/2/3 的人工防线。裸 QDialog，真 exec 得到；静态假数据，
+    # 走真入口 `_ensure_reviewed`，窗没弹出来算失败。见上面 `review_dialog_case`。
+    if fmt is not None and hasattr(fmt, "_ensure_reviewed"):
+        cases.append(review_dialog_case(fmt))
+
+    # `PdfPreviewDialog`（同批补登记）：带 QtPdf 就走核对页跳页点亮那条真入口、真 exec；
+    # Win7 版没有 QtPdf，两个入口**本来就不弹**——那时不算模态入口，但要在结果里登记一行说明，
+    # 别让人以为这扇窗被漏掉了。见上面 `pdf_preview_entry`。
+    degraded = []
+    if check is not None:
+        pdf_label, pdf_fn, pdf_modal = pdf_preview_entry(check, sandbox)
+        (cases if pdf_modal else degraded).append((pdf_label, pdf_fn))
 
     if fmt is not None:
         # 缺漏确认窗（2026-09-20 加）。它在**落文件之前**挡着，Win7 上要是它一弹就崩，
@@ -248,7 +449,19 @@ def main() -> int:
         finally:
             close_modals()
 
+    # 这套 Qt 上本来就不弹的入口：构造一遍、确认降级那句人话在，登记一行说明（不算进上面的数）
+    notes = []
+    for label, fn in degraded:
+        try:
+            notes.append(f"{label}：{fn()}")
+        except Exception:                              # noqa: BLE001
+            failures.append((label, traceback.format_exc()))
+
     print(f"点了 {ran} 个模态入口。")
+    if notes:
+        print(f"另有 {len(notes)} 个入口在这套 Qt 上本来就不弹（走降级），已登记、不算进上面的数：")
+        for line in notes:
+            print(f"  {line}")
     if failures:
         print(f"\n!! {len(failures)} 个炸了：")
         for label, tb in failures:

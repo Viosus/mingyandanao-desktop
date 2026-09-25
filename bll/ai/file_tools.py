@@ -375,7 +375,8 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     """拿几份文件互相核对（只读，**不落库**），出一份简单版核对报告。
 
     与核对页「把文件拖进核对框」走同一份代码：`read_box` 读框 → `run_box_check` 跑规则
-    → `report_text.build` 出三节报告（对得上的 / 要处理的 / 没核成的）。
+    → `report_text.build` 出两节报告（要核实的 / 其他可关注的；对上了什么与没核成的
+    都在第二节，2026-09-20 起的形状）。
     `use_ai=true` 时改走 `ai_review.run_ai_check`——AI 先看文件理解语义，**数字仍然由
     模块算**（铁律 1），AI 的意见单列成「AI 看出来的，需人工核实」。
     """

@@ -163,10 +163,15 @@ class AboutPanel(QWidget):
     def _db_rows() -> list[tuple[str, str]]:
         import sqlite3
 
-        from bll.config import load_app_config
+        from bll.store import db as _db
 
-        data_root = Path(str(load_app_config().get("data_root") or ""))
-        db_path = data_root / "erpf.db"
+        # 库路径一律问 `db.default_db_path()`——程序真正开库用的就是它（2026-09-25 P9 审计查出）。
+        # 原先这里自己照 app.yaml 的 data_root 拼路径，而自检 / 截图 / Win7 排查的
+        # `_isolate_db_for_selftest` 与 pytest 的 `_isolate_real_database` 换掉的都是那个函数，
+        # 于是每跑一次自检就 `sqlite3.connect` 一次真数据盘上的库（只读，但 WAL 会在数据盘上建再删
+        # -wal / -shm）——验证动作绝不许碰生产数据。走同一个函数，关于页说的库也就是程序实际开的那个库。
+        # **必须按模块属性取**（`_db.default_db_path`），隔离换的是这个属性。
+        db_path = Path(_db.default_db_path())
         if not db_path.is_file():
             return [("数据库", f"{db_path}（尚未建库）")]
         try:

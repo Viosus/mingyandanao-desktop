@@ -283,6 +283,25 @@ def _isolate_db_for_selftest() -> str:
         pass
     _cfg.user_config_dir = lambda: cfg_box
 
+    # **导出目录与用户模板目录也落沙箱**（2026-09-25 P9 验收查出）：`bll.exports.export_root()` 与
+    # `bll.exports_docx.templates_dir()` 一被调就在 `<data_root>` 下 mkdir——建窗口时设置页、交付页
+    # 调前者，整理页摆「导出格式」下拉时经 `excel_layouts.load_layout` → `exports_contract.find_template`
+    # 调后者。这台开发机上两个目录早就在、是空操作，换一台新机器跑自检就会在真数据盘上凭空建出
+    # 空目录：验证动作不许在生产数据盘上留任何东西。必须在建窗口之前换（那几页 `from … import` 时
+    # 拿到的就是这里换上的那一个）；用户自己放的合同模板读不到时渲染会退回随包那份，自检不渲染合同。
+    import bll.exports as _exports
+    import bll.exports_docx as _exports_docx
+
+    def _sandbox_dir(name):
+        def _get():
+            path = sandbox / name
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+        return _get
+
+    _exports.export_root = _sandbox_dir("exports")
+    _exports_docx.templates_dir = _sandbox_dir("templates")
+
     # **明言大脑服务器也不去**（2026-09-25 P8a）：客户、会话记录两页一进页就去服务器取数，
     # 而自检 / 截图 / 两个 Win7 排查脚本都会把每一页 `_go` 一遍——验证动作不联网，更不许借着它
     # 往服务器上写。挡的是「拿登录凭证建 client」那一条路（`BrainClient.from_login`），

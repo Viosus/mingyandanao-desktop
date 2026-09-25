@@ -287,7 +287,7 @@ def plan_for(row: dict, conn=None, *, cfg: dict | None = None) -> LocatePlan:
         if row_no and row_no > preview_max:
             plan.depth = "sheet"
             plan.said = (f"这一处在「{sheet}」的第 {row_no} 行，而内置表格只显示前 "
-                         f"{preview_max} 行，跳不过去。请用电脑上的 Excel 打开。")
+                         f"{preview_max} 行，跳不过去。请在 Excel 编辑页点「用电脑程序打开」。")
             return plan
         if row_no:
             plan.row_no, plan.depth = row_no, "row"

@@ -117,6 +117,15 @@ def test_format_page_takes_xlsx_and_exports_without_review(monkeypatch, tmp_path
     assert Path(products[-1]["src_path"]).is_file()
 
 
+def test_sheet_hint_names_the_format_box_not_its_position(monkeypatch, tmp_path) -> None:
+    """P9（2026-09-25）：放进 Excel 之后那句话叫格式框的名字，不说「中间」——眼睛的小浮层
+    把这几个框竖着摆，那里没有「中间」（同 2026-09-23 那条「说框的名字」口径）。"""
+    page, _db = _page(monkeypatch, tmp_path)
+    said = page.open_path(str(_order_sheet(tmp_path / "订单.xlsx")))
+    assert "「转成什么格式」" in said and "「确认转换」" in said, said
+    assert "中间" not in said, said
+
+
 def test_format_page_unknown_suffix_is_kept_but_explained(monkeypatch, tmp_path) -> None:
     page, _db = _page(monkeypatch, tmp_path)
     weird = tmp_path / "东西.zzz"

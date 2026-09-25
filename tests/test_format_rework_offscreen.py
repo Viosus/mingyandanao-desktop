@@ -234,6 +234,9 @@ def test_save_to_order_lands_in_order_folder_and_db(monkeypatch, tmp_path) -> No
     page.context_provider = lambda: _ctx(oid)
     page._table_data = _scan_table(str(photo))  # noqa: SLF001
     page._source_path = str(photo)              # noqa: SLF001
+    # P9（2026-09-25）起「存为本单料单」也先过逐格核对窗；这条验的是「核对过之后存得进去」，
+    # 所以替人把这一份记成核对过（不记的话这里会真 exec 核对窗、离屏测试卡死）
+    page._reviewed_for = str(photo)             # noqa: SLF001
     said = page._save_to_order()                # noqa: SLF001
     assert "已存为合同号「JX-9」的料单" in said and "1 行" in said and "1 行没勾选" in said
 
