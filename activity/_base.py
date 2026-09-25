@@ -40,6 +40,15 @@ class PageActivity(QWidget):
     page_key: str = ""
     theme_key: str = "order"
     page_title: str = ""
+    #: 这一页的几件控件正被眼睛那扇小窗借着时，小窗把自己挂在这儿（2026-09-25，P7）。
+    #: 页面本身还在主窗口里，只有几件被借过去——从小窗里点出来的对话框与菜单要挂在小窗名下，
+    #: 不然主窗口最小化着时它们可能压根不露面、或者被小窗盖住。弹窗一律取 `dialog_parent()`。
+    dialog_host = None
+
+    def dialog_parent(self) -> QWidget:
+        """这一页的对话框与菜单该挂在谁名下：借给小窗时是小窗，平时是页面自己。"""
+        host = self.dialog_host
+        return host if host is not None else self
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)

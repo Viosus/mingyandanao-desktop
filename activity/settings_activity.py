@@ -181,6 +181,9 @@ class SettingsActivity(PageActivity):
         self._refresh_model()
         self._refresh_cad()
         self._refresh_advanced()
+        # 外观那几格也按配置重摆（P7 复核）：从眼睛右键点了「不显示眼睛助手」，这里原先仍写着「显示」，
+        # 再选「显示」不算改动、信号不发，眼睛就回不来；过时的吸附角还会在下次改动时把拖好的位置冲掉
+        self._load_appearance()
 
     # ------------------------------------------------------------ 外观
 
@@ -248,12 +251,18 @@ class SettingsActivity(PageActivity):
         self._loading_appearance = True
         try:
             _select_by_data(self._theme_box, ui_theme(cfg))
-            _select_by_data(self._scale_box, float(cfg.get("font_scale") or 1.0))
+            try:
+                scale = float(cfg.get("font_scale") or 1.0)
+            except (TypeError, ValueError, OverflowError):
+                scale = 1.0     # 手改坏了的字号不许让设置页一打开就抛错（每次露出来都会走这里）
+            _select_by_data(self._scale_box, scale)
             _select_by_data(self._font_box, str(cfg.get("font_family") or ""))
             _select_by_data(self._eye_box, bool(eye.get("enabled", True)))
-            # 缺省角与壳层一致是右下（原先这里写的 bl，与 main_window 的 br 对不上，
+            # 缺省角取眼睛自己那一份缺省（原先这里写死 bl，与眼睛的 br 对不上，
             # 没存过吸附角的机器上设置页显示「左下角」而眼睛其实在右下）
-            _select_by_data(self._eye_corner_box, str(eye.get("corner") or "br"))
+            from ui.widgets.eye_assistant import EYE_DEFAULTS
+
+            _select_by_data(self._eye_corner_box, str(eye.get("corner") or EYE_DEFAULTS["corner"]))
         finally:
             self._loading_appearance = False
 
@@ -269,8 +278,9 @@ class SettingsActivity(PageActivity):
         except OSError as exc:
             self._hint.setText(f"眼睛助手的设置存不下来：{exc}")
             return
-        window = self.window()
-        reload = getattr(window, "_load_eye_position", None)
+        # 走壳层注入的回调（2026-09-25）：设置页可能开在单独窗口里，那时 `self.window()`
+        # 是那扇窗、找不到眼睛，改了开关却一点动静都没有
+        reload = getattr(self, "eye_reload_handler", None)
         if callable(reload):
             reload()
         self._hint.setText("眼睛助手的设置已更新。")
@@ -296,10 +306,23 @@ class SettingsActivity(PageActivity):
         from ui.styles.loader import reload_app_styles
 
         reload_app_styles(QApplication.instance(), from_config=True)
-        window = self.window()
-        if hasattr(window, "refresh_theme"):
-            window.refresh_theme()
+        refresh = self._shell("refresh_theme")
+        if refresh is not None:
+            refresh()
         self._hint.setText("外观已更新。")
+
+    def _shell(self, name: str):
+        """壳层的回调（`shell_hooks`，壳层建好页面后注入）；没注入时退回 `self.window()` 上的同名方法。
+
+        P7 复核（2026-09-25）：设置页可以拎到单独的窗口里，那时 `self.window()` 是那扇窗——改字号不再
+        通知主窗口（眼睛那扇窗还是老尺寸，放大了的眼睛画出窗外），登录后侧栏身份与底栏库状态也不刷新。
+        """
+        hooks = getattr(self, "shell_hooks", None) or {}
+        fn = hooks.get(name)
+        if callable(fn):
+            return fn
+        fn = getattr(self.window(), name, None)
+        return fn if callable(fn) else None
 
     # ------------------------------------------------------------ 账号
 
@@ -332,15 +355,14 @@ class SettingsActivity(PageActivity):
 
     def _refresh_account(self) -> None:
         _fill_grid(self._account_grid, self._account_rows(), skip_after=89)
-        # 顶栏的身份也一起刷：登录/登出之后不该要人重启才看得到
-        window = self.window()
-        refresh = getattr(window, "refresh_identity", None)
-        if callable(refresh):
+        # 侧栏的身份也一起刷：登录/登出之后不该要人重启才看得到（走 `_shell`：设置页可能开在单独窗口里）
+        refresh = self._shell("refresh_identity")
+        if refresh is not None:
             refresh()
         # 底栏那句连库状态也一起刷（2026-09-15）：公司库要登录才连，登录成功那一刻底栏还写着
         # 「还没登录过公司账号」，原先要重启才消失
-        refresh_footer = getattr(window, "refresh_footer_stats", None)
-        if callable(refresh_footer):
+        refresh_footer = self._shell("refresh_footer_stats")
+        if refresh_footer is not None:
             refresh_footer()
 
     @staticmethod

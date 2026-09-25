@@ -374,6 +374,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._list_stack.removeWidget(old)
         self._list_stack.insertWidget(0, grid)
         old.hide()
+        # 先从页面上摘下来再删：删是排队的，排着的这段时间 findChildren 还找得到它，谁顺手去点它的菜单、读它的名字就撞上一个已经删掉的对象（Win7 点击关实见：P7 那次弹菜单的内层循环提前把它删了）
+        old.setParent(None)
         old.deleteLater()
         self._grid = grid
         # 「详细信息」那张表也换一张新的，装资源页那份订单菜单（理由同网格：别让一张表弹两个菜单）
@@ -387,6 +389,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._list_stack.removeWidget(old_rows)
         self._list_stack.insertWidget(1, table)
         old_rows.hide()
+        # 先从页面上摘下来再删：删是排队的，排着的这段时间 findChildren 还找得到它，谁顺手去点它的菜单、读它的名字就撞上一个已经删掉的对象（Win7 点击关实见：P7 那次弹菜单的内层循环提前把它删了）
+        old_rows.setParent(None)
         old_rows.deleteLater()
         self._rows = table
         self._list_stack.setCurrentIndex(1 if showing_rows else 0)

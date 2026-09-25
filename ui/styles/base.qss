@@ -445,19 +445,25 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     color: @{state.error};
 }
 
-/* ── 眼睛助手与它的气泡 ──
-   眼睛本身是 QPainter 画的（颜色读 token，见 eye_assistant.py），
-   这里只管气泡。纯文字，不用图形记号（铁律 5）。 */
+/* ── 眼睛助手、它的说话气泡、四个泡、泡点开的小窗口（2026-09-25 P7：浮到桌面上）──
+ * 眼睛本身是 QPainter 画的（ui/widgets/eye_paint.py，颜色读 token），这里只管那几扇小窗。
+ * 眼睛、说话气泡、四个泡都是**透明的小窗**：底色由里面那张卡片 / 那几颗泡自己画，
+ * 窗口本身必须透明，不然四周留给软阴影的那一圈会是一块灰底。
+ * 配色：泡与气泡按钮的悬停、按下用**眼睛那一族蓝**（2026-09-25 用户「把小眼睛换回本来的蓝配色，
+ * 现在的橙色配色弃用了」），写明的唯一例外——eye.* 那一族只许用在选择器带 eye 的规则上
+ * （tests/test_single_accent.py 锁着）。小窗口本身是普通面板（它装的是页面），照全应用的样子。
+ * 纯文字，不用图形记号（铁律 5）。 */
 
-#eyeAssistant {
+#eyeAssistant,
+#eyeBubbleWin,
+#eyeBubbleMenu {
     background: transparent;
 }
 
-#eyeBubble {
+#eyeBubbleWin #eyeBubble {
     background-color: @{bg.card};
-    border: 1px solid @{border.ctrl};
-    border-left: 3px solid @{accent.chat};
-    border-radius: 8px;
+    border: 1px solid @{border.subtle};
+    border-radius: 12px;
 }
 
 #eyeBubble #eyeBubbleText {
@@ -467,8 +473,8 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 
 #eyeBubble #eyeBubbleBtn {
     background-color: transparent;
-    border: 1px solid @{border.ctrl};
-    border-radius: 6px;
+    border: 1px solid @{border.subtle};
+    border-radius: 14px;
     color: @{text.secondary};
     font-size: 12px;
     padding: 4px 12px;
@@ -476,51 +482,59 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 }
 
 #eyeBubble #eyeBubbleBtn:hover {
-    background-color: @{bg.hover};
+    background-color: @{eye.soft};
+    border-color: @{eye.body};
     color: @{text.primary};
-    border-color: @{accent.chat};
 }
 
-/* ── 点眼睛冒出来的那四个泡（2026-09-23，见 ui/widgets/eye_bubbles.py） ──
- * 容器透明：要的是四片各自浮着的小泡，不是一整块面板。
- * 选择器**不以 QPushButton[btnRole="X"] 结尾**，所以不进
+/* 按下去白字压眼睛蓝用 text.onBrand（恒白）：text.inverse 在深色主题下是深字，压这支蓝只有 4.4:1 */
+#eyeBubble #eyeBubbleBtn:pressed {
+    background-color: @{eye.body};
+    border-color: @{eye.body};
+    color: @{text.onBrand};
+}
+
+/* 四个泡。选择器**不以 QPushButton[btnRole="X"] 结尾**，所以不进
  * tests/test_ui_feedback_offscreen.py 那套「五种按钮角色圆角与三态一致」的射程
- * ——这几颗本来就该比正文按钮更圆更小。 */
-
-#eyeBubbleMenu {
-    background: transparent;
-}
-
-#eyeBubbleKey {
+ * ——这几颗本来就该比正文按钮更圆更小；悬停与按下两态照样都有。 */
+#eyeBubbleMenu #eyeBubbleKey {
     background-color: @{bg.card};
-    border: 1px solid @{accent.primary};
-    border-radius: 14px;
+    border: 1px solid @{border.subtle};
+    border-radius: 16px;
     color: @{text.primary};
     font-size: 13px;
-    padding: 5px 18px;
-    min-height: 28px;
-    min-width: 76px;
+    padding: 6px 16px;
+    min-height: 30px;
+    min-width: 88px;
+    text-align: left;
 }
 
-#eyeBubbleKey:hover {
-    background-color: @{bg.active};
-    border-color: @{accent.primary};
+#eyeBubbleMenu #eyeBubbleKey:hover {
+    background-color: @{eye.soft};
+    border-color: @{eye.body};
 }
 
-/* 按下去时橙底上的字用 text.inverse 不用 text.onBrand：前者两套主题各有一个值
- * （深色下是深字压亮橙、浅色下是白字压深橙），后者恒为白——深色主题里白压 #F5822B
- * 只有 2.9:1，看不清。主按钮那条规则用的就是 text.inverse。 */
-#eyeBubbleKey:pressed {
-    background-color: @{accent.primary};
-    color: @{text.inverse};
+#eyeBubbleMenu #eyeBubbleKey:pressed {
+    background-color: @{eye.body};
+    border-color: @{eye.body};
+    color: @{text.onBrand};
 }
 
-/* ── 泡点开之后那个小浮层（2026-09-23，见 ui/widgets/eye_dock.py） ──
- * 外框由 mark_card 的 QFrame[zjRole="card"] 给（bg.card + 1px border.main + 8px 圆角）；
- * 这里只补「必须不透明」与里面那几行字。浮层盖在工作区上，底透一点点都会串字。 */
-
+/* 小窗口：不透明（D5，半屏那么大一扇半透明窗在 Win7 上每重画一次都要推一整张分层位图）。
+ * 小窗那一种直角 1 像素边；半屏那一种贴着屏幕右边，只在左边留一道细线。 */
 #eyeDock {
     background-color: @{bg.card};
+    border: 1px solid @{border.main};
+    border-radius: 0px;
+}
+
+#eyeDock[dockMode="half"] {
+    border: none;
+    border-left: 1px solid @{border.subtle};
+}
+
+#eyeDock #eyeDockHead {
+    background: transparent;
 }
 
 #eyeDock #eyeDockTitle {

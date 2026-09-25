@@ -198,6 +198,14 @@ CONTRAST_PAIRS = [
     ("accent.primary", "bg.sidebar", 3.0, "侧栏上的焦点框"),
     ("state.error", "bg.sidebar", 3.0, "侧栏上的卡住角标"),
     ("text.primary", "accent.soft", 4.5, "淡紫底上的正文"),
+    # 2026-09-25 小眼睛换回本来的蓝（eye.* 一族只给眼睛本身和它自己的泡用，口径见 theme.py）
+    ("text.onBrand", "eye.body", 4.5, "按下去的泡：白字压眼睛蓝（text.inverse 深色下只有 4.4:1，别用它）"),
+    ("text.primary", "eye.soft", 4.5, "泡悬停时淡蓝底上的字"),
+    ("eye.body", "eye.soft", 3.0, "淡蓝底上的蓝描边 / 蓝图形"),
+    ("eye.body", "bg.app", 3.0, "眼睛底盘压页面底"),
+    ("eye.sclera", "eye.body", 3.0, "眼白压底盘"),
+    ("eye.pupil", "eye.sclera", 4.5, "瞳孔压眼白"),
+    ("eye.speaking", "bg.app", 3.0, "说话时的外圈（外圈底下垫一道 bg.app，跟它比）"),
 ]
 
 

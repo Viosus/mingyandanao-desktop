@@ -1454,9 +1454,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     def _sync_eye(self, state: str) -> None:
         """把 AI 的忙闲状态告诉眼睛（用户反馈第 3 条：互动感）。
 
+        **走壳层注入的 `eye_state_handler`**（同 `navigate_handler`），不再 `self.window()` 去找
+        （2026-09-25，P7）：对话页被眼睛的小窗整页借走时，`window()` 是那扇小窗，找不到
+        `set_eye_state`——状态就这么一声不吭地停止更新了，而人正对着小窗等它回答。
         壳层没接眼睛时（单页测试）静默跳过——对话页不该依赖壳层存在。
         """
-        window = self.window()
-        setter = getattr(window, "set_eye_state", None)
-        if callable(setter):
-            setter(state)
+        handler = getattr(self, "eye_state_handler", None)
+        if callable(handler):
+            try:
+                handler(state)
+            except RuntimeError:
+                pass                # 眼睛已经拆了（关窗时）

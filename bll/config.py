@@ -347,7 +347,10 @@ def update_ui_config(**patch) -> dict:
 #: 界面配置的版本。2 = 明言大脑电脑版（浅色为缺省、得到式外壳）
 UI_CONFIG_VERSION = 2
 
-#: 老模板里眼睛的缺省偏移。等于它就说明「没人拖过」，迁移时交还给代码缺省
+#: 老模板里眼睛的缺省偏移。等于它就说明「没人拖过」，迁移时交还给代码缺省。
+#: 2026-09-25（P7）起代码缺省是 [0, 200]、量的是屏幕可用区（眼睛浮到桌面上了，
+#: `ui/widgets/eye_assistant.EYE_DEFAULTS`）——交还之后没人拖过的眼睛正好落成贴右边的那枚边签，
+#: 这一步因此不用改。人拖过的位置不动：老数字照样是合法的距离，只是改按屏幕量、钳进可用区（D9）。
 _OLD_EYE_OFFSET = [16, 96]
 
 
@@ -356,7 +359,7 @@ def _ui_version(cfg) -> int:
         return 1
     try:
         return int(cfg.get("ui_version") or 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):     # yaml 的 .inf 读出来是无穷大
         return 1
 
 
@@ -395,6 +398,20 @@ def load_ui_template() -> dict:
         return {}
 
 
+def is_legacy_eye_offset(cfg: dict, offset) -> bool:
+    """这一格眼睛偏移是不是「老模板抄来、没人动过的」那个 [16, 96]（配置版本也还是老的）。
+
+    P7 复核（2026-09-25）：迁移只在数据盘上**有** ui.yaml 时才跑；没有的机器读的是装机那天冻在
+    安装目录里的老模板，[16, 96] 当年是按主窗口量的，现在会被当成按屏幕量——眼睛摆在一个谁都没选过的
+    位置上，等哪天别的设置一写盘、下次启动迁移一跑，它又跳到新缺省去。读眼睛位置时与迁移用同一条判据。
+    """
+    try:
+        return (_ui_version(cfg if isinstance(cfg, dict) else {}) < UI_CONFIG_VERSION
+                and list(offset or []) == _OLD_EYE_OFFSET)
+    except TypeError:
+        return False
+
+
 def migrate_ui_config() -> bool:
     """老机器的 ui.yaml 升到 `UI_CONFIG_VERSION`。改了返回 True；不用改 / 改不了返回 False。
 
@@ -419,7 +436,7 @@ def migrate_ui_config() -> bool:
     eye = data.get("eye")
     if isinstance(eye, dict):
         eye = dict(eye)
-        if list(eye.get("offset") or []) == _OLD_EYE_OFFSET:
+        if is_legacy_eye_offset(data, eye.get("offset")):
             eye.pop("offset", None)
         eye.pop("tips", None)
         data["eye"] = eye

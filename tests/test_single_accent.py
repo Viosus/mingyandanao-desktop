@@ -10,6 +10,11 @@
 截图 + 像素普查取证：接单页一屏上绿页标题、绿主按钮、绿页签下划线、绿阶段线，
 配橙输入框、琥珀「发送」、褐橙底栏——四维度色与两支品牌绿一个都没退。
 
+**2026-09-25 写明一个例外**：用户拍板「把小眼睛换回本来的蓝配色，现在的橙色配色弃用了」——
+只有小眼睛本身和它自己的泡回到 2026-08-28 建它时的蓝（``eye.*`` 一族，见 theme.py）。
+例外按名单放行（文件末尾第 5 节），并且锁住它不外溢：那支蓝只许出现在眼睛那一族里、
+QSS 里只许用在眼睛自己的规则上、Python 里只许眼睛那几个模块取它。其余的纪律一条没松。
+
 这里锁四件事：
 1. QSS 里不许再引用绿族 token，也不许再手抄绿的 rgba；
 2. QSS 里不许再有 `QWidget[themeKey=…]` 那一族规则——它靠设置页改主题时整树重抛光才翻色，
@@ -242,3 +247,71 @@ def test_db_status_line_is_not_truncated_into_half_a_sentence(monkeypatch) -> No
     assert win._footer._stats.toolTip() == long_reason      # noqa: SLF001
     assert win._footer.status_text == "公司数据库未连接", "左边不能同时写着「系统运行正常」"
     win.close()
+
+
+# ---------------------------------------------------------------- 5. 写明的唯一例外：小眼睛的蓝
+
+#: 2026-09-25 用户拍板「把小眼睛换回本来的蓝配色，现在的橙色配色弃用了」。这一族是
+#: 「只留一支强调色」**唯一**写明的例外——按名单放行；名单外冒出一个新的 eye.* 键也要红，
+#: 加一个就得有人来这儿过一眼，免得「眼睛那一族」悄悄长成第二套强调色。
+_EYE_EXCEPTION = ("eye.body", "eye.soft", "eye.sclera", "eye.pupil", "eye.speaking")
+#: 2026-08-28 建眼睛时的 brand.blue（那个键 2026-09-15 退休，值现在由 eye.body 承接）
+_ORIGINAL_EYE_BLUE = {"dark": "#1f6feb", "light": "#1257c4"}
+#: 眼睛那一族只许这些 Python 文件取：主题表本身、ui/widgets/eye_*.py、activity/eye_*.py
+_EYE_MODULE_RE = re.compile(r"^(bll/widgets/theme\.py|ui/widgets/eye_\w+\.py|activity/eye_\w+\.py)$")
+_QSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+
+
+def _is_that_blue(hex_color: str) -> bool:
+    """当年那支蓝那一路：饱和、不太深不太浅的蓝到青（色相 185-232 度）。
+    底色那几档冷深灰（饱和度不到 0.5）与近白的淡底（亮度过 0.85）不算。"""
+    hue, lum, sat = _hls(hex_color)
+    return 185 <= hue <= 232 and sat > 0.5 and 0.15 < lum < 0.85
+
+
+def test_the_eye_family_is_exactly_the_documented_exception() -> None:
+    for mode in ("dark", "light"):
+        t = theme.tokens(mode)
+        family = {k for k in t if k.startswith("eye.")}
+        assert family == set(_EYE_EXCEPTION), \
+            f"{mode}：眼睛那一族多了或少了键：{sorted(family ^ set(_EYE_EXCEPTION))}"
+        assert t["eye.body"].lower() == _ORIGINAL_EYE_BLUE[mode], \
+            f"{mode}：eye.body 该是建眼睛时那支蓝 {_ORIGINAL_EYE_BLUE[mode]}"
+        assert _is_that_blue(t["eye.body"]), mode
+        for key in _EYE_EXCEPTION:
+            hue, _lum, sat = _hls(t[key])
+            assert not (15 <= hue <= 45 and sat > 0.5), f"{mode} {key}={t[key]} 还是橙（橙已弃用）"
+        # 例外只给眼睛，不许顺手改掉全应用那支强调色
+        assert not _is_that_blue(t["accent.primary"]), f"{mode}：accent.primary 不许跟着变蓝"
+
+
+def test_the_old_blue_does_not_come_back_outside_the_eye() -> None:
+    """放行只放眼睛那一族：别的键一个都不许是那支蓝——否则就是第二支强调色回来了。"""
+    for mode in ("dark", "light"):
+        t = theme.tokens(mode)
+        bad = [f"{k}={v}" for k, v in t.items() if k not in _EYE_EXCEPTION and _is_that_blue(v)]
+        assert not bad, f"{mode}：眼睛之外又出现了那支蓝：{bad}"
+
+
+def test_qss_uses_the_eye_family_only_on_the_eye() -> None:
+    """QSS 里 @{eye.*} 只许写在选择器带 eye 的规则里（#eyeBubbleKey 这类），别处一律 accent.primary。"""
+    bad = []
+    for path, body in _qss_bodies():
+        for selector, rule in _QSS_RULE_RE.findall(body):
+            if "@{eye." in rule and "eye" not in selector.lower():
+                bad.append(f"{path.name}: {selector.strip()[:60]}")
+    assert not bad, "眼睛的蓝用到了眼睛之外的规则上：\n" + "\n".join(bad)
+
+
+def test_python_takes_the_eye_family_only_in_eye_modules() -> None:
+    bad = []
+    for folder in ("activity", "ui", "bll"):
+        for path in sorted((ROOT / folder).rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            text = path.read_text(encoding="utf-8-sig")
+            used = [k for k in _EYE_EXCEPTION if f'"{k}"' in text or f"'{k}'" in text]
+            if used and not _EYE_MODULE_RE.match(rel):
+                bad.append(f"{rel}: {used}")
+    assert not bad, "眼睛之外的模块取了眼睛的蓝：\n" + "\n".join(bad)

@@ -1,5 +1,11 @@
 """设计 Token：深/浅两套语义色 + 尺寸，是全应用配色的**唯一真值源**。
 
+**2026-09-25 小眼睛换回蓝**：用户拍板「把小眼睛换回本来的蓝配色，现在的橙色配色弃用了」。
+全应用仍只留一支强调色（下面那支得到紫）；**只有小眼睛本身和它自己的泡**回到 2026-08-28
+建它时的蓝（当年的 ``brand.blue``），收成 ``eye.*`` 一族。这是「只留一支强调色」唯一写明的例外，
+``tests/test_single_accent.py`` 按名单放行、并锁住这一族不许外溢到别处。画法在
+``ui/widgets/eye_paint.py``。
+
 **2026-09-24 改版（明言大脑电脑版，照抄「得到大脑」电脑版）**——这一节压过下面的旧口径：
 - 用户：界面「完全照抄得到大脑的设计」，被问到配色时拍板**「连强调色也照抄得到」**。
   于是**浅色是缺省**，强调色从橙换成得到的紫；**仍然只留一支强调色**（09-15 的纪律留着，
@@ -105,6 +111,19 @@ DARK: dict[str, str] = {
     "border.card": "#1c2433",
     "border.search": "#2a3344",
     "shadow.base": "#000000",
+    # 小眼睛自己的一族（2026-09-25 用户拍板「把小眼睛换回本来的蓝配色，现在的橙色配色弃用了」）。
+    # 只给眼睛本身和它自己的泡用，别处一律还是 accent.primary（test_single_accent 锁着）。
+    # - eye.body 就是 2026-08-28 建眼睛时的 brand.blue（那个键 09-15 退休了，值在这里）；
+    # - 瞳孔两套都是深色：P3 那版拿 text.primary / bg.app 当眼白与瞳孔，浅色主题下两者对调，
+    #   瞳孔成了白的；
+    # - 按下去的泡用 text.onBrand（恒白）压 eye.body——text.inverse 在深色下是深字，压这支蓝只有 4.4:1；
+    # - 状态外圈（在想 / 在忙 = state.warn 黄，出错 = state.error，说话 = eye.speaking）画在底盘**外面**、
+    #   垫一道 bg.app：浅色主题的状态色是为白底调的，直接压蓝底盘只有 1.2:1，等于没画。
+    "eye.body": "#1f6feb",          # 眼球底盘 / 贴边半胶囊
+    "eye.soft": "#10203d",          # 泡悬停时的淡蓝底
+    "eye.sclera": "#e8edf4",        # 眼白，也是瞳孔上那点高光
+    "eye.pupil": "#05070c",         # 瞳孔（两套都深）
+    "eye.speaking": "#53B2CF",      # 说话时的外圈（当年的 accent.chat 青）
     # 状态色。state.ok 是语义成功色，**界面上不用**（test_orange_only 锁着），留给报表层
     "state.ok": "#34c98a",
     "state.warn": "#F0C24B",        # 黄：与橙拉开，警示才跳得出来（压 bg.app ≈ 12:1）
@@ -208,6 +227,13 @@ LIGHT: dict[str, str] = {
     "border.card": "#ECECEE",
     "border.search": "#DEDEE1",
     "shadow.base": "#1D2129",    # QPainter 画软阴影时配 alpha 用
+    # 小眼睛自己的一族（2026-09-25 用户拍板「把小眼睛换回本来的蓝配色，现在的橙色配色弃用了」，
+    # 口径见 DARK 那一段）。浅色值是当年 brand.blue / accent.chat 的浅色版
+    "eye.body": "#1257c4",
+    "eye.soft": "#EAF2FF",
+    "eye.sclera": "#ffffff",
+    "eye.pupil": "#0b1220",
+    "eye.speaking": "#1c6f8a",
 }
 
 _MODES = {"dark": DARK, "light": LIGHT}

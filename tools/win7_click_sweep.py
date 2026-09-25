@@ -76,7 +76,10 @@ def main() -> int:
     # ---- 每一张表的右键菜单：真的建、真的 exec ----
     for key, page in pages.items():
         for table in page.findChildren(QTableWidget):
-            name = table.objectName() or table.__class__.__name__
+            try:
+                name = table.objectName() or table.__class__.__name__
+            except RuntimeError:
+                continue        # 排着队等删的控件（换了一张新的那种），上一次弹菜单时已经删了
             # 有几张表是「建着不挂」的（接单页的任务单表），照样要点——用户看不见它，
             # 但它的菜单代码与别的表共用一份，炸了就是全仓的事
             try:
@@ -100,7 +103,10 @@ def main() -> int:
     n_grids = 0
     for key, page in pages.items():
         for grid in page.findChildren(CardGridView):
-            name = grid.objectName() or grid.__class__.__name__
+            try:
+                name = grid.objectName() or grid.__class__.__name__
+            except RuntimeError:
+                continue            # 同上面表格那一段：排着队等删、已经删掉的那一张
             try:
                 for ms in (60, 200, 500):
                     QTimer.singleShot(ms, close_popups)

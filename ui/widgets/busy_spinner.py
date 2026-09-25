@@ -6,7 +6,7 @@ QLabel 文字说「正在……」。字不会动，人分不出"在跑"和"卡�
 
 **为什么自己画而不用字符拼**：`◐◓◑` `⣾⣽` 这种转圈是象形字符，铁律 5 禁的就是它，
 `tests/test_plain_text_ui.py` 也扫得到。QPainter 画的圆弧不是文字，不在那条规矩的射程里
-（先例：`ui/widgets/eye_widget.py` 与 `eye_assistant.py` 都是自绘动画）。
+（先例：`ui/widgets/eye_assistant.py` 那只眼睛是自绘动画，画法在 `eye_paint.py`）。
 用户当天同时拍板「禁 emoji 继续，只放行界面元素」——这就是界面元素那一类。
 
 **必须守住的一条：停下来的时候真的要把定时器停掉。**

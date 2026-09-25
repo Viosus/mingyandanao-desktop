@@ -1,17 +1,23 @@
-"""点眼睛冒四个泡、泡开小浮层（离屏）。2026-09-23 用户拍板。
+"""点眼睛冒四个泡、泡开小窗口（离屏）。2026-09-23 用户拍板；2026-09-25（P7）随眼睛浮到桌面上。
 
 原话：「单击它的时候它头上会冒出四个泡，对话、格式、核对、工作台，点击就可以使用功能」，
-外加对话 / 格式 / 核对三个小页面各自长什么样。
+外加对话 / 格式 / 核对三个小页面各自长什么样。泡上的字 2026-09-24 随页面改名成
+明言AI / 整理 / 核对 / 工作台。
 
-**这一份用例真正盯着的是「借了要还」**——浮层不自己写业务，它把三页上的控件借过来摆；
+**这一份用例真正盯着的是「借了要还」**——小窗不自己写业务，它把三页上的控件借过来摆；
 借了不还，那一页就从此少一块，而人会以为功能没了（同 `page_window` 那条
 「关窗必须把页面还回去」）。所以每一条都比「原来在哪一格、stretch 多少、藏没藏」。
 
-另外四条：
-- 四个泡的字就是用户说的那四个词，顺序也是他说的那个顺序；
-- 浮层不许跑出窗口（跑出去的那一半里可能正好是「确认转换」）；
+另外几条：
+- 四个泡的字就是那四个词，顺序也是用户说的那个顺序；
+- 小窗与泡不许跑出眼睛那块屏的可用区（跑出去的那一半里可能正好是「确认转换」）；
 - 核对那个小页面**不自动跑**，框里那句「正在读…」要跟着改掉（没人在读却说正在读是假话）；
-- 泡与浮层上的字守纯文字铁律（这几个新控件不在 `test_plain_text_ui` 的射程里，自己扫）。
+- 泡与小窗上的字守纯文字铁律（这几个控件不在 `test_plain_text_ui` 的射程里，自己扫）；
+- 2026-09-25 起小窗是**眼睛名下能拿焦点的工具窗**（不是 Popup）：Alt+F4 也得把借的东西还回去，
+  从借来的那几件上点出来的对话框挂在小窗名下。
+
+**对话借进小窗走眼睛右键的「打开小对话框」**（`_dock_chat`）：改版计划定稿，主窗口摆在桌面上时
+「明言AI」那个泡开的是窗里右半边的明言AI 栏，不是小窗（那两条规矩锁在 test_eye_desktop_offscreen）。
 """
 
 from __future__ import annotations
@@ -28,7 +34,7 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QBoxLayout,
@@ -41,21 +47,53 @@ from PySide6.QtWidgets import (  # noqa: E402
 _app = QApplication.instance() or QApplication([])
 
 
+#: 这一条用例建的主窗口（跑完由下面那个 fixture 关掉）
+_OPEN: list = []
+
+
+@pytest.fixture(autouse=True)
+def _close_windows():
+    """每条用例跑完把它建的主窗口关掉：眼睛、泡、小窗是桌面上的顶层窗（2026-09-25），
+    关主窗口走 `EyeController.dispose`——还借走的东西、摘泡的应用级过滤器、停眼睛的计时器。
+    主窗口本身照旧不攒着（见 `_win`），关完就放手。"""
+    yield
+    while _OPEN:
+        win = _OPEN.pop()
+        try:
+            win.close()
+        except RuntimeError:
+            pass
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 def _win():
     """一条用例一扇窗（照 `test_v041_layout.py` 的 `win` fixture）。
 
-    **不要把它们攒进一个模块级清单**：主窗口带着 12 个页面，一扇就是几十 MB，
-    而眼睛那只 60ms 的计时器在它活着的时候一直在跑——攒满一整个文件之后，
-    后面所有用例都被这几十扇窗拖着走（实测整套 pytest 的常驻内存涨到 1.6GB）。
-    用例里的局部变量在这一条跑完之前一直持着它，`test_eye_offscreen` 那个
-    「宿主被回收、子控件成野指针」的坑在这儿不成立——那边回收的是**别人**的爹。
+    **不要把它们攒进一个模块级清单留到最后**：主窗口带着 12 个页面，一扇就是几十 MB，
+    攒满一整个文件之后，后面所有用例都被这几十扇窗拖着走（实测整套 pytest 的常驻内存涨到 1.6GB）。
+    `_OPEN` 只存到这一条跑完：fixture 关掉它、放手。关的时候眼睛那几扇桌面上的窗跟着藏起来、
+    计时器停掉；万一有哪扇主窗口没关就被析构了，`destroyed` 连着的 hide / deleteLater 兜底。
     """
     from activity.main_window import MainWindow
 
     win = MainWindow()
     win.resize(1440, 900)
     win.show()
+    _app.processEvents()
+    _OPEN.append(win)
     return win
+
+
+def _dock_chat(win) -> None:
+    """把对话借进眼睛头上那扇小窗：眼睛右键「打开小对话框」（主窗口在不在桌面上都开小窗）。"""
+    win._on_eye_menu("chat")                                 # noqa: SLF001
+    assert win._dock.current_key() == "chat"                 # noqa: SLF001
+
+
+def _inside(area: QRect, rect: QRect) -> bool:
+    return (rect.x() >= area.x() and rect.y() >= area.y()
+            and rect.x() + rect.width() <= area.x() + area.width()
+            and rect.y() + rect.height() <= area.y() + area.height())
 
 
 def _seat(widget: QWidget):
@@ -105,7 +143,7 @@ def test_clicking_the_eye_pops_four_bubbles() -> None:
     win._eye.clicked.emit()                                  # noqa: SLF001
     assert win._bubbles.isVisible()                          # noqa: SLF001
     assert [b.text() for b in win._bubbles.buttons()] == [    # noqa: SLF001
-        "对话", "格式", "核对", "工作台"]
+        "明言AI", "整理", "核对", "工作台"]
 
 
 def test_clicking_the_eye_again_puts_them_away() -> None:
@@ -115,34 +153,43 @@ def test_clicking_the_eye_again_puts_them_away() -> None:
     assert not win._bubbles.isVisible()                      # noqa: SLF001
 
 
-def test_the_bubbles_sit_above_the_eye_and_inside_the_window() -> None:
+def _chip_span(bubbles) -> tuple[int, int]:
+    """四颗泡在屏幕上的上沿与下沿（泡那扇窗四周有一圈留给阴影的空，不算）。"""
+    tops, bottoms = [], []
+    for btn in bubbles.buttons():
+        tops.append(btn.mapToGlobal(btn.rect().topLeft()).y())
+        bottoms.append(btn.mapToGlobal(btn.rect().bottomLeft()).y())
+    return min(tops), max(bottoms)
+
+
+def test_the_bubbles_sit_above_the_eye_and_inside_the_screen() -> None:
     win = _win()
     win._eye.set_corner("br", (16, 96))                      # noqa: SLF001
     win._eye.clicked.emit()                                  # noqa: SLF001
     bubbles, eye = win._bubbles, win._eye                    # noqa: SLF001
-    assert bubbles.y() + bubbles.height() <= eye.y() + 1, "泡该冒在眼睛头上"
-    parent = eye.parentWidget()
-    assert bubbles.x() >= 0 and bubbles.y() >= 0
-    assert bubbles.x() + bubbles.width() <= parent.width() + 1
-    assert bubbles.y() + bubbles.height() <= parent.height() + 1
+    _top, bottom = _chip_span(bubbles)
+    assert bottom <= eye.body_geometry().top(), "泡该冒在眼睛头上"
+    assert bubbles.isWindow() and bubbles.parentWidget() is eye
+    assert _inside(eye.area(), bubbles.geometry()), "泡跑出屏幕了"
 
 
 def test_bubbles_flip_below_when_the_eye_is_at_the_top() -> None:
-    """眼睛贴着窗口顶时头上没地方——摆到它脚下，别摆到窗外（摆出去等于没冒）。"""
+    """眼睛贴着屏幕顶时头上没地方——摆到它脚下，别摆到屏幕外（摆出去等于没冒）。"""
     win = _win()
     win._eye.set_corner("tl", (16, 0))                       # noqa: SLF001
     win._eye.clicked.emit()                                  # noqa: SLF001
     bubbles, eye = win._bubbles, win._eye                    # noqa: SLF001
-    assert bubbles.y() >= eye.y(), "顶上放不下就该翻到下面"
-    assert bubbles.y() >= 0
+    top, _bottom = _chip_span(bubbles)
+    assert top >= eye.body_geometry().bottom(), "顶上放不下就该翻到下面"
+    assert _inside(eye.area(), bubbles.geometry())
 
 
 def test_the_bubbles_go_away_when_one_is_picked() -> None:
     win = _win()
     win._eye.clicked.emit()                                  # noqa: SLF001
-    win._bubbles.buttons()[0].click()                        # noqa: SLF001
+    win._bubbles.buttons()[1].click()                        # noqa: SLF001 - 「整理」
     assert not win._bubbles.isVisible()                      # noqa: SLF001
-    assert win._dock.current_key() == "chat"                 # noqa: SLF001
+    assert win._dock.current_key() == "format"               # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 借了要还
@@ -183,10 +230,9 @@ def test_the_chat_panel_borrows_the_whole_page_and_restores_the_splitter(mode_be
     before = _seat(chat)
     sizes_before = list(win._split.sizes())                  # noqa: SLF001
 
-    win._on_bubble_picked("chat")                            # noqa: SLF001
-    assert win._dock.current_key() == "chat"                 # noqa: SLF001
+    _dock_chat(win)
     assert win.chat_mode() == "dock"
-    assert win._dock.isAncestorOf(chat), "对话页没进小浮层"   # noqa: SLF001
+    assert win._dock.isAncestorOf(chat), "对话页没进小窗"     # noqa: SLF001
     assert not win.is_chat_open(), "对话页借走了，右边那一格该收起来"
     assert win._chat_holder.isHidden(), "收起 = hide()，不是宽 0"  # noqa: SLF001
     assert win.is_workspace_open(), "对话借走了，工作区该铺满"
@@ -336,18 +382,18 @@ def test_adding_a_box_puts_it_in_the_panel_not_on_the_hidden_page() -> None:
 
 # ---------------------------------------------------------------- 摆位与大小
 
-def test_the_panel_stays_inside_the_window_when_it_shrinks() -> None:
-    """三个小页面都要跟着缩回可视区——跑到窗外的那一半里可能正好是「确认转换」。"""
+def test_the_panel_follows_a_screen_that_shrinks() -> None:
+    """三个小页面都要跟着缩回眼睛那块屏的可用区——跑到屏外的那一半里可能正好是「确认转换」。
+    2026-09-25 起跟的是屏幕（插拔屏、任务栏挪了），不再是主窗口的大小。"""
+    small = QRect(0, 0, 520, 420)
     for key in ("chat", "format", "check"):
         win = _win()
         win._dock.open_for(key, win._eye)                    # noqa: SLF001
-        win.resize(520, 420)
-        _app.processEvents()
+        win._eye_ctl.set_screens_provider(lambda: [("", QRect(small))])   # noqa: SLF001
+        win._eye_ctl.on_screens_changed()                    # noqa: SLF001
         dock = win._dock                                     # noqa: SLF001
-        parent = dock.parentWidget()
-        assert dock.x() >= 0 and dock.y() >= 0, key
-        assert dock.x() + dock.width() <= parent.width() + 1, key
-        assert dock.y() + dock.height() <= parent.height() + 1, key
+        assert _inside(small, dock.geometry()), (key, dock.geometry())
+        assert _inside(small, win._eye.geometry()), key      # noqa: SLF001
         win._dock.close_dock()                               # noqa: SLF001
 
 
@@ -360,12 +406,15 @@ def test_the_new_surfaces_are_plain_text() -> None:
 
     win = _win()
     win._eye.clicked.emit()                                  # noqa: SLF001
+    win._eye.say("一句引导。", actions=(("知道了", "ok"), ("别再提示", "never")))  # noqa: SLF001
     win._dock.open_for("check", win._eye)                    # noqa: SLF001
 
     texts: list[str] = []
-    for root in (win._bubbles, win._dock, win._eye):         # noqa: SLF001
+
+    def collect(root) -> None:
         for widget in [root, *root.findChildren(QWidget)]:
-            for getter in ("text", "toolTip", "placeholderText"):
+            for getter in ("text", "toolTip", "placeholderText", "windowTitle",
+                           "accessibleName"):
                 fn = getattr(widget, getter, None)
                 if callable(fn):
                     texts.append(str(fn() or ""))
@@ -373,6 +422,13 @@ def test_the_new_surfaces_are_plain_text() -> None:
                 texts.extend(widget.itemText(i) for i in range(widget.count()))
             if isinstance(widget, QLabel):
                 texts.append(widget.text())
+
+    # 眼睛名下的每一扇窗都算（泡、说话气泡、小窗）——它们现在是各自的顶层窗
+    for root in (win._bubbles, win._dock, win._eye, win._eye.bubble()):   # noqa: SLF001
+        collect(root)
+    win._dock.close_dock()                                   # noqa: SLF001
+    _dock_chat(win)                                          # 对话借进来时面板头那几颗键也扫
+    collect(win._dock)                                       # noqa: SLF001
     for text in texts:
         assert not _pictograph_in(text), f"界面文字里有象形字符: {text!r}"
         # Markdown 记号同样禁（`test_plain_text_ui` 扫的是同一份名单）：
@@ -391,8 +447,7 @@ def test_expanding_the_chat_column_while_it_is_docked_really_expands_it(mode_bef
     """
     win = _win()
     _put_chat(win, mode_before)
-    win._on_bubble_picked("chat")                            # noqa: SLF001
-    assert win._dock.current_key() == "chat"                 # noqa: SLF001
+    _dock_chat(win)
     assert not win.is_chat_open()
     assert "打开" in win._content_header._chat_btn.toolTip()  # noqa: SLF001
 
@@ -409,7 +464,7 @@ def test_expanding_the_chat_column_while_it_is_docked_really_expands_it(mode_bef
 def test_asking_ai_from_a_table_goes_to_the_docked_chat() -> None:
     """对话正浮在小页面里时，右键「问 AI」填在那儿——别把人正用着的浮层收掉。"""
     win = _win()
-    win._on_bubble_picked("chat")                            # noqa: SLF001
+    _dock_chat(win)
     win._ask_ai("这一单的料单有几行？")                        # noqa: SLF001
     assert win._dock.current_key() == "chat", "浮层被收掉了"  # noqa: SLF001
     assert "料单" in win._chat._input.toPlainText()          # noqa: SLF001
@@ -449,12 +504,26 @@ def test_a_broken_panel_size_in_the_config_still_opens(monkeypatch) -> None:
     就是「点了没反应」，而那正是这一整笔要治的病。"""
     import bll.config as cfg_mod
 
+    from bll.widgets.theme import T
+
     for bad in ({"width": -5, "height": 0}, {"width": "abc"}, {"width": None}):
         monkeypatch.setattr(cfg_mod, "load_ui_config",
                             lambda bad=bad: {"eye": {"enabled": True, "panel": bad}})
         win = _win()
         win._dock.open_for("format", win._eye)               # noqa: SLF001
         assert win._dock.width() >= 200 and win._dock.height() >= 160, bad
+        win._dock.close_dock()                               # noqa: SLF001
+
+    # 半屏那一种：占几成写歪了（不是数、负数、大于 1）也得开得出来，而且不许比屏幕还宽
+    for ratio in ("abc", -1, 5):
+        monkeypatch.setattr(cfg_mod, "load_ui_config",
+                            lambda ratio=ratio: {"eye": {"enabled": True,
+                                                         "panel": {"half_ratio": ratio}}})
+        win = _win()
+        win._dock.open_for("chat", win._eye, mode="half")    # noqa: SLF001
+        area = win._eye.area()                               # noqa: SLF001
+        assert T.px(240) <= win._dock.width() <= area.width(), ratio     # noqa: SLF001
+        assert win._dock.height() == area.height(), ratio    # noqa: SLF001
         win._dock.close_dock()                               # noqa: SLF001
 
 
@@ -467,7 +536,7 @@ def test_a_file_dropped_into_the_docked_chat_shows_a_card(tmp_path) -> None:
     from ui.widgets.file_drop import FileDropCard
 
     win = _win()
-    win._on_bubble_picked("chat")                            # noqa: SLF001
+    _dock_chat(win)
     chat = win._pages["chat"]                                # noqa: SLF001
     sample = tmp_path / "料单.csv"
     sample.write_text("编号,宽,高\nBL-1,100,200\n", encoding="utf-8-sig")
@@ -515,7 +584,7 @@ def test_a_file_the_ai_made_shows_up_in_the_small_chat(tmp_path) -> None:
     from ui.widgets.file_drop import FileResultCard
 
     win = _win()
-    win._on_bubble_picked("chat")                            # noqa: SLF001
+    _dock_chat(win)
     chat = win._pages["chat"]                                # noqa: SLF001
     made = tmp_path / "加工承揽合同.xlsx"
     made.write_bytes(b"x")
@@ -568,38 +637,41 @@ def test_a_real_mouse_click_on_a_bubble_actually_opens_the_panel() -> None:
     QWidgetWindow（QWindow，不是 QWidget），泡那道「点了别处就收起来」的过滤器
     照着它找不到爹，于是按下那一刻泡就没了、松手时按钮已经不在——四个泡点哪个
     都没反应，而所有 `btn.click()` 的用例照样全绿（那条路不经过应用级过滤器）。
-    这一条必须走 windowHandle，别改回 btn.click()。
+    这一条必须走 windowHandle，别改回 btn.click()。2026-09-25 起泡是眼睛名下自己的一扇窗，
+    点的是**泡那扇窗**的 windowHandle（点「整理」：主窗口在桌面上时它开小窗）。
     """
-    from PySide6.QtCore import QPoint
     from PySide6.QtTest import QTest
 
     win = _win()
     QTest.qWaitForWindowExposed(win)
-    _app.processEvents()
     win._eye.clicked.emit()                                  # noqa: SLF001
+    bubbles = win._bubbles                                   # noqa: SLF001
+    QTest.qWaitForWindowExposed(bubbles)
     _app.processEvents()
-    assert not win._bubbles.isHidden()                       # noqa: SLF001
+    assert not bubbles.isHidden()
 
-    btn = win._bubbles.buttons()[0]                          # noqa: SLF001
-    at = btn.mapTo(win, btn.rect().center())
-    QTest.mouseClick(win.windowHandle(), Qt.MouseButton.LeftButton,
+    btn = bubbles.buttons()[1]                               # 「整理」
+    at = btn.mapTo(bubbles, btn.rect().center())
+    QTest.mouseClick(bubbles.windowHandle(), Qt.MouseButton.LeftButton,
                      Qt.KeyboardModifier.NoModifier, QPoint(at.x(), at.y()))
     _app.processEvents()
-    assert win._dock.current_key() == "chat", "真鼠标点了泡，浮层没开出来"  # noqa: SLF001
+    assert win._dock.current_key() == "format", "真鼠标点了泡，小窗没开出来"  # noqa: SLF001
 
 
 def test_a_real_mouse_click_on_the_eye_toggles_the_bubbles() -> None:
-    """同一条路的另一半症状：连点两次眼睛，泡要收得起来。"""
-    from PySide6.QtCore import QPoint
+    """同一条路的另一半症状：连点两次眼睛，泡要收得起来。点的是**眼睛那扇窗**的 windowHandle，
+    别改回 btn.click()（理由同上一条）。两次分开的点击不会被当成双击（QTest 每次松手之后
+    都把双击间隔让过去了）。"""
     from PySide6.QtTest import QTest
 
     win = _win()
     QTest.qWaitForWindowExposed(win)
-    _app.processEvents()
     eye = win._eye                                           # noqa: SLF001
-    at = eye.mapTo(win, eye.rect().center())
+    QTest.qWaitForWindowExposed(eye)
+    _app.processEvents()
+    at = eye.rect().center()
     for expect in (True, False):
-        QTest.mouseClick(win.windowHandle(), Qt.MouseButton.LeftButton,
+        QTest.mouseClick(eye.windowHandle(), Qt.MouseButton.LeftButton,
                          Qt.KeyboardModifier.NoModifier, QPoint(at.x(), at.y()))
         _app.processEvents()
         assert (not win._bubbles.isHidden()) is expect       # noqa: SLF001
@@ -749,7 +821,7 @@ def test_navigating_while_the_chat_floats_is_not_swallowed(mode_before) -> None:
     """
     win = _win()
     _put_chat(win, mode_before)
-    win._on_bubble_picked("chat")                            # noqa: SLF001
+    _dock_chat(win)
     win._go("check")                                         # noqa: SLF001
     _app.processEvents()
     assert win.current_page_key() == "check"
@@ -775,7 +847,7 @@ def test_the_chat_header_inside_the_dock_speaks_for_the_dock() -> None:
     """
     win = _win()
     _put_chat(win, "panel")
-    win._on_bubble_picked("chat")                            # noqa: SLF001
+    _dock_chat(win)
     _app.processEvents()
     assert win._chat.host_mode() == "dock"                   # noqa: SLF001
     win._chat._header._collapse_btn.click()                  # noqa: SLF001
@@ -783,7 +855,7 @@ def test_the_chat_header_inside_the_dock_speaks_for_the_dock() -> None:
     assert win._dock.current_key() == "", "「收起」没收浮窗"  # noqa: SLF001
     assert win.chat_mode() == "panel" and win._chat.host_mode() == "panel"  # noqa: SLF001
 
-    win._on_bubble_picked("chat")                            # noqa: SLF001
+    _dock_chat(win)
     win._chat._header._open_full_btn.click()                 # noqa: SLF001
     _app.processEvents()
     assert win._dock.current_key() == ""                     # noqa: SLF001
@@ -874,3 +946,135 @@ def test_closing_the_panel_does_not_restore_stale_severity_counts() -> None:
 
     win._dock.close_dock()                                   # noqa: SLF001
     assert page._severities == ["error"], "还回去把这一次的级别覆盖掉了"  # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 2026-09-25：小窗是眼睛名下的一扇窗
+
+
+def test_the_dock_is_a_focusable_tool_window() -> None:
+    """小窗里要打字：它是能拿焦点的工具窗——**不是 Popup**（会抓走键盘），也不设「不抢焦点」
+    「显示时不激活」（那样小对话框里打不了字）。它挂在眼睛名下（跟着眼睛活、摆在它上面）。"""
+    win = _win()
+    dock = win._dock                                         # noqa: SLF001
+    assert dock.isWindow() and dock.parentWidget() is win._eye   # noqa: SLF001
+    assert dock.windowType() == Qt.WindowType.Tool
+    assert dock.windowType() != Qt.WindowType.Popup
+    assert not bool(dock.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
+    assert not dock.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+    assert not dock.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground), "小窗不透明（D5）"
+
+
+def test_alt_f4_on_the_dock_gives_everything_back() -> None:
+    """Alt+F4 / 别处调了 close()：照样把借走的东西还回去（原先它是子控件，没有这条路）。"""
+    win = _win()
+    page = win._pages["format"]                              # noqa: SLF001
+    before = _seat(page._src_box_w)                          # noqa: SLF001
+    win._dock.open_for("format", win._eye)                   # noqa: SLF001
+    assert _seat(page._src_box_w) != before                  # noqa: SLF001
+    win._dock.close()                                        # noqa: SLF001
+    assert win._dock.current_key() == ""                     # noqa: SLF001
+    assert _seat(page._src_box_w) == before, "Alt+F4 关了小窗，借走的没还"  # noqa: SLF001
+
+
+def test_dialogs_from_a_borrowed_page_belong_to_the_dock() -> None:
+    """借给小窗时，那一页点出来的对话框与菜单挂在小窗名下；还回去之后挂回页面自己。"""
+    win = _win()
+    for key in ("format", "check"):
+        page = win._pages[key]                               # noqa: SLF001
+        assert page.dialog_parent() is page
+        win._dock.open_for(key, win._eye)                    # noqa: SLF001
+        assert page.dialog_parent() is win._dock, key        # noqa: SLF001
+        win._dock.close_dock()                               # noqa: SLF001
+        assert page.dialog_parent() is page, key
+
+
+def test_same_key_other_mode_switches_instead_of_closing() -> None:
+    """同一个小页面换一种样子是「换」，不是「关」——小对话窗撑成半屏，里面的话一句不丢。"""
+    win = _win()
+    _dock_chat(win)
+    dock = win._dock                                         # noqa: SLF001
+    assert dock.mode() == "compact"
+    said = dock.open_for("chat", win._eye, mode="half")      # noqa: SLF001
+    assert dock.current_key() == "chat" and dock.mode() == "half", said
+    assert "半屏" in said
+    assert win._eye.isHidden(), "半屏开着时眼睛要让开"         # noqa: SLF001
+    said = dock.open_for("chat", win._eye, mode="compact")   # noqa: SLF001
+    assert dock.current_key() == "chat" and dock.mode() == "compact"
+    assert not win._eye.isHidden()                           # noqa: SLF001
+    said = dock.open_for("chat", win._eye, mode="compact")   # noqa: SLF001
+    assert dock.current_key() == "" and "收起" in said
+
+
+def test_header_new_chat_and_history_reach_the_chat_page(monkeypatch) -> None:
+    """对话借进小窗时，面板头只有一条——对话页自己那条（dock 模式）：「新建对话」「对话历史」
+    落在对话页上；小窗自己的页头这时藏着。整理那一种反过来：小窗页头露着，没有对话那两颗键。"""
+    win = _win()
+    chat = win._pages["chat"]                                # noqa: SLF001
+    calls: list[int] = []
+    monkeypatch.setattr(chat, "_new_session", lambda: calls.append(1))
+    _dock_chat(win)
+    dock = win._dock                                         # noqa: SLF001
+    assert dock._head.isHidden(), "对话自带面板头，小窗的页头不该再叠一条"   # noqa: SLF001
+    assert chat.host_mode() == "dock"
+    before = len(calls)                  # 对话页头一回露面时自己也会开一个会话
+    chat._header._new_btn.click()                            # noqa: SLF001
+    assert len(calls) == before + 1, "「新建对话」没到对话页"
+    hidden = chat._sidebar.isHidden()                        # noqa: SLF001
+    chat._header._history_btn.click()                        # noqa: SLF001
+    assert chat._sidebar.isHidden() is not hidden, "「对话历史」没反应"  # noqa: SLF001
+
+    dock.close_dock()
+    dock.open_for("format", win._eye)                        # noqa: SLF001
+    assert not dock._head.isHidden()                         # noqa: SLF001
+    labels = [b.text() for b in dock._head.findChildren(QPushButton)]   # noqa: SLF001
+    assert "新建对话" not in labels and "对话历史" not in labels
+    assert dock.windowTitle() == "整理"
+
+
+def test_clicking_the_dock_puts_the_bubbles_away() -> None:
+    """泡露着时点一下小窗：泡收起来。判「点在哪儿」看的是落在哪扇窗上——小窗也是眼睛名下的窗，
+    顺着爹往上找会一路找到眼睛，点小窗就被当成了点眼睛（D11）。走真鼠标（窗口句柄），理由同上。"""
+    from PySide6.QtTest import QTest
+
+    win = _win()
+    win._dock.open_for("format", win._eye)                   # noqa: SLF001
+    dock = win._dock                                         # noqa: SLF001
+    QTest.qWaitForWindowExposed(dock)
+    win._eye.clicked.emit()                                  # noqa: SLF001
+    _app.processEvents()
+    assert not win._bubbles.isHidden()                       # noqa: SLF001
+    at = QPoint(dock.width() // 2, 4)                        # 小窗顶上那一条边距里
+    QTest.mouseClick(dock.windowHandle(), Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.NoModifier, at)
+    _app.processEvents()
+    assert win._bubbles.isHidden(), "点了小窗，泡还悬着"       # noqa: SLF001
+    assert win._dock.current_key() == "format", "点小窗不该把小窗关掉"   # noqa: SLF001
+
+
+def test_bubbles_leave_timer_hides_them_unless_a_popup_is_open() -> None:
+    """鼠标离开眼睛与泡一会儿，泡自己收（点在别的程序上的那一下根本到不了我们的过滤器，D11）；
+    人从泡上点开了菜单这类弹出层时不收、再等一轮。"""
+    from PySide6.QtWidgets import QMenu
+
+    win = _win()
+    bubbles = win._bubbles                                   # noqa: SLF001
+    win._eye.clicked.emit()                                  # noqa: SLF001
+    bubbles.note_hover(True)                                 # 鼠标正压在眼睛上
+    assert not bubbles._leave_timer.isActive()               # noqa: SLF001
+    bubbles.note_hover(False)                                # 走开了
+    assert bubbles._leave_timer.isActive()                   # noqa: SLF001
+
+    menu = QMenu()
+    menu.addAction("随便一条")
+    menu.popup(QPoint(10, 10))
+    _app.processEvents()
+    try:
+        bubbles._leave_timer.timeout.emit()                  # noqa: SLF001
+        assert not bubbles.isHidden(), "弹出层开着，泡不该先没了"
+        assert bubbles._leave_timer.isActive(), "该再等一轮"  # noqa: SLF001
+    finally:
+        menu.close()
+        _app.processEvents()
+    bubbles._leave_timer.timeout.emit()                      # noqa: SLF001
+    assert bubbles.isHidden()
+    assert bubbles.leave_ms() > 0

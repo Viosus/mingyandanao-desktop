@@ -1,4 +1,5 @@
-"""点了泡之后冒出来的那个小浮层：对话 / 格式 / 核对三个小页面（2026-09-23 用户拍板）。
+"""点了泡之后冒出来的那个小窗口：明言AI / 整理 / 核对三个小页面（2026-09-23 用户拍板；
+2026-09-25 随眼睛浮到桌面上，多一个「半屏」）。
 
 用户原话（同一条里的三句）：
 - 「点击对话的时候会出现一个小会话框，大概就和一般的网页客服 ai 差不多，里面可以放文件，
@@ -27,7 +28,7 @@
 确认卡片与回灌、做好的文件卡片。
 
 **代价说在明处，别绕过**：
-1. 借着的时候，那一页上就少了这几件。所以**一旦有人要去那一页**（阶段条、AI 跳转、
+1. 借着的时候，那一页上就少了这几件。所以**一旦有人要去那一页**（侧栏、AI 跳转、
    双开窗口、「在工作台打开」），壳层必须先把东西还回去（`MainWindow._return_dock_for`）。
 2. **一次只借一份**：同一个控件不可能同时在两个地方，所以开第二个浮层前先关掉第一个。
 3. 借核对页那几个框时**把它的自动核对关掉**（`set_auto_box_check(False)`）：那一页的规矩是
@@ -40,17 +41,32 @@
    ——同一个小页面上屏幕与剪贴板对不上。还回去复位，**但只复位人挑的那几样**：
    `_severities` 是「这一次跑出来的发现有哪些级别」，还它就是拿旧的去配新的。
 5. **那一页正摆在人眼前时（开在单独窗口里、或工作区正停在它上面）不借**，如实说一句
-   ——借了他正看着的那一页当场空掉一块。
+   ——借了他正看着的那一页当场空掉一块。（2026-09-25 起「工作区正停在它上面」那一半只在主窗口
+   摆在桌面上时成立：主窗口最小化了，那一页谁都看不见，照借；主窗口一恢复就还回去，见 `EyeController`。）
+6. **借整理 / 核对那几件时，那一页的弹窗与菜单挂到这扇小窗上**（`page.dialog_host = self`，
+   页面那边一律 `self.dialog_parent()`）：页面本身还在主窗口里，只有几件被借过来——不改的话，
+   从小窗口里点出来的对话框挂在主窗口名下，主窗口最小化着时它可能压根不露面、或者被小窗口盖住。
 
-浮层是**中央控件的无布局子控件**（与眼睛、说话气泡同一个爹），不是顶层窗口：
-顶层的非模态窗不跟着主窗口走、会进任务栏与 Alt-Tab，`Qt.Popup` 又会抓走键盘（那样小
-会话框里打不了字）。挂在眼睛身上更不行——眼睛 44×44 且带圆形遮罩，挂上去会被裁掉。
+**2026-09-25 它从「中央控件的无布局子控件」改成眼睛名下的窗口**（D2、D5）。原先那句
+「顶层的非模态窗不跟着主窗口走、会进任务栏与 Alt-Tab」**作废**：不跟着主窗口走正是现在要的
+（主窗口最小化了它还在桌面上），工具窗（Tool）也不进任务栏。**「`Qt.Popup` 会抓走键盘」那条理由
+照旧成立**——所以它是可以拿焦点的工具窗，绝不是 Popup，也不设「不抢焦点」「显示时不激活」
+（那样小会话框里打不了字）。「挂在眼睛身上会被圆形遮罩裁掉」也作废：眼睛没有遮罩了，挂在它名下是
+有意的——跟着它活、跟着它死、永远摆在它上面。
+它**不透明**（D5）：半屏那么大一扇半透明窗、里面还在流式出字，Win7 上每重画一次都要推一整张
+分层位图。小窗口是直角 1 像素边；半屏贴着屏幕右边，只在左边留一道细线。
+
+**两种样子**（`mode`）：`compact` 是摆在眼睛头上的小窗；`half` 是眼睛那块屏可用区的右半边、
+占满整高（主窗口最小化时双击眼睛开的那个对话）。
 
 **不点外面就关**：这一层里要放文件、要打字，点一下旁边的表格就关掉会让人抓狂。
-关它有三条明路：标题栏的「收起」、Esc、再点一次同一个泡。（四个泡那一层是点外面就收的，
-那一层没有任何输入。）
+关它有四条明路：「收起」、Esc、再点一次同一个泡、Alt+F4（`closeEvent` 照样把借的东西还回去）。
 
-纯文字，无 emoji 无象形字符（铁律 5）。
+**页头只有整理 / 核对才有**：明言AI 那一页自带一条面板头（`ai_panel_header.py`，归对话页所有，
+借进来时切成 dock 模式——那里有「在工作台打开」与收这扇小窗的「收起」）。两条页头叠在一起，
+人分不清点的是哪一条。
+
+纯文字，无 emoji 无象形字符（铁律 5）；图标只从 `line_icons` 取。
 """
 
 from __future__ import annotations
@@ -70,25 +86,36 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bll.version import AI_NAME
 from bll.widgets.theme import T
-from ui.styles.loader import mark_card, set_btn_role, wire_button_cursors
+from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
+from ui.widgets import eye_geometry as geo
+from ui.widgets.line_icons import IconButton
 
 #: 浮层默认多大。真配置在 `config/ui.yaml` 的 `eye.panel`（铁律 4），**这里必须有同样一份缺省**
 #: ——升级上来的机器那份 ui.yaml 是当初写出来的，新加的键一行都读不到，
 #: 不给代码层缺省就是「浮层在老机器上开出来是个 0×0 的点」而且一句话不说
 #: （这个坑本仓踩过六次，最近一次是格式页的 excel_layouts）。
-PANEL_DEFAULT = {"width": 400, "height": 600, "min_box_height": 150}
+#: `half_ratio` / `half_min_width`（2026-09-25）：半屏那一种占屏幕宽的几成、最窄多宽。
+PANEL_DEFAULT = {"width": 400, "height": 600, "min_box_height": 150,
+                 "half_ratio": 0.5, "half_min_width": 420}
 
-#: 标题栏上写什么。key 与 `eye_bubbles.BUBBLES` 前三个一致。
-_TITLE = {"chat": "对话", "format": "转格式", "check": "核对"}
+#: 半屏占几成的上下限（写歪了的夹进来：太窄没法读，太宽就把整块屏都盖了）
+_HALF_RATIO_RANGE = (0.3, 0.9)
+
+#: 两种样子
+MODES = ("compact", "half")
+
+#: 标题栏上写什么（也是这扇小窗的窗口标题）。key 与 `eye_bubbles.BUBBLES` 前三个一致。
+_TITLE = {"chat": AI_NAME, "format": "整理", "check": "核对"}
 
 #: 借不到东西时那句话的开头（后面接具体原因）
-_CANT = "这个小页面暂时开不了："
+_CANT = "这个小窗口暂时开不了："
 
 #: 出了没想到的错时给用户的那一句。**异常原文只进日志**（铁律 6）——
 #: 谁把页面上某个控件改个名，`compact_parts` 当场 AttributeError，
 #: 底栏就会写「'FormatActivity' object has no attribute '_src_box_w'」（复核实测）。
-_CANT_UNKNOWN = ("这个小页面暂时开不了：这一页的几件东西借不出来。"
+_CANT_UNKNOWN = ("这个小窗口暂时开不了：这一页的几件东西借不出来。"
                  "到工作台打开那一页一样能用。")
 
 #: 放文件的那几个框在浮层里的最小高度**由配置给**（`eye.panel.min_box_height`，铁律 4），
@@ -100,6 +127,27 @@ _CANT_UNKNOWN = ("这个小页面暂时开不了：这一页的几件东西借�
 #: 为什么没读，一个字都不画（2026-09-23 对抗式复核实测，还截了图）。
 #: **只有显式 `setMinimumHeight` 撑得动**——给里面那张清单设最小高度不行，
 #: 竖向 `Ignored` 那条路上 layout 照旧只给 52（复核实跑验过，别往那个方向修）。
+
+#: 借东西时会挂上 `dialog_host` 的那几页（对话页是整页借过来的，它自己就在这扇窗里，不用挂）
+_DIALOG_HOST_PAGES = ("format", "check")
+
+
+def _panel_setting(got: dict, name: str):
+    """按缺省值的类型读 `eye.panel` 的一格；写歪了给缺省。"""
+    default = PANEL_DEFAULT[name]
+    raw = got.get(name, default)
+    try:
+        if isinstance(raw, bool):
+            return default
+        if isinstance(default, float):
+            value = float(raw)
+            if value != value:          # NaN
+                return default
+            lo, hi = _HALF_RATIO_RANGE
+            return max(lo, min(hi, value))
+        return int(raw)
+    except (TypeError, ValueError, OverflowError):   # yaml 的 .inf 读出来是无穷大
+        return default
 
 
 class _Loan:
@@ -166,20 +214,30 @@ class _Loan:
 
 
 class EyeDock(QFrame):
-    """小浮层本体。父控件应是主窗口的中央控件（与眼睛同一个爹）。"""
+    """小窗口本体：眼睛名下一扇能拿焦点的工具窗（D2、D5）。"""
 
-    #: 浮层关掉了（壳层据此同步眼睛与阶段条）
+    #: 浮层关掉了（壳层据此把对话那一格补回来、让眼睛回来）
     closed = Signal()
     #: 「在工作台打开」：请壳层切到这一页（值是页面 key）
     open_page = Signal(str)
+    #: 换了样子（值是 "compact" / "half"）：半屏开着时眼睛让开（D7）
+    mode_changed = Signal(str)
 
     def __init__(self, page_getter: Callable[[str], QWidget | None],
-                 parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+                 owner: QWidget | None = None, *, screens_provider=None) -> None:
+        # **能拿焦点的工具窗**：不设「不抢焦点」「显示时不激活」，更不是 Popup（会抓走键盘）
+        super().__init__(owner, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint)
         self.setObjectName("eyeDock")
-        mark_card(self)
+        self.setProperty("dockMode", "compact")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self._page_getter = page_getter
+        self._screens_provider = screens_provider
         self._key = ""
+        self._mode = "compact"
+        #: 冲着哪只眼睛开的（摆位用）
+        self._eye: QWidget | None = owner
         self._loans: list[_Loan] = []
         #: 借核对页的框时把它的自动核对关掉了没有（还回去时要原样打开）
         self._auto_check_off = False
@@ -197,14 +255,19 @@ class EyeDock(QFrame):
         self._wired_boxes: list = []
         #: 接过的那个「跑完了」信号（接过才断，没接过也断会打一行 RuntimeWarning）
         self._check_signal = None
-        #: 配置里说这个浮层多大（开的时候读一次；resize 不再翻配置文件）
+        #: 配置里说这个浮层多大（开的时候读一次；屏幕变了不再翻配置文件）
         self._want_size = None
 
         col = QVBoxLayout(self)
         col.setContentsMargins(T.px(12), T.px(10), T.px(12), T.px(10))
         col.setSpacing(T.px(8))
+        self._col = col
 
-        head = QHBoxLayout()
+        # 页头：只有整理 / 核对才露出来（明言AI 那一页自带面板头，见文件头）
+        self._head = QWidget(self)
+        self._head.setObjectName("eyeDockHead")
+        head = QHBoxLayout(self._head)
+        head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(T.px(6))
         self._title = QLabel("")
         self._title.setObjectName("eyeDockTitle")
@@ -216,12 +279,10 @@ class EyeDock(QFrame):
                                   "地方大，能看见的东西也更多")
         self._full_btn.clicked.connect(self._on_open_full)
         head.addWidget(self._full_btn)
-        self._close_btn = QPushButton("收起")
-        set_btn_role(self._close_btn, "muted")
-        self._close_btn.setToolTip("收起这个小页面（按 Esc 也一样）")
+        self._close_btn = IconButton("collapse", "收起这个小窗口（按 Esc 也一样）")
         self._close_btn.clicked.connect(self.close_dock)
         head.addWidget(self._close_btn)
-        col.addLayout(head)
+        col.addWidget(self._head)
 
         # 正文：能滚。格式那个小页面竖着摆三个框，600px 高常常摆不下，
         # 不让它滚的话最底下那个框会被挤成一条缝（挤没了等于没有）。
@@ -271,14 +332,32 @@ class EyeDock(QFrame):
     def is_open(self) -> bool:
         return bool(self._key)
 
-    def open_for(self, key: str, eye: QWidget | None = None) -> str:
-        """开某一个小页面。返回一句中文（壳层拿去写底栏）。
+    def mode(self) -> str:
+        """现在是哪种样子：compact（眼睛头上的小窗）/ half（屏幕右半边）。"""
+        return self._mode
 
-        再点一次同一个泡 = 收起（人点了两下同一个泡，第二下想的是「收起来」）。
+    def set_screens_provider(self, provider) -> None:
+        """换掉「眼下有哪几块屏」的来源（用例用）。眼睛那边另有一份，由壳层一起换。"""
+        self._screens_provider = provider
+        self.reclamp()
+
+    def open_for(self, key: str, eye: QWidget | None = None, *, mode: str = "compact") -> str:
+        """开某一个小页面。返回一句中文（壳层拿去写底栏，主窗口最小化时由眼睛说）。
+
+        再点一次同一个泡、同一种样子 = 收起（人点了两下同一个泡，第二下想的是「收起来」）；
+        同一个、换一种样子 = 只换样子，不关（双击眼睛把小对话窗撑成半屏，里面的话一句不丢）。
         """
+        mode = mode if mode in MODES else "compact"
+        title = _TITLE.get(key, key)
+        if eye is not None:
+            self._eye = eye
         if self._key == key:
-            self.close_dock()
-            return f"「{_TITLE.get(key, key)}」小页面已经收起来了。"
+            if self._mode == mode:
+                self.close_dock()
+                return f"「{title}」小窗口已经收起来了。"
+            self.set_mode(mode)
+            self._bring_up(key)
+            return f"「{title}」已经换成半屏。" if mode == "half" else f"「{title}」已经换成小窗口。"
         self.close_dock()
         page = self._page_getter(key)
         if page is None:
@@ -299,19 +378,47 @@ class EyeDock(QFrame):
             self._give_back_all()
             return f"{_CANT}{why}"
         self._key = key
-        self._title.setText(_TITLE.get(key, key))
+        self._title.setText(title)
+        self.setWindowTitle(title)
+        self._head.setVisible(key != "chat")
+        # 对话页整页借进来、自带面板头：四周不留边，对话铺满这扇窗（留着 12 像素就是一圈框，
+        # 像是把一个页面摆在另一个页面里）；整理 / 核对那几件照旧留边
+        if key == "chat":
+            self._col.setContentsMargins(0, 0, 0, 0)
+            self._col.setSpacing(0)
+        else:
+            self._col.setContentsMargins(T.px(12), T.px(10), T.px(12), T.px(10))
+            self._col.setSpacing(T.px(8))
         wire_button_cursors(self)
-        self._apply_size(reread=True)
-        self.place_near(eye)
+        self._mode = ""                 # 让 set_mode 当成一次真的换样子（量尺寸、摆位、发信号）
+        self.set_mode(mode)
         self.show()
+        self._bring_up(key)
+        return f"已经打开「{title}」小窗口。"
+
+    def _bring_up(self, key: str) -> None:
+        """抬到前面、拿焦点；对话那一页把光标放进输入框。"""
         self.raise_()
+        self.activateWindow()
         if key == "chat":
             # 焦点要在**摆出来之后**才放得进去：`focus_input` 自己有一条
             # 「看不见就不放」的守卫（宽度为 0 时放了也没用）
+            page = self._page_getter("chat")
             put = getattr(page, "focus_input", None)
             if callable(put):
                 put()
-        return f"已经打开「{_TITLE.get(key, key)}」小页面。"
+
+    def set_mode(self, mode: str) -> None:
+        """换样子：量尺寸、摆位置、发 `mode_changed`。"""
+        mode = mode if mode in MODES else "compact"
+        changed = mode != self._mode
+        self._mode = mode
+        self.setProperty("dockMode", mode)
+        refresh_style(self)
+        self._apply_size(reread=True)
+        self._place()
+        if changed:
+            self.mode_changed.emit(mode)
 
     def close_dock(self) -> None:
         """收起来，并把借走的东西原样放回去。"""
@@ -322,57 +429,97 @@ class EyeDock(QFrame):
         if was:
             self.closed.emit()
 
-    def place_near(self, eye: QWidget | None) -> None:
-        """摆在眼睛旁边：优先摆在它头上，摆不下就往下、往边上挪，恒钳进可视区。"""
-        parent = self.parentWidget()
-        if parent is None:
-            return
-        w, h = self.width(), self.height()
-        gap = T.px(10)
-        if eye is not None:
-            eye_rect = QRect(eye.pos(), eye.size())
-            x = eye_rect.center().x() - w // 2
-            y = eye_rect.top() - h - gap
-            if y < gap:
-                y = eye_rect.bottom() + gap
-        else:
-            x = parent.width() - w - gap
-            y = parent.height() - h - gap
-        self.move(self._clamped(x, y))
+    def closeEvent(self, event) -> None:  # noqa: N802
+        """Alt+F4 / 别处调了 close()：照样把借走的东西还回去（不然那一页从此缺一块）。"""
+        self.close_dock()
+        event.accept()
 
     def reclamp(self) -> None:
-        """窗口大小变了。**先按新窗口重算大小再钳位**——窗口比浮层还小的时候，
-        只挪不缩的话浮层会有一半在窗外，而那一半里可能正好是「确认转换」。"""
+        """屏幕变了（插拔屏、任务栏挪了）：按新的可用区重算大小与位置。
+
+        2026-09-25 起它挂在屏幕变化上，不再挂在主窗口的 resize 上——浮层不属于主窗口了。
+        """
         if not self.is_open():
             return
         self._apply_size()
-        self.move(self._clamped(self.x(), self.y()))
+        if self._mode == "half":
+            self._place()
+        else:
+            self.move(self._clamped(self.x(), self.y()))
 
     # ---------------------------------------------------------------- 摆位
 
+    def _area(self) -> QRect:
+        """这扇小窗该待在哪块屏的可用区里：眼睛那块；没有眼睛就按自己现在压着的那块。"""
+        eye = self._eye
+        getter = getattr(eye, "area", None)
+        if callable(getter):
+            try:
+                return QRect(getter())
+            except RuntimeError:
+                pass
+        provider = self._screens_provider or geo.live_screens
+        try:
+            screens = list(provider() or [])
+        except Exception:  # noqa: BLE001
+            screens = []
+        got = geo.pick_area(screens, at=self.geometry().center())
+        return QRect(got[1]) if got is not None else QRect(0, 0, 1280, 720)
+
+    def _place(self) -> None:
+        area = self._area()
+        if self._mode == "half":
+            self.setGeometry(geo.half_rect(area, self._half_ratio(), T.px(self._half_min_width())))
+            return
+        eye = self._eye
+        gap = T.px(10)
+        if eye is not None and hasattr(eye, "body_geometry"):
+            try:
+                anchor = eye.body_geometry()
+            except RuntimeError:
+                anchor = None
+        else:
+            anchor = QRect(eye.geometry()) if eye is not None else None
+        if anchor is not None:
+            pos = geo.above_or_below(area, anchor, self.size(), gap, T.px(4))
+            if QRect(pos, self.size()).intersects(anchor):
+                # 上下都放不下、钳回屏内时压在了眼睛上（1600×900 及更小的屏上实测：眼睛只剩 4px 一条露着，
+                # 双击开半屏、右键「显示主窗口」都点不到了，P7 复核）——改摆到眼睛旁边
+                pos, _side = geo.beside(area, anchor, self.size(), gap, T.px(4))
+            self.move(pos)
+        else:
+            self.move(self._clamped(area.x() + area.width() - self.width() - gap,
+                                    area.y() + area.height() - self.height() - gap))
+
     def _clamped(self, x: int, y: int) -> QPoint:
-        parent = self.parentWidget()
-        if parent is None:
-            return QPoint(int(x), int(y))
-        pad = T.px(4)
-        x = max(pad, min(int(x), max(pad, parent.width() - self.width() - pad)))
-        y = max(pad, min(int(y), max(pad, parent.height() - self.height() - pad)))
-        return QPoint(x, y)
+        return geo.clamp_pos(self._area(), self.size(), x, y, T.px(4))
+
+    def _panel(self) -> dict:
+        return getattr(self, "_want_size", None) or dict(PANEL_DEFAULT)
 
     def _box_min_h(self) -> int:
         """放文件的框在浮层里至少多高（配置给，代码层有同样的缺省）。"""
-        want = getattr(self, "_want_size", None) or PANEL_DEFAULT
         try:
-            return T.px(int(want.get("min_box_height", PANEL_DEFAULT["min_box_height"])))
-        except (TypeError, ValueError):
+            return T.px(int(self._panel().get("min_box_height", PANEL_DEFAULT["min_box_height"])))
+        except (TypeError, ValueError, OverflowError):   # yaml 的 .inf 读出来是无穷大
             return T.px(PANEL_DEFAULT["min_box_height"])
 
-    def _apply_size(self, *, reread: bool = False) -> None:
-        """按配置（或记下来的那一份）定大小，再按窗口收上限。
+    def _half_ratio(self) -> float:
+        value = self._panel().get("half_ratio", PANEL_DEFAULT["half_ratio"])
+        return value if isinstance(value, float) else float(PANEL_DEFAULT["half_ratio"])
 
-        `reread=False` 时**不碰配置文件**：`reclamp` 挂在窗口的 resizeEvent 上，
-        拖一次窗口边框会来几十次，每次都去读一遍 ui.yaml 是白花的磁盘 IO
-        （2026-09-23 对抗式复核点出来的）。开浮层那一下读一次就够。
+    def _half_min_width(self) -> int:
+        try:
+            return max(0, int(self._panel().get("half_min_width", PANEL_DEFAULT["half_min_width"])))
+        except (TypeError, ValueError, OverflowError):   # yaml 的 .inf 读出来是无穷大
+            return int(PANEL_DEFAULT["half_min_width"])
+
+    def _apply_size(self, *, reread: bool = False) -> None:
+        """按配置（或记下来的那一份）定大小，再按眼睛那块屏的可用区收上限。
+
+        `reread=False` 时**不碰配置文件**：开浮层那一下读一次就够（2026-09-23 对抗式复核：
+        原先挂在窗口 resize 上，拖一次窗口边框就是几十次读盘）。半屏那一种的大小由 `_place`
+        按可用区算，这里只管小窗那一种。
         """
         want = getattr(self, "_want_size", None)
         if want is None or reread:
@@ -381,21 +528,27 @@ class EyeDock(QFrame):
                 from bll.config import load_ui_config
 
                 got = ((load_ui_config() or {}).get("eye") or {}).get("panel") or {}
-                for name in PANEL_DEFAULT:
-                    if name in got:
-                        want[name] = int(got[name])
-            except (OSError, TypeError, ValueError):
-                want = dict(PANEL_DEFAULT)  # 配置读不出/写歪了就用缺省，不该让浮层开不出来
+                if isinstance(got, dict):
+                    for name in PANEL_DEFAULT:
+                        if name in got:
+                            want[name] = _panel_setting(got, name)
+            except Exception:  # noqa: BLE001 - 配置读不出/写歪了就用缺省，不该让浮层开不出来
+                want = dict(PANEL_DEFAULT)
             self._want_size = want
+        if self._mode == "half":
+            return
         # 配置里写了个负数或 0 也不能让浮层开成一个看不见的点（那就成了「点了没反应」）：
-        # 先夹到下限，再按窗口收上限
-        w = max(T.px(240), T.px(int(want.get("width") or PANEL_DEFAULT["width"])))
-        h = max(T.px(200), T.px(int(want.get("height") or PANEL_DEFAULT["height"])))
-        parent = self.parentWidget()
-        if parent is not None and parent.width() > 0:
+        # 先夹到下限，再按可用区收上限
+        try:
+            w = max(T.px(240), T.px(int(want.get("width") or PANEL_DEFAULT["width"])))
+            h = max(T.px(200), T.px(int(want.get("height") or PANEL_DEFAULT["height"])))
+        except (TypeError, ValueError, OverflowError):   # yaml 的 .inf 读出来是无穷大
+            w, h = T.px(PANEL_DEFAULT["width"]), T.px(PANEL_DEFAULT["height"])
+        area = self._area()
+        if area.width() > 0:
             pad = T.px(8)
-            w = min(w, max(T.px(240), parent.width() - pad * 2))
-            h = min(h, max(T.px(200), parent.height() - pad * 2))
+            w = min(w, max(T.px(240), area.width() - pad * 2))
+            h = min(h, max(T.px(200), area.height() - pad * 2))
         self.resize(w, h)
 
     # ---------------------------------------------------------------- 借与还
@@ -437,6 +590,11 @@ class EyeDock(QFrame):
             except RuntimeError:
                 pass            # 控件已经销毁（关窗时）——还不回去也不该再抛
         self._loans = []
+        # 借的时候挂上的弹窗归属摘掉（2026-09-25）：东西还回去了，那一页的对话框又该挂回它自己名下
+        for key in _DIALOG_HOST_PAGES:
+            owner = self._page_getter(key)
+            if owner is not None and getattr(owner, "dialog_host", None) is self:
+                owner.dialog_host = None
         page = self._page_getter("check")
         if self._report_unfiltered:
             whole = getattr(page, "show_whole_report", None)
@@ -540,6 +698,8 @@ class EyeDock(QFrame):
                          min_height=self._box_min_h() if i in (0, 2) else 0)
         for i, widget in enumerate(foot):
             self._borrow(widget, self._foot, stretch=1 if i == 0 else 0)
+        # 从这扇小窗里点出来的对话框与菜单挂在它名下（见文件头第 6 条）
+        page.dialog_host = self
         return ""
 
     # ---- 核对 ----
@@ -621,6 +781,8 @@ class EyeDock(QFrame):
         if signal is not None:
             signal.connect(self._on_check_done)
             self._check_signal = signal
+        # 从这扇小窗里点出来的对话框与菜单挂在它名下（见文件头第 6 条）
+        page.dialog_host = self
         # 「怎么用」那句话由页面自己说（`set_auto_box_check` 换模式时换掉它），
         # 浮层不在旁边再写一句——同一件事两行字，迟早有一行说错
         return ""

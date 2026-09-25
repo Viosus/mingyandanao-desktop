@@ -97,9 +97,13 @@ class AiPanelHeader(QWidget):
         self._history_btn.clicked.connect(self.history_requested)
         row.addWidget(self._history_btn)
 
+        #: 带字的那三颗键原本写着什么（窄到摆不下时只留图标，宽了再写回来，见 `_fit_labels`）
+        self._labels = {}
         for btn in (self._open_full_btn, self._new_btn, self._history_btn):
             set_btn_role(btn, "ghost")
             btn.setProperty("flat", "true")
+            self._labels[btn] = btn.text()
+            btn.setAccessibleName(btn.text())
         wire_button_cursors(self)
         self.set_host_mode("page")
 
@@ -112,6 +116,28 @@ class AiPanelHeader(QWidget):
         self._collapse_btn.setToolTip(tip)
         self._collapse_btn.setAccessibleName(tip)
         self._open_full_btn.setVisible(mode == "dock")
+        self._fit_labels()
 
     def host_mode(self) -> str:
         return self._mode
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_labels()
+
+    def _fit_labels(self) -> None:
+        """窄到带字摆不下时，那几颗键只留图标（说明照旧在悬停提示与读屏名字里），宽了再把字写回来。
+
+        2026-09-25（P7）：眼睛的小窗默认 400 宽，对话借进去之后面板头要摆「收起、眼睛、明言AI、
+        在工作台打开、新建对话、对话历史」六样，带字摆不下——Qt 会把字从中间裁掉，截图上是
+        「在工作台打」半截话。半截话比没有字更糟（看着像坏了），所以整颗换成图标。
+        """
+        shown = [btn for btn in self._labels if not btn.isHidden()]
+        if not shown or self.width() <= 0:
+            return
+        for btn in shown:
+            btn.setText(self._labels[btn])
+        need = self.layout().sizeHint().width()
+        if self.width() < need:
+            for btn in shown:
+                btn.setText("")

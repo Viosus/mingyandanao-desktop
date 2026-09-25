@@ -631,7 +631,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         from bll.files_open import best_path
 
-        dlg = QDialog(self)
+        dlg = QDialog(self.dialog_parent())
         dlg.setWindowTitle("从云库/本单里选文件" if which == "any" else "从本单文件里选")
         v = QVBoxLayout(dlg)
         v.addWidget(QLabel(
@@ -910,7 +910,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         Win7 那次就是栽在菜单从没被真正 exec 过（CLAUDE.md Win7 那条）。"""
         from PySide6.QtWidgets import QMenu
 
-        menu = QMenu(self)
+        menu = QMenu(self.dialog_parent())
         act_order = menu.addAction("从这一单的文件里选（含云端）")
         act_local = menu.addAction("从电脑上选（可以多选）")
         menu.addSeparator()
@@ -925,7 +925,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if picked is act_order:
             self._choose_order_file("any")
         elif picked is act_local:
-            paths, _ = QFileDialog.getOpenFileNames(self, "选要转的文件（可以多选）", "",
+            paths, _ = QFileDialog.getOpenFileNames(self.dialog_parent(), "选要转的文件（可以多选）", "",
                                                     "所有文件 (*)")
             if paths:
                 self._hint.setText(self.open_paths(list(paths)))
@@ -1048,7 +1048,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """打开「转换规则」窗。存过就在提示条里说一句——改完没反馈，人会以为没存上。"""
         from ui.widgets.rules_dialog import RulesDialog
 
-        dlg = RulesDialog(self)
+        dlg = RulesDialog(self.dialog_parent())
         dlg.exec()
         if getattr(dlg, "changed", False):
             self._hint.setText("转换规则已经存好了，下一次转换就按新的来。")
@@ -1482,12 +1482,18 @@ class FormatActivity(PageDragFeedback, PageActivity):
         核对姿势，挤成上下就废了「对着图一格格看」），有 issue 的行仍然默认不勾。
         """
         if getattr(self, "_review_dlg", None) is not None:
-            return self._review_dlg
+            dlg = self._review_dlg
+            # 这扇窗建一次留着用：这一页借进眼睛的小窗 / 还回来之后，要挂到眼下那个主人名下
+            # （2026-09-25，见 `PageActivity.dialog_parent`）
+            host = self.dialog_parent()
+            if dlg.parentWidget() is not host:
+                dlg.setParent(host, dlg.windowFlags())
+            return dlg
         from bll.parsers.scan_table import COLUMNS
         from ui.widgets.image_viewer import ImageViewer
         from ui.widgets.table_menu import install_row_menu
 
-        dlg = QDialog(self)
+        dlg = QDialog(self.dialog_parent())
         dlg.setWindowTitle("逐格核对识别结果")
         dlg.resize(1100, 680)
         dv = QVBoxLayout(dlg)
@@ -1573,7 +1579,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         said: list[str] = []
         for i, path in enumerate(pdfs, start=1):
             dlg = PdfRotateDialog(path, index=i, total=len(pdfs),
-                                  display_name=self._src_box.display_name(path), parent=self)
+                                  display_name=self._src_box.display_name(path),
+                                  parent=self.dialog_parent())
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 self._hint.setText("这一次没转——你在方向确认那一步点了取消。")
                 return False
@@ -2393,7 +2400,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return paths[-1] if paths else ""
 
     def _pick_custom_template(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "选一张当版式的空白表", "",
+        path, _ = QFileDialog.getOpenFileName(self.dialog_parent(), "选一张当版式的空白表", "",
                                               "Excel 工作簿 (*.xlsx);;所有文件 (*)")
         if path:
             self._tpl_box.add_paths([path])
@@ -2452,7 +2459,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if plan.asks and self._confirm_missing() and self._exec_dialogs:
             from ui.widgets.missing_info_dialog import MissingInfoDialog
 
-            dlg = MissingInfoDialog(plan.title, plan.asks, plan.flags, self)
+            dlg = MissingInfoDialog(plan.title, plan.asks, plan.flags, self.dialog_parent())
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 # **「先不出」就真的不出**：半份单据比没有单据糟
                 self._hint.setText(f"这一次没有出文件（有 {len(plan.asks)} 格没读出来，"
@@ -2686,7 +2693,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _pick_dxf(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择图纸", "", "图纸 (*.dxf *.dwg);;所有文件 (*)")
+            self.dialog_parent(), "选择图纸", "", "图纸 (*.dxf *.dwg);;所有文件 (*)")
         if path:
             self.load_drawing(path)
 

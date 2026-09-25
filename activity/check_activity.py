@@ -947,7 +947,7 @@ class CheckActivity(PageActivity):
         box = box or self._boxes[0]
         ctx = self.order_context()
         has_order = ctx.get("order_id") is not None
-        menu = QMenu(self)
+        menu = QMenu(self.dialog_parent())
         # 排在最前：按**库里**这一单名下的文件挑，只在云端的也拉得回来。
         # 2026-09-11 用户报「核对功能没法从云数据库里拉文件」——查实核对页从头到尾没有
         # 一行走云端，三条挑文件的路全是在本机目录里翻，而真库 79 份文件里 78 份
@@ -1061,7 +1061,7 @@ class CheckActivity(PageActivity):
         if not self._exec_dialogs:
             return f"{len(rows)} 份可选。"
 
-        dlg = QDialog(self)
+        dlg = QDialog(self.dialog_parent())
         dlg.setWindowTitle(f"从这一单的文件里选（放进「{box.title()}」）")
         v = QVBoxLayout(dlg)
         n_cloud = sum(1 for r in rows if not r["local"])
@@ -1138,7 +1138,7 @@ class CheckActivity(PageActivity):
         if not self._exec_dialogs:
             return ""
         paths, _flt = QFileDialog.getOpenFileNames(
-            self, f"选择要放进「{box.title()}」的文件", start_dir, _IMPORT_FILTER)
+            self.dialog_parent(), f"选择要放进「{box.title()}」的文件", start_dir, _IMPORT_FILTER)
         if not paths:
             self._hint.setText("没有选择文件。")
             return "没有选择文件。"
@@ -1153,7 +1153,7 @@ class CheckActivity(PageActivity):
         if not self._exec_dialogs:
             return ""
         folder = QFileDialog.getExistingDirectory(
-            self, f"选一个文件夹放进「{box.title()}」", self._last_import_dir)
+            self.dialog_parent(), f"选一个文件夹放进「{box.title()}」", self._last_import_dir)
         if not folder:
             self._hint.setText("没有选择文件夹。")
             return "没有选择文件夹。"
@@ -1202,7 +1202,7 @@ class CheckActivity(PageActivity):
             self._bar.show_hint(said, action="去资源页", page="orders", kind="warn")
             return None
         # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5；同接单页「导入资料」）
-        menu = QMenu(self)
+        menu = QMenu(self.dialog_parent())
         # 2026-09-15 只剩「导入文件到这一单」：「从已链接的客户文件夹里选」（系统翻本机 / 共享盘目录树）
         # 与「打开这一单的文件夹」（本机归档目录）都是链接本地盘的接口，用户拍板全部弃用
         for text, handler in (("导入文件到这一单", self._import_from_disk),):
@@ -1219,7 +1219,7 @@ class CheckActivity(PageActivity):
         if not self._exec_dialogs:
             return
         paths, _flt = QFileDialog.getOpenFileNames(
-            self, "选择要补进这一单的资料", self._last_import_dir, _IMPORT_FILTER)
+            self.dialog_parent(), "选择要补进这一单的资料", self._last_import_dir, _IMPORT_FILTER)
         if not paths:
             self._hint.setText("没有选择文件。")
             return
@@ -1587,7 +1587,7 @@ class CheckActivity(PageActivity):
 
             # `highlight` 只是**看的时候**亮着（Qt 的搜索高亮画在视图上），
             # 这份 PDF 一个字节都不动（2026-09-20 用户点名）
-            dlg = PdfPreviewDialog(plan.path, self, page=plan.page,
+            dlg = PdfPreviewDialog(plan.path, self.dialog_parent(), page=plan.page,
                                    highlight=plan.highlight)
             if dlg.ok:
                 # **先 exec 再问点亮了几处**：搜索是异步的，模态循环转起来结果才回得来。

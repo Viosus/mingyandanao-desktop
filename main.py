@@ -87,7 +87,35 @@ def _take_shots(window, out_dir: str) -> None:
         window._sidebar.set_collapsed(True)  # noqa: SLF001
         shoot(f"{mode}_rail")
         window._sidebar.set_collapsed(False)  # noqa: SLF001
+        _shoot_eye(window, mode, out, settle)
     print(f"截图完成：{out.resolve()}")
+
+
+def _shoot_eye(window, mode: str, out, settle) -> None:
+    """小眼睛那三样单独拍（2026-09-25 P7）：它们浮在桌面上、不是主窗口的子控件了，
+    主窗口那一张拍不到它们。眼睛本身、点它冒出来的四个泡、双击开的半屏对话各一张。"""
+    ctl = getattr(window, "_eye_ctl", None)
+    if ctl is None:
+        return
+
+    def grab(name: str, widget) -> None:
+        settle()
+        path = out / f"{name}.png"
+        widget.grab().save(str(path))
+        print(f"  {path}")
+
+    ctl.refresh_theme()
+    grab(f"{mode}_eye", ctl.eye)
+    ctl.on_eye_clicked()
+    grab(f"{mode}_eye_bubbles", ctl.bubbles)
+    ctl.bubbles.hide()
+    # 半屏对话：主窗口最小化时双击眼睛开的那一扇。截图时主窗口开着，直接叫小窗换成半屏那一种
+    mode_before = window.chat_mode()
+    ctl.dock.open_for("chat", ctl.eye, mode="half")
+    if ctl.dock.current_key() == "chat":
+        window._park_chat_column(mode_before)  # noqa: SLF001
+        grab(f"{mode}_eye_dock_half", ctl.dock)
+    ctl.dock.close_dock()
 
 
 def _seed_shot_demo() -> bool:
@@ -199,6 +227,7 @@ def selftest_menu_targets(window) -> list:
         # 眼睛的右键菜单（2026-09-23 补进闸门）：它从 2026-08-28 建起来那天起就没被
         # 任何一关真正 exec 过——`contextMenuEvent` 要一个事件对象，喂不进这份名单，
         # 所以另拆了 `show_menu()`。Win7 那次事故栽的正是「菜单从没被真正 exec 过」。
+        # 2026-09-25 眼睛浮到桌面上（没有父控件的顶层窗），`window._eye` 这个名字照旧留着指它。
         ("眼睛的右键菜单", getattr(window, "_eye", None), "show_menu"),
     ]
     out = []
@@ -224,14 +253,31 @@ def _isolate_db_for_selftest() -> str:
     24 条记录写进了开发机真库）。自检要验的是「每一页建得起来、QSS 加载得上、菜单弹得出来」，
     这些在空库上一样验得到，不需要真数据。
     """
+    import shutil
     import tempfile
     from pathlib import Path as _Path
 
+    import bll.config as _cfg
     from bll.store import db as _db
 
     sandbox = _Path(tempfile.mkdtemp(prefix="erpf-selftest-"))
     _db.default_db_path = lambda: sandbox / "erpf.db"
     _db.load_db_config = lambda: {"engine": "sqlite"}
+
+    # **用户的界面配置也隔离**（2026-09-25 事故：只隔离了库，自检 / --shots / 探针脚本里切视图、存眼睛位置
+    # 都直接写进了数据盘上真的 ui.yaml——P6 时真配置里凭空多了 `cards.view: rows`，P7 复核时一个探针把它
+    # 覆盖成了 `eye: offset: [.inf, 0]`，用户的深色主题、字号、窗口大小全没了，程序也起不来）。
+    # 读的还是用户那份（复制一份进沙箱：自检要能照见真配置上的毛病，这次正是靠它发现的），写只写沙箱。
+    # 只复制 ui.yaml：账号、库口令、模型密钥那几份不往临时目录里留副本，缺了就退回仓库模板。
+    cfg_box = sandbox / "config"
+    cfg_box.mkdir(parents=True, exist_ok=True)
+    try:
+        real_ui = _cfg.user_config_dir() / "ui.yaml"
+        if real_ui.is_file():
+            shutil.copy2(real_ui, cfg_box / "ui.yaml")
+    except OSError:
+        pass
+    _cfg.user_config_dir = lambda: cfg_box
     return str(sandbox)
 
 

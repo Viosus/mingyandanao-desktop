@@ -398,7 +398,12 @@ class RowMenu(QObject):
             menu.exec(self._view.viewport().mapToGlobal(pos))
         finally:
             # 菜单挂在表上，不收就每右键一次多一个（卡片网格右键、「···」都走这里，次数更多）
-            menu.deleteLater()
+            try:
+                menu.deleteLater()
+            except RuntimeError:
+                # exec 期间菜单已经被 Qt 收掉了（PySide2 上 Win7 点击关实见：关弹出层那一下连对象一起删了）；
+                # 槽里抛出去就是「点了没反应」，这里本来就只是收尾，收不了就算了
+                pass
 
     def _add_open_action(self, menu: QMenu, index, picked: list) -> None:
         """第一项「打开 / 预览」：点在哪张就开哪张；键盘弹出（没有指着的那张）时看是不是正好选中一张。"""

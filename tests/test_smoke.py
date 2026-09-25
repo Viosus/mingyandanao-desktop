@@ -76,10 +76,12 @@ def test_selftest_never_touches_the_real_database() -> None:
     自动补 LS 号」这条写操作——一次自检就把云库里 84 张单改了。**验证动作不许改生产数据**。
     这里锁住隔离本身：_isolate_db_for_selftest 把缺省库指到临时目录、并强制 engine=sqlite。
     """
+    import bll.config as cfg_mod
     import main as main_mod
     from bll.store import db as db_mod
 
     real_path, real_cfg = db_mod.default_db_path, db_mod.load_db_config
+    real_dir = cfg_mod.user_config_dir
     try:
         sandbox = main_mod._isolate_db_for_selftest()      # noqa: SLF001
         assert Path(sandbox).is_dir()
@@ -89,3 +91,28 @@ def test_selftest_never_touches_the_real_database() -> None:
         assert Path(sandbox) != Path(real_path()).parent
     finally:
         db_mod.default_db_path, db_mod.load_db_config = real_path, real_cfg
+        cfg_mod.user_config_dir = real_dir
+
+
+def test_selftest_never_writes_the_real_ui_config() -> None:
+    """自检 / --shots / 探针存眼睛位置、切视图，只许写沙箱里那份 ui.yaml（2026-09-25 事故：
+    只隔离了库，真 ui.yaml 先被写进 `cards.view: rows`、后被一个探针覆盖成 `eye: offset: [.inf, 0]`）。
+    读的仍是用户那份的副本——自检要照得见真配置上的毛病。"""
+    import bll.config as cfg_mod
+    import main as main_mod
+    from bll.store import db as db_mod
+
+    real_path, real_cfg = db_mod.default_db_path, db_mod.load_db_config
+    real_dir = cfg_mod.user_config_dir
+    user_ui = real_dir() / "ui.yaml"                     # 这里的「真」是 conftest 给的沙箱
+    user_ui.parent.mkdir(parents=True, exist_ok=True)
+    user_ui.write_text("theme: dark\nfont_scale: 1.15\n", encoding="utf-8")
+    try:
+        sandbox = main_mod._isolate_db_for_selftest()      # noqa: SLF001
+        assert str(cfg_mod.user_config_dir()).startswith(sandbox)
+        assert cfg_mod.load_ui_config().get("font_scale") == 1.15, "读的是用户那份的副本"
+        cfg_mod.update_ui_config(cards={"view": "rows"})
+        assert "rows" not in user_ui.read_text(encoding="utf-8"), "写进了用户那份真配置"
+    finally:
+        db_mod.default_db_path, db_mod.load_db_config = real_path, real_cfg
+        cfg_mod.user_config_dir = real_dir
