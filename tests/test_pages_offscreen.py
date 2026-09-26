@@ -238,3 +238,38 @@ def test_settings_never_offers_to_edit_keys() -> None:
     for edit in page.findChildren(QLineEdit):
         hint = (edit.placeholderText() or "") + (edit.toolTip() or "")
         assert "key" not in hint.lower() and "密钥" not in hint
+
+
+# ---------------------------------------------------------------- 2026-09-25 P10：常驻的备注全砍
+
+def test_kb_hint_starts_empty_and_only_reports_emptiness_after_refresh(monkeypatch, tmp_path) -> None:
+    """「记录库为空」是 refresh() 查完库之后的**结果**，不是开页就摆着的一句说明。"""
+    from activity.kb_activity import KbActivity
+
+    _use_temp_db(monkeypatch, tmp_path, "kb_hint.db")
+    page = KbActivity()
+    assert page._hint.text() == ""  # noqa: SLF001
+    page.refresh()
+    assert "记录库为空" in page._hint.text()  # noqa: SLF001
+
+
+def test_deliver_and_orders_start_with_empty_hints_and_a_table_tooltip(monkeypatch, tmp_path) -> None:
+    """交付页的「导出历史（登记在文件档案里的交付产物）」只剩「导出历史」，括号里那半句与
+    「双击一条记录直接打开」进表的 tooltip；资源页那两句「尚未加载…」开页不再摆着。"""
+    from PySide6.QtWidgets import QLabel
+
+    from activity.deliver_activity import DeliverActivity
+    from activity.orders_activity import OrdersActivity
+
+    _use_temp_db(monkeypatch, tmp_path, "hints.db")
+    deliver = DeliverActivity()
+    texts = [w.text() for w in deliver.findChildren(QLabel)]
+    assert "导出历史" in texts
+    assert not any("登记在文件档案里" in t or "双击一条记录" in t for t in texts), texts
+    assert "登记在文件档案里" in deliver._table.toolTip()      # noqa: SLF001
+    assert "双击一条记录" in deliver._table.toolTip()          # noqa: SLF001
+    assert deliver._hint.text() == ""                          # noqa: SLF001
+
+    orders = OrdersActivity()
+    texts = [w.text() for w in orders.findChildren(QLabel)]
+    assert not any("尚未加载" in t for t in texts), texts

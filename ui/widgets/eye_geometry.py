@@ -8,8 +8,8 @@ P7 让小眼睛浮到桌面最上层（像豆包悬浮球）：它是一个没�
 
 **为什么单拆一个纯函数模块**
 - 同一套「摆到某处再钳进可视区」原先按 `parentWidget()` 写了四遍：眼睛自己的
-  `reposition` / `_nearest_corner` / `_margin_for`、说话气泡 `EyeBubble.point_at`、
-  四个泡 `EyeBubbleMenu.point_at`、浮层 `EyeDock.place_near` / `_clamped`。
+  `reposition` / `_nearest_corner` / `_margin_for`、说话气泡 `EyeBubble.point_at`（2026-09-25
+  随「眼睛不说话」删了）、四个泡 `EyeBubbleMenu.point_at`、浮层 `EyeDock.place_near` / `_clamped`。
   每一处各自钳一次，改一处漏三处是迟早的事。现在它们全都交一个 `area` 进来，算术只此一份。
 - **只用 QtCore / QtGui 的值类型**（QRect / QPoint / QSize；`live_screens` 另用
   QGuiApplication 数屏幕）。不建控件、不读配置、不碰主题：阈值（吸附几像素、半屏占几成）
@@ -251,9 +251,10 @@ def above_or_below(area: QRect, anchor: QRect, size: QSize, gap: int, pad: int) 
 
 def beside(area: QRect, anchor: QRect, size: QSize, gap: int,
            pad: int) -> tuple[QPoint, str]:
-    """说话气泡摆在 `anchor` 旁边、竖向居中，返回 (左上角, 小三角在气泡哪一侧)。
+    """把一扇小窗摆在 `anchor` 旁边、竖向居中，返回 (左上角, 它在锚点的哪一侧贴着)。
+    现在只有小浮层贴着眼睛摆时用它（原先的说话气泡 2026-09-25 删了）。
 
-    先摆右边（小三角在气泡左侧，给 "left"）；右边放不下就摆左边（给 "right"）；
+    先摆右边（贴在锚点右侧，给 "left"）；右边放不下就摆左边（给 "right"）；
     两边都放不下时摆在空更多的那一边。最后钳进可用区。
     """
     w = size.width()

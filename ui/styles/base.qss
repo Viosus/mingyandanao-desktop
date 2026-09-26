@@ -445,53 +445,19 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     color: @{state.error};
 }
 
-/* ── 眼睛助手、它的说话气泡、四个泡、泡点开的小窗口（2026-09-25 P7：浮到桌面上）──
+/* ── 眼睛助手、四个泡、泡点开的小窗口（2026-09-25 P7：浮到桌面上）──
  * 眼睛本身是 QPainter 画的（ui/widgets/eye_paint.py，颜色读 token），这里只管那几扇小窗。
- * 眼睛、说话气泡、四个泡都是**透明的小窗**：底色由里面那张卡片 / 那几颗泡自己画，
+ * 眼睛与四个泡都是**透明的小窗**：底色由那几颗泡自己画，
  * 窗口本身必须透明，不然四周留给软阴影的那一圈会是一块灰底。
- * 配色：泡与气泡按钮的悬停、按下用**眼睛那一族蓝**（2026-09-25 用户「把小眼睛换回本来的蓝配色，
+ * 配色：泡的悬停、按下用**眼睛那一族蓝**（2026-09-25 用户「把小眼睛换回本来的蓝配色，
  * 现在的橙色配色弃用了」），写明的唯一例外——eye.* 那一族只许用在选择器带 eye 的规则上
  * （tests/test_single_accent.py 锁着）。小窗口本身是普通面板（它装的是页面），照全应用的样子。
+ * 眼睛的说话气泡（#eyeBubbleWin 那几条）2026-09-25 随「眼睛不说话」一起删了。
  * 纯文字，不用图形记号（铁律 5）。 */
 
 #eyeAssistant,
-#eyeBubbleWin,
 #eyeBubbleMenu {
     background: transparent;
-}
-
-#eyeBubbleWin #eyeBubble {
-    background-color: @{bg.card};
-    border: 1px solid @{border.subtle};
-    border-radius: 12px;
-}
-
-#eyeBubble #eyeBubbleText {
-    color: @{text.primary};
-    font-size: 13px;
-}
-
-#eyeBubble #eyeBubbleBtn {
-    background-color: transparent;
-    border: 1px solid @{border.subtle};
-    border-radius: 14px;
-    color: @{text.secondary};
-    font-size: 12px;
-    padding: 4px 12px;
-    min-height: 26px;
-}
-
-#eyeBubble #eyeBubbleBtn:hover {
-    background-color: @{eye.soft};
-    border-color: @{eye.body};
-    color: @{text.primary};
-}
-
-/* 按下去白字压眼睛蓝用 text.onBrand（恒白）：text.inverse 在深色主题下是深字，压这支蓝只有 4.4:1 */
-#eyeBubble #eyeBubbleBtn:pressed {
-    background-color: @{eye.body};
-    border-color: @{eye.body};
-    color: @{text.onBrand};
 }
 
 /* 四个泡。选择器**不以 QPushButton[btnRole="X"] 结尾**，所以不进
@@ -514,6 +480,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     border-color: @{eye.body};
 }
 
+/* 按下去白字压眼睛蓝用 text.onBrand（恒白）：text.inverse 在深色主题下是深字，压这支蓝只有 4.4:1 */
 #eyeBubbleMenu #eyeBubbleKey:pressed {
     background-color: @{eye.body};
     border-color: @{eye.body};
@@ -555,8 +522,9 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 }
 
 /* ── 页内二级导航栏（设置页 / 定价页；见 ui/widgets/nav_rail.py） ──
- * 用户反馈第 3 条要收起按钮、第 5 条要各栏底色不同。原先这一列是裸的
- * QVBoxLayout，既没容器也没底色，和右边的内容区糊成一片。 */
+ * 用户反馈第 5 条要各栏底色不同。原先这一列是裸的 QVBoxLayout，既没容器也没底色，
+ * 和右边的内容区糊成一片。顶上那颗「收起」键 2026-09-25 按用户要求删了，
+ * 这一段只管底色与边框。 */
 #navRail {
     background-color: @{bg.rail};
     border: 1px solid @{border.subtle};

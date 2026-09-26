@@ -211,21 +211,91 @@ def test_rule_tooltip_drops_the_english_id(page) -> None:
     assert item.toolTip(), "但 tooltip 不能空（test_table_menu 也在看这条）"
 
 
-def test_detail_panel_shows_the_whole_thing(page) -> None:
+def test_selecting_a_finding_puts_one_line_in_the_hint_and_the_rest_in_the_tooltip(page) -> None:
+    """2026-09-25 P10：详情条删了。选中带编号的一条 → 提示条接一句「怎么办」（怎么回事那句
+    本来就印在表里那一行上），应该是 / 实际是 / 在哪儿三行在这一行的 tooltip 里
+    ——一样都不许丢（铁律 3）。"""
     page._show_findings(_rows(n_err=1))
-    page._table.selectRow(_row_of(page, 0))
-    text = page._detail.text()
-    assert "怎么回事：单件面积与宽×高不符 0" in text
-    assert "应该是：8.079㎡" in text and "实际是：8.579㎡" in text
-    assert "在哪儿：b.xls" in text
-    assert "怎么办：" in text, "末行要说清这一条能定位到哪一层"
+    at = _row_of(page, 0)
+    page._table.selectRow(at)
+    hint = page._hint.text()
+    # 怎么回事那句在报告里（编号那行下面的说明行）
+    assert "单件面积与宽×高不符 0" in _report(page)
+    # 提示条要说清这一条能定位到哪一层（这批样例没记 source_ref，所以是「没记下是哪份文件」）
+    assert page._locate_hint(page._rows[0]) in hint, hint
+    tip = page._table.item(at, 0).toolTip()
+    assert "应该是：8.079㎡" in tip and "实际是：8.579㎡" in tip
+    assert "在哪儿：" in tip and "b.xls" in tip
 
 
-def test_detail_panel_says_so_when_there_is_no_file(page) -> None:
+def test_selecting_a_finding_keeps_the_run_result_sentence_in_front(page) -> None:
+    """跑完一次核对，提示条上写着这一次的结果（不落库、这一次用的是、词表没装上那句）。
+    选中带编号的一条只在它后面接「怎么办」，选回抬头把它放回来——原先选中一条就把它整句
+    盖掉，之后再也回不来（S1 复核）。"""
+    from types import SimpleNamespace
+
+    from bll.check.from_files import Box, BoxFile
+    from schemas.order import CheckFinding, CheckReport
+
+    a = Box(label="核对框 1", files=[BoxFile(path="料单.xls", name="料单.xls",
+                                             read=True, note="料单，1 张分表共 2 行。")])
+    b = Box(label="核对框 2", files=[BoxFile(path="任务单.pdf", name="任务单.pdf",
+                                             read=True, note="生产任务单 1 张。")])
+    report = CheckReport(
+        findings=[CheckFinding(rule_id="box-piece-diff", severity="error",
+                               message="玻璃编号「BL-101」两边数量对不上",
+                               expected="核对框 1：2", actual="核对框 2：5",
+                               where="核对框 1 × 核对框 2")],
+        checked_rules=["box-piece-diff"], passed=False,
+        summary="核对 1 条规则，发现 1 处错误。")
+    vocab = "词表没装上：没登录时词典打不开，文字只按字面比。"
+    page._box_worker = SimpleNamespace(vocab_note=vocab, row_note="")
+    page._on_box_checked([a, b], report, "")
+    run_line = page._hint.text()
+    assert "不写进数据库" in run_line and "这一次用的是" in run_line and vocab in run_line
+    assert page._run_hint == run_line
+
+    at = _row_of(page, 0)
+    page._table.selectRow(at)
+    hint = page._hint.text()
+    assert hint.startswith(run_line), hint
+    assert page._locate_hint(page._rows[0]) in hint, hint
+    assert hint != run_line, "后面要接上「怎么办」那一句"
+
+    page._table.selectRow(0)                                  # 第 0 行是抬头
+    assert page._hint.text() == run_line, "选回抬头，这一次的结果那句话要放回来"
+    page._table.clearSelection()
+    page._on_row_selected()
+    assert page._hint.text() == run_line
+
+
+def test_selecting_a_finding_says_so_when_there_is_no_file(page) -> None:
     page._show_findings(_rows(n_info=1))
     page._table.setCurrentCell(_row_of(page, 0), 0)
     page._on_row_selected()
-    assert "没有记下是哪份文件" in page._detail.text()
+    assert "没有记下是哪份文件" in page._hint.text()
+
+
+def test_the_persistent_detail_pane_is_gone(page) -> None:
+    """用户 2026-09-25：「备注式的叙述完全没必要出现，直接把这个栏砍掉」。
+    没选中时常驻的那句「选中上面任意一条，这里会把整段说明摆出来」不许再出现在任何标签上。"""
+    from PySide6.QtWidgets import QLabel, QSplitter
+
+    assert not hasattr(page, "_detail")
+    assert page.findChildren(QSplitter) == []
+    texts = [w.text() for w in page.findChildren(QLabel)]
+    assert not any("整段说明摆出来" in t for t in texts), texts
+    # 眼睛的小浮层借的「报告」现在就是那张表
+    assert page.compact_parts()["report"] is page._table
+
+
+def test_selecting_a_heading_row_leaves_the_result_line_alone(page) -> None:
+    """抬头、小标题那几行没有发现——选中它们时提示条**一个字不动**：
+    那里写着的是这一次核对的结果，不许被一句空话盖掉（「干完了不吱声」的反面）。"""
+    page._show_findings(_rows(n_err=1))
+    page._hint.setText("这一次用的是：核对框 1 · 料单 1 份")
+    page._table.selectRow(0)                                  # 第 0 行是抬头
+    assert page._hint.text() == "这一次用的是：核对框 1 · 料单 1 份"
 
 
 def test_double_clicking_a_heading_says_so_instead_of_doing_nothing(page) -> None:

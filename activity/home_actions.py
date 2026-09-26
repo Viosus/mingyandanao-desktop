@@ -28,15 +28,26 @@ HOME_DEFAULT = {
     "quick_actions": ["export_contract", "drawing_extract", "add_customer", "add_kb"],
     "column_max_width": 1120,
     "prompt_max_lines": 6,
+    # 首页一行最多几张文件夹卡（2026-09-25）：首页的卡要比资源页大一号，3～4 张一行，
+    # 不照 `cards.max_columns` 的 6 张摆；由 `CardGridView.set_overrides` 压过那一段
+    "folder_max_columns": 4,
+    # 回到首页时，上一次列出来的订单文件夹超过这么多秒才重列（2026-09-25 切页卡顿那一轮）。
+    # 没到点、库里的东西也没变（导入 / 删单 / 换号会当场标「变了」）就照上一次列的摆；
+    # 首页那颗「刷新」键不看这个数、一定列。`OrdersActivity.refresh_folders_if_stale` 读它
+    "stale_after_s": 60,
 }
 
-#: 两个数字项的护栏（2026-09-24 对抗式复核 #6）：人手改 ui.yaml 写出 `1120px`、`六`、10**12、
+#: 数字项的护栏（2026-09-24 对抗式复核 #6）：人手改 ui.yaml 写出 `1120px`、`六`、10**12、
 #: 负数时，原先 `int()` / `setMaximumWidth` 当场抛，而首页建在 `MainWindow.__init__` 里——
 #: **整个程序起不来**。这不是可调参数，是「写坏了也要能打开窗口」的上下限：读不成整数的
-#: 退回 HOME_DEFAULT，读成了但越界的夹到范围里。
+#: 退回 HOME_DEFAULT，读成了但越界的夹到范围里。`folder_max_columns` 的范围与网格自己的
+#: `GRID_INT_LIMITS["max_columns"]` 同值
 HOME_INT_LIMITS = {
     "column_max_width": (600, 4000),
     "prompt_max_lines": (2, 20),
+    "folder_max_columns": (1, 12),
+    # 0 = 每次进首页都重列（改版前的行为）；一小时封顶——再久就等于「永远不重列」
+    "stale_after_s": (0, 3600),
 }
 
 
@@ -137,7 +148,8 @@ def home_setting(key: str):
 
 
 def home_int(key: str) -> int:
-    """数字项（`column_max_width` / `prompt_max_lines`）：读不成整数退回缺省，越界夹到 `HOME_INT_LIMITS`。
+    """数字项（`column_max_width` / `prompt_max_lines` / `folder_max_columns` / `stale_after_s`）：
+    读不成整数退回缺省，越界夹到 `HOME_INT_LIMITS`。
 
     `True` / `False` 也算读不成——YAML 里写个 `yes`，`int(True)` 是 1，夹完就是一列 600 宽的
     首页，人看不出是配置写坏了。

@@ -103,12 +103,16 @@ class DeliverActivity(PageActivity):
         bar.addStretch()
         layout.addLayout(bar)
 
-        cap = QLabel("导出历史（登记在文件档案里的交付产物）")
+        cap = QLabel("导出历史")
         cap.setProperty("class", "panelCaption")
         layout.addWidget(cap)
 
         self._table = QTableWidget(0, 3)
         self._table.setHorizontalHeaderLabels(("时间", "类型", "文件"))
+        # 这是什么、怎么用进 tooltip（2026-09-25 用户拍板：常驻的备注全砍）；
+        # 底下那条提示只写动作的结果
+        self._table.setToolTip("登记在文件档案里的交付产物。"
+                               "双击一条记录直接打开文件（本体在云端，会自动取回本机）")
         self._table.verticalHeader().setVisible(False)
         self._table.setAlternatingRowColors(True)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -123,7 +127,7 @@ class DeliverActivity(PageActivity):
         self._table.itemDoubleClicked.connect(self._open_row)
         layout.addWidget(self._table, stretch=1)
 
-        self._hint = QLabel("双击一条记录直接打开文件（本体在云端，会自动取回本机）。")
+        self._hint = QLabel("")
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)

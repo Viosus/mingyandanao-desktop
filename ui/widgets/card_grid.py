@@ -44,6 +44,9 @@
 尺寸在 `config/ui.yaml` 的 `cards` 段（铁律 4），`GRID_DEFAULT` 是同一份代码缺省——
 升级上来的机器那份 ui.yaml 是当初抄出来的，这一段读不到，照代码缺省摆；
 `tests/test_card_grid_offscreen.py` 拿两份比着钉住。
+8. **一张网格可以自己压过封顶与最小卡宽**（`set_overrides`，2026-09-25）：首页的文件夹卡要比
+   资源页大一号（一行 3～4 张，不是 6 张），而 `cards` 段是两页共用的一份。覆盖值存在网格上，
+   `reload_config` / `showEvent` 重读配置时**合并进去**，不然人一改 ui.yaml 首页就退回六张。
 """
 
 from __future__ import annotations
@@ -106,6 +109,18 @@ GRID_CHOICES = {
 ROLE_ITEM = Qt.ItemDataRole.UserRole + 1
 
 
+def _clamped_int(key: str, value):
+    """数字项按 `GRID_INT_LIMITS` 夹紧；读不成整数（含 True / False）返回 None，由调用方决定退路。"""
+    lo, hi = GRID_INT_LIMITS[key]
+    try:
+        if isinstance(value, bool):
+            raise TypeError(key)
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return max(lo, min(number, hi))
+
+
 def grid_config() -> dict:
     """现读 `ui.yaml` 的 `cards` 段，逐项校验、夹紧；读不出的项用 `GRID_DEFAULT`。"""
     try:
@@ -117,15 +132,9 @@ def grid_config() -> dict:
     if not isinstance(section, dict):
         section = {}
     out = {}
-    for key, (lo, hi) in GRID_INT_LIMITS.items():
-        value = section.get(key, GRID_DEFAULT[key])
-        try:
-            if isinstance(value, bool):
-                raise TypeError(key)
-            number = int(value)
-        except (TypeError, ValueError, OverflowError):
-            number = int(GRID_DEFAULT[key])
-        out[key] = max(lo, min(number, hi))
+    for key in GRID_INT_LIMITS:
+        number = _clamped_int(key, section.get(key, GRID_DEFAULT[key]))
+        out[key] = int(GRID_DEFAULT[key]) if number is None else number
     for key, choices in GRID_CHOICES.items():
         value = str(section.get(key) or "").strip()
         out[key] = value if value in choices else GRID_DEFAULT[key]
@@ -583,6 +592,7 @@ class CardGridView(QListView):
     def __init__(self, parent=None, *, kind: str = "folder") -> None:
         super().__init__(parent)
         self._kind = kind if kind in _CARD_KINDS else "folder"
+        self._overrides = {}            # 这一张网格自己压过配置的项（文件头第 8 条）
         self._cfg = grid_config()
         self._cols = 1
         self._card_w = T.px(self._cfg["min_card_width"])
@@ -626,11 +636,34 @@ class CardGridView(QListView):
     # ---- 配置与尺寸 ----
 
     def reload_config(self) -> None:
-        """重读 `ui.yaml` 的 `cards` 段（改完即生效，铁律 4）；尺寸变了就重排。"""
-        self._cfg = grid_config()
+        """重读 `ui.yaml` 的 `cards` 段（改完即生效，铁律 4）；尺寸变了就重排。
+        这一张网格自己的覆盖项（`set_overrides`）合并在配置之上，重读不会把它冲掉。"""
+        self._cfg = self._merged(grid_config())
         if self._apply_geometry():
             self.scheduleDelayedItemsLayout()
         self.viewport().update()
+
+    def _merged(self, cfg: dict) -> dict:
+        """配置在下、覆盖在上（文件头第 8 条）。"""
+        return {**cfg, **self._overrides}
+
+    def set_overrides(self, *, max_columns=None, min_card_width=None) -> None:
+        """这一张网格自己压过 `cards` 段的封顶 / 最小卡宽（首页的文件夹卡要比资源页大一号，
+        2026-09-25）。传 None 的项不动；值照 `GRID_INT_LIMITS` 夹紧，读不成整数的不当覆盖。
+        之后 `reload_config` / `showEvent` 重读配置时仍合并进去，改 ui.yaml 不会把它冲掉。"""
+        for key, value in (("max_columns", max_columns), ("min_card_width", min_card_width)):
+            if value is None:
+                continue
+            number = _clamped_int(key, value)
+            if number is not None:
+                self._overrides[key] = number
+        self._cfg = self._merged(grid_config())
+        if self._apply_geometry():
+            self.scheduleDelayedItemsLayout()
+        self.viewport().update()
+
+    def overrides(self) -> dict:
+        return dict(self._overrides)
 
     def config(self) -> dict:
         return dict(self._cfg)
@@ -1078,8 +1111,9 @@ class CardGridView(QListView):
             self.scheduleDelayedItemsLayout()
 
     def showEvent(self, event) -> None:  # noqa: N802
-        # 每次露出来重读一遍配置（改完即生效）；只在露出来时读，不在每次改尺寸时读（那是白花的 IO）
-        cfg = grid_config()
+        # 每次露出来重读一遍配置（改完即生效）；只在露出来时读，不在每次改尺寸时读（那是白花的 IO）。
+        # 覆盖项合并在上面：不合并，首页那张网格每露出来一次就退回资源页的六张
+        cfg = self._merged(grid_config())
         if cfg != self._cfg:
             self._cfg = cfg
         if self._apply_geometry():

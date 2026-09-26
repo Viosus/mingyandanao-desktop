@@ -364,10 +364,8 @@ def test_closing_the_window_disposes_all_floating_pieces(win):
     win._dock.open_for("format", win._eye)                             # noqa: SLF001
     win._eye_ctl.on_eye_clicked()                                      # noqa: SLF001
     assert win._bubbles._filtering is True                             # noqa: SLF001
-    win._eye.say("一句引导。")                                           # noqa: SLF001
     win.close()
     assert _seat(page._src_box_w) == before, "关窗时借走的没还"          # noqa: SLF001
-    assert not win._eye.is_talking()                                   # noqa: SLF001
     assert win._bubbles._filtering is False, "泡的应用级过滤器没摘"       # noqa: SLF001
     assert not win._eye._timer.isActive()                              # noqa: SLF001
     for widget in (win._eye, win._bubbles, win._dock):                 # noqa: SLF001
@@ -376,18 +374,17 @@ def test_closing_the_window_disposes_all_floating_pieces(win):
 
 def test_quitting_is_not_blocked_by_any_floating_window(win):
     """Qt 退出程序时挨个关每一扇露着的顶层窗，一扇不肯关整个退出就作废（`--shots` 卡死过）。
-    眼睛、泡、说话气泡、借着东西的小窗都得答应关——小窗关的时候照样把借走的东西还回去。"""
+    眼睛、泡、借着东西的小窗都得答应关——小窗关的时候照样把借走的东西还回去。"""
     page = win._pages["format"]                                        # noqa: SLF001
     before = _seat(page._src_box_w)                                    # noqa: SLF001
     win._eye_ctl.on_eye_clicked()                                      # noqa: SLF001
     win._dock.open_for("format", win._eye)                             # noqa: SLF001
-    win._eye.say("一句引导。")                                           # noqa: SLF001
     _settle()
-    floating = [win._eye, win._bubbles, win._dock, win._eye.bubble()]  # noqa: SLF001
+    floating = [win._eye, win._bubbles, win._dock]                     # noqa: SLF001
     for widget in floating:
         assert not widget.isHidden()
     for widget in floating:
-        if widget is not None and not widget.isHidden():
+        if not widget.isHidden():
             assert widget.windowHandle().close() is True, widget.objectName()
     assert _seat(page._src_box_w) == before, "小窗被关掉时借走的没还"      # noqa: SLF001
 

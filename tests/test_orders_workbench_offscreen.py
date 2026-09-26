@@ -61,6 +61,7 @@ def _page(monkeypatch, tmp_path, name="wb.db"):
     page = OrdersActivity()
     page._exec_dialogs = False        # noqa: SLF001 - 离屏不能 exec 模态框 / 弹菜单
     page._confirm_dialogs = False     # noqa: SLF001 - 删除确认框同理
+    page.want_hidden_tables(True)     # 这里要看建着不挂的任务单表与沟通记录表（2026-09-25 起缺省不填）
     page.refresh()
     return page, db_path
 
@@ -499,6 +500,44 @@ def test_export_ledger_writes_file_without_touching_deliver_stage(monkeypatch, t
         head = [c.value for c in wb["任务单"][1]]
         assert "单价" not in head and "金额" not in head
         assert [c.value for c in wb["订单"][1]][0] == "合同号"
+
+
+def test_export_ledger_does_not_depend_on_the_hidden_task_sheet_table(monkeypatch, tmp_path):
+    """2026-09-25 起任务单明细表建着不挂、缺省不随 refresh 填（切页卡顿那一轮）——「导出台账」
+    要导哪几张任务单得按检索条件当场查；照那张没填的表取，就是静默出一份零张任务单的台账。
+    这里**不**开 `want_hidden_tables`：表是空的，台账照样要把这一单的两张任务单都导出来。"""
+    from bll import exports
+    from bll.store import db as db_mod
+
+    monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
+    db_path = _use_temp_db(monkeypatch, tmp_path, "ledger.db")
+    conn = db_mod.connect(db_path)
+    oid = conn.execute("INSERT INTO orders(contract_no, customer, project_name)"
+                       " VALUES('JX-L', '山东冠鲁玻璃', '歇甲庄')").lastrowid
+    for task_no in ("JX-L.1", "JX-L.2"):
+        conn.execute("INSERT INTO task_sheets(order_id, task_no, customer, project_name, order_date)"
+                     " VALUES(?,?,'山东冠鲁玻璃','歇甲庄','2026-08-01')", (oid, task_no))
+    conn.commit()
+    conn.close()
+    from activity.orders_activity import OrdersActivity
+
+    page = OrdersActivity()
+    page._exec_dialogs = False                                     # noqa: SLF001
+    page._confirm_dialogs = False                                  # noqa: SLF001
+    page.refresh()                                                 # 缺省：那张表不填
+    assert page._table.rowCount() == 0 and page._rows == []        # noqa: SLF001
+
+    said = page.export_ledger()
+    assert "已导出" in said, said
+    from openpyxl import load_workbook
+
+    wb = load_workbook(page._last_export)                          # noqa: SLF001
+    assert "任务单" in wb.sheetnames, wb.sheetnames
+    body = [row for row in wb["任务单"].iter_rows(min_row=2, values_only=True)
+            if any(v not in (None, "") for v in row)]
+    assert len(body) == 2, body
+    listed = {str(v) for row in body for v in row}
+    assert {"JX-L.1", "JX-L.2"} <= listed, listed
 
 
 def test_export_ledger_all_customers_and_empty(monkeypatch, tmp_path):

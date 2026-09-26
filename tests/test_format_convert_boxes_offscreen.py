@@ -6,8 +6,8 @@
 
 这份用例替掉了 `test_format_three_pane_offscreen.py`——那份锁的是 09-14 那版的三栏 +
 可展开树 + 常驻预览，正是用户这次要求砍掉的东西。**沿用下来的四条仍然锁着**：
-只列真做得出来的转换、转不了要说清为什么、「做订单和合同要哪种格式」常显、
-原图与核对表并排。
+只列真做得出来的转换、转不了要说清为什么、「做订单和合同要哪种格式」那段话找得到
+（2026-09-25 起不常显、挂在「要转的文件」框的悬停里）、原图与核对表并排。
 
 锁住的是：
 1. 版式：左＝放文件的框（一次一份）、中＝确认按钮 + **按钮下面**的格式栏位、右＝转出来的文件；
@@ -341,15 +341,24 @@ def test_save_to_order_needs_a_selection(page) -> None:
 
 # ---------------------------------------------------------------- 老口径没丢
 
-def test_purpose_hint_still_shown(page) -> None:
-    assert "订单和合同" in page._purpose.text()               # noqa: SLF001
+def test_purpose_hint_lives_in_the_source_box_tooltip_not_on_the_page(page) -> None:
+    """2026-09-25 用户拍板：纯说明文字删掉、结果只说一句短话。那五句「这一页能做三类事…」
+    原先是一段常显的 QLabel，与这条拍板正面冲突；话本身还有用（说清做订单和合同要哪种
+    格式），所以挪进「要转的文件」框的悬停提示——想看的人停一下鼠标就有，页面上不摆。"""
+    from PySide6.QtWidgets import QLabel
+
+    tip = page._src_box.toolTip()                            # noqa: SLF001
+    assert "订单和合同" in tip, tip
+    assert not hasattr(page, "_purpose"), "那段话不该再有一个常显的 QLabel"
+    shown = [lb.text() for lb in page.findChildren(QLabel) if "订单和合同" in lb.text()]
+    assert not shown, f"页面上还摆着那段说明：{shown}"
 
 
 def test_purpose_hint_names_the_save_button_as_it_is_now(page) -> None:
-    """P9（2026-09-25）：常显那段话原先叫人去用「转 Excel 并存为本单料单」——那是 2026-09-16
+    """P9（2026-09-25）：那段话原先叫人去用「转 Excel 并存为本单料单」——那是 2026-09-16
     之前格式下拉里的一条，下拉简化成六条时它搬成了中栏一颗按钮，名字叫「存为本单料单」。
-    照着一个已经不存在的名字去找，人只会以为这个功能没了。"""
-    text = page._purpose.text()                              # noqa: SLF001
+    照着一个已经不存在的名字去找，人只会以为这个功能没了。（话现在在框的悬停里，判据不变。）"""
+    text = page._src_box.toolTip()                           # noqa: SLF001
     assert "转 Excel 并存为本单料单" not in text
     assert f"「{page._save_order_btn.text()}」" in text, text   # noqa: SLF001
     # 那颗按钮只在认出料单表之后才露出来，话里要说清先「按料单识别」
@@ -518,3 +527,25 @@ def test_the_box_stops_saying_it_is_still_reading(page, tmp_path) -> None:
     said = page._src_box._state.text()                                # noqa: SLF001
     assert "正在读" not in said, said
     assert "PDF" in said, said
+
+
+# ---------------------------------------------------------------- 2026-09-25 P10：常驻的备注全砍
+
+def test_products_column_has_no_persistent_note(page, tmp_path) -> None:
+    """右栏底下那句「这一栏列本次在这一页转出来的文件。还没有转过。」砍了：怎么用进表的
+    tooltip；第一份转出来时提示条**后面接一句**说它在哪儿——接而不是换，调用方刚写在
+    提示条上的这一次转换的结果（缺项、提货方式认不出）不许被盖掉。"""
+    from PySide6.QtWidgets import QLabel
+
+    assert not hasattr(page, "_product_note")
+    texts = [w.text() for w in page.findChildren(QLabel)]
+    assert not any("还没有转过" in t or "这一栏列本次" in t for t in texts), texts
+    assert "拖到资源管理器" in page._products.toolTip()           # noqa: SLF001
+
+    page._hint.setText("已转成一份合同，定金原件没写、空着。")       # noqa: SLF001
+    page._add_product(str(tmp_path / "a.xlsx"), "Excel")           # noqa: SLF001
+    said = page._hint.text()                                       # noqa: SLF001
+    assert said.startswith("已转成一份合同，定金原件没写、空着。"), said
+    assert "可以直接拖出去" in said
+    page._add_product(str(tmp_path / "b.xlsx"), "Excel")           # noqa: SLF001
+    assert page._hint.text().count("可以直接拖出去") == 1            # noqa: SLF001 - 第二份不再重复

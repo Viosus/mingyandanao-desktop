@@ -31,8 +31,10 @@
   （自检、离屏测试）宽度全是 0，判宽度等于没判；收起 = `hide()`，不留一根孤零零的分隔条。
 - **阶段状态只读**：`_refresh_stages()` 每次都重新从库里算（`bll.workflow.stages`），界面上任何
   点击都不会写它。AI 也不行。
-- **建窗口不碰库**：首页、各页的 `on_enter` 由 `main.py` 在 `show()` 之后发起（资源页 refresh 里有
-  「补 LS 号」这条写操作，离屏测试与自检建窗口不许触发它）。
+- **建窗口不碰库**：首页、各页的 `on_enter` 与**第一次算阶段角标**都由 `main.py` 在 `show()` 之后发起
+  （资源页 refresh 里有「补 LS 号」这条写操作，离屏测试与自检建窗口不许触发它；2026-09-25 起
+  `__init__` 里也不再 `_refresh_stages()`——连库要几百毫秒，建窗口那一下不该等它）。
+  某页报「阶段变了」时阶段与底栏统计**共用一条连接**（`_on_stage_changed`），两个方法都收 `conn=`。
 - 工作线程收尾（AI 请求线程、补传、快速跳转）在 closeEvent 里等待完成；单独开着的页面窗口
   也在那儿一起关（它们是顶层窗，不关的话进程退不了）。**closeEvent 的顺序**（2026-09-25 P8a 第二轮复核）：
   没保存的草稿先问（× / Alt+F4 / 任务栏关闭这几条窗口系统发来的，与菜单「退出」共用 `_ask_to_exit`；
@@ -46,8 +48,9 @@
   go_back 原先自己抄了一份，漏了还浮层、降对话摆位那两步）。
 - **小眼睛浮在桌面上**（2026-09-25 P7）：眼睛、四个泡、小窗是没有父控件的顶层窗，主窗口最小化了
   它们还在；逻辑全在 `activity/eye_controller.py`，这里只留 `_eye / _bubbles / _dock / _eye_ctl`
-  与八个一行转调。主窗口的显示 / 最小化 / 还原经 `showEvent`、`changeEvent` 告诉它；`_go` 先经它
+  与七个一行转调。主窗口的显示 / 最小化 / 还原经 `showEvent`、`changeEvent` 告诉它；`_go` 先经它
   把最小化着的主窗口拉回来；关窗最后一步 `_eye_ctl.dispose()`（在等完工作线程之后）。
+  **眼睛不说话**（2026-09-25 用户拍板）：切页不再冒引导气泡，原先的 `_maybe_guide` 删了。
 """
 
 from __future__ import annotations
@@ -117,6 +120,18 @@ _SWITCHER_PAGES = (
     ("settings", "设置", ("账号", "登录", "外观", "主题"), ""),
     ("about", "关于", ("版本", "数据口径"), "在「设置」里"),
 )
+
+
+def _notice_stages_unreadable(win, exc) -> None:
+    """阶段状态读不出来（没登录 / 连不上）：在底栏说一句，不拦主流程。
+
+    没登录时阶段角标会一直是空的、一个字不说（2026-09-15）——说一句（几秒后自动回到状态句），
+    人知道角标为什么是空的。模块级函数而不是方法：`_refresh_stages` 有用例拿一个只带三个属性的
+    假对象当 self 调它（`tests/test_db_gate_messages_offscreen.py`），只认 `_footer` 这一个名字。
+    """
+    footer = getattr(win, "_footer", None)
+    if footer is not None:
+        footer.notice(f"阶段状态读不出来：{exc}")
 
 
 class _BlobSweepWorker(QThread):
@@ -281,6 +296,8 @@ class MainWindow(QMainWindow):
                 page.context_provider = self.order_context
             # 表格右键的「问 AI」（用户反馈第 7 条）：填进输入框，不自动发送
             page.ask_ai.connect(self._ask_ai)
+            # 页面里面那一层变了（进文件夹 / 开编辑区 / 回列表）：「返回」键亮不亮跟着重算（2026-09-25）
+            page.back_state_changed.connect(self._sync_chrome_state)
 
         home = self._pages.get("home")
         if home is not None:
@@ -337,11 +354,11 @@ class MainWindow(QMainWindow):
         self._load_eye_position()
         self._load_sidebar_state()
 
-        # 启动态：首页，AI 栏收着（照得到1）。**不在这里 on_enter**——建窗口不碰库，
-        # 首页的数据由 main.py 在 show() 之后 `_go(_start_page)` 发起
+        # 启动态：首页，AI 栏收着（照得到1）。**不在这里 on_enter、也不在这里算阶段**——建窗口不碰库，
+        # 首页的数据与第一次阶段角标都由 main.py 在 show() 之后 `_go(_start_page)` 那一拍发起
+        # （2026-09-25 切页卡顿那一轮：原先这里 `_refresh_stages()` 一建窗口就连一次库）
         self._stack.setCurrentWidget(self._pages[self._start_page])
         self._apply_cells(work=self.width(), chat=None)
-        self._refresh_stages()
 
         #: 补传上云的工作线程（由 `main.py` 在真正启动那条路上择时发起，见 start_blob_sweep）
         self._sweep_worker: _BlobSweepWorker | None = None
@@ -459,9 +476,11 @@ class MainWindow(QMainWindow):
         if self.chat_mode() != "dock":
             self._chat.set_host_mode("page" if self.is_chat_page() else "panel")
         self._content_header.set_chat_open(self.is_chat_open() and self.is_workspace_open())
-        # 明言AI 页占满时「返回」= 把底下那一页露出来（go_back 的第一条），没有历史也回得去
-        self._content_header.set_back_enabled((bool(self._history) or self.is_chat_page())
-                                              if hasattr(self, "_history") else False)
+        # 明言AI 页占满时「返回」= 把底下那一页露出来（go_back 的第一条），没有历史也回得去；
+        # 当前页有里面那一层可回（文件夹里、编辑区里、详情里）时也亮——那一下由页面自己接（`_on_back`）
+        self._content_header.set_back_enabled(
+            (bool(self._history) or self.is_chat_page() or self._page_handles_back())
+            if hasattr(self, "_history") else False)
         key = self.current_page_key()
         self._content_header.set_window_allowed(bool(key) and key != "chat",
                                                 "明言AI 不单独开窗")
@@ -476,7 +495,7 @@ class MainWindow(QMainWindow):
         return self._page_key_of(self._stack.currentWidget())
 
     def _on_nav(self, key: str) -> None:
-        """侧栏点了某一项——这是人主动切页，可以冒引导气泡。
+        """侧栏点了某一项——人主动切页。眼睛不会因此说话（2026-09-25 用户拍板，引导气泡删了）。
 
         也接侧栏右键里「打开『关于』」这类并进别处的页面：落到它现在住的地方（`_human_target`）。
         """
@@ -485,7 +504,6 @@ class MainWindow(QMainWindow):
             return
         target, params = self._human_target(key)
         self._go(target, params)
-        self._maybe_guide(target)
 
     @staticmethod
     def _human_target(key: str, params: dict | None = None) -> tuple[str, dict | None]:
@@ -764,12 +782,27 @@ class MainWindow(QMainWindow):
             return page.on_enter(params)
         return None
 
+    def _page_handles_back(self) -> bool:
+        """工作区里这一页此刻会不会自己接「返回」（`PageActivity.can_handle_back`）。
+        明言AI 页占满时不算——那一下先把工作区露出来（`go_back` 第一条），页里那一层排在后面。"""
+        if self.is_chat_page():
+            return False
+        can = getattr(self._stack.currentWidget(), "can_handle_back", None)
+        return bool(callable(can) and can())
+
     def _on_back(self) -> None:
-        """「返回」/ Alt+左：回上一页；没有可回的页就在底栏说一声，不静默。
+        """「返回」/ Alt+左：当前页有里面那一层（某一单的文件夹、客户编辑区、会话详情）就先回
+        那一层的列表（`PageActivity.handle_back`，2026-09-25）；没有才回上一页；两样都没有就在
+        底栏说一声，不静默。
 
         走 `notice`（几秒钟的一句话）而不是 `set_alarm(False, …)`：后者会把补传上云失败的
         报警文字整个盖掉（2026-09-15 查底栏时发现）。
         """
+        if not self.is_chat_page():
+            handle = getattr(self._stack.currentWidget(), "handle_back", None)
+            if callable(handle) and handle():
+                self._sync_chrome_state()
+                return
         if not self.go_back():
             self._footer.notice("没有可返回的上一页")
 
@@ -951,10 +984,6 @@ class MainWindow(QMainWindow):
         """眼睛右键菜单的动作。"""
         self._eye_ctl.on_eye_menu(action)
 
-    def _maybe_guide(self, page_key: str) -> None:
-        """首次进入某页时冒个引导气泡（只在用户主动切页时调）。"""
-        self._eye_ctl.maybe_guide(page_key)
-
     def set_eye_state(self, state: str) -> None:
         """AI 忙/闲/出错时换眼睛的状态外圈。对话页经 `eye_state_handler` 调它。"""
         ctl = getattr(self, "_eye_ctl", None)
@@ -1054,36 +1083,62 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 阶段
 
     def _on_stage_changed(self) -> None:
-        """某页改了会影响阶段完成度的数据 → 重算阶段并刷底栏。"""
-        self._refresh_stages()
-        self.refresh_footer_stats()
+        """某页改了会影响阶段完成度的数据 → 重算阶段并刷底栏。
 
-    def _refresh_stages(self) -> None:
-        """从库里重算阶段状态。**只读**——界面永远不写阶段状态。
-
-        读库失败时保持原样并不弹错：阶段角标是导航辅助，不该因为库暂时打不开就
-        拦住整个界面（真打不开库时，页面自己会说人话）。
+        **只开一条连接**（2026-09-25 切页卡顿那一轮）：原先阶段与底栏统计各开各的，导入一份文件
+        就是两次连库；公司库一次连接几百毫秒。连不上时两边各按自己的说法说（角标那句进底栏的提示，
+        统计那句写在底栏上并指去登录）。首页的订单文件夹也要知道「库里的东西变了」（`mark_folders_dirty`）
+        ——下次进首页才会重列，不然它照上一次列的摆。
         """
+        orders = self._pages.get("orders")
+        mark = getattr(orders, "mark_folders_dirty", None)
+        if callable(mark):
+            mark()
         try:
             from bll.store import db
-            from bll.workflow.stages import stage_states
 
             conn = db.connect()
         except OSError as exc:
-            # 没登录时阶段角标会一直是空的、一个字不说（2026-09-15）。不拦主流程，
-            # 但在底栏说一句（几秒后自动回到状态句），人知道角标为什么是空的
-            footer = getattr(self, "_footer", None)
-            if footer is not None:
-                footer.notice(f"阶段状态读不出来：{exc}")
+            _notice_stages_unreadable(self, exc)
+            self._say_db_unreachable(exc)
             return
         except Exception:  # noqa: BLE001 - 导航辅助失败不打断主流程
             return
         try:
+            self._refresh_stages(conn=conn)
+            self.refresh_footer_stats(conn=conn)
+        finally:
+            conn.close()
+
+    def _refresh_stages(self, conn=None) -> None:
+        """从库里重算阶段状态。**只读**——界面永远不写阶段状态。
+
+        读库失败时保持原样并不弹错：阶段角标是导航辅助，不该因为库暂时打不开就
+        拦住整个界面（真打不开库时，页面自己会说人话）。
+        `conn` 给了就用给的（调用方开、调用方关），没给就自己开一条、自己关。
+        **建窗口不调它**（2026-09-25）：第一次算阶段由 `main.py` 在首页进门之后发起，
+        离屏测试与自检建窗口时不许连库。
+        """
+        own = conn is None
+        if own:
+            try:
+                from bll.store import db
+
+                conn = db.connect()
+            except OSError as exc:
+                _notice_stages_unreadable(self, exc)
+                return
+            except Exception:  # noqa: BLE001 - 导航辅助失败不打断主流程
+                return
+        try:
+            from bll.workflow.stages import stage_states
+
             states = stage_states(conn)
         except Exception:  # noqa: BLE001
             return
         finally:
-            conn.close()
+            if own:
+                conn.close()
 
         self._sidebar.set_states(states)
         self._stage_footer.set_states(states)
@@ -1170,33 +1225,42 @@ class MainWindow(QMainWindow):
                     print(f"[main] {type(page).__name__}.on_identity_changed 出错：{exc}",
                           file=__import__("sys").stderr, flush=True)
 
-    def refresh_footer_stats(self) -> None:
+    def _say_db_unreachable(self, exc) -> None:
+        # DbUnavailable 的中文原因已经是人话（未登录 / 口令被换 / 连不上），直接摆出来
+        said = str(exc).strip() or "连不上数据库"
+        head = said.split("。", 1)[0].strip() or said
+        self._footer.set_stats(f"公司数据库未连接：{head}（点这里去登录）",
+                               tooltip=said, problem=True)
+        self._footer.set_status("公司数据库未连接")
+
+    def refresh_footer_stats(self, conn=None) -> None:
         """底栏统计。读不了库就**如实说为什么**，不弹窗、不保持原样。
 
         原先是 `except OSError: return`——连不上时底栏保持原样，于是开机那句写死的初始文字
         会一直挂着（2026-09-15 用户报「为什么一直显示数据库未连接」）。
         条上放 DbUnavailable 的**第一句**（句号前那截），全文进 tooltip，点一下直接去设置页；
         左边的状态句同步改成「公司数据库未连接」，不再一边写「系统运行正常」一边写连不上。
+        `conn` 给了就用给的（调用方开、调用方关），没给就自己开一条、自己关。
         """
-        try:
-            from bll.store import db, stores
+        own = conn is None
+        if own:
+            try:
+                from bll.store import db
 
-            conn = db.connect()
-        except OSError as exc:
-            # DbUnavailable 的中文原因已经是人话（未登录 / 口令被换 / 连不上），直接摆出来
-            said = str(exc).strip() or "连不上数据库"
-            head = said.split("。", 1)[0].strip() or said
-            self._footer.set_stats(f"公司数据库未连接：{head}（点这里去登录）",
-                                   tooltip=said, problem=True)
-            self._footer.set_status("公司数据库未连接")
-            return
+                conn = db.connect()
+            except OSError as exc:
+                self._say_db_unreachable(exc)
+                return
         try:
+            from bll.store import stores
+
             self._footer.set_stats(stores.order_stats_text(conn))
             self._footer.set_status("系统运行正常")
         except Exception:  # noqa: BLE001 - 统计文案失败不该影响主流程
             pass
         finally:
-            conn.close()
+            if own:
+                conn.close()
 
     def _on_footer_stats_clicked(self) -> None:
         """底栏那句「公司数据库未连接」被点了：直接去设置页「账号」那一组，别让人自己找。"""

@@ -36,6 +36,9 @@ class PageActivity(QWidget):
     #: 页面 → 壳层：把一句话填进对话输入框（**不自动发送**，发不发由用户决定）。
     #: 表格右键菜单的「问 AI」走这条（用户反馈第 7 条）。
     ask_ai = Signal(str)
+    #: 页面 → 壳层：本页「里面那一层」变了（进了文件夹 / 开了编辑区 / 回到列表），壳层的「返回」键
+    #: 该亮该灰要重算一遍（2026-09-25，见 `can_handle_back`）。
+    back_state_changed = Signal()
 
     page_key: str = ""
     theme_key: str = "order"
@@ -121,3 +124,21 @@ class PageActivity(QWidget):
 
     def notify_stage_changed(self) -> None:
         self.stage_changed.emit()
+
+    # ---- 页内的「返回」（2026-09-25 拍板：有里面那一层的页先答） ----
+
+    def handle_back(self) -> bool:
+        """壳层的「返回」/ Alt+左 按下来**先问本页**：本页有「里面那一层」（某一单的文件夹、
+        客户编辑区、一场会话的详情）就自己回到列表并返回 True，壳层这一下不再翻跳转历史；
+        返回 False = 本页没什么可回的，壳层照常回上一页。缺省不接。
+
+        为什么要这一层（2026-09-25）：在一单的文件夹里看文件，按「返回」本该回到资源列表——
+        原先直接弹跳转历史，人被送回了首页，文件夹那一层被跳过去了。
+        """
+        return False
+
+    def can_handle_back(self) -> bool:
+        """此刻按「返回」本页会不会自己接（`handle_back` 会不会返回 True）。壳层拿它决定「返回」键
+        亮不亮：没有跳转历史时，只要本页有里面那一层可回，键也要亮。**答案变了要 emit
+        `back_state_changed`**，壳层才会重算。缺省不接。"""
+        return False

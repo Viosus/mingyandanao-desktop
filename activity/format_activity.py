@@ -28,11 +28,13 @@
   就成了「按钮灰着，而让人去勾的那张表根本不在眼前」。
   **能力边界没变**：这几条转换全部从识别出来的料单表出发，只认图片与扫描件 PDF；
   xls / 文字版 PDF / DXF 摆进左框只为让人看见文件名，中间那格会说清为什么转不了。
-  常显的 `_PURPOSE_TEXT` 回答「做订单和合同要哪种格式」，口径照 CLAUDE.md：
+  `_PURPOSE_TEXT` 回答「做订单和合同要哪种格式」，口径照 CLAUDE.md：
   Excel 料单与合同、文字版 PDF 合同在接单页「导入资料」直接入库，不必经过这一页；
   扫描件与图片只能在这里识别，且**恒不自动入库**，必须逐格核对、勾选、走
   「存为本单料单」（2026-09-16 之前是格式下拉里的「转 Excel 并存为本单料单」一条，
-  下拉简化后搬成中栏一颗按钮；P9 把常显那段话与按钮前的核对闸门一起补回来）。
+  下拉简化后搬成中栏一颗按钮）。**这段话不再常显在页面上**（2026-09-25 用户拍板：
+  纯说明文字删掉，结果只说一句短话）——它挂在「要转的文件」那个框的悬停提示里，
+  想看的人把鼠标停上去就有，页面本身只剩框、按钮与那一行提示条。
   拖一份 DWG/DXF 进来**不再自动跳到「读图纠错」页签**（2026-09-15）：文件是人放进转格式
   那个框的，把人甩到另一个页签会让他以为自己点错了；图照旧读进去，那边要用。
 
@@ -202,8 +204,10 @@ _DXF_HANDLERS = {
     "pdf_scaled": "_export_pdf_dxf_scaled",
 }
 
-#: 常显提示：要拿去做订单和合同，系统需要哪一种格式的文件（2026-09-14 用户第 4 条）。
+#: 「要拿去做订单和合同，系统需要哪一种格式的文件」（2026-09-14 用户第 4 条）。
 #: 口径照 CLAUDE.md：能自动读出逐片明细/价表的才算数；扫描件与图片恒不自动入库。
+#: 2026-09-25 起不再作为一段常显文字摆在页面上（用户：纯说明删掉），只挂在
+#: 「要转的文件」那个框的悬停提示里；话里点名的按钮名有用例盯着，改按钮名要一起改。
 _PURPOSE_TEXT = (
     "这一页能做三类事：提取任何文件里的文字；把 PDF / Word / txt / 图片 / 扫描件的内容整理成 Excel"
     "（qwen 整理，数字回原文核查）；把料单（图片、扫描件、Excel）转成 PDF / Word / DXF 编号图或存为本单料单。"
@@ -841,11 +845,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         row.addWidget(self._product_box_w, 4)
         v.addLayout(row, stretch=1)
 
-        # 「要用于做订单和合同需要哪一种格式」——常显，不随操作变（2026-09-14 用户第 4 条）
-        self._purpose = QLabel(_PURPOSE_TEXT)
-        self._purpose.setProperty("class", "infoText")
-        self._purpose.setWordWrap(True)
-        v.addWidget(self._purpose)
+        # 「要用于做订单和合同需要哪一种格式」那段话不摆在这里——2026-09-25 用户拍板纯说明
+        # 文字删掉，它挂在「要转的文件」框的悬停提示里（`_build_source_box`）。
         #: 转圈：识别 / 图纸清单跑着的时候在提示条左边转（2026-09-15 用户「加载的时候要有转圈的动画」）
         self._busy = BusyHintRow(self._hint)
         busy_row = QHBoxLayout()
@@ -905,6 +906,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             "要转的文件",
             empty_hint=("把要转格式的文件拖到这里（可以放几份）\n"
                         "或者点一下这个框，从本单/云端、电脑上选"))
+        # 「做订单和合同要哪种格式」那段话只在悬停里说（2026-09-25 用户：纯说明文字不摆在页面上）
+        self._src_box.setToolTip(_PURPOSE_TEXT)
         self._src_box.changed.connect(self._on_source_box_changed)
         self._src_box.clicked.connect(self._show_source_menu)
         return self._src_box
@@ -1654,13 +1657,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
         bv = QVBoxLayout(box)
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(6)
-        title = QLabel("转出来的文件（可以直接拖出去）")
+        title = QLabel("转出来的文件")
         title.setProperty("class", "infoText")
         title.setWordWrap(True)
         bv.addWidget(title)
 
         self._products = FileDragTable(0, 3)
         self._products.setHorizontalHeaderLabels(["时间", "格式", "文件名"])
+        # 怎么用这一栏进 tooltip（2026-09-25 用户拍板：常驻的备注全砍）；
+        # 「转了几份」那句结果由 `_add_product` 写进提示条
+        self._products.setToolTip("双击打开；按住一行可以直接拖到资源管理器或聊天窗口；"
+                                  "选中后点「存进本单」会登记进这一单并上云")
         self._products.verticalHeader().setVisible(False)
         self._products.setAlternatingRowColors(True)
         self._products.horizontalHeader().setStretchLastSection(True)
@@ -1679,11 +1686,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
                                   "登记走 stores.register_export，不是往某个目录里拷一份。")
         self._save_btn.clicked.connect(self._save_selected_to_order)
         bv.addWidget(self._save_btn)
-
-        self._product_note = QLabel("这一栏列本次在这一页转出来的文件。还没有转过。")
-        self._product_note.setProperty("class", "infoText")
-        self._product_note.setWordWrap(True)
-        bv.addWidget(self._product_note)
         return box
 
     def _save_selected_to_order(self) -> str:
@@ -2199,10 +2201,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._products.setItem(row, col, _Item(text))
         self._products.set_row_path(row, str(path))
         self._products.scrollToBottom()
-        self._product_note.setText(
-            f"这一栏列本次在这一页转出来的文件，共 {self._products.rowCount()} 份。"
-            "双击打开；按住一行可以直接拖到资源管理器或聊天窗口；"
-            "选中后点「存进本单」会登记进这一单并上云。")
+        # 第一份转出来时在提示条**后面接一句**说它在哪儿、能拖走（2026-09-25：原先右栏底下
+        # 常驻一条备注说这些，砍了）。接而不是换——调用方刚把这一次转换的结果写在提示条上
+        # （含缺项、提货方式认不出这类要人看的话），盖掉它就是「干完了不吱声」的反面。
+        if self._products.rowCount() == 1:
+            now = self._hint.text().strip()
+            said = "转出来的文件已列进「转出来的文件」那一栏，可以直接拖出去。"
+            self._hint.setText(f"{now}　{said}" if now else said)
 
     def _open_product(self, item) -> None:
         path = self._products.path_of(item.row())
@@ -2636,12 +2641,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
         tv = QVBoxLayout(top)
         tv.setContentsMargins(0, 0, 0, 0)
         tv.setSpacing(4)
-        self._layer_note = QLabel("本图图层：先打开一张图纸。")
+        # 开页时空着；读完一张图之后写结果（共几层、几个已确认）——`_fill_layer_table`。
+        # 「点一行 = 图上只亮这一层」那类怎么用的话进表的 tooltip（2026-09-25 备注全砍）
+        self._layer_note = QLabel("")
         self._layer_note.setProperty("class", "infoText")
         self._layer_note.setWordWrap(True)
         tv.addWidget(self._layer_note)
         self._layer_table = QTableWidget(0, len(_LAYER_COLS))
         self._layer_table.setHorizontalHeaderLabels(_LAYER_COLS)
+        self._layer_table.setToolTip("本图的图层：点一行 = 图上只亮这一层；「含义」列双击填写")
         self._layer_table.verticalHeader().setVisible(False)
         self._layer_table.setAlternatingRowColors(True)
         self._layer_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -2670,15 +2678,19 @@ class FormatActivity(PageDragFeedback, PageActivity):
         bv = QVBoxLayout(bottom)
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(4)
-        dict_note = QLabel("读图词典（所有图纸共用；含义双击填，「确认选中」后才用于读图）")
+        # 只留名字，说明进 tooltip（2026-09-25 用户拍板：常驻的备注全砍）。
+        # 短了之后也不会把整页的最小宽度顶上去——页面的最小宽度是两个页签里大的那个，
+        # 而外壳给工作区的下限只有 600px，顶上去就会在开对话栏时内容互相压住（2026-09-16）
+        dict_note = QLabel("读图词典")
         dict_note.setProperty("class", "infoText")
-        # 换行，别让这一句把整页的最小宽度顶上去——页面的最小宽度是两个页签里大的那个，
-        # 而外壳给工作区的下限只有 560px，顶上去就会在开对话栏时内容互相压住（2026-09-16）
         dict_note.setWordWrap(True)
+        dict_tip = "所有图纸共用；含义双击填，「确认选中」后才用于读图"
+        dict_note.setToolTip(dict_tip)
         bv.addWidget(dict_note)
         self._h_table = QTableWidget(0, 6)
         self._h_table.setHorizontalHeaderLabels(
             ("编号", "类型", "模式", "含义（双击填写）", "状态", "出现次数"))
+        self._h_table.setToolTip(dict_tip)
         self._h_table.verticalHeader().setVisible(False)
         self._h_table.setAlternatingRowColors(True)
         self._h_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -2836,9 +2848,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         n_pend = sum(1 for r in rows if r["status"] == "pending")
         n_new = len(rows) - n_conf - n_pend
         src = Path(str(payload.get("source") or "")).name
+        # 只写结果（怎么用的话在表的 tooltip 里，2026-09-25）
         self._layer_note.setText(
             f"本图图层（{src}）：共 {len(rows)} 个，已确认含义 {n_conf} 个、待确认 {n_pend} 个、"
-            f"没教过 {n_new} 个。点一行 = 图上只亮这一层；「含义」列双击填写。")
+            f"没教过 {n_new} 个。")
 
     def _fill_digest(self) -> None:
         payload = self._drawing or {}

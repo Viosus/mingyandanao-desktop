@@ -406,7 +406,6 @@ def test_the_new_surfaces_are_plain_text() -> None:
 
     win = _win()
     win._eye.clicked.emit()                                  # noqa: SLF001
-    win._eye.say("一句引导。", actions=(("知道了", "ok"), ("别再提示", "never")))  # noqa: SLF001
     win._dock.open_for("check", win._eye)                    # noqa: SLF001
 
     texts: list[str] = []
@@ -423,8 +422,8 @@ def test_the_new_surfaces_are_plain_text() -> None:
             if isinstance(widget, QLabel):
                 texts.append(widget.text())
 
-    # 眼睛名下的每一扇窗都算（泡、说话气泡、小窗）——它们现在是各自的顶层窗
-    for root in (win._bubbles, win._dock, win._eye, win._eye.bubble()):   # noqa: SLF001
+    # 眼睛名下的每一扇窗都算（泡、小窗）——它们现在是各自的顶层窗；眼睛不说话，没有说话气泡可扫
+    for root in (win._bubbles, win._dock, win._eye):         # noqa: SLF001
         collect(root)
     win._dock.close_dock()                                   # noqa: SLF001
     _dock_chat(win)                                          # 对话借进来时面板头那几颗键也扫
@@ -556,7 +555,7 @@ def test_every_borrowed_check_widget_lands_back_in_its_own_slot() -> None:
     """
     win = _win()
     page = win._pages["check"]                               # noqa: SLF001
-    watched = [*page._boxes, page._report_split,             # noqa: SLF001
+    watched = [*page._boxes, page._table,                    # noqa: SLF001
                page._report_btn, page._busy]                 # noqa: SLF001
     before = _seats(watched)
 

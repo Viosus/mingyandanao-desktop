@@ -374,9 +374,16 @@ def main() -> None:
         return
 
     window.show()
-    # 首页（启动页）的 on_enter 在 show 之后才发起（2026-09-24 改版）：建窗口不碰库，
-    # 离屏测试与自检建窗口不许触发任何一页的 refresh（资源页那里有补 LS 号的写库）
-    QTimer.singleShot(0, lambda: window._go(window._start_page))  # noqa: SLF001
+
+    def _first_enter() -> None:
+        # 首页（启动页）的 on_enter 在 show 之后才发起（2026-09-24 改版）：建窗口不碰库，
+        # 离屏测试与自检建窗口不许触发任何一页的 refresh（资源页那里有补 LS 号的写库）。
+        # 阶段角标的第一次计算跟在首页进门**之后**（2026-09-25 切页卡顿那一轮：原先建窗口就连库算一次，
+        # 窗口要等那次连库才画得出来）；自检与截图上面已经 return 了，碰不到这里
+        window._go(window._start_page)  # noqa: SLF001
+        window._refresh_stages()        # noqa: SLF001
+
+    QTimer.singleShot(0, _first_enter)
     # 没上云的文件本体补传（2026-09-12）：只在真正启动这条路上发起。自检与截图都在上面
     # 提前 return 了，碰不到它——**验证动作不许改生产数据**（2026-09-11 那次事故的口径）。
     QTimer.singleShot(window._SWEEP_DELAY_MS, window.start_blob_sweep)  # noqa: SLF001

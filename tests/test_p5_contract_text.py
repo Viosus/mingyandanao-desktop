@@ -2,15 +2,16 @@
 
 改版把侧栏换成首页 / 资源 / 明言AI / 整理 / 核对 / 知识库 / 设置，报价与交付收进资源、
 词典与话术库收进知识库、关于收进设置。**页面 key 一个没改**（AI 侧的对外契约），改的只是
-对人、对模型说的名字。这里锁住五件事，每一件都是「名字改了一半」最容易漏的地方：
+对人、对模型说的名字。这里锁住四件事，每一件都是「名字改了一半」最容易漏的地方：
 
 1. `open_page` 的工具描述：用新名字、说清哪几页收在哪儿、列全 `KNOWN_PAGES`、不再有 `dwg`
    （图纸页 2026-09-05 就裁了，写着它只会让模型去开一个不存在的页、被 resolve 拒掉）。
    名字与归属都**照 `activity/nav_map` 比**，不在这里另抄一份——侧栏改名时这条会红。
 2. `focus_dict` 说「知识库」；其他工具描述里不再出现退休的页名（模型会照着转述给人）。
 3. `config/prompt_chat.md` 的工具注释换了新名字，而铁律一（先调工具再答）一个字没动。
-4. 眼睛引导文案（`config/ui.example.yaml` 的 `eye.tips`）：键不变、不留旧页名、三句以内、纯文字。
-5. 交付页：「导出带价料单」灰着时悬停说为什么；「生成合同文书」带上资源里当前那一单的 id。
+4. 交付页：「导出带价料单」灰着时悬停说为什么；「生成合同文书」带上资源里当前那一单的 id。
+
+原先第 4 件「眼睛引导文案（`eye.tips`）」2026-09-25 随「眼睛不说话」一起删了——模板里没有那一段了。
 """
 
 from __future__ import annotations
@@ -135,42 +136,7 @@ def test_prompt_glosses_use_the_new_names_and_rule_one_stays() -> None:
     assert "宁可多调一次工具，也不许编一个字。" in text
 
 
-# ================================================================ 3. 眼睛引导文案
-
-def _tips() -> dict:
-    import yaml
-
-    data = yaml.safe_load((ROOT / "config" / "ui.example.yaml").read_text(encoding="utf-8"))
-    return (data.get("eye") or {}).get("tips") or {}
-
-
-def test_eye_tips_keep_their_keys_and_drop_retired_names() -> None:
-    from tests.test_plain_text_ui import _MARKDOWN_MARKERS, _pictograph_in
-
-    tips = _tips()
-    assert set(tips) == {"format", "deliver", "dict", "kb", "pricing", "check", "settings"}
-    for key, tip in tips.items():
-        tip = str(tip)
-        for word in _RETIRED:
-            assert word not in tip, f"eye.tips.{key} 还写着「{word}」"
-        assert not _pictograph_in(tip), f"eye.tips.{key} 里有图形记号"
-        assert not any(m in tip for m in _MARKDOWN_MARKERS), f"eye.tips.{key} 里有 Markdown 记号"
-        assert tip.count("。") <= 3, f"eye.tips.{key} 超过三句"
-
-
-def test_eye_tips_use_the_new_names() -> None:
-    tips = {k: str(v) for k, v in _tips().items()}
-    assert "整理" in tips["format"]
-    assert "资源" in tips["deliver"] and "资源" in tips["pricing"]
-    assert "知识库" in tips["dict"] and "知识库" in tips["kb"]
-    assert "Ctrl+K" in tips["kb"], "常用功能的去处是侧栏「搜索」（Ctrl+K），索引栏已退休"
-    assert "明言AI" in tips["check"]
-    assert "关于" in tips["settings"]
-    # 设置页「高级」里的导出目录选择器 2026-09-15 就删了，文案不许再叫人去那儿改
-    assert "高级」里改" not in tips["deliver"]
-
-
-# ================================================================ 4. 生成的规矩文件头
+# ================================================================ 3. 生成的规矩文件头
 
 def test_skill_md_header_points_at_the_knowledge_base_without_an_arrow() -> None:
     from bll.skills.render import _HEADER_NOTICE
@@ -181,7 +147,7 @@ def test_skill_md_header_points_at_the_knowledge_base_without_an_arrow() -> None
     assert not _pictograph_in(_HEADER_NOTICE)
 
 
-# ================================================================ 5. 交付页
+# ================================================================ 4. 交付页
 
 @pytest.fixture
 def deliver_page(monkeypatch, tmp_path):

@@ -6,9 +6,14 @@
 
 为什么单拆一个模块（D12）：眼睛从主窗口的子控件变成桌面上的顶层窗之后，「主窗口在不在桌面上」
 成了每一条规矩的前提，这一摊逻辑有三百来行，留在 `main_window.py` 里会和外壳改版天天撞车。
-`MainWindow` 只留 `_eye / _bubbles / _dock / _eye_ctl` 四个名字和八个一行转调
-（`_load_eye_position`、`_on_eye_clicked`、`_on_bubble_picked`、`_on_eye_menu`、`_maybe_guide`、
+`MainWindow` 只留 `_eye / _bubbles / _dock / _eye_ctl` 四个名字和七个一行转调
+（`_load_eye_position`、`_on_eye_clicked`、`_on_bubble_picked`、`_on_eye_menu`、
 `set_eye_state`、`open_workbench`、`_return_dock_for`——测试、设置页、自检、外壳都按这几个名字找）。
+
+**眼睛不说话**（2026-09-25 用户拍板：「眼睛气泡不要切到一个页面就自己开始说话，最好一句话都不说，
+只当一个桌面助手的作用」）：切页的引导气泡（`maybe_guide` / `eye.tips` / `eye.seen`）、主窗口最小化时
+在眼睛旁边说的那句结果（`eye.say` / `notice_ms`）、右键菜单的「重新显示各页引导」全删了。壳层要说的
+一律进主窗口的状态条（`_tell`）；主窗口最小化着又出了问题，眼睛只亮红圈、把那句话挂在悬停说明里。
 
 **主窗口在桌面上 / 最小化了，是两套规矩**（改版计划「统一接口约定」定稿，压过设计稿）：
 - 主窗口摆在桌面上：点「明言AI」那个泡、双击眼睛，都打开**窗里右半边**的明言AI 栏
@@ -32,6 +37,8 @@
 """
 
 from __future__ import annotations
+
+import sys
 
 from PySide6.QtCore import QObject
 from PySide6.QtGui import QGuiApplication
@@ -57,8 +64,6 @@ class EyeController(QObject):
         self._disposed = False
         #: 跳转途中拉回主窗口时置上：那一刻不判「小窗借的正是眼前这一页」（见 restore_main_window）
         self._skip_page_handback = False
-        #: 现在冒着的那条引导是哪一页的（「别再提示」要记到它头上）
-        self._guiding_page = ""
 
         self.eye = EyeAssistant()
         self.bubbles = EyeBubbleMenu(self.eye)
@@ -71,7 +76,6 @@ class EyeController(QObject):
         # 可用区变了（任务栏挪位、改分辨率）：小窗 / 半屏窗也照新可用区重摆——原先只接了加屏 / 拔屏 /
         # 换主屏，半屏窗还顶着老高度压在任务栏上、小窗整个落在屏外（P7 复核实测）
         self.eye.area_changed.connect(self._on_eye_area_changed)
-        self.eye.bubble_action.connect(self.on_guide_action)
         self.eye.menu_action.connect(self.on_eye_menu)
         self.eye.attach_popup(self.bubbles)
         self.bubbles.picked.connect(self.on_bubble_picked)
@@ -141,7 +145,6 @@ class EyeController(QObject):
         if self.main_window_is_up():
             self.on_main_window_shown()
         else:
-            self.eye.hush()
             self.bubbles.hide()
 
     def on_main_window_shown(self) -> None:
@@ -177,7 +180,6 @@ class EyeController(QObject):
             return
         self._enabled = bool(eye_setting("enabled"))
         if not self._enabled:
-            self.eye.hush()
             self.eye.hide()
             # 眼睛关掉了，从它身上长出来的那两层也要收干净——尤其小窗，
             # 借着页面控件不还的话那一页就空着一块
@@ -241,7 +243,6 @@ class EyeController(QObject):
         if not self.bubbles.isHidden():
             self.bubbles.hide()
             return
-        self.eye.hush()             # 引导气泡与四个泡不同时摆，会互相盖住
         self.bubbles.set_leave_ms(eye_setting("bubble_leave_ms"))
         self.bubbles.show_at(self.eye)
 
@@ -250,7 +251,6 @@ class EyeController(QObject):
         if self._disposed or not self._enabled:
             return
         self.bubbles.hide()
-        self.eye.hush()
         win = self._win
         if self.main_window_is_up():
             self._open_chat_in_window()
@@ -362,7 +362,6 @@ class EyeController(QObject):
         if mode == "half":
             self._parked = True
             self.bubbles.hide()
-            self.eye.hush()
             self.eye.hide()
         else:
             self._parked = False
@@ -437,79 +436,39 @@ class EyeController(QObject):
                 update_ui_config(eye={"enabled": False})
                 # **走 `load_position` 那一条**：它会连带把四个泡收掉、把小窗借走的控件还回去
                 self.load_position()
-            elif action == "reset_tips":
-                update_ui_config(eye={"seen": []})
-                self.eye.say("好，各页的引导提示都会重新出现一次。")
-        except OSError:
-            # 存不下就如实说，不假装改成功（铁律 3）
-            self.eye.say("这个设置没能存下来，重启后会恢复原样。")
+        except OSError as exc:
+            # 存不下就如实说，不假装改成功（铁律 3）。眼睛不说话，这句进主窗口的状态条；
+            # 原因原文只进 stderr（铁律 6）
+            print(f"eye menu: ui.yaml not saved: {exc!r}", file=sys.stderr)
+            win.show_status("这个设置没能存下来，重启后会恢复原样。")
 
-    # ---------------------------------------------------------------- 引导
-
-    def maybe_guide(self, page_key: str) -> None:
-        """首次进入某页时冒个引导气泡（用户反馈第 5 条）。
-
-        看过的页面记在 `eye.seen`，不重复啰嗦。**只在用户主动切页时冒**——AI 跳转时冒气泡会盖住它要给
-        人看的东西。不看主窗口在不在（用例在一扇没显示过的窗上调它）：眼睛还没露面，气泡就等着它。
-        """
-        if self._disposed or not self._enabled or self._parked:
-            return
-        from bll.config import load_ui_config, load_ui_template
-
-        cfg = (load_ui_config() or {}).get("eye") or {}
-        if not cfg.get("enabled", True):
-            return
-        if page_key in (cfg.get("seen") or []):
-            return
-        # 文案**从模板读**，不从用户 ui.yaml 读：用户那份是当初抄下来的旧文案，
-        # 说的还是「格式页」「关于页」（2026-09-24 改版，见 bll/config.migrate_ui_config）
-        tips = (load_ui_template().get("eye") or {}).get("tips") or {}
-        tip = tips.get(page_key)
-        if not tip or not str(tip).strip():
-            return
-        self._guiding_page = page_key
-        self.eye.say(str(tip).strip(), actions=(("知道了", "ok"), ("别再提示", "never")))
-
-    def on_guide_action(self, action: str) -> None:
-        page_key = self._guiding_page
-        if action == "never" and page_key:
-            # 记下这页已看过，下次不再冒
-            from bll.config import load_ui_config, update_ui_config
-
-            cfg = (load_ui_config() or {}).get("eye") or {}
-            seen = list(cfg.get("seen") or [])
-            if page_key not in seen:
-                seen.append(page_key)
-            try:
-                update_ui_config(eye={"seen": seen})
-            except OSError:
-                pass          # 存不下不该影响使用
-        self._guiding_page = ""
-
-    # ---------------------------------------------------------------- 说话
+    # ---------------------------------------------------------------- 结果怎么交代
 
     def _tell(self, said: str, *, problem: bool = False) -> None:
-        """一句结果：主窗口在桌面上就写进它的状态条；最小化着只有**出了问题**才让眼睛说
-        （开成了的事小窗自己就摆在眼前，不用再说）。"""
+        """一句结果：**一律写进主窗口的状态条**——眼睛不说话（2026-09-25 用户拍板）。
+
+        主窗口最小化着、又出了问题（`problem=True`）时状态条没人看得见：眼睛亮红圈、把那句话挂在
+        自己的悬停说明里（`set_note`），人看得见有事、凑近才读得到；开成了的事小窗自己就摆在眼前。
+        """
         if not said:
             return
-        if self.main_window_is_up():
-            self._win.show_status(said)
-        elif problem and not self._disposed:
-            self.eye.say(said, auto_hide_ms=eye_setting("notice_ms"))
+        self._win.show_status(said)
+        if problem and not self._disposed and not self.main_window_is_up():
+            self.eye.set_state("alert")
+            self.eye.set_note(said)
 
     # ---------------------------------------------------------------- 收尾
 
     def dispose(self) -> None:
         """主窗口关之前调（在等完工作线程之后）。可以调多次。
 
-        顺序有讲究：**先还借走的东西**（那几页此刻还在），再摘泡的应用级过滤器、收气泡、停眼睛的计时器，
+        顺序有讲究：**先还借走的东西**（那几页此刻还在），再摘泡的应用级过滤器、停眼睛的计时器，
         最后三扇窗都藏起来、眼睛交给 deleteLater（它名下的泡与小窗跟着一起没）。
         """
         if self._disposed:
             return
         self._disposed = True
-        for step in (self.dock.close_dock, self.bubbles.hide, self.eye.hush, self.eye.dispose):
+        for step in (self.dock.close_dock, self.bubbles.hide, self.eye.dispose):
             try:
                 step()
             except RuntimeError:

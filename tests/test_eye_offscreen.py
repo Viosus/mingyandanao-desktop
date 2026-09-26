@@ -1,4 +1,4 @@
-"""眼睛助手（离屏）。用户反馈第 3 条「互动感太弱，也不能调位置」、第 5 条「起指引作用」；
+"""眼睛助手（离屏）。用户反馈第 3 条「互动感太弱，也不能调位置」；
 2026-09-25（P7）起它浮在桌面最上层（没有父控件的顶层窗），位置按屏幕的可用区量。
 
 锁这几条：
@@ -6,8 +6,10 @@
 - **屏幕变小 / 拔掉之后不许跑到可视区外**，否则再也点不着；拔掉的那块屏名字留着，插回来回到那块上；
 - **单击发 clicked、双击发 double_clicked**，双击后面那一次松手不许再算一次单击；
 - **出错的红圈不许被紧跟着的「闲着」当场冲掉**（原先一次都没被人看见过）；
-- 追鼠标的计时器藏起来就停、鼠标不动就退到慢档；
-- **首次进入某页冒引导、点「别再提示」之后不再冒**；引导文案在 config 里，不硬编码。
+- 追鼠标的计时器藏起来就停、鼠标不动就退到慢档。
+
+眼睛**不说话**（2026-09-25 用户拍板）：原先「首次进入某页冒引导」那一族用例连同 `say / EyeBubble` 一起
+删了，「一个字都不冒」钉在 `tests/test_eye_silent_offscreen.py`。
 
 用例不再借一个宿主控件当爹（`_HOSTS` 那一套删了）：眼睛自己就是窗，「屏幕」由一个可以改的假名单给
 （`_fake`），多屏、负坐标、拔屏都在这儿测，不用真开几块屏。
@@ -140,10 +142,8 @@ def test_closing_the_eye_is_never_refused(make_eye):
     卡死（2026-09-25 实跑逮到）。所以关它的请求一律答应；走的是 Qt 退出时用的那一条（窗口句柄的 close）。"""
     eye = make_eye()
     eye.show()
-    eye.say("一句话。")
     assert eye.windowHandle().close() is True, "眼睛不肯关，程序就退不出去"
     assert eye.isHidden()
-    assert not eye.is_talking()
     assert not eye._timer.isActive()                         # noqa: SLF001
 
 
@@ -422,76 +422,6 @@ def test_without_desktop_composition_the_eye_is_a_masked_disc(monkeypatch, make_
     assert eye.edge() == "right"
 
 
-# ---------------------------------------------------------------- 气泡
-
-def test_bubble_says_and_hushes(make_eye):
-    eye = make_eye()
-    eye.set_corner("bl")
-    eye.show()
-    assert not eye.is_talking()
-
-    eye.say("这页管两件事。", actions=(("知道了", "ok"), ("别再提示", "never")))
-    assert eye.is_talking()
-    assert eye.state() == "speaking"
-    assert eye.bubble().isWindow() and eye.bubble().parentWidget() is eye
-
-    got: list[str] = []
-    eye.bubble_action.connect(got.append)
-    eye.bubble().acted.emit("never")
-    assert got == ["never"]
-    assert not eye.is_talking()
-    assert eye.state() == "idle"
-
-
-def test_hush_hides_the_bubble_window_at_once(make_eye):
-    """收起就是当场藏起来——不能等 deleteLater（没有事件循环的时候一直露着）。"""
-    eye = make_eye()
-    eye.show()
-    eye.say("一句话。")
-    bubble = eye.bubble()
-    assert not bubble.isHidden()
-    eye.hush()
-    assert bubble.isHidden()
-    assert eye.bubble() is None
-
-
-def test_bubble_waits_for_the_eye_to_show_up(make_eye):
-    """眼睛还没露面时（主窗口还没显示过）说的话先等着，眼睛一出来它跟着出来。"""
-    eye = make_eye()
-    eye.say("先等等。")
-    assert eye.is_talking() and eye.bubble().isHidden()
-    eye.show()
-    assert not eye.bubble().isHidden()
-
-
-def test_bubble_stays_inside_the_screen_area(make_eye):
-    """气泡不许跑到屏幕外——跑出去就等于没说。"""
-    area = QRect(0, 0, 600, 400)
-    eye = make_eye(("A", area))
-    eye.set_corner("br", (8, 8))
-    eye.show()
-    eye.say("一段挺长的引导文案，长到足以把气泡撑开好几行，看看它会不会跑出屏幕。")
-
-    bubble = eye.bubble()
-    assert bubble.isWindow()
-    assert _inside(area, bubble.geometry()), (bubble.geometry(), area)
-
-
-def test_bubble_auto_hides(make_eye):
-    eye = make_eye()
-    eye.show()
-    eye.say("主窗口最小化时的一句说明。", auto_hide_ms=3000)
-    assert eye._hush_timer.isActive()                        # noqa: SLF001
-    eye._hush_timer.timeout.emit()                           # noqa: SLF001
-    assert not eye.is_talking()
-
-
-def test_empty_text_says_nothing(make_eye):
-    eye = make_eye()
-    eye.say("   ")
-    assert not eye.is_talking()
-
-
 # ---------------------------------------------------------------- 右键菜单
 
 def test_the_menu_offers_show_main_window_and_is_plain_text(make_eye):
@@ -511,8 +441,8 @@ def test_the_menu_offers_show_main_window_and_is_plain_text(make_eye):
         QTimer.singleShot(ms, close_popup)
     menu = eye.show_menu()
     texts = [a.text() for a in menu.actions() if not a.isSeparator()]
-    assert texts == ["显示主窗口", "打开小对话框", "回到左下角", "回到右下角",
-                     "重新显示各页引导", "不显示眼睛助手"]
+    # 「重新显示各页引导」2026-09-25 随「眼睛不说话」删了
+    assert texts == ["显示主窗口", "打开小对话框", "回到左下角", "回到右下角", "不显示眼睛助手"]
     for text in texts + [eye.toolTip()]:
         assert not _pictograph_in(text), text
         for marker in _MARKDOWN_MARKERS:
@@ -553,79 +483,7 @@ def test_eye_setting_reads_fresh_and_survives_bad_values(monkeypatch):
     assert eye_setting("offset") == EYE_DEFAULTS["offset"]
 
 
-# ---------------------------------------------------------------- 引导（壳层）
-
-def test_guidance_text_lives_in_config_not_code():
-    """引导文案在 config/ui.example.yaml 里——现场改文案不该动代码。
-
-    2026-09-24 起文案一律从模板读（`load_ui_template`），不从用户 ui.yaml 读——
-    用户那份是当初抄下来的旧文案。"""
-    from bll.config import load_ui_template
-
-    tips = ((load_ui_template() or {}).get("eye") or {}).get("tips") or {}
-    assert tips, "config 里应当有 eye.tips"
-    for key in ("dict", "pricing", "format"):
-        assert key in tips, key
-        assert len(str(tips[key]).strip()) > 20
-    assert "dwg" not in tips, "图纸页 2026-09-05 已裁掉，引导文案不该还留着"
-
-    # 文案里不许写「点右上角那个按钮」这类会过期的指路
-    from tests.test_plain_text_ui import _pictograph_in
-
-    for text in tips.values():
-        assert not _pictograph_in(str(text))
-
-
-def test_shell_guides_on_first_visit_then_remembers(monkeypatch, windows):
-    """首次进入某页冒引导；点「别再提示」之后记进配置，不再冒。
-    主窗口没显示过也照冒（眼睛还没露面，气泡等着它）。"""
-    import bll.config as cfg_mod
-
-    store: dict = {"eye": {"enabled": True, "corner": "bl", "offset": [16, 16],
-                           "seen": [], "tips": {"dict": "词典页管两件事。"}}}
-    monkeypatch.setattr(cfg_mod, "load_ui_config", lambda: store)
-
-    def _update(**kw):
-        for k, v in kw.items():
-            if isinstance(v, dict) and isinstance(store.get(k), dict):
-                store[k].update(v)
-            else:
-                store[k] = v
-        return store
-
-    monkeypatch.setattr(cfg_mod, "update_ui_config", _update)
-
-    from activity.main_window import MainWindow
-
-    win = MainWindow()
-    windows.append(win)
-    win._maybe_guide("dict")            # noqa: SLF001
-    assert win._eye.is_talking()        # noqa: SLF001
-
-    # 走气泡自己的按钮路径（它会先收气泡再发信号），而不是直接调回调
-    win._eye.bubble().acted.emit("never")   # noqa: SLF001
-    assert "dict" in store["eye"]["seen"]
-    assert not win._eye.is_talking()       # noqa: SLF001 - 气泡收了
-
-    win._maybe_guide("dict")            # noqa: SLF001
-    assert not win._eye.is_talking()    # noqa: SLF001 - 记住了，不再啰嗦
-
-
-def test_no_tip_no_bubble(monkeypatch, windows):
-    """没写引导文案的页面不冒空气泡。"""
-    import bll.config as cfg_mod
-
-    monkeypatch.setattr(cfg_mod, "load_ui_config",
-                        lambda: {"eye": {"enabled": True, "seen": []}})
-    # 文案 2026-09-24 起从模板读：把模板打成「这一页没文案」，别靠模板里恰好没写 orders
-    monkeypatch.setattr(cfg_mod, "load_ui_template", lambda: {"eye": {"tips": {}}})
-    from activity.main_window import MainWindow
-
-    win = MainWindow()
-    windows.append(win)
-    win._maybe_guide("orders")          # noqa: SLF001
-    assert not win._eye.is_talking()    # noqa: SLF001
-
+# ---------------------------------------------------------------- 壳层
 
 def test_eye_can_be_turned_off(monkeypatch, windows):
     import bll.config as cfg_mod
@@ -638,8 +496,9 @@ def test_eye_can_be_turned_off(monkeypatch, windows):
     win.show()
     _app.processEvents()
     assert win._eye.isHidden()          # noqa: SLF001
-    win._maybe_guide("dict")            # noqa: SLF001
-    assert not win._eye.is_talking()    # noqa: SLF001
+    # 关掉的眼睛点了也不冒泡（人点不到一只藏着的眼睛，来的只可能是程序替人点的）
+    win._eye.clicked.emit()             # noqa: SLF001
+    assert win._bubbles.isHidden()      # noqa: SLF001
 
 
 def test_clicking_the_eye_offers_four_things_to_do(windows):

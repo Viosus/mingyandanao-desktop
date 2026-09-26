@@ -653,3 +653,51 @@ def test_changing_only_the_card_height_relays_out(monkeypatch) -> None:
     assert view.card_height() == T.px(220)
     overlaps = [(a, b) for i, a in enumerate(rects) for b in rects[i + 1:] if a.intersects(b)]
     assert not overlaps, "卡片变高了却还摆在老位置上，上下两排叠在一起"
+
+
+# ---------------------------------------------------------------- 一张网格自己的覆盖项（文件头第 8 条）
+
+def test_overrides_survive_reload_config_and_reshow(monkeypatch) -> None:
+    """`set_overrides` 压过 `cards` 段之后，重读配置、藏起来再露出来都不许把它冲掉——
+    不然人一改 ui.yaml，首页那张网格就退回资源页的六张。"""
+    view = _grid(1120, items=_items(september=14))
+    assert view.columns() == 6, "没覆盖时照配置摆六张"
+    view.set_overrides(max_columns=4)
+    _settle(view)
+    assert view.columns() == 4 and view.config()["max_columns"] == 4
+    assert view.overrides() == {"max_columns": 4}
+
+    import bll.config as bc
+
+    real = bc.load_ui_config
+
+    def wider_gap():
+        cfg = dict(real() or {})
+        cfg["cards"] = dict(cfg.get("cards") or {}, gap=20, max_columns=8)
+        return cfg
+
+    monkeypatch.setattr(bc, "load_ui_config", wider_gap)
+    view.reload_config()
+    _settle(view)
+    assert view.config()["gap"] == 20, "配置里别的项照常重读"
+    assert view.config()["max_columns"] == 4 and view.columns() == 4, "重读配置不许冲掉覆盖"
+    view.hide()
+    view.show()
+    _settle(view)
+    assert view.config()["max_columns"] == 4 and view.columns() == 4, "再露出来也不许冲掉"
+    tops = {}
+    for n in view.card_model().card_rows():
+        tops.setdefault(_rect(view, n).top(), []).append(n)
+    assert max(len(v) for v in tops.values()) == 4, "Qt 真排出来的一行也是四张"
+
+
+def test_overrides_are_clamped_and_malformed_ones_ignored() -> None:
+    view = _grid(1120, items=_items(september=14))
+    view.set_overrides(max_columns=99, min_card_width=10)
+    assert view.overrides() == {"max_columns": 12, "min_card_width": 120}
+    view.set_overrides(max_columns="六", min_card_width=True)
+    assert view.overrides() == {"max_columns": 12, "min_card_width": 120}, "读不成整数的不当覆盖"
+    view.set_overrides(min_card_width=300)
+    _settle(view)
+    assert view.overrides() == {"max_columns": 12, "min_card_width": 300}
+    assert view.columns() == 3 and view.card_width() >= T.px(300), "最小卡宽 300 时 1120 宽只放得下三张"

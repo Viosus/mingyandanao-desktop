@@ -2,7 +2,8 @@
 
 背景：共库后 RDS 里 347 个订单有 340 个来自 ERP 镜像、一张任务单都没有；此前订单页签只画任务单，
 整页空着、底栏却写「订单 347 个」。锁五件事：
-1. 订单主表列全所有订单，包括没有任务单的；「任务单数」列如实；
+1. 订单主表列全所有订单，包括没有任务单的；「任务单数」那一列 2026-09-25 去掉了（改版），
+   有没有任务单看「订单概况」那句「其中 N 个已有任务单」——数还是那份 `task_sheet_counts`；
 2. 点一行 = 只选中它（2026-09-11 用户第 5 条：不再进入筛选；收窄改走右键）；
 3. 半截合同号按包含匹配筛订单列表，且不算锁定；
 4. 有订单没任务单时不再说「库里还没有单据」；
@@ -26,7 +27,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 _app = QApplication.instance() or QApplication([])
 
 _NO_COL = 0
-_SHEETS_COL = 8
 
 
 def _use_temp_db(monkeypatch, tmp_path, name: str) -> str:
@@ -69,6 +69,7 @@ def _page(monkeypatch, tmp_path, *, seed=True):
     page = OrdersActivity()
     page._exec_dialogs = False        # noqa: SLF001 - 离屏不能 exec 模态框
     page._confirm_dialogs = False     # noqa: SLF001
+    page.want_hidden_tables(True)     # 这里要看那张建着不挂的任务单表（2026-09-25 起缺省不填）
     page.refresh()
     return page
 
@@ -82,12 +83,24 @@ def test_lists_every_order_even_without_task_sheets(monkeypatch, tmp_path) -> No
     t = page._orders_table  # noqa: SLF001
     nos = _col_texts(t, _NO_COL)
     assert sorted(nos) == ["JX260801001", "JX260801002", "LS260907001"]
-    sheets = dict(zip(nos, _col_texts(t, _SHEETS_COL)))
-    assert sheets == {"JX260801001": "2", "JX260801002": "0", "LS260907001": "0"}
     assert page._orders_note.text() == ""  # noqa: SLF001 - 2026-09-08：没筛选就不念数目
     # 下半部任务单表仍在、仍列着那 2 张
     assert page._table.rowCount() == 2  # noqa: SLF001
     assert "任务单 2 张" in page._sheets_note.text()  # noqa: SLF001
+
+
+def test_task_sheet_count_left_the_table_but_still_feeds_the_summary(monkeypatch, tmp_path) -> None:
+    """2026-09-25 改版：订单表不再有「任务单数」那一列（八列），表格里没有一格写着张数；
+    「有没有任务单」这件事挪到「订单概况」——范围那一句「其中 N 个已有任务单」照旧按
+    `task_sheet_counts` 数（3 单里 1 单挂着 2 张）。"""
+    page = _page(monkeypatch, tmp_path)
+    t = page._orders_table  # noqa: SLF001
+    headers = [t.horizontalHeaderItem(c).text() for c in range(t.columnCount())]
+    assert headers == ["合同号", "单据号", "客户名称", "项目名称", "状态", "来源", "下单日期", "交货日期"]
+    assert "任务单数" not in headers
+    for r in range(t.rowCount()):
+        assert len([c for c in range(t.columnCount()) if t.item(r, c) is not None]) == 8
+    assert "订单：3 个（其中 1 个已有任务单）" in page._summary.text()  # noqa: SLF001
 
 
 def test_click_row_only_selects_it_and_changes_no_filter(monkeypatch, tmp_path) -> None:

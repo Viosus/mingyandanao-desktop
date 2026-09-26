@@ -115,10 +115,11 @@ class PricingActivity(PageActivity):
 
         body = QHBoxLayout()
         body.setSpacing(16)
-        # 与设置页同一个控件（收起按钮 + 自己的底色，见 ui/widgets/nav_rail.py）
+        # 与设置页同一个控件（自己的底色，见 ui/widgets/nav_rail.py；
+        # 收起键 2026-09-25 随设置页一起删了——共用一个控件，两页一起没）
         from ui.widgets.nav_rail import NavRail
 
-        self._nav = NavRail(list(_SECTIONS), caption="收起定价分组", min_width=110)
+        self._nav = NavRail(list(_SECTIONS), min_width=110)
         self._nav.selected.connect(self.show_section)
         self._nav_buttons = self._nav.buttons
         body.addWidget(self._nav)
@@ -386,7 +387,8 @@ class PricingActivity(PageActivity):
         eh.setContentsMargins(0, 6, 0, 0)
         eh.setSpacing(4)
         eh.addWidget(QLabel("这一行的价是怎么来的"))
-        self._explain = FlowLabel("选中上面某一行看计算过程。")
+        # 开页空着；选中一行后 `_show_explain` 写那一行的计算过程（2026-09-25 备注全砍）
+        self._explain = FlowLabel("")
         self._explain.setObjectName("quoteExplain")
         eh.addWidget(self._explain)
         eh.addStretch()
@@ -531,8 +533,10 @@ class PricingActivity(PageActivity):
         col.setContentsMargins(14, 10, 14, 12)
         col.setSpacing(8)
 
-        cap = QLabel("基价：按配置、厚度、尺寸档定单价")
+        # 标题只留名字，说明进这一组的 tooltip（2026-09-25 用户拍板：常驻的备注全砍）
+        cap = QLabel("基价")
         cap.setProperty("class", "formSectionTitle")
+        page.setToolTip("基价：按配置、厚度、尺寸档定单价")
         col.addWidget(cap)
 
         bar = QHBoxLayout()
@@ -651,8 +655,10 @@ class PricingActivity(PageActivity):
         col.setContentsMargins(14, 10, 14, 12)
         col.setSpacing(8)
 
-        cap = QLabel("加价：异形、打孔、磨边、粘副框、加急…")
+        # 标题只留名字，说明进这一组的 tooltip（2026-09-25 用户拍板：常驻的备注全砍）
+        cap = QLabel("加价")
         cap.setProperty("class", "formSectionTitle")
+        page.setToolTip("加价：异形、打孔、磨边、粘副框、加急…")
         col.addWidget(cap)
 
         bar = QHBoxLayout()

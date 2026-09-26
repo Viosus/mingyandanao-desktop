@@ -162,7 +162,9 @@ class KbActivity(PageActivity):
         splitter.setSizes([420, 560])
         layout.addWidget(splitter, stretch=1)
 
-        self._hint = QLabel("记录库为空时，AI 检索不到内容会如实说「没有相关条目」，不会编造。")
+        # 开页空着，只写动作的结果（2026-09-25 用户拍板：常驻的备注全砍）。
+        # 「记录库为空」那句是 `refresh()` 查完库之后写的结果，不是这里的静态说明。
+        self._hint = QLabel("")
         self._hint.setProperty("class", "infoText")
         layout.addWidget(self._hint)
         wire_button_cursors(self)

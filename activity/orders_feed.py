@@ -25,7 +25,8 @@ class FolderFeed(QObject):
 
     - `changed`：卡片、选中、筛选、当前单、库连不连得上，任何一样变了都发；
     - `model` / `selection`：资源页那一份 `CardListModel` 与它的 `QItemSelectionModel`；
-    - `refresh()`：只列文件夹那一层（`OrdersActivity.refresh_folders`），不取文件与沟通记录；
+    - `refresh(force=False)`：只列文件夹那一层（`OrdersActivity.refresh_folders`），不取文件与沟通记录；
+      缺省该重列才重列（过期 / 库里的东西变了），`force=True` 一定列；
     - `pick_now(key)`：把这一单设为当前单（与在资源页上单击那张卡片同一条路）；
     - `state()`：`{"count", "filter_note", "db_why", "current_label"}`——
       `count` 列出来几个文件夹；`filter_note` 「按 … 筛选」那一句（没筛就是空串）；
@@ -54,8 +55,15 @@ class FolderFeed(QObject):
     def selection(self):
         return self._page._folder_selection        # noqa: SLF001
 
-    def refresh(self) -> None:
-        self._page.refresh_folders()
+    def refresh(self, force: bool = False) -> bool:
+        """列文件夹那一层。缺省**该重列才重列**（`OrdersActivity.refresh_folders_if_stale`：从没列过、
+        库里的东西变了、或列出来已经超过 `home.stale_after_s` 秒；2026-09-25 切页卡顿那一轮——
+        进一次首页就整层重列是那一下最贵的活）；`force=True` 一定列（首页那颗「刷新」键）。
+        返回这一次列没列。"""
+        if force:
+            self._page.refresh_folders()
+            return True
+        return bool(self._page.refresh_folders_if_stale())
 
     def pick_now(self, key) -> str:
         return self._page.pick_order(key)

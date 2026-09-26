@@ -3,7 +3,7 @@
 计划 P6：「首页和资源页都有『大图标 / 详细信息』切换」。锁这几件事：
 1. 两页**同一个**切换：首页上切 = 请资源页切（`FolderFeed.set_view`，记进 ui.yaml `cards.view`）；
    资源页那边切过的，首页一列就照着摆；
-2. 首页那张表的内容**就是那份卡片模型逐行摆出来的**：组头跳过，格子 = 卡片复制出来的那九格，
+2. 首页那张表的内容**就是那份卡片模型逐行摆出来的**：组头跳过，格子 = 卡片复制出来的那八格，
    表头 = 资源页那张订单表的表头；卡片换一批（重列、换排序）表跟着重摆；
 3. 点一行 = 请资源页 `pick_now`（当前单只有一个主人）；双击 / 回车 = 去资源页进那个文件夹；
    右键 = 资源页那份订单菜单；当前单那一行选中，**多选时不收回**（同资源页 P6 那条）；
@@ -319,6 +319,9 @@ def test_a_read_that_fails_half_way_is_reported_as_could_not_list(monkeypatch, t
             raise RuntimeError("(2013, 'Lost connection to MySQL server during query')")
 
         monkeypatch.setattr(OrdersActivity, "_load_folder_layer", boom)
+        # 2026-09-25 起进首页「该重列才重列」（switch-lag #13a）：_page() 已经列过一次，得先标「变了」，
+        # 这一次进门才会真的去列、才撞得上那个查询时断掉的错
+        orders.mark_folders_dirty()
         page.refresh()
         assert page._count_badge.isHidden(), "列不出时写个数就是在说「就这么多」"  # noqa: SLF001
         st = orders.folder_feed().state()

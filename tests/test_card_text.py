@@ -95,14 +95,14 @@ def test_order_values_are_exactly_the_order_table_row() -> None:
                source="lkd", order_date="", delivery_date="2026-10-01"),
         _order(3, status="odd_code", source="", order_date=None, customer=None),
     ]
-    counts = {1: 2, 3: 5}
     page = _page()
-    page._fill_orders(rows, counts, None)          # noqa: SLF001
+    page._fill_orders(rows, None)                  # noqa: SLF001
     table = page._orders_table                     # noqa: SLF001
     assert table.rowCount() == len(rows)
+    assert table.columnCount() == 8                # 2026-09-25：「任务单数」那一列去掉了
     for r in range(table.rowCount()):
         o = page._order_rows[r]                    # noqa: SLF001 - 表格若按排序换了行序，也按行缓存对
-        assert _cells(table, r) == ct.order_values(o, counts.get(int(o["id"]), 0))
+        assert _cells(table, r) == ct.order_values(o)
 
 
 def test_file_values_are_exactly_the_file_table_row() -> None:
@@ -259,11 +259,18 @@ def test_table_and_cards_share_one_order() -> None:
         assert [o["id"] for o in ct.sort_orders(ct.sort_orders(orders, key), key)] == table_ids
 
 
-def test_sheet_counts_reach_the_copy_values() -> None:
-    cards = ct.folder_cards([_order(1)], sheet_counts={1: 4}, today=TODAY)
+def test_task_sheet_count_is_gone_from_copy_values_and_tooltip() -> None:
+    """2026-09-25 改版去掉「任务单数」列：复制出来的字是八格、tooltip 不再有「任务单：N 张」，
+    而且 `folder_cards` 不再收 `sheet_counts`——收下却不用等于一个转了没反应的旋钮。"""
+    cards = ct.folder_cards([_order(1)], today=TODAY)
     card = next(c for c in cards if c.kind == "folder")
-    assert card.copy_values == ct.order_values(_order(1), 4)
-    assert "任务单：4 张" in card.tooltip
+    assert card.copy_values == ct.order_values(_order(1))
+    assert len(card.copy_values) == 8
+    assert "任务单" not in card.tooltip
+    with pytest.raises(TypeError):
+        ct.folder_cards([_order(1)], sheet_counts={1: 4}, today=TODAY)
+    with pytest.raises(TypeError):
+        ct.order_values(_order(1), 4)
 
 
 def test_file_cards_newest_first_grouped_by_month() -> None:
@@ -313,7 +320,7 @@ def test_all_card_texts_are_plain() -> None:
     epoch = datetime(2026, 9, 20, 8, 0).replace(tzinfo=clock.FACTORY_TZ).timestamp()
     cards = ct.folder_cards([_order(1), _order(2, project_name="", order_date="2025-01-01"),
                              _order(3, order_date="", created_at="")],
-                            sheet_counts={1: 3}, today=TODAY)
+                            today=TODAY)
     cards += ct.file_cards([_file(1), _file(2, mtime=epoch, file_name="图.dwg"),
                             _file(3, file_name="", created_at="")], today=TODAY)
     for card in cards:

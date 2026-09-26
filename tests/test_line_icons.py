@@ -50,7 +50,7 @@ def test_the_nav_and_quick_action_icons_exist() -> None:
                  "search", "sidebar", "grid", "list", "filter", "sort", "refresh", "more",
                  "expand", "collapse", "send", "paperclip", "contract", "drawing", "user-plus",
                  "book-plus", "new-chat", "history", "window", "logout", "user", "play",
-                 "workbench", "close"):
+                 "workbench", "close", "files"):
         assert name in line_icons.ICON_NAMES, name
 
 

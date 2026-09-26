@@ -749,6 +749,7 @@ class MeetingsActivity(PageActivity):
         self._detail.clear()
         self._view = "list"
         self._stack.setCurrentIndex(0)
+        self.back_state_changed.emit()
         self._stop_poll()
         self._poll_expired = False
         self._render_list()
@@ -1270,7 +1271,20 @@ class MeetingsActivity(PageActivity):
         self._detail.clear()
         self._view = "detail"
         self._stack.setCurrentIndex(1)
+        self.back_state_changed.emit()
         self._load_detail()
+
+    def handle_back(self) -> bool:
+        """壳层的「返回」/ Alt+左（2026-09-25）：开着一场会话的详情时回会话列表（与「返回会话记录」
+        那颗键同一条路）；列表层不接，壳层照常回上一页。"""
+        if not self.can_handle_back():
+            return False
+        self.show_list()
+        return True
+
+    def can_handle_back(self) -> bool:
+        """详情露着 = 有一层可回。变了在 `open_meeting` / `show_list` / `_reset_data` 里 emit。"""
+        return self._view == "detail"
 
     def show_list(self) -> None:
         """回到列表（「返回会话记录」）。开着的那一场的读取作废。"""
@@ -1278,6 +1292,7 @@ class MeetingsActivity(PageActivity):
             return
         self._view = "list"
         self._stack.setCurrentIndex(0)
+        self.back_state_changed.emit()
         for gen in (self._detail_reads, self._tr_reads, self._att_reads, self._pick_reads):
             gen.bump()
         self._detail_mid = None

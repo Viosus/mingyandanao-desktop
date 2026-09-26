@@ -290,7 +290,7 @@ def test_settings_page_sync_button_shows_summary(monkeypatch, tmp_path):
     assert len(buttons) == 1
     said = page._do_sync_crm()  # noqa: SLF001
     assert said.count("\n") == 2 and "读不了综合管理系统的表" in said
-    assert page._sync_hint.text() == said  # noqa: SLF001
+    assert page._hint.text() == said  # noqa: SLF001 - 2026-09-25 起结果写在页面提示条上（_sync_hint 砍了）
     assert "Traceback" not in said and "OperationalError" not in said
 
 

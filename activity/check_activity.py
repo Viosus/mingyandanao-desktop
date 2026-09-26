@@ -50,7 +50,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QPushButton,
     QScrollArea,
-    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -72,8 +71,10 @@ from ui.widgets.table_menu import install_row_menu
 #   顺手把它也 resize 了一道所致，见 `_build` 与 `_fit_columns` 的留档。本表现在解除了
 #   上限、逐列自己夹。**别再照着去改 `mark_table`**——放开全局会把 2026-08-29
 #   接单页项目名撑爆视区那次事故原样带回来。）
-# - 「期望」「实际」撤进下方的详情条——绝大多数规则的 message 里已经把这两样复述了
+# - 「期望」「实际」撤出表格——绝大多数规则的 message 里已经把这两样复述了
 #   一遍（见 rules.py:196-200、cross_box.py:258-262），摆在表里只是白占宽度；
+#   （它们先是进了下方的详情条，2026-09-25 详情条随「备注式叙述全砍」删掉，
+#   现在在每一行的 tooltip 里，选中那一行时提示条写一句要点。）
 # - 表头用大白话，受众是运营部门下单核对的人，不是写规则的人。
 #: 2026-09-20 用户：「核对完只给用户看报告，现在的错误表可以弃用。」
 #: 于是这张表从「五列的发现表」变成**一列的报告**——每一行就是报告里的一行，
@@ -294,6 +295,9 @@ class CheckActivity(PageActivity):
         self._show_dismissed = False
         #: 表格现在显示的是按框比对的结果还是库里那一次的结果
         self._showing_boxes = False
+        #: 这一次核对的结果那句话（不落库 / 这一次用的是 / AI 成没成 / 词表那句），
+        #: 选中一条发现时提示条只在它后面接「怎么办」，选回抬头时放回来（`_say_run_result`）
+        self._run_hint = ""
         #: 上次导入停在哪个目录（同接单页；只是省一次点击，不参与任何判定）
         self._last_import_dir = ""
         #: 测试时置 False：文件对话框与云文件夹菜单只建不弹（模态会把离屏测试卡死）
@@ -467,9 +471,8 @@ class CheckActivity(PageActivity):
         # Win7 版的模态关根本验不到它。
         self._report_btn = QPushButton("复制核对报告")
         # 报告 2026-09-20 起只有两节（`report_text.build_lines`）：对上了什么与没核成的
-        # 都并在第二节里。原先这里写「三段话——对得上的 / 要处理的 / 没核成的」，P9 审计查出
-        self._report_btn.setToolTip("把这一次核对写成一份两节的报告——要核实的 / 其他可关注的"
-                                    "（对上了什么、没核成的也在这一节）——复制到剪贴板，可以直接发出去")
+        # 都并在第二节里。tooltip 只说一句，但两节的名字要在（测试盯着）。
+        self._report_btn.setToolTip("把这一次核对写成两节的报告（要核实的 / 其他可关注的）复制到剪贴板")
         self._report_btn.clicked.connect(self._copy_report)
         set_btn_role(self._report_btn, "ghost")
         bucket_row.addWidget(self._report_btn)
@@ -492,10 +495,10 @@ class CheckActivity(PageActivity):
         self._key_box.hide()
         layout.addLayout(bucket_row)
 
-        # 表在上、详情在下，可拖。详情条是「话看得全」的落点：最后一列虽然已经吃掉了
-        # 剩余全部宽度（2026-09-16），窄窗下 127 字的说明仍看不全，tooltip 与这里是去处。
-        split = QSplitter(Qt.Orientation.Vertical)
-        split.setChildrenCollapsible(False)
+        # 报告直接摆进页面。原先表在上、详情条在下（可拖的 QSplitter），详情条没选中时
+        # 常驻一句「选中上面任意一条，这里会把整段说明摆出来」——2026-09-25 用户拍板这类
+        # 备注式叙述全砍。「话看得全」的去处改成两处：每一行的 tooltip（含应该是 / 实际是 /
+        # 在哪儿）、选中带编号的一条时提示条写一句（`_on_row_selected`）。
         self._table = QTableWidget(0, len(_COLUMNS))
         self._table.setHorizontalHeaderLabels(_COLUMNS)
         self._table.verticalHeader().setVisible(False)
@@ -522,27 +525,11 @@ class CheckActivity(PageActivity):
         self._table.setWordWrap(True)
         self._table.verticalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents)
-        split.addWidget(self._table)
-
-        self._detail = QLabel("选中上面任意一条，这里会把整段说明摆出来。")
-        self._detail.setProperty("class", "infoText")
-        self._detail.setWordWrap(True)
-        self._detail.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self._detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        detail_box = QScrollArea()
-        detail_box.setWidgetResizable(True)
-        detail_box.setFrameShape(QFrame.Shape.NoFrame)
-        detail_box.setWidget(self._detail)
-        detail_box.setMinimumHeight(T.px(96))
-        split.addWidget(detail_box)
-        split.setStretchFactor(0, 4)
-        split.setStretchFactor(1, 1)
-        #: 报告 + 详情那一整块。眼睛那个小浮层要借它当「核对完的那段报告」（见 compact_parts）
-        self._report_split = split
         self._table.itemSelectionChanged.connect(self._on_row_selected)
         # 双击 = 打开那份文件并尽量停在出问题的那一处（2026-09-14 用户第 2 条）
         self._table.itemDoubleClicked.connect(self._locate_row)
-        layout.addWidget(split, stretch=1)
+        # 眼睛那个小浮层借这张表当「核对完的那段报告」（见 compact_parts）
+        layout.addWidget(self._table, stretch=1)
 
         # 右键打开出问题的那份文件（用户反馈第 4 条）
         self._rows: list[dict] = []
@@ -705,7 +692,7 @@ class CheckActivity(PageActivity):
         """眼睛那个小浮层要借走的那几件（2026-09-23）。
 
         用户要的小页面是「两个框 + 一个核对键 + 一个添加核对框键，点了以后这些框和键都
-        消失，变成一段核对完的报告」。报告那一段**借这一页现成的**（`_report_split`）：
+        消失，变成一段核对完的报告」。报告那一段**借这一页现成的**（`_table`）：
         它已经是 `report_text.build_lines` 排好的逐条报告，每一行记着自己是第几条发现，
         双击跳原件、右键那一套都挂在上面——照着再写一份就会两边不一样，而不一样的那一份
         不会有任何一句话说出来。
@@ -716,7 +703,7 @@ class CheckActivity(PageActivity):
         """
         return {
             "boxes": list(self._boxes),
-            "report": self._report_split,
+            "report": self._table,
             "copy_btn": self._report_btn,
             "foot": [self._busy],
         }
@@ -762,8 +749,19 @@ class CheckActivity(PageActivity):
         self._report_tallies = []
         self._report_scope = ""
         self._report_heading = ""
+        self._run_hint = ""
         # AI 那块同理：框空了还挂着上一次 AI 的话，看着就像它刚看过这一次（2026-09-17）
         self._clear_ai_output()
+
+    def _say_run_result(self, text: str) -> None:
+        """这一次核对的结果那句话写上提示条，**并记下来**。
+
+        选中带编号的一条时提示条在它后面接「怎么办」，选回抬头、清掉选中时把它放回来
+        （`_on_row_selected`）。原先选中一条就把它整句盖掉，之后再也回不来——「不落库」、
+        「这一次用的是」、AI 那一步成没成、词表没装上那句，点一下就全没了。
+        """
+        self._run_hint = text
+        self._hint.setText(text)
 
     def _clear_box_worker(self) -> None:
         # 接的是 QThread.finished，**成功与失败两条路都会到这里**——
@@ -784,7 +782,7 @@ class CheckActivity(PageActivity):
 
     def _on_box_checked(self, boxes, report, error: str) -> None:
         if report is None:
-            self._hint.setText(error or "按框核对没有出结果。")
+            self._say_run_result(error or "按框核对没有出结果。")
             self.box_check_shown.emit(False)
             return
         from bll.check.from_files import describe_boxes
@@ -820,7 +818,7 @@ class CheckActivity(PageActivity):
         # 行号补得怎么样也说在明处：有几条查不到行号是常态（缺件说明、跨框合成出处
         # 本来就不指向某一行），但人得看得出「这一次到底有没有查」（铁律 3）
         row_note = str(getattr(self._box_worker, "row_note", "") or "")
-        self._hint.setText(
+        self._say_run_result(
             "按框比对是即时的，不写进数据库（要留档请用「订单云文件夹」把这一单导进去）。"
             f"这一次用的是：{describe_boxes(boxes)}"
             + (f"　{row_note}" if row_note else "")
@@ -868,7 +866,7 @@ class CheckActivity(PageActivity):
 
     def _on_ai_checked(self, boxes, result, error: str) -> None:
         if result is None or getattr(result, "report", None) is None:
-            self._hint.setText(error or "AI 核对没有出结果。")
+            self._say_run_result(error or "AI 核对没有出结果。")
             return
         from bll.check.from_files import describe_boxes
 
@@ -881,7 +879,7 @@ class CheckActivity(PageActivity):
         self._show_ai_output(ai_lines)
         filled = [b for b in boxes if b.files]
         self._summary.setText(f"AI 核对 · {len(filled)} 个框")
-        self._hint.setText(
+        self._say_run_result(
             ("AI 这一步没成：" + result.error + " 下面的结果全是模块算的。" if not result.ok
              else "AI 的意见都标着「需人工核实」，数字全部由模块算。")
             + "结果不写进数据库。"
@@ -1332,15 +1330,15 @@ class CheckActivity(PageActivity):
 
         self._show_findings([dict(f) for f in findings])
         if self._show_dismissed:
-            self._hint.setText(f"这里是被忽略的 {len(findings)} 条发现——"
-                               "右键可以恢复显示。" if findings
-                               else "没有被忽略的发现。")
+            self._say_run_result(f"这里是被忽略的 {len(findings)} 条发现——"
+                                 "右键可以恢复显示。" if findings
+                                 else "没有被忽略的发现。")
         else:
             base = run["summary"] or (f"共 {len(findings)} 条发现。" if findings
                                       else "查过的规则都没挑出毛病。")
             if n_dismissed:
                 base += f"　另有 {n_dismissed} 条已忽略（点「看已忽略」查看）。"
-            self._hint.setText(base)
+            self._say_run_result(base)
 
     def _show_findings(self, rows: list[dict]) -> None:
         """把一批发现摆进表格，并在表上方出一段总结。
@@ -1356,7 +1354,7 @@ class CheckActivity(PageActivity):
         # **不许两种处境共用一句**：在「看已忽略」里看到「这一次没有发现问题」，
         # 人会以为核对本身没问题，其实只是没人忽略过任何东西。
         if not rows:
-            self._hint.setText(
+            self._say_run_result(
                 "这里列的是被忽略过的发现。现在一条都没有——说明还没有人忽略过任何东西。"
                 if self._show_dismissed else
                 "这一次没有发现问题。要看这一次到底核了什么、哪些对上了，点「复制核对报告」。")
@@ -1377,16 +1375,26 @@ class CheckActivity(PageActivity):
                 where = str(row.get("where_text", row.get("where", "")) or "")
                 src = str(row.get("source_ref", row.get("source_file", "")) or "")
                 item.setData(Qt.ItemDataRole.UserRole, rid)
-                # 缩写过的东西必须有地方看到全貌，否则就是把信息藏了（铁律 3）
+                # 缩写过的东西必须有地方看到全貌，否则就是把信息藏了（铁律 3）。
+                # 2026-09-25 详情条删掉之后，「应该是 / 实际是 / 在哪儿」三行也搬到这里
+                # ——与表里那两格同一份口径（`location_cells`）。
+                at_file, at = location_cells(
+                    where, source_file=src, severity=str(row.get("severity") or ""),
+                    at_hint=str(row.get("at_hint") or ""),
+                    at_where=str(row.get("at_where") or ""))
+                at_line = "　".join(x for x in (at_file, at) if x)
+                actual = str(row.get("actual") or "")
                 item.setToolTip("\n".join(x for x in (
                     rule_desc(rid) or rule_title(rid),
-                    where_tooltip(where, source_file=src),
                     str(row.get("message") or ""),
+                    f"应该是：{row['expected']}" if row.get("expected") else "",
+                    f"实际是：{actual}" if actual and actual != "未提供" else "",
+                    f"在哪儿：{at_line}" if at_line else "",
+                    where_tooltip(where, source_file=src),
                 ) if x))
             self._table.setItem(r, 0, item)
         self._pick_default_bucket()
         self._refresh_visibility()
-        self._on_row_selected()
 
     def _build_report_lines(self) -> list:
         """这一次的报告有哪几行。排版归 `bll/check/report_text`，本页一个数都不算。"""
@@ -1451,47 +1459,30 @@ class CheckActivity(PageActivity):
             return {}
 
     def _on_row_selected(self) -> None:
-        """选中哪一条，详情条就把那一条摆全。
+        """选中带编号的一条，提示条在这一次核对的结果后面接一句「怎么办」。
 
-        表格不折行，而最长一条说明 208 字——窄窗下必然看不全，
-        所以「看全」这件事有一个固定的去处。分段用中文词加全角冒号，
-        不用 `-`/`*` 做项目符号（铁律 5 纯文字）。
+        2026-09-25 之前这里往一条常驻的详情条里摆五段（怎么回事 / 应该是 / 实际是 /
+        在哪儿 / 怎么办），没选中时那条摆着一句「选中上面任意一条…」的说明——用户拍板
+        这类备注全砍。全文现在在这一行的 tooltip 里（`_show_findings`），怎么回事那句
+        本来就印在表里那一行上，不再抄进提示条。
+        **这一次核对的结果那句话（`_run_hint`：不落库、这一次用的是、AI 那一步成没成、
+        词表没装上）不许被盖掉**：选中一条时它留在前面，选回抬头小标题、清掉选中时把它
+        放回来。原先选中一条就整句顶掉，之后再也回不来。
         """
         rows = self._table.selectionModel().selectedRows() if self._table.selectionModel() else []
         at = rows[0].row() if rows else self._table.currentRow()
         idx = self._finding_at(at)
         if idx < 0:
-            self._detail.setText("选中报告里带编号的那几条，这里会把整段说明摆出来。")
+            # 没有记下结果那句时（直接摆的一批发现）提示条一个字不动，别用空话盖它
+            if self._run_hint:
+                self._hint.setText(self._run_hint)
             return
-        from bll.check.present import location_cells
-        from bll.check.rules import rule_desc, rule_title
-
-        row = self._rows[idx]
-        rid = str(row.get("rule_id") or "")
-        where = str(row.get("where_text", row.get("where", "")) or "")
-        src = str(row.get("source_ref", row.get("source_file", "")) or "")
-        # 与表里那两格同一份口径（2026-09-16）——同一条发现在表里写「本次没有」、
-        # 在详情条里写另一句话，人会以为是两回事
-        at_file, at = location_cells(where, source_file=src,
-                                     severity=str(row.get("severity") or ""),
-                                     at_hint=str(row.get("at_hint") or ""),
-                                     at_where=str(row.get("at_where") or ""))
-        bits = [f"怎么回事：{row.get('message') or '未提供'}"]
-        if row.get("expected"):
-            bits.append(f"应该是：{row['expected']}")
-        if row.get("actual") and str(row.get("actual")) != "未提供":
-            bits.append(f"实际是：{row['actual']}")
-        at_line = "　".join(x for x in (at_file, at) if x)
-        bits.append(f"在哪儿：{at_line or '这一条没有记下具体出处'}")
-        if rule_desc(rid):
-            bits.append(f"这条在查什么：{rule_desc(rid)}")
-        bits.append(f"怎么办：{self._locate_hint(row)}")
-        self._detail.setText("\n".join(bits))
-        self._detail.setToolTip(rule_title(rid))
+        how = self._locate_hint(self._rows[idx])
+        self._hint.setText(f"{self._run_hint}　{how}" if self._run_hint else how)
 
     @staticmethod
     def _locate_hint(row: dict) -> str:
-        """详情条最后那句「怎么办」。**只看文件名后缀，不碰磁盘不查库**
+        """选中一条时提示条后半句「怎么办」。**只看文件名后缀，不碰磁盘不查库**
         ——它随每次选中行触发，不能在这里做 IO。真正的定位在 `_locate_row`。"""
         from pathlib import Path
 

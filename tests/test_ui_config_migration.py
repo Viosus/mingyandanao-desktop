@@ -6,7 +6,8 @@
 - 读的一侧（`ui_theme`）不写文件就能把老文件判成浅色（自检、截图走的就是这一条）；
 - 迁移只动「抄出来的」那几格，人拖过的眼睛位置、人看过的页面一格不动；
 - 迁移之后人在设置页选的深色照选的来（版本号跟着写）；
-- 引导文案从模板读，不从用户那份读。
+- 老文件里抄下来的 `eye.tips` 迁移时删掉（2026-09-25 起眼睛不说话，模板里也没有这一段了，
+  留着只是一段没人读的旧文案）；模板只认 `ui.example.yaml`。
 """
 
 from __future__ import annotations
@@ -69,8 +70,9 @@ def test_migration_touches_only_what_was_copied_from_the_old_template() -> None:
     assert data["theme"] == "light"
     assert data["ui_version"] == cfg.UI_CONFIG_VERSION
     assert "offset" not in data["eye"], "老模板那个缺省位置交还给代码缺省"
-    assert "tips" not in data["eye"], "抄下来的旧引导文案删掉，文案一律从模板读"
-    # 人自己的东西一格不动
+    assert "tips" not in data["eye"], "抄下来的旧引导文案删掉（眼睛不说话，没人再读它）"
+    # 人自己的东西一格不动。`eye.seen` 也留着：眼睛不说话之后它没人读了，
+    # 但它是人用出来的记录不是模板抄的，迁移只清模板抄下来的那几格、不碰用户数据。
     assert data["eye"]["seen"] == ["dict"]
     assert data["eye"]["corner"] == "br"
     assert data["window"] == {"width": 1440, "height": 900}
@@ -110,37 +112,22 @@ def test_settings_page_writes_the_version_with_the_theme(monkeypatch) -> None:
     assert cfg.ui_theme() == "dark"
 
 
-def test_guide_tips_come_from_the_template(monkeypatch) -> None:
-    """用户 ui.yaml 里那份是抄下来的旧文案（还在说「格式页」「读图纠错」），不从它读。"""
-    import os
-
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    QApplication.instance() or QApplication([])
-    stale = {"eye": {"enabled": True, "seen": [],
-                     "tips": {"dict": "旧文案：词典页在更多菜单里", "orders": "旧文案：接单页"}}}
-    monkeypatch.setattr(cfg, "load_ui_config", lambda: stale)
-    from activity.main_window import MainWindow
-
-    win = MainWindow()
-    said: list[str] = []
-    monkeypatch.setattr(win._eye, "say", lambda text, **kw: said.append(text))   # noqa: SLF001
-    win._maybe_guide("dict")                       # noqa: SLF001
-    template_tip = str(cfg.load_ui_template()["eye"]["tips"]["dict"]).strip()
-    assert said == [template_tip], "冒出来的该是模板里那条，不是用户文件里抄下来的旧文案"
-    said.clear()
-    win._maybe_guide("orders")                     # noqa: SLF001 - 模板里没有 orders 的文案
-    assert said == [], "用户文件里独有的旧文案不该冒出来"
-    win.close()
+def test_the_template_has_no_guide_text_left(monkeypatch) -> None:
+    """眼睛不说话（2026-09-25）：模板里 `eye.tips` / `seen` / `notice_ms` 都没有了，而老文件里抄下来的
+    `tips` 迁移时照旧删掉（上面那条锁着）——用户文件里那份旧文案没有任何一处会再读它。"""
+    template = cfg.load_ui_template()
+    eye = template.get("eye") or {}
+    for key in ("tips", "seen", "notice_ms"):
+        assert key not in eye, f"模板的 eye 段里不该再有 {key}"
+    assert eye.get("panel"), "小窗那一段还在"
 
 
 def test_template_reader_ignores_a_stale_installed_copy(monkeypatch, tmp_path) -> None:
     """装机向导抄出来的 config/ui.yaml 从不更新，模板一律只认 ui.example.yaml。"""
-    (tmp_path / "ui.yaml").write_text("eye:\n  tips:\n    dict: 旧的\n", encoding="utf-8")
-    (tmp_path / "ui.example.yaml").write_text("eye:\n  tips:\n    dict: 新的\n", encoding="utf-8")
+    (tmp_path / "ui.yaml").write_text("eye:\n  panel:\n    width: 1\n", encoding="utf-8")
+    (tmp_path / "ui.example.yaml").write_text("eye:\n  panel:\n    width: 2\n", encoding="utf-8")
     monkeypatch.setattr(cfg, "_CONFIG_DIR", tmp_path)
-    assert cfg.load_ui_template()["eye"]["tips"]["dict"] == "新的"
+    assert cfg.load_ui_template()["eye"]["panel"]["width"] == 2
 
 
 def test_migration_keeps_a_backup_of_the_old_file() -> None:

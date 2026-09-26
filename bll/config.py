@@ -1,6 +1,16 @@
 """配置读写：真配置 config/*.yaml 优先，缺失时回落 *.example.yaml。
 
-公司惯例：每次调用现读（改完即生效，不缓存）；真配置不进 git。
+公司惯例：每次调用现读（改完即生效）；真配置不进 git。
+
+**「现读」从 2026-09-25 起是按文件的改动时间判，不是每次都重新解析**（切页卡顿那一轮）：
+`_load_yaml` 记着每份文件上一次读到的 `(mtime_ns, size, inode)` 与解析结果，三样都没变就交一份
+深拷贝、不再开文件——切一次页要读十几遍 ui.yaml / check_rules.yaml，YAML 解析是那一下里最贵的
+纯 CPU 活。文件被改了（人手改、`_save_yaml` 原子写、登录下发）三样里至少一样会变，下一次读
+就是新内容，「改完即生效」这条不动；`_save_yaml` 写完还会主动把那一份丢掉，不指望时间戳。
+**不在的文件不进缓存**（下一次它出现了要读得到），读坏的也不进。
+**刚写过 20 毫秒以内的文件不信缓存、重读**（`_just_written`）：那三样键对原子替换与 `_forget_yaml`
+这两种写法是精确的，而别的进程**原地改写**成同样大小、又落在同一个改动时间刻度里时三样都不变
+——20 毫秒这一小段就是给它留的，过了这一段改动时间必然不同。
 
 **写入口径（2026-08-27 加，为设置页的可调项服务）**：
 - 只有 `_WRITABLE` 里的允许程序写：`ui`（外观、眼睛位置）与 `paths`（导出目录）。
@@ -16,6 +26,8 @@
 from __future__ import annotations
 
 import os
+import time
+from copy import deepcopy
 from pathlib import Path
 
 import yaml
@@ -31,18 +43,69 @@ _WRITABLE = {"ui", "paths", "dwg"}
 _DEFAULT_DATA_ROOT = "D:/明之言ERPF系统_data"
 
 
+#: 按文件缓存的解析结果：{路径: (mtime_ns, 大小, inode, 解析出来的 dict)}（见文件头）。
+#: inode（Windows 上是文件索引）也进键：`_save_yaml` 是原子替换，换出来的是另一个文件，
+#: 就算大小相同、改动时间落在同一个时钟刻度里（Windows 文件时间常常只有十几毫秒的精度），
+#: 这一样也变了。
+_YAML_CACHE: dict = {}
+
+#: 改动时间离现在不到这么多纳秒（20 毫秒）的文件不信缓存、重读（见 `_just_written`）。
+_FRESH_WINDOW_NS = 20_000_000
+
+#: 现在几点（纳秒）。单独放一个名字是给测试钉时钟用的——那条护栏要证明的是「同一个
+#: 时钟刻度里的原地改写读得到新内容」，靠真时钟跑不出确定的结果。
+_now_ns = time.time_ns
+
+
+def _just_written(mtime_ns: int) -> bool:
+    """这份文件是不是刚被写过（改动时间离现在不到 `_FRESH_WINDOW_NS`）。
+
+    缓存键 `(mtime_ns, size, inode)` 对两种写法是**精确**的：程序自己的 `_save_yaml` 是原子替换
+    （inode 变）而且写完主动 `_forget_yaml`；别的进程**原地改写**（登录下发、人在编辑器里存、
+    工具脚本）却可能三样都不变——大小相同、又落在同一个改动时间刻度里（文件时间的刻度大约
+    1 毫秒，Windows 上还常常更粗），于是拿着旧内容当新的。所以刚写过的那 20 毫秒里一律重读：
+    改写只可能撞进这一小段，过了它改动时间必然与缓存里的不同。
+    """
+    return abs(_now_ns() - int(mtime_ns)) < _FRESH_WINDOW_NS
+
+
+def _read_yaml_file(path: Path) -> dict:
+    """读一份 YAML（走缓存）。文件不在 / 读坏 / 不是字典一律照原来的异常抛给调用方判。
+
+    缓存只在三样都没变**而且**文件不是刚写过的（`_just_written`）时才用。"""
+    st = path.stat()
+    key = (st.st_mtime_ns, st.st_size, st.st_ino)
+    hit = _YAML_CACHE.get(path)
+    if hit is not None and hit[0] == key and not _just_written(st.st_mtime_ns):
+        return deepcopy(hit[1])
+    with open(path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    _YAML_CACHE[path] = (key, data)
+    return deepcopy(data)
+
+
+def _forget_yaml(path: Path) -> None:
+    """写过 / 删过这一份之后把缓存丢掉（不指望时间戳一定变）。"""
+    _YAML_CACHE.pop(path, None)
+
+
+def clear_config_cache() -> None:
+    """把全部缓存丢掉。给工具与测试用；正常运行不需要——改了文件下一次读自然是新的。"""
+    _YAML_CACHE.clear()
+
+
 def _data_root() -> Path:
     """数据盘根目录。注意不能调 load_app_config 以免与本函数互相递归。"""
     for name in ("app.yaml", "app.example.yaml"):
         path = _CONFIG_DIR / name
         if path.is_file():
             try:
-                with open(path, encoding="utf-8") as f:
-                    data = yaml.safe_load(f) or {}
+                data = _read_yaml_file(path)
                 root = str(data.get("data_root") or "").strip()
                 if root:
                     return Path(root)
-            except (OSError, yaml.YAMLError):
+            except (OSError, yaml.YAMLError, AttributeError):
+                # AttributeError：顶层不是字典（手改坏了）——与读坏一样按缺省走
                 break
     return Path(_DEFAULT_DATA_ROOT)
 
@@ -75,18 +138,19 @@ def config_search_paths(stem: str) -> list[Path]:
 
 
 def _load_yaml(stem: str) -> dict:
+    """按候选顺序读第一份读得出的。走 `_read_yaml_file` 的缓存（文件没变就不再开文件）。"""
     for path in _candidates(stem):
         if path.is_file():
             try:
-                with open(path, encoding="utf-8") as f:
-                    return yaml.safe_load(f) or {}
+                return _read_yaml_file(path)
             except (OSError, yaml.YAMLError):
+                _forget_yaml(path)
                 continue          # 坏文件跳过，让后面的兜底
     return {}
 
 
 def _save_yaml(stem: str, data: dict) -> Path:
-    """原子写入用户配置目录。只允许 `_WRITABLE` 里的配置。"""
+    """原子写入用户配置目录。只允许 `_WRITABLE` 里的配置。写完把这一份的缓存丢掉。"""
     if stem not in _WRITABLE:
         raise PermissionError(
             f"配置「{stem}」不允许由程序写入——含密钥的配置只能手工编辑 config/{stem}.yaml"
@@ -97,6 +161,7 @@ def _save_yaml(stem: str, data: dict) -> Path:
     with open(tmp, "w", encoding="utf-8") as f:
         yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
     os.replace(tmp, target)
+    _forget_yaml(target)
     return target
 
 
@@ -394,11 +459,13 @@ def ui_theme(cfg: dict | None = None) -> str:
 def load_ui_template() -> dict:
     """界面配置的**模板**：只读 `config/ui.example.yaml`，跳过用户那份、也跳过仓库 ui.yaml。
 
-    引导文案（`eye.tips`）从这里取：用户 ui.yaml 里那份是当初抄下来的旧文案，
-    说的还是「格式页」「关于页」「数据源」，改版后全是指错的路。
+    它回答的是「随这一版程序发出去的模板长什么样」——测试拿它和代码层缺省（`EYE_DEFAULTS`、
+    `PANEL_DEFAULT`、`HOME_DEFAULT`、`GRID_DEFAULT`…）逐格比着钉住，两处不许分叉。
+    运行时**不从这里读任何文案**：原先的引导气泡文案（`eye.tips`）2026-09-25 随「眼睛不说话」一起删了，
+    模板里也没有那一段了。
     **不读 `config/ui.yaml`**（2026-09-24 对抗式复核逮到）：`tools/first_run_setup.py` 装机时把
     每份模板抄成 `_internal/config/*.yaml` 且从不覆盖，那份就是一辈子不更新的旧模板——
-    读它等于又绕回了「抄下来的旧文案」。安装包每次升级都会换新的只有 example 这一份。
+    读它拿到的不是这一版的模板。安装包每次升级都会换新的只有 example 这一份。
     """
     path = _CONFIG_DIR / "ui.example.yaml"
     try:
@@ -430,7 +497,8 @@ def migrate_ui_config() -> bool:
     做三件事，都只动「模板抄出来的、没人选过的」那几格：
     1. `theme` → light（人后来想要深色，到设置页再选一次，选了就会写上新版本号）；
     2. `eye.offset` 还是老模板那个 [16, 96] 的就删掉，交还给代码里的缺省位置；
-    3. 删掉 `eye.tips`——引导文案一律从模板读（`load_ui_template`）。
+    3. 删掉 `eye.tips`——那是老版抄进去的引导文案；2026-09-25 起眼睛不再说话，
+       模板里也没有这一段了，老文件里的照旧删（留着只是一段没人读的旧文案）。
     写不下去（盘只读、没权限）就算了，不拦启动。
     """
     path = user_config_dir() / "ui.yaml"

@@ -15,11 +15,16 @@ bll/store/dbapi.connect_mysql（同一份 DDL 模板加 `erpf_` 前缀建在 RDS
 MySQL 上应用账号只有 DML：建表交给 tools/db_migrate_to_mysql.py，运行时只 `verify_schema` 核对。
 `_MYSQL_COLUMN_TYPES` 是被索引的 TEXT 列在 MySQL 侧的长度（索引不能建在无长度的 TEXT 上）；
 新加索引若碰到 TEXT 列，这张表必须跟着补一行，tests/test_dbapi.py 锁着。
+
+SQLite 上 `ensure_schema` 不再每次 connect 都跑（2026-09-25 切页卡顿那一轮）：跑干净了就把
+`SCHEMA_STAMP`（DDL 全文的 CRC32）写进 `PRAGMA user_version`，`connect()` 先读它，相同就跳过。
+老库（user_version 0）与改过 DDL 的照旧全跑、照旧「已为老库补列」。`tests/test_switch_lag_guards.py` 锁着。
 """
 
 from __future__ import annotations
 
 import sqlite3
+import zlib
 from pathlib import Path
 
 from bll.config import load_app_config, load_db_config
@@ -984,26 +989,65 @@ def connect(db_path: str | Path | None = None):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
-    ensure_schema(conn)
+    # 这一份库上一次已经按**这一版** DDL 建齐过了就不再跑一遍（见 SCHEMA_STAMP）；
+    # 老库（没盖过章，user_version 是 0）与换过 DDL 的照旧全跑、照旧补列
+    if _schema_stamp_of(conn) != SCHEMA_STAMP:
+        ensure_schema(conn)
     return conn
 
 
+def _schema_stamp_text() -> str:
+    """盖章的原文：全部建表 DDL + 补列 + 索引，按定义顺序拼起来。任一处改一个字，章就变。"""
+    parts = [f"{name}\n{ddl}" for name, ddl in {**_TABLES, **_OPTIONAL_TABLES}.items()]
+    parts += [f"{table}.{col} {ddl}"
+              for table, cols in _ADDED_COLUMNS.items() for col, ddl in cols.items()]
+    parts += list(_INDEXES)
+    return "\n".join(parts)
+
+
+#: 这一版 schema 的章（2026-09-25 切页卡顿那一轮）：DDL / 补列 / 索引全文的 CRC32，压成正的 31 位整数
+#: （SQLite 的 `PRAGMA user_version` 是 32 位有符号整数）。`ensure_schema` 跑干净之后写进库；
+#: `connect()` 先读它，与这一版相等就跳过 28 张表 + 40 多条索引那一串 `CREATE … IF NOT EXISTS`
+#: ——它们本来就是幂等的，但每开一次连接都要执行一遍，切一次页要开好几次连接。
+#: **章永远不是 0**（0 = 从没盖过章 = 老库，必须全跑一遍补列）。MySQL 那条路不看它。
+SCHEMA_STAMP = (zlib.crc32(_schema_stamp_text().encode("utf-8")) & 0x7FFFFFFF) or 1
+
+
+def _schema_stamp_of(conn: sqlite3.Connection) -> int:
+    """库文件上盖着的章；读不出（不该发生）当 0 = 没盖过。"""
+    try:
+        row = conn.execute("PRAGMA user_version").fetchone()
+        return int(row[0]) if row is not None else 0
+    except (sqlite3.Error, TypeError, ValueError):
+        return 0
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
-    """建表 + 补列 + 建索引（全幂等，每次 connect 都跑）。"""
+    """建表 + 补列 + 建索引（全幂等）。
+
+    2026-09-25 起不再每次 connect 都跑：跑干净了就在库上盖 `SCHEMA_STAMP` 的章，
+    下次 connect 见章相同就跳过。**有一条索引没建成就不盖章**——那是老库里有重复数据，
+    人工清掉之后下一次 connect 还要再试一次建它，盖了章就永远建不上了。
+    """
     import sys
 
     for name, ddl in {**_TABLES, **_OPTIONAL_TABLES}.items():
         conn.execute(ddl.format(name=name))
     added = _ensure_columns(conn)
+    clean = True
     for idx in _INDEXES:
         try:
             conn.execute(idx)
         except sqlite3.IntegrityError as exc:
+            clean = False
             # 唯一索引撞上老库里**已有的**重复数据。索引没建成只是少了一道兜底，
             # 让整个库打不开却会把人挡在系统外面——两害相权，如实记一行、接着跑
             # （2026-09-11 加合同号唯一索引时补的；重复数据要人工清，程序不替人删）。
             print(f"[db] 索引没建成（库里已有重复数据，需人工清理）：{idx} —— {exc}",
                   file=sys.stderr, flush=True)
+    if clean:
+        # PRAGMA 不能绑参数；SCHEMA_STAMP 是我们自己算出来的整数，不是外来的字符串
+        conn.execute(f"PRAGMA user_version = {int(SCHEMA_STAMP)}")
     conn.commit()
     if added:
         print(f"[db] 已为老库补列：{'、'.join(added)}", file=sys.stderr, flush=True)

@@ -159,13 +159,23 @@ def test_unknown_group_lists_all_six() -> None:
         assert label in said, f"没列出「{label}」"
 
 
-def test_header_points_to_the_about_group() -> None:
+def test_header_carries_no_explanatory_note() -> None:
+    """2026-09-25 P10 用户拍板「备注式的叙述全砍」：页头右边原先那句
+    「只列可调项；版本、数据口径、CAD 通道状态等在左边「关于」一组」删掉——
+    「关于」本来就在左边那一列里看得见。老的那句指路（「关于」页）照旧不许回来。"""
     from activity.settings_activity import SettingsActivity
 
     page = SettingsActivity()                  # 留着引用：临时对象一回收，子控件跟着没
     texts = [w.text() for w in page.findChildren(QLabel)]
-    assert "只列可调项；版本、数据口径、CAD 通道状态等在左边「关于」一组" in texts
+    assert not any("只列可调项" in t for t in texts), texts
     assert not any("「关于」页" in t for t in texts), "还在指一个侧栏上已经没有的关于页"
+    # 同步按钮底下那句常驻说明也砍了，并进按钮的 tooltip；结果写到页面提示条
+    assert not any("共库后点这里同步" in t for t in texts), texts
+    assert not hasattr(page, "_sync_hint")
+    from PySide6.QtWidgets import QPushButton
+
+    btn = [b for b in page.findChildren(QPushButton) if b.text() == "同步综合管理系统"][0]
+    assert "共库后点这里同步" in btn.toolTip()
 
 
 # ---------------------------------------------------------------- 独立的关于页照旧

@@ -1164,6 +1164,21 @@ class CustomersActivity(PageActivity):
             return
         self._leave_detail(reload=not self._listed)
 
+    def handle_back(self) -> bool:
+        """壳层的「返回」/ Alt+左（2026-09-25）：编辑区露着时回客户列表——与页里那颗「返回客户列表」
+        同一条路（没保存的改动照样先问；问了不放弃就留在编辑区，这一下也算本页接了）；
+        列表层不接，壳层照常回上一页。"""
+        if not self.can_handle_back():
+            return False
+        self._on_back()
+        return True
+
+    def can_handle_back(self) -> bool:
+        """编辑区露着、且没有在存 / 删。正在写的时候页里那颗「返回」本来就灰着（等它回来），
+        壳层那颗不替它挡、也不假装接了：照旧只管回上一页——离开本页不碰编辑区，
+        写完那句话攒着下次进页再说（文件头第 8 条）。变了在 `_sync_detail_buttons` 里 emit。"""
+        return self.showing_detail() and not self._writing
+
     def _leave_detail(self, *, reload: bool, speak: bool = True) -> None:
         """回列表。`speak=False`：回列表之后马上就要跳去别的页（「建档并关联」成功），
         攒着的话与被挡下的新建**一概不取**——取了就是说给马上要离开的列表听，回来时列表一重取
@@ -1257,6 +1272,8 @@ class CustomersActivity(PageActivity):
         self._editor.set_disabled_reason(off)
         self._new_btn.setEnabled(not busy)
         self._new_btn.setToolTip(BUSY_TIP if busy else NEW_TIP)
+        # 编辑区露没露、写没写完变了：壳层「返回」键亮不亮跟着重算（接不接由 can_handle_back 说）
+        self.back_state_changed.emit()
 
     # ================================================================ 编辑区：取数
 

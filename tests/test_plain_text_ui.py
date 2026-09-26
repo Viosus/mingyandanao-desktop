@@ -65,6 +65,9 @@ _PAGE_CLASSES = (
     # 客户与会话记录 2026-09-25 P8a（conftest 断网：建起来显示的是屏蔽原因那一态）
     ("activity.customers_activity", "CustomersActivity"),
     ("activity.meetings_activity", "MeetingsActivity"),
+    # 整理页 2026-09-25 补进名单：那段「做订单和合同要哪种格式」的话从常显 QLabel 挪成了
+    # 「要转的文件」框的悬停提示，悬停一样是人看得见的文字，得扫到
+    ("activity.format_activity", "FormatActivity"),
 )
 
 

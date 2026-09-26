@@ -260,6 +260,7 @@ def test_open_at_page_non_pdf_just_opens(tmp_path, monkeypatch) -> None:
 def test_orders_double_click_is_wired(win) -> None:
     page = win._pages["orders"]                        # noqa: SLF001
     assert hasattr(page, "_open_row_at_page")
+    page.want_hidden_tables(True)       # 行缓存跟着那张建着不挂的表走（2026-09-25 起缺省不填）
     page.refresh()
     if page._rows:                                     # noqa: SLF001
         assert "page_no" in page._rows[0], "行缓存没带 page_no，定位不了页"  # noqa: SLF001

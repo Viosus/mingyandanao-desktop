@@ -236,6 +236,9 @@ def test_box_one_is_the_reference_and_box_two_is_the_one_being_checked():
 
 
 def test_the_role_line_shows_up_in_the_check_boxes(tmp_path):
+    """角色整句仍由 `role()` 交出（页面给的那句，一个字不少）；2026-09-25 用户拍板备注全砍
+    之后，框上不再单独摆一行，改成折进标题——「核对框 1 · 范本」，整句进标题的 tooltip。
+    `title()` 仍是框的名字：它是页面里这一框的标识（describe_boxes、按 label 找框）。"""
     from activity.check_activity import CheckActivity
 
     page = CheckActivity()
@@ -244,6 +247,15 @@ def test_the_role_line_shows_up_in_the_check_boxes(tmp_path):
     assert len(boxes) >= 2
     assert "范本" in boxes[0].role()
     assert "被查" in boxes[1].role()
+    assert boxes[0]._title.text() == "核对框 1 · 范本"                # noqa: SLF001
+    assert boxes[1]._title.text() == "核对框 2 · 被查"                # noqa: SLF001
+    assert boxes[0].title() == "核对框 1" and boxes[1].title() == "核对框 2"
+    assert boxes[0]._title.toolTip() == boxes[0].role()               # noqa: SLF001
+    # 整句不许再作为单独一行摆在框上
+    from PySide6.QtWidgets import QLabel
+
+    for box in boxes[:2]:
+        assert not any(w.text() == box.role() for w in box.findChildren(QLabel))
 
 
 def test_removing_a_box_moves_the_reference_role_along(tmp_path):
@@ -257,12 +269,30 @@ def test_removing_a_box_moves_the_reference_role_along(tmp_path):
 
     assert "范本" in page._boxes[0].role()        # noqa: SLF001
     assert "被查" in page._boxes[1].role()        # noqa: SLF001
+    assert page._boxes[0]._title.text() == "核对框 1 · 范本"        # noqa: SLF001
+    assert page._boxes[1]._title.text() == "核对框 2 · 被查"        # noqa: SLF001
 
 
 def test_the_format_page_boxes_have_no_role_line():
-    """范本 / 被查是核对页的事；格式页那两个框没有这回事，别摆一行没意义的话。"""
+    """范本 / 被查是核对页的事；格式页那两个框没有这回事，标题就只是名字。"""
     from ui.widgets.check_drop_box import CheckDropBox
 
     box = CheckDropBox("放文件", empty_hint="把要转的文件拖到这里", single=True)
 
     assert box.role() == ""
+    assert box._title.text() == "放文件" and box.title() == "放文件"   # noqa: SLF001
+
+
+def test_role_word_is_the_part_before_the_first_colon():
+    """标题上摆的是整句里第一个「：」之前那个词；三个角色各一个词，缺了冒号就整句上标题。"""
+    from ui.widgets.check_drop_box import CheckDropBox
+
+    assert CheckDropBox.role_word(box_role_text(1)) == "范本"
+    assert CheckDropBox.role_word(box_role_text(2)) == "被查"
+    assert CheckDropBox.role_word(box_role_text(3)) == "也参与"
+    assert CheckDropBox.role_word("") == ""
+    box = CheckDropBox("核对框 9")
+    box.set_role("只是一个词")
+    assert box._title.text() == "核对框 9 · 只是一个词"              # noqa: SLF001
+    box.set_role("")
+    assert box._title.text() == "核对框 9" and box._title.toolTip() == ""   # noqa: SLF001

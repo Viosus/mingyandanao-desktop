@@ -518,7 +518,7 @@ def test_ui_template_sections_equal_the_code_defaults() -> None:
     assert template.get("search") == SEARCH_DEFAULT
     assert template.get("sidebar") == SIDEBAR_DEFAULT
     assert template.get("ui_version") == 2, "版本行不许动"
-    assert template.get("eye", {}).get("tips"), "原有的段一格都不许丢"
+    assert template.get("eye", {}).get("panel"), "原有的段一格都不许丢（eye.tips 2026-09-25 随「眼睛不说话」删了）"
 
 
 # ---------------------------------------------------------------- #8 / #37 kb_add 不再指向索引栏

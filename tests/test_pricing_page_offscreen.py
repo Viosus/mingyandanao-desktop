@@ -269,3 +269,19 @@ def test_apply_params_locates_section(db):
     said = page.apply_params({"focus": "items"})
     assert "价目表" in said
     assert page._stack.currentWidget() is page._sections["items"]   # noqa: SLF001
+
+
+def test_section_captions_are_names_only_and_the_explain_line_starts_empty(db):
+    """2026-09-25 P10：「基价：按配置、厚度、尺寸档定单价」只剩「基价」，说明进那一组的 tooltip；
+    「选中上面某一行看计算过程」那句开页不摆，选中一行才写结果（上一条用例盯着结果）。"""
+    from PySide6.QtWidgets import QFrame, QLabel
+
+    page = _page()
+    assert page._explain.text() == ""                  # noqa: SLF001
+    texts = [w.text() for w in page.findChildren(QLabel)]
+    assert "基价" in texts and "加价" in texts
+    assert not any(t.startswith("基价：") or t.startswith("加价：") or "看计算过程" in t
+                   for t in texts), texts
+    tips = [w.toolTip() for w in page.findChildren(QFrame)]
+    assert any("按配置、厚度、尺寸档" in t for t in tips)
+    assert any("异形、打孔" in t for t in tips)

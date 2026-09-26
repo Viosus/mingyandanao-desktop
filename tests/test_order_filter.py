@@ -150,7 +150,9 @@ def _make_orders_page(tmp_path, monkeypatch):
 
     from activity.orders_activity import OrdersActivity
 
-    return OrdersActivity()
+    page = OrdersActivity()
+    page.want_hidden_tables(True)     # 这里数的是那张建着不挂的任务单表（2026-09-25 起缺省不填）
+    return page
 
 
 def test_orders_page_filter_bar_offscreen(tmp_path, monkeypatch) -> None:

@@ -199,7 +199,9 @@ def test_clicking_a_stage_item_in_the_shell_only_navigates() -> None:
 
     win = MainWindow()
     try:
-        # 建窗口时 `_refresh_stages()` 把真库的状态接到了侧栏与底栏上
+        # 2026-09-25 起建窗口不算阶段（不连库），第一次由 main.py 在首页进门之后发起；这里自己发起一次，
+        # 把真库的状态接到侧栏与底栏上
+        win._refresh_stages()                                      # noqa: SLF001
         check = win._sidebar.buttons["check"]                      # noqa: SLF001
         assert check.badge_text() == "2 个错误" and check.badge_tone() == "blocked"
         footer = win._stage_footer                                 # noqa: SLF001

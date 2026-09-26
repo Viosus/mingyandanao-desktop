@@ -96,12 +96,14 @@ class CardItem:
 
 # ---------------------------------------------------------------- 表格格子（与卡片共用）
 
-def order_values(o: dict, n_sheets: int) -> tuple:
-    """订单表一行的九格（合同号 / 单据号 / 客户名称 / 项目名称 / 状态 / 来源 / 下单日期 /
-    交货日期 / 任务单数）。**与资源页 `_fill_orders` 今天写进表格的逐格相同**，测试钉着。
+def order_values(o: dict) -> tuple:
+    """订单表一行的八格（合同号 / 单据号 / 客户名称 / 项目名称 / 状态 / 来源 / 下单日期 /
+    交货日期）。**与资源页 `_fill_orders` 今天写进表格的逐格相同**，测试钉着。
 
     缺值写法照表格原样（合同号、客户、下单日期缺了写「未提供」，其余留空），不在这里改口径——
     改了表格与卡片复制出来的就不是一回事了。
+    原来的第九格「任务单数」2026-09-25 去掉了（改版）：有没有任务单看「订单概况」页签，
+    表格、卡片 tooltip、复制出来的字都不再带这个数。
     """
     status = str(o.get("status") or "")
     source = str(o.get("source") or "")
@@ -114,7 +116,6 @@ def order_values(o: dict, n_sheets: int) -> tuple:
         SOURCE_ZH.get(source, source),
         o.get("order_date") or "未提供",
         o.get("delivery_date") or "",
-        str(n_sheets),
     )
     return tuple(str(v) for v in values)
 
@@ -337,7 +338,9 @@ def _folder_lines(o: dict) -> tuple:
     return (second, third)
 
 
-def _folder_tooltip(o: dict, n_sheets: int) -> str:
+def _folder_tooltip(o: dict) -> str:
+    """卡片 tooltip：与 `order_values` 同一批字段（2026-09-25 起不再带「任务单：N 张」那一行，
+    同去掉的「任务单数」列）。"""
     status = str(o.get("status") or "")
     status_zh = STATUS_ZH.get(status, status)
     parts = [
@@ -348,22 +351,11 @@ def _folder_tooltip(o: dict, n_sheets: int) -> str:
         f"状态：{status_zh or '未提供'}",
         f"下单日期：{str(o.get('order_date') or '').strip() or '未提供'}",
         f"交货日期：{str(o.get('delivery_date') or '').strip() or '未提供'}",
-        f"任务单：{n_sheets} 张",
     ]
     return "\n".join(parts)
 
 
-def _sheet_count(o: dict, sheet_counts) -> int:
-    oid = o.get("id")
-    if oid is None or not sheet_counts:
-        return 0
-    try:
-        return int(sheet_counts.get(int(oid), 0) or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-def folder_card(o: dict, *, n_sheets: int = 0, sort_key: str = DEFAULT_SORT, today=None) -> CardItem:
+def folder_card(o: dict, *, sort_key: str = DEFAULT_SORT, today=None) -> CardItem:
     title, missing = folder_title(o)
     oid = _order_id(o)
     return CardItem(
@@ -373,8 +365,8 @@ def folder_card(o: dict, *, n_sheets: int = 0, sort_key: str = DEFAULT_SORT, tod
         title_missing=missing,
         lines=_folder_lines(o),
         footer=folder_footer(o, sort_key, today),
-        tooltip=_folder_tooltip(o, n_sheets),
-        copy_values=order_values(o, n_sheets),
+        tooltip=_folder_tooltip(o),
+        copy_values=order_values(o),
         row=o,
     )
 
@@ -383,7 +375,7 @@ def header_card(key: str, today=None) -> CardItem:
     return CardItem(kind="header", key=f"header:{key or '-'}", title=month_header(key, today))
 
 
-def folder_cards(orders, *, sheet_counts=None, sort_key: str = DEFAULT_SORT, today=None) -> list:
+def folder_cards(orders, *, sort_key: str = DEFAULT_SORT, today=None) -> list:
     """资源页 / 首页那一网格的全部卡片：按 `sort_orders` 的顺序，每换一个月插一行组头；
     按合同号排时**不分组**（合同号的先后与月份无关，插组头会把同一个月拆成好几段）。
 
@@ -399,7 +391,7 @@ def folder_cards(orders, *, sheet_counts=None, sort_key: str = DEFAULT_SORT, tod
             if month != last:
                 out.append(header_card(month, today))
                 last = month
-        out.append(folder_card(o, n_sheets=_sheet_count(o, sheet_counts), sort_key=key, today=today))
+        out.append(folder_card(o, sort_key=key, today=today))
     return out
 
 

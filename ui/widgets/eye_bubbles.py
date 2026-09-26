@@ -40,8 +40,9 @@ from bll.version import AI_NAME
 from bll.widgets.theme import T
 from ui.widgets import eye_geometry as geo
 from ui.widgets import eye_paint as paint
-from ui.widgets.eye_assistant import EYE_DEFAULTS, POPUP_FLAGS, rounded_mask, show_quietly
+from ui.widgets.eye_assistant import EYE_DEFAULTS, POPUP_FLAGS, show_quietly
 from ui.widgets.line_icons import line_icon
+from ui.widgets.window_corners import rounded_mask
 
 #: 四个泡：(key, 泡上的字, 悬停时的一句说明)。
 #: **前三个 key 与壳层的页面 key 一致**（chat / format / check）——小浮层借的就是那几页的
@@ -281,7 +282,7 @@ class EyeBubbleMenu(QWidget):
             # 已经不在，clicked 永远不发——而 `btn.click()` 写的用例照样全绿（它不经过应用级过滤器）。
             # 这一下等会儿还会以 QWidget 的身份再来一趟，到那时再判（2026-09-23 复核实跑逮到）。
             return False
-        # 看这一下落在哪扇窗上（D11）。小浮层、说话气泡都是眼睛名下的窗，顺着爹往上找会一路
+        # 看这一下落在哪扇窗上（D11）。小浮层也是眼睛名下的窗，顺着爹往上找会一路
         # 找到眼睛——点小浮层就被当成了点眼睛，泡永远收不掉
         top = obj.window()
         if top is self or (self._eye is not None and top is self._eye):

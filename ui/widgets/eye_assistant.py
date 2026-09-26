@@ -1,11 +1,15 @@
 """眼睛助手：浮在桌面最上层的那只小眼睛（2026-09-25 起，P7「小眼睛上桌面」）。
 
-定位（2026-08-28 用户反馈第 3 条「左下角的眼睛互动感太弱，也不能调位置」、
-第 5 条「切到词典/话术库时眼睛需要作为 AI 小助手起指引作用」）。它有三样东西：
+定位（2026-08-28 用户反馈第 3 条「左下角的眼睛互动感太弱，也不能调位置」）。它有两样东西：
 
 1. **能拖**：拖到任意位置，松手锚到最近的角、记下到那个角的真实距离，存进 ui.yaml，下次还在那儿；
-2. **会说话**：切到陌生页面时冒一个气泡讲三句以内的人话，带「知道了 / 别再提示」；
-3. **有状态**：闲着 / 在想 / 在说 / 出错——一眼看出 AI 在干什么（状态是底盘外面那一圈）。
+2. **有状态**：闲着 / 在想 / 在说 / 出错——一眼看出 AI 在干什么（状态是底盘外面那一圈）。
+
+**它不说话**（2026-09-25 用户拍板：「眼睛气泡不要切到一个页面就自己开始说话，最好一句话都不说，
+只当一个桌面助手的作用」）。原先第三样「会说话」——切到陌生页面冒一个引导气泡、主窗口最小化时在
+眼睛旁边说一句结果——连同 `say / hush / EyeBubble`、配置里的 `tips / seen / notice_ms`、右键菜单的
+「重新显示各页引导」一起删了。壳层要说的话一律写进主窗口的状态条；主窗口最小化着又出了问题时，
+眼睛只亮红圈、把那句话挂在自己的悬停说明里（`set_note`），人凑近才读得到，眼睛自己一个字不冒。
 
 **2026-09-25 浮到桌面上**（用户原话：「右下角一直存在着一个ai助手的图标……这个助手就是我们的
 小眼睛，功能以及设计好了，就是美术风格要统一，以及要在所有窗口之上悬浮，可以像豆包ai一样在
@@ -14,7 +18,7 @@
 - ~~「不能放进布局……它是 MainWindow 中央控件的无布局子控件，靠 raise_() 浮在最上层」~~——
   子控件跟着主窗口一起最小化，豆包那样的悬浮球做不出来。现在它是**没有父控件的顶层窗口**
   （`Tool | 无边框 | 置顶 | 不抢焦点`，半透明，显示时不激活，关窗不算「最后一扇窗」），
-  泡、说话气泡、小浮层都是**它名下的窗口**（`QWidget(eye, Tool|…)`）：跟着它活、跟着它死，
+  四个泡、小浮层都是**它名下的窗口**（`QWidget(eye, Tool|…)`）：跟着它活、跟着它死，
   永远摆在它上面；绝不挂在主窗口名下——Windows 上挂在主窗口名下的窗会跟着主窗口一起最小化。
 - ~~「圆外要能点穿：用 setMask 切成圆形」~~——半透明窗口的透明像素本来就点得穿（Windows 上的
   分层窗口按像素判），遮罩反而会把软阴影裁掉。**只在没开桌面合成时**（Win7 经典主题 / 关了 Aero）
@@ -47,16 +51,8 @@ import math
 import time
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QRegion
-from PySide6.QtWidgets import (
-    QApplication,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtGui import QColor, QCursor, QPainter
+from PySide6.QtWidgets import QApplication, QWidget
 
 from bll.version import AI_NAME
 from bll.widgets.theme import T, tokens
@@ -75,7 +71,6 @@ EYE_DEFAULTS = {
     "edge_snap": 12,
     "bubble_leave_ms": 2500,
     "alert_hold_ms": 8000,
-    "notice_ms": 6000,
 }
 
 #: 数字那几格的上下限（写歪了夹进来，不让一个 0 或负数把泡变成一闪就没）
@@ -83,7 +78,6 @@ _LIMITS = {
     "edge_snap": (0, 64),
     "bubble_leave_ms": (500, 60000),
     "alert_hold_ms": (0, 60000),        # 0 = 出错的红圈不留，紧跟着的「闲着」立刻冲掉它
-    "notice_ms": (500, 60000),
 }
 
 #: 吸附角
@@ -98,7 +92,7 @@ _STATES = {
     "busy": "正在忙",
 }
 
-#: 眼睛、四个泡、说话气泡共用的窗口标志（D1）：工具窗（不进任务栏与 Alt-Tab）、无边框、置顶、
+#: 眼睛与四个泡共用的窗口标志（D1）：工具窗（不进任务栏与 Alt-Tab）、无边框、置顶、
 #: **不抢焦点**——点眼睛不该把人正在打字的那个程序的焦点抢走（豆包那颗球就是这样）。
 #: 小浮层不用这一套：它里面要打字，见 `eye_dock.py`。
 POPUP_FLAGS = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
@@ -167,13 +161,6 @@ def show_quietly(widget: QWidget) -> None:
         pass            # 那扇窗已经没了
 
 
-def rounded_mask(rect: QRect, radius: float) -> QRegion:
-    """圆角矩形遮罩（没开桌面合成时给泡与气泡用：透明的角会变黑，只好切掉）。"""
-    path = QPainterPath()
-    path.addRoundedRect(QRectF(rect), float(radius), float(radius))
-    return QRegion(path.toFillPolygon().toPolygon())
-
-
 def _cursor_pos() -> QPoint:
     """鼠标在屏幕上的位置。单拆一个函数，用例好换掉它（离屏平台的鼠标不会动）。"""
     return QCursor.pos()
@@ -188,9 +175,7 @@ class EyeAssistant(QWidget):
     double_clicked = Signal()
     #: 鼠标进 / 出眼睛（四个泡接去管「鼠标走开多久自己收起」）
     hovered = Signal(bool)
-    #: 说话气泡里的动作被点了（如「知道了」「别再提示」）
-    bubble_action = Signal(str)
-    #: 右键菜单里的动作（show_main / chat / hide / reset_tips），壳层负责真正执行并存配置
+    #: 右键菜单里的动作（show_main / chat / hide），壳层负责真正执行并存配置
     menu_action = Signal(str)
     #: 眼睛所在那块屏的可用区变了（任务栏挪了 / 改了高、改分辨率 / 缩放、换到另一块屏）。
     #: 眼睛自己已经重摆了；壳层接去让小窗 / 半屏窗也照新可用区重摆（P7 复核：原先只有眼睛跟着动）
@@ -223,7 +208,10 @@ class EyeAssistant(QWidget):
         side = T.px(self._DISC + 2 * self._PAD)
         self.setFixedSize(side, side)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.setToolTip(f"单击选功能：{AI_NAME}、整理、核对、工作台。双击打开{AI_NAME}对话。拖我换位置")
+        #: 悬停说明的底稿；壳层挂上来的那句话（`set_note`）接在它后面，清掉之后又只剩它
+        self._base_tip = f"单击选功能：{AI_NAME}、整理、核对、工作台。双击打开{AI_NAME}对话。拖我换位置"
+        self._note = ""
+        self._sync_tooltip()
 
         self._screens_provider = screens_provider or geo.live_screens
         self._screen_name = ""
@@ -237,7 +225,6 @@ class EyeAssistant(QWidget):
         self._state = "idle"
         self._drag_from: QPoint | None = None
         self._moved = False
-        self._bubble: EyeBubble | None = None
         #: 挂在它身上、要跟着它走的那几层（四个泡）。**只此一份清单**（2026-09-23）
         self._popups: list[QWidget] = []
         #: 桌面合成开着吗（没开 = Win7 经典主题：退回圆形遮罩、不画阴影）
@@ -255,10 +242,6 @@ class EyeAssistant(QWidget):
         self._alert_timer = QTimer(self)
         self._alert_timer.setSingleShot(True)
         self._alert_timer.timeout.connect(self._on_alert_hold_over)
-        # 说话气泡自己收起（主窗口最小化时那句说明）
-        self._hush_timer = QTimer(self)
-        self._hush_timer.setSingleShot(True)
-        self._hush_timer.timeout.connect(self.hush)
 
     # ---------------------------------------------------------------- 屏幕与位置
 
@@ -340,7 +323,7 @@ class EyeAssistant(QWidget):
             self.update()
 
     def body_geometry(self) -> QRect:
-        """底盘（圆盘或贴边半胶囊）在屏幕上的矩形——泡与气泡照着它摆，不照着窗口四周那圈空。"""
+        """底盘（圆盘或贴边半胶囊）在屏幕上的矩形——泡与小窗照着它摆，不照着窗口四周那圈空。"""
         body = self._body_rect().toAlignedRect()
         return QRect(self.geometry().topLeft() + body.topLeft(), body.size())
 
@@ -351,8 +334,6 @@ class EyeAssistant(QWidget):
 
     def _follow_popups(self) -> None:
         """眼睛挪了：把跟着它的那几层重新摆一遍。露着的才摆。"""
-        if self._bubble is not None and not self._bubble.isHidden():
-            self._bubble.point_at(self)
         for widget in self._popups:
             try:
                 if not widget.isHidden():
@@ -390,6 +371,8 @@ class EyeAssistant(QWidget):
 
     def _apply_state(self, state: str) -> None:
         self._state = state
+        if state == "idle":
+            self.set_note("")          # 回到闲着，挂在悬停说明上的那句话就过时了
         self._retime()
         self.update()
 
@@ -399,6 +382,23 @@ class EyeAssistant(QWidget):
 
     def state(self) -> str:
         return self._state
+
+    def set_note(self, text: str) -> None:
+        """把一句话挂到悬停说明上（底稿一行 + 这一句）。空串 = 摘掉。
+
+        眼睛不说话（2026-09-25 用户拍板），这是它唯一能带话的地方：主窗口最小化着又出了问题时，
+        壳层让它亮红圈、把那句话挂在这儿，人凑近才读得到。回到「闲着」、或者人点了它，就摘掉。
+        """
+        self._note = str(text or "").strip()
+        self._sync_tooltip()
+
+    def note(self) -> str:
+        return self._note
+
+    def _sync_tooltip(self) -> None:
+        tip = self._base_tip if not self._note else f"{self._base_tip}\n{self._note}"
+        if tip != self.toolTip():
+            self.setToolTip(tip)
 
     def set_look(self, angle: float) -> None:
         """让它看向某个方向（弧度）。AI 流式输出时看向对话栏。"""
@@ -516,6 +516,7 @@ class EyeAssistant(QWidget):
         if was_drag:
             self.drop_at(self.pos())
         elif event.button() == Qt.MouseButton.LeftButton:
+            self.set_note("")          # 人点了它：挂着的那句话算看过了
             self.clicked.emit()
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
@@ -525,6 +526,7 @@ class EyeAssistant(QWidget):
         self._drag_from = None
         self._moved = False
         self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.set_note("")
         self.double_clicked.emit()
 
     def enterEvent(self, event) -> None:  # noqa: N802
@@ -549,6 +551,7 @@ class EyeAssistant(QWidget):
 
         2026-09-25 第一条加「显示主窗口」：主窗口最小化之后，桌面上唯一还看得见的就是这只眼睛。
         「打开小对话框」是一条真的快捷方式（直接开那个小对话窗），与「冒四个泡」不是一回事。
+        同日删掉「重新显示各页引导」：眼睛不再说话，没有引导可以重新显示。
         """
         from PySide6.QtWidgets import QMenu
 
@@ -559,7 +562,6 @@ class EyeAssistant(QWidget):
         menu.addAction("回到左下角", lambda: self._snap_to("bl"))
         menu.addAction("回到右下角", lambda: self._snap_to("br"))
         menu.addSeparator()
-        menu.addAction("重新显示各页引导", lambda: self.menu_action.emit("reset_tips"))
         menu.addAction("不显示眼睛助手", lambda: self.menu_action.emit("hide"))
         menu.exec(at if at is not None else self.geometry().center())
         return menu
@@ -588,16 +590,10 @@ class EyeAssistant(QWidget):
         self._sync_composition()
         self.reposition()
         self._retime()
-        # 气泡等着眼睛出来再露面（主窗口第一次显示之前就要说的话）
-        if self._bubble is not None and self._bubble.isHidden():
-            self._bubble.point_at(self)
-            show_quietly(self._bubble)
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._timer.stop()
         # 眼睛让开了（半屏对话开着、或者被关掉）：从它身上长出来的小窗一起收，别悬在半空
-        if self._bubble is not None:
-            self._bubble.hide()
         for widget in self._popups:
             try:
                 widget.hide()
@@ -611,20 +607,18 @@ class EyeAssistant(QWidget):
         Qt 退出程序（`QApplication.quit()`、Windows 注销 / 关机时的 WM_QUERYENDSESSION）是挨个
         去关每一扇还露着的窗，**只要有一扇不肯关，整个退出就作废**——`main.py --shots` 拍完照
         当场卡死在那儿，真机上就是「关机被明言大脑拦住了」。它有「不抢焦点」，Alt+F4 本来就落不到它
-        头上，要防的误关并不存在。被关了就收好气泡、停计时器；壳层下次需要它时（半屏对话收了、
+        头上，要防的误关并不存在。被关了就停计时器；壳层下次需要它时（半屏对话收了、
         设置里再打开）照常把它摆出来。
         """
-        self.hush()
         self._timer.stop()
         super().closeEvent(event)
         event.accept()
 
     def dispose(self) -> None:
-        """壳层关窗前调：停计时器、断屏幕信号、收气泡。"""
-        for timer in (self._timer, self._alert_timer, self._hush_timer):
+        """壳层关窗前调：停计时器、断屏幕信号。"""
+        for timer in (self._timer, self._alert_timer):
             timer.stop()
         self._unhook_screens()
-        self.hush()
 
     # ---------------------------------------------------------------- 屏幕信号
 
@@ -669,52 +663,6 @@ class EyeAssistant(QWidget):
         self.reposition()
         self.area_changed.emit()
 
-    # ---------------------------------------------------------------- 气泡
-
-    def say(self, text: str, *, actions: tuple[tuple[str, str], ...] = (),
-            auto_hide_ms: int = 0) -> None:
-        """冒个气泡说句话。`actions` 是 ((按钮文字, 动作名), …)；`auto_hide_ms` 给了就到点自己收。
-
-        不再要求有爹：气泡是**眼睛名下的窗口**。眼睛还没露面（主窗口还没显示过）时气泡先建好等着，
-        眼睛一出来它跟着出来。
-        """
-        if not str(text or "").strip():
-            return
-        self.hush()
-        self._bubble = EyeBubble(str(text), actions, self)
-        self._bubble.acted.connect(self._on_bubble_acted)
-        self._bubble.point_at(self)
-        if not self.isHidden():
-            show_quietly(self._bubble)
-        self.set_state("speaking")
-        if auto_hide_ms and int(auto_hide_ms) > 0:
-            self._hush_timer.start(int(auto_hide_ms))
-
-    def hush(self) -> None:
-        """收起气泡。**当场藏起来**，再交给 deleteLater——气泡留着爹（眼睛），没有事件循环的时候
-        （用例里）也会跟着眼睛一起没。原先那句 setParent(None) 会在用例里留下一扇没爹、露着的窗。"""
-        self._hush_timer.stop()
-        bubble, self._bubble = self._bubble, None
-        if bubble is not None:
-            try:
-                bubble.hide()
-                bubble.deleteLater()
-            except RuntimeError:
-                pass
-        if self._state == "speaking":
-            self.set_state("idle")
-
-    def is_talking(self) -> bool:
-        return self._bubble is not None
-
-    def bubble(self):
-        """眼下那个说话气泡（没有就 None）。"""
-        return self._bubble
-
-    def _on_bubble_acted(self, action: str) -> None:
-        self.hush()
-        self.bubble_action.emit(action)
-
     # ---------------------------------------------------------------- 绘制
 
     def _body_rect(self) -> QRectF:
@@ -754,103 +702,3 @@ class EyeAssistant(QWidget):
         finally:
             p.end()
 
-
-class EyeBubble(QWidget):
-    """眼睛旁边的说话气泡：眼睛名下的一扇小窗，里面一张卡片（`#eyeBubble`）。纯文字。"""
-
-    acted = Signal(str)
-
-    #: 指向眼睛那一侧（"left" = 气泡在眼睛右边）。留着给读的人与用例看摆向
-    _TAIL = 8
-
-    def __init__(self, text: str, actions: tuple[tuple[str, str], ...],
-                 owner: QWidget | None = None) -> None:
-        super().__init__(owner, POPUP_FLAGS)
-        self.setObjectName("eyeBubbleWin")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        # 不抢焦点的窗从来不是「活动窗口」，Qt 缺省只给活动窗口弹悬停说明——眼睛上那句「双击打开明言AI、拖我换位置」、泡上的说明在真机上一次都不会出现（P7 复核实测）。这个属性让它照弹
-        self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self._tail_side = "left"
-        #: 卡片四周留给软阴影的空
-        self._margin = T.px(10)
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(self._margin, self._margin, self._margin, self._margin)
-        self._card = QFrame(self)
-        self._card.setObjectName("eyeBubble")
-        outer.addWidget(self._card)
-
-        col = QVBoxLayout(self._card)
-        col.setContentsMargins(T.px(14), T.px(10), T.px(14), T.px(10))
-        col.setSpacing(T.px(8))
-
-        label = QLabel(text)
-        label.setObjectName("eyeBubbleText")
-        label.setWordWrap(True)
-        label.setMaximumWidth(T.px(300))
-        col.addWidget(label)
-
-        if actions:
-            row = QHBoxLayout()
-            row.setSpacing(T.px(8))
-            row.addStretch()
-            for caption, action in actions:
-                btn = QPushButton(caption)
-                btn.setObjectName("eyeBubbleBtn")
-                btn.clicked.connect(lambda _=False, a=action: self.acted.emit(a))
-                row.addWidget(btn)
-            col.addLayout(row)
-
-        from ui.styles.loader import wire_button_cursors
-
-        wire_button_cursors(self)
-        self.adjustSize()
-
-    def card(self) -> QFrame:
-        return self._card
-
-    def point_at(self, eye) -> None:
-        """摆到眼睛旁边（右边放不下就摆左边），恒钳进眼睛那块屏的可用区。"""
-        self.adjustSize()
-        anchor = eye.body_geometry() if hasattr(eye, "body_geometry") else eye.geometry()
-        area = eye.area() if hasattr(eye, "area") else QRect(anchor)
-        # 窗口四周那圈留给阴影的空不算间距：卡片离眼睛的底盘看着约 8 像素
-        pos, tail = geo.beside(area, anchor, self.size(), T.px(8) - self._margin, 0)
-        self._tail_side = tail
-        self.move(pos)
-
-    def _card_rect(self) -> QRectF:
-        return QRectF(self._card.geometry())
-
-    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
-        if not paint.composition_enabled():
-            return          # Win7 没开合成：不画阴影（透明像素会变黑，见 showEvent 的遮罩）
-        r, radius = self._card_rect(), float(T.px(12))
-        p = QPainter(self)
-        try:
-            paint.paint_soft_shadow(p, lambda g: _rounded_path(r, radius, g))
-        finally:
-            p.end()
-
-    def showEvent(self, event) -> None:  # noqa: N802
-        super().showEvent(event)
-        self._sync_mask()
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        self._sync_mask()
-
-    def _sync_mask(self) -> None:
-        if paint.composition_enabled():
-            if not self.mask().isEmpty():
-                self.clearMask()
-        else:
-            self.setMask(rounded_mask(self._card.geometry(), T.px(12)))
-
-
-def _rounded_path(rect: QRectF, radius: float, grow: float) -> QPainterPath:
-    """往外扩 grow 的圆角矩形（软阴影一层一层往外画）。"""
-    path = QPainterPath()
-    path.addRoundedRect(rect.adjusted(-grow, -grow, grow, grow), radius + grow, radius + grow)
-    return path

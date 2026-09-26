@@ -47,7 +47,7 @@ def _user_dir_is_sandboxed() -> None:
 
 # ---------------------------------------------------------------- 1 无穷大 / 写歪了
 
-@pytest.mark.parametrize("key", ["offset", "alert_hold_ms", "edge_snap", "bubble_leave_ms", "notice_ms"])
+@pytest.mark.parametrize("key", ["offset", "alert_hold_ms", "edge_snap", "bubble_leave_ms"])
 def test_an_infinite_eye_value_falls_back_to_the_default(key) -> None:
     from ui.widgets.eye_assistant import EYE_DEFAULTS, eye_setting
 
@@ -224,12 +224,9 @@ def test_the_floating_windows_show_their_tooltips_although_never_active() -> Non
 
     win = _shown_window()
     try:
+        # 说话气泡 2026-09-25 随「眼睛不说话」删了，只剩眼睛与四个泡这两扇
         for w in (win._eye, win._bubbles):                               # noqa: SLF001
             assert w.testAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips), w
-        win._eye.say("试一句")                                           # noqa: SLF001
-        bubble = win._eye._bubble                                       # noqa: SLF001
-        assert bubble is not None
-        assert bubble.testAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)
     finally:
         _close(win)
 
@@ -291,5 +288,5 @@ def test_hiding_the_eye_from_its_menu_is_reflected_in_settings() -> None:
     page = SettingsActivity()
     assert page._eye_box.currentData() is True                          # noqa: SLF001
     update_ui_config(eye={"enabled": False})     # 眼睛右键「不显示眼睛助手」走的就是这一格
-    page.refresh()                               # 设置页露出来时会走到这里（showEvent）
+    page.refresh()                               # 进设置页时会走到这里（on_enter；2026-09-25 起 showEvent 不再读）
     assert page._eye_box.currentData() is False, "设置页还写着「显示」，再选「显示」就没动静"  # noqa: SLF001

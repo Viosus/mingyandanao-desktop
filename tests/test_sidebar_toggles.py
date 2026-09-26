@@ -12,6 +12,8 @@
 「收起 / 展开对话」那颗键搬到内容区顶上那条细栏（`ContentHeader._chat_btn`），明言AI 从左栏挪到
 **右半边**，AI 栏自己的面板头上另有一颗「收起」与一颗「对话历史」；启动时 AI 栏收着。
 这里锁的还是第 3 条那句话——每一栏都有真点得动的收放键——只是键换了地方。
+**例外是设置页 / 定价页的二级导航**：那颗「收起」键 2026-09-25 用户拍板删掉
+（「设置里面的收起展开功能完全没用，删掉」），下面那条用例锁的是「没有它」。
 对话页里面那几条（左边缘悬浮的会话列表、右侧功能栏）要先把对话摆出来再验：
 藏着的控件 `isVisible()` 恒假，不摆出来就是在测一个看不见的东西。
 """
@@ -305,17 +307,22 @@ def test_side_panel_threshold_was_lowered() -> None:
 
 # ---------------------------------------------------------------- 二级导航
 
-def test_settings_and_pricing_navs_are_collapsible(win) -> None:
-    """设置页与定价页的左侧导航要能收起（原先是裸布局，没地方挂按钮）。"""
+def test_settings_and_pricing_navs_have_no_collapse_button(win) -> None:
+    """2026-09-25 用户推翻第 3 条在这两页上的做法：「设置里面的收起展开功能完全没用，删掉」。
+
+    这一列只摆分组按钮：没有「收起 / 展开」那颗键，也没有 toggle / is_open 那套接口
+    （留着接口而没有键，等于一个谁也点不到的功能）。
+    """
+    from PySide6.QtWidgets import QPushButton
+
     for key in ("settings", "pricing"):
         page = win._pages[key]                 # noqa: SLF001
         rail = page._nav                       # noqa: SLF001
-        assert rail.is_open()
-        rail.toggle()
-        assert not rail.is_open(), f"{key} 页的导航收不起来"
-        assert rail._toggle.text() == "展开"    # noqa: SLF001
-        rail.toggle()
-        assert rail.is_open()
+        texts = [b.text() for b in rail.findChildren(QPushButton)]
+        assert "收起" not in texts and "展开" not in texts, f"{key} 页的导航还挂着收起键"
+        assert sorted(texts) == sorted(b.text() for b in rail.buttons.values()), \
+            f"{key} 页的导航上有分组以外的按钮：{texts}"
+        assert not hasattr(rail, "toggle") and not hasattr(rail, "is_open")
 
 
 def test_nav_rail_still_switches_sections(win) -> None:

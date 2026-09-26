@@ -179,12 +179,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 右键菜单：重命名 / 删除（用户反馈第 2 条——之前会话建了就删不掉）
         self._session_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._session_list.customContextMenuRequested.connect(self._session_menu)
+        # 「右键对话可重命名或删除」原先是列表底下常驻的一行字，2026-09-25 用户拍板
+        # 这类备注全砍，进 tooltip
+        self._session_list.setToolTip("右键对话可重命名或删除")
         v.addWidget(self._session_list, stretch=1)
-
-        hint = QLabel("右键对话可重命名或删除")
-        hint.setProperty("class", "panelCaption")
-        hint.setWordWrap(True)
-        v.addWidget(hint)
         return panel
 
     # ---------------- 会话的重命名与删除（反馈第 2 条） ----------------
@@ -532,7 +530,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         cv.addLayout(action_row)
         hv.addWidget(self._composer)
 
-        self._hint = QLabel("Enter 发送，Shift+Enter 换行")
+        # 输入框下面那一行只写动作的结果（打不开库、开不了新对话这类）。
+        # 「Enter 发送，Shift+Enter 换行」原先常驻在这里，2026-09-25 用户拍板备注全砍，进输入框的 tooltip
+        self._input.setToolTip("Enter 发送，Shift+Enter 换行")
+        self._hint = QLabel("")
         self._hint.setObjectName("chatHint")
         hv.addWidget(self._hint)
 
@@ -1059,9 +1060,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
     def _on_tool_result(self, payload: dict) -> None:
         result = str(payload.get("result") or "")
-        strip = self._live_tools.get(str(payload.get("name")))
+        name = str(payload.get("name") or "")
+        # 取消 / 被权限闸门拦下的那一趟什么都没改（`cancelled`），不算「干完了」
+        finished = not payload.get("cancelled")
+        strip = self._live_tools.get(name)
         if strip is not None:
             strip.set_result(result)
+            # 会改数据的界面动作（surface="ui" 且 readonly=False）过了确认卡之后走的是
+            # 工具条不是卡片——干完同样要报给壳层
+            if finished and self._is_write_tool(name):
+                self.notify_stage_changed()
             return
         # 写操作没有工具条（确认卡片把它替下去了），结果写回卡片——
         # 原先点完「确认执行」卡上永远停在「执行中…」，干成没干成一个字都没有。
@@ -1069,6 +1077,18 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if card is not None:
             card.mark_done(result)
             self._last_confirm_card = None
+            # 写操作干完了 → 壳层重算阶段、首页的文件夹标「变了」（2026-09-25 起首页回来
+            # 不重列：不报这一声，AI 建的单、改的号在首页上要等到 `stale_after_s` 才看得见）
+            if finished:
+                self.notify_stage_changed()
+
+    @staticmethod
+    def _is_write_tool(name: str) -> bool:
+        """这个工具会不会改数据（`ToolSpec.readonly` 为假）。认不出的名字按不会改算。"""
+        from bll.ai.tools import TOOLS
+
+        spec = TOOLS.get(name)
+        return spec is not None and not spec.readonly
 
     def _on_file_ready(self, payload: dict) -> None:
         """工具做出了一份文件：在消息流里摆一张能点开的卡片（2026-09-20）。

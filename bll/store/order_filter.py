@@ -150,9 +150,17 @@ def task_sheet_total(conn: sqlite3.Connection) -> int:
     return int(conn.execute("SELECT COUNT(*) AS n FROM task_sheets").fetchone()["n"])
 
 
+def task_sheet_count(conn: sqlite3.Connection, **filters) -> int:
+    """按条件数任务单张数——与 `filter_task_sheets` 同一份 WHERE，只数不取行
+    （2026-09-25：资源页那张建着不挂的任务单表缺省不填了，台账那句「共 N 张任务单」靠这个数）。"""
+    where, params = build_task_sheet_where(**filters)
+    return int(conn.execute(f"SELECT COUNT(*) AS n FROM task_sheets {where}", params).fetchone()["n"])
+
+
 def task_sheet_counts(conn: sqlite3.Connection) -> dict[int, int]:
-    """每个订单名下的任务单张数（不看筛选条件）——订单主表的「任务单数」列用（2026-09-07
-    「订单为主、任务单为详情」）。没挂单号的任务单不计入任何订单。"""
+    """每个订单名下的任务单张数（不看筛选条件）——资源页「订单概况」范围视图那一句
+    「订单：N 个（其中 M 个已有任务单）」用。原先还喂订单主表的「任务单数」列（2026-09-07
+    「订单为主、任务单为详情」），那一列 2026-09-25 去掉了。没挂单号的任务单不计入任何订单。"""
     out: dict[int, int] = {}
     for r in conn.execute("SELECT order_id, COUNT(*) AS n FROM task_sheets"
                           " WHERE order_id IS NOT NULL GROUP BY order_id"):

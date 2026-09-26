@@ -419,6 +419,25 @@ def test_scope_view_shows_the_scope_summary_and_log(monkeypatch, tmp_path) -> No
     assert _file_ids(page) == {ids["f_own"], ids["f_sheet"], ids["f_loose"], ids["f_b"]}
 
 
+def test_the_all_files_icon_next_to_the_heading_enters_the_scope_view(monkeypatch, tmp_path) -> None:
+    """「订单文件夹」标题旁那枚「所有文件」图标键（2026-09-25）：常亮、说清看的是范围不进某一单、
+    点一下就进范围视图（与「更多」菜单里那一条同一个入口）。"""
+    page, ids, _ = _page(monkeypatch, tmp_path)
+    btn = page._scope_btn                                          # noqa: SLF001
+    assert btn.icon_name() == "files"
+    assert btn.isEnabled() and not btn.isHidden()
+    assert "全部文件" in btn.toolTip() and "不进某一单" in btn.toolTip()
+    assert btn.accessibleName() == "所有文件"
+    assert page.folder_key() is None
+    btn.click()
+    _settle()
+    assert page.folder_key() == "scope"
+    assert not page._crumb_title.isHidden()                          # noqa: SLF001
+    assert page._crumb_title.full_text() == "当前范围的全部文件"     # noqa: SLF001
+    assert page.current_section() == "files"
+    assert _file_ids(page) == {ids["f_own"], ids["f_sheet"], ids["f_loose"], ids["f_b"]}
+
+
 # ---------------------------------------------------------------- 文件夹里的动作
 
 def test_bind_inside_a_folder_always_asks(monkeypatch, tmp_path) -> None:
@@ -791,7 +810,8 @@ def test_folder_feed_contract(monkeypatch, tmp_path) -> None:
     conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('', '新客户', '新项目')")
     conn.commit()
     conn.close()
-    feed.refresh()
+    # 刚在库里直接加了一单，页面不知道（2026-09-25 起不带 force 的 refresh 只在过期 / 标了「变了」时才列）
+    feed.refresh(force=True)
     assert fired, "列完要告诉首页"
     assert feed.state()["count"] == 4
     notice = feed.take_notice()
@@ -854,6 +874,7 @@ def test_folder_feed_says_why_when_the_database_is_down(monkeypatch, tmp_path) -
 
     monkeypatch.setattr(db_mod, "connect", boom)
     page._folder_model.set_items([])                               # noqa: SLF001 - 模拟启动时一张都没列出来
+    page._folders_listed_at = None                                 # noqa: SLF001 - 同上：从没列过，进首页一定会列
     page.folder_feed().refresh()
     st = page.folder_feed().state()
     assert st["db_why"] == "还没登录公司账号"

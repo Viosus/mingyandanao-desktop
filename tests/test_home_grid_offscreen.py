@@ -10,7 +10,8 @@
 4. **列不出不等于没有**：打不开库时写「列不出订单：打不开数据库——原因」、角标不写数；
    还没列过什么都不说；真列出来是空的写中性的指路；
 5. 上面那截不动、只有网格滚：网格外面没有滚动区（不然「只画看得见的那几张」失效）；
-6. 首页最宽 1120 时一行六张，AI 栏半屏打开时两三张；
+6. 首页最宽 1120 时一行四张（`home.folder_max_columns`，比资源页的六张大一号，2026-09-25），
+   AI 栏半屏打开时两三张；
 7. 单独建（没有资源页那份）也建得起来，网格正中指去资源页。
 
 资源页那份 `FolderFeed` 是另一组同时在写的，这里用一个同接口的小替身（真 `CardListModel` +
@@ -83,11 +84,13 @@ class FakeFeed(QObject):
         self.changed.emit()
 
     # ---- spec 5.9 ----
-    def refresh(self) -> None:
+    def refresh(self, force: bool = False) -> bool:
+        # 2026-09-25 起真的 FolderFeed.refresh 带 force（进门不带 = 该重列才重列；「刷新」键带 True）
         self.calls.append("refresh")
         if self.refresh_error is not None:
             raise self.refresh_error
         self.changed.emit()
+        return True
 
     def pick_now(self, key) -> None:
         self.calls.append(("pick", key))
@@ -140,8 +143,7 @@ class FakeFeed(QObject):
         return self.current
 
     def row_columns(self) -> tuple:
-        return ("合同号", "单据号", "客户名称", "项目名称", "状态", "来源", "下单日期", "交货日期",
-                "任务单数")
+        return ("合同号", "单据号", "客户名称", "项目名称", "状态", "来源", "下单日期", "交货日期")
 
     def install_table_menu(self, table, *, row_getter, on_result=None):
         from ui.widgets.table_menu import install_row_menu
@@ -483,14 +485,41 @@ def test_rebinding_swaps_in_a_fresh_grid_with_one_menu(home) -> None:
 
 # ---------------------------------------------------------------- 一行几张
 
-def test_six_per_row_at_the_column_max_width(home) -> None:
+def test_four_per_row_at_the_column_max_width(home) -> None:
+    """首页的文件夹卡比资源页大一号：同一个 1120 宽的列，资源页摆六张，首页只摆四张。"""
     from bll.widgets.theme import T
 
     _bound(home, n=14)
     home.refresh()
     grid = _shown(home, 1600, 900)
     assert home._column.width() <= T.px(1120)                         # noqa: SLF001
-    assert grid.columns() == 6
+    assert grid.columns() == 4
+    assert grid.overrides() == {"max_columns": 4}
+    assert grid.config()["max_columns"] == 4, "网格自己的配置里也是四张，不只是算出来的"
+
+
+@pytest.mark.parametrize("value, want", [(3, 3), ("六", 4), (99, 6)])
+def test_folder_columns_come_from_the_home_section(monkeypatch, value, want) -> None:
+    """一行几张由 `home.folder_max_columns` 说了算；写坏了退回 4；写大了封顶仍是「放得下几张」。"""
+    import bll.config as bc
+    from activity.home_activity import HomeActivity
+
+    real = bc.load_ui_config
+
+    def patched():
+        cfg = dict(real() or {})
+        cfg["home"] = dict(cfg.get("home") or {}, folder_max_columns=value)
+        return cfg
+
+    monkeypatch.setattr(bc, "load_ui_config", patched)
+    home = HomeActivity()
+    try:
+        _bound(home, n=14)
+        home.refresh()
+        grid = _shown(home, 1600, 900)
+        assert grid.columns() == want, (value, grid.columns())
+    finally:
+        home.close()
 
 
 @pytest.mark.parametrize("width", [600, 640, 700])
@@ -512,7 +541,7 @@ def test_with_the_ai_panel_open_the_home_grid_shows_two_or_three(monkeypatch) ->
         _settle()
         grid = w._pages["home"].folder_grid()                         # noqa: SLF001
         _settle(grid)
-        assert grid.columns() == 6, "全宽时一行六张"
+        assert grid.columns() == 4, "全宽时一行四张（首页的卡比资源页大一号）"
         w.open_ai_panel(focus=False)
         _settle(grid)
         assert 2 <= grid.columns() <= 3, grid.columns()

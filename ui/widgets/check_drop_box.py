@@ -69,21 +69,22 @@ class CheckDropBox(QFrame):
         col.setContentsMargins(T.px(12), T.px(10), T.px(12), T.px(10))
         col.setSpacing(T.px(4))
 
-        self._title = QLabel(title)
-        self._title.setObjectName("checkDropTitle")
-        col.addWidget(self._title)
-
+        #: 框的名字本身（「核对框 1」）。`title()` 恒回它——页面拿它当框的标识
+        #: （`describe_boxes`、跨框发现的 where、`_on_box_checked` 里按 label 找框），
+        #: 标题标签上显示的是它加上角色词（见 `_render_title`），两者不能混。
+        self._title_text = title
         # 这一框是干嘛的（2026-09-20 用户：「核对框 1 应该是正确的文件，核对框 2 才是
         # 需要核对的文件，这个逻辑要和用户理清楚，可以在框里的描述里简短说一下」）。
         # **这不是新规矩，是把已经在跑的规矩说出来**：`cross_box._piece_diff` 里
         # `expected` 取的是前一个框、`actual` 与 `spot`（双击打开的那一份）取的是后一个框
         # ——「框 1 当范本、错误记在框 2 上」2026-09-16 就落了代码，只是界面上一个字没写，
-        # 人只能靠猜。空串 = 不显示（格式页那两个框没有范本/被查之分）。
-        self._role = QLabel("")
-        self._role.setObjectName("checkDropHint")
-        self._role.setWordWrap(True)
-        self._role.hide()
-        col.addWidget(self._role)
+        # 人只能靠猜。原先是标题下面单独一行整句；2026-09-25 用户拍板「备注式的叙述全砍」，
+        # 改成折进标题——「核对框 1 · 范本」，整句留在标题的 tooltip 里。
+        # 空串 = 标题只有名字（格式页那两个框没有范本/被查之分）。
+        self._role_text = ""
+        self._title = QLabel(title)
+        self._title.setObjectName("checkDropTitle")
+        col.addWidget(self._title)
 
         self._state = QLabel("空的")
         self._state.setObjectName("checkDropState")
@@ -157,7 +158,7 @@ class CheckDropBox(QFrame):
         self._paths.extend(added)
         self._show_pending()
         self.changed.emit()
-        said = f"「{self._title.text()}」收进 {len(added)} 份文件。"
+        said = f"「{self._title_text}」收进 {len(added)} 份文件。"
         return len(added), (f"{said}{note}" if note else said)
 
     def clear_files(self) -> None:
@@ -172,18 +173,35 @@ class CheckDropBox(QFrame):
         self.changed.emit()
 
     def set_title(self, text: str) -> None:
-        self._title.setText(text)
+        self._title_text = str(text or "")
+        self._render_title()
 
     def title(self) -> str:
-        return self._title.text()
+        """框的名字（「核对框 1」），不带角色词——它是页面里这一框的标识。"""
+        return self._title_text
 
     def set_role(self, text: str) -> None:
-        """这一框在核对里是什么角色（范本 / 被查）。空串 = 不显示这一行。"""
-        self._role.setText(text or "")
-        self._role.setVisible(bool(text))
+        """这一框在核对里是什么角色（范本 / 被查）。
+
+        整句（「范本：放你确认没问题的那一份」）由页面给；标题上只摆第一个全角冒号
+        之前那个词，整句进标题的 tooltip。空串 = 标题只有名字。
+        """
+        self._role_text = str(text or "")
+        self._render_title()
 
     def role(self) -> str:
-        return self._role.text()
+        """页面给的那整句角色说明（空串 = 没有角色）。"""
+        return self._role_text
+
+    @staticmethod
+    def role_word(text: str) -> str:
+        """整句角色说明里摆到标题上的那个词：第一个「：」之前的部分。"""
+        return str(text or "").split("：", 1)[0].strip()
+
+    def _render_title(self) -> None:
+        word = self.role_word(self._role_text)
+        self._title.setText(f"{self._title_text} · {word}" if word else self._title_text)
+        self._title.setToolTip(self._role_text)
 
     def show_reading(self) -> None:
         """正在读这一框的文件（读一份 380 页的任务单要几秒，别让框看着像没反应）。"""

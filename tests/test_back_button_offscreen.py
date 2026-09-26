@@ -90,3 +90,145 @@ def test_back_with_no_history_says_so_in_footer() -> None:
     win = _window()
     win._on_back()  # noqa: SLF001
     assert "没有可返回" in win._footer._alarm_text.text()  # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 页里有一层可回时，「返回」先回那一层
+#
+# 2026-09-25（改版第 20 步）：在一单的文件夹里看文件，按「返回」本该回到资源列表——原先直接弹跳转
+# 历史，人被送回首页，文件夹那一层被跳过去了。现在壳层先问当前页 `handle_back`
+# （`PageActivity` 的约定，资源页 / 客户页 / 会话记录页各自接），页接了这一下不动历史；
+# 没有历史时只要页里有一层可回，「返回」键也要亮（页面 emit `back_state_changed` 让壳层重算）。
+
+
+def _seed_order(no: str, customer: str = "米兰之窗", project: str = "返回键项目") -> int:
+    """往（conftest 隔离出来的）临时库里放一单，返回 id。"""
+    from bll.store import db
+
+    conn = db.connect()
+    try:
+        conn.execute("INSERT INTO orders(contract_no, customer, project_name, order_date) "
+                     "VALUES(?,?,?,?)", (no, customer, project, "2026-09-25"))
+        conn.commit()
+        row = conn.execute("SELECT id FROM orders WHERE contract_no = ?", (no,)).fetchone()
+        return int(row["id"])
+    finally:
+        conn.close()
+
+
+def test_back_inside_a_folder_returns_to_the_list_then_the_second_press_pops_history() -> None:
+    from types import SimpleNamespace
+
+    oid = _seed_order("JX-BACK-001")
+    win = _window()
+    try:
+        home = win._pages["home"]                                   # noqa: SLF001
+        orders = win._pages["orders"]                               # noqa: SLF001
+        orders._exec_dialogs = False                                # noqa: SLF001
+        # 首页双击一张文件夹卡片（`_on_card_open` 就是双击 / 回车接的那条）：去资源页、进这一单的文件夹
+        home._on_card_open(SimpleNamespace(kind="folder", key=oid))  # noqa: SLF001
+        assert win.current_page_key() == "orders"
+        assert orders._folder_key == oid                            # noqa: SLF001
+        history = list(win._history)                                # noqa: SLF001
+        assert history and history[-1][0] == "home", "从首页跳过来那一步压进了历史"
+        btn = _back_btn(win)
+        assert btn.isEnabled()
+        assert "上一页" in btn.toolTip()
+
+        # (a) 第一下：还在资源页，回到了列表层（面包屑只剩根「资源」）；历史一条没动
+        btn.click()
+        assert win.current_page_key() == "orders", "按「返回」被送回首页了：文件夹那一层被跳过去了"
+        assert orders._folder_key is None                           # noqa: SLF001
+        assert orders._views.currentIndex() == 0                    # noqa: SLF001
+        assert orders._crumb_title.isHidden()                       # noqa: SLF001
+        assert orders._crumb_sep.isHidden()                         # noqa: SLF001
+        assert win._history == history                              # noqa: SLF001
+
+        # (b) 第二下才弹历史：回首页
+        assert btn.isEnabled()
+        btn.click()
+        assert win.current_page_key() == "home"
+        assert not btn.isEnabled()
+    finally:
+        win.close()
+
+
+def test_back_button_is_enabled_inside_a_folder_even_with_empty_history() -> None:
+    oid = _seed_order("JX-BACK-002")
+    win = _window()
+    try:
+        win._go("orders")                                           # noqa: SLF001
+        win._history.clear()                                        # noqa: SLF001
+        win._sync_chrome_state()                                    # noqa: SLF001
+        btn = _back_btn(win)
+        assert not btn.isEnabled(), "列表层、没有历史：没什么可回"
+        orders = win._pages["orders"]                               # noqa: SLF001
+        orders._exec_dialogs = False                                # noqa: SLF001
+
+        # (c) 进文件夹：没有历史也要亮（页面 emit back_state_changed → 壳层重算）
+        orders.enter_folder(oid)
+        assert orders._folder_key == oid                            # noqa: SLF001
+        assert btn.isEnabled(), "文件夹里有一层可回，没有历史「返回」也该亮"
+        assert "上一页" in btn.toolTip()
+        win._on_back()                                              # noqa: SLF001
+        assert win.current_page_key() == "orders"
+        assert orders._folder_key is None                           # noqa: SLF001
+        assert not btn.isEnabled(), "回到列表层、历史仍是空的：该灰回去"
+
+        # 「当前范围」视图也是里面那一层；Alt+左 与按钮走同一条路
+        orders.enter_scope_view()
+        assert btn.isEnabled()
+        win._back_shortcut.activated.emit()                         # noqa: SLF001
+        assert win.current_page_key() == "orders"
+        assert orders._folder_key is None                           # noqa: SLF001
+        assert not btn.isEnabled()
+    finally:
+        win.close()
+
+
+def test_back_from_a_customer_detail_returns_to_the_customer_list() -> None:
+    win = _window()
+    try:
+        win._go("customers")                                        # noqa: SLF001
+        page = win._pages["customers"]                              # noqa: SLF001
+        page._exec_dialogs = False                                  # noqa: SLF001
+        page._confirm_dialogs = False                               # noqa: SLF001
+        assert page.wait_idle(5000)
+        assert page.new_customer()
+        assert page.showing_detail()
+        btn = _back_btn(win)
+        assert btn.isEnabled()
+
+        # (d) 编辑区露着：第一下回客户列表，页没换、历史没动
+        history = list(win._history)                                # noqa: SLF001
+        btn.click()
+        assert win.current_page_key() == "customers"
+        assert not page.showing_detail()
+        assert win._history == history                              # noqa: SLF001
+        assert page.wait_idle(5000)
+        # 列表层：这一下才回上一页
+        btn.click()
+        assert win.current_page_key() == "home"
+    finally:
+        win.close()
+
+
+def test_back_from_a_meeting_detail_returns_to_the_meeting_list() -> None:
+    win = _window()
+    try:
+        win._go("meetings")                                         # noqa: SLF001
+        page = win._pages["meetings"]                               # noqa: SLF001
+        page._exec_dialogs = False                                  # noqa: SLF001
+        page._confirm_dialogs = False                               # noqa: SLF001
+        assert page.wait_idle(5000)
+        page.open_meeting(11)
+        assert page._view == "detail"                               # noqa: SLF001
+        assert page.wait_idle(5000)
+        btn = _back_btn(win)
+        assert btn.isEnabled()
+        btn.click()
+        assert win.current_page_key() == "meetings"
+        assert page._view == "list"                                 # noqa: SLF001
+        btn.click()
+        assert win.current_page_key() == "home"
+    finally:
+        win.close()

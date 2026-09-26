@@ -396,7 +396,7 @@ def _pair(kind: str, calls: list, *, with_extra: bool = True):
     """同一批数据：一张表 + 一张卡片网格，装上同样的回调。返回 (表, 表菜单, 网格, 卡片菜单, 行)。"""
     if kind == "order":
         rows = _ct.sort_orders(_orders_for_menu())
-        values = [_ct.order_values(o, 0) for o in rows]
+        values = [_ct.order_values(o) for o in rows]
         cards = _ct.folder_cards(rows, today=_TODAY)
     else:
         rows = sorted(_files_for_menu(), key=lambda f: f["created_at"], reverse=True)

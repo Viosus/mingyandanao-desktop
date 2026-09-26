@@ -18,6 +18,8 @@ CAD 通道状态、数据口径声明、库统计、版本、文档入口这些*
 （`_INFO_SECTIONS`），内容就是 `activity/about_activity.AboutPanel`——与独立的关于页同一个类。
 上面那五组**一格没动**（`_SECTIONS` 有测试锁着「设置只放能调的东西」）：关于只是住进来，
 不是可调项，所以单放一份名单。它要扫 ODA 目录、读库统计，建页时不读，切到这一组才读。
+**2026-09-25 起每一组都这么办**（切页卡顿那一轮）：进门只读账号、外观与当前露着的那一组，
+模型 / CAD / 高级切过去那一刻才读各自的（`_refresh_section`）；`showEvent` 不再整页 `refresh()`。
 
 两条安全口径（别放宽）：
 - **key 只读打码，界面里不给编辑**。`bll/config.py` 的白名单只允许写 `ui.yaml`，
@@ -96,25 +98,25 @@ class SettingsActivity(PageActivity):
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(12)
 
+        # 页头只有标题。原先右边有一句「只列可调项；版本、数据口径、CAD 通道状态等在
+        # 左边「关于」一组」——2026-09-25 用户拍板这类备注式叙述全砍，「关于」本来就
+        # 在左边那一列里，看得见。
         head = QHBoxLayout()
         title = QLabel(self.page_title)
         title.setProperty("class", "pageTitle")
         head.addWidget(title)
         head.addStretch()
-        more = QLabel("只列可调项；版本、数据口径、CAD 通道状态等在左边「关于」一组")
-        more.setProperty("class", "infoText")
-        head.addWidget(more)
         layout.addLayout(head)
 
         body = QHBoxLayout()
         body.setSpacing(16)
 
         # 左侧二级导航。2026-08-29 从裸 QVBoxLayout 换成 NavRail（QFrame）：
-        # 裸布局没有容器，既没地方挂收起按钮（第 3 条），也没有自己的底色（第 5 条）。
+        # 裸布局没有容器，也就没有自己的底色（第 5 条）。原先顶上那颗「收起」键
+        # 2026-09-25 按用户「设置里面的收起展开功能完全没用，删掉」拿掉了。
         from ui.widgets.nav_rail import NavRail
 
-        self._nav = NavRail(list(_SECTIONS) + list(_INFO_SECTIONS),
-                            caption="收起设置分组", min_width=120)
+        self._nav = NavRail(list(_SECTIONS) + list(_INFO_SECTIONS), min_width=120)
         self._nav.selected.connect(self.show_section)
         self._nav_buttons = self._nav.buttons
         body.addWidget(self._nav)
@@ -143,9 +145,28 @@ class SettingsActivity(PageActivity):
         self._stack.setCurrentWidget(page)
         for k, btn in self._nav_buttons.items():
             btn.setChecked(k == key)
-        if page is self._about:
-            # 关于那一组只在真切过来时才读（扫 ODA 目录、读库统计），建页时一次都不读
-            self._about.refresh()
+        # 这一组的数据在它露出来那一刻读（2026-09-25 起每一组都这么办，不只是「关于」）
+        self._refresh_section(key)
+
+    def _refresh_section(self, key: str) -> None:
+        """只读**这一组**的数据（2026-09-25 切页卡顿那一轮）。
+
+        原先 `refresh()` 五组全读：模型那一组要连一次库、问一遍云存储、rglob 整个缓存目录数文件；
+        CAD 那一组要探转换器；高级那一组要 stat 数据盘——进一次设置页全做一遍，而人多半只是来改字号。
+        现在哪一组露出来才读哪一组（`show_section`），进门（`refresh`）只读账号、外观与当前这一组。
+        「关于」原本就是这么办的（扫 ODA 目录、读库统计），建页时一次都不读。
+        外观那几格不在这张表里：`refresh()` 每次进门都重摆它们（P7 复核那条），建页时也已摆过。
+        """
+        readers = {
+            "account": self._refresh_account,
+            "model": self._refresh_model,
+            "cad": self._refresh_cad,
+            "advanced": self._refresh_advanced,
+            "about": self._about.refresh,
+        }
+        fn = readers.get(key)
+        if fn is not None:
+            fn()
 
     def current_section(self) -> str:
         """左边现在选中的是哪一组（key）。"""
@@ -170,20 +191,22 @@ class SettingsActivity(PageActivity):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        self.refresh()
-        # 上次停在「关于」、这次没带 focus 直接回到设置页：那一组也要是新的（库统计会变），
+        # **这里不再 `refresh()`**（2026-09-25 切页卡顿那一轮）：进门的读数由 `on_enter` 发起一次，
+        # 拎到单独窗口里时壳层也会补一次 `on_enter(None)`；露出来就再读一遍是白做。
+        # 上次停在「关于」、这次没带 focus 直接回到设置页：那一组还是要新的（库统计会变），
         # 不然摆着的是上一次进来时读的数。停在别的组时不读，理由同 show_section
         if self._stack.currentWidget() is self._about:
             self._about.refresh()
 
     def refresh(self) -> None:
+        """进门那一下读：账号、外观、加上**现在露着的那一组**（别的组切过去时再读，见 `_refresh_section`）。"""
         self._refresh_account()
-        self._refresh_model()
-        self._refresh_cad()
-        self._refresh_advanced()
         # 外观那几格也按配置重摆（P7 复核）：从眼睛右键点了「不显示眼睛助手」，这里原先仍写着「显示」，
         # 再选「显示」不算改动、信号不发，眼睛就回不来；过时的吸附角还会在下次改动时把拖好的位置冲掉
         self._load_appearance()
+        current = self.current_section()
+        if current != "account":
+            self._refresh_section(current)
 
     # ------------------------------------------------------------ 外观
 
@@ -565,15 +588,14 @@ class SettingsActivity(PageActivity):
         sl.setSpacing(6)
         sync_btn = QPushButton("同步综合管理系统")
         set_btn_role(sync_btn, "ghost")
-        sync_btn.setToolTip("把 CRM 客户、ERP 的 JX 订单与图纸链接、跟进记录拉到本库；只读对方，不删任何东西")
+        # 按钮下面原先常驻一句「共库后点这里同步；没共库时会如实说读不了对方的表」，
+        # 2026-09-25 用户拍板备注全砍：并进 tooltip，同步的结果写到页面提示条（`_hint`）
+        sync_btn.setToolTip("把 CRM 客户、ERP 的 JX 订单与图纸链接、跟进记录拉到本库；只读对方，不删任何东西。"
+                            "共库后点这里同步；没共库时会如实说读不了对方的表")
         sync_btn.clicked.connect(self._do_sync_crm)
         sl.addWidget(sync_btn)
         sl.addStretch()
         grid.addWidget(sync_row, 93, 1)
-        self._sync_hint = QLabel("共库后点这里同步；没共库时会如实说读不了对方的表。")
-        self._sync_hint.setProperty("class", "infoText")
-        self._sync_hint.setWordWrap(True)
-        grid.addWidget(self._sync_hint, 94, 0, 1, 2)
         return page
 
     def _do_sync_crm(self) -> str:
@@ -582,13 +604,13 @@ class SettingsActivity(PageActivity):
 
         from PySide6.QtWidgets import QApplication
 
-        self._sync_hint.setText("正在同步…")
+        self._hint.setText("正在同步…")
         QApplication.processEvents()
         try:
             conn = db.connect()
         except OSError as exc:
             said = f"打不开数据库：{exc}"
-            self._sync_hint.setText(said)
+            self._hint.setText(said)
             return said
         try:
             said = sync_all(conn)
@@ -599,7 +621,7 @@ class SettingsActivity(PageActivity):
             said = "同步时出了内部错误，请重试；若反复出现请联系管理员。"
         finally:
             conn.close()
-        self._sync_hint.setText(said)
+        self._hint.setText(said)
         return said
 
     def _do_refresh_provision(self) -> str:

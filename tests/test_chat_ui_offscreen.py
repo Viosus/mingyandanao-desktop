@@ -181,3 +181,16 @@ def test_confirm_card_shows_raw_arguments() -> None:
     assert "客户带料处理" in joined
     assert "去掉切割工序" in joined
     assert "需要你确认" in joined
+
+
+def test_usage_hints_live_in_tooltips_not_in_labels(tmp_path) -> None:
+    """2026-09-25 P10 用户拍板「备注式的叙述全砍」：「Enter 发送，Shift+Enter 换行」进输入框的
+    tooltip、「右键对话可重命名或删除」进会话列表的 tooltip；输入框下面那一行只写动作的结果。"""
+    from PySide6.QtWidgets import QLabel
+
+    page, _ = _make_page(tmp_path, "tips.db")
+    assert page._hint.text() == ""                                  # noqa: SLF001
+    assert "Enter 发送" in page._input.toolTip()                     # noqa: SLF001
+    assert "重命名" in page._session_list.toolTip()                  # noqa: SLF001
+    texts = [w.text() for w in page.findChildren(QLabel)]
+    assert not any("Enter 发送" in t or "右键对话可重命名" in t for t in texts), texts

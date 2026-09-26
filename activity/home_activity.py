@@ -19,7 +19,8 @@
   （`bind_folder_feed`），网格直接用它的**模型与选中**——首页与资源页列的是同一份（同一个筛选、
   同一个排序）、点中的是同一张。当前单只有资源页一个主人：首页点一张卡片只是请它 `pick_now`。
   各拿一份的话，两页迟早一边说当前单是 A、一边说是 B。
-- **建窗口不碰库**：绑定时只接线、不列；列是进首页那一刻（`on_enter` → `refresh` → `feed.refresh()`），
+- **建窗口不碰库**：绑定时只接线、不列；列是进首页那一刻（`on_enter` → `refresh` → `feed.refresh()`，
+  2026-09-25 起进门那一下该重列才重列：过期 / 库里的东西变了才列，「刷新」键一定列），
   资源页 refresh 里有「补 LS 号」这条写库（`tests/test_shell_layout_offscreen.py` 钉着）。
 - **上面那截不动、只有网格滚**：得到是整页一起滚，这里不照抄——网格外面再套一层滚动区，
   网格就被撑成全部卡片那么高，「只画看得见的那几张」（上千单也不卡）整个失效。
@@ -28,7 +29,7 @@
 - 拖到网格上的文件照样挂进会话框（网格自己不收拖放，交给页面）；导入去资源页。
 - **「大图标 / 详细信息」两页同一个切换**（计划 P6：「首页和资源页都有这个切换」）：首页上切，
   资源页跟着切，记在 ui.yaml `cards.view`（`FolderFeed.set_view`）。首页的「详细信息」是一张
-  自己的表，但**内容是那份卡片模型逐行摆出来的**（每行的格子就是卡片复制出来的那九格，
+  自己的表，但**内容是那份卡片模型逐行摆出来的**（每行的格子就是卡片复制出来的那八格，
   表头就是资源页那张表的表头）、右键是同一份订单菜单、点一行同样是请资源页 `pick_now`——
   判据仍只在资源页一处，首页不另查、不另算。
 """
@@ -284,6 +285,9 @@ class HomeActivity(PageDragFeedback, PageActivity):
         网格都要有右键菜单（`tests/test_table_menu.py::test_every_card_grid_has_a_row_menu`），
         接上之后换成资源页那一份（`feed.install_menu`）。"""
         grid = CardGridView(kind="folder")
+        # 首页的文件夹卡比资源页大一号：一行最多 `home.folder_max_columns`（缺省 4）张，不照
+        # 两页共用的 `cards.max_columns`（6）摆。覆盖存在网格上，它重读配置时会合并进去
+        grid.set_overrides(max_columns=home_int("folder_max_columns"))
         # 网格不当拖放目标：拖到它上面的文件一律由页面接（挂进会话框，首页的拖放不导入），
         # 也就不会出现资源页那种「放进这一单」的虚线框——那是在说一件首页不做的事
         grid.setAcceptDrops(False)
@@ -403,13 +407,17 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._fill_rows()
         self._sync_from_feed()
 
-    def refresh(self) -> None:
-        """进首页（`on_enter`）与点「刷新」时列一遍：交给资源页那一份去列（查库、补号都在那边）。"""
+    def refresh(self, force: bool = False) -> None:
+        """进首页（`on_enter`）与点「刷新」时列一遍：交给资源页那一份去列（查库、补号都在那边）。
+
+        进门那一下**该重列才重列**（`feed.refresh()` 缺省：从没列过、库里的东西变了、或过期了；
+        2026-09-25 切页卡顿那一轮）；点「刷新」是人明说了要列，`force=True` 一定列。
+        """
         feed = self._feed
         if feed is None:
             return
         try:
-            feed.refresh()
+            feed.refresh(force=force)
         except Exception:  # noqa: BLE001 - 槽里抛出去 = 点了没反应；原因进日志，界面说人话
             _log.exception("首页刷新订单文件夹失败")
             self._listed = True
@@ -511,7 +519,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         if self._feed is None:
             self._say(UNBOUND_TEXT)
             return
-        self.refresh()
+        self.refresh(force=True)         # 人点了「刷新」就是要列，不看过没过期
 
     def _on_clear_filters(self, *_args) -> None:
         feed = self._feed
@@ -632,7 +640,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._scroll_to_current()
 
     def _fill_rows(self) -> None:
-        """按那份卡片模型逐行摆「详细信息」（组头跳过；格子 = 卡片复制出来的那九格）。"""
+        """按那份卡片模型逐行摆「详细信息」（组头跳过；格子 = 卡片复制出来的那八格）。"""
         model = self._grid.card_model()
         items = []
         if model is not None:
