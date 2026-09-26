@@ -240,7 +240,7 @@ def test_submit_and_the_handoffs_share_one_refusal_wording(win) -> None:
     _app.processEvents()
     chat._worker = _FakeWorker()                                    # noqa: SLF001
     assert chat.submit("问一句") == chat.refusal_reason() == \
-        "明言AI 正在回答上一个问题，等它说完或先点「停止」再发。"
+        "明言AI 正在回答上一个问题，等它说完或先点输入框旁边的「停止」图标再发。"
     chat._worker = None                                             # noqa: SLF001
     chat._input.setPlainText("半句")                                 # noqa: SLF001
     assert chat.submit("问一句") == chat.refusal_reason() == \

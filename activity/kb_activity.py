@@ -32,6 +32,7 @@ from PySide6.QtCore import Qt
 from activity._base import PageActivity
 from activity.knowledge_header import KnowledgeHeader
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.line_icons import IconButton
 from ui.widgets.table_menu import install_row_menu
 
 _KIND_ZH = {"note": "罕见情况", "action": "常用功能"}
@@ -82,8 +83,8 @@ class KbActivity(PageActivity):
         self._search.setFixedWidth(240)
         self._search.returnPressed.connect(self.refresh)
         head.addWidget(self._search)
-        btn_search = QPushButton("检索")
-        set_btn_role(btn_search, "ghost")
+        # 2026-09-26 起是放大镜图标键，读屏名仍是「检索」
+        btn_search = IconButton("search", "检索：按标题或正文找记录（在框里按 Enter 也一样）", label="检索")
         btn_search.clicked.connect(self.refresh)
         head.addWidget(btn_search)
         head.addStretch()

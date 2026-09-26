@@ -48,6 +48,13 @@ from PySide6.QtWidgets import (
 from bll import config as _cfg
 from bll.formats import rules_doc as _rules
 from ui.styles.loader import set_btn_role
+from ui.widgets.line_icons import IconButton
+
+#: 列表下面那四颗图标键能点时的悬停提示（置灰时换成「为什么点不了」，见 `_sync_buttons`）
+_ADD_TIP = "新增一条：在这一节末尾加一条空的规矩，右边写正文"
+_DEL_TIP = "删除这一条：从列表里去掉选中的这一条（没保存之前按关闭就不算数）"
+_UP_TIP = "上移：把选中的这一条往前挪一位"
+_DOWN_TIP = "下移：把选中的这一条往后挪一位"
 
 #: 这扇窗改的是哪一份
 RULES_NAME = "prompt_doc_format.md"
@@ -99,14 +106,15 @@ class RulesDialog(QDialog):
         self._list.currentRowChanged.connect(self._on_row)
         lbox.addWidget(self._list, 1)
         tools = QHBoxLayout()
-        self._add_btn = QPushButton("新增一条")
-        self._del_btn = QPushButton("删除这一条")
-        self._up_btn = QPushButton("上移")
-        self._down_btn = QPushButton("下移")
+        # 列表下面那四颗 2026-09-26 起是图标键（加号 / 垃圾桶 / 上下折线），读屏名仍是原来的字；
+        # 置灰时悬停提示说为什么（`_sync_buttons`）
+        self._add_btn = IconButton("plus", _ADD_TIP, label="新增一条")
+        self._del_btn = IconButton("trash", _DEL_TIP, label="删除这一条")
+        self._up_btn = IconButton("chevron-up", _UP_TIP, label="上移")
+        self._down_btn = IconButton("chevron-down", _DOWN_TIP, label="下移")
         for btn, slot in ((self._add_btn, self._on_add), (self._del_btn, self._on_del),
                           (self._up_btn, lambda: self._move(-1)),
                           (self._down_btn, lambda: self._move(1))):
-            set_btn_role(btn, "ghost")
             btn.clicked.connect(slot)
             tools.addWidget(btn)
         lbox.addLayout(tools)
@@ -172,6 +180,10 @@ class RulesDialog(QDialog):
         row.addWidget(buttons)
         box.addLayout(row)
 
+        # 按下的波纹：这扇窗不经过任何页面的 `wire_button_cursors`（格式页现建现弹），自己接
+        from ui.widgets import press_feedback
+
+        press_feedback.attach(self)
         self._load()
 
     # ------------------------------------------------------------------ 读写
@@ -395,6 +407,14 @@ class RulesDialog(QDialog):
         self._down_btn.setEnabled(have and i < n - 1)
         self._add_btn.setEnabled(sec is not None)
         self._edit.setEnabled(have or on_lead)
+        # 置灰的键要说为什么（图标键上没有字，不说人只看到一枚灰掉的图标）
+        no_pick = "开头的说明删不得、也挪不得" if on_lead else "先在左边选中一条"
+        self._del_btn.setToolTip(_DEL_TIP if have else f"删除这一条：{no_pick}")
+        self._up_btn.setToolTip(_UP_TIP if have and i > 0
+                                else ("上移：已经是第一条了" if have else f"上移：{no_pick}"))
+        self._down_btn.setToolTip(_DOWN_TIP if have and i < n - 1
+                                  else ("下移：已经是最后一条了" if have else f"下移：{no_pick}"))
+        self._add_btn.setToolTip(_ADD_TIP if sec is not None else "新增一条：先在上面选一种单据")
 
     # ------------------------------------------------------------------ 增删挪
 

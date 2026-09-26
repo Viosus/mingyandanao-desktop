@@ -103,7 +103,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         self._external_btn = QPushButton("用电脑程序打开")
         set_btn_role(self._external_btn, "ghost")
         self._external_btn.setToolTip("用电脑上装的 Excel / WPS 打开当前这份文件；改完保存后，"
-                                      "回资源页那一单的「文件」里点「同步到云端」即可回传")
+                                      "回资源页那一单的「文件」里点「同步到云端」图标即可回传")
         self._external_btn.clicked.connect(self.open_external)
         head.addWidget(self._external_btn)
         self._sheet_box = QComboBox()
@@ -435,7 +435,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             import sys
 
             print(f"[excel] 回传失败 {self._file_id}: {exc!r}", file=sys.stderr, flush=True)
-            return "　没能回传云端（详见日志），可以到「文件」页签点「同步到云端」重试。"
+            return "　没能回传云端（详见日志），可以到「文件」页签点「同步到云端」图标重试。"
         finally:
             conn.close()
         return f"　{note}" if changed else f"　没有回传云端：{note}"

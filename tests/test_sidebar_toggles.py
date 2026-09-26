@@ -14,8 +14,10 @@
 这里锁的还是第 3 条那句话——每一栏都有真点得动的收放键——只是键换了地方。
 **例外是设置页 / 定价页的二级导航**：那颗「收起」键 2026-09-25 用户拍板删掉
 （「设置里面的收起展开功能完全没用，删掉」），下面那条用例锁的是「没有它」。
-对话页里面那几条（左边缘悬浮的会话列表、右侧功能栏）要先把对话摆出来再验：
+对话页里面那几条（右边那一列里的对话历史与功能栏）要先把对话摆出来再验：
 藏着的控件 `isVisible()` 恒假，不摆出来就是在测一个看不见的东西。
+2026-09-26 用户「对话历史的展开放到 ai 会话的右边」：对话历史从左边缘那条悬浮侧栏挪进
+消息流右边那一列（与功能栏上下叠），左边缘的触发带、浮出的按钮、鼠标移开自动收整个退役。
 """
 
 from __future__ import annotations
@@ -158,85 +160,116 @@ def test_the_button_follows_when_something_else_opens_the_chat(win) -> None:
     assert btn.isChecked(), "AI 开了页面、对话留在右边，开关却还显示没开"
 
 
-# ---------------------------------------------------------------- 会话列表
+# ---------------------------------------------------------------- 对话历史（右边那一列）
+#
+# 2026-09-26 用户「对话历史的展开放到 ai 会话的右边」：列表开在消息流**右边**那一列的上半，
+# 功能栏在同一列的下半；开关只剩面板头的「对话历史」（`toggle_history`）与输入框那排的
+# 「功能栏」键。2026-09-15 / 09-23 那套左边缘悬浮触发带 + 浮出的按钮 + 鼠标移开自动收
+# 整个退役——原先锁它们的四条用例随之删了，下面三条锁的是新的摆法。
 
-def test_session_list_toggle_is_reachable_from_the_left_edge(win) -> None:
-    """会话列表的收放按钮仍然随时够得着，只是 2026-09-15 起挪到了最左边缘悬浮。
+def _root_children(chat) -> tuple:
+    """对话页根布局里的两格：(消息流那一大块, 右边那一列)。"""
+    root = chat.layout()
+    assert root.count() == 2, f"对话页根布局该只有两格，现在 {root.count()} 格"
+    return root.itemAt(0).widget(), root.itemAt(1).widget()
 
-    锁的还是 v0.4.1 用户反馈第 3 条那条口径——**每个侧边栏都要有收放按钮**。
-    变的只是「按钮摆在哪儿」：原先常驻在输入框那一排（用户 2026-09-15 要求删掉），
-    现在贴着页面左边缘，鼠标靠过去才浮出来。所以这里测的是
-    「碰一下触发带，按钮就出得来、点得动」，不是「按钮一直摆在那儿」。
+
+def test_history_opens_in_a_column_on_the_right(win) -> None:
+    """点面板头的「对话历史」，列表在消息流右边那一列里出来；再点收回去。
+
+    左边缘那两样东西（触发带 sidebarEdge、浮出的按钮 sessionsFloatBtn）不许再有：
+    留着一个没人接的热区，等于界面上有一处点了没反应的地方。
+    """
+    from PySide6.QtWidgets import QWidget
+
+    from bll.widgets.theme import T
+    from ui.widgets.chat_side_panel import PANEL_WIDTH
+
+    chat = _chat_on_screen(win)
+    main, col = _root_children(chat)
+    assert col is chat._right_col                              # noqa: SLF001
+    assert col.objectName() == "chatRightColumn"
+    assert chat._sidebar.isHidden() and col.isHidden(), "还没点就开着，那不叫默认收起"  # noqa: SLF001
+    assert chat.findChild(QWidget, "sidebarEdge") is None, "左边缘那条触发带还在"
+    assert chat.findChild(QWidget, "sessionsFloatBtn") is None, "浮出的那颗「对话历史」还在"
+
+    chat.toggle_history()
+    _app.processEvents()
+    assert chat._sidebar.isVisible(), "点了「对话历史」，列表没出来"          # noqa: SLF001
+    assert chat._sidebar.parentWidget() is col, "列表没摆在右边那一列里"      # noqa: SLF001
+    assert col.isVisible()
+    assert col.x() >= main.x() + main.width(), f"列没在消息流右边：main={main.geometry()} col={col.geometry()}"
+    assert col.width() == T.px(PANEL_WIDTH), "列宽没跟功能栏那份 PANEL_WIDTH 走"
+    assert chat._sidebar.width() == col.width(), "列表比列窄，叠在一列里会露一截底色"  # noqa: SLF001
+
+    chat.toggle_history()
+    _app.processEvents()
+    assert chat._sidebar.isHidden() and col.isHidden()          # noqa: SLF001
+
+
+def test_history_and_the_side_panel_share_the_right_column(win) -> None:
+    """一列装两样：历史在上、功能栏在下。都露着就上下叠；只剩一样列还在；两样都藏了整列不占位
+    ——不然消息列白白被一根 240px 的空柱子压窄。
     """
     chat = _chat_on_screen(win)
-    assert chat._sessions_btn.isHidden(), "还没碰就浮出来了，那不叫隐藏侧栏"  # noqa: SLF001
+    col, hist, panel = chat._right_col, chat._sidebar, chat._side_panel   # noqa: SLF001
+    assert col.isHidden() and hist.isHidden() and panel.isHidden()
 
-    chat._on_edge_hover(True)                  # noqa: SLF001 - 等同鼠标压上触发带
+    chat.toggle_history()
+    chat._toggle_side_panel()                                  # noqa: SLF001
     _app.processEvents()
-    assert chat._sessions_btn.isVisibleTo(chat)   # noqa: SLF001
-    assert chat._sessions_btn.text() == "对话历史"     # noqa: SLF001 - 纯文字，不用箭头（铁律 5）
+    assert hist.isVisible() and panel.isVisible() and col.isVisible()
+    assert hist.parentWidget() is col and panel.parentWidget() is col
+    assert hist.geometry().bottom() < panel.geometry().top(), "两样没有上下叠：历史该在功能栏上面"
+    assert hist.width() == panel.width() == col.width()
 
-    chat._sessions_btn.click()                 # noqa: SLF001
+    chat.toggle_history()                                      # 收掉历史，只剩功能栏
     _app.processEvents()
-    assert chat._sidebar.isVisible(), "点了浮出来的按钮，会话栏没开"      # noqa: SLF001
+    assert hist.isHidden() and panel.isVisible() and col.isVisible(), "只剩功能栏，列却没了"
+
+    chat.toggle_history()                                      # 历史回来、功能栏收掉
+    chat._toggle_side_panel()                                  # noqa: SLF001
+    _app.processEvents()
+    assert hist.isVisible() and panel.isHidden() and col.isVisible(), "只剩历史，列却没了"
+
+    chat.toggle_history()                                      # 两样都藏
+    _app.processEvents()
+    assert hist.isHidden() and panel.isHidden(), "两样都该藏了"
+    assert col.isHidden(), "两样都藏了，空柱子还占着位"
 
 
-def test_the_sidebar_folds_back_when_the_mouse_leaves(win) -> None:
-    """用户 2026-09-15 拍板「鼠标移开就自动收回去」——按钮与侧栏都要收。
-
-    收是**延迟**的（_EDGE_HIDE_MS）：从触发带挪到按钮上的那一瞬两个控件都不在
-    鼠标底下，立刻收的话按钮会在手指够到之前消失。这里直接调收尾那一步，
-    不睡 400ms 等定时器。
+def test_panel_and_dock_modes_hide_history_but_the_side_panel_still_toggles(win) -> None:
+    """摆到半边栏 / 浮窗里时历史**先收着**（得到2 只在点「对话历史」时才出来），
+    功能栏不受牵连：它有自己的键，照样开得出来；历史也照样点得出来——收着不等于永远藏着。
     """
     chat = _chat_on_screen(win)
-    chat._on_edge_hover(True)                  # noqa: SLF001
-    chat._toggle_sidebar()                     # noqa: SLF001 - 人点开了
+    chat.toggle_history()
     _app.processEvents()
-    assert chat._sidebar.isVisible()           # noqa: SLF001
+    assert chat._sidebar.isVisible()                           # noqa: SLF001
 
-    chat._on_edge_hover(False)                 # noqa: SLF001 - 鼠标移开，起表
-    assert chat._edge_timer.isActive(), "移开了却没安排收起"              # noqa: SLF001
-    chat._collapse_after_hover()               # noqa: SLF001 - 定时器到点
+    chat.set_host_mode("panel")
     _app.processEvents()
-    assert chat._sidebar.isHidden(), "鼠标移开后会话栏没收回去"           # noqa: SLF001
-    assert chat._sessions_btn.isHidden(), "浮动按钮没跟着收"              # noqa: SLF001
+    assert chat._sidebar.isHidden(), "摆到半边栏里，历史还开着"          # noqa: SLF001
+    assert chat._right_col.isHidden(), "历史收了、功能栏没开，列却还占着位"  # noqa: SLF001
 
-
-def test_a_popup_keeps_the_sidebar_from_folding_underneath_it(win) -> None:
-    """右键会话的菜单还开着时不许收侧栏——菜单是独立顶层窗口，鼠标移上去
-    等于离开了侧栏。不拦一下，人正要点「重命名」，底下那栏先没了。
-    """
-    from PySide6.QtWidgets import QMenu
-
-    chat = _chat_on_screen(win)
-    chat._on_edge_hover(True)                  # noqa: SLF001
-    chat._toggle_sidebar()                     # noqa: SLF001
+    chat._toggle_side_panel()                                  # noqa: SLF001
     _app.processEvents()
-
-    menu = QMenu(chat)
-    menu.addAction("重命名…")
-    menu.popup(chat.mapToGlobal(chat.rect().center()))
+    assert chat._side_panel.isVisible(), "半边栏里功能栏叫不出来"       # noqa: SLF001
+    assert chat._right_col.isVisible()                         # noqa: SLF001
+    chat.toggle_history()
     _app.processEvents()
-    try:
-        chat._collapse_after_hover()           # noqa: SLF001 - 定时器到点了
-        assert chat._sidebar.isVisible(), "菜单还开着，侧栏就被收走了"      # noqa: SLF001
-        assert chat._edge_timer.isActive(), "没安排等菜单关了再收"          # noqa: SLF001
-    finally:
-        menu.close()
-        menu.deleteLater()
-        _app.processEvents()
-    chat._collapse_after_hover()               # noqa: SLF001 - 菜单关了，这下该收了
-    assert chat._sidebar.isHidden()            # noqa: SLF001
+    assert chat._sidebar.isVisible(), "半边栏里「对话历史」点不出来"    # noqa: SLF001
 
+    chat.set_host_mode("dock")
+    _app.processEvents()
+    assert chat._sidebar.isHidden(), "摆到浮窗里，历史还开着"            # noqa: SLF001
+    assert chat._side_panel.isVisible(), "换到浮窗把人开着的功能栏也收了"  # noqa: SLF001
+    assert chat._right_col.isVisible()                         # noqa: SLF001
 
-def test_hovering_again_cancels_a_pending_collapse(win) -> None:
-    """鼠标从触发带移到按钮上：中间那一瞬会起表，碰到按钮必须把表掐掉。"""
-    chat = _chat_on_screen(win)
-    chat._on_edge_hover(True)                  # noqa: SLF001
-    chat._on_edge_hover(False)                 # noqa: SLF001 - 离开触发带
-    assert chat._edge_timer.isActive()         # noqa: SLF001
-    chat._on_edge_hover(True)                  # noqa: SLF001 - 进到按钮上
-    assert not chat._edge_timer.isActive(), "表没掐掉，按钮会在手够到之前消失"  # noqa: SLF001
+    chat._toggle_side_panel()                                  # noqa: SLF001
+    _app.processEvents()
+    assert chat._right_col.isHidden()                          # noqa: SLF001
+    chat.set_host_mode("page")
 
 
 def test_manual_toggle_survives_a_resize(win) -> None:
@@ -272,6 +305,129 @@ def test_the_history_button_reaches_the_session_list_in_the_side_panel(win) -> N
     assert chat._sidebar.isHidden()            # noqa: SLF001
 
 
+# ---------------------------------------------------------------- 右边那一列让着消息列
+#
+# 2026-09-26 复核实见：那一列定死 240px，对话摆在右半边 AI 栏拉到最窄（320px，
+# `main_window._CHAT_MIN_W`）时列右边伸出页面 80px、发送键跟着被裁掉；眼睛那扇 400px 的小窗里
+# 也裁掉一截。修法在 `chat_activity._sync_right_col`：列宽 = min(PANEL_WIDTH, 页宽 − 消息列的
+# 最小宽)，让到 `_COL_MIN_W` 以下就整列藏起来、输入框下面那一行说一句为什么。下面四条锁的是：
+# 最窄时不裁（藏 + 说一句）、400px 时两样都装得下或者说一句、够宽时仍是 PANEL_WIDTH、
+# 宽回去列自己回来且只清自己写的那句话。
+
+def _chat_in_panel_at(win, width: int):
+    """把对话摆到右半边 AI 栏里、把那一栏拖到 `width` 宽，返回对话页。
+
+    栏最窄 320（`main_window._CHAT_MIN_W`）；要 900 那么宽先把窗口拉大，不然工作区 600 的下限
+    （`_WORK_MIN_W`）让不出来、分栏会把宽度悄悄扣回去——所以最后要验一下真拖到了。
+    窗口要拉到多宽按实况算：左侧栏展开时两百多像素（不是图标轨那 72），开销 = 窗宽 − 分栏两格之和。
+    """
+    from activity.main_window import _WORK_MIN_W
+    from bll.widgets.theme import T
+
+    win.open_ai_panel(focus=False)
+    _app.processEvents()
+    total = sum(win._split.sizes())                            # noqa: SLF001
+    if total - width < T.px(_WORK_MIN_W):
+        overhead = win.width() - total
+        win.resize(overhead + T.px(_WORK_MIN_W) + width + 16, 900)
+        _app.processEvents()
+        total = sum(win._split.sizes())                        # noqa: SLF001
+    win._split.setSizes([total - width, width])                # noqa: SLF001
+    _app.processEvents()
+    chat = win._chat                                           # noqa: SLF001
+    assert abs(chat.width() - width) <= _HALF_SLACK, f"AI 栏没拖到 {width}px：{chat.width()}"
+    return chat
+
+
+def _send_btn_right(chat) -> int:
+    """发送键右边缘在对话页坐标里的 x。"""
+    btn = chat._send_btn                                       # noqa: SLF001
+    return btn.mapTo(chat, btn.rect().bottomRight()).x()
+
+
+def test_at_the_narrowest_panel_the_column_gives_way_and_says_so(win) -> None:
+    """AI 栏拉到最窄 320px、人开着对话历史：列**不许伸出页面**，发送键要整个在页面里。
+
+    320 减去消息列的最小宽（输入框那一排 204px）只剩 116px，连一行标题都放不下，
+    所以列整个藏起来——而人明明点开了历史，输入框下面那一行得说一句为什么（不许静默裁掉）。
+    """
+    from activity.chat_activity import _NARROW_NOTE
+
+    chat = _chat_in_panel_at(win, 320)
+    chat.toggle_history()
+    _app.processEvents()
+    main, col = _root_children(chat)
+    assert not chat._sidebar.isHidden(), "人点开的历史不许被改成「没开」——藏的该是列，不是他的选择"  # noqa: SLF001
+    assert col.isHidden() or col.geometry().right() < chat.width(), \
+        f"列伸出页面了：col={col.geometry()} 页宽 {chat.width()}"
+    assert main.geometry().right() < chat.width(), f"消息列伸出页面了：{main.geometry()}"
+    assert 0 < _send_btn_right(chat) < chat.width(), f"发送键被裁掉了：右边缘 {_send_btn_right(chat)}"
+    assert chat._hint.text() == _NARROW_NOTE, f"列藏了却一个字不说：{chat._hint.text()!r}"  # noqa: SLF001
+
+
+def test_in_a_400px_panel_both_parts_fit_or_the_column_says_why(win) -> None:
+    """400px（眼睛小窗的缺省宽）里开着历史 + 功能栏：两样都装在列里、列装在页面里，
+    要么列藏起来并说一句。**不许第三种**：列露着、右边被裁掉一截。"""
+    from activity.chat_activity import _NARROW_NOTE
+
+    chat = _chat_in_panel_at(win, 400)
+    chat.toggle_history()
+    chat._toggle_side_panel()                                  # noqa: SLF001
+    _app.processEvents()
+    main, col = _root_children(chat)
+    hist, panel = chat._sidebar, chat._side_panel              # noqa: SLF001
+    assert 0 < _send_btn_right(chat) < chat.width(), f"发送键被裁掉了：右边缘 {_send_btn_right(chat)}"
+    if col.isHidden():
+        assert chat._hint.text() == _NARROW_NOTE, "列藏了却一个字不说"   # noqa: SLF001
+        return
+    assert col.geometry().right() < chat.width(), f"列伸出页面了：{col.geometry()} 页宽 {chat.width()}"
+    assert main.geometry().right() <= col.x(), "消息列压到列底下去了"
+    assert hist.isVisible() and panel.isVisible()
+    assert hist.width() == panel.width() == col.width(), "两样没跟着列的宽走，会从列里伸出去被裁掉"
+    assert panel.geometry().right() < col.width() and hist.geometry().right() < col.width()
+    assert chat._hint.text() == "", "列明明摆出来了，还说太窄"  # noqa: SLF001
+
+
+def test_a_wide_panel_keeps_the_column_at_panel_width(win) -> None:
+    """够宽（900px）时列还是功能栏那份 PANEL_WIDTH：让宽只在挤的时候让。"""
+    from bll.widgets.theme import T
+    from ui.widgets.chat_side_panel import PANEL_WIDTH
+
+    chat = _chat_in_panel_at(win, 900)
+    chat.toggle_history()
+    _app.processEvents()
+    main, col = _root_children(chat)
+    assert col.isVisible() and col.width() == T.px(PANEL_WIDTH), f"列宽 {col.width()}"
+    assert main.geometry().right() <= col.x() and col.geometry().right() < chat.width()
+    assert chat._hint.text() == ""                             # noqa: SLF001
+
+
+def test_the_column_comes_back_when_the_panel_widens_and_only_its_own_note_is_cleared(win) -> None:
+    """窄的时候藏起来的列，栏一拉宽就自己回来、那句「太窄」也清掉；
+    那一行里别人写的话（「打不开数据库」这类）**不动**——清的只能是自己写的那句。"""
+    from activity.chat_activity import _NARROW_NOTE
+
+    chat = _chat_in_panel_at(win, 320)
+    chat.toggle_history()
+    _app.processEvents()
+    main, col = _root_children(chat)
+    assert col.isHidden() and chat._hint.text() == _NARROW_NOTE  # noqa: SLF001
+
+    _chat_in_panel_at(win, 900)
+    assert col.isVisible(), "栏拉宽了，人开着的历史没回来"
+    assert chat._hint.text() == "", "列回来了，「太窄」那句还挂着"  # noqa: SLF001
+
+    chat._hint.setText("打不开数据库，没改成：测试用")              # noqa: SLF001
+    _chat_in_panel_at(win, 320)
+    assert col.isHidden() and chat._hint.text() == _NARROW_NOTE, "藏列的时候该说太窄"  # noqa: SLF001
+    _chat_in_panel_at(win, 900)
+    assert col.isVisible() and chat._hint.text() == "", "宽回去只清自己那句"  # noqa: SLF001
+    chat._hint.setText("打不开数据库，没改成：测试用")              # noqa: SLF001
+    win.resize(win.width() + 40, 900)                          # 宽着再动一下：不是自己写的一个字不动
+    _app.processEvents()
+    assert chat._hint.text() == "打不开数据库，没改成：测试用"        # noqa: SLF001
+
+
 # ---------------------------------------------------------------- 右侧功能栏
 
 def test_side_panel_can_be_summoned_by_hand(win) -> None:
@@ -291,9 +447,19 @@ def test_side_panel_can_be_summoned_by_hand(win) -> None:
     _app.processEvents()
     assert panel.isVisible()
 
-    win.resize(1200, 900)                      # 拖窗口不许把它弹回去
+    # 拖窗口不许把它弹回去：人的选择（panel 没被 hide）必须留着。窗口缩到 1200 时对话只剩 364px，
+    # 右栏够不够放由 `_sync_right_col` 按消息列的最小宽度算——Qt6 上正好剩 160px 放得下，
+    # Qt5（Win7 版）报的最小宽度大 18px 就放不下：那时右栏整个藏起并在提示条说一句，
+    # 也是对的（2026-09-26 复核：静默裁掉才是错），两种都接受；窗口拉回来右栏要回来
+    win.resize(1200, 900)
     _app.processEvents()
-    assert panel.isVisible()
+    assert not panel.isHidden(), "缩窗口不许替人把功能栏关掉"
+    from activity.chat_activity import _NARROW_NOTE as narrow
+    assert panel.isVisible() or chat._hint.text() == narrow, "放不下就得说一句，不许静默裁"  # noqa: SLF001
+    win.resize(1440, 900)
+    _app.processEvents()
+    assert panel.isVisible(), "窗口拉宽了右栏要回来"
+    assert chat._hint.text() != narrow          # noqa: SLF001 - 那句只在放不下时说
 
     chat._toggle_side_panel()                  # noqa: SLF001
     assert panel.isHidden()

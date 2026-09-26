@@ -5,7 +5,8 @@ CAD 导出的 PDF 在弹窗里直接翻，不跳出程序（用户要求：所�
 
 - 中文路径：QPdfDocument.load 走 QString，没有 cv2.imread 那个坑（铁律 7）。
 - 打不开就如实说，并留「用系统程序打开」的退路（铁律 3 / 6）。
-- 按钮纯文字（铁律 5）。
+- 工具栏上那几颗 2026-09-26 起是画出来的图标键（说明在悬停提示与读屏名里），
+  界面文字本身仍是纯文字（铁律 5）。
 - 装了残缺 Qt（没有 QtPdf 模块）的机器：`available()` 返回 False，调用方退回系统程序。
 """
 
@@ -18,12 +19,12 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
-from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.styles.loader import wire_button_cursors
+from ui.widgets.line_icons import IconButton
 
 _ZOOM_STEP = 1.25
 
@@ -80,32 +81,27 @@ class PdfPreviewDialog(QDialog):
         self._page_label.setProperty("class", "infoText")
         bar.addWidget(self._page_label)
         bar.addStretch()
-        prev_btn = QPushButton("上一页")
-        set_btn_role(prev_btn, "muted")
+        # 工具栏 2026-09-26 起全是图标键（翻页、适应宽度、放大缩小、外部程序打开、关闭）：
+        # 键上不写字，说明在悬停提示与读屏名里
+        prev_btn = IconButton("chevron-left", "上一页：翻到前一页", label="上一页")
         prev_btn.clicked.connect(lambda: self._step(-1))
         bar.addWidget(prev_btn)
-        next_btn = QPushButton("下一页")
-        set_btn_role(next_btn, "muted")
+        next_btn = IconButton("chevron-right", "下一页：翻到后一页", label="下一页")
         next_btn.clicked.connect(lambda: self._step(1))
         bar.addWidget(next_btn)
-        fit = QPushButton("适应宽度")
-        set_btn_role(fit, "muted")
+        fit = IconButton("expand", "适应宽度：把这一页按窗口宽度摆满", label="适应宽度")
         fit.clicked.connect(self._fit_width)
         bar.addWidget(fit)
-        zoom_in = QPushButton("放大")
-        set_btn_role(zoom_in, "muted")
+        zoom_in = IconButton("zoom-in", "放大：看得更清楚些", label="放大")
         zoom_in.clicked.connect(lambda: self._zoom(_ZOOM_STEP))
         bar.addWidget(zoom_in)
-        zoom_out = QPushButton("缩小")
-        set_btn_role(zoom_out, "muted")
+        zoom_out = IconButton("zoom-out", "缩小：一眼看整页", label="缩小")
         zoom_out.clicked.connect(lambda: self._zoom(1 / _ZOOM_STEP))
         bar.addWidget(zoom_out)
-        external = QPushButton("用系统程序打开")
-        set_btn_role(external, "ghost")
+        external = IconButton("open-external", "用系统程序打开：交给电脑上装的 PDF 阅读器", label="用系统程序打开")
         external.clicked.connect(self._open_external)
         bar.addWidget(external)
-        close = QPushButton("关闭")
-        set_btn_role(close, "ghost")
+        close = IconButton("close", "关闭：关掉这个预览窗（按 Esc 也一样）", label="关闭")
         close.clicked.connect(self.accept)
         bar.addWidget(close)
         col.addLayout(bar)

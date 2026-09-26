@@ -105,6 +105,13 @@ def _visible_texts(root) -> list[tuple[str, str]]:
             text = tip()
             if text:
                 out.append(("悬停提示", text))
+        # 读屏名也算：图标键上不写字，那两三个字全放在这里（2026-09-26 文字键换图标键那一轮
+        # 放了四十来个），读屏读出来的就是它
+        name = getattr(w, "accessibleName", None)
+        if callable(name):
+            text = name()
+            if text:
+                out.append(("读屏名", text))
     return out
 
 
@@ -211,3 +218,69 @@ def test_the_guard_actually_catches_things() -> None:
     assert _pictograph_in("→ 下一步")
     assert _pictograph_in("正常的中文，含「书名号」与全角空格　") == ""
     assert _pictograph_in("含 ASCII 星号 * 和括号（）") == ""
+
+
+def test_the_scan_reads_accessible_names() -> None:
+    """读屏名也在射程里：图标键上不写字，那几个字全在 accessibleName 里，漏扫等于没扫。"""
+    from PySide6.QtWidgets import QPushButton, QWidget
+
+    root = QWidget()
+    btn = QPushButton("", root)
+    btn.setAccessibleName("删除 ✗")
+    assert any(where == "读屏名" and text == "删除 ✗" for where, text in _visible_texts(root))
+    assert _offenders(_visible_texts(root))
+
+
+# ---------------------------------------------------------------- 页面清单之外的几扇窗
+
+def _rules_dialog(_tmp_path):
+    from ui.widgets.rules_dialog import RulesDialog
+
+    return RulesDialog()
+
+
+def _pdf_rotate_dialog(tmp_path):
+    from ui.widgets.pdf_rotate_dialog import PdfRotateDialog
+
+    # 走「没有这份文件」那条路：预览渲不出来、窗上说为什么——那几句也是给人看的
+    return PdfRotateDialog(tmp_path / "没有这一份.pdf")
+
+
+def _image_viewer(_tmp_path):
+    from ui.widgets.image_viewer import ImageViewer
+
+    return ImageViewer()
+
+
+def _quick_switcher(_tmp_path):
+    from ui.widgets.quick_switcher import QuickSwitcher
+
+    return QuickSwitcher(pages=[], run_search=False)
+
+
+_DIALOG_BUILDERS = (
+    ("RulesDialog", _rules_dialog),
+    ("PdfRotateDialog", _pdf_rotate_dialog),
+    ("ImageViewer", _image_viewer),
+    ("QuickSwitcher", _quick_switcher),
+)
+
+
+@pytest.mark.parametrize(("name", "build"), _DIALOG_BUILDERS, ids=[n for n, _b in _DIALOG_BUILDERS])
+def test_dialog_text_is_plain(name: str, build, tmp_path) -> None:
+    """页面清单扫不到的几扇现建现弹的窗与查看器：文字、悬停、读屏名、窗口标题、列表项一并扫。
+    2026-09-26 文字键换图标键那一轮把四十来个标签放进了读屏名，这几扇窗里就有一批。"""
+    from PySide6.QtWidgets import QListWidget
+
+    widget = build(tmp_path)
+    try:
+        found = _visible_texts(widget)
+        found.append(("窗口标题", widget.windowTitle()))
+        for lst in widget.findChildren(QListWidget):
+            for i in range(lst.count()):
+                found.append(("列表项", lst.item(i).text()))
+        assert any(text for _where, text in found), f"{name} 一个字都没扫到，这条用例什么都证明不了"
+        offenders = _offenders(found)
+    finally:
+        widget.close()
+    assert not offenders, f"{name} 违反铁律 5：\n" + "\n".join(offenders)

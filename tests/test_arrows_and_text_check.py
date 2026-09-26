@@ -5,13 +5,16 @@
 最后要说核对功能，现在需要能核对所有格式的文件，以及所有的文件类型（不管是图纸、聊天记录
 还是一个 json 文件等等等等）都要能核对。」
 
-锁四件事：
+锁三件事：
 1. 箭头是**画**出来的，不是打一个「←」——后者会当场踩红 `test_plain_text_ui`
    （U+2190–U+21FF 在那条护栏里），而 2026-09-15 用户拍板「界面元素放行」；
-2. 侧栏那个箭头**跟着侧栏状态换方向**，且它本身就是开关（原先那条 10px 带子什么都不画）；
-3. 返回键带箭头，且能不能点跟着历史走（2026-09-24 起返回键在内容区顶上那条细栏上）；
-4. 两份聊天记录 / 两份 JSON 放进两个框，**真的比出差异**——在此之前这两种文件
+2. 返回键带箭头，且能不能点跟着历史走（2026-09-24 起返回键在内容区顶上那条细栏上）；
+3. 两份聊天记录 / 两份 JSON 放进两个框，**真的比出差异**——在此之前这两种文件
    读是读了，却一条发现都出不来。
+
+原先还有一件「侧栏那个箭头跟着侧栏状态换方向、本身就是开关」（`EdgeArrowTab`）：
+2026-09-26 用户拍板「对话历史的展开放到 ai 会话的右边」，左边缘那条带子整个退役、
+那个类删了，开关只剩面板头的「对话历史」——新的摆法锁在 tests/test_sidebar_toggles.py。
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bll.check.from_files import describe_boxes, read_box, run_box_check  # noqa: E402
-from ui.widgets.arrow_marks import EdgeArrowTab, arrow_icon, arrow_pixmap  # noqa: E402
+from ui.widgets.arrow_marks import arrow_icon, arrow_pixmap  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -75,54 +78,6 @@ def test_the_icon_takes_the_theme_colour_each_time():
     """图标**每次现画**：换主题只重抛光 QSS，缓存下来的位图不会跟着变色。"""
     assert not arrow_icon("left").isNull()
     assert not arrow_icon("left", token="text.faint").isNull()
-
-
-# ---------------------------------------------------------------- 侧栏那个箭头
-
-def test_the_edge_tab_is_visible_and_clickable():
-    tab = EdgeArrowTab()
-    clicked: list[int] = []
-    tab.toggled_by_click.connect(lambda: clicked.append(1))
-
-    tab.click()
-
-    assert clicked == [1], "这条边上的东西本身就该是开关"
-    assert tab.width() >= 8
-    assert not [ch for ch in tab.toolTip() if ord(ch) in _BANNED]
-
-
-def test_the_edge_arrow_follows_the_sidebar(tmp_path):
-    """侧栏开着指「收起」、收着指「展开」——指反了比不指还糟。
-
-    **这里不 `page.show()`**：页面本来就是摆进壳层 splitter 里的，没有哪条产品路径
-    会把它当顶层窗口 show，离屏用例也不该这么干；判「开着没有」一律用 `isHidden()`
-    （同 `test_chat_ui_offscreen` 里记的那条：页面没 show 时 `isVisible()` 恒 False）。
-
-    **顺带记一条查错记录，别再顺着它查一遍**：2026-09-23 写这条用例时先写成了
-    `page.show()`，随后撞见 `test_chat_ui_offscreen::test_chat_mock_roundtrip` 炸
-    Windows access violation（崩在 ChatTurnWorker 线程的 yaml 解析上，看着与对话无关）。
-    **那不是 show 引起的**——去掉 show 之后三次里仍炸了两次，而把这份用例整个拿掉、
-    只跑其余七份也炸（三次里一次）。结论：**这是本仓既有的、跟「一个进程里建了多少页」
-    相关的偶发崩溃**，与本笔无关；单独跑这一份、或两三份小组合都从没复现过。
-    """
-    from activity.chat_activity import ChatActivity
-    from bll.store import db
-
-    db.connect(str(tmp_path / "c.db")).close()
-    page = ChatActivity()
-
-    page._sidebar.hide()                     # noqa: SLF001
-    page._place_sessions_btn()               # noqa: SLF001
-    assert page._edge.direction() == "right"  # noqa: SLF001
-
-    page._toggle_sidebar()                   # noqa: SLF001
-    assert not page._sidebar.isHidden()      # noqa: SLF001
-    assert page._edge.direction() == "left"  # noqa: SLF001
-
-    # 鼠标走开、侧栏自动收回去之后，箭头要跟着指回「展开」
-    page._sidebar.hide()                     # noqa: SLF001
-    page._collapse_after_hover()             # noqa: SLF001
-    assert page._edge.direction() == "right"  # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 返回键的箭头

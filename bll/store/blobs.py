@@ -473,7 +473,7 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
 
     # ---- 2. 本机改过、还没回传 ----
     if has_unsynced_local_change(row, local):
-        return local, "本机改过这份文件、还没同步到云端；打开的是本机那份，点「同步到云端」回传。"
+        return local, "本机改过这份文件、还没同步到云端；打开的是本机那份，到资源页这一单的「文件」页签点「同步到云端」图标回传。"
 
     cache = cache_path_for(cfg, key)
     want = expected_sha(cfg, row)

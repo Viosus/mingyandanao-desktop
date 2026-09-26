@@ -48,6 +48,7 @@ from ui.styles.loader import refresh_style, set_btn_role
 from ui.widgets.brain.status_chip import StatusChip
 from ui.widgets.brain.visit_list import TagFlow, is_note, play_block_reason
 from ui.widgets.flow_label import FlowLabel
+from ui.widgets.line_icons import IconButton
 from ui.widgets.segmented_tabs import SegmentedTabs
 
 # ── 这一版电脑端的说法（与手机端不同的几处，理由见文件头） ─────────────────────
@@ -58,7 +59,8 @@ COPY_LABEL = "复制纪要"
 FINISH_LABEL = "生成复盘"
 DELETE_LABEL = "删除这场录音"
 INFO_LABEL = "本场信息"
-PLAY_TIP = "先把录音下载到本机，再用电脑上的播放器打开"
+PLAY_TIP = "播放录音：先把录音下载到本机，再用电脑上的播放器打开"
+COPY_TIP = "复制纪要：把这场的纪要复制到剪贴板（纯文字，能直接贴进微信）"
 #: 「生成复盘」的说明：一生成，手机上没传完的录音就再也传不上来了（第二轮复核 C3，点了还会再问一句）
 FINISH_TIP = "让服务器转写这段录音、整理复盘，通常几分钟；先确认手机上这场的录音都传完了"
 FINISH_NO_AUDIO = "云端还没有这场的录音，要在手机上补传后才能生成复盘"
@@ -72,7 +74,7 @@ STOPPED_CAN_FINISH = ("云端有这场的录音。先在手机上确认这场的
                       "手机上还有没传完的，直接在手机上点「补传本机录音并生成复盘」。")
 NOTE_DRAFT_NOTE = "这条笔记还没整理：要在手机上点「整理这条笔记」，AI 会起主题、提待办。"
 #: 成交信号的副标：手机端写「点时间回听原话」，电脑版的时间不能点
-SIGNALS_SUBTITLE = "只列这场谈到了哪些成交要件，不打分、不算概率；时间是录音里的位置，回听请点「播放录音」。"
+SIGNALS_SUBTITLE = "只列这场谈到了哪些成交要件，不打分、不算概率；时间是录音里的位置，回听请点上面的「播放录音」图标。"
 NOTE_TODOS_TITLE = "待办"
 NOTE_TODOS_INTRO = "AI 从笔记里提的和你自己加的都在这里；勾掉的重新整理也不会弹回来。"
 ALERTS_TITLE = "过程提醒"
@@ -266,11 +268,11 @@ class VisitDetail(QWidget):
         row = QHBoxLayout(actions)
         row.setContentsMargins(0, T.px(2), 0, T.px(2))
         row.setSpacing(T.px(8))
-        self._btn_play = QPushButton(PLAY_LABEL)
-        set_btn_role(self._btn_play, "outline")
+        # 播放 / 复制 2026-09-26 起是图标键（三角 / 两张纸），读屏名仍是「播放录音」「复制纪要」；
+        # 悬停提示按状态换（`_sync_actions`）：能点时说干什么，置灰时说为什么
+        self._btn_play = IconButton("play", PLAY_TIP, label=PLAY_LABEL)
         self._btn_play.clicked.connect(self.play_requested)
-        self._btn_copy = QPushButton(COPY_LABEL)
-        set_btn_role(self._btn_copy, "muted")
+        self._btn_copy = IconButton("copy", COPY_TIP, label=COPY_LABEL)
         self._btn_copy.clicked.connect(self.copy_minutes_requested)
         self._btn_finish = QPushButton(FINISH_LABEL)
         set_btn_role(self._btn_finish, "primary")
@@ -536,7 +538,7 @@ class VisitDetail(QWidget):
         self._btn_play.setToolTip(why or PLAY_TIP)
         ready = status == "analyzed"
         self._btn_copy.setEnabled(ready)
-        self._btn_copy.setToolTip("" if ready else present.MINUTES_NOT_READY)
+        self._btn_copy.setToolTip(COPY_TIP if ready else present.MINUTES_NOT_READY)
         show_finish = status == "stopped" and not note and not local
         self._btn_finish.setVisible(show_finish)
         has_audio = _get(m, "has_audio") is True
@@ -544,8 +546,9 @@ class VisitDetail(QWidget):
         self._btn_finish.setToolTip(FINISH_TIP if has_audio else FINISH_NO_AUDIO)
 
     def action_button(self, text: str) -> Optional[QPushButton]:
+        """按键上的字找动作行上那颗键；图标键（播放 / 复制）按读屏名找（字就在那里）。"""
         for b in (self._btn_play, self._btn_copy, self._btn_finish, self._btn_delete):
-            if b.text() == text:
+            if b.text() == text or b.accessibleName() == text:
                 return b
         return None
 

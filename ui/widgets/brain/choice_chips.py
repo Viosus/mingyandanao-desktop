@@ -182,6 +182,11 @@ class ChoiceChips(QWidget):
             self._labels.append(label)
         self._paint()
         self.updateGeometry()
+        # 按下的波纹：这排键是 `set_options` 时现建的，页面那一遍 `wire_button_cursors` 跑在它们
+        # 建出来之前（或者根本没跑），每次重摆都自己接一遍（接过的不重复接）
+        from ui.widgets import press_feedback
+
+        press_feedback.attach(self)
 
     def _paint(self) -> None:
         for value, btn in self._buttons:

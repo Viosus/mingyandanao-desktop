@@ -7,7 +7,8 @@
 - **拖动平移**（按住左键拖）；
 - **全屏查看**（QDialog 最大化，里面还是同一个查看器，Esc 关）。
 
-按钮一律纯文字（铁律 5）。QGraphicsView 的实现比手写 paintEvent 便宜且
+工具栏那几颗 2026-09-26 起是画出来的图标键（说明在悬停提示与读屏名里），界面文字本身
+仍是纯文字（铁律 5）。QGraphicsView 的实现比手写 paintEvent 便宜且
 自带平滑变换，滚动条样式吃全局 QSS（第 10 条加粗过的那套）。
 """
 
@@ -22,12 +23,12 @@ from PySide6.QtWidgets import (
     QGraphicsView,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
-from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.styles.loader import wire_button_cursors
+from ui.widgets.line_icons import IconButton
 
 _MIN_ZOOM = 0.1
 _MAX_ZOOM = 8.0
@@ -112,17 +113,16 @@ class ImageViewer(QWidget):
         self._hint.setProperty("class", "infoText")
         bar.addWidget(self._hint)
         bar.addStretch()
-        fit = QPushButton("适应窗口")
-        set_btn_role(fit, "muted")
+        # 工具栏 2026-09-26 起是图标键：适应窗口（往里收的箭头）、原始大小（框里一块像素）、
+        # 全屏查看（往外撑的箭头）。键上不写字，说明在悬停提示与读屏名里
+        fit = IconButton("collapse", "适应窗口：整张图缩到窗口里刚好放下", label="适应窗口")
         fit.clicked.connect(lambda: self._view.fit())
         bar.addWidget(fit)
-        actual = QPushButton("原始大小")
-        set_btn_role(actual, "muted")
+        actual = IconButton("actual-size", "原始大小：按图片本来的像素 1:1 摆", label="原始大小")
         actual.clicked.connect(lambda: self._view.reset_actual())
         bar.addWidget(actual)
         if allow_fullscreen:
-            full = QPushButton("全屏查看")
-            set_btn_role(full, "muted")
+            full = IconButton("expand", "全屏查看：开一个最大化的窗口看这张图（Esc 退出）", label="全屏查看")
             full.clicked.connect(self.show_fullscreen)
             bar.addWidget(full)
         v.addLayout(bar)
@@ -158,8 +158,7 @@ class ImageViewer(QWidget):
         inner = ImageViewer(dlg, allow_fullscreen=False)
         inner.set_pixmap(self._pixmap)
         lay.addWidget(inner, stretch=1)
-        close = QPushButton("关闭")
-        set_btn_role(close, "ghost")
+        close = IconButton("close", "关闭：关掉这个预览窗（按 Esc 也一样）", label="关闭")
         close.clicked.connect(dlg.accept)
         lay.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
         wire_button_cursors(dlg)
@@ -190,8 +189,7 @@ def show_image_dialog(parent: QWidget | None, path, *, title: str = "",
     viewer = ImageViewer(dlg, allow_fullscreen=True)
     viewer.set_pixmap(pixmap)
     lay.addWidget(viewer, stretch=1)
-    close = QPushButton("关闭")
-    set_btn_role(close, "ghost")
+    close = IconButton("close", "关闭：关掉这个预览窗（按 Esc 也一样）", label="关闭")
     close.clicked.connect(dlg.accept)
     lay.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
     wire_button_cursors(dlg)

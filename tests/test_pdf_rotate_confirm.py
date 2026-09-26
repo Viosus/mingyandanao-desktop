@@ -172,6 +172,38 @@ def test_the_dialog_starts_at_no_turn_and_the_buttons_move_it(tmp_path) -> None:
     dlg.close()
 
 
+def _two_page_pdf(path: Path) -> Path:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    c = canvas.Canvas(str(path), pagesize=A4)
+    for i in (1, 2):
+        c.drawString(60, 700, f"第 {i} 页")
+        c.showPage()
+    c.save()
+    return path
+
+
+def test_the_page_buttons_say_why_when_greyed_out(tmp_path) -> None:
+    """翻页那两颗只有图标：置灰时悬停也得说为什么（铁律 6）——第一页上「上一页」灰着、
+    最后一页上「下一页」灰着，各说一句；能点时换回原来那句说明（2026-09-26 复核）。"""
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from ui.widgets.pdf_rotate_dialog import PdfRotateDialog
+
+    dlg = PdfRotateDialog(_two_page_pdf(tmp_path / "两页.pdf"))
+    prev, nxt = dlg._prev, dlg._next                         # noqa: SLF001
+    assert not prev.isEnabled() and prev.toolTip() == "上一页：已经是第一页了"
+    assert nxt.isEnabled() and nxt.toolTip() == "下一页：看后一页正不正"
+    nxt.click()
+    assert not nxt.isEnabled() and nxt.toolTip() == "下一页：已经是最后一页了"
+    assert prev.isEnabled() and prev.toolTip() == "上一页：看前一页正不正"
+    for btn in (prev, nxt):
+        assert btn.accessibleName() in ("上一页", "下一页"), "读屏名仍是那两个字，不跟着悬停变"
+    dlg.close()
+
+
 def test_the_dialog_text_is_plain_chinese(tmp_path) -> None:
     """铁律 5：纯文字，不许 emoji / 象形字符。
 

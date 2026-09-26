@@ -11,6 +11,10 @@
 为什么不各做一份：同一个对话页借来借去（眼睛那边的 `_Loan`），两份面板头会同时出现、
 各连各的信号，谁都说不清点的是哪一份（2026-09-24 设计审查逮到的冲突）。
 
+右边那三颗（在工作台打开 / 新建对话 / 对话历史）2026-09-26 起是纯图标键（用户「系统性的查找
+可以替换成图标的按键」）：字进读屏名与悬停提示。此前是「带字、窄了只留图标」的两态键
+（`_fit_labels`），眼睛小窗 400 宽时字被 Qt 从中间裁成「在工作台打」半截话——没有字就没有半截话。
+
 纯界面：它只发信号，不碰会话、不碰壳层。
 """
 
@@ -18,12 +22,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from bll.version import AI_NAME
 from bll.widgets.theme import T
-from ui.styles.loader import set_btn_role, wire_button_cursors
-from ui.widgets.line_icons import IconButton, bind_icon, paint_icon, token_color
+from ui.styles.loader import wire_button_cursors
+from ui.widgets.line_icons import IconButton, paint_icon, token_color
 
 HOST_MODES = ("page", "panel", "dock")
 
@@ -76,34 +80,24 @@ class AiPanelHeader(QWidget):
         row.addWidget(self._title)
         row.addStretch(1)
 
-        self._open_full_btn = QPushButton("在工作台打开")
+        # 三颗图标键：objectName 仍叫 aiHeadBtn（换图标前就叫这个，找它的地方不用改），
+        # 读屏名是原来键上的字，悬停提示多一句说明
+        self._open_full_btn = IconButton("window", "在工作台打开：收起这个小窗口，回到主窗口里接着聊",
+                                         label="在工作台打开")
         self._open_full_btn.setObjectName("aiHeadBtn")
-        self._open_full_btn.setToolTip("收起这个小窗口，回到主窗口里接着聊")
-        bind_icon(self._open_full_btn, "window")
         self._open_full_btn.clicked.connect(self.open_full_requested)
         row.addWidget(self._open_full_btn)
 
-        self._new_btn = QPushButton("新建对话")
+        self._new_btn = IconButton("new-chat", "新建对话：开一个新的对话；之前的对话都留在「对话历史」里",
+                                   label="新建对话")
         self._new_btn.setObjectName("aiHeadBtn")
-        self._new_btn.setToolTip("开一个新的对话；之前的对话都留在「对话历史」里")
-        bind_icon(self._new_btn, "new-chat")
         self._new_btn.clicked.connect(self.new_session_requested)
         row.addWidget(self._new_btn)
 
-        self._history_btn = QPushButton("对话历史")
+        self._history_btn = IconButton("history", "对话历史：显示或收起以前的对话", label="对话历史")
         self._history_btn.setObjectName("aiHeadBtn")
-        self._history_btn.setToolTip("显示或收起以前的对话")
-        bind_icon(self._history_btn, "history")
         self._history_btn.clicked.connect(self.history_requested)
         row.addWidget(self._history_btn)
-
-        #: 带字的那三颗键原本写着什么（窄到摆不下时只留图标，宽了再写回来，见 `_fit_labels`）
-        self._labels = {}
-        for btn in (self._open_full_btn, self._new_btn, self._history_btn):
-            set_btn_role(btn, "ghost")
-            btn.setProperty("flat", "true")
-            self._labels[btn] = btn.text()
-            btn.setAccessibleName(btn.text())
         wire_button_cursors(self)
         self.set_host_mode("page")
 
@@ -116,28 +110,6 @@ class AiPanelHeader(QWidget):
         self._collapse_btn.setToolTip(tip)
         self._collapse_btn.setAccessibleName(tip)
         self._open_full_btn.setVisible(mode == "dock")
-        self._fit_labels()
 
     def host_mode(self) -> str:
         return self._mode
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        self._fit_labels()
-
-    def _fit_labels(self) -> None:
-        """窄到带字摆不下时，那几颗键只留图标（说明照旧在悬停提示与读屏名字里），宽了再把字写回来。
-
-        2026-09-25（P7）：眼睛的小窗默认 400 宽，对话借进去之后面板头要摆「收起、眼睛、明言AI、
-        在工作台打开、新建对话、对话历史」六样，带字摆不下——Qt 会把字从中间裁掉，截图上是
-        「在工作台打」半截话。半截话比没有字更糟（看着像坏了），所以整颗换成图标。
-        """
-        shown = [btn for btn in self._labels if not btn.isHidden()]
-        if not shown or self.width() <= 0:
-            return
-        for btn in shown:
-            btn.setText(self._labels[btn])
-        need = self.layout().sizeHint().width()
-        if self.width() < need:
-            for btn in shown:
-                btn.setText("")

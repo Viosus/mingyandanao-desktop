@@ -135,7 +135,8 @@ def test_orders_page_no_longer_exports_deliverables(win) -> None:
     from PySide6.QtWidgets import QPushButton
 
     page = win._pages["orders"]                       # noqa: SLF001
-    texts = [b.text() for b in page.findChildren(QPushButton)]
+    # 2026-09-26 文字键换图标键：「导入资料」是图标键，字在读屏名里
+    texts = [b.text() or b.accessibleName() for b in page.findChildren(QPushButton)]
     for deliverable in ("提料分单", "带价料单", "生产任务单", "合同文书"):
         assert not any(deliverable in t for t in texts), f"接单页出现交付物导出:{texts}"
     # 2026-09-20 用户：「导出订单」「导出合同」并成「导出订单/合同」（点它跳格式页挑本单文件）

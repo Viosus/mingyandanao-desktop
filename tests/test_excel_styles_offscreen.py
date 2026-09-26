@@ -158,7 +158,10 @@ def test_jump_past_preview_names_the_real_external_button(tmp_path):
 
 def test_every_button_the_excel_page_points_at_exists():
     """整页扫一遍：Excel 页的话里「点「X」」点名的按钮，要么是这一页上真有的，
-    要么是资源页「文件」页签里真有的（「同步到云端」）。点名一颗不存在的键 = 死路。"""
+    要么是资源页「文件」页签里真有的（「同步到云端」）。点名一颗不存在的键 = 死路。
+
+    2026-09-26 起资源页那几颗是图标键（`IconButton(..., label="同步到云端")`），字在读屏名里，
+    话里说「点「同步到云端」图标」——点名的字要么是带字的键、要么是某枚图标键的 label。"""
     import re
 
     from activity.excel_activity import ExcelActivity
@@ -166,10 +169,11 @@ def test_every_button_the_excel_page_points_at_exists():
     src = (ROOT / "activity" / "excel_activity.py").read_text(encoding="utf-8")
     orders_src = (ROOT / "activity" / "orders_activity.py").read_text(encoding="utf-8")
     page = ExcelActivity()
-    buttons = {b.text() for b in page.findChildren(QPushButton)}
+    buttons = {b.text() or b.accessibleName() for b in page.findChildren(QPushButton)}
     # {…} 是运行时拼进去的按钮名，由上一条用例在真页面上核
     named = set(re.findall(r"点「([^」{}]+)」", src))
     assert named
     dead = [n for n in sorted(named)
-            if n not in buttons and f'QPushButton("{n}")' not in orders_src]
+            if n not in buttons and f'QPushButton("{n}")' not in orders_src
+            and f'label="{n}"' not in orders_src]
     assert not dead, dead

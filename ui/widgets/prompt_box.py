@@ -6,7 +6,8 @@
 - 左下角那排富文本键（图片 / 加粗 / 字色 / 斜体 / 列表）是给**笔记**用的，问 AI 用不上——
   只留意思对得上的那一个：**附件**（选文件交给明言AI 读）；
 - 麦克风**不做**：本仓没有任何语音链路，摆一颗点不动的键就是骗人；
-- 右下角发送：没字时灰、有字时是强调色。**Enter 发送，Shift+Enter 换行**（同对话页的手感）。
+- 右下角发送：没字时灰、有字时是强调色。**Enter 发送，Shift+Enter 换行**（同对话页的手感）；
+- 文件拖到输入框上 / 粘贴进来也是附件（`ChatInput`，2026-09-26）——对话页的输入框用的是同一个类。
 
 纯界面：发送 / 展开只发信号，发到哪儿由首页与壳层定。
 """
@@ -31,8 +32,45 @@ from PySide6.QtWidgets import (
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style
 from ui.widgets.line_icons import IconButton, paint_icon, token_color
+from ui.widgets.press_feedback import press_offset
 
 PLACEHOLDER = "有什么可以帮到你的吗？"
+
+
+class ChatInput(QPlainTextEdit):
+    """会话输入框：文件拖到它上面（或粘贴进来）是**交文件**，不是插一段路径文字（2026-09-26）。
+
+    堵的洞：QPlainTextEdit 自己收文件拖放——缺省 `canInsertFromMimeData` 对带网址的 mime
+    一律答「能插」，丢下去就把 `file:///C:/x/料单.xls` 当成一行字插进正文。首页与对话页都收
+    页面级拖放（`drag_feedback.PageDragFeedback`），偏偏人最顺手的落点——正在打字的那个框——
+    是页面上唯一一块**收下了却办错事**的地方；2026-09-15 那份留档只把它记成「灯灭了是对的」。
+
+    做法只动 Qt 文字控件的两个口：`canInsertFromMimeData` 与 `insertFromMimeData`。
+    拖放（dragEnter / drop）与粘贴（Ctrl+V）在 QWidgetTextControl 里**都走这两个口**，
+    所以：带本机文件的 mime 一律发 `files_dropped([路径…])`、正文一个字不动；纯文字照旧交给
+    父类插进去。粘贴一份从资源管理器复制的文件，效果与拖进来相同——名字里的 dropped 指的是
+    「落到框上的文件」。文件之外的东西（网页链接、图片剪贴）不是本机文件，仍按 Qt 缺省处理。
+    """
+
+    files_dropped = Signal(list)
+
+    @staticmethod
+    def _local_files(src) -> list:
+        if src is None or not src.hasUrls():
+            return []
+        return [u.toLocalFile() for u in src.urls() if u.isLocalFile() and u.toLocalFile()]
+
+    def canInsertFromMimeData(self, src) -> bool:  # noqa: N802
+        if self._local_files(src):
+            return True
+        return super().canInsertFromMimeData(src)
+
+    def insertFromMimeData(self, src) -> None:  # noqa: N802
+        paths = self._local_files(src)
+        if paths:
+            self.files_dropped.emit(paths)
+            return
+        super().insertFromMimeData(src)
 
 
 class SendButton(QPushButton):
@@ -56,6 +94,8 @@ class SendButton(QPushButton):
             painter.drawRoundedRect(QRectF(self.rect()), T.px(8), T.px(8))
             s = float(T.px(16))
             box = QRectF((self.width() - s) / 2, (self.height() - s) / 2, s, s)
+            # 按下去纸飞机往下挪一格、底不动（2026-09-26「按键会往里凹」，口径在 press_feedback）
+            painter.translate(0, press_offset(self))
             paint_icon(painter, box, "send", token_color("text.inverse" if on else "text.faint"))
         finally:
             painter.end()
@@ -80,6 +120,10 @@ class AttachmentChip(QFrame):
                            icon_size=T.px(10))
         close.clicked.connect(lambda: self.removed.emit(self.path))
         row.addWidget(close)
+        # 按下的波纹：附件是人放进来时现建的，页面那一遍 `wire_button_cursors` 早跑过了，自己接
+        from ui.widgets import press_feedback
+
+        press_feedback.attach(self)
 
 
 class PromptBox(QFrame):
@@ -101,11 +145,13 @@ class PromptBox(QFrame):
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
-        self._input = QPlainTextEdit()
+        # 拖到框上 / 粘贴进来的文件走附件那条路（ChatInput），不再被当成一行路径文字插进正文
+        self._input = ChatInput()
         self._input.setObjectName("promptInput")
         self._input.setPlaceholderText(PLACEHOLDER)
         self._input.setFrameShape(QFrame.Shape.NoFrame)
         self._input.textChanged.connect(self._sync)
+        self._input.files_dropped.connect(self.add_paths)
         self._input.installEventFilter(self)
         top.addWidget(self._input, stretch=1)
         self._expand_btn = IconButton("expand", "去明言AI 页接着写（话与附件都带过去，不替你发）")

@@ -36,8 +36,8 @@
     font-size: 12px;
 }
 
-/* 「清除」「纪要」「转写」「本场信息」这类：一个字的链接样子，不是实心按钮 */
-#pageRoot[pageKey="meetings"] QPushButton#visitClearFilter,
+/* 「纪要」「转写」「本场信息」这类：一个字的链接样子，不是实心按钮。
+   「清除」（visitClearFilter）2026-09-26 起是一枚叉的 IconButton、自己画，不再走这套 */
 #pageRoot[pageKey="meetings"] QPushButton#visitLink,
 #pageRoot[pageKey="meetings"] QPushButton#visitFoldToggle {
     background-color: transparent;
@@ -48,13 +48,11 @@
     min-height: 0px;
 }
 
-#pageRoot[pageKey="meetings"] QPushButton#visitClearFilter:hover,
 #pageRoot[pageKey="meetings"] QPushButton#visitLink:hover,
 #pageRoot[pageKey="meetings"] QPushButton#visitFoldToggle:hover {
     text-decoration: underline;
 }
 
-#pageRoot[pageKey="meetings"] QPushButton#visitClearFilter:pressed,
 #pageRoot[pageKey="meetings"] QPushButton#visitLink:pressed,
 #pageRoot[pageKey="meetings"] QPushButton#visitFoldToggle:pressed {
     color: @{text.primary};

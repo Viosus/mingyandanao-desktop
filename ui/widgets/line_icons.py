@@ -4,6 +4,9 @@
 标签……），我们这边要一套意思对得上的：首页、资源（文件夹）、明言AI（眼睛）、整理、核对、
 知识库、客户、会话记录、设置，外加搜索、收起侧栏、网格 / 列表切换、筛选、排序、刷新、更多、
 展开、发送、附件、导出合同、图纸、加客户、加知识库、新建对话、对话历史……
+2026-09-26 文字键换图标键（用户「系统性的查找可以替换成图标的按键，减少所谓的文字按键」）
+又补了删除、复制、改、存、下载、上传、外部程序打开、归到（链环）、放大缩小、左右转、
+右侧功能栏、原始大小这一批；换过去的键用 `IconButton(..., label=原来的字)`，读屏名就是那几个字。
 
 **为什么是画出来的、不是打字符、也不是 SVG**
 - 铁律 5：界面**文字**里禁 emoji 与象形字符（`tests/test_plain_text_ui.py` 扫文字），
@@ -49,6 +52,7 @@ from PySide6.QtWidgets import QPushButton, QWidget
 
 from bll.widgets.theme import T
 from ui.widgets.arrow_marks import paint_chevron
+from ui.widgets.press_feedback import press_offset
 
 #: 格子边长。所有坐标都写在 24×24 上，画的时候按目标矩形等比缩放、居中。
 _GRID = 24.0
@@ -124,6 +128,37 @@ _ICONS: dict = {
     "chevron-right": (("V", "right"),),
     "chevron-up": (("V", "up"),),
     "chevron-down": (("V", "down"),),
+    # 2026-09-26 文字键换图标键（用户「系统性的查找可以替换成图标的按键」）那一批：
+    # 删除 / 复制 / 改 / 存 / 下载 / 上传 / 用外面的程序打开 / 归到（链环）/ 放大缩小 /
+    # 左右转 / 右侧功能栏 / 原始大小。每一枚都配 tooltip 与读屏名，键上不写字。
+    "trash": (("P", "M5 7 H19"), ("P", "M9.5 7 V4.5 H14.5 V7"),
+              ("P", "M6.5 7 L7.4 19.3 Q7.5 20.5 8.7 20.5 H15.3 Q16.5 20.5 16.6 19.3 L17.5 7"),
+              ("P", "M10 10.5 V17"), ("P", "M14 10.5 V17")),
+    "copy": (("R", 8.5, 8.5, 11, 11, 2),
+             ("P", "M15.5 8.5 V6 Q15.5 4.5 14 4.5 H6 Q4.5 4.5 4.5 6 V14 Q4.5 15.5 6 15.5 H8.5")),
+    "edit": (("P", "M4 20 L4.6 16 L15.5 5.1 L18.9 8.5 L8 19.4 Z"), ("P", "M13.6 7 L17 10.4")),
+    "save": (("P", "M4.5 6 Q4.5 4.5 6 4.5 H15.5 L19.5 8.5 V18 Q19.5 19.5 18 19.5 H6 "
+                   "Q4.5 19.5 4.5 18 Z"),
+             ("P", "M8 4.5 V9.5 H14.5 V4.5"), ("P", "M7.5 19.5 V14 H16.5 V19.5")),
+    "download": (("P", "M12 4 V15"), ("P", "M7.5 10.5 L12 15 L16.5 10.5"),
+                 ("P", "M4.5 16.5 V18.5 Q4.5 20 6 20 H18 Q19.5 20 19.5 18.5 V16.5")),
+    "upload": (("P", "M12 15 V4"), ("P", "M7.5 8.5 L12 4 L16.5 8.5"),
+               ("P", "M4.5 16.5 V18.5 Q4.5 20 6 20 H18 Q19.5 20 19.5 18.5 V16.5")),
+    "open-external": (("P", "M10 5 H6 Q4.5 5 4.5 6.5 V18 Q4.5 19.5 6 19.5 H17.5 "
+                            "Q19 19.5 19 18 V14"),
+                      ("P", "M13.5 4.5 H19.5 V10.5"), ("P", "M19.5 4.5 L11 13")),
+    "link": (("P", "M13 7 L15 5 Q17.25 2.75 19.5 5 Q21.75 7.25 19.5 9.5 L17.5 11.5"),
+             ("P", "M11 17 L9 19 Q6.75 21.25 4.5 19 Q2.25 16.75 4.5 14.5 L6.5 12.5"),
+             ("P", "M9 15 L15 9")),
+    "zoom-in": (("C", 11, 11, 6.2), ("P", "M15.6 15.6 L20 20"),
+                ("P", "M11 8 V14"), ("P", "M8 11 H14")),
+    "zoom-out": (("C", 11, 11, 6.2), ("P", "M15.6 15.6 L20 20"), ("P", "M8 11 H14")),
+    # 转：四分之三个圈，缺口朝上，箭头在缺口这一侧指向转的方向
+    "rotate-left": (("A", 5.5, 5.5, 13, 13, 135, 270), ("P", "M20.4 7.4 H16.6 V11.2")),
+    "rotate-right": (("A", 5.5, 5.5, 13, 13, 45, -270), ("P", "M3.6 7.4 H7.4 V11.2")),
+    "panel-right": (("R", 3.5, 4.5, 17, 15, 2.5), ("P", "M14.5 4.5 V19.5")),
+    # 原始大小：外框里一块实心的「像素」——图按 1:1 摆
+    "actual-size": (("R", 3.5, 5.5, 17, 13, 2), ("RF", 9.5, 9.5, 5, 5, 1)),
 }
 
 #: 别名：同一个意思的几种叫法指到同一枚（整理 = 转换）
@@ -348,19 +383,27 @@ class IconButton(QPushButton):
     **说明文字在 tooltip 与 accessibleName 里**——按钮上不写字，但读屏与悬停都说得出它是干什么的。
     可以设成可勾选（`setCheckable(True)`），勾上时底色换成浅强调色、图标用强调色
     （网格 / 列表那一对切换键就是这么用的）。颜色全在画的时候现取，换主题不用重建。
+
+    `label`（2026-09-26 文字键换图标键时加的）：这颗键**原来写的那两三个字**。给了它，读屏名
+    就是这几个字、tooltip 是「这几个字：一句说明」——界面上的话仍然可以说「点「删除文件」图标」，
+    找键的用例也按读屏名找；没给 `label` 时读屏名与 tooltip 同一句（老用法一字不变）。
     """
 
     def __init__(self, name: str, tooltip: str = "", parent: QWidget | None = None, *,
-                 size: int = 0, icon_size: int = 0) -> None:
+                 size: int = 0, icon_size: int = 0, label: str = "") -> None:
         super().__init__(parent)
         self._name = name
         self._icon_side = int(icon_size or T.px(16))
         side = int(size or T.px(28))
+        self._side = side
         self.setFixedSize(side, side)
         self.setFlat(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setObjectName("iconButton")
-        if tooltip:
+        if label:
+            self.setAccessibleName(label)
+            self.setToolTip(tooltip or label)
+        elif tooltip:
             self.setToolTip(tooltip)
             self.setAccessibleName(tooltip)
 
@@ -370,6 +413,14 @@ class IconButton(QPushButton):
     def set_icon_name(self, name: str) -> None:
         self._name = name
         self.update()
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        """就是那个固定的方块。QPushButton 缺省按「字 + QSS 内边距」算（一枚 28 的键报 62 宽），
+        「按钮没被压窄」那类用例拿 sizeHint 当基准，图标键会被误判成裁掉了一半。"""
+        return QSize(self._side, self._side)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return self.sizeHint()
 
     def paintEvent(self, event) -> None:  # noqa: N802, ARG002
         painter = QPainter(self)
@@ -395,7 +446,11 @@ class IconButton(QPushButton):
                 token = "text.secondary"
             s = float(self._icon_side)
             box = QRectF((self.width() - s) / 2.0, (self.height() - s) / 2.0, s, s)
+            # 按下去图标往下挪一格、底不动（2026-09-26「按键会往里凹」，口径在 press_feedback）
+            painter.save()
+            painter.translate(0, press_offset(self))
             paint_icon(painter, box, self._name, token_color(token))
+            painter.restore()
             if self.hasFocus() and self.focusPolicy() != Qt.FocusPolicy.NoFocus:
                 pen = QPen(token_color("accent.primary"))
                 pen.setWidthF(1.0)

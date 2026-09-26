@@ -143,9 +143,9 @@ def test_session_sidebar_is_off_by_default(win) -> None:
     win.show_chat_page(focus=False)
     _app.processEvents()
     assert chat._sidebar.isHidden()                    # noqa: SLF001
-    # 2026-09-15 起收放按钮不在输入框那一排了，挪到最左边缘悬浮：没碰之前它也藏着。
-    # 「够不够得着」由 tests/test_sidebar_toggles.py 那几条盯。
-    assert chat._sessions_btn.isHidden()               # noqa: SLF001
+    # 收放键是面板头上的「对话历史」（2026-09-26 起列表开在消息流右边那一列）：没点之前
+    # 那一列也不占位。「够不够得着」由 tests/test_sidebar_toggles.py 那几条盯。
+    assert chat._right_col.isHidden()                  # noqa: SLF001
     win.resize(1700, 950)
     _app.processEvents()
     assert chat._sidebar.isHidden(), "拖宽窗口自动打开了会话历史"   # noqa: SLF001

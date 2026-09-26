@@ -2598,6 +2598,37 @@
   **做法留档**：这一段由 8 个顺序执行的子代理在主树上做（同一批文件不能并行）、1 个验证代理跑全套 + 三关、
   三镜头对抗式复核确认 19 条（去重 9）再由 3 个按文件划界的代理并行修；全程验证零碰真数据盘。
 
+- **第二轮 S2（2026-09-26）：按下有凹陷与波纹（#1）、文字键换图标（#6）、对话页加号与拖放（#7）、对话历史挪右（#8a）、
+  无边框窗圆角（#17）**。**改了的规矩**：
+  ① **对话历史在明言AI 的右边**（用户「对话历史的展开放到 ai 会话的右边」）：与功能栏同一右栏 `#chatRightColumn`
+  （上历史、下功能栏，任一可见栏才显示，`_sync_right_col`），只听面板头「对话历史」那颗键；左边缘触发带、浮出的
+  「对话历史」按钮、移开自动收（2026-09-15 / 09-23 两条）作废，`EdgeArrowTab` 删除。右栏宽度受消息区最小宽度封顶，
+  放不下就藏起并在提示条说一句——**不许静默裁掉**（复核在 400px 小窗与 320px 面板下限实见裁掉 47 / 116px）。
+  ② **无边框顶层窗圆角是切出来的、不是画出来的**（用户拍板只做无边框窗）：`ui/widgets/window_corners.round_corners`
+  Win11 请合成器（`DwmSetWindowAttribute` 33 / `DWMWCP_ROUND`，HWND 用 `c_void_p` 传——64 位裸 int 会被截）、
+  别处退回 `setMask`（边不抗锯齿，接受）；眼睛小窗 compact 圆、half 贴边直角；Ctrl+K 圆。D5「不透明」的理由不变，
+  「小窗直角」「Ctrl+K 不做圆角窗」两句作废。**遮罩半径与 QSS 的 border-radius 要用同一个数**（QSS 那边不随字号缩放）。
+  带系统边框的主窗、双开窗、对话框一律不动；QMenu 不做（popup 的 HWND 每次重建）。
+  ③ **按下反馈**：`ui/widgets/press_feedback.py`——波纹画在**窗口级的兄弟控件**上（按钮会裁子件），
+  `QVariantAnimation` 220ms，环 = 外扩矩形减去按钮面，永不盖住按钮本身；经 `wire_button_cursors` 挂到每一页 / 弹窗，
+  没走那条路的（ContentHeader / QuickSwitcher / RulesDialog / ChoiceChips / AttachmentChip）各自 `attach`。
+  画出来的按钮按下时内容下沉 1px（`press_offset`；QSS 五种角色本来就沉）。**除外**：返回键（含客户页 / 会话记录页页内
+  那两颗，`pressFeedback="off"`）、侧栏各项、眼睛泡（用户点名）；卡片网格的「···」是 delegate 画的、不是控件，没有波纹。
+  **同一颗按钮被眼睛小窗借到另一扇窗时，活着的波纹不能复用**（父窗变了，Qt5 上会崩）——按 `parentWidget() is window()` 判。
+  波纹要按滚动区视口裁。**不用常驻的应用级事件过滤器**（`eye_bubbles` 那条留档的理由仍成立）。
+  ④ **图标键的规矩**：换成 `IconButton(label=原文字)` 的键 **`accessibleName = 原文字`、`toolTip = 原文字：一句说明`、
+  objectName 不变**；测试按 `accessibleName()` 找；每句「点「X」」都要能对上一个真存在的名字（`test_excel_styles_offscreen`
+  那道判据）——换了图标的地方一律改口「「X」图标」。**保留文字的**：确认转换、转换规则、导出订单/合同、报价、登录 / 登出、
+  表单的保存 / 生成 / 取消、让 AI 读 / 解析入库…、增加核对框、存为本单料单、开始新对话、维护模式对话…、换合同号 / 填单据号
+  （两颗 edit 并排会混）、HintBar / StageFooter 的动作键。`IconButton.sizeHint` 回固定方块（QPushButton 缺省按字算 62×20，
+  `test_layout_halfwidth` 会把 28 宽的图标键判成「被压窄」）。`test_plain_text_ui` 从此也扫 `accessibleName`。
+  ⑤ 对话页「文件」→ 加号；`prompt_box.ChatInput(QPlainTextEdit)` 用 `canInsertFromMimeData / insertFromMimeData` 把本机文件
+  URL 转给 `offer_files`（原先拖到输入框上会插进一串 `file:///…` 路径文字；这一路同时接住 Ctrl+V 粘贴的文件，有意的），
+  首页提问框同样。`_delete_session` 那处 QMessageBox 换成 `ConfirmDialog`（`_delete_confirm` 进 Win7 弹窗关）——
+  **全仓只剩 Excel 页未保存挽留一处**，`test_doc_claims_match_code` 按代码数。
+  **一次教训**：这一段第一趟 9 个代理被会话限额掐断、返回全空，但第一个代理已经写了三份文件——重跑前先 `git status` 读半截，
+  别直接 resume 让它从头再做一遍（见 memory `workflow-restart-lessons`）。
+
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 
 - **Win7 上不去有两道坎**（实测，别重复排查）：① `python314.dll` 要
@@ -2690,10 +2721,11 @@
   隔一条外壳色（`bg.strip` = `bg.chrome`）的缝；测试改成锁「缝与两边面板颜色不同」。
 - 同日顺手：三处 QMessageBox 确认框（表格删除、资源页删除类、退出）换成
   `ui/widgets/confirm_dialog.py` 的 QDialog——前者在 PySide2 + offscreen 上必段错误，Win7 弹窗关一次都
-  没真 exec 过它们；危险动作缺省焦点在「取消」。**还剩两处没换**（2026-09-25 P9 按代码数过：
-  明言AI 页删对话 `activity/chat_activity._delete_session`、Excel 页未保存挽留
-  `activity/excel_activity._confirm_discard`；当初记的另外三处——词典页两处、记录库页——P5 并页时
-  已换成 `ConfirmDialog`），随各自页面改版时换；新代码不许再新增 QMessageBox
+  没真 exec 过它们；危险动作缺省焦点在「取消」。**还剩一处没换**（2026-09-26 第二轮 S2 按代码数过：
+  Excel 页未保存挽留 `activity/excel_activity._confirm_discard`；明言AI 页删对话
+  `activity/chat_activity._delete_session` 2026-09-26 已换成 `ConfirmDialog`（拆成 `_delete_confirm`
+  进了 Win7 弹窗关）；当初记的另外三处——词典页两处、记录库页——P5 并页时
+  已换成 `ConfirmDialog`），随那一页改版时换；新代码不许再新增 QMessageBox
   （`tests/test_doc_claims_match_code.py` 按代码数这一句，换掉一处要同时改这里的数）。切换键选中态原先是正文色压压暗的强调色（浅色约 2.4:1，
   不在配对表里所以没人盯着），改成淡紫底紫字。线条图标一律 QPainter 画（`ui/widgets/line_icons.py`；
   Win7 垫片不转发 QtSvg，所以不用 SVG），颜色画的时候现取。

@@ -61,6 +61,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusyHintRow
 from ui.widgets.check_drop_box import CheckDropBox
+from ui.widgets.line_icons import IconButton
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
 
@@ -469,12 +470,13 @@ class CheckActivity(PageActivity):
         # 出的是纯文本，直接进剪贴板——能发微信、能贴进邮件。**刻意不弹窗**：
         # QMessageBox 那条路在 PySide2 + offscreen 上必段错误（CLAUDE.md 比例注记那条），
         # Win7 版的模态关根本验不到它。
-        self._report_btn = QPushButton("复制核对报告")
         # 报告 2026-09-20 起只有两节（`report_text.build_lines`）：对上了什么与没核成的
         # 都并在第二节里。tooltip 只说一句，但两节的名字要在（测试盯着）。
-        self._report_btn.setToolTip("把这一次核对写成两节的报告（要核实的 / 其他可关注的）复制到剪贴板")
+        # 2026-09-26 起是一枚「复制」图标键，读屏名仍是「复制核对报告」；界面上的话说「点「复制核对报告」图标」
+        self._report_btn = IconButton(
+            "copy", "复制核对报告：把这一次核对写成两节的报告（要核实的 / 其他可关注的）复制到剪贴板",
+            label="复制核对报告")
         self._report_btn.clicked.connect(self._copy_report)
-        set_btn_role(self._report_btn, "ghost")
         bucket_row.addWidget(self._report_btn)
         bucket_row.addStretch()
 
@@ -1357,7 +1359,7 @@ class CheckActivity(PageActivity):
             self._say_run_result(
                 "这里列的是被忽略过的发现。现在一条都没有——说明还没有人忽略过任何东西。"
                 if self._show_dismissed else
-                "这一次没有发现问题。要看这一次到底核了什么、哪些对上了，点「复制核对报告」。")
+                "这一次没有发现问题。要看这一次到底核了什么、哪些对上了，点上面的「复制核对报告」图标。")
         self._rows = rows
         self._severities = [str(row.get("severity") or "") for row in rows]
         # 报告排版归 `report_text`（核对页与对话那条路共用同一份，不会出两种报告）。

@@ -54,7 +54,10 @@
 （那样小会话框里打不了字）。「挂在眼睛身上会被圆形遮罩裁掉」也作废：眼睛没有遮罩了，挂在它名下是
 有意的——跟着它活、跟着它死、永远摆在它上面。
 它**不透明**（D5）：半屏那么大一扇半透明窗、里面还在流式出字，Win7 上每重画一次都要推一整张
-分层位图。小窗口是直角 1 像素边；半屏贴着屏幕右边，只在左边留一道细线。
+分层位图。**小窗那一种是圆角、但不是画出来的，是切出来的**（2026-09-26 用户拍板「只给无边框的
+顶层窗切圆角」）：`window_corners.round_corners`——Win11 请合成器切，别处退回遮罩（边不抗锯齿），
+`showEvent` 与 `resizeEvent` 各切一次（遮罩是按此刻的大小切的，半屏换回小窗、屏幕换了都要重切）。
+半屏那一种贴着屏幕右边、占满整高，是直角（`square_corners`），只在左边留一道细线。
 
 **两种样子**（`mode`）：`compact` 是摆在眼睛头上的小窗；`half` 是眼睛那块屏可用区的右半边、
 占满整高（主窗口最小化时双击眼睛开的那个对话）。
@@ -91,6 +94,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
 from ui.widgets import eye_geometry as geo
 from ui.widgets.line_icons import IconButton
+from ui.widgets.window_corners import round_corners, square_corners
 
 #: 浮层默认多大。真配置在 `config/ui.yaml` 的 `eye.panel`（铁律 4），**这里必须有同样一份缺省**
 #: ——升级上来的机器那份 ui.yaml 是当初写出来的，新加的键一行都读不到，
@@ -102,6 +106,11 @@ PANEL_DEFAULT = {"width": 400, "height": 600, "min_box_height": 150,
 
 #: 半屏占几成的上下限（写歪了的夹进来：太窄没法读，太宽就把整块屏都盖了）
 _HALF_RATIO_RANGE = (0.3, 0.9)
+
+#: 小窗那一种切圆角的半径（像素）。**不过 `T.px`**：base.qss 里 `#eyeDock` 的 `border-radius: 10px`
+#: 不随字号缩放（loader 只缩 font-size / min-height / max-height），遮罩要切得和它一样大
+#: ——切大了，QSS 画的那 1px 描边在四个角上会被遮罩裁掉。快速跳转那扇窗同一个数。
+CORNER_RADIUS = 10
 
 #: 两种样子
 MODES = ("compact", "half")
@@ -236,6 +245,9 @@ class EyeDock(QFrame):
         self._screens_provider = screens_provider
         self._key = ""
         self._mode = "compact"
+        #: 这扇窗的角此刻是怎么来的："dwm" / "mask"（小窗那一种圆角由谁切）、"square"（半屏直角）、
+        #: "none"（还没显示过）。见 `corner_style`。
+        self._corner_style = "none"
         #: 冲着哪只眼睛开的（摆位用）
         self._eye: QWidget | None = owner
         self._loans: list[_Loan] = []
@@ -417,8 +429,40 @@ class EyeDock(QFrame):
         refresh_style(self)
         self._apply_size(reread=True)
         self._place()
+        # 大小没变时 resizeEvent 不来，角还是上一种样子的：这里再切一次（藏着的窗由 showEvent 切）
+        self._apply_corners()
         if changed:
             self.mode_changed.emit(mode)
+
+    def corner_style(self) -> str:
+        """这扇窗的角此刻是怎么来的："dwm" / "mask"（小窗圆角由谁切）、"square"（半屏直角）、
+        "none"（还没显示过）。用例与排查用。"""
+        return self._corner_style
+
+    def _apply_corners(self) -> None:
+        """小窗那一种切圆角，半屏那一种还原直角（贴着屏幕边，圆角会露出一道缝）。
+
+        藏着的时候不切：`winId()` 会提前把原生窗建出来，而 `showEvent` 反正会再切一次。
+        """
+        if self.isHidden():
+            return
+        if self._mode == "half":
+            square_corners(self)
+            self._corner_style = "square"
+        else:
+            # 半径不过 `T.px`：base.qss 里 `#eyeDock` 的 `border-radius: 10px` 不随字号缩放
+            # （loader 只缩 font-size / min-height / max-height），遮罩切得比它大，
+            # QSS 画的那 1px 描边在四个角上就被裁掉了
+            self._corner_style = round_corners(self, CORNER_RADIUS)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._apply_corners()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # 遮罩是按此刻的大小切的，窗变了它不跟着变：半屏换回小窗、屏幕换了都要重切
+        self._apply_corners()
 
     def close_dock(self) -> None:
         """收起来，并把借走的东西原样放回去。"""

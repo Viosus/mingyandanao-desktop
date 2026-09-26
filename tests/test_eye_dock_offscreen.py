@@ -460,6 +460,35 @@ def test_expanding_the_chat_column_while_it_is_docked_really_expands_it(mode_bef
     assert win._content_header._chat_btn.isChecked()         # noqa: SLF001
 
 
+def test_the_docked_chat_never_clips_its_right_column() -> None:
+    """眼睛那扇小窗缺省 400px 宽：人在里面点开功能栏，列**不许伸出页面**、发送键要整个在页面里
+    （2026-09-26 复核实见：列定死 240px，在小窗里右边被裁掉一截）。装不下就整列藏起来，
+    并在输入框下面那一行说一句为什么——不许第三种「露着、裁掉一截」。
+    """
+    from activity.chat_activity import _NARROW_NOTE
+    from bll.widgets.theme import T
+
+    win = _win()
+    _dock_chat(win)
+    chat = win._pages["chat"]                                # noqa: SLF001
+    assert chat.width() <= T.px(400), f"小窗里的对话页比缺省的 400px 还宽：{chat.width()}"
+    chat._toggle_side_panel()                                # noqa: SLF001
+    _app.processEvents()
+    root = chat.layout()
+    main, col = root.itemAt(0).widget(), root.itemAt(1).widget()
+    send = chat._send_btn                                    # noqa: SLF001
+    right = send.mapTo(chat, send.rect().bottomRight()).x()
+    assert 0 < right < chat.width(), f"发送键被裁掉了：右边缘 {right}，页宽 {chat.width()}"
+    if col.isHidden():
+        assert chat._hint.text() == _NARROW_NOTE, "列藏了却一个字不说"  # noqa: SLF001
+    else:
+        assert col.geometry().right() < chat.width(), f"列伸出页面了：{col.geometry()} 页宽 {chat.width()}"
+        assert main.geometry().right() <= col.x(), "消息列压到列底下去了"
+        assert chat._side_panel.width() == col.width(), "功能栏没跟着列的宽走"  # noqa: SLF001
+        assert chat._hint.text() == "", "列明明摆出来了，还说太窄"      # noqa: SLF001
+    chat._toggle_side_panel()                                # noqa: SLF001
+
+
 def test_asking_ai_from_a_table_goes_to_the_docked_chat() -> None:
     """对话正浮在小页面里时，右键「问 AI」填在那儿——别把人正用着的浮层收掉。"""
     win = _win()

@@ -349,7 +349,8 @@ def main() -> int:
     cases.append(("对话页 解析入库挂哪一单", _parse_target_dialog))
 
     # 确认小窗（2026-09-24 起替掉三处 QMessageBox：表格删除、资源页删除类、退出；P5 又换了知识库与
-    # 词典那三处，还没换的只剩两处——对话页删对话、Excel 页不保存就走，见 ui/widgets/confirm_dialog.py 文件头）。
+    # 词典那三处，2026-09-26 换了对话页删对话；还没换的只剩一处——Excel 页不保存就走，
+    # 见 ui/widgets/confirm_dialog.py 文件头）。
     # 它是 QDialog，这一关**真 exec 得到**——以前那三处在这里要么早退空跑、要么根本没登记。
     def _confirm_danger():
         from ui.widgets.confirm_dialog import ConfirmDialog
@@ -358,6 +359,13 @@ def main() -> int:
                              confirm_text="删除", danger=True).exec()
 
     cases.append(("通用确认小窗（删除类）", _confirm_danger))
+
+    # 对话页 删除对话（2026-09-26 从 QMessageBox 换成 ConfirmDialog）：入口是页面的 `_delete_confirm`
+    # ——`_delete_session` 弹的就是它建的那一扇（同一份字、同一种键），这里不用真建会话。
+    chat = pages.get("chat")
+    if chat is not None and hasattr(chat, "_delete_confirm"):
+        cases.append(("对话页 删除对话（确认框）",
+                      lambda: chat._delete_confirm("示例对话", 3).exec()))     # noqa: SLF001
     cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
 
     # 知识库与词典的删除确认（2026-09-24 P5 并页时从 QMessageBox 换成 ConfirmDialog）：

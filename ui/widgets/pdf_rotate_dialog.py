@@ -9,7 +9,8 @@
 按下确定之后由 `bll/formats/pdf_rotate.rotated_copy` 把角度真正写进一份副本，
 下游四条路（抽文字 / 划表 / 渲染 / 整份直发给模型）看到的是同一份摆正了的文件。
 
-纯文字、无图标（铁律 5）。所有算法都在 `bll/formats/pdf_rotate.py`，这里只摆控件。
+转 / 翻页那四颗 2026-09-26 起是画出来的图标键（说明在悬停提示与读屏名里），界面文字本身
+仍是纯文字（铁律 5）。所有算法都在 `bll/formats/pdf_rotate.py`，这里只摆控件。
 """
 
 from __future__ import annotations
@@ -23,15 +24,18 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from bll.formats import pdf_rotate
+from ui.widgets.line_icons import IconButton
 
 #: 预览区最小高度（像素）。矮了看不出横竖，人就没法判断
 _VIEW_MIN_H = 380
+#: 翻页那两颗能点时的悬停提示（置灰时换成「为什么点不动」，见 `_refresh`）
+_PREV_TIP = "上一页：看前一页正不正"
+_NEXT_TIP = "下一页：看后一页正不正"
 
 
 class PdfRotateDialog(QDialog):
@@ -71,15 +75,17 @@ class PdfRotateDialog(QDialog):
         box.addWidget(self._note)
 
         row = QHBoxLayout()
-        self._left = QPushButton("向左转 90 度")
-        self._right = QPushButton("向右转 90 度")
+        # 转 / 翻页四颗 2026-09-26 起是图标键（左右转的圈箭头、左右折线），读屏名仍是原来那几个字；
+        # 「就按这个方向转」「取消，先不转」两颗带字（对话框的确定 / 取消）
+        self._left = IconButton("rotate-left", "向左转 90 度：逆时针转一下，预览跟着转", label="向左转 90 度")
+        self._right = IconButton("rotate-right", "向右转 90 度：顺时针转一下，预览跟着转", label="向右转 90 度")
         self._left.clicked.connect(lambda: self._add_turn(-90))
         self._right.clicked.connect(lambda: self._add_turn(90))
         row.addWidget(self._left)
         row.addWidget(self._right)
         row.addStretch(1)
-        self._prev = QPushButton("上一页")
-        self._next = QPushButton("下一页")
+        self._prev = IconButton("chevron-left", _PREV_TIP, label="上一页")
+        self._next = IconButton("chevron-right", _NEXT_TIP, label="下一页")
         self._prev.clicked.connect(lambda: self._go_page(-1))
         self._next.clicked.connect(lambda: self._go_page(1))
         # 一页的文件不摆翻页键（摆了也点不动，白占地方）
@@ -137,8 +143,12 @@ class PdfRotateDialog(QDialog):
             self._view.setText(said or "这一页渲染不出来。")
         turned = f"　已转 {self._turn} 度" if self._turn else "　没转（保持原样）"
         self._note.setText((said if png else "") + turned)
-        self._prev.setEnabled(self._page > 1)
-        self._next.setEnabled(self._page < self._pages)
+        # 翻页键只有图标：置灰时悬停也得说为什么（铁律 6），不许只是一颗点不动的键
+        has_prev, has_next = self._page > 1, self._page < self._pages
+        self._prev.setEnabled(has_prev)
+        self._prev.setToolTip(_PREV_TIP if has_prev else "上一页：已经是第一页了")
+        self._next.setEnabled(has_next)
+        self._next.setToolTip(_NEXT_TIP if has_next else "下一页：已经是最后一页了")
 
     def resizeEvent(self, event):      # noqa: N802 - Qt 命名
         super().resizeEvent(event)

@@ -22,20 +22,5 @@
     font-size: 12px;
 }
 
-/* 「清除」：一个字的链接样子，不是一颗实心按钮（它跟在那句筛选说明后面） */
-#pageRoot[pageKey="home"] QPushButton#homeClearFilter {
-    background-color: transparent;
-    border: none;
-    color: @{accent.primary};
-    padding: 0px 4px;
-    font-size: 12px;
-    min-height: 0px;
-}
-
-#pageRoot[pageKey="home"] QPushButton#homeClearFilter:hover {
-    text-decoration: underline;
-}
-
-#pageRoot[pageKey="home"] QPushButton#homeClearFilter:pressed {
-    color: @{text.primary};
-}
+/* 「清除」（objectName 仍是 homeClearFilter）2026-09-26 起是一枚叉的 IconButton，自己画底与图标，
+   原来那套「一个字的链接样子」规则对它不起作用，删了 */

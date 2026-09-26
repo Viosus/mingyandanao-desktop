@@ -261,11 +261,20 @@ def set_btn_role(button: QWidget, role: str) -> None:
 
 
 def wire_button_cursors(root: QWidget) -> None:
-    """为所有 QPushButton 设置手型光标（QSS 不支持 cursor 属性）。"""
+    """为所有 QPushButton 设置手型光标（QSS 不支持 cursor 属性），顺带把按下的波纹接上。
+
+    波纹那一半（2026-09-26 用户「按键会往里凹，周边会出现回声一样的波澜」）挂在这里而不是另开
+    一个入口：40 多处调用点本来就在每页建完控件之后跑一遍，页面一行不用改就都有了。
+    接哪些、不接哪些（返回键、侧栏、勾选框）的判据只在 `ui/widgets/press_feedback.py` 一处；
+    重复调无害（接过的按钮打了 `pressFx="on"`）。函数内导入是为了不让 loader 反过来依赖 widgets。
+    """
     from PySide6.QtWidgets import QPushButton
 
     for btn in root.findChildren(QPushButton):
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    from ui.widgets import press_feedback
+
+    press_feedback.attach(root)
 
 
 def mark_panel(frame: QWidget) -> None:

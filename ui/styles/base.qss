@@ -488,16 +488,19 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 }
 
 /* 小窗口：不透明（D5，半屏那么大一扇半透明窗在 Win7 上每重画一次都要推一整张分层位图）。
- * 小窗那一种直角 1 像素边；半屏那一种贴着屏幕右边，只在左边留一道细线。 */
+ * 小窗那一种 10px 圆角——不是画出来的，是切出来的（window_corners.round_corners：Win11 请合成器切，
+ * 别处退回遮罩；2026-09-26 用户拍板只给无边框顶层窗切圆角）；这里的 border-radius 只是让 1 像素边
+ * 跟着角走。半屏那一种贴着屏幕右边、占满整高，是直角，只在左边留一道细线。 */
 #eyeDock {
     background-color: @{bg.card};
     border: 1px solid @{border.main};
-    border-radius: 0px;
+    border-radius: 10px;
 }
 
 #eyeDock[dockMode="half"] {
     border: none;
     border-left: 1px solid @{border.subtle};
+    border-radius: 0px;
 }
 
 #eyeDock #eyeDockHead {
@@ -696,23 +699,8 @@ QLabel#aiHeadTitle {
     font-weight: 600;
 }
 
-QPushButton#aiHeadBtn {
-    background-color: transparent;
-    color: @{text.secondary};
-    border: none;
-    border-radius: 6px;
-    padding: 4px 8px;
-    font-size: 13px;
-}
-
-QPushButton#aiHeadBtn:hover {
-    background-color: @{bg.hover};
-    color: @{text.primary};
-}
-
-QPushButton#aiHeadBtn:pressed {
-    background-color: @{bg.active};
-}
+/* 面板头右边那三颗（objectName 仍是 aiHeadBtn）2026-09-26 起是 IconButton，自己画底与图标，
+   原来这里那套带字按钮的 padding / 底色规则对它不起作用，删了 */
 
 /* 空对话：一句问候 + 几颗可点的示例问题（得到2「Hi, 来和小步聊聊」） */
 QLabel#greeting {
@@ -774,10 +762,12 @@ QLabel#homeNote {
     border-radius: 6px;
 }
 
-/* 快速跳转（Ctrl+K，ui/widgets/quick_switcher.py）：不透明、不做圆角窗（Win7 没开合成时四角是黑的） */
+/* 快速跳转（Ctrl+K，ui/widgets/quick_switcher.py）：不透明（Win7 没开合成时半透明的四角是黑的），
+ * 圆角是切出来的（window_corners.round_corners，2026-09-26），border-radius 只让 1 像素边跟着角走 */
 #quickSwitcher {
     background-color: @{bg.panel};
     border: 1px solid @{border.main};
+    border-radius: 10px;
 }
 
 QLineEdit#switcherInput {

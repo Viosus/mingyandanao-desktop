@@ -17,9 +17,11 @@
    （2026-09-08 用户「拖到表格上没反应」那条），于是拖着在页面上走一遍，
    高亮会一路闪。这里用一个 120ms 的单发定时器兜住：任何 dragEnter/dragMove
    都把它掐掉，只有真的 120ms 没人再报告过位置才关灯。
-   副作用正好是想要的——鼠标停在对话页输入框上时（QTextEdit 自己吃文件拖放，
-   丢下去是插一段路径文字而不是传文件），页面不再有 DragMove，灯就灭了，
-   如实反映「这一下不会落到本页手里」。
+   副作用也说得通——指针停在会话输入框上时页面不再有 DragMove，灯就灭了：
+   那一下由输入框自己收（``prompt_box.ChatInput``，2026-09-26 起把落到框上的文件
+   交回页面 / 会话框，不再插成一行路径文字），页面上的灯本来就不该替它亮。
+   2026-09-15 那版把「丢在输入框上是插一段路径文字」记成了既成事实——那正是
+   后来堵掉的洞，别再照它推论「输入框不收文件」。
 
 2. **子控件也要报位置。**页面自己的 ``dragMoveEvent`` 只在指针压在页面本体上时来。
    给全部子控件装了事件过滤器的页面（接单页），要在过滤器里把
@@ -96,10 +98,18 @@ class PageDragFeedback:
         self.page_drag_over(False)
         super().dragLeaveEvent(event)
 
-    def dropEvent(self, event) -> None:  # noqa: N802
-        """收下文件：先关灯（立刻，不走延迟），再交给子类。"""
+    def page_drop_done(self) -> None:
+        """文件已经收下：立刻关灯，不走延迟——文件都到手了，灯还亮着是在说假话。
+
+        本模块的 ``dropEvent`` 调它；落在输入框上的那条路（``prompt_box.ChatInput`` 发出
+        ``files_dropped`` 之后）也调它，两条路收下文件之后页面的样子一致。
+        """
         self._drag_off_timer().stop()
         self._set_drag_over(False)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        """收下文件：先关灯（立刻，不走延迟），再交给子类。"""
+        self.page_drop_done()
         paths = [u.toLocalFile() for u in event.mimeData().urls()
                  if u.isLocalFile() and u.toLocalFile()]
         if not paths:

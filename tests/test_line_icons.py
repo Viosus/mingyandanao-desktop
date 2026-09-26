@@ -95,3 +95,81 @@ def test_module_contains_no_pictographs() -> None:
 
     src = (ROOT / "ui" / "widgets" / "line_icons.py").read_text(encoding="utf-8")
     assert not _pictograph_in(src)
+
+
+# ---------------------------------------------------------------- 2026-09-26 文字键换图标键
+
+def test_the_icons_for_the_replaced_text_buttons_exist() -> None:
+    """删除 / 复制 / 改 / 存 / 下载 / 上传 / 外部打开 / 归到 / 放大缩小 / 左右转 / 功能栏 / 原始大小
+    ——换掉文字键要用的名字一个都不能少（少一枚就是一颗什么都不画的空键）。"""
+    for name in ("trash", "copy", "edit", "save", "download", "upload", "open-external", "link",
+                 "zoom-in", "zoom-out", "rotate-left", "rotate-right", "panel-right", "actual-size"):
+        assert name in line_icons.ICON_NAMES, name
+
+
+def test_icon_button_label_keeps_the_old_text_in_the_accessible_name() -> None:
+    """`label=` 是换掉的那颗文字键原来写的字：读屏名就是它，tooltip 是「它：一句说明」；
+    只给 label 不给 tooltip 时两边同一个字（不许空着）。"""
+    btn = line_icons.IconButton("trash", "删除文件：删档案记录，原件不动", label="删除文件")
+    assert btn.accessibleName() == "删除文件"
+    assert btn.toolTip() == "删除文件：删档案记录，原件不动"
+    assert btn.text() == ""
+    bare = line_icons.IconButton("copy", label="复制纪要")
+    assert bare.accessibleName() == bare.toolTip() == "复制纪要"
+
+
+def _icon_buttons(root) -> list:
+    return [b for b in root.findChildren(line_icons.IconButton)]
+
+
+def _assert_every_icon_button_says_what_it_does(page, where: str, converted=()) -> None:
+    buttons = _icon_buttons(page)
+    assert buttons, f"{where}上一颗图标键都没有"
+    for b in buttons:
+        assert b.accessibleName(), f"{where}：{b.icon_name()} 没有读屏名"
+        assert b.toolTip(), f"{where}：{b.icon_name()}（{b.accessibleName()}）没有悬停提示"
+        assert b.text() == "", f"{where}：{b.icon_name()} 图标键上不该写字"
+    names = {b.accessibleName(): b for b in buttons}
+    for want in converted:
+        assert want in names, (where, want, sorted(names))
+        # 换掉的文字键：tooltip 以原来那几个字开头，后面接一句说明
+        tip = names[want].toolTip()
+        assert tip.startswith(want + "："), (where, want, tip)
+
+
+def test_every_converted_icon_button_on_the_pages_has_a_name_and_a_tooltip(tmp_path) -> None:
+    """资源 / 对话 / 知识库三页上每一枚 IconButton 都说得出自己是干什么的（读屏名 + 悬停提示）。
+
+    换掉的文字键（导入资料、新建合同号、更多、检索、清除、客户资料、文件那一排、功能栏、停止……）
+    键上没有字，全靠这两样；漏一样就是一枚没人看得懂的灰图标。conftest 已把库隔离到临时目录。
+    """
+    from activity.chat_activity import ChatActivity
+    from activity.kb_activity import KbActivity
+    from activity.orders_activity import OrdersActivity
+
+    orders = OrdersActivity()
+    orders._exec_dialogs = False                     # noqa: SLF001
+    orders._confirm_dialogs = False                  # noqa: SLF001
+    _assert_every_icon_button_says_what_it_does(
+        orders, "资源页",
+        converted=("导入资料", "新建合同号", "更多", "检索", "清除", "客户资料",
+                   "用电脑程序打开", "归到合同号", "改单据类型", "同步到云端", "删除文件"))
+
+    chat = ChatActivity()
+    _assert_every_icon_button_says_what_it_does(
+        chat, "对话页", converted=("停止", "在工作台打开", "新建对话", "对话历史"))
+    assert "功能栏" in {b.accessibleName() for b in _icon_buttons(chat)}
+    assert chat._send_btn.accessibleName() == "发送"                    # noqa: SLF001
+    assert chat._send_btn.toolTip().startswith("发送：")               # noqa: SLF001
+    # 功能栏那枚是可勾选的：功能栏藏着时不勾、提示说「显示」；露出来就勾上、说「收起」
+    assert chat._panel_btn.isCheckable()                               # noqa: SLF001
+    chat._sync_panel_btn()                                             # noqa: SLF001
+    assert not chat._panel_btn.isChecked()                             # noqa: SLF001
+    assert chat._panel_btn.toolTip().startswith("显示功能栏")           # noqa: SLF001
+    chat._side_panel.set_pinned(True)                                  # noqa: SLF001
+    chat._sync_panel_btn()                                             # noqa: SLF001
+    assert chat._panel_btn.isChecked()                                 # noqa: SLF001
+    assert chat._panel_btn.toolTip().startswith("收起功能栏")           # noqa: SLF001
+
+    kb = KbActivity()
+    _assert_every_icon_button_says_what_it_does(kb, "知识库", converted=("检索",))

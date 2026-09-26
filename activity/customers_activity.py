@@ -531,6 +531,8 @@ class CustomersActivity(PageActivity):
         top.setSpacing(T.px(8))
         self._back_btn = QPushButton(BACK_TEXT)
         set_btn_role(self._back_btn, "ghost")
+        # 返回键不出按下的波纹（2026-09-26 用户点名的例外，判据在 ui/widgets/press_feedback.py）
+        self._back_btn.setProperty("pressFeedback", "off")
         bind_icon(self._back_btn, "chevron-left")
         self._back_btn.clicked.connect(lambda _c=False: self._on_back())
         top.addWidget(self._back_btn)

@@ -659,4 +659,6 @@ def test_the_chat_page_calls_ai_conversations_dui_hua_not_hui_hua() -> None:
             if text and "会话" in text.replace("会话记录", ""):
                 seen.append(f"{type(w).__name__}: {text!r}")
     assert not seen, "\n".join(seen)
-    assert chat._sessions_btn.text() == "对话历史"                   # noqa: SLF001
+    # 开关是面板头上那枚图标键（2026-09-26 起列表开在右边那一列，左边缘浮出的那颗按钮删了），
+    # 读屏名就是它原来写的字
+    assert chat._header._history_btn.accessibleName() == "对话历史"   # noqa: SLF001

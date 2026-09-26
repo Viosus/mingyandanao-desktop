@@ -327,22 +327,21 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._crumb_more.clicked.connect(self._show_crumb_menu)
         head.addWidget(self._crumb_more)
         head.addStretch(0)
-        self._import_btn = QPushButton("导入资料")
-        set_btn_role(self._import_btn, "primary")
+        # 顶栏三颗 2026-09-26 起是图标键（用户「系统性的查找可以替换成图标的按键」）：字进读屏名，
+        # 悬停提示是「那几个字：一句说明」；界面上的话说「点顶栏的「导入资料」图标」
         # 2026-09-24 删掉「或从已链接的客户文件夹里挑」：那条入口 2026-09-15 就随本地盘接口一起没了（doc 21 §六-9）
-        self._import_btn.setToolTip("从电脑上选文件，或导入 ERP 导出的客户资料表。在某一单的文件夹里导入的归到"
-                                    "这一单；也可以直接把文件拖到某张卡片上，就导进那一单")
+        self._import_btn = IconButton(
+            "upload", "导入资料：从电脑上选文件，或导入 ERP 导出的客户资料表。在某一单的文件夹里导入的归到"
+                      "这一单；也可以直接把文件拖到某张卡片上，就导进那一单", label="导入资料")
         self._import_btn.clicked.connect(self._show_import_menu)
-        self._new_order_btn = QPushButton("新建合同号")
-        set_btn_role(self._new_order_btn, "ghost")
-        self._new_order_btn.setToolTip("按厂里的规则出一个临时合同号并填进合同号框；ERP 的 JX 号只能采用，不能在这里编")
+        self._new_order_btn = IconButton(
+            "plus", "新建合同号：按厂里的规则出一个临时合同号并填进合同号框；ERP 的 JX 号只能采用，不能在这里编",
+            label="新建合同号")
         self._new_order_btn.clicked.connect(self._new_order_dialog)
-        self._more_btn = QPushButton("更多")
-        set_btn_role(self._more_btn, "ghost")
-        self._more_btn.setToolTip("价目表与报价、交付导出、导出台账、当前范围的全部文件、客户资料")
+        self._more_btn = IconButton("more", "更多：价目表与报价、交付导出、导出台账、当前范围的全部文件、客户资料",
+                                    label="更多")
         self._more_btn.clicked.connect(self._show_more_menu)
         for b in (self._import_btn, self._new_order_btn, self._more_btn):
-            b.setMinimumWidth(b.sizeHint().width())
             head.addWidget(b)
         layout.addLayout(head)
 
@@ -383,11 +382,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                                   "订单按下单日期（ERP 镜像来的没填下单日期，按进入本系统的时间）；"
                                   "任务单按制单日期；列表层的「文件」按登记时间（进了某一单的文件夹就不再按日期筛）")
         self._f_date_to = field("到 2026-12-31")
-        search = QPushButton("检索")
-        set_btn_role(search, "ghost")
+        # 检索 / 清除两颗 2026-09-26 起是图标键（放大镜 / 叉），读屏名仍是「检索」「清除」
+        search = IconButton("search", "检索：按上面填的条件列订单文件夹（在格子里按 Enter 也一样）",
+                            label="检索")
         search.clicked.connect(self.refresh)
-        clear = QPushButton("清除")
-        set_btn_role(clear, "ghost")
+        clear = IconButton("close", "清除：清掉检索栏里的全部条件，列出全部订单文件夹", label="清除")
         clear.clicked.connect(self._clear_filters)
         for col, w in enumerate((self._f_customer, self._f_order_no, self._f_task_no,
                                  self._f_project, self._f_salesman, self._f_grade)):
@@ -784,10 +783,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         col.addWidget(self._summary, stretch=1)
 
         # 客户资料（2026-09-05 用户第 4 条「录入客户信息」）：看 / 录 / 改联系人、电话、地址、开户行…
-        self._customer_btn = QPushButton("客户资料")
-        set_btn_role(self._customer_btn, "ghost")
-        self._customer_btn.setToolTip("查看或录入当前客户的联系人、电话、地址、税号、开户行等；"
-                                      "客户框填的是新名字就新建档案。合同表单的甲方信息从这里带")
+        # 2026-09-26 起是图标键（人像），读屏名仍是「客户资料」
+        self._customer_btn = IconButton(
+            "user", "客户资料：查看或录入当前客户的联系人、电话、地址、税号、开户行等；"
+                    "客户框填的是新名字就新建档案。合同表单的甲方信息从这里带", label="客户资料")
         self._customer_btn.clicked.connect(self.customer_profile_dialog)
         # 换单号（2026-09-06）：临时号 LS → 客户确认后 ERP 出的 JX 号，名下资料不动
         self._rename_order_btn = QPushButton("换合同号")
@@ -902,37 +901,37 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                            "Word 看文字；图纸交给 CAD")
         preview.clicked.connect(lambda: self._preview_file(self._selected_file()))
         bar.addWidget(preview)
-        open_btn = QPushButton("用电脑程序打开")
-        set_btn_role(open_btn, "ghost")
-        open_btn.setToolTip("用电脑上装的程序打开原件：Excel / WPS 开表格，CAD 开图纸，看图软件开图片；"
-                            "改完保存后本系统会把新内容回传云端")
+        # 「预览」留着字（它是这一排的主键），其余五颗 2026-09-26 起是图标键：读屏名是原来的字，
+        # 悬停提示是「那几个字：一句说明」；界面上的话说「点「同步到云端」图标」
+        open_btn = IconButton(
+            "open-external", "用电脑程序打开：用电脑上装的程序打开原件：Excel / WPS 开表格，CAD 开图纸，"
+                             "看图软件开图片；改完保存后本系统会把新内容回传云端", label="用电脑程序打开")
         open_btn.clicked.connect(lambda: self._open_file_row(self._selected_file()))
         bar.addWidget(open_btn)
         # 「打开所在订单文件夹」2026-09-15 删（所有链接本地盘的接口全都弃用）：它把人带去看
         # 本机归档目录或 cache/blobs/ 里的一份缓存；预览 / 用电脑程序打开 / 同步到云端三条正路都在
-        bind = QPushButton("归到合同号")
-        set_btn_role(bind, "ghost")
-        bind.setToolTip("把选中的文件挂到某一单名下。在文件夹里总会问你挂到哪一单"
-                        "（挂回这一单等于没动）；列表层没有当前单时也弹合同号清单让你挑")
+        bind = IconButton(
+            "link", "归到合同号：把选中的文件挂到某一单名下。在文件夹里总会问你挂到哪一单"
+                    "（挂回这一单等于没动）；列表层没有当前单时也弹合同号清单让你挑", label="归到合同号")
         bind.clicked.connect(self.bind_selected_files_to_order)
         bar.addWidget(bind)
         bar.addStretch()
         col.addLayout(bar)
 
         bar2 = QHBoxLayout()
-        kind_btn = QPushButton("改单据类型")
-        set_btn_role(kind_btn, "ghost")
-        kind_btn.setToolTip("把选中文件的单据类型改成合同 / 料单 / 任务单 / 图纸 / 报价 / 未分类；改动进「更改记录」")
+        kind_btn = IconButton(
+            "edit", "改单据类型：把选中文件的单据类型改成合同 / 料单 / 任务单 / 图纸 / 报价 / 未分类；"
+                    "改动进「更改记录」", label="改单据类型")
         kind_btn.clicked.connect(lambda: self._change_doc_kind(self._selected_files()))
         bar2.addWidget(kind_btn)
-        sync_btn = QPushButton("同步到云端")
-        set_btn_role(sync_btn, "ghost")
-        sync_btn.setToolTip("用本地程序（Excel / CAD / Word）改过的文件，把新内容回传云端；没改过的不动")
+        sync_btn = IconButton(
+            "upload", "同步到云端：用本地程序（Excel / CAD / Word）改过的文件，把新内容回传云端；没改过的不动",
+            label="同步到云端")
         sync_btn.clicked.connect(self.sync_files_to_cloud)
         bar2.addWidget(sync_btn)
-        delete = QPushButton("删除文件")
-        set_btn_role(delete, "ghost")
-        delete.setToolTip("删档案记录、解析出的内容和数据盘上的归档副本；客户目录里的原件不动")
+        delete = IconButton(
+            "trash", "删除文件：删档案记录、解析出的内容和数据盘上的归档副本；客户目录里的原件不动",
+            label="删除文件")
         delete.clicked.connect(self.delete_selected_files)
         bar2.addWidget(delete)
         bar2.addStretch()
@@ -1815,7 +1814,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 要改变看到的范围得明确点一下——筛选会让别的订单从眼前消失，不该是误触的结果。
         i = self._order_row_index(anchor) if anchor is not None else -1
         act = menu.addAction("只看这一单", run(lambda: self._filter_by_order_row(i)))
-        act.setToolTip("把这一单的合同号填进检索栏，只看它；要看全部点「清除」")
+        act.setToolTip("把这一单的合同号填进检索栏，只看它；要看全部点检索栏的「清除」图标")
         only_one(act, i >= 0)
         customer = str((anchor or {}).get("customer") or "").strip()
         act = menu.addAction(f"只看客户「{customer}」" if customer else "只看这个客户",
@@ -2134,7 +2133,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         finally:
             self._syncing_files = False
         if not files:
-            note = f"{self._where_text()}还没有文件。点「导入资料」导进来。"
+            note = f"{self._where_text()}还没有文件。点顶栏的「导入资料」图标导进来。"
         else:
             note = f"共 {len(files)} 份，双击预览"
         self._files_note.setText(note)
@@ -2355,7 +2354,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if not candidates:
             # 列不出 ≠ 没有：连不上库时候选表是空的，不能让人去「新建合同号」（2026-09-15）
             self._hint.setText(f"列不出合同号：打不开数据库——{self._db_why}" if self._db_why
-                               else "库里还没有合同号，先点「新建合同号」。")
+                               else "库里还没有合同号，先点顶栏的「新建合同号」图标。")
             return None, False
         if not self._exec_dialogs:
             # 离屏 / 测试：模态框 exec 会卡住事件循环，如实说该怎么做（口径同 _new_order_dialog）
@@ -3308,7 +3307,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         name = (name or "").strip() or self.current_customer() or self._f_customer.text().strip()
         if not name:
-            said = "在检索栏「客户」里填客户名（已有的会补全，新客户直接填全名）再点「客户资料」。"
+            said = "在检索栏「客户」里填客户名（已有的会补全，新客户直接填全名）再点「订单概况」里的「客户资料」图标。"
             self._hint.setText(said)
             return said
         try:
@@ -3461,7 +3460,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                       f"先出一个临时号占位，出完的{what}发给客户确认；"
                       "客户确认、ERP 录入拿到 JX 号之后，回来把合同号改成那个号就行。")
             if not self._exec_dialogs:
-                said = ("这一单还没有合同号。点「新建合同号」出一个临时号（或在合同号框里填完整合同号），"
+                said = ("这一单还没有合同号。点顶栏的「新建合同号」图标出一个临时号（或在合同号框里填完整合同号），"
                         f"再点「导出{what}」。要导整张台账清单的话，点提示条上的「导出台账」。")
                 self._hint.setText(said)
                 self._bar.show_hint("还没有合同号。", alt_action="导出台账", alt_signal="export_ledger")
@@ -4091,7 +4090,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             orders = links.orders_for_picker(conn)
             if not orders:
-                return ("库里还没有订单，没法归属。先点「新建合同号」建一个，"
+                return ("库里还没有订单，没法归属。先点顶栏的「新建合同号」图标建一个，"
                         "再回来移动。")
             labels = ["（取消归属）"] + [
                 f"{o['customer'] or '未提供客户'} · {o['contract_no'] or '无合同号'}"
@@ -4198,7 +4197,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             said.append("沟通记录页签已下线；沟通记录仍可通过 AI 查询")
         elif focus == "import":
             self._import_btn.setFocus()
-            said.append("点「导入资料」选择要导入的文件")
+            said.append("点顶栏的「导入资料」图标选择要导入的文件")
         elif focus == "export":
             # 报价页「报价完成，回去出单」跳回来：接着出**当初点的那一种**（2026-09-05 第 2 条；
             # 2026-09-14 起订单与合同是两个出口，`doc` 带着当初点的是哪一个）

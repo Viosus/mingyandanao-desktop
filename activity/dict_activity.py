@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from activity.knowledge_header import KnowledgeHeader
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.line_icons import IconButton
 from ui.widgets.table_menu import install_row_menu
 
 _STATUS_ZH = {"seed": "种子", "pending": "待确认", "confirmed": "已确认"}
@@ -207,8 +208,8 @@ class DictActivity(PageActivity):
             self._r_status.addItem(zh, k)
         self._r_keyword = QLineEdit()
         self._r_keyword.setPlaceholderText("话术关键词…")
-        search = QPushButton("检索")
-        set_btn_role(search, "ghost")
+        # 检索 2026-09-26 起是放大镜图标键（读屏名仍是「检索」）；确认 / 删除选中带字——它们改库
+        search = IconButton("search", "检索：按上面的工序、状态、关键词列话术", label="检索")
         search.clicked.connect(self.refresh_remarks)
         confirm = QPushButton("确认选中")
         set_btn_role(confirm, "primary")
@@ -281,7 +282,7 @@ class DictActivity(PageActivity):
         av.addWidget(tip)
         v.addWidget(add_box)
 
-        self._r_hint = QLabel("点「检索」加载话术库。")
+        self._r_hint = QLabel("点「检索」图标加载话术库。")
         self._r_hint.setProperty("class", "infoText")
         v.addWidget(self._r_hint)
         return page
@@ -477,8 +478,7 @@ class DictActivity(PageActivity):
         bar = QHBoxLayout()
         self._s_keyword = QLineEdit()
         self._s_keyword.setPlaceholderText("规矩关键词…")
-        search = QPushButton("检索")
-        set_btn_role(search, "ghost")
+        search = IconButton("search", "检索：按关键词列规矩", label="检索")
         search.clicked.connect(self.refresh_skills)
         confirm = QPushButton("确认选中")
         set_btn_role(confirm, "primary")
@@ -636,11 +636,10 @@ class DictActivity(PageActivity):
         self._d_variant.setPlaceholderText("变体写法（如：歇甲城）")
         self._d_standard = QLineEdit()
         self._d_standard.setPlaceholderText("标准名（如：昌平区北七家镇歇甲庄村(A地块)）")
-        add = QPushButton("添加")
-        set_btn_role(add, "primary")
+        # 添加 / 刷新 2026-09-26 起是图标键（加号 / 转圈箭头），读屏名仍是「添加」「刷新」
+        add = IconButton("plus", "添加：把左边填的变体写法与标准名存进词典", label="添加")
         add.clicked.connect(self._add_dict_entry)
-        refresh = QPushButton("刷新")
-        set_btn_role(refresh, "ghost")
+        refresh = IconButton("refresh", "刷新：重新从库里列一遍词典", label="刷新")
         refresh.clicked.connect(self.refresh_dict)
         delete = QPushButton("删除选中")
         set_btn_role(delete, "fail")

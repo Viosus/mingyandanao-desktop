@@ -45,7 +45,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
-    QPushButton,
     QSizePolicy,
     QStackedWidget,
     QTableWidget,
@@ -206,10 +205,9 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._filter_note = _NoteLabel("homeFilterNote")
         self._filter_note.hide()
         head.addWidget(self._filter_note)
-        self._clear_btn = QPushButton("清除")
+        # 「清除」2026-09-26 起是一枚叉的图标键（objectName 照旧叫 homeClearFilter），读屏名仍是「清除」
+        self._clear_btn = IconButton("close", "清除：清掉资源页上的筛选条件，列出全部订单文件夹", label="清除")
         self._clear_btn.setObjectName("homeClearFilter")
-        self._clear_btn.setFlat(True)
-        self._clear_btn.setToolTip("清掉资源页上的筛选条件，列出全部订单文件夹")
         self._clear_btn.clicked.connect(self._on_clear_filters)
         self._clear_btn.hide()
         head.addWidget(self._clear_btn)
@@ -480,7 +478,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         elif not self._listed:
             text = ""                      # 还没列过：没查过的事不下结论
         elif flt:
-            text = f"按现在的筛选列出来 0 个订单文件夹（{flt}）。点上面的「清除」看全部。"
+            text = f"按现在的筛选列出来 0 个订单文件夹（{flt}）。点上面的「清除」图标看全部。"
         else:
             text = EMPTY_TEXT
         self._grid.set_empty_text(text)

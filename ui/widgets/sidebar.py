@@ -399,6 +399,11 @@ class Sidebar(QFrame):
 
         self._apply_width()
         self.refresh_identity()
+        # 按下的波纹：只接得上「收起侧栏」那一颗——导航项 / 搜索 / 头像块按 objectName 排除
+        # （用户点名侧栏不要，名单在 press_feedback.EXCLUDED）
+        from ui.widgets import press_feedback
+
+        press_feedback.attach(self)
 
     # ---- 导航项 ----
 

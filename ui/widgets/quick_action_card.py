@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QWidget
 
 from bll.widgets.theme import T
 from ui.widgets.line_icons import paint_icon, token_color
+from ui.widgets.press_feedback import press_offset
 
 
 class QuickActionCard(QAbstractButton):
@@ -47,6 +48,8 @@ class QuickActionCard(QAbstractButton):
             painter.setPen(QPen(token_color("accent.primary" if hover else "border.ctrl"), 1.0))
             painter.setBrush(token_color("bg.hover" if self.isDown() else "bg.card"))
             painter.drawRoundedRect(r, T.px(8), T.px(8))
+            # 按下去圆底、图标与两行字一起往下挪一格，卡的底不动（2026-09-26「按键会往里凹」）
+            painter.translate(0, press_offset(self))
 
             d = float(T.px(34))
             circle = QRectF((self.width() - d) / 2, T.px(14), d, d)

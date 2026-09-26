@@ -21,7 +21,9 @@
   Qt 当场 qFatal（「QThread: Destroyed while thread is still running」，进程 0xC0000409 退出）：
   云库卡住时按 Ctrl+K、Esc、马上退出，就是这个结局（2026-09-24 复核实测）。
 - 查不出来的那一组明说「X 列不出来：原因」，**不说「没有」**。
-- 不透明、不做圆角窗（Win7 没开合成时半透明的四角是黑的），一扇普通的无边框对话框。
+- 不透明（Win7 没开合成时半透明的四角是黑的），一扇普通的无边框对话框；圆角**切**出来的
+  （`window_corners.round_corners`：Win11 请合成器切、别处退回遮罩，`showEvent` / `resizeEvent` 各切一次
+  ——2026-09-26 用户拍板只给无边框顶层窗切圆角）。
   **右上角有一颗「关闭」**（2026-09-24 复核）：无边框、模态，窗外点不动，原先只有 Esc 与
   「选一条」两条出路，拿鼠标点侧栏「搜索」打开它的人找不到怎么关。
 """
@@ -42,9 +44,14 @@ from PySide6.QtWidgets import (
 
 from bll.widgets.theme import T
 from ui.widgets.line_icons import IconButton
+from ui.widgets.window_corners import round_corners
 
 #: 打字之后停多久再查（毫秒）与每组最多几条。代码里一份缺省，config/ui.example.yaml 的 search 段同值。
 SEARCH_DEFAULT = {"debounce_ms": 200, "per_group": 6}
+#: 切圆角用的半径（像素）。**不过 `T.px`**：base.qss 里 `#quickSwitcher` 的 `border-radius: 10px`
+#: 不随字号缩放（loader 只缩 font-size / min-height / max-height），遮罩要切得和它一样大——
+#: 切大了，QSS 画的那 1px 描边在四个角上会被遮罩裁掉
+CORNER_RADIUS = 10
 
 _ROLE_HIT = Qt.ItemDataRole.UserRole + 1
 
@@ -161,6 +168,10 @@ class QuickSwitcher(QDialog):
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
         self._debounce.timeout.connect(self._start_search)
+        # 按下的波纹：这扇窗不经过任何页面的 `wire_button_cursors`（壳层现建现弹），自己接
+        from ui.widgets import press_feedback
+
+        press_feedback.attach(self)
         self._render()
         if self._run_search:
             self._start_search()
@@ -349,7 +360,13 @@ class QuickSwitcher(QDialog):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        round_corners(self, CORNER_RADIUS)
         self._input.setFocus()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # 遮罩是按此刻的大小切的，窗变了它不跟着变（合成器切的那条路重切是空操作）
+        round_corners(self, CORNER_RADIUS)
 
     def hideEvent(self, event) -> None:  # noqa: N802
         # 窗口收起来了（回车选中 / Esc / 点「关闭」）：还没到点的防抖不许再起一个查询线程

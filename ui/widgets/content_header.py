@@ -55,6 +55,11 @@ class ContentHeader(QFrame):
         row.addWidget(self._chat_btn)
 
         self.set_back_enabled(False)
+        # 按下的波纹：这一条不在任何页面的 `wire_button_cursors` 射程里（壳层直接建它），自己接。
+        # 返回键按名字（contentBack）排除在外，只接右边那两颗图标键
+        from ui.widgets import press_feedback
+
+        press_feedback.attach(self)
 
     def _on_chat_clicked(self) -> None:
         # 勾不勾由壳层按真实状态回写（set_chat_open），这里先还原，免得开没开成都亮着

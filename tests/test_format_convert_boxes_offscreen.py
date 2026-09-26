@@ -549,3 +549,11 @@ def test_products_column_has_no_persistent_note(page, tmp_path) -> None:
     assert "可以直接拖出去" in said
     page._add_product(str(tmp_path / "b.xlsx"), "Excel")           # noqa: SLF001
     assert page._hint.text().count("可以直接拖出去") == 1            # noqa: SLF001 - 第二份不再重复
+
+
+def test_products_tooltip_names_the_save_button_by_its_real_text(page) -> None:
+    """那句「选中后点「X」会登记进这一单并上云」点的名要取键上真写的字（2026-09-26 复核：
+    原先写死「存进本单」，键上写的是「存进本单（云文件夹）」，人照着找不到）。"""
+    label = page._save_btn.text()                                  # noqa: SLF001
+    assert label and "（" in label, "这颗键上的字带着括号，正是写死的那句会对不上的地方"
+    assert f"点「{label}」" in page._products.toolTip()             # noqa: SLF001

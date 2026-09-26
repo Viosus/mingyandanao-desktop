@@ -49,6 +49,7 @@ from ui.styles.loader import set_btn_role
 from ui.widgets.brain.status_chip import StatusChip
 from ui.widgets.flow_label import FlowLabel
 from ui.widgets.line_icons import IconButton, paint_icon, token_color
+from ui.widgets.press_feedback import press_offset
 
 #: 播放条右边两颗文字键
 MINUTES_LINK = "纪要"
@@ -232,6 +233,8 @@ class PlayMark(QAbstractButton):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(token_color(token))
             painter.drawEllipse(r)
+            # 按下去三角往下挪一格、圆底不动（2026-09-26「按键会往里凹」，口径在 press_feedback）
+            painter.translate(0, press_offset(self))
             cx, cy, s = r.center().x(), r.center().y(), r.width()
             tri = QPolygonF([QPointF(cx - s * 0.16, cy - s * 0.24),
                              QPointF(cx + s * 0.26, cy),

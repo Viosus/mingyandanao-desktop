@@ -227,7 +227,9 @@ def test_the_header_row_is_the_one_the_spec_named(home) -> None:
     assert "订单文件夹" in [lb.text() for lb in home.findChildren(QLabel)]
     assert home._refresh_btn.toolTip() and home._sort_btn.toolTip()   # noqa: SLF001
     assert "筛选" in home._filter_btn.toolTip()                        # noqa: SLF001
-    assert home._clear_btn.text() == "清除"                             # noqa: SLF001
+    # 「清除」2026-09-26 起是一枚叉的图标键：字在读屏名里，悬停提示带一句说明
+    assert home._clear_btn.accessibleName() == "清除"                   # noqa: SLF001
+    assert home._clear_btn.toolTip().startswith("清除：")                # noqa: SLF001
     assert home._count_badge.isHidden(), "没列过就不写数"                  # noqa: SLF001
     assert home._current_note.isHidden() and home._filter_note.isHidden()  # noqa: SLF001
     assert home._clear_btn.isHidden()                                  # noqa: SLF001

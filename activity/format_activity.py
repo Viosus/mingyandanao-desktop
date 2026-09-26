@@ -635,7 +635,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             what = {"scan": "图片或扫描件 PDF 料单",
                     "drawing": "DXF / DWG 图纸"}.get(which, "文件")
             hint.setText(f"合同号「{ctx.get('order_no') or ''}」的文件夹里还没有{what}。"
-                         "先在资源页把文件拖到这一单的卡片上（或点「导入资料」）。")
+                         "先在资源页把文件拖到这一单的卡片上（或点顶栏的「导入资料」图标）。")
             return
         from bll.files_open import best_path
 
@@ -1664,10 +1664,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         self._products = FileDragTable(0, 3)
         self._products.setHorizontalHeaderLabels(["时间", "格式", "文件名"])
-        # 怎么用这一栏进 tooltip（2026-09-25 用户拍板：常驻的备注全砍）；
-        # 「转了几份」那句结果由 `_add_product` 写进提示条
-        self._products.setToolTip("双击打开；按住一行可以直接拖到资源管理器或聊天窗口；"
-                                  "选中后点「存进本单」会登记进这一单并上云")
+        # 怎么用这一栏进 tooltip（2026-09-25 用户拍板：常驻的备注全砍），写在下面那颗键建出来
+        # 之后——句里点的名要取键上真写的字；「转了几份」那句结果由 `_add_product` 写进提示条
         self._products.verticalHeader().setVisible(False)
         self._products.setAlternatingRowColors(True)
         self._products.horizontalHeader().setStretchLastSection(True)
@@ -1686,6 +1684,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
                                   "登记走 stores.register_export，不是往某个目录里拷一份。")
         self._save_btn.clicked.connect(self._save_selected_to_order)
         bv.addWidget(self._save_btn)
+        self._products.setToolTip("双击打开；按住一行可以直接拖到资源管理器或聊天窗口；"
+                                  f"选中后点「{self._save_btn.text()}」会登记进这一单并上云")
         return box
 
     def _save_selected_to_order(self) -> str:

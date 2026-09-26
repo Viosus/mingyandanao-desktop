@@ -9,6 +9,18 @@
 
 对话内核在 bll/ai/chat_service.py（QThread 包装 bll/ai/stream.py），本页只做界面。
 llm mock=true 时全流程可离线演示。
+
+右边那一列（2026-09-26 用户「对话历史的展开放到 ai 会话的右边」）：对话历史与功能栏
+**竖着叠在消息流右侧同一列里**（`#chatRightColumn`，最宽取功能栏那份 `PANEL_WIDTH`）——
+上半是对话历史（开始新对话 / 维护模式对话… / 列表），下半是功能栏；两样各有各的开关
+（面板头的「对话历史」= `toggle_history`、输入框那排的「功能栏」键），列本身没有开关，
+哪一样露着它就露着，两样都藏着它就整列不占位（`_sync_right_col`）。
+**列的宽度让着消息列**：对话摆在右半边 AI 栏（最窄 320px）或眼睛的小窗（缺省 400px）里时，
+一根 240px 的定宽柱子会把消息列压到输入框那一排都摆不下、发送键伸到页面外面去（2026-09-26
+复核实见：320px 时列右边超出页面 80px）。所以列宽 = min(PANEL_WIDTH, 页宽 − 消息列的最小宽)；
+让到 `_COL_MIN_W` 以下就整列藏起来，并在输入框下面那一行说一句为什么——**绝不静默裁掉**。
+**2026-09-15 / 09-23 那套「最左边缘悬浮触发带 + 浮出的『对话历史』按钮 + 鼠标移开自动收」
+随之退役**：那两次拍板被这一次推翻，`ui/widgets/arrow_marks.EdgeArrowTab` 一并删了。
 """
 
 from __future__ import annotations
@@ -27,8 +39,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
-    QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -39,8 +49,8 @@ from activity._base import PageActivity
 from activity.form_flow import FormFlowMixin
 from bll.ai.chat_service import ChatService, TurnState
 from bll.ai.stream import ChatResumeWorker, ChatTurnWorker
+from bll.widgets.theme import T
 from ui.styles.loader import (
-    apply_message_box_style,
     refresh_style,
     set_btn_role,
     wire_button_cursors,
@@ -54,7 +64,10 @@ from ui.widgets.chat_bubbles import (
     ToolStrip,
 )
 from ui.widgets.busy_spinner import BusySpinner
+from ui.widgets.chat_side_panel import PANEL_WIDTH, ChatSidePanel
 from ui.widgets.drag_feedback import PageDragFeedback
+from ui.widgets.line_icons import IconButton
+from ui.widgets.prompt_box import ChatInput, SendButton
 
 def _session_label(title: str, mode: str) -> str:
     """会话在列表里的显示名。维护模式加纯文字前缀（铁律 5 禁图形记号）。
@@ -68,6 +81,20 @@ def _session_label(title: str, mode: str) -> str:
 _INPUT_MIN_H = 44
 _INPUT_MAX_H = 168        # 约 8 行，再多就滚动
 _MESSAGE_SPACING = 18     # 消息间距：Claude 的呼吸感靠这个
+
+#: 消息列（面板头 + 消息流 + 输入区）至少要留多宽，右边那一列才许占位。
+#: 真正的下限**现算**（`_main_min_width`）：输入区那一行的 `minimumSizeHint()`——两边 28px 留白
+#: 加上加号 / 功能栏 / 转圈 / 发送那几颗键，2026-09-26 量出来是 204px；面板头那一条也算进去。
+#: 这个数只是现算那份的地板：字号缩放、多一颗键都由现算跟着走，但不许低于它——一行消息
+#: 至少得挤得下几个字。**输入框下面那行提示不参与**：写进去的那句话会把一行的最小宽撑大，
+#: 拿它算就成了「一说这一栏太窄、它就更窄」的循环。
+_MAIN_MIN_W = 204
+#: 右边那一列窄到这个数以下就不摆了：对话历史的一行标题、功能栏的一颗快捷键都放不下，
+#: 硬摆出来只剩半截字。此时列整个藏起来、输入框下面那一行说一句为什么（不许静默裁掉）。
+_COL_MIN_W = 160
+#: 列放不下时写在输入框下面那一行的话。清掉时只认这一句——那一行还写「打不开数据库」
+#: 这类动作结果，不是自己写的一个字不动。
+_NARROW_NOTE = "这一栏太窄，对话历史 / 功能栏放不下；把明言AI 栏拉宽一点"
 
 #: 「挂到哪一单」那扇窗里按了取消。**不能用 None 表示**——None 是一个正经的选择
 #: （「先不挂单」），两者混在一起就会把「他不想导了」做成「导，但不挂单」。
@@ -113,18 +140,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         self._sidebar = self._build_sidebar()
-        root.addWidget(self._build_edge_trigger())
-        root.addWidget(self._sidebar)
         root.addWidget(self._build_main(), stretch=1)
-
-        # 右侧功能栏（用户反馈第 6 条）。对话够宽时才露出来——400px 的常驻栏里
-        # 再塞一根右栏会把消息列压到没法读。
-        from ui.widgets.chat_side_panel import ChatSidePanel
-
-        self._side_panel = ChatSidePanel()
-        self._side_panel.navigate.connect(self.navigate)
-        self._side_panel.ask.connect(self.prefill_input)
-        root.addWidget(self._side_panel)
+        # 右边那一列：对话历史在上、功能栏在下（2026-09-26 用户「对话历史的展开放到 ai 会话的右边」）
+        root.addWidget(self._build_right_column())
         wire_button_cursors(self)
         self._input.installEventFilter(self)
         self._compact = False
@@ -140,19 +158,21 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         #: 本轮调过的工具名（右侧功能栏显示）
         self._turn_tools: list = []
         self.setAcceptDrops(True)        # 文件可以直接拖进对话
-        # 会话历史默认收起（v0.4.1 用户拍板：不要默认开启）。开关现在挂在最左边缘，
-        # 鼠标靠过去才浮出那颗「会话」按钮（2026-09-15）。
+        # 会话历史默认收起（v0.4.1 用户拍板：不要默认开启）。开关是面板头上的「对话历史」
+        # （toggle_history），列表开在右边那一列的上半（2026-09-26）。
         # 置 pinned——resize 的自动逻辑从此不碰它，开关全听人的。
         self._sidebar.hide()
         self._sidebar_pinned = True
-        self._sidebar.installEventFilter(self)
+        self._sync_right_col()
 
-    # ---------------- 侧栏 ----------------
+    # ---------------- 右边那一列：对话历史 + 功能栏 ----------------
 
     def _build_sidebar(self) -> QWidget:
+        """对话历史那半（开始新对话 / 维护模式对话… / 列表）。宽度不自己定——2026-09-26 起它是
+        右边那一列的上半，跟着列走（原先 `setFixedWidth(212)`，比功能栏窄一截，叠在同一列里
+        就会露出一条底色）。"""
         panel = QFrame()
         panel.setObjectName("sessionPanel")
-        panel.setFixedWidth(212)
         v = QVBoxLayout(panel)
         v.setContentsMargins(10, 14, 10, 12)
         v.setSpacing(8)
@@ -225,6 +245,20 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if session_id == self._session_id:
             self._session_titled = True
 
+    def _delete_confirm(self, label: str, n: int):
+        """删对话前那扇确认小窗。单独拆出来是给 `tools/win7_dialog_sweep.py` 真 exec 一遍用的
+        ——`_delete_session` 弹的就是它建的这一扇，同一份字、同一种键。
+
+        2026-09-26 从 QMessageBox 换成 `ConfirmDialog`（QDialog）：前者在 PySide2 + offscreen 上
+        必段错误，Win7 弹窗关一次都没真 exec 过它；危险动作缺省焦点在「取消」，手滑回车不删。
+        """
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        return ConfirmDialog(
+            self, "确认删除",
+            f"删除对话「{label}」？\n连同里面的 {n} 条对话记录一起删掉，删除后不可恢复。",
+            confirm_text="删除", cancel_text="取消", danger=True)
+
     def _delete_session(self, session_id: int, item: QListWidgetItem) -> None:
         """删会话。**必须先确认**（用户反馈第 2 条明确要求），删完不可恢复。"""
         assert self._service is not None
@@ -234,16 +268,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             # 没登录时这里先抛，连确认框都弹不出来——「点了没反应」（2026-09-15）
             self._hint.setText(f"打不开数据库，删不了：{exc}")
             return
-        box = QMessageBox(self)
-        box.setWindowTitle("确认删除")
-        box.setText(f"删除对话「{item.text()}」？"
-                    f"{chr(10)}连同里面的 {n} 条对话记录一起删掉，删除后不可恢复。")
-        box.setStandardButtons(QMessageBox.StandardButton.Cancel
-                               | QMessageBox.StandardButton.Ok)
-        box.button(QMessageBox.StandardButton.Ok).setText("删除")
-        box.button(QMessageBox.StandardButton.Cancel).setText("取消")
-        apply_message_box_style(box)
-        if box.exec() != QMessageBox.StandardButton.Ok:
+        # 直接比 1（= Accepted）：枚举转 int 在 PySide2 / PySide6 上口径不一，数字两边都认
+        if int(self._delete_confirm(item.text(), n).exec()) != 1:
             return
 
         try:
@@ -263,15 +289,18 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._reload_sessions()
         self._hint.setText(said)
 
-    #: 低于这个宽度就收起会话列表。
-    #: v0.2 起对话常驻左侧约 400px，而会话列表占死 212px——不收起来的话消息列
-    #: 只剩 ~140px，一行挤不下四个字（2026-08-28 截图实见）。
+    #: `_sync_compact` 的门槛：页宽低于它记 `_compact = True`，并且**只在对话历史没被人定死时**
+    #: 才顺手把历史收起来——而 `_build` 一上来就置 `_sidebar_pinned = True`（v0.4.1「任何栏都
+    #: 不自动开、不自动收」），所以这一下实际不会触发；留着是因为几处调用方（测试）按它模拟宽窄。
+    #: 「消息列别被压扁」这件事由 `_sync_right_col` 管：右边那一列先让宽，让到 `_COL_MIN_W`
+    #: 以下就整列藏起来并说一句（2026-09-26）。数字沿用 2026-08-28 那次截图定的 560。
     _COMPACT_W = 560
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._sync_compact(self.width())
-        self._place_sessions_btn()      # 浮动按钮不在布局里，得自己跟着窗口走
+        # 右边那一列按新宽度重排：够宽就 PANEL_WIDTH，不够先让给消息列，再让不出就整列藏起来并说一句
+        self._sync_right_col()
 
     def _sync_compact(self, width: int) -> None:
         panel = getattr(self, "_side_panel", None)
@@ -287,108 +316,96 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 都按宽度重设一遍可见性，用户点开的会话列表会在下一次拖窗口时被弹回去。
         if not getattr(self, "_sidebar_pinned", False):
             self._sidebar.setVisible(not compact)
-            self._place_sessions_btn()
+            self._sync_right_col()
 
-    # ---------------- 最左边缘的悬浮触发（2026-09-15） ----------------
+    def _build_right_column(self) -> QWidget:
+        """消息流右边那一列：上半对话历史、下半功能栏。
 
-    #: 鼠标离开后多久收（毫秒）。要够长，能撑住「从触发带挪到按钮上」中间那一瞬
-    #: ——那一瞬两个控件都不在鼠标底下，收早了按钮会在手指够到之前消失。
-    _EDGE_HIDE_MS = 400
-    #: 触发带宽度。窄到不占地方，又宽到鼠标往左一甩就能压上；
-    #: 2026-09-23 从 10 提到 14——里面要画得下一个看得清的小箭头。
-    _EDGE_W = 14
-
-    def _build_edge_trigger(self) -> QWidget:
-        """贴着页面最左边的一条窄带：**画着一个小箭头**，点它开合，鼠标靠近也浮出「会话」。
-
-        用户原话（2026-09-15）：「ai 对话界面的对话管理栏做成隐藏的侧边栏，
-        只有鼠标接近了才会出现展开按钮，把会话输入框里的展开按钮删掉」，
-        并拍板「鼠标移开就自动收回去」。
-        **2026-09-23 用户**：「会话管理栏太隐蔽了，藏在左边完全没有图标提示，
-        来一个经典的左侧边栏小箭头做提示。」——在此之前这条带子是
-        `QWidget` + 透明背景、**什么都不画**：一个没有任何提示的热区，
-        只有知道它在那儿的人才找得到。现在它自己是一颗画着箭头的按钮
-        （`ui/widgets/arrow_marks.EdgeArrowTab`，QPainter 自绘，不是箭头字符——
-        铁律 5 管的是文字，`tests/test_plain_text_ui.py` 扫的也是文字）。
-        悬浮那条逻辑一个字没动，只是触发它的东西从此看得见。
-
-        **按钮是页面的子控件、不进布局**：它要浮在消息流上面，进了布局就会把
-        消息列往右挤 —— 那就不叫隐藏侧栏了。位置在 `resizeEvent` 里算。
+        2026-09-26 用户「对话历史的展开放到 ai 会话的右边」。两样各自有开关（面板头的
+        「对话历史」、输入框那排的「功能栏」），列本身没有开关——哪一样露着它就露着，
+        两样都藏着它就整列不占位（`_sync_right_col`）。宽度**最宽**取功能栏那份 `PANEL_WIDTH`：
+        功能栏原本就是这个宽，历史列表原先自己定死 212px，现在跟着列走；页面窄了列先让宽
+        （`_sync_right_col`），功能栏自己那句 `setFixedWidth(PANEL_WIDTH)` 也跟着列改——
+        不改的话列让了宽、功能栏还是 240px，照样从列里伸出去被裁掉。
         """
-        from ui.widgets.arrow_marks import EdgeArrowTab
+        self._side_panel = ChatSidePanel()
+        self._side_panel.navigate.connect(self.navigate)
+        self._side_panel.ask.connect(self.prefill_input)
 
-        edge = EdgeArrowTab(width=self._EDGE_W)
-        edge.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        edge.installEventFilter(self)
-        edge.toggled_by_click.connect(self._toggle_sidebar)
-        self._edge = edge
+        col = QWidget()
+        col.setObjectName("chatRightColumn")
+        # QSS 里给它的底色与左边那条分栏线要靠这一句才画得出来（plain QWidget 缺省不画样式表背景）
+        col.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        col.setFixedWidth(T.px(PANEL_WIDTH))
+        v = QVBoxLayout(col)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(self._sidebar, stretch=1)
+        v.addWidget(self._side_panel, stretch=1)
+        self._right_col = col
+        return col
 
-        self._sessions_btn = QPushButton("对话历史", self)
-        self._sessions_btn.setObjectName("sessionsFloatBtn")
-        set_btn_role(self._sessions_btn, "ghost")
-        self._sessions_btn.setToolTip("收起或展开左边的对话历史列表")
-        self._sessions_btn.clicked.connect(self._toggle_sidebar)
-        self._sessions_btn.installEventFilter(self)
-        self._sessions_btn.hide()
+    def _main_min_width(self) -> int:
+        """消息列至少要留多宽（像素）：输入区那一行与面板头的最小宽现算，与 `_MAIN_MIN_W` 取大。
 
-        #: 收起用的单发定时器：谁被鼠标碰到就掐掉它，谁被离开就重新起表
-        self._edge_timer = QTimer(self)
-        self._edge_timer.setSingleShot(True)
-        self._edge_timer.timeout.connect(self._collapse_after_hover)
-        return edge
-
-    def _place_sessions_btn(self) -> None:
-        """把浮出来的按钮摆在左边缘、竖向居中；顺手让边上那个箭头指对方向。
-
-        **箭头方向挂在这里**（而不是各处 `setVisible` 旁边各写一句）：这个方法本来就在
-        每次侧栏开合之后被调一遍，判据只留一处，少一处就会出现「侧栏开着、箭头还指着展开」。
+        输入区那一行 = 两边留白（`_bottom_row` 的 contentsMargins）+ 输入框那块（`_composer`）。
+        故意不拿整块 `bottom` 的 `minimumSizeHint()`——它把输入框下面那行提示也算进去，
+        而那一行正是「这一栏太窄」那句话落脚的地方（见 `_MAIN_MIN_W` 的注释）。
         """
-        edge = getattr(self, "_edge", None)
-        if edge is not None and hasattr(edge, "set_direction"):
-            # **判「侧栏开着没有」用 isHidden 不用 isVisible**：页面没 show 时
-            # `isVisible()` 恒 False（同 test_chat_ui_offscreen 里记的那条），
-            # 箭头就会一直指着「展开」——包括离屏自检与刚建页那一刻。
-            edge.set_direction("right" if self._sidebar.isHidden() else "left")
-        btn = getattr(self, "_sessions_btn", None)
-        if btn is None:
+        want = T.px(_MAIN_MIN_W)
+        row = getattr(self, "_bottom_row", None)
+        composer = getattr(self, "_composer", None)
+        if row is not None and composer is not None:
+            m = row.contentsMargins()
+            want = max(want, composer.minimumSizeHint().width() + m.left() + m.right())
+        header = getattr(self, "_header", None)
+        if header is not None:
+            want = max(want, header.minimumSizeHint().width())
+        return want
+
+    def _sync_right_col(self) -> None:
+        """右边那一列只在对话历史、功能栏至少一样露着时才占位，而且**宽度让着消息列**。
+
+        两样都藏着还留着一根 240px 的空柱子，消息列就白白被压窄。判 `isHidden()` 不判
+        `isVisible()`：页面没 show 时后者恒 False，列就永远开不了（同 `_sync_panel_btn` 那条）。
+        每一处改这两样显隐的地方（`_toggle_sidebar` / `_toggle_side_panel` / `set_host_mode` /
+        `_sync_compact`）与 `resizeEvent` 都要调一次——漏一处就是「点了功能栏、列没出来」
+        或「拖窄了栏、列伸到页面外面去」。
+
+        宽度：列宽 = min(PANEL_WIDTH, 页宽 − 消息列的最小宽)。够宽就是 240px；右半边 AI 栏、
+        眼睛的小窗那种几百像素的地方先让宽；让到 `_COL_MIN_W` 以下（AI 栏拉到最窄 320px 时
+        只剩 116px）就整列藏起来，并把 `_NARROW_NOTE` 写进输入框下面那一行——人开着的历史 /
+        功能栏没露出来，得有一句话说为什么。宽回去了列自己回来，那句话也只清自己写的那句。
+        列里两样东西的显隐（`_sidebar` / `_side_panel` 的 `isHidden()`）一律不动：藏的是列，
+        人的选择留着，栏一拉宽就照他选的露出来。
+        """
+        col = getattr(self, "_right_col", None)
+        if col is None:
             return
-        btn.adjustSize()
-        x = self._EDGE_W + 2 if not self._sidebar.isVisible() else             self._sidebar.width() + self._EDGE_W + 2
-        btn.move(x, max(0, (self.height() - btn.height()) // 2))
-        btn.raise_()
+        wanted = not self._sidebar.isHidden() or not self._side_panel.isHidden()
+        width = min(T.px(PANEL_WIDTH), max(0, self.width() - self._main_min_width()))
+        fits = width >= T.px(_COL_MIN_W)
+        if wanted and fits:
+            col.setFixedWidth(width)
+            self._side_panel.setFixedWidth(width)
+        col.setVisible(wanted and fits)
+        self._note_narrow(wanted and not fits)
 
-    def _on_edge_hover(self, inside: bool) -> None:
-        """鼠标进/出「触发带 / 浮动按钮 / 侧栏」三者之一。"""
-        if inside:
-            self._edge_timer.stop()
-            self._place_sessions_btn()
-            self._sessions_btn.show()
-        else:
-            self._edge_timer.start(self._EDGE_HIDE_MS)
-
-    def _collapse_after_hover(self) -> None:
-        """鼠标真的走开了：藏起按钮，并把人点开的侧栏也收回去（用户拍板）。
-
-        **弹出层还开着就不收**：右键会话的那个菜单、重命名的输入框都是独立的顶层窗口，
-        鼠标移上去等于离开了侧栏——不拦一下，人正要点「重命名」，底下的侧栏先没了。
-        """
-        from PySide6.QtWidgets import QApplication
-
-        if QApplication.activePopupWidget() is not None or                 QApplication.activeModalWidget() is not None:
-            self._edge_timer.start(self._EDGE_HIDE_MS)      # 等它关了再说
+    def _note_narrow(self, narrow: bool) -> None:
+        """右边那一列因为太窄没摆出来时，输入框下面那一行说一句；宽回去了只清自己写的那句。"""
+        hint = getattr(self, "_hint", None)
+        if hint is None:
             return
-        btn = getattr(self, "_sessions_btn", None)
-        if btn is not None:
-            btn.hide()
-        if self._sidebar.isVisible():
-            self._sidebar.setVisible(False)
-        self._place_sessions_btn()          # 收回去之后箭头要指回「展开」
+        if narrow:
+            hint.setText(_NARROW_NOTE)
+        elif hint.text() == _NARROW_NOTE:
+            hint.setText("")
 
     def _toggle_sidebar(self) -> None:
-        """收起/展开会话列表。点过之后就由人说了算，resize 不再覆盖。"""
+        """收起/展开对话历史。点过之后就由人说了算，resize 不再覆盖。"""
         self._sidebar_pinned = True
-        self._sidebar.setVisible(not self._sidebar.isVisible())
-        self._place_sessions_btn()
+        self._sidebar.setVisible(self._sidebar.isHidden())
+        self._sync_right_col()
 
     def _toggle_side_panel(self) -> None:
         """收起/展开右侧功能栏。同样一经手动切换就不再被宽度自动覆盖。"""
@@ -396,12 +413,20 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if panel is None:
             return
         panel.set_pinned(panel.isHidden())
+        self._sync_right_col()
         self._sync_panel_btn()
 
     def _sync_panel_btn(self) -> None:
+        """「功能栏」那枚图标键：功能栏露着就勾上、悬停说「收起」，藏着就不勾、说「显示」。
+
+        判 `isHidden()` 不判 `isVisible()`——对话页没 show 时后者恒 False，键会一直说「显示功能栏」。
+        """
         panel = getattr(self, "_side_panel", None)
         if panel is not None:
-            self._panel_btn.setText("收起功能栏" if panel.isVisible() else "功能栏")
+            shown = not panel.isHidden()
+            self._panel_btn.setChecked(shown)
+            self._panel_btn.setToolTip("收起功能栏：把右边的工具、当前单与快捷动作先藏起来"
+                                       if shown else "显示功能栏：右边的工具、当前单与快捷动作")
 
     # ---------------- 主区 ----------------
 
@@ -466,6 +491,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         bottom = QWidget()
         bottom_row = QHBoxLayout(bottom)
         bottom_row.setContentsMargins(28, 0, 28, 16)
+        # 留着给 `_main_min_width` 读两边留白：消息列的最小宽由这一行算出来
+        self._bottom_row = bottom_row
         bottom_row.addStretch()
         holder = QWidget()
         holder.setMaximumWidth(CONTENT_MAX_WIDTH)
@@ -480,33 +507,38 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         cv.setContentsMargins(4, 4, 6, 6)
         cv.setSpacing(2)
 
-        self._input = QPlainTextEdit()
+        # 输入框自己也收文件（2026-09-26）：拖到框上 / 粘贴进来的本机文件走 offer_files 出卡片，
+        # 不再被 QPlainTextEdit 插成一行路径文字（ChatInput 文件头说的那个洞）
+        self._input = ChatInput()
         self._input.setObjectName("chatInput")
         self._input.setPlaceholderText("问订单、跑核对、查话术、记录事项…")
         self._input.setFixedHeight(_INPUT_MIN_H)
         self._input.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._input.textChanged.connect(self._autosize_input)
+        self._input.files_dropped.connect(self._on_input_files)
         cv.addWidget(self._input)
 
         action_row = QHBoxLayout()
         action_row.setContentsMargins(6, 0, 0, 0)
         action_row.setSpacing(8)
-        # 「文件」：从电脑上当场选一份或几份（2026-09-15 改）。原先是「打开已链接的客户文件夹去挑」
-        # ——系统去翻本机 / 共享盘目录树，链条的头就是本地盘，用户拍板全部弃用；当场选的文件
-        # 后续照旧走 offer_files → 卡片 → import_file（登记 + 上云），尾巴一个不少。
-        self._file_btn = QPushButton("文件")
-        set_btn_role(self._file_btn, "muted")
-        self._file_btn.setToolTip("从电脑上选文件放进对话，或直接把文件拖进来")
+        # 加号（2026-09-26 起是图标键，读屏名仍是「文件」）：从电脑上当场选一份或几份（2026-09-15 改）。
+        # 原先是「打开已链接的客户文件夹去挑」——系统去翻本机 / 共享盘目录树，链条的头就是本地盘，
+        # 用户拍板全部弃用；当场选的文件后续照旧走 offer_files → 卡片 → import_file（登记 + 上云），
+        # 尾巴一个不少。
+        self._file_btn = IconButton(
+            "plus", "文件：从电脑上选文件放进对话；也可以把文件直接拖进对话或拖到输入框上",
+            label="文件")
         self._file_btn.clicked.connect(self._pick_from_disk)
         action_row.addWidget(self._file_btn)
 
-        # 会话列表的收起/展开按钮**不在这一排**（2026-09-15 用户「把会话输入框里的展开按钮删掉」）：
-        # 挪到页面最左边缘，鼠标靠过去才浮出来，见 _build_edge_trigger。
+        # 对话历史的收起/展开按钮**不在这一排**（2026-09-15 用户「把会话输入框里的展开按钮删掉」）：
+        # 它在面板头上（`AiPanelHeader` 的「对话历史」→ toggle_history），列表开在右边那一列。
 
-        # 右侧功能栏的收起/展开（用户反馈第 3、6 条）
-        self._panel_btn = QPushButton("功能栏")
-        set_btn_role(self._panel_btn, "muted")
-        self._panel_btn.setToolTip("显示或隐藏右侧的功能栏")
+        # 右侧功能栏的收起/展开（用户反馈第 3、6 条）。2026-09-26 起是一枚可勾选的图标键：
+        # 功能栏露着就勾上；说明在悬停提示里换字（`_sync_panel_btn`），读屏名恒为「功能栏」
+        self._panel_btn = IconButton("panel-right", "显示功能栏：右边的工具、当前单与快捷动作",
+                                     label="功能栏")
+        self._panel_btn.setCheckable(True)
         self._panel_btn.clicked.connect(self._toggle_side_panel)
         action_row.addWidget(self._panel_btn)
 
@@ -518,13 +550,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._busy_hint.setObjectName("busyHint")
         action_row.addWidget(self._busy_hint)
         action_row.addStretch()
-        self._stop_btn = QPushButton("停止")
-        set_btn_role(self._stop_btn, "muted")
+        # 停止 / 发送两颗 2026-09-26 起是图标键：停止是一枚方块，发送就是首页输入框那颗纸飞机
+        # （`prompt_box.SendButton`，强调色底，同一份画法），读屏名仍是「停止」「发送」
+        self._stop_btn = IconButton("stop", "停止：让明言AI 停下这一轮回答", label="停止")
         self._stop_btn.clicked.connect(self._stop)
         self._stop_btn.hide()
         action_row.addWidget(self._stop_btn)
-        self._send_btn = QPushButton("发送")
-        set_btn_role(self._send_btn, "primary")
+        self._send_btn = SendButton()
+        self._send_btn.setToolTip("发送：把这句话发给明言AI（Enter）")
         self._send_btn.clicked.connect(self._send)
         action_row.addWidget(self._send_btn)
         cv.addLayout(action_row)
@@ -535,6 +568,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._input.setToolTip("Enter 发送，Shift+Enter 换行")
         self._hint = QLabel("")
         self._hint.setObjectName("chatHint")
+        # 折行：这一行要在 320px 宽的 AI 栏里装下「这一栏太窄……」那句与「打不开数据库：…」那类
+        # 长话，不折的话后半句被裁掉——指路的那半截正好没了（同底栏那条 58 字被截成 38 字的教训）
+        self._hint.setWordWrap(True)
         hv.addWidget(self._hint)
 
         bottom_row.addWidget(holder, stretch=1)
@@ -617,7 +653,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """
         if self._worker is None:
             return ""
-        return self._refuse(f"明言AI 正在回答上一个问题，等它说完或先点「停止」{then}。")
+        return self._refuse(f"明言AI 正在回答上一个问题，等它说完或先点输入框旁边的「停止」图标{then}。")
 
     def _new_session(self) -> None:
         if self._service is None:
@@ -819,16 +855,6 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             elif event.type() == QEvent.Type.FocusOut:
                 self._composer.setProperty("focused", "false")
                 refresh_style(self._composer)
-        # 左边缘悬浮：触发带、浮出的按钮、侧栏本身共用一个计时器（见 _on_edge_hover）。
-        # **侧栏也要算进来**，否则鼠标一进侧栏就触发「移开」，人还没点到会话就被收走。
-        # 同样用 getattr：析构期这里照样会被投事件（见上面那段）。
-        elif obj is not None and obj in (getattr(self, "_edge", None),
-                                         getattr(self, "_sessions_btn", None),
-                                         getattr(self, "_sidebar", None)):
-            if event.type() == QEvent.Type.Enter:
-                self._on_edge_hover(True)
-            elif event.type() == QEvent.Type.Leave:
-                self._on_edge_hover(False)
         return super().eventFilter(obj, event)
 
     def apply_params(self, params: dict) -> str:
@@ -842,8 +868,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self.navigate.emit("form", {"form": form})
             return f"已请求在工作区打开「{form}」表单。"
         if str(params.get("focus") or "") == "import":
-            return ("把料单、合同直接拖进对话就能导入；"
-                    "或者点输入框旁边的「文件」，从电脑上选。")
+            return ("把料单、合同直接拖进对话（拖到输入框上也行）就能导入；"
+                    "或者点输入框旁边的加号，从电脑上选。")
         return "已打开明言AI对话。"
 
     def focus_input(self) -> bool:
@@ -889,19 +915,24 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         return ""
 
     def toggle_history(self) -> None:
-        """面板头「对话历史」：显示 / 收起以前的对话（原先那条左边缘侧栏）。"""
+        """面板头「对话历史」：显示 / 收起以前的对话——开在消息流右边那一列的上半（2026-09-26）。
+
+        **这是唯一的开关**：左边缘那套悬浮触发带与浮出的按钮已退役。
+        """
         self._toggle_sidebar()
 
     def set_host_mode(self, mode: str) -> None:
         """对话页被摆到哪儿了：page（占满工作区）/ panel（右半边 AI 栏）/ dock（桌面浮窗）。
 
         面板头跟着换键；摆在半边栏或浮窗里时**历史列表一律先收着**（得到2 只在点「对话历史」时
-        才露出来）——那两处本来就窄，212px 的列表常开会把消息列压到没法读。
+        才露出来）——那两处本来就窄，右边那一列（240px）常开会把消息列压到没法读。
+        功能栏不动：它有自己的键，人开着就留着。判 `isHidden()`——页面没 show 时 `isVisible()`
+        恒 False，明明开着的历史就收不掉。
         """
         self._header.set_host_mode(mode)
-        if mode in ("panel", "dock") and self._sidebar.isVisible():
-            self._sidebar.setVisible(False)
-            self._place_sessions_btn()
+        if mode in ("panel", "dock") and not self._sidebar.isHidden():
+            self._sidebar.hide()
+            self._sync_right_col()
 
     def host_mode(self) -> str:
         return self._header.host_mode()
@@ -1147,8 +1178,17 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """
         self.offer_files(paths)
 
+    def _on_input_files(self, paths: list[str]) -> None:
+        """文件落在输入框上（拖到框上，或 Ctrl+V 粘贴一份复制来的文件）：与拖到页面上同一条路。
+
+        灯要**立刻**灭：页面在指针进输入框那一刻已经安排了延迟关灯，但文件已经收下了，
+        再亮 120ms 也是在说假话——与 `PageDragFeedback.dropEvent` 一个口径。
+        """
+        self.offer_files(paths)
+        self.page_drop_done()
+
     def offer_files(self, paths: list[str]) -> None:
-        """给每份文件出一张卡片。拖拽与「文件」按钮都走这里。"""
+        """给每份文件出一张卡片。拖拽、拖到输入框上、加号（「文件」图标）都走这里。"""
         from ui.widgets.file_drop import FileDropCard
 
         self._drop_empty_hint()
@@ -1286,7 +1326,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 no = order_no_of(conn, result.order_id) or f"内部编号 {int(result.order_id)}"
                 bits.append(f"已归到合同号「{no}」名下。")
             else:
-                bits.append("还没挂到任何一单——要挂就到资源页「更多」里的「当前范围的全部文件」，选中它点「归到合同号」。"
+                bits.append("还没挂到任何一单——要挂就到资源页「更多」里的「当前范围的全部文件」，选中它点「归到合同号」图标。"
                             + (f"（这次选的是：{where_said}）" if where_said else ""))
             note = elsewhere_note(conn, [result], asked_order_id)
             if note:

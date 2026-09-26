@@ -486,7 +486,8 @@ class MeetingsActivity(PageActivity):
         self._count_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._count_badge.hide()
         head.addWidget(self._count_badge, 0, Qt.AlignmentFlag.AlignVCenter)
-        self._refresh_btn = IconButton("refresh", "刷新会话记录")
+        # 读屏名就叫「刷新」：轮询到点那句「稍后点「刷新」再看」指的就是它，名字得对得上
+        self._refresh_btn = IconButton("refresh", "刷新：重新取会话记录", label="刷新")
         self._refresh_btn.clicked.connect(self._on_refresh_clicked)
         head.addWidget(self._refresh_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         head.addStretch(1)
@@ -510,10 +511,9 @@ class MeetingsActivity(PageActivity):
         self._filter_note.setTextFormat(Qt.TextFormat.PlainText)     # 客户名是服务器给的
         self._filter_note.hide()
         chips_row.addWidget(self._filter_note, 0, Qt.AlignmentFlag.AlignVCenter)
-        self._clear_filter = QPushButton("清除")
+        # 「清除」2026-09-26 起是一枚叉的图标键（objectName 照旧叫 visitClearFilter），读屏名仍是「清除」
+        self._clear_filter = IconButton("close", "清除：不再只看这一家，列出全部记录", label="清除")
         self._clear_filter.setObjectName("visitClearFilter")
-        self._clear_filter.setFlat(True)
-        self._clear_filter.setToolTip("不再只看这一家，列出全部记录")
         self._clear_filter.clicked.connect(self.clear_customer_filter)
         self._clear_filter.hide()
         chips_row.addWidget(self._clear_filter, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -547,6 +547,8 @@ class MeetingsActivity(PageActivity):
         row.setSpacing(T.px(6))
         self._back_btn = QPushButton(BACK_TEXT)
         self._back_btn.setObjectName("visitBack")
+        # 返回键不出按下的波纹（2026-09-26 用户点名的例外，判据在 ui/widgets/press_feedback.py）
+        self._back_btn.setProperty("pressFeedback", "off")
         set_btn_role(self._back_btn, "muted")
         self._back_btn.setIcon(arrow_icon("left", token="text.secondary"))
         self._back_btn.clicked.connect(self.show_list)

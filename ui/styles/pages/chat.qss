@@ -6,36 +6,24 @@
  * 强调色 2026-09-15 由青蓝转暖橙（用户「整体配色从蓝色改到橙色」）。
  */
 
-/* ── 最左边缘的悬浮触发带（2026-09-15，见 chat_activity._build_edge_trigger） ──
-   平时几乎看不见，只留一道极淡的竖线暗示「这里有东西」；鼠标压上去才亮，
-   同时浮出那颗「会话」按钮。 */
+/* ── 右边那一列（2026-09-26 用户「对话历史的展开放到 ai 会话的右边」，见 chat_activity._build_right_column） ──
+   对话历史在上、功能栏在下，两样叠在同一列里；都藏着时整列不占位（chat_activity._sync_right_col）。
+   分栏那条竖线画在列上，两样子件自己不再画左右边线。
+   2026-09-15 / 09-23 那条最左边缘的悬浮触发带（#sidebarEdge）与浮出的「对话历史」按钮
+   （#sessionsFloatBtn）随之退役，规则一并删了。 */
 
-#pageRoot[pageKey="chat"] #sidebarEdge {
+#pageRoot[pageKey="chat"] #chatRightColumn {
     background-color: @{bg.rail};
-    border-right: 1px solid @{border.subtle};
+    border-left: 1px solid @{border.subtle};
 }
 
-#pageRoot[pageKey="chat"] #sidebarEdge:hover {
-    background-color: @{bg.active};
-    border-right: 1px solid @{accent.primary};
-}
-
-/* 浮在消息流上面的那颗按钮：要压得住底下的字，所以给实底与描边 */
-#pageRoot[pageKey="chat"] #sessionsFloatBtn {
-    background-color: @{bg.card};
-    border: 1px solid @{accent.primary};
-    color: @{text.primary};
-    padding: 4px 12px;
-}
-
-/* ── 会话侧栏 ── */
+/* ── 对话历史（右边那一列的上半） ── */
 
 #pageRoot[pageKey="chat"] #sessionPanel {
-    /* 会话列表是最左那一栏，用 bg.rail——与消息流刻意不同色
+    /* 对话历史用 bg.rail——与消息流刻意不同色
      * （用户反馈第 5 条：每一栏之间底色不要一样）。 */
     background-color: @{bg.rail};
     border: none;
-    border-right: 1px solid @{border.subtle};
 }
 
 #pageRoot[pageKey="chat"] #sessionPanel QLabel[class="panelCaption"] {
@@ -246,6 +234,13 @@ QLabel[class="messageBody"] {
     line-height: 160%;
 }
 
+/* 示例问题按下去往里凹一格（2026-09-26 用户「按键会往里凹」）：基态 padding 6px 12px 写在
+   base.qss 的 #suggestChip 里，这里上 +1、下 -1，总高不变——同 buttons.qss 那五种角色的写法，
+   **改了 base 那份 padding 这里要跟着改**，否则按下去会跳。 */
+QPushButton#suggestChip:pressed {
+    padding: 7px 12px 5px 12px;
+}
+
 /* ── 输入区：底部固定，聚焦亮青边 ── */
 
 #pageRoot[pageKey="chat"] #composer {
@@ -425,12 +420,14 @@ QLabel[class="messageBody"] {
     color: @{text.faint};
 }
 
-/* ── 对话右侧功能栏（用户反馈第 6 条）──
-   只在对话被拖得足够宽时出现，见 chat_side_panel.py 的口径。 */
+/* ── 功能栏（用户反馈第 6 条）──
+   2026-09-26 起是右边那一列的下半（对话历史在它上面），显隐听输入框那排的「功能栏」键，
+   见 chat_side_panel.py 的口径。与上面的对话历史之间隔一条横线；分栏的竖线画在列上。 */
 
 #chatSidePanel {
     background-color: @{bg.panel};
-    border-left: 1px solid @{border.main};
+    border: none;
+    border-top: 1px solid @{border.main};
 }
 
 #chatSidePanel #sidePanelCaption {

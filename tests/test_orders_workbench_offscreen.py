@@ -91,7 +91,8 @@ def _minimal_pdf(path: Path) -> None:
 
 def test_intake_page_has_import_export_and_sections(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
-    texts = [b.text() for b in page.findChildren(QPushButton)]
+    # 2026-09-26 文字键换图标键：图标键上没有字，它原来那几个字在读屏名里
+    texts = [b.text() or b.accessibleName() for b in page.findChildren(QPushButton)]
     # 2026-09-20 用户：两个键并成「导出订单/合同」（点它跳格式页挑这一单的文件）
     assert "导入资料" in texts and "导出订单/合同" in texts
     assert "导出合同" not in texts                            # 并进上面那一个了
@@ -121,7 +122,9 @@ def test_import_button_offers_disk_and_customer_list_only(monkeypatch, tmp_path)
 
 def test_delete_buttons_and_filter_layout_exist(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
-    texts = [b.text() for b in page.findChildren(QPushButton)]
+    # 2026-09-26 文字键换图标键：新建合同号 / 删除文件 / 改单据类型 / 同步到云端 / 归到合同号是
+    # 图标键，字在读屏名里；删除合同号 / 填单据号仍带字
+    texts = [b.text() or b.accessibleName() for b in page.findChildren(QPushButton)]
     for want in ("新建合同号", "删除合同号", "删除文件", "填单据号",
                  "改单据类型", "同步到云端"):
         assert want in texts, want
@@ -442,7 +445,8 @@ def test_export_order_detours_to_pricing_when_unpriced(monkeypatch, tmp_path):
 
 def test_customer_profile_button_and_save(monkeypatch, tmp_path):
     page, db_path = _page(monkeypatch, tmp_path)
-    texts = [b.text() for b in page.findChildren(QPushButton)]
+    # 「客户资料」2026-09-26 起是人像图标键，字在读屏名里
+    texts = [b.text() or b.accessibleName() for b in page.findChildren(QPushButton)]
     assert "客户资料" in texts
     page.select_customer("")
     assert "填客户名" in page.customer_profile_dialog()

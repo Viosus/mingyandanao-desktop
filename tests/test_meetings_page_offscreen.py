@@ -1850,3 +1850,22 @@ def test_finish_confirm_names_the_phone_button_the_same_way_as_the_detail() -> N
 
     label = "「补传本机录音并生成复盘」"
     assert label in FINISH_CONFIRM_BODY and label in STOPPED_CAN_FINISH
+
+
+def test_the_poll_expired_message_names_the_refresh_button_by_its_real_name() -> None:
+    """轮询到点那句「稍后点「刷新」再看」点的名要和那颗键的读屏名一样（2026-09-26 复核：
+    键原先叫「刷新会话记录」，人照着「刷新」去找找不到）。键是图标键，名在读屏名里，
+    悬停是「刷新：一句说明」。"""
+    import re
+
+    page = MeetingsActivity()
+    try:
+        btn = page._refresh_btn                                             # noqa: SLF001
+        assert btn.accessibleName() == "刷新"
+        assert btn.toolTip().startswith("刷新：")
+        src = (ROOT / "activity" / "meetings_activity.py").read_text(encoding="utf-8")
+        named = re.findall(r"点「([^」]+)」再看", src)
+        assert named, "那句提示不在了？找不到「点「X」再看」这个写法"
+        assert set(named) == {btn.accessibleName()}, named
+    finally:
+        page.close()
