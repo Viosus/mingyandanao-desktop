@@ -319,7 +319,8 @@ def _chat_in_panel_at(win, width: int):
 
     栏最窄 320（`main_window._CHAT_MIN_W`）；要 900 那么宽先把窗口拉大，不然工作区 600 的下限
     （`_WORK_MIN_W`）让不出来、分栏会把宽度悄悄扣回去——所以最后要验一下真拖到了。
-    窗口要拉到多宽按实况算：左侧栏展开时两百多像素（不是图标轨那 72），开销 = 窗宽 − 分栏两格之和。
+    窗口要拉到多宽按实况算：左边固定占着的只有 72px 的侧栏空位加几处间隙（2026-09-27 起侧栏展开
+    是盖在内容列上的浮层，不占布局，展开到 220 也不改开销），开销 = 窗宽 − 分栏两格之和。
     """
     from activity.main_window import _WORK_MIN_W
     from bll.widgets.theme import T

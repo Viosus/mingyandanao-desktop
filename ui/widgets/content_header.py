@@ -6,6 +6,11 @@
 只有图标的细栏（悬停说明白是干什么的）。
 
 - 返回：没有可返回的上一页时置灰，灰着也说为什么（铁律 6）；箭头是画的（`arrow_marks`）。
+- 页签（2026-09-27，用户「现在没有浏览器式的标签页系统，加一个」）：返回键与右边两颗图标键之间
+  原先是一段空白（`addStretch`），现在摆的是 `ui/widgets/tab_strip.TabStrip`——开过的页面
+  每页一签、点一下切过去、能关；**一页一签、页面仍是单例**（用户拍板），谁开着、关了落哪儿
+  由壳层管（`MainWindow._sync_tabs` / `close_tab`），这里只把它摆出来、把信号转出去。
+  明言AI 不进这排：它占满工作区时这条顶栏本来就藏着。
 - 在单独窗口打开：作用于**现在这一页**；明言AI 页不单独开窗（它随时能在右边打开）。
 - 明言AI 开关：打开 / 收起右半边的 AI 栏；按下态 = 开着。
 
@@ -22,6 +27,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role
 from ui.widgets.arrow_marks import arrow_icon
 from ui.widgets.line_icons import IconButton
+from ui.widgets.tab_strip import TabStrip
 
 
 class ContentHeader(QFrame):
@@ -43,7 +49,9 @@ class ContentHeader(QFrame):
         set_btn_role(self._back_btn, "ghost")
         self._back_btn.clicked.connect(self.back_requested)
         row.addWidget(self._back_btn)
-        row.addStretch(1)
+        # 中间那段是页签排（放不下自己滚，它的下限只有一签那么窄，工作区 600 的下限不受它影响）
+        self._tabs = TabStrip()
+        row.addWidget(self._tabs, stretch=1)
 
         self._window_btn = IconButton("window", "把这一页开到单独的窗口")
         self._window_btn.clicked.connect(self.window_requested)
@@ -65,6 +73,10 @@ class ContentHeader(QFrame):
         # 勾不勾由壳层按真实状态回写（set_chat_open），这里先还原，免得开没开成都亮着
         self._chat_btn.setChecked(not self._chat_btn.isChecked())
         self.chat_toggled.emit()
+
+    def tab_strip(self) -> TabStrip:
+        """中间那排页签（壳层往里摆页签、接它的两个信号）。"""
+        return self._tabs
 
     def set_back_enabled(self, enabled: bool) -> None:
         """有没有上一页可回。灰着也要说为什么，不许只是一颗点不动的键。"""

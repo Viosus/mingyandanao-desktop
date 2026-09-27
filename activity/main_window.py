@@ -3,7 +3,7 @@
 2026-09-24 明言大脑电脑版改版，照抄得到大脑电脑版（参考图 docs/明言大脑电脑版ui设计/）：
 
     ┌──────────┬───────────────────────────────┬──────────────────────┐
-    │ 明言大脑  │ 返回                  开窗  明言AI │  （右半边 AI 栏，     │
+    │ 明言大脑  │ 返回 [首页][资源][核对…]  开窗  明言AI │  （右半边 AI 栏，     │
     │ 搜索 Ctrl K│                               │   得到2 那样；        │
     │ 首页      │     当前页面（页面栈）            │   默认收着）          │
     │ 资源      │                               │                      │
@@ -27,6 +27,15 @@
   对话不在页面栈里，`_go("chat")` 走的是「占满工作区打开明言AI」这条路，不是切栈。
 - **`_chat_holder` 这个空壳不许拆**（2026-09-23 那条）：眼睛那个小浮层要把对话页整页借走，
   借的是壳里那一页，分栏结构一动不动。
+- **一页一签**（2026-09-27 用户「现在没有浏览器式的标签页系统，加一个」，拍板一页一签）：内容区顶栏
+  中间那排页签（`ui/widgets/tab_strip.py`）照 `_open_tabs` 摆——切到过的页按先后各占一签，
+  页面仍是单例、状态天然保住；关掉当前那一签落到右邻（没有就左邻），一签不剩就重开首页；
+  关掉的那一页从 `_history` 里剔掉（返回不许落到一个已经关掉的签上）。明言AI 不进这排。
+  开在单独窗口里的页签只换个样子（`state="window"`）；从没切到过的页直接开进单独窗口
+  （侧栏右键）也给一签——不然那扇窗在顶栏上没有影子。首页是最后一签（或其余签全开在窗里）时
+  不关（关了当场又重开，等于白跑）。Ctrl+Tab / Ctrl+Shift+Tab 只在主窗口里的签之间轮
+  （开在窗里的跳过，同关签落邻居那条），焦点在页内 QTabWidget 里时把键让给它。
+  不持久化：每次启动只有首页那一签。
 - **分栏两格判「开没开」一律看 `isHidden()`**，不看宽度、更不看 `sizes()[0]`：窗口还没 show 的时候
   （自检、离屏测试）宽度全是 0，判宽度等于没判；收起 = `hide()`，不留一根孤零零的分隔条。
 - **阶段状态只读**：`_refresh_stages()` 每次都重新从库里算（`bll.workflow.stages`），界面上任何
@@ -57,6 +66,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QThread, Qt, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QMainWindow,
@@ -85,6 +95,7 @@ from bll.version import AI_NAME, APP_NAME, APP_TITLE
 from bll.widgets.theme import T
 from ui.widgets.content_header import ContentHeader
 from ui.widgets.footer_bar import FooterBar
+from ui.widgets.sidebar import TIMING_DEFAULT as SIDEBAR_TIMING_DEFAULT
 from ui.widgets.sidebar import Sidebar
 from ui.widgets.stage_footer import StageFooter
 
@@ -98,8 +109,14 @@ _WORK_MIN_W = 600
 _PANEL_GAP = 8
 #: 打开 AI 栏时它占几成——**五五分**（v0.4.1 用户拍板，得到2 也是半屏）
 _CHAT_PANEL_RATIO = 0.5
-#: 窗口比这窄就把侧栏自动收成图标轨（ui.yaml 的 sidebar.autofold_below 可改）
-SIDEBAR_DEFAULT = {"collapsed": False, "autofold_below": 1180}
+#: 侧栏鼠标展开 / 收起的三个时长（ui.yaml `sidebar:` 那一段，2026-09-27 起）。缺省与
+#: `ui/widgets/sidebar.TIMING_DEFAULT` 是同一份：模板 `config/ui.example.yaml` 与代码缺省逐格相等，
+#: `tests/test_p4_review_home_offscreen.py` 钉着。老文件里的 `collapsed` / `autofold_below` 两格
+#: 从此没人读（收起键与窗口太窄自动收起都退休了），留在用户 ui.yaml 里也不碍事，不为它们升 ui_version
+SIDEBAR_DEFAULT = dict(SIDEBAR_TIMING_DEFAULT)
+#: 三个时长的上下限（毫秒）：读不成数退回缺省、越界夹进来——手改坏一格不许让侧栏永远弹不出来
+SIDEBAR_INT_LIMITS = {"expand_delay_ms": (0, 2000), "collapse_delay_ms": (0, 5000),
+                      "animation_ms": (0, 1000)}
 
 #: 快速跳转里「页面」那一组：(key, 显示名, 别名, 在哪儿)。表单页不列（它要带着一单才开得起来）
 _SWITCHER_PAGES = (
@@ -230,15 +247,26 @@ class MainWindow(QMainWindow):
         }
         #: 启动落在哪一页（照得到1：首页）
         self._start_page = "home" if "home" in self._pages else "orders"
+        #: 顶栏那排页签的名单（一页一签，按第一次切到的先后；见文件头）。"chat" 永远不在里面
+        self._open_tabs: list[str] = [self._start_page]
 
         # ---- 左侧边栏 ----
-        self._sidebar = Sidebar(pages=list(self._pages))
+        # 2026-09-27 起侧栏**不进根布局**：布局里坐着一个 72px 宽的空位（`sidebarSeat`），内容列
+        # 永远从空位右边开始；侧栏本身是 central 的子控件，由 `_place_sidebar` 摆在左上角、盖在最上面。
+        # 鼠标挪进去展开成 220px 时它盖住内容列的左边一截，**内容列一个像素都不挪**——推着走的话
+        # 每次悬停两张卡片网格与五五分的 AI 栏都要重排一遍（先例：对话页那颗浮出的「会话」按钮
+        # 「是页面的子控件、不进布局」）
+        self._sidebar_seat = QWidget()
+        self._sidebar_seat.setObjectName("sidebarSeat")
+        self._sidebar_seat.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._sidebar_seat.setFixedWidth(T.sider_width)
+        root.addWidget(self._sidebar_seat)
+        self._sidebar = Sidebar(pages=list(self._pages), parent=central)
         self._sidebar.nav_requested.connect(self._on_nav)
         self._sidebar.window_requested.connect(self._on_window_requested)
         self._sidebar.search_requested.connect(self.open_switcher)
         self._sidebar.account_requested.connect(self._on_account_action)
-        self._sidebar.collapse_toggled.connect(self._on_sidebar_collapsed)
-        root.addWidget(self._sidebar)
+        self._sidebar.width_changed.connect(self._place_sidebar)
 
         # ---- 内容列：分栏 [工作区 | AI 栏] + 底部细状态条 ----
         column = QWidget()
@@ -261,6 +289,8 @@ class MainWindow(QMainWindow):
         self._content_header.back_requested.connect(self._on_back)
         self._content_header.window_requested.connect(self._open_current_in_window)
         self._content_header.chat_toggled.connect(self._on_chat_toggled)
+        self._content_header.tab_strip().activated.connect(self._on_tab_activated)
+        self._content_header.tab_strip().close_requested.connect(self._on_tab_close)
         work_col.addWidget(self._content_header)
         self._stack = QStackedWidget()
         self._stack.setMinimumWidth(_WORK_MIN_W)
@@ -323,6 +353,17 @@ class MainWindow(QMainWindow):
         # 快速跳转（得到侧栏那个搜索框写着「Ctrl K」）
         self._switch_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
         self._switch_shortcut.activated.connect(self.open_switcher)
+        # 页签的三个快捷键（浏览器的那三个）：Ctrl+Tab / Ctrl+Shift+Tab 轮着切、Ctrl+W 关当前那一签。
+        # 往回那条登记 "Ctrl+Shift+Tab"，**别写成 Backtab**：真键盘上的 Shift+Tab 到 Qt 手里是
+        # Key_Backtab，但 Windows 的按键表（QWindowsKeyMapper.possibleKeys）给快捷键匹配的候选是
+        # Tab + 修饰键，QShortcutMap 匹配不上 Backtab 时也只会再拿 Shift+Tab 试一遍——
+        # 登记成 "Ctrl+Shift+Backtab" 的快捷键从真键盘上永远敲不出来（2026-09-27 复核逮到的）
+        self._tab_next_shortcut = QShortcut(QKeySequence("Ctrl+Tab"), self)
+        self._tab_next_shortcut.activated.connect(self._cycle_tab_forward)
+        self._tab_prev_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Tab"), self)
+        self._tab_prev_shortcut.activated.connect(self._cycle_tab_backward)
+        self._tab_close_shortcut = QShortcut(QKeySequence("Ctrl+W"), self)
+        self._tab_close_shortcut.activated.connect(self._close_current_tab)
         #: 快速跳转关窗时还没回来的查询线程（收养到这里，关窗口时等它们）
         self._adopted_workers: list = []
 
@@ -352,7 +393,8 @@ class MainWindow(QMainWindow):
                                     "refresh_footer_stats": self.refresh_footer_stats}
 
         self._load_eye_position()
-        self._load_sidebar_state()
+        self._load_sidebar_timing()
+        self._place_sidebar()
 
         # 启动态：首页，AI 栏收着（照得到1）。**不在这里 on_enter、也不在这里算阶段**——建窗口不碰库，
         # 首页的数据与第一次阶段角标都由 main.py 在 show() 之后 `_go(_start_page)` 那一拍发起
@@ -394,11 +436,17 @@ class MainWindow(QMainWindow):
         return 0 if self._chat_holder.isHidden() else self._split.sizes()[1]
 
     def _split_total(self) -> int:
+        """两格能分的总宽。只露着一格时那条缝（handle）是藏着的、`sizes()` 里含着它那 8px：
+        两格一起露出来它就占回去，所以要先刨掉——不刨的话五五分会差 8px（Qt 把凑不够的都从
+        stretch 那一格里扣，2026-09-27 内容列变宽之后正好撞出 672 / 680）。"""
         total = sum(self._split.sizes())
-        if total > 0:
-            return total
-        return max(self._split.width(),
-                   self.width() - self._sidebar.width() - T.px(_PANEL_GAP) * 2, 1)
+        if total <= 0:
+            # 内容列从侧栏的空位（图标轨那 72px）右边开始；侧栏展开时是盖上来的，不占这一份
+            total = max(self._split.width(),
+                        self.width() - T.sider_width - T.px(_PANEL_GAP) * 2, 1)
+        if self._work_cell.isHidden() != self._chat_holder.isHidden():
+            total -= self._split.handleWidth()
+        return max(total, 1)
 
     def _apply_cells(self, *, work: int | None, chat: int | None) -> None:
         """摆两格：None = 藏起来。**先 show 再 setSizes**（藏着的格子 setSizes 白写）。"""
@@ -485,6 +533,7 @@ class MainWindow(QMainWindow):
         self._content_header.set_window_allowed(bool(key) and key != "chat",
                                                 "明言AI 不单独开窗")
         self._sidebar.set_current("chat" if self.is_chat_page() else key)
+        self._sync_tabs()
 
     # ------------------------------------------------------------ 导航
 
@@ -623,6 +672,10 @@ class MainWindow(QMainWindow):
             self._stack.removeWidget(page)
         win = PageWindow(key, page, f"{APP_NAME} · {title}", self._return_page)
         self._windows[key] = win
+        # 从没切到过的页（侧栏右键「开到单独的窗口」）也得有一签：那扇窗在顶栏上要有影子，
+        # 关窗放回栈里之后人也得有地方点到它。已经有签的只换样子（`_sync_tabs` 里的 state="window"）
+        if key not in self._open_tabs:
+            self._open_tabs.append(key)
         win.resize(max(self.width() - T.px(120), T.px(900)), max(self.height() - T.px(80), T.px(600)))
         win.show()
         win.raise_()
@@ -688,6 +741,8 @@ class MainWindow(QMainWindow):
             # 一直是真——关窗之后「建档并关联」回来把主窗口从首页拽去会话记录，「已保存」说给藏着的
             # 列表、下次进页被清掉。on_leave 只作废读、停轮询，写的结果照样交代（brain_tasks 规矩 3）
             page.on_leave()
+        # 页签名单不动，只是那一签上「开在单独窗口」的小标要收掉
+        self._sync_tabs()
 
     def windowed_pages(self) -> list[str]:
         """现在有哪几页开在单独窗口里（自检与用例要看）。"""
@@ -774,6 +829,9 @@ class MainWindow(QMainWindow):
                 current.on_leave()
 
         self._stack.setCurrentWidget(page)
+        # 一页一签：第一次切到这一页就给它一签（明言AI 不在栈里，走不到这儿）
+        if key != "chat" and key not in self._open_tabs:
+            self._open_tabs.append(key)
         self._sync_chrome_state()
 
         if hasattr(page, "on_enter"):
@@ -805,6 +863,178 @@ class MainWindow(QMainWindow):
                 return
         if not self.go_back():
             self._footer.notice("没有可返回的上一页")
+
+    # ------------------------------------------------------------ 页签（一页一签，见文件头）
+
+    def _page_title(self, key: str) -> str:
+        """页签 / 说明里用的页名：`ui_actions.PAGE_TITLES` 那份（回灌给模型的也是它），
+        没登记的退回页面自己的 `page_title`，再没有就是 key。"""
+        from activity.ui_actions import PAGE_TITLES
+
+        page = self._pages.get(key)
+        return PAGE_TITLES.get(key) or getattr(page, "page_title", "") or key
+
+    def open_tabs(self) -> list:
+        """现在开着哪几签（按先后）。"""
+        return list(self._open_tabs)
+
+    def _sync_tabs(self) -> None:
+        """把 `_open_tabs` 摆到顶栏那排页签上：标题、悬停说明、哪一签是当前、哪几签开在单独窗口里。
+        名单只在 `_switch_stack` / `open_in_window`（加）与 `close_tab`（减）三处改，这里只照着摆。"""
+        header = getattr(self, "_content_header", None)
+        tabs = getattr(self, "_open_tabs", None)
+        if header is None or tabs is None:
+            return
+        items = []
+        for key in tabs:
+            title = self._page_title(key)
+            tip = (f"「{title}」开在单独的窗口里，点它把那扇窗提到前面" if key in self._windows
+                   else f"切到「{title}」")
+            items.append((key, title, tip))
+        strip = header.tab_strip()
+        strip.set_tabs(items)
+        strip.set_current(self.current_page_key())
+        for key in tabs:
+            strip.set_tab_state(key, "window" if key in self._windows else "")
+
+    def _on_tab_activated(self, key: str) -> None:
+        """人点了某一签：同侧栏点那一项（开在单独窗口里的就把那扇窗提到前面）。"""
+        self._go(key)
+
+    def _on_tab_close(self, key: str) -> None:
+        """人点了某一签的关闭标。结果说在底栏（几秒钟的一句话）——签没了看得见，
+        但「那扇窗还开着」这类话得有人说。"""
+        self._footer.notice(self.close_tab(key))
+
+    def _tab_neighbour(self, idx: int) -> str:
+        """关掉第 `idx` 签之后该落到哪一签：先右邻、再左邻，开在单独窗口里的跳过
+        （它的页面不在栈里，切不过去）。都没有给空串。"""
+        tabs = self._open_tabs
+        for i in range(idx, len(tabs)):
+            if tabs[i] not in self._windows:
+                return tabs[i]
+        for i in range(idx - 1, -1, -1):
+            if tabs[i] not in self._windows:
+                return tabs[i]
+        return ""
+
+    def close_tab(self, key: str) -> str:
+        """关掉某一签。返回一句中文。
+
+        - 关的是当前那一页：切到右邻，没有右邻切左邻（`_switch_stack(..., record=False)`，同「返回」
+          那条：不压历史）；一签不剩就重开首页（`_go(_start_page)`）；
+        - **首页是最后一签（或其余的签全开在单独窗口里）时不关**：关了下一拍就得把它重开，
+          人看到的是「已关掉」而签还在原地——一句假话加一趟白跑。说清为什么、什么都不动；
+        - 关掉的那一页从 `_history` 里整个剔掉——返回不许落到一个已经关掉的签上；
+        - 那一页正开在单独窗口里：只去掉签，**窗不动**（关窗是另一件事，人自己关）；
+        - 页面控件不销毁（一页一签、页面单例），下次再切到它一签又回来、状态还在。
+        """
+        key = str(key or "")
+        if key not in self._open_tabs:
+            return "没有这个页签"
+        title = self._page_title(key)
+        if key == self._start_page and key not in self._windows and not any(
+                t not in self._windows for t in self._open_tabs if t != key):
+            return ("首页是最后一个页签，不关" if len(self._open_tabs) == 1
+                    else "其余页签都开在单独的窗口里，首页留着不关")
+        idx = self._open_tabs.index(key)
+        self._open_tabs.remove(key)
+        self._history[:] = [(k, p) for (k, p) in self._history if k != key]
+        if key in self._windows:
+            self._sync_tabs()
+            return f"「{title}」的页签关掉了；它还开在单独的窗口里，那扇窗没动"
+        if self.current_page_key() == key:
+            target = self._tab_neighbour(idx)
+            if target:
+                self._switch_stack(target, None, record=False)
+            elif self._start_page not in self._windows:
+                # 一签不剩：首页重开（走 `_go`，会压一条「从哪来」的历史——那正是刚关掉的这一页，
+                # 再剔一次）
+                self._go(self._start_page)
+                self._history[:] = [(k, p) for (k, p) in self._history if k != key]
+            else:
+                landing = self._landing_page(key)
+                if landing:
+                    self._switch_stack(landing, None, record=False)
+        self._sync_tabs()
+        return f"已关掉「{title}」页签"
+
+    def _close_current_tab(self) -> None:
+        """Ctrl+W：关当前那一签。没有可关的（明言AI 占满着、或当前页不在名单里）在底栏说一声。"""
+        if self.is_chat_page():
+            self._footer.notice(f"{AI_NAME} 页不是页签，没有可关的页签")
+            return
+        key = self.current_page_key()
+        if key not in self._open_tabs:
+            self._footer.notice("没有可关的页签")
+            return
+        self._footer.notice(self.close_tab(key))
+
+    def _cycle_tab_forward(self) -> None:
+        self._cycle_tab(1)
+
+    def _cycle_tab_backward(self) -> None:
+        self._cycle_tab(-1)
+
+    def _cycle_tab(self, step: int) -> None:
+        """Ctrl+Tab（+1）/ Ctrl+Shift+Tab（-1）：按页签的先后轮着切，到头绕回去。
+
+        - **开在单独窗口里的签跳过**（同 `_tab_neighbour`）：键盘轮签是在主窗口里换页，轮到一扇
+          别处的窗就把它抬到前面、主窗口纹丝不动，人会以为键没反应。用鼠标点那一签照旧抬窗；
+          其余签全在窗里就在底栏说一声、停在原地；
+        - **焦点在页内的 QTabWidget 里时把键让给它**：整理 / 资源 / 词典页里面那排页签本来就认
+          Ctrl+Tab（QTabWidget.keyPressEvent），壳层这颗快捷键在 ShortcutOverride 那一步先吞掉了
+          按键，页内那排从此切不动。让 = 把同一个按键事件发给它，这里不再轮外面这排。
+          **发之前先把这两颗快捷键关一下**：Qt 的 notify 对程序发出的按键同样先查快捷键表
+          （2026-09-27 实测：不关就是自己触发自己，一路递归到栈溢出、页内那排一格没动）。
+        """
+        inner = self._focused_inner_tabs()
+        if inner is not None:
+            from PySide6.QtGui import QKeyEvent
+
+            mods = Qt.KeyboardModifier.ControlModifier
+            if step < 0:
+                mods = mods | Qt.KeyboardModifier.ShiftModifier
+            shortcuts = (self._tab_next_shortcut, self._tab_prev_shortcut)
+            for sc in shortcuts:
+                sc.setEnabled(False)
+            try:
+                QApplication.sendEvent(inner, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, mods))
+            finally:
+                for sc in shortcuts:
+                    sc.setEnabled(True)
+            return
+        tabs = list(self._open_tabs)
+        if len(tabs) < 2:
+            self._footer.notice("只开着一个页签，没有别的可切")
+            return
+        cur = self.current_page_key()
+        i = tabs.index(cur) if cur in tabs else (-1 if step > 0 else 0)
+        n = len(tabs)
+        for k in range(1, n + 1):
+            cand = tabs[(i + int(step) * k) % n]
+            if cand != cur and cand not in self._windows:
+                self._go(cand)
+                return
+        self._footer.notice("其余页签都开在单独的窗口里")
+
+    @staticmethod
+    def _focused_inner_tabs():
+        """键盘焦点此刻落在哪个页内 QTabWidget（或 QTabBar）里；不在任何一个里给 None。
+        QTabWidget 的焦点实际落在它内部的 QTabBar 上，所以要一路往上找、优先给 QTabWidget
+        （认 Ctrl+Tab 的是它，QTabBar 自己只认左右键）。只有一页的 QTabWidget 不算——键交给它
+        等于按了没反应，那时照旧轮外面这排。"""
+        from PySide6.QtWidgets import QTabBar, QTabWidget
+
+        w = QApplication.focusWidget()
+        bar = None
+        while w is not None:
+            if isinstance(w, QTabWidget) and w.count() > 1:
+                return w
+            if bar is None and isinstance(w, QTabBar):
+                bar = w
+            w = w.parentWidget()
+        return bar
 
     # ------------------------------------------------------------ 交给明言AI
 
@@ -932,36 +1162,38 @@ class MainWindow(QMainWindow):
         elif action == "exit":
             self._confirm_exit()
 
-    def _sidebar_setting(self, key: str):
+    def _load_sidebar_timing(self) -> None:
+        """侧栏鼠标展开 / 收起的三个时长：**读一次交给侧栏**（建窗口时、界面配置重载时各一次），
+        resize 与每次悬停都不读盘（2026-09-24 对抗式复核 #42 那条口径：拖一下窗口边不该是几十次读盘）。
+        读不成数退回缺省、越界夹进 `SIDEBAR_INT_LIMITS`。"""
         try:
             from bll.config import load_ui_config
 
-            value = ((load_ui_config() or {}).get("sidebar") or {}).get(key, SIDEBAR_DEFAULT[key])
+            section = (load_ui_config() or {}).get("sidebar") or {}
         except Exception:  # noqa: BLE001 - 配置读不出按缺省摆
-            value = SIDEBAR_DEFAULT[key]
-        return value if value is not None else SIDEBAR_DEFAULT[key]
+            section = {}
+        if not isinstance(section, dict):
+            section = {}
+        picked = {}
+        for key, default in SIDEBAR_DEFAULT.items():
+            lo, hi = SIDEBAR_INT_LIMITS[key]
+            try:
+                value = int(section.get(key, default))
+            except (TypeError, ValueError, OverflowError):
+                value = default
+            picked[key] = min(hi, max(lo, value))
+        self._sidebar.set_timing(picked["expand_delay_ms"], picked["collapse_delay_ms"],
+                                 picked["animation_ms"])
 
-    def _load_sidebar_state(self) -> None:
-        self._sidebar.set_collapsed(bool(self._sidebar_setting("collapsed")))
-        self._load_autofold_below()
-
-    def _load_autofold_below(self) -> None:
-        """窗口窄到多少就自动收侧栏：**读一次记在窗口上**，resizeEvent 只用记下的数
-        （2026-09-24 对抗式复核 #42：原先每个 resize 事件都现读一遍 ui.yaml，拖一下窗口边就是几十次
-        读盘解析——同 09-23 从 reclamp 里拿掉的那一处）。建窗口时读、界面配置重载时
-        （`refresh_theme`，设置页改外观走这里）再读一次。"""
-        try:
-            self._autofold_below = int(self._sidebar_setting("autofold_below"))
-        except (TypeError, ValueError):
-            self._autofold_below = SIDEBAR_DEFAULT["autofold_below"]
-
-    def _on_sidebar_collapsed(self, collapsed: bool) -> None:
-        from bll.config import update_ui_config
-
-        try:
-            update_ui_config(sidebar={"collapsed": bool(collapsed)})
-        except OSError:
-            self._footer.notice("侧栏收放的设置没能存下来，重启后会恢复原样。")
+    def _place_sidebar(self, *_args) -> None:
+        """把侧栏摆在 central 的左上角、盖在最上面：宽是它自己的（图标轨 / 展开 / 动画途中），
+        高是整个 central。resize、第一次露面、侧栏每一帧宽度变化都走这里。"""
+        sidebar = getattr(self, "_sidebar", None)
+        central = self.centralWidget()
+        if sidebar is None or central is None:
+            return
+        sidebar.setGeometry(0, 0, sidebar.width(), central.height())
+        sidebar.raise_()
 
     # ------------------------------------------------------------ 眼睛助手
     #
@@ -1039,15 +1271,15 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        # 窗口窄了侧栏自动收成图标轨（得到那样）；人手收起的另记，不被这里覆盖。
+        # 侧栏是盖在内容列上的浮层，不在布局里：窗口一变就按 central 的新高度重摆它
+        # （2026-09-27 之前这里是「窗口太窄自动收成图标轨」，随鼠标展开一起退休了）。
         # 眼睛与小窗 2026-09-25 起按屏幕摆，不再跟着主窗口的大小走
-        sidebar = getattr(self, "_sidebar", None)
-        if sidebar is not None:
-            below = getattr(self, "_autofold_below", SIDEBAR_DEFAULT["autofold_below"])
-            sidebar.set_auto_folded(self.width() < T.px(below))
+        self._place_sidebar()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        # 第一次露面 central 才有真正的高度，浮着的侧栏按它摆一次
+        self._place_sidebar()
         # 主窗口第一次露面，眼睛才出来；从最小化还原时半屏对话交还窗里（D6）
         ctl = getattr(self, "_eye_ctl", None)
         if ctl is not None:
@@ -1070,10 +1302,12 @@ class MainWindow(QMainWindow):
         """
         from ui.styles.loader import refresh_style_tree
 
-        # 界面配置刚重载过：自动收侧栏的宽度也重读一次（resizeEvent 只用记下的数，复核 #42）
-        self._load_autofold_below()
-        self._sidebar.set_auto_folded(self.width() < T.px(self._autofold_below))
+        # 界面配置刚重载过：侧栏的三个时长也重读一次（悬停与 resize 只用交进去的数，复核 #42 那条口径）
+        self._load_sidebar_timing()
+        # 图标轨的宽度跟字号走：空位与浮着的侧栏一起按新字号重设，内容列才不会和侧栏错开一截
+        self._sidebar_seat.setFixedWidth(T.sider_width)
         self._sidebar.refresh_theme()
+        self._place_sidebar()
         refresh_style_tree(self)
         for win in self._windows.values():
             refresh_style_tree(win)

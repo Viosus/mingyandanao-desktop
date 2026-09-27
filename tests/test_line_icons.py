@@ -45,9 +45,10 @@ def test_unknown_name_draws_nothing_and_does_not_raise() -> None:
 
 
 def test_the_nav_and_quick_action_icons_exist() -> None:
-    """侧栏、首页「你还可以」、工具栏、AI 面板头要用的名字一个都不能少。"""
+    """侧栏、首页「你还可以」、工具栏、AI 面板头要用的名字一个都不能少。
+    （「sidebar」那枚 2026-09-27 随收起键退休删掉了，没人再画它，所以不在名单里。）"""
     for name in ("home", "folder", "eye", "convert", "check", "book", "users", "chat", "gear",
-                 "search", "sidebar", "grid", "list", "filter", "sort", "refresh", "more",
+                 "search", "grid", "list", "filter", "sort", "refresh", "more",
                  "expand", "collapse", "send", "paperclip", "contract", "drawing", "user-plus",
                  "book-plus", "new-chat", "history", "window", "logout", "user", "play",
                  "workbench", "close", "files"):

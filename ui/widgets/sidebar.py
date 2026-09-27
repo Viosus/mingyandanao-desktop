@@ -6,15 +6,29 @@
 3. 导航项（图标 + 名字，选中那一项是白底圆角胶囊），中间夹两行灰色小标题分组；
 4. 最底下是「下载App」和头像 + 昵称。
 我们照着摆，意思对上（用户定的）：
-1. 公司 logo +「明言大脑」+ 收起侧栏；收起后变成 72px 的图标轨（logo 在上、收起键在下）。
+1. 公司 logo +「明言大脑」；缺省是 72px 的图标轨（只剩 logo），鼠标挪进去才展开成 220px 的一整栏。
    2026-09-25 用户拍板「放回侧栏顶上」：原先这里是一枚画出来的眼睛标，公司 logo 改版后哪儿都不显示；
-   现在按主题取那一版 PNG 等比缩进来（`brand_logo.BrandLogo`，VI 禁拉伸、禁改色、禁裁切）；
+   现在按主题取那一版 PNG 等比缩进来（`brand_logo.BrandLogo`，VI 禁拉伸、禁改色、禁裁切）。
+   2026-09-27 用户拍板「把左侧边栏的展开逻辑从按键换成鼠标挪进微缩侧边栏的时候就会自动展开，
+   鼠标挪开就会自动收起」：那颗「收起侧栏」键、窗口太窄自动收起（`autofold_below`）、
+   记在 ui.yaml 里的 `sidebar.collapsed` 三样一起退休——展开与否不再是一个要人记住的状态。
+   展开是**盖在内容列上面的浮层**，工作区一个像素都不挪（壳层 `_place_sidebar` 摆位；
+   推着走的话每次悬停两张卡片网格与五五分的 AI 栏都要重排一遍，正是用户抱怨的卡顿）：
+   `enterEvent` 起一个短延时（`expand_delay_ms`，扫过去不算）再展开；`leaveEvent` 起一个
+   稍长的延时（`collapse_delay_ms`）再收，收之前 `_maybe_collapse` 看一眼——导航项的右键菜单、
+   头像菜单、Ctrl+K 那扇窗开着（`activePopupWidget` / `activeModalWidget`，弹出层一开 Qt 就给侧栏
+   发 Leave）或者鼠标其实还在栏上，就再等一轮，别把人正在用的菜单底下的栏抽走。
+   宽度用 `QVariantAnimation` 走（`animation_ms`）：展开先动宽度、到位了才把字摆出来
+   （有地方了才有字，不然字被裁一半）；收起先把字收掉再动宽度。三个时长在 ui.yaml `sidebar:`，
+   壳层读一次经 `set_timing` 交进来；`set_collapsed` / `is_rail` 留作状态 API（`--shots` 与测试用，
+   `set_collapsed` 不走动画）；
 2. 搜索框就是 Ctrl+K 快速跳转的入口（`quick_switcher.py`）；
 3. 首页 / 资源 / 明言AI，「文件与知识」整理 / 核对 / 知识库，「客户与拜访」客户 / 会话记录；
 4. 「下载App」的位置换成「设置」（用户：「当然还包括设置和用户的头像和 id」），下面头像 + 名字。
 
 几条口径：
-- **只发信号，不碰页面与配置**：点哪一项、要不要收起、头像菜单选了什么，一律交给壳层。
+- **只发信号，不碰页面与配置**：点哪一项、头像菜单选了什么，一律交给壳层；宽度变了发 `width_changed`，
+  壳层照着重新摆浮层。
 - **阶段状态挂在导航项上**（原先顶部那条「接单 › 格式 › 核对 › 报价 › 交付」阶段条退休了）：
   卡住的那一步在对应项上挂一个角标、悬停说为什么，**只读**——点一下只是去那一页。
 - 右键导航项「在单独窗口打开」：双开窗口原先唯一的入口是阶段条「更多」菜单里那一条，
@@ -25,9 +39,19 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import QCursor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QGridLayout,
     QLabel,
@@ -47,17 +71,23 @@ from activity.nav_map import (
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style
 from ui.widgets.brand_logo import BrandLogo
-from ui.widgets.line_icons import IconButton, bind_icon, paint_icon, token_color
+from ui.widgets.line_icons import bind_icon, paint_icon, token_color
 
 #: 阶段 → 它挂在哪一项上（报价与交付都在「资源」里）
 STAGE_TO_NAV = {"intake": "orders", "format": "format", "check": "check",
                 "quote": "orders", "deliver": "orders"}
 
-#: 侧栏宽度（展开时，随字号缩放前的基准）；收起时是 `T.sider_width`
+#: 侧栏宽度（展开时，随字号缩放前的基准）；图标轨是 `T.sider_width`
 SIDEBAR_WIDTH = 220
 
-#: 展开时 logo 最高多高、最宽多宽（缩放前的基准）。220 宽的侧栏里要同时放下 logo、
-#: 「明言大脑」四个字与收起键：深色版（2.7:1）顶到宽度上限、浅色版（2.1:1）顶到高度上限
+#: 鼠标挪进 / 挪开之后等多久再展开 / 收起，展开收起的动画多长（毫秒）。
+#: ui.yaml `sidebar:` 那一段与 `activity/main_window.SIDEBAR_DEFAULT` 都是这一份
+#: （壳层从这里取，模板与代码缺省逐格相等，测试钉着）。扫过去的那一下不该把栏弹出来，
+#: 所以展开要等一小会；收起等得更久一些，从栏上滑到菜单、再滑回来的路上别把栏抽走。
+TIMING_DEFAULT = {"expand_delay_ms": 120, "collapse_delay_ms": 350, "animation_ms": 160}
+
+#: 展开时 logo 最高多高、最宽多宽（缩放前的基准）。220 宽的侧栏里要同时放下 logo 与
+#: 「明言大脑」四个字：深色版（2.7:1）顶到宽度上限、浅色版（2.1:1）顶到高度上限
 LOGO_HEIGHT = 32
 LOGO_MAX_WIDTH = 68
 #: 收成图标轨时 logo 最高多高（宽度就是图标轨里能用的那么宽）
@@ -335,7 +365,8 @@ class Sidebar(QFrame):
     search_requested = Signal()
     #: 头像菜单：account / about / exit
     account_requested = Signal(str)
-    collapse_toggled = Signal(bool)
+    #: 宽度变了（动画的每一帧、以及换字号之后）：壳层照着重摆浮层
+    width_changed = Signal(int)
 
     def __init__(self, pages=None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -346,27 +377,40 @@ class Sidebar(QFrame):
         self._current = ""
         #: 上一次亮着的**工作区**那一项（不是「明言AI」）：过路页挂在它上面（nav_map.owner_of）
         self._work_owner = ""
-        self._collapsed = False          # 人点的
-        self._auto_folded = False        # 窗口太窄时自动收的
+        #: 逻辑状态：要不要展开（鼠标在栏上 / `set_collapsed(False)`）。`is_rail()` 回答的是它
+        self._expanded = False
+        #: 画面状态：字、分组标题、角标此刻是按图标轨摆的还是按展开摆的（动画途中两者会不一样）
+        self._rail_mode = None
         self.buttons: dict[str, NavButton] = {}
         self._section_labels: list[QLabel] = []
+
+        # 鼠标挪进 / 挪开之后的两个延时与宽度动画（时长见 TIMING_DEFAULT，壳层 `set_timing` 可改）
+        self._expand_timer = QTimer(self)
+        self._expand_timer.setSingleShot(True)
+        self._expand_timer.timeout.connect(self._on_expand_timer)
+        self._collapse_timer = QTimer(self)
+        self._collapse_timer.setSingleShot(True)
+        self._collapse_timer.timeout.connect(self._maybe_collapse)
+        self._anim = QVariantAnimation(self)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(self._on_anim_value)
+        self._anim.finished.connect(self._on_anim_finished)
+        self.set_timing(TIMING_DEFAULT["expand_delay_ms"], TIMING_DEFAULT["collapse_delay_ms"],
+                        TIMING_DEFAULT["animation_ms"])
 
         col = QVBoxLayout(self)
         self._col = col
         col.setContentsMargins(T.px(12), T.px(12), T.px(12), T.px(12))
         col.setSpacing(T.px(4))
 
-        # 顶上那一行：展开时「logo 明言大脑 ……… 收起键」一行摆开；收成图标轨时 72px 里放不下两样
-        # （原先那枚 28px 眼睛标 + 28px 收起键就已经挤出了右边距），改成 logo 在上、收起键在下，
-        # 换行在 `_lay_out_head` 里做
+        # 顶上那一行：展开时「logo 明言大脑」一行摆开；图标轨上只剩 logo 居中（`_lay_out_head`）。
+        # 2026-09-27 之前这一行右边还有一颗收起键、图标轨上它在 logo 下面——键随鼠标展开一起退休了
         self._head = QGridLayout()
         self._head.setHorizontalSpacing(T.px(8))
         self._head.setVerticalSpacing(T.px(8))
         self._logo = BrandLogo()
         self._wordmark = QLabel("明言大脑")
         self._wordmark.setObjectName("sidebarWordmark")
-        self._collapse_btn = IconButton("sidebar", "收起侧栏")
-        self._collapse_btn.clicked.connect(self._on_collapse_clicked)
         col.addLayout(self._head)
         col.addSpacing(T.px(10))
 
@@ -397,13 +441,10 @@ class Sidebar(QFrame):
         self._account.clicked.connect(self.show_account_menu)
         col.addWidget(self._account)
 
-        self._apply_width()
+        # 缺省是图标轨（不走动画）；导航项 / 搜索 / 头像块按 objectName 排除在按下波纹之外
+        # （用户点名侧栏不要，名单在 press_feedback.EXCLUDED），所以这里没有 press_feedback.attach
+        self.set_expanded(False, animate=False)
         self.refresh_identity()
-        # 按下的波纹：只接得上「收起侧栏」那一颗——导航项 / 搜索 / 头像块按 objectName 排除
-        # （用户点名侧栏不要，名单在 press_feedback.EXCLUDED）
-        from ui.widgets import press_feedback
-
-        press_feedback.attach(self)
 
     # ---- 导航项 ----
 
@@ -457,52 +498,119 @@ class Sidebar(QFrame):
             else:
                 btn.set_badge("", tip=tip)
 
-    # ---- 收起成图标轨 ----
+    # ---- 图标轨 / 展开：鼠标挪进来展开、挪开收起 ----
 
-    def _on_collapse_clicked(self) -> None:
-        # 窗口太窄、侧栏是自动收起的：这颗键灰着（见 `_apply_width`）。万一还是被点到了
-        # （程序化地点、将来谁把它改回亮着），也绝不写「人手收起」——那一下会被壳层存进
-        # ui.yaml，窗口拉宽之后侧栏就一直是图标轨，人不知道是自己哪一下点的
-        if self._auto_folded:
-            return
-        self.set_collapsed(not self._collapsed, emit=True)
+    def set_timing(self, expand_ms: int, collapse_ms: int, anim_ms: int) -> None:
+        """三个时长（毫秒）：挪进去等多久展开、挪开等多久收起、宽度动画多长。壳层从 ui.yaml 读来。"""
+        self._expand_timer.setInterval(max(0, int(expand_ms)))
+        self._collapse_timer.setInterval(max(0, int(collapse_ms)))
+        self._animation_ms = max(0, int(anim_ms))
+        self._anim.setDuration(self._animation_ms)
 
-    def set_collapsed(self, collapsed: bool, *, emit: bool = False) -> None:
-        self._collapsed = bool(collapsed)
-        self._apply_width()
-        if emit:
-            self.collapse_toggled.emit(self._collapsed)
+    def timing(self) -> dict:
+        """现在用的三个时长（键同 `TIMING_DEFAULT`）。"""
+        return {"expand_delay_ms": self._expand_timer.interval(),
+                "collapse_delay_ms": self._collapse_timer.interval(),
+                "animation_ms": self._animation_ms}
 
-    def is_collapsed(self) -> bool:
-        return self._collapsed
-
-    def set_auto_folded(self, folded: bool) -> None:
-        if bool(folded) != self._auto_folded:
-            self._auto_folded = bool(folded)
-            self._apply_width()
+    def set_collapsed(self, collapsed: bool) -> None:
+        """状态 API（`--shots` 与测试用）：当场收成图标轨 / 展开，不走动画。"""
+        self.set_expanded(not collapsed, animate=False)
 
     def is_rail(self) -> bool:
-        return self._collapsed or self._auto_folded
+        """现在是不是图标轨（逻辑状态；展开动画途中字还没摆出来，这里已经是 False）。"""
+        return not self._expanded
+
+    def set_expanded(self, expanded: bool, *, animate: bool = True) -> None:
+        """展开 / 收成图标轨。
+
+        展开：先把宽度动过去，到位（`_on_anim_finished`）才 `_apply_mode(rail=False)` 把字摆出来
+        ——有地方了才有字，不然动画途中字被裁掉半截；收起反过来：先按图标轨把字收掉，再动宽度。
+        `animate=False` 当场到位（换字号、截图、测试）。正在动的动画先停掉，从此刻的宽度接着走。
+        """
+        self._expanded = bool(expanded)
+        self._expand_timer.stop()
+        self._collapse_timer.stop()
+        self._anim.stop()
+        target = T.px(SIDEBAR_WIDTH) if self._expanded else T.sider_width
+        if not self._expanded:
+            self._apply_mode(rail=True)
+        if not animate or self._animation_ms <= 0 or self.width() == target:
+            self._set_width(target)
+            if self._expanded:
+                self._apply_mode(rail=False)
+            return
+        self._anim.setStartValue(int(self.width()))
+        self._anim.setEndValue(int(target))
+        self._anim.start()
+
+    def _set_width(self, width: int) -> None:
+        width = int(width)
+        if self.width() != width or self.minimumWidth() != width or self.maximumWidth() != width:
+            self.setFixedWidth(width)
+        self.width_changed.emit(width)
+
+    def _on_anim_value(self, value) -> None:
+        try:
+            self._set_width(int(value))
+        except (TypeError, ValueError):
+            return
+
+    def _on_anim_finished(self) -> None:
+        if self._expanded:
+            self._apply_mode(rail=False)
+
+    def _on_expand_timer(self) -> None:
+        if not self._expanded:
+            self.set_expanded(True)
+
+    def _maybe_collapse(self) -> None:
+        """收起前看一眼：弹出层 / 模态窗开着，或者鼠标其实还在栏上，就再等一轮。
+
+        导航项右键、头像菜单、Ctrl+K 那扇窗一开，Qt 就给栏发 Leave（弹出层抓走了鼠标）——
+        照收不误的话，人正在用的菜单底下那一栏当场缩没了。
+        """
+        app = QApplication.instance()
+        busy = app is not None and (app.activePopupWidget() is not None
+                                    or app.activeModalWidget() is not None)
+        if busy or self.underMouse():
+            self._collapse_timer.start()
+            return
+        if self._expanded:
+            self.set_expanded(False)
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._collapse_timer.stop()
+        if not self._expanded:
+            self._expand_timer.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._expand_timer.stop()
+        if self._expanded:
+            self._collapse_timer.start()
+        super().leaveEvent(event)
 
     def _lay_out_head(self, rail: bool) -> None:
-        """顶上那一行按展开 / 图标轨重新摆（logo 的大小跟着换，等比缩，不拉伸）。"""
+        """顶上那一行按展开 / 图标轨重新摆（logo 的大小跟着换，等比缩，不拉伸）。
+
+        展开：logo 靠左、「明言大脑」紧挨着它；图标轨：只剩 logo 居中（字标藏起来）。
+        """
         head = self._head
-        for w in (self._logo, self._wordmark, self._collapse_btn):
+        for w in (self._logo, self._wordmark):
             head.removeWidget(w)
-        for c in range(4):
+        for c in range(3):
             head.setColumnStretch(c, 0)
         head.setHorizontalSpacing(T.px(8))
         head.setVerticalSpacing(T.px(8))
         # 这一行的高度**不跟着 logo 走**：深浅两版一个顶到高度（32）、一个顶到宽度（25 高），
         # 行高跟着图走的话，换主题时下面搜索框、每一个导航项都会上下跳 4～5 像素（2026-09-25 复核实测）
-        head.setRowMinimumHeight(1, 0)
         center = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
         if rail:
             head.setContentsMargins(0, 0, 0, 0)
             head.setRowMinimumHeight(0, T.px(RAIL_LOGO_HEIGHT))
             self._logo.fit_into(T.sider_width - 2 * T.px(12), T.px(RAIL_LOGO_HEIGHT))
-            head.addWidget(self._logo, 0, 0, 1, 4, center)
-            head.addWidget(self._collapse_btn, 1, 0, 1, 4, center)
+            head.addWidget(self._logo, 0, 0, 1, 3, center)
         else:
             head.setContentsMargins(T.px(4), 0, 0, 0)
             head.setRowMinimumHeight(0, T.px(LOGO_HEIGHT))
@@ -511,26 +619,17 @@ class Sidebar(QFrame):
             head.addWidget(self._logo, 0, 0, left)
             head.addWidget(self._wordmark, 0, 1, left)
             head.setColumnStretch(2, 1)
-            head.addWidget(self._collapse_btn, 0, 3, center)
 
-    def _apply_width(self) -> None:
-        rail = self.is_rail()
-        self.setFixedWidth(T.sider_width if rail else T.px(SIDEBAR_WIDTH))
+    def _apply_mode(self, rail: bool) -> None:
+        """把栏里的东西按图标轨 / 展开摆好（顶上那一行、字、分组标题、角标、QSS 的 `rail` 属性）。
+        只管样子，不管宽度——宽度由 `set_expanded` 定（动画途中两者各走各的）。"""
+        rail = bool(rail)
+        self._rail_mode = rail
         # 边距也按现在的字号重算：logo 的上限是照「侧栏宽 − 两边边距」算的，两头都得跟着字号走
         self._col.setContentsMargins(T.px(12), T.px(12), T.px(12), T.px(12))
         self._col.setSpacing(T.px(4))
         self._lay_out_head(rail)
         self._wordmark.setVisible(not rail)
-        # 窗口太窄自动收起时（2026-09-24 复核）：「展开侧栏」原先点了没反应（窗口还是窄，
-        # 自动收起照样压着），却把「人手收起」写进了 ui.yaml，窗口拉宽之后侧栏也展不开。
-        # 取舍：**灰掉并说为什么**，不做「窄窗里临时展开」——临时展开会让侧栏在一个本来就
-        # 放不下的窗口里再多占 150 多像素，工作区与 AI 栏的最小宽度就守不住了
-        self._collapse_btn.setEnabled(not self._auto_folded)
-        if self._auto_folded:
-            self._collapse_btn.setToolTip("窗口太窄，侧栏先收成了图标；把窗口拉宽一些就会展开")
-        else:
-            self._collapse_btn.setToolTip("展开侧栏" if rail else "收起侧栏")
-        self._collapse_btn.setAccessibleName(self._collapse_btn.toolTip())
         self._search.set_rail(rail)
         self._account.set_rail(rail)
         for cap in self._section_labels:
@@ -595,13 +694,32 @@ class Sidebar(QFrame):
         logo 深浅两版宽高比不一样（深色版 2.7:1、浅色版 2.1:1），换主题要按新那一版重新定大小，
         不能只重画——只重画就是把新图塞进旧图的格子里。
 
-        **走整套 `_apply_width`，不只重摆那一行**（2026-09-25 复核）：换字号时 logo 按新字号放大，
-        而侧栏宽度（220 / 72 乘字号）只有 `_apply_width` 才重设——只重摆那一行，调到「特大」时
-        logo 压住「明言大脑」、图标轨上 logo 伸出侧栏被裁掉一截（VI 禁裁切）。
+        **宽度与样子一起重设，不只重摆那一行**（2026-09-25 复核）：换字号时 logo 按新字号放大，
+        而侧栏宽度（220 / 72 乘字号）只有 `set_expanded(animate=False)` 才重设——只重摆那一行，
+        调到「特大」时 logo 压住「明言大脑」、图标轨上 logo 伸出侧栏被裁掉一截（VI 禁裁切）。
+        正在动的动画停掉、按现在的状态当场到位（新宽度经 `width_changed` 交给壳层重摆浮层）。
+
+        **到位之后把悬停计时器按鼠标此刻的位置重新起起来**（`_rearm_hover_timers`）：`set_expanded`
+        把两个计时器都停了，换主题 / 换字号偏偏常发生在鼠标刚离开侧栏之后那几百毫秒里（人从栏上
+        滑到设置页点了一下）——只停不重起，栏就一直展开着盖在内容上，直到下一次鼠标进出。
         """
-        self._apply_width()
-        for w in (self._logo, self._search, self._account, self._collapse_btn):
+        self.set_expanded(self._expanded, animate=False)
+        for w in (self._logo, self._search, self._account):
             w.update()
+        self._rearm_hover_timers()
+
+    def _rearm_hover_timers(self) -> None:
+        """状态与鼠标对不上时，把该等的那一个计时器起起来；对得上就什么都不起。
+
+        展开着而鼠标不在栏上 → 起收起计时器（到点 `_maybe_collapse` 仍会看一眼弹出层与鼠标）；
+        图标轨而鼠标在栏上 → 起展开计时器。看的是 `underMouse()`（Qt 随 Enter / Leave 维护的
+        WA_UnderMouse），不另记一份「鼠标在不在」。
+        """
+        under = self.underMouse()
+        if self._expanded and not under:
+            self._collapse_timer.start()
+        elif not self._expanded and under:
+            self._expand_timer.start()
 
     # ---- 两个菜单（自检与 Win7 排查会真 exec 它们） ----
 

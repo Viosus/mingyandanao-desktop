@@ -603,8 +603,10 @@ QLabel#confirmBody {
     background-color: @{bg.work};
 }
 
-/* 左侧边栏（ui/widgets/sidebar.py）：选中那一项是白底圆角胶囊，分组小标题是灰色小字 */
-#sidebar {
+/* 左侧边栏（ui/widgets/sidebar.py）：选中那一项是白底圆角胶囊，分组小标题是灰色小字。
+   2026-09-27 起侧栏是盖在内容列上的浮层，根布局里坐着一个同色的 72px 空位（#sidebarSeat）占着它的地方 */
+#sidebar,
+#sidebarSeat {
     background-color: @{bg.sidebar};
     border: none;
 }

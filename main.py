@@ -64,6 +64,9 @@ def _take_shots(window, out_dir: str) -> None:
         theme.set_mode(mode)
         reload_app_styles(app)
         window.refresh_theme()      # QSS 管不着画出来的东西：侧栏 logo、头像要重画
+        # 侧栏 2026-09-27 起鼠标挪进去就展开：离屏平台的光标停在 (10, 10)、正好压在图标轨上，
+        # 窗口一露面它就会自己展开——每一页的截图要的是缺省的图标轨，这里显式收一次（不走动画、停掉计时器）
+        window._sidebar.set_collapsed(True)  # noqa: SLF001
         for key in window._pages:  # noqa: SLF001
             window._go(key)  # noqa: SLF001
             shoot(f"{mode}_{key}")
@@ -79,7 +82,9 @@ def _take_shots(window, out_dir: str) -> None:
                 orders.enter_folder(rows[0].get("id"))
                 shoot(f"{mode}_orders_folder")
                 orders.leave_folder()
-        # 两个得到式的形态也拍下来：首页 + 右半边 AI 栏（对着得到2 看）、侧栏收成图标轨
+        # 三个得到式的形态也拍下来：首页 + 右半边 AI 栏（对着得到2 看）、侧栏收成图标轨（缺省，
+        # 上面每一页拍的都是它，这里显式设一次）、鼠标挪进去展开之后盖在内容列上的样子
+        # （2026-09-27 起展开是浮层，内容列不动——这一张就是拿来看它有没有把内容推走的）
         window._go(window._start_page)  # noqa: SLF001
         window.open_ai_panel(focus=False)
         shoot(f"{mode}_home_ai")
@@ -87,6 +92,8 @@ def _take_shots(window, out_dir: str) -> None:
         window._sidebar.set_collapsed(True)  # noqa: SLF001
         shoot(f"{mode}_rail")
         window._sidebar.set_collapsed(False)  # noqa: SLF001
+        shoot(f"{mode}_sidebar_expanded")
+        window._sidebar.set_collapsed(True)  # noqa: SLF001
         _shoot_eye(window, mode, out, settle)
     print(f"截图完成：{out.resolve()}")
 

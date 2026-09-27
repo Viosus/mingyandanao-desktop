@@ -5,8 +5,8 @@
   像素实测它的「DECISION」是深字（RGB 52,43,44），深色底上几乎看不见——所以这里按像素验，
   不按文件名验：换进来的哪一张图字是深是浅，一眼就能被这条用例抓到；
 - **VI 禁拉伸**：控件就是等比缩出来的大小，画的时候也等比；
-- 展开时 logo、「明言大脑」、收起键一行摆得下；收成图标轨时 logo 在上、收起键在下，
-  两样都在 72px 里（原先那枚眼睛标 + 收起键就已经挤出了右边距）；
+- 展开时 logo、「明言大脑」一行摆得下；收成图标轨时只剩 logo，居中、整个在 72px 里
+  （原先那枚眼睛标 + 收起键就已经挤出了右边距；收起键 2026-09-27 随鼠标展开一起退休）；
 - 换主题之后按新那一版重新定大小（深浅两版宽高比不一样）；
 - 悬停写的是公司全称，文字纯中文。
 """
@@ -165,38 +165,39 @@ def _laid_out(bar: Sidebar) -> Sidebar:
     return bar
 
 
-def test_expanded_row_fits_logo_wordmark_and_collapse_button() -> None:
+def test_expanded_row_fits_logo_and_wordmark() -> None:
     for mode in ("light", "dark"):
         theme.set_mode(mode)
         bar = _laid_out(Sidebar(pages=_ALL))
-        logo, word, btn = bar._logo, bar._wordmark, bar._collapse_btn  # noqa: SLF001
+        bar.set_collapsed(False)
+        _app.processEvents()
+        logo, word = bar._logo, bar._wordmark  # noqa: SLF001
         assert not logo.isHidden() and not word.isHidden()
         assert logo.width() <= T.px(LOGO_MAX_WIDTH) and logo.height() <= T.px(LOGO_HEIGHT)
-        # 一行摆开：logo 在最左、字标在它右边、收起键在最右，互不重叠、都在侧栏里
+        # 一行摆开：logo 在最左、字标在它右边，互不重叠、都在侧栏里
         assert logo.geometry().right() < word.geometry().left()
-        assert word.geometry().right() < btn.geometry().left()
-        assert btn.geometry().right() < bar.width()
-        assert abs(logo.geometry().center().y() - btn.geometry().center().y()) <= 2
+        assert word.geometry().right() < bar.width()
+        assert abs(logo.geometry().center().y() - word.geometry().center().y()) <= 2
         bar.close()
 
 
-def test_rail_stacks_logo_above_the_collapse_button_inside_72px() -> None:
+def test_rail_centres_the_logo_alone_inside_72px() -> None:
     bar = _laid_out(Sidebar(pages=_ALL))
     bar.set_collapsed(True)
     _app.processEvents()
-    logo, btn = bar._logo, bar._collapse_btn  # noqa: SLF001
+    logo = bar._logo  # noqa: SLF001
     assert bar._wordmark.isHidden()  # noqa: SLF001
     assert bar.width() == T.sider_width
-    for w in (logo, btn):
-        g = w.geometry()
-        assert g.left() >= 0 and g.right() < bar.width(), f"{w.objectName()} 挤出了图标轨：{g}"
-    assert logo.geometry().bottom() < btn.geometry().top(), "图标轨上 logo 在上、收起键在下"
-    assert abs(logo.geometry().center().x() - btn.geometry().center().x()) <= 1
+    g = logo.geometry()
+    assert g.left() >= 0 and g.right() < bar.width(), f"logo 挤出了图标轨：{g}"
+    assert abs(g.center().x() - bar.width() / 2) <= 1, "图标轨上 logo 要居中"
     # 展开回来还是一行
     bar.set_collapsed(False)
     _app.processEvents()
-    assert not bar._wordmark.isHidden()  # noqa: SLF001
-    assert abs(logo.geometry().center().y() - btn.geometry().center().y()) <= 2
+    word = bar._wordmark  # noqa: SLF001
+    assert not word.isHidden()
+    assert logo.geometry().right() < word.geometry().left()
+    assert abs(logo.geometry().center().y() - word.geometry().center().y()) <= 2
     bar.close()
 
 
@@ -218,6 +219,7 @@ def test_changing_the_font_size_keeps_the_logo_inside_and_clear_of_the_wordmark(
     theme.set_mode(mode)
     theme.set_font_scale(1.0)
     bar = _laid_out(Sidebar(pages=_ALL))
+    bar.set_collapsed(False)
     for scale in (1.3, 1.15, 0.9):
         theme.set_font_scale(scale)
         bar.refresh_theme()
@@ -225,16 +227,16 @@ def test_changing_the_font_size_keeps_the_logo_inside_and_clear_of_the_wordmark(
         logo, word = bar._logo, bar._wordmark  # noqa: SLF001
         assert bar.width() == T.px(220)
         assert logo.geometry().right() < word.geometry().left(), scale
-        assert word.geometry().right() < bar._collapse_btn.geometry().left(), scale  # noqa: SLF001
+        assert word.geometry().right() < bar.width(), scale
     bar.set_collapsed(True)
     for scale in (1.3, 1.15, 1.0):
         theme.set_font_scale(scale)
         bar.refresh_theme()
         _app.processEvents()
-        logo, btn = bar._logo, bar._collapse_btn  # noqa: SLF001
+        logo = bar._logo  # noqa: SLF001
         assert bar.width() == T.sider_width
         assert logo.geometry().left() >= 0 and logo.geometry().right() < bar.width(), scale
-        assert abs(logo.geometry().center().x() - btn.geometry().center().x()) <= 1, scale
+        assert abs(logo.geometry().center().x() - bar.width() / 2) <= 1, scale
     bar.close()
 
 

@@ -31,7 +31,6 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QThread  # noqa: E402
-from PySide6.QtGui import QResizeEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
@@ -510,30 +509,10 @@ def test_the_adopted_list_drops_workers_that_already_finished(win) -> None:
 
 
 # ---------------------------------------------------------------- #42 resize 不读盘
-
-
-def test_resize_does_not_reread_the_ui_config(win, monkeypatch) -> None:
-    reads = []
-    real = win._sidebar_setting                                     # noqa: SLF001
-    monkeypatch.setattr(win, "_sidebar_setting", lambda key: reads.append(key) or real(key))
-    for width in (1300, 1250, 1500):
-        win.resize(width, 900)
-        _app.processEvents()
-    win.resizeEvent(QResizeEvent(win.size(), win.size()))
-    assert "autofold_below" not in reads, "每个 resize 事件都现读了一遍 ui.yaml"
-
-    # 记下的数照样管用
-    win._autofold_below = 99999                                     # noqa: SLF001
-    win.resizeEvent(QResizeEvent(win.size(), win.size()))
-    assert win._sidebar.is_rail()                                   # noqa: SLF001
-
-
-def test_reloading_the_ui_config_rereads_the_autofold_width(win, monkeypatch) -> None:
-    monkeypatch.setattr(win, "_sidebar_setting",
-                        lambda key: 99999 if key == "autofold_below" else False)
-    win.refresh_theme()
-    assert win._autofold_below == 99999                             # noqa: SLF001
-    assert win._sidebar.is_rail()                                   # noqa: SLF001
+#
+# 原先这里两条盯着「窗口太窄自动收侧栏的宽度只在建窗口 / 重载配置时读盘」。2026-09-27 自动收起
+# 随「鼠标挪进去展开」一起退休，口径挪到侧栏的三个时长上：resize 与悬停不读盘，
+# 见 tests/test_sidebar_hover_offscreen.py::test_resize_and_hover_do_not_reread_the_ui_config
 
 
 # ---------------------------------------------------------------- #25 / #44 空对话引导

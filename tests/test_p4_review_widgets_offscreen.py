@@ -10,7 +10,8 @@
 - #30：无边框模态窗，鼠标关不掉。
 - #18：从明言AI 页出来、AI 开了 Excel，侧栏还亮着明言AI。
 - #26 / #39：读不出账号模块 / 配置时头像块画成「本机 · 单机模式」（= 全权）。
-- #32：窗口太窄自动收起时「展开侧栏」点了没反应，还把「人手收起」写进了配置。
+- #32：窗口太窄自动收起时「展开侧栏」点了没反应，还把「人手收起」写进了配置——2026-09-27 那颗键
+  与自动收起一起退休（侧栏改成鼠标挪进去展开），那条用例随之删了。
 - #35：单机 + 配着公司云库时，悬停还说「全功能可用」（公司库其实被登录闸挡着）。
 - #40：「明言AI 不单独开窗」那句悬停说了一个当时没有的「双击桌面上的小眼睛」。P7 起眼睛上了桌面、
   双击真能开明言AI，泡也改叫「明言AI」，P9 按今天的真实行为把那句改回来（判据仍是「只说真有的入口」）。
@@ -495,25 +496,8 @@ def test_standalone_tooltip_is_honest_about_the_company_database(monkeypatch) ->
     assert "全功能可用" in bar._account.toolTip()                                 # noqa: SLF001
 
 
-# ================================================================ #32 窄窗自动收起时的那颗键
-
-
-def test_expand_button_is_disabled_while_auto_folded_and_never_persists() -> None:
-    bar = Sidebar(pages=_ALL)
-    got: list = []
-    bar.collapse_toggled.connect(got.append)
-    bar.set_auto_folded(True)
-    btn = bar._collapse_btn                                                      # noqa: SLF001
-    assert bar.is_rail()
-    assert not btn.isEnabled(), "窗口太窄时这颗键点了也展不开，不该亮着"
-    assert "窗口太窄" in btn.toolTip() and _is_plain(btn.toolTip())
-    btn.click()
-    bar._on_collapse_clicked()                                                   # noqa: SLF001 - 程序化点也不许写
-    assert got == [] and not bar.is_collapsed(), "自动收起时点一下，把「人手收起」存进了配置"
-    bar.set_auto_folded(False)
-    assert not bar.is_rail() and btn.isEnabled() and btn.toolTip() == "收起侧栏"
-    btn.click()
-    assert got == [True] and bar.is_collapsed(), "正常宽度下人手收起照旧存"
+# #32（窄窗自动收起时的那颗键）2026-09-27 退休：收起键、窗口太窄自动收起、写进 ui.yaml 的「人手收起」
+# 三样随「鼠标挪进去展开、挪开收起」一起删了，见 tests/test_sidebar_hover_offscreen.py
 
 
 # ================================================================ #40 明言AI 不单独开窗那句悬停

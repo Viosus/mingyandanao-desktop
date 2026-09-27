@@ -104,7 +104,11 @@ search:
   debounce_ms: 200        # 停手多少毫秒再查（0–2000）
   per_group: 6            # 每一组最多列几条（1–30）
 
-# 左边的侧栏。代码里有同一份缺省（activity/main_window.py 的 SIDEBAR_DEFAULT）
+# 左边的侧栏：缺省是一条 72px 的图标轨，鼠标挪进去自动展开、挪开自动收起（2026-09-27 起）。
+# 代码里有同一份缺省（activity/main_window.py 的 SIDEBAR_DEFAULT）。
+# 老文件里的 collapsed（人手收起）与 autofold_below（窗口太窄自动收起）两格从此没人读，
+# 留着也不碍事，不为它们升 ui_version；三个时长单位都是毫秒，越界的夹进括号里的范围。
 sidebar:
-  collapsed: false        # 人点「收起侧栏」之后由程序写成 true
-  autofold_below: 1180    # 窗口比这个宽度（按字号缩放）窄时自动收成一条窄栏
+  expand_delay_ms: 120    # 鼠标挪进图标轨之后等多久再展开（0–2000；扫过去的那一下不该把栏弹出来）
+  collapse_delay_ms: 350  # 鼠标挪开之后等多久再收起（0–5000；菜单、Ctrl+K 开着时会再等一轮）
+  animation_ms: 160       # 展开 / 收起的宽度动画多长（0–1000；0 = 不要动画，当场到位）

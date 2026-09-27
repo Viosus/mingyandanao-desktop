@@ -147,8 +147,15 @@ def test_a_shared_item_speaks_for_the_step_that_needs_doing(tmp_path) -> None:
     conn.close()
 
     bar = Sidebar()
+    # 2026-09-27 起侧栏缺省是 72px 的图标轨，轨上只画卡住的红点、不摆「缺料单」这种正常角标
+    # （`test_sidebar_offscreen.py::test_rail_mode_hides_words_and_shows_only_blocked_dots` 锁的规矩）：
+    # 先在轨上验一次「不摆」，再展开看角标（这条锁的是「角标说的是该做的那一步」，与轨不轨无关）
+    assert bar.is_rail(), "缺省该是图标轨"
     bar.set_states(states)
     orders = bar.buttons["orders"]
+    assert orders._badge.isHidden(), "图标轨上只画卡住的红点，「缺料单」这种正常角标不摆"  # noqa: SLF001
+    assert orders.badge_text() == "" and orders.badge_tone() == "normal"
+    bar.set_collapsed(False)
     assert orders.badge_text() == "缺料单" and orders.badge_tone() == "normal"
 
     # 乙：接单、核对、报价都做完了，轮到交付——做完的「1 单」「1 版」不许占着角标，

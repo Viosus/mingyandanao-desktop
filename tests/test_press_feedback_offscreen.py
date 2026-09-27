@@ -380,7 +380,7 @@ def test_the_ripple_is_clipped_to_the_scroll_viewport() -> None:
 
 
 def test_every_button_under_the_main_window_and_the_dialogs_is_wired_by_itself(tmp_path) -> None:
-    """壳层建出来的那些（侧栏收起键、内容区顶栏、快速跳转、规则窗、附件小块、选项 chip……）
+    """壳层建出来的那些（内容区顶栏、快速跳转、规则窗、附件小块、选项 chip……）
     不经过任何页面的 `wire_button_cursors`，各自在建完控件时自己接。这里**不调 attach**，
     只看建出来是什么样：整个主窗口树上、以及那几扇窗里，没有一颗按钮是「既没接、也不是例外」的。"""
     from PySide6.QtCore import QCoreApplication, QEvent
@@ -418,15 +418,16 @@ def test_every_button_under_the_main_window_and_the_dialogs_is_wired_by_itself(t
                 else:
                     left_out.append(f"{name}：{type(btn).__name__}#{btn.objectName()}"
                                     f"「{btn.text() or btn.accessibleName()}」")
-        # 侧栏的收起键是那一栏里唯一该接的：导航项 / 搜索 / 头像块按名字排除
+        # 侧栏上没有该接的按钮（收起键 2026-09-27 随鼠标展开退休）：导航项 / 搜索 / 头像块按名字排除
         sidebar = win._sidebar                                              # noqa: SLF001
-        collapse_wired = pf.is_wired(sidebar._collapse_btn)                 # noqa: SLF001
         nav_wired = [k for k, b in sidebar.buttons.items() if pf.is_wired(b)]
+        sidebar_wired = [b.objectName() for b in sidebar.findChildren(QAbstractButton)
+                         if pf.is_wired(b)]
     finally:
         for _name, root in roots:
             root.close()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert not left_out, "这些按钮没人接波纹：\n" + "\n".join(left_out)
     assert wired > 0
-    assert collapse_wired, "侧栏的收起键没接上"
     assert not nav_wired, f"侧栏导航项被接上了：{nav_wired}"
+    assert not sidebar_wired, f"侧栏上不该有接了波纹的按钮：{sidebar_wired}"
