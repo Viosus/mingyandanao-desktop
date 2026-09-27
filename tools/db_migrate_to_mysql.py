@@ -84,6 +84,12 @@ def print_ddl(prefix: str) -> None:
     _say(f"-- 索引（{len(schema['indexes'])} 条；已存在的会报 1061，可忽略）")
     for _idx, _table, sql in schema["indexes"]:
         _say(sql + ";")
+    extra = schema.get("extra") or []
+    if extra:
+        _say("")
+        _say(f"-- 只有 MySQL 才有的（{len(extra)} 条；全文索引给知识检索用，已存在的会报 1061，可忽略）")
+        for _idx, _table, sql in extra:
+            _say(sql + ";")
 
 
 def print_grants(user: str, host: str, database: str, prefix: str) -> None:
@@ -131,12 +137,19 @@ def check(cfg: dict) -> int:
         if full not in existing:
             missing_tables.append(ddl + ";")
             continue
-        for col, sqlite_def in dbapi.parse_columns(db._TABLES[name].format(name=name)):  # noqa: SLF001
+        # 可选表也在 schema["tables"] 里；原先只查 `_TABLES`，RDS 上一旦存在任何一张可选表
+        # 这里就 KeyError（2026-09-26 加第二张可选表时查出来的）
+        all_tables = {**db._TABLES, **db._OPTIONAL_TABLES}  # noqa: SLF001
+        for col, sqlite_def in dbapi.parse_columns(all_tables[name].format(name=name)):
             if (full, col) not in have_cols:
                 mysql_def = dbapi.mysql_column_ddl(name, col, sqlite_def,
                                                    column_types=db._MYSQL_COLUMN_TYPES)  # noqa: SLF001
                 missing_cols.append(f"ALTER TABLE {full} ADD COLUMN {mysql_def};")
     for idx_name, table, sql in schema["indexes"]:
+        if prefix + table in existing and (prefix + table, idx_name) not in have_idx:
+            missing_idx.append(sql + ";")
+    # MySQL 专用的那几条（全文索引）同样按索引名核对（2026-09-26）
+    for idx_name, table, sql in (schema.get("extra") or []):
         if prefix + table in existing and (prefix + table, idx_name) not in have_idx:
             missing_idx.append(sql + ";")
 

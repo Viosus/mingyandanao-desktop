@@ -1,0 +1,27 @@
+"""公司知识层（prompt wiki）：让 AI 在所有功能里按键取到「这一次相关的那几页」公司内容。
+
+由来（2026-09-26 用户：「为了让 ai 在所有的功能里记住更多公司相关的内容，简单的 prompt 已经
+不够用了，现在需要的是一个 prompt wiki 的结构，甚至要上 RAG，现在评估一下哪种路子更好」）。
+评估结论与拍板见 CLAUDE.md 当天那条：**不是二选一，是分层**——按键就能定的内容（写法规矩、
+客户档案）走这里的确定性挑选；按内容才能定的（历史案例、制度文档）第二期接词法检索
+（`retrieval.py`，未落）；向量作第三层、按触发条件上。
+
+这一包只管**新的那一层**：随包发的 `config/prompt_knowledge_*.md`（开发者写）+ 公司库表
+`knowledge_pages`（内勤在「知识库 · 公司知识」里改）。既有的三个注入点——转换规矩
+`prompt_doc_format.md`、对话的 `skill_entries`、识图的 `read_hints`——**不经过这里**，
+它们各自的渲染逐字不变、一条不裁；这里只在旁边多接一段，并把两边一起记进回执。
+
+模块
+----
+- `model.py`      页的数据类与键的词表
+- `pagefile.py`   `prompt_knowledge_*.md` 的解析 / 重建；导出导入
+- `sources.py`    随包页 + 库里的页（连不上库读本机快照）合成一份
+- `snapshot.py`   `<data_root>/knowledge/pages.json`
+- `store.py`      `knowledge_pages` 表的唯一写入口
+- `assemble.py`   唯一装配函数：按键挑、按优先级排、按预算裁、逐页记账
+- `lint.py`       保存时的提醒（只提醒不拦）
+- `knowledge_log.py`  `<data_root>/知识引用记录.log`
+- `config.py`     `config/knowledge.yaml` 的读取与代码层缺省
+
+纯 bll、零 Qt。
+"""

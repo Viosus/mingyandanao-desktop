@@ -439,6 +439,16 @@ def to_document(content: Content, *, cfg: dict | None = None,
                 out.flags.append(why)
         if mixed:
             hint += _MIXED_HINT
+        # 公司知识层（2026-09-26）：整理成文没有版式，只带「都适用」的页（图纸来的再带图纸那一族）
+        from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
+
+        knowledge = _assemble_knowledge(_KnowledgeContext(
+            feature="format", layout="", drawing=from_drawing(content) and not mixed,
+            text_probe=content.text))
+        if knowledge.text:
+            hint += "\n" + knowledge.text + "\n"
+        if knowledge.note:
+            out.flags.append(knowledge.note)
         obj, err = _ask_text("下面是从一份文件里抽出来的文字。请把其中所有有用的信息整理出来，"
                              "不要只挑数字。" + hint + _DOC_TEMPLATE
                              + "\n\n【原文开始】\n" + content.text + "\n【原文结束】",

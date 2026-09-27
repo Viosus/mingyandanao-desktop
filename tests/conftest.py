@@ -234,6 +234,19 @@ def _close_qt_windows_before_exit():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_knowledge_files(monkeypatch, tmp_path):
+    """公司知识层落在数据盘上的两份文件（快照 `knowledge/pages.json`、回执 `知识引用记录.log`）
+    一律指到临时目录（2026-09-26）。新的数据盘文件不隔离，用例就会往真数据盘写——本仓已经出过四次。
+    快照按内容覆盖，用例写进真快照的假页会在下一次真转换里被当成公司知识发给模型。"""
+    from bll.knowledge import knowledge_log, snapshot
+
+    root = tmp_path / "knowledge_iso"
+    root.mkdir(exist_ok=True)
+    monkeypatch.setattr(snapshot, "path", lambda: root / "pages.json")
+    monkeypatch.setattr(knowledge_log, "log_path", lambda: root / "知识引用记录.log")
+
+
+@pytest.fixture(autouse=True)
 def _never_call_the_real_model(monkeypatch):
     """全套测试零联网：模型一律 mock。
 

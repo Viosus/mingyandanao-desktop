@@ -71,8 +71,13 @@ def _empty_keys(obj: dict) -> list[str]:
 
 def record(*, layout_key: str, model: str, prompt_chars: int, source_chars: int,
            reply_chars: int, obj: dict | None, sections: list[str],
-           verify=None, note: str = "") -> Path | None:
-    """记一条。返回写到哪儿；没记成返回 None（**绝不抛**）。"""
+           verify=None, note: str = "", pages: list[str] | None = None,
+           omitted: list[str] | None = None) -> Path | None:
+    """记一条。返回写到哪儿；没记成返回 None（**绝不抛**）。
+
+    `pages` / `omitted`：这一次带了哪几页公司知识、为省篇幅略去了哪几页（2026-09-26 知识层）。
+    传了才记（老调用方不传，回执一个字不变）。
+    """
     try:
         path = log_path()
         if path is None:
@@ -99,6 +104,9 @@ def record(*, layout_key: str, model: str, prompt_chars: int, source_chars: int,
                 "清了几格": int(getattr(verify, "cleared", 0)),
                 "说了什么": list(getattr(verify, "flags", []) or [])[:12],
             }
+        if pages is not None:
+            row["带了哪几页知识"] = list(pages)
+            row["为省篇幅略去"] = list(omitted or [])
         if note:
             row["说明"] = note
         _rotate(path)

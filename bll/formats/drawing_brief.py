@@ -136,14 +136,15 @@ _BRIEF_TEMPLATE = (
 )
 
 
-def drawing_prompt(text: str, files: list[str], rules: str) -> str:
-    """第一层的问法：只有图纸、只带图纸规矩。"""
+def drawing_prompt(text: str, files: list[str], rules: str, knowledge: str = "") -> str:
+    """第一层的问法：只有图纸、只带图纸规矩（`knowledge` 是公司知识层挑出来的图纸相关页，可空）。"""
     where = "、".join(files) if files else "图纸"
     return (
         f"下面是从 CAD 图纸（{where}）里读出来的全部内容：开头是程序整理的玻璃清单与每张小图，"
         "后面是图上散着的文字。请只按图纸来，把它整理成一份「图纸信息」。\n"
         + _BRIEF_TEMPLATE
         + (("\n【图纸规矩（转换规则里的 drawing 一节）】\n" + rules + "\n") if rules.strip() else "")
+        + (("\n" + knowledge.strip() + "\n") if knowledge.strip() else "")
         + "\n【原文开始】\n" + text + "\n【原文结束】"
     )
 
@@ -226,8 +227,15 @@ def brief_drawings(parts: list[Content], *, cfg: dict | None = None,
     rules, why = drawing_rules()
     if why:
         out.flags.append(why)
-    obj, err = _ask(drawing_prompt(text, out.files, rules), cfg=cfg, progress=progress,
-                    should_stop=should_stop)
+    # 公司知识层（2026-09-26）：图纸那一族的页与「都适用」的页
+    from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
+
+    knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout="drawing",
+                                                      drawing=True, text_probe=text))
+    if knowledge.note:
+        out.flags.append(knowledge.note)
+    obj, err = _ask(drawing_prompt(text, out.files, rules, knowledge.text), cfg=cfg,
+                    progress=progress, should_stop=should_stop)
     if err:
         out.note = err
         return out

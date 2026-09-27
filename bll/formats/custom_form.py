@@ -187,9 +187,13 @@ ref 用 A1 这样的格子号，value 一律是字符串。
 """
 
 
-def build_prompt(form: BlankForm) -> str:
-    return _PROMPT.format(picture=form.picture, nrows=form.nrows, ncols=form.ncols,
+def build_prompt(form: BlankForm, knowledge: str = "") -> str:
+    """问法。`knowledge` 是公司知识层挑出来的页（2026-09-26），接在原始资料之前；空串 = 与以前逐字相同。"""
+    head = _PROMPT.format(picture=form.picture, nrows=form.nrows, ncols=form.ncols,
                           truncated=(" " + form.truncated) if form.truncated else "")
+    if knowledge.strip():
+        head = head.replace("\n【原始资料开始】", "\n" + knowledge.strip() + "\n\n【原始资料开始】", 1)
+    return head
 
 
 def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
@@ -216,7 +220,14 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
                     "——换一份更清楚的，或者先用「提取文字」看看抄不抄得出来。")
         return out
 
-    head = build_prompt(form)
+    # 公司知识层（2026-09-26）：「其他」版式没有版式 key，只带「都适用」的页
+    from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
+
+    knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout="",
+                                                      text_probe=content.text))
+    if knowledge.note:
+        out.flags.append(knowledge.note)
+    head = build_prompt(form, knowledge.text)
     if content.text.strip():
         obj, err = _ask(head + content.text + "\n【原始资料结束】",
                         cfg=cfg, progress=progress, should_stop=should_stop)

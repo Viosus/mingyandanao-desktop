@@ -1,0 +1,46 @@
+# 公司知识层（prompt wiki）的上限（铁律 4：限值不进代码）。
+# 真配置 knowledge.yaml 放 <data_root>/config/，没有就用这份模板。
+# **代码层有同样一份缺省**（bll/knowledge/config.py 的 DEFAULTS）：老机器上没有这份文件、
+# 或这份文件里少一格，行为与这里写的逐字相同。
+#
+# 2026-09-26 拍板（评估 prompt wiki 与 RAG）：不是二选一，是分层。这里管的是第一层——
+# 随包发的 config/prompt_knowledge_*.md 与公司库 erpf_knowledge_pages 里的页，按看得见的键
+# （功能 / 版式 / 阶段 / 单据种类 / 客户）确定性地挑出来接进提示词，逐页记进回执。
+# 既有的转换规矩（prompt_doc_format.md）、AI 规矩（skill_entries）、读图词典（read_hints）
+# 不经过这一层、一字不裁。
+
+# 每个功能一次最多接多少字的知识页。装不下的页会在提示条 / 回执里点名「为省篇幅略去」。
+budget_chars:
+  chat: 3000
+  format: 3000
+  check: 1500
+  scan: 800
+
+# 级别不低于这个数的页，预算装不下也带（3 = 必带，2 = 应带，1 = 提示）
+never_omit_priority: 3
+
+# 在原文 / 用户那句话的前多少字里找页上写的「命中词」（客户简称、项目名这类）
+probe_chars: 20000
+
+# 对话开轮时本机快照比这个旧（分钟）就顺手从公司库刷一次；转格式那条路只读快照、不连库
+refresh_minutes: 10
+# 快照比这个旧（小时）就在提示里说一句「公司知识是 N 小时前的快照」
+stale_hours: 24
+
+# 第二期（词法检索）的上限，先占位，代码还没接
+search:
+  top_k: 5
+  excerpt_chars: 160
+  title_weight: 3.0
+  python_scan_max_rows: 5000
+
+# 第二期导入制度文档时每页最多多少字
+import:
+  max_chunk_chars: 1500
+
+# 第三期（向量）。已获授权与订单数据同等对待（2026-09-26），缺省仍关：
+# 页数超过 enable_over_pages 或内勤连报「搜不到」再开，开之前先拿第二期的记账量命中率。
+embedding:
+  enabled: false
+  model: "text-embedding-v4"
+  enable_over_pages: 500

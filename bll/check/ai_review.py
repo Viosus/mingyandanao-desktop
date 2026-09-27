@@ -333,20 +333,42 @@ def render_prompt_text(views: list[FileView]) -> str:
 # ---------------------------------------------------------------- 让模型看
 
 def _prompt() -> str:
-    """提示词三级回落：用户配置目录 → 仓库 config → 内置一句话（同 chat_service）。"""
-    try:
-        from bll import config as _cfg
+    """提示词三级回落：用户配置目录 → 仓库 config → 内置一句话（同 chat_service）。
 
-        candidates = [_cfg.user_config_dir() / "prompt_check_ai.md", _PROMPT_PATH]
+    2026-09-26 起查找顺序走 `bll.config.load_prompt_text`（只此一处），不再自己抄一份候选表。
+    """
+    try:
+        from bll.config import load_prompt_text
+
+        text, _where = load_prompt_text("prompt_check_ai.md")
+        if text.strip():
+            return text
     except Exception:           # noqa: BLE001 - data_root 读不到也不该让核对崩
-        candidates = [_PROMPT_PATH]
-    for candidate in candidates:
-        try:
-            if candidate.is_file():
-                return candidate.read_text(encoding="utf-8")
-        except OSError:
-            continue
+        pass
+    try:
+        if _PROMPT_PATH.is_file():
+            return _PROMPT_PATH.read_text(encoding="utf-8")
+    except OSError:
+        pass
     return _FALLBACK_PROMPT
+
+
+def _knowledge_block(views: list[FileView]) -> tuple[str, str]:
+    """公司知识层（2026-09-26）：按框里认出的单据种类与原文里出现的客户词挑页。
+    返回 (接进 system 的那一段, 要说给人听的一句)。这条路没有数据库连接，读的是本机快照。"""
+    try:
+        from bll.knowledge.assemble import Context, assemble
+        from bll.knowledge.knowledge_log import record
+
+        kinds = tuple(dict.fromkeys(v.module_kind for v in views if v.module_kind))
+        probe = "\n".join(v.all_text() for v in views)
+        got = assemble(Context(feature="check", doc_kinds=kinds, text_probe=probe))
+        record(feature="check", included=got.included, omitted=got.omitted, chars=got.chars,
+               budget=got.budget, note=got.note, probe_hits=got.probe_hits)
+        return got.text, got.note
+    except Exception as exc:    # noqa: BLE001 - 知识层出错不该拦住核对
+        print(f"[ai_check] 公司知识没接上: {exc!r}", file=sys.stderr, flush=True)
+        return "", ""
 
 
 def understand(views: list[FileView], *, cfg: dict | None = None,
@@ -384,7 +406,11 @@ def understand(views: list[FileView], *, cfg: dict | None = None,
     except Exception:           # noqa: BLE001 - 分流读不到就用缺省模型
         model = ""
     shown = model or str(((llm_cfg.get("text") or {}).get("model")) or "")
-    messages = [{"role": "system", "content": _prompt()},
+    knowledge, knowledge_note = _knowledge_block(views)
+    if knowledge_note:
+        print(f"[ai_check] {knowledge_note}", file=sys.stderr, flush=True)
+    system = _prompt() + (("\n\n" + knowledge) if knowledge else "")
+    messages = [{"role": "system", "content": system},
                 {"role": "user", "content": render_prompt_text(views)}]
     # **一律流式**（2026-09-17）。非流式时 `request.timeout_s` 的 120 秒是**整次生成的
     # 上限**，流式时它只是「两段回传之间最长多久没有回音」——同 CLAUDE.md 2026-09-16

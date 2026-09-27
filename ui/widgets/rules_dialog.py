@@ -168,6 +168,15 @@ class RulesDialog(QDialog):
                                   "要以本机这份为准，改完按「保存」就推上去了。")
         self._sync_btn.clicked.connect(self._on_sync)
         row.addWidget(self._sync_btn)
+        # 升为公司规矩（2026-09-26 公司知识层）：把选中这一条复制成一页**公司共享**的知识页，
+        # 个人这份一个字不动（09-20「绑定用户」的拍板保留）。落进公司库是「待确认」，
+        # 要在知识库的「公司知识」页确认之后才开始发给 AI。
+        self._promote_btn = QPushButton("升为公司规矩")
+        set_btn_role(self._promote_btn, "ghost")
+        self._promote_btn.setToolTip("把左边选中的这一条复制成一页公司共享的知识页（这一份个人规矩不动）。"
+                                     "复制过去的是「待确认」，到知识库的「公司知识」页确认后才发给 AI。")
+        self._promote_btn.clicked.connect(self._on_promote)
+        row.addWidget(self._promote_btn)
         row.addStretch()
 
         buttons = QDialogButtonBox()
@@ -378,6 +387,19 @@ class RulesDialog(QDialog):
             return
         self._commit()
         self._fill_list()
+
+    def _on_promote(self) -> None:
+        """选中的这一条 → 一页公司共享的知识页（待确认）。个人这份不动。"""
+        self._commit()
+        sec = self._shown_section()
+        i = self._at - self._offset()
+        if sec is None or self._at < 0 or not (0 <= i < len(sec.entries)):
+            self._note.setText("先在左边选中要升为公司规矩的那一条（「开头的说明」不能升）。")
+            return
+        entry = sec.entries[i]
+        from bll.knowledge.store import promote_rule_entry
+
+        self._note.setText(promote_rule_entry(sec.key, entry.label, entry.text))
 
     def _on_row(self, row: int) -> None:
         if self._filling:

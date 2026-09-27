@@ -53,6 +53,15 @@ def _prompt(conn: sqlite3.Connection | None) -> str:
                 lines.append(block)
         except dbapi.Error:
             pass
+    # 公司知识层（2026-09-26）：识图那一族的页。有连接读库、没连接读本机快照；读不到就不接
+    try:
+        from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
+
+        got = _assemble_knowledge(_KnowledgeContext(feature="scan"), conn=conn)
+        if got.text:
+            lines.append(got.text)
+    except Exception:       # noqa: BLE001 - 知识层出错不该拦住识图
+        pass
     return "\n".join(lines)
 
 

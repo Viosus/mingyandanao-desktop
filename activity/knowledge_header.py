@@ -22,12 +22,14 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 from bll.widgets.theme import T
 from ui.widgets.segmented_tabs import SegmentedTabs
 
-#: 知识库的四段，自左而右：(key, 显示名)。第一段是 kb 页，后三段是 dict 页的三个页签。
+#: 知识库的五段，自左而右：(key, 显示名)。第一段是 kb 页，后四段是 dict 页的四个页签
+#: （第五段「公司知识」2026-09-26 加：AI 在所有功能里按键取用的公司内容页；前四段的 key 一个没动）。
 KNOWLEDGE_SEGMENTS = (
     ("kb", "记录库"),
     ("remarks", "话术库"),
     ("normalize", "归一词典"),
     ("skills", "AI 规矩"),
+    ("pages", "公司知识"),
 )
 
 #: 页头上那一行大字（= 侧栏上那一项的名字）

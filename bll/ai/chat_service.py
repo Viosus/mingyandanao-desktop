@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -149,9 +150,21 @@ def _base_prompt() -> tuple[str, bool]:
 def build_system_prompt(conn, stage: str, mode: str) -> tuple[str, bool]:
     """拼一轮对话的 system 消息。返回 (提示词, 是否用了内置兜底)。
 
-    结构：基础提示词 + 硬规矩（无条件） + 按阶段拼上已确认的 skill 条目。
+    结构：基础提示词 + 硬规矩（无条件） + 按阶段拼上已确认的 skill 条目 + 公司知识页。
     普通会话拼 global + 当前阶段；维护模式会话拼**全部阶段**（改规矩要看全册），
     并在末尾告诉模型它有维护权限。只有 confirmed 的条目进来（skills 口径 2）。
+    二元组签名不动（既有调用与用例都按它写着）；要拿知识层的记账用 `build_system_prompt_ex`。
+    """
+    prompt, fell_back, _knowledge = build_system_prompt_ex(conn, stage, mode)
+    return prompt, fell_back
+
+
+def build_system_prompt_ex(conn, stage: str, mode: str, *, user_text: str = ""):
+    """同 `build_system_prompt`，多返回公司知识层的装配结果（2026-09-26）。
+
+    返回 (提示词, 是否用了内置兜底, Assembled | None)。知识页接在 skill 段之后、维护模式那句之前；
+    `user_text` 是用户这一句——页上写的「命中词」（客户简称这类）在里面找，找到了才带那一页。
+    知识层出任何错都不拦对话（返回 None），既有的段一字不变。
     """
     base, fell_back = _base_prompt()
     parts = [base, _HARD_RULES]
@@ -170,10 +183,21 @@ def build_system_prompt(conn, stage: str, mode: str) -> tuple[str, bool]:
             head = f"[{where}]" + (f"[{cat}]" if cat else "")
             lines.append(f"{head} {e.get('title')}：{e.get('body')}")
         parts.append("\n".join(lines))
+    knowledge = None
+    try:
+        from bll.knowledge.assemble import Context, assemble
+
+        knowledge = assemble(Context(feature="chat", stage=stage, mode=mode,
+                                     text_probe=user_text), conn=conn)
+        if knowledge.text:
+            parts.append("\n" + knowledge.text)
+    except Exception as exc:  # noqa: BLE001 - 知识层出错不该拦住对话本身
+        print(f"[knowledge] 对话这一轮没接上公司知识: {exc!r}", file=sys.stderr, flush=True)
+        knowledge = None
     if mode == "maintenance":
         parts.append("\n【本会话是维护模式】你可以用 skill_confirm / skill_update /"
                      " skill_delete 管理上面这些规矩（写操作仍要用户确认）。")
-    return "".join(parts), fell_back
+    return "".join(parts), fell_back, knowledge
 
 
 class ChatService:
@@ -335,7 +359,8 @@ class ChatService:
                                    (session_id,)).fetchone()
                 mode = str(row["mode"] or "normal") if row else "normal"
                 stage = _current_stage_key(conn)
-                prompt, fell_back = build_system_prompt(conn, stage, mode)
+                prompt, fell_back, knowledge = build_system_prompt_ex(
+                    conn, stage, mode, user_text=user_text)
             finally:
                 conn.close()
         except DbUnavailable as exc:
@@ -349,6 +374,25 @@ class ChatService:
             # 两份提示词文件都丢了：**显式告知**，不许静默用极简串装没事
             on_event("notice", "找不到提示词文件 prompt_chat.md，本轮用的是内置的"
                                "极简提示词——AI 的回答质量会明显变差，请检查安装目录。")
+        if knowledge is not None:
+            # 公司知识层的记账（2026-09-26）：带了哪几页进 stderr 与回执；**裁了页才打提示**
+            # ——「表还没建」那类说明每轮都弹会把人烦走，它进日志与知识库页顶上那一行
+            if knowledge.included or knowledge.omitted:
+                print(f"[knowledge] 对话带了 {len(knowledge.included)} 页公司知识"
+                      f"（{knowledge.chars} 字）：{knowledge.included}"
+                      + (f"；略去 {knowledge.omitted}" if knowledge.omitted else ""),
+                      file=sys.stderr, flush=True)
+            if knowledge.omitted and knowledge.note:
+                on_event("notice", knowledge.note)
+            try:
+                from bll.knowledge.knowledge_log import record as record_knowledge
+
+                record_knowledge(feature="chat", included=knowledge.included,
+                                 omitted=knowledge.omitted, chars=knowledge.chars,
+                                 budget=knowledge.budget, note=knowledge.note,
+                                 probe_hits=knowledge.probe_hits)
+            except Exception:  # noqa: BLE001 - 记账绝不能拦住对话
+                pass
 
         messages: list[dict] = [{"role": "system", "content": prompt}]
         for turn in history:

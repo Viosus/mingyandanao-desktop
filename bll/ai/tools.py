@@ -1465,10 +1465,10 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     # 2026-09-24 并页：词典与话术库那一页收进了知识库，描述跟着改；三个页签名与 tab 的取值一个没动
     #（ui_actions.resolve 认 remarks / normalize / skills 三个，原先这里漏了 skills）
     ToolSpec("focus_dict",
-             "打开知识库里的话术库 / 归一词典 / AI 规矩并定位"
-             "（用户问话术、归一词典、AI 规矩怎么用时带他过去）",
+             "打开知识库里的话术库 / 归一词典 / AI 规矩 / 公司知识并定位"
+             "（用户问话术、归一词典、AI 规矩、公司知识页怎么用或想改一条时带他过去）",
              _p({"tab": {"type": "string",
-                         "description": "remarks 话术库 / normalize 归一词典 / skills AI 规矩"},
+                         "description": "remarks 话术库 / normalize 归一词典 / skills AI 规矩 / pages 公司知识"},
                  "keyword": {"type": "string", "description": "定位关键词，可空"}}),
              _ui_only, True, surface="ui", ui_action="focus_dict"),
 )}

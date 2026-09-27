@@ -312,6 +312,12 @@ def load_formats_config() -> dict:
     return _load_yaml("formats")
 
 
+def load_knowledge_config() -> dict:
+    """公司知识层（prompt wiki）的上限（knowledge.yaml，2026-09-26）。只读；代码层缺省在
+    `bll/knowledge/config.py`，读到什么逐项覆盖什么。"""
+    return _load_yaml("knowledge")
+
+
 def update_dwg_config(**patch) -> dict:
     """读—改—写 dwg.yaml（落 `<data_root>/config/dwg.yaml`）。浅合并，同 update_paths_config。
 

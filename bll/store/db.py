@@ -536,6 +536,49 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
+# 公司知识页（2026-09-26 用户「让 ai 在所有的功能里记住更多公司相关的内容……prompt wiki 还是 RAG」
+# 评估拍板：先做 prompt wiki）。一行 = 一页：给模型看的一段公司内容 + 几个看得见的键
+# （适用功能 / 版式 / 阶段 / 单据种类 / 客户与命中词），装配时按键等值匹配（bll/knowledge/assemble.py）。
+# `owner` 空串 = 公司共享，登录名 = 个人；`status` 三态 pending / confirmed / hidden
+# （hidden 只用来关掉一页随包的内容）。`file_id` / `heading_path` 是第二期导入制度文档切页要用的，
+# **现在就建**——共库上 erpf_app 没有 ALTER，少一列就是再求一次管理员。
+_KNOWLEDGE_PAGES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL DEFAULT '',
+    owner TEXT NOT NULL DEFAULT '',
+    feature TEXT NOT NULL DEFAULT 'any',
+    layout TEXT NOT NULL DEFAULT 'any',
+    stage TEXT NOT NULL DEFAULT 'global',
+    doc_kind TEXT NOT NULL DEFAULT '',
+    customer TEXT NOT NULL DEFAULT '',
+    match_terms TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'rule',
+    title TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    priority INTEGER NOT NULL DEFAULT 2,
+    status TEXT NOT NULL DEFAULT 'pending',
+    source_ref TEXT NOT NULL DEFAULT '',
+    heading_path TEXT NOT NULL DEFAULT '',
+    file_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_by TEXT NOT NULL DEFAULT ''
+)
+"""
+# 第三期（向量）预留：一页一个模型一行，向量存 JSON 数组。现在没有任何代码写它，
+# 只是与上面那张一起让管理员**一次**建齐。
+_KNOWLEDGE_VECTORS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    page_id INTEGER NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    dim INTEGER NOT NULL DEFAULT 0,
+    vec_json TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+)
+"""
+
 #: **不进 `verify_schema` 那张必需名单**的表（2026-09-20 立）。
 #:
 #: 为什么要有这一档：`verify_schema` 缺一张表就抛 `DbUnavailable`，而共库上 `erpf_app`
@@ -546,6 +589,8 @@ CREATE TABLE IF NOT EXISTS {name} (
 #: 一句话：**没有这张表只是少一个功能，不能变成「谁都连不上库」。**
 _OPTIONAL_TABLES: dict[str, str] = {
     "doc_rules": _DOC_RULES_TABLE_SQL,
+    "knowledge_pages": _KNOWLEDGE_PAGES_TABLE_SQL,       # 2026-09-26 公司知识页
+    "knowledge_vectors": _KNOWLEDGE_VECTORS_TABLE_SQL,   # 同日预留给第三期
 }
 
 _TABLES: dict[str, str] = {
@@ -645,6 +690,11 @@ _INDEXES = (
     # 现在一律自动补 LS 临时号（order_ops.assign_order_no），多机同时补号必须撞得出来，
     # 应用层的「出号前先查一遍」拦不住并发。空串按 NULL 放行多个（补号失败的单还留着空）。
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_contract_uniq ON orders(NULLIF(contract_no, ''))",
+    # 公司知识页（2026-09-26）：同一个人（owner ''=公司）下 slug 唯一，库里的页按它覆盖随包的页；
+    # 装配按状态筛
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_kpages_owner_slug ON knowledge_pages(owner, slug)",
+    "CREATE INDEX IF NOT EXISTS idx_kpages_status ON knowledge_pages(status)",
+    "CREATE INDEX IF NOT EXISTS idx_kvec_page ON knowledge_vectors(page_id)",
 )
 
 # 建表之后要补的列：{表名: {列名: 列定义}}。
@@ -782,7 +832,18 @@ _MYSQL_COLUMN_TYPES: dict[str, str] = {
     "chat_messages.source_ref": "VARCHAR(191)",
     # change_log.at 不用列：带 datetime('now') 默认值的时间列由 dbapi 的时间列规则统一给 VARCHAR(32)
     "orders.doc_no": "VARCHAR(100)",
+    "knowledge_pages.owner": "VARCHAR(100)", "knowledge_pages.slug": "VARCHAR(191)",
+    "knowledge_pages.status": "VARCHAR(32)",
 }
+
+#: 只有 MySQL 才有的语句（sqlite 的 DDL 翻不出来那几条）：(索引名, 表名(不带前缀), 语句模板)。
+#: `mysql_schema()` 原样带上，`--print-ddl` 印在最后、`--check` 按 information_schema 核对索引名。
+#: 全文索引 ngram 分词给第二期的词法检索用（MySQL 8 InnoDB 自带）；没建也只是检索退到 Python 打分。
+_MYSQL_EXTRA_DDL: tuple[tuple[str, str, str], ...] = (
+    ("ft_kpages_text", "knowledge_pages",
+     "ALTER TABLE {prefix}knowledge_pages ADD FULLTEXT INDEX ft_kpages_text (title, body)"
+     " WITH PARSER ngram"),
+)
 
 
 def mysql_schema(prefix: str = "erpf_") -> dict:
@@ -800,7 +861,9 @@ def mysql_schema(prefix: str = "erpf_") -> dict:
     indexes = [dbapi.to_mysql_index(sql, prefix=prefix) for sql in _INDEXES]
     columns = [(table, col, dbapi.mysql_column_ddl(table, col, ddl, column_types=_MYSQL_COLUMN_TYPES))
                for table, cols in _ADDED_COLUMNS.items() for col, ddl in cols.items()]
-    return {"tables": tables, "indexes": indexes, "columns": columns}
+    # MySQL 专用的那几条（全文索引），sqlite 那边没有对应物（2026-09-26）
+    extra = [(name, table, sql.format(prefix=prefix)) for name, table, sql in _MYSQL_EXTRA_DDL]
+    return {"tables": tables, "indexes": indexes, "columns": columns, "extra": extra}
 
 
 _VERIFIED: set[str] = set()

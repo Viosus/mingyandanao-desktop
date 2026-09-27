@@ -546,13 +546,16 @@ def _file_count(content: Content) -> int:
 
 
 def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
-            drawing: bool = False, mixed: bool = False) -> tuple[str, list[str]]:
+            drawing: bool = False, mixed: bool = False,
+            knowledge: str = "") -> tuple[str, list[str]]:
     """问法。返回 (提示词, 这份模板上的空格 key)。
 
     `files`：这一次并了几份文件（>1 时多给三条「怎么合」的规矩，见 `_MULTI_RULES`）。
     `rules`：`config/prompt_doc_format.md` 里这种单据的格式细节，原样接在规则后面。
     `drawing`：原文来自 CAD 图纸（多给 `_DRAWING_RULES` 那三条）。
     `mixed`：图纸先单独过了一层，这一层拿到的是「料单 + 图纸信息」（多给 `_MIXED_RULES`）。
+    `knowledge`：公司知识层按键挑出来的那几页（`bll/knowledge/assemble.py`，2026-09-26），
+    接在规矩之后、原文之前；空串 = 这一次没有相关的页，提示词与以前逐字相同。
     """
     from bll.formats.excel_layouts import template_picture
 
@@ -577,6 +580,7 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
                     *([_DRAWING_RULES] if drawing else []),
                     *([_MIXED_RULES] if mixed else []))
         + ((_RULES_PREAMBLE + f"{rules}\n") if rules.strip() else "")
+        + (("\n" + knowledge.strip() + "\n") if knowledge.strip() else "")
         + "\n【原文开始】\n"
     ), keys
 
@@ -624,9 +628,15 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     layout = load_layout(layout_key)
     # 只要原文来自 CAD 图纸，就把规矩文件里 `## drawing` 那一节也接上（2026-09-23）
     rules, why_no_rules = format_rules(layout_key, drawing=from_drawing)
+    # 公司知识层（2026-09-26）：按版式 / 是否图纸 / 原文里出现的客户词挑出相关的页，接在规矩之后。
+    # **只读本机快照、不连库**（转一份文书不走 RDS 往返，09-20 口径）；裁掉的页在 flags 里点名。
+    from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
+
+    knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout=layout_key,
+                                                      drawing=from_drawing, text_probe=content.text))
     head, blank_keys = _prompt(_DOC_ZH.get(layout_key, "单据"), layout if layout.ok else None,
                                files=_file_count(content), rules=rules,
-                               drawing=from_drawing, mixed=mixed)
+                               drawing=from_drawing, mixed=mixed, knowledge=knowledge.text)
     if content.text.strip():
         # **原文之后再说一遍最硬的那几条**（2026-09-23）：指令全在前面、原文一万多字在后面，
         # 模型动笔前读到的最后一行是原件的落款行。扫描件直发那一支不接（见下面那支的说明）。
@@ -651,6 +661,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     out.flags.extend(f for f in said_mixed if f not in out.flags)
     if why_no_rules:
         out.flags.append(why_no_rules)
+    if knowledge.note:
+        out.flags.append(knowledge.note)
     if from_drawing and isinstance(obj, dict) and _s(obj.get("delivery_mode")):
         # **图纸上不会写提货方式，模型给的那一个没有依据**（2026-09-22 真跑：客户的窗型图填成合同，
         # 「自提」被打了勾，图上一个字都没提过）。正式合同上印错运输责任比空着严重得多——
@@ -678,11 +690,18 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 是量不出来的——`out.raw` 全仓没有一处读它，改动的收益只能凭感觉。
         from bll.formats.convert_log import record
 
+        sections = _rule_sections(layout_key, drawing=from_drawing)
         record(layout_key=layout_key, model=_text_model(),
                prompt_chars=len(head), source_chars=len(content.text),
                reply_chars=len(json.dumps(obj, ensure_ascii=False)) if obj else 0,
-               obj=obj, sections=_rule_sections(layout_key, drawing=from_drawing),
-               verify=checked, note=why_no_rules)
+               obj=obj, sections=sections, verify=checked, note=why_no_rules,
+               pages=knowledge.included, omitted=knowledge.omitted)
+        from bll.knowledge.knowledge_log import record as record_knowledge
+
+        record_knowledge(feature="format", included=knowledge.included,
+                         omitted=knowledge.omitted, chars=knowledge.chars,
+                         budget=knowledge.budget, legacy=[f"rules:{s}" for s in sections],
+                         note=knowledge.note, probe_hits=knowledge.probe_hits)
     _build(out, obj, layout_key, blank_keys,
            needs_pickup=layout.ok and template_has(layout, "pickup_ship"))
     return out
