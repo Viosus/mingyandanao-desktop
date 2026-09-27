@@ -2558,7 +2558,7 @@
   （`get_customer_info` / `update_customer_info` 是本机「客户资料」，`get_customer_finance` / `get_receivables` 是
   综合管理系统 CRM）。Ctrl+K 快速跳转的页面名册也有这两页（C36，用例锁着「侧栏上的每一项这里都要有」）。
   **本期没做（P8b 或更晚）**：上传录音、管理员「团队共享」视图（服务器 archive 的 `audio_url` 对别人的录音回 404，
-  是服务器那边的事）、重新生成复盘、会后待办增删、AI 读这两页数据的工具、「同时存进本机合同用的客户资料」（没拍板）。
+  是服务器那边的事）、重新生成复盘、会后待办增删、AI 读这两页数据的工具、「同时存进本机合同用的客户资料」（没拍板；**2026-09-25 拍板、S5 落地成「同步到本机」**，见第二轮 S5 那条）。
   **测试里 `QTest.keyClicks` 打中文会让 PySide6 离屏进程直接退出**（退出码 127、一行输出都没有）——防抖用例改成
   `setText` + 手发 `textEdited`。
 
@@ -2745,6 +2745,60 @@
   `get_object` 对 close-delimited 回应（无 Content-Length 无 chunked）会把半截当成功——OSS 恒带 Content-Length、ERPF 行
   又核哈希，与 S4 之前的 `.content` 一字不差，留作已知。**没验的**：离屏上 `DiscardZones.show_for` 会让底下那扇带子成为活动窗
   （`WA_ShowWithoutActivating` 在 offscreen 上不算数），真桌面上没验；悬停才露出来的 × 键盘够不着（清单本来就 NoFocus）。
+- **第二轮 S5（2026-09-27）：首页「待办事项」栏（#5）；客户列表从明言大脑同步进本机表（#3）**。
+  **#5 三源合一，用户拍板「三样都要」**：单子卡在哪一步（`bll/todos/stage_todos.from_stage_states`，由阶段状态算出、
+  不落盘：blocked 排最前，active 只收带角标的）、会后待办（`bll/todos/meeting_todos.collect_open_todos`：按
+  `todos.max_customers` 逐家取 `customer_recap` 的 `todos_open`，勾掉走 `set_card(resolved=)`，失败回滚并说原因）、
+  自己手写的（`bll/todos/local_store`：`<data_root>/todos.json`，原子写；**不建表**——共库上 `erpf_app` 没有 CREATE 权，
+  同 `erpf_doc_rules` 那条）。合成顺序只在 `bll/todos/model.aggregate` 一处：卡住 → 进行中带角标 → 手写（新在前）→
+  会后（按时间，没时间的排最后）。桥是 `activity/todo_feed.TodoFeed`（QObject，`changed` / `busy_changed`）：
+  **壳层养着唯一一份**，阶段状态由 `_refresh_stages` 喂（同一次算出来的，不另连库），会后待办按 `todos.refresh_minutes`
+  节流、换账号 `refresh_identity` 强制重取；没登录 / 断网时**同步判定、不起线程**，只记一句进 `note()`。
+  界面 `ui/widgets/todo_bar.py`：头行「待办事项」+ 未完成计数角标 + 加号（画的）+ 收起 / 展开（**图标键**，用户点名）；
+  体最多 8 行 + 「还有 N 条」，**不用 QScrollArea**（首页只有网格能滚，`test_only_the_grid_scrolls` 钉着）；
+  行内 `QLineEdit` 回车记一条、Esc 取消；只有会后与手写能勾（`TodoItem.can_toggle`），手写行常显一枚垃圾桶
+  （不藏——藏了键盘够不着，删一条手写待办不弹确认）；点带 `target` 的行走 `go(页面, 参数)`，回话进首页那行 `_note`。
+  折叠状态存 `ui.yaml` 的 `home.todos.collapsed`（`HOME_DEFAULT` 在 `activity/home_actions.py`，模板逐项相等有用例钉着）；
+  `set_collapsed` 不发信号不写盘——建窗口按 ui.yaml 摆的那一下不许写配置。`brain.example.yaml` 新 `todos:` 段
+  （`max_customers: 30` / `refresh_minutes: 15`，代码缺省同值）。**说在明处**：会后待办每次最多看 30 家客户，
+  超出在 `note()` 里写「看了 N 个客户（服务器一共 M 个）」；取失败保留上一次那份、note 说原因，不清空。
+  `todos.json` 坏了按空处理并搬成 `.bak`、note 里说一句——不静默吞。conftest 多一条 autouse `_isolate_todos_file`。
+  **#3 客户同步进本机表，用户拍板「同步进本机表；按客户名幂等；人改过的值不覆盖」**——P8a「桌面端自己的 customers 表不动」
+  那句自此作废（那时只是「先不动」）。`bll/brain/sync_customers.sync_into_local(conn, client)`：按 `norm_name`（去首尾、
+  连续空白收一个，与 `store.customers.create_customer` 同口径）对上；本机没有 → 新建、`source='brain'`、`profile_json` 记
+  `brain_id / brain_updated_at / brain_synced_at / brain_fields`；本机已有 → **只补空格**，例外：`source=='brain'` 且
+  `updated_at == brain_synced_at` **且**映射那几格仍等于上次同步写下的 `brain_fields` 才整行跟服务器——**光比时间戳不够**
+  （只到秒，同步完紧接着改一格两个戳同一秒，跑第一遍当场撞到，会把人刚改的那格整行盖掉），误判方向只许是「少更新」。
+  绝不删；一次 commit；取消或服务器中途失败都**先提交已应用的再说 / 再抛**，消息前接「前 N 个已写进本机…」。
+  入口在客户页标题行「同步到本机」（画的 download 图标，读屏名同），没登录 / 断网灰着并说为什么（判据复用页面的
+  `_session_reason`），线程里 job 自己 `db.connect()`、`_start(..., writes=True)`，完了 `notify_stage_changed()`；
+  **不自动同步**（登录后自动同步留作开放项）。`SOURCE_ZH` 补 `brain → 明言大脑`（不补客户资料窗会把英文码摆给人看）。
+  没做：反向推回服务器；服务器删掉的客户本机不删。
+  **提交前对抗式复核（四个镜头：待办行为 / 待办数据与线程 / 同步数据安全 / 用例与措辞，各一个代理实跑 + 变异检查）
+  逮到 30 余条，都修了**，锁在 `tests/test_s5_review_fixes.py` 与 `test_brain_sync_customers.py` 末段。最要紧的几条：
+  ① **同步会另立一行**：匹配拿归一后的名字去 `WHERE name = ?` 比**没归一的存量行**（合同导进来的客户名带全角空格）
+  ——改成本机表整份读进来做索引，按归一名 / ERP 编号（店里的第二个键，原先根本没看）/ 大小写折叠名三级对；
+  ② **一条事务横跨每一次 HTTP 往返**（先 INSERT 再翻下一页，最后 commit）：SQLite 上别的连接这期间全是
+  database is locked（实测）、MySQL 是行锁等到超时——改成先整份翻完再写库、一批一提交，语义随之变：翻页阶段
+  取消 / 出错一个都不写，写库阶段取消留下已提交的几批；③ **人特意清空的格子被回填**（`store.customers` 文件头
+  明写清掉错电话是正当改动）——上次同步写过同一个值、现在空着 = 人清的，不补；④ **服务器同名客户来回翻**
+  （管理员看全员时有）——按本机记下的 `brain_id` 认；⑤ **「没人改过」那两道判据的用例靠同一秒蒙混**
+  （复核用走秒的时钟做变异，18/18 绿）——用例改成冻住 / 走秒各一份；⑥ **`SYNC_DB_OPEN_FAILED` 引用了没定义的名字**
+  （我自己修 F9 时引进来的，NameError 在线程里被吞成「取明言大脑的数据时出错了」——复核当场抓到）；
+  ⑦ **登出 / 换账号之后上一个人的会后待办还挂在首页上**（feed 没有会话指纹），而壳层每次进设置页都 `force=True`
+  重取一轮 1 + 30 次请求——改成 `on_identity_changed()`：指纹真变了才清掉重取（在取的那趟作废、跑完再取），没变照节流；
+  取失败之后 60 秒内不再自动撞（每次导单改单都触发阶段刷新）；⑧ **待办栏每次 `changed` 都把行全拆了重建**
+  ——勾一下 / 删一条焦点就甩到 AI 输入框或侧栏搜索框里（再按一下空格就打进去了），取会后待办时每个进度回调
+  都重建、按到一半的勾落空：改成条目签名没变不重建、焦点按 key 跟着走、行没了回到栏的头行、Tab 顺序接在
+  收起键后面；⑨ **进行中带角标的单子也挂着黄色「卡住」**（侧栏上它明明是进行中）——只有 `blocked` 才叫「卡住」
+  且才用警示色，其余叫「进行中」（`model.tag_of`）；⑩ 客户名没过 `plain`（铁律 5）、连勾两下都失败停在第一下的假值上、
+  `todos.json` 带 BOM 被判成坏文件、同一秒第二份 `.bak` 盖掉第一份、服务器不理会 limit 时 `max_customers` 不是上限、
+  没给总数时按「这页没取满」判最后一页会漏、自检 / 截图读真数据盘的 `todos.json`（`_isolate_db_for_selftest` 补了
+  沙盒重定向）、`SYNC_DB_FAILED` 说「一个都没存」而一批一提交之后前几批已经在库里。
+  **复核驳回 / 留作已知的**：两个程序实例同开时手写待办「后写的赢」（没有单实例闸门，文件头说在明处）；
+  fsync 已加但断电仍可能剩空文件、按空清单处理；`updated_at` 在整行跟服务器那条路上刷成同步时刻，「最近修改」
+  显示的是同步不是人（文件头写明）。**没验的**：会后待办与「同步到本机」全是假 client / MockTransport / 临时
+  SQLite，没有真服务器实跑记录；共库（MySQL）上的行锁与 1406 只是按 DDL 推的。
 
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 

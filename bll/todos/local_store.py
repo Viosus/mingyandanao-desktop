@@ -1,0 +1,247 @@
+"""自己手写的待办：`<data_root>/todos.json`（2026-09-27 第二轮 S5 #5）。纯 bll，零 Qt。
+
+为什么是一份 JSON 文件而不是一张表
+----------------------------------
+共库上 `erpf_app` 没有 CREATE 权（2026-09-20 `erpf_doc_rules` 那条实查过），新表要管理员执行 DDL，
+在那之前所有机器上这个功能就是「表还没建」。手写待办是这台机器上这个人自己的备忘，
+不需要跟着账号走，落在数据盘上一份小文件就够。**不建表。**
+
+口径
+----
+- **写一律原子**：先写 `todos.json.tmp` 再 `os.replace`，半截文件比没有文件糟；
+- **读坏了当空清单、把坏文件挪成 `.bak`**（`todos.json.bak`，已有就带时间戳另起名），
+  一个字不丢；挪走之后下一次读就是「文件不在」= 空清单，不会每次都报一遍；
+- **文件不在 = 空清单**，不报错；数据盘目录本身不在（换机换盘那条事故）**不替它 mkdir**，
+  说清楚存不进去——同 `db.connect()` 把不存在的目录建出来、开一个空库那条教训；
+- **哪一步不顺都说在 `last_note()` 里**（中文人话，异常类名只进 stderr），每次操作重置：
+  空串 = 这一次顺利。调用方（`activity/todo_feed.py`）每次操作之后读它一次。
+- 文件里只存四样：key / title / done / created_at；认不出的条目跳过并在说明里数出来。
+- **两个程序实例开在同一个数据盘上时是「后写的赢」**：每次操作都是读整份、改、写整份，没有锁；
+  临时文件名带进程号只保证不互相截断，不保证不互相覆盖。本程序没有单实例闸门，这一条说在明处。
+
+路径判据只在 `path()` 一处，测试的 autouse 夹具（`tests/conftest.py::_isolate_todos_file`）就是
+把它指到临时目录——本仓已经出过五次「测试写进真数据盘」。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from bll.todos.model import KIND_MANUAL, TodoItem
+
+FILE_NAME = "todos.json"
+_VERSION = 1
+
+EMPTY_TITLE_MSG = "待办内容不能是空的，写一句要做的事再加。"
+
+#: 上一次操作的说明（空串 = 顺利）。见文件头。
+_last_note = ""
+
+
+def _log(msg: str) -> None:
+    print(f"[todos.local_store] {msg}", file=sys.stderr, flush=True)
+
+
+def path() -> Path:
+    """文件在哪。**判据只此一处**（测试夹具打这里）。"""
+    from bll.config import data_root
+
+    return data_root() / FILE_NAME
+
+
+def last_note() -> str:
+    """上一次 load / add / set_done / remove / save 的说明；空串 = 顺利。"""
+    return _last_note
+
+
+# ------------------------------------------------------------------ 序列化
+
+def _to_dict(item: TodoItem) -> Dict[str, Any]:
+    return {"key": item.key, "title": item.title, "done": bool(item.done),
+            "created_at": item.created_at}
+
+
+def _from_dict(d: Any) -> Optional[TodoItem]:
+    if not isinstance(d, dict):
+        return None
+    key = d.get("key")
+    title = d.get("title")
+    if not isinstance(key, str) or not key.strip() or not isinstance(title, str):
+        return None
+    created = d.get("created_at")
+    return TodoItem(kind=KIND_MANUAL, key=key.strip(), title=title,
+                    done=d.get("done") is True,
+                    created_at=created if isinstance(created, str) else "")
+
+
+def new_item(title: str) -> TodoItem:
+    """造一条（不落盘）。空白标题 → ValueError（中文）。"""
+    text = str(title or "").strip()
+    if not text:
+        raise ValueError(EMPTY_TITLE_MSG)
+    from bll.clock import now_str
+
+    return TodoItem(kind=KIND_MANUAL, key=f"manual:{uuid.uuid4().hex}", title=text,
+                    created_at=now_str())
+
+
+# ------------------------------------------------------------------ 读
+
+def _bak_name(p: Path) -> Path:
+    bak = p.with_name(p.name + ".bak")
+    if not bak.exists():
+        return bak
+    from bll.clock import stamp
+
+    # 时间戳只到秒：同一秒内第二份坏文件要另起名，不许把第一份盖掉（「一个字不丢」）
+    cand = p.with_name(f"{p.name}.{stamp()}.bak")
+    n = 1
+    while cand.exists():
+        n += 1
+        cand = p.with_name(f"{p.name}.{stamp()}.{n}.bak")
+    return cand
+
+
+def _quarantine(p: Path, why: str) -> str:
+    """坏文件挪成 .bak；挪不动就留在原地并说明。返回给人看的那句话。"""
+    try:
+        bak = _bak_name(p)
+        os.replace(str(p), str(bak))
+    except OSError as exc:
+        _log(f"坏文件挪不走：{type(exc).__name__}: {exc}")
+        return f"手写待办文件读不出来（{why}），这次按空清单算；它还留在 {p}，没能另存。"
+    _log(f"坏文件已另存为 {bak.name}")
+    return f"手写待办文件读不出来（{why}），已把它另存为 {bak.name}，这次按空清单算。"
+
+
+def _read(p: Path) -> List[TodoItem]:
+    """读文件；设 `_last_note`。文件不在 = 空。"""
+    global _last_note
+    _last_note = ""
+    try:
+        raw = p.read_text(encoding="utf-8-sig")      # 记事本另存的带 BOM，不能因此把整份判成坏文件
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        _log(f"读不了 {p}：{type(exc).__name__}: {exc}")
+        _last_note = f"手写待办文件读不了（{p}），这次按空清单算。"
+        return []
+    try:
+        data = json.loads(raw) if raw.strip() else {"items": []}
+    except ValueError as exc:
+        _log(f"{p} 不是合法的 JSON：{exc}")
+        _last_note = _quarantine(p, "不是合法的 JSON")
+        return []
+    items_raw = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items_raw, list):
+        _log(f"{p} 的形状不对：顶层 {type(data).__name__}")
+        _last_note = _quarantine(p, "形状不对")
+        return []
+    out: List[TodoItem] = []
+    skipped = 0
+    for d in items_raw:
+        item = _from_dict(d)
+        if item is None:
+            skipped += 1
+            continue
+        out.append(item)
+    if skipped:
+        _last_note = f"手写待办文件里有 {skipped} 条认不出，已跳过。"
+    return out
+
+
+def load() -> List[TodoItem]:
+    """读全部（顺序照文件）。读不出来按空清单算，原因在 `last_note()`。"""
+    return _read(path())
+
+
+# ------------------------------------------------------------------ 写
+
+def _write(p: Path, items: List[TodoItem]) -> str:
+    """原子写；成功返回空串，失败返回中文原因（异常只进 stderr）。"""
+    if not p.parent.is_dir():
+        _log(f"目录不在：{p.parent}")
+        return f"数据盘目录不存在（{p.parent}），手写待办存不进去，重启后会丢。"
+    payload = {"version": _VERSION, "items": [_to_dict(t) for t in items]}
+    # 临时文件名带进程号：两个程序实例同时写时别互相截断对方的半截；fsync 之后再换名，
+    # 断电不会留下一个 0 字节的 todos.json（那会被当成空清单、一句话不说）
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    try:
+        with open(str(tmp), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, ensure_ascii=False, indent=2))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(str(tmp), str(p))
+    except OSError as exc:
+        _log(f"写不进 {p}：{type(exc).__name__}: {exc}")
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return f"手写待办没存进 {p}（{_why(exc)}），重启后会丢。"
+    return ""
+
+
+def _why(exc: OSError) -> str:
+    if isinstance(exc, PermissionError):
+        return "没有写权限"
+    if getattr(exc, "errno", None) == 28:
+        return "磁盘满了"
+    return "写文件失败"
+
+
+def save(items: List[TodoItem]) -> bool:
+    """整份写回。成功 True；失败 False 且原因在 `last_note()`。"""
+    global _last_note
+    _last_note = _write(path(), list(items))
+    return not _last_note
+
+
+def _join(*notes: str) -> str:
+    return "；".join(n for n in notes if n)
+
+
+def add(title: str) -> TodoItem:
+    """加一条并落盘。空白标题 → ValueError；落盘失败不抛，条目照样返回、原因在 `last_note()`。"""
+    global _last_note
+    item = new_item(title)
+    p = path()
+    items = _read(p)
+    read_note = _last_note
+    items.append(item)
+    _last_note = _join(read_note, _write(p, items))
+    return item
+
+
+def set_done(key: str, done: bool) -> bool:
+    """勾 / 取消勾。返回文件里有没有这一条（没有就什么都不写）；落盘失败不抛，原因在 `last_note()`。"""
+    global _last_note
+    p = path()
+    items = _read(p)
+    read_note = _last_note
+    hit = [t for t in items if t.key == key]
+    if not hit:
+        _last_note = read_note
+        return False
+    for t in hit:
+        t.done = bool(done)
+    _last_note = _join(read_note, _write(p, items))
+    return True
+
+
+def remove(key: str) -> bool:
+    """删一条。返回文件里有没有这一条（没有就什么都不写）；落盘失败不抛，原因在 `last_note()`。"""
+    global _last_note
+    p = path()
+    items = _read(p)
+    read_note = _last_note
+    kept = [t for t in items if t.key != key]
+    if len(kept) == len(items):
+        _last_note = read_note
+        return False
+    _last_note = _join(read_note, _write(p, kept))
+    return True

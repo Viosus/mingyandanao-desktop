@@ -24,3 +24,60 @@
 
 /* 「清除」（objectName 仍是 homeClearFilter）2026-09-26 起是一枚叉的 IconButton，自己画底与图标，
    原来那套「一个字的链接样子」规则对它不起作用，删了 */
+
+/* 「待办事项」那一条（2026-09-27 第二轮 S5 #5，ui/widgets/todo_bar.py）：一块卡片底的圆角条，
+   表头 + 最多八行。加号 / 折角 / 垃圾桶是画出来的 IconButton，这里只管条、行、种类标签与几句小字 */
+#pageRoot[pageKey="home"] QFrame#homeTodoBar {
+    background-color: @{bg.card};
+    border: 1px solid @{border.card};
+    border-radius: 8px;
+}
+
+/* 一行：常态透明；悬停一块浅底；Tab 到它时强调色描边（同「你还可以」那几张卡的焦点样子） */
+#pageRoot[pageKey="home"] QFrame#homeTodoRow {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+}
+
+#pageRoot[pageKey="home"] QFrame#homeTodoRow:hover {
+    background-color: @{bg.hover};
+}
+
+#pageRoot[pageKey="home"] QFrame#homeTodoRow:focus {
+    border-color: @{accent.primary};
+}
+
+/* 种类标签「卡住 / 会后 / 手写」：同计数角标那种小圆角灰底；「卡住」用警示黄，一眼分得出 */
+#pageRoot[pageKey="home"] QLabel#homeTodoTag {
+    background-color: @{bg.badge};
+    color: @{text.hint};
+    border-radius: 4px;
+    padding: 0px 5px;
+    font-size: 11px;
+}
+
+#pageRoot[pageKey="home"] QLabel#homeTodoTag[blocked="true"] {
+    color: @{state.warn};
+}
+
+#pageRoot[pageKey="home"] QLabel#homeTodoTitle {
+    color: @{text.primary};
+}
+
+/* 做完的那条：标题退成淡字（勾选框已经勾着，不再另画删除线） */
+#pageRoot[pageKey="home"] QFrame#homeTodoRow[done="true"] QLabel#homeTodoTitle {
+    color: @{text.faint};
+}
+
+#pageRoot[pageKey="home"] QLabel#homeTodoDetail,
+#pageRoot[pageKey="home"] QLabel#homeTodoMore,
+#pageRoot[pageKey="home"] QLabel#homeTodoEmpty,
+#pageRoot[pageKey="home"] QLabel#homeTodoNote {
+    color: @{text.hint};
+    font-size: 12px;
+}
+
+#pageRoot[pageKey="home"] QLineEdit#homeTodoInput {
+    font-size: 13px;
+}

@@ -54,6 +54,8 @@ _DEFAULTS: dict = {
         "visit_purposes": ["初次拜访", "需求洽谈", "报价跟进", "签约交付", "售后回访", "关系维护"],
         "conversation_kinds": ["business", "social", "mixed"],
     },
+    # 首页「待办事项」栏收会后待办（2026-09-27 S5 #5）：最多看几家客户、隔多久再取一次
+    "todos": {"max_customers": 30, "refresh_minutes": 15},
 }
 
 
@@ -79,6 +81,9 @@ _UPPER: dict = {
     ("meetings", "poll_max_minutes"): 24 * 60,
     ("meetings", "audio_cache_max_mb"): 100 * 1024,
     ("meetings", "attachment_cache_max_mb"): 100 * 1024,
+    # 会后待办一家客户就是一次 recap 请求：看的家数按客户列表那一页的顶收；间隔最多一天
+    ("todos", "max_customers"): MEETINGS_LIMIT_MAX,
+    ("todos", "refresh_minutes"): 24 * 60,
 }
 
 #: QTimer 收的最大毫秒数（有符号 32 位整数）
@@ -110,6 +115,10 @@ class BrainSettings:
     attachment_cache_max_mb: int
     visit_purposes: Tuple[str, ...]
     conversation_kinds: Tuple[str, ...]
+    #: 首页「待办事项」栏收会后待办时最多看几家客户（一家一次 recap 请求，2026-09-27 S5 #5）
+    todo_max_customers: int
+    #: 会后待办隔多少分钟才再去服务器取一次（首页反复进出不该每次都打 30 次网）
+    todo_refresh_minutes: float
 
 
 def _log(msg: str) -> None:
@@ -206,9 +215,11 @@ def settings_from(cfg: Any) -> BrainSettings:
             _log(f"brain.yaml 整份不是一组键值（写的是 {type(cfg).__name__}），全部按缺省走")
         cfg = {}
     d_to, d_cu, d_me = _DEFAULTS["timeout"], _DEFAULTS["customers"], _DEFAULTS["meetings"]
+    d_td = _DEFAULTS["todos"]
     to = _section(cfg, "timeout")
     cu = _section(cfg, "customers")
     me = _section(cfg, "meetings")
+    td = _section(cfg, "todos")
     return BrainSettings(
         base_url=_base_url(cfg),
         connect_s=_pos_num(to, "connect_s", d_to["connect_s"], "timeout"),
@@ -232,6 +243,8 @@ def settings_from(cfg: Any) -> BrainSettings:
         visit_purposes=_str_list(me, "visit_purposes", d_me["visit_purposes"], "meetings"),
         conversation_kinds=_str_list(me, "conversation_kinds", d_me["conversation_kinds"],
                                      "meetings"),
+        todo_max_customers=_pos_int(td, "max_customers", d_td["max_customers"], "todos"),
+        todo_refresh_minutes=_pos_num(td, "refresh_minutes", d_td["refresh_minutes"], "todos"),
     )
 
 

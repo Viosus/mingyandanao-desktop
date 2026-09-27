@@ -263,6 +263,21 @@ def _isolate_knowledge_files(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_todos_file(tmp_path_factory, monkeypatch):
+    """手写待办 `<data_root>/todos.json` 落临时目录，绝不写进开发机的数据盘（2026-09-27 S5 #5）。
+
+    同上面那几条是一族（第六回防在前头）：首页的待办栏加一条就落盘，用例里加的假待办要是写进
+    真数据盘，下次启动首页上就多出几条「测试用的待办」，谁也想不到是跑测试跑的。
+    路径判据只在 `local_store.path()` 一处，这里就换它；要验证真实位置的用例自己 monkeypatch 回去。
+    """
+    from bll.todos import local_store
+
+    sandbox = tmp_path_factory.mktemp("todos")
+    monkeypatch.setattr(local_store, "path", lambda: Path(sandbox) / local_store.FILE_NAME)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _never_call_the_real_model(monkeypatch):
     """全套测试零联网：模型一律 mock。
 

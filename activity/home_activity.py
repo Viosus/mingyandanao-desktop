@@ -32,6 +32,17 @@
   自己的表，但**内容是那份卡片模型逐行摆出来的**（每行的格子就是卡片复制出来的那八格，
   表头就是资源页那张表的表头）、右键是同一份订单菜单、点一行同样是请资源页 `pick_now`——
   判据仍只在资源页一处，首页不另查、不另算。
+
+「待办事项」那一条（2026-09-27 第二轮 S5 #5，`ui/widgets/todo_bar.py`）：摆在那行提示与「订单文件夹」
+之间。**数据不是首页的**：壳层把 `activity/todo_feed.py` 的那份交过来（`bind_todo_feed`），这里只接线、
+按它手里的摆、把人做的事（点一条、勾一条、记一条、删一条）交回给它。单独建时零 IO，条上只写「没有待办」。
+- 点一条：带 `target` 的去那一页（`navigate_handler`，壳层回的那句中文写在 `_note`）；没有去处、能勾的
+  就当勾了一下；「卡住」那种没有「做完」一说，点了什么都不做（`TodoItem.can_toggle`）。
+- 勾 / 记 / 删都交给数据那边（`set_manual_done` / `set_meeting_done` / `add_manual` / `remove_manual`），
+  完了照它现在手里的重摆一遍——它自己也会发 `changed`，多摆一次只是几行内存里的东西。
+- 会后待办进首页那一刻拉一次（`refresh` → `feed.refresh_meetings()`，拉不拉由它按过期判，
+  同订单文件夹「进门那一下该重列才重列」）；拉的时候表头转圈（`busy_changed`）。
+- 收起 / 展开记在 ui.yaml `home.todos.collapsed`（`HOME_DEFAULT["todos"]`，模板同值）。
 """
 
 from __future__ import annotations
@@ -54,7 +65,8 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
-from activity.home_actions import home_int, registry
+from activity.home_actions import home_int, home_setting, registry
+from bll.todos.model import KIND_MANUAL, KIND_MEETING
 from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
 from ui.widgets.card_grid import CardGridView
@@ -63,6 +75,7 @@ from ui.widgets.line_icons import IconButton
 from ui.widgets.prompt_box import PromptBox
 from ui.widgets.quick_action_card import QuickActionCard, QuickActionRow
 from ui.widgets.table_menu import install_card_menu, install_row_menu
+from ui.widgets.todo_bar import TodoBar
 
 _log = logging.getLogger(__name__)
 
@@ -183,6 +196,18 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._note.hide()
         col.addWidget(self._note)
+
+        # 「待办事项」那一条（2026-09-27 S5 #5，见文件头）：数据是壳层交来的 `TodoFeed`（`bind_todo_feed`），
+        # 单独建时零 IO、只写「没有待办」；收起 / 展开按 ui.yaml 摆，人点了才记
+        self._todo_feed = None
+        self._todo_bar = TodoBar()
+        self._todo_bar.set_collapsed(_todos_collapsed())
+        self._todo_bar.toggled.connect(self._remember_todos_collapsed)
+        self._todo_bar.activated.connect(self._on_todo_activated)
+        self._todo_bar.done_changed.connect(self._on_todo_done_changed)
+        self._todo_bar.added.connect(self._on_todo_added)
+        self._todo_bar.removed.connect(self._on_todo_removed)
+        col.addWidget(self._todo_bar)
 
         # 数据库那一块：订单文件夹（资源页那一份，见文件头）。表头照得到1「笔记列表 3 刷新 …… 筛选 排序」
         head = QHBoxLayout()
@@ -410,7 +435,16 @@ class HomeActivity(PageDragFeedback, PageActivity):
 
         进门那一下**该重列才重列**（`feed.refresh()` 缺省：从没列过、库里的东西变了、或过期了；
         2026-09-25 切页卡顿那一轮）；点「刷新」是人明说了要列，`force=True` 一定列。
+
+        会后待办也在这一下拉（`refresh_meetings()`，拉不拉由它按过期判）；那颗「刷新」键管的是
+        订单文件夹，不替它强拉。
         """
+        todos = self._todo_feed
+        if todos is not None:
+            try:
+                todos.refresh_meetings()
+            except Exception:  # noqa: BLE001 - 拉不到会后待办不该拦住订单文件夹；原因进日志
+                _log.exception("首页拉会后待办失败")
         feed = self._feed
         if feed is None:
             return
@@ -606,6 +640,126 @@ class HomeActivity(PageDragFeedback, PageActivity):
             return
         if said and not said.startswith(("已选中", "已取消选中")):
             self._say(said)
+
+    # ---- 待办事项（数据是壳层交来的那一份，见文件头） ----
+
+    def todo_bar(self) -> TodoBar:
+        return self._todo_bar
+
+    def todo_feed(self):
+        """绑上的那份待办数据（单独建时 None）。"""
+        return self._todo_feed
+
+    def bind_todo_feed(self, feed) -> None:
+        """接上待办的数据（壳层在页面都建好之后调一次）。只接线、按它现在手里的摆一遍，
+        **不拉会后待办**——拉是进首页那一刻 `refresh` 里的事（同订单文件夹：建窗口不碰库、不碰网）。"""
+        if feed is None or feed is self._todo_feed:
+            return
+        old = self._todo_feed
+        if old is not None:
+            for sig, slot in ((old.changed, self._reload_todos),
+                              (old.busy_changed, self._todo_bar.set_busy)):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+        self._todo_feed = feed
+        feed.changed.connect(self._reload_todos)
+        feed.busy_changed.connect(self._todo_bar.set_busy)
+        self._reload_todos()
+
+    def _reload_todos(self) -> None:
+        """照数据那边现在手里的重摆一遍。取不到就说一句、条上不写「没有待办」（取不到不等于没有）。"""
+        feed = self._todo_feed
+        if feed is None:
+            self._todo_bar.set_items([], "")
+            return
+        try:
+            items = list(feed.items() or [])
+            note = str(feed.note() or "")
+        except Exception:  # noqa: BLE001 - 槽里抛出去 = 点了没反应；原因进日志
+            _log.exception("首页取待办失败")
+            items, note = [], "待办列不出来，详情记在日志里。"
+        self._todo_bar.set_items(items, note)
+
+    def _on_todo_activated(self, item) -> None:
+        """点了一条：有去处的去那一页（壳层回的那句写在下面）；没去处、能勾的当勾了一下；
+        「卡住」那种没有「做完」一说，点了什么都不做。"""
+        target = getattr(item, "target", None)
+        if target:
+            try:
+                page, params = target
+            except (TypeError, ValueError):
+                _log.warning("待办的去处认不出：%r", target)
+                self._say("这条待办没有能去的页面。")
+                return
+            said = self.go(str(page), dict(params or {}))
+            if said:
+                self._say(said)
+            return
+        can_toggle = getattr(item, "can_toggle", None)
+        if callable(can_toggle) and can_toggle():
+            self._set_todo_done(item.key, not bool(getattr(item, "done", False)))
+
+    def _on_todo_done_changed(self, key: str, done: bool) -> None:
+        self._set_todo_done(key, done)
+
+    def _set_todo_done(self, key: str, done: bool) -> None:
+        """把勾交给数据那边。按**条目的种类**挑方法，不解析 key 的前缀（前缀是那边的约定，这边不另抄一份）。"""
+        feed = self._todo_feed
+        if feed is None:
+            return
+        kind = getattr(self._todo_bar.item_of(key), "kind", "")
+        try:
+            if kind == KIND_MANUAL:
+                feed.set_manual_done(key, bool(done))
+            elif kind == KIND_MEETING:
+                feed.set_meeting_done(key, bool(done))
+            else:
+                return
+        except Exception:  # noqa: BLE001
+            _log.exception("首页记待办的勾失败")
+            self._say("这条待办的勾没记住，详情记在日志里。")
+            self._reload_todos()          # 勾选框放回真实状态，别让人以为记上了
+            return
+        self._reload_todos()
+
+    def _on_todo_added(self, title: str) -> None:
+        feed = self._todo_feed
+        if feed is None:
+            self._say("待办还没接上数据，这一条没记下。")
+            return
+        try:
+            feed.add_manual(title)
+        except Exception:  # noqa: BLE001
+            _log.exception("首页记待办失败")
+            self._say("这条待办没记下，详情记在日志里。")
+            return
+        self._reload_todos()
+
+    def _on_todo_removed(self, key: str) -> None:
+        feed = self._todo_feed
+        if feed is None:
+            return
+        try:
+            feed.remove_manual(key)
+        except Exception:  # noqa: BLE001
+            _log.exception("首页删待办失败")
+            self._say("这条待办没删掉，详情记在日志里。")
+            return
+        self._reload_todos()
+
+    def _remember_todos_collapsed(self, collapsed: bool) -> None:
+        """记进 ui.yaml 的 home.todos 段（同资源页 `_remember_cards`）。写不进去只记日志，不拦这一次。"""
+        try:
+            from bll.config import update_ui_config
+
+            current = home_setting("todos")
+            todos = dict(current) if isinstance(current, dict) else {}
+            todos["collapsed"] = bool(collapsed)
+            update_ui_config(home={"todos": todos})
+        except Exception:  # noqa: BLE001
+            _log.exception("首页记不住待办收起没有")
 
     # ---- 「大图标 / 详细信息」（两页同一个切换，见文件头） ----
 
@@ -867,6 +1021,12 @@ class HomeActivity(PageDragFeedback, PageActivity):
 
     def focus_prompt(self) -> None:
         self._prompt.focus_input()
+
+
+def _todos_collapsed() -> bool:
+    """ui.yaml `home.todos.collapsed`：只有真写着 true 才算收起（写坏了、缺了都按展开摆）。"""
+    todos = home_setting("todos")
+    return isinstance(todos, dict) and todos.get("collapsed") is True
 
 
 def _as_count(value) -> int | None:

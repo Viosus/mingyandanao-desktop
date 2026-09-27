@@ -7,7 +7,8 @@
 每次进页现取（`bll/brain/` 的客户端层，线程在 `activity/brain_tasks.BrainTask`）。
 销售只看得见自己名下的客户，管理员看得见全部（服务器的口径，这里照说、不自己放宽也不收紧）。
 它和资源页那份「合同用的客户资料」（本机库 customers 表）是**两回事**：这里建的客户不会自动
-进合同的甲方落款（用户还没拍板要不要同时存一份，spec §14 第 2 条，这一版不做）。
+进合同的甲方落款；标题行那颗「同步到本机」（2026-09-25 拍板、09-27 落地）点了才把服务器上的客户
+写进本机表——按名对上、只补空格、本机改过的不覆盖（`bll/brain/sync_customers.py`），不自动跑。
 
 页面长什么样
 ------------
@@ -152,6 +153,18 @@ SEARCH_PLACEHOLDER = "搜索客户名称、联系人或电话"
 NEW_TEXT = "新建客户"
 NEW_TIP = "录一家新客户，存进明言大脑（手机端也看得到）"
 REFRESH_TIP = "刷新：重新从明言大脑取一遍"
+#: 「同步到本机」图标键（2026-09-25 拍板「客户列表从明言大脑同步进本机表」）：读屏名是这四个字
+SYNC_LABEL = "同步到本机"
+SYNC_TIP = ("同步到本机：把明言大脑里的客户写进本机客户表（合同、报价、AI 用它），"
+            "按客户名对上，本机改过的值不覆盖")
+SYNCING = "正在把客户同步到本机"
+SYNC_BUSY_TIP = "正在同步到本机，等它做完"
+SYNC_FAILED = "没同步成："
+#: 本机库打不开（连不上库之外的错：SQLite 抛的是 sqlite3.OperationalError）：异常名只进日志，这句上界面
+SYNC_DB_OPEN_FAILED = "本机数据库打不开，这一次没同步；请检查数据盘后重试，反复出现请联系管理员。"
+#: 写本机客户表时出错（一批一提交：出错之前那几批已经写进去了，别说成「一个都没存」）
+SYNC_DB_FAILED = ("本机客户表写到一半出错了：出错之前那几批已经写进本机，后面的没同步；"
+                  "锁住的话稍后再试，反复出现请看日志、联系管理员。")
 SCOPE_SALES = "这里是你名下的客户，和手机上是同一份。"
 SCOPE_ADMIN = "管理员账号能看到全部销售的客户。"
 LIST_LOADING = "正在从明言大脑取客户……"
@@ -256,6 +269,49 @@ def discard_body(name: str) -> str:
 
 def locked_tip(why: str) -> str:
     return f"本机的登录状态失效了，重新登录后才能改：{why}"
+
+
+def sync_off_tip(why: str) -> str:
+    """「同步到本机」灰着时的悬停：先说它是干什么的，再说为什么现在点不了。"""
+    return f"{SYNC_TIP}。现在用不了：{why}"
+
+
+def sync_customers_job(client: Any, cancel: Callable[[], bool], progress: Callable[[str], None]) -> Any:
+    """「同步到本机」在 `BrainTask` 线程里跑的那一段：**自己开、自己关**本机库的连接
+    （界面线程上的连接不许跨线程用），跑 `sync_into_local`，回 `SyncResult`。
+
+    失败一律变成 `BrainError`（中文一句话）：连不上库 / 没配好（`DbUnavailable`，消息已是人话）原样交出；
+    库打不开的别的错（SQLite 的 OperationalError 这种）→ `SYNC_DB_OPEN_FAILED`；写到一半的库错误（磁盘、锁、
+    表坏了）→ `SYNC_DB_FAILED`（一批一提交，出错之前那几批已经在库里，那句话得说对）。异常名只进日志。
+    服务器那边的 `BrainError` 原样往上抛（翻页是在写库之前整份翻完的，那时一个都还没写）。
+    """
+    from bll.brain.sync_customers import sync_into_local
+    from bll.store import db as _db
+    from bll.store.dbapi import DbUnavailable
+
+    try:
+        conn = _db.connect()
+    except DbUnavailable as exc:
+        raise BrainError("server", str(exc)) from None
+    except Exception as exc:  # noqa: BLE001 - SQLite 那条路抛的是 sqlite3.OperationalError，不是 OSError（复核 F9）
+        _log(f"同步到本机：开本机库出错：{type(exc).__name__}: {exc}")
+        raise BrainError("server", SYNC_DB_OPEN_FAILED) from None
+    try:
+        return sync_into_local(
+            conn, client, cancel=cancel,
+            progress=lambda done, total: progress(f"{SYNCING}……已对上 {done} / {total} 个"))
+    except BrainError:
+        raise
+    except DbUnavailable as exc:           # 共库中途断了：原因已是人话
+        raise BrainError("server", str(exc)) from None
+    except Exception as exc:  # noqa: BLE001 - 库错误：异常名只进日志
+        _log(f"同步到本机：写本机库出错：{type(exc).__name__}: {exc}")
+        raise BrainError("server", SYNC_DB_FAILED) from None
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def unsure_cause(err: Any) -> str:
@@ -382,6 +438,8 @@ class CustomersActivity(PageActivity):
         self._reads_unsure = ReadGeneration()
         #: 本页发出去还没回来的任务（wait_idle 等它们）
         self._tasks: set = set()
+        #: 「同步到本机」正在跑（那颗键灰着、说正在同步）
+        self._syncing = False
         #: 本页此刻是不是露在人眼前（on_enter / on_leave 维护；不看 isVisible，见文件头第 8 条）
         self._active = False
         # ---- 列表的状态 ----
@@ -450,6 +508,7 @@ class CustomersActivity(PageActivity):
         wire_button_cursors(self)
         self._sync_scope()
         self._sync_detail_buttons()
+        self._sync_sync_button()
 
     def _build_list_page(self) -> QWidget:
         col_w = QWidget()
@@ -481,6 +540,9 @@ class CustomersActivity(PageActivity):
         self._refresh_btn = IconButton("refresh", REFRESH_TIP)
         self._refresh_btn.clicked.connect(self.refresh)
         head.addWidget(self._refresh_btn)
+        self._sync_btn = IconButton("download", SYNC_TIP, label=SYNC_LABEL)
+        self._sync_btn.clicked.connect(lambda _c=False: self.sync_to_local())
+        head.addWidget(self._sync_btn)
         self._new_btn = QPushButton(NEW_TEXT)
         set_btn_role(self._new_btn, "primary")
         self._new_btn.setToolTip(NEW_TIP)
@@ -786,6 +848,7 @@ class CustomersActivity(PageActivity):
         self._refresh_admin()
         self._remember_account()
         self._sync_scope()
+        self._sync_sync_button()
         token = 0
         if tail:
             self._more_token += 1
@@ -2080,6 +2143,7 @@ class CustomersActivity(PageActivity):
                 elif self._pending_conflict is not None:
                     self._say_conflict_deferred()
         self._sync_detail_buttons()
+        self._sync_sync_button()
 
     def _drop_other_account(self) -> None:
         """换了人：清空列表与编辑区，丢了草稿要说一句。"""
@@ -2152,6 +2216,61 @@ class CustomersActivity(PageActivity):
             return ""
         client.close()
         return ""
+
+    # ================================================================ 同步到本机
+
+    def _sync_button_reason(self) -> str:
+        """「同步到本机」现在为什么点不了：正在同步 > 连不上明言大脑（断网 / 没配地址 / 没会话）。
+        空串 = 能点。判据借 `_session_reason`（注入了 client 工厂时由它说了算）。"""
+        if self._syncing:
+            return SYNC_BUSY_TIP
+        return self._session_reason()
+
+    def _sync_sync_button(self) -> None:
+        """按此刻能不能同步，把那颗键亮起来或灰掉；灰着一律说为什么（B9 那条口径）。"""
+        why = self._sync_button_reason()
+        self._sync_btn.setEnabled(not why)
+        self._sync_btn.setToolTip(SYNC_TIP if not why else sync_off_tip(why))
+
+    def sync_to_local(self) -> str:
+        """「同步到本机」：把明言大脑里的客户写进本机 `customers` 表（`bll/brain/sync_customers`）。
+        写操作：结果永远不丢——本页露着写在列表的状态条上，切走了攒着下次说。返回一句话（测试看它）。
+        **不自动跑**：只有人点了才同步（doc 22 记着「登录后自动同步」还没拍板）。"""
+        why = self._sync_button_reason()
+        if why:
+            self._sync_sync_button()
+            self._list_state.show_message(sync_off_tip(why), tone="warn")
+            return sync_off_tip(why)
+        self._syncing = True
+        self._sync_sync_button()
+        self._list_state.show_loading(f"{SYNCING}……")
+
+        def finished() -> None:
+            self._syncing = False
+            self._sync_sync_button()
+
+        task = self._start(sync_customers_job, SYNCING, self._on_synced, finished=finished, writes=True)
+        task.progress.connect(self._on_sync_progress)
+        return f"{SYNCING}……"
+
+    def _on_sync_progress(self, text: str) -> None:
+        if self._syncing and self._list_state.is_loading():
+            self._list_state.show_loading(text)
+
+    def _on_synced(self, result: Any, err: Any) -> None:
+        """同步的收尾：成没成都要交代。成了通知壳层阶段可能变了（本机客户表多了档案）。"""
+        if err is not None:
+            if self._active:
+                self._list_state.show_error(err, prefix=SYNC_FAILED)
+            else:
+                self._hold_notice(f"{SYNC_FAILED}{getattr(err, 'message', '') or err}", warn=True)
+            return
+        message = str(getattr(result, "message", "") or "").strip() or "已同步到本机。"
+        if self._active:
+            self._list_state.show_message(message)
+        else:
+            self._hold_notice(message)
+        self.notify_stage_changed()
 
     # ================================================================ 任务
 
@@ -2233,4 +2352,5 @@ class CustomersActivity(PageActivity):
     def buttons(self) -> Dict[str, QPushButton]:
         """几颗键（测试看它们置没置灰、说没说为什么）。"""
         return {"new": self._new_btn, "save": self._save_btn, "delete": self._delete_btn,
-                "back": self._back_btn, "orders": self._orders_btn, "more": self._more_btn}
+                "back": self._back_btn, "orders": self._orders_btn, "more": self._more_btn,
+                "sync": self._sync_btn}

@@ -52,7 +52,8 @@ READONLY_FIELDS: tuple[tuple[str, str], ...] = (
 _PHONE_RE = re.compile(r"^[0-9+\-() 　转/、,，;；]+$")
 _HAN_RE = re.compile(r"[一-鿿]")
 
-SOURCE_ZH = {"manual": "手工录入", "lkd_xlsx": "ERP 客户资料表", "crm": "综合管理系统", "": "未标明"}
+SOURCE_ZH = {"manual": "手工录入", "lkd_xlsx": "ERP 客户资料表", "crm": "综合管理系统",
+             "brain": "明言大脑", "": "未标明"}
 
 
 def _now() -> str:

@@ -37,6 +37,7 @@ def test_defaults_are_what_the_page_authors_expect() -> None:
     assert s.meeting_page_size == 50 and s.poll_interval_s == 8.0 and s.poll_max_minutes == 30.0
     assert s.audio_cache_max_mb == 1024 and s.attachment_cache_max_mb == 256
     assert s.visit_purposes[0] == "初次拜访" and s.conversation_kinds == ("business", "social", "mixed")
+    assert s.todo_max_customers == 30 and s.todo_refresh_minutes == 15.0
 
 
 def test_load_settings_reads_the_brain_yaml_through_bll_config(monkeypatch) -> None:
@@ -144,7 +145,7 @@ def test_example_holds_no_secret() -> None:
     text = EXAMPLE.read_text(encoding="utf-8").lower()
     for word in ("password", "secret", "api_key", "session_token", "x-token"):
         assert word not in text, word
-    assert set(data) == {"base_url", "timeout", "customers", "meetings"}
+    assert set(data) == {"base_url", "timeout", "customers", "meetings", "todos"}
 
 
 # ── 2026-09-25 复核（R1#8 + R3#4）：每一个数字项都有上限 ──────────────────────
@@ -160,6 +161,9 @@ _NUMERIC_KEYS = [
     ("meetings", "poll_max_minutes", "poll_max_minutes"),
     ("meetings", "audio_cache_max_mb", "audio_cache_max_mb"),
     ("meetings", "attachment_cache_max_mb", "attachment_cache_max_mb"),
+    # 首页待办栏（2026-09-27 S5 #5）
+    ("todos", "max_customers", "todo_max_customers"),
+    ("todos", "refresh_minutes", "todo_refresh_minutes"),
 ]
 
 
@@ -189,6 +193,7 @@ def test_server_side_caps_are_respected() -> None:
     from bll.brain.settings import _UPPER, settings_from
 
     assert _UPPER[("meetings", "page_size")] <= 500 and _UPPER[("customers", "timeline_limit")] <= 500
+    assert _UPPER[("todos", "max_customers")] <= 500           # 会后待办翻客户列表也按这一页的顶收
     assert settings_from({"customers": {"recap_meetings": 20}}).recap_meetings == 20
     assert settings_from({"customers": {"recap_meetings": 21}}).recap_meetings is None
     assert settings_from({"customers": {"recap_meetings": 2 ** 31}}).recap_meetings is None
@@ -216,5 +221,6 @@ def test_millisecond_values_stay_inside_a_qt_timer() -> None:
     for key in ("poll_interval_s",):
         assert _UPPER[("meetings", key)] * 1000 <= QT_MAX_MS
     assert _UPPER[("meetings", "poll_max_minutes")] * 60 * 1000 <= QT_MAX_MS
+    assert _UPPER[("todos", "refresh_minutes")] * 60 * 1000 <= QT_MAX_MS
     for key in ("connect_s", "read_s"):
         assert _UPPER[("timeout", key)] * 1000 <= QT_MAX_MS

@@ -292,6 +292,11 @@ def _isolate_db_for_selftest() -> str:
     except OSError:
         pass
     _cfg.user_config_dir = lambda: cfg_box
+    # 首页待办栏的手写待办文件（2026-09-27 S5）：绑上 feed 那一下会读一次 `<data_root>/todos.json`，
+    # 自检 / 截图一律读写沙盒里那一份，生产数据盘上的一个字节不碰
+    from bll.todos import local_store as _todos
+
+    _todos.path = lambda: sandbox / "todos.json"
 
     # **导出目录与用户模板目录也落沙箱**（2026-09-25 P9 验收查出）：`bll.exports.export_root()` 与
     # `bll.exports_docx.templates_dir()` 一被调就在 `<data_root>` 下 mkdir——建窗口时设置页、交付页

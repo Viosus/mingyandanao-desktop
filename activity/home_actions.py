@@ -35,6 +35,9 @@ HOME_DEFAULT = {
     # 没到点、库里的东西也没变（导入 / 删单 / 换号会当场标「变了」）就照上一次列的摆；
     # 首页那颗「刷新」键不看这个数、一定列。`OrdersActivity.refresh_folders_if_stale` 读它
     "stale_after_s": 60,
+    # 「待办事项」那一条（2026-09-27 第二轮 S5 #5）：人点了收起 / 展开那枚键由程序写，
+    # 下次打开还是那样。`HomeActivity._remember_todos_collapsed` 写、`_todos_collapsed` 读
+    "todos": {"collapsed": False},
 }
 
 #: 数字项的护栏（2026-09-24 对抗式复核 #6）：人手改 ui.yaml 写出 `1120px`、`六`、10**12、

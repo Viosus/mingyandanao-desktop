@@ -2117,3 +2117,122 @@ def test_c19_a_deferred_conflict_is_not_asked_while_locked(monkeypatch) -> None:
     assert page.last_confirm is not None and page.last_confirm[0] == "conflict"
     sent = fake.called("update_customer")
     assert len(sent) == 1 and sent[0][2]["contacts"][0]["role"] == "董事长"
+
+
+# ════════════════════════════════════════════════════════════════════ 同步到本机（2026-09-27，第二轮 S5 #3）
+
+def _fake_task():
+    """`_start` 被打桩时回的东西：页面只会往它的 `progress` 上接一个槽。"""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(progress=SimpleNamespace(connect=lambda _f: None))
+
+
+def test_sync_button_is_there_with_its_accessible_name_and_lit_with_a_session() -> None:
+    page = _page(FakeBrain())
+    btn = page.buttons()["sync"]
+    assert btn.accessibleName() == ca.SYNC_LABEL == "同步到本机"
+    assert btn.icon_name() == "download"
+    _enter(page)                      # 进页时按此刻的会话重算亮不亮（假 client 是建页之后才注入的）
+    assert btn.isEnabled() and btn.toolTip() == ca.SYNC_TIP
+
+
+def test_sync_button_is_grey_with_the_reason_when_there_is_no_session() -> None:
+    """不注入 client：conftest 断着网，`from_login` 说的原因就是灰着的原因（和列表那句同源）。"""
+    page = CustomersActivity()
+    btn = page.buttons()["sync"]
+    assert not btn.isEnabled()
+    assert btn.toolTip().startswith(ca.SYNC_TIP) and "测试不联网" in btn.toolTip()
+    said = page.sync_to_local()                                   # 硬调也不跑，只说原因
+    assert "测试不联网" in said and page.list_state().message() == said
+    assert page.wait_idle(3000)
+
+
+def test_clicking_sync_starts_a_write_task_and_the_result_reaches_the_page(monkeypatch) -> None:
+    from bll.brain.sync_customers import SyncResult
+
+    page = _page(FakeBrain())
+    _enter(page)
+    started = []
+
+    def fake_start(job, label, on_done, *, finished=None, writes=False):
+        started.append({"job": job, "label": label, "on_done": on_done, "finished": finished,
+                        "writes": writes})
+        return _fake_task()
+
+    monkeypatch.setattr(page, "_start", fake_start)
+    stages = []
+    page.stage_changed.connect(lambda: stages.append(1))
+    QTest.mouseClick(page.buttons()["sync"], Qt.MouseButton.LeftButton)
+    assert len(started) == 1 and started[0]["writes"] is True    # 写操作：结果永远不丢
+    assert started[0]["job"] is ca.sync_customers_job and started[0]["label"] == ca.SYNCING
+    btn = page.buttons()["sync"]
+    assert not btn.isEnabled() and btn.toolTip() == ca.sync_off_tip(ca.SYNC_BUSY_TIP)
+    assert page.list_state().is_loading()
+    result = SyncResult(total=3, created=2, updated=1,
+                        message="明言大脑：共 3 个客户，新建档 2，补齐/更新 1，本机改过没动 0，其余一致。")
+    started[0]["on_done"](result, None)
+    started[0]["finished"]()
+    assert page.list_state().message() == result.message
+    assert stages == [1]                                          # 本机客户表变了，壳层阶段要重算
+    assert btn.isEnabled() and btn.toolTip() == ca.SYNC_TIP
+
+
+def test_sync_failure_is_one_chinese_sentence_and_does_not_touch_the_stage(monkeypatch) -> None:
+    page = _page(FakeBrain())
+    _enter(page)
+    started = []
+    monkeypatch.setattr(page, "_start", lambda job, label, on_done, **kw: (
+        started.append((on_done, kw.get("finished"))) or _fake_task()))
+    stages = []
+    page.stage_changed.connect(lambda: stages.append(1))
+    page.sync_to_local()
+    on_done, finished = started[0]
+    on_done(None, BrainError("server", "明言大脑服务器太忙"))
+    finished()
+    msg = page.list_state().message()
+    assert msg == f"{ca.SYNC_FAILED}明言大脑服务器太忙" and "Error" not in msg
+    assert stages == [] and page.buttons()["sync"].isEnabled()
+
+
+def test_sync_result_that_lands_while_away_is_said_next_time_the_list_shows(monkeypatch) -> None:
+    from bll.brain.sync_customers import SyncResult
+
+    page = _page(FakeBrain())
+    _enter(page)
+    started = []
+    monkeypatch.setattr(page, "_start", lambda job, label, on_done, **kw: (
+        started.append((on_done, kw.get("finished"))) or _fake_task()))
+    page.sync_to_local()
+    page.on_leave()                                               # 人切走了
+    on_done, finished = started[0]
+    result = SyncResult(total=1, created=1,
+                        message="明言大脑：共 1 个客户，新建档 1，补齐/更新 0，本机改过没动 0，其余一致。")
+    on_done(result, None)
+    finished()
+    monkeypatch.undo()                                            # 回来时列表真取一遍
+    _enter(page)
+    assert page.list_state().message() == result.message
+
+
+def test_sync_end_to_end_writes_the_sandbox_customers_table() -> None:
+    """真跑 `sync_customers_job`：线程里自己开 `db.connect()`（conftest 把缺省库指到临时目录），
+    假 client 的三家客户写进本机表，消息回到列表的状态条上。"""
+    from bll.store import db as db_mod
+
+    page = _page(FakeBrain())
+    _enter(page)
+    stages = []
+    page.stage_changed.connect(lambda: stages.append(1))
+    assert page.sync_to_local().startswith(ca.SYNCING)
+    assert page.wait_idle(8000)
+    assert page.list_state().message() == (
+        "明言大脑：共 3 个客户，新建档 3，补齐/更新 0，本机改过没动 0，其余一致。")
+    assert stages == [1] and page.buttons()["sync"].isEnabled()
+    conn = db_mod.connect()
+    try:
+        rows = {r["name"]: dict(r) for r in conn.execute("SELECT * FROM customers")}
+    finally:
+        conn.close()
+    assert set(rows) == {"山东冠鲁", "金昌达", "米兰之窗"}
+    assert rows["山东冠鲁"]["contact"] == "王总" and rows["山东冠鲁"]["source"] == "brain"

@@ -353,6 +353,15 @@ class MainWindow(QMainWindow):
             feed_of = getattr(self._pages.get("orders"), "folder_feed", None)
             if callable(feed_of) and hasattr(home, "bind_folder_feed"):
                 home.bind_folder_feed(feed_of())
+            # 首页「待办事项」栏（2026-09-27 第二轮 S5 #5）：三源合一的 `TodoFeed` 归壳层养着——
+            # 阶段状态由 `_refresh_stages` 喂（同一次算出来的，别再连一次库），会后待办按
+            # `todos.refresh_minutes` 节流、换账号（`on_identity_changed`）真换了才重取。建窗口不连库、不碰网
+            # ——绑上那一下只读一次本机 `<data_root>/todos.json`（自检 / 截图把它指到沙盒）
+            if hasattr(home, "bind_todo_feed"):
+                from activity.todo_feed import TodoFeed
+
+                self._todo_feed = TodoFeed(self)
+                home.bind_todo_feed(self._todo_feed)
 
         # 跳转历史（供「返回」用；上限防无限增长）
         self._history: list[tuple[str, dict | None]] = []
@@ -1387,6 +1396,17 @@ class MainWindow(QMainWindow):
 
         self._sidebar.set_states(states)
         self._stage_footer.set_states(states)
+        # 首页待办栏里「单子卡在哪一步」那几条就是这份状态（2026-09-27 S5）；顺带让会后待办按节流刷一次
+        # ——没登录 / 断网时它只记一句，不起线程
+        feed = getattr(self, "_todo_feed", None)
+        if feed is not None:
+            try:
+                feed.set_stage_states(states)
+                feed.refresh_meetings()
+            except Exception as exc:  # noqa: BLE001 - 待办栏刷不出来不该拦住阶段角标
+                import sys
+
+                print(f"[main] 待办栏刷新出错：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
 
     # ------------------------------------------------------------ 文件补传上云
 
@@ -1469,6 +1489,15 @@ class MainWindow(QMainWindow):
                 except Exception as exc:  # noqa: BLE001
                     print(f"[main] {type(page).__name__}.on_identity_changed 出错：{exc}",
                           file=__import__("sys").stderr, flush=True)
+        # 会后待办也是按账号取的：账号真换了才清掉重取（这条每次进设置页都会走，不许一律强制——
+        # 那样进一次设置页就打一轮 1 + 30 次请求）；没登录时它只记一句
+        feed = getattr(self, "_todo_feed", None)
+        if feed is not None:
+            try:
+                feed.on_identity_changed()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[main] 待办栏换账号重取出错：{type(exc).__name__}: {exc}",
+                      file=__import__("sys").stderr, flush=True)
 
     def _say_db_unreachable(self, exc) -> None:
         # DbUnavailable 的中文原因已经是人话（未登录 / 口令被换 / 连不上），直接摆出来
