@@ -294,7 +294,8 @@ def test_the_old_blue_does_not_come_back_outside_the_eye() -> None:
 
 
 def test_qss_uses_the_eye_family_only_on_the_eye() -> None:
-    """QSS 里 @{eye.*} 只许写在选择器带 eye 的规则里（#eyeBubbleKey 这类），别处一律 accent.primary。"""
+    """QSS 里 @{eye.*} 只许写在选择器带 eye 的规则里，别处一律 accent.primary。
+    （2026-09-27 S6 之后 QSS 里已经没有 @{eye.*}——圆钮是画的、颜色 paint 时现取；这条留着当护栏。）"""
     bad = []
     for path, body in _qss_bodies():
         for selector, rule in _QSS_RULE_RE.findall(body):

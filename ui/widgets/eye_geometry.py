@@ -35,6 +35,16 @@ P7 让小眼睛浮到桌面最上层（像豆包悬浮球）：它是一个没�
 `clamp_pos` 把它钉在左上角加 pad，而不是居中或贴右下——浮层的标题栏与「收起」在上面，
 钉在左上至少能把它关掉。调用方（浮层）会先按可用区收一次尺寸，这一条只是最后的兜底。
 
+**环形排布的圆钮**（2026-09-27，第二轮 S6 #15：用户「眼睛冒出的泡改成只有图标的圆形按钮，
+环形围着眼睛排开」）：`radial_layout` 把 N 颗圆钮的圆心摆在以眼睛圆心为圆心、张开 120 度的
+一段弧上，等距、从左到右，缺省扇面朝上；头上放不下（弧连同阴影会越过可用区顶边）就整个翻到
+脚下；眼睛贴着屏幕左 / 右边（扇面按原样摆会伸出可用区）时整个扇面往里转 30 度。窗口 = 几个圆
+的外接矩形四周各加 `pad`（留给软阴影），最后 `clamp_pos` 进可用区，圆心跟着窗口一起挪。
+角度算术走 `QLineF.fromPolar`（Qt 的约定：逆时针为正、90 度朝上，y 轴向下已经替我们翻好），
+不另 import math——这个模块只许 import QtCore / QtGui 的值类型（`tests/test_eye_geometry.py`）。
+圆钮**不能压到眼睛**：半径由调用方按「眼睛半径 + 间隙 + 圆钮半径」传进来，钳位只会把整个扇面
+平移，在真实屏幕上平移量远小于那段间隙（`tests/test_eye_radial_offscreen.py` 拿几百个锚点扫）。
+
 **Win7 版**：Python 3.8 + PySide2（`packaging/win7` 垫片）。注解里写 `tuple[str, QRect]`
 没事（有 `from __future__ import annotations`，注解不求值），但**模块级的类型别名是运行时
 表达式**，`Screen = tuple[str, QRect]` 在 3.8 上当场 TypeError，所以别名用 `typing.Tuple`。
@@ -47,12 +57,16 @@ from __future__ import annotations
 
 from typing import Sequence, Tuple
 
-from PySide6.QtCore import QPoint, QRect, QSize
+from PySide6.QtCore import QLineF, QPoint, QPointF, QRect, QSize
 from PySide6.QtGui import QGuiApplication
 
 #: 一块屏幕：(屏幕名, 可用区)。可用区已刨掉任务栏。
 #: **必须用 typing.Tuple**：这一行在运行时求值，`tuple[str, QRect]` 在 Python 3.8（Win7 版）上会抛。
 Screen = Tuple[str, QRect]
+
+#: 环形排布的圆钮：扇面张开多少度；贴边时整个扇面往里转多少度
+FAN_DEGREES = 120.0
+FAN_TURN_DEGREES = 30.0
 
 def _is_left(corner: str) -> bool:
     return corner in ("bl", "tl")
@@ -240,7 +254,7 @@ def edge_of(corner: str, margin: tuple[int, int]) -> str:
 def above_or_below(area: QRect, anchor: QRect, size: QSize, gap: int, pad: int) -> QPoint:
     """摆在 `anchor` 头上、横向居中；头上放不下（会越过可用区顶边加 pad）就摆到它脚下。
 
-    两种情形最后都钳进可用区（四个泡、紧凑浮层用它）。
+    两种情形最后都钳进可用区（紧凑浮层用它；四个泡 2026-09-27 起走 `radial_layout`）。
     """
     x = anchor.x() + (anchor.width() - size.width()) // 2
     y = anchor.y() - gap - size.height()
@@ -268,6 +282,108 @@ def beside(area: QRect, anchor: QRect, size: QSize, gap: int,
     else:
         x, tail = left_x, "right"
     return clamp_pos(area, size, x, y, pad), tail
+
+
+def _chord(radius: float, degrees: float) -> float:
+    """半径 `radius` 的圆上隔 `degrees` 度的两点相距多远（不 import math：只用 QLineF）。"""
+    a = QLineF.fromPolar(float(radius), 0.0).p2()
+    b = QLineF.fromPolar(float(radius), float(degrees)).p2()
+    return QLineF(a, b).length()
+
+
+def ring_radius(count: int, radius: float, chip: int, spacing: int = 0) -> float:
+    """圆钮之间要留 `spacing` 的空：`FAN_DEGREES` 的扇面上相邻圆心的弦短于 `chip + spacing` 时，
+    一像素一像素加大半径（扇面不张大——张大了贴边一转就绕到眼睛脚下去，`test_eye_dock_offscreen`
+    钉着「有地方时朝上、顶上没地方全翻到脚下」）。返回用的半径，不小于传进来的。
+
+    2026-09-27 复核抓到：40 像素的圆钮、半径 50、120 度均分成 40 度一步，弦长只有 34——四颗每颗压着
+    左邻 6 像素，圈线从邻居身上划过；没有一条用例量过圆钮与圆钮之间的距离。多留 1 像素：圆心要取整。
+    """
+    n = max(0, int(count))
+    r = float(radius)
+    if n < 2:
+        return r
+    need = float(int(chip) + max(0, int(spacing)) + 1)
+    step = FAN_DEGREES / (n - 1)
+    while _chord(r, step) < need:
+        r += 1.0
+    return r
+
+
+def _fan_offsets(count: int, radius: float, upward: bool, tilt: float,
+                 fan: float = FAN_DEGREES) -> list[QPointF]:
+    """`count` 颗圆钮的圆心相对锚点的偏移（屏幕坐标，y 向下），**从左到右**。
+
+    扇面张开 `fan` 度（缺省 `FAN_DEGREES`），`upward` 为真时朝上（中线 90 度）、否则朝下（中线 270 度）；
+    `tilt` 是往右转多少度（负数往左），朝上朝下两种扇面「往右」都是屏幕上的右边。
+    只有一颗时摆在中线上。
+    """
+    n = max(0, int(count))
+    if n == 0:
+        return []
+    fan = float(fan)
+    step = fan / (n - 1) if n > 1 else 0.0
+    sign = 1.0 if upward else -1.0
+    out: list[QPointF] = []
+    for i in range(n):
+        spread = (-fan / 2.0 + i * step) if n > 1 else 0.0
+        # Qt 的角：逆时针为正、90 度朝上。朝上的扇面左边那颗在 150 度、右边那颗在 30 度；
+        # 朝下的整个取反（210 到 330），于是「spread 增大 = 往右」两种扇面都成立
+        angle = sign * (90.0 - spread - float(tilt))
+        out.append(QLineF.fromPolar(float(radius), angle).p2())
+    return out
+
+
+def _round_centres(anchor: QPoint, offsets: Sequence[QPointF]) -> list[QPoint]:
+    return [QPointF(anchor.x() + o.x(), anchor.y() + o.y()).toPoint() for o in offsets]
+
+
+def _circles_box(centres: Sequence[QPoint], chip: int, pad: int) -> QRect:
+    """几个直径 `chip` 的圆（圆钮控件左上角在圆心减 chip//2）的外接矩形，四周各加 `pad`。"""
+    lo = int(chip) // 2
+    hi = int(chip) - lo
+    left = min(c.x() for c in centres) - lo - int(pad)
+    top = min(c.y() for c in centres) - lo - int(pad)
+    right = max(c.x() for c in centres) + hi + int(pad)
+    bottom = max(c.y() for c in centres) + hi + int(pad)
+    return QRect(left, top, right - left, bottom - top)
+
+
+def radial_layout(area: QRect, anchor: QPoint, count: int, chip: int, radius: int,
+                  pad: int, spacing: int = 0) -> tuple[QRect, list[QPoint]]:
+    """把 `count` 颗直径 `chip` 的圆钮围着 `anchor`（眼睛圆心，屏幕坐标）排成一段弧。
+
+    返回 (窗口矩形, 每颗圆钮的圆心)，**圆心是屏幕坐标**（与 `area` / `anchor` 同一套），
+    从左到右；调用方减去窗口左上角就是窗内坐标。`radius` 是锚点到圆心的距离，由调用方按
+    「眼睛半径 + 间隙 + chip/2」算好传进来——圆钮之间留不下 `spacing` 时会被加大（`ring_radius`）；
+    `pad` 是窗口四周留给软阴影的空。
+
+    顺序：先按扇面朝上、不转量一遍——伸出可用区左边就往右转 `FAN_TURN_DEGREES`，伸出右边就
+    往左转（两边都伸出去的极小屏不转）；转好之后头上放不下（窗口顶边越过可用区顶边）就翻到脚下；
+    最后整个窗口 `clamp_pos` 进可用区，圆心跟着平移。贴死屏幕边时那一下平移会把圆钮往眼睛推，
+    加大过的半径（`ring_radius`）保证推完仍离底盘一段、不压状态环（复核量过：半径 50 时只剩 1 像素）。
+    `count` 为 0 时窗口只剩 pad 那一圈、圆心为空。
+    """
+    n = max(0, int(count))
+    pad = max(0, int(pad))
+    if n == 0:
+        size = QSize(2 * pad, 2 * pad)
+        return QRect(clamp_pos(area, size, anchor.x() - pad, anchor.y() - pad), size), []
+    r = ring_radius(n, radius, chip, spacing)
+    plain = _circles_box(_round_centres(anchor, _fan_offsets(n, r, True, 0.0)), chip, pad)
+    near_left = plain.x() < area.x()
+    near_right = plain.x() + plain.width() > area.x() + area.width()
+    tilt = 0.0
+    if near_left != near_right:
+        tilt = FAN_TURN_DEGREES if near_left else -FAN_TURN_DEGREES
+    centres = _round_centres(anchor, _fan_offsets(n, r, True, tilt))
+    box = _circles_box(centres, chip, pad)
+    if box.y() < area.y():
+        centres = _round_centres(anchor, _fan_offsets(n, r, False, tilt))
+        box = _circles_box(centres, chip, pad)
+    pos = clamp_pos(area, box.size(), box.x(), box.y())
+    dx, dy = pos.x() - box.x(), pos.y() - box.y()
+    return QRect(pos, box.size()), [QPoint(c.x() + dx, c.y() + dy) for c in centres]
 
 
 def half_rect(area: QRect, ratio: float, min_w: int) -> QRect:

@@ -453,46 +453,19 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     color: @{state.error};
 }
 
-/* ── 眼睛助手、四个泡、泡点开的小窗口（2026-09-25 P7：浮到桌面上）──
- * 眼睛本身是 QPainter 画的（ui/widgets/eye_paint.py，颜色读 token），这里只管那几扇小窗。
- * 眼睛与四个泡都是**透明的小窗**：底色由那几颗泡自己画，
+/* ── 眼睛助手、四颗圆钮、圆钮点开的小窗口（2026-09-25 P7：浮到桌面上）──
+ * 眼睛本身与围着它的四颗圆钮都是 QPainter 画的（ui/widgets/eye_paint.py、eye_bubbles.py，
+ * 颜色画时读 token），这里只管那几扇小窗的底。眼睛与圆钮都是**透明的小窗**：
  * 窗口本身必须透明，不然四周留给软阴影的那一圈会是一块灰底。
- * 配色：泡的悬停、按下用**眼睛那一族蓝**（2026-09-25 用户「把小眼睛换回本来的蓝配色，
- * 现在的橙色配色弃用了」），写明的唯一例外——eye.* 那一族只许用在选择器带 eye 的规则上
- * （tests/test_single_accent.py 锁着）。小窗口本身是普通面板（它装的是页面），照全应用的样子。
+ * 圆钮原先是 QSS 画的文字胶囊（#eyeBubbleKey 那几条），2026-09-27 改成图标圆钮之后
+ * 整个由控件自己画，QSS 里一条规则都不剩——eye.* 那一族蓝在 QSS 里从此没有用处，
+ * 只在 eye_*.py 里取（tests/test_single_accent.py 锁着）。小窗口本身是普通面板（它装的是页面）。
  * 眼睛的说话气泡（#eyeBubbleWin 那几条）2026-09-25 随「眼睛不说话」一起删了。
  * 纯文字，不用图形记号（铁律 5）。 */
 
 #eyeAssistant,
 #eyeBubbleMenu {
     background: transparent;
-}
-
-/* 四个泡。选择器**不以 QPushButton[btnRole="X"] 结尾**，所以不进
- * tests/test_ui_feedback_offscreen.py 那套「五种按钮角色圆角与三态一致」的射程
- * ——这几颗本来就该比正文按钮更圆更小；悬停与按下两态照样都有。 */
-#eyeBubbleMenu #eyeBubbleKey {
-    background-color: @{bg.card};
-    border: 1px solid @{border.subtle};
-    border-radius: 16px;
-    color: @{text.primary};
-    font-size: 13px;
-    padding: 6px 16px;
-    min-height: 30px;
-    min-width: 88px;
-    text-align: left;
-}
-
-#eyeBubbleMenu #eyeBubbleKey:hover {
-    background-color: @{eye.soft};
-    border-color: @{eye.body};
-}
-
-/* 按下去白字压眼睛蓝用 text.onBrand（恒白）：text.inverse 在深色主题下是深字，压这支蓝只有 4.4:1 */
-#eyeBubbleMenu #eyeBubbleKey:pressed {
-    background-color: @{eye.body};
-    border-color: @{eye.body};
-    color: @{text.onBrand};
 }
 
 /* 小窗口：不透明（D5，半屏那么大一扇半透明窗在 Win7 上每重画一次都要推一整张分层位图）。

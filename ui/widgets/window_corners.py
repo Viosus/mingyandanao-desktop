@@ -3,10 +3,11 @@
 三件东西：
 
 - `rounded_mask(rect, radius) -> QRegion`：圆角矩形遮罩。没开桌面合成时（Win7 经典主题 / 关了 Aero）
-  给四个泡切的——那时透明的角会变黑，只好切掉。它原先住在 `eye_assistant.py`，说话气泡与四个泡
+  切给无边框的窗——那时透明的角会变黑，只好切掉。它原先住在 `eye_assistant.py`，说话气泡与四个泡
   共用；2026-09-25 用户拍板「眼睛气泡不要切到一个页面就自己开始说话，最好一句话都不说，只当一个
-  桌面助手的作用」，说话气泡整个删了，遮罩就从眼睛模块里搬出来单住——它本来就不是眼睛的事，
-  四个泡（`eye_bubbles.py`）从这里取。
+  桌面助手的作用」，说话气泡整个删了，遮罩就从眼睛模块里搬出来单住——它本来就不是眼睛的事。
+  2026-09-27（S6）起四个泡改成圆钮，用的是 `eye_paint.circle_mask` 的并集，不再从这里取；
+  现在取它的是 `round_corners` 的退路（眼睛小窗、Ctrl+K）。
 - `round_corners(widget, radius) -> "dwm" | "mask" | "none"`：给一扇**无边框的顶层窗**切圆角。
   Win11（build >= 22000）先请桌面合成器来切（`DwmSetWindowAttribute` 的
   `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND`）：由系统画、边是抗锯齿的、半径由系统定

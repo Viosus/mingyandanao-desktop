@@ -516,5 +516,6 @@ def test_clicking_the_eye_offers_four_things_to_do(windows):
     assert win._bubbles.isHidden()                 # noqa: SLF001
     win._eye.clicked.emit()                        # noqa: SLF001
     assert not win._bubbles.isHidden()             # noqa: SLF001
-    assert [b.text() for b in win._bubbles.buttons()] == [   # noqa: SLF001
+    # 圆钮上不写字（2026-09-27 改成图标圆钮），那四个词在读屏名里
+    assert [b.accessibleName() for b in win._bubbles.buttons()] == [   # noqa: SLF001
         "明言AI", "整理", "核对", "工作台"]

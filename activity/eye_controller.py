@@ -241,8 +241,13 @@ class EyeController(QObject):
         # 判 isHidden 不判 isVisible：窗口还没 show 的时候后者恒为假，
         # 拿它当「泡露着没有」会让这颗开关永远只会开
         if not self.bubbles.isHidden():
-            self.bubbles.hide()
-            return
+            if self.bubbles.collapsing():
+                # 正在倒放收起时又点了眼睛：人是想重新冒泡（复核抓到这一下原先被吞掉）——收到头、接着往下冒
+                self.bubbles._finish_now()      # noqa: SLF001
+            else:
+                # 再点一次收起来：倒放那 180ms 的弹出动画再藏（2026-09-27 S6；点别处 / 鼠标走开那两条路照旧即时收）
+                self.bubbles.hide_animated()
+                return
         self.bubbles.set_leave_ms(eye_setting("bubble_leave_ms"))
         self.bubbles.show_at(self.eye)
 

@@ -46,6 +46,12 @@
 6. **借整理 / 核对那几件时，那一页的弹窗与菜单挂到这扇小窗上**（`page.dialog_host = self`，
    页面那边一律 `self.dialog_parent()`）：页面本身还在主窗口里，只有几件被借过来——不改的话，
    从小窗口里点出来的对话框挂在主窗口名下，主窗口最小化着时它可能压根不露面、或者被小窗口盖住。
+7. **借整理页那几件之后把它的说明文字收掉**（`page.set_compact_chrome(True)`，2026-09-27 用户拍板
+   #16「只留功能、不留说明文字」）：两个文件框里那句「把文件拖到这里…」与提示条上的闲话都不摆，
+   话挪进悬停提示（「转成什么格式」那行标题留着——它是功能标签，提示条上那几句指的就是它）；
+   为什么转不了 / 转出来什么 / 进行到哪照旧写在借来的
+   提示条上，小窗自己的 `_note` 对这一页一个字不写。还回去时 `set_compact_chrome(False)` 逐项放回
+   ——收掉的那几样不是被借的控件本身，所以放在 `_Loan` 还完之后，两不相干。
 
 **2026-09-25 它从「中央控件的无布局子控件」改成眼睛名下的窗口**（D2、D5）。原先那句
 「顶层的非模态窗不跟着主窗口走、会进任务栏与 Alt-Tab」**作废**：不跟着主窗口走正是现在要的
@@ -253,6 +259,8 @@ class EyeDock(QFrame):
         self._loans: list[_Loan] = []
         #: 借核对页的框时把它的自动核对关掉了没有（还回去时要原样打开）
         self._auto_check_off = False
+        #: 借整理页那几件时把它的说明文字收掉了没有（`set_compact_chrome`，还回去时要放回）
+        self._format_compact = False
         #: 借着的时候把那一页的报告筛选解开了没有（还回去要复位）
         self._report_unfiltered = False
         #: 框里的文件在浮层里改过、而这一次还没核对过
@@ -634,6 +642,17 @@ class EyeDock(QFrame):
             except RuntimeError:
                 pass            # 控件已经销毁（关窗时）——还不回去也不该再抛
         self._loans = []
+        if self._format_compact:
+            # 整理页的说明文字放回去（文件头第 7 条）。**放在还完之后**：收掉的那几样（标题、框里那句、
+            # 闲话）都不是被借的那几个控件本身，先还后放两不相干；放在还之前的话它一抛，东西就还不成了
+            self._format_compact = False
+            page = self._page_getter("format")
+            restore = getattr(page, "set_compact_chrome", None)
+            if callable(restore):
+                try:
+                    restore(False)
+                except RuntimeError:
+                    pass        # 页面已经销毁（关主窗口时）
         # 借的时候挂上的弹窗归属摘掉（2026-09-25）：东西还回去了，那一页的对话框又该挂回它自己名下
         for key in _DIALOG_HOST_PAGES:
             owner = self._page_getter(key)
@@ -744,6 +763,14 @@ class EyeDock(QFrame):
             self._borrow(widget, self._foot, stretch=1 if i == 0 else 0)
         # 从这扇小窗里点出来的对话框与菜单挂在它名下（见文件头第 6 条）
         page.dialog_host = self
+        # 借完再收说明文字（见文件头第 7 条）：小窗只留功能，标题、框里那句、闲话进悬停提示。
+        # 小窗自己的 `_note` 对这一页一个字不写——页面那条提示条借来了，两条不抢话
+        compact = getattr(page, "set_compact_chrome", None)
+        if callable(compact):
+            # 先记「开过」再开：开到一半抛了，`open_for` 的兜底会把借走的还回去，
+            # 还的时候照这个旗关一次（关对没开的是空操作）——不然整页就挂着小窗那副面孔（复核抓到）
+            self._format_compact = True
+            compact(True)
         return ""
 
     # ---- 核对 ----

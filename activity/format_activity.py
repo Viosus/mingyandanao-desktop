@@ -35,6 +35,11 @@
   下拉简化后搬成中栏一颗按钮）。**这段话不再常显在页面上**（2026-09-25 用户拍板：
   纯说明文字删掉，结果只说一句短话）——它挂在「要转的文件」那个框的悬停提示里，
   想看的人把鼠标停上去就有，页面本身只剩框、按钮与那一行提示条。
+  **眼睛的整理小窗更干净一层**（2026-09-27 用户拍板 #16「只留功能、不留说明文字」）：
+  `set_compact_chrome(True)` 把两个文件框里那句「把文件拖到这里…」与提示条上的闲话（`_IDLE_HINT`）
+  收掉——话不丢，挪进框与「确认转换」的悬停提示；提示条只剩为什么转不了 / 转出来什么 / 进行到哪。
+  「转成什么格式」那行标题**留着**（它是功能标签，提示条上那几句「在「转成什么格式」里选…」指的就是它）。
+  小窗还东西之前 `set_compact_chrome(False)` 逐项放回。
   拖一份 DWG/DXF 进来**不再自动跳到「读图纠错」页签**（2026-09-15）：文件是人放进转格式
   那个框的，把人甩到另一个页签会让他以为自己点错了；图照旧读进去，那边要用。
 
@@ -501,6 +506,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _build(self) -> None:
         self._table_data = None          # 当前的 ScanTable
+        #: 「只留功能、不留说明文字」那副面孔开着没有（2026-09-27 #16，眼睛的整理小窗借这几件时开）。
+        #: 判据只此一处：`_idle_text` / `_refresh_confirm_state` / `_sync_convert_choices` 都看它。
+        self._compact = False
         self._worker: _RecognizeWorker | None = None
         self._drawing_worker: _DrawingWorker | None = None
         self._export_worker: _ExportWorker | None = None
@@ -940,11 +948,69 @@ class FormatActivity(PageDragFeedback, PageActivity):
         借出去期间这一页上就少了这三栏，所以壳层**必须在有人要来这一页之前还回去**
         （`MainWindow._return_dock_for`）。`foot` 那两件（提示条带转圈、停止键）不能省：
         「为什么不能转」那句话就写在提示条上，按钮灰着却不说为什么是铁律 6 点名最糟的那种。
+        借走之后小窗再调 `set_compact_chrome(True)` 把说明文字收掉（2026-09-27 #16），
+        还回来之前调 `set_compact_chrome(False)` 原样放回。
         """
         return {
             "body": [self._src_box_w, self._convert_box_w, self._product_box_w],
             "foot": [self._busy, self._stop_btn],
         }
+
+    def set_compact_chrome(self, on: bool) -> None:
+        """「只留功能、不留说明文字」那副面孔（2026-09-27 用户拍板 #16，与 #10 同一条）。
+
+        眼睛的整理小窗借走这几件之后开它；还回去之前关它。开着时：
+        - 「转成什么格式」那行标题**留着**（复核抓到：提示条上那几句「在「转成什么格式」里选…」
+          指的就是它，藏了它们就指着一个不存在的东西；它与「导出 Excel 的格式」一样是功能标签，不是说明）；
+        - 「要转的文件」框里那句「把文件拖到这里…」藏起来，话挪进框的悬停提示
+          （`CheckDropBox.set_hint_visible`）；
+        - 提示条不摆那句闲话（`_IDLE_HINT`）——它挪进「确认转换」按钮的悬停提示，
+          **只在按钮能点时**（灰着时悬停提示是为什么灰，那句不能被顶掉）；
+          提示条只剩不闲的话：为什么转不了、转出来什么、进行到哪——
+          「按钮灰着要说为什么」这条一个字没松。
+        关掉时逐项放回：标题、框里那句、提示条上什么都没有的话把闲话放回去
+        （有别的话——结果、为什么——就留着，那是人正要看的）。
+        同一个值调两次是空操作；借走前后调都行——这几件都不是被借的那几个控件本身。
+        """
+        on = bool(on)
+        if on == self._compact:
+            return
+        self._compact = on
+        self._src_box.set_hint_visible(not on)
+        # 选「其他」才露出来的那个空白表框同样只留功能（它的那句「把空白表放进来」也进悬停）
+        self._tpl_box.set_hint_visible(not on)
+        target = self._current_target()
+        if on:
+            if self._hint.text() == self._IDLE_HINT:
+                self._hint.setText("")
+            why = self._refresh_confirm_state(target)
+            if why and not self._hint.text().strip():
+                self._note_blocked(why)
+            return
+        why = self._refresh_confirm_state(target)
+        now = self._hint.text().strip()
+        # 框空着时小窗里写上去的那句「为什么」（整页上这时本来摆的是闲话）也换回闲话；
+        # 放了文件却转不了的那句在整页上一样要说，留着
+        if not now or (not self._source_path and now == why):
+            self._hint.setText(self._IDLE_HINT)
+
+    def _idle_text(self) -> str:
+        """提示条闲着时该写什么：整页上是 `_IDLE_HINT`，小窗那副面孔下什么都不写。"""
+        return "" if self._compact else self._IDLE_HINT
+
+    def _refresh_confirm_state(self, target: str) -> str:
+        """算一遍「现在能不能转、为什么不能」，写进确认按钮（能不能点 + 悬停提示）。返回那句为什么，空串 = 能转。
+
+        悬停提示：灰着 = 为什么灰；能点 = 这一种转法的说明；小窗那副面孔下能点时前面再接那句闲话
+        （页面上不摆了，它得有个去处）。
+        """
+        why = self._convert_blocked(target) if target else "先在下面选一种要转的格式。"
+        self._confirm_btn.setEnabled(not why)
+        tip = why or _TARGET_TIPS.get(target, "")
+        if self._compact and not why:
+            tip = "\n\n".join(t for t in (self._IDLE_HINT, tip) if t)
+        self._confirm_btn.setToolTip(tip)
+        return why
 
     # ---- 左：要转的文件 ----
 
@@ -1024,8 +1090,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._reviewed_for = ""
             self._grid.setRowCount(0)
             self._photo.clear()
-            # 提示条也归零：框空了、按钮灰了，那句「库里的 X 已收进框…」还挂着就是假话（2026-09-27 复核）
-            self._hint.setText(self._IDLE_HINT)
+            # 提示条也归零：框空了、按钮灰了，那句「库里的 X 已收进框…」还挂着就是假话（2026-09-27 复核）。
+            # 小窗那副面孔下闲话不摆（`_idle_text` 给空串），紧接着 `_sync_convert_choices` 会把
+            # 「框里还没有文件」那句为什么写上去——按钮灰着总得说为什么。
+            # 后台有活在跑时不动它：那一行写的是进度，小窗那副面孔下闲话是空串，会把进度抹成一片空白（复核抓到）
+            if not self._workers():
+                self._hint.setText(self._idle_text())
             self._sync_convert_choices()
             return
         main = self._source_path
@@ -1058,10 +1128,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._confirm_btn.clicked.connect(self._on_confirm)
         bv.addWidget(self._confirm_btn)
 
-        label = QLabel("转成什么格式")
-        label.setProperty("class", "infoText")
-        label.setWordWrap(True)
-        bv.addWidget(label)
+        # 这一行标题在眼睛的整理小窗里也留着（2026-09-27 #16 复核：提示条上那几句「在「转成什么格式」里选…」
+        # 指的就是它，藏了就指着一个不存在的东西；小窗收掉的是框里那句与闲话，见 `set_compact_chrome`）
+        self._fmt_caption = QLabel("转成什么格式")
+        self._fmt_caption.setObjectName("_fmt_caption")
+        self._fmt_caption.setProperty("class", "infoText")
+        self._fmt_caption.setWordWrap(True)
+        bv.addWidget(self._fmt_caption)
 
         # 栏位在按钮**下面**（用户原话：「中间有个确认按钮，下面有栏位选择转化格式」）
         self._fmt_combo = QComboBox()
@@ -1422,9 +1495,19 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 btn.setText("停止")
 
     def _note_blocked(self, said: str) -> None:
-        """写一句「现在转不了」。**后台有活在跑时不写**——那会盖掉进度。"""
+        """写一句「现在转不了」。**后台有活在跑时不写**——那会盖掉进度。
+        记下写的是哪句：目标换成能转的那一种之后，这句要撤掉（`_sync_convert_choices`），
+        不然按钮亮着、提示条还写着「转不了」（复核抓到，老毛病）。"""
         if not self._workers():
             self._hint.setText(said)
+            self._blocked_shown = said
+
+    def _clear_blocked_note(self) -> None:
+        """上一次写的「转不了」还挂在提示条上、而现在能转了：换回闲话（小窗那副面孔下是空）。"""
+        shown = getattr(self, "_blocked_shown", "")
+        if shown and self._hint.text() == shown and not self._workers():
+            self._hint.setText(self._idle_text())
+        self._blocked_shown = ""
 
     def _all_sources(self) -> list[str]:
         """框里的全部文件。**别直接读 `_source_paths`**——别的代码路径（AI 的
@@ -1468,9 +1551,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             finally:
                 self._filling_options = False
         self._sync_template_box()
-        why = self._convert_blocked(target) if target else "先在下面选一种要转的格式。"
-        self._confirm_btn.setEnabled(not why)
-        self._confirm_btn.setToolTip(why or _TARGET_TIPS.get(target, ""))
+        why = self._refresh_confirm_state(target)
         has_table = bool(self._table_data and self._table_data.rows)
         btn = getattr(self, "_save_order_btn", None)
         if btn is not None:
@@ -1485,6 +1566,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
                         else ("重新按料单识别" if has_table else "按料单识别"))
         if why and self._source_path:
             # 已经放了文件却转不了：把原因说出来（放文件那一刻的说明别被覆盖掉）
+            self._note_blocked(why)
+        elif not why:
+            self._clear_blocked_note()
+        elif why and self._compact and not self._hint.text().strip():
+            # 小窗那副面孔、框还空着：整页上这时摆的是那句闲话（`_IDLE_HINT`），小窗里闲话不摆，
+            # 提示条就空了——而按钮灰着，为什么灰的那句得有地方说（铁律 6）。只在提示条空着时写，
+            # 别把「空白表已从框里拿掉」「转换规则已经存好了」这类刚说的结果盖掉。
             self._note_blocked(why)
 
     def _on_confirm(self) -> None:

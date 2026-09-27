@@ -114,6 +114,10 @@ def _shoot_eye(window, mode: str, out, settle) -> None:
     ctl.refresh_theme()
     grab(f"{mode}_eye", ctl.eye)
     ctl.on_eye_clicked()
+    # 四个泡是冒出来的（2026-09-27 S6：180ms 的弹出动画），不跳到头拍到的是一颗都还没露的空窗
+    finish = getattr(ctl.bubbles, "_finish_now", None)
+    if callable(finish):
+        finish()
     grab(f"{mode}_eye_bubbles", ctl.bubbles)
     ctl.bubbles.hide()
     # 半屏对话：主窗口最小化时双击眼睛开的那一扇。截图时主窗口开着，直接叫小窗换成半屏那一种

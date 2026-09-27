@@ -9,7 +9,7 @@
 「关窗必须把页面还回去」）。所以每一条都比「原来在哪一格、stretch 多少、藏没藏」。
 
 另外几条：
-- 四个泡的字就是那四个词，顺序也是用户说的那个顺序；
+- 四个泡是只有图标的圆钮（2026-09-27 S6），读屏名就是那四个词，顺序也是用户说的那个顺序；
 - 小窗与泡不许跑出眼睛那块屏的可用区（跑出去的那一半里可能正好是「确认转换」）；
 - 核对那个小页面**不自动跑**，框里那句「正在读…」要跟着改掉（没人在读却说正在读是假话）；
 - 泡与小窗上的字守纯文字铁律（这几个控件不在 `test_plain_text_ui` 的射程里，自己扫）；
@@ -142,46 +142,78 @@ def test_clicking_the_eye_pops_four_bubbles() -> None:
     assert not win._bubbles.isVisible()                      # noqa: SLF001
     win._eye.clicked.emit()                                  # noqa: SLF001
     assert win._bubbles.isVisible()                          # noqa: SLF001
-    assert [b.text() for b in win._bubbles.buttons()] == [    # noqa: SLF001
+    # 圆钮上不写字（2026-09-27 改成图标圆钮），那四个词在读屏名里
+    assert [b.accessibleName() for b in win._bubbles.buttons()] == [    # noqa: SLF001
         "明言AI", "整理", "核对", "工作台"]
 
 
 def test_clicking_the_eye_again_puts_them_away() -> None:
+    """再点一次眼睛：倒放那 180ms 的弹出动画再藏（2026-09-27 S6）；放完就不可见。"""
     win = _win()
     win._eye.clicked.emit()                                  # noqa: SLF001
     win._eye.clicked.emit()                                  # noqa: SLF001
+    assert win._bubbles.animating(), "第二下该倒放动画收起来，不是立刻消失"   # noqa: SLF001
+    win._bubbles._finish_now()                               # noqa: SLF001
     assert not win._bubbles.isVisible()                      # noqa: SLF001
 
 
-def _chip_span(bubbles) -> tuple[int, int]:
-    """四颗泡在屏幕上的上沿与下沿（泡那扇窗四周有一圈留给阴影的空，不算）。"""
-    tops, bottoms = [], []
+def _chip_circles(bubbles) -> list:
+    """四颗圆钮在屏幕上的 (圆心, 半径)（圆钮那扇窗四周有一圈留给阴影的空，不算）。
+
+    圆心按 `宽 // 2` 算，不用 `rect().center()`——后者对 40 像素的方块给 19（Qt 的 right 是 l+w-1），
+    差的那一像素会让「正落在锚点水平线上」那颗判成在上面。
+    """
+    out = []
     for btn in bubbles.buttons():
-        tops.append(btn.mapToGlobal(btn.rect().topLeft()).y())
-        bottoms.append(btn.mapToGlobal(btn.rect().bottomLeft()).y())
-    return min(tops), max(bottoms)
+        centre = btn.mapToGlobal(QPoint(btn.width() // 2, btn.height() // 2))
+        out.append((centre, min(btn.width(), btn.height()) / 2.0))
+    return out
 
 
-def test_the_bubbles_sit_above_the_eye_and_inside_the_screen() -> None:
+def _eye_disc(eye):
+    """眼睛圆盘的 (圆心, 半径)，屏幕坐标——与圆钮摆位用的是同一份判据。"""
+    from ui.widgets.eye_bubbles import eye_disc
+
+    return eye_disc(eye)
+
+
+def _clear_of_the_eye(bubbles, eye) -> None:
+    """每颗圆钮整个在可用区里，而且一颗都不压到眼睛的圆盘（2026-09-27 环形排布）。"""
+    anchor, eye_r = _eye_disc(eye)
+    area = eye.area()
+    for centre, r in _chip_circles(bubbles):
+        assert _inside(area, QRect(int(centre.x() - r), int(centre.y() - r), int(2 * r), int(2 * r))), \
+            "圆钮跑出屏幕了"
+        dx, dy = centre.x() - anchor.x(), centre.y() - anchor.y()
+        assert (dx * dx + dy * dy) ** 0.5 >= eye_r + r, "圆钮压到眼睛了"
+
+
+def test_the_bubbles_ring_the_eye_from_above_and_stay_inside_the_screen() -> None:
     win = _win()
     win._eye.set_corner("br", (16, 96))                      # noqa: SLF001
     win._eye.clicked.emit()                                  # noqa: SLF001
     bubbles, eye = win._bubbles, win._eye                    # noqa: SLF001
-    _top, bottom = _chip_span(bubbles)
-    assert bottom <= eye.body_geometry().top(), "泡该冒在眼睛头上"
+    anchor, _eye_r = _eye_disc(eye)
+    # 贴着右边时扇面往里转 30 度，最左那颗正落在锚点的水平线上，所以是「不低于」不是「高于」
+    assert all(centre.y() <= anchor.y() for centre, _r in _chip_circles(bubbles)), \
+        "头上有地方时扇面该朝上"
     assert bubbles.isWindow() and bubbles.parentWidget() is eye
-    assert _inside(eye.area(), bubbles.geometry()), "泡跑出屏幕了"
+    assert bubbles.layout() is None, "圆钮不用布局，位置由 eye_geometry.radial_layout 算"
+    assert _inside(eye.area(), bubbles.geometry()), "圆钮那扇窗跑出屏幕了"
+    _clear_of_the_eye(bubbles, eye)
 
 
 def test_bubbles_flip_below_when_the_eye_is_at_the_top() -> None:
-    """眼睛贴着屏幕顶时头上没地方——摆到它脚下，别摆到屏幕外（摆出去等于没冒）。"""
+    """眼睛贴着屏幕顶时头上没地方——整个扇面翻到它脚下，别摆到屏幕外（摆出去等于没冒）。"""
     win = _win()
     win._eye.set_corner("tl", (16, 0))                       # noqa: SLF001
     win._eye.clicked.emit()                                  # noqa: SLF001
     bubbles, eye = win._bubbles, win._eye                    # noqa: SLF001
-    top, _bottom = _chip_span(bubbles)
-    assert top >= eye.body_geometry().bottom(), "顶上放不下就该翻到下面"
+    anchor, _eye_r = _eye_disc(eye)
+    assert all(centre.y() >= anchor.y() for centre, _r in _chip_circles(bubbles)), \
+        "顶上放不下就该翻到下面"
     assert _inside(eye.area(), bubbles.geometry())
+    _clear_of_the_eye(bubbles, eye)
 
 
 def test_the_bubbles_go_away_when_one_is_picked() -> None:
@@ -702,6 +734,8 @@ def test_a_real_mouse_click_on_the_eye_toggles_the_bubbles() -> None:
         QTest.mouseClick(eye.windowHandle(), Qt.MouseButton.LeftButton,
                          Qt.KeyboardModifier.NoModifier, QPoint(at.x(), at.y()))
         _app.processEvents()
+        if not expect:
+            win._bubbles._finish_now()                       # noqa: SLF001 - 第二下是倒放动画再藏，跳到头再看
         assert (not win._bubbles.isHidden()) is expect       # noqa: SLF001
 
 

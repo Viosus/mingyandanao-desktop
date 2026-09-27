@@ -246,6 +246,12 @@ class CheckDropBox(QFrame):
         self._state.setWordWrap(True)
         col.addWidget(self._state)
 
+        #: 空框里那句「把文件拖到这里…」准不准摆出来（2026-09-27 #16：眼睛的整理小窗只留功能、
+        #: 不留说明文字，那句话挪进框的悬停提示）。False 时不管框空不空这一行都藏着；
+        #: `_place_hint` 是唯一改它显隐的地方。
+        self._hint_allowed = True
+        #: 藏那句话之前框的悬停提示原文——放回来时要原样恢复，不是清空
+        self._tip_before_hint_hidden = ""
         self._hint = QLabel(empty_hint or _EMPTY_HINT)
         self._hint.setObjectName("checkDropHint")
         self._hint.setWordWrap(True)
@@ -275,6 +281,36 @@ class CheckDropBox(QFrame):
 
     def paths(self) -> list[str]:
         return list(self._paths)
+
+    def set_hint_visible(self, on: bool) -> None:
+        """空框里那句「把文件拖到这里…」摆不摆出来（2026-09-27 #16）。
+
+        眼睛的整理小窗只留功能、不留说明文字：那句话在小窗里藏起来，**但话本身不丢**
+        ——藏着的时候接在框的悬停提示前面（鼠标停上去就有），放回来时悬停提示恢复成
+        藏之前那一份原文。框空不空由 `_place_hint` 另判：`on=False` 时不管空不空都不摆。
+        同一个值调两次是空操作。
+        """
+        on = bool(on)
+        if on == self._hint_allowed:
+            return
+        self._hint_allowed = on
+        if not on:
+            self._tip_before_hint_hidden = self.toolTip()
+            sentence = self._hint.text().strip()
+            base = self._tip_before_hint_hidden.strip()
+            self.setToolTip("\n\n".join(t for t in (sentence, base) if t))
+        else:
+            self.setToolTip(self._tip_before_hint_hidden)
+            self._tip_before_hint_hidden = ""
+        self._place_hint(not self._paths)
+
+    def hint_visible(self) -> bool:
+        """那句空框提示现在允不允许摆出来（不是此刻画没画——框里有文件时它本来就藏着）。"""
+        return self._hint_allowed
+
+    def _place_hint(self, show_when_empty: bool) -> None:
+        """空框提示的显隐**只此一处**：框空着才有得摆，而且得是 `set_hint_visible` 没禁掉。"""
+        self._hint.setVisible(bool(show_when_empty) and self._hint_allowed)
 
     def display_name(self, path: str) -> str:
         """这份文件给人看的名字：登记过原名的用原名，否则用文件名。
@@ -410,7 +446,7 @@ class CheckDropBox(QFrame):
                 r.show_path_in_tip()
         self._relayout_rows()
         self._list.setVisible(bool(entries))
-        self._hint.setVisible(not entries)
+        self._place_hint(not entries)
 
     def rows(self) -> list[_FileRow]:
         """清单上此刻的那几行控件（按显示顺序）。"""
@@ -568,7 +604,7 @@ class CheckDropBox(QFrame):
             self._take_row(path)
             self._state.setText(f"{len(self._paths)} 份文件" if self._paths else "空的")
             self._list.setVisible(bool(self._paths))
-            self._hint.setVisible(not self._paths)
+            self._place_hint(not self._paths)
 
     def _take_row(self, path: str) -> None:
         """把清单上代表这一份的那一行拿掉（清单自己会把行控件删掉）。"""
@@ -580,7 +616,7 @@ class CheckDropBox(QFrame):
     def _show_empty(self) -> None:
         self._list.clear()
         self._list.hide()
-        self._hint.show()
+        self._place_hint(True)
         self._state.setText("空的")
 
     def _show_pending(self) -> None:
