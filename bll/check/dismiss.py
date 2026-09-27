@@ -40,7 +40,7 @@ def dismiss_findings(conn: sqlite3.Connection, ids: list[int]) -> str:
     conn.commit()
     kinds = sorted({_SEVERITY_ZH.get(r["severity"], r["severity"]) for r in rows})
     return (f"已忽略 {len(rows)} 条{'、'.join(kinds)}。"
-            "以后重跑核对它们也不再列出来；「看已忽略」里随时能找回。")
+            "以后重跑核对它们也不再列出来；核对页右上角「···」里勾「看已忽略的发现」随时能找回。")
 
 
 def restore_findings(conn: sqlite3.Connection, ids: list[int]) -> str:

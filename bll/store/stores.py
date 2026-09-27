@@ -246,8 +246,12 @@ def register_export(
     *,
     order_id: int | None = None,
     doc_kind: str = "export",
+    progress=None,
 ) -> int | None:
     """把一份**导出产物**登记进文件档案。登记不动摇导出本身：出错返回 None。
+
+    `progress(已发字节, 总字节)`（2026-09-27 进度圈）只交给上云那一步；只在给了的时候才往下传
+    （几处用例把 `blobs.upload_file` 换成了不认这个参数的假件）。
 
     为什么必须登记（2026-08-29 实测）：`files` 表里 doc_kind='export' 的记录
     是 0 条，而导出目录里躺着一堆文件——于是交付阶段的完成判定
@@ -278,7 +282,10 @@ def register_export(
         try:
             from bll.store import blobs
 
-            ok, said = blobs.upload_file(conn, fid)
+            if progress is None:
+                ok, said = blobs.upload_file(conn, fid)
+            else:
+                ok, said = blobs.upload_file(conn, fid, progress=progress)
             if not ok:
                 import sys
 

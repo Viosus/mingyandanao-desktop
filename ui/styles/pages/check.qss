@@ -59,3 +59,20 @@
     padding: 3px 0px;
     border-bottom: 1px solid @{border.subtle};
 }
+
+/* 框里的每一份文件是一行控件（2026-09-27：鼠标放上去露出画出来的红叉、按住能往外拖）。
+   悬停换一块浅底，人才知道这一行是可以操作的；「读出了什么 / 为什么没读」那句用弱字。 */
+#checkDropRow {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+}
+
+#checkDropRow:hover {
+    background-color: @{bg.hover};
+}
+
+#checkDropRowNote {
+    color: @{text.faint};
+    font-size: 12px;
+}

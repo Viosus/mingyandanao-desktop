@@ -241,6 +241,29 @@ def test_exit_confirmation_names_a_running_write(monkeypatch) -> None:
     assert bodies == ["是否确认退出软件？"]
 
 
+def test_exit_confirmation_names_a_running_upload(monkeypatch) -> None:
+    """2026-09-27 S4 #13b：文件正往云端传时退出，closeEvent 会等它传完（一次 PUT 打断不了），
+    确认框要照实说——不说的话人会以为退出就把上传取消了。"""
+    from activity import brain_tasks, upload_tasks
+    from ui.widgets import confirm_dialog
+
+    bodies = []
+    monkeypatch.setattr(brain_tasks, "busy_reason", lambda: "")
+    monkeypatch.setattr(upload_tasks, "busy_reason", lambda: "正在上传 料单.xls")
+    monkeypatch.setattr(confirm_dialog, "ask",
+                        lambda parent, title, body, **kw: bodies.append(body) or False)
+    win = _window()
+    win._confirm_exit()                                              # noqa: SLF001
+    assert bodies and "正在上传 料单.xls" in bodies[0], bodies
+    assert "等它传完" in bodies[0] and "不再显示" in bodies[0], bodies[0]
+    assert "取消" not in bodies[0] and "打断" not in bodies[0], bodies[0]
+
+    bodies.clear()
+    monkeypatch.setattr(upload_tasks, "busy_reason", lambda: "")
+    win._confirm_exit()                                              # noqa: SLF001
+    assert bodies == ["是否确认退出软件？"]
+
+
 def test_refresh_identity_tells_the_pages_and_one_failure_does_not_stop_the_rest() -> None:
     win = _window()
     calls = []

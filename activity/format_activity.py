@@ -494,6 +494,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
     page_key = "format"
     theme_key = "order"
     page_title = "整理"          # 2026-09-24 改版：侧栏上叫「整理」（原「格式」），key 不变
+    #: 提示条闲着时那句话——框空了要放回来（2026-09-27：拿掉最后一份之后上一份的话还挂着，是假话）
+    _IDLE_HINT = ("把要转的文件放进「要转的文件」那个框（或者点一下它，从本单/云端选），"
+                  "在「转成什么格式」里选一种，点「确认转换」。"
+                  "转出来的文件出现在「转出来的文件」那一栏，可以直接拖出去。")
 
     def _build(self) -> None:
         self._table_data = None          # 当前的 ScanTable
@@ -516,6 +520,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
         #: 源文件在 files 表里的 id（从「这一单的文件里选（含云端）」打开的才有；拖进来的本机文件没有）。
         #: 存为本单料单时按它回标 review_status——云端取回的识别件路径是 cache/ 那份，按路径回标必落空
         self._source_file_id: int | None = None
+        #: 框里每一份带着 files.id 的文件：路径 → id（2026-09-27 框里的文件能单份拿掉之后加的）。
+        #: `_source_file_id` 只记主文件那一份；拿掉一份非主文件后主文件不变、id 不能丢，
+        #: 拿掉主文件后新主文件（最后那份）的 id 要从这里找回来——不然只有「重新从
+        #: 这一单的文件里选一遍」才拿得回 id，存为本单料单那一步就按路径回标、必落空。
+        #: 键按 `_pkey` 归一（框里存的是反斜杠，文件对话框给的是正斜杠）。
+        self._file_ids: dict[str, int] = {}
         #: 最近一次开库失败的原因（空串 = 上次开成了），apply_params 据此对 AI 说实话
         self._db_why = ""
         #: 这份识别件人逐格核对过没有（存的是核对过的那份文件路径）。同一份核对一次，
@@ -637,8 +647,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
             hint.setText(f"合同号「{ctx.get('order_no') or ''}」的文件夹里还没有{what}。"
                          "先在资源页把文件拖到这一单的卡片上（或点顶栏的「导入资料」图标）。")
             return
-        from bll.files_open import best_path
-
         dlg = QDialog(self.dialog_parent())
         dlg.setWindowTitle("从云库/本单里选文件" if which == "any" else "从本单文件里选")
         v = QVBoxLayout(dlg)
@@ -660,17 +668,55 @@ class FormatActivity(PageDragFeedback, PageActivity):
         lst.itemDoubleClicked.connect(lambda _i: dlg.accept())
         if dlg.exec() != QDialog.DialogCode.Accepted or lst.currentRow() < 0:
             return
-        row = rows[lst.currentRow()]
-        path, note = best_path(row)
-        if not path:
-            hint.setText(note or "这份文件已经不在了。")
-            return
-        if which == "drawing":
-            self.load_drawing(path)
-        else:
-            # 云端取回的文件本机叫哈希名，把库里登记的原名带给框与提示条
-            self.open_path(path, name=str(row.get("name") or ""),
-                           file_id=int(row["id"]) if row.get("id") is not None else None)
+        self._fetch_order_file(rows[lst.currentRow()], which)
+
+    def _fetch_order_file(self, row: dict, which: str) -> str:
+        """把库里这一条文件取回本机（只在云上的要先下载）再放进框 / 读图。返回中文一句话。
+
+        2026-09-27 #13b：下载跑在 `activity/upload_tasks.UploadTask`（后台线程）上，字节进度交给
+        底栏的进度圈——原先 `best_path` 在界面线程上下载，一份大图纸那几秒钟就是「点了没反应」。
+        取件口径仍是 `blobs.materialize` 那一处（`files_open.best_path` 只是给它开库的壳），
+        这里用任务手上的 conn 直接调它。取回来了才 `open_path` / `load_drawing`（界面线程）。
+        真在线程上跑时立刻返回「正在取回」并写进提示条；`upload_tasks.SYNC` 当场跑完时返回的是
+        取回之后那句话。
+        """
+        from activity import upload_tasks
+
+        hint = self._hint if which != "drawing" else self._h_hint
+        row = dict(row)
+        name = str(row.get("name") or Path(str(row.get("src_path") or "")).name or "")
+        fid = int(row["id"]) if row.get("id") is not None else None
+
+        def job(conn, report):
+            from bll.store import blobs
+
+            if fid is None:
+                # 同 files_open.local_path_for：没带编号的行回不了库，如实说、不看本机
+                return "", "这条记录没有带库里的编号，没法按云端取件。到「文件」页签从列表里打开它。", False
+            fn = blobs.materialize                 # 调用那一刻才取，用例 monkeypatch 得进来
+            path, note = fn(conn, row, **upload_tasks.progress_kwargs(fn, report, name))
+            return str(path or ""), str(note or ""), bool(path)
+
+        outcome: list = []
+
+        def on_done(path, note, _ok):
+            if not path:                           # 没跑成时 path 是 []（run_task 的口径）
+                said = note or "这份文件已经不在了。"
+                hint.setText(said)
+            elif which == "drawing":
+                self.load_drawing(path)
+                said = self._h_hint.text()
+            else:
+                # 云端取回的文件本机叫哈希名，把库里登记的原名带给框与提示条
+                said = str(self.open_path(path, name=name, file_id=fid) or "")
+            outcome.append(said)
+
+        upload_tasks.run_task(self, job, label="正在取回文件", on_done=on_done)
+        if outcome:                                # 当场跑完了（SYNC）
+            return outcome[0]
+        said = f"正在取回「{name}」，只在云上的要先下载，进度在底栏的进度圈上；取回来会自动放进框里。"
+        hint.setText(said)
+        return said
 
     # ------------------------------------------------------------ 拖放
 
@@ -719,7 +765,23 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._src_box.add_paths([path], names={path: name} if name else None)
         finally:
             self._filling_box = False
+        if file_id is not None:
+            self._file_ids[self._pkey(path)] = int(file_id)
         return self._accept_source(path, name, file_id)
+
+    @staticmethod
+    def _pkey(path: str) -> str:
+        """路径当字典键 / 比是不是同一份时的归一写法（同 `apply_params` 里那条：正反斜杠、大小写）。"""
+        return str(Path(str(path))).lower()
+
+    def _file_id_of(self, path: str) -> int | None:
+        return self._file_ids.get(self._pkey(path))
+
+    def _prune_to(self, paths: list[str]) -> None:
+        """框里还剩这几份：转正副本与 files.id 里不再在框里的那几条一起去掉。"""
+        keep = {self._pkey(p) for p in paths}
+        self._rotated = {k: v for k, v in self._rotated.items() if self._pkey(k) in keep}
+        self._file_ids = {k: v for k, v in self._file_ids.items() if k in keep}
 
     def _accept_source(self, path: str, name: str = "", file_id: int | None = None) -> str:
         """**按内容**分流：图纸顺带读进「读图纠错」，只有真扫描件才进料单识别。返回中文说明。
@@ -824,10 +886,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 眼睛那个小浮层是把它们竖着摆的（见 `compact_parts`），
         # 写「左边那个框」在那儿就是一句对不上的话。同眼睛引导文案那条口径
         # ——「不写按钮长什么样，界面会变」。
-        self._hint = QLabel(
-            "把要转的文件放进「要转的文件」那个框（或者点一下它，从本单/云端选），"
-            "在「转成什么格式」里选一种，点「确认转换」。"
-            "转出来的文件出现在「转出来的文件」那一栏，可以直接拖出去。")
+        self._hint = QLabel(self._IDLE_HINT)
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
 
@@ -940,20 +999,48 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._src_box.clear_files()
 
     def _on_source_box_changed(self) -> None:
-        """框里的文件变了。`open_path` 自己塞进来的那次不在这里再走一遍（会重复识别）。"""
+        """框里的文件变了。`open_path` 自己塞进来的那次不在这里再走一遍（会重复识别）。
+
+        三种情形（2026-09-27 框里的文件能单份拿掉之后分开的）：
+        - 空了 → 整页归零（连转正副本、files.id、主文件的 id 与名字一起清）；
+        - **拿掉的是一份非主文件** → 主文件不动：不重判它的档、不丢它的 files.id
+          （原先一律 `_accept_source(paths[-1])`，于是拿掉别的一份，主文件的 id 就被
+          `_accept_source(..., file_id=None)` 冲掉，存为本单料单那一步按路径回标必落空）；
+        - 放进来一份、或拿掉的正是主文件 → 最后那份当主文件（「主文件 = 最后放进来的那一份」
+          的口径不动，`tests/test_format_convert_boxes_offscreen.py` 锁着），它的 files.id
+          与登记的原名从 `_file_ids` / 框里找回来。
+        """
         if self._filling_box:
             return
         paths = self._src_box.paths()
-        if paths:
-            self._accept_source(paths[-1])
-        else:
+        if not paths:
             self._source_paths = []
             self._source_path = ""
+            self._source_name = ""
+            self._source_file_id = None
+            self._rotated = {}
+            self._file_ids = {}
             self._table_data = None
             self._reviewed_for = ""
             self._grid.setRowCount(0)
             self._photo.clear()
+            # 提示条也归零：框空了、按钮灰了，那句「库里的 X 已收进框…」还挂着就是假话（2026-09-27 复核）
+            self._hint.setText(self._IDLE_HINT)
             self._sync_convert_choices()
+            return
+        main = self._source_path
+        added = len(paths) > len(self._source_paths)
+        main_still_here = bool(main) and any(self._pkey(p) == self._pkey(main) for p in paths)
+        if main_still_here and not added:
+            self._source_paths = list(paths)
+            self._prune_to(paths)
+            # 框里的清单与「N 份文件」那句要跟着少一份（`_show_source` 末尾会 `_sync_convert_choices`）；
+            # 主文件走 `_sniff_of` 那份缓存，不重判
+            self._show_source(main)
+            return
+        last = paths[-1]
+        self._prune_to(paths)
+        self._accept_source(last, self._src_box.display_name(last), self._file_id_of(last))
 
     # ---- 中：确认 + 选格式 ----
 
@@ -1703,35 +1790,66 @@ class FormatActivity(PageDragFeedback, PageActivity):
                     "这里才知道该存进哪一单。文件不会替你归到一个编出来的单上。")
             self._hint.setText(said)
             return said
-        from bll.store import db, stores
+        from activity import upload_tasks
 
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            said = f"打不开数据库：{exc}"
-            self._hint.setText(said)
-            return said
         # 每一行按**它自己**的单据类型登记：转换那一刻登的是 converted / drawing_sheets，
         # 这里再登一次若用缺省的 export，就把码改写了——交付阶段数的正是 export，
         # 转一份 PDF 就能把交付判成 done（2026-09-16 审出来的）
         kinds = {str(r.get("src_path")): str(r.get("doc_kind") or "export")
                  for r in self._product_rows}
-        ok, failed = 0, []
-        try:
-            for path in paths:
-                if stores.register_export(conn, path, order_id=int(oid),
-                                          doc_kind=kinds.get(str(path), "export")) is None:
-                    failed.append(Path(path).name)
+        todo = [(str(p), kinds.get(str(p), "export")) for p in paths]
+        order_id = int(oid)
+        order_no = str(ctx.get("order_no") or "")
+
+        # 2026-09-27 #13b：登记 + 上云跑在后台线程上，几份的字节进度合成一枚圈（按文件大小平移）
+        def job(conn, report):
+            from bll.store import stores
+
+            fn = stores.register_export             # 调用那一刻才取，用例 monkeypatch 得进来
+            sizes = []
+            for p, _kind in todo:
+                try:
+                    sizes.append(int(Path(p).stat().st_size))
+                except OSError:
+                    sizes.append(0)
+            total = sum(sizes)
+            done_before = 0
+            ok, failed = 0, []
+            for (p, kind), size in zip(todo, sizes):
+                name = Path(p).name
+
+                def shifted(sent, _one_total, who, base=done_before):
+                    # 这一份自己的 (已发, 总) 平移到整批的位置上，圈才不会每换一份就归零
+                    report(min(total, base + max(0, int(sent))), total, who)
+
+                kwargs = {"order_id": order_id, "doc_kind": kind}
+                kwargs.update(upload_tasks.progress_kwargs(fn, shifted, name))
+                if fn(conn, p, **kwargs) is None:
+                    failed.append(name)
                 else:
                     ok += 1
-        finally:
-            conn.close()
-        said = f"{ok} 份已存进合同号「{ctx.get('order_no') or ''}」名下并上云。"
-        if failed:
-            said += "没存进去的：" + "、".join(failed) + "（原因见日志）。"
+                done_before += size
+                if total:
+                    report(done_before, total, name)   # 这份算完了（传没传都一样，圈别卡在半路）
+            said = f"{ok} 份已存进合同号「{order_no}」名下并上云。"
+            if failed:
+                said += "没存进去的：" + "、".join(failed) + "（原因见日志）。"
+            return ok, said, bool(ok)
+
+        outcome: list = []
+
+        def on_done(ok, said, _flag):
+            outcome.append(said)
+            self._hint.setText(said)
+            if ok and not isinstance(ok, list):    # 没跑成时 ok 是 []（run_task 的口径）
+                self.notify_stage_changed()
+
+        upload_tasks.run_task(self, job, label="正在存进本单", on_done=on_done)
+        if outcome:                                # 当场跑完了（SYNC）
+            return outcome[0]
+        said = (f"已开始把 {len(todo)} 份文件存进合同号「{order_no}」名下，"
+                "进度在底栏的进度圈上；存完这里会说结果。")
         self._hint.setText(said)
-        if ok:
-            self.notify_stage_changed()
         return said
 
     def _recognize_path(self, path: str) -> None:
@@ -2038,9 +2156,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 said = ""
             else:
                 said = got.zh if got.kind != "unknown" else (got.why or "这种文件还不会读")
-            name = (self._source_name if p == self._source_path else "") \
-                or self._src_box.display_name(p)
-            entries.append((name, said))
+            # 传路径：名字由框自己按登记的原名翻（`display_name`，2026-09-27 起 `set_result` 收路径）
+            entries.append((p, said))
         if len(entries) == 1:
             state = f"1 份文件：{entries[0][1]}" if entries[0][1] else "1 份文件"
         else:
@@ -2435,6 +2552,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         白等一分钟的模型调用之后才告诉他这份表用不了。"""
         path = self._custom_template_path()
         if not path:
+            # 空白表被拿掉了：别让「这张表读出来 N 行 × M 列」还挂在提示条上（2026-09-27 复核）
+            self._hint.setText("空白表已从框里拿掉；要按自己的表填，再放一张 xlsx 进来。")
             self._sync_convert_choices()
             return
         from bll.formats.custom_form import read_blank_form

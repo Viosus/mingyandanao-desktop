@@ -38,7 +38,9 @@ AI 认表的经过（照做了哪些、拒了哪些、模型是哪个）以中�
   算数的是模块，模块读的是全表。
 - 不叫视觉模型。
 - 纯 bll 零 Qt。`from_files.py` / `cross_box.py` **不许反过来 import 本模块**
-  ——那两份有「零 AI」的源码扫描测试锁着，拖进框自动跑的那条路仍是零 AI。
+  ——那两份有「零 AI」的源码扫描测试锁着：模块层仍零 AI。拖进框自动跑那条路 2026-09-27 起由核对页
+  按 `bll/ai/availability.llm_available()` 选路，模型可用就走本模块（用户拍板「放进框就自动跑 AI」），
+  不可用退回纯模块并说一句为什么——选路在页面，不在这两份模块里。
 """
 
 from __future__ import annotations
@@ -386,9 +388,12 @@ def understand(views: list[FileView], *, cfg: dict | None = None,
         return None, "", "AI 核对在 config/check_rules.yaml 的 ai_review 段被关掉了。"
     if llm_cfg is None:
         try:
-            from bll.config import load_llm_config
+            # **从 `llm_client` 模块上取，不直接 import `bll.config.load_llm_config`**（2026-09-27）：
+            # tests/conftest.py 把 `llm_client.load_llm_config` 钉成带 mock 旗的真配置，
+            # 直接走 bll.config 会绕过那面旗——离屏用例真的打到过模型。
+            from bll.ai import llm_client
 
-            llm_cfg = load_llm_config()
+            llm_cfg = llm_client.load_llm_config()
         except Exception as exc:    # noqa: BLE001 - 配置坏了如实说
             print(f"[ai_check] 读模型配置失败: {exc!r}", file=sys.stderr, flush=True)
             return None, "", "读不到模型配置，AI 这一步作废。"

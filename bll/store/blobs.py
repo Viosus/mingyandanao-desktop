@@ -321,10 +321,12 @@ def _full_row(conn: sqlite3.Connection, row: dict) -> dict:
 
 
 def upload_file(conn: sqlite3.Connection, file_id: int, *,
-                client: "oss.OssClient | None" = None) -> tuple[bool, str]:
+                client: "oss.OssClient | None" = None, progress=None) -> tuple[bool, str]:
     """把一份文件传到 OSS 并回填 `files.oss_key`。返回 (成功与否, 中文说明)。
 
     已有 oss_key 的直接返回成功；云存储没配好返回 False 并说明（**不是异常**，不拦流程）。
+    `progress(已发字节, 总字节)` 原样交给 `oss.put_object`（2026-09-27 进度圈）；云上已有同键、
+    根本不用传的那条路**不回调**——没发过一个字节，报「传完了」是假话，调用方按「这一份跳过」算。
     """
     row = _file_row(conn, file_id)
     if row is None:
@@ -345,7 +347,10 @@ def upload_file(conn: sqlite3.Connection, file_id: int, *,
     key = oss.blob_key(cli.cfg.key_prefix, sha, Path(name).suffix)
     try:
         if not cli.object_exists(key):
-            cli.put_object(key, data)
+            if progress is None:
+                cli.put_object(key, data)
+            else:
+                cli.put_object(key, data, progress=progress)
     except oss.OssUnavailable as exc:
         _log(f"上传失败 {key}: {exc!r}")
         return False, str(exc)
@@ -419,8 +424,12 @@ def _put_cache(target: Path, data: bytes) -> bool:
 
 
 def materialize(conn: sqlite3.Connection, file_row: dict, *,
-                client: "oss.OssClient | None" = None) -> tuple[str, str]:
+                client: "oss.OssClient | None" = None, progress=None) -> tuple[str, str]:
     """把一条 files 记录变成**本机一个能打开的路径**。返回 (路径, 中文说明)；拿不到时路径为空串。
+
+    `progress(已传字节, 总字节)`（2026-09-27）：第 1 步补传与第 5 步下载各自把它交下去；缓存命中、
+    本机种子那几条路一个字节都不走网，**不回调**。只在给了回调时才往下传——几处用例把
+    `upload_file` / 客户端的 `get_object` 换成了不认这个参数的假件。
 
     定位（2026-09-12 用户：「要做到去本地化，可以在本地有备份，**绝对不能把读取本地文件
     变成主要读取方法**」）
@@ -457,7 +466,10 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
         fid = row.get("id")
         is_url = src.lower().startswith(("http://", "https://"))
         if fid is not None and (local or is_url):
-            ok, said = upload_file(conn, int(fid), client=client)
+            if progress is None:
+                ok, said = upload_file(conn, int(fid), client=client)
+            else:
+                ok, said = upload_file(conn, int(fid), client=client, progress=progress)
             if ok:
                 row = _full_row(conn, {"id": int(fid)})
                 key = str(row.get("oss_key") or "").strip()
@@ -509,7 +521,7 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
     if cli is None:
         return "", oss.status_text()
     try:
-        data = cli.get_object(key)
+        data = cli.get_object(key) if progress is None else cli.get_object(key, progress=progress)
     except oss.OssUnavailable as exc:
         _log(f"下载失败 {key}: {exc!r}")
         return "", f"云端没取回来：{exc}"
@@ -522,9 +534,11 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
 
 
 def ensure_local(conn: sqlite3.Connection, file_row: dict, *,
-                 client: "oss.OssClient | None" = None) -> tuple[str, str]:
+                 client: "oss.OssClient | None" = None, progress=None) -> tuple[str, str]:
     """取件。名字留给既有调用方与测试；实现见 `materialize`（2026-09-12 起云端为真、本机为缓存）。"""
-    return materialize(conn, file_row, client=client)
+    if progress is None:
+        return materialize(conn, file_row, client=client)
+    return materialize(conn, file_row, client=client, progress=progress)
 
 
 def preview_url(conn: sqlite3.Connection, file_id: int, *, ttl_s: int | None = None) -> tuple[str, str]:

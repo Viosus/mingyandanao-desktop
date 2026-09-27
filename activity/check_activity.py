@@ -34,7 +34,27 @@
 留在 UserRole 里供筛选与追溯）、右键能打开出问题的那份文件（靠 `check_findings.file_id`）。
 按框比对的发现**没有库里的主键**，所以「忽略」对它们不适用——界面如实说，不假装忽略了。
 
-2026-09-08 的「订单云文件夹」导入口原样保留（导完自动重跑落到的那一单）。
+2026-09-08 的导入口原样保留（导完自动重跑落到的那一单），2026-09-27 起在右上角「···」里。
+
+2026-09-27 用户两条：右上角只剩「增加核对框」；模型用得上就默认走 AI
+---------------------------------------------------------------
+原话：「核对界面右上角的按键可以砍到只有增加核对框，所有核对功能只要能有 ai 参与就默认
+用 ai 而非模块，模块只是辅助 ai。」
+
+- **右上角**：「刷新 / 订单云文件夹 / 看已忽略 / AI 核对」四颗键撤了，前三样收进一枚「···」
+  （`show_page_menu`：导入文件到这一单 / 刷新库里的核对结果 / 看已忽略的发现；没锁定合同号时
+  导入那条置灰、悬停里说为什么）；「AI 核对」不再是一颗键，因为它成了缺省。
+  `show_folder_menu()` 留作 `show_page_menu()` 的别名（AI 工具与旧用例按这个名字调）。
+- **拖进框那一拍先问模型可不可用**（`bll/ai/availability.llm_available`，判据只此一处：
+  ai_review.enabled 关着 / 演示模式 / 没配模型或密钥）：可用就起 `_AiCheckWorker`
+  （AI 先认单据、认列、比文字的意思，数字仍由模块算，`bll/check/ai_review`），不可用才起
+  `_BoxCheckWorker`，并在提示条第一句说「这一次没用 AI（为什么）」——退回模块不许是静默的。
+  两种线程**只有一个槽位** `_box_worker`；`_ai_worker` 只是它的只读视图。
+- **合并连续拖入的那一拍分两档**：模块 250ms、AI 1500ms——AI 一趟十几秒到一分钟，人拖第二份
+  慢半拍就白跑一趟。AI 正跑着时框里又变了：记下「跑完再补一次」并请求中断那条线程
+  （`ai_review.understand` 收 `should_stop`），中断掉的那一趟作废并说一句，不摆过期的结果。
+- `run_ai_check()` 留着当「现在就让 AI 看」的入口（AI 工具、用例），走同一个槽位。
+- 模块那一层（`from_files` / `cross_box`）本身仍然零 AI，源码扫描测试没动；挑不挑 AI 由本页定。
 """
 
 from __future__ import annotations
@@ -60,7 +80,7 @@ from activity._base import PageActivity
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusyHintRow
-from ui.widgets.check_drop_box import CheckDropBox
+from ui.widgets.check_drop_box import CheckDropBox, _same_path as _same_box_path
 from ui.widgets.line_icons import IconButton
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
@@ -94,7 +114,11 @@ _IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png 
 #: 少于两个就没有「框对框」这回事了）
 _MIN_BOXES = 2
 #: 连续拖入合并成一次核对的等待毫秒数。不是业务限值，是「别跑三遍」的手感参数。
+#: 这一档给纯模块那趟（模型用不上时）；模块一趟只要一两秒，多等没意义。
 _DEBOUNCE_MS = 250
+#: 模型用得上时的那一档（2026-09-27 起拖进框缺省走 AI）。AI 一趟十几秒到一分钟，
+#: 人拖第二份文件慢半拍就白跑一趟；1.5 秒是「一批拖完了」的手感，同样不是业务限值。
+_AI_DEBOUNCE_MS = 1500
 
 
 def box_role_text(index: int) -> str:
@@ -172,6 +196,10 @@ class _BoxCheckWorker(QThread):
         self.vocab_note = ""
         #: 行号补得怎么样（`bll/check/rowhint.say` 的那句话）。同上，拼进提示条。
         self.row_note = ""
+        #: 这一趟为什么没走 AI（2026-09-27 起模型可用就缺省走 AI，退回模块要说在明处）。
+        #: 页面起线程时填，`_on_box_checked` 把它写成提示条第一句；空串 = 没人问过这个问题
+        #: （直接调 `_on_box_checked` 的用例、AI 那条路复用它时）。
+        self.no_ai_why = ""
 
     def run(self) -> None:  # noqa: D102
         try:
@@ -264,13 +292,37 @@ class _AiCheckWorker(QThread):
 
             boxes = [read_box(paths, label=label) for label, paths in self._jobs]
             vocab, self.vocab_note = _BoxCheckWorker._vocabulary()   # noqa: SLF001 - 同页共用
-            result = run_ai_check(boxes, vocab=vocab, key_column=self._key_column)
+            # `should_stop` 接的是 QThread 自己的中断旗：框里的文件在 AI 看的时候又变了，
+            # 页面 `requestInterruption()`，模型那一头流式收到下一片就停（`ai_review.understand`
+            # 一路透传到 `llm_client.chat`）。停下来的那一趟页面不摆，等重跑。
+            result = run_ai_check(boxes, vocab=vocab, key_column=self._key_column,
+                                  should_stop=self.isInterruptionRequested)
             self.done.emit(boxes, result, "")
         except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
 
             print(f"[check] AI 核对异常: {e!r}", file=sys.stderr, flush=True)
             self.done.emit(None, None, "AI 核对时出错了，请重试；若反复出现请联系管理员")
+
+
+def _file_size(conn, row: dict) -> int:
+    """这条 files 行有多少字节（几份一起取回时合成整批进度圈用，2026-09-27 #13b）。
+
+    行里带着 `size_bytes` 就用它；没带就按 id 查一次；查不到、列是空的、库是用例里的假件，
+    一律算 0——这只是给圈算总数，绝不能把取件本身拖黄。
+    """
+    v = row.get("size_bytes")
+    if v is None and row.get("id") is not None:
+        try:
+            got = conn.execute("SELECT size_bytes FROM files WHERE id = ?",
+                               (int(row["id"]),)).fetchone()
+            v = dict(got).get("size_bytes") if got is not None else None
+        except Exception:  # noqa: BLE001 - 见上：查不到就 0
+            v = None
+    try:
+        return max(0, int(v or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 class CheckActivity(PageActivity):
@@ -288,10 +340,17 @@ class CheckActivity(PageActivity):
         self._filter = ""
         self._severities: list[str] = []
         self._run_worker: _RunCheckWorker | None = None
-        self._box_worker: _BoxCheckWorker | None = None
-        self._ai_worker: _AiCheckWorker | None = None
+        #: 按框核对的工作线程，**两种只有这一个槽位**（2026-09-27）：模型用得上时是
+        #: `_AiCheckWorker`，用不上时是 `_BoxCheckWorker`。`_ai_worker` 是它的只读视图。
+        self._box_worker: _BoxCheckWorker | _AiCheckWorker | None = None
+        #: 程序正在退出（壳层调过 `stop_workers`）：不再起任何工人
+        self._closing = False
         #: 框里的文件变了但上一次还在跑：跑完再补一次（别丢掉这次改动）
         self._box_rerun_pending = False
+        #: 跑着的那趟 AI 核对看的已经不是框里现在这几份（`_schedule_check` 请它停了）：
+        #: 它交回来的结果作废不摆。**页面自己记，不问 `QThread.isInterruptionRequested()`**——
+        #: 那个旗在线程收尾时就归 False，而 `done` 是排队送回主线程的，到那时多半已经收尾。
+        self._box_worker_stale = False
         #: 显示已忽略的发现（v0.4.1：右键可忽略，这个开关把它们找回来看）
         self._show_dismissed = False
         #: 表格现在显示的是按框比对的结果还是库里那一次的结果
@@ -332,38 +391,15 @@ class CheckActivity(PageActivity):
         self._summary = QLabel("")
         self._summary.setProperty("class", "infoText")
         head.addWidget(self._summary)
-        refresh = QPushButton("刷新")
-        set_btn_role(refresh, "ghost")
-        refresh.setToolTip("重读库里最近一次核对的结果（核对框里的比对是即时的，不用刷新）")
-        refresh.clicked.connect(self._refresh_clicked)
-        head.addWidget(refresh)
-        # 订单云文件夹（2026-09-08 用户第 4 条）：核对页当场补件，不用退回接单页
-        self._folder_btn = QPushButton("订单云文件夹")
-        set_btn_role(self._folder_btn, "ghost")
-        # 照现在的行为说（P9 审计查出）：原先写「归档到 客户/项目/合同号 三层」，而本机
-        # archive/ 目录 2026-09-15 已删（本机盘的接口全部弃用），记录里只有原件那一条路径；
-        # 合同按自己写的合同号归单（口径 5），另落一单是常态，事前就说
-        self._folder_btn.setToolTip("把缺的合同、料单、图纸补进当前单：能解析的解析落库，原件传上云"
-                                    "（本机不再另存一份，没传上的会在结果里点名）。合同按它上面写的"
-                                    "合同号归单，可能落到另一单，结果里会说清；解析出单据就自动重跑"
-                                    "那一单的核对")
-        self._folder_btn.clicked.connect(self.show_folder_menu)
-        head.addWidget(self._folder_btn)
-        self._dismissed_btn = QPushButton("看已忽略")
-        set_btn_role(self._dismissed_btn, "muted")
-        self._dismissed_btn.setToolTip("忽略过的发现不在列表里，点这里找回来看或恢复")
-        self._dismissed_btn.clicked.connect(self._toggle_dismissed)
-        head.addWidget(self._dismissed_btn)
-        # 「AI 核对」（2026-09-16 用户：「ai 先看文件、理解语义，遇到数字内容分配给模块去做」）。
-        # 拖进框自动跑的那条路仍是零 AI（即时、不花钱）；这枚按钮才叫模型，
-        # AI 认单据、认列、比文字的意思，数字仍由模块算，结果不落库。
-        self._ai_btn = QPushButton("AI 核对")
-        set_btn_role(self._ai_btn, "outline")
-        self._ai_btn.setToolTip("让 AI 先看框里的文件：认出是什么单据、哪一列是哪一样、"
-                                "两份单据的文字是不是一个意思；数字仍由模块算。"
-                                "AI 的意见都标「需人工核实」，不写进数据库")
-        self._ai_btn.clicked.connect(self.run_ai_check)
-        head.addWidget(self._ai_btn)
+        # 右上角只剩两样（2026-09-27 用户：「右上角的按键可以砍到只有增加核对框」）：
+        # 一枚「···」收着这一页不常点的三件事（导入文件到这一单 / 刷新库里的核对结果 /
+        # 看已忽略的发现，`show_page_menu`），旁边是「增加核对框」。「AI 核对」那颗键没了
+        # ——模型用得上时拖进框就走 AI，它成了缺省，不再是一个要人去点的选项。
+        self._more_btn = IconButton(
+            "more", "这一页的其他操作：导入文件到这一单、刷新库里的核对结果、看已忽略的发现",
+            label="这一页的其他操作")
+        self._more_btn.clicked.connect(self.show_page_menu)
+        head.addWidget(self._more_btn)
         # 右上角「增加核对框」（2026-09-11 用户）：三份四份一起对时两两都比
         self._add_box_btn = QPushButton("增加核对框")
         set_btn_role(self._add_box_btn, "primary")
@@ -433,7 +469,7 @@ class CheckActivity(PageActivity):
         ai_scroll.setWidget(self._ai_panel)
         ai_scroll.setMaximumHeight(T.px(150))   # 话多了自己滚，别把发现表挤没
         self._ai_scroll = ai_scroll
-        ai_scroll.hide()                        # 没点过「AI 核对」就整块不出现
+        ai_scroll.hide()                        # AI 没看过这一次就整块不出现
         layout.addWidget(ai_scroll)
 
         # 分区（2026-09-14）：实跑里 15 行发现有 9 行是「XX未提供，无法核对」的没核成条目，
@@ -594,7 +630,7 @@ class CheckActivity(PageActivity):
         return said
 
     def _refresh_clicked(self) -> None:
-        """「刷新」= 回到库里那一次的结果。框里有东西时顺手再比一遍。"""
+        """「···」里的「刷新库里的核对结果」= 回到库里那一次的结果。框里有东西时顺手再比一遍。"""
         self._showing_boxes = False
         self.refresh()
         if any(b.paths() for b in self._boxes):
@@ -608,6 +644,26 @@ class CheckActivity(PageActivity):
         正在读，是本仓最不想再有的那种假话。
         """
         if not getattr(self, "_auto_box_check", True):
+            # 手动模式不自动跑；但正跑着的那趟看的已经不是框里现在这几份，照旧作废
+            # （2026-09-27 复核实跑：小窗里点「核对」后按 × 拿掉一份，跑完那份又回到框里、× 还点不动）。
+            # AI 那种请它停；不补跑——跑不跑由那颗「核对」键说了算
+            if self._box_worker is not None:
+                self._box_worker_stale = True
+                if isinstance(self._box_worker, _AiCheckWorker):
+                    self._box_worker.requestInterruption()
+            return
+        from bll.ai import availability     # 调用时取，conftest 钉的是模块属性
+
+        # 等多久由「这一趟会不会走 AI」定：AI 一趟十几秒到一分钟，人拖第二份慢半拍就白跑
+        ai_ok, _why = availability.llm_available()
+        self._debounce.setInterval(_AI_DEBOUNCE_MS if ai_ok else _DEBOUNCE_MS)
+        if self._box_worker is not None:
+            # 上一趟还在跑：记下「跑完再补一次」（`_clear_box_worker` 兑现）。跑着的是 AI 那种
+            # 就请它停——它看的已经不是框里现在这几份，等它把过期的一趟跑完是白等一分钟。
+            self._box_rerun_pending = True
+            if isinstance(self._box_worker, _AiCheckWorker):
+                self._box_worker_stale = True
+                self._box_worker.requestInterruption()
             return
         self._debounce.start()
 
@@ -690,6 +746,33 @@ class CheckActivity(PageActivity):
         **别去在返回的那句人话里找子串**，那句话改一个字，浮层就哑了。"""
         return self._box_worker is not None
 
+    def current_hint(self) -> str:
+        """提示条上此刻那句话（浮层借框的时候把它摆到自己的说明行上——那条提示条没借过去，
+        AI 一趟几十秒里小窗上只有一个圈在转，2026-09-27 复核实跑看到的）。"""
+        return str(self._hint.text() or "")
+
+    def workers_running(self) -> bool:
+        """两种工人（按框核对 / 按库里那一单核对）有没有还在跑的。壳层退出前问。"""
+        return any(w is not None and w.isRunning() for w in (self._box_worker, self._run_worker))
+
+    def stop_workers(self) -> None:
+        """退出前把两种工人收干净（2026-09-27 S4 复核抓到）：它们是这一页的子 QThread，
+        自动走 AI 之后一趟几十秒是常态，页面随窗口析构时里面还在跑就是 0xC0000409。
+        请它停（AI 那种收到下一片就停）、**等到停**（同 brain_tasks / upload_tasks 那条：等 3 秒就放手
+        照样崩），之后这一页不再起新工人——排队送回来的 `done` 里可能还会想起一个。
+        """
+        self._closing = True
+        self._debounce.stop()
+        for w in (self._box_worker, self._run_worker):
+            if w is None:
+                continue
+            try:
+                if w.isRunning():
+                    w.requestInterruption()
+                    w.wait()
+            except RuntimeError:
+                pass          # 已经被 Qt 释放了
+
     def compact_parts(self) -> dict:
         """眼睛那个小浮层要借走的那几件（2026-09-23）。
 
@@ -722,16 +805,39 @@ class CheckActivity(PageActivity):
         if self._box_worker is not None:
             self._box_rerun_pending = True     # 上一次还在跑，跑完再补一次，不丢这次改动
             return "上一次按框核对还在跑，等它跑完会自动再对一遍。"
+        # **模型用得上就走 AI，用不上才是纯模块**（2026-09-27 用户拍板「只要能有 ai 参与就默认
+        # 用 ai 而非模块，模块只是辅助 ai」）。判据只此一处：`bll/ai/availability.llm_available`。
+        from bll.ai import availability     # 调用时取，conftest 钉的是模块属性
+
+        ai_ok, why = availability.llm_available()
+        self._start_box_worker(jobs, use_ai=ai_ok, no_ai_why=why)
+        if ai_ok:
+            return "已开始核对：AI 先看这几份文件，数字由模块算，比完会在下面列出结果。"
+        return f"已开始按核对框比对（这一次没用 AI：{why}），比完会在下面列出结果。"
+
+    def _start_box_worker(self, jobs: list, *, use_ai: bool, no_ai_why: str = "") -> None:
+        """起那唯一一条按框核对线程。`use_ai` 定起哪一种；两种都落在 `_box_worker` 这一个槽位，
+        跑完都到 `_clear_box_worker`（圈停在那儿、「跑完再补一次」也在那儿兑现）。"""
+        if getattr(self, "_closing", False):
+            return                      # 程序正在退出（`stop_workers` 之后），不再起线程
         for b in self._boxes:
             if b.paths():
                 b.show_reading()
-        self._hint.setText("正在读这些文件并逐项比对…")
         self._busy.set_busy(True)
-        self._box_worker = _BoxCheckWorker(jobs, self, key_column=self._key_column)
-        self._box_worker.done.connect(self._on_box_checked)
-        self._box_worker.finished.connect(self._clear_box_worker)
-        self._box_worker.start()
-        return "已开始按核对框比对，比完会在下面列出结果。"
+        self._box_worker_stale = False
+        if use_ai:
+            self._hint.setText("AI 正在看这些文件：认单据、认列、比文字的意思；数字交给模块算……"
+                               "要十几秒到一分钟。")
+            worker = _AiCheckWorker(jobs, self, key_column=self._key_column)
+            worker.done.connect(self._on_ai_checked)
+        else:
+            self._hint.setText("正在读这些文件并逐项比对…")
+            worker = _BoxCheckWorker(jobs, self, key_column=self._key_column)
+            worker.no_ai_why = str(no_ai_why or "")
+            worker.done.connect(self._on_box_checked)
+        worker.finished.connect(self._clear_box_worker)
+        self._box_worker = worker
+        worker.start()
 
     def _clear_report_state(self) -> None:
         """把「出报告要用的那四样」清干净（2026-09-16）。
@@ -769,7 +875,9 @@ class CheckActivity(PageActivity):
         # 接的是 QThread.finished，**成功与失败两条路都会到这里**——
         # 只在 _on_box_checked 的成功分支停圈的话，读不出来时圈会一直转。
         # 后面那个「跑完再补一次」会重新开圈，所以这里先停是对的。
+        # 模块那种与 AI 那种线程都落在这一个槽位、都到这里收尾（2026-09-27 起只有一个槽位）。
         self._box_worker = None
+        self._box_worker_stale = False
         self._busy.set_busy(False)
         if self._box_rerun_pending:
             self._box_rerun_pending = False
@@ -782,8 +890,31 @@ class CheckActivity(PageActivity):
                 # （2026-09-23 对抗式复核实跑逮到）。承诺过就得跑。
                 self.run_box_check()
 
+    def _stale_note(self) -> str:
+        """跑着的那趟看的已经不是框里现在这几份、作废时说的话——**按模式说**：
+        自动模式会补跑（`_clear_box_worker` 兑现），手动模式（框被浮层借走）不补，
+        得请人再点一次「核对」；说「马上再对一遍」而不对，就是本仓最不想再有的假话。"""
+        if getattr(self, "_auto_box_check", True):
+            return "框里的文件在核对的时候变了，这一趟作废，马上按现在框里的文件再对一遍。"
+        return "框里的文件在核对的时候变了，这一趟作废；改好之后再点一次「核对」。"
+
+    def _boxes_stop_reading(self, why: str) -> None:
+        """一趟没出结果（出错 / 作废）时把框从「正在读…」放下来（2026-09-27 复核实跑逮到：
+        AI 那条路出错之后框上一直挂着「1 份文件，正在读…」）。行照框里此刻的文件摆、说明留空。"""
+        for widget in self._boxes:
+            paths = widget.paths()
+            if paths:
+                widget.set_result(f"{len(paths)} 份文件，{why}", [(p, "") for p in paths])
+
     def _on_box_checked(self, boxes, report, error: str) -> None:
+        if self._box_worker_stale:
+            # 手动模式下模块那种也会被标作废（`_schedule_check`）；AI 那种在 `_on_ai_checked` 里先拦
+            self._boxes_stop_reading("还没核")
+            self._say_run_result(self._stale_note())
+            self.box_check_shown.emit(False)
+            return
         if report is None:
+            self._boxes_stop_reading("这一次没核成")
             self._say_run_result(error or "按框核对没有出结果。")
             self.box_check_shown.emit(False)
             return
@@ -794,8 +925,15 @@ class CheckActivity(PageActivity):
             box = next((b for b in boxes if b.label == widget.title()), None)
             if box is None:
                 continue
+            # 传路径不传 `f.name`：名字由框按登记的原名翻（`display_name`）。原先传的是
+            # `BoxFile.name`（= 文件名），云端取回的文件一跑完核对就从原名退回成哈希名
+            # （2026-09-27 改框成行控件时顺手修的）。
+            # **只摆框里此刻还在的那几份**：跑的这几秒里人可能已经按 × 拿掉一份，照 `box.files`
+            # 原样摆回去就是一行「幽灵」——它不在 `_paths` 里，× 点了也没反应（复核实跑逮到）
+            now = widget.paths()
             widget.set_result(box.summary_text(),
-                              [(f.name, f.note) for f in box.files])
+                              [(f.path, f.note) for f in box.files
+                               if any(_same_box_path(f.path, p) for p in now)])
 
         self._showing_boxes = True
         # 上一次 AI 说的话不许留在屏幕上配这一次模块跑的结果（同「残留报告」那个病）。
@@ -820,8 +958,12 @@ class CheckActivity(PageActivity):
         # 行号补得怎么样也说在明处：有几条查不到行号是常态（缺件说明、跨框合成出处
         # 本来就不指向某一行），但人得看得出「这一次到底有没有查」（铁律 3）
         row_note = str(getattr(self._box_worker, "row_note", "") or "")
+        # 这一趟为什么没走 AI（2026-09-27 起模型可用就缺省走 AI）：退回模块**必须说在第一句**，
+        # 不然人以为 AI 看过了。空串 = 没人问过这个问题（AI 那条路复用本函数、用例直接调）。
+        no_ai_why = str(getattr(self._box_worker, "no_ai_why", "") or "")
         self._say_run_result(
-            "按框比对是即时的，不写进数据库（要留档请用「订单云文件夹」把这一单导进去）。"
+            (f"这一次没用 AI（{no_ai_why}），按模块核对。" if no_ai_why else "")
+            + "按框比对是即时的，不写进数据库（要留档请用右上角「···」里的「导入文件到这一单」）。"
             f"这一次用的是：{describe_boxes(boxes)}"
             + (f"　{row_note}" if row_note else "")
             + (f"　{vocab_note}" if vocab_note else ""))
@@ -831,48 +973,57 @@ class CheckActivity(PageActivity):
 
     # ---- AI 核对（2026-09-16）：AI 先看、模块算 ----
 
+    @property
+    def _ai_worker(self):
+        """此刻跑着的如果是 AI 那种线程就是它，否则 None——**只读视图**（2026-09-27）。
+
+        两种线程只有 `_box_worker` 一个槽位；这个名字留着是因为用例与 `_on_ai_checked` 按它
+        读 `vocab_note`。别给它加 setter：两处各存一份「谁在跑」，迟早一处说跑着一处说没跑。
+        """
+        w = self._box_worker
+        return w if isinstance(w, _AiCheckWorker) else None
+
     def run_ai_check(self) -> str:
-        """让 AI 看框里的文件一次。返回中文人话（测试也拿它当返回值）。"""
+        """现在就让 AI 看框里的文件一次（AI 的工具、用例走这里）。返回中文人话。
+
+        2026-09-27 起拖进框缺省就走 AI（模型用得上时），所以这不再是一颗键，只是个入口：
+        不问模型可不可用、一律起 AI 那种线程——用不上时 `ai_review.understand` 会如实回
+        ok=False，模块那份报告照出、提示条第一句说「AI 这一步没成」。与自动那条路共用
+        同一个槽位 `_box_worker`。
+        """
         jobs = [(b.title(), b.paths()) for b in self._boxes if b.paths()]
         if not jobs:
-            said = "核对框都是空的，AI 没有可看的文件。把要对的单据拖进框里再点「AI 核对」。"
-            self._hint.setText(said)
-            return said
-        if self._ai_worker is not None:
-            said = "上一次 AI 核对还在跑，请稍等。"
+            said = "核对框都是空的，AI 没有可看的文件。把要对的单据拖进框里，放下就会核对。"
             self._hint.setText(said)
             return said
         if self._box_worker is not None:
-            said = "自动核对还在跑，等它跑完再点「AI 核对」。"
+            # 承诺了「再对一遍」就要兑现（`_clear_box_worker` 看 `_box_rerun_pending`）
+            self._box_rerun_pending = True
+            said = "上一次核对还在跑，请稍等；跑完会自动再对一遍。"
             self._hint.setText(said)
             return said
-        for b in self._boxes:
-            if b.paths():
-                b.show_reading()
-        self._hint.setText("AI 正在看这些文件：认单据、认列、比文字的意思；数字交给模块算……"
-                           "要十几秒到一分钟。")
-        self._busy.set_busy(True)
-        self._ai_btn.setEnabled(False)
-        self._ai_worker = _AiCheckWorker(jobs, self, key_column=self._key_column)
-        self._ai_worker.done.connect(self._on_ai_checked)
-        self._ai_worker.finished.connect(self._clear_ai_worker)
-        self._ai_worker.start()
+        self._start_box_worker(jobs, use_ai=True)
         return "已开始 AI 核对，比完会在下面列出结果。"
 
-    def _clear_ai_worker(self) -> None:
-        # 接的是 QThread.finished：成功与失败两条路都到这里，圈才停得下来
-        self._ai_worker = None
-        self._ai_btn.setEnabled(True)
-        if self._box_worker is None:
-            self._busy.set_busy(False)
-
     def _on_ai_checked(self, boxes, result, error: str) -> None:
+        worker = self._box_worker
+        if self._box_worker_stale:
+            # 框里的文件在 AI 看的时候变了（`_schedule_check` 请它停的），这一趟看的已经不是
+            # 现在这几份。作废、说一句（自动模式等 `_clear_box_worker` 按新的再对一遍，
+            # 手动模式请人再点）——不摆过期的结果，也不静默丢掉。
+            self._boxes_stop_reading("还没核")
+            self._say_run_result(self._stale_note())
+            self.box_check_shown.emit(False)
+            return
         if result is None or getattr(result, "report", None) is None:
+            self._boxes_stop_reading("这一次没核成")
             self._say_run_result(error or "AI 核对没有出结果。")
+            # 没出结果也要告诉浮层「这一次没成」，不然它一直等在「正在核对」上
+            self.box_check_shown.emit(False)
             return
         from bll.check.from_files import describe_boxes
 
-        vocab_note = str(getattr(self._ai_worker, "vocab_note", "") or "")
+        vocab_note = str(getattr(worker, "vocab_note", "") or "")
         # 表格与报告走按框核对那条路（口径只有一份）；AI 说的话单独摆
         self._on_box_checked(boxes, result.report, "")
         self._report_heading = "核对报告 · AI 核对"
@@ -992,7 +1143,7 @@ class CheckActivity(PageActivity):
             return [], f"列不出这一单的文件——{exc}"
         try:
             rows = [dict(r) for r in conn.execute(
-                "SELECT id, src_path, archive_path, oss_key, kind, doc_kind"
+                "SELECT id, src_path, archive_path, oss_key, kind, doc_kind, size_bytes"
                 " FROM files WHERE order_id = ? AND doc_kind NOT IN ('export', 'ledger')"
                 " ORDER BY id", (int(oid),))]
         finally:
@@ -1075,40 +1226,92 @@ class CheckActivity(PageActivity):
         return self._take_order_files(box, picked)
 
     def _take_order_files(self, box: CheckDropBox, rows: list[dict]) -> str:
-        """把库里选中的这几份文件拉到本机再放进框。拉不回来的**如实点名**（铁律 3）。"""
-        from bll.store import blobs, db
+        """把库里选中的这几份文件拉到本机再放进框。拉不回来的**如实点名**（铁律 3）。
 
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            said = f"打不开数据库，取不了文件：{exc}"
-            self._hint.setText(said)
-            return said
-        paths: list[str] = []
-        failed: list[str] = []
-        try:
-            for r in rows:
+        2026-09-27 #13b：逐份 `blobs.ensure_local`（只在云上的要先下载）跑在
+        `activity/upload_tasks.UploadTask`（后台线程）上——原先在界面线程上一份一份下载，
+        选中几份大图纸那几十秒就是「点了没反应」。几份的字节进度合成底栏那一枚圈（按库里记的
+        `size_bytes` 平移，同格式页「存进本单」的做法；整批大小不知道时圈按每一份自己的走），
+        取回来了才在界面线程上 `_take` 进框（带库里登记的原名）。真在线程上跑时立刻返回
+        「正在取回」并写进提示条；`upload_tasks.SYNC`（用例）当场跑完时返回的是取回之后那句话。
+        """
+        from activity import upload_tasks
+
+        rows = [dict(r) for r in rows]
+
+        def job(conn, report):
+            from bll.store import blobs
+
+            fn = blobs.ensure_local                # 调用那一刻才取，用例 monkeypatch 得进来
+            sizes = [_file_size(conn, r) for r in rows]
+            total = sum(sizes)
+            done_before = 0
+            paths: list[str] = []
+            #: 取回来的本机路径 → 库里登记的原名。云端缓存按内容寻址叫 <sha256>.xlsx，不把原名
+            #: 带给框，框里（以及跑完核对之后 `set_result` 重摆那一下）显示的就是一串哈希
+            #: （2026-09-27 改框成行控件时查出：这里从来没传过 names，`display_name` 无名可翻）
+            names: dict[str, str] = {}
+            failed: list[str] = []
+            for r, size in zip(rows, sizes):
+                name = str(r.get("name") or "")
+
+                def shifted(sent, one_total, who, base=done_before):
+                    # 这一份自己的 (已传, 总) 平移到整批的位置上，圈才不会每换一份就归零；
+                    # 整批大小不知道时只能按这一份自己的走（总不能报 0/0）
+                    if total:
+                        report(min(total, base + max(0, int(sent))), total, who)
+                    else:
+                        report(sent, one_total, who)
+
                 try:
-                    local, why = blobs.ensure_local(conn, r)
+                    local, why = fn(conn, r, **upload_tasks.progress_kwargs(fn, shifted, name))
                 except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
                     import sys
 
                     print(f"[check] 取文件失败 {r.get('id')}: {exc!r}", file=sys.stderr, flush=True)
                     local, why = "", "取这份文件时出错了，请重试"
                 if local:
-                    paths.append(local)
+                    paths.append(str(local))
+                    if name:
+                        names[str(local)] = name
                 else:
-                    failed.append(f"{r['name']}（{why or '找不到实体'}）")
-        finally:
-            conn.close()
-        if not paths:
-            said = "选中的文件一份都没取回来：" + "；".join(failed)
-            self._hint.setText(said)
-            return said
-        said = self._take(box, paths)
-        if failed:
-            said += f"　另有 {len(failed)} 份没取回来：" + "；".join(failed)
-            self._hint.setText(said)
+                    failed.append(f"{name}（{why or '找不到实体'}）")
+                done_before += size
+                if total:
+                    report(done_before, total, name)   # 这份算完了（缓存命中不报进度，圈别卡在半路）
+            if not paths:
+                return {}, "选中的文件一份都没取回来：" + "；".join(failed), False
+            return {"paths": paths, "names": names, "failed": failed}, "", True
+
+        outcome: list = []
+
+        def on_done(got, said, _ok):
+            # 没跑成时 got 是 []（run_task 的口径）、said 是原因；一份都没取回来时 got 是 {}
+            if not isinstance(got, dict) or not got.get("paths"):
+                said = said or "选中的文件一份都没取回来。"
+                self._hint.setText(said)
+                outcome.append(said)
+                return
+            try:
+                said = self._take(box, got["paths"], names=got["names"])
+            except RuntimeError:
+                # 取件挪到线程上之后（#13b）人可能在这几秒里把那个框删了（deleteLater）——文件取回来了，
+                # 只是没地方放；说清楚，别让一张没了的框把结果吞掉
+                said = f"取回了 {len(got['paths'])} 份文件，但那个核对框已经被删掉了，没放进去。"
+                self._hint.setText(said)
+                outcome.append(said)
+                return
+            if got["failed"]:
+                said += f"　另有 {len(got['failed'])} 份没取回来：" + "；".join(got["failed"])
+                self._hint.setText(said)
+            outcome.append(said)
+
+        upload_tasks.run_task(self, job, label="正在取回文件", on_done=on_done)
+        if outcome:                                # 当场跑完了（SYNC）
+            return outcome[0]
+        said = (f"正在取回 {len(rows)} 份文件，只在云上的要先下载，进度在底栏的进度圈上；"
+                "取回来会自动放进框里。")
+        self._hint.setText(said)
         return said
 
     def _pick_files(self, box: CheckDropBox, start_dir: str) -> str:
@@ -1139,8 +1342,9 @@ class CheckActivity(PageActivity):
         self._last_import_dir = folder
         return self._take(box, [folder])
 
-    def _take(self, box: CheckDropBox, paths: list[str]) -> str:
-        _n, said = box.add_paths(paths)
+    def _take(self, box: CheckDropBox, paths: list[str], *, names: dict | None = None) -> str:
+        """`names`：路径 → 库里登记的原名（只有「从这一单的文件里选」那条路有；拖进来的本机文件不用）。"""
+        _n, said = box.add_paths(paths, names=names)
         self._hint.setText(said)
         return said
 
@@ -1150,9 +1354,11 @@ class CheckActivity(PageActivity):
         """发起一次**按库里那一单**的核对。返回中文人话——AI 走这条路时会回灌给模型。
 
         页面上已经没有「跑核对」按钮了（2026-09-11 用户），但这条路留着：
-        「订单云文件夹」补件之后必须重跑，不重跑界面上还是补件之前的发现。
+        从「···」里「导入文件到这一单」补件之后必须重跑，不重跑界面上还是补件之前的发现。
         跑在工作线程里，所以这里只返回「已开始」，**不假装同步完成**（铁律 3）。
         """
+        if getattr(self, "_closing", False):
+            return "程序正在退出，这一次没有重新核对。"
         if self._run_worker is not None:
             return "上一次核对还在跑，等它跑完再来。"
         self._hint.setText("正在重新核对这一单：先补任务单归属，再逐条跑规则。")
@@ -1167,30 +1373,56 @@ class CheckActivity(PageActivity):
         self._run_worker = None
         self._busy.set_busy(False)
 
-    # ---- 订单云文件夹（2026-09-08 用户第 4 条） ----
+    # ---- 右上角「···」（2026-09-27：刷新 / 导入文件到这一单 / 看已忽略 收进一个菜单） ----
 
-    def show_folder_menu(self):
-        """「订单云文件夹」的选项。没锁定单号时不弹菜单，如实说并指路（铁律 3）。"""
+    #: 「导入文件到这一单…」那条的悬停说明。照现在的行为说（P9 审计查出）：原先写「归档到
+    #: 客户/项目/合同号 三层」，而本机 archive/ 目录 2026-09-15 已删（本机盘的接口全部弃用），
+    #: 记录里只有原件那一条路径；合同按自己写的合同号归单（口径 5），另落一单是常态，事前就说
+    _IMPORT_TIP = ("把缺的合同、料单、图纸补进当前单：能解析的解析落库，原件传上云"
+                   "（本机不再另存一份，没传上的会在结果里点名）。合同按它上面写的"
+                   "合同号归单，可能落到另一单，结果里会说清；解析出单据就自动重跑"
+                   "那一单的核对")
+    #: 没锁定合同号时导入那条为什么灰着（同接单页那句的指路：资源页）
+    _NO_ORDER_WHY = "还没锁定合同号——先到资源页点中那一单"
+
+    def show_page_menu(self):
+        """右上角「···」：这一页不常点的三件事。返回菜单（自检闸门与用例查项目用）。
+
+        「导入文件到这一单…」没锁定合同号时**置灰并在悬停里说为什么**，不藏起来、也不等人点了
+        才说——菜单里一条灰着却不说原因，人只会以为坏了（铁律 6）。导入走的仍是接单页那条路
+        （`import_paths`，导完自动重跑落到的那一单）。
+        「看已忽略的发现」是可勾选的，勾的状态就是此刻显不显示已忽略（`_toggle_dismissed`）。
+        2026-09-15 起没有别的条目：「从已链接的客户文件夹里选」「打开这一单的文件夹」都是
+        链接本地盘的接口，用户拍板全部弃用。
+        """
         from PySide6.QtWidgets import QMenu
 
-        ctx = self.order_context()
-        if ctx.get("order_id") is None:
-            said = ("还没锁定合同号，不知道该把文件导到哪一单。"
-                    "先到资源页点中那一行或那张卡片（或在检索栏「合同号」里填上），再回来导。")
-            self._hint.setText(said)
-            self._bar.show_hint(said, action="去资源页", page="orders", kind="warn")
-            return None
-        # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5；同接单页「导入资料」）
+        has_order = self.order_context().get("order_id") is not None
+        # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5；同资源页「更多」）
         menu = QMenu(self.dialog_parent())
-        # 2026-09-15 只剩「导入文件到这一单」：「从已链接的客户文件夹里选」（系统翻本机 / 共享盘目录树）
-        # 与「打开这一单的文件夹」（本机归档目录）都是链接本地盘的接口，用户拍板全部弃用
-        for text, handler in (("导入文件到这一单", self._import_from_disk),):
-            act = menu.addAction(text)
-            act.triggered.connect(lambda _=False, h=handler: h())
+        menu.setToolTipsVisible(True)
+        act = menu.addAction("导入文件到这一单…")
+        act.setEnabled(has_order)
+        act.setToolTip(self._IMPORT_TIP if has_order else self._NO_ORDER_WHY)
+        act.triggered.connect(lambda _=False: self._import_from_disk())
+        act = menu.addAction("刷新库里的核对结果")
+        act.setToolTip("重读库里最近一次核对的结果（核对框里的比对是即时的，不用刷新）")
+        act.triggered.connect(lambda _=False: self._refresh_clicked())
+        act = menu.addAction("看已忽略的发现")
+        act.setCheckable(True)
+        act.setChecked(bool(self._show_dismissed))
+        act.setToolTip("忽略过的发现不在列表里，勾上找回来看或恢复；再点一次回到未忽略的")
+        act.triggered.connect(lambda _=False: self._toggle_dismissed())
         if self._exec_dialogs:
-            menu.exec(self._folder_btn.mapToGlobal(
-                self._folder_btn.rect().bottomLeft()))
+            try:
+                menu.exec(self._more_btn.mapToGlobal(self._more_btn.rect().bottomLeft()))
+            finally:
+                menu.deleteLater()
         return menu
+
+    def show_folder_menu(self):
+        """老名字（原「订单云文件夹」那颗键的菜单），现在就是右上角「···」——AI 工具与旧用例按它调。"""
+        return self.show_page_menu()
 
     def _import_from_disk(self) -> None:
         from PySide6.QtWidgets import QFileDialog
@@ -1208,7 +1440,7 @@ class CheckActivity(PageActivity):
         self.import_paths(paths)
 
     def import_paths(self, paths: list[str]) -> str:
-        """把文件导进当前单（与接单页同一条路），导完重跑核对。返回中文结果。
+        """把文件导进当前单（与资源页同一条路 `upload_tasks.run_import`），导完重跑核对。返回中文结果。
 
         重跑是要紧的一步：补了件不重跑，界面上还是补件之前的发现，人会以为没修好。
 
@@ -1216,9 +1448,13 @@ class CheckActivity(PageActivity):
         它按合同上的合同号自己找单（`importer._import_contract`，口径 5），而 ERPF 自建单的
         单号是 JX / LS 号，与纸面合同号不是一个号段——所以导合同十有八九落在另一张单上。
         照着当前单号盲目重跑，等于对一张什么都没收到的单跑核对，还报「补件成功」。
+
+        2026-09-27 #13b：导入跑在 `activity/upload_tasks.UploadTask`（后台线程）上，字节进度交给
+        底栏那枚环形进度（壳层注进来的 `progress_sink`），跑完 `_after_import` 收尾（汇总写进提示条 /
+        通知阶段条 / 对落到的那一单重跑核对）。真在线程上跑时这里**立刻**返回「已开始导入」并写进
+        提示条，汇总等跑完再换上去；`upload_tasks.SYNC`（用例）当场跑完时返回的仍是导入那句汇总。
         """
-        from bll.sources.importer import import_paths as do_import, landed_orders
-        from bll.store import db
+        from activity import upload_tasks
 
         ctx = self.order_context()
         oid = ctx.get("order_id")
@@ -1226,27 +1462,39 @@ class CheckActivity(PageActivity):
             said = "还没锁定合同号，先到资源页点中那一单再导。"
             self._hint.setText(said)
             return said
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            said = f"打不开数据库：{exc}"
-            self._hint.setText(said)
-            return said
-        try:
-            res, said, parsed_any = do_import(
-                conn, paths, customer=str(ctx.get("customer") or ""),
-                order_id=int(oid), order_no=str(ctx.get("order_no") or ""))
-        finally:
-            conn.close()
+        paths = [str(p) for p in (paths or [])]
+        order_id = int(oid)
+        target = {"customer": str(ctx.get("customer") or ""), "order_id": order_id,
+                  "order_no": str(ctx.get("order_no") or "")}
+        outcome: list = []
+
+        def on_done(results, said, parsed_any):
+            outcome.append(self._after_import(order_id, results, said, parsed_any))
+
+        upload_tasks.run_import(self, paths, ctx=target, label="正在导入", on_done=on_done)
+        if outcome:                      # 当场跑完了（SYNC）：那句汇总已经在手里
+            return outcome[0]
+        said = f"已开始导入 {len(paths)} 份文件，进度在底栏的进度圈上；导完这里会说结果。"
+        self._hint.setText(said)
+        return said
+
+    def _after_import(self, order_id: int, results, said: str, parsed_any: bool) -> str:
+        """导入跑完的收尾（界面线程）：汇总写进提示条、通知阶段条、对落到的那一单重跑核对。
+
+        没跑成也走这里（`results=[]`、`said` 是中文原因）——结果从不静默丢掉；那时不重跑，
+        也不说「只登记了档案」（什么都没登记上，那句就是假话）。返回最终那句话。
+        """
+        from bll.sources.importer import landed_orders
+
         self._hint.setText(said)
         self.notify_stage_changed()
         if parsed_any:
             # 只跑收到了单据的那一单，别把全库再跑一次；合同另落一单时跑的是它落到的那一单
-            landed = landed_orders(res)
-            target = int(oid) if int(oid) in landed else (landed[0] if landed else int(oid))
+            landed = landed_orders(results or [])
+            target = order_id if order_id in landed else (landed[0] if landed else order_id)
             said += " " + self.run_check(target)
             self._hint.setText(said)
-        else:
+        elif results:
             self._bar.show_hint("这批文件没有解析出可核对的内容（只登记了档案）。",
                                 kind="warn")
         return said
@@ -1339,7 +1587,7 @@ class CheckActivity(PageActivity):
             base = run["summary"] or (f"共 {len(findings)} 条发现。" if findings
                                       else "查过的规则都没挑出毛病。")
             if n_dismissed:
-                base += f"　另有 {n_dismissed} 条已忽略（点「看已忽略」查看）。"
+                base += f"　另有 {n_dismissed} 条已忽略（右上角「···」里勾「看已忽略的发现」查看）。"
             self._say_run_result(base)
 
     def _show_findings(self, rows: list[dict]) -> None:
@@ -1353,7 +1601,7 @@ class CheckActivity(PageActivity):
         # 同一张表两副面孔，这本身就是用户说的「紊乱」的一部分。
         rows = sort_findings(rows)
         # 一条都没有时按处境说一句（2026-09-17 总结区砍掉之后，这句话挪到了提示条）。
-        # **不许两种处境共用一句**：在「看已忽略」里看到「这一次没有发现问题」，
+        # **不许两种处境共用一句**：在「看已忽略的发现」里看到「这一次没有发现问题」，
         # 人会以为核对本身没问题，其实只是没人忽略过任何东西。
         if not rows:
             self._say_run_result(
@@ -1598,8 +1846,8 @@ class CheckActivity(PageActivity):
         return f"这一次用的是：{describe_inputs(inputs)}"
 
     def _toggle_dismissed(self) -> None:
+        """「···」里「看已忽略的发现」那条勾上 / 取消（勾的状态每次重建菜单时从这里读）。"""
         self._show_dismissed = not self._show_dismissed
-        self._dismissed_btn.setText("回到未忽略" if self._show_dismissed else "看已忽略")
         if self._showing_boxes:
             # 按框比对的发现不落库，没有「已忽略」这回事。如实说，不假装切过去了。
             self._showing_boxes = False
@@ -1627,7 +1875,7 @@ class CheckActivity(PageActivity):
             act = menu.addAction(f"忽略这 {len(rows)} 条{kinds}" if len(rows) > 1
                                  else f"忽略这条{kinds}",
                                  lambda: self._dismiss_rows(rows, restore=False))
-            act.setToolTip("忽略后重跑核对也不再列出；「看已忽略」里随时能恢复")
+            act.setToolTip("忽略后重跑核对也不再列出；右上角「···」里勾「看已忽略的发现」随时能恢复")
 
     def _dismiss_rows(self, rows: list[dict], *, restore: bool) -> None:
         from bll.check.dismiss import dismiss_findings, restore_findings

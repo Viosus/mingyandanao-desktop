@@ -262,7 +262,7 @@ def _stage_check(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         st.state = "done"
         st.badge = "已人工放行"
         st.detail = (f"最近一次核对的错误已被你忽略（共 {ignored} 条，"
-                     "在核对页「看已忽略」里能找回）；提醒还有 "
+                     "在核对页右上角「···」里勾「看已忽略的发现」能找回）；提醒还有 "
                      f"{warnings} 条。")
         return st
 

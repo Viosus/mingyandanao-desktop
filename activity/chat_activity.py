@@ -1230,44 +1230,83 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if paths:
             self.offer_files(paths)
 
-    def _on_file_decided(self, action: str, path: str) -> None:
+    def _on_file_decided(self, action: str, path: str) -> str:
+        """卡片上按了哪个键：取消 / 让 AI 读（登记）/ 解析入库。返回中文一句话（槽的返回值没人接，
+        留给用例与调用方）。
+
+        2026-09-27 #13b：登记 + 解析 + 上云跑在 `activity/upload_tasks.UploadTask`（后台线程）上，
+        字节进度交给底栏的进度圈；**问「挂到哪一单」的那扇窗仍在界面线程上、在任务起来之前答完**
+        （模态窗只能开在界面线程上，而且答完了才知道 order_id）。跑完 `_after_file_import` 收尾
+        （卡片写结果 / 记编号 / 通知阶段条 / 接力流水线）。卡片上的三颗键在按下那一刻就已经灰了
+        （`FileDropCard._decide`），传的这几秒钟里再点不出第二次导入。
+        """
         card = self._drop_cards.pop(path, None)
         if action == "cancel":
+            said = "已取消，这份文件没有动。"
             if card is not None:
-                card.set_result("已取消，这份文件没有动。")
-            return
+                card.set_result(said)
+            return said
 
-        from bll.sources.importer import import_file
+        from activity import upload_tasks
+        from bll.sources import importer
         from bll.store import db
 
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            if card is not None:
-                card.set_result(f"打不开数据库：{exc}")
-            return
-        try:
-            order_id, where_said = (self._ask_parse_target(conn, path)
-                                    if action == "parse" else (None, ""))
-            if order_id is _CANCELLED:
+        order_id, where_said = None, ""
+        if action == "parse":
+            try:
+                conn = db.connect()
+            except OSError as exc:
+                said = f"打不开数据库：{exc}"
                 if card is not None:
-                    card.set_result("已取消，这份文件没有动。")
-                return
-            result = import_file(conn, path, parse=(action == "parse"),
-                                 order_id=order_id)
+                    card.set_result(said)
+                return said
+            try:
+                order_id, where_said = self._ask_parse_target(conn, path)
+            finally:
+                conn.close()
+            if order_id is _CANCELLED:
+                said = "已取消，这份文件没有动。"
+                if card is not None:
+                    card.set_result(said)
+                return said
+
+        name = Path(path).name
+
+        def job(conn, report):
+            fn = importer.import_file            # 调用那一刻才取，用例 monkeypatch 得进来
+            kwargs = {"parse": action == "parse", "order_id": order_id}
+            kwargs.update(upload_tasks.progress_kwargs(fn, report, name))
+            result = fn(conn, path, **kwargs)
+            # `_import_said` 只看 conn 与 result、不碰控件，在工作线程上拼那句话是安全的
             said = self._import_said(conn, result, action, order_id, where_said)
-        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
+            return result, said, bool(getattr(result, "parsed", False))
 
-            print(f"[chat] 导入异常 {path}: {exc!r}", file=sys.stderr, flush=True)
-            if card is not None:
-                card.set_result("导入这份文件时出错了，请重试；若反复出现请联系管理员")
-            return
-        finally:
-            conn.close()
+        outcome: list = []
 
+        def on_done(result, said, _parsed):
+            outcome.append(said)
+            # 没跑成时 `result` 是 `[]`（`run_task` 的口径）——只把原因写上卡片
+            self._after_file_import(card, path, action,
+                                    result if not isinstance(result, list) else None, said)
+
+        upload_tasks.run_task(self, job, label="正在导入这份文件", on_done=on_done)
+        if outcome:                      # 当场跑完了（SYNC）
+            return outcome[0]
+        return f"已开始导入「{name}」，进度在底栏的进度圈上；导完结果写在这张卡片上。"
+
+    def _after_file_import(self, card, path: str, action: str, result, said: str) -> None:
+        """导入这份文件跑完的收尾（界面线程）。`result` 为 None = 没跑成（`said` 是中文原因）。"""
         if card is not None:
-            card.set_result(said)
+            # 导入挪到线程上之后（2026-09-27 #13b）人可能在传的这几秒里切了会话——`_clear_messages`
+            # 已把那张卡片 deleteLater 了，再碰它就是 RuntimeError；卡片没了不影响入库已经成了这件事，
+            # 后面记文件、通知阶段条、接力核对照做，别让一张没了的卡片把这些都吞掉
+            try:
+                card.set_result(said)
+            except RuntimeError:
+                pass
+        if result is None:
+            self._scroll_to_bottom()
+            return
         self._remember_file(result, path)
         # 入库可能改变阶段完成度（接单那步就是看有没有单据）
         self.notify_stage_changed()

@@ -68,8 +68,16 @@ QWidget {
     padding-left: 12px;
 }
 
+/* 上传进度那句短字（环形进度旁边，2026-09-27）：与统计那句同色同字号 */
+#footerBar #footerRingText {
+    color: @{text.secondary};
+    font-size: 12px;
+    padding-right: 12px;
+}
+
 #footerBar[alarm="true"] #alarmText,
-#footerBar[alarm="true"] #footerStats {
+#footerBar[alarm="true"] #footerStats,
+#footerBar[alarm="true"] #footerRingText {
     color: @{text.onBrand};
 }
 

@@ -160,6 +160,21 @@ def _restore_export_dirs():
     exports_mod.export_root, exports_docx_mod.templates_dir = saved
 
 
+@pytest.fixture(autouse=True)
+def _upload_tasks_run_inline(monkeypatch):
+    """上传 / 导入任务在用例里当场跑完（2026-09-27 #13b）。
+
+    页面的导入挪到 `activity/upload_tasks.UploadTask`（QThread）上之后，既有的二十多处同步用例
+    （`page.import_paths([...])` 立刻拿返回的那句话）会拿到「已开始上传」。`SYNC = True` 让 `start()`
+    不起线程、在调用它的线程上当场跑完并按同样顺序发同样的信号——**这是唯一的测试缝**。
+    要验证真线程的用例自己 monkeypatch 回 False。
+    """
+    from activity import upload_tasks
+
+    monkeypatch.setattr(upload_tasks, "SYNC", True)
+    yield
+
+
 @pytest.fixture
 def no_slot_errors(monkeypatch):
     """槽里抛过异常的用例判红（**不是 autouse**：明言大脑那几份测试用 `pytestmark` 挂上）。
@@ -175,10 +190,11 @@ def no_slot_errors(monkeypatch):
     monkeypatch.setattr(sys, "excepthook", lambda *exc: caught.append(exc))
     yield caught
     try:
-        from activity import brain_tasks
+        from activity import brain_tasks, upload_tasks
         from PySide6.QtWidgets import QApplication
 
         brain_tasks.wait_all(3000)
+        upload_tasks.wait_all(3000)
         app = QApplication.instance()
         if app is not None:
             app.processEvents()
@@ -269,3 +285,10 @@ def _never_call_the_real_model(monkeypatch):
         return cfg
 
     monkeypatch.setattr(llm_client, "load_llm_config", mocked)
+    # 2026-09-27 核对页「模型可用就默认走 AI」：拖进框那一拍先问 `bll.ai.availability.llm_available`。
+    # 它本来就跟着上面那面 mock 旗判成「用不上」，这里再钉一道——两道闸门总有一道在，
+    # 离屏用例绝不会因为哪天判据改了就起一条 AI 线程去打模型。要模型「可用」的用例自己再 patch 它。
+    from bll.ai import availability
+
+    monkeypatch.setattr(availability, "llm_available",
+                        lambda *a, **k: (False, "测试不联网：模型是演示模式"))

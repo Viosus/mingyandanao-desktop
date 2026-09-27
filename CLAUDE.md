@@ -2690,6 +2690,61 @@
   QTabWidget 里时把键交给它；Ctrl+W 关当前签；从侧栏右键直接开窗的页也占一签（状态 window）。溢出时条内横滚、边上画 chevron。
   不持久化。得到「没照搬」清单里「浏览器式标签栏…摆出来就是假按钮」那一条自此作废——用户点名要它。
   **同树另一家**：这一段做的时候 erpf-e5 在同一棵树上做知识层（`bll/knowledge/` 等），提交按铁律 11 只 add 自己的路径。
+- **第二轮 S4（2026-09-27）：文件框里的文件能删能拖丢（#11）；核对放进框就自动走 AI（#12）；上传离开主线程、底栏环形进度（#13b）**。
+  **改了的规矩（#12）**：2026-09-11「拖进核对框就自动对……最好少用 ai 辅助」与 2026-09-16「拖进框自动跑的那条路仍是零 AI」
+  自此改为 **AI 优先**（用户拍板「放进框就自动跑 AI」）：模型可用就走 `ai_review.run_ai_check`（模块先算数、AI 读语义，
+  09-16 那四条分工不动），不可用退回纯模块并在提示条**第一句**说「这一次没用 AI（为什么），按模块核对。」。
+  **判「可用」只此一处 `bll/ai/availability.llm_available()`**（`ai_review.enabled` / 非 mock / text 段 base_url、model、
+  api_key 都不是 TODO），它说得出为什么不可用；**模块层 `from_files` / `cross_box` 仍零 AI，选路在页面**——
+  `test_the_automatic_box_check_stays_free_of_ai` 那条源码扫描照旧成立。去抖按它选 1500 / 250ms；`run_box_check` 成了分发器，
+  两种工人只占一个槽 `_box_worker`（`_ai_worker` 是只读属性），正跑着又放了文件就 `requestInterruption` 并把旧那趟标 stale、
+  之后补跑一次；AI 失败分支也发 `box_check_shown(False)`（原先眼睛小窗会一直等）。右上角只剩「···」+「增加核对框」，
+  刷新 / 导入文件到这一单 / 看已忽略进「···」（`show_page_menu`，登记进自检菜单闸门，menus ok 12 → 13）。
+  **顺带堵上的洞**：`ai_review.understand` 原先直取 `bll.config.load_llm_config`，conftest 钉的 mock 旗被绕过、离屏用例可能打真模型
+  ——改走 `llm_client.load_llm_config`，conftest 再把 `llm_available` 钉成 `(False, …)`。代价说在明处：每次往核对框放文件都可能
+  花一次模型调用（去抖 + 打断兜着；`ai_review.enabled: false` 是总开关，不另加键）。
+  **#11**：每一行是 `_FileRow`（`setItemWidget`），悬停右侧出一枚**画出来的** ×（`IconButton("close")`）只删这一份（`remove_path`；
+  最后一份同 `clear_files`、只发一次 `changed`）；按住一行拖出去，屏顶屏底各浮出一条淡红「拖到这里丢掉」区
+  （`ui/widgets/discard_zones.py`，两扇屏级不透明顶层窗，只收自家 mime `application/x-erpf-boxfile`；放进去答 Move、源框据此删；
+  拖到资源管理器答 Copy 不删；拖进另一个框是移）。新 token `state.errorSoft`。`set_result` 改收 `(path, note)` 并按登记的原名显示
+  ——顺带治好云端文件核完一次就变回哈希名（核对页取件时从没把原名传给框）。整理页 `_on_source_box_changed` 重写：删掉一份非主文件时
+  主文件、`_source_file_id`、`_rotated` 原样保留（原先会重嗅探、丢掉云端 file_id）；主文件被删才换到最后那份并带上它记下的 file_id。
+  **#13b**：`oss.put_object` ≥ 1 MiB 且要进度时按 256 KiB 分片流式发（显式 Content-Length、MD5 先算），`get_object` 流式收；
+  `blobs.upload_file / materialize / ensure_local`、`importer.import_paths`（按文件报 `progress(done, total, 文件名)`、单调到 total）、
+  `stores.register_export` 透传 progress。新 `activity/upload_tasks.py`：`UploadTask(QThread)`（conn 在 `run()` 里开、不碰控件、
+  `wait_all` 排在退出时 `brain_tasks.wait_all` 之后）、`run_import` / `run_task`；**`SYNC=True` 时同步跑——测试的唯一开关，
+  conftest 置上，二十多处同步断言照旧**，另有两条 `SYNC=False` 的用例钉住「尾巴在 GUI 线程上跑」。底栏环形进度
+  `ui/widgets/ring_progress.py`（与 BusySpinner 同画法），`page.progress_sink / progress_done` 由壳层注入。
+  搬走的入口：资源页 `import_paths`（拖放 / 导入资料 / 客户资料表）、对话页 `_on_file_decided`（挂哪一单的窗仍在主线程先问）、
+  整理页取回云端文件与「存进本单」、核对页 `import_paths` 与「从这一单的文件里选（含云端）」；落地那一段（说结果、刷新、重跑核对）
+  在主线程 `on_done` 里做；异步时当场回一句「已开始…进度在底栏」，`SYNC` 下仍回原来那句结果。
+  **提交前对抗式复核（三个镜头各一个代理实跑：界面行为 / 线程与 I/O / 用例与措辞，外加逐条驳）逮到 21 条，
+  都修了；这一轮的价值同样在「S4 那批用例全绿、离屏自检过着，而真跑坏着」**，锁在 `tests/test_s4_review_fixes_offscreen.py`：
+  ① **程序退出时核对页的子 QThread 还在跑 → 0xC0000409**（复核用 PowerShell 真退出复现，退出码 -1073740791）。
+  机制早就有，S4 把它变成常态：自动走 AI 之后一趟几十秒，人这时关程序，页面随窗口析构。壳层 closeEvent 现在
+  排在 `upload_tasks.wait_all(None)` 之后调 `CheckActivity.stop_workers()`（请停、**等到停**，之后 `_closing` 挡住
+  `done` 排队回来想起的新工人）；有工人在跑就先把窗藏起来；`main._run_event_loop` 在 `app.exec()` 之后把上传那份也再等一次。
+  ② **`UploadTask` 连库只接 OSError**：SQLite 那条路抛的是 `sqlite3.OperationalError`，从 `run()` 里漏出去，Qt 只在 stderr
+  打一行英文，页面上「已开始导入…」之后再没有一句话（E 盘正在坏，「unable to open database file」不是假设）。改接一切异常、
+  中文说「X 没做成：原因」。③ **取回云端文件时底栏写着「正在上传」**：`UploadTask.progress` 多一格动词（= 任务 label），
+  底栏与环的 tooltip 都按它写。④ **一枚圈几条上传共用**：先完的那份把圈灭掉、后完的还在传——`progress_done` 改成
+  `_clear_progress_if_idle`，别的还在跑就不清。⑤ **手动模式（框被浮层借走）下核对时按 × 拿掉一份，跑完那份又回到框里、
+  × 点不动**：`_schedule_check` 手动模式原先直接 return，作废逻辑一步没走；结果回来照 `box.files` 原样摆、不看框里此刻
+  还在的。现在手动模式也作废（AI 那种请它停，不补跑，话说「再点一次核对」），结果只摆框里此刻还在的那几份，幽灵行的 ×
+  点了就把那行拿掉。⑥ **AI 那条路出错之后框上一直挂着「1 份文件，正在读…」**：出错 / 作废两条路都把框放下来
+  （`_boxes_stop_reading`）。⑦ 导入挪到线程上之后**切会话会把那张卡片 deleteLater**，`_after_file_import` 第一句就
+  RuntimeError、记文件与接力全跳过——接住它，入库已经成了的事照做；核对页取件那条同理（框被删了要说文件取回来了没地方放）。
+  ⑧ **小窗里 AI 一趟几十秒只有一个圈在转**（页面提示条没借过去）：`current_hint()` 摆到小窗说明行上，没成时也照它说原因，
+  不再说「下面那行」（小窗里没有那行）。⑨ 整批进度会倒退（真发出去的字节比开头 stat 到的多时冒过头再退回）——只往前走；
+  `llm_available` 把「llm.yaml 读不出」说成「缺 base_url / model」（铁律 6）；两份同名文件在框里分不出（撞名的悬停带路径）；
+  整理页拿掉最后一份 / 拿掉空白表之后提示条还挂着上一份的话；退出确认不提正在传的文件（closeEvent 等的是真等，
+  一次 PUT 打断不了，不说人以为退出就取消了）；`state.errorSoft` 补进对比度配对；`get_object` 流式那句原先没有用例钉
+  （复核做了 23 个变异，22 红、这 1 个绿）；七处措辞说的还是老行为（`ai_review.py` 文件头「自动跑那条路仍是零 AI」、
+  `dismiss.py` / `stages.py` 指路「看已忽略」那颗已经不存在的键、`check_drop_box.py` 文件头「不画图形」…）。
+  **复核驳回的，别照着改**：给 `_upload_to_cloud` 也加「对方认不认 progress」的判断（那是给测试假件留的退路，生产函数都认）；
+  `get_object` 对 close-delimited 回应（无 Content-Length 无 chunked）会把半截当成功——OSS 恒带 Content-Length、ERPF 行
+  又核哈希，与 S4 之前的 `.content` 一字不差，留作已知。**没验的**：离屏上 `DiscardZones.show_for` 会让底下那扇带子成为活动窗
+  （`WA_ShowWithoutActivating` 在 offscreen 上不算数），真桌面上没验；悬停才露出来的 × 键盘够不着（清单本来就 NoFocus）。
 
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 

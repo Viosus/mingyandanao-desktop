@@ -137,6 +137,8 @@ DARK: dict[str, str] = {
     "state.warn": "#F0C24B",        # 黄：与橙拉开，警示才跳得出来（压 bg.app ≈ 12:1）
     "state.error": "#ff6b8a",       # 文字用的亮粉（画在暗底上）
     "state.errorBg": "#c0392f",     # 危险按钮的底（配白字 ≈5.3:1；亮粉当底只有 1.9:1）
+    "state.errorSoft": "#3a1f27",   # 淡红底：拖文件出框时屏幕上下「拖到这里丢掉」那两条带子（实色，不透明；
+                                    # 压 text.primary ≈ 11:1，压 state.error 描边 ≈ 4.6:1）
     "text.onDanger": "#ffffff",     # 深红底上的字：两套主题都用白（text.inverse 深色底时是深色，不通用）
     "state.info": "#8277F5",
     # 品牌
@@ -201,6 +203,7 @@ LIGHT: dict[str, str] = {
     "state.warn": "#8a6200",        # 黄的加深版（压白底 ≈ 5.6:1）
     "state.error": "#c2334f",
     "state.errorBg": "#b02a44",     # 浅色主题下的危险按钮底（配白字 ≈6.3:1）
+    "state.errorSoft": "#FDECEE",   # 淡红底（同深色那条：丢文件的带子；压 text.primary ≈ 14:1，压 state.error ≈ 4.7:1）
     "text.onDanger": "#ffffff",
     "state.info": "#5E51E0",
     "brand.green": "#1a8f4d",       # 界面已退休

@@ -68,6 +68,13 @@ _ENDPOINT_RE = re.compile(r"^oss-[a-z0-9-]+\.aliyuncs\.com$")
 _DEFAULT_TTL_S = 900
 _TIMEOUT_S = 60.0
 
+#: 上传报进度的门槛（字节）：不到 1 MiB 的文件一口气发出去，与从前逐字节相同（2026-09-27）。
+#: 小文件分块只会多几次回调、多不了什么信息，而且既有的 MockTransport 用例读的是 `request.content`
+#: ——流式发出去的请求体在 handler 里得先 `request.read()` 才有，小文件照旧发 bytes 就不用改它们。
+_STREAM_MIN = 1 << 20
+#: 流式上传每块多大：256 KiB 一块 → 一份 10 MB 的图纸报 40 次进度，圈看得出在走，回调又不至于刷屏
+_CHUNK = 256 << 10
+
 
 class OssUnavailable(OSError):
     """OSS 连不上 / 没配好 / 上传下载失败。继承 OSError，界面层 except OSError 接得住。"""
@@ -140,6 +147,29 @@ def _content_type_for(key: str) -> str:
     return guessed or "application/octet-stream"
 
 
+def _chunks_with_progress(data: bytes, progress):
+    """把整份字节按 `_CHUNK` 切成一块块交给 httpx，每交出一块之后报一次 (已发, 总)。
+
+    「已发」记的是**交给 httpx 的那一刻**，不是对端确认收到——socket 缓冲区里可能还压着最后几块，
+    但它们的时序差只有毫秒级，圈上看不出来；要精确到对端确认得改 transport，不值。
+    """
+    total = len(data)
+    sent = 0
+    view = memoryview(data)
+    while sent < total:
+        piece = bytes(view[sent:sent + _CHUNK])
+        yield piece
+        sent += len(piece)
+        progress(sent, total)
+
+
+def _int_or_zero(value) -> int:
+    try:
+        return max(0, int(str(value or "0").strip()))
+    except (TypeError, ValueError):
+        return 0
+
+
 class OssClient:
     """一个桶的读写。构造只存参数，不联网；每个方法各自发一次 https 请求。"""
 
@@ -175,8 +205,17 @@ class OssClient:
                             transport=self._transport, follow_redirects=False)
 
     # ---- 操作 ----
-    def put_object(self, key: str, data: bytes, *, content_type: str | None = None) -> None:
-        """上传一个对象。失败抛 OssUnavailable（中文，不含密钥）。"""
+    def put_object(self, key: str, data: bytes, *, content_type: str | None = None,
+                   progress=None) -> None:
+        """上传一个对象。失败抛 OssUnavailable（中文，不含密钥）。
+
+        `progress(已发字节, 总字节)`（2026-09-27 用户「上传的文件如果在上传中，给一个小的环形的进度条」）：
+        给了回调**且**数据不小于 `_STREAM_MIN` 时，请求体改成一块块交给 httpx 的生成器，每发出一块回调一次；
+        显式带 `Content-Length`——httpx 见到可迭代的请求体缺省会换成 chunked 编码，而 OSS 的 PUT 不收
+        chunked，签名也是按整段算的。Content-MD5 照旧按**整份字节**先算好（签名要它，一个字节没变）。
+        小文件、或者没人要进度时，发的还是从前那一份 bytes；小文件传成之后回调一次 (总, 总)，
+        让进度圈也能走到头。回调在**发请求的线程上**被调，调用方别在里面碰控件。
+        """
         ctype = content_type or _content_type_for(key)
         content_md5 = base64.b64encode(hashlib.md5(data).digest()).decode("ascii")  # noqa: S324 - OSS 完整性校验要 md5
         date = format_datetime(datetime.now(timezone.utc), usegmt=True)
@@ -187,13 +226,22 @@ class OssClient:
             "Authorization": self._authorization("PUT", key, date,
                                                  content_md5=content_md5, content_type=ctype),
         }
+        total = len(data)
+        streamed = progress is not None and total >= _STREAM_MIN
+        if streamed:
+            headers["Content-Length"] = str(total)
+            body = _chunks_with_progress(data, progress)
+        else:
+            body = data
         try:
             with self._client() as client:
-                resp = client.put(self._url(key), content=data, headers=headers)
+                resp = client.put(self._url(key), content=body, headers=headers)
         except httpx.HTTPError as exc:
             raise OssUnavailable("连不上云存储，文件没上传成功，请检查网络后重试。") from exc
         if resp.status_code not in (200, 201):
             raise OssUnavailable(f"云存储拒绝了这次上传（返回 {resp.status_code}），文件没上传成功。")
+        if progress is not None and not streamed:
+            progress(total, total)
 
     def object_exists(self, key: str) -> bool:
         date = format_datetime(datetime.now(timezone.utc), usegmt=True)
@@ -209,17 +257,28 @@ class OssClient:
             return False
         raise OssUnavailable(f"云存储返回了 {resp.status_code}，查不了文件在不在。")
 
-    def get_object(self, key: str) -> bytes:
+    def get_object(self, key: str, *, progress=None) -> bytes:
+        """下载一个对象的全部字节。`progress(已收字节, 总字节)` 每收到一段回调一次（2026-09-27）；
+        总字节取响应头 Content-Length，没有就是 0（调用方按「不知道多大」处理，别除它）。"""
         date = format_datetime(datetime.now(timezone.utc), usegmt=True)
         headers = {"Date": date, "Authorization": self._authorization("GET", key, date)}
         try:
             with self._client() as client:
-                resp = client.get(self._url(key), headers=headers)
+                with client.stream("GET", self._url(key), headers=headers) as resp:
+                    if resp.status_code != 200:
+                        raise OssUnavailable(
+                            f"云存储返回了 {resp.status_code}，文件没下载下来（可能已被删）。")
+                    total = _int_or_zero(resp.headers.get("content-length"))
+                    parts: list[bytes] = []
+                    got = 0
+                    for piece in resp.iter_bytes():
+                        parts.append(piece)
+                        got += len(piece)
+                        if progress is not None:
+                            progress(got, total)
         except httpx.HTTPError as exc:
             raise OssUnavailable("连不上云存储，文件没下载下来，请检查网络后重试。") from exc
-        if resp.status_code != 200:
-            raise OssUnavailable(f"云存储返回了 {resp.status_code}，文件没下载下来（可能已被删）。")
-        return resp.content
+        return b"".join(parts)
 
     def delete_object(self, key: str) -> None:
         """删一个对象。只给运维 / 冒烟收尾用——业务流程不删云端备份。"""

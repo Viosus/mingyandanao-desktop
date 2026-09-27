@@ -92,8 +92,15 @@ def import_paths(
     customer: str = "",
     order_id: int | None = None,
     order_no: str = "",
+    progress=None,
 ) -> tuple[list[ImportResult], str, bool]:
     """导入若干文件到某一单名下。返回 (逐份结果, 中文汇总, 有没有真解析出东西)。
+
+    `progress(已传字节, 总字节, 正在传的文件名)`（2026-09-27 用户「上传的文件如果在上传中，给一个小的
+    环形的进度条说明进度」）：总字节 = 这批文件在磁盘上的大小之和，先算好；每份文件上云时把它自己的
+    (已发, 总) 平移成整批的位置报出去，**每份处理完（不管传没传、成没成）再报一次「这份算完了」**——
+    云上已有同键、云存储没配、文件太小一口气发完这几条路都不会逐块回调，不补这一下圈就走不到头。
+    于是回调单调递增、最后一次恰是 (总, 总)。回调在**跑导入的线程上**被调，别在里面碰控件。
 
     2026-09-08 从 `activity/orders_activity.import_paths` 抽出来：用户要求核对页也要有
     「订单云文件夹」的导入口，两页要走**同一条路、说同一套话**——一份文件在哪个页面导入，
@@ -111,15 +118,38 @@ def import_paths(
     results: list[ImportResult] = []
     parsed_any = False
     failed = 0
-    for p in paths:
+    sizes = [_size_of(p) for p in paths]
+    total = sum(sizes)
+    done_before = 0
+    reported = [0]
+
+    def emit(done: int, name: str) -> None:
+        # 整批的进度**只往前走**：上传时真发出去的字节数可能比开头 stat 到的大（文件在这几秒里长了、
+        # 或磁盘上的字节与 upload_file 读到的不一样），那时按份平移会先冒过头、这份完了又退回来
+        reported[0] = max(reported[0], min(total, max(0, int(done))))
+        progress(reported[0], total, name)
+
+    for p, size in zip(paths, sizes):
+        name = Path(p).name
+        per_file = None
+        if progress is not None:
+            def per_file(sent, _file_total, _base=done_before, _name=name):
+                # 一份文件自己的 (已发, 总) 平移到整批里；只往前走，不因某一块回调晚到而倒退
+                emit(_base + max(0, int(sent)), _name)
         try:
-            res = import_file(conn, p, parse=True, customer=customer, order_id=order_id)
+            res = import_file(conn, p, parse=True, customer=customer, order_id=order_id,
+                              progress=per_file)
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
 
             print(f"[import] 导入异常 {p}: {exc!r}", file=sys.stderr, flush=True)
-            lines.append(f"{Path(p).name}：导入时出错了，请重试；若反复出现请联系管理员")
+            lines.append(f"{name}：导入时出错了，请重试；若反复出现请联系管理员")
             failed += 1
+            res = None
+        done_before += size
+        if progress is not None:
+            emit(done_before, name)                 # 这份算完了（传没传都一样，见文件头）
+        if res is None:
             continue
         results.append(res)
         lines.append(res.message)
@@ -151,6 +181,14 @@ def import_paths(
                  + "；".join(f"{why}（{k} 份）" for why, k in
                              sorted(why_counts.items(), key=lambda kv: -kv[1])))
     return results, head + "。" + " ".join(lines) + elsewhere_note(conn, results, order_id), parsed_any
+
+
+def _size_of(path) -> int:
+    """文件在磁盘上多大；不存在 / 读不了按 0 算（导入那一步会自己说「找不到文件」）。"""
+    try:
+        return max(0, int(Path(path).stat().st_size))
+    except OSError:
+        return 0
 
 
 def landed_orders(results: list[ImportResult]) -> list[int]:
@@ -188,10 +226,12 @@ def import_file(
     order_id: int | None = None,
     source_id: int | None = None,
     customer: str = "",
+    progress=None,
 ) -> ImportResult:
     """导入一份文件。`parse=False` 即「只登记档案」。
 
     `customer`：归到哪个客户名下（接单页选着客户导入时传；见文件头口径 5）。
+    `progress(已发字节, 总字节)`：只交给上云那一步（`blobs.upload_file`），解析不报进度。
     """
     src = Path(path)
     if not src.is_file():
@@ -205,7 +245,7 @@ def import_file(
 
     if not parse or not can_auto_parse(fmt):
         return _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                              asked_to_parse=parse, customer=customer)
+                              asked_to_parse=parse, customer=customer, progress=progress)
 
     try:
         if fmt == "xlsx":
@@ -213,19 +253,19 @@ def import_file(
             from bll.sources.customers_xlsx import sniff_customer_workbook
 
             if sniff_customer_workbook(src):
-                return _import_customers(conn, src, fmt, source_id)
+                return _import_customers(conn, src, fmt, source_id, progress=progress)
         if fmt in ("xls", "xlsx"):
             sniffed, parsed = _sniff_xls(src, doc_kind)
             if sniffed == "contract":
                 # order_id 只在合同上没有合同号时才用得上（contract_order_id）
                 return _import_contract(conn, src, fmt, source_id, contract=parsed,
-                                        order_id=order_id)
+                                        order_id=order_id, progress=progress)
             if sniffed == "material_list":
                 return _import_material(conn, src, fmt, order_id, source_id, ml=parsed,
-                                        customer=customer)
+                                        customer=customer, progress=progress)
             # 两个解析器都读不出东西 → 如实说读不出，绝不硬塞给某个解析器
             res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                                 asked_to_parse=False, customer=customer)
+                                 asked_to_parse=False, customer=customer, progress=progress)
             res.message = (f"{src.name}：这份表格里既没读出合同价档、也没读出料单明细，"
                            f"已只登记档案。请人工确认它是什么单据。")
             return res
@@ -240,20 +280,20 @@ def import_file(
             if fmt == "pdf_text" and is_contract_pdf(src):
                 return _import_contract(conn, src, fmt, source_id,
                                         contract=parse_contract_pdf(src),
-                                        order_id=order_id)
+                                        order_id=order_id, progress=progress)
             return _import_task_sheets(conn, src, fmt, doc_kind, order_id, source_id,
-                                       customer=customer)
+                                       customer=customer, progress=progress)
         if fmt == "docx":
             # docx 此前是死胡同：配置说 auto_parse.docx=true、按文件名判成料单，
             # 却没有任何分支处理它，最后吐一句没头没尾的「已登记档案（没有解析内容）」
             # （2026-08-30 实测）。现在如实分两种：读得出文字就登记全文供检索，
             # 但**明说表格结构读不出来**；这不是解析失败，是能力边界。
             return _import_docx(conn, src, doc_kind, order_id, source_id,
-                                customer=customer)
+                                customer=customer, progress=progress)
     except ValueError as exc:
         # 解析器说不认识这份文件：如实转述，仍把档案登记上
         res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                             asked_to_parse=False, customer=customer)
+                             asked_to_parse=False, customer=customer, progress=progress)
         res.message = f"解析不了这份文件（{exc}），已只登记档案。"
         return res
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
@@ -261,12 +301,12 @@ def import_file(
 
         print(f"[import] {src.name} 解析异常: {exc!r}", file=sys.stderr, flush=True)
         res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                             asked_to_parse=False, customer=customer)
+                             asked_to_parse=False, customer=customer, progress=progress)
         res.message = "解析这份文件时出错了，已只登记档案；请人工确认文件内容。"
         return res
 
     return _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                          asked_to_parse=parse, customer=customer)
+                          asked_to_parse=parse, customer=customer, progress=progress)
 
 
 # ---------------------------------------------------------------- 判这是什么单据
@@ -308,13 +348,14 @@ def _sniff_xls(src: Path, name_hint: str) -> tuple[str, object]:
 
 def _register_only(conn, src: Path, fmt: str, doc_kind: str,
                    order_id, source_id, *, asked_to_parse: bool,
-                   customer: str = "") -> ImportResult:
+                   customer: str = "", progress=None) -> ImportResult:
     fid = stores.register_file(
         conn, src_path=src, kind=fmt, order_id=order_id,
         parse_status="registered")
     _tag_file(conn, fid, doc_kind=doc_kind, source_id=source_id, src=src,
               customer=customer)
-    cloud_note = _upload_and_log(conn, fid, src, _customer_of(conn, order_id) or customer)
+    cloud_note = _upload_and_log(conn, fid, src, _customer_of(conn, order_id) or customer,
+                                 progress=progress)
     conn.commit()
 
     if asked_to_parse and not can_auto_parse(fmt):
@@ -328,7 +369,7 @@ def _register_only(conn, src: Path, fmt: str, doc_kind: str,
                         order_id=order_id, parsed=False, cloud_note=cloud_note)
 
 
-def _import_customers(conn, src: Path, fmt: str, source_id) -> ImportResult:
+def _import_customers(conn, src: Path, fmt: str, source_id, *, progress=None) -> ImportResult:
     """入库一份 ERP 客户资料表：客户档案逐条 upsert，文件本身登记为 customer_list（不归档到某客户）。"""
     from bll.sources.customers_xlsx import import_customer_workbook
 
@@ -337,7 +378,7 @@ def _import_customers(conn, src: Path, fmt: str, source_id) -> ImportResult:
     result = import_customer_workbook(conn, src)
     # 客户清单也要上云（2026-09-12 补）：它不归档到某个客户目录，于是一直没走 `_archive`，
     # 也就从来没上过云——别的机器和 AI 只能看见一条指向本机路径的记录。
-    cloud_note = _upload_to_cloud(conn, fid)
+    cloud_note = _upload_to_cloud(conn, fid, progress=progress)
     conn.commit()
     return ImportResult(True, fid, f"{src.name}：{result['message']}", fmt=fmt,
                         doc_kind="customer_list", order_id=None, parsed=True,
@@ -383,7 +424,7 @@ def contract_order_id(conn, src: Path, contract, order_id: int | None) -> tuple[
 
 
 def _import_contract(conn, src: Path, fmt: str, source_id, *, contract,
-                     order_id: int | None = None) -> ImportResult:
+                     order_id: int | None = None, progress=None) -> ImportResult:
     """入库一份合同。`contract` 是分流时已经解析好的对象（不重复解析）。
 
     `order_id` 只在**合同上没有合同号**时才用得上（见 `contract_order_id`）——
@@ -404,7 +445,7 @@ def _import_contract(conn, src: Path, fmt: str, source_id, *, contract,
     # 读出来的原值留一份快照：contracts 表没有列的字段（提货方式、条款原文）靠它才不丢，
     # 「从文件读出来的信息」面板也读它（bll/readout.py 文件头）
     readout.save_readout(conn, fid, readout.contract_snapshot(contract, piece_lines=lines))
-    cloud_note = _upload_and_log(conn, fid, src, contract.customer)
+    cloud_note = _upload_and_log(conn, fid, src, contract.customer, progress=progress)
     conn.commit()
 
     piece_note = f"，另存逐片明细 {lines} 行" if lines else ""
@@ -445,7 +486,7 @@ def save_contract_pieces(conn, src: Path, fmt: str, order_id, file_id) -> int:
 
 
 def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
-                     ml, customer: str = "") -> ImportResult:
+                     ml, customer: str = "", progress=None) -> ImportResult:
     """入库一份料单。`ml` 是 _sniff_xls 已经解析好的对象（不重复解析）。"""
     fid = stores.register_file(conn, src_path=src, kind="material_xls", order_id=order_id)
     _tag_file(conn, fid, doc_kind="material_list", source_id=source_id, src=src,
@@ -453,7 +494,8 @@ def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
     stores.save_material_list(conn, ml, order_id=order_id, file_id=fid)
     readout.save_readout(conn, fid, readout.material_snapshot(ml))
     n = sum(len(s.lines) for s in ml.sheets)
-    cloud_note = _upload_and_log(conn, fid, src, _customer_of(conn, order_id) or customer)
+    cloud_note = _upload_and_log(conn, fid, src, _customer_of(conn, order_id) or customer,
+                                 progress=progress)
     conn.commit()
 
     price_note = "带单价" if ml.has_price else "无单价（下车间版）"
@@ -468,13 +510,14 @@ def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
 
 
 def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
-                        order_id, source_id, *, customer: str = "") -> ImportResult:
+                        order_id, source_id, *, customer: str = "",
+                        progress=None) -> ImportResult:
     from bll.parsers.pdf_task_sheet import parse_task_sheets
 
     sheets = parse_task_sheets(src)
     if not sheets:
         res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                             asked_to_parse=False, customer=customer)
+                             asked_to_parse=False, customer=customer, progress=progress)
         res.message = f"{src.name}：这份 PDF 里没读出生产任务单，已只登记档案。"
         return res
 
@@ -498,7 +541,8 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
     file_order = order_id if order_id is not None else (next(iter(adopted)) if len(adopted) == 1 else None)
     if file_order is not None and order_id is None:
         conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (file_order, fid))
-    cloud_note = _upload_and_log(conn, fid, src, _customer_of(conn, file_order) or customer)
+    cloud_note = _upload_and_log(conn, fid, src, _customer_of(conn, file_order) or customer,
+                                 progress=progress)
     conn.commit()
 
     # 备注在这里才真正「接住」（用户反馈第 19、1 条）：拆槽位回填 + 给话术库播种。
@@ -552,7 +596,7 @@ def _backfill_remarks(conn) -> str:
 
 
 def _import_docx(conn, src: Path, doc_kind: str, order_id, source_id, *,
-                 customer: str = "") -> ImportResult:
+                 customer: str = "", progress=None) -> ImportResult:
     from bll.parsers.docx_io import docx_full_text
 
     try:
@@ -560,7 +604,7 @@ def _import_docx(conn, src: Path, doc_kind: str, order_id, source_id, *,
     except Exception:  # noqa: BLE001 - 读不了按普通登记走
         text = ""
     res = _register_only(conn, src, "docx", doc_kind, order_id, source_id,
-                         asked_to_parse=False, customer=customer)
+                         asked_to_parse=False, customer=customer, progress=progress)
     if text.strip():
         res.message = (f"{src.name}：已登记档案并读出 {len(text)} 字文字。"
                        "Word 里的表格结构还认不出料单的列，明细没有入库——"
@@ -592,7 +636,7 @@ def _tag_file(conn, file_id: int, *, doc_kind: str, source_id, src: Path,
         conn.execute("UPDATE files SET customer = ? WHERE id = ?", (customer, file_id))
 
 
-def _upload_and_log(conn, file_id: int, src: Path, customer: str) -> str:
+def _upload_and_log(conn, file_id: int, src: Path, customer: str, progress=None) -> str:
     """上云 + 记一笔变更日志。返回没上成云的中文原因（上成了是空串）。
 
     **2026-09-15 起不再在本机留备份**（用户「本机备份目录去掉」）：在此之前这里还会把原件
@@ -603,7 +647,7 @@ def _upload_and_log(conn, file_id: int, src: Path, customer: str) -> str:
     上云失败**不拦流程**：单机没配云存储的厂照样要能导入，`oss_key` 留空、日后补传；
     但**原因要带回去**，由 `import_paths` 汇总时点名说并叮嘱原件别删别搬（铁律 3）。
     """
-    cloud_note = _upload_to_cloud(conn, file_id)
+    cloud_note = _upload_to_cloud(conn, file_id, progress=progress)
     # 变更日志（2026-09-07）：导入记一笔，挂在所属单号下；写失败不抛
     try:
         from bll.store import changelog
@@ -617,16 +661,20 @@ def _upload_and_log(conn, file_id: int, src: Path, customer: str) -> str:
     return cloud_note
 
 
-def _upload_to_cloud(conn, file_id: int) -> str:
+def _upload_to_cloud(conn, file_id: int, progress=None) -> str:
     """把这份文件传到 OSS（2026-09-06 所有文件上云）。
 
     返回**没上成的中文原因**（上成了返回空串）。失败绝不抛、不拦入库，
     但也绝不闷声——2026-09-12 起原因会跟着导入汇总说给人听。
+    `progress` 只在给了的时候才往下传（几处用例把 `upload_file` 换成了不认这个参数的假件）。
     """
     try:
         from bll.store import blobs
 
-        ok, said = blobs.upload_file(conn, file_id)
+        if progress is None:
+            ok, said = blobs.upload_file(conn, file_id)
+        else:
+            ok, said = blobs.upload_file(conn, file_id, progress=progress)
         return "" if ok else said
     except Exception as exc:  # noqa: BLE001 - 上云是锦上添花，任何异常都不该拦住入库
         import sys

@@ -21,6 +21,12 @@
 - `notice(text, ms)`：几秒钟的一句话（「没有可返回的上一页」），过时自动回到原来那句，
   报警亮着时只在报警文字上短暂替换、不改报警状态。
 条上显示的永远是 `_compose()` 算出来的那一句，谁都不直接 setText。
+
+上传进度（2026-09-27 #13b，用户「上传的文件如果在上传中，给一个小的环形的进度条说明进度」）
+---------------------------------------------------------------------------------------
+右半边、统计那句左边，一枚 `RingProgress` 环 + 一句短字（「正在上传 料单.xls　35%」），全文进 tooltip。
+壳层把 `set_progress` / `clear_progress` 注到每一页的 `progress_sink` / `progress_done` 上，
+上传线程的进度信号排队送到这里（本方法只在主线程被调）。没在传时两件都藏着，不占地方。
 """
 
 from __future__ import annotations
@@ -30,6 +36,10 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style
+from ui.widgets.ring_progress import RingProgress
+
+#: 底栏上文件名最多露几个字，再长从中间省略（全名在 tooltip 里）
+_LABEL_MAX = 18
 
 #: 「没有可返回的上一页」这类一句话在条上停多久（毫秒）
 _NOTICE_MS = 4000
@@ -58,6 +68,14 @@ class FooterBar(QFrame):
         self._alarm_text.setObjectName("alarmText")
         layout.addWidget(self._alarm_text)
         layout.addStretch()
+
+        # 上传进度（见文件头）：环 + 短字，没在传时藏着
+        self._ring = RingProgress(size=T.px(16))
+        layout.addWidget(self._ring, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self._ring_text = QLabel("")
+        self._ring_text.setObjectName("footerRingText")
+        self._ring_text.hide()
+        layout.addWidget(self._ring_text)
 
         # **初始文字必须是「还不知道」，不能是一句结论**（2026-09-15 用户报「为什么一直显示
         # 数据库未连接」的根因）：原先写死「数据库未连接」，而 `refresh_footer_stats` 只在
@@ -107,6 +125,39 @@ class FooterBar(QFrame):
             self.stats_clicked.emit()
             return
         super().mousePressEvent(event)
+
+    # ---- 右边：上传进度 ----
+
+    def set_progress(self, done: int, total: int, label: str = "", verb: str = "") -> None:
+        """上传走到 `done / total`（字节）。`total <= 0` 等于没东西可显示，环与字都藏起来。
+        `verb` 是这一趟在干什么（`UploadTask.progress` 第四格）：取回云端文件时不许写「正在上传」。"""
+        self._ring.set_progress(done, total, label, verb)
+        if self._ring.isHidden():
+            self._ring_text.setText("")
+            self._ring_text.setToolTip("")
+            self._ring_text.hide()
+            return
+        pct = int(round(self._ring.fraction * 100))
+        name = _shorten(str(label or ""))
+        verb = str(verb or "正在上传")
+        self._ring_text.setText(f"{verb} {name}　{pct}%" if name else f"{verb}　{pct}%")
+        self._ring_text.setToolTip(self._ring.tooltip_text())
+        self._ring_text.show()
+
+    def clear_progress(self) -> None:
+        """传完了 / 没在传：环与字都藏起来（上传任务的 `finished` 接这里）。"""
+        self._ring.clear()
+        self._ring_text.setText("")
+        self._ring_text.setToolTip("")
+        self._ring_text.hide()
+
+    @property
+    def progress_showing(self) -> bool:
+        return not self._ring.isHidden()
+
+    @property
+    def progress_text(self) -> str:
+        return self._ring_text.text()
 
     # ---- 左边：状态 / 报警 / 一句话 ----
 
@@ -165,3 +216,12 @@ class FooterBar(QFrame):
     @property
     def status_text(self) -> str:
         return self._status
+
+
+def _shorten(name: str) -> str:
+    """文件名太长从中间省略；全名在 tooltip 里，条上那句不许把整条底栏撑爆。"""
+    if len(name) <= _LABEL_MAX:
+        return name
+    head = _LABEL_MAX // 2
+    tail = _LABEL_MAX - head - 1
+    return name[:head] + "…" + name[-tail:]

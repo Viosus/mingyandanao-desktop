@@ -228,6 +228,9 @@ def selftest_menu_targets(window) -> list:
         # 核对页点核对框弹的「从哪儿选文件」（2026-09-11 新加的菜单，同样进闸门）
         ("核对页『点核对框』", getattr(window, "_pages", {}).get("check"),
          "show_box_menu"),
+        # 核对页右上角「···」（2026-09-27 把「刷新 / 订单云文件夹 / 看已忽略 / AI 核对」四颗键
+        # 收进一个菜单，右上角只剩「增加核对框」）：导入文件到这一单 / 刷新库里的核对结果 / 看已忽略的发现
+        ("核对页『···』", getattr(window, "_pages", {}).get("check"), "show_page_menu"),
         # 整理页点左边那个「要转的文件」框弹的菜单（2026-09-15 转格式界面重做时新加）
         ("整理页『点要转的文件框』", getattr(window, "_pages", {}).get("format"),
          "_show_source_menu"),
@@ -411,9 +414,11 @@ def _run_event_loop(app) -> int:
     不设时限：上限由请求自己的超时兜着（同 closeEvent 那一处）。
     """
     rc = app.exec()
-    from activity import brain_tasks
+    from activity import brain_tasks, upload_tasks
 
     brain_tasks.wait_all(None)
+    # 上传 / 导入任务同一条理由（2026-09-27 #13b）：页面 on_done 里起的新任务可能漏过 closeEvent 那一次等
+    upload_tasks.wait_all(None)
     return rc
 
 

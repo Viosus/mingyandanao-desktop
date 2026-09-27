@@ -129,6 +129,7 @@ def contrast(fg: str, bg: str) -> float:
 # 正文类 4.5:1；大字/次要文字/边框 3.0:1。
 CONTRAST_PAIRS = [
     ("text.primary", "bg.app", 4.5, "正文 on 页面底"),
+    ("text.primary", "state.errorSoft", 4.5, "拖丢区文字 on 淡红底"),
     ("text.primary", "bg.panel", 4.5, "正文 on 面板"),
     ("text.primary", "bg.card", 4.5, "正文 on 卡片"),
     ("text.primary", "bg.input", 4.5, "输入框文字"),

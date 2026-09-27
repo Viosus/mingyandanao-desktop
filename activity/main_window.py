@@ -49,7 +49,14 @@
   没保存的草稿先问（× / Alt+F4 / 任务栏关闭这几条窗口系统发来的，与菜单「退出」共用 `_ask_to_exit`；
   代码里调的 `close()` 不问，见 `_closing_from_window_system`）→ 打开 `brain_tasks` 的「正在退出」开关
   → 各页 `on_leave` → 关单独窗口、等快速跳转 → 有明言大脑任务在跑就先把主窗口、眼睛、小窗、四个泡藏起来
-  → `wait_all(None)` → 对话、补传线程 → 眼睛 dispose。`main.py` 在 `app.exec()` 之后再 `wait_all(None)` 一次。
+  → `wait_all(None)` → 上传任务 `upload_tasks.wait_all(None)`（2026-09-27 #13b，紧跟明言大脑那一步；上传不可
+  中途打断，上限由每次请求 60 秒的超时兜着）→ 核对页的两种工人 `stop_workers()`（页面的子 QThread，
+  自动走 AI 之后一趟几十秒是常态）→ 对话、补传线程 → 眼睛 dispose。`main.py` 在 `app.exec()` 之后
+  把明言大脑与上传两份 `wait_all(None)` 各再等一次。
+- **上传进度交给底栏**（2026-09-27 #13b）：每一页都注入 `progress_sink = 底栏.set_progress` 与
+  `progress_done = _clear_progress_if_idle`（还有别的上传在跑就不清——一枚圈是共用的，先完的那份
+  不许把后完那份的圈灭掉），页面把导入 / 上传交给 `activity/upload_tasks.run_import`，
+  线程上的进度信号排队送到底栏那枚环形进度上；页面自己不画进度。
 - **页面进出单独窗口也算进门 / 离开**：`open_in_window` 把一页从别页拎出来（它不是栈的当前页）时补一次
   `on_enter(None)`；`_return_page` 放回栈里、它不是当前页时补一次 `on_leave()`（客户、会话记录两页的
   「本页露着」全靠这两个钩子）。
@@ -324,6 +331,10 @@ class MainWindow(QMainWindow):
             # 壳层 → 页面：「当前单」由资源页决定，其他页经壳层问它
             if hasattr(page, "context_provider"):
                 page.context_provider = self.order_context
+            # 壳层 → 页面：上传进度画在底栏那枚环上（2026-09-27 #13b，见文件头）。每一页都给，
+            # 页面用 `getattr(self, "progress_sink", None)` 取——单独建页面的用例里没有壳层
+            page.progress_sink = self._footer.set_progress
+            page.progress_done = self._clear_progress_if_idle
             # 表格右键的「问 AI」（用户反馈第 7 条）：填进输入框，不自动发送
             page.ask_ai.connect(self._ask_ai)
             # 页面里面那一层变了（进文件夹 / 开编辑区 / 回列表）：「返回」键亮不亮跟着重算（2026-09-25）
@@ -1567,6 +1578,13 @@ class MainWindow(QMainWindow):
         busy = brain_tasks.busy_reason()
         if busy:
             warns.append(self._write_wait_note(busy))
+        # 有文件正往云端传时也要说（2026-09-27 #13b）：closeEvent 会等它传完再退（一次 PUT 打断不了，
+        # 半份不记键），只是这一次的结果不再显示——照实说，别让人以为退出就把它取消了
+        from activity import upload_tasks
+
+        uploading = upload_tasks.busy_reason()
+        if uploading:
+            warns.append(f"{uploading}还没传完，退出前会等它传完（最多约 60 秒），这一次的结果不再显示。")
         # 有页面攥着没保存的改动（客户页的草稿）也要说——退出就没了（P8a 复核 R2#14）
         for said in (self._unsaved_reasons() if unsaved is None else unsaved):
             warns.append(f"{said}，退出就丢了。")
@@ -1574,6 +1592,17 @@ class MainWindow(QMainWindow):
         if warns:
             body = "\n".join(warns) + "\n\n" + body
         return bool(ask(self, "提示", body, confirm_text="退出"))
+
+    def _clear_progress_if_idle(self) -> None:
+        """底栏那枚进度圈只有一枚、几条上传共用：一条跑完时别的还在跑就不清（它下一次报进度会接着画）。
+
+        `finished` 送到这里时那条线程已经 `isFinished()`，`busy_reason()` 只数还在跑的，所以数的正是「别的」。
+        """
+        from activity import upload_tasks
+
+        if upload_tasks.busy_reason():
+            return
+        self._footer.clear_progress()
 
     @staticmethod
     def _closing_from_window_system(event) -> bool:
@@ -1656,7 +1685,11 @@ class MainWindow(QMainWindow):
         # **眼睛头上的小窗和四个泡也一起藏**（C33）：它们是桌面上的顶层窗，原先要等到下面 dispose 才藏，
         # 等待期间界面线程堵在 wait_all 里，小窗挂在桌面上一动不动、点不了。这里只藏；小窗借走的
         # 那几件仍由 dispose 在等完之后还回去（同「关窗必须交还」那条）
-        if brain_tasks.live_tasks():
+        from activity import upload_tasks
+
+        check_page = self._pages.get("check")
+        check_busy = bool(check_page is not None and check_page.workers_running())
+        if brain_tasks.live_tasks() or upload_tasks.live_tasks() or check_busy:
             self.hide()
             for name in ("_eye", "_dock", "_bubbles"):
                 widget = getattr(self, name, None)
@@ -1667,6 +1700,15 @@ class MainWindow(QMainWindow):
                 except RuntimeError:
                     pass
         brain_tasks.wait_all(None)
+        # 上传 / 导入任务（2026-09-27 #13b）紧跟其后，同一条理由：进程退出时析构一条还在跑的 QThread
+        # 就是 qFatal，所以等到全停；上传不可中途打断，上限由每次请求自己的 60 秒超时兜着
+        upload_tasks.wait_all(None)
+        # 核对页的两种工人（按框核对 / 按库里那一单核对）是页面的子 QThread（2026-09-27 S4 复核抓到的）：
+        # 放进框就自动走 AI 之后，一次模型调用几十秒是常态，人这时关程序，页面随窗口析构、
+        # 里面还在跑的 QThread 跟着被析构就是 0xC0000409。同上一条的理由等到它停（模型那头
+        # 收到下一片就停，连接那一段由请求自己的超时兜着）
+        if check_page is not None:
+            check_page.stop_workers()
         worker = getattr(self._chat, "_worker", None)
         if worker is not None and worker.isRunning():
             worker.requestInterruption()

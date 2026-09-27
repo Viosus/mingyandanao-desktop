@@ -109,6 +109,29 @@ def test_drops_are_merged_into_one_run(monkeypatch, tmp_path) -> None:
     assert page._debounce.isActive()                          # noqa: SLF001
 
 
+def test_debounce_is_short_for_modules_and_long_for_ai(monkeypatch, tmp_path) -> None:
+    """合并连续拖入的那一拍分两档（2026-09-27 模型可用就缺省走 AI）：模块 250ms、AI 1500ms
+    ——AI 一趟十几秒到一分钟，人拖第二份慢半拍就白跑一趟；模块一趟一两秒，多等没意义。"""
+    from activity import check_activity as ca
+    from bll.ai import availability
+
+    page = _page(monkeypatch, tmp_path, ctx=_CTX)
+    monkeypatch.setattr(page, "run_box_check", lambda: "")
+    monkeypatch.setattr(availability, "llm_available",
+                        lambda *a, **k: (False, "模型是演示（mock）模式"))
+    f = tmp_path / "a.xls"
+    f.write_bytes(b"x")
+    page._boxes[0].add_paths([str(f)])                        # noqa: SLF001
+    assert page._debounce.interval() == ca._DEBOUNCE_MS == 250   # noqa: SLF001
+    page._debounce.stop()                                     # noqa: SLF001
+    monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (True, ""))
+    g = tmp_path / "b.xls"
+    g.write_bytes(b"y")
+    page._boxes[1].add_paths([str(g)])                        # noqa: SLF001
+    assert page._debounce.isActive()                          # noqa: SLF001
+    assert page._debounce.interval() == ca._AI_DEBOUNCE_MS == 1500   # noqa: SLF001
+
+
 def test_same_file_twice_counts_once(monkeypatch, tmp_path) -> None:
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
     f = tmp_path / "料单.xls"

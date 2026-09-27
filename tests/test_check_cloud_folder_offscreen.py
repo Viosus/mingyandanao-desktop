@@ -51,17 +51,28 @@ _CTX = {"order_id": 1, "order_no": "JX-1", "doc_no": "",
         "customer": "河北金昌达玻璃制品有限公司", "project": "一期"}
 
 
-def test_button_exists_on_the_check_page(monkeypatch, tmp_path):
+def _import_action(menu):
+    return next(a for a in menu.actions() if a.text().startswith("导入文件到这一单"))
+
+
+def test_import_lives_in_the_page_menu_not_a_button(monkeypatch, tmp_path):
+    """2026-09-27 右上角只剩「增加核对框」：「订单云文件夹」那颗键没了，导入口收进「···」
+    （`show_page_menu`），与「刷新库里的核对结果」「看已忽略的发现」同一个菜单。"""
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
-    assert page._folder_btn.text() == "订单云文件夹"      # noqa: SLF001
+    assert not hasattr(page, "_folder_btn")
+    assert page._more_btn.accessibleName() == "这一页的其他操作"   # noqa: SLF001
+    menu = page.show_page_menu()
+    texts = [a.text() for a in menu.actions()]
+    assert texts == ["导入文件到这一单…", "刷新库里的核对结果", "看已忽略的发现"], texts
+    assert _import_action(menu).isEnabled()
 
 
-def test_folder_tooltip_describes_what_importing_does_now(monkeypatch, tmp_path):
-    """tooltip 照现在的行为说（P9 文档审计查出）：原先写「归档到客户/项目/合同号 三层」，
+def test_import_tooltip_describes_what_importing_does_now(monkeypatch, tmp_path):
+    """悬停说明照现在的行为说（P9 文档审计查出）：原先写「归档到客户/项目/合同号 三层」，
     而本机 archive/ 目录 2026-09-15 已随「本机盘的接口全部弃用」删掉——导入不再往本机
     复制一份，记录里只有原件那一条路径。照旧那么写，人会去本机找一个不存在的目录。"""
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
-    tip = page._folder_btn.toolTip()                     # noqa: SLF001
+    tip = _import_action(page.show_page_menu()).toolTip()
     assert "归档" not in tip and "三层" not in tip, tip
     assert "传上云" in tip and "本机不再另存一份" in tip, tip
     # 合同按自己写的合同号归单（口径 5），另落一单是常态——事前就要说
@@ -69,12 +80,18 @@ def test_folder_tooltip_describes_what_importing_does_now(monkeypatch, tmp_path)
     assert "重跑" in tip, tip
 
 
-def test_no_order_locked_says_so_and_points_the_way(monkeypatch, tmp_path):
-    """没锁定单号时不弹菜单、不猜是哪一单，如实说并给去资源页（原接单页）的入口。"""
+def test_no_order_locked_greys_the_import_and_says_why(monkeypatch, tmp_path):
+    """没锁定单号时不猜是哪一单：导入那条**置灰并在悬停里说为什么**、指去资源页（原接单页）；
+    菜单本身照样弹（另外两条与单号无关）。"""
     page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
-    assert page.show_folder_menu() is None
-    said = page._hint.text()                             # noqa: SLF001
-    assert "还没锁定合同号" in said and "资源页" in said
+    menu = page.show_folder_menu()          # 老名字仍然是同一个菜单
+    assert menu is not None
+    act = _import_action(menu)
+    assert not act.isEnabled()
+    assert "还没锁定合同号" in act.toolTip() and "资源页" in act.toolTip(), act.toolTip()
+    assert menu.toolTipsVisible(), "灰着的那条要能把原因悬停出来"
+    others = [a for a in menu.actions() if a is not act]
+    assert others and all(a.isEnabled() for a in others)
 
 
 def test_menu_offers_only_the_import_route(monkeypatch, tmp_path):
@@ -84,7 +101,8 @@ def test_menu_offers_only_the_import_route(monkeypatch, tmp_path):
     menu = page.show_folder_menu()
     assert menu is not None
     texts = [a.text() for a in menu.actions()]
-    assert texts == ["导入文件到这一单"]
+    assert [t for t in texts if "导入" in t] == ["导入文件到这一单…"]
+    assert not any("文件夹" in t or "已链接" in t for t in texts), texts
 
 
 def test_import_goes_to_the_current_order_and_reruns_check(monkeypatch, tmp_path):
@@ -131,15 +149,44 @@ def test_nothing_parsed_says_so_instead_of_rerunning(monkeypatch, tmp_path):
 
 
 def test_orders_page_and_check_page_share_one_import_path(monkeypatch, tmp_path):
-    """两页走同一个 `importer.import_paths`——别在界面层各写一份导入循环。"""
+    """两页走同一条 `activity.upload_tasks.run_import`（`importer.import_paths` 在它里面）
+    ——别在界面层各写一份导入循环。
+
+    2026-09-27 #13b 之后两页都不再自己调 importer，所以这里改成打桩 `run_import`：
+    两页给它的关键字形状一样（ctx 三个键 / label / on_done），源码里也不许再出现
+    `import_paths as do_import` 或 `import_file(`（那就是又写了一份）。
+    """
     import inspect
 
+    from activity import upload_tasks
     from activity.check_activity import CheckActivity
     from activity.orders_activity import OrdersActivity
 
+    calls: list = []
+
+    def fake_run_import(page, paths, *, ctx, label, on_done):
+        calls.append({"page": type(page).__name__, "paths": list(paths),
+                      "ctx": dict(ctx or {}), "label": label})
+        on_done([], "已处理 1 份文件。", False)
+
+    monkeypatch.setattr(upload_tasks, "run_import", fake_run_import)
+
+    check = _page(monkeypatch, tmp_path, ctx=_CTX)
+    assert check.import_paths(["D:/x/料单.xls"]) == "已处理 1 份文件。"
+    orders = OrdersActivity()
+    orders._exec_dialogs = False                                  # noqa: SLF001
+    orders._confirm_dialogs = False                               # noqa: SLF001
+    assert orders.import_paths(["D:/x/料单.xls"]) == "已处理 1 份文件。"
+
+    assert [c["page"] for c in calls] == ["CheckActivity", "OrdersActivity"], calls
+    assert all(c["paths"] == ["D:/x/料单.xls"] for c in calls), calls
+    assert all(set(c["ctx"]) == {"customer", "order_id", "order_no"} for c in calls), calls
+    assert calls[0]["ctx"]["order_id"] == 1 and calls[0]["ctx"]["order_no"] == "JX-1"
+    assert all(c["label"] == "正在导入" for c in calls), calls
     for cls in (CheckActivity, OrdersActivity):
         src = inspect.getsource(cls.import_paths)
-        assert "import_paths as do_import" in src, cls.__name__
+        assert "run_import(" in src, cls.__name__
+        assert "import_paths as do_import" not in src, f"{cls.__name__} 又自己调了一遍 importer"
         assert "import_file(" not in src, f"{cls.__name__} 又自己写了一遍导入循环"
 
 

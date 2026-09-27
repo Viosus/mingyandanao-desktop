@@ -3361,26 +3361,36 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """导入若干文件，归到当前客户（和当前单号）名下。返回中文汇总（也写进底栏）。
 
         在某一单的文件夹里，当前单就是那一单（见文件头），导进来的归它。
-        真正的导入循环在 `bll.sources.importer.import_paths`——核对页的「订单云文件夹」
-        走的是同一份（2026-09-08），别在这里再写一遍。
-        """
-        from bll.sources.importer import import_paths as do_import
-        from bll.store import db
+        真正的导入循环在 `bll.sources.importer.import_paths`——核对页「···」里的「导入文件到这一单」
+        走的是同一份（2026-09-08 抽出来的公共件），别在这里再写一遍。
 
-        customer = self.current_customer()
-        order_id = self.current_order_id()
-        order_no = self.current_order_no()
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            said = f"打不开数据库：{exc}"
-            self._hint.setText(said)
-            return said
-        try:
-            _res, said, parsed_any = do_import(
-                conn, paths, customer=customer, order_id=order_id, order_no=order_no)
-        finally:
-            conn.close()
+        2026-09-27 #13b：导入跑在 `activity/upload_tasks.UploadTask`（后台线程）上——一份 20MB 的
+        图纸传上云的那几秒钟里窗口原先是「点了没反应」。字节进度交给底栏那枚环形进度（壳层注进来的
+        `progress_sink`），跑完 `_after_import` 收尾（刷新 / 汇总写进提示条 / 通知阶段条）。
+        真在线程上跑时这里**立刻**返回「已开始导入」并写进提示条，汇总等跑完再换上去；
+        `upload_tasks.SYNC`（用例）当场跑完时返回的仍是导入那句汇总，既有的同步用例一字不改。
+        """
+        from activity import upload_tasks
+
+        paths = [str(p) for p in (paths or [])]
+        ctx = {"customer": self.current_customer(), "order_id": self.current_order_id(),
+               "order_no": self.current_order_no()}
+        outcome: list = []
+
+        def on_done(_results, said, parsed_any):
+            outcome.append(said)
+            self._after_import(said, parsed_any)
+
+        upload_tasks.run_import(self, paths, ctx=ctx, label="正在导入", on_done=on_done)
+        if outcome:                      # 当场跑完了（SYNC）：那句汇总已经在手里
+            return outcome[0]
+        said = f"已开始导入 {len(paths)} 份文件，进度在底栏的进度圈上；导完这里会说结果。"
+        self._hint.setText(said)
+        return said
+
+    def _after_import(self, said: str, parsed_any: bool) -> None:
+        """导入跑完的收尾（界面线程）：刷新、汇总写进提示条、通知阶段条；解析出东西就劝去核对页。
+        没跑成也走这里（`said` 是中文原因）——结果从不静默丢掉。"""
         self.refresh()
         self._hint.setText(said)
         # 入库可能改变阶段完成度（接单那步就是看有没有单据）
@@ -3388,7 +3398,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if parsed_any:
             self._bar.show_hint("单据已入库。下一步到核对页跑一遍核对。",
                                 action="去核对页", page="check")
-        return said
 
     # ================================================================ 导出订单
 

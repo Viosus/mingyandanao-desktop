@@ -277,8 +277,8 @@ def test_prompt_forbids_arithmetic_and_demands_json() -> None:
 
 
 def test_the_automatic_box_check_stays_free_of_ai() -> None:
-    """拖进框自动跑的那条路对**电子文字**仍然零 AI：from_files / cross_box 不许 import 本模块，
-    规则与跨框比对不许碰 `bll.ai`。
+    """模块层对**电子文字**仍然零 AI：from_files / cross_box 不许 import 本模块，
+    规则与跨框比对不许碰 `bll.ai`（2026-09-27 起页面按 `llm_available` 选路走 AI，选路不在这两份模块里）。
 
     2026-09-23 起唯一的例外是扫描件与图片（用户「什么格式都要读内容，至于是图还是文字，
     都要读」）：`from_files._transcribe` / `_recognize_table` 借格式页那条路让视觉模型抄字，

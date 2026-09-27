@@ -852,8 +852,9 @@ class EyeDock(QFrame):
         paths = list(box.paths())
         self._boxes_dirty = True
         if paths:
+            # `set_result` 收的是路径（名字由框自己按登记的原名翻，2026-09-27 起）
             box.set_result(f"{len(paths)} 份文件，等你点「核对」",
-                           [(box.display_name(p), "") for p in paths])
+                           [(p, "") for p in paths])
 
     def _after_last_box(self, new_box) -> int:
         """新框该插在这一列的第几格：最后一个还在页面名册上的框的后面。
@@ -909,6 +910,11 @@ class EyeDock(QFrame):
         running = getattr(page, "is_box_check_running", None)
         if not (callable(running) and running()):
             self._say(said)
+            return
+        # 跑起来了：页面提示条上那句「AI 正在看这些文件…要十几秒到一分钟」没借过来，小窗上只剩一个圈在转
+        # （2026-09-27 复核实跑）——把它摆到说明行上，人知道在等什么
+        hint = getattr(page, "current_hint", None)
+        self._say(str(hint() or "") if callable(hint) else "")
 
     def _on_check_done(self, ok: bool) -> None:
         """页面跑完一次按框核对。成了才换成报告那一面——没成就留在框这一面，
@@ -916,7 +922,11 @@ class EyeDock(QFrame):
         if self._key != "check" or self._report is None or self._inputs is None:
             return
         if not ok:
-            self._say("这一次没有出结果，下面那行说了为什么。")
+            # 「下面那行」在页面上，小窗里没有——原因照页面提示条上那句说（2026-09-27 复核）
+            page = self._page_getter("check")
+            hint = getattr(page, "current_hint", None)
+            why = str(hint() or "") if callable(hint) else ""
+            self._say(("这一次没有出结果：" + why) if why else "这一次没有出结果。")
             return
         self._boxes_dirty = False
         self._inputs.hide()

@@ -352,9 +352,16 @@ def test_check_report_tool_mentions_ignored(conn) -> None:
 
 
 def test_check_page_menu_and_toggle(win) -> None:
+    """「看已忽略」2026-09-27 起是右上角「···」里一条可勾选的菜单项（那颗键没了）。"""
     page = win._pages["check"]                         # noqa: SLF001
     assert hasattr(page, "_extend_menu") and hasattr(page, "_toggle_dismissed")
-    assert page._dismissed_btn.text() == "看已忽略"     # noqa: SLF001
+    assert not hasattr(page, "_dismissed_btn")
+    page._exec_dialogs = False                         # noqa: SLF001
+    act = next(a for a in page.show_page_menu().actions() if a.text() == "看已忽略的发现")
+    assert act.isCheckable() and not act.isChecked()
+    page._show_dismissed = True                        # noqa: SLF001
+    act = next(a for a in page.show_page_menu().actions() if a.text() == "看已忽略的发现")
+    assert act.isChecked(), "勾的状态要跟着现在显不显示已忽略走"
 
 
 def test_no_duplicate_keys_in_migration_dict() -> None:
