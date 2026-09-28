@@ -78,7 +78,9 @@ def test_entries_are_split_the_way_a_person_reads_them() -> None:
     doc = rules_doc.parse(REAL.read_text(encoding="utf-8"))
     common = doc.section("common")
     assert common is not None
-    assert len(common.entries) == 8, [e.label for e in common.entries]
+    # 2026-09-28 用户拍板删掉 common 七（「固定话术不要自己写」）：它和「逐字照抄」打架，
+    # 而那几句一直由代码贴、由代码去重（ai_form._apply_wording），所以 8 条变 7 条
+    assert len(common.entries) == 7, [e.label for e in common.entries]
     assert common.entries[0].label.startswith("一、")
     assert "- `customer`" in common.entries[0].text, "序号下面的细则要跟着这一条走"
 

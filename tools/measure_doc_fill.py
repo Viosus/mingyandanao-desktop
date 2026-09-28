@@ -159,12 +159,16 @@ def _dates(raw, form):
 
 
 def _fixed_wording(raw, form):
+    """固定话术**由代码贴、由代码去重**，模型写不写都不算违规（2026-09-28 用户拍板删掉 common 七
+    「不要自己写」那一条：原件本身就印着那几句时，它和「逐字照抄」打架）。只查产物上别印两遍。"""
     req = _t(raw.get("requirements"))
     wrote = [w for w in _FIXED_WORDING if w in req]
     final = str(form.data.get("requirements") or "")
     twice = [w for w in _FIXED_WORDING if final.count(w) > 1]
-    return not wrote, not twice, ("模型自己写了：" + "、".join(wrote) if wrote else "") + (
-        "；产物上印了两遍：" + "、".join(twice) if twice else "")
+    said = ("模型写了：" + "、".join(wrote) + "（不算违规）") if wrote else ""
+    if twice:
+        said += "；产物上印了两遍：" + "、".join(twice)
+    return None, not twice, said
 
 
 def _numbering(raw, form):
@@ -253,7 +257,7 @@ def _pickup(raw, form):
 
 RULES: tuple[Rule, ...] = (
     Rule("common 二", "日期写成「2026 年 09月 18日」", (), _dates),
-    Rule("common 七", "加工要求末尾的固定话术不自己写", (), _fixed_wording),
+    Rule("代码接管", "固定话术在产物上不印两遍（模型写不写都行）", (), _fixed_wording),
     Rule("common 四", "编号条目从 1 连号", (), _numbering),
     Rule("common 一", "项目名称不再写进加工要求", (), _project_not_in_requirements),
     Rule("contract 一", "供方（锦绣前程）的名称电话不当成需方", (), _supplier_not_customer),
@@ -263,7 +267,7 @@ RULES: tuple[Rule, ...] = (
     Rule("common 三", "玻璃配置写全称（15mm超白钢化…）", ("青岛沐鑫",), _config_full_name),
     Rule("common 四", "切割 / 标签 / 供应商品牌不印", ("青岛沐鑫",), _workshop_lines_left_out),
     Rule("common 四", "磨边 / 钢化 / 中空一条不少", ("青岛沐鑫",), _glass_processes_kept),
-    Rule("common 七", "「此单价含自爆」照抄", ("青岛沐鑫",), _self_explode_kept),
+    Rule("common 四", "价格付款那一行「此单价含自爆」照抄", ("青岛沐鑫",), _self_explode_kept),
     Rule("common 五", "提货方式只按原文（自提）", ("青岛沐鑫",), _pickup),
 )
 
@@ -401,17 +405,19 @@ def _rule_table(rows: list[dict]) -> list[str]:
         for r in row.get("逐条规矩") or []:
             key = (r["规矩"], r["查什么"])
             a = agg.setdefault(key, {"适用": 0, "模型没守住": 0, "产物错": 0, "不适用": 0, "例": []})
-            if r["模型守住"] is None:
+            # 两栏都是 None 才算「不适用」；只查产物的那几条（代码接管的）模型那一栏是 None
+            if r["模型守住"] is None and r["产物对"] is None:
                 a["不适用"] += 1
                 if r["说明"] and r["说明"] not in a["例"]:
                     a["例"].append(r["说明"])
                 continue
             a["适用"] += 1
-            if not r["模型守住"]:
+            if r["模型守住"] is False:
                 a["模型没守住"] += 1
             if r["产物对"] is False:
                 a["产物错"] += 1
-            if (not r["模型守住"] or r["产物对"] is False) and r["说明"] and r["说明"] not in a["例"]:
+            if (r["模型守住"] is False or r["产物对"] is False or r["模型守住"] is None) \
+                    and r["说明"] and r["说明"] not in a["例"]:
                 a["例"].append(r["说明"])
     lines = ["规矩 | 查什么 | 适用次数 | 模型没守住 | 产物上还错 | 不适用 | 例子"]
     for (rule, what), a in agg.items():
