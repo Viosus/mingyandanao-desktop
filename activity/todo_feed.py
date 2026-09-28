@@ -299,8 +299,9 @@ class TodoFeed(QObject):
     def _ensure_manual_loaded(self) -> None:
         if self._manual_loaded:
             return
-        self._manual_loaded = True
+        # 读成了才记「读过」：先置位的话，读失败一次之后手写待办就静默变成空清单、再也不重读
         self._manual = local_store.load()
+        self._manual_loaded = True
         self._store_note = local_store.last_note()
 
     def add_manual(self, title: str) -> TodoItem:

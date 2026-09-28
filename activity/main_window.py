@@ -52,7 +52,7 @@
   代码里调的 `close()` 不问，见 `_closing_from_window_system`）→ 打开 `brain_tasks` 的「正在退出」开关
   → 各页 `on_leave` → 关单独窗口、等快速跳转 → 有明言大脑任务在跑就先把主窗口、眼睛、小窗、四个泡藏起来
   → `wait_all(None)` → 上传任务 `upload_tasks.wait_all(None)`（2026-09-27 #13b，紧跟明言大脑那一步；上传不可
-  中途打断，上限由每次请求 60 秒的超时兜着）→ 核对页的两种工人 `stop_workers()`（页面的子 QThread，
+  中途打断；60 秒超时只管单次读写停下来多久，整批要等多久看份数、大小与网速，没有总上限）→ 核对页的两种工人 `stop_workers()`（页面的子 QThread，
   自动走 AI 之后一趟几十秒是常态）→ 对话、补传线程 → 眼睛 dispose。`main.py` 在 `app.exec()` 之后
   把明言大脑与上传两份 `wait_all(None)` 各再等一次。
 - **上传进度交给底栏**（2026-09-27 #13b）：每一页都注入 `progress_sink = 底栏.set_progress` 与
@@ -1594,9 +1594,9 @@ class MainWindow(QMainWindow):
         # 半份不记键），只是这一次的结果不再显示——照实说，别让人以为退出就把它取消了
         from activity import upload_tasks
 
-        uploading = upload_tasks.busy_reason()
+        uploading = upload_tasks.busy_quit_note()
         if uploading:
-            warns.append(f"{uploading}还没传完，退出前会等它传完（最多约 60 秒），这一次的结果不再显示。")
+            warns.append(uploading)
         # 有页面攥着没保存的改动（客户页的草稿）也要说——退出就没了（P8a 复核 R2#14）
         for said in (self._unsaved_reasons() if unsaved is None else unsaved):
             warns.append(f"{said}，退出就丢了。")
@@ -1647,12 +1647,15 @@ class MainWindow(QMainWindow):
         # 以及 `brain_tasks.asking_tasks()` 里的任务：退出会中断的（2026-09-27 第二轮 S7 复核：上传录音
         # 退出会被中断、那场作废。S7 之前退出从不毁掉任何活，写请求都等它做完，所以原先 × 只管草稿；
         # 人按过「停止」的上传不再算），与退出要等很久、人又看不见的（同日第二轮复核 #124：重新生成复盘
-        # 最多等 `timeout.rerun_s`，窗口一藏人以为关了、马上重开，新进程里那颗键亮着，同一场会跑两轮）
-        from activity import brain_tasks
+        # 最多等 `timeout.rerun_s`，窗口一藏人以为关了、马上重开，新进程里那颗键亮着，同一场会跑两轮）。
+        # 导入 / 上传（`upload_tasks`）同理：退出要等它传完、没有总上限，窗口先藏起来——不问的话人以为关了
+        # 马上重开、或者去任务管理器里杀掉「卡住的」进程，传到一半（0.9.0 放行审，原先只有菜单「退出」说这句）
+        from activity import brain_tasks, upload_tasks
 
         if not getattr(self, "_exit_confirmed", False) and self._closing_from_window_system(event):
             unsaved = self._unsaved_reasons()
-            if (unsaved or brain_tasks.asking_tasks()) and not self._ask_to_exit(unsaved):
+            if (unsaved or brain_tasks.asking_tasks() or upload_tasks.busy_reason()) \
+                    and not self._ask_to_exit(unsaved):
                 event.ignore()
                 return
 
@@ -1721,7 +1724,8 @@ class MainWindow(QMainWindow):
                     pass
         brain_tasks.wait_all(None)
         # 上传 / 导入任务（2026-09-27 #13b）紧跟其后，同一条理由：进程退出时析构一条还在跑的 QThread
-        # 就是 qFatal，所以等到全停；上传不可中途打断，上限由每次请求自己的 60 秒超时兜着
+        # 就是 qFatal，所以等到全停；上传不可中途打断，而且没有总上限（60 秒超时只管单次读写停顿，
+        # 一整批大文件在慢线路上要好几分钟——退出确认框照实这么说，0.9.0 放行审）
         upload_tasks.wait_all(None)
         # 核对页的两种工人（按框核对 / 按库里那一单核对）是页面的子 QThread（2026-09-27 S4 复核抓到的）：
         # 放进框就自动走 AI 之后，一次模型调用几十秒是常态，人这时关程序，页面随窗口析构、

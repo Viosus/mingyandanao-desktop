@@ -40,6 +40,9 @@ EMPTY_TITLE_MSG = "待办内容不能是空的，写一句要做的事再加。"
 
 #: 上一次操作的说明（空串 = 顺利）。见文件头。
 _last_note = ""
+#: 读不出来、又没能挪成 .bak 的那份文件（路径串）。之后的写一律不许盖掉它——原先挪不走就照写，
+#: 一加待办就把人另存成 ANSI 的旧待办整份盖没，提示却还说「它还留在…」（0.9.0 放行审）
+_stuck = ""
 
 
 def _log(msg: str) -> None:
@@ -107,24 +110,33 @@ def _bak_name(p: Path) -> Path:
 
 
 def _quarantine(p: Path, why: str) -> str:
-    """坏文件挪成 .bak；挪不动就留在原地并说明。返回给人看的那句话。"""
+    """坏文件挪成 .bak；挪不动就留在原地并说明（之后的写不许盖掉它，见 `_stuck`）。返回给人看的那句话。"""
+    global _stuck
     try:
         bak = _bak_name(p)
         os.replace(str(p), str(bak))
     except OSError as exc:
         _log(f"坏文件挪不走：{type(exc).__name__}: {exc}")
+        _stuck = str(p)
         return f"手写待办文件读不出来（{why}），这次按空清单算；它还留在 {p}，没能另存。"
     _log(f"坏文件已另存为 {bak.name}")
     return f"手写待办文件读不出来（{why}），已把它另存为 {bak.name}，这次按空清单算。"
 
 
 def _read(p: Path) -> List[TodoItem]:
-    """读文件；设 `_last_note`。文件不在 = 空。"""
-    global _last_note
+    """读文件；设 `_last_note`。文件不在 = 空。读成了（或文件已经不在）就解除 `_stuck`。"""
+    global _last_note, _stuck
     _last_note = ""
     try:
         raw = p.read_text(encoding="utf-8-sig")      # 记事本另存的带 BOM，不能因此把整份判成坏文件
     except FileNotFoundError:
+        _stuck = ""
+        return []
+    except UnicodeDecodeError as exc:
+        # 记事本按 ANSI / Unicode 另存、或盘上坏了几个字节：解码错是 ValueError 不是 OSError，
+        # 不在这儿接住就一路抛出去，坏文件永远不挪开、之后每一次加待办都失败（0.9.0 放行审）。
+        _log(f"{p} 不是 UTF-8 编码的文本：{exc}")
+        _last_note = _quarantine(p, "不是 UTF-8 编码的文本")
         return []
     except OSError as exc:
         _log(f"读不了 {p}：{type(exc).__name__}: {exc}")
@@ -149,6 +161,7 @@ def _read(p: Path) -> List[TodoItem]:
             skipped += 1
             continue
         out.append(item)
+    _stuck = ""                                      # 读成了：那份文件已经不是「读不出来又挪不走」的了
     if skipped:
         _last_note = f"手写待办文件里有 {skipped} 条认不出，已跳过。"
     return out
@@ -163,6 +176,9 @@ def load() -> List[TodoItem]:
 
 def _write(p: Path, items: List[TodoItem]) -> str:
     """原子写；成功返回空串，失败返回中文原因（异常只进 stderr）。"""
+    if _stuck and _stuck == str(p) and p.exists():
+        return (f"手写待办文件读不出来又没能另存（{p}），为了不把它盖掉，这次没写进去，重启后会丢；"
+                "把那个文件挪走或删掉之后就能照常记了。")
     if not p.parent.is_dir():
         _log(f"目录不在：{p.parent}")
         return f"数据盘目录不存在（{p.parent}），手写待办存不进去，重启后会丢。"

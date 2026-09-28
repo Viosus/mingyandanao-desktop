@@ -272,3 +272,65 @@ def test_the_table_name_is_prefixed_on_mysql() -> None:
     got = translate_sql("SELECT body FROM doc_rules WHERE owner = ?",
                         prefix="erpf_", tables=tables)
     assert "erpf_doc_rules" in got, got
+
+
+def _denied_rules_conn(select_denied: bool = False):
+    import pymysql.err
+
+    class _Denied:
+        def execute(self, sql, *_a, **_k):
+            verb = sql.lstrip().split(None, 1)[0].upper()
+            if verb == "SELECT" and not select_denied:
+                class _Cur:
+                    def fetchone(self):
+                        return None
+                return _Cur()
+            raise pymysql.err.OperationalError(
+                1142, f"{verb} command denied to user 'app'@'10.0.0.1' for table 'erpf_doc_rules'")
+
+        def commit(self):
+            pass
+
+    return _Denied()
+
+
+def test_a_denied_table_is_told_apart_and_never_claims_the_table_exists() -> None:
+    """0.9.0 放行审：1142 是「没有这张表的权限」——MySQL 先查权限再开表，表不在也回 1142，
+    所以既不许说「表建了」，也不许把类名印出来（铁律 6）。"""
+    from bll.formats.rules_store import Owner, fetch, push
+
+    got = push(_denied_rules_conn(), "x", owner=Owner(username="zhangsan"))
+    assert not got.ok and "这台机器" in got.said and "权限" in got.said and "装机与部署" in got.said
+    assert "OperationalError" not in got.said and "建了，" not in got.said
+    _body, _when, why = fetch(_denied_rules_conn(select_denied=True), Owner(username="zhangsan"))
+    assert "权限" in why and "本机那一份" in why and "OperationalError" not in why
+
+
+def test_other_db_errors_never_show_the_class_name_or_markdown() -> None:
+    from bll.formats.rules_store import Owner, fetch, push
+
+    class _Lost:
+        def execute(self, *_a, **_k):
+            raise ConnectionResetError("连接被重置")
+
+        def commit(self):
+            pass
+
+    _b, _w, why = fetch(_Lost(), Owner(username="zhangsan"))
+    got = push(_Lost(), "x", owner=Owner(username="zhangsan"))
+    for said in (why, got.said):
+        assert "ConnectionResetError" not in said and "**" not in said and "日志" not in said
+
+
+def test_the_missing_table_sentence_has_no_literal_markdown(tmp_path, monkeypatch) -> None:
+    """规则窗那一行是纯文字（铁律 5）：原先 fetch 那句带着字面的 **并且**。"""
+    from bll.formats.rules_store import Owner, fetch
+
+    conn = _conn(tmp_path, monkeypatch)
+    try:
+        conn.execute("DROP TABLE doc_rules")
+        conn.commit()
+        _body, _when, why = fetch(conn, Owner(username="zhangsan"))
+        assert "erpf_doc_rules" in why and "**" not in why
+    finally:
+        conn.close()

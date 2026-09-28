@@ -71,7 +71,7 @@ def connect_object_storage(username: str, password: str,
     ok, said, cfg, backed = fetch_private_file(
         username, password, remote_path=_FETCH_PATH, target_name=TARGET_NAME,
         validator=validate_oss_yaml, what="云存储配置",
-        missing_hint="服务器上还没有放云存储配置，请联系管理员（/opt/erpf/private/oss.yaml）。",
+        missing_hint="服务器上还没有放云存储配置，请联系管理员。",
         transport=transport)
     if not ok:
         return False, said

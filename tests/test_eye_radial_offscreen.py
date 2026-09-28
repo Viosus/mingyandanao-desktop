@@ -644,3 +644,10 @@ def test_chips_keep_clear_of_the_status_ring_at_the_default_flush_position(eye_a
     for gap in _gaps(menu, eye):
         assert gap >= T.px(GAP_PX) - 1.5, f"贴边时圆钮压到状态环上：{gap}"
     assert eye.area().contains(menu.geometry())
+
+
+def test_the_chat_chip_tooltip_names_both_places_it_can_open() -> None:
+    """0.9.0 放行审：圆钮只有图标，悬停就是唯一的说明。主窗口在桌面上时点它打开的是窗口右半边的对话，
+    最小化着才是小对话框——原先只说「开一个小对话框」，常见情形下说的和做的对不上。"""
+    tip = dict((k, t) for k, _c, t in bubbles_mod.BUBBLES)["chat"]
+    assert "右半边" in tip and "最小化" in tip and "小对话框" in tip

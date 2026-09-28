@@ -384,3 +384,31 @@ def test_stage_states_alone_need_no_network_or_disk(monkeypatch) -> None:
     assert got == [True]
     monkeypatch.undo()
     assert [t.key for t in feed.items()] == ["stage:check"]
+
+
+def test_a_non_utf8_store_is_quarantined_and_said_through_the_feed() -> None:
+    """0.9.0 放行审：GBK 另存的 todos.json 原先一路抛出去，feed 又先记了「读过」，之后手写待办静默成空。"""
+    local_store.path().write_bytes("{\"items\": [{\"key\": \"manual:a\", \"title\": \"旧的\"}]}".encode("gbk"))
+    feed = TodoFeed()
+    assert feed.items() == []
+    assert "不是 UTF-8" in feed.note() and ".bak" in feed.note()
+    assert feed.add_manual("之后照常能加") and "不是 UTF-8" not in feed.note()
+
+
+def test_a_failed_first_load_is_retried_not_remembered_as_empty(monkeypatch) -> None:
+    """读失败不许先记成「读过」：先置位的话，失败一次之后就再也不重读。"""
+    kept = local_store.add("文件里本来就有的")
+    real_load = local_store.load
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("第一次读就出事")
+        return real_load()
+
+    monkeypatch.setattr(local_store, "load", flaky)
+    feed = TodoFeed()
+    with pytest.raises(RuntimeError):
+        feed.items()
+    assert [t.key for t in feed.items()] == [kept.key]                # 第二次重读，东西还在

@@ -995,3 +995,30 @@ def test_the_chat_page_calls_ai_conversations_dui_hua_not_hui_hua() -> None:
     # 开关是面板头上那枚图标键（2026-09-26 起列表开在右边那一列，左边缘浮出的那颗按钮删了），
     # 读屏名就是它原来写的字
     assert chat._header._history_btn.accessibleName() == "对话历史"   # noqa: SLF001
+
+
+def test_closing_by_the_title_bar_mid_upload_asks_first(monkeypatch) -> None:
+    """0.9.0 放行审：× 时只有导入 / 上传在跑，原先一句不问就把窗口藏起来、在后台等它传完（没有总上限），
+    人以为关了就重开或去杀进程——那句「退出前会等它传完」只在菜单「退出」那条路上说得出来。"""
+    from PySide6.QtGui import QCloseEvent
+
+    from activity import brain_tasks, upload_tasks
+    from ui.widgets import confirm_dialog
+
+    bodies = []
+    monkeypatch.setattr(confirm_dialog, "ask",
+                        lambda parent, title, body, **kw: bodies.append(body) or False)
+    monkeypatch.setattr(brain_tasks, "asking_tasks", lambda: [])
+    monkeypatch.setattr(upload_tasks, "busy_reason", lambda: "正在导入")
+    win = _window()
+    win._closing_from_window_system = lambda event: True             # noqa: SLF001
+    ev = QCloseEvent()
+    win.closeEvent(ev)
+    assert len(bodies) == 1 and "正在导入还没传完" in bodies[0], bodies
+    assert not ev.isAccepted(), "人点了取消，窗还是关了"
+    assert not win._eye_ctl._disposed                                  # noqa: SLF001
+
+    bodies.clear()
+    monkeypatch.setattr(upload_tasks, "busy_reason", lambda: "")
+    win.closeEvent(QCloseEvent())                                      # 什么都没在跑：× 照旧不问
+    assert bodies == []

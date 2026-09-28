@@ -454,7 +454,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             _log.exception("首页刷新订单文件夹失败")
             self._listed = True
             self._sync_from_feed()
-            said = "列不出订单：刷新时出了错，详情记在日志里。"
+            said = "列不出订单：刷新时出了错，稍后点刷新再试。"
             self._grid.set_empty_text(said)
             self._say(said)
             return
@@ -561,7 +561,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             feed.clear_filters()
         except Exception:  # noqa: BLE001
             _log.exception("首页清除筛选失败")
-            self._say("清除筛选时出了错，详情记在日志里；到资源页的筛选栏里清。")
+            self._say("清除筛选时出了错，到资源页的筛选栏里清。")
             return
         self._sync_from_feed()
         # 清筛选会让资源页整页重列，重列时可能自动补了临时号：补号要如实报（2026-09-11），
@@ -615,7 +615,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             feed.set_sort(key)
         except Exception:  # noqa: BLE001
             _log.exception("首页换排序失败")
-            self._say("换排序时出了错，详情记在日志里。")
+            self._say("换排序时出了错，稍后再试。")
             return
         self._sync_from_feed()
 
@@ -636,7 +636,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             said = str(feed.pick_now(key) or "").strip()
         except Exception:  # noqa: BLE001
             _log.exception("首页设当前单失败")
-            self._say("没能把这一单设成当前单，详情记在日志里；到资源页点中它再试。")
+            self._say("没能把这一单设成当前单，到资源页点中它再试。")
             return
         if said and not said.startswith(("已选中", "已取消选中")):
             self._say(said)
@@ -679,7 +679,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             note = str(feed.note() or "")
         except Exception:  # noqa: BLE001 - 槽里抛出去 = 点了没反应；原因进日志
             _log.exception("首页取待办失败")
-            items, note = [], "待办列不出来，详情记在日志里。"
+            items, note = [], "待办列不出来，稍后再试。"
         self._todo_bar.set_items(items, note)
 
     def _on_todo_activated(self, item) -> None:
@@ -719,7 +719,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
                 return
         except Exception:  # noqa: BLE001
             _log.exception("首页记待办的勾失败")
-            self._say("这条待办的勾没记住，详情记在日志里。")
+            self._say("这条待办的勾没记住，稍后再试。")
             self._reload_todos()          # 勾选框放回真实状态，别让人以为记上了
             return
         self._reload_todos()
@@ -733,7 +733,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             feed.add_manual(title)
         except Exception:  # noqa: BLE001
             _log.exception("首页记待办失败")
-            self._say("这条待办没记下，详情记在日志里。")
+            self._say("这条待办没记下，稍后再试。")
             return
         self._reload_todos()
 
@@ -745,7 +745,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             feed.remove_manual(key)
         except Exception:  # noqa: BLE001
             _log.exception("首页删待办失败")
-            self._say("这条待办没删掉，详情记在日志里。")
+            self._say("这条待办没删掉，稍后再试。")
             return
         self._reload_todos()
 
@@ -786,7 +786,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
                 feed.set_view(mode)          # 资源页跟着切、记进 ui.yaml；它发 changed，首页照着摆
             except Exception:  # noqa: BLE001
                 _log.exception("首页切换视图失败")
-                self._say("切换视图时出了错，详情记在日志里。")
+                self._say("切换视图时出了错，稍后再试。")
         self._apply_view(mode)
         self._sync_rows_selection()
         self._scroll_to_current()

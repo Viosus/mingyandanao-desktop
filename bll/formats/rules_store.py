@@ -33,6 +33,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,7 +85,8 @@ def current_owner() -> Owner:
     try:
         who = current_identity()
     except Exception as exc:  # noqa: BLE001 - 取身份不该把规则窗打不开
-        return Owner(standalone=True, why_not=f"取不到当前身份（{exc.__class__.__name__}）")
+        _LOG.warning("转换规则：取不到当前身份：%s: %s", type(exc).__name__, exc)
+        return Owner(standalone=True, why_not="取不到当前身份")
     if getattr(who, "via", "") == "standalone":
         return Owner(standalone=True)
     if not getattr(who, "authenticated", False):
@@ -93,11 +95,27 @@ def current_owner() -> Owner:
                  server_id=str(getattr(who, "server_id", "") or ""))
 
 
+_LOG = logging.getLogger(__name__)
+
+#: 应用账号没有那张表的权限（1142）时说的那句。**不说「表已经建了」**：MySQL 先查权限再开表，
+#: 表不存在而又没授过权时回的同样是 1142（0.9.0 放行审的复核实测口径）
+_DENIED_SAID = ("应用账号没有公司库里存规则的那张表（erpf_doc_rules）的权限——可能是表还没建，"
+                "也可能是建了没授权。请管理员照《装机与部署》里「公司库上要建的可选表」那一节把建表、"
+                "授权两步都做完。")
+
+
 def _missing_table(exc: Exception) -> bool:
     """这个错是不是「那张表还没建」。**只认这一种**——别的错要原样报出去。"""
     said = str(exc).lower()
     return ("doc_rules" in said
             and ("no such table" in said or "doesn't exist" in said or "1146" in said))
+
+
+def _denied(exc: Exception) -> bool:
+    """应用账号没有 doc_rules 的权限（MySQL 1142）。表在不在都可能——见 `_DENIED_SAID` 上面那段。
+    整库授了 SELECT 的共库上读得到、写被拒；逐表授权又没授这张的库上读也被拒（0.9.0 放行审）。"""
+    said = str(exc).lower()
+    return "doc_rules" in said and ("1142" in said or "command denied" in said)
 
 
 def fetch(conn, owner: Owner) -> tuple[str, str, str]:
@@ -112,8 +130,11 @@ def fetch(conn, owner: Owner) -> tuple[str, str, str]:
         if _missing_table(exc):
             return "", "", ("公司库里还没有存规则的那张表（erpf_doc_rules），"
                             "所以规则现在只存在这台机器上。请管理员照《装机与部署》里"
-                            "「公司库上要建的可选表」那一节做（要建表**并且**授权，缺一不可）。")
-        return "", "", f"从公司库读规则没成（{exc.__class__.__name__}），这一次只看本机那一份。"
+                            "「公司库上要建的可选表」那一节做（要建表并且授权，缺一不可）。")
+        if _denied(exc):
+            return "", "", f"从公司库读规则没成，这一次只看本机那一份：{_DENIED_SAID}"
+        _LOG.warning("转换规则：从公司库读没成：%s: %s", type(exc).__name__, exc)
+        return "", "", "从公司库读规则没成，这一次只看本机那一份；稍后再点「与公司库同步」试试。"
     if row is None:
         return "", "", ""
     return str(row["body"] or ""), str(row["updated_at"] or ""), ""
@@ -166,8 +187,12 @@ def push(conn, text: str, *, owner: Owner | None = None) -> SyncResult:
                 "请管理员照《装机与部署》里「公司库上要建的可选表」那一节做"
                 "（要建表**并且**授权，缺一不可）。"
             ).replace("**", ""))
-        return SyncResult(ok=False, said=f"已存在这台机器上，但没能存进公司库"
-                                         f"（{exc.__class__.__name__}）——换机器就看不到这次的改动。")
+        if _denied(exc):
+            return SyncResult(ok=False, said=(
+                "已存在这台机器上，但没能存进公司库，换一台机器登录就看不到这次的改动。" + _DENIED_SAID))
+        _LOG.warning("转换规则：存进公司库没成：%s: %s", type(exc).__name__, exc)
+        return SyncResult(ok=False, said="已存在这台机器上，但没能存进公司库——换机器就看不到这次的改动；"
+                                         "稍后再点「与公司库同步」试试。")
     return SyncResult(ok=True, changed=True,
                       said=f"已存到公司库「{who.label}」名下，换台机器登录也是这一份。")
 

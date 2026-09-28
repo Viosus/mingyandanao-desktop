@@ -6,11 +6,17 @@
 不能顶着「已确认」的名义继续约束 AI。
 
 **表可能还没建**（共库上 `erpf_app` 没有建表权，`doc_rules` 那张拖了六天）：每个函数都兜住
-1146 / no such table，返回的那句话点名表名与《装机与部署》那一节，别的错原样报出去
+1146 / no such table，返回的那句话点名表名与《装机与部署》那一节
 （照 `bll/formats/rules_store._missing_table` 的口径，只认这一种）。
+**没有这张表的权限**（1142）另说一句，而且**不断言表已经建了**：MySQL 先查权限再开表，
+对一张不存在又没授过权的表同样回 1142（0.9.0 放行审的复核实测口径）。读与写各自带上「什么没成」，
+读的时候不许说「没存进去」。别的错只说没成、请稍后再试；异常类名与原文只进日志（铁律 6）
+——**别写「详情记在日志里」**：装出来的程序没有配日志文件，那句话指向一个不存在的东西。
 """
 
 from __future__ import annotations
+
+import logging
 
 from bll import clock
 from bll.knowledge.model import (
@@ -26,9 +32,11 @@ from bll.knowledge.model import (
 TABLE = "knowledge_pages"
 
 #: 表还没建时说给人听的那句。**点名表名与文档那一节，不点脚本**（脚本不随包发到工厂机器）
-MISSING_SAID = ("公司库里还没有存公司知识的那张表（erpf_knowledge_pages），所以这些页现在只在"
-                "这台机器上。请管理员照《装机与部署》里「公司库上要建的可选表」那一节做"
-                "（要建表并且授权，缺一不可）。")
+#: 0.9.0 放行审：原先写「所以这些页现在只在这台机器上」，而表没建时新写、改过的页**哪儿都没存**
+#: （`add_page` 失败就返回，快照只照抄库里读到的页），人照这句话以为存在本机了，切走就没了
+MISSING_SAID = ("公司库里还没有存公司知识的那张表（erpf_knowledge_pages），所以现在新写、改过的页都"
+                "存不进去（随程序发的那几页照常能看、能用）。请管理员照《装机与部署》里"
+                "「公司库上要建的可选表」那一节做（要建表并且授权，缺一不可）。")
 
 _COLUMNS = ("id", "slug", "owner", "feature", "layout", "stage", "doc_kind", "customer",
             "match_terms", "kind", "title", "body", "priority", "status", "source_ref",
@@ -40,6 +48,34 @@ def is_missing_table(exc: Exception) -> bool:
     said = str(exc).lower()
     return (TABLE in said
             and ("no such table" in said or "doesn't exist" in said or "1146" in said))
+
+
+#: 应用账号没有那张表的权限（1142）时说的那句。**不说「表已经建了」**：MySQL 先查权限再开表，
+#: 表不存在而又没授过权时回的同样是 1142；也不说「没存进去」——读的时候也会撞上它，
+#: 「什么没成」由调用方那一格（`_trouble` 的 `what`）说
+DENIED_SAID = ("应用账号没有公司库里存公司知识的那张表（erpf_knowledge_pages）的权限——可能是表还没建，"
+               "也可能是建了没授权。请管理员照《装机与部署》里「公司库上要建的可选表」那一节把建表、"
+               "授权两步都做完。")
+
+_LOG = logging.getLogger(__name__)
+
+
+def is_denied(exc: Exception) -> bool:
+    """这个错是不是「没有这张表的权限」（MySQL 1142 …command denied… for table 'erpf_knowledge_pages'）。
+    表可能在也可能不在——见 `DENIED_SAID` 上面那段。"""
+    said = str(exc).lower()
+    return TABLE in said and ("1142" in said or "command denied" in said)
+
+
+def _trouble(exc: Exception, what: str) -> str:
+    """库那边出错时给人看的那句：没建表 / 没权限各说各的（前面带上「什么没成」），
+    别的错只说没成、请稍后再试；类名与原文只进日志。"""
+    if is_missing_table(exc):
+        return MISSING_SAID
+    if is_denied(exc):
+        return f"{what}：{DENIED_SAID}"
+    _LOG.warning("公司知识：%s：%s: %s", what, type(exc).__name__, exc)
+    return f"{what}，请稍后再试；一直不行请联系管理员。"
 
 
 def row_to_page(row) -> Page:
@@ -95,7 +131,7 @@ def load_for_prompt(conn, owner: str = "") -> tuple[list[Page], str]:
     except Exception as exc:  # noqa: BLE001 - 表没建 / 库不通都不该让装配崩
         if is_missing_table(exc):
             return [], MISSING_SAID
-        return [], f"从公司库读知识页没成（{exc.__class__.__name__}）。"
+        return [], _trouble(exc, "从公司库读知识页没成")
     return [row_to_page(r) for r in rows], ""
 
 
@@ -123,16 +159,23 @@ def list_pages(conn, *, owner: str | None = None, status: str = "", feature: str
     except Exception as exc:  # noqa: BLE001
         if is_missing_table(exc):
             return [], MISSING_SAID
-        return [], f"从公司库读知识页没成（{exc.__class__.__name__}）。"
+        return [], _trouble(exc, "从公司库读知识页没成")
     return [row_to_page(r) for r in rows], ""
 
 
 def add_page(conn, page: Page, *, updated_by: str = "") -> tuple[bool, str]:
     """新增一页。键不合法如实说；同 owner 下 slug 撞了自动补后缀。"""
+    ok, said, _db_failed = _add_page(conn, page, updated_by)
+    return ok, said
+
+
+def _add_page(conn, page: Page, updated_by: str) -> tuple[bool, str, bool]:
+    """`add_page` 的内核：多返回一格「是不是库那边的错」。整批导入靠它分清「这一页键不合法、跳过」
+    和「表没建 / 没权限 / 库断了，后面每一页都一样」——后者要停下来照实说，不许数成「跳过 N 页」。"""
     normalize(page)
     bad = validate_keys(page)
     if bad:
-        return False, "；".join(bad)
+        return False, "；".join(bad), False
     try:
         slug = unique_slug(conn, page.owner, page.slug or slugify(page.title))
         now = clock.now_str()
@@ -146,16 +189,14 @@ def add_page(conn, page: Page, *, updated_by: str = "") -> tuple[bool, str]:
              page.file_id, now, updated_by))
         conn.commit()
     except Exception as exc:  # noqa: BLE001
-        if is_missing_table(exc):
-            return False, MISSING_SAID
-        return False, f"没存进公司库（{exc.__class__.__name__}）。"
+        return False, _trouble(exc, "没存进公司库"), True
     page.db_id = int(cur.lastrowid)
     page.id = f"db:{page.db_id}"
     page.slug = slug
     said = f"已记下「{page.title}」（编号 {page.db_id}，状态：{STATUS_ZH.get(page.status, page.status)}）"
     if page.status == "pending":
         said += "。在这里确认之后才会开始发给 AI。"
-    return True, said
+    return True, said, False
 
 
 def update_page(conn, page_id: int, page: Page, *, updated_by: str = "") -> tuple[bool, str]:
@@ -181,7 +222,7 @@ def update_page(conn, page_id: int, page: Page, *, updated_by: str = "") -> tupl
     except Exception as exc:  # noqa: BLE001
         if is_missing_table(exc):
             return False, MISSING_SAID
-        return False, f"没存进公司库（{exc.__class__.__name__}）。"
+        return False, _trouble(exc, "没存进公司库")
     return True, f"已修改第 {page_id} 页，并退回「待确认」——改过的内容要重新确认才会发给 AI。"
 
 
@@ -199,7 +240,7 @@ def set_status(conn, ids: list[int], status: str, *, updated_by: str = "") -> st
     except Exception as exc:  # noqa: BLE001
         if is_missing_table(exc):
             return MISSING_SAID
-        return f"没改成（{exc.__class__.__name__}）。"
+        return _trouble(exc, "没改成")
     verb = {"confirmed": "已确认", "hidden": "已关掉", "pending": "已退回待确认"}[status]
     tail = "，下一次装配开始生效。" if status != "pending" else "。"
     return f"{verb} {len(ids)} 页{tail}"
@@ -214,7 +255,7 @@ def delete_pages(conn, ids: list[int]) -> str:
     except Exception as exc:  # noqa: BLE001
         if is_missing_table(exc):
             return MISSING_SAID
-        return f"没删成（{exc.__class__.__name__}）。"
+        return _trouble(exc, "没删成")
     return f"已删除 {len(ids)} 页。"
 
 
@@ -269,11 +310,15 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
         except Exception as exc:  # noqa: BLE001
             if is_missing_table(exc):
                 return 0, len(pages), MISSING_SAID
-            return kept, len(pages) - kept, f"导入中断（{exc.__class__.__name__}）。"
+            return kept, len(pages) - kept, _trouble(exc, "导入中断")
         if dup is not None:
             skipped += 1
             continue
-        ok, _said = add_page(conn, page, updated_by=updated_by)
+        ok, said_one, db_failed = _add_page(conn, page, updated_by)
+        if db_failed:
+            # 0.9.0 放行审：原先把这句扔掉、数成「跳过（已有同名的页，或键不合法）」，没授权时人会去翻文件找重名
+            head = f"存进 {kept} 页之后停下了：" if kept else ""
+            return kept, len(pages) - kept, head + said_one
         if ok:
             kept += 1
         else:

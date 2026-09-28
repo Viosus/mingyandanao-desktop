@@ -340,7 +340,8 @@ def test_a_feed_that_raises_is_told_in_words(home) -> None:
     feed.refresh_error = RuntimeError("OperationalError: boom")
     home.refresh()
     said = home._note.text()                                          # noqa: SLF001
-    assert said.startswith("列不出订单") and "日志" in said
+    assert said.startswith("列不出订单") and "再试" in said
+    assert "日志" not in said          # 装出来的程序没有日志文件（0.9.0 放行审）
     assert "boom" not in said and "Error" not in said, "异常原文只进日志（铁律 6）"
     assert home.folder_grid().empty_text() == said
 

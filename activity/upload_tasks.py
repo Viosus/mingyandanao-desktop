@@ -40,9 +40,10 @@
    `done` / `failed` 只在跑完时发一次，哪条路漏了，挂在它们上面的圈就永远转着。
 2. **进度回调在工作线程上被调**：`UploadTask._emit_progress` 只发信号；接信号的必须是主线程 QObject 的方法
    （底栏的 `set_progress` 就是），Qt 会自动排队送到主线程。别把 lambda 直接接到 `progress` 上去改控件。
-3. **任务不可中途打断**：`oss.put_object` 一次 PUT 是阻塞的（超时 60 秒兜底），中间打断等于传了半份
+3. **任务不可中途打断**：`oss.put_object` 一次 PUT 是阻塞的，中间打断等于传了半份
    还不记键。`wait_all` 只是等（它会挂一次 `requestInterruption`，但没有哪个 job 去看那面旗——留着只为
-   与 brain_tasks 同形，将来有能打断的 job 时用），上限由请求自己的超时兜着；退出程序时壳层 `closeEvent`
+   与 brain_tasks 同形，将来有能打断的 job 时用），**没有总上限**：httpx 的 60 秒超时只管单次连接 / 读 / 写
+   停下来多久，流式上传每一块各算各的，一整批还要逐份解析——大文件在慢线路上要好几分钟（0.9.0 放行审）；退出程序时壳层 `closeEvent`
    传 `None` 等到全停、`main._run_event_loop` 在 `app.exec()` 之后再等一次
    （等 3 秒就放手、进程退出时析构一条还在跑的 QThread 就是 qFatal，brain_tasks 那条实测过）。
 
@@ -182,10 +183,23 @@ def busy_reason() -> str:
     return ""
 
 
+def busy_quit_note() -> str:
+    """退出确认框那一句；没有上传在跑返回空串。
+
+    **不许写一个没人兜着的上限**（0.9.0 放行审：原先写「最多约 60 秒」，而 60 秒超时只管单次读写
+    停顿，一整批大文件在慢线路上要好几分钟；窗口先收起、进程在后台等，人以为卡死就会去杀进程或再开一份）。
+    """
+    label = busy_reason()
+    if not label:
+        return ""
+    return (f"{label}还没传完，退出前会等它传完——文件大、份数多时可能要好几分钟，"
+            "窗口会先收起来、程序在后台接着传完再关，这一次的结果不再显示。")
+
+
 def wait_all(timeout_ms: Optional[int] = 3000) -> bool:
     """等全部任务停下，最多等 `timeout_ms` 毫秒；**`None` = 等到全停**。全都停了返回 True。主线程调。
 
-    退出程序时必须传 None（见文件头规矩 3）。上传不可中途打断，上限由每次请求自己的 60 秒超时兜着。
+    退出程序时必须传 None（见文件头规矩 3）。上传不可中途打断，也没有总上限（见文件头规矩 3）。
     """
     tasks = list(_LIVE)
     for task in tasks:

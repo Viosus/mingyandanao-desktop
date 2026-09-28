@@ -84,6 +84,25 @@ def test_corrupt_file_is_treated_as_empty_and_kept_as_bak() -> None:
     assert [t.title for t in local_store.load()] == ["新的一条"]
 
 
+@pytest.mark.parametrize("raw", [
+    json.dumps({"version": 1, "items": [{"key": "manual:a", "title": "记事本按 ANSI 另存"}]},
+               ensure_ascii=False).encode("gbk"),
+    "{\"items\": []}".encode("utf-16"),                                  # 记事本「另存为 Unicode」
+    b"\xff\xfe\x00\x81\x9f garbage",                                    # 盘上坏了几个字节
+], ids=["gbk", "utf16", "garbage"])
+def test_a_file_that_is_not_utf8_is_quarantined_not_raised(raw) -> None:
+    """0.9.0 放行审：解码错不是 OSError，原先一路抛出去——坏文件不挪、之后每次加待办都失败。"""
+    _file().write_bytes(raw)
+    assert local_store.load() == []
+    note = local_store.last_note()
+    assert "不是 UTF-8" in note and "todos.json.bak" in note and "按空清单算" in note
+    baks = list(_file().parent.glob("*.bak"))
+    assert len(baks) == 1 and baks[0].read_bytes() == raw            # 原样留着，一个字节不丢
+    assert not _file().exists()
+    item = local_store.add("之后照常能加")                               # 不再永远失败
+    assert [t.key for t in local_store.load()] == [item.key]
+
+
 def test_wrong_shape_is_also_quarantined_and_a_second_bak_gets_a_stamp() -> None:
     _file().write_text('["顶层是列表"]', encoding="utf-8")
     assert local_store.load() == [] and "形状不对" in local_store.last_note()
@@ -138,3 +157,27 @@ def test_the_isolation_fixture_keeps_the_real_data_root_untouched() -> None:
     # 只看不写：真数据盘上这份文件若本来就有，也不能是这次用例写的（内容里不该有上面那句）
     if real.exists():
         assert "只写临时目录" not in real.read_text(encoding="utf-8")
+
+
+def test_a_bad_file_that_could_not_be_moved_is_never_overwritten(monkeypatch) -> None:
+    """0.9.0 放行审（复核那一轮）：挪 .bak 失败时原先照写，一加待办就把读不出来的旧文件整份盖没，
+    提示却还说「它还留在…」。现在挪不走就不许写它，说清楚怎么办；人把它挪走之后照常能记。"""
+    raw = json.dumps({"items": [{"key": "manual:old", "title": "另存成 ANSI 的旧待办"}]},
+                     ensure_ascii=False).encode("gbk")
+    _file().write_bytes(raw)
+    real_replace = os.replace
+
+    def no_bak(src, dst):
+        if str(dst).endswith(".bak"):
+            raise PermissionError("被杀毒软件占着")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", no_bak)
+    assert local_store.load() == [] and "还留在" in local_store.last_note()
+    local_store.add("新记的")
+    assert _file().read_bytes() == raw                                 # 一个字节没被盖掉
+    assert "没写进去" in local_store.last_note() and "挪走或删掉" in local_store.last_note()
+
+    _file().unlink()                                                  # 人照提示把它挪走了
+    item = local_store.add("挪走之后")
+    assert [t.key for t in local_store.load()] == [item.key] and local_store.last_note() == ""

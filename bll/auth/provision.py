@@ -233,7 +233,7 @@ def login_and_provision(username: str, password: str, *,
                     if target == "auth.yaml":
                         # 404 在这里最常见的含义是「账号没绑定公司」（nginx 找不到 <sid>/ 目录）
                         lines.append(f"{what}：这个账号还没有绑定公司，或服务器上还没放这家公司的"
-                                     "账号配置，请联系管理员（/opt/erpf/private/<公司>/auth.yaml）。")
+                                     "账号配置，请联系管理员。")
                         return False, lines, ""     # 没有它，后面三份没法确认是不是本公司的
                     lines.append(f"{what}：服务器上还没有这一份，请联系管理员。{_still_using_old(target)}")
                     continue
@@ -318,7 +318,7 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
                 if fr.status_code == 404:
                     if target == "auth.yaml":
                         lines.append(f"{what}：这个账号还没有绑定公司，或服务器上还没放这家公司的"
-                                     "账号配置，请联系管理员（/opt/erpf/private/<公司>/auth.yaml）。")
+                                     "账号配置，请联系管理员。")
                         return False, lines
                     lines.append(f"{what}：服务器上还没有这一份，请联系管理员。{_still_using_old(target)}")
                     continue

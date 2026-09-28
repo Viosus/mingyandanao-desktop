@@ -97,7 +97,7 @@ def connect_company_database(username: str, password: str,
     ok, said, cfg, backed = fetch_private_file(
         username, password, remote_path=_FETCH_PATH, target_name=TARGET_NAME,
         validator=validate_db_yaml, what="数据库连接配置",
-        missing_hint="服务器上还没有放数据库连接配置，请联系管理员（/opt/erpf/private/db.yaml）。",
+        missing_hint="服务器上还没有放数据库连接配置，请联系管理员。",
         transport=transport)
     if not ok:
         return False, said

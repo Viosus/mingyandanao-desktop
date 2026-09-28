@@ -290,7 +290,9 @@ def test_store_missing_table_is_named_never_swallowed() -> None:
         executemany = execute
 
     pages, why = store.list_pages(_Other(), owner="")
-    assert "erpf_knowledge_pages" not in why and "RuntimeError" in why
+    # 0.9.0 放行审：原先把异常类名拼进这句（铁律 6 只许进日志）；现在只说没成、请稍后再试
+    assert "erpf_knowledge_pages" not in why and "没成" in why
+    assert "RuntimeError" not in why
 
 
 def test_promote_rule_entry_makes_a_pending_company_page(monkeypatch, tmp_path) -> None:
@@ -367,3 +369,76 @@ def test_knowledge_log_writes_jsonl_and_never_raises(monkeypatch) -> None:
     assert row["既有来源"] == ["rules:common"] and row["命中词"] == {"db:1": ["冠鲁"]}
     monkeypatch.setattr(knowledge_log, "log_path", lambda: Path("Z:/不存在/x.log"))
     assert knowledge_log.record(feature="chat", included=[], omitted=[], chars=0, budget=0) is None
+
+
+# ---------------------------------------------------------------- 0.9.0 放行审：没有那张表的权限（1142）
+
+def _denied_conn(select_denied: bool = False):
+    """应用账号没有那张表的权限：MySQL 回 1142（表在不在都一样，它先查权限再开表）。
+    `select_denied=False` 是整库授了 SELECT 的共库（读得到、写被拒），`True` 是逐表授权、那张表一个都没授。"""
+    import pymysql.err
+
+    class _Denied:
+        def execute(self, sql, *_a, **_k):
+            verb = sql.lstrip().split(None, 1)[0].upper()
+            if verb == "SELECT" and not select_denied:
+                class _Cur:
+                    def fetchall(self):
+                        return []
+
+                    def fetchone(self):
+                        return None
+                return _Cur()
+            raise pymysql.err.OperationalError(
+                1142, f"{verb} command denied to user 'app'@'10.0.0.1' for table 'erpf_knowledge_pages'")
+
+        executemany = execute
+
+        def commit(self):
+            pass
+
+    return _Denied()
+
+
+def test_a_denied_write_says_what_failed_and_why_without_a_class_name() -> None:
+    ok, said = store.add_page(_denied_conn(), _page("g1", "没授权"))
+    assert not ok and said.startswith("没存进公司库：") and store.DENIED_SAID in said
+    assert "OperationalError" not in said and "1142" not in said
+    assert "已经建了" not in said                                        # 1142 不能证明表在
+    assert store.set_status(_denied_conn(), [1], "confirmed").startswith("没改成：")
+    assert store.delete_pages(_denied_conn(), [1]).startswith("没删成：")
+
+
+def test_a_denied_read_never_says_nothing_was_saved() -> None:
+    """逐表授权的库上，读也会撞 1142——那时不许说「没存进去」（人什么都没存）。"""
+    pages, why = store.list_pages(_denied_conn(select_denied=True), owner="")
+    assert pages == [] and why.startswith("从公司库读知识页没成：") and store.DENIED_SAID in why
+    assert "存进" not in why and "已经建了" not in why
+    pages, why = store.load_for_prompt(_denied_conn(select_denied=True), "")
+    assert pages == [] and store.DENIED_SAID in why
+
+
+def test_import_stops_and_says_why_instead_of_counting_skips() -> None:
+    """原先把 add_page 的那句扔掉、数成「跳过 N 页（已有同名的页，或键不合法）」，人会去翻文件找重名。"""
+    pages = [_page("i1", "一"), _page("i2", "二"), _page("i3", "三")]
+    kept, skipped, said = store.import_pages(_denied_conn(), pages)
+    assert kept == 0 and skipped == 3
+    assert store.DENIED_SAID in said and "已有同名" not in said
+
+
+def test_the_missing_table_sentence_does_not_claim_pages_are_kept_locally() -> None:
+    """表没建时新写的页哪儿都没存（快照只照抄库里读到的页）——不许再说「只在这台机器上」。"""
+    assert "只在" not in store.MISSING_SAID and "存不进去" in store.MISSING_SAID
+
+
+def test_any_other_db_error_says_it_failed_without_the_class_name() -> None:
+    class _Other:
+        def execute(self, *_a, **_k):
+            raise ValueError("连接被重置")
+
+        executemany = execute
+
+    ok, said = store.add_page(_Other(), _page("o1", "别的错"))
+    assert not ok and said.startswith("没存进公司库") and "ValueError" not in said
+    assert "日志" not in said                         # 装出来的程序没有日志文件，不许指去那儿
+    assert store.list_pages(_Other())[1] == "从公司库读知识页没成，请稍后再试；一直不行请联系管理员。"

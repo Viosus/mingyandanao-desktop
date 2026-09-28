@@ -96,7 +96,7 @@ def connect_model_service(username: str, password: str,
     ok, said, cfg_dict, backed = fetch_private_file(
         username, password, remote_path=_FETCH_PATH, target_name="llm.yaml",
         validator=validate_llm_yaml, what="模型配置",
-        missing_hint="服务器上还没有放模型配置文件，请联系管理员（/opt/erpf/private/llm.yaml）。",
+        missing_hint="服务器上还没有放模型配置文件，请联系管理员。",
         transport=transport)
     if not ok:
         return False, said

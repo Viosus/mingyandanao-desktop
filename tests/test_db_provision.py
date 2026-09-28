@@ -103,7 +103,8 @@ def test_missing_file_on_server_says_where(fake_home):
         return httpx.Response(404)
 
     ok, said = connect_company_database("u1", "pw", transport=httpx.MockTransport(handler))
-    assert not ok and "/opt/erpf/private/db.yaml" in said
+    assert not ok and "数据库连接配置" in said and "联系管理员" in said
+    assert "/opt/erpf" not in said          # 服务器私有目录不上屏（0.9.0 放行审）
 
 
 def test_offline_says_human_words(fake_home):

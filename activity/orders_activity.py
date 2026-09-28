@@ -158,7 +158,7 @@ _SORT_CHOICES = (("order_date", "按下单日期（新的在前）"),
                  ("contract_no", "按合同号"))
 _VIEW_LABELS = {"cards": "大图标", "rows": "详细信息"}
 #: 读库读到一半出错（连上了、查询时断了）时给人看的原因；驱动的英文原文只进日志（铁律 6）
-_READ_FAILED = "读库时出了错（详情记在日志里），稍后点刷新再试"
+_READ_FAILED = "读库时出了错，稍后点刷新再试"
 #: 键盘在卡片间移动时隔多久才换当前单（毫秒）：按住方向键一路走过去，不该每一格都查一次库
 _PICK_DELAY_MS = 120
 #: 当前单那张卡片还没排好版（批量排版的后几批）时，隔多久再试着把它滚到眼前、最多试几次
@@ -3559,7 +3559,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 return said
             except Exception:  # noqa: BLE001 - 驱动的英文报错：原文进日志，界面说人话
                 _log.exception("导出台账前按检索条件查任务单时读库出错")
-                said = "读库时出了错（详情记在日志里），台账没有导出；稍后再试"
+                said = "读库时出了错，台账没有导出；稍后再试"
                 self._hint.setText(said)
                 return said
             ids = [int(r["id"]) for r in sheets if r.get("id") is not None]
