@@ -40,18 +40,31 @@
   → 当前单；客户框文本精确命中标准名 / 简称 / 别名 / 单据里出现过的名字 → 当前客户，
   否则若有当前单 → 那一单的客户。半截文字只做包含匹配，不算选中（铁律 3：不猜）。
   没有当前单又需要一单（归属）时弹单号清单让人挑；「新建合同号」建完把号填进单号框。
-- **单击只选中、双击才进**（2026-09-11 第 5 条 + 2026-09-08 第 1 条，同资源管理器）：单击卡片
-  或行 = 这一单成为当前单（`pick_order`，只刷概况与更改记录，不重列整页）；双击 / 回车 =
-  进它的文件夹（`enter_folder`）。**进文件夹不往检索栏里写字**：文件夹就是这一单，不靠筛选。
-- **文件夹里一切都打在这一单上**：进文件夹时它就成了当前单；当前单换成别的（首页点了另一张卡片、
-  AI 点名了另一单）就退回列表（`_set_picked`），不许出现「看着 A 的文件夹、操作打在 B 上」。
+- **单击只改选中的样子，双击才进**（2026-09-28 用户：「在资源里面单击选中任意一个文件夹以后都会
+  卡顿……只要不双击点进去，单击一个文件夹后台不应该有任何的计算和操作……正如你单击 windows 资源
+  管理器里的任意一个文件夹一样」）。原先单击 = 这一单成为当前单（连一次库、查七条，开着别的
+  文件夹时还整页重列、回传打开过的文件），键盘停下 120ms 也要挑一次单。现在单击、Ctrl / Shift+点、
+  方向键、「···」、右键都**只动选中**：不连库、不写字、不改当前单、不写检索栏、不起计时器、
+  不发 `FolderFeed.changed`（`tests/test_single_click_is_inert_offscreen.py` 钉着）；点空白处清掉选中。
+  双击 / 回车 / 菜单「打开」「看这一单的文件」/ 拖文件到卡片上 = 进它的文件夹（`enter_folder`）。
+  **进文件夹不往检索栏里写字**：文件夹就是这一单，不靠筛选。
+- **当前单 = 你点进去的那个文件夹**；在列表层时，只有检索栏「合同号」里填了完整合同号（或单据号）
+  那一单算（`current_order_id`）。退回列表就不再有「点进去的那一单」，只把刚出来的那张卡片画成选中
+  （同资源管理器「向上」）。别的页（整理 / 核对 / 交付）要的「这一单」都经壳层 `order_context()` 问它。
+  程序点名一单（`apply_params` 的 `order_id`、AI 按关键词命中一单）= 进那个文件夹——看得见的跳转，
+  不再悄悄「锁定」一单。
+- **右键菜单作用在鼠标下那一张上**（`menu.anchor_row`），不进文件夹、不改当前单：换合同号、
+  填单据号、按库里这一单出订单 / 合同、客户资料都按那一行的 id 做（`rename_order` /
+  `doc_no_dialog(oid)` / `_export_doc(form_key, oid)`）。
 - **文件夹列的是这一单的全部文件**（五路并集，`customer_overview._FILE_REFS`），不叠检索栏里的
   日期 / 任务单号这些条件：检索栏决定列表里摆哪几个文件夹，进了文件夹就该看全——按下单日期
   筛出这一单、点进去却少了登记日期不在范围里的图纸，看着就是「文件丢了」。
-- **当前单只有这一页一个主人**：首页那一网格用的是这里的模型与选中（`activity/orders_feed.py`），
-  两边列的是同一份、选的是同一张。
+- **当前单只有这一页一个主人**：首页那一网格用的是这里的模型（`activity/orders_feed.py`），
+  两边列的是同一份；选中各管各的（2026-09-28 起选中只是样子）。
 - 卡片与表格**同一份数、同一个顺序**：格子取 `bll/widgets/card_text` 的 `order_values` /
   `file_values`，顺序取 `sort_orders`，两边不会各写一份判据；文件两种视图的选中互相跟着走。
+- 「大图标 / 详细信息」两个开关（2026-09-28）：列表头那一对管订单文件夹（`cards.folder_view`），
+  文件夹那一行那一对管文件夹里的文件（`cards.file_view`）；老的 `cards.view` 不再读，首页也不再跟着变。
 - 退出文件夹三条路：点面包屑上的「资源」、在不是输入框的地方按退格、Alt+上。
 - 「导出订单/合同」出的都是当前单的**正式单据**（含单价、未盖章，doc_kind='export'）；
   没有当前单时退回导整张台账（doc_kind='ledger'）。交付页的四条出口不动。
@@ -159,8 +172,6 @@ _SORT_CHOICES = (("order_date", "按下单日期（新的在前）"),
 _VIEW_LABELS = {"cards": "大图标", "rows": "详细信息"}
 #: 读库读到一半出错（连上了、查询时断了）时给人看的原因；驱动的英文原文只进日志（铁律 6）
 _READ_FAILED = "读库时出了错，稍后点刷新再试"
-#: 键盘在卡片间移动时隔多久才换当前单（毫秒）：按住方向键一路走过去，不该每一格都查一次库
-_PICK_DELAY_MS = 120
 #: 当前单那张卡片还没排好版（批量排版的后几批）时，隔多久再试着把它滚到眼前、最多试几次
 _SCROLL_RETRY_MS = 25
 _SCROLL_RETRIES = 40
@@ -277,16 +288,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _build(self) -> None:
         # 状态先立起来：下面建控件时接的信号可能立刻就要读它们
         cfg = grid_config()
-        #: 卡片还是一行一条（人在切换键上点过的，记在 ui.yaml 的 cards.view）
-        self._view_mode = cfg["view"]
+        #: 卡片还是一行一条（人在切换键上点过的）：订单文件夹列表记在 ui.yaml 的 cards.folder_view，
+        #: 文件夹里的文件记在 cards.file_view（2026-09-28 分成两格，老的 cards.view 不再读）
+        self._folder_view = cfg["folder_view"]
+        self._file_view = cfg["file_view"]
         #: 订单文件夹怎么排（cards.sort）
         self._sort_key = cfg["sort"]
         #: 在哪一层：None = 列表；int = 那一单的文件夹；"scope" = 当前范围的全部文件
         self._folder_key = None
         #: 文件列表上一次是按哪一层列的（连不上库时判断屏幕上那几份还算不算数）
         self._files_scope = None
-        #: 程序在同步选中时置真：此时的「当前项变了」不是人点的，别拿去换当前单
-        self._syncing = False
+        #: 文件的卡片与表格互相同步选中时置真（别让两边来回同步）
         self._syncing_files = False
         #: 攒着的一句话（补了临时号、筛选日期写错……），首页列文件夹时取走说出来
         self._pending_notice = ""
@@ -302,7 +314,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._drop_target = None
         self._scroll_key = None
         self._scroll_tries = 0
-        #: 订单文件夹的模型与选中：资源页的网格与首页的网格**共用这一份**（当前单只有一个主人）
+        #: 订单文件夹的模型：资源页的网格与首页的网格**共用这一份**（当前单只有一个主人）；
+        #: 选中是资源页自己的（2026-09-28 起选中只是样子，首页的网格另有一份）
         self._folder_model = CardListModel(self)
         self._folder_selection = QItemSelectionModel(self._folder_model, self)
 
@@ -438,8 +451,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._order_customer: dict[int, str] = {}      # id → 客户名
         self._order_contract: dict[int, str] = {}      # id → 单号（单号框填单据号时靠它回到单号）
         self._order_labels: list[str] = []
-        #: 列表里点中的那一单（id）。单号框认不出时由它当当前单——没有单号的单只能这么锁
-        self._picked_order_id: int | None = None
+        # 原先这里有 `_picked_order_id`（列表里点中的那一单，单号框认不出时由它当当前单）。
+        # 2026-09-28 起单击不再定当前单，它就没了：当前单 = 点进去的文件夹，或检索栏里的完整合同号
+        # （`current_order_id`）。没有合同号的单靠「点进它的文件夹」成为当前单（刷新时也会自动补 LS 号）
         self._filters = None
         self._last_import_dir = ""
         self._last_export: Path | None = None
@@ -447,8 +461,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._order_rows: list[dict] = []
 
         # ---- 两层：订单文件夹列表 / 某一单的文件夹 ----
-        #: 「大图标 / 详细信息」切换键（列表头一对、文件夹那一行一对，按的是同一个开关）
+        #: 「大图标 / 详细信息」切换键：列表头那一对管订单文件夹（`_view_btn_pairs`），
+        #: 文件夹那一行那一对管文件（`_file_view_btn_pairs`）——2026-09-28 起是两个开关
         self._view_btn_pairs: list[tuple] = []
+        self._file_view_btn_pairs: list[tuple] = []
         self._views = QStackedWidget()
         self._views.addWidget(self._build_list_page())
         self._views.addWidget(self._build_folder_page())
@@ -501,31 +517,30 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._up_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._up_shortcut.activated.connect(self._on_alt_up)
 
-        # 键盘在卡片间走：停下 120ms 才换当前单（每按一格就查一次库，按住方向键会卡）
-        self._pick_timer = QTimer(self)
-        self._pick_timer.setSingleShot(True)
-        self._pick_timer.setInterval(_PICK_DELAY_MS)
-        self._pick_timer.timeout.connect(self._pick_from_selection)
-        self._folder_selection.currentChanged.connect(self._on_folder_current_changed)
+        # 键盘在卡片间走、单击、Ctrl+点：什么都不接（2026-09-28，见文件头）。原先这里有一个 120ms 的
+        # 计时器，停下就换当前单、连一次库；现在选中只是样子
         self._scroll_timer = QTimer(self)
         self._scroll_timer.setSingleShot(True)
         self._scroll_timer.setInterval(_SCROLL_RETRY_MS)
         self._scroll_timer.timeout.connect(self._try_scroll)
 
-        #: 交给首页的那一窄条（只此一份：首页与资源页同一个模型、同一个选中）
+        #: 交给首页的那一窄条（只此一份：首页与资源页同一个模型）
         self._feed = FolderFeed(self)
-        self.set_view_mode(self._view_mode, remember=False)
+        self.set_folder_view(self._folder_view, remember=False)
+        self.set_file_view(self._file_view, remember=False)
         self._sync_crumbs()
         self._sync_order_buttons()
 
-    def _view_buttons(self) -> tuple:
-        """一对「大图标 / 详细信息」切换键（列表头与文件夹那一行各摆一对，按的是同一个开关）。"""
+    def _view_buttons(self, which: str) -> tuple:
+        """一对「大图标 / 详细信息」切换键。`which="folder"`：列表头那一对（订单文件夹）；
+        `which="file"`：文件夹那一行那一对（文件）。两对是两个开关（2026-09-28）。"""
         cards = IconButton("grid", "大图标")
         rows = IconButton("list", "详细信息")
+        pairs = self._file_view_btn_pairs if which == "file" else self._view_btn_pairs
         for mode, btn in (("cards", cards), ("rows", rows)):
             btn.setCheckable(True)
-            btn.clicked.connect(lambda _=False, m=mode: self._on_view_clicked(m))
-            self._view_btn_pairs.append((mode, btn))
+            btn.clicked.connect(lambda _=False, m=mode, w=which: self._on_view_clicked(m, w))
+            pairs.append((mode, btn))
         return cards, rows
 
     def _build_list_page(self) -> QWidget:
@@ -558,7 +573,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._sort_btn = IconButton("sort", "排序")
         self._sort_btn.clicked.connect(self._show_sort_menu)
         bar.addWidget(self._sort_btn)
-        for btn in self._view_buttons():
+        for btn in self._view_buttons("folder"):
             bar.addWidget(btn)
         col.addLayout(bar)
         # 两句小字另起一行（半屏时挤在表头里会折成五六行、把表头撑得老高）：
@@ -578,12 +593,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         col.addLayout(notes)
 
         self._list_stack = QStackedWidget()
-        # 卡片（大图标）：得到那样的圆角文件夹；单击 = 当前单，双击 / 回车 = 进文件夹
+        # 卡片（大图标）：得到那样的圆角文件夹；单击只改选中的样子（什么都不接），双击 / 回车 = 进文件夹
         self._order_grid = CardGridView(kind="folder")
         self._order_grid.setObjectName("orderGrid")
         self._order_grid.setModel(self._folder_model)
         self._order_grid.setSelectionModel(self._folder_selection)
-        self._order_grid.card_clicked.connect(self._on_order_card_clicked)
         self._order_grid.open_requested.connect(self._on_order_card_open)
         self._order_menu = self.install_folder_menu(self._order_grid, on_result=self._hint_later)
         self._list_stack.addWidget(self._order_grid)
@@ -598,8 +612,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._orders_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._orders_table.horizontalHeader().setStretchLastSection(True)
         mark_table(self._orders_table)
-        # 点一行 = 只选中它、它成为当前单（2026-09-11 用户第 5 条）；双击 = 进它的文件夹
-        self._orders_table.cellClicked.connect(self._on_order_row_clicked)
+        # 点一行只改选中的样子（2026-09-28，什么都不接）；双击 / 回车 = 进它的文件夹
         self._orders_table.cellDoubleClicked.connect(self._on_order_row_activated)
         self._orders_table.open_row.connect(self._on_order_row_activated)     # 回车同双击
         # 右键菜单（每张表都必须有，tests/test_table_menu 锁着）：与卡片右键**同一份**
@@ -647,7 +660,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._refresh_btn2 = IconButton("refresh", "刷新")
         self._refresh_btn2.clicked.connect(self.refresh)
         row.addWidget(self._refresh_btn2)
-        for btn in self._view_buttons():
+        for btn in self._view_buttons("file"):
             row.addWidget(btn)
         col.addLayout(row)
 
@@ -1383,14 +1396,15 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                                 order_no=str(row.get("contract_no") or ""))
         return filters
 
-    def _panel_order_id(self, rows: list[dict] | None = None):
+    def _panel_order_id(self, rows: list[dict] | None = None):  # noqa: ARG002 - 老签名，调用方照传
         """概况与更改记录讲的是哪一单：文件夹里是那一单；范围视图里不讲某一单（None）；
-        列表层跟着当前单走（点一行就看那一单的概况，0.5.9 的手感）。"""
+        列表层只认检索栏锁着的那一单（`current_order_id`）。2026-09-28 起单击不再换当前单，
+        列表层也就不再「点一行就刷那一单的概况」（那两个页签在列表层本来就看不见，白查七条）。"""
         if self._folder_key == _SCOPE:
             return None
         if isinstance(self._folder_key, int):
             return self._folder_key
-        return self._current_in(self._order_rows if rows is None else rows)
+        return self.current_order_id()
 
     def _panel_data(self, conn, order_rows: list[dict], filters) -> tuple:
         """订单概况的计数与更改记录的行。与 `_where_text()` 的分工：那句「XX 名下还没有文件」说的是
@@ -1408,36 +1422,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             logs = changelog.list_changes(conn)
         return counts, logs
 
-    def _refresh_panels(self) -> None:
-        """轻刷新（换当前单时）：只重算订单概况与更改记录，不重列订单与文件。"""
-        try:
-            from bll.store import db
-
-            conn = db.connect()
-        except OSError as exc:
-            self._db_why = str(exc)
-            self._hint.setText(f"打不开数据库：{exc}")
-            # 换了当前单却取不到它的概况：别把上一单的摆着（P6 复核）
-            self._panels_unavailable(f"列不出：打不开数据库——{exc}")
-            return
-        try:
-            counts, logs = self._panel_data(conn, self._order_rows, self._filters)
-        except Exception:  # noqa: BLE001 - 读到一半断了：原文进日志，界面说人话（同 refresh）
-            _log.exception("资源页取订单概况与更改记录时读库出错")
-            self._hint.setText(f"打不开数据库：{_READ_FAILED}")
-            self._panels_unavailable(f"列不出：打不开数据库——{_READ_FAILED}")
-            return
-        finally:
-            conn.close()
-        self._fill_summary(self._overview, self._order_rows, self._sheet_counts, counts)
-        self._fill_log(logs)
-
     def _update_stats_text(self) -> None:
-        """页眉那行：库里统计 + **当前单是谁**。
+        """页眉那行：库里统计 + **当前单是谁**（点进去的文件夹，或检索栏锁着的那一单）。
 
-        当前单常显是第 5 条（点行只选中、不筛选）的配套：不这么做，「当前单」就成了
-        只有列表高亮一处能看出来的隐藏状态——人一进文件夹或切到别的页签，
-        「归到合同号 / 导入资料 / 导出订单」到底打在哪一单上就完全看不出来了（2026-09-11 审出）。
+        当前单常显（2026-09-11 审出）：不这么做，「归到合同号 / 导入资料 / 导出订单」到底打在哪一单上
+        就只能靠猜。2026-09-28 起当前单只来自「点进去」和「检索栏填完整合同号」，两样都是列表按它
+        说的，原先那半句「未按它筛选」（单击选中而列表没缩）就不再有。
         """
         base = getattr(self, "_stats_base", "")
         oid = self.current_order_id()
@@ -1445,8 +1435,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._stats.setText(base)
             return
         no = self._order_contract.get(oid, "") or "未提供合同号"
-        tail = "" if self.scoped_order_id() == oid else "，未按它筛选"
-        self._stats.setText(f"{base}　｜　当前单：{no}{tail}")
+        self._stats.setText(f"{base}　｜　当前单：{no}")
 
     def _fill_indexes(self, conn) -> None:
         """客户 / 单号名册与补全器（选项没变就不重建，免得打断正在输入的补全）。"""
@@ -1494,6 +1483,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                      for i in self._orders_table.selectionModel().selectedRows()
                      if 0 <= i.row() < len(self._order_rows)]
         kept_cards = [_as_id(it.key) for it in self._order_grid.selected_items()]
+        # 键盘停着的那一张 / 那一行也按「哪一单」记（2026-09-28 起它不再跟着当前单走，重摆后要找回来）
+        cur_item = self._order_grid.current_item()
+        cur_card = _as_id(cur_item.key) if cur_item is not None else None
+        cur_r = self._orders_table.currentRow()
+        cur_row = _as_id(self._order_rows[cur_r].get("id")) if 0 <= cur_r < len(self._order_rows) else None
         self._order_rows = [dict(o) for o in card_text.sort_orders(orders, self._sort_key)]
         table = self._orders_table
         table.blockSignals(True)
@@ -1503,18 +1497,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 for c, value in enumerate(card_text.order_values(o)):
                     table.setItem(r, c, QTableWidgetItem(str(value)))
             table.resizeColumnsToContents()
-            self._select_order_rows(kept_rows)
+            self._select_order_rows(kept_rows, cur_row)
         finally:
             table.blockSignals(False)
         cards = card_text.folder_cards(self._order_rows, sort_key=self._sort_key)
-        self._syncing = True
-        try:
-            if self._folder_model.set_items(cards):
-                self._select_order_cards(kept_cards)
-        finally:
-            self._syncing = False
+        if self._folder_model.set_items(cards):
+            self._select_order_cards(kept_cards, cur_card)
         self._orders_listed = True
-        self._sync_order_selection()
+        # 人选着的几张（只是样子）原样找回来；什么都没选着时才把当前单（检索栏锁着的那一单）画成选中
+        # ——不然每刷新一次就把人刚点的高亮拽回当前单上（2026-09-28 起选中与当前单是两回事）
+        if not kept_cards and not kept_rows:
+            self._sync_order_selection()
         # 2026-09-08 用户第 2 条：不再每次刷新念「共 N 个订单」。**但筛选状态必须留**——
         # 筛过的表看着和「订单丢了」一模一样，不说一声是要出事的；没筛就一个字不说。
         active = filters.describe() if filters is not None else ""
@@ -1702,13 +1695,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._hint.setText(said)
         return said
 
-    def doc_no_dialog(self) -> str:
-        """「填单据号」按钮：给当前单填 S 打头的单据号。返回中文结果。"""
-        oid = self.current_order_id()
+    def doc_no_dialog(self, oid=None) -> str:
+        """「填单据号」：给这一单填 S 打头的单据号。返回中文结果。
+
+        `oid` 不给 = 当前单（概况页签那颗键、AI）；给了 = 那一单（订单右键：作用在鼠标下那一张上，
+        不进文件夹、不改当前单，2026-09-28）。"""
+        oid = self.current_order_id() if oid is None else _as_id(oid)
         if oid is None:
-            said = f"先锁定一单再填单据号：{self._how_to_pick()}。"
-            self._hint.setText(said)
-            return said
+            return self._no_current("单据号没填")
         if not self._exec_dialogs:
             return "没有指定单据号。"
         from PySide6.QtWidgets import QInputDialog
@@ -1729,18 +1723,19 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             conn.close()
         current = str(r["doc_no"] or "") if r is not None else ""
         text, ok = QInputDialog.getText(self, "填单据号",
-                                        f"合同号「{self.current_order_no()}」的单据号（S 打头；清空即删除）：",
+                                        f"合同号「{self._order_no_of(oid)}」的单据号（S 打头；清空即删除）：",
                                         text=current)
         if not ok:
             return ""
-        return self.set_doc_no(text)
+        return self.set_doc_no(text, oid)
 
-    def set_doc_no(self, doc_no: str) -> str:
-        """给当前单填 / 改 / 清单据号（AI 与测试也走这里）。返回中文结果（也写进底栏）。"""
+    def set_doc_no(self, doc_no: str, oid=None) -> str:
+        """给这一单填 / 改 / 清单据号（AI 与测试也走这里）。`oid` 不给 = 当前单。
+        返回中文结果（也写进底栏）。"""
         from bll.store import db
         from bll.store.order_ops import set_doc_no
 
-        oid = self.current_order_id()
+        oid = self.current_order_id() if oid is None else _as_id(oid)
         if oid is None:
             said = "没有锁定当前单，单据号没处填。"
             self._hint.setText(said)
@@ -1886,94 +1881,42 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return self._open_order_elsewhere(row)
         return self._open_order_target(row)
 
-    def _export_row_doc(self, rows: list[dict], form_key: str) -> str:
-        """订单右键「按库里这一单出订单 / 合同」：先把这一单锁成当前单，再走 `_export_doc`。
+    # 下面四个是订单右键里「只对一单做」的几项。2026-09-28 起它们**按那一行的 id 做**：不进文件夹、
+    # 不改当前单、不往检索栏里写字（同资源管理器：右键菜单作用在鼠标下那一张上）。原先先 `pick_order`
+    # 把它锁成当前单再做，菜单还开着的时候就连一次库、查七条，而且把当前单悄悄换了
 
-        锁定只记 id、**不往检索栏里写字**（同 `_doc_no_for_rows`，2026-09-11 第 5 条：
-        右键出一份单据不该顺手把视野筛掉）。
-        """
-        if not rows:
+    def _export_row_doc(self, rows: list[dict], form_key: str) -> str:
+        """订单右键「按库里这一单出订单 / 合同」：按这一行的 id 走 `_export_doc`。"""
+        oid = _as_id(rows[0].get("id")) if rows else None
+        if oid is None:
             return "先选中一单。"
-        oid = _as_id(rows[0].get("id"))
-        if oid is not None:
-            self.pick_order(oid)        # 页眉、选中、概况立刻跟上：让人看清这一份出给哪一单
-        return self._export_doc(form_key)
+        return self._export_doc(form_key, oid)
 
     def _doc_no_for_rows(self, rows: list[dict]) -> str:
-        """订单右键「填单据号」：先把这一单锁定为当前单，再走填单据号对话框。
-
-        锁定只记 id，**不往检索栏里写字**（2026-09-11 用户第 5 条：右键填个单据号不该
-        顺手把视野筛掉）。要收窄另有「只看这一单」。
-        """
-        if not rows:
+        """订单右键「填单据号」：给这一行那一单填（对话框上写的就是它的合同号）。"""
+        oid = _as_id(rows[0].get("id")) if rows else None
+        if oid is None:
             return "先选中一单。"
-        oid = _as_id(rows[0].get("id"))
-        if oid is not None:
-            self.pick_order(oid)        # 页眉立刻跟上：对话框上要让人看清填给哪一单
-        return self.doc_no_dialog()
+        return self.doc_no_dialog(oid)
 
     def _rename_for_rows(self, rows: list[dict]) -> str:
-        """订单右键「换合同号」：先选中这一单（只记 id，不写检索栏），再走换号。"""
-        if not rows:
+        """订单右键「换合同号」：换这一行那一单的号。"""
+        oid = _as_id(rows[0].get("id")) if rows else None
+        if oid is None:
             return "先选中一单。"
-        oid = _as_id(rows[0].get("id"))
-        if oid is not None:
-            self.pick_order(oid)
-        return self.rename_current_order()
+        return self.rename_order(oid)
 
     def _customer_for_rows(self, rows: list[dict]) -> str:
-        """订单右键「客户资料」：看**这一单的**客户（不是检索栏里填着的那一个）。"""
+        """订单右键「客户资料」：看**这一单的**客户（不是检索栏里填着的那一个，也不是当前单的）。"""
         if not rows:
             return "先选中一单。"
-        oid = _as_id(rows[0].get("id"))
-        if oid is not None:
-            self.pick_order(oid)
-        return self.customer_profile_dialog(str(rows[0].get("customer") or "").strip())
-
-    def _selected_order_rows(self) -> list[dict]:
-        """订单选中的行（按现在摆的那种视图）；没选中但锁定了当前单，就用当前单。"""
-        if self._view_mode == "cards":
-            rows = [it.row for it in self._order_grid.selected_items()
-                    if isinstance(getattr(it, "row", None), dict)]
-        else:
-            rows = [self._order_rows[i.row()] for i in self._orders_table.selectionModel().selectedRows()
-                    if 0 <= i.row() < len(self._order_rows)]
-        if rows:
-            return rows
-        oid = self.current_order_id()
-        if oid is not None:
-            return [o for o in self._order_rows if _as_id(o.get("id")) == oid]
-        return []
-
-    def _on_order_row_clicked(self, row: int, _col: int = 0) -> None:
-        """点订单行 = **只选中它**，不动检索栏、不重新筛选（2026-09-11 用户第 5 条）。
-
-        用户原话：「在点击任意订单文件夹的任意位置的时候，只是单纯选中它而不是选中客户名称
-        进入筛选，把这个功能放进右键里」。原先点一下就往检索栏里写字（有号写合同号、
-        没号写客户名），整页三个页签跟着缩——想看一眼某一单的行，代价是把视野丢掉，
-        还得再去「清除」才能回来。现在点击只做两件事：这一行被选中、它成为**当前单**
-        （换号 / 填单据号 / 删除 / 导出订单 / 别的页面问「当前单是谁」都认它）。
-        要按它收窄视野，右键里有「只看这一单」「只看这个客户」（`_filter_by_order_row`）。
-
-        当前单记的是 id 不是文本（2026-09-08 用户第 3 条留下的口径）：没有合同号的单
-        填不进检索栏，只能靠点中的这一行认出来。2026-09-11 起新单一律自动补 LS 号，
-        但老单在补上号之前仍走这条路。卡片单击走的是同一条（`pick_order`）。
-        """
-        if not (0 <= row < len(self._order_rows)):
-            return
-        # 按着 Ctrl / Shift 点、点完这一行却不在选中里 = 把它从多选里拿掉（2026-09-24 P6 复核，同首页
-        # `_on_row_clicked` / `_pick_current_row`）：照挑的话它反倒成了当前单、多选被收回成它一行。
-        # 按着 Ctrl 加进多选的那一行照常成为当前单（同卡片：Ctrl+点加进来的那张 120ms 后成为当前单）
-        mods = QApplication.keyboardModifiers()
-        if mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier) \
-                and not self._orders_table.selectionModel().isRowSelected(row, QModelIndex()):
-            return
-        self.pick_order(self._order_rows[row].get("id"))
-
-    def _on_order_card_clicked(self, item) -> None:
-        if isinstance(item, CardItem) and item.kind == "folder" and item.key is not None:
-            self._pick_timer.stop()            # 点的这一下当场换，别再等键盘那 120ms
-            self.pick_order(item.key)
+        name = str(rows[0].get("customer") or "").strip()
+        if not name:
+            # 不退回「当前客户」：那是别的单的客户，打开它就是打错了人
+            said = "这一单没有客户名。"
+            self._hint.setText(said)
+            return said
+        return self.customer_profile_dialog(name)
 
     def _on_order_card_open(self, item) -> None:
         if isinstance(item, CardItem) and item.kind == "folder" and item.key is not None:
@@ -1989,7 +1932,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._hint.setText(said)
             return said
         picked = self._order_rows[row]
-        self._set_picked(_as_id(picked.get("id")))
+        # 不另记「点中的那一单」（2026-09-28 起没有这回事）：填进合同号框的完整合同号本来就是锁定
         customer = str(picked.get("customer") or "").strip()
         no = str(picked.get("contract_no") or "").strip()
         if by_customer:
@@ -2063,11 +2006,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._bar.clear()
 
     def _selection_text(self) -> str:
-        """检索栏锁定了谁、列表里又选中了哪一单：给列表头的小字用。
-        两样都没有就**什么都不说**（2026-09-08）。
+        """检索栏锁定了谁：给列表头的小字用。没有就**什么都不说**（2026-09-08）。
 
-        选中与筛选 2026-09-11 起是两件事（用户第 5 条），所以要分开说——不然
-        「当前单号「X」」会被当成「现在列的就是 X 名下的东西」，而列表里其实是全部。
+        2026-09-28 起单击只改选中的样子，原先那半句「资源列表里选中了 X（只是选中，没有按它筛选…）」
+        跟着没了——选中了哪一张，高亮本身就说了，不另写一句。
         """
         bits = []
         text = self._f_customer.text().strip()
@@ -2077,18 +2019,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         scoped = self.scoped_order_id()
         if scoped is not None:
             bits.append(f"当前合同号「{self._order_contract.get(scoped, '') or '未提供'}」")
-        picked = self.current_order_id()
-        if picked is not None and picked != scoped:
-            no = self._order_contract.get(picked, "")
-            bits.append(f"资源列表里选中了「{no or '还没有合同号的那一单'}」"
-                        f"（只是选中，没有按它筛选；要收窄请右键「只看这一单」）")
         return "，".join(bits)
 
     def _where_text(self) -> str:
         """**列出来的这些东西**是谁名下的：文件夹里是那一单；检索栏锁了单号 / 客户就点名，
         否则说筛选条件，再否则说「库里」。
 
-        照的是 `scoped_order_id()`（文件夹 / 检索条件），不是 `current_order_id()`（含点中的行）
+        照的是 `scoped_order_id()`（文件夹 / 检索条件），不是 `current_order_id()`（2026-09-11 到 09-28 之间它含点中的行）
         ——2026-09-11 起单击只选中不筛选，拿当前单说事就会出现「合同号 X 名下还没有文件」
         配着一张列着全库文件的表，是在报假位置。
         """
@@ -2228,14 +2165,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """**列出来的东西**是哪一单的：文件夹里是那一单；列表层只认检索栏合同号框里的文本。
         没锁定返回 None。
 
-        与 `current_order_id()` 的分工（2026-09-11 用户第 5 条之后必须分开）：
-        - 本函数回答「现在列出来的是哪一单的东西」——那几句「XX 名下还没有文件」也必须照它说，
-          否则就是报假位置；
-        - `current_order_id()` 回答「操作打在哪一单上」——点中的那一行 / 那张卡片也算数。
-        单击只选中、不筛选之后，这两者在列表层会不一样（选中了 A 单，列表仍是全部）。
+        与 `current_order_id()` 的分工：本函数回答「现在列出来的是哪一单的东西」（那几句「XX 名下
+        还没有文件」必须照它说），那边回答「操作打在哪一单上」。2026-09-11 到 2026-09-28 之间两者在
+        列表层会不一样（单击选中了 A，列表仍是全部）；2026-09-28 起单击不再定当前单，两者又是同一个，
+        两个名字都留着，调用方问的是哪件事照旧看得出来。
         """
         if isinstance(self._folder_key, int):
             return self._folder_key
+        return self._search_box_order()
+
+    def _search_box_order(self) -> int | None:
+        """检索栏「合同号」框里的文本**精确**等于某单的合同号或单据号（单据号小写 s 也认）时那一单。"""
         no = self._f_order_no.text().strip()
         if not no:
             return None
@@ -2247,31 +2187,26 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return hit
 
     def current_order_id(self) -> int | None:
-        """当前单：单号框文本**精确**等于某单的单号或单据号（单据号小写 s 也认）；
-        单号框认不出时，退回**列表里点中的那一行 / 那张卡片**。
+        """当前单（2026-09-28 用户：单击不许有任何后台动作，同资源管理器）：
+        - 在某一单的文件夹里：就是那一单（点进去的那个文件夹）；
+        - 在列表层 / 范围视图里：检索栏「合同号」框里填了完整合同号（或单据号）的那一单；
+        - 都没有：None。
 
-        2026-09-08 加后半条。只认文本的话，`contract_no` 为空的单（A 列显示「未提供」）
-        永远成不了当前单——填不进去那个框——于是给它换号 / 填单据号 / 删除 / 导出全都做不了。
-        点中的行是用户明确指出来的一单，比文本框更硬的凭据。
+        原先还认「列表里点中的那一行 / 那张卡片」（2026-09-08 为没有合同号的单加的）：单击一下就换了
+        当前单，连一次库、查七条。现在没有合同号的单靠「点进它的文件夹」成为当前单（刷新时也会自动
+        补 LS 临时号）。**退回列表就不再有当前单**（除非检索栏锁着），不留一个看不见的「上回点进去过的」。
         """
-        return self._current_in(self._order_rows)
+        if isinstance(self._folder_key, int):
+            return self._folder_key
+        return self._search_box_order()
 
-    def _current_in(self, rows: list[dict]) -> int | None:
-        picked = getattr(self, "_picked_order_id", None)
-        if picked is not None:
-            # 点中的那一单被筛掉了就不再算数（免得看不见的单被误改）
-            if self._row_listed(rows, int(picked)):
-                return int(picked)
-        no = self._f_order_no.text().strip()
-        if no:
-            hit = self._order_index.get(no)
-            if hit is None:
-                from bll.store.order_ops import normalize_doc_no
-
-                hit = self._order_index.get(normalize_doc_no(no))
-            if hit is not None:
-                return hit
-        return None
+    def _order_no_of(self, oid) -> str:
+        """这一单的合同号（没号如实给空串，铁律 3）。是当前单时同 `current_order_no`。"""
+        if oid is None:
+            return ""
+        if oid == self.current_order_id():
+            return self.current_order_no()
+        return self._order_contract.get(oid, "")
 
     def current_order_no(self) -> str:
         """当前单的**单号**（就算单号框里填的是单据号，返回的也是单号——归属、导出都按单号说）。
@@ -2324,22 +2259,34 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def select_order(self, contract_no: str) -> bool:
         """把单号填进检索栏并刷新。返回是否精确命中（空串 = 清掉，返回 True）。
 
-        空串要**连点选的那一行一起解掉**（2026-09-08）：当前单现在有两个来源——单号框文本
-        和列表里点中的那一单——只清文本的话，AI 说「取消当前单」之后它其实还锁着。
+        在某一单的文件夹里时先退回列表（点名了另一单还停在这一单的文件夹里，就是「看着 A、改的是 B」）；
+        退回列表之后当前单只剩检索栏这一个来源（2026-09-28），清掉文本就是真的取消了。
+        锁上了就把那张卡片 / 那一行画成选中，看得见锁的是谁。
         """
         no = (contract_no or "").strip()
         if self._folder_key is not None:
             self._set_list_view()
-        if not no:
-            self._set_picked(None)
         self._f_order_no.setText(no)
         self.refresh()
+        if no and self.current_order_id() is not None:
+            self._sync_order_selection()
         return (not no) or (self.current_order_id() is not None)
 
     def _how_to_pick(self) -> str:
-        """「怎么选中一单」只有这一句（换号 / 删除 / 填单据号 / 导出订单合同 / 进文件夹共用），
-        措辞不同、指路必须一致（2026-09-15 那条）。"""
-        return "在资源页点中那一行或那张卡片，或在检索栏「合同号」里填完整合同号"
+        """「为什么没有当前单」只有这一句（换号 / 删除 / 填单据号 / 导出订单合同 / 进文件夹 / 报价共用，
+        句式在 `_no_current`），措辞不同、说法必须一致（2026-09-15 那条）。
+
+        2026-09-28 起单击不再定当前单，原先那句「在资源页点中那一行或那张卡片…」成了假话；按界面文字
+        新规矩只说原因（事实），不说「去哪儿点哪儿」。"""
+        return "没有打开哪一单的文件夹，检索栏「合同号」里也没有完整合同号"
+
+    def _no_current(self, undone: str) -> str:
+        """没有当前单时那几条拒绝的句式只此一处：「没有当前单，<哪件事没做>：<为什么>。」
+        只说结果与原因，不接「再点「X」」「先选一单再…」这类下一步（2026-09-28 界面文字新规矩；
+        而且单击不再定当前单之后，「选中一单」也帮不上忙了）。说完顺手写上提示条。"""
+        said = f"没有当前单，{undone}：{self._how_to_pick()}。"
+        self._hint.setText(said)
+        return said
 
     def _pick_target_order(self, *, always_ask: bool = False) -> tuple[int | None, bool]:
         """归属目标：有当前单就是它；否则弹单号清单让人挑（含取消归属）。返回 (order_id, 用户没取消)。
@@ -2472,11 +2419,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return said
         finally:
             conn.close()
-        # 新建的这一单就是当前单（2026-09-24）：之前点中的那一单若还压在上面，
-        # 下面那句「现在导入的资料…都会归到它名下」就是假话
-        self._set_picked(_as_id(oid))
+        # 新建的这一单就是当前单（填进检索栏的完整合同号 = 锁定）。开着别的文件夹时先退回列表：
+        # 文件夹里当前单是那个文件夹，下面那句「现在导入的资料…都会归到它名下」就成了假话
+        if self._folder_key is not None:
+            self._set_list_view()
         self._f_order_no.setText(no)
         self.refresh()
+        self._sync_order_selection()
         self.notify_stage_changed()
         said = f"已新建合同号「{no}」并填进检索栏。现在导入的资料、聊天记录都会归到它名下。"
         self._hint.setText(said)
@@ -2486,11 +2435,23 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """把当前单的号换掉（临时号 → ERP 的 JX 号）。`new_no` 为空则弹框问。返回中文结果。"""
         oid = self.current_order_id()
         if oid is None:
-            said = (f"先选一单再点「换合同号」：{self._how_to_pick()}。"
-                    "（没有合同号的单只能靠点中那一行或那张卡片选中——它填不进合同号框。）")
+            return self._no_current("合同号没换")
+        return self.rename_order(oid, new_no)
+
+    def rename_order(self, oid, new_no: str = "") -> str:
+        """把这一单的号换掉（订单右键「换合同号」按那一行的 id 走这里，2026-09-28：不进文件夹、
+        不改当前单）。`new_no` 为空则弹框问。返回中文结果。
+
+        检索栏跟不跟着换：换的是当前单、或检索栏正锁着这一单时跟着写新号（旧号已经不在了，不跟着写
+        这把锁就断了）；换的是别的单就不碰检索栏——写进去就等于把它锁成了当前单。
+        """
+        oid = _as_id(oid)
+        if oid is None:
+            said = "先选中一单。"
             self._hint.setText(said)
             return said
-        old = self.current_order_no()
+        follow = oid == self.current_order_id() or oid == self._search_box_order()
+        old = self._order_no_of(oid)
         new_no = (new_no or "").strip()
         if not new_no:
             if not self._exec_dialogs:
@@ -2526,7 +2487,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return said
         finally:
             conn.close()
-        self._f_order_no.setText(new_no)
+        if follow:
+            self._f_order_no.setText(new_no)
         self.refresh()
         self.notify_stage_changed()
         self._hint.setText(said)
@@ -2535,9 +2497,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def delete_current_order(self) -> str:
         oid = self.current_order_id()
         if oid is None:
-            said = f"先选一单再点删除：{self._how_to_pick()}。"
-            self._hint.setText(said)
-            return said
+            return self._no_current("合同号没删")
         no = self.current_order_no()
         if not self._confirm("删除合同号",
                              f"要删除合同号「{no}」吗？只删合同号本身，名下的文件、任务单、"
@@ -2592,25 +2552,19 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return "；".join(s for s in saids if s) or f"已删除 {len(ids)} 个合同号。"
 
     def _sync_order_buttons(self) -> None:
-        """「删除合同号」灰着时悬停说为什么（doc 21 §五-1：按钮灰着却不说为什么，是铁律 6 点名最糟的那种）。"""
+        """「删除合同号」跟着有没有当前单亮 / 灰。
+
+        灰着时不再说为什么（2026-09-28 界面文字新规矩「灰着的按钮不说为什么」）；原先那句
+        「还没选中哪一单，删不了：在资源页点中那一行…」在单击不再定当前单之后也成了假话。"""
         has = self.current_order_id() is not None
         self._del_order_btn.setEnabled(has)
-        self._del_order_btn.setToolTip(_DEL_ORDER_TIP if has
-                                       else f"还没选中哪一单，删不了：{self._how_to_pick()}。")
+        self._del_order_btn.setToolTip(_DEL_ORDER_TIP if has else "")
 
     # ================================================================ 当前单：换、进、出
 
-    def _set_picked(self, oid) -> bool:
-        """换「点中的那一单」。当前单换成了别的，就退出正开着的那个文件夹，返回 True。
-
-        文件夹里一切都打在那一单上（见文件头）：首页点了另一张卡片、AI 点名了另一单、右键给别的单
-        填单据号——当前单换了，还停在原来那一单的文件夹里，就是「看着 A、改的是 B」。
-        """
-        self._picked_order_id = _as_id(oid)
-        if isinstance(self._folder_key, int) and self._picked_order_id != self._folder_key:
-            self._set_list_view()
-            return True
-        return False
+    # 原先这里有 `_set_picked` 与 `pick_order`（单击 / 键盘停下 / 首页单击 = 这一单成为当前单，
+    # 连一次库重算概况与更改记录，开着别的文件夹时还整页重列）。2026-09-28 起单击只改选中的样子，
+    # 这两个连同它们的轻刷新 `_refresh_panels` 一起删了（见文件头）
 
     def _set_list_view(self) -> None:
         """回到列表层（只换层，不查库；调用方负责刷新）。"""
@@ -2619,68 +2573,44 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._sync_crumbs()
         self.back_state_changed.emit()
 
-    def pick_order(self, oid) -> str:
-        """这一单成为当前单（单击卡片 / 行、首页单击、键盘停在某张卡片上）。返回中文结果。
-
-        **轻刷新**：只重算订单概况与更改记录、页眉那行、选中高亮——不重列订单、不取文件、
-        不做回传。单击只是选中（2026-09-11 第 5 条），为它把整页重查一遍，
-        在共库上就是每点一下卡一下。
-        """
-        oid = _as_id(oid)
-        if oid is not None and not self._row_listed(self._order_rows, oid):
-            said = "这一单不在现在列出来的订单里（可能刚被筛掉或删了），没有选中它。"
-            self._hint.setText(said)
-            return said
-        same = oid == self._picked_order_id and self.current_order_id() == oid
-        if self._set_picked(oid):
-            self.refresh()               # 从文件夹退了出来：文件要按列表层重列
-        elif not same:
-            self._refresh_panels()
-        self._sync_order_selection()
-        self._set_note(self._ledger_note, self._selection_text())
-        self._update_stats_text()
-        self._sync_order_buttons()
-        self._emit_changed()
-        if oid is None:
-            return "已取消选中。"
-        no = self._order_contract.get(oid, "")
-        return f"已选中合同号「{no}」" if no else "已选中这一单（还没有合同号）"
-
     def _sync_order_selection(self) -> None:
-        """当前单那一张卡片、那一行选中（两种视图同一个选中）；程序同步，不算人点的。"""
+        """把当前单（检索栏锁着的那一单 / 开着的那个文件夹）画成选中。没有当前单就**不动**选中：
+        人点着的那几张只是样子，不替他清掉（2026-09-28）。"""
         oid = self.current_order_id()
-        self._syncing = True
+        if oid is not None:
+            self._show_selected(oid)
+
+    def _show_selected(self, oid) -> None:
+        """这一单的卡片与那一行画成选中并滚到眼前（程序做的，只动样子：不连库、不改当前单）。
+
+        它已经在选中的那几张里（人按着 Ctrl / Shift 多选）：只挪「当前」，别把另外几张取消掉——
+        菜单上「复制全部信息（N 张）」「删除选中的 N 单」要点得到（P6 复核；卡片与表格都要能多选）。
+        """
+        row = self._folder_model.row_of_key(oid) if oid is not None else -1
+        index = self._folder_model.index(row, 0) if row >= 0 else None
+        if index is not None and self._folder_selection.isSelected(index):
+            self._folder_selection.setCurrentIndex(
+                index, QItemSelectionModel.SelectionFlag.NoUpdate)
+        elif index is not None:
+            self._order_grid.select_key(oid, scroll=False)
+        table = self._orders_table
+        table.blockSignals(True)
         try:
-            # 当前单已经在选中的那几张里（人按着 Ctrl / Shift 多选）：只挪「当前」，别把另外几张
-            # 取消掉——否则 120ms 后那次挑单一同步，多选就被收回成一张，菜单上「复制全部信息（N 张）」
-            # 「删除选中的 N 单」成了点不到的假选项（P6 复核；卡片与表格都要能多选，test_table_menu 锁着）
-            row = self._folder_model.row_of_key(oid) if oid is not None else -1
-            index = self._folder_model.index(row, 0) if row >= 0 else None
-            if index is not None and self._folder_selection.isSelected(index):
-                self._folder_selection.setCurrentIndex(
-                    index, QItemSelectionModel.SelectionFlag.NoUpdate)
-            elif oid is None or not self._order_grid.select_key(oid, scroll=False):
-                self._folder_selection.clear()
-            table = self._orders_table
-            table.blockSignals(True)
-            try:
-                r = self._order_row_index({"id": oid}) if oid is not None else -1
-                keep = r >= 0 and table.selectionModel().isRowSelected(r, QModelIndex())
-                if not keep:
-                    table.clearSelection()
-                if r >= 0 and not keep:
-                    table.selectRow(r)
-                    item = table.item(r, 0)
-                    if item is not None:
-                        table.scrollToItem(item)
-            finally:
-                table.blockSignals(False)
+            r = self._order_row_index({"id": oid}) if oid is not None else -1
+            keep = r >= 0 and table.selectionModel().isRowSelected(r, QModelIndex())
+            if r >= 0 and not keep:
+                table.clearSelection()
+                table.selectRow(r)
+                item = table.item(r, 0)
+                if item is not None:
+                    table.scrollToItem(item)
         finally:
-            self._syncing = False
+            table.blockSignals(False)
         self._scroll_card_into_view(oid)
 
-    def _select_order_rows(self, ids) -> None:
-        """订单表按 id 选中这几单（其余取消），当前行放在当前单上（不在里面就放第一张）。重摆之后用。"""
+    def _select_order_rows(self, ids, current=None) -> None:
+        """订单表按 id 选中这几单（其余取消）。当前行（键盘停着的那一格）放在 `current` 上——重摆之前
+        它停在哪一单就还停在哪一单；不在选中里就放在当前单上，再不在就放第一张。重摆之后用。"""
         table = self._orders_table
         sm = table.selectionModel()
         model = table.model()
@@ -2692,11 +2622,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             selection.select(model.index(r, 0), model.index(r, last_col))
         sm.select(selection, QItemSelectionModel.SelectionFlag.ClearAndSelect)
         if rows:
-            cur = self._order_row_index({"id": self.current_order_id()})
+            cur = self._order_row_index({"id": current}) if current is not None else -1
+            if cur not in rows:
+                cur = self._order_row_index({"id": self.current_order_id()})
             sm.setCurrentIndex(model.index(cur if cur in rows else rows[0], 0),
                                QItemSelectionModel.SelectionFlag.NoUpdate)
 
-    def _select_order_cards(self, keys) -> None:
+    def _select_order_cards(self, keys, current=None) -> None:
         """卡片按 key 选中这几张（模型重置把选中清空之后找回来）；当前那张同 `_select_order_rows`。"""
         model = self._folder_model
         rows = [r for r in (model.row_of_key(k) for k in keys if k is not None) if r >= 0]
@@ -2707,8 +2639,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             index = model.index(r, 0)
             selection.select(index, index)
         self._folder_selection.select(selection, QItemSelectionModel.SelectionFlag.ClearAndSelect)
-        oid = self.current_order_id()
-        cur = model.row_of_key(oid) if oid is not None else -1
+        cur = model.row_of_key(current) if current is not None else -1
+        if cur not in rows:
+            oid = self.current_order_id()
+            cur = model.row_of_key(oid) if oid is not None else -1
         self._folder_selection.setCurrentIndex(model.index(cur if cur in rows else rows[0], 0),
                                                QItemSelectionModel.SelectionFlag.NoUpdate)
 
@@ -2739,36 +2673,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if self._scroll_tries <= _SCROLL_RETRIES:
             self._scroll_timer.start()
 
-    def _on_folder_current_changed(self, current, previous) -> None:  # noqa: ARG002
-        if self._syncing:
-            return
-        self._pick_timer.start()
-
-    def _pick_from_selection(self) -> None:
-        """键盘在卡片间走停下之后（资源页或首页那一网格，选中是同一个）：停在哪张就换成哪一单。"""
-        index = self._folder_selection.currentIndex()
-        item = index.data(ROLE_ITEM) if index.isValid() else None
-        if not isinstance(item, CardItem) or item.kind != "folder" or item.key is None:
-            return
-        # 当前那张不在选中里 = Ctrl+点把它从多选里拿掉（它照样成了「当前」）：那不是要换当前单
-        # ——照挑的话 120ms 后多选被收回成刚拿掉的那一张（P6 复核，同首页 `_pick_current_row`）
-        if not self._folder_selection.isSelected(index):
-            return
-        if _as_id(item.key) == self.current_order_id():
-            return
-        self.pick_order(item.key)
-
     def enter_folder(self, oid=None) -> str:
-        """进这一单的文件夹（双击 / 回车 / 右键「打开」「看这一单的文件」/ 拖文件到卡片上）。
+        """进这一单的文件夹（双击 / 回车 / 右键「打开」「看这一单的文件」/ 拖文件到卡片上 /
+        程序点名：`apply_params` 的 `order_id`、AI 按关键词命中一单）。进去之后它就是当前单。
 
-        `oid` 不给就用当前单；没有当前单就说清怎么选。这一单被检索栏筛掉了就清掉筛选再进
-        （`_ensure_visible`，清了要说）。返回「已打开合同号「X」的文件夹，N 份文件」。
+        `oid` 不给就用当前单（检索栏锁着的那一单）；没有就说清为什么。这一单被检索栏筛掉了就清掉
+        筛选再进（`_ensure_visible`，清了要说）。返回「已打开合同号「X」的文件夹，N 份文件」。
         """
         oid = self.current_order_id() if oid is None else _as_id(oid)
         if oid is None:
-            said = f"先选一单再打开它的文件夹：{self._how_to_pick()}。"
-            self._hint.setText(said)
-            return said
+            return self._no_current("文件夹没打开")
         if isinstance(self._folder_key, int) and self._folder_key != oid:
             self._set_list_view()
         ok, note = self._ensure_visible(oid)
@@ -2776,7 +2690,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             said = note or f"库里已经找不到这一单了（订单编号 {oid}），可能刚被删掉。"
             self._hint.setText(said)
             return said
-        self._picked_order_id = oid
         self._folder_key = oid
         self._views.setCurrentIndex(1)
         self._folder_tabs.setCurrentIndex(_FOLDER_TABS.index("files"))
@@ -2824,11 +2737,19 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return said
 
     def leave_folder(self) -> str:
-        """回到订单文件夹列表（面包屑上的「资源」、退格、Alt+上）。返回中文结果。"""
+        """回到订单文件夹列表（面包屑上的「资源」、退格、Alt+上）。返回中文结果。
+
+        同资源管理器「向上」（2026-09-28）：出来之后那一单就不再是当前单（检索栏锁着它的除外），
+        只把刚出来的那张卡片 / 那一行画成选中——看得见是从哪儿出来的，但不留一个看不见的「当前单」。
+        """
         if self._folder_key is None:
             return "已经在资源列表了。"
+        came_from = self._folder_key if isinstance(self._folder_key, int) else None
         self._set_list_view()
         self.refresh()
+        if came_from is not None and self._folder_key is None \
+                and self._row_listed(self._order_rows, came_from):
+            self._show_selected(came_from)
         return "已回到资源列表"
 
     def handle_back(self) -> bool:
@@ -2948,7 +2869,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def show_card_menu(self) -> QMenu:
         """订单卡片的右键菜单（自检与 Win7 排查从这里真 exec 一遍）。指着当前那张；没有当前那张就
-        指一处空白——**别指正中**：正中若压着一张卡片，右键会先选中它，当前单就在人不知道时换了。"""
+        指一处空白——**别指正中**：正中若压着一张卡片，右键会先选中它，人没点过的卡片就亮了。
+        （2026-09-28 前右键选中 = 换当前单；现在只是样子，但自检也不该替人点亮一张。）"""
         grid = self._order_grid
         index = grid.currentIndex()
         rect = grid.visualRect(index) if index.isValid() else None
@@ -2995,32 +2917,77 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     # ================================================================ 视图与排序
 
-    def _on_view_clicked(self, mode: str) -> None:
-        said = self.set_view_mode(mode)
+    def _on_view_clicked(self, mode: str, which: str = "folder") -> None:
+        said = self.set_file_view(mode) if which == "file" else self.set_folder_view(mode)
         if said:
             self._hint.setText(said + "。")
 
-    def set_view_mode(self, mode: str, *, remember: bool = True) -> str:
-        """大图标（卡片）还是详细信息（一行一条）。订单与文件一起换；选中跟着走；记进 ui.yaml。"""
+    def set_folder_view(self, mode: str, *, remember: bool = True) -> str:
+        """订单文件夹列表摆成大图标（卡片）还是详细信息（一行一条）；人选着的那几单跟着过去；
+        记进 ui.yaml 的 `cards.folder_view`。
+
+        2026-09-28 起**只管列表这一层**：原先一个开关同时换文件夹列表、文件夹里的文件、还发一声
+        `changed` 让首页跟着换并记进共用的 `cards.view`——在文件夹里看一次「详细信息」，
+        首页就成了一行一条（用户「主页的订单文件夹应该是默认以框的形式排列」）。首页有自己的一格。
+        """
         mode = mode if mode in _VIEW_LABELS else "cards"
-        changed = mode != self._view_mode
-        self._view_mode = mode
-        index = 0 if mode == "cards" else 1
-        self._list_stack.setCurrentIndex(index)
-        self._files_stack.setCurrentIndex(index)
+        changed = mode != self._folder_view
+        if changed:
+            self._carry_order_selection(to_rows=mode == "rows")
+        self._folder_view = mode
+        self._list_stack.setCurrentIndex(0 if mode == "cards" else 1)
         for m, btn in self._view_btn_pairs:
             btn.setChecked(m == mode)
         if mode == "cards":
             self._scroll_card_into_view(self.current_order_id())
         if remember:
-            self._remember_cards(view=mode)
-        if changed:
-            # 首页用的是同一个设定：资源页开在单独的窗口里时，首页也要跟着换（P6 复核）
-            self._emit_changed()
+            self._remember_cards(folder_view=mode)
         return f"已切换成{_VIEW_LABELS[mode]}" if changed else ""
 
+    def set_file_view(self, mode: str, *, remember: bool = True) -> str:
+        """文件夹里的文件摆成大图标还是详细信息；记进 ui.yaml 的 `cards.file_view`（2026-09-28 起
+        与文件夹列表是两个开关）。两种视图的选中本来就互相跟着走（`_on_file_grid_selection`）。"""
+        mode = mode if mode in _VIEW_LABELS else "cards"
+        changed = mode != self._file_view
+        self._file_view = mode
+        self._files_stack.setCurrentIndex(0 if mode == "cards" else 1)
+        for m, btn in self._file_view_btn_pairs:
+            btn.setChecked(m == mode)
+        if remember:
+            self._remember_cards(file_view=mode)
+        return f"已切换成{_VIEW_LABELS[mode]}" if changed else ""
+
+    def set_view_mode(self, mode: str, *, remember: bool = True) -> str:
+        """两个开关一起换（自检截图、测试与脚本用；界面上两对切换键各管各的）。"""
+        said = self.set_folder_view(mode, remember=remember)
+        said_files = self.set_file_view(mode, remember=remember)
+        return said or said_files
+
     def view_mode(self) -> str:
-        return self._view_mode
+        """订单文件夹列表现在是哪一种（`cards` / `rows`）。"""
+        return self._folder_view
+
+    def file_view_mode(self) -> str:
+        """文件夹里的文件现在是哪一种（`cards` / `rows`）。"""
+        return self._file_view
+
+    def _carry_order_selection(self, *, to_rows: bool) -> None:
+        """换视图时把人选着的那几单带到另一种视图上（只动样子，同资源管理器换视图选中不丢）。"""
+        if to_rows:
+            ids = [_as_id(it.key) for it in self._order_grid.selected_items()]
+            self._orders_table.blockSignals(True)
+            try:
+                self._select_order_rows(ids)
+            finally:
+                self._orders_table.blockSignals(False)
+        else:
+            ids = [_as_id(self._order_rows[i.row()].get("id"))
+                   for i in self._orders_table.selectionModel().selectedRows()
+                   if 0 <= i.row() < len(self._order_rows)]
+            if ids:
+                self._select_order_cards(ids)
+            else:
+                self._folder_selection.clearSelection()
 
     def sort_choices(self) -> list:
         return list(_SORT_CHOICES)
@@ -3046,11 +3013,22 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return f"已改成{labels[key]}"
 
     def _remember_cards(self, **values) -> None:
-        """记进 ui.yaml 的 cards 段（人点过的视图与排序，下次打开还是这样）。写不进去只记日志。"""
-        try:
-            from bll.config import update_ui_config
+        """记进 ui.yaml 的 cards 段（人点过的视图与排序，下次打开还是这样）。写不进去只记日志。
 
-            update_ui_config(cards=dict(values))
+        顺手把老的 `view` 一格拿掉（2026-09-28 起没人读它，留着就是一行看着像设置、其实不起作用的
+        死数据）。所以这里不走 `update_ui_config` 的浅合并（它只会往里加、删不掉），读—改—写同它一样。
+        """
+        try:
+            from bll.config import load_ui_config, save_ui_config
+
+            data = load_ui_config()
+            data = dict(data) if isinstance(data, dict) else {}
+            cards = data.get("cards")
+            cards = dict(cards) if isinstance(cards, dict) else {}
+            cards.pop("view", None)
+            cards.update(values)
+            data["cards"] = cards
+            save_ui_config(data)
         except Exception:  # noqa: BLE001 - 记不住下次照缺省摆，不拦这一次
             _log.exception("资源页记不住视图 / 排序")
 
@@ -3126,7 +3104,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         oid = self.current_order_id()
         if oid is None:
             self.go("pricing")
-            return "已转到报价页（还没选中哪一单：到那边挑一单报价，或先看价目表）"
+            return "已转到报价页（没有当前单）"
         self.go("pricing", {"order_id": oid})
         return f"已转到报价页，带着合同号「{self.current_order_no() or '未提供'}」"
 
@@ -3134,9 +3112,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """文件夹那一行的「报价」：到报价页给这一单报价。"""
         oid = self.current_order_id()
         if oid is None:
-            said = f"先选一单再报价：{self._how_to_pick()}。"
-            self._hint.setText(said)
-            return said
+            return self._no_current("没有转到报价页")
         self.go("pricing", {"order_id": oid, "focus": "quote"})
         return f"已转到报价页，给合同号「{self.current_order_no() or '未提供'}」报价"
 
@@ -3211,9 +3187,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._f_grade.blockSignals(True)
         self._f_grade.setCurrentIndex(0)
         self._f_grade.blockSignals(False)
-        # 「清除」也解掉点中的那一单，否则清不干净；只有正开着的那个文件夹还是当前单
-        # （清的是筛选，不是把人从文件夹里赶出来）
-        self._set_picked(self._folder_key if isinstance(self._folder_key, int) else None)
+        # 清的是筛选，不是把人从文件夹里赶出来：正开着的那个文件夹还是当前单；列表层清掉合同号框
+        # 就没有当前单了（2026-09-28 起没有「点中的那一单」这第二个来源）
         self.refresh()
 
     def _clear_locating_filters(self, keep_customer: str = "", keep_order_no: str = "") -> None:
@@ -3416,19 +3391,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         **这里不建号**（与 `_export_doc` 不同）：那边建号是因为单号是出单据的连接键，
         而这边要的是「这一单名下已经有的文件」——给一张刚建号的空单列文件，
-        列出来必然是空的，等于白弹一个对话框。没锁定就说清楚怎么锁定。
+        列出来必然是空的，等于白弹一个对话框。没有当前单就只说没跳、为什么（`_no_current`），不跳页。
         """
         oid = self.current_order_id()
         if oid is None:
-            said = f"还没有锁定是哪一单：{self._how_to_pick()}，再点「导出订单/合同」。"
-            self._hint.setText(said)
-            return said
+            return self._no_current("没有跳到整理页")
         no = self.current_order_no()
-        said = (f"已跳到整理页，正在列合同号「{no}」名下的文件（含只在云端的）："
-                "选一份要转的原件，再在那里的「导出 Excel 的格式」里选出哪一种单据。")
+        said = f"已跳到整理页，正在列合同号「{no}」名下的文件（含只在云端的）。"
         self._hint.setText(said)
         # **不带 order_id**：格式页认的是壳层 `order_context()`，而它正是照
-        # `current_order_id()` 算的（含这里点中的那一单）——同一件事已经说过一遍了。
+        # `current_order_id()` 算的（点进去的文件夹，或检索栏锁着的那一单）——同一件事已经说过一遍了。
         # 多传一个没人读的参数，就是本仓记的那种「旋钮转了没反应」。
         self.go("format", {"focus": "pick_order_file"})
         return said
@@ -3446,8 +3418,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """
         return self._export_doc("contract")
 
-    def _export_doc(self, form_key: str) -> str:
+    def _export_doc(self, form_key: str, oid=None) -> str:
         """「导出订单」/「导出合同」共用的前置（2026-09-05 第 2、3 条 + 2026-09-06 两条）。
+        `oid` 不给 = 当前单；给了 = 那一单（订单右键「按库里这一单出…」：作用在鼠标下那一张上，
+        不进文件夹、不改当前单，2026-09-28；要转报价页时带的也是它，报完价从合同号那条路回来）。
         按下面的顺序自己往下走：
 
         1. 还没有单号 → **弹建号对话框**（客户与临时号已预填），建完接着往下；取消才退出，
@@ -3459,7 +3433,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         返回中文结果。
         """
         what = "订单" if form_key == "order" else "合同"
-        oid = self.current_order_id()
+        oid = self.current_order_id() if oid is None else _as_id(oid)
         if oid is None:
             # 2026-09-06 用户拍板：**单号在 ERP 录入前本来就是空的**（JX 号要等客户确认、
             # ERP 录一遍才有），拿它当导出的前提是把因果搞反了——订单文书正是用来换那个号的。
@@ -3495,7 +3469,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             status = price_status(conn, oid)
         finally:
             conn.close()
-        no = self.current_order_no()
+        no = self._order_no_of(oid)
         if status["lines"] == 0 and not status["contract_rows"]:
             said = f"合同号「{no}」名下既没有料单明细，也没有合同价档，先把料单或合同导进来再出{what}。"
             self._hint.setText(said)
@@ -3590,7 +3564,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _selected_file(self) -> dict | None:
         """选中的那一份（按现在摆的那种视图；卡片上认当前那张，没有就认选中的第一张）。"""
-        if self._view_mode == "cards":
+        if self._file_view == "cards":
             items = self._file_grid.selected_items()
             item = self._file_grid.current_item()
             if item is None or item not in items:
@@ -3603,7 +3577,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return f
 
     def _selected_files(self) -> list[dict]:
-        if self._view_mode == "cards":
+        if self._file_view == "cards":
             return [it.row for it in self._file_grid.selected_items() if isinstance(it.row, dict)]
         rows = sorted({i.row() for i in self._files_table.selectedIndexes()})
         return [f for f in (self._file_at(r) for r in rows) if f is not None]
@@ -4121,8 +4095,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     # ================================================================ 定位（AI 跳转与首页都走这里）
 
     def apply_params(self, params: dict) -> str:
-        """按参数定位：锁定某一单（`order_id`）、填客户 / 单号进检索栏、进文件夹 / 切页签、
-        按关键词定位到某一单。返回中文人话（前缀「已打开资源页，」）。
+        """按参数定位：进某一单的文件夹（`order_id`）、填客户 / 单号进检索栏、进文件夹 / 切页签、
+        按关键词定位到某一单（命中订单就进它的文件夹）。返回中文人话（前缀「已打开资源页，」）。
 
         focus 认得的词（旧的一个都没丢，AI 契约）：orders / files / drawings / folder /
         overview / summary / log / changes / chat / messages / import / export / customer /
@@ -4131,19 +4105,20 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         params = params or {}
         said: list[str] = []
 
-        # 点名了哪一单 / 哪个客户 / 要找什么：先回到列表层——文件夹里一切都打在那一单上，
-        # 换了单还停在原来的文件夹里就是「看着 A、改的是 B」
-        locating = any(str(params.get(k) or "").strip() for k in ("customer", "order_no", "keyword")) \
-            or params.get("order_id") is not None
-        if locating and self._folder_key is not None:
+        # 点名了哪个客户 / 哪个合同号 / 要找什么：先回到列表层——文件夹里一切都打在那一单上，
+        # 换了单还停在原来的文件夹里就是「看着 A、改的是 B」。点名了 id 的不在这里退：
+        # `enter_folder` 自己会从别的文件夹里出来（进的就是同一个文件夹时不必出来再进）
+        locating = any(str(params.get(k) or "").strip() for k in ("customer", "order_no", "keyword"))
+        if locating and params.get("order_id") is None and self._folder_key is not None:
             self._set_list_view()
             self.refresh()               # 文件要按列表层重列（进文件夹时列的是那一单的）
 
-        # ---- 按主键锁定一单（首页「导出合同」、首页卡片「打开」按 id 交接，2026-09-24 对抗式复核 #2 / #7）----
+        # ---- 按主键点名一单（首页双击 / 「导出合同」、首页卡片「打开」按 id 交接，2026-09-24 复核 #2 / #7）----
         # 合同号会重（老库没有唯一索引）、会带空白、会在别的机器上刚换过号，也可能压根是空的；
         # 按号反查就会认错单或查不到、当场弹建号框。id 就是这一单本身。
-        # 锁定只记 id、**不往合同号框里写字**（同 `_export_row_doc`）；这一单被检索栏筛掉了
-        # 才清掉定位条件再列一遍（`_ensure_visible`），清了要说。
+        # 2026-09-28 起点名 = **进那一单的文件夹**（看得见的跳转；原先是悄悄「锁定」、人留在列表里，
+        # 而单击已经不再定当前单，悄悄锁定就成了一个看不见的当前单）。不往合同号框里写字；
+        # 这一单被检索栏筛掉了才清掉定位条件再列一遍（`enter_folder` → `_ensure_visible`），清了要说。
         order_missing = False
         raw_id = params.get("order_id")
         order_id: int | None = None
@@ -4154,34 +4129,20 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 order_id = None
         if raw_id is not None and order_id is None:
             order_missing = True
-            said.append(f"没认出要锁定的是哪一单（编号「{raw_id}」不是一个订单编号）")
+            said.append(f"没认出要打开的是哪一单（编号「{raw_id}」不是一个订单编号）")
         elif order_id is not None:
-            ok, note = self._ensure_visible(order_id)
-            if self._db_why:
+            opened = self.enter_folder(order_id)
+            if self._folder_key != order_id:
+                # 没进成（库打不开、删掉了）：别让导出落到别的单上，那句原因原样说出来
                 order_missing = True
-                said.append(f"没能定位这一单：打不开数据库——{self._db_why}")
-            elif not ok:
-                # 删掉了（或别的机器上刚删）：别让一个不存在的 id 挂着，更别让导出落到别的单上
-                self._picked_order_id = None
-                order_missing = True
-                said.append(f"库里已经找不到这一单了（订单编号 {order_id}），可能刚被删掉")
-            else:
-                self.pick_order(order_id)
-                if note:
-                    said.append(note)
-                no = self.current_order_no()
-                said.append(f"已锁定合同号「{no}」" if no
-                            else f"已锁定这一单（订单编号 {order_id}，还没有合同号）")
+            said.append(opened.rstrip("。"))
 
         customer = str(params.get("customer") or "").strip()
         order_no = str(params.get("order_no") or "").strip()
         if order_id is None and not order_missing and (customer or order_no):
+            # 明说了哪一单就是哪一单：检索栏只留这一趟点名的那一格（`_clear_locating_filters`），
+            # 合同号框里的完整合同号就是锁定（报价页回程「报价完成，回去出单」走的就是这条）
             self._clear_locating_filters(customer, order_no)
-            if order_no:
-                # 明说了哪一单就是哪一单：之前人手点中的那一单不许再压过它（2026-09-24 查出：
-                # `current_order_id` 优先认点中的行，于是「先点了 B、再从首页 / 报价页回程点名 A
-                # 出合同」出的是 B）
-                self._set_picked(None)
             self.refresh()
             if self._db_why:
                 # 这句回给 AI 转述：库没打开就不能说「库里没有叫 X 的客户」（2026-09-15）
@@ -4191,6 +4152,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 said.append(f"已锁定客户「{hit}」" if hit
                             else f"库里没有叫「{customer}」的客户，按包含匹配检索")
             if order_no and not self._db_why:
+                if self.current_order_id() is not None:
+                    self._sync_order_selection()      # 锁的是谁，那张卡片 / 那一行画成选中
                 said.append(f"已锁定合同号「{order_no}」" if self.current_order_id() is not None
                             else f"库里没有合同号「{order_no}」，按包含匹配检索")
 
@@ -4198,7 +4161,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         section = _SECTION_ALIASES.get(focus)
         if section is not None:
             if order_missing and section != "orders":
-                said.append("点名的那一单没锁上，没有进它的文件夹")
+                said.append("点名的那一单没打开")
             else:
                 said.append(self.show_section(section))
         elif focus in ("chat", "messages"):
@@ -4212,7 +4175,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # 2026-09-14 起订单与合同是两个出口，`doc` 带着当初点的是哪一个）
             what = "合同" if str(params.get("doc") or "") == "contract" else "订单"
             if order_missing:
-                # 点名的那一单锁不上：此刻的「当前单」是别的（或没有），照出就出错单、或弹一个
+                # 点名的那一单没打开：此刻的「当前单」是别的（或没有），照出就出错单、或弹一个
                 # 不相干的建号框（2026-09-24 对抗式复核 #2）
                 said.append(f"{what}没有导出")
             else:
@@ -4263,13 +4226,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             if not hits and order_hits:
                 first = self._orders_table.item(order_hits[0], 0)
                 no = first.text() if first else "未提供"
-                # 命中即锁定为当前单、那张卡片选中并滚到眼前（2026-09-24 起留在列表层，不再往检索栏
-                # 里写字——这一单的图纸与合同在它的文件夹里，双击就进，不必靠筛选才看得到）
-                self.pick_order(self._order_rows[order_hits[0]].get("id"))
-                if len(order_hits) == 1:
-                    said.append(f"已锁定订单「{no}」")
-                else:
-                    said.append(f"含「{keyword}」的订单有 {len(order_hits)} 个，已锁定第一个「{no}」")
+                # 命中即打开那一单的文件夹（2026-09-28：看得见的跳转。原先悄悄「锁定为当前单」、人留在
+                # 列表层——单击不再定当前单之后，那就是一个看不见的当前单。不往检索栏里写字）
+                if len(order_hits) > 1:
+                    said.append(f"含「{keyword}」的订单有 {len(order_hits)} 个，打开了第一个「{no}」")
+                said.append(self.enter_folder(self._order_rows[order_hits[0]].get("id")).rstrip("。"))
             elif not hits:
                 said.append(f"订单台账里没找到含「{keyword}」的单据")
             else:

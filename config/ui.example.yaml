@@ -88,6 +88,9 @@ home:
   # 「待办事项」那一条（2026-09-27）：收起了没有。人点了收起 / 展开那枚图标键后由程序写
   todos:
     collapsed: false
+  # 首页「订单文件夹」摆成什么样（2026-09-28）：cards 大图标 | rows 详细信息。人在首页点切换键后
+  # 由程序写；首页自己的一格，资源页那边切成什么样都不影响这里。写坏了按 cards
+  folder_view: cards
 
 # 资源页与首页的卡片网格（2026-09-24 明言大脑电脑版改版：文件夹、文件摆成得到那样的圆角卡片）。
 # **代码里有同一份缺省**（ui/widgets/card_grid.py 的 GRID_DEFAULT，测试拿两份比着钉住）：
@@ -99,7 +102,10 @@ cards:
   gap: 12                   # 卡片之间的空隙（4–48）
   folder_card_height: 136   # 文件夹卡片多高（80–400）
   file_card_height: 116     # 文件卡片多高（72–400）
-  view: cards               # cards 大图标 | rows 详细信息。人在资源页点切换键后由程序写
+  # 资源页的「大图标 / 详细信息」（2026-09-28 起分两格；cards 大图标 | rows 详细信息，人点切换键后由程序写）。
+  # 老的 view 一格不再读：原先文件夹里切一次就连列表、连首页一起变，现在各管各的，写坏了按 cards
+  folder_view: cards        # 订单文件夹列表
+  file_view: cards          # 文件夹里的文件
   sort: order_date          # order_date 按下单日期 | updated 按最近改动 | contract_no 按合同号（程序写）
 
 # 快速跳转（侧栏「搜索」/ Ctrl+K）。代码里有同一份缺省（ui/widgets/quick_switcher.py 的 SEARCH_DEFAULT）

@@ -69,7 +69,8 @@ def _orders_page(monkeypatch):
     exported: list = []
     # 只看「出给了哪一单」，不真的去开表单 / 转报价页
     monkeypatch.setattr(page, "_export_doc",
-                        lambda form_key: exported.append((form_key, page.current_order_id()))
+                        lambda form_key, oid=None: exported.append(
+                            (form_key, page.current_order_id() if oid is None else oid))
                         or f"出{form_key}")
     page.refresh()
     return page, exported
@@ -209,15 +210,17 @@ def test_orders_page_locks_the_order_by_id_even_when_filtered_away(monkeypatch) 
     assert "筛掉了" in said and "JX-B-002" in said
 
 
-def test_the_named_order_beats_the_row_the_user_clicked(monkeypatch) -> None:
+def test_the_named_order_beats_the_row_the_user_highlighted(monkeypatch) -> None:
+    """表里点亮了 A（2026-09-28 起那只是样子）、首页点名 B 出合同：出给 B，并且进的是 B 的文件夹。"""
     ids = _seed_orders()
     page, exported = _orders_page(monkeypatch)
     row_a = next(i for i, o in enumerate(page._order_rows)             # noqa: SLF001
                  if int(o["id"]) == ids["JX-A-001"])
-    page._on_order_row_clicked(row_a)                                  # noqa: SLF001
-    assert page.current_order_id() == ids["JX-A-001"]
+    page._orders_table.selectRow(row_a)                                # noqa: SLF001
+    assert page.current_order_id() is None
     page.apply_params({"order_id": ids["JX-B-002"], "focus": "export", "doc": "contract"})
     assert exported == [("contract", ids["JX-B-002"])]
+    assert page.folder_key() == ids["JX-B-002"]
 
 
 def test_a_vanished_order_id_is_said_and_nothing_is_exported(monkeypatch) -> None:
@@ -232,7 +235,7 @@ def test_a_vanished_order_id_is_said_and_nothing_is_exported(monkeypatch) -> Non
     assert "找不到这一单" in said and "合同没有导出" in said
     assert page._f_order_no.text() == "JX-A-001", "一单不存在，不为它把人的检索条件换掉"  # noqa: SLF001
     assert page._f_task_no.text() == "人留着的条件"                      # noqa: SLF001
-    assert page._picked_order_id is None                               # noqa: SLF001
+    assert page.folder_key() is None, "不存在的那一单没有文件夹可进"
 
 
 def test_order_id_when_the_database_is_down_says_why(monkeypatch) -> None:

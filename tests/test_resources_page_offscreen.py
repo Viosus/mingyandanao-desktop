@@ -131,7 +131,8 @@ def test_building_the_page_touches_no_database(monkeypatch) -> None:
     assert page._count_badge.isHidden(), "还没列过就摆一个数目，是在说「没有」"  # noqa: SLF001
     assert page.folder_feed() is page.folder_feed(), "交给首页的只能是同一份"
     assert page.folder_feed().model is page._folder_model         # noqa: SLF001
-    assert page.folder_feed().selection is page._folder_selection  # noqa: SLF001
+    # 2026-09-28 起选中只是样子，不交给首页（首页的网格有自己的一份）
+    assert not hasattr(page.folder_feed(), "selection")
     assert page._order_grid.selectionModel() is page._folder_selection  # noqa: SLF001
 
 
@@ -217,8 +218,10 @@ def test_cards_and_rows_show_the_same_orders_in_the_same_order(monkeypatch, tmp_
     assert "JX-C" not in c.title
 
 
-def test_clicking_a_card_only_picks_it_and_double_click_enters(monkeypatch, tmp_path) -> None:
-    """单击 = 当前单（不筛选、不重列）；双击 = 进文件夹（同资源管理器，2026-09-11 第 5 条）。"""
+def test_clicking_a_card_only_selects_it_and_double_click_enters(monkeypatch, tmp_path) -> None:
+    """单击 = 只改选中的样子（不定当前单、不写字、不重列）；双击 = 进文件夹、它才成为当前单
+    （2026-09-28 用户：「单击一个文件夹后台不应该有任何的计算和操作」，同资源管理器）。
+    零后台动作那一半（连库、计时器、feed.changed）在 test_single_click_is_inert_offscreen 里钉着。"""
     page, ids, _ = _page(monkeypatch, tmp_path, show=True)
     try:
         page.set_view_mode("cards", remember=False)
@@ -228,29 +231,28 @@ def test_clicking_a_card_only_picks_it_and_double_click_enters(monkeypatch, tmp_
         _settle()
         rect = grid.card_rect(ids["B"])
         assert rect.isValid()
+        stats, summary = page._stats.text(), page._summary.text()  # noqa: SLF001
         calls = []
         orig = page.refresh
         page.refresh = lambda: (calls.append(1), orig())[1]       # 单击不许整页重列
         QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
         _settle()
-        assert page.current_order_id() == ids["B"] and calls == []
+        assert grid.current_item().key == ids["B"], "单击照样把那张卡片画成选中"
+        assert page.current_order_id() is None and calls == []
         assert page._f_order_no.text() == "" and page.scoped_order_id() is None  # noqa: SLF001
-        assert "当前单：JX-B" in page._stats.text()                 # noqa: SLF001
-        assert "JX-B" in page._summary.text()                      # noqa: SLF001 - 概况跟着当前单
-        table = page._orders_table                                 # noqa: SLF001
-        sel = table.selectionModel().selectedRows()
-        assert [table.item(i.row(), 0).text() for i in sel] == ["JX-B"], "两种视图同一个选中"
+        assert page._stats.text() == stats and page._summary.text() == summary  # noqa: SLF001
         page.refresh = orig
         QTest.mouseDClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
         _settle()
         assert page.folder_key() == ids["B"] and page.current_section() == "files"
+        assert page.current_order_id() == ids["B"], "点进去的那个文件夹才是当前单"
+        assert "当前单：JX-B" in page._stats.text()                 # noqa: SLF001
     finally:
         page.close()
 
 
 def test_ctrl_click_keeps_a_multi_selection(monkeypatch, tmp_path) -> None:
-    """Ctrl+点第二张：两张都留着选中、当前单换成第二张（P6 复核：原先 120ms 后那次挑单同步
-    ClearAndSelect，多选被收回成一张，菜单上「N 张」的批量项点不到）。"""
+    """Ctrl+点第二张：两张都留着选中（菜单上「N 张」的批量项要点得到），当前单一直没有。"""
     page, ids, _ = _page(monkeypatch, tmp_path, show=True)
     grid = page._order_grid                                        # noqa: SLF001
     try:
@@ -262,14 +264,11 @@ def test_ctrl_click_keeps_a_multi_selection(monkeypatch, tmp_path) -> None:
                          pos=grid.card_rect(ids["A"]).center())
         QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton,
                          Qt.KeyboardModifier.ControlModifier, grid.card_rect(ids["B"]).center())
-        _wait(250)                                                 # 等那次 120ms 的挑单同步
+        _wait(250)                                                 # 原先那次 120ms 的挑单同步：等过也不许来
         model = grid.card_model()
         keys = {model.item(i.row()).key for i in grid.selectionModel().selectedIndexes()}
         assert keys == {ids["A"], ids["B"]}, keys
-        assert page.current_order_id() == ids["B"]
-        table = page._orders_table                                 # noqa: SLF001
-        rows = [table.item(i.row(), 0).text() for i in table.selectionModel().selectedRows()]
-        assert "JX-B" in rows, "当前单在表格那边也是选中的（两种视图跟的是同一个当前单）"
+        assert page.current_order_id() is None
     finally:
         # 带修饰键的鼠标事件之后离屏平台的全局修饰键会停在 Ctrl 上（同 test_home_offscreen 那条
         # Shift 的坑），后面用例的 selectRow 会变成「Ctrl+点」——补一次不带修饰键的松开清掉
@@ -277,19 +276,22 @@ def test_ctrl_click_keeps_a_multi_selection(monkeypatch, tmp_path) -> None:
         page.close()
 
 
-def test_keyboard_moves_pick_after_a_short_pause(monkeypatch, tmp_path) -> None:
-    """键盘在卡片间走：停下 120ms 才换当前单（每按一格就查一次库会卡）。"""
+def test_keyboard_moves_only_the_highlight(monkeypatch, tmp_path) -> None:
+    """键盘在卡片间走：只挪高亮，停多久都不换当前单（原先停下 120ms 就换、连一次库）；
+    回车才进那个文件夹。"""
     page, ids, _ = _page(monkeypatch, tmp_path, show=True)
     try:
         page.set_view_mode("cards", remember=False)
-        page.pick_order(ids["C"])
         grid = page._order_grid                                    # noqa: SLF001
+        grid.select_key(ids["C"])
         grid.setFocus()
         _settle()
         QTest.keyClick(grid, Qt.Key.Key_Right)
-        assert page.current_order_id() == ids["C"], "还没停够就换了当前单"
         _wait(300)
-        assert page.current_order_id() == ids["A"]
+        assert grid.current_item().key == ids["A"] and page.current_order_id() is None
+        QTest.keyClick(grid, Qt.Key.Key_Return)
+        _settle()
+        assert page.folder_key() == ids["A"] and page.current_order_id() == ids["A"]
     finally:
         page.close()
 
@@ -395,24 +397,47 @@ def test_refresh_drops_a_folder_that_was_filtered_away(monkeypatch, tmp_path) ->
     assert "已不在当前范围里" in page._hint.text()                   # noqa: SLF001
 
 
-def test_picking_another_order_leaves_the_open_folder(monkeypatch, tmp_path) -> None:
-    """首页点了另一张卡片（选中是同一个）：资源页不许还停在原来那一单的文件夹里。"""
+def test_naming_another_order_moves_from_one_folder_to_the_other(monkeypatch, tmp_path) -> None:
+    """首页双击另一张卡片（交过来的是 {order_id, focus: folder}）：从 A 的文件夹出来、进 B 的——
+    不许还停在原来那一单的文件夹里（看着 A、改的是 B）。"""
     page, ids, _ = _page(monkeypatch, tmp_path)
     page.enter_folder(ids["A"])
-    page.folder_feed().pick_now(ids["B"])
-    assert page.folder_key() is None and page.current_order_id() == ids["B"]
-    assert ids["f_own"] in _file_ids(page), "退回列表层后文件要按列表层重列"
+    said = page.apply_params({"order_id": ids["B"], "focus": "folder"})
+    assert page.folder_key() == ids["B"] and page.current_order_id() == ids["B"]
+    assert _file_ids(page) == {ids["f_b"]}, "文件按 B 的文件夹重列"
+    assert "JX-B" in said
+
+
+def test_leaving_the_folder_releases_it_and_highlights_the_card_you_came_from(monkeypatch, tmp_path) -> None:
+    """同资源管理器「向上」：出来之后那一单不再是当前单，只把那张卡片 / 那一行画成选中
+    （2026-09-28：不留一个看不见的「上回点进去过的」当前单）。"""
+    page, ids, _ = _page(monkeypatch, tmp_path)
+    page.enter_folder(ids["B"])
+    assert page.current_order_id() == ids["B"]
+    page.leave_folder()
+    assert page.folder_key() is None and page.current_order_id() is None
+    assert "当前单" not in page._stats.text()                         # noqa: SLF001
+    assert [it.key for it in page._order_grid.selected_items()] == [ids["B"]]   # noqa: SLF001
+    assert page._order_grid.current_item().key == ids["B"]         # noqa: SLF001
+    t = page._orders_table                                         # noqa: SLF001
+    assert [t.item(i.row(), 0).text() for i in t.selectionModel().selectedRows()] == ["JX-B"]
+    # 检索栏锁着的那一单出来之后照旧是当前单（那把锁是人明着填的，看得见）
+    page.select_order("JX-A")
+    page.enter_folder()
+    assert page.folder_key() == ids["A"]
+    page.leave_folder()
+    assert page.current_order_id() == ids["A"]
 
 
 def test_scope_view_shows_the_scope_summary_and_log(monkeypatch, tmp_path) -> None:
     page, ids, _ = _page(monkeypatch, tmp_path)
-    page.pick_order(ids["A"])
+    page.enter_folder(ids["A"])
     said = page.enter_scope_view()
     assert "当前范围" in said and page.folder_key() == "scope"
     assert page._crumb_title.full_text() == "当前范围的全部文件"     # noqa: SLF001
     assert page._crumb_more.isHidden(), "范围视图不是某一单，没有这一单的菜单"   # noqa: SLF001
     page.show_section("summary")
-    # 选中了 A 也不讲 A：范围视图强制讲范围
+    # 刚从 A 的文件夹过来也不讲 A：范围视图强制讲范围
     assert page._summary_title.text() == "当前范围的概况"            # noqa: SLF001
     assert "订单：3 个" in page._summary.text()                      # noqa: SLF001
     assert page._log_note.text().startswith("库里")                 # noqa: SLF001
@@ -466,33 +491,42 @@ def test_bind_inside_a_folder_always_asks(monkeypatch, tmp_path) -> None:
     assert conn.execute("SELECT order_id FROM files WHERE id = ?", (ids["f_own"],)).fetchone()[0] == ids["B"]
     conn.close()
 
-    # 列表层有当前单时照旧不问（改版前的口径不动）
+    # 列表层有当前单（检索栏锁着 A）时照旧不问（改版前的口径不动）
     asked.clear()
     page.leave_folder()
-    page.pick_order(ids["A"])
+    page.select_order("JX-A")
     page.set_view_mode("rows", remember=False)
-    r = next(i for i, f in enumerate(page._files) if int(f["id"]) == ids["f_loose"])  # noqa: SLF001
+    r = next(i for i, f in enumerate(page._files) if int(f["id"]) == ids["f_sheet"])  # noqa: SLF001
     page._files_table.selectRow(r)                                 # noqa: SLF001
     page.bind_selected_files_to_order()
     assert asked == []
 
 
-def test_disabled_delete_button_says_why(monkeypatch, tmp_path) -> None:
+def test_the_delete_button_follows_the_current_order_and_says_nothing_when_grey(monkeypatch, tmp_path) -> None:
+    """灰着的按钮不说为什么（2026-09-28 界面文字新规矩）；进了文件夹就亮。"""
     page, ids, _ = _page(monkeypatch, tmp_path)
     btn = page._del_order_btn                                      # noqa: SLF001
-    assert not btn.isEnabled()
-    assert "点中那一行" in btn.toolTip() and "填完整合同号" in btn.toolTip()
-    page.pick_order(ids["A"])
+    assert not btn.isEnabled() and btn.toolTip() == ""
+    page.enter_folder(ids["A"])
     assert btn.isEnabled() and "只删当前合同号本身" in btn.toolTip()
 
 
-def test_one_sentence_says_how_to_pick_an_order(monkeypatch, tmp_path) -> None:
+def test_one_sentence_says_why_there_is_no_current_order(monkeypatch, tmp_path) -> None:
+    """「为什么没有当前单」只有一句，几处共用（措辞不同、说法必须一致）；单击不再定当前单之后，
+    它不许再叫人去「点中那一行」（那是假话），也只说原因、不说去哪儿点哪儿。"""
     page, _ids, _ = _page(monkeypatch, tmp_path)
     how = page._how_to_pick()                                      # noqa: SLF001
-    assert "点中那一行" in how and "填完整合同号" in how and "资源页" in how
+    assert "文件夹" in how and "完整合同号" in how
+    assert "点中" not in how and "双击" not in how and "右键" not in how
     for fn in (page.rename_current_order, page.delete_current_order, page.doc_no_dialog,
-               page.export_doc_via_format, page.enter_folder):
-        assert how in fn(), fn.__name__
+               page.export_doc_via_format, page.enter_folder, page.quote_current_order):
+        said = fn()
+        assert how in said and said.startswith("没有当前单，"), (fn.__name__, said)
+        # 只说结果与原因，不接下一步（「再点「X」」「先选一单再…」）
+        assert "再点" not in said and "先选" not in said and "先锁定" not in said, (fn.__name__, said)
+    # 「价目表与报价」照样跳过去，只说事实：选中一张卡片不等于有当前单，不许说「还没选中哪一单」
+    said = page.open_pricing()
+    assert said == "已转到报价页（没有当前单）"
 
 
 def test_file_cards_open_with_preview_and_share_the_selection(monkeypatch, tmp_path) -> None:
@@ -532,7 +566,7 @@ def test_every_focus_key_lands_somewhere_and_says_so(monkeypatch, tmp_path, focu
     exported: list = []
     monkeypatch.setattr(page, "_export_doc",
                         lambda form_key: exported.append((form_key, page.current_order_id())) or "出了")
-    page.pick_order(ids["A"])
+    page.select_order("JX-A")                                      # 检索栏锁着 A（单击不再定当前单）
     said = page.apply_params({"focus": focus})
     assert said.startswith("已打开资源页，") and said.endswith("。")
     want = {"orders": ("orders", None), "files": ("files", ids["A"]), "drawings": ("files", ids["A"]),
@@ -562,18 +596,23 @@ def test_folder_sections_without_a_current_order_fall_back_to_the_scope_view(
     assert page.folder_key() == "scope" and page.current_section() == focus, said
 
 
-def test_a_stale_pick_does_not_beat_the_named_order_on_the_way_back(monkeypatch, tmp_path) -> None:
-    """报价页回程点名 A 出合同，而人之前点中过 B：出的必须是 A（2026-09-24 查出的旧 bug）。"""
+def test_the_named_order_wins_on_the_way_back(monkeypatch, tmp_path) -> None:
+    """报价页回程点名 A 出合同，而人之前开过 B 的文件夹、又在列表里点亮了 B：出的必须是 A
+    （2026-09-24 查出的旧 bug：那时点中的行压过点名的合同号）。"""
     page, ids, _ = _page(monkeypatch, tmp_path)
     exported: list = []
     monkeypatch.setattr(page, "_export_doc",
                         lambda form_key: exported.append((form_key, page.current_order_id())) or "")
-    page.pick_order(ids["B"])
+    page.enter_folder(ids["B"])
+    page.leave_folder()
+    page._order_grid.select_key(ids["B"])                          # noqa: SLF001 - 只是样子
     page.apply_params({"order_no": "JX-A", "focus": "export", "doc": "contract"})
     assert exported == [("contract", ids["A"])]
 
 
-def test_order_id_of_a_filtered_away_order_clears_the_filter_and_says_so(monkeypatch, tmp_path) -> None:
+def test_order_id_of_a_filtered_away_order_clears_the_filter_and_enters_it(monkeypatch, tmp_path) -> None:
+    """程序点名一单（`order_id`）= 进那一单的文件夹（2026-09-28：看得见的跳转，不再悄悄锁定）；
+    被检索栏筛掉了就清掉筛选，清了要说。"""
     page, ids, _ = _page(monkeypatch, tmp_path)
     page._f_customer.setText("别家")                                # noqa: SLF001
     page.refresh()
@@ -581,8 +620,9 @@ def test_order_id_of_a_filtered_away_order_clears_the_filter_and_says_so(monkeyp
     said = page.apply_params({"order_id": ids["A"]})
     assert "筛掉了" in said and "为了看到它" in said and "JX-A" in said
     assert page._f_customer.text() == "" and page.current_order_id() == ids["A"]  # noqa: SLF001
-    assert page.current_section() == "orders", "只锁定不进文件夹"
-    assert page._order_grid.current_item().key == ids["A"], "那张卡片选中了"  # noqa: SLF001
+    assert page.folder_key() == ids["A"] and page.current_section() == "files", "点名 = 进文件夹"
+    assert "已打开合同号「JX-A」的文件夹" in said
+    assert page._f_order_no.text() == "", "按 id 点名不往合同号框里写字"   # noqa: SLF001
 
 
 def test_order_id_with_focus_folder_opens_that_folder(monkeypatch, tmp_path) -> None:
@@ -598,8 +638,9 @@ def test_keyword_hit_on_a_task_sheet_with_an_order_enters_that_folder(monkeypatc
     page, ids, _ = _page(monkeypatch, tmp_path)
     said = page.apply_params({"keyword": "T1"})
     assert "已定位到「T1」" in said and page.folder_key() == ids["A"]
+    # 命中订单 = 打开那一单的文件夹（2026-09-28：AI 的 open_order 走的就是这条；原先悄悄锁定、留在列表层）
     said = page.apply_params({"keyword": "JX-B"})
-    assert "已锁定订单「JX-B」" in said and page.current_section() == "orders"
+    assert "已打开合同号「JX-B」的文件夹" in said and page.folder_key() == ids["B"]
     assert page.current_order_id() == ids["B"] and page._f_order_no.text() == ""  # noqa: SLF001
 
 
@@ -615,7 +656,7 @@ def test_more_menu_items_and_where_they_go(monkeypatch, tmp_path) -> None:
     assert all(a.toolTip() for a in menu.actions() if a.text())
     jumps: list = []
     page.navigate.connect(lambda k, p: jumps.append((k, p)))
-    page.pick_order(ids["A"])
+    page.select_order("JX-A")                                      # 检索栏锁着 A
     acts = {a.text(): a for a in page._show_more_menu().actions()}  # noqa: SLF001
     acts["价目表与报价"].trigger()
     acts["加价规则"].trigger()
@@ -628,26 +669,70 @@ def test_more_menu_items_and_where_they_go(monkeypatch, tmp_path) -> None:
 
 
 def test_view_toggle_keeps_the_selection_and_is_remembered(monkeypatch, tmp_path) -> None:
+    """列表头那一对切的是订单文件夹列表（记 `cards.folder_view`）；人选着的那一单跟着过去；
+    文件夹里的文件那一格不动（2026-09-28 起是两个开关）。"""
     from bll.config import load_ui_config
 
     page, ids, _ = _page(monkeypatch, tmp_path)
     page.set_view_mode("cards")
-    page.pick_order(ids["A"])
+    page._order_grid.select_key(ids["A"])                          # noqa: SLF001 - 只是选中
     rows_btn = next(b for m, b in page._view_btn_pairs if m == "rows")  # noqa: SLF001
     rows_btn.click()
     assert page.view_mode() == "rows" and page._list_stack.currentIndex() == 1  # noqa: SLF001
     assert rows_btn.isChecked()
     sel = page._orders_table.selectionModel().selectedRows()       # noqa: SLF001
     assert [page._orders_table.item(i.row(), 0).text() for i in sel] == ["JX-A"]  # noqa: SLF001
-    assert load_ui_config()["cards"]["view"] == "rows"
+    cards = load_ui_config()["cards"]
+    assert cards["folder_view"] == "rows" and cards["file_view"] == "cards"
+    assert "view" not in cards, "老的 view 一格没人读了，写的时候顺手拿掉"
+    assert page.file_view_mode() == "cards" and page._files_stack.currentIndex() == 0  # noqa: SLF001
     # 下次打开还是一行一条
     from activity.orders_activity import OrdersActivity
 
     again = OrdersActivity()
     assert again.view_mode() == "rows" and again._list_stack.currentIndex() == 1  # noqa: SLF001
+    assert again.file_view_mode() == "cards"
     page.set_view_mode("cards")
     assert page._order_grid.current_item().key == ids["A"]         # noqa: SLF001
-    assert load_ui_config()["cards"]["view"] == "cards"
+    assert load_ui_config()["cards"]["folder_view"] == "cards"
+    assert page.current_order_id() is None, "切视图不定当前单"
+
+
+def test_the_folder_row_toggle_switches_only_the_file_view(monkeypatch, tmp_path) -> None:
+    """文件夹那一行那一对只切文件夹里的文件（记 `cards.file_view`）：原先它与列表头那一对是同一个
+    开关，在文件夹里看一次「详细信息」，订单文件夹列表连同首页都成了一行一条、还记进了 ui.yaml。"""
+    from bll.config import load_ui_config
+
+    page, ids, _ = _page(monkeypatch, tmp_path)
+    page.set_view_mode("cards")
+    fired: list = []
+    page.folder_feed().changed.connect(lambda: fired.append(1))
+    page.enter_folder(ids["A"])
+    fired.clear()
+    rows_btn = next(b for m, b in page._file_view_btn_pairs if m == "rows")  # noqa: SLF001
+    rows_btn.click()
+    assert page.file_view_mode() == "rows" and page._files_stack.currentIndex() == 1  # noqa: SLF001
+    assert page.view_mode() == "cards" and page._list_stack.currentIndex() == 0  # noqa: SLF001
+    assert all(not b.isChecked() for m, b in page._view_btn_pairs if m == "rows")  # noqa: SLF001
+    cards = load_ui_config()["cards"]
+    assert cards["file_view"] == "rows" and cards["folder_view"] == "cards"
+    assert fired == [], "切文件的视图不去惊动首页"
+    # 文件的两种视图选的是同一份（选中跟着走），「选中的文件」按文件那一格的视图取
+    assert page._file_grid.select_key(ids["f_own"])                # noqa: SLF001
+    assert [int(f["id"]) for f in page._selected_files()] == [ids["f_own"]]  # noqa: SLF001
+
+
+def test_a_stored_legacy_rows_view_is_ignored_and_dropped(monkeypatch, tmp_path) -> None:
+    """老机器 ui.yaml 里记着 `cards.view: rows`：资源页两个开关都回到卡片（每台机器回到框一次），
+    下一次写 cards 段时把那一格拿掉。"""
+    from bll.config import load_ui_config, save_ui_config
+
+    save_ui_config({"cards": {"view": "rows", "sort": "order_date"}})
+    page, _ids, _ = _page(monkeypatch, tmp_path)
+    assert page.view_mode() == "cards" and page.file_view_mode() == "cards"
+    page.set_sort("contract_no")
+    cards = load_ui_config()["cards"]
+    assert "view" not in cards and cards["sort"] == "contract_no"
 
 
 def test_sort_regroups_both_views_and_is_remembered(monkeypatch, tmp_path) -> None:
@@ -711,7 +796,8 @@ def test_card_row_and_crumb_menus_offer_the_same_items(monkeypatch, tmp_path) ->
 
 
 def test_the_selftest_card_menu_never_picks_an_order_behind_your_back(monkeypatch, tmp_path) -> None:
-    """自检从 `show_card_menu` 弹卡片菜单：没有当前那张时指空白，不许顺手选中一张（当前单悄悄换了）。"""
+    """自检从 `show_card_menu` 弹卡片菜单：没有当前那张时指空白，不许顺手点亮一张；
+    指着键盘停着的那张时，菜单打在它身上，但当前单照旧没有（右键不定当前单，2026-09-28）。"""
     page, ids, _ = _page(monkeypatch, tmp_path, show=True)
     try:
         page.set_view_mode("cards", remember=False)
@@ -720,11 +806,14 @@ def test_the_selftest_card_menu_never_picks_an_order_behind_your_back(monkeypatc
         menu = page.show_card_menu()
         _wait(200)
         assert page.current_order_id() is None
+        assert page._order_grid.selected_items() == []             # noqa: SLF001
         first = menu.actions()[0]
         assert first.text() == "打开" and not first.isEnabled()
-        page.pick_order(ids["A"])
+        page._order_grid.select_key(ids["A"])                      # noqa: SLF001
         menu = page.show_card_menu()
-        assert menu.actions()[0].isEnabled() and page.current_order_id() == ids["A"]
+        assert menu.actions()[0].isEnabled() and menu.anchor_row["id"] == ids["A"]
+        _wait(200)
+        assert page.current_order_id() is None
     finally:
         page.close()
 
@@ -817,9 +906,14 @@ def test_folder_feed_contract(monkeypatch, tmp_path) -> None:
     notice = feed.take_notice()
     assert "自动补上临时号" in notice and feed.take_notice() == ""
 
+    # 2026-09-28 起首页不再能「挑单」：当前单 = 资源页里点进去的那个文件夹，进去了首页那句跟着变
+    for gone in ("pick_now", "selection", "current_view", "set_view", "current_key"):
+        assert not hasattr(feed, gone), gone
     fired.clear()
-    assert "JX-B" in feed.pick_now(ids["B"])
+    page.enter_folder(ids["B"])
     assert fired and page.current_order_id() == ids["B"] and feed.state()["current_label"] == "JX-B"
+    page.leave_folder()
+    assert feed.state()["current_label"] == ""
 
     assert [k for k, _l in feed.sort_choices()] == ["order_date", "updated", "contract_no"]
     feed.set_sort("contract_no")
@@ -833,7 +927,7 @@ def test_folder_feed_contract(monkeypatch, tmp_path) -> None:
 
 
 def test_folder_feed_menu_on_another_grid_opens_the_folder_through_navigation(monkeypatch, tmp_path) -> None:
-    """首页那一网格用同一个模型与选中，右键「打开」跳到资源页再进文件夹（首页上没有文件夹可进）。"""
+    """首页那一网格用同一个模型（选中是它自己的），右键「打开」跳到资源页再进文件夹（首页上没有文件夹可进）。"""
     from ui.widgets.card_grid import CardGridView
 
     page, ids, _ = _page(monkeypatch, tmp_path, show=True)
@@ -841,7 +935,6 @@ def test_folder_feed_menu_on_another_grid_opens_the_folder_through_navigation(mo
         feed = page.folder_feed()
         home_grid = CardGridView(kind="folder")
         home_grid.setModel(feed.model)
-        home_grid.setSelectionModel(feed.selection)
         home_grid.resize(800, 500)
         home_grid.show()
         home_grid.relayout()
@@ -854,8 +947,10 @@ def test_folder_feed_menu_on_another_grid_opens_the_folder_through_navigation(mo
         acts = {a.text(): a for a in menu.actions()}
         acts["打开"].trigger()
         assert jumps == [("orders", {"order_id": ids["A"], "focus": "folder"})]
-        # 在首页上点了这一张（右键先选中它）：两边的选中是同一个
-        assert page._order_grid.current_item().key == ids["A"]     # noqa: SLF001
+        # 在首页上右键了这一张（右键先选中它）：只点亮首页那一张，资源页的选中与当前单都不动
+        assert home_grid.current_item().key == ids["A"]
+        assert page._order_grid.selected_items() == []             # noqa: SLF001
+        assert page.current_order_id() is None
         jumps.clear()
         acts["看这一单的文件"].trigger()
         assert jumps == [("orders", {"order_id": ids["A"], "focus": "folder"})]

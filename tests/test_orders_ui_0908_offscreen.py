@@ -8,8 +8,9 @@
 
 第 3 条的根因锁在这里：`current_order_id()` 原先只认合同号框里的文本，而 `contract_no` 为空的单
 （A 列显示「未提供」）根本填不进那个框，于是换号 / 填单据号 / 删除 / 导出全都对它失效。
-2026-09-11 用户第 1 条把这一类单从源头去掉了（刷新时自动补 LS 临时号），但**点中的行即当前单**
-这条通路必须留着——补号万一失败，那一单不能又被锁在系统外面。
+2026-09-11 用户第 1 条把这一类单从源头去掉了（刷新时自动补 LS 临时号）。2026-09-08 为它加的
+「点中的行即当前单」2026-09-28 拿掉了（用户：单击不许有任何后台动作）——补号万一失败，那一单靠
+**点进它的文件夹**成为当前单，照样换得了号，不会被锁在系统外面。
 """
 
 from __future__ import annotations
@@ -167,16 +168,17 @@ def test_stage_footer_only_speaks_when_blocked() -> None:
     assert "核对" in footer._text.text() and "3 条错误" in footer._text.text()  # noqa: SLF001
 
 
-# ------------------------------------------------------- 第 3 条：点中的那一行就能换号
+# ------------------------------------------------------- 第 3 条：点进去的那一单就能换号
 
-def test_picked_order_can_be_renamed(monkeypatch, tmp_path) -> None:
+def test_an_order_you_opened_can_be_renamed(monkeypatch, tmp_path) -> None:
     page = _page(monkeypatch, tmp_path)
-    # 没选任何单：如实拒绝，并说清该怎么选
+    # 没有当前单：如实拒绝，并说清为什么没有
     said = page.rename_current_order("LS-NEW")
-    assert "先选一单" in said and "点中那一行" in said
+    assert "没有当前单，合同号没换" in said and "文件夹" in said
+    assert "点中" not in said and "再点" not in said and "先选一单" not in said
 
-    page._on_order_row_clicked(_row_of(page, "JX-2"), 0)     # noqa: SLF001
-    assert page.current_order_id() is not None, "点中的那一行就该是当前单"
+    page._on_order_row_activated(_row_of(page, "JX-2"), 0)   # noqa: SLF001 - 双击那一行
+    assert page.current_order_id() is not None, "点进去的那一单就是当前单"
 
     said = page.rename_current_order("LS260908001")
     assert "LS260908001" in said
@@ -184,30 +186,58 @@ def test_picked_order_can_be_renamed(monkeypatch, tmp_path) -> None:
     assert _row_of(page, "LS260908001") >= 0                # 表里那一行已经换成新号
 
 
-def test_picked_order_is_dropped_when_filtered_away(monkeypatch, tmp_path) -> None:
-    """点中的单被筛掉就不再算当前单——看不见的单不许被误改。"""
+def test_an_unnumbered_order_you_opened_can_be_given_a_number(monkeypatch, tmp_path) -> None:
+    """没有合同号的单（补号失败那种）填不进合同号框，点进它的文件夹照样能换号。"""
+    page = _page(monkeypatch, tmp_path, unnumbered=True)
+    oid = next(int(o["id"]) for o in page._order_rows if o["customer"] == "别家")  # noqa: SLF001
+    page.enter_folder(oid)
+    assert page.current_order_id() == oid
+    said = page.rename_current_order("LS260908003")
+    assert "LS260908003" in said and page.current_order_no() == "LS260908003"
+
+
+def test_renaming_from_the_right_click_menu_leaves_the_current_order_alone(monkeypatch, tmp_path) -> None:
+    """订单右键「换合同号」按那一行的 id 换（2026-09-28）：不进文件夹、不定当前单、不往检索栏里写字。"""
     page = _page(monkeypatch, tmp_path)
-    page._on_order_row_clicked(_row_of(page, "JX-2"), 0)     # noqa: SLF001
+    oid = page._order_index["JX-1"]                          # noqa: SLF001
+    said = page.rename_order(oid, "LS260908002")
+    assert "LS260908002" in said
+    assert page.current_order_id() is None and page.folder_key() is None
+    assert page._f_order_no.text() == ""                     # noqa: SLF001
+    assert _row_of(page, "LS260908002") >= 0
+
+
+def test_an_open_order_filtered_away_is_left_and_no_longer_current(monkeypatch, tmp_path) -> None:
+    """开着的那一单被检索栏筛掉：退回列表、不再算当前单——看不见的单不许被误改。"""
+    page = _page(monkeypatch, tmp_path)
+    page.enter_folder(page._order_index["JX-2"])             # noqa: SLF001
     assert page.current_order_id() is not None
 
     page._f_customer.setText("冠鲁")                          # noqa: SLF001 - 把它筛出视野
     page.refresh()
-    assert page.current_order_id() is None
-    assert "先选一单" in page.delete_current_order()
+    assert page.folder_key() is None and page.current_order_id() is None
+    assert "没有当前单，合同号没删" in page.delete_current_order()
 
 
-def test_clear_filters_also_releases_the_picked_order(monkeypatch, tmp_path) -> None:
+def test_clear_filters_releases_the_search_box_lock_but_not_the_open_folder(monkeypatch, tmp_path) -> None:
     page = _page(monkeypatch, tmp_path)
-    page._on_order_row_clicked(_row_of(page, "JX-2"), 0)     # noqa: SLF001
+    assert page.select_order("JX-2")
     assert page.current_order_id() is not None
     page._clear_filters()                                    # noqa: SLF001
     assert page.current_order_id() is None
+    oid = page._order_index["JX-2"]                          # noqa: SLF001
+    page.enter_folder(oid)
+    page._clear_filters()                                    # noqa: SLF001 - 清的是筛选，不是把人从文件夹里赶出来
+    assert page.current_order_id() == oid
 
 
-def test_select_order_empty_releases_the_picked_order(monkeypatch, tmp_path) -> None:
-    """当前单有两个来源，「取消当前单」必须两个都解——只清文本框的话它其实还锁着。"""
+def test_select_order_empty_releases_the_current_order(monkeypatch, tmp_path) -> None:
+    """「取消当前单」：合同号框清空、开着的文件夹也退出来——之后一个当前单都没有。"""
     page = _page(monkeypatch, tmp_path)
-    page._on_order_row_clicked(_row_of(page, "JX-2"), 0)     # noqa: SLF001
+    assert page.select_order("JX-2")
     assert page.current_order_id() is not None
     assert page.select_order("")
     assert page.current_order_id() is None
+    page.enter_folder(page._order_index["JX-2"])             # noqa: SLF001
+    assert page.select_order("")
+    assert page.folder_key() is None and page.current_order_id() is None

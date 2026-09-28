@@ -2,8 +2,9 @@
 
 用户原话：文件夹要摆成「大的圆角卡片，一行最多五六个（右半边开着明言AI 时两三个）」，
 首页在「你还可以」下面摆的就是资源页那个数据库。锁这几件事：
-1. 首页的网格**用资源页那一份的模型与选中**（`FolderFeed`）：首页点中的就是资源页点中的，
-   点一张卡片只是请资源页 `pick_now`（当前单只有一个主人）；双击 / 回车去资源页进文件夹；
+1. 首页的网格**用资源页那一份的模型**（`FolderFeed`），选中是首页自己的；单击一张卡片只改选中的
+   样子（2026-09-28 用户「单击一个文件夹后台不应该有任何的计算和操作」：不请资源页挑单、不连库）；
+   双击 / 回车去资源页进文件夹；
 2. **建起来、绑上都不列**（建窗口不碰库），列是进首页那一刻；
 3. 表头：角标只在真数过时写数；「当前单：X」；筛选那一句加「清除」（调 `clear_filters`）；
    筛选键去资源页的筛选栏；排序菜单是可勾选的几项（不用 QActionGroup，Win7 版没有）；
@@ -14,8 +15,8 @@
    AI 栏半屏打开时两三张；
 7. 单独建（没有资源页那份）也建得起来，网格正中指去资源页。
 
-资源页那份 `FolderFeed` 是另一组同时在写的，这里用一个同接口的小替身（真 `CardListModel` +
-真 `QItemSelectionModel`）；末尾两条接真的 `OrdersActivity().folder_feed()`，那边还没落地时跳过。
+资源页那份 `FolderFeed` 这里用一个同接口的小替身（真 `CardListModel`）；末尾两条接真的
+`OrdersActivity().folder_feed()`，那边还没落地时跳过。
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QItemSelectionModel, QObject, Qt, Signal  # noqa: E402
+from PySide6.QtCore import QObject, Qt, Signal  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QScrollArea  # noqa: E402
 
@@ -62,14 +63,14 @@ def _items(n: int = 3) -> list:
 
 
 class FakeFeed(QObject):
-    """资源页 `FolderFeed` 的替身：接口照 spec 5.9，模型与选中是真的。"""
+    """资源页 `FolderFeed` 的替身：接口照 spec 5.9，模型是真的。2026-09-28 起没有 `selection` /
+    `pick_now` / `current_view` / `set_view` / `current_key`（单击不挑单、首页的视图是它自己的一格）。"""
 
     changed = Signal()
 
     def __init__(self, items=(), **state) -> None:
         super().__init__()
         self.model = CardListModel(self, items)
-        self.selection = QItemSelectionModel(self.model, self)
         self._state = {"count": len([i for i in items if i.is_card]), "filter_note": "",
                        "db_why": "", "current_label": ""}
         self._state.update(state)
@@ -91,12 +92,6 @@ class FakeFeed(QObject):
             raise self.refresh_error
         self.changed.emit()
         return True
-
-    def pick_now(self, key) -> None:
-        self.calls.append(("pick", key))
-        self._state["current_label"] = f"JX-{int(key):03d}"
-        self.current = key
-        self.changed.emit()
 
     def state(self) -> dict:
         return dict(self._state)
@@ -126,21 +121,7 @@ class FakeFeed(QObject):
         self.menus.append(menu)
         return menu
 
-    # ---- 「大图标 / 详细信息」与首页那张表（2026-09-24 P6 补的几样） ----
-    view = "cards"
-    current = None
-
-    def current_view(self) -> str:
-        return self.view
-
-    def set_view(self, mode: str) -> str:
-        self.calls.append(("view", mode))
-        self.view = mode
-        self.changed.emit()
-        return ""
-
-    def current_key(self):
-        return self.current
+    # ---- 首页那张「详细信息」表（2026-09-24 P6 补的几样） ----
 
     def row_columns(self) -> tuple:
         return ("合同号", "单据号", "客户名称", "项目名称", "状态", "来源", "下单日期", "交货日期")
@@ -237,7 +218,7 @@ def test_the_header_row_is_the_one_the_spec_named(home) -> None:
 
 # ---------------------------------------------------------------- 绑上：同一个模型、同一个选中、不列
 
-def test_binding_shares_model_and_selection_and_lists_nothing(home, monkeypatch) -> None:
+def test_binding_shares_the_model_not_the_selection_and_lists_nothing(home, monkeypatch) -> None:
     from bll.store import db
 
     def boom(*a, **k):
@@ -247,7 +228,8 @@ def test_binding_shares_model_and_selection_and_lists_nothing(home, monkeypatch)
     feed = _bound(home)
     grid = home.folder_grid()
     assert grid.model() is feed.model
-    assert grid.selectionModel() is feed.selection, "选中要用资源页那一份（当前单只有一个主人）"
+    assert grid.selectionModel() is not None and grid.selectionModel().model() is feed.model
+    assert not hasattr(feed, "selection"), "选中是首页自己的（2026-09-28 起选中只是样子）"
     assert home.folder_feed() is feed
     assert feed.calls == [], "绑上就列了——建窗口不许碰库"
     assert grid.empty_text() == "", "还没列过：什么都不说"
@@ -358,30 +340,32 @@ def test_the_refresh_notice_is_said_only_after_home_listed(home) -> None:
 
 # ---------------------------------------------------------------- 点、双击、回车
 
-def test_clicking_a_card_selects_it_and_asks_the_feed_to_pick(home) -> None:
+def test_clicking_a_card_only_selects_it(home) -> None:
+    """单击 = 只把那张卡片画成选中：不请资源页挑单（feed 上一个调用都不多）、首页那句「当前单」不变
+    （2026-09-28 用户：单击一个文件夹后台不应该有任何的计算和操作，同资源管理器）。"""
     feed = _bound(home)
     home.refresh()
     grid = _shown(home)
     rect = grid.card_rect(2)
     assert rect.isValid()
+    calls, note = list(feed.calls), home._current_note.full_text()  # noqa: SLF001
     QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                      rect.center())
-    assert ("pick", 2) in feed.calls
-    row = feed.model.row_of_key(2)
-    assert feed.selection.isSelected(feed.model.index(row, 0))
-    assert home._current_note.full_text() == "当前单：JX-002"            # noqa: SLF001
+    assert feed.calls == calls
+    assert [i.key for i in grid.selected_items()] == [2]
+    assert home._current_note.full_text() == note                     # noqa: SLF001
 
 
-def test_home_and_the_resources_grid_share_one_selection(home) -> None:
+def test_home_and_the_resources_grid_keep_their_own_selection(home) -> None:
+    """同一个模型、两份选中：首页点亮一张，资源页那边的高亮不跟着跳（反过来也一样）。"""
     feed = _bound(home)
     home.refresh()
     other = CardGridView(kind="folder")                               # 资源页那张网格的替身
     other.setModel(feed.model)
-    other.setSelectionModel(feed.selection)
     home.folder_grid().select_key(3, scroll=False)
-    assert [i.key for i in other.selected_items()] == [3]
+    assert other.selected_items() == []
     other.select_key(1, scroll=False)
-    assert [i.key for i in home.folder_grid().selected_items()] == [1]
+    assert [i.key for i in home.folder_grid().selected_items()] == [3]
     other.deleteLater()
 
 
@@ -400,7 +384,7 @@ def test_double_click_and_enter_open_the_folder_on_the_resources_page(home) -> N
     n = len(calls)
     home._on_card_open(ct.header_card("2026-09", TODAY))               # noqa: SLF001 - 组头不是文件夹
     assert len(calls) == n
-    assert ("pick", 1) in feed.calls
+    assert feed.calls == ["refresh"], "双击 / 回车只跳页，首页不另请资源页做别的"
 
 
 def test_the_filter_button_goes_to_the_resources_filter(home) -> None:
@@ -476,7 +460,7 @@ def test_rebinding_swaps_in_a_fresh_grid_with_one_menu(home) -> None:
     second = FakeFeed(_items(2), count=2)
     home.bind_folder_feed(second)
     grid = home.folder_grid()
-    assert grid.model() is second.model and grid.selectionModel() is second.selection
+    assert grid.model() is second.model and grid.selectionModel().model() is second.model
     assert sum(isinstance(c, RowMenu) for c in grid.children()) == 1
     assert len(home.findChildren(CardGridView)) == 1 or all(
         g.isHidden() for g in home.findChildren(CardGridView) if g is not grid)
@@ -593,13 +577,16 @@ def test_the_window_binds_the_real_feed_without_listing(monkeypatch) -> None:
         feed = home.folder_feed()
         assert feed is not None, "壳层没把资源页那一份交给首页"
         assert home.folder_grid().model() is feed.model
-        assert home.folder_grid().selectionModel() is feed.selection
+        orders = w._pages["orders"]                                   # noqa: SLF001
+        assert home.folder_grid().selectionModel() is not orders._order_grid.selectionModel()  # noqa: SLF001
         assert calls == [], "建窗口时列了订单（资源页 refresh 会补 LS 号）"
     finally:
         w.close()
 
 
-def test_with_the_real_resources_feed_a_home_click_sets_the_current_order() -> None:
+def test_with_the_real_resources_feed_a_home_click_does_nothing_and_a_double_click_opens() -> None:
+    """接真的资源页：首页单击一张卡片，资源页的当前单、选中一个都不动（2026-09-28）；
+    双击去资源页进那个文件夹，它才成为当前单，首页那句「当前单」跟着说出来。"""
     OrdersActivity = _real_feed_or_skip()
     from bll.store import db
 
@@ -631,10 +618,14 @@ def test_with_the_real_resources_feed_a_home_click_sets_the_current_order() -> N
         QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton,
                          Qt.KeyboardModifier.NoModifier, grid.card_rect(oid).center())
         _settle()
-        assert orders.current_order_id() == oid, "首页点中的那一单就是资源页的当前单"
-        shared = [g for g in orders.findChildren(CardGridView) if g.model() is feed.model]
-        assert shared and all(g.selectionModel() is feed.selection for g in shared), \
-            "两页的网格要用同一个选中"
+        assert orders.current_order_id() is None, "首页单击不定资源页的当前单"
+        assert orders._order_grid.selected_items() == []              # noqa: SLF001
+        assert home._current_note.isHidden()                           # noqa: SLF001
+        home.navigate_handler = lambda page, params: orders.apply_params(params)
+        QTest.mouseDClick(grid.viewport(), Qt.MouseButton.LeftButton,
+                          Qt.KeyboardModifier.NoModifier, grid.card_rect(oid).center())
+        _settle()
+        assert orders.folder_key() == oid and orders.current_order_id() == oid
         assert "JX-B-002" in home._current_note.full_text()           # noqa: SLF001
     finally:
         home.close()

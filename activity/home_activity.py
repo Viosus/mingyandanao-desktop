@@ -16,9 +16,15 @@
 
 「订单文件夹」那一块（2026-09-24 改版第六步，照得到1 的「笔记列表 3 刷新 …… 筛选 排序」那一行）：
 - **数据不是首页的**：壳层把资源页的 `FolderFeed`（`activity/orders_feed.py`）交过来
-  （`bind_folder_feed`），网格直接用它的**模型与选中**——首页与资源页列的是同一份（同一个筛选、
-  同一个排序）、点中的是同一张。当前单只有资源页一个主人：首页点一张卡片只是请它 `pick_now`。
-  各拿一份的话，两页迟早一边说当前单是 A、一边说是 B。
+  （`bind_folder_feed`），网格直接用它的**模型**——首页与资源页列的是同一份（同一个筛选、
+  同一个排序）。当前单只有资源页一个主人（资源页里点进去的那个文件夹，或检索栏里填了完整合同号
+  的那一单），首页只照 `feed.state()` 把它说出来。
+- **单击只改选中的样子**（2026-09-28 用户「单击一个文件夹后台不应该有任何的计算和操作……正如你
+  单击 windows 资源管理器里的任意一个文件夹一样」）：原先首页单击一张卡片 / 一行要请资源页换当前单
+  （连一次库、查七条，资源页开着别的文件夹时还整页重列），现在单击、Ctrl+点、方向键、「···」、
+  右键都只动首页自己网格 / 表格的选中，**不连库、不写字、不起计时器**；双击 / 回车才去资源页进
+  那个文件夹。选中也不再与资源页共用（各管各的，那边的高亮不会跟着首页跳）。
+  `tests/test_single_click_is_inert_offscreen.py` 钉着。
 - **建窗口不碰库**：绑定时只接线、不列；列是进首页那一刻（`on_enter` → `refresh` → `feed.refresh()`，
   2026-09-25 起进门那一下该重列才重列：过期 / 库里的东西变了才列，「刷新」键一定列），
   资源页 refresh 里有「补 LS 号」这条写库（`tests/test_shell_layout_offscreen.py` 钉着）。
@@ -27,11 +33,12 @@
 - **列不出不等于没有**：打不开库时网格正中写「列不出订单：打不开数据库——原因」，角标不写数；
   还没列过（刚建好、没进过首页）什么都不写；真列出来一个都没有时写一句中性的指路。
 - 拖到网格上的文件照样挂进会话框（网格自己不收拖放，交给页面）；导入去资源页。
-- **「大图标 / 详细信息」两页同一个切换**（计划 P6：「首页和资源页都有这个切换」）：首页上切，
-  资源页跟着切，记在 ui.yaml `cards.view`（`FolderFeed.set_view`）。首页的「详细信息」是一张
-  自己的表，但**内容是那份卡片模型逐行摆出来的**（每行的格子就是卡片复制出来的那八格，
-  表头就是资源页那张表的表头）、右键是同一份订单菜单、点一行同样是请资源页 `pick_now`——
-  判据仍只在资源页一处，首页不另查、不另算。
+- **「大图标 / 详细信息」是首页自己的一格**（2026-09-28 用户「主页的订单文件夹逻辑应该是默认以框的
+  形式排列而非条的形式」）：记在 ui.yaml `home.folder_view`（缺省 cards，`home_actions.HOME_DEFAULT`）。
+  原先两页共用 `cards.view`，在资源页的文件夹里看一次「详细信息」首页就跟着变成一行一条、还记进了
+  ui.yaml。首页的「详细信息」是一张自己的表，但**内容是那份卡片模型逐行摆出来的**（每行的格子就是
+  卡片复制出来的那八格，表头就是资源页那张表的表头）、右键是同一份订单菜单——判据仍只在资源页一处，
+  首页不另查、不另算。
 
 「待办事项」那一条（2026-09-27 第二轮 S5 #5，`ui/widgets/todo_bar.py`）：摆在那行提示与「订单文件夹」
 之间。**数据不是首页的**：壳层把 `activity/todo_feed.py` 的那份交过来（`bind_todo_feed`），这里只接线、
@@ -49,9 +56,8 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QModelIndex, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QApplication,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -65,7 +71,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
-from activity.home_actions import home_int, home_setting, registry
+from activity.home_actions import home_choice, home_int, home_setting, registry
 from bll.todos.model import KIND_MANUAL, KIND_MEETING
 from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
@@ -243,12 +249,13 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._sort_btn = IconButton("sort", "排序")
         self._sort_btn.clicked.connect(self._show_sort_menu)
         head.addWidget(self._sort_btn)
-        # 「大图标 / 详细信息」：与资源页那一对同样的图标与叫法，两页同一个切换（见文件头）
+        # 「大图标 / 详细信息」：与资源页那一对同样的图标与叫法，但是首页自己的一格（见文件头）
+        view = home_choice("folder_view")
         self._view_btn_pairs: list[tuple] = []
         for mode, icon, tip in (("cards", "grid", "大图标"), ("rows", "list", "详细信息")):
             btn = IconButton(icon, tip)
             btn.setCheckable(True)
-            btn.setChecked(mode == "cards")
+            btn.setChecked(mode == view)
             btn.clicked.connect(lambda _=False, m=mode: self._on_view_clicked(m))
             self._view_btn_pairs.append((mode, btn))
             head.addWidget(btn)
@@ -259,13 +266,9 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._list_stack.addWidget(self._grid)
         #: 「详细信息」那张表每一行对应的卡片（行号 → CardItem）
         self._row_items: list = []
-        #: 方向键在表里停下 120ms 才换当前单（同资源页卡片网格的 `_pick_timer`）
-        self._row_pick_timer = QTimer(self)
-        self._row_pick_timer.setSingleShot(True)
-        self._row_pick_timer.setInterval(120)
-        self._row_pick_timer.timeout.connect(self._pick_current_row)
         self._rows = self._new_rows_table()
         self._list_stack.addWidget(self._rows)
+        self._list_stack.setCurrentIndex(1 if view == "rows" else 0)
         col.addWidget(self._list_stack, stretch=1)
         self.setAcceptDrops(True)
         wire_button_cursors(self)
@@ -318,7 +321,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         # 窗口再矮也留得下一排卡片（上面那截不动，挤的是网格）
         grid.setMinimumHeight(grid.card_height() + T.px(grid.config()["gap"]))
         grid.set_empty_text(UNBOUND_TEXT)
-        grid.card_clicked.connect(self._on_card_clicked)
+        # 单击不接（见文件头）：只有双击 / 回车有事做
         grid.open_requested.connect(self._on_card_open)
         if menu:
             self._grid_menu = install_card_menu(grid, kind="order", on_result=self._say)
@@ -338,8 +341,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         table.setAcceptDrops(False)
         table.viewport().setAcceptDrops(False)
         table.setMinimumHeight(self._grid.minimumHeight())
-        table.cellClicked.connect(self._on_row_clicked)
-        table.currentCellChanged.connect(self._on_current_row_changed)
+        # 单击、方向键不接（见文件头）：选中只是样子；双击 / 回车才去资源页进那个文件夹
         table.cellDoubleClicked.connect(lambda r, _c: self._on_row_open(r))
         table.open_row.connect(self._on_row_open)
         if menu:
@@ -384,12 +386,11 @@ class HomeActivity(PageDragFeedback, PageActivity):
                 pass
         grid = self._new_grid(menu=False)
         own_model, own_sel = grid.model(), grid.selectionModel()
+        # 只用资源页那一份**模型**；选中是首页自己的（`setModel` 给网格新建的那一份，2026-09-28：
+        # 选中只是样子，不再是「当前单」，两页共用一个选中只会让资源页的高亮跟着首页的单击跳）
         grid.setModel(feed.model)
-        interim = grid.selectionModel()
-        # 选中也用资源页那一份：首页点中的就是资源页点中的（当前单只有一个主人）
-        grid.setSelectionModel(feed.selection)
-        for obj in (own_sel, interim, own_model):
-            if obj is not None and obj is not feed.model and obj is not feed.selection \
+        for obj in (own_sel, own_model):
+            if obj is not None and obj is not feed.model and obj is not grid.selectionModel() \
                     and obj.parent() is grid:
                 obj.deleteLater()
         self._grid_menu = feed.install_menu(grid, on_result=self._say)
@@ -424,7 +425,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._feed = feed
         self._listed = False
         feed.changed.connect(self._on_feed_changed)
-        # 卡片换了一批（资源页重列、换排序）表跟着重摆；只是换了当前单则只挪选中（`_sync_from_feed`）
+        # 卡片换了一批（资源页重列、换排序）表跟着重摆；别的变化（当前单、筛选、库）只改表头那几句
         feed.model.modelReset.connect(self._fill_rows)
         wire_button_cursors(self)
         self._fill_rows()
@@ -503,9 +504,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._clear_btn.setVisible(bool(flt))
         label = self._sort_label()
         self._sort_btn.setToolTip(f"排序：{label}" if label else "排序")
-        self._apply_view(self._feed_view())
-        self._sync_rows_selection()
-        self._scroll_to_current()
+        # 视图不跟 feed 走（首页自己的一格），选中也不跟当前单挪（选中只是样子，见文件头）
 
         if why:
             text = GATE_TEXT.format(why=why)
@@ -618,28 +617,6 @@ class HomeActivity(PageDragFeedback, PageActivity):
             self._say("换排序时出了错，稍后再试。")
             return
         self._sync_from_feed()
-
-    def _on_card_clicked(self, item) -> None:
-        """单击一张卡片 = 选中它、并请资源页把它设成当前单（不收窄、不跳页，2026-09-11 第 5 条）。"""
-        if getattr(item, "kind", "") != "folder":
-            return
-        self._pick(item.key)
-
-    def _pick(self, key) -> None:
-        """请资源页把这一单设成当前单。平常那句「已选中…」不必说（卡片 / 那一行已经亮了）；
-        说的是别的（「这一单不在现在列出来的订单里」这类没选成的原因）就写在下面——
-        原先那句只进了资源页自己的提示条，人在首页上什么都看不见（P6 复核）。"""
-        feed = self._feed
-        if feed is None:
-            return
-        try:
-            said = str(feed.pick_now(key) or "").strip()
-        except Exception:  # noqa: BLE001
-            _log.exception("首页设当前单失败")
-            self._say("没能把这一单设成当前单，到资源页点中它再试。")
-            return
-        if said and not said.startswith(("已选中", "已取消选中")):
-            self._say(said)
 
     # ---- 待办事项（数据是壳层交来的那一份，见文件头） ----
 
@@ -761,35 +738,32 @@ class HomeActivity(PageDragFeedback, PageActivity):
         except Exception:  # noqa: BLE001
             _log.exception("首页记不住待办收起没有")
 
-    # ---- 「大图标 / 详细信息」（两页同一个切换，见文件头） ----
-
-    def _feed_view(self) -> str:
-        feed = self._feed
-        if feed is None:
-            return self.view_mode()
-        try:
-            mode = str(feed.current_view() or "")
-        except Exception:  # noqa: BLE001
-            _log.exception("首页取视图方式失败")
-            return self.view_mode()
-        return mode if mode in ("cards", "rows") else "cards"
+    # ---- 「大图标 / 详细信息」（首页自己的一格，见文件头） ----
 
     def _apply_view(self, mode: str) -> None:
+        mode = mode if mode in ("cards", "rows") else "cards"
         self._list_stack.setCurrentIndex(1 if mode == "rows" else 0)
         for m, btn in self._view_btn_pairs:
             btn.setChecked(m == mode)
 
     def _on_view_clicked(self, mode: str) -> None:
-        feed = self._feed
-        if feed is not None:
-            try:
-                feed.set_view(mode)          # 资源页跟着切、记进 ui.yaml；它发 changed，首页照着摆
-            except Exception:  # noqa: BLE001
-                _log.exception("首页切换视图失败")
-                self._say("切换视图时出了错，稍后再试。")
+        """首页上切：只切首页、只记 `home.folder_view`（资源页不跟着变，2026-09-28）。
+        写不进 ui.yaml 只记日志，这一次照样切。"""
+        mode = mode if mode in ("cards", "rows") else "cards"
         self._apply_view(mode)
-        self._sync_rows_selection()
-        self._scroll_to_current()
+        self._remember_view(mode)
+        if self._feed is not None:
+            self._sync_from_feed()           # 「详细信息」空着时那句「列不出」要跟着写到下面
+
+    @staticmethod
+    def _remember_view(mode: str) -> None:
+        """记进 ui.yaml 的 home 段（一层浅合并，home.todos 那些不动）。"""
+        try:
+            from bll.config import update_ui_config
+
+            update_ui_config(home={"folder_view": mode})
+        except Exception:  # noqa: BLE001 - 记不住下次照缺省摆（卡片），不拦这一次
+            _log.exception("首页记不住视图")
 
     def _fill_rows(self) -> None:
         """按那份卡片模型逐行摆「详细信息」（组头跳过；格子 = 卡片复制出来的那八格）。"""
@@ -807,6 +781,10 @@ class HomeActivity(PageDragFeedback, PageActivity):
                 columns = tuple(self._feed.row_columns())
             except Exception:  # noqa: BLE001
                 _log.exception("首页取表头失败")
+        # 选中按「哪几单」记、摆完按 key 找回来（同资源页 `_fill_orders`）：卡片换了一批，行挪了位，
+        # 按行号留着的选中就落到人没点过的单上
+        kept = {self._row_items[i.row()].key for i in table.selectionModel().selectedRows()
+                if 0 <= i.row() < len(self._row_items)}
         table.blockSignals(True)
         try:
             table.clearContents()
@@ -820,76 +798,24 @@ class HomeActivity(PageDragFeedback, PageActivity):
                     if getattr(item, "tooltip", ""):
                         cell.setToolTip(item.tooltip)
                     table.setItem(r, c, cell)
+            self._reselect_rows(table, items, kept)
         finally:
             table.blockSignals(False)
         self._row_items = items
-        self._sync_rows_selection()
 
-    def _current_key(self):
-        feed = self._feed
-        if feed is None:
-            return None
-        try:
-            return feed.current_key()
-        except Exception:  # noqa: BLE001
-            _log.exception("首页取当前单失败")
-            return None
-
-    def _sync_rows_selection(self) -> None:
-        """当前单那一行选中。**当前单已经在选中的那几行里（人按着 Ctrl / Shift 多选）就不动**——
-        同资源页 `_sync_order_selection`：挑单一同步就把多选收回成一行，批量菜单就点不到了。"""
-        key = self._current_key()
-        r = next((i for i, it in enumerate(self._row_items) if it.key == key), -1) \
-            if key is not None else -1
-        table = self._rows
-        table.blockSignals(True)
-        try:
-            if r >= 0 and table.selectionModel().isRowSelected(r, QModelIndex()):
-                return
-            table.clearSelection()
-            if r >= 0:
-                table.selectRow(r)
-                cell = table.item(r, 0)
-                if cell is not None:
-                    table.scrollToItem(cell)
-        finally:
-            table.blockSignals(False)
-
-    def _scroll_to_current(self) -> None:
-        """网格滚到当前单那张卡片（只滚，不动选中——选中是资源页那一份，那边已经选好了）。"""
-        key = self._current_key()
-        model = self._grid.card_model()
-        if key is None or model is None:
-            return
-        row = model.row_of_key(key)
-        if row >= 0:
-            self._grid.scrollTo(model.index(row, 0))
-
-    def _on_row_clicked(self, r: int, _c: int = 0) -> None:
-        # 按着 Ctrl / Shift 点是在增减多选，不是「换当前单」（同卡片网格的 card_clicked）：
-        # 照常挑单的话，Ctrl+点把一行从多选里拿掉，那一行反倒成了当前单、多选被收回成它一行
-        mods = QApplication.keyboardModifiers()
-        if mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
-            return
-        item = self._row_items[r] if 0 <= r < len(self._row_items) else None
-        if item is not None:
-            self._pick(item.key)
-
-    def _on_current_row_changed(self, row: int, _col: int, prev_row: int, _prev_col: int) -> None:
-        """方向键在表里走：停下 120ms 才换当前单（同卡片网格；每走一格就查一次库会卡）。"""
-        if row < 0 or row == prev_row:
-            return
-        self._row_pick_timer.start()
-
-    def _pick_current_row(self) -> None:
-        # 只挑「选中着的」那一行：Ctrl+点把一行从多选里拿掉时它也会成为当前行，那不是要换当前单
-        table = self._rows
-        r = table.currentRow()
-        if r < 0 or not table.selectionModel().isRowSelected(r, QModelIndex()):
-            return
-        item = self._row_items[r] if r < len(self._row_items) else None
-        if item is not None and item.key != self._current_key():
-            self._pick(item.key)
+    @staticmethod
+    def _reselect_rows(table, items: list, keys) -> None:
+        sm = table.selectionModel()
+        sm.clearSelection()
+        last_col = max(0, table.columnCount() - 1)
+        selection = QItemSelection()
+        found = False
+        for r, item in enumerate(items):
+            if item.key in keys:
+                selection.select(table.model().index(r, 0), table.model().index(r, last_col))
+                found = True
+        if found:
+            sm.select(selection, QItemSelectionModel.SelectionFlag.Select)
 
     def _on_row_open(self, r: int) -> None:
         item = self._row_items[r] if 0 <= r < len(self._row_items) else None
@@ -950,8 +876,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
             self._pick_note = f"列不出订单，{what}没有做：{exc}"
             return None
         if not self._exec_dialogs:
-            self._pick_note = (f"还没有当前单。先在资源页点中一单，再点「{what}」；"
-                               "或者在这里挑一单。")
+            # 离屏 / 测试不弹挑单窗：只说结果与原因（2026-09-28 界面文字新规矩：不接「先去哪儿点哪儿」）
+            self._pick_note = f"还没有当前单，{what}没有做。"
             return None
         from ui.widgets.order_picker_dialog import OrderPickerDialog
 
@@ -965,7 +891,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             return int(chosen["id"])
         except (KeyError, TypeError, ValueError):
             # 挑中了却没带出主键：说真原因，不说「没有选订单」（那是假话）
-            self._pick_note = f"挑中的这一单没有带出编号，{what}没有做；到资源页点中那一单再试。"
+            self._pick_note = f"挑中的这一单没有带出编号，{what}没有做。"
             return None
 
     def last_pick_note(self) -> str:

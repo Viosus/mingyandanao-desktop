@@ -259,7 +259,8 @@ def test_doc_no_lock_shows_summary_keyword_locks_clear_and_unbuilt_folder(monkey
 
     page.select_order("")
     said = page.on_enter({"keyword": "S2026-888"})
-    assert "已锁定订单「LS260907001」" in said and page.current_order_no() == "LS260907001"
+    # 关键词命中订单 = 打开它的文件夹（2026-09-28：看得见的跳转，不再悄悄锁定）
+    assert "已打开合同号「LS260907001」的文件夹" in said and page.current_order_no() == "LS260907001"
 
     page.select_order("LS260907001")
     n_log = page._log_table.rowCount()  # noqa: SLF001
@@ -267,7 +268,7 @@ def test_doc_no_lock_shows_summary_keyword_locks_clear_and_unbuilt_folder(monkey
     assert page._orders_table.item(0, 1).text() == ""  # noqa: SLF001
     assert "单据号：未提供" in page._summary.text()  # noqa: SLF001
     assert page._log_table.rowCount() == n_log + 1  # noqa: SLF001
-    # 右键「填单据号」入口：离屏不弹框，但会先把那一单锁定
+    # 右键「填单据号」入口：离屏不弹框；按那一行的 id 走，不把它锁成当前单（2026-09-28：右键不定当前单）
     page.select_order("")
     assert "没有指定" in page._doc_no_for_rows(page._order_rows)  # noqa: SLF001
-    assert page.current_order_no() == "LS260907001"
+    assert page.current_order_id() is None

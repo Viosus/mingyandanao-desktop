@@ -1434,7 +1434,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"severity": {"type": "string",
                               "description": "只看哪一级：error 错误 / warning 提醒，空=全部"}}),
              _ui_only, True, surface="ui", ui_action="show_check_errors"),
-    ToolSpec("open_order", "打开资源页并定位到某张单据（关键词命中订单时会把它锁定为当前单）",
+    ToolSpec("open_order", "打开资源页并定位到某张单据（关键词命中订单时打开那一单的文件夹，它就成为当前单）",
              _p({"keyword": {"type": "string", "description": "任务单号/合同号/单据号（S 打头）/客户名"}},
                 ["keyword"]),
              _ui_only, True, surface="ui", ui_action="open_order"),

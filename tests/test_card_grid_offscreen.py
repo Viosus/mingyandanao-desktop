@@ -4,7 +4,7 @@
 1. 每行几张：1120 宽 6 张、640 宽 3 张、480 宽 2 张、300 宽 1 张，永不超过 `max_columns`；
    **没有一张卡片越过视区右边**（Qt 按「滚动条出现之后」的宽度排，这里不扣滚动条就会被切掉半张）；
 2. 月份组头独占一行，键盘上下左右都跳过它；Home / End；回车打开；Shift+F10 / 菜单键弹菜单；
-3. 点空白处不清选中（选中的就是「当前单」）；按「···」发的是右键菜单那个信号；
+3. 点空白处清掉选中（2026-09-28 起选中只是样子，同资源管理器）；按「···」发的是右键菜单那个信号；
 4. 拖放高亮是一圈强调色虚线；换主题后卡片底色跟着变（颜色不缓存）；
 5. 两千张卡片只画看得见的那几十张；内容没变时 `set_items` 不重置（选中留着）；
 6. `cards` 配置的代码缺省与 config/ui.example.yaml 同值，写坏了夹紧、退回缺省；
@@ -112,6 +112,19 @@ def test_code_default_equals_the_template() -> None:
 
     assert load_ui_template().get("cards") == cg.GRID_DEFAULT
     assert cg.GRID_DEFAULT["sort"] in ct.SORT_KEYS
+    # 2026-09-28：资源页两个开关都缺省卡片；老的 view 一格模板里没有、代码也不认
+    assert cg.GRID_DEFAULT["folder_view"] == cg.GRID_DEFAULT["file_view"] == "cards"
+    assert "view" not in cg.GRID_DEFAULT and "view" not in cg.GRID_CHOICES
+
+
+def test_a_stored_legacy_rows_view_is_not_read(monkeypatch) -> None:
+    """老机器 ui.yaml 里记着 `cards.view: rows`（原先在文件夹里看一次「详细信息」就被写进去）：
+    不再读它，两个开关都回到卡片（用户「应该是默认以框的形式排列而非条的形式」）。"""
+    import bll.config as cfg_mod
+
+    monkeypatch.setattr(cfg_mod, "load_ui_config", lambda: {"cards": {"view": "rows"}})
+    got = cg.grid_config()
+    assert got["folder_view"] == "cards" and got["file_view"] == "cards" and "view" not in got
 
 
 def test_config_is_clamped_and_bad_values_fall_back(monkeypatch) -> None:
@@ -119,10 +132,11 @@ def test_config_is_clamped_and_bad_values_fall_back(monkeypatch) -> None:
 
     monkeypatch.setattr(cfg_mod, "load_ui_config", lambda: {"cards": {
         "max_columns": 99, "min_card_width": "168px", "gap": -3, "folder_card_height": True,
-        "file_card_height": 10 ** 12, "view": "grid", "sort": "updated"}})
+        "file_card_height": 10 ** 12, "folder_view": "grid", "file_view": "rows", "sort": "updated"}})
     got = cg.grid_config()
     assert got == {"max_columns": 12, "min_card_width": 168, "gap": 4, "folder_card_height": 136,
-                   "file_card_height": 400, "view": "cards", "sort": "updated"}
+                   "file_card_height": 400, "folder_view": "cards", "file_view": "rows",
+                   "sort": "updated"}
     monkeypatch.setattr(cfg_mod, "load_ui_config", lambda: {"cards": "乱写"})
     assert cg.grid_config() == cg.GRID_DEFAULT
 
@@ -258,27 +272,33 @@ def test_keyboard_focus_does_not_pick_a_card_by_itself() -> None:
 
 # ---------------------------------------------------------------- 鼠标
 
-def test_blank_click_keeps_the_selection_and_card_click_selects() -> None:
+def test_blank_click_clears_the_selection_and_card_click_selects() -> None:
+    """2026-09-28 起同资源管理器：点空白处 / 组头清掉选中（选中只是样子，不再是「当前单」）；
+    按着 Ctrl / Shift 点空白不清；单击一张卡片只是选中它——网格没有「点了哪一张」的信号。"""
+    assert not hasattr(cg.CardGridView, "card_clicked"), "单击不该有自己的信号（页面不为它做任何事）"
     view = _grid(640, items=_items(september=7, august=2))
-    clicked = []
-    view.card_clicked.connect(clicked.append)
     _set_current(view, 1)
     before = view.selected_rows()
+    assert before
     last = view.card_rect(7)                       # 那一行只有一张，右边是空白
     blank = QPoint(last.right() + view.card_width(), last.center().y())
     assert view.item_at(blank) is None
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier, blank)
+    QTest.keyRelease(view, Qt.Key.Key_Control, Qt.KeyboardModifier.NoModifier)
+    assert view.selected_rows() == before, "按着 Ctrl 点空白不清（同资源管理器）"
     QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, blank)
-    assert view.selected_rows() == before, "点空白不许把当前单丢了"
+    assert view.selected_rows() == [], "点空白清掉选中"
+    assert view.current_item().key == 1, "只清选中，不动当前那一格（方向键从这儿接着走）"
+
+    _set_current(view, 1)
     header = _rect(view, _row_of(view, 100) - 1)
     QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                      header.center())
-    assert view.selected_rows() == before, "点组头也不算"
-    assert clicked == []
+    assert view.selected_rows() == [], "点组头同点空白"
 
     QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                      view.card_rect(5).center())
     assert view.selected_rows() == [_row_of(view, 5)]
-    assert [c.key for c in clicked] == [5]
 
 
 def test_more_button_asks_for_the_context_menu_and_selects_its_card() -> None:
@@ -620,7 +640,7 @@ def test_typing_never_lands_on_a_month_header() -> None:
 
 
 def test_a_click_that_drifts_off_the_selected_card_keeps_the_selection() -> None:
-    """在已选中的卡片边上按下、手一抖松在空隙里：选中不许被清掉（点空白不清选中那条的后门）。"""
+    """在已选中的卡片边上按下、手一抖松在空隙里：选中不许被清掉（按下的是卡片，不是空白——点空白才清选中）。"""
     view = _grid(640, items=_items(september=5, august=0))
     _set_current(view, 1)
     before = view.selected_rows()

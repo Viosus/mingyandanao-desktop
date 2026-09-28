@@ -4,7 +4,7 @@
 整页空着、底栏却写「订单 347 个」。锁五件事：
 1. 订单主表列全所有订单，包括没有任务单的；「任务单数」那一列 2026-09-25 去掉了（改版），
    有没有任务单看「订单概况」那句「其中 N 个已有任务单」——数还是那份 `task_sheet_counts`；
-2. 点一行 = 只选中它（2026-09-11 用户第 5 条：不再进入筛选；收窄改走右键）；
+2. 点一行 = 只选中它（2026-09-11 用户第 5 条：不再进入筛选；收窄改走右键；2026-09-28 起也不定当前单）；
 3. 半截合同号按包含匹配筛订单列表，且不算锁定；
 4. 有订单没任务单时不再说「库里还没有单据」；
 5. 空库仍是「库里还没有订单」。
@@ -103,52 +103,79 @@ def test_task_sheet_count_left_the_table_but_still_feeds_the_summary(monkeypatch
     assert "订单：3 个（其中 1 个已有任务单）" in page._summary.text()  # noqa: SLF001
 
 
-def test_click_row_only_selects_it_and_changes_no_filter(monkeypatch, tmp_path) -> None:
-    """2026-09-11 用户第 5 条：点一行**只是选中它**，不往检索栏写字、不改变看到的范围。"""
-    page = _page(monkeypatch, tmp_path)
+def _click_row(page, no: str) -> None:
+    """真点一下订单表里那一行（不带修饰键）。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
     t = page._orders_table  # noqa: SLF001
-    row = _col_texts(t, _NO_COL).index("JX260801002")
-    page._on_order_row_clicked(row, 0)  # noqa: SLF001
-    # 选中的这一单就是「当前单」（换号 / 填单据号 / 导出订单打在它身上）
-    assert page.current_order_no() == "JX260801002"
-    assert t.rowCount() == 3
-    selected = t.selectionModel().selectedRows()
-    assert len(selected) == 1
-    assert t.item(selected[0].row(), _NO_COL).text() == "JX260801002"
-    # 检索栏一个字都没被写进去，三个页签的范围原样
-    assert page._f_order_no.text() == ""    # noqa: SLF001
-    assert page._f_customer.text() == ""    # noqa: SLF001
-    assert page.scoped_order_id() is None
-    assert page._table.rowCount() == 2      # noqa: SLF001 - 任务单表没被缩掉
-    assert "只是选中" in page._ledger_note.text()   # noqa: SLF001 - 别让人以为已经筛过了
-    assert "名下" not in page._files_note.text()    # noqa: SLF001 - 范围照检索条件说，不照选中说
+    page.set_view_mode("rows", remember=False)
+    page.resize(1200, 800)
+    page.show()
+    _app.processEvents()
+    r = _col_texts(t, _NO_COL).index(no)
+    QTest.mouseClick(t.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     t.visualItemRect(t.item(r, 1)).center())
+    _app.processEvents()
+
+
+def test_click_row_only_selects_it_and_changes_no_filter(monkeypatch, tmp_path) -> None:
+    """点一行**只是选中它**：不往检索栏写字、不改变看到的范围（2026-09-11 用户第 5 条），
+    2026-09-28 起也不再定当前单、不写任何一句话（用户「单击一个文件夹后台不应该有任何的计算和操作」）。"""
+    page = _page(monkeypatch, tmp_path)
+    try:
+        t = page._orders_table  # noqa: SLF001
+        stats, ledger = page._stats.text(), page._ledger_note.text()  # noqa: SLF001
+        _click_row(page, "JX260801002")
+        selected = t.selectionModel().selectedRows()
+        assert len(selected) == 1
+        assert t.item(selected[0].row(), _NO_COL).text() == "JX260801002"
+        assert page.current_order_id() is None, "点一行不定当前单"
+        assert t.rowCount() == 3
+        # 检索栏一个字都没被写进去，范围原样；页眉与列表头那两句也一个字没变
+        assert page._f_order_no.text() == ""    # noqa: SLF001
+        assert page._f_customer.text() == ""    # noqa: SLF001
+        assert page.scoped_order_id() is None
+        assert page._table.rowCount() == 2      # noqa: SLF001 - 任务单表没被缩掉
+        assert page._stats.text() == stats and page._ledger_note.text() == ledger  # noqa: SLF001
+        assert "名下" not in page._files_note.text()    # noqa: SLF001 - 范围照检索条件说，不照选中说
+    finally:
+        page.close()
 
 
 def test_current_order_is_always_visible_in_the_header(monkeypatch, tmp_path) -> None:
-    """点行只选中之后，「当前单」必须常显在页眉——否则切到「文件」页签就成了隐藏状态，
-    而「归到合同号 / 导入资料 / 导出订单」正是打在它身上（2026-09-11 审出的 high）。"""
+    """当前单（点进去的那个文件夹）必须常显在页眉——否则「归到合同号 / 导入资料 / 导出订单」打在哪一单
+    上就看不出来（2026-09-11 审出的 high）。2026-09-28 起当前单只来自「点进去」与检索栏的完整合同号，
+    原先那半句「未按它筛选」（单击选中而列表没缩）不再有。"""
     page = _page(monkeypatch, tmp_path)
-    assert "当前单" not in page._stats.text()          # noqa: SLF001 - 没选就不说
-    row = _col_texts(page._orders_table, _NO_COL).index("JX260801002")  # noqa: SLF001
-    page._on_order_row_clicked(row, 0)                 # noqa: SLF001
+    assert "当前单" not in page._stats.text()          # noqa: SLF001 - 没有就不说
+    oid = page._order_index["JX260801002"]             # noqa: SLF001
+    page.enter_folder(oid)
     head = page._stats.text()                          # noqa: SLF001
     assert "当前单：JX260801002" in head
-    assert "未按它筛选" in head                         # 如实说清：选中了，但列表没缩
-    # 概况也跟着这一单走（0.5.9 的手感：点一行就看那一单的概况）
-    assert "JX260801002" in page._summary.text()       # noqa: SLF001
+    assert "未按它筛选" not in head
+    assert "JX260801002" in page._summary.text()       # noqa: SLF001 - 概况讲的就是这一单
+    page.leave_folder()
+    assert "当前单" not in page._stats.text(), "出来就不是当前单了（同资源管理器「向上」）"  # noqa: SLF001
 
 
-def test_picked_row_wins_over_a_locked_search_box(monkeypatch, tmp_path) -> None:
-    """检索栏锁着 A 单时，点 B 行必须选得中 B——否则点了没反应、高亮还跳回 A。"""
+def test_a_clicked_row_does_not_beat_a_locked_search_box(monkeypatch, tmp_path) -> None:
+    """检索栏锁着 A 单时点 B 行：高亮换到 B（点得动、不跳回 A），当前单仍是 A——那把锁是人明着填的；
+    双击 B 才进 B 的文件夹、B 才成为当前单（2026-09-28 前是「点中的行比检索栏文本更硬」）。"""
     page = _page(monkeypatch, tmp_path)
-    page._f_order_no.setText("JX260801001")            # noqa: SLF001 - 先锁 A
-    page.refresh()
-    assert page.current_order_no() == "JX260801001"
-    row = _col_texts(page._orders_table, _NO_COL).index("JX260801002")  # noqa: SLF001
-    page._on_order_row_clicked(row, 0)                 # noqa: SLF001
-    assert page.current_order_no() == "JX260801002", "点中的行比检索栏文本更硬"
-    sel = page._orders_table.selectionModel().selectedRows()  # noqa: SLF001
-    assert page._orders_table.item(sel[0].row(), _NO_COL).text() == "JX260801002"  # noqa: SLF001
+    try:
+        page._f_order_no.setText("JX260801001")            # noqa: SLF001 - 先锁 A
+        page.refresh()
+        assert page.current_order_no() == "JX260801001"
+        _click_row(page, "JX260801002")
+        sel = page._orders_table.selectionModel().selectedRows()  # noqa: SLF001
+        assert [page._orders_table.item(i.row(), _NO_COL).text() for i in sel] == ["JX260801002"]  # noqa: SLF001
+        assert page.current_order_no() == "JX260801001"
+        r = _col_texts(page._orders_table, _NO_COL).index("JX260801002")  # noqa: SLF001
+        page._orders_table.cellDoubleClicked.emit(r, 0)    # noqa: SLF001
+        assert page.current_order_no() == "JX260801002"
+    finally:
+        page.close()
 
 
 def test_only_this_customer_clears_the_order_no_box(monkeypatch, tmp_path) -> None:

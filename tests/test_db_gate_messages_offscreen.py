@@ -307,13 +307,14 @@ def _orders_page_under_gate():
     """接单页在闸门下：refresh 连不上，表全空、`_db_why` 记着原因；手工锁定一单（current_order_id 认点中的行）。"""
     from activity.orders_activity import OrdersActivity
 
-    page = OrdersActivity()
+    page = _made(OrdersActivity())
     page._exec_dialogs = False                                     # noqa: SLF001
     page._confirm_dialogs = False                                  # noqa: SLF001
     page.refresh()
     assert page._db_why == REASON                                  # noqa: SLF001 - refresh 记原因
     page._order_rows = [{"id": 1, "contract_no": "LS260915001"}]   # noqa: SLF001
-    page._picked_order_id = 1                                      # noqa: SLF001
+    # 锁定一单：2026-09-28 起当前单 = 点进去的那个文件夹（`_folder_key`），单击选中不再算数
+    page._folder_key = 1                                           # noqa: SLF001
     return page
 
 
@@ -325,7 +326,7 @@ def test_orders_page_lists_nothing_but_never_says_there_is_nothing(gate) -> None
     said = page.sync_files_to_cloud()
     assert REASON in said and "没有文件" not in said
 
-    page._picked_order_id = None                                   # noqa: SLF001 - 没锁单才会去挑
+    page._folder_key = None                                        # noqa: SLF001 - 没锁单才会去挑
     assert page._pick_target_order() == (None, False)              # noqa: SLF001
     assert REASON in page._hint.text() and "新建合同号" not in page._hint.text()   # noqa: SLF001
 

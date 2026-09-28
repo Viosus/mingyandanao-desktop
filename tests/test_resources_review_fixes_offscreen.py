@@ -5,9 +5,10 @@
 2. 面包屑上的「···」按列表的选中来搭：多选了 C、B 再进 B，删除 / 出单打到 C 上；
 3. 「详细信息」换排序后多选按行号留着，落到没点过的单上；
 4. 多选时右键 B，「这一单」那几项却打在选中的第一张（C）上；
-5. Ctrl+点把一张 / 一行从多选里拿掉，多选被收回成它一张，它还成了当前单；
+5. Ctrl+点把一张 / 一行从多选里拿掉，多选被收回成它一张，它还成了当前单（2026-09-28 起单击 / Ctrl+点
+   都不定当前单，这一条留着锁「多选不被收回」）；
 6. 连不上库时进另一单的文件夹，概况与更改记录还是上一单的；
-7. Ctrl+K 里没挂单的文件带 focus=files，跳进了人上回点中的那一单的文件夹（bll 那半在 test_quick_search）；
+7. Ctrl+K 里没挂单的文件带 focus=files，跳进了人上回进过的那一单的文件夹（bll 那半在 test_quick_search）；
 8. 「改单据类型」把插件写进来的英文码原样写进提示与更改记录；
 9. 一回都没列出来过就换排序，数目角标摆出「0」；
 10. 连不上库时按关键词定位，说「台账里没找到」；
@@ -89,7 +90,7 @@ def _cards_view(page) -> None:
 
 
 def _ctrl_pick_cards(page, first, second) -> None:
-    """单击 first、Ctrl+点 second（等 120ms 那次挑单同步走完），再把 Ctrl 松掉。"""
+    """单击 first、Ctrl+点 second（等一会儿：原先那次 120ms 的挑单同步等过了也不许来），再把 Ctrl 松掉。"""
     grid = page._order_grid                                        # noqa: SLF001
     QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=grid.card_rect(first).center())
     QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, _CTRL, grid.card_rect(second).center())
@@ -160,7 +161,8 @@ def test_the_crumb_menu_only_speaks_of_the_open_folder(monkeypatch, tmp_path) ->
         assert not any("（2" in t for t in texts), "列表里另外选着的那一张不算「这一单」"
 
         exported = []
-        monkeypatch.setattr(page, "_export_doc", lambda k: exported.append(page.current_order_id()) or "")
+        monkeypatch.setattr(page, "_export_doc", lambda k, oid=None: exported.append(
+            page.current_order_id() if oid is None else oid) or "")
         _action(menu, "按库里这一单出合同…").trigger()
         assert exported == [ids["B"]]
 
@@ -204,7 +206,7 @@ def test_a_multi_selection_follows_the_orders_not_the_row_numbers(monkeypatch, t
         assert _table_nos(page) == ["JX-A", "JX-B", "JX-C"]
         assert _row_nos(page) == ["JX-A", "JX-C"], "选中落到了没点过的单上"
         assert [r["contract_no"] for r in page._orders_menu.selected_rows()] == ["JX-A", "JX-C"]  # noqa: SLF001
-        assert page.current_order_no() == "JX-A"
+        assert page.current_order_id() is None, "点行只是选中，不定当前单（2026-09-28）"
         page.refresh()                                             # 刷新（行也可能挪位）同理
         assert _row_nos(page) == ["JX-A", "JX-C"]
     finally:
@@ -220,7 +222,7 @@ def test_the_card_multi_selection_survives_a_sort_change(monkeypatch, tmp_path) 
         page.set_sort("contract_no", remember=False)
         _settle()
         assert _card_keys(page) == {ids["C"], ids["B"]}
-        assert page.current_order_id() == ids["B"]
+        assert page.current_order_id() is None
         assert page._order_grid.current_item().key == ids["B"]     # noqa: SLF001
     finally:
         page.close()
@@ -234,11 +236,12 @@ def test_single_order_items_act_on_the_card_you_right_clicked(monkeypatch, tmp_p
         _cards_view(page)
         _ctrl_pick_cards(page, ids["C"], ids["B"])
         exported = []
-        monkeypatch.setattr(page, "_export_doc", lambda k: exported.append(page.current_order_id()) or "")
+        monkeypatch.setattr(page, "_export_doc", lambda k, oid=None: exported.append(oid) or "")
         menu = page._order_menu.build_menu(page._order_grid.card_rect(ids["C"]).center())  # noqa: SLF001
         assert "复制全部信息（2 张）" in _texts(menu), "多选还在（批量项照旧打在选中的几张上）"
         _action(menu, "按库里这一单出合同…").trigger()
-        assert exported == [ids["C"]], "右键点在 C 上，出的就是 C"
+        assert exported == [ids["C"]], "右键点在 C 上，出的就是 C（按 id 交过去，不经当前单）"
+        assert page.current_order_id() is None, "右键不定当前单（2026-09-28）"
         menu = page._order_menu.build_menu(page._order_grid.card_rect(ids["B"]).center())  # noqa: SLF001
         _action(menu, "看这一单的文件").trigger()
         assert page.folder_key() == ids["B"]
@@ -273,13 +276,9 @@ def test_a_menu_that_points_at_nothing_uses_the_current_card_or_says_why(monkeyp
         menu = page._order_menu.build_menu(QPoint(-10, -10))       # noqa: SLF001
         assert menu.anchor_row["id"] == ids["B"]
         sm = page._order_grid.selectionModel()                     # noqa: SLF001
-        page._syncing = True                                       # noqa: SLF001 - 程序改选中，不算人点
-        try:
-            model = page._folder_model                             # noqa: SLF001
-            sm.select(model.index(model.row_of_key(ids["B"]), 0), QItemSelectionModel.SelectionFlag.Deselect)
-            sm.select(model.index(model.row_of_key(ids["A"]), 0), QItemSelectionModel.SelectionFlag.Select)
-        finally:
-            page._syncing = False                                  # noqa: SLF001
+        model = page._folder_model                                 # noqa: SLF001
+        sm.select(model.index(model.row_of_key(ids["B"]), 0), QItemSelectionModel.SelectionFlag.Deselect)
+        sm.select(model.index(model.row_of_key(ids["A"]), 0), QItemSelectionModel.SelectionFlag.Select)
         menu = page._order_menu.build_menu(QPoint(-10, -10))       # noqa: SLF001
         assert menu.anchor_row is None
         act = _action(menu, "看这一单的文件")
@@ -300,11 +299,11 @@ def test_ctrl_click_takes_a_card_out_of_the_selection(monkeypatch, tmp_path) -> 
             QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, _CTRL, grid.card_rect(key).center())
             _wait(250)
         assert _card_keys(page) == {ids["A"], ids["B"], ids["C"]}
-        assert page.current_order_id() == ids["C"]
+        assert page.current_order_id() is None
         QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, _CTRL, grid.card_rect(ids["B"]).center())
         _wait(300)
         assert _card_keys(page) == {ids["A"], ids["C"]}, "拿掉 B 之后多选被收回成了 B 一张"
-        assert page.current_order_id() == ids["C"], "拿掉的那张不该成为当前单"
+        assert page.current_order_id() is None, "拿掉的那张不该成为当前单"
     finally:
         QTest.keyRelease(grid, Qt.Key.Key_Control, Qt.KeyboardModifier.NoModifier)
         page.close()
@@ -324,12 +323,12 @@ def test_ctrl_click_takes_a_row_out_of_the_selection(monkeypatch, tmp_path) -> N
         QTest.mouseClick(t.viewport(), Qt.MouseButton.LeftButton, _CTRL, center(1))
         QTest.mouseClick(t.viewport(), Qt.MouseButton.LeftButton, _CTRL, center(2))
         _settle()
-        current = page.current_order_id()
+        assert page.current_order_id() is None
         assert sorted(i.row() for i in t.selectionModel().selectedRows()) == [0, 1, 2]
         QTest.mouseClick(t.viewport(), Qt.MouseButton.LeftButton, _CTRL, center(1))
         _settle()
         assert sorted(i.row() for i in t.selectionModel().selectedRows()) == [0, 2]
-        assert page.current_order_id() == current
+        assert page.current_order_id() is None
     finally:
         QTest.keyRelease(t, Qt.Key.Key_Control, Qt.KeyboardModifier.NoModifier)
         page.close()
@@ -339,8 +338,9 @@ def test_ctrl_click_takes_a_row_out_of_the_selection(monkeypatch, tmp_path) -> N
 
 def test_db_down_does_not_show_the_previous_orders_summary_in_another_folder(monkeypatch, tmp_path) -> None:
     page, ids, _ = _page(monkeypatch, tmp_path)
+    # 从 A 的文件夹直接到 B 的（首页双击另一张 / AI 点名另一单）。2026-09-28 起退回列表就不再讲 A
+    # （出来就不是当前单了），所以不经列表
     page.enter_folder(ids["A"])
-    page.leave_folder()
     assert "JX-A" in page._summary_title.text()                    # noqa: SLF001
     _take_db_down(monkeypatch)
     said = page.enter_folder(ids["B"])
@@ -366,30 +366,22 @@ def test_db_down_keeps_the_summary_of_the_same_order(monkeypatch, tmp_path) -> N
     assert page._summary.text() == before                          # noqa: SLF001
 
 
-def test_picking_another_order_while_the_db_is_down_clears_the_summary(monkeypatch, tmp_path) -> None:
-    """列表层单击换当前单（轻刷新 `_refresh_panels`）取不到：别把上一单的概况摆着。"""
+def test_a_read_failing_half_way_into_another_folder_is_said_not_raised(monkeypatch, tmp_path) -> None:
+    """连上了、查询时断了（进另一单的文件夹那一下）：不许从槽里冒出去（点了没反应），
+    也不许把上一单的概况摆在这一单的文件夹里。原先这一条锁的是单击时的轻刷新 `_refresh_panels`——
+    2026-09-28 起单击什么都不查，那条路没了，查询只在「点进去」时发生。"""
     page, ids, _ = _page(monkeypatch, tmp_path)
-    page.pick_order(ids["A"])
+    page.enter_folder(ids["A"])
     assert "JX-A" in page._summary.text()                          # noqa: SLF001
-    _take_db_down(monkeypatch)
-    page.pick_order(ids["B"])
-    assert "JX-A" not in page._summary.text()                      # noqa: SLF001
-    assert "JX-B" in page._summary_title.text()                    # noqa: SLF001
-    assert _REASON in page._summary.text() and _REASON in page._log_note.text()  # noqa: SLF001
-
-
-def test_a_read_failing_half_way_on_a_pick_is_said_not_raised(monkeypatch, tmp_path) -> None:
-    """连上了、查询时断了：原先 `_refresh_panels` 不接，异常从单击的槽里冒出去（点了没反应）。"""
-    page, ids, _ = _page(monkeypatch, tmp_path)
-    page.pick_order(ids["A"])
 
     def boom(self, conn, rows, filters):
         raise RuntimeError("(2013, 'Lost connection to MySQL server during query')")
 
     monkeypatch.setattr(type(page), "_panel_data", boom)
-    page.pick_order(ids["B"])
+    page.enter_folder(ids["B"])
     assert "Lost connection" not in page._summary.text()           # noqa: SLF001
     assert page._summary.text().startswith("列不出")               # noqa: SLF001
+    assert "JX-A" not in page._summary.text()                      # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 7. Ctrl+K 里没挂单的文件
@@ -405,7 +397,8 @@ def test_a_quick_search_hit_on_a_loose_file_shows_that_file(monkeypatch, tmp_pat
     finally:
         conn.close()
     assert [h.params for h in hits] == [{"focus": "scope"}]
-    page.pick_order(ids["A"])                                      # 人上回点中了 A
+    page.enter_folder(ids["A"])                                    # 人上回进过 A 的文件夹
+    page.leave_folder()
     page.apply_params(dict(hits[0].params))
     assert page.folder_key() == "scope"
     assert ids["f_loose"] in _file_ids(page)

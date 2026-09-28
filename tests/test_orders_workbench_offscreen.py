@@ -365,7 +365,7 @@ def test_export_order_without_order_offers_to_make_one(monkeypatch, tmp_path):
 def test_rename_current_order_swaps_in_the_erp_number(monkeypatch, tmp_path):
     """临时号 → ERP 的 JX 号：单号框跟着变，名下资料还在（2026-09-06）。"""
     page, _ = _page(monkeypatch, tmp_path)
-    assert "先选一单" in page.rename_current_order()          # 没锁定单号时如实说
+    assert "没有当前单" in page.rename_current_order()        # 没锁定单号时如实说
     texts = [b.text() for b in page.findChildren(QPushButton)]
     assert "换合同号" in texts
 
@@ -468,7 +468,7 @@ def test_new_order_requires_customer(monkeypatch, tmp_path):
     page.select_customer("")
     said = page.create_order_no(project_name="x")
     assert "客户名" in said
-    assert "填完整合同号" in page.delete_current_order()
+    assert "完整合同号" in page.delete_current_order()
     # 对话框里填的新客户名直接可用
     said = page.create_order_no(customer="新客户甲", project_name="x")
     assert "已新建合同号" in said and page.current_customer() == "新客户甲"
@@ -775,7 +775,7 @@ def test_the_merged_button_jumps_to_the_format_page_with_this_order(monkeypatch,
 
 def test_the_merged_button_does_not_mint_a_number_just_to_list_files(monkeypatch, tmp_path):
     """**这条路不建号**（和 `_export_doc` 那条不同）：给一张刚建号的空单列文件，
-    列出来必然是空的，等于白弹一个对话框。没锁定就说清楚怎么锁定，且不跳页。"""
+    列出来必然是空的，等于白弹一个对话框。没锁定就说清为什么没有当前单，且不跳页。"""
     page, _ = _page(monkeypatch, tmp_path)
     assert page.current_order_id() is None
     jumps: list[tuple] = []
@@ -783,7 +783,8 @@ def test_the_merged_button_does_not_mint_a_number_just_to_list_files(monkeypatch
 
     said = page.export_doc_via_format()
     assert jumps == [], "没锁定单就不该跳走"
-    assert "合同号" in said and "资源页" in said
+    assert "没有当前单，没有跳到整理页" in said and "合同号" in said and "文件夹" in said
+    assert "再点" not in said, "结果只说没跳、为什么，不接下一步"
 
 
 def test_the_database_path_is_still_reachable_from_the_row_menu(monkeypatch, tmp_path):

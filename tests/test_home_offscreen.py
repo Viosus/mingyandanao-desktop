@@ -157,7 +157,9 @@ def test_export_contract_without_an_order_says_how_to_pick(home, monkeypatch) ->
     calls = []
     home.navigate_handler = lambda page, params: calls.append(page) or ""
     said = home.run_quick_action("export_contract")
-    assert calls == [] and "先在资源页点中一单" in said
+    # 只说结果与原因（2026-09-28：单击不再定当前单，原先那句「先在资源页点中一单」成了假话；
+    # 界面文字新规矩也不接「先去哪儿点哪儿」）
+    assert calls == [] and "还没有当前单" in said and "点中" not in said
 
 
 def test_export_contract_when_orders_cannot_be_listed_says_the_real_reason(home, monkeypatch) -> None:

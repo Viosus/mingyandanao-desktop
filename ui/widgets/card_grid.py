@@ -6,7 +6,7 @@
 样子照 `docs/明言大脑电脑版ui设计/得到1.png`、`得到2.png` 的笔记卡：白底圆角、一圈很淡的描边、
 留白足、标题加粗、次要信息灰字、日期更浅的灰。
 
-三样东西，资源页与首页各摆一份，**共用同一个模型与选中**（下一阶段在资源页里接）：
+三样东西，资源页与首页各摆一份，**共用同一个模型**（选中各管各的，2026-09-28 起选中只是样子）：
 - `CardListModel`：卡片数据（`bll.widgets.card_text.CardItem`）。**内容没变不重置**——
   刷新时选中与滚动位置不能跳；
 - `CardDelegate`：一张卡片怎么画。全部自己画（QPainter），**颜色画的那一刻现取主题**
@@ -24,8 +24,11 @@
    `tests/test_card_grid_offscreen.py` 钉着「没有一张卡片越过视区右边」。
 2. **月份组头是一行里唯一的一项**：组头的宽度 = 整行卡片的宽度，换行规则自然把它挤到单独一行；
    组头不能选中（只有 `ItemIsEnabled`），键盘上下左右都跳过它。
-3. **点空白处不清选中**：资源页点中的那一张就是「当前单」，点一下空白就把当前单丢了、
-   而界面上一个字都不说，这比没反应还糟（同 2026-09-11 第 5 条「点一行只是选中」）。
+3. **单击只改选中的样子，点空白处清掉选中**（2026-09-28 用户「单击一个文件夹后台不应该有任何的
+   计算和操作……正如你单击 windows 资源管理器里的任意一个文件夹一样」）：选中不再等于「当前单」
+   （当前单 = 双击 / 回车点进去的那个文件夹），所以网格不再发「点了哪一张」的信号，
+   左键点空白处或组头（不按 Ctrl / Shift）清掉选中，同资源管理器。
+   原先的第 3 条是「点空白处不清选中」——那时选中的就是当前单，点一下空白就把当前单丢了。
 4. **「···」就是右键菜单**：按下「···」发的是同一个 `customContextMenuRequested`，
    菜单由 `ui/widgets/table_menu.install_card_menu` 装，与右键、与「详细信息」那张表的菜单是同一份。
 5. **Win7 版（Python 3.8 + PySide2）**：鼠标位置用 `event.position()`（垫片转成 `localPos()`），
@@ -78,14 +81,20 @@ from bll.widgets.card_text import SORT_KEYS, CardItem
 from bll.widgets.theme import T
 
 #: 卡片网格的缺省配置（`ui.yaml` 的 `cards` 段读不出时用；与 config/ui.example.yaml 同值，
-#: `tests/test_card_grid_offscreen.py` 拿两份比着钉住）。像素值是字号 1.0 时的，画的时候按字号缩放
+#: `tests/test_card_grid_offscreen.py` 拿两份比着钉住）。像素值是字号 1.0 时的，画的时候按字号缩放。
+#: 资源页的「大图标 / 详细信息」2026-09-28 起分成两个开关：`folder_view`（订单文件夹列表）与
+#: `file_view`（文件夹里的文件），缺省都是卡片。老的 `view` 一格**不再读**——原先文件夹里点一次
+#: 「详细信息」就连文件夹列表、连首页一起改成一行一条，还记进了 ui.yaml（用户「主页的订单文件夹
+#: 应该是默认以框的形式排列而非条的形式」），不读它，每台机器都回到卡片一次。
+#: 首页的开关是它自己的一格（`home.folder_view`，`activity/home_actions.HOME_DEFAULT`），不在这里
 GRID_DEFAULT = {
     "max_columns": 6,
     "min_card_width": 168,
     "gap": 12,
     "folder_card_height": 136,
     "file_card_height": 116,
-    "view": "cards",
+    "folder_view": "cards",
+    "file_view": "cards",
     "sort": "order_date",
 }
 
@@ -99,9 +108,10 @@ GRID_INT_LIMITS = {
     "file_card_height": (72, 400),
 }
 
-#: 两个选择项认得的值；认不得退回缺省
+#: 选择项认得的值；认不得退回缺省
 GRID_CHOICES = {
-    "view": ("cards", "rows"),
+    "folder_view": ("cards", "rows"),
+    "file_view": ("cards", "rows"),
     "sort": SORT_KEYS,
 }
 
@@ -581,13 +591,12 @@ class CardGridView(QListView):
 
     信号：
     - `open_requested(CardItem)`：双击卡片、或选中后按回车——打开它（进文件夹 / 预览文件）；
-    - `card_clicked(CardItem)`：左键单击一张卡片（不带 Ctrl / Shift）——资源页据此定「当前单」；
     - `customContextMenuRequested(QPoint)`（Qt 自带，视区坐标）：右键、按「···」、菜单键、
       Shift+F10 都发这一个，菜单由 `table_menu.install_card_menu` 接。
+    单击没有自己的信号（文件头第 3 条）：单击只改选中的样子，页面不该为它做任何事。
     """
 
     open_requested = Signal(object)
-    card_clicked = Signal(object)
 
     def __init__(self, parent=None, *, kind: str = "folder") -> None:
         super().__init__(parent)
@@ -938,10 +947,10 @@ class CardGridView(QListView):
     def focusInEvent(self, event) -> None:  # noqa: N802
         """焦点进来时**不**替人定一张「当前卡片」。
 
-        Qt 的缺省做法是：没有当前项时，键盘焦点一进来就把第一项设成当前（不选中）。资源页把
-        「当前项变了」接成「换当前单」——Tab 一下就悄悄把第一单变成了当前单，而人什么都没点
-        （同文件头第 3 条：当前单不能在人不知道的时候变）。这里让那一步取不到项；
-        之后按方向键仍会从第一张开始走（`moveCursor` 在没有当前项时给第一张）。
+        Qt 的缺省做法是：没有当前项时，键盘焦点一进来就把第一项设成当前（不选中）。Tab 一下就在
+        第一张上画出焦点环，而人什么都没点（当初资源页把「当前项变了」接成「换当前单」时这一下会
+        悄悄换掉当前单；2026-09-28 起单击 / 方向键只改样子，这一条留着是为了不凭空冒出焦点环）。
+        这里让那一步取不到项；之后按方向键仍会从第一张开始走（`moveCursor` 在没有当前项时给第一张）。
         """
         self._focus_entering = True
         try:
@@ -1017,9 +1026,17 @@ class CardGridView(QListView):
         index = self.indexAt(pos)
         item = index.data(ROLE_ITEM) if index.isValid() else None
         if not isinstance(item, CardItem) or not item.is_card:
-            # 空白处与组头：不清选中（见文件头第 3 条），只拿焦点
+            # 空白处与组头：左键（不按 Ctrl / Shift）清掉选中，同资源管理器（见文件头第 3 条）。
+            # 只清选中、不动当前那一格：之后按方向键从原来那张接着走。不交给 Qt——交给它就会从
+            # 这里拉框选（起点是上一次的旧位置）
             self._blank_press = True
             self.setFocus(Qt.FocusReason.MouseFocusReason)
+            mods = event.modifiers() & (Qt.KeyboardModifier.ControlModifier
+                                        | Qt.KeyboardModifier.ShiftModifier)
+            sm = self.selectionModel()
+            if event.button() == Qt.MouseButton.LeftButton and not mods and sm is not None \
+                    and sm.hasSelection():
+                sm.clearSelection()
             event.accept()
             return
         self._blank_press = False
@@ -1036,10 +1053,6 @@ class CardGridView(QListView):
                 self.customContextMenuRequested.emit(more.bottomLeft())
                 return
         super().mousePressEvent(event)
-        plain = not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier
-                                          | Qt.KeyboardModifier.ShiftModifier))
-        if event.button() == Qt.MouseButton.LeftButton and plain:
-            self.card_clicked.emit(item)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position().toPoint()
@@ -1055,8 +1068,9 @@ class CardGridView(QListView):
             self._blank_press = False
             event.accept()
             return
-        # 在已选中的卡片上按下、手一抖松在了卡片外面（空隙或组头）：Qt 会按「松开处没有东西」
-        # 把选中清掉——「点空白处不清选中」那条规矩被从后门破了（P6 复核）。没在拉框选时一律不交给 Qt
+        # 在卡片上按下、手一抖松在了卡片外面（空隙或组头）：Qt 会按「松开处没有东西」把选中清掉——
+        # 按下那一刻点的是卡片，不是空白（P6 复核；2026-09-28 起点空白要清选中，但那是「按在空白上」）。
+        # 没在拉框选时一律不交给 Qt
         pos = event.position().toPoint()
         index = self.indexAt(pos)
         on_card = index.isValid() and self._is_card_row(index.row())

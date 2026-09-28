@@ -38,6 +38,15 @@ HOME_DEFAULT = {
     # 「待办事项」那一条（2026-09-27 第二轮 S5 #5）：人点了收起 / 展开那枚键由程序写，
     # 下次打开还是那样。`HomeActivity._remember_todos_collapsed` 写、`_todos_collapsed` 读
     "todos": {"collapsed": False},
+    # 首页「订单文件夹」摆成什么样（2026-09-28 用户「主页的订单文件夹逻辑应该是默认以框的形式排列
+    # 而非条的形式」）：首页自己的一格，不再跟资源页共用 `cards.view`——原先在资源页的文件夹里看一次
+    # 「详细信息」，首页就跟着变成一行一条、还记进了 ui.yaml。`HomeActivity` 读、首页那对切换键写
+    "folder_view": "cards",
+}
+
+#: 选择项认得的值；认不得（写坏了、老机器上没有这一格）退回 `HOME_DEFAULT`
+HOME_CHOICES = {
+    "folder_view": ("cards", "rows"),
 }
 
 #: 数字项的护栏（2026-09-24 对抗式复核 #6）：人手改 ui.yaml 写出 `1120px`、`六`、10**12、
@@ -69,7 +78,8 @@ class QuickAction:
 
 
 def _export_contract(home) -> str:
-    """导出合同：用当前单（资源页点中的那一单）；没有就弹一个挑单的小窗。
+    """导出合同：用当前单（资源页里点进去的那个文件夹，或检索栏里填了完整合同号的那一单）；
+    没有就弹一个挑单的小窗。
 
     落点是资源页的 `focus=export`——建号、没明细、缺价去报价、再到合同表单那一串判据全在那边，
     首页不另写一份（同一件事只有一处判据）。
@@ -120,8 +130,9 @@ def _add_kb(home) -> str:
 
 
 _BUILTINS = (
-    QuickAction("export_contract", "导出合同", "按库里的明细出合同", "contract", "orders",
-                "用资源页点中的那一单出合同；没点中的话先挑一单"),
+    # 悬停就是名字本身（2026-09-28）：原先那句「用资源页点中的那一单出合同」在单击不再定当前单之后
+    # 成了假话，照新规矩界面上只留名字，不另写一句说明
+    QuickAction("export_contract", "导出合同", "按库里的明细出合同", "contract", "orders"),
     QuickAction("drawing_extract", "图纸信息提取", "出玻璃与图号清单", "drawing", "format",
                 "选 DWG / DXF / PDF 图纸，整理成一份 Excel 清单"),
     QuickAction("add_customer", "添加客户信息", "联系人与开票信息", "user-plus", "customers",
@@ -166,6 +177,12 @@ def home_int(key: str) -> int:
         number = int(HOME_DEFAULT[key])
     lo, hi = HOME_INT_LIMITS[key]
     return max(lo, min(number, hi))
+
+
+def home_choice(key: str) -> str:
+    """选择项（`folder_view`）：认得的值原样给，认不得退回缺省（同 `card_grid.grid_config`）。"""
+    value = str(home_setting(key) or "").strip()
+    return value if value in HOME_CHOICES[key] else str(HOME_DEFAULT[key])
 
 
 def registry(available_pages, *, order=None, extra=()) -> list[QuickAction]:
