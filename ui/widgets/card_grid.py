@@ -396,7 +396,8 @@ class CardDelegate(QStyledItemDelegate):
             sfm = QFontMetrics(fonts["badge"])
             sw = sfm.horizontalAdvance(item.status) + T.px(12)
             sh = max(T.px(18), sfm.height() + T.px(4))
-            sw = min(sw, max(1, foot_right - left))
+            # 最多占页脚那一行的一半多一点：卡片窄（170～210px）时原先把日期整个吃成「…」
+            sw = min(sw, max(T.px(40), int((foot_right - left) * 0.55)))
             geo.status = QRect(foot_right - sw, geo.more.top() + max(0, (geo.more.height() - sh) // 2), sw, sh)
             foot_right = geo.status.left() - T.px(6)
         geo.footer = QRect(left, geo.more.top(), max(1, foot_right - left), geo.more.height())

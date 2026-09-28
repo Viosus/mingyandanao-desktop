@@ -38,6 +38,16 @@ def _group_key(text: str) -> str:
     return re.split("[（：]", str(text or ""), maxsplit=1)[0]
 
 
+def _signature(result, ai_said: str) -> tuple:
+    """这一份摆出来是什么样（比「要不要重摆」用）：每一项的状态、值、出处、说明，外加结论与说明页。"""
+    items = tuple((r.spec.key, r.status, r.value, r.note, _sources(r.evidences),
+                   tuple((e.value, e.quote, e.rule) for e in r.evidences)) for r in result.items)
+    cap = result.capability
+    cap_sig = (cap.summary, tuple((g.config, g.status, g.lines, tuple(g.reasons)) for g in cap.groups),
+               len(cap.missing)) if cap is not None else None
+    return (result.order_id, result.summary(), items, cap_sig, tuple(result.notes), ai_said)
+
+
 def _sources(evidences) -> str:
     return "；".join(dict.fromkeys(str(e.source) for e in evidences if str(e.source or "")))
 
@@ -119,7 +129,17 @@ class InboxAnswerDialog(QDialog):
         save.setDefault(True)
         row.addWidget(save)
         v.addLayout(row)
+        # 空着时「保存」灰着（原先空着按保存什么都不发生、窗口开着，没有一点反应）
+        self._save = save
+        if isinstance(self._edit, QComboBox):
+            self._edit.editTextChanged.connect(self._sync_save)
+        else:
+            self._edit.textChanged.connect(self._sync_save)
+        self._sync_save()
         wire_button_cursors(self)
+
+    def _sync_save(self, *_a) -> None:
+        self._save.setEnabled(bool(self.value()))
 
     def value(self) -> str:
         if isinstance(self._edit, QComboBox):
@@ -211,10 +231,12 @@ class InboxPanel(QWidget):
     def show_empty(self, text: str) -> None:
         """没有结论可摆（没有当前单 / 还没核对）。"""
         self._result = None
+        self._shown_sig = None
         self._tree.clear()
         self._summary.setText(text)
         self._copy_btn.setEnabled(False)
-        self._read_btn.setEnabled(False)
+        self._read_btn.setEnabled(bool(text))
+        # 「重新核对」空着时也能点：第一轮就没核对成（连不上库）时，页签上得有办法再来一次
         self._recheck_btn.setEnabled(bool(text))
 
     def set_busy(self, busy: bool) -> None:
@@ -233,8 +255,22 @@ class InboxPanel(QWidget):
         if reading:
             summary = f"AI 正在读这一单的文件；{summary}"
         self._summary.setText(summary)
-        expanded = {_group_key(self._tree.topLevelItem(i).text(0)): self._tree.topLevelItem(i).isExpanded()
-                    for i in range(self._tree.topLevelItemCount())}
+        # 摆的东西一个字没变就不重摆（补答一格会连发两三次 changed，每次都整棵重摆，滚动回顶、选中丢了）
+        sig = _signature(result, ai_said)
+        if sig == getattr(self, "_shown_sig", None):
+            return
+        self._shown_sig = sig
+        scroll = self._tree.verticalScrollBar().value()
+        cur = self._tree.currentItem()
+        cur_key = (cur.data(0, _ROLE) or {}).get("key") if cur is not None and isinstance(cur.data(0, _ROLE), dict) else None
+        expanded = {}
+        for i in range(self._tree.topLevelItemCount()):
+            top = self._tree.topLevelItem(i)
+            expanded[_group_key(top.text(0))] = top.isExpanded()
+            for j in range(top.childCount()):
+                sub = top.child(j)
+                if sub.childCount():
+                    expanded[_group_key(sub.text(0))] = sub.isExpanded()
         self._tree.clear()
         for name, rows in result.groups():
             group = self._group(f"{name}（{len(rows)}）")
@@ -250,6 +286,12 @@ class InboxPanel(QWidget):
                 it.setFirstColumnSpanned(True)
                 it.setToolTip(0, text)
             group.setExpanded(expanded.get("说明", True))
+        # 摆回原来的位置：选中的那一项、滚动条
+        if cur_key:
+            item = self.row_for(cur_key)
+            if item is not None:
+                self._tree.setCurrentItem(item)
+        self._tree.verticalScrollBar().setValue(scroll)
 
     def _group(self, text: str) -> QTreeWidgetItem:
         it = QTreeWidgetItem(self._tree, [text, "", ""])
@@ -293,7 +335,7 @@ class InboxPanel(QWidget):
             for p in cap.missing:
                 pi = QTreeWidgetItem(sub, [p.title, p.unit, ""])
                 pi.setToolTip(0, p.ask)
-            sub.setExpanded(False)
+            sub.setExpanded(expanded.get("还没填的设备参数", False))
         group.setExpanded(expanded.get("工厂能不能做", True))
 
     # ------------------------------------------------------------ 查（测试与菜单用）
@@ -322,7 +364,9 @@ class InboxPanel(QWidget):
         """复制追问清单。返回说给人听的那一句。"""
         res = self._result
         text = res.followup_text() if res is not None else ""
-        if not text:
+        if res is None or not res.items:
+            said = "没有核对结果，没有追问清单"         # 清单没读到时别说「不缺什么」——那是一句假的「齐了」
+        elif not text:
             said = "这一单不缺什么，没有要追问的"
         else:
             QApplication.clipboard().setText(text)
@@ -367,7 +411,10 @@ class InboxPanel(QWidget):
         item = self._tree.itemAt(pos)
         menu = self.build_menu(item)
         if menu is not None:
-            menu.exec(self._tree.viewport().mapToGlobal(pos))
+            try:
+                menu.exec(self._tree.viewport().mapToGlobal(pos))
+            finally:
+                menu.deleteLater()                        # 不释放的话每右键一次就挂一个 QMenu 在页签下面
 
     def build_menu(self, item: QTreeWidgetItem | None) -> QMenu | None:
         """这一行的右键菜单（离屏用例与 Win7 那一关直接拿它）。"""

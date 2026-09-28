@@ -862,6 +862,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         panel.said.connect(self._on_inbox_said)        # 提示条建在页签之后，调用时再找它
         self._inbox_panel = panel
         self._inbox.changed.connect(self._on_inbox_changed)
+        self._inbox.all_changed.connect(self._on_inbox_all_changed)
         self._inbox.busy_changed.connect(panel.set_busy)
         self._inbox.failed.connect(self._on_inbox_failed)
         return panel
@@ -2692,8 +2693,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # 文件夹照样列出来了，资源列表却还是上一回的：说一声，别让人以为列表也是新的
             said = f"{said}（资源列表没重列：检索栏里{self._filter_error.rstrip('。')}）"
         self._hint.setText(said + "。")
-        if not self._db_why:
-            self._inbox_enter(oid)
+        # 连没连上库都要重摆页签（2026-09-28 复核：连库失败时原先不摆，页签上还是上一单的清单，
+        # 而补答写进的是这一单）
+        self._inbox_enter(oid)
         return said
 
     def enter_scope_view(self) -> str:
@@ -2736,9 +2738,31 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return self._folder_key if isinstance(self._folder_key, int) else None
 
     def _inbox_enter(self, oid) -> None:
+        """进一单的文件夹：页签亮出来、当场零模型算一遍摆上（不等后台那一轮），再交给调度补读文件。"""
         self._folder_tabs.setTabVisible(_FOLDER_TABS.index("inbox"), True)
+        self._inbox_evaluate_now(oid)
         self._show_inbox()
         self._inbox.recheck(oid)
+
+    def _inbox_evaluate_now(self, oid, conn=None) -> None:
+        """在界面线程上零模型算这一单（几条查询，人点了一单才算这一次），交给调度记下。连不上库就算了，
+        页签那边照「还没核对」摆、`重新核对` 能点。"""
+        from bll.inbox import service
+        from bll.store import db
+
+        own = conn is None
+        try:
+            if own:
+                conn = db.connect()
+            try:
+                res = service.evaluate(conn, oid)
+            finally:
+                if own:
+                    conn.close()
+        except Exception:  # noqa: BLE001 - 连不上 / 读坏了：堆栈进日志，页签说没核对成
+            _log.exception("收件箱当场核对出错")
+            return
+        self._inbox.put_result(oid, res)
 
     def _show_inbox(self) -> None:
         panel = self._inbox_panel
@@ -2748,25 +2772,28 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return
         res = self._inbox.result(oid)
         if res is None:
-            panel.show_empty("正在核对" if self._inbox.is_busy() else "")
+            panel.show_empty("正在核对" if self._inbox.is_busy() else "还没核对")
         else:
             panel.show_result(res, ai_said=self._inbox.ai_said(oid), reading=self._inbox.is_reading(oid))
         panel.set_busy(self._inbox.is_busy())
 
     def _on_inbox_changed(self, oid: int) -> None:
         """某一单的收件状态变了：只换那一张卡片（`replace_item`，不重置网格、选中不丢）与表格那一行的悬停。"""
-        for item in card_text.folder_cards(self._order_rows, sort_key=self._sort_key, inbox=self._inbox.chip):
-            if item.kind == "folder" and item.key == oid:
-                n = self._folder_model.row_of_key(oid)
-                if n >= 0:
-                    self._folder_model.replace_item(n, item)
-                break
         for r, o in enumerate(self._order_rows):
             if _as_id(o.get("id")) == oid:
+                n = self._folder_model.row_of_key(oid)
+                if n >= 0:
+                    self._folder_model.replace_item(
+                        n, card_text.folder_card(o, sort_key=self._sort_key, inbox=self._inbox.chip(oid)))
                 self._inbox_row_tip(r, o)
                 break
         if oid == self._current_inbox_oid():
             self._show_inbox()
+
+    def _on_inbox_all_changed(self) -> None:
+        """换了库：已经摆好的卡片全部重摆（旧库的状态片不许挂在新库同号的单上）。"""
+        if self._order_rows:
+            self._fill_orders(self._order_rows, getattr(self, "_filters", None))
 
     def _inbox_row_tip(self, r: int, o: dict) -> None:
         """「详细信息」表格那一行的悬停放收件那一句（数据）。表格不加列：`order_values` 那 8 格测试钉着。"""
@@ -2794,6 +2821,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.store import db
 
         label = self._inbox_label(key)
+        shown = self._inbox_panel.result()
+        if shown is None or int(getattr(shown, "order_id", -1)) != int(oid):
+            # 页签上摆的不是这一单（连库失败、换单的一瞬间）：不写，免得把别的单的答案记到这一单上
+            self._hint.setText(f"「{label}」没记下：页签上摆的不是这一单")
+            self._show_inbox()
+            return
         try:
             conn = db.connect()
         except OSError as exc:
@@ -2806,6 +2839,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 answers.confirm(conn, oid, key, value, label=label)
             else:
                 answers.clear(conn, oid, key, label=label)
+            # 写完当场零模型算一遍（不排队：后台正跑一整轮时，人刚填的那一格要立刻看得见）
+            self._inbox_evaluate_now(oid, conn)
         except Exception:  # noqa: BLE001 - 堆栈只进日志，界面给人话（铁律 6）
             _log.exception("收件箱补答写库出错")
             self._hint.setText(f"「{label}」没记下：写库出错了")
@@ -2815,7 +2850,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         said = {"fill": f"已记下「{label}」：{value}", "confirm": f"已确认「{label}」：{value}"}.get(
             action, f"已撤回「{label}」")
         self._hint.setText(said)
-        self._inbox.recheck(oid)
 
     def _inbox_fill(self, key: str, value: str) -> None:
         self._inbox_write(key, "fill", value)
@@ -2837,6 +2871,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _on_inbox_failed(self, why: str) -> None:
         self._hint.setText(f"AI收件箱没核对成：{why}")
+        oid = self._current_inbox_oid()
+        if oid is not None and self._inbox.result(oid) is None:
+            self._inbox_panel.show_empty(f"没核对成：{why}")
 
     def _on_inbox_said(self, text: str) -> None:
         self._hint.setText(text)

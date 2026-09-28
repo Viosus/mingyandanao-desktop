@@ -66,12 +66,19 @@ class InboxWorker(QThread):
         self._force = {int(i) for i in force}
         self._old = {int(i) for i in include_old}
         self._stop = False
+        self._yield = False
+        #: 这一轮没跑到的单（让路 / 停止时交回调度重新排）
+        self.remaining: list[int] = []
 
     def request_stop(self) -> None:
         self._stop = True
 
+    def request_yield(self) -> None:
+        """人点了一单（进文件夹、重新核对、让 AI 读一遍）：这一轮尽快让路，没跑到的交回去重排。"""
+        self._yield = True
+
     def stopping(self) -> bool:
-        return self._stop
+        return self._stop or self._yield
 
     def start(self, *args) -> None:  # noqa: D102
         if SYNC:
@@ -119,43 +126,65 @@ class InboxWorker(QThread):
             ai_ready = False
         # 指纹带上全局那一截：配置改了、模型从用不上变成用得上（登录之后），每一单都该重算、补读
         fps, files = service.fingerprints(conn, self._ids, extra=service.global_tag(settings, plant, ai_ready))
-        todo = [oid for oid in self._ids if oid in self._force]
-        todo += [oid for oid in self._ids if oid not in self._force and fps.get(oid) != self._known.get(oid)]
+        changed = [oid for oid in self._ids if oid not in self._force and fps.get(oid) != self._known.get(oid)]
+        # 带 retry 记号的（上一轮一时没成的）排在最后：模型断着的时候，它们不许每轮都占满 max_orders、
+        # 把后面真有新文件的单饿死（2026-09-28 复核：max_orders=1 时 A 被重读 12 次，B 一次都没核对）
+        changed.sort(key=lambda o: str(self._known.get(o) or "").endswith("|retry"))
+        todo = [oid for oid in self._ids if oid in self._force] + changed
         limit = int((settings.get("scan") or {}).get("max_orders") or 30)
         todo = todo[: max(limit, len(self._force))]
-        for oid in todo:
+        for n, oid in enumerate(todo):
             if self._stop:
                 return
-            res = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant)
-            if res is None:
-                continue
-            res.fingerprint = fps.get(oid, "")
-            self.evaluated.emit(oid, res)
-            if not ai_on:
-                continue
-            data = evidence.load(conn, oid, files=files.get(oid))
-            if data is None:
-                continue
-            pending, _old = ai_read.pending_files(conn, data, settings, include_old=oid in self._old)
-            if not pending:
-                self.ai_said.emit(oid, "")
-                continue
-            self.reading.emit(oid, len(pending))
-            report = ai_read.read_order(conn, oid, files=files.get(oid), include_old=oid in self._old,
-                                        should_stop=self.stopping, settings=settings)
-            self.reading.emit(oid, 0)
-            said = list(report.transient)
-            if report.stopped:
-                said.append("已停下来了")
-            again = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant)
-            if again is not None:
-                # 有一时没成的、没轮到的：指纹打个记号，下一次扫到时照样重来（别让它就此「算过了」）
-                again_fp = fps.get(oid, "")
-                if report.retry or report.left or report.stopped:
-                    again_fp += "|retry"
-                again.fingerprint = again_fp
-                self.evaluated.emit(oid, again)
-            self.ai_said.emit(oid, "；".join(said))
+            if self._yield:
+                self.remaining = todo[n:]
+                return
+            interrupted = False
+            try:
+                interrupted = self._one(conn, oid, fps, files, settings, plant, ai_on)
+            except Exception:  # noqa: BLE001 - 一单出错不许整轮作废（后面那些单的状态片永远空着）
+                _log.exception("收件箱核对订单 %s 出错", oid)
+                self.ai_said.emit(oid, "这一单这次没核对成")
+            if self._yield:
+                # 让路：读到一半的这一单（若有）连同没跑到的，交回调度排在人点的那一单后面
+                self.remaining = ([oid] if interrupted else []) + todo[n + 1:]
+                return
+
+    def _one(self, conn, oid: int, fps: dict, files: dict, settings: dict, plant: dict, ai_on: bool) -> bool:
+        """跑一单。返回这一单的读文件是不是被「让路」打断了（打断了要交回去重排）。"""
+        from bll.inbox import ai_read, evidence, service
+
+        res = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant)
+        if res is None:
+            return False
+        res.fingerprint = fps.get(oid, "")
+        self.evaluated.emit(oid, res)
+        if not ai_on:
+            return False
+        data = evidence.load(conn, oid, files=files.get(oid))
+        if data is None:
+            return False
+        pending, _old = ai_read.pending_files(conn, data, settings, include_old=oid in self._old)
+        if not pending:
+            self.ai_said.emit(oid, "")
+            return False
+        self.reading.emit(oid, len(pending))
+        report = ai_read.read_order(conn, oid, files=files.get(oid), include_old=oid in self._old,
+                                    should_stop=self.stopping, settings=settings)
+        self.reading.emit(oid, 0)
+        said = list(report.transient)
+        if report.stopped and self._stop:
+            said.append("已停下来了")
+        again = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant)
+        if again is not None:
+            # 有一时没成的、没轮到的：指纹打个记号，下一次扫到时照样重来（别让它就此「算过了」）
+            again_fp = fps.get(oid, "")
+            if report.retry or report.left or report.stopped:
+                again_fp += "|retry"
+            again.fingerprint = again_fp
+            self.evaluated.emit(oid, again)
+        self.ai_said.emit(oid, "；".join(said))
+        return bool(report.stopped and self._yield and not self._stop)
 
 
 class InboxBoard(QObject):
@@ -167,9 +196,13 @@ class InboxBoard(QObject):
     busy_changed = Signal(bool)
     #: 整轮没跑成（中文原因）
     failed = Signal(str)
+    #: 换了库，缓存整份换了：界面把已经摆好的卡片全部重摆（旧库的状态片不许挂在新库同号的单上）
+    all_changed = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        #: 关窗口收尾之后：不再起任何线程（排在队里的导入回调还会 refresh → scan，C32 那一族）
+        self._closing = False
         self._key = ""
         self._states: dict[int, dict] = {}
         self._loaded = False
@@ -192,6 +225,7 @@ class InboxBoard(QObject):
         key = db_key()
         if self._loaded and key == self._key:
             return
+        switched = self._loaded
         if self._loaded and self._key:
             chip_cache.save(self._key, self._states)
         self._key = key
@@ -199,6 +233,8 @@ class InboxBoard(QObject):
         self._results.clear()
         self._ai_said.clear()
         self._loaded = True
+        if switched:
+            self.all_changed.emit()
 
     def chip(self, order_id) -> tuple[str, str, str]:
         """(状态片的字, 级别, 悬停那一行)。还没算过返回三个空串。"""
@@ -234,14 +270,17 @@ class InboxBoard(QObject):
 
     def scan(self, order_ids) -> None:
         """资源页列完订单后交来列着的那些单：指纹变了的才重算。"""
-        if not AUTO:
+        if not AUTO or self._closing:
             return
         self._ensure_loaded()
         self._enqueue(order_ids)
 
     def recheck(self, order_id, *, include_old: bool = False) -> None:
-        """这一单立刻重算（进文件夹、「重新核对」、「让 AI 读一遍」）。"""
-        if order_id is None:
+        """这一单立刻重算（进文件夹、「重新核对」、「让 AI 读一遍」）。
+
+        后台正跑着一整轮时，**叫它让路**：人点的这一单排到最前，那一轮没跑到的（连同读到一半的）交回来排在后面
+        （2026-09-28 复核：原先要等整轮跑完——最多 30 单、每单 20 份、每份十几秒——人点了等于没点）。"""
+        if order_id is None or self._closing:
             return
         self._ensure_loaded()
         oid = int(order_id)
@@ -249,7 +288,16 @@ class InboxBoard(QObject):
         self._queue_force.add(oid)
         if include_old:
             self._queue_old.add(oid)
+        if self._worker is not None:
+            self._worker.request_yield()
         self._enqueue([oid], front=True)
+
+    def put_result(self, order_id, res) -> None:
+        """页面当场算好的一份（补答写完就在界面线程上零模型算一遍，不排队——人刚填的那一格要立刻看得见）。"""
+        if order_id is None or res is None:
+            return
+        self._ensure_loaded()
+        self._on_evaluated(int(order_id), res)
 
     def stop(self) -> None:
         """「停止」：这一轮停下来，排着的也不跑了。"""
@@ -312,6 +360,12 @@ class InboxBoard(QObject):
             # 同 upload_tasks._forget：先等线程真退出再松手，别让排队的信号送给一个没了的发送者
             if not SYNC and worker.isRunning():
                 worker.wait(2000)
+            # 让过路的那一轮：没跑到的交回来、排在人点的那几单后面，强制重算（指纹可能已被前半截更新过）
+            back = [i for i in worker.remaining if i not in self._queue]
+            if back and not self._stopped and not self._closing:
+                self._queue += back
+                self._queue_force.update(back)
+                self._queue_old.update(i for i in back if i in worker._old)    # noqa: SLF001
             worker.deleteLater()
         stuck = list(self._reading)
         self._reading.clear()
@@ -320,7 +374,7 @@ class InboxBoard(QObject):
         from bll.inbox import chip_cache
 
         chip_cache.save(self._key or db_key(), self._states)
-        if self._queue and not self._stopped:
+        if self._queue and not self._stopped and not self._closing:
             self._start_next()
         else:
             self.busy_changed.emit(False)
@@ -328,8 +382,11 @@ class InboxBoard(QObject):
     def shutdown(self) -> None:
         """关窗口时：停下、**等到线程退出**（进程退出时析构一条还在跑的 QThread 就是 qFatal）。
 
+        之后再也不起线程（`_closing`）：closeEvent 返回之后，排在事件队列里的导入回调还会 refresh → scan，
+        没有这道闸门就会在进程退出前起一条新线程——正是 main.py 注释里 C32 那一族（2026-09-28 复核）。
         不设短时限（同主窗口等 brain_tasks 那条）：模型调用走流式、每收一段就看停止标志，
         连库卡住时由连库超时兜着，不会等到天荒。"""
+        self._closing = True
         self.stop()
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait()
