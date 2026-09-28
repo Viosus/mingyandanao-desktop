@@ -967,7 +967,7 @@ def _order_export_readiness(conn: sqlite3.Connection, args: dict) -> str:
     if missing:
         lines.append("其他缺项：" + "；".join(missing))
     lines.append("准备好了就用 open_form 打开表单，用户填完点生成即出单据。"
-                 "**订单和合同是两种单据**：form=order 出《锦绣前程玻璃有限责任公司订单》"
+                 "**订单和合同是两种单据**：form=order 出厂里那份《订单》"
                  "（Excel 逐片明细，没有合同条款）；form=contract 出合同，表单顶上的"
                  "「合同版式」决定出加工承揽合同（Excel 逐片明细）还是大合同（Word 按配置汇总），"
                  "缺省两份都出。")

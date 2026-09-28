@@ -36,10 +36,12 @@ from bll.formats.ai_convert import is_placeholder, transcribe_first
 from bll.formats.content import Content
 
 #: 版式 key → 这种单据在提示词里叫什么
+#: **不写某一家厂的名字**（2026-09-28 用户：软件不只给一家厂用）：原先订单写的是
+#: 「锦绣前程玻璃有限责任公司订单」，别的厂用也是这句。表上的抬头模型从空白原版里看得见。
 _DOC_ZH = {
     "contract": "加工承揽合同",
     "contract_flat": "加工承揽合同",
-    "order": "锦绣前程玻璃有限责任公司订单",
+    "order": "订单",
     "detail": "订货明细",
     "statement": "对账单",
     "statement_plain": "对账单",

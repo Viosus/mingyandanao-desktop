@@ -288,6 +288,39 @@ def test_the_shipped_file_list_is_not_silently_short() -> None:
         assert tpl.name in listed, f"{tpl.name} 会随包发出去，却不在护栏的射程里"
 
 
+#: 见过的厂名 / 客户名 / 公司标识（2026-09-28 用户：「这个软件不只是给锦绣前程用的，注意写死的
+#: 内容的边界，不能影响到别的公司使用」）。**这只是回归护栏**：名单只收查到过的名字，拦的是它们
+#: 再被写回随包文件；名单外的新客户它拦不住，往随包文件里加字时仍要问一句「这是不是只对一家厂成立」。
+_ONE_FACTORY_WORDS = ("锦绣", "jxqc", "冠鲁", "金昌达", "沐鑫", "格拉斯", "米兰之窗", "保建", "海兴",
+                      "江河", "沧州", "青县")
+#: 手机号，与「四位一组」写法的银行账号
+_PRIVATE_NUMBER_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)|\d{4} \d{4} \d{4}")
+
+
+def test_shipped_text_names_no_particular_factory_or_customer() -> None:
+    """随包发出去的文本不写某一家厂、某一家客户的名字、电话、账号。
+
+    这些文件装到**每一家**用这个软件的厂的机器上：提示词发给模型、模板注释有人读、手册有人照着做。
+    写着一家厂的名字，别的厂出的单据、读到的说明就带着它（原先 `ai_form._DOC_ZH` 把订单叫
+    「锦绣前程玻璃有限责任公司订单」，别的厂转订单模型看到的也是这句）。一家厂自己的东西放公司知识
+    （公司库）或数据盘上的本机文件。
+    **已知没清的**：`templates/*.xlsx` 上印着一家厂的厂名、地址与开户行——要不要改成按公司下发
+    等用户拍板（CLAUDE.md 2026-09-28 那条），所以不在这条的射程里。
+    """
+    offenders = []
+    for path in _shipped_text_files():
+        for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            hit = next((w for w in _ONE_FACTORY_WORDS if w in line), "")
+            if not hit:
+                m = _PRIVATE_NUMBER_RE.search(line)
+                hit = m.group(0) if m else ""
+            if hit:
+                offenders.append(f"{path.name}:{i}: {hit}")
+    assert not offenders, (
+        "这些随包文件里写着某一家厂或客户的东西（别的公司装上也带着）：" + chr(10) + "  "
+        + (chr(10) + "  ").join(offenders))
+
+
 def test_release_ops_doc_exists_and_is_internal() -> None:
     """内部运维文档在仓库里、且自己写明不随安装包发布。"""
     text = (DOCS / "发版与运维.md").read_text(encoding="utf-8")
