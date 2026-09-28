@@ -200,7 +200,7 @@ class CardListModel(QAbstractListModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             return item.tooltip or None
         if role == Qt.ItemDataRole.AccessibleTextRole:
-            return "，".join(x for x in (item.title, *item.lines, item.footer) if x)
+            return "，".join(x for x in (item.title, *item.lines, item.footer, item.status) if x)
         return None
 
     def flags(self, index):
@@ -227,6 +227,16 @@ class CardListModel(QAbstractListModel):
         self.beginResetModel()
         self._items = items
         self.endResetModel()
+        return True
+
+    def replace_item(self, n: int, item) -> bool:
+        """换掉第 n 张（AI 收件箱状态片变了，2026-09-28）。**不重置模型**——整批 `set_items` 一重置，
+        人选着的卡片就丢了；这里只发那一行的 `dataChanged`，卡片大小不变、不重排。一样就什么都不做。"""
+        if not 0 <= n < len(self._items) or self._items[n] == item:
+            return False
+        self._items[n] = item
+        idx = self.index(n, 0)
+        self.dataChanged.emit(idx, idx)
         return True
 
     def items(self) -> list:
@@ -312,7 +322,7 @@ def _wrap(text: str, font: QFont, widths: list) -> list:
 class _Geometry:
     """一张卡片上各块的位置。画与「点在哪一格上」共用这一份，两边不会对不上。"""
 
-    __slots__ = ("badge", "badge_text", "titles", "lines", "footer", "more")
+    __slots__ = ("badge", "badge_text", "titles", "lines", "footer", "more", "status")
 
     def __init__(self) -> None:
         self.badge = QRect()
@@ -321,6 +331,7 @@ class _Geometry:
         self.lines: list = []       # [(QRect, 文字, 第几行)]
         self.footer = QRect()
         self.more = QRect()
+        self.status = QRect()       # AI 收件箱状态片（页脚右侧，「···」左边）
 
 
 class CardDelegate(QStyledItemDelegate):
@@ -379,8 +390,16 @@ class CardDelegate(QStyledItemDelegate):
         top = rect.top() + tab_h + pad_y
 
         geo.more = self.more_rect(rect)
-        geo.footer = QRect(left, geo.more.top(), max(1, geo.more.left() - T.px(6) - left),
-                           geo.more.height())
+        foot_right = geo.more.left() - T.px(6)
+        if item.status:
+            # AI 收件箱状态片（2026-09-28）：贴着「···」、页脚那一行垂直居中；日期让出这一截
+            sfm = QFontMetrics(fonts["badge"])
+            sw = sfm.horizontalAdvance(item.status) + T.px(12)
+            sh = max(T.px(18), sfm.height() + T.px(4))
+            sw = min(sw, max(1, foot_right - left))
+            geo.status = QRect(foot_right - sw, geo.more.top() + max(0, (geo.more.height() - sh) // 2), sw, sh)
+            foot_right = geo.status.left() - T.px(6)
+        geo.footer = QRect(left, geo.more.top(), max(1, foot_right - left), geo.more.height())
         limit = geo.footer.top() - T.px(2)
 
         title_font = fonts["title_missing"] if item.title_missing else fonts["title"]
@@ -563,7 +582,36 @@ class CardDelegate(QStyledItemDelegate):
                              fm.elidedText(item.footer, Qt.TextElideMode.ElideRight,
                                            max(1, geo.footer.width())))
 
+        if item.status and not geo.status.isNull():
+            self._paint_status(painter, geo.status, item.status, item.status_level, fonts["badge"])
+
         self._paint_more(painter, geo.more, self._view.more_hover_row() == index.row())
+
+    #: 状态片的级别 → (字的颜色, 底色, 底色透明度)。级别名见 `bll/inbox/service` 的 LEVEL_*
+    _STATUS_COLORS = {
+        "warn": ("state.warn", "state.warn", 40),
+        "error": ("state.error", "state.errorSoft", 255),
+        "out": ("accent.primary", "accent.soft", 255),
+        "wait": ("state.info", "state.info", 36),
+        "busy": ("text.secondary", "bg.hover", 255),
+        "ok": ("text.hint", "bg.hover", 255),
+    }
+
+    @classmethod
+    def _paint_status(cls, painter: QPainter, rect: QRect, text: str, level: str, font) -> None:
+        """AI 收件箱状态片：一块圆角底 + 状态词（数据，不是说明；颜色每次现取，换主题跟着变）。"""
+        fg, bg, alpha = cls._STATUS_COLORS.get(level or "", cls._STATUS_COLORS["ok"])
+        fill = QColor(_color(bg))
+        if alpha < 255:
+            fill.setAlpha(alpha)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(rect), float(T.px(4)), float(T.px(4)))
+        painter.fillPath(path, fill)
+        painter.setFont(font)
+        painter.setPen(_color(fg))
+        fm = QFontMetrics(font)
+        painter.drawText(rect, _CENTER, fm.elidedText(text, Qt.TextElideMode.ElideRight,
+                                                      max(1, rect.width() - T.px(8))))
 
     @staticmethod
     def _paint_more(painter: QPainter, rect: QRect, hot: bool) -> None:

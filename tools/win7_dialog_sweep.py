@@ -441,6 +441,14 @@ def main() -> int:
     # 2026-09-24 得到式外壳新加的两扇窗：侧栏「搜索」/ Ctrl+K 的快速跳转、首页「导出合同」挑一单
     cases.append(("壳层 快速跳转（Ctrl+K）", lambda: window.open_switcher()))
 
+    def _inbox_answer() -> None:
+        # 资源页文件夹「AI收件箱」页签的补答小窗（2026-09-28，QDialog 不是 QMessageBox，这一关真 exec 得到）
+        from ui.widgets.inbox_panel import InboxAnswerDialog
+
+        InboxAnswerDialog(None, label="是否均质", kind="choice", options=("是", "否"),
+                          inferred="否", can_clear=True).exec()
+    cases.append(("资源页 AI收件箱 补答小窗", _inbox_answer))
+
     def _order_picker():
         from ui.widgets.order_picker_dialog import OrderPickerDialog
 

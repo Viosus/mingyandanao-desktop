@@ -123,12 +123,14 @@ from bll.widgets import card_text
 from bll.widgets.card_text import CardItem
 from bll.widgets.theme import T
 from activity._base import PageActivity
+from activity.inbox_board import InboxBoard
 from activity.orders_feed import FolderFeed
 from ui.styles.loader import mark_table, refresh_style, set_btn_role, wire_button_cursors
 from ui.widgets.arrow_marks import paint_chevron
 from ui.widgets.card_grid import ROLE_ITEM, CardGridView, CardListModel, grid_config
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.hint_bar import HintBar
+from ui.widgets.inbox_panel import InboxPanel
 from ui.widgets.line_icons import IconButton, token_color
 from ui.widgets.table_menu import install_card_menu, install_row_menu
 from ui.widgets.tips import bare_placeholder, data_tip
@@ -159,13 +161,15 @@ _CHAT_FILTER = "聊天记录 (*.txt *.csv);;所有文件 (*.*)"
 
 #: 「当前范围的全部文件、概况与更改记录」那个视图的 `_folder_key`（不属于哪一单）
 _SCOPE = "scope"
-#: 文件夹里三个页签的 key，顺序 = 页签顺序
-_FOLDER_TABS = ("files", "summary", "log")
-#: 四个区块的名字（AI 与测试问「现在在哪」用；列表层叫「订单文件夹」，同列表头那行字）
-_SECTION_TITLES = {"orders": "订单文件夹", "files": "文件", "summary": "订单概况", "log": "更改记录"}
+#: 文件夹里四个页签的 key，顺序 = 页签顺序（inbox = AI 收件箱，2026-09-28；「当前范围」视图里藏着）
+_FOLDER_TABS = ("files", "summary", "log", "inbox")
+#: 五个区块的名字（AI 与测试问「现在在哪」用；列表层叫「订单文件夹」，同列表头那行字）
+_SECTION_TITLES = {"orders": "订单文件夹", "files": "文件", "summary": "订单概况", "log": "更改记录",
+                   "inbox": "AI收件箱"}
 #: AI / 别的页带来的 focus 词 → 区块。旧的几个词（drawings / overview / changes）一个都不许丢（AI 契约）
 _SECTION_ALIASES = {"orders": "orders", "files": "files", "drawings": "files", "folder": "files",
-                    "overview": "summary", "summary": "summary", "log": "log", "changes": "log"}
+                    "overview": "summary", "summary": "summary", "log": "log", "changes": "log",
+                    "inbox": "inbox", "AI收件箱": "inbox", "收件箱": "inbox"}
 #: 排序方式与说法（缺省按下单日期，同 card_text.DEFAULT_SORT）
 _SORT_CHOICES = (("order_date", "按下单日期（新的在前）"),
                  ("updated", "按最近改动（新的在前）"),
@@ -319,6 +323,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         #: 选中是资源页自己的（2026-09-28 起选中只是样子，首页的网格另有一份）
         self._folder_model = CardListModel(self)
         self._folder_selection = QItemSelectionModel(self._folder_model, self)
+        #: AI 收件箱（2026-09-28）：卡片状态片与「AI收件箱」页签的数据。**建窗口时不跑、不碰库**——
+        #: 第一次 `scan` 在第一次列订单之后（`refresh` / `refresh_folders_if_stale`）
+        self._inbox = InboxBoard(self)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -624,7 +631,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return page
 
     def _build_folder_page(self) -> QWidget:
-        """文件夹层：概要一行（客户 · 合同号 · 单据号 · 状态）+ 导出 / 报价 + 三个页签。"""
+        """文件夹层：概要一行（客户 · 合同号 · 单据号 · 状态）+ 导出 / 报价 + 四个页签。"""
         page = QWidget()
         col = QVBoxLayout(page)
         col.setContentsMargins(0, 0, 0, 0)
@@ -660,6 +667,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._folder_tabs.addTab(self._build_files_tab(), _SECTION_TITLES["files"])
         self._folder_tabs.addTab(self._build_summary_tab(), _SECTION_TITLES["summary"])
         self._folder_tabs.addTab(self._build_log_tab(), _SECTION_TITLES["log"])
+        self._folder_tabs.addTab(self._build_inbox_tab(), _SECTION_TITLES["inbox"])
         col.addWidget(self._folder_tabs, stretch=1)
         return page
 
@@ -839,6 +847,24 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._log_menu.ask_ai.connect(self.ask_ai)
         col.addWidget(self._log_table, stretch=1)
         return page
+
+    def _build_inbox_tab(self) -> QWidget:
+        """AI 收件箱（2026-09-28）：这一单的资料齐不齐、哪些能推断、工厂能不能做。控件只摆，事在下面
+        「AI 收件箱」那一段办（补答写 `bll/inbox/answers`、重算交 `InboxBoard`）。"""
+        panel = InboxPanel()
+        panel.fill_requested.connect(self._inbox_fill)
+        panel.confirm_requested.connect(self._inbox_confirm)
+        panel.clear_requested.connect(self._inbox_clear)
+        panel.open_file_requested.connect(self._inbox_open_file)
+        panel.read_requested.connect(lambda: self._inbox_recheck(include_old=True))
+        panel.recheck_requested.connect(self._inbox_recheck)
+        panel.stop_requested.connect(self._inbox.stop)
+        panel.said.connect(self._on_inbox_said)        # 提示条建在页签之后，调用时再找它
+        self._inbox_panel = panel
+        self._inbox.changed.connect(self._on_inbox_changed)
+        self._inbox.busy_changed.connect(panel.set_busy)
+        self._inbox.failed.connect(self._on_inbox_failed)
+        return panel
 
     def _build_sheets_box(self) -> QWidget:
         """任务单明细表：**建着不挂**（2026-09-08 用户：「数据列表太小了，把下面任务单的操作键和
@@ -1174,6 +1200,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._sheet_counts = dict(sheet_counts or {})
         self._fill_orders(order_rows, filters)
         self._folders_listed()
+        self._inbox_scan(order_rows)
         if rows is not None:
             self._fill_ledger(rows, total, filters)
         else:
@@ -1281,6 +1308,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._sheet_counts = dict(sheet_counts or {})
         self._fill_orders(order_rows, filters)
         self._folders_listed()
+        self._inbox_scan(order_rows)
         notice = self._numbered_notice(numbered)
         if notice:
             self._pending_notice = notice
@@ -1471,11 +1499,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             for r, o in enumerate(self._order_rows):
                 for c, value in enumerate(card_text.order_values(o)):
                     table.setItem(r, c, QTableWidgetItem(str(value)))
+                self._inbox_row_tip(r, o)
             table.resizeColumnsToContents()
             self._select_order_rows(kept_rows, cur_row)
         finally:
             table.blockSignals(False)
-        cards = card_text.folder_cards(self._order_rows, sort_key=self._sort_key)
+        cards = card_text.folder_cards(self._order_rows, sort_key=self._sort_key, inbox=self._inbox.chip)
         if self._folder_model.set_items(cards):
             self._select_order_cards(kept_cards, cur_card)
         self._orders_listed = True
@@ -2663,6 +2692,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # 文件夹照样列出来了，资源列表却还是上一回的：说一声，别让人以为列表也是新的
             said = f"{said}（资源列表没重列：检索栏里{self._filter_error.rstrip('。')}）"
         self._hint.setText(said + "。")
+        if not self._db_why:
+            self._inbox_enter(oid)
         return said
 
     def enter_scope_view(self) -> str:
@@ -2671,6 +2702,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._folder_key = _SCOPE
         self._views.setCurrentIndex(1)
         self._folder_tabs.setCurrentIndex(_FOLDER_TABS.index("files"))
+        # AI 收件箱按一单看：范围视图不是一单，这个页签藏起来（不摆一张空页）
+        self._folder_tabs.setTabVisible(_FOLDER_TABS.index("inbox"), False)
         self.refresh()
         self._sync_crumbs()
         self.back_state_changed.emit()
@@ -2683,6 +2716,130 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             said = f"已打开当前范围（{self._where_text()}）的全部文件、概况与更改记录，{len(self._files)} 份文件"
         self._hint.setText(said + "。")
         return said
+
+    # ================================================================ AI 收件箱（2026-09-28）
+    #
+    # 数据在 `InboxBoard`（activity/inbox_board.py），判定在 bll/inbox；这里只做三件事：
+    # 列完订单交给它扫（`_inbox_scan`）、它说哪一单变了就换那一张卡片与页签（`_on_inbox_changed`）、
+    # 页签上的补答写进 `bll/inbox/answers` 再叫它重算这一单。
+
+    @property
+    def inbox_board(self) -> InboxBoard:
+        """主窗口关窗时要等它的线程停（`MainWindow.closeEvent`）；测试也拿它。"""
+        return self._inbox
+
+    def _inbox_scan(self, order_rows) -> None:
+        ids = [_as_id(o.get("id")) for o in order_rows or []]
+        self._inbox.scan([i for i in ids if i is not None])
+
+    def _current_inbox_oid(self):
+        return self._folder_key if isinstance(self._folder_key, int) else None
+
+    def _inbox_enter(self, oid) -> None:
+        self._folder_tabs.setTabVisible(_FOLDER_TABS.index("inbox"), True)
+        self._show_inbox()
+        self._inbox.recheck(oid)
+
+    def _show_inbox(self) -> None:
+        panel = self._inbox_panel
+        oid = self._current_inbox_oid()
+        if oid is None:
+            panel.show_empty("")
+            return
+        res = self._inbox.result(oid)
+        if res is None:
+            panel.show_empty("正在核对" if self._inbox.is_busy() else "")
+        else:
+            panel.show_result(res, ai_said=self._inbox.ai_said(oid), reading=self._inbox.is_reading(oid))
+        panel.set_busy(self._inbox.is_busy())
+
+    def _on_inbox_changed(self, oid: int) -> None:
+        """某一单的收件状态变了：只换那一张卡片（`replace_item`，不重置网格、选中不丢）与表格那一行的悬停。"""
+        for item in card_text.folder_cards(self._order_rows, sort_key=self._sort_key, inbox=self._inbox.chip):
+            if item.kind == "folder" and item.key == oid:
+                n = self._folder_model.row_of_key(oid)
+                if n >= 0:
+                    self._folder_model.replace_item(n, item)
+                break
+        for r, o in enumerate(self._order_rows):
+            if _as_id(o.get("id")) == oid:
+                self._inbox_row_tip(r, o)
+                break
+        if oid == self._current_inbox_oid():
+            self._show_inbox()
+
+    def _inbox_row_tip(self, r: int, o: dict) -> None:
+        """「详细信息」表格那一行的悬停放收件那一句（数据）。表格不加列：`order_values` 那 8 格测试钉着。"""
+        oid = _as_id(o.get("id"))
+        line = self._inbox.chip(oid)[2] if oid is not None else ""
+        table = self._orders_table
+        for c in range(table.columnCount()):
+            cell = table.item(r, c)
+            if cell is not None:
+                cell.setToolTip(line)
+
+    def _inbox_label(self, key: str) -> str:
+        res = self._inbox.result(self._current_inbox_oid())
+        for r in (res.items if res is not None else []):
+            if r.spec.key == key:
+                return r.spec.label
+        return key
+
+    def _inbox_write(self, key: str, action: str, value: str = "") -> None:
+        """把一格补答写进 `form_drafts`（`bll/inbox/answers`），再叫调度重算这一单。"""
+        oid = self._current_inbox_oid()
+        if oid is None:
+            return
+        from bll.inbox import answers
+        from bll.store import db
+
+        label = self._inbox_label(key)
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"「{label}」没记下：{exc}")
+            return
+        try:
+            if action == "fill":
+                answers.fill(conn, oid, key, value, label=label)
+            elif action == "confirm":
+                answers.confirm(conn, oid, key, value, label=label)
+            else:
+                answers.clear(conn, oid, key, label=label)
+        except Exception:  # noqa: BLE001 - 堆栈只进日志，界面给人话（铁律 6）
+            _log.exception("收件箱补答写库出错")
+            self._hint.setText(f"「{label}」没记下：写库出错了")
+            return
+        finally:
+            conn.close()
+        said = {"fill": f"已记下「{label}」：{value}", "confirm": f"已确认「{label}」：{value}"}.get(
+            action, f"已撤回「{label}」")
+        self._hint.setText(said)
+        self._inbox.recheck(oid)
+
+    def _inbox_fill(self, key: str, value: str) -> None:
+        self._inbox_write(key, "fill", value)
+
+    def _inbox_confirm(self, key: str, shown: str) -> None:
+        self._inbox_write(key, "confirm", shown)
+
+    def _inbox_clear(self, key: str) -> None:
+        self._inbox_write(key, "clear")
+
+    def _inbox_open_file(self, file_id: int) -> None:
+        row = next((f for f in self._files if _as_id(f.get("id")) == int(file_id)), None)
+        self._open_file_row(row or {"id": int(file_id)})
+
+    def _inbox_recheck(self, include_old: bool = False) -> None:
+        oid = self._current_inbox_oid()
+        if oid is not None:
+            self._inbox.recheck(oid, include_old=include_old)
+
+    def _on_inbox_failed(self, why: str) -> None:
+        self._hint.setText(f"AI收件箱没核对成：{why}")
+
+    def _on_inbox_said(self, text: str) -> None:
+        self._hint.setText(text)
 
     def leave_folder(self) -> str:
         """回到订单文件夹列表（面包屑上的「资源」、退格、Alt+上）。返回中文结果。
@@ -2830,10 +2987,37 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 menu.deleteLater()
         return menu
 
+    def show_inbox_row_menu(self) -> QMenu | None:
+        """「AI收件箱」页签一行的右键菜单（自检与 Win7 排查从这里真 exec 一遍：页签是 QTreeWidget，
+        不在「每张表的右键」那一段的射程里）。页签空着时先摆一份清单全空的结论（不连库、不写库），
+        弹完照原样摆回去。"""
+        panel = self._inbox_panel
+        had = panel.result()
+        if had is None:
+            from bll.inbox import checklist, service
+            from bll.inbox.config import inbox_settings
+
+            settings = inbox_settings()
+            items = checklist.resolve(checklist.load_specs(settings), [], {}, settings.get("synonyms") or {})
+            panel.show_result(service.InboxResult(order_id=0, order={}, items=items,
+                                                  tally=checklist.tally(items)))
+        tree = panel.tree()
+        item = next((tree.topLevelItem(i).child(0) for i in range(tree.topLevelItemCount())
+                     if tree.topLevelItem(i).childCount()), None)
+        menu = panel.build_menu(item)
+        if menu is not None and self._exec_dialogs:
+            try:
+                menu.exec(tree.viewport().mapToGlobal(QPoint(0, 0)))
+            finally:
+                menu.deleteLater()
+        if had is None:
+            self._show_inbox()
+        return menu
+
     # ================================================================ 区块（AI 与测试问「现在在哪」）
 
     def current_section(self) -> str:
-        """`"orders"`（订单文件夹列表）/ `"files"` / `"summary"` / `"log"`（文件夹或范围视图里的页签）。"""
+        """`"orders"`（订单文件夹列表）/ `"files"` / `"summary"` / `"log"` / `"inbox"`（文件夹或范围视图里的页签）。"""
         if self._folder_key is None:
             return "orders"
         n = self._folder_tabs.currentIndex()
@@ -2853,6 +3037,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 self.leave_folder()
             return f"已切到「{_SECTION_TITLES['orders']}」列表"
         opened = ""
+        if section == "inbox" and not isinstance(self._folder_key, int):
+            # AI 收件箱按一单看：范围视图里没有这个页签，进不了一单就如实说
+            if self.current_order_id() is None:
+                return self._no_current("AI收件箱没打开")
+            opened = self.enter_folder()
+            if not isinstance(self._folder_key, int):
+                return opened
         if self._folder_key is None:
             if self.current_order_id() is not None:
                 opened = self.enter_folder()

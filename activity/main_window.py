@@ -2085,7 +2085,10 @@ class MainWindow(QMainWindow):
 
         check_page = self._pages.get("check")
         check_busy = bool(check_page is not None and check_page.workers_running())
-        if brain_tasks.live_tasks() or upload_tasks.live_tasks() or check_busy:
+        # AI 收件箱的后台核对（2026-09-28）：同一条理由，停下并等到它退出（模型调用走流式、每段都看停止标志）
+        inbox = getattr(self._pages.get("orders"), "inbox_board", None)
+        inbox_busy = bool(inbox is not None and inbox.is_busy())
+        if brain_tasks.live_tasks() or upload_tasks.live_tasks() or check_busy or inbox_busy:
             self.hide()
             for name in ("_eye", "_dock", "_bubbles"):
                 widget = getattr(self, name, None)
@@ -2095,6 +2098,11 @@ class MainWindow(QMainWindow):
                     widget.hide()
                 except RuntimeError:
                     pass
+        if inbox is not None:
+            try:
+                inbox.shutdown()
+            except RuntimeError:
+                pass          # 已经被 Qt 释放了
         brain_tasks.wait_all(None)
         # 上传 / 导入任务（2026-09-27 #13b）紧跟其后，同一条理由：进程退出时析构一条还在跑的 QThread
         # 就是 qFatal，所以等到全停；上传不可中途打断，而且没有总上限（60 秒超时只管单次读写停顿，

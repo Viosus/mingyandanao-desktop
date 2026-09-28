@@ -203,3 +203,30 @@ def test_folder_card_carries_the_chip_but_copy_values_do_not():
     assert (plain.status, plain.status_level) == ("", "")
     cards = ct.folder_cards([o], inbox=lambda oid: ("齐了", "ok", "") if oid == 7 else None)
     assert [c.status for c in cards if c.kind == "folder"] == ["齐了"]
+
+
+def test_the_chip_is_painted_beside_the_more_button_and_the_date_gives_way():
+    """状态片画在页脚右侧、「···」左边；日期那一格让出这一截；画得出来、换成别的状态只重画那一张。"""
+    from ui.widgets.card_grid import CardGridView
+
+    o = {"id": 7, "contract_no": "JX1", "customer": "甲", "project_name": "乙", "order_date": "2026-09-28"}
+    view = CardGridView(kind="folder")
+    view.resize(640, 400)
+    view.show()
+    plain = ct.folder_card(o)
+    chip = ct.folder_card(o, inbox=("缺 3 项", "warn", ""))
+    view.set_items([plain])
+    QApplication.processEvents()
+    delegate = view.itemDelegate()
+    rect = view.card_rect(7)
+    geo_plain = delegate._geometry(plain, rect)       # noqa: SLF001
+    geo_chip = delegate._geometry(chip, rect)         # noqa: SLF001
+    assert geo_plain.status.isNull() and not geo_chip.status.isNull()
+    assert geo_chip.status.right() < geo_chip.more.left()
+    assert geo_chip.footer.width() < geo_plain.footer.width()
+    before = view.viewport().grab().toImage()
+    assert view.card_model().replace_item(view.card_model().row_of_key(7), chip)
+    QApplication.processEvents()
+    assert view.viewport().grab().toImage() != before
+    assert not view.card_model().replace_item(view.card_model().row_of_key(7), chip)   # 一样就不动
+    view.close()

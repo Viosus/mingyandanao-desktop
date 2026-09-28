@@ -100,7 +100,7 @@ def test_intake_page_has_import_export_and_sections(monkeypatch, tmp_path):
     assert "更多" in texts                                    # 2026-09-24：报价、交付、台账、范围视图收进「更多」
     # 2026-09-07 用户第 6 条：沟通记录下线，换成 订单概况 + 更改记录；
     # 2026-09-24 改版：四个页签变成「订单文件夹」列表 + 文件夹里的三个页签
-    assert page.section_titles() == ["订单文件夹", "文件", "订单概况", "更改记录"]
+    assert page.section_titles() == ["订单文件夹", "文件", "订单概况", "更改记录", "AI收件箱"]
     assert page.current_section() == "orders"
     assert page._table.rowCount() == 3                     # noqa: SLF001
     # 客户补全器 = 档案 + 单据里出现过的名字

@@ -227,6 +227,8 @@ def selftest_menu_targets(window) -> list:
         ("资源页『更多』", getattr(window, "_pages", {}).get("orders"), "_show_more_menu"),
         ("资源页『排序』", getattr(window, "_pages", {}).get("orders"), "_show_sort_menu"),
         ("资源页『卡片右键』", getattr(window, "_pages", {}).get("orders"), "show_card_menu"),
+        # 资源页文件夹「AI收件箱」页签一行的右键（2026-09-28）：填写… / 确认 / 撤回 / 打开出处文件
+        ("资源页『AI收件箱行右键』", getattr(window, "_pages", {}).get("orders"), "show_inbox_row_menu"),
         # 首页订单文件夹那一行的「排序」（与资源页同一份排法，首页自己弹菜单）
         ("首页『排序』", getattr(window, "_pages", {}).get("home"), "_show_sort_menu"),
         # 核对页点核对框弹的「从哪儿选文件」（2026-09-11 新加的菜单，同样进闸门）

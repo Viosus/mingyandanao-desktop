@@ -291,9 +291,12 @@ def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict |
 
     ai = settings.get("ai") or {}
     try:
+        # 走流式（回调什么都不做）：`should_stop` 只在流式时每收一段查一次——非流式那一次调用没法中途断开，
+        # 关窗口时就得干等模型回完（后台线程还在跑时进程退出是 qFatal）
         result = chat([{"role": "user", "content": _prompt(text, specs, settings)}], cfg=cfg,
                       json_mode=True, temperature=0.0, model=str(ai.get("model") or ""),
-                      thinking=bool(ai.get("thinking", False)), should_stop=should_stop)
+                      thinking=bool(ai.get("thinking", False)), should_stop=should_stop,
+                      stream_cb=lambda _piece: None)
     except LlmError as exc:
         return [], str(exc)
     if result.stopped:

@@ -1,0 +1,156 @@
+"""AI 收件箱接进资源页（离屏，2026-09-28）：卡片上的状态片、文件夹里第 4 个页签「AI收件箱」、补答、范围视图。
+
+库是临时 SQLite（`db.connect` 钉到它上面）；调度自动排打开（`AUTO`），线程当场跑完（conftest 的 `SYNC`）。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from activity import inbox_board  # noqa: E402
+from tests.inbox_builders import add_contract, add_file, add_material, add_order  # noqa: E402
+
+_app = QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def page(monkeypatch, tmp_path):
+    from bll.store import db as db_mod
+
+    db_path = str(tmp_path / "inbox_resources.db")
+    real = db_mod.connect
+    monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
+    conn = real(db_path)
+    ids = {"A": add_order(conn, contract_no="JX-A", project="歇甲庄"),
+           "B": add_order(conn, contract_no="JX-B", project="项目二", customer="别家")}
+    cf = add_file(conn, ids["A"], "A合同.xls", doc_kind="contract")
+    add_contract(conn, ids["A"], cf, requirements="1、精磨四边\n2、钢化打3C标+代码\n3、铁架裸片，自提")
+    mf = add_file(conn, ids["A"], "A料单.xls", doc_kind="material_list")
+    add_material(conn, ids["A"], mf, [("6钢+12A+6钢", 1000, 2000)])
+    conn.close()
+    monkeypatch.setattr(inbox_board, "AUTO", True)
+    from activity.orders_activity import OrdersActivity
+
+    p = OrdersActivity()
+    p._exec_dialogs = False          # noqa: SLF001 - 离屏不 exec
+    p._confirm_dialogs = False       # noqa: SLF001
+    p.ids = ids
+    p.db_path = db_path
+    yield p
+    p.inbox_board.shutdown()
+    p.deleteLater()
+
+
+def _card(p, oid):
+    model = p._folder_model          # noqa: SLF001
+    n = model.row_of_key(oid)
+    return model.item(n) if n >= 0 else None
+
+
+def test_building_the_page_does_not_scan(page):
+    assert not page.inbox_board.is_busy()
+    assert page.inbox_board.chip(page.ids["A"]) == ("", "", "")
+
+
+def test_refresh_puts_a_chip_on_every_listed_card(page):
+    page.refresh()
+    a = _card(page, page.ids["A"])
+    b = _card(page, page.ids["B"])
+    assert a.status.startswith("缺 ") and a.status_level == "warn"
+    assert "收件：" in a.tooltip
+    assert b.status.startswith("缺 ")                  # 什么都没有的那一单缺得更多
+    assert len(a.copy_values) == 8                     # 「复制全部信息」那 8 格不带状态片
+
+
+def test_entering_the_folder_shows_the_inbox_tab(page):
+    page.refresh()
+    said = page.enter_folder(page.ids["A"])
+    assert "文件夹" in said
+    assert page.section_titles()[-1] == "AI收件箱"
+    assert "已切到「AI收件箱」页签" in page.show_section("AI收件箱")
+    assert page.current_section() == "inbox"
+    panel = page._inbox_panel        # noqa: SLF001
+    assert panel.summary_text().startswith("收到 ")
+    assert panel.row_for("edge").text(1) == "精磨四边"
+    assert panel.row_for("salesman").text(1) == "未提供"
+
+
+def test_answering_updates_the_card_in_place_and_keeps_the_selection(page):
+    page.refresh()
+    before = _card(page, page.ids["A"]).status
+    grid = page._order_grid          # noqa: SLF001
+    b_row = page._folder_model.row_of_key(page.ids["B"])     # noqa: SLF001
+    grid.selectionModel().select(page._folder_model.index(b_row, 0),   # noqa: SLF001
+                                 grid.selectionModel().SelectionFlag.Select)
+    page.enter_folder(page.ids["A"])
+    page._inbox_panel.fill_requested.emit("salesman", "张三")         # noqa: SLF001
+    assert page._hint.text() == "已记下「业务员姓名」：张三"           # noqa: SLF001
+    after = _card(page, page.ids["A"]).status
+    n_before, n_after = int(before.split()[1]), int(after.split()[1])
+    assert n_after == n_before - 1
+    # 只换了那一张（replace_item），网格没重置：人选着的 B 还选着
+    assert any(it.key == page.ids["B"] for it in grid.selected_items())
+    assert page._inbox_panel.row_for("salesman").text(1) == "张三"    # noqa: SLF001
+    from bll.store import db
+
+    conn = db.connect()
+    row = conn.execute("SELECT action, new_value FROM change_log ORDER BY id DESC").fetchone()
+    conn.close()
+    assert (row["action"], row["new_value"]) == ("inbox_answer", "张三")
+
+
+def test_scope_view_hides_the_inbox_tab(page):
+    from activity.orders_activity import _FOLDER_TABS
+
+    page.refresh()
+    page.enter_scope_view()
+    tabs = page._folder_tabs         # noqa: SLF001
+    assert not tabs.isTabVisible(_FOLDER_TABS.index("inbox"))
+    page.enter_folder(page.ids["A"])
+    assert tabs.isTabVisible(_FOLDER_TABS.index("inbox"))
+
+
+def test_a_file_written_behind_our_back_is_noticed_on_refresh(page):
+    page.refresh()
+    before = _card(page, page.ids["B"]).status
+    from bll.store import db
+
+    conn = db.connect()
+    oid = page.ids["B"]
+    add_contract(conn, oid, add_file(conn, oid, "B合同.pdf", doc_kind="contract", kind="pdf"),
+                 customer="别家", requirements="精磨四边，客户自提")
+    conn.close()
+    page.refresh()
+    assert _card(page, oid).status != before
+
+
+def test_open_source_file_goes_through_the_normal_file_open(page, monkeypatch):
+    page.refresh()
+    page.enter_folder(page.ids["A"])
+    opened = []
+    monkeypatch.setattr(page, "_open_file_row", lambda row: opened.append(row))
+    page._inbox_panel.open_file_requested.emit(123456)    # noqa: SLF001 - 不在这一单文件里的也照样交出去
+    assert opened == [{"id": 123456}]
+
+
+def test_the_row_menu_for_selftest_works_on_an_empty_tab(page):
+    """自检与 Win7 那一关从 `show_inbox_row_menu` 真 exec：页签空着也得弹得出，弹完摆回原样。"""
+    menu = page.show_inbox_row_menu()
+    assert menu is not None and "填写…" in [a.text() for a in menu.actions()]
+    assert page._inbox_panel.result() is None        # noqa: SLF001 - 没有当前单：摆回空的
+    # 自检与 Win7 点击那一关共用的名单里有它（属性名写错就等于没测，名单取不到时自检会抛）
+    import inspect
+
+    from main import selftest_menu_targets
+
+    assert '"show_inbox_row_menu"' in inspect.getsource(selftest_menu_targets)

@@ -305,7 +305,10 @@ class InboxBoard(QObject):
             self.busy_changed.emit(False)
 
     def shutdown(self) -> None:
-        """关窗口时：停下、等线程退出（别让 QThread 带着活被析构）。"""
+        """关窗口时：停下、**等到线程退出**（进程退出时析构一条还在跑的 QThread 就是 qFatal）。
+
+        不设短时限（同主窗口等 brain_tasks 那条）：模型调用走流式、每收一段就看停止标志，
+        连库卡住时由连库超时兜着，不会等到天荒。"""
         self.stop()
         if self._worker is not None and self._worker.isRunning():
-            self._worker.wait(5000)
+            self._worker.wait()
