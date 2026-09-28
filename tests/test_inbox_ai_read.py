@@ -225,3 +225,25 @@ def test_model_evidence_gets_the_same_aspects_as_the_zero_model_pass():
     assert ai_read.aspect_of("spacer", "暖边条") == "type"
     assert ai_read.aspect_of("coating", "双银Low-E") == "coat"
     assert ai_read.aspect_of("coating", "第二面") == "surface"
+
+
+def test_our_own_company_details_are_not_the_customers():
+    """落款里我方自己的开户行账号、电话不是客户的开票信息 / 联系电话（本厂资料按公司下发，这里给假的）。"""
+    src = "需方联系人电话：13900000000\n供方：某某玻璃有限公司 开户行：某某银行 账号：6222000011112222"
+    own = [ai_read._squash(x) for x in ("某某玻璃有限公司", "6222000011112222")]
+    kept, dropped = ai_read.gate([
+        {"key": "invoice_info", "value": "账号：6222000011112222", "quote": "账号：6222000011112222"},
+        {"key": "customer", "value": "某某玻璃有限公司", "quote": "供方：某某玻璃有限公司"},
+        {"key": "contact_phone", "value": "13900000000", "quote": "需方联系人电话：13900000000"},
+    ], src, _specs(), own=own)
+    assert [k["key"] for k in kept] == ["contact_phone"]
+    assert sum("是本厂自己的" in d for d in dropped) == 2
+
+
+def test_own_values_come_from_the_company_profile(monkeypatch):
+    from bll import company
+
+    monkeypatch.setattr(company, "profile", lambda: {"name": "某某玻璃有限公司", "bank_account": "TODO(plant)",
+                                                      "phone": "123"})
+    got = ai_read.own_values()
+    assert got == ["某某玻璃有限公司"]            # TODO 当没有，太短的不要

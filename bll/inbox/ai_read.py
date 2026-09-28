@@ -85,12 +85,35 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text or "")).translate(_TIMES))
 
 
-def gate(raw_items, source_text: str, specs: list) -> tuple[list[dict], list[str]]:
-    """模型交回来的逐条过闸门。返回 (留下的, 丢掉的原因)。"""
+#: 这几项要的是**客户**的：模型交回来的值或片段里含本厂自己的东西，整条不要
+_OWN_KEYS = ("invoice_info", "contact_phone", "delivery_address", "customer")
+#: 本厂资料里拿来认「这是我方自己的」那几格（`bll/company`，按公司下发，不写死某一家）
+_OWN_FIELDS = ("name", "short_name", "tax_id", "address", "phone", "bank_name", "bank_account")
+
+
+def own_values() -> list[str]:
+    """本厂自己的厂名、税号、地址、电话、开户行、账号（读不出就是空表；太短的不要，免得误伤）。
+
+    2026-09-28 真模型试跑：合同落款里我方的开户行与账号被模型报成「客户开票信息」——提示词第 6 条
+    写着「落款里我方公司自己的……不算」，模型照样交。那一次是被数字闸门碰巧拦下的，这里拦得名正言顺。
+    """
+    try:
+        from bll import company
+
+        prof = company.profile()
+        values = [company.value_of(k, prof) for k in _OWN_FIELDS]
+    except Exception:  # noqa: BLE001 - 本厂资料读不出只是少一道拦截
+        return []
+    return [_squash(v) for v in values if len(_squash(v)) >= 4]
+
+
+def gate(raw_items, source_text: str, specs: list, *, own=()) -> tuple[list[dict], list[str]]:
+    """模型交回来的逐条过闸门。返回 (留下的, 丢掉的原因)。`own` = `own_values()`（测试可直接给）。"""
     from bll.formats.ai_convert import is_placeholder, num_in_text
 
     labels = {s.key: s.label for s in specs}
     src = _squash(source_text)
+    own = [o for o in own if o]
     kept: list[dict] = []
     dropped: list[str] = []
     for raw in raw_items if isinstance(raw_items, list) else []:
@@ -107,6 +130,9 @@ def gate(raw_items, source_text: str, specs: list) -> tuple[list[dict], list[str
             continue                                    # 占位话：等于没写，不算丢
         if not quote or _squash(quote) not in src:
             dropped.append(f"{name}「{value}」：给的原文片段在文件里找不到")
+            continue
+        if key in _OWN_KEYS and any(o in _squash(value) or o in _squash(quote) for o in own):
+            dropped.append(f"{name}「{value}」：是本厂自己的，不是客户的")
             continue
         # 数字在片段里逐字出现也算（同 ai_convert.check_numbers 的并集口径）：日期「2026.09.16」里的 16
         # 前面紧挨着点，num_in_text 按小数的规矩认不出它（2026-09-28 真模型试跑被误拦）
@@ -293,7 +319,7 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
     items, err = ask(cut, specs, settings, should_stop=should_stop, cfg=cfg)
     if err:
         return FileFacts(ok=False, note=err, transcribed=transcribed)
-    kept, dropped = gate(items, cut, specs)
+    kept, dropped = gate(items, cut, specs, own=own_values())
     note = f"只读了前 {limit} 字" if len(text) > limit else ""
     return FileFacts(items=kept, transcribed=transcribed, dropped=dropped, note=note, ok=True)
 
