@@ -703,13 +703,20 @@ def test_history_rows_click_to_meetings_and_the_admin_wording(monkeypatch) -> No
 
     _open(page, 3)                                              # 没挂记录的一家
     assert hv.state_panel().message() == ce.HISTORY_EMPTY
+    assert hv.state_panel().action_text() == ""                 # 销售没有团队共享视图，不摆键
 
+    # 管理员（2026-09-27 第二轮 S7）：空态指去「会话记录 · 团队共享」，点键过去、只列这家
     admin = _page(fake, monkeypatch=monkeypatch, admin=True)
     _enter(admin)
     _open(admin, 3)
-    msg = admin.history_view().state_panel().message()
-    assert msg == "你自己录的记录里没有挂在这家的（服务器只给你看你自己录的）。"
-    assert "团队共享" not in msg
+    sp = admin.history_view().state_panel()
+    msg = sp.message()
+    assert msg == ce.HISTORY_EMPTY_ADMIN
+    assert "服务器只给你看你自己录的" in msg and "团队共享" in msg
+    assert sp.action_text() == "去团队共享看" == ce.HISTORY_TEAM_ACTION
+    sp.trigger_action()
+    # 名字一起带过去：只带编号，会话记录那边的筛选条写的是「只看「客户 #3」」（S7 复核）
+    assert admin.navs[-1] == ("meetings", {"team": True, "customer_id": 3, "customer_name": "米兰之窗"})
 
 
 def test_find_orders_goes_to_resources_with_the_customer_name() -> None:

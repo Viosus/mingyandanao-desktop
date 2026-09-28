@@ -46,7 +46,9 @@
   某页报「阶段变了」时阶段与底栏统计**共用一条连接**（`_on_stage_changed`），两个方法都收 `conn=`。
 - 工作线程收尾（AI 请求线程、补传、快速跳转）在 closeEvent 里等待完成；单独开着的页面窗口
   也在那儿一起关（它们是顶层窗，不关的话进程退不了）。**closeEvent 的顺序**（2026-09-25 P8a 第二轮复核）：
-  没保存的草稿先问（× / Alt+F4 / 任务栏关闭这几条窗口系统发来的，与菜单「退出」共用 `_ask_to_exit`；
+  没保存的草稿、退出前该问的任务（`brain_tasks.asking_tasks()`：会被中断的上传录音，2026-09-27 第二轮 S7
+  复核；要等很久而人看不见的重新生成复盘，同日第二轮复核 #124）
+  先问（× / Alt+F4 / 任务栏关闭这几条窗口系统发来的，与菜单「退出」共用 `_ask_to_exit`；
   代码里调的 `close()` 不问，见 `_closing_from_window_system`）→ 打开 `brain_tasks` 的「正在退出」开关
   → 各页 `on_leave` → 关单独窗口、等快速跳转 → 有明言大脑任务在跑就先把主窗口、眼睛、小窗、四个泡藏起来
   → `wait_all(None)` → 上传任务 `upload_tasks.wait_all(None)`（2026-09-27 #13b，紧跟明言大脑那一步；上传不可
@@ -1571,27 +1573,6 @@ class MainWindow(QMainWindow):
                 out.append(said)
         return out
 
-    @staticmethod
-    def _write_wait_note(busy: str) -> str:
-        """正往明言大脑写东西时退出，照实说会发生什么（2026-09-25 P8a 第二轮复核 C34）。
-
-        原先说「现在退出会把它打断」——而 closeEvent 的 `wait_all(None)` 只请求中断，写请求的 job
-        不看它（httpx 的一次请求也打断不了），会一直跑完，只是结果不再告诉人。对「正在新建客户」来说，
-        那句话会让人以为没存上、下次进来再建一家，正是要防的重复建档。等多久说个数：一次请求最多等
-        连接 + 读取两个超时（`config/brain.yaml`，取不到按缺省）。
-        """
-        secs = 25
-        try:
-            from bll.brain.settings import load_settings
-
-            s = load_settings()
-            secs = max(1, int(round(float(s.connect_s) + float(s.read_s))))
-        except Exception:  # noqa: BLE001 - 读不出配置按缺省说，不拦退出
-            pass
-        wait = f"约 {secs} 秒" if secs < 120 else f"约 {round(secs / 60)} 分钟"
-        return (f"{busy}，还没做完。退出会等它做完再关（网络慢时要等到它超时，每次请求最多{wait}），"
-                "只是这次看不到结果；下次打开先刷新看看存上没有，别重复新建。")
-
     def _ask_to_exit(self, unsaved: list | None = None) -> bool:
         """退出前问一句。菜单「退出」与标题栏 × / Alt+F4 **共用这一份问法**（C9 / C35）。
 
@@ -1603,10 +1584,12 @@ class MainWindow(QMainWindow):
         from ui.widgets.confirm_dialog import ask
 
         warns = []
-        # 正往明言大脑服务器写东西时（保存客户、改本场信息…）要说出来（2026-09-25 P8a）
-        busy = brain_tasks.busy_reason()
-        if busy:
-            warns.append(self._write_wait_note(busy))
+        # 正往明言大脑服务器写东西时（保存客户、改本场信息、上传录音…）要说出来（2026-09-25 P8a）。
+        # 每个任务说自己那句（2026-09-27 第二轮 S7）：缺省是「会等它做完再关」（C34），上传录音退出会被
+        # 中断并清理、自带一句——都由 `brain_tasks.busy_quit_note()` 拼好，这里不另写一份
+        note = brain_tasks.busy_quit_note()
+        if note:
+            warns.append(note)
         # 有文件正往云端传时也要说（2026-09-27 #13b）：closeEvent 会等它传完再退（一次 PUT 打断不了，
         # 半份不记键），只是这一次的结果不再显示——照实说，别让人以为退出就把它取消了
         from activity import upload_tasks
@@ -1625,7 +1608,8 @@ class MainWindow(QMainWindow):
     def _clear_progress_if_idle(self) -> None:
         """底栏那枚进度圈只有一枚、几条上传共用：一条跑完时别的还在跑就不清（它下一次报进度会接着画）。
 
-        `finished` 送到这里时那条线程已经 `isFinished()`，`busy_reason()` 只数还在跑的，所以数的正是「别的」。
+        `finished` 送到这里时那条线程已经 `isFinished()`，`upload_tasks.busy_reason()` 只数还在跑的，
+        所以数的正是「别的」。
         """
         from activity import upload_tasks
 
@@ -1641,7 +1625,9 @@ class MainWindow(QMainWindow):
         我们自己代码里调的 `close()` 不是——`_confirm_exit` 问过了才调它，另外就是用例、conftest 会话收尾
         挨个关窗、`QApplication.quit()`。后面这几条不许弹模态：没人点，进程就卡在那儿（2026-09-25 实测：
         conftest 收尾时关一扇带草稿的主窗口，整轮 pytest 挂死）。已知代价：Windows 注销 / 关机时 Qt 挨个
-        关窗走的也是 `close()`，那一刻不问草稿——与改之前一样，没有变差。用例换掉这个函数模拟 ×。
+        关窗走的也是 `close()`，那一刻不问草稿，也不问在传的录音（它会被中断、那场作废）与在跑的重新生成
+        复盘（照样等它做完）——与改之前一样，没有变差（2026-09-27 第二轮 S7 复核 #105 补全：× 为后两样
+        也问了之后，这里原先只说了草稿那一半）。用例换掉这个函数模拟 ×。
         """
         try:
             return bool(event.spontaneous())
@@ -1657,13 +1643,18 @@ class MainWindow(QMainWindow):
         """退出前把单独开着的窗口关掉、把在跑的工作线程收干净（快速跳转的查询、AI 请求、补传）。"""
         # 标题栏 ×、Alt+F4、任务栏关闭直接进这里（2026-09-25 P8a 第二轮复核 C9 / C35）：原先只有菜单
         # 「退出」那条路问过没保存的客户草稿，这几条一声不响就丢了。从 `_confirm_exit` 进来的已经问过，
-        # 不问第二遍；没有草稿时照旧不问（× 历来不确认，别给每次关窗都加一道）
+        # 不问第二遍。× 历来不确认，别给每次关窗都加一道——**只在不问就会出事时问**：没保存的草稿，
+        # 以及 `brain_tasks.asking_tasks()` 里的任务：退出会中断的（2026-09-27 第二轮 S7 复核：上传录音
+        # 退出会被中断、那场作废。S7 之前退出从不毁掉任何活，写请求都等它做完，所以原先 × 只管草稿；
+        # 人按过「停止」的上传不再算），与退出要等很久、人又看不见的（同日第二轮复核 #124：重新生成复盘
+        # 最多等 `timeout.rerun_s`，窗口一藏人以为关了、马上重开，新进程里那颗键亮着，同一场会跑两轮）
+        from activity import brain_tasks
+
         if not getattr(self, "_exit_confirmed", False) and self._closing_from_window_system(event):
             unsaved = self._unsaved_reasons()
-            if unsaved and not self._ask_to_exit(unsaved):
+            if (unsaved or brain_tasks.asking_tasks()) and not self._ask_to_exit(unsaved):
                 event.ignore()
                 return
-        from activity import brain_tasks
 
         # 「正在退出」开关（C32）：从这一刻起不再起新的明言大脑任务——下面等到全停之后，排队的 done
         # 还会在 closeEvent 返回后送到页面，页面照常收尾又起一个，进程退出时它还在跑就是 qFatal。

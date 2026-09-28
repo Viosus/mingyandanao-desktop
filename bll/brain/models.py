@@ -9,7 +9,8 @@
 - 客户、联系人、拜访都留 `.raw`（原始 dict），页面要看契约里新加的键时不必等这里跟上。
 
 形状以真仓库为准：`D:\\明之言明言大脑（销售用app）\\server\\routers\\customers.py`、`meetings.py`、
-`attachments.py`、`customer_recap.py` 与 `shared/contract.md`（服务端 v0.12.1）。
+`attachments.py`、`customer_recap.py` 与 `shared/contract.md`（服务端 v0.12.1）；
+团队共享那三个类（2026-09-27 S7）对的是 `routers/archive.py` 与 `meeting_share.py::archive_item`。
 """
 
 from __future__ import annotations
@@ -530,3 +531,100 @@ class Me:
     @property
     def is_admin(self) -> bool:
         return self.membership == "admin"
+
+
+# ── 团队共享（服务器叫 archive，只有运营管理账号能看；2026-09-27 第二轮 S7） ──────────
+#
+# 形状以 `server/meeting_share.py::archive_item` 与 `routers/archive.py` 为准（服务端 v0.12.1），
+# 契约里写的 `{meeting, summary_text, audio_url, orders}` 与代码对不上——代码回的是 `item`，
+# 服务器自己的测试也按 `item` 断言；这里两种都认，哪天契约那边改过来也不炸。
+
+def _ids(v: Any) -> List[int]:
+    """整数清单（布尔不算、别的类型丢掉）。"""
+    return [x for x in v if isinstance(x, int) and not isinstance(x, bool)] \
+        if isinstance(v, list) else []
+
+
+@dataclass
+class ArchiveItem:
+    """团队共享里的一场（`GET /api/archive/meetings` 的一项）。
+
+    **键是 `meeting_id` 不是 `id`**：会话记录那边的列表、归组都按 `id` 认，这里给一个只读别名 `id`，
+    `present._get(item, "id")` 这类通用取值照样取得到。
+    `duration_text` 是服务器拿起止时间一减算的——导入的录音那是上传花的时间、不是录音多长，
+    概要里又没有 mode / status 可以分辨，**界面一律不显示它**（见 `present.archive_sub_line`），
+    留在这里只是原样保住服务器给的东西。
+    """
+
+    meeting_id: Optional[int] = None
+    started_at: Optional[str] = None
+    customer_id: Optional[int] = None
+    customer_name: Optional[str] = None
+    salesperson_username: Optional[str] = None
+    duration_text: Optional[str] = None
+    #: 服务器这里只看「有没有整场文件」：转写失败的场是 False（与会话记录里的 has_audio 口径不同）
+    has_audio: bool = False
+    summary_chars: Optional[int] = None
+    order_ids: List[int] = field(default_factory=list)
+    shared_at: Optional[str] = None
+    #: 本场主题与标签（服务器 v0.11 起给，显示键：手改优先于 AI）
+    title: Optional[str] = None
+    tags: List[str] = field(default_factory=list)
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_api(cls, d: Any) -> "ArchiveItem":
+        b = _body(d)
+        return cls(meeting_id=_int(b.get("meeting_id")), started_at=_str(b.get("started_at")),
+                   customer_id=_int(b.get("customer_id")),
+                   customer_name=_str(b.get("customer_name")),
+                   salesperson_username=_str(b.get("salesperson_username")),
+                   duration_text=_str(b.get("duration_text")), has_audio=_bool(b.get("has_audio")),
+                   summary_chars=_int(b.get("summary_chars")), order_ids=_ids(b.get("order_ids")),
+                   shared_at=_str(b.get("shared_at")), title=_str(b.get("title")),
+                   tags=_strs(b.get("tags")), raw=dict(b))
+
+    @property
+    def id(self) -> Optional[int]:
+        """`meeting_id` 的别名（通用取值按 `id` 取）。"""
+        return self.meeting_id
+
+
+@dataclass
+class ArchivePage:
+    items: List[ArchiveItem] = field(default_factory=list)
+    #: 服务器给的总数；没给是 None（不拿本页条数冒充总数）
+    total: Optional[int] = None
+
+    @classmethod
+    def from_api(cls, d: Any) -> "ArchivePage":
+        b = _body(d)
+        items = b.get("items")
+        return cls(items=[ArchiveItem.from_api(x) for x in items if isinstance(x, dict)]
+                   if isinstance(items, list) else [], total=_int(b.get("total")))
+
+
+@dataclass
+class ArchiveDetail:
+    """一场共享记录的详情（`GET /api/archive/meetings/{mid}` → `{item, summary_text, audio_url}`）。
+
+    `summary_text` 是服务器拼好的 Markdown 总结（`# 记录 #N`、`> 免责`、`## 纪要`、`- [x]`……），
+    **这里原样留着**，上界面前页面要过 `present.plain()`。
+    `audio_url` 指向会话记录的回放端点，而那个端点只让录音的本人回放（管理员也 404），电脑版不拿它放。
+    """
+
+    item: ArchiveItem = field(default_factory=ArchiveItem)
+    summary_text: str = ""
+    audio_url: Optional[str] = None
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_api(cls, d: Any) -> "ArchiveDetail":
+        b = _body(d)
+        item = b.get("item")
+        if not isinstance(item, dict):
+            item = b.get("meeting")          # 契约里写的那个名字
+        summary = b.get("summary_text")
+        return cls(item=ArchiveItem.from_api(item if isinstance(item, dict) else {}),
+                   summary_text=summary if isinstance(summary, str) else "",
+                   audio_url=_str(b.get("audio_url")), raw=dict(b))

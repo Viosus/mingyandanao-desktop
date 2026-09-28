@@ -21,6 +21,18 @@
 - **置灰的键都挂 tooltip 说清为什么**（播放、纪要、转写）。
 - 父子归组与孤儿（父场不在本页）的判据只在 `present.group_children` 一处；本控件只负责摆。
 - 纯界面：点了只发信号（打开 / 菜单 / 播放 / 加载更多），不碰服务器。
+
+正在从这台电脑上传的那一场（2026-09-27 第二轮 S7）
+--------------------------------------------------
+服务器上那场已经建出来、录音还在路上：徽章写「上传中」（不走 `StatusChip.for_meeting`——服务器那边
+它是「录音中」，照那个说就像是卡住了）、多一行「传完会自动提交生成复盘」，「···」、播放、纪要、转写
+四颗键全灰、悬停说「还在上传，传完才能操作」。哪几场在传只有页面知道，`set_items(uploading=)` 交进来；
+页面那边的动作入口另有一道同样的闸（键灰着只是看得见，闸才是拦得住）。
+
+人按了「停止」、那一趟还没收完的几秒里（2026-09-27 S7 三次复核 #210）：那场不会再提交、会被删掉，
+「传完会自动提交」就成了假话（同一屏上状态条正说「正在停止上传」）。页面把这几场放进 `set_items(stopping=)`，
+卡片那一行换成 `STOPPING_NOTE`、四颗键的悬停换成 `STOPPING_TIP`，徽章照旧「上传中」（连接还没断干净）。
+`stopping` 里的场即使不在 `uploading` 里也按上传中摆（收完之前它还是那一场正在传的录音）。
 """
 
 from __future__ import annotations
@@ -67,6 +79,13 @@ MORE_TIP = "更多操作"
 PLAY_BLOCKED_STOPPED = "录音可能还在手机上补传，生成复盘之后才能回放"
 PLAY_BLOCKED_TRANSCRIBING = "转写完成后才能回放"
 PLAY_BLOCKED_OTHER = "录音整理完成后才能回放"
+#: 正在从这台电脑上传的那一场：徽章上的字、卡片上那一行、四颗键置灰的理由（2026-09-27 S7）
+UPLOADING_LABEL = "上传中"
+UPLOADING_NOTE = "录音正在从这台电脑上传，传完会自动提交生成复盘"
+UPLOADING_TIP = "这场录音还在上传，传完才能操作"
+#: 按了「停止」、还没收完的那一场（复核 #210）：卡片那一行与四颗键置灰的理由——不会再提交，会被删掉
+STOPPING_NOTE = "正在停止上传、会删掉这场，不会提交生成复盘"
+STOPPING_TIP = "正在停止上传，这场会被删掉，不能再操作"
 
 
 def _get(m: Any, key: str, default: Any = None) -> Any:
@@ -369,13 +388,16 @@ def _link_button(text: str, name: str = "visitBarLink") -> QPushButton:
 # ── 一张卡 ────────────────────────────────────────────────────────────────
 
 class VisitCard(QFrame):
-    """一场记录（或一条笔记）的卡片。点卡片发 `open_requested(mid, "")`。"""
+    """一场记录（或一条笔记）的卡片。点卡片发 `open_requested(mid, "")`。
+    `uploading=True`：这一场的录音正从这台电脑上传（见文件头），徽章、那一行说明与四颗键跟着换；
+    `stopping=True`：人按了「停止」、还没收完（复核 #210），同样按上传中摆，那一行与悬停换成停止的说法。"""
 
     open_requested = Signal(int, str)
     menu_requested = Signal(int)
     play_requested = Signal(int)
 
     def __init__(self, m: Any, *, depth: int = 0, orphan_of: Optional[int] = None,
+                 uploading: bool = False, stopping: bool = False,
                  parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("visitCard")
@@ -388,6 +410,10 @@ class VisitCard(QFrame):
         self._mid = _get(m, "id") if isinstance(_get(m, "id"), int) else None
         self._depth = int(depth)
         self._orphan_of = orphan_of
+        self._stopping = bool(stopping)
+        self._uploading = bool(uploading) or self._stopping
+        #: 上传中四颗键置灰的理由：按了停止之后不能再说「传完才能操作」
+        self._up_tip = STOPPING_TIP if self._stopping else UPLOADING_TIP
         name = present.customer_name_for(m)
 
         v = QVBoxLayout(self)
@@ -402,10 +428,16 @@ class VisitCard(QFrame):
         self._sub = ElideLabel(present.plain(present.title_sub(m, name)), "visitCardSub")
         top.addWidget(self._sub, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addStretch(1)
-        self._chip = StatusChip.for_meeting(m)
+        if self._uploading:
+            self._chip = StatusChip(UPLOADING_LABEL, "accent")
+        else:
+            self._chip = StatusChip.for_meeting(m)
         top.addWidget(self._chip, 0, Qt.AlignmentFlag.AlignVCenter)
         self._more = IconButton("more", MORE_TIP)
         self._more.clicked.connect(self._on_more)
+        if self._uploading:
+            self._more.setEnabled(False)
+            self._more.setToolTip(self._up_tip)
         top.addWidget(self._more, 0, Qt.AlignmentFlag.AlignVCenter)
         v.addLayout(top)
 
@@ -422,7 +454,7 @@ class VisitCard(QFrame):
             row.setContentsMargins(T.px(10), T.px(5), T.px(8), T.px(5))
             row.setSpacing(T.px(8))
             self._play = PlayMark(bar)
-            why = play_block_reason(m)
+            why = self._up_tip if self._uploading else play_block_reason(m)
             self._play.setEnabled(not why)
             self._play.setToolTip(why or PLAY_TIP)
             self._play.clicked.connect(self._on_play)
@@ -431,13 +463,13 @@ class VisitCard(QFrame):
             row.addWidget(dur, 1, Qt.AlignmentFlag.AlignVCenter)
             self._duration = dur
             self._minutes_btn = _link_button(MINUTES_LINK)
-            why_m = minutes_block_reason(m)
+            why_m = self._up_tip if self._uploading else minutes_block_reason(m)
             self._minutes_btn.setEnabled(not why_m)
             self._minutes_btn.setToolTip(why_m or "看这场的纪要（复盘页签）")
             self._minutes_btn.clicked.connect(lambda _c=False: self._open("review"))
             row.addWidget(self._minutes_btn)
             self._transcript_btn = _link_button(TRANSCRIPT_LINK)
-            why_t = transcript_block_reason(m)
+            why_t = self._up_tip if self._uploading else transcript_block_reason(m)
             self._transcript_btn.setEnabled(not why_t)
             self._transcript_btn.setToolTip(why_t or "看这场的转写全文（纲要与转写页签）")
             self._transcript_btn.clicked.connect(lambda _c=False: self._open("outline"))
@@ -454,7 +486,11 @@ class VisitCard(QFrame):
 
         status = _s(_get(m, "status"))
         self._note: Optional[FlowLabel] = None
-        if status == "transcribing" and _s(_get(m, "share_state")) != "local":
+        if self._uploading:
+            self._note = self._flow(STOPPING_NOTE if self._stopping else UPLOADING_NOTE,
+                                    "visitWorkingNote")
+            v.addWidget(self._note)
+        elif status == "transcribing" and _s(_get(m, "share_state")) != "local":
             self._note = self._flow(present.transcribing_note(m), "visitWorkingNote")
             v.addWidget(self._note)
         elif status == "failed":
@@ -549,6 +585,14 @@ class VisitCard(QFrame):
     def more_button(self) -> IconButton:
         return self._more
 
+    def is_uploading(self) -> bool:
+        """这一场是不是正从这台电脑上传（建卡时页面交进来的；按了停止、还没收完的也算）。"""
+        return self._uploading
+
+    def is_stopping(self) -> bool:
+        """这一场是不是按了「停止」、还没收完（复核 #210）。"""
+        return self._stopping
+
     # ------------------------------------------------------------------ 点
 
     def _open(self, tab: str = "") -> None:
@@ -556,7 +600,8 @@ class VisitCard(QFrame):
             self.open_requested.emit(self._mid, tab)
 
     def _on_more(self) -> None:
-        if self._mid is not None:
+        # 键盘上的菜单键也走这里：上传中那颗「···」灰着，菜单键同样不出菜单
+        if self._mid is not None and not self._uploading:
             self.menu_requested.emit(self._mid)
 
     def _on_play(self) -> None:
@@ -621,15 +666,29 @@ class VisitList(QScrollArea):
 
     # ------------------------------------------------------------------ 摆
 
-    def set_items(self, items: Sequence[Any], *, today=None, force: bool = False) -> None:
+    def set_items(self, items: Sequence[Any], *, today=None, force: bool = False,
+                  uploading: Iterable[int] = (), stopping: Iterable[int] = ()) -> None:
         """按父子归组、按月份分组重摆。滚动位置尽量保住（轮询刷新时不跳回顶上）。
 
         摆的东西跟上一次一模一样（轮询回来什么都没变）就不重建：每 8 秒整排重建一次，
-        悬停、焦点会跟着跳。判据是每场的 id、状态、存放状态与服务器原样回来的那一份。
+        悬停、焦点会跟着跳。判据是每场的 id、状态、存放状态、服务器原样回来的那一份，
+        以及这一场在不在 `uploading`（正从这台电脑上传的那几场的编号）里——传完了卡片要换回来；
+        在不在 `stopping`（按了「停止」、还没收完的那几场，复核 #210）里——那一行要换成停止的说法。
         """
         items = list(items)
-        sig = [(_get(m, "id"), _get(m, "status"), _get(m, "share_state"), _get(m, "raw"))
-               for m in items]
+        stop = set(stopping or ())
+        up = set(uploading or ()) | stop
+
+        def sending(m: Any) -> bool:
+            mid = _get(m, "id")
+            return isinstance(mid, int) and mid in up
+
+        def halting(m: Any) -> bool:
+            mid = _get(m, "id")
+            return isinstance(mid, int) and mid in stop
+
+        sig = [(_get(m, "id"), _get(m, "status"), _get(m, "share_state"), _get(m, "raw"),
+                sending(m), halting(m)) for m in items]
         if not force and sig == self._sig and len(self._cards) == len(items):
             return
         self._sig = sig
@@ -647,7 +706,8 @@ class VisitList(QScrollArea):
                     self._rows.addWidget(head)
                     self._months.append(head)
                     last_month = month
-            card = VisitCard(m, depth=depth, orphan_of=orphan_of)
+            card = VisitCard(m, depth=depth, orphan_of=orphan_of, uploading=sending(m),
+                             stopping=halting(m))
             card.open_requested.connect(self.open_requested)
             card.menu_requested.connect(self.menu_requested)
             card.play_requested.connect(self.play_requested)

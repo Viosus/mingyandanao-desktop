@@ -38,6 +38,8 @@ def test_defaults_are_what_the_page_authors_expect() -> None:
     assert s.audio_cache_max_mb == 1024 and s.attachment_cache_max_mb == 256
     assert s.visit_purposes[0] == "初次拜访" and s.conversation_kinds == ("business", "social", "mixed")
     assert s.todo_max_customers == 30 and s.todo_refresh_minutes == 15.0
+    # 上传录音与重新生成复盘（2026-09-27 S7）：上限是十进制字节，= 服务器 asr.max_upload_bytes 缺省
+    assert (s.upload_s, s.rerun_s, s.upload_max_bytes) == (600.0, 180.0, 200000000)
 
 
 def test_load_settings_reads_the_brain_yaml_through_bll_config(monkeypatch) -> None:
@@ -145,7 +147,7 @@ def test_example_holds_no_secret() -> None:
     text = EXAMPLE.read_text(encoding="utf-8").lower()
     for word in ("password", "secret", "api_key", "session_token", "x-token"):
         assert word not in text, word
-    assert set(data) == {"base_url", "timeout", "customers", "meetings", "todos"}
+    assert set(data) == {"base_url", "timeout", "customers", "meetings", "todos", "upload"}
 
 
 # ── 2026-09-25 复核（R1#8 + R3#4）：每一个数字项都有上限 ──────────────────────
@@ -164,6 +166,9 @@ _NUMERIC_KEYS = [
     # 首页待办栏（2026-09-27 S5 #5）
     ("todos", "max_customers", "todo_max_customers"),
     ("todos", "refresh_minutes", "todo_refresh_minutes"),
+    # 上传录音与重新生成复盘（2026-09-27 S7）
+    ("timeout", "upload_s", "upload_s"), ("timeout", "rerun_s", "rerun_s"),
+    ("upload", "max_bytes", "upload_max_bytes"),
 ]
 
 
@@ -202,6 +207,14 @@ def test_server_side_caps_are_respected() -> None:
 def test_the_customers_page_listens_to_created_slack_s(monkeypatch) -> None:
     """「刷新列表」认「刚才建的」的余量进了配置（铁律 4，第二轮复核 C10）：客户页读的是这一格，
     没有这一格的升级机器照代码缺省 600 走（与模板同值）。"""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    # 单独跑这一个文件时还没有别的用例建过 QApplication：没有它就建 QWidget，Qt 当场让进程崩掉
+    # （Windows 上退出码 0xC0000409，连用例结果都来不及打印；2026-09-27 S7 单跑本文件时撞到）
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
     from activity import customers_activity as ca
     from bll.brain import settings as st
 
@@ -222,5 +235,77 @@ def test_millisecond_values_stay_inside_a_qt_timer() -> None:
         assert _UPPER[("meetings", key)] * 1000 <= QT_MAX_MS
     assert _UPPER[("meetings", "poll_max_minutes")] * 60 * 1000 <= QT_MAX_MS
     assert _UPPER[("todos", "refresh_minutes")] * 60 * 1000 <= QT_MAX_MS
-    for key in ("connect_s", "read_s"):
+    for key in ("connect_s", "read_s", "upload_s", "rerun_s"):
         assert _UPPER[("timeout", key)] * 1000 <= QT_MAX_MS
+
+
+def test_archive_limit_is_the_servers_200() -> None:
+    """团队共享列表的上限是服务器 `routers/archive.py::_LIMIT_MAX` = 200（不是会话记录的 500）：
+    唯一真值在 settings，client 那边是同一个对象的转手（2026-09-27 S7）。"""
+    from bll.brain import client, settings
+
+    assert settings.ARCHIVE_LIMIT_MAX == 200
+    assert client.ARCHIVE_LIMIT_MAX is settings.ARCHIVE_LIMIT_MAX
+
+
+def test_upload_limit_can_only_be_lowered() -> None:
+    """`upload.max_bytes` 配大了服务器照样 400：上限就是缺省（十进制 200 000 000），往小配才收。"""
+    from bll.brain.settings import _UPPER, defaults, settings_from
+
+    assert _UPPER[("upload", "max_bytes")] == defaults().upload_max_bytes == 200000000
+    assert settings_from({"upload": {"max_bytes": 50000000}}).upload_max_bytes == 50000000
+    assert settings_from({"upload": {"max_bytes": 209715200}}).upload_max_bytes == 200000000
+    assert settings_from({"upload": "不是一段"}).upload_max_bytes == 200000000
+
+
+#: 服务器前面那层 nginx 的读超时：`server/deploy/nginx_sales.conf` 的 `location /sales/` 写着
+#: `proxy_read_timeout 300s`（2026-09-27 对着 v0.12.1 核过）。那一行改了，这里与 settings._UPPER 跟着改
+NGINX_SALES_READ_TIMEOUT_S = 300
+
+
+def test_rerun_s_stays_below_the_nginx_read_timeout() -> None:
+    """重新生成复盘等回话的上限必须低于 nginx 的 300 秒（第二轮 S7 复核 #25 / #26）：原先许配到 600，
+    配过 300 时先收到 nginx 的 504，页面说成「服务器出错了，请稍后重试」，而服务器照样跑完写库。"""
+    from bll.brain.settings import _UPPER, settings_from
+
+    upper = _UPPER[("timeout", "rerun_s")]
+    assert upper == 280 and upper < NGINX_SALES_READ_TIMEOUT_S
+    assert settings_from({"timeout": {"rerun_s": 280}}).rerun_s == 280.0
+    for past_nginx in (290, 300, 301, 400, 600):
+        assert settings_from({"timeout": {"rerun_s": past_nginx}}).rerun_s == 180.0, past_nginx
+    # 模板里那行注释说的上限与代码一致（原先写着「上限 600」）
+    line = next(x for x in EXAMPLE.read_text(encoding="utf-8").splitlines()
+                if x.strip().startswith("rerun_s:"))
+    assert f"上限 {upper}" in line and "上限 600" not in line
+
+
+def test_rerun_s_has_a_floor_a_normal_rerun_fits_in(capsys) -> None:
+    """第二轮 S7 复核二 #128：正常跑一趟重新生成就要一两分钟。原先 0.5 秒都收——管理员配成 30、60，
+    每一次重新生成都等不到回话、全成了「不确定」。低于下限 120 同超上限一样退回缺省 180 并记一行；
+    正好等于下限的收。"""
+    from bll.brain.settings import _LOWER, _UPPER, defaults, settings_from
+
+    lower = _LOWER[("timeout", "rerun_s")]
+    assert lower == 120 < defaults().rerun_s <= _UPPER[("timeout", "rerun_s")]
+    capsys.readouterr()
+    for too_short in (0.5, 1, 30, 60, 119, 119.9):
+        assert settings_from({"timeout": {"rerun_s": too_short}}).rerun_s == 180.0, too_short
+    err = capsys.readouterr().err
+    assert "timeout.rerun_s" in err and "下限 120" in err
+    assert settings_from({"timeout": {"rerun_s": 120}}).rerun_s == 120.0
+    assert settings_from({"timeout": {"rerun_s": 150.5}}).rerun_s == 150.5
+    # 模板里那行注释写着这个下限
+    line = next(x for x in EXAMPLE.read_text(encoding="utf-8").splitlines()
+                if x.strip().startswith("rerun_s:"))
+    assert f"下限 {lower}" in line
+
+
+def test_every_lower_bound_sits_below_its_default_and_upper_bound() -> None:
+    """有下限的项：下限 ≤ 缺省 ≤ 上限（缺省自己落在下限外面，配置缺这一格时就会拿一个坏值当缺省）。"""
+    from bll.brain.settings import _DEFAULTS, _LOWER, _UPPER
+
+    assert _LOWER
+    numeric = {(section, key) for section, key, _field in _NUMERIC_KEYS}
+    for (section, key), lower in _LOWER.items():
+        assert (section, key) in numeric, (section, key)
+        assert lower <= _DEFAULTS[section][key] <= _UPPER[(section, key)], (section, key)

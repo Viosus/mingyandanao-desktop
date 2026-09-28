@@ -8,13 +8,17 @@
 2. 侧栏点「客户」「会话记录」真的切到那一页；首页「添加客户信息」那张卡落地后出现、点了去客户页新建。
 3. **验证动作不联网**：`main._isolate_db_for_selftest()`（自检、截图、两个 Win7 排查都走它）
    把明言大脑服务器屏蔽掉；两页进页时说的是屏蔽的原因，不是「还没有客户 / 记录」（列不出 ≠ 没有）。
-4. 退出前等后台任务（`brain_tasks.wait_all`）；正往服务器写东西时退出确认要说出来。
+4. 退出前等后台任务（`brain_tasks.wait_all`）；正往服务器写东西时退出确认要说出来——说哪句由
+   `brain_tasks.busy_quit_note()` 给（2026-09-27 第二轮 S7：缺省「会等它做完」，上传录音自带「会被中断并清理」）。
 5. 登录 / 登出之后 `refresh_identity` 转调各页的 `on_identity_changed`，一页出错不拦别的页。
 6. 两页卡片的「···」菜单进了自检的菜单名单（自检与 Win7 点击排查共用那一份）。
 
 第二轮复核（2026-09-25，C8 / C9 / C29 / C32–C38）补的外壳这一侧，文件末尾那一组：
 7. 页面拎进单独窗口 / 窗口关掉放回栈里也算进门 / 离开（`on_enter(None)` / `on_leave()`）；
 8. 标题栏 × / Alt+F4 也问没保存的草稿，与菜单「退出」共用一份问法、不问两遍；
+   2026-09-27 第二轮 S7 复核起还问**退出前该问的任务**（`brain_tasks.asking_tasks()`：会被中断的上传录音；
+   同日第二轮复核 #124 起还有要等很久而人看不见的重新生成复盘），
+   人按过「停止」的上传与普通写任务照旧不问（用真后台任务验）；
 9. 退出时「正在退出」开关挡住排队的 done 里新起的任务，`main.py` 在循环停了之后再等一次
    （两条都真跑 `app.exec()`，子进程）；等待期间眼睛的小窗与四个泡也藏起来；
 10. Ctrl+K 的页面名册盖住侧栏上的每一项；确认小窗的正文按纯文字画。
@@ -43,6 +47,13 @@ import pytest  # noqa: E402
 pytestmark = pytest.mark.usefixtures("no_slot_errors")
 
 _NEW = ("customers", "meetings")
+
+#: 上传录音那句退出说明的同义字面量（原文归会话记录页 `UPLOAD_QUIT_NOTE`；这里只管「自带的话原样说出来」）
+_UPLOAD_NOTE = ("正在上传录音，还没传完。退出会中断上传，并把服务器上那场空的记录删掉（最多等十几秒），"
+                "这次上传作废；下次打开重新上传。")
+#: 重新生成复盘那句退出说明的同义字面量（原文归会话记录页 `rerun_quit_note`，缺省 `timeout.rerun_s` 180 秒）
+_RERUN_NOTE = ("正在重新生成复盘，还没做完。退出会等它做完再关（最多约 3 分钟），只是这次看不到结果；"
+               "下次打开刷新看看。")
 
 
 def _window():
@@ -207,7 +218,7 @@ def test_exit_confirmation_names_an_unsaved_draft(monkeypatch) -> None:
     from ui.widgets import confirm_dialog
 
     bodies = []
-    monkeypatch.setattr(brain_tasks, "busy_reason", lambda: "")
+    monkeypatch.setattr(brain_tasks, "busy_quit_note", lambda: "")
     monkeypatch.setattr(confirm_dialog, "ask",
                         lambda parent, title, body, **kw: bodies.append(body) or False)
     win = _window()
@@ -218,12 +229,14 @@ def test_exit_confirmation_names_an_unsaved_draft(monkeypatch) -> None:
 
 def test_exit_confirmation_names_a_running_write(monkeypatch) -> None:
     """C34：写请求不会被打断，而是等它做完（只是这次看不到结果）——照实说，并提醒别重复新建。
-    原先说「现在退出会把它打断」，对「正在新建客户」那是一句会引人再建一家的假话。"""
+    原先说「现在退出会把它打断」，对「正在新建客户」那是一句会引人再建一家的假话。
+    2026-09-27 第二轮 S7 起那句由 `brain_tasks.default_quit_note` 给（没自带 `quit_note` 的写任务都用它）。"""
     from activity import brain_tasks
     from ui.widgets import confirm_dialog
 
     bodies = []
-    monkeypatch.setattr(brain_tasks, "busy_reason", lambda: "正在新建客户")
+    monkeypatch.setattr(brain_tasks, "busy_quit_note",
+                        lambda: brain_tasks.default_quit_note("正在新建客户"))
     monkeypatch.setattr(confirm_dialog, "ask",
                         lambda parent, title, body, **kw: bodies.append(body) or False)
     win = _window()
@@ -236,7 +249,7 @@ def test_exit_confirmation_names_a_running_write(monkeypatch) -> None:
     assert "约 25 秒" in bodies[0], bodies[0]
 
     bodies.clear()
-    monkeypatch.setattr(brain_tasks, "busy_reason", lambda: "")
+    monkeypatch.setattr(brain_tasks, "busy_quit_note", lambda: "")
     win._confirm_exit()                                              # noqa: SLF001
     assert bodies == ["是否确认退出软件？"]
 
@@ -248,7 +261,7 @@ def test_exit_confirmation_names_a_running_upload(monkeypatch) -> None:
     from ui.widgets import confirm_dialog
 
     bodies = []
-    monkeypatch.setattr(brain_tasks, "busy_reason", lambda: "")
+    monkeypatch.setattr(brain_tasks, "busy_quit_note", lambda: "")
     monkeypatch.setattr(upload_tasks, "busy_reason", lambda: "正在上传 料单.xls")
     monkeypatch.setattr(confirm_dialog, "ask",
                         lambda parent, title, body, **kw: bodies.append(body) or False)
@@ -262,6 +275,55 @@ def test_exit_confirmation_names_a_running_upload(monkeypatch) -> None:
     monkeypatch.setattr(upload_tasks, "busy_reason", lambda: "")
     win._confirm_exit()                                              # noqa: SLF001
     assert bodies == ["是否确认退出软件？"]
+
+
+def test_exit_confirmation_says_an_upload_will_be_interrupted(monkeypatch) -> None:
+    """2026-09-27 第二轮 S7：上传录音是「写请求不打断」的有意例外——退出会中断上传、把服务器上那场空记录
+    删掉（约一秒停下 + 最多 10 秒清理，同日复核改说「最多等十几秒」；那是退出落在发录音那一步的常见情形，
+    落在建场 / 提交那两次普通请求上照普通请求等，见 `brain_tasks.wait_all`）。任务自带的 `quit_note` 原样进确认框，
+    不许再拼缺省那句「会等它做完」（对它是假话）。
+    这里起一条真的后台写任务、不换掉 `busy_quit_note`，外壳到 `brain_tasks` 那一段一起验。
+    那句的原文归会话记录页；这里用同样意思的字面量，只管「自带的话原样说出来」。"""
+    import threading
+    import time
+
+    from activity.brain_tasks import BrainTask
+    from ui.widgets import confirm_dialog
+
+    note = _UPLOAD_NOTE
+    bodies = []
+    monkeypatch.setattr(confirm_dialog, "ask",
+                        lambda parent, title, body, **kw: bodies.append(body) or False)
+    release = threading.Event()
+
+    def job(client, cancel, progress):
+        while not cancel() and not release.is_set():
+            time.sleep(0.01)
+
+    class _Fake:
+        def close(self):
+            pass
+
+    win = _window()
+    task = BrainTask(job, client_factory=_Fake, label="正在上传录音", writes=True, quit_note=note)
+    task.start()
+    try:
+        deadline = time.time() + 5
+        while not task.isRunning() and time.time() < deadline:
+            _app.processEvents()
+            time.sleep(0.01)
+        assert task.isRunning()
+        win._confirm_exit()                                          # noqa: SLF001
+    finally:
+        release.set()
+        task.wait(5000)
+        _app.processEvents()
+    assert bodies, bodies
+    body = bodies[0]
+    assert note in body, body
+    assert "中断" in body and "删掉" in body and "最多等十几秒" in body, body
+    assert "等它做完" not in body, body
+    assert body.endswith("\n\n是否确认退出软件？"), body
 
 
 def test_refresh_identity_tells_the_pages_and_one_failure_does_not_stop_the_rest() -> None:
@@ -350,7 +412,7 @@ def test_closing_by_the_title_bar_asks_about_an_unsaved_draft(monkeypatch) -> No
     from ui.widgets import confirm_dialog
 
     bodies, waited = [], []
-    monkeypatch.setattr(brain_tasks, "busy_reason", lambda: "")
+    monkeypatch.setattr(brain_tasks, "busy_quit_note", lambda: "")
     monkeypatch.setattr(brain_tasks, "wait_all", lambda ms=3000: waited.append(ms) or True)
     monkeypatch.setattr(confirm_dialog, "ask",
                         lambda parent, title, body, **kw: bodies.append(body) or False)
@@ -396,6 +458,254 @@ def test_closing_without_a_draft_does_not_ask(monkeypatch) -> None:
     assert bodies == [] and ev.isAccepted()
 
 
+# ── 2026-09-27 第二轮 S7 复核：上传录音时点 × 也要问 ───────────────────────────────
+# 上传是第一件「退出会毁掉」的活（中断上传、删掉服务器上那场空记录）。原先 × 只在有草稿时问，
+# 上传到一半点 ×、Alt+F4、任务栏关闭，一声不响就把这次上传作废了。这里起**真的**后台任务
+# （`interrupts_on_quit=True`，与会话记录页开始上传时一样），模拟窗口系统发来的关窗。
+
+def _wait_until(cond, timeout_s: float = 5.0) -> bool:
+    import time
+
+    end = time.time() + timeout_s
+    while time.time() < end:
+        _app.processEvents()
+        if cond():
+            return True
+        time.sleep(0.01)
+    _app.processEvents()
+    return cond()
+
+
+def _running_task(cleaned: list, **kw):
+    """起一条真 BrainTask：一直跑到被中断（或放行）；被中断时记一笔「删掉空记录」，同上传 job 的清理那一步。"""
+    import threading
+    import time
+
+    from activity.brain_tasks import BrainTask
+
+    release = threading.Event()
+
+    def job(client, cancel, progress):
+        while not release.is_set():
+            if cancel():
+                cleaned.append("删掉空记录")
+                return None
+            time.sleep(0.01)
+        return "传完了"
+
+    class _Fake:
+        def close(self):
+            pass
+
+    task = BrainTask(job, client_factory=_Fake, **kw)
+    task.start()
+    assert _wait_until(task.isRunning)
+    return task, release
+
+
+def _finish(task, release) -> None:
+    release.set()
+    task.wait(5000)
+    _wait_until(lambda: task.isFinished())
+
+
+def test_closing_by_the_title_bar_mid_upload_asks_first(monkeypatch) -> None:
+    """× 时正在上传录音：问一次，说的就是上传自带那句（不重复、不拼「退出就丢了」）。
+    人点取消：窗不关、上传不被打断、服务器上那场不删；人点退出：照常收尾，上传被中断并清理。"""
+    from PySide6.QtGui import QCloseEvent
+
+    from activity import brain_tasks
+    from ui.widgets import confirm_dialog
+
+    bodies, cleaned = [], []
+    monkeypatch.setattr(confirm_dialog, "ask",
+                        lambda parent, title, body, **kw: bodies.append(body) or False)
+    win = _window()
+    win._closing_from_window_system = lambda event: True             # noqa: SLF001
+    task, release = _running_task(cleaned, label="正在上传录音", writes=True,
+                                  quit_note=_UPLOAD_NOTE, interrupts_on_quit=True)
+    try:
+        assert win._unsaved_reasons() == []                          # noqa: SLF001 - 没有草稿，只有上传
+        assert brain_tasks.interrupting_tasks() == [task]
+        ev = QCloseEvent()
+        win.closeEvent(ev)
+        assert len(bodies) == 1, bodies
+        assert bodies[0] == _UPLOAD_NOTE + "\n\n是否确认退出软件？", bodies[0]
+        assert bodies[0].count("正在上传录音") == 1 and "退出就丢了" not in bodies[0]
+        assert not ev.isAccepted(), "人点了取消，窗还是关了"
+        assert task.isRunning() and not task.isInterruptionRequested(), "人点了取消，上传却被打断了"
+        _wait_until(lambda: False, 0.1)
+        assert cleaned == [], "人点了取消，服务器上那场却被删了"
+        assert not win._eye_ctl._disposed                              # noqa: SLF001
+
+        # 人点「退出」：照常收尾——等到全停，上传被中断、那场空记录删掉
+        monkeypatch.setattr(confirm_dialog, "ask",
+                            lambda parent, title, body, **kw: bodies.append(body) or True)
+        ev = QCloseEvent()
+        win.closeEvent(ev)
+        assert ev.isAccepted() and len(bodies) == 2, bodies
+        assert task.isFinished() and cleaned == ["删掉空记录"]
+    finally:
+        _finish(task, release)
+
+
+def test_closing_by_the_title_bar_does_not_ask_for_a_stopped_upload_or_a_plain_write(monkeypatch) -> None:
+    """人已经按了「停止」的上传（页面把 `interrupts_on_quit` 放回 False，这趟反正要作废）、
+    普通写任务（退出会等它做完，不丢东西）：× 照旧不问，别给每次关窗都加一道。"""
+    from PySide6.QtGui import QCloseEvent
+
+    from activity import brain_tasks
+    from ui.widgets import confirm_dialog
+
+    bodies, cleaned, saved = [], [], []
+    monkeypatch.setattr(confirm_dialog, "ask",
+                        lambda parent, title, body, **kw: bodies.append(body) or False)
+    win = _window()
+    win._closing_from_window_system = lambda event: True             # noqa: SLF001
+    upload, up_release = _running_task(cleaned, label="正在上传录音", writes=True,
+                                       quit_note=_UPLOAD_NOTE, interrupts_on_quit=True)
+    write, w_release = _running_task(saved, label="正在保存客户", writes=True)
+    try:
+        upload.interrupts_on_quit = False                           # 人按了「停止」
+        assert brain_tasks.interrupting_tasks() == []
+        ev = QCloseEvent()
+        win.closeEvent(ev)
+        assert bodies == [] and ev.isAccepted()
+    finally:
+        _finish(upload, up_release)
+        _finish(write, w_release)
+
+
+def test_closing_by_the_title_bar_with_a_draft_and_an_upload_asks_once(monkeypatch) -> None:
+    """草稿与上传同时在：只问一次，两件都说，上传那句只出现一遍。"""
+    from PySide6.QtGui import QCloseEvent
+
+    from ui.widgets import confirm_dialog
+
+    bodies, cleaned = [], []
+    monkeypatch.setattr(confirm_dialog, "ask",
+                        lambda parent, title, body, **kw: bodies.append(body) or False)
+    win = _window()
+    win._closing_from_window_system = lambda event: True             # noqa: SLF001
+    customers = win._pages["customers"]                              # noqa: SLF001
+    customers.unsaved_reason = lambda: "客户「甲」的改动还没保存"
+    task, release = _running_task(cleaned, label="正在上传录音", writes=True,
+                                  quit_note=_UPLOAD_NOTE, interrupts_on_quit=True)
+    try:
+        ev = QCloseEvent()
+        win.closeEvent(ev)
+        assert len(bodies) == 1, bodies
+        assert bodies[0].count(_UPLOAD_NOTE) == 1, bodies[0]
+        assert "客户「甲」的改动还没保存，退出就丢了。" in bodies[0]
+        assert not ev.isAccepted() and task.isRunning() and cleaned == []
+    finally:
+        del customers.unsaved_reason
+        _finish(task, release)
+
+
+# ── 2026-09-27 第二轮 S7 第二轮复核 #124：重新生成复盘时点 × 也要问 ──────────────────────────
+# 它退出不会被中断（同步一次请求），而是等它做完——最多 `timeout.rerun_s`（缺省 180 秒）。原先 × 不问：
+# 窗口一藏，进程在后台等上几分钟，人以为已经关了、马上重开（程序没有单实例闸门），新进程里没有
+# 「这一场正在重新生成」的按住，那颗键亮着，再点一次就是同一场跑两轮。现在任务举 `asks_on_quit`，
+# × 按 `brain_tasks.asking_tasks()` 问，确认框里就是它自带的那句。起**真的**后台任务、job 不看中断标志。
+
+def _running_rerun(done: list):
+    """起一条真 BrainTask，同重新生成复盘：**不看中断标志**（一次同步请求打断不了），放行了才做完。"""
+    import threading
+    import time
+
+    from activity.brain_tasks import BrainTask
+
+    release = threading.Event()
+
+    def job(client, cancel, progress):
+        while not release.is_set():
+            time.sleep(0.01)
+        done.append("做完了")
+        return "做完了"
+
+    class _Fake:
+        def close(self):
+            pass
+
+    task = BrainTask(job, client_factory=_Fake, label="正在重新生成复盘", writes=True,
+                     quit_note=_RERUN_NOTE, asks_on_quit=True)
+    task.start()
+    assert _wait_until(task.isRunning)
+    return task, release
+
+
+def test_closing_by_the_title_bar_mid_rerun_asks_first(monkeypatch) -> None:
+    """× 时正在重新生成复盘：问一次，说的就是它自带那句（等它做完、最多约 3 分钟、下次打开刷新看看）。
+    人点取消：窗不关、任务不被打断；人点退出：照常收尾，**等它做完**（不是打断），然后才关。"""
+    import threading
+    import time
+
+    from PySide6.QtGui import QCloseEvent
+
+    from activity import brain_tasks
+    from ui.widgets import confirm_dialog
+
+    bodies, done = [], []
+    monkeypatch.setattr(confirm_dialog, "ask",
+                        lambda parent, title, body, **kw: bodies.append(body) or False)
+    win = _window()
+    win._closing_from_window_system = lambda event: True             # noqa: SLF001
+    task, release = _running_rerun(done)
+    # 兜底：× 不问（改之前的写法）就直接进 `wait_all(None)` 等它做完，而它不看中断标志——
+    # 没有这一道，那种写法下这条用例会把整轮 pytest 挂住，而不是判红
+    safety = threading.Timer(5.0, release.set)
+    safety.start()
+    try:
+        assert win._unsaved_reasons() == []                          # noqa: SLF001 - 没有草稿
+        assert brain_tasks.interrupting_tasks() == []                # 它不会被中断……
+        ev = QCloseEvent()
+        win.closeEvent(ev)
+        assert len(bodies) == 1, "× 时正在重新生成复盘，却一句没问就关了"
+        assert bodies[0] == _RERUN_NOTE + "\n\n是否确认退出软件？", bodies[0]
+        assert bodies[0].count("正在重新生成复盘") == 1 and "退出就丢了" not in bodies[0]
+        assert not ev.isAccepted(), "人点了取消，窗还是关了"
+        assert task.isRunning() and not task.isInterruptionRequested(), "人点了取消，却已经开始收尾"
+        assert not win._eye_ctl._disposed                              # noqa: SLF001
+
+        # 人点「退出」：照常收尾——等它做完再关（job 不看中断标志，放行之前 closeEvent 一直等着）
+        monkeypatch.setattr(confirm_dialog, "ask",
+                            lambda parent, title, body, **kw: bodies.append(body) or True)
+        timer = threading.Timer(0.3, release.set)
+        timer.start()
+        started = time.monotonic()
+        ev = QCloseEvent()
+        win.closeEvent(ev)
+        waited = time.monotonic() - started
+        timer.join(5)
+        assert ev.isAccepted() and len(bodies) == 2, bodies
+        assert task.isFinished() and done == ["做完了"], "退出时没等重新生成做完"
+        assert waited >= 0.2, f"没等它做完就关了（只等了 {waited:.2f} 秒）"
+    finally:
+        safety.cancel()
+        _finish(task, release)
+
+
+def test_menu_exit_mid_upload_still_asks_once(monkeypatch) -> None:
+    """菜单「退出」问过了，关窗那一下不因为上传再问第二遍（`_exit_confirmed` 挡着）。"""
+    from activity import brain_tasks
+    from ui.widgets import confirm_dialog
+
+    bodies, cleaned = [], []
+    monkeypatch.setattr(brain_tasks, "wait_all", lambda ms=3000: True)
+    monkeypatch.setattr(confirm_dialog, "ask",
+                        lambda parent, title, body, **kw: bodies.append(body) or True)
+    win = _window()
+    win._closing_from_window_system = lambda event: True             # noqa: SLF001
+    task, release = _running_task(cleaned, label="正在上传录音", writes=True,
+                                  quit_note=_UPLOAD_NOTE, interrupts_on_quit=True)
+    try:
+        win._confirm_exit()                                          # noqa: SLF001
+        assert len(bodies) == 1 and _UPLOAD_NOTE in bodies[0], bodies
+    finally:
+        _finish(task, release)
+
+
 def test_a_close_from_our_own_code_never_pops_a_question(monkeypatch) -> None:
     """代码里调的 close()（用例、conftest 会话收尾挨个关窗、QApplication.quit）不许弹模态：
     没人点，进程就卡死在那儿（2026-09-25 实测：收尾关一扇带草稿的主窗口，整轮 pytest 挂住）。
@@ -428,7 +738,7 @@ def test_menu_exit_asks_once_not_twice(monkeypatch) -> None:
     from ui.widgets import confirm_dialog
 
     bodies = []
-    monkeypatch.setattr(brain_tasks, "busy_reason", lambda: "")
+    monkeypatch.setattr(brain_tasks, "busy_quit_note", lambda: "")
     monkeypatch.setattr(brain_tasks, "wait_all", lambda ms=3000: True)
     monkeypatch.setattr(confirm_dialog, "ask",
                         lambda parent, title, body, **kw: bodies.append(body) or True)
@@ -476,7 +786,7 @@ def test_exit_confirmation_shows_a_tagged_customer_name_literally(monkeypatch) -
         seen.append((label.textFormat(), label.text()))
         return 0
 
-    monkeypatch.setattr(brain_tasks, "busy_reason", lambda: "")
+    monkeypatch.setattr(brain_tasks, "busy_quit_note", lambda: "")
     monkeypatch.setattr(ConfirmDialog, "exec", fake_exec)
     win = _window()
     win._pages["customers"].unsaved_reason = lambda: "客户「<b>重点</b>」的改动还没保存"  # noqa: SLF001

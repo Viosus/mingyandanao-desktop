@@ -1,8 +1,40 @@
 # -*- coding: utf-8 -*-
 """「会话记录」页（activity/meetings_activity.py）离屏测：假 client，一次都不连服务器（2026-09-25 P8a）。
 
-照 spec §12 `test_visits_page_offscreen` 那一行逐项写（去掉这一版不做的上传、团队共享两组），
-外加三条：断网时说原因不说「还没有」、`team` / `focus: upload` 回实话、空列表上的「···」菜单不抛。
+照 spec §12 `test_visits_page_offscreen` 那一行逐项写，外加：断网时说原因不说「还没有」、
+空列表上的「···」菜单不抛。
+
+2026-09-27 第二轮 S7（P8b）补上当时没做的三组，逐条对着设计稿的验收项：
+- 上传录音：建场 → 上传 seq 0 → 提交、预检零请求、「停止」与收拾空记录、同一时间一段、
+  上传中的那一场动作一律拒、传成了不把人拽回来；
+- 重新生成复盘：闸在客户端（状态 / 存放 / 笔记）、确认框、失败场先看转写、200 + failed 是失败、
+  超时说「不确定」并重读、409 原话；
+- 团队共享：只给管理员摆、非管理员零请求、分页、403 原话无重试、只读纯文字、跟着客户筛、换账号清空。
+假 client 的上传能用 `upload_gate`（一个 Event）卡住：卡着时每 10 毫秒看一次 `cancel()`，造「正在传」。
+
+2026-09-27 S7 复核之后（文件末尾一段）：修过的每一条都先在修之前的代码上红过；只补用例的那几条
+（进度刷新留「停止」、写在保存时不重新生成、连点只发一次、只存手机的场、团队 403 无重试、管理员判据本身、
+上传结果不拽人、不预挂客户筛选、停掉的空记录不摆回去）逐条拿源码变异核过能逮住。假 client 多了三样：
+`gated_progress`（卡着时也报进度）、`upload_ignores_cancel`（请求体已经发完那一刻）、团队共享列表的
+limit 跟服务器一样超过 200 回 400。
+
+2026-09-27 S7 二次复核之后（文件最末一段）：行为上的修正每条都先拿修之前的页面代码跑过、是红的
+（按住从发出去那一刻记状态、请求没出去不算不确定、按住按账号记、退出要问、停止之后换那句话、登出时的上传、
+团队共享不缩水……）；只补钉子的四条（列表 / 详情各自放开按住、换账号时晚到的建场与查转写）拿源码变异核过能逮住。
+
+2026-09-27 S7 三次复核之后（文件最末一段）：留下的话盖不住没取回来、登录回来只留结果、正在重新生成时改目的、
+重新生成只作废开着的那一场、「加载更多」重试成了摘掉旧错、先登出再换账号带走上一个账号的结果、停止之后卡片与详情换说法、
+筛着上传先不筛、`focus: upload` 不在 apply_params 里弹窗、结果说在人眼前那一处——每条都拿「只撤掉那一处修正」的源码变异
+跑过、是红的；下限那条（#201）换成配置收得下的值，页面那一道下限删了会红。
+
+2026-09-27 S7 四次复核之后（文件最末一段）：录音其实在服务器上时不说「没传成」、重新生成的结果在登录失效期间回来、
+登出那一刻正说着的结果不被顶掉、手上有记录时登录回来摘掉「上传不了」、播放录音写出缓存文件夹——五条都先在修之前的
+代码上跑过、是红的。
+
+2026-09-27 S7 五次复核之后（文件最末一段）：登录着的时候没成的那一句（上传 kept / deleted、重新生成 409，列表与详情上）
+也记成结果——人不在的时候说的，随后登出、登录回来、换账号、人不在时登录也没了，都不被身份失效那句顶掉；它按错误摆的
+「去设置登录」登录着的时候照样在，同一个人登录回来才摘。把记法换回四格（源码变异）时没成的 17 格全红、成了的照绿；
+登录回来那一路换回只认身份失效那句时，摘键那条红。
 """
 
 from __future__ import annotations
@@ -26,16 +58,19 @@ from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 
 from activity import brain_tasks  # noqa: E402
+from activity import meetings_activity as ma  # noqa: E402
 from activity.meetings_activity import (  # noqa: E402
     EMPTY_TEXT,
     FINISH_DONE,
     MeetingsActivity,
-    TEAM_NOT_READY,
-    UPLOAD_NOT_READY,
 )
-from bll.brain import present  # noqa: E402
-from bll.brain.errors import EXPIRED_MSG, TIMEOUT_MSG, BrainError  # noqa: E402
+from bll.brain import audio_sniff, present  # noqa: E402
+from bll.brain import upload as brain_upload  # noqa: E402
+from bll.brain.errors import CANCELLED_MSG, EXPIRED_MSG, TIMEOUT_MSG, BrainError  # noqa: E402
+from bll.brain import errors as brain_errors  # noqa: E402
 from bll.brain.models import (  # noqa: E402
+    ArchiveDetail,
+    ArchivePage,
     Attachment,
     Card,
     Customer,
@@ -166,6 +201,31 @@ class FakeClient:
         self.detail_error: Any = None
         #: 列表按 offset 额外慢多少秒（造「整页读取还在路上、加载更多那一页先回来」）
         self.slow_offsets: Dict[int, float] = {}
+        # ---- 2026-09-27 S7：上传录音 / 重新生成复盘 / 团队共享 ----
+        #: 取详情、删除时带的等待秒数（上传失败收拾空记录只等 10 秒）：(方法, 编号, timeout)
+        self.timeouts: List[tuple] = []
+        #: 新建出来的那一场的编号
+        self.next_id = 90
+        self.create_error: Any = None
+        #: 上传一律抛这个错；`upload_arrived` 为真时先把 has_audio 置上再抛（录音其实到了）
+        self.upload_error: Any = None
+        self.upload_arrived = False
+        #: 置了就卡住上传，直到 set()；卡着时每 10 毫秒看一次 cancel()，为真就抛 cancelled
+        self.upload_gate: Any = None
+        #: 卡着的时候也照真上传那样报进度（每 10 毫秒一次；空 = 不报，缺省）：钉「进度一刷新，停止键不能没」
+        self.gated_progress = ""
+        #: True：卡着的时候不看 cancel()（造「请求体已经发完、只差服务器回话」那一刻按了停 / 退出）
+        self.upload_ignores_cancel = False
+        self.finish_error: Any = None
+        self.rerun_error: Any = None
+        self.rerun_result: Any = None
+        #: 各场的转写（没给的回 SEGMENTS）
+        self.transcripts: Dict[int, list] = {}
+        self.archive_items: List[dict] = []
+        #: 团队共享的总数（None = 按条目数算）
+        self.archive_total: Any = None
+        self.archive_error: Any = None
+        self.archive_details: Dict[int, dict] = {}
 
     def close(self) -> None:
         pass
@@ -197,8 +257,9 @@ class FakeClient:
         self._hit("list_meetings", self.slow_offsets.get(int(offset), 0.0))
         return MeetingPage.from_api({"items": page, "total": total})
 
-    def get_meeting(self, mid):
+    def get_meeting(self, mid, timeout=None):
         self.calls.append(("get_meeting", mid))
+        self.timeouts.append(("get_meeting", mid, timeout))
         if self.detail_error is not None:
             raise self.detail_error
         queue = self.detail_queue.get(mid)
@@ -218,7 +279,8 @@ class FakeClient:
 
     def get_transcript(self, mid):
         self.calls.append(("get_transcript", mid))
-        return [Segment.from_api(x) for x in SEGMENTS]
+        self._hit("get_transcript")
+        return [Segment.from_api(x) for x in self.transcripts.get(mid, SEGMENTS)]
 
     def minutes_text(self, mid):
         self.calls.append(("minutes_text", mid))
@@ -247,8 +309,9 @@ class FakeClient:
         self._touch_summary(mid, d)
         return MeetingDetail.from_api(d)
 
-    def delete_meeting(self, mid):
+    def delete_meeting(self, mid, timeout=None):
         self.calls.append(("delete_meeting", mid))
+        self.timeouts.append(("delete_meeting", mid, timeout))
         self._hit("delete_meeting")
         if self.delete_error is not None:
             raise self.delete_error
@@ -261,8 +324,87 @@ class FakeClient:
 
     def finish_meeting(self, mid):
         self.calls.append(("finish_meeting", mid))
+        if self.finish_error is not None:
+            raise self.finish_error
         self._touch_summary(mid, {"status": "transcribing"})
         return "transcribing"
+
+    # ---- 上传录音 / 重新生成复盘（2026-09-27 S7）----
+
+    def create_meeting(self, **kw):
+        self.calls.append(("create_meeting", {k: v for k, v in kw.items() if v is not None}))
+        if self.create_error is not None:
+            raise self.create_error
+        mid = self.next_id
+        self.next_id += 1
+        row = _base(mid, mode=kw.get("mode"), segment_kind=kw.get("segment_kind"), status="recording",
+                    share_state="private", has_audio=False, audio_sha256=None,
+                    started_at="2026-09-27 09:00:00", ended_at=None, customer_id=None,
+                    customer_name=None, contact_id=None, contact_name=None, visit_purpose=None,
+                    conversation_kind=None, title=None)
+        self.summaries.insert(0, row)
+        self.total += 1
+        return MeetingDetail.from_api(dict(row))
+
+    def upload_audio(self, mid, path, *, chunk_seq=0, cancel=None, progress=None):
+        self.calls.append(("upload_audio", mid, path, chunk_seq))
+        self._hit("upload_audio")
+        gate = self.upload_gate
+        if gate is not None:
+            while not gate.is_set():
+                if not self.upload_ignores_cancel and cancel is not None and cancel():
+                    raise BrainError("cancelled", CANCELLED_MSG)
+                if self.gated_progress and progress is not None:
+                    progress(self.gated_progress)
+                time.sleep(0.01)
+        if self.upload_error is not None:
+            if self.upload_arrived:
+                self._touch_summary(mid, {"has_audio": True})
+            raise self.upload_error
+        self._touch_summary(mid, {"has_audio": True})
+        if progress is not None:
+            progress("正在上传录音（1 MB / 2 MB）")
+        return {"ok": True, "received_chunks": 1, "share_state": "private"}
+
+    def rerun_debrief(self, mid, use_attachments=True):
+        self.calls.append(("rerun_debrief", mid, use_attachments))
+        self._hit("rerun_debrief")
+        if self.rerun_error is not None:
+            raise self.rerun_error
+        if self.rerun_result is not None:
+            d = dict(self.rerun_result)
+        else:
+            d = dict(self.details.get(mid) or next(s for s in self.summaries if s["id"] == mid))
+            d.update(status="analyzed", fail_reason=None)
+        self.details[mid] = d
+        self._touch_summary(mid, d)
+        return MeetingDetail.from_api(dict(d))
+
+    # ---- 团队共享（archive）----
+
+    def list_archive(self, customer_id=None, date_from=None, date_to=None, limit=None, offset=0):
+        self.calls.append(("list_archive", {"customer_id": customer_id, "limit": limit,
+                                            "offset": offset}))
+        if self.archive_error is not None:
+            raise self.archive_error
+        # 跟真服务器一样校验（`routers/archive.py` 的 `_LIMIT_MAX`：一次最多 200 场，超了回 400）
+        if limit is not None and not 1 <= int(limit) <= 200:
+            raise BrainError("invalid", "limit 须为 1 到 200 之间的整数", status=400)
+        rows = [dict(x) for x in self.archive_items
+                if customer_id is None or x.get("customer_id") == customer_id]
+        page = rows[offset:offset + (limit or 50)]
+        total = len(rows) if self.archive_total is None else self.archive_total
+        self._hit("list_archive")
+        return ArchivePage.from_api({"items": page, "total": total})
+
+    def get_archive(self, mid):
+        self.calls.append(("get_archive", mid))
+        if self.archive_error is not None:
+            raise self.archive_error
+        d = self.archive_details.get(mid)
+        if d is None:
+            raise BrainError("not_found", "这场共享记录不存在", status=404)
+        return ArchiveDetail.from_api(dict(d))
 
     def set_card(self, mid, card_id, *, resolved=None, acknowledged=None):
         self.calls.append(("set_card", mid, card_id, resolved))
@@ -362,18 +504,6 @@ def test_blocked_network_shows_the_reason_not_an_empty_list() -> None:
     assert "还没有" not in msg
     assert page.list_widget().cards() == []
     assert page.count_text() == ""                 # 列不出就不写数
-
-
-def test_team_and_upload_params_tell_the_truth() -> None:
-    page, fake = _page()
-    said = page.apply_params({"team": True})
-    assert said.startswith(TEAM_NOT_READY.rstrip("。"))
-    said = page.apply_params({"focus": "upload"})
-    assert "上传录音这一版还没做" in said and "手机上录和传" in said
-    assert UPLOAD_NOT_READY.startswith("上传录音这一版还没做")
-    # 标题行上没有「上传录音」，也没有「我的 / 团队共享」
-    texts = [b.text() for b in page.findChildren(QPushButton)]
-    assert "上传录音" not in texts and "团队共享" not in texts
 
 
 def test_card_menu_on_an_empty_list_does_not_raise() -> None:
@@ -578,7 +708,7 @@ def test_detail_renders_every_block_from_a_contract_shaped_fixture() -> None:
                   "资料不全：交货地址", "（本节暂无内容）", "【异议】嫌贵", "客户确认用超白"):
         assert piece in joined, piece
     assert "未提供" in texts                             # 没谈到的写「未提供」
-    assert "重新生成复盘" not in joined                   # 这一版没有这颗键，不许指向它
+    assert "重新生成复盘" in joined                       # 2026-09-27 S7：已复盘的场摆这颗键
     assert not _offenders([("详情", t) for t in texts]), _offenders([("详情", t) for t in texts])
     # 过程提醒里不再重复录单前检查列过的缺漏 / 风险
     alerts_idx = texts.index("过程提醒")
@@ -793,7 +923,8 @@ def test_info_purpose_patch_says_the_recap_is_not_recomputed(monkeypatch) -> Non
     assert page.wait_idle(5000)
     assert ("patch_meeting", 11, {"visit_purpose": "需求洽谈"}) in fake.calls
     msg = page.detail_state().message()
-    assert "改了之后复盘不会自动重算" in msg and "重新生成" not in msg
+    # 2026-09-27 S7 起有了「重新生成复盘」，这句话指得到那颗键了（`present.KIND_CHANGED_NOTE`）
+    assert "改了之后复盘不会自动重算" in msg and "重新生成复盘" in msg
     assert seen["kw"]["current"] == "报价跟进" and seen["kw"]["clear_text"] == "清除标注"
     assert "需求洽谈" in seen["options"]
     assert any("需求洽谈" in t for t in page.detail_widget().visible_texts())
@@ -940,20 +1071,27 @@ def _dirty_labels(root) -> list:
             for lab in root.findChildren(QLabel) if "重点" in lab.text()]
 
 
-def test_whole_page_text_is_plain() -> None:
-    """列表 + 详情（三个页签）+ 本场信息小窗 + 菜单，全部过铁律 5 的扫描。
+def test_whole_page_text_is_plain(monkeypatch) -> None:
+    """列表 + 详情（三个页签）+ 本场信息小窗 + 菜单，外加团队共享的列表与一场的总结
+    （2026-09-27 S7），全部过铁律 5 的扫描。
 
     主题与客户名喂的是脏数据（emoji、`**`、`<b>`）：界面上不许出现违规字符，
     显示服务器文字的标签一律按纯文字摆（`<b>` 不许被当成加粗渲染）。
+    团队共享的总结正文在 QPlainTextEdit 里，`_visible_texts` 不读它的正文，单独加一段扫。
     """
     from tests.test_plain_text_ui import _offenders, _visible_texts
 
+    monkeypatch.setattr(MeetingsActivity, "_detect_admin", lambda self: True)
     fake = FakeClient()
     for s in fake.summaries:
         s["title"] = DIRTY
         if s.get("customer_name"):
             s["customer_name"] = DIRTY
     fake.details[11] = dict(DETAIL_11, title=DIRTY, customer_name=DIRTY, contact_name=DIRTY)
+    fake.archive_items = [_archive(7, title=DIRTY, customer_name=DIRTY, tags=[DIRTY, "交期"],
+                                   salesperson_username=DIRTY)]
+    fake.archive_details[7] = {"item": fake.archive_items[0], "summary_text": DIRTY_SUMMARY,
+                               "audio_url": "/api/meetings/7/audio"}
     page, fake = _loaded(fake)
     page.apply_params({"customer_id": 1, "customer_name": DIRTY})
     assert page.wait_idle(5000)
@@ -973,11 +1111,24 @@ def test_whole_page_text_is_plain() -> None:
     dlg.reject()
     menu = page.show_card_menu(11)
     found += [("菜单", a.text()) for a in menu.actions()] + [("菜单", a.toolTip()) for a in menu.actions()]
+    # 团队共享：列表（客户筛选跟着过去）与一场的总结
+    page.show_list()
+    page.show_view("team")
+    assert page.wait_idle(5000)
+    assert page.team_list_widget().card_for(7) is not None
+    found += _visible_texts(page)
+    shown += _dirty_labels(page)
+    page.open_archive(7)
+    assert page.wait_idle(5000)
+    view = page.team_detail_widget()
+    assert view.detail() is not None
+    found += _visible_texts(page) + [("总结", view.summary_text())]
+    shown += _dirty_labels(page)
     assert not _offenders(found), "\n".join(_offenders(found))
     assert any("<b>" in t for _w, t in found)           # 脏数据确实摆上去了（照原样当字显示）
     names = {name for name, _plain, _text in shown}
     for name in ("visitCardTitle", "visitCardSub", "visitDetailTitle", "visitFilterNote",
-                 "visitInfoValue"):
+                 "visitInfoValue", "archiveCardTitle"):
         assert name in names, name
     rich = [(name, text) for name, is_plain, text in shown if not is_plain]
     assert not rich, rich
@@ -1869,3 +2020,2596 @@ def test_the_poll_expired_message_names_the_refresh_button_by_its_real_name() ->
         assert set(named) == {btn.accessibleName()}, named
     finally:
         page.close()
+
+
+# ── 2026-09-27 第二轮 S7（P8b）：上传录音 / 重新生成复盘 / 团队共享 ─────────────────────
+
+from ui.widgets.brain.visit_detail import (  # noqa: E402
+    FAILED_RERUN_HINT,
+    IMPORTED_STUCK_NOTE,
+    RERUN_HELD_HINT,
+    RERUN_HELD_TIP,
+    RERUN_TIP,
+)
+from ui.widgets.brain.visit_list import UPLOADING_TIP  # noqa: E402
+
+#: 团队共享总结的原文：服务器拼的 Markdown，再掺上 emoji 与 HTML（R3#5 / R3#6 那种脏数据）
+DIRTY_SUMMARY = "# 记录 #7\n> 免责：AI 整理，仅供参考\n## 纪要\n- [x] 回电 ✅\n- [ ] **发报价** <b>b</b>"
+
+
+def _archive(mid: int, **kw: Any) -> Dict[str, Any]:
+    """团队共享列表的一项（`meeting_share.archive_item` 的形状：键是 meeting_id，不是 id）。"""
+    d = {"meeting_id": mid, "started_at": "2026-09-20 10:00:00", "customer_id": 1,
+         "customer_name": "山东冠鲁", "salesperson_username": "sales02", "duration_text": "3 小时",
+         "has_audio": True, "summary_chars": 320, "order_ids": [],
+         "shared_at": "2026-09-21 09:30:00", "title": f"共享的第 {mid} 场", "tags": ["交期"]}
+    d.update(kw)
+    return d
+
+
+def _wav(tmp_path: Path, name: str = "录音.wav") -> str:
+    """一段文件头像 wav 的「录音」（服务器只看前 16 个字节）。"""
+    p = tmp_path / name
+    p.write_bytes(b"RIFF" + b"\x24\x00\x00\x00" + b"WAVEfmt " + b"\x00" * 64)
+    return str(p)
+
+
+def _pick_kind(monkeypatch, kind: str = "phone") -> list:
+    """选录音类型那扇窗替人选 `kind`，并记下它是怎么被弹的（标题、选项、说明）。"""
+    seen: list = []
+
+    def fake_choose(parent, title, options, **kw):
+        seen.append((title, list(options), kw))
+        return kind
+
+    monkeypatch.setattr(ChoiceDialog, "choose", staticmethod(fake_choose))
+    return seen
+
+
+def _admin(monkeypatch, value: bool = True) -> dict:
+    """是不是运营管理账号：`state["admin"]` 改了之后，下一次重判就按新的算。"""
+    state = {"admin": value}
+    monkeypatch.setattr(MeetingsActivity, "_detect_admin", lambda self: state["admin"])
+    return state
+
+
+def _upload_steps(fake: FakeClient) -> list:
+    return [c for c in fake.calls if c[0] in ("create_meeting", "upload_audio", "finish_meeting")]
+
+
+# ---- 上传录音 ----
+
+def test_upload_flow_creates_uploads_finishes_and_opens_the_new_record(tmp_path, monkeypatch) -> None:
+    seen = _pick_kind(monkeypatch, "phone")
+    page, fake = _loaded()
+    page.show()
+    path = _wav(tmp_path)
+    assert page.start_upload(path) == ma.UPLOAD_STARTED
+    assert page.wait_idle(8000)
+    assert _upload_steps(fake) == [("create_meeting", {"mode": "imported", "segment_kind": "phone"}),
+                                   ("upload_audio", 90, path, 0), ("finish_meeting", 90)]
+    assert "delete_meeting" not in fake.names()
+    assert page.list_state().message() == ma.UPLOAD_DONE
+    assert page.current_view() == "detail" and page._detail_mid == 90        # noqa: SLF001
+    # 打开之后在那一场上接着说（三次复核 #17：列表那一句这时藏在后面）
+    assert page.detail_state().message() == ma.UPLOAD_DONE
+    assert page.poll_active()                           # 新的那一场在转写中：盯着
+    assert page.uploading_ids() == set() and not page.upload_running()
+    assert page.upload_button().toolTip() == ma.UPLOAD_TIP
+    # 选类型那扇窗：与 Win7 排查脚本建的是同一份字
+    title, options, kw = seen[0]
+    assert title == ma.UPLOAD_KIND_TITLE and options == list(ma.UPLOAD_KIND_OPTIONS)
+    assert kw["prompt"] == ma.UPLOAD_KIND_PROMPT and kw["note"] == "文件：录音.wav"
+    dlg = ma.upload_kind_dialog(None, path)
+    assert dlg.values() == ["in_person", "phone"] and dlg.labels() == ["当面谈话", "电话录音"]
+    dlg.deleteLater()
+    page.hide()
+
+
+def test_upload_param_when_offline_says_why() -> None:
+    """conftest 断了网：`focus: upload` 说原因，不弹窗、不起任务。"""
+    page = MeetingsActivity()
+    page._exec_dialogs = False                          # noqa: SLF001
+    said = page.apply_params({"focus": "upload"})
+    assert said.startswith(ma.UPLOAD_CANT_PREFIX + "测试不联网")
+    assert page.list_state().message().startswith(ma.UPLOAD_CANT_PREFIX + "测试不联网")
+    assert not page.upload_running() and not page._tasks  # noqa: SLF001
+
+
+def test_upload_precheck_refuses_bad_files_with_zero_requests(tmp_path, monkeypatch) -> None:
+    from bll.brain.settings import settings_from
+
+    seen = _pick_kind(monkeypatch)
+    page, fake = _page()
+    text = tmp_path / "说明.mp3"                          # 后缀像录音，文件头是文字
+    text.write_text("这不是录音，是一段文字。", encoding="utf-8")
+    said = page.start_upload(str(text))
+    assert said == ma.UPLOAD_CANT_PREFIX + audio_sniff.UNKNOWN_FORMAT_MSG
+    assert page.list_state().message() == said
+    empty = tmp_path / "空.wav"
+    empty.write_bytes(b"")
+    assert page.start_upload(str(empty)) == ma.UPLOAD_CANT_PREFIX + brain_upload.FILE_EMPTY_MSG
+    gone = str(tmp_path / "不存在.wav")
+    assert page.start_upload(gone) == ma.UPLOAD_CANT_PREFIX + brain_upload.FILE_MISSING_MSG
+    monkeypatch.setattr(ma, "_settings", lambda: settings_from({"upload": {"max_bytes": 20}}))
+    big = page.start_upload(_wav(tmp_path))
+    assert big.startswith(ma.UPLOAD_CANT_PREFIX + "这个录音文件有") and "超过单次上传上限" in big
+    # 没给文件、又不弹窗（测试）：照实说没选
+    assert ma.UPLOAD_NO_FILE in page.apply_params({"focus": "upload"})
+    assert fake.calls == [] and seen == []              # 一次请求都没发、类型窗都没弹
+    assert not page.upload_running()
+
+
+def test_upload_shows_a_stop_button_and_cancel_cleans_up(tmp_path, monkeypatch) -> None:
+    _pick_kind(monkeypatch, "in_person")
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    # 真上传每过一块就报一次进度：「停止」还挂在屏幕上的那段时间里就得有进度进来（S7 复核 34：
+    # 原先的假上传只在闸门打开之后才报进度，进度把「停止」刷掉的回归照样全绿）
+    fake.gated_progress = "正在上传录音（1 MB / 99 MB）"
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    assert page.upload_running()
+    st = page.list_state()
+    assert st.is_loading() and st.action_text() == ma.UPLOAD_STOP_ACTION == "停止"
+    assert _spin(lambda: st.message() == fake.gated_progress)
+    assert st.is_loading() and st.action_text() == ma.UPLOAD_STOP_ACTION   # 进度换了字，键还在
+    st.trigger_action()
+    assert st.message() == ma.UPLOAD_STOPPING and st.action_text() == ""
+    assert page.wait_idle(8000)
+    assert ("delete_meeting", 90) in fake.calls
+    assert ("delete_meeting", 90, brain_upload.CLEANUP_TIMEOUT_S) in fake.timeouts
+    assert "finish_meeting" not in fake.names() and ("get_meeting", 90) not in fake.calls
+    msg = st.message()
+    assert msg.startswith(ma.UPLOAD_STOPPED_PREFIX) and brain_upload.CLEANED_DELETED in msg
+    assert st.action_text() == ""
+    assert page.list_widget().card_for(90) is None      # 删掉的那场不摆回去
+    assert not page.upload_running() and page.uploading_ids() == set()
+
+
+def test_upload_failure_message_names_the_cleanup(tmp_path, monkeypatch) -> None:
+    _pick_kind(monkeypatch)
+    too_big = "这段录音超过单次上传上限 200 MB，请把录音切成更小的片段分次上传"
+    fake = FakeClient()
+    fake.upload_error = BrainError("invalid", too_big, status=400)
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert page.wait_idle(8000)
+    msg = page.list_state().message()
+    assert msg.startswith(ma.UPLOAD_FAILED_PREFIX + too_big), msg
+    assert brain_upload.CLEANED_DELETED in msg
+    assert page.list_state().action_text() == ""        # 不给重试：重传要重新选文件
+    assert ("get_meeting", 90) in fake.calls and ("delete_meeting", 90) in fake.calls
+    assert ("get_meeting", 90, brain_upload.CLEANUP_TIMEOUT_S) in fake.timeouts
+    assert "finish_meeting" not in fake.names()
+    assert page.list_widget().card_for(90) is None
+    # 上传报了超时，可服务器其实收下了录音（重读 has_audio 为真）：不删，改为直接提交生成复盘
+    fake2 = FakeClient()
+    fake2.upload_error = BrainError("timeout", TIMEOUT_MSG)
+    fake2.upload_arrived = True
+    page2, fake2 = _loaded(fake2)
+    page2.start_upload(_wav(tmp_path, "b.wav"))
+    assert page2.wait_idle(8000)
+    assert "delete_meeting" not in fake2.names() and ("finish_meeting", 90) in fake2.calls
+    msg2 = page2.list_state().message()
+    assert brain_upload.KEPT_AUDIO_ARRIVED.format(mid=90) in msg2 and ma.UPLOAD_DONE in msg2
+    assert page2.list_widget().card_for(90) is not None
+
+
+def test_upload_result_does_not_pull_the_user_back(tmp_path, monkeypatch) -> None:
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    page.open_meeting(11)                               # 上传途中人点开了别的一场
+    assert _spin(lambda: page.detail_widget().meeting() is not None)
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert page.current_view() == "detail" and page._detail_mid == 11        # noqa: SLF001
+    note = page._list_note                              # noqa: SLF001 - 结果说在列表上，回去就看得到
+    assert note[0] == "message" and note[1] == ma.UPLOAD_DONE
+
+
+def test_uploading_record_is_marked_and_refuses_actions(tmp_path, monkeypatch) -> None:
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: page.list_widget().card_for(90) is not None)   # 建好就安静地重取、摆出来
+    card = page.list_widget().card_for(90)
+    assert card.status_text() == "上传中" and card.is_uploading()
+    menu = page.show_card_menu(90)
+    acts = [a for a in menu.actions() if not a.isSeparator()]
+    assert len(acts) == 4 and all(not a.isEnabled() and a.toolTip() == UPLOADING_TIP for a in acts)
+    page.delete(90)
+    assert UPLOADING_TIP in page.list_state().message()
+    for act in (page.play, page.finish, page.rerun):
+        act(90)
+        assert UPLOADING_TIP in page.list_state().message()
+    page.run_info_action("share", 90)
+    assert UPLOADING_TIP in page.list_state().message()
+    for name in ("delete_meeting", "download_audio", "finish_meeting", "rerun_debrief", "set_share"):
+        assert name not in fake.names(), name
+    # 点进去看：详情上也标「上传中」，生成 / 删除灰着（服务器上它这会儿确实还没录音）
+    page.open_meeting(90)
+    assert _spin(lambda: page.detail_widget().meeting() is not None)
+    d = page.detail_widget()
+    assert d.is_uploading() and not d.action_button("删除这场录音").isEnabled()
+    # 抬头那两颗也灰着、说为什么（复核 #38：点了页面只会回「还在上传」，别让它看着能点）
+    links = [d.head_link("关联客户"), d.head_link("本场信息")]
+    assert all(b is not None for b in links)
+    assert all(not b.isEnabled() and b.toolTip() == UPLOADING_TIP for b in links)
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert not d.is_uploading() and page.uploading_ids() == set()
+    assert d.meeting().status == "transcribing"           # 传完重读了开着的这一场
+    info = d.head_link("本场信息")                         # 传完页面放开名单，抬头当场放开
+    assert info is not None and info.isEnabled() and info.toolTip() != UPLOADING_TIP
+    link = d.head_link("关联客户")
+    assert link is None or link.isEnabled()
+
+
+def test_a_second_upload_while_one_runs_is_refused(tmp_path, monkeypatch) -> None:
+    seen = _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    assert page.start_upload(_wav(tmp_path)) == ma.UPLOAD_STARTED
+    assert _spin(lambda: 90 in page.uploading_ids())
+    assert page.upload_button().isEnabled() and page.upload_button().toolTip() == ma.UPLOAD_RUNNING_TIP
+    # 别的动作结果盖掉了「正在上传」那一句（连「停止」）；再点「上传录音」把它挂回来，不开第二段
+    page._list_say("已删除这场录音。")                   # noqa: SLF001
+    assert page.list_state().action_text() == ""
+    assert page.start_upload(_wav(tmp_path, "b.wav")) == ma.UPLOAD_ONE_AT_A_TIME
+    assert page.list_state().is_loading() and page.list_state().action_text() == "停止"
+    assert fake.names().count("create_meeting") == 1 and len(seen) == 1
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert not page.upload_running() and page.upload_button().toolTip() == ma.UPLOAD_TIP
+
+
+def test_quit_notes_say_what_happens_to_an_upload_and_a_rerun(tmp_path, monkeypatch) -> None:
+    """退出确认框：上传会被中断、删空记录、最多等十几秒（「写不打断」的有意例外）；
+    重新生成复盘会等它做完（最多约 3 分钟）。两句都由任务自带（`quit_note`），壳层照拼。
+    十几秒 = 一秒上下停下正在发的那一块 + 最多 10 秒收拾空记录（S7 复核 4 / 5：写死「最多等 10 秒」是
+    只算了后一段）。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    note = brain_tasks.busy_quit_note()
+    assert note == ma.UPLOAD_QUIT_NOTE
+    for piece in ("中断", "删掉", "最多等十几秒"):
+        assert piece in note, piece
+    assert "10 秒" not in note and "等它做完" not in note
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert brain_tasks.busy_quit_note() == ""
+    fake.started["rerun_debrief"] = threading.Event()
+    fake.delay["rerun_debrief"] = 0.5
+    _open(page, 11)
+    page.rerun(11)
+    assert _spin(lambda: fake.started["rerun_debrief"].is_set())
+    assert brain_tasks.busy_quit_note() == ma.RERUN_QUIT_NOTE
+    assert "等它做完" in ma.RERUN_QUIT_NOTE
+    assert page.wait_idle(8000)
+
+
+# ---- 导入的场断在「录音中」 ----
+
+def test_imported_record_stuck_in_recording_can_finish_here() -> None:
+    fake = FakeClient()
+    fake.summaries += [
+        _base(19, mode="imported", status="recording", has_audio=True, started_at="2025-11-01 08:00:00",
+              ended_at=None, title="传完没提交的"),
+        _base(20, mode="imported", status="recording", has_audio=False, started_at="2025-11-01 07:00:00",
+              ended_at=None, title="传到一半断了的")]
+    page, fake = _loaded(fake)
+    d = _open(page, 19)
+    fin = d.action_button("生成复盘")
+    assert not fin.isHidden() and fin.isEnabled()
+    assert IMPORTED_STUCK_NOTE in d.visible_texts()
+    page._confirm_dialogs = True                        # noqa: SLF001 - 有确认框就会拦下；导入的场不该问
+    fin.click()
+    assert page.wait_idle(5000)
+    assert ("finish_meeting", 19) in fake.calls
+    assert page._last_confirm is None                   # noqa: SLF001
+    assert page.detail_state().message() == FINISH_DONE
+    d = _open(page, 20)
+    fin = d.action_button("生成复盘")
+    assert not fin.isHidden() and not fin.isEnabled() and fin.toolTip()
+    page.finish(20)
+    assert "删掉这场后重新上传" in page.detail_state().message()
+    assert ("finish_meeting", 20) not in fake.calls
+
+
+# ---- 重新生成复盘 ----
+
+def test_rerun_is_gated_by_status_and_storage() -> None:
+    page, fake = _loaded()
+    for mid, want in ((16, ma.RERUN_BLOCKED), (13, ma.RERUN_BLOCKED), (17, ma.RERUN_BLOCKED),
+                      (15, ma.RERUN_NOTE_NOT_READY)):
+        page.rerun(mid)
+        assert page.list_state().message() == want, mid
+    assert page.wait_idle(3000)
+    assert "rerun_debrief" not in fake.names() and "get_transcript" not in fake.names()
+    d = _open(page, 16)                                 # 录音超时已停：服务器不拦，客户端不摆这颗键
+    assert d.action_button("重新生成复盘").isHidden()
+
+
+def test_rerun_confirms_then_updates_in_place() -> None:
+    fake = FakeClient()
+    fake.rerun_result = dict(DETAIL_11, title="重新生成后的主题")
+    page, fake = _loaded(fake)
+    page.resize(900, 500)
+    page.show()
+    d = _open(page, 11)
+    assert _spin(lambda: d.scroll_area().verticalScrollBar().maximum() > 300, 3.0)
+    d.set_scroll_value(300)
+    btn = d.action_button("重新生成复盘")
+    assert not btn.isHidden() and btn.isEnabled() and btn.toolTip() == RERUN_TIP
+    n = fake.names().count("list_meetings")
+    btn.click()
+    assert d.is_rerun_busy() and not btn.isEnabled()     # 跑着的一两分钟里灰着，别连点
+    assert page.detail_state().is_loading() and page.detail_state().message() == ma.RERUN_BUSY
+    assert page.wait_idle(8000)
+    _spin(lambda: False, 0.2)
+    assert ("rerun_debrief", 11, True) in fake.calls
+    assert d.meeting().title == "重新生成后的主题"
+    assert d.current_tab() == "review" and d.scroll_value() == 300   # 同一场原地换上
+    assert page.detail_state().message() == ma.RERUN_DONE
+    assert fake.names().count("list_meetings") > n
+    assert not d.is_rerun_busy() and btn.isEnabled()
+    # 换到「纲要与转写」再重新生成一次：页签不跳回复盘
+    d.set_tab("outline")
+    assert _spin(lambda: d.transcript_state() == "ok")
+    page.wait_idle(3000)
+    fake.rerun_result = dict(DETAIL_11, title="又生成了一次")
+    btn.click()
+    assert page.wait_idle(8000)
+    assert d.current_tab() == "outline" and d.meeting().title == "又生成了一次"
+    page.hide()
+
+
+def test_rerun_confirm_dialog_is_a_confirm_dialog_with_cancel_focus() -> None:
+    page, fake = _loaded()
+    _open(page, 11)
+    page._confirm_dialogs = True                        # noqa: SLF001 - 只建不弹 = 没确认
+    page.rerun(11)
+    assert page.wait_idle(3000)
+    assert "rerun_debrief" not in fake.names()
+    dlg = page._last_confirm                            # noqa: SLF001
+    body = dlg.body_text()
+    for piece in ("一两分钟", "模型调用", "标题一字不差", "自己加的待办不动"):
+        assert piece in body, piece
+    # 服务器一次重新生成跑九次上下的模型调用，不是一次（S7 复核 18 / 24：确认框是人决定花不花这笔钱的依据）
+    assert "九次上下的模型调用" in body and "一次模型调用" not in body
+    assert dlg._ok.text() == ma.RERUN_CONFIRM_OK         # noqa: SLF001
+    assert dlg._cancel.isDefault()                       # noqa: SLF001 - 缺省焦点在「取消」
+    same = ma.confirm_dialog(None, "rerun")              # Win7 排查脚本建的那扇，同一份字
+    assert same.body_text() == ma.RERUN_CONFIRM_BODY
+    same.deleteLater()
+    assert not page.detail_widget().is_rerun_busy()
+
+
+def test_rerun_on_a_failed_record_checks_the_transcript_first() -> None:
+    fake = FakeClient()
+    fake.transcripts[14] = []                           # 转写那一步就失败了：服务器上一段都没有
+    page, fake = _loaded(fake)
+    d = _open(page, 14)
+    page.rerun(14)
+    assert page.wait_idle(5000)
+    assert ("get_transcript", 14) in fake.calls
+    assert "rerun_debrief" not in fake.names()
+    assert page.detail_state().message() == ma.RERUN_NO_TRANSCRIPT
+    # 三次复核 #213：删掉会连云端的录音一起删——先说怎么留一份（指的那颗「播放录音」这一场上真点得动），再说删
+    msg = ma.RERUN_NO_TRANSCRIPT
+    assert "找不回来" in msg and msg.index("播放录音") < msg.rindex("再删")
+    play = d.action_button("播放录音")
+    assert play is not None and not play.isHidden() and play.isEnabled()
+    fake.transcripts[14] = SEGMENTS
+    page.rerun(14)
+    assert page.wait_idle(5000)
+    assert ("rerun_debrief", 14, True) in fake.calls
+    assert page.detail_state().message() == ma.RERUN_DONE
+
+
+def test_rerun_200_with_status_failed_is_a_failure() -> None:
+    reason = "复盘生成失败，请稍后重试或联系管理员"
+    fake = FakeClient()
+    fake.rerun_result = dict(DETAIL_11, status="failed", fail_reason=reason)
+    page, fake = _loaded(fake)
+    d = _open(page, 11)
+    page.rerun(11)
+    assert page.wait_idle(8000)
+    assert page.detail_state().message() == ma.RERUN_FAILED_PREFIX + reason
+    assert d.status_text() == "失败"
+    texts = d.visible_texts()
+    assert any(reason in t for t in texts) and any(FAILED_RERUN_HINT in t for t in texts)
+
+
+def test_rerun_timeout_says_unsure_and_rereads() -> None:
+    # 网关 504 同理（复核 25 / 26 的 (b)）：nginx 先切断，服务器照样跑完提交——不是失败，是不确定。
+    # 断连只算请求可能已经到了服务器的那种（连接被重置这类，`maybe_sent`）；连都没连上的另有一条（复核 #122）
+    for err in (BrainError("timeout", TIMEOUT_MSG),
+                BrainError("offline", "连不上明言大脑服务器（x），请检查网络后重试。", maybe_sent=True),
+                BrainError("server", brain_errors.server_msg(504), status=504)):
+        fake = FakeClient()
+        fake.rerun_error = err
+        page, fake = _loaded(fake)
+        _open(page, 11)
+        page.rerun(11)
+        assert page.wait_idle(8000)
+        msg = page.detail_state().message()
+        assert msg == ma.RERUN_UNSURE and "失败" not in msg
+        assert page.detail_state().action_text() == ""   # 不给盲重试
+        names = fake.names()
+        after = names[names.index("rerun_debrief") + 1:]
+        assert "get_meeting" in after and "list_meetings" in after   # 列表与这一场都重读
+
+
+def test_rerun_409_shows_the_server_detail() -> None:
+    fake = FakeClient()
+    fake.rerun_error = BrainError("conflict", "正在转写分析中，请稍候刷新", status=409)
+    page, fake = _loaded(fake)
+    _open(page, 11)
+    page.rerun(11)
+    assert page.wait_idle(5000)
+    assert page.detail_state().message() == ma.RERUN_FAILED_PREFIX + "正在转写分析中，请稍候刷新"
+    assert page.detail_state().action_text() == ""
+
+
+# ---- 团队共享 ----
+
+def test_team_param_for_a_non_admin_is_honest_and_makes_no_request(monkeypatch) -> None:
+    _admin(monkeypatch, False)
+    page, fake = _page()
+    said = page.apply_params({"team": True})
+    assert said == ma.TEAM_NOT_ADMIN
+    assert page.wait_idle(3000)
+    assert fake.calls == []
+    assert page.current_scope() == "mine" and page.view_tabs().isHidden()
+
+
+def test_team_toggle_only_for_admin(monkeypatch) -> None:
+    _admin(monkeypatch, False)
+    page, fake = _loaded()
+    assert page.view_tabs().isHidden()
+    page.show_view("team")                              # 不是管理员：切不过去、不发请求
+    assert page.current_scope() == "mine" and "list_archive" not in fake.names()
+    _admin(monkeypatch, True)
+    fake2 = FakeClient()
+    fake2.archive_items = [_archive(7)]
+    page2, fake2 = _loaded(fake2)
+    tabs = page2.view_tabs()
+    assert not tabs.isHidden() and tabs.labels() == ["我的", "团队共享"] and tabs.current() == "mine"
+    tabs.buttons["team"].click()
+    assert page2.wait_idle(5000)
+    assert page2.current_scope() == "team" and tabs.current() == "team"
+    assert "list_archive" in fake2.names()
+    assert page2.status_chips().isHidden()              # 共享记录没有状态可筛
+    assert page2.search_box().placeholderText() == ma.TEAM_SEARCH_PLACEHOLDER
+    assert [c.mid() for c in page2.team_list_widget().cards()] == [7]
+    assert not page2.poll_active()
+    tabs.buttons["mine"].click()
+    assert page2.wait_idle(5000)
+    assert page2.current_scope() == "mine" and not page2.status_chips().isHidden()
+
+
+def test_team_view_lists_archive_cards_with_paging(monkeypatch) -> None:
+    _admin(monkeypatch)
+    _small_pages(monkeypatch, 3)
+    fake = FakeClient()
+    fake.archive_items = [_archive(70 + i, started_at=f"2026-09-{20 - i:02d} 10:00:00") for i in range(5)]
+    page, fake = _loaded(fake)
+    page.show_view("team")
+    assert page.wait_idle(5000)
+    lst = page.team_list_widget()
+    assert [c.mid() for c in lst.cards()] == [70, 71, 72]
+    assert page.count_text() == "5"
+    more = lst.more_button()
+    assert not more.isHidden() and more.text() == "加载更多（共 5 场）"
+    more.click()
+    assert page.wait_idle(5000)
+    arch = [c for c in fake.calls if c[0] == "list_archive"]
+    assert arch[-1] == ("list_archive", {"customer_id": None, "limit": 3, "offset": 3})
+    assert [c.mid() for c in lst.cards()] == [70, 71, 72, 73, 74]
+    assert more.isHidden()
+    card = lst.card_for(70)
+    assert card.title_text() == "共享的第 70 场"            # 主题优先
+    assert "时长未提供" in card.sub_text() and "3 小时" not in card.sub_text()
+    # 搜索框在团队共享那一边按主题 / 客户 / 销售筛
+    page.search_box().setText("第 73")
+    assert [c.mid() for c in lst.cards()] == [73]
+    page.search_box().setText("")
+    # 点一张卡打开那一场；壳层的「返回」回团队共享
+    fake.archive_details[71] = {"item": fake.archive_items[1], "summary_text": "## 纪要\n- 交期 9 月底",
+                                "audio_url": None}
+    lst.card_for(71).open_requested.emit(71)
+    assert page.wait_idle(5000)
+    assert page.current_view() == "team_detail" and page.can_handle_back()
+    assert page.team_detail_widget().detail() is not None
+    assert page.handle_back()
+    assert page.current_view() == "list" and page.current_scope() == "team"
+    assert not page.can_handle_back()
+
+
+def test_team_403_is_verbatim_and_has_no_retry(monkeypatch) -> None:
+    _admin(monkeypatch)
+    fake = FakeClient()
+    fake.archive_error = BrainError("forbidden", "该功能仅运营管理账号可用", status=403)
+    page, fake = _loaded(fake)
+    page.show_view("team")
+    assert page.wait_idle(5000)
+    st = page.team_state()
+    assert st.message() == ma.TEAM_FAILED + "该功能仅运营管理账号可用"
+    assert st.action_text() == ""                       # 重试也是 403
+    assert "还没有" not in st.message() and page.team_list_widget().cards() == []
+
+
+def test_team_detail_is_plain_and_read_only(monkeypatch) -> None:
+    from PySide6.QtWidgets import QMenu
+
+    from tests.test_plain_text_ui import _offenders, _visible_texts
+    from ui.widgets.brain.archive_view import ARCHIVE_NO_AUDIO_NOTE
+
+    _admin(monkeypatch)
+    fake = FakeClient()
+    fake.archive_items = [_archive(7, title=DIRTY)]
+    fake.archive_details[7] = {"item": fake.archive_items[0], "summary_text": DIRTY_SUMMARY,
+                               "audio_url": "/api/meetings/7/audio"}
+    page, fake = _loaded(fake)
+    page.show_view("team")
+    assert page.wait_idle(5000)
+    page.open_archive(7)
+    assert page.wait_idle(5000)
+    view = page.team_detail_widget()
+    found = _visible_texts(view) + [("总结", view.summary_text())]
+    assert not _offenders(found), "\n".join(_offenders(found))
+    summary = view.summary_text()
+    assert "（已完成）回电" in summary and "##" not in summary and "**" not in summary
+    assert "时长未提供" in view.sub_text() and "3 小时" not in view.sub_text()
+    assert ARCHIVE_NO_AUDIO_NOTE in view.visible_texts()
+    assert view.findChildren(QMenu) == [] and page.team_list_widget().findChildren(QMenu) == []
+    for b in view.findChildren(QPushButton):
+        for word in ("播放", "删除", "共享", "重新生成", "本场信息"):
+            assert word not in b.text() and word not in b.accessibleName(), (word, b.text())
+    view.copy_button().click()
+    assert QGuiApplication.clipboard().text() == present.plain(DIRTY_SUMMARY) == summary
+    assert page.team_detail_state().message() == ma.TEAM_COPIED
+    assert "get_meeting" not in fake.names() and "download_audio" not in fake.names()
+
+
+def test_team_param_with_customer_filters_the_archive(monkeypatch) -> None:
+    _admin(monkeypatch)
+    fake = FakeClient()
+    fake.archive_items = [_archive(7), _archive(8, customer_id=2, customer_name="金昌达")]
+    page, fake = _page(fake)
+    said = page.on_enter({"team": True, "customer_id": 1, "customer_name": "山东冠鲁"})
+    assert page.wait_idle(5000)
+    assert "山东冠鲁" in said and "团队共享" in said
+    arch = [c for c in fake.calls if c[0] == "list_archive"]
+    assert arch and all(c[1]["customer_id"] == 1 for c in arch)
+    assert "list_meetings" not in fake.names()          # 只取眼前这一边
+    assert page.current_scope() == "team" and page.customer_filter() == (1, "山东冠鲁")
+    assert [c.mid() for c in page.team_list_widget().cards()] == [7]
+    page.clear_customer_filter()
+    assert page.wait_idle(5000)
+    assert fake.calls[-1] == ("list_archive", {"customer_id": None, "limit": 50, "offset": 0})
+    assert "list_meetings" not in fake.names()
+    page.show_view("mine")                              # 切回「我的」才取「我的」
+    assert page.wait_idle(5000)
+    assert ("list_meetings", None, 50, 0) in fake.calls
+
+
+def test_team_data_is_cleared_when_the_account_switches(session, monkeypatch) -> None:
+    state = _admin(monkeypatch)
+    fake = FakeClient()
+    fake.archive_items = [_archive(7)]
+    fake.archive_details[7] = {"item": fake.archive_items[0], "summary_text": "## 纪要", "audio_url": None}
+    page, fake = _loaded(fake)
+    page.show_view("team")
+    assert page.wait_idle(5000)
+    page.open_archive(7)
+    assert page.wait_idle(5000)
+    assert page.team_items() and page.current_view() == "team_detail"
+    page.on_leave()
+    state["admin"] = False                              # 换成一个不是管理员的账号
+    session["v"] = ("tok-C", "sales02", "")
+    page.on_identity_changed()
+    assert page.team_items() == [] and page.current_scope() == "mine"
+    assert page.current_view() == "list" and page.team_detail_widget().detail() is None
+    assert page.team_list_widget().cards() == [] and page.view_tabs().isHidden()
+    state["admin"] = True                               # 再换成另一个管理员：那一排摆回来，从「我的」起
+    session["v"] = ("tok-D", "ops01", "")
+    page.on_identity_changed()
+    assert not page.view_tabs().isHidden() and page.current_scope() == "mine"
+
+
+# ── S7 复核之后（2026-09-27）：每条都在旧代码上红过 ──────────────────────────────────
+
+def _to_b(page, session, *, ids=(13,)) -> FakeClient:
+    """换成账号 B（sales02）：B 的服务器上只有 `ids` 那几场，别人录的一律 404「记录不存在」。"""
+    fake_b = FakeClient()
+    fake_b.summaries = [s for s in fake_b.summaries if s["id"] in ids]
+    fake_b.details = {}
+    page.client_factory = lambda: fake_b
+    session["v"] = ("tok-B", "sales02", "")
+    page.on_identity_changed()
+    return fake_b
+
+
+def test_upload_task_asks_on_quit_until_stop_is_pressed(tmp_path, monkeypatch) -> None:
+    """复核 1：上传那一趟举着 `interrupts_on_quit`（标题栏 × / Alt+F4 也得先问，退出会毁掉它）；
+    按了「停止」就放下——它已经在作废了，退出时再问一遍只是把同一件事说第二遍。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    task = page._upload_task                            # noqa: SLF001
+    assert task.interrupts_on_quit is True
+    assert task in brain_tasks.interrupting_tasks()
+    assert task in brain_tasks.asking_tasks()           # 壳层 × 按的是它（它含前者那几个）
+    page.list_state().trigger_action()                  # 停止
+    assert task.interrupts_on_quit is False
+    assert task not in brain_tasks.interrupting_tasks()
+    assert task not in brain_tasks.asking_tasks()
+    assert page.wait_idle(8000)
+    assert brain_tasks.interrupting_tasks() == []
+
+
+def test_stop_after_the_body_was_sent_still_voids_the_upload(tmp_path, monkeypatch) -> None:
+    """复核 6 / 7 / 31 / 32 的页面这一侧：请求体已经发完、只差服务器回话的那一刻按了「停止」，
+    上传那一趟照样作废（不提交生成复盘、删掉空记录），页面照「已停止上传」说、那张卡不摆回去。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    fake.upload_ignores_cancel = True                   # 最后一块已经发出去了：假上传不再看中断
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    page.list_state().trigger_action()
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert "finish_meeting" not in fake.names()
+    assert ("delete_meeting", 90) in fake.calls
+    msg = page.list_state().message()
+    # 收拾结果那一句归 `bll/brain/upload.py`（这时录音已经整份到了，它另有说法：那一场不是空的），
+    # 页面原样接在后面
+    assert msg == ma.UPLOAD_STOPPED_PREFIX + brain_upload.CLEANED_DELETED_SENT
+    assert "空的" not in msg
+    assert page.list_widget().card_for(90) is None and page.current_view() == "list"
+
+
+def test_rerun_timeout_holds_the_key_and_refuses_a_blind_retry(monkeypatch) -> None:
+    """复核 2：超时之后服务器可能还在跑、读回来的还是旧状态——那颗键按住（灰着、说为什么），
+    再点不发、只说一句；到点才放开，放开之后照常发。"""
+    hold = {"s": 600.0}
+    monkeypatch.setattr(ma, "_rerun_hold_s", lambda: hold["s"])
+    fake = FakeClient()
+    fake.rerun_error = BrainError("timeout", TIMEOUT_MSG)
+    page, fake = _loaded(fake)
+    d = _open(page, 11)
+    page.rerun(11)
+    assert page.wait_idle(8000)
+    msg = page.detail_state().message()
+    assert msg == ma.RERUN_UNSURE and "以状态为准" not in msg and "失败" not in msg
+    btn = d.action_button("重新生成复盘")
+    # 灰着说的是「上一次没回话、可能还在跑」，不是「正在重新生成」（那一趟客户端已经不等了）
+    assert not btn.isHidden() and not btn.isEnabled() and btn.toolTip() == RERUN_HELD_TIP
+    assert d.status_text() == "已复盘"                    # 状态说明不了什么：跑完之前照旧
+    page.rerun(11)                                       # 键盘 / AI 那条路也不放
+    assert page.detail_state().message() == ma.RERUN_MAYBE_RUNNING
+    assert page.wait_idle(3000)
+    assert fake.names().count("rerun_debrief") == 1
+    page.show_list()                                     # 离开这一场再回来：照样按住
+    d = _open(page, 11)
+    assert not d.action_button("重新生成复盘").isEnabled()
+    assert d.action_button("重新生成复盘").toolTip() == RERUN_HELD_TIP
+    page.rerun(11)
+    assert page.detail_state().message() == ma.RERUN_MAYBE_RUNNING
+    # 到点了：放开，再点就真发
+    fake.rerun_error = None
+    hold["s"] = 0.0
+    page.rerun(11)
+    assert page.wait_idle(8000)
+    assert fake.names().count("rerun_debrief") == 2
+    assert page.detail_state().message() == ma.RERUN_DONE
+    assert d.action_button("重新生成复盘").isEnabled()
+
+
+def test_rerun_hold_lets_go_by_itself_when_the_window_ends(monkeypatch) -> None:
+    monkeypatch.setattr(ma, "_rerun_hold_s", lambda: 1.5)
+    fake = FakeClient()
+    # 请求发出去之后连接被重置（`maybe_sent`）：服务器可能收到了，才按住（复核 #122）
+    fake.rerun_error = BrainError("offline", "连不上明言大脑服务器（x），请检查网络后重试。", maybe_sent=True)
+    page, fake = _loaded(fake)
+    d = _open(page, 11)
+    page.rerun(11)
+    assert page.wait_idle(8000)
+    btn = d.action_button("重新生成复盘")
+    assert not btn.isEnabled()
+    assert _spin(lambda: btn.isEnabled(), 6.0)          # 计时器到点自己放开，不用人点
+    assert btn.toolTip() == RERUN_TIP
+
+
+def test_rerun_hold_on_a_failed_record_skips_the_check_and_ends_when_the_status_changes(monkeypatch) -> None:
+    """复核 2 的第二种：失败的那一场超时之后，状态照旧写着失败——再点也不发（连查转写都不查）；
+    失败那一块的最后一行不再指着那颗灰着的键，改说「可能还在跑、过几分钟刷新」；读回来的状态变了
+    （服务器那一轮跑完了），当场放开。"""
+    monkeypatch.setattr(ma, "_rerun_hold_s", lambda: 600.0)
+    fake = FakeClient()
+    fake.rerun_error = BrainError("timeout", TIMEOUT_MSG)
+    page, fake = _loaded(fake)
+    d = _open(page, 14)
+    page.rerun(14)
+    assert page.wait_idle(8000)
+    assert fake.names().count("rerun_debrief") == 1 and d.status_text() == "失败"
+    assert not d.action_button("重新生成复盘").isEnabled()
+    texts = d.visible_texts()
+    assert any(RERUN_HELD_HINT in t for t in texts) and not any(FAILED_RERUN_HINT in t for t in texts)
+    n = fake.names().count("get_transcript")
+    page.rerun(14)
+    assert page.detail_state().message() == ma.RERUN_MAYBE_RUNNING
+    assert page.wait_idle(3000)
+    assert fake.names().count("get_transcript") == n and fake.names().count("rerun_debrief") == 1
+    # 服务器那一轮跑完、提交了：失败变成已复盘
+    fake.details[14] = dict(next(s for s in fake.summaries if s["id"] == 14),
+                            status="analyzed", fail_reason=None)
+    fake._touch_summary(14, {"status": "analyzed", "fail_reason": None})   # noqa: SLF001
+    page.refresh()
+    assert page.wait_idle(5000)
+    assert d.status_text() == "已复盘" and d.action_button("重新生成复盘").isEnabled()
+    assert d.action_button("重新生成复盘").toolTip() == RERUN_TIP
+    assert not any(RERUN_HELD_HINT in t for t in d.visible_texts())
+
+
+def test_leaving_while_the_transcript_is_checked_says_the_rerun_did_not_go_ahead() -> None:
+    """复核 19：失败的场点了重新生成、还在看有没有转写时人回了列表：不替他弹确认框，也不能一声不吭。"""
+    fake = FakeClient()
+    page, fake = _loaded(fake)
+    _open(page, 14)
+    fake.started["get_transcript"] = threading.Event()
+    fake.delay["get_transcript"] = 0.5
+    page.rerun(14)
+    assert _spin(lambda: fake.started["get_transcript"].is_set())
+    page.show_list()
+    assert page.wait_idle(5000)
+    assert page.list_state().message() == ma.RERUN_LEFT
+    assert "rerun_debrief" not in fake.names()
+    # 离开了页面：这句留到下一趟进页再说
+    fake.started["get_transcript"] = threading.Event()
+    _open(page, 14)
+    page.rerun(14)
+    assert _spin(lambda: fake.started["get_transcript"].is_set())
+    page.on_leave()
+    assert page.wait_idle(5000)
+    page.on_enter()
+    assert page.wait_idle(5000)
+    assert "rerun_debrief" not in fake.names()
+    assert page.current_view() == "detail" and page.detail_state().message() == ma.RERUN_LEFT
+
+
+def test_account_switch_mid_upload_reports_to_the_previous_account(session, tmp_path, monkeypatch) -> None:
+    """复核 14 / 15 / 22：A 传到一半在设置页换成 B。那一趟照样用 A 的令牌传完、结果照样说（写不丢），
+    但记在 A 头上：B 的列表上不标「上传中」、不把「停止」交给 B、不打开那一场（B 读它是 404）。"""
+    seen = _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    page.on_leave()                                      # 去设置页
+    fake_b = _to_b(page, session)
+    page.on_enter()                                      # B 回到会话记录
+    assert _spin(lambda: page.list_widget().card_for(13) is not None)
+    st = page.list_state()
+    who = ma.OTHER_ACCOUNT_PREFIX.format(user="sales01")
+    assert st.message() == who + ma.UPLOAD_OTHER_STILL and st.action_text() == ""
+    assert page.uploading_ids() == set()
+    assert page.upload_button().toolTip() == ma.UPLOAD_OTHER_RUNNING_TIP
+    said = page.start_upload(_wav(tmp_path, "b.wav"))   # B 点「上传录音」：不交出「停止」、不开第二段
+    assert said == who + ma.UPLOAD_OTHER_RUNNING and st.action_text() == ""
+    assert len(seen) == 1 and "create_meeting" not in fake_b.names()
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert ("finish_meeting", 90) in fake.calls           # A 那一趟照样传完、提交
+    assert page.current_view() == "list"
+    assert ("get_meeting", 90) not in fake_b.calls
+    assert st.message() == who + ma.UPLOAD_OTHER_DONE and st.message() != ma.UPLOAD_DONE
+    assert page.list_widget().card_for(90) is None
+    assert not page.upload_running() and page.upload_button().toolTip() == ma.UPLOAD_TIP
+
+
+def test_account_switch_back_to_the_uploader_gives_the_stop_key_back(session, tmp_path, monkeypatch) -> None:
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    page.on_leave()
+    _to_b(page, session)
+    page.client_factory = lambda: fake
+    session["v"] = ("tok-A2", "sales01", "")             # 又换回开这一趟的那个人
+    page.on_identity_changed()
+    page.on_enter()
+    st = page.list_state()
+    assert _spin(lambda: st.action_text() == ma.UPLOAD_STOP_ACTION)
+    assert st.is_loading() and page.uploading_ids() == {90}
+    assert page.upload_button().toolTip() == ma.UPLOAD_RUNNING_TIP
+    st.trigger_action()
+    assert page.wait_idle(8000)
+    assert st.message().startswith(ma.UPLOAD_STOPPED_PREFIX)
+
+
+def test_account_switch_mid_rerun_reports_to_the_previous_account(session) -> None:
+    """复核 14 第 5 条：重新生成跑到一半换了账号，「复盘已重新生成」说的是上一个账号那一场。"""
+    fake = FakeClient()
+    fake.started["rerun_debrief"] = threading.Event()
+    fake.delay["rerun_debrief"] = 0.6
+    page, fake = _loaded(fake)
+    _open(page, 11)
+    page.rerun(11)
+    assert _spin(lambda: fake.started["rerun_debrief"].is_set())
+    page.on_leave()
+    fake_b = _to_b(page, session)
+    page.on_enter()
+    assert page.wait_idle(8000)
+    assert page.list_state().message() == "上一个账号（sales01）的记录 #11：" + ma.RERUN_DONE
+    assert page.current_view() == "list"
+    assert ("get_meeting", 11) not in fake_b.calls
+
+
+def test_opening_my_record_from_the_team_side_goes_back_to_mine(monkeypatch) -> None:
+    """复核 16：停在团队共享时从客户页历史记录跳过来打开自己的一场——先回「我的」：
+    转写中的那一场照样轮询，「返回」回「我的」列表。"""
+    _admin(monkeypatch)
+    fake = FakeClient()
+    fake.archive_items = [_archive(7)]
+    page, fake = _loaded(fake)
+    page.show()
+    page.show_view("team")
+    assert page.wait_idle(5000)
+    page.on_leave()
+    page.on_enter({"meeting_id": 13})
+    assert page.wait_idle(5000)
+    assert page.current_view() == "detail" and page.current_scope() == "mine"
+    assert page.detail_widget().status_text() == "转写中"
+    assert page.poll_active()
+    assert page.handle_back()
+    assert page.current_view() == "list" and page.current_scope() == "mine"
+    assert page.view_tabs().current() == "mine" and page.list_widget().card_for(11) is not None
+    page.hide()
+
+
+def test_refresh_and_filter_changes_keep_the_upload_stop_key(tmp_path, monkeypatch) -> None:
+    """复核 17(c) / 21：列表空着时刷新、换客户筛选、清掉筛选，「正在上传」连「停止」都得留着。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _page(fake)
+    page.on_enter({"customer_id": 42, "customer_name": "没有记录的客户"})
+    assert page.wait_idle(5000)
+    st = page.list_state()
+    assert st.message() == "「没有记录的客户」名下还没有你录的记录。"
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    # 筛着开始上传：先不筛了（三次复核 #214），接下来人自己再筛、再清
+    assert page.customer_filter() is None
+    for step in (page.refresh, lambda: page.set_customer_filter(1, "山东冠鲁"),
+                 page.clear_customer_filter):
+        n = fake.names().count("list_meetings")
+        step()
+        assert st.is_loading() and st.action_text() == ma.UPLOAD_STOP_ACTION
+        assert _spin(lambda: fake.names().count("list_meetings") > n)
+        _spin(lambda: False, 0.2)
+        assert st.is_loading() and st.action_text() == ma.UPLOAD_STOP_ACTION
+    st.trigger_action()
+    assert page.wait_idle(8000)
+    assert st.message().startswith(ma.UPLOAD_STOPPED_PREFIX)
+
+
+def test_upload_param_does_not_switch_to_team_or_open_a_record_first(monkeypatch) -> None:
+    """复核 20：`focus: upload` 与 `meeting_id` / `team` 一起给：不先打开 / 不先切过去（上传马上又切回「我的」），
+    照实说没打开 / 没切；客户筛选照样落在「我的」上。"""
+    _admin(monkeypatch, False)
+    page, fake = _page()
+    said = page.apply_params({"meeting_id": 11, "focus": "upload"})
+    assert ma.UPLOAD_SKIPS_OPEN.format(mid=11) in said and "正在打开记录" not in said
+    assert ma.UPLOAD_NO_FILE in said
+    assert page.wait_idle(3000)
+    assert ("get_meeting", 11) not in fake.calls and page.current_view() == "list"
+    # 不是管理员、带着客户编号要看团队共享：照实说、不切，改列他自己录的这家的记录（文档写的就是这样）
+    page_a, fake_a = _page()
+    said = page_a.apply_params({"team": True, "customer_id": 3})
+    assert said.startswith(ma.TEAM_NOT_ADMIN) and "正在列「客户 #3」名下的记录" in said
+    assert page_a.wait_idle(3000)
+    assert "list_archive" not in fake_a.names() and ("list_meetings", 3, 50, 0) in fake_a.calls
+    _admin(monkeypatch, True)
+    page2, fake2 = _page()
+    said = page2.apply_params({"team": True, "focus": "upload"})
+    assert ma.UPLOAD_SKIPS_TEAM in said and "团队共享的记录" not in said
+    assert page2.wait_idle(3000)
+    assert "list_archive" not in fake2.names() and page2.current_scope() == "mine"
+    page3, fake3 = _page()
+    said = page3.apply_params({"team": True, "customer_id": 3, "customer_name": "米兰之窗",
+                               "focus": "upload"})
+    assert ma.UPLOAD_SKIPS_TEAM in said and "团队共享记录" not in said
+    assert "正在列「米兰之窗」名下的记录" in said
+    assert page3.wait_idle(3000)
+    assert "list_archive" not in fake3.names() and ("list_meetings", 3, 50, 0) in fake3.calls
+    assert page3.current_scope() == "mine" and page3.customer_filter() == (3, "米兰之窗")
+
+
+def test_changing_purpose_where_there_is_no_rerun_key_does_not_point_at_it(monkeypatch) -> None:
+    """复核 23：笔记、只存手机的场上没有「重新生成复盘」，改了目的 / 性质之后那句话不许指向它。"""
+    def fake_choose(parent, title, options, **kw):
+        return "需求洽谈" if title == "目的" else "business"
+
+    monkeypatch.setattr(ChoiceDialog, "choose", staticmethod(fake_choose))
+    fake = FakeClient()
+    fake.summaries.append(_base(21, share_state="local", started_at="2025-10-01 08:00:00"))
+    page, fake = _loaded(fake)
+    _open(page, 15)                                      # 已整理好的笔记
+    for action in ("purpose", "kind"):
+        page.run_info_action(action)
+        assert page.wait_idle(5000)
+        msg = page.detail_state().message()
+        assert "重新生成复盘" not in msg and msg.endswith(ma.KIND_CHANGED_NOTE_PHONE), msg
+    _open(page, 21)                                      # 已复盘、可只存在手机上
+    page.run_info_action("purpose")
+    assert page.wait_idle(5000)
+    msg = page.detail_state().message()
+    assert "重新生成复盘" not in msg and msg.endswith(ma.KIND_CHANGED_NO_KEY), msg
+    _open(page, 11)                                      # 对照：那颗键摆着，照旧指向它
+    page.run_info_action("kind")
+    assert page.wait_idle(5000)
+    assert page.detail_state().message().endswith(present.KIND_CHANGED_NOTE + "。")
+
+
+def test_team_filter_backfills_the_customer_name_from_the_archive(monkeypatch) -> None:
+    """复核 12 的会话记录这一侧：只带编号跳过来（别的入口），名字从共享记录里补上，不写「客户 #3」。"""
+    _admin(monkeypatch)
+    fake = FakeClient()
+    fake.archive_items = [_archive(7, customer_id=3, customer_name="米兰之窗")]
+    page, fake = _page(fake)
+    page.on_enter({"team": True, "customer_id": 3})
+    assert page.wait_idle(5000)
+    assert page.customer_filter() == (3, "米兰之窗")
+    note = page.findChild(QLabel, "visitFilterNote")
+    assert note.text() == "只看「米兰之窗」" and not note.isHidden()
+
+
+def test_team_resync_after_a_drift_keeps_more_than_200_records(monkeypatch) -> None:
+    """复核 13：团队共享已经加载到 250 场，翻页撞上有人刚共享——从头整段重取不许被服务器一次 200 场的上限
+    悄悄缩回 200 场；分段取，每一次都不超过 200。"""
+    _admin(monkeypatch)
+    fake = FakeClient()
+    fake.archive_items = [_archive(1000 + i) for i in range(300)]
+    page, fake = _loaded(fake)
+    page.show_view("team")
+    assert page.wait_idle(5000)
+    lst = page.team_list_widget()
+    for _ in range(4):
+        lst.more_button().click()
+        assert page.wait_idle(5000)
+    assert len(page.team_items()) == 250
+    fake.archive_items.insert(0, _archive(2000))         # 有人刚共享了一场：下一页错了位
+    lst.more_button().click()
+    assert page.wait_idle(8000)
+    ids = [it.meeting_id for it in page.team_items()]
+    assert len(ids) >= 250 and len(set(ids)) == len(ids) and ids[0] == 2000
+    arch = [c for c in fake.calls if c[0] == "list_archive"]
+    assert all(c[1]["limit"] <= 200 for c in arch)
+    assert page.team_state().message() == ""
+
+
+def test_upload_done_while_on_the_team_list_stays_there(tmp_path, monkeypatch) -> None:
+    """复核 35：管理员传着录音切到团队共享，传成了不把他拽进那一场。"""
+    _admin(monkeypatch)
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    fake.archive_items = [_archive(7)]
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    page.show_view("team")
+    assert _spin(lambda: page.team_list_widget().card_for(7) is not None)
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert page.current_scope() == "team" and page.current_view() == "list"
+    assert ("get_meeting", 90) not in fake.calls
+
+
+def test_upload_done_after_leaving_the_page_does_not_open_the_record(tmp_path, monkeypatch) -> None:
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    page.on_leave()
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert page.current_view() == "list" and ("get_meeting", 90) not in fake.calls
+
+
+def test_upload_does_not_carry_the_customer_filter(tmp_path, monkeypatch) -> None:
+    """不预挂当前的客户筛选：上传的是哪家的录音由人事后关联，不替他猜。"""
+    _pick_kind(monkeypatch)
+    page, fake = _loaded()
+    page.apply_params({"customer_id": 1, "customer_name": "山东冠鲁"})
+    assert page.wait_idle(5000)
+    page.start_upload(_wav(tmp_path))
+    assert page.wait_idle(8000)
+    creates = [c for c in fake.calls if c[0] == "create_meeting"]
+    assert creates and all("customer_id" not in c[1] for c in creates)
+
+
+def test_stopped_upload_card_is_gone_before_the_slow_reload_returns(tmp_path, monkeypatch) -> None:
+    """收拾掉的空记录进已删名单：「已停止上传」那一刻卡片就没了，不等慢回来的列表读取。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: page.list_widget().card_for(90) is not None)
+    fake.delay["list_meetings"] = 1.5
+    page.list_state().trigger_action()
+    assert _spin(lambda: page.list_state().message().startswith(ma.UPLOAD_STOPPED_PREFIX), 8.0)
+    assert page.list_widget().card_for(90) is None
+    assert page.wait_idle(8000)
+    assert page.list_widget().card_for(90) is None
+
+
+def test_rerun_waits_while_a_change_is_still_saving() -> None:
+    """复核 36(a)：这一场有改动还在保存，重新生成先不发。"""
+    fake = FakeClient()
+    page, fake = _loaded(fake)
+    _open(page, 11)
+    fake.started["patch_meeting"] = threading.Event()
+    fake.patch_delay["visit_purpose"] = 0.6
+    page._patch(11, "目的", "目的已改成「需求洽谈」。", visit_purpose="需求洽谈")   # noqa: SLF001
+    assert _spin(lambda: fake.started["patch_meeting"].is_set())
+    page.rerun(11)
+    assert page.detail_state().message() == ma.RERUN_WAIT_SAVE
+    assert page.wait_idle(5000)
+    assert "rerun_debrief" not in fake.names()
+
+
+def test_rerun_clicked_twice_sends_once() -> None:
+    """复核 36(b)：跑着的时候再点只把「正在重新生成」挪到眼前，不发第二次（两轮模型调用）。"""
+    fake = FakeClient()
+    fake.started["rerun_debrief"] = threading.Event()
+    fake.delay["rerun_debrief"] = 0.6
+    page, fake = _loaded(fake)
+    _open(page, 11)
+    page.rerun(11)
+    assert _spin(lambda: fake.started["rerun_debrief"].is_set())
+    page.rerun(11)
+    assert page.detail_state().message() == ma.RERUN_BUSY
+    assert page.wait_idle(8000)
+    assert fake.names().count("rerun_debrief") == 1
+
+
+def test_rerun_refuses_a_record_that_is_only_on_the_phone() -> None:
+    """复核 36(c)：已复盘、但录音只存在手机上（第 17 场是录音中，按状态就先拦了，照不到这一条）。"""
+    fake = FakeClient()
+    fake.summaries.append(_base(21, share_state="local", started_at="2025-10-01 08:00:00"))
+    page, fake = _loaded(fake)
+    page.rerun(21)
+    assert page.list_state().message() == ma.RERUN_BLOCKED
+    assert page.wait_idle(3000)
+    assert "rerun_debrief" not in fake.names() and "get_transcript" not in fake.names()
+
+
+def test_team_403_on_load_more_and_on_a_record_has_no_retry(monkeypatch) -> None:
+    """复核 36(d) / (e)：「加载更多」与团队那一场遇到 403，原话照说、不给「重试」（重试也是 403）。"""
+    _admin(monkeypatch)
+    _small_pages(monkeypatch, 3)
+    fake = FakeClient()
+    fake.archive_items = [_archive(70 + i) for i in range(5)]
+    page, fake = _loaded(fake)
+    page.show_view("team")
+    assert page.wait_idle(5000)
+    fake.archive_error = BrainError("forbidden", "该功能仅运营管理账号可用", status=403)
+    page.team_list_widget().more_button().click()
+    assert page.wait_idle(5000)
+    st = page.team_state()
+    assert st.message() == ma.TEAM_MORE_FAILED + "该功能仅运营管理账号可用" and st.action_text() == ""
+    page.open_archive(70)
+    assert page.wait_idle(5000)
+    dst = page.team_detail_state()
+    assert dst.message() == ma.TEAM_DETAIL_FAILED + "该功能仅运营管理账号可用"
+    assert dst.action_text() == ""
+
+
+def test_detect_admin_needs_a_cloud_admin_identity(monkeypatch) -> None:
+    """复核 36(f)：别的用例都替 `_detect_admin` 打了桩，判据本身在这里跑一遍。"""
+    import bll.auth.service as auth_service
+    from bll.auth.service import Identity
+
+    page, _fake = _page()
+    for via, membership, want in (("standalone", "admin", False), ("cloud", "basic", False),
+                                  ("cloud", "admin", True), ("cache", "admin", False)):
+        ident = Identity(username="ops01", membership=membership, via=via)
+        monkeypatch.setattr(auth_service, "current_identity", lambda *a, _i=ident, **k: _i)
+        assert page._detect_admin() is want, (via, membership)   # noqa: SLF001
+
+
+def test_changing_the_purpose_keeps_the_detail_scroll(monkeypatch) -> None:
+    """复核 39 的页面这一侧：改目的之后写回来原地换上、紧接着又重取一遍详情，两次挨着重摆，
+    滚动条不许被夹回顶上（修在 VisitDetail 里）。"""
+    monkeypatch.setattr(ChoiceDialog, "choose", staticmethod(lambda *a, **k: "需求洽谈"))
+    page, fake = _loaded()
+    page.resize(900, 500)
+    page.show()
+    d = _open(page, 11)
+    assert _spin(lambda: d.scroll_area().verticalScrollBar().maximum() > 300, 3.0)
+    d.set_scroll_value(300)
+    page.run_info_action("purpose")
+    assert page.wait_idle(5000)
+    _spin(lambda: False, 0.2)
+    assert ("patch_meeting", 11, {"visit_purpose": "需求洽谈"}) in fake.calls
+    assert d.scroll_value() == 300
+    page.hide()
+
+
+# ── S7 二次复核之后（2026-09-27）：每条都在旧代码上红过 ──────────────────────────────
+
+def test_stop_swaps_the_quit_note_and_the_upload_key_tooltip(tmp_path, monkeypatch) -> None:
+    """复核 #107 / #129：按了「停止」、那一趟还在收尾（删那场记录）时，菜单「退出」那一问说的是它正在停、
+    正在清理，不再说「还没传完、退出会中断」；那颗键的悬停不再说「可以停止」，再点一下也只说正在停。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    fake.upload_ignores_cancel = True                   # 请求体已经发完：要等服务器回话才收得了尾
+    page, fake = _loaded(fake)
+    try:
+        page.start_upload(_wav(tmp_path))
+        assert _spin(lambda: 90 in page.uploading_ids())
+        assert brain_tasks.busy_quit_note() == ma.UPLOAD_QUIT_NOTE
+        assert page.upload_button().toolTip() == ma.UPLOAD_RUNNING_TIP
+        st = page.list_state()
+        st.trigger_action()                             # 停止
+        note = brain_tasks.busy_quit_note()
+        assert note == ma.UPLOAD_STOPPING_QUIT_NOTE
+        assert "还没传完" not in note and "最多等十几秒" in note
+        tip = page.upload_button().toolTip()
+        assert tip == ma.UPLOAD_STOPPING_TIP and "可以停止" not in tip
+        assert page.start_upload() == ma.UPLOAD_WAIT_STOPPING
+        assert st.message() == ma.UPLOAD_STOPPING and st.action_text() == ""
+    finally:
+        fake.upload_gate.set()                          # 假上传不看中断：断言没过也得放它走，不然整套卡死
+    assert page.wait_idle(8000)
+    assert brain_tasks.busy_quit_note() == "" and page.upload_button().toolTip() == ma.UPLOAD_TIP
+
+
+def test_rerun_hold_holds_when_the_record_was_off_screen_at_timeout(monkeypatch) -> None:
+    """复核 #108 / #121：这一场不在「我的」列表里（筛的是别家），重新生成跑着时人回了列表，超时回来那一刻它既不在
+    详情也不在列表里。按住记的是发出去那一刻的状态：再打开它读回来还是已复盘，照样按住，不发第二次。"""
+    monkeypatch.setattr(ma, "_rerun_hold_s", lambda: 600.0)
+    fake = FakeClient()
+    fake.rerun_error = BrainError("timeout", TIMEOUT_MSG)
+    fake.started["rerun_debrief"] = threading.Event()
+    fake.delay["rerun_debrief"] = 0.6
+    page, fake = _loaded(fake)
+    page.set_customer_filter(2, "金昌达")                # 11 不在这家名下
+    assert page.wait_idle(5000)
+    assert page.list_widget().card_for(11) is None
+    _open(page, 11)                                      # 从客户页历史记录那一行点进来
+    page.rerun(11)
+    assert _spin(lambda: fake.started["rerun_debrief"].is_set())
+    page.show_list()
+    assert page.wait_idle(8000)
+    assert page.list_state().message() == ma.RERUN_UNSURE
+    d = _open(page, 11)
+    btn = d.action_button("重新生成复盘")
+    assert not btn.isEnabled() and btn.toolTip() == RERUN_HELD_TIP
+    page.rerun(11)
+    assert page.detail_state().message() == ma.RERUN_MAYBE_RUNNING
+    assert page.wait_idle(3000)
+    assert fake.names().count("rerun_debrief") == 1
+
+
+def test_a_rerun_that_never_reached_the_server_is_a_plain_failure() -> None:
+    """复核 #122：连不上、连接超时（`maybe_sent` 为假：服务器肯定什么都没收到）不说「可能还在跑」、不按住；
+    什么都没跑，再点一次照发。"""
+    offline = brain_errors.offline_msg("106.15.230.133")
+    fake = FakeClient()
+    fake.rerun_error = BrainError("offline", offline, maybe_sent=False)
+    page, fake = _loaded(fake)
+    d = _open(page, 11)
+    page.rerun(11)
+    assert page.wait_idle(8000)
+    msg = page.detail_state().message()
+    assert msg == ma.RERUN_FAILED_PREFIX + offline and "可能还在跑" not in msg
+    btn = d.action_button("重新生成复盘")
+    assert btn.isEnabled() and btn.toolTip() == RERUN_TIP
+    fake.rerun_error = BrainError("timeout", TIMEOUT_MSG, maybe_sent=False)   # 连接超时
+    page.rerun(11)
+    assert page.wait_idle(8000)
+    assert fake.names().count("rerun_debrief") == 2
+    assert page.detail_state().message() == ma.RERUN_FAILED_PREFIX + TIMEOUT_MSG
+    assert btn.isEnabled() and btn.toolTip() == RERUN_TIP
+
+
+def test_a_running_rerun_asks_on_quit() -> None:
+    """复核 #124：重新生成跑着的时候那个任务举着 `asks_on_quit`（标题栏 × 也要问：窗口一藏、隐藏的进程等它跑完
+    才退，人马上再开一个就没有按住）；跑完就不举了。"""
+    fake = FakeClient()
+    fake.started["rerun_debrief"] = threading.Event()
+    fake.delay["rerun_debrief"] = 0.6
+    page, fake = _loaded(fake)
+    _open(page, 11)
+    page.rerun(11)
+    assert _spin(lambda: fake.started["rerun_debrief"].is_set())
+    tasks = [t for t in brain_tasks.live_tasks() if t.label == "正在重新生成复盘"]
+    assert len(tasks) == 1 and tasks[0].asks_on_quit is True
+    assert tasks[0] in brain_tasks.asking_tasks()       # 壳层那一侧（标题栏 ×）按它问
+    assert brain_tasks.busy_quit_note() == ma.RERUN_QUIT_NOTE
+    assert page.wait_idle(8000)
+    assert not [t for t in brain_tasks.live_tasks() if t.asks_on_quit]
+    assert not brain_tasks.asking_tasks()
+
+
+def test_switching_account_while_the_page_stays_open_keeps_the_still_uploading_line(
+        session, tmp_path, monkeypatch) -> None:
+    """复核 #109：页面一直露着（单独窗口里）时在设置页换了账号：按新账号重取列表，不摘「上一个账号的录音还在上传」。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    _to_b(page, session)                                # 没有 on_leave：页面一直露着
+    st = page.list_state()
+    who = ma.OTHER_ACCOUNT_PREFIX.format(user="sales01")
+    assert st.message() == who + ma.UPLOAD_OTHER_STILL
+    assert _spin(lambda: page.list_widget().card_for(13) is not None)
+    assert st.message() == who + ma.UPLOAD_OTHER_STILL
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert st.message() == who + ma.UPLOAD_OTHER_DONE
+
+
+def test_previous_accounts_failures_get_no_login_key(session, tmp_path, monkeypatch) -> None:
+    """复核 #110：上一个账号那一趟回来一个 401（它自己的令牌过期了）：新账号只看到一句 warn，不摆「去设置登录」
+    ——他登录了也救不回那一个账号的这一趟。上传与重新生成都是。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    fake.upload_error = BrainError("expired", EXPIRED_MSG, status=401)
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    page.on_leave()
+    _to_b(page, session)
+    page.on_enter()
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    st = page.list_state()
+    who = ma.OTHER_ACCOUNT_PREFIX.format(user="sales01")
+    assert st.message().startswith(who + "的" + ma.UPLOAD_FAILED_PREFIX + EXPIRED_MSG), st.message()
+    assert st.action_text() == ""
+    # 重新生成：A 发出去之后换成 B，A 那边回来 401
+    fake2 = FakeClient()
+    fake2.rerun_error = BrainError("expired", EXPIRED_MSG, status=401)
+    fake2.started["rerun_debrief"] = threading.Event()
+    fake2.delay["rerun_debrief"] = 0.6
+    session["v"] = ("tok-A", "sales01", "")
+    page2, fake2 = _loaded(fake2)
+    _open(page2, 11)
+    page2.rerun(11)
+    assert _spin(lambda: fake2.started["rerun_debrief"].is_set())
+    page2.on_leave()
+    _to_b(page2, session)
+    page2.on_enter()
+    assert page2.wait_idle(8000)
+    st2 = page2.list_state()
+    assert st2.message() == who + "的记录 #11：" + ma.RERUN_FAILED_PREFIX + EXPIRED_MSG
+    assert st2.action_text() == ""
+
+
+def test_rerun_hold_is_kept_per_account(session, monkeypatch) -> None:
+    """复核 #111 / #123：A 按住的那一场，换成 B 再换回 A 还按住（说过「先停几分钟」）；B 的服务器上碰巧也有一场
+    同编号的（别家公司的服务器），那是 B 自己的，不按住。"""
+    monkeypatch.setattr(ma, "_rerun_hold_s", lambda: 600.0)
+    fake = FakeClient()
+    fake.rerun_error = BrainError("timeout", TIMEOUT_MSG)
+    page, fake = _loaded(fake)
+    _open(page, 11)
+    page.rerun(11)
+    assert page.wait_idle(8000)
+    page.on_leave()
+    fake_b = _to_b(page, session, ids=(11, 13))
+    page.on_enter()
+    assert page.wait_idle(5000)
+    d = _open(page, 11)
+    btn = d.action_button("重新生成复盘")
+    assert btn.isEnabled() and btn.toolTip() == RERUN_TIP
+    page.rerun(11)
+    assert page.wait_idle(8000)
+    assert fake_b.names().count("rerun_debrief") == 1
+    page.on_leave()
+    page.client_factory = lambda: fake
+    session["v"] = ("tok-A2", "sales01", "")             # 换回 A
+    page.on_identity_changed()
+    page.on_enter()
+    assert page.wait_idle(5000)
+    d = _open(page, 11)
+    btn = d.action_button("重新生成复盘")
+    assert not btn.isEnabled() and btn.toolTip() == RERUN_HELD_TIP
+    page.rerun(11)
+    assert page.detail_state().message() == ma.RERUN_MAYBE_RUNNING
+    assert page.wait_idle(3000)
+    assert fake.names().count("rerun_debrief") == 1
+
+
+def test_an_unsure_rerun_that_lands_under_another_account_still_holds_for_it(session, monkeypatch) -> None:
+    """复核 #111 / #123：A 的重新生成跑到一半换成 B，超时回来：B 那边的话不许许诺一颗 B 没有的键；A 换回来时那颗键
+    按住着（那句话说了「换回那个账号之后先别急着再点」，得兑现）。"""
+    monkeypatch.setattr(ma, "_rerun_hold_s", lambda: 600.0)
+    fake = FakeClient()
+    fake.rerun_error = BrainError("timeout", TIMEOUT_MSG)
+    fake.started["rerun_debrief"] = threading.Event()
+    fake.delay["rerun_debrief"] = 0.6
+    page, fake = _loaded(fake)
+    _open(page, 11)
+    page.rerun(11)
+    assert _spin(lambda: fake.started["rerun_debrief"].is_set())
+    page.on_leave()
+    _to_b(page, session)
+    page.on_enter()
+    assert page.wait_idle(8000)
+    msg = page.list_state().message()
+    assert msg == ma.OTHER_ACCOUNT_PREFIX.format(user="sales01") + "的记录 #11：" + ma.RERUN_OTHER_UNSURE
+    assert "这一场的「重新生成复盘」" not in msg
+    page.on_leave()
+    page.client_factory = lambda: fake
+    session["v"] = ("tok-A2", "sales01", "")
+    page.on_identity_changed()
+    page.on_enter()
+    assert page.wait_idle(5000)
+    d = _open(page, 11)
+    assert not d.action_button("重新生成复盘").isEnabled()
+    page.rerun(11)
+    assert page.detail_state().message() == ma.RERUN_MAYBE_RUNNING
+    assert page.wait_idle(3000)
+    assert fake.names().count("rerun_debrief") == 1
+
+
+def test_admin_team_param_with_a_meeting_id_opens_mine_without_listing_the_team(monkeypatch) -> None:
+    """复核 #112：管理员带着 `{"team": True, "meeting_id": N}` 进页：打开的是「我的」那一场，不先切团队共享
+    （原先说「正在列团队共享的记录」、发一次共享列表，接着又被打开那一场切回「我的」）；带着客户编号、人本来就停在
+    团队共享上时，筛选落在「我的」上，同样不白取共享列表。"""
+    _admin(monkeypatch)
+    fake = FakeClient()
+    fake.archive_items = [_archive(7)]
+    page, fake = _page(fake)
+    said = page.on_enter({"team": True, "meeting_id": 11})
+    assert page.wait_idle(5000)
+    assert ma.TEAM_SKIPS_FOR_OPEN.format(mid=11) in said and "团队共享的记录……" not in said
+    assert "list_archive" not in fake.names()
+    assert page.current_scope() == "mine" and page.current_view() == "detail"
+    page.show_view("team")
+    assert page.wait_idle(5000)
+    n = fake.names().count("list_archive")
+    said = page.apply_params({"team": True, "customer_id": 1, "customer_name": "山东冠鲁",
+                              "meeting_id": 11})
+    assert page.wait_idle(5000)
+    assert ma.TEAM_SKIPS_FOR_OPEN.format(mid=11) in said and "团队共享记录" not in said
+    assert fake.names().count("list_archive") == n
+    assert ("list_meetings", 1, 50, 0) in fake.calls
+    assert page.current_scope() == "mine" and page.current_view() == "detail"
+    assert page.customer_filter() == (1, "山东冠鲁")
+
+
+def test_a_failed_list_read_during_an_upload_is_said_next_to_the_stop_key(tmp_path, monkeypatch) -> None:
+    """复核 #113：「正在上传」那一句护着不摘（「停止」只挂在它上面），这时换了筛选、列表没取回来：原因接在它后面说，
+    不许整趟上传期间一个字都看不见（筛过的空列表像是「没有记录」）。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    boom = brain_errors.server_msg(500)
+    fake.list_error = BrainError("server", boom, status=500)
+    page.set_customer_filter(1, "山东冠鲁")
+    st = page.list_state()
+    assert _spin(lambda: ma.LIST_FAILED + boom in st.message()), st.message()
+    assert st.is_loading() and st.action_text() == ma.UPLOAD_STOP_ACTION
+    fake.list_error = None
+    page.refresh()
+    assert _spin(lambda: page.list_widget().card_for(11) is not None)
+    assert ma.LIST_FAILED not in st.message() and st.action_text() == ma.UPLOAD_STOP_ACTION
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+
+
+def test_rerun_hold_on_a_failed_record_lets_go_on_a_list_only_read(monkeypatch) -> None:
+    """复核 #115（钉住变异 M4）：人在列表上、只重取了列表，读回来那一场的状态变了（服务器那一轮跑完了）也要放开。"""
+    monkeypatch.setattr(ma, "_rerun_hold_s", lambda: 600.0)
+    fake = FakeClient()
+    fake.rerun_error = BrainError("timeout", TIMEOUT_MSG)
+    fake.started["rerun_debrief"] = threading.Event()
+    fake.delay["rerun_debrief"] = 0.4
+    page, fake = _loaded(fake)
+    _open(page, 14)
+    page.rerun(14)
+    assert _spin(lambda: fake.started["rerun_debrief"].is_set())
+    page.show_list()
+    assert page.wait_idle(8000)
+    page.rerun(14)
+    assert page.list_state().message() == ma.RERUN_MAYBE_RUNNING
+    fake._touch_summary(14, {"status": "analyzed", "fail_reason": None})   # noqa: SLF001
+    n_detail = fake.names().count("get_meeting")
+    page.refresh()
+    assert page.wait_idle(5000)
+    assert fake.names().count("get_meeting") == n_detail            # 只取了列表
+    fake.rerun_error = None
+    page.rerun(14)
+    assert page.wait_idle(8000)
+    assert fake.names().count("rerun_debrief") == 2
+    assert page.list_state().message() == ma.RERUN_DONE
+
+
+def test_rerun_hold_lets_go_on_a_detail_only_read(monkeypatch) -> None:
+    """复核 #115（钉住变异 M4b）：开着那一场、只重取了这一场（「重新取这一场」），读回来的状态变了也要放开。"""
+    monkeypatch.setattr(ma, "_rerun_hold_s", lambda: 600.0)
+    fake = FakeClient()
+    fake.rerun_error = BrainError("timeout", TIMEOUT_MSG)
+    page, fake = _loaded(fake)
+    d = _open(page, 14)
+    page.rerun(14)
+    assert page.wait_idle(8000)
+    assert not d.action_button("重新生成复盘").isEnabled()
+    fake.details[14] = dict(next(s for s in fake.summaries if s["id"] == 14),
+                            status="analyzed", fail_reason=None)
+    n_list = fake.names().count("list_meetings")
+    page._on_detail_refresh()                            # noqa: SLF001 - 详情上那颗「重新取这一场」
+    assert page.wait_idle(5000)
+    assert fake.names().count("list_meetings") == n_list
+    btn = d.action_button("重新生成复盘")
+    assert d.status_text() == "已复盘" and btn.isEnabled() and btn.toolTip() == RERUN_TIP
+
+
+def test_a_record_created_after_the_account_switched_is_not_marked_on_the_new_list(
+        session, tmp_path, monkeypatch) -> None:
+    """复核 #115（钉住变异 M5）：换账号的时候那一场还没建好，建好的信号晚到：不在新账号的列表上标「上传中」、不重取。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    real_create = fake.create_meeting
+    started, release = threading.Event(), threading.Event()
+
+    def slow_create(**kw):
+        started.set()
+        release.wait(5)
+        return real_create(**kw)
+
+    fake.create_meeting = slow_create
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(started.is_set)
+    page.on_leave()
+    fake_b = _to_b(page, session)
+    page.on_enter()
+    assert _spin(lambda: page.list_widget().card_for(13) is not None)
+    n = fake_b.names().count("list_meetings")
+    release.set()
+    assert _spin(lambda: any(c[0] == "upload_audio" for c in fake.calls))
+    _spin(lambda: False, 0.3)
+    assert page.uploading_ids() == set() and page.list_widget().card_for(90) is None
+    assert fake_b.names().count("list_meetings") == n
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert ("get_meeting", 90) not in fake_b.calls
+
+
+def test_switching_account_during_the_transcript_check_drops_it_quietly(session) -> None:
+    """复核 #115（钉住变异 M15）：失败的场点了重新生成、还在看有没有转写时换了账号：那次读取跟别的读取一样作废，
+    不在新账号的列表上说「没有接着重新生成」（那一场新账号看不到），两边都不发重新生成。"""
+    fake = FakeClient()
+    page, fake = _loaded(fake)
+    _open(page, 14)
+    fake.started["get_transcript"] = threading.Event()
+    fake.delay["get_transcript"] = 0.5
+    page.rerun(14)
+    assert _spin(lambda: fake.started["get_transcript"].is_set())
+    page.on_leave()
+    fake_b = _to_b(page, session)
+    page.on_enter()
+    assert page.wait_idle(5000)
+    assert "重新生成" not in page.list_state().message()
+    assert "rerun_debrief" not in fake.names() and "rerun_debrief" not in fake_b.names()
+
+
+def test_finish_blocked_names_the_finishable_kinds_without_saying_broke_off() -> None:
+    """复核 #119：能生成复盘的导入场是「传完了、还停在录音中」，不是「中途断了」；手机上导入的也算。"""
+    page, fake = _loaded()
+    page.finish(11)                                      # 已复盘：这里生成不了
+    msg = page.list_state().message()
+    assert msg == ma.FINISH_BLOCKED
+    assert "中途断" not in msg and "从电脑上传" not in msg and "导入的录音" in msg
+    assert page.wait_idle(3000)
+    assert "finish_meeting" not in fake.names()
+
+
+def test_team_list_keeps_what_was_loaded_on_switch_refresh_and_reentry(monkeypatch) -> None:
+    """复核 #125：团队共享加载了三页，切到「我的」再切回来、点刷新、离开再回来，都按手上已有的条数重取，
+    不缩回第一页（同「我的」那边）。"""
+    _admin(monkeypatch)
+    _small_pages(monkeypatch, 3)
+    fake = FakeClient()
+    fake.archive_items = [_archive(70 + i, started_at=f"2026-09-{25 - i:02d} 10:00:00") for i in range(9)]
+    page, fake = _loaded(fake)
+    page.show_view("team")
+    assert page.wait_idle(5000)
+    lst = page.team_list_widget()
+    for _ in range(2):
+        lst.more_button().click()
+        assert page.wait_idle(5000)
+    assert len(page.team_items()) == 9
+    steps = (lambda: (page.show_view("mine"), page.wait_idle(5000), page.show_view("team")),
+             page.refresh,
+             lambda: (page.on_leave(), page.on_enter()))
+    for step in steps:
+        step()
+        assert page.wait_idle(5000)
+        assert len(page.team_items()) == 9 and len(lst.cards()) == 9
+        last = [c[1] for c in fake.calls if c[0] == "list_archive"][-1]
+        assert last["limit"] == 9 and last["offset"] == 0
+
+
+def test_logging_out_mid_upload_keeps_the_stop_key_reachable(session, tmp_path, monkeypatch) -> None:
+    """复核 #126：传着的时候在设置页登出：那一趟拿的是旧令牌，照样在传。同一个人登录回来，状态条空着就把进度连
+    「停止」挂回去；再登出一次，点「上传录音」也把它挂回来（先看是不是正在传，再看有没有登录）。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _page(fake)
+    monkeypatch.setattr(MeetingsActivity, "_offline_reason",
+                        lambda self: "" if session["v"][0] else session["v"][2])
+    page.on_enter()
+    assert page.wait_idle(3000)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    st = page.list_state()
+    out = ("", "", "这台机器还没登录公司账号。")
+    session["v"] = out
+    page.on_identity_changed()
+    assert st.action_text() == "去设置登录"
+    session["v"] = ("tok-A", "sales01", "")             # 同一个人登录回来
+    page.on_identity_changed()
+    assert st.is_loading() and st.action_text() == ma.UPLOAD_STOP_ACTION
+    session["v"] = out                                   # 再登出一次
+    page.on_identity_changed()
+    assert st.action_text() == "去设置登录"
+    assert page.start_upload() == ma.UPLOAD_ONE_AT_A_TIME
+    assert st.is_loading() and st.action_text() == ma.UPLOAD_STOP_ACTION
+    assert page.upload_running()
+    st.trigger_action()
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert st.message().startswith(ma.UPLOAD_STOPPED_PREFIX)
+
+
+def test_an_upload_that_finishes_while_logged_out_keeps_the_login_line(session, tmp_path, monkeypatch) -> None:
+    """复核 #126：登出之后那一趟传完了：身份失效那句连「去设置登录」留着、结果接在前面说；不说「本页会自动刷新」
+    （轮询停着），不打开那一场（读它也是「没登录」，人会被拽进一句「记录 #90 没取回来」）。登录回来那半句划掉、
+    结果留着。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _page(fake)
+    monkeypatch.setattr(MeetingsActivity, "_offline_reason",
+                        lambda self: "" if session["v"][0] else session["v"][2])
+    page.on_enter()
+    assert page.wait_idle(3000)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    session["v"] = ("", "", "这台机器还没登录公司账号。")
+    page.on_identity_changed()
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert ("finish_meeting", 90) in fake.calls
+    st = page.list_state()
+    msg = st.message()
+    assert msg.startswith(ma.UPLOAD_DONE_LOGGED_OUT + ma.IDENTITY_LOST_PREFIX), msg
+    assert "本页会自动刷新" not in msg and st.action_text() == "去设置登录"
+    assert page.current_view() == "list" and ("get_meeting", 90) not in fake.calls
+    session["v"] = ("tok-A", "sales01", "")
+    page.on_identity_changed()
+    assert page.wait_idle(5000)
+    assert st.message() == ma.UPLOAD_DONE_LOGGED_OUT and st.action_text() == ""
+
+
+def test_changing_purpose_while_a_rerun_is_held_does_not_point_at_the_grey_key(monkeypatch) -> None:
+    """复核 #127 的页面这一侧：按住的那几分钟里改了目的，那句话不许说「点「重新生成复盘」」（那颗键灰着）。"""
+    monkeypatch.setattr(ma, "_rerun_hold_s", lambda: 600.0)
+    monkeypatch.setattr(ChoiceDialog, "choose", staticmethod(lambda *a, **k: "需求洽谈"))
+    fake = FakeClient()
+    fake.rerun_error = BrainError("timeout", TIMEOUT_MSG)
+    page, fake = _loaded(fake)
+    _open(page, 11)
+    page.rerun(11)
+    assert page.wait_idle(8000)
+    page.run_info_action("purpose")
+    assert page.wait_idle(5000)
+    msg = page.detail_state().message()
+    assert msg.endswith(ma.KIND_CHANGED_HELD) and present.KIND_CHANGED_NOTE not in msg, msg
+
+
+def test_the_rerun_hold_has_a_floor_when_the_timeout_is_set_short(monkeypatch) -> None:
+    """复核 #128：按住从发出去那一刻算，至少 `RERUN_HOLD_MIN_S`（高过 nginx 的 300 秒）——`timeout.rerun_s` 被调短时
+    按住不跟着缩到几十秒（一次正常的重新生成就要一两分钟）；调长了按两倍给。"""
+    from bll.brain.settings import settings_from
+
+    assert ma.RERUN_HOLD_MIN_S >= 300
+    # 两道下限分开钉（三次复核 #201）：配置那一道把 120 以下的退回缺省 180；页面这一道在配置收得下的范围里
+    # （120～180，两倍还不到 360）照样兜住——原先拿 1 / 30 / 60 试，被配置那一道先挡成 180，页面这一道删了也照样绿
+    assert settings_from({"timeout": {"rerun_s": 30}}).rerun_s == 180.0
+    for rerun_s in (120, 150, 179.9):
+        assert settings_from({"timeout": {"rerun_s": rerun_s}}).rerun_s == rerun_s
+        monkeypatch.setattr(ma, "_settings", lambda _v=rerun_s: settings_from({"timeout": {"rerun_s": _v}}))
+        assert ma._rerun_hold_s() == ma.RERUN_HOLD_MIN_S, rerun_s   # noqa: SLF001
+    monkeypatch.setattr(ma, "_settings", lambda: settings_from({"timeout": {"rerun_s": 280}}))
+    assert ma._rerun_hold_s() == 560.0                              # noqa: SLF001
+
+
+def test_a_hold_with_an_unknown_status_only_ends_on_the_clock(monkeypatch) -> None:
+    """复核 #108 的另一半：发的时候不知道这一场的状态（空串）——读回来什么都算「不一样」，拿它比就是读一次就放开；
+    这种只等到点。"""
+    monkeypatch.setattr(ma, "_rerun_hold_s", lambda: 600.0)
+    page, fake = _loaded()
+    page._hold_rerun(11, page._user, time.monotonic(), "")        # noqa: SLF001
+    d = _open(page, 11)                                            # 读回来已复盘
+    assert not d.action_button("重新生成复盘").isEnabled()
+    page.rerun(11)
+    assert page.detail_state().message() == ma.RERUN_MAYBE_RUNNING
+    assert page.wait_idle(3000)
+    assert "rerun_debrief" not in fake.names()
+
+
+def test_the_logged_out_upload_result_survives_logging_back_in_on_an_empty_list(
+        session, tmp_path, monkeypatch) -> None:
+    """复核 #126 的边角：列表是空的（筛的这家还没有记录），登录回来那次取数不安静——登录失效期间回来的上传结果
+    也不许被这一取顺手摘掉。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _page(fake)
+    monkeypatch.setattr(MeetingsActivity, "_offline_reason",
+                        lambda self: "" if session["v"][0] else session["v"][2])
+    page.on_enter({"customer_id": 42, "customer_name": "没有记录的客户"})
+    assert page.wait_idle(3000)
+    assert page.items() == []
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    # 开始上传时先不筛了（三次复核 #214）；人再筛回这家（它名下一场都没有），列表又是空的
+    page.set_customer_filter(42, "没有记录的客户")
+    assert _spin(lambda: page._loaded_once)                         # noqa: SLF001
+    assert page.items() == []
+    session["v"] = ("", "", "这台机器还没登录公司账号。")
+    page.on_identity_changed()
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    st = page.list_state()
+    assert st.message().startswith(ma.UPLOAD_DONE_LOGGED_OUT + ma.IDENTITY_LOST_BARE), st.message()
+    session["v"] = ("tok-A", "sales01", "")
+    page.on_identity_changed()
+    assert page.wait_idle(5000)
+    assert st.message() == ma.UPLOAD_DONE_LOGGED_OUT
+
+
+# ── S7 三次复核之后（2026-09-27）：行为上的修正每条都先拿修之前的页面代码跑过、是红的 ──────────────────────
+
+from ui.widgets.brain.visit_list import STOPPING_NOTE, STOPPING_TIP, UPLOADING_NOTE  # noqa: E402
+
+
+def test_a_kept_line_does_not_hide_the_new_accounts_failed_list_read(session, tmp_path, monkeypatch) -> None:
+    """复核 #204 (a)：页面一直露着时换了账号，新账号的列表 500 了：「上一个账号的录音还在上传」那一句留着，
+    没取回来的原因连「重试」接在后面说——原先只剩那一句，空列表像是「没有记录」，也没有「重试」。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    boom = brain_errors.server_msg(500)
+    fake_b = FakeClient()
+    fake_b.summaries = [s for s in fake_b.summaries if s["id"] == 13]
+    fake_b.list_error = BrainError("server", boom, status=500)
+    page.client_factory = lambda: fake_b
+    session["v"] = ("tok-B", "sales02", "")
+    page.on_identity_changed()                          # 没有 on_leave：页面一直露着
+    st = page.list_state()
+    who = ma.OTHER_ACCOUNT_PREFIX.format(user="sales01")
+    assert _spin(lambda: ma.LIST_FAILED + boom in st.message()), st.message()
+    assert st.message().startswith(who + ma.UPLOAD_OTHER_STILL) and st.action_text() == "重试"
+    fake_b.list_error = None
+    st.trigger_action()
+    assert _spin(lambda: page.list_widget().card_for(13) is not None)
+    assert ma.LIST_FAILED not in st.message()
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert st.message() == who + ma.UPLOAD_OTHER_DONE
+
+
+def test_a_refusal_said_while_logged_out_does_not_outlive_logging_back_in(session, monkeypatch) -> None:
+    """复核 #204 (b)：登出时点「上传录音」回的「上传不了：还没登录」，同一个人登录回来、列表空着（这次取数不安静）
+    时不许留下来——那时它已经是假话了。只留上传 / 重新生成的结果（那条另有用例）。"""
+    page, fake = _page()
+    monkeypatch.setattr(MeetingsActivity, "_offline_reason",
+                        lambda self: "" if session["v"][0] else session["v"][2])
+    page.on_enter({"customer_id": 42, "customer_name": "没有记录的客户"})
+    assert page.wait_idle(3000)
+    session["v"] = ("", "", "这台机器还没登录公司账号。")
+    page.on_identity_changed()
+    assert page.start_upload("C:/nope.wav").startswith(ma.UPLOAD_CANT_PREFIX)
+    session["v"] = ("tok-A", "sales01", "")
+    page.on_identity_changed()
+    assert page.wait_idle(3000)
+    assert page.list_state().message() == "「没有记录的客户」名下还没有你录的记录。"
+
+
+def test_changing_purpose_while_a_rerun_runs_does_not_point_at_the_grey_key(monkeypatch) -> None:
+    """复核 #205：重新生成正在跑（那颗键灰着说「正在生成」）时改了目的，那句话不许说「点「重新生成复盘」」。"""
+    monkeypatch.setattr(ChoiceDialog, "choose", staticmethod(lambda *a, **k: "需求洽谈"))
+    fake = FakeClient()
+    gate = threading.Event()
+    real = fake.rerun_debrief
+
+    def slow(mid, use_attachments=True):
+        gate.wait(5)
+        return real(mid, use_attachments)
+
+    fake.rerun_debrief = slow
+    page, fake = _loaded(fake)
+    d = _open(page, 11)
+    try:
+        page.rerun(11)
+        assert not d.action_button("重新生成复盘").isEnabled()
+        page.run_info_action("purpose")
+        assert _spin(lambda: "目的已改成" in page.detail_state().message())
+        msg = page.detail_state().message()
+        assert msg.endswith(ma.KIND_CHANGED_RUNNING), msg
+        assert present.KIND_CHANGED_NOTE not in msg and "「重新生成复盘」" not in msg
+    finally:
+        gate.set()
+    assert page.wait_idle(8000)
+
+
+def test_a_finished_rerun_does_not_blank_another_record_being_opened() -> None:
+    """复核 #207：重新生成跑着时人回了列表、又开了另一场，那一场的读取还在路上时重新生成回来了：只作废跑的那一场的
+    详情读取——原先一律作废，另一场读回来被当成过期丢掉，详情一片空白、一个字都不说。"""
+    fake = FakeClient()
+    fake.started["rerun_debrief"] = threading.Event()
+    fake.delay["rerun_debrief"] = 0.6
+    page, fake = _loaded(fake)
+    _open(page, 11)
+    page.rerun(11)
+    assert _spin(lambda: fake.started["rerun_debrief"].is_set())
+    page.show_list()
+    fake.delay["get_meeting"] = 1.5
+    page.open_meeting(16)
+    assert page.wait_idle(8000)
+    d = page.detail_widget()
+    assert page.current_view() == "detail" and d.meeting() is not None and d.mid() == 16
+    assert page._list_note[1] == ma.RERUN_DONE          # noqa: SLF001 - 结果记在列表上，回去就看得到
+
+
+def test_a_load_more_retry_that_works_drops_the_old_error(monkeypatch) -> None:
+    """复核 #208：「加载更多」没取回来、点「重试」取成了，那句「更早的……没取回来」连「重试」要摘掉——原先一直挂着，
+    再点「重试」就是悄悄又取一页。「我的」与团队共享两边都是。"""
+    _admin(monkeypatch)
+    _small_pages(monkeypatch)
+    fake = _six_meetings()
+    fake.archive_items = [_archive(70 + i, started_at=f"2026-09-{25 - i:02d} 10:00:00") for i in range(6)]
+    page, fake = _loaded(fake)
+    st = page.list_state()
+    fake.list_error = BrainError("offline", "连不上明言大脑服务器。")
+    page.list_widget().more_button().click()
+    assert page.wait_idle(5000)
+    assert st.message().startswith(ma.MORE_FAILED) and st.action_text() == "重试"
+    fake.list_error = None
+    st.trigger_action()
+    assert page.wait_idle(5000)
+    assert _ids(page) == [6, 5, 4, 3, 2, 1]
+    assert ma.MORE_FAILED not in st.message() and st.action_text() == ""
+    page.show_view("team")
+    assert page.wait_idle(5000)
+    ts = page.team_state()
+    fake.archive_error = BrainError("offline", "连不上明言大脑服务器。")
+    page.team_list_widget().more_button().click()
+    assert page.wait_idle(5000)
+    assert ts.message().startswith(ma.TEAM_MORE_FAILED) and ts.action_text() == "重试"
+    fake.archive_error = None
+    ts.trigger_action()
+    assert page.wait_idle(5000)
+    assert len(page.team_items()) == 6
+    assert ma.TEAM_MORE_FAILED not in ts.message() and ts.action_text() == ""
+
+
+def test_logging_out_then_in_as_someone_else_keeps_the_previous_accounts_result(
+        session, tmp_path, monkeypatch) -> None:
+    """复核 #209：先登出、再登另一个账号：登录失效期间回来的上传 / 重新生成结果是上一个账号的，换账号时原先一并清掉、
+    一个字不说。现在记在「上一个账号（名字）的记录 #N」头上接着说（不摆键）；登出时说的别的话（不是结果）不带过去。"""
+    _pick_kind(monkeypatch)
+    who = ma.OTHER_ACCOUNT_PREFIX.format(user="sales01")
+    out = ("", "", "这台机器还没登录公司账号。")
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _page(fake)
+    monkeypatch.setattr(MeetingsActivity, "_offline_reason",
+                        lambda self: "" if session["v"][0] else session["v"][2])
+    page.on_enter()
+    assert page.wait_idle(3000)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: 90 in page.uploading_ids())
+    session["v"] = out
+    page.on_identity_changed()
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert page.list_state().message().startswith(ma.UPLOAD_DONE_LOGGED_OUT)
+    fake_b = _to_b(page, session)
+    assert page.wait_idle(5000)
+    st = page.list_state()
+    assert st.message() == who + "的记录 #90：" + ma.UPLOAD_DONE_LOGGED_OUT and st.action_text() == ""
+    assert ("get_meeting", 90) not in fake_b.calls and page.list_widget().card_for(13) is not None
+    # 重新生成：开着 #11 跑着的时候登出，跑完了（结果说在详情上）；列表上说过一句挡下来的话（不是结果）；再登 B
+    fake2 = FakeClient()
+    fake2.started["rerun_debrief"] = threading.Event()
+    fake2.delay["rerun_debrief"] = 0.6
+    session["v"] = ("tok-A", "sales01", "")
+    page2, fake2 = _loaded(fake2)
+    _open(page2, 11)
+    page2.rerun(11)
+    assert _spin(lambda: fake2.started["rerun_debrief"].is_set())
+    session["v"] = out
+    page2.on_identity_changed()
+    assert page2.wait_idle(8000)
+    # 登录失效期间回来的：身份失效那句连「去设置登录」接在后面（四次复核 F3，同上传）
+    assert page2.detail_state().message().startswith(ma.RERUN_DONE + ma.IDENTITY_LOST_PREFIX)
+    assert page2.detail_state().action_text() == "去设置登录"
+    page2.rerun(16)                                     # 录音超时已停的场：挡下来，说在列表上
+    assert page2.list_state().message() == ma.RERUN_BLOCKED
+    _to_b(page2, session)
+    assert page2.wait_idle(5000)
+    assert page2.list_state().message() == who + "的记录 #11：" + ma.RERUN_DONE
+    assert page2.list_state().action_text() == ""
+
+
+def test_a_carried_result_is_not_lost_behind_the_returning_uploaders_stop_key(
+        session, tmp_path, monkeypatch) -> None:
+    """复核 #209 的边角：换回来的正是还在上传的那个人（「正在上传」连「停止」顶不得），上一个账号登录失效期间回来的
+    结果先并排说，这一趟收尾时接在上传结果前面——不能只放在跳过来带的那句话的位置上（离开页面就摘）。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))                  # sales01 开的这一趟
+    assert _spin(lambda: 90 in page.uploading_ids())
+    fake_b = _to_b(page, session, ids=(11, 13))         # 换成 sales02
+    assert _spin(lambda: page.list_widget().card_for(11) is not None)
+    fake_b.started["rerun_debrief"] = threading.Event()
+    fake_b.delay["rerun_debrief"] = 0.6
+    page.open_meeting(11)
+    assert _spin(lambda: page.detail_widget().meeting() is not None)
+    page.rerun(11)
+    assert _spin(lambda: fake_b.started["rerun_debrief"].is_set())
+    session["v"] = ("", "", "这台机器还没登录公司账号。")
+    page.on_identity_changed()                          # sales02 登出，重新生成在登录失效期间回来
+    # 接在身份失效那句前面、「去设置登录」留着（四次复核 F3，同上传）
+    assert _spin(lambda: page.detail_state().message().startswith(ma.RERUN_DONE + ma.IDENTITY_LOST_PREFIX))
+    page.client_factory = lambda: fake
+    session["v"] = ("tok-A2", "sales01", "")            # 登回开那一趟的 sales01
+    page.on_identity_changed()
+    carried = ma.OTHER_ACCOUNT_PREFIX.format(user="sales02") + "的记录 #11：" + ma.RERUN_DONE
+    st = page.list_state()
+    assert st.message().startswith(carried) and st.action_text() == ma.UPLOAD_STOP_ACTION
+    page.on_leave()
+    page.on_enter()                                     # 去了趟别处再回来：并排的那一句按规矩摘了
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert page._list_note[1] == carried + ma.UPLOAD_DONE          # noqa: SLF001 - 收尾时接在结果前面
+
+
+def test_after_stop_the_card_and_detail_say_the_record_is_being_deleted(tmp_path, monkeypatch) -> None:
+    """复核 #210：按了「停止」、那一趟还在收尾时，卡片与详情不许还说「传完会自动提交生成复盘」（状态条正说「正在停止」）；
+    拒动作那句、「···」菜单的悬停也换成「会被删掉」。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    fake.upload_ignores_cancel = True                   # 请求体已经发完：要等服务器回话才收得了尾
+    page, fake = _loaded(fake)
+    try:
+        page.start_upload(_wav(tmp_path))
+        assert _spin(lambda: page.list_widget().card_for(90) is not None)
+        page.open_meeting(90)
+        d = page.detail_widget()
+        assert _spin(lambda: d.meeting() is not None)
+        assert d.is_uploading() and any(UPLOADING_NOTE in t for t in d.visible_texts())
+        page.cancel_upload()
+        texts = d.visible_texts()
+        assert d.is_stopping() and any(STOPPING_NOTE in t for t in texts)
+        assert not any(UPLOADING_NOTE in t for t in texts)
+        page.delete(90)
+        assert page.detail_state().message() == STOPPING_TIP + "。"
+        card = page.list_widget().card_for(90)
+        assert card is not None and card.is_stopping() and card.note_text() == STOPPING_NOTE
+        menu = page.show_card_menu(90)
+        acts = [a for a in menu.actions() if not a.isSeparator()]
+        assert acts and all(not a.isEnabled() and a.toolTip() == STOPPING_TIP for a in acts)
+        assert "delete_meeting" not in fake.names()
+    finally:
+        fake.upload_gate.set()                          # 假上传不看中断：断言没过也得放它走
+    assert page.wait_idle(8000)
+    assert page.uploading_ids() == set() and page.list_widget().card_for(90) is None
+
+
+def test_uploading_under_a_filter_drops_the_filter_so_the_card_shows(tmp_path, monkeypatch) -> None:
+    """复核 #214：只看「山东冠鲁」、状态筛「已复盘」时开始上传：新传的那一场没挂客户、还在录音中，筛着就看不见「上传中」
+    那张卡（传完的自动刷新也盯不到它）。先不筛了、照实说一句（说在「正在上传」那一句前面，「停止」照样在）；
+    客户仍然不预挂。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _loaded(fake)
+    page.set_customer_filter(1, "山东冠鲁")
+    page.status_chips().set_value("analyzed", emit=True)
+    assert page.wait_idle(5000)
+    said = page.start_upload(_wav(tmp_path))
+    cleared = ma.UPLOAD_CLEARED_FILTER.format(what="只看「山东冠鲁」、状态「已复盘」")
+    assert said == ma.UPLOAD_STARTED + "。" + cleared
+    assert page.customer_filter() is None and (page.status_chips().value() or "") == ""
+    assert _spin(lambda: page.list_widget().card_for(90) is not None)
+    assert page.list_widget().card_for(90).status_text() == "上传中"
+    st = page.list_state()
+    assert st.message().startswith(cleared) and st.is_loading()
+    assert st.action_text() == ma.UPLOAD_STOP_ACTION
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    creates = [c for c in fake.calls if c[0] == "create_meeting"]
+    assert creates and all("customer_id" not in c[1] for c in creates)
+
+
+def test_upload_param_queues_the_file_picker_instead_of_opening_it_in_apply_params(monkeypatch) -> None:
+    """复核 #215：`focus: upload` 不在 apply_params 里当场弹选文件窗（那时还在壳层切页那一串调用里，当场 exec 会把导航
+    卡在半路、调用方拿不到返回值）：排到事件循环下一轮再弹，当场回「正在打开选录音文件的窗口」。"""
+    opened: list = []
+
+    class _Picker:
+        @staticmethod
+        def getOpenFileName(*a, **k):                   # noqa: N802 - 照 Qt 的名字
+            opened.append(a)
+            return "", ""
+
+    monkeypatch.setattr(ma, "QFileDialog", _Picker)
+    seen = _pick_kind(monkeypatch)
+    page, fake = _page()
+    page._exec_dialogs = True                           # noqa: SLF001 - 真弹那条路（选文件窗换成了假的）
+    said = page.apply_params({"focus": "upload"})
+    assert said == ma.UPLOAD_PICKER_QUEUED + "。"
+    assert opened == []                                 # apply_params 里一扇窗都没弹
+    assert _spin(lambda: len(opened) == 1)
+    _spin(lambda: False, 0.1)
+    assert len(opened) == 1 and seen == []              # 没选文件：类型窗不弹、不传
+    assert not page.upload_running() and fake.calls == []
+
+
+def test_upload_and_rerun_results_are_said_where_the_user_is_looking(tmp_path, monkeypatch) -> None:
+    """第一轮复核 #17 (a)/(b)：结果照旧记在「我的」列表上（回去就看得到），可人开着的正是上传的那一场、或者停在团队共享
+    时，原先只说在藏着的列表上，眼前一个字都没有。现在那一处也说一句：上传的结果、重新生成的结果都是。"""
+    _admin(monkeypatch)
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    fake.archive_items = [_archive(7)]
+    page, fake = _loaded(fake)
+    # (a) 开着正在上传的那一场
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: page.list_widget().card_for(90) is not None)
+    page.open_meeting(90)
+    assert _spin(lambda: page.detail_widget().meeting() is not None)
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert page.current_view() == "detail" and page.detail_state().message() == ma.UPLOAD_DONE
+    assert page._list_note[1] == ma.UPLOAD_DONE          # noqa: SLF001 - 列表上也留着
+    # (b) 传着的时候切到团队共享
+    page.show_list()
+    fake.upload_gate = threading.Event()
+    page.start_upload(_wav(tmp_path, "b.wav"))
+    assert _spin(lambda: 91 in page.uploading_ids())
+    page.show_view("team")
+    assert _spin(lambda: page.team_list_widget().card_for(7) is not None)
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    assert page.current_scope() == "team" and page.team_state().message() == ma.UPLOAD_DONE
+    assert page._list_note[1] == ma.UPLOAD_DONE          # noqa: SLF001
+    # (b) 重新生成跑着的时候切到团队共享
+    page.show_view("mine")
+    assert page.wait_idle(5000)
+    fake.started["rerun_debrief"] = threading.Event()
+    fake.delay["rerun_debrief"] = 0.6
+    _open(page, 11)
+    page.rerun(11)
+    assert _spin(lambda: fake.started["rerun_debrief"].is_set())
+    page.show_view("team")
+    assert page.wait_idle(8000)
+    assert page.current_scope() == "team" and page.team_state().message() == ma.RERUN_DONE
+    assert page._list_note[1] == ma.RERUN_DONE           # noqa: SLF001
+
+
+# ── S7 四次复核之后（2026-09-27）：五条都先在修之前的页面代码上跑过、是红的 ──────────────────────────────────
+
+_OUT = ("", "", "这台机器还没登录公司账号。")
+
+
+def _logs_out_on(page, monkeypatch, session) -> None:
+    """让页面按 `session` 判有没有登录（注入了 client 工厂时 `_offline_reason` 本来一律说有）。"""
+    monkeypatch.setattr(MeetingsActivity, "_offline_reason",
+                        lambda self: "" if session["v"][0] else session["v"][2])
+
+
+def test_an_upload_whose_audio_reached_the_server_is_not_called_a_failed_upload(
+        session, tmp_path, monkeypatch) -> None:
+    """四次复核 fresh-eyes：录音已经传到服务器、只是提交生成复盘那一下没成（cleanup=kept），原先照样说「录音没传成：……请稍后
+    重试」——人照着把文件再传一遍，服务器上就是两场同样的录音、转写与复盘各跑两遍。现在按那场的下落挑开头、通用的重试那半句
+    摘掉，唯一的出路是收拾结果那句（打开记录 #N 点「生成复盘」）；提交那一下超时（可能已经到了）说不准；重读不出、到没到说不准
+    的也不说「没传成」。登录失效时、换了账号时同一个挑法。"""
+    _pick_kind(monkeypatch)
+    bad_gateway = BrainError("server", brain_errors.server_msg(502), status=502)
+    # 提交那一下服务器出错：录音在服务器上、没提交
+    fake = FakeClient()
+    fake.finish_error = bad_gateway
+    page, fake = _loaded(fake)
+    page.start_upload(_wav(tmp_path))
+    assert page.wait_idle(8000)
+    msg = page.list_state().message()
+    assert msg.startswith(ma.UPLOAD_KEPT_PREFIX), msg
+    assert msg.endswith(brain_upload.FINISH_FAILED_TAIL.format(mid=90))
+    assert "没传成" not in msg and "请稍后重试" not in msg
+    assert "delete_meeting" not in fake.names()
+    # 提交那一下超时：可能已经提交了，不说没成，先刷新看状态
+    fake2 = FakeClient()
+    fake2.finish_error = BrainError("timeout", TIMEOUT_MSG)
+    page2, fake2 = _loaded(fake2)
+    page2.start_upload(_wav(tmp_path, "b.wav"))
+    assert page2.wait_idle(8000)
+    msg2 = page2.list_state().message()
+    assert msg2.startswith(ma.UPLOAD_KEPT_UNSURE_PREFIX), msg2
+    assert msg2.endswith(brain_upload.FINISH_UNSURE_TAIL.format(mid=90))
+    assert "没传成" not in msg2 and "请稍后重试" not in msg2
+    # 上传断了、重读那一场也没成：到没到说不准，没删
+    fake3 = FakeClient()
+    fake3.upload_error = BrainError("offline", brain_errors.offline_msg("h"), maybe_sent=True)
+    fake3.detail_error = BrainError("timeout", TIMEOUT_MSG)
+    page3, fake3 = _loaded(fake3)
+    page3.start_upload(_wav(tmp_path, "c.wav"))
+    assert page3.wait_idle(8000)
+    msg3 = page3.list_state().message()
+    assert msg3.startswith(ma.UPLOAD_UNSURE_PREFIX), msg3
+    assert msg3.endswith(brain_upload.UNSURE_TAIL.format(mid=90))
+    assert "没传成" not in msg3 and "重试" not in msg3 and "delete_meeting" not in fake3.names()
+    # 换了账号时：「上一个账号（名字）的」接同一个开头
+    fake4 = FakeClient()
+    fake4.upload_gate = threading.Event()
+    fake4.finish_error = bad_gateway
+    page4, fake4 = _loaded(fake4)
+    page4.start_upload(_wav(tmp_path, "d.wav"))
+    assert _spin(lambda: 90 in page4.uploading_ids())
+    _to_b(page4, session)
+    fake4.upload_gate.set()
+    assert page4.wait_idle(8000)
+    msg4 = page4.list_state().message()
+    who = ma.OTHER_ACCOUNT_PREFIX.format(user="sales01")
+    assert msg4.startswith(who + "的" + ma.UPLOAD_KEPT_PREFIX), msg4
+    assert "没传成" not in msg4 and "请稍后重试" not in msg4
+    # 登录失效时回来的：同一个开头，身份失效那句连「去设置登录」接在后面
+    session["v"] = ("tok-A", "sales01", "")
+    fake5 = FakeClient()
+    fake5.upload_gate = threading.Event()
+    fake5.finish_error = bad_gateway
+    page5, fake5 = _page(fake5)
+    _logs_out_on(page5, monkeypatch, session)
+    page5.on_enter()
+    assert page5.wait_idle(3000)
+    page5.start_upload(_wav(tmp_path, "e.wav"))
+    assert _spin(lambda: 90 in page5.uploading_ids())
+    session["v"] = _OUT
+    page5.on_identity_changed()
+    fake5.upload_gate.set()
+    assert page5.wait_idle(8000)
+    st5 = page5.list_state()
+    assert st5.message().startswith(ma.UPLOAD_KEPT_PREFIX), st5.message()
+    assert ma.IDENTITY_LOST_PREFIX in st5.message() and "没传成" not in st5.message()
+    assert st5.action_text() == "去设置登录"
+
+
+def test_rerun_results_that_land_while_logged_out_keep_the_login_line(session, monkeypatch) -> None:
+    """四次复核 F3（#126 的重新生成这一侧）：重新生成跑着的时候登出了，回来的结果原先整句顶掉身份失效那句（连「去设置登录」）
+    ——机器明明还没登录、轮询停着，状态条只剩一句「复盘已重新生成」；没成的（409 / 500 / 连不上）记成不带记号的错，再登另一个
+    账号时一个字不说（#209 摘不到）。现在同上传一样接在身份失效那句前面，登录回来留着、换账号带过去。"""
+    who = ma.OTHER_ACCOUNT_PREFIX.format(user="sales01")
+    # 成了，人已经回了列表
+    fake = FakeClient()
+    fake.started["rerun_debrief"] = threading.Event()
+    fake.delay["rerun_debrief"] = 0.6
+    page, fake = _loaded(fake)
+    _open(page, 11)
+    page.rerun(11)
+    assert _spin(lambda: fake.started["rerun_debrief"].is_set())
+    page.show_list()
+    session["v"] = _OUT
+    page.on_identity_changed()
+    assert page.wait_idle(8000)
+    st = page.list_state()
+    assert st.message().startswith(ma.RERUN_DONE + ma.IDENTITY_LOST_PREFIX), st.message()
+    assert st.action_text() == "去设置登录"
+    session["v"] = ("tok-A", "sales01", "")             # 同一个人登录回来：那半句划掉、结果留着
+    page.on_identity_changed()
+    assert page.wait_idle(5000)
+    assert st.message() == ma.RERUN_DONE
+    # 没成（409），开着那一场：说在详情上、接在身份失效那句前面；再登 B 时记在上一个账号头上带过去
+    fake2 = FakeClient()
+    fake2.started["rerun_debrief"] = threading.Event()
+    fake2.delay["rerun_debrief"] = 0.6
+    fake2.rerun_error = BrainError("conflict", "这场正在被别人重新生成", status=409)
+    page2, fake2 = _loaded(fake2)
+    _open(page2, 11)
+    page2.rerun(11)
+    assert _spin(lambda: fake2.started["rerun_debrief"].is_set())
+    session["v"] = _OUT
+    page2.on_identity_changed()
+    assert page2.wait_idle(8000)
+    failed = ma.RERUN_FAILED_PREFIX + "这场正在被别人重新生成"
+    ds = page2.detail_state()
+    assert ds.message().startswith(failed) and ma.IDENTITY_LOST_PREFIX in ds.message(), ds.message()
+    assert ds.action_text() == "去设置登录"
+    _to_b(page2, session)
+    assert page2.wait_idle(5000)
+    assert page2.list_state().message() == who + "的记录 #11：" + failed + "。"
+
+
+def test_a_result_said_while_away_survives_logging_out(session, tmp_path, monkeypatch) -> None:
+    """四次复核 F3：人去了设置页，上传在那儿传完了（人不在的时候说的结果，C38）；他接着点了「退出登录」——身份失效那句原先
+    整句顶掉这句结果，同一个人登录回来、或者换成别的账号之后都找不回来（文件头说「人不在的时候说的话，下一趟接着说」）。
+    现在接在身份失效那句前面：同一个人登录回来进页照样看得到；换成别的账号时记在上一个账号头上说。"""
+    _pick_kind(monkeypatch)
+    who = ma.OTHER_ACCOUNT_PREFIX.format(user="sales01")
+    for switch in (False, True):
+        session["v"] = ("tok-A", "sales01", "")
+        fake = FakeClient()
+        fake.upload_gate = threading.Event()
+        page, fake = _page(fake)
+        _logs_out_on(page, monkeypatch, session)
+        page.on_enter()
+        assert page.wait_idle(3000)
+        page.start_upload(_wav(tmp_path))
+        assert _spin(lambda: 90 in page.uploading_ids())
+        page.on_leave()                                 # 去了设置页，上传在那儿传完
+        fake.upload_gate.set()
+        assert page.wait_idle(8000)
+        session["v"] = _OUT                             # 在设置页点了「退出登录」
+        page.on_identity_changed()
+        if switch:
+            _to_b(page, session)
+        else:
+            session["v"] = ("tok-A", "sales01", "")
+            page.on_identity_changed()
+        page.on_enter()
+        assert page.wait_idle(5000)
+        want = who + "的记录 #90：" + ma.UPLOAD_DONE if switch else ma.UPLOAD_DONE
+        assert page.list_state().message() == want, (switch, page.list_state().message())
+
+
+def test_a_logged_out_refusal_goes_away_on_logging_back_in_with_records_on_the_list(
+        session, monkeypatch) -> None:
+    """四次复核 F3（#204 (b) 手上有记录的那一种）：页面露着、列表上有记录时登出，点「上传录音」回「上传不了录音：还没登录」；
+    同一个人登录回来，原先这句一直挂着（那次取数是安静的、不清状态条），直到人点「刷新」——登录都回来了还说没登录。"""
+    page, fake = _page()
+    _logs_out_on(page, monkeypatch, session)
+    page.on_enter()
+    assert page.wait_idle(3000)
+    assert page.items()
+    session["v"] = _OUT
+    page.on_identity_changed()
+    assert page.start_upload("C:/nope.wav").startswith(ma.UPLOAD_CANT_PREFIX)
+    assert page.list_state().message().startswith(ma.UPLOAD_CANT_PREFIX)
+    session["v"] = ("tok-A", "sales01", "")
+    page.on_identity_changed()
+    assert page.wait_idle(3000)
+    assert ma.UPLOAD_CANT_PREFIX not in page.list_state().message(), page.list_state().message()
+
+
+def test_playing_a_recording_says_which_cache_folder_it_landed_in(tmp_path, monkeypatch) -> None:
+    """四次复核 F3（#213 的后半）：转写就失败的场叫人先点「播放录音」把录音下到电脑上再删——可下下来的那份在本机缓存里、
+    按大小淘汰、「清理缓存」随时清，播放成了那一句原先只写文件名，人找不到它，删掉那场之后缓存一清就再也没有了。
+    现在写出文件夹、叫人复制出来；那句删前的提醒也说要先复制到别处。"""
+    from bll import files_open
+
+    monkeypatch.setattr(files_open, "open_file", lambda p: (True, "ok"))
+    page, fake = _loaded(tmp_path=tmp_path)
+    d = _open(page, 14)                                 # 失败的场：转写就没成，要删了重传
+    d.action_button("播放录音").click()
+    assert page.wait_idle(5000)
+    msg = page.detail_state().message()
+    assert msg.startswith("已用电脑上的播放器打开录音"), msg
+    assert str(tmp_path) in msg and "复制到别处" in msg
+    assert "缓存" in ma.RERUN_NO_TRANSCRIPT and "复制到别处" in ma.RERUN_NO_TRANSCRIPT
+    msg_nt = ma.RERUN_NO_TRANSCRIPT
+    assert msg_nt.index("播放录音") < msg_nt.index("复制到别处") < msg_nt.rindex("再删")
+
+
+# ── S7 五次复核之后（2026-09-27）：登录着的时候没成的那一句也是结果 ──────────────────────────────────────────────
+# 修之前在旧代码上跑过：没成的那几格（上传 kept / deleted、重新生成 409，登出后回来 / 换账号，人不在时登录也没了）是红的；
+# 成了的与「不确定」的那几格本来就绿，一并放进来，钉住同一条路上两种结果说法一致。
+
+
+def _upload_errors(case: str) -> Dict[str, Any]:
+    """上传这一趟怎么收尾：ok 成了；kept 录音到了、提交生成复盘那一下 502（不删）；deleted 传录音那一下 500（删掉空记录）。"""
+    if case == "kept":
+        return {"finish_error": BrainError("server", brain_errors.server_msg(502), status=502)}
+    if case == "deleted":
+        return {"upload_error": BrainError("server", brain_errors.server_msg(500), status=500)}
+    return {}
+
+
+def _rerun_error(case: str) -> Any:
+    """重新生成怎么收尾：done 成了；e409 服务器说正在被别人重新生成；unsure 超时、说不准。"""
+    if case == "e409":
+        return BrainError("conflict", "这场正在被别人重新生成", status=409)
+    if case == "unsure":
+        return BrainError("timeout", TIMEOUT_MSG)
+    return None
+
+
+def _like_the_real_machine(page, fake, session, monkeypatch) -> None:
+    """同真机：本机没登录时一取数就是「没登录」（只打 `_logs_out_on` 的话，登出之后取数照样成）。"""
+    def factory():
+        if not session["v"][0]:
+            raise BrainError("no_session", session["v"][2])
+        return fake
+
+    page.client_factory = factory
+    _logs_out_on(page, monkeypatch, session)
+
+
+def _log_back_in(page, session, then: str) -> None:
+    """登出之后：同一个人登录回来（back），或者登另一个账号（switch，B 的服务器上只有 #13）。"""
+    if then == "switch":
+        _to_b(page, session)
+        return
+    session["v"] = ("tok-A", "sales01", "")
+    page.on_identity_changed()
+
+
+def _carried_line(mid: int, said: str) -> str:
+    """换成 B 之后，A 的这句结果在 B 的列表上怎么说（`_results_to_carry`）；「不确定」那句换成不许诺键的说法。"""
+    who = ma.OTHER_ACCOUNT_PREFIX.format(user="sales01")
+    text = ma.RERUN_OTHER_UNSURE if said == ma.RERUN_UNSURE else said
+    line = who + f"的记录 #{mid}：" + text
+    return line if line.endswith("。") else line + "。"
+
+
+def _upload_away(case: str, where: str, session, tmp_path, monkeypatch) -> tuple:
+    """人去了设置页，上传在那儿收尾（`where == "detail"`：走之前开着正在上传的那一场）。返回 (页, 收尾时说的那句)。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    for k, v in _upload_errors(case).items():
+        setattr(fake, k, v)
+    fake.upload_gate = threading.Event()
+    page, fake = _page(fake)
+    _like_the_real_machine(page, fake, session, monkeypatch)
+    page.on_enter()
+    assert page.wait_idle(5000)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: page.list_widget().card_for(90) is not None)
+    if where == "detail":
+        page.open_meeting(90)
+        assert _spin(lambda: page.detail_widget().meeting() is not None)
+    page.on_leave()
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    said = page.list_state().message()
+    lead = {"ok": ma.UPLOAD_DONE, "kept": ma.UPLOAD_KEPT_PREFIX, "deleted": ma.UPLOAD_FAILED_PREFIX}[case]
+    assert said.startswith(lead), said
+    if where == "detail" and case != "deleted":         # 删掉了的那场回列表；留着的那场详情上也说一句
+        assert page.current_view() == "detail" and page.detail_state().message() == said
+    return page, said
+
+
+def _rerun_away(case: str, where: str, session, monkeypatch) -> tuple:
+    """人开着 #11 点了「重新生成复盘」（`where == "list"`：随后回了列表），跑着的时候去了设置页。返回 (页, 收尾时说的那句)。"""
+    fake = FakeClient()
+    fake.rerun_error = _rerun_error(case)
+    fake.started["rerun_debrief"] = threading.Event()
+    fake.delay["rerun_debrief"] = 0.4
+    page, fake = _page(fake)
+    _like_the_real_machine(page, fake, session, monkeypatch)
+    page.on_enter()
+    assert page.wait_idle(5000)
+    _open(page, 11)
+    page.rerun(11)
+    assert _spin(lambda: fake.started["rerun_debrief"].is_set())
+    if where == "list":
+        page.show_list()
+    page.on_leave()
+    assert page.wait_idle(8000)
+    st = page.detail_state() if where == "detail" else page.list_state()
+    said = st.message()
+    want = {"done": ma.RERUN_DONE, "e409": ma.RERUN_FAILED_PREFIX + "这场正在被别人重新生成",
+            "unsure": ma.RERUN_UNSURE}[case]
+    assert said == want, said
+    return page, said
+
+
+@pytest.mark.parametrize("then", ["back", "switch"])
+@pytest.mark.parametrize("where", ["list", "detail"])
+@pytest.mark.parametrize("case", ["ok", "kept", "deleted"])
+def test_an_upload_result_said_while_away_survives_logging_out(case, where, then, session, tmp_path,
+                                                                monkeypatch) -> None:
+    """五次复核：上传在人不在的时候没成（提交生成复盘那一下 502、录音留在服务器上；或者传录音那一下 500、空记录删了），
+    那一句原先记成四格的错、认不出是结果——人接着点了「退出登录」，身份失效那句整句顶掉它：同一个人登录回来一个字没有，
+    换成别的账号也不带过去，而「打开记录 #90 点「生成复盘」再试」是服务器上那场没提交的录音唯一的交代。现在同成了的那句一样：
+    登出时接在身份失效那句前面（连「去设置登录」），登录回来留着，换账号时记在上一个账号头上说（说在详情上的那一句不重复说）。"""
+    page, said = _upload_away(case, where, session, tmp_path, monkeypatch)
+    session["v"] = _OUT                                 # 在设置页点了「退出登录」
+    page.on_identity_changed()
+    out = page.list_state()
+    assert out.message().startswith(said) and ma.IDENTITY_LOST_PREFIX in out.message(), out.message()
+    assert out.action_text() == "去设置登录"
+    if page.current_view() == "detail":
+        assert page.detail_state().message().startswith(said)
+        assert page.detail_state().action_text() == "去设置登录"
+    _log_back_in(page, session, then)
+    page.on_enter()
+    assert page.wait_idle(5000)
+    if then == "switch":
+        assert page.list_state().message() == _carried_line(90, said), page.list_state().message()
+        assert page.list_state().action_text() == ""
+        return
+    assert page.list_state().message() == said, page.list_state().message()
+    if page.current_view() == "detail":
+        assert page.detail_state().message() == said, page.detail_state().message()
+
+
+@pytest.mark.parametrize("then", ["back", "switch"])
+@pytest.mark.parametrize("where", ["list", "detail"])
+@pytest.mark.parametrize("case", ["done", "e409", "unsure"])
+def test_a_rerun_result_said_while_away_survives_logging_out(case, where, then, session, monkeypatch) -> None:
+    """五次复核：重新生成在人不在的时候没成（409），那一句原先是 `_panel_fail` 记的四格错，登出时被身份失效那句顶掉——
+    列表上、开着那一场的详情上都是。现在记成结果：登出时接在身份失效那句前面，登录回来留在原处，换账号时带过去。"""
+    page, said = _rerun_away(case, where, session, monkeypatch)
+    st = page.detail_state() if where == "detail" else page.list_state()
+    session["v"] = _OUT
+    page.on_identity_changed()
+    assert st.message().startswith(said) and ma.IDENTITY_LOST_PREFIX in st.message(), st.message()
+    assert st.action_text() == "去设置登录"
+    _log_back_in(page, session, then)
+    page.on_enter()
+    assert page.wait_idle(5000)
+    if then == "switch":
+        assert page.list_state().message() == _carried_line(11, said), page.list_state().message()
+        return
+    assert page.current_view() == where
+    assert st.message() == said, st.message()
+
+
+@pytest.mark.parametrize("what", ["upload-ok", "upload-kept", "upload-deleted", "rerun-e409-list",
+                                  "rerun-e409-detail"])
+def test_a_result_said_while_away_is_shown_when_coming_back_logged_out(what, session, tmp_path,
+                                                                       monkeypatch) -> None:
+    """五次复核（最糟的那一种）：人不在的时候结果回来了，本机登录也没了（没经过设置页的钩子），人一回来 `on_enter` 就走
+    身份失效那一路——没成的那一句原先一眼都没露过就被顶掉。现在回来看得到它接在身份失效那句前面（连「去设置登录」），
+    登录回来那半句划掉、它留着。"""
+    kind, case = what.split("-")[0], what.split("-")[1]
+    if kind == "upload":
+        page, said = _upload_away(case, "list", session, tmp_path, monkeypatch)
+        st = page.list_state()
+    else:
+        where = what.split("-")[2]
+        page, said = _rerun_away(case, where, session, monkeypatch)
+        st = page.detail_state() if where == "detail" else page.list_state()
+    session["v"] = _OUT                                 # 人不在的时候本机登录没了
+    page.on_enter()                                     # 人回来了
+    assert page.wait_idle(5000)
+    assert st.message().startswith(said) and ma.IDENTITY_LOST_PREFIX in st.message(), st.message()
+    assert st.action_text() == "去设置登录"
+    session["v"] = ("tok-A", "sales01", "")
+    page.on_identity_changed()
+    assert page.wait_idle(5000)
+    assert st.message() == said, st.message()
+
+
+def test_a_failure_keeps_its_login_key_until_the_same_person_logs_back_in(session, tmp_path,
+                                                                          monkeypatch) -> None:
+    """五次复核：记成结果不许丢了它按错误摆的那颗键——登录过期（401）没成的那一句照样连「去设置登录」（列表上、开着的那一场
+    详情上、重新生成的那一句都是）。同一个人登录回来（令牌换了）那颗键已经是假话，摘掉、话留着；列表空着时那次取数不安静，
+    原先连话一起清掉（错不在 `keep_note` 留的那两种里）。"""
+    _pick_kind(monkeypatch)
+    expired = BrainError("expired", EXPIRED_MSG, status=401)
+    # 上传：提交那一下 401，录音留在服务器上；人开着那一场
+    fake = FakeClient()
+    fake.finish_error = expired
+    fake.upload_gate = threading.Event()
+    page, fake = _page(fake)
+    _like_the_real_machine(page, fake, session, monkeypatch)
+    page.on_enter()
+    assert page.wait_idle(5000)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: page.list_widget().card_for(90) is not None)
+    page.open_meeting(90)
+    assert _spin(lambda: page.detail_widget().meeting() is not None)
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)
+    said = page.list_state().message()
+    assert said.startswith(ma.UPLOAD_KEPT_PREFIX), said
+    assert page.list_state().action_text() == "去设置登录"
+    assert page.detail_state().message() == said and page.detail_state().action_text() == "去设置登录"
+    session["v"] = ("tok-A2", "sales01", "")            # 同一个人在设置页重新登录了
+    page.on_identity_changed()
+    assert page.wait_idle(5000)
+    for st in (page.list_state(), page.detail_state()):
+        assert st.message() == said and st.action_text() == "", (st.message(), st.action_text())
+    # 重新生成：401，开着那一场
+    fake2 = FakeClient()
+    fake2.rerun_error = expired
+    page2, fake2 = _page(fake2)
+    _like_the_real_machine(page2, fake2, session, monkeypatch)
+    page2.on_enter()
+    assert page2.wait_idle(5000)
+    _open(page2, 11)
+    page2.rerun(11)
+    assert page2.wait_idle(8000)
+    ds = page2.detail_state()
+    failed = ds.message()
+    assert failed.startswith(ma.RERUN_FAILED_PREFIX) and ds.action_text() == "去设置登录", failed
+    session["v"] = ("tok-A3", "sales01", "")
+    page2.on_identity_changed()
+    assert page2.wait_idle(5000)
+    assert ds.message() == failed and ds.action_text() == ""
+    # 列表空着：传录音那一下 500、空记录删了，列表又是空的；同一个人重新登录，那次取数不安静
+    fake3 = FakeClient()
+    fake3.summaries = []
+    fake3.total = 0
+    fake3.upload_error = BrainError("server", brain_errors.server_msg(500), status=500)
+    page3, fake3 = _page(fake3)
+    _like_the_real_machine(page3, fake3, session, monkeypatch)
+    page3.on_enter()
+    assert page3.wait_idle(5000)
+    page3.start_upload(_wav(tmp_path, "b.wav"))
+    assert page3.wait_idle(8000)
+    said3 = page3.list_state().message()
+    assert said3.startswith(ma.UPLOAD_FAILED_PREFIX) and not page3.items(), said3
+    session["v"] = ("tok-A4", "sales01", "")
+    page3.on_identity_changed()
+    assert page3.wait_idle(5000)
+    assert page3.list_state().message() == said3, page3.list_state().message()
+
+
+# ── S7 六次复核（2026-09-27）：五次复核那一改自己引进来的两处 ─────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("case", ["ok", "kept", "deleted"])
+def test_a_result_is_kept_when_a_token_change_is_first_noticed_on_entry(case, session, tmp_path, monkeypatch) -> None:
+    """同一个人在别处（另一份程序、设置页没走这一页的钩子）换了令牌，这一页进页那一下才发现（`on_enter` 先记进页、
+    再判身份）：人不在的时候说的那句结果被记成「此刻进着页说的」，紧接着的「上一趟的旧话摘掉」当场摘了——
+    人一眼没看到（六次复核 A；修之前 kept / deleted 那两格是空的）。现在跨过账号变化带过来的结果记成人不在时说的。"""
+    page, said = _upload_away(case, "list", session, tmp_path, monkeypatch)
+    session["v"] = ("tok-A2", "sales01", "")              # 同一个人，令牌换了；这一页的钩子没被叫到
+    page.on_enter()
+    assert page.wait_idle(5000)
+    assert page.list_state().message() == said, page.list_state().message()
+
+
+@pytest.mark.parametrize("case", ["kept", "deleted"])
+def test_a_result_survives_a_refused_list_read_after_logging_back_in(case, session, tmp_path, monkeypatch) -> None:
+    """人不在的时候没成的那一句，同一个人在设置页重新登录过（它被记成带标签的结果），回来一刷新列表被 401 挡回来：
+    原先 `_halt_on_fatal` 把结果整句摘掉、只剩「刷新没成功」——「打开记录 #90 点「生成复盘」再试」没了（六次复核 B）。
+    现在两句接在一起：结果在前，错连「去设置登录」在后。"""
+    page, said = _upload_away(case, "list", session, tmp_path, monkeypatch)
+    session["v"] = ("tok-A2", "sales01", "")
+    page.on_identity_changed()                             # 设置页重新登录（没先登出）
+    fake = page.client_factory()
+    fake.list_error = BrainError("expired", EXPIRED_MSG, status=401)
+    page.on_enter()
+    assert page.wait_idle(5000)
+    st = page.list_state()
+    assert st.message().startswith(said), st.message()
+    assert EXPIRED_MSG in st.message(), st.message()
+    assert st.action_text() == "去设置登录"
+
+
+# ── S7 七次复核（2026-09-27）：六次那一改把错并进结果、之后读成了还一直挂着「刷新没成功」 ─────────────────
+
+
+@pytest.mark.parametrize("err", [
+    BrainError("forbidden", "没有权限看这些记录。", status=403),
+    BrainError("expired", EXPIRED_MSG, status=401),
+])
+def test_a_refused_read_does_not_stick_to_the_result_after_the_next_good_read(err, session, tmp_path, monkeypatch) -> None:
+    """结果留着、错跟着读走：被挡回来那一趟两句都说；下一趟读成了，只剩结果，「刷新没成功」不再挂着。"""
+    page, said = _upload_away("kept", "list", session, tmp_path, monkeypatch)
+    session["v"] = ("tok-A2", "sales01", "")
+    page.on_identity_changed()
+    fake = page.client_factory()
+    fake.list_error = err
+    page.on_enter()
+    assert page.wait_idle(5000)
+    assert page.list_state().message().startswith(said)
+    assert err.message in page.list_state().message()
+    fake.list_error = None                                  # 权限回来了 / 令牌好了：再读一次
+    page.refresh()
+    assert page.wait_idle(5000)
+    msg = page.list_state().message()
+    assert msg == said, msg
+    assert ma.STALE_FAILED not in msg and page.list_state().action_text() == ""
+
+
+def test_a_later_login_error_after_a_refused_read_shows_the_login_key(session, tmp_path, monkeypatch) -> None:
+    """先被 403 挡回来、后一趟是 401：要看到的是「去设置登录」，不是上一次的「没有权限」连「重试」（C21）。"""
+    page, said = _upload_away("kept", "list", session, tmp_path, monkeypatch)
+    session["v"] = ("tok-A2", "sales01", "")
+    page.on_identity_changed()
+    fake = page.client_factory()
+    fake.list_error = BrainError("forbidden", "没有权限看这些记录。", status=403)
+    page.on_enter()
+    assert page.wait_idle(5000)
+    fake.list_error = BrainError("expired", EXPIRED_MSG, status=401)
+    page.refresh()
+    assert page.wait_idle(5000)
+    st = page.list_state()
+    assert st.message().startswith(said) and EXPIRED_MSG in st.message(), st.message()
+    assert "没有权限" not in st.message()
+    assert st.action_text() == "去设置登录"
+
+
+def test_a_refused_detail_read_shows_the_result_and_the_login_key(session, tmp_path, monkeypatch) -> None:
+    """详情那边同理：开着没提交成的那一场、再读被 401 挡回来，结果在前、「去设置登录」在后；读成了只剩结果。"""
+    page, said = _upload_away("kept", "detail", session, tmp_path, monkeypatch)
+    session["v"] = ("tok-A2", "sales01", "")
+    page.on_identity_changed()
+    fake = page.client_factory()
+    fake.detail_error = BrainError("expired", EXPIRED_MSG, status=401)
+    page.on_enter()
+    assert page.wait_idle(5000)
+    st = page.detail_state()
+    assert st.message().startswith(said) and EXPIRED_MSG in st.message(), st.message()
+    assert st.action_text() == "去设置登录"
+    fake.detail_error = None
+    page._on_detail_refresh()                              # noqa: SLF001
+    assert page.wait_idle(5000)
+    assert page.detail_state().message() == said, page.detail_state().message()
+
+
+def test_the_other_accounts_upload_line_survives_a_switch_noticed_on_entry(session, tmp_path, monkeypatch) -> None:
+    """上传途中换了账号、而且是进页那一下才发现的：「上一个账号的录音还在上传」那句不许被紧接着的摘旧话摘掉。"""
+    _pick_kind(monkeypatch)
+    fake = FakeClient()
+    fake.upload_gate = threading.Event()
+    page, fake = _page(fake)
+    _like_the_real_machine(page, fake, session, monkeypatch)
+    page.on_enter()
+    assert page.wait_idle(5000)
+    page.start_upload(_wav(tmp_path))
+    assert _spin(lambda: page.upload_running())
+    page.on_leave()
+    session["v"] = ("tok-B", "sales02", "")               # 换成 B，这一页的钩子没被叫到
+    page.on_enter()
+    assert ma.UPLOAD_OTHER_STILL in page.list_state().message(), page.list_state().message()
+    fake.upload_gate.set()
+    assert page.wait_idle(8000)

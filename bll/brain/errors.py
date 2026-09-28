@@ -10,24 +10,37 @@
    其余状态码的 detail 不是中文也不透传——英文、异常类名、令牌只进日志（stderr），不上界面。
 3. **3xx 当认不出的回应**：客户端不跟重定向（令牌在请求头里，跟过去等于把它送给别的主机），
    而一个本该回 JSON 的接口回了跳转，多半是网络被拦截或地址填错了。
+4. **5xx 带中文 detail 一律透传**（2026-09-27 S7）：原先只有 502 透传、其余 5xx 一律换成
+   「服务器出错了（状态码 N）」，于是上传录音时服务器那句 500「录音存盘失败，请联系管理员检查
+   服务器磁盘空间与目录权限」被吞掉，人只看到一个状态码。英文的 500（Internal Server Error）照旧不透传。
 
 kind 一览（页面按它决定摆「去设置登录」还是「重试」）
 ----------------------------------------------------
 `no_session` / `expired`（要登录）、`blocked`（本进程断网：测试、自检、截图）、`not_configured`、
 `bad_host`（地址不在授权名单）、`timeout`、`offline`、`forbidden`、`not_found`、`conflict`、
 `invalid`、`server`、`bad_response`、`cancelled`（人按了停）、
-`disk`（下载下来了但存不进本机缓存目录）、`busy`（缓存里那份正被别的程序打开着，换不上新的）、
+`disk`（下载下来了但存不进本机缓存目录；或要上传的录音文件在本机读不了、上传途中变大变小了）、
+`busy`（缓存里那份正被别的程序打开着，换不上新的）、
 `unsupported`（资料的格式不在本机直接打开的白名单里，为安全没下载——重试没用）。
 
 服务器的原话透传之前还要过 `present.plain()`（2026-09-25 复核 R3#7）：detail 是服务器那边写的，
 带着 emoji 与 Markdown 就原样上了界面。
+
+请求可能已经到了服务器（`maybe_sent`，2026-09-27 第二轮 S7 复核 #29）
+----------------------------------------------------------------
+没拿到回应的失败分两种：连都没连上（连接失败、连接超时、等连接池超时、协议不对、请求头都没发出去）
+——服务器肯定什么都没收到；其余的（读超时、连接被对方重置、对方提前断开……）请求可能已经到了、
+服务器可能已经照做了，只是回话丢了。`from_transport` 照异常种类把 `maybe_sent` 标准；
+不经它、直接构造的 BrainError 缺省按「超时才算可能已发」（与改之前的判据一致）。
+用处：新建一场的回话丢了时，只有「可能已发」才提醒「服务器可能已经建了一场空的记录」——
+原先只看 kind 是不是 timeout，于是连接被重置那一路漏了这句，连接超时那一路又多说了这句。
 """
 
 from __future__ import annotations
 
 import re
 import sys
-from typing import Any
+from typing import Any, Optional
 
 #: 带汉字才算人话（服务器的 detail 约定是中文整句；英文一律不上界面）
 _HAN_RE = re.compile(r"[一-鿿]")
@@ -47,6 +60,12 @@ BAD_URL_MSG = ("明言大脑服务器地址写得不对，认不出是哪台主�
                "请联系管理员核对。")
 #: 下载时建缓存目录 / 开临时文件失败
 DISK_MSG = "存不进本机缓存目录，请检查数据盘空间与权限。"
+#: 上传录音时本机那个文件打不开 / 读不了（被删、被移走、被别的程序独占着；2026-09-27 S7）
+FILE_READ_MSG = "读不了这个录音文件，请确认它还在、没被别的程序占着。"
+#: 上传途中录音文件变大 / 变小了（还在录、还在下载或同步、被别的程序改写）：请求头里的长度已经定了，
+#: 照读下去服务器收到的是半截或多出一截（2026-09-27 第二轮 S7 复核 #3）
+FILE_GREW_MSG = "这个录音文件在上传途中变大了（可能还在录音、下载或同步），等它写完再传。"
+FILE_SHRANK_MSG = "这个录音文件在上传途中变小了（可能被别的程序改写了），确认文件完好后再传。"
 TIMEOUT_MSG = "明言大脑服务器太久没有回应，请稍后重试。"
 EXPIRED_MSG = "明言大脑那边说登录已经过期了。请到设置页「账号与权限」重新登录一次。"
 FORBIDDEN_MSG = "这个账号没有权限做这件事。"
@@ -72,14 +91,17 @@ def refused_msg(status: int) -> str:
 
 
 class BrainError(Exception):
-    """一次失败。`message` 是可以直接上界面的中文；`detail` 是服务器原话（已判过是中文才留）。"""
+    """一次失败。`message` 是可以直接上界面的中文；`detail` 是服务器原话（已判过是中文才留）；
+    `maybe_sent`：没拿到回应时，请求可能已经到了服务器（见文件头；不给就按「超时才算」）。"""
 
-    def __init__(self, kind: str, message: str, *, status: int = 0, detail: str = "") -> None:
+    def __init__(self, kind: str, message: str, *, status: int = 0, detail: str = "",
+                 maybe_sent: Optional[bool] = None) -> None:
         super().__init__(message)
         self.kind = str(kind or "server")
         self.message = str(message or FALLBACK_MSG)
         self.status = int(status or 0)
         self.detail = str(detail or "")
+        self.maybe_sent = (self.kind == "timeout") if maybe_sent is None else bool(maybe_sent)
 
     @property
     def needs_login(self) -> bool:
@@ -163,24 +185,29 @@ def from_response(resp: Any) -> BrainError:
         return BrainError("invalid", detail or TOO_LARGE_MSG, status=status, detail=detail)
     if status == 400:
         return BrainError("invalid", detail or INVALID_MSG, status=status, detail=detail)
-    if status == 502:
-        return BrainError("server", detail or server_msg(status), status=status, detail=detail)
     if status >= 500:
-        return BrainError("server", server_msg(status), status=status, detail=detail)
+        # 502（账号服务不可达）、500（录音存盘失败）……服务器的中文原话都透传（口径 4）
+        return BrainError("server", detail or server_msg(status), status=status, detail=detail)
     if 400 <= status < 500:
         return BrainError("server", detail or refused_msg(status), status=status, detail=detail)
     return bad_response(f"意外的状态码 {status}")
 
 
 def from_transport(exc: BaseException, host: str = "") -> BrainError:
-    """连接层失败（没拿到任何回应）→ BrainError。超时单独一种，其余都是「连不上」。"""
+    """连接层失败（没拿到任何回应）→ BrainError。超时单独一种，其余都是「连不上」。
+
+    `maybe_sent` 照异常种类标（文件头那一节）：连接失败 / 连接超时 / 等连接池超时 / 协议不对 /
+    请求头都没发出去 = 服务器肯定没收到；其余的请求可能已经到了。
+    """
     try:
         import httpx
 
         is_timeout = isinstance(exc, httpx.TimeoutException)
+        never_sent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
+                                      httpx.UnsupportedProtocol, httpx.LocalProtocolError))
     except ImportError:  # pragma: no cover - httpx 是必装依赖
-        is_timeout = False
+        is_timeout, never_sent = False, False
     _log(f"请求没拿到回应（{host or '未提供'}）：{type(exc).__name__}: {exc}")
     if is_timeout:
-        return BrainError("timeout", TIMEOUT_MSG)
-    return BrainError("offline", offline_msg(host))
+        return BrainError("timeout", TIMEOUT_MSG, maybe_sent=not never_sent)
+    return BrainError("offline", offline_msg(host), maybe_sent=not never_sent)

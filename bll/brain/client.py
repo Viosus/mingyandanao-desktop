@@ -17,6 +17,28 @@
 - 补充资料下下来要交给系统程序打开：**落盘后缀只认白名单**（`cache.attachment_ext`），回来一张网页
   一律拒收，缓存命中与下完都按服务器登记的大小 / sha256 核对（2026-09-25 复核 R1#4 / R3#1）。
 
+上传录音、重新生成复盘、团队共享（2026-09-27 第二轮 S7 / P8b）
+--------------------------------------------------------------
+- `create_meeting` 的请求体**恒带 `mode`**：服务器缺 mode 时按 realtime（现场实时录音）建，
+  而导入的录音要的是 `imported`；
+- `upload_audio` 发多部分表单：文件那一格叫 `file`、另一格 `chunk_seq`（导入件整份只发 seq 0，
+  同 seq 重传是原子覆盖，所以重试安全）。文件套一层 `_CancellableReader`：读一块之前先问「停不停」，
+  每过 1 MiB 报一次进度；`fileno` / `seek` / `tell` 原样透传，httpx 靠它们事先算出 Content-Length，
+  不会退成分块传输。**读出来的字节数钉死在那个长度上**：文件在上传途中变大 / 变小（还在录、还在同步）
+  当场抛 `disk` 说清楚——原先照读到底，h11 抛自己的 LocalProtocolError，httpx 不翻译，
+  一路冒到任务那一层变成一句笼统的「出错了」，服务器上那场空记录也没人收拾（第二轮 S7 复核 #3）；
+- **停止 / 退出要能打断卡住的那一次发送**（第二轮 S7 复核 #4 / #5）：只在读下一块之前看「停不停」不够——
+  网络卡住时一次 `send` 要等到写超时（`upload_s`，缺省 600 秒）才回来，请求体发完之后等回话也是这么长，
+  这期间读文件那一层根本没被问到。所以上传在跑时另起一个守望线程，每 0.2 秒看一次「停不停」，
+  一旦要停就关掉连接池（`self._transport.close()`，正在收发的那个 socket 当场报错），约一秒内停下；
+  客户端照常能用（下一次请求另开连接，清理那场空记录要用）。自己停的一律按 `cancelled` 报，
+  不管 httpx 先报的是写失败、读失败还是超时；
+- 上传用 `timeout.upload_s`、重新生成用 `timeout.rerun_s`（各自按请求给，别的请求仍是 `read_s`）；
+- `rerun_debrief` 服务器在请求里同步跑模型，**失败也回 200**（带 status=failed 与原因）——这里不看
+  status 原样交回去，由页面判；
+- 团队共享（archive）只有运营管理账号能读（别人 403），列表 limit 最多 200（`ARCHIVE_LIMIT_MAX`，
+  不是会话记录的 500）。
+
 断网开关
 --------
 `block_network(原因)` 之后 `from_login()` 一律抛 `BrainError("blocked", 原因)`。
@@ -31,6 +53,7 @@ import hashlib
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -43,9 +66,14 @@ from bll.brain.errors import (
     BAD_URL_MSG,
     CANCELLED_MSG,
     DISK_MSG,
+    FILE_GREW_MSG,
+    FILE_READ_MSG,
+    FILE_SHRANK_MSG,
     NOT_CONFIGURED_MSG,
 )
 from bll.brain.models import (
+    ArchiveDetail,
+    ArchivePage,
     Attachment,
     Card,
     Customer,
@@ -57,11 +85,11 @@ from bll.brain.models import (
     Recap,
     Segment,
 )
-from bll.brain.settings import MEETINGS_LIMIT_MAX, BrainSettings, load_settings
+from bll.brain.settings import ARCHIVE_LIMIT_MAX, MEETINGS_LIMIT_MAX, BrainSettings, load_settings
 
 # MEETINGS_LIMIT_MAX（= 500）：服务器会话记录列表一次最多给几条（复核 C1/C20）。页面算 limit 时从这里取
 # （`from bll.brain.client import MEETINGS_LIMIT_MAX`）；唯一真值写在 settings.py（那边的上限表也用它），
-# 这里是同一个对象的转手，不另写一个 500。
+# 这里是同一个对象的转手，不另写一个 500。ARCHIVE_LIMIT_MAX（= 200，团队共享列表）同理。
 
 #: 本进程断网的原因；空串 = 没断
 _BLOCKED = ""
@@ -69,8 +97,10 @@ _BLOCKED = ""
 #: patch_meeting 里「这一格没给」的哨兵（与「给了 None = 清掉」区分开）
 _UNSET: Any = object()
 
-#: 下载时每攒这么多字节报一次进度
+#: 下载 / 上传时每攒这么多字节报一次进度
 _PROGRESS_STEP = 1024 * 1024
+#: 上传在跑时，守望线程隔多少秒看一次「停不停」（停下来的延迟就是这么长）
+_STOP_POLL_S = 0.2
 
 #: 按电话查重：归一化后至少这么多位才发请求（与服务器 phone_norm.MIN_DIGITS 一致）
 PHONE_MIN_DIGITS = 6
@@ -194,10 +224,14 @@ class BrainClient:
         headers = {"X-Token": str(token or ""),
                    "User-Agent": f"MingYanBrainDesktop/{_version()}",
                    "Accept": "application/json"}
+        # 自己握着传输层（= httpx 不给 transport 时自己建的那一个：trust_env=False、其余缺省）：
+        # 上传时要从守望线程里关它的连接池，把卡在一次发送上的上传打断（见文件头）
+        self._transport: httpx.BaseTransport = (
+            transport if transport is not None else httpx.HTTPTransport(trust_env=False))
         self._http = httpx.Client(
             base_url=self.base_url, trust_env=False, follow_redirects=False,
             timeout=httpx.Timeout(self.settings.read_s, connect=self.settings.connect_s),
-            headers=headers, transport=transport)
+            headers=headers, transport=self._transport)
 
     # ------------------------------------------------------------------ 建 / 关
 
@@ -245,11 +279,22 @@ class BrainClient:
     # ------------------------------------------------------------------ 公共请求
 
     def _send(self, method: str, path: str, *, params: Optional[Dict[str, Any]] = None,
-              body: Any = _UNSET) -> httpx.Response:
+              body: Any = _UNSET, files: Optional[Dict[str, Any]] = None,
+              data: Optional[Dict[str, Any]] = None,
+              timeout: Optional[float] = None) -> httpx.Response:
+        """发一次请求。`files` / `data` 给了就是多部分表单（此时绝不再带 JSON 体）；
+        `timeout` 是这一次的秒数（上传、重新生成各有各的），连接那一段仍按 `connect_s`。"""
         clean = {k: v for k, v in (params or {}).items() if v is not None}
         kwargs: Dict[str, Any] = {"params": clean or None}
-        if body is not _UNSET:
+        if files is not None or data is not None:
+            if files is not None:
+                kwargs["files"] = files
+            if data is not None:
+                kwargs["data"] = data
+        elif body is not _UNSET:
             kwargs["json"] = body
+        if timeout is not None:
+            kwargs["timeout"] = httpx.Timeout(float(timeout), connect=self.settings.connect_s)
         try:
             resp = self._http.request(method, path, **kwargs)
         except httpx.TransportError as exc:
@@ -363,9 +408,11 @@ class BrainClient:
         self._need_list(data, "items", "会话记录列表")
         return MeetingPage.from_api(data)
 
-    def get_meeting(self, mid: int) -> MeetingDetail:
-        """`GET /api/meetings/{mid}`（全量）。"""
-        return MeetingDetail.from_api(self._json("GET", f"/api/meetings/{int(mid)}"))
+    def get_meeting(self, mid: int, *, timeout: Optional[float] = None) -> MeetingDetail:
+        """`GET /api/meetings/{mid}`（全量）。`timeout` 给了就按它等读回话（上传失败后的清理只等 10 秒；
+        连接那一段仍按 `connect_s`）。"""
+        return MeetingDetail.from_api(self._json("GET", f"/api/meetings/{int(mid)}",
+                                                 timeout=timeout))
 
     def get_transcript(self, mid: int) -> List[Segment]:
         """`GET /api/meetings/{mid}/transcript` → segments（seq 升序）。"""
@@ -407,9 +454,11 @@ class BrainClient:
         return MeetingDetail.from_api(self._json("POST", f"/api/meetings/{int(mid)}/share",
                                                  body={"shared": bool(shared)}))
 
-    def delete_meeting(self, mid: int) -> None:
-        """`DELETE /api/meetings/{mid}`：录音原件真删，转写与复盘留着。已共享的服务器 409（原话照说）。"""
-        self._json("DELETE", f"/api/meetings/{int(mid)}")
+    def delete_meeting(self, mid: int, *, timeout: Optional[float] = None) -> None:
+        """`DELETE /api/meetings/{mid}`：录音原件真删，转写与复盘留着。已共享的服务器 409（原话照说）。
+        `timeout` 给了就按它等读回话（上传失败 / 退出时清理那一场只等 10 秒；连接那一段仍按 `connect_s`）。
+        删掉的 / 看不见的场服务器回 404（`not_found`）。"""
+        self._json("DELETE", f"/api/meetings/{int(mid)}", timeout=timeout)
 
     def finish_meeting(self, mid: int) -> str:
         """`POST /api/meetings/{mid}/finish`：提交生成复盘（超时已停的场也收）。返回新状态（transcribing）。"""
@@ -431,6 +480,135 @@ class BrainClient:
             raise BrainError("invalid", NOTHING_TO_SAVE)
         return Card.from_api(self._json("PATCH", f"/api/meetings/{int(mid)}/cards/{int(card_id)}",
                                         body=body))
+
+    # ------------------------------------------------------------------ 上传录音 / 重新生成复盘
+
+    def create_meeting(self, *, mode: str = "imported", segment_kind: str = "in_person",
+                       customer_id: Optional[int] = None, contact_id: Optional[int] = None,
+                       visit_purpose: Optional[str] = None) -> MeetingDetail:
+        """`POST /api/meetings`：建一场（status=recording）。
+
+        请求体**恒带 `mode` 与 `segment_kind`**（服务器缺 mode 按 realtime 建，导入的录音必须说 imported；
+        电话录音不是另一种 mode，是 imported + segment_kind=phone）；客户、联系人、目的只发给了的。
+        回来的全量没有 id 就当认不出（后面的上传要拿它当地址）。
+        """
+        body: Dict[str, Any] = {"mode": str(mode), "segment_kind": str(segment_kind)}
+        if customer_id is not None:
+            body["customer_id"] = int(customer_id)
+        if contact_id is not None:
+            body["contact_id"] = int(contact_id)
+        if visit_purpose is not None:
+            body["visit_purpose"] = str(visit_purpose)
+        m = MeetingDetail.from_api(self._json("POST", "/api/meetings", body=body))
+        if m.id is None:
+            raise bad_response("新建记录回的形状不对：没有 id")
+        return m
+
+    def upload_audio(self, mid: int, path: Any, *, chunk_seq: int = 0,
+                     cancel: Optional[Callable[[], bool]] = None,
+                     progress: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+        """`POST /api/meetings/{mid}/audio`：多部分表单，文件那一格 `file`、另一格 `chunk_seq`。
+
+        导入的录音整份只发 seq 0（服务器那边多块非 wav 拼不起来，放不了）。按 `timeout.upload_s` 等
+        （两段发送之间的上限，不是总时长）。返回服务器原样的 `{ok, received_chunks, share_state}`。
+        - 本机文件打不开 / 读到一半读不了 → `disk`「读不了这个录音文件…」（不说成服务器出错）；
+          上传途中文件变大 / 变小 → `disk`（`FILE_GREW_MSG` / `FILE_SHRANK_MSG`）；
+        - `cancel()` 为真 → `cancelled`：读下一块之前会看一次；卡在一次发送上、或请求体发完在等回话时，
+          守望线程约一秒内关掉连接把它打断（见文件头）。已发的那半截服务器不会收成一段录音。
+          自己停的时候 httpx 先报的多半是别的（写失败、读失败、超时），**只要要停了一律算 cancelled**；
+        - 发请求体那一层偶尔漏出库自己的异常（httpx 不翻译的）→ 也翻成 BrainError，类名只进日志；
+        - 回来的 `ok` 不是 true → 认不出的回应。
+        请求体整份发完、服务器也回了 ok 之后才要停的，这里照常返回（录音确实到了）——
+        要不要作废由调用方看 `cancel()` 决定（`upload.import_recording` 会删掉那一场、不提交）。
+        """
+        stopped = cancel or (lambda: False)
+        if stopped():
+            raise BrainError("cancelled", CANCELLED_MSG)
+        p = Path(str(path))
+        try:
+            fh = open(p, "rb")
+        except OSError as exc:
+            _log(f"要上传的录音文件打不开：{type(exc).__name__}")
+            raise BrainError("disk", FILE_READ_MSG) from None
+        try:
+            total: Optional[int] = os.fstat(fh.fileno()).st_size
+        except OSError:
+            total = None
+        reader = _CancellableReader(fh, total=total, cancel=stopped, progress=progress)
+        watch = _StopWatch(stopped, self._abort_transfers) if cancel is not None else None
+        try:
+            data = self._json("POST", f"/api/meetings/{int(mid)}/audio",
+                              files={"file": (p.name or "recording", reader,
+                                              "application/octet-stream")},
+                              data={"chunk_seq": str(int(chunk_seq))},
+                              timeout=self.settings.upload_s)
+        except BrainError as err:
+            if (reader.cancelled or stopped()) and err.kind != "cancelled":
+                _log(f"上传是自己停的，掐断连接时先报了 {err.kind}，按「已停下来了」算")
+                # 请求体已经整份交出去了（在等回话时被打断）：录音可能已经到了服务器
+                raise BrainError("cancelled", CANCELLED_MSG, maybe_sent=reader.finished) from None
+            raise
+        except Exception as exc:  # noqa: BLE001 - 库里漏出来的异常（h11 等）不许原样冒上去
+            _log(f"上传录音时漏出一个没翻译的异常：{type(exc).__name__}")
+            if reader.cancelled or stopped():
+                raise BrainError("cancelled", CANCELLED_MSG, maybe_sent=reader.finished) from None
+            raise bad_response("上传录音时发请求体那一层出错") from None
+        finally:
+            if watch is not None:
+                watch.stop()
+            reader.close()
+        if data.get("ok") is not True:
+            raise bad_response("上传录音回的形状不对：ok 不是 true")
+        return dict(data)
+
+    def _abort_transfers(self) -> None:
+        """守望线程里调：关掉传输层的连接池——正在收发的那个 socket 当场报错，卡住的上传就此停下。
+        客户端本身不关，下一次请求另开连接（上传停下之后还要删那场空记录）。"""
+        try:
+            self._transport.close()
+        except Exception as exc:  # noqa: BLE001 - 关不掉就等超时，不能让守望线程抛
+            _log(f"停止上传时关连接没成：{type(exc).__name__}")
+
+    def rerun_debrief(self, mid: int, use_attachments: bool = True) -> MeetingDetail:
+        """`POST /api/meetings/{mid}/debrief {use_attachments}`：服务器同步重跑 AI 复盘，回全量。
+
+        按 `timeout.rerun_s` 等（九次上下的模型调用，一两分钟）。**失败也回 200**
+        （status=failed、fail_reason 说原因），这里原样交回去不抛——成没成由页面看 status 判。
+        服务器只拦 recording / transcribing（409），别的状态放不放行由页面在发请求之前自己把关。
+        """
+        return MeetingDetail.from_api(self._json(
+            "POST", f"/api/meetings/{int(mid)}/debrief",
+            body={"use_attachments": bool(use_attachments)}, timeout=self.settings.rerun_s))
+
+    # ------------------------------------------------------------------ 团队共享（archive，只有运营管理账号）
+
+    def list_archive(self, customer_id: Optional[int] = None, date_from: Optional[str] = None,
+                     date_to: Optional[str] = None, limit: Optional[int] = None,
+                     offset: int = 0) -> ArchivePage:
+        """`GET /api/archive/meetings?customer_id=&date_from=&date_to=&limit=&offset=`：销售共享出来的记录。
+
+        只有运营管理账号能读，别人服务器回 403「该功能仅运营管理账号可用」（原话透传）。
+        limit 缺省取会话记录那一页的条数、再夹到 [1, `ARCHIVE_LIMIT_MAX`]（服务器超了回 400）；
+        offset 不许为负。日期是 `YYYY-MM-DD`，空的不发。
+        """
+        want = int(limit or min(self.settings.meeting_page_size, ARCHIVE_LIMIT_MAX))
+        lim = max(1, min(ARCHIVE_LIMIT_MAX, want))
+        if lim != want:
+            _log(f"团队共享列表要 {want} 条，超出服务器的 1～{ARCHIVE_LIMIT_MAX}，按 {lim} 条取")
+        params: Dict[str, Any] = {
+            "limit": lim, "offset": max(0, int(offset or 0)),
+            "customer_id": int(customer_id) if customer_id is not None else None}
+        for key, val in (("date_from", date_from), ("date_to", date_to)):
+            text = str(val or "").strip()
+            if text:
+                params[key] = text
+        data = self._json("GET", "/api/archive/meetings", params=params)
+        self._need_list(data, "items", "团队共享列表")
+        return ArchivePage.from_api(data)
+
+    def get_archive(self, mid: int) -> ArchiveDetail:
+        """`GET /api/archive/meetings/{mid}` → `{item, summary_text, audio_url}`（没共享 / 已删一律 404）。"""
+        return ArchiveDetail.from_api(self._json("GET", f"/api/archive/meetings/{int(mid)}"))
 
     # ------------------------------------------------------------------ 补充资料
 
@@ -624,6 +802,142 @@ class BrainClient:
                     part.unlink()
                 except OSError:
                     pass
+
+
+class _CancellableReader:
+    """包一层要上传的录音文件：httpx 每读一块之前先问「停不停」，每过 1 MiB 报一次进度（2026-09-27 S7）。
+
+    - `read()` 先看 `cancel()`：为真就记下 `cancelled` 并抛 `BrainError("cancelled")`——这个异常
+      从 httpx 发请求体的循环里原样冒出来（httpx 只翻译它自己的异常），请求就停在半截；
+    - 读本机文件出错（被移走、被别的程序独占）抛 `disk`「读不了这个录音文件」，不让 OSError 冒上去；
+    - **读出来的总字节数钉死在 `total` 上**（第二轮 S7 复核 #3）：请求头里的 Content-Length 是开始前量的，
+      文件在上传途中变大（还在录、还在下载或同步）照读下去就多出一截、变小就少一截，h11 抛自己的
+      LocalProtocolError、httpx 不翻译，一路冒到任务那一层。所以一次最多给到 `total`，到了 `total`
+      再偷看一个字节：还有 → `disk`「变大了」；没到 `total` 就读到了头 → `disk`「变小了」；
+    - 进度句走 `present.upload_progress_text`：第一块读完报一次，之后每过 `_PROGRESS_STEP` 报一次，
+      读到末尾再报一次（末句带总大小）；
+    - `fileno` / `seek` / `tell` / `close` 原样透传：httpx 先 `fileno()` + `fstat` 量出文件大小，
+      于是请求头里是 Content-Length、不会退成分块传输（有的代理与 nginx 配置不收分块上传）；
+      `seek` 之后已传的字节数跟着改（httpx 发之前会先 seek 回开头）。
+    """
+
+    def __init__(self, fh: Any, *, total: Optional[int] = None,
+                 cancel: Optional[Callable[[], bool]] = None,
+                 progress: Optional[Callable[[str], None]] = None) -> None:
+        from bll.brain.present import upload_progress_text   # 同 _download：present 在用时才拉
+
+        self._fh = fh
+        self._total = total
+        self._cancel = cancel or (lambda: False)
+        self._progress = progress
+        self._text = upload_progress_text
+        self.cancelled = False
+        #: 读到了头（整份请求体都交给 httpx 了）：之后再要停，录音可能已经到了服务器
+        self.finished = False
+        self.done = 0
+        self._next_report = 0
+        self._last_said = -1
+
+    def read(self, n: int = -1) -> bytes:
+        if self._cancel():
+            self.cancelled = True
+            raise BrainError("cancelled", CANCELLED_MSG)
+        if n == 0:
+            return b""
+        want = n
+        if self._total is not None:
+            left = self._total - self.done
+            if left <= 0:
+                if self._read(1):                              # 该到头了还读得出来：文件变大了
+                    _log("要上传的录音文件在上传途中变大了，停在请求头说的长度上")
+                    raise BrainError("disk", FILE_GREW_MSG)
+                self.finished = True
+                self._say()                                   # 读到末尾：最后一句带上总大小
+                return b""
+            want = left if n is None or n < 0 else min(n, left)
+        chunk = self._read(want)
+        if chunk:
+            self.done += len(chunk)
+            at_end = self._total is not None and self.done >= self._total
+            if self.done >= self._next_report or at_end:
+                self._say()
+                self._next_report = self.done + _PROGRESS_STEP
+        elif self._total is not None and self.done < self._total:
+            _log(f"要上传的录音文件在上传途中变小了：读到 {self.done} 字节就到头，请求头说的是 {self._total}")
+            raise BrainError("disk", FILE_SHRANK_MSG)
+        else:
+            self.finished = True
+            self._say()                                       # 读到末尾：最后一句带上总大小
+        return chunk
+
+    def _read(self, n: Optional[int]) -> bytes:
+        try:
+            return self._fh.read(n)
+        except OSError as exc:
+            _log(f"读要上传的录音文件读到一半出错：{type(exc).__name__}")
+            raise BrainError("disk", FILE_READ_MSG) from None
+
+    def _say(self) -> None:
+        if self._progress is None or self.done == self._last_said:
+            return
+        self._last_said = self.done
+        self._progress(self._text(self.done, self._total))
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        pos = self._fh.seek(offset, whence)
+        self.done = self._fh.tell()
+        self._next_report = self.done
+        return pos
+
+    def tell(self) -> int:
+        return self._fh.tell()
+
+    def fileno(self) -> int:
+        return self._fh.fileno()
+
+    def close(self) -> None:
+        try:
+            self._fh.close()
+        except OSError:
+            pass
+
+
+class _StopWatch:
+    """上传在跑时另起的守望线程：每 `_STOP_POLL_S` 秒看一次「停不停」，要停就调一次 `on_stop`
+    （关连接池，把卡在一次发送 / 等回话上的上传打断；2026-09-27 第二轮 S7 复核 #4 / #5）。
+
+    `stop()` 之后**绝不会再调 `on_stop`**（锁住判断与调用）：上传一结束客户端还要接着删那场空记录，
+    这时再关一次连接池就把那一次删除也掐了。守望线程是 daemon，最多晚 `_STOP_POLL_S` 秒自己退出。
+    """
+
+    def __init__(self, stopped: Callable[[], bool], on_stop: Callable[[], None]) -> None:
+        self._stopped = stopped
+        self._on_stop = on_stop
+        self._done = threading.Event()
+        self._lock = threading.Lock()
+        self.fired = False
+        self._thread = threading.Thread(target=self._run, name="brain-upload-stopwatch", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._done.wait(_STOP_POLL_S):
+            try:
+                want = bool(self._stopped())
+            except Exception as exc:  # noqa: BLE001 - 问不出就不守了，照读文件那一层的判断走
+                _log(f"上传守望线程问「停不停」出错：{type(exc).__name__}")
+                return
+            if not want:
+                continue
+            with self._lock:
+                if self._done.is_set():
+                    return
+                self.fired = True
+                self._on_stop()
+            return
+
+    def stop(self) -> None:
+        with self._lock:
+            self._done.set()
 
 
 class _Mismatch(Exception):

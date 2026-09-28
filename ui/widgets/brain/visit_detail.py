@@ -1,9 +1,37 @@
 # -*- coding: utf-8 -*-
 """「会话记录」里点开的一场：抬头、状态说明、动作行、三个页签（2026-09-25 P8a）。
 
-逐块照 spec §5「Detail」与手机端 `pages/meeting_detail.dart`（文字对得上），电脑版这一版
-**不做**「重新生成复盘」（归 P8b）——凡是手机端指向那颗键的话，这里一律改成指去手机上操作，
-不许指向一颗界面上并不存在的键（同「措辞不同，指路必须一致」那条）。
+逐块照 spec §5「Detail」与手机端 `pages/meeting_detail.dart`（文字对得上）。
+
+「重新生成复盘」（2026-09-27 第二轮 S7 / P8b）
+--------------------------------------------
+- 动作行上多一颗「重新生成复盘」，**只在已复盘 / 复盘失败、不是笔记、录音已在云端的场摆出来**
+  （判据 `can_rerun`）；点了只发 `rerun_requested`，先问一句、在线程里跑、超时怎么说都归页面。
+  服务器不拦「录音超时已停」的场，但放开就会把手机上没传完的块作废，所以闸在这里（与播放同一条理由）。
+- 凡是指向这颗键的话（纪要没生成、复盘失败、复盘内容缺失）**只在这颗键摆出来、而且按得动时才说**；笔记、
+  只存手机的场上没有这颗键，那几句照旧指去手机上操作——不许指向一颗界面上并不存在的键（「措辞不同，指路必须一致」）。
+- 页面跑重新生成的那一两分钟里调 `set_rerun_busy(True)`：键灰着、悬停说正在生成，别让人连点；失败那一块、
+  「纪要没生成」那句与「复盘内容缺失」那条同时改说「正在重新生成，跑完这里会跟着更新」，不再叫人去点那颗灰着的键
+  （2026-09-27 S7 三次复核 #211 / #206：原先只有按住时换说法，跑着的那一两分钟里照旧指向灰键）。
+- 超时之后页面「不确定成没成」、按住那几分钟时调 `set_rerun_held(True)`（2026-09-27 复核 #2）：键照样灰着，
+  悬停改说「上一次没回话、可能还在跑、过几分钟刷新」；那三处也改说这个。按住比「正在生成」优先
+  （按住那几分钟里两个都举着）。两个名单进出时，摆着的这一场的复盘 / 纲要页签当场重摆（页签与滚动不动）。
+- 「复盘内容缺失」那条（已复盘、服务器没给复盘）同样按这几种换（2026-09-27 复核 #127）：键摆着能点时用手机端
+  原话「可以重新生成一次」；跑着、按住时改说为什么；没有那颗键（只存手机的场）时指去手机上，不说「可以重新生成」。
+
+导入的场（mode=imported：从这台电脑上传的录音，也有手机上导入的文件与通话录音）
+--------------------------------------------------------------------------------
+- 这种场没有「手机上的块」：整份录音一次传上来，传完自动提交生成复盘。没提交就会停在「录音中」，
+  所以「录音中」的导入场也摆「生成复盘」（云端收到录音才可点），说明条不说「录音块在手机上、要补传」
+  那句，改说云端收没收到录音、下一步点哪里。
+- **云端没收到录音时不说原因**（2026-09-27 第二轮 S7 复核 #8）：手机上导入的由手机在后台传，
+  还在传、等网络重试都是这个样子，电脑这边分不出「还在传」与「上传中途断了」。所以那句话两条路都说
+  （手机上的等它传完或点「重试上传」；从这台电脑传断了的删掉重传）。停在「录音中」的那条说明条用浅色
+  不用警示色（录音超时已停的照旧用警示色：那是服务器真把它停了，复核 #120）。
+- 正在从这台电脑上传的那一场（`set_uploading`）：徽章写「上传中」，说明条换成「传完会自动提交」，
+  生成 / 播放 / 删除灰着，抬头的「关联客户」「本场信息」也灰着（点了页面只会回一句「还在上传」，
+  复核 #38）。人按了「停止」、还没收完的那几秒（`set_uploading(..., stopping=)`，2026-09-27 复核 #210）：
+  说明条改说「正在停止上传、会删掉这场，不会提交生成复盘」，那几颗灰键的悬停也改说停止，不再说「传完」。
 
 页签
 ----
@@ -15,6 +43,8 @@
   转写中 / 已复盘：手机上重新生成了、转完了）要重取——一直摆着第一次取的空转写，就是把「列不出」
   说成「没有」（2026-09-25 第二轮复核 C24）。
 - **轮询刷新时保持当前页签与滚动位置**（`set_meeting` 同一场时只重摆内容，页签不动、滚动条放回原处）。
+  同一场接连摆两次（改目的 / 性质：先换上写回来的，再重取一遍）也要放得回去：新摆的子控件当场显出来
+  （`_show_built`，不然重排时正文塌成空、位置被夹到 0），第二次用第一次之前记下的位置（2026-09-27 复核 #39）。
 
 口径
 ----
@@ -27,7 +57,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -46,7 +76,16 @@ from bll.brain import present
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style, set_btn_role
 from ui.widgets.brain.status_chip import StatusChip
-from ui.widgets.brain.visit_list import TagFlow, is_note, play_block_reason
+from ui.widgets.brain.visit_list import (
+    STOPPING_NOTE,
+    STOPPING_TIP,
+    UPLOADING_LABEL,
+    UPLOADING_NOTE,
+    UPLOADING_TIP,
+    TagFlow,
+    is_note,
+    play_block_reason,
+)
 from ui.widgets.flow_label import FlowLabel
 from ui.widgets.line_icons import IconButton
 from ui.widgets.segmented_tabs import SegmentedTabs
@@ -59,17 +98,43 @@ COPY_LABEL = "复制纪要"
 FINISH_LABEL = "生成复盘"
 DELETE_LABEL = "删除这场录音"
 INFO_LABEL = "本场信息"
+INFO_TIP = "客户、联系人、目的、对话性质、存放位置都在这里改"
 PLAY_TIP = "播放录音：先把录音下载到本机，再用电脑上的播放器打开"
 COPY_TIP = "复制纪要：把这场的纪要复制到剪贴板（纯文字，能直接贴进微信）"
 #: 「生成复盘」的说明：一生成，手机上没传完的录音就再也传不上来了（第二轮复核 C3，点了还会再问一句）
 FINISH_TIP = "让服务器转写这段录音、整理复盘，通常几分钟；先确认手机上这场的录音都传完了"
 FINISH_NO_AUDIO = "云端还没有这场的录音，要在手机上补传后才能生成复盘"
 DELETE_TIP = "录音原件会被真删、找不回来；转写与复盘会留着"
-#: 纪要没生成（老场次）：手机端指向「重新生成复盘」，电脑版这一版没有那颗键
-MINUTES_MISSING = "这场还没生成纪要。要生成，请在手机上点「重新生成复盘」。"
-DEBRIEF_MISSING_NOTE = ("这条记录标记为已复盘，但服务器没有返回复盘内容，纪要与复盘点评都展示不了。"
-                        "可以在手机上点「重新生成复盘」再生成一次。")
-FAILED_REGENERATE_HINT = "电脑版这一版还不能重新生成，要重来请在手机上点「重新生成」。"
+#: 「重新生成复盘」那颗键（2026-09-27 S7）：字、能点时的说明、页面跑着时的说明
+RERUN_LABEL = "重新生成复盘"
+RERUN_TIP = "会让服务器重新跑一遍 AI 复盘，大约一两分钟"
+RERUN_BUSY_TIP = "正在重新生成复盘……"
+#: 页面按住那几分钟（`set_rerun_held`，复核 #2）：键的悬停，与失败那一块 / 纪要没生成那句 / 复盘内容缺失那条的最后一行
+#: （这时那颗键灰着，不能再说「点上面的键」）。意思与页面的 `RERUN_MAYBE_RUNNING` 一致
+RERUN_HELD_TIP = "上一次重新生成服务器没回话，可能还在跑，先别再点；过几分钟点「刷新」再看"
+RERUN_HELD_HINT = "上一次重新生成服务器没回话，可能还在跑；过几分钟点「刷新」看复盘有没有换新。"
+#: 页面正在跑的那一两分钟（`set_rerun_busy`，复核 #211）：那三处的最后一行（键灰着，不能再说「点上面的键」）
+RERUN_BUSY_HINT = "正在重新生成复盘，大约一两分钟，跑完这里会跟着更新。"
+#: 复盘失败那一块的最后一行：有那颗键时指向它；笔记、只存手机的场没有那颗键，照旧指去手机上
+FAILED_RERUN_HINT = "要重来，点上面的「重新生成复盘」。"
+NOTE_RERUN_ON_PHONE = "笔记的重新整理这一版电脑上还没做，要重来请在手机上点「重新生成」。"
+LOCAL_RERUN_ON_PHONE = "这场录音只在录音的手机上，电脑上重新生成不了，要重来请在手机上操作。"
+#: 纪要没生成、又没有那颗键时（只存手机的场）：`present.MINUTES_MISSING` 指向那颗键，这里不能用它
+MINUTES_MISSING_ON_PHONE = "这场还没生成纪要。" + LOCAL_RERUN_ON_PHONE
+#: 「复盘内容缺失」那条的前半句（= `present.DEBRIEF_MISSING_NOTE` 去掉末尾「可以重新生成一次。」，用例钉着两边一致）。
+#: 后半句按有没有那颗键、在不在跑、按没按住换（`_debrief_missing_text`，复核 #127 / #211）
+DEBRIEF_MISSING_HEAD = "这条记录标记为已复盘，但服务器没有返回复盘内容，纪要与复盘点评都展示不了。"
+#: 导入的场停在「录音中」/「录音超时已停」时那一条说明与「生成复盘」的悬停。
+#: 云端没收到录音时**不说原因**：手机上导入的（文件、通话录音）由手机在后台传，还在传、等网络重试
+#: 都是这个样子，电脑这边分不出「还在传」与「断了」（2026-09-27 复核 #8），两条路都说给人听
+IMPORTED_HAS_AUDIO_TAIL = "云端已经收到录音，点上面的「生成复盘」就行。"
+IMPORTED_NO_AUDIO_TAIL = ("云端还没收到录音：在手机上导入的，手机可能还在上传，等它传完（或在手机上点「重试上传」）；"
+                          "从这台电脑上传、中途断了的，可以删掉这场后重新上传。")
+IMPORTED_STUCK_NOTE = "这条导入的录音还停在「录音中」，没有提交生成复盘。" + IMPORTED_HAS_AUDIO_TAIL
+IMPORTED_STUCK_NO_AUDIO = "这条导入的录音还停在「录音中」，" + IMPORTED_NO_AUDIO_TAIL
+IMPORTED_FINISH_TIP = "把已经传上来的录音交给服务器转写、生成复盘，通常几分钟"
+#: 导入的场、云端还没录音时「生成复盘」的悬停：不提状态（「录音超时已停」的场上说「还停在录音中」就自相矛盾）
+IMPORTED_FINISH_NO_AUDIO = "云端还没收到这场的录音，收到后才能生成复盘"
 STOPPED_CAN_FINISH = ("云端有这场的录音。先在手机上确认这场的录音都传完了，再点上面的「生成复盘」；"
                       "手机上还有没传完的，直接在手机上点「补传本机录音并生成复盘」。")
 NOTE_DRAFT_NOTE = "这条笔记还没整理：要在手机上点「整理这条笔记」，AI 会起主题、提待办。"
@@ -127,6 +192,19 @@ def _kind_code(v: Any) -> str:
     return _s(_get(v, "kind"))
 
 
+def is_imported(m: Any) -> bool:
+    """从电脑 / 手机文件导入的录音（整份一次传上来，没有「手机上还没传完的块」）。"""
+    return _s(_get(m, "mode")) == "imported"
+
+
+def can_rerun(m: Any) -> bool:
+    """这一场摆不摆「重新生成复盘」：已复盘或复盘失败、不是笔记、录音已在云端（不是只存手机）。
+    凡是指向那颗键的话都先问这一句（见文件头）。"""
+    if m is None or is_note(m) or _s(_get(m, "share_state")) == "local":
+        return False
+    return _s(_get(m, "status")) in ("analyzed", "failed")
+
+
 def tab_keys_for(m: Any) -> Tuple[str, ...]:
     """这一场有哪几个页签：已复盘 / 复盘失败才分页签；笔记是「笔记 / 补充资料」。"""
     if m is None or _s(_get(m, "status")) not in ("analyzed", "failed"):
@@ -172,6 +250,19 @@ def _link(text: str, name: str = "visitLink") -> QPushButton:
     return btn
 
 
+def _show_built(container: QWidget) -> None:
+    """刚摆进 `container` 的子控件当场显出来（2026-09-27 第二轮 S7 复核 #39）。
+
+    往一个已经显示着的父控件的布局里加子控件，Qt 是**排队**把它们显出来的；排到之前布局把它们当成
+    藏着的、不算高度。先到的那一次重排就看见一个几乎空着的正文：滚动条上限塌到 0、位置被夹到 0，
+    等子控件显出来上限恢复了，位置却回不去——改目的 / 性质时详情连着摆两次，滚到 300 的位置跳回顶上。
+    这里照 Qt 排队那一步的判据当场显：被人明确藏起来的（`hide()` / `setVisible(False)`）一个不动。"""
+    for w in container.children():
+        if isinstance(w, QWidget) and w.isHidden() \
+                and not w.testAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide):
+            w.show()
+
+
 def _clear_layout(layout) -> None:
     """清空一个布局。**只 hide + deleteLater，不当场删**：清空常常是由布局里某颗键的点击触发的
     （「展开」「重试」），当场删掉正在发信号的那颗键会崩。"""
@@ -213,6 +304,8 @@ class VisitDetail(QWidget):
     play_requested = Signal()
     copy_minutes_requested = Signal()
     finish_requested = Signal()
+    #: 「重新生成复盘」（先问一句、跑模型都归页面）
+    rerun_requested = Signal()
     delete_requested = Signal()
     #: 勾 / 取消勾一条待办（卡片 id, 勾没勾）
     todo_toggled = Signal(int, bool)
@@ -239,6 +332,18 @@ class VisitDetail(QWidget):
         self._att_items: List[Any] = []
         self._att_error = ""
         self._todo_boxes: Dict[int, QCheckBox] = {}
+        #: 页面正在重新生成复盘的那几场（`set_rerun_busy`）
+        self._rerun_busy: Set[int] = set()
+        #: 页面「不确定成没成」按住的那几场（`set_rerun_held`）
+        self._rerun_held: Set[int] = set()
+        #: 正从这台电脑上传录音的那几场（`set_uploading`）
+        self._uploading: Set[int] = set()
+        #: 其中按了「停止」、还没收完的那几场（`set_uploading(stopping=)`，复核 #210）
+        self._stopping: Set[int] = set()
+        #: 重摆之后要放回的滚动位置，真放回去之前一直记着（`_restore_scroll`）；同一场接连摆几次时
+        #: 后几次不读当时的滚动条（可能正夹在半截），用第一次之前记下的那个（复核 #39）
+        self._scroll_target: Optional[int] = None
+        self._scroll_gen = 0
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -277,12 +382,17 @@ class VisitDetail(QWidget):
         self._btn_finish = QPushButton(FINISH_LABEL)
         set_btn_role(self._btn_finish, "primary")
         self._btn_finish.clicked.connect(self.finish_requested)
+        self._btn_rerun = QPushButton(RERUN_LABEL)
+        self._btn_rerun.setObjectName("visitRerunBtn")
+        set_btn_role(self._btn_rerun, "outline")
+        self._btn_rerun.setToolTip(RERUN_TIP)
+        self._btn_rerun.clicked.connect(self.rerun_requested)
         self._btn_delete = QPushButton(DELETE_LABEL)
         self._btn_delete.setObjectName("visitDeleteBtn")
         set_btn_role(self._btn_delete, "muted")
         self._btn_delete.setToolTip(DELETE_TIP)
         self._btn_delete.clicked.connect(self.delete_requested)
-        for b in (self._btn_play, self._btn_copy, self._btn_finish):
+        for b in (self._btn_play, self._btn_copy, self._btn_finish, self._btn_rerun):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             row.addWidget(b)
         row.addStretch(1)
@@ -320,6 +430,8 @@ class VisitDetail(QWidget):
         self._tab = ""
         self._tab_keys = ()
         self._order_open = None
+        self._scroll_target = None
+        self._scroll_gen += 1                # 还排着的放回作废：摆的东西已经没了
         self._reset_aux()
         _clear_layout(self._head_v)
         _clear_layout(self._notes_v)
@@ -354,8 +466,12 @@ class VisitDetail(QWidget):
             self.clear()
             return
         same = self._m is not None and _get(self._m, "id") == _get(m, "id")
-        bar = self._scroll.verticalScrollBar()
-        keep = bar.value() if same else 0
+        if not same:
+            keep = 0
+        elif self._scroll_target is not None:
+            keep = self._scroll_target               # 上一次摆的还没放回去：接着用那一次记下的
+        else:
+            keep = self._scroll.verticalScrollBar().value()
         status = _s(_get(m, "status"))
         if not same:
             self._tab = ""
@@ -383,16 +499,12 @@ class VisitDetail(QWidget):
                 self._tabs.picked.connect(self._on_tab_picked)
                 self._tabs_row.addWidget(self._tabs)
                 self._tabs_row.addStretch(1)
+                _show_built(self._tabs_holder)
         if self._tabs is not None:
             self._tabs.set_current(self._tab)
         self._tabs_holder.setVisible(bool(keys))
         self._render_content()
-
-        def restore() -> None:
-            bar.setValue(min(keep, bar.maximum()))
-
-        restore()
-        QTimer.singleShot(0, restore)
+        self._restore_scroll(keep)
 
     def _drop_tabs(self) -> None:
         _clear_layout(self._tabs_row)
@@ -456,7 +568,10 @@ class VisitDetail(QWidget):
         top = QHBoxLayout()
         top.setSpacing(T.px(10))
         top.addWidget(_flow(title, "visitDetailTitle"), 1)
-        self._chip = StatusChip.for_meeting(m)
+        if self.is_uploading():
+            self._chip = StatusChip(UPLOADING_LABEL, "accent")     # 同列表卡片，见文件头
+        else:
+            self._chip = StatusChip.for_meeting(m)
         top.addWidget(self._chip, 0, Qt.AlignmentFlag.AlignTop)
         self._head_v.addLayout(top)
 
@@ -491,11 +606,17 @@ class VisitDetail(QWidget):
         elif breaks:
             self._head_v.addWidget(_flow(present.call_breaks_note(len(breaks)), "visitWarnText"))
 
+        # 正在从这台电脑上传的那一场：页面对它的写操作一律回「还在上传」，这两颗先灰着说清楚（复核 #38）；
+        # `set_uploading` 进出名单时重摆抬头，传完就放开
+        uploading = self.is_uploading()
         if _get(m, "customer_id") is None:
             row = QHBoxLayout()
             row.addWidget(_flow("未关联客户", "visitWarnText"), 1)
             link = _link(LINK_CUSTOMER)
             link.clicked.connect(self.link_customer)
+            if uploading:
+                link.setEnabled(False)
+                link.setToolTip(self._upload_tip())
             row.addWidget(link, 0, Qt.AlignmentFlag.AlignVCenter)
             self._head_v.addLayout(row)
 
@@ -507,7 +628,8 @@ class VisitDetail(QWidget):
         row = QHBoxLayout()
         row.addWidget(_flow(present.plain(summary), "visitDetailSummary"), 1)
         info = _link(INFO_LABEL)
-        info.setToolTip("客户、联系人、目的、对话性质、存放位置都在这里改")
+        info.setToolTip(self._upload_tip() if uploading else INFO_TIP)
+        info.setEnabled(not uploading)
         info.clicked.connect(self.info_requested)
         row.addWidget(info, 0, Qt.AlignmentFlag.AlignVCenter)
         self._head_v.addLayout(row)
@@ -523,6 +645,7 @@ class VisitDetail(QWidget):
             btn.clicked.connect(lambda _c=False, n=facts_name: self.build_customer.emit(n))
             bar.v.addWidget(btn, 0, Qt.AlignmentFlag.AlignRight)
             self._head_v.addWidget(bar)
+        _show_built(self._head)
 
     # ================================================================== 动作行
 
@@ -532,22 +655,144 @@ class VisitDetail(QWidget):
         status = _s(_get(m, "status"))
         note = is_note(m)
         local = _s(_get(m, "share_state")) == "local"
-        why = play_block_reason(m)
+        imported = is_imported(m)
+        uploading = self.is_uploading()
+        why = self._upload_tip() if uploading else play_block_reason(m)
         self._btn_play.setVisible(not note)
         self._btn_play.setEnabled(not why)
         self._btn_play.setToolTip(why or PLAY_TIP)
         ready = status == "analyzed"
         self._btn_copy.setEnabled(ready)
         self._btn_copy.setToolTip(COPY_TIP if ready else present.MINUTES_NOT_READY)
-        show_finish = status == "stopped" and not note and not local
+        # 「生成复盘」：超时被停的场；导入的场停在「录音中」也给（整份一次传上来，没有手机上的块；
+        # 云端收到录音才能点）
+        show_finish = not note and not local and (
+            status == "stopped" or (status == "recording" and imported))
         self._btn_finish.setVisible(show_finish)
         has_audio = _get(m, "has_audio") is True
-        self._btn_finish.setEnabled(show_finish and has_audio)
-        self._btn_finish.setToolTip(FINISH_TIP if has_audio else FINISH_NO_AUDIO)
+        self._btn_finish.setEnabled(show_finish and has_audio and not uploading)
+        if uploading:
+            self._btn_finish.setToolTip(self._upload_tip())
+        elif imported:
+            self._btn_finish.setToolTip(IMPORTED_FINISH_TIP if has_audio else IMPORTED_FINISH_NO_AUDIO)
+        else:
+            self._btn_finish.setToolTip(FINISH_TIP if has_audio else FINISH_NO_AUDIO)
+        self._btn_rerun.setVisible(can_rerun(m))
+        self._sync_rerun_busy()
+        self._btn_delete.setEnabled(not uploading)
+        self._btn_delete.setToolTip(self._upload_tip() if uploading else DELETE_TIP)
+
+    def _sync_rerun_busy(self) -> None:
+        """「重新生成复盘」能不能点、悬停说什么：页面正在跑这一场时灰着说「正在生成」；
+        「不确定成没成」按住的那几分钟灰着说为什么（按住优先：那几分钟里 busy 也举着）。"""
+        busy = self.is_rerun_busy()
+        held = self.is_rerun_held()
+        self._btn_rerun.setEnabled(not (busy or held))
+        self._btn_rerun.setToolTip(RERUN_HELD_TIP if held else RERUN_BUSY_TIP if busy else RERUN_TIP)
+
+    def set_rerun_busy(self, busy: bool, mid: Optional[int] = None) -> None:
+        """页面开始 / 跑完重新生成复盘时调。`mid` 不给 = 现在摆着的这一场；
+        `busy=False` 又不给 `mid` = 全部放开（跑完那一刻人可能已经切到别的场，不能按「现在这一场」放）。
+        摆着的这一场进出名单时，失败那一块 / 纪要没生成那句 / 复盘内容缺失那条当场换说法（复核 #211）。"""
+        before = self._rerun_state()
+        if busy:
+            key = mid if isinstance(mid, int) else self.mid()
+            if key is not None:
+                self._rerun_busy.add(key)
+        elif isinstance(mid, int):
+            self._rerun_busy.discard(mid)
+        else:
+            self._rerun_busy.clear()
+        if self._m is not None:
+            self._sync_rerun_busy()
+            self._rerun_rerender(before)
+
+    def is_rerun_busy(self) -> bool:
+        mid = self.mid()
+        return mid is not None and mid in self._rerun_busy
+
+    def set_rerun_held(self, held: bool, mid: Optional[int] = None) -> None:
+        """页面按住 / 放开「不确定成没成」的那一场时调（复核 #2），`mid` 的口径同 `set_rerun_busy`。
+        摆着的这一场进出按住时，那颗键与失败那一块 / 纪要没生成那句 / 复盘内容缺失那条当场换说法
+        （页签与滚动不动）。"""
+        before = self._rerun_state()
+        if held:
+            key = mid if isinstance(mid, int) else self.mid()
+            if key is not None:
+                self._rerun_held.add(key)
+        elif isinstance(mid, int):
+            self._rerun_held.discard(mid)
+        else:
+            self._rerun_held.clear()
+        if self._m is None:
+            return
+        self._sync_rerun_busy()
+        self._rerun_rerender(before)
+
+    def is_rerun_held(self) -> bool:
+        mid = self.mid()
+        return mid is not None and mid in self._rerun_held
+
+    def _rerun_state(self) -> str:
+        """摆着的这一场那颗键为什么灰着：`held`（按住，优先）/ `busy`（页面正在跑）/ 空串（按得动）。"""
+        if self.is_rerun_held():
+            return "held"
+        return "busy" if self.is_rerun_busy() else ""
+
+    def _rerun_rerender(self, before: str) -> None:
+        """`_rerun_state` 变了、这一场摆着那颗键时重摆复盘 / 纲要页签：那三处的说法跟着换，页签与滚动不动。"""
+        if (self._rerun_state() != before and can_rerun(self._m)
+                and self._tab in ("review", "outline")):
+            self._render_keep_scroll()
+
+    def _rerun_hint(self, fallback: str, lead: str = "") -> str:
+        """指向「重新生成复盘」的那一句（`fallback`）只在那颗键按得动时说：按住的那几分钟里改说为什么、
+        过几分钟刷新；页面正在跑的那一两分钟里改说正在生成（复核 #211）。`lead` 是换说法时接在前面的半句。"""
+        state = self._rerun_state()
+        if state == "held":
+            return lead + RERUN_HELD_HINT
+        if state == "busy":
+            return lead + RERUN_BUSY_HINT
+        return fallback
+
+    def set_uploading(self, mids: Iterable[int], stopping: Iterable[int] = ()) -> None:
+        """页面交进来：哪几场的录音正从这台电脑上传；`stopping` 是其中按了「停止」、还没收完的那几场
+        （复核 #210，不在 `mids` 里也按上传中摆）。摆着的这一场进出这两张名单时，
+        抬头的徽章、动作行与说明条当场重摆（页签内容不动：「录音中」的场本来就没有页签）。"""
+        before = (self.is_uploading(), self.is_stopping())
+        self._stopping = {x for x in (stopping or ()) if isinstance(x, int)}
+        self._uploading = {x for x in (mids or ()) if isinstance(x, int)} | self._stopping
+        changed = self.mid() is not None and (self.is_uploading(), self.is_stopping()) != before
+        if changed and self._m is not None:
+            self._build_head()
+            self._sync_actions()
+            self._build_notes()
+
+    def is_uploading(self) -> bool:
+        """摆着的这一场是不是正从这台电脑上传录音（按了停止、还没收完的也算）。"""
+        mid = self.mid()
+        return mid is not None and mid in self._uploading
+
+    def is_stopping(self) -> bool:
+        """摆着的这一场是不是按了「停止」、还没收完（复核 #210）。"""
+        mid = self.mid()
+        return mid is not None and mid in self._stopping
+
+    def _upload_tip(self) -> str:
+        """上传中那几颗灰键的悬停：按了停止之后不能再说「传完才能操作」（复核 #210）。"""
+        return STOPPING_TIP if self.is_stopping() else UPLOADING_TIP
+
+    def head_link(self, text: str) -> Optional[QPushButton]:
+        """抬头里那几颗链接样的键（「关联客户」「本场信息」「回到现场那场」）按字找；没摆就是 None。"""
+        for b in self._head.findChildren(QPushButton):
+            if b.text() == text and not b.isHidden():
+                return b
+        return None
 
     def action_button(self, text: str) -> Optional[QPushButton]:
         """按键上的字找动作行上那颗键；图标键（播放 / 复制）按读屏名找（字就在那里）。"""
-        for b in (self._btn_play, self._btn_copy, self._btn_finish, self._btn_delete):
+        for b in (self._btn_play, self._btn_copy, self._btn_finish, self._btn_rerun,
+                  self._btn_delete):
             if b.text() == text or b.accessibleName() == text:
                 return b
         return None
@@ -559,17 +804,28 @@ class VisitDetail(QWidget):
         m = self._m
         status = _s(_get(m, "status"))
         note = is_note(m)
+        imported = is_imported(m)
+        has_audio = _get(m, "has_audio") is True
         lines: List[Tuple[str, str]] = []
-        if _s(_get(m, "share_state")) == "local":
+        if self.is_uploading():
+            lines.append(((STOPPING_NOTE if self.is_stopping() else UPLOADING_NOTE) + "。", "info"))
+        elif _s(_get(m, "share_state")) == "local":
             lines.append((present.LOCAL_ONLY_NOTE, "info"))
         elif status == "transcribing":
             lines.append((present.NOTE_TRANSCRIBING_NOTE if note else present.TRANSCRIBING_NOTE, "info"))
         elif status in ("recording", "stopped") and note:
             lines.append((NOTE_DRAFT_NOTE, "info"))
+        elif status == "recording" and imported:
+            # 「录音块在手机上、要补传」对导入的场不对：整份是从文件传上来的，看云端收没收到。
+            # 没收到也用浅色：手机上导入的多半只是还在传，不是出了错（复核 #8）
+            lines.append((IMPORTED_STUCK_NOTE if has_audio else IMPORTED_STUCK_NO_AUDIO, "info"))
         elif status == "recording":
             lines.append((present.RECORDING_STUCK_NOTE, "info"))
         elif status == "stopped":
-            tail = STOPPED_CAN_FINISH if _get(m, "has_audio") is True else FINISH_NO_AUDIO + "。"
+            if imported:
+                tail = IMPORTED_HAS_AUDIO_TAIL if has_audio else IMPORTED_NO_AUDIO_TAIL
+            else:
+                tail = STOPPED_CAN_FINISH if has_audio else FINISH_NO_AUDIO + "。"
             lines.append((present.STOPPED_NOTE + tail, "warn"))
         for text, tone in lines:
             bar = _Bar(tone)
@@ -579,6 +835,7 @@ class VisitDetail(QWidget):
                 if raw:
                     bar.v.addWidget(_flow(raw, "visitMuted"))
             self._notes_v.addWidget(bar)
+        _show_built(self._notes)
         self._notes.setVisible(bool(lines))
 
     # ================================================================== 页签内容
@@ -614,6 +871,7 @@ class VisitDetail(QWidget):
         for b in blocks:
             if b is not None:
                 self._content_v.addWidget(b)
+        _show_built(self._content)
 
     # ------------------------------------------------------------------ 共用小件
 
@@ -667,7 +925,11 @@ class VisitDetail(QWidget):
         bar.v.addWidget(_label("笔记整理失败" if is_note(m) else "复盘生成失败", "visitErrorTitle"))
         reason = present.plain(_get(m, "fail_reason")) or present.FAILED_NO_REASON
         bar.v.addWidget(_flow(reason, "visitBarText"))
-        bar.v.addWidget(_flow(FAILED_REGENERATE_HINT, "visitMuted"))
+        if can_rerun(m):
+            hint = self._rerun_hint(FAILED_RERUN_HINT)
+        else:
+            hint = NOTE_RERUN_ON_PHONE if is_note(m) else LOCAL_RERUN_ON_PHONE
+        bar.v.addWidget(_flow(hint, "visitMuted"))
         return bar
 
     def _minutes_block(self) -> Optional[QWidget]:
@@ -677,7 +939,10 @@ class VisitDetail(QWidget):
         if minutes is None:
             if _s(_get(m, "status")) != "analyzed":
                 return None
-            v.addWidget(_flow(MINUTES_MISSING, "visitMuted"))
+            # present 那句指向「重新生成复盘」：那颗键摆出来了才说它（跑着、按住的那几分钟里它灰着，改说为什么）
+            text = (self._rerun_hint(present.MINUTES_MISSING, "这场还没生成纪要。") if can_rerun(m)
+                    else MINUTES_MISSING_ON_PHONE)
+            v.addWidget(_flow(text, "visitMuted"))
             return box
         warnings = present.warnings_of(minutes)
         topics = present.minutes_topics(minutes)
@@ -867,13 +1132,21 @@ class VisitDetail(QWidget):
             bar.v.addWidget(_flow(body, "visitBarText"))
         return bar
 
+    def _debrief_missing_text(self) -> str:
+        """「复盘内容缺失」那条的正文，判据同 `_minutes_block`（复核 #127）：「重新生成复盘」摆着能点时
+        用手机端原话；跑着、按住的那几分钟里那颗键灰着，改说为什么（`_rerun_hint`）；没有那颗键时指去手机上。"""
+        m = self._m
+        if can_rerun(m):
+            return self._rerun_hint(present.DEBRIEF_MISSING_NOTE, DEBRIEF_MISSING_HEAD)
+        return DEBRIEF_MISSING_HEAD + (NOTE_RERUN_ON_PHONE if is_note(m) else LOCAL_RERUN_ON_PHONE)
+
     def _debrief_blocks(self) -> List[QWidget]:
         m = self._m
         debrief = _get(m, "debrief")
         if debrief is None:
             bar = _Bar("warn")
             bar.v.addWidget(_label(present.DEBRIEF_MISSING_TITLE, "visitWarnTitle"))
-            bar.v.addWidget(_flow(DEBRIEF_MISSING_NOTE, "visitBarText"))
+            bar.v.addWidget(_flow(self._debrief_missing_text(), "visitBarText"))
             return [bar]
         box, v = self._section(present.DEBRIEF_GROUP_TITLE)
         for sec in present.debrief_sections(debrief):
@@ -1127,15 +1400,29 @@ class VisitDetail(QWidget):
     # ------------------------------------------------------------------ 内部
 
     def _render_keep_scroll(self) -> None:
-        bar = self._scroll.verticalScrollBar()
-        keep = bar.value()
+        keep = self._scroll_target
+        if keep is None:
+            keep = self._scroll.verticalScrollBar().value()
         self._render_content()
+        self._restore_scroll(keep)
 
-        def restore() -> None:
+    def _restore_scroll(self, keep: int) -> None:
+        """重摆之后把滚动位置放回 `keep`：当场放一次，排到下一轮重排之后再放一次。
+        接连摆了几次只有最后排的那一次算数；真放回去之前 `keep` 一直记着，接着摆的那一次拿它
+        而不是去读当时的滚动条（复核 #39）。"""
+        bar = self._scroll.verticalScrollBar()
+        self._scroll_target = keep
+        self._scroll_gen += 1
+        gen = self._scroll_gen
+
+        def later() -> None:
+            if gen != self._scroll_gen:
+                return                       # 后面又摆过一次（或清空了）：由那一次放
+            self._scroll_target = None
             bar.setValue(min(keep, bar.maximum()))
 
-        restore()
-        QTimer.singleShot(0, restore)
+        bar.setValue(min(keep, bar.maximum()))
+        QTimer.singleShot(0, later)
 
     # ------------------------------------------------------------------ 查（测试与截图用）
 
@@ -1149,6 +1436,19 @@ class VisitDetail(QWidget):
                 out.append(w.text())
             elif isinstance(w, QPushButton) and w.text():
                 out.append(w.text())
+        return out
+
+    def status_notes(self) -> List[Tuple[str, str]]:
+        """动作行下面那几条状态说明：[(第一行字, 色调 info / warn / error / accent)]，按摆的顺序。"""
+        out: List[Tuple[str, str]] = []
+        if self._notes.isHidden():
+            return out
+        for i in range(self._notes_v.count()):
+            bar = self._notes_v.itemAt(i).widget()
+            if isinstance(bar, _Bar) and not bar.isHidden() and bar.v.count():
+                first = bar.v.itemAt(0).widget()
+                text = first.text() if isinstance(first, QLabel) else ""
+                out.append((text, str(bar.property("tone") or "")))
         return out
 
     def section_titles(self) -> List[str]:

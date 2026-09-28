@@ -95,7 +95,9 @@
     剥过的话一保存就把服务器上的客户数据改写了。悬停提示没有 `setTextFormat` 可设，一律走
     `ui.widgets.brain.plain_text.plain_tooltip`（C28：卡片提示与数目角标的提示）。
 11. 叫法照契约 v0.12.1：客户详情里那一节叫「历史记录」，一场叫「记录 #N」；点一行去「会话记录」页
-    （page key = meetings）那一场。
+    （page key = meetings）那一场。管理员这一节空着时点「去团队共享看」，去会话记录页的团队共享、
+    只列这家（`{"team": True, "customer_id": N, "customer_name": 名字}`，2026-09-27 第二轮 S7；名字要带上，
+    不然那边的筛选条写的是「客户 #N」）。
 
 测试与排查的钩子
 ----------------
@@ -635,6 +637,7 @@ class CustomersActivity(PageActivity):
         bcol.addWidget(self._editor)
         self._history = HistoryView(body)
         self._history.meeting_requested.connect(self._open_meeting)
+        self._history.team_requested.connect(self._open_team_history)
         self._history.state_panel().login_requested.connect(self._go_login)
         bcol.addWidget(self._history)
         self._recap = RecapView(body)
@@ -2035,6 +2038,19 @@ class CustomersActivity(PageActivity):
 
     def _open_meeting(self, mid: int) -> None:
         self.go("meetings", {"meeting_id": int(mid)})
+
+    def _open_team_history(self) -> None:
+        """管理员在「历史记录」空态上点了「去团队共享看」：去会话记录页的团队共享，只列这家。
+
+        名字一起带过去（原样，那边会过 `present.plain()`）：只带编号，那边的筛选条与空态就只能写
+        「客户 #3」（2026-09-27 S7 复核）。没有打开的客户（新建中）就不发——历史记录那一节那时本来就藏着，
+        这里只是兜底。
+        """
+        cid = self._cid
+        if cid is None:
+            return
+        self.go("meetings", {"team": True, "customer_id": int(cid),
+                             "customer_name": str(getattr(self._original, "name", "") or "")})
 
     def _go_login(self) -> None:
         self.go("settings", {"focus": "account"})

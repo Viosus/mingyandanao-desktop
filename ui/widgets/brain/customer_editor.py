@@ -25,6 +25,8 @@
 页面只管取数（`list_meetings(customer_id=…)`）与跳转（点一行去「会话记录」那一场）。
 **叫法照契约 v0.12.1**：那一节叫「历史记录」（spec 里的「拜访与通话」已改名），
 空态照手机端原文；管理员那句单说——服务器只给你看你自己录的，别让人以为「这家客户没人拜访过」。
+2026-09-27 第二轮 S7 起「会话记录」有了管理员才看得到的「团队共享」视图：管理员那句空态指过去，
+状态条上摆一颗「去团队共享看」（发 `team_requested`，页面接去会话记录页的团队共享、带上这家客户）。
 
 界面纯文字（铁律 5）：图标一律 `line_icons` 画；服务器来的自由文本（记录的主题、历史记录那一行、
 查重提醒）先过 `present.plain()`，显示它们的标签一律 `PlainText`（`<b>` 这类不许被当成富文本画出来，
@@ -102,8 +104,12 @@ _NORMAL_TIP_PROP = "brainNormalTip"
 
 #: 历史记录的空态：手机端原文（customer_edit.dart `_historyGroup`，契约 v0.12.1 的新叫法）
 HISTORY_EMPTY = "还没有挂在这个客户名下的记录。录音或记笔记时选它，或在记录详情里「关联客户」。"
-#: 管理员看到的那句：服务器只给你看你自己录的（admin 也不例外），别让人以为这家没人去过
-HISTORY_EMPTY_ADMIN = "你自己录的记录里没有挂在这家的（服务器只给你看你自己录的）。"
+#: 管理员看到的那句：服务器只给你看你自己录的（admin 也不例外），别让人以为这家没人去过；
+#: 销售共享出来的在「会话记录 · 团队共享」里（2026-09-27 第二轮 S7），状态条上那颗键直接过去
+HISTORY_EMPTY_ADMIN = ("你自己录的记录里没有挂在这家的（服务器只给你看你自己录的；"
+                       "销售共享出来的在「会话记录 · 团队共享」里）。")
+#: 管理员空态那颗键
+HISTORY_TEAM_ACTION = "去团队共享看"
 HISTORY_LOADING = "正在从明言大脑取这家的历史记录……"
 HISTORY_FAILED = "历史记录没取回来："
 
@@ -679,6 +685,8 @@ class HistoryView(QFrame):
 
     #: 人点了某一场：记录 id
     meeting_requested = Signal(int)
+    #: 管理员在空态上点了「去团队共享看」（页面接去会话记录页的团队共享、带上这家客户）
+    team_requested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -725,7 +733,8 @@ class HistoryView(QFrame):
 
     def set_meetings(self, items: Sequence[Any], *, total: Optional[int] = None,
                      admin: bool = False) -> None:
-        """摆出来。空的时候照手机端说一句；管理员另一句（服务器只给你看你自己录的）。"""
+        """摆出来。空的时候照手机端说一句；管理员另一句（服务器只给你看你自己录的），
+        并摆一颗「去团队共享看」——销售共享出来的那几场在那儿（销售没有那个视图，不摆键）。"""
         from bll.brain.present import (
             plain,
             status_tone,
@@ -736,7 +745,11 @@ class HistoryView(QFrame):
         self._clear_rows()
         items = list(items or [])
         if not items:
-            self._state.show_message(HISTORY_EMPTY_ADMIN if admin else HISTORY_EMPTY)
+            if admin:
+                self._state.show_message(HISTORY_EMPTY_ADMIN, action_text=HISTORY_TEAM_ACTION,
+                                         on_action=self._ask_for_team)
+            else:
+                self._state.show_message(HISTORY_EMPTY)
             return
         self._state.clear()
         for m in items:
@@ -787,6 +800,9 @@ class HistoryView(QFrame):
 
     def more_text(self) -> str:
         return "" if self._more.isHidden() else self._more.text()
+
+    def _ask_for_team(self) -> None:
+        self.team_requested.emit()
 
     def _clear_rows(self) -> None:
         for row in self._rows:

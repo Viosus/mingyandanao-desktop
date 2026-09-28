@@ -277,7 +277,11 @@ _TABLE = [
     (413, {"detail": "Request Entity Too Large"}, "invalid", errors.TOO_LARGE_MSG, False),
     (502, {"detail": "账号服务不可达，请稍后再试"}, "server", "账号服务不可达，请稍后再试", False),
     (502, None, "server", errors.server_msg(502), False),
-    (500, {"detail": "内部错误"}, "server", errors.server_msg(500), False),
+    # 5xx 的中文原话一律透传（2026-09-27 S7：上传时服务器那句 500「录音存盘失败…」原先被吞掉）
+    (500, {"detail": "内部错误"}, "server", "内部错误", False),
+    (500, {"detail": "Internal Server Error"}, "server", errors.server_msg(500), False),
+    (500, {"detail": "录音存盘失败，请联系管理员检查服务器磁盘空间与目录权限"}, "server",
+     "录音存盘失败，请联系管理员检查服务器磁盘空间与目录权限", False),
     (503, None, "server", errors.server_msg(503), False),
     (429, None, "server", errors.refused_msg(429), False),
     (302, None, "bad_response", errors.BAD_RESPONSE_MSG, False),
@@ -806,3 +810,592 @@ def test_server_detail_is_plained_before_it_reaches_the_screen() -> None:
         c.me()
     assert ei.value.message == "无权限 x" and ei.value.detail == "无权限 x"
     assert errors.chinese_detail("✅ **ok**") == ""                        # 剥完没有汉字：不透传
+
+
+# ── 2026-09-27 第二轮 S7（P8b）：上传录音、重新生成复盘、团队共享 ───────────────────
+
+_WAV_HEAD = b"RIFF\x24\x08\x00\x00WAVEfmt "
+
+
+def _wav_file(tmp_path: Path, size: int, name: str = "客户录音 9月.wav") -> Path:
+    p = tmp_path / name
+    p.write_bytes(_WAV_HEAD + b"\x01" * (size - len(_WAV_HEAD)))
+    return p
+
+
+def _upload_ok(r: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json={"ok": True, "received_chunks": 1, "share_state": "private"})
+
+
+def _multipart(req: httpx.Request) -> dict:
+    """把多部分表单拆成 {字段名: (那一段的头, 内容字节)}。"""
+    import re
+
+    ctype = req.headers["content-type"]
+    assert ctype.startswith("multipart/form-data"), ctype
+    boundary = ctype.split("boundary=", 1)[1].encode("ascii")
+    parts = {}
+    for raw in req.content.split(b"--" + boundary)[1:]:
+        if raw.startswith(b"--"):
+            break
+        raw = raw[2:] if raw.startswith(b"\r\n") else raw
+        raw = raw[:-2] if raw.endswith(b"\r\n") else raw
+        head, _sep, body = raw.partition(b"\r\n\r\n")
+        name = re.search(rb'name="([^"]+)"', head).group(1).decode("utf-8")
+        parts[name] = (head.decode("utf-8", "replace"), body)
+    return parts
+
+
+def test_upload_audio_multipart_field_names_and_content_length(tmp_path) -> None:
+    """服务器 `routers/meetings.py::upload_audio`：文件那一格叫 file、另一格 chunk_seq（表单字段）。
+    文件大小事先量得出来，请求头是 Content-Length、不是分块传输；令牌只在请求头。"""
+    wav = _wav_file(tmp_path, 300 * 1024)
+    rec = _Recorder(_upload_ok)
+    out = _client(rec).upload_audio(7, wav)
+    assert out == {"ok": True, "received_chunks": 1, "share_state": "private"}
+    req = rec.requests[0]
+    assert req.method == "POST" and req.url.path == "/sales/api/meetings/7/audio"
+    assert req.headers["X-Token"] == TOKEN and "token" not in str(req.url)
+    assert "content-length" in req.headers and "transfer-encoding" not in req.headers
+    assert int(req.headers["content-length"]) == len(req.content)
+    parts = _multipart(req)
+    assert set(parts) == {"file", "chunk_seq"}
+    head, body = parts["file"]
+    assert body == wav.read_bytes()
+    assert 'filename="客户录音 9月.wav"' in head
+    assert parts["chunk_seq"][1] == b"0"
+    # 这一次的超时是 upload_s（两段发送之间），连接那一段仍是 connect_s
+    timeout = req.extensions["timeout"]
+    assert timeout["write"] == 600.0 and timeout["read"] == 600.0 and timeout["connect"] == 5.0
+
+
+def test_upload_progress_is_monotonic_and_ends_with_the_total(tmp_path) -> None:
+    import re
+
+    from bll.brain.present import size_text, upload_progress_text
+
+    size = 2_500_000
+    wav = _wav_file(tmp_path, size)
+    said = []
+    _client(_Recorder(_upload_ok)).upload_audio(7, wav, progress=said.append)
+    assert len(said) >= 3                                    # 第一块、每过 1 MiB、读到末尾
+    assert said[-1] == upload_progress_text(size, size)
+    assert said[-1].endswith(f"/ {size_text(size)}）")
+    units = {"B": 1, "KB": 1000, "MB": 1000 * 1000}
+    done = []
+    for line in said:
+        m = re.match(r"正在上传录音（([\d.]+) (B|KB|MB) / ", line)
+        assert m, line
+        done.append(float(m.group(1)) * units[m.group(2)])
+    assert done == sorted(done) and len(set(said)) == len(said)   # 单调、不重复说同一句
+
+
+def test_upload_can_be_cancelled_before_the_request_is_finished(tmp_path) -> None:
+    wav = _wav_file(tmp_path, 400 * 1024)
+    calls = []
+
+    def cancel():
+        calls.append(1)
+        return len(calls) >= 3                               # 发之前问一次、第一块放行、第二块停
+
+    rec = _Recorder(_upload_ok)
+    with pytest.raises(BrainError) as ei:
+        _client(rec).upload_audio(7, wav, cancel=cancel)
+    assert ei.value.kind == "cancelled" and ei.value.message == errors.CANCELLED_MSG
+    assert rec.requests == []                                # 请求体没发完，服务器那头什么都没收到
+
+
+class _WriteErrorAfterCancel(httpx.BaseTransport):
+    """模拟真连接：请求体读到一半人按了停，httpx 掐断连接时先报了个写失败（而不是那个 cancelled）。"""
+
+    def __init__(self, flip):
+        self.flip = flip
+
+    def handle_request(self, request):
+        try:
+            for chunk in request.stream:
+                if len(chunk) >= 1024:                       # 读到文件内容了：人这时按了停
+                    self.flip.append(1)
+        except BrainError:
+            raise httpx.WriteError("connection aborted", request=request) from None
+        raise AssertionError("请求体不该发完")
+
+
+def test_a_cancel_that_surfaces_as_a_write_error_is_still_cancelled(tmp_path) -> None:
+    wav = _wav_file(tmp_path, 400 * 1024)
+    flip = []
+    c = BrainClient(BASE, TOKEN, settings_from({}), username="张三",
+                    transport=_WriteErrorAfterCancel(flip))
+    with pytest.raises(BrainError) as ei:
+        c.upload_audio(7, wav, cancel=lambda: bool(flip))
+    assert ei.value.kind == "cancelled"                      # 不说成「连不上服务器」
+
+
+def test_upload_a_missing_file_says_it_cannot_read_it_and_sends_nothing(tmp_path) -> None:
+    rec = _Recorder(_upload_ok)
+    with pytest.raises(BrainError) as ei:
+        _client(rec).upload_audio(7, tmp_path / "不在了.wav")
+    assert ei.value.kind == "disk" and ei.value.message == errors.FILE_READ_MSG
+    assert rec.requests == []
+
+
+def test_a_read_error_in_the_middle_is_a_disk_error_not_an_exception() -> None:
+    class _Broken:
+        def read(self, n=-1):
+            raise PermissionError("另一个程序正在使用此文件")
+
+        def close(self):
+            pass
+
+    reader = client_mod._CancellableReader(_Broken(), total=10)            # noqa: SLF001
+    with pytest.raises(BrainError) as ei:
+        reader.read(4)
+    assert ei.value.kind == "disk" and ei.value.message == errors.FILE_READ_MSG
+
+
+def test_upload_that_does_not_say_ok_is_a_bad_response(tmp_path) -> None:
+    wav = _wav_file(tmp_path, 1000)
+    with pytest.raises(BrainError) as ei:
+        _client(lambda r: httpx.Response(200, json={"received_chunks": 1})).upload_audio(7, wav)
+    assert ei.value.kind == "bad_response"
+
+
+def test_upload_server_refusals_are_passed_through(tmp_path) -> None:
+    wav = _wav_file(tmp_path, 1000)
+    for status, detail, kind in (
+            (400, "这个录音格式认不出来，请导出为 wav 或 mp3 后再导入", "invalid"),
+            (409, "这条记录已结束录音，不能再上传音频", "conflict"),
+            (500, "录音存盘失败，请联系管理员检查服务器磁盘空间与目录权限", "server")):
+        with pytest.raises(BrainError) as ei:
+            _client(lambda r, s=status, d=detail: httpx.Response(s, json={"detail": d})) \
+                .upload_audio(7, wav)
+        assert (ei.value.kind, ei.value.message) == (kind, detail)
+
+
+# ── 第二轮 S7 复核：文件在上传途中变了、库里漏出来的异常、停止要能打断卡住的发送 ──────────
+
+def test_a_file_that_grows_during_upload_is_a_disk_error_not_a_raw_exception(tmp_path) -> None:
+    """复核 #3：请求头的 Content-Length 开始前就量定了，文件还在写（微信下载中、同步盘在补）时照读到底，
+    真连接上 h11 抛自己的 LocalProtocolError、httpx 不翻译。读出来的字节数钉死在那个长度上，多出来就说人话。"""
+    wav = _wav_file(tmp_path, 200 * 1024)
+    grown = []
+
+    def progress(_text):
+        if not grown:
+            with open(wav, "ab") as fh:              # 第一块读完，文件还在往后写
+                fh.write(b"\x02" * 56)
+            grown.append(1)
+
+    rec = _Recorder(_upload_ok)
+    with pytest.raises(BrainError) as ei:
+        _client(rec).upload_audio(7, wav, progress=progress)
+    assert (ei.value.kind, ei.value.message) == ("disk", errors.FILE_GREW_MSG)
+    assert rec.requests == []                                # 请求体没发完，服务器那头什么都没收到
+
+
+def test_a_file_that_shrinks_during_upload_is_a_disk_error(tmp_path) -> None:
+    wav = _wav_file(tmp_path, 200 * 1024)
+    cut = []
+
+    def progress(_text):
+        if not cut:
+            os.truncate(wav, 100 * 1024)                    # 第一块读完，文件被别的程序截短了
+            cut.append(1)
+
+    rec = _Recorder(_upload_ok)
+    with pytest.raises(BrainError) as ei:
+        _client(rec).upload_audio(7, wav, progress=progress)
+    assert (ei.value.kind, ei.value.message) == ("disk", errors.FILE_SHRANK_MSG)
+    assert rec.requests == []
+
+
+def test_the_reader_never_hands_out_more_than_the_declared_length() -> None:
+    import io
+
+    reader = client_mod._CancellableReader(io.BytesIO(b"abcdefghij"), total=6)  # noqa: SLF001
+    assert reader.read(4) == b"abcd" and reader.read(4) == b"ef"          # 第二次只给到 6
+    with pytest.raises(BrainError) as ei:
+        reader.read(4)                                                    # 该到头了还读得出来
+    assert ei.value.kind == "disk" and ei.value.message == errors.FILE_GREW_MSG
+    exact = client_mod._CancellableReader(io.BytesIO(b"abcdef"), total=6)  # noqa: SLF001
+    assert exact.read(-1) == b"abcdef" and exact.read(4) == b"" and exact.finished
+    assert exact.read(0) == b""
+
+
+def test_an_untranslated_library_error_is_still_a_brain_error(tmp_path) -> None:
+    """发请求体那一层漏出来的库异常（h11 的 LocalProtocolError 这类，httpx 不翻译）：翻成 BrainError，
+    类名只进日志。原先原样冒到任务那一层，上传那一趟的收拾一步都没跑。"""
+    import h11
+
+    def boom(r):
+        raise h11.LocalProtocolError("Too much data for declared Content-Length")
+
+    wav = _wav_file(tmp_path, 1000)
+    with pytest.raises(BrainError) as ei:
+        _client(boom).upload_audio(7, wav)
+    assert ei.value.kind == "bad_response" and "Content-Length" not in ei.value.message
+
+    class _RawBoom(httpx.BaseTransport):                     # 不读请求体、直接漏一个库异常
+        def handle_request(self, request):
+            flag.append(1)                                   # 人这时按了停
+            raise h11.LocalProtocolError("Too little data for declared Content-Length")
+
+    flag = []
+    c = BrainClient(BASE, TOKEN, settings_from({}), username="张三", transport=_RawBoom())
+    with pytest.raises(BrainError) as ei:                    # 要停了的时候漏出来的：照「已停下来了」算
+        c.upload_audio(7, wav, cancel=lambda: bool(flag))
+    assert ei.value.kind == "cancelled"
+
+
+def test_a_stop_while_waiting_for_the_reply_is_cancelled_whatever_httpx_says(tmp_path) -> None:
+    """复核 #4 / #5：请求体发完在等回话时要停，httpx 报的是读超时 / 读失败，读文件那一层再没被问到——
+    原先按 timeout 报、上传那一趟走「重读再删」那条路。只要要停了，一律算 cancelled，
+    并且记下请求体已经整份发出去了（录音可能已经到了服务器）。"""
+    wav = _wav_file(tmp_path, 100 * 1024)
+    flag = []
+
+    def reply_lost(r):
+        r.read()                                             # 整份请求体都发出去了
+        flag.append(1)                                       # 人这时按了停
+        raise httpx.ReadTimeout("read timed out", request=r)
+
+    with pytest.raises(BrainError) as ei:
+        _client(reply_lost).upload_audio(7, wav, cancel=lambda: bool(flag))
+    assert ei.value.kind == "cancelled" and ei.value.message == errors.CANCELLED_MSG
+    assert ei.value.maybe_sent is True
+
+
+class _StallingTransport(httpx.BaseTransport):
+    """模拟网络卡住：上传的请求体发了一块就不动了（`read_all=False`，socket 发送缓冲写满），
+    或整份发完在等回话（`read_all=True`）。有人关连接池（`close()`）就当场报读写失败，
+    像真 socket 被关掉那样；没人关就卡满 `limit` 秒再按超时报（旧代码走的就是这条）。"""
+
+    def __init__(self, *, read_all: bool, limit: float = 5.0) -> None:
+        import threading
+
+        self.read_all = read_all
+        self.limit = limit
+        self.closed = threading.Event()
+        self.requests = []
+
+    def handle_request(self, request):
+        self.requests.append(request)
+        if not request.url.path.endswith("/audio"):
+            return httpx.Response(200, json={"ok": True})
+        stream = iter(request.stream)
+        if self.read_all:
+            for _chunk in stream:
+                pass
+        else:
+            next(stream)
+        if self.closed.wait(self.limit):
+            if self.read_all:
+                raise httpx.ReadError("连接被关掉了", request=request)
+            raise httpx.WriteError("连接被关掉了", request=request)
+        if self.read_all:
+            raise httpx.ReadTimeout("read timed out", request=request)
+        raise httpx.WriteTimeout("write timed out", request=request)
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+@pytest.mark.parametrize("read_all", [False, True], ids=["卡在发送上", "发完在等回话"])
+def test_a_stop_breaks_a_stalled_upload_within_about_a_second(tmp_path, read_all) -> None:
+    """复核 #4 / #5：网络卡住时一次发送要等到写超时（upload_s，缺省 600 秒）才回来，读文件那一层根本
+    没被问到，退出时窗口藏起来、进程隐身挂十分钟。守望线程每 0.2 秒看一次停不停，要停就关连接池。"""
+    import threading
+
+    wav = _wav_file(tmp_path, 600 * 1024)
+    transport = _StallingTransport(read_all=read_all)
+    c = BrainClient(BASE, TOKEN, settings_from({}), username="张三", transport=transport)
+    flag = threading.Event()
+    timer = threading.Timer(0.3, flag.set)
+    timer.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(BrainError) as ei:
+            c.upload_audio(7, wav, cancel=flag.is_set)
+    finally:
+        timer.cancel()
+    elapsed = time.monotonic() - started
+    assert ei.value.kind == "cancelled", ei.value
+    assert elapsed < 2.5, elapsed                            # 不是等到超时（这里 5 秒）才停
+    assert transport.closed.is_set()
+    assert ei.value.maybe_sent is read_all                   # 整份发完才停的，录音可能已经到了
+    # 客户端照常能用：上传停下之后还要删那场空记录
+    c.delete_meeting(7, timeout=10)
+    assert transport.requests[-1].method == "DELETE"
+
+
+def test_the_stop_watch_never_fires_after_it_was_stopped() -> None:
+    """上传一结束客户端还要接着删那场空记录：守望线程要是这时才关连接池，就把那次删除也掐了。"""
+    import threading
+
+    fired = []
+    flag = threading.Event()
+    watch = client_mod._StopWatch(flag.is_set, lambda: fired.append(1))  # noqa: SLF001
+    watch.stop()
+    flag.set()
+    time.sleep(3 * client_mod._STOP_POLL_S)                                # noqa: SLF001
+    assert fired == [] and not watch.fired
+    live = client_mod._StopWatch(flag.is_set, lambda: fired.append(1))   # noqa: SLF001
+    deadline = time.monotonic() + 3
+    while not fired and time.monotonic() < deadline:
+        time.sleep(0.02)
+    live.stop()
+    assert fired == [1] and live.fired                                     # 要停就关一次，只关一次
+
+
+def test_a_stop_that_lands_between_the_poll_and_the_close_still_wins() -> None:
+    """复核二 #102：守望线程刚问完「停不停」、答案是「停」、还没拿到锁——上传恰在这时结束、调了 `stop()`。
+    锁里那一次复查（`_done` 已经置位就走）保证它不再关连接池：否则 `stop()` 回来之后连接池照样被关，
+    紧跟着删那场空记录的那次 DELETE 就被掐掉。上面那条只在守望线程第一次问之前就 stop，走不到这一步。"""
+    import threading
+
+    entered, proceed = threading.Event(), threading.Event()
+    fired = []
+
+    def stopped() -> bool:
+        entered.set()                    # 守望线程已经在问了
+        proceed.wait(5)
+        return True                      # 答案是「停」
+
+    watch = client_mod._StopWatch(stopped, lambda: fired.append(1))       # noqa: SLF001
+    assert entered.wait(3)
+    watch.stop()                         # 上传这时结束了
+    proceed.set()
+    watch._thread.join(3)                                                  # noqa: SLF001
+    assert not watch._thread.is_alive()                                    # noqa: SLF001
+    assert fired == [] and not watch.fired
+
+
+def test_stop_waits_for_a_close_that_is_already_running() -> None:
+    """同一条保证的另一半：守望线程已经在关连接池（拿着锁），`stop()` 要等它关完才回来——
+    调用方拿到返回之后再发的删除请求，不会被这一次关连接掐掉。"""
+    import threading
+
+    closing, release = threading.Event(), threading.Event()
+    order = []
+
+    def on_stop() -> None:
+        closing.set()
+        release.wait(5)
+        order.append("关完了")
+
+    watch = client_mod._StopWatch(lambda: True, on_stop)                  # noqa: SLF001
+    assert closing.wait(3)
+    caller = threading.Thread(target=lambda: (watch.stop(), order.append("stop 回来了")))
+    caller.start()
+    caller.join(0.3)
+    assert caller.is_alive()             # 还在等那一次关连接
+    release.set()
+    caller.join(3)
+    assert order == ["关完了", "stop 回来了"] and watch.fired
+
+
+def test_the_client_owns_the_transport_it_closes_on_stop() -> None:
+    """不给 transport 时客户端自己建那一个（trust_env=False，其余同 httpx 的缺省），停止上传关的就是它。"""
+    c = BrainClient(BASE, TOKEN, settings_from({}), username="张三")
+    try:
+        assert isinstance(c._transport, httpx.HTTPTransport)               # noqa: SLF001
+        assert c._http._transport is c._transport                          # noqa: SLF001
+        assert c._http._trust_env is False                                 # noqa: SLF001
+    finally:
+        c.close()
+
+
+def test_maybe_sent_tells_a_lost_reply_from_a_request_that_never_left() -> None:
+    """复核 #29：连都没连上的，服务器肯定什么都没收到；读超时、连接被重置……请求可能已经到了。"""
+    req = httpx.Request("POST", BASE + "/api/meetings")
+    for exc, kind, sent in (
+            (httpx.ConnectError("refused", request=req), "offline", False),
+            (httpx.ConnectTimeout("connect timed out", request=req), "timeout", False),
+            (httpx.PoolTimeout("pool", request=req), "timeout", False),
+            (httpx.ReadTimeout("read timed out", request=req), "timeout", True),
+            (httpx.ReadError("reset", request=req), "offline", True),
+            (httpx.RemoteProtocolError("peer closed", request=req), "offline", True)):
+        err = errors.from_transport(exc, "h")
+        assert (err.kind, err.maybe_sent) == (kind, sent), exc
+    # 不经 from_transport、直接构造的：只有超时算「可能已发」（与改之前的判据一致）
+    assert BrainError("timeout", errors.TIMEOUT_MSG).maybe_sent is True
+    assert BrainError("offline", "连不上").maybe_sent is False
+    assert BrainError("cancelled", errors.CANCELLED_MSG, maybe_sent=True).maybe_sent is True
+
+
+def test_create_meeting_always_sends_imported_mode() -> None:
+    """服务器缺 mode 按 realtime（现场实时录音）建：请求体恒带 mode 与 segment_kind，别的只发给了的。"""
+    rec = _Recorder(lambda r: httpx.Response(200, json={
+        "id": 90, "mode": "imported", "segment_kind": "phone", "status": "recording",
+        "share_state": "private", "has_audio": False}))
+    c = _client(rec)
+    m = c.create_meeting()
+    assert rec.requests[0].method == "POST" and rec.requests[0].url.path == "/sales/api/meetings"
+    assert _body(rec.requests[0]) == {"mode": "imported", "segment_kind": "in_person"}
+    assert m.id == 90 and m.status == "recording"
+    c.create_meeting(segment_kind="phone", customer_id=3)
+    assert _body(rec.requests[1]) == {"mode": "imported", "segment_kind": "phone", "customer_id": 3}
+    c.create_meeting(customer_id=3, contact_id=5, visit_purpose="报价跟进")
+    assert _body(rec.requests[2]) == {"mode": "imported", "segment_kind": "in_person",
+                                      "customer_id": 3, "contact_id": 5, "visit_purpose": "报价跟进"}
+
+
+def test_create_meeting_without_an_id_is_a_bad_response() -> None:
+    with pytest.raises(BrainError) as ei:
+        _client(lambda r: httpx.Response(200, json={"status": "recording"})).create_meeting()
+    assert ei.value.kind == "bad_response"
+
+
+def test_rerun_200_with_failed_status_is_returned_not_raised() -> None:
+    """服务器重跑复盘失败也回 200（带 status=failed 与原因）：客户端原样交回，成没成由页面判。"""
+    rec = _Recorder(lambda r: httpx.Response(200, json={
+        "id": 11, "status": "failed", "fail_reason": "复盘生成失败，请稍后重试或联系管理员"}))
+    m = _client(rec).rerun_debrief(11)
+    assert m.status == "failed" and m.fail_reason == "复盘生成失败，请稍后重试或联系管理员"
+    req = rec.requests[0]
+    assert req.method == "POST" and req.url.path == "/sales/api/meetings/11/debrief"
+    assert _body(req) == {"use_attachments": True}
+    assert req.extensions["timeout"]["read"] == 180.0         # rerun_s，不是 read_s
+    _client(rec).rerun_debrief(11, use_attachments=False)
+    assert _body(rec.requests[1]) == {"use_attachments": False}
+
+
+def test_rerun_timeout_and_conflict() -> None:
+    def timeout(r):
+        raise httpx.ReadTimeout("read timed out", request=r)
+
+    with pytest.raises(BrainError) as ei:
+        _client(timeout).rerun_debrief(11)
+    assert ei.value.kind == "timeout" and not ei.value.needs_login
+    with pytest.raises(BrainError) as ei:
+        _client(lambda r: httpx.Response(409, json={"detail": "正在转写分析中，请稍候刷新"})) \
+            .rerun_debrief(11)
+    assert (ei.value.kind, ei.value.message) == ("conflict", "正在转写分析中，请稍候刷新")
+
+
+def test_get_and_delete_meeting_take_a_timeout_for_the_cleanup() -> None:
+    rec = _Recorder(lambda r: httpx.Response(200, json={"id": 8, "has_audio": True}
+                                             if r.method == "GET" else {"ok": True}))
+    c = _client(rec)
+    assert c.get_meeting(8, timeout=10).has_audio is True
+    assert rec.requests[-1].extensions["timeout"]["read"] == 10.0
+    c.delete_meeting(8, timeout=10)
+    assert rec.requests[-1].method == "DELETE" and rec.requests[-1].extensions["timeout"]["read"] == 10.0
+    c.get_meeting(8)
+    assert rec.requests[-1].extensions["timeout"]["read"] == 20.0     # 不给就照 read_s
+
+
+def _archive_server(r: httpx.Request) -> httpx.Response:
+    """照 `routers/archive.py::list_archive` 校验 limit / offset：超了回 400 原话。"""
+    lim, off = int(r.url.params.get("limit", "50")), int(r.url.params.get("offset", "0"))
+    if lim < 1 or lim > 200:
+        return httpx.Response(400, json={"detail": "limit 须为 1 到 200 之间的整数"})
+    if off < 0:
+        return httpx.Response(400, json={"detail": "offset 不能为负数"})
+    return httpx.Response(200, json={"items": [
+        {"meeting_id": 7, "started_at": "2026-09-23 10:36:00", "customer_id": 3,
+         "customer_name": "冠鲁", "salesperson_username": "李四", "duration_text": "3 小时 5 分",
+         "has_audio": True, "summary_chars": 812, "order_ids": [2, True, "3", 4],
+         "shared_at": "2026-09-23 18:00:00", "title": "报价跟进", "tags": ["报价", ""]}],
+        "total": 5})
+
+
+def test_list_archive_clamps_limit_to_200() -> None:
+    rec = _Recorder(_archive_server)
+    c = _client(rec)
+    page = c.list_archive(limit=500)
+    assert rec.requests[-1].url.path == "/sales/api/archive/meetings"
+    assert rec.requests[-1].url.params["limit"] == "200"
+    c.list_archive(offset=-1)
+    assert dict(rec.requests[-1].url.params) == {"limit": "50", "offset": "0"}
+    c.list_archive(customer_id=3, date_from=" 2026-09-01 ", date_to="", limit=-2)
+    assert dict(rec.requests[-1].url.params) == {"limit": "1", "offset": "0", "customer_id": "3",
+                                                 "date_from": "2026-09-01"}
+    big = _client(rec, meetings={"page_size": 500})
+    big.list_archive()
+    assert rec.requests[-1].url.params["limit"] == "200"      # 会话记录一页 500 也不照搬
+    assert page.total == 5
+    item = page.items[0]
+    assert item.meeting_id == 7 and item.id == 7               # 键是 meeting_id，id 只是别名
+    assert item.order_ids == [2, 4] and item.tags == ["报价"] and item.has_audio is True
+    assert item.duration_text == "3 小时 5 分"                  # 原样保住，界面不显示（见 present）
+    assert client_mod.ARCHIVE_LIMIT_MAX == 200
+
+
+def test_list_archive_rejects_a_wrong_shape() -> None:
+    with pytest.raises(BrainError) as ei:
+        _client(lambda r: httpx.Response(200, json={"meetings": []})).list_archive()
+    assert ei.value.kind == "bad_response"
+
+
+def test_archive_403_is_verbatim() -> None:
+    with pytest.raises(BrainError) as ei:
+        _client(lambda r: httpx.Response(403, json={"detail": "该功能仅运营管理账号可用"})).list_archive()
+    assert (ei.value.kind, ei.value.message) == ("forbidden", "该功能仅运营管理账号可用")
+    assert not ei.value.needs_login
+
+
+def test_get_archive_accepts_item_or_meeting() -> None:
+    """代码回 `{item, summary_text, audio_url}`，契约写的是 `meeting`：两种都读得出编号。"""
+    summary = "# 记录 #7\n> 本纪要由系统按录音自动整理\n## 纪要\n- [x] 回电"
+    shapes = [
+        {"item": {"meeting_id": 7, "title": "报价"}, "summary_text": summary,
+         "audio_url": "/api/meetings/7/audio"},
+        {"meeting": {"meeting_id": 7, "title": "报价"}, "summary_text": summary, "audio_url": None},
+    ]
+    for shape in shapes:
+        rec = _Recorder(lambda r, s=shape: httpx.Response(200, json=s))
+        d = _client(rec).get_archive(7)
+        assert rec.requests[0].url.path == "/sales/api/archive/meetings/7"
+        assert d.item.meeting_id == 7 and d.item.title == "报价"
+        assert d.summary_text == summary                       # Markdown 原样留着，上界面前页面过 plain
+    d = _client(lambda r: httpx.Response(200, json={"summary_text": 3})).get_archive(7)
+    assert d.item.meeting_id is None and d.summary_text == "" and d.audio_url is None
+    with pytest.raises(BrainError) as ei:
+        _client(lambda r: httpx.Response(404, json={"detail": "这场共享记录不存在"})).get_archive(7)
+    assert (ei.value.kind, ei.value.message) == ("not_found", "这场共享记录不存在")
+
+
+# ── 那几句字（present） ─────────────────────────────────────────────────────
+
+def test_upload_progress_text_examples() -> None:
+    from bll.brain.present import upload_progress_text
+
+    assert upload_progress_text(3_200_000, 48_000_000) == "正在上传录音（3.2 MB / 48 MB）"
+    assert upload_progress_text(512) == "正在上传录音（512 B）"
+    assert upload_progress_text(0, 0) == "正在上传录音（0 B）"
+
+
+def test_archive_sub_line_never_shows_duration() -> None:
+    """archive 的 duration_text 是服务器起止相减（导入的录音那是上传花的时间）：一律「时长未提供」。"""
+    from bll.brain import present
+    from bll.brain.models import ArchiveItem
+
+    item = ArchiveItem.from_api({"meeting_id": 7, "salesperson_username": "李四 ✅",
+                                 "duration_text": "3 小时 5 分", "shared_at": "2026-09-23 18:00:00"})
+    line = present.archive_sub_line(item)
+    assert line == "销售 李四 · 时长未提供 · 共享于 2026-09-23 18:00"
+    assert "3 小时" not in line
+    assert present.archive_sub_line({}) == "销售 未提供 · 时长未提供 · 共享于 未提供"
+
+
+def test_archive_title_and_matches() -> None:
+    from bll.brain import present
+    from bll.brain.models import ArchiveItem
+
+    full = ArchiveItem.from_api({"meeting_id": 7, "title": "**报价** 跟进", "customer_name": "冠鲁",
+                                 "salesperson_username": "李四", "tags": ["幕墙"],
+                                 "started_at": "2026-09-23 10:36:00"})
+    assert present.archive_title(full) == "报价 跟进"          # 主题优先，已过 plain
+    assert present.archive_title(ArchiveItem.from_api({"meeting_id": 7, "customer_name": "冠鲁"})) == "冠鲁"
+    assert present.archive_title(ArchiveItem.from_api({"meeting_id": 7})) == "记录 #7"
+    assert present.archive_title({}) == "记录（编号未提供）"
+    for q in ("", "报价", "幕墙", "冠鲁", "李四", "2026-09-23"):
+        assert present.archive_matches(full, q), q
+    assert not present.archive_matches(full, "米兰")
+
+
+def test_shared_done_points_at_the_team_view() -> None:
+    from bll.brain import present
+
+    assert "团队共享" in present.SHARED_DONE and "ERPF" not in present.SHARED_DONE

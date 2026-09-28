@@ -435,6 +435,15 @@ def main() -> int:
             ("会话记录 生成复盘（确认框）",
              lambda: meetings_mod.confirm_dialog(window, "finish").exec()),
         ]
+        # 2026-09-27 第二轮 S7 多的两扇：上传录音时选「当面谈话 / 电话录音」、重新生成复盘之前那一问。
+        # 同样走模块级的建窗函数（与页面上真弹的同一份字），不走 `start_upload` / `rerun`——前者先要一个
+        # 真录音文件、后者先要列表里有一场已复盘的，都会早退空跑。选文件那扇 QFileDialog 有意不打（见文件头）
+        cases += [
+            ("会话记录 上传录音 选类型（当面 / 电话）",
+             lambda: meetings_mod.upload_kind_dialog(window).exec()),
+            ("会话记录 重新生成复盘（确认框）",
+             lambda: meetings_mod.confirm_dialog(window, "rerun").exec()),
+        ]
     customers = pages.get("customers")
     if customers is not None:
         for attr in ("_exec_dialogs", "_confirm_dialogs"):

@@ -52,7 +52,33 @@
 - 不要把任务挂在会被删掉的控件上当 parent（小窗关了、线程还在跑，Qt 会在析构正在跑的线程时崩）：
   缺省 parent=None，模块级 `_LIVE` 集合握着强引用，start 时放进去、`finished` 时拿出来；
 - 退出程序前壳层调 `wait_all(None)`：先请求中断，再**等到全停**（见 `wait_all` 那条实测）；
-- `busy_reason()`：有写请求在跑时返回它的 label（退出确认框用：「正在保存客户，还没做完……」）。
+- `busy_quit_note()`：退出确认框说的那几句（2026-09-27 第二轮 S7 起壳层只用它），每个跑着的写任务
+  一句，去重后逐行拼起来。任务自己带的 `quit_note` 优先，没带就是 `default_quit_note(label)`。
+  **`quit_note` 的语义**：空 = 退出会等它做完再关（缺省写法：写请求的 job 不看中断标志，一次 httpx
+  请求也打断不了，照实说「会等它做完，只是这次看不到结果」）；**上传录音是有意的例外**——它的 job
+  看中断标志，退出落在发录音那一步时会被中断（约一秒内停下）、在同一个 job 里把服务器上那场空记录删掉
+  （读回话最多 10 秒，连不上另加 `connect_s`），所以它自带一句写明「会被中断并清理」，不许借缺省那句
+  （那句对它是假话）。**「约一秒停下」只管发录音那一步**（2026-09-27 第二轮 S7 复核 #104）：建场与提交
+  那两次是普通请求（`connect_s` + `read_s`），退出落在那两步时照普通请求等——落在建场上，等它回话之后
+  还要接着删那一场，缺省配置下合起来可到四十秒上下；提交那一次已经发出去就不作废，录音照常提交生成复盘。
+  它那句「十几秒」说的是最常见的情形（退出时正在发录音），**不是上限**，别在别处当上限引用。
+  （原先还有个 `busy_reason()` 只答「在写什么」，S7 之后没有调用方了，2026-09-27 复核删掉：
+  它拼出来的缺省句对上传是假话，留着迟早被人捡回去用。）
+- `interrupts_on_quit` / `interrupting_tasks()`（2026-09-27 第二轮 S7 复核）：**退出会毁掉它的活**的任务
+  自己举手——上传录音开始时置 True，人按了「停止」（这趟反正要作废了）当场放回 False。标题栏 × /
+  Alt+F4 / 任务栏关闭原先只在有草稿时问，S7 之前退出从不毁掉任何东西（写请求都等它做完），× 不问也
+  不丢东西；上传是第一件退出会毁掉的活，所以它举手时 × 也要问。问的还是
+  `busy_quit_note()` 那几句，**举了手的任务一定在里面**（读任务举了手也算）：问了却不说为什么，比不问还糟。
+  举手的任务要自带 `quit_note`——缺省那句说的是「会等它做完」，对会被中断的活是假话。
+- `asks_on_quit` / `asking_tasks()`（2026-09-27 第二轮 S7 第二轮复核 #124）：**不会被中断、但退出等它
+  会等得很久、人又看不见**的任务也举手——重新生成复盘（同步一次请求，最多 `timeout.rerun_s` 秒，缺省
+  180 秒）。× 原先不为它问：窗口一藏，进程在后台等上三分钟，人以为已经关了；程序没有单实例闸门，
+  马上重开一份，新进程里没有「这一场正在重新生成」的按住，那颗键亮着，再点一次就是同一场跑两轮模型。
+  × 一问，确认框里就是它自带的那句（「会等它做完再关……下次打开刷新看看」），人至少读到了。
+  `asking_tasks()` = 还在跑、`interrupts_on_quit` **或** `asks_on_quit` 为真的任务，壳层 × 用它决定问不问；
+  `interrupting_tasks()` 只数会被中断的那种，**它唯一的生产调用方是 `asking_tasks()`**（会被中断的那一半
+  由它给，2026-09-27 第二轮 S7 第三轮复核 #212 定下的：壳层不直接调它，「被中断」怎么数只此一处）。
+  两个旗都是普通属性，页面在主线程上随时改。
 
 退出时的「正在退出」开关（2026-09-25 P8a 第二轮复核 C32）
 --------------------------------------------------------
@@ -78,7 +104,7 @@ from bll.brain.errors import FALLBACK_MSG, BrainError
 #: 正在跑的任务（强引用：没有 parent 的 QThread 在跑的时候被 Python 回收会直接崩）
 _LIVE: set = set()
 
-#: 写请求没给 label 时 busy_reason 说的那句
+#: 写请求没给 label 时 `busy_quit_note()` 拿它当名字去拼 `default_quit_note`
 _DEFAULT_WRITE_LABEL = "正在把改动存到明言大脑"
 
 #: 程序正在退出（见文件头「正在退出」开关）：打开之后 `BrainTask.start()` 不再起线程
@@ -118,12 +144,21 @@ class BrainTask(QThread):
 
     def __init__(self, job: Callable[..., Any], *, parent=None,
                  client_factory: Optional[Callable[[], Any]] = None,
-                 label: str = "", writes: bool = False) -> None:
+                 label: str = "", writes: bool = False, quit_note: str = "",
+                 interrupts_on_quit: bool = False, asks_on_quit: bool = False) -> None:
         super().__init__(parent)
         self._job = job
         self._client_factory = client_factory or _default_client_factory
         self.label = str(label or "")
         self.writes = bool(writes)
+        #: 它在跑时退出，确认框说的那句；空 = 用 `default_quit_note(label)`（见文件头「生命周期」）
+        self.quit_note = str(quit_note or "")
+        #: 退出会毁掉它的活（上传录音）：标题栏 × 也要问。普通属性，页面在主线程上随时改
+        #: （人按了「停止」就放回 False）；只在主线程读写（见文件头「生命周期」）
+        self.interrupts_on_quit = bool(interrupts_on_quit)
+        #: 退出不毁它的活、但要等很久而人看不见（重新生成复盘）：标题栏 × 也要问（#124）。
+        #: 同上是普通属性、只在主线程读写
+        self.asks_on_quit = bool(asks_on_quit)
         self.finished.connect(self._forget)
 
     # ------------------------------------------------------------------ 线程里
@@ -186,12 +221,69 @@ def live_tasks() -> list:
     return [t for t in list(_LIVE) if t.isRunning() or not t.isFinished()]
 
 
-def busy_reason() -> str:
-    """有写请求在跑时返回它的 label（没给 label 用一句通用的）；没有返回空串。"""
+def interrupting_tasks() -> list:
+    """还在跑、且**退出会毁掉它的活**的任务（`interrupts_on_quit` 为真，上传录音）。主线程调。
+
+    2026-09-27 第二轮 S7 复核加的：草稿之外，这是第二件「× 不问就会丢」的事。人按了「停止」的上传
+    页面已经把标志放回 False，不再算。**壳层不直接调它**：`closeEvent` 按 `asking_tasks()` 问，而
+    `asking_tasks()` 会被中断的那一半就取自这里——它唯一的生产调用方（同日第三轮复核 #212：原先两处
+    各写一份「举了 `interrupts_on_quit` 且在跑」，这里又被说成壳层在用，实际没人调）。
+    """
+    return [t for t in list(_LIVE) if t.interrupts_on_quit and t.isRunning()]
+
+
+def asking_tasks() -> list:
+    """还在跑、且退出前**该先问一句**的任务：`interrupts_on_quit` 或 `asks_on_quit` 为真。主线程调。
+
+    壳层 `closeEvent` 用它决定标题栏 × / Alt+F4 / 任务栏关闭要不要问（2026-09-27 第二轮 S7 第二轮
+    复核 #124）：会被中断的（上传录音）之外，还有退出要等很久、人又看不见的（重新生成复盘，最多
+    `timeout.rerun_s` 秒）——不问，窗口一藏人就以为关了、马上重开，同一场会跑两轮。
+    会被中断的那一半直接取 `interrupting_tasks()`（同日第三轮复核 #212：判据只此一处），再补上只举了
+    `asks_on_quit` 的；两个旗都举的只算一次。
+    """
+    interrupting = interrupting_tasks()
+    return interrupting + [t for t in list(_LIVE)
+                           if t not in interrupting and t.asks_on_quit and t.isRunning()]
+
+
+def default_quit_note(label: str) -> str:
+    """写请求在跑时退出、任务没自带 `quit_note` 时说的那句（2026-09-25 P8a 第二轮复核 C34）。
+
+    原先说「现在退出会把它打断」——而 closeEvent 的 `wait_all(None)` 只请求中断，写请求的 job
+    不看它（httpx 的一次请求也打断不了），会一直跑完，只是结果不再告诉人。对「正在新建客户」来说，
+    那句话会让人以为没存上、下次进来再建一家，正是要防的重复建档。等多久说个数：一次请求最多等
+    连接 + 读取两个超时（`config/brain.yaml`，取不到按缺省）。
+    2026-09-27 第二轮 S7 从 `main_window._write_wait_note` 原样搬来（逻辑与文案一字未改），
+    好让会被中断的任务（上传录音）换成自己那一句。
+    """
+    secs = 25
+    try:
+        from bll.brain.settings import load_settings
+
+        s = load_settings()
+        secs = max(1, int(round(float(s.connect_s) + float(s.read_s))))
+    except Exception:  # noqa: BLE001 - 读不出配置按缺省说，不拦退出
+        pass
+    wait = f"约 {secs} 秒" if secs < 120 else f"约 {round(secs / 60)} 分钟"
+    return (f"{label}，还没做完。退出会等它做完再关（网络慢时要等到它超时，每次请求最多{wait}），"
+            "只是这次看不到结果；下次打开先刷新看看存上没有，别重复新建。")
+
+
+def busy_quit_note() -> str:
+    """退出确认框该说的话：每个还在跑的写任务一句（自带的 `quit_note` 优先），去重后逐行拼；没有返回空串。
+
+    读请求不算（退出就作废，本来也不交代）——**举了 `interrupts_on_quit` / `asks_on_quit` 的除外**：
+    × 为它问了，就得说为什么（2026-09-27 第二轮 S7 复核；`asks_on_quit` 是同日第二轮 #124 加的）。
+    几个任务说的是同一句（同一个 label 的缺省句）只说一遍。
+    """
+    notes = []
     for task in list(_LIVE):
-        if task.writes and task.isRunning():
-            return task.label or _DEFAULT_WRITE_LABEL
-    return ""
+        if not ((task.writes or task.interrupts_on_quit or task.asks_on_quit) and task.isRunning()):
+            continue
+        note = task.quit_note or default_quit_note(task.label or _DEFAULT_WRITE_LABEL)
+        if note not in notes:
+            notes.append(note)
+    return "\n".join(notes)
 
 
 def wait_all(timeout_ms: Optional[int] = 3000) -> bool:
@@ -199,8 +291,18 @@ def wait_all(timeout_ms: Optional[int] = 3000) -> bool:
 
     **退出程序时必须传 None**（2026-09-25 P8a 复核两路都实测到）：等 3 秒就放手，而一次请求卡在网络上
     （读超时 20 秒）时线程还在跑，进程退出、Python 回收这个 QThread 的那一刻 Qt 直接 qFatal
-    （0xC0000409，PySide6 与 PySide2 一样）。上限由请求自己的超时兜着（连接 5 秒 + 读 20 秒），
-    下载每一块之间看中断标志——不会等到天荒。壳层等之前先把窗口藏起来，人看到的是「已经关了」。
+    （0xC0000409，PySide6 与 PySide2 一样）。壳层等之前先把窗口藏起来，人看到的是「已经关了」。
+
+    上限由各任务自己兜着——**有上限，但不一定短**（2026-09-27 第二轮 S7 复核改写，原先只写了头一条）：
+    普通请求连接 `connect_s` + 读 `read_s`（缺省 5 + 20 秒）；重新生成复盘读 `rerun_s`（缺省 180 秒，
+    job 不看中断标志，只能等它回话）；上传录音看中断标志，卡在发录音那一次上也会被打断，约一秒内停下，
+    停下后同一个 job 里还要清理那场空记录（读回话最多 10 秒，连不上另加 `connect_s`，合起来十几秒）
+    ——**这只是退出落在发录音那一步时**（2026-09-27 第二轮 S7 复核 #104，拿真 BrainTask 跑
+    `upload.import_recording` 实测过）：建场与提交那两次是普通请求（`connect_s` + `read_s`），守望线程
+    不管它们，退出落在那两步时照普通请求等。落在建场上：等建场回话，再清理那场，缺省配置下合起来
+    四十秒上下；落在提交上：等提交回话，**提交已经发出去的那一次不作废**，录音照常提交生成复盘。
+    下载每一块之间看中断标志。
+    退出确认框说要等多久，由各任务的 `quit_note` 负责（`busy_quit_note`），这里不另说一份。
     """
     tasks = list(_LIVE)
     for task in tasks:

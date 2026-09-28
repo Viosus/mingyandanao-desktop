@@ -931,10 +931,10 @@ SHARE_STATE_LABELS = {
     "shared": "已共享给运营",
 }
 SHARE_LOCAL_ACTION = "回手机上传"
-#: 手机端原文是「运营与 ERPF 现在看得到这一场」——改名之后界面上不许有裸「ERPF」
-#: （`tests/test_rename.py` 扫），而电脑版的「团队共享」视图这一版还没做，说「电脑版看得到」是空话，
-#: 所以只留「运营看得到」这半句
-SHARED_DONE = "已共享给运营，运营现在看得到这一场"
+#: 手机端原文点的是改名前的旧产品名（改名后界面上不许再出现，`tests/test_rename.py` 扫字符串常量）。
+#: 2026-09-27 S7 起电脑版有了「会话记录 · 团队共享」视图（只有运营管理账号看得到，服务器只让 admin 读），
+#: 所以这句话点名「在哪看得到」，而不是笼统说谁看得到——共享出去的那一场确实就在那个视图里
+SHARED_DONE = "已共享给运营，运营与管理员在「团队共享」里看得到这一场"
 UNSHARED_DONE = "已撤回共享，这场又只有你看得见了"
 
 
@@ -1041,3 +1041,58 @@ def download_progress_text(done_bytes: int, total_bytes: Optional[int] = None,
     if total_bytes and total_bytes > 0:
         return f"正在下载{what}（{size_text(done)} / {size_text(total_bytes)}）"
     return f"正在下载{what}（{size_text(done)}）"
+
+
+def upload_progress_text(done_bytes: int, total_bytes: Optional[int] = None) -> str:
+    """「正在上传录音（3.2 MB / 48 MB）」；不知道总大小时只写已传的（2026-09-27 S7）。
+
+    同下载那句，大小一律走 `size_text`（1000 进位）：预检拦下超限文件时说的「上限 200 MB」
+    与这里的「/ 48 MB」是同一种算法，数对得上。
+    """
+    done = max(0, int(done_bytes or 0))
+    if total_bytes and total_bytes > 0:
+        return f"正在上传录音（{size_text(done)} / {size_text(total_bytes)}）"
+    return f"正在上传录音（{size_text(done)}）"
+
+
+# ── 团队共享（服务器叫 archive；只有运营管理账号能看，2026-09-27 第二轮 S7） ──────────
+
+def archive_title(item: Any) -> str:
+    """团队共享卡片的大标题：本场主题优先（与会话记录卡片同一个口径），没有就用客户名，
+    再没有写「记录 #N」（N 是服务器给的编号，不编）。已过 `plain()`。"""
+    mid = _get(item, "meeting_id")
+    if not isinstance(mid, int) or isinstance(mid, bool):
+        mid = _get(item, "id")
+    title = _pt(_get(item, "title")) or _pt(_get(item, "customer_name"))
+    if title:
+        return title
+    if isinstance(mid, int) and not isinstance(mid, bool):
+        return f"记录 #{mid}"
+    return f"记录（编号{UNKNOWN}）"
+
+
+def archive_sub_line(item: Any) -> str:
+    """团队共享卡片 / 详情抬头的那行淡字：「销售 张三 · 时长未提供 · 共享于 2026-09-23 10:36」。
+
+    **时长恒写「未提供」，不读服务器给的 `duration_text`**（与 `recording_length_text` 同一条规矩）：
+    那是服务器拿起止时间一减算出来的，对导入的录音是上传花的时间、对超时被停的场是清扫程序跑到它的
+    时刻，而 archive 概要里没有 mode / status 可以分辨哪一场的数是真的——宁可说没有，也不摆一个
+    看着很像录音时长的假数（铁律 3）。
+    """
+    who = _pt(_get(item, "salesperson_username")) or UNKNOWN
+    when = minute_label(_get(item, "shared_at")) or UNKNOWN
+    return f"销售 {who} · 时长{UNKNOWN} · 共享于 {when}"
+
+
+def archive_matches(item: Any, query: str = "") -> bool:
+    """团队共享的客户端过滤：关键词在主题 / 标签 / 客户 / 销售 / 时间（录音与共享时刻）里包含。"""
+    q = _text(query)
+    if not q:
+        return True
+    hay = " ".join([
+        _text(_get(item, "title")), _pt(_get(item, "title")), *topic_tags(item),
+        _text(_get(item, "customer_name")), _pt(_get(item, "customer_name")),
+        _text(_get(item, "salesperson_username")),
+        _text(_get(item, "started_at")), _text(_get(item, "shared_at")),
+    ])
+    return q in hay

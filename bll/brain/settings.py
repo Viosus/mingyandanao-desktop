@@ -12,6 +12,7 @@
 ----------
 类型不对、非正数、NaN、无穷大、布尔冒充整数（YAML 的 `true` 在 Python 里是 int 的子类）——
 一律退回缺省，并在 stderr 记一行说清是哪一格、写的是什么。**不抛**：参数写坏不该让整页起不来。
+少数项另有下限（`_LOWER`，目前只有 `timeout.rerun_s`，见文末），低于下限同样退回缺省并记一行。
 `base_url` 允许写成空串（= 故意没配，客户端会说「还没有配置明言大脑服务器地址」），
 但写成别的类型（列表、数字、`null`）按坏值处理。
 
@@ -22,6 +23,24 @@ PySide 当场抛 OverflowError——实测配一个 `search_debounce_ms: 3000000
 直接建不起来、整个程序起不来。所以秒类的上限同时保证「× 1000 之后仍在 32 位整数里」。
 
 枚举清单只管界面摆哪几颗选项；服务器给回来的、清单里没有的值，页面照样保住（见 drafts.py）。
+
+上传录音与重新生成复盘（2026-09-27 第二轮 S7 / P8b）
+--------------------------------------------------
+- `timeout.upload_s`（缺省 600，上限 3600）：上传录音时**两段发送之间**最多等几秒——不是整次上传的
+  总时长，慢网上传一个大文件照样传得完；
+- `timeout.rerun_s`（缺省 180，下限 120，上限 280）：「重新生成复盘」是服务器在请求里同步跑九次上下的
+  模型调用，这是等它回话的上限（同手机端的 3 分钟）；超了页面说「不确定」并重读，不说失败。
+  **上限必须低于服务器前面那层 nginx 的 `proxy_read_timeout 300s`**（`server/deploy/nginx_sales.conf`
+  的 `location /sales/`；2026-09-27 第二轮 S7 复核 #25 / #26）：原先许配到 600，配过 300 时
+  等不到自己超时，先收到 nginx 的 504——那是「状态码 504，请稍后重试」，一句假的失败外加一个重试的邀请，
+  而服务器那边照样跑完、照样写库。留 20 秒余量，让客户端自己的超时总在 nginx 之前到。
+  **下限 120**（`_LOWER`，2026-09-27 第二轮 S7 复核二 #128）：正常跑一趟就要一两分钟，原先 0.5 秒都收，
+  管理员为了「界面快一点」配成 30、60，每一次重新生成都等不到回话、全成了「不确定」；当时页面按住那颗键的
+  时长也跟着这一格走，按住的时间过了服务器那一趟还在跑，一点就又起一趟。低于下限同上限一样退回缺省并记一行，
+  恰好 120 放行。页面那一侧按住那颗键另有自己的下限（会话记录页的 `RERUN_HOLD_MIN_S`，360 秒，同一条 #128），
+  这一格调短了按住也不跟着缩。
+- `upload.max_bytes`（缺省 200000000，**上限也是它**，只能往小配）：单个录音文件多大，按字节、**十进制**
+  ——服务器 `asr.max_upload_bytes` 的缺省正好是这个数，配大了服务器照样回 400，等于白传一趟。
 """
 
 from __future__ import annotations
@@ -34,7 +53,7 @@ from typing import Any, Optional, Tuple
 #: 代码层缺省。**逐项等于 config/brain.example.yaml**（tests/test_brain_config.py 锁定）。
 _DEFAULTS: dict = {
     "base_url": "http://106.15.230.133/sales",
-    "timeout": {"connect_s": 5, "read_s": 20},
+    "timeout": {"connect_s": 5, "read_s": 20, "upload_s": 600, "rerun_s": 180},
     "customers": {
         "page_size": 50,
         "search_debounce_ms": 400,
@@ -56,6 +75,8 @@ _DEFAULTS: dict = {
     },
     # 首页「待办事项」栏收会后待办（2026-09-27 S5 #5）：最多看几家客户、隔多久再取一次
     "todos": {"max_customers": 30, "refresh_minutes": 15},
+    # 从电脑上传录音（2026-09-27 S7）：单个文件上限，字节、十进制（= 服务器 asr.max_upload_bytes 缺省）
+    "upload": {"max_bytes": 200000000},
 }
 
 
@@ -64,6 +85,12 @@ _DEFAULTS: dict = {
 #: **这是服务器的事实，不是可调参数**（同 `FACTORY_OFFSET_HOURS` 那条），所以不进 yaml。
 #: 唯一真值在这里；`bll.brain.client.MEETINGS_LIMIT_MAX` 是同一个对象，页面从 client 那边取。
 MEETINGS_LIMIT_MAX = 500
+
+#: 团队共享（服务器叫 archive）列表一次最多给几条：`routers/archive.py::_LIMIT_MAX` 写死 200，
+#: 超了回 400「limit 须为 1 到 200 之间的整数」——与会话记录的 500 **不是一个数**，
+#: `meetings.page_size` 配到 500 时照搬过去每次都取不回来。同上是服务器的事实，不进 yaml；
+#: `bll.brain.client.ARCHIVE_LIMIT_MAX` 是同一个对象（2026-09-27 S7）。
+ARCHIVE_LIMIT_MAX = 200
 
 #: 数字项的上限（含）。服务器那边的：`routers/meetings.py` 列表 limit 1～500，
 #: `routers/customers.py` 的 `recap_meetings_max` 缺省 20（客户列表服务器没设顶，按会话记录的 500 收）；
@@ -84,6 +111,18 @@ _UPPER: dict = {
     # 会后待办一家客户就是一次 recap 请求：看的家数按客户列表那一页的顶收；间隔最多一天
     ("todos", "max_customers"): MEETINGS_LIMIT_MAX,
     ("todos", "refresh_minutes"): 24 * 60,
+    # 上传两段发送之间最多等一小时；重新生成最多等 280 秒：nginx 在 300 秒就掐了（回 504），
+    # 客户端自己的超时要先到，页面才说得出「不确定、去重读」，而不是一句假的「出错了请重试」
+    ("timeout", "upload_s"): 3600,
+    ("timeout", "rerun_s"): 280,
+    # 服务器 routers/meetings.py::_DEFAULT_MAX_AUDIO_BYTES：只能往小配，配大了服务器照样 400
+    ("upload", "max_bytes"): 200000000,
+}
+
+#: 数字项的下限（含：正好等于下限的收）。只有「配小了整个功能就失灵」的项才有：
+#: 重新生成复盘正常跑一趟要一两分钟，等不满这么久，每一次都成了「不确定」（第二轮 S7 复核二 #128）
+_LOWER: dict = {
+    ("timeout", "rerun_s"): 120,
 }
 
 #: QTimer 收的最大毫秒数（有符号 32 位整数）
@@ -97,6 +136,10 @@ class BrainSettings:
     base_url: str
     connect_s: float
     read_s: float
+    #: 上传录音时两段发送之间最多等几秒（不是整次上传的总时长；2026-09-27 S7）
+    upload_s: float
+    #: 「重新生成复盘」服务器同步跑模型，最多等几秒（超了页面说「不确定」并重读；120～280，见文件头）
+    rerun_s: float
     customer_page_size: int
     search_debounce_ms: int
     timeline_limit: int
@@ -119,6 +162,8 @@ class BrainSettings:
     todo_max_customers: int
     #: 会后待办隔多少分钟才再去服务器取一次（首页反复进出不该每次都打 30 次网）
     todo_refresh_minutes: float
+    #: 单个录音文件最多多少字节（十进制；上传前本机先比一次，零请求就拦下）
+    upload_max_bytes: int
 
 
 def _log(msg: str) -> None:
@@ -145,6 +190,15 @@ def _too_big(value: float, key: str, where: str, default: Any) -> bool:
     return True
 
 
+def _too_small(value: float, key: str, where: str, default: Any) -> bool:
+    """低于下限就记一行、返回 True（调用方退回缺省）。没有下限的项恒 False。"""
+    lower = _LOWER.get((where, key))
+    if lower is None or value >= lower:
+        return False
+    _log(f"{where}.{key} 写的是 {value!r}，低于下限 {lower}，按缺省 {default} 走")
+    return True
+
+
 def _pos_int(section: dict, key: str, default: int, where: str) -> int:
     if key not in section:
         return default
@@ -156,7 +210,7 @@ def _pos_int(section: dict, key: str, default: int, where: str) -> int:
     if not ok:
         _log(f"{where}.{key} 写的是 {v!r}，不是一个正整数，按缺省 {default} 走")
         return default
-    if _too_big(v, key, where, default):
+    if _too_big(v, key, where, default) or _too_small(v, key, where, default):
         return default
     return int(v)
 
@@ -175,7 +229,7 @@ def _pos_num(section: dict, key: str, default: float, where: str) -> float:
     if not math.isfinite(f) or f <= 0:
         _log(f"{where}.{key} 写的是 {v!r}，不是一个有限的正数，按缺省 {default} 走")
         return float(default)
-    if _too_big(f, key, where, default):
+    if _too_big(f, key, where, default) or _too_small(f, key, where, default):
         return float(default)
     return f
 
@@ -215,15 +269,18 @@ def settings_from(cfg: Any) -> BrainSettings:
             _log(f"brain.yaml 整份不是一组键值（写的是 {type(cfg).__name__}），全部按缺省走")
         cfg = {}
     d_to, d_cu, d_me = _DEFAULTS["timeout"], _DEFAULTS["customers"], _DEFAULTS["meetings"]
-    d_td = _DEFAULTS["todos"]
+    d_td, d_up = _DEFAULTS["todos"], _DEFAULTS["upload"]
     to = _section(cfg, "timeout")
     cu = _section(cfg, "customers")
     me = _section(cfg, "meetings")
     td = _section(cfg, "todos")
+    up = _section(cfg, "upload")
     return BrainSettings(
         base_url=_base_url(cfg),
         connect_s=_pos_num(to, "connect_s", d_to["connect_s"], "timeout"),
         read_s=_pos_num(to, "read_s", d_to["read_s"], "timeout"),
+        upload_s=_pos_num(to, "upload_s", d_to["upload_s"], "timeout"),
+        rerun_s=_pos_num(to, "rerun_s", d_to["rerun_s"], "timeout"),
         customer_page_size=_pos_int(cu, "page_size", d_cu["page_size"], "customers"),
         search_debounce_ms=_pos_int(cu, "search_debounce_ms", d_cu["search_debounce_ms"], "customers"),
         timeline_limit=_pos_int(cu, "timeline_limit", d_cu["timeline_limit"], "customers"),
@@ -245,6 +302,7 @@ def settings_from(cfg: Any) -> BrainSettings:
                                      "meetings"),
         todo_max_customers=_pos_int(td, "max_customers", d_td["max_customers"], "todos"),
         todo_refresh_minutes=_pos_num(td, "refresh_minutes", d_td["refresh_minutes"], "todos"),
+        upload_max_bytes=_pos_int(up, "max_bytes", d_up["max_bytes"], "upload"),
     )
 
 

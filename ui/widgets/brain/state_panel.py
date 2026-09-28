@@ -11,6 +11,10 @@
   重试没用，只说原因不摆键；其余（超时、连不上、服务器出错……）给「重试」。
 - **「列不出」绝不说成「没有」**：错误走 `show_error`，空列表走 `show_message`，两条路分开。
 - 转圈用 `busy_spinner.BusySpinner`，藏起来时它自己停表（常驻 33ms 定时器会让进程永远不空闲）。
+
+转圈时也可以摆一颗键（2026-09-27 第二轮 S7）：上传录音那几十秒到几分钟里，这一条同时说进度、
+给一颗「停止」——`show_loading(text, action_text=, on_action=)` 两样都给才摆，只给一样当没给；
+每一次调用都整条重摆、键只跟那一次的参数走——页面刷进度时要把键的两样一起带上，漏了键就没了。
 """
 
 from __future__ import annotations
@@ -33,7 +37,8 @@ _NO_RETRY_KINDS = ("bad_host", "not_configured", "blocked", "unsupported")
 
 
 class StatePanel(QFrame):
-    """`show_loading` / `show_message` / `show_error` / `clear`。什么都不说的时候整条藏起来。"""
+    """`show_loading` / `show_message` / `show_error` / `clear`。什么都不说的时候整条藏起来。
+    转圈与动作键可以同时在（上传中的「停止」），见文件头。"""
 
     #: 人点了「去设置登录」
     login_requested = Signal()
@@ -73,9 +78,12 @@ class StatePanel(QFrame):
 
     # ------------------------------------------------------------------ 说
 
-    def show_loading(self, text: str = DEFAULT_LOADING) -> None:
-        """正在取：转圈 + 一句话，不摆键。"""
-        self._set(text or DEFAULT_LOADING, tone="info", busy=True)
+    def show_loading(self, text: str = DEFAULT_LOADING, *, action_text: str = "",
+                     on_action: Optional[Callable[[], Any]] = None) -> None:
+        """正在取 / 正在传：转圈 + 一句话。`action_text` 与 `on_action` 都给了才摆一颗键
+        （上传录音的「停止」）；缺省不摆。"""
+        self._set(text or DEFAULT_LOADING, tone="info", busy=True,
+                  action_text=action_text, on_action=on_action)
 
     def show_message(self, text: str, *, action_text: str = "",
                      on_action: Optional[Callable[[], Any]] = None, tone: str = "info") -> None:
