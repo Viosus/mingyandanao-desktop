@@ -47,8 +47,6 @@ class Site(NamedTuple):
 
 
 _AI = "送给模型的字：只经 apply_params / on_enter 的返回值回给 AI，人自己点进这一页时这句被丢掉、不上屏"
-_A1 = ("erpf-a1 的文件（AI收件箱那一路还在改），这一格悬停装的是数据；"
-       "等那边收尾后改走 ui/widgets/tips.item_data_tip，再删这一条")
 
 SITES: tuple[Site, ...] = (
     # ------------------------------------------------------------ 悬停：名字 / 数据，只是没走 tips
@@ -61,18 +59,6 @@ SITES: tuple[Site, ...] = (
     Site("tooltip-call", "ui/widgets/eye_assistant.py", "EyeAssistant._sync_tooltip",
          "眼睛：闲着时悬停 = 读屏名「明言AI」；主窗口最小化又出了事时接一行那一下的结果"
          "（眼睛不说话，2026-09-25 用户拍板，这是它唯一能带话的地方），属于「结果」"),
-    Site("tooltip-call", "activity/orders_activity.py", "OrdersActivity._fill_files",
-         "文件页签「文件」列：云端对象键 / 还没上云（数据）。" + _A1),
-    Site("tooltip-call", "activity/orders_activity.py", "OrdersActivity._fill_chat",
-         "沟通记录的附件路径（数据）。" + _A1),
-    Site("tooltip-call", "activity/orders_activity.py", "OrdersActivity._inbox_row_tip",
-         "AI收件箱那一行的出处与原文（数据）。" + _A1),
-    Site("tooltip-call", "ui/widgets/inbox_panel.py", "InboxPanel.show_result",
-         "AI收件箱「说明」组那一行的全文（数据：模型读后记下的说明）。" + _A1),
-    Site("tooltip-call", "ui/widgets/inbox_panel.py", "InboxPanel._row",
-         "AI收件箱一项的出处与原文（数据）。" + _A1),
-    Site("tooltip-call", "ui/widgets/inbox_panel.py", "InboxPanel._capability",
-         "工厂能不能做：配置与原因、还没填的设备参数问的是哪一项（数据，来自本厂设备参数表）。" + _A1),
 
     Site("tooltip-role", "ui/widgets/card_grid.py", "CardListModel.data",
          "卡片网格的悬停 = 这张卡片的几个字段（bll/widgets/card_text 拼的「字段：值」，数据）；"

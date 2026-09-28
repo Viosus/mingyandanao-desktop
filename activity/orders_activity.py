@@ -133,7 +133,7 @@ from ui.widgets.hint_bar import HintBar
 from ui.widgets.inbox_panel import InboxPanel
 from ui.widgets.line_icons import IconButton, token_color
 from ui.widgets.table_menu import install_card_menu, install_row_menu
-from ui.widgets.tips import bare_placeholder, data_tip
+from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 
 _log = logging.getLogger(__name__)
 
@@ -2055,7 +2055,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                         # 悬停不再显示本机路径（多数是别台机器上的 D:\ 路径或一条若依 URL），
                         # 说的是这份文件在云端的状态（2026-09-15）
                         key = str(f.get("oss_key") or "").strip()
-                        item.setToolTip(f"云端：{key}" if key else "还没上云")     # 数据，不是说明
+                        item_data_tip(item, f"云端：{key}" if key else "还没上云")     # 数据，不是说明
                     table.setItem(r, c, item)
             table.resizeColumnsToContents()
             self._file_grid.set_items(card_text.file_cards(files))
@@ -2111,7 +2111,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             for c, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 if c == 4 and attach:
-                    item.setToolTip(attach)
+                    item_data_tip(item, attach)
                 self._chat_table.setItem(r, c, item)
         self._chat_table.resizeColumnsToContents()
         self._chat_table.resizeRowsToContents()
@@ -2803,7 +2803,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         for c in range(table.columnCount()):
             cell = table.item(r, c)
             if cell is not None:
-                cell.setToolTip(line)
+                item_data_tip(cell, line)
 
     def _inbox_label(self, key: str) -> str:
         res = self._inbox.result(self._current_inbox_oid())

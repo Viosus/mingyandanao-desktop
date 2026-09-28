@@ -23,6 +23,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.line_icons import IconButton
+from ui.widgets.tips import item_data_tip
 
 _ROLE = Qt.ItemDataRole.UserRole
 _COLUMNS = ("项", "值", "从哪来")
@@ -284,7 +285,7 @@ class InboxPanel(QWidget):
             for text in notes:
                 it = QTreeWidgetItem(group, [text, "", ""])
                 it.setFirstColumnSpanned(True)
-                it.setToolTip(0, text)
+                item_data_tip(it, text, 0)
             group.setExpanded(expanded.get("说明", True))
         # 摆回原来的位置：选中的那一项、滚动条
         if cur_key:
@@ -310,7 +311,7 @@ class InboxPanel(QWidget):
         it = QTreeWidgetItem(group, [label, value, _sources(res.evidences)])
         tip = _tooltip(res)
         for c in range(len(_COLUMNS)):
-            it.setToolTip(c, tip)
+            item_data_tip(it, tip, c)
         file_id = next((e.file_id for e in res.evidences if e.file_id), None)
         it.setData(0, _ROLE, {"key": res.spec.key, "status": res.status, "file_id": file_id,
                               "shown": res.value, "label": res.spec.label, "kind": res.spec.kind,
@@ -328,13 +329,13 @@ class InboxPanel(QWidget):
                                          "；".join(g.reasons)])
             tip = "\n".join([g.config] + list(g.reasons))
             for c in range(len(_COLUMNS)):
-                it.setToolTip(c, tip)
+                item_data_tip(it, tip, c)
         if cap.missing:
             sub = QTreeWidgetItem(group, [f"还没填的设备参数（{len(cap.missing)}）", "", ""])
             sub.setFirstColumnSpanned(True)
             for p in cap.missing:
                 pi = QTreeWidgetItem(sub, [p.title, p.unit, ""])
-                pi.setToolTip(0, p.ask)
+                item_data_tip(pi, p.ask, 0)
             sub.setExpanded(expanded.get("还没填的设备参数", False))
         group.setExpanded(expanded.get("工厂能不能做", True))
 
