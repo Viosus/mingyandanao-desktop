@@ -172,7 +172,31 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     ans = answers_mod.load(conn, order_id)
     result.items = checklist.resolve(specs, found, ans, settings.get("synonyms") or {})
     result.tally = checklist.tally(result.items)
+    result.capability = _judge(data, result.items, plant)
+    if result.capability is None:
+        result.notes.append("工厂能不能做这次没判成（plant.yaml 可能写坏了），其余照常")
     return result
+
+
+def _judge(data, items: list, plant: dict):
+    """工厂能不能做：料单逐行 + 整单的异形 / 钻铣 + 加工要求里有没有「先钢化后镀膜」。"""
+    from bll.inbox import capability
+
+    values = {r.spec.key: r.values for r in items}
+    shape = "是（附图纸）" in values.get("shape", ())
+    drill = "是（附图纸）" in values.get("cnc", ())
+    texts = [str(c.get("requirements_text") or "") for c in data.contracts]
+    texts += [str(m.get("notes_json") or "") for m in data.lists]
+    texts += [str(ln.get("remark") or "") for ln in data.lines]
+    texts += [str(s.get("remark_raw") or "") for s in data.sheets]
+    try:
+        return capability.judge(data.lines, plant, shape=shape, drill=drill,
+                                coat_after_temper=capability.coat_after_temper_in(texts, plant))
+    except Exception:  # noqa: BLE001 - 能力配置手改坏了不该让整份收件结论出不来
+        import logging
+
+        logging.getLogger(__name__).exception("收件箱判工厂能力出错")
+        return None
 
 
 # ---------------------------------------------------------------- 指纹
