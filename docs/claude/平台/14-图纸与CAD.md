@@ -9,7 +9,7 @@
 - 统一入口 [bll/drawings.py](../../../bll/drawings.py)（`open_any_drawing`：DWG/DXF/PDF/图片都认）
 - 服务层 [bll/dwg/service.py](../../../bll/dwg/service.py)
 - 转换通道 [channels.py](../../../bll/dwg/channels.py)
-- 读 DXF [dxf_reader.py](../../../bll/dwg/dxf_reader.py)、几何 [geometry.py](../../../bll/dwg/geometry.py)
+- 读 DXF [dxf_reader.py](../../../bll/dwg/dxf_reader.py)（几何抽取 `geometry.py` 2026-09-28 随读图纠错删了）
 - PDF 三件套 [pdf_classify.py](../../../bll/dwg/pdf_classify.py) /
   [pdf_vector.py](../../../bll/dwg/pdf_vector.py) / [pdf_scale.py](../../../bll/dwg/pdf_scale.py)
 - 切小图 [sheets.py](../../../bll/dwg/sheets.py)、读玻璃 [pieces.py](../../../bll/dwg/pieces.py)、
@@ -53,7 +53,9 @@ DXF→DWG 往返 0.3 秒全通。文件头那句「真实转换路径未经端�
   `service.conversion_notes` 把它读成一句人话（「按缺省只能转出半截，已按审核修复重转成功；报告有 9 处
   实体转换失败（面域）——那几处可能缺失或走样」），整理页读图、`open_drawing_full`、图纸转 PDF 的 flags 都带上。
 - **「配好 CAD 通道再来读」那句只在通道真不通时说**（`service.channel_hint`）：此前整理页读图、
-  转 PDF、统一入口三处转换一失败就一律接这句，人照着去设置页什么都改不了。
+  转 PDF、统一入口三处转换一失败就一律接这句，人照着去设置页什么都改不了。2026-09-28 铁律 12 起两种情形都只说原因：
+  「转换器本身是通的，不是通道没配，是这份图纸它转不出来。」/「本机还没有可用的 CAD 通道。」（不再接「另存为 DXF 再放进来」
+  「到设置页配好」）；`channels.py` 的可用性与转换出错同批只留原因（配置键名照写，那是原因；「pip install …」、装机指引那半句删了）。
 - **ODA 子进程不继承我们的 `QT_*` 环境变量**：它本身是 Qt 程序，带着 `QT_QPA_PLATFORM=offscreen`
   （`--selftest` 与离屏测试会设）起来当场崩，退出码 0xC0000409。离屏复现时先撞到的是这个，
   别把它和上面那条混为一谈——正常启动的程序不设这个变量。
@@ -98,7 +100,7 @@ DXF→DWG 往返 0.3 秒全通。文件头那句「真实转换路径未经端�
    ——真实编号图的整份载荷在**图纸空间布局**里，老写法对那张 20MB 的图读出
    **0 个图号、0 片玻璃**。**`read_dxf` 2026-09-21 已改成遍历 Model + 全部图纸空间布局**
    （每条 `TextEntity` / `BlockRef` 带 `space`），同一张图现在读出 1147 条文字、873 条在图纸空间。
-   `extract_geometry` / `survey_dxf` 仍只看 Model（读图纠错那一页用的，没动）。
+   `extract_geometry` / `survey_dxf` 当时仍只看 Model，2026-09-28 随读图纠错与 `geometry.py` 一起删了。
 2. **标注测量值只认 `dxf.actual_measurement`（组码 42），全仓禁用 `get_measurement()`**
    ——它对没有 `angle` 的 aligned 标注**静默返回 0.0**（01 图 1327 条里错 723、其中 664 条返 0），
    ezdxf 1.4.4 与 Win7 的 1.1.4 一样错。0 会被读成「量出来是 0」而不是「没量到」。
@@ -242,8 +244,10 @@ DXF→DWG 往返 0.3 秒全通。文件头那句「真实转换路径未经端�
    的判据，转出来的 DXF **只有那几条描线、图纸主体（在位图里）静默丢光**，
    而用户拿到一个看着成功的 DXF。扫描件 + 不可见 OCR 文字层同理。
 3. **超上限拒绝，不截断**。真实 11.5MB 矢量 PDF 有 182 万顶点，转出来 116MB / 107 秒，
-   而 `geometry.extract_geometry`（MAX_POINTS=800000）只画得出 44%
-   ——**截断后的图纸与完整的图纸从外观上分不出来，比不转危险**。上限进 `config/dwg.yaml`。
+   而当时的 `geometry.extract_geometry`（MAX_POINTS=800000）只画得出 44%
+   ——**截断后的图纸与完整的图纸从外观上分不出来，比不转危险**。上限进 `config/dwg.yaml`（`pdf_vector` 段的
+   `max_points`，仍是 800000；`geometry.py` 删了之后这个数由 `pdf_vector` 自己定）。超了只说结果与原因：
+   「这一页有 N 个顶点，超过上限 M（config/dwg.yaml 里 pdf_vector 段的 max_points），没有转。」
 4. **没定比例时 `$INSUNITS` 必须显式写 0**（未指定）。`ezdxf.new(setup=True)` 的缺省是
    **6（米）**，不写就等于对着一张 1 单位 = 1 点的图声明「单位是米」。
 
@@ -267,7 +271,8 @@ DXF→DWG 往返 0.3 秒全通。文件头那句「真实转换路径未经端�
 `sheets.is_scale_pair is pdf_scale.is_scale_pair`。
 
 **比例那一格不走模态确认框，改两步式**（2026-09-14 定的时候是双击转换树上那一条；2026-09-16 下拉取代
-转换树之后是点一次「确认转换」回显比例、同一份图再点一次才转，换了文件要重新回显）：
+转换树之后是点一次「确认转换」回显比例、同一份图再点一次才转，换了文件要重新回显；2026-09-28 铁律 12 起回显写在键上：
+第一次点之后按钮写「按 1:5 转换」、提示条只写「比例 1:5」，文件 / 目标 / 做法一变就退回「确认转换」）：
 2026-09-14 实测 **`QMessageBox.exec()` 在 PySide2 + offscreen 上必段错误**，
 于是 Win7 那一关**根本验不到任何 QMessageBox**。比例错了玻璃就切错，
 这一格最不该靠没验过的模态把关。缺口已记在 `tools/win7_dialog_sweep.py`。
@@ -332,7 +337,6 @@ svg 只出 SVG 而本仓没有 SVG → PDF 的路；所以写了个把 ezdxf 的
 tests/test_dwg_channels.py       双通道
 tests/test_oda_real.py           真实 ODA 转换（需本机装 ODA）
 tests/test_dxf_reader.py         读 DXF
-tests/test_dxf_geometry.py       几何抽取
 tests/test_dwg_sheets.py         按小图切分与七条口径、画出来的图框、视口过滤
 tests/test_dwg_pieces.py         读玻璃：块属性 / 轮廓 / 裸文字、两种尺寸留空、编号判据、参数与模板一致
 tests/test_drawing_sheets_export.py  清单 xlsx：玻璃 / 小图 / 图号对照、没切出小图照出、什么都没有才不出
