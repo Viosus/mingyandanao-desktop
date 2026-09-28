@@ -454,6 +454,46 @@ def _reaching_orders(conn: sqlite3.Connection, file_ids, scope) -> dict[int, lis
     return {fid: sorted(oids) for fid, oids in found.items()}
 
 
+#: 按订单取文件时一次最多带几单：一句 SQL 里五路各带一遍（外加排除的那几种单据类型），
+#: 五倍之后仍在老 SQLite 的 999 个参数以内
+_MARK_CHUNK = 190
+
+_MARK_COLS = "f.id AS id, f.sha256 AS sha256, f.created_at AS created_at, f.doc_kind AS doc_kind," \
+             " f.kind AS kind, f.src_path AS src_path, f.oss_key AS oss_key"
+
+
+def order_file_marks(conn: sqlite3.Connection, order_ids) -> dict[int, list[dict]]:
+    """每一单**五路并集**下的文件（不含导出 / 台账这类不是客户资料的）：
+    `{订单 id: [{"id", "sha256", "created_at", "doc_kind", "kind", "src_path", "oss_key"}…]}`，
+    每单内按文件 id 升序、不重复。
+
+    AI 收件箱（2026-09-28）算「这一单的文件变没变」的指纹、取证时列文件都走它——判据与资源页
+    进文件夹列的是**同一份** `_FILE_REFS`，不另写一份。一个分块一句 SQL（五路 UNION ALL），
+    不逐单查：资源页一次列几十单，逐单查就是几十次往返共库。
+    """
+    ids = sorted({int(i) for i in order_ids or []})
+    found: dict[int, dict[int, dict]] = {oid: {} for oid in ids}
+    not_kinds = list(_NOT_CUSTOMER_DOC_KINDS)
+    not_holes = ",".join("?" * len(not_kinds))
+    for start in range(0, len(ids), _MARK_CHUNK):
+        chunk = ids[start:start + _MARK_CHUNK]
+        holes = ",".join("?" * len(chunk))
+        parts = [f"SELECT f.order_id AS oid, {_MARK_COLS} FROM files f"
+                 f" WHERE f.order_id IN ({holes}) AND f.doc_kind NOT IN ({not_holes})"]
+        params: list = chunk + not_kinds
+        for table, col in _FILE_REFS:
+            parts.append(f"SELECT t.order_id AS oid, {_MARK_COLS} FROM {table} t"
+                         f" JOIN files f ON f.id = t.{col}"
+                         f" WHERE t.order_id IN ({holes}) AND f.doc_kind NOT IN ({not_holes})")
+            params += chunk + not_kinds
+        for row in conn.execute(" UNION ALL ".join(parts), params):
+            r = dict(row)
+            oid = int(r.pop("oid"))
+            if oid in found:
+                found[oid].setdefault(int(r["id"]), r)
+    return {oid: [rows[k] for k in sorted(rows)] for oid, rows in found.items()}
+
+
 def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
            limit: int) -> list[dict]:
     conds, params = _files_where(f)

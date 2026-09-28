@@ -1,0 +1,71 @@
+"""AI 收件箱的推断规则（2026-09-28）。**只由代码按写明的规则推**（铁律 1），模型不推。
+
+每条推断都带 `rule`（界面悬停里写的依据），状态恒为「可推断」、要人点确认。两类：
+- **按工艺标准推**（`fallback=False`）：与原文对不上就是真冲突，要营运去问——
+  · `12A` 不带 R → 不充气：工艺文档原话「R 代表充氩气，不充则不写」；
+  · 写了 Low-E 没写几银 → 单银：工艺文档原话「括号中没有写，默认单银 low-e」（缺省值读 plant.yaml）。
+- **兜底**（`fallback=True`）：只在没有更硬的来源时才用，不与别的来源比冲突——
+  · 客户资料里的电话 / 地址 / 业务员 → 联系人电话 / 送货地址 / 业务员（那是公司的，未必是这一单的）；
+  · 配置与加工要求里都没提均质 → 不均质；配置里没有 Low-E / 镀膜 → 无镀膜（开关在 inbox.yaml 的 `infer`）；
+  · 这一单名下有图纸文件 → 各「附图纸」项（是不是那一种图要人看）。
+"""
+
+from __future__ import annotations
+
+from bll.inbox import glass_spec
+from bll.inbox.checklist import INFERRED, Evidence
+from bll.inbox.evidence import OrderData, config_groups, drawing_files
+
+_DRAWING_ITEMS = ("shape_drawing", "cnc_drawing", "fly_edge_drawing", "mark_drawing")
+
+
+def infer(data: OrderData, found: list[Evidence], settings: dict, plant: dict) -> list[Evidence]:
+    """按规则推出来的证据。`found` = 已经收到的（零模型 + 模型读的 + 人填的都算）。"""
+    have = {e.key for e in found}
+    switches = settings.get("infer") or {}
+    out: list[Evidence] = []
+
+    lowe_default = str(((plant or {}).get("raw_glass") or {}).get("lowe_default_coat") or "单银")
+    groups = config_groups(data.lines or [])
+    for config, group in groups:
+        spec = glass_spec.read(config)
+        if spec.unreadable:
+            continue
+        base = dict(kind=INFERRED, source="料单 · 玻璃配置", quote=config, scope=config, lines=len(group))
+        if spec.spacers and not any(s.argon for s in spec.spacers):
+            shown = "、".join(s.raw for s in spec.spacers)
+            out.append(Evidence("gas", "否", rule=f"配置写「{shown}」不带 R；工艺标准：R 代表充氩气，不充则不写",
+                                **base))
+        if any(p.coat == "?" for p in spec.panes):
+            out.append(Evidence("coating", f"{lowe_default}Low-E", aspect="silver",
+                                rule=f"配置写了 Low-E 没写几银；工艺标准：没写默认{lowe_default}", **base))
+        if not spec.has_coating and switches.get("absent_coating_means_none", True):
+            out.append(Evidence("coating", "无镀膜", fallback=True,
+                                rule="这种配置里没有 Low-E / 镀膜", **base))
+
+    if groups and "heat_soak" not in have and switches.get("absent_heat_soak_means_no", True):
+        out.append(Evidence("heat_soak", "否", kind=INFERRED, fallback=True, source="料单 · 玻璃配置",
+                            rule="配置与加工要求里都没提均质"))
+
+    cu = data.customer or {}
+    phone = "、".join(dict.fromkeys(str(cu[k]).strip() for k in ("mobile", "phone") if str(cu.get(k) or "").strip()))
+    if phone:
+        who = str(cu.get("contact") or "").strip()
+        out.append(Evidence("contact_phone", f"{who} {phone}".strip(), kind=INFERRED, fallback=True,
+                            source="客户资料", rule="客户资料里的电话，未必是这一单的联系人"))
+    if str(cu.get("address") or "").strip():
+        out.append(Evidence("delivery_address", str(cu["address"]).strip(), kind=INFERRED, fallback=True,
+                            source="客户资料", rule="客户资料里的地址，未必是这一单的送货地"))
+    if str(cu.get("salesman") or "").strip():
+        out.append(Evidence("salesman", str(cu["salesman"]).strip(), kind=INFERRED, fallback=True,
+                            source="客户资料", rule="客户资料里登记的业务员，未必是这一单的"))
+
+    drawings = drawing_files(data)
+    if drawings:
+        names = "、".join(data.file_name(f.get("id")) for f in drawings[:3])
+        more = f" 等 {len(drawings)} 份" if len(drawings) > 3 else ""
+        for key in _DRAWING_ITEMS:
+            out.append(Evidence(key, f"{names}{more}", kind=INFERRED, fallback=True, source="这一单的图纸",
+                                file_id=drawings[0].get("id"),
+                                rule=f"这一单名下有 {len(drawings)} 份图纸，是不是这一种图要人看"))
+    return out

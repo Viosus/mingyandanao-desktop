@@ -1,0 +1,67 @@
+"""AI 收件箱两份配置的读法：`inbox.yaml`（清单与开关）、`plant.yaml`（工厂加工能力）。
+
+为什么不直接 `bll.config.load_inbox_config()` 就完事（2026-09-28）：
+`bll/config` 是「命中第一份就整份返回、不与模板合并」，而数据盘上那份是装机那天铺出来的、
+之后覆盖安装原样保留——新版模板里新加的清单项、新加的开关，在升级上来的机器上一行都读不到
+（CLAUDE.md 记过多次的坑）。所以这里**拿随程序发的模板垫底**、数据盘那份逐键盖上去；
+`items` 按键合并，新版本加的项老机器上也在。模板本身也读不出时（开发树坏了），开关退回
+下面这份代码缺省，清单为空——**清单为空时收件箱如实说「清单没读到」，不瞎判**。
+"""
+
+from __future__ import annotations
+
+import copy
+
+#: 开关的代码层缺省（清单本身只在模板里，不在这里抄第二份）
+INBOX_DEFAULTS: dict = {
+    "spec_version": 1,
+    "items": {},
+    "synonyms": {},
+    "packaging_words": {},
+    "text_patterns": {},
+    "form_draft_keys": {},
+    "infer": {"absent_heat_soak_means_no": True, "absent_coating_means_none": True},
+    "ai": {"enabled": True, "model": "qwen3.8-flash", "thinking": False,
+           "auto_read_days": 14, "max_chars_per_file": 12000, "max_files_per_pass": 20},
+    "scan": {"max_orders": 30},
+}
+
+PLANT_DEFAULTS: dict = {}
+
+
+def _merge(base: dict, over: dict) -> dict:
+    """逐键深合并：字典接着往里合，其余（含列表）整格替换；`None` 不盖（= 这一格没写）。"""
+    out = copy.deepcopy(base)
+    for key, value in (over or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _merge(out[key], value)
+        elif value is not None:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def _layered(stem: str, defaults: dict, cfg: dict | None) -> dict:
+    from bll import config as _cfg
+
+    try:
+        template = _cfg.load_template_yaml(stem)
+    except Exception:  # noqa: BLE001 - 模板读坏不该让收件箱崩
+        template = {}
+    if cfg is None:
+        try:
+            loader = _cfg.load_inbox_config if stem == "inbox" else _cfg.load_plant_config
+            cfg = loader()
+        except Exception:  # noqa: BLE001
+            cfg = {}
+    merged = _merge(defaults, template if isinstance(template, dict) else {})
+    return _merge(merged, cfg if isinstance(cfg, dict) else {})
+
+
+def inbox_settings(cfg: dict | None = None) -> dict:
+    """现在生效的 inbox 配置。`cfg` 给了就用它盖在模板上（测试用），不给就现读（铁律 4）。"""
+    return _layered("inbox", INBOX_DEFAULTS, cfg)
+
+
+def plant_settings(cfg: dict | None = None) -> dict:
+    """现在生效的 plant 配置（同上）。"""
+    return _layered("plant", PLANT_DEFAULTS, cfg)

@@ -312,6 +312,30 @@ def load_formats_config() -> dict:
     return _load_yaml("formats")
 
 
+def load_inbox_config() -> dict:
+    """AI 收件箱的清单与开关（inbox.yaml，2026-09-28）。只读；模板垫底、逐键合并的口径在
+    `bll/inbox/config.py`。"""
+    return _load_yaml("inbox")
+
+
+def load_plant_config() -> dict:
+    """工厂加工能力（plant.yaml，2026-09-28，来源：玻璃深加工厂标准加工工艺）。只读；
+    设备参数大多还是 TODO(plant)，合并口径在 `bll/inbox/config.py`。"""
+    return _load_yaml("plant")
+
+
+def load_template_yaml(stem: str) -> dict:
+    """随程序发出去的那份模板（`config/<stem>.example.yaml`）。读不出返回 {}。
+
+    给「模板垫底、数据盘那份逐键盖上去」的读法用：装机那天铺到数据盘的配置之后覆盖安装
+    原样保留，新版模板里新增的段在那份里一行都没有——拿模板垫底，新增的段才读得到。"""
+    path = _CONFIG_DIR / f"{stem}.example.yaml"
+    try:
+        return _read_yaml_file(path) if path.is_file() else {}
+    except (OSError, yaml.YAMLError):
+        return {}
+
+
 def load_knowledge_config() -> dict:
     """公司知识层（prompt wiki）的上限（knowledge.yaml，2026-09-26）。只读；代码层缺省在
     `bll/knowledge/config.py`，读到什么逐项覆盖什么。"""

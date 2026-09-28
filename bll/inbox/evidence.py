@@ -1,0 +1,469 @@
+"""AI 收件箱的零模型取证：库里现成的数 + 备注正则 + 玻璃配置（2026-09-28）。
+
+一单的证据从这几处来，全部是读、一行不写：
+- `orders`（客户、项目、下单日）、`contracts` + 它那份文件的 `parsed_json`（订货时间、提货方式、项目）、
+  `material_lists` / `material_lines`（逐行配置、宽高）、`task_sheets` / `task_lines`（业务员、包装、备注）、
+  `customers`（客户资料：电话、地址、税号——只当兜底，见 `infer`）、`form_drafts` 里合同 / 订单表单
+  已经答过的下单信息那一组（人填的）。
+- 文件归属走 `customer_overview.order_file_marks`——与资源页进文件夹同一份五路并集。
+- 备注正则走 `bll/remarks/slots.extract_slots`（`config/remark_slots.yaml`，铁律 4）。
+
+**正则分两档用**（实测踩出来的，别合成一档）：带工序前缀的备注条目（「中空：…」）跑那道工序的全部正则；
+没前缀的全局文字（合同加工要求多半是「1、精磨四边 2、钢化打3C标…」）只跑 `_FREE_TEXT_SAFE` 那几条——
+`膜系号` 的正则 `[A-Z]{2,}[0-9]…` 在全文里会把 JX 合同号认成膜系号，`标位尺寸` 的 `\\d+*\\d+` 会把玻璃尺寸
+认成标位，`孔径` 会把随便一个 Φ 数认成钻孔。合同条款（`terms_text`）是格式条文，整段不扫。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from dataclasses import dataclass, field
+
+from bll.inbox import glass_spec
+from bll.inbox.checklist import INFERRED, RECEIVED, Evidence
+
+#: 没前缀的全文里也能放心跑的 (工序, 槽位)；其余只跑在带那道工序前缀的条目上
+_FREE_TEXT_SAFE = {
+    ("磨边", "磨法"), ("钢化", "打标"), ("钢化", "钢化态"), ("均质", "均质要求"),
+    ("夹层", "胶片厚度"), ("夹层", "颜色"), ("中空", "间隔条"), ("中空", "结构胶"),
+    ("中空", "充氩"), ("中空", "胶深"), ("中空", "飞边"), ("膜系", "膜面"),
+}
+
+#: (工序, 槽位) → (收件箱的项, 侧面)
+_SLOT_ITEMS = {
+    ("磨边", "磨法"): ("edge", ""),
+    ("钢化", "打标"): ("mark", ""),
+    ("钢化", "标位尺寸"): ("mark_position", "size"),
+    ("钢化", "正反标"): ("mark_position", "side"),
+    ("钢化", "钢化态"): ("temper", ""),
+    ("均质", "均质要求"): ("heat_soak", ""),
+    ("夹层", "胶片厚度"): ("film_thickness", ""),
+    ("夹层", "颜色"): ("film_color", ""),
+    ("中空", "间隔条"): ("spacer", "type"),
+    ("中空", "结构胶"): ("sealant", ""),
+    ("中空", "充氩"): ("gas", ""),
+    ("中空", "胶深"): ("seal_depth", ""),
+    ("中空", "飞边"): ("fly_edge", ""),
+    ("膜系", "膜系号"): ("coating", "series"),
+    ("膜系", "膜面"): ("coating", "surface"),
+}
+
+_SLOT_PROCESSES = sorted({p for p, _ in _SLOT_ITEMS} | {"打孔", "包装"})
+
+_FILM_TYPE_RE = re.compile(r"(进口|国产)?\s*(PVB|SGP)", re.IGNORECASE)
+_DATE_RE = re.compile(r"(20\d{2})\s*[-./年]\s*(\d{1,2})\s*[-./月]\s*(\d{1,2})")
+
+
+@dataclass
+class OrderData:
+    """一单要看的全部行（`load` 一次取齐，之后纯计算）。"""
+
+    order: dict
+    files: list = field(default_factory=list)
+    contracts: list = field(default_factory=list)
+    lists: list = field(default_factory=list)
+    lines: list = field(default_factory=list)
+    sheets: list = field(default_factory=list)
+    task_lines: list = field(default_factory=list)
+    customer: dict | None = None
+    drafts: dict = field(default_factory=dict)       # form_key → values
+    canonical_customer: dict = field(default_factory=dict)   # 客户名写法 → 标准名
+
+    def file_name(self, file_id) -> str:
+        for f in self.files:
+            if f.get("id") == file_id:
+                return _name_of(f)
+        return ""
+
+
+def _name_of(row: dict) -> str:
+    from bll.ai.tools import name_of   # 文件显示名的取法只此一份
+
+    return name_of(row) or f"文件 #{row.get('id')}"
+
+
+def _rows(conn: sqlite3.Connection, sql: str, params) -> list[dict]:
+    return [dict(r) for r in conn.execute(sql, params)]
+
+
+def _in(ids) -> str:
+    return ",".join("?" * len(ids))
+
+
+def load(conn: sqlite3.Connection, order_id: int, *, files: list | None = None) -> OrderData | None:
+    """一单要看的行。订单不在返回 None。`files` 给了就不再查（批量算指纹时已经取过）。"""
+    from bll.store import customer_overview
+
+    order = conn.execute("SELECT * FROM orders WHERE id = ?", (int(order_id),)).fetchone()
+    if order is None:
+        return None
+    data = OrderData(order=dict(order))
+    if files is None:
+        files = customer_overview.order_file_marks(conn, [order_id]).get(int(order_id), [])
+    data.files = list(files)
+    fids = [int(f["id"]) for f in data.files]
+    if fids:
+        extra = _rows(conn, f"SELECT id, parsed_json, archive_path FROM files WHERE id IN ({_in(fids)})", fids)
+        by_id = {int(r["id"]): r for r in extra}
+        for f in data.files:
+            got = by_id.get(int(f["id"])) or {}
+            f.setdefault("parsed_json", got.get("parsed_json") or "{}")
+            f.setdefault("archive_path", got.get("archive_path") or "")
+    oid = int(order_id)
+    data.contracts = _rows(conn, "SELECT * FROM contracts WHERE order_id = ? ORDER BY id", (oid,))
+    data.lists = _rows(conn, "SELECT * FROM material_lists WHERE order_id = ? ORDER BY id", (oid,))
+    list_ids = [int(r["id"]) for r in data.lists]
+    if list_ids:
+        data.lines = _rows(conn, f"SELECT * FROM material_lines WHERE material_list_id IN ({_in(list_ids)})"
+                                 " ORDER BY material_list_id, id", list_ids)
+    data.sheets = _rows(conn, "SELECT * FROM task_sheets WHERE order_id = ? ORDER BY id", (oid,))
+    sheet_ids = [int(r["id"]) for r in data.sheets]
+    if sheet_ids:
+        data.task_lines = _rows(conn, f"SELECT * FROM task_lines WHERE task_sheet_id IN ({_in(sheet_ids)})"
+                                      " ORDER BY task_sheet_id, id", sheet_ids)
+    name = str(data.order.get("customer") or "").strip()
+    if name:
+        try:
+            from bll.store import customers
+
+            data.customer = customers.get_customer(conn, name)
+            names = customer_overview.match_names(conn, name)
+            canon = (data.customer or {}).get("name") or name
+            for n in names or [name]:
+                data.canonical_customer[str(n)] = str(canon)
+        except Exception:  # noqa: BLE001 - 客户资料读不出只是少一条兜底
+            data.customer = None
+    try:
+        from bll.forms import load_draft
+
+        for key in ("order", "contract"):
+            values, _ = load_draft(conn, key, order_id=oid)
+            if values:
+                data.drafts[key] = values
+    except Exception:  # noqa: BLE001 - 草稿读不出只是少一个来源
+        pass
+    return data
+
+
+# ---------------------------------------------------------------- 收证据
+
+def _parsed(f: dict) -> dict:
+    try:
+        got = json.loads(f.get("parsed_json") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return (got.get("fields") or {}) if isinstance(got, dict) else {}
+
+
+def norm_date(text: str) -> str:
+    m = _DATE_RE.search(str(text or ""))
+    if not m:
+        return ""
+    y, mo, d = m.groups()
+    return f"{int(y):04d}-{int(mo):02d}-{int(d):02d}"
+
+
+def _ev(key: str, value, **kw) -> Evidence | None:
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return None
+    return Evidence(key=key, value=text, **kw)
+
+
+def collect(data: OrderData, settings: dict) -> list[Evidence]:
+    """这一单的全部零模型证据（推断另在 `infer` 里做）。"""
+    out: list[Evidence] = []
+
+    def add(ev: Evidence | None) -> None:
+        if ev is not None:
+            out.append(ev)
+
+    o = data.order
+    canon = data.canonical_customer
+
+    def cust(key_name: str) -> str:
+        return canon.get(key_name, key_name)
+
+    # ---- 订单信息
+    add(_ev("customer", o.get("customer"), source="订单信息 · 客户", norm=_cnorm(cust(str(o.get("customer") or "")))))
+    add(_ev("project_name", o.get("project_name"), source="订单信息 · 项目名称"))
+    add(_ev("order_date", o.get("order_date"), source="订单信息 · 下单日期",
+            norm=norm_date(o.get("order_date") or "")))
+
+    # ---- 合同
+    for c in data.contracts:
+        name = data.file_name(c.get("file_id"))
+        src = f"合同《{name}》" if name else "合同"
+        fields = {}
+        for f in data.files:
+            if f.get("id") == c.get("file_id"):
+                fields = _parsed(f)
+        cust_name = str(c.get("customer") or fields.get("customer") or "")
+        add(_ev("customer", cust_name, source=f"{src} · 需方", file_id=c.get("file_id"),
+                norm=_cnorm(cust(cust_name))))
+        add(_ev("project_name", fields.get("project_name"), source=f"{src} · 项目名称", file_id=c.get("file_id")))
+        date = c.get("order_date") or fields.get("order_date")
+        add(_ev("order_date", date, source=f"{src} · 订货时间", file_id=c.get("file_id"), norm=norm_date(date or "")))
+        pick = fields.get("pickup_method")
+        add(_ev("transport", pick, source=f"{src} · 提货方式", quote=str(pick or ""), file_id=c.get("file_id")))
+        if (c.get("price_rows_json") or "[]") not in ("[]", ""):
+            try:
+                n = len(json.loads(c.get("price_rows_json") or "[]"))
+            except ValueError:
+                n = 0
+            if n:
+                add(_ev("product_detail", f"合同价表 {n} 档", source=src, file_id=c.get("file_id")))
+        req = str(c.get("requirements_text") or fields.get("requirements_text") or "")
+        out.extend(scan_text(req, source=f"{src} · 加工要求", file_id=c.get("file_id"), settings=settings))
+
+    # ---- 料单
+    names_by_list = {int(m["id"]): data.file_name(m.get("file_id")) for m in data.lists}
+    for m in data.lists:
+        name = names_by_list[int(m["id"])]
+        src = f"料单《{name}》" if name else "料单"
+        add(_ev("project_name", m.get("project_name"), source=f"{src} · 项目名称", file_id=m.get("file_id")))
+        try:
+            notes = json.loads(m.get("notes_json") or "[]")
+        except ValueError:
+            notes = []
+        text = "\n".join(str(n) for n in notes if n)
+        out.extend(scan_text(text, source=f"{src} · 表尾备注", file_id=m.get("file_id"), settings=settings))
+    remarks = sorted({str(ln.get("remark") or "").strip() for ln in data.lines} - {""})
+    if remarks:
+        out.extend(scan_text("\n".join(remarks), source="料单 · 备注列", file_id=None, settings=settings))
+    out.extend(_from_lines(data))
+
+    # ---- 任务单
+    for s in data.sheets:
+        src = f"任务单 {s.get('task_no') or ''}".strip()
+        add(_ev("salesman", s.get("salesman"), source=f"{src} · 业务员", file_id=s.get("file_id")))
+        cust_name = str(s.get("customer") or "")
+        add(_ev("customer", cust_name, source=f"{src} · 客户", file_id=s.get("file_id"), norm=_cnorm(cust(cust_name))))
+        add(_ev("project_name", s.get("project_name"), source=f"{src} · 项目", file_id=s.get("file_id")))
+        add(_ev("order_date", s.get("order_date"), source=f"{src} · 下单日期", file_id=s.get("file_id"),
+                norm=norm_date(s.get("order_date") or "")))
+        pack = str(s.get("packaging") or "").strip()
+        if pack:
+            out.extend(scan_packaging(pack, source=f"{src} · 包装", file_id=s.get("file_id"),
+                                      settings=settings, whole=True))
+        out.extend(scan_text(str(s.get("remark_raw") or ""), source=f"{src} · 备注",
+                             file_id=s.get("file_id"), settings=settings))
+    reqs = sorted({str(t.get("process_req") or "").strip() for t in data.task_lines} - {""})
+    if reqs:
+        out.extend(scan_text("\n".join(reqs), source="任务单 · 加工要求列", file_id=None, settings=settings))
+
+    # ---- 客户资料：开票信息（其余客户资料只当兜底，在 infer 里）
+    cu = data.customer or {}
+    if cu.get("tax_no"):
+        bits = [f"税号 {cu['tax_no']}"] + [str(cu[k]) for k in ("bank", "bank_account") if cu.get(k)]
+        add(_ev("invoice_info", "，".join(bits), source="客户资料"))
+
+    # ---- 合同 / 订单表单里人答过的
+    keymap = settings.get("form_draft_keys") or {}
+    for form_key, values in data.drafts.items():
+        form_zh = "合同表单" if form_key == "contract" else "订单表单"
+        for fkey, item in keymap.items():
+            val = str((values or {}).get(fkey) or "").strip()
+            if val:
+                add(_ev(str(item), val, source=f"{form_zh}（人填）"))
+        sm = str((values or {}).get("salesman") or "").strip()
+        if sm:
+            add(_ev("salesman", sm, source=f"{form_zh}（人填）"))
+    return out
+
+
+def _cnorm(name: str) -> str:
+    from bll.inbox.checklist import norm_text
+
+    return norm_text(name)
+
+
+# ---------------------------------------------------------------- 料单逐行
+
+def config_groups(lines: list[dict]) -> list[tuple[str, list[dict]]]:
+    """按玻璃配置分组（保持第一次出现的顺序）。"""
+    groups: dict[str, list[dict]] = {}
+    for ln in lines:
+        groups.setdefault(str(ln.get("product_config") or "").strip(), []).append(ln)
+    return list(groups.items())
+
+
+def _from_lines(data: OrderData) -> list[Evidence]:
+    out: list[Evidence] = []
+    rows = data.lines or []
+    size_rows = rows or data.task_lines
+    if rows:
+        out.append(Evidence("product_detail", f"料单 {len(rows)} 行（{len(data.lists)} 份）",
+                            source="料单"))
+    elif data.task_lines:
+        out.append(Evidence("product_detail", f"任务单明细 {len(data.task_lines)} 行", source="任务单"))
+    if size_rows:
+        bad = [r for r in size_rows if not r.get("width_mm") or not r.get("height_mm")]
+        where = "料单" if rows else "任务单"
+        if bad:
+            out.append(Evidence("sizes", f"{len(size_rows) - len(bad)} / {len(size_rows)} 行有宽高",
+                                source=where, partial=f"{len(bad)} 行没写宽高"))
+        else:
+            out.append(Evidence("sizes", f"{len(size_rows)} 行都有宽高", source=where))
+
+    for config, group in config_groups(rows):
+        n = len(group)
+        spec = glass_spec.read(config)
+        base = dict(source="料单 · 玻璃配置", quote=config, scope=config or "（没写配置）", lines=n)
+        if spec.unreadable:
+            out.append(Evidence("process", f"读不出：{config or '空'}", partial=f"{n} 行{spec.unreadable}", **base))
+            continue
+        proc = spec.process
+        if proc:
+            out.append(Evidence("process", proc, **base))
+        # 钢化：只有夹层 / 中空才问（问卷第 15 题的条件），单片的钢不钢已经在加工里
+        if proc in ("夹层", "中空", "夹层中空"):
+            tempers = [p.temper for p in spec.panes]
+            known = sorted(set(t for t in tempers if t))
+            if known:
+                partial = "有几片没写钢不钢" if "" in tempers else ""
+                out.append(Evidence("temper", "+".join(known), partial=partial, **base))
+        if any(p.homogenized for p in spec.panes):
+            out.append(Evidence("heat_soak", "是", **base))
+        coats = [p.coat for p in spec.panes if p.coat]
+        if coats:
+            shown = "、".join(dict.fromkeys("Low-E（没写几银）" if c == "?" else f"{c}Low-E" for c in coats))
+            out.append(Evidence("coating", shown, aspect="coat", partial="膜系号、膜面没写", **base))
+        if spec.spacers:
+            widths = "、".join(f"{glass_spec.fmt_mm(s.mm)}{'Ar' if s.argon else 'A'}" for s in spec.spacers)
+            out.append(Evidence("spacer", widths, aspect="width", **base))
+            if all(s.argon for s in spec.spacers):
+                out.append(Evidence("gas", "氩气", **base))
+            elif any(s.argon for s in spec.spacers):
+                out.append(Evidence("gas", "一腔充氩一腔不充", off_option=True, **base))
+        if spec.films:
+            thick = "、".join(glass_spec.fmt_mm(f.thickness_mm) for f in spec.films)
+            out.append(Evidence("film_thickness", thick, **base))
+            kinds = sorted({f.kind for f in spec.films})
+            origins = {f.origin for f in spec.films}
+            if "" in origins:
+                out.append(Evidence("film_type", "、".join(kinds), aspect="type",
+                                    partial="国产还是进口没写", **base))
+            else:
+                shown = "、".join(dict.fromkeys(f"{f.origin}{f.kind}" for f in spec.films))
+                out.append(Evidence("film_type", shown, aspect="type", **base))
+            colors = [f.color for f in spec.films if f.color]
+            if colors:
+                out.append(Evidence("film_color", "、".join(dict.fromkeys(colors)), **base))
+    return out
+
+
+# ---------------------------------------------------------------- 文字
+
+def scan_text(text: str, *, source: str, file_id, settings: dict, by_model: bool = False) -> list[Evidence]:
+    """一段文字里读得出的项（零模型）。"""
+    from bll.remarks.slots import extract_slots
+    from bll.remarks.split import split_remark_block
+
+    text = str(text or "").strip()
+    if not text:
+        return []
+    out: list[Evidence] = []
+    try:
+        entries = split_remark_block(text)
+    except Exception:  # noqa: BLE001 - 词表读坏时整段当一条全局文字
+        entries = []
+    if not entries:
+        from schemas.order import RemarkEntry
+
+        entries = [RemarkEntry(process="", process_raw="", text=text)]
+    for entry in entries:
+        body = str(entry.text or "")
+        processes = [entry.process] if entry.process else _SLOT_PROCESSES
+        for proc in processes:
+            try:
+                slots = extract_slots(proc, body)
+            except Exception:  # noqa: BLE001
+                slots = {}
+            for slot, val in slots.items():
+                if not entry.process and (proc, slot) not in _FREE_TEXT_SAFE:
+                    continue
+                if proc == "打孔":
+                    out.append(Evidence("cnc", f"要钻铣（{body[:30]}）", source=source, quote=body[:80],
+                                        file_id=file_id, norm="是（附图纸）", by_model=by_model))
+                    continue
+                item = _SLOT_ITEMS.get((proc, slot))
+                if item is None:
+                    continue
+                key, aspect = item
+                out.append(Evidence(key, str(val), source=source, quote=_around(body, str(val)),
+                                    file_id=file_id, aspect=aspect, by_model=by_model))
+        for m in _FILM_TYPE_RE.finditer(body):
+            origin, kind = m.group(1) or "", m.group(2).upper()
+            out.append(Evidence("film_type", f"{origin}{kind}", source=source, quote=_around(body, m.group(0)),
+                                file_id=file_id, aspect="type", by_model=by_model,
+                                partial="" if origin else "国产还是进口没写"))
+        for key, pattern in (settings.get("text_patterns") or {}).items():
+            try:
+                m = re.search(str(pattern), body)
+            except re.error:
+                continue
+            if m:
+                snippet = _around(body, m.group(0))
+                hit = m.group(1) if m.groups() else m.group(0)
+                value = {"shape": "是（附图纸）", "cnc": "是（附图纸）"}.get(str(key), hit)
+                out.append(Evidence(str(key), value, source=source, quote=snippet, file_id=file_id,
+                                    by_model=by_model))
+        out.extend(scan_packaging(body, source=source, file_id=file_id, settings=settings, by_model=by_model))
+    return out
+
+
+def scan_packaging(text: str, *, source: str, file_id, settings: dict, whole: bool = False,
+                   by_model: bool = False) -> list[Evidence]:
+    """包装：原文常把「防雨膜」「标准木箱」分开写，按选项里 + 号两边的词都出现来认。
+
+    `whole=True`：这一格整格就是包装（任务单的包装栏），认不出选项也照原文收、标「对不上问卷选项」；
+    否则（一段加工要求里）认不出选项就不收——一段话里的「木箱」未必是在说这一单怎么包。
+    """
+    words = settings.get("packaging_words") or {}
+    spec = (settings.get("items") or {}).get("packaging") or {}
+    options = [str(o) for o in (spec.get("options") or [])]
+    text = str(text or "")
+
+    def present(part: str) -> bool:
+        cands = [part] + [str(w) for w in (words.get(part) or [])]
+        return any(c and c in text for c in cands)
+
+    best, best_n = "", 0
+    for opt in options:
+        parts = [p for p in opt.split("+") if p]
+        if parts and all(present(p) for p in parts) and len(parts) > best_n:
+            best, best_n = opt, len(parts)
+    if best:
+        return [Evidence("packaging", best, source=source, quote=text[:80], file_id=file_id,
+                         norm=best, by_model=by_model)]
+    if whole and text.strip():
+        return [Evidence("packaging", text.strip(), source=source, quote=text[:80], file_id=file_id,
+                         off_option=True, by_model=by_model)]
+    return []
+
+
+def _around(text: str, hit: str, width: int = 24) -> str:
+    """原文片段：命中处前后各 `width` 个字。"""
+    i = text.find(hit)
+    if i < 0:
+        return text[: width * 2]
+    return text[max(0, i - width): i + len(hit) + width].strip()
+
+
+# ---------------------------------------------------------------- 兜底用的原始值（给 infer）
+
+def drawing_files(data: OrderData) -> list[dict]:
+    """这一单名下的图纸文件：单据类型是图纸，或文件本身是 DWG / DXF。"""
+    out = []
+    for f in data.files:
+        kind = str(f.get("kind") or "").lower()
+        if str(f.get("doc_kind") or "") == "drawing" or kind in ("dwg", "dxf"):
+            out.append(f)
+    return out
+
+
+__all__ = ["OrderData", "load", "collect", "scan_text", "scan_packaging", "config_groups",
+           "drawing_files", "norm_date", "RECEIVED", "INFERRED"]

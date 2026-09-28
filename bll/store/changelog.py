@@ -35,6 +35,7 @@ ACTION_ZH = {
     "move_task_sheet": "任务单归到合同号",
     "delete_task_sheet": "删除任务单",
     "update_order_field": "改订单字段",
+    "inbox_answer": "收件箱补答",
 }
 
 ENTITY_ZH = {"order": "订单", "file": "文件", "task_sheet": "任务单"}

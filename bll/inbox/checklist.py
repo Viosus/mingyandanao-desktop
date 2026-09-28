@@ -1,0 +1,333 @@
+"""收件箱清单：每一项的出现条件与状态判定（2026-09-28）。
+
+清单本身在 `config/inbox.example.yaml`（问卷 31 题，铁律 4）；这里只做判定，全部确定性（铁律 1）。
+
+一项的状态（`STATUS_ZH`）：
+- received  已收到：某份文件 / 库里某一格逐字写着
+- manual    人工填写：有人在收件箱里手填的（最可信，但与原文对不上照样判冲突，不盖掉原文）
+- confirmed 已确认：可推断的值被人点了确认
+- inferred  可推断：由写明的规则从已收到的推出来，请确认
+- partial   没收齐：收到了一半（写了 Low-E 没写膜面、写了 PVB 没写国产进口）
+- missing   没收到
+- conflict  有冲突：两个来源对不上，两边原样摆出来，不替人挑
+- not_needed 不用问：按问卷条件这一单不问（不是夹层就不问胶片）
+- pending   待定：决定它问不问的那一项自己还不知道
+
+几条判据（别退回去）：
+- **兜底推断（fallback）只在没有更硬的来源时才用**，不与别的来源比冲突——客户资料里的电话是公司电话，
+  这一单的联系人另有其人是常事，那不叫冲突。按工艺标准推的（`12A` → 不充气）不是兜底，
+  它与原文对不上就是真冲突（配置写 12A、加工要求写充氩——营运要去问）。
+- **multi 项按玻璃配置分组**：中空 60 行、钢化单片 15 行是两种玻璃，不是冲突；整单口径的说法（`scope=""`）
+  与每一组都比。
+- **文字项一边包含另一边不算冲突**（「冠鲁」对「山东冠鲁玻璃」、项目名多写了「一期」），真不一样才算。
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+
+RECEIVED = "received"
+MANUAL = "manual"
+CONFIRMED = "confirmed"
+INFERRED = "inferred"
+PARTIAL = "partial"
+MISSING = "missing"
+CONFLICT = "conflict"
+NOT_NEEDED = "not_needed"
+PENDING = "pending"
+
+STATUS_ZH = {
+    RECEIVED: "已收到", MANUAL: "人工填写", CONFIRMED: "已确认", INFERRED: "可推断",
+    PARTIAL: "没收齐", MISSING: "没收到", CONFLICT: "有冲突",
+    NOT_NEEDED: "不用问", PENDING: "待定",
+}
+
+#: 算「有着落」的状态
+SETTLED = (RECEIVED, MANUAL, CONFIRMED)
+
+
+@dataclass
+class ItemSpec:
+    key: str
+    no: int
+    label: str
+    kind: str = "text"                 # text / choice / file
+    options: tuple = ()
+    required: bool = True
+    when: dict = field(default_factory=dict)
+    multi: bool = False
+
+
+@dataclass
+class Evidence:
+    """一条证据：某一项在某处写着什么。"""
+
+    key: str
+    value: str
+    kind: str = RECEIVED               # received / inferred / manual
+    source: str = ""                   # 出处（「合同《…》· 加工要求」「料单 · 玻璃配置」「客户资料」）
+    quote: str = ""                    # 原文片段
+    rule: str = ""                     # 推断依据（inferred 才有）
+    file_id: int | None = None
+    scope: str = ""                    # "" = 整单；否则是一种玻璃配置（multi 项按它分组）
+    lines: int = 0                     # 这种配置有几行
+    partial: str = ""                  # 只收到一半时还缺什么
+    fallback: bool = False             # 兜底推断：有更硬的来源就不用它
+    by_model: bool = False             # 模型读出来的
+    off_option: bool = False           # 单选题归不上问卷选项
+    norm: str = ""                     # 归一值（比冲突用；空 = 用 value 归一）
+    aspect: str = ""                   # 同一项的哪个侧面（铝条：宽度 / 类型）；不同侧面之间不比冲突
+
+
+@dataclass
+class ItemResult:
+    spec: ItemSpec
+    status: str
+    value: str = ""
+    evidences: list = field(default_factory=list)
+    note: str = ""                     # 为什么待定 / 不用问 / 缺什么
+    values: tuple = ()                 # 归一后的取值（给别的项判条件用）
+
+    @property
+    def counts_as_missing(self) -> bool:
+        return self.spec.required and self.status in (MISSING, PARTIAL)
+
+
+# ---------------------------------------------------------------- 清单
+
+def load_specs(settings: dict) -> list[ItemSpec]:
+    """按配置里的顺序（问卷题号）列出清单。坏格子跳过，不让一格写错拖垮整份。"""
+    out: list[ItemSpec] = []
+    for key, raw in (settings.get("items") or {}).items():
+        if not isinstance(raw, dict):
+            continue
+        try:
+            no = int(raw.get("qno") or 0)       # 不叫 no：YAML 会把 no 读成布尔值「否」
+        except (TypeError, ValueError):
+            no = 0
+        when = raw.get("when") or {}
+        out.append(ItemSpec(
+            key=str(key), no=no, label=str(raw.get("label") or key),
+            kind=str(raw.get("kind") or "text"),
+            options=tuple(str(o) for o in (raw.get("options") or [])),
+            required=bool(raw.get("required", True)),
+            when={str(k): [str(v) for v in (vs or [])] for k, vs in when.items()} if isinstance(when, dict) else {},
+            multi=bool(raw.get("multi", False))))
+    out.sort(key=lambda s: s.no)          # 稳定排序：同题号（第 3 题三格）保持配置里的先后
+    return out
+
+
+# ---------------------------------------------------------------- 归一
+
+def norm_text(text: str) -> str:
+    """比较用：NFKC、去空白、casefold、去掉首尾标点。"""
+    s = unicodedata.normalize("NFKC", str(text or ""))
+    s = re.sub(r"\s+", "", s).casefold()
+    return s.strip("。，,.;；:：、")
+
+
+def match_option(spec: ItemSpec, raw: str, synonyms: dict) -> str:
+    """单选题：原文 → 问卷选项。先整格比，再找原文里包含的最长那个词；归不上返回空串。"""
+    text = norm_text(raw)
+    if not text:
+        return ""
+    table: list[tuple[str, str]] = []            # (归一后的写法, 选项)
+    for opt in spec.options:
+        table.append((norm_text(opt), opt))
+    for opt, words in ((synonyms or {}).get(spec.key) or {}).items():
+        for w in words or []:
+            table.append((norm_text(w), str(opt)))
+    for word, opt in table:
+        if word and text == word:
+            return opt
+    best = ("", "")
+    for word, opt in table:
+        if word and word in text and len(word) > len(best[0]):
+            best = (word, opt)
+    return best[1]
+
+
+def evidence_norm(spec: ItemSpec, ev: Evidence, synonyms: dict) -> str:
+    if ev.norm:
+        return ev.norm
+    if spec.kind == "choice":
+        opt = match_option(spec, ev.value, synonyms)
+        if opt:
+            return opt
+    return norm_text(ev.value)
+
+
+# ---------------------------------------------------------------- 判定
+
+def _disagree(spec: ItemSpec, a: str, b: str) -> bool:
+    if a == b:
+        return False
+    if spec.kind != "choice" and a and b and (a in b or b in a):
+        return False                        # 文字项一边包含另一边不算冲突（见文件头）
+    return True
+
+
+def _overlap(a: Evidence, b: Evidence) -> bool:
+    return not a.scope or not b.scope or a.scope == b.scope
+
+
+def _conflicts(spec: ItemSpec, evs: list[Evidence], norms: dict[int, str]) -> bool:
+    for i, a in enumerate(evs):
+        for b in evs[i + 1:]:
+            if spec.multi and not _overlap(a, b):
+                continue
+            if a.aspect != b.aspect:
+                continue
+            if _disagree(spec, norms[id(a)], norms[id(b)]):
+                return True
+    return False
+
+
+def _display(spec: ItemSpec, evs: list[Evidence], synonyms: dict | None = None) -> str:
+    """把几条证据的值收成一句：同一个意思只写一次（按归一值去重，留第一次的原文写法）；
+    multi 项按配置分组的把行数加起来写「全钢（3 行）」，整单口径的不写行数。"""
+    order: list[str] = []
+    shown: dict[str, str] = {}
+    lines: dict[str, int] = {}
+    whole: set[str] = set()
+    for ev in evs:
+        text = str(ev.value or "").strip()
+        if not text:
+            continue
+        norm = evidence_norm(spec, ev, synonyms or {})
+        if spec.kind == "choice" and norm in spec.options:
+            text = norm                     # 单选题写问卷上的选项名，原文碎词进出处与原文片段
+        key = f"{ev.aspect}|{norm}"
+        if key not in shown:
+            order.append(key)
+            shown[key] = text
+            lines[key] = 0
+        if spec.multi and ev.scope and ev.lines:
+            lines[key] += int(ev.lines)
+        else:
+            whole.add(key)
+    if spec.kind != "choice":
+        # 文字项一边包含另一边算同一个意思（见文件头），只留长的那个
+        norms = {k: k.split("|", 1)[1] for k in order}
+        order = [k for k in order if not any(
+            o != k and o.split("|", 1)[0] == k.split("|", 1)[0] and norms[k] and norms[k] in norms[o]
+            and len(norms[o]) > len(norms[k]) for o in order)]
+    out = []
+    for key in order:
+        n = lines[key]
+        out.append(f"{shown[key]}（{n} 行）" if n and key not in whole else shown[key])
+    return "；".join(out)
+
+
+def _condition(spec: ItemSpec, done: dict[str, ItemResult]) -> tuple[str, str]:
+    """出现条件。返回 (状态, 说明)：状态为空 = 要问；NOT_NEEDED / PENDING = 不问 / 待定。"""
+    for ctrl, wanted in (spec.when or {}).items():
+        dep = done.get(ctrl)
+        if dep is None:
+            continue                        # 配置里没有这一项：当恒问
+        label = dep.spec.label
+        if dep.status == NOT_NEEDED:
+            return NOT_NEEDED, f"「{label}」这一单不用问，这一项跟着不用问"
+        if dep.status in (MISSING, PENDING) or not dep.values:
+            return PENDING, f"先要知道「{label}」"
+        hit = [v for v in dep.values if v in wanted]
+        if not hit:
+            got = "、".join(dep.values)
+            return NOT_NEEDED, f"「{label}」是{got}，不用问"
+    return "", ""
+
+
+def resolve(specs: list[ItemSpec], evidences: list[Evidence], answers: dict,
+            synonyms: dict | None = None) -> list[ItemResult]:
+    """按题号逐项判定。`answers` = `answers.load()` 的结果（{键: {"mode", "value", ...}}）。"""
+    synonyms = synonyms or {}
+    by_key: dict[str, list[Evidence]] = {}
+    for ev in evidences:
+        by_key.setdefault(ev.key, []).append(ev)
+    done: dict[str, ItemResult] = {}
+    out: list[ItemResult] = []
+    for spec in specs:
+        res = _resolve_one(spec, by_key.get(spec.key, []), answers.get(spec.key) or {},
+                           synonyms, done)
+        done[spec.key] = res
+        out.append(res)
+    return out
+
+
+def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: dict,
+                 done: dict[str, ItemResult]) -> ItemResult:
+    gate, why = _condition(spec, done)
+    mode = str(answer.get("mode") or "")
+    answered = str(answer.get("value") or "").strip()
+
+    evs = list(evs)
+    if mode == "fill" and answered:
+        evs.append(Evidence(key=spec.key, value=answered, kind=MANUAL,
+                            source=_answer_source(answer)))
+
+    strong = [e for e in evs if e.kind in (RECEIVED, MANUAL)]
+    rules = [e for e in evs if e.kind == INFERRED and not e.fallback]
+    fallback = [e for e in evs if e.kind == INFERRED and e.fallback]
+    used = strong + rules if (strong or rules) else fallback
+    norms = {id(e): evidence_norm(spec, e, synonyms) for e in used}
+    values = tuple(dict.fromkeys(v for v in (norms[id(e)] for e in used if not e.partial) if v))
+
+    if gate:
+        # 不问的项也把手上的证据留着给人看，但不算缺、不算冲突
+        return ItemResult(spec, gate, _display(spec, used, synonyms), used, why, values)
+    if not used:
+        return ItemResult(spec, MISSING, "", [], "", ())
+    if len(used) > 1 and _conflicts(spec, used, norms):
+        return ItemResult(spec, CONFLICT, _display(spec, used, synonyms), used, "", values)
+    if any(e.kind == MANUAL for e in used):
+        return ItemResult(spec, MANUAL, _display(spec, [e for e in used if e.kind == MANUAL], synonyms),
+                          used, "", values)
+    if strong:
+        whole = [e for e in strong if not e.partial]
+        if not whole:
+            miss = "；".join(dict.fromkeys(e.partial for e in strong))
+            return ItemResult(spec, PARTIAL, _display(spec, strong, synonyms), used, miss, values)
+        return ItemResult(spec, RECEIVED, _display(spec, used, synonyms), used, "", values)
+    shown = _display(spec, used, synonyms)
+    if mode == "confirm" and str(answer.get("value") or "") == shown:
+        return ItemResult(spec, CONFIRMED, shown, used, _answer_source(answer), values)
+    return ItemResult(spec, INFERRED, shown, used, "", values)
+
+
+def _answer_source(answer: dict) -> str:
+    who = str(answer.get("by") or "").split("@")[0]
+    at = str(answer.get("at") or "")[:16]
+    tail = " ".join(x for x in (who, at) if x)
+    return f"人工（{tail}）" if tail else "人工"
+
+
+# ---------------------------------------------------------------- 统计
+
+@dataclass
+class Tally:
+    missing: int = 0            # 必答里没收到 / 没收齐
+    conflict: int = 0
+    inferred: int = 0           # 可推断、还没确认
+    settled: int = 0            # 收到 / 人工 / 已确认
+    not_needed: int = 0         # 不用问 + 待定
+    optional_missing: int = 0   # 非必答没收到
+
+
+def tally(results: list[ItemResult]) -> Tally:
+    t = Tally()
+    for r in results:
+        if r.status in SETTLED:
+            t.settled += 1
+        elif r.status == CONFLICT:
+            t.conflict += 1
+        elif r.status == INFERRED:
+            t.inferred += 1
+        elif r.status in (NOT_NEEDED, PENDING):
+            t.not_needed += 1
+        elif r.counts_as_missing:
+            t.missing += 1
+        else:
+            t.optional_missing += 1
+    return t

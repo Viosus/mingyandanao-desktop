@@ -1,0 +1,300 @@
+# AI 收件箱（2026-09-28 用户拍板）：订单文件夹里的资料齐不齐、哪些能推出来、工厂能不能做。
+#
+# 清单照问卷《业务员对接信息清单》（v.wjx.cn/vm/hAgDuwG.aspx）逐题搬：题号、名字、选项、必答、
+# 出现条件都取自问卷 HTML 里的 relation 属性。用户同日拍板「问卷不再填，收件箱就替代它」。
+#
+# 读取：`bll/inbox/config.py`——随程序发的这份模板垫底，数据盘上那份（<data_root>/config/inbox.yaml）
+# 逐键盖在上面；items 按键合并，所以新版本加的项在老机器上也在。
+#
+# 每一项：
+#   qno       问卷题号（显示用；别写成 no——YAML 会把它读成布尔值「否」）
+#   label     名字（界面与追问清单上的说法）
+#   kind      text 填空 / choice 单选 / file 要附的资料
+#   options   单选的选项（逐字照问卷）
+#   required  必答；false 的没收到不算「缺」
+#   when      出现条件 {另一项的键: [那一项取哪几个值时才问]}；不写 = 恒问
+#   multi     true = 一单里可以按玻璃配置分几种值（中空 60 行、钢化单片 15 行），不算冲突
+
+spec_version: 1
+
+items:
+  salesman:       {qno: 1, label: 业务员姓名, kind: text, required: true}
+  order_date:     {qno: 2, label: 下单日期, kind: text, required: true}
+  customer:       {qno: 3, label: 客户名称, kind: text, required: true}
+  project_name:   {qno: 3, label: 项目名称, kind: text, required: true}
+  contact_phone:  {qno: 3, label: 联系人电话, kind: text, required: true}
+  invoice_info:   {qno: 4, label: 客户开票信息, kind: text, required: false}
+  product_detail: {qno: 5, label: 产品明细, kind: file, required: true}
+  sizes:          {qno: 6, label: 尺寸, kind: file, required: true}
+  rebate:
+    qno: 7
+    label: 是否有返利
+    kind: choice
+    options: [是（提供价格）, 否]
+    required: true
+  process:
+    qno: 8
+    label: 加工
+    kind: choice
+    options: [普通单片, 钢化单片, 夹层, 中空, 夹层中空]
+    required: true
+    multi: true
+  coating:        {qno: 9, label: 膜系、膜面, kind: text, required: true, multi: true}
+  edge:
+    qno: 10
+    label: 磨边
+    kind: choice
+    options: [精磨四边, 粗磨四边, 其他]
+    required: true
+  shape:
+    qno: 11
+    label: 是否异形
+    kind: choice
+    options: [是（附图纸）, 否]
+    required: true
+  shape_drawing:
+    qno: 12
+    label: 异形图纸
+    kind: file
+    required: true
+    when: {shape: [是（附图纸）]}
+  cnc:
+    qno: 13
+    label: 钻铣 / 加工中心
+    kind: choice
+    options: [是（附图纸）, 否]
+    required: true
+  cnc_drawing:
+    qno: 14
+    label: 钻铣 / 加工中心图纸
+    kind: file
+    required: true
+    when: {cnc: [是（附图纸）]}
+  temper:
+    qno: 15
+    label: 钢化
+    kind: choice
+    options: [全钢, 半钢, 不钢化]
+    required: true
+    multi: true
+    when: {process: [夹层, 中空, 夹层中空]}
+  mark:
+    qno: 16
+    label: 马克
+    kind: choice
+    options: [打CCC, 打CCC+代码, 打客户自带标, 不打任何钢化标]
+    required: true
+    when: {process: [钢化单片, 夹层, 中空, 夹层中空]}
+  mark_drawing:
+    qno: 17
+    label: 马克图纸
+    kind: file
+    required: true
+    when: {mark: [打客户自带标]}
+  mark_position:
+    qno: 18
+    label: 马克位置
+    kind: text
+    required: false
+    when: {mark: [打CCC, 打CCC+代码, 打客户自带标]}
+  heat_soak:
+    qno: 19
+    label: 是否均质
+    kind: choice
+    options: [是, 否]
+    required: true
+    multi: true
+    when: {process: [钢化单片, 夹层, 中空, 夹层中空]}
+  fly_edge:
+    qno: 20
+    label: 飞边
+    kind: choice
+    options: [是（附图纸）, 否]
+    required: true
+    when: {process: [夹层, 中空, 夹层中空]}
+  fly_edge_drawing:
+    qno: 21
+    label: 飞边图纸
+    kind: file
+    required: true
+    when: {fly_edge: [是（附图纸）]}
+  spacer:
+    qno: 22
+    label: 中空铝条规格
+    kind: text
+    required: true
+    multi: true
+    when: {process: [中空, 夹层中空]}
+  gas:
+    qno: 23
+    label: 充气
+    kind: choice
+    options: [氩气, 否, 其他]
+    required: true
+    multi: true
+    when: {process: [中空, 夹层中空]}
+  sealant:
+    qno: 24
+    label: 封胶
+    kind: choice
+    options: [黑色结构胶, 其他]
+    required: true
+    when: {process: [中空, 夹层中空]}
+  seal_depth:
+    qno: 25
+    label: 胶深（结构胶+铝隔条）
+    kind: text
+    required: true
+    when: {process: [中空, 夹层中空]}
+  film_thickness:
+    qno: 26
+    label: 胶片厚度
+    kind: text
+    required: true
+    multi: true
+    when: {process: [夹层, 夹层中空]}
+  film_color:
+    qno: 27
+    label: 胶膜颜色
+    kind: text
+    required: true
+    multi: true
+    when: {process: [夹层, 夹层中空]}
+  film_type:
+    qno: 28
+    label: 胶膜类别
+    kind: choice
+    options: [国产PVB, 进口PVB, 国产SGP, 进口SGP, 其他]
+    required: true
+    multi: true
+    when: {process: [夹层, 夹层中空]}
+  packaging:
+    qno: 29
+    label: 包装
+    kind: choice
+    options: [铁架裸片, 标准木箱, 防雨膜+标准木箱, 防雨膜+全封闭木箱, 斜架, 斜架+标准木箱,
+              双面贴膜, 双面贴膜+标准木箱, 垫珍珠棉, 垫瓦楞纸, 室内面贴膜, 室内面贴膜+标准木箱,
+              室外面贴膜, 室外面贴膜+标准木箱, 特殊包装]
+    required: true
+  transport:
+    qno: 30
+    label: 运输
+    kind: choice
+    options: [客户自提, 我司送货（附位置）, 工厂装柜]
+    required: true
+  delivery_address:
+    qno: 31
+    label: 送货地址
+    kind: text
+    required: true
+    when: {transport: [我司送货（附位置）]}
+
+# 单选题的同义词：原文里的写法 → 问卷选项。归不上的照原文收，标「对不上问卷选项」。
+# 匹配先比整格，再找原文里包含的最长那个词。
+synonyms:
+  rebate:
+    是（提供价格）: [是, 有, 有返利, 返利]
+    否: [否, 无返利, 没有返利, 不返利]
+  edge:
+    精磨四边: [精磨四边, 四边精磨, 周边全部精磨, 周边精磨, 精磨]
+    粗磨四边: [粗磨四边, 四边粗磨, 粗磨周边, 粗磨]
+  shape:
+    是（附图纸）: [是, 异形, 是异形]
+    否: [否, 矩形, 非异形, 不是异形]
+  cnc:
+    是（附图纸）: [是, 钻孔, 打孔, 挖缺, 开夹, 门夹, 拉手孔, 加工中心, CNC]
+    否: [否, 不钻孔, 无孔]
+  temper:
+    全钢: [全钢, 全钢化, 钢化, 钢]
+    半钢: [半钢, 半钢化]
+    不钢化: [不钢化, 不钢, 非钢化]
+  mark:
+    打CCC: [打CCC, 只打CCC, 只打"CCC"标, 打CCC标, CCC, 打3C, 打3C标, 3C标, 只打3C]
+    打CCC+代码: [打CCC+代码, 打"CCC"标+代码, 打"CCC"+代码, CCC+代码, 我司3C+代码, 打3C+代码,
+               打3C标+代码, 3C标+代码, 3C+代码]
+    打客户自带标: [打客户自带标, 客户自带标, 客户自带钢化标, 客户钢化标]
+    不打任何钢化标: [不打任何钢化标, 不打钢化标, 不打标]
+  heat_soak:
+    是: [是, 均质, 均质处理, 按均质标准加工]
+    否: [否, 不做均质, 不均质]
+  fly_edge:
+    是（附图纸）: [是, 飞边]
+    否: [否, 不飞边, 无飞边]
+  gas:
+    氩气: [氩气, 充氩气, 冲氩气, 充氩, Ar]
+    否: [否, 不充气, 不充]
+  sealant:
+    黑色结构胶: [黑色结构胶, 黑结构胶]
+  film_type:
+    国产PVB: [国产PVB]
+    进口PVB: [进口PVB]
+    国产SGP: [国产SGP]
+    进口SGP: [进口SGP]
+  transport:
+    客户自提: [客户自提, 自提, 甲方自提]
+    我司送货（附位置）: [我司送货, 送货, 乙方送货, 代办运输, 送货上门, 运至, 送至]
+    工厂装柜: [工厂装柜, 装柜]
+
+# 包装：原文往往是「防雨膜 + 标准木箱」拆成两个词写，按选项里 + 号两边的词都出现来认；
+# 这几个词的同义写法在这里。
+packaging_words:
+  标准木箱: [标准木箱, 木箱, 标准出口胶合板木箱]
+  全封闭木箱: [全封闭木箱, 封闭木箱]
+  铁架裸片: [铁架裸片, 铁架, 裸片]
+  防雨膜: [防雨膜]
+  斜架: [斜架, A字架, A架]
+  双面贴膜: [双面贴膜]
+  垫珍珠棉: [珍珠棉]
+  垫瓦楞纸: [瓦楞纸]
+  室内面贴膜: [室内面贴膜]
+  室外面贴膜: [室外面贴膜]
+
+# 文字里认这几项的正则（零模型那一遍用；模型那一遍另外读）。取第一个捕获组当值，再过一遍上面的同义词。
+# shape / cnc 命中就算「是（附图纸）」。
+text_patterns:
+  shape: "(异形)"
+  cnc: "(钻孔|打孔|挖缺|开夹|拉手孔|门夹孔|加工中心)"
+  rebate: "((?:无|没有|不)?返利)"
+  mark: "(不打任何钢化标|不打钢化标|客户自带钢?化?标|打\\s*(?:3C|CCC|\"CCC\")\\s*标?\\s*\\+\\s*代码|打\\s*(?:3C|CCC|\"CCC\")\\s*标?)"
+  transport: "(客户自提|甲方自提|自提|送货上门|乙方送货|代办运输|运至|送至|工厂装柜|装柜)"
+
+# 合同 / 订单表单里答过的下单信息那一组：表单键 → 收件箱的项（人在表单里答过的就算收到了）。
+# 表单那边的选项与问卷不完全一样，值再过一遍上面的同义词。
+form_draft_keys:
+  rebate: rebate
+  shape: shape
+  edge: edge
+  cnc: cnc
+  temper: temper
+  mark: mark
+  mark_position: mark_position
+  pvb: film_type
+  gas: gas
+  fly_edge: fly_edge
+  packaging: packaging
+  delivery_mode: transport
+  delivery_address: delivery_address
+
+# 可推断的规则开关（规则本身写在 bll/inbox/infer.py，依据取自工艺文档与问卷条件）
+infer:
+  # 配置与加工要求里都没提「均质」→ 可推断「否」（请确认）
+  absent_heat_soak_means_no: true
+  # 配置里没有 Low-E / 镀膜 → 膜系膜面可推断「无镀膜」
+  absent_coating_means_none: true
+
+# qwen 读文件
+ai:
+  enabled: true
+  # 留空 = llm.yaml 的 text 段
+  model: qwen3.8-flash
+  thinking: false
+  # 只自动读登记时间在这么多天之内的文件；更老的要人点「让 AI 读一遍」
+  auto_read_days: 14
+  # 一份文件最多给模型看多少字
+  max_chars_per_file: 12000
+  # 一轮最多送几份文件给模型
+  max_files_per_pass: 20
+
+# 资源页刷新后一轮最多重算几单
+scan:
+  max_orders: 30
