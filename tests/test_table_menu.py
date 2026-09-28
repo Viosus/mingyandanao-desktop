@@ -37,11 +37,22 @@ _app = QApplication.instance() or QApplication([])
 def win():
     from activity.main_window import MainWindow
 
+    from PySide6.QtCore import QCoreApplication, QEvent
+
     w = MainWindow()
     w.resize(1440, 900)
     w.show()
     _app.processEvents()
-    return w
+    yield w
+    # 用完关掉（那一步会等它的工作线程停）并当场删干净，别留给 Python 的循环 GC：GC 在后面别的
+    # 用例里半路收它时，析构一张表会调到一个 __dict__ 已被清空的 RowMenu（2026-09-28 复核实测红过）。
+    # 光 processEvents 不处理 DeferredDelete，要显式送一遍
+    try:
+        w.close()
+        w.deleteLater()
+    except RuntimeError:
+        pass            # 已经被 Qt 收掉了
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 # ---------------------------------------------------------------- 覆盖面
@@ -84,7 +95,7 @@ def conn(tmp_path):
 
 def test_entries_without_a_file_say_why(conn) -> None:
     """归一词典、话术库这些条目**本来就不属于任何文件**，要说清是「没有」。"""
-    for kind in ("normalize_dict", "kb_entry", "remark_template", "read_hint"):
+    for kind in ("normalize_dict", "kb_entry", "remark_template"):
         ref = links.resolve_file(conn, kind, {"id": 1})
         assert not ref.ok
         # 说的是「没有」而不是「找不到」——两种措辞都算

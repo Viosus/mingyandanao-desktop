@@ -35,6 +35,23 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
+@pytest.fixture(autouse=True)
+def _flush_deferred_deletes():
+    """用例里 `deleteLater()` 的控件，跑完当场真删掉。
+
+    不在事件循环里时 `processEvents()` 不处理 DeferredDelete（2026-09-28 实测），那些页面照样活着，
+    最后交给 Python 的循环 GC 去收；GC 在后面别的用例里半路收它时，析构一张表会调到一个
+    __dict__ 已被清空的 RowMenu（同日复核实测红过）。所以显式送一遍。
+    """
+    yield
+    try:
+        from PySide6.QtCore import QCoreApplication, QEvent
+    except ImportError:
+        return
+    if QCoreApplication.instance() is not None:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 # ================================================================ 假拖放事件
 # 直接调页面的 dragEnterEvent/dropEvent，不去构造真的 QDragEnterEvent：
 # 那个构造签名在 PySide6 与 Win7 版的 PySide2 上不一样（位置参数一个收 QPoint
@@ -277,18 +294,18 @@ def test_the_check_page_spins_while_it_checks_and_stops_on_both_paths(app):
     app.processEvents()
 
 
-def test_the_format_page_spins_for_both_of_its_hint_bars(app):
-    """格式页有两条提示条（转格式那一页、读图那一页），各自要有自己的圈。"""
+def test_the_format_page_spins_on_its_hint_bar(app):
+    """格式页的提示条有自己的圈（原先还有读图那一页的第二条，2026-09-28 随读图纠错删掉）。"""
     from activity.format_activity import FormatActivity
 
     page = FormatActivity()
-    for busy, who in ((page._busy, "转格式"), (page._h_busy, "读图")):   # noqa: SLF001
-        busy.set_busy(True)
-        assert busy.is_busy(), f"{who}那条没转起来"
-        busy.set_busy(False)
-        assert not busy.is_busy(), f"{who}那条没停"
+    busy = page._busy                                          # noqa: SLF001
+    busy.set_busy(True)
+    assert busy.is_busy(), "转格式那条没转起来"
+    busy.set_busy(False)
+    assert not busy.is_busy(), "转格式那条没停"
+    assert not hasattr(page, "_h_busy")
     page._clear_worker()                                       # noqa: SLF001
-    page._clear_drawing_worker()                               # noqa: SLF001
     page.deleteLater()
     app.processEvents()
 

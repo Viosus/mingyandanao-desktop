@@ -166,6 +166,25 @@ def test_formats_we_cannot_locate_into_say_so(tmp_path) -> None:
         assert plan.ok and must in plan.said
 
 
+def test_dxf_plan_hands_the_drawing_to_cad_and_names_the_drawing_no(tmp_path) -> None:
+    """2026-09-28 读图纠错整个删掉：DXF 与 DWG 一样交给 CAD，CAD 里停不到图号上。
+
+    那句话不许再说「把视野挪到图号」（那张图已经没了，是假话），也不许以「已打开」开头
+    （打没打开要等 open_in_cad 回话）；图号是数据，要写出来。
+    """
+    f = tmp_path / "加工图.dxf"
+    f.write_bytes(b"0\nEOF\n")
+    plan = plan_for({"source_file": str(f), "where": "图号 BLJG-201 料单点名了，图纸里没有"}, None)
+    assert plan.ok and plan.kind == "dxf" and plan.path == str(f)
+    assert plan.drawing_no == "BLJG-201" and "BLJG-201" in plan.said
+    assert plan.depth == "file"
+    assert "视野" not in plan.said and not plan.said.startswith("已打开")
+    assert "CAD" in plan.said
+
+    bare = plan_for({"source_file": str(f), "where": ""}, None)
+    assert bare.ok and bare.drawing_no == "" and "视野" not in bare.said and "CAD" in bare.said
+
+
 def test_pdf_page_comes_from_the_column_that_was_always_there(tmp_path) -> None:
     """任务单的页码不是新存的——`task_sheets.page_no` 解析时就落库了。
 

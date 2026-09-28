@@ -6,7 +6,8 @@
 把 `db.connect` 换成抛 DbUnavailable，断言用户 / 模型看到的那句话里带着原因。
 
 覆盖：表格右键菜单的兜底、快速跳转（2026-09-24 接替索引栏）、记录库三个槽、表单流两处、交付页 apply_params、
-词典页 apply_params 三个页签、格式页读图纠错四个槽 + apply_params + 三条 DXF 出口的「没登记」提示、
+词典页 apply_params 三个页签、格式页三条 DXF 出口的「没登记」提示
+（读图纠错四个槽 + apply_params 那一条 2026-09-28 随那一页删掉）、
 接单页 12 个裸 `db.connect()` 的槽 + 3 处「列不出却说没有」（erpf-44 2026-09-15 接手）。
 """
 
@@ -42,6 +43,40 @@ def gate(monkeypatch):
 
     monkeypatch.setattr(db, "connect", refuse)
     return _app
+
+
+#: 这一模块造出来的页面，每条用例跑完当场收掉（见 `_release_pages`）
+_MADE: list = []
+
+
+def _made(page):
+    _MADE.append(page)
+    return page
+
+
+@pytest.fixture(autouse=True)
+def _release_pages():
+    """用完的页面在 Qt 这边当场删干净：等名下的工作线程停下，deleteLater，再立刻处理 DeferredDelete。
+
+    不删就留给 Python 的循环 GC，而 GC 哪一刻触发说不准——2026-09-28 复核实测它在后面别的模块
+    某条用例的 showEvent 里触发，析构一张表时去调 RowMenu.eventFilter，那时 RowMenu 的
+    __dict__ 已被 GC 清空，报 `'RowMenu' object has no attribute '_table'`。
+    光 processEvents 不处理 DeferredDelete，要显式送一遍。
+    """
+    yield
+    if not _MADE:
+        return
+    from PySide6.QtCore import QCoreApplication, QEvent, QThread
+
+    for w in _MADE:
+        try:
+            for t in w.findChildren(QThread):
+                t.wait(30000)
+            w.deleteLater()
+        except RuntimeError:
+            pass            # 已经被 Qt 收掉了
+    _MADE.clear()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 # ---------------------------------------------------------------- 表格右键菜单的兜底
@@ -96,7 +131,7 @@ def test_quick_switcher_says_why_instead_of_nothing_found(gate) -> None:
 def test_kb_save_and_delete_say_why(gate, monkeypatch) -> None:
     from activity.kb_activity import KbActivity
 
-    page = KbActivity()
+    page = _made(KbActivity())
     page._exec_dialogs = False                                     # noqa: SLF001
     page._title.setText("t")                                       # noqa: SLF001
     page._body.setPlainText("b")                                   # noqa: SLF001
@@ -111,7 +146,7 @@ def test_kb_save_and_delete_say_why(gate, monkeypatch) -> None:
 def test_deliver_apply_params_does_not_claim_no_exports(gate) -> None:
     from activity.deliver_activity import DeliverActivity
 
-    page = DeliverActivity()
+    page = _made(DeliverActivity())
     page.refresh()
     said = page.apply_params({})
     assert REASON in said
@@ -128,7 +163,7 @@ def test_deliver_apply_params_does_not_claim_no_exports(gate) -> None:
 def test_dict_apply_params_says_why_per_tab(gate, tab, bad) -> None:
     from activity.dict_activity import DictActivity
 
-    page = DictActivity()
+    page = _made(DictActivity())
     page._exec_dialogs = False                                     # noqa: SLF001
     said = page.apply_params({"tab": tab, "keyword": "充氩气"})
     assert REASON in said, said
@@ -136,21 +171,6 @@ def test_dict_apply_params_says_why_per_tab(gate, tab, bad) -> None:
 
 
 # ---------------------------------------------------------------- 格式页
-
-def test_format_readhints_slots_say_why(gate) -> None:
-    from activity.format_activity import FormatActivity
-
-    page = FormatActivity()
-    page._exec_dialogs = False                                     # noqa: SLF001
-    page.refresh_hints()
-    assert REASON in page._h_hint.text()                           # noqa: SLF001
-    page._h_hint.setText("")                                       # noqa: SLF001
-    page._delete_hints()                                           # noqa: SLF001 - 没选中就早退，不碰库
-    said = page._menu_delete_hints([{"id": 3}])                    # noqa: SLF001
-    assert REASON in said
-    said = page.apply_params({"focus": "readhints"})
-    assert REASON in said and "共 0 条" not in said
-
 
 def test_format_dxf_exports_say_they_were_not_registered(gate, monkeypatch, tmp_path) -> None:
     """连不上库照样能导，但「没登记进档案」得说出来。"""
@@ -160,7 +180,7 @@ def test_format_dxf_exports_say_they_were_not_registered(gate, monkeypatch, tmp_
     out = tmp_path / "x.dxf"
     out.write_bytes(b"0")
     monkeypatch.setattr(ex, "export_underlay_dxf", lambda src, conn=None: (str(out), "描图底已生成"))
-    page = FormatActivity()
+    page = _made(FormatActivity())
     page._exec_dialogs = False                                     # noqa: SLF001
     # 2026-09-16 起按内容判档（用户「不要让后缀影响功能」）：得是一张**真**图片，
     # 一个不存在的 a.png 现在会如实回「找不到文件」——那是对的，但不是这条用例要验的
@@ -224,7 +244,7 @@ def test_chat_page_buttons_say_why(gate, monkeypatch) -> None:
     from activity.chat_activity import ChatActivity
     from bll.store.dbapi import DbUnavailable
 
-    page = ChatActivity()
+    page = _made(ChatActivity())
     page._exec_dialogs = False                                     # noqa: SLF001
 
     class Svc:
@@ -265,7 +285,7 @@ def test_settings_model_group_mentions_the_gate(gate, monkeypatch) -> None:
     monkeypatch.setattr(db, "connection_status", lambda: {
         "engine": "mysql", "cloud": False,
         "reason": "配置指向公司云数据库，但还连不上：" + REASON})
-    page = SettingsActivity()
+    page = _made(SettingsActivity())
     page._exec_dialogs = False                                     # noqa: SLF001
     page._refresh_model()                                          # noqa: SLF001
     from PySide6.QtWidgets import QLabel

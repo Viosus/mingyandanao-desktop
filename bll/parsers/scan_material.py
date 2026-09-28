@@ -11,8 +11,10 @@
   再逐格人工核对，**永远没有「识别直接入库」的路径**；
 - 识别失败返回空表 + 中文 note，不抛（辅助功能不挡主流程）。
 
-读图认知（第 16 条的联动）：`read_hints` 里 confirmed 的条目拼进提示词——
-厂里图纸/单据的私有约定（前缀、颜色标记）教过一次，下次识别就带着这份认知。
+厂里单据的私有约定走公司知识层（知识库「公司知识」里 feature=scan 的页，`_prompt` 末尾接上）。
+原先还有一路：读图纠错页签里人工确认过的 `read_hints` 条目也拼进这份提示词——
+2026-09-28 随读图纠错整个删掉（用户「把读图纠错的整个功能删掉」），共库里那张表留着、
+代码不再读。这是那次删除唯一的行为变化：库里确认过的读图认知从此不再进识别提示词。
 """
 
 from __future__ import annotations
@@ -20,7 +22,6 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 
-from bll.store import dbapi
 from pathlib import Path
 
 from bll.parsers.scan_table import COLUMNS, ScanCell, ScanRow, ScanTable
@@ -44,15 +45,6 @@ def _prompt(conn: sqlite3.Connection | None) -> str:
         "3. 「总计/合计」行照抄，并把 is_total 设为 true；",
         "4. 绝对不许编造编号、尺寸或数量。",
     ]
-    if conn is not None:
-        try:
-            from bll.readhints.library import hints_prompt_block
-
-            block = hints_prompt_block(conn)
-            if block:
-                lines.append(block)
-        except dbapi.Error:
-            pass
     # 公司知识层（2026-09-26）：识图那一族的页。有连接读库、没连接读本机快照；读不到就不接
     try:
         from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge

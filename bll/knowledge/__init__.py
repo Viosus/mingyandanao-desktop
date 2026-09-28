@@ -7,9 +7,11 @@
 （`retrieval.py`，未落）；向量作第三层、按触发条件上。
 
 这一包只管**新的那一层**：随包发的 `config/prompt_knowledge_*.md`（开发者写）+ 公司库表
-`knowledge_pages`（内勤在「知识库 · 公司知识」里改）。既有的三个注入点——转换规矩
-`prompt_doc_format.md`、对话的 `skill_entries`、识图的 `read_hints`——**不经过这里**，
+`knowledge_pages`（内勤在「知识库 · 公司知识」里改）。既有的两个注入点——转换规矩
+`prompt_doc_format.md`、对话的 `skill_entries`——**不经过这里**，
 它们各自的渲染逐字不变、一条不裁；这里只在旁边多接一段，并把两边一起记进回执。
+（原先还有第三个：识图的 `read_hints`，2026-09-28 随读图纠错整个删掉，识图提示词里
+那一段没了，厂里单据的私有约定改在这一层的 feature=scan 页里写。）
 
 模块
 ----

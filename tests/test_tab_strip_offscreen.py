@@ -342,11 +342,16 @@ def test_ctrl_tab_skips_tabs_open_in_a_window_and_says_so_when_none_is_left(win)
 
 
 def test_ctrl_tab_is_handed_to_the_inner_tab_widget_that_has_focus(win) -> None:
-    """整理页里面那排 QTabWidget 本来就认 Ctrl+Tab；焦点在它里面时壳层那颗快捷键把键让给它，
-    不轮外面这排——原先壳层在 ShortcutOverride 那一步先吞掉按键，页内那排从此切不动。"""
+    """资源页进了「当前范围」之后那排 QTabWidget（文件 / 概况 / 更改记录）本来就认 Ctrl+Tab；
+    焦点在它里面时壳层那颗快捷键把键让给它，不轮外面这排——原先壳层在 ShortcutOverride 那一步
+    先吞掉按键，页内那排从此切不动。（2026-09-28 整理页随「读图纠错」删掉只剩一页、没有页内页签了，
+    这条改拿资源页那排来测。）"""
+    win._go("check")  # noqa: SLF001
     win._go("orders")  # noqa: SLF001
-    win._go("format")  # noqa: SLF001
-    inner = win._pages["format"]._tabs  # noqa: SLF001
+    orders = win._pages["orders"]  # noqa: SLF001
+    orders.enter_scope_view()
+    _app.processEvents()
+    inner = orders._folder_tabs  # noqa: SLF001
     assert inner.count() > 1
     inner.setCurrentIndex(0)
     win.activateWindow()
@@ -355,12 +360,13 @@ def test_ctrl_tab_is_handed_to_the_inner_tab_widget_that_has_focus(win) -> None:
     focus = QApplication.focusWidget()
     assert focus is not None and (focus is inner or inner.isAncestorOf(focus))
     win._tab_next_shortcut.activated.emit()  # noqa: SLF001
-    assert win.current_page_key() == "format", "外面这排没动"
+    assert win.current_page_key() == "orders", "外面这排没动"
     assert inner.currentIndex() == 1, "键交给了页内那排"
     win._tab_prev_shortcut.activated.emit()  # noqa: SLF001
-    assert inner.currentIndex() == 0 and win.current_page_key() == "format"
-    # 焦点离开那排之后照旧轮外面的签
-    win._pages["format"].setFocus()  # noqa: SLF001
+    assert inner.currentIndex() == 0 and win.current_page_key() == "orders"
+    # 焦点离开那排之后照旧轮外面的签：资源是最后一签，往后绕回首页
+    assert win.open_tabs() == ["home", "check", "orders"]
+    orders.setFocus()
     inner.clearFocus()
     _app.processEvents()
     win._tab_next_shortcut.activated.emit()  # noqa: SLF001

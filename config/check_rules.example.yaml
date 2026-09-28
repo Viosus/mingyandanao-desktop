@@ -295,7 +295,7 @@ generic:
 #   dict_type = 别的值   → 同义：variant 折到 standard（「超白」=「超白玻璃」）
 #   dict_type = 'is_a'   → 上下位：variant 是 standard 的一种（Low-E → 镀膜玻璃）
 # 词典页上就能增删；**零 DDL**，共库不让加列这条约束天然满足。
-# AI 只能**提议**词条（落成 status='pending'，人点头才生效），同读图词典的闭环。
+# AI 只能**提议**词条（落成 status='pending'，人点头才生效）。
 #
 # 这四项 2026-09-17 才真正接上代码（在此之前**一处也没人读**：关不掉词典、关不掉切段，
 # broader 与 narrower 共用 generic.severity_broader 一个值）。缺省在

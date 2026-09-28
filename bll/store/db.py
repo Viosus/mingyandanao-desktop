@@ -472,10 +472,6 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
-# 读图认知词典（用户反馈第 16 条「各种各样奇怪形状/颜色的标注」）。
-# 与 normalize_dict 同构：变体 → 含义。真实客户图纸有 28 个自选图层名
-# （`!ZN3-玻璃幕墙-4`、`@ZN-型材编号（非打印层）`），那就是绘图室的私有约定，
-# 只能靠这张表一条条教给系统。识别时把 confirmed 的条目拼进视觉提示词。
 _CHECK_DISMISSALS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -484,6 +480,12 @@ CREATE TABLE IF NOT EXISTS {name} (
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
+# 读图认知词典（用户反馈第 16 条「各种各样奇怪形状/颜色的标注」，读图纠错页签的那张表）。
+# **2026-09-28 起代码不再读写**：用户「把读图纠错的整个功能删掉」，`bll/readhints/`、
+# 页签、AI 工具 read_hint_propose 与料单识别提示词里的那一段全删了。表结构**故意留着**
+# （同 `sources` 那张表的先例）：共库上 `erpf_app` 没有 DROP 权，已装的 0.9.0 客户端
+# 仍在 `verify_schema` 里要它、也还在往里写；从 `_TABLES` 拿掉还会改 SCHEMA_STAMP 与
+# `--print-ddl` / `--print-grants` / 迁移拷贝。库里的行是用户数据，一行都别删。
 _READ_HINTS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -500,8 +502,8 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 # ⚠ read_hints.status 的建表默认值是 'confirmed'（历史失误，真库的表已按此建出，
-# _ensure_columns 改不了默认值）。**写入口（bll/readhints/library.py）必须显式传
-# status**，绝不依赖默认值——否则 AI 提议的条目会静默变成已确认直接进提示词。
+# _ensure_columns 改不了默认值）。2026-09-28 起本仓没有写入口了；哪天要恢复写入，
+# 必须显式传 status，绝不依赖默认值。
 
 # 变更日志（2026-09-07 用户第 6 条「更改记录查看（log）」）：订单与文件的所有变动各记一行，
 # 谁（登录账号@机器）、何时、对哪单、动了什么、改前改后。只追加不改不删；界面「更改记录」页签按单号看。

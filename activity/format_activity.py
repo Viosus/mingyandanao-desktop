@@ -1,7 +1,11 @@
-"""格式页：手写 / 拍照 / 扫描的料单 → 识别 → 自检 → 逐格人工核对 → 存为本单料单（第 11 条），
-外加「读图纠错」——把图纸画出来、按图层点亮，教系统认识本厂图纸的私有约定（第 16 条）。
+"""格式页（侧栏上叫「整理」）：手写 / 拍照 / 扫描的料单 → 识别 → 自检 → 逐格人工核对
+→ 存为本单料单（第 11 条），以及各种文件之间转格式。
 
-第二个业务阶段（接单 → **格式** → 核对 → …）的承载页。两个子页签：
+第二个业务阶段（接单 → **格式** → 核对 → …）的承载页。**只有一页，没有子页签**
+（2026-09-28 用户「把读图纠错的整个功能删掉，现在完全不需要这个功能了」：原先的第二个
+子页签「读图纠错」——把 DXF 画出来、按图层点亮、人工给图层写含义进 read_hints 词典、
+确认过的拼进料单识别提示词——连同 `bll/readhints/`、`bll/dwg/geometry.py`、
+`ui/widgets/dxf_view.py` 整个删掉；页签容器随之拿掉，转换那一页直接摆在页面上）。
 
 - **料单转换**：把手写 / 拍照 / 扫描（PDF 第一页）的料单交给视觉模型识别成表 → 七类硬约束自检
   （bll/parsers/scan_selfcheck）→ 原图在左、表格在右逐格核对改错 → 勾选无误的行 → 转格式。
@@ -40,23 +44,18 @@
   收掉——话不丢，挪进框与「确认转换」的悬停提示；提示条只剩为什么转不了 / 转出来什么 / 进行到哪。
   「转成什么格式」那行标题**留着**（它是功能标签，提示条上那几句「在「转成什么格式」里选…」指的就是它）。
   小窗还东西之前 `set_compact_chrome(False)` 逐项放回。
-  拖一份 DWG/DXF 进来**不再自动跳到「读图纠错」页签**（2026-09-15）：文件是人放进转格式
-  那个框的，把人甩到另一个页签会让他以为自己点错了；图照旧读进去，那边要用。
-
-- **读图纠错**：打开一张 DXF（DWG 经 CAD 通道先转），图画在左边，右边列本图的图层：点哪一层
-  哪一层亮、其余压暗；含义在清单里双击填、进读图词典（read_hints，pending → confirmed 闭环）；
-  confirmed 的认知会拼进读图提示词。**这一步没有 AI 参与**——是人教系统，系统绝不猜（铁律 3），
-  页面明白写出读到了什么（图号 / 文字 / 块）、教过的层有几个。
+  拖一份 DWG/DXF 进来只是收进框（2026-09-28 起落框不再在后台先读一遍图），
+  转 Excel / PDF / 图片 / DXF 各自经 `bll/dwg/service` 转换读图（有缓存）。
 
 2026-09-08 用户三条意见后的重做：
 - 「AI 识别不仅要做图纸的，也要做料单的，有些料单是手写的」：识别本来就在这一页，但产物只能
   导到导出目录、与订单无关，接单页那一单还是没有料单——现在识别件可以从本单文件夹里挑，
   核对完一键存成本单料单，核对页接着跑；扫描件 PDF 也能识别。
-- 「格式界面的操作逻辑要修改」：顶部常显当前单（接单页检索栏锁定的那一单），两个页签都能
+- 「格式界面的操作逻辑要修改」：顶部常显当前单（接单页检索栏锁定的那一单），
   「从本单文件里选」要转的文件，也能拖进来或从电脑上选。
-- 「读图纠错根本看不到图，光分了图层，根本不知道 AI 到底有没有纠错」：见上。
+- （第三条「读图纠错根本看不到图」说的是 2026-09-28 删掉的那个页签。）
 
-识别与读图都跑在 QThread（打视觉模型几秒到几十秒、大图展平也要一两秒，不能卡界面；
+识别与转换都跑在 QThread（打视觉模型几秒到几十秒、大图转换也要十几秒，不能卡界面；
 worker 不碰控件）。
 """
 
@@ -80,7 +79,6 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -95,13 +93,12 @@ log = logging.getLogger(__name__)
 #: 识别表的列 = ScanTable 的列 + 前置的勾选列
 _CHECK_COL = 0
 
-#: **后缀只用来在「从这一单的文件里选」里粗筛文件名，不再决定任何功能能不能用**
+#: **后缀不决定任何功能能不能用**
 #: （2026-09-16 用户「不要让后缀影响功能，就算我没放『料单』的后缀，也要可以正常转格式」）。
-#: 那张列表来自 files 表，绝大多数文件本机没有实体（都在 OSS 上），逐份取回来判内容
-#: 等于把整单下载一遍。真正的判据一律是 `bll/formats/sniff.sniff`，在文件落进框、
-#: 拿得到本体那一刻判一次，结果存在 `self._sniff` 上给格式框的判据用
-#: （`_options_for` / `_convert_blocked`；原先那棵转换树 2026-09-16 已换成下拉）。
-_DRAWING_SUFFIXES = (".dxf", ".dwg")
+#: 判据一律是 `bll/formats/sniff.sniff`，在文件落进框、拿得到本体那一刻判一次，
+#: 结果存在 `self._sniff` 上给格式框的判据用（`_options_for` / `_convert_blocked`）。
+#: 原先这里还有一个 `_DRAWING_SUFFIXES`，只给读图纠错页签粗筛本单文件用，2026-09-28 随那一页删掉。
+
 
 def _shrinkable(combo) -> None:
     """让下拉能跟着栏位缩窄。
@@ -220,10 +217,6 @@ _PURPOSE_TEXT = (
     "在资源页「导入资料」直接入库；手写、拍照、扫描件先点「按料单识别」，识别出来的一律不自动入库："
     "点「存为本单料单」会先弹逐格核对窗，勾上没问题的行才存。图片转 CAD 只能出描图底与描线参考稿。"
 )
-
-#: 本图图层表的列
-_LAYER_COLS = ("显示", "图层", "实体数", "含义（双击填写）", "状态")
-_LAYER_SHOW, _LAYER_NAME, _LAYER_COUNT, _LAYER_MEANING, _LAYER_STATUS = range(5)
 
 
 class _RecognizeWorker(QThread):
@@ -422,79 +415,6 @@ class _SheetIndexWorker(QThread):
         self.done.emit(path, said)
 
 
-class _DrawingWorker(QThread):
-    """读一张图纸：DWG 先转 DXF → 图层对词典（survey）→ 摊几何 → 读文字/图号。不碰控件。"""
-
-    done = Signal(object, str)      # (payload dict | None, 中文错误)
-
-    def __init__(self, path: str, parent=None) -> None:
-        super().__init__(parent)
-        self._path = path
-
-    def run(self) -> None:  # noqa: D102
-        payload = {"source": self._path, "dxf": "", "thumbnail": "", "survey": None,
-                   "geometry": None, "doc": None, "said": ""}
-        try:
-            src = Path(self._path)
-            if src.suffix.lower() == ".dwg":
-                from bll.dwg.channels import DwgChannelError
-                from bll.dwg.service import _cache_root, channel_hint, convert_dwg_to_dxf
-                from bll.dwg.thumbnails import extract_dwg_thumbnail
-
-                try:
-                    payload["dxf"] = str(convert_dwg_to_dxf(src))
-                except (DwgChannelError, OSError) as exc:
-                    thumb = extract_dwg_thumbnail(src, _cache_root() / "thumbs" / f"{src.stem}.png")
-                    payload["thumbnail"] = thumb or ""
-                    # 原因在前；往哪儿指按通道现状说（2026-09-22 用户「说是要配通道，但是通道已经有了」：
-                    # 那次是转换器对这份图吐了半截文件，通道是通的，一句「配好 CAD 通道」把人指错了地方）
-                    payload["said"] = (f"{exc}　" if str(exc) else "") + (
-                        "这张 DWG 没转成 DXF，只能看内嵌缩略图，图层读不出来。"
-                        if thumb else
-                        "这张 DWG 没转成 DXF，也没有内嵌缩略图。") + channel_hint()
-                    self.done.emit(payload, "")
-                    return
-            else:
-                payload["dxf"] = str(src)
-
-            from bll.dwg.dxf_reader import read_dxf
-            from bll.dwg.geometry import extract_geometry
-            from bll.readhints.survey import record_survey, survey_dxf
-            from bll.store import db
-
-            try:
-                conn = db.connect()
-            except OSError as exc:
-                # 没登录时原先落进「读图时出错了，请重试」（2026-09-15）
-                self.done.emit(None, f"打不开数据库，没法读图：{exc}")
-                return
-            try:
-                survey = survey_dxf(conn, payload["dxf"])
-                said = survey.note
-                if survey.unknown:
-                    said += "　" + record_survey(conn, survey)
-            finally:
-                conn.close()
-            payload["survey"] = survey
-            from bll.dwg.service import conversion_notes
-
-            # 转换器留下的报告（哪几处实体转换失败）要说在明处：有图不等于图是全的（2026-09-22）
-            for note in conversion_notes(payload["dxf"]):
-                said = (said + "　" if said else "") + note
-            payload["said"] = said
-            payload["geometry"] = extract_geometry(payload["dxf"])
-            try:
-                payload["doc"] = read_dxf(payload["dxf"])
-            except ValueError:
-                payload["doc"] = None
-            self.done.emit(payload, "")
-        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
-
-            print(f"[format] 读图异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit(None, "读图时出错了，请重试；若反复出现请联系管理员")
-
-
 class FormatActivity(PageDragFeedback, PageActivity):
     page_key = "format"
     theme_key = "order"
@@ -510,9 +430,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         #: 判据只此一处：`_idle_text` / `_refresh_confirm_state` / `_sync_convert_choices` 都看它。
         self._compact = False
         self._worker: _RecognizeWorker | None = None
-        self._drawing_worker: _DrawingWorker | None = None
         self._export_worker: _ExportWorker | None = None
-        self._drawing: dict | None = None
         self._source_path = ""
         #: 框里的**全部**文件（2026-09-18 用户「那就改成接受多份转」）。
         #: `_source_path` 仍然是「主文件」= 最后放进来的那一份，图纸 / 料单识别 /
@@ -534,14 +452,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         #: 这一单的文件里选一遍」才拿得回 id，存为本单料单那一步就按路径回标、必落空。
         #: 键按 `_pkey` 归一（框里存的是反斜杠，文件对话框给的是正斜杠）。
         self._file_ids: dict[str, int] = {}
-        #: 最近一次开库失败的原因（空串 = 上次开成了），apply_params 据此对 AI 说实话
-        self._db_why = ""
         #: 这份识别件人逐格核对过没有（存的是核对过的那份文件路径）。同一份核对一次，
         #: 接着转第二种格式不再重复弹核对窗
         self._reviewed_for = ""
         #: `open_path` 自己往左框里塞文件那一下，别让框的 changed 再走一遍（会重复识别）
         self._filling_box = False
-        self._layer_rows: list[dict] = []
         #: 离屏测试把它置 False，跳过真正 exec 的模态框（约定同 activity/check_activity.py）
         self._exec_dialogs = True
         self._sheet_worker = None
@@ -551,7 +466,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._pending_scale = None
 
         layout = QVBoxLayout(self)
-        # 左右留白从 24 收到 12（2026-09-16）：页面的最小宽度 = 页签(562) + 左右留白，
+        # 左右留白从 24 收到 12（2026-09-16）：页面的最小宽度 = 转换那一页(约 560) + 左右留白，
         # 24 的时候是 610，超过外壳给工作区的下限，一开对话栏三栏就互相压住。
         # 上下不动，看着还是一样的。
         layout.setContentsMargins(12, 20, 12, 20)
@@ -568,22 +483,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         head.addWidget(self._ctx_label)
         layout.addLayout(head)
 
-        self._tabs = QTabWidget()
-        self._tabs.addTab(self._build_convert_tab(), "料单转换")
-        self._tabs.addTab(self._build_readhints_tab(), "读图纠错")
-        # **页签容器的最小宽度取两页里大的那个**——「读图纠错」那页里有一根左右分栏，
-        # 它自己要 670px，于是把常用的「料单转换」也一起卡住：一开对话栏（外壳只给工作区
-        # 560px）三栏就互相压在一起，正是用户 2026-09-16 报的「ui 有重叠」。
-        # 明确允许它缩：窄的时候读图那页会挤（人可以拖分隔条或收起对话栏），
-        # 但不该让一个次要页签把主页面挤坏。
-        # **横向尺寸策略必须设成 Ignored，光 setMinimumWidth(0) 没用**：Qt 的 qSmartMinSize
-        # 里 minimumSize 只会**抬高**下限，设成 0 与「没设过」没有区别；只有 Ignored 这一档
-        # 才真的让它按给多少用多少。
-        from PySide6.QtWidgets import QSizePolicy
-
-        hints = self._tabs.widget(1)
-        hints.setSizePolicy(QSizePolicy.Policy.Ignored, hints.sizePolicy().verticalPolicy())
-        layout.addWidget(self._tabs, stretch=1)
+        # 2026-09-28 用户「把读图纠错的整个功能删掉」：原先这里是一个两页签的 QTabWidget
+        # （料单转换 / 读图纠错），第二页删掉之后只剩一页，页签容器一并拿掉，
+        # 转换那一页直接摆进来。`_convert_page` 是它的句柄（测试量宽度用）。
+        self._convert_page = self._build_convert_tab()
+        layout.addWidget(self._convert_page, stretch=1)
         wire_button_cursors(self)
         self.setAcceptDrops(True)
         self._sync_context()
@@ -604,7 +508,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._ctx_label.setText(text)
 
     def _order_files(self, which: str) -> tuple[list[dict], str]:
-        """当前单名下可转的文件：which='scan' 给料单识别（图片 / PDF），'drawing' 给读图（DXF / DWG）。
+        """当前单名下可转的文件（这一单名下的每一份都列，不按后缀筛）。
+
+        `which`（'scan' / 'any'）留在签名里，这里不按它筛。原先还有一个 'drawing'
+        只列 DXF / DWG，给读图纠错页签用，2026-09-28 那一页整个删了。
 
         返回 (文件行, 为什么列不出来)。**空列表不等于「没有文件」**——2026-09-15 起公司库要登录
         才连（`db.company_db_login_gate`），没登录时 `db.connect()` 抛 DbUnavailable，原先这里
@@ -628,19 +535,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 " WHERE order_id = ? ORDER BY id DESC", (int(oid),))]
         finally:
             conn.close()
-        wanted = {"drawing": _DRAWING_SUFFIXES}.get(which)
-        out = []
         for r in rows:
-            name = Path(str(r.get("archive_path") or r.get("src_path") or "")).name
-            # which == "any"：不按后缀筛，左栏要能放这一单名下的任何一份文件
-            if wanted is None or Path(name).suffix.lower() in wanted:
-                r["name"] = name
-                out.append(r)
-        return out, ""
+            r["name"] = Path(str(r.get("archive_path") or r.get("src_path") or "")).name
+        return rows, ""
 
     def _choose_order_file(self, which: str) -> None:
         ctx = self.order_context()
-        hint = self._hint if which != "drawing" else self._h_hint
+        hint = self._hint
         if ctx.get("order_id") is None:
             hint.setText("还没有锁定合同号：先到资源页点中那一单（或在检索栏填上合同号），这里才知道该看哪个文件夹。")
             return
@@ -650,8 +551,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             hint.setText(why)
             return
         if not rows:
-            what = {"scan": "图片或扫描件 PDF 料单",
-                    "drawing": "DXF / DWG 图纸"}.get(which, "文件")
+            what = {"scan": "图片或扫描件 PDF 料单"}.get(which, "文件")
             hint.setText(f"合同号「{ctx.get('order_no') or ''}」的文件夹里还没有{what}。"
                          "先在资源页把文件拖到这一单的卡片上（或点顶栏的「导入资料」图标）。")
             return
@@ -679,18 +579,18 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._fetch_order_file(rows[lst.currentRow()], which)
 
     def _fetch_order_file(self, row: dict, which: str) -> str:
-        """把库里这一条文件取回本机（只在云上的要先下载）再放进框 / 读图。返回中文一句话。
+        """把库里这一条文件取回本机（只在云上的要先下载）再放进框。返回中文一句话。
 
         2026-09-27 #13b：下载跑在 `activity/upload_tasks.UploadTask`（后台线程）上，字节进度交给
         底栏的进度圈——原先 `best_path` 在界面线程上下载，一份大图纸那几秒钟就是「点了没反应」。
         取件口径仍是 `blobs.materialize` 那一处（`files_open.best_path` 只是给它开库的壳），
-        这里用任务手上的 conn 直接调它。取回来了才 `open_path` / `load_drawing`（界面线程）。
+        这里用任务手上的 conn 直接调它。取回来了才 `open_path`（界面线程）。
         真在线程上跑时立刻返回「正在取回」并写进提示条；`upload_tasks.SYNC` 当场跑完时返回的是
         取回之后那句话。
         """
         from activity import upload_tasks
 
-        hint = self._hint if which != "drawing" else self._h_hint
+        hint = self._hint
         row = dict(row)
         name = str(row.get("name") or Path(str(row.get("src_path") or "")).name or "")
         fid = int(row["id"]) if row.get("id") is not None else None
@@ -711,9 +611,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
             if not path:                           # 没跑成时 path 是 []（run_task 的口径）
                 said = note or "这份文件已经不在了。"
                 hint.setText(said)
-            elif which == "drawing":
-                self.load_drawing(path)
-                said = self._h_hint.text()
             else:
                 # 云端取回的文件本机叫哈希名，把库里登记的原名带给框与提示条
                 said = str(self.open_path(path, name=name, file_id=fid) or "")
@@ -792,7 +689,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._file_ids = {k: v for k, v in self._file_ids.items() if k in keep}
 
     def _accept_source(self, path: str, name: str = "", file_id: int | None = None) -> str:
-        """**按内容**分流：图纸顺带读进「读图纠错」，只有真扫描件才进料单识别。返回中文说明。
+        """**按内容**分流：只有真扫描件才进料单识别。返回中文说明。
 
         2026-09-16 用户「不要让后缀影响功能，就算我没放『料单』的后缀，也要可以正常转格式」。
         在此之前这里按后缀判，`.pdf` 在 `_SCAN_SUFFIXES` 里，于是**任何 PDF 一落进框就被自动
@@ -814,9 +711,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._sniff = sniff(path)
         shown = self._source_name
         if self._sniff.kind == "drawing":
-            # 2026-09-15 起**不再自动跳到「读图纠错」页签**：文件是人放进转格式那个框的，
-            # 把人甩到另一个页签上，他会以为自己点错了。图仍然读进去（那边要用），
-            # 但眼睛留在这一页——「图纸文字清单」这条转换就在这儿。
             self._source_path = path
             self._table_data = None
             self._reviewed_for = ""
@@ -825,14 +719,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # ——于是拖一份 DWG 进来，整棵树恒灰、每一条的理由都是「先选一份文件」。
             # 以前没人发现，是因为在此之前没有任何一条转换是吃图纸的。
             self._show_source(path)
-            self.load_drawing(path)
-            # 说框的名字、不说它在左边（小浮层里这三个框是竖着摆的）；
-            # 「读图纠错」那一页签**只有整页上才有**，浮层里指过去等于指了个不存在的地方，
-            # 所以那句改成「到格式页」（2026-09-23 对抗式复核点出来的）
-            return (f"{shown} 已收进「要转的文件」那个框，正在读它的图层与文字。"
-                    "选「转 Excel」出玻璃清单 / 每张小图 / 图号对照（加工图与编号图可以一起放）；"
-                    "选「转 PDF」按小图分页画出来；要教系统认图层，到整理页的「读图纠错」页签。")
-        self._tabs.setCurrentIndex(0)
+            # 2026-09-28 起落框不再在后台先读一遍图（那是给读图纠错页签用的，整个删了）：
+            # 转 Excel / PDF / 图片 / DXF 各自经 `bll/dwg/service` 转换并读图（有缓存）。
+            # 这句只说结果，不接「选哪一条、到哪一页」（2026-09-28 用户「提示全部删掉」）。
+            return f"{shown} 是{self._sniff.zh}，已收进「要转的文件」那个框。"
         kind = self._sniff.kind
         if kind in ("sheet", "csv"):
             # Excel / CSV 是逐格读出来的（代码解析，毫秒级、零 token），落框就读没有代价
@@ -873,7 +763,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._hint.setText(said)
         return said
 
-    # ------------------------------------------------------------ 料单转换页签
+    # ------------------------------------------------------------ 转换那一页（原「料单转换」页签）
 
     def _build_convert_tab(self) -> QWidget:
         """三个框：左边放文件、中间确认 + 选格式、右边是转出来的文件（2026-09-15 用户重做）。
@@ -2787,458 +2677,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if path:
             self.notify_stage_changed()
 
-    # ------------------------------------------------------------ 读图纠错页签
-
-    def _build_readhints_tab(self) -> QWidget:
-        from ui.widgets.dxf_view import DxfView
-
-        page = QWidget()
-        v = QVBoxLayout(page)
-        v.setSpacing(8)
-
-        bar = QHBoxLayout()
-        scan = QPushButton("打开图纸（DXF / DWG）")
-        set_btn_role(scan, "primary")
-        scan.setToolTip("把图画出来、列出图层；词典里还没有的图层记成待确认，逐条教给系统")
-        scan.clicked.connect(self._pick_dxf)
-        bar.addWidget(scan)
-        from_order = QPushButton("从本单文件里选")
-        set_btn_role(from_order, "ghost")
-        from_order.setToolTip("在当前单的文件夹里挑一张图纸")
-        from_order.clicked.connect(lambda: self._choose_order_file("drawing"))
-        bar.addWidget(from_order)
-        all_layers = QPushButton("全部图层")
-        set_btn_role(all_layers, "ghost")
-        all_layers.setToolTip("取消点亮，所有图层恢复原色")
-        all_layers.clicked.connect(self._show_all_layers)
-        bar.addWidget(all_layers)
-        fit = QPushButton("适应窗口")
-        set_btn_role(fit, "ghost")
-        fit.clicked.connect(lambda: self._view.fit())
-        bar.addWidget(fit)
-        bar.addStretch()
-        confirm = QPushButton("确认选中")
-        set_btn_role(confirm, "ghost")
-        confirm.setToolTip("词典表里选中的条目标为已确认，之后读图就按这个含义认")
-        confirm.clicked.connect(self._confirm_hints)
-        delete = QPushButton("删除选中")
-        set_btn_role(delete, "fail")
-        delete.clicked.connect(self._delete_hints)
-        for w in (confirm, delete):
-            bar.addWidget(w)
-        v.addLayout(bar)
-
-        split = QSplitter(Qt.Orientation.Horizontal)
-        # 2026-09-16：允许折叠、两边都能压到很窄。**页面的最小宽度是两个页签里大的那个**，
-        # 而这根分栏原先把「读图纠错」顶到 670px，于是连「料单转换」那一页都跟着缩不下去，
-        # 一开对话栏（外壳只给工作区 560px）内容就互相压住——用户报的「ui 有重叠」。
-        # 窄的时候人可以自己把分隔条拖开，但不能因为它而让整页挤坏。
-        split.setChildrenCollapsible(True)
-        # 左：图（2026-09-08 用户「根本看不到图」）
-        self._view = DxfView()
-        self._view.setMinimumWidth(0)
-        self._view.setToolTip("滚轮缩放，按住拖动；右边点一层，这一层就亮、其余压暗")
-        split.addWidget(self._view)
-
-        right = QSplitter(Qt.Orientation.Vertical)
-        right.setChildrenCollapsible(True)
-        right.setMinimumWidth(0)
-        # 右上：本图的图层清单（点亮 / 显示 / 填含义）
-        top = QWidget()
-        tv = QVBoxLayout(top)
-        tv.setContentsMargins(0, 0, 0, 0)
-        tv.setSpacing(4)
-        # 开页时空着；读完一张图之后写结果（共几层、几个已确认）——`_fill_layer_table`。
-        # 「点一行 = 图上只亮这一层」那类怎么用的话进表的 tooltip（2026-09-25 备注全砍）
-        self._layer_note = QLabel("")
-        self._layer_note.setProperty("class", "infoText")
-        self._layer_note.setWordWrap(True)
-        tv.addWidget(self._layer_note)
-        self._layer_table = QTableWidget(0, len(_LAYER_COLS))
-        self._layer_table.setHorizontalHeaderLabels(_LAYER_COLS)
-        self._layer_table.setToolTip("本图的图层：点一行 = 图上只亮这一层；「含义」列双击填写")
-        self._layer_table.verticalHeader().setVisible(False)
-        self._layer_table.setAlternatingRowColors(True)
-        self._layer_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._layer_table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
-        self._layer_table.horizontalHeader().setStretchLastSection(True)
-        self._layer_table.itemSelectionChanged.connect(self._on_layer_selection)
-        self._layer_table.itemChanged.connect(self._on_layer_item_changed)
-        mark_table(self._layer_table)
-        from ui.widgets.table_menu import install_row_menu
-
-        l_menu = install_row_menu(
-            self._layer_table, kind="read_hint", label="图层",
-            row_getter=lambda i: self._layer_rows[i] if 0 <= i < len(self._layer_rows) else None,
-            on_result=lambda t: self._h_hint.setText(t))
-        l_menu.ask_ai.connect(self.ask_ai)
-        tv.addWidget(self._layer_table, stretch=1)
-        self._digest = QLabel("")
-        self._digest.setProperty("class", "infoText")
-        self._digest.setWordWrap(True)
-        self._digest.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        tv.addWidget(self._digest)
-        right.addWidget(top)
-
-        # 右下：读图词典（全局）
-        bottom = QWidget()
-        bv = QVBoxLayout(bottom)
-        bv.setContentsMargins(0, 0, 0, 0)
-        bv.setSpacing(4)
-        # 只留名字，说明进 tooltip（2026-09-25 用户拍板：常驻的备注全砍）。
-        # 短了之后也不会把整页的最小宽度顶上去——页面的最小宽度是两个页签里大的那个，
-        # 而外壳给工作区的下限只有 600px，顶上去就会在开对话栏时内容互相压住（2026-09-16）
-        dict_note = QLabel("读图词典")
-        dict_note.setProperty("class", "infoText")
-        dict_note.setWordWrap(True)
-        dict_tip = "所有图纸共用；含义双击填，「确认选中」后才用于读图"
-        dict_note.setToolTip(dict_tip)
-        bv.addWidget(dict_note)
-        self._h_table = QTableWidget(0, 6)
-        self._h_table.setHorizontalHeaderLabels(
-            ("编号", "类型", "模式", "含义（双击填写）", "状态", "出现次数"))
-        self._h_table.setToolTip(dict_tip)
-        self._h_table.verticalHeader().setVisible(False)
-        self._h_table.setAlternatingRowColors(True)
-        self._h_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._h_table.horizontalHeader().setStretchLastSection(True)
-        self._h_table.itemChanged.connect(self._on_hint_edited)
-        mark_table(self._h_table)
-        h_menu = install_row_menu(
-            self._h_table, kind="read_hint", label="读图认知",
-            row_getter=lambda i: (getattr(self, "_h_rows", []) or [None] * (i + 1))[i]
-                                  if 0 <= i < len(getattr(self, "_h_rows", [])) else None,
-            on_delete=self._menu_delete_hints,
-            on_result=lambda t: self._h_hint.setText(t))
-        h_menu.ask_ai.connect(self.ask_ai)
-        bv.addWidget(self._h_table, stretch=1)
-        right.addWidget(bottom)
-        right.setStretchFactor(0, 3)
-        right.setStretchFactor(1, 2)
-        split.addWidget(right)
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 2)
-        v.addWidget(split, stretch=1)
-
-        self._h_hint = QLabel(
-            "客户图纸里的图层名、颜色号是绘图室的私有约定（如「!ZN3-玻璃幕墙-4」）。"
-            "打开一张图，点右边的某一层，图上就只亮这一层——看清它是玻璃、副框还是辅助线，"
-            "把含义填进去。这里没有 AI 参与：是人教系统，系统不猜。")
-        self._h_hint.setProperty("class", "infoText")
-        self._h_hint.setWordWrap(True)
-        self._h_busy = BusyHintRow(self._h_hint)
-        v.addWidget(self._h_busy)
-        return page
-
-    def _pick_dxf(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self.dialog_parent(), "选择图纸", "", "图纸 (*.dxf *.dwg);;所有文件 (*)")
-        if path:
-            self.load_drawing(path)
-
-    def load_drawing(self, path: str) -> None:
-        """读一张图纸（后台线程）：画图 + 图层清单 + 词典对照 + 读到了什么。"""
-        if self._drawing_worker is not None:
-            self._h_hint.setText("上一张图还在读，等它出来再开下一张。")
-            return
-        if Path(path).suffix.lower() == ".dwg":
-            self._h_hint.setText(f"正在读 {Path(path).name}……DWG 第一次要先经转换器转成 DXF，"
-                                 "大图可能要半分钟（转过一次后有缓存）。")
-        else:
-            self._h_hint.setText(f"正在读 {Path(path).name}……大图要一两秒。")
-        self._h_busy.set_busy(True)
-        self._drawing_worker = _DrawingWorker(path, self)
-        self._drawing_worker.done.connect(self._on_drawing_read)
-        self._drawing_worker.finished.connect(self._clear_drawing_worker)
-        self._drawing_worker.start()
-
-    def _survey_path(self, path: str) -> None:
-        """旧入口名（AI 跳转 / 测试用）：同 load_drawing。"""
-        self.load_drawing(path)
-
-    def _clear_drawing_worker(self) -> None:
-        self._drawing_worker = None
-        self._h_busy.set_busy(False)
+    # ------------------------------------------------------------ 杂项
 
     def wait_workers(self, timeout_ms: int = 30000) -> None:
-        """等后台识别 / 读图跑完并把结果送进界面（离屏测试用；界面上不需要调）。"""
-        for w in (self._worker, self._drawing_worker, self._export_worker):
+        """等后台识别 / 转换跑完并把结果送进界面（离屏测试用；界面上不需要调）。"""
+        for w in (self._worker, self._export_worker):
             if w is not None:
                 w.wait(timeout_ms)
         app = QApplication.instance()
         if app is not None:
             for _ in range(3):
                 app.processEvents()
-
-    def _on_drawing_read(self, payload, err: str) -> None:
-        if payload is None:
-            self._h_hint.setText(err or "读图失败")
-            return
-        self._drawing = payload
-        geom = payload.get("geometry")
-        if geom is not None and geom.ok:
-            self._view.load_geometry(geom)
-        elif payload.get("thumbnail"):
-            self._view.load_image(payload["thumbnail"])
-        else:
-            self._view.clear()
-        self.refresh_hints()
-        self._fill_layer_table()
-        self._fill_digest()
-        said = payload.get("said") or ""
-        if geom is not None and geom.note and geom.ok:
-            said = (said + "　" if said else "") + geom.note
-        # 核对页跳过来时带的图号：图画完了才挪得过去（2026-09-14）
-        want = getattr(self, "_pending_drawing_no", "")
-        if want:
-            self._pending_drawing_no = ""
-            _found, note = self._view.center_on_text(want)
-            if note:
-                said = (said + "　" if said else "") + note
-        self._h_hint.setText(said or "已读入。")
-
-    def _hint_index(self) -> dict[tuple[str, str], dict]:
-        return {(r["hint_type"], r["pattern"]): r for r in getattr(self, "_h_rows", [])}
-
-    def _fill_layer_table(self) -> None:
-        from bll.readhints.library import STATUS_ZH
-
-        payload = self._drawing or {}
-        survey = payload.get("survey")
-        geom = payload.get("geometry")
-        index = self._hint_index()
-        rows: list[dict] = []
-        if survey is not None:
-            for item in survey.items:
-                hint = index.get(("layer", item.pattern))
-                lg = geom.layers.get(item.pattern) if geom is not None else None
-                rows.append({
-                    "hint_type": "layer", "pattern": item.pattern, "count": item.count,
-                    "id": hint["id"] if hint else None,
-                    "meaning": (hint["meaning"] if hint else item.meaning) or "",
-                    "status": (hint["status"] if hint else ("confirmed" if item.meaning else "")),
-                    "note": item.note,
-                    "off": bool(lg.off) if lg is not None else False,
-                    "drawn": bool(lg is not None and (lg.polylines or lg.texts)),
-                })
-        self._layer_rows = rows
-        table = self._layer_table
-        table.blockSignals(True)
-        try:
-            table.setRowCount(len(rows))
-            for i, r in enumerate(rows):
-                show = QTableWidgetItem()
-                show.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-                visible = self._view.is_layer_visible(r["pattern"]) if r["drawn"] else False
-                show.setCheckState(Qt.CheckState.Checked if visible else Qt.CheckState.Unchecked)
-                if r["off"]:
-                    show.setToolTip("原图里这一层是关闭的（负色号），默认不画；勾上可以看")
-                elif not r["drawn"]:
-                    show.setToolTip("这一层在图里没有画得出来的东西")
-                table.setItem(i, _LAYER_SHOW, show)
-                name = QTableWidgetItem(r["pattern"])
-                if r["note"]:
-                    name.setToolTip(r["note"])
-                status = r["status"]
-                status_zh = STATUS_ZH.get(status, status) if status else "没教过"
-                for c, value in ((_LAYER_NAME, name), (_LAYER_COUNT, QTableWidgetItem(str(r["count"]))),
-                                 (_LAYER_MEANING, QTableWidgetItem(r["meaning"])),
-                                 (_LAYER_STATUS, QTableWidgetItem(status_zh))):
-                    item = value
-                    if c != _LAYER_MEANING:
-                        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                    table.setItem(i, c, item)
-            table.resizeColumnsToContents()
-        finally:
-            table.blockSignals(False)
-        n_conf = sum(1 for r in rows if r["status"] == "confirmed")
-        n_pend = sum(1 for r in rows if r["status"] == "pending")
-        n_new = len(rows) - n_conf - n_pend
-        src = Path(str(payload.get("source") or "")).name
-        # 只写结果（怎么用的话在表的 tooltip 里，2026-09-25）
-        self._layer_note.setText(
-            f"本图图层（{src}）：共 {len(rows)} 个，已确认含义 {n_conf} 个、待确认 {n_pend} 个、"
-            f"没教过 {n_new} 个。")
-
-    def _fill_digest(self) -> None:
-        payload = self._drawing or {}
-        doc = payload.get("doc")
-        geom = payload.get("geometry")
-        if doc is None and geom is None:
-            self._digest.setText("")
-            return
-        bits = []
-        if doc is not None:
-            nos = list(doc.drawing_nos)
-            shown = "、".join(nos[:8]) + ("…" if len(nos) > 8 else "")
-            bits.append(f"读到：文字 {len(doc.texts)} 条、块引用 {len(doc.blocks)} 个、"
-                        f"图号 {len(nos)} 个" + (f"（{shown}）" if nos else "（没有认出图号）"))
-        if geom is not None and geom.truncated:
-            bits.append(geom.note)
-        bits.append("读图纠错没有 AI 参与：图层的含义由人在这里填，系统只按确认过的含义认图。")
-        self._digest.setText("　".join(bits))
-
-    def _on_layer_selection(self) -> None:
-        model = self._layer_table.selectionModel()
-        if model is None:
-            return
-        names = {self._layer_rows[ix.row()]["pattern"] for ix in model.selectedRows()
-                 if 0 <= ix.row() < len(self._layer_rows)}
-        self._view.highlight(names)
-
-    def _show_all_layers(self) -> None:
-        self._layer_table.clearSelection()
-        self._view.highlight(None)
-
-    def _on_layer_item_changed(self, item: QTableWidgetItem) -> None:
-        r = item.row()
-        if not (0 <= r < len(self._layer_rows)):
-            return
-        row = self._layer_rows[r]
-        if item.column() == _LAYER_SHOW:
-            self._view.set_layer_visible(row["pattern"], item.checkState() == Qt.CheckState.Checked)
-            return
-        if item.column() != _LAYER_MEANING:
-            return
-        meaning = item.text().strip()
-        from bll.readhints.library import add_hint, update_hint
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._h_hint.setText(f"打不开数据库：{exc}")
-            return
-        try:
-            if row.get("id") is not None:
-                _ok, said = update_hint(conn, int(row["id"]), meaning=meaning)
-            else:
-                src = Path(str((self._drawing or {}).get("source") or "")).name
-                _ok, said = add_hint(conn, "layer", row["pattern"], meaning, scope=src,
-                                     status="pending", source_ref=f"survey:{src}")
-        finally:
-            conn.close()
-        self.refresh_hints()
-        self._fill_layer_table()
-        self._h_hint.setText(said)
-
-    def _open_db(self, hint):
-        """开库；连不上就把原因写到 `hint` 上、记进 `_db_why`、返回 None。
-
-        2026-09-15：公司库要登录才连之后，读图纠错页签里四处 `conn = db.connect()` 没包 try，
-        没登录时点「确认 / 删除」、改「含义」那一格，异常直接从 Qt 槽里抛——「点了没反应」。
-        与词典页同一个小助手（那边同一天同一批修的）。
-        """
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            hint.setText(f"打不开数据库：{exc}")
-            self._db_why = str(exc)
-            return None
-        self._db_why = ""
-        return conn
-
-    def refresh_hints(self) -> None:
-        from bll.readhints.library import HINT_TYPES, STATUS_ZH, list_hints
-
-        conn = self._open_db(self._h_hint)
-        if conn is None:
-            return
-        try:
-            rows = list_hints(conn)
-        finally:
-            conn.close()
-        self._h_rows = rows
-        self._h_table.blockSignals(True)
-        try:
-            self._h_table.setRowCount(len(rows))
-            for i, r in enumerate(rows):
-                values = (str(r["id"]), HINT_TYPES.get(r["hint_type"], r["hint_type"]),
-                          r["pattern"], r["meaning"],
-                          STATUS_ZH.get(r["status"], r["status"]),
-                          str(r["seen_count"]))
-                for c, value in enumerate(values):
-                    item = QTableWidgetItem(str(value))
-                    if c != 3:      # 只有「含义」列可编辑
-                        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                    self._h_table.setItem(i, c, item)
-            self._h_table.resizeColumnsToContents()
-        finally:
-            self._h_table.blockSignals(False)
-
-    def _on_hint_edited(self, item: QTableWidgetItem) -> None:
-        if item.column() != 3:
-            return
-        rows = getattr(self, "_h_rows", [])
-        if not (0 <= item.row() < len(rows)):
-            return
-        from bll.readhints.library import update_hint
-
-        conn = self._open_db(self._h_hint)
-        if conn is None:
-            return
-        try:
-            _ok, said = update_hint(conn, int(rows[item.row()]["id"]),
-                                    meaning=item.text())
-        finally:
-            conn.close()
-        self.refresh_hints()
-        if self._drawing is not None:
-            self._fill_layer_table()
-        self._h_hint.setText(said)
-
-    def _selected_hint_ids(self) -> list[int]:
-        rows = getattr(self, "_h_rows", [])
-        model = self._h_table.selectionModel()
-        sel = model.selectedRows() if model else []
-        ids = [int(rows[ix.row()]["id"]) for ix in sel if 0 <= ix.row() < len(rows)]
-        if ids:
-            return ids
-        # 词典表没选时，看本图图层表选了哪些已入词典的层（同一动作两处都能发起）
-        lmodel = self._layer_table.selectionModel()
-        lsel = lmodel.selectedRows() if lmodel else []
-        return [int(self._layer_rows[ix.row()]["id"]) for ix in lsel
-                if 0 <= ix.row() < len(self._layer_rows)
-                and self._layer_rows[ix.row()].get("id") is not None]
-
-    def _confirm_hints(self) -> None:
-        from bll.readhints.library import confirm_hints
-
-        ids = self._selected_hint_ids()
-        if not ids:
-            self._h_hint.setText("先选中要确认的条目（词典表或本图图层表都行）。")
-            return
-        conn = self._open_db(self._h_hint)
-        if conn is None:
-            return
-        try:
-            said = confirm_hints(conn, ids)
-        finally:
-            conn.close()
-        self.refresh_hints()
-        if self._drawing is not None:
-            self._fill_layer_table()
-        self._h_hint.setText(said)
-
-    def _delete_hints(self) -> None:
-        from bll.readhints.library import delete_hints
-
-        ids = self._selected_hint_ids()
-        if not ids:
-            return
-        conn = self._open_db(self._h_hint)
-        if conn is None:
-            return
-        try:
-            said = delete_hints(conn, ids)
-        finally:
-            conn.close()
-        self.refresh_hints()
-        if self._drawing is not None:
-            self._fill_layer_table()
-        self._h_hint.setText(said)
 
     def _scan_row_dict(self, i: int) -> dict | None:
         table = self._table_data
@@ -3248,27 +2697,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         row = rows[i]
         return {"glass_no": row.get("glass_no"), "index": row.index}
 
-    def _menu_delete_hints(self, rows: list[dict]) -> str:
-        from bll.readhints.library import delete_hints
-
-        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
-        conn = self._open_db(self._h_hint)
-        if conn is None:
-            return self._h_hint.text()
-        try:
-            said = delete_hints(conn, ids)
-        finally:
-            conn.close()
-        self.refresh_hints()
-        if self._drawing is not None:
-            self._fill_layer_table()
-        return said
-
     # ------------------------------------------------------------ 生命周期
 
     def refresh(self) -> None:
         self._sync_context()
-        self.refresh_hints()
 
     def choose_target(self, target: str, option: str = "") -> str:
         """代人选「转成什么格式」与第二个框。成了返回空串；认不得那个目标就说为什么。
@@ -3290,22 +2722,20 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return ""
 
     def apply_params(self, params: dict) -> str:
-        """`drawing_no` 是 2026-09-14 加的：核对页双击一条图纸类发现跳过来，
-        打开这张图并把视野挪到那个图号上（定位不到就如实说，不假装）。
-
-        `paths` / `target` / `option` / `run` 是 2026-09-24 加的：首页「图纸信息提取」那张卡
+        """`paths` / `target` / `option` / `run` 是 2026-09-24 加的：首页「图纸信息提取」那张卡
         把选好的图纸交过来、选好「转 Excel」、直接开跑。**开跑走的是这一页自己的「确认」**
         （`_on_confirm`），`_convert_blocked` 那十道拦截一道不少；拦下了就说为什么、不开跑。
+
+        2026-09-28 删读图纠错时一并拿掉的：`path` + `drawing_no`（核对页双击图纸类发现跳过来、
+        把视野挪到图号上——核对页现在把 DXF 直接交给 CAD 打开，这条路没有调用方了）
+        与 `focus="readhints"`。老调用方传进来的这几样落到最后那句缺省话上。
         """
         focus = str(params.get("focus") or "").strip()
-        path = str(params.get("path") or "").strip()
-        drawing_no = str(params.get("drawing_no") or "").strip()
         many = [str(p) for p in (params.get("paths") or []) if p]
         target = str(params.get("target") or "").strip()
         if many or target:
             from PySide6.QtCore import QTimer
 
-            self._tabs.setCurrentIndex(0)
             # 交过来一批文件**并且要直接开跑**时，框里只能是这一批（2026-09-24 对抗式复核 #1）：
             # 这个框一个会话里一直留着人放过的文件（那是正常用法），`open_paths` 又只会往里加——
             # 于是框里原先有一份合同 PDF 时，首页「图纸信息提取」交过来的图纸被并在它后面，
@@ -3337,20 +2767,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 QTimer.singleShot(0, self._on_confirm)
                 said = (f"{said}　已经开始转，进度写在下面的提示条里。").strip()
             return said
-        if path:
-            # 读图跑在 QThread 里，`open_path` 返回时图还没画出来——**定位要等读完**，
-            # 当场调 center_on_text 必然落空（2026-09-14 踩到）
-            if drawing_no and Path(path).suffix.lower() in _DRAWING_SUFFIXES:
-                self._pending_drawing_no = drawing_no
-            return self.open_path(path)
         if focus == "pick_order_file":
-            # 接单页「导出订单/合同」跳过来（2026-09-20 用户拍板）：落到「料单转换」那一页签，
+            # 接单页「导出订单/合同」跳过来（2026-09-20 用户拍板）：
             # 把「从这一单的文件里选（含云端）」**直接端出来**——人在接单页已经表达过
             # 「要出这一单的单据」，到了这儿再叫他点一次框、再从菜单里挑一次，就是让他
             # 把同一件事说两遍。
             from PySide6.QtCore import QTimer
 
-            self._tabs.setCurrentIndex(0)
             ctx = self.order_context()
             if ctx.get("order_id") is None:
                 # 这一句和接单页那边说的是同一件事，但**指路不同**：那边人还在能填的地方，
@@ -3370,16 +2793,4 @@ class FormatActivity(PageDragFeedback, PageActivity):
                     "选一份，再在「导出 Excel 的格式」里选出订单 / 合同 / 明细 / 对账单哪一种。")
             self._hint.setText(said)
             return said
-        if focus == "readhints":
-            self._tabs.setCurrentIndex(1)
-            self.refresh_hints()
-            if self._db_why:
-                # 回给 AI 的话：库没打开时「共 0 条读图认知」是假话（2026-09-15）
-                return f"已打开整理页的「读图纠错」，但列不出内容：打不开数据库——{self._db_why}"
-            n = self._h_table.rowCount()
-            pending = sum(1 for r in getattr(self, "_h_rows", [])
-                          if r.get("status") == "pending")
-            return (f"已打开整理页的「读图纠错」，共 {n} 条读图认知"
-                    + (f"，其中 {pending} 条待确认" if pending else "") + "。")
-        self._tabs.setCurrentIndex(0)
         return "已打开「整理」页——手写 / 拍照 / 扫描的料单在这里识别、核对、存为本单料单。"

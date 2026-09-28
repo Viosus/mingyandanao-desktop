@@ -1,8 +1,7 @@
 """格式页 2026-09-08 重做的离屏闭环（用户三条：料单也要 AI 识别 / 格式页操作逻辑 / 读图看得到图）。
 
-- 顶部常显当前单，两个页签「料单转换 / 读图纠错」；
-- 「从本单文件里选」只列当前单名下、这一页签认得的文件；
-- 读图：图画进视图、本图图层表能点亮 / 显示关闭层 / 填含义进词典，摘要写出读到了什么；
+- 顶部常显当前单；页面只有一页，没有子页签（2026-09-28 读图纠错整个删掉之后）；
+- 「从本单文件里选」列当前单名下的全部文件；
 - 料单：核对完「存为本单料单」→ xlsx 落单号文件夹 + material_lines 入库 + 档案挂单 + 变更日志；
   没锁定单号如实拒绝，不编单号；
 - 扫描件 PDF 能当识别输入（渲染第一页），不认的后缀说清楚。
@@ -20,13 +19,44 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt  # noqa: E402
+import pytest  # noqa: E402
+
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from tests.test_dxf_geometry import make_dxf  # noqa: E402
 from tests.test_orders_workbench_offscreen import _minimal_pdf  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
+
+#: 这一模块造出来的格式页，每条用例跑完当场收掉（见 `_release_pages`）
+_MADE: list = []
+
+
+def _release(*widgets) -> None:
+    """用完的页面在 Qt 这边当场删干净：等它名下的工作线程停下，deleteLater，再立刻处理 DeferredDelete。
+
+    **光 `deleteLater()` + `processEvents()` 不够**（2026-09-28 实测）：不在事件循环里时
+    processEvents 不处理 DeferredDelete，页面照样活着，最后还是交给 Python 的循环 GC 去收。
+    而 GC 哪一刻触发说不准——复核实测它在后面一条用例的 showEvent 里触发，析构格式页那张
+    成品表时去调 RowMenu.eventFilter，那时 RowMenu 的 __dict__ 已被 GC 清空，报
+    `'RowMenu' object has no attribute '_table'`，红在一条跟这里毫不相干的用例上。
+    """
+    from PySide6.QtCore import QCoreApplication, QEvent, QThread
+
+    for w in widgets:
+        try:
+            for t in w.findChildren(QThread):
+                t.wait(30000)
+            w.deleteLater()
+        except RuntimeError:
+            pass            # 已经被 Qt 收掉了
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture(autouse=True)
+def _release_pages():
+    yield
+    _release(*_MADE)
+    _MADE.clear()
 
 
 def _use_temp_db(monkeypatch, tmp_path) -> str:
@@ -54,6 +84,7 @@ def _page(monkeypatch, tmp_path):
     from activity.format_activity import FormatActivity
 
     page = FormatActivity()
+    _MADE.append(page)
     page.refresh()
     return page, db_path
 
@@ -77,9 +108,15 @@ def _ctx(oid: int) -> dict:
 
 # ---------------------------------------------------------------- 结构与当前单
 
-def test_two_tabs_and_context_line(monkeypatch, tmp_path) -> None:
+def test_single_page_and_context_line(monkeypatch, tmp_path) -> None:
+    """2026-09-28 用户「把读图纠错的整个功能删掉」：没有页签容器了，转换那一页直接摆在页面上。"""
+    from PySide6.QtWidgets import QTabWidget
+
     page, db_path = _page(monkeypatch, tmp_path)
-    assert [page._tabs.tabText(i) for i in range(page._tabs.count())] == ["料单转换", "读图纠错"]  # noqa: SLF001
+    assert page._convert_page.parent() is page                           # noqa: SLF001
+    assert not hasattr(page, "_tabs")
+    tabs = [t.tabText(i) for t in page.findChildren(QTabWidget) for i in range(t.count())]
+    assert "读图纠错" not in tabs and "料单转换" not in tabs
     assert "没有锁定" in page._ctx_label.text()  # noqa: SLF001
 
     oid = _order(db_path)
@@ -113,9 +150,9 @@ def test_pick_from_order_lists_only_this_orders_fitting_files(monkeypatch, tmp_p
     rows, why = page._order_files("any")               # noqa: SLF001
     assert why == ""
     assert sorted(r["name"] for r in rows) == ["加工图.dxf", "扫描料单.pdf", "料单.xlsx", "料单拍照.jpg"]
-    # 「读图纠错」那边仍然只列图纸（那一页本来就只吃 DWG / DXF）
-    rows, why = page._order_files("drawing")           # noqa: SLF001
-    assert why == "" and [r["name"] for r in rows] == ["加工图.dxf"]
+    # 'scan' 也列全部（原先只给读图纠错用的 'drawing' 筛子 2026-09-28 随那一页删掉）
+    rows, why = page._order_files("scan")              # noqa: SLF001
+    assert why == "" and len(rows) == 4
 
 
 def _order_other(db_path: str) -> int:
@@ -135,54 +172,6 @@ def test_open_path_routes_by_suffix(monkeypatch, tmp_path) -> None:
     page, _db = _page(monkeypatch, tmp_path)
     said = page.open_path(str(tmp_path / "料单.xlsx"))
     assert "找不到" in said and page._hint.text() == said  # noqa: SLF001
-
-
-# ---------------------------------------------------------------- 读图纠错
-
-def test_drawing_is_shown_layers_listed_and_teachable(monkeypatch, tmp_path) -> None:
-    from bll.readhints.library import list_hints
-    from bll.store import db as db_mod
-
-    page, db_path = _page(monkeypatch, tmp_path)
-    dxf = make_dxf(tmp_path / "加工图.dxf")
-    page.load_drawing(str(dxf))
-    page.wait_workers()
-
-    assert page._view.has_drawing()                                     # noqa: SLF001 - 看得到图
-    names = [page._layer_rows[i]["pattern"] for i in range(len(page._layer_rows))]  # noqa: SLF001
-    assert set(names) >= {"GLASS", "AUX", "OFF", "0"}
-    assert "BLJG-201" in page._digest.text() and "没有 AI 参与" in page._digest.text()  # noqa: SLF001
-    assert "待确认" in page._layer_note.text()                          # noqa: SLF001 - survey 记成 pending
-
-    # 点一层 = 图上只亮这一层
-    row = names.index("GLASS")
-    page._layer_table.selectRow(row)                                     # noqa: SLF001
-    assert page._view.highlighted() == {"GLASS"}                         # noqa: SLF001
-    assert page._view.layer_opacity("AUX") < 0.2                         # noqa: SLF001
-    page._show_all_layers()                                              # noqa: SLF001
-    assert not page._view.highlighted()                                  # noqa: SLF001
-
-    # 关闭层默认不画，勾上能看
-    off_row = names.index("OFF")
-    assert page._layer_table.item(off_row, 0).checkState() == Qt.CheckState.Unchecked  # noqa: SLF001
-    page._layer_table.item(off_row, 0).setCheckState(Qt.CheckState.Checked)            # noqa: SLF001
-    assert page._view.is_layer_visible("OFF")                            # noqa: SLF001
-
-    # 在本图图层表里填含义 → 进词典
-    page._layer_table.item(row, 3).setText("玻璃轮廓")                    # noqa: SLF001
-    conn = db_mod.connect(db_path)
-    try:
-        hit = [h for h in list_hints(conn) if h["pattern"] == "GLASS"]
-    finally:
-        conn.close()
-    assert hit and hit[0]["meaning"] == "玻璃轮廓"
-    assert page._layer_rows[names.index("GLASS")]["meaning"] == "玻璃轮廓"  # noqa: SLF001
-
-
-def test_readhints_focus_still_works(monkeypatch, tmp_path) -> None:
-    page, _db = _page(monkeypatch, tmp_path)
-    assert "读图纠错" in page.apply_params({"focus": "readhints"})
-    assert page._tabs.currentIndex() == 1  # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 料单：存为本单料单
@@ -281,12 +270,12 @@ def test_read_image_bytes_accepts_pdf_and_rejects_others(tmp_path) -> None:
 def test_arriving_from_the_intake_page_opens_the_order_file_picker(monkeypatch, tmp_path) -> None:
     """用户 2026-09-20：「点击就会跳转到格式页并且自动打开『从这一单的文件里选』功能」。
 
-    离屏这里 `_exec_dialogs=False`，所以不真 exec——验的是落对页签、说对话、
+    离屏这里 `_exec_dialogs=False`，所以不真 exec——验的是说对话、
     **并且真的排了那个弹窗**（排没排用一个假的 `_choose_order_file` 记下来）。
+    （2026-09-28 起页面只有一页，「落回料单转换页签」那半条没有了。）
     """
     page, db_path = _page(monkeypatch, tmp_path)
     page._exec_dialogs = False                              # noqa: SLF001
-    page._tabs.setCurrentIndex(1)                           # 先待在「读图纠错」上，看它切不切回来
     oid = _order_other(db_path)
     page.context_provider = lambda: _ctx(oid)
 
@@ -294,7 +283,6 @@ def test_arriving_from_the_intake_page_opens_the_order_file_picker(monkeypatch, 
     monkeypatch.setattr(page, "_choose_order_file", lambda which: called.append(which))
     said = page.apply_params({"focus": "pick_order_file"})
 
-    assert page._tabs.currentIndex() == 0                   # noqa: SLF001 - 回「料单转换」
     assert "JX-9" in said and "导出 Excel 的格式" in said
     assert called == [], "_exec_dialogs=False 时不该真去弹"
 

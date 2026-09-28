@@ -372,16 +372,8 @@ def _excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:
     return f"{said}　{sync_note}" if sync_note else said
 
 
-def _read_hint_propose(conn: sqlite3.Connection, args: dict, ctx: "ToolContext") -> str:
-    """AI 读图时见到没见过的图层/颜色/前缀,提议一条读图认知（pending,过确认卡片）。"""
-    from bll.readhints.library import add_hint
-
-    _created, said = add_hint(
-        conn, str(args.get("hint_type") or "layer"),
-        str(args.get("pattern") or ""), str(args.get("meaning") or ""),
-        status="pending", source_ref=ctx.source_ref)
-    return said
-
+# 原先这里还有 `_read_hint_propose`（AI 提议一条读图认知进 read_hints），2026-09-28 随
+# 读图纠错整个删掉（用户「把读图纠错的整个功能删掉」）。记 AI 读图的错处仍走 skill_propose。
 
 # ---------------------------------------------------------------- skill（第 13、14 条）
 
@@ -1233,16 +1225,6 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                                "value": {}}, "required": ["cell"]}}},
                 ["file_id", "cells"]),
              _excel_set_cells, False),
-    ToolSpec("read_hint_propose",
-             "记一条「读图认知」：图纸里的图层名/颜色号/文字前缀是什么意思"
-             "（如「!ZN3-玻璃幕墙-4 是玻璃轮廓层」）。记成待确认,在整理页的"
-             "「读图纠错」里人工确认后,下次读图才会用上。写操作,需用户确认",
-             _p({"hint_type": {"type": "string",
-                               "description": "layer 图层名 / color 颜色号 / prefix 文字前缀"},
-                 "pattern": {"type": "string", "description": "图层名/颜色号/前缀原文"},
-                 "meaning": {"type": "string", "description": "它的含义(中文)"}},
-                ["pattern"]),
-             _read_hint_propose, False, needs_ctx=True),
     ToolSpec("skill_propose",
              "把一条「AI 的规矩」记成待确认的提议（发现 AI 哪里做错了就用这个记下来）。"
              "要在维护模式对话里确认之后才会真正约束 AI。写操作，需用户确认",

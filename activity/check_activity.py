@@ -1744,8 +1744,8 @@ class CheckActivity(PageActivity):
             return "双击这一行，我把这份表打开，能定位到哪一行就停在哪一行。"
         if suffix == ".pdf":
             return "双击这一行，我把这份 PDF 打开，知道页码就停在那一页。"
-        if suffix == ".dxf":
-            return "双击这一行打开图纸，我把视野挪到那个图号上；图上没画出来的会如实说。"
+        # .dxf 不再单独一句：原先那句承诺「把视野挪到那个图号上」，2026-09-28 读图纠错整个删掉之后
+        # 双击交给电脑上的 CAD 打开（`_open_plan`），落到最后那句通用的；这里不另写新话
         if suffix == ".dwg":
             return "这是 DWG，只能用电脑上的 CAD 打开，定位不到具体位置。"
         if suffix in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
@@ -1793,7 +1793,7 @@ class CheckActivity(PageActivity):
 
     def _open_plan(self, plan) -> str:
         """照计划打开。返回补充说明（打不开时说为什么）。"""
-        from bll.files_open import open_at_page, open_file
+        from bll.files_open import open_at_page, open_file, open_in_cad
 
         if plan.kind == "excel":
             params = {"path": plan.path, "file_id": plan.file_id}
@@ -1824,11 +1824,11 @@ class CheckActivity(PageActivity):
             ok, note = open_at_page(plan.path, plan.page)
             return "" if ok else f"　{note}"
         if plan.kind == "dxf":
-            # 图纸走格式页的「读图纠错」：那里有现成的 DxfView，能画能点亮能挪视野。
-            # 核对页自己不装预览控件（它一个预览都没有，也不该为这一条破例）
-            self.go("format", {"focus": "readhints", "path": plan.path,
-                               "drawing_no": plan.drawing_no})
-            return ""
+            # 2026-09-28 起交给电脑上的 CAD（同接单页的 `open_in_cad` 那条：COM → 文件关联 →
+            # 如实说没找到程序）。原先跳整理页「读图纠错」把视野挪到图号上，那一页整个删了；
+            # 核对页自己不装预览控件。图号已经写在 `plan.said` 里。
+            ok, note = open_in_cad(plan.path)
+            return "" if ok else f"　{note}"
         ok, note = open_file(plan.path)
         return "" if ok else f"　{note}"
 

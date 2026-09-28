@@ -74,7 +74,7 @@ class LocatePlan:
     #: 画在视图上，这份 PDF 一个字节都不动（2026-09-20 用户点名：「高亮不能修改 pdf」）。
     #: 算不出就空着：找不到时预览会如实说「只停到了页」，绝不假装点亮过。
     highlight: str = ""
-    depth: str = "none"         # row / sheet / page / drawing_no / file / none
+    depth: str = "none"         # row / sheet / page / file / none（drawing_no 那一档 2026-09-28 随读图纠错删掉）
     said: str = ""              # 中文人话：定位到了哪一层、为什么只到这一层
     ok: bool = False            # 有没有东西可打开
 
@@ -301,11 +301,15 @@ def plan_for(row: dict, conn=None, *, cfg: dict | None = None) -> LocatePlan:
         return plan
 
     if kind == "dxf":
+        # 2026-09-28 起 DXF 与 DWG 一样交给电脑上的 CAD 打开（`files_open.open_in_cad`）：
+        # 原先交给整理页「读图纠错」那张图把视野挪到图号上，那一页整个删了。
+        # CAD 里停不到具体位置，所以只说交出去了、并把图号写出来（数据），
+        # 不说「已打开」——打没打开要等 open_in_cad 回话，打不开的原因由调用方接在后面。
         no = drawing_no_of(where) or drawing_no_of(str(row.get("message") or ""))
         plan.drawing_no = no
-        plan.depth = "drawing_no" if no else "file"
-        plan.said = (f"已打开图纸 {name}，正在把视野挪到图号 {no}。"
-                     if no else f"已打开图纸 {name}。这一条没点名图号，只能自己找。")
+        plan.depth = "file"
+        plan.said = (f"图纸 {name} 交给 CAD 打开，这一条说的是图号 {no}。"
+                     if no else f"图纸 {name} 交给 CAD 打开。")
         return plan
 
     if kind == "dwg":

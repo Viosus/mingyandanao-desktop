@@ -62,9 +62,9 @@ pdf_classify:
 
 # 抽几何与写 DXF
 pdf_vector:
-  # 顶点上限，与 bll/dwg/geometry.extract_geometry 的 MAX_POINTS 对齐。
+  # 顶点上限。
   # 超了**直接拒绝**不做截断：真实 11.5MB 矢量 PDF 有 182 万顶点，转出来 116MB / 107 秒，
-  # 而本机读图页只画得出 44%——截断后的图纸和完整的图纸从外观上分不出来，比不转危险。
+  # 打开的人也看不全——截断后的图纸和完整的图纸从外观上分不出来，比不转危险。
   max_points: 800000
   min_polyline_pts: 2        # 少于这么多点的路径丢掉
   with_text: true            # 把图上的文字也写进 DXF

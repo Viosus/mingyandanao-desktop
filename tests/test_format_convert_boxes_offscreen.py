@@ -37,14 +37,26 @@ from PySide6.QtWidgets import QApplication, QComboBox, QPushButton  # noqa: E402
 def page():
     from activity.format_activity import FormatActivity
 
+    from PySide6.QtCore import QCoreApplication, QEvent, QThread
+
     _app = QApplication.instance() or QApplication([])
     p = FormatActivity()
     p._exec_dialogs = False        # noqa: SLF001 - 不真 exec 模态框
-    return p
+    yield p
+    # 用完当场删干净，别留给 Python 的循环 GC：GC 在后面别的用例里半路收它时，析构那张成品表
+    # 会调到一个 __dict__ 已被清空的 RowMenu（2026-09-28 复核实测红过）。
+    # 光 processEvents 不处理 DeferredDelete，要显式送一遍；名下还在跑的工作线程先等它停
+    try:
+        for t in p.findChildren(QThread):
+            t.wait(30000)
+        p.deleteLater()
+    except RuntimeError:
+        pass            # 已经被 Qt 收掉了
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def _tab(page):
-    return page._tabs.widget(0)    # noqa: SLF001
+    return page._convert_page      # noqa: SLF001 - 2026-09-28 起没有页签容器，转换那一页直接摆着
 
 
 def _buttons(page) -> list[str]:
@@ -388,15 +400,13 @@ def test_not_logged_in_is_not_reported_as_no_files(page, monkeypatch) -> None:
     assert "还没有" not in said or "文件夹里还没有" not in said, "不许把没登录说成没文件"
 
 
-def test_menu_hint_goes_to_the_convert_tab_not_the_readhints_tab(page, monkeypatch) -> None:
-    """which='any'（转格式那个框的菜单）的提示要落在本页签的提示条上。
+def test_menu_hint_goes_to_the_page_hint_bar(page, monkeypatch) -> None:
+    """which='any'（转格式那个框的菜单）的话要落在这一页的提示条上。
     原先写的是 `which == "scan"` 才用 `_hint`，于是 'any' 的话全写到了「读图纠错」那边——
-    人盯着转格式页，提示却出现在另一个页签里。"""
+    人盯着转格式页，话却出现在另一个页签里（那个页签 2026-09-28 整个删了）。"""
     monkeypatch.setattr(page, "order_context", lambda: {"order_id": None})
-    page._h_hint.setText("")                                      # noqa: SLF001
     page._choose_order_file("any")                                # noqa: SLF001
     assert "合同号" in page._hint.text()                           # noqa: SLF001
-    assert page._h_hint.text() == ""                              # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 云端文件显示原名

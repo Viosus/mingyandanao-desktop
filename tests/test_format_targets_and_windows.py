@@ -31,12 +31,40 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
+#: 这一模块造出来的页面与主窗口，每条用例跑完当场收掉（见 `_release_widgets`）
+_MADE: list = []
+
+
+@pytest.fixture(autouse=True)
+def _release_widgets():
+    """用完的页面 / 主窗口在 Qt 这边当场删干净：等名下的工作线程停下，deleteLater，再立刻处理 DeferredDelete。
+
+    不删就留给 Python 的循环 GC，而 GC 哪一刻触发说不准——2026-09-28 复核实测它就在
+    `test_chat_panel_open_does_not_overlap_the_columns` 的 showEvent 里触发，析构前面某个格式页
+    那张成品表时去调 RowMenu.eventFilter，那时 RowMenu 的 __dict__ 已被 GC 清空，报
+    `'RowMenu' object has no attribute '_table'`。光 processEvents 不处理 DeferredDelete，要显式送一遍。
+    主窗口由用例自己先 close（那一步会等它的工作线程停），这里只删。
+    """
+    yield
+    from PySide6.QtCore import QCoreApplication, QEvent, QThread
+
+    for w in _MADE:
+        try:
+            for t in w.findChildren(QThread):
+                t.wait(30000)
+            w.deleteLater()
+        except RuntimeError:
+            pass            # 已经被 Qt 收掉了
+    _MADE.clear()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
 
 @pytest.fixture
 def page():
     from activity.format_activity import FormatActivity
 
     p = FormatActivity()
+    _MADE.append(p)
     p._exec_dialogs = False        # noqa: SLF001
     p.refresh()
     p.show()
@@ -70,7 +98,7 @@ def test_short_names_keep_the_page_narrow_enough_for_the_chat_panel(page) -> Non
     from activity.main_window import _WORK_MIN_W
 
     assert page._fmt_combo.minimumSizeHint().width() < 200          # noqa: SLF001 - 原先 498
-    convert_tab = page._tabs.widget(0)                              # noqa: SLF001
+    convert_tab = page._convert_page                                # noqa: SLF001 - 2026-09-28 起没有页签容器
     assert convert_tab.minimumSizeHint().width() <= _WORK_MIN_W, (
         "料单转换这一页必须塞得进工作区的下限，否则一开对话栏三栏就会互相压住")
 
@@ -80,6 +108,7 @@ def test_chat_panel_open_does_not_overlap_the_columns() -> None:
     from activity.main_window import MainWindow
 
     win = MainWindow()
+    _MADE.append(win)
     win.resize(1440, 900)
     win.show()
     win._go("format")                                               # noqa: SLF001
@@ -202,6 +231,7 @@ def test_a_page_can_be_opened_in_its_own_window_and_comes_back() -> None:
     from activity.main_window import MainWindow
 
     win = MainWindow()
+    _MADE.append(win)
     win.show()
     win._go("orders")                                               # noqa: SLF001
     page = win._pages["format"]                                     # noqa: SLF001
@@ -230,6 +260,7 @@ def test_opening_two_pages_side_by_side(tmp_path) -> None:
     from activity.main_window import MainWindow
 
     win = MainWindow()
+    _MADE.append(win)
     win.show()
     win.open_in_window("orders")
     win.open_in_window("format")

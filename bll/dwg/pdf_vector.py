@@ -39,9 +39,11 @@ PDF 里存的就是精确坐标，抽出来写进 DXF 是等价变换，不是�
 ------------------------
 - **不是矢量图纸的一律不转**：扫描件、以及「扫描图上描了几条线」那种，转出来只有那几条线、
   图纸主体静默丢光。判据在 `bll/dwg/pdf_classify.py`。
-- **太大的不转**：真实 11.5MB 矢量 PDF 转出来是 **116MB DXF、107 秒**，而本仓自己的读图页
-  （`geometry.extract_geometry`，MAX_POINTS=800000）只画得出其中 44%。产出一个自己都显示不全、
-  又看不出缺了什么的图纸文件，比不转危险——所以**超限直接拒绝并说清数字与放宽的办法**，
+- **太大的不转**：真实 11.5MB 矢量 PDF 转出来是 **116MB DXF、107 秒**。上限 80 万个顶点
+  当初是照本仓自己的读图页（`geometry.extract_geometry`，那一页只画得出其中 44%）定的；
+  2026-09-28 读图纠错连同 geometry 整个删掉之后，这个数留在 `_DEFAULTS` 里自己管着——
+  理由换成了产物本身：一个上百 MB、转一次近两分钟的 DXF，打开的人也看不全、
+  又看不出缺了什么。所以**超限直接拒绝并说清数字与上限是哪一格**，
   不做静默截断（截断后的图纸和完整的图纸从外观上分不出来）。
 
 零 Qt、不读库、不联网（铁律 9）。全部返回中文说明，不抛（铁律 6）。
@@ -61,7 +63,7 @@ TEXT_STYLE = "ERPF-中文"
 TEXT_FONT = "simhei.ttf"
 
 _DEFAULTS: dict = {
-    "max_points": 800_000,        # 顶点上限，与 geometry.extract_geometry 的 MAX_POINTS 对齐
+    "max_points": 800_000,        # 顶点上限（原与已删的 geometry.MAX_POINTS 对齐，数不变）
     "min_polyline_pts": 2,        # 少于这么多点的路径丢掉
     "with_text": True,            # 要不要把图上的文字也写进 DXF
     "text_layer_by_angle": False, # 预留：按角度分层（第一版不分）
@@ -343,10 +345,10 @@ def pdf_to_dxf(pdf_path: str | Path, out_path: str | Path, *, page_no: int = 1,
 
     cap = int(cfg["max_points"])
     if page.points > cap:
-        return "", (f"这一页有 {page.points:,} 个顶点，超过上限 {cap:,}，没有转。"
-                    f"转出来大约会是一个上百 MB 的 DXF，而本机读图页只画得出 {cap:,} 个点"
-                    "——你会拿到一张自己都看不全、又看不出缺了什么的图。"
-                    "确实要转，请把 config/dwg.yaml 里 pdf_vector 段的 max_points 调大。"), {
+        # 只说结果与原因（2026-09-28 起界面文字不接下一步）；上限是哪一格要点名，
+        # 那是数据不是指路（tests/test_pdf_to_cad 钉着「顶点」与「max_points」）
+        return "", (f"这一页有 {page.points:,} 个顶点，超过上限 {cap:,}"
+                    "（config/dwg.yaml 里 pdf_vector 段的 max_points），没有转。"), {
             "points": page.points, "cap": cap}
 
     try:

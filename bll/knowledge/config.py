@@ -10,7 +10,7 @@ from __future__ import annotations
 import copy
 
 DEFAULTS: dict = {
-    # 每个功能一次最多接多少字的知识页（只管随包页 + 库里的页；既有的规矩 / skill / 读图词典不裁）
+    # 每个功能一次最多接多少字的知识页（只管随包页 + 库里的页；既有的规矩 / skill 不裁）
     "budget_chars": {"chat": 3000, "format": 3000, "check": 1500, "scan": 800},
     # 级别 >= 这个数的页预算装不下也带（3 = 必带）
     "never_omit_priority": 3,

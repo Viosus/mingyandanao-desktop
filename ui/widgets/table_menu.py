@@ -268,7 +268,9 @@ class RowMenu(QObject):
         from PySide6.QtCore import QEvent
         from PySide6.QtGui import QKeySequence
 
-        if obj is self._table and event.type() == QEvent.Type.KeyPress \
+        # 表格被回收的那一刻（页面没被 Qt 删、留给 Python 的循环回收）包装对象的 __dict__ 可能已经清空，
+        # 而表格的隐藏事件还会送到这里——直接读 self._table 就抛 AttributeError（2026-09-28 复核复现）
+        if obj is getattr(self, "_table", None) and event.type() == QEvent.Type.KeyPress \
                 and event.matches(QKeySequence.StandardKey.Copy):
             self.copy_selection()
             return True

@@ -204,11 +204,21 @@ def test_format_page_is_registered() -> None:
 
     from activity.format_activity import FormatActivity
 
+    from PySide6.QtCore import QCoreApplication, QEvent
+
     _app = QApplication.instance() or QApplication([])
     page = FormatActivity()
-    assert page._tabs.count() == 2      # noqa: SLF001
-    said = page.apply_params({"focus": "readhints"})
-    assert "读图纠错" in said
+    try:
+        assert page._convert_page.parent() is page      # noqa: SLF001 - 只有一页，没有页签容器
+        # 2026-09-28 读图纠错整个删掉：老调用方传 focus=readhints 落到缺省那句，不再提那个页签
+        said = page.apply_params({"focus": "readhints"})
+        assert "整理" in said and "读图纠错" not in said
+    finally:
+        # 当场删干净，别留给 Python 的循环 GC：GC 在后面别的用例里半路收它时，
+        # 析构那张成品表会调到一个 __dict__ 已被清空的 RowMenu（2026-09-28 复核实测红过）。
+        # 光 processEvents 不处理 DeferredDelete，要显式送一遍
+        page.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def test_ai_can_open_the_format_page() -> None:

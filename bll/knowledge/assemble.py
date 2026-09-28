@@ -17,7 +17,8 @@
 装不下的跳过、后面的继续试。裁掉的页进 `omitted` 并生成一句给人看的话——
 **调用方必须把它说出去**（提示条 / flags / 回执），静默少接一段是本仓反复记的假成功。
 
-既有的三个注入点（转换规矩 md / skill_entries / read_hints）不经过这里，逐字不变、不裁。
+既有的两个注入点（转换规矩 md / skill_entries）不经过这里，逐字不变、不裁
+（第三个 read_hints 2026-09-28 随读图纠错删掉）。
 """
 
 from __future__ import annotations
