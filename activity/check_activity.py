@@ -94,7 +94,7 @@ from ui.widgets.check_drop_box import CheckDropBox, _same_path as _same_box_path
 from ui.widgets.line_icons import IconButton
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
-from ui.widgets.tips import data_tip
+from ui.widgets.tips import data_tip, item_data_tip
 
 # 2026-09-14 用户报「晦涩难懂」后重排（原先是 级别/规则/位置/说明/期望/实际 六列）：
 # - 「位置」一列拆成两列——原先整列以 60 字符绝对路径打头，而列宽被 mark_table 全局
@@ -1605,7 +1605,7 @@ class CheckActivity(PageActivity):
                     at_where=str(row.get("at_where") or ""))
                 at_line = "　".join(x for x in (at_file, at) if x)
                 actual = str(row.get("actual") or "")
-                item.setToolTip("\n".join(x for x in (
+                item_data_tip(item, "\n".join(x for x in (
                     rule_title(rid),
                     str(row.get("message") or ""),
                     f"应该是：{row['expected']}" if row.get("expected") else "",

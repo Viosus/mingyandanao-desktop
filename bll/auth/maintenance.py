@@ -62,22 +62,20 @@ def verify_passphrase(passphrase: str) -> tuple[bool, str]:
 
     口令原文**不进日志、不回显、不存任何地方**——本函数算完即弃。
     """
+    # 2026-09-28 铁律 12：这几句上对话页的提示条，只说为什么开不了；
+    # 「请让管理员…跑…再来开维护对话」「请重新跑一次…生成」是下一步，删
     stored = _stored_hash()
     if not stored:
-        return False, ("还没有配置维护口令。请让管理员在这台机器上跑一次 "
-                       "tools/maintenance_passphrase.py,按它的提示把哈希"
-                       "写进 config/auth.yaml,再来开维护对话。")
+        return False, "还没有配置维护口令。"
     parts = stored.split("$")
     if len(parts) != 4 or parts[0] != _PREFIX:
-        return False, ("config/auth.yaml 里的维护口令哈希格式不对——"
-                       "请重新跑一次 tools/maintenance_passphrase.py 生成。")
+        return False, "config/auth.yaml 里的维护口令哈希格式不对。"
     try:
         iterations = int(parts[1])
         salt = bytes.fromhex(parts[2])
         want = bytes.fromhex(parts[3])
     except ValueError:
-        return False, ("config/auth.yaml 里的维护口令哈希读不出来——"
-                       "请重新跑一次 tools/maintenance_passphrase.py 生成。")
+        return False, "config/auth.yaml 里的维护口令哈希读不出来。"
     got = hashlib.pbkdf2_hmac("sha256", (passphrase or "").encode("utf-8"),
                               salt, iterations)
     if not secrets.compare_digest(got, want):

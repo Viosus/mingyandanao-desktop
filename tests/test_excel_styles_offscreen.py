@@ -118,9 +118,10 @@ def test_open_file_falls_back_to_shell_execute(tmp_path, monkeypatch):
     assert ok and "已用电脑上的程序打开" in said
     monkeypatch.setattr(fo, "_shell_execute", lambda p: (False, "没有程序与这个扩展名关联"))
     ok, said = fo.open_file(f)
-    # 2026-09-15 起不再指人去「打开所在订单文件夹」（那颗按钮删了），改指「预览」这条正路
-    assert not ok and "没有程序与这个扩展名关联" in said and "预览" in said
-    assert "打开所在订单文件夹" not in said
+    # 2026-09-15 起不再指人去「打开所在订单文件夹」（那颗按钮删了）；2026-09-28 铁律 12 起
+    # 连「可以到「文件」页签点「预览」…」这条下一步也删了——只说打不开与原因
+    assert not ok and "没有程序与这个扩展名关联" in said and "打不开" in said
+    assert "打开所在订单文件夹" not in said and "点「" not in said
 
 
 def _long_book(path: Path, n: int) -> None:
@@ -133,14 +134,12 @@ def _long_book(path: Path, n: int) -> None:
     wb.save(str(path))
 
 
-def test_jump_past_preview_names_the_real_external_button(tmp_path):
-    """跳不过去那句话叫人点的，必须是这一页上真有的那颗按钮（P9 审计，2026-09-25）。
+def test_jump_past_preview_says_it_cannot_and_stops_there(tmp_path):
+    """跳不过去就如实说跳不过去，一句话说完就停（2026-09-28 铁律 12：结果不带下一步）。
 
-    修前写的是「用电脑上的 Excel 打开」，而页面上那颗按钮叫「用电脑程序打开」——
-    人照着那句话在页面上找，找不到那颗键。
+    P9 审计（2026-09-25）那条「叫人点的必须是这一页上真有的那颗按钮」随之退场——
+    原先后面接的「请点「用电脑程序打开」」整句删了，这里锁它不再回来，也不许「静默停在别处」（铁律 3）。
     """
-    import re
-
     from activity.excel_activity import ExcelActivity
 
     f = tmp_path / "长表.xlsx"
@@ -148,32 +147,26 @@ def test_jump_past_preview_names_the_real_external_button(tmp_path):
     page = ExcelActivity()
     page.open_path(str(f), focus=(505, 1))
     said = page._hint.text()  # noqa: SLF001
-    assert "跳不过去" in said
-    assert "请点「用电脑程序打开」" in said
-    assert "用电脑上的 Excel 打开" not in said
-    buttons = {b.text() for b in page.findChildren(QPushButton)}
-    named = re.findall(r"点「([^」]+)」", said)
-    assert named and all(n in buttons for n in named), (named, sorted(buttons))
+    assert "跳不过去" in said and "505" in said
+    assert "点「" not in said and "请" not in said, said
 
 
-def test_every_button_the_excel_page_points_at_exists():
-    """整页扫一遍：Excel 页的话里「点「X」」点名的按钮，要么是这一页上真有的，
-    要么是资源页「文件」页签里真有的（「同步到云端」）。点名一颗不存在的键 = 死路。
+def test_the_excel_page_points_at_no_button_in_what_it_says():
+    """整页扫一遍：Excel 页会上屏的话里一句「点「X」」都没有（2026-09-28 铁律 12）。
 
-    2026-09-26 起资源页那几颗是图标键（`IconButton(..., label="同步到云端")`），字在读屏名里，
-    话里说「点「同步到云端」图标」——点名的字要么是带字的键、要么是某枚图标键的 label。"""
-    import re
+    原先这条锁的是「点名的键必须真有」（点名一颗不存在的键 = 死路）；现在连点名都不点了。
+    只扫非 docstring 的字符串常量（注释与文件头留档不算上屏）。"""
+    import ast
 
-    from activity.excel_activity import ExcelActivity
-
-    src = (ROOT / "activity" / "excel_activity.py").read_text(encoding="utf-8")
-    orders_src = (ROOT / "activity" / "orders_activity.py").read_text(encoding="utf-8")
-    page = ExcelActivity()
-    buttons = {b.text() or b.accessibleName() for b in page.findChildren(QPushButton)}
-    # {…} 是运行时拼进去的按钮名，由上一条用例在真页面上核
-    named = set(re.findall(r"点「([^」{}]+)」", src))
-    assert named
-    dead = [n for n in sorted(named)
-            if n not in buttons and f'QPushButton("{n}")' not in orders_src
-            and f'label="{n}"' not in orders_src]
-    assert not dead, dead
+    tree = ast.parse((ROOT / "activity" / "excel_activity.py").read_text(encoding="utf-8"))
+    docstrings = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
+                and isinstance(getattr(body[0], "value", None), ast.Constant):
+            docstrings.add(id(body[0].value))
+    offenders = [n.value for n in ast.walk(tree)
+                 if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                 and id(n) not in docstrings
+                 and any(m in n.value for m in ("点「", "请点", "可以到", "也可以"))]
+    assert not offenders, offenders

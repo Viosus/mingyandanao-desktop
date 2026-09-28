@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from bll.store.customers import EDITABLE_FIELDS, READONLY_FIELDS, SOURCE_ZH, validate_field
 from ui.styles.loader import wire_button_cursors
+from ui.widgets.tips import bare_placeholder
 
 
 class CustomerDialog(QDialog):
@@ -30,8 +31,8 @@ class CustomerDialog(QDialog):
         self.setMinimumWidth(460)
         form = QFormLayout(self)
 
+        # 左边已经有字段名「客户名称」，输入框不另写「（与营业执照一致）」这类说明（2026-09-28 铁律 12）
         self._name = QLineEdit(str(self._row.get("name") or name or ""))
-        self._name.setPlaceholderText("客户公司全称（与营业执照一致）")
         self._name.setReadOnly(bool(row))
         form.addRow("客户名称", self._name)
 
@@ -52,7 +53,7 @@ class CustomerDialog(QDialog):
                 editor.setFixedHeight(64)
             else:
                 editor = QLineEdit(value)
-                editor.setPlaceholderText("未提供")
+                bare_placeholder(editor, "未提供")     # 缺值如实说（铁律 3），不是说明
             self._editors[key] = editor
             form.addRow(label, editor)
 

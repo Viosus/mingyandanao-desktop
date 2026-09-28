@@ -143,7 +143,8 @@ def import_paths(
             import sys
 
             print(f"[import] 导入异常 {p}: {exc!r}", file=sys.stderr, flush=True)
-            lines.append(f"{name}：导入时出错了，请重试；若反复出现请联系管理员")
+            # 2026-09-28 铁律 12：只说出错了；「请重试；若反复出现请联系管理员」是下一步，删
+            lines.append(f"{name}：导入时出错了")
             failed += 1
             res = None
         done_before += size
@@ -162,7 +163,9 @@ def import_paths(
     elif customer:
         who = f"，已归到「{customer}」名下"
     else:
-        who = "（还没锁定客户或合同号，先只登记，之后可在资源页「更多」里的「当前范围的全部文件」归到合同号）"
+        # 2026-09-28 铁律 12：只说原因。**不说「只登记了档案」**——上面恒按 parse=True 导入，
+        # 料单照样解析入库（只是没挂单）、合同按自己的合同号另落一单；那半句在这里是假话
+        who = "（还没锁定客户或合同号）"
     head = f"已处理 {len(paths)} 份文件{who}"
     if failed:
         head += f"，其中 {failed} 份没成功"
@@ -175,9 +178,10 @@ def import_paths(
             why_counts[note] = why_counts.get(note, 0) + 1
     if why_counts:
         n = sum(why_counts.values())
-        # 2026-09-15 起本机不再留备份：记录里只有原件那一条路径，原件一动这份文件就补传不上了
-        head += (f"；其中 {n} 份还没上云（记录已入库，但本机不再留备份——原件先别删别搬，"
-                 f"云存储通了会自动补传）："
+        # 2026-09-15 起本机不再留备份：记录里只有原件那一条路径，原件一动这份文件就补传不上了。
+        # 2026-09-28 铁律 12：只说状态与原因（记录入库了、本机没备份、为什么没上云），
+        # 「原件先别删别搬，云存储通了会自动补传」那条嘱咐删了
+        head += (f"；其中 {n} 份还没上云（记录已入库，本机没留备份）："
                  + "；".join(f"{why}（{k} 份）" for why, k in
                              sorted(why_counts.items(), key=lambda kv: -kv[1])))
     return results, head + "。" + " ".join(lines) + elsewhere_note(conn, results, order_id), parsed_any
@@ -214,8 +218,7 @@ def elsewhere_note(conn, results: list[ImportResult], order_id: int | None) -> s
         bits.append(f"「{no}」")
     return ("　注意：其中有单据按它自己写的合同号落到了另外的合同号上（"
             + "、".join(bits)
-            + "）——合同挂哪一单由合同上的号决定，不跟当前锁定的合同号走。"
-              "要并到当前单，请在资源页进那一单的文件夹，在「文件」里用「归到合同号」改挂。")
+            + "）——合同挂哪一单由合同上的号决定，不跟当前锁定的合同号走。")
 
 
 def import_file(
@@ -267,7 +270,7 @@ def import_file(
             res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
                                  asked_to_parse=False, customer=customer, progress=progress)
             res.message = (f"{src.name}：这份表格里既没读出合同价档、也没读出料单明细，"
-                           f"已只登记档案。请人工确认它是什么单据。")
+                           f"已只登记档案。")
             return res
         if doc_kind == "task_sheet" or fmt == "pdf_text":
             # 合同也会打印成 PDF（`26.8.17金昌达合同带料钢均质夹胶.pdf`）。原先这里
@@ -302,7 +305,7 @@ def import_file(
         print(f"[import] {src.name} 解析异常: {exc!r}", file=sys.stderr, flush=True)
         res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
                              asked_to_parse=False, customer=customer, progress=progress)
-        res.message = "解析这份文件时出错了，已只登记档案；请人工确认文件内容。"
+        res.message = "解析这份文件时出错了，已只登记档案。"
         return res
 
     return _register_only(conn, src, fmt, doc_kind, order_id, source_id,
@@ -592,7 +595,7 @@ def _backfill_remarks(conn) -> str:
         import sys
 
         print(f"[import] 备注回填失败: {exc!r}", file=sys.stderr, flush=True)
-        return "（备注槽位与话术库这一步没跑成，可在设置页手动重跑。）"
+        return "（备注槽位与话术库这一步没跑成。）"
 
 
 def _import_docx(conn, src: Path, doc_kind: str, order_id, source_id, *,
@@ -606,12 +609,12 @@ def _import_docx(conn, src: Path, doc_kind: str, order_id, source_id, *,
     res = _register_only(conn, src, "docx", doc_kind, order_id, source_id,
                          asked_to_parse=False, customer=customer, progress=progress)
     if text.strip():
+        # 2026-09-28 铁律 12：只说登记了什么、明细为什么没入库；「请让对方给 Excel 版」删
         res.message = (f"{src.name}：已登记档案并读出 {len(text)} 字文字。"
-                       "Word 里的表格结构还认不出料单的列，明细没有入库——"
-                       "如果这是料单，请让对方给 Excel 版（.xls/.xlsx）。")
+                       "Word 里的表格结构还认不出料单的列，明细没有入库。")
     else:
         res.message = (f"{src.name}：已登记档案，但这份 Word 里没读出文字"
-                       "（可能整页是图片）。如果这是料单，请让对方给 Excel 版。")
+                       "（可能整页是图片）。")
     return res
 
 
@@ -681,7 +684,7 @@ def _upload_to_cloud(conn, file_id: int, progress=None) -> str:
 
         print(f"[import] 文件 {file_id} 上云失败（已入库，可重传）: {exc!r}",
               file=sys.stderr, flush=True)
-        return "上云时出错了（详见日志），文件已入库，之后可以在设置页补传"
+        return "上云时出错了，文件已入库"
 
 
 def _link_customer(conn, customer: str) -> None:

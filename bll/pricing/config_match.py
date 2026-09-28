@@ -128,7 +128,7 @@ def match_by_fingerprint(items: list[dict], config: str) -> tuple[list[dict], st
     return hits, (
         f"价目表里有 {len(hits)} 条都跟这个配置对得上（{names}{more}），"
         f"厚度与工艺都一样、只在合同上写的细节（如飞边与否）上有分别，"
-        f"料单里看不出是哪一种——请人工指定用哪条价")
+        f"料单里看不出是哪一种")
 
 
 def describe_fingerprint(config: str) -> str:

@@ -48,12 +48,10 @@ pytestmark = pytest.mark.usefixtures("no_slot_errors")
 
 _NEW = ("customers", "meetings")
 
-#: 上传录音那句退出说明的同义字面量（原文归会话记录页 `UPLOAD_QUIT_NOTE`；这里只管「自带的话原样说出来」）
-_UPLOAD_NOTE = ("正在上传录音，还没传完。退出会中断上传，并把服务器上那场空的记录删掉（最多等十几秒），"
-                "这次上传作废；下次打开重新上传。")
+#: 上传录音那句退出说明的同义字面量（原文归会话记录页 `UPLOAD_QUIT_TEXT`；这里只管「自带的话原样说出来」）
+_UPLOAD_NOTE = "正在上传录音，还没传完；退出会中断上传、删掉服务器上那场空记录（最多等十几秒），这次上传作废。"
 #: 重新生成复盘那句退出说明的同义字面量（原文归会话记录页 `rerun_quit_note`，缺省 `timeout.rerun_s` 180 秒）
-_RERUN_NOTE = ("正在重新生成复盘，还没做完。退出会等它做完再关（最多约 3 分钟），只是这次看不到结果；"
-               "下次打开刷新看看。")
+_RERUN_NOTE = "正在重新生成复盘，还没做完；退出会等它做完再关（最多约 3 分钟），这次看不到结果。"
 
 
 def _window():
@@ -228,7 +226,8 @@ def test_exit_confirmation_names_an_unsaved_draft(monkeypatch) -> None:
 
 
 def test_exit_confirmation_names_a_running_write(monkeypatch) -> None:
-    """C34：写请求不会被打断，而是等它做完（只是这次看不到结果）——照实说，并提醒别重复新建。
+    """C34：写请求不会被打断，而是等它做完（只是这次看不到结果）——照实说。2026-09-28 铁律 12 起
+    不再接「下次打开先刷新看看存上没有，别重复新建」那半句下一步（防重复建档的闸在客户页）。
     原先说「现在退出会把它打断」，对「正在新建客户」那是一句会引人再建一家的假话。
     2026-09-27 第二轮 S7 起那句由 `brain_tasks.default_quit_note` 给（没自带 `quit_note` 的写任务都用它）。"""
     from activity import brain_tasks
@@ -244,7 +243,7 @@ def test_exit_confirmation_names_a_running_write(monkeypatch) -> None:
     assert bodies and "正在新建客户" in bodies[0]
     assert "打断" not in bodies[0], bodies[0]
     assert "等它做完" in bodies[0] and "看不到结果" in bodies[0], bodies[0]
-    assert "先刷新" in bodies[0] and "别重复新建" in bodies[0], bodies[0]
+    assert "先刷新" not in bodies[0] and "别重复新建" not in bodies[0], bodies[0]
     # 等多久说个数：缺省连接 5 秒 + 读取 20 秒
     assert "约 25 秒" in bodies[0], bodies[0]
 

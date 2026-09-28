@@ -372,8 +372,9 @@ class ChatService:
             return None
         if fell_back:
             # 两份提示词文件都丢了：**显式告知**，不许静默用极简串装没事
+            # （2026-09-28 铁律 12：只说出了什么事、后果是什么，「请检查安装目录」删）
             on_event("notice", "找不到提示词文件 prompt_chat.md，本轮用的是内置的"
-                               "极简提示词——AI 的回答质量会明显变差，请检查安装目录。")
+                               "极简提示词——AI 的回答质量会明显变差。")
         if knowledge is not None:
             # 公司知识层的记账（2026-09-26）：带了哪几页进 stderr 与回执；**裁了页才打提示**
             # ——「表还没建」那类说明每轮都弹会把人烦走，它进日志与知识库页顶上那一行
@@ -468,7 +469,9 @@ class ChatService:
                 state.awaiting = True
                 return state  # 等确认
             if state.rounds >= _MAX_TOOL_ROUNDS:
-                final = "工具调用次数达到本轮上限，先说到这里——请把需求拆小一点再问我。"
+                # 2026-09-28 铁律 12：这句是程序替模型说的收尾，上屏；只说停在哪儿，
+                # 「请把需求拆小一点再问我」是下一步，删
+                final = "工具调用次数达到本轮上限，先说到这里。"
                 on_event("done", final)
                 self._finish(state, final)
                 return None
@@ -496,9 +499,9 @@ class ChatService:
             if route.degraded and state.rounds == 1:
                 # 口径同上面的提示词兜底：降级了就说一声，别让它静默
                 # （分流口径没读进来时全部问题都会走强模型，贵但不会答错）
+                # （2026-09-28 铁律 12：只说原因与这一轮怎么走的，「请检查那份配置」删）
                 on_event("notice", "分流口径没读进来（config/ai_routing.yaml 里四个判据一个都没配），"
-                                   "这一轮按长难问题走强模型。不影响回答，但会慢些也贵些，"
-                                   "请检查那份配置。")
+                                   "这一轮按长难问题走强模型。")
             try:
                 result: ChatResult = chat(
                     state.messages,

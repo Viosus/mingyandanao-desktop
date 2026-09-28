@@ -173,7 +173,8 @@ def _opening(n_main: int, n_cannot: int, n_ok: int) -> str:
         bits.append(f"对上了 {n_ok} 项")
     if n_cannot:
         bits.append(f"没核成的 {n_cannot} 类")
-    return "核完了：" + "，".join(bits) + "。下面逐条摆出来。"
+    # 2026-09-28 铁律 12：「下面逐条摆出来」是指路的尾巴，删；一句话交代结果就停
+    return "核完了：" + "，".join(bits) + "。"
 
 
 def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
@@ -272,7 +273,8 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
         if not n:
             said = f"{rule_title(rid)}：核过"
         elif bad:
-            said = f"{rule_title(rid)}：比了 {n} {unit}，其中 {bad} 处对不上（见上）"
+            # 2026-09-28 铁律 12：「（见上）」是指路，删（与抬头那句「下面逐条摆出来」同一刀）
+            said = f"{rule_title(rid)}：比了 {n} {unit}，其中 {bad} 处对不上"
         else:
             said = f"{rule_title(rid)}：比了 {n} {unit}，都对"
         skipped = int(getattr(t, "skipped", 0) or 0)
@@ -324,15 +326,14 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
     # ── 结尾 ────────────────────────────────────────────────────────
     # 范本末尾问「要不要我直接按这套改动生成新版合同」。**那个能力现在没有**
     # ——按核对发现改出一版合同，系统做不到，写出来就是空头支票（铁律 3 那一族：
-    # 不承诺做不到的事）。所以结尾只说「哪几条得人来定」，并指出怎么跳过去看。
+    # 不承诺做不到的事）。所以结尾只说「哪几条得人来定」。
+    # 2026-09-28 铁律 12：原先还接一句「双击一条可以跳到原件里…」教人怎么操作，
+    # 那是用法说明，删；「规则只能指出…得人拍板」是解释，也删。只留这一趟的结论。
     if main:
         _add(out, "")
         n = min(len(main), lim["max_todo"])
         which = "、".join(str(i) for i in range(1, n + 1))
-        # **说的动作要与真的能做的那个一致**：界面上跳转接的是双击（与全应用一致），
-        # 写「点一条」的话人点一下没反应，就成了自己给自己制造的「点了没反应」
-        _add(out, f"上面第 {which} 条要你来定：规则只能指出两边对不上，"
-                  "改成哪一个得人拍板。双击一条可以跳到原件里出问题的那一处。", "tail")
+        _add(out, f"上面第 {which} 条要你来定。", "tail")
 
     while out and not out[-1].text:
         out.pop()

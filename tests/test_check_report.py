@@ -145,7 +145,8 @@ def test_a_rule_can_be_partly_reconciled_and_partly_not() -> None:
     text = build([bad], checked_rules=["contract-vs-material"],
                  tallies=[CheckTally(rule_id="contract-vs-material", compared=8,
                                      unit="个价档")])
-    assert "比了 8 个价档，其中 1 处对不上（见上）" in text
+    assert "比了 8 个价档，其中 1 处对不上" in text
+    assert "见上" not in text, "铁律 12：说数就停，不指路"
     assert "一、要核实的（1 处）" in text
 
 

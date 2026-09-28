@@ -4,8 +4,9 @@
 
 1. **保存前恒备份**：写回之前把原件复制成 `原名.时间戳.bak`（同目录），
    绝不静默覆盖——AI 改错了、人点错了，都还有原件可回。
-2. **老 .xls 只读**：xlrd 只会读；要改就提示「另存为 xlsx 再改」，不硬转
-   （硬转丢样式，用户还以为是改坏了）。
+2. **老 .xls 只读**：xlrd 只会读，不硬转（硬转丢样式，用户还以为是改坏了）；
+   界面上只说「只能看」（2026-09-28 铁律 12：「另存为 xlsx 再改」那句下一步删了，
+   Excel 页对 .xls 另有「转成可编辑副本」键）。
 3. **.xlsm 拒收**：openpyxl 写回会把 VBA 宏丢掉，宁可不接。
 4. 全部返回 (结果, 中文说明)，失败不 raise（铁律 6）；单元格地址用
    Excel 习惯（"D5"），行列号从 1 起。
@@ -44,7 +45,7 @@ def inspect_book(path: str | Path) -> tuple[dict | None, str]:
 
     if suffix == ".xlsm":
         return None, ("这是带宏的工作簿（.xlsm），本应用改不了——openpyxl 写回"
-                      "会把宏丢掉。请在 Excel 里把要改的表另存为 .xlsx 再来。")
+                      "会把宏丢掉。")
     if suffix == ".xls":
         try:
             import xlrd
@@ -54,8 +55,7 @@ def inspect_book(path: str | Path) -> tuple[dict | None, str]:
         except Exception:  # noqa: BLE001
             return None, "这份 .xls 读不出来，可能已损坏。"
         return ({"path": str(p), "editable": False, "sheets": sheets,
-                 "why_readonly": "老格式（.xls）只能看。要改的话先在 Excel/WPS 里"
-                                 "另存为 .xlsx，再用这里打开。"}, "")
+                 "why_readonly": "老格式（.xls）只能看。"}, "")
     if suffix != ".xlsx":
         return None, f"{suffix} 不是 Excel 文件（只认 .xlsx 与 .xls）。"
 
@@ -360,7 +360,7 @@ def set_cells(path: str | Path, sheet: str,
         wb.close()
     except Exception as exc:  # noqa: BLE001 - 写坏了如实报，备份还在
         return False, (f"写入失败（{exc}）。原件的备份在 {backup.name}，"
-                       "文件可能处于半截状态，请用备份恢复。")
+                       "文件可能处于半截状态。")
     return True, (f"已改 {len(parsed)} 格并保存。改动前的原件备份为 {backup.name}"
                   "（与文件同目录）。")
 

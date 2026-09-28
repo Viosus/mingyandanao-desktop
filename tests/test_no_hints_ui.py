@@ -1,0 +1,1123 @@
+"""铁律 12 护栏：界面上不写提示（2026-09-28 立）。
+
+用户原话：「你做设计的习惯太差，很喜欢在一个功能旁边加很多备注，我现在需要你系统性地排查所有的提示，
+不管有没有用，全部都删掉，如果我需要我会让你加回来。把这一条写进铁律里面。」
+
+界面上的字只许是三样：**名字**（页 / 键 / 字段 / 菜单项 / 表头；只有图标的键，悬停与读屏名就是名字
+本身）、**数据**（库里、文件里、算出来的；含「未提供」、截短那一格的全文悬停、核对报告、AI 说的话）、
+**结果**（刚做的那一下成没成、做到哪、做不成的原因——一句话说完就停，不接「请稍后再试」「联系管理员」
+「到 X 页…」「点「X」」「也可以」「双击 / 右键 / 按 Enter」）。
+
+两道扫描，外加证明扫描真能逮住东西的几条：
+
+1. **源码扫描**（AST，不看注释与 docstring；不用 `ast.unparse`——Win7 那一版是 Python 3.8）：
+   `activity/` 与 `ui/` 里
+   - `setToolTip` / `setPlaceholderText` / `setStatusTip` / `setWhatsThis`（含页签、工具箱那几个同族）
+     只许出现在 `ui/widgets/tips.py`（清空 `""` 不算）——别处一律走 `name_tip` / `data_tip` /
+     `item_data_tip` / `bare_placeholder`，或者 `IconButton(label=…)`；
+   - 不许 `setToolTipsVisible(True)`（菜单项的悬停会冒出来——菜单项只有名字）；
+   - 不许碰 `ToolTipRole`（塞进格子 / 下拉项，或在模型的 `data()` 里按它回话，都是给一格配悬停）；
+     自己接 `QEvent.ToolTip` 用 `QToolTip.showText` 当场弹一句的，同样算设悬停；
+   - 模块 / 类一级不许有叫 `…_TIP / _HINT / _NOTE / _PURPOSE / _EXPLAIN / _WHY` 的常量
+     （这几个名字本身就是「一句说明」的意思；真不是的——比如动作串——登记放行）；
+   - `QLabel("…")` / `FlowLabel("…")` 的字面量要短（12 个字以内）、不带句读，
+     除非那枚标签的 objectName 在 `DATA_LABELS` 里（装的是数据或结果）；
+   - `IconButton` 给了 `label=` 就不许再给第二个参数（按位置给、按 `tooltip=` 给是同一个形参；
+     那一句不上屏，留着就是死字）；没给 `label=` 时第二个参数就是名字，同样要短；
+   - `name_tip(w, "…")` 的字面量要是个名字（它把悬停与读屏名设成同一句，运行时「悬停 = 读屏名」
+     对一句说明照样成立，所以在源码里就拦）；
+   - 不是 docstring、不是日志的中文字串里不许有「下一步」的记号（`_TAIL_MARKERS`）。
+   **bll 里会上屏的那几个消息模块**（`BLL_MESSAGE_MODULES`，第三波收过的）也扫，只查「下一步」那一条——
+   那些话进底栏悬停、账号键悬停、整理页状态行，界面这边一个字面量都看不见。
+   放行一律登记在 `tests/hint_allowlist.py`，而且每条放行都得还逮得到东西。
+2. **运行时扫描**：把每一页（`test_plain_text_ui` 那份名单外加 Excel 与表单两页）单独建出来、
+   `on_enter(None)` 走一遍（conftest 给的是空的沙箱库），再建一个真 MainWindow（十五页都进一遍、
+   眼睛、四个泡、眼睛小窗借三种页面），外加现建现弹的那几扇窗：
+   - 每个控件的悬停：空，或打了 `tipKind="data"`，或 = 读屏名 / 它自己的字**而且像个名字**
+     （控件本身登记成数据标签的除外）；
+   - 每个占位：8 个字以内、不带标点、没有下一步的记号（首页那一句用户点名要留，见 `PLACEHOLDERS`）；
+   - 每页状态行 `_hint`：空，或者就是 `IDLE_FACTS` 里那一句空状态事实；提示条（HintBar）一律收着；
+     阶段底栏（stageFooter）不许回来；
+   - 每枚看得见的标签与按钮：短、不带句读，或者 objectName 在 `DATA_LABELS` 里；
+   - 格子（表、列表、树）的悬停：空，或 = 格子里的字，或经 `item_data_tip` 标成数据；
+     表头与下拉项里没有下一步的记号；
+   - **「下一步」的记号每一句都查**：每一句悬停（数据悬停、格子上的数据悬停、页签悬停也算）、
+     每枚标签与按钮上的字（数据标签也算、藏着的也算）。DATA_LABELS 与 `tipKind` 只放宽长短与句读，
+     不放宽这一条——结果照样一句话说完就停；
+   - `main.selftest_menu_targets` 里每个菜单真 exec 一遍：`toolTipsVisible()` 是 False、
+     菜单项没有另配悬停、菜单项的名字里没有下一步的记号。
+3. **护栏本身要能逮住东西**：造一段违规源码、一棵违规控件树、一个开着悬停的菜单，逐条逮给你看。
+
+Win7 那一版（PySide2 / Qt5，没有 QtPdf）同样能跑：建不起来的那几扇（要 QtPdf 的）跳过，不判红。
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import os
+import re
+import sys
+from pathlib import Path
+from typing import NamedTuple
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+from PySide6.QtCore import Qt, QTimer  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QAbstractButton,
+    QApplication,
+    QComboBox,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMenu,
+    QPlainTextEdit,
+    QTableWidget,
+    QTabBar,
+    QTextEdit,
+    QTreeWidget,
+    QWidget,
+)
+
+from tests import hint_allowlist as allow  # noqa: E402
+
+_app = QApplication.instance() or QApplication([])
+
+# ======================================================================= 判据（两道扫描共用）
+
+#: 「下一步」的记号：结果句后面接的这些，就是提示（铁律 12）。
+#: 「后重试」「请检查」「请联系」「请管理员」是 2026-09-28 复核补的：铁律 6 原先的例子
+#: 「连不上模型服务，请检查网络后重试」一个旧记号都不含，护栏对着它是瞎的。
+_TAIL_MARKERS = (
+    "请稍后", "稍后再试", "请重试", "后重试", "联系管理员", "请联系", "请管理员", "请检查",
+    "也可以", "也一样）", "按 Enter", "Enter）",
+    "双击", "右键", "点「", "点一下", "点这里", "再点「", "到资源页", "去资源页", "到设置页",
+    "去设置页", "先到", "先在", "拖到这里", "回车", "记得", "请到", "请先", "请在", "请核对",
+)
+#: 句读：名字里不会有，一句话里才有（冒号只算中间的——「客户：」这种字段名的尾巴不算）
+_CLAUSE = "，。；：——！？…,;"
+#: 占位里一个都不许有（占位只许是字段名本身）
+_PLACEHOLDER_MARKS = "，。；：,.;:！？!?（）()「」—…、/／"
+_NAME_MAX = 12
+_PLACEHOLDER_MAX = 8
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+_HINT_NAME = re.compile(r"(_TIP|_HINT|_NOTE|_PURPOSE|_EXPLAIN|_WHY)$")
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _is_name(text: str) -> bool:
+    """够短、不带句读——像个名字，不像一句话。"""
+    text = _TAG.sub("", text or "").strip()
+    text = text.rstrip("：:").strip()
+    return len(text) <= _NAME_MAX and not any(c in text for c in _CLAUSE)
+
+
+def _tail_marker(text: str) -> str:
+    for marker in _TAIL_MARKERS:
+        if marker in (text or ""):
+            return marker
+    return ""
+
+
+# ======================================================================= 1. 源码扫描
+
+class Hit(NamedTuple):
+    rule: str
+    path: str
+    scope: str
+    line: int
+    text: str
+
+    def __str__(self) -> str:
+        return f"{self.path}:{self.line} [{self.rule}] {self.scope}：{self.text}"
+
+
+#: 调了就是在设悬停 / 占位的那几个方法 → 规矩名
+_TIP_CALLS = {
+    "setToolTip": "tooltip-call", "setTabToolTip": "tooltip-call", "setItemToolTip": "tooltip-call",
+    "setPlaceholderText": "placeholder-call",
+    "setStatusTip": "statustip-call",
+    "setWhatsThis": "whatsthis-call", "setTabWhatsThis": "whatsthis-call",
+}
+#: 同一件事的属性名写法（构造时的关键字参数、setProperty）
+_TIP_PROPS = {"toolTip": "tooltip-call", "placeholderText": "placeholder-call",
+              "statusTip": "statustip-call", "whatsThis": "whatsthis-call"}
+#: 唯一可以直接调它们的文件
+_TIPS_MODULE = "ui/widgets/tips.py"
+#: 这些调用里的字只进日志 / 开发者，不上屏
+_LOG_ROOTS = {"log", "_log", "logger", "_logger", "LOG", "_LOG", "logging", "warnings"}
+
+
+def _dotted(node) -> str:
+    """`self._x.y` 这种点号名（Python 3.8 没有 ast.unparse，自己拼；拼不出来回空串）。"""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _dotted(node.value)
+        return f"{base}.{node.attr}" if base else ""
+    return ""
+
+
+def _call_name(node: ast.Call) -> str:
+    f = node.func
+    if isinstance(f, ast.Attribute):
+        return f.attr
+    if isinstance(f, ast.Name):
+        return f.id
+    return ""
+
+
+def _str_const(node) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+class _Scanner(ast.NodeVisitor):
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.hits: list[Hit] = []
+        self._scope: list[str] = []
+        self._docstrings: set[int] = set()
+        self._quiet: set[int] = set()          # 日志、assert 里的字
+        self._labels: list[dict] = [{}]        # 每个作用域：变量点号名 → (行, 字)
+        self._names: list[dict] = [{}]         # 每个作用域：变量点号名 → objectName
+        self._assigned_labels: set[int] = set()
+
+    # ---------------------------------------------------------------- 作用域
+
+    def _where(self) -> str:
+        return ".".join(self._scope) or "<module>"
+
+    def _hit(self, rule: str, line: int, text: str, scope: str = "") -> None:
+        self.hits.append(Hit(rule, self.path, scope or self._where(), line, text))
+
+    def _mark_docstring(self, body) -> None:
+        if body and isinstance(body[0], ast.Expr) and _str_const(body[0].value) is not None:
+            self._docstrings.add(id(body[0].value))
+
+    def _open_frame(self) -> None:
+        self._labels.append({})
+        self._names.append({})
+
+    def _close_frame(self) -> None:
+        labels, names = self._labels.pop(), self._names.pop()
+        for target, (line, text) in labels.items():
+            name = names.get(target, "")
+            if name and name in allow.DATA_LABELS:
+                continue
+            self._hit("label-literal", line, text)
+
+    def _body_level(self, body, where: str) -> None:
+        """模块 / 类一级的语句：常量名上的提示，与常量里的字（作用域记成常量名）。"""
+        for st in body:
+            targets = []
+            if isinstance(st, ast.Assign):
+                targets = st.targets
+            elif isinstance(st, ast.AnnAssign) and st.value is not None:
+                targets = [st.target]
+            else:
+                self.visit(st)
+                continue
+            names = [n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)]
+            scope = ".".join(x for x in (where, names[0] if names else "") if x)
+            for name in names:
+                if _HINT_NAME.search(name):
+                    self._hit("hint-name", st.lineno, name, scope=scope)
+            self._scope.append(names[0] if names else "?")
+            try:
+                self.visit(st)
+            finally:
+                self._scope.pop()
+
+    def visit_Module(self, node) -> None:  # noqa: N802
+        self._mark_docstring(node.body)
+        self._body_level(node.body, "")
+        self._close_frame()
+
+    def visit_ClassDef(self, node) -> None:  # noqa: N802
+        self._mark_docstring(node.body)
+        for d in node.decorator_list:
+            self.visit(d)
+        self._scope.append(node.name)
+        self._open_frame()
+        try:
+            self._body_level(node.body, ".".join(self._scope))
+        finally:
+            self._close_frame()
+            self._scope.pop()
+
+    def visit_FunctionDef(self, node) -> None:  # noqa: N802
+        self._mark_docstring(node.body)
+        self._scope.append(node.name)
+        self._open_frame()
+        try:
+            self.generic_visit(node)
+        finally:
+            self._close_frame()
+            self._scope.pop()
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    # ---------------------------------------------------------------- 各条规矩
+
+    def _quiet_all(self, node) -> None:
+        for n in ast.walk(node):
+            self._quiet.add(id(n))
+
+    def visit_Assert(self, node) -> None:  # noqa: N802
+        self._quiet_all(node)
+        self.generic_visit(node)
+
+    def visit_Assign(self, node) -> None:  # noqa: N802
+        value = node.value
+        if isinstance(value, ast.Call) and _call_name(value) in ("QLabel", "FlowLabel") and value.args:
+            text = _str_const(value.args[0])
+            if text and not _is_name(text):
+                for t in node.targets:
+                    key = _dotted(t)
+                    if key:
+                        self._labels[-1][key] = (node.lineno, text)
+                        self._assigned_labels.add(id(value))
+        self.generic_visit(node)
+
+    def visit_Call(self, node) -> None:  # noqa: N802
+        name = _call_name(node)
+        root = _dotted(node.func).split(".")[0] if _dotted(node.func) else ""
+        if name == "print" or root in _LOG_ROOTS:
+            self._quiet_all(node)
+        if name in _TIP_CALLS and self.path != _TIPS_MODULE:
+            args = [a for a in node.args if not (isinstance(a, ast.Constant) and isinstance(a.value, int))]
+            text = _str_const(args[0]) if args else None
+            if text != "":
+                shown = text if text is not None else "（算出来的字）"
+                self._hit(_TIP_CALLS[name], node.lineno, f"{_dotted(node.func) or name}({shown[:60]})")
+        if name == "showText" and _dotted(node.func).endswith("QToolTip.showText"):
+            # 自己接 QEvent.ToolTip、当场弹一句的那种：同样是悬停，同样要登记
+            self._hit("tooltip-call", node.lineno, "QToolTip.showText(…)")
+        if self.path != _TIPS_MODULE:
+            # 构造时按属性名顺手设的（`QPushButton("x", toolTip="…")`）与 `setProperty("toolTip", …)`
+            props = [(k.arg, k.value) for k in node.keywords if k.arg in _TIP_PROPS]
+            if name == "setProperty" and len(node.args) >= 2 and _str_const(node.args[0]) in _TIP_PROPS:
+                props.append((_str_const(node.args[0]), node.args[1]))
+            for prop, value in props:
+                if _str_const(value) != "":
+                    self._hit(_TIP_PROPS[prop], node.lineno, f"{prop}=…")
+        if name == "setToolTipsVisible" and node.args:
+            flag = node.args[0]
+            if not (isinstance(flag, ast.Constant) and flag.value is False):
+                self._hit("tooltips-visible", node.lineno, _dotted(node.func) or name)
+        if name == "setObjectName" and node.args and isinstance(node.func, ast.Attribute):
+            object_name = _str_const(node.args[0])
+            target = _dotted(node.func.value)
+            if object_name and target:
+                self._names[-1][target] = object_name
+        if name in ("QLabel", "FlowLabel") and node.args and id(node) not in self._assigned_labels:
+            text = _str_const(node.args[0])
+            if text and not _is_name(text):
+                self._hit("label-literal", node.lineno, text)
+        if name == "IconButton":
+            self._icon_button(node)
+        if name == "name_tip":
+            self._name_tip(node)
+        self.generic_visit(node)
+
+    def _icon_button(self, node: ast.Call) -> None:
+        label = next((k.value for k in node.keywords if k.arg == "label"), None)
+        # 第二个参数按位置给、按关键字 `tooltip=` 给，是同一个形参（line_icons.IconButton）
+        tip_node = node.args[1] if len(node.args) >= 2 else next(
+            (k.value for k in node.keywords if k.arg == "tooltip"), None)
+        second = _str_const(tip_node) if tip_node is not None else None
+        if label is not None:
+            if second:
+                self._hit("iconbutton-name", node.lineno, f"给了 label= 还给第二个参数（不上屏的死字）：{second}")
+            text = _str_const(label)
+            if text and not _is_name(text):
+                self._hit("iconbutton-name", node.lineno, text)
+        elif second and not _is_name(second):
+            self._hit("iconbutton-name", node.lineno, second)
+
+    def _name_tip(self, node: ast.Call) -> None:
+        """`name_tip(w, "…")`：悬停与读屏名同时设成这一句——它得是个名字。`name_tip` 把两样设成
+        同一句，运行时「悬停 = 读屏名」那条对一句说明照样成立，所以字面量在这里就要拦住。"""
+        name_node = node.args[1] if len(node.args) >= 2 else next(
+            (k.value for k in node.keywords if k.arg == "name"), None)
+        text = _str_const(name_node) if name_node is not None else None
+        if text and not _is_name(text):
+            self._hit("name-tip", node.lineno, text)
+
+    def visit_Attribute(self, node) -> None:  # noqa: N802
+        # 格子 / 下拉项 / 模型里的悬停角色：塞进去（setData / setItemData）或在 data() 里按它回话，
+        # 都是在给一格配悬停——只许放数据，登记放行
+        if node.attr == "ToolTipRole":
+            self._hit("tooltip-role", node.lineno, _dotted(node) or "ToolTipRole")
+        self.generic_visit(node)
+
+    def visit_Constant(self, node) -> None:  # noqa: N802
+        text = node.value
+        if not isinstance(text, str) or id(node) in self._docstrings or id(node) in self._quiet:
+            return
+        if not _CJK.search(text):
+            return
+        marker = _tail_marker(text)
+        if marker:
+            self._hit("tail-marker", getattr(node, "lineno", 0), f"「{marker}」{text[:70]}")
+
+
+def scan_source(source: str, path: str) -> list[Hit]:
+    """一份源码里的全部命中（还没过放行名单）。"""
+    tree = ast.parse(source, filename=path)
+    scanner = _Scanner(path)
+    scanner.visit(tree)
+    return scanner.hits
+
+
+#: bll 里会上屏的话（2026-09-28 删提示第三波 bll-a / bll-b 两路逐条收过「下一步」的那几个模块）。
+#: 这些话多半**既上屏又回给模型**：`DbUnavailable` 的原因进底栏悬停、auth 的 `why_not` 进账号键悬停、
+#: pdf_scale 的 `say` 进整理页的状态行……按铁律 12 只留结果与原因（模型从结果里照样读得懂）。
+#: 界面那几条规矩（名字、标签、悬停调用）是 activity/ 与 ui/ 的事，bll 里没有控件，这里**只查「下一步」的
+#: 记号**；只回给模型、从不上屏的字照样登记放行（`hint_allowlist.SITES`，理由写清）。
+#: 没在名单上的 bll 模块还没收过，名单只许变长——收完一个加一个。
+BLL_MESSAGE_MODULES: tuple[str, ...] = (
+    # bll-a
+    "bll/ai/availability.py", "bll/ai/chat_service.py", "bll/auth/maintenance.py",
+    "bll/check/ai_review.py", "bll/check/cross_box.py", "bll/check/dismiss.py", "bll/check/engine.py",
+    "bll/check/from_db.py", "bll/check/from_files.py", "bll/check/generic_diff.py", "bll/check/locate.py",
+    "bll/check/report_text.py", "bll/check/rules.py", "bll/check/table_read.py", "bll/files_open.py",
+    "bll/forms.py", "bll/readout.py", "bll/sources/importer.py", "bll/todos/local_store.py",
+    "bll/workflow/pipeline.py", "bll/workflow/stages.py",
+    # bll-b
+    "bll/ai/llm_client.py", "bll/auth/auth_provision.py", "bll/auth/company_provision.py",
+    "bll/auth/db_provision.py", "bll/auth/llm_provision.py", "bll/auth/oss_provision.py",
+    "bll/auth/provision.py", "bll/auth/service.py", "bll/brain/errors.py", "bll/dwg/channels.py",
+    "bll/dwg/pdf_scale.py", "bll/dwg/service.py", "bll/dwg/to_pdf.py", "bll/formats/rules_lint.py",
+    "bll/formats/rules_store.py", "bll/knowledge/store.py", "bll/store/blobs.py", "bll/store/db.py",
+    "bll/store/dbapi.py", "bll/store/order_ops.py", "bll/store/oss.py",
+)
+
+
+def scan_tree(root: Path = ROOT) -> list[Hit]:
+    hits: list[Hit] = []
+    for base in ("activity", "ui"):
+        for p in sorted((root / base).rglob("*.py")):
+            rel = p.relative_to(root).as_posix()
+            hits.extend(scan_source(p.read_text(encoding="utf-8-sig"), rel))
+    for rel in BLL_MESSAGE_MODULES:
+        p = root / rel
+        if p.is_file():                     # 挪走 / 删掉了由下面那条用例说，这里不抛
+            source = p.read_text(encoding="utf-8-sig")
+            hits.extend(h for h in scan_source(source, rel) if h.rule == "tail-marker")
+    return hits
+
+
+def _site_matches(site: allow.Site, hit: Hit) -> bool:
+    return (site.rule == hit.rule and site.path == hit.path and site.scope == hit.scope
+            and (not site.contains or site.contains in hit.text))
+
+
+def unexcused(hits) -> list[Hit]:
+    return [h for h in hits if not any(_site_matches(s, h) for s in allow.SITES)]
+
+
+def test_sources_carry_no_hints() -> None:
+    offenders = unexcused(scan_tree())
+    assert not offenders, (
+        "activity/ 与 ui/ 里又冒出提示（铁律 12）——改成名字 / 数据 / 结果，"
+        "或者（真是数据、送给模型的字、用户点名要留的）在 tests/hint_allowlist.py 登一条写清为什么：\n"
+        + "\n".join(str(h) for h in offenders))
+
+
+def test_bll_message_module_list_points_at_real_files() -> None:
+    """bll 那份名单里的模块真在：挪了名字、名单没跟，那个模块就悄悄出了射程。"""
+    gone = [rel for rel in BLL_MESSAGE_MODULES if not (ROOT / rel).is_file()]
+    assert not gone, f"BLL_MESSAGE_MODULES 里这几个模块不在了，改成新路径：{gone}"
+    assert len(set(BLL_MESSAGE_MODULES)) == len(BLL_MESSAGE_MODULES)
+
+
+def test_every_allowlist_site_still_matches_something() -> None:
+    """放行名单不许攒死条目：代码改掉了、放行没删，护栏就当场说。"""
+    hits = scan_tree()
+    stale = [s for s in allow.SITES if not any(_site_matches(s, h) for h in hits)]
+    assert not stale, "这几条放行已经逮不到东西了，删掉：\n" + "\n".join(
+        f"{s.path} [{s.rule}] {s.scope}" for s in stale)
+    for s in allow.SITES:
+        assert s.why.strip(), f"放行要写清为什么：{s}"
+        assert (ROOT / s.path).is_file(), f"放行指向的文件不在了：{s.path}"
+
+
+def _source_literals() -> str:
+    chunks = []
+    for base in ("activity", "ui"):
+        for p in (ROOT / base).rglob("*.py"):
+            chunks.append(p.read_text(encoding="utf-8-sig"))
+    return "\n".join(chunks)
+
+
+def test_data_label_names_and_kept_texts_really_exist() -> None:
+    """DATA_LABELS 的每个名字、PLACEHOLDERS / IDLE_FACTS 的每句原文，都得真在源码里——
+    不然放行的是一个早就不存在的东西，名单只会越攒越长。"""
+    src = _source_literals()
+    missing = [n for n in allow.DATA_LABELS if not re.search(r"[\"']" + re.escape(n) + r"[\"']", src)]
+    assert not missing, f"DATA_LABELS 里这几个名字源码里已经没有了：{missing}"
+    for text, why in allow.PLACEHOLDERS.items():
+        assert text in src and why.strip(), text
+    for cls, (text, why) in allow.IDLE_FACTS.items():
+        assert text in src and why.strip(), (cls, text)
+    for name, why in allow.DATA_LABELS.items():
+        assert why.strip(), name
+
+
+# ======================================================================= 2. 运行时扫描
+
+def _own_text(w) -> str:
+    fn = getattr(w, "text", None)
+    if not callable(fn):
+        return ""
+    try:
+        text = fn()
+    except TypeError:
+        return ""
+    return text if isinstance(text, str) else ""
+
+
+def _label_kind(w) -> str:
+    return str(w.property("class") or "")
+
+
+def _data_labelled(w) -> bool:
+    return w.objectName() in allow.DATA_LABELS or _label_kind(w) in allow.DATA_LABELS
+
+
+def _tip_ok(w) -> bool:
+    """悬停是名字或数据。「是名字」不能只看它与读屏名 / 自己的字相等：`name_tip` 把两样设成同一句，
+    「删除文件：删档案记录，没保存之前按关闭就不算数」照样相等——所以相等之外它还得像个名字，
+    除非这枚控件本身就登记成装数据 / 结果的（那时悬停 = 它自己那一整句数据）。
+    「下一步」的记号不在这里判：`runtime_offenders` 对**每一句**悬停另查，数据悬停也不例外。"""
+    tip = w.toolTip()
+    if not tip:
+        return True
+    if w.property("tipKind") == "data":
+        return True
+    own = _own_text(w)
+    if tip == w.accessibleName() or tip == own or tip == own.replace("&", ""):
+        return _is_name(tip) or _data_labelled(w)
+    return False
+
+
+def _placeholder_ok(text: str) -> bool:
+    if not text or text in allow.PLACEHOLDERS:
+        return True
+    return (len(text) <= _PLACEHOLDER_MAX and not any(c in text for c in _PLACEHOLDER_MARKS)
+            and not _tail_marker(text))
+
+
+def _item_tip_ok(item, column=None) -> bool:
+    from ui.widgets.tips import is_data_item
+
+    if column is None:
+        tip, text = item.toolTip(), item.text()
+        return not tip or tip == text or is_data_item(item)
+    tip, text = item.toolTip(column), item.text(column)
+    return not tip or tip == text or is_data_item(item, column)
+
+
+def _describe(w) -> str:
+    name = w.objectName()
+    return f"{type(w).__name__}{'#' + name if name else ''}"
+
+
+def _said_tail(where: str, what: str, text: str) -> list[str]:
+    """一句字里有没有「下一步」的记号。数据标签、数据悬停一样查：DATA_LABELS / tipKind 只放宽
+    「长短与句读」那一条——结果照样要一句话说完就停（bll 回来的原因也是从这些格子上屏的）。"""
+    marker = _tail_marker(text)
+    return [f"{where} {what}「{text[:70]}」带下一步「{marker}」"] if marker else []
+
+
+def runtime_offenders(root: QWidget, where: str) -> list[str]:
+    """一棵控件树里违反铁律 12 的地方（逐条说清是哪个控件、哪句话）。"""
+    out: list[str] = []
+    widgets = [root] + list(root.findChildren(QWidget))
+    for w in widgets:
+        if not _tip_ok(w):
+            out.append(f"{where} {_describe(w)} 悬停「{w.toolTip()[:60]}」不是名字 / 数据"
+                       f"（读屏名「{w.accessibleName()}」）")
+        out += _said_tail(where, f"{_describe(w)} 悬停", w.toolTip())
+        if isinstance(w, (QLineEdit, QPlainTextEdit, QTextEdit)) and not _placeholder_ok(w.placeholderText()):
+            out.append(f"{where} {_describe(w)} 占位「{w.placeholderText()}」不是字段名本身")
+        if w.objectName() == "stageFooter":
+            out.append(f"{where} 阶段底栏又回来了")
+        if type(w).__name__ == "HintBar" and w.isVisibleTo(root):
+            said = "　".join(x.text() for x in w.findChildren(QLabel) if x.text())
+            out.append(f"{where} {_describe(w)} 提示条一进页就开着「{said[:60]}」")
+        visible = w is root or w.isVisibleTo(root)
+        if visible and isinstance(w, QLabel) and w.text() and not _is_name(w.text()) \
+                and not _data_labelled(w):
+            out.append(f"{where} {_describe(w)} 标签「{w.text()[:60]}」是一句话"
+                       "（名字要短；数据 / 结果标签把 objectName 登进 DATA_LABELS）")
+        if isinstance(w, QLabel):
+            # 藏着的也查：结果行常是「先写好字、出事时再露出来」，露出来那一刻护栏早跑完了
+            out += _said_tail(where, f"{_describe(w)} 标签", w.text())
+        if visible and isinstance(w, QAbstractButton) and w.text() \
+                and not _is_name(w.text().replace("&", "")) and not _data_labelled(w):
+            out.append(f"{where} {_describe(w)} 键上写的「{w.text()[:60]}」是一句话")
+        if isinstance(w, QAbstractButton):
+            out += _said_tail(where, f"{_describe(w)} 键上写的", w.text())
+        if isinstance(w, QTabBar):
+            for i in range(w.count()):
+                tip = w.tabToolTip(i)
+                if tip and tip != w.tabText(i):
+                    out.append(f"{where} {_describe(w)} 页签「{w.tabText(i)}」悬停「{tip[:60]}」")
+                out += _said_tail(where, f"{_describe(w)} 页签「{w.tabText(i)}」悬停", tip)
+        if isinstance(w, QComboBox):
+            for i in range(w.count()):
+                tip = w.itemData(i, Qt.ItemDataRole.ToolTipRole)
+                if tip:
+                    out.append(f"{where} {_describe(w)} 下拉项「{w.itemText(i)}」带悬停「{str(tip)[:60]}」")
+                marker = _tail_marker(w.itemText(i))
+                if marker:
+                    out.append(f"{where} {_describe(w)} 下拉项「{w.itemText(i)}」带下一步「{marker}」")
+        if isinstance(w, QTableWidget):
+            for c in range(w.columnCount()):
+                head = w.horizontalHeaderItem(c)
+                if head is not None and (_tail_marker(head.text()) or not _item_tip_ok(head)):
+                    out.append(f"{where} {_describe(w)} 表头「{head.text()}」带用法 / 悬停")
+            for r in range(w.rowCount()):
+                for c in range(w.columnCount()):
+                    item = w.item(r, c)
+                    if item is None:
+                        continue
+                    if not _item_tip_ok(item):
+                        out.append(f"{where} {_describe(w)} 格子({r},{c}) 悬停「{item.toolTip()[:60]}」")
+                    out += _said_tail(where, f"{_describe(w)} 格子({r},{c}) 悬停", item.toolTip())
+        if isinstance(w, QListWidget):
+            for i in range(w.count()):
+                item = w.item(i)
+                if not _item_tip_ok(item):
+                    out.append(f"{where} {_describe(w)} 列表项「{item.text()}」悬停「{item.toolTip()[:60]}」")
+                out += _said_tail(where, f"{_describe(w)} 列表项「{item.text()}」悬停", item.toolTip())
+        if isinstance(w, QTreeWidget):
+            head = w.headerItem()
+            for c in range(w.columnCount()):
+                if _tail_marker(head.text(c)):
+                    out.append(f"{where} {_describe(w)} 表头「{head.text(c)}」带用法")
+            for top in range(w.topLevelItemCount()):
+                stack = [w.topLevelItem(top)]
+                while stack:
+                    item = stack.pop()
+                    for c in range(w.columnCount()):
+                        if not _item_tip_ok(item, c):
+                            out.append(f"{where} {_describe(w)} 树格「{item.text(c)}」悬停「{item.toolTip(c)[:60]}」")
+                        out += _said_tail(where, f"{_describe(w)} 树格「{item.text(c)}」悬停", item.toolTip(c))
+                    stack.extend(item.child(k) for k in range(item.childCount()))
+    return out
+
+
+def page_status_offenders(page, where: str) -> list[str]:
+    """页面状态行 `_hint`：一进页时是空的，或者就是那一句登记过的空状态事实。"""
+    hint = getattr(page, "_hint", None)
+    if not isinstance(hint, QLabel) or not hint.text():
+        return []
+    fact = allow.IDLE_FACTS.get(type(page).__name__)
+    if fact is not None and hint.text() == fact[0]:
+        return []
+    return [f"{where} 状态行一进页就挂着「{hint.text()[:80]}」"]
+
+
+# ---------------------------------------------------------------------- 页面名单
+
+def _page_classes() -> tuple:
+    from tests.test_plain_text_ui import _PAGE_CLASSES
+
+    extra = (("activity.excel_activity", "ExcelActivity"), ("activity.form_activity", "FormActivity"))
+    seen, out = set(), []
+    for pair in tuple(_PAGE_CLASSES) + extra:
+        if pair not in seen:
+            seen.add(pair)
+            out.append(pair)
+    return tuple(out)
+
+
+_PAGES = _page_classes()
+
+
+def _build_or_skip(factory):
+    """建不起来的（Win7 那一版没有 QtPdf）跳过，别的错照常抛。"""
+    try:
+        return factory()
+    except ImportError as exc:
+        if "QtPdf" in str(exc):
+            pytest.skip(f"这个绑定没有 QtPdf：{exc}")
+        raise
+
+
+def _settle() -> None:
+    """页面进页时起的后台取数（明言大脑两页）收一收，别把线程漏给下一条用例。"""
+    try:
+        from activity import brain_tasks, upload_tasks
+
+        brain_tasks.wait_all(3000)
+        upload_tasks.wait_all(3000)
+    except ImportError:
+        pass
+    _app.processEvents()
+
+
+@pytest.mark.parametrize(("module", "cls"), _PAGES, ids=[c for _m, c in _PAGES])
+def test_page_carries_no_hints(module: str, cls: str) -> None:
+    page = _build_or_skip(lambda: getattr(importlib.import_module(module), cls)())
+    try:
+        page.on_enter(None)
+        _settle()
+        offenders = runtime_offenders(page, cls) + page_status_offenders(page, cls)
+    finally:
+        page.close()
+        page.deleteLater()
+    assert not offenders, f"{cls} 违反铁律 12：\n" + "\n".join(offenders)
+
+
+def test_main_window_eye_and_dock_carry_no_hints() -> None:
+    """真 MainWindow：十五页都进一遍，外加侧栏、标题栏、底栏、眼睛、四个泡、眼睛小窗借的三种页面。"""
+    from activity.main_window import MainWindow
+
+    win = MainWindow()
+    offenders: list[str] = []
+    try:
+        for key, page in win._pages.items():                      # noqa: SLF001
+            page.on_enter(None)
+        _settle()
+        assert not win.findChildren(QWidget, "stageFooter")
+        # 扫到的东西得够多，这条用例才证明了点什么（2026-09-28 量过：一千四百多个控件、
+        # 八十多处悬停、一百四十多枚有字的标签）——哪天建窗口的方式变了、扫描扑了个空，这里先红
+        everything = [win] + list(win.findChildren(QWidget))
+        assert len(everything) > 700
+        assert sum(1 for w in everything if w.toolTip()) > 40
+        assert sum(1 for w in everything if isinstance(w, QLabel) and w.text()) > 70
+        offenders += runtime_offenders(win, "主窗口")
+        for key, page in win._pages.items():                      # noqa: SLF001
+            offenders += page_status_offenders(page, f"主窗口·{key}")
+        offenders += runtime_offenders(win._eye, "眼睛")            # noqa: SLF001
+        offenders += runtime_offenders(win._bubbles, "四个泡")      # noqa: SLF001
+        for key in ("format", "check", "chat"):
+            win._dock.open_for(key, win._eye)                      # noqa: SLF001
+            _app.processEvents()
+            offenders += runtime_offenders(win._dock, f"眼睛小窗·{key}")  # noqa: SLF001
+            win._dock.close_dock()                                 # noqa: SLF001
+    finally:
+        win.close()
+    assert not offenders, "壳层违反铁律 12：\n" + "\n".join(offenders)
+
+
+def test_stage_footer_module_is_gone() -> None:
+    assert not (ROOT / "ui" / "widgets" / "stage_footer.py").exists(), \
+        "阶段底栏（下一步 / 问 AI / 卡住了那一句）2026-09-28 整条删了，别再建回来"
+
+
+# ---------------------------------------------------------------------- 现建现弹的几扇窗
+
+def _extra_dialog_builders():
+    def confirm(_tmp):
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        return ConfirmDialog(None, "确认删除", "从列表中删除选中的 1 条订单？删除后不可恢复。",
+                             confirm_text="删除", danger=True)
+
+    def missing(_tmp):
+        from ui.widgets.missing_info_dialog import MissingInfoDialog
+
+        return MissingInfoDialog("加工承揽合同（附明细表）",
+                                 [("contract_no", "合同号：＿＿", ""), ("order_date", "订货时间：＿＿", "")],
+                                 ["合计金额对不上：原文写 100，明细加出来 90"])
+
+    def parse_target(_tmp):
+        from ui.widgets.parse_target_dialog import ParseTargetDialog
+
+        return ParseTargetDialog(
+            "26.8.13山东冠鲁料单.xls", "老版 Excel　·　看文件名像料单",
+            orders=[{"id": 1, "contract_no": "LS260920001", "doc_no": "", "project_name": "歇甲庄村 A 地块"}],
+            current={"order_id": 1, "order_no": "LS260920001", "project": "歇甲庄村 A 地块"})
+
+    def order_picker(_tmp):
+        from ui.widgets.order_picker_dialog import OrderPickerDialog
+
+        return OrderPickerDialog([{"id": 1, "contract_no": "LS260920001", "doc_no": "",
+                                   "project_name": "歇甲庄村 A 地块", "customer": "山东冠鲁"}],
+                                 None, title="导出合同 · 挑一单", confirm_text="导出合同")
+
+    def choice(_tmp):
+        from ui.widgets.brain.choice_dialog import ChoiceDialog
+
+        return ChoiceDialog(None, "目的", ["初次拜访", "需求洽谈", "报价跟进"],
+                            current="需求洽谈", clear_text="清除")
+
+    def customer_pick(_tmp):
+        from bll.brain.models import Customer
+        from ui.widgets.brain.customer_pick_dialog import CustomerPickDialog
+
+        demo = Customer.from_api({"id": 1, "name": "示例幕墙工程有限公司", "short_name": "示例幕墙",
+                                  "contacts": [{"id": 1, "name": "王总", "phone": "13800000000",
+                                                "is_primary": True}]})
+        return CustomerPickDialog(None, static_results=[demo], allow_clear=True)
+
+    def visit_info(_tmp):
+        from ui.widgets.brain.visit_info_dialog import VisitInfoDialog
+
+        return VisitInfoDialog(None, {"id": 1, "status": "analyzed", "share_state": "private",
+                                      "customer_id": 1, "customer_name": "示例幕墙工程有限公司",
+                                      "has_audio": True})
+
+    def inbox_answer(_tmp):
+        from ui.widgets.inbox_panel import InboxAnswerDialog
+
+        return InboxAnswerDialog(None, label="是否均质", kind="choice", options=("是", "否"),
+                                 inferred="否", can_clear=True)
+
+    def customer(_tmp):
+        from ui.widgets.customer_dialog import CustomerDialog
+
+        return CustomerDialog(None, name="示例幕墙工程有限公司")
+
+    def pdf_preview(tmp):
+        from ui.widgets import pdf_viewer
+
+        ok, _why = pdf_viewer.available()
+        if not ok:
+            pytest.skip("这个绑定没有 QtPdf（Win7 那一版），PDF 预览窗建不起来")
+        # 一份真能打开的一页 PDF：看的是「正常打开那一刻」窗上有什么，不是打不开时的原因（那是结果）
+        from reportlab.pdfgen import canvas
+
+        pdf = tmp / "一页.pdf"
+        page = canvas.Canvas(str(pdf))
+        page.drawString(72, 720, "BL-503 1654 x 2200")
+        page.save()
+        return pdf_viewer.PdfPreviewDialog(pdf, None, page=1)
+
+    return (("ConfirmDialog", confirm), ("MissingInfoDialog", missing),
+            ("ParseTargetDialog", parse_target), ("OrderPickerDialog", order_picker),
+            ("ChoiceDialog", choice), ("CustomerPickDialog", customer_pick),
+            ("VisitInfoDialog", visit_info), ("InboxAnswerDialog", inbox_answer),
+            ("CustomerDialog", customer), ("PdfPreviewDialog", pdf_preview))
+
+
+def _dialog_builders() -> tuple:
+    from tests.test_plain_text_ui import _DIALOG_BUILDERS
+
+    return tuple(_DIALOG_BUILDERS) + _extra_dialog_builders()
+
+
+_DIALOGS = _dialog_builders()
+
+
+@pytest.mark.parametrize(("name", "build"), _DIALOGS, ids=[n for n, _b in _DIALOGS])
+def test_dialog_carries_no_hints(name: str, build, tmp_path) -> None:
+    dialog = _build_or_skip(lambda: build(tmp_path))
+    try:
+        offenders = runtime_offenders(dialog, name) + page_status_offenders(dialog, name)
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+    assert not offenders, f"{name} 违反铁律 12：\n" + "\n".join(offenders)
+
+
+# ---------------------------------------------------------------------- 菜单
+
+def _norm_action_text(text: str) -> str:
+    text = (text or "").replace("&", "").strip()
+    for tail in ("…", "...", "……"):
+        if text.endswith(tail):
+            text = text[: -len(tail)].rstrip()
+    return text
+
+
+def menu_offenders(menu: QMenu, label: str) -> list[str]:
+    """菜单项只有名字：不开 toolTipsVisible，菜单项不另配悬停（Qt 缺省的悬停就是去掉「…」的名字）。"""
+    out = []
+    if menu.toolTipsVisible():
+        out.append(f"{label}：菜单开着 toolTipsVisible，菜单项的悬停会冒出来")
+    for act in menu.actions():
+        if act.isSeparator():
+            continue
+        if _norm_action_text(act.toolTip()) != _norm_action_text(act.text()):
+            out.append(f"{label}：菜单项「{act.text()}」另配了悬停「{act.toolTip()[:60]}」")
+        marker = _tail_marker(act.text())
+        if marker:
+            out.append(f"{label}：菜单项「{act.text()}」带下一步「{marker}」")
+    return out
+
+
+def _exec_and_grab(fn) -> list[QMenu]:
+    """真 exec 一次，弹出来的那个菜单抓下来再关掉。计时器挂在这一次上，跑完就停——
+    不会有上一次剩下的计时器去关下一个菜单、记错名字。"""
+    caught: list[QMenu] = []
+    ticks = [0]
+
+    def grab() -> None:
+        ticks[0] += 1
+        popup = QApplication.activePopupWidget()
+        if isinstance(popup, QMenu) and not any(m is popup for m in caught):
+            caught.append(popup)
+        for _ in range(6):
+            w = QApplication.activePopupWidget() or QApplication.activeModalWidget()
+            if w is None:
+                break
+            w.close()
+        if ticks[0] > 40:                        # 兜底：怎么都抓不到也别把用例挂死
+            for w in QApplication.topLevelWidgets():
+                if isinstance(w, QMenu) and w.isVisible():
+                    w.close()
+
+    timer = QTimer()
+    timer.setInterval(40)
+    timer.timeout.connect(grab)
+    timer.start()
+    try:
+        fn()
+    finally:
+        timer.stop()
+    return caught
+
+
+def test_selftest_menus_show_no_item_tooltips() -> None:
+    """`main.selftest_menu_targets` 那一份菜单名单，逐个真 exec：菜单项只有名字。"""
+    import main
+    from activity.main_window import MainWindow
+
+    win = MainWindow()
+    offenders: list[str] = []
+    try:
+        for label, fn in main.selftest_menu_targets(win):
+            caught = _exec_and_grab(fn)
+            assert caught, f"「{label}」没弹出菜单，这一条什么都没验"
+            for menu in caught:
+                offenders += menu_offenders(menu, label)
+    finally:
+        win.close()
+    assert not offenders, "菜单违反铁律 12：\n" + "\n".join(offenders)
+
+
+# ======================================================================= 3. 护栏自己要逮得住东西
+
+_BAD_SOURCE = '''
+"""模块说明里写「双击打开」「请稍后再试」不算——docstring 不上屏。"""
+import logging
+
+log = logging.getLogger(__name__)
+_IDLE_HINT = "把要转的文件放进左边那个框。"
+ACTION_KIND = "kind"
+
+
+class Page:
+    _EMPTY_NOTE = "还没有记录，先到资源页导入。"
+
+    def build(self):
+        """方法说明里的「右键」也不算。"""
+        self._send.setToolTip("发送：把这句话发给明言AI（Enter）")
+        self._send.setToolTip("")
+        QPushButton("发送", toolTip="把这句话发给明言AI")
+        QToolTip.showText(pos, "停在这儿松手就分屏")
+        self._edit.setPlaceholderText("输入客户名，回车检索")
+        self._act.setStatusTip("一句说明")
+        self._act.setWhatsThis("一句说明")
+        self._tabs.setTabToolTip(0, "切到这一页")
+        self._menu.setToolTipsVisible(True)
+        self._combo.setItemData(0, "只出得了 Excel", Qt.ItemDataRole.ToolTipRole)
+        self._intro = QLabel("这里是你名下的客户，和手机上是同一份。")
+        self._data = QLabel("订单 0 个，任务单 0 张")
+        self._data.setObjectName("ordersStats")
+        layout.addWidget(QLabel("上下键选择，回车打开，Esc 关闭"))
+        ok = QLabel("客户：")
+        IconButton("trash", "删除文件：删档案记录", label="删除文件")
+        IconButton("trash", "删除文件：删档案记录")
+        IconButton("trash", label="删除文件")
+        IconButton("trash", tooltip="删除文件：删档案记录，删了找不回来")
+        IconButton("trash", tooltip="删除文件：删档案记录", label="删除文件")
+        IconButton("trash", tooltip="删除文件")
+        name_tip(self._del, "删除文件：删档案记录，没保存之前按关闭就不算数")
+        tips.name_tip(self._up, name="上传文件：挑好就开始传")
+        name_tip(self._ok, "删除文件")
+        log.warning("连不上，请稍后再试")
+        assert x, "双击那一行"
+        self._say("连不上模型服务，请检查网络后重试")
+        return "没连上，请稍后再试"
+'''
+
+
+def test_the_source_scan_catches_every_rule() -> None:
+    hits = scan_source(_BAD_SOURCE, "activity/fake.py")
+    by_rule: dict[str, list[Hit]] = {}
+    for h in hits:
+        by_rule.setdefault(h.rule, []).append(h)
+    for rule in ("tooltip-call", "placeholder-call", "statustip-call", "whatsthis-call",
+                 "tooltips-visible", "tooltip-role", "hint-name", "label-literal",
+                 "iconbutton-name", "name-tip", "tail-marker"):
+        assert rule in by_rule, f"护栏逮不住 {rule}：{hits}"
+    texts = "\n".join(str(h) for h in hits)
+    # 该放过的都放过了
+    assert "docstring" not in texts and "方法说明" not in texts
+    assert "连不上，请稍后再试" not in texts and "双击那一行" not in texts   # 日志、assert
+    assert "ACTION_KIND" not in texts                                     # 名字不像说明的常量
+    assert "setToolTip()" not in texts                                     # 清空不算
+    assert "订单 0 个" not in texts                                        # 登记过的数据标签
+    assert "客户：" not in texts                                           # 字段名的尾巴
+    # 图标键：按位置给、按 tooltip= 给都算——死字两处、说明当名字两处，名字本身放过
+    assert sum(1 for h in by_rule["iconbutton-name"]) == 4
+    assert sum(1 for h in by_rule["iconbutton-name"] if "删了找不回来" in h.text) == 1
+    # name_tip 的字面量：一句说明拦住（按位置、按 name= 都算），名字放过
+    assert sorted(h.text for h in by_rule["name-tip"]) == [
+        "上传文件：挑好就开始传", "删除文件：删档案记录，没保存之前按关闭就不算数"]
+    # 铁律 6 原先那个例子：旧记号一个都不含，补上的「后重试 / 请检查」逮得住
+    assert any("请检查网络后重试" in h.text for h in by_rule["tail-marker"])
+    assert {h.text for h in by_rule["hint-name"]} == {"_IDLE_HINT", "_EMPTY_NOTE"}
+    assert any(h.scope == "Page._EMPTY_NOTE" for h in by_rule["tail-marker"])
+    assert any(h.scope == "Page.build" and "请稍后再试" in h.text for h in by_rule["tail-marker"])
+    assert len(by_rule["tooltip-call"]) == 4     # setToolTip、setTabToolTip、toolTip=、QToolTip.showText
+    # 放行名单对得上作用域才放
+    site = allow.Site("tail-marker", "activity/fake.py", "Page.build", "测试")
+    kept = [h for h in hits if h.rule == "tail-marker" and not _site_matches(site, h)]
+    assert all(h.scope != "Page.build" for h in kept)
+    # tips.py 自己可以直接调
+    assert not [h for h in scan_source('w.setToolTip(name)\n', _TIPS_MODULE) if h.rule == "tooltip-call"]
+
+
+def test_the_runtime_scan_catches_hints_on_a_real_widget_tree() -> None:
+    from PySide6.QtWidgets import QPushButton, QVBoxLayout
+
+    from ui.widgets.hint_bar import HintBar
+    from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip, name_tip
+
+    root = QWidget()
+    lay = QVBoxLayout(root)
+    bad_btn = QPushButton("", root)
+    bad_btn.setToolTip("删除文件：删档案记录，没保存之前按关闭就不算数")
+    good_btn = QPushButton("", root)
+    name_tip(good_btn, "删除文件")
+    data_btn = QPushButton("", root)
+    data_tip(data_btn, "云端：erpf/2026/09/料单.xls，3.2 MB，已核对")
+    bad_edit = QLineEdit(root)
+    bad_edit.setPlaceholderText("输入客户名，回车检索")
+    good_edit = QLineEdit(root)
+    bare_placeholder(good_edit, "搜索")
+    kept_edit = QLineEdit(root)
+    kept_edit.setPlaceholderText("有什么可以帮到你的吗？")
+    bad_label = QLabel("这里是你名下的客户，和手机上是同一份。", root)
+    data_label = QLabel("订单 0 个，任务单 0 张，文件 0 份", root)
+    data_label.setObjectName("ordersStats")
+    name_label = QLabel("客户：", root)
+    hidden_label = QLabel("藏起来的那一句，不在眼前就不算。", root)
+    hidden_label.hide()
+    hidden_tail = QLabel("这一次没存上，请稍后再试。", root)   # 长短藏着不算，「下一步」藏着也算
+    hidden_tail.setObjectName("settingsHint")
+    hidden_tail.hide()
+    bar = HintBar(root)
+    bar.show_hint("还没有核对记录，先到资源页导入。", action="去资源页导入", page="orders")
+    table = QTableWidget(2, 2, root)
+    from PySide6.QtWidgets import QTableWidgetItem, QTreeWidgetItem
+
+    cell = QTableWidgetItem("BL-503")
+    cell.setToolTip("双击这一行，我把原件打开")
+    table.setItem(0, 0, cell)
+    ok_cell = QTableWidgetItem("BL-504")
+    item_data_tip(ok_cell, "料单第 12 行：1654×2200，2 片")
+    table.setItem(0, 1, ok_cell)
+    tail_cell = QTableWidgetItem("BL-505")
+    item_data_tip(tail_cell, "料单第 13 行：1654×2200；改数量请右键这一行")
+    table.setItem(1, 0, tail_cell)
+    # name_tip 把悬停与读屏名设成同一句：相等之外它还得像个名字（S2 那种「名字：一句说明」）
+    sneaky_btn = QPushButton("", root)
+    name_tip(sneaky_btn, "上传文件：挑好文件就开始传，传完自动登记")
+    # 数据标签、数据悬停只放宽长短与句读，「下一步」照样要拦（bll 回来的话从这些格子上屏）
+    tail_label = QLabel("客户列表没取到，请到设置页登录。", root)
+    tail_label.setObjectName("customerHint")
+    tail_data_btn = QPushButton("", root)
+    data_tip(tail_data_btn, "灰着是因为还没锁定一单，请先到资源页点中那一行")
+    tail_edit = QLineEdit(root)
+    tail_edit.setPlaceholderText("回车搜索")         # 四个字、没标点，照样是用法
+    tree = QTreeWidget(root)
+    tree.setColumnCount(1)
+    leaf = QTreeWidgetItem(["LS260920001"])
+    leaf.setToolTip(0, "双击展开这一单的文件")
+    tree.addTopLevelItem(leaf)
+    for w in (bad_btn, good_btn, data_btn, bad_edit, good_edit, kept_edit, bad_label, data_label,
+              name_label, bar, table, sneaky_btn, tail_label, tail_data_btn, tail_edit, tree):
+        lay.addWidget(w)
+
+    found = "\n".join(runtime_offenders(root, "合成"))
+    assert "删档案记录" in found                       # 说明塞进悬停
+    assert "回车检索" in found                         # 占位里写用法
+    assert "和手机上是同一份" in found                 # 功能旁边的说明标签
+    assert "提示条一进页就开着" in found               # 一进页就开着的提示条
+    assert "先到资源页导入" in found                   # 提示条上那一句本身也是一句话
+    assert "双击这一行" in found                       # 格子上的用法悬停
+    assert "挑好文件就开始传" in found                 # name_tip 设的一句说明（悬停 = 读屏名也不行）
+    assert "请到设置页登录" in found                   # 数据标签上的下一步
+    assert "请先到资源页点中那一行" in found           # 数据悬停上的下一步
+    assert "请右键这一行" in found                     # 格子上的数据悬停带下一步
+    assert "回车搜索" in found                         # 短占位里的用法
+    assert "双击展开这一单的文件" in found             # 树格的悬停
+    assert "这一次没存上，请稍后再试" in found         # 藏着的结果行带下一步
+    assert "删除文件」" not in found                   # 名字当悬停：放过
+    assert "云端：erpf" not in found                   # 数据悬停：放过
+    assert "有什么可以帮到你的吗" not in found          # 用户点名要留的占位
+    assert "订单 0 个" not in found and "客户：」" not in found
+    assert "藏起来的那一句" not in found
+    assert "料单第 12 行" not in found
+
+    class _Page(QWidget):
+        pass
+
+    page = _Page()
+    page._hint = QLabel("核对框都是空的，请稍后再试", page)
+    assert page_status_offenders(page, "合成页")
+    page._hint.setText("")
+    assert not page_status_offenders(page, "合成页")
+    root.deleteLater()
+    page.deleteLater()
+
+
+def test_the_menu_scan_catches_item_tooltips_and_visible_tooltips() -> None:
+    menu = QMenu()
+    menu.addAction("打开")
+    act = menu.addAction("删除文件…")
+    menu.setToolTipsVisible(True)
+    act.setToolTip("删除文件：删了找不回来")
+    menu.addAction("双击也能打开")
+    found = "\n".join(menu_offenders(menu, "合成菜单"))
+    assert "toolTipsVisible" in found and "删了找不回来" in found and "「打开」" not in found
+    assert "菜单项「双击也能打开」带下一步" in found
+
+    clean = QMenu()
+    clean.addAction("打开")
+    clean.addAction("客户资料…")
+    assert not menu_offenders(clean, "干净菜单")
+
+    # 真 exec 抓得到、关得掉（计时器挂在这一次上）
+    def pop() -> None:
+        clean.exec(clean.mapToGlobal(clean.rect().center()))
+
+    assert _exec_and_grab(pop) and not clean.isVisible()
+    menu.deleteLater()
+    clean.deleteLater()
+
+
+def test_item_data_tip_marks_every_kind_of_item() -> None:
+    """格子上的数据悬停：四种格子（表、列表、树、标准模型）都打得上标记、摘得掉。"""
+    from PySide6.QtGui import QStandardItem
+    from PySide6.QtWidgets import QListWidgetItem, QTableWidgetItem, QTreeWidgetItem
+
+    from ui.widgets.tips import bare_placeholder, is_data_item, item_data_tip
+
+    for item in (QTableWidgetItem("x"), QListWidgetItem("x"), QStandardItem("x")):
+        item_data_tip(item, "云端：erpf/料单.xls")
+        assert item.toolTip() == "云端：erpf/料单.xls" and is_data_item(item)
+        item_data_tip(item, "")
+        assert item.toolTip() == "" and not is_data_item(item)
+    tree = QTreeWidgetItem(["a", "b"])
+    item_data_tip(tree, "第二列的全文", column=1)
+    assert tree.toolTip(1) == "第二列的全文" and is_data_item(tree, 1) and not is_data_item(tree, 0)
+    with pytest.raises(ValueError):
+        bare_placeholder(QLineEdit(), "输入客户名，回车检索")

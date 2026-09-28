@@ -28,6 +28,11 @@ C28 卡片与角标提示按字面显示、C8 壳层补调进出门钩子时页�
 一遍」与直接「保存」两条路）且改已有客户的「不确定」熬过锁、C19 锁着时攒着的冲突不弹框。
 另有一道全文件的闸门 `_no_slot_errors`：槽里抛的异常 Qt 只打堆栈不让用例变红，核验逮到
 `_on_created_checked` 末尾一句 `self._start(job, …)` 每次「没存上」都抛 NameError、三条用例却全绿。
+
+2026-09-28 铁律 12（界面上不写提示）之后改钉的几处：「去设置登录」「去团队共享看」两颗只为指路的键没了
+（只说原因、不跳）；B9「置灰都说原因」反过来——灰着的键一颗都不挂悬停；空态只说事实；结果只说成没成与
+原因，不接「点「X」」「到「会话记录」……」；确认框只剩问题 + 对象名 + 后果。**防重复建档的闸与那几句
+事实一字不松**（「不确定存上没有」「再存会多建一家」，查过再点先提醒一次、再点才新建）。
 """
 
 from __future__ import annotations
@@ -338,17 +343,19 @@ def test_blocked_network_shows_the_reason_not_an_empty_list() -> None:
     page.wait_idle(3000)
 
 
-def test_logged_out_says_why_and_points_to_settings() -> None:
+def test_logged_out_says_why_without_a_jump() -> None:
+    """没登录：只说原因，不摆「去设置登录」（2026-09-28 铁律 12：只为指路的跳转键删了）。"""
     fake = FakeBrain()
     fake.fail["list_customers"] = BrainError("no_session", NO_SESSION_MSG)
     page = _page(fake)
     _enter(page)
     msg = page.list_state().message()
     assert msg == ca.LIST_FAILED + NO_SESSION_MSG
-    assert "还没有你名下" not in msg and page.count_text() == ""
-    assert page.list_state().action_text() == "去设置登录"
+    assert "没有你名下" not in msg and page.count_text() == ""
+    assert page.list_state().action_text() == ""
+    navs = list(page.navs)
     page.list_state().trigger_action()
-    assert page.navs[-1] == ("settings", {"focus": "account"})
+    assert page.navs == navs                                    # 没有键：不跳
 
 
 def test_offline_says_not_fetched_and_never_empty() -> None:
@@ -367,22 +374,28 @@ def test_offline_says_not_fetched_and_never_empty() -> None:
 
 
 def test_both_empty_variants_and_the_query_variant(monkeypatch) -> None:
+    """空态只说事实（2026-09-28 铁律 12：原先接「点「新建客户」录入第一家……」，标题行下面还挂一句
+    可见范围的说明，都删了）。"""
     page = _page(FakeBrain(customers={}), monkeypatch=monkeypatch, admin=False)
     _enter(page)
-    assert page.list_state().message() == ca.EMPTY_SALES
-    assert page.scope_text() == ca.SCOPE_SALES and page.count_text() == "0"
+    assert page.list_state().message() == ca.NO_CUSTOMERS_SALES == "没有你名下的客户。"
+    assert page.count_text() == "0"
+    assert page.list_state().action_text() == ""
 
     admin = _page(FakeBrain(customers={}), monkeypatch=monkeypatch, admin=True)
     _enter(admin)
-    assert admin.list_state().message() == ca.EMPTY_ADMIN
-    assert admin.scope_text() == ca.SCOPE_ADMIN
+    assert admin.list_state().message() == ca.NO_CUSTOMERS_ADMIN == "没有客户。"
 
     page2 = _page(FakeBrain(), monkeypatch=monkeypatch, admin=False)
     _enter(page2)
     page2.search_box().setText("不存在的")
     page2._search_now()                                       # noqa: SLF001 - 回车同此
     assert page2.wait_idle(5000)
-    assert page2.list_state().message() == ca.empty_query_text("不存在的")
+    assert page2.list_state().message() == ca.empty_query_text("不存在的") \
+        == "没有找到和「不存在的」匹配的客户。"
+    # 标题行下面那句说明整个没了：页面上找不到它
+    for w in page2.findChildren(QLabel):
+        assert "和手机上是同一份" not in w.text() and "能看到全部销售" not in w.text()
 
 
 def test_cards_and_load_more_with_total(monkeypatch) -> None:
@@ -403,7 +416,7 @@ def test_cards_and_load_more_with_total(monkeypatch) -> None:
     assert page.more_text() == "加载更多（共 3 家）"
     page.load_more()
     assert page.more_text() == ca.MORE_BUSY and not page.buttons()["more"].isEnabled()
-    assert page.buttons()["more"].toolTip()                      # 置灰要说为什么
+    assert page.buttons()["more"].toolTip() == ""                # 键上的字就是进度，不挂悬停
     assert page.wait_idle(5000)
     assert fake.called("list_customers")[-1][1:] == ("", 2, 2)
     assert page.grid().card_keys() == [1, 2, 3] and page.more_text() == ""
@@ -444,12 +457,16 @@ def test_card_menu_lists_actions_without_exec() -> None:
     mine = [t for t in texts if t in ("打开", ca.FIND_ORDERS_TEXT, ca.DELETE_MENU_TEXT)]
     assert mine == ["打开", ca.FIND_ORDERS_TEXT, ca.DELETE_MENU_TEXT]
     assert "全选" in texts and "问 AI" in texts
-    # 一张都没指着：该灰的全灰着，每项都说为什么
+    # 一张都没指着：该灰的全灰着（2026-09-28 铁律 12 起不说为什么，菜单也不开悬停）
     page.show_card_menu(999)
-    acts = {a.text(): a for a in page._last_menu.actions() if not a.isSeparator()}  # noqa: SLF001
+    menu = page._last_menu                                       # noqa: SLF001
+    acts = {a.text(): a for a in menu.actions() if not a.isSeparator()}
     for key in ("打开", ca.FIND_ORDERS_TEXT, ca.DELETE_MENU_TEXT):
-        assert not acts[key].isEnabled() and acts[key].toolTip(), key
-    assert acts[ca.FIND_ORDERS_TEXT].toolTip() == ca.PICK_ONE_TIP
+        assert not acts[key].isEnabled(), key
+    for key in (ca.FIND_ORDERS_TEXT, ca.DELETE_MENU_TEXT):
+        # 没设过悬停：Qt 缺省回的是项的名字（去掉末尾的「…」），不是一句原因
+        assert key.startswith(acts[key].toolTip()), (key, acts[key].toolTip())
+    assert not menu.toolTipsVisible()
 
 
 # ════════════════════════════════════════════════════════════════════ 新建 / 编辑 / 删除
@@ -470,7 +487,10 @@ def test_create_customer_posts_the_payload_and_goes_back() -> None:
     row = ed.add_contact()
     row.edit("phone").setText("13900000000")
     page.save()                                               # 联系人没填姓名
-    assert page.detail_state().message() == "有联系人没填姓名，请补上或删掉那一行"
+    # 那句由 bll/brain/drafts.CONTACT_NAME_REQUIRED 给（手机端原文，它后半句的去留归 bll 那一波）
+    from bll.brain.drafts import CONTACT_NAME_REQUIRED
+
+    assert page.detail_state().message() == CONTACT_NAME_REQUIRED
     row.edit("name").setText("孙总")
     ed.company_chips().click("散客")
     page.save()
@@ -524,7 +544,8 @@ def test_delete_asks_first_then_deletes() -> None:
     page.confirm_answers = {"delete": False}
     page.delete_customer()
     assert page.last_confirm[0] == "delete" and "山东冠鲁" in page.last_confirm[2]
-    assert "挂在它名下的记录还在" in page.last_confirm[2]
+    # 确认框只剩问题 + 对象名 + 删了之后怎样（铁律 12）
+    assert page.last_confirm[2] == "删除客户「山东冠鲁」？删了手机和电脑上都不再显示。"
     assert not fake.called("delete_customer") and page.showing_detail()
     page.confirm_answers = {"delete": True}
     page.delete_customer()
@@ -550,7 +571,8 @@ def test_contacts_change_rereads_and_asks_on_conflict() -> None:
     assert page.showing_detail()
     assert page.editor().edit("short_name").text() == "手机上改过的简称"
     assert page.editor().contact_rows()[0].edit("role").text() == "总经理"
-    assert page.detail_state().message() == ca.RELOADED_NOTE
+    assert page.detail_state().message() == ca.RELOADED_TEXT
+    assert page.last_confirm[2] == ca.CONFLICT_BODY and "？" in ca.CONFLICT_BODY   # 问题 + 不可逆那半句
 
     # 再改一次、这回「仍然保存」：照发（不再重读一遍卡住）
     page.editor().contact_rows()[0].edit("role").setText("董事长")
@@ -597,7 +619,7 @@ def test_401_on_save_keeps_the_draft() -> None:
     assert page.showing_detail()
     assert page.editor().edit("short_name").text() == "冠鲁门窗"
     assert page.detail_state().message() == ca.SAVE_FAILED + EXPIRED_MSG
-    assert page.detail_state().action_text() == "去设置登录"
+    assert page.detail_state().action_text() == ""               # 只说原因（不摆「去设置登录」、不给重试）
     assert page.buttons()["save"].isEnabled()                   # 写完了，键放开
     assert page.is_dirty()
 
@@ -616,7 +638,7 @@ def test_relogin_as_the_same_user_keeps_the_draft_and_saves(monkeypatch) -> None
     page.editor().edit("short_name").setText("冠鲁门窗")
     page.save()
     assert page.wait_idle(5000)
-    assert page.detail_state().action_text() == "去设置登录"
+    assert page.detail_state().message() == ca.SAVE_FAILED + EXPIRED_MSG
     who["now"] = ("tok-a2", "sales01", "")
     fake.fail.clear()
     page.on_enter()
@@ -629,7 +651,8 @@ def test_relogin_as_the_same_user_keeps_the_draft_and_saves(monkeypatch) -> None
     assert not page.showing_detail()
 
 
-def test_buttons_are_disabled_with_a_reason_while_loading() -> None:
+def test_buttons_are_disabled_while_loading_and_say_nothing() -> None:
+    """客户还没取回来时保存 / 删除灰着；灰着不说为什么（2026-09-28 铁律 12），状态条说正在取。"""
     fake = FakeBrain()
     gate = threading.Event()
     real = fake.get_customer
@@ -643,8 +666,8 @@ def test_buttons_are_disabled_with_a_reason_while_loading() -> None:
     _enter(page)
     page.open_customer(1)
     save = page.buttons()["save"]
-    assert not save.isEnabled() and save.toolTip() == ca.NOT_LOADED_TIP
-    assert not page.buttons()["delete"].isEnabled() and page.buttons()["delete"].toolTip()
+    assert not save.isEnabled() and save.toolTip() == ""
+    assert not page.buttons()["delete"].isEnabled() and page.buttons()["delete"].toolTip() == ""
     assert page.detail_state().message() == ca.DETAIL_LOADING
     gate.set()
     assert page.wait_idle(5000)
@@ -658,7 +681,8 @@ def test_recap_titles_notes_and_not_verbatim_line() -> None:
     _enter(page)
     _open(page, 1)
     rv = page.recap_view()
-    assert rv.header_text() == present.recap_header(3)
+    # 开头那句只说数据（`present.recap_header` 后半句「见客户前扫一眼。条目只读，请核对后再用。」是提示）
+    assert rv.header_text() == "按最近 3 场已复盘的记录整理"
     concerns = rv.section_texts("concerns")
     assert concerns[0] == "担心交期赶不上\n疑虑 · 2026-09-23 · 03:12"
     # 非原话：追一行免责、不标 mm:ss；服务器文本过了 plain()（剥掉 emoji 与粗体记号）
@@ -670,7 +694,8 @@ def test_recap_titles_notes_and_not_verbatim_line() -> None:
     texts = rv.all_texts()
     for key in present.RECAP_ORDER:
         assert present.RECAP_TITLES[key] in texts
-    assert present.OPEN_QUESTIONS_NOTE in texts
+    assert present.OPEN_QUESTIONS_NOTE not in texts                # 副标不摆（铁律 12）
+    assert all(r.toolTip() == "" for r in rv.rows())              # 每一条不挂「去「会话记录」看……」
     # 点一条去会话记录那一场
     rv.rows()[0].click()
     assert page.navs[-1] == ("meetings", {"meeting_id": 7})
@@ -702,21 +727,21 @@ def test_history_rows_click_to_meetings_and_the_admin_wording(monkeypatch) -> No
     assert page.navs[-1] == ("meetings", {"meeting_id": 6})
 
     _open(page, 3)                                              # 没挂记录的一家
-    assert hv.state_panel().message() == ce.HISTORY_EMPTY
-    assert hv.state_panel().action_text() == ""                 # 销售没有团队共享视图，不摆键
+    assert hv.state_panel().message() == ce.HISTORY_NONE_TEXT == "你录的记录里没有挂在这家名下的"
+    assert hv.state_panel().action_text() == ""
+    assert all(not r.toolTip() for r in hv.findChildren(QPushButton))
 
-    # 管理员（2026-09-27 第二轮 S7）：空态指去「会话记录 · 团队共享」，点键过去、只列这家
+    # 管理员：同一句事实（「你录的」已经说清范围）；原先另写一段括号说明、摆一颗「去团队共享看」，
+    # 2026-09-28 铁律 12 删掉（只为指路的跳转键）
     admin = _page(fake, monkeypatch=monkeypatch, admin=True)
     _enter(admin)
     _open(admin, 3)
     sp = admin.history_view().state_panel()
-    msg = sp.message()
-    assert msg == ce.HISTORY_EMPTY_ADMIN
-    assert "服务器只给你看你自己录的" in msg and "团队共享" in msg
-    assert sp.action_text() == "去团队共享看" == ce.HISTORY_TEAM_ACTION
+    assert sp.message() == ce.HISTORY_NONE_TEXT
+    assert sp.action_text() == ""
+    navs = list(admin.navs)
     sp.trigger_action()
-    # 名字一起带过去：只带编号，会话记录那边的筛选条写的是「只看「客户 #3」」（S7 复核）
-    assert admin.navs[-1] == ("meetings", {"team": True, "customer_id": 3, "customer_name": "米兰之窗"})
+    assert admin.navs == navs
 
 
 def test_find_orders_goes_to_resources_with_the_customer_name() -> None:
@@ -971,13 +996,15 @@ def test_b1_identity_lost_keeps_the_draft_and_locks_the_editor(monkeypatch) -> N
     assert page.editor().edit("short_name").text() == "改过的简称" and page.is_dirty()
     assert "账号换了" not in page._pending_notice              # noqa: SLF001
     st = page.detail_state()
-    assert st.message() == ca.LOCKED_DETAIL + LOST and st.action_text() == "去设置登录"
+    # 原因说在状态条上（结果）；不摆「去设置登录」（铁律 12）
+    assert st.message() == ca.LOCKED_DETAIL + LOST and st.action_text() == ""
+    assert "改动还留在这里" in st.message() and "重新登录" not in ca.LOCKED_DETAIL
     ed = page.editor()
-    assert not ed.isEnabled()
+    assert not ed.isEnabled() and ed.disabled_reason() == ca.locked_reason(LOST)
     save = page.buttons()["save"]
-    assert not save.isEnabled() and save.toolTip() == ca.locked_tip(LOST)
+    assert not save.isEnabled() and save.toolTip() == ""          # 灰着不说为什么
     btns = ed.findChildren(QPushButton)
-    assert btns and all(b.toolTip() == ca.locked_tip(LOST) for b in btns)
+    assert btns and all(b.toolTip() == "" for b in btns)
     # 还没登录就回到这一页：照样留着、照样锁着，不去服务器取
     before = len(fake.calls)
     page.on_enter()
@@ -989,7 +1016,7 @@ def test_b1_identity_lost_keeps_the_draft_and_locks_the_editor(monkeypatch) -> N
     assert page.wait_idle(5000)
     assert not page.is_locked() and ed.isEnabled() and page.detail_state().isHidden()
     add = [b for b in ed.findChildren(QPushButton) if b.text() == ce.ADD_CONTACT_TEXT][0]
-    assert add.toolTip() == ce.ADD_CONTACT_TIP                   # 原来那句换回来了
+    assert add.isEnabled() and add.toolTip() == ""               # 放开了；本来就不挂说明
     page.save()
     assert page.wait_idle(5000)
     assert fake.called("update_customer")[-1] == ("update_customer", 1, {"short_name": "改过的简称"})
@@ -1006,7 +1033,7 @@ def test_b1_identity_lost_on_the_list_keeps_the_cards(monkeypatch) -> None:
     assert page.wait_idle(5000)
     assert page.grid().card_keys() == [1, 2, 3]                # 数据留着
     assert page.list_state().message() == ca.LOCKED_LIST + LOST
-    assert page.list_state().action_text() == "去设置登录"
+    assert page.list_state().action_text() == ""
     calls = len(fake.called("list_customers"))
     who["now"] = ("tok-a2", "sales01", "")
     page.on_identity_changed()
@@ -1034,7 +1061,8 @@ def test_b1_lost_then_someone_else_logs_in_drops_the_draft(monkeypatch) -> None:
 
 
 def test_b1_going_to_settings_to_log_in_keeps_the_draft(monkeypatch) -> None:
-    """真窗口：存的时候发现没身份 → 点「去设置登录」→ 设置页露面通知身份变了。原先草稿当场就没了。"""
+    """真窗口：存的时候发现没身份 → 人自己切去设置页 → 设置页露面通知身份变了。原先草稿当场就没了。
+    （2026-09-28 铁律 12 起状态条上不再摆「去设置登录」，人从侧栏过去；这条钉的是切过去之后草稿还在。）"""
     from activity.main_window import MainWindow
 
     who = _who(monkeypatch)
@@ -1054,8 +1082,9 @@ def test_b1_going_to_settings_to_log_in_keeps_the_draft(monkeypatch) -> None:
         fake.fail["update_customer"] = BrainError("no_session", LOST)
         page.save()
         assert page.wait_idle(5000)
-        assert page.detail_state().action_text() == "去设置登录"
-        page.detail_state().trigger_action()
+        assert page.detail_state().message() == ca.SAVE_FAILED + LOST
+        assert page.detail_state().action_text() == ""
+        win._go("settings")                                   # noqa: SLF001 - 人从侧栏切过去
         _app.processEvents()
         assert win.current_page_key() == "settings"
         assert page.showing_detail() and page.is_locked()
@@ -1274,7 +1303,9 @@ def test_b6_create_timeout_offers_a_list_check_instead_of_retry() -> None:
     st.trigger_action()
     assert page.wait_idle(5000)
     assert fake.called("list_customers")[-1][1] == "新客户乙"
-    assert "已经有 1 家叫「新客户乙」" in st.message() and "别再点保存" in st.message()
+    # 结论与后果（再存会多建一家）照说；原先接的「确认是这家就点「返回客户列表」……」删了（铁律 12）
+    assert "已经有 1 家叫「新客户乙」" in st.message() and "再存会多建一家" in st.message()
+    assert "点「" not in st.message()
     assert len(fake.called("create_customer")) == 1
     assert page.editor().edit("name").text() == "新客户乙"        # 草稿一个字不动
 
@@ -1291,7 +1322,7 @@ def test_b6_create_offline_and_not_there_says_save_again() -> None:
     fake.fail.clear()
     st.trigger_action()
     assert page.wait_idle(5000)
-    assert "列表里没有叫「新客户丙」" in st.message() and "可以再点「保存」" in st.message()
+    assert st.message() == "列表里没有叫「新客户丙」的客户，刚才没存上。"    # 结论，不接「可以再点「保存」」
 
 
 # ════════════════════════════════════════════════════════════════════ B7 新客户没有 id
@@ -1307,7 +1338,8 @@ def test_b7_created_without_an_id_does_not_claim_the_link() -> None:
     assert not fake.called("patch_meeting")
     assert not any(k == "meetings" for k, _p in page.navs)
     msg = page.list_state().message()
-    assert "没能把记录 #7 关联过去" in msg and "本场信息" in msg and "关联到了这家" not in msg
+    assert "没能把记录 #7 关联过去" in msg and "关联到了这家" not in msg
+    assert "请到" not in msg and "本场信息" not in msg              # 结果 + 原因，不指路（铁律 12）
 
 
 # ════════════════════════════════════════════════════════════════════ B8 「已保存」别被藏着的列表吃掉
@@ -1328,7 +1360,9 @@ def test_b8_saved_notice_survives_leaving_mid_save() -> None:
     assert page.list_state().message().startswith("已保存「金昌达」")
 
 
-# ════════════════════════════════════════════════════════════════════ B9 置灰要说原因
+# ════════════════════════════════════════════════════════════════════ B9 写的途中键都灰着
+# 2026-09-28 铁律 12 取代了 B9 原先那半条「置灰都说原因」：灰着就是灰着，不挂悬停。
+# 另一半照留——双击卡片不许一声不吭，那是人刚做的一下，说结果（没打开 + 为什么）。
 
 def test_b9_new_button_and_double_click_during_a_list_delete() -> None:
     """R2#9：列表上删客户在路上时，「新建客户」亮着、点了没反应；双击卡片也一声不吭。"""
@@ -1338,17 +1372,18 @@ def test_b9_new_button_and_double_click_during_a_list_delete() -> None:
     _enter(page)
     page.delete_customer(2)
     new = page.buttons()["new"]
-    assert not new.isEnabled() and new.toolTip() == ca.BUSY_TIP
+    assert not new.isEnabled() and new.toolTip() == ""
     item = page.grid().card_model().items()[0]
     page.grid().open_requested.emit(item)                        # 双击
-    assert page.list_state().message() == ca.BUSY_OPEN
+    assert page.list_state().message() == ca.BUSY_OPEN == "没打开：正在保存或删除。"
     assert not page.showing_detail()
     assert page.wait_idle(5000)
-    assert new.isEnabled() and new.toolTip() == ca.NEW_TIP
+    assert new.isEnabled() and new.toolTip() == ""
 
 
-def test_b9_every_button_in_the_greyed_editor_says_why() -> None:
-    """R2#10：编辑区整体置灰时，里面每颗键都要说为什么灰着；「添加联系人」原先连 tooltip 都没有。"""
+def test_b9_the_greyed_editor_says_nothing_on_hover() -> None:
+    """R2#10 的新口径：写的途中编辑区整块置灰，里面每颗键都灰着、一颗都不挂悬停；原因只记在编辑区上
+    （`disabled_reason()`），写完放开。"""
     fake = FakeBrain()
     fake.delay["update_customer"] = 0.4
     page = _page(fake)
@@ -1356,14 +1391,14 @@ def test_b9_every_button_in_the_greyed_editor_says_why() -> None:
     _open(page, 1)
     ed = page.editor()
     add = [b for b in ed.findChildren(QPushButton) if b.text() == ce.ADD_CONTACT_TEXT][0]
-    assert add.toolTip() == ce.ADD_CONTACT_TIP
+    assert add.toolTip() == ""
     ed.edit("short_name").setText("冠鲁门窗")
     page.save()
-    assert not ed.isEnabled()
+    assert not ed.isEnabled() and ed.disabled_reason() == ca.WRITING_REASON
     btns = ed.findChildren(QPushButton)
-    assert len(btns) > 3 and all(b.toolTip() == ca.BUSY_TIP for b in btns)
+    assert len(btns) > 3 and all(b.toolTip() == "" for b in btns)
     assert page.wait_idle(5000)
-    assert ed.isEnabled() and add.toolTip() == ce.ADD_CONTACT_TIP
+    assert ed.isEnabled() and ed.disabled_reason() == "" and add.toolTip() == ""
 
 
 # ════════════════════════════════════════════════════════════════════ B10 退出时提醒没保存的草稿
@@ -1402,21 +1437,19 @@ def test_b11_customer_id_as_a_string_and_an_unreadable_one() -> None:
 
 # ════════════════════════════════════════════════════════════════════ B14 「上次这家」扫到 0 场
 
-def test_b14_recap_with_nothing_scanned_uses_the_admin_wording(monkeypatch) -> None:
-    """A6 的接线：一场都没扫到时整块只说一句实话；管理员多半句「服务器只给你看你自己录的」——
-    页面得告诉「上次这家」自己是不是管理员（`RecapView.set_admin`）。"""
+def test_b14_recap_with_nothing_scanned_says_one_true_sentence_to_everyone(monkeypatch) -> None:
+    """A6 的接线：一场都没扫到时整块只说一句实话。管理员原先多补半句「服务器只给你看你自己录的」，
+    那半句是说明（2026-09-28 铁律 12 删）——「你录的」三个字已经说清范围，管理员与销售同一句。"""
     fake = FakeBrain()
     admin = _page(fake, monkeypatch=monkeypatch, admin=True)
     _enter(admin)
     _open(admin, 3)                                              # 3 号的回看：meetings_scanned = 0
     rv = admin.recap_view()
-    assert rv.is_admin()
-    assert rv.header_text() == present.recap_none_scanned_text(True)
-    # 整块只说一句话（标题「上次这家」之外就这一句），带「只给你看你自己录的」，不许有「都完成了」
+    assert rv.header_text() == present.RECAP_NONE_SCANNED
+    # 整块只说一句话（标题「上次这家」之外就这一句），不许有「都完成了」
     said = [lab.text() for lab in rv.findChildren(QLabel)
             if lab.text() and lab.isVisibleTo(rv) and lab.text() != present.RECAP_TITLE]
-    assert said == [present.recap_none_scanned_text(True)], said
-    assert "只给你看你自己录的" in said[0]
+    assert said == [present.RECAP_NONE_SCANNED], said
     assert not any("都完成了" in t for t in said + rv.all_texts())
     for key in present.RECAP_ORDER:
         assert rv.section_texts(key) == [], key                  # 五段一段都不摆
@@ -1424,8 +1457,7 @@ def test_b14_recap_with_nothing_scanned_uses_the_admin_wording(monkeypatch) -> N
     sales = _page(fake, monkeypatch=monkeypatch, admin=False)
     _enter(sales)
     _open(sales, 3)
-    assert not sales.recap_view().is_admin()
-    assert sales.recap_view().header_text() == present.recap_none_scanned_text(False)
+    assert sales.recap_view().header_text() == present.RECAP_NONE_SCANNED
 
 
 # ════════════════════════════════════════════════════════════════════ B12 卡片菜单
@@ -1553,7 +1585,7 @@ def test_c10_check_created_reads_every_page_before_saying_not_saved() -> None:
     offsets = [c[3] for c in fake.called("list_customers") if c[1] == "新客户乙"]
     assert offsets == [0, 2]                                       # 翻到了第二页
     msg = page.detail_state().message()
-    assert "已经有 1 家叫「新客户乙」" in msg and "别再点保存" in msg, msg
+    assert "已经有 1 家叫「新客户乙」" in msg and "再存会多建一家" in msg, msg
     assert "没存上" not in msg
 
 
@@ -1575,7 +1607,7 @@ def test_c10_an_old_namesake_is_not_taken_for_the_one_just_saved(monkeypatch) ->
     assert page.wait_idle(5000)
     msg = page.detail_state().message()
     assert "都不是刚才建的" in msg and "刚才没存上" in msg, msg
-    assert "1 家不在你名下" in msg and "别再点保存" not in msg
+    assert "1 家不在你名下" in msg and "再存会多建一家" not in msg
 
 
 def test_c11_unsure_create_survives_the_lock_and_save_checks_first(monkeypatch) -> None:
@@ -1606,7 +1638,8 @@ def test_c11_unsure_create_survives_the_lock_and_save_checks_first(monkeypatch) 
     assert "已经有 1 家叫「新客户乙」" in st.message(), st.message()
     page.save()                                                   # 查过、已经有了：先提醒一次
     assert page.wait_idle(5000)
-    assert len(fake.called("create_customer")) == 1 and st.message() == ca.FOUND_SAVE_NOTE
+    assert len(fake.called("create_customer")) == 1 and st.message() == ca.FOUND_SAVE_TEXT
+    assert "再存就会多建一家" in st.message()                      # 后果的事实照说（铁律 12 下照留）
     page.save()                                                   # 再点才真的再建一家（人自己定）
     assert page.wait_idle(5000)
     assert len(fake.called("create_customer")) == 2
@@ -1753,7 +1786,7 @@ def test_c15_link_timeout_says_unsure_not_failed() -> None:
     page.save()
     assert page.wait_idle(5000)
     msg = page.list_state().message()
-    assert "不确定记录 #7 关联上没有" in msg and "看一眼" in msg, msg
+    assert "不确定记录 #7 关联上没有" in msg and "看一眼" not in msg, msg    # 结果 + 原因，不指路
     assert "没能把记录" not in msg
 
 
@@ -1793,8 +1826,8 @@ def test_c16_offer_after_a_failed_list_delete_does_not_cover_the_failure() -> No
 
 
 def test_c18_card_menu_delete_is_greyed_while_locked(monkeypatch) -> None:
-    """C18：本机身份失效锁住时，编辑区的删除键灰着，卡片菜单里的「删除客户…」原先照样亮着、
-    提示还是它自己的字。"""
+    """C18：本机身份失效锁住时，编辑区的删除键灰着，卡片菜单里的「删除客户…」原先照样亮着。
+    （2026-09-28 铁律 12 起两处都灰着不说为什么。）"""
     who = _who(monkeypatch)
     page = _page(FakeBrain())
     _enter(page)
@@ -1804,7 +1837,7 @@ def test_c18_card_menu_delete_is_greyed_while_locked(monkeypatch) -> None:
     page.show_card_menu(1)
     acts = {a.text(): a for a in page._last_menu.actions() if not a.isSeparator()}  # noqa: SLF001
     delete = acts[ca.DELETE_MENU_TEXT]
-    assert not delete.isEnabled() and delete.toolTip() == ca.locked_tip(LOST)
+    assert not delete.isEnabled() and delete.text().startswith(delete.toolTip())   # 悬停只是名字
 
 
 def test_c19_conflict_while_away_is_asked_on_return() -> None:
@@ -1931,14 +1964,14 @@ def test_c11_a_check_that_cannot_tell_does_not_trap_the_save(case) -> None:
     st = page.detail_state()
     st.trigger_action()                                           # 「刷新列表」：说不准
     assert page.wait_idle(5000)
-    assert "再决定要不要重存" in st.message(), st.message()
+    assert "再存可能多建一家" in st.message(), st.message()       # 说不准 + 后果（不接「再决定……」）
     fake.fail.clear()
     checks = len(fake.called("list_customers"))
     page.save()                                                   # 查过了：先提醒一次，不再查
     assert page.wait_idle(5000)
     assert len(fake.called("list_customers")) == checks
     assert len(fake.called("create_customer")) == 1
-    assert st.message() == ca.UNDECIDED_SAVE_NOTE, st.message()
+    assert st.message() == ca.UNDECIDED_SAVE_TEXT, st.message()
     page.save()                                                   # 再点才真的新建
     assert page.wait_idle(5000)
     assert len(fake.called("create_customer")) == 2
@@ -2141,17 +2174,19 @@ def test_sync_button_is_there_with_its_accessible_name_and_lit_with_a_session() 
     assert btn.accessibleName() == ca.SYNC_LABEL == "同步到本机"
     assert btn.icon_name() == "download"
     _enter(page)                      # 进页时按此刻的会话重算亮不亮（假 client 是建页之后才注入的）
-    assert btn.isEnabled() and btn.toolTip() == ca.SYNC_TIP
+    assert btn.isEnabled() and btn.toolTip() == ca.SYNC_LABEL      # 只有图标：悬停就是名字（铁律 12）
 
 
-def test_sync_button_is_grey_with_the_reason_when_there_is_no_session() -> None:
-    """不注入 client：conftest 断着网，`from_login` 说的原因就是灰着的原因（和列表那句同源）。"""
+def test_sync_button_is_grey_without_a_session_and_a_forced_call_says_why() -> None:
+    """不注入 client：conftest 断着网，键灰着（2026-09-28 铁律 12 起不说为什么，悬停只剩名字）；
+    硬调（AI 那条路）也不跑，把 `from_login` 说的原因当结果说在列表上（和列表那句同源）。"""
     page = CustomersActivity()
     btn = page.buttons()["sync"]
     assert not btn.isEnabled()
-    assert btn.toolTip().startswith(ca.SYNC_TIP) and "测试不联网" in btn.toolTip()
+    assert btn.toolTip() == ca.SYNC_LABEL
     said = page.sync_to_local()                                   # 硬调也不跑，只说原因
-    assert "测试不联网" in said and page.list_state().message() == said
+    assert said.startswith(ca.SYNC_FAILED) and "测试不联网" in said
+    assert page.list_state().message() == said
     assert page.wait_idle(3000)
 
 
@@ -2174,15 +2209,17 @@ def test_clicking_sync_starts_a_write_task_and_the_result_reaches_the_page(monke
     assert len(started) == 1 and started[0]["writes"] is True    # 写操作：结果永远不丢
     assert started[0]["job"] is ca.sync_customers_job and started[0]["label"] == ca.SYNCING
     btn = page.buttons()["sync"]
-    assert not btn.isEnabled() and btn.toolTip() == ca.sync_off_tip(ca.SYNC_BUSY_TIP)
+    assert not btn.isEnabled() and btn.toolTip() == ca.SYNC_LABEL
     assert page.list_state().is_loading()
+    assert page.sync_to_local() == ca.SYNC_RUNNING                # 同步正在跑时再叫：只回一句，不动状态条
+    assert page.list_state().is_loading() and len(started) == 1
     result = SyncResult(total=3, created=2, updated=1,
                         message="明言大脑：共 3 个客户，新建档 2，补齐/更新 1，本机改过没动 0，其余一致。")
     started[0]["on_done"](result, None)
     started[0]["finished"]()
     assert page.list_state().message() == result.message
     assert stages == [1]                                          # 本机客户表变了，壳层阶段要重算
-    assert btn.isEnabled() and btn.toolTip() == ca.SYNC_TIP
+    assert btn.isEnabled() and btn.toolTip() == ca.SYNC_LABEL
 
 
 def test_sync_failure_is_one_chinese_sentence_and_does_not_touch_the_stage(monkeypatch) -> None:

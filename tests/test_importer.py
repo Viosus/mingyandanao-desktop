@@ -240,6 +240,7 @@ def test_empty_xls_is_not_forced_into_a_parser(conn, tmp_path, monkeypatch):
 
     res = import_file(conn, blank, parse=True)
     assert res.parsed is False
-    assert "既没读出合同价档" in res.message and "人工确认" in res.message
+    # 2026-09-28 铁律 12：只说结果（只登记了档案），「请人工确认」那句下一步删了
+    assert "既没读出合同价档" in res.message and "已只登记档案" in res.message
     assert conn.execute("SELECT COUNT(*) FROM contracts").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM material_lines").fetchone()[0] == 0

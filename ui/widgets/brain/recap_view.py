@@ -4,13 +4,14 @@
 数据是服务器读时现算的（`GET /api/customers/{cid}/recap`，契约 v0.10.1，零 LLM、逐条原话核验），
 这里**只排版，不打分、不去重、不排序**（反复承诺同一件事本身就是信息，照手机端 `customer_recap.dart`）。
 
-五段的标题、副标、空态文字**逐字取自 `bll.brain.present`**（`RECAP_TITLES` / `RECAP_EMPTY` /
-`OPEN_QUESTIONS_NOTE` / `NOT_VERBATIM_NOTE` / `recap_header`），这里一个字都不另写——
-两页、测试与手机端对的是同一份。三条口径：
+五段的标题、空态文字**逐字取自 `bll.brain.present`**（`RECAP_TITLES` / `RECAP_EMPTY` /
+`NOT_VERBATIM_NOTE`），这里不另写——两页、测试与手机端对的是同一份。三条口径：
 - 一条回看：正文 → 元信息行（`recap_item_meta`：类别 · 日期 · 电话 · mm:ss）→ 不是逐字原话时
-  追一行「AI 整理，未对上原话」。**mm:ss 只在逐字原话且有时间点时才出现**（present 那边管）；
-- 「上次没谈定的」下面那行副标是契约原话（「上次记到的未确认疑点，可能已谈定」），不许改口；
+  追一行「AI 整理，未对上原话」（那是这一条数据的来历，不是提示）。**mm:ss 只在逐字原话且有时间点时才出现**；
 - 服务器来的文本（原话摘录、待办标题）一律先过 `present.plain()`——模型输出会带 emoji 与 Markdown。
+- 2026-09-28 铁律 12：「上次没谈定的」下面那行副标（`present.OPEN_QUESTIONS_NOTE`）不再摆；
+  开头那句只留数据「按最近 N 场已复盘的记录整理」（`header_for`），`present.recap_header` 后半句
+  「见客户前扫一眼。条目只读，请核对后再用。」是提示，不上屏；每一条的悬停「去「会话记录」看记录 #N」删掉。
 
 点一条（有 meeting_id 的）发 `meeting_requested(mid)`，页面接去「会话记录」那一场。
 没取回来时只说「上次这家没取回来：原因」+ 重试（`StatePanel`），不拿老服务器的办法兜底
@@ -18,16 +19,9 @@
 
 **扫到 0 场时整块只说一句实话**（2026-09-25 复核 R1#9）：服务器 `meetings_scanned == 0` 时，
 五段各自的空态（「这几场的待办都完成了」「上次没记到你承诺过什么」）全是假话——一场都没看，
-谈不上完成、也谈不上没记到。这时整块只摆 `present.recap_none_scanned_text(is_admin)`：
-「你录的记录里还没有这家已复盘的。」，管理员再补半句「服务器只给你看你自己录的……」
-（客户管理员看得到全部，会话记录服务器却只给他看自己录的，不说他会以为这家从没被拜访过）。
-
-页面怎么告诉它「是不是管理员」::
-
-    self._recap.set_admin(me.is_admin)      # 取到 /api/me（或本机身份）之后调一次，换账号时再调
-    self._recap.set_recap(recap)            # 先调后调都行：set_admin 会按新口径重摆已经摆着的回看
-
-不调就按普通账号说（少半句，但不说假话）。
+谈不上完成、也谈不上没记到。这时整块只摆 `present.RECAP_NONE_SCANNED`：「你录的记录里还没有这家已复盘的。」
+（「你录的」三个字已经说清了范围；原先管理员再补的半句「服务器只给你看你自己录的……」是说明，
+2026-09-28 铁律 12 删掉，`set_admin` 随之没有了用处、删掉）。
 
 所有显示服务器文本的 QLabel 都设成纯文本（`Qt.TextFormat.PlainText`，R3#6）：
 客户那边的字里夹一个 `<b>`，QLabel 缺省会当富文本渲染。
@@ -47,6 +41,17 @@ from ui.widgets.brain.state_panel import StatePanel
 
 RECAP_LOADING = "正在从明言大脑整理「上次这家」……"
 RECAP_FAILED = "上次这家没取回来："
+
+
+def header_for(recap: Any) -> str:
+    """开头那一句（数据）：扫到几场就说「按最近 N 场已复盘的记录整理」；扫到 0 场是那句实话；
+    服务器没说扫了几场时「按最近几场已复盘的记录整理」。"""
+    n = present.recap_scanned(recap)
+    if n == 0:
+        return present.RECAP_NONE_SCANNED
+    if n is not None and n > 0:
+        return f"按最近 {n} 场已复盘的记录整理"
+    return "按最近几场已复盘的记录整理"
 
 
 def _plain_label(text: str, object_name: str) -> QLabel:
@@ -91,25 +96,13 @@ class RecapView(QFrame):
         self._texts: Dict[str, List[str]] = {}
         self._rows: List[ClickRow] = []
         self._section_widgets: List[QWidget] = []
-        #: 当前账号是不是管理员（页面用 set_admin 告诉它；不告诉就按普通账号说）
-        self._is_admin = False
-        #: 正摆着的那一份回看（set_admin 换口径时按它重摆）；没摆 / 在转圈 / 出错时为 None
+        #: 正摆着的那一份回看；没摆 / 在转圈 / 出错时为 None
         self._recap: Any = None
 
     # ------------------------------------------------------------------ 说
 
     def state_panel(self) -> StatePanel:
         return self._state
-
-    def set_admin(self, is_admin: bool) -> None:
-        """当前账号是不是管理员：只影响「一场都没扫到」那句话要不要补后半句。
-        正摆着一份回看时按新口径重摆；在转圈、出错时只记下来。"""
-        self._is_admin = bool(is_admin)
-        if self._recap is not None:
-            self.set_recap(self._recap)
-
-    def is_admin(self) -> bool:
-        return self._is_admin
 
     def show_loading(self) -> None:
         self._reset()
@@ -130,12 +123,10 @@ class RecapView(QFrame):
         self._reset()
         self._state.clear()
         self._recap = recap
-        if present.recap_scanned(recap) == 0:
-            self._header.setText(present.recap_none_scanned_text(self._is_admin))
-            self._header.show()
-            return
-        self._header.setText(present.recap_header(recap))
+        self._header.setText(header_for(recap))
         self._header.show()
+        if present.recap_scanned(recap) == 0:
+            return
         for key in present.RECAP_ORDER:
             self._add_section(key, list(getattr(recap, key, None) or []))
         self._body.show()
@@ -184,12 +175,6 @@ class RecapView(QFrame):
         head.setObjectName("recapSectionTitle")
         head.setTextFormat(Qt.TextFormat.PlainText)
         col.addWidget(head)
-        if key == "open_questions":
-            note = QLabel(present.OPEN_QUESTIONS_NOTE)
-            note.setObjectName("customerHint")
-            note.setTextFormat(Qt.TextFormat.PlainText)
-            note.setWordWrap(True)
-            col.addWidget(note)
         texts: List[str] = []
         for item in items:
             row, text = (self._todo_row(box, item) if key == "todos_open"
@@ -214,7 +199,6 @@ class RecapView(QFrame):
         clickable = isinstance(mid, int) and not isinstance(mid, bool)
         row = ClickRow("recapItem", parent, clickable=clickable)
         if clickable:
-            row.setToolTip(f"去「会话记录」看记录 #{mid}")
             row.clicked.connect(lambda m_id=mid: self.meeting_requested.emit(m_id))
         return row
 

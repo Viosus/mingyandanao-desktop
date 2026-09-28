@@ -8,8 +8,8 @@
 ------------------
 - 没有播放、编辑、删除、共享、重新生成、本场信息，也没有「···」菜单：那几个端点对别人录的场一律回 404
   （服务器 `meetings.py::_visible_meeting` 只认录音的本人，管理员也一样）。摆一颗点了必错的键，
-  比不摆糟——所以一颗都不摆，详情里恒摆一条说明（`ARCHIVE_NO_AUDIO_NOTE`），不看 `has_audio`：
-  有没有录音，电脑版这里都放不了。
+  比不摆糟——所以一颗都不摆。原先详情里还恒摆一条「别人共享的录音在电脑版放不了……」的说明，
+  2026-09-28 铁律 12 删掉（没有那颗键就是答案，不另写一句解释）。
 - 唯一的动作是「复制总结」（发 `copy_requested`，页面把纯文字放进剪贴板）。总结正文放在只读的
   QPlainTextEdit 里，关掉了它自带的右键菜单（那是一份英文菜单，而且团队视图约定没有菜单），
   选中后 Ctrl+C 照样能复制。详情里能选中的标题、副行与那条说明同样关掉了右键菜单
@@ -25,7 +25,7 @@
 - 服务器的字（主题、标签、客户名、销售名、总结）一律先过 `present.plain()`，标签一律
   `Qt.TextFormat.PlainText`；总结原文是 Markdown（`# 记录 #N`、`> 免责`、`## 纪要`、`- [x]`……），
   上屏前同样过 `plain()`，复制出去的与屏幕上的是同一份。
-- 小件（`ElideLabel` / `TagFlow` / `MiniIcon`、说明条 `_Bar` 与 `_flow` / `_label`）借会话记录那两个
+- 小件（`ElideLabel` / `TagFlow` / `MiniIcon`、`_flow` / `_label`）借会话记录那两个
   模块的，不改它们的签名；样式在 `ui/styles/pages/meetings.qss`（`#archiveCard` 一族，月份头、标签、
   时间沿用 `visit*` 那几条）。
 """
@@ -49,18 +49,14 @@ from PySide6.QtWidgets import (
 from bll.brain import present
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role
-from ui.widgets.brain.visit_detail import _Bar, _flow, _label
+from ui.widgets.brain.visit_detail import _flow, _label
 from ui.widgets.brain.visit_list import ElideLabel, MiniIcon, TagFlow
 from ui.widgets.line_icons import IconButton
 
-#: 详情里恒摆的那一条：管理员也放不了别人的录音（只说服务器的规矩，不猜别的原因）
-ARCHIVE_NO_AUDIO_NOTE = "别人共享的录音在电脑版放不了：明言大脑服务器只让录音的本人回放。"
-#: 唯一的动作键（图标键，读屏名是这四个字）
+#: 唯一的动作键（图标键，悬停与读屏名都是这四个字）
 COPY_SUMMARY_LABEL = "复制总结"
-COPY_SUMMARY_TIP = "复制总结：把这场的总结复制到剪贴板（纯文字）"
-#: 服务器给的总结是空的：正文框里写这一句，复制键灰着说为什么
+#: 服务器给的总结是空的：正文框里写这一句（数据），复制键灰着（不说为什么，铁律 12）
 ARCHIVE_SUMMARY_EMPTY = "这场共享记录没有总结正文。"
-COPY_SUMMARY_EMPTY_TIP = "这场共享记录没有总结正文，没有可复制的"
 #: 卡片右下角那颗「看」的字（整张卡都能点，这只是告诉人点了是什么）
 OPEN_SUMMARY = "查看总结"
 
@@ -260,12 +256,10 @@ class ArchiveList(QScrollArea):
         self._cards = []
         self._months = []
 
-    def set_more(self, text: str = "", *, visible: bool = False, enabled: bool = True,
-                 tip: str = "") -> None:
-        """末尾那颗「加载更多（共 N 场）」（同会话记录列表那一颗）。"""
+    def set_more(self, text: str = "", *, visible: bool = False, enabled: bool = True) -> None:
+        """末尾那颗「加载更多（共 N 场）」（同会话记录列表那一颗；灰着不说为什么）。"""
         self._more_btn.setText(text or "加载更多")
         self._more_btn.setEnabled(bool(enabled))
-        self._more_btn.setToolTip(tip if not enabled else "")
         self._more_btn.setVisible(bool(visible))
 
     # ------------------------------------------------------------------ 查
@@ -292,7 +286,7 @@ class ArchiveList(QScrollArea):
 # ── 一场的总结 ────────────────────────────────────────────────────────────
 
 class ArchiveDetailView(QWidget):
-    """一场共享记录：抬头、恒摆的「放不了录音」说明、「复制总结」、只读的总结正文。
+    """一场共享记录：抬头、「复制总结」、只读的总结正文。
     `set_detail(ArchiveDetail)` 摆出来；`clear()` 什么都不摆（还没取回来 / 取失败了）。"""
 
     copy_requested = Signal()
@@ -310,7 +304,7 @@ class ArchiveDetailView(QWidget):
         self._head_v = QVBoxLayout(self._head)
         self._head_v.setContentsMargins(0, 0, 0, 0)
         self._head_v.setSpacing(T.px(6))
-        # 标题、副行、说明条都能选中复制（Ctrl+C），但右键不弹 Qt 自带的英文「Copy / Select All」
+        # 标题、副行都能选中复制（Ctrl+C），但右键不弹 Qt 自带的英文「Copy / Select All」
         # 菜单：团队视图约定没有菜单（2026-09-27 复核 #37，同下面总结正文那一格）
         self._title = _flow("", "visitDetailTitle")
         self._title.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
@@ -322,17 +316,11 @@ class ArchiveDetailView(QWidget):
         self._head_v.addWidget(self._topics)
         outer.addWidget(self._head)
 
-        self._note_bar = _Bar("info")
-        note = _flow(ARCHIVE_NO_AUDIO_NOTE, "visitBarText")
-        note.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
-        self._note_bar.v.addWidget(note)
-        outer.addWidget(self._note_bar)
-
         actions = QWidget()
         row = QHBoxLayout(actions)
         row.setContentsMargins(0, T.px(2), 0, T.px(2))
         row.setSpacing(T.px(8))
-        self._btn_copy = IconButton("copy", COPY_SUMMARY_TIP, label=COPY_SUMMARY_LABEL)
+        self._btn_copy = IconButton("copy", label=COPY_SUMMARY_LABEL)
         self._btn_copy.clicked.connect(self.copy_requested)
         row.addWidget(self._btn_copy)
         row.addStretch(1)
@@ -356,7 +344,6 @@ class ArchiveDetailView(QWidget):
         self._sub.setText("")
         self._topics.set_tags([])
         self._head.hide()
-        self._note_bar.hide()
         self._actions.hide()
         self._summary.setPlainText("")
         self._summary.hide()
@@ -386,9 +373,7 @@ class ArchiveDetailView(QWidget):
         text = present.plain(_get(detail, "summary_text"))
         self._summary.setPlainText(text or ARCHIVE_SUMMARY_EMPTY)
         self._btn_copy.setEnabled(bool(text))
-        self._btn_copy.setToolTip(COPY_SUMMARY_TIP if text else COPY_SUMMARY_EMPTY_TIP)
         self._head.show()
-        self._note_bar.show()
         self._actions.show()
         self._summary.show()
 

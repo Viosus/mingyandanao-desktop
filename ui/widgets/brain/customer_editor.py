@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """「客户」页的编辑区：基本信息 / 开票与账期 / 联系人三组表单 + 「历史记录」那一段（2026-09-25 P8a）。
 
-字段、分组、标签文字**照手机端 `mobile_app/lib/pages/customer_edit.dart` 逐字核对**：
-- 基本信息：最近联系（已有客户才有）、客户名称（必填）、简称、客户类型、企业性质、行业、
-  人员规模（按客户说法记，如「五十来人」）、来源渠道（展会/转介绍/上门等）、地址；
+字段、分组**照手机端 `mobile_app/lib/pages/customer_edit.dart`**，标签只写名字（2026-09-28 铁律 12：
+原先「客户名称（必填）」「人员规模（按客户说法记，如「五十来人」）」「来源渠道（展会/转介绍/上门等）」
+括号里那几句是怎么填的说明，删掉；没填名称时点保存，`CustomerDraft.validate` 那句结果照说）：
+- 基本信息：最近联系（已有客户才有）、客户名称、简称、客户类型、企业性质、行业、人员规模、来源渠道、地址；
 - 开票与账期：税号、开户银行、银行账号、账期/信用备注；
 - 联系人：每人一块「联系人 N」+ 主联系人 + 删除，姓名 / 职务、电话 / 微信、决策角色、备注；
-  没有联系人时写「还没有联系人，点下面按钮添加。」，底下一颗「添加联系人」。
+  没有联系人时写「没有联系人」，底下一颗「添加联系人」。几颗键都不挂悬停说明。
 
 三条口径（别改松）
 ------------------
@@ -24,16 +25,18 @@
 「历史记录」（`HistoryView`）在这里而不在页面里：它和表单同属「一家客户的详情」，
 页面只管取数（`list_meetings(customer_id=…)`）与跳转（点一行去「会话记录」那一场）。
 **叫法照契约 v0.12.1**：那一节叫「历史记录」（spec 里的「拜访与通话」已改名），
-空态照手机端原文；管理员那句单说——服务器只给你看你自己录的，别让人以为「这家客户没人拜访过」。
-2026-09-27 第二轮 S7 起「会话记录」有了管理员才看得到的「团队共享」视图：管理员那句空态指过去，
-状态条上摆一颗「去团队共享看」（发 `team_requested`，页面接去会话记录页的团队共享、带上这家客户）。
+空态只说事实「你录的记录里没有挂在这家名下的」——服务器只给看自己录的（管理员也一样），「你录的」
+三个字就把范围说清了。2026-09-28 铁律 12：原先销售那句接「录音或记笔记时选它……」、管理员那句另写一段
+括号说明、状态条上再摆一颗「去团队共享看」（只为指路的跳转键）——三样都删，`team_requested` 随之删掉；
+每一行的悬停「去「会话记录」看记录 #N」也删。
 
 界面纯文字（铁律 5）：图标一律 `line_icons` 画；服务器来的自由文本（记录的主题、历史记录那一行、
 查重提醒）先过 `present.plain()`，显示它们的标签一律 `PlainText`（`<b>` 这类不许被当成富文本画出来，
 P8a 复核 R3#6）。**输入框里保留原值**：框里的字要存回服务器，剥过的话一保存就把客户数据改写了。
 
-整块置灰（页面在写、或本机登录失效）走 `set_disabled_reason(原因)`：不光 `setEnabled(False)`，
-里面每颗键的 tooltip 都换成那句原因、放开时换回原来的——灰着却不说为什么是铁律 6 点名最糟的那种（R2#10）。
+整块置灰（页面在写、或本机登录失效）走 `set_disabled_reason(原因)`：只 `setEnabled(False)`、把原因记下来
+（`disabled_reason()` 给页面与测试看）。2026-09-28 铁律 12：灰着不说为什么——原先把每颗键的 tooltip
+换成那句原因（R2#10），删掉；原因由页面的状态条当结果说一次。
 「上一趟保存超时、其实已经存上了」之后页面换底走 `rebase(draft)`（第二轮核验对 C15 的延伸），不走 `load`：
 只改和框里现在不一样的那几格，联系人内容对得上时只补服务器给的 id——整块重摆会把电话查重那句提醒、
 人正在填的那一格一起冲掉。
@@ -65,20 +68,20 @@ from ui.widgets.brain.state_panel import StatePanel
 from ui.widgets.brain.status_chip import StatusChip
 from ui.widgets.line_icons import bind_icon
 
-# ── 标签文字（手机端 customer_edit.dart 原文；页面与测试共用一份） ──────────────────
+# ── 标签文字（名字；页面与测试共用一份） ──────────────────────────────────────
 GROUP_BASIC = "基本信息"
 GROUP_BILLING = "开票与账期"
 GROUP_CONTACTS = "联系人"
 GROUP_HISTORY = "历史记录"
 
 LABELS = {
-    "name": "客户名称（必填）",
+    "name": "客户名称",
     "short_name": "简称",
     "company_type": "客户类型",
     "enterprise_nature": "企业性质",
     "industry": "行业",
-    "staff_size_text": "人员规模（按客户说法记，如「五十来人」）",
-    "source_channel": "来源渠道（展会/转介绍/上门等）",
+    "staff_size_text": "人员规模",
+    "source_channel": "来源渠道",
     "address": "地址",
     "tax_no": "税号",
     "bank_name": "开户银行",
@@ -96,20 +99,11 @@ CONTACT_LABELS = {
 PRIMARY_TEXT = "主联系人"
 DELETE_CONTACT_TEXT = "删除"
 ADD_CONTACT_TEXT = "添加联系人"
-ADD_CONTACT_TIP = "再加一位联系人（点「保存」之后才存进明言大脑）"
-NO_CONTACTS_TEXT = "还没有联系人，点下面按钮添加。"
+#: 一位联系人都没有：只说事实（铁律 12）
+NO_CONTACTS_TEXT = "没有联系人"
 
-#: 置灰时存「原来那句 tooltip」的动态属性名（放开时换回去）
-_NORMAL_TIP_PROP = "brainNormalTip"
-
-#: 历史记录的空态：手机端原文（customer_edit.dart `_historyGroup`，契约 v0.12.1 的新叫法）
-HISTORY_EMPTY = "还没有挂在这个客户名下的记录。录音或记笔记时选它，或在记录详情里「关联客户」。"
-#: 管理员看到的那句：服务器只给你看你自己录的（admin 也不例外），别让人以为这家没人去过；
-#: 销售共享出来的在「会话记录 · 团队共享」里（2026-09-27 第二轮 S7），状态条上那颗键直接过去
-HISTORY_EMPTY_ADMIN = ("你自己录的记录里没有挂在这家的（服务器只给你看你自己录的；"
-                       "销售共享出来的在「会话记录 · 团队共享」里）。")
-#: 管理员空态那颗键
-HISTORY_TEAM_ACTION = "去团队共享看"
+#: 历史记录的空态：只说事实（服务器只给看自己录的，销售与管理员都一样，所以一句就够）
+HISTORY_NONE_TEXT = "你录的记录里没有挂在这家名下的"
 HISTORY_LOADING = "正在从明言大脑取这家的历史记录……"
 HISTORY_FAILED = "历史记录没取回来："
 
@@ -190,7 +184,6 @@ class ContactRow(QFrame):
         self._primary_btn = QPushButton(PRIMARY_TEXT)
         set_btn_role(self._primary_btn, "toggle")
         self._primary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._primary_btn.setToolTip("一家客户只认一位主联系人：点亮这一位，别的自动熄掉；再点一下就谁都不是")
         self._primary_btn.clicked.connect(lambda _c=False: self.primary_requested.emit(
             self, not self._primary))
         head.addWidget(self._primary_btn)
@@ -198,7 +191,6 @@ class ContactRow(QFrame):
         self._delete_btn.setObjectName("contactDelete")
         self._delete_btn.setFlat(True)
         self._delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._delete_btn.setToolTip("拿掉这一位联系人（点「保存」之后才真的从明言大脑删掉）")
         self._delete_btn.clicked.connect(lambda _c=False: self.remove_requested.emit(self))
         head.addWidget(self._delete_btn)
         col.addLayout(head)
@@ -435,7 +427,6 @@ class CustomerEditor(QWidget):
         self._add_btn = QPushButton(ADD_CONTACT_TEXT)
         set_btn_role(self._add_btn, "ghost")
         self._add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._add_btn.setToolTip(ADD_CONTACT_TIP)
         bind_icon(self._add_btn, "plus")
         self._add_btn.clicked.connect(lambda _c=False: self._on_add())
         add_row.addWidget(self._add_btn)
@@ -469,8 +460,6 @@ class CustomerEditor(QWidget):
         for c in d.contacts:
             self._append_row(c)
         self._sync_rows()
-        if self._disabled_reason:
-            self._apply_disabled_tips()         # 灰着的时候新摆上来的那几颗键也要说为什么
 
     def rebase(self, draft: CustomerDraft, *, last_contact: Optional[str] = None) -> None:
         """换底（页面在「上一趟保存超时、其实已经存上了」之后调，`CustomerDraft.rebase_after`）：
@@ -504,34 +493,16 @@ class CustomerEditor(QWidget):
         for c in d.contacts:
             self._append_row(c)
         self._sync_rows()
-        if self._disabled_reason:
-            self._apply_disabled_tips()
 
     # ------------------------------------------------------------------ 整块置灰
 
     def set_disabled_reason(self, reason: str) -> None:
-        """整块置灰并说为什么（页面在写 / 本机登录失效）；空串 = 放开。
-
-        灰着时里面每颗键的 tooltip 都换成这句原因（原来那句记在键上），放开时换回原来的。"""
+        """整块置灰（页面在写 / 本机登录失效）；空串 = 放开。原因只记下来，不挂在悬停上（铁律 12）。"""
         self._disabled_reason = str(reason or "")
         self.setEnabled(not self._disabled_reason)
-        self.setToolTip(self._disabled_reason)
-        self._apply_disabled_tips()
 
     def disabled_reason(self) -> str:
         return self._disabled_reason
-
-    def _apply_disabled_tips(self) -> None:
-        reason = self._disabled_reason
-        for btn in self.findChildren(QPushButton):
-            normal = btn.property(_NORMAL_TIP_PROP)
-            if reason:
-                if normal is None:
-                    btn.setProperty(_NORMAL_TIP_PROP, btn.toolTip())
-                btn.setToolTip(reason)
-            elif normal is not None:
-                btn.setToolTip(str(normal))
-                btn.setProperty(_NORMAL_TIP_PROP, None)
 
     def draft(self) -> CustomerDraft:
         """现在表单上的值 → 一份新的草稿（枚举原值保住，联系人 id 原样带着）。"""
@@ -549,8 +520,6 @@ class CustomerEditor(QWidget):
         """加一位联系人（页面预填电话时也走这里）。"""
         row = self._append_row(ContactDraft(**kw))
         self._sync_rows()
-        if self._disabled_reason:
-            self._apply_disabled_tips()
         self.changed.emit()
         return row
 
@@ -685,8 +654,6 @@ class HistoryView(QFrame):
 
     #: 人点了某一场：记录 id
     meeting_requested = Signal(int)
-    #: 管理员在空态上点了「去团队共享看」（页面接去会话记录页的团队共享、带上这家客户）
-    team_requested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -731,10 +698,8 @@ class HistoryView(QFrame):
         self._clear_rows()
         self._state.clear()
 
-    def set_meetings(self, items: Sequence[Any], *, total: Optional[int] = None,
-                     admin: bool = False) -> None:
-        """摆出来。空的时候照手机端说一句；管理员另一句（服务器只给你看你自己录的），
-        并摆一颗「去团队共享看」——销售共享出来的那几场在那儿（销售没有那个视图，不摆键）。"""
+    def set_meetings(self, items: Sequence[Any], *, total: Optional[int] = None) -> None:
+        """摆出来。空的时候只说一句事实（`HISTORY_NONE_TEXT`，不摆键）。"""
         from bll.brain.present import (
             plain,
             status_tone,
@@ -745,18 +710,13 @@ class HistoryView(QFrame):
         self._clear_rows()
         items = list(items or [])
         if not items:
-            if admin:
-                self._state.show_message(HISTORY_EMPTY_ADMIN, action_text=HISTORY_TEAM_ACTION,
-                                         on_action=self._ask_for_team)
-            else:
-                self._state.show_message(HISTORY_EMPTY)
+            self._state.show_message(HISTORY_NONE_TEXT)
             return
         self._state.clear()
         for m in items:
             mid = getattr(m, "id", None)
             row = ClickRow("historyRow", self, clickable=isinstance(mid, int))
             if isinstance(mid, int):
-                row.setToolTip(f"去「会话记录」看记录 #{mid}")
                 row.clicked.connect(lambda m_id=mid: self.meeting_requested.emit(m_id))
             rcol = QVBoxLayout(row)
             rcol.setContentsMargins(T.px(10), T.px(6), T.px(8), T.px(6))
@@ -786,7 +746,7 @@ class HistoryView(QFrame):
             self._rows.append(row)
             self._row_texts.append(" ".join(texts))
         if isinstance(total, int) and total > len(items):
-            self._more.setText(f"只列了最近 {len(items)} 场，一共 {total} 场；更早的到「会话记录」里看。")
+            self._more.setText(f"最近 {len(items)} 场，共 {total} 场")
             self._more.show()
 
     # ------------------------------------------------------------------ 查（测试用）
@@ -800,9 +760,6 @@ class HistoryView(QFrame):
 
     def more_text(self) -> str:
         return "" if self._more.isHidden() else self._more.text()
-
-    def _ask_for_team(self) -> None:
-        self.team_requested.emit()
 
     def _clear_rows(self) -> None:
         for row in self._rows:

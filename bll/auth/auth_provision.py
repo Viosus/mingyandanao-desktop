@@ -121,8 +121,7 @@ def _clamp(cfg: dict, key: str, upper: int, what: str) -> str:
         # `.nan` / `.inf` 能过 <= 0 与 > 上限两道比较，然后在客户端 `timedelta(seconds=nan)` 处抛出来
         return f"下发的{what}（{key}）不是一个有限的数字，已拒收。"
     if value <= 0:
-        return (f"下发的{what}（{key}）是 {cfg[key]}，那会把这道闸门整个关掉，已拒收"
-                "——要放宽请填一个具体的秒数。")
+        return f"下发的{what}（{key}）是 {cfg[key]}，那会把这道闸门整个关掉，已拒收。"
     if value > upper:
         return f"下发的{what}（{key}）是 {cfg[key]} 秒，超过了允许的上限 {upper} 秒，已拒收。"
     return ""
@@ -139,13 +138,12 @@ def validate_auth_yaml(text: str) -> tuple[dict | None, str]:
 
     for key in _FORBIDDEN_KEYS:
         if key in cfg:
-            return None, (f"下发的账号配置里带了「{key}」，这一项只能由本机决定，已整份拒收"
-                          "——请联系管理员把它从服务器上的配置里去掉。")
+            return None, f"下发的账号配置里带了「{key}」，这一项只能由本机决定，已整份拒收。"
     if not bool(cfg.get("enabled", False)):
         # 这条拒收是承重的，见文件头：enabled: false = 单机模式 = 全员 admin = 价格财务全开
         return None, ("下发的账号配置是关闭状态（enabled: false）。收下它等于把这台机器退回"
                       "单机模式——那种模式下所有人都是管理员，单价、金额、客户财务明细全都可见。"
-                      "已整份拒收；要启用账号系统，请管理员把服务器上那份改成 enabled: true。")
+                      "已整份拒收。")
     secret = str(cfg.get("cloud_secret") or "").strip()
     if secret in _PLACEHOLDERS or secret.startswith("TODO"):
         return None, "下发的账号配置里没有填验签密钥（cloud_secret），已拒收。"
@@ -157,8 +155,7 @@ def validate_auth_yaml(text: str) -> tuple[dict | None, str]:
     sent_base = str(cfg.get("base_url") or "").strip()
     if sent_base and not _host_allowed(_host_of(sent_base)):
         return None, (f"下发的账号配置把账号服务指到了不在授权名单里的地址"
-                      f"（{_host_of(sent_base) or '未提供'}），已整份拒收"
-                      "——请联系管理员核对；换新地址需要先更新客户端。")
+                      f"（{_host_of(sent_base) or '未提供'}），已整份拒收。")
     for key, upper, what in (("cache_ttl_s", _MAX_CACHE_TTL_S, "离线沿用时长"),
                              ("timeout_s", _MAX_TIMEOUT_S, "登录超时")):
         why = _clamp(cfg, key, upper, what)

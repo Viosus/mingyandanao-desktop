@@ -99,9 +99,10 @@ _LOG = logging.getLogger(__name__)
 
 #: 应用账号没有那张表的权限（1142）时说的那句。**不说「表已经建了」**：MySQL 先查权限再开表，
 #: 表不存在而又没授过权时回的同样是 1142（0.9.0 放行审的复核实测口径）
-_DENIED_SAID = ("应用账号没有公司库里存规则的那张表（erpf_doc_rules）的权限——可能是表还没建，"
-                "也可能是建了没授权。请管理员照《装机与部署》里「公司库上要建的可选表」那一节把建表、"
-                "授权两步都做完。")
+#: 2026-09-28 铁律 12：这一族的话只说结果与原因，不再接「请管理员照《装机与部署》…」
+#: 「稍后再点「与公司库同步」试试」「改完按保存就会推上去」这类下一步。
+_DENIED_SAID = ("应用账号没有公司库里存规则的那张表（erpf_doc_rules）的权限，可能是表还没建，"
+                "也可能是建了没授权。")
 
 
 def _missing_table(exc: Exception) -> bool:
@@ -129,12 +130,11 @@ def fetch(conn, owner: Owner) -> tuple[str, str, str]:
     except Exception as exc:  # noqa: BLE001 - 表没建 / 库不通都不该让规则窗打不开
         if _missing_table(exc):
             return "", "", ("公司库里还没有存规则的那张表（erpf_doc_rules），"
-                            "所以规则现在只存在这台机器上。请管理员照《装机与部署》里"
-                            "「公司库上要建的可选表」那一节做（要建表并且授权，缺一不可）。")
+                            "所以规则现在只存在这台机器上。")
         if _denied(exc):
             return "", "", f"从公司库读规则没成，这一次只看本机那一份：{_DENIED_SAID}"
         _LOG.warning("转换规则：从公司库读没成：%s: %s", type(exc).__name__, exc)
-        return "", "", "从公司库读规则没成，这一次只看本机那一份；稍后再点「与公司库同步」试试。"
+        return "", "", "从公司库读规则没成，这一次只看本机那一份。"
     if row is None:
         return "", "", ""
     return str(row["body"] or ""), str(row["updated_at"] or ""), ""
@@ -152,8 +152,7 @@ def pull(conn, *, owner: Owner | None = None) -> SyncResult:
     if why:
         return SyncResult(ok=False, said=why)
     if not body:
-        return SyncResult(ok=True, said="公司库里还没有你的规则，先用本机这一份；"
-                                        "在这儿改完保存就会存上去。")
+        return SyncResult(ok=True, said="公司库里还没有你的规则，先用本机这一份。")
     here, _path = load_prompt_text(RULES_NAME)
     if here == body:
         return SyncResult(ok=True, said=f"规则与公司库一致（云端存于 {when or '未知时间'}）。")
@@ -182,17 +181,13 @@ def push(conn, text: str, *, owner: Owner | None = None) -> SyncResult:
     except Exception as exc:  # noqa: BLE001
         if _missing_table(exc):
             return SyncResult(ok=False, said=(
-                "已存在这台机器上，但**没能**存进公司库：那张表还没建（erpf_doc_rules）。"
-                "换一台机器登录就看不到这次的改动。"
-                "请管理员照《装机与部署》里「公司库上要建的可选表」那一节做"
-                "（要建表**并且**授权，缺一不可）。"
-            ).replace("**", ""))
+                "已存在这台机器上，但没能存进公司库：那张表还没建（erpf_doc_rules）。"
+                "换一台机器登录就看不到这次的改动。"))
         if _denied(exc):
             return SyncResult(ok=False, said=(
                 "已存在这台机器上，但没能存进公司库，换一台机器登录就看不到这次的改动。" + _DENIED_SAID))
         _LOG.warning("转换规则：存进公司库没成：%s: %s", type(exc).__name__, exc)
-        return SyncResult(ok=False, said="已存在这台机器上，但没能存进公司库——换机器就看不到这次的改动；"
-                                         "稍后再点「与公司库同步」试试。")
+        return SyncResult(ok=False, said="已存在这台机器上，但没能存进公司库，换机器就看不到这次的改动。")
     return SyncResult(ok=True, changed=True,
                       said=f"已存到公司库「{who.label}」名下，换台机器登录也是这一份。")
 
@@ -262,7 +257,7 @@ def import_from(path: str | Path) -> tuple[str, str]:
         said = f"已读入「{p.name}」（来自 {who or '未写'}，{when or '未写时间'}）。"
     else:
         said = f"已读入「{p.name}」（这份文件里没写来历，当成一份规则原文收下）。"
-    return body, said + "还没保存——看一眼没问题再按保存。"
+    return body, said + "还没保存。"
 
 
 def outline(text: str) -> str:
@@ -328,8 +323,7 @@ def sync(conn, text: str, *, owner: Owner | None = None) -> SyncOutcome:
     """
     who = owner or current_owner()
     if not who.username:
-        return SyncOutcome(said="这台机器没有登录公司账号，公司库里没有「这个人」的那一份，同步不了。"
-                                "登录之后再点。")
+        return SyncOutcome(said="这台机器没有登录公司账号，公司库里没有「这个人」的那一份，同步不了。")
     body, when, why = fetch(conn, who)
     if why:
         return SyncOutcome(said=why)
@@ -345,4 +339,4 @@ def sync(conn, text: str, *, owner: Owner | None = None) -> SyncOutcome:
                        said=(f"公司库里那一份（存于 {when or '未知时间'}）与这台机器上的不一样，"
                              "已按公司库那一份为准换进来并存到本机"
                              + (f"；本机原来那一份备份在 {kept}" if kept else "")
-                             + "。要是本机这份才是你要的，改回去按「保存」就会推上去。"))
+                             + "。"))

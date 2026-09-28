@@ -76,6 +76,8 @@ class ParseTargetDialog(QDialog):
             project = str(self._current.get("project") or "").strip()
             text = f"当前锁定的这一单：{label}" + (f" · {project}" if project else "")
             self._cur_btn = QRadioButton(text)
+            # 名字 + 这一单的合同号与项目（数据），铁律 12 护栏按这个名字认
+            self._cur_btn.setObjectName("parseTargetCurrent")
             self._group.addButton(self._cur_btn)
             col.addWidget(self._cur_btn)
 

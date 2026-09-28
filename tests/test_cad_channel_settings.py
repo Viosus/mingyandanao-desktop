@@ -126,7 +126,10 @@ def test_about_page_shows_channel_state(monkeypatch, tmp_path) -> None:
     from activity.about_activity import AboutActivity
 
     rows = dict(AboutActivity._cad_rows())  # noqa: SLF001
-    assert rows["ODA 转换器"].startswith("未就绪") and "设置页" in rows["ODA 转换器"]
+    # 只说现状与原因；原先关于页自己接在后面的「（到设置页「CAD 通道」处理）」是下一步，
+    # 2026-09-28 铁律 12 删了（原因那一截是通道自己给的原文，照写）
+    assert rows["ODA 转换器"].startswith("未就绪")
+    assert not rows["ODA 转换器"].endswith("（到设置页「CAD 通道」处理）")
 
 
 # ---------------------------------------------------------------- 真转一次才算通

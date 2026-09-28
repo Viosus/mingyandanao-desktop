@@ -539,7 +539,9 @@ def test_material_dup_rows_without_full_size_still_get_a_reminder_that_says_so()
     assert len(out) == 1
     assert "没写全尺寸" in out[0].message
     assert "0 片" not in out[0].message and "0.00㎡" not in out[0].message
-    assert "多出来的那几行。请确认是不是同一批玻璃写了两遍。" in out[0].message
+    # 2026-09-28 铁律 12：说到多出来的那几行就停，「请确认…」那条嘱咐删了
+    assert out[0].message.endswith("多出来的那几行。"), out[0].message
+    assert "请确认" not in out[0].message
 
 
 # ------------------------------------------------------------------ 9 drawing-ref

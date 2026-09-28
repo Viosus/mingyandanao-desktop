@@ -94,15 +94,17 @@ def guess_key_column(left: GenericTable, right: GenericTable) -> tuple[str, str,
         score = uniq * overlap
         if best is None or score > best[0]:
             best = (score, lh, rh, uniq, overlap)
+    # 2026-09-28 铁律 12：这几句上核对页（键那一格的悬停）——只说对齐没成与原因，
+    # 「请指定按哪一列对」是下一步，删
     if best is None:
-        return "", "", "两张表没有名字相同的列，没法自动对齐——请指定按哪一列对。"
+        return "", "", "两张表没有名字相同的列，没法自动对齐。"
     score, lh, rh, uniq, overlap = best
     if overlap < 0.2:
         return "", "", (f"最像键的是《{lh}》列，但两边的值只对得上 {overlap:.0%}"
-                        "，不敢拿它当对齐依据——请指定按哪一列对。")
+                        "，不敢拿它当对齐依据。")
     note = f"按《{lh}》列对的（两边值对得上 {overlap:.0%}）。"
     if uniq < 0.9:
-        note += "注意这一列里有重复值，对齐结果要当心。"
+        note += "这一列里有重复值。"
     return lh, rh, note
 
 
@@ -253,7 +255,8 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
             out.append(_finding(
                 "table-key-dup", "warning",
                 f"「{label}」里《{key_left if idx is li else key_right}》有 {len(dups)} 个值重复"
-                f"（{sample}）——重复的键没法一一对上，下面按这一列比出来的结论要当心。",
+                # 2026-09-28 铁律 12：只说重复与后果；「下面…要当心」是指路加劝告，删
+                f"（{sample}），重复的键没法一一对上。",
                 where=label, src=table.source))
 
     out += _one_sided("table-row-missing", sev_diff,
@@ -307,8 +310,7 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
     if reported >= max_report:
         out.append(_finding(
             "table-value-diff", "info",
-            f"逐格差异只列了前 {max_report} 条，还有更多没列出来"
-            "——建议先把对齐的列选对，或者把两边的范围缩小再比。",
+            f"逐格差异只列了前 {max_report} 条，还有更多没列出来。",
             where=f"{left_label} × {right_label}"))
     return out, how
 

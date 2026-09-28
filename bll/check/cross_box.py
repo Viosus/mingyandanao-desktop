@@ -333,7 +333,9 @@ def compare_boxes(boxes, cfg: dict | None = None, *,
         who = f"只有「{usable[0].label}」一个框读出了内容" if usable else "一个框都没读出内容"
         findings.append(_info(
             NOCOMPARE_ID,
-            f"{who}，框与框之间没得比——至少要两个框里都有读得出来的单据。"
+            # 2026-09-28 铁律 12：「至少要两个框里都有…」是教人怎么做，删；
+            # 「单份单据自己能查的已经查过了」是这一趟的结果，留
+            f"{who}，框与框之间没得比。"
             "（单份单据自己能查的规则已经查过了。）",
             where="按框核对"))
         # **一条都没跑过就不许报进 checked**（2026-09-16）。原先这里照样把 5 条
@@ -418,9 +420,9 @@ def _text_blocks(a: BoxIndex, b: BoxIndex) -> list[CheckFinding]:
         out.append(_info(
             NOCOMPARE_ID,
             f"「{idx.label}」读到了 {len(idx.text_blocks)} 段文字说明"
-            f"（{shown}，共 {chars} 字），但还没有规则在核对这些文字，请人工过一遍。"
-            "（加工要求这类口径要比对，得先攒词典：「精磨四边」与「磨边」是不是一回事，"
-            "要由人在知识库「归一词典」里确认过才算数，不由模型说了算。）",
+            f"（{shown}，共 {chars} 字），但还没有规则在核对这些文字。",
+            # 2026-09-28 铁律 12：原先还接「请人工过一遍」与一整段为什么要先攒词典、
+            # 去知识库「归一词典」里确认的说明——那是下一步与功能说明，删；只说没核这件事
             where=idx.label, spot=(path, kind, "") if path else ()))
     return out
 
@@ -462,8 +464,8 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
         out.extend(_one_sided(
             rule_id, params, "玻璃编号", side.label, other.label,
             sorted(set(side.pieces) - set(other.pieces)), cap, side.where_of,
-            many_note="——两边可能根本不是同一批玻璃"
-                      "（比如其中一份是全厂导出的任务单，里面绝大多数是别的工程）",
+            # 2026-09-28 铁律 12：留可能的原因，去掉「比如…」那段举例说明
+            many_note="——两边可能根本不是同一批玻璃",
             spot_of=side.spot_of, only_file=side.only_file()))
 
     both = sorted(set(a.pieces) & set(b.pieces))
@@ -499,8 +501,8 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
     if omitted:
         out.append(_info(
             rule_id,
-            f"{pair}：尺寸与片数的差异还有 {omitted} 条没有列出（一次最多列 {cap} 条，"
-            "上限在 config/check_rules.yaml 的 box-piece-diff.max_report）。",
+            # 2026-09-28 铁律 12：「上限在 config/… 的 max_report」是指路，删；条数照说
+            f"{pair}：尺寸与片数的差异还有 {omitted} 条没有列出（一次最多列 {cap} 条）。",
             where=pair))
     return out
 
@@ -631,7 +633,8 @@ def _total_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
         out.append(_finding(
             rule_id, params,
             f"合计片数对不上：{a.label} 共 {qa} 片，{b.label} 共 {qb} 片"
-            f"（差 {abs(qa - qb)} 片；分批下单时两边不等属正常，请人工确认）",
+            # 2026-09-28 铁律 12：「分批下单时两边不等属正常」是原因，留；「请人工确认」删
+            f"（差 {abs(qa - qb)} 片；分批下单时两边不等属正常）",
             expected=f"{a.label}：{qa}", actual=f"{b.label}：{qb}", where=pair,
             spot=_whole_file(b)))
     ra, rb = a.total_area(), b.total_area()
@@ -728,15 +731,16 @@ def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
         out.append(_finding(
             rule_id, params,
             f"{key}对不上：{a.label} 写的是「{'、'.join(va)}」，"
-            f"{b.label} 写的是「{'、'.join(vb)}」——请先确认这两份单子是不是同一单",
+            # 2026-09-28 铁律 12：只说两边各写了什么；「请先确认…是不是同一单」是下一步，删
+            f"{b.label} 写的是「{'、'.join(vb)}」。",
             expected=f"{a.label}：{'、'.join(va)}", actual=f"{b.label}：{'、'.join(vb)}",
             where=pair, spot=_whole_file(b)))
     if lonely:
         out.append(_info(
             NOCOMPARE_ID,
-            f"{pair}：这几格只有一边写了，核不了——{'；'.join(lonely)}。"
-            "（两份单据的版式本来就不一样：客户发来的采购订单上常常不印公司名，"
-            "厂里开的订单才有「客户名称」那一行。）",
+            # 2026-09-28 铁律 12：只说哪几格核不了；后面那段「两份单据的版式本来就不一样…」
+            # 是泛泛的功能说明（不是这一趟的原因），删
+            f"{pair}：这几格只有一边写了，核不了——{'；'.join(lonely)}。",
             where=pair))
     _note(pocket, rule_id, compared=len(done), unit="个抬头字段",
           skipped=len(lonely),
@@ -918,7 +922,8 @@ def _compare_doc_pair(a, b, params: dict, tally: dict | None) -> tuple[list[Chec
     if not left or not right:
         skipped = [d.name for d in (a.documents + b.documents)
                    if getattr(d, "structured", False)]
-        why = ("两边的文本文件都是 JSON，已经按字段逐项比过了（见上面按字段对账那几条），"
+        # 2026-09-28 铁律 12：「（见上面按字段对账那几条）」是指路，删
+        why = ("两边的文本文件都是 JSON，已经按字段逐项比过了，"
                "这里不再逐行比一遍。" if skipped and not (left or right)
                else f"{pair}：有一边没有可逐行比的纯文本文件，这一项没得比。")
         return [_info(NOCOMPARE_ID, why, where=pair)], False
@@ -948,9 +953,9 @@ def _compare_doc_pair(a, b, params: dict, tally: dict | None) -> tuple[list[Chec
         # 人一眼看得见后面还有多少行根本没参与（铁律 3）。
         out.append(_info(
             NOCOMPARE_ID,
-            f"{pair}：{cut_said}——后面那些行没有参与比对，"
-            f"上面那句「都对」只说得了比过的这些。上限在 config/check_rules.yaml 的 "
-            f"box-text-diff.max_lines（现在是 {cap}），要全比就把它调大。",
+            # 2026-09-28 铁律 12：只说后面那些行没比（「只比了前 N 行」已在 cut_said 里）；
+            # 「上面那句都对…」「上限在 config/…，要全比就把它调大」是指路与下一步，删
+            f"{pair}：{cut_said}——后面那些行没有参与比对。",
             where=pair))
 
     cap_eg = int(params["max_examples"])
@@ -1038,8 +1043,8 @@ def _info(rule_id: str, message: str, *, where: str = "", spot: tuple = ()) -> C
 
 
 def _missing_param(rule_id: str, key: str) -> CheckFinding:
-    return _info(rule_id, f"规则参数「{key}」未配置，此项无法核对，"
-                          "请补全 config/check_rules.yaml",
+    # 2026-09-28 铁律 12：只说哪个参数没配、核不了；「请补全…」删（出处那一格仍写着 yaml）
+    return _info(rule_id, f"规则参数「{key}」未配置，此项无法核对。",
                  where="config/check_rules.yaml")
 
 

@@ -112,14 +112,21 @@ def test_selecting_a_line_shows_the_calculation_chain(db):
     assert "None" not in text                          # 中文人话，不漏 Python 记号
 
 
-def test_empty_db_points_at_the_resource_page_import(db):
-    """库里一张单都没有：提示条的键去资源页的「导入资料」（2026-09-25 P9）。原先跳 page="chat"——
-    外壳改版后那是整页明言AI，对话页回的导入指引被壳层丢掉，人落在一整页对话上一个字的指引都没有。"""
+def test_empty_db_says_the_bare_fact_and_points_nowhere(db):
+    """库里一张单都没有：只说事实（2026-09-28 铁律 12，空状态不带引导）。
+
+    原先提示条上是「…先到资源页用「导入资料」把单据导进来」外加一颗只为指路的「去资源页导入」，
+    两样都删了：提示条收着，页面底下那一行只写「库里没有订单。」；有了订单那句就不再挂着。"""
     page = _page()
     page.refresh()
-    assert not page._bar.isHidden()                                   # noqa: SLF001
-    assert page._bar._target == ("orders", {"focus": "import"})       # noqa: SLF001
-    assert "资源页" in page._bar._text.text()                         # noqa: SLF001
+    assert page._bar.isHidden()                                       # noqa: SLF001
+    assert page._bar._target is None                                  # noqa: SLF001 - 没有指路的键
+    assert page._hint.text() == "库里没有订单。"                        # noqa: SLF001
+    assert "资源页" not in page._hint.text()                          # noqa: SLF001
+
+    _seed(db)
+    page.refresh()
+    assert page._hint.text() != "库里没有订单。", "有了订单还挂着「库里没有订单」"   # noqa: SLF001
 
 
 def test_no_price_book_says_so_not_zero(db):
@@ -150,12 +157,19 @@ def test_saving_makes_a_new_version(db):
 
 def test_return_to_orders_export_flow(db):
     """接单页「导出订单」没价转过来：提示条给「报价完成，回去出订单」；算不出的行补齐前不放行；
-    放行时没存的先存一版再跳回接单页（focus=export）。2026-09-05 第 2 条。"""
+    放行时没存的先存一版再跳回接单页（focus=export）。2026-09-05 第 2 条。
+
+    2026-09-28 铁律 12：那颗键留着（回程全靠它起头），它旁边那句「这一单是从资源页出订单时转过来的，
+    报完价点右边…」删了——提示条上只剩这一刻的结果（有几行算不出价），没有结果就一个字都不写。"""
     _seed(db, bad_line=True)
     page = _page()
     said = page.apply_params({"order_id": 1, "focus": "quote", "return_to": "orders_export"})
     assert "回去出订单" in said
     assert page._bar._alt_signal == "finish_return"           # noqa: SLF001
+    assert page._bar._alt.text() == "报价完成，回去出订单"       # noqa: SLF001
+    bar_text = page._bar._text.text()                         # noqa: SLF001
+    assert "1 行算不出价" in bar_text
+    assert "转过来" not in bar_text and "点右边" not in bar_text, bar_text
     jumps: list[tuple] = []
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
     said = page.finish_and_return()
@@ -167,6 +181,7 @@ def test_return_to_orders_export_flow(db):
     conn.close()
     page.refresh()
     assert page._bar._alt_signal == "finish_return"           # noqa: SLF001 - 没算不出的行也保留回去的入口
+    assert page._bar._text.text() == ""                       # noqa: SLF001 - 键上的字就是说明，旁边不另写
     said = page.finish_and_return()
     # `doc` 带着当初点的是「导出订单」还是「导出合同」——回错一种等于白跑一趟（2026-09-14）
     # 2026-09-24 改版：接单页改叫资源页（页面 key 仍是 orders）
@@ -272,16 +287,46 @@ def test_apply_params_locates_section(db):
 
 
 def test_section_captions_are_names_only_and_the_explain_line_starts_empty(db):
-    """2026-09-25 P10：「基价：按配置、厚度、尺寸档定单价」只剩「基价」，说明进那一组的 tooltip；
-    「选中上面某一行看计算过程」那句开页不摆，选中一行才写结果（上一条用例盯着结果）。"""
-    from PySide6.QtWidgets import QFrame, QLabel
+    """2026-09-25 P10：「基价：按配置、厚度、尺寸档定单价」只剩「基价」；「选中上面某一行看计算过程」
+    那句开页不摆，选中一行才写结果（上一条用例盯着结果）。
+
+    2026-09-28 铁律 12：挪进 tooltip 的那两句说明也删了；表下两段「填一个就行 / 触发词留空表示…」、
+    四颗键的悬停、带「（如 …）」的占位一并删了。数字框旁边没有字段名，悬停就是名字本身。"""
+    from PySide6.QtWidgets import QDoubleSpinBox, QFrame, QLabel, QLineEdit, QPushButton
 
     page = _page()
     assert page._explain.text() == ""                  # noqa: SLF001
     texts = [w.text() for w in page.findChildren(QLabel)]
-    assert "基价" in texts and "加价" in texts
+    assert "基价" in texts and "加价" in texts and "计算过程" in texts
     assert not any(t.startswith("基价：") or t.startswith("加价：") or "看计算过程" in t
                    for t in texts), texts
-    tips = [w.toolTip() for w in page.findChildren(QFrame)]
-    assert any("按配置、厚度、尺寸档" in t for t in tips)
-    assert any("异形、打孔" in t for t in tips)
+    assert not any("填一个就行" in t or "触发词留空" in t for t in texts), texts
+    assert not any(w.toolTip() for w in page.findChildren(QFrame)), "说明又挪回 tooltip 了"
+    assert not any(b.toolTip() for b in page.findChildren(QPushButton)
+                   if b.parent() is not page._bar), "按钮上又挂了悬停说明"   # noqa: SLF001
+    for edit in page.findChildren(QLineEdit):
+        ph = edit.placeholderText()
+        assert "（" not in ph and "如" not in ph and len(ph) <= 8, ph
+    for box in page.findChildren(QDoubleSpinBox):
+        assert box.toolTip() and box.toolTip() == box.accessibleName(), box.toolTip()
+
+
+def test_outcomes_carry_no_next_step(db, monkeypatch):
+    """结果只说成没成和原因，不接「先建一张 / 到资源页 / 请联系管理员 / 选中那几行看」（铁律 12）。"""
+    _seed(db, with_price=False)
+    page = _page()
+    page.refresh()
+    bar = page._bar._text.text()                       # noqa: SLF001
+    assert "还没有价目表" in bar and "先建" not in bar, bar
+    assert page._bar._alt.isHidden(), "没价目表时那颗「新建价目表」删了（页头本来就有「新建空表」）"  # noqa: SLF001
+
+    page._book_id = None                               # noqa: SLF001
+    page._add_item()                                   # noqa: SLF001
+    assert page._hint.text() == "还没有价目表。"        # noqa: SLF001
+    page._new_book()                                   # noqa: SLF001
+    assert page._hint.text() == "已新建一张通用价目表。"   # noqa: SLF001
+
+    monkeypatch.setattr(page, "_can_see_price", lambda: False)
+    page.refresh()
+    said = page._hint.text()                           # noqa: SLF001
+    assert "联系管理员" not in said and "到设置页" not in said, said

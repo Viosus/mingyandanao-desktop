@@ -10,7 +10,8 @@
   `archive_on_import: false` 连带把上云也关掉了那个 bug）；
 - 客户清单（`_import_customers`）不归档到某个客户目录，于是从来没走过上云那一步；
 - 导出产物（`stores.register_export`）只登记本机路径。
-以及一条说辞：没上成云的**必须出现在导入汇总里**，并叮嘱原件别删别搬（铁律 3）。
+以及一条说辞：没上成云的**必须出现在导入汇总里**，并说清本机没留备份（铁律 3；
+2026-09-28 铁律 12 起不再接「原件先别删别搬」那条嘱咐，只说状态与原因）。
 
 零联网：OSS 走 httpx.MockTransport。
 """
@@ -109,8 +110,47 @@ def test_the_summary_names_what_did_not_reach_the_cloud(conn, tmp_path, monkeypa
     assert results[0].ok
     assert results[0].cloud_note
     assert "还没上云" in said and "1 份" in said
-    # 2026-09-15 起本机不留备份：记录里只有原件那条路径，得叮嘱人别动原件
-    assert "别删别搬" in said
+    # 2026-09-15 起本机不留备份：记录里只有原件那条路径——这个状态必须说出来；
+    # 2026-09-28 铁律 12：「原件先别删别搬」那条嘱咐删了，改钉状态本身与没上云的原因
+    assert "本机没留备份" in said and results[0].cloud_note in said
+    assert "别删别搬" not in said
+
+
+def test_an_unlocked_import_does_not_claim_it_only_registered(conn, cloud, tmp_path, monkeypatch):
+    """没锁定客户或合同号时，汇总只说这个原因——**不许说「只登记了档案」**。
+
+    `import_paths` 恒按 parse=True 导：料单照样解析入库（只是没挂单），合同按自己的号另落一单。
+    2026-09-28 删提示时那半句被写成「只登记了档案」，而同一句后面紧跟「已入库料单，75 行」，
+    汇总自己打自己的脸（复核实跑冠鲁那份带价料单查出来的）。
+    """
+    def fake_import(_conn, path, **_kw):
+        return importer.ImportResult(ok=True, file_id=1, fmt="xls", doc_kind="material_list",
+                                     message=f"{Path(path).name}：已入库料单，共 3 行。",
+                                     parsed=True)
+
+    monkeypatch.setattr(importer, "import_file", fake_import)
+    f = tmp_path / "料单.xls"
+    f.write_bytes(b"x")
+    _results, said, parsed = importer.import_paths(conn, [str(f)])
+    assert parsed is True
+    assert "还没锁定客户或合同号" in said
+    assert "只登记" not in said, said
+
+
+_PRICED = ROOT / "samples" / "26.8.13山东冠鲁歇甲城料单带单价.xls"
+
+
+@pytest.mark.skipif(not _PRICED.is_file(), reason="samples/ 不进 git，这台机器没有样例单据")
+def test_an_unlocked_real_material_list_is_parsed_and_said_so(conn, cloud, tmp_path):
+    """同上，用真料单走一遍：解析成了，汇总就不许说只登记了。"""
+    import shutil
+
+    f = tmp_path / _PRICED.name
+    shutil.copyfile(_PRICED, f)
+    _results, said, parsed = importer.import_paths(conn, [str(f)])
+    assert parsed is True
+    assert conn.execute("SELECT COUNT(*) FROM material_lists").fetchone()[0] == 1
+    assert "只登记" not in said, said
 
 
 def test_a_clean_import_says_nothing_about_the_cloud(conn, cloud, tmp_path):

@@ -98,7 +98,9 @@ class FormSpec:
         if not missing:
             return ""
         names = "、".join(f.label for f in missing)
-        return f"还有 {len(missing)} 项必填没写：{names}。补齐之后才能生成。"
+        # 2026-09-28 铁律 12：结果一句话说完就停，「补齐之后才能生成」是下一步；
+        # 措辞与 chat_form 那一行同一句
+        return f"还有 {len(missing)} 项必填没写：{names}，没生成。"
 
     def advice_text(self) -> str:
         """建议填的缺项提示。都填了返回空串。**不拦生成**。"""
@@ -106,8 +108,8 @@ class FormSpec:
         if not missing:
             return ""
         names = "、".join(f.label for f in missing)
-        return (f"这 {len(missing)} 项合同上有、这里还空着：{names}。"
-                "不填也能生成（文书里照样空着，不会编），填了更完整。")
+        # 2026-09-28 铁律 12：只列空着的是哪几项，「不填也能生成…填了更完整」是说明，删
+        return f"这 {len(missing)} 项合同上有、这里还空着：{names}。"
 
 
 # ---------------------------------------------------------------- 读定义
@@ -230,25 +232,25 @@ def _apply_source(fld: FormField, ctx: dict) -> None:
     elif fld.source.startswith("company."):
         fld.missing_reason = "config/company.yaml 里还没填这一项"
     elif fld.source.startswith("order."):
-        # 指一下核对面板：这一格空着到底是文件里没写、还是没读出来，展开一看便知
-        fld.missing_reason = ("库里这个订单没有这项信息"
-                              "（展开上面的「从文件读出来的信息」可以核对文件里读到了什么）")
+        # 2026-09-28 铁律 12：只说原因；原先接的「展开上面的「从文件读出来的信息」可以核对…」
+        # 是指路，删（那个面板本来就摆在表单上）
+        fld.missing_reason = "库里这个订单没有这项信息"
     elif fld.source.startswith("contract."):
         # 提货方式读到了、但不是表单认得的写法：**把合同上的原词说出来**，别只说「没读到」
         # ——合同上明明写着，用户会以为系统瞎了（2026-09-08）。翻译表在 config/forms.yaml。
         if fld.source == "contract.pickup_method" and ctx.get("_pickup_raw"):
+            # 2026-09-28 铁律 12：把原词与对不上这件事说出来就停；
+            # 「请自己选一项（或在 config/forms.yaml …补一行对照）」是下一步，删
             fld.missing_reason = (
-                f"合同上的提货方式写的是「{ctx['_pickup_raw']}」，"
-                "对不上这里的选项，没替你猜；请自己选一项（或在 config/forms.yaml 的"
-                " delivery_mode_from_contract 里补一行对照，以后就能自动带出来）")
+                f"合同上的提货方式写的是「{ctx['_pickup_raw']}」，对不上这里的选项")
             return
         # 合同上没写、或者这一单还没导合同。展开表单上的「从文件读出来的信息」
         # 就能看出是哪一种——那个面板列的是解析器读到的原值（2026-09-08 用户第 2 条）。
-        fld.missing_reason = "合同上没读到这一项（展开下面的「从文件读出来的信息」可以核对）"
+        fld.missing_reason = "合同上没读到这一项"
     elif fld.source.startswith("quote."):
         fld.missing_reason = "这个订单还没有报价"
     elif fld.source.startswith("customer."):
-        fld.missing_reason = "客户资料里还没录这一项（资源页「客户资料」可以录）"
+        fld.missing_reason = "客户资料里还没录这一项"
 
 
 def _num(value) -> str:

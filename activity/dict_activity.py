@@ -40,8 +40,40 @@ from activity.knowledge_header import KnowledgeHeader
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.line_icons import IconButton
 from ui.widgets.table_menu import install_row_menu
+from ui.widgets.tips import bare_placeholder
 
 _STATUS_ZH = {"seed": "种子", "pending": "待确认", "confirmed": "已确认"}
+
+#: 列表一条都没有、也没带任何筛选条件时底下那一行写的事实（空着只说事实，2026-09-28 铁律 12）。
+#: 带了关键词 / 状态时这两句不成立（筛掉了不等于没有），改说「没有匹配…」（`_pages_empty_fact`）
+_NO_PAGES = "没有公司知识页。"
+_NO_SKILLS = "没有规矩。"
+
+
+def _pages_empty_fact(keyword: str, status_zh: str) -> str:
+    """「公司知识」列表空着时那一句事实：没带筛选才说「没有公司知识页」，带了就照筛选条件说。"""
+    if keyword and status_zh:
+        return f"没有匹配「{keyword}」、{status_zh}的页。"
+    if keyword:
+        return f"没有匹配「{keyword}」的页。"
+    if status_zh:
+        return f"没有{status_zh}的页。"
+    return _NO_PAGES
+
+
+def _say_state(hint, text: str, last: str) -> str:
+    """把列表刷新得出的那一句状态（空着的事实 / 开库失败 / 读页出的问题）写到 `hint` 上，返回这回写的字。
+
+    这一句只在它还成立时挂着：这回没什么要说、而那一行上还是上一回刷新写的那句，就清掉——
+    否则加了一条、或把筛选条件清掉之后，表里明明有行，底下还写着「没有…」（2026-09-28 复核，
+    同报价页 `_NO_ORDERS` 那条）。那一行上是别的字（动作的结果）时不碰它。
+    """
+    if text:
+        hint.setText(text)
+        return text
+    if last and hint.text() == last:
+        hint.setText("")
+    return ""
 
 
 def _library_processes() -> list[str]:
@@ -62,6 +94,34 @@ def _library_processes() -> list[str]:
             "粘副框", "U槽", "膜系", "标签", "包装", "注"]
 
 
+#: 文件里的页按来源怎么称呼（与表里「来源」那一列同一份叫法：随程序发 / 本机文件）
+_FILE_SOURCE_SAID = {"shipped": "随程序发的", "local": "本机文件里的"}
+
+
+def _file_pages_said(pages) -> str:
+    """几页**文件里的页**按来源数一数：「随程序发的 2 页、本机文件里的 1 页」。
+
+    文件里的页有两种（2026-09-28 起分两档）：随程序发的（安装目录里）与本机文件（数据盘 config 下，
+    只在这一台机器上）。两种都**在应用里删不了、只能关掉**，所以「删不了 / 本来就在生效」这类结果
+    要对两种都成立，并照实说是哪一种（表里「来源」那一列写什么，这里就说什么）。
+    认 `Page`，也认右键菜单交来的行 dict（带 "source"）。
+    """
+    from bll.knowledge.model import SOURCE_ZH
+
+    counts: dict[str, int] = {}
+    for p in pages:
+        src = p.get("source") if isinstance(p, dict) else getattr(p, "source", "")
+        src = str(src or "")
+        counts[src] = counts.get(src, 0) + 1
+    order = [s for s in _FILE_SOURCE_SAID if s in counts] + \
+            [s for s in counts if s not in _FILE_SOURCE_SAID]
+    parts = []
+    for src in order:
+        head = _FILE_SOURCE_SAID.get(src) or (f"{SOURCE_ZH.get(src, src)}的" if src else "文件里的")
+        parts.append(f"{head} {counts[src]} 页")
+    return "、".join(parts)
+
+
 class DictActivity(PageActivity):
     page_key = "dict"
     theme_key = "order"
@@ -75,6 +135,9 @@ class DictActivity(PageActivity):
     def _build(self) -> None:
         #: 最近一次开库失败的原因（空串 = 上次开成了）。apply_params 回给 AI 的那句话据此说实话
         self._db_why = ""
+        #: 「公司知识」「AI 规矩」两个列表上一回刷新时写在底下那一行的状态（`_say_state`）
+        self._p_state_said = ""
+        self._s_state_said = ""
         #: 最近一次删除确认框（离屏用例看它说了什么）
         self._last_confirm = None
         layout = QVBoxLayout(self)
@@ -156,8 +219,9 @@ class DictActivity(PageActivity):
             self._p_keyword.setText(keyword)
             self.refresh_pages()
             if self._db_why:
+                # 文件里的页（随程序发的 + 本机文件，2026-09-28 起分两档）不看库，照常列着
                 return (f"已打开「公司知识」，但列不出公司库里的页：打不开数据库——{self._db_why}"
-                        "（随程序发的页照常列着）")
+                        "（知识文件里的页照常列着）")
             n = self._p_table.rowCount()
             if not keyword:
                 return f"已打开知识库的「公司知识」，共 {n} 页。"
@@ -172,7 +236,7 @@ class DictActivity(PageActivity):
             self.refresh_skills()
             if self._db_why:
                 return f"已打开「AI 规矩」，但列不出内容：打不开数据库——{self._db_why}"
-            keyword_note = (f"（这个页签暂不支持按「{keyword}」定位，请在表里找）"
+            keyword_note = (f"（这个页签不能按「{keyword}」定位）"
                             if keyword else "")
             n = self._s_table.rowCount()
             return f"已打开「AI 规矩」，共 {n} 条规矩。{keyword_note}"
@@ -225,9 +289,10 @@ class DictActivity(PageActivity):
         for k, zh in _STATUS_ZH.items():
             self._r_status.addItem(zh, k)
         self._r_keyword = QLineEdit()
-        self._r_keyword.setPlaceholderText("话术关键词…")
+        # 占位与图标键的悬停只写名字（2026-09-28 铁律 12：界面上不写提示）
+        bare_placeholder(self._r_keyword, "搜索")
         # 检索 2026-09-26 起是放大镜图标键（读屏名仍是「检索」）；确认 / 删除选中带字——它们改库
-        search = IconButton("search", "检索：按上面的工序、状态、关键词列话术", label="检索")
+        search = IconButton("search", label="检索")
         search.clicked.connect(self.refresh_remarks)
         confirm = QPushButton("确认选中")
         set_btn_role(confirm, "primary")
@@ -254,7 +319,7 @@ class DictActivity(PageActivity):
         self._r_table.itemSelectionChanged.connect(self._show_slots)
         mark_table(self._r_table)
         # 右键菜单（用户反馈第 7 条）。话术条目**本来就不属于任何文件**，
-        # 「打开所属文件」会自动置灰并把原因写进 tooltip（见 links.NO_FILE_KINDS）。
+        # 「打开所属文件」会自动置灰（见 links.NO_FILE_KINDS）。
         self._r_rows: list[dict] = []
         self._r_menu = install_row_menu(
             self._r_table, kind="remark_template", label="话术",
@@ -264,7 +329,9 @@ class DictActivity(PageActivity):
         self._r_menu.ask_ai.connect(self.ask_ai)
         v.addWidget(self._r_table, stretch=1)
 
-        self._r_slots = QLabel("选中一行可查看抽取出的参数槽位。")
+        # 开页空着，选中一行才写那一条的槽位（数据）
+        self._r_slots = QLabel("")
+        self._r_slots.setObjectName("dictSlots")
         self._r_slots.setProperty("class", "infoText")
         self._r_slots.setWordWrap(True)
         v.addWidget(self._r_slots)
@@ -285,7 +352,7 @@ class DictActivity(PageActivity):
         for name in _library_processes():
             self._r_new_process.addItem(name, name)
         self._r_new_text = QLineEdit()
-        self._r_new_text.setPlaceholderText("话术正文，例：充氩气、黑色结构胶")
+        bare_placeholder(self._r_new_text, "话术正文")
         self._r_new_text.returnPressed.connect(self._add_remark)
         add_btn = QPushButton("新增话术")
         set_btn_role(add_btn, "primary")
@@ -294,13 +361,11 @@ class DictActivity(PageActivity):
         row.addWidget(self._r_new_text, stretch=1)
         row.addWidget(add_btn)
         av.addLayout(row)
-        tip = QLabel("新增的话术一律标「待确认」，在上表里选中后点「确认选中」才转正。")
-        tip.setProperty("class", "infoText")
-        tip.setWordWrap(True)
-        av.addWidget(tip)
         v.addWidget(add_box)
 
-        self._r_hint = QLabel("点「检索」图标加载话术库。")
+        # 开页空着，只写动作的结果（2026-09-28 铁律 12）
+        self._r_hint = QLabel("")
+        self._r_hint.setObjectName("dictRemarksHint")
         self._r_hint.setProperty("class", "infoText")
         v.addWidget(self._r_hint)
         return page
@@ -418,7 +483,7 @@ class DictActivity(PageActivity):
             text = "；".join(f"{k}＝{v}" for k, v in slots.items())
             self._r_slots.setText(f"参数槽位：{text}")
         else:
-            self._r_slots.setText("参数槽位：未抽取到（词表未覆盖，可在 config/remark_slots.yaml 补正则）")
+            self._r_slots.setText("参数槽位：未抽取到")
 
     def _selected_ids(self) -> list[int]:
         rows = self._r_table.selectionModel().selectedRows() if self._r_table.selectionModel() else []
@@ -495,8 +560,8 @@ class DictActivity(PageActivity):
 
         bar = QHBoxLayout()
         self._s_keyword = QLineEdit()
-        self._s_keyword.setPlaceholderText("规矩关键词…")
-        search = IconButton("search", "检索：按关键词列规矩", label="检索")
+        bare_placeholder(self._s_keyword, "搜索")
+        search = IconButton("search", label="检索")
         search.clicked.connect(self.refresh_skills)
         confirm = QPushButton("确认选中")
         set_btn_role(confirm, "primary")
@@ -506,7 +571,6 @@ class DictActivity(PageActivity):
         delete.clicked.connect(self._delete_skills)
         regen = QPushButton("重新生成规矩文件")
         set_btn_role(regen, "ghost")
-        regen.setToolTip("把库里已确认的规矩重新生成为按阶段分的 md 文件")
         regen.clicked.connect(self._regen_skills)
         for w in (self._s_keyword, search, confirm, delete, regen):
             bar.addWidget(w)
@@ -534,12 +598,14 @@ class DictActivity(PageActivity):
         s_menu.ask_ai.connect(self.ask_ai)
         v.addWidget(self._s_table, stretch=1)
 
-        self._s_body = QLabel("选中一行可查看规矩的完整正文。")
+        # 两行都开页空着：选中一行才写正文（数据），动作做完才写结果（2026-09-28 铁律 12）
+        self._s_body = QLabel("")
+        self._s_body.setObjectName("dictSkillBody")
         self._s_body.setProperty("class", "infoText")
         self._s_body.setWordWrap(True)
         v.addWidget(self._s_body)
-        self._s_hint = QLabel("发现 AI 哪里做错了，在对话里说「记一条规矩」即可（AI 会"
-                              "记成待确认）；在这里确认后才真正开始约束 AI。")
+        self._s_hint = QLabel("")
+        self._s_hint.setObjectName("dictSkillsHint")
         self._s_hint.setProperty("class", "infoText")
         self._s_hint.setWordWrap(True)
         v.addWidget(self._s_hint)
@@ -549,9 +615,11 @@ class DictActivity(PageActivity):
         from bll.skills.store import SEVERITY_ZH, STAGE_ZH, STATUS_ZH, list_entries
         conn = self._open_db(self._s_hint)
         if conn is None:
+            self._s_state_said = self._s_hint.text()       # 库好了之后下一回刷新要能把它收回来
             return
+        keyword = self._s_keyword.text().strip()
         try:
-            rows = list_entries(conn, keyword=self._s_keyword.text().strip())
+            rows = list_entries(conn, keyword=keyword)
         finally:
             conn.close()
         self._s_rows = rows
@@ -564,9 +632,8 @@ class DictActivity(PageActivity):
             for c, value in enumerate(values):
                 self._s_table.setItem(i, c, QTableWidgetItem(str(value)))
         self._s_table.resizeColumnsToContents()
-        if not rows:
-            self._s_hint.setText("还没有任何规矩。发现 AI 哪里做错了，"
-                                 "在对话里让它「记一条规矩」就会出现在这里。")
+        empty = "" if rows else (f"没有匹配「{keyword}」的规矩。" if keyword else _NO_SKILLS)
+        self._s_state_said = _say_state(self._s_hint, empty, self._s_state_said)
 
     def _show_skill_body(self) -> None:
         model = self._s_table.selectionModel()
@@ -586,7 +653,7 @@ class DictActivity(PageActivity):
 
         ids = self._selected_skill_ids()
         if not ids:
-            self._s_hint.setText("先选中要确认的规矩。")
+            self._s_hint.setText("没有选中规矩。")
             return
         conn = self._open_db(self._s_hint)
         if conn is None:
@@ -603,8 +670,7 @@ class DictActivity(PageActivity):
         ids = self._selected_skill_ids()
         if not ids:
             return
-        if not self._confirm_delete(f"删除选中的 {len(ids)} 条规矩？删除后不可恢复，"
-                                    "AI 从下一轮对话起就不再受它们约束。"):
+        if not self._confirm_delete(f"删除选中的 {len(ids)} 条规矩？删除后不可恢复。"):
             return
         self._menu_delete_skills([{"id": i} for i in ids])
 
@@ -645,8 +711,8 @@ class DictActivity(PageActivity):
         """「公司知识」：AI 在对话 / 转格式 / 核对 / 识图里按键取用的公司内容页
         （`bll/knowledge/`，2026-09-26 用户「让 ai 在所有的功能里记住更多公司相关的内容」）。
 
-        表里同时列**随程序发的页**（来源「随程序发」：原件改不了，能关掉、能另存一页盖住它）与
-        **公司库里的页**。在这里新加、改过的页一律先是「待确认」，确认之后下一次装配才带
+        表里同时列**文件里的页**（来源「随程序发」或「本机文件」：原件在应用里改不了、删不了，
+        能关掉、能另存一页盖住它）与**公司库里的页**。在这里新加、改过的页一律先是「待确认」，确认之后下一次装配才带
         （三态口径同话术库 / AI 规矩）。界面上的确认 / 关掉 / 删除不要口令——人已在环。
         每次改动后顺手把库里的页写成本机快照（转格式那条路只读快照、不连库）。
         """
@@ -660,9 +726,9 @@ class DictActivity(PageActivity):
         # （2026-09-24 P5 量出来的那条：这一页一宽，明言AI 栏一开三栏互压）
         bar = QHBoxLayout()
         self._p_keyword = QLineEdit()
-        self._p_keyword.setPlaceholderText("标题 / 正文 / 客户 / 命中词…")
+        bare_placeholder(self._p_keyword, "搜索")
         self._p_keyword.returnPressed.connect(self.refresh_pages)
-        search = IconButton("search", "检索：按关键词列公司知识页", label="检索")
+        search = IconButton("search", label="检索")
         search.clicked.connect(self.refresh_pages)
         self._p_status = self._narrow_combo()
         self._p_status.addItem("全部状态", "")
@@ -683,18 +749,15 @@ class DictActivity(PageActivity):
         confirm.clicked.connect(self._confirm_pages)
         hide = QPushButton("关掉选中")
         set_btn_role(hide, "ghost")
-        hide.setToolTip("不再发给 AI，但留着。随程序发的页删不了，只能关掉。")
         hide.clicked.connect(self._hide_pages)
         delete = QPushButton("删除选中")
         set_btn_role(delete, "fail")
         delete.clicked.connect(self._delete_pages)
         export = QPushButton("导出给别人")
         set_btn_role(export, "ghost")
-        export.setToolTip("把选中的页（没选就是表里全部）写成一份 .erpfkb.md 文件，发给别人导入。")
         export.clicked.connect(self._export_pages)
         imp = QPushButton("从文件导入")
         set_btn_role(imp, "ghost")
-        imp.setToolTip("读别人导出的 .erpfkb.md。导进来的一律是「待确认」，确认后才发给 AI。")
         imp.clicked.connect(self._import_pages)
         for w in (confirm, hide, delete, export, imp):
             acts.addWidget(w)
@@ -727,8 +790,8 @@ class DictActivity(PageActivity):
         e.setSpacing(6)
         row1 = QHBoxLayout()
         row1.addWidget(QLabel("标题"))
+        # 旁边已经摆着字段名，输入框不另写占位（2026-09-28 铁律 12）
         self._p_title = QLineEdit()
-        self._p_title.setPlaceholderText("一句话说清这一页是什么")
         row1.addWidget(self._p_title, 1)
         e.addLayout(row1)
         # 六个键分两排、下拉按内容取最小宽（同格式页那两个下拉的做法），不然这一排就要 700 多
@@ -753,16 +816,13 @@ class DictActivity(PageActivity):
         row3 = QHBoxLayout()
         row3.addWidget(QLabel("客户"))
         self._p_customer = QLineEdit()
-        self._p_customer.setPlaceholderText("标准客户名（只在原文里出现这家时才带这一页）")
         row3.addWidget(self._p_customer, 1)
         row3.addWidget(QLabel("命中词"))
         self._p_terms = QLineEdit()
-        self._p_terms.setPlaceholderText("简称、项目名，用「、」分开")
         row3.addWidget(self._p_terms, 1)
         e.addLayout(row3)
         self._p_body = QPlainTextEdit()
-        self._p_body.setPlaceholderText("写给模型看的正文：一条一行、说人话。"
-                                        "不写金额与面积数字（数字由程序算与查）。")
+        bare_placeholder(self._p_body, "正文")
         self._p_body.setTabChangesFocus(True)
         self._p_body.setMaximumHeight(140)
         e.addWidget(self._p_body)
@@ -772,6 +832,7 @@ class DictActivity(PageActivity):
         save.clicked.connect(self._save_page)
         row4.addWidget(save)
         self._p_editing = QLabel("新的一页")
+        self._p_editing.setObjectName("dictPageEditing")     # 编辑区现在是哪一页（状态）
         self._p_editing.setProperty("class", "infoText")
         self._p_editing.setWordWrap(True)
         row4.addWidget(self._p_editing, 1)
@@ -780,8 +841,9 @@ class DictActivity(PageActivity):
 
         self._p_edit_id = ""          # "" 新页 / "db:12" / "shipped:…"
         self._last_export_text = ""   # 离屏用例看导出的内容（不弹文件框时）
-        self._p_hint = QLabel("这里的页 AI 会按功能 / 版式 / 阶段 / 客户挑着带。随程序发的页能关掉、"
-                              "能另存一页改；自己加的页确认后才发给 AI。")
+        # 开页空着，只写动作的结果（2026-09-28 铁律 12）
+        self._p_hint = QLabel("")
+        self._p_hint.setObjectName("dictPagesHint")
         self._p_hint.setProperty("class", "infoText")
         self._p_hint.setWordWrap(True)
         v.addWidget(self._p_hint)
@@ -839,12 +901,14 @@ class DictActivity(PageActivity):
                 and (not keyword or keyword in (p.title + p.body + p.customer + "、".join(p.match_terms)))]
         why = ""
         conn = self._open_db(self._p_hint)
+        # 开库失败那句（`_open_db` 刚写上）也算这回的状态：下面若还有别的要说，别把它盖掉
+        db_said = self._p_hint.text() if conn is None else ""
         if conn is not None:
             try:
                 got, why = store.list_pages(conn, owner=owner, status=status, keyword=keyword)
             finally:
                 conn.close()
-            # 库里的页按 (owner, slug) 盖掉同名的随程序发的页——显示上也一样，不然人看到两条
+            # 库里的页按 (owner, slug) 盖掉同名的文件里的页——显示上也一样，不然人看到两条
             keys = {(p.owner, p.slug) for p in got}
             rows = [p for p in rows if (p.owner, p.slug) not in keys] + got
         self._p_rows = rows
@@ -858,15 +922,14 @@ class DictActivity(PageActivity):
             for c, value in enumerate(values):
                 self._p_table.setItem(i, c, QTableWidgetItem(str(value)))
         self._p_table.resizeColumnsToContents()
-        said = []
-        if why:
-            said.append(why)
+        said = [s for s in (db_said, why) if s]
         if problems:
-            said.append("随程序发的知识文件里有几页没接进去：" + "；".join(problems))
-        if not rows and not said and not self._db_why:
-            said.append("还没有任何公司知识页。点「新增一页」写第一条。")
-        if said:
-            self._p_hint.setText(" ".join(said))
+            # 每一条自己点名是哪一份（本机数据盘上的那几份带「本机数据盘上的」），这里不再冠「随程序发的」
+            said.append("知识文件里有几页没接进去：" + "；".join(problems))
+        if not rows and not said:
+            # 库没开成时 db_said 已在 said 里，走不到这儿：没读到库就不说「没有」
+            said.append(_pages_empty_fact(keyword, STATUS_ZH.get(status, status)))
+        self._p_state_said = _say_state(self._p_hint, " ".join(said), self._p_state_said)
 
     def _show_page(self) -> None:
         model = self._p_table.selectionModel()
@@ -887,10 +950,8 @@ class DictActivity(PageActivity):
         self._p_customer.setText(p.customer)
         self._p_terms.setText("、".join(p.match_terms))
         self._p_body.setPlainText(p.body)
-        tail = ("——随程序发的页原件改不了，保存会另存一页公司库里的同名页盖住它"
-                if p.source == "shipped" else "")
         self._p_editing.setText(f"正在改：{p.title}（{SOURCE_ZH.get(p.source, p.source)}，"
-                                f"{STATUS_ZH.get(p.status, p.status)}）{tail}")
+                                f"{STATUS_ZH.get(p.status, p.status)}）")
 
     def _new_page(self) -> None:
         self._p_edit_id = ""
@@ -910,7 +971,7 @@ class DictActivity(PageActivity):
         title = self._p_title.text().strip()
         slug = ""
         if self._p_edit_id.startswith(("shipped:", "local:")):
-            slug = self._p_edit_id.split("/", 1)[-1]       # 同 slug 才盖得住随程序发的那页
+            slug = self._p_edit_id.split("/", 1)[-1]       # 同 slug 才盖得住文件里的那页
         elif self._p_edit_id.startswith("db:"):
             row = next((p for p in self._p_rows if p.id == self._p_edit_id), None)
             slug = row.slug if row is not None else ""
@@ -967,10 +1028,10 @@ class DictActivity(PageActivity):
 
         pages = self._selected_pages()
         if not pages:
-            self._p_hint.setText("先选中要确认的页。")
+            self._p_hint.setText("没有选中页。")
             return
         ids = [p.db_id for p in pages if p.db_id is not None]
-        shipped = [p for p in pages if p.db_id is None]
+        in_files = [p for p in pages if p.db_id is None]      # 随程序发的 + 本机文件
         said = []
         if ids:
             conn = self._open_db(self._p_hint)
@@ -982,8 +1043,8 @@ class DictActivity(PageActivity):
                 said.append(self._snapshot_said(conn))
             finally:
                 conn.close()
-        if shipped:
-            said.append(f"随程序发的 {len(shipped)} 页本来就在生效，不用确认。")
+        if in_files:
+            said.append(f"{_file_pages_said(in_files)}本来就在生效。")
         self.refresh_pages()
         self._p_hint.setText(" ".join(s for s in said if s))
 
@@ -993,7 +1054,7 @@ class DictActivity(PageActivity):
 
         pages = self._selected_pages()
         if not pages:
-            self._p_hint.setText("先选中要关掉的页。")
+            self._p_hint.setText("没有选中页。")
             return
         conn = self._open_db(self._p_hint)
         if conn is None:
@@ -1007,13 +1068,15 @@ class DictActivity(PageActivity):
             for p in pages:
                 if p.db_id is not None:
                     continue
-                # 随程序发的页：另存一行同 slug 的「已关掉」公司页盖住它（原件在安装目录里改不了）
+                # 文件里的页（随程序发的 / 本机文件）：另存一行同 slug 的「已关掉」公司页盖住它
+                # （原件在安装目录或数据盘上，应用里不改它）
+                src_said = _FILE_SOURCE_SAID.get(p.source, "文件里的")
                 mask = Page(slug=p.slug, title=p.title, body=p.body, feature=p.feature,
                             layout=p.layout, stage=p.stage, kind=p.kind, priority=p.priority,
                             customer=p.customer, match_terms=p.match_terms, owner="",
-                            status="hidden", source="db", source_ref=f"关掉随程序发的 {p.id}")
+                            status="hidden", source="db", source_ref=f"关掉{src_said} {p.id}")
                 ok, s = store.add_page(conn, mask, updated_by=who)
-                said.append(f"已关掉随程序发的「{p.title}」，下一次装配起不再带。" if ok else s)
+                said.append(f"已关掉「{p.title}」。" if ok else s)
             said.append(self._snapshot_said(conn))
         finally:
             conn.close()
@@ -1025,16 +1088,15 @@ class DictActivity(PageActivity):
         if not pages:
             return
         ids = [p.db_id for p in pages if p.db_id is not None]
-        shipped = [p for p in pages if p.db_id is None]
+        in_files = [p for p in pages if p.db_id is None]      # 随程序发的 + 本机文件：删不了，只能关掉
         if not ids:
-            self._p_hint.setText("随程序发的页删不了，用「关掉选中」让它不再发给 AI。")
+            self._p_hint.setText(f"{_file_pages_said(in_files)}删不了。")
             return
-        if not self._confirm_delete(f"删除选中的 {len(ids)} 页公司知识？删除后不可恢复，"
-                                    "AI 从下一次装配起就不再带它们。"):
+        if not self._confirm_delete(f"删除选中的 {len(ids)} 页公司知识？删除后不可恢复。"):
             return
         said = self._menu_delete_pages([{"id": i} for i in ids])
-        if shipped:
-            said += f" 另外 {len(shipped)} 页是随程序发的，删不了、只能关掉。"
+        if in_files:
+            said += f" 另外{_file_pages_said(in_files)}删不了。"
         self._p_hint.setText(said)
 
     def _menu_delete_pages(self, rows: list[dict]) -> str:
@@ -1042,7 +1104,8 @@ class DictActivity(PageActivity):
 
         ids = [int(r["id"]) for r in rows if r.get("id") is not None]
         if not ids:
-            said = "随程序发的页删不了，用「关掉选中」让它不再发给 AI。"
+            # 右键点在文件里的页上（随程序发的 / 本机文件）：行 dict 带着 "source"，照实说是哪一种
+            said = f"{_file_pages_said(rows) or '文件里的页'}删不了。"
             self._p_hint.setText(said)
             return said
         conn = self._open_db(self._p_hint)
@@ -1053,6 +1116,10 @@ class DictActivity(PageActivity):
             note = self._snapshot_said(conn)
         finally:
             conn.close()
+        # 右键一次选了库里的页和文件里的页：文件里那几页没删，照实说（不许让人以为全删了）
+        in_files = [r for r in rows if r.get("id") is None]
+        if in_files:
+            said += f" 另外{_file_pages_said(in_files)}删不了。"
         self.refresh_pages()
         self._p_hint.setText((said + " " + note).strip())
         return said
@@ -1080,7 +1147,7 @@ class DictActivity(PageActivity):
         except OSError as exc:
             self._p_hint.setText(f"没写成：{exc}")
             return
-        self._p_hint.setText(f"已把 {len(pages)} 页写到 {path}，发给别人后由对方「从文件导入」。")
+        self._p_hint.setText(f"已把 {len(pages)} 页写到 {path}。")
 
     def _import_pages(self) -> None:
         if not self._exec_dialogs:
@@ -1135,13 +1202,13 @@ class DictActivity(PageActivity):
         for t in ("客户名", "品名", "工序名", "膜系", "胶片", "单位", "其他"):
             self._d_type.addItem(t)
         self._d_variant = QLineEdit()
-        self._d_variant.setPlaceholderText("变体写法（如：歇甲城）")
+        bare_placeholder(self._d_variant, "变体写法")
         self._d_standard = QLineEdit()
-        self._d_standard.setPlaceholderText("标准名（如：昌平区北七家镇歇甲庄村(A地块)）")
-        # 添加 / 刷新 2026-09-26 起是图标键（加号 / 转圈箭头），读屏名仍是「添加」「刷新」
-        add = IconButton("plus", "添加：把左边填的变体写法与标准名存进词典", label="添加")
+        bare_placeholder(self._d_standard, "标准名")
+        # 添加 / 刷新 2026-09-26 起是图标键（加号 / 转圈箭头），读屏名与悬停都只是「添加」「刷新」
+        add = IconButton("plus", label="添加")
         add.clicked.connect(self._add_dict_entry)
-        refresh = IconButton("refresh", "刷新：重新从库里列一遍词典", label="刷新")
+        refresh = IconButton("refresh", label="刷新")
         refresh.clicked.connect(self.refresh_dict)
         delete = QPushButton("删除选中")
         set_btn_role(delete, "fail")
@@ -1167,7 +1234,9 @@ class DictActivity(PageActivity):
         self._d_menu.ask_ai.connect(self.ask_ai)
         v.addWidget(self._d_table, stretch=1)
 
-        self._d_hint = QLabel("同物异名的归一映射：解析与核对时按此表把变体折到标准名。")
+        # 开页空着，只写动作的结果（2026-09-28 铁律 12）
+        self._d_hint = QLabel("")
+        self._d_hint.setObjectName("dictNormalizeHint")
         self._d_hint.setProperty("class", "infoText")
         v.addWidget(self._d_hint)
         return page

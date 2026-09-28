@@ -83,7 +83,7 @@ from ui.widgets.line_icons import IconButton
 from ui.widgets.prompt_box import PromptBox
 from ui.widgets.quick_action_card import QuickActionCard, QuickActionRow
 from ui.widgets.table_menu import install_card_menu, install_row_menu
-from ui.widgets.tips import data_tip
+from ui.widgets.tips import data_tip, item_data_tip
 from ui.widgets.todo_bar import TodoBar
 
 _log = logging.getLogger(__name__)
@@ -790,7 +790,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
                 for c in range(len(columns)):
                     cell = QTableWidgetItem(str(values[c]) if c < len(values) else "")
                     if getattr(item, "tooltip", ""):
-                        cell.setToolTip(item.tooltip)
+                        item_data_tip(cell, item.tooltip)
                     table.setItem(r, c, cell)
             self._reselect_rows(table, items, kept)
         finally:

@@ -154,7 +154,9 @@ def test_rows_beyond_the_preview_limit_are_not_faked() -> None:
     plan = plan_for({"source_file": str(PRICED),
                      "where": f"料单「{PRICED}」/1-玻璃单/玻璃编号 BL-105"}, None, cfg=cfg)
     assert plan.depth == "sheet" and plan.row_no is None
-    assert "第 9 行" in plan.said and "Excel" in plan.said
+    assert "第 9 行" in plan.said and "跳不过去" in plan.said
+    # 2026-09-28 铁律 12：原先还接「请在 Excel 编辑页点「用电脑程序打开」」，那是下一步，删了
+    assert "请" not in plan.said and "用电脑程序打开" not in plan.said
 
 
 def test_formats_we_cannot_locate_into_say_so(tmp_path) -> None:
@@ -210,7 +212,11 @@ def test_pdf_page_comes_from_the_column_that_was_always_there(tmp_path) -> None:
 
 
 def test_pdf_plan_says_it_cannot_find_the_page_rather_than_guessing(tmp_path) -> None:
-    """页码查不到时如实说「请自己翻一下」，不假装停在第 1 页。"""
+    """页码查不到时如实说定位不到第几页（及原因），不假装停在第 1 页。
+
+    2026-09-28 铁律 12：原先接的「请自己翻一下」是下一步的尾巴，删了；
+    这里改钉「定位不到」这件事本身与它的原因。
+    """
     from bll.check.locate import plan_for
     from bll.store import db as db_mod
 
@@ -221,7 +227,9 @@ def test_pdf_plan_says_it_cannot_find_the_page_rather_than_guessing(tmp_path) ->
         plan = plan_for({"source_file": str(pdf),
                          "where": "任务单 JX260802009.1/楼层编号 BL-101"}, conn)
         assert plan.ok and plan.kind == "pdf"
-        assert plan.page is None and "自己翻" in plan.said
+        assert plan.page is None and plan.depth == "file"
+        assert "定位不到" in plan.said and "没记下这张任务单的页码" in plan.said
+        assert "请" not in plan.said and "自己翻" not in plan.said
 
         conn.execute("INSERT INTO task_sheets(task_no, page_no) VALUES('JX260802009.1', 12)")
         conn.commit()

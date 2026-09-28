@@ -167,9 +167,8 @@ def lint(doc) -> list[LintNote]:
                 hits = list(dict.fromkeys(hits))
                 if len(hits) > 1:
                     notes.append(LintNote(where, (
-                        f"这里写着「{m.group(0)}」，但 common 和 {sec.key} 各有一条「{m.group(0)}」"
-                        f"——发给模型时两节是接在一起的，它分不出你指的是哪一条。"
-                        f"写成「照 common {m.group(0)}」或「照本节{m.group(0)}」就清楚了")))
+                        f"这里写着「{m.group(0)}」，但 common 和 {sec.key} 各有一条「{m.group(0)}」，"
+                        f"发给模型时两节是接在一起的，它分不出你指的是哪一条")))
                 elif not hits:
                     notes.append(LintNote(where, (
                         f"这里写着「{m.group(0)}」，而 common 和 {sec.key} 里都没有这一条"
@@ -182,7 +181,7 @@ def lint(doc) -> list[LintNote]:
                     hit = next(w for w in words if w in body)
                     notes.append(LintNote(where, (
                         f"这一条提到了「{hit}」，而这一格由程序算，写在这里不会生效："
-                        f"{who}。确认一下是不是你要的")))
+                        f"{who}")))
                     break
     return notes
 
@@ -200,5 +199,5 @@ def say(notes: list[LintNote], limit: int = 3) -> str:
         return ""
     head = f"　要注意的：这份规矩里有 {len(notes)} 处可能不生效或指不明白——"
     shown = "；".join(f"{n.where}：{n.what}" for n in notes[:limit])
-    more = f"；另有 {len(notes) - limit} 处（改完再看这句）" if len(notes) > limit else ""
-    return head + shown + more + "。这只是提醒，你照样可以保存。"
+    more = f"；另有 {len(notes) - limit} 处" if len(notes) > limit else ""
+    return head + shown + more + "。"

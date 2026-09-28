@@ -75,10 +75,9 @@ def convert_dwg_to_dxf(dwg_path: str | Path, *, use_cache: bool = True) -> Path:
             pass
         raise DwgChannelError(
             "转出来的 DXF 不完整（文件没有结尾）"
-            + ("，按「审核并修复」重转一次也还是半截。这份图纸转换器处理不了，"
-               "请用 CAD 打开它另存为 DXF（或另存成 2013 版 DWG）再放进来。"
+            + ("，按「审核并修复」重转一次也还是半截，这份图纸转换器处理不了。"
                if _audit_retry_enabled() and _is_oda(channel) else
-               "，转换可能中途失败了；请重试，反复出现请检查磁盘空间与转换器是否被杀毒软件拦住。"))
+               "，转换可能中途失败了。"))
     return out
 
 
@@ -308,20 +307,20 @@ def channel_status() -> dict:
 
 
 def channel_hint() -> str:
-    """转换失败时该往哪儿指，**按通道现状说**（2026-09-22 用户「说是要配通道，但是通道已经有了」）。
+    """转换失败时接在后面的那句原因，**按通道现状说**（2026-09-22 用户「说是要配通道，但是通道已经有了」）。
 
     此前三处（格式页读图、图纸转 PDF、统一入口的说明）转换一失败就一律接一句「配好 CAD 通道再来读」，
     而那次失败的真因是转换器对那份图吐了半截文件——通道是通的，人照着提示去设置页什么都改不了。
-    通道通着就明说「不是通道没配」，指向这份图本身；通道不通才指去设置页。
+    通道通着就明说「不是通道没配」，指向这份图本身；通道不通才说通道不通。
+    2026-09-28 铁律 12：两句都只说原因，不再接「用 CAD 另存为…再放进来」「到设置页配好…」这类下一步。
     """
     try:
         ok = bool(channel_status().get("ok"))
-    except Exception:  # noqa: BLE001 - 状态都查不了就按不通说，至少指路不空
+    except Exception:  # noqa: BLE001 - 状态都查不了就按不通说
         ok = False
     if ok:
-        return ("转换器本身是通的，不是通道没配——是这份图纸它转不出来。可以用 CAD 打开这份图另存为"
-                " DXF（或另存成 2013 版 DWG）再放进来。")
-    return "本机还没有可用的 CAD 通道，到设置页「CAD 通道」配好转换器再来读。"
+        return "转换器本身是通的，不是通道没配，是这份图纸它转不出来。"
+    return "本机还没有可用的 CAD 通道。"
 
 
 def probe_channel() -> tuple[bool, str]:
@@ -366,7 +365,7 @@ def probe_channel() -> tuple[bool, str]:
             import sys
 
             print(f"[dwg] 探针转换异常: {exc!r}", file=sys.stderr, flush=True)
-            return False, "转换过程出了意外错误，请重试；反复出现请联系管理员。"
+            return False, "转换过程出了意外错误。"
         seconds = time.perf_counter() - t0
         try:
             doc2 = read_dxf(back)

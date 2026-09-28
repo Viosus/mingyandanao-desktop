@@ -29,6 +29,7 @@ from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from ui.assets import logo_path
+from ui.widgets.tips import data_tip
 
 #: 悬停与读屏里说的是谁家的 logo
 COMPANY_NAME = "上海明之言玻璃技术有限公司"
@@ -57,7 +58,7 @@ class BrandLogo(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("brandLogo")
-        self.setToolTip(COMPANY_NAME)
+        data_tip(self, COMPANY_NAME)            # 公司名是数据（config 里读来的），不是说明
         self.setAccessibleName(f"{COMPANY_NAME} 标志")
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._images: dict = {}

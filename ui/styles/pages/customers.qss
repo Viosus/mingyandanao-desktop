@@ -16,12 +16,6 @@
     font-size: 12px;
 }
 
-/* 可见范围那一句（这里是你名下的客户……） */
-#pageRoot[pageKey="customers"] QLabel#customersScope {
-    color: @{text.hint};
-    font-size: 12px;
-}
-
 /* 搜索框：得到那种浅灰底、淡描边 */
 #pageRoot[pageKey="customers"] QLineEdit#customersSearch {
     background-color: @{bg.search};

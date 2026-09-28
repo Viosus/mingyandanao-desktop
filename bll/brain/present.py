@@ -288,12 +288,9 @@ def status_tone(status: Any, share_state: Any = None) -> str:
 KIND_LABELS = {"business": "生意洽谈", "social": "人情往来", "mixed": "生意+人情"}
 KIND_UNDECIDED = "性质未判定"
 AI_JUDGED_SUFFIX = "（AI 判定）"
-#: 选性质那扇窗的说明（手机端 _KindPickSheet 原文；inferred 与否两句）
-KIND_PICK_NOTE_INFERRED = ("现在这个性质是 AI 从录音判定的，可以改。人情往来的场合复盘不按订单口径挑毛病；"
-                           "谈出了明细就选「生意+人情」。改了之后复盘与要点不自动重算。")
-KIND_PICK_NOTE = ("人情往来的场合复盘不按订单口径挑毛病，要点只记关系线索；谈出了明细就选「生意+人情」。"
-                  "改了之后复盘与要点不自动重算。")
-KIND_CLEAR_TEXT = "清除（交回 AI 判定）"
+# 选性质那扇窗的两句说明（KIND_PICK_NOTE / KIND_PICK_NOTE_INFERRED）与带括号说明的清除键
+# （KIND_CLEAR_TEXT）2026-09-28 删了（铁律 12）：会话记录页的小窗只剩问题，清除键叫「清除」
+# （activity/meetings_activity.KIND_CLEAR_LABEL）。
 
 
 def _kind_parts(obj: Any) -> Tuple[Optional[str], bool]:

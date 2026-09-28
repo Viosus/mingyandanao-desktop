@@ -67,6 +67,21 @@ def test_config_is_taken_from_llm_client_at_call_time(monkeypatch) -> None:
     assert ok is False and "演示" in why
 
 
+def test_an_unreadable_config_says_why_without_a_next_step(monkeypatch) -> None:
+    """读不出 llm.yaml 要说「读不出来」（别说成缺字段，铁律 6），且只说原因——
+    这句上核对页的提示条，2026-09-28 铁律 12 起不接「可到设置页…刷新配置」。"""
+    from bll.ai import llm_client
+
+    def boom():
+        raise OSError("坏了")
+
+    fn = _real_predicate()
+    monkeypatch.setattr(llm_client, "load_llm_config", boom)
+    ok, why = fn(rules_cfg=_ON)
+    assert ok is False and "读不出来" in why
+    assert "设置页" not in why and "刷新配置" not in why and "可到" not in why
+
+
 def test_conftest_pins_the_predicate_off_for_the_whole_suite() -> None:
     """全套用例里这个名字被钉成「用不上」：核对页拖进框那一拍绝不会起 AI 线程去打模型。"""
     from bll.ai import availability

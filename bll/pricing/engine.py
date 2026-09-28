@@ -525,7 +525,7 @@ def quote_for_order(conn: sqlite3.Connection, order_id: int, *,
                 qty=int(row.get("qty") or 0) or None,
                 material_line_id=row.get("id"),
                 needs_input=True,
-                reason="还没有可用的价目表，也没导入成本模型价表，先到报价页建一张或导入价表"))
+                reason="还没有可用的价目表，也没导入成本模型价表"))
         return quote
     else:
         items = _items(conn, int(book["id"]))
@@ -751,7 +751,7 @@ def seed_book_from_contract(conn: sqlite3.Connection, order_id: int, *,
     try:
         price_rows = json.loads(row["price_rows_json"] or "[]")
     except ValueError:
-        return None, "合同里的价档读不出来（数据可能损坏），请人工核对合同。"
+        return None, "合同里的价档读不出来（数据可能损坏）。"
     if not price_rows:
         return None, "这份合同里没有价档明细。"
 
@@ -786,8 +786,7 @@ def seed_book_from_contract(conn: sqlite3.Connection, order_id: int, *,
 
     said = f"已从合同建出价目表「{book_name}」，搬进 {added} 条基价。"
     if skipped:
-        said += f" 有 {len(skipped)} 条价档缺配置或单价，没有搬（需人工核对合同）。"
-    said += " 厚度档、尺寸档与加价规则合同上没写，需要的话请自行补。"
+        said += f" 有 {len(skipped)} 条价档缺配置或单价，没有搬。"
     return book_id, said
 
 
@@ -826,7 +825,7 @@ def seed_book_from_material_list(conn: sqlite3.Connection, order_id: int, *,
             continue
         seen.setdefault((config, round(float(r["price"]), 4)), None)
     if not seen:
-        return None, "料单里的带价行都没写玻璃配置，没法建价目表（需人工核对料单）。"
+        return None, "料单里的带价行都没写玻璃配置，没法建价目表。"
 
     customer = (order["customer"] or "").strip()
     customer_id = None
@@ -848,7 +847,6 @@ def seed_book_from_material_list(conn: sqlite3.Connection, order_id: int, *,
     said = f"已从带价料单建出价目表「{book_name}」，按配置+单价去重后搬进 {len(seen)} 条基价。"
     if skipped:
         said += f" 有 {skipped} 行缺配置或单价，没有搬。"
-    said += " 厚度档、尺寸档与加价规则料单上没有，需要的话请自行补。"
     return book_id, said
 
 
@@ -889,8 +887,7 @@ def seed_cost_model_book(conn: sqlite3.Connection, seed: dict | None = None
     cells = [c for c in (seed.get("cells") or []) if isinstance(c, dict)]
     version = str(seed.get("version") or "").strip()
     if not cells or not version or version.startswith("TODO"):
-        return None, ("config/cost_model.yaml 还是占位符或没有价表格子，没有可导入的——"
-                      "照 cost_model.example.yaml 把 version 与 cells 填全再导。")
+        return None, "config/cost_model.yaml 还是占位符或没有价表格子，没有可导入的。"
 
     good: list[tuple[dict, float]] = []
     skipped = 0
@@ -936,5 +933,4 @@ def seed_cost_model_book(conn: sqlite3.Connection, seed: dict | None = None
             f"写入 {len(good)} 格价表。")
     if skipped:
         said += f" 有 {skipped} 格金额是占位符或空，没有导入。"
-    said += " 之后价目表对不上的配置会按它自动算价，每一步在报价页可展开核对。"
     return book_id, said

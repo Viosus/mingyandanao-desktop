@@ -118,7 +118,8 @@ def test_no_frames_means_one_page_and_it_says_so(tmp_path) -> None:
     got = render_pdf(_sample(), tmp_path / "一页.pdf")
     assert got.ok and got.mode == "whole" and got.pages == 1
     assert any("整张排成了一页" in f for f in got.flags), got.flags
-    assert any("平铺" in f for f in got.flags), "要告诉人下一步可以怎么办"
+    # 2026-09-28 铁律 12：只说结果与原因，不再接「要看清就把分页方式改成…」那半句
+    assert not any("改成" in f for f in got.flags), got.flags
 
 
 def test_tiling_cuts_the_drawing_into_readable_pages(tmp_path) -> None:
@@ -200,3 +201,44 @@ def test_a_broken_drawing_does_not_raise(tmp_path) -> None:
     got = render_pdf(bad, tmp_path / "out.pdf")
     assert not got.ok and got.note
     assert "打不开" in got.note or "读不了" in got.note
+
+
+def test_no_channel_cause_is_said_once_not_twice(tmp_path, monkeypatch) -> None:
+    """2026-09-28：通道不通时，异常本身已经说了「本机还没有可用的 CAD 通道」，
+    后面再接 channel_hint() 那一句就是同一个原因在屏幕上念两遍。只在补得出新东西时才接。"""
+    import bll.dwg.service as svc
+    from bll.dwg.channels import _NO_CHANNEL_HINT, DwgChannelError
+    from bll.dwg.to_pdf import render_pdf
+
+    src = tmp_path / "图.dwg"
+    src.write_bytes(b"AC1027" + b"\0" * 32)
+
+    def _no_channel(*_a, **_k):
+        raise DwgChannelError(f"{_NO_CHANNEL_HINT}\n转换器通道：没找到\nCAD 通道：没装")
+
+    monkeypatch.setattr(svc, "convert_dwg_to_dxf", _no_channel)
+    monkeypatch.setattr(svc, "channel_status", lambda: {"ok": False, "why": "没装"})
+    got = render_pdf(src, tmp_path / "out.pdf")
+    assert not got.ok
+    assert got.note.count("本机还没有可用的 CAD 通道") == 1, got.note
+    assert "设置页" not in got.note
+
+
+def test_channel_up_still_says_it_is_not_the_channel(tmp_path, monkeypatch) -> None:
+    """通道是通的、只是这份图转不出来：那句「不是通道没配」照接——它补的是异常里没有的东西。"""
+    import bll.dwg.service as svc
+    from bll.dwg.channels import DwgChannelError
+    from bll.dwg.to_pdf import render_pdf
+
+    src = tmp_path / "图.dwg"
+    src.write_bytes(b"AC1027" + b"\0" * 32)
+
+    def _half(*_a, **_k):
+        raise DwgChannelError("转出来的 DXF 不完整（文件没有结尾），转换可能中途失败了。")
+
+    monkeypatch.setattr(svc, "convert_dwg_to_dxf", _half)
+    monkeypatch.setattr(svc, "channel_status", lambda: {"ok": True})
+    got = render_pdf(src, tmp_path / "out.pdf")
+    assert not got.ok
+    assert "不完整" in got.note and "不是通道没配" in got.note, got.note
+    assert got.note.count("转换器本身是通的") == 1

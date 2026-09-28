@@ -384,6 +384,8 @@ def test_upload_task_sync_reports_a_raising_job_in_chinese(app):
     task.start()
     assert got["done"] == [] and len(got["failed"]) == 1
     assert "出错了" in got["failed"][0] and "boom" not in got["failed"][0]
+    # 2026-09-28 铁律 12：只说结果，不接「请重试；若反复出现请联系管理员」
+    assert got["failed"][0] == "上传时出错了。"
     assert got["finished"] == 1
 
 

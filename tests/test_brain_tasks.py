@@ -246,8 +246,7 @@ def test_cancel_asks_the_job_to_stop() -> None:
 # 缺省那句是「退出会等它做完再关」（写请求打断不了，C34）；上传录音退出会被中断并清理，自带一句。
 # 自带那句的原文归会话记录页，这里用一句同样意思的字面量——这份用例只管「自带的话原样说出来」。
 
-_OWN_NOTE = ("正在上传录音，还没传完。退出会中断上传，并把服务器上那场空的记录删掉（最多等十几秒），"
-             "这次上传作废；下次打开重新上传。")
+_OWN_NOTE = "正在上传录音，还没传完；退出会中断上传、删掉服务器上那场空记录（最多等十几秒），这次上传作废。"
 
 
 def _blocking(release: threading.Event):
@@ -301,7 +300,8 @@ def test_a_running_write_with_its_own_note_says_exactly_that() -> None:
 
 
 def test_a_running_write_without_a_note_gets_the_default_sentence_once() -> None:
-    """没自带的用缺省句（C34 原文：等它做完、看不到结果、别重复新建、等多久说个数）；同一句只说一遍。"""
+    """没自带的用缺省句（C34：等它做完、看不到结果、等多久说个数）；同一句只说一遍。
+    2026-09-28 铁律 12：原先末尾「下次打开先刷新看看存上没有，别重复新建」是下一步，删了——这里钉它不再回来。"""
     release = threading.Event()
     write = BrainTask(_blocking(release), client_factory=_FakeClient, label="正在新建客户", writes=True)
     twin = BrainTask(_blocking(release), client_factory=_FakeClient, label="正在新建客户", writes=True)
@@ -310,7 +310,8 @@ def test_a_running_write_without_a_note_gets_the_default_sentence_once() -> None
         note = brain_tasks.busy_quit_note()
         assert note == brain_tasks.default_quit_note("正在新建客户")
         assert note.startswith("正在新建客户，还没做完。")
-        assert "等它做完" in note and "看不到结果" in note and "别重复新建" in note
+        assert "等它做完" in note and "看不到结果" in note
+        assert "别重复新建" not in note and "下次打开" not in note
         assert "约 25 秒" in note                                  # 缺省连接 5 秒 + 读取 20 秒
         assert "\n" not in note
     finally:
@@ -419,8 +420,7 @@ def test_a_flagged_read_task_still_says_why() -> None:
 # 会被中断那一半的来源（第三轮复核 #212，见本文件末尾两条）。
 # 那句原文归会话记录页（`rerun_quit_note`），这里用同样意思的字面量。
 
-_RERUN_NOTE = ("正在重新生成复盘，还没做完。退出会等它做完再关（最多约 3 分钟），只是这次看不到结果；"
-               "下次打开刷新看看。")
+_RERUN_NOTE = "正在重新生成复盘，还没做完；退出会等它做完再关（最多约 3 分钟），这次看不到结果。"
 
 
 def test_asks_on_quit_defaults_off_and_is_a_plain_attribute() -> None:

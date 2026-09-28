@@ -1,0 +1,225 @@
+"""铁律 12 护栏的豁免名单：`tests/test_no_hints_ui.py` 只读这一份（2026-09-28 立）。
+
+铁律 12 原话（用户，2026-09-28）：「你做设计的习惯太差，很喜欢在一个功能旁边加很多备注，我现在需要你
+系统性地排查所有的提示，不管有没有用，全部都删掉，如果我需要我会让你加回来。把这一条写进铁律里面。」
+
+界面上的字只许是三样：**名字**、**数据**、**结果**（结果一句话说完就停，不接下一步）。护栏按规矩扫，
+扫到的每一处要么改掉，要么在这里登一条、写清为什么放行。四种放行：
+
+- `SITES`：源码扫描（AST）的放行。每条对准**一条规矩 + 一个文件 + 一个作用域**（函数的限定名，
+  模块 / 类一级的常量写常量名），`contains` 再收窄到那一段字。**每一条都必须还逮得到东西**——
+  代码改掉了、放行没删，护栏会当场红（`test_every_allowlist_site_still_matches_something`），
+  免得名单越攒越长、谁也不敢删。bll 里会上屏的那几个消息模块（`BLL_MESSAGE_MODULES`）只扫「下一步」
+  那一条，它们的放行也登在这里（路径写 `bll/…`）。
+- `DATA_LABELS`：界面上可以长、可以带标点的那几种标签——它们装的是数据或结果，按 objectName
+  （或 `class` 属性）认。名字必须真在 `activity/` / `ui/` 的源码里出现过。
+- `PLACEHOLDERS`：用户点名要留的占位原文（日期 + 原话）。
+- `IDLE_FACTS`：页面一打开、空库时状态行里那一句**空状态事实**（「没有记录」那种，决定第 4 条
+  「空状态只说事实」），逐字写死——换成别的句子就得回来登记。
+
+送给模型的字（提示词、工具描述、`apply_params` 回给模型的那句）不在射程里，但护栏分不出哪句最后
+上了屏，所以它们也在这里逐条登记（`rule="tail-marker"`，理由写「送给模型」）；同一句不许再写到页面上。
+
+**用户点名要加回来的提示**，照铁律 12 写进 CLAUDE.md 那条下面（日期 + 原话），再在这里登一条；
+别处不许自己加回去。
+"""
+
+from __future__ import annotations
+
+from typing import NamedTuple
+
+
+class Site(NamedTuple):
+    """源码扫描的一条放行。"""
+
+    #: 哪一条规矩：tooltip-call / placeholder-call / statustip-call / whatsthis-call /
+    #: tooltips-visible / tooltip-role / hint-name / label-literal / iconbutton-name / name-tip /
+    #: tail-marker（bll 那几个会上屏的消息模块只查这一条，见 test_no_hints_ui.BLL_MESSAGE_MODULES）
+    rule: str
+    #: 仓库相对路径（正斜杠）
+    path: str
+    #: 作用域：函数写「类.方法」，模块 / 类一级的常量写常量名（类里的写「类.常量」）
+    scope: str
+    #: 为什么放行
+    why: str
+    #: 只放行含这一段的命中（空 = 这个作用域里这条规矩的全部命中）
+    contains: str = ""
+
+
+_AI = "送给模型的字：只经 apply_params / on_enter 的返回值回给 AI，人自己点进这一页时这句被丢掉、不上屏"
+_A1 = ("erpf-a1 的文件（AI收件箱那一路还在改），这一格悬停装的是数据；"
+       "等那边收尾后改走 ui/widgets/tips.item_data_tip，再删这一条")
+
+SITES: tuple[Site, ...] = (
+    # ------------------------------------------------------------ 悬停：名字 / 数据，只是没走 tips
+    Site("tooltip-call", "ui/widgets/sidebar.py", "NavButton._render_badge",
+         "侧栏导航键：收成图标轨时悬停是它的名字（字藏起来了），展开时清空。读屏名要一直是名字，"
+         "tips.name_tip 会在展开时把读屏名一起清掉，所以这里只动悬停"),
+    Site("tooltip-call", "ui/widgets/tab_strip.py", "_TabButton.event",
+         "页签：同一颗键两句悬停按停在哪儿分——关闭标上是它的名字「关闭」（tab_strip.CLOSE_NAME），"
+         "别处是这一签的标题（= 读屏名）；Qt 自己只会拿整颗键的 toolTip 说一句，所以自己接 QEvent.ToolTip"),
+    Site("tooltip-call", "ui/widgets/eye_assistant.py", "EyeAssistant._sync_tooltip",
+         "眼睛：闲着时悬停 = 读屏名「明言AI」；主窗口最小化又出了事时接一行那一下的结果"
+         "（眼睛不说话，2026-09-25 用户拍板，这是它唯一能带话的地方），属于「结果」"),
+    Site("tooltip-call", "activity/orders_activity.py", "OrdersActivity._fill_files",
+         "文件页签「文件」列：云端对象键 / 还没上云（数据）。" + _A1),
+    Site("tooltip-call", "activity/orders_activity.py", "OrdersActivity._fill_chat",
+         "沟通记录的附件路径（数据）。" + _A1),
+    Site("tooltip-call", "activity/orders_activity.py", "OrdersActivity._inbox_row_tip",
+         "AI收件箱那一行的出处与原文（数据）。" + _A1),
+    Site("tooltip-call", "ui/widgets/inbox_panel.py", "InboxPanel.show_result",
+         "AI收件箱「说明」组那一行的全文（数据：模型读后记下的说明）。" + _A1),
+    Site("tooltip-call", "ui/widgets/inbox_panel.py", "InboxPanel._row",
+         "AI收件箱一项的出处与原文（数据）。" + _A1),
+    Site("tooltip-call", "ui/widgets/inbox_panel.py", "InboxPanel._capability",
+         "工厂能不能做：配置与原因、还没填的设备参数问的是哪一项（数据，来自本厂设备参数表）。" + _A1),
+
+    Site("tooltip-role", "ui/widgets/card_grid.py", "CardListModel.data",
+         "卡片网格的悬停 = 这张卡片的几个字段（bll/widgets/card_text 拼的「字段：值」，数据）；"
+         "erpf-a1 的文件"),
+
+    # ------------------------------------------------------------ 占位：用户点名要留的
+    Site("placeholder-call", "ui/widgets/prompt_box.py", "PromptBox.__init__",
+         "首页输入框的占位「有什么可以帮到你的吗？」——用户点名要留（见 PLACEHOLDERS），"
+         "超过 8 个字，tips.bare_placeholder 会拒收，所以这里直接设"),
+
+    # ------------------------------------------------------------ 名字像说明、其实不是
+    Site("hint-name", "ui/widgets/brain/visit_info_dialog.py", "ACTION_PURPOSE",
+         "动作串 'purpose'（本场信息窗「目的」那一格点了开哪一个挑选窗），不是一句说明"),
+
+    # ------------------------------------------------------------ 开发者看的异常
+    Site("tail-marker", "ui/styles/loader.py", "_sub_tokens.repl",
+         "QSS 里用了没定义的颜色令牌时抛的 KeyError：开发机上一建窗口就当场抛，写样式的人看的，"
+         "发不到用户手里（令牌名册由 tests/test_theme_tokens.py 锁着）"),
+
+    # ------------------------------------------------------------ 记号表本身
+    Site("tail-marker", "ui/widgets/rules_dialog.py", "_GUIDE_MARKS",
+         "过滤用的记号表：bll/formats/rules_store 回来的话里带这几个记号的那一截整截丢掉"
+         "（_facts_only，test_rules_per_user 钉着），表里的字本身从不上屏"),
+
+    # ------------------------------------------------------------ bll：不上屏 / 说给模型听的
+    Site("tail-marker", "bll/ai/chat_service.py", "ChatService._exec_tool",
+         "工具出错时回给模型的那句（「请重试并给出正确的参数」「请换个方式或稍后再试」是叫模型换个调法，"
+         "不是叫人）。对话页工具条「结果」一格把工具原样的返回摆出来，那是数据（这个数是查来的还是编的）；"
+         "2026-09-28 第三波 bll-a 那一路核过、有意不动"),
+    Site("tail-marker", "bll/ai/chat_service.py", "_deny_reason",
+         "维护模式专用工具在普通对话里被拦时回给模型的那句（叫模型怎么转告、改用哪个工具）；"
+         "同上，第三波 bll-a 核过、有意不动"),
+    Site("tail-marker", "bll/check/rules.py", "RULE_DESCS",
+         "规则说明表：rule_desc 2026-09-28 起不上屏（核对页不再摆「这条规则查的是什么」），只有测试读；"
+         "「拿错单子先在这里拦住」说的是这条规则拦什么，不是叫人去哪儿"),
+
+    # ------------------------------------------------------------ 送给模型的字
+    Site("tail-marker", "activity/customers_activity.py", "NEW_OPENED", _AI
+         + "（客户页 apply_params 开新建客户那一句）"),
+    Site("tail-marker", "activity/customers_activity.py", "CustomersActivity._apply_new", _AI
+         + "（带着电话 / 会话记录开新建客户时补的那半句）"),
+    Site("tail-marker", "activity/format_activity.py", "FormatActivity.apply_params", _AI
+         + "（没锁定单时回给模型的那句；页面提示条走 _handoff_note，只写事实）"),
+    Site("tail-marker", "activity/form_flow.py", "FormFlowMixin.open_form", _AI
+         + "（open_form 的返回只回给模型或被丢掉，从不写进标签——G5 2026-09-28 核过）"),
+    Site("tail-marker", "activity/orders_activity.py", "OrdersActivity.apply_params", _AI
+         + "（focus=search 那一句；erpf-a1 的文件）"),
+)
+
+
+def _names(names: str, why: str) -> dict[str, str]:
+    return {n: why for n in names.split()}
+
+
+#: objectName（或 `class` 属性）→ 为什么这种标签可以长、可以带标点。
+DATA_LABELS: dict[str, str] = {}
+DATA_LABELS.update(_names(
+    "ordersStats ordersHint ordersFilterNote ordersSelectionNote folderMeta summaryTitle summaryText "
+    "logNote sheetsNote filesNote chatCount crumbTitle countBadge",
+    "资源页：统计、筛选条件、文件夹概况与记录（数据），ordersHint 是做完一下的结果"))
+DATA_LABELS.update(_names(
+    "homeNote homeCurrentNote homeFilterNote homeCountBadge homeTodoTitle homeTodoDetail homeTodoMore "
+    "homeTodoNote homeTodoEmpty",
+    "首页：当前单、筛选条件、待办的标题与详情（数据），homeNote / homeTodoNote 是结果"))
+DATA_LABELS.update(_names(
+    "formatOrderContext formatPickOrderNo formatReviewHead formatReviewIssues",
+    "整理页：当前单是哪一单、识别出的表的自检（数据）"))
+DATA_LABELS.update(_names(
+    "pdfRotateQuestion pdfRotateNote pdfRotatePreview",
+    "PDF 方向确认窗：问题本身、第几页 / 渲不出来的原因（数据与结果）"))
+DATA_LABELS.update(_names(
+    "missingInfoQuestion missingInfoMore missingInfoFlags missingInfoField",
+    "缺漏确认窗：问题本身、模板上那一格的原话（取自模板）、模型没对上的地方（结果）"))
+DATA_LABELS.update(_names(
+    "rulesWhere rulesNote",
+    "转换规则窗：规则文件在哪 / 归谁（数据），存没存上（结果）"))
+DATA_LABELS.update(_names(
+    "checkSummary checkFilterState checkAiTitle checkAiText checkDropState checkDropRowName "
+    "checkDropRowNote checkDropTitle",
+    "核对页：核对报告与小结、AI 核对的原话、框里每份文件读出了什么（数据）"))
+DATA_LABELS.update(_names(
+    "noticeLine sidePanelNote readoutCaption readoutFile readoutReason readoutRow formFieldHint "
+    "formDraftLine formProblem fileDropName fileDropInfo fileDropPath parseTargetFile chatHint busyHint",
+    "对话与表单：结果行、侧栏读不出来的原因、从文件读出来的信息、这一项带不出来的原因"
+    "（铁律 3 的缺值状态）、文件卡上的文件名与路径（数据与结果）"))
+DATA_LABELS.update(_names(
+    "confirmTitle confirmDesc confirmArgs confirmState",
+    "对话里写操作的确认卡片（class 属性）：工具名、动的是哪几样、参数原值回显（铁律 2）与执行结果"))
+DATA_LABELS["greeting"] = (
+    "对话空状态的问候「你好，来和明言AI聊聊」：照抄得到（2026-09-24 用户「ui 设计将完全照抄得到大脑的"
+    "设计……每一个 ui 都要理解其含义然后照抄」），2026-09-28 删提示那一轮拍板留下问候、删掉后面那一段")
+DATA_LABELS["suggestChip"] = (
+    "对话空状态那几颗示例问题：键上的字就是点了原样发给明言AI 的那一句（送给模型的字），照抄得到"
+    "（同上 2026-09-24）；2026-09-28 删的是它们的悬停，问题本身留着")
+DATA_LABELS["parseTargetCurrent"] = (
+    "解析入库「挂到哪一单」窗：「当前锁定的这一单：」+ 那一单的合同号与项目（数据）")
+DATA_LABELS["inboxInferred"] = (
+    "AI收件箱补答小窗：「推断的值：」+ 模型从文件里读出来的那个值（数据；erpf-a1 的窗）")
+DATA_LABELS.update(_names(
+    "footerStats footerClock footerRingText alarmText navBadge switcherNote eyeDockNote eyeDockTitle",
+    "壳层：底栏统计与时钟、上传进度、状态 / 报警 / 结果那一格、侧栏阶段角标的计数、"
+    "快速跳转列不出来的原因、眼睛小窗的结果与标题（数据与结果）"))
+DATA_LABELS.update(_names(
+    "customersCount customerDetailTitle customerHint contactTitle contactPhoneNote historyTitle historyLine "
+    "recapText recapMeta recapSectionTitle",
+    "客户页：客户与联系人的字段、会话记录与复盘（数据），customerHint 装的是复盘抬头 / 最近联系这类数据"))
+DATA_LABELS.update(_names(
+    "brainStateText brainStatusChip brainChoiceTitle brainChoiceNote visitInfoValue visitInfoLabel",
+    "明言大脑两页共用：取数进度与取不到的原因（结果）、状态片、挑一项窗的问题与对象名、本场信息（数据）"))
+DATA_LABELS.update(_names(
+    "visitCountBadge visitFilterNote visitSearchHint visitCardTitle visitCardSub visitMeta visitWhen "
+    "visitMonth visitTag visitTopicTag visitWorkingNote visitFailNote visitPlayText visitOpenLink "
+    "visitDetailTitle visitDetailSub visitDetailSummary visitDetailNote visitBarText visitWarnText "
+    "visitWarnTitle visitErrorTitle visitErrorText visitMuted visitBody visitSectionTitle visitSubTitle "
+    "visitSectionNote visitTopicTitle visitTodoTitle visitKvLabel visitKvValue visitClock "
+    "visitCardBarTitle visitAttachName",
+    "会话记录：列表卡片与详情里的纪要、复盘、转写、待办（数据）与进度 / 失败原因（结果）"))
+DATA_LABELS.update(_names(
+    "kbHint kbEditing dictSlots dictRemarksHint dictSkillBody dictSkillsHint dictPagesHint "
+    "dictPageEditing dictNormalizeHint",
+    "知识库各页：正在编辑哪一条、规矩正文（数据），各 *Hint 是做完一下的结果"))
+DATA_LABELS.update(_names(
+    "settingsHint accountHint provisionHint cacheState cadState settingsValue aboutValue",
+    "设置与关于：每一格的值（路径、版本、身份、CAD 通道状态、库里的计数），各 *Hint 是结果"))
+DATA_LABELS.update(_names(
+    "pricingHint quoteExplain quoteSummary hintBarText",
+    "报价页：计算过程与合计（数据）、状态行与提示条（结果；空库时那一句见 IDLE_FACTS）"))
+DATA_LABELS.update(_names(
+    "deliverDir deliverHint excelHint",
+    "交付页的导出落点（路径是数据）、交付 / Excel 页做完一下的结果"))
+DATA_LABELS.update(_names(
+    "pdfPageLabel pdfHint confirmBody",
+    "PDF 预览的页码与打不开的原因（数据与结果）、确认框的问题本身（问题 + 对象名 + 删了找不回来）"))
+
+
+#: 占位原文 → 为什么（用户点名要留的：日期 + 原话）。
+PLACEHOLDERS: dict[str, str] = {
+    "有什么可以帮到你的吗？": (
+        "首页输入框：照抄得到（2026-09-24 用户「ui 设计将完全照抄得到大脑的设计……每一个 ui 都要理解其含义"
+        "然后照抄」）；2026-09-28 删提示那一轮拍板「问候语与首页输入框占位「有什么可以帮到你的吗？」留」"),
+}
+
+
+#: 页面类名 → (空库、一进页时状态行 `_hint` 上那一句, 为什么)。
+#: 决定第 4 条「空状态只说事实（「没有记录」）」：不带引导、不指路，一句事实。
+IDLE_FACTS: dict[str, tuple[str, str]] = {
+    "PricingActivity": ("库里没有订单。", "空状态事实：原先接「先到资源页导入」，已删"),
+    "DeliverActivity": ("没有导出记录。", "空状态事实：原先接「上面四枚按钮就是出口」，已删"),
+    "KbActivity": ("记录库为空。", "空状态事实"),
+}

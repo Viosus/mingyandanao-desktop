@@ -179,7 +179,8 @@ class AiCheckResult:
     def describe_lines(self) -> list[str]:
         """给界面 AI 输出区与报告用的几行中文。第一行说 AI 这一步成没成、看了什么。"""
         if not self.ok:
-            return [f"AI 这一步没成：{self.error} 下面的结果全是模块算的。"]
+            # 2026-09-28 铁律 12：「下面的…」是指路，删；「结果全是模块算的」是这一趟的结果，留
+            return [f"AI 这一步没成：{self.error} 结果全是模块算的。"]
         by_index = {v.index: v for v in self.views}
         kinds: list[str] = []
         for f in self.understanding.get("files") or []:
@@ -788,7 +789,7 @@ def ai_findings(u: dict, views: list[FileView],
     by_index = {v.index: v for v in views}
     out: list[CheckFinding] = []
     notes: list[str] = []
-    n_dropped = n_same = n_listed = 0
+    n_dropped = n_same = n_listed = n_differ = 0
 
     for pr in u.get("pairs") or []:
         va, vb = by_index.get(pr["a"]["file"]), by_index.get(pr["b"]["file"])
@@ -803,6 +804,8 @@ def ai_findings(u: dict, views: list[FileView],
             n_same += 1
             continue
         n_listed += 1
+        if pr["verdict"] == "differ":
+            n_differ += 1
         quoted = ""
         if a_text or b_text:
             quoted = f"前者写「{a_text or '未提供'}」，后者写「{b_text or '未提供'}」。"
@@ -839,16 +842,25 @@ def ai_findings(u: dict, views: list[FileView],
                 rule_id=RULE_AI_MAPPING, severity=sev_other,
                 message=(f"{AI_PREFIX}文件 {v.index}「{v.name}」AI 认为是{DOC_KIND_ZH.get(ak, '其他')}"
                          + (f"（{why}）" if why else "")
-                         + f"，模块是按{DOC_KIND_ZH.get(mk, mk)}读的；以模块读出的为准，"
-                           "请人工看一眼是不是读对了。"),
+                         + f"，模块是按{DOC_KIND_ZH.get(mk, mk)}读的；以模块读出的为准。"),
                 where=f"{v.box} / {v.name}", source_file=v.path))
 
     n_pairs = len(u.get("pairs") or [])
     tally = None
     if n_pairs:
         kept = n_same + n_listed
-        notes.append(f"AI 语义比对：比了 {n_pairs} 处文字，{n_same} 处认为是一个意思，"
-                     f"{n_listed} 处列在下面（都标「需人工核实」）。")
+        # 2026-09-28 铁律 12：这句上 AI 那一块的正文，「列在下面」是指路，改成只说数。
+        # 数要按 AI 真正的判断分开说：broader / narrower 是「一个笼统一个具体」，
+        # 不是「不是一个意思」——并成一个数说成后者，就把 AI 的判断报错了（复核指出）
+        bits = [f"{n_same} 处认为是一个意思"]
+        if n_differ:
+            bits.append(f"{n_differ} 处认为不是一回事")
+        if n_listed - n_differ:
+            bits.append(f"{n_listed - n_differ} 处认为一个笼统一个具体")
+        line = f"AI 语义比对：比了 {n_pairs} 处文字，" + "，".join(bits)
+        if n_listed:
+            line += f"（这 {n_listed} 处都标「需人工核实」）"
+        notes.append(line + "。")
         tally = CheckTally(rule_id=RULE_AI_SEMANTIC, compared=kept, unit="处文字",
                            note="AI 的判断，需人工核实")
     if n_dropped:

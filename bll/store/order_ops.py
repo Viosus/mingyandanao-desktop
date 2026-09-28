@@ -125,8 +125,7 @@ def generate_order_no(conn: sqlite3.Connection, when: datetime | None = None) ->
         candidate = f"{base}{n:0{rule['seq_digits']}d}"
         if ext.match(candidate):
             raise ValueError(
-                f"临时合同号规则出的号「{candidate}」与 ERP 合同号形态撞上了。"
-                "JX 号只能由 ERP 出，请把 config/app.yaml 里 order_no.prefix 改成别的前缀（如 LS）。")
+                f"临时合同号规则出的号「{candidate}」与 ERP 合同号形态撞上了，JX 号只能由 ERP 出。")
         if candidate not in existing:
             return candidate
         n += 1
@@ -254,7 +253,7 @@ def assign_order_no(conn: sqlite3.Connection, order_id: int, *,
                 return candidate
             # 老库没有唯一索引时才走得到这里：把刚写的退回去，换个号再来
             conn.execute("UPDATE orders SET contract_no = '' WHERE id = ?", (int(order_id),))
-        raise ValueError("连着出了好几个临时合同号都和库里已有的号撞上了，没有补号；请稍后重试。")
+        raise ValueError("连着出了好几个临时合同号都和库里已有的号撞上了，没有补号。")
 
 
 def assign_missing_order_nos(conn: sqlite3.Connection) -> list[tuple[int, str]]:
@@ -317,17 +316,16 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
         raise ValueError("客户名不能为空：合同号要归到某个客户名下。")
     contract_no = (contract_no or "").strip()
     if contract_no and find_order(conn, contract_no) is not None:
-        raise ValueError(f"合同号「{contract_no}」已存在，换一个或留空让系统出号。")
+        raise ValueError(f"合同号「{contract_no}」已存在。")
     if contract_no and is_external_order_no(contract_no) and not external_order_exists(conn, contract_no):
-        rule = order_no_rule()
         raise ValueError(
-            f"「{contract_no}」是 ERP 出的合同号形态，但库里的任务单和综合管理系统里都没有这个号。"
-            f"JX 号只能采用、不能编；要临时占位请留空，系统会按 {rule['prefix']} 规则出号。")
+            f"「{contract_no}」是 ERP 出的合同号形态，但库里的任务单和综合管理系统里都没有这个号，"
+            "JX 号只能采用、不能编。")
     order_date = (order_date or "").strip() or clock.today_str()
     delivery_date = (delivery_date or "").strip()
     for label, value in (("下单日期", order_date), ("交货日期", delivery_date)):
         if value and not _DATE_RE.match(value):
-            raise ValueError(f"{label}格式不对，请用 YYYY-MM-DD。")
+            raise ValueError(f"{label}不是 YYYY-MM-DD 格式。")
     if not contract_no:
         contract_no = generate_order_no(conn)
 
@@ -351,7 +349,7 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
         # 界面那层只接 ValueError——不翻的话用户看到的是一个崩溃（口径同 set_doc_no）。
         conn.rollback()
         raise ValueError(
-            f"合同号「{contract_no}」刚被别人用掉了，一个号只能对一单，请换一个或重试。") from exc
+            f"合同号「{contract_no}」刚被别人用掉了，一个号只能对一单。") from exc
     oid = int(cur.lastrowid)
     from bll.store import changelog
 
@@ -515,12 +513,11 @@ def rename_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str
     if new_no == old:
         return f"合同号还是「{old}」，没有改动。"
     if find_order(conn, new_no) is not None:
-        raise ValueError(f"合同号「{new_no}」库里已经有了，换不过去——请先确认这两条是不是同一单。")
+        raise ValueError(f"合同号「{new_no}」库里已经有了，换不过去。")
     external = is_external_order_no(new_no)
     if external and not external_order_exists(conn, new_no):
         raise ValueError(
-            f"「{new_no}」是 ERP 出号的形态，但库里和综合管理系统里都查不到这个号。"
-            "请确认 ERP 已经录入、并在设置页同步过综合管理系统，再来换。")
+            f"「{new_no}」是 ERP 出号的形态，但库里和综合管理系统里都查不到这个号。")
     if is_external_order_no(old) and not external:
         raise ValueError(
             f"「{old}」是 ERP 出的号，不能换回临时号——那会把 ERP 的事实抹掉。")
@@ -540,7 +537,7 @@ def rename_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str
         # 见 create_order 里同样的注释：库层唯一索引兜住并发撞号，这里翻成中文人话
         conn.rollback()
         raise ValueError(
-            f"合同号「{new_no}」刚被别人用掉了，一个号只能对一单，请核对后再换。") from exc
+            f"合同号「{new_no}」刚被别人用掉了，一个号只能对一单。") from exc
     from bll.store import changelog
 
     changelog.record(conn, action="rename_order", entity_kind="order", entity_id=int(order_id),
@@ -567,12 +564,12 @@ def _move_archive_dir(conn: sqlite3.Connection, order_id: int, customer: str, pr
     if not old_dir.is_dir():
         return ""
     if new_dir.exists():
-        return f"；旧目录 {old_dir} 没有搬，因为 {new_dir} 已存在，请手动合并"
+        return f"；旧目录 {old_dir} 没有搬，因为 {new_dir} 已存在"
     try:
         new_dir.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(old_dir), str(new_dir))
     except OSError as exc:
-        return f"；归档目录没有改名（{exc.strerror or exc}），请手动把 {old_dir} 改成 {new_dir.name}"
+        return f"；归档目录 {old_dir} 没有改名（{exc.strerror or exc}）"
     old_prefix, new_prefix = str(old_dir), str(new_dir)
     rows = conn.execute("SELECT id, archive_path FROM files WHERE order_id = ? AND archive_path <> ''",
                         (int(order_id),)).fetchall()
@@ -626,7 +623,7 @@ def set_doc_no(conn: sqlite3.Connection, order_id: int, doc_no: str) -> str:
     except dbapi.IntegrityError as exc:
         # 库层唯一索引兜住并发撞号（另一台机器刚把同一个 S 号挂到别的单上）；说人话（铁律 6）
         conn.rollback()
-        raise ValueError(f"单据号「{new_no}」刚被挂到另一单上了，一个单据号只能对一单，请核对后再填。") from exc
+        raise ValueError(f"单据号「{new_no}」刚被挂到另一单上了，一个单据号只能对一单。") from exc
     changelog.record(conn, action="set_doc_no", entity_kind="order", entity_id=int(order_id),
                      order_id=int(order_id), field="单据号", old=old, new=new_no, commit=False)
     conn.commit()

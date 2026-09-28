@@ -130,7 +130,7 @@ class OssConfig:
         if _placeholder(self.bucket):
             return False, "还没配置云存储的桶名（oss.yaml 的 bucket 还是占位符）。"
         if _placeholder(self.access_key_id) or _placeholder(self.access_key_secret):
-            return False, "还没配置云存储的访问密钥（oss.yaml 里还是占位符），请登录公司账号或联系管理员。"
+            return False, "还没配置云存储的访问密钥（oss.yaml 里还是占位符）。"
         return True, ""
 
 
@@ -237,7 +237,7 @@ class OssClient:
             with self._client() as client:
                 resp = client.put(self._url(key), content=body, headers=headers)
         except httpx.HTTPError as exc:
-            raise OssUnavailable("连不上云存储，文件没上传成功，请检查网络后重试。") from exc
+            raise OssUnavailable("连不上云存储，文件没上传成功。") from exc
         if resp.status_code not in (200, 201):
             raise OssUnavailable(f"云存储拒绝了这次上传（返回 {resp.status_code}），文件没上传成功。")
         if progress is not None and not streamed:
@@ -250,7 +250,7 @@ class OssClient:
             with self._client() as client:
                 resp = client.head(self._url(key), headers=headers)
         except httpx.HTTPError as exc:
-            raise OssUnavailable("连不上云存储，查不了文件在不在，请检查网络后重试。") from exc
+            raise OssUnavailable("连不上云存储，查不了文件在不在。") from exc
         if resp.status_code == 200:
             return True
         if resp.status_code == 404:
@@ -277,7 +277,7 @@ class OssClient:
                         if progress is not None:
                             progress(got, total)
         except httpx.HTTPError as exc:
-            raise OssUnavailable("连不上云存储，文件没下载下来，请检查网络后重试。") from exc
+            raise OssUnavailable("连不上云存储，文件没下载下来。") from exc
         return b"".join(parts)
 
     def delete_object(self, key: str) -> None:
@@ -288,7 +288,7 @@ class OssClient:
             with self._client() as client:
                 resp = client.delete(self._url(key), headers=headers)
         except httpx.HTTPError as exc:
-            raise OssUnavailable("连不上云存储，没删成，请检查网络后重试。") from exc
+            raise OssUnavailable("连不上云存储，没删成。") from exc
         if resp.status_code not in (200, 204):
             raise OssUnavailable(f"云存储拒绝了这次删除（返回 {resp.status_code}）。")
 

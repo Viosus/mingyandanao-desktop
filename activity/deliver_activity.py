@@ -8,19 +8,20 @@
 - **交付**（本页）：四条导出出口 + 导出历史 + 导出目录管理。
 
 价格口径照抄订单页的两道闸（别混）：提料分单是「下车间版」按定义无价格；
-带价版才查账号权限 `can_see_price`，无权限**不藏按钮**、标注说明（公司文案惯例）。
+带价版才查账号权限 `can_see_price`，无权限**不藏按钮、只灰着**（2026-09-28 铁律 12 起
+灰着不说为什么——原先的文字后缀「（无权限）」与悬停里的原因一并删了）。
 导出历史读 `files` 里 doc_kind='export' 的登记（`register_export` 落的），
 交付阶段的完成判定（`bll/workflow/stages._stage_deliver`）数的就是它。
 
 2026-09-24 并页（P5）：交付不在侧栏上了，收在「资源」下面（`activity/nav_map.FOLDED_OWNER`）。
 这里的三条导出都是**全库导出**，不按单分（`bll/exports.py` 取数不带 material_list_id），
 所以不许把它说成「这一单的交付物」。同一笔顺手补的三处：
-- 「导出带价料单」灰着时**悬停说为什么**（没登录 / 等级不够 / 判不出），原先理由只写在按钮
-  文字后缀「（无权限）」里（改版前留档 §3.5、§五-1 点名的缺口）；
+- 「导出带价料单」灰着时悬停说为什么——**2026-09-28 铁律 12 推翻**：灰着就是灰着，不说为什么；
 - 「生成合同文书」带上资源里当前那一单的 `order_id`——原先不带，表单那边就按
-  「库里最新建的那一单」预填，人正对着哪一单它不管，也不说；
-- 原先那颗「改导出目录」：设置页「高级」里的导出目录选择器 2026-09-15 就删了
-  （导出固定落 <数据盘>/exports 并登记上云），按钮字面与悬停说的都是做不到的事，改成照实说。
+  「库里最新建的那一单」预填，人正对着哪一单它不管，也不说（点了之后提示条上照实说按哪一单预填，
+  那是这一下的结果）；
+- 原先那颗「改导出目录」改成「看导出落点」——**2026-09-28 铁律 12 整颗删了**：它只是跳到设置页
+  「高级」，是一颗只为指路的键。
 """
 
 from __future__ import annotations
@@ -40,12 +41,16 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.table_menu import install_row_menu
+from ui.widgets.tips import item_data_tip
 
 #: 导出记录 kind → 中文（登记时 register_export 写的 kind）
 _EXPORT_KIND_ZH = {
     "export_xlsx": "表格", "export_csv": "表格(CSV)", "export_docx": "文书",
     "export_pdf": "PDF", "export_dxf": "图纸",
 }
+
+#: 导出历史一条都没有时底下那一行写的事实（空着只说事实，2026-09-28 铁律 12）
+_NO_EXPORTS = "没有导出记录。"
 
 
 class DeliverActivity(PageActivity):
@@ -64,26 +69,19 @@ class DeliverActivity(PageActivity):
         head.addWidget(title)
         head.addStretch()
         self._dir_label = QLabel("")
+        self._dir_label.setObjectName("deliverDir")          # 导出落点（数据）
         self._dir_label.setProperty("class", "infoText")
         head.addWidget(self._dir_label)
         # 「打开导出目录」2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）：导出产物登记进
         # files 并上云，从下面的历史表双击就能打开，本机目录不再是入口。
-        # 这一颗原先叫「改导出目录」、悬停写「在设置页的「高级」组里选」——那个选择器同日也删了，
-        # 设置页「高级」里现在只**列着**导出落点。字面照实改（2026-09-24），去处不变
-        change_dir = QPushButton("看导出落点")
-        set_btn_role(change_dir, "ghost")
-        change_dir.setToolTip("导出固定落在数据盘的 exports 目录，不能改；导出的文件同时登记上云，"
-                              "从导出历史双击就能打开。设置页「高级」里列着它在哪儿。")
-        change_dir.clicked.connect(
-            lambda: self.go("settings", {"focus": "advanced"}))
-        head.addWidget(change_dir)
+        # 之后那颗「改导出目录 / 看导出落点」只是跳到设置页「高级」，2026-09-28 铁律 12
+        # （只为指路的键删掉）整颗删了；导出落点就写在左边这一格里（数据）
         layout.addLayout(head)
 
-        # 四条导出出口
+        # 四条导出出口（按钮只写名字，悬停说明 2026-09-28 铁律 12 删了）
         bar = QHBoxLayout()
         plain = QPushButton("导出提料分单")
         set_btn_role(plain, "primary")
-        plain.setToolTip("下车间版：不含单价与金额")
         plain.clicked.connect(lambda: self._export_material(with_price=False))
         bar.addWidget(plain)
         self._priced_btn = QPushButton("导出带价料单")
@@ -96,8 +94,6 @@ class DeliverActivity(PageActivity):
         bar.addWidget(sheets)
         self._contract_btn = QPushButton("生成合同文书")
         set_btn_role(self._contract_btn, "ghost")
-        # 悬停说这一次会按哪一单预填，refresh 时按当前单重算（_sync_contract_target）
-        self._contract_btn.setToolTip("在工作区打开合同表单，预填后确认生成 Word")
         self._contract_btn.clicked.connect(self._open_contract_form)
         bar.addWidget(self._contract_btn)
         bar.addStretch()
@@ -109,10 +105,8 @@ class DeliverActivity(PageActivity):
 
         self._table = QTableWidget(0, 3)
         self._table.setHorizontalHeaderLabels(("时间", "类型", "文件"))
-        # 这是什么、怎么用进 tooltip（2026-09-25 用户拍板：常驻的备注全砍）；
+        # 这是什么、怎么用：2026-09-25 从常驻备注挪进表的 tooltip，2026-09-28 铁律 12 连 tooltip 也删了；
         # 底下那条提示只写动作的结果
-        self._table.setToolTip("登记在文件档案里的交付产物。"
-                               "双击一条记录直接打开文件（本体在云端，会自动取回本机）")
         self._table.verticalHeader().setVisible(False)
         self._table.setAlternatingRowColors(True)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -128,9 +122,13 @@ class DeliverActivity(PageActivity):
         layout.addWidget(self._table, stretch=1)
 
         self._hint = QLabel("")
+        self._hint.setObjectName("deliverHint")              # 动作的结果与「没有导出记录」（铁律 12）
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
+        #: 上一回 refresh 写在提示行上的状态（「没有导出记录」/ 开库失败）；不再成立时由下一回 refresh 收回
+        self._state_said = ""
+        self._db_why = ""
         wire_button_cursors(self)
 
     # ------------------------------------------------------------ 数据
@@ -142,15 +140,15 @@ class DeliverActivity(PageActivity):
         try:
             self._dir_label.setText(f"导出到:{export_root()}")
         except OSError:
-            self._dir_label.setText("导出目录建不出来，去设置页检查")
-        # 这两样不看库：放在连库之前，库打不开时按钮也照样说得清（原先权限只在列完历史之后才同步，
-        # 库一打不开，带价那颗就一直亮着、也不说为什么）
+            self._dir_label.setText("导出目录建不出来")
+        # 权限不看库：放在连库之前，库打不开时带价那颗也照样灰着（原先权限只在列完历史之后才同步，
+        # 库一打不开，带价那颗就一直亮着）
         self._sync_price_permission()
-        self._sync_contract_target()
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库:{exc}")
+            self._state_said = f"打不开数据库:{exc}"
+            self._hint.setText(self._state_said)
             self._db_why = str(exc)
             return
         self._db_why = ""
@@ -171,13 +169,22 @@ class DeliverActivity(PageActivity):
             for c, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 if c == 2:
-                    # 悬停说的是云端状态，不再显示导出那一刻的本机路径（2026-09-15）
+                    # 悬停是这份文件的云端状态（数据：对象键，或还没上云），
+                    # 不再显示导出那一刻的本机路径（2026-09-15）
                     key = str(r.get("oss_key") or "").strip()
-                    item.setToolTip(f"云端：{key}" if key else "还没上云（等补传）")
+                    item_data_tip(item, f"云端：{key}" if key else "还没上云")
                 self._table.setItem(i, c, item)
         self._table.resizeColumnsToContents()
         if not rows:
-            self._hint.setText("还没有导出过任何交付文件。上面四枚按钮就是出口。")
+            # 空着只说事实（2026-09-28 铁律 12）
+            self._state_said = _NO_EXPORTS
+            self._hint.setText(_NO_EXPORTS)
+            return
+        if self._state_said and self._hint.text() == self._state_said:
+            # 那句（没有导出记录 / 打不开数据库）已经不成立了，别挂着（同报价页 `_NO_ORDERS`）；
+            # 那一行上是动作的结果时不碰它
+            self._hint.setText("")
+        self._state_said = ""
 
     def apply_params(self, params: dict) -> str:
         why = getattr(self, "_db_why", "")
@@ -186,18 +193,17 @@ class DeliverActivity(PageActivity):
             return f"已打开交付页，但列不出导出历史：打不开数据库——{why}"
         n = self._table.rowCount()
         return (f"已打开交付页，导出历史共 {n} 条。" if n
-                else "已打开交付页，还没有导出记录——四枚导出按钮在页面上方。")
+                else "已打开交付页，还没有导出记录。")
 
     # ------------------------------------------------------------ 动作
 
     def _sync_price_permission(self) -> None:
-        """带价版按权限标注（不藏入口，公司文案惯例；口径与原订单页一致）。
+        """带价版按权限灰着（不藏入口；口径与原订单页一致）。
 
-        灰着一定要说为什么（铁律 6，2026-09-24 补）：原先理由只有按钮文字后缀「（无权限）」，
-        而没登录与等级不够是两条不同的路（去登录 / 找管理员），只说「无权限」人不知道下一步。
-        文字后缀留着（改版若把按钮换成短文案，理由至少还在悬停里）。
+        **灰着不说为什么**（2026-09-28 铁律 12 推翻 2026-09-24 那条「灰着一定要说为什么」）：
+        原先按钮文字后缀「（无权限）」与悬停里的原因（没登录 / 等级不够 / 判不出）一并删了。
+        闸门本身一个字没松：判不出权限照旧按无权限处理（fail closed，铁律 3），原因进日志。
         """
-        broken = ""
         try:
             from bll.auth.service import can_see_price
 
@@ -205,54 +211,23 @@ class DeliverActivity(PageActivity):
         except Exception as exc:  # noqa: BLE001 - 鉴权模块出问题时按保守处理
             allowed = False
             print(f"[deliver] 看价权限判定失败，按无权限处理: {exc!r}", file=sys.stderr, flush=True)
-            # 判不出 ≠ 没有权限：这时不说「没有看价权限」，照实说判不出（铁律 3）
-            broken = "判不出当前账号有没有看价权限：账号模块没加载起来，带单价的料单先不导。"
         self._priced_btn.setEnabled(allowed)
-        self._priced_btn.setText("导出带价料单" if allowed else "导出带价料单（无权限）")
-        if allowed:
-            tip = "带单价与金额的料单，只给有看价权限的账号"
-        elif broken:
-            tip = broken
-        else:
-            tip = f"没有看价权限（{self._price_denied_reason()}）"
-        self._priced_btn.setToolTip(tip)
-
-    @staticmethod
-    def _price_denied_reason() -> str:
-        """看不到价的**真原因**，一句中文。来源与报价页 `_price_denied_text` 同一份：
-        没登录 → `current_identity().why_not`（令牌过期 / 配错公司 / 根本没登录过，各有各的话）；
-        登录了 → 等级不够，说清现在是哪一级、要哪一级。判不出就照实说判不出，不猜。"""
-        try:
-            from bll.auth.service import PRICE_LEVEL, current_identity
-            from bll.auth.tokens import membership_label
-
-            who = current_identity()
-        except Exception as exc:  # noqa: BLE001 - 取不到身份：说判不出，不编一个原因
-            print(f"[deliver] 取当前身份失败: {exc!r}", file=sys.stderr, flush=True)
-            return "判不出当前账号是谁：账号模块没加载起来"
-        if not who.authenticated:
-            return who.why_not or "还没登录公司账号。到设置页「账号与权限」登录。"
-        return (f"当前账号是「{membership_label(who.membership)}」，"
-                f"看价要「{membership_label(PRICE_LEVEL)}」及以上，需要看价请联系管理员提升权限。")
 
     def _contract_target(self) -> tuple[int | None, str]:
         """「生成合同文书」这一次按哪一单预填：(order_id 或 None, 一句中文)。
 
         交付页自己不记当前单（页面之间不互相引用），经壳层 `order_context()` 取资源里当前那一单
         ——与整理页「存为本单料单」、核对页「从这一单的文件里选」同一份判据。
-        没有当前单时表单那边会按库里最新建的那一单预填（`form_flow.open_form`），这里把它说出来。
+        没有当前单时表单那边会按库里最新建的那一单预填（`form_flow.open_form`），点了之后把它说出来
+        （那是这一下的结果；2026-09-28 起不再写进按钮的悬停，也不接「要换一单先到资源里点中」的下一步）。
         """
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if isinstance(oid, int) and not isinstance(oid, bool):
             no = str(ctx.get("order_no") or "").strip() or "未提供"
             return oid, f"合同表单按资源里当前那一单（合同号 {no}）预填。"
-        return None, ("资源里没有点中哪一单，合同表单会按库里最新建的那一单预填；"
-                      "要换一单，先到资源里点中它再来。")
-
-    def _sync_contract_target(self) -> None:
-        _oid, said = self._contract_target()
-        self._contract_btn.setToolTip("在工作区打开合同表单，预填后确认生成 Word。" + said)
+        # 「当前单」2026-09-28 起是资源里**点进去**的那个文件夹（单击只是选中），措辞跟着说「打开」
+        return None, "资源里没有打开哪一单，合同表单按库里最新建的那一单预填。"
 
     def _open_contract_form(self) -> None:
         """带上当前单的 id 开合同表单（2026-09-24）。原先只发 {"form": "contract"}，表单那边拿不到

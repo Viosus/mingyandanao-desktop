@@ -148,16 +148,17 @@ def skip_reason(fmt: str, *, registered: bool = True) -> str:
     **只读文件、一个字节都不写**，跟人说「只登记了档案」是假话。差别只在这半句，
     「为什么读不了」那半句两处必须一模一样——所以不另写一份说辞（2026-09-11）。
     """
+    # 2026-09-28 铁律 12：这几句上屏（导入回执、「从文件读出来的信息」面板、核对框），
+    # 只说为什么没解析；「要录入请人工逐项核对」「在资源页的「文件」里可以预览…」
+    # 「请在 Excel 或 WPS 里打开它另存为 .xlsx 再导一次」都是下一步，删
     kept = "只登记了档案" if registered else "这一次没有读它的内容"
     if fmt in ("pdf_scan", "image"):
         return ("扫描件与图片的识别结果不可靠（会认错公司名、把数字读串），"
-                f"不能自动入库，{kept}。要录入请人工逐项核对。")
+                f"不能自动入库，{kept}。")
     if fmt in ("dwg", "dxf"):
-        return f"图纸不在这里解析，{kept}；在资源页的「文件」里可以预览或交给 CAD 打开。"
+        return f"图纸不在这里解析，{kept}。"
     if fmt == "xls_html":
-        return ("这份文件名字叫 .xls，内容其实是网页表格（不少 ERP 的「导出 Excel」"
-                "是这么做的）。请在 Excel 或 WPS 里打开它另存为 .xlsx 再导一次；"
-                f"本次{kept}。")
+        return f"这份文件名字叫 .xls，内容其实是网页表格，{kept}。"
     if fmt == "unknown":
         return f"认不出这是什么格式，{kept}，没有解析。"
     if fmt == "docx":
@@ -211,8 +212,7 @@ def order_readout(conn: sqlite3.Connection, order_id: int) -> list[dict]:
                              for k, v in (snap.get("fields") or {}).items()]
         elif parsed:
             # 快照是 2026-09-08 才开始存的，之前导进来的文件没有。如实说，别装作读不出。
-            entry["reason"] = ("这份文件是本次改动之前导入的，没有留下逐项读数；"
-                               "要看逐项内容请重新导入一次，或用 tools/reparse_files.py 重解析。")
+            entry["reason"] = "这份文件是本次改动之前导入的，没有留下逐项读数。"
         out.append(entry)
     return out
 

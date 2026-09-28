@@ -56,6 +56,27 @@ def test_converting_html_fake_xls_opens_a_real_xlsx(tmp_path, monkeypatch):
     assert page._table.item(0, 0).text() == "玻璃编号"       # noqa: SLF001 - 内容进了表格
 
 
+def test_unsaved_edits_are_not_dropped_without_asking(tmp_path):
+    """有未保存的改动时换文件要先问（ConfirmDialog，2026-09-28 换掉 QMessageBox）；
+    没人点「不保存，继续」就不换走——改动还在、路径还是原来那份。正文只剩问题 + 不可逆那半句。"""
+    from openpyxl import Workbook
+
+    from ui.widgets.confirm_dialog import ConfirmDialog
+
+    page = _page()
+    a, b = tmp_path / "甲.xlsx", tmp_path / "乙.xlsx"
+    for f in (a, b):
+        wb = Workbook(); wb.active["A1"] = "编号"; wb.save(str(f))
+    page.open_path(str(a))
+    before = page._path                                       # noqa: SLF001
+    page._dirty = {(1, 1): "改过"}                           # noqa: SLF001
+    page.open_path(str(b))
+    dlg = page._last_confirm                                  # noqa: SLF001
+    assert isinstance(dlg, ConfirmDialog)
+    assert dlg.body_text() == "不保存这 1 处改动就换走？丢了找不回来。"
+    assert page._path == before and page._dirty               # noqa: SLF001 - 没人确认就不丢
+
+
 def test_real_xlsx_opens_normally_without_convert_button(tmp_path):
     from openpyxl import Workbook
 

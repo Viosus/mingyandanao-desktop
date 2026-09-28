@@ -372,11 +372,6 @@ QDialog#brainVisitInfo QLabel#visitInfoValue[muted="true"] {
     color: @{text.faint};
 }
 
-QDialog#brainVisitInfo QLabel#visitInfoNote {
-    color: @{text.hint};
-    font-size: 12px;
-}
-
 QDialog#brainVisitInfo QPushButton#visitInfoAction {
     background-color: transparent;
     border: none;

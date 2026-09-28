@@ -83,7 +83,7 @@ def fetch_private_file(username: str, password: str, *, remote_path: str, target
         return False, "还没有配置账号服务地址（config/auth.yaml 的 base_url）。", None, ""
     username = (username or "").strip()
     if not username or not password:
-        return False, "请把账号和密码都填上。", None, ""
+        return False, "账号和密码没填全。", None, ""
 
     timeout = float(cfg.get("timeout_s") or 10)
     tag = target_name.split(".")[0]
@@ -101,7 +101,7 @@ def fetch_private_file(username: str, password: str, *, remote_path: str, target
                 return False, detail or f"登录失败（服务器返回 {r.status_code}）。", None, ""
             token = str(r.json().get("token") or "")
             if not token:
-                return False, "登录成功但服务器没有给出会话令牌，请联系管理员。", None, ""
+                return False, "登录成功但服务器没有给出会话令牌。", None, ""
 
             fr = client.get(base + remote_path, headers={"X-Token": token})
             try:
@@ -120,17 +120,17 @@ def fetch_private_file(username: str, password: str, *, remote_path: str, target
                     pass          # 登出失败不影响结果，会话 30 天自然过期
     except httpx.HTTPError as exc:
         print(f"[{tag}_provision] 网络异常: {exc!r}", file=sys.stderr, flush=True)
-        return False, "连不上公司服务器，请检查网络后重试。", None, ""
+        return False, "连不上公司服务器。", None, ""
     except OSError as exc:
         print(f"[{tag}_provision] 落盘失败: {exc!r}", file=sys.stderr, flush=True)
-        return False, "配置写不进本机数据盘，请检查磁盘后重试。", None, ""
+        return False, "配置写不进本机数据盘。", None, ""
     return True, "", payload, backed
 
 
 # ---------------------------------------------------------------- 一次登录，几份配置一起取
 
-_BAD_HOST = ("本机配置的账号服务地址不在授权名单里，为安全起见不会把账号口令发过去。"
-             "请联系管理员核对 config/auth.yaml 的 base_url。")
+_BAD_HOST = ("本机配置的账号服务地址（config/auth.yaml 的 base_url）不在授权名单里，"
+             "为安全起见不会把账号口令发过去。")
 
 
 def _still_using_old(target_name: str) -> str:
@@ -233,7 +233,7 @@ def login_and_provision(username: str, password: str, *,
         return False, [_BAD_HOST], ""
     username = (username or "").strip()
     if not username or not password:
-        return False, ["请把账号和密码都填上。"], ""
+        return False, ["账号和密码没填全。"], ""
 
     timeout = float(cfg.get("timeout_s") or 10)
     lines: list[str] = []
@@ -245,7 +245,7 @@ def login_and_provision(username: str, password: str, *,
                 "username": username, "password": password, "client": "desktop"})
             if r.status_code in (400, 401, 403):
                 # 服务器给了中文原因就照说（glassauth 的 403 是「账号已停用」，不是密码错）
-                return False, [service._rejection_detail(r) or "账号或密码不对，请重新输入。"], ""
+                return False, [service._rejection_detail(r) or "账号或密码不对。"], ""
             if r.status_code != 200:
                 return False, [f"登录失败（服务器返回 {r.status_code}）。"], ""
             data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
@@ -253,7 +253,7 @@ def login_and_provision(username: str, password: str, *,
                 data = {}
             session = str(data.get("token") or "")
             if not session:
-                return False, ["登录成功但服务器没有给出会话令牌，请联系管理员。"], ""
+                return False, ["登录成功但服务器没有给出会话令牌。"], ""
             profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
             gls1 = str(profile.get("server_token") or "")
             if not gls1 and session.startswith("gls1."):
@@ -265,9 +265,9 @@ def login_and_provision(username: str, password: str, *,
                     if target == "auth.yaml":
                         # 404 在这里最常见的含义是「账号没绑定公司」（nginx 找不到 <sid>/ 目录）
                         lines.append(f"{what}：这个账号还没有绑定公司，或服务器上还没放这家公司的"
-                                     "账号配置，请联系管理员。")
+                                     "账号配置。")
                         return False, lines, ""     # 没有它，后面三份没法确认是不是本公司的
-                    lines.append(f"{what}：服务器上还没有这一份，请联系管理员。{_still_using_old(target)}")
+                    lines.append(f"{what}：服务器上还没有这一份。{_still_using_old(target)}")
                     continue
                 if fr.status_code != 200:
                     lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。{_still_using_old(target)}")
@@ -296,10 +296,10 @@ def login_and_provision(username: str, password: str, *,
                 any_ok = True
     except httpx.HTTPError as exc:
         print(f"[provision] 网络异常: {exc!r}", file=sys.stderr, flush=True)
-        return False, lines + ["连不上公司服务器，请检查网络后重试。"], server_id
+        return False, lines + ["连不上公司服务器。"], server_id
     except (OSError, ValueError) as exc:
         print(f"[provision] 取配置失败: {exc!r}", file=sys.stderr, flush=True)
-        return False, lines + ["取配置时出错了，请重试；若反复出现请联系管理员。"], server_id
+        return False, lines + ["取配置时出错了。"], server_id
 
     # 配置就位了才存凭证：顺序反过来的话，一份取不回来就留下一个「登录了但没配置」的半成品
     try:
@@ -331,7 +331,7 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
     cred = service.read_credential(cfg)
     session = str(cred.get("session_token") or "")
     if not session:
-        return False, ["这台机器还没有登录过公司账号。请到设置页「账号与权限」登录。"]
+        return False, ["这台机器还没有登录过公司账号。"]
 
     validators = _validators()
     lines: list[str] = []
@@ -343,16 +343,16 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
             for what, remote, target in _BUNDLE:
                 fr = client.get(base + remote, headers={"X-Token": session})
                 if fr.status_code in (401, 403):
-                    return False, ["登录已经过期了。请到设置页「账号与权限」重新登录。"]
+                    return False, ["公司账号的登录已经过期了。"]
                 # **auth.yaml 取不到 / 验不过就停**，与 login_and_provision 同一条口径（复核 2026-09-13
                 # 审出原先这里只 continue）：拒了 auth.yaml 还把 db/oss/llm 换掉，结果正是这轮要防的
                 # 「人属 A 公司、库和桶属 B 公司」。
                 if fr.status_code == 404:
                     if target == "auth.yaml":
                         lines.append(f"{what}：这个账号还没有绑定公司，或服务器上还没放这家公司的"
-                                     "账号配置，请联系管理员。")
+                                     "账号配置。")
                         return False, lines
-                    lines.append(f"{what}：服务器上还没有这一份，请联系管理员。{_still_using_old(target)}")
+                    lines.append(f"{what}：服务器上还没有这一份。{_still_using_old(target)}")
                     continue
                 if fr.status_code != 200:
                     lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。{_still_using_old(target)}")
@@ -383,10 +383,10 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
                 any_ok = True
     except httpx.HTTPError as exc:
         print(f"[provision] 刷新配置网络异常: {exc!r}", file=sys.stderr, flush=True)
-        return False, lines + ["连不上公司服务器，请检查网络后重试。"]
+        return False, lines + ["连不上公司服务器。"]
     except OSError as exc:
         print(f"[provision] 刷新配置落盘失败: {exc!r}", file=sys.stderr, flush=True)
-        return False, lines + ["配置写不进本机数据盘，请检查磁盘后重试。"]
+        return False, lines + ["配置写不进本机数据盘。"]
     if any_ok:
         # 能走到这里 = auth.yaml 已按新密钥验过、会话有效：这就是一次「回连账号服务」，
         # cache_ttl_s 那道闸门要记的正是这个时刻。
@@ -421,7 +421,7 @@ def fetch_company_profile(*, transport: httpx.BaseTransport | None = None,
         return False, "本机配置的账号服务地址不能用，本厂资料没去取。"
     session = str(service.read_credential(cfg).get("session_token") or "")
     if not session:
-        return False, "这台机器没有留着登录会话，本厂资料没去取。请到设置页「账号与权限」重新登录。"
+        return False, "这台机器没有留着登录会话，本厂资料没去取。"
     try:
         timeout = min(float(cfg.get("timeout_s") or timeout_s), float(timeout_s))
     except (TypeError, ValueError):
@@ -433,9 +433,9 @@ def fetch_company_profile(*, transport: httpx.BaseTransport | None = None,
         print(f"[provision] 取本厂资料网络异常: {exc!r}", file=sys.stderr, flush=True)
         return False, "连不上公司服务器，本厂资料这次没取到。"
     if fr.status_code in (401, 403):
-        return False, "登录已经过期了，本厂资料没取到。请到设置页「账号与权限」重新登录。"
+        return False, "公司账号的登录已经过期了，本厂资料没取到。"
     if fr.status_code == 404:
-        return False, "公司服务器上还没有放本厂资料，请联系管理员。"
+        return False, "公司服务器上还没有放本厂资料。"
     if fr.status_code != 200:
         return False, f"取本厂资料失败（服务器返回 {fr.status_code}）。"
     parsed, why = validate_company_yaml(fr.text)
@@ -448,7 +448,7 @@ def fetch_company_profile(*, transport: httpx.BaseTransport | None = None,
         install_private_file(fr.text, TARGET_NAME)
     except OSError as exc:
         print(f"[provision] 本厂资料落盘失败: {exc!r}", file=sys.stderr, flush=True)
-        return False, "本厂资料写不进本机数据盘，请检查磁盘后重试。"
+        return False, "本厂资料写不进本机数据盘。"
     return True, ""
 
 
@@ -457,16 +457,16 @@ def _accept_auth(parsed: dict, gls1: str) -> tuple[bool, str]:
     from bll.auth.tokens import verify_gls1
 
     if not gls1:
-        return False, "这个账号没有本系统的使用权限（服务器没有下发离线令牌），请联系管理员。"
+        return False, "这个账号没有本系统的使用权限（服务器没有下发离线令牌）。"
     claims = verify_gls1(str(parsed.get("cloud_secret") or ""), gls1)
     if claims is None:
-        return False, ("下发的验签密钥与这个账号的令牌对不上，整份配置已拒收"
-                       "——多半是服务器上把别家公司的账号配置放错了目录，请联系管理员核对名册。")
+        return False, ("下发的验签密钥与这个账号的令牌对不上，整份配置已拒收，"
+                       "多半是服务器上把别家公司的账号配置放错了目录。")
     want = str(parsed.get("server_id") or "").strip()
     got = str(claims.get("server_id") or "").strip()
     # 判据与 save_session / login / current_identity 逐字相同（`want and want != got`）：
     # 令牌里没有 s 而配置写了公司，这里就得拒——否则 auth.yaml 已经落盘了，save_session 才抛
     if want and want != got:
         return False, (f"下发的配置写的是公司「{want}」，而这个账号属于「{got or '未提供'}」，"
-                       "整份配置已拒收——请联系管理员核对名册。")
+                       "整份配置已拒收。")
     return True, ""

@@ -269,11 +269,12 @@ def test_two_different_notes_give_nothing(tmp_path):
     assert "1:5" in found.say and "1:10" in found.say
 
 
-def test_no_note_means_no_scale_and_says_how_to_cope(tmp_path):
+def test_no_note_means_no_scale_and_says_what_the_units_are(tmp_path):
     src = _drawing_pdf(tmp_path / "d.pdf", note=None)
     found = pdf_scale.recover_scale(src)
     assert found.source == "none" and found.mm_per_pt is None
-    assert "缩放" in found.say
+    # 2026-09-28 铁律 12：说清没定比例、单位是什么，不接「在 CAD 里按已知尺寸缩放」那句下一步
+    assert "没法定比例" in found.say and "1 个 PDF 点" in found.say and "缩放" not in found.say
 
 
 def test_full_width_colon_and_slash_are_both_read():

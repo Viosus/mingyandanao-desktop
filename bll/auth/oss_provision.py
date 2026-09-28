@@ -44,10 +44,10 @@ def validate_oss_yaml(text: str) -> tuple[dict | None, str]:
         return None, "服务器下发的云存储配置是关闭状态（enabled: false），不像正式配置，已拒收。"
     ok, why = parsed.is_ready()
     if not ok:
-        # is_ready 的文案是给本机看的；这里换成「下发被拒」的口吻，并点明去找管理员
+        # is_ready 的文案是给本机看的；这里换成「下发被拒」的口吻
         if "endpoint" in why:
             return None, ("下发的云存储 endpoint 不在授权名单里（只允许阿里云 OSS 的地域域名），"
-                          "整份配置已拒收——请联系管理员核对服务器上的配置。")
+                          "整份配置已拒收。")
         return None, f"下发的云存储配置不完整：{why} 已拒收。"
     if not _PREFIX_RE.match(parsed.key_prefix):
         return None, f"下发的对象键前缀「{parsed.key_prefix}」含不允许的字符，已拒收。"
@@ -71,7 +71,7 @@ def connect_object_storage(username: str, password: str,
     ok, said, cfg, backed = fetch_private_file(
         username, password, remote_path=_FETCH_PATH, target_name=TARGET_NAME,
         validator=validate_oss_yaml, what="云存储配置",
-        missing_hint="服务器上还没有放云存储配置，请联系管理员。",
+        missing_hint="服务器上还没有放云存储配置。",
         transport=transport)
     if not ok:
         return False, said

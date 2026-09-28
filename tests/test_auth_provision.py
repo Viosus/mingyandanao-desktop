@@ -223,7 +223,8 @@ def test_without_auth_yaml_the_rest_is_not_even_tried(home):
     """auth.yaml 取不到就停：后面三份「是不是本公司那一份」没法确认。"""
     transport, seen = _bundle_transport(missing=("/erpf-private/auth.yaml",))
     ok, lines, _sid = login_and_provision("zhang3", "pw", transport=transport)
-    assert not ok and any("管理员" in line for line in lines)
+    assert not ok and any("绑定公司" in line for line in lines)
+    assert not any("联系管理员" in line for line in lines)        # 2026-09-28 铁律 12：只说原因
     assert "/erpf-private/db.yaml" not in seen
 
 
@@ -234,7 +235,8 @@ def test_one_missing_piece_does_not_sink_the_others(home, monkeypatch):
     transport, _seen = _bundle_transport(missing=("/erpf-private/db.yaml",))
     ok, lines, _sid = login_and_provision("zhang3", "pw", transport=transport)
     assert ok
-    assert any("公司数据库" in line and "管理员" in line for line in lines)
+    assert any("公司数据库" in line and "还没有这一份" in line for line in lines)
+    assert not any("联系管理员" in line for line in lines)        # 2026-09-28 铁律 12：只说原因
     assert (home / "config" / "oss.yaml").is_file()
 
 

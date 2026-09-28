@@ -130,36 +130,42 @@ def test_settings_apply_params_locates_group() -> None:
     assert "没有" in said and "外观" in said            # 如实说，并列出有哪些
 
 
-def test_about_page_keeps_data_policy_visible() -> None:
-    """从设置页挪过来的数据口径声明必须在关于页一直看得见（公司留档惯例）。"""
+def test_about_page_lists_facts_not_the_data_policy() -> None:
+    """关于页只摆事实：版本、CAD 通道现状、库、文档。
+
+    原先这里锁的是「数据口径声明必须一直看得见（公司留档惯例）」——2026-09-28 铁律 12 用户拍板
+    「不管有没有用，全部都删掉」推翻了：那几句是口径说明、不是这台机器的状态。口径本身仍在
+    CLAUDE.md「数据口径」与 config/llm.example.yaml 头部，这里只锁界面上不再摆。"""
     from PySide6.QtWidgets import QLabel
 
     from activity.about_activity import AboutActivity
+    from bll.version import VERSION
 
     page = AboutActivity()
     page.refresh()
     texts = " ".join(
         w.text() for w in page.findChildren(QLabel) if w.text())
-    assert "2026-08-26" in texts and "拍板授权" in texts
-    assert "dashscope" in texts and "DeepSeek" in texts
-    assert "不入库" in texts and "不进安装包" in texts
-    # 视觉识别与价格口径也要在
-    assert "人工逐项核对" in texts
-    assert "不含单价" in texts
-    # CAD 通道状态从设置页挪过来了
+    for gone in ("数据口径", "拍板授权", "dashscope", "不进安装包", "人工逐项核对", "不含单价",
+                 "钢化玻璃厂运营部门"):
+        assert gone not in texts, f"关于页还摆着说明「{gone}」"
+    # 事实都在：版本、CAD 通道状态、库
+    assert VERSION in texts
     assert "ODA" in texts
+    assert "数据库" in texts
 
 
 def test_settings_account_panel_states() -> None:
-    """账号面板：单机模式如实标「全功能可用」；启用鉴权未登录时价格标不可看。"""
+    """账号面板：单机模式如实标「全功能可用」；启用鉴权未登录时价格标不可看。
+
+    原先还锁着一行「下车间视图：提料分单等下车间单据一律不含价格……」——那是口径说明，不是这个账号
+    的状态，2026-09-28 铁律 12 删了（口径与代码闸门都没动，只是界面上不再摆这句）。"""
     from activity.settings_activity import SettingsActivity
 
     rows = dict(SettingsActivity._account_rows())  # noqa: SLF001
     # 开发机缺省是单机模式（config/auth.yaml 不存在 → 走 example 的 enabled:false）
     assert "单机模式" in rows["运行模式"] or "未登录" in rows["运行模式"]
-    # 下车间口径必须始终写明，与账号权限无关
-    assert "不含价格" in rows["下车间视图"]
-    assert "与账号权限无关" in rows["下车间视图"]
+    assert "单价与金额" in rows
+    assert "下车间视图" not in rows
 
 
 def test_dict_page_normalize_dict_crud(monkeypatch, tmp_path) -> None:
@@ -253,10 +259,11 @@ def test_kb_hint_starts_empty_and_only_reports_emptiness_after_refresh(monkeypat
     assert "记录库为空" in page._hint.text()  # noqa: SLF001
 
 
-def test_deliver_and_orders_start_with_empty_hints_and_a_table_tooltip(monkeypatch, tmp_path) -> None:
-    """交付页的「导出历史（登记在文件档案里的交付产物）」只剩「导出历史」，括号里那半句与
-    「双击一条记录直接打开」进表的 tooltip；资源页那两句「尚未加载…」开页不再摆着。"""
-    from PySide6.QtWidgets import QLabel
+def test_deliver_and_orders_start_with_empty_hints_and_no_explanations(monkeypatch, tmp_path) -> None:
+    """交付页的「导出历史（登记在文件档案里的交付产物）」只剩「导出历史」；括号里那半句与
+    「双击一条记录直接打开」2026-09-25 挪进表的 tooltip，2026-09-28 铁律 12 连 tooltip 也删了。
+    资源页那两句「尚未加载…」开页不再摆着。交付页空着只说事实，不再说「上面四枚按钮就是出口」。"""
+    from PySide6.QtWidgets import QLabel, QPushButton
 
     from activity.deliver_activity import DeliverActivity
     from activity.orders_activity import OrdersActivity
@@ -266,10 +273,117 @@ def test_deliver_and_orders_start_with_empty_hints_and_a_table_tooltip(monkeypat
     texts = [w.text() for w in deliver.findChildren(QLabel)]
     assert "导出历史" in texts
     assert not any("登记在文件档案里" in t or "双击一条记录" in t for t in texts), texts
-    assert "登记在文件档案里" in deliver._table.toolTip()      # noqa: SLF001
-    assert "双击一条记录" in deliver._table.toolTip()          # noqa: SLF001
+    assert deliver._table.toolTip() == ""                      # noqa: SLF001
+    assert not any(b.toolTip() for b in deliver.findChildren(QPushButton))
+    assert "看导出落点" not in [b.text() for b in deliver.findChildren(QPushButton)], \
+        "只为指路的键（跳设置页「高级」）删掉了"
     assert deliver._hint.text() == ""                          # noqa: SLF001
+    monkeypatch.setattr("bll.exports.export_root", lambda: tmp_path)
+    deliver.refresh()
+    assert deliver._hint.text() == "没有导出记录。"             # noqa: SLF001
 
     orders = OrdersActivity()
     texts = [w.text() for w in orders.findChildren(QLabel)]
     assert not any("尚未加载" in t for t in texts), texts
+
+
+def test_knowledge_and_settings_pages_open_without_explanations(monkeypatch, tmp_path) -> None:
+    """2026-09-28 铁律 12：记录库、词典四个页签、设置、Excel 编辑页开页时一句说明都不摆——
+    提示行空着、占位只是字段名（不举例、不带标点）、图标键的悬停就是它的名字、带字的键不挂悬停。"""
+    from PySide6.QtWidgets import QLabel, QLineEdit, QPlainTextEdit, QPushButton
+
+    from activity.dict_activity import DictActivity
+    from activity.excel_activity import ExcelActivity
+    from activity.kb_activity import KbActivity
+    from activity.settings_activity import SettingsActivity
+    from ui.widgets.line_icons import IconButton
+
+    _use_temp_db(monkeypatch, tmp_path, "no_hints.db")
+    kb, dct, st, xl = KbActivity(), DictActivity(), SettingsActivity(), ExcelActivity()
+    for hint in (kb._hint, dct._r_hint, dct._s_hint, dct._p_hint, dct._d_hint,   # noqa: SLF001
+                 dct._r_slots, dct._s_body, st._hint, st._provision_hint, xl._hint):  # noqa: SLF001
+        assert hint.text() == "", hint.text()
+    for page in (kb, dct, st, xl):
+        for edit in page.findChildren(QLineEdit) + page.findChildren(QPlainTextEdit):
+            ph = edit.placeholderText()
+            assert len(ph) <= 8 and not any(m in ph for m in "，。；：,.;:（）()…"), ph
+        for btn in page.findChildren(QPushButton):
+            if isinstance(btn, IconButton):
+                assert btn.toolTip() == btn.accessibleName() and "：" not in btn.toolTip(), btn.toolTip()
+            else:
+                assert btn.toolTip() == "", (btn.text(), btn.toolTip())
+        for lab in page.findChildren(QLabel):
+            assert "点「" not in lab.text() and "请" not in lab.text(), lab.text()
+
+
+# ---------------------------------------------------------------- 2026-09-28 复核：空着的那句事实不许过期
+
+def test_kb_hint_tells_a_keyword_miss_from_an_empty_library(monkeypatch, tmp_path) -> None:
+    """带着关键词没检索到时说的是检索的结果，不是「记录库为空」（库里明明有，那是假话，铁律 3）；
+    检索到的条数也不冒充全库的条数。"""
+    from activity.kb_activity import KbActivity
+
+    _use_temp_db(monkeypatch, tmp_path, "kb_kw.db")
+    page = KbActivity()
+    page.refresh()
+    assert page._hint.text() == "记录库为空。"                                    # noqa: SLF001
+    page._title.setText("客户带料单怎么开")                                        # noqa: SLF001
+    page._body.setPlainText("玻璃由客户提供时，工艺流程去掉切割。")                 # noqa: SLF001
+    page._save()                                                                 # noqa: SLF001
+    assert len(page._rows) == 1                                                  # noqa: SLF001
+
+    page._search.setText("绝对找不到的词xyz")                                     # noqa: SLF001
+    page.refresh()
+    assert page._rows == []                                                      # noqa: SLF001
+    assert page._hint.text() == "没有标题或正文含「绝对找不到的词xyz」的记录。"     # noqa: SLF001
+    page._search.setText("带料")                                                  # noqa: SLF001
+    page.refresh()
+    assert page._hint.text() == "标题或正文含「带料」的记录共 1 条。"              # noqa: SLF001
+    page._search.setText("")                                                     # noqa: SLF001
+    page.refresh()
+    assert page._hint.text() == "共 1 条记录。"                                   # noqa: SLF001
+
+
+def test_deliver_empty_fact_goes_away_once_an_export_is_listed(monkeypatch, tmp_path) -> None:
+    """「没有导出记录」只在真没有时挂着：有了一条导出记录，下一回刷新就收回（原先只写不收，
+    表里一行、底下还写着「没有导出记录」）。开库失败那句在库好了之后同样收回；
+    那一行上是动作的结果时不碰它（同报价页 `_NO_ORDERS`）。"""
+    from activity.deliver_activity import _NO_EXPORTS, DeliverActivity
+    from bll.store import db as db_mod
+    from bll.store.dbapi import DbUnavailable
+
+    db_path = _use_temp_db(monkeypatch, tmp_path, "deliver_stale.db")
+    monkeypatch.setattr("bll.exports.export_root", lambda: tmp_path)
+    page = DeliverActivity()
+    page.refresh()
+    assert page._table.rowCount() == 0 and page._hint.text() == _NO_EXPORTS     # noqa: SLF001
+
+    conn = db_mod.connect(db_path)
+    try:
+        conn.execute("INSERT INTO files(sha256, src_path, kind, doc_kind) VALUES(?,?,?,?)",
+                     ("e1", str(tmp_path / "提料分单.xlsx"), "export_xlsx", "export"))
+        conn.commit()
+    finally:
+        conn.close()
+    page.refresh()
+    assert page._table.rowCount() == 1 and page._hint.text() == ""              # noqa: SLF001
+
+    reason = "这台机器还没登录过公司账号。"
+    good = db_mod.connect
+    state = {"down": True}
+
+    def connect(p=None):
+        if state["down"]:
+            raise DbUnavailable(reason)
+        return good(p)
+
+    monkeypatch.setattr(db_mod, "connect", connect)
+    page.refresh()
+    assert reason in page._hint.text()                                           # noqa: SLF001
+    state["down"] = False
+    page.refresh()
+    assert page._table.rowCount() == 1 and page._hint.text() == ""              # noqa: SLF001
+
+    page._hint.setText("已导出生产任务单:x.xlsx")                                  # noqa: SLF001
+    page.refresh()
+    assert page._hint.text() == "已导出生产任务单:x.xlsx"                          # noqa: SLF001

@@ -8,30 +8,26 @@
 - 动作行上多一颗「重新生成复盘」，**只在已复盘 / 复盘失败、不是笔记、录音已在云端的场摆出来**
   （判据 `can_rerun`）；点了只发 `rerun_requested`，先问一句、在线程里跑、超时怎么说都归页面。
   服务器不拦「录音超时已停」的场，但放开就会把手机上没传完的块作废，所以闸在这里（与播放同一条理由）。
-- 凡是指向这颗键的话（纪要没生成、复盘失败、复盘内容缺失）**只在这颗键摆出来、而且按得动时才说**；笔记、
-  只存手机的场上没有这颗键，那几句照旧指去手机上操作——不许指向一颗界面上并不存在的键（「措辞不同，指路必须一致」）。
-- 页面跑重新生成的那一两分钟里调 `set_rerun_busy(True)`：键灰着、悬停说正在生成，别让人连点；失败那一块、
-  「纪要没生成」那句与「复盘内容缺失」那条同时改说「正在重新生成，跑完这里会跟着更新」，不再叫人去点那颗灰着的键
-  （2026-09-27 S7 三次复核 #211 / #206：原先只有按住时换说法，跑着的那一两分钟里照旧指向灰键）。
+- 2026-09-28 铁律 12：纪要没生成、复盘失败、复盘内容缺失那三处**一律不再指路**（原先指向这颗键、
+  或者指去手机上操作），只说事实；键灰着不说为什么。
+- 页面跑重新生成的那一两分钟里调 `set_rerun_busy(True)`：键灰着，别让人连点；那三处末尾多一句进度
+  `RERUN_BUSY_LINE`（「正在重新生成复盘。」）。
 - 超时之后页面「不确定成没成」、按住那几分钟时调 `set_rerun_held(True)`（2026-09-27 复核 #2）：键照样灰着，
-  悬停改说「上一次没回话、可能还在跑、过几分钟刷新」；那三处也改说这个。按住比「正在生成」优先
-  （按住那几分钟里两个都举着）。两个名单进出时，摆着的这一场的复盘 / 纲要页签当场重摆（页签与滚动不动）。
-- 「复盘内容缺失」那条（已复盘、服务器没给复盘）同样按这几种换（2026-09-27 复核 #127）：键摆着能点时用手机端
-  原话「可以重新生成一次」；跑着、按住时改说为什么；没有那颗键（只存手机的场）时指去手机上，不说「可以重新生成」。
+  那三处末尾改说 `RERUN_HELD_LINE`（「上一次重新生成服务器没回话，可能还在跑。」——这是事实，防的是同一场
+  跑两轮；闸在页面与这颗灰键上，不在这句话上）。按住比「正在生成」优先（按住那几分钟里两个都举着）。
+  两个名单进出时，摆着的这一场的复盘 / 纲要页签当场重摆（页签与滚动不动）。
 
 导入的场（mode=imported：从这台电脑上传的录音，也有手机上导入的文件与通话录音）
 --------------------------------------------------------------------------------
 - 这种场没有「手机上的块」：整份录音一次传上来，传完自动提交生成复盘。没提交就会停在「录音中」，
-  所以「录音中」的导入场也摆「生成复盘」（云端收到录音才可点），说明条不说「录音块在手机上、要补传」
-  那句，改说云端收没收到录音、下一步点哪里。
-- **云端没收到录音时不说原因**（2026-09-27 第二轮 S7 复核 #8）：手机上导入的由手机在后台传，
-  还在传、等网络重试都是这个样子，电脑这边分不出「还在传」与「上传中途断了」。所以那句话两条路都说
-  （手机上的等它传完或点「重试上传」；从这台电脑传断了的删掉重传）。停在「录音中」的那条说明条用浅色
-  不用警示色（录音超时已停的照旧用警示色：那是服务器真把它停了，复核 #120）。
-- 正在从这台电脑上传的那一场（`set_uploading`）：徽章写「上传中」，说明条换成「传完会自动提交」，
+  所以「录音中」的导入场也摆「生成复盘」（云端收到录音才可点），说明条只说事实：停在录音中、
+  云端收没收到录音（2026-09-28 铁律 12：原先还说下一步点哪里、手机上怎么办，删掉）。
+- **云端没收到录音时不说原因**（2026-09-27 第二轮 S7 复核 #8）：电脑这边分不出「还在传」与「上传中途断了」。
+  停在「录音中」的那条说明条用浅色不用警示色（录音超时已停的照旧用警示色：那是服务器真把它停了，复核 #120）。
+- 正在从这台电脑上传的那一场（`set_uploading`）：徽章写「上传中」，说明条是 `UPLOADING_LINE`，
   生成 / 播放 / 删除灰着，抬头的「关联客户」「本场信息」也灰着（点了页面只会回一句「还在上传」，
   复核 #38）。人按了「停止」、还没收完的那几秒（`set_uploading(..., stopping=)`，2026-09-27 复核 #210）：
-  说明条改说「正在停止上传、会删掉这场，不会提交生成复盘」，那几颗灰键的悬停也改说停止，不再说「传完」。
+  说明条改说 `STOPPING_LINE`（「正在停止上传，这场会被删掉」）。
 
 页签
 ----
@@ -51,7 +47,8 @@
 - 服务器给的自由文本（纪要、复盘、摘要、原话、失败原因、文件名）**一律先过 `present.plain()`**，
   摆的标签一律 `Qt.TextFormat.PlainText`（`_flow` / `_label` 两个入口里设好了，别绕开它们新建 QLabel）；
 - 缺值写「未提供」，不编数；
-- 置灰的键都挂 tooltip 说清为什么；
+- 灰着的键不说为什么；只有图标的键（播放、复制）悬停与读屏名就是名字；副标题、「怎么用」的说明一律不摆
+  （2026-09-28 铁律 12，取代原先「置灰的键都挂 tooltip 说清为什么」）；
 - 纯界面：一切动作只发信号，由页面（`activity/meetings_activity.py`）在线程里跟服务器打交道。
 """
 
@@ -77,11 +74,9 @@ from bll.widgets.theme import T
 from ui.styles.loader import refresh_style, set_btn_role
 from ui.widgets.brain.status_chip import StatusChip
 from ui.widgets.brain.visit_list import (
-    STOPPING_NOTE,
-    STOPPING_TIP,
+    STOPPING_LINE,
     UPLOADING_LABEL,
-    UPLOADING_NOTE,
-    UPLOADING_TIP,
+    UPLOADING_LINE,
     TagFlow,
     is_note,
     play_block_reason,
@@ -92,56 +87,58 @@ from ui.widgets.segmented_tabs import SegmentedTabs
 
 # ── 这一版电脑端的说法（与手机端不同的几处，理由见文件头） ─────────────────────
 
-#: 动作行上的字
+#: 动作行上的字（播放、复制是图标键：这两个字就是它们的悬停与读屏名）
 PLAY_LABEL = "播放录音"
 COPY_LABEL = "复制纪要"
 FINISH_LABEL = "生成复盘"
 DELETE_LABEL = "删除这场录音"
 INFO_LABEL = "本场信息"
-INFO_TIP = "客户、联系人、目的、对话性质、存放位置都在这里改"
-PLAY_TIP = "播放录音：先把录音下载到本机，再用电脑上的播放器打开"
-COPY_TIP = "复制纪要：把这场的纪要复制到剪贴板（纯文字，能直接贴进微信）"
-#: 「生成复盘」的说明：一生成，手机上没传完的录音就再也传不上来了（第二轮复核 C3，点了还会再问一句）
-FINISH_TIP = "让服务器转写这段录音、整理复盘，通常几分钟；先确认手机上这场的录音都传完了"
-FINISH_NO_AUDIO = "云端还没有这场的录音，要在手机上补传后才能生成复盘"
-DELETE_TIP = "录音原件会被真删、找不回来；转写与复盘会留着"
-#: 「重新生成复盘」那颗键（2026-09-27 S7）：字、能点时的说明、页面跑着时的说明
+#: 「重新生成复盘」那颗键（2026-09-27 S7）
 RERUN_LABEL = "重新生成复盘"
-RERUN_TIP = "会让服务器重新跑一遍 AI 复盘，大约一两分钟"
-RERUN_BUSY_TIP = "正在重新生成复盘……"
-#: 页面按住那几分钟（`set_rerun_held`，复核 #2）：键的悬停，与失败那一块 / 纪要没生成那句 / 复盘内容缺失那条的最后一行
-#: （这时那颗键灰着，不能再说「点上面的键」）。意思与页面的 `RERUN_MAYBE_RUNNING` 一致
-RERUN_HELD_TIP = "上一次重新生成服务器没回话，可能还在跑，先别再点；过几分钟点「刷新」再看"
-RERUN_HELD_HINT = "上一次重新生成服务器没回话，可能还在跑；过几分钟点「刷新」看复盘有没有换新。"
-#: 页面正在跑的那一两分钟（`set_rerun_busy`，复核 #211）：那三处的最后一行（键灰着，不能再说「点上面的键」）
-RERUN_BUSY_HINT = "正在重新生成复盘，大约一两分钟，跑完这里会跟着更新。"
-#: 复盘失败那一块的最后一行：有那颗键时指向它；笔记、只存手机的场没有那颗键，照旧指去手机上
-FAILED_RERUN_HINT = "要重来，点上面的「重新生成复盘」。"
-NOTE_RERUN_ON_PHONE = "笔记的重新整理这一版电脑上还没做，要重来请在手机上点「重新生成」。"
-LOCAL_RERUN_ON_PHONE = "这场录音只在录音的手机上，电脑上重新生成不了，要重来请在手机上操作。"
-#: 纪要没生成、又没有那颗键时（只存手机的场）：`present.MINUTES_MISSING` 指向那颗键，这里不能用它
-MINUTES_MISSING_ON_PHONE = "这场还没生成纪要。" + LOCAL_RERUN_ON_PHONE
-#: 「复盘内容缺失」那条的前半句（= `present.DEBRIEF_MISSING_NOTE` 去掉末尾「可以重新生成一次。」，用例钉着两边一致）。
-#: 后半句按有没有那颗键、在不在跑、按没按住换（`_debrief_missing_text`，复核 #127 / #211）
+#: 页面按住那几分钟（`set_rerun_held`，复核 #2）与正在跑的那一两分钟（`set_rerun_busy`，复核 #211）：
+#: 失败那一块 / 纪要没生成那句 / 复盘内容缺失那条的最后一行（事实，不接「过几分钟点刷新」这种下一步，铁律 12）
+RERUN_HELD_LINE = "上一次重新生成服务器没回话，可能还在跑。"
+RERUN_BUSY_LINE = "正在重新生成复盘。"
+#: 纪要没生成（已复盘、服务器没给纪要）
+MINUTES_MISSING_TEXT = "这场还没生成纪要。"
+#: 「复盘内容缺失」那条（= `present.DEBRIEF_MISSING_NOTE` 去掉末尾「可以重新生成一次。」那句下一步）
 DEBRIEF_MISSING_HEAD = "这条记录标记为已复盘，但服务器没有返回复盘内容，纪要与复盘点评都展示不了。"
-#: 导入的场停在「录音中」/「录音超时已停」时那一条说明与「生成复盘」的悬停。
-#: 云端没收到录音时**不说原因**：手机上导入的（文件、通话录音）由手机在后台传，还在传、等网络重试
-#: 都是这个样子，电脑这边分不出「还在传」与「断了」（2026-09-27 复核 #8），两条路都说给人听
-IMPORTED_HAS_AUDIO_TAIL = "云端已经收到录音，点上面的「生成复盘」就行。"
-IMPORTED_NO_AUDIO_TAIL = ("云端还没收到录音：在手机上导入的，手机可能还在上传，等它传完（或在手机上点「重试上传」）；"
-                          "从这台电脑上传、中途断了的，可以删掉这场后重新上传。")
-IMPORTED_STUCK_NOTE = "这条导入的录音还停在「录音中」，没有提交生成复盘。" + IMPORTED_HAS_AUDIO_TAIL
-IMPORTED_STUCK_NO_AUDIO = "这条导入的录音还停在「录音中」，" + IMPORTED_NO_AUDIO_TAIL
-IMPORTED_FINISH_TIP = "把已经传上来的录音交给服务器转写、生成复盘，通常几分钟"
-#: 导入的场、云端还没录音时「生成复盘」的悬停：不提状态（「录音超时已停」的场上说「还停在录音中」就自相矛盾）
-IMPORTED_FINISH_NO_AUDIO = "云端还没收到这场的录音，收到后才能生成复盘"
-STOPPED_CAN_FINISH = ("云端有这场的录音。先在手机上确认这场的录音都传完了，再点上面的「生成复盘」；"
-                      "手机上还有没传完的，直接在手机上点「补传本机录音并生成复盘」。")
-NOTE_DRAFT_NOTE = "这条笔记还没整理：要在手机上点「整理这条笔记」，AI 会起主题、提待办。"
-#: 成交信号的副标：手机端写「点时间回听原话」，电脑版的时间不能点
-SIGNALS_SUBTITLE = "只列这场谈到了哪些成交要件，不打分、不算概率；时间是录音里的位置，回听请点上面的「播放录音」图标。"
+#: 复盘失败、服务器没给原因（`present.FAILED_NO_REASON` 带着「请稍后重试」，这里只说事实；页面也用这一句）
+FAILED_NO_REASON_TEXT = "服务器没有说明原因。"
+#: 状态说明条（事实；2026-09-28 铁律 12 起不接下一步——原先那几句都带「点上面的…」「在手机上…」）
+UPLOADING_BAR = UPLOADING_LINE + "。"
+LOCAL_ONLY_TEXT = "这场录音只存在手机上，还没上传。"
+TRANSCRIBING_TEXT = "AI 正在转写并整理复盘。"
+NOTE_TRANSCRIBING_TEXT = "AI 正在整理这条笔记。"
+NOTE_DRAFT_TEXT = "这条笔记还没整理。"
+RECORDING_STUCK_TEXT = "这条记录还停在录音中，没有提交生成复盘。"
+IMPORTED_STUCK_TEXT = "这条导入的录音还停在「录音中」，没有提交生成复盘。"
+#: 云端收没收到录音（接在「停在录音中」「超时已停」后面）
+HAS_AUDIO_TEXT = "云端有这场的录音。"
+NO_AUDIO_TEXT = "云端还没有这场的录音。"
+#: 说话人角色那一行（数据的来历；`present.SPEAKER_INFERRED_NOTE` 多一句「仅供参考」，不上屏）
+SPEAKER_INFERRED_TEXT = "说话人角色由 AI 推断"
+#: 纪要里「定下的事」那一小节的名字（`present.MINUTES_DECISIONS_TITLE` 带着括号里的用法「原话，可回听」，
+#: 铁律 12：名字不带括号里的用法）
+DECISIONS_TITLE = "定下的事"
+#: 服务器跳过订单核对（本场没谈明细）时那一节的名字：只留事实（`present.ORDER_CHECK_SKIPPED_TITLE`
+#: 括号里还接「仅供参考」）
+ORDER_CHECK_SKIPPED_TEXT = present.ORDER_CHECK_TITLE + "（本场未谈明细）"
+#: 复盘一节缺料、服务器没说缺什么时那一行（`present.DEBRIEF_MISSING_UNSPECIFIED` 后半句「内容仅供参考」不上屏）
+DEBRIEF_SECTION_INCOMPLETE = "这一节资料不全。"
+
+
+def note_line(note: str) -> str:
+    """高亮时刻 / 定下的事那一行下面的小字：没对上原话时只说数据的来历「AI 整理，未对上原话」
+    （`present.HIGHLIGHT_NOT_VERBATIM_NOTE` 后面还接「请回听核实」，是下一步，铁律 12）。"""
+    note = str(note or "")
+    return present.NOT_VERBATIM_NOTE if note.startswith(present.NOT_VERBATIM_NOTE) else note
+
+
+def section_missing_line(text: str) -> str:
+    """复盘一节缺料那一行：「资料不全：…」原样；服务器没说缺什么时换成 `DEBRIEF_SECTION_INCOMPLETE`。"""
+    return DEBRIEF_SECTION_INCOMPLETE if text == present.DEBRIEF_MISSING_UNSPECIFIED else text
 NOTE_TODOS_TITLE = "待办"
-NOTE_TODOS_INTRO = "AI 从笔记里提的和你自己加的都在这里；勾掉的重新整理也不会弹回来。"
 ALERTS_TITLE = "过程提醒"
 PRECHECK_TITLE = "录单前检查"
 ITEMS_TITLE = "玻璃明细"
@@ -149,8 +146,7 @@ CHAPTERS_TITLE = "本场章节"
 TRANSCRIPT_TITLE = "转写全文"
 NOTE_TEXT_TITLE = "笔记原文"
 ATTACHMENTS_TITLE = "补充资料"
-ATTACHMENTS_INTRO = "手机上传的补充资料（料单、图纸、合同、微信文字等），这里只读；要添加请在手机上传。"
-ATTACHMENTS_EMPTY = "这场还没有补充资料。要添加请在手机上传。"
+ATTACHMENTS_EMPTY = "这场没有补充资料。"
 SUMMARY_EMPTY = "本场未生成要点"
 CHILD_CALL_LINK = "查看这通电话的复盘"
 BACK_TO_PARENT = "回到现场那场"
@@ -221,6 +217,11 @@ def normalize_tab(tab: Any, m: Any = None) -> str:
     elif key == "note":
         key = "review"
     return key
+
+
+def call_breaks_text(n: int) -> str:
+    """详情页头上那句（有来电打断时）：只说事实（`present.call_breaks_note` 接着「位置见转写全文」）。"""
+    return f"录音中有 {n} 通来电或语音通话，通话内容没有录下。"
 
 
 def _flow(text: str, name: str = "visitBody", *, selectable: bool = True) -> FlowLabel:
@@ -373,11 +374,11 @@ class VisitDetail(QWidget):
         row = QHBoxLayout(actions)
         row.setContentsMargins(0, T.px(2), 0, T.px(2))
         row.setSpacing(T.px(8))
-        # 播放 / 复制 2026-09-26 起是图标键（三角 / 两张纸），读屏名仍是「播放录音」「复制纪要」；
-        # 悬停提示按状态换（`_sync_actions`）：能点时说干什么，置灰时说为什么
-        self._btn_play = IconButton("play", PLAY_TIP, label=PLAY_LABEL)
+        # 播放 / 复制 2026-09-26 起是图标键（三角 / 两张纸）：悬停与读屏名都是「播放录音」「复制纪要」，
+        # 灰着也不换（铁律 12）
+        self._btn_play = IconButton("play", label=PLAY_LABEL)
         self._btn_play.clicked.connect(self.play_requested)
-        self._btn_copy = IconButton("copy", COPY_TIP, label=COPY_LABEL)
+        self._btn_copy = IconButton("copy", label=COPY_LABEL)
         self._btn_copy.clicked.connect(self.copy_minutes_requested)
         self._btn_finish = QPushButton(FINISH_LABEL)
         set_btn_role(self._btn_finish, "primary")
@@ -385,12 +386,10 @@ class VisitDetail(QWidget):
         self._btn_rerun = QPushButton(RERUN_LABEL)
         self._btn_rerun.setObjectName("visitRerunBtn")
         set_btn_role(self._btn_rerun, "outline")
-        self._btn_rerun.setToolTip(RERUN_TIP)
         self._btn_rerun.clicked.connect(self.rerun_requested)
         self._btn_delete = QPushButton(DELETE_LABEL)
         self._btn_delete.setObjectName("visitDeleteBtn")
         set_btn_role(self._btn_delete, "muted")
-        self._btn_delete.setToolTip(DELETE_TIP)
         self._btn_delete.clicked.connect(self.delete_requested)
         for b in (self._btn_play, self._btn_copy, self._btn_finish, self._btn_rerun):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -604,9 +603,9 @@ class VisitDetail(QWidget):
         elif _s(_get(m, "segment_kind")) == "phone":
             self._head_v.addWidget(_flow(present.PHONE_RECORDING_NOTE, "visitDetailNote"))
         elif breaks:
-            self._head_v.addWidget(_flow(present.call_breaks_note(len(breaks)), "visitWarnText"))
+            self._head_v.addWidget(_flow(call_breaks_text(len(breaks)), "visitWarnText"))
 
-        # 正在从这台电脑上传的那一场：页面对它的写操作一律回「还在上传」，这两颗先灰着说清楚（复核 #38）；
+        # 正在从这台电脑上传的那一场：页面对它的写操作一律回「还在上传」，这两颗先灰着（复核 #38；灰着不说为什么）；
         # `set_uploading` 进出名单时重摆抬头，传完就放开
         uploading = self.is_uploading()
         if _get(m, "customer_id") is None:
@@ -616,7 +615,6 @@ class VisitDetail(QWidget):
             link.clicked.connect(self.link_customer)
             if uploading:
                 link.setEnabled(False)
-                link.setToolTip(self._upload_tip())
             row.addWidget(link, 0, Qt.AlignmentFlag.AlignVCenter)
             self._head_v.addLayout(row)
 
@@ -628,7 +626,6 @@ class VisitDetail(QWidget):
         row = QHBoxLayout()
         row.addWidget(_flow(present.plain(summary), "visitDetailSummary"), 1)
         info = _link(INFO_LABEL)
-        info.setToolTip(self._upload_tip() if uploading else INFO_TIP)
         info.setEnabled(not uploading)
         info.clicked.connect(self.info_requested)
         row.addWidget(info, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -657,13 +654,9 @@ class VisitDetail(QWidget):
         local = _s(_get(m, "share_state")) == "local"
         imported = is_imported(m)
         uploading = self.is_uploading()
-        why = self._upload_tip() if uploading else play_block_reason(m)
         self._btn_play.setVisible(not note)
-        self._btn_play.setEnabled(not why)
-        self._btn_play.setToolTip(why or PLAY_TIP)
-        ready = status == "analyzed"
-        self._btn_copy.setEnabled(ready)
-        self._btn_copy.setToolTip(COPY_TIP if ready else present.MINUTES_NOT_READY)
+        self._btn_play.setEnabled(not uploading and not play_block_reason(m))
+        self._btn_copy.setEnabled(status == "analyzed")
         # 「生成复盘」：超时被停的场；导入的场停在「录音中」也给（整份一次传上来，没有手机上的块；
         # 云端收到录音才能点）
         show_finish = not note and not local and (
@@ -671,24 +664,13 @@ class VisitDetail(QWidget):
         self._btn_finish.setVisible(show_finish)
         has_audio = _get(m, "has_audio") is True
         self._btn_finish.setEnabled(show_finish and has_audio and not uploading)
-        if uploading:
-            self._btn_finish.setToolTip(self._upload_tip())
-        elif imported:
-            self._btn_finish.setToolTip(IMPORTED_FINISH_TIP if has_audio else IMPORTED_FINISH_NO_AUDIO)
-        else:
-            self._btn_finish.setToolTip(FINISH_TIP if has_audio else FINISH_NO_AUDIO)
         self._btn_rerun.setVisible(can_rerun(m))
         self._sync_rerun_busy()
         self._btn_delete.setEnabled(not uploading)
-        self._btn_delete.setToolTip(self._upload_tip() if uploading else DELETE_TIP)
 
     def _sync_rerun_busy(self) -> None:
-        """「重新生成复盘」能不能点、悬停说什么：页面正在跑这一场时灰着说「正在生成」；
-        「不确定成没成」按住的那几分钟灰着说为什么（按住优先：那几分钟里 busy 也举着）。"""
-        busy = self.is_rerun_busy()
-        held = self.is_rerun_held()
-        self._btn_rerun.setEnabled(not (busy or held))
-        self._btn_rerun.setToolTip(RERUN_HELD_TIP if held else RERUN_BUSY_TIP if busy else RERUN_TIP)
+        """「重新生成复盘」能不能点：页面正在跑这一场、或「不确定成没成」按住的那几分钟里灰着（不说为什么）。"""
+        self._btn_rerun.setEnabled(not (self.is_rerun_busy() or self.is_rerun_held()))
 
     def set_rerun_busy(self, busy: bool, mid: Optional[int] = None) -> None:
         """页面开始 / 跑完重新生成复盘时调。`mid` 不给 = 现在摆着的这一场；
@@ -745,15 +727,18 @@ class VisitDetail(QWidget):
                 and self._tab in ("review", "outline")):
             self._render_keep_scroll()
 
-    def _rerun_hint(self, fallback: str, lead: str = "") -> str:
-        """指向「重新生成复盘」的那一句（`fallback`）只在那颗键按得动时说：按住的那几分钟里改说为什么、
-        过几分钟刷新；页面正在跑的那一两分钟里改说正在生成（复核 #211）。`lead` 是换说法时接在前面的半句。"""
+    def _rerun_line(self) -> str:
+        """那三处（失败、纪要没生成、复盘内容缺失）末尾的一句进度：按住的那几分钟里说可能还在跑，
+        页面正在跑的那一两分钟里说正在生成（复核 #211）；按得动时什么都不说（不指路，铁律 12）。
+        只对摆着那颗键的场说（`can_rerun`）。"""
+        if not can_rerun(self._m):
+            return ""
         state = self._rerun_state()
         if state == "held":
-            return lead + RERUN_HELD_HINT
+            return RERUN_HELD_LINE
         if state == "busy":
-            return lead + RERUN_BUSY_HINT
-        return fallback
+            return RERUN_BUSY_LINE
+        return ""
 
     def set_uploading(self, mids: Iterable[int], stopping: Iterable[int] = ()) -> None:
         """页面交进来：哪几场的录音正从这台电脑上传；`stopping` 是其中按了「停止」、还没收完的那几场
@@ -777,10 +762,6 @@ class VisitDetail(QWidget):
         """摆着的这一场是不是按了「停止」、还没收完（复核 #210）。"""
         mid = self.mid()
         return mid is not None and mid in self._stopping
-
-    def _upload_tip(self) -> str:
-        """上传中那几颗灰键的悬停：按了停止之后不能再说「传完才能操作」（复核 #210）。"""
-        return STOPPING_TIP if self.is_stopping() else UPLOADING_TIP
 
     def head_link(self, text: str) -> Optional[QPushButton]:
         """抬头里那几颗链接样的键（「关联客户」「本场信息」「回到现场那场」）按字找；没摆就是 None。"""
@@ -807,26 +788,22 @@ class VisitDetail(QWidget):
         imported = is_imported(m)
         has_audio = _get(m, "has_audio") is True
         lines: List[Tuple[str, str]] = []
+        audio = HAS_AUDIO_TEXT if has_audio else NO_AUDIO_TEXT
         if self.is_uploading():
-            lines.append(((STOPPING_NOTE if self.is_stopping() else UPLOADING_NOTE) + "。", "info"))
+            lines.append((STOPPING_LINE + "。" if self.is_stopping() else UPLOADING_BAR, "info"))
         elif _s(_get(m, "share_state")) == "local":
-            lines.append((present.LOCAL_ONLY_NOTE, "info"))
+            lines.append((LOCAL_ONLY_TEXT, "info"))
         elif status == "transcribing":
-            lines.append((present.NOTE_TRANSCRIBING_NOTE if note else present.TRANSCRIBING_NOTE, "info"))
+            lines.append((NOTE_TRANSCRIBING_TEXT if note else TRANSCRIBING_TEXT, "info"))
         elif status in ("recording", "stopped") and note:
-            lines.append((NOTE_DRAFT_NOTE, "info"))
+            lines.append((NOTE_DRAFT_TEXT, "info"))
         elif status == "recording" and imported:
-            # 「录音块在手机上、要补传」对导入的场不对：整份是从文件传上来的，看云端收没收到。
-            # 没收到也用浅色：手机上导入的多半只是还在传，不是出了错（复核 #8）
-            lines.append((IMPORTED_STUCK_NOTE if has_audio else IMPORTED_STUCK_NO_AUDIO, "info"))
+            # 导入的场整份是从文件传上来的，看云端收没收到。没收到也用浅色：多半只是还在传（复核 #8）
+            lines.append((IMPORTED_STUCK_TEXT + audio, "info"))
         elif status == "recording":
-            lines.append((present.RECORDING_STUCK_NOTE, "info"))
+            lines.append((RECORDING_STUCK_TEXT, "info"))
         elif status == "stopped":
-            if imported:
-                tail = IMPORTED_HAS_AUDIO_TAIL if has_audio else IMPORTED_NO_AUDIO_TAIL
-            else:
-                tail = STOPPED_CAN_FINISH if has_audio else FINISH_NO_AUDIO + "。"
-            lines.append((present.STOPPED_NOTE + tail, "warn"))
+            lines.append((present.STOPPED_NOTE + audio, "warn"))
         for text, tone in lines:
             bar = _Bar(tone)
             bar.v.addWidget(_flow(text, "visitBarText"))
@@ -876,15 +853,14 @@ class VisitDetail(QWidget):
     # ------------------------------------------------------------------ 共用小件
 
     @staticmethod
-    def _section(title: str, subtitle: str = "") -> Tuple[QWidget, QVBoxLayout]:
+    def _section(title: str) -> Tuple[QWidget, QVBoxLayout]:
+        """一节：只有标题（名字）。原先还能带一行副标题说明，2026-09-28 铁律 12 删掉。"""
         box = QWidget()
         box.setObjectName("visitSection")
         v = QVBoxLayout(box)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(T.px(6))
         v.addWidget(_label(title, "visitSectionTitle"))
-        if subtitle:
-            v.addWidget(_flow(subtitle, "visitSectionNote"))
         return box, v
 
     @staticmethod
@@ -914,7 +890,7 @@ class VisitDetail(QWidget):
         line.addWidget(_flow(text, "visitBody"), 1)
         v.addLayout(line)
         if row.note:
-            v.addWidget(_flow(row.note, "visitMuted"))
+            v.addWidget(_flow(note_line(row.note), "visitMuted"))
         return w
 
     # ------------------------------------------------------------------ 复盘页签
@@ -923,13 +899,11 @@ class VisitDetail(QWidget):
         m = self._m
         bar = _Bar("error")
         bar.v.addWidget(_label("笔记整理失败" if is_note(m) else "复盘生成失败", "visitErrorTitle"))
-        reason = present.plain(_get(m, "fail_reason")) or present.FAILED_NO_REASON
+        reason = present.plain(_get(m, "fail_reason")) or FAILED_NO_REASON_TEXT
         bar.v.addWidget(_flow(reason, "visitBarText"))
-        if can_rerun(m):
-            hint = self._rerun_hint(FAILED_RERUN_HINT)
-        else:
-            hint = NOTE_RERUN_ON_PHONE if is_note(m) else LOCAL_RERUN_ON_PHONE
-        bar.v.addWidget(_flow(hint, "visitMuted"))
+        line = self._rerun_line()
+        if line:
+            bar.v.addWidget(_flow(line, "visitMuted"))
         return bar
 
     def _minutes_block(self) -> Optional[QWidget]:
@@ -939,10 +913,9 @@ class VisitDetail(QWidget):
         if minutes is None:
             if _s(_get(m, "status")) != "analyzed":
                 return None
-            # present 那句指向「重新生成复盘」：那颗键摆出来了才说它（跑着、按住的那几分钟里它灰着，改说为什么）
-            text = (self._rerun_hint(present.MINUTES_MISSING, "这场还没生成纪要。") if can_rerun(m)
-                    else MINUTES_MISSING_ON_PHONE)
-            v.addWidget(_flow(text, "visitMuted"))
+            # 只说事实；跑着、按住的那几分钟里接一句进度（`_rerun_line`）。`present.MINUTES_MISSING` 带着
+            # 「点「重新生成复盘」即可」那句指路，不用它（铁律 12）
+            v.addWidget(_flow(MINUTES_MISSING_TEXT + self._rerun_line(), "visitMuted"))
             return box
         warnings = present.warnings_of(minutes)
         topics = present.minutes_topics(minutes)
@@ -955,7 +928,7 @@ class VisitDetail(QWidget):
             if detail:
                 v.addWidget(_flow(detail, "visitBody"))
         if decisions:
-            v.addWidget(_label(present.MINUTES_DECISIONS_TITLE, "visitSubTitle"))
+            v.addWidget(_label(DECISIONS_TITLE, "visitSubTitle"))
             for row in decisions:
                 v.addWidget(self._note_row(row))
         return box
@@ -995,7 +968,7 @@ class VisitDetail(QWidget):
         rows = present.highlight_rows(_get(self._m, "highlights") or [])
         if not rows:
             return None
-        box, v = self._section(present.HIGHLIGHTS_TITLE, present.HIGHLIGHTS_SUBTITLE)
+        box, v = self._section(present.HIGHLIGHTS_TITLE)
         for row in rows:
             v.addWidget(self._note_row(row))
         return box
@@ -1004,7 +977,7 @@ class VisitDetail(QWidget):
         rows = present.signal_rows(_get(self._m, "deal_signals") or [])
         if not rows:
             return None
-        box, v = self._section(present.SIGNALS_TITLE, SIGNALS_SUBTITLE)
+        box, v = self._section(present.SIGNALS_TITLE)
         for row in rows:
             v.addWidget(self._note_row(row))
         return box
@@ -1015,8 +988,7 @@ class VisitDetail(QWidget):
         if not todos:
             return None
         note = is_note(m)
-        box, v = self._section(NOTE_TODOS_TITLE if note else present.TODOS_TITLE,
-                               NOTE_TODOS_INTRO if note else present.TODOS_INTRO)
+        box, v = self._section(NOTE_TODOS_TITLE if note else present.TODOS_TITLE)
         for card in todos:
             cid = _get(card, "id")
             row = QHBoxLayout()
@@ -1026,7 +998,6 @@ class VisitDetail(QWidget):
             box_.setChecked(_get(card, "resolved") is True)
             title = present.plain(_get(card, "title")) or "（这条待办没有标题）"
             box_.setAccessibleName(title)
-            box_.setToolTip("勾上 = 完成；勾掉的重跑复盘也不会弹回来")
             if isinstance(cid, int):
                 # 勾没勾从框上现读，不靠 clicked 带过来的那个布尔：PySide2 上带默认参数的 lambda
                 # 会接到无参的那个重载，checked 恒为 False（3.8 + PySide2 实跑抓到的）
@@ -1035,7 +1006,6 @@ class VisitDetail(QWidget):
                 self._todo_boxes[cid] = box_
             else:
                 box_.setEnabled(False)
-                box_.setToolTip("服务器没给这条待办的编号，改不了")
             row.addWidget(box_, 0, Qt.AlignmentFlag.AlignTop)
             col = QVBoxLayout()
             col.setSpacing(T.px(2))
@@ -1067,7 +1037,7 @@ class VisitDetail(QWidget):
         head.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         hr = QHBoxLayout(head)
         hr.setContentsMargins(T.px(12), T.px(8), T.px(8), T.px(8))
-        hr.addWidget(_flow(present.ORDER_CHECK_SKIPPED_TITLE if skipped else present.ORDER_CHECK_TITLE,
+        hr.addWidget(_flow(ORDER_CHECK_SKIPPED_TEXT if skipped else present.ORDER_CHECK_TITLE,
                            "visitSectionTitle", selectable=False), 1)
         toggle = _link(COLLAPSE if opened else EXPAND)
         toggle.setObjectName("visitFoldToggle")
@@ -1133,12 +1103,9 @@ class VisitDetail(QWidget):
         return bar
 
     def _debrief_missing_text(self) -> str:
-        """「复盘内容缺失」那条的正文，判据同 `_minutes_block`（复核 #127）：「重新生成复盘」摆着能点时
-        用手机端原话；跑着、按住的那几分钟里那颗键灰着，改说为什么（`_rerun_hint`）；没有那颗键时指去手机上。"""
-        m = self._m
-        if can_rerun(m):
-            return self._rerun_hint(present.DEBRIEF_MISSING_NOTE, DEBRIEF_MISSING_HEAD)
-        return DEBRIEF_MISSING_HEAD + (NOTE_RERUN_ON_PHONE if is_note(m) else LOCAL_RERUN_ON_PHONE)
+        """「复盘内容缺失」那条的正文：只说事实（复核 #127 的几种指路 2026-09-28 铁律 12 删掉）；
+        跑着、按住的那几分钟里接一句进度（`_rerun_line`）。"""
+        return DEBRIEF_MISSING_HEAD + self._rerun_line()
 
     def _debrief_blocks(self) -> List[QWidget]:
         m = self._m
@@ -1153,7 +1120,7 @@ class VisitDetail(QWidget):
             v.addWidget(_label(sec.title, "visitSubTitle"))
             if not sec.ok:
                 bar = _Bar("warn")
-                bar.v.addWidget(_flow(sec.missing_text, "visitWarnText"))
+                bar.v.addWidget(_flow(section_missing_line(sec.missing_text), "visitWarnText"))
                 v.addWidget(bar)
             v.addWidget(_flow(sec.content or "（本节暂无内容）",
                               "visitBody" if sec.content else "visitMuted"))
@@ -1211,7 +1178,7 @@ class VisitDetail(QWidget):
         box, v = self._section(TRANSCRIPT_TITLE)
         roles = _get(m, "speaker_roles")
         if roles:
-            v.addWidget(_flow(present.SPEAKER_INFERRED_NOTE, "visitSectionNote"))
+            v.addWidget(_flow(SPEAKER_INFERRED_TEXT, "visitSectionNote"))
         mid = self.mid()
         if self._tr_state == "" and mid is not None:
             self._tr_state = "loading"
@@ -1281,7 +1248,7 @@ class VisitDetail(QWidget):
     # ------------------------------------------------------------------ 补充资料
 
     def _attachments_block(self) -> QWidget:
-        box, v = self._section(ATTACHMENTS_TITLE, ATTACHMENTS_INTRO)
+        box, v = self._section(ATTACHMENTS_TITLE)
         mid = self.mid()
         if self._att_state == "" and mid is not None:
             self._att_state = "loading"
@@ -1330,11 +1297,9 @@ class VisitDetail(QWidget):
         set_btn_role(btn, "muted")
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         if isinstance(aid, int):
-            btn.setToolTip("下载到本机，再用电脑上的程序打开")
             btn.clicked.connect(lambda _c=False, a=att: self.attachment_open.emit(a))
         else:
             btn.setEnabled(False)
-            btn.setToolTip("服务器没给这份资料的编号，下载不了")
         h.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
         return row
 

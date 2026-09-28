@@ -10,6 +10,11 @@ Office/WPS 才验得了，留作后续）。
 - 「问 AI 改这份表」只把带路径的话**填进对话输入框**，发不发由人（人在环）；
   AI 真正动手时走 excel_set_cells 工具 → 确认卡片原值回显（铁律 2）。
 - 有未保存改动时换表/换文件要确认，不静默丢。
+
+2026-09-28 铁律 12（界面上不写提示）：四颗键的悬停说明、开页那段「打开一份 .xlsx 就能直接改格子…」、
+结果句后面那些指去某颗键、「可以到…重试」的下一步一并删了。「有未保存的改动」那一问顺手从 QMessageBox 换成
+`ConfirmDialog`（QMessageBox 在 PySide2 + offscreen 上必段错误，Win7 弹窗关验不到它；
+`ui/widgets/confirm_dialog.py` 文件头记着这是最后一处），正文只剩问题本身。
 """
 
 from __future__ import annotations
@@ -24,7 +29,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -33,7 +37,6 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from ui.styles.loader import (
-    apply_message_box_style,
     mark_table,
     set_btn_role,
     wire_button_cursors,
@@ -78,7 +81,13 @@ class ExcelActivity(PageDragFeedback, PageActivity):
     theme_key = "order"
     page_title = "Excel 编辑"
 
+    #: 测试时置 False：「有未保存的改动」那一问只建不 exec、按「取消」算（不丢改动）——
+    #: 离屏跑模态会卡住，而没人按下「不保存，继续」就不该把改动丢掉（同知识库页的删除确认）
+    _exec_dialogs = True
+
     def _build(self) -> None:
+        #: 最近一次「有未保存的改动」确认框（离屏用例看它问了什么）
+        self._last_confirm = None
         self._path = ""
         #: 当前这份表在 files 表里的 id（从接单页跳过来时带上）。保存后据它回传云端。
         self._file_id: int | None = None
@@ -102,8 +111,6 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         # 2026-09-07 用户反馈「excel 无法用电脑内程序打开」：此前这一页只有应用内编辑，进来就出不去
         self._external_btn = QPushButton("用电脑程序打开")
         set_btn_role(self._external_btn, "ghost")
-        self._external_btn.setToolTip("用电脑上装的 Excel / WPS 打开当前这份文件；改完保存后，"
-                                      "回资源页那一单的「文件」里点「同步到云端」图标即可回传")
         self._external_btn.clicked.connect(self.open_external)
         head.addWidget(self._external_btn)
         self._sheet_box = QComboBox()
@@ -112,20 +119,15 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         self._save_btn = QPushButton("保存")
         set_btn_role(self._save_btn, "ghost")
         self._save_btn.setEnabled(False)
-        self._save_btn.setToolTip("保存前会自动把原件备份成 .bak 文件")
         self._save_btn.clicked.connect(self._save)
         head.addWidget(self._save_btn)
         ask_btn = QPushButton("问 AI 改这份表")
         set_btn_role(ask_btn, "muted")
-        ask_btn.setToolTip("把文件路径填进对话，告诉 AI 要改什么；"
-                           "它改之前会弹确认卡片给你过目")
         ask_btn.clicked.connect(self._ask_ai_edit)
         head.addWidget(ask_btn)
         # 2026-09-04 用户第 7 条：老 .xls 也要能编辑——转成 xlsx 副本再改（原件不动）
         self._convert_btn = QPushButton("转成可编辑副本")
         set_btn_role(self._convert_btn, "ghost")
-        self._convert_btn.setToolTip("老 .xls 只能看。点这里转成 .xlsx 副本（数字、文字、合并格、"
-                                     "列宽保留；字体边框不保留），副本放在导出目录，原件不动")
         self._convert_btn.clicked.connect(self._convert_to_xlsx)
         self._convert_btn.hide()
         head.addWidget(self._convert_btn)
@@ -144,9 +146,9 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         menu.ask_ai.connect(self.ask_ai)
         layout.addWidget(self._table, stretch=1)
 
-        self._hint = QLabel(
-            "打开一份 .xlsx 就能直接改格子；改完点「保存」，原件会先备份。"
-            "也可以点「问 AI 改这份表」让 AI 来动手——它改之前会弹卡片给你确认。")
+        # 开页空着，只写动作的结果（2026-09-28 铁律 12）
+        self._hint = QLabel("")
+        self._hint.setObjectName("excelHint")
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
@@ -181,7 +183,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库，这份表没法登记，也就没法在这里改：{exc}"
+            said = f"打不开数据库，这份表没法登记：{exc}"
             self._hint.setText(said)
             return said
         try:
@@ -230,9 +232,8 @@ class ExcelActivity(PageDragFeedback, PageActivity):
                 self._sheet_box.clear()
                 self._sheet_box.blockSignals(False)
                 self._convert_btn.setVisible(True)
-                self._hint.setText(
-                    "这份文件名字叫 .xls，内容其实是网页表格（很多 ERP 的「导出 Excel」是这样）。"
-                    "点「转成可编辑副本」，我把它转成真正的 .xlsx 再打开。")
+                # 只说是什么；怎么办由露出来的那颗「转成可编辑副本」自己说（2026-09-28 铁律 12）
+                self._hint.setText("这份文件名字叫 .xls，内容其实是网页表格。")
                 return
             self._hint.setText(said)
             return
@@ -258,8 +259,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         is_xls = Path(self._path).suffix.lower() == ".xls"
         self._convert_btn.setVisible(not self._editable and is_xls)
         if not self._editable:
-            self._hint.setText(info["why_readonly"] + (
-                " 或者点「转成可编辑副本」，在副本上改。" if is_xls else ""))
+            self._hint.setText(info["why_readonly"])
 
     def open_external(self) -> str:
         """用电脑上的 Excel / WPS 打开当前文件。返回中文结果（也写进底栏）。"""
@@ -278,7 +278,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         from bll.excel.session import convert_xls_to_xlsx
 
         if not self._path:
-            said = "先打开一份 .xls。"
+            said = "还没打开 .xls。"
             self._hint.setText(said)
             return said
         out, said = convert_xls_to_xlsx(self._path)
@@ -301,7 +301,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
 
         2026-09-14 加 `focus`：核对页双击一条发现要能停在出问题的那一行
         （用户「可以在文档中找到对应的没过核对的地方」）。
-        超出内置表格显示上限的行**不假装跳到了**，如实说并劝点「用电脑程序打开」。
+        超出内置表格显示上限的行**不假装跳到了**，如实说跳不过去（2026-09-28 起不再劝点哪颗键）。
         """
         from bll.excel.session import read_sheet
 
@@ -365,11 +365,9 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             return ""
         if row_no > n_rows:
             # 内置表格有显示上限（bll/excel/session.read_sheet 的 max_rows），
-            # 超了就真的没这一行可选——**不许静默把光标放在别处**（铁律 3）
-            # 按钮名直接取那颗按钮上的字（2026-09-25 P9 审计：这里原写「用电脑上的 Excel 打开」，
-            # 而按钮叫「用电脑程序打开」，人照着找找不到）。两处各写一份迟早又对不上。
-            return (f"这一处在第 {row_no} 行，而这里只显示了前 {n_rows} 行，跳不过去；"
-                    f"请点「{self._external_btn.text()}」。")
+            # 超了就真的没这一行可选——**不许静默把光标放在别处**（铁律 3）。
+            # 原先后面还接一句叫人去按「用电脑程序打开」的话，2026-09-28 铁律 12（结果不带下一步）删了
+            return f"这一处在第 {row_no} 行，而这里只显示了前 {n_rows} 行，跳不过去。"
         col_no = max(1, min(col_no, n_cols))
         self._table.setCurrentCell(row_no - 1, col_no - 1)
         self._table.selectRow(row_no - 1)
@@ -435,29 +433,40 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             import sys
 
             print(f"[excel] 回传失败 {self._file_id}: {exc!r}", file=sys.stderr, flush=True)
-            return "　没能回传云端（详见日志），可以到「文件」页签点「同步到云端」图标重试。"
+            return "　没能回传云端。"
         finally:
             conn.close()
         return f"　{note}" if changed else f"　没有回传云端：{note}"
 
     def _confirm_discard(self) -> bool:
-        """有未保存改动时问一声，不静默丢。"""
+        """有未保存改动时问一声，不静默丢。
+
+        `ConfirmDialog`（QDialog），不是 QMessageBox：后者在 PySide2 + offscreen 上必段错误，
+        Win7 弹窗关里这一问一直验不到。丢改动是危险动作：确认键红、缺省焦点在「取消」。
+        正文只剩问题本身 + 不可逆那半句（2026-09-28 铁律 12）。
+        `_exec_dialogs=False` 只建不弹、按「取消」算——没人按下「不保存，继续」就不该丢。
+        """
         if not self._dirty:
             return True
-        box = QMessageBox(self)
-        box.setWindowTitle("有未保存的改动")
-        box.setText(f"当前表里还有 {len(self._dirty)} 处改动没保存，"
-                    "换走的话这些改动就丢了。")
-        box.setStandardButtons(QMessageBox.StandardButton.Cancel
-                               | QMessageBox.StandardButton.Discard)
-        box.button(QMessageBox.StandardButton.Discard).setText("不保存，继续")
-        box.button(QMessageBox.StandardButton.Cancel).setText("先回去")
-        apply_message_box_style(box)
-        return box.exec() == QMessageBox.StandardButton.Discard
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        dlg = ConfirmDialog(self.dialog_parent(), "有未保存的改动",
+                            f"不保存这 {len(self._dirty)} 处改动就换走？丢了找不回来。",
+                            confirm_text="不保存，继续", cancel_text="取消", danger=True)
+        if not self._exec_dialogs:
+            if self._last_confirm is not None:
+                self._last_confirm.deleteLater()
+            self._last_confirm = dlg
+            return False
+        try:
+            # 直接比 1（= Accepted）：枚举转 int 在 PySide2 / PySide6 上口径不一
+            return int(dlg.exec()) == 1
+        finally:
+            dlg.deleteLater()
 
     def _ask_ai_edit(self) -> None:
         if not self._path:
-            self._hint.setText("先打开一份表格，再让 AI 改。")
+            self._hint.setText("还没打开表格。")
             return
         self.ask_ai.emit(f"帮我改这份表:{self._path}\n要改的是:")
 
@@ -485,7 +494,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             return self._hint.text() or f"已尝试打开 {path}。"
         if self._path:
             return f"已打开 Excel 编辑页，当前文件:{Path(self._path).name}。"
-        return "已打开 Excel 编辑页。拖一份 .xlsx 进来，或点「打开表格文件」。"
+        return "已打开 Excel 编辑页，还没打开表格。"
 
     def refresh(self) -> None:
         """无自动刷新——正在编辑的表被外部改了不该悄悄重载，会冲掉未保存改动。"""

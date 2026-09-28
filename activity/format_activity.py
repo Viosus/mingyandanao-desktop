@@ -88,6 +88,7 @@ from activity._base import PageActivity
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusyHintRow
 from ui.widgets.drag_feedback import PageDragFeedback
+from ui.widgets.tips import item_data_tip
 
 log = logging.getLogger(__name__)
 
@@ -1830,12 +1831,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 check.setCheckState(Qt.CheckState.Checked if row.selected
                                     else Qt.CheckState.Unchecked)
                 if row.issues:
-                    check.setToolTip("；".join(row.issues))
+                    item_data_tip(check, "；".join(row.issues))
                 self._grid.setItem(i, _CHECK_COL, check)
                 for c, (key, _zh) in enumerate(COLUMNS, start=1):
                     item = QTableWidgetItem(row.get(key))
                     if row.issues:
-                        item.setToolTip("；".join(row.issues))
+                        item_data_tip(item, "；".join(row.issues))
                     self._grid.setItem(i, c, item)
             self._grid.resizeColumnsToContents()
         finally:

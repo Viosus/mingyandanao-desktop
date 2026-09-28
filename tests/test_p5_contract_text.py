@@ -9,7 +9,9 @@
    名字与归属都**照 `activity/nav_map` 比**，不在这里另抄一份——侧栏改名时这条会红。
 2. `focus_dict` 说「知识库」；其他工具描述里不再出现退休的页名（模型会照着转述给人）。
 3. `config/prompt_chat.md` 的工具注释换了新名字，而铁律一（先调工具再答）一个字没动。
-4. 交付页：「导出带价料单」灰着时悬停说为什么；「生成合同文书」带上资源里当前那一单的 id。
+4. 交付页：「导出带价料单」没权限就灰着（2026-09-28 铁律 12 起**灰着不说为什么**，原先那几条
+   「悬停说为什么」的用例改成锁「灰着、判不出按无权限、库挂了也灰」）；「生成合同文书」带上资源里
+   当前那一单的 id。
 
 原先第 4 件「眼睛引导文案（`eye.tips`）」2026-09-25 随「眼睛不说话」一起删了——模板里没有那一段了。
 """
@@ -169,38 +171,40 @@ def _deny(monkeypatch, identity) -> None:
     monkeypatch.setattr(svc, "current_identity", lambda *a, **k: identity)
 
 
-def test_disabled_priced_button_says_why_not_logged_in(monkeypatch, deliver_page) -> None:
+def _priced_button_is_plainly_grey(btn) -> None:
+    """灰着、名字不带后缀、悬停里不说为什么（2026-09-28 铁律 12）。"""
+    assert not btn.isEnabled()
+    assert btn.text() == "导出带价料单", "「（无权限）」这类后缀也是在说为什么"
+    assert btn.toolTip() == ""
+
+
+def test_priced_button_is_grey_when_not_logged_in(monkeypatch, deliver_page) -> None:
     from bll.auth.service import Identity
 
-    why = "登录已过期，或本机的验签密钥与账号对不上。请到设置页「账号与权限」重新登录。"
+    why = "登录已过期，或本机的验签密钥与账号对不上。"
     _deny(monkeypatch, Identity(username="", membership="basic", via="cache", why_not=why))
     deliver_page.refresh()
-    btn = deliver_page._priced_btn                                    # noqa: SLF001
-    assert not btn.isEnabled()
-    assert btn.toolTip().startswith("没有看价权限（") and why in btn.toolTip()
-    assert "无权限" in btn.text(), "按钮文字上的后缀留着"
+    _priced_button_is_plainly_grey(deliver_page._priced_btn)          # noqa: SLF001
 
 
-def test_disabled_priced_button_says_the_level_is_too_low(monkeypatch, deliver_page) -> None:
+def test_priced_button_is_grey_when_the_level_is_too_low(monkeypatch, deliver_page) -> None:
     from bll.auth.service import Identity
 
     _deny(monkeypatch, Identity(username="小王", membership="basic", via="cloud"))
     deliver_page.refresh()
-    tip = deliver_page._priced_btn.toolTip()                          # noqa: SLF001
-    assert tip.startswith("没有看价权限（") and "「基础」" in tip and "「专业」" in tip
+    _priced_button_is_plainly_grey(deliver_page._priced_btn)          # noqa: SLF001
 
 
-def test_priced_button_says_so_when_the_auth_module_is_broken(monkeypatch, deliver_page) -> None:
+def test_priced_button_fails_closed_when_the_auth_module_is_broken(monkeypatch, deliver_page) -> None:
     monkeypatch.setitem(sys.modules, "bll.auth.service", None)       # 导入链坏掉
     deliver_page._sync_price_permission()                             # noqa: SLF001
     btn = deliver_page._priced_btn                                    # noqa: SLF001
     assert not btn.isEnabled(), "判不出权限按无权限处理（fail closed）"
-    assert "判不出" in btn.toolTip()
-    assert not btn.toolTip().startswith("没有看价权限"), "判不出不等于没有，别说成没有"
+    _priced_button_is_plainly_grey(btn)
 
 
 def test_priced_button_state_is_set_even_when_the_database_is_down(monkeypatch, deliver_page) -> None:
-    """权限不看库：库打不开时带价那颗也得灰着并说为什么（原先要列完历史才同步）。"""
+    """权限不看库：库打不开时带价那颗也得灰着（原先要列完历史才同步）。"""
     import bll.store.db as db_mod
     from bll.auth.service import Identity
 
@@ -212,15 +216,22 @@ def test_priced_button_state_is_set_even_when_the_database_is_down(monkeypatch, 
     monkeypatch.setattr(db_mod, "connect", _down)
     deliver_page.refresh()
     assert not deliver_page._priced_btn.isEnabled()                  # noqa: SLF001
-    assert "还没登录。" in deliver_page._priced_btn.toolTip()          # noqa: SLF001
+
+
+def test_priced_button_is_live_when_allowed(monkeypatch, deliver_page) -> None:
+    import bll.auth.service as svc
+
+    monkeypatch.setattr(svc, "can_see_price", lambda *a, **k: True)
+    deliver_page._sync_price_permission()                             # noqa: SLF001
+    btn = deliver_page._priced_btn                                    # noqa: SLF001
+    assert btn.isEnabled() and btn.text() == "导出带价料单" and btn.toolTip() == ""
 
 
 def test_contract_button_carries_the_current_order_id(deliver_page) -> None:
     got: list = []
     deliver_page.navigate.connect(lambda key, params: got.append((key, params)))
     deliver_page.context_provider = lambda: {"order_id": 7, "order_no": "LS260924001"}
-    deliver_page._sync_contract_target()                              # noqa: SLF001
-    assert "LS260924001" in deliver_page._contract_btn.toolTip()      # noqa: SLF001
+    assert deliver_page._contract_btn.toolTip() == ""                 # noqa: SLF001 - 按哪一单预填是点了之后的结果
 
     deliver_page._contract_btn.click()                                # noqa: SLF001
     assert got == [("form", {"form": "contract", "order_id": 7})]
@@ -233,7 +244,9 @@ def test_contract_button_without_a_current_order_says_what_it_will_prefill(deliv
     deliver_page.context_provider = lambda: {"order_id": None, "order_no": ""}
     deliver_page._contract_btn.click()                                # noqa: SLF001
     assert got == [("form", {"form": "contract"})], "没有当前单就照旧打开，不编一个 id"
-    assert "最新建的那一单" in deliver_page._hint.text()               # noqa: SLF001
+    said = deliver_page._hint.text()                                  # noqa: SLF001
+    assert "最新建的那一单" in said
+    assert "先到资源里" not in said, "结果不接下一步（铁律 12）"
 
 
 def test_the_form_page_really_uses_the_order_id_it_is_given(monkeypatch) -> None:
@@ -250,18 +263,20 @@ def test_the_form_page_really_uses_the_order_id_it_is_given(monkeypatch) -> None
     assert seen == [("contract", 7)]
 
 
-def test_deliver_page_text_is_plain_and_the_export_dir_button_does_not_lie(deliver_page) -> None:
-    """交付页不在 test_plain_text_ui 的页面名单里，这里补扫一遍（含悬停）。"""
+def test_deliver_page_text_is_plain_and_has_no_pointer_buttons(deliver_page) -> None:
+    """交付页不在 test_plain_text_ui 的页面名单里，这里补扫一遍（含悬停）。
+
+    「改导出目录 / 看导出落点」那颗只是跳到设置页「高级」——2026-09-28 铁律 12（只为指路的键删掉）
+    整颗删了；导出落点就写在页头那一格里。"""
     from PySide6.QtWidgets import QPushButton
 
     from tests.test_plain_text_ui import _offenders, _visible_texts
 
     deliver_page.context_provider = lambda: {}
     deliver_page._sync_price_permission()                             # noqa: SLF001
-    deliver_page._sync_contract_target()                              # noqa: SLF001
     bad = _offenders(_visible_texts(deliver_page))
     assert not bad, "\n".join(bad)
     texts = [b.text() for b in deliver_page.findChildren(QPushButton)]
-    assert "改导出目录" not in texts, "导出目录 2026-09-15 起就改不了了"
-    tips = " ".join(b.toolTip() for b in deliver_page.findChildren(QPushButton))
-    assert "「高级」组里选" not in tips
+    assert "改导出目录" not in texts and "看导出落点" not in texts
+    assert not any(b.toolTip() for b in deliver_page.findChildren(QPushButton))
+    assert not hasattr(deliver_page, "_sync_contract_target"), "按钮悬停不再写按哪一单预填"

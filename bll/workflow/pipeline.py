@@ -45,7 +45,9 @@ def after_import(conn: sqlite3.Connection,
         import sys
 
         print(f"[pipeline] 自动核对异常: {exc!r}", file=sys.stderr, flush=True)
-        out.steps.append("自动核对没跑成（内部出错），请到核对页手动跑一次。")
+        # 2026-09-28 铁律 12：每一步只说结果与原因（对话页逐条摆成一行）；
+        # 原先接的「请到核对页…」「去报价页…」「点下面的按钮…」这些下一步都删了
+        out.steps.append("自动核对没跑成（内部出错）。")
         return out
     out.steps.append(f"已自动核对:{said}")
     if run_id is None:
@@ -55,8 +57,7 @@ def after_import(conn: sqlite3.Connection,
         "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ?"
         " AND severity = 'error' AND dismissed = 0", (run_id,)).fetchone()[0]
     if n_err:
-        out.steps.append(f"核对有 {n_err} 个错误，流水线停在这里"
-                         "——先在核对页处理完错误，再让我往下走报价。")
+        out.steps.append(f"核对有 {n_err} 个错误，流水线停在这里。")
         return out
 
     # 第 2 步：报价试算（纯计算不落库）
@@ -73,7 +74,7 @@ def after_import(conn: sqlite3.Connection,
         import sys
 
         print(f"[pipeline] 自动试算异常: {exc!r}", file=sys.stderr, flush=True)
-        out.steps.append("报价试算没跑成（内部出错），可到报价页手动算。")
+        out.steps.append("报价试算没跑成（内部出错）。")
         return out
 
     needs = [ln for ln in quote.lines if getattr(ln, "needs_input", False)]
@@ -84,7 +85,7 @@ def after_import(conn: sqlite3.Connection,
         # 算不出的行不猜价，整单合计也不给（v0.2 拍板口径）
         out.steps.append(
             f"报价试算:{len(quote.lines)} 行里有 {len(needs)} 行算不出"
-            "（缺价目表匹配或参数），没有给合计——去报价页看每行缺什么。")
+            "（缺价目表匹配或参数），没有给合计。")
         return out
 
     total = getattr(quote, "total_amount", None)
@@ -97,6 +98,5 @@ def after_import(conn: sqlite3.Connection,
     # 第 3 步：建议开合同表单（不自动开——产文件要人发起）
     out.suggestion = "open_contract_form"
     out.suggestion_label = "打开合同表单（已按库里的数据预填）"
-    out.steps.append("核对无错误、报价算得平，可以起草合同了——"
-                     "点下面的按钮打开合同表单，内容会预填好，你过目确认后才生成文件。")
+    out.steps.append("核对无错误、报价算得平。")
     return out

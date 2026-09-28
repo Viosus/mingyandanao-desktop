@@ -295,7 +295,7 @@ def test_best_path_without_an_id_never_looks_at_the_local_disk():
     from bll.files_open import best_path
 
     path, said = best_path({"src_path": "D:/没了/a.xls", "archive_path": "", "oss_key": "erpf/blobs/aa/x"})
-    assert path == "" and "没法按云端取件" in said and "文件」页签" in said
+    assert path == "" and "没法按云端取件" in said
 
     path2, said2 = best_path({"src_path": "D:/没了/a.xls", "archive_path": "", "oss_key": ""})
     assert path2 == "" and "没法按云端取件" in said2

@@ -2,8 +2,9 @@
 """单选小窗 + 一行可选的「清除」：联系人、拜访目的、对话性质（2026-09-25 P8a）。
 
 照手机端那几个底部弹层（`_PurposePickSheet` / `_KindPickSheet` / 联系人挑选）：
-一句标题、可选的一段说明、一列选项（当前那一项后面写「当前」）、有当前值时多一行「清除……」。
-点一项就选定关窗（同手机端，不另要一颗「确定」）。
+一句问题、可选的一行对象名（`note`：「文件：X」「客户：X」）、一列选项（当前那一项后面写「当前」）、
+有当前值时多一行「清除……」。点一项就选定关窗（同手机端，不另要一颗「确定」）。
+`note` 只放对象名，不放说明（2026-09-28 铁律 12：对话框里问题之外的解释一律删）。
 
 **当前值不在选项里时照样列出来**（同 `ChoiceChips`）：服务器上的值比电脑版的清单多时，
 人一眼看得见现在是什么，不至于以为「没标」。
@@ -14,8 +15,8 @@
 
 用法::
 
-    picked = ChoiceDialog.choose(self, "这次是去做什么的？", purposes, current=m.visit_purpose,
-                                 clear_text="清除标注")
+    picked = ChoiceDialog.choose(self, "目的", purposes, prompt="这次是去做什么的？",
+                                 current=m.visit_purpose, clear_text="清除标注")
     if picked is None:                  # 取消 / 关窗
         return
     if picked is ChoiceDialog.CLEAR:    # 点了「清除」

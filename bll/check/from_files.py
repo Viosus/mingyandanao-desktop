@@ -227,7 +227,8 @@ def read_box(paths, *, label: str = "") -> Box:
             print(f"[check.box] 读 {path} 出错: {exc!r}", file=sys.stderr, flush=True)
             box.files.append(BoxFile(
                 path=str(path), fmt="", doc_kind="",
-                note="读这份文件时出错了；请确认它没被别的程序占用、也没有损坏。"))
+                # 2026-09-28 铁律 12：只说出错与可能的原因，「请确认…」删
+                note="读这份文件时出错了（可能被别的程序占着，或者文件已损坏）。"))
 
     # 同一个框里同时有「带价料单」和「提料分单」是常事——分单就是带价版删掉单价列
     # 做出来的，**同一批玻璃两种写法**。两份一起算，这一框的片数与面积直接翻倍。
@@ -550,7 +551,7 @@ def _read_text(box: Box, path: Path) -> None:
     how = json_note or f"{len(lines)} 行逐行比对（行里的图号也参与图号比对）"
     box.files.append(BoxFile(
         path=str(path), fmt="text", doc_kind="text", read=True,
-        note=f"读出 {len(text)} 字文字：{how}。要对逐片明细请给 Excel 版。"))
+        note=f"读出 {len(text)} 字文字：{how}。"))
 
 
 def _decode_text_file(path: Path) -> str:
@@ -659,14 +660,13 @@ def _read_docx(box: Box, path: Path, fmt: str) -> None:
     if not lines:
         box.files.append(BoxFile(
             path=str(path), fmt=fmt,
-            note="这份 Word 里没读出文字（可能整页是图片），没法参与核对。"
-                 "如果这是料单，请让对方给 Excel 版（.xls/.xlsx）。"))
+            note="这份 Word 里没读出文字（可能整页是图片），没法参与核对。"))
         return
     box.texts.extend(lines)
     box.files.append(BoxFile(
         path=str(path), fmt=fmt, doc_kind="text", read=True,
         note=f"读出 {len(text)} 字文字（只参与图号与文字比对；"
-             "Word 里的表格结构读不出明细，要对明细请要 Excel 版）。"))
+             "Word 里的表格结构读不出明细）。"))
 
 
 def _attach_contract_pieces(box: Box, path: Path, fmt: str) -> int:
@@ -748,7 +748,7 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
             findings.append(CheckFinding(
                 rule_id="table-row-missing", severity="info",
                 message="这几份不是本系统认识的单据（料单 / 合同 / 生产任务单 / 图纸），"
-                        "所以那一套按业务查的规则这次没跑；下面是按普通表格比出来的。",
+                        "所以那一套按业务查的规则这次没跑，只按普通表格比。",
                 actual="未提供", where="按框核对"))
 
     if len(contracts) > 1:
@@ -847,8 +847,7 @@ def _compare_generic_tables(boxes: list[Box], cfg: dict, vocab, key_column: str 
                 out.append(CheckFinding(
                     rule_id="table-column-diff", severity="info",
                     message=f"「{a.label}」与「{b.label}」里还有 {extra} 张工作表没参与比对"
-                            "——一次只比每个框里的第一张表。要比别的表，"
-                            "把那张表单独另存一份再拖进来。",
+                            "——一次只比每个框里的第一张表。",
                     actual="未提供", where=f"{a.label} × {b.label}"))
                 if "table-column-diff" not in ran:
                     ran.append("table-column-diff")   # 这一条是本函数自己评的

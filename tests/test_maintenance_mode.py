@@ -86,6 +86,24 @@ def test_wrong_passphrase_is_rejected(monkeypatch) -> None:
     assert verify_passphrase("对的口令")[0]
 
 
+@pytest.mark.parametrize("stored, cause", [
+    ("", "还没有配置维护口令"),
+    ("不是哈希", "格式不对"),
+    ("pbkdf2_sha256$x$zz$zz", "读不出来"),
+])
+def test_passphrase_refusals_say_why_without_a_next_step(monkeypatch, stored, cause) -> None:
+    """开不了维护对话的原因照说（铁律 6），不接「请让管理员跑…」「请重新跑一次…」
+    这类下一步（2026-09-28 铁律 12；这几句上对话页的提示条）。没配置照旧不放行。"""
+    import bll.auth.maintenance as m
+
+    monkeypatch.setattr(m, "_stored_hash", lambda: stored)
+    ok, said = m.verify_passphrase("随便什么")
+    assert not ok, "没配置 / 配置坏了也放行了"
+    assert cause in said
+    for tail in ("请", "跑一次", "再来", "maintenance_passphrase.py"):
+        assert tail not in said, (tail, said)
+
+
 def test_passphrase_never_reaches_the_database(tmp_path, monkeypatch) -> None:
     """口令原文不落盘：库里任何地方都不许出现它。"""
     svc, db_path = make_service(tmp_path)

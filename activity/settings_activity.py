@@ -51,6 +51,7 @@ from activity._base import PageActivity
 from activity.about_activity import AboutPanel
 from bll.widgets.theme import T
 from ui.widgets.flow_label import FlowLabel
+from ui.widgets.tips import bare_placeholder
 from ui.styles.loader import (
     mark_panel,
     set_btn_role,
@@ -130,7 +131,9 @@ class SettingsActivity(PageActivity):
         body.addWidget(self._stack, stretch=1)
         layout.addLayout(body, stretch=1)
 
+        # 页面底下这一行只写动作的结果（开页空着）；objectName 给护栏认（铁律 12）
         self._hint = QLabel("")
+        self._hint.setObjectName("settingsHint")
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
@@ -229,7 +232,7 @@ class SettingsActivity(PageActivity):
         grid.addWidget(self._scale_box, 1, 1)
 
         self._font_box = QComboBox()
-        self._font_box.addItem("跟随系统（自动挑中文字体）", "")
+        self._font_box.addItem("跟随系统", "")
         for name in ("Microsoft YaHei", "微软雅黑", "PingFang SC", "SimHei", "Noto Sans CJK SC"):
             self._font_box.addItem(name, name)
         self._font_box.currentIndexChanged.connect(self._on_appearance_changed)
@@ -253,14 +256,7 @@ class SettingsActivity(PageActivity):
         self._eye_corner_box.currentIndexChanged.connect(self._on_eye_changed)
         grid.addWidget(_label("眼睛吸附角"), 4, 0)
         grid.addWidget(self._eye_corner_box, 4, 1)
-
-        note = QLabel(
-            "改动即时生效并写入配置。按钮与链接上的紫比图标上的深一档——"
-            "原色压白字看不清，这是刻意为之。"
-            "眼睛可以直接拖到任意位置，这里选的是它靠哪个角；右键眼睛也有同样的选项。")
-        note.setProperty("class", "infoText")
-        note.setWordWrap(True)
-        grid.addWidget(note, 5, 0, 1, 2)
+        # 原先这里有一段说明（即时生效、配色、眼睛怎么拖）——2026-09-28 铁律 12 删了
 
         self._load_appearance()
         return page
@@ -355,9 +351,9 @@ class SettingsActivity(PageActivity):
 
         row = QHBoxLayout()
         self._login_user = QLineEdit()
-        self._login_user.setPlaceholderText("账号")
+        bare_placeholder(self._login_user, "账号")
         self._login_pass = QLineEdit()
-        self._login_pass.setPlaceholderText("密码")
+        bare_placeholder(self._login_pass, "密码")
         self._login_pass.setEchoMode(QLineEdit.EchoMode.Password)
         self._login_btn = QPushButton("登录")
         set_btn_role(self._login_btn, "primary")
@@ -371,6 +367,7 @@ class SettingsActivity(PageActivity):
         grid.addLayout(row, 90, 0, 1, 2)
 
         self._account_hint = QLabel("")
+        self._account_hint.setObjectName("accountHint")        # 登录 / 登出的结果（开页空着）
         self._account_hint.setProperty("class", "infoText")
         self._account_hint.setWordWrap(True)
         grid.addWidget(self._account_hint, 91, 0, 1, 2)
@@ -402,12 +399,12 @@ class SettingsActivity(PageActivity):
             import sys
 
             print(f"[settings] 账号模块导入失败: {exc!r}", file=sys.stderr, flush=True)
-            return [("状态", "账号模块加载失败，按无权限处理（单价与金额不可见）。请用安装包重装程序。")]
+            return [("状态", "账号模块加载失败，按无权限处理（单价与金额不可见）。")]
         except OSError as exc:
             import sys
 
             print(f"[settings] 账号配置读取失败: {exc!r}", file=sys.stderr, flush=True)
-            return [("状态", "账号配置读不出来，按未登录处理。请到「账号与权限」重新登录一次；若反复出现请联系管理员。")]
+            return [("状态", "账号配置读不出来，按未登录处理。")]
 
         mode = {
             "standalone": "单机模式（未启用账号，全功能可用）",
@@ -451,8 +448,8 @@ class SettingsActivity(PageActivity):
                 shown = sid or mine or "未配置（这台机器还没取回账号配置）"
             rows.append(("所属公司", shown))
             rows.append(("账号服务", str(cfg.get("base_url") or "未配置")))
-        rows.append(
-            ("下车间视图", "提料分单等下车间单据一律不含价格——与账号权限无关，是单据本身的口径"))
+        # 原先这里还有一行「下车间视图：提料分单等下车间单据一律不含价格……」——那是口径说明，
+        # 不是这台机器、这个账号的状态，2026-09-28 铁律 12 删了（口径本身留在 CLAUDE.md「数据口径」）
         # 「单机模式 · 全功能可用」这句在 2026-09-12 加了登录闸门之后就不再全对了：
         # `db.company_db_login_gate` 只放 via == "cloud" 过，所以单机形态下**公司云库
         # 是连不上的**，而这一页却写着「全功能可用」、一个字没提库。装机指引又让人先配
@@ -480,12 +477,12 @@ class SettingsActivity(PageActivity):
         try:
             from bll.auth.provision import login_and_provision
         except ImportError:
-            self._account_hint.setText("账号模块加载失败，请用安装包重装程序。")
+            self._account_hint.setText("账号模块加载失败。")
             return
         user = self._login_user.text().strip()
         password = self._login_pass.text()
         if not user or not password:
-            self._account_hint.setText("请把账号和密码都填上。")
+            self._account_hint.setText("账号或密码没填。")
             return
         from PySide6.QtWidgets import QApplication
 
@@ -499,7 +496,7 @@ class SettingsActivity(PageActivity):
             print(f"[auth] 登录异常: {exc!r}", file=sys.stderr, flush=True)
             self._login_pass.clear()
             # 网络异常在 login_and_provision 里就接住了，能逃到这里的恰恰不是网络问题
-            self._account_hint.setText("登录时出了内部错误，请重试；若反复出现请联系管理员。")
+            self._account_hint.setText("登录时出了内部错误。")
             return
         self._login_pass.clear()
         # 四行结果逐行显示：哪一份没取到要看得见，别用一句「登录成功」把它盖过去（铁律 3）
@@ -511,7 +508,7 @@ class SettingsActivity(PageActivity):
         try:
             from bll.auth.service import AuthError, logout
         except ImportError:
-            self._account_hint.setText("账号模块加载失败，请用安装包重装程序。")
+            self._account_hint.setText("账号模块加载失败。")
             return
         try:
             logout()
@@ -526,12 +523,7 @@ class SettingsActivity(PageActivity):
     def _build_model(self) -> QWidget:
         page, grid = _panel("大模型")
         self._model_grid = grid
-        note = QLabel(
-            "模型与 key 在 config/llm.yaml 里改（含密钥的配置程序不写，只能手工编辑）。"
-            "这里只显示当前用的是什么。")
-        note.setProperty("class", "infoText")
-        note.setWordWrap(True)
-        grid.addWidget(note, 90, 0, 1, 2)
+        # 原先第 90 行是一段「模型与 key 在 config/llm.yaml 里改…」的说明——2026-09-28 铁律 12 删了
 
         # 连接模型服务（2026-08-31 拍板：所有人同一套百炼/DeepSeek 账号，
         # 密钥集中在公司云服务器，登录公司账号即自动拉取——安装包里不带密钥）。
@@ -547,15 +539,13 @@ class SettingsActivity(PageActivity):
         rl.setSpacing(6)
         refresh_btn = QPushButton("刷新配置")
         set_btn_role(refresh_btn, "primary")
-        refresh_btn.setToolTip("用已登录的会话重新取回模型、公司数据库、云存储、账号四份配置；"
-                               "管理员在服务器上换了配置之后点这里")
         refresh_btn.clicked.connect(self._do_refresh_provision)
         rl.addWidget(refresh_btn)
         rl.addStretch()
         grid.addWidget(row, 91, 1)
-        self._provision_hint = QLabel(
-            "到「账号与权限」面板登录一次，模型、公司数据库、云存储、账号四份配置会一起取回本机，"
-            "密钥不经人手。之后管理员在服务器上换了配置，点「刷新配置」即可，不必再输密码。")
+        # 开页空着，点了「刷新配置」才写取回的结果（2026-09-28 铁律 12）
+        self._provision_hint = QLabel("")
+        self._provision_hint.setObjectName("provisionHint")
         self._provision_hint.setProperty("class", "infoText")
         self._provision_hint.setWordWrap(True)
         grid.addWidget(self._provision_hint, 92, 0, 1, 2)
@@ -568,14 +558,13 @@ class SettingsActivity(PageActivity):
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(6)
         self._cache_state = QLabel("")
+        self._cache_state.setObjectName("cacheState")          # 缓存份数、占用、目录（数据）
         self._cache_state.setProperty("class", "infoText")
         self._cache_state.setWordWrap(True)
         self._cache_state.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         cl.addWidget(self._cache_state, stretch=1)
         clear_btn = QPushButton("清理缓存")
         set_btn_role(clear_btn, "ghost")
-        clear_btn.setToolTip("只删从云端取回来的副本（cache 目录），不动订单文件夹里的本机备份；"
-                             "下次打开文件会重新取一次")
         clear_btn.clicked.connect(self._do_clear_cache)
         cl.addWidget(clear_btn)
         grid.addWidget(cache_row, 95, 1)
@@ -588,10 +577,8 @@ class SettingsActivity(PageActivity):
         sl.setSpacing(6)
         sync_btn = QPushButton("同步综合管理系统")
         set_btn_role(sync_btn, "ghost")
-        # 按钮下面原先常驻一句「共库后点这里同步；没共库时会如实说读不了对方的表」，
-        # 2026-09-25 用户拍板备注全砍：并进 tooltip，同步的结果写到页面提示条（`_hint`）
-        sync_btn.setToolTip("把 CRM 客户、ERP 的 JX 订单与图纸链接、跟进记录拉到本库；只读对方，不删任何东西。"
-                            "共库后点这里同步；没共库时会如实说读不了对方的表")
+        # 按钮下面原先常驻一句说明，2026-09-25 挪进 tooltip，2026-09-28 铁律 12 连 tooltip 也删了；
+        # 同步的结果写到页面提示条（`_hint`）
         sync_btn.clicked.connect(self._do_sync_crm)
         sl.addWidget(sync_btn)
         sl.addStretch()
@@ -618,7 +605,7 @@ class SettingsActivity(PageActivity):
             import sys
 
             print(f"[erp_link] 同步异常: {exc!r}", file=sys.stderr, flush=True)
-            said = "同步时出了内部错误，请重试；若反复出现请联系管理员。"
+            said = "同步时出了内部错误。"
         finally:
             conn.close()
         self._hint.setText(said)
@@ -640,7 +627,7 @@ class SettingsActivity(PageActivity):
             import sys
 
             print(f"[provision] 刷新配置异常: {exc!r}", file=sys.stderr, flush=True)
-            any_ok, results = False, ["取配置时出了内部错误，请重试。"]
+            any_ok, results = False, ["取配置时出了内部错误。"]
         said = chr(10).join(results)
         self._provision_hint.setText(said)
         if any_ok:
@@ -664,12 +651,12 @@ class SettingsActivity(PageActivity):
         try:
             n = blobs.pending_count(conn)
         except Exception:  # noqa: BLE001 - 数不出来就不说数字，但要说没数出来
-            return "　待上云数量数不出来（原因见日志）。"
+            return "　待上云数量数不出来。"
         finally:
             conn.close()
         if not n:
             return "　库里的文件全都在云端了。"
-        return f"　库里还有 {n} 份没上云（开机与每半小时会自动补传一轮）。"
+        return f"　库里还有 {n} 份没上云。"
 
     def _cache_usage(self) -> tuple[str, int, int]:
         """本机缓存 (目录, 份数, 占用字节)。目录不在就是 0 份。"""
@@ -698,9 +685,7 @@ class SettingsActivity(PageActivity):
         if not n:
             self._cache_state.setText(f"还没有缓存文件。目录：{root}")
             return
-        self._cache_state.setText(
-            f"{n} 份、共 {total / 1024 / 1024:.1f} MB。目录：{root}"
-            "　（这些是从云端取回来的副本，清掉不影响云端，下次打开会重新取）")
+        self._cache_state.setText(f"{n} 份、共 {total / 1024 / 1024:.1f} MB。目录：{root}")
 
     def _do_clear_cache(self) -> str:
         """清掉 `cache/blobs` 下的全部文件。**绝不碰 `archive/`**（那是本机备份，清了就真没了）。"""
@@ -708,7 +693,7 @@ class SettingsActivity(PageActivity):
 
         root, n, _total = self._cache_usage()
         if not root or not n:
-            said = "本机没有缓存文件，没什么可清的。"
+            said = "本机没有缓存文件。"
             self._cache_state.setText(said)
             return said
         from pathlib import Path as _P
@@ -724,7 +709,7 @@ class SettingsActivity(PageActivity):
                 failed += 1
         self._refresh_cache_state()
         if failed:
-            said = f"清了缓存，有 {failed} 项没删掉（多半正被别的程序占着），可以关掉那些文件再清一次。"
+            said = f"清了缓存，有 {failed} 项没删掉（多半正被别的程序占着）。"
         else:
             said = f"已清掉 {n} 份缓存。"
         self._cache_state.setText(self._cache_state.text() + "　" + said)
@@ -741,7 +726,7 @@ class SettingsActivity(PageActivity):
 
             db_status = status_text()
         except Exception:  # noqa: BLE001 - 配置坏了也要把页面画出来
-            db_status = "数据库配置读取失败，请检查 config/app.yaml 与 db.yaml"
+            db_status = "数据库配置读取失败"
         # status_text 只读 db.yaml，不过登录闸门——没登录时它照样印「MySQL：主机 X」，看着像库好好的。
         # 「账号」分组 09-15 已经补了 connection_status 那一行，「模型」分组这里一并补上
         try:
@@ -757,17 +742,16 @@ class SettingsActivity(PageActivity):
 
             oss_status = oss_status_text()
         except Exception:  # noqa: BLE001
-            oss_status = "云存储配置读取失败，请检查 oss.yaml"
+            oss_status = "云存储配置读取失败"
         oss_status += self._pending_note()
         self._refresh_cache_state()
         _fill_grid(self._model_grid, [
-            ("运行模式", "演示模式（mock：不联网、不出真实数据）"
-                        if cfg.get("mock") else "联网调用真实模型"),
+            ("运行模式", "演示模式（不联网）" if cfg.get("mock") else "联网调用真实模型"),
             ("文本模型", f"{text_cfg.get('model') or '未配置'}　@　{text_cfg.get('base_url') or '—'}"),
             ("文本 key", _mask_key(str(text_cfg.get("api_key") or ""))),
             ("视觉模型", f"{vision_cfg.get('model') or '未配置'}　@　{vision_cfg.get('base_url') or '—'}"),
             ("视觉 key", _mask_key(str(vision_cfg.get("api_key") or ""))),
-            ("视觉识别口径", "扫描件与图片的识别结果只作录入辅助，必须人工逐项核对后才入库"),
+            # 原先这里还有一行「视觉识别口径」——口径说明不是状态，2026-09-28 铁律 12 删了
             ("公司数据库", db_status),
             ("云存储", oss_status),
         ], skip_after=89)
@@ -783,9 +767,10 @@ class SettingsActivity(PageActivity):
         任何地方能填转换器路径——安装包只带占位模板，数据盘也没有 dwg.yaml。这里给三件事：
         看现状（找到没有、从哪找到的）、选路径 / 自动查找（写进数据盘 dwg.yaml）、真转一次验证。
         """
-        page, grid = _panel("CAD 通道（读 DWG 图纸要用）")
+        page, grid = _panel("CAD 通道")
 
         self._cad_state = QLabel("")
+        self._cad_state.setObjectName("cadState")              # 转换器可用不可用（数据）
         self._cad_state.setProperty("class", "infoText")
         self._cad_state.setWordWrap(True)
         self._cad_state.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -797,36 +782,25 @@ class SettingsActivity(PageActivity):
         rl = QHBoxLayout(row)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(6)
+        # 只读的路径框：旁边已经摆着字段名「转换器」，不另写占位；三颗键不带悬停说明，
+        # 装机步骤那一段说明也删了（2026-09-28 铁律 12，步骤留在 docs《CAD通道装机指引》）
         self._oda_path = QLineEdit()
-        self._oda_path.setPlaceholderText("ODAFileConverter.exe 的完整路径；装在默认位置会自动找到")
         self._oda_path.setReadOnly(True)
         rl.addWidget(self._oda_path, stretch=1)
         pick = QPushButton("选择转换器…")
         set_btn_role(pick, "ghost")
-        pick.setToolTip("指到 ODA File Converter 的 ODAFileConverter.exe，存进数据盘的 dwg.yaml")
         pick.clicked.connect(self._pick_oda_exe)
         rl.addWidget(pick)
         auto = QPushButton("自动查找")
         set_btn_role(auto, "ghost")
-        auto.setToolTip("在 Program Files\\ODA、数据盘 tools\\、程序旁 toolchain\\ 里找")
         auto.clicked.connect(self._auto_find_oda)
         rl.addWidget(auto)
         grid.addWidget(row, 1, 1)
 
         self._cad_test_btn = QPushButton("测试转换")
         set_btn_role(self._cad_test_btn, "primary")
-        self._cad_test_btn.setToolTip("造一张小图 DXF 转 DWG 再转回来，真跑一遍才算打通（几秒到几十秒）")
         self._cad_test_btn.clicked.connect(self._test_cad_channel)
         grid.addWidget(self._cad_test_btn, 2, 1, alignment=Qt.AlignmentFlag.AlignLeft)
-
-        note = QLabel(
-            "ODA File Converter 免费，装到默认位置（C:\\Program Files\\ODA\\…）程序就能自动认出来；"
-            "也可以把转换器整个目录放到数据盘的 tools\\ 下。装完先手动双击运行一次、点掉许可协议，"
-            "否则后台调用会卡在那个窗口上直到超时。装机步骤见 docs 目录的《CAD通道装机指引》。"
-            "没有转换器时 DWG 只能看内嵌缩略图，读不出图层和文字。")
-        note.setProperty("class", "infoText")
-        note.setWordWrap(True)
-        grid.addWidget(note, 3, 0, 1, 2)
         self._cad_worker = None
         return page
 
@@ -838,7 +812,7 @@ class SettingsActivity(PageActivity):
         if st.get("ok"):
             src = st.get("source") or ""
             where = {"配置": "按配置的路径", "自动找到": "自动找到的"}.get(src, src)
-            self._cad_state.setText(f"可用：{st.get('label')}（{where}）。点「测试转换」真跑一遍确认。")
+            self._cad_state.setText(f"可用：{st.get('label')}（{where}）。")
         else:
             self._cad_state.setText(f"不可用：{st.get('why') or '原因未知'}")
 
@@ -855,8 +829,7 @@ class SettingsActivity(PageActivity):
 
         found = find_oda_converter()
         if not found:
-            said = ("常见位置都没找到 ODA File Converter（Program Files\\ODA、数据盘 tools\\、程序旁 toolchain\\）。"
-                    "请先安装它，或点「选择转换器」手动指到 ODAFileConverter.exe。")
+            said = "常见位置都没找到 ODA File Converter（Program Files\\ODA、数据盘 tools\\、程序旁 toolchain\\）。"
             self._hint.setText(said)
             return said
         return self._save_oda_path(found)
@@ -881,7 +854,7 @@ class SettingsActivity(PageActivity):
             self._hint.setText(said)
             return said
         self._refresh_cad()
-        said = f"已记下转换器：{p}。点「测试转换」真跑一遍确认。"
+        said = f"已记下转换器：{p}。"
         self._hint.setText(said)
         return said
 
@@ -904,11 +877,11 @@ class SettingsActivity(PageActivity):
                     import sys
 
                     print(f"[settings] 通道探针异常: {exc!r}", file=sys.stderr, flush=True)
-                    ok, said = False, "测试时出了意外错误，请重试；反复出现请联系管理员。"
+                    ok, said = False, "测试时出了意外错误。"
                 self.done.emit(ok, said)
 
         self._cad_test_btn.setEnabled(False)
-        self._hint.setText("正在测试转换……转换器第一次运行可能要点掉许可协议窗口。")
+        self._hint.setText("正在测试转换…")
         worker = _Probe(self)
         worker.done.connect(self._on_cad_probe)
         worker.finished.connect(self._clear_cad_worker)
@@ -943,13 +916,7 @@ class SettingsActivity(PageActivity):
         # 原先这里有「导出目录」选择器（用户反馈第 15 条），2026-09-15 随 paths.yaml 的 export_root
         # 一起删（用户「指向本地目录的配置全不留」）：导出固定落 <数据盘>/exports 并登记上云，
         # 交付页按 file_id 从云端取，目录指到哪儿已经不重要。数据盘根本身仍在 app.yaml 里。
-        note = QLabel(
-            "数据盘位置在 config/app.yaml 的 data_root，是唯一一个指向本机目录的配置。改它要重启，"
-            "且不要指到客户共享盘——那样系统会往人家目录里写库和缓存。"
-            "文件本体都在云端；下面列的目录只是缓存与导出落点，不用管、可以清。")
-        note.setProperty("class", "infoText")
-        note.setWordWrap(True)
-        grid.addWidget(note, 90, 0, 1, 2)
+        # 下面那段「数据盘位置在 config/app.yaml…」的说明 2026-09-28 铁律 12 删了——这一组只列目录。
         return page
 
     def _refresh_advanced(self) -> None:
@@ -960,7 +927,7 @@ class SettingsActivity(PageActivity):
         data_root = Path(str(app_cfg.get("data_root") or ""))
         db_path = data_root / "erpf.db"
         _fill_grid(self._advanced_grid, [
-            ("数据根目录", f"{data_root}　（{'已就绪' if data_root.is_dir() else '尚未创建（首次写入时自动建）'}）"),
+            ("数据根目录", f"{data_root}　（{'已就绪' if data_root.is_dir() else '尚未创建'}）"),
             ("数据库", f"{db_path}　（{'已建库' if db_path.is_file() else '尚未建库'}）"),
             ("云端文件缓存", str(data_root / "cache" / "blobs")),
             ("导出落点", str(export_root())),
@@ -1031,6 +998,8 @@ def _fill_grid(grid: QGridLayout, rows: list[tuple[str, str]], *,
         # FlowLabel 而不是 wordWrap 的 QLabel——理由同 about_activity._fill
         val = FlowLabel(value)
         val.setProperty("class", "infoText")
+        # 这一格是数据（账号现状、模型、库、目录）——护栏按这个名字认它（铁律 12）
+        val.setObjectName("settingsValue")
         lab = _label(label)
         lab.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
         grid.addWidget(lab, i, 0)

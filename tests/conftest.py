@@ -104,6 +104,47 @@ def pytest_configure(config):
     inbox_board.AUTO = False
     inbox_board.SYNC = True
 
+    # 导出目录与用户模板目录：`_isolate_export_dirs` 撤掉之后的落脚处（晚到的计时器让交付页 / 整理页
+    # refresh 一次，同样会在真数据盘下 mkdir）
+    _redirect_export_dirs(sandbox / "data_root")
+
+
+def _redirect_export_dirs(sandbox: Path, patch=None) -> None:
+    """`<data_root>/exports` 与 `<data_root>/templates` 落沙箱（2026-09-28 删提示那一轮整理页用例查实）。
+
+    整理页一建出来就摆「导出格式」下拉，经 `excel_layouts → find_template` 调 `exports_docx.templates_dir()`；
+    交付页、设置页一 refresh 就问 `exports.export_root()`——两个函数都**先 mkdir 再返回**，走的是真的
+    `data_root`。开发机上两个目录早就在、是空操作，看不出来；换一台新机器（或一份 data_root 指着不存在的
+    目录的 ASCII 副本）跑一遍整理页用例，真盘上就凭空多出 `exports/` 与 `templates/`——更糟的是**连
+    data_root 本身都被 mkdir 出来**，那道「data_root 指的目录不存在」的诚实闸门从此判不出来了。
+
+    换的是这两个模块里的 `load_app_config`（它们按名字导入、`export_root` / `templates_dir` 每次现调），
+    而不是 `export_root` 本身：别的模块 `from bll.exports import export_root` 早早拿走了函数对象，
+    换函数挡不住它们；换函数里读的配置，谁拿着哪一份函数都一样落沙箱。
+    **只在 data_root 还是真配置那一份时才改**：用例自己换了配置目录 / data_root 的（`_fake_real_disk`
+    那种「假真盘」），照它换的走，隔离不掩盖那条口径。
+    """
+    import bll.config as cfg_mod
+    import bll.exports as exports_mod
+    import bll.exports_docx as exports_docx_mod
+
+    try:
+        real = str((cfg_mod.load_app_config() or {}).get("data_root") or "")
+    except Exception:  # noqa: BLE001 - 配置读不出也照样隔离
+        real = ""
+
+    def _load():
+        cfg = dict(cfg_mod.load_app_config() or {})
+        if str(cfg.get("data_root") or "") == real:
+            cfg["data_root"] = str(sandbox)
+        return cfg
+
+    for mod in (exports_mod, exports_docx_mod):
+        if patch is None:
+            mod.load_app_config = _load
+        else:
+            patch(mod, "load_app_config", _load)
+
 
 #: 锦绣前程那份本厂资料——与 2026-09-28 之前写死在模板与代码里的逐字相同。
 #: **只给要按「照旧」口径断言的用例用**（`jx_company` 夹具）：那些用例是照着锦绣前程的单据写的。
@@ -262,6 +303,19 @@ def _isolate_brain_cache(tmp_path_factory, monkeypatch):
 
     sandbox = tmp_path_factory.mktemp("brain_cache")
     monkeypatch.setattr(brain_cache, "_root", lambda: Path(sandbox))
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_export_dirs(tmp_path_factory, monkeypatch):
+    """导出目录与用户模板目录落临时目录，绝不在真数据盘下 mkdir（2026-09-28，同上面那一族的第八回）。
+
+    判据与为什么换 `load_app_config` 而不换 `export_root`，见 `_redirect_export_dirs`。
+    要验证真实位置的用例照旧自己 monkeypatch（`bll.exports.load_app_config` / `export_root`）即可——
+    函数级的 monkeypatch 排在这条后面，盖得住它。
+    """
+    sandbox = tmp_path_factory.mktemp("data_root")
+    _redirect_export_dirs(Path(sandbox), patch=monkeypatch.setattr)
     yield
 
 

@@ -249,12 +249,14 @@ def test_half_dxf_even_after_audit_is_refused_and_not_cached(tmp_path, monkeypat
     monkeypatch.setattr(svc, "_cache_root", lambda: tmp_path / "cache")
     with pytest.raises(DwgChannelError) as ei:
         svc.convert_dwg_to_dxf(src)
-    assert "不完整" in str(ei.value) and "审核并修复" in str(ei.value) and "另存" in str(ei.value)
+    assert "不完整" in str(ei.value) and "审核并修复" in str(ei.value) and "处理不了" in str(ei.value)
+    assert "另存" not in str(ei.value), "2026-09-28 铁律 12：只说原因，不接「用 CAD 另存…再放进来」"
     assert not list((tmp_path / "cache" / "dxf").glob("*.dxf")), "半截产物不许留在缓存里"
 
 
 def test_channel_hint_points_to_settings_only_when_the_channel_is_down(monkeypatch) -> None:
-    """2026-09-22 用户「说是要配通道，但是通道已经有了」：通道通着时不许再让人去设置页。"""
+    """2026-09-22 用户「说是要配通道，但是通道已经有了」：通道通着时不许说成通道没配。
+    2026-09-28 铁律 12：两句都只说原因，通道不通也不再指去设置页。"""
     import bll.dwg.service as svc
 
     monkeypatch.setattr(svc, "channel_status", lambda: {"ok": True})
@@ -262,7 +264,7 @@ def test_channel_hint_points_to_settings_only_when_the_channel_is_down(monkeypat
     assert "不是通道没配" in up and "设置页" not in up
     monkeypatch.setattr(svc, "channel_status", lambda: {"ok": False, "why": "没装"})
     down = svc.channel_hint()
-    assert "设置页" in down and "CAD 通道" in down
+    assert "CAD 通道" in down and "设置页" not in down
 
 
 def test_oda_subprocess_does_not_inherit_our_qt_environment(monkeypatch, tmp_path) -> None:

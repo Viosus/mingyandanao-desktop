@@ -60,7 +60,7 @@ def test_a_machine_that_never_logged_in_is_told_plainly(tmp_path, monkeypatch) -
     _point_config_dir(monkeypatch, tmp_path)
     said = standalone_diagnosis(_standalone_cfg(tmp_path))
     assert "还没登录过" in said
-    assert "账号与权限" in said, "要指路"
+    assert "设置页" not in said, "2026-09-28 铁律 12：只说原因，不指路"
 
 
 def test_it_says_nothing_when_the_account_system_is_on(tmp_path) -> None:

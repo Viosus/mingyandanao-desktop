@@ -160,8 +160,8 @@ def scale_from_texts(texts, *, cfg: dict | None = None) -> ScaleFinding:
     if not seen:
         return ScaleFinding(
             source="none",
-            say="图上没找到比例注记（1:5 这样的写法），没法定比例——"
-                "转出来的 DXF 里 1 个图形单位 = 1 个 PDF 点，请在 CAD 里按一段已知尺寸缩放。")
+            say="图上没找到比例注记（1:5 这样的写法），没法定比例，"
+                "转出来的 DXF 里 1 个图形单位 = 1 个 PDF 点。")
 
     cands = sorted(((v["text"], mm_per_pt_of(k[0], k[1]), v["n"]) for k, v in seen.items()),
                    key=lambda c: -c[2])
@@ -169,11 +169,10 @@ def scale_from_texts(texts, *, cfg: dict | None = None) -> ScaleFinding:
         listed = "、".join(f"{t}（出现 {n} 次）" for t, _mm, n in cands[:5])
         return ScaleFinding(
             source="conflict", candidates=cands,
-            say=f"图上有 {len(seen)} 个不一样的比例注记：{listed}。"
-                "不替你挑——请自己确认这张图该按哪个比例，或者先不定比例直接转。")
+            say=f"图上有 {len(seen)} 个不一样的比例注记：{listed}，没替你挑。")
 
     text, mm, n = cands[0]
     return ScaleFinding(
         mm_per_pt=mm, source="note", note_text=text, candidates=cands, needs_confirm=True,
         say=f"图上写着比例 {text}（出现 {n} 次），按它算 1 个 PDF 点 = {mm:.6f} mm。"
-            "这个数是从图上读来的、没有第二个来源印证，请核对无误再用。")
+            "这个数是从图上读来的，没有第二个来源印证。")

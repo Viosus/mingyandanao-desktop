@@ -56,7 +56,7 @@ def validate_company_yaml(text: str) -> tuple[dict | None, str]:
         if isinstance(value, (int, float)):
             if key in _NUMBERISH:
                 return None, (f"本厂资料的「{_KEY_ZH.get(key, key)}」没加引号：不加引号，开头的 0 会被吃掉、"
-                              "印出去就是错的号。请管理员把它写成 \"…\" 再放上去，整份拒收。")
+                              "印出去就是错的号，整份拒收。")
             return None, f"本厂资料的「{key}」应当是一段文字，整份拒收。"
     if _is_blank(data.get("name")):
         return None, "本厂资料里没有厂名（name），整份拒收——没有厂名的资料印不到任何一张单据上。"
@@ -100,6 +100,6 @@ def company_matches(parsed: dict, server_id: str) -> tuple[bool, str]:
     want = str((parsed or {}).get("server_id") or "").strip()
     got = str(server_id or "").strip()
     if want and got and want != got:
-        return False, (f"下发的本厂资料写的是公司「{want}」，而这台机器登录的是「{got}」，整份拒收"
-                       "——多半是服务器上放错了目录，请联系管理员核对。")
+        return False, (f"下发的本厂资料写的是公司「{want}」，而这台机器登录的是「{got}」，整份拒收，"
+                       "多半是服务器上放错了目录。")
     return True, ""

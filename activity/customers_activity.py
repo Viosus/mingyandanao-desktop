@@ -27,7 +27,7 @@
 2. **搜索防抖**：打字停手 `customers.search_debounce_ms` 毫秒才问服务器，回车立刻问；读请求带代次
    （`ReadGeneration`），先发后到的旧结果丢掉。
 3. **写请求的结果永远不丢**（保存、删除）：人点了，成没成都要交代；写的途中「保存 / 删除 / 返回 /
-   新建客户」置灰并说为什么（每颗置灰的键都挂 tooltip，编辑区里每颗键也换成那句原因）。
+   新建客户」置灰（2026-09-28 铁律 12 起灰着不说为什么——原先每颗置灰的键都挂 tooltip 说原因，删掉）。
    写请求各带一个序号：一趟写的收尾（`finished`）只在它还是最新那一趟时才放开按钮——
    「仍然保存」是在上一趟的结果里发出去的，上一趟收尾时不许把正在跑的这一趟当成做完了。
    **新建超时 / 断连不给「重试」**：请求可能已经到了服务器，再发一次就多出一家同名客户；
@@ -64,9 +64,9 @@
    本机身份失效锁着时同样不问（选「仍然保存」就是没身份时发写请求）：解锁后在编辑区写明、点「现在决定」再问。
 5. **本机身份失效 ≠ 换了账号**（P8a 复核 R2#1）：离线太久、令牌过期时本机取不到账号名（空串），
    而设置页每露面一次都会通知一遍身份变了。只有**新旧账号名都不为空而且不同**才清空（「账号换了」）；
-   现在没身份时草稿与列表都留着，编辑区锁住（置灰、每颗键说要重新登录）并说出原因，
-   登录回同一个账号就解锁接着编辑。401 / 没登录时同样保住草稿，只在编辑区说原因并给「去设置登录」。
-   锁着时卡片菜单里的「删除客户…」与编辑区那颗一样灰着、说同一句原因（C18）。
+   现在没身份时草稿与列表都留着，编辑区锁住（置灰）并在状态条上说出原因，
+   登录回同一个账号就解锁接着编辑。401 / 没登录时同样保住草稿，只在编辑区说原因（2026-09-28 铁律 12 起
+   不再摆「去设置登录」那颗只为指路的键）。锁着时卡片菜单里的「删除客户…」与编辑区那颗一样灰着（C18）。
 6. **`refresh()` 在编辑区打开时绝不重建编辑区**（doc 21 §五.10）：只重取历史记录与「上次这家」；
    客户本身还没取回来（离开页面时那一趟被作废了）才重取客户。
 7. **改动没保存就要走**（返回、打开另一家）先问「放弃改动 / 继续编辑」；切去别的页不问，草稿留在内存里。
@@ -95,9 +95,14 @@
     剥过的话一保存就把服务器上的客户数据改写了。悬停提示没有 `setTextFormat` 可设，一律走
     `ui.widgets.brain.plain_text.plain_tooltip`（C28：卡片提示与数目角标的提示）。
 11. 叫法照契约 v0.12.1：客户详情里那一节叫「历史记录」，一场叫「记录 #N」；点一行去「会话记录」页
-    （page key = meetings）那一场。管理员这一节空着时点「去团队共享看」，去会话记录页的团队共享、
-    只列这家（`{"team": True, "customer_id": N, "customer_name": 名字}`，2026-09-27 第二轮 S7；名字要带上，
-    不然那边的筛选条写的是「客户 #N」）。
+    （page key = meetings）那一场。原先管理员这一节空着时摆一颗「去团队共享看」（2026-09-27 第二轮 S7），
+    2026-09-28 铁律 12 删掉（只为指路的跳转键）；会话记录页照样认 `{"team": True, "customer_id": N,
+    "customer_name": 名字}`，AI 那条路还在用。
+12. **界面上不写提示**（2026-09-28 铁律 12）：搜索框占位只写「搜索」；两颗图标键的悬停就是名字；
+    标题行下面那句可见范围的说明删了；空列表只说「没有你名下的客户。」；卡片悬停只放客户的字段；
+    结果只说成没成与原因，不接「点「X」」「到「会话记录」……」。**防重复建档的那几句事实照留**
+    （「不确定存上没有」「再存就会多建一家」），闸（`_unsure_create` / `_unsure_update`）一道没动。
+    回给 AI 的那几句（`apply_params` 的返回、`NEW_OPENED`）不上屏，照旧。
 
 测试与排查的钩子
 ----------------
@@ -149,34 +154,33 @@ from ui.widgets.brain.state_panel import StatePanel
 from ui.widgets.card_grid import CardGridView
 from ui.widgets.line_icons import IconButton, bind_icon
 from ui.widgets.table_menu import install_card_menu
+from ui.widgets.tips import bare_placeholder, data_tip
 
 # ── 页面上的字（测试与排查共用一份） ─────────────────────────────────────────
-SEARCH_PLACEHOLDER = "搜索客户名称、联系人或电话"
+#: 搜索框的占位只写名字（2026-09-28 铁律 12：原先列出搜哪几样）
+SEARCH_PLACEHOLDER = "搜索"
 NEW_TEXT = "新建客户"
-NEW_TIP = "录一家新客户，存进明言大脑（手机端也看得到）"
-REFRESH_TIP = "刷新：重新从明言大脑取一遍"
-#: 「同步到本机」图标键（2026-09-25 拍板「客户列表从明言大脑同步进本机表」）：读屏名是这四个字
+#: 两颗只有图标的键：悬停与读屏名都是这几个字（铁律 12：不接「：一句说明」，灰着也不换）
+REFRESH_LABEL = "刷新"
+#: 「同步到本机」图标键（2026-09-25 拍板「客户列表从明言大脑同步进本机表」）
 SYNC_LABEL = "同步到本机"
-SYNC_TIP = ("同步到本机：把明言大脑里的客户写进本机客户表（合同、报价、AI 用它），"
-            "按客户名对上，本机改过的值不覆盖")
 SYNCING = "正在把客户同步到本机"
-SYNC_BUSY_TIP = "正在同步到本机，等它做完"
 SYNC_FAILED = "没同步成："
+#: 同步正在跑时又叫了一次（AI 那条路；那颗键此刻灰着）：结果
+SYNC_RUNNING = "已经在同步到本机了。"
 #: 本机库打不开（连不上库之外的错：SQLite 抛的是 sqlite3.OperationalError）：异常名只进日志，这句上界面
-SYNC_DB_OPEN_FAILED = "本机数据库打不开，这一次没同步；请检查数据盘后重试，反复出现请联系管理员。"
+#: （结果 + 原因；2026-09-28 铁律 12 起不接「请检查数据盘后重试 / 联系管理员」）
+SYNC_DB_OPEN_FAILED = "本机数据库打不开，这一次没同步。"
 #: 写本机客户表时出错（一批一提交：出错之前那几批已经写进去了，别说成「一个都没存」）
-SYNC_DB_FAILED = ("本机客户表写到一半出错了：出错之前那几批已经写进本机，后面的没同步；"
-                  "锁住的话稍后再试，反复出现请看日志、联系管理员。")
-SCOPE_SALES = "这里是你名下的客户，和手机上是同一份。"
-SCOPE_ADMIN = "管理员账号能看到全部销售的客户。"
+SYNC_DB_FAILED = "本机客户表写到一半出错了：出错之前那几批已经写进本机，后面的没同步。"
 LIST_LOADING = "正在从明言大脑取客户……"
 LIST_FAILED = "客户列表没取回来："
 MORE_FAILED = "下一页没取回来："
 MORE_BUSY = "正在取下一页……"
-EMPTY_SALES = "明言大脑里还没有你名下的客户。点「新建客户」录入第一家；手机上建的客户也会出现在这里。"
-EMPTY_ADMIN = "明言大脑里还没有客户档案。点「新建客户」录入第一家；手机上建的客户也会出现在这里。"
+#: 一家都没有：只说事实（铁律 12；原先接「点「新建客户」录入第一家……」）。管理员看得到全部销售的
+NO_CUSTOMERS_SALES = "没有你名下的客户。"
+NO_CUSTOMERS_ADMIN = "没有客户。"
 UNNAMED = "未命名客户"
-OPEN_HINT = "双击打开"
 
 BACK_TEXT = "返回客户列表"
 FIND_ORDERS_TEXT = "在资源里找这家的合同"
@@ -192,32 +196,33 @@ DELETING = "正在从明言大脑删除……"
 DELETE_FAILED = "没删掉："
 NOTHING_TO_SAVE = "没有改动，不用保存。"
 ALREADY_SAME = "服务器上那一份已经和你改的一样了，不用再存。"
-RELOADED_NOTE = "已换成服务器上最新的一份（在别处改过的那一版），你刚才的改动没有保存。"
-BUSY_TIP = "正在保存或删除，等它回来再说"
-BUSY_OPEN = "正在保存或删除，等它做完再打开客户。"
-NOT_LOADED_TIP = "这家客户还没取回来，取回来才能改"
+RELOADED_TEXT = "已换成服务器上最新的一份（在别处改过的那一版），你刚才的改动没有保存。"
+#: 正在写时键都灰着（不说为什么，铁律 12）；编辑区整块置灰时记下的原因（`CustomerEditor.disabled_reason`）
+WRITING_REASON = "正在保存或删除"
+#: 正在写时双击 / 菜单「打开」了一张卡片：结果 + 原因
+BUSY_OPEN = "没打开：正在保存或删除。"
+#: 回给 AI 的那句（`apply_params` 的返回，不上屏）
 NEW_OPENED = "已打开新建客户，填好后点「保存」就存进明言大脑（手机端也看得到）。"
 NO_ID_OPEN = "这家客户没有编号（服务器没给），打不开。"
-PICK_ONE_TIP = "先在列表里点中一家客户"
-ONLY_ONE_TIP = "一次只能对一家客户做这件事，请只选一家"
-NO_NAME_TIP = "这家客户没有名称，没法按名称去资源里找"
 
-#: 本机身份失效（离线太久、令牌过期……）时编辑区与列表上说的开头，后面接原因
-LOCKED_DETAIL = "暂时存不了（改动还留在这里，重新登录同一个账号后接着改）："
+#: 本机身份失效（离线太久、令牌过期……）时编辑区与列表上说的开头，后面接原因。
+#: 「改动还留在这里」是事实（草稿没丢）；原先接的「重新登录同一个账号后接着改」是下一步，删掉
+LOCKED_DETAIL = "暂时存不了（改动还留在这里）："
 LOCKED_LIST = "列表是上一次取的，现在刷新不了："
 
-#: 新建超时 / 断连：不确定存上没有，不给「重试」
+#: 新建超时 / 断连：不确定存上没有，不给「重试」；「刷新列表」那颗键是动作（按名字把列表查一遍）
 UNSURE_ACTION = "刷新列表"
 _UNSURE_CAUSE = {"timeout": "明言大脑服务器太久没有回应", "offline": "和明言大脑服务器的连接断了"}
-#: 新建那一趟没交代清楚时，人又点了「保存」：先按名字查一次，不直接再发一次新建（C11）
-UNSURE_SAVE_NOTE = "刚才那次新建不确定存上没有，先按名字查一次列表，免得多建一家。"
-#: 查过、列表里已经有了，人还点「保存」：先提醒一次，再点才真的再建一家（C11）
-FOUND_SAVE_NOTE = ("刚才查过：列表里已经有这家，多半是刚才那次存上的。"
-                   "再点一次「保存」就会再建一家同名的客户。")
+#: 新建那一趟没交代清楚时，人又点了「保存」：先按名字查一次，不直接再发一次新建（C11）。
+#: 这句是查的时候转圈旁边那句的开头（原因）
+UNSURE_SAVE_LEAD = "刚才那次新建不确定存上没有，"
+#: 查过、列表里已经有了，人还点「保存」：先提醒一次，再点才真的再建一家（C11）。
+#: 「再存会多建一家」是后果的事实（防重复建档，铁律 12 下照留），不再写成「再点一次「保存」……」
+FOUND_SAVE_TEXT = "刚才查过：列表里已经有这家，多半是刚才那次存上的；再存就会多建一家同名的客户。"
 #: 查过、说不准（看不出是不是刚才那一次 / 匹配太多没查完），人还点「保存」：先提醒一次，再点才真的
 #: 新建（第二轮核验：原先每次点保存都只是再查一遍，永远建不了）
-UNDECIDED_SAVE_NOTE = ("刚才查过，还是看不出刚才那次存上没有。再点一次「保存」就会新建一家；"
-                       "要是刚才其实存上了，列表里会多出一家同名的客户。")
+UNDECIDED_SAVE_TEXT = ("刚才查过，还是看不出刚才那次存上没有；再存就会新建一家，"
+                       "要是刚才其实存上了，就多出一家同名的客户。")
 #: 「刷新列表」认「刚才建的」时，服务器建档时间最多比点保存那一刻早多少秒还算（两台机器的钟
 #: 对不齐的余量，C10）。宁可把一家早几分钟建的同名客户认成「多半刚才存上了」（最坏是人放弃了
 #: 一份本来就重复的草稿），也不把刚存上的那家认成「没存上」（那样人再存就多出一家）。
@@ -228,21 +233,21 @@ _CREATED_SLACK_S = 600
 REREAD_ACTION = "重新读一遍"
 REREADING = "正在重新读一遍这家客户……"
 REREAD_FAILED = "没读回来："
-UPDATE_NOT_SAVED = "重新读了一遍：服务器上还是原来的样子，刚才没存上，可以再点「保存」。"
-UPDATE_NOT_SAVED_CHANGED = ("重新读了一遍：你改的那几格服务器上还不是你改的样子，刚才没存上，"
-                            "可以再点「保存」。")
+#: 重读回来的结论（结果；2026-09-28 铁律 12 起不接「可以再点「保存」」，旁边那颗「重试」就是再存一次）
+UPDATE_NOT_SAVED = "重新读了一遍：服务器上还是原来的样子，刚才没存上。"
+UPDATE_NOT_SAVED_CHANGED = "重新读了一遍：你改的那几格服务器上还不是你改的样子，刚才没存上。"
 #: 上一趟其实存上了、人之后又改了几格（第二轮核验对 C15 的延伸）：不许当成「别处改过」
-LANDED_THEN_EDITED = "重新读了一遍：刚才那次已经存上了；你之后又改的那几格还没存，点「保存」存上。"
+LANDED_THEN_EDITED = "重新读了一遍：刚才那次已经存上了；你之后又改的那几格还没存。"
 
-#: 草稿处理完之后，提醒接着办刚才被挡下的新建
+#: 草稿处理完之后，提醒接着办刚才被挡下的新建（这颗键是动作：接着办那一次新建）
 OFFER_ACTION = "去新建"
 
 CONFLICT_TITLE = "这家客户在别处改过"
-CONFLICT_BODY = ("这家客户在别处（手机上）改过。现在保存会用你这份联系人清单覆盖掉那边的改动。"
-                 "点「重新载入」就换成那边的最新一份，你这次的改动不保存。")
-#: 人已经切去别的页时撞上冲突：不当场弹框（C19），在编辑区说明、回到这一页再问
-CONFLICT_DEFERRED = ("还没存：这家客户在别处（手机上）改过，要你决定用哪一份。"
-                     "回到这一页时会问你；也可以点「现在决定」。")
+#: 确认框只留问题 + 不可逆那半句（铁律 12）：两颗键是「仍然保存 / 重新载入」，重新载入就丢掉这次的改动
+CONFLICT_BODY = "用你这份联系人清单覆盖别处的改动？不覆盖就换成那边的最新一份，你这次的改动不保存。"
+#: 人已经切去别的页时撞上冲突：不当场弹框（C19），在编辑区写明（事实）、回到这一页再问；
+#: 「现在决定」那颗键是动作（当场问）
+CONFLICT_DEFERRED = "还没存：这家客户在别处改过，要你决定用哪一份。"
 CONFLICT_DECIDE_ACTION = "现在决定"
 DISCARD_TITLE = "改动还没保存"
 DELETE_TITLE = "删除客户"
@@ -258,24 +263,23 @@ def _log(msg: str) -> None:
 
 
 def empty_query_text(q: str) -> str:
-    return f"没有找到和「{present.plain(q)}」匹配的客户，换个关键词试试，或点「新建客户」建档。"
+    """搜不到：只说事实（铁律 12；原先接「换个关键词试试，或点「新建客户」建档」）。"""
+    return f"没有找到和「{present.plain(q)}」匹配的客户。"
 
 
 def delete_body(name: str) -> str:
-    return f"删掉后手机和电脑上都不再显示「{name}」；挂在它名下的记录还在，但看不到客户名了。"
+    """删除确认框：问题 + 对象名 + 删了之后怎样（铁律 12：问题之外的解释删掉）。"""
+    return f"删除客户「{name}」？删了手机和电脑上都不再显示。"
 
 
 def discard_body(name: str) -> str:
-    return f"「{name}」的改动还没存进明言大脑。放弃改动就不保存了；要留着就点「继续编辑」。"
+    """放弃改动确认框：问题 + 对象名 + 不可逆那半句。"""
+    return f"放弃「{name}」的改动？放弃了就不保存。"
 
 
-def locked_tip(why: str) -> str:
-    return f"本机的登录状态失效了，重新登录后才能改：{why}"
-
-
-def sync_off_tip(why: str) -> str:
-    """「同步到本机」灰着时的悬停：先说它是干什么的，再说为什么现在点不了。"""
-    return f"{SYNC_TIP}。现在用不了：{why}"
+def locked_reason(why: str) -> str:
+    """本机登录失效时编辑区整块置灰记下的原因（`CustomerEditor.disabled_reason`，不上悬停）。"""
+    return f"本机的登录状态失效了：{why}"
 
 
 def sync_customers_job(client: Any, cancel: Callable[[], bool], progress: Callable[[str], None]) -> Any:
@@ -327,13 +331,14 @@ def is_unsure(err: Any) -> bool:
 
 
 def create_unsure_text(cause: str) -> str:
-    return (f"不确定存上没有：{cause}。先点「{UNSURE_ACTION}」看看有没有这家，"
-            "再决定要不要重存。")
+    """新建超时 / 断连：「不确定存上没有」是事实（防重复建档，铁律 12 下照留）；旁边那颗「刷新列表」是动作。
+    原先接「先点「刷新列表」看看有没有这家，再决定要不要重存」，是下一步，删掉。"""
+    return f"不确定存上没有：{cause}。"
 
 
 def update_unsure_text(cause: str) -> str:
-    return (f"不确定存上没有：{cause}。点「{REREAD_ACTION}」看看服务器上现在是什么样，"
-            "再决定要不要重存。")
+    """改已有客户超时 / 断连：同上，旁边那颗是「重新读一遍」。"""
+    return f"不确定存上没有：{cause}。"
 
 
 def as_id(value: Any) -> Optional[int]:
@@ -508,7 +513,6 @@ class CustomersActivity(PageActivity):
         self._debounce.setInterval(int(self._settings.search_debounce_ms))
         self._debounce.timeout.connect(self._search_now)
         wire_button_cursors(self)
-        self._sync_scope()
         self._sync_detail_buttons()
         self._sync_sync_button()
 
@@ -531,7 +535,7 @@ class CustomersActivity(PageActivity):
         head.addStretch()
         self._search = QLineEdit()
         self._search.setObjectName("customersSearch")
-        self._search.setPlaceholderText(SEARCH_PLACEHOLDER)
+        bare_placeholder(self._search, SEARCH_PLACEHOLDER)
         self._search.setClearButtonEnabled(True)
         self._search.setMinimumWidth(T.px(140))
         self._search.setMaximumWidth(T.px(320))
@@ -539,26 +543,22 @@ class CustomersActivity(PageActivity):
         self._search.textEdited.connect(self._on_search_edited)
         self._search.returnPressed.connect(self._search_now)
         head.addWidget(self._search, 2)
-        self._refresh_btn = IconButton("refresh", REFRESH_TIP)
+        # 两颗只有图标的键：悬停与读屏名都是名字本身（铁律 12）
+        self._refresh_btn = IconButton("refresh", label=REFRESH_LABEL)
         self._refresh_btn.clicked.connect(self.refresh)
         head.addWidget(self._refresh_btn)
-        self._sync_btn = IconButton("download", SYNC_TIP, label=SYNC_LABEL)
+        self._sync_btn = IconButton("download", label=SYNC_LABEL)
         self._sync_btn.clicked.connect(lambda _c=False: self.sync_to_local())
         head.addWidget(self._sync_btn)
         self._new_btn = QPushButton(NEW_TEXT)
         set_btn_role(self._new_btn, "primary")
-        self._new_btn.setToolTip(NEW_TIP)
         self._new_btn.clicked.connect(lambda _c=False: self.new_customer())
         head.addWidget(self._new_btn)
         col.addLayout(head)
-
-        self._scope = QLabel("")
-        self._scope.setObjectName("customersScope")
-        self._scope.setWordWrap(True)
-        col.addWidget(self._scope)
+        # 原先标题行下面还有一句可见范围的说明（「这里是你名下的客户，和手机上是同一份。」/
+        # 「管理员账号能看到全部销售的客户。」），2026-09-28 铁律 12 删掉
 
         self._list_state = StatePanel(self)
-        self._list_state.login_requested.connect(self._go_login)
         col.addWidget(self._list_state)
 
         self._grid = CardGridView(kind="folder")
@@ -616,7 +616,6 @@ class CustomersActivity(PageActivity):
         col.addWidget(self._detail_title)
 
         self._detail_state = StatePanel(self)
-        self._detail_state.login_requested.connect(self._go_login)
         col.addWidget(self._detail_state)
 
         self._scroll = QScrollArea()
@@ -637,12 +636,9 @@ class CustomersActivity(PageActivity):
         bcol.addWidget(self._editor)
         self._history = HistoryView(body)
         self._history.meeting_requested.connect(self._open_meeting)
-        self._history.team_requested.connect(self._open_team_history)
-        self._history.state_panel().login_requested.connect(self._go_login)
         bcol.addWidget(self._history)
         self._recap = RecapView(body)
         self._recap.meeting_requested.connect(self._open_meeting)
-        self._recap.state_panel().login_requested.connect(self._go_login)
         bcol.addWidget(self._recap)
         bcol.addStretch()
         self._scroll.setWidget(body)
@@ -756,31 +752,30 @@ class CustomersActivity(PageActivity):
         return f"已在客户页搜「{present.plain(keyword)}」，结果以页面上列出来的为准。"
 
     def _refuse(self, params: dict) -> str:
-        """有没保存的草稿 / 正在写：不办，理由写在页面上；要新建的那一次记下来（文件头第 7 条）。"""
+        """有没保存的草稿 / 正在写：不办，原因写在页面上；要新建的那一次记下来（文件头第 7 条）。
+
+        页面上那句只说结果 + 原因（「没有打开客户 #3：正在删除……」，2026-09-28 铁律 12：原先接
+        「等这一趟做完；处理完之后这里会提醒你接着建」）；回给 AI 的那句（返回值，不上屏）照旧。"""
         focus = str(params.get("focus") or "").strip()
         is_new = focus == "new"
         if is_new:
             self._pending_new = dict(params)
             what = new_request_text(params)
-            later = "处理完之后这里会提醒你接着建。"
         elif "customer_id" in params:
             cid = as_id(params.get("customer_id"))
             what = f"打开客户 #{cid}" if cid is not None else "打开另一家客户"
-            later = "处理完再去。"
         else:
             what = f"搜「{present.plain(params.get('keyword'))}」"
-            later = "处理完再去。"
         if self._writing:
             busy = self._busy_text or SAVING
             panel = self._busy_panel or self._detail_state
-            panel.show_message(f"{busy}刚才要{what}，等这一趟做完；{later}", tone="warn")
             # 照实说在做的是哪一件（正在删除时说「存改动」是假话，C16）
+            panel.show_message(f"没有{what}：{busy.rstrip('…。')}。", tone="warn")
             said = f"客户页{busy}等它做完再说。"
         else:
             name = self._draft_name()
             self._stack.setCurrentWidget(self._detail_page)
-            self._detail_state.show_message(
-                f"刚才要{what}，但「{name}」的改动还没保存。先保存或放弃改动，{later}", tone="warn")
+            self._detail_state.show_message(f"没有{what}：「{name}」的改动还没保存。", tone="warn")
             said = (f"客户页上「{name}」的改动还没保存，已停在那一页；"
                     "先保存或放弃改动再说。")
         if is_new:
@@ -813,7 +808,7 @@ class CustomersActivity(PageActivity):
             self._detail_state.show_message(note, tone="warn")
         else:
             # 接在攒着的那句后面，不整句顶掉（攒着的可能是「没删掉「X」：…」，C16）
-            self._hold_notice(note + "下面照常列出客户。")
+            self._hold_notice(note)
             self._load()
         return note
 
@@ -850,7 +845,6 @@ class CustomersActivity(PageActivity):
         gen = self._reads_list.next()
         self._refresh_admin()
         self._remember_account()
-        self._sync_scope()
         self._sync_sync_button()
         token = 0
         if tail:
@@ -927,8 +921,9 @@ class CustomersActivity(PageActivity):
         if self._admin:
             footer += f" · 归属 {present.plain(c.owner_username) or present.UNKNOWN}"
         # 悬停提示按字面显示（C28）：Qt 会猜提示是不是富文本，客户名里一个 `<b>` 就整条按 HTML 画
-        # （管理员看得到全部销售起的名字——跨账号的界面注入），换行也塌成一行
-        tip = plain_tooltip("\n".join([name or UNNAMED, *lines, footer, OPEN_HINT]))
+        # （管理员看得到全部销售起的名字——跨账号的界面注入），换行也塌成一行。
+        # 悬停里只放这家客户的字段（数据）；原先末尾还接一句「双击打开」，2026-09-28 铁律 12 删掉
+        tip = plain_tooltip("\n".join([name or UNNAMED, *lines, footer]))
         key = c.id if isinstance(c.id, int) else f"noid:{index}"
         return CardItem(kind="customer", key=key, title=name or UNNAMED, title_missing=not name,
                         lines=lines, footer=footer, tooltip=tip,
@@ -942,7 +937,7 @@ class CustomersActivity(PageActivity):
             if self._query:
                 empty = empty_query_text(self._query)
             else:
-                empty = EMPTY_ADMIN if self._admin else EMPTY_SALES
+                empty = NO_CUSTOMERS_ADMIN if self._admin else NO_CUSTOMERS_SALES
         if offer is not None or notice or empty:
             self._say_on_list(notice + empty, offer, tone=tone)
         else:
@@ -1017,9 +1012,9 @@ class CustomersActivity(PageActivity):
             self._count.setText("")
             return
         self._count.setText(str(n))
-        # 搜索词是人输的：按字面显示，搜「<b>冠鲁</b>」时不许画成加粗（C28）
-        self._count.setToolTip(plain_tooltip(f"和「{present.plain(self._query)}」匹配的一共 {n} 家"
-                                             if self._query else f"一共 {n} 家"))
+        # 悬停是数据（数目）。搜索词是人输的：按字面显示，搜「<b>冠鲁</b>」时不许画成加粗（C28）
+        data_tip(self._count, plain_tooltip(f"和「{present.plain(self._query)}」匹配的一共 {n} 家"
+                                            if self._query else f"一共 {n} 家"))
         self._count.show()
 
     def _has_more(self) -> bool:
@@ -1034,19 +1029,15 @@ class CustomersActivity(PageActivity):
         if not self._has_more() or self._list_state.is_loading():
             self._more_btn.hide()
             return
+        # 键上的字就是进度（「正在取下一页……」）；不挂悬停（铁律 12）
         if self._more_busy:
             self._more_btn.setText(MORE_BUSY)
             self._more_btn.setEnabled(False)
-            self._more_btn.setToolTip("正在取下一页，等它回来")
         else:
             total = self._total
             self._more_btn.setText(f"加载更多（共 {total} 家）" if total is not None else "加载更多")
             self._more_btn.setEnabled(True)
-            self._more_btn.setToolTip(f"再取 {int(self._settings.customer_page_size)} 家")
         self._more_btn.show()
-
-    def _sync_scope(self) -> None:
-        self._scope.setText(SCOPE_ADMIN if self._admin else SCOPE_SALES)
 
     def _customer_by_key(self, key: Any) -> Any:
         for c in self._items:
@@ -1094,48 +1085,33 @@ class CustomersActivity(PageActivity):
             self._list_state.show_message(text)
 
     def _menu_extra(self, menu: Any, rows: list) -> None:
-        """本页往那份菜单里加的两项：在资源里找这家的合同、删除客户…（打在右键 / 「···」点的那一张上）。"""
-        menu.setToolTipsVisible(True)
+        """本页往那份菜单里加的两项：在资源里找这家的合同、删除客户…（打在右键 / 「···」点的那一张上）。
+        灰着的项不说为什么（2026-09-28 铁律 12：原先挂悬停说原因、菜单开着 `setToolTipsVisible`）。"""
         anchor = getattr(menu, "anchor_row", None)
         c = self._customer_by_key(anchor.get("id")) if isinstance(anchor, dict) else None
-        if c is None:
-            why = ONLY_ONE_TIP if len(rows) > 1 else PICK_ONE_TIP
         menu.addSeparator()
         # 槽一律写成 `lambda *_:`：triggered 会带一个 checked 参数，写成带缺省值的形参会被它顶掉
         find = menu.addAction(FIND_ORDERS_TEXT,
                               lambda *_: self._find_orders(getattr(c, "name", None)))
         find.setData("orders")
-        if c is None:
-            find.setEnabled(False)
-            find.setToolTip(why)
-        elif not str(c.name or "").strip():
-            find.setEnabled(False)
-            find.setToolTip(NO_NAME_TIP)
+        # 没点中一家（或点了几家）、这家没有名称：灰着
+        find.setEnabled(c is not None and bool(str(c.name or "").strip()))
         menu.addSeparator()
         cid = getattr(c, "id", None)
         # cid 是 None 时绝不能调 delete_customer(None)——那是「删编辑区里这一家」
         delete = menu.addAction(DELETE_MENU_TEXT, lambda *_: (
             self.delete_customer(cid) if isinstance(cid, int) else None))
         delete.setData("delete")
-        if c is None:
-            delete.setEnabled(False)
-            delete.setToolTip(why)
-        elif not isinstance(cid, int):
-            delete.setEnabled(False)
-            delete.setToolTip("这家客户没有编号（服务器没给），删不了")
-        elif self._writing:
-            delete.setEnabled(False)
-            delete.setToolTip(BUSY_TIP)
-        elif self._locked_why:
-            # 与编辑区那颗「删除客户」同一个口径（C18）：本机登录失效时一处灰、一处亮是自相矛盾
-            delete.setEnabled(False)
-            delete.setToolTip(locked_tip(self._locked_why))
+        # 没点中一家、没有编号、正在写、本机登录失效（与编辑区那颗「删除客户」同一个口径，C18：
+        # 一处灰、一处亮是自相矛盾）：灰着
+        delete.setEnabled(c is not None and isinstance(cid, int) and not self._writing
+                          and not self._locked_why)
 
     def show_card_menu(self, cid: Any = None) -> List[str]:
         """卡片菜单（与右键、「···」同一份）。返回摆出来的几项（不含分隔线）。
 
         没给 cid 时指网格上当前那一张；一张都没有（没登录、没取到）时整份菜单也摆得出来、
-        该灰的灰着并说为什么——Win7 排查与自检（`main.selftest_menu_targets`）不联网也能真 exec 一遍。
+        该灰的灰着——Win7 排查与自检（`main.selftest_menu_targets`）不联网也能真 exec 一遍。
         只讲这一张、**不动选中**（`build_menu(only=…)`）。
         """
         if cid is None:
@@ -1319,27 +1295,19 @@ class CustomersActivity(PageActivity):
     def _sync_detail_buttons(self) -> None:
         loaded = self._is_new or self._original is not None
         busy = self._writing
-        # 灰着的原因：正在写 > 本机登录失效（写的途中两者都成立时先说正在写，那一趟回来就放开）
-        off = BUSY_TIP if busy else (locked_tip(self._locked_why) if self._locked_why else "")
+        # 灰着的原因：正在写 > 本机登录失效（写的途中两者都成立时先记正在写，那一趟回来就放开）。
+        # 2026-09-28 铁律 12：灰着的键不说为什么——原先每颗键的悬停都换成这句原因（B9），删掉；
+        # 原因只交给编辑区记着（`disabled_reason()`），登录失效那句由状态条当结果说一次（`_show_lock`）
+        off = WRITING_REASON if busy else (locked_reason(self._locked_why) if self._locked_why else "")
         self._save_btn.setEnabled(self._editing and loaded and not off)
-        self._save_btn.setToolTip("" if self._save_btn.isEnabled() else (off or NOT_LOADED_TIP))
         self._delete_btn.setVisible(not self._is_new)
         self._delete_btn.setEnabled(self._original is not None and not off)
-        self._delete_btn.setToolTip(
-            "从明言大脑删掉这家客户（手机上也不再显示）" if self._delete_btn.isEnabled()
-            else (off or NOT_LOADED_TIP))
         self._orders_btn.setVisible(not self._is_new)
         has_name = self._original is not None and bool(str(self._original.name or "").strip())
         self._orders_btn.setEnabled(has_name)
-        self._orders_btn.setToolTip(
-            "去资源页按这家客户的名称筛合同文件夹" if has_name
-            else (NOT_LOADED_TIP if self._original is None else NO_NAME_TIP))
         self._back_btn.setEnabled(not busy)
-        self._back_btn.setToolTip("" if not busy else BUSY_TIP)
-        # 编辑区整块置灰时，里面每颗键都换成这句原因（B9）
         self._editor.set_disabled_reason(off)
         self._new_btn.setEnabled(not busy)
-        self._new_btn.setToolTip(BUSY_TIP if busy else NEW_TIP)
         # 编辑区露没露、写没写完变了：壳层「返回」键亮不亮跟着重算（接不接由 can_handle_back 说）
         self.back_state_changed.emit()
 
@@ -1406,7 +1374,7 @@ class CustomersActivity(PageActivity):
                 self._history.show_error(err, retry=self._load_history)
                 return
             self._history.set_meetings(list(getattr(result, "items", None) or []),
-                                       total=getattr(result, "total", None), admin=self._admin)
+                                       total=getattr(result, "total", None))
 
         self._start(job, "取历史记录", done)
 
@@ -1512,12 +1480,12 @@ class CustomersActivity(PageActivity):
                 # 查过（已经有了 / 说不准）：提醒一次，再点才真的新建（C11）。说不准的那种原先每次
                 # 点保存都只是再查一遍，永远建不了，而那句话写的是「再决定要不要重存」
                 unsure.update(state="confirm",
-                              note=FOUND_SAVE_NOTE if state == "found" else UNDECIDED_SAVE_NOTE)
+                              note=FOUND_SAVE_TEXT if state == "found" else UNDECIDED_SAVE_TEXT)
                 self._say_unsure_note()
                 return
             elif unsure is not None:
                 # 上一次新建没交代清楚：不直接再发一次 POST（多半会多出一家），先去查（C11）
-                self._check_created(lead=UNSURE_SAVE_NOTE)
+                self._check_created(lead=UNSURE_SAVE_LEAD)
                 return
             self._send_create(draft)
             return
@@ -1724,12 +1692,13 @@ class CustomersActivity(PageActivity):
         name = present.plain(getattr(created, "name", "")) or self._draft_name()
         link = self._link_meeting_id
         new_id = getattr(created, "id", None)
+        # 结果 + 原因，不接「请到「会话记录」那一场……」这类下一步（2026-09-28 铁律 12）
         if link is None:
-            self._finish_detail(f"已新建客户「{name}」，手机上也看得到了。")
+            self._finish_detail(f"已新建客户「{name}」。")
         elif not isinstance(new_id, int) or isinstance(new_id, bool):
             # 服务器没给回编号：没去关联，也不说「已关联」（R2#12）
             self._finish_detail(f"已新建客户「{name}」，但服务器没给回这家客户的编号，没能把记录 #{link} "
-                                "关联过去；请到「会话记录」那一场的「本场信息」里手动关联。")
+                                "关联过去。")
         elif link_err is None:
             notice = f"已新建客户「{name}」并把记录 #{link} 关联到这家"
             if self._active:
@@ -1745,10 +1714,10 @@ class CustomersActivity(PageActivity):
         elif is_unsure(link_err):
             # 关联那一趟超时 / 断连（C15）：服务器可能已经改上了，不说「没能关联过去」
             self._finish_detail(f"已新建客户「{name}」；不确定记录 #{link} 关联上没有"
-                                f"（{unsure_cause(link_err)}），到「会话记录」那一场看一眼。")
+                                f"（{unsure_cause(link_err)}）。")
         else:
             self._finish_detail(f"已新建客户「{name}」，但没能把记录 #{link} 关联过去："
-                                f"{link_err.message}可以到「会话记录」里重新关联。")
+                                f"{link_err.message}")
 
     def _say_create_unsure(self, err: Any, sent: Optional[tuple] = None) -> None:
         """新建时超时 / 断连（R2#11）：请求可能已经到了服务器，**不给「重试」**（再发一次就多一家）；
@@ -1849,12 +1818,15 @@ class CustomersActivity(PageActivity):
         u = self._unsure_create
         if recent:
             when = present.when_label(max(recent, key=lambda c: present.parse_ts(c.created_at)).created_at)
+        # 几句结论只说查到了什么、存上没有、再存会怎样（防重复建档的后果照留）；原先接的
+        # 「确认是这家就点「返回客户列表」……」「先在列表里看一眼……」「可以再点「保存」」是下一步，
+        # 2026-09-28 铁律 12 删掉
+        if recent:
+            when = present.when_label(max(recent, key=lambda c: present.parse_ts(c.created_at)).created_at)
             msg = (f"列表里已经有 {len(recent)} 家叫「{shown}」、{when} 刚建的客户，"
-                   "多半就是刚才那一次，已经存上了。"
-                   "确认是这家就点「返回客户列表」、放弃这份草稿，别再点保存（再存会多建一家）。")
+                   "多半就是刚才那一次，已经存上了；再存会多建一家。")
             if self._link_meeting_id is not None:
-                msg += (f"记录 #{self._link_meeting_id} 还没关联，到「会话记录」那一场的"
-                        "「本场信息」里关联这家。")
+                msg += f"记录 #{self._link_meeting_id} 还没关联。"
             u.update(state="found", note=msg, act=False)
             self._say_unsure_note()
             return
@@ -1863,14 +1835,13 @@ class CustomersActivity(PageActivity):
         if unknown:
             u.update(state="undecided",
                      note=(f"列表里有 {len(unknown)} 家叫「{shown}」的客户，但服务器没给建档时间，"
-                           "看不出是不是刚才那一次。先在列表里看一眼，再决定要不要重存"
-                           "（再存可能多建一家）。"), act=True)
+                           "看不出是不是刚才那一次；再存可能多建一家。"), act=True)
             self._say_unsure_note()
             return
         if not complete:
             u.update(state="undecided",
-                     note=(f"和「{shown}」匹配的客户太多，只查了 {len(items)} 家，没能确认刚才存上没有。"
-                           "先在列表里看一眼，再决定要不要重存（再存可能多建一家）。"), act=True)
+                     note=(f"和「{shown}」匹配的客户太多，只查了 {len(items)} 家，没能确认刚才存上没有；"
+                           "再存可能多建一家。"), act=True)
             self._say_unsure_note()
             return
         # 查完了、没有刚才那一次：确定没存上，标志清掉（再点保存就照常新建）
@@ -1884,10 +1855,10 @@ class CustomersActivity(PageActivity):
                 parts.append(f"{len(same) - len(mine)} 家不在你名下")
             self._detail_state.show_message(
                 f"列表里叫「{shown}」的 {len(same)} 家都不是刚才建的（{'，'.join(parts)}），"
-                "刚才没存上，可以再点「保存」；存上之后列表里会有同名的客户。", tone="warn")
+                "刚才没存上。", tone="warn")
         else:
             self._detail_state.show_message(
-                f"列表里没有叫「{shown}」的客户，刚才没存上，可以再点「保存」。")
+                f"列表里没有叫「{shown}」的客户，刚才没存上。")
 
     def _created_slack_s(self) -> int:
         """认「刚才建的」的余量（秒）：设置里有 `created_slack_s` 这一格就用它（铁律 4），没有（这一格
@@ -1938,7 +1909,8 @@ class CustomersActivity(PageActivity):
         self._ask_conflict(pending[1])
 
     def _ask_conflict(self, fresh: Any) -> None:
-        self._detail_state.show_message(CONFLICT_BODY, tone="warn")
+        # 问的时候状态条只说事实（问题本身在确认框里，同一句不在页面上再写一遍）
+        self._detail_state.show_message(f"{CONFLICT_TITLE}。", tone="warn")
         if self.confirm_overwrite():
             # 不照发旧的那份：手机上删掉的联系人旧 id 还在里面，服务器回 400、再点再 400（R1#3）
             again = overwrite_patch(self._editor.draft(), self._original, fresh)
@@ -1952,7 +1924,7 @@ class CustomersActivity(PageActivity):
             return
         self._put_original(fresh)
         self._show_form(True, side=True)
-        self._detail_state.show_message(RELOADED_NOTE, tone="warn")
+        self._detail_state.show_message(RELOADED_TEXT, tone="warn")
         self._sync_detail_buttons()
 
     def delete_customer(self, cid: Optional[int] = None) -> None:
@@ -1985,11 +1957,11 @@ class CustomersActivity(PageActivity):
                     p.show_error(err, prefix=DELETE_FAILED)
                 else:
                     # 从列表上删、人已经切走了（C16）：说给藏着的列表听，回来一重取就被清空了；
-                    # 攒着，下次本页露着、列表摆出来时说
-                    msg = str(getattr(err, "message", "") or "").strip() or "请稍后再试。"
-                    self._hold_notice(f"没删掉「{nm}」：{msg}", warn=True)
+                    # 攒着，下次本页露着、列表摆出来时说。没带原因就只说没删掉（不接「请稍后再试」）
+                    msg = str(getattr(err, "message", "") or "").strip()
+                    self._hold_notice(f"没删掉「{nm}」：{msg}" if msg else f"没删掉「{nm}」。", warn=True)
                 return
-            notice = f"已删除「{nm}」，手机上也不再显示。"
+            notice = f"已删除「{nm}」。"
             if fd and self._editing and self._cid == cid:
                 self._finish_detail(notice)
             else:
@@ -2039,21 +2011,8 @@ class CustomersActivity(PageActivity):
     def _open_meeting(self, mid: int) -> None:
         self.go("meetings", {"meeting_id": int(mid)})
 
-    def _open_team_history(self) -> None:
-        """管理员在「历史记录」空态上点了「去团队共享看」：去会话记录页的团队共享，只列这家。
-
-        名字一起带过去（原样，那边会过 `present.plain()`）：只带编号，那边的筛选条与空态就只能写
-        「客户 #3」（2026-09-27 S7 复核）。没有打开的客户（新建中）就不发——历史记录那一节那时本来就藏着，
-        这里只是兜底。
-        """
-        cid = self._cid
-        if cid is None:
-            return
-        self.go("meetings", {"team": True, "customer_id": int(cid),
-                             "customer_name": str(getattr(self._original, "name", "") or "")})
-
-    def _go_login(self) -> None:
-        self.go("settings", {"focus": "account"})
+    # 2026-09-28 铁律 12：原先还有 `_open_team_history`（管理员在「历史记录」空态上点「去团队共享看」）
+    # 与 `_go_login`（状态条上「去设置登录」）两条只为指路的跳转，连同那两颗键一起删掉
 
     # ================================================================ 确认框
 
@@ -2146,9 +2105,8 @@ class CustomersActivity(PageActivity):
             for panel in (self._detail_state, self._list_state):
                 if getattr(panel.last_error(), "needs_login", False):
                     panel.clear()
-            # 身份换过（重新登录）：是不是管理员可能也变了，「上次这家」的说法跟着换
+            # 身份换过（重新登录）：是不是管理员可能也变了（卡片上的「归属」、空列表那句跟着换）
             self._refresh_admin()
-            self._sync_scope()
             # 锁住（或 401 要重新登录）时那句「不确定存上没有」被顶掉了，解锁时重新说出来（C11 / C15）；
             # 锁着时攒下的冲突也在这里说明，点「现在决定」再问（不在解锁这一刻弹框，C19）
             if self._detail_state.isHidden():
@@ -2189,7 +2147,7 @@ class CustomersActivity(PageActivity):
         return bool(self._locked_why)
 
     def _show_lock(self) -> None:
-        """本机身份失效：编辑区与列表各说一句原因（带「去设置登录」），数据都留着。"""
+        """本机身份失效：编辑区与列表各说一句原因（不摆键），数据都留着。"""
         err = BrainError("no_session", self._locked_why)
         if self._editing:
             self._detail_state.show_error(err, prefix=LOCKED_DETAIL)
@@ -2198,9 +2156,9 @@ class CustomersActivity(PageActivity):
         self._sync_detail_buttons()
 
     def _refresh_admin(self) -> None:
-        """重看一眼是不是管理员，并告诉「上次这家」（一场都没扫到时管理员多半句话，A6 / B14）。"""
+        """重看一眼是不是管理员（卡片上多一行「归属」、空列表那句按它说）。原先还告诉「上次这家」
+        一场都没扫到时管理员多说半句（A6 / B14），那半句是说明，2026-09-28 铁律 12 删掉。"""
         self._admin = self._detect_admin()
-        self._recap.set_admin(self._admin)
 
     def _detect_admin(self) -> bool:
         """这台机器上登录的是不是管理员（以本机令牌为准，同顶栏与价格可见性）。"""
@@ -2239,24 +2197,28 @@ class CustomersActivity(PageActivity):
         """「同步到本机」现在为什么点不了：正在同步 > 连不上明言大脑（断网 / 没配地址 / 没会话）。
         空串 = 能点。判据借 `_session_reason`（注入了 client 工厂时由它说了算）。"""
         if self._syncing:
-            return SYNC_BUSY_TIP
+            return SYNC_RUNNING
         return self._session_reason()
 
     def _sync_sync_button(self) -> None:
-        """按此刻能不能同步，把那颗键亮起来或灰掉；灰着一律说为什么（B9 那条口径）。"""
-        why = self._sync_button_reason()
-        self._sync_btn.setEnabled(not why)
-        self._sync_btn.setToolTip(SYNC_TIP if not why else sync_off_tip(why))
+        """按此刻能不能同步，把那颗键亮起来或灰掉。灰着不说为什么（2026-09-28 铁律 12，取代 B9 那条
+        「灰着一律说为什么」）：悬停恒是名字「同步到本机」。"""
+        self._sync_btn.setEnabled(not self._sync_button_reason())
 
     def sync_to_local(self) -> str:
         """「同步到本机」：把明言大脑里的客户写进本机 `customers` 表（`bll/brain/sync_customers`）。
         写操作：结果永远不丢——本页露着写在列表的状态条上，切走了攒着下次说。返回一句话（测试看它）。
-        **不自动跑**：只有人点了才同步（doc 22 记着「登录后自动同步」还没拍板）。"""
+        **不自动跑**：只有人点了才同步（doc 22 记着「登录后自动同步」还没拍板）。
+        键灰着还被叫到（AI 那条路）：正在同步就只回一句、不动状态条（上面正转着进度）；
+        连不上就把原因当结果说在状态条上（「没同步成：原因」）。"""
         why = self._sync_button_reason()
         if why:
             self._sync_sync_button()
-            self._list_state.show_message(sync_off_tip(why), tone="warn")
-            return sync_off_tip(why)
+            if self._syncing:
+                return SYNC_RUNNING
+            said = f"{SYNC_FAILED}{why}"
+            self._list_state.show_message(said, tone="warn")
+            return said
         self._syncing = True
         self._sync_sync_button()
         self._list_state.show_loading(f"{SYNCING}……")
@@ -2354,9 +2316,6 @@ class CustomersActivity(PageActivity):
 
     def more_text(self) -> str:
         return "" if self._more_btn.isHidden() else self._more_btn.text()
-
-    def scope_text(self) -> str:
-        return self._scope.text()
 
     def detail_title(self) -> str:
         return self._detail_title.text()

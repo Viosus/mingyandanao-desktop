@@ -103,7 +103,7 @@ def test_missing_file_on_server_says_where(fake_home):
         return httpx.Response(404)
 
     ok, said = connect_company_database("u1", "pw", transport=httpx.MockTransport(handler))
-    assert not ok and "数据库连接配置" in said and "联系管理员" in said
+    assert not ok and "数据库连接配置" in said and "联系管理员" not in said   # 铁律 12：只说原因
     assert "/opt/erpf" not in said          # 服务器私有目录不上屏（0.9.0 放行审）
 
 

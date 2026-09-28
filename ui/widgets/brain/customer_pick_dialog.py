@@ -6,8 +6,9 @@
   （服务器 `GET /api/customers?q=` 的口径）。
 - 每次搜都走 `BrainTask`（线程里建 client），**过期的结果丢掉**（`ReadGeneration`）：人打得快，
   先发的请求后回来，不能拿旧词的结果盖掉新词的。
-- 状态只在一处说（`StatePanel`）：正在找 / 没找到 / 没取回来 / 要先登录。没登录时点「去设置登录」
-  发 `login_requested` 并关窗，页面接去设置页。**「列不出」绝不说成「没有」**。
+- 状态只在一处说（`StatePanel`）：正在找 / 没找到 / 没取回来 / 没登录。**「列不出」绝不说成「没有」**。
+  2026-09-28 铁律 12：没登录时原先摆一颗「去设置登录」、点了关窗跳设置页——只为指路的跳转键，
+  连同 `login_requested` / `choose(on_login=)` 一起删掉；原因照说。
 - `static_results=[Customer…]`：给 Win7 模态排查与测试用——不联网、不起线程，只在给定的几家里按字过滤。
 
 用法::
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, List, Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -38,17 +39,19 @@ from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.brain.choice_dialog import ChoiceDialog
 from ui.widgets.brain.state_panel import StatePanel
+from ui.widgets.tips import bare_placeholder
 
 _ROLE_CUSTOMER = Qt.ItemDataRole.UserRole + 1
 
-SEARCH_PLACEHOLDER = "搜索客户名称、联系人或电话"
+SEARCH_PLACEHOLDER = "搜索"
 LOADING_TEXT = "正在从明言大脑找客户……"
-EMPTY_TEXT = "明言大脑里还没有你名下的客户。可以先到「客户」页新建。"
+#: 一家都没有：只说事实（2026-09-28 铁律 12，原先还接「可以先到「客户」页新建」）
+NO_CUSTOMERS_TEXT = "没有你名下的客户。"
 PREFIX_FAILED = "客户没取回来："
 
 
 def _no_match(q: str) -> str:
-    return f"没有找到和「{q}」匹配的客户，换个关键词试试。"
+    return f"没有找到和「{q}」匹配的客户。"
 
 
 def _row_text(c: Any) -> str:
@@ -64,8 +67,6 @@ class CustomerPickDialog(QDialog):
     """挑一家客户。`chosen()`：Customer / `CLEAR`（点了解除关联）/ None（取消）。"""
 
     CLEAR = ChoiceDialog.CLEAR
-    #: 人点了「去设置登录」（窗随即关掉）
-    login_requested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None, *, title: str = "关联客户",
                  current_id: Optional[int] = None, allow_clear: bool = False,
@@ -93,13 +94,12 @@ class CustomerPickDialog(QDialog):
         v.setSpacing(T.px(8))
 
         self._search = QLineEdit()
-        self._search.setPlaceholderText(SEARCH_PLACEHOLDER)
+        bare_placeholder(self._search, SEARCH_PLACEHOLDER)
         self._search.textEdited.connect(self._on_text)
         self._search.returnPressed.connect(self._search_now)
         v.addWidget(self._search)
 
         self._state = StatePanel(self)
-        self._state.login_requested.connect(self._on_login)
         v.addWidget(self._state)
 
         self._list = QListWidget()
@@ -198,15 +198,14 @@ class CustomerPickDialog(QDialog):
             self._list.setCurrentRow(0)
             self._state.clear()
         else:
-            self._state.show_message(_no_match(q) if q else EMPTY_TEXT)
+            self._state.show_message(_no_match(q) if q else NO_CUSTOMERS_TEXT)
         self._sync()
 
     # ------------------------------------------------------------------ 选
 
     def _sync(self) -> None:
-        ok = self._list.currentItem() is not None
-        self._ok.setEnabled(ok)
-        self._ok.setToolTip("" if ok else "先在上面点中一家客户")
+        # 没点中就灰着，不说为什么（铁律 12：灰着的键不说为什么）
+        self._ok.setEnabled(self._list.currentItem() is not None)
 
     def _accept(self) -> None:
         item = self._list.currentItem()
@@ -218,10 +217,6 @@ class CustomerPickDialog(QDialog):
     def _pick_clear(self) -> None:
         self._chosen = CustomerPickDialog.CLEAR
         self.accept()
-
-    def _on_login(self) -> None:
-        self.login_requested.emit()
-        self.reject()
 
     def chosen(self) -> Any:
         return self._chosen if int(self.result()) == 1 else None
@@ -253,16 +248,12 @@ class CustomerPickDialog(QDialog):
     # ------------------------------------------------------------------ 一步到位
 
     @staticmethod
-    def choose(parent: Optional[QWidget] = None, *, exec_dialog: bool = True,
-               on_login: Optional[Callable[[], Any]] = None, **kw: Any) -> Any:
+    def choose(parent: Optional[QWidget] = None, *, exec_dialog: bool = True, **kw: Any) -> Any:
         """弹一次、等人挑。返回 Customer / `CLEAR` / None（取消）。
 
-        `on_login`：人在窗里点了「去设置登录」时调（窗已关、返回 None），页面接去设置页。
         `exec_dialog=False`：只建不弹、按取消算（测试、离屏扫描用）。
         """
         dlg = CustomerPickDialog(parent, **kw)
-        if on_login is not None:
-            dlg.login_requested.connect(on_login)
         if not exec_dialog:
             return None
         if int(dlg.exec()) != 1:

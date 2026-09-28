@@ -475,17 +475,16 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
                 key = str(row.get("oss_key") or "").strip()
                 local = _local_path_of(row)
             elif local:
-                return local, f"这份文件还没上云（{said}），暂时读的是本机那份；云存储通了会自动补传。"
+                return local, f"这份文件还没上云（{said}），暂时读的是本机那份。"
             else:
                 return "", said
         if not key:
             where = src or "未提供"
-            return "", (f"这份文件还没上云，本机也找不到（记录里写的是 {where}）。"
-                        "请把原件重新导入一次。")
+            return "", f"这份文件还没上云，本机也找不到（记录里写的是 {where}）。"
 
     # ---- 2. 本机改过、还没回传 ----
     if has_unsynced_local_change(row, local):
-        return local, "本机改过这份文件、还没同步到云端；打开的是本机那份，到资源页这一单的「文件」页签点「同步到云端」图标回传。"
+        return local, "本机改过这份文件、还没同步到云端，打开的是本机那份。"
 
     cache = cache_path_for(cfg, key)
     want = expected_sha(cfg, row)
@@ -527,9 +526,9 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
         return "", f"云端没取回来：{exc}"
     if want and sha256_bytes(data) != want:
         # 云上那份与库里记的对不上：**不落盘、不将就**，这是数据完整性问题（铁律 3）
-        return "", "云端那份文件与记录的哈希对不上，没有取用；请联系管理员核对。"
+        return "", "云端那份文件与记录的哈希对不上，没有取用。"
     if not _put_cache(cache, data):
-        return "", "文件从云端取回来了但写不进数据盘，请检查磁盘后重试。"
+        return "", "文件从云端取回来了但写不进数据盘。"
     return str(cache), f"已从云端取回 {cache.name}。"
 
 

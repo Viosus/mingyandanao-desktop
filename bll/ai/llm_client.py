@@ -47,25 +47,26 @@ def _conn_error_text(exc: Exception, use_vision: bool, *, timeout_s: float = 0.0
             if waited_s > timeout_s + 1:
                 how_long += f"，这次一共等了 {waited_s:.0f} 秒"
             how_long += "）"
+        # 2026-09-28 铁律 12：这几句只说结果与原因，不接「请稍后重试 / 检查网络 / 少放几张图片」
+        # （铁律 6 的例子也从「连不上模型服务，请检查网络后重试」改成了「连不上模型服务」）
         if use_vision:
-            return (f"模型看图超时了{how_long}。行数多的料单本来就要一两分钟，"
-                    "请稍后重试，或少放几张图片")
-        return f"模型响应超时了{how_long}，请稍后重试"
+            return f"模型看图超时了{how_long}，行数多的料单本来就要一两分钟"
+        return f"模型响应超时了{how_long}"
     if "connect" in name or "network" in name or "proxy" in name:
-        return "连不上模型服务，请检查网络后重试"
-    return "调用模型时网络出错，请稍后重试"
+        return "连不上模型服务"
+    return "调用模型时网络出错"
 
 
 def _http_error_text(status: int) -> str:
     if status in (401, 403):
-        return "模型服务拒绝访问（API key 可能失效），请检查 config/llm.yaml"
+        return "模型服务拒绝访问（API key 可能失效）"
     if status == 429:
-        return "模型服务当前繁忙（调用太频繁），请稍等片刻再试"
+        return "模型服务当前繁忙（调用太频繁）"
     if status in (402, 413):
-        return "模型服务暂不受理本次请求（额度或内容过大），请检查账户额度"
+        return "模型服务暂不受理本次请求（额度或内容过大）"
     if 500 <= status < 600:
-        return "模型服务暂时故障，请稍后重试"
-    return f"模型服务未能处理本次请求（{status}），请稍后重试"
+        return "模型服务暂时故障"
+    return f"模型服务未能处理本次请求（{status}）"
 
 
 # ---------- 配置路由 ----------
@@ -133,9 +134,8 @@ class ChatResult:
         """被截断时说给人听的那句话（铁律 6）。没被截断返回空串。"""
         if not self.truncated:
             return ""
-        return ("这一次的输出被模型平台按长度截断了，交回来的内容是半截的——"
-                "多半是这份原件太长、或者逐片明细太多。"
-                "把文件拆成两份分别转，或者只放要出单据的那一份再试。")
+        return ("这一次的输出被模型平台按长度截断了，交回来的内容是半截的，"
+                "多半是这份原件太长、或者逐片明细太多。")
 
 
 # ---------- mock ----------
@@ -191,12 +191,10 @@ def chat(
     base_url, default_model, api_key, timeout_s = _pick_backend(cfg, use_vision)
     model = str(model or "").strip() or default_model
     if not base_url or not model:
-        raise LlmError("模型服务未配置——到设置页「大模型」登录公司账号自动连接，"
-                       "或手工编辑 config/llm.yaml 的 text/vision 段")
+        raise LlmError("模型服务未配置（config/llm.yaml 的 text/vision 段）")
     if not api_key or api_key.startswith("TODO"):
         which = "视觉模型（vision.api_key）" if use_vision else "文本模型（text.api_key）"
-        raise LlmError(f"{which} API key 未配置——到设置页「大模型」"
-                       "登录公司账号自动连接，或手工编辑 config/llm.yaml")
+        raise LlmError(f"{which} API key 未配置")
 
     payload: dict = {"model": model, "messages": messages, "temperature": temperature}
     if tools:
@@ -254,7 +252,7 @@ def _post_once(base_url: str, api_key: str, payload: dict, timeout_s: float,
                           finish_reason=str(msg.get("finish_reason") or ""))
     except (KeyError, IndexError, ValueError) as e:
         print(f"[llm] 响应结构异常: {resp.text[:500]}", file=sys.stderr, flush=True)
-        raise LlmError("模型没有返回内容，请重试一次") from e
+        raise LlmError("模型没有返回内容") from e
 
 
 def _post_stream(base_url: str, api_key: str, payload: dict, timeout_s: float,
@@ -345,7 +343,7 @@ def bytes_image_data_uri(data: bytes, max_edge: int = 1280, quality: int = 85) -
     try:
         from PIL import Image
     except ImportError as e:
-        raise LlmError("未安装 pillow，无法处理图片（pip install pillow）") from e
+        raise LlmError("未安装 pillow，无法处理图片") from e
     try:
         with Image.open(io.BytesIO(data)) as im:
             # 先 thumbnail 再 convert：保住 JPEG DCT 缩放快路径（AnnotationApp 实测坑）

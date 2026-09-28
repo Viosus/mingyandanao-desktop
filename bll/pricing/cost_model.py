@@ -159,7 +159,7 @@ def parse_layers(config: str) -> Layers:
             p.bend = direction
     for p in out.panes:
         if p.coat == "?":
-            out.problems.append(f"「{p.raw_text}」写了 Low-E/镀膜但没写单银还是双银，镀膜费差一档，请补写")
+            out.problems.append(f"「{p.raw_text}」写了 Low-E/镀膜但没写单银还是双银，镀膜费差一档")
     return out
 
 

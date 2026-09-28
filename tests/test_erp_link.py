@@ -186,8 +186,9 @@ def test_best_path_explains_cloud_files():
     from bll.files_open import best_path
 
     path, note = best_path({"src_path": f"{OSS}/a.dwg", "archive_path": ""})
-    # 2026-09-15 起不带 id 的行不再退回看 src_path（本机盘接口全部弃用）：如实说没法按云端取件、指去「文件」页签
-    assert path == "" and "云端" in note and "文件」页签" in note
+    # 2026-09-15 起不带 id 的行不再退回看 src_path（本机盘接口全部弃用）：如实说没法按云端取件；
+    # 2026-09-28 铁律 12 起只说原因，不再指去「文件」页签
+    assert path == "" and "云端" in note and "文件」页签" not in note
     assert "取到本机" not in note                       # 没有 id 就没有云端记录可取，别说成「已取到」
 
 

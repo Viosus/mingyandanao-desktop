@@ -178,7 +178,11 @@ def test_semantic_pairs_become_marked_findings_with_configured_severity(tmp_path
     assert "笼统" in by_sev["info"].message
     tally = {t.rule_id: t for t in res.report.tallies}["ai-semantic"]
     assert tally.compared == 3 and tally.unit == "处文字" and "需人工核实" in tally.note
-    assert any("比了 3 处文字，1 处认为是一个意思，2 处列在下面" in n for n in res.notes)
+    # differ 与 broader 分开数：一个笼统一个具体不是「不是一个意思」（复核指出，2026-09-28）
+    assert any("比了 3 处文字，1 处认为是一个意思，1 处认为不是一回事，1 处认为一个笼统一个具体"
+               in n for n in res.notes), res.notes
+    assert not any("不是一个意思" in n for n in res.notes)
+    assert not any("下面" in n for n in res.notes), "铁律 12：说数就停，不指路"
 
 
 def test_ai_can_name_the_key_columns_for_two_plain_tables(tmp_path) -> None:
@@ -206,6 +210,7 @@ def test_mock_mode_says_the_ai_did_not_look_and_the_rules_still_run(tmp_path) ->
     assert not res.ok and "mock" in res.error
     assert res.report is not None, "AI 没成，模块那份报告照样有"
     assert res.describe_lines()[0].startswith("AI 这一步没成")
+    assert "下面" not in res.describe_lines()[0], "铁律 12：只说没成与结果，不指路"
 
 
 def test_a_model_that_returns_prose_instead_of_json_is_reported(tmp_path) -> None:

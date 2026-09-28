@@ -34,9 +34,10 @@ TABLE = "knowledge_pages"
 #: 表还没建时说给人听的那句。**点名表名与文档那一节，不点脚本**（脚本不随包发到工厂机器）
 #: 0.9.0 放行审：原先写「所以这些页现在只在这台机器上」，而表没建时新写、改过的页**哪儿都没存**
 #: （`add_page` 失败就返回，快照只照抄库里读到的页），人照这句话以为存在本机了，切走就没了
+#: 2026-09-28 铁律 12：这一族的话只说结果与原因，不再接「请管理员照《装机与部署》…」
+#: 「请稍后再试；一直不行请联系管理员」「到知识库的「公司知识」页确认」这类下一步。
 MISSING_SAID = ("公司库里还没有存公司知识的那张表（erpf_knowledge_pages），所以现在新写、改过的页都"
-                "存不进去（随程序发的那几页照常能看、能用）。请管理员照《装机与部署》里"
-                "「公司库上要建的可选表」那一节做（要建表并且授权，缺一不可）。")
+                "存不进去（随程序发的那几页照常能看、能用）。")
 
 _COLUMNS = ("id", "slug", "owner", "feature", "layout", "stage", "doc_kind", "customer",
             "match_terms", "kind", "title", "body", "priority", "status", "source_ref",
@@ -53,9 +54,8 @@ def is_missing_table(exc: Exception) -> bool:
 #: 应用账号没有那张表的权限（1142）时说的那句。**不说「表已经建了」**：MySQL 先查权限再开表，
 #: 表不存在而又没授过权时回的同样是 1142；也不说「没存进去」——读的时候也会撞上它，
 #: 「什么没成」由调用方那一格（`_trouble` 的 `what`）说
-DENIED_SAID = ("应用账号没有公司库里存公司知识的那张表（erpf_knowledge_pages）的权限——可能是表还没建，"
-               "也可能是建了没授权。请管理员照《装机与部署》里「公司库上要建的可选表」那一节把建表、"
-               "授权两步都做完。")
+DENIED_SAID = ("应用账号没有公司库里存公司知识的那张表（erpf_knowledge_pages）的权限，可能是表还没建，"
+               "也可能是建了没授权。")
 
 _LOG = logging.getLogger(__name__)
 
@@ -69,13 +69,13 @@ def is_denied(exc: Exception) -> bool:
 
 def _trouble(exc: Exception, what: str) -> str:
     """库那边出错时给人看的那句：没建表 / 没权限各说各的（前面带上「什么没成」），
-    别的错只说没成、请稍后再试；类名与原文只进日志。"""
+    别的错只说没成；类名与原文只进日志。"""
     if is_missing_table(exc):
         return MISSING_SAID
     if is_denied(exc):
         return f"{what}：{DENIED_SAID}"
     _LOG.warning("公司知识：%s：%s: %s", what, type(exc).__name__, exc)
-    return f"{what}，请稍后再试；一直不行请联系管理员。"
+    return f"{what}。"
 
 
 def row_to_page(row) -> Page:
@@ -195,7 +195,7 @@ def _add_page(conn, page: Page, updated_by: str) -> tuple[bool, str, bool]:
     page.slug = slug
     said = f"已记下「{page.title}」（编号 {page.db_id}，状态：{STATUS_ZH.get(page.status, page.status)}）"
     if page.status == "pending":
-        said += "。在这里确认之后才会开始发给 AI。"
+        said += "，确认之前不会发给 AI。"
     return True, said, False
 
 
@@ -287,8 +287,7 @@ def promote_rule_entry(section_key: str, label: str, text: str) -> str:
             pass
         ok, said = add_page(conn, page, updated_by=who)
         if ok:
-            said = ("已复制成一页公司共享的知识页（待确认）——到知识库的「公司知识」页确认之后"
-                    "才会发给 AI；这一份个人规矩不动。" + said)
+            said = "已复制成一页公司共享的知识页，这一份个人规矩不动。" + said
         return said
     finally:
         conn.close()
@@ -327,5 +326,5 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
     if skipped:
         said += f"，跳过 {skipped} 页（已有同名的页，或键不合法）"
     if status == "pending" and kept:
-        said += "；都是「待确认」，在这里确认之后才会发给 AI"
+        said += "；都是「待确认」，确认之前不会发给 AI"
     return kept, skipped, said + "。"

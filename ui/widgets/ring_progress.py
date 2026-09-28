@@ -24,6 +24,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from bll.widgets.theme import tokens
+from ui.widgets.tips import data_tip
 
 #: 与 busy_spinner 同值：帧间隔、每帧转多少度、画笔占直径的比例
 _FRAME_MS = 33
@@ -75,7 +76,7 @@ class RingProgress(QWidget):
         self._total = total
         self._label = str(label or "")
         self._verb = str(verb or "正在上传")
-        self.setToolTip(self.tooltip_text())
+        data_tip(self, self.tooltip_text())      # 进度是数据
         self.show()
         self.update()
 
@@ -86,7 +87,7 @@ class RingProgress(QWidget):
         self._total = 0
         self._label = str(label or "")
         self._verb = "正在上传"
-        self.setToolTip(self.tooltip_text())
+        data_tip(self, self.tooltip_text())
         self.show()
         if not self._timer.isActive():
             self._timer.start()
@@ -98,7 +99,7 @@ class RingProgress(QWidget):
         self._done = 0
         self._total = 0
         self._label = ""
-        self.setToolTip("")
+        data_tip(self, "")
         self.hide()
 
     def tooltip_text(self) -> str:

@@ -46,48 +46,46 @@ from typing import Any, Optional
 _HAN_RE = re.compile(r"[一-鿿]")
 
 # ── 固定文案（spec §2.3；页面与测试共用一份） ────────────────────────────────
-STANDALONE_MSG = ("这台机器现在是单机模式，没有登录公司账号。客户和会话记录存在明言大脑的服务器上"
-                  "（手机端和电脑版共用），要先到设置页「账号与权限」登录公司账号。")
-NO_SESSION_MSG = ("还没登录公司账号。客户和会话记录存在明言大脑的服务器上，"
-                  "到设置页「账号与权限」登录后就能看。")
-NO_SESSION_TOKEN_MSG = ("这台机器登录过公司账号，但凭证里没有明言大脑要用的会话令牌（可能是老版本登录的）。"
-                        "到设置页「账号与权限」重新登录一次就好。")
-BAD_HOST_MSG = ("明言大脑服务器地址不在授权名单里，为安全起见不会把登录凭证发过去。"
-                "请联系管理员核对 config/brain.yaml 的 base_url。")
-NOT_CONFIGURED_MSG = "还没有配置明言大脑服务器地址（config/brain.yaml 的 base_url），请联系管理员。"
+# 2026-09-28 铁律 12：只说结果与原因，不接「到设置页登录」「请稍后重试」「联系管理员」这类下一步。
+# 页面要摆「登录」「重试」键的，照 kind 摆（`needs_login`），不靠这几句话指路。
+STANDALONE_MSG = "这台机器现在是单机模式，没有登录公司账号。"
+NO_SESSION_MSG = "还没登录公司账号。"
+NO_SESSION_TOKEN_MSG = "这台机器登录过公司账号，但凭证里没有明言大脑要用的会话令牌（可能是老版本登录的）。"
+BAD_HOST_MSG = ("明言大脑服务器地址（config/brain.yaml 的 base_url）不在授权名单里，"
+                "为安全起见不会把登录凭证发过去。")
+NOT_CONFIGURED_MSG = "还没有配置明言大脑服务器地址（config/brain.yaml 的 base_url）。"
 #: base_url 写坏了（括号不配对、夹着 Tab、带账号密码……）：认不出是哪台主机，一次请求都不发
-BAD_URL_MSG = ("明言大脑服务器地址写得不对，认不出是哪台主机（config/brain.yaml 的 base_url），"
-               "请联系管理员核对。")
+BAD_URL_MSG = "明言大脑服务器地址写得不对，认不出是哪台主机（config/brain.yaml 的 base_url）。"
 #: 下载时建缓存目录 / 开临时文件失败
-DISK_MSG = "存不进本机缓存目录，请检查数据盘空间与权限。"
+DISK_MSG = "存不进本机缓存目录。"
 #: 上传录音时本机那个文件打不开 / 读不了（被删、被移走、被别的程序独占着；2026-09-27 S7）
-FILE_READ_MSG = "读不了这个录音文件，请确认它还在、没被别的程序占着。"
+FILE_READ_MSG = "读不了这个录音文件（可能已经不在了，或正被别的程序占着）。"
 #: 上传途中录音文件变大 / 变小了（还在录、还在下载或同步、被别的程序改写）：请求头里的长度已经定了，
 #: 照读下去服务器收到的是半截或多出一截（2026-09-27 第二轮 S7 复核 #3）
-FILE_GREW_MSG = "这个录音文件在上传途中变大了（可能还在录音、下载或同步），等它写完再传。"
-FILE_SHRANK_MSG = "这个录音文件在上传途中变小了（可能被别的程序改写了），确认文件完好后再传。"
-TIMEOUT_MSG = "明言大脑服务器太久没有回应，请稍后重试。"
-EXPIRED_MSG = "明言大脑那边说登录已经过期了。请到设置页「账号与权限」重新登录一次。"
+FILE_GREW_MSG = "这个录音文件在上传途中变大了（可能还在录音、下载或同步）。"
+FILE_SHRANK_MSG = "这个录音文件在上传途中变小了（可能被别的程序改写了）。"
+TIMEOUT_MSG = "明言大脑服务器太久没有回应。"
+EXPIRED_MSG = "明言大脑那边说登录已经过期了。"
 FORBIDDEN_MSG = "这个账号没有权限做这件事。"
 NOT_FOUND_MSG = "要找的记录不存在，可能已经被删掉了。"
-CONFLICT_MSG = "服务器现在不能做这件事（这条记录的状态不允许），请刷新后再试。"
-INVALID_MSG = "提交的内容格式不对，服务器没收下。请重试；反复出现请联系管理员。"
+CONFLICT_MSG = "服务器现在不能做这件事（这条记录的状态不允许）。"
+INVALID_MSG = "提交的内容格式不对，服务器没收下。"
 TOO_LARGE_MSG = "录音文件太大，服务器没收下。"
 BAD_RESPONSE_MSG = "明言大脑服务器返回的内容认不出来（可能是网络被拦截，或服务器地址填错了）。"
 CANCELLED_MSG = "已停下来了。"
-FALLBACK_MSG = "取明言大脑的数据时出错了，请重试；反复出现请联系管理员。"
+FALLBACK_MSG = "取明言大脑的数据时出错了。"
 
 
 def offline_msg(host: str) -> str:
-    return f"连不上明言大脑服务器（{host or '未提供'}），请检查网络后重试。"
+    return f"连不上明言大脑服务器（{host or '未提供'}）。"
 
 
 def server_msg(status: int) -> str:
-    return f"明言大脑服务器出错了（状态码 {status}），请稍后重试；反复出现请联系管理员。"
+    return f"明言大脑服务器出错了（状态码 {status}）。"
 
 
 def refused_msg(status: int) -> str:
-    return f"明言大脑服务器没接这次请求（状态码 {status}），请稍后重试；反复出现请联系管理员。"
+    return f"明言大脑服务器没接这次请求（状态码 {status}）。"
 
 
 class BrainError(Exception):
@@ -121,7 +119,7 @@ def _log(msg: str) -> None:
 
 def busy_msg(what: str) -> str:
     """缓存里那份正被播放器 / 看图程序开着，新下的换不上去。"""
-    return f"这份{what or '文件'}正被别的程序打开着，关掉再点。"
+    return f"这份{what or '文件'}正被别的程序打开着，新下载的换不上去。"
 
 
 def chinese_detail(value: Any) -> str:

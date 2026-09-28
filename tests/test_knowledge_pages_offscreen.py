@@ -2,7 +2,11 @@
 
 锁：页签与页头第五段都在、AI 的 `focus_dict pages` 能带到这里；随程序发的页列出来、能关掉、删不了；
 自己加的页先是待确认、确认后才进装配、快照跟着刷；导出导入往返；连不上公司库时原因写在提示条上、
-随程序发的页照常列着。
+知识文件里的页照常列着。
+
+2026-09-28 起文件里的页分两档（随程序发 / 本机文件，`bll/knowledge/sources.py`）：两种在应用里都删不了、
+只能关掉，页面上「删不了 / 本来就在生效 / 已关掉」这几句要**对两种都成立**，并照实说是哪一种——
+本机文件那页不许被说成「随程序发的」。结果只说成没成与原因，不接「用「关掉选中」…」这类下一步（铁律 12）。
 """
 
 from __future__ import annotations
@@ -71,7 +75,8 @@ def test_shipped_pages_are_listed_and_can_be_hidden_but_not_deleted(page) -> Non
     # 删不了
     page._p_table.selectRow(i)                                                   # noqa: SLF001
     page._delete_pages()                                                         # noqa: SLF001
-    assert "删不了" in page._p_hint.text()                                        # noqa: SLF001
+    assert page._p_hint.text() == "随程序发的 1 页删不了。"                        # noqa: SLF001
+    assert slug in {p.slug for p in page._p_rows}, "删不了就真没删"               # noqa: SLF001
     # 能关掉：库里多一行同 slug 的「已关掉」页盖住它，装配不再带
     page.refresh_pages()
     page._p_table.selectRow(_row_of(page, lambda p: p.slug == slug))             # noqa: SLF001
@@ -173,4 +178,184 @@ def test_db_gate_reason_reaches_the_hint_and_shipped_pages_still_list(page, monk
     page._save_page()                                                            # noqa: SLF001
     assert reason in page._p_hint.text()                                         # noqa: SLF001
     said = page.apply_params({"focus": "pages"})
-    assert "打不开数据库" in said and "随程序发的页照常列着" in said
+    assert "打不开数据库" in said and "知识文件里的页照常列着" in said
+
+
+def _local_page(page, slug: str = "local-rule") -> int:
+    """在数据盘 config 下放一份知识文件，刷新后返回那一页在表里的行号。"""
+    from bll import config
+
+    path = config.user_config_dir() / "prompt_knowledge_本厂习惯.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"## {slug} 本厂的编号习惯\n- 适用：核对\n- 类型：规矩\n"
+                    "同一个编号分两批下的，尺寸不同不算写重。\n", encoding="utf-8")
+    page.refresh_pages()
+    return _row_of(page, lambda p: p.slug == slug)
+
+
+def test_a_local_page_cannot_be_deleted_and_the_page_says_which_kind_it_is(page) -> None:
+    """本机文件那页在应用里删不了（2026-09-28）：按钮与右键两条路都如实说「本机文件里的」，
+    不说成「随程序发的」，也不接「用「关掉选中」」这类下一步（铁律 12）；那一页还在表里。"""
+    i = _local_page(page)
+    assert page._p_rows[i].source == "local"                                     # noqa: SLF001
+    page._p_table.selectRow(i)                                                   # noqa: SLF001
+    page._delete_pages()                                                         # noqa: SLF001
+    said = page._p_hint.text()                                                   # noqa: SLF001
+    assert said == "本机文件里的 1 页删不了。", said
+    # 右键菜单那条路：行 dict 带着 source
+    said = page._menu_delete_pages([page._page_row_dict(i)])                     # noqa: SLF001
+    assert said == "本机文件里的 1 页删不了。", said
+    page.refresh_pages()
+    assert "local-rule" in {p.slug for p in page._p_rows}                        # noqa: SLF001
+
+
+def test_a_local_page_is_already_live_and_can_be_switched_off(page) -> None:
+    """本机文件那页：「确认」说它本来就在生效（照实说是本机文件里的）；「关掉」照样能关——
+    库里多一行同 slug 的「已关掉」页盖住它、装配不再带，来源记着是关掉本机文件里的哪一页。"""
+    i = _local_page(page)
+    page._p_table.selectRow(i)                                                   # noqa: SLF001
+    page._confirm_pages()                                                        # noqa: SLF001
+    said = page._p_hint.text()                                                   # noqa: SLF001
+    assert said == "本机文件里的 1 页本来就在生效。", said
+    assert any(p.id == "local:本厂习惯/local-rule" for p in _assemble("check").pages)
+
+    page._p_table.selectRow(_local_page(page))                                   # noqa: SLF001
+    page._hide_pages()                                                           # noqa: SLF001
+    said = page._p_hint.text()                                                   # noqa: SLF001
+    assert "已关掉「本厂的编号习惯」" in said and "随程序发" not in said, said
+    page.refresh_pages()
+    masked = [p for p in page._p_rows if p.slug == "local-rule"]                 # noqa: SLF001
+    assert len(masked) == 1 and masked[0].source == "db" and masked[0].status == "hidden"
+    assert masked[0].source_ref.startswith("关掉本机文件里的 local:")
+    assert not any(p.slug == "local-rule" for p in _assemble("check").pages)
+
+
+def test_deleting_a_mix_of_db_and_file_pages_says_which_ones_stayed(page) -> None:
+    """一次选了库里的页和文件里的页：库里那页删掉，文件里那几页没删、并照实说是哪几种（不让人以为全删了）。"""
+    page._new_page()                                                             # noqa: SLF001
+    page._p_title.setText("临时一页")                                              # noqa: SLF001
+    page._p_body.setPlainText("临时的正文。")                                      # noqa: SLF001
+    page._save_page()                                                            # noqa: SLF001
+    _local_page(page)
+    rows = [page._page_row_dict(j) for j, p in enumerate(page._p_rows)          # noqa: SLF001
+            if p.title == "临时一页" or p.slug == "local-rule"]
+    assert len(rows) == 2
+    said = page._menu_delete_pages(rows)                                         # noqa: SLF001
+    assert "已删除 1 页" in said and "另外本机文件里的 1 页删不了。" in said, said
+    page.refresh_pages()
+    slugs = {p.slug for p in page._p_rows}                                       # noqa: SLF001
+    assert "local-rule" in slugs and not any(p.title == "临时一页" for p in page._p_rows)
+
+
+# ---------------------------------------------------------------- 2026-09-28 复核：空着的那句事实不许过期
+
+def _flaky_db(monkeypatch, reason: str) -> dict:
+    """把 db.connect 换成能开关的：state["down"] 为真时抛 DbUnavailable(reason)，否则照常连临时库。"""
+    from bll.store import db
+    from bll.store.dbapi import DbUnavailable
+
+    real = db.connect
+    state = {"down": False}
+
+    def connect(*a, **k):
+        if state["down"]:
+            raise DbUnavailable(reason)
+        return real(*a, **k)
+
+    monkeypatch.setattr(db, "connect", connect)
+    return state
+
+
+def test_the_empty_pages_fact_goes_away_once_a_page_exists_and_a_filter_says_what_it_filtered(
+        page, monkeypatch) -> None:
+    """「没有公司知识页」只在真没有、又没带筛选时说：有了一页就收回；带着关键词 / 状态没列出东西时
+    照筛选条件说——筛掉了不等于没有（铁律 3）。那一行上是动作的结果时不碰它。
+    原先那句只写不收：加了一页、或把检索框清掉之后，表里明明有行，底下还写着「没有公司知识页」。"""
+    from activity.dict_activity import _NO_PAGES
+    from bll.knowledge import sources, store
+    from bll.knowledge.model import Page
+    from bll.store import db
+
+    monkeypatch.setattr(sources, "load_shipped", lambda: ([], []))
+    page.refresh_pages()
+    assert page._p_rows == [] and page._p_hint.text() == _NO_PAGES              # noqa: SLF001
+    conn = db.connect()
+    try:
+        ok, said = store.add_page(conn, Page(slug="bianhao", title="编号习惯",
+                                             body="同一个编号分两批下，尺寸不同不算写重。"),
+                                  updated_by="测试")
+    finally:
+        conn.close()
+    assert ok, said
+    page.refresh_pages()
+    assert len(page._p_rows) == 1 and page._p_hint.text() == ""                 # noqa: SLF001
+
+    page._p_keyword.setText("绝对找不到的词xyz")                                  # noqa: SLF001
+    page.refresh_pages()
+    assert page._p_rows == []                                                    # noqa: SLF001
+    assert page._p_hint.text() == "没有匹配「绝对找不到的词xyz」的页。"            # noqa: SLF001
+    page._p_status.setCurrentIndex(page._p_status.findData("hidden"))            # noqa: SLF001
+    assert page._p_hint.text() == "没有匹配「绝对找不到的词xyz」、已关掉的页。"    # noqa: SLF001
+    page._p_keyword.setText("")                                                  # noqa: SLF001
+    page.refresh_pages()
+    assert page._p_rows == [] and page._p_hint.text() == "没有已关掉的页。"       # noqa: SLF001
+    page._p_status.setCurrentIndex(0)             # 回到「全部状态」（信号里就刷新）  # noqa: SLF001
+    assert len(page._p_rows) == 1 and page._p_hint.text() == ""                 # noqa: SLF001
+
+    # 那一行上是动作的结果：刷新没什么要说时不碰它
+    page._p_hint.setText("已确认 1 页。")                                          # noqa: SLF001
+    page.refresh_pages()
+    assert page._p_hint.text() == "已确认 1 页。"                                  # noqa: SLF001
+
+
+def test_a_db_failure_on_the_pages_tab_is_taken_back_once_the_db_opens(page, monkeypatch) -> None:
+    reason = "这台机器还没登录过公司账号。"
+    state = _flaky_db(monkeypatch, reason)
+    state["down"] = True
+    page.refresh_pages()
+    assert reason in page._p_hint.text()                                         # noqa: SLF001
+    state["down"] = False
+    page.refresh_pages()
+    assert page._p_rows and page._p_hint.text() == ""                            # noqa: SLF001
+
+
+def test_the_empty_skills_fact_goes_away_once_a_rule_exists_and_a_keyword_miss_says_so(
+        page, monkeypatch) -> None:
+    """「AI 规矩」页签同一个毛病：「没有规矩」只写不收；带着关键词没检索到时也说「没有规矩」（假话）。
+    开库失败那句在库好了之后也收回来。"""
+    from activity.dict_activity import _NO_SKILLS
+    from bll.skills.store import add_entry
+    from bll.store import db
+
+    page.refresh_skills()
+    assert page._s_rows == [] and page._s_hint.text() == _NO_SKILLS             # noqa: SLF001
+    conn = db.connect()
+    try:
+        ok, said = add_entry(conn, "global", "测试", "编号先对再算价", "核对时编号对上了再比价格。")
+        conn.commit()
+    finally:
+        conn.close()
+    assert ok, said
+    page.refresh_skills()
+    assert len(page._s_rows) == 1 and page._s_hint.text() == ""                 # noqa: SLF001
+
+    page._s_keyword.setText("绝对找不到的词xyz")                                  # noqa: SLF001
+    page.refresh_skills()
+    assert page._s_rows == []                                                    # noqa: SLF001
+    assert page._s_hint.text() == "没有匹配「绝对找不到的词xyz」的规矩。"          # noqa: SLF001
+    page._s_keyword.setText("")                                                  # noqa: SLF001
+    page.refresh_skills()
+    assert len(page._s_rows) == 1 and page._s_hint.text() == ""                 # noqa: SLF001
+
+    reason = "这台机器还没登录过公司账号。"
+    state = _flaky_db(monkeypatch, reason)
+    state["down"] = True
+    page.refresh_skills()
+    assert reason in page._s_hint.text()                                         # noqa: SLF001
+    state["down"] = False
+    page.refresh_skills()
+    assert len(page._s_rows) == 1 and page._s_hint.text() == ""                 # noqa: SLF001
+
+    page._s_hint.setText("已确认 1 条规矩。")                                      # noqa: SLF001
+    page.refresh_skills()
+    assert page._s_hint.text() == "已确认 1 条规矩。"                              # noqa: SLF001

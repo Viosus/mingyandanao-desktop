@@ -59,9 +59,9 @@ def open_file(path: str | Path) -> tuple[bool, str]:
         if ok:
             return True, f"已用电脑上的程序打开 {p.name}"
         _log(f"ShellExecute 也失败 {p}: {why}")
+        # 2026-09-28 铁律 12：只说打不开与可能的原因；「可以到…点「预览」…或换一台…」是下一步，删
         return False, (f"打不开这个文件（{why}）——电脑上可能没有装能打开 {p.suffix} 的程序，"
-                       f"或者文件关联坏了。可以到「文件」页签点「预览」在本系统里看，"
-                       f"或换一台装了对应程序的机器。")
+                       f"或者文件关联坏了。")
     return True, f"已用电脑上的程序打开 {p.name}"
 
 
@@ -103,7 +103,7 @@ def open_in_cad(path: str | Path, *, mode: str = "") -> tuple[bool, str]:
     if not p.exists():
         return False, f"图纸文件已经不在了：{p}"
     if p.suffix.lower() not in CAD_SUFFIXES:
-        return False, f"{p.suffix} 不是 CAD 图纸，用「打开文件」就行。"
+        return False, f"{p.suffix} 不是 CAD 图纸。"
 
     if not mode:
         try:
@@ -116,17 +116,16 @@ def open_in_cad(path: str | Path, *, mode: str = "") -> tuple[bool, str]:
         if ok:
             return True, said
         if mode == "com":
-            # 明确要求走 COM 却失败了：如实说，并告诉他还能怎么办
-            return False, f"{said} 你可以把 config/dwg.yaml 的 open_with 改成 shell。"
+            # 明确要求走 COM 却失败了：如实说原因（2026-09-28 铁律 12：不再接「你可以把…改成 shell」）
+            return False, said
         _log(f"COM 打开不可用，退回文件关联：{said}")
 
     ok, said = open_file(p)
     if ok:
         return True, f"已用系统关联的 CAD 打开 {p.name}"
-    # 别指去「转 DXF」：整理页对一张 DWG 本来就拦着「转 DXF」（它已经是 CAD 图纸），
-    # 那是一条走不通的路；「转 PDF / 转图片」对图纸是真能出东西的（P6 复核）
-    return False, ("没找到能打开这张图的程序。请确认本机装了 AutoCAD / 中望 / 浩辰，"
-                   "或者到整理页用「转 PDF」或「转图片」把图画出来看。")
+    # 2026-09-28 铁律 12：只说没找到程序；原先接的「请确认本机装了…，或者到整理页用
+    # 「转 PDF」或「转图片」…」是下一步，删
+    return False, "没找到能打开这张图的程序。"
 
 
 def _open_via_com(p: Path) -> tuple[bool, str]:
@@ -181,8 +180,9 @@ def open_at_page(path: str | Path, page: int | None = None) -> tuple[bool, str]:
         _log(f"Edge 定位打开失败 {p}: {exc!r}")
     ok, said = open_file(p)
     if ok:
+        # 2026-09-28 铁律 12：页码是数据照说，「请手动翻到…」这个下一步删
         return True, (f"{said}。这台机器上打不开带页码定位的方式，"
-                      f"请手动翻到第 {page} 页——那就是这张任务单。")
+                      f"这张任务单在第 {page} 页。")
     return ok, said
 
 
@@ -206,7 +206,8 @@ def local_path_for(file_id_or_row) -> tuple[str, str]:
     """
     row = dict(file_id_or_row) if isinstance(file_id_or_row, dict) else {"id": int(file_id_or_row)}
     if row.get("id") is None:
-        return "", "这条记录没有带库里的编号，没法按云端取件。到「文件」页签从列表里打开它。"
+        # 2026-09-28 铁律 12：只说原因，「到「文件」页签从列表里打开它」删
+        return "", "这条记录没有带库里的编号，没法按云端取件。"
     from bll.store import blobs, db
 
     try:

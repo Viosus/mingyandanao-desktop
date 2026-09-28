@@ -228,8 +228,9 @@ def read_tables(path: str | Path, *, max_rows: int = MAX_ROWS,
         import sys
 
         print(f"[table_read] 读 {p.name} 失败: {exc!r}", file=sys.stderr, flush=True)
-        return [GenericTable(source=str(p), note="读这份表格时出错了；"
-                                                 "请确认它没被别的程序占用、也没有损坏。")]
+        # 2026-09-28 铁律 12：只说出错与可能的原因，「请确认…」删
+        return [GenericTable(source=str(p), note="读这份表格时出错了"
+                                                 "（可能被别的程序占着，或者文件已损坏）。")]
     return [GenericTable(source=str(p), note=f"「{suffix or '没有后缀'}」这种文件不是表格。")]
 
 

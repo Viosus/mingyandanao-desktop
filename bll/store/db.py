@@ -898,8 +898,7 @@ def verify_schema(conn) -> None:
     missing = [n for n in _TABLES if conn.prefix + n not in existing]
     if missing:
         raise dbapi.DbUnavailable(
-            f"公司数据库里还没有本程序的表（缺 {'、'.join(missing[:3])} 等 {len(missing)} 张）。"
-            "请管理员执行 tools/db_migrate_to_mysql.py --print-ddl 的输出后再试。")
+            f"公司数据库里还没有本程序的表（缺 {'、'.join(missing[:3])} 等 {len(missing)} 张）。")
     have = {(str(r[0]), str(r[1])) for r in conn.execute(
         "SELECT table_name, column_name FROM information_schema.columns"
         " WHERE table_schema = DATABASE()")}
@@ -908,8 +907,7 @@ def verify_schema(conn) -> None:
     if missing_cols:
         raise dbapi.DbUnavailable(
             f"公司数据库里本程序的表缺列：{'、'.join(missing_cols[:4])}"
-            f"{' 等' if len(missing_cols) > 4 else ''}。"
-            "请管理员执行 tools/db_migrate_to_mysql.py --check 按提示补列。")
+            f"{' 等' if len(missing_cols) > 4 else ''}。")
     _VERIFIED.add(key)
 
 
@@ -977,15 +975,13 @@ def connection_status(conn=None) -> dict:
         found = next((p for p in _cfg.config_search_paths("db") if p.is_file()), None)
         if found is None:
             # 2026-09-12 起连接配置随登录下发：没找到它，最常见的原因就是这台机器还没登录过。
-            # 与顶栏、设置页说同一句，人在哪儿看到都知道该去哪儿。
-            whys.append(f"没有找到公司数据库的连接配置（按 {_cfg.user_config_dir() / 'db.yaml'} 的顺序找过）"
-                        "——到设置页「账号与权限」登录一次，配置会自动取回本机")
+            # 2026-09-28 铁律 12：只说原因，不再带「到设置页登录一次」那半句。
+            whys.append(f"没有找到公司数据库的连接配置（按 {_cfg.user_config_dir() / 'db.yaml'} 的顺序找过）")
         else:
             # **这一支才是新机器实际会命中的那个**（安装包总带着 config/db.example.yaml，
             # 所以「一个都没找到」几乎不发生）——2026-09-12 加登录提示时只加在了上面那支，
             # 等于加在了一条基本走不到的路上。两支说同一句。
-            whys.append(f"连接配置 {found} 里主机或口令还是占位（TODO），当作没配"
-                        "——到设置页「账号与权限」登录一次，会取回真正的连接配置")
+            whys.append(f"连接配置 {found} 里主机或口令还是占位（TODO），当作没配")
     out["reason"] = "现在连的是本机 SQLite，不是公司云数据库。原因：" + "；".join(whys) + "。"
     return out
 
@@ -1034,8 +1030,7 @@ def company_db_login_gate(cfg: dict | None = None) -> str:
             said = ""
         if said:
             return "公司数据库要登录之后才能连。" + said
-    return ("这台机器还没登录过公司账号。公司数据库要登录之后才能连"
-            "——到设置页「账号与权限」登录一次，连接配置与权限会一起取回。")
+    return "这台机器还没登录过公司账号，公司数据库要登录之后才能连。"
 
 
 def connect(db_path: str | Path | None = None):

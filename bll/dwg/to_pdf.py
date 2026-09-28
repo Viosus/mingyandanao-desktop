@@ -243,8 +243,13 @@ def _open(src: Path) -> tuple[object, str]:
         try:
             path = Path(convert_dwg_to_dxf(src))
         except Exception as exc:  # noqa: BLE001 - 通道没配好是常态，说人话
-            # 往哪儿指按通道现状说（2026-09-22）：通道通着时别让人去设置页白跑一趟
-            return None, f"这份 DWG 转不成 DXF，画不出来：{exc}　{channel_hint()}"
+            # 原因按通道现状说（2026-09-22）：通道通着时不许说成通道没配。
+            # 2026-09-28：那句只在补得出新东西时才接——通道不通时异常本身已经说了
+            # 「本机还没有可用的 CAD 通道」，再接一遍同一句就是在屏幕上把原因念两遍。
+            hint = channel_hint()
+            said = str(exc)
+            extra = "" if hint.rstrip("。") in said else "　" + hint
+            return None, f"这份 DWG 转不成 DXF，画不出来：{said}{extra}"
     try:
         doc = ezdxf.readfile(str(path))
     except Exception as exc:  # noqa: BLE001
@@ -331,7 +336,7 @@ def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto") -> 
     if not _use_cjk_fonts(doc):
         # 说在明处：这台机器没有中文字体，图上的汉字会印成空心方框（铁律 3/6）
         out.flags.append("这台机器上没找到中文字体（simhei / 微软雅黑 / 宋体），"
-                         "图纸上的汉字会印成空心方框——装一个中文字体再转")
+                         "图纸上的汉字会印成空心方框")
     masks = _drop_wipeouts(doc)
     if masks:
         out.flags.append(f"图上有 {masks} 处白色遮罩（索引符号那种），打印时去掉了——"
@@ -366,7 +371,7 @@ def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto") -> 
     out.mode = used
     if not pages:
         out.note = ("这份图纸里没有" + ("图纸空间布局" if used == "layout" else "图框或视口")
-                    + "，这一次没出 PDF。把分页方式改成「整张图一页」可以出一张总图。")
+                    + "，这一次没出 PDF。")
         return out
     if len(pages) > max_pages:
         out.note = (f"这份图纸要出 {len(pages)} 页，超过上限 {max_pages} 页，没有出。"
@@ -423,7 +428,7 @@ def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto") -> 
     if used == "whole":
         # 没分成页要如实说——人拿到一张挤在 A4 上的总图，得知道这不是图本来的样子
         out.flags.append("这份图纸里既没有图纸空间布局、也没切出图框，所以整张排成了一页，"
-                         "看着会比较挤——要看清就把分页方式改成「按 A4 平铺」")
+                         "看着会比较挤")
     if not drawn_total:
         out.ok = False
         out.note = "整份图纸一个图元都没画出来（可能是天正这类用代理实体画的图，读不出来）。"
@@ -501,10 +506,10 @@ def _draw_tiles(c, doc, space, out: RenderResult, max_pages: int) -> int:
             c.showPage()
             c.setPageSize((page_w, page_h))
     out.pages = cols * rows
-    out.flags.append(f"整张图按 A4 切成 {rows} 行 {cols} 列，所有页是同一个比例，可以拼起来看")
+    out.flags.append(f"整张图按 A4 切成 {rows} 行 {cols} 列，所有页是同一个比例")
     if shrunk:
         out.flags.append(f"为了不超过 {max_pages} 页，比例回缩过，纸面上的字会比 "
-                         f"{_min_text_mm()} 毫米小——要看清就单独转某一块")
+                         f"{_min_text_mm()} 毫米小")
     return drawn
 
 

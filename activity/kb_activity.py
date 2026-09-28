@@ -34,6 +34,7 @@ from activity.knowledge_header import KnowledgeHeader
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.line_icons import IconButton
 from ui.widgets.table_menu import install_row_menu
+from ui.widgets.tips import bare_placeholder
 
 _KIND_ZH = {"note": "罕见情况", "action": "常用功能"}
 
@@ -79,12 +80,13 @@ class KbActivity(PageActivity):
 
         head = QHBoxLayout()
         self._search = QLineEdit()
-        self._search.setPlaceholderText("按标题或正文检索…")
+        # 占位与图标键的悬停只写名字（2026-09-28 铁律 12：界面上不写提示）
+        bare_placeholder(self._search, "搜索")
         self._search.setFixedWidth(240)
         self._search.returnPressed.connect(self.refresh)
         head.addWidget(self._search)
         # 2026-09-26 起是放大镜图标键，读屏名仍是「检索」
-        btn_search = IconButton("search", "检索：按标题或正文找记录（在框里按 Enter 也一样）", label="检索")
+        btn_search = IconButton("search", label="检索")
         btn_search.clicked.connect(self.refresh)
         head.addWidget(btn_search)
         head.addStretch()
@@ -102,7 +104,7 @@ class KbActivity(PageActivity):
         self._table.itemSelectionChanged.connect(self._on_select)
         mark_table(self._table)
         # 右键菜单（用户反馈第 7 条）。记录库条目是人自己写的，不属于任何文件，
-        # 「打开所属文件」会置灰并说明原因。
+        # 「打开所属文件」会置灰。
         self._rows: list[dict] = []
         self._menu = install_row_menu(
             self._table, kind="kb_entry", label="记录",
@@ -122,23 +124,22 @@ class KbActivity(PageActivity):
         self._kind.currentIndexChanged.connect(self._sync_action_row)
         row.addWidget(self._kind)
         self._title = QLineEdit()
-        self._title.setPlaceholderText("标题（如：客户带料单怎么开）")
+        bare_placeholder(self._title, "标题")
         row.addWidget(self._title, stretch=1)
         ev.addLayout(row)
         self._body = QPlainTextEdit()
-        self._body.setPlaceholderText(
-            "正文：把情况说清楚——遇到什么、怎么判断、怎么处理。\n"
-            "AI 对话检索到这条时会照着回答，所以写清前提条件。")
+        bare_placeholder(self._body, "正文")
         ev.addWidget(self._body, stretch=1)
 
         # 常用功能的页面绑定（用户反馈第 8 条）。action_json 这一列建了两个版本
         # **从来没有任何写入方**——右栏与索引栏的「常用功能」因此永远是纯文本。
         # 绑定 = 选一个页面 + 可选关键词，点这条常用功能就带参数跳过去。
         action_row = QHBoxLayout()
-        self._action_label = QLabel("点击后打开")
+        # 字段名只写名字（原先叫「点击后打开」，是在说用法；2026-09-28 铁律 12 改叫「绑定页面」）
+        self._action_label = QLabel("绑定页面")
         action_row.addWidget(self._action_label)
         self._action_page = QComboBox()
-        self._action_page.addItem("（不绑定页面，点了把正文交给 AI）", "")
+        self._action_page.addItem("不绑定页面", "")
         from activity.ui_actions import KNOWN_PAGES, PAGE_TITLES
 
         for key in KNOWN_PAGES:
@@ -148,11 +149,12 @@ class KbActivity(PageActivity):
             self._action_page.addItem(PAGE_TITLES[key], key)
         action_row.addWidget(self._action_page)
         self._action_keyword = QLineEdit()
-        self._action_keyword.setPlaceholderText("定位关键词（可留空），如客户名或合同号")
+        bare_placeholder(self._action_keyword, "定位关键词")
         action_row.addWidget(self._action_keyword, stretch=1)
         ev.addLayout(action_row)
         btn_row = QHBoxLayout()
         self._editing_hint = QLabel("新建条目")
+        self._editing_hint.setObjectName("kbEditing")        # 编辑区现在是哪一条（状态）
         self._editing_hint.setProperty("class", "infoText")
         btn_row.addWidget(self._editing_hint)
         btn_row.addStretch()
@@ -166,6 +168,7 @@ class KbActivity(PageActivity):
         # 开页空着，只写动作的结果（2026-09-25 用户拍板：常驻的备注全砍）。
         # 「记录库为空」那句是 `refresh()` 查完库之后写的结果，不是这里的静态说明。
         self._hint = QLabel("")
+        self._hint.setObjectName("kbHint")
         self._hint.setProperty("class", "infoText")
         layout.addWidget(self._hint)
         wire_button_cursors(self)
@@ -228,9 +231,14 @@ class KbActivity(PageActivity):
             for c, value in enumerate(values):
                 self._table.setItem(i, c, QTableWidgetItem(str(value)))
         self._table.resizeColumnsToContents()
-        self._hint.setText(
-            f"共 {len(self._rows)} 条记录。" if self._rows
-            else "记录库为空。写下常用做法与罕见情况，AI 对话就能检索到并照着回答。")
+        # 空着只说事实，不接「写下什么」这类引导（2026-09-28 铁律 12）。带着关键词时说的是检索的结果：
+        # 没检索到不等于记录库是空的（2026-09-28 复核），检索到的条数也不是全库的条数
+        n = len(self._rows)
+        if keyword:
+            self._hint.setText(f"标题或正文含「{keyword}」的记录共 {n} 条。" if n
+                               else f"没有标题或正文含「{keyword}」的记录。")
+        else:
+            self._hint.setText(f"共 {n} 条记录。" if n else "记录库为空。")
 
     def _on_select(self) -> None:
         model = self._table.selectionModel()
@@ -278,7 +286,7 @@ class KbActivity(PageActivity):
     # ---- 别的页 / 首页 / Ctrl+K / AI 跳过来 ----
 
     def apply_params(self, params: dict) -> str:
-        """按参数定位。返回中文人话（AI 跳过来时回灌给模型，首页写在卡片下面）。
+        """按参数定位。返回中文人话（AI 跳过来时回灌给模型；首页 2026-09-28 起不再把它写在卡片下面）。
 
         2026-09-24 对抗式复核 #5 / #24 / #36：这一页原先**没有** apply_params，带什么参数都只回
         一句「已打开」——
@@ -311,9 +319,10 @@ class KbActivity(PageActivity):
             if body:
                 self._body.setPlainText(body)
             self._title.setFocus()
+            # 只说结果、不接「再点保存」这类下一步（2026-09-28 铁律 12；这句回给模型，模型会转述）
             if title or body:
-                return f"已打开「{name}」页，新建一条：标题与正文已经填好，看一眼再点「保存」。"
-            return f"已打开「{name}」页，编辑区已清空，可以新建一条：写好标题和正文点「保存」。"
+                return f"已打开「{name}」页，新建一条：标题与正文已经填好。"
+            return f"已打开「{name}」页，编辑区已清空。"
 
         keyword = str(params.get("keyword") or "").strip()
         entry_id = _as_int(params.get("entry_id"))
@@ -337,8 +346,7 @@ class KbActivity(PageActivity):
                 self._select_row(i)
                 if self._editing_id != entry_id:
                     self._load_row(i)
-                said.append(f"已选中条目 {entry_id}「{self._rows[i].get('title') or '未提供'}」，"
-                            "内容在右边的编辑区")
+                said.append(f"已选中条目 {entry_id}「{self._rows[i].get('title') or '未提供'}」")
         return f"已打开「{name}」页，" + "，".join(said) + "。"
 
     def _select_row(self, i: int) -> None:

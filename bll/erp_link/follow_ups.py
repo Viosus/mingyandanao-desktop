@@ -76,7 +76,7 @@ def pull_follow_ups(conn: sqlite3.Connection) -> str:
     conn.commit()
     bits = [f"跟进记录：CRM 里客户维度 {total} 条，新镜像 {added} 条"]
     if unknown:
-        bits.append(f"{unknown} 条对不上本库客户（先同步客户再试）")
+        bits.append(f"{unknown} 条对不上本库客户")
     if order_type:
         bits.append(f"另有 {order_type} 条挂在 CRM 销售订单上的，第 2 期再接")
     return "，".join(bits) + "。"

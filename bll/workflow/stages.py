@@ -133,7 +133,10 @@ def _stage_intake(conn: sqlite3.Connection, order_id: int | None) -> StageState:
 
     if not orders:
         st.state = "active"
-        st.detail = "库里还没有订单。把料单、合同导进来就算接单了。"
+        # 2026-09-28 铁律 12：detail 会上屏（对话侧栏「当前：…」、首页待办），
+        # 只说做到哪儿、卡在哪儿；「把…导进来就算…」「先处理…再往下走」「在…能找回」这类
+        # 下一步与说明一律不接（下面各档同此）
+        st.detail = "库里还没有订单。"
         st.next_hint = "导入第一份单据"
         st.params = {"focus": "import"}
         return st
@@ -146,7 +149,7 @@ def _stage_intake(conn: sqlite3.Connection, order_id: int | None) -> StageState:
     if missing:
         st.state = "active"
         st.badge = f"缺{'、'.join(missing)}"
-        st.detail = f"已有 {orders} 个订单，但还缺{'、'.join(missing)}——核对要两边都有才对得起来。"
+        st.detail = f"已有 {orders} 个订单，但还缺{'、'.join(missing)}。"
         st.next_hint = f"补上{'、'.join(missing)}"
         st.params = {"focus": "import"}
         return st
@@ -188,8 +191,7 @@ def _stage_format(conn: sqlite3.Connection, order_id: int | None) -> StageState:
     if rejected:
         st.state = "blocked"
         st.badge = f"{rejected} 张废件"
-        st.detail = (f"有 {rejected} 张识别件被标记为不可用（照片太糊或不是料单），"
-                     "请重拍或改走手工录入。")
+        st.detail = f"有 {rejected} 张识别件被标记为不可用（照片太糊或不是料单）。"
         st.next_hint = "去整理页处理"
         return st
 
@@ -198,8 +200,7 @@ def _stage_format(conn: sqlite3.Connection, order_id: int | None) -> StageState:
     if done_n < wanted:
         st.state = "active"
         st.badge = f"{done_n}/{wanted}"
-        st.detail = (f"有 {wanted - done_n} 张手写/拍照单据还没人逐格核对完，"
-                     "核完才能入库参与核对。")
+        st.detail = f"有 {wanted - done_n} 张手写/拍照单据还没人逐格核对完。"
         st.next_hint = "去整理页核对"
         st.next_page = "format"
         return st
@@ -225,8 +226,8 @@ def _stage_check(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         # **早就没有这个按钮了**（2026-09-11 改成拖进框自动核对）。更糟的是按框核对
         # 按铁律不落库，于是核对页明明出了结论，阶段条却说「还没跑过」——两处打脸。
         # 行为不改（不落库这条锁着测试），改说辞：说清「留档」才算数，并指向真实的去处。
-        st.detail = ("这一单还没有留档的核对记录。"
-                     "（核对框里比的那一次是即时的，不写进数据库。）")
+        # 括号里是原因（为什么核对页出过结论、这里仍说没有），不是下一步，留着
+        st.detail = "这一单还没有留档的核对记录（按框比对的结果不写进数据库）。"
         st.next_hint = "去核对页把单据拖进框"
         return st
 
@@ -250,8 +251,7 @@ def _stage_check(conn: sqlite3.Connection, order_id: int | None) -> StageState:
     if errors:
         st.state = "blocked"
         st.badge = f"{errors} 个错误"
-        st.detail = (f"最近一次核对有 {errors} 个错误、{warnings} 条提醒，"
-                     f"先处理错误再往下走。{ignored_note}")
+        st.detail = f"最近一次核对有 {errors} 个错误、{warnings} 条提醒。{ignored_note}"
         st.next_hint = "看看错在哪"
         st.params = {"focus": "errors"}
         return st
@@ -261,9 +261,7 @@ def _stage_check(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         # 忽略的意思就是「判过了，不算事」，不再挡推进；但要如实说明白。
         st.state = "done"
         st.badge = "已人工放行"
-        st.detail = (f"最近一次核对的错误已被你忽略（共 {ignored} 条，"
-                     "在核对页右上角「···」里勾「看已忽略的发现」能找回）；提醒还有 "
-                     f"{warnings} 条。")
+        st.detail = f"最近一次核对的错误都已忽略（共 {ignored} 条）；提醒还有 {warnings} 条。"
         return st
 
     if not run["passed"]:
@@ -277,7 +275,7 @@ def _stage_check(conn: sqlite3.Connection, order_id: int | None) -> StageState:
     st.state = "done"
     st.badge = f"{warnings} 条提醒" if warnings else "通过"
     st.detail = (
-        f"核对通过，另有 {warnings} 条提醒可以看看。" if warnings else "核对全部通过。")
+        f"核对通过，另有 {warnings} 条提醒。" if warnings else "核对全部通过。")
     return st
 
 
@@ -300,7 +298,7 @@ def _stage_quote(conn: sqlite3.Connection, order_id: int | None) -> StageState:
 
     st.state = "done"
     st.badge = f"{n} 版"
-    st.detail = f"已有 {n} 版报价，最新一版可在报价页查看每一项怎么算出来的。"
+    st.detail = f"已有 {n} 版报价。"
     return st
 
 
@@ -321,7 +319,7 @@ def _stage_deliver(conn: sqlite3.Connection, order_id: int | None) -> StageState
 
     st.state = "done"
     st.badge = f"{n} 份"
-    st.detail = f"已导出 {n} 份交付文件，都在档案里留了 sha256 可追溯。"
+    st.detail = f"已导出 {n} 份交付文件。"
     return st
 
 
@@ -361,7 +359,7 @@ def stage_states(
             st.state = "pending"
             st.next_hint = ""
             if not st.detail:
-                st.detail = f"等「{states[blocked_at].title}」的问题处理完再说。"
+                st.detail = f"「{states[blocked_at].title}」那一步卡住了。"
         return states
 
     # 没卡住：第一个走不过去的就是当前阶段，其余未完成的置 pending

@@ -189,9 +189,9 @@ def describe_inputs(inputs) -> str:
         # 2026-09-24 改版 P6：原先指的是「在订单页选中它们、右键「移动」」——那张任务单表
         # 2026-09-08 起就建着不挂（资源页上看不见），照着找只会以为功能没了。今天真走得通的两条：
         # 明言AI 的 assign_to_order（kind=task_sheet，按 id 移），或把原件那份文件归到合同号（连带任务单）
-        said += (f"。另有 {rest} 张任务单还没归到任何订单，这一次没参与核对"
-                 "——请明言AI 把它们移动到这一单，或在资源页把它们所在的文件「归到合同号」"
-                 "（任务单会跟着走），之后再跑一次")
+        # 2026-09-28 铁律 12：这句话同时上核对页与回给模型，只留事实与后果；
+        # 「请明言AI 把它们移动…之后再跑一次」是下一步，删（模型从事实里照样知道该移哪几张）
+        said += f"。另有 {rest} 张任务单还没归到任何订单，这一次没参与核对"
     return said
 
 
@@ -209,8 +209,7 @@ def run_check_from_db(conn: sqlite3.Connection, order_id: int | None = None, *,
     if order_id is None:
         order_id = pick_order_id(conn)
     if order_id is None:
-        return None, ("库里还没有订单，没法核对。先把合同或料单导进来——"
-                      "核对是拿多份单据互相对，只有一份对不起来。")
+        return None, "库里还没有订单，没法核对。"
 
     ctx, inputs = context_from_db(conn, order_id)
     if not ctx.material_lists and not ctx.task_sheets and ctx.contract is None:

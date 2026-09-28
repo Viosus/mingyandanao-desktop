@@ -287,10 +287,9 @@ def connect_mysql(cfg: dict, *, tables: Sequence[str],
     user = str(cfg.get("user") or "").strip()
     database = str(cfg.get("database") or "").strip()
     if _placeholder(host) or _placeholder(password) or not user or not database:
-        raise DbUnavailable("还没有取到公司数据库的连接配置，请到设置页登录公司账号连接。")
+        raise DbUnavailable("还没有取到公司数据库的连接配置。")
     if pymysql is None:
-        raise DbUnavailable("这台机器缺少 PyMySQL 驱动，连不了公司数据库。请用安装包重装，"
-                            "或在开发机上 pip install PyMySQL。")
+        raise DbUnavailable("这台机器缺少 PyMySQL 驱动，连不了公司数据库。")
     prefix = str(cfg.get("table_prefix") or DEFAULT_PREFIX)
     try:
         timeout = float(cfg.get("connect_timeout_s") or 8)
@@ -316,9 +315,9 @@ def connect_mysql(cfg: dict, *, tables: Sequence[str],
         if code in (1044, 1045):
             # 口令 / 授权被拒：**不是网络问题**，多半是管理员换过口令了（上线日收权靠的就是这一步，
             # 见 docs/账号系统上线_管理员落地.md 第 5 节）。这时说「检查网络」会把人往岔路上引。
-            raise DbUnavailable("公司数据库拒绝了这台机器的口令——多半是管理员换过口令了。"
-                                "到设置页「账号与权限」重新登录一次，会取回新的连接配置。") from exc
-        raise DbUnavailable(f"连不上公司数据库（主机 {host}），请检查网络后点「刷新」重试。") from exc
+            # 2026-09-28 铁律 12：只说原因（口令被拒、多半换过），不再带「到设置页重新登录」那半句。
+            raise DbUnavailable("公司数据库拒绝了这台机器的口令，多半是管理员换过口令了。") from exc
+        raise DbUnavailable(f"连不上公司数据库（主机 {host}）。") from exc
 
     conn = MySqlConn(raw, prefix=prefix, tables=tables, host=host, database=database)
     try:
@@ -330,7 +329,7 @@ def connect_mysql(cfg: dict, *, tables: Sequence[str],
         raw.commit()
         if parse_version(version) < MIN_MYSQL_VERSION:
             raise DbUnavailable(
-                f"公司数据库的 MySQL 版本是 {version}，低于 8.0.13，表达式默认值用不了，请升级。")
+                f"公司数据库的 MySQL 版本是 {version}，低于 8.0.13，表达式默认值用不了。")
         if verify is not None:
             verify(conn)
     except DbUnavailable:
@@ -338,7 +337,7 @@ def connect_mysql(cfg: dict, *, tables: Sequence[str],
         raise
     except _MYSQL_ERRORS as exc:
         raw.close()
-        raise DbUnavailable(f"公司数据库连上了但初始化会话失败（主机 {host}），请联系管理员。") from exc
+        raise DbUnavailable(f"公司数据库连上了但初始化会话失败（主机 {host}）。") from exc
     return conn
 
 

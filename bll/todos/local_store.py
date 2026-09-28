@@ -36,7 +36,8 @@ from bll.todos.model import KIND_MANUAL, TodoItem
 FILE_NAME = "todos.json"
 _VERSION = 1
 
-EMPTY_TITLE_MSG = "待办内容不能是空的，写一句要做的事再加。"
+#: 2026-09-28 铁律 12：只说为什么没加上，「写一句要做的事再加」是下一步，删
+EMPTY_TITLE_MSG = "待办内容不能是空的。"
 
 #: 上一次操作的说明（空串 = 顺利）。见文件头。
 _last_note = ""
@@ -177,8 +178,9 @@ def load() -> List[TodoItem]:
 def _write(p: Path, items: List[TodoItem]) -> str:
     """原子写；成功返回空串，失败返回中文原因（异常只进 stderr）。"""
     if _stuck and _stuck == str(p) and p.exists():
-        return (f"手写待办文件读不出来又没能另存（{p}），为了不把它盖掉，这次没写进去，重启后会丢；"
-                "把那个文件挪走或删掉之后就能照常记了。")
+        # 2026-09-28 铁律 12：只说没写进去、为什么、后果；「把那个文件挪走或删掉…」是下一步，删
+        return (f"手写待办文件读不出来又没能另存（{p}），为了不把它盖掉，这次没写进去，"
+                "重启后会丢。")
     if not p.parent.is_dir():
         _log(f"目录不在：{p.parent}")
         return f"数据盘目录不存在（{p.parent}），手写待办存不进去，重启后会丢。"

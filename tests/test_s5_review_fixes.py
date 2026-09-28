@@ -322,7 +322,8 @@ def test_sync_job_write_failure_says_earlier_batches_are_kept(monkeypatch, tmp_p
     with pytest.raises(BrainError) as ei:
         ca.sync_customers_job(object(), lambda: False, lambda text: None)
     assert ei.value.message == ca.SYNC_DB_FAILED
-    assert "已经写进本机" in ei.value.message and "稍后再试" in ei.value.message
+    # 结果 + 原因（出错之前那几批已经在本机）；2026-09-28 铁律 12 起不接「稍后再试 / 联系管理员」
+    assert "已经写进本机" in ei.value.message and "稍后再试" not in ei.value.message
 
 
 def test_entering_the_customers_page_never_syncs_by_itself(monkeypatch) -> None:

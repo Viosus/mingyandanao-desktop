@@ -396,8 +396,8 @@ def test_blob_sweep_reports_that_it_could_not_run(gate) -> None:
 def test_stage_refresh_says_why_the_badges_are_blank(gate) -> None:
     """没登录时阶段状态读不出来：底栏说一句为什么，**不拿空状态去刷**。
 
-    2026-09-24 改版阶段条退休：阶段状态挂在侧栏导航项的角标上（`_sidebar.set_states`）、
-    卡住时底下那条 `_stage_footer` 出来；两处都不许在读库失败时被刷成空。
+    2026-09-24 改版阶段条退休：阶段状态挂在侧栏导航项的角标上（`_sidebar.set_states`），
+    读库失败时不许被刷成空。2026-09-28 阶段底栏整条去掉（铁律 12），只剩角标这一处。
     """
     from types import SimpleNamespace
 
@@ -405,7 +405,6 @@ def test_stage_refresh_says_why_the_badges_are_blank(gate) -> None:
 
     notices = []
     fake = SimpleNamespace(_footer=SimpleNamespace(notice=lambda t, ms=0: notices.append(t)),
-                           _sidebar=SimpleNamespace(set_states=lambda s: notices.append("SET")),
-                           _stage_footer=SimpleNamespace(set_states=lambda s: notices.append("SET")))
+                           _sidebar=SimpleNamespace(set_states=lambda s: notices.append("SET")))
     MainWindow._refresh_stages(fake)                                # noqa: SLF001
     assert notices and REASON in notices[-1] and "SET" not in notices

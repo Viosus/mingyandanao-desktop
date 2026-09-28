@@ -96,12 +96,9 @@ _ACAD_SAVEAS_FALLBACK = {
     ("ACAD2018", "dwg"): 64, ("ACAD2018", "dxf"): 65,
 }
 
-_SETUP_DOC = "docs/CAD通道装机指引.md"
-_NO_CHANNEL_HINT = (
-    "本机还没有可用的 CAD 通道，图纸暂时读写不了。"
-    "请到设置页「CAD 通道」：装 ODA File Converter（装到默认位置会自动认出来，或点「选择转换器」指到它），"
-    f"或者装好 CAD 与 pywin32 后改用 CAD 通道（详细步骤见 {_SETUP_DOC}）。"
-)
+#: 2026-09-28 铁律 12：通道这一族的话只说结果与原因（缺什么、哪一格填错了），
+#: 不再接「到设置页…」「请安装…」「pip install…」「详见装机指引（docs/CAD通道装机指引.md）」这类下一步。
+_NO_CHANNEL_HINT = "本机还没有可用的 CAD 通道，图纸暂时读写不了。"
 
 
 def _log(msg: str) -> None:
@@ -190,7 +187,7 @@ def _dxf_version(cfg: dict) -> str:
         raise DwgChannelError(
             f"config/dwg.yaml 里的输出版本「{version}」不认识，可选的是："
             + "、".join(_ODA_VERSIONS)
-            + "。请改成其中一个（常用 ACAD2018）。"
+            + "。"
         )
     return version
 
@@ -273,20 +270,13 @@ class OdaChannel(DwgChannel):
             exe, _source = self.resolve_exe(cfg)
         except Exception as e:                       # 配置文件坏了也不许抛栈上去
             _log(f"读取 dwg 配置失败: {e.__class__.__name__}: {e}")
-            return False, "读不到 DWG 通道配置（config/dwg.yaml 可能格式有误），请检查后重试。"
+            return False, "读不到 DWG 通道配置（config/dwg.yaml 可能格式有误）。"
         if exe:
             return True, ""
         if _is_placeholder(configured):
-            return False, (
-                "还没有找到 ODA File Converter：配置里没填路径（oda_converter_path），"
-                "常见安装位置也没有它。请先安装转换器（免费），装到默认位置程序会自动认出来；"
-                "或到设置页「CAD 通道」点「选择转换器」指到 ODAFileConverter.exe"
-                f"（安装步骤见 {_SETUP_DOC}）。"
-            )
-        return False, (
-            f"按配置填的路径没找到 ODA File Converter：{configured}，常见安装位置也没有它。"
-            "请确认转换器已经装上，到设置页「CAD 通道」重新选一次（要精确到 ODAFileConverter.exe）。"
-        )
+            return False, ("还没有找到 ODA File Converter：配置里没填路径（oda_converter_path），"
+                           "常见安装位置也没有它。")
+        return False, f"按配置填的路径没找到 ODA File Converter：{configured}，常见安装位置也没有它。"
 
     # -- 对外 --
 
@@ -329,7 +319,7 @@ class OdaChannel(DwgChannel):
 
         src = Path(src_path)
         if not src.is_file():
-            raise DwgChannelError(f"要转换的图纸文件不在了：{src}。请确认文件还在原处。")
+            raise DwgChannelError(f"要转换的图纸文件不在了：{src}。")
         out = Path(out_path)
 
         base = self._temp_base(cfg)
@@ -364,8 +354,7 @@ class OdaChannel(DwgChannel):
                 self._log_oda_report(out_dir)
                 raise DwgChannelError(
                     f"转换器没能转出结果：{src.name}。"
-                    "这份图纸可能已损坏，或版本太新转换器还不认；"
-                    "建议用 CAD 打开另存一次再试，或改用 CAD 通道。"
+                    "这份图纸可能已损坏，或版本太新转换器还不认。"
                 )
             delivered = self._deliver(produced, out)
             # 转换器的错误报告（`<产物>.err`）随产物一起留下：有产物不等于转全了
@@ -425,21 +414,18 @@ class OdaChannel(DwgChannel):
             raise DwgChannelError(
                 f"转换这份图纸超过了 {int(timeout_s)} 秒还没完成：{src.name}。"
                 "图纸可能太大，或者转换器卡住了（有时它会弹窗等人点）。"
-                "可以稍后重试，或把 config/dwg.yaml 的 oda_timeout_s 调大一些。"
             ) from e
         except OSError as e:
             _log(f"启动 ODA 失败: {e.__class__.__name__}: {e}")
             raise DwgChannelError(
-                "启动 ODA File Converter 没成功，请确认转换器已经正常安装，"
-                "并核对 config/dwg.yaml 里填的路径。"
+                "启动 ODA File Converter 没成功（转换器没装好，或 config/dwg.yaml 里填的路径不对）。"
             ) from e
         code = getattr(proc, "returncode", 0)
         if code:
             _log(f"ODA 退出码={code} stderr={_snippet(getattr(proc, 'stderr', b''))}")
             raise DwgChannelError(
                 f"转换器没能正常完成这次转换（退出代码 {code}）。"
-                "常见原因是图纸损坏、输出目录没有写入权限，或转换器安装不完整；"
-                f"具体信息已记进日志，处理办法见 {_SETUP_DOC}。"
+                "常见原因是图纸损坏、输出目录没有写入权限，或转换器安装不完整。"
             )
 
     @staticmethod
@@ -480,8 +466,8 @@ class OdaChannel(DwgChannel):
         except OSError as e:
             _log(f"取回产物失败: {e.__class__.__name__}: {e}")
             raise DwgChannelError(
-                f"转换出来了，但存不到目标位置：{out}。"
-                "请确认这个目录还在、有写入权限，而且文件没有被别的程序占用。"
+                f"转换出来了，但存不到目标位置：{out}"
+                "（目录不在、没有写入权限，或文件被别的程序占用）。"
             ) from e
         return str(out)
 
@@ -506,16 +492,10 @@ def _com_error_text(exc: Exception, label: str, action: str) -> str:
     """COM 异常 → 中文人话。异常类名/HRESULT 只进日志，不进这句话。"""
     blob = f"{exc.__class__.__name__} {exc}".lower()
     if "rejected" in blob or "8001010a" in blob or "busy" in blob:
-        return (
-            f"{label}正忙着（多半是它那边弹了个对话框在等人点）。"
-            "请切到 CAD 窗口处理完再重试。"
-        )
+        return f"{label}正忙着（多半是它那边弹了个对话框在等人点）。"
     if "8004" in blob or "not found" in blob or "找不到" in blob:
-        return f"{label}没能打开这份图纸，请先用 CAD 手动打开确认图纸本身是好的。"
-    return (
-        f"{label}{action}失败了。请确认 CAD 能正常启动、图纸没有损坏；"
-        f"反复失败的话改用 ODA 转换器通道（切换办法见 {_SETUP_DOC}）。"
-    )
+        return f"{label}没能打开这份图纸。"
+    return f"{label}{action}失败了，可能是 CAD 没能正常启动，或图纸损坏。"
 
 
 class ComChannel(DwgChannel):
@@ -561,7 +541,7 @@ class ComChannel(DwgChannel):
             cfg = self._conf()
         except Exception as e:
             _log(f"读取 dwg 配置失败: {e.__class__.__name__}: {e}")
-            return False, "读不到 DWG 通道配置（config/dwg.yaml 可能格式有误），请检查后重试。"
+            return False, "读不到 DWG 通道配置（config/dwg.yaml 可能格式有误）。"
 
         vendor = self._vendor(cfg)
         progids = self._progids(cfg)
@@ -574,11 +554,7 @@ class ComChannel(DwgChannel):
             _, pythoncom = _import_com()
         except ImportError as e:
             _log(f"pywin32 不可用: {e.__class__.__name__}: {e}")
-            return False, (
-                "本机还没装 pywin32，CAD 通道用不了。"
-                "请在本机执行：pip install pywin32，装完重启本程序"
-                f"（详见 {_SETUP_DOC}）。"
-            )
+            return False, "本机还没装 pywin32，CAD 通道用不了。"
 
         label = self._vendor_label(cfg)
         # 只查注册表（CLSIDFromProgID 不会拉起 CAD）——探测可用性不该把 CAD 启起来
@@ -588,11 +564,8 @@ class ComChannel(DwgChannel):
                 return True, ""
             except Exception as e:                   # 未注册时 pywin32 抛 com_error
                 _log(f"ProgID 未注册 {progid}: {e.__class__.__name__}: {e}")
-        return False, (
-            f"本机没有找到可以调用的 {label}。"
-            "请确认它确实装在这台机器上，并且至少手动启动过一次"
-            f"（首次启动才会注册自动化接口，详见 {_SETUP_DOC}）。"
-        )
+        return False, (f"本机没有找到可以调用的 {label}"
+                       "（没装，或装了还没启动过一次，自动化接口没注册）。")
 
     # -- 对外 --
 
@@ -621,9 +594,8 @@ class ComChannel(DwgChannel):
         value = _ACAD_SAVEAS_FALLBACK.get((version, kind))
         if value is None:
             raise DwgChannelError(
-                f"没有为 {version} 版本的 {kind.upper()} 准备另存格式代号。"
-                f"请在 config/dwg.yaml 的 com.saveas_type.{kind} 填上本机 CAD 的代号"
-                f"（怎么查见 {_SETUP_DOC}），或者改用 ODA 转换器通道。"
+                f"没有为 {version} 版本的 {kind.upper()} 准备另存格式代号"
+                f"（config/dwg.yaml 的 com.saveas_type.{kind} 没填）。"
             )
         return value, "内置表（待现场核实）"
 
@@ -645,10 +617,7 @@ class ComChannel(DwgChannel):
                 return app, True
             except Exception as e:
                 _log(f"启动 {progid} 失败: {e.__class__.__name__}: {e}")
-        raise DwgChannelError(
-            f"没能启动 {label}。请确认它装在本机、能正常打开，"
-            f"必要时以相同的用户身份手动启动一次再试（详见 {_SETUP_DOC}）。"
-        )
+        raise DwgChannelError(f"没能启动 {label}。")
 
     def _convert(self, src_path: str, out_path: str, kind: str) -> str:
         self.require()
@@ -658,13 +627,13 @@ class ComChannel(DwgChannel):
 
         src = Path(src_path)
         if not src.is_file():
-            raise DwgChannelError(f"要转换的图纸文件不在了：{src}。请确认文件还在原处。")
+            raise DwgChannelError(f"要转换的图纸文件不在了：{src}。")
         out = Path(out_path)
         try:
             out.parent.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             _log(f"建输出目录失败: {e.__class__.__name__}: {e}")
-            raise DwgChannelError(f"存不到目标目录：{out.parent}，请确认目录存在且可写。") from e
+            raise DwgChannelError(f"存不到目标目录：{out.parent}（目录不在或不可写）。") from e
 
         saveas_type, origin = self._saveas_type(cfg, kind)
         _log(f"COM 另存格式代号 {kind}={saveas_type}（来源：{origin}）")
@@ -708,8 +677,7 @@ class ComChannel(DwgChannel):
         if not out.is_file():
             raise DwgChannelError(
                 f"{label}说已经另存，但目标位置没见到文件：{out}。"
-                "可能是另存格式代号和本机 CAD 对不上——"
-                f"请按 {_SETUP_DOC} 核实后填进 config/dwg.yaml 的 com.saveas_type。"
+                "可能是另存格式代号（config/dwg.yaml 的 com.saveas_type）和本机 CAD 对不上。"
             )
         return str(out)
 
@@ -768,8 +736,8 @@ def get_channel(cfg: dict | None = None) -> DwgChannel:
     if picked in ("auto", ""):
         return auto_channel(conf)
     return NullChannel(
-        f"config/dwg.yaml 里的 channel 填的是「{picked}」，不认识。"
-        "请改成 oda（ODA 转换器）或 com（本机 CAD）。"
+        f"config/dwg.yaml 里的 channel 填的是「{picked}」，不认识，"
+        "只认 oda（ODA 转换器）与 com（本机 CAD）。"
     )
 
 

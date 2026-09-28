@@ -58,7 +58,7 @@ def validate_db_yaml(text: str) -> tuple[dict | None, str]:
     host = str(cfg.get("host") or "").strip()
     if not host_allowed(host):
         return None, ("下发的数据库主机不在授权名单里（只允许阿里云 RDS 的地址），"
-                      "整份配置已拒收——请联系管理员核对服务器上的配置。")
+                      "整份配置已拒收。")
     user = str(cfg.get("user") or "").strip()
     if not user:
         return None, "下发的配置没写数据库账号，已拒收。"
@@ -97,7 +97,7 @@ def connect_company_database(username: str, password: str,
     ok, said, cfg, backed = fetch_private_file(
         username, password, remote_path=_FETCH_PATH, target_name=TARGET_NAME,
         validator=validate_db_yaml, what="数据库连接配置",
-        missing_hint="服务器上还没有放数据库连接配置，请联系管理员。",
+        missing_hint="服务器上还没有放数据库连接配置。",
         transport=transport)
     if not ok:
         return False, said
@@ -118,6 +118,6 @@ def status_text() -> str:
 
     cfg = load_db_config()
     if str(cfg.get("engine") or "sqlite") != "mysql":
-        return "单机 SQLite（本机数据盘）。登录公司账号后自动切到公司数据库。"
+        return "单机 SQLite（本机数据盘）。"
     host = str(cfg.get("host") or "未提供")
     return f"公司数据库 MySQL：主机 {host}，库 {cfg.get('database') or '未提供'}，账号 {cfg.get('user') or '未提供'}"

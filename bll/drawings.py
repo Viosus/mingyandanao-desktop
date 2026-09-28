@@ -104,8 +104,9 @@ def _open_cad(src: Path, fmt: str, thumbnail_dir) -> AnyDrawing:
         # 往哪儿指按通道现状说（2026-09-22 用户「说是要配通道，但是通道已经有了」）
         from bll.dwg.service import channel_hint
 
-        out.note = ("这是 DWG，转成 DXF 那一步没成，图内文字读不出来，只有缩略图与版本号"
-                    "——具体原因见下面的提示。" + channel_hint())
+        # 2026-09-28 铁律 12：「——具体原因见下面的提示」是指路，删；原因由 channel_hint 直接接上
+        out.note = ("这是 DWG，转成 DXF 那一步没成，图内文字读不出来，只有缩略图与版本号。"
+                    + channel_hint())
     else:
         out.note = "这张图里没有文字对象。"
     return out

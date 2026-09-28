@@ -223,7 +223,7 @@ class Identity:
 
 
 _ANONYMOUS = Identity(username="", membership="basic", via="cache",
-                      why_not="还没登录公司账号。到设置页「账号与权限」登录。")
+                      why_not="还没登录公司账号。")
 
 
 def _anonymous(why: str) -> Identity:
@@ -314,7 +314,7 @@ def current_identity(cfg: dict | None = None) -> Identity:
     broken = str(conf.get(BROKEN_KEY) or "").strip()
     if broken:
         # 下发过、但那份配置现在读不出：**不许退回单机 admin**，按未登录处理并把原因说出来
-        return _anonymous(f"{broken}。到设置页「账号与权限」重新登录一次，会重新取回一份好的。")
+        return _anonymous(f"{broken}，按未登录处理。")
     if not _is_enabled(conf):
         return Identity(
             username=STANDALONE_USERNAME,
@@ -330,7 +330,7 @@ def current_identity(cfg: dict | None = None) -> Identity:
     claims = verify_gls1(str(conf.get("cloud_secret") or ""), token)
     if claims is None:
         _LOG.info("本地凭证验签不通过或已过期，按未登录处理")
-        return _anonymous("登录已过期，或本机的验签密钥与账号对不上。请到设置页「账号与权限」重新登录。")
+        return _anonymous("登录已过期，或本机的验签密钥与账号对不上。")
 
     # **公司必须对得上**（2026-09-12 补）。在此之前 `server_id` 解出来就扔了，全仓无人读：
     # 于是判据只剩「用本机这把 cloud_secret 验得过」，而一份 auth.yaml 一旦被复制到另一家
@@ -342,12 +342,11 @@ def current_identity(cfg: dict | None = None) -> Identity:
     got_sid = str(claims.get("server_id") or "").strip()
     if want_sid and want_sid != got_sid:
         _LOG.warning("令牌里的公司(%s)与本机配置(%s)对不上，按未登录处理", got_sid, want_sid)
-        return _anonymous("这台机器配的是另一家公司的账号服务，你的账号不属于这家。"
-                          "请联系管理员核对，或到设置页「账号与权限」重新登录取回本公司的配置。")
+        return _anonymous("这台机器配的是另一家公司的账号服务，你的账号不属于这家。")
 
     if not _cache_still_valid(str(cred.get("saved_at") or ""), conf.get("cache_ttl_s"), datetime.now()):
         _LOG.info("本地凭证超出离线沿用时长（cache_ttl_s），需要重新登录")
-        return _anonymous("离线太久了，需要回连一次公司账号服务。请到设置页「账号与权限」重新登录。")
+        return _anonymous("离线太久了，本机的登录已经失效。")
 
     # 等级取签过名的令牌，不取凭证文件里的自述字段（文件用户可改）
     return Identity(
@@ -389,11 +388,10 @@ def standalone_diagnosis(cfg: dict | None = None) -> str:
     cred = credential_path(conf)
     said = f"这台机器现在跑在单机模式：没有在 {where} 读到启用公司账号的配置。"
     if cred.is_file():
-        return (said + f"　但 {cred} 在——说明这台机器**登录过**。"
+        return (said + f"　但 {cred} 在，说明这台机器登录过。"
                 "多半是两种情况：config/app.yaml 的 data_root 指到了别的目录（换机换盘最常见），"
-                "或者那次登录只取回了一半配置。到设置页「账号与权限」重新登录一次；"
-                "还是这样就把这两条路径发给管理员。")
-    return said + "　凭据文件也不在，看起来是真的还没登录过——到设置页「账号与权限」登录一次。"
+                "或者那次登录只取回了一半配置。")
+    return said + "　凭据文件也不在，看起来是真的还没登录过。"
 
 
 def is_authenticated(cfg: dict | None = None) -> bool:
@@ -442,7 +440,7 @@ def logout(cfg: dict | None = None) -> None:
         pass
     except OSError as exc:
         _LOG.warning("凭证文件删除失败：%s（%s）", path, exc)
-        raise AuthError("退出登录失败，本地凭证文件删不掉，请检查文件是否被占用") from exc
+        raise AuthError("退出登录失败，本地凭证文件删不掉") from exc
 
 
 def save_session(*, username: str, token: str, session_token: str = "",
@@ -459,11 +457,11 @@ def save_session(*, username: str, token: str, session_token: str = "",
     conf = _cfg(cfg)
     claims = verify_gls1(str(conf.get("cloud_secret") or ""), token)
     if claims is None:
-        raise AuthError("账号服务下发的凭证本机验证不通过，请联系管理员核对本机账号配置")
+        raise AuthError("账号服务下发的凭证本机验证不通过")
     want_sid = str(conf.get("server_id") or "").strip()
     got_sid = str(claims.get("server_id") or "").strip()
     if want_sid and want_sid != got_sid:
-        raise AuthError("这台机器配的是另一家公司的账号服务，你的账号不属于这家，请联系管理员核对")
+        raise AuthError("这台机器配的是另一家公司的账号服务，你的账号不属于这家")
     membership = claims["membership"] or "basic"
     resolved_name = claims["username"] or str(username or "")
     _write_credential(
@@ -500,11 +498,11 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
     conf = _cfg(cfg)
     username = str(username or "").strip()
     if not username or not password:
-        raise AuthError("请填写账号和密码")
+        raise AuthError("账号和密码没填全")
 
     base_url = str(conf.get("base_url") or "").strip().rstrip("/")
     if not base_url or base_url.startswith("TODO"):
-        raise AuthError("还没有配置账号服务地址，请联系管理员填写 config/auth.yaml")
+        raise AuthError("还没有配置账号服务地址（config/auth.yaml）")
     # 白名单在**发口令之前**也要查一次（复核 2026-09-13 审出）：下发校验只管服务器给的那份，
     # 人手改数据盘 auth.yaml 的 base_url 一样能把账号口令送去别的主机——而这套口令是
     # GlassApp / 明言大脑共用的。
@@ -512,8 +510,8 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
 
     if not base_url_allowed(base_url):
         _LOG.warning("账号服务地址不在白名单里，不发口令：%s", base_url)
-        raise AuthError("本机配置的账号服务地址不在授权名单里，为安全起见不会把账号口令发过去。"
-                        "请联系管理员核对 config/auth.yaml 的 base_url")
+        raise AuthError("本机配置的账号服务地址（config/auth.yaml 的 base_url）不在授权名单里，"
+                        "为安全起见不会把账号口令发过去")
 
     try:
         timeout_s = float(conf.get("timeout_s") or _DEFAULT_TIMEOUT_S)
@@ -529,25 +527,25 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
         )
     except httpx.HTTPError as exc:
         _LOG.warning("登录请求失败：%r", exc)
-        raise AuthError("连不上账号服务，请检查网络后重试") from exc
+        raise AuthError("连不上账号服务") from exc
 
     status = int(getattr(resp, "status_code", 0))
     if status in (400, 401, 403):
         _LOG.info("登录被拒绝：HTTP %s", status)
         # 服务器给了中文原因就照说（glassauth 的 403 是「账号已停用」，不是密码错——
         # 被停用的人一直重输密码是折磨）；没给才用泛泛那句。
-        raise AuthError(_rejection_detail(resp) or "账号或密码不对，请重新输入")
+        raise AuthError(_rejection_detail(resp) or "账号或密码不对")
     if status != 200:
         _LOG.warning("账号服务异常响应：HTTP %s", status)
-        raise AuthError(f"账号服务返回异常（状态码 {status}），请稍后重试或联系管理员")
+        raise AuthError(f"账号服务返回异常（状态码 {status}）")
 
     try:
         data = resp.json()
     except ValueError as exc:
         _LOG.warning("登录响应不是合法 JSON：%r", exc)
-        raise AuthError("账号服务返回异常，请稍后重试或联系管理员") from exc
+        raise AuthError("账号服务返回异常") from exc
     if not isinstance(data, dict):
-        raise AuthError("账号服务返回异常，请稍后重试或联系管理员")
+        raise AuthError("账号服务返回异常")
 
     profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
     # gls1 令牌在 profile.server_token（公司契约）；顶层 token 是云端会话 token，
@@ -560,14 +558,14 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
         # 账号没在名册里绑定本系统 ⇒ 云端只发了会话 token，本机离线验不了签。
         # 与其"登录成功但立刻显示未登录"，不如当场说清楚。
         _LOG.warning("账号服务未下发 gls1 令牌，账号可能未绑定服务器名册")
-        raise AuthError("账号未开通本系统的使用权限，请联系管理员")
+        raise AuthError("账号未开通本系统的使用权限")
 
     # 存盘前先本机验一次签：cloud_secret 配错的话，登录会"成功"但下一秒
     # current_identity 判未登录——那种静默不一致最难查，宁可当场报错。
     claims = verify_gls1(str(conf.get("cloud_secret") or ""), gls1)
     if claims is None:
         _LOG.warning("下发的 gls1 令牌本机验签不通过（cloud_secret 不匹配或令牌已过期）")
-        raise AuthError("账号服务下发的凭证本机验证不通过，请联系管理员核对本机账号配置")
+        raise AuthError("账号服务下发的凭证本机验证不通过")
 
     # 公司也要对得上，理由与 current_identity 里那段相同。**这里必须一起判**：
     # 只在取身份时判的话，人会看到「登录成功」然后下一秒显示未登录——正是上面那条注释
@@ -576,8 +574,7 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
     got_sid = str(claims.get("server_id") or "").strip()
     if want_sid and want_sid != got_sid:
         _LOG.warning("登录账号所属公司(%s)与本机配置(%s)对不上", got_sid, want_sid)
-        raise AuthError("这台机器配的是另一家公司的账号服务，你的账号不属于这家，"
-                        "请联系管理员核对")
+        raise AuthError("这台机器配的是另一家公司的账号服务，你的账号不属于这家")
 
     # 等级与账号名以签过名的令牌为准，profile 只作兜底
     membership = claims["membership"] or str(profile.get("membership") or "basic")

@@ -70,3 +70,16 @@ def test_the_three_old_message_boxes_are_gone() -> None:
         body = body[:body.index("\n    def ", 1)]
         assert "QMessageBox(" not in body, f"{rel} 的 {fn} 还在用 QMessageBox"
         assert "confirm_dialog import ask" in body, f"{rel} 的 {fn} 没换成 ConfirmDialog"
+
+
+def test_the_excel_page_unsaved_question_is_a_confirm_dialog_too() -> None:
+    """文件头记着的「最后一处」（Excel 页不保存就换走）2026-09-28 也换过来了：整个文件不再 import
+    QMessageBox，那一问的正文只剩问题本身 + 不可逆那半句（铁律 12）。"""
+    import re
+
+    src = (ROOT / "activity" / "excel_activity.py").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*QMessageBox,\s*$", src, re.M), "还在 import QMessageBox"
+    assert "QMessageBox(" not in src and "apply_message_box_style" not in src
+    body = src[src.index("def _confirm_discard("):]
+    body = body[:body.index("\n    def ", 1)]
+    assert "ConfirmDialog(" in body and "danger=True" in body

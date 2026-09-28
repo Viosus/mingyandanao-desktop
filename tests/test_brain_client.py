@@ -412,7 +412,7 @@ def _fake_auth(monkeypatch, identity, cred):
 
 
 def test_session_local_identity_invalid_even_with_a_token(monkeypatch) -> None:
-    why = "离线太久了，需要回连一次公司账号服务。请到设置页「账号与权限」重新登录。"
+    why = "离线太久了，本机的登录已经失效。"
     _fake_auth(monkeypatch, Identity(username="", membership="basic", via="cache", why_not=why),
                {"session_token": TOKEN, "username": "张三"})
     assert session.current_session() == ("", "", why)
@@ -700,7 +700,7 @@ def test_disk_failures_say_disk_not_server(monkeypatch) -> None:
 
 
 def test_a_file_held_open_by_a_player_gets_a_fresh_name_or_a_plain_reason(monkeypatch) -> None:
-    """R1#6：改名那一步失败而正式文件在，多半是播放器还开着它——另起名字放，放不下才说「关掉再点」。"""
+    """R1#6：改名那一步失败而正式文件在，多半是播放器还开着它——另起名字放，放不下才说「正被别的程序打开着」。"""
     real_replace = os.replace
     held = set()
 
@@ -719,7 +719,7 @@ def test_a_file_held_open_by_a_player_gets_a_fresh_name_or_a_plain_reason(monkey
         held.add(str(first.with_name(f"8_nosha-{n}.wav")))
     with pytest.raises(BrainError) as ei:
         c.download_audio(8)
-    assert ei.value.kind == "busy" and ei.value.message == "这份录音正被别的程序打开着，关掉再点。"
+    assert ei.value.kind == "busy" and ei.value.message == "这份录音正被别的程序打开着，新下载的换不上去。"
     assert not list(first.parent.glob("*.part"))
 
 

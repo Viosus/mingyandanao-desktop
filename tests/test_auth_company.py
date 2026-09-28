@@ -146,7 +146,7 @@ def test_a_broken_data_root_auth_yaml_never_falls_back_to_standalone_admin(tmp_p
     assert conf.get("enabled") is True and conf.get(service.BROKEN_KEY)
     who = service.current_identity(conf)
     assert who.via != "standalone" and not who.authenticated
-    assert "重新登录" in who.why_not
+    assert "账号配置" in who.why_not and "未登录" in who.why_not        # 原因照说，不接下一步
     assert service.can_see_price(conf) is False and service.can("admin", conf) is False
 
 

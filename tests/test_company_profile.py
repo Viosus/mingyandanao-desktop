@@ -174,7 +174,7 @@ def test_fetching_the_profile_installs_it(logged_in):
 
 @pytest.mark.parametrize("body, status, word", [
     (None, 404, "还没有放本厂资料"),
-    (_OK, 403, "重新登录"),
+    (_OK, 403, "登录已经过期"),
     (_OK.replace("jxqc", "另一家"), 200, "拒收"),
     ('name: "x"\nbank_account: 6222000011112222\n', 200, "引号"),
 ])

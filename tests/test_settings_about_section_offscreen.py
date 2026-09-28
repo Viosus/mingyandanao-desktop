@@ -2,7 +2,8 @@
 
 锁这几件事：
 1. 设置页多了「关于」一组，内容就是 `AboutPanel`（与独立关于页同一个类）；可调的五组一格没动；
-2. 数据口径那几句在这一组里一直看得见（公司留档惯例，同 `test_pages_offscreen` 关于页那条）；
+2. 这一组只摆事实（版本、CAD 通道、库、文档）——原先「数据口径那几句一直看得见（公司留档惯例）」
+   2026-09-28 铁律 12 推翻：口径说明从界面上拿掉，留在 CLAUDE.md 与 llm.example.yaml；
 3. 这一组只能看——没有按钮、输入框、下拉；
 4. **建页时不读**（扫 ODA 目录、读库统计），切到这一组才读；
 5. 「打开关于」的几条路——AI 的 open_page、头像菜单、侧栏右键、Ctrl+K——都落到设置页的「关于」一组，
@@ -32,9 +33,11 @@ from PySide6.QtWidgets import (  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
-#: 数据口径那几句，与 `tests/test_pages_offscreen.py::test_about_page_keeps_data_policy_visible` 同一份
+#: 原先「数据口径」那一框里的几句（2026-09-28 铁律 12 删了），这里锁它们不再摆出来
 _POLICY_BITS = ("2026-08-26", "拍板授权", "dashscope", "DeepSeek", "不入库", "不进安装包",
-                "人工逐项核对", "不含单价", "ODA")
+                "人工逐项核对", "不含单价")
+#: 关于那一组照样摆着的事实
+_FACT_BITS = ("版本", "ODA", "数据库", "使用手册")
 
 
 def _texts(root) -> str:
@@ -80,26 +83,29 @@ def test_apply_params_focus_about_shows_about_panel() -> None:
     assert not page._nav_buttons["appearance"].isChecked()      # noqa: SLF001
 
 
-def test_about_section_keeps_the_data_policy_visible() -> None:
+def test_about_section_lists_facts_and_no_policy_text() -> None:
     from activity.settings_activity import SettingsActivity
 
     page = SettingsActivity()
     page.apply_params({"focus": "about"})
     texts = _texts(page._about)                                 # noqa: SLF001
-    for bit in _POLICY_BITS:
+    for bit in _FACT_BITS:
         assert bit in texts, f"设置页的「关于」一组里找不到「{bit}」"
+    for bit in _POLICY_BITS:
+        assert bit not in texts, f"设置页的「关于」一组里还摆着口径说明「{bit}」"
+    assert "数据口径" not in texts
 
 
 def test_about_section_no_longer_vouches_for_linked_customer_folders() -> None:
-    """2026-09-24 改版 P6：「客户资料文件夹：系统只读扫描」说的是 09-15 就删掉的「数据源」一组
-    （链接本机的客户文件夹让系统扫）。数据口径不许对一个不存在的功能作保证——改写成今天的真实做法。"""
+    """2026-09-24 改版 P6：「客户资料文件夹：系统只读扫描」说的是 09-15 就删掉的「数据源」一组。
+    那一行后来改写成「本机文件夹：不链接…」，2026-09-28 随「数据口径」整框一起删了——两种说法都不许回来。"""
     from activity.settings_activity import SettingsActivity
 
     page = SettingsActivity()
     page.apply_params({"focus": "about"})
     texts = _texts(page._about)                                 # noqa: SLF001
     assert "客户资料文件夹" not in texts and "只读扫描" not in texts
-    assert "不链接" in texts and "当场拖进来" in texts
+    assert "本机文件夹" not in texts
 
 
 def test_about_section_has_nothing_to_adjust() -> None:
@@ -174,8 +180,12 @@ def test_header_carries_no_explanatory_note() -> None:
     assert not hasattr(page, "_sync_hint")
     from PySide6.QtWidgets import QPushButton
 
+    # 那句说明 2026-09-25 挪进了按钮的 tooltip，2026-09-28 铁律 12 连 tooltip 也删了
     btn = [b for b in page.findChildren(QPushButton) if b.text() == "同步综合管理系统"][0]
-    assert "共库后点这里同步" in btn.toolTip()
+    assert btn.toolTip() == ""
+    # 外观 / 模型 / CAD / 高级几组的常驻说明段一并删了
+    assert not any("改动即时生效" in t or "模型与 key 在" in t or "ODA File Converter 免费" in t
+                   or "数据盘位置在" in t for t in texts), texts
 
 
 # ---------------------------------------------------------------- 独立的关于页照旧
@@ -187,7 +197,7 @@ def test_about_page_still_wraps_one_panel() -> None:
     assert page.page_key == "about" and page.page_title == "关于"
     assert len(page.findChildren(AboutPanel)) == 1
     page.refresh()
-    for bit in _POLICY_BITS:
+    for bit in _FACT_BITS:
         assert bit in _texts(page)
 
 

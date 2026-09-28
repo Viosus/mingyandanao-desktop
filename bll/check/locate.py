@@ -265,8 +265,9 @@ def plan_for(row: dict, conn=None, *, cfg: dict | None = None) -> LocatePlan:
             plan.said = (f"已打开 {name} 并停在第 {page} 页（任务单 {task_no} 在这一页）。"
                          "页内是哪一行还标不出来。")
         else:
+            # 2026-09-28 铁律 12：只说定位到哪一步、为什么停在这儿；「请自己翻一下」删
             plan.said = (f"已打开 {name}。这份 PDF 里具体在第几页定位不到"
-                         f"{'（库里没记下这张任务单的页码）' if task_no else ''}，请自己翻一下。")
+                         f"{'（库里没记下这张任务单的页码）' if task_no else ''}。")
         return plan
 
     if kind == "excel":
@@ -287,7 +288,7 @@ def plan_for(row: dict, conn=None, *, cfg: dict | None = None) -> LocatePlan:
         if row_no and row_no > preview_max:
             plan.depth = "sheet"
             plan.said = (f"这一处在「{sheet}」的第 {row_no} 行，而内置表格只显示前 "
-                         f"{preview_max} 行，跳不过去。请在 Excel 编辑页点「用电脑程序打开」。")
+                         f"{preview_max} 行，跳不过去。")
             return plan
         if row_no:
             plan.row_no, plan.depth = row_no, "row"
@@ -317,8 +318,7 @@ def plan_for(row: dict, conn=None, *, cfg: dict | None = None) -> LocatePlan:
         return plan
 
     if kind == "image":
-        plan.said = (f"{name} 是图片或扫描件，标不出具体位置。"
-                     "要逐格核对请去整理页把它识别出来。")
+        plan.said = f"{name} 是图片或扫描件，标不出具体位置。"
         return plan
 
     return plan

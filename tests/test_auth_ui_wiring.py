@@ -134,13 +134,14 @@ def test_the_account_panel_in_standalone_mode_says_full_access(app, monkeypatch)
 # ================================================================ 连库状态里的登录提示
 
 @pytest.mark.parametrize("has_template", [True, False])
-def test_connection_status_points_to_the_login_panel_when_there_is_no_real_db_yaml(
+def test_connection_status_says_why_it_is_not_the_cloud_db_when_there_is_no_real_db_yaml(
         tmp_path, monkeypatch, has_template):
     """2026-09-12 起 db.yaml 随登录下发，连不上云库最常见的原因就是这台机器还没登录过。
 
-    **两支都要说这句**：新机器实际命中的是「配置在、但主机口令还是 TODO 占位」那支
+    **两支都要说原因**：新机器实际命中的是「配置在、但主机口令还是 TODO 占位」那支
     （安装包总带着 `config/db.example.yaml`，「一个都没找到」几乎不发生）——
-    2026-09-12 第一次加提示时只加在了走不到的那支上。
+    2026-09-12 第一次加提示时只加在了走不到的那支上。2026-09-28 铁律 12：两支都只说
+    「不是公司云数据库」+ 原因（占位 / 没找到），不再指去「账号与权限」面板。
     """
     from bll import config as cfg_mod
     from bll.store import db as db_mod
@@ -156,7 +157,8 @@ def test_connection_status_points_to_the_login_panel_when_there_is_no_real_db_ya
 
     out = db_mod.connection_status()
     assert out["cloud"] is False
-    assert "账号与权限" in out["reason"], "没告诉人去哪儿登录"
+    assert "不是公司云数据库" in out["reason"] and "连接配置" in out["reason"], out["reason"]
+    assert "账号与权限" not in out["reason"] and "设置页" not in out["reason"], out["reason"]
     assert ("占位" in out["reason"]) is has_template
 
 

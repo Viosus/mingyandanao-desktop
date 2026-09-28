@@ -75,7 +75,7 @@ def test_fake_xls_with_zip_content_is_recognised(tmp) -> None:
 
 
 def test_html_fake_xls_gets_its_own_tag(tmp) -> None:
-    """网页伪装的假 Excel：单独的标识，导入链路才能给出「另存为 .xlsx」这句人话。"""
+    """网页伪装的假 Excel：单独的标识，导入链路才能说出「内容其实是网页表格」这句人话。"""
     p = tmp / "网页.xls"
     p.write_text("<html><table><tr><td>1</td></tr></table></html>", encoding="utf-8")
     assert detect_format(p) == "xls_html"
@@ -93,7 +93,8 @@ def test_html_fake_message_is_human(tmp) -> None:
         res = import_file(conn, p)
     finally:
         conn.close()
-    assert "另存为" in res.message and "xls_html" not in res.message
+    # 2026-09-28 铁律 12：只说原因（其实是网页表格、只登记了档案），不接「另存为 .xlsx 再导」
+    assert "网页表格" in res.message and "xls_html" not in res.message and "另存为" not in res.message
 
 
 def test_real_ole2_xls_still_detected() -> None:
@@ -148,7 +149,8 @@ def test_import_surfaces_the_warning(tmp) -> None:
 # ---------------------------------------------------------------- docx 死胡同
 
 def test_docx_import_explains_the_boundary(tmp) -> None:
-    """docx 料单：读出文字就登记，但**明说表格结构认不出**、该要什么格式。"""
+    """docx 料单：读出文字就登记，但**明说表格结构认不出、明细没入库**（2026-09-28 铁律 12：
+    不再接「请让对方给 Excel 版」那句下一步）。"""
     pytest.importorskip("docx")
     from docx import Document
 
@@ -166,7 +168,7 @@ def test_docx_import_explains_the_boundary(tmp) -> None:
         res = import_file(conn, p)
     finally:
         conn.close()
-    assert "Excel 版" in res.message, f"docx 还是死胡同：{res.message}"
+    assert "表格结构" in res.message and "明细没有入库" in res.message, f"docx 没说清边界：{res.message}"
     assert res.message != f"{p.name}：已登记档案（没有解析内容）。"
 
 

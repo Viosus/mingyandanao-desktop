@@ -174,8 +174,6 @@ class ChoiceChips(QWidget):
             btn = QPushButton(button_text(label), self)
             set_btn_role(btn, "toggle")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            if self._extra is not None and value == self._extra[0]:
-                btn.setToolTip("服务器上存的是这个值，电脑版的清单里没有；不动它就原样保存")
             btn.clicked.connect(lambda _c=False, v=value: self._on_click(v))
             self._flow.addWidget(btn)
             self._buttons.append((value, btn))

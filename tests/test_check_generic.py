@@ -102,12 +102,16 @@ def test_key_column_is_guessed_and_explained(ours, theirs) -> None:
 
 
 def test_no_shared_column_is_reported_not_guessed(tmp_path) -> None:
-    """两张表毫无共同列时**说清楚、让人指**，绝不随便挑第一列凑合。"""
+    """两张表毫无共同列时**说清楚原因**，绝不随便挑第一列凑合。
+
+    2026-09-28 铁律 12：原先还接「请指定按哪一列对」，那是下一步，删了；原因照钉。
+    """
     a = read_tables(_csv(tmp_path / "a.csv", [["甲", "乙"], ["1", "2"]]))[0]
     b = read_tables(_csv(tmp_path / "b.csv", [["丙", "丁"], ["3", "4"]]))[0]
     kl, kr, why = guess_key_column(a, b)
     assert not kl and not kr
-    assert "没有名字相同的列" in why and "请指定" in why
+    assert "没有名字相同的列" in why and "没法自动对齐" in why
+    assert "请" not in why
 
 
 def test_a_shared_column_whose_values_do_not_overlap_is_refused(tmp_path) -> None:
@@ -181,7 +185,9 @@ def test_duplicate_keys_are_called_out(tmp_path) -> None:
     found, _ = compare_tables(a, b, left_label="甲", right_label="乙",
                               key_left="编号", key_right="编号")
     dup = next(f for f in found if f.rule_id == "table-key-dup")
-    assert "重复" in dup.message and "当心" in dup.message
+    # 2026-09-28 铁律 12：说重复与后果（没法一一对上）就停，「…结论要当心」那条劝告删了
+    assert "重复" in dup.message and "没法一一对上" in dup.message
+    assert "当心" not in dup.message
 
 
 def test_columns_only_one_side_has(tmp_path) -> None:

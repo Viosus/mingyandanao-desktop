@@ -363,11 +363,14 @@ def test_a_read_that_fails_half_way_is_reported_as_could_not_list(monkeypatch, t
         _app.processEvents()
 
 
-def test_the_cad_fallback_points_to_a_route_that_works_for_drawings(monkeypatch, tmp_path) -> None:
+def test_the_cad_fallback_says_why_and_points_nowhere(monkeypatch, tmp_path) -> None:
+    """CAD 打不开时只说原因（2026-09-28 铁律 12）：原先接的「到整理页转 PDF / 转图片」是下一步，删；
+    更早那句「转 DXF」指的是一条对图纸走不通的路，也不许回来。"""
     from bll import files_open
 
     dwg = tmp_path / "图.dwg"
     dwg.write_bytes(b"AC1032" + b"\0" * 64)
     monkeypatch.setattr(files_open, "open_file", lambda p: (False, "没有关联的程序"))
     ok, said = files_open.open_in_cad(str(dwg), mode="shell")
-    assert not ok and "转 DXF" not in said and "转 PDF" in said
+    assert not ok and "没找到能打开" in said, said
+    assert "转 DXF" not in said and "转 PDF" not in said and "整理页" not in said, said

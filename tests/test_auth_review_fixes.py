@@ -120,12 +120,13 @@ def test_refresh_stops_when_auth_yaml_is_missing(home, monkeypatch):
     assert not (home / "config" / "oss.yaml").exists()
 
 
-def test_refresh_says_the_session_expired_and_points_to_login(home):
+def test_refresh_says_the_session_expired(home):
+    """会话过期要说成「登录过期」，别说成连不上；2026-09-28 铁律 12 起不再接「到设置页…重新登录」。"""
     _write_cred(home, token=sign_gls1(_SECRET, "张三", "admin", "jxqc", _future()))
     transport, _seen = _server(expired=True)
     ok, lines = refresh_provision(transport=transport)
     assert not ok and "过期" in lines[0] and "账号" in lines[0]
-    assert "上面" not in lines[0]
+    assert "上面" not in lines[0] and "设置页" not in lines[0]
 
 
 def test_a_missing_piece_says_the_old_one_is_still_in_use(home, monkeypatch):
@@ -318,7 +319,8 @@ def test_price_gate_fails_closed_when_the_auth_module_cannot_import(monkeypatch)
 
 
 def test_mysql_access_denied_points_to_relogin_not_to_the_network(monkeypatch):
-    """上线日换了 RDS 口令：说「检查网络」会把人往岔路上引，要说去重新登录。"""
+    """上线日换了 RDS 口令：说「检查网络」会把人往岔路上引，要说口令被拒了。
+    2026-09-28 铁律 12：只说原因（口令被拒、多半换过），不再接「到设置页重新登录」。"""
     pymysql = pytest.importorskip("pymysql")
     from bll.store import dbapi
 
@@ -328,5 +330,6 @@ def test_mysql_access_denied_points_to_relogin_not_to_the_network(monkeypatch):
     monkeypatch.setattr(dbapi.pymysql, "connect", deny)
     cfg = {"host": "rm-x.mysql.rds.aliyuncs.com", "user": "erpf_app", "password": "old",
            "database": "jxqchrm2026"}
-    with pytest.raises(dbapi.DbUnavailable, match="重新登录"):
+    with pytest.raises(dbapi.DbUnavailable, match="拒绝了这台机器的口令") as got:
         dbapi.connect_mysql(cfg, tables=())
+    assert "网络" not in str(got.value) and "设置页" not in str(got.value)

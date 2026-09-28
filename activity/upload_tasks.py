@@ -113,7 +113,8 @@ class UploadTask(QThread):
             # 「已开始导入…」之后再没有一句话——「全程没有一句话」那一族）
             print(f"[upload_tasks] 任务「{self.label or _DEFAULT_LABEL}」连库失败：{type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
-            why = str(exc) if isinstance(exc, OSError) and str(exc) else "打不开数据库，请检查数据盘后重试"
+            # 结果 + 原因（2026-09-28 铁律 12：不接「请检查数据盘后重试」这类下一步）
+            why = str(exc) if isinstance(exc, OSError) and str(exc) else "打不开数据库"
             self.failed.emit(f"{self.label or _DEFAULT_LABEL}没做成：{why}")
             return
         try:
@@ -122,7 +123,9 @@ class UploadTask(QThread):
             print(f"[upload_tasks] 任务「{self.label or _DEFAULT_LABEL}」出错：{type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
             traceback.print_exc(file=sys.stderr)
-            self.failed.emit(f"{self.label or _DEFAULT_LABEL}时出错了，请重试；若反复出现请联系管理员")
+            # 结果（原因只进日志：异常名不上屏，铁律 6）；原先接「请重试；若反复出现请联系管理员」，
+            # 2026-09-28 铁律 12 删掉
+            self.failed.emit(f"{self.label or _DEFAULT_LABEL}时出错了。")
             return
         finally:
             try:
@@ -192,8 +195,9 @@ def busy_quit_note() -> str:
     label = busy_reason()
     if not label:
         return ""
-    return (f"{label}还没传完，退出前会等它传完——文件大、份数多时可能要好几分钟，"
-            "窗口会先收起来、程序在后台接着传完再关，这一次的结果不再显示。")
+    # 只说退出会怎样、要等多久（事实）：窗口先收起来那半句要留——人以为卡死就会去杀进程或再开一份
+    return (f"{label}还没传完；退出会等它传完：文件大、份数多时要好几分钟，"
+            "窗口先收起来、程序在后台传完再关，这一次的结果不再显示。")
 
 
 def wait_all(timeout_ms: Optional[int] = 3000) -> bool:

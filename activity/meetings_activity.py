@@ -17,14 +17,14 @@
   `upload.import_recording`（建场 → 上传 seq 0 → 提交生成复盘）。**同一时间只传一段**（传着时那颗键
   不灰：再点只把进度连「停止」挂回眼前、不开第二段——别的动作结果盖掉那一句之后，这是找回「停止」的路）；
   状态条带「停止」；建出来的那场在列表与详情上标「上传中」，删除、播放、生成、重新生成、改关联一律
-  拒（`visit_list.UPLOADING_TIP`；按了「停止」、还没收完的是 `STOPPING_TIP`）。传成了**只在人还停在「我的」列表上时**
+  拒（`visit_list.UPLOADING_LINE`；按了「停止」、还没收完的是 `STOPPING_LINE`）。传成了**只在人还停在「我的」列表上时**
   打开新的那一场，人走开了 / 开了别的场只说结果（人眼前那一处也说一句，见「S7 三次复核之后」），不把人拽回来。
   失败时服务器上那场空记录怎么收拾归 `bll/brain/upload.py`，
   这里把它那句话原样摆出来（删没删、留了哪一场），不另编一句。
   **退出时正在上传会被中断**——这是「写请求不打断」那条的有意例外：任务带
-  `quit_note=UPLOAD_QUIT_NOTE` 与 `interrupts_on_quit=True`（按了「停止」就放下，那时它已经在作废了），
+  `quit_note=UPLOAD_QUIT_TEXT` 与 `interrupts_on_quit=True`（按了「停止」就放下，那时它已经在作废了），
   退出确认框照实说「会中断、删掉空记录、最多等十几秒」，标题栏 × / Alt+F4 也照样问。按了「停止」之后
-  那一句换成 `UPLOAD_STOPPING_QUIT_NOTE`（正在停、正在删那场记录，最多等十几秒），× 不再为它问。
+  那一句换成 `UPLOAD_STOPPING_QUIT_TEXT`（正在停、正在删那场记录），× 不再为它问。
 - **重新生成复盘**（详情动作行那颗键，摆不摆由 `visit_detail.can_rerun` 判）：服务器同步跑九次上下的
   模型调用，一两分钟。**闸在客户端**：只放已复盘 / 复盘失败、不是笔记、录音在云端的场——服务器不拦
   「录音超时已停」，可放开就会把手机上没传完的块作废。先弹确认（要跑九次上下的模型调用、待办会重建）；
@@ -155,13 +155,13 @@ S7 二次复核之后补的几条（2026-09-27，别退回去）
   缩回第一页（复核 #125）。
 - **正在上传时列表没取回来**：「正在上传」那一句护着不摘，没取回来的原因接在它后面说，不许整趟上传期间看不见
   （复核 #113）。
-- **按了「停止」之后**：退出确认那一句换成 `UPLOAD_STOPPING_QUIT_NOTE`，那颗键的悬停换成 `UPLOAD_STOPPING_TIP`
+- **按了「停止」之后**：退出确认那一句换成 `UPLOAD_STOPPING_QUIT_TEXT`（那颗键的悬停原先也跟着换，2026-09-28 起只剩名字）
   ——还说「可以停止」「还没传完」就是假话（复核 #107 / #129）。
 
 S7 三次复核之后补的几条（2026-09-27，别退回去）
 ----------------------------------------------
 - **按了「停止」，那一场的卡片与详情也当场换说法**（#210）：`_stopping_ids()` 交给 `VisitList.set_items(stopping=)` 与
-  `VisitDetail.set_uploading(stopping=)`，那一行换成「正在停止上传、会删掉这场」，拒动作那句换成 `STOPPING_TIP`，
+  `VisitDetail.set_uploading(stopping=)`，那一行与拒动作那句都换成 `STOPPING_LINE`（「正在停止上传，这场会被删掉」），
   直到这一趟收尾；原先同一屏上状态条说「正在停止」、卡片还说「传完会自动提交生成复盘」。
 - **结果说在人眼前那一处**（#17 (a)/(b)）：上传与重新生成的结果照旧记在「我的」列表上（回去就看得到），人开着的正是
   那一场的详情、开着一场共享记录、或者停在团队共享的列表上时，那一处也说一句（`_mirror_result`）；传成了自动打开
@@ -208,6 +208,25 @@ S7 五次复核之后补的一条（2026-09-27，别退回去）
 
 播放录音：`download_audio` 下到本机缓存，再交给 `bll.files_open.open_file` 用电脑上的播放器开
 ——**不用 QtMultimedia**（Qt5 / Qt6 两套 API 不兼容、Qt6 的 FFmpeg 后端太重、播放器带不了令牌请求头）。
+
+2026-09-28 铁律 12（界面上不写提示）之后，上面那些口径照旧，只是字变了（别退回去）
+--------------------------------------------------------------------------------
+- 状态条上**不再摆「去设置登录」**（`StatePanel` 删了那颗只为指路的键）：上文凡说「连「去设置登录」」的，
+  现在只剩那句身份失效 / 要登录的原因，不摆键；`_go_login` 随之删掉。
+- 标题行、卡片、详情、「···」菜单上的悬停一律只剩名字（只有图标的键）或数据（数目角标、截短的全文）；
+  **灰着的键不说为什么**：上文说「悬停换成……」「灰着说为什么」的那几处（上传键的四种悬停、菜单项的原因、
+  「加载更多」的原因）都删了，`_sync_upload_btn` 随之删掉——闸（拒动作、按住、同一时间一段）一道没动。
+- 结果那几句只留成没成、做到哪、为什么，不接「过几分钟点「刷新」」「换回那个账号」「在手机上……」这类下一步：
+  按住那几分钟再点，说的是「没有重新生成：上一次……可能还在跑」（事实），不再叫人别点、过几分钟刷新。
+- 确认框只留问题 + 不可逆那半句：「删掉这场录音？删了找不回来。」「现在就生成复盘？手机上这场没传完的录音，
+  生成之后就再也传不上来了。」「重新生成复盘？复盘、纪要、要点会整个重写，AI 提的待办会重建。」
+- 退出确认那几句（`UPLOAD_QUIT_TEXT` / `UPLOAD_STOPPING_QUIT_TEXT` / `rerun_quit_note`）只说正在做什么、
+  退出会怎样，不再说「下次打开重新上传 / 刷新看看」。
+- 选「目的」「对话性质」那两扇小窗不再带说明（`PURPOSE_NOTE`、`present.KIND_PICK_NOTE*`），只有问题；
+  性质窗的清除键也只叫「清除」（`KIND_CLEAR_LABEL`；原先 `present.KIND_CLEAR_TEXT` 带着括号说明）。
+  改完之后那一句只说「复盘没有跟着重算」（事实），不再指向「重新生成复盘」那颗键。
+- 搜索框只写「搜索」；「只在已加载的 N 场里搜；更早的先点「加载更多」」那一行删掉（`_hint` 控件留着、一直藏着）。
+- AI 读的那些返回值（`apply_params` 的返回、`UPLOAD_PICKER_QUEUED`、`TEAM_NOT_ADMIN`……）不在射程里，照旧。
 """
 
 from __future__ import annotations
@@ -247,10 +266,9 @@ from ui.widgets.brain.choice_dialog import ChoiceDialog
 from ui.widgets.brain.customer_pick_dialog import CustomerPickDialog
 from ui.widgets.brain.state_panel import StatePanel
 from ui.widgets.brain.visit_detail import (
-    IMPORTED_NO_AUDIO_TAIL,
+    FAILED_NO_REASON_TEXT,
     TAB_LABELS,
     VisitDetail,
-    can_rerun,
     is_imported,
 )
 from ui.widgets.brain.visit_info_dialog import (
@@ -264,73 +282,78 @@ from ui.widgets.brain.visit_info_dialog import (
     share_block_reason,
 )
 from ui.widgets.brain.visit_list import (
-    STOPPING_TIP,
-    UPLOADING_TIP,
+    STOPPING_LINE,
+    UPLOADING_LINE,
     VisitList,
     is_note,
     play_block_reason,
 )
 from ui.widgets.line_icons import IconButton
 from ui.widgets.segmented_tabs import SegmentedTabs
+from ui.widgets.tips import bare_placeholder, data_tip
 
 # ── 页面上的字 ────────────────────────────────────────────────────────────
 
-SEARCH_PLACEHOLDER = "搜索主题 / 标签 / 客户 / 联系人 / 目的"
+#: 搜索框的占位只写名字（「我的」「团队共享」两边同一个；原先列出搜哪几样，2026-09-28 铁律 12 删）
+SEARCH_PLACEHOLDER = "搜索"
 LIST_LOADING = "正在从明言大脑取会话记录……"
 LIST_FAILED = "会话记录没取回来："
 STALE_FAILED = "刷新没成功（下面是上一次取回来的）："
-EMPTY_TEXT = ("明言大脑里还没有你录的记录。在手机上录音、导入通话录音或记笔记，"
-              "整理好就会出现在这里（和手机上是同一份）。")
-NO_MATCH_TEXT = "没有符合筛选条件的记录，换个关键词或状态看看。"
+#: 一场都没有：只说事实（原先接「在手机上录音……整理好就会出现在这里」）
+NO_MEETINGS_TEXT = "没有你录的记录。"
+NO_MATCH_TEXT = "没有符合筛选条件的记录。"
 BACK_TEXT = "返回会话记录"
+#: 确认框只留问题 + 不可逆那半句（铁律 12）
 DELETE_CONFIRM_TITLE = "删掉这场录音？"
-DELETE_CONFIRM_BODY = "删掉这场录音？\n录音原件会被真删、找不回来；转写与复盘会留着。"
+DELETE_CONFIRM_BODY = "删掉这场录音？删了找不回来。"
 DELETED_TEXT = "已删除这场录音。"
 PURPOSE_PROMPT = "这次是去做什么的？"
-PURPOSE_NOTE = "标了目的，复盘就按场合来：前期接触不会再被按订单口径挑毛病。"
 KIND_PROMPT = "这场对话是什么性质？"
+#: 性质窗「清除」那颗键：只是名字（铁律 12）。`present.KIND_CLEAR_TEXT` 带着括号说明，不再上屏；
+#: 点了之后那句结果「对话性质已交回 AI 判定。」照说
+KIND_CLEAR_LABEL = "清除"
 CONTACT_PROMPT = "这场在和谁说？"
-NO_CONTACTS_TEXT = "这个客户还没有联系人，先到「客户」页给它添加联系人。"
-FINISH_DONE = "已提交生成复盘：AI 正在转写并整理，通常几分钟内完成，本页会自动刷新。"
+NO_CONTACTS_TEXT = "这个客户没有联系人。"
+FINISH_DONE = "已提交生成复盘，AI 正在转写并整理。"
 #: 「生成复盘」前那一问（C3）：录音超时已停的场，块可能还在手机上没传完；一生成，服务器就不再收这一场的
-#: 录音了，手机上剩下的块永远传不上来。电脑版看不见手机上还有没有块，只能照实问一句
+#: 录音了，手机上剩下的块永远传不上来。电脑版看不见手机上还有没有块，只能照实问一句（问题 + 不可逆那半句）
 FINISH_CONFIRM_TITLE = "现在就生成复盘？"
-FINISH_CONFIRM_BODY = ("如果录音的那台手机上还有这场没传完的录音，生成之后就再也传不上来了。"
-                       "先在手机上确认已经全部传完，或者直接在手机上点「补传本机录音并生成复盘」。")
+FINISH_CONFIRM_BODY = "现在就生成复盘？手机上这场没传完的录音，生成之后就再也传不上来了。"
 FINISH_CONFIRM_OK = "仍然生成"
 #: 能在这里生成复盘的两种（`finish` 的闸）：导入的场（从这台电脑传的、手机上导入的文件与通话录音都算）
-#: 录音传上云端之后还停在「录音中」也能点——那是传完了没提交，不是「中途断了」（复核 #119，同 #8 的口径）
-FINISH_BLOCKED = ("只有「录音超时已停」、云端有录音的那种，或者导入的录音已经传上云端、还停在「录音中」的那种，"
-                  "能在这里生成复盘。")
+#: 录音传上云端之后还停在「录音中」也能点——那是传完了没提交，不是「中途断了」（复核 #119，同 #8 的口径）。
+#: 别的场点到（AI 那条路）只说结果，不再把能生成的几种条件念一遍（铁律 12）
+FINISH_BLOCKED = "这一场现在生成不了复盘。"
+#: 云端没有录音、生成不了（原因；原先接「在手机上补传」「删掉重传」那几种下一步）
+FINISH_NO_AUDIO_TEXT = "云端还没有这场的录音，生成不了复盘。"
 DELETE_CONFIRM_OK = "删除"
 #: 开着的那一场读回来「记录不存在」（C25）
 DETAIL_GONE_TEXT = "这一场已经不在了，可能在手机上删掉了。"
 AUDIO_BUSY = "正在下载录音……"
 ATTACHMENT_BUSY = "正在下载资料……"
-#: 整页读取还在路上时点了「加载更多」：等它回来再接着取（C26）
-MORE_WAIT_TIP = "正在刷新列表，刷新完接着加载更早的记录"
-MORE_BUSY_TIP = "正在取更早的记录"
 #: 「加载更多」没取回来那句的开头（再点一次时按它摘掉，复核 #208）
 MORE_FAILED = "更早的记录没取回来："
-#: 共享成功那句：取 `present.SHARED_DONE` 那一份（手机端原话带「ERPF」，改名后在 present 里改了口，
-#: 不在这里另抄一份——两处各写一份，改一处另一处就对不上）
-SHARED_TEXT = present.SHARED_DONE
-MENU_EMPTY_TIP = "列表里还没有记录可操作（先刷新，或等手机上录的记录传上来）"
+#: 共享成功 / 撤回那句（结果）。`present.SHARED_DONE` 后半句「运营与管理员在「团队共享」里看得到这一场」
+#: 是说明，不上屏（铁律 12）
+SHARED_TEXT = "已共享给运营。"
+#: 纪要：还没有 / 复制成了（`present.MINUTES_NOT_READY` / `MINUTES_COPIED` 带着说明，不上屏）
+MINUTES_NOT_READY_TEXT = "复盘还没生成，没有纪要。"
+MINUTES_COPIED_TEXT = "纪要已复制。"
 #: 本机身份失效时状态条的开头（后面接 `current_session` 给的原因）
-IDENTITY_LOST_PREFIX = "本机的登录状态失效了（下面仍是之前取回来的，没有清掉；重新登录后接着刷新）："
+#: 「下面仍是之前取回来的，没有清掉」是事实（数据还在）；原先接的「重新登录后接着刷新」是下一步，删掉
+IDENTITY_LOST_PREFIX = "本机的登录状态失效了（下面仍是之前取回来的，没有清掉）："
 #: 同上，但手上本来就什么都没取到（不说「下面仍是之前取回来的」——下面什么都没有）
 IDENTITY_LOST_BARE = "本机的登录状态失效了："
 _IDENTITY_PREFIXES = (IDENTITY_LOST_PREFIX, IDENTITY_LOST_BARE)
 CONTACTS_BUSY = "正在取这家客户的联系人……"
 
 # ── 上传录音（2026-09-27 第二轮 S7）──
-#: 标题行那颗图标键的悬停（「这几个字：一句说明」）；读屏名是「上传录音」
-UPLOAD_TIP = "上传录音：把电脑上的录音文件传到明言大脑，服务器转写并生成复盘"
+#: 标题行那颗图标键的名字：悬停与读屏名都是这四个字（铁律 12：不接「：一句说明」，传着也不换）
 UPLOAD_LABEL = "上传录音"
 UPLOAD_CANT_PREFIX = "上传不了录音："
 UPLOAD_NO_FILE = "没有选录音文件，没上传。"
 UPLOAD_NO_KIND = "没选录音类型，没上传。"
-UPLOAD_ONE_AT_A_TIME = "已有一段录音在上传，传完再传下一段。"
+UPLOAD_ONE_AT_A_TIME = "已有一段录音在上传。"
 UPLOAD_BUSY = "正在上传录音……"
 UPLOAD_STOPPING = "正在停止上传……"
 UPLOAD_STOP_ACTION = "停止"
@@ -338,9 +361,10 @@ UPLOAD_PICK_TITLE = "选一段录音文件"
 UPLOAD_KIND_TITLE = "录音类型"
 UPLOAD_KIND_PROMPT = "这段录音是："
 UPLOAD_KIND_OPTIONS = (("in_person", "当面谈话"), ("phone", "电话录音"))
-UPLOAD_DONE = "录音已上传并提交生成复盘：AI 正在转写并整理，通常几分钟内完成，本页会自动刷新。"
-#: 传完的时候本机登录已经失效（复核 #126）：轮询停着，不说「本页会自动刷新」；这句接在身份失效那句前面
-UPLOAD_DONE_LOGGED_OUT = "录音已上传并提交生成复盘：AI 正在转写并整理，通常几分钟内完成。"
+UPLOAD_DONE = "录音已上传并提交生成复盘，AI 正在转写并整理。"
+#: 传完的时候本机登录已经失效（复核 #126）：这句接在身份失效那句前面。原先两句差在「本页会自动刷新」
+#: （轮询停着时那是假话）；那半句是说明，2026-09-28 铁律 12 删掉之后两句一样
+UPLOAD_DONE_LOGGED_OUT = UPLOAD_DONE
 UPLOAD_FAILED_PREFIX = "录音没传成："
 #: 上传没成那句的开头按服务器上那场的下落挑（`_upload_failed_lead`，2026-09-27 四次复核 fresh-eyes）：录音已经在服务器上、
 #: 只是提交生成复盘那一下没成（`cleanup == "kept"`）时说「没传成」是假话——人照着把文件再传一遍，服务器上就是两场同样的
@@ -357,35 +381,32 @@ UPLOAD_STARTED = "已开始上传录音"
 #: `apply_params({"focus": "upload"})`：选文件窗排到事件循环下一轮再弹（复核 #215），当场回这一句
 UPLOAD_PICKER_QUEUED = "正在打开选录音文件的窗口，选好文件和录音类型就开始上传"
 #: 筛着的时候开始上传（复核 #214）：新传的那一场没挂客户、还在录音中，筛着就看不见它（「上传中」那张卡、
-#: 传完之后的自动刷新都落空），所以先不筛了并照实说一句。`what` 是原来筛的那几样（「只看「X」」、状态「Y」）
-UPLOAD_CLEARED_FILTER = "列表先不筛了（原来是{what}）：新传的这一场还没挂客户、还没整理，筛着就看不见它"
+#: 传完之后的自动刷新都落空），所以先不筛了并照实说一句（结果；为什么不再念，铁律 12）。
+#: `what` 是原来筛的那几样（「只看「X」」、状态「Y」）
+UPLOAD_CLEARED_FILTER = "列表先不筛了（原来是{what}）"
 #: 传着的时候那颗键不灰：再点一下把那句「正在上传」（连「停止」键）挂回眼前——别的动作结果盖掉那一句之后，
-#: 这是找回「停止」的路
-UPLOAD_RUNNING_TIP = "上传录音：已有一段录音在上传，点一下看进度、可以停止；传完再传下一段"
-#: 按了「停止」、那一趟还在收尾（删那场记录）时那颗键的悬停，与再点一下回的那句（复核 #129）
-UPLOAD_STOPPING_TIP = "上传录音：上一段正在停止上传、清理那场记录，停下之后再传下一段"
-UPLOAD_WAIT_STOPPING = "上一段录音正在停止上传，停下之后再传下一段。"
+#: 这是找回「停止」的路。按了「停止」、那一趟还在收尾（删那场记录）时再点回这一句（复核 #129）
+UPLOAD_WAIT_STOPPING = "上一段录音正在停止上传。"
 #: 上传在跑时退出，确认框说的那句（`BrainTask.quit_note`）：它是「写请求不打断」的有意例外——
 #: 中断请求一秒上下就能让正在发的那一块停下（网络卡住时也是，客户端那边有看门狗），同一个 job 里再把空记录
 #: 删掉（`upload.CLEANUP_TIMEOUT_S` 秒）。两段加起来是「十几秒」，不写死成那一段的秒数。
 #: 「十几秒」说的是退出落在发录音那一步（最常见）；落在建场 / 提交上照普通请求等，缺省配置下可到四十秒上下，
 #: 已经发出去的提交不作废（复核 #104，见 `brain_tasks.wait_all`）——别把它当上限引用
-UPLOAD_QUIT_NOTE = ("正在上传录音，还没传完。退出会中断上传，并把服务器上那场空的记录删掉"
-                    "（最多等十几秒），这次上传作废；下次打开重新上传。")
+#: 只说正在做什么、退出会怎样、要等多久（事实）；2026-09-28 铁律 12 删掉的是「下次打开重新上传」那半句下一步
+UPLOAD_QUIT_TEXT = "正在上传录音，还没传完；退出会中断上传、删掉服务器上那场空记录（最多等十几秒），这次上传作废。"
 #: 按了「停止」之后换上的那一句（`cancel_upload` 换进 `task.quit_note`，复核 #107 / #129）：这时它已经在停、
 #: 在删那场记录（不一定是空的：录音可能已经整份发出去了），再说「还没传完、退出会中断」就是假话
-UPLOAD_STOPPING_QUIT_NOTE = ("正在停止上传录音，并把服务器上那场记录删掉；退出会等它清理完再关"
-                             "（最多等十几秒），这次上传作废。")
+UPLOAD_STOPPING_QUIT_TEXT = ("正在停止上传录音、删掉服务器上那场记录；退出会等它清理完再关（最多等十几秒），"
+                             "这次上传作废。")
 #: 进页参数带着 `focus: "upload"`：上传的是自己的记录，不先切到团队共享 / 不先打开那一场（切过去马上又被切回来）
 UPLOAD_SKIPS_TEAM = "上传录音要回「我的」，没切到团队共享"
 UPLOAD_SKIPS_OPEN = "上传录音要回「我的」列表，没打开记录 #{mid}"
 #: 上传 / 重新生成跑到一半换了账号：结果照样说，但记在上一个账号头上（新账号读那一场是 404）
 OTHER_ACCOUNT_PREFIX = "上一个账号（{user}）"
-UPLOAD_OTHER_DONE = "的录音已上传并提交生成复盘，换回那个账号才看得到。"
+UPLOAD_OTHER_DONE = "的录音已上传并提交生成复盘。"
 UPLOAD_OTHER_STOPPED = "的录音已停止上传。"
-UPLOAD_OTHER_RUNNING = "的录音还在上传，传完才能传下一段；要停下它，换回那个账号。"
-UPLOAD_OTHER_STILL = "的录音还在上传，传完会在这里说一句。"
-UPLOAD_OTHER_RUNNING_TIP = "上传录音：上一个账号的录音还在上传，传完才能传下一段"
+UPLOAD_OTHER_RUNNING = "的录音还在上传。"
+UPLOAD_OTHER_STILL = UPLOAD_OTHER_RUNNING
 #: 管理员带着 `{"team": True, "meeting_id": N}` 进页：那一场是「我的」那边的，不先切团队共享（复核 #112）
 TEAM_SKIPS_FOR_OPEN = "记录 #{mid} 在「我的」那边打开，没切到团队共享"
 
@@ -394,17 +415,17 @@ TEAM_SKIPS_FOR_OPEN = "记录 #{mid} 在「我的」那边打开，没切到团�
 
 def rerun_quit_note(rerun_s: Any = 180) -> str:
     """重新生成复盘在跑时退出，确认框说的那句。它不看中断标志（一次同步请求，最多等 `timeout.rerun_s` 秒），
-    退出会等它做完——等多久按那一格现算（改了配置不说错数），不到一分钟也说「约 1 分钟」。"""
+    退出会等它做完——等多久按那一格现算（改了配置不说错数），不到一分钟也说「约 1 分钟」。
+    只说正在做什么、退出会怎样（2026-09-28 铁律 12：原先接「下次打开刷新看看」，删掉）。"""
     try:
         minutes = max(1, int(round(float(rerun_s) / 60)))
     except (TypeError, ValueError):
         minutes = 3
-    return (f"正在重新生成复盘，还没做完。退出会等它做完再关（最多约 {minutes} 分钟），只是这次看不到结果；"
-            "下次打开刷新看看。")
+    return f"正在重新生成复盘，还没做完；退出会等它做完再关（最多约 {minutes} 分钟），这次看不到结果。"
 
 
 #: 缺省配置（`timeout.rerun_s` = 180）下的那一句
-RERUN_QUIT_NOTE = rerun_quit_note(180)
+RERUN_QUIT_TEXT = rerun_quit_note(180)
 
 
 #: 「不确定成没成」之后按住的下限（秒，**从发出去那一刻算**，2026-09-27 复核 #128）。服务器同步跑九次上下的
@@ -435,63 +456,49 @@ def _rerun_maybe_ran(err: Any) -> bool:
     return getattr(err, "kind", "") in ("timeout", "offline") and bool(getattr(err, "maybe_sent", True))
 
 
+#: 确认框：问题 + 会重写 / 会重建那半句（不可逆；铁律 12）
 RERUN_CONFIRM_TITLE = "重新生成复盘？"
-RERUN_CONFIRM_BODY = ("会让服务器重新跑一遍 AI 复盘，大约一两分钟，要跑九次上下的模型调用。\n"
-                      "复盘、纪要、要点会整个重写；AI 提的待办会重建，只有标题一字不差的才保留勾选，"
-                      "你自己加的待办不动；已复盘的也可能变成失败。")
+RERUN_CONFIRM_BODY = "重新生成复盘？复盘、纪要、要点会整个重写，AI 提的待办会重建。"
 RERUN_CONFIRM_OK = "重新生成"
-RERUN_BUSY = "正在重新生成复盘（大约一两分钟）……"
+RERUN_BUSY = "正在重新生成复盘……"
 RERUN_DONE = "复盘已重新生成。"
 RERUN_FAILED_PREFIX = "复盘没生成成："
-#: 超时 / 断连：服务器可能还在跑（nginx 切断之后照样提交），不说失败、不给重试键。跑完之前重读回来的还是
-#: 旧状态（服务器只在最后一步写状态），所以不说「以状态为准」；这一场的那颗键先按住几分钟（`_rerun_unsure`）
-RERUN_UNSURE = ("服务器太久没回应，不确定重新生成成没成：它可能还在跑，跑完之前状态会照旧显示。"
-                "这一场的「重新生成复盘」先停几分钟，别急着再点；过几分钟点「刷新」看复盘有没有换新。")
-#: 上一个账号那一场「不确定成没成」（换了账号之后才回来，复核 #111）：新账号没有那颗键，不说「这一场的键先停几分钟」；
-#: 按住照样记在那个账号头上（`_hold_rerun`），换回去那颗键是灰的，这句话兑现得了
-RERUN_OTHER_UNSURE = ("重新生成时服务器太久没回应，不确定成没成，它可能还在跑；"
-                      "换回那个账号之后先别急着再点，过几分钟刷新看复盘有没有换新。")
-#: 按住的那几分钟里又点了「重新生成复盘」（不发：再发就是两轮一起跑同一场）
-RERUN_MAYBE_RUNNING = "上一次重新生成服务器没回话，可能还在跑，先别再点；过几分钟点「刷新」看复盘有没有换新。"
-#: 按住的那几分钟里改了目的 / 性质（复核 #127 的页面这一侧）：那颗键灰着，不能说「点「重新生成复盘」」
-KIND_CHANGED_HELD = ("改了之后复盘不会自动重算；上一次重新生成服务器没回话、可能还在跑，"
-                     "过几分钟点「刷新」看复盘有没有换新，再决定要不要重新生成。")
-#: 重新生成正在跑的时候改了目的 / 性质（复核 #205）：那颗键同样灰着，不指向它；跑完再看要不要按新的来
-KIND_CHANGED_RUNNING = ("改了之后复盘不会自动重算；这一场正在重新生成复盘，"
-                        "等它跑完看看复盘，再决定要不要按新的来重新生成一次。")
+#: 超时 / 断连：服务器可能还在跑（nginx 切断之后照样提交），不说失败、不给重试键。这一场的那颗键先按住几分钟
+#: （`_rerun_unsure`，闸在代码里）；这句只说事实，不再叫人「别急着再点、过几分钟刷新」（铁律 12）
+RERUN_UNSURE = "服务器太久没回应，不确定重新生成成没成，它可能还在跑。"
+#: 上一个账号那一场「不确定成没成」（换了账号之后才回来，复核 #111）：按住照样记在那个账号头上（`_hold_rerun`）
+RERUN_OTHER_UNSURE = "重新生成时服务器太久没回应，不确定成没成，它可能还在跑。"
+#: 按住的那几分钟里又点了「重新生成复盘」（不发：再发就是两轮一起跑同一场）——结果 + 原因
+RERUN_MAYBE_RUNNING = "没有重新生成：上一次重新生成服务器没回话，可能还在跑。"
 #: 失败的场点了重新生成、还在看有没有转写时人走开了：不替他接着弹确认框，也不一声不吭地丢掉
-RERUN_LEFT = "没有接着重新生成复盘（查转写的时候你离开了这一场），要生成请回到这一场再点一次「重新生成复盘」。"
-#: 改了目的 / 性质之后那一句：那颗键没摆出来的场（笔记、只存手机）不指向它
-KIND_CHANGED_NO_KEY = "改了之后复盘不会自动重算。"
-KIND_CHANGED_NOTE_PHONE = "改了之后笔记不会自动重新整理，要按新的来请在手机上点「重新生成」。"
-RERUN_BLOCKED = "只有「已复盘」或「失败」、录音已在云端的记录能重新生成复盘。"
-RERUN_NOTE_NOT_READY = "笔记的重新整理这一版电脑上还没做，请在手机上点「重新生成」。"
-#: 转写那一步就失败的场（复核 #213）：要重来只能删了重传，可删除会连云端的录音一起删、找不回来，
-#: 手机上实时录的那种手上根本没有文件——先说怎么留一份，再说删。下下来的那份在本机缓存里，按大小淘汰、
-#: 「清理缓存」随时清（四次复核 F3），所以还要先复制到别处；播放成了那一句写它在哪个文件夹（`AUDIO_CACHE_NOTE`）
-RERUN_NO_TRANSCRIPT = ("转写那一步就失败了（服务器上没有这场的转写），重新生成帮不上。"
-                       "要重来只能删掉这场、重新上传录音；删掉会连云端的录音一起删、找不回来，"
-                       "所以先确认手上还有原来的录音文件。没有的话先点「播放录音」把它下到这台电脑上："
-                       "下下来的那份在本机缓存里、会被自动清理，照状态条写的文件夹把它复制到别处存好，再删。")
-#: 录音播放成了那一句后面接的（`_on_file_ready`）：下下来的那份在哪、会被清理——`RERUN_NO_TRANSCRIPT` 叫人照它复制出来
-AUDIO_CACHE_NOTE = "这份录音下在本机缓存里（{folder}），缓存会被自动清理；要留着，把它复制到别处存好。"
+RERUN_LEFT = "没有接着重新生成复盘：查转写的时候你离开了这一场。"
+#: 改了目的 / 性质之后接在结果后面的那一句（事实；原先按那颗键在不在、灰不灰分五种说法指路，铁律 12 删掉）
+KIND_CHANGED_TEXT = "复盘没有跟着重算。"
+KIND_CHANGED_NOTE_TEXT = "笔记没有跟着重新整理。"
+RERUN_BLOCKED = "这一场现在重新生成不了复盘。"
+RERUN_NOTE_NOT_READY = "电脑版重新整理不了笔记。"
+#: 转写那一步就失败的场（复核 #213）：重新生成只重跑分析、不重新转写，服务器上一段转写都没有就不发。
+#: 原先还教人「先把录音下下来复制走、再删掉重传」，那是下一步，2026-09-28 铁律 12 删掉——删不删得回来
+#: 由删除确认那一问说（「删了找不回来」）
+RERUN_NO_TRANSCRIPT = "转写那一步就失败了（服务器上没有这场的转写），重新生成帮不上。"
+#: 录音播放成了那一句后面接的（`_on_file_ready`）：下下来的那份在哪、会被清理（数据）
+AUDIO_CACHE_TEXT = "这份录音在本机缓存里（{folder}），会被自动清理。"
 RERUN_CHECKING = "正在看这场有没有转写……"
-RERUN_WAIT_SAVE = "这场有改动还在保存，稍后再点「重新生成复盘」。"
+RERUN_WAIT_SAVE = "没有重新生成：这场有改动还在保存。"
 RERUN_CHECK_FAILED = "没法判断能不能重新生成："
 
 # ── 团队共享（2026-09-27 第二轮 S7；只有运营管理账号摆出来）──
 SCOPE_MINE = "我的"
 SCOPE_TEAM = "团队共享"
-TEAM_SEARCH_PLACEHOLDER = "搜索主题 / 标签 / 客户 / 销售"
 TEAM_NOT_ADMIN = "团队共享只有运营管理账号能看；这个账号不是管理员，这里只列你自己录的记录。"
 TEAM_LOADING = "正在从明言大脑取团队共享的记录……"
 TEAM_FAILED = "团队共享没取回来："
 TEAM_STALE_FAILED = STALE_FAILED
 TEAM_EMPTY = "还没有销售共享出来的记录。"
-TEAM_NO_MATCH = "没有符合关键词的共享记录，换个关键词看看。"
+TEAM_NO_MATCH = "没有符合关键词的共享记录。"
 TEAM_MORE_FAILED = "更早的共享记录没取回来："
 TEAM_DETAIL_FAILED = "这场共享记录没取回来："
-TEAM_COPIED = "总结已复制（纯文字，可以直接贴进微信）"
+TEAM_COPIED = "总结已复制。"
 TEAM_COPY_EMPTY = "服务器返回的总结是空的，没有可复制的。"
 BACK_TO_TEAM = "返回团队共享"
 
@@ -530,8 +537,8 @@ def _result_of(note: Any) -> Optional[Tuple[str, str, Any]]:
 
 
 def _result_failure(err: Any, prefix: str, mid: Optional[int]) -> tuple:
-    """上传 / 重新生成没成的那一句（登录着的时候说的），记成七格 error：前四格照常按错误摆（要重新登录的照样连
-    「去设置登录」，不给重试——上传要重新选文件、重新生成的原话自己说清了该怎么办），第五、六、七格是这句结果的
+    """上传 / 重新生成没成的那一句（登录着的时候说的），记成七格 error：前四格照常按错误摆（不给重试——
+    上传要重新选文件；2026-09-28 起要登录的也只说原因、不摆键），第五、六、七格是这句结果的
     原话（开头 + 错误原话，与状态条上摆出来的同一个拼法）、语气与编号，`_result_of` 按它认出这是结果：登出时接在
     身份失效那句前面（`_logged_out_note`）、先登出再换账号时带过去（`_results_to_carry`）、同一个人登录回来时
     留成带 `_RESULT_TAG` 的一句（`_check_identity`）。
@@ -786,24 +793,17 @@ def confirm_dialog(parent: Optional[QWidget], which: str):
     return _make_confirm(parent, title, body, ok)
 
 
-def _recap_tail(m: Any, held: bool = False, running: bool = False) -> str:
-    """改了目的 / 性质之后接在结果后面的那一句。只对已经整理好的场说；指向「重新生成复盘」的那一句只在那颗键
-    摆出来、而且点得动时说（`can_rerun`，同 visit_detail 文件头「不许指向一颗界面上并不存在的键」）：笔记指去手机上，
-    只存手机的场只说不会自动重算。那颗键摆着却灰着的两种也不指向它：`held`（上一次重新生成不确定成没成、按住着，
-    复核 #127）改说可能还在跑、过几分钟刷新；`running`（这一场正在重新生成，复核 #205）改说等它跑完再看。"""
+def _recap_tail(m: Any) -> str:
+    """改了目的 / 性质之后接在结果后面的那一句：只对已经整理好的场说，只说事实（复盘 / 笔记没有跟着重算）。
+    2026-09-28 铁律 12：原先按那颗「重新生成复盘」摆没摆、灰不灰（按住 #127、正在跑 #205）分几种说法指路，
+    现在一律不指路，也就不用再分。"""
     if _s(_get(m, "status")) != "analyzed":
         return ""
-    if can_rerun(m):
-        if held:
-            return KIND_CHANGED_HELD
-        if running:
-            return KIND_CHANGED_RUNNING
-        return _sentence(present.KIND_CHANGED_NOTE)
-    return KIND_CHANGED_NOTE_PHONE if is_note(m) else KIND_CHANGED_NO_KEY
+    return KIND_CHANGED_NOTE_TEXT if is_note(m) else KIND_CHANGED_TEXT
 
 
 def _upload_kind_note(filename: Any) -> str:
-    """选录音类型那扇窗上的一行说明：传的是哪个文件（文件名过 `plain()`，路径不摆）。"""
+    """选录音类型那扇窗上的一行：传的是哪个文件（对象名，不是说明；文件名过 `plain()`，路径不摆）。"""
     name = present.plain(Path(str(filename or "")).name)
     return f"文件：{name}" if name else ""
 
@@ -999,11 +999,11 @@ class MeetingsActivity(PageActivity):
         self._count_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._count_badge.hide()
         head.addWidget(self._count_badge, 0, Qt.AlignmentFlag.AlignVCenter)
-        # 读屏名就叫「刷新」：轮询到点那句「稍后点「刷新」再看」指的就是它，名字得对得上
-        self._refresh_btn = IconButton("refresh", "刷新：重新取会话记录", label="刷新")
+        # 只有图标：悬停与读屏名都是名字本身（铁律 12）
+        self._refresh_btn = IconButton("refresh", label="刷新")
         self._refresh_btn.clicked.connect(self._on_refresh_clicked)
         head.addWidget(self._refresh_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        self._upload_btn = IconButton("upload", UPLOAD_TIP, label=UPLOAD_LABEL)
+        self._upload_btn = IconButton("upload", label=UPLOAD_LABEL)
         self._upload_btn.clicked.connect(lambda _c=False: self.start_upload())
         head.addWidget(self._upload_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         # 「我的 / 团队共享」：只有运营管理账号摆出来（`_refresh_admin`）。沿用 base.qss 的 #segmentedTabs
@@ -1016,7 +1016,7 @@ class MeetingsActivity(PageActivity):
         head.addStretch(1)
         self._search = QLineEdit()
         self._search.setObjectName("visitSearch")
-        self._search.setPlaceholderText(SEARCH_PLACEHOLDER)
+        bare_placeholder(self._search, SEARCH_PLACEHOLDER)
         self._search.setClearButtonEnabled(True)
         self._search.setMinimumWidth(T.px(160))
         self._search.setMaximumWidth(T.px(300))
@@ -1034,14 +1034,16 @@ class MeetingsActivity(PageActivity):
         self._filter_note.setTextFormat(Qt.TextFormat.PlainText)     # 客户名是服务器给的
         self._filter_note.hide()
         chips_row.addWidget(self._filter_note, 0, Qt.AlignmentFlag.AlignVCenter)
-        # 「清除」2026-09-26 起是一枚叉的图标键（objectName 照旧叫 visitClearFilter），读屏名仍是「清除」
-        self._clear_filter = IconButton("close", "清除：不再只看这一家，列出全部记录", label="清除")
+        # 「清除」2026-09-26 起是一枚叉的图标键（objectName 照旧叫 visitClearFilter），悬停与读屏名都是「清除」
+        self._clear_filter = IconButton("close", label="清除")
         self._clear_filter.setObjectName("visitClearFilter")
         self._clear_filter.clicked.connect(self.clear_customer_filter)
         self._clear_filter.hide()
         chips_row.addWidget(self._clear_filter, 0, Qt.AlignmentFlag.AlignVCenter)
         v.addLayout(chips_row)
 
+        # 原先摆「只在已加载的 N 场里搜；更早的先点「加载更多」」（说明，2026-09-28 铁律 12 删掉）。
+        # 控件留着、一直藏着：`search_hint()` 照旧回空串
         self._hint = QLabel("")
         self._hint.setObjectName("visitSearchHint")
         self._hint.setTextFormat(Qt.TextFormat.PlainText)
@@ -1056,7 +1058,6 @@ class MeetingsActivity(PageActivity):
         mine.setContentsMargins(0, 0, 0, 0)
         mine.setSpacing(T.px(10))
         self._list_state = StatePanel()
-        self._list_state.login_requested.connect(self._go_login)
         mine.addWidget(self._list_state)
 
         self._list = VisitList()
@@ -1072,7 +1073,6 @@ class MeetingsActivity(PageActivity):
         team.setContentsMargins(0, 0, 0, 0)
         team.setSpacing(T.px(10))
         self._team_state = StatePanel()
-        self._team_state.login_requested.connect(self._go_login)
         team.addWidget(self._team_state)
         self._team_list = ArchiveList()
         self._team_list.open_requested.connect(self.open_archive)
@@ -1098,13 +1098,12 @@ class MeetingsActivity(PageActivity):
         self._back_btn.clicked.connect(self.show_list)
         row.addWidget(self._back_btn)
         row.addStretch(1)
-        self._detail_refresh = IconButton("refresh", "重新取这一场")
+        self._detail_refresh = IconButton("refresh", label="重新取这一场")
         self._detail_refresh.clicked.connect(self._on_detail_refresh)
         row.addWidget(self._detail_refresh)
         v.addLayout(row)
 
         self._detail_state = StatePanel()
-        self._detail_state.login_requested.connect(self._go_login)
         v.addWidget(self._detail_state)
 
         d = VisitDetail()
@@ -1142,13 +1141,12 @@ class MeetingsActivity(PageActivity):
         self._back_team_btn.clicked.connect(self.show_team_list)
         row.addWidget(self._back_team_btn)
         row.addStretch(1)
-        self._team_detail_refresh = IconButton("refresh", "重新取这一场共享记录")
+        self._team_detail_refresh = IconButton("refresh", label="重新取这一场共享记录")
         self._team_detail_refresh.clicked.connect(self._on_team_detail_refresh)
         row.addWidget(self._team_detail_refresh)
         v.addLayout(row)
 
         self._team_detail_state = StatePanel()
-        self._team_detail_state.login_requested.connect(self._go_login)
         v.addWidget(self._team_detail_state)
 
         self._team_detail = ArchiveDetailView()
@@ -1370,7 +1368,6 @@ class MeetingsActivity(PageActivity):
         # 登录失效那一句顶掉了「正在上传」（连「停止」）：同一个人回来、状态条空着，就挂回去（复核 #126）
         if self.upload_running() and not self._is_other(self._upload_user) and self._list_note is None:
             self._panel_busy(None, self._upload_line(), self._upload_tag, **self._upload_stop_action())
-        self._sync_upload_btn()
         self._render_list_state()
         self._render_detail_state()
         self._render_team_state()
@@ -1526,7 +1523,6 @@ class MeetingsActivity(PageActivity):
         self._mine_box.setVisible(not team)
         self._team_box.setVisible(team)
         self._chips.setVisible(not team)            # 共享记录没有状态可筛
-        self._search.setPlaceholderText(TEAM_SEARCH_PLACEHOLDER if team else SEARCH_PLACEHOLDER)
 
     def show_view(self, key: str, *, load: bool = True) -> None:
         """切到「我的」（`mine`）或「团队共享」（`team`）。不是管理员一律是「我的」。开着详情时先回列表。
@@ -1989,20 +1985,20 @@ class MeetingsActivity(PageActivity):
         self._render_team()
 
     def _render_header(self) -> None:
-        """标题行的角标、「只看某家」那一行、「只在已加载的里搜」那句：跟着眼前这一边（我的 / 团队共享）。"""
+        """标题行的角标（悬停是数据）、「只看某家」那一行：跟着眼前这一边（我的 / 团队共享）。"""
         team = self._scope == "team"
         total = self._team_total if team else self._total
         count = len(self._team_items) if team else len(self._items)
         loaded = self._team_loaded_once if team else self._loaded_once
         if total is not None:
             self._count_badge.setText(str(total))
-            self._count_badge.setToolTip(
-                f"服务器上一共 {total} 场共享记录（已加载 {count} 场）" if team
-                else f"服务器上一共 {total} 场（已加载 {count} 场）")
+            data_tip(self._count_badge,
+                     f"服务器上一共 {total} 场共享记录（已加载 {count} 场）" if team
+                     else f"服务器上一共 {total} 场（已加载 {count} 场）")
             self._count_badge.show()
         elif loaded:
             self._count_badge.setText(str(count))
-            self._count_badge.setToolTip("服务器没给总数，这是已加载的场数")
+            data_tip(self._count_badge, f"已加载 {count} 场")
             self._count_badge.show()
         else:
             self._count_badge.hide()
@@ -2014,17 +2010,7 @@ class MeetingsActivity(PageActivity):
         else:
             self._filter_note.hide()
             self._clear_filter.hide()
-        if team:
-            filtering = bool(self._search.text().strip())
-            more_on_server = self._team_has_more()
-        else:
-            filtering = bool(self._search.text().strip() or (self._chips.value() or ""))
-            more_on_server = self._has_more()
-        if filtering and loaded and more_on_server:
-            self._hint.setText(f"只在已加载的 {count} 场里搜；更早的先点「加载更多」。")
-            self._hint.show()
-        else:
-            self._hint.hide()
+        self._hint.hide()
 
     def _has_more(self) -> bool:
         if self._total is not None:
@@ -2036,10 +2022,8 @@ class MeetingsActivity(PageActivity):
             self._list.set_more(visible=False)
             return
         text = f"加载更多（共 {self._total} 场）" if self._total is not None else "加载更多"
-        if self._more_queued:
-            self._list.set_more("正在加载……", visible=True, enabled=False, tip=MORE_WAIT_TIP)
-        elif self._more_inflight or self._resyncing:
-            self._list.set_more("正在加载……", visible=True, enabled=False, tip=MORE_BUSY_TIP)
+        if self._more_queued or self._more_inflight or self._resyncing:
+            self._list.set_more("正在加载……", visible=True, enabled=False)
         else:
             self._list.set_more(text, visible=True)
 
@@ -2062,7 +2046,7 @@ class MeetingsActivity(PageActivity):
                 if err is not None and self._is_upload_note(note):
                     why = str(getattr(err, "message", "") or "").strip()
                     text = (_sentence(text) + (STALE_FAILED if self._items else LIST_FAILED)
-                            + (why or "没取回来，请点「刷新」再试。"))
+                            + (why or "没取回来。"))
                 _show_busy(p, note, text)
             elif self._list_error is not None:
                 head = _sentence(_with_notice(notice, note[1]))
@@ -2091,7 +2075,7 @@ class MeetingsActivity(PageActivity):
                 cid, name = self._customer_filter
                 p.show_message(_with_notice(notice, f"「{name or f'客户 #{cid}'}」名下还没有你录的记录。"))
             else:
-                p.show_message(_with_notice(notice, EMPTY_TEXT))
+                p.show_message(_with_notice(notice, NO_MEETINGS_TEXT))
             return
         if not self._filtered():
             p.show_message(_with_notice(notice, NO_MATCH_TEXT))
@@ -2315,7 +2299,7 @@ class MeetingsActivity(PageActivity):
             self._team_list.set_more(visible=False)
             return
         if self._team_more_inflight or self._team_inflight:
-            self._team_list.set_more("正在加载……", visible=True, enabled=False, tip=MORE_BUSY_TIP)
+            self._team_list.set_more("正在加载……", visible=True, enabled=False)
             return
         total = self._team_total
         self._team_list.set_more(f"加载更多（共 {total} 场）" if total is not None else "加载更多",
@@ -2671,13 +2655,13 @@ class MeetingsActivity(PageActivity):
         服务器上它这会儿确实还没有录音，动了只会出错（或把一段正在传的录音删掉）。"""
         if mid is None or mid not in self._uploading:
             return False
-        self._panel_say(mid, _sentence(self._upload_tip(mid)), "warn")
+        self._panel_say(mid, _sentence(self._uploading_line(mid)), "warn")
         return True
 
-    def _upload_tip(self, mid: Optional[int]) -> str:
-        """正在上传的那一场为什么不能动：按了「停止」、还没收完的说它会被删掉（`STOPPING_TIP`，复核 #210——
-        「传完才能操作」这时是假话），其余说还在上传（`UPLOADING_TIP`）。"""
-        return STOPPING_TIP if mid is not None and mid in self._stopping_ids() else UPLOADING_TIP
+    def _uploading_line(self, mid: Optional[int]) -> str:
+        """正在上传的那一场为什么不能动（原因，与卡片上那一行同一句）：按了「停止」、还没收完的说它会被删掉
+        （`STOPPING_LINE`，复核 #210），其余说正在上传（`UPLOADING_LINE`）。"""
+        return STOPPING_LINE if mid is not None and mid in self._stopping_ids() else UPLOADING_LINE
 
     def _mirror_result(self, mid: Optional[int], text: str, tone: str = "info", *,
                        err: Any = None, prefix: str = "") -> None:
@@ -2928,7 +2912,7 @@ class MeetingsActivity(PageActivity):
     def _on_file_ready(self, mid: Optional[int], path: Any, err: Any, what: str, app: str, *,
                        retry: Optional[Callable[[], Any]] = None, cache_note: bool = False) -> None:
         """下好了就交给电脑上的程序开。`cache_note`（录音）：开成了也写出那份在哪个缓存文件夹、会被清理
-        （`AUDIO_CACHE_NOTE`）——转写就失败的场要先把它复制出来再删（`RERUN_NO_TRANSCRIPT`，四次复核 F3）。"""
+        （`AUDIO_CACHE_TEXT`，数据，四次复核 F3）。"""
         if err is not None:
             # 「这种格式为了安全不下载」（unsupported）重试也还是不下：不摆重试键，只说原因
             if getattr(err, "kind", "") == "unsupported":
@@ -2944,7 +2928,7 @@ class MeetingsActivity(PageActivity):
         name = present.plain(p.name) or what
         if ok:
             said = f"已用电脑上的{app}打开{what}（{name}）。"
-            self._panel_say(mid, said + AUDIO_CACHE_NOTE.format(folder=p.parent) if cache_note else said)
+            self._panel_say(mid, said + AUDIO_CACHE_TEXT.format(folder=p.parent) if cache_note else said)
         else:
             suffix = present.plain(p.suffix.lstrip(".")) or "这种"
             self._panel_say(mid, f"{what}下载好了，但电脑上没能打开它：可能没有装能打开 {suffix} 格式的{app}。"
@@ -2957,7 +2941,7 @@ class MeetingsActivity(PageActivity):
         if m is None:
             return
         if _s(_get(m, "status")) != "analyzed":
-            self._panel_say(mid, present.MINUTES_NOT_READY + "。", "warn")
+            self._panel_say(mid, MINUTES_NOT_READY_TEXT, "warn")
             return
         tag = object()
         self._panel_busy(mid, "正在取纪要……", tag)
@@ -2972,10 +2956,10 @@ class MeetingsActivity(PageActivity):
             return
         clean = present.plain(text)
         if not clean:
-            self._panel_say(mid, "服务器返回的纪要是空的，请稍后重试。", "warn")
+            self._panel_say(mid, "服务器返回的纪要是空的。", "warn")
             return
         QGuiApplication.clipboard().setText(clean)
-        self._panel_say(mid, present.MINUTES_COPIED)
+        self._panel_say(mid, MINUTES_COPIED_TEXT)
 
     def finish(self, mid: Any = None) -> None:
         """「生成复盘」（`finish_meeting`）：录音超时已停、云端有录音的那种；外加导入的录音（从这台电脑传的、
@@ -2994,10 +2978,8 @@ class MeetingsActivity(PageActivity):
             self._panel_say(mid, FINISH_BLOCKED, "warn")
             return
         if _get(m, "has_audio") is not True:
-            # 导入的场云端没收到录音：分不出是手机上导入的还在传、还是从这台电脑传断了，
-            # 那句话两条路都说（`IMPORTED_NO_AUDIO_TAIL`，复核 #8）
-            self._panel_say(mid, IMPORTED_NO_AUDIO_TAIL if imported
-                            else "云端还没有这场的录音，要在手机上补传后才能生成复盘。", "warn")
+            # 云端没收到录音：只说原因（导入的场分不出是还在传、还是传断了，复核 #8；怎么办不再念，铁律 12）
+            self._panel_say(mid, FINISH_NO_AUDIO_TEXT, "warn")
             return
         # C3：一生成，服务器就不再收这一场的录音（transcribing 之后 upload_audio 回 409），手机上没传完的块
         # 永远传不上来、补传入口也跟着消失。电脑版看不见手机上还有没有块，只能先照实问一句。
@@ -3091,7 +3073,7 @@ class MeetingsActivity(PageActivity):
         job = lambda c, cancel, progress: recording_upload.import_recording(  # noqa: E731
             c, path, segment_kind=kind, cancel=cancel, progress=progress,
             on_created=lambda mid: created.emit(int(mid)), max_bytes=max_bytes)
-        task = self._task(job, "正在上传录音", writes=True, quit_note=UPLOAD_QUIT_NOTE)
+        task = self._task(job, "正在上传录音", writes=True, quit_note=UPLOAD_QUIT_TEXT)
         # 退出会把它打断、这一趟作废：标题栏 × / Alt+F4 也要先问一句（壳层按 `brain_tasks.asking_tasks()`，
         # 它含 `interrupting_tasks()` 那几个）
         task.interrupts_on_quit = True
@@ -3100,7 +3082,6 @@ class MeetingsActivity(PageActivity):
         task.finished.connect(lambda t=tag: self._on_upload_finished(t))
         self._busy_until_finished(task, tag)
         self._upload_task = task
-        self._sync_upload_btn()
         self._start(task)
         return _sentence(UPLOAD_STARTED) + cleared if cleared else UPLOAD_STARTED
 
@@ -3169,7 +3150,7 @@ class MeetingsActivity(PageActivity):
         """「停止」：请求中断（读下一块之前会停；卡在一次发送上、或者在等回话时，客户端的守望线程约一秒内关掉连接），
         那一句换成「正在停止上传……」（不再摆键）。服务器上那场记录由上传那一趟自己收拾，结果回来时照它说的讲。
 
-        退出确认框那一句与这颗键的悬停当场换掉（复核 #107 / #129）：还说「还没传完、退出会中断」「可以停止」就是假话。
+        退出确认框那一句当场换掉（复核 #107 / #129）：还说「还没传完、退出会中断」就是假话。
         那一场的卡片与详情同样当场换成停止的说法（复核 #210：还挂着「传完会自动提交生成复盘」，同一屏上自相矛盾），
         直到这一趟收尾（`_stopping_ids`）。"""
         task = self._upload_task
@@ -3179,12 +3160,11 @@ class MeetingsActivity(PageActivity):
         # 已经在作废了：标题栏 × 不用再为它另问一句（问了也只是把同一件事说第二遍）；菜单「退出」照样问，
         # 说的是它正在停、正在清理
         task.interrupts_on_quit = False
-        task.quit_note = UPLOAD_STOPPING_QUIT_NOTE
+        task.quit_note = UPLOAD_STOPPING_QUIT_TEXT
         task.cancel()
         tag = self._upload_tag
         self._drop_busy(tag)
         self._panel_busy(None, UPLOAD_STOPPING, tag)
-        self._sync_upload_btn()
         self._sync_detail_uploading()
         self._render_list()
 
@@ -3242,7 +3222,6 @@ class MeetingsActivity(PageActivity):
         把那一场的「上传中」与那一句（连「停止」）挂回来。"""
         if not self.upload_running():
             return
-        self._sync_upload_btn()
         if self._is_other(self._upload_user):
             # 记成「人不在的时候说的」：换账号常常是进页那一下才发现的，别让紧接着的摘旧话当场摘掉（七次复核）
             self._list_say(self._other_account(self._upload_user) + UPLOAD_OTHER_STILL, away=True)
@@ -3384,7 +3363,6 @@ class MeetingsActivity(PageActivity):
         self._upload_progress = ""
         self._upload_user = ""
         self._sync_detail_uploading()
-        self._sync_upload_btn()
         self._render_list()
         carried, self._carried_for_upload = self._carried_for_upload, ""
         if carried:
@@ -3407,20 +3385,6 @@ class MeetingsActivity(PageActivity):
         else:
             self._list_note = self._message(carried)
         self._render_list_state()
-
-    def _sync_upload_btn(self) -> None:
-        """传着的时候不灰：再点一下把「正在上传」连「停止」挂回眼前（见 `UPLOAD_RUNNING_TIP`）；
-        传着的是上一个账号的那一段时，点了只说一句它还在传（不交出「停止」）；按过「停止」、还在收尾时说
-        正在停止（`UPLOAD_STOPPING_TIP`，复核 #129：那时已经停不了第二次了）。"""
-        if not self.upload_running():
-            tip = UPLOAD_TIP
-        elif self._is_other(self._upload_user):
-            tip = UPLOAD_OTHER_RUNNING_TIP
-        elif self._upload_stopping:
-            tip = UPLOAD_STOPPING_TIP
-        else:
-            tip = UPLOAD_RUNNING_TIP
-        self._upload_btn.setToolTip(tip)
 
     def upload_running(self) -> bool:
         """这一页有一段录音正在上传（任务还没收尾）。"""
@@ -3559,7 +3523,7 @@ class MeetingsActivity(PageActivity):
         if result is not None and latest:
             self._apply_meeting(result)
         if _s(_get(result, "status")) == "failed":
-            reason = present.plain(_get(result, "fail_reason")) or present.FAILED_NO_REASON
+            reason = present.plain(_get(result, "fail_reason")) or FAILED_NO_REASON_TEXT
             self._rerun_say(mid, RERUN_FAILED_PREFIX + reason, "warn")
         else:
             self._rerun_say(mid, RERUN_DONE)
@@ -3608,7 +3572,7 @@ class MeetingsActivity(PageActivity):
                 why = str(getattr(err, "message", "") or "").strip()
                 text, tone = who + RERUN_FAILED_PREFIX + why, "warn"
         elif _s(_get(result, "status")) == "failed":
-            reason = present.plain(_get(result, "fail_reason")) or present.FAILED_NO_REASON
+            reason = present.plain(_get(result, "fail_reason")) or FAILED_NO_REASON_TEXT
             text, tone = who + RERUN_FAILED_PREFIX + reason, "warn"
         else:
             text, tone = who + RERUN_DONE, "info"
@@ -3648,12 +3612,6 @@ class MeetingsActivity(PageActivity):
             self._release_rerun_hold(key)
             return False
         return True
-
-    def _rerun_running(self, mid: Optional[int]) -> bool:
-        """这一场（现在这个账号的）正在重新生成：那颗键灰着说「正在生成」（复核 #205：这时改了目的 / 性质，
-        那句话不许指向它）。上一个账号那一场同号的不算，判据同 `_show_rerun_state`。"""
-        return mid is not None and mid in self._rerun_tags \
-            and not self._is_other(self._rerun_by.get(mid, ""))
 
     def _release_rerun_hold(self, key: Tuple[str, int]) -> None:
         if self._rerun_unsure.pop(key, None) is None:
@@ -3750,7 +3708,7 @@ class MeetingsActivity(PageActivity):
             return
         current = _get(m, "customer_id")
         picked = CustomerPickDialog.choose(
-            self.dialog_parent(), exec_dialog=self._exec_dialogs, on_login=self._go_login,
+            self.dialog_parent(), exec_dialog=self._exec_dialogs,
             title="关联客户", current_id=current if isinstance(current, int) else None,
             allow_clear=isinstance(current, int), clear_text="解除关联",
             client_factory=self.client_factory)
@@ -3774,7 +3732,7 @@ class MeetingsActivity(PageActivity):
             return
         cid = _get(m, "customer_id")
         if not isinstance(cid, int) or isinstance(cid, bool):
-            self._panel_say(mid, "先关联客户，才能指定联系人。", "warn")
+            self._panel_say(mid, "没有关联客户，指定不了联系人。", "warn")
             return
         gen = self._pick_reads.next()
         tag = object()
@@ -3834,11 +3792,11 @@ class MeetingsActivity(PageActivity):
         current = _s(_get(m, "visit_purpose")) or None
         picked = ChoiceDialog.choose(
             self.dialog_parent(), "目的", list(_settings().visit_purposes), current=current,
-            prompt=PURPOSE_PROMPT, note=PURPOSE_NOTE,
+            prompt=PURPOSE_PROMPT,
             clear_text="清除标注" if current else "", exec_dialog=self._exec_dialogs)
         if picked is None:
             return
-        tail = _recap_tail(m, self._rerun_held(mid), self._rerun_running(mid))
+        tail = _recap_tail(m)
         if picked is ChoiceDialog.CLEAR:
             self._patch(mid, "目的", "目的已清除。" + tail, visit_purpose=None)
             return
@@ -3858,11 +3816,10 @@ class MeetingsActivity(PageActivity):
         options = [(k, present.kind_label(k)) for k in _settings().conversation_kinds]
         picked = ChoiceDialog.choose(
             self.dialog_parent(), "对话性质", options, current=kind or None, prompt=KIND_PROMPT,
-            note=present.KIND_PICK_NOTE_INFERRED if inferred else present.KIND_PICK_NOTE,
-            clear_text=present.KIND_CLEAR_TEXT if kind else "", exec_dialog=self._exec_dialogs)
+            clear_text=KIND_CLEAR_LABEL if kind else "", exec_dialog=self._exec_dialogs)
         if picked is None:
             return
-        tail = _recap_tail(m, self._rerun_held(mid), self._rerun_running(mid))
+        tail = _recap_tail(m)
         if picked is ChoiceDialog.CLEAR:
             self._patch(mid, "对话性质", "对话性质已交回 AI 判定。" + tail, conversation_kind=None)
             return
@@ -3928,9 +3885,6 @@ class MeetingsActivity(PageActivity):
         if mid is None:
             return
         self.go("customers", {"focus": "new", "name": str(name or ""), "link_meeting_id": mid})
-
-    def _go_login(self) -> None:
-        self.go("settings", {"focus": "account"})
 
     # ================================================================== 写（C2 / C3）
 
@@ -4090,8 +4044,8 @@ class MeetingsActivity(PageActivity):
     def show_card_menu(self, mid: Any = None) -> QMenu:
         """一张卡片的「···」菜单：查看 / 关联客户… / 复制纪要 / 删除这场录音。
 
-        `mid` 为空时对第一张卡片弹（给 Win7 排查脚本用）；一张卡片都没有时弹一个全置灰、
-        每项都说为什么的菜单，不抛。菜单在 `QCursor.pos()` 弹（Qt5 没有 `globalPosition()`）。
+        `mid` 为空时对第一张卡片弹（给 Win7 排查脚本用）；一张卡片都没有时弹一个全置灰的菜单
+        （灰着不说为什么，铁律 12），不抛。菜单在 `QCursor.pos()` 弹（Qt5 没有 `globalPosition()`）。
         """
         mid = _int(mid)
         if mid is None:
@@ -4100,31 +4054,21 @@ class MeetingsActivity(PageActivity):
         m = self._meeting_for(mid)
         menu = QMenu(self.dialog_parent())
         menu.setObjectName("visitCardMenu")
-        menu.setToolTipsVisible(True)
         view = menu.addAction(MENU_VIEW)
         link = menu.addAction(MENU_LINK)
         copy = menu.addAction(MENU_COPY)
         menu.addSeparator()
         delete = menu.addAction(MENU_DELETE)
-        if m is None:
+        if m is None or mid in self._uploading:
+            # 一张卡片都没有；或者这一场的录音正从这台电脑上传：服务器上它还没录音，四项都等传完（卡片上的
+            # 「···」本来就灰着，这里兜住键盘与排查脚本那条路）。灰着不说为什么（铁律 12）
             for act in (view, link, copy, delete):
                 act.setEnabled(False)
-                act.setToolTip(MENU_EMPTY_TIP)
-        elif mid in self._uploading:
-            # 这一场的录音正从这台电脑上传：服务器上它还没录音，四项都等传完（卡片上的「···」本来就灰着，
-            # 这里兜住键盘与排查脚本那条路）
-            for act in (view, link, copy, delete):
-                act.setEnabled(False)
-                act.setToolTip(self._upload_tip(mid))
         else:
             view.triggered.connect(lambda _c=False, x=mid: self.open_meeting(x))
-            link.setToolTip("把这场挂到一家客户名下（或换一家、解除关联）")
             link.triggered.connect(lambda _c=False, x=mid: self._pick_customer(x))
-            ready = _s(_get(m, "status")) == "analyzed"
-            copy.setEnabled(ready)
-            copy.setToolTip("" if ready else present.MINUTES_NOT_READY)
+            copy.setEnabled(_s(_get(m, "status")) == "analyzed")
             copy.triggered.connect(lambda _c=False, x=mid: self.copy_minutes(x))
-            delete.setToolTip("录音原件会被真删、找不回来；转写与复盘会留着")
             delete.triggered.connect(lambda _c=False, x=mid: self.delete(x))
         if self._last_menu is not None:
             try:
@@ -4205,8 +4149,7 @@ class MeetingsActivity(PageActivity):
                 and time.monotonic() - self._poll_since > float(s.poll_max_minutes) * 60:
             self._stop_poll()
             self._poll_expired = True
-            text = (f"转写还没完成：已经自动刷新了 {int(s.poll_max_minutes)} 分钟，先停下；"
-                    "稍后点「刷新」再看。")
+            text = f"转写还没完成：已经自动刷新了 {int(s.poll_max_minutes)} 分钟，先停下了。"
             # 带记号（C23）：轮询重开、那一场转完了，按它摘掉——不许轮询在跑、界面却说停了
             if self._view == "detail" and self._detail_mid is not None:
                 self._detail_say(text, "warn", _POLL_EXPIRED_TAG)

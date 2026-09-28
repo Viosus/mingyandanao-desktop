@@ -100,9 +100,10 @@ def test_pulling_nothing_leaves_the_local_copy_alone(tmp_path, monkeypatch) -> N
 
 # ---------------------------------------------------------------- 表还没建 / 连不上
 
-def test_a_missing_table_degrades_to_local_and_says_the_exact_fix(tmp_path, monkeypatch) -> None:
+def test_a_missing_table_degrades_to_local_and_says_why(tmp_path, monkeypatch) -> None:
     """**共库上 `erpf_app` 没有建表权**，所以这条路必须兜得住「表还没建」：
-    如实说、退回只存本机、并给出管理员要执行的那一条。"""
+    如实说、退回只存本机。2026-09-28 铁律 12 起只说原因（哪张表没建），
+    不再接「请管理员照《装机与部署》…」那半句下一步。"""
     from bll.formats.rules_store import Owner, fetch, push
 
     conn = _conn(tmp_path, monkeypatch)
@@ -110,10 +111,8 @@ def test_a_missing_table_degrades_to_local_and_says_the_exact_fix(tmp_path, monk
         conn.execute("DROP TABLE doc_rules")
         conn.commit()
         _body, _when, why = fetch(conn, Owner(username="zhangsan"))
-        # 指路指的是**现场机器上真有的那份文档**，不是只在开发机上的脚本
-        # （2026-09-23 放行前审：两份 iss 的 [Files] 只装 tools/first_run_setup.py，
-        # 内勤照着 db_migrate_to_mysql.py 去工厂机器上找，找不到）
-        assert "erpf_doc_rules" in why and "装机与部署" in why
+        assert "erpf_doc_rules" in why and "只存在这台机器上" in why
+        assert "请管理员" not in why and "装机与部署" not in why
         assert "db_migrate_to_mysql" not in why
         got = push(conn, "x", owner=Owner(username="zhangsan"))
         assert not got.ok
@@ -382,7 +381,8 @@ def test_a_denied_table_is_told_apart_and_never_claims_the_table_exists() -> Non
     from bll.formats.rules_store import Owner, fetch, push
 
     got = push(_denied_rules_conn(), "x", owner=Owner(username="zhangsan"))
-    assert not got.ok and "这台机器" in got.said and "权限" in got.said and "装机与部署" in got.said
+    assert not got.ok and "这台机器" in got.said and "权限" in got.said
+    assert "请管理员" not in got.said and "装机与部署" not in got.said        # 铁律 12：只说原因
     assert "OperationalError" not in got.said and "建了，" not in got.said
     _body, _when, why = fetch(_denied_rules_conn(select_denied=True), Owner(username="zhangsan"))
     assert "权限" in why and "本机那一份" in why and "OperationalError" not in why

@@ -74,16 +74,15 @@ class PageActivity(QWidget):
         return dict(ctx or {})
 
     def _build(self) -> None:
-        """占位实现：页标题 + 说明。子类覆盖此方法搭真实界面。"""
+        """占位实现：只摆页标题。子类覆盖此方法搭真实界面。
+
+        原先标题下面还有一句「本页功能建设中。」——2026-09-28 铁律 12（界面上不写提示）删了。"""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(8)
         title = QLabel(self.page_title)
         title.setProperty("class", "pageTitle")
         layout.addWidget(title)
-        hint = QLabel("本页功能建设中。")
-        hint.setProperty("class", "infoText")
-        layout.addWidget(hint)
         layout.addStretch()
 
     # ---- 生命周期（由 MainWindow 调用） ----

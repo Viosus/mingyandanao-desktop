@@ -32,7 +32,8 @@ def test_validation_texts_are_the_mobile_ones() -> None:
     d.name = "  冠鲁  "
     assert d.validate() == ""
     d.add_contact(phone="138")
-    assert d.validate() == CONTACT_NAME_REQUIRED == "有联系人没填姓名，请补上或删掉那一行"
+    # 2026-09-28 铁律 12：只说原因，手机端原文后半句「请补上或删掉那一行」是下一步，删
+    assert d.validate() == CONTACT_NAME_REQUIRED == "有联系人没填姓名"
 
 
 def test_blank_contact_rows_are_dropped_silently() -> None:

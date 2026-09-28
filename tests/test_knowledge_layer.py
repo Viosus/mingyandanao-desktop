@@ -286,7 +286,8 @@ def test_missing_table_falls_back_to_snapshot_and_names_the_table(conn) -> None:
     snapshot.write([_page("snap", "快照里的")])
     pages, why, how = sources.load_db(_Boom(), "")
     assert how == "snapshot" and [p.slug for p in pages] == ["snap"]
-    assert "erpf_knowledge_pages" in why and "装机与部署" in why
+    assert "erpf_knowledge_pages" in why and "存不进去" in why
+    assert "请管理员" not in why and "装机与部署" not in why      # 2026-09-28 铁律 12：只说原因
     # 表没建又没快照：一页没有，原因照说
     snapshot.path().unlink()
     pages, why, how = sources.load_db(_Boom(), "")
@@ -520,4 +521,4 @@ def test_any_other_db_error_says_it_failed_without_the_class_name() -> None:
     ok, said = store.add_page(_Other(), _page("o1", "别的错"))
     assert not ok and said.startswith("没存进公司库") and "ValueError" not in said
     assert "日志" not in said                         # 装出来的程序没有日志文件，不许指去那儿
-    assert store.list_pages(_Other())[1] == "从公司库读知识页没成，请稍后再试；一直不行请联系管理员。"
+    assert store.list_pages(_Other())[1] == "从公司库读知识页没成。"      # 铁律 12：不接「稍后再试 / 联系管理员」

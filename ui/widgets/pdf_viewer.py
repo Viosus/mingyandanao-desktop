@@ -5,8 +5,8 @@ CAD 导出的 PDF 在弹窗里直接翻，不跳出程序（用户要求：所�
 
 - 中文路径：QPdfDocument.load 走 QString，没有 cv2.imread 那个坑（铁律 7）。
 - 打不开就如实说，并留「用系统程序打开」的退路（铁律 3 / 6）。
-- 工具栏上那几颗 2026-09-26 起是画出来的图标键（说明在悬停提示与读屏名里），
-  界面文字本身仍是纯文字（铁律 5）。
+- 工具栏上那几颗 2026-09-26 起是画出来的图标键；悬停与读屏名**只是名字**（「上一页」「放大」），
+  2026-09-28 铁律 12 起不再接「：一句说明」。界面文字本身仍是纯文字（铁律 5）。
 - 装了残缺 Qt（没有 QtPdf 模块）的机器：`available()` 返回 False，调用方退回系统程序。
 """
 
@@ -44,7 +44,7 @@ def available() -> tuple[bool, str]:
         import sys
 
         print(f"[pdf_viewer] 没有 QtPdf，走降级路径：{exc!r}", file=sys.stderr, flush=True)
-        return False, "这台机器的界面库不带 PDF 预览（Win7 版就是这样），改用系统程序打开。"
+        return False, "这台机器的界面库不带 PDF 预览，改用系统程序打开。"
     return True, ""
 
 
@@ -78,30 +78,31 @@ class PdfPreviewDialog(QDialog):
 
         bar = QHBoxLayout()
         self._page_label = QLabel("")
+        self._page_label.setObjectName("pdfPageLabel")          # 「第 N / M 页」（数据）
         self._page_label.setProperty("class", "infoText")
         bar.addWidget(self._page_label)
         bar.addStretch()
         # 工具栏 2026-09-26 起全是图标键（翻页、适应宽度、放大缩小、外部程序打开、关闭）：
-        # 键上不写字，说明在悬停提示与读屏名里
-        prev_btn = IconButton("chevron-left", "上一页：翻到前一页", label="上一页")
+        # 键上不写字，悬停与读屏名就是名字本身（2026-09-28 铁律 12）
+        prev_btn = IconButton("chevron-left", label="上一页")
         prev_btn.clicked.connect(lambda: self._step(-1))
         bar.addWidget(prev_btn)
-        next_btn = IconButton("chevron-right", "下一页：翻到后一页", label="下一页")
+        next_btn = IconButton("chevron-right", label="下一页")
         next_btn.clicked.connect(lambda: self._step(1))
         bar.addWidget(next_btn)
-        fit = IconButton("expand", "适应宽度：把这一页按窗口宽度摆满", label="适应宽度")
+        fit = IconButton("expand", label="适应宽度")
         fit.clicked.connect(self._fit_width)
         bar.addWidget(fit)
-        zoom_in = IconButton("zoom-in", "放大：看得更清楚些", label="放大")
+        zoom_in = IconButton("zoom-in", label="放大")
         zoom_in.clicked.connect(lambda: self._zoom(_ZOOM_STEP))
         bar.addWidget(zoom_in)
-        zoom_out = IconButton("zoom-out", "缩小：一眼看整页", label="缩小")
+        zoom_out = IconButton("zoom-out", label="缩小")
         zoom_out.clicked.connect(lambda: self._zoom(1 / _ZOOM_STEP))
         bar.addWidget(zoom_out)
-        external = IconButton("open-external", "用系统程序打开：交给电脑上装的 PDF 阅读器", label="用系统程序打开")
+        external = IconButton("open-external", label="用系统程序打开")
         external.clicked.connect(self._open_external)
         bar.addWidget(external)
-        close = IconButton("close", "关闭：关掉这个预览窗（按 Esc 也一样）", label="关闭")
+        close = IconButton("close", label="关闭")
         close.clicked.connect(self.accept)
         bar.addWidget(close)
         col.addLayout(bar)
@@ -109,6 +110,7 @@ class PdfPreviewDialog(QDialog):
         self._view = None
         self._doc = None
         self._hint = QLabel("")
+        self._hint.setObjectName("pdfHint")                     # 打不开的原因 / 动作的结果
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
 
@@ -133,7 +135,7 @@ class PdfPreviewDialog(QDialog):
         count = int(self._doc.pageCount())
         if count <= 0:
             self.why_not = (f"读不出 {self._path.name} 的内容（可能不是有效的 PDF，"
-                            "或文件已损坏）。可以试试用系统程序打开。")
+                            "或文件已损坏）。")
             return
 
         self._view = QPdfView(self)
@@ -213,9 +215,11 @@ class PdfPreviewDialog(QDialog):
         """给调用方接在提示条后面的那半句（没有要说的就返回空串）。"""
         if not self._highlight:
             return ""
+        # 只说这一下做成了什么（2026-09-28 铁律 12：不接「位置要你自己看一眼」这类下一步）；
+        # 「没有改这份 PDF」是事实（高亮只画在视图上），留着
         if self.hits:
-            return f"　已在页上点亮「{self._highlight}」（{self.hits} 处，只是看的时候亮着，没有改这份 PDF）。"
-        return f"　没在这份 PDF 里找到「{self._highlight}」，只停到了页，位置要你自己看一眼。"
+            return f"　已在页上点亮「{self._highlight}」（{self.hits} 处，没有改这份 PDF）。"
+        return f"　没在这份 PDF 里找到「{self._highlight}」，只停到了页。"
 
     # ------------------------------------------------------------ 动作
 

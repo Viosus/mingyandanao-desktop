@@ -46,12 +46,16 @@ from ui.styles.loader import (
 )
 from ui.widgets.flow_label import FlowLabel
 from ui.widgets.hint_bar import HintBar
+from ui.widgets.tips import bare_placeholder, name_tip
 
 _SECTIONS = (
     ("quote", "报价单"),
     ("items", "价目表"),
     ("rules", "加价规则"),
 )
+
+#: 库里一单都没有时页面底下那一行写的事实（空着只说事实，2026-09-28 铁律 12）
+_NO_ORDERS = "库里没有订单。"
 
 
 class PricingActivity(PageActivity):
@@ -85,21 +89,17 @@ class PricingActivity(PageActivity):
         self._book_box.currentIndexChanged.connect(self._on_book_changed)
         head.addWidget(QLabel("价目表"))
         head.addWidget(self._book_box)
+        # 四颗键只写名字，悬停说明 2026-09-28 铁律 12 删了
         from_contract = QPushButton("从合同建表")
         set_btn_role(from_contract, "primary")
-        from_contract.setToolTip("把已签合同里谈定的价档搬成一张价目表（省得手敲）")
         from_contract.clicked.connect(self._seed_from_contract)
         head.addWidget(from_contract)
         from_material = QPushButton("从料单建表")
         set_btn_role(from_material, "ghost")
-        from_material.setToolTip("把这个订单里带单价的料单搬成一张价目表（按配置+单价去重，"
-                                 "很多单只有带价料单、没有合同价档）")
         from_material.clicked.connect(self._seed_from_material_list)
         head.addWidget(from_material)
         cost_model = QPushButton("导入成本模型价表")
         set_btn_role(cost_model, "ghost")
-        cost_model.setToolTip("把 config/cost_model.yaml 的价表（原片元/吨、胶片、中空、镀膜、均质、防火、"
-                              "弯钢）导入云库「成本模型」价目表；价目表对不上的配置按它自动算价。重复导入=整表刷新")
         cost_model.clicked.connect(self._seed_cost_model)
         head.addWidget(cost_model)
         new_book = QPushButton("新建空表")
@@ -133,7 +133,9 @@ class PricingActivity(PageActivity):
         body.addWidget(self._stack, stretch=1)
         layout.addLayout(body, stretch=1)
 
+        # 页面底下这一行只写结果与「库里没有订单」这类事实（开页空着）；objectName 给护栏认（铁律 12）
         self._hint = QLabel("")
+        self._hint.setObjectName("pricingHint")
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
@@ -142,9 +144,7 @@ class PricingActivity(PageActivity):
         self.show_section("quote")
 
     def _on_bar_action(self, action: str) -> None:
-        if action == "new_book":
-            self._new_book()
-        elif action == "finish_return":
+        if action == "finish_return":
             self.finish_and_return()
 
     def show_section(self, key: str) -> None:
@@ -187,13 +187,14 @@ class PricingActivity(PageActivity):
         return "合同" if self._return_doc == "contract" else "订单"
 
     def _show_return_hint(self, extra: str = "") -> None:
+        """从资源页出单转过来时，提示条上摆那颗「报价完成，回去出X」（动作键，回程全靠它起头）。
+
+        2026-09-28 铁律 12：键留着、它旁边那句「这一单是从资源页出X时转过来的，报完价点右边…」删了——
+        键上的字本身就是说明。`extra` 是这一刻的结果（「有 N 行算不出价…」），有就照写。"""
         if self._return_to != "orders_export":
             return
         what = self._return_what()
-        text = f"这一单是从资源页出{what}时转过来的，报完价点右边回去接着出{what}。"
-        if extra:
-            text = extra + " " + text
-        self._bar.show_hint(text, alt_action=f"报价完成，回去出{what}", alt_signal="finish_return",
+        self._bar.show_hint(extra, alt_action=f"报价完成，回去出{what}", alt_signal="finish_return",
                             kind="warn" if extra else "info")
 
     def finish_and_return(self) -> str:
@@ -205,7 +206,7 @@ class PricingActivity(PageActivity):
             return said
         bad = len(self._quote.needs_input_lines)
         if bad:
-            said = f"还有 {bad} 行算不出价（选中那几行看缺什么），补齐后再回去出{what}。"
+            said = f"还有 {bad} 行算不出价，回不去出{what}。"
             self._hint.setText(said)
             return said
         if not self._quote_saved:
@@ -272,17 +273,20 @@ class PricingActivity(PageActivity):
     # ------------------------------------------------------------ 刷新
 
     def _price_denied_text(self) -> str:
-        """看不到价的原因要分「没登录」和「等级不够」：解决路径不同（去登录 vs 找管理员）。"""
+        """看不到价的原因要分「没登录」和「等级不够」——两句说的是不同的原因。
+
+        2026-09-28 铁律 12：只说原因，不接「到设置页登录」「请联系管理员」这类下一步。
+        `why_not` 是账号模块给的原因原文，照写（它里面若还带下一步，归 bll/auth 那边收）。"""
         try:
             from bll.auth.service import current_identity
 
             who = current_identity()
             if not who.authenticated:
                 return ("未登录：单价与金额不可见，报价内容不予显示。"
-                        + (f"{who.why_not}" if who.why_not else "到设置页「账号与权限」登录。"))
+                        + (f"{who.why_not}" if who.why_not else ""))
         except Exception:  # noqa: BLE001 - 判不出来就按等级不够说
             pass
-        return "当前账号没有查看价格的权限，报价内容不予显示。需要看价请联系管理员提升权限。"
+        return "当前账号没有查看价格的权限，报价内容不予显示。"
 
     def refresh(self) -> None:
         if not self._can_see_price():
@@ -351,12 +355,10 @@ class PricingActivity(PageActivity):
         row.addStretch()
         calc = QPushButton("重新试算")
         set_btn_role(calc, "primary")
-        calc.setToolTip("按当前价目表重算一遍，不落库")
         calc.clicked.connect(self._recalc)
         row.addWidget(calc)
         save = QPushButton("存为新版")
         set_btn_role(save, "ghost")
-        save.setToolTip("版本号加一，历史版本不覆盖")
         save.clicked.connect(self._save_quote)
         row.addWidget(save)
         col.addLayout(row)
@@ -386,7 +388,7 @@ class PricingActivity(PageActivity):
         eh = QVBoxLayout(explain_host)
         eh.setContentsMargins(0, 6, 0, 0)
         eh.setSpacing(4)
-        eh.addWidget(QLabel("这一行的价是怎么来的"))
+        eh.addWidget(QLabel("计算过程"))
         # 开页空着；选中一行后 `_show_explain` 写那一行的计算过程（2026-09-25 备注全砍）
         self._explain = FlowLabel("")
         self._explain.setObjectName("quoteExplain")
@@ -411,12 +413,13 @@ class PricingActivity(PageActivity):
             self._quote = None
             self._quote_table.setRowCount(0)
             self._quote_summary.setText("")
-            # 去资源页的「导入资料」（2026-09-25 P9）：原先跳 page="chat"，外壳改版后那是整页明言AI，
-            # 对话页回的导入指引被壳层丢掉、人落在一整页对话上一个字的指引都没有（核对页同一处已改）
-            self._bar.show_hint("库里还没有订单，无从报价。先到资源页用「导入资料」把单据导进来。",
-                                action="去资源页导入", page="orders",
-                                params={"focus": "import"})
+            # 空着只说事实（2026-09-28 铁律 12）：原先提示条上是「…先到资源页用「导入资料」把单据导进来」
+            # 外加一颗只为指路的「去资源页导入」——两样都删了，提示条收起来
+            self._bar.clear()
+            self._hint.setText(_NO_ORDERS)
             return
+        if self._hint.text() == _NO_ORDERS:
+            self._hint.setText("")        # 那句事实已经不成立了，别挂着
 
         qid = latest_quote_id(conn, self._order_id)
         self._quote = (load_quote(conn, qid) if qid
@@ -480,19 +483,17 @@ class PricingActivity(PageActivity):
 
         refresh_style(self._quote_summary)
 
+        # 提示条上只写这一刻的结果，不接「先建一张 / 选中那几行看」这类下一步（2026-09-28 铁律 12）；
+        # 原先没价目表时那颗「新建价目表」也删了——页头本来就有「新建空表」
         if not bad:
             self._bar.clear()
             self._show_return_hint()
         elif self._book_id is None:
-            # 一张价目表都没有时，别让人对着 150 行「算不出」发呆——直说该干什么
-            self._bar.show_hint(
-                "还没有价目表，所以一行都算不出来。先建一张，把常用配置的基价填上。",
-                alt_action="新建价目表", alt_signal="new_book", kind="warn")
+            self._bar.show_hint("还没有价目表，一行都算不出价。", kind="warn")
         else:
-            self._bar.show_hint(
-                f"有 {bad} 行算不出价，所以合计暂不给出。选中那几行看缺什么。",
-                kind="warn")
-            self._show_return_hint(f"有 {bad} 行算不出价，补齐后才能回去出订单。")
+            said = f"有 {bad} 行算不出价，合计暂不给出。"
+            self._bar.show_hint(said, kind="warn")
+            self._show_return_hint(said)
 
     def _show_explain(self) -> None:
         row = self._quote_table.currentRow()
@@ -521,7 +522,7 @@ class PricingActivity(PageActivity):
         bad = len(self._quote.needs_input_lines)
         tail = f"（其中 {bad} 行仍算不出价，合计未给出）" if bad else ""
         self._quote_saved = True
-        self._hint.setText(f"已存为第 {version} 版报价{tail}。历史版本不受影响。")
+        self._hint.setText(f"已存为第 {version} 版报价{tail}。")
         self.notify_stage_changed()
 
     # ------------------------------------------------------------ 价目表
@@ -533,18 +534,18 @@ class PricingActivity(PageActivity):
         col.setContentsMargins(14, 10, 14, 12)
         col.setSpacing(8)
 
-        # 标题只留名字，说明进这一组的 tooltip（2026-09-25 用户拍板：常驻的备注全砍）
+        # 标题只留名字（2026-09-25 用户拍板：常驻的备注全砍）；说明原先挪进这一组的 tooltip，
+        # 2026-09-28 铁律 12 连 tooltip 也删了
         cap = QLabel("基价")
         cap.setProperty("class", "formSectionTitle")
-        page.setToolTip("基价：按配置、厚度、尺寸档定单价")
         col.addWidget(cap)
 
         bar = QHBoxLayout()
         bar.setSpacing(6)
         self._i_config = QLineEdit()
-        self._i_config.setPlaceholderText("玻璃配置（如 6厚钢化）")
+        bare_placeholder(self._i_config, "玻璃配置")
         self._i_pattern = QLineEdit()
-        self._i_pattern.setPlaceholderText("或配置正则（如 中空）")
+        bare_placeholder(self._i_pattern, "配置正则")
         self._i_thickness = _spin("厚度mm", 0, 100, 1)
         self._i_area_min = _spin("面积下限", 0, 999, 2)
         self._i_area_max = _spin("面积上限", 0, 999, 2)
@@ -581,13 +582,7 @@ class PricingActivity(PageActivity):
                                   if 0 <= i < len(self._item_rows) else None))
         _menu.ask_ai.connect(self.ask_ai)
         col.addWidget(self._items_table, stretch=1)
-
-        note = QLabel(
-            "配置与配置正则填一个就行：精确配置匹配一模一样的写法，正则用来兜"
-            "配置文法的各种变体。留空的厚度/面积档表示不限。")
-        note.setProperty("class", "infoText")
-        note.setWordWrap(True)
-        col.addWidget(note)
+        # 表下原先有一段「配置与配置正则填一个就行…」的说明——2026-09-28 铁律 12 删了
         return page
 
     def _reload_items(self, conn) -> None:
@@ -609,16 +604,16 @@ class PricingActivity(PageActivity):
 
     def _add_item(self) -> None:
         if self._book_id is None:
-            self._hint.setText("先建一张价目表。")
+            self._hint.setText("还没有价目表。")
             return
         config = self._i_config.text().strip()
         pattern = self._i_pattern.text().strip()
         if not config and not pattern:
-            self._hint.setText("配置与配置正则至少填一个，否则这条价匹配不到任何料单行。")
+            self._hint.setText("配置与配置正则至少填一个。")
             return
         price = self._i_price.value()
         if price <= 0:
-            self._hint.setText("单价要大于 0——填 0 等于白干，多半是漏填了。")
+            self._hint.setText("单价要大于 0。")
             return
 
         from bll.store import db
@@ -655,22 +650,21 @@ class PricingActivity(PageActivity):
         col.setContentsMargins(14, 10, 14, 12)
         col.setSpacing(8)
 
-        # 标题只留名字，说明进这一组的 tooltip（2026-09-25 用户拍板：常驻的备注全砍）
+        # 标题只留名字（2026-09-25）；原先那条 tooltip 说明 2026-09-28 铁律 12 删了
         cap = QLabel("加价")
         cap.setProperty("class", "formSectionTitle")
-        page.setToolTip("加价：异形、打孔、磨边、粘副框、加急…")
         col.addWidget(cap)
 
         bar = QHBoxLayout()
         bar.setSpacing(6)
         self._r_name = QLineEdit()
-        self._r_name.setPlaceholderText("规则名（如 打孔费）")
+        bare_placeholder(self._r_name, "规则名")
         self._r_kind = QComboBox()
         for kind in RULE_KINDS:
             self._r_kind.addItem(rule_kind_zh(kind), kind)
         self._r_amount = _spin("金额", 0, 99999, 2)
         self._r_trigger = QLineEdit()
-        self._r_trigger.setPlaceholderText("触发词（备注里含它才加价，如 打孔）")
+        bare_placeholder(self._r_trigger, "触发词")
         for w in (self._r_name, self._r_kind, self._r_amount, self._r_trigger):
             bar.addWidget(w)
         add = QPushButton("添加")
@@ -700,13 +694,7 @@ class PricingActivity(PageActivity):
                                   if 0 <= i < len(self._rule_rows) else None))
         _menu.ask_ai.connect(self.ask_ai)
         col.addWidget(self._rules_table, stretch=1)
-
-        note = QLabel(
-            "触发词留空表示每一行都加。按孔计价时孔数从料单备注里读，"
-            "读不出来那一行就整行标算不出——孔数猜错，报价就错。")
-        note.setProperty("class", "infoText")
-        note.setWordWrap(True)
-        col.addWidget(note)
+        # 表下原先有一段「触发词留空表示每一行都加…」的说明——2026-09-28 铁律 12 删了
         return page
 
     def _reload_rules(self, conn) -> None:
@@ -736,11 +724,11 @@ class PricingActivity(PageActivity):
         import json
 
         if self._book_id is None:
-            self._hint.setText("先建一张价目表。")
+            self._hint.setText("还没有价目表。")
             return
         name = self._r_name.text().strip()
         if not name:
-            self._hint.setText("给这条规则起个名——报价单上要显示它。")
+            self._hint.setText("规则名没填。")
             return
         amount = self._r_amount.value()
         if amount <= 0:
@@ -802,7 +790,7 @@ class PricingActivity(PageActivity):
         from bll.store import db
 
         if self._order_id is None:
-            self._hint.setText("还没有锁定订单，也就没有料单可搬。到资源页点中一单再来。")
+            self._hint.setText("还没有锁定订单，也就没有料单可搬。")
             return
         try:
             conn = db.connect()
@@ -832,8 +820,7 @@ class PricingActivity(PageActivity):
         from bll.store import db
 
         if not self._can_admin():
-            self._hint.setText("导入成本模型价表需要管理员权限——那张表里是内部成本价，"
-                               "而且一导就是整表刷新。请联系管理员操作。")
+            self._hint.setText("导入成本模型价表需要管理员权限。")
             return
         try:
             conn = db.connect()
@@ -870,12 +857,12 @@ class PricingActivity(PageActivity):
         finally:
             conn.close()
         self.show_section("items")
-        self._hint.setText("已新建一张通用价目表，去「价目表」里加基价行。")
+        self._hint.setText("已新建一张通用价目表。")
 
     def _delete_row(self, table_name: str, table: QTableWidget) -> None:
         row = table.currentRow()
         if row < 0:
-            self._hint.setText("请先选中要删的那一行。")
+            self._hint.setText("没有选中要删的行。")
             return
         item = table.item(row, 0)
         if item is None:
@@ -896,14 +883,15 @@ class PricingActivity(PageActivity):
                 self._reload_rules(conn)
         finally:
             conn.close()
-        self._hint.setText("已删除。已存过的历史报价不受影响。")
+        self._hint.setText("已删除。")
 
 
-def _spin(tip: str, lo: float, hi: float, decimals: int) -> QDoubleSpinBox:
+def _spin(name: str, lo: float, hi: float, decimals: int) -> QDoubleSpinBox:
+    """数字框旁边没有字段名，悬停与读屏名就是它的名字本身（「厚度mm」「单价」，铁律 12）。"""
     box = QDoubleSpinBox()
     box.setRange(lo, hi)
     box.setDecimals(decimals)
-    box.setToolTip(tip)
+    name_tip(box, name)
     box.setSpecialValueText("—")      # 0 显示成「—」，表示不限
     return box
 

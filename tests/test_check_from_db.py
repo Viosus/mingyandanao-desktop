@@ -195,7 +195,9 @@ def test_unassigned_task_sheets_are_called_out(conn) -> None:
     _run_id, said = run_check_from_db(conn, oid, backfill=False)
     assert "3 张任务单还没归到任何订单" in said
     assert "没参与核对" in said
-    assert "移动" in said, "没告诉用户怎么补救"
+    # 2026-09-28 铁律 12：原先还要求带「请明言AI 把它们移动…」那条补救的下一步，删了；
+    # 事实（几张没归单、这一次没参与）照钉
+    assert "请" not in said and "再跑一次" not in said
 
 
 def test_describe_inputs_says_what_is_missing(conn) -> None:

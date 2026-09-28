@@ -167,6 +167,8 @@ def test_missing_advised_fields_are_listed_by_name(conn):
     text = spec.advice_text()
     assert "合同编号" in text and "项目名称" in text
     assert str(len(missing)) in text
+    # 2026-09-28 铁律 12：只列空着的是哪几项，不接「不填也能生成…填了更完整」那半句说明
+    assert "不填也能生成" not in text and "填了更完整" not in text
 
 
 def test_advised_fields_do_not_block_generating(conn):

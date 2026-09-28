@@ -553,7 +553,8 @@ def test_com_available_without_pywin32(monkeypatch):
     ok, why = ComChannel(_com_cfg()).available()
     assert ok is False
     assert_human_chinese(why)
-    assert "pywin32" in why and "pip install pywin32" in why
+    # 2026-09-28 铁律 12：只说缺什么（pywin32），不接「pip install pywin32」那句下一步
+    assert "pywin32" in why and "pip install" not in why
 
 
 def test_com_available_when_progid_not_registered(monkeypatch):
@@ -833,7 +834,7 @@ def test_null_channel_raises_chinese_on_both_directions(tmp_path):
         with pytest.raises(DwgChannelError) as e:
             call(str(tmp_path / "a"), str(tmp_path / "b"))
         assert_human_chinese(str(e.value))
-        assert "设置页" in str(e.value)
+        assert "CAD 通道" in str(e.value) and "设置页" not in str(e.value)
 
 
 def test_all_channels_share_the_interface():

@@ -39,8 +39,8 @@ def dismiss_findings(conn: sqlite3.Connection, ids: list[int]) -> str:
             (r["rule_id"], r["where_text"], r["rule_id"], r["where_text"]))
     conn.commit()
     kinds = sorted({_SEVERITY_ZH.get(r["severity"], r["severity"]) for r in rows})
-    return (f"已忽略 {len(rows)} 条{'、'.join(kinds)}。"
-            "以后重跑核对它们也不再列出来；核对页右上角「···」里勾「看已忽略的发现」随时能找回。")
+    # 2026-09-28 铁律 12：只说做成了什么；「以后重跑…」「在哪儿找回」是说明与指路，删
+    return f"已忽略 {len(rows)} 条{'、'.join(kinds)}。"
 
 
 def restore_findings(conn: sqlite3.Connection, ids: list[int]) -> str:
@@ -55,7 +55,7 @@ def restore_findings(conn: sqlite3.Connection, ids: list[int]) -> str:
         conn.execute("DELETE FROM check_dismissals WHERE rule_id = ? AND where_text = ?",
                      (r["rule_id"], r["where_text"]))
     conn.commit()
-    return f"已恢复 {len(rows)} 条发现的显示（同样的发现下次核对也会正常列出）。"
+    return f"已恢复 {len(rows)} 条发现的显示。"
 
 
 def apply_dismissals(conn: sqlite3.Connection, run_id: int) -> int:

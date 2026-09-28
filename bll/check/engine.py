@@ -180,5 +180,5 @@ def highlights(findings, *, limit: int = 4, example_chars: int = 40,
         out.append(f"{head}（例：{'，'.join(bits)}）" if bits else head)
     left = len(groups) - len(out)
     if left > 0:
-        out.append(f"另有 {left} 类没列出来，见下面的发现表")
+        out.append(f"另有 {left} 类没列出来")        # 2026-09-28：发现表早没了，指路删
     return out

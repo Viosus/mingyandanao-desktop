@@ -62,7 +62,8 @@ def llm_available(cfg: dict | None = None, *, rules_cfg: dict | None = None) -> 
             import sys
 
             print(f"[availability] llm.yaml 读不出来: {exc!r}", file=sys.stderr, flush=True)
-            return False, "模型配置读不出来（llm.yaml 打不开或格式不对），可到设置页「账号与权限」刷新配置"
+            # 2026-09-28 铁律 12：原因照说，「可到设置页…刷新配置」这个下一步删
+            return False, "模型配置读不出来（llm.yaml 打不开或格式不对）"
     if cfg.get("mock"):
         return False, "模型是演示（mock）模式"
     base_url, model, api_key, _timeout = llm_client._pick_backend(cfg, False)   # noqa: SLF001 - 字段名只认它那一份

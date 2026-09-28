@@ -246,7 +246,10 @@ def test_unknown_pickup_wording_is_not_guessed_but_reported(conn):
     spec = load_form_spec("contract", conn=conn, order_id=oid)
     fld = next(f for f in spec.all_fields() if f.key == "delivery_mode")
     assert fld.value == "" and not fld.prefilled
-    assert "厂内交货" in fld.missing_reason and "没替你猜" in fld.missing_reason
+    assert "厂内交货" in fld.missing_reason and "对不上这里的选项" in fld.missing_reason
+    # 2026-09-28 铁律 12：原先还接「没替你猜；请自己选一项（或在 config/forms.yaml …）」，
+    # 那是下一步，删；原词与「对不上」这件事照钉
+    assert "请" not in fld.missing_reason
 
 
 def test_delivery_mode_table_lives_in_config_not_in_code():

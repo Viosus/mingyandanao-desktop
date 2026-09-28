@@ -295,7 +295,8 @@ def test_excel_xls_is_readonly_with_reason(win) -> None:
         pytest.skip("样例 xls 不在本机")
     page.open_path(str(sample))
     assert not page._editable                         # noqa: SLF001
-    assert "另存为" in page._hint.text()               # noqa: SLF001
+    # 2026-09-28 铁律 12：只说「只能看」，「另存为 .xlsx 再打开」那句下一步删了
+    assert "只能看" in page._hint.text() and "另存为" not in page._hint.text()  # noqa: SLF001
 
 
 def test_excel_tools_are_graded() -> None:

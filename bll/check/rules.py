@@ -81,7 +81,8 @@ def _info(rule_id: str, message: str, *, where: str = "", src=None) -> CheckFind
 
 
 def _missing_param(rule_id: str, key: str) -> CheckFinding:
-    return _info(rule_id, f"规则参数「{key}」未配置，此项无法核对，请补全 config/check_rules.yaml",
+    # 2026-09-28 铁律 12：只说哪个参数没配、核不了；「请补全…」删（出处那一格仍写着 yaml）
+    return _info(rule_id, f"规则参数「{key}」未配置，此项无法核对。",
                  where="config/check_rules.yaml")
 
 
@@ -341,7 +342,8 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                     tail += f"合计 {area:.2f}㎡"
                 if money is not None:
                     tail += f"、按料单单价算 {money:.2f} 元"
-                tail += "。请确认是不是同一批玻璃写了两遍。"
+                # 2026-09-28 铁律 12：说到多出来多少就停；「请确认是不是…写了两遍」是下一步，删
+                tail += "。"
                 findings.append(_finding(
                     rule_id, params,
                     f"{label}在这份料单里出现了 {len(hits)} 次（{where_txt}），{why}{tail}",
@@ -469,7 +471,8 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
             rule_id,
             f"附加计费行核不了：合同上有 {len(c.extra_rows)} 行按米/按个计费的"
             f"（{names}），料单是按片记的、没有「米」「个」这两种量。"
-            "金额已经算进合计自洽那一步，但数量本身要人工确认。",
+            # 2026-09-28 铁律 12：只说数量没核这件事；「要人工确认」是下一步，删
+            "金额已经算进合计自洽那一步，但数量本身没有核。",
             where=where_c, src=c))
 
     # 二、合同金额自洽：Σ价档金额 + Σ附加金额 == 合计
@@ -676,7 +679,8 @@ def check_incoming_material(ctx: CheckContext, params: dict) -> list[CheckFindin
         try:
             compiled.append(re.compile(p))
         except re.error:
-            return [_info(rule_id, f"trigger_patterns 里的正则写法有误：{p}，此项无法核对，请修正配置",
+            # 2026-09-28 铁律 12：「请修正配置」删，只说哪条写错、核不了
+            return [_info(rule_id, f"trigger_patterns 里的正则写法有误：{p}，此项无法核对。",
                           where="config/check_rules.yaml")]
     findings: list[CheckFinding] = []
     for ts in ctx.task_sheets:
@@ -688,7 +692,8 @@ def check_incoming_material(ctx: CheckContext, params: dict) -> list[CheckFindin
         if bad:
             findings.append(_finding(
                 rule_id, params,
-                f"备注提到「{hit}」（玻璃由客户提供），但工艺流程仍含「{'、'.join(bad)}」，请确认是否应去掉",
+                # 2026-09-28 铁律 12：「请确认是否应去掉」删，只说两处的矛盾
+                f"备注提到「{hit}」（玻璃由客户提供），但工艺流程仍含「{'、'.join(bad)}」。",
                 expected=f"流程不含 {'、'.join(forbidden)}",
                 actual=f"流程为 {'、'.join(ts.process_flow)}",
                 where=_ts_where(ts), src=ts))
@@ -721,8 +726,9 @@ def check_drawing_ref(ctx: CheckContext, params: dict) -> list[CheckFinding]:
     if scoped is None:
         return [_missing_param(rule_id, "scope")]
     if not scoped:
+        # 2026-09-28 铁律 12：「如需…把规则的 scope 改为 all」是教人改配置，删
         return [_info(rule_id, "所提供料单与任务单关联不上（楼层编号在料单玻璃编号里都找不到），"
-                               "图号引用未核对；如需不看关联全部核对，把规则的 scope 改为 all")]
+                               "图号引用未核对")]
     refs: list[tuple[str, str]] = []
     for ts in scoped:
         for ln in ts.lines:
@@ -765,8 +771,8 @@ def check_drawing_crossref(ctx: CheckContext, params: dict) -> list[CheckFinding
     """
     rule_id = "drawing-crossref"
     if not ctx.drawings:
-        return [_info(rule_id, "没有图纸参与本次核对，图号对不上号这半边查不了"
-                               "（把 DWG/DXF 图纸导入或放进客户资料源后重跑）")]
+        # 2026-09-28 铁律 12：「（把图纸导入…后重跑）」是下一步，删
+        return [_info(rule_id, "没有图纸参与本次核对，图号对不上号这半边查不了")]
     if not ctx.material_lists:
         return [_info(rule_id, "料单未提供，图纸上的图号没有可比对的对象")]
 
@@ -826,8 +832,9 @@ def check_qty_reconcile(ctx: CheckContext, params: dict) -> list[CheckFinding]:
     if scoped is None:
         return [_missing_param(rule_id, "scope")]
     if not scoped:
+        # 2026-09-28 铁律 12：「如需…把规则的 scope 改为 all」是教人改配置，删
         return [_info(rule_id, "所提供料单与任务单关联不上（楼层编号在料单玻璃编号里都找不到），"
-                               "片数未对账；如需不看关联全部对账，把规则的 scope 改为 all")]
+                               "片数未对账")]
     m_qty = sum(ln.qty for ml in ctx.material_lists for sheet in ml.sheets
                 for ln in sheet.lines if ln.qty is not None)
     t_qty = sum(ln.qty for ts in scoped for ln in ts.lines if ln.qty is not None)
@@ -837,7 +844,8 @@ def check_qty_reconcile(ctx: CheckContext, params: dict) -> list[CheckFinding]:
         return [_finding(
             rule_id, params,
             f"片数对不上：料单合计 {m_qty} 片，关联任务单合计 {t_qty} 片"
-            f"（分批下单时两侧不等属正常，请人工确认）",
+            # 2026-09-28 铁律 12：原因留，「请人工确认」删
+            f"（分批下单时两侧不等属正常）",
             expected=f"{m_qty}", actual=f"{t_qty}",
             where="料单 × 关联任务单 汇总")]
     return []

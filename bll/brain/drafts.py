@@ -26,7 +26,8 @@
    id 的联系人按内容认回 id，不删了重建）；认不了（没落地，或联系人被别处改过而人之后又改了联系人）
    返回 None，页面照旧走冲突那条路。
 
-文案照手机端：「客户名称不能为空」「有联系人没填姓名，请补上或删掉那一行」；
+文案照手机端：「客户名称不能为空」「有联系人没填姓名」（手机端原文后半句「请补上或删掉那一行」
+是下一步，2026-09-28 铁律 12 删）；
 整行全空的联系人静默丢掉（手机端同口径：点了「添加联系人」又没填，不该拦着人保存）。
 """
 
@@ -38,7 +39,7 @@ from typing import Any, Dict, List, Optional
 from bll.brain.models import Contact, Customer
 
 NAME_REQUIRED = "客户名称不能为空"
-CONTACT_NAME_REQUIRED = "有联系人没填姓名，请补上或删掉那一行"
+CONTACT_NAME_REQUIRED = "有联系人没填姓名"
 
 #: 客户上的自由文本字段（草稿属性名 = 服务器键名）
 _TEXT_FIELDS = ("short_name", "staff_size_text", "industry", "source_channel", "tax_no",

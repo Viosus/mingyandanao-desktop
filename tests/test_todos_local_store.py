@@ -161,7 +161,7 @@ def test_the_isolation_fixture_keeps_the_real_data_root_untouched() -> None:
 
 def test_a_bad_file_that_could_not_be_moved_is_never_overwritten(monkeypatch) -> None:
     """0.9.0 放行审（复核那一轮）：挪 .bak 失败时原先照写，一加待办就把读不出来的旧文件整份盖没，
-    提示却还说「它还留在…」。现在挪不走就不许写它，说清楚怎么办；人把它挪走之后照常能记。"""
+    提示却还说「它还留在…」。现在挪不走就不许写它并说清为什么；人把它挪走之后照常能记。"""
     raw = json.dumps({"items": [{"key": "manual:old", "title": "另存成 ANSI 的旧待办"}]},
                      ensure_ascii=False).encode("gbk")
     _file().write_bytes(raw)
@@ -176,7 +176,9 @@ def test_a_bad_file_that_could_not_be_moved_is_never_overwritten(monkeypatch) ->
     assert local_store.load() == [] and "还留在" in local_store.last_note()
     local_store.add("新记的")
     assert _file().read_bytes() == raw                                 # 一个字节没被盖掉
-    assert "没写进去" in local_store.last_note() and "挪走或删掉" in local_store.last_note()
+    # 2026-09-28 铁律 12：只说没写进去、为什么、后果，不接「把那个文件挪走或删掉…」那条下一步
+    assert "没写进去" in local_store.last_note() and "读不出来又没能另存" in local_store.last_note()
+    assert "挪走或删掉" not in local_store.last_note()
 
     _file().unlink()                                                  # 人照提示把它挪走了
     item = local_store.add("挪走之后")

@@ -125,12 +125,14 @@ def test_materialize_never_falls_back_to_an_unverified_local_copy(conn, tmp_path
     assert "本机那份" not in note
 
 
-def test_materialize_without_any_body_points_to_reimport_not_to_a_settings_control(conn):
-    """本机没有、云端没有：说人话并指去「重新导入」——原先指向一个不存在的设置页控件。"""
+def test_materialize_without_any_body_says_why_not_where_to_go(conn):
+    """本机没有、云端没有：只说原因（没上云、本机也找不到、记录里写的路径），不接下一步（铁律 12）；
+    原先指向一个不存在的设置页控件。"""
     fid = _row(conn, src="D:/别的机器/没了.xls")
     path, note = blobs.materialize(conn, {"id": fid})
     assert path == "" and "还没上云" in note and "本机也找不到" in note
-    assert "重新导入" in note and "文件来源目录" not in note
+    assert "D:/别的机器/没了.xls" in note
+    assert "重新导入" not in note and "文件来源目录" not in note
 
 
 # ================================================================ 各页：入口与读取都不再走本机盘

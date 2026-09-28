@@ -71,7 +71,7 @@ def validate_llm_yaml(text: str) -> tuple[dict | None, str]:
         if not _host_allowed(base):
             return None, (f"{section} 段的服务地址不在授权名单里"
                           "（只允许 DeepSeek 与阿里 dashscope 官方 https 地址），"
-                          "整份配置已拒收——请联系管理员核对服务器上的配置。")
+                          "整份配置已拒收。")
         if not str(seg.get("model") or ""):
             return None, f"{section} 段没写模型名，已拒收。"
     return cfg, ""
@@ -96,7 +96,7 @@ def connect_model_service(username: str, password: str,
     ok, said, cfg_dict, backed = fetch_private_file(
         username, password, remote_path=_FETCH_PATH, target_name="llm.yaml",
         validator=validate_llm_yaml, what="模型配置",
-        missing_hint="服务器上还没有放模型配置文件，请联系管理员。",
+        missing_hint="服务器上还没有放模型配置文件。",
         transport=transport)
     if not ok:
         return False, said
