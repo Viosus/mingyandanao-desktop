@@ -163,6 +163,22 @@ def _machine(line: _Line, plant: dict, eq_key: str, long_: float | None, short: 
     return fine
 
 
+def _either(line: _Line, plant: dict, eq_keys, long_, short, what: str) -> None:
+    """几台设备任一台能做就行（异形：CNC 或水刀；钻铣：CNC 或钻孔机）。
+
+    都做不了时：**只要有一台还判断不了，整体就是判断不了**，不是外协（2026-09-28 复核：CNC 超了、水刀的参数
+    还没填，原先整行判「需外协」，连「水刀：最大长边还没填」都被当成外协的理由）。"""
+    probes = [_Line() for _ in eq_keys]
+    if any(_machine(p, plant, k, long_, short) for p, k in zip(probes, eq_keys)):
+        return
+    status = UNKNOWN if any(p.status == UNKNOWN for p in probes) else OUTSOURCE
+    for p in probes:
+        for r in p.reasons:
+            line.mark(status, f"{what}：{r}")
+        for need in p.needs:
+            line.mark(UNKNOWN, "", need)
+
+
 def _switch(line: _Line, plant: dict, eq_key: str, key: str, what: str) -> None:
     value, p = _param(plant, eq_key, key)
     got = _yes(value)
@@ -211,7 +227,9 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
     for p in spec.panes:
         lo, hi = _num(cut_min), _num(cut_max)
         if (lo is not None and p.thickness_mm < lo) or (hi is not None and p.thickness_mm > hi):
-            line.mark(OUTSOURCE, f"自动切割机：{_fmt(p.thickness_mm)}mm 超出能切的厚度")
+            # 要确认、不判外协：工艺文档写的是切割机「一般 3-22mm」，又把 22、25 列为在用的原片厚度
+            line.mark(CONFIRM, f"自动切割机：{_fmt(p.thickness_mm)}mm 超出一般能切的厚度"
+                               f"（{_fmt(lo) if lo is not None else '?'}–{_fmt(hi) if hi is not None else '?'}mm）")
     _machine(line, plant, "edging", long_, short)
 
     bent = any(p.bend for p in spec.panes)
@@ -256,27 +274,9 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
             _switch(line, plant, "insulating_line", "bent_ok", "弯玻璃中空")
 
     if shape:
-        ok_cnc = _machine(_Line(), plant, "cnc", long_, short)
-        ok_jet = _machine(_Line(), plant, "waterjet", long_, short)
-        if not (ok_cnc or ok_jet):
-            probe = _Line()
-            _machine(probe, plant, "cnc", long_, short)
-            _machine(probe, plant, "waterjet", long_, short)
-            for r in probe.reasons:
-                line.mark(probe.status, f"异形：{r}")
-            for need in probe.needs:
-                line.mark(UNKNOWN, "", need)
+        _either(line, plant, ("cnc", "waterjet"), long_, short, "异形")
     if drill:
-        ok_cnc = _machine(_Line(), plant, "cnc", long_, short)
-        ok_drill = _machine(_Line(), plant, "drilling", long_, short)
-        if not (ok_cnc or ok_drill):
-            probe = _Line()
-            _machine(probe, plant, "cnc", long_, short)
-            _machine(probe, plant, "drilling", long_, short)
-            for r in probe.reasons:
-                line.mark(probe.status, f"钻铣：{r}")
-            for need in probe.needs:
-                line.mark(UNKNOWN, "", need)
+        _either(line, plant, ("cnc", "drilling"), long_, short, "钻铣")
 
     if coat_after_temper and spec.has_coating:
         coating = (plant or {}).get("coating") or {}

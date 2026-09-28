@@ -78,6 +78,8 @@ class InboxResult:
             bits.append(f"没收到 {t.missing}")
         if t.conflict:
             bits.append(f"有冲突 {t.conflict}")
+        if t.pending:
+            bits.append(f"待定 {t.pending}")
         if t.not_needed:
             bits.append(f"不用问 {t.not_needed}")
         text = "、".join(bits)
@@ -170,7 +172,8 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     found = evidence.collect(data, settings) + list(model_evidence or [])
     found += infer.infer(data, found, settings, plant)
     ans = answers_mod.load(conn, order_id)
-    result.items = checklist.resolve(specs, found, ans, settings.get("synonyms") or {})
+    result.items = checklist.resolve(specs, found, ans, settings.get("synonyms") or {},
+                                     settings.get("negations") or {})
     result.tally = checklist.tally(result.items)
     result.capability = _judge(data, result.items, plant)
     if result.capability is None:
@@ -182,7 +185,8 @@ def _judge(data, items: list, plant: dict):
     """工厂能不能做：料单逐行 + 整单的异形 / 钻铣 + 加工要求里有没有「先钢化后镀膜」。"""
     from bll.inbox import capability
 
-    values = {r.spec.key: r.values for r in items}
+    # 只认有着落的（收到 / 人工 / 已确认）：原文「提到了打孔」只是可推断，不拿它去判钻铣设备
+    values = {r.spec.key: r.values for r in items if r.status in SETTLED}
     shape = "是（附图纸）" in values.get("shape", ())
     drill = "是（附图纸）" in values.get("cnc", ())
     texts = [str(c.get("requirements_text") or "") for c in data.contracts]
@@ -204,10 +208,18 @@ def _judge(data, items: list, plant: dict):
 _FP_CHUNK = 400
 
 
-def fingerprints(conn: sqlite3.Connection, order_ids) -> tuple[dict[int, str], dict[int, list]]:
+def _digest(value) -> str:
+    return hashlib.sha1(str(value if value is not None else "").encode("utf-8")).hexdigest()[:12]
+
+
+def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tuple[dict[int, str], dict[int, list]]:
     """资源页列着的那些单的指纹，外加每单的文件行（评估时不用再查一遍）。
 
-    指纹 = 这一单五路并集下每份文件的 (id, sha256) + 订单行的 `updated_at` + 收件箱人工答案的 `updated_at`。
+    指纹 = `evaluate` 读的**每一样**：五路并集下的文件（id、sha256、单据类型）、订单行、合同行（加工要求、
+    订货时间、需方、价表）、料单（表尾备注、行数与最大行号）、任务单（业务员、包装、备注、日期）、客户资料、
+    收件箱 / 合同 / 订单三种表单草稿的改动时间；`extra` 是调用方加的全局那一截（配置、模型能不能用）。
+    2026-09-28 复核：原先只有文件 + 订单改动时间 + 收件箱草稿，重新解析一份合同（加工要求从精磨改成粗磨）、
+    补了客户资料，卡片状态都不变，重启之后也还是旧的。
     """
     from bll.store import customer_overview
 
@@ -216,20 +228,56 @@ def fingerprints(conn: sqlite3.Connection, order_ids) -> tuple[dict[int, str], d
         return {}, {}
     files = customer_overview.order_file_marks(conn, ids)
     stamps: dict[int, list] = {oid: [] for oid in ids}
+
+    def put(oid, tag, *vals) -> None:
+        if oid is not None and int(oid) in stamps:
+            stamps[int(oid)].append((tag, _digest("|".join(str(v) for v in vals))))
+
     for start in range(0, len(ids), _FP_CHUNK):
         chunk = ids[start:start + _FP_CHUNK]
         holes = ",".join("?" * len(chunk))
-        for r in conn.execute(f"SELECT id, updated_at FROM orders WHERE id IN ({holes})", chunk):
-            stamps[int(r["id"])].append(("o", str(r["updated_at"] or "")))
-        for r in conn.execute(f"SELECT order_id, updated_at FROM form_drafts WHERE form_key = ?"
-                              f" AND order_id IN ({holes})", [answers_mod.FORM_KEY] + chunk):
-            stamps[int(r["order_id"])].append(("a", str(r["updated_at"] or "")))
+        for r in conn.execute(f"SELECT id, updated_at, customer, project_name, order_date FROM orders"
+                              f" WHERE id IN ({holes})", chunk):
+            put(r["id"], "o", r["updated_at"], r["customer"], r["project_name"], r["order_date"])
+        for r in conn.execute(f"SELECT order_id, form_key, updated_at FROM form_drafts"
+                              f" WHERE form_key IN (?, ?, ?) AND order_id IN ({holes})",
+                              [answers_mod.FORM_KEY, "order", "contract"] + chunk):
+            put(r["order_id"], "d", r["form_key"], r["updated_at"])
+        for r in conn.execute(f"SELECT order_id, id, file_id, customer, order_date, requirements_text,"
+                              f" price_rows_json FROM contracts WHERE order_id IN ({holes})", chunk):
+            put(r["order_id"], "c", r["id"], r["file_id"], r["customer"], r["order_date"],
+                r["requirements_text"], r["price_rows_json"])
+        for r in conn.execute(f"SELECT ml.order_id AS oid, ml.id AS id, ml.notes_json AS notes,"
+                              f" ml.project_name AS project, COUNT(l.id) AS n, MAX(l.id) AS last"
+                              f" FROM material_lists ml LEFT JOIN material_lines l ON l.material_list_id = ml.id"
+                              f" WHERE ml.order_id IN ({holes})"
+                              f" GROUP BY ml.order_id, ml.id, ml.notes_json, ml.project_name", chunk):
+            put(r["oid"], "m", r["id"], r["notes"], r["project"], r["n"], r["last"])
+        for r in conn.execute(f"SELECT order_id, id, salesman, packaging, remark_raw, customer, order_date"
+                              f" FROM task_sheets WHERE order_id IN ({holes})", chunk):
+            put(r["order_id"], "t", r["id"], r["salesman"], r["packaging"], r["remark_raw"],
+                r["customer"], r["order_date"])
+        for r in conn.execute(f"SELECT o.id AS oid, c.updated_at AS at, c.phone AS phone, c.mobile AS mobile,"
+                              f" c.address AS address, c.tax_no AS tax, c.salesman AS salesman"
+                              f" FROM orders o JOIN customers c ON c.name = o.customer WHERE o.id IN ({holes})",
+                              chunk):
+            put(r["oid"], "u", r["at"], r["phone"], r["mobile"], r["address"], r["tax"], r["salesman"])
     out: dict[int, str] = {}
     for oid in ids:
-        payload = {"f": [(int(f["id"]), str(f.get("sha256") or "")) for f in files.get(oid, [])],
-                   "s": sorted(stamps.get(oid, []))}
+        payload = {"f": [(int(f["id"]), str(f.get("sha256") or ""), str(f.get("doc_kind") or ""))
+                         for f in files.get(oid, [])],
+                   "s": sorted(stamps.get(oid, [])), "x": extra}
         out[oid] = hashlib.sha1(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
     return out, files
+
+
+def global_tag(settings: dict, plant: dict, ai_ready: bool) -> str:
+    """指纹里全局的那一截：清单 / 能力配置改了、模型从不能用变成能用了（登录之后），都该让每一单重算一遍。"""
+    try:
+        text = json.dumps([settings, plant], ensure_ascii=False, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        text = ""
+    return f"{_digest(text)}|{'ai' if ai_ready else 'noai'}"
 
 
 __all__ = ["InboxResult", "evaluate", "fingerprints", "LEVEL_BUSY", "LEVEL_MISSING", "LEVEL_CONFLICT",

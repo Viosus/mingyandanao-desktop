@@ -79,6 +79,7 @@ class Evidence:
     off_option: bool = False           # 单选题归不上问卷选项
     norm: str = ""                     # 归一值（比冲突用；空 = 用 value 归一）
     aspect: str = ""                   # 同一项的哪个侧面（铝条：宽度 / 类型）；不同侧面之间不比冲突
+    needs: tuple = ()                  # 只收到一半时缺哪几个侧面：((侧面, 名字)…)；都补上了才算收齐
 
 
 @dataclass
@@ -128,8 +129,17 @@ def norm_text(text: str) -> str:
     return s.strip("。，,.;；:：、")
 
 
-def match_option(spec: ItemSpec, raw: str, synonyms: dict) -> str:
-    """单选题：原文 → 问卷选项。先整格比，再找原文里包含的最长那个词；归不上返回空串。"""
+#: 一格值里带着否定（「不充氩气」「返利：无」「不需要钻孔」「无需均质」）。先剥掉「是否」——那是问法不是否定
+_NEG_IN_VALUE = re.compile(r"不|无|非|未|没有|否")
+
+
+def match_option(spec: ItemSpec, raw: str, synonyms: dict, negations: dict | None = None) -> str:
+    """单选题：原文 → 问卷选项。先整格比；再看带没带否定（带了就是这一项的否定选项，`negations`）；
+    最后找原文里包含的最长那个词。归不上返回空串。
+
+    否定那一步是 2026-09-28 复核补的：只按「最长包含」认，「不充氩气」里最长的词是「充氩气」→ 氩气，
+    「返利：无」→ 是（提供价格），一个明明白白的「否」被记成「是」——比没收到糟得多。
+    """
     text = norm_text(raw)
     if not text:
         return ""
@@ -142,6 +152,9 @@ def match_option(spec: ItemSpec, raw: str, synonyms: dict) -> str:
     for word, opt in table:
         if word and text == word:
             return opt
+    neg = (negations or {}).get(spec.key)
+    if neg and _NEG_IN_VALUE.search(text.replace("是否", "")):
+        return str(neg)
     best = ("", "")
     for word, opt in table:
         if word and word in text and len(word) > len(best[0]):
@@ -149,11 +162,11 @@ def match_option(spec: ItemSpec, raw: str, synonyms: dict) -> str:
     return best[1]
 
 
-def evidence_norm(spec: ItemSpec, ev: Evidence, synonyms: dict) -> str:
+def evidence_norm(spec: ItemSpec, ev: Evidence, synonyms: dict, negations: dict | None = None) -> str:
     if ev.norm:
         return ev.norm
     if spec.kind == "choice":
-        opt = match_option(spec, ev.value, synonyms)
+        opt = match_option(spec, ev.value, synonyms, negations)
         if opt:
             return opt
     return norm_text(ev.value)
@@ -192,7 +205,8 @@ def _conflicts(spec: ItemSpec, evs: list[Evidence], norms: dict[int, str]) -> bo
     return False
 
 
-def _display(spec: ItemSpec, evs: list[Evidence], synonyms: dict | None = None) -> str:
+def _display(spec: ItemSpec, evs: list[Evidence], synonyms: dict | None = None,
+             negations: dict | None = None) -> str:
     """把几条证据的值收成一句：同一个意思只写一次（按归一值去重，留第一次的原文写法）；
     multi 项按配置分组的把行数加起来写「全钢（3 行）」，整单口径的不写行数。"""
     order: list[str] = []
@@ -203,7 +217,7 @@ def _display(spec: ItemSpec, evs: list[Evidence], synonyms: dict | None = None) 
         text = str(ev.value or "").strip()
         if not text:
             continue
-        norm = evidence_norm(spec, ev, synonyms or {})
+        norm = evidence_norm(spec, ev, synonyms or {}, negations)
         if spec.kind == "choice" and norm in spec.options:
             text = norm                     # 单选题写问卷上的选项名，原文碎词进出处与原文片段
         key = f"{ev.aspect}|{norm}"
@@ -239,16 +253,25 @@ def _condition(spec: ItemSpec, done: dict[str, ItemResult]) -> tuple[str, str]:
             return NOT_NEEDED, f"「{label}」这一单不用问，这一项跟着不用问"
         if dep.status in (MISSING, PENDING) or not dep.values:
             return PENDING, f"先要知道「{label}」"
+        # 下面三种都**不许判「不用问」**（2026-09-28 复核）：那会把要问的项悄悄藏掉，卡片还可能说「齐了」
+        if dep.status == INFERRED:
+            return PENDING, f"先要确认「{label}」"
+        off = [v for v in dep.values if dep.spec.kind == "choice" and v not in dep.spec.options]
+        if off:
+            return PENDING, f"「{label}」写的是「{'、'.join(off)}」，对不上问卷选项，要先确认"
         hit = [v for v in dep.values if v in wanted]
         if not hit:
+            if dep.status == PARTIAL:
+                return PENDING, f"「{label}」还有几行没读出，要先知道"
             got = "、".join(dep.values)
             return NOT_NEEDED, f"「{label}」是{got}，不用问"
     return "", ""
 
 
 def resolve(specs: list[ItemSpec], evidences: list[Evidence], answers: dict,
-            synonyms: dict | None = None) -> list[ItemResult]:
-    """按题号逐项判定。`answers` = `answers.load()` 的结果（{键: {"mode", "value", ...}}）。"""
+            synonyms: dict | None = None, negations: dict | None = None) -> list[ItemResult]:
+    """按题号逐项判定。`answers` = `answers.load()` 的结果（{键: {"mode", "value", ...}}）。
+    `negations`：带否定的值归到哪个选项（inbox.yaml 的 `negations`）。"""
     synonyms = synonyms or {}
     by_key: dict[str, list[Evidence]] = {}
     for ev in evidences:
@@ -257,14 +280,23 @@ def resolve(specs: list[ItemSpec], evidences: list[Evidence], answers: dict,
     out: list[ItemResult] = []
     for spec in specs:
         res = _resolve_one(spec, by_key.get(spec.key, []), answers.get(spec.key) or {},
-                           synonyms, done)
+                           synonyms, done, negations or {})
         done[spec.key] = res
         out.append(res)
     return out
 
 
+_LINES_RE = re.compile(r"（\d+ 行）")
+
+
+def _same_shown(a: str, b: str) -> bool:
+    """确认时看到的值与现在的值是不是同一个意思：行数不算（同一种配置又来了一行，「否（2 行）」变成
+    「否（3 行）」，值没变，确认不该失效）。"""
+    return _LINES_RE.sub("", str(a or "")).strip() == _LINES_RE.sub("", str(b or "")).strip()
+
+
 def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: dict,
-                 done: dict[str, ItemResult]) -> ItemResult:
+                 done: dict[str, ItemResult], negations: dict | None = None) -> ItemResult:
     gate, why = _condition(spec, done)
     mode = str(answer.get("mode") or "")
     answered = str(answer.get("value") or "").strip()
@@ -278,41 +310,60 @@ def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: di
     rules = [e for e in evs if e.kind == INFERRED and not e.fallback]
     fallback = [e for e in evs if e.kind == INFERRED and e.fallback]
     used = strong + rules if (strong or rules) else fallback
-    norms = {id(e): evidence_norm(spec, e, synonyms) for e in used}
+    norms = {id(e): evidence_norm(spec, e, synonyms, negations) for e in used}
     values = tuple(dict.fromkeys(v for v in (norms[id(e)] for e in used if not e.partial) if v))
+
+    def show(evs_: list[Evidence]) -> str:
+        return _display(spec, evs_, synonyms, negations)
 
     if gate:
         # 不问的项也把手上的证据留着给人看，但不算缺、不算冲突
-        return ItemResult(spec, gate, _display(spec, used, synonyms), used, why, values)
+        return ItemResult(spec, gate, show(used), used, why, values)
     if not used:
         return ItemResult(spec, MISSING, "", [], "", ())
     if len(used) > 1 and _conflicts(spec, used, norms):
-        return ItemResult(spec, CONFLICT, _display(spec, used, synonyms), used, "", values)
+        return ItemResult(spec, CONFLICT, show(used), used, "", values)
     if any(e.kind == MANUAL for e in used):
-        return ItemResult(spec, MANUAL, _display(spec, [e for e in used if e.kind == MANUAL], synonyms),
-                          used, "", values)
+        return ItemResult(spec, MANUAL, show([e for e in used if e.kind == MANUAL]), used, "", values)
     if strong:
         whole = [e for e in strong if not e.partial]
-        loose = [e for e in strong if e.partial and not _covered(e, whole)]
+        loose: list[Evidence] = []
+        notes: list[str] = []
+        covered: set[int] = set()
+        for e in strong:
+            if not e.partial:
+                continue
+            if e.needs:
+                # 缺的是这一项的哪几个侧面（写了双银 Low-E，膜系号、膜面各算各的）
+                remaining = [lbl for aspect, lbl in e.needs if not any(w.aspect == aspect for w in whole)]
+                if remaining:
+                    loose.append(e)
+                    notes.append("、".join(remaining) + "没写")
+                else:
+                    covered.add(id(e))
+            elif _covered(e, whole):
+                covered.add(id(e))
+            else:
+                loose.append(e)
+                notes.append(e.partial)
         if loose:
-            miss = "；".join(dict.fromkeys(e.partial for e in loose))
-            shown = _display(spec, [e for e in used if not (e.partial and _covered(e, whole))], synonyms)
-            return ItemResult(spec, PARTIAL, shown, used, miss, values)
-        # 半截的都被盖住了：只写完整的（半截那几条还在 evidences 里，悬停看得到）
-        shown = _display(spec, [e for e in used if not e.partial], synonyms)
+            shown = show([e for e in used if not (e.partial and id(e) in covered and not e.needs)])
+            return ItemResult(spec, PARTIAL, shown, used, "；".join(dict.fromkeys(notes)), values)
+        # 半截的都被盖住了：只写完整的，外加「缺的侧面都补上了」的那几条（它们带着自己那一格的值）
+        shown = show([e for e in used if not e.partial or e.needs])
         return ItemResult(spec, RECEIVED, shown, used, "", values)
-    shown = _display(spec, used, synonyms)
-    if mode == "confirm" and str(answer.get("value") or "") == shown:
+    shown = show(used)
+    if mode == "confirm" and _same_shown(str(answer.get("value") or ""), shown):
         return ItemResult(spec, CONFIRMED, shown, used, _answer_source(answer), values)
     return ItemResult(spec, INFERRED, shown, used, "", values)
 
 
 def _covered(partial: Evidence, whole: list[Evidence]) -> bool:
-    """只收到一半的这一条，是不是已经被完整的盖住了：整单口径的原文专门说过这一项（「国产1.52SGP」
+    """只收到一半的这一条，是不是已经被完整的盖住了：整单口径的原文专门说过**这一侧面**（「国产1.52SGP」
     盖住配置里只写的「SGP」），或同一组配置里有完整的同一侧面。**别的玻璃组里的完整值盖不住它**——
     中空那几行写了全钢，不等于夹层那一行也写了。"""
     for w in whole:
-        if not w.scope:
+        if not w.scope and (not w.aspect or not partial.aspect or w.aspect == partial.aspect):
             return True
         if w.aspect == partial.aspect and (not partial.scope or w.scope == partial.scope):
             return True
@@ -334,7 +385,8 @@ class Tally:
     conflict: int = 0
     inferred: int = 0           # 可推断、还没确认
     settled: int = 0            # 收到 / 人工 / 已确认
-    not_needed: int = 0         # 不用问 + 待定
+    not_needed: int = 0         # 不用问
+    pending: int = 0            # 待定（先要知道 / 确认另一项）——**不叫「不用问」**：它们多半是要问的
     optional_missing: int = 0   # 非必答没收到
 
 
@@ -347,8 +399,10 @@ def tally(results: list[ItemResult]) -> Tally:
             t.conflict += 1
         elif r.status == INFERRED:
             t.inferred += 1
-        elif r.status in (NOT_NEEDED, PENDING):
+        elif r.status == NOT_NEEDED:
             t.not_needed += 1
+        elif r.status == PENDING:
+            t.pending += 1
         elif r.counts_as_missing:
             t.missing += 1
         else:

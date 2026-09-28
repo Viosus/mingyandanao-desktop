@@ -36,7 +36,7 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from bll.inbox import checklist, evidence, facts_store
-from bll.inbox.checklist import Evidence
+from bll.inbox.checklist import INFERRED, Evidence
 
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 _PARSED_KINDS = ("contract", "material_list", "task_sheet")
@@ -54,6 +54,7 @@ class FileFacts:
     dropped: list = field(default_factory=list)         # 被闸门丢掉的，每条一句
     note: str = ""
     ok: bool = False
+    retry: bool = False                                 # 没成是一时的（连不上 / 停止）：不记失败，下一轮再读
 
     def to_dict(self) -> dict:
         return {"items": self.items, "transcribed": self.transcribed, "dropped": self.dropped,
@@ -73,6 +74,9 @@ class ReadReport:
     failed: list = field(default_factory=list)          # 每条一句
     stopped: bool = False
     stored_where: set = field(default_factory=set)
+    left: int = 0                                       # 这一轮没轮到（份数上限 / 停了）的份数
+    retry: bool = False                                 # 有一时没成的：下一轮该再来
+    transient: list = field(default_factory=list)      # 一时的话（模型用不上、连不上、停了）：不存，只这一轮说
 
 
 # ---------------------------------------------------------------- 闸门
@@ -104,14 +108,51 @@ def own_values() -> list[str]:
         values = [company.value_of(k, prof) for k in _OWN_FIELDS]
     except Exception:  # noqa: BLE001 - 本厂资料读不出只是少一道拦截
         return []
-    return [_squash(v) for v in values if len(_squash(v)) >= 4]
+    return [b for b in (_bare(v) for v in values) if len(b) >= 4]
 
 
-def gate(raw_items, source_text: str, specs: list, *, own=()) -> tuple[list[dict], list[str]]:
-    """模型交回来的逐条过闸门。返回 (留下的, 丢掉的原因)。`own` = `own_values()`（测试可直接给）。"""
-    from bll.formats.ai_convert import is_placeholder, num_in_text
+def _bare(text: str) -> str:
+    """比「是不是本厂自己的」用：去空白与分隔符（账号有写成「5380 1201 …」「5380-1201-…」的）。"""
+    return re.sub(r"[\s\-－—_/·.]", "", unicodedata.normalize("NFKC", str(text or "")))
+
+
+#: 原文片段最多多长：提示词写的是 60 字，放宽一点；一整篇当片段，数字检查就形同虚设
+_QUOTE_MAX = 80
+#: 「是否…」这类项上，「无 / 没有 / 否」是真回答（否），不是占位话
+_NO_WORDS = {"无", "没有", "否", "不", "不需要", "不用"}
+_TOKEN_RE = re.compile(r"[一-鿿]+|[A-Za-z0-9]+(?:[.\-][A-Za-z0-9]+)*")
+
+
+def _value_in_quote(value: str, quote: str) -> bool:
+    """值里的每个词都在片段里（「赵六 13800000000」对「联系人：赵六 电话：13800000000」算在）。"""
+    q = _squash(quote)
+    tokens = _TOKEN_RE.findall(_squash(value))
+    return bool(tokens) and all(t in q for t in tokens)
+
+
+def _num_in_quote(n: str, squashed_quote: str, quote: str) -> bool:
+    """数字在片段里：按边界逐字出现（日期「2026.09.16」里的 16 算，「2016年」里的 16 不算），或 num_in_text。"""
+    from bll.formats.ai_convert import num_in_text
+
+    return bool(re.search(rf"(?<![0-9]){re.escape(n)}(?![0-9])", squashed_quote)) or num_in_text(n, quote)
+
+
+def gate(raw_items, source_text: str, specs: list, *, own=(), negations: dict | None = None
+         ) -> tuple[list[dict], list[str]]:
+    """模型交回来的逐条过闸门。返回 (留下的, 丢掉的原因)。`own` = `own_values()`（测试可直接给）。
+
+    2026-09-28 复核补的四道（原先只查了「片段在不在原文里」和「数字在不在片段里」）：
+    - 文字项的**值要落在片段里**：编一个「青岛某某建材有限公司」配一句「需方」，原先照收；
+    - 片段不许太长（`_QUOTE_MAX`）；
+    - 本厂自己的只看**值**（片段是「供方：本厂　需方：客户」这种并排的行时，看片段会把真客户扔掉）；
+    - 「是否」类的项上「无 / 没有 / 否」是真回答，收成那一项的否定选项，不当占位话丢。
+    """
+    from bll.formats.ai_convert import is_placeholder
+    from bll.inbox.evidence import norm_date
 
     labels = {s.key: s.label for s in specs}
+    kinds = {s.key: s.kind for s in specs}
+    negations = negations or {}
     src = _squash(source_text)
     own = [o for o in own if o]
     kept: list[dict] = []
@@ -126,18 +167,26 @@ def gate(raw_items, source_text: str, specs: list, *, own=()) -> tuple[list[dict
         if key not in labels:
             dropped.append(f"「{name}」不是清单上的项")
             continue
+        if value in _NO_WORDS and key in negations:
+            value = str(negations[key])
         if not value or is_placeholder(value):
             continue                                    # 占位话：等于没写，不算丢
-        if not quote or _squash(quote) not in src:
+        squashed_quote = _squash(quote)
+        if not quote or squashed_quote not in src:
             dropped.append(f"{name}「{value}」：给的原文片段在文件里找不到")
             continue
-        if key in _OWN_KEYS and any(o in _squash(value) or o in _squash(quote) for o in own):
+        if len(squashed_quote) > _QUOTE_MAX:
+            dropped.append(f"{name}「{value}」：给的原文片段太长（超过 {_QUOTE_MAX} 字）")
+            continue
+        if key in _OWN_KEYS and any(o in _bare(value) for o in own):
             dropped.append(f"{name}「{value}」：是本厂自己的，不是客户的")
             continue
-        # 数字在片段里逐字出现也算（同 ai_convert.check_numbers 的并集口径）：日期「2026.09.16」里的 16
-        # 前面紧挨着点，num_in_text 按小数的规矩认不出它（2026-09-28 真模型试跑被误拦）
-        squashed_quote = _squash(quote)
-        bad = [n for n in _NUM_RE.findall(value) if n not in squashed_quote and not num_in_text(n, quote)]
+        if kinds.get(key) != "choice":
+            same_day = key == "order_date" and norm_date(value) and norm_date(value) == norm_date(quote)
+            if not same_day and not _value_in_quote(value, quote):
+                dropped.append(f"{name}「{value}」：值不在给的原文片段里")
+                continue
+        bad = [n for n in _NUM_RE.findall(value) if not _num_in_quote(n, squashed_quote, quote)]
         if bad:
             dropped.append(f"{name}「{value}」：数字 {'、'.join(bad)} 不在原文片段里")
             continue
@@ -168,7 +217,10 @@ def _recent(f: dict, days: int, now: _dt.datetime) -> bool:
 
 def pending_files(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict, *,
                   include_old: bool = False, now: _dt.datetime | None = None) -> tuple[list[dict], int]:
-    """这一单还没读过的文件。返回 (要读的, 因为太老而没自动读的份数)。"""
+    """这一单还没读过的文件。返回 (要读的, 因为太老而没自动读的份数)。
+
+    读过的包括**读失败的**（失败也记一笔，`ok=False`）：失败的不在每次刷新时自动重读——截断、格式不对这种
+    重读多半还是一样，每次都读就是每次都花钱；要再试由人点「让 AI 读一遍」（`include_old=True`）。"""
     from bll import clock
 
     now = now or clock.now().replace(tzinfo=None)
@@ -177,15 +229,33 @@ def pending_files(conn: sqlite3.Connection, data: evidence.OrderData, settings: 
     todo: list[dict] = []
     old = 0
     for f in data.files:
-        if str(f.get("kind") or "").lower() in _SKIP_KINDS:
+        if is_drawing(f):
             continue
-        if facts_store.get(conn, str(f.get("sha256") or ""), ver) is not None:
+        got = facts_store.get(conn, fact_key(f), ver)
+        if got is not None and (got.get("ok") or not include_old):
             continue
         if not include_old and not _recent(f, days, now):
             old += 1
             continue
         todo.append(f)
     return todo, old
+
+
+def fact_key(f: dict) -> str:
+    """一份文件读后记录的键：内容指纹；没有指纹的行（有的插件行、取件网址行）用 `id-<文件 id>`。
+
+    2026-09-28 复核：空指纹时原先存不下也取不到，于是每轮都重新读一遍、读完照样扔掉，还算成「读了 1 份」。"""
+    sha = str(f.get("sha256") or "").strip()
+    return sha if sha else f"id-{f.get('id')}"
+
+
+def is_drawing(f: dict) -> bool:
+    """图纸不读：文件类型是 DWG / DXF，或单据类型是图纸，或名字 / 网址以 .dwg / .dxf 结尾
+    （若依同步来的图纸是取件网址行，`kind="url"`，只看类型会漏）。"""
+    if str(f.get("kind") or "").lower() in _SKIP_KINDS or str(f.get("doc_kind") or "") == "drawing":
+        return True
+    name = str(f.get("src_path") or "").split("?", 1)[0].lower()
+    return name.endswith(tuple(f".{k}" for k in _SKIP_KINDS))
 
 
 # ---------------------------------------------------------------- 读一份
@@ -199,14 +269,9 @@ def _structured_text(data: evidence.OrderData, f: dict) -> str:
             parts.append(f"加工要求：\n{c['requirements_text']}")
     for m in data.lists:
         if m.get("file_id") == fid:
-            import json
-
-            try:
-                notes = json.loads(m.get("notes_json") or "[]")
-            except ValueError:
-                notes = []
+            notes = evidence.note_lines(m.get("notes_json"))     # {工作表名: [备注…]}，两种形状都认
             if notes:
-                parts.append("表尾备注：\n" + "\n".join(str(n) for n in notes if n))
+                parts.append("表尾备注：\n" + "\n".join(notes))
     for s in data.sheets:
         if s.get("file_id") == fid and str(s.get("remark_raw") or "").strip():
             parts.append(f"任务单备注：\n{s['remark_raw']}")
@@ -285,8 +350,11 @@ def _prompt(text: str, specs: list, settings: dict) -> str:
             + f"\n\n原文：\n{text}\n\n{_TAIL}")
 
 
-def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict | None = None) -> tuple[list, str]:
-    """问一次模型。返回 (原样的 items, 没成时的说明)。"""
+def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict | None = None
+        ) -> tuple[list, str, bool]:
+    """问一次模型。返回 (原样的 items, 没成时的说明, 没成是不是一时的)。
+
+    一时的（连不上、按了停止）下一轮再读；截断、没按格式回答这种重读多半一样，记成失败、不自动重读。"""
     from bll.ai.llm_client import LlmError, chat, extract_json_object
 
     ai = settings.get("ai") or {}
@@ -298,33 +366,36 @@ def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict |
                       thinking=bool(ai.get("thinking", False)), should_stop=should_stop,
                       stream_cb=lambda _piece: None)
     except LlmError as exc:
-        return [], str(exc)
+        return [], str(exc), True
     if result.stopped:
-        return [], "已停下来了"
+        return [], "已停下来了", True
     if result.truncated:
-        return [], result.truncated_note
+        return [], result.truncated_note, False
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict) or not isinstance(obj.get("items"), list):
         print(f"[inbox] 模型输出不是约定的 JSON: {result.content[:200]!r}", file=sys.stderr, flush=True)
-        return [], "模型这次没有按格式回答"
-    return obj["items"], ""
+        return [], "模型这次没有按格式回答", False
+    return obj["items"], "", False
 
 
 def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs: list, settings: dict, *,
              should_stop=None, cfg: dict | None = None) -> FileFacts:
-    """读一份文件并过闸门（不存）。"""
+    """读一份文件并过闸门（不存）。`FileFacts.retry` 为真 = 这次没成是一时的（连不上 / 按了停止），别记成失败。"""
     text, transcribed, why = source_text(conn, data, f, should_stop=should_stop)
     if not text.strip():
         # 已解析文件没有正文可给（料单只有表体）不算没读成：零模型那一遍已经全看过了
         return FileFacts(ok=not why, note=why)
     limit = int((settings.get("ai") or {}).get("max_chars_per_file") or 12000)
     cut = text[:limit]
-    items, err = ask(cut, specs, settings, should_stop=should_stop, cfg=cfg)
+    items, err, retry = ask(cut, specs, settings, should_stop=should_stop, cfg=cfg)
     if err:
-        return FileFacts(ok=False, note=err, transcribed=transcribed)
-    kept, dropped = gate(items, cut, specs, own=own_values())
-    note = f"只读了前 {limit} 字" if len(text) > limit else ""
-    return FileFacts(items=kept, transcribed=transcribed, dropped=dropped, note=note, ok=True)
+        out = FileFacts(ok=False, note=err, transcribed=transcribed)
+        out.retry = retry
+        return out
+    kept, dropped = gate(items, cut, specs, own=own_values(), negations=settings.get("negations") or {})
+    notes = [n for n in (f"只读了前 {limit} 字，后面的没交给 AI" if len(text) > limit else "",
+                         why if transcribed else "") if n]
+    return FileFacts(items=kept, transcribed=transcribed, dropped=dropped, note="；".join(notes), ok=True)
 
 
 def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = None,
@@ -343,6 +414,7 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
         ok, why = availability.llm_available()
         if not ok:
             report.failed.append(f"AI 这次没读：{why}")
+            report.transient.append(f"AI 这次没读：{why}")
             return report
     data = evidence.load(conn, order_id, files=files)
     if data is None:
@@ -353,25 +425,36 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
     todo, report.skipped_old = pending_files(conn, data, settings, include_old=include_old)
     ver = int(settings.get("spec_version") or 1)
     limit = int(ai.get("max_files_per_pass") or 20)
-    for f in todo[:limit]:
+    report.left = max(0, len(todo) - limit)
+    for n_done, f in enumerate(todo[:limit]):
         if should_stop is not None and should_stop():
             report.stopped = True
+            report.left += len(todo[:limit]) - n_done
             break
         name = data.file_name(f.get("id"))
         facts = read_one(conn, data, f, specs, settings, should_stop=should_stop, cfg=cfg)
         if should_stop is not None and should_stop():
             report.stopped = True          # 停在半路的那一份不存（半截结果比没有更糟）
+            report.left += len(todo[:limit]) - n_done
             break
         if not facts.ok:
             report.failed.append(f"《{name}》：{facts.note}")
-            continue
-        where = facts_store.put(conn, str(f.get("sha256") or ""), facts.to_dict(),
+            if facts.retry:
+                report.retry = True        # 一时没成（连不上）：不记，下一轮再读
+                report.transient.append(f"《{name}》这次没读成：{facts.note}")
+                continue
+            # 记成「读失败」：不在每次刷新时自动重读（重读多半一样、每次都花钱），人点「让 AI 读一遍」再试
+        where = facts_store.put(conn, fact_key(f), facts.to_dict(),
                                 model=str(ai.get("model") or ""), spec_version=ver)
-        if where:
-            report.stored_where.add(where)
-        report.read += 1
-        if on_file is not None:
-            on_file(name)
+        if not where:
+            report.failed.append(f"《{name}》：AI 读到的内容没存下来")
+            report.retry = True
+            continue
+        report.stored_where.add(where)
+        if facts.ok:
+            report.read += 1
+            if on_file is not None:
+                on_file(name)
     return report
 
 
@@ -406,20 +489,40 @@ def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings:
     out: list[Evidence] = []
     notes: list[str] = []
     for f in data.files:
-        got = facts_store.get(conn, str(f.get("sha256") or ""), ver)
+        got = facts_store.get(conn, fact_key(f), ver)
         if got is None:
             continue
         facts = FileFacts.from_dict(got)
         name = data.file_name(f.get("id"))
-        tag = "（AI 读，模型抄录，需人工核对）" if facts.transcribed else "（AI 读）"
+        if not facts.ok:
+            notes.append(f"《{name}》AI 没读成：{facts.note}" if facts.note else f"《{name}》AI 没读成")
+            continue
         for it in facts.items:
             key = str(it.get("key") or "")
             if key in owned:
                 continue
             value = str(it.get("value") or "")
-            out.append(Evidence(key, value, source=f"《{name}》{tag}", aspect=aspect_of(key, value),
-                                quote=str(it.get("quote") or ""), file_id=f.get("id"), by_model=True))
+            base = dict(quote=str(it.get("quote") or ""), file_id=f.get("id"), by_model=True,
+                        aspect=aspect_of(key, value))
+            if facts.transcribed:
+                # 扫描件 / 图片是模型抄成字再读的：**只算可推断**，要人对着原件点确认（2026-08-27 视觉口径：
+                # 识别结果恒 needs_review；原先当成已收到，卡片可以只凭 OCR 就说「齐了」）
+                out.append(Evidence(key, value, kind=INFERRED, source=f"《{name}》（AI 读）",
+                                    rule="扫描件 / 图片由模型抄录，需对着原件核对", **base))
+            else:
+                out.append(Evidence(key, value, source=f"《{name}》（AI 读）", **base))
+        if facts.note:
+            notes.append(f"《{name}》：{facts.note}")
         if facts.dropped:
             notes.append(f"《{name}》里 AI 读到的有 {len(facts.dropped)} 条没过核对、没采用："
                          + "；".join(facts.dropped[:3]) + ("……" if len(facts.dropped) > 3 else ""))
+    try:
+        todo, old = pending_files(conn, data, settings)
+    except Exception:  # noqa: BLE001 - 数不出来就不说这一句
+        todo, old = [], 0
+    days = int((settings.get("ai") or {}).get("auto_read_days") or 14)
+    if todo:
+        notes.append(f"还有 {len(todo)} 份文件没交给 AI 读")
+    if old:
+        notes.append(f"有 {old} 份文件是 {days} 天前登记的，没自动交给 AI 读")
     return out, notes

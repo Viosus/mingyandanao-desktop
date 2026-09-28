@@ -22,13 +22,16 @@ FILL = "fill"
 CONFIRM = "confirm"
 
 
-def load(conn: sqlite3.Connection, order_id: int) -> dict:
-    """这一单的人工答案：{项的键: 一格}。读不出返回 {}。"""
+def load(conn: sqlite3.Connection, order_id: int, *, strict: bool = False) -> dict:
+    """这一单的人工答案：{项的键: 一格}。读不出返回 {}——**写之前读（`strict=True`）读不出就抛**：
+    当成「没人填过」再整行存回去，会把别人（或自己先前）填的几格一起冲掉，还没有更改记录（2026-09-28 复核）。"""
     from bll.forms import load_draft
 
     try:
         values, _ = load_draft(conn, FORM_KEY, order_id=int(order_id))
-    except Exception:  # noqa: BLE001 - 读不出就当没人填过
+    except Exception:  # noqa: BLE001 - 看的时候读不出就当没人填过；写的时候不行
+        if strict:
+            raise
         return {}
     return {str(k): v for k, v in (values or {}).items() if isinstance(v, dict)}
 
@@ -39,7 +42,7 @@ def _write(conn: sqlite3.Connection, order_id: int, key: str, cell: dict | None,
     from bll.forms import save_draft
     from bll.store import changelog
 
-    current = load(conn, order_id)
+    current = load(conn, order_id, strict=True)
     old = current.get(key) or {}
     if cell is None:
         current.pop(key, None)

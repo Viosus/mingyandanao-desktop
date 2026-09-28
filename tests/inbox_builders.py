@@ -42,12 +42,13 @@ def add_contract(conn, oid, fid, *, customer="山东冠鲁玻璃有限公司", o
 
 
 def add_material(conn, oid, fid, rows, *, project="冠鲁(A地块)", notes=None) -> int:
-    """rows = [(配置, 宽, 高), …]"""
+    """rows = [(配置, 宽, 高), …]；notes = 表尾备注，**照真库的形状存成 {工作表名: [备注…]}**
+    （`stores.save_material_list`；2026-09-28 复核：这里原先写列表，把一个只在真数据上出现的 bug 掩住了）。"""
     import json
 
+    stored = json.dumps({"1-玻璃单": list(notes)}, ensure_ascii=False) if notes else ""
     ml = int(conn.execute("INSERT INTO material_lists(order_id, file_id, project_name, notes_json)"
-                          " VALUES(?,?,?,?)",
-                          (oid, fid, project, json.dumps(notes or [], ensure_ascii=False))).lastrowid)
+                          " VALUES(?,?,?,?)", (oid, fid, project, stored)).lastrowid)
     for i, (cfg, w, h) in enumerate(rows):
         conn.execute("INSERT INTO material_lines(material_list_id, glass_no, product_config, width_mm,"
                      " height_mm, qty) VALUES(?,?,?,?,?,?)", (ml, f"BL-{i + 1}", cfg, w, h, 1))

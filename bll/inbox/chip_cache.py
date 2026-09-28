@@ -28,9 +28,11 @@ def load(db_key: str) -> dict[int, dict]:
         got = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    part = (got or {}).get(str(db_key)) if isinstance(got, dict) else None
+    part = got.get(str(db_key)) if isinstance(got, dict) else None
     out: dict[int, dict] = {}
-    for k, v in (part or {}).items():
+    if not isinstance(part, dict):
+        return out                                  # 手改坏了 / 老格式：当没有，别崩
+    for k, v in part.items():
         try:
             out[int(k)] = dict(v)
         except (TypeError, ValueError):

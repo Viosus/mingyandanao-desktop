@@ -20,6 +20,9 @@ INBOX_DEFAULTS: dict = {
     "packaging_words": {},
     "text_patterns": {},
     "form_draft_keys": {},
+    # 否定的命中翻成哪个选项（与模板同值；老机器数据盘上那份没有这一段时照这份）
+    "negations": {"mark": "不打任何钢化标", "gas": "否", "heat_soak": "否", "rebate": "否",
+                  "shape": "否", "cnc": "否", "fly_edge": "否", "temper": "不钢化"},
     "infer": {"absent_heat_soak_means_no": True, "absent_coating_means_none": True},
     "ai": {"enabled": True, "model": "qwen3.8-flash", "thinking": False,
            "auto_read_days": 14, "max_chars_per_file": 12000, "max_files_per_pass": 20},

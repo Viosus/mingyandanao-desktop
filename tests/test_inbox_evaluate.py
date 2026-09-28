@@ -37,8 +37,8 @@ def test_contract_and_material_list_fill_most_items(tmp_path):
     temper = item(res, "temper")
     assert temper.status == PARTIAL and "有几片没写钢不钢" in temper.note
     assert temper.value == "全钢（3 行）"
-    # 下单日期两种写法是同一天：不冲突、只写一次
-    assert item(res, "order_date").status == RECEIVED and item(res, "order_date").value == "2026-08-14"
+    # 下单日期：订单行上那个只当兜底（新建时缺省是当天），合同上写的订货时间说了算，不冲突、只写一次
+    assert item(res, "order_date").status == RECEIVED and item(res, "order_date").value == "2026.8.14"
     # 客户名一边包含另一边：不冲突，只留全称
     assert item(res, "customer").value == "山东冠鲁玻璃有限公司"
 
@@ -66,7 +66,14 @@ def test_followup_text_lists_missing_and_conflicts(tmp_path):
 
 
 def test_delivery_address_asked_only_when_we_deliver(tmp_path):
+    from bll.inbox.checklist import PENDING
+
     conn, oid = _guanlu(tmp_path)
+    # 「运至工地」只是提到了：运输是可推断，送货地址等人确认运输之后才问（别先把它算成缺）
+    first = service.evaluate(conn, oid)
+    assert item(first, "transport").status == INFERRED
+    assert item(first, "delivery_address").status == PENDING
+    answers.confirm(conn, oid, "transport", item(first, "transport").value, actor="t@pc")
     assert item(service.evaluate(conn, oid), "delivery_address").status == MISSING
     conn2, oid2 = _guanlu(tmp_path / "b", requirements="客户自提")
     assert item(service.evaluate(conn2, oid2), "delivery_address").status == NOT_NEEDED
@@ -126,11 +133,15 @@ def test_writing_one_answer_keeps_the_others(tmp_path):
 
 
 def test_drawings_count_toward_drawing_items_only_as_inferred(tmp_path):
+    from bll.inbox.checklist import PENDING
+
     conn, oid = _guanlu(tmp_path, requirements="异形，见图纸")
     add_file(conn, oid, "异形大样.dwg", doc_kind="drawing", kind="dwg")
     res = service.evaluate(conn, oid)
-    assert item(res, "shape").value == "是（附图纸）"
-    drawing = item(res, "shape_drawing")
+    assert item(res, "shape").value == "是（附图纸）" and item(res, "shape").status == INFERRED
+    assert item(res, "shape_drawing").status == PENDING          # 「异形」还没确认
+    answers.confirm(conn, oid, "shape", item(res, "shape").value, actor="t@pc")
+    drawing = item(service.evaluate(conn, oid), "shape_drawing")
     assert drawing.status == INFERRED and "异形大样.dwg" in drawing.value
 
 

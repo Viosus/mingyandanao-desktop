@@ -52,6 +52,19 @@ _SLOT_ITEMS = {
 
 _SLOT_PROCESSES = sorted({p for p, _ in _SLOT_ITEMS} | {"打孔", "包装"})
 
+#: 表单里答的这几项是这一项的哪个侧面（表单的铝条答的是本色 / 黑色 / 暖边条这种「类型」，宽度在配置里）
+_FORM_ASPECTS = {"spacer": "type", "film_type": "type"}
+
+#: 命中处**紧挨着**的否定词（「不打3C标」「不充氩气」「无需均质处理」「不含返利」「非异形」）。只认紧挨着的：
+#: 「不锈钢，打CCC」里的「不」隔着「锈钢，」，不算否定
+_NEGATED_RE = re.compile(r"(?:不|无|非|未|免|没有|无需|不需|不需要|不含|不做|不用|不要)\s*(?:做|要|需|用|进行|打)?\s*$")
+#: 否定跟在后面（「返利：无」「返利否」「均质：不需要」）
+_NEGATED_AFTER_RE = re.compile(r"^\s*[：:]?\s*(?:无|否|没有|不需要|不要|不做|不用)")
+#: 命中处前面是条件句（「如需代办运输运费另计」是合同固定话术，不是这一单的回答）
+_CONDITIONAL_RE = re.compile(r"(?:如需|如要|若需|如果需要|如果|若)\s*$")
+#: 没前缀的全文里认膜面，周围得提到膜 / Low-E（「彩釉在室内第2面」不是膜面）
+_COATING_NEAR_RE = re.compile(r"膜|low-?e", re.IGNORECASE)
+
 # 「国产1.52SGP」这种写法：国产 / 进口与胶种中间可以夹着厚度（金昌达那份真合同就是这么写的）
 _FILM_TYPE_RE = re.compile(r"(进口|国产)?\s*(?:\d+(?:\.\d+)?\s*(?:mm)?\s*)?(PVB|SGP)", re.IGNORECASE)
 _DATE_RE = re.compile(r"(20\d{2})\s*[-./年]\s*(\d{1,2})\s*[-./月]\s*(\d{1,2})")
@@ -158,6 +171,27 @@ def _parsed(f: dict) -> dict:
     return (got.get("fields") or {}) if isinstance(got, dict) else {}
 
 
+def note_lines(notes_json) -> list[str]:
+    """料单表尾备注的每一行。`material_lists.notes_json` 存的是 **{工作表名: [备注…]}**（`stores.save_material_list`，
+    导出时要写回各自那张表），老数据也有拍平成一串的——两种都认。
+
+    2026-09-28 复核抓到：先前把它当列表遍历，字典遍历出来的是**工作表名**，于是真料单的表尾备注
+    （「中空：充氩气；包装：防雨膜+标准木箱」这类）一条都没扫到、交给模型的也只是一串表名；
+    测试里造料单时写的是列表，所以一直是绿的。
+    """
+    try:
+        got = json.loads(notes_json or "[]") if isinstance(notes_json, str) else (notes_json or [])
+    except ValueError:
+        return []
+    if isinstance(got, dict):
+        items = [n for notes in got.values() for n in (notes if isinstance(notes, list) else [notes])]
+    elif isinstance(got, list):
+        items = got
+    else:
+        items = [got]
+    return [str(n).strip() for n in items if str(n or "").strip()]
+
+
 def norm_date(text: str) -> str:
     m = _DATE_RE.search(str(text or ""))
     if not m:
@@ -190,7 +224,10 @@ def collect(data: OrderData, settings: dict) -> list[Evidence]:
     # ---- 订单信息
     add(_ev("customer", o.get("customer"), source="订单信息 · 客户", norm=_cnorm(cust(str(o.get("customer") or "")))))
     add(_ev("project_name", o.get("project_name"), source="订单信息 · 项目名称"))
-    add(_ev("order_date", o.get("order_date"), source="订单信息 · 下单日期",
+    # 订单行上的日期只当兜底：新建合同号时缺省就填当天（order_ops.create_order），未必是客户下单那天——
+    # 当成「已收到」的话，合同上写的真订货时间一来就成了「有冲突」（2026-09-28 复核抓到）
+    add(_ev("order_date", o.get("order_date"), kind=INFERRED, fallback=True, source="订单信息 · 下单日期",
+            rule="订单上登记的日期（新建合同号时缺省是当天），未必是客户下单那天",
             norm=norm_date(o.get("order_date") or "")))
 
     # ---- 合同
@@ -225,11 +262,7 @@ def collect(data: OrderData, settings: dict) -> list[Evidence]:
         name = names_by_list[int(m["id"])]
         src = f"料单《{name}》" if name else "料单"
         add(_ev("project_name", m.get("project_name"), source=f"{src} · 项目名称", file_id=m.get("file_id")))
-        try:
-            notes = json.loads(m.get("notes_json") or "[]")
-        except ValueError:
-            notes = []
-        text = "\n".join(str(n) for n in notes if n)
+        text = "\n".join(note_lines(m.get("notes_json")))
         out.extend(scan_text(text, source=f"{src} · 表尾备注", file_id=m.get("file_id"), settings=settings))
     remarks = sorted({str(ln.get("remark") or "").strip() for ln in data.lines} - {""})
     if remarks:
@@ -267,8 +300,14 @@ def collect(data: OrderData, settings: dict) -> list[Evidence]:
         form_zh = "合同表单" if form_key == "contract" else "订单表单"
         for fkey, item in keymap.items():
             val = str((values or {}).get(fkey) or "").strip()
-            if val:
-                add(_ev(str(item), val, source=f"{form_zh}（人填）"))
+            if not val:
+                continue
+            src = f"{form_zh}（人填）"
+            if item == "packaging":
+                # 表单的选项写「铁架、裸片」，问卷写「铁架裸片」：走同一个包装读法，别把写法不同当冲突
+                out.extend(scan_packaging(val, source=src, file_id=None, settings=settings, whole=True))
+                continue
+            add(_ev(str(item), val, source=src, aspect=_FORM_ASPECTS.get(str(item), "")))
         sm = str((values or {}).get("salesman") or "").strip()
         if sm:
             add(_ev("salesman", sm, source=f"{form_zh}（人填）"))
@@ -311,11 +350,12 @@ def _from_lines(data: OrderData) -> list[Evidence]:
     if size_rows:
         bad = [r for r in size_rows if not r.get("width_mm") or not r.get("height_mm")]
         where = "料单" if rows else "任务单"
+        # 侧面「rows」：别的文件里读到一个尺寸，盖不住料单里「1 行没写宽高」
         if bad:
             out.append(Evidence("sizes", f"{len(size_rows) - len(bad)} / {len(size_rows)} 行有宽高",
-                                source=where, partial=f"{len(bad)} 行没写宽高"))
+                                source=where, partial=f"{len(bad)} 行没写宽高", aspect="rows"))
         else:
-            out.append(Evidence("sizes", f"{len(size_rows)} 行都有宽高", source=where))
+            out.append(Evidence("sizes", f"{len(size_rows)} 行都有宽高", source=where, aspect="rows"))
 
     for config, group in config_groups(rows):
         n = len(group)
@@ -338,8 +378,10 @@ def _from_lines(data: OrderData) -> list[Evidence]:
             out.append(Evidence("heat_soak", "是", **base))
         coats = [p.coat for p in spec.panes if p.coat]
         if coats:
-            shown = "、".join(dict.fromkeys("Low-E（没写几银）" if c == "?" else f"{c}Low-E" for c in coats))
-            out.append(Evidence("coating", shown, aspect="coat", partial="膜系号、膜面没写", **base))
+            shown = "、".join(dict.fromkeys(
+                "Low-E（没写几银）" if c == "?" else ("镀膜" if c == "镀膜" else f"{c}Low-E") for c in coats))
+            out.append(Evidence("coating", shown, aspect="coat", partial="膜系号、膜面没写",
+                                needs=(("series", "膜系号"), ("surface", "膜面")), **base))
         if spec.spacers:
             widths = _joined(f"{glass_spec.fmt_mm(s.mm)}{'Ar' if s.argon else 'A'}" for s in spec.spacers)
             out.append(Evidence("spacer", widths, aspect="width", **base))
@@ -383,6 +425,34 @@ def scan_text(text: str, *, source: str, file_id, settings: dict, by_model: bool
         from schemas.order import RemarkEntry
 
         entries = [RemarkEntry(process="", process_raw="", text=text)]
+    from bll.inbox import checklist
+
+    specs = {s.key: s for s in checklist.load_specs(settings)}
+    synonyms = settings.get("synonyms") or {}
+    negations = settings.get("negations") or {}
+
+    def keep(key: str, value: str, body: str, pos: int, *, fixed: bool = False,
+             end: int | None = None) -> tuple[str, bool] | None:
+        """一处命中收不收、收成什么。返回 (值, 是不是否定改写的)；不收返回 None。
+
+        - 条件句（「如需代办运输运费另计」）不收：那是固定话术，不是这一单的回答；
+        - 紧挨着否定词（「不打3C标」「不充氩气」「无需均质处理」「不含返利」「非异形」）：翻成问卷上那个
+          否定选项（`negations`），没有否定选项的项就不收；
+        - 单选题的值归不上问卷选项就不收（「反弯」不是钢化选项，「防火玻璃」不是马克选项）——零模型这一遍
+          只收认得准的，认不准的留给人和模型（2026-09-28 复核抓到的一整串误读）。
+        """
+        before = body[:max(0, pos)]
+        after = body[end:] if end is not None and pos >= 0 else ""
+        if _CONDITIONAL_RE.search(before):
+            return None
+        if _NEGATED_RE.search(before) or _NEGATED_AFTER_RE.search(after):
+            neg = negations.get(key)
+            return (str(neg), True) if neg else None
+        spec = specs.get(key)
+        if not fixed and spec is not None and spec.kind == "choice" and not checklist.match_option(spec, value, synonyms):
+            return None
+        return value, False
+
     for entry in entries:
         body = str(entry.text or "")
         processes = [entry.process] if entry.process else _SLOT_PROCESSES
@@ -394,15 +464,24 @@ def scan_text(text: str, *, source: str, file_id, settings: dict, by_model: bool
             for slot, val in slots.items():
                 if not entry.process and (proc, slot) not in _FREE_TEXT_SAFE:
                     continue
+                pos = body.find(str(val))
                 if proc == "打孔":
-                    out.append(Evidence("cnc", f"要钻铣（{body[:30]}）", source=source, quote=body[:80],
-                                        file_id=file_id, norm="是（附图纸）", by_model=by_model))
+                    got = keep("cnc", "是（附图纸）", body, pos, fixed=True, end=pos + len(str(val)))
+                    if got is not None:
+                        out.append(Evidence("cnc", f"要钻铣（{body[:30]}）" if not got[1] else got[0], source=source,
+                                            quote=body[:80], file_id=file_id, norm=got[0], by_model=by_model))
                     continue
                 item = _SLOT_ITEMS.get((proc, slot))
                 if item is None:
                     continue
                 key, aspect = item
-                shown = f"第{val}面" if (proc, slot) == ("膜系", "膜面") else str(val)
+                if (proc, slot) == ("膜系", "膜面") and not entry.process \
+                        and not _COATING_NEAR_RE.search(body[max(0, pos - 12): pos + len(str(val)) + 4]):
+                    continue                  # 没前缀的全文里「室内第2面」可能是彩釉面、标签面，不是膜面
+                got = keep(key, str(val), body, pos, end=pos + len(str(val)))
+                if got is None:
+                    continue
+                shown = f"第{val}面" if (proc, slot) == ("膜系", "膜面") and not got[1] else got[0]
                 out.append(Evidence(key, shown, source=source, quote=_around(body, str(val)),
                                     file_id=file_id, aspect=aspect, by_model=by_model))
         for m in _FILM_TYPE_RE.finditer(body):
@@ -421,11 +500,16 @@ def scan_text(text: str, *, source: str, file_id, settings: dict, by_model: bool
             snippet = _around(body, m.group(0))
             hit = m.group(1) if m.groups() else m.group(0)
             key = str(rule.get("item") or name)
-            value = str(rule.get("value") or hit)
-            if rule.get("hint"):
-                # 只是「提到了」：可推断、请确认，原文片段摆给人看（见 inbox.yaml 的 text_patterns 注释）
-                out.append(Evidence(key, value, kind=INFERRED, source=source, quote=snippet, file_id=file_id,
-                                    rule=f"原文提到「{hit}」：{snippet}", by_model=by_model))
+            got = keep(key, str(rule.get("value") or hit), body, m.start(), fixed=bool(rule.get("value")),
+                       end=m.end())
+            if got is None:
+                continue
+            value, negated = got
+            if rule.get("hint") and not negated:
+                # 只是「提到了」：可推断、请确认，原文片段摆给人看。**兜底**——人一答、别处一写就让位，
+                # 不与人填的答案打成冲突（「客户提供已切磨打孔好的原片」里的打孔，人答了「否」就是否）
+                out.append(Evidence(key, value, kind=INFERRED, fallback=True, source=source, quote=snippet,
+                                    file_id=file_id, rule=f"原文提到「{hit}」：{snippet}", by_model=by_model))
             else:
                 out.append(Evidence(key, value, source=source, quote=snippet, file_id=file_id,
                                     by_model=by_model))
@@ -444,15 +528,12 @@ def scan_packaging(text: str, *, source: str, file_id, settings: dict, whole: bo
     spec = (settings.get("items") or {}).get("packaging") or {}
     options = [str(o) for o in (spec.get("options") or [])]
     text = str(text or "")
-
-    def present(part: str) -> bool:
-        cands = [part] + [str(w) for w in (words.get(part) or [])]
-        return any(c and c in text for c in cands)
+    found = packaging_parts(text, options, words)
 
     best, best_n = "", 0
     for opt in options:
         parts = [p for p in opt.split("+") if p]
-        if parts and all(present(p) for p in parts) and len(parts) > best_n:
+        if parts and all(p in found for p in parts) and len(parts) > best_n:
             best, best_n = opt, len(parts)
     if best:
         return [Evidence("packaging", best, source=source, quote=text[:80], file_id=file_id,
@@ -461,6 +542,31 @@ def scan_packaging(text: str, *, source: str, file_id, settings: dict, whole: bo
         return [Evidence("packaging", text.strip(), source=source, quote=text[:80], file_id=file_id,
                          off_option=True, by_model=by_model)]
     return []
+
+
+def packaging_parts(text: str, options, words: dict) -> set[str]:
+    """原文里出现了哪几样包装（选项 + 号两边那些词）。**长的词优先、占过的字不再算**：
+    「全封闭木箱」里含着「木箱」，只按字面包含来认，就会把「防雨膜+全封闭木箱」认成「防雨膜+标准木箱」
+    （2026-09-28 复核抓到）。"""
+    table: list[tuple[str, str]] = []
+    for opt in options:
+        for part in (p for p in str(opt).split("+") if p):
+            for w in [part] + [str(x) for x in (words.get(part) or [])]:
+                if w and (w, part) not in table:
+                    table.append((w, part))
+    table.sort(key=lambda wp: len(wp[0]), reverse=True)
+    taken = [False] * len(text)
+    found: set[str] = set()
+    for w, part in table:
+        start = text.find(w)
+        while start >= 0:
+            span = range(start, start + len(w))
+            if not any(taken[i] for i in span):
+                for i in span:
+                    taken[i] = True
+                found.add(part)
+            start = text.find(w, start + 1)
+    return found
 
 
 def _around(text: str, hit: str, width: int = 24) -> str:

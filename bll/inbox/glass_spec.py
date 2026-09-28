@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from bll.pricing.cost_model import parse_layers
@@ -87,10 +88,14 @@ class GlassSpec:
         return any(p.coat for p in self.panes)
 
 
+_NOT_TEMPERED_RE = re.compile(r"(?:不|非|未)\s*钢")
+_LOWE_WORD_RE = re.compile(r"low-?e|[单双三]银", re.IGNORECASE)
+
+
 def _temper_of(seg: str) -> str:
     if "半钢" in seg:
         return TEMPER_HALF
-    if "不钢" in seg:
+    if _NOT_TEMPERED_RE.search(seg):                  # 不钢 / 非钢化 / 未钢化（2026-09-28 复核：原先都读成全钢）
         return TEMPER_NONE
     if "钢" in seg:
         return TEMPER_FULL
@@ -99,7 +104,8 @@ def _temper_of(seg: str) -> str:
 
 def read(config: str) -> GlassSpec:
     """读一条玻璃配置。"""
-    text = str(config or "").strip()
+    # 全角「＋」「Ａ」先归一（NFKC）：原先 `6钢＋12A＋6钢` 读成一片、`12Ａ` 读成第三片玻璃，一句「读不出」都没有
+    text = unicodedata.normalize("NFKC", str(config or "")).strip()
     out = GlassSpec(config=text)
     if not text:
         out.unreadable = "没写玻璃配置"
@@ -112,6 +118,8 @@ def read(config: str) -> GlassSpec:
         coat = p.coat
         if "三银" in p.raw_text:
             coat = "三银"
+        elif coat == "?" and not _LOWE_WORD_RE.search(p.raw_text):
+            coat = "镀膜"                               # 「热反射镀膜」不是 Low-E，不推单银
         out.panes.append(PaneSpec(
             thickness_mm=p.thickness_mm, glass=p.glass, coat=coat,
             temper=_temper_of(p.raw_text), homogenized=p.homogenized,
@@ -121,8 +129,10 @@ def read(config: str) -> GlassSpec:
         m = _FILM_COLOR_RE.search(f.raw_text)
         out.films.append(FilmSpec(thickness_mm=f.thickness_mm, kind=f.kind, origin=origin,
                                   color=m.group(1) if m else "", raw=f.raw_text))
+    # 配置里别处写了「充氩」（`12A充氩气`、`…（充氩）`、`中空充氩`）就是充了：不能照 `12A` 推「不充气」
+    argon_said = "氩" in text
     for s in layers.spacers:
-        out.spacers.append(SpacerSpec(mm=s.mm, argon=bool(_ARGON_RE.search(s.raw_text)),
+        out.spacers.append(SpacerSpec(mm=s.mm, argon=bool(_ARGON_RE.search(s.raw_text)) or argon_said,
                                       raw=s.raw_text))
     # 末尾的描述词对每片都适用——只在前面没有哪一片单独写了钢不钢时（同 parse_layers 的均质口径）
     tail = _TAIL_TEMPER_RE.search(out.panes[-1].raw)

@@ -107,17 +107,26 @@ class InboxWorker(QThread):
         from bll.inbox import ai_read, evidence, service
         from bll.inbox.config import inbox_settings
 
+        from bll.ai import availability
+        from bll.inbox.config import plant_settings
+
         settings = inbox_settings()
-        fps, files = service.fingerprints(conn, self._ids)
+        plant = plant_settings()
+        ai_on = bool((settings.get("ai") or {}).get("enabled", True))
+        try:
+            ai_ready = ai_on and bool(availability.llm_available()[0])
+        except Exception:  # noqa: BLE001 - 判不出就当用不上
+            ai_ready = False
+        # 指纹带上全局那一截：配置改了、模型从用不上变成用得上（登录之后），每一单都该重算、补读
+        fps, files = service.fingerprints(conn, self._ids, extra=service.global_tag(settings, plant, ai_ready))
         todo = [oid for oid in self._ids if oid in self._force]
         todo += [oid for oid in self._ids if oid not in self._force and fps.get(oid) != self._known.get(oid)]
         limit = int((settings.get("scan") or {}).get("max_orders") or 30)
         todo = todo[: max(limit, len(self._force))]
-        ai_on = bool((settings.get("ai") or {}).get("enabled", True))
         for oid in todo:
             if self._stop:
                 return
-            res = service.evaluate(conn, oid, files=files.get(oid), settings=settings)
+            res = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant)
             if res is None:
                 continue
             res.fingerprint = fps.get(oid, "")
@@ -127,24 +136,25 @@ class InboxWorker(QThread):
             data = evidence.load(conn, oid, files=files.get(oid))
             if data is None:
                 continue
-            pending, old = ai_read.pending_files(conn, data, settings, include_old=oid in self._old)
-            said = []
-            if pending:
-                self.reading.emit(oid, len(pending))
-                report = ai_read.read_order(conn, oid, files=files.get(oid), include_old=oid in self._old,
-                                            should_stop=self.stopping, settings=settings)
-                self.reading.emit(oid, 0)
-                said += report.failed
-                if report.read:
-                    again = service.evaluate(conn, oid, files=files.get(oid), settings=settings)
-                    if again is not None:
-                        again.fingerprint = fps.get(oid, "")
-                        self.evaluated.emit(oid, again)
-                if report.stopped:
-                    said.append("已停下来了，没读完的文件下次再读")
-            if old:
-                said.append(f"有 {old} 份文件是 {int((settings.get('ai') or {}).get('auto_read_days') or 14)}"
-                            " 天前登记的，没自动交给 AI 读")
+            pending, _old = ai_read.pending_files(conn, data, settings, include_old=oid in self._old)
+            if not pending:
+                self.ai_said.emit(oid, "")
+                continue
+            self.reading.emit(oid, len(pending))
+            report = ai_read.read_order(conn, oid, files=files.get(oid), include_old=oid in self._old,
+                                        should_stop=self.stopping, settings=settings)
+            self.reading.emit(oid, 0)
+            said = list(report.transient)
+            if report.stopped:
+                said.append("已停下来了")
+            again = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant)
+            if again is not None:
+                # 有一时没成的、没轮到的：指纹打个记号，下一次扫到时照样重来（别让它就此「算过了」）
+                again_fp = fps.get(oid, "")
+                if report.retry or report.left or report.stopped:
+                    again_fp += "|retry"
+                again.fingerprint = again_fp
+                self.evaluated.emit(oid, again)
             self.ai_said.emit(oid, "；".join(said))
 
 
@@ -175,12 +185,19 @@ class InboxBoard(QObject):
     # ------------------------------------------------------------ 读
 
     def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
+        """按「现在连的是哪个库」取卡片状态缓存。**每次扫之前都认一遍**：在设置页登录 / 换公司之后库就换了，
+        不重启程序的话，原先那一份会把 A 库的「缺 12 项」挂在 B 库同号的那一单上（2026-09-28 复核）。"""
         from bll.inbox import chip_cache
 
-        self._key = db_key()
+        key = db_key()
+        if self._loaded and key == self._key:
+            return
+        if self._loaded and self._key:
+            chip_cache.save(self._key, self._states)
+        self._key = key
         self._states = chip_cache.load(self._key)
+        self._results.clear()
+        self._ai_said.clear()
         self._loaded = True
 
     def chip(self, order_id) -> tuple[str, str, str]:
@@ -189,6 +206,10 @@ class InboxBoard(QObject):
             oid = int(order_id)
         except (TypeError, ValueError):
             return "", "", ""
+        if not self._loaded:
+            # 第一次摆卡片时就把本机缓存读进来（只读配置与一个小文件，不连库）：卡片是先摆、后扫的，
+            # 等到扫的时候才读，指纹没变的那些单就一直空着——缓存等于白存
+            self._ensure_loaded()
         if oid in self._reading:
             st = self._states.get(oid) or {}
             return "正在读", "busy", str(st.get("tooltip") or "")
