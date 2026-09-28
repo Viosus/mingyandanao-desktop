@@ -127,7 +127,8 @@ def test_nothing_found_waits_for_the_search_of_exactly_this_text(monkeypatch) ->
         # 「冠鲁」那一次查成了、一条都没有：这时才说没有
         gates["冠鲁"].set()
         assert _wait_until(lambda: dlg._worker is None)                # noqa: SLF001
-        assert any("没有找到和「冠鲁」相关的东西" in t for t in _texts(dlg)), _texts(dlg)
+        # 查无结果只说事实（2026-09-28 铁律 12：原先「没有找到和「冠鲁」相关的东西」）
+        assert any(t == "没有找到「冠鲁」" for t in _texts(dlg)), _texts(dlg)
         assert not any("正在查" in t for t in _texts(dlg)), _texts(dlg)
 
         # 清空：摆的是空词那次的常用功能
@@ -466,7 +467,9 @@ def test_identity_that_cannot_be_read_is_not_standalone(monkeypatch, capsys) -> 
     assert "未登录" in bar.account_detail()
     assert not bar._account._signed_in, "读不出身份却画成已登录（单机 = 全权）"     # noqa: SLF001
     tip = bar._account.toolTip()                                                 # noqa: SLF001
-    assert "账号与权限" in tip and "全功能可用" not in tip
+    # 悬停只说读不出来与后果（数据），不接「到设置页「账号与权限」…反复出现请联系管理员」（铁律 12）
+    assert "读不出" in tip and "全功能可用" not in tip, tip
+    assert "账号与权限" not in tip and "联系管理员" not in tip, tip
     assert "ValueError" not in tip and _is_plain(tip)
     assert "ValueError" in capsys.readouterr().err
 
@@ -488,7 +491,9 @@ def test_standalone_tooltip_is_honest_about_the_company_database(monkeypatch) ->
     assert bar.account_text() == "本机" and bar.account_detail() == "单机模式"
     tip = bar._account.toolTip()                                                 # noqa: SLF001
     assert "全功能可用" not in tip, tip
-    assert "公司数据库" in tip and "账号与权限" in tip and _is_plain(tip)
+    # 说库那边的实话（连不上），不接「到设置页「账号与权限」登录」（铁律 12）
+    assert "公司数据库" in tip and "连不上" in tip and _is_plain(tip), tip
+    assert "账号与权限" not in tip and "到设置页" not in tip, tip
 
     # 单机 SQLite：本来就是全功能，那句话照说
     monkeypatch.setattr(db, "load_db_config", lambda: {"engine": "sqlite"})
@@ -500,32 +505,20 @@ def test_standalone_tooltip_is_honest_about_the_company_database(monkeypatch) ->
 # 三样随「鼠标挪进去展开、挪开收起」一起删了，见 tests/test_sidebar_hover_offscreen.py
 
 
-# ================================================================ #40 明言AI 不单独开窗那句悬停
+# ================================================================ #40 明言AI 不单独开窗那一项
 
 
 def test_chat_window_tooltip_only_describes_what_exists() -> None:
-    """意图一直是「只说今天真有的入口」，判据跟着真实行为走（P9 改）。
-
-    P4 复核那会儿眼睛还在主窗口里、没有双击，所以删掉了「双击桌面上的小眼睛」；
-    P7 起眼睛是桌面顶层窗，双击开明言AI（`EyeAssistant.double_clicked`），单击冒出来的泡
-    也改叫「明言AI」——原先那句「选『对话』」反倒指向一个已经没有的泡了。
+    """原意是「只说今天真有的入口」（P4 复核、P9 改）。2026-09-28 铁律 12 之后这一项**什么都不说**：
+    灰着就是灰着（「明言AI 不单独开窗：点内容区顶上的开关…双击桌面上的小眼睛…」那句整句删了），
+    菜单不开悬停。说零句话的菜单项不可能说到一条不存在的入口——原意由此自然成立。
     """
-    import re
-
-    from ui.widgets.content_header import ContentHeader
-    from ui.widgets.eye_assistant import EyeAssistant
-    from ui.widgets.eye_bubbles import BUBBLES
-
     bar = Sidebar(pages=_ALL)
     menu = bar._build_nav_menu("chat")                                           # noqa: SLF001
     act = next(a for a in menu.actions() if "单独的窗口" in a.text())
-    tip = act.toolTip()
     assert not act.isEnabled()
-    assert "明言AI" in tip and _is_plain(tip), tip
-    # 说到的每一条入口今天都真有：内容区顶上的开关、双击桌面上的眼睛、眼睛冒出来的泡
-    assert "「明言AI」开关" in tip and hasattr(ContentHeader, "chat_toggled"), tip
-    assert "双击桌面上的小眼睛" in tip and hasattr(EyeAssistant, "double_clicked"), tip
-    named = re.findall(r"「([^」]+)」那个泡", tip)
-    real = {label for _key, label, _why in BUBBLES}
-    assert named and set(named) <= real, (named, real)
-    assert "「对话」" not in tip, "眼睛的泡早就不叫「对话」了"
+    assert not menu.toolTipsVisible()
+    # QAction.toolTip() 没另设时回的是它自己的字：判「没另设一句说明」
+    assert act.toolTip() in ("", act.text().replace("&", "")), act.toolTip()
+    for a in menu.actions():
+        assert a.toolTip() in ("", a.text().replace("&", "")), a.toolTip()

@@ -10,9 +10,14 @@
 两样都没有 tooltip、没有读屏名、没有窗口标题；颜色画的时候现取（`T.token`），换主题不用重建
 ——同 `arrow_marks` 那条：缓存下来的颜色不会跟着 QSS 变。
 
-**DropIndicator 是工作区里的一个子控件**（壳层建在 `_work_cell` 名下）：子控件画半透明没有任何问题
+**DropIndicator 是主窗口正文里的一个子控件**（壳层建在正文 `contentBody` 名下——明言AI 占满工作区时
+工作区是藏着的，中间那一段照样要摆得出落点）：子控件画半透明没有任何问题
 （它画在父窗口的底上，不需要窗口合成器），对鼠标透明（`WA_TransparentForMouseEvents`），
 露出来时 `raise_()` 到最上面。`show_rect` 给父控件坐标里的一块，`half_rect` 算左半 / 右半。
+**两种样子**（2026-09-28 第三波补充拍板：工作区左 35% / 右 35% 分屏、中间 30% 开到单独的窗口——
+主窗口最大化、只有一块屏时「拖到窗口外」够不着，中间那一段就是拖出窗口的路）：半边 = 半透明底铺满
+那一半；窗口轮廓 = 工作区正中一扇小窗的轮廓（`window_rect`），顶上一道实一些的「标题栏」、里面几乎透明，
+与半边一眼分得开。都没有字。
 
 **TabDragGhost 是一扇顶层小窗、单例、只藏不删**（同 `discard_zones.DiscardZones`）：
 - 拖出主窗口之外它还得看得见，所以不能是主窗口的子控件；
@@ -31,7 +36,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from bll.widgets.theme import RADIUS, T
@@ -50,6 +55,16 @@ THUMB_MAX_W = 240
 THUMB_MAX_H = 150
 #: 影子四周留白（字号 1.0 时的基准）
 GHOST_PAD = 4
+#: 落点的两种样子：半边（左 / 右分屏：半透明底 + 描边铺满那一半）与窗口轮廓（工作区中间那一段：
+#: 开到单独的窗口——居中一个小窗口的轮廓，顶上一道实一些的「标题栏」，里面几乎透明）
+STYLE_HALF = "half"
+STYLE_WINDOW = "window"
+#: 窗口轮廓顶上那一道多高（字号 1.0 时的基准）与它的不透明度；轮廓里面那块底的不透明度
+WINDOW_BAND_H = 14
+WINDOW_BAND_ALPHA = 130
+WINDOW_FILL_ALPHA = 16
+#: 窗口轮廓的高宽比（横着的一扇窗）
+WINDOW_ASPECT = 0.72
 
 _GHOST = None
 
@@ -65,6 +80,20 @@ def half_rect(rect: QRect, side: str, gap: int = 0) -> QRect:
     if side == "left":
         return QRect(rect.x(), rect.y(), max(0, left_w), rect.height())
     return QRect(rect.x() + left_w + gap, rect.y(), max(0, right_w), rect.height())
+
+
+def window_rect(area: QRect, width: int, gap: int = 0) -> QRect:
+    """工作区 `area` 正中一扇「窗口」的轮廓：宽 `width`（再各让 `gap`），高按 `WINDOW_ASPECT`，
+    都不超出 `area`（四边各留 `gap`）。`area` 是空的给空矩形。"""
+    area = QRect(area)
+    gap = max(0, int(gap))
+    if area.width() <= 2 * gap or area.height() <= 2 * gap:
+        return QRect()
+    w = max(1, min(int(width) - 2 * gap, area.width() - 2 * gap))
+    h = max(1, min(int(round(w * WINDOW_ASPECT)), area.height() - 2 * gap))
+    x = area.x() + (area.width() - w) // 2
+    y = area.y() + (area.height() - h) // 2
+    return QRect(x, y, w, h)
 
 
 def ghost_position(cursor: QPoint, size: QSize, screen: QRect | None = None,
@@ -110,26 +139,36 @@ def scaled_thumbnail(pm: QPixmap, max_w: int = 0, max_h: int = 0) -> QPixmap:
 
 
 class DropIndicator(QWidget):
-    """落点那块：一块半透明强调色 + 2px 描边，摆在父控件坐标里的某一块上（工作区的左半 / 右半）。
-    对鼠标透明、不拿焦点、没有字。建在壳层的工作区名下，拖的时候 `show_rect`，拖完 `hide_indicator`。"""
+    """落点那块，摆在父控件坐标里的某一块上。两种样子（`STYLE_*`）：半边 = 一块半透明强调色 + 2px 描边
+    铺满工作区的左半 / 右半；窗口轮廓 = 工作区正中一扇小窗的轮廓（顶上一道实一些的「标题栏」），
+    说「松手开到单独的窗口」——两种一眼分得开。对鼠标透明、不拿焦点、没有字。
+    建在壳层的正文那一块名下，拖的时候 `show_rect`，拖完 `hide_indicator`。"""
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setObjectName("tabDropIndicator")
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._style = STYLE_HALF
         self.hide()
 
-    def show_rect(self, rect: QRect) -> None:
-        """把落点摆到父控件坐标里的 `rect` 上并露出来；空的矩形 = 收掉。
+    def indicator_style(self) -> str:
+        """此刻是哪一种样子（`STYLE_HALF` / `STYLE_WINDOW`）。"""
+        return self._style
 
-        壳层每挪一下鼠标就调一次：位置没变、又已经露着，就什么都不做——它不是实底，
+    def show_rect(self, rect: QRect, style: str = STYLE_HALF) -> None:
+        """把落点摆到父控件坐标里的 `rect` 上并露出来；空的矩形 = 收掉。`style` 见 `STYLE_*`。
+
+        壳层每挪一下鼠标就调一次：位置与样子都没变、又已经露着，就什么都不做——它不是实底，
         `update()` 一次底下那一页（卡片格、报价表）就跟着重画一次，拖起来一卡一卡的（Win7 更明显）。
-        位置变了 Qt 自己会重画新旧两块；`raise_()` 只在刚露出来或挪了位置时做。"""
+        位置变了 Qt 自己会重画新旧两块；只换了样子才自己 `update()`；`raise_()` 只在刚露出来或挪了位置时做。"""
         rect = QRect(rect)
         if rect.width() <= 0 or rect.height() <= 0:
             self.hide_indicator()
             return
+        style = STYLE_WINDOW if style == STYLE_WINDOW else STYLE_HALF
+        restyled = style != self._style
+        self._style = style
         moved = self.geometry() != rect
         if moved:
             self.setGeometry(rect)
@@ -138,6 +177,8 @@ class DropIndicator(QWidget):
             self.raise_()
         elif moved:
             self.raise_()
+        elif restyled:
+            self.update()
 
     def show_half(self, side: str, within: QRect | None = None, gap: int | None = None) -> None:
         """落点摆在 `within`（缺省父控件整块）的左半 / 右半上。"""
@@ -158,15 +199,29 @@ class DropIndicator(QWidget):
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             accent = token_color("accent.primary")
-            fill = QColor(accent)
-            fill.setAlpha(FILL_ALPHA)
             bw = float(max(2, int(T.px(BORDER_W))))
+            r = QRectF(self.rect()).adjusted(bw / 2.0, bw / 2.0, -bw / 2.0, -bw / 2.0)
+            radius = float(T.px(RADIUS["panel"]))
+            fill = QColor(accent)
+            fill.setAlpha(WINDOW_FILL_ALPHA if self._style == STYLE_WINDOW else FILL_ALPHA)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(fill)
+            painter.drawRoundedRect(r, radius, radius)
+            if self._style == STYLE_WINDOW:
+                # 顶上一道「标题栏」：裁在圆角里面画，看着就是一扇窗
+                path = QPainterPath()
+                path.addRoundedRect(r, radius, radius)
+                band = QColor(accent)
+                band.setAlpha(WINDOW_BAND_ALPHA)
+                band_h = min(r.height(), float(max(4, int(T.px(WINDOW_BAND_H)))))
+                painter.save()
+                painter.setClipPath(path)
+                painter.fillRect(QRectF(r.left(), r.top(), r.width(), band_h), band)
+                painter.restore()
             pen = QPen(accent)
             pen.setWidthF(bw)
             painter.setPen(pen)
-            painter.setBrush(fill)
-            r = QRectF(self.rect()).adjusted(bw / 2.0, bw / 2.0, -bw / 2.0, -bw / 2.0)
-            radius = float(T.px(RADIUS["panel"]))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(r, radius, radius)
         finally:
             painter.end()

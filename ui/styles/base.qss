@@ -419,7 +419,8 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     background: transparent;
 }
 
-/* ── 提示条：一句人话 + 可点跳转（替代散落各页的死文案） ── */
+/* ── 提示条：刚做那一下的结果 + 「重试」这类动作键（2026-09-28 铁律 12 起闲着时不露面，
+      只为指路的跳转键不再摆） ── */
 
 #hintBar {
     background-color: @{bg.panel};
@@ -435,22 +436,6 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 #hintBar #hintBarText {
     color: @{text.secondary};
     font-size: 13px;
-}
-
-/* ── 阶段底栏：本阶段摘要 + 下一步引导 ── */
-
-#stageFooter {
-    background-color: @{bg.work};
-    border-top: 1px solid @{border.subtle};
-}
-
-#stageFooter #stageFooterText {
-    color: @{text.secondary};
-    font-size: 13px;
-}
-
-#stageFooter #stageFooterText[tone="blocked"] {
-    color: @{state.error};
 }
 
 /* ── 眼睛助手、四颗圆钮、圆钮点开的小窗口（2026-09-25 P7：浮到桌面上）──
@@ -677,6 +662,16 @@ QPushButton#contentBack {
 QPushButton#contentBack:hover {
     background-color: @{bg.hover};
     color: @{text.primary};
+}
+
+/* 2026-09-28 这一条搬进了外壳灰的标题栏：bg.hover（浅色 #F2F3F5）压在 bg.chrome（#F5F5F6）上看不出来，
+   悬停换成同一条上页签用的那一档、按下换成三颗窗口键按下那一档 */
+#titleBar QPushButton#contentBack:hover {
+    background-color: @{bg.navHover};
+}
+
+#titleBar QPushButton#contentBack:pressed {
+    background-color: @{bg.captionPress};
 }
 
 QPushButton#contentBack:disabled {

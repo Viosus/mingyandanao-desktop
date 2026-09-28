@@ -10,8 +10,8 @@
     │ 明言AI    │                               │   默认收着）          │
     │ 文件与知识 │                               │                      │
     │  整理 核对 知识库                           │                      │
-    │ 客户与拜访 │    阶段底栏（卡住 / 有下一步时才出来）                      │
-    │ 设置 头像  ├──────────────── 细状态条：状态 · 库统计 · 时钟 ─────────────┤
+    │ 客户与拜访 │                               │                      │
+    │ 设置 头像  ├──────────────── 细状态条：结果 · 库统计 · 时钟 ─────────────┤
     └──────────┴──────────────────────────────────────────────────────┘
 
 **取代了什么**（CLAUDE.md 2026-09-24 那一条留档）：
@@ -21,6 +21,9 @@
 - 索引栏（客户 → 合同树、常用功能）→ Ctrl+K 快速跳转；
 - 启动即全屏对话（v0.4 第 3 条）→ 启动在首页，AI 栏收着（照得到1）；
 - 对话常驻左栏 → 明言AI 在**右半边**（得到2），或者点侧栏「明言AI」占满工作区。
+- 阶段底栏（「下一步」「问 AI」、卡住时那句原因）→ **整条去掉**（2026-09-28 铁律 12「界面上不写提示」，
+  用户拍板）；卡住的那一步只剩侧栏导航项上那枚红角标，没有悬停说明。`bll.workflow.stages` 算出来的
+  状态照旧喂侧栏角标与首页待办栏。
 
 **真无边框**（2026-09-28 第三轮第 2 条，用户：「虽然有了无边浏览器的设计，但是“明言大脑电脑版V0.9”
 这几个字还是显示了，说明还没做到无边框。以及右上角的最小化，全屏化和关闭都用的是windows给的ui，
@@ -132,7 +135,6 @@ from ui.widgets.content_header import ContentHeader
 from ui.widgets.footer_bar import FooterBar
 from ui.widgets.sidebar import TIMING_DEFAULT as SIDEBAR_TIMING_DEFAULT
 from ui.widgets.sidebar import Sidebar
-from ui.widgets.stage_footer import StageFooter
 from ui.widgets.window_chrome import FramelessChrome, TitleBar
 
 #: 对话（右半边 AI 栏）的最小宽度。低于它消息列没法读。
@@ -157,7 +159,9 @@ SIDEBAR_DEFAULT = dict(SIDEBAR_TIMING_DEFAULT)
 SIDEBAR_INT_LIMITS = {"expand_delay_ms": (0, 2000), "collapse_delay_ms": (0, 5000),
                       "animation_ms": (0, 1000)}
 
-#: 快速跳转里「页面」那一组：(key, 显示名, 别名, 在哪儿)。表单页不列（它要带着一单才开得起来）
+#: 快速跳转里「页面」那一组：(key, 显示名, 别名, 在哪儿)。表单页不列（它要带着一单才开得起来）。
+#: 第四格一律空着（2026-09-28 铁律 12）：原先写「在「资源」里」这类，是条目下面的一行副标题，
+#: 说的是「去哪儿找」——指路，不是名字也不是数据。格子留着，`bll.search.quick.match_pages` 照旧认四格
 _SWITCHER_PAGES = (
     ("home", "首页", ("主页",), ""),
     ("orders", "资源", ("接单", "订单", "台账", "文件"), ""),
@@ -169,12 +173,12 @@ _SWITCHER_PAGES = (
     # 都出不来）。tests/test_p8a_registration_offscreen.py 锁着：侧栏上的每一项这里都要有
     ("customers", "客户", ("客户档案", "联系人"), ""),
     ("meetings", "会话记录", ("拜访", "录音", "复盘", "纪要"), ""),
-    ("pricing", "报价", ("价目表", "加价", "算价"), "在「资源」里"),
-    ("deliver", "交付", ("导出", "料单", "任务单"), "在「资源」里"),
-    ("excel", "Excel 编辑", ("Excel", "表格"), "在「资源」里"),
-    ("dict", "词典与话术库", ("话术", "词典", "归一", "AI 规矩"), "在「知识库」里"),
+    ("pricing", "报价", ("价目表", "加价", "算价"), ""),
+    ("deliver", "交付", ("导出", "料单", "任务单"), ""),
+    ("excel", "Excel 编辑", ("Excel", "表格"), ""),
+    ("dict", "词典与话术库", ("话术", "词典", "归一", "AI 规矩"), ""),
     ("settings", "设置", ("账号", "登录", "外观", "主题"), ""),
-    ("about", "关于", ("版本", "数据口径"), "在「设置」里"),
+    ("about", "关于", ("版本", "数据口径"), ""),
 )
 
 
@@ -437,16 +441,15 @@ class MainWindow(QMainWindow):
         self._stack = QStackedWidget()
         self._stack.setMinimumWidth(_WORK_MIN_W)
         # 工作区里是一对 [主格 | 副格]（2026-09-28 第三轮第 1 条「拖页签左右分屏」）：主格永远是页面栈，
-        # 副格没分屏时藏着——外层分栏仍是两格 [工作区 | AI 栏]。状态、拖、右键菜单全在 SplitController
-        self._split_ctl = SplitController(self, self._stack, self._work_cell)
+        # 副格没分屏时藏着——外层分栏仍是两格 [工作区 | AI 栏]。状态、拖、右键菜单全在 SplitController。
+        # 拖的落点那一层建在正文（`body`）名下：明言AI 占满工作区时工作区藏着，工作区中间那一段
+        # （开到单独的窗口）的窗口轮廓照样要摆得出来
+        self._split_ctl = SplitController(self, self._stack, body)
         self._panes = self._split_ctl.panes
         self._side_pane = self._split_ctl.side_pane
         work_col.addWidget(self._panes, stretch=1)
         self._split_ctl.watch_strip(self._content_header.tab_strip(), "main")
-        self._stage_footer = StageFooter()
-        self._stage_footer.navigate.connect(self._on_page_navigate)
-        self._stage_footer.ask_ai.connect(self._ask_ai)
-        work_col.addWidget(self._stage_footer)
+        # 工作区底下原先那条阶段底栏（「下一步」「问 AI」、卡住的原因）2026-09-28 整条去掉（铁律 12）
 
         self._split.addWidget(self._work_cell)
         self._split.addWidget(self._chat_holder)
@@ -807,9 +810,9 @@ class MainWindow(QMainWindow):
             if hasattr(self, "_history") else False)
         # 分屏时「开窗」、侧栏高亮、Ctrl+W 都跟着活动的那一格（`active_page_key`），没分屏时就是栈当前那一页
         key = self.active_page_key()
-        # 明言AI 占满工作区时眼前这一页是明言AI，不是栈里压着的那一页：「开窗」对它没有意义
-        self._content_header.set_window_allowed(bool(key) and key != "chat" and not self.is_chat_page(),
-                                                "明言AI 不单独开窗")
+        # 明言AI 占满工作区时眼前这一页是明言AI，不是栈里压着的那一页：「开窗」对它没有意义。
+        # 灰着不说为什么（铁律 12）
+        self._content_header.set_window_allowed(bool(key) and key != "chat" and not self.is_chat_page())
         self._sidebar.set_current("chat" if self.is_chat_page() else key)
         self._sync_tabs()
 
@@ -929,21 +932,22 @@ class MainWindow(QMainWindow):
         左框里放着的文件、识别出来的表），对不上是迟早的事。所以从栈里摘出来换个爹，
         关窗时原样放回去。
 
-        `at`（全局点）= 把页签拖出主窗口外松手的那一点（2026-09-28 第三轮第 1 条）：新窗摆在那儿、
-        光标落在它标题栏那枚页签上，钳进那块屏的可用区（`split_controller.tear_off_position`）。
+        `at`（全局点）= 把页签拖出主窗口外、或拖到工作区中间那一段松手的那一点（2026-09-28 第三轮第 1 条
+        与第三波）：新窗摆在那儿、光标落在它标题栏那枚页签上，大小收到右边下边放得下、钳进那块屏的可用区
+        （`split_controller.place_torn_off`）。
         分屏时拎走的是两格里露着的一页：另一页留在主格当前、分屏收掉，**谁都不调进门**（两页一直露着）。
         """
         page = self._pages.get(key)
         if page is None:
             return f"没有叫「{key}」的页面"
         if key == "chat":
-            return f"{AI_NAME} 随时能在右边打开，不用另开窗口。"
+            return f"{AI_NAME} 不单独开窗"
         # 正被小浮层借着的那几件先还回去，否则搬到新窗口里的是一页缺了几块的东西
         self._return_dock_for(key)
         win = self._windows.get(key)
         if win is not None:
             self._raise_window(win)
-            return f"「{getattr(page, 'page_title', key) or key}」已经开在单独的窗口里了。"
+            return f"「{getattr(page, 'page_title', key) or key}」已经开在单独的窗口里了"
 
         from ui.widgets.page_window import PageWindow
 
@@ -995,8 +999,8 @@ class MainWindow(QMainWindow):
             # 刚才是当前页的不补：它进过门、一直露着（换个窗而已），再进一次就是白取一遍数
             page.on_enter(None)
         self._sync_chrome_state()
-        return (f"「{title}」已经开到单独的窗口里，可以和主窗口并排摆着用；"
-                "关掉那扇窗它就回到主窗口。")
+        # 只说结果（铁律 12）：原先后半句「可以和主窗口并排摆着用；关掉那扇窗它就回到主窗口」是用法说明
+        return f"已把「{title}」开到单独的窗口"
 
     def _landing_page(self, leaving: str) -> str:
         """某一页被拎进单独窗口之后，主窗口落在哪一页：首页，首页自己被拎走了就资源页，
@@ -1034,6 +1038,11 @@ class MainWindow(QMainWindow):
         if win is None or page is None:
             return
         win.take_page()
+        # 那扇窗交还页面之后就收掉（摘掉窗框的过滤器、deleteLater）：不收的话 PageWindow 与它的窗框
+        # 互相攥着，要等垃圾回收哪一轮顺手收，收的那一刻过滤器那头的 Python 属性已经清空（2026-09-28 复核）
+        dispose = getattr(win, "dispose", None)
+        if callable(dispose):
+            dispose()
         if self._stack.indexOf(page) < 0:
             self._stack.addWidget(page)
         if self._stack.currentWidget() is not page and hasattr(page, "on_leave"):
@@ -1200,18 +1209,14 @@ class MainWindow(QMainWindow):
         return list(self._open_tabs)
 
     def _sync_tabs(self) -> None:
-        """把 `_open_tabs` 摆到顶栏那排页签上：标题、悬停说明、哪一签是当前、哪几签开在单独窗口里。
-        名单只在 `_switch_stack` / `open_in_window`（加）与 `close_tab`（减）三处改，这里只照着摆。"""
+        """把 `_open_tabs` 摆到顶栏那排页签上：标题、哪一签是当前、哪几签开在单独窗口里 / 在分屏的另一格里。
+        名单只在 `_switch_stack` / `open_in_window`（加）与 `close_tab`（减）三处改，这里只照着摆。
+        悬停只是标题本身（铁律 12；开在单独窗口里、在分屏另一格里由签上那枚画出来的小标说）。"""
         header = getattr(self, "_content_header", None)
         tabs = getattr(self, "_open_tabs", None)
         if header is None or tabs is None:
             return
-        items = []
-        for key in tabs:
-            title = self._page_title(key)
-            tip = (f"「{title}」开在单独的窗口里，点它把那扇窗提到前面" if key in self._windows
-                   else f"切到「{title}」")
-            items.append((key, title, tip))
+        items = [(key, self._page_title(key)) for key in tabs]
         strip = header.tab_strip()
         strip.set_tabs(items)
         # 明言AI 占满工作区时没有哪一签是眼前这一页（它不进这排；这一排在标题栏里、那时也看得见）。
@@ -1764,7 +1769,6 @@ class MainWindow(QMainWindow):
                 conn.close()
 
         self._sidebar.set_states(states)
-        self._stage_footer.set_states(states)
         # 首页待办栏里「单子卡在哪一步」那几条就是这份状态（2026-09-27 S5）；顺带让会后待办按节流刷一次
         # ——没登录 / 断网时它只记一句，不起线程
         feed = getattr(self, "_todo_feed", None)
@@ -1869,11 +1873,11 @@ class MainWindow(QMainWindow):
                       file=__import__("sys").stderr, flush=True)
 
     def _say_db_unreachable(self, exc) -> None:
-        # DbUnavailable 的中文原因已经是人话（未登录 / 口令被换 / 连不上），直接摆出来
+        # DbUnavailable 的中文原因已经是人话（未登录 / 口令被换 / 连不上），直接摆出来。
+        # 只说连不上与原因，不接「（点这里去登录）」（铁律 12）；点一下照旧去设置页「账号」那一组
         said = str(exc).strip() or "连不上数据库"
         head = said.split("。", 1)[0].strip() or said
-        self._footer.set_stats(f"公司数据库未连接：{head}（点这里去登录）",
-                               tooltip=said, problem=True)
+        self._footer.set_stats(f"公司数据库未连接：{head}", tooltip=said, problem=True)
         self._footer.set_status("公司数据库未连接")
 
     def refresh_footer_stats(self, conn=None) -> None:
@@ -1882,7 +1886,8 @@ class MainWindow(QMainWindow):
         原先是 `except OSError: return`——连不上时底栏保持原样，于是开机那句写死的初始文字
         会一直挂着（2026-09-15 用户报「为什么一直显示数据库未连接」）。
         条上放 DbUnavailable 的**第一句**（句号前那截），全文进 tooltip，点一下直接去设置页；
-        左边的状态句同步改成「公司数据库未连接」，不再一边写「系统运行正常」一边写连不上。
+        左边的状态句同步改成「公司数据库未连接」。连上了就把左边那句清空——**不写「系统运行正常」**
+        （2026-09-28 铁律 12：那是没人查过的闲话，底栏只放数据与结果）。
         `conn` 给了就用给的（调用方开、调用方关），没给就自己开一条、自己关。
         """
         own = conn is None
@@ -1898,7 +1903,7 @@ class MainWindow(QMainWindow):
             from bll.store import stores
 
             self._footer.set_stats(stores.order_stats_text(conn))
-            self._footer.set_status("系统运行正常")
+            self._footer.set_status("")
         except Exception:  # noqa: BLE001 - 统计文案失败不该影响主流程
             pass
         finally:
@@ -1906,7 +1911,7 @@ class MainWindow(QMainWindow):
                 conn.close()
 
     def _on_footer_stats_clicked(self) -> None:
-        """底栏那句「公司数据库未连接」被点了：直接去设置页「账号」那一组，别让人自己找。"""
+        """底栏那句「公司数据库未连接」被点了：直接去设置页「账号」那一组（动作留着，条上不写「点这里」）。"""
         self._go("settings", {"focus": "account"})
 
     def set_footer_stats(self, text: str) -> None:
@@ -1928,7 +1933,7 @@ class MainWindow(QMainWindow):
     def _unsaved_reasons(self) -> list:
         """各页攥着的没保存的改动（客户页的草稿），每条一句；没有就是空列表。"""
         out = []
-        for page in list(self._pages.values()):
+        for page in list((getattr(self, "_pages", None) or {}).values()):
             probe = getattr(page, "unsaved_reason", None)
             if not callable(probe):
                 continue
@@ -1967,10 +1972,12 @@ class MainWindow(QMainWindow):
         # 有页面攥着没保存的改动（客户页的草稿）也要说——退出就没了（P8a 复核 R2#14）
         for said in (self._unsaved_reasons() if unsaved is None else unsaved):
             warns.append(f"{said}，退出就丢了。")
+        # 正文只有这三样（2026-09-28 铁律 12）：问题本身、会被打断 / 会丢的是什么（任务、草稿的名字）、
+        # 丢了找不回来那半句。标题就是这件事的名字「退出」（原先写「提示」）
         body = "是否确认退出软件？"
         if warns:
             body = "\n".join(warns) + "\n\n" + body
-        return bool(ask(self, "提示", body, confirm_text="退出"))
+        return bool(ask(self, "退出", body, confirm_text="退出"))
 
     def _clear_progress_if_idle(self) -> None:
         """底栏那枚进度圈只有一枚、几条上传共用：一条跑完时别的还在跑就不清（它下一次报进度会接着画）。
@@ -2040,8 +2047,11 @@ class MainWindow(QMainWindow):
         if QThread.currentThread().loopLevel() > 0:
             brain_tasks.begin_quit()
         # 各页都算「离开」了（C32）：读的代次作废、轮询与防抖停掉，「本页露着」的判据变假——
-        # 客户页保存完不再重取列表、会话记录页写完不再重取。写的结果照样交代（brain_tasks 规矩 3）
-        for page in list(self._pages.values()):
+        # 客户页保存完不再重取列表、会话记录页写完不再重取。写的结果照样交代（brain_tasks 规矩 3）。
+        # `__init__` 半路出错时（某一页建不起来）这里照样会被调到：那时连 `_pages` 都可能还没有，
+        # 下面凡是建窗过程中才有的东西一律 getattr——关窗这一步再抛，错误就从一条变成两条、还传给下一个用例
+        pages = dict(getattr(self, "_pages", None) or {})
+        for page in list(pages.values()):
             leave = getattr(page, "on_leave", None)
             if callable(leave):
                 try:
@@ -2083,10 +2093,10 @@ class MainWindow(QMainWindow):
         # 那几件仍由 dispose 在等完之后还回去（同「关窗必须交还」那条）
         from activity import upload_tasks
 
-        check_page = self._pages.get("check")
+        check_page = pages.get("check")
         check_busy = bool(check_page is not None and check_page.workers_running())
         # AI 收件箱的后台核对（2026-09-28）：同一条理由，停下并等到它退出（模型调用走流式、每段都看停止标志）
-        inbox = getattr(self._pages.get("orders"), "inbox_board", None)
+        inbox = getattr(pages.get("orders"), "inbox_board", None)
         inbox_busy = bool(inbox is not None and inbox.is_busy())
         if brain_tasks.live_tasks() or upload_tasks.live_tasks() or check_busy or inbox_busy:
             self.hide()
@@ -2114,7 +2124,7 @@ class MainWindow(QMainWindow):
         # 收到下一片就停，连接那一段由请求自己的超时兜着）
         if check_page is not None:
             check_page.stop_workers()
-        worker = getattr(self._chat, "_worker", None)
+        worker = getattr(getattr(self, "_chat", None), "_worker", None)
         if worker is not None and worker.isRunning():
             worker.requestInterruption()
             worker.wait(self._CLOSE_WAIT_MS)

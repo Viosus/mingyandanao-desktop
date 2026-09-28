@@ -14,7 +14,9 @@
 6. Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab（往回那条登记的是 "Ctrl+Shift+Tab"，不是 Backtab——后者从真键盘上
    永远敲不出来）；轮签跳过开在窗里的、其余全在窗里就说一声；焦点在页内 QTabWidget 里时把键让给它；
 7. 铁律 5：签上不写字（accessibleName / tooltip 是纯文字），关闭标是画的、绝不是「×」字符；
-   悬停在关闭标上说「关掉」、别处说「切到」（QHelpEvent 按位置分）；
+   悬停只说名字（2026-09-28 铁律 12）：关闭标上说「关闭」、别处说标题（QHelpEvent 按位置分）——
+   原先「关掉「X」页签（中键也可以）」「切到「X」」是用法说明，删了；开在单独窗口里那一签也只是标题
+   （那件事由签上画出来的小标说）；
 8. 窗口最窄时签开满（2026-09-28 起这一条在自绘标题栏里，八签已经放得下，开到十三签），这排仍在
    两颗图标键之间（滚，不把窗口顶宽），后面拖窗的空白与三颗窗口键一格不让，当前那一签整个露着；
    被裁掉的那一侧贴一块画出来的折线箭头（铺标题栏的外壳灰），点它滚一签，都放得下时一块都没有。
@@ -111,9 +113,9 @@ def test_opening_pages_registers_tabs_in_order_without_duplicates(win) -> None:
     assert strip.keys() == win.open_tabs()
     assert strip.current() == "kb"
     orders = strip.tab_button("orders")
-    # 标题是 ui_actions.PAGE_TITLES 那份（回灌给模型的也是它），悬停说「切到」
+    # 标题是 ui_actions.PAGE_TITLES 那份（回灌给模型的也是它）；悬停就是标题本身（铁律 12，不说「切到」）
     assert orders.accessibleName() == "资源"
-    assert orders.toolTip() == "切到「资源」"
+    assert orders.toolTip() == "资源"
     assert strip.tab_button("kb").is_current() and not orders.is_current()
 
 
@@ -244,7 +246,7 @@ def test_a_windowed_page_keeps_its_tab_in_window_state_and_clicking_it_raises_th
     strip = _strip(win)
     btn = strip.tab_button("orders")
     assert btn.state() == "window"
-    assert "单独的窗口" in btn.toolTip()
+    assert btn.toolTip() == "资源", "开在单独窗口里由签上的小标说，悬停只是标题（铁律 12）"
     raised = []
     win._raise_window = raised.append  # noqa: SLF001 - 盖掉那个 staticmethod，记下抬了哪扇窗
     _click_tab(win, "orders")
@@ -256,7 +258,7 @@ def test_a_windowed_page_keeps_its_tab_in_window_state_and_clicking_it_raises_th
     _app.processEvents()
     assert "orders" not in win.windowed_pages()
     assert strip.tab_button("orders") is btn, "同一颗按钮，不重建"
-    assert btn.state() == "" and btn.toolTip() == "切到「资源」"
+    assert btn.state() == "" and btn.toolTip() == "资源"
     assert win.open_tabs() == ["home", "orders"]
 
 
@@ -387,7 +389,7 @@ def test_opening_a_never_visited_page_in_a_window_gives_it_a_tab(win) -> None:
     assert win.open_tabs() == ["home", "kb"]
     btn = _strip(win).tab_button("kb")
     assert btn is not None and btn.state() == "window"
-    assert "单独的窗口" in btn.toolTip()
+    assert btn.toolTip() == btn.title(), "悬停只是标题（铁律 12）"
     assert win.current_page_key() == "home", "主窗口没动"
     win._windows["kb"].close()  # noqa: SLF001
     _app.processEvents()
@@ -396,7 +398,7 @@ def test_opening_a_never_visited_page_in_a_window_gives_it_a_tab(win) -> None:
     assert win.current_page_key() == "kb"
 
 
-# ---------------------------------------------------------------- 悬停：关闭标说「关掉」，别处说「切到」
+# ---------------------------------------------------------------- 悬停：关闭标说「关闭」，别处说标题
 
 def _help_at(btn, pos: QPoint) -> str:
     """把 QHelpEvent（Qt 悬停够久之后发的那种）送到按钮上，回它端出来的那句。"""
@@ -406,17 +408,21 @@ def _help_at(btn, pos: QPoint) -> str:
 
 
 def test_hovering_the_close_mark_says_close_and_elsewhere_says_switch() -> None:
-    from ui.widgets.tab_strip import close_tip
+    """关闭标上说它的名字「关闭」、签的别处说标题（铁律 12：名字，不接「中键也可以」「切到」）。
+    第三格给了不同于标题的东西时当**数据**挂上（`tipKind="data"`）——壳层从不这么给，留给单独用它的地方。"""
+    from ui.widgets.tab_strip import CLOSE_NAME, close_tip
 
     strip = _standalone()
     try:
-        strip.set_tabs([("a", "资源", ""), ("b", "核对", "核对那一页开在单独的窗口里")])
+        strip.set_tabs([("a", "资源", ""), ("b", "核对", "核对 · 3 份文件")])
         a = strip.tab_button("a")
-        assert _help_at(a, a.close_rect().center()) == close_tip("资源") == "关掉「资源」页签（中键也可以）"
-        assert _help_at(a, QPoint(3, a.height() // 2)) == "切到「资源」"
+        assert _help_at(a, a.close_rect().center()) == close_tip("资源") == CLOSE_NAME == "关闭"
+        assert _help_at(a, QPoint(3, a.height() // 2)) == "资源"
+        assert a.property("tipKind") in (None, "")
         b = strip.tab_button("b")
-        assert _help_at(b, QPoint(3, b.height() // 2)) == "核对那一页开在单独的窗口里"
-        assert _help_at(b, b.close_rect().center()) == "关掉「核对」页签（中键也可以）"
+        assert _help_at(b, QPoint(3, b.height() // 2)) == "核对 · 3 份文件"
+        assert b.property("tipKind") == "data"
+        assert _help_at(b, b.close_rect().center()) == "关闭"
         assert a.tooltip_at(a.close_rect().center()) == close_tip("资源")
     finally:
         QToolTip.hideText()
@@ -430,7 +436,7 @@ def test_tab_text_is_plain_and_the_close_mark_is_painted_not_typed(win) -> None:
 
     win._go("orders")  # noqa: SLF001
     win._go("format")  # noqa: SLF001
-    # 开在单独窗口里那一签的说明（state="window" 那句）也要过这一遍扫
+    # 开在单独窗口里那一签也要过这一遍扫
     win.open_in_window("orders")
     try:
         strip = _strip(win)
@@ -440,8 +446,9 @@ def test_tab_text_is_plain_and_the_close_mark_is_painted_not_typed(win) -> None:
             assert btn.objectName() == "pageTab"
             assert btn.text() == "", "签上不写字（标题是画的）"
             assert btn.accessibleName() and btn.toolTip(), "读屏名与悬停说得出是哪一页"
+            assert btn.toolTip() == btn.accessibleName() == btn.title(), "悬停只是名字（铁律 12）"
             close_said = btn.tooltip_at(btn.close_rect().center())
-            assert close_said.startswith("关掉「")
+            assert close_said == "关闭"
             for s in (btn.text(), btn.accessibleName(), btn.toolTip(), close_said):
                 assert "×" not in s
                 bad = [c for c in s if any(lo <= ord(c) <= hi for lo, hi in _PICTOGRAPHS)]
@@ -449,6 +456,8 @@ def test_tab_text_is_plain_and_the_close_mark_is_painted_not_typed(win) -> None:
         for side in ("left", "right"):
             zone = strip.edge_zone(side)
             assert zone.toolTip() and zone.accessibleName() == zone.toolTip()
+            assert zone.toolTip() == tab_strip.EDGE_TIPS[side] and len(zone.toolTip()) <= 6, \
+                "边缘指路标的悬停只是名字（铁律 12，不接「点一下往左看」）"
             for s in (zone.toolTip(), tab_strip.EDGE_TIPS[side]):
                 bad = [c for c in s if any(lo <= ord(c) <= hi for lo, hi in _PICTOGRAPHS)]
                 assert not bad, f"{side}: {bad}"
@@ -636,7 +645,7 @@ def test_set_tabs_keeps_existing_buttons_and_drops_the_rest() -> None:
     try:
         strip.set_tabs([("a", "甲", ""), ("b", "乙", "说明")])
         a = strip.tab_button("a")
-        assert a.toolTip() == "切到「甲」" and strip.tab_button("b").toolTip() == "说明"
+        assert a.toolTip() == "甲" and strip.tab_button("b").toolTip() == "说明"
         assert pf.is_wired(a) and pf.is_wired(strip.tab_button("b"))
         strip.set_current("b")
         assert strip.current() == "b" and strip.tab_button("b").is_current()

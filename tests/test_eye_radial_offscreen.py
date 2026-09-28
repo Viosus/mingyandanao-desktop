@@ -278,10 +278,11 @@ def test_chips_are_icon_only_circles_with_names_and_tips(eye_and_menu) -> None:
     _eye, menu = eye_and_menu
     chips = menu.buttons()
     assert [c.accessibleName() for c in chips] == NAMES
-    for chip, (key, name, why) in zip(chips, BUBBLES):
+    for chip, (key, name) in zip(chips, BUBBLES):
         assert isinstance(chip, QAbstractButton) and not isinstance(chip, QPushButton)
         assert chip.text() == "", "圆钮上不写字"
-        assert chip.toolTip() == f"{name}：{why}"
+        # 悬停只是名字（2026-09-28 铁律 12：原先「名：一句说明」）
+        assert chip.toolTip() == chip.accessibleName() == name
         assert chip.property("bubbleKey") == key
         assert chip.objectName() == "eyeBubbleKey", "press_feedback.EXCLUDED 按这个名字不接波纹"
         assert chip.width() == chip.height() == T.px(CHIP_PX) == chip_diameter()
@@ -647,7 +648,9 @@ def test_chips_keep_clear_of_the_status_ring_at_the_default_flush_position(eye_a
 
 
 def test_the_chat_chip_tooltip_names_both_places_it_can_open() -> None:
-    """0.9.0 放行审：圆钮只有图标，悬停就是唯一的说明。主窗口在桌面上时点它打开的是窗口右半边的对话，
-    最小化着才是小对话框——原先只说「开一个小对话框」，常见情形下说的和做的对不上。"""
-    tip = dict((k, t) for k, _c, t in bubbles_mod.BUBBLES)["chat"]
-    assert "右半边" in tip and "最小化" in tip and "小对话框" in tip
+    """0.9.0 放行审那条（「明言AI」泡的悬停要把两种去处都说对）的意图：**悬停不许说错话**。
+    2026-09-28 铁律 12 起悬停只是名字，一句说明都没有了，也就不可能说错——锁的是这张表只剩名字，
+    谁再给某一颗加回一句说明（三元组）这里当场红。"""
+    assert all(len(row) == 2 for row in bubbles_mod.BUBBLES), bubbles_mod.BUBBLES
+    names = dict(bubbles_mod.BUBBLES)
+    assert names["chat"] == "明言AI" and all(len(n) <= 4 for n in names.values()), names

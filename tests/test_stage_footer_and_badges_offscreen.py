@@ -1,4 +1,4 @@
-"""阶段底栏与侧栏上的阶段角标（离屏）。
+"""侧栏上的阶段角标（离屏）。文件名里的「阶段底栏」是历史：那条底栏 2026-09-28 整条去掉了。
 
 原名 `test_stage_bar_offscreen.py`。2026-09-24 明言大脑电脑版改版：顶部那条线性阶段条
 （`ui/widgets/stage_bar.py`，接单 › 格式 › 核对 › 报价 › 交付 + 返回 + 更多）退休并删除，
@@ -6,15 +6,22 @@
 报价与交付都挂在「资源」上）。阶段条当年锁的几件事原样搬过来：
 
 1. 阶段状态只**画**、不写：点导航项只是跳过去看，完成与否恒由库里的数据算；
-2. 卡住时：卡住那一项挂红角标、悬停说为什么，后面几步不冒角标（灰着）；底栏用红字说卡在哪；
+2. 卡住时：卡住那一项挂红角标，后面几步不冒角标（灰着）；
 3. 「正在看哪页」（高亮）与「当前该做哪步」（角标）是两回事。
 
-分工（别写重）：侧栏控件本身的行为——拿手写的 `StageState` 喂进去看角标与悬停、点了不改状态、
+**2026-09-28 铁律 12（「界面上不写提示」，用户拍板）改了两件**：
+- 工作区底下那条阶段底栏（`ui/widgets/stage_footer.py`：「下一步」「问 AI」、卡住时那句原因）**整条去掉、
+  文件删了**。原先锁它的五条（指下一步、卡住变红、问 AI 带着当前这步、没事就收起、又卡住了再出来）
+  一起删；这里改成锁「壳层里没有这条底栏了」。
+- 角标**不配悬停说明**（原先「悬停说为什么卡住」）：角标上的字（「8 个错误」）是算出来的数据，留着；
+  为什么卡住不再挂进悬停。导航项的悬停只在图标轨上说它的名字。
+
+分工（别写重）：侧栏控件本身的行为——拿手写的 `StageState` 喂进去看角标、点了不改状态、
 图标轨上只有卡住才点红点、头像三态、两个菜单、纯文字——锁在 `tests/test_sidebar_offscreen.py`；
-这里喂的是**真库算出来的**状态（`bll.workflow.stages.stage_states`），锁的是「从库里算出来，到角标 / 底栏」
+这里喂的是**真库算出来的**状态（`bll.workflow.stages.stage_states`），锁的是「从库里算出来，到角标」
 这一整条，以及真壳层里点一下之后库里什么都没变。
 原第 3 件事「纯文字」搬到 `tests/test_plain_text_ui.py::test_shell_text_is_plain`
-（真壳层 + 真库算出来的卡住状态，侧栏角标与悬停、底栏、头像菜单一起扫）。
+（真壳层 + 真库算出来的卡住状态，侧栏角标、头像菜单一起扫）。
 原「更多菜单里辅助模块齐全、退出排最末」那条随「更多」菜单一起退休：退出在头像菜单最后一条
 （`test_sidebar_offscreen.py::test_menus_offer_separate_windows_and_exit_last`），词典 / 关于
 各归知识库 / 设置（`tests/test_nav_map.py::test_folded_pages_light_their_owner`）。
@@ -32,23 +39,13 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bll.store import db as db_mod  # noqa: E402
 from bll.workflow.stages import STAGE_ORDER, stage_states  # noqa: E402
 from ui.widgets.sidebar import STAGE_TO_NAV, Sidebar  # noqa: E402
-from ui.widgets.stage_footer import StageFooter  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
-
-#: 底栏的父控件。2026-09-24 起 `StageFooter.set_states` 自己决定显隐（`setVisible`），
-#: 没有父控件的话一 `setVisible(True)` 就弹成一扇顶层窗口；挂在一个从不 show 的空控件下，
-#: 判「出来没有」一律看 `isHidden()`（同壳层口径：没 show 的窗口里 `isVisible()` 恒为假）。
-_HOLDER = QWidget()
-
-
-def _footer() -> StageFooter:
-    return StageFooter(_HOLDER)
 
 
 def _fill(conn, *, errors: int = 0) -> None:
@@ -105,7 +102,7 @@ def _snapshot(conn) -> list[tuple[str, str, str]]:
 # ---------------------------------------------------------------- 侧栏上的阶段角标
 
 def test_a_blocked_stage_turns_its_item_red_and_greys_the_rest(tmp_path) -> None:
-    """卡在核对：「核对」那一项挂红角标、悬停说为什么；卡住之后的报价、交付一律灰着。
+    """卡在核对：「核对」那一项挂红角标（**不配悬停说明**，铁律 12）；卡住之后的报价、交付一律灰着。
 
     原阶段条那条（`test_bar_paints_states`）锁的是「卡住之后的步骤一眼看得出是灰的」。
     侧栏上报价与交付都挂在「资源」上，灰着 = **不冒角标、不染红**——它们在库里算出来就是
@@ -122,7 +119,12 @@ def test_a_blocked_stage_turns_its_item_red_and_greys_the_rest(tmp_path) -> None
     bar.set_states(states)
     check = bar.buttons["check"]
     assert check.badge_text() == "8 个错误" and check.badge_tone() == "blocked"
-    assert "8 个错误" in check.toolTip(), "悬停要说得出为什么卡住"
+    # 悬停不说为什么卡住（铁律 12）：图标轨上只是它的名字，展开时什么都没有
+    assert check.toolTip() == check.label, check.toolTip()
+    assert check._badge.toolTip() == ""                          # noqa: SLF001
+    bar.set_collapsed(False)
+    assert check.toolTip() == "", check.toolTip()
+    assert check.badge_text() == "8 个错误", "展开了角标照旧"
 
     orders = bar.buttons["orders"]
     assert orders.badge_text() == "", "报价、交付还没轮到，接单已经做完——资源那一项不该有角标"
@@ -158,8 +160,8 @@ def test_a_shared_item_speaks_for_the_step_that_needs_doing(tmp_path) -> None:
     bar.set_collapsed(False)
     assert orders.badge_text() == "缺料单" and orders.badge_tone() == "normal"
 
-    # 乙：接单、核对、报价都做完了，轮到交付——做完的「1 单」「1 版」不许占着角标，
-    # 悬停里要说得出交付这一步还差什么
+    # 乙：接单、核对、报价都做完了，轮到交付——做完的「1 单」「1 版」不许占着角标。
+    # （原先还锁「悬停里说得出交付这一步还差什么」，2026-09-28 铁律 12 起角标不配悬停说明）
     conn = db_mod.connect(str(tmp_path / "b.db"))
     _fill(conn)
     _add_through_quote(conn)
@@ -169,7 +171,7 @@ def test_a_shared_item_speaks_for_the_step_that_needs_doing(tmp_path) -> None:
 
     bar.set_states(states)
     assert orders.badge_text() == "", f"做完的阶段占着角标：{orders.badge_text()!r}"
-    assert "还没导出过" in orders.toolTip(), orders.toolTip()
+    assert orders.toolTip() == "", orders.toolTip()
 
 
 def test_active_page_highlight_is_separate_from_stage_state(tmp_path) -> None:
@@ -207,13 +209,10 @@ def test_clicking_a_stage_item_in_the_shell_only_navigates() -> None:
     win = MainWindow()
     try:
         # 2026-09-25 起建窗口不算阶段（不连库），第一次由 main.py 在首页进门之后发起；这里自己发起一次，
-        # 把真库的状态接到侧栏与底栏上
+        # 把真库的状态接到侧栏上
         win._refresh_stages()                                      # noqa: SLF001
         check = win._sidebar.buttons["check"]                      # noqa: SLF001
         assert check.badge_text() == "2 个错误" and check.badge_tone() == "blocked"
-        footer = win._stage_footer                                 # noqa: SLF001
-        assert not footer.isHidden(), "卡住了，底栏要出来说一句"
-        assert "错误" in footer._text.text()                        # noqa: SLF001
 
         check.click()
         assert win.current_page_key() == "check"
@@ -229,64 +228,38 @@ def test_clicking_a_stage_item_in_the_shell_only_navigates() -> None:
         win.close()
 
 
-# ---------------------------------------------------------------- 阶段底栏
+# ---------------------------------------------------------------- 阶段底栏：整条去掉了
 
-def test_footer_points_at_next_step(tmp_path) -> None:
-    footer = _footer()
-    assert footer.isHidden(), "还没算过阶段就不说话"
-    footer.set_states(_states(tmp_path))
-    assert not footer.isHidden(), "有下一步可指，底栏要出来"
-    assert not footer._next.isHidden()          # noqa: SLF001
-    assert footer._next.text()                  # noqa: SLF001 - 有具体的下一步
+def test_the_shell_has_no_stage_footer_any_more() -> None:
+    """2026-09-28 铁律 12：工作区底下那条阶段底栏（「下一步」「问 AI」、卡住时那句原因）整条去掉。
 
-    got: list[tuple] = []
-    footer.navigate.connect(lambda p, q: got.append((p, q)))
-    footer._next.click()                        # noqa: SLF001
-    assert got and got[0][0]                    # 跳到了某一页
-
-
-def test_footer_turns_red_when_blocked(tmp_path) -> None:
-    footer = _footer()
-    footer.set_states(_states(tmp_path, errors=8))
-    assert not footer.isHidden(), "卡住的时候不说话，人会以为是自己的操作没生效"
-    assert footer._text.property("tone") == "blocked"   # noqa: SLF001
-    assert "错误" in footer._text.text()                # noqa: SLF001
-
-
-def test_footer_question_mentions_current_stage(tmp_path) -> None:
-    """「问 AI」问的是当前这步的实际情况，不是一句泛泛的「怎么办」。"""
-    footer = _footer()
-    footer.set_states(_states(tmp_path, errors=8))
-    asked: list[str] = []
-    footer.ask_ai.connect(asked.append)
-    footer._ask.click()                         # noqa: SLF001
-    assert asked and "核对" in asked[0] and "错误" in asked[0]
-
-
-def test_footer_hides_itself_when_nothing_to_do(tmp_path) -> None:
-    """全走完了就别再指「下一步」——2026-09-24 起整条底栏一并收起。
-
-    得到式外壳的内容区底下不该常挂一条只剩「问 AI」的色带（那颗键平时的活儿由内容区顶上的
-    明言AI 开关接了）；卡住时与有下一步可指时照旧出来，见上面两条。
+    卡住的时候照样要看得出来——那一下交给侧栏的红角标（上面几条锁着）；这里锁的是：
+    模块没了、壳层上没有这个属性、工作区那一格里除了页面那一对 [主格 | 副格] 什么都不摆
+    （原先底栏就摆在它下面），而且算一次阶段（卡在核对）之后也不会冒出来。
     """
-    footer = _footer()
-    footer.set_states(_all_done_states(tmp_path))
-    assert footer._next.isHidden()              # noqa: SLF001
-    # 2026-09-08 用户第 2 条：底栏不再挂「N/5 步已完成 · 当前：…」那句，只在卡住时说话。
-    # 全走完了自然什么都不说——「下一步」按钮已经藏了，这一条仍然验得住「没事就别指路」。
-    assert footer._text.text() == ""             # noqa: SLF001
-    assert footer.isHidden(), "没卡住、也没有下一步可指，整条底栏要收起来"
+    import importlib.util
 
+    from PySide6.QtWidgets import QWidget
 
-def test_footer_comes_back_when_a_stage_gets_blocked(tmp_path) -> None:
-    """收起来之后不是从此不见：库里又卡住了，下一次 set_states 它得重新出来。"""
-    footer = _footer()
-    footer.set_states(_all_done_states(tmp_path))
-    assert footer.isHidden()
+    from activity.main_window import MainWindow
 
-    footer.set_states(_states(tmp_path, errors=3))
-    assert not footer.isHidden()
-    assert footer._text.property("tone") == "blocked"   # noqa: SLF001
+    assert importlib.util.find_spec("ui.widgets.stage_footer") is None, "阶段底栏那个模块该删掉了"
+
+    conn = db_mod.connect()
+    _fill(conn, errors=3)
+    conn.close()
+    win = MainWindow()
+    try:
+        assert not hasattr(win, "_stage_footer")
+        win._refresh_stages()                                      # noqa: SLF001
+        assert win._sidebar.buttons["check"].badge_tone() == "blocked", "卡住了照样看得出来"  # noqa: SLF001
+        lay = win._work_cell.layout()                              # noqa: SLF001
+        kids = [lay.itemAt(i).widget() for i in range(lay.count())]
+        assert kids == [win._panes], f"工作区那一格里除了页面还摆着别的：{kids}"  # noqa: SLF001
+        names = {w.objectName() for w in win.findChildren(QWidget)}
+        assert not names & {"stageFooter", "stageFooterText"}, "壳层里还有阶段底栏"
+    finally:
+        win.close()
 
 
 # ---------------------------------------------------------------- 回归：两个真 bug

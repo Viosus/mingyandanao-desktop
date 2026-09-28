@@ -54,6 +54,7 @@ from PySide6.QtWidgets import QPushButton, QWidget
 from bll.widgets.theme import T
 from ui.widgets.arrow_marks import paint_chevron
 from ui.widgets.press_feedback import press_offset
+from ui.widgets.tips import name_tip
 
 #: 格子边长。所有坐标都写在 24×24 上，画的时候按目标矩形等比缩放、居中。
 _GRID = 24.0
@@ -380,16 +381,34 @@ def bind_icon(button, name: str, *, token: str = "text.secondary", size: int = 0
     button.installEventFilter(_REFRESHER)
 
 
+def _in_title_band(widget: QWidget) -> bool:
+    """这颗键此刻摆在自绘标题栏（外壳灰那一条，objectName `titleBar`）里没有。
+
+    每次画的时候现问（借来借去的控件会换爹：眼睛的小窗、单独窗口）。几层父控件而已，不缓存。"""
+    w = widget.parentWidget()
+    while w is not None:
+        if w.objectName() == "titleBar":
+            return True
+        if w.isWindow():
+            return False
+        w = w.parentWidget()
+    return False
+
+
 class IconButton(QPushButton):
     """只有图标的扁平按钮（得到的工具栏那种）：悬停一块浅灰圆角底、图标提一档颜色。
 
-    **说明文字在 tooltip 与 accessibleName 里**——按钮上不写字，但读屏与悬停都说得出它是干什么的。
+    **名字在 tooltip 与 accessibleName 里，两处是同一个名字**——按钮上不写字，读屏与悬停都说得出
+    它叫什么，**不接「：一句说明」**（2026-09-28 铁律 12，`ui/widgets/tips.name_tip`）。
     可以设成可勾选（`setCheckable(True)`），勾上时底色换成浅强调色、图标用强调色
     （网格 / 列表那一对切换键就是这么用的）。颜色全在画的时候现取，换主题不用重建。
 
-    `label`（2026-09-26 文字键换图标键时加的）：这颗键**原来写的那两三个字**。给了它，读屏名
-    就是这几个字、tooltip 是「这几个字：一句说明」——界面上的话仍然可以说「点「删除文件」图标」，
-    找键的用例也按读屏名找；没给 `label` 时读屏名与 tooltip 同一句（老用法一字不变）。
+    `label`（2026-09-26 文字键换图标键时加的）：这颗键**原来写的那两三个字**，就是它的名字。
+    给了 `label` 时第二个参数不再用（2026-09-28 起它原先装的「一句说明」一律不上屏）；
+    没给 `label` 时第二个参数就是名字（老调用方传的本来就是名字）。
+
+    摆在自绘标题栏里时（外壳灰的底上）悬停与按下换成那条灰上看得见的两档
+    （`bg.navHover` / `bg.captionPress`，同页签排与三颗窗口键）：`bg.hover` 在外壳灰上几乎看不出来。
     """
 
     def __init__(self, name: str, tooltip: str = "", parent: QWidget | None = None, *,
@@ -403,12 +422,7 @@ class IconButton(QPushButton):
         self.setFlat(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setObjectName("iconButton")
-        if label:
-            self.setAccessibleName(label)
-            self.setToolTip(tooltip or label)
-        elif tooltip:
-            self.setToolTip(tooltip)
-            self.setAccessibleName(tooltip)
+        name_tip(self, label or tooltip)
 
     def icon_name(self) -> str:
         return self._name
@@ -436,8 +450,12 @@ class IconButton(QPushButton):
                 painter.setBrush(token_color("accent.soft"))
                 painter.drawRoundedRect(r, radius, radius)
             elif self.isEnabled() and (self.underMouse() or self.isDown()):
+                if _in_title_band(self):
+                    fill = "bg.captionPress" if self.isDown() else "bg.navHover"
+                else:
+                    fill = "bg.active" if self.isDown() else "bg.hover"
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(token_color("bg.active" if self.isDown() else "bg.hover"))
+                painter.setBrush(token_color(fill))
                 painter.drawRoundedRect(r, radius, radius)
             if not self.isEnabled():
                 token = "text.faint"

@@ -230,7 +230,10 @@ def test_open_at_page_uses_page_anchor(tmp_path, monkeypatch) -> None:
 
 
 def test_open_at_page_falls_back_honestly(tmp_path, monkeypatch) -> None:
-    """Edge 打不开就退回普通打开，并把页码**告诉用户手动翻**——不假装定位了。"""
+    """Edge 打不开就退回普通打开，并把页码**如实说出来**——不假装定位了。
+
+    2026-09-28 铁律 12：页码是数据照说，原先后面那句「请手动翻到第 N 页」是下一步，删了；
+    锁的仍是「没定位成就不许说定位了」，以及页码一个字不少。"""
     from bll import files_open
 
     pdf = tmp_path / "单.pdf"
@@ -242,7 +245,8 @@ def test_open_at_page_falls_back_honestly(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(files_open.os, "startfile", fake_start, raising=False)
     ok, said = files_open.open_at_page(pdf, 5)
-    assert ok and "手动翻到第 5 页" in said
+    assert ok and "第 5 页" in said, said
+    assert "定位到第" not in said, "没定位成就不许说定位了"
 
 
 def test_open_at_page_non_pdf_just_opens(tmp_path, monkeypatch) -> None:

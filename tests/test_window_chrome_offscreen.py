@@ -29,7 +29,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
-from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QImage, QRegion  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -703,5 +703,21 @@ def test_native_descendants_are_reported() -> None:
         found = wc.native_descendants(win)
         # Qt 顺手把它的兄弟（这里是标题栏）也建成原生的：一个 winId() 就传染一片，正是要防的
         assert win.body in found and win.bar in found, [type(w).__name__ for w in found]
+    finally:
+        win.close()
+
+
+def test_event_filter_bails_out_when_the_python_half_was_cleared() -> None:
+    """垃圾回收清掉窗框 Python 那一半的属性、C++ 那一半还在发事件（2026-09-28 复核实见：PageWindow 与
+    窗框互相攥着，留给回收）：过滤器什么都不做、不抛、也不当成出错记一笔。"""
+    win = _Win()
+    try:
+        chrome = win.chrome
+        wc._LOGGED.discard("eventFilter")                                          # noqa: SLF001
+        del chrome.__dict__["_window"]
+        assert chrome.eventFilter(win, QEvent(QEvent.Type.Show)) is False
+        win.show()
+        _app.processEvents()
+        assert "eventFilter" not in wc._LOGGED                                     # noqa: SLF001
     finally:
         win.close()

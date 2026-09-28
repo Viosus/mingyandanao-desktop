@@ -3,6 +3,8 @@
 背景：MainWindow.go_back() 与 20 步跳转历史从 2026-08-28 起就在，但全仓没有任何调用方——
 用户实测「没有做任何返回键」。于是加了「返回」按钮、壳层挂 Alt+左 快捷键，
 两者都走 _on_back；没有历史时按钮置灰、点了也只在底栏说一句而不静默。
+2026-09-28 铁律 12：按钮不配悬停（原先「回到上一页（Alt+左 也一样）」、灰着时「还没有可返回的上一页…」
+都是说明），底栏那句「没有可返回的上一页」是 Alt+左 那一下的结果，留着。
 
 2026-09-23 用户点名「很多界面根本没有返回上一步的箭头」，这颗按钮因此配了一枚
 **画出来的**箭头图标。下面那条用例的本意一直是「按钮上不许出现箭头**字符**」
@@ -43,8 +45,9 @@ def test_back_button_disabled_until_there_is_history() -> None:
     win = _window()
     btn = _back_btn(win)
     assert not btn.isEnabled()
-    # 灰着也要说为什么，不许只是一颗点不动的键（铁律 6）
-    assert "上一页" in btn.toolTip()
+    # 灰着就是灰着，不说为什么（2026-09-28 铁律 12，取代了原先「灰着也要说为什么」）；
+    # 键上有字「返回」，亮着也不另配悬停
+    assert btn.toolTip() == ""
     assert win.go_back() is False
     assert not btn.isEnabled()
 
@@ -132,7 +135,7 @@ def test_back_inside_a_folder_returns_to_the_list_then_the_second_press_pops_his
         assert history and history[-1][0] == "home", "从首页跳过来那一步压进了历史"
         btn = _back_btn(win)
         assert btn.isEnabled()
-        assert "上一页" in btn.toolTip()
+        assert btn.toolTip() == "", "悬停不接说明（铁律 12）"
 
         # (a) 第一下：还在资源页，回到了列表层（面包屑只剩根「资源」）；历史一条没动
         btn.click()
@@ -168,7 +171,7 @@ def test_back_button_is_enabled_inside_a_folder_even_with_empty_history() -> Non
         orders.enter_folder(oid)
         assert orders._folder_key == oid                            # noqa: SLF001
         assert btn.isEnabled(), "文件夹里有一层可回，没有历史「返回」也该亮"
-        assert "上一页" in btn.toolTip()
+        assert btn.toolTip() == "", "悬停不接说明（铁律 12）"
         win._on_back()                                              # noqa: SLF001
         assert win.current_page_key() == "orders"
         assert orders._folder_key is None                           # noqa: SLF001

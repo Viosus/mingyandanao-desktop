@@ -12,8 +12,9 @@
 顶上一条外壳灰的标题栏（中间能拖、双击最大化，右边自绘的最小化 / 最大化-还原 / 关闭），
 Windows 那层标题与三颗键没了；贴靠、Win+方向键、边缘缩放、最小化动画、系统菜单照旧是 Windows 自己的。
 **标题栏左边是这一页的那一枚页签**（第三轮第 1 条「拖页签分屏 / 多开」的第 2 步）：它是一排只有一签的
-`TabStrip`，同主窗口那排一样按住能拖——拖回主窗口的页签条或工作区左半 / 右半就收回去，拖到别处松手
-那扇窗挪过去；右键是同一份页签菜单；签上的关闭标 = 关掉这扇窗（页面回主窗口）。**这里一件业务都不做**：
+`TabStrip`，同主窗口那排一样按住能拖——拖着的时候这扇窗实时跟着光标走（原点是按下的那一点），
+拖回主窗口的页签条或工作区左右两段就收回去，拖到别处松手就停在那儿（2026-09-28 第三波）；
+右键是同一份页签菜单；签上的关闭标 = 关掉这扇窗（页面回主窗口）。**这里一件业务都不做**：
 那一排的拖与右键信号由壳层接（`MainWindow.open_in_window` → `SplitController.watch_strip`），
 落在哪儿算什么由壳层判。签的样子与读屏名就是页名（铁律 12：名字，不带说明）。
 标题栏空白处照旧是拖整扇窗（`chromeDrag="on"`，系统自己的挪窗循环）；签是按钮，是客户区。
@@ -23,8 +24,10 @@ Windows 那层标题与三颗键没了；贴靠、Win+方向键、边缘缩放�
 四条踩点（都在实现里，别顺手改掉）：
 - **关窗必须把页面还回去**，否则那一页从此在主窗口里消失（栈里空了一格），
   用户会以为功能没了。`closeEvent` 里先交还再关。
-- **别 `deleteLater`**：页面是主窗口借出去的，不是这扇窗口造的（拖回主窗口那条由壳层先 `take_page`
-  再关这扇窗、再 `deleteLater` 这扇窗——窗是壳层建的）。
+- **页面还没交还之前别 `deleteLater`**：页面是主窗口借出去的，不是这扇窗口造的。交还之后壳层
+  调 `dispose()` 收掉这扇窗（摘掉窗框的过滤器再 `deleteLater`，两条路都这样：拖回主窗口那条先 `take_page`
+  再关窗再收，关窗那条在 `_return_page` 里交还之后就收）——不收的话它与窗框互相攥着，留给垃圾回收，
+  回收那一刻窗框的过滤器会读到一个已经清空的对象（2026-09-28 复核）。
 - 顶层窗口的样式由 `QApplication` 上那份全局 QSS 管（`ui/styles/loader.apply_app_styles`），
   所以这里**不用**自己套样式；窗口标题照样给（任务栏与 Alt+Tab 上认得出是哪一页），
   **显示之后别再改标题**（没开桌面合成时那会把经典标题栏重画一遍，见 window_chrome 文件头）。
@@ -120,6 +123,23 @@ class PageWindow(QWidget):
         self.layout().removeWidget(self._page)
         self._page.setParent(None)
         return self._page
+
+    def dispose(self) -> None:
+        """页面交还之后壳层收掉这扇窗：摘掉窗框装在它身上的过滤器，再交给 `deleteLater`。
+
+        不收的话这扇窗（没有父对象、归 Python 管）与它的窗框（`_chrome` ↔ 窗框的 `_window`）互相攥着，
+        要等垃圾回收哪一轮顺手收——收的那一刻 C++ 那一半还在发事件，窗框那头的 Python 属性已经清空，
+        过滤器里一读就错（2026-09-28 复核实见）。交给 Qt 按时收，那一刻就不会发生。
+        只在页面交还之后调（`take_page` 过的）：页面是主窗口借出来的，跟着这扇窗删掉就没了。"""
+        if not self._returned:
+            return
+        chrome = getattr(self, "_chrome", None)
+        try:
+            if chrome is not None:
+                self.removeEventFilter(chrome)
+            self.deleteLater()
+        except RuntimeError:
+            pass
 
     def nativeEvent(self, event_type, message):  # noqa: N802 - Qt 的名字
         # 建窗过程中就会有消息进来，那时 `_chrome` 还没有：先问一句在不在

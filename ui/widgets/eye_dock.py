@@ -46,12 +46,15 @@
 6. **借整理 / 核对那几件时，那一页的弹窗与菜单挂到这扇小窗上**（`page.dialog_host = self`，
    页面那边一律 `self.dialog_parent()`）：页面本身还在主窗口里，只有几件被借过来——不改的话，
    从小窗口里点出来的对话框挂在主窗口名下，主窗口最小化着时它可能压根不露面、或者被小窗口盖住。
-7. **借整理页那几件之后把它的说明文字收掉**（`page.set_compact_chrome(True)`，2026-09-27 用户拍板
-   #16「只留功能、不留说明文字」）：两个文件框里那句「把文件拖到这里…」与提示条上的闲话都不摆，
-   话挪进悬停提示（「转成什么格式」那行标题留着——它是功能标签，提示条上那几句指的就是它）；
-   为什么转不了 / 转出来什么 / 进行到哪照旧写在借来的
-   提示条上，小窗自己的 `_note` 对这一页一个字不写。还回去时 `set_compact_chrome(False)` 逐项放回
-   ——收掉的那几样不是被借的控件本身，所以放在 `_Loan` 还完之后，两不相干。
+7. **借整理页那几件时告诉它「借走了」**（`page.set_compact_chrome(True)`，还回去时 `False`）。
+   2026-09-27 用户拍板 #16「只留功能、不留说明文字」时，这一下是把小窗里的说明文字收掉、整页上留着；
+   **2026-09-28 铁律 12 之后整页上也一句说明都不写了，两副面孔的字一样**，这一下只剩「记一笔借没借」
+   （整理页 `_compact`），不收也不放任何字。调用照留：借还的先后与原先一样，放在 `_Loan` 还完之后。
+   为什么转不了 / 转出来什么 / 进行到哪照旧写在借来的提示条上，小窗自己的 `_note` 对这一页一个字不写。
+8. **小窗自己的字只有名字与结果**（2026-09-28 铁律 12）：几颗键的悬停全删了（「在工作台打开」「核对」
+   「增加核对框」「改文件重核」键上有字，不另配说明）；收起键的悬停就是「收起」（原先接「按 Esc 也一样」）；
+   `_note` 只说浮层自己那一下的结果（借不到、加了几个框、这一次没出结果），不说「再点一次」这类下一步；
+   框里的文件变了只写「N 份文件」（原先「等你点「核对」」）。
 
 **2026-09-25 它从「中央控件的无布局子控件」改成眼睛名下的窗口**（D2、D5）。原先那句
 「顶层的非模态窗不跟着主窗口走、会进任务栏与 Alt-Tab」**作废**：不跟着主窗口走正是现在要的
@@ -130,8 +133,8 @@ _CANT = "这个小窗口暂时开不了："
 #: 出了没想到的错时给用户的那一句。**异常原文只进日志**（铁律 6）——
 #: 谁把页面上某个控件改个名，`compact_parts` 当场 AttributeError，
 #: 底栏就会写「'FormatActivity' object has no attribute '_src_box_w'」（复核实测）。
-_CANT_UNKNOWN = ("这个小窗口暂时开不了：这一页的几件东西借不出来。"
-                 "到工作台打开那一页一样能用。")
+#: 只说开不了与原因（铁律 12：原先后面接「到工作台打开那一页一样能用」，是下一步）
+_CANT_UNKNOWN = "这个小窗口暂时开不了：这一页的几件东西借不出来"
 
 #: 放文件的那几个框在浮层里的最小高度**由配置给**（`eye.panel.min_box_height`，铁律 4），
 #: 上面 `PANEL_DEFAULT` 里有同样一份代码层缺省。
@@ -295,11 +298,9 @@ class EyeDock(QFrame):
         head.addStretch()
         self._full_btn = QPushButton("在工作台打开")
         set_btn_role(self._full_btn, "ghost")
-        self._full_btn.setToolTip("把这几件东西放回它原来那一页，并切到那一页去——"
-                                  "地方大，能看见的东西也更多")
         self._full_btn.clicked.connect(self._on_open_full)
         head.addWidget(self._full_btn)
-        self._close_btn = IconButton("collapse", "收起这个小窗口（按 Esc 也一样）")
+        self._close_btn = IconButton("collapse", label="收起")
         self._close_btn.clicked.connect(self.close_dock)
         head.addWidget(self._close_btn)
         col.addWidget(self._head)
@@ -320,14 +321,14 @@ class EyeDock(QFrame):
         col.addWidget(self._scroll, stretch=1)
 
         # 借来的提示条与停止键摆这一行：在滚动区**外面**，正文滚到哪儿它都看得见。
-        # 「按钮灰着却不说为什么」是铁律 6 点名最糟的那种，而那句为什么就写在这条上。
+        # 这条上写的是那一下的结果与进度（转不了的原因、转出来什么、做到哪），闲着时是空的（铁律 12）
         self._foot = QHBoxLayout()
         self._foot.setContentsMargins(0, 0, 0, 0)
         self._foot.setSpacing(T.px(6))
         col.addLayout(self._foot)
 
-        # 浮层自己的一句话：只说浮层自己的事（借不到、等你点核对）。
-        # 页面那条提示条是借来的，说的是业务，两条不抢话。
+        # 浮层自己的一句话：只说浮层自己那一下的结果（借不到、加了几个框、这一次没出结果）。
+        # 页面那条提示条是借来的，说的是业务，两条不抢话。闲着时藏着
         self._note = QLabel("")
         self._note.setObjectName("eyeDockNote")
         self._note.setWordWrap(True)
@@ -643,8 +644,8 @@ class EyeDock(QFrame):
                 pass            # 控件已经销毁（关窗时）——还不回去也不该再抛
         self._loans = []
         if self._format_compact:
-            # 整理页的说明文字放回去（文件头第 7 条）。**放在还完之后**：收掉的那几样（标题、框里那句、
-            # 闲话）都不是被借的那几个控件本身，先还后放两不相干；放在还之前的话它一抛，东西就还不成了
+            # 告诉整理页「还回来了」（文件头第 7 条：2026-09-28 起这一下只记一笔借没借，不再放回任何字）。
+            # **放在还完之后**：它一抛，东西也已经还成了
             self._format_compact = False
             page = self._page_getter("format")
             restore = getattr(page, "set_compact_chrome", None)
@@ -670,10 +671,8 @@ class EyeDock(QFrame):
                 setter(True)
             self._auto_check_off = False
             # **在浮层里放进去却一次都没核过的那几份，交回页面自己的规矩**
-            # （那一页的规矩是「放下就自动核对」）。不补这一下的话：框上留着
-            # 「等你点「核对」」而那一页根本没有这颗键，提示条同屏写着「放下就自动核对」
-            # ——两句话互相打架，而人放进去的单据一次都没被核过，也没有一个字说过
-            # （2026-09-23 对抗式复核实跑逮到）。
+            # （那一页的规矩是「放下就自动核对」）。不补这一下的话，人放进去的单据一次都没被核过，
+            # 也没有一个字说过（2026-09-23 对抗式复核实跑逮到）。
             if self._boxes_dirty:
                 schedule = getattr(page, "recheck_soon", None)
                 if callable(schedule) and any(
@@ -763,12 +762,12 @@ class EyeDock(QFrame):
             self._borrow(widget, self._foot, stretch=1 if i == 0 else 0)
         # 从这扇小窗里点出来的对话框与菜单挂在它名下（见文件头第 6 条）
         page.dialog_host = self
-        # 借完再收说明文字（见文件头第 7 条）：小窗只留功能，标题、框里那句、闲话进悬停提示。
+        # 借完告诉它「借走了」（见文件头第 7 条：2026-09-28 起只是记一笔，不收任何字——整页本来就不写说明）。
         # 小窗自己的 `_note` 对这一页一个字不写——页面那条提示条借来了，两条不抢话
         compact = getattr(page, "set_compact_chrome", None)
         if callable(compact):
             # 先记「开过」再开：开到一半抛了，`open_for` 的兜底会把借走的还回去，
-            # 还的时候照这个旗关一次（关对没开的是空操作）——不然整页就挂着小窗那副面孔（复核抓到）
+            # 还的时候照这个旗关一次（关对没开的是空操作）
             self._format_compact = True
             compact(True)
         return ""
@@ -807,10 +806,9 @@ class EyeDock(QFrame):
             self._wire_box(box)
         keys = QHBoxLayout()
         keys.setSpacing(T.px(6))
+        # 键上有字，不另配悬停说明（铁律 12）
         self._run_btn = QPushButton("核对")
         set_btn_role(self._run_btn, "primary")
-        self._run_btn.setToolTip("把框里的单据逐项比一遍。比完这些框和键会收起来，"
-                                 "换成一段可以直接发出去的报告")
         self._run_btn.clicked.connect(self._on_run_check)
         keys.addWidget(self._run_btn)
         # 「增加核对框」是浮层自己的一颗，但干的是页面那件事（`add_box`）——
@@ -818,7 +816,6 @@ class EyeDock(QFrame):
         # 人在浮层里点了，新框却出现在看不见的地方，看着就像点了没反应。
         add_btn = QPushButton("增加核对框")
         set_btn_role(add_btn, "ghost")
-        add_btn.setToolTip("再加一个框；框与框之间两两都会比对")
         add_btn.clicked.connect(self._on_add_box)
         keys.addWidget(add_btn)
         keys.addStretch()
@@ -834,7 +831,6 @@ class EyeDock(QFrame):
         rkeys.setSpacing(T.px(6))
         back = QPushButton("改文件重核")
         set_btn_role(back, "ghost")
-        back.setToolTip("回到上面那几个框，换文件或者加框，再点一次「核对」")
         back.clicked.connect(self._on_back_to_boxes)
         rkeys.addWidget(back)
         if copy_btn is not None:
@@ -854,8 +850,7 @@ class EyeDock(QFrame):
             self._check_signal = signal
         # 从这扇小窗里点出来的对话框与菜单挂在它名下（见文件头第 6 条）
         page.dialog_host = self
-        # 「怎么用」那句话由页面自己说（`set_auto_box_check` 换模式时换掉它），
-        # 浮层不在旁边再写一句——同一件事两行字，迟早有一行说错
+        # 「怎么用」的话哪儿都不写（2026-09-28 铁律 12：页面 `set_auto_box_check` 换模式时也不再换上一句用法）
         return ""
 
     @staticmethod
@@ -872,7 +867,7 @@ class EyeDock(QFrame):
 
     def _on_box_changed(self) -> None:
         """框里的文件变了。**这一页不自动跑**，所以框里那句「正在读…」得改掉——
-        没人在读却说正在读，是本仓最不想再有的那种假话。"""
+        没人在读却说正在读，是本仓最不想再有的那种假话。只写几份文件（事实），不接「等你点「核对」」（铁律 12）。"""
         box = self.sender()
         if box is None or not hasattr(box, "paths"):
             return
@@ -880,8 +875,7 @@ class EyeDock(QFrame):
         self._boxes_dirty = True
         if paths:
             # `set_result` 收的是路径（名字由框自己按登记的原名翻，2026-09-27 起）
-            box.set_result(f"{len(paths)} 份文件，等你点「核对」",
-                           [(p, "") for p in paths])
+            box.set_result(f"{len(paths)} 份文件", [(p, "") for p in paths])
 
     def _after_last_box(self, new_box) -> int:
         """新框该插在这一列的第几格：最后一个还在页面名册上的框的后面。
@@ -920,8 +914,8 @@ class EyeDock(QFrame):
             self._say(f"新框加出来了，但没能摆进这个小页面：{exc}")
             return
         self._wire_box(box)
-        self._say(f"已经加到 {len(self._parts_of(page).get('boxes') or [])} 个框。"
-                  "框与框之间两两都会比对。")
+        # 只说结果（铁律 12：原先接「框与框之间两两都会比对」，是说明）
+        self._say(f"已经加到 {len(self._parts_of(page).get('boxes') or [])} 个框")
 
     def _on_run_check(self) -> None:
         page = self._page_getter("check")
@@ -961,11 +955,12 @@ class EyeDock(QFrame):
         self._say("")
 
     def _on_back_to_boxes(self) -> None:
+        # 回到框那一面，一个字不说（铁律 12：原先「换完文件再点一次「核对」…」是下一步）
         if self._report is None or self._inputs is None:
             return
         self._report.hide()
         self._inputs.show()
-        self._say("换完文件再点一次「核对」。上面那份报告要重跑之后才会更新。")
+        self._say("")
 
     # ---------------------------------------------------------------- 杂
 

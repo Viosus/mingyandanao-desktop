@@ -912,8 +912,13 @@ class FramelessChrome(QObject):
 
     # ── 事件 ──
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt 的名字
+        # 这扇窗的 Python 那一半已经被垃圾回收清过了（PageWindow 与窗框互相攥着，回收那一刻 C++ 那一半
+        # 还在发事件，这边的属性先没了——2026-09-28 复核实见）：什么都不做，也不当成出错记一笔
+        window = getattr(self, "_window", None)
+        if window is None:
+            return False
         try:
-            if obj is self._window:
+            if obj is window:
                 kind = event.type()
                 if kind == QEvent.Type.WinIdChange or kind == QEvent.Type.Show:
                     self.apply_native()

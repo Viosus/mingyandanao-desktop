@@ -30,11 +30,16 @@
 - **只发信号，不碰页面与配置**：点哪一项、头像菜单选了什么，一律交给壳层；宽度变了发 `width_changed`，
   壳层照着重新摆浮层。
 - **阶段状态挂在导航项上**（原先顶部那条「接单 › 格式 › 核对 › 报价 › 交付」阶段条退休了）：
-  卡住的那一步在对应项上挂一个角标、悬停说为什么，**只读**——点一下只是去那一页。
+  卡住的那一步在对应项上挂一个角标，**只读**——点一下只是去那一页。**角标不配悬停说明**
+  （2026-09-28 铁律 12，取代了原先「悬停说为什么」）：导航项的悬停只在收成图标轨时说它的名字
+  （字藏起来了），展开时字就在键上、不另配悬停。
 - 右键导航项「在单独窗口打开」：双开窗口原先唯一的入口是阶段条「更多」菜单里那一条，
   阶段条退休后搬到这里。
 - 头像菜单：账号与权限 / 关于 / 退出。「退出」在最后（原先「更多」菜单的口径）。
 - 所有图标 QPainter 画（铁律 5：文字里不许有图形字符）；文字纯中文。
+- **悬停只许名字与数据**（2026-09-28 铁律 12）：搜索框悬停就是「搜索」；两个右键菜单不开悬停、
+  菜单项不带说明（「把『明言AI』开到单独的窗口」灰着不说为什么）；头像块的悬停是身份那一格的
+  **数据**（为什么没登录的原因、单机模式用的是哪个库），不接「到设置页…」「联系管理员」这类下一步。
 """
 
 from __future__ import annotations
@@ -72,6 +77,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import refresh_style
 from ui.widgets.brand_logo import BrandLogo
 from ui.widgets.line_icons import bind_icon, paint_icon, token_color
+from ui.widgets.tips import data_tip, name_tip
 
 #: 阶段 → 它挂在哪一项上（报价与交付都在「资源」里）
 STAGE_TO_NAV = {"intake": "orders", "format": "format", "check": "check",
@@ -95,13 +101,14 @@ RAIL_LOGO_HEIGHT = 28
 
 
 def _standalone_tip() -> str:
-    """单机模式那块头像的悬停说明（2026-09-24 复核）。
+    """单机模式那块头像的悬停：**这台机器的身份与库是什么样**（数据，2026-09-24 复核）。
 
     原先一律写「全功能可用」——而数据盘上配着公司云库（`db.yaml` 的 engine 是 mysql）的单机机器，
     公司库是被登录闸门挡住、连不上的（`db.company_db_login_gate` 只放公司账号过），
     同 2026-09-15 放行前审指出设置页那句「只字不提库」是一回事。现在按库那边的实话说。
     这里**只读配置、不连库**：`load_db_config` 读一份 yaml，登录闸只在本机验凭据，都不走网络
     （侧栏每次刷身份都会走到这儿，不能为了一句悬停去等 RDS）。
+    2026-09-28 铁律 12：只说现状，不接「到设置页「账号与权限」登录」这类下一步。
     """
     try:
         from bll.store import db as _db
@@ -110,14 +117,13 @@ def _standalone_tip() -> str:
         if str(cfg.get("engine") or "sqlite").lower() == "mysql" and _db.company_db_login_gate(cfg):
             # 不说「本机上的功能照常用」：数据盘配的是公司云库时，库一连不上，资源、核对、知识库
             # 这些读库的页都是空的——那半句正好是 09-15 放行前审删掉的那种好听的假话
-            return ("这台电脑没启用公司账号：公司数据库要登录之后才能连，现在连不上。"
-                    "到设置页「账号与权限」登录，那里也写着为什么没在用公司账号。")
-    except Exception as exc:  # noqa: BLE001 - 一句悬停说明查不清不该拦住界面
+            return "这台电脑没启用公司账号，公司数据库要登录之后才能连，现在连不上"
+    except Exception as exc:  # noqa: BLE001 - 一句悬停查不清不该拦住界面
         import sys
 
         print(f"[sidebar] 查库配置失败: {exc!r}", file=sys.stderr, flush=True)
-        return "这台电脑没启用公司账号。账号与数据库的现状到设置页「账号与权限」查看。"
-    return "这台电脑没启用公司账号，全功能可用（用的是本机的数据库）。要用公司账号，到设置页「账号与权限」登录。"
+        return "这台电脑没启用公司账号，数据库配置读不出来"
+    return "这台电脑没启用公司账号，全功能可用（用的是本机的数据库）"
 
 
 class SidebarSearch(QPushButton):
@@ -128,8 +134,8 @@ class SidebarSearch(QPushButton):
         self.setObjectName("sidebarSearch")
         self.setFixedHeight(T.px(40))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("搜项目、合同号、客户、文件、知识库和页面（Ctrl+K）")
-        self.setAccessibleName("搜索")
+        # 悬停与读屏名就是名字（铁律 12）：原先那句「搜项目、合同号…（Ctrl+K）」是用法说明
+        name_tip(self, "搜索")
         self._rail = False
 
     def set_rail(self, rail: bool) -> None:
@@ -203,7 +209,6 @@ class NavButton(QPushButton):
         self._rail = False
         self._badge_text = ""
         self._badge_tone = "normal"
-        self._tip = ""
 
     def set_rail(self, rail: bool) -> None:
         self._rail = bool(rail)
@@ -212,11 +217,10 @@ class NavButton(QPushButton):
         refresh_style(self)
         self._render_badge()
 
-    def set_badge(self, text: str, *, tone: str = "normal", tip: str = "") -> None:
-        """挂一个角标（空串 = 摘掉）。`tone=blocked` 是卡住了。悬停说明写进 tooltip。"""
+    def set_badge(self, text: str, *, tone: str = "normal") -> None:
+        """挂一个角标（空串 = 摘掉）。`tone=blocked` 是卡住了。**不配悬停说明**（铁律 12）。"""
         self._badge_text = text or ""
         self._badge_tone = tone or "normal"
-        self._tip = tip or ""
         self._render_badge()
 
     def _render_badge(self) -> None:
@@ -227,10 +231,8 @@ class NavButton(QPushButton):
         self._badge.setProperty("dot", "true" if self._rail else "false")
         self._badge.setVisible(show)
         refresh_style(self._badge)
-        tip = self._tip
-        if self._rail:
-            tip = f"{self.label}\n{tip}" if tip else self.label
-        self.setToolTip(tip)
+        # 悬停只在图标轨上说名字（字藏起来了）；展开时字就在键上，不另配悬停（铁律 12）
+        self.setToolTip(self.label if self._rail else "")
         self._place_badge()
 
     def badge_text(self) -> str:
@@ -274,10 +276,11 @@ class AccountButton(QPushButton):
         self._rail = False
 
     def set_identity(self, name: str, detail: str, *, signed_in: bool, tooltip: str = "") -> None:
+        """`tooltip` 只许是身份那一格的**数据**（没登录的原因、单机用的是哪个库），不许是说明（铁律 12）。"""
         self._name = name or "未登录"
         self._detail = detail or ""
         self._signed_in = bool(signed_in)
-        self.setToolTip(tooltip)
+        data_tip(self, tooltip)
         self.setAccessibleName(f"{self._name} {self._detail}".strip())
         self.update()
 
@@ -479,7 +482,8 @@ class Sidebar(QFrame):
         return self._current
 
     def set_states(self, states) -> None:
-        """阶段状态 → 导航项角标。卡住的那一步最要紧（红），其次是正在做的那一步的角标。"""
+        """阶段状态 → 导航项角标。卡住的那一步最要紧（红），其次是正在做的那一步的角标。
+        角标上的字是算出来的数据（「8 个错误」这类）；为什么卡住不再挂进悬停（铁律 12）。"""
         per_nav: dict[str, list] = {}
         for st in states or []:
             nav = STAGE_TO_NAV.get(getattr(st, "key", ""))
@@ -487,16 +491,14 @@ class Sidebar(QFrame):
                 per_nav.setdefault(nav, []).append(st)
         for key, btn in self.buttons.items():
             stages = per_nav.get(key) or []
-            tips = [f"阶段：{s.title}——{s.detail}" for s in stages if s.detail]
-            tip = "\n".join(tips)
             blocked = next((s for s in stages if s.state == "blocked"), None)
             active = next((s for s in stages if s.state == "active" and s.badge), None)
             if blocked is not None:
-                btn.set_badge(blocked.badge or "卡住了", tone="blocked", tip=tip)
+                btn.set_badge(blocked.badge or "卡住了", tone="blocked")
             elif active is not None:
-                btn.set_badge(active.badge, tone="normal", tip=tip)
+                btn.set_badge(active.badge, tone="normal")
             else:
-                btn.set_badge("", tip=tip)
+                btn.set_badge("")
 
     # ---- 图标轨 / 展开：鼠标挪进来展开、挪开收起 ----
 
@@ -666,21 +668,20 @@ class Sidebar(QFrame):
             import sys
 
             print(f"[sidebar] 读身份失败: {exc!r}", file=sys.stderr, flush=True)
+            # 只说读不出来与后果（铁律 12：不接「到设置页…」「反复出现请联系管理员」）
             self._account.set_identity(
                 "身份读不出", "按未登录处理", signed_in=False,
-                tooltip="账号模块或账号配置读不出来，单价与金额不可见。"
-                        "到设置页「账号与权限」查看，重新登录一次；反复出现请联系管理员。")
+                tooltip="账号模块或账号配置读不出来，单价与金额不可见")
             return
         if who.authenticated:
             detail = membership_label(who.membership)
             if who.server_id:
                 detail = f"{detail} · {who.server_id}"
-            self._account.set_identity(who.username or who.label, detail, signed_in=True,
-                                       tooltip="到设置页「账号与权限」可以查看权限与重新登录")
+            self._account.set_identity(who.username or who.label, detail, signed_in=True)
             return
-        self._account.set_identity(
-            "未登录", "单价与金额不可见", signed_in=False,
-            tooltip=(who.why_not or "到设置页「账号与权限」登录。") + "　变更记录会记成本机用户。")
+        # 没登录：悬停就是为什么没登录（`why_not`，数据），不另补指路的话
+        self._account.set_identity("未登录", "单价与金额不可见", signed_in=False,
+                                   tooltip=who.why_not or "")
 
     def account_text(self) -> str:
         return self._account.text()
@@ -728,18 +729,11 @@ class Sidebar(QFrame):
 
         label = label_of(key) or key
         menu = QMenu(self)
-        menu.setToolTipsVisible(True)
         menu.addAction(f"打开「{label}」", lambda: self._on_clicked(key))
         act = menu.addAction(f"把「{label}」开到单独的窗口", lambda: self.window_requested.emit(key))
         if key == "chat":
+            # 明言AI 不单独开窗：灰着，不说为什么（2026-09-28 铁律 12；菜单也不开悬停）
             act.setEnabled(False)
-            # 只说今天真有的入口。2026-09-24 复核时眼睛还在主窗口里、没有双击，所以删过「双击桌面上
-            # 的小眼睛」；P7 起眼睛是桌面顶层窗，双击就开明言AI（eye_controller.on_eye_double_clicked），
-            # 单击冒出来的泡也改叫「明言AI」（eye_bubbles.BUBBLES），再说「选『对话』」就指向一个没有的泡
-            act.setToolTip("明言AI 不单独开窗：在别的页面点内容区顶上的「明言AI」开关，就在右边打开；"
-                           "也可以双击桌面上的小眼睛，或者单击它、点「明言AI」那个泡。")
-        else:
-            act.setToolTip("开成一扇单独的窗口，可以和主窗口并排摆着用；关掉那扇窗它就回到主窗口。")
         # 收进这一项的那几页也摆在这里（报价 / 交付归资源、词典归知识库、关于归设置）：
         # 侧栏上没有它们自己的项，原先的入口是退休了的「更多」菜单——不摆的话
         # 它们就只剩 Ctrl+K 与 AI 两条路，点是点不到的

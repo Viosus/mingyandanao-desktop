@@ -6,8 +6,8 @@
 key 一个没动：chat / format / check / workbench）。
 2026-09-25 用户：「眼睛冒出的泡改成只有图标的圆形按钮，环形围着眼睛排开，带动画。」于是：
 
-1. **圆钮只有图标，钮上不写字**。名字在读屏名（`accessibleName`）与悬停说明
-   （`toolTip` = 「名：一句说明」）里，人凑近就读得到，用例也按读屏名找。
+1. **圆钮只有图标，钮上不写字**。名字在读屏名（`accessibleName`）与悬停（`toolTip`）里，
+   **两处都只是名字**（2026-09-28 铁律 12：原先悬停是「名：一句说明」，说明删了），用例也按读屏名找。
    直径 `T.px(CHIP_PX)`（40）；`bg.card` 底 + 1 像素 `eye.body` 圈 + 半径一半大的 `eye.body` 线条图标；
    悬停底换 `eye.soft`；按下底换 `eye.body`、图标换 `text.onBrand`（白压蓝，`text.inverse` 在深色
    主题下是深字），并按 `press_feedback.press_offset` 往下凹一格。**全部 QPainter 现画、颜色画时现取**
@@ -72,22 +72,21 @@ from ui.widgets import eye_paint as paint
 from ui.widgets.eye_assistant import EYE_DEFAULTS, POPUP_FLAGS, show_quietly
 from ui.widgets.line_icons import paint_icon, token_color
 from ui.widgets.press_feedback import press_offset
+from ui.widgets.tips import name_tip
 
-#: 四颗圆钮：(key, 名, 悬停时的一句说明)。名进读屏名，「名：说明」进悬停说明；钮上不写字。
+#: 四颗圆钮：(key, 名)。名进读屏名与悬停（两处同一个名字，铁律 12）；钮上不写字。
+#: 2026-09-28 之前每颗还带一句悬停说明（「开一个小核对框：两个框各放一份…」），删了。
 #: **前三个 key 与壳层的页面 key 一致**（chat / format / check）——小浮层借的就是那几页的
 #: 控件，key 对不上就借错东西；`workbench` 不是某一页，是「回到完整的工作界面」。
 #:
 #: 为什么这张表写在代码里而不是 config（铁律 4 的边界）：每一条都硬接着一段代码
 #: （借哪一页的哪几件控件、点了之后干什么），配置里改一个字并不会改行为——
 #: 「旋钮转了没反应比没有旋钮糟」。真正是限值的那几项（浮层多大、圆钮多久自己收）才进 ui.yaml。
-BUBBLES: tuple[tuple[str, str, str], ...] = (
-    # 圆钮只有图标，这句悬停就是它唯一的说明，所以两种情形都要说（0.9.0 放行审：原先只说「开一个小对话框」，
-    # 而主窗口在桌面上时点它打开的是窗口右半边的明言AI，见 `EyeController.on_bubble_picked`）
-    ("chat", AI_NAME, "主窗口在桌面上时打开窗口右半边的对话；主窗口最小化着时开一个小对话框。"
-                      "文件拖进去、问它，做好的文件也直接给你"),
-    ("format", "整理", "开一个小转格式框：放文件、选转成什么格式、改转换规则"),
-    ("check", "核对", "开一个小核对框：两个框各放一份，点核对出报告"),
-    ("workbench", "工作台", "收起小窗口，回到完整的工作界面（主窗口最小化着也会把它拉回来）"),
+BUBBLES: tuple[tuple[str, str], ...] = (
+    ("chat", AI_NAME),
+    ("format", "整理"),
+    ("check", "核对"),
+    ("workbench", "工作台"),
 )
 
 #: 每颗上那枚线条图标（`line_icons` 的名字）。明言AI 用对话泡——眼睛就在旁边，再画一只眼睛是重复
@@ -159,13 +158,13 @@ class _BubbleChip(QAbstractButton):
     并当不透明度。颜色每次画时现取（`token_color`），换主题不用重建。
     """
 
-    def __init__(self, key: str, caption: str, tip: str, parent: QWidget) -> None:
+    def __init__(self, key: str, caption: str, parent: QWidget) -> None:
         super().__init__(parent)
         self.setObjectName("eyeBubbleKey")
         self.setProperty("bubbleKey", key)
         self._key = key
-        self.setAccessibleName(caption)
-        self.setToolTip(f"{caption}：{tip}")
+        # 悬停与读屏名都只是名字（铁律 12）
+        name_tip(self, caption)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._icon_name = _ICONS.get(key, "chat")
@@ -276,8 +275,8 @@ class EyeBubbleMenu(QWidget):
         self._over_menu = False
 
         self._chips: list[_BubbleChip] = []
-        for key, caption, tip in BUBBLES:
-            chip = _BubbleChip(key, caption, tip, self)
+        for key, caption in BUBBLES:
+            chip = _BubbleChip(key, caption, self)
             chip.clicked.connect(lambda _=False, k=key: self._pick(k))
             self._chips.append(chip)
 
@@ -308,7 +307,7 @@ class EyeBubbleMenu(QWidget):
 
     @staticmethod
     def keys() -> list[str]:
-        return [key for key, _caption, _tip in BUBBLES]
+        return [key for key, _caption in BUBBLES]
 
     def point_at(self, eye) -> None:
         """围着眼睛摆好（`eye_geometry.radial_layout`）：朝上、放不下翻到脚下、贴边往里转，

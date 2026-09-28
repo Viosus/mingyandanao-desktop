@@ -13,10 +13,13 @@
    ——半句话，指路的那半截正好被切掉。现在**不截断**：短句放在条上、全文放 tooltip、
    点一下直接去设置页。半句话比啰嗦严重得多，这条口径全仓通用。
 ③ **左边那句「系统运行正常」是没查过的话**，而右边同时写着连不上库——同屏自相矛盾。
-   现在左边跟着真实状态走（`set_status`）。
+   现在左边跟着真实状态走（`set_status`）。**2026-09-28 铁律 12 起左边闲着时是空的**：
+   「系统运行正常」一次都不写（它是闲话，不是数据）；右边统计在读出来之前也是空的
+   （原先挂着「正在读取统计…」）；时钟不配悬停说明（原先那句「厂里的时间……」是说明）。
+   底栏只放数据（统计、时钟、上传进度）与结果（刚做的那一下成没成、为什么）。
 
 三个写入者、三条通道，**互不覆盖**（原先「返回上一页」那句会把补传报警的文字整个盖掉）：
-- `set_status(text)`：常驻状态（系统正常 / 公司数据库未连接）；
+- `set_status(text)`：常驻状态（公司数据库未连接；空串 = 没什么要说）；
 - `set_alarm(active, message)`：报警（补传上云失败），红底白字，压过状态；**传成了要清**；
 - `notice(text, ms)`：几秒钟的一句话（「没有可返回的上一页」），过时自动回到原来那句，
   报警亮着时只在报警文字上短暂替换、不改报警状态。
@@ -24,7 +27,8 @@
 
 上传进度（2026-09-27 #13b，用户「上传的文件如果在上传中，给一个小的环形的进度条说明进度」）
 ---------------------------------------------------------------------------------------
-右半边、统计那句左边，一枚 `RingProgress` 环 + 一句短字（「正在上传 料单.xls　35%」），全文进 tooltip。
+右半边、统计那句左边，一枚 `RingProgress` 环 + 一句短字（「正在上传 料单.xls　35%」），全文进 tooltip
+（数据：`tips.data_tip`）。
 壳层把 `set_progress` / `clear_progress` 注到每一页的 `progress_sink` / `progress_done` 上，
 上传线程的进度信号排队送到这里（本方法只在主线程被调）。没在传时两件都藏着，不占地方。
 """
@@ -37,6 +41,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style
 from ui.widgets.ring_progress import RingProgress
+from ui.widgets.tips import data_tip
 
 #: 底栏上文件名最多露几个字，再长从中间省略（全名在 tooltip 里）
 _LABEL_MAX = 18
@@ -77,28 +82,28 @@ class FooterBar(QFrame):
         self._ring_text.hide()
         layout.addWidget(self._ring_text)
 
-        # **初始文字必须是「还不知道」，不能是一句结论**（2026-09-15 用户报「为什么一直显示
-        # 数据库未连接」的根因）：原先写死「数据库未连接」，而 `refresh_footer_stats` 只在
-        # 「某页改了影响阶段的数据」时才被调用——开机后没人调过它，于是库明明连得好好的，
-        # 底栏一直挂着那句假话。
-        self._stats = QLabel("正在读取统计…")
+        # **初始文字不能是一句结论**（2026-09-15 用户报「为什么一直显示数据库未连接」的根因）：
+        # 原先写死「数据库未连接」，而 `refresh_footer_stats` 只在「某页改了影响阶段的数据」时才被调用
+        # ——开机后没人调过它，于是库明明连得好好的，底栏一直挂着那句假话。2026-09-28 起开机时是空的
+        # （原先「正在读取统计…」是一句闲着就挂上的话，铁律 12）：读出来才有字，连不上就说连不上
+        self._stats = QLabel("")
         self._stats.setObjectName("footerStats")
         self._stats.setProperty("problem", "false")
         layout.addWidget(self._stats)
 
         # 时钟（2026-09-24 改版从退休的顶栏搬来，**不是删掉**）：显示的是厂里的时间（北京时间，
         # 与公司库一致），不跟这台电脑的时区走——开发机在美东时差 12 小时，看错过不止一次。
+        # 不配悬停说明（铁律 12）
         self._clock = QLabel("")
         self._clock.setObjectName("footerClock")
-        self._clock.setToolTip("厂里的时间（北京时间，与公司库一致），不跟这台电脑的时区走")
         layout.addWidget(self._clock)
         self._clock_timer = QTimer(self)
         self._clock_timer.timeout.connect(self._tick)
         self._clock_timer.start(1000)
         self._tick()
 
-        # 三条通道各自的当前值；条上显示的是它们合成出来的那一句
-        self._status = "系统运行正常"
+        # 三条通道各自的当前值；条上显示的是它们合成出来的那一句（闲着时三样都空，条上就是空的）
+        self._status = ""
         self._alarm_msg = ""
         self._notice_text = ""
         self._notice_timer = QTimer(self)
@@ -113,7 +118,8 @@ class FooterBar(QFrame):
         """右边那句。`problem=True` 表示这是「连不上库」一类的状态：字色提一档、可点、
         鼠标变手型。**全文放 tooltip，条上那句不许截成半句**（见文件头 ②）。"""
         self._stats.setText(text)
-        self._stats.setToolTip(tooltip or "")
+        # 悬停里是那句原因的**全文**（条上只放第一句）：数据，不是说明
+        data_tip(self._stats, tooltip or "")
         self._stats_problem = bool(problem)
         self._stats.setProperty("problem", "true" if problem else "false")
         self._stats.setCursor(Qt.CursorShape.PointingHandCursor if problem
@@ -134,21 +140,22 @@ class FooterBar(QFrame):
         self._ring.set_progress(done, total, label, verb)
         if self._ring.isHidden():
             self._ring_text.setText("")
-            self._ring_text.setToolTip("")
+            data_tip(self._ring_text, "")
             self._ring_text.hide()
             return
         pct = int(round(self._ring.fraction * 100))
         name = _shorten(str(label or ""))
         verb = str(verb or "正在上传")
         self._ring_text.setText(f"{verb} {name}　{pct}%" if name else f"{verb}　{pct}%")
-        self._ring_text.setToolTip(self._ring.tooltip_text())
+        # 全名与字节数（条上的文件名从中间省略了）：数据
+        data_tip(self._ring_text, self._ring.tooltip_text())
         self._ring_text.show()
 
     def clear_progress(self) -> None:
         """传完了 / 没在传：环与字都藏起来（上传任务的 `finished` 接这里）。"""
         self._ring.clear()
         self._ring_text.setText("")
-        self._ring_text.setToolTip("")
+        data_tip(self._ring_text, "")
         self._ring_text.hide()
 
     @property
@@ -162,8 +169,9 @@ class FooterBar(QFrame):
     # ---- 左边：状态 / 报警 / 一句话 ----
 
     def set_status(self, text: str) -> None:
-        """常驻状态那句（系统正常 / 公司数据库未连接）。报警亮着时先记着，报警清了再露出来。"""
-        self._status = (text or "").strip() or "系统运行正常"
+        """常驻状态那句（公司数据库未连接、刚做完那一下的结果）；空串 = 没什么要说，条上就空着
+        （**不补「系统运行正常」**，铁律 12）。报警亮着时先记着，报警清了再露出来。"""
+        self._status = (text or "").strip()
         self._compose()
 
     def set_alarm(self, active: bool, message: str = "") -> None:

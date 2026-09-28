@@ -108,13 +108,15 @@ def test_tell_writes_the_footer_and_only_alerts_when_minimized(win):
     assert eye.state() == "alert"
     assert eye.note() == "小窗口开不出来。"
     assert eye.toolTip().endswith("\n小窗口开不出来。")
-    assert eye.toolTip().startswith("单击选功能"), "底稿那一行还在"
+    # 底稿那一行就是它的名字（2026-09-28 铁律 12：原先「单击选功能…双击打开…拖我换位置」是用法说明）
+    assert eye.toolTip().split("\n", 1)[0] == eye.accessibleName() == "明言AI", "底稿那一行还在"
     assert _eye_windows(eye) == [], "眼睛名下一扇窗都没冒"
 
 
 def test_the_note_clears_when_idle_returns_or_the_eye_is_clicked(win):
     eye = win._eye                                                     # noqa: SLF001
     base = eye.toolTip()
+    assert base == eye.accessibleName() == "明言AI", "闲着时悬停只是名字（铁律 12）"
     eye.set_state("alert")
     eye.set_note("有一件事没成。")
     assert eye.toolTip() == base + "\n有一件事没成。"
@@ -152,7 +154,7 @@ def test_a_failed_menu_save_goes_to_the_footer_not_the_eye(win, monkeypatch):
     said: list[str] = []
     win.show_status = said.append
     win._eye.menu_action.emit("hide")                                  # noqa: SLF001
-    assert said == ["这个设置没能存下来，重启后会恢复原样。"]
+    assert said == ["这个设置没能存下来"]
     assert not win._eye.isHidden(), "没存下来就不该照「关掉」执行"       # noqa: SLF001
 
 

@@ -7,7 +7,9 @@
 - AI 开别的页面时对话留在右边（`_go_keep_chat`）；人从明言AI 页点去别处，AI 栏跟着收起；
 - 「返回」从明言AI 页回去先把工作区露出来；
 - 首页会话框的交接：发出去 = 空串；带附件只放进对话不替人发；展开 = 去明言AI 页、不发；
-- 建窗口不碰任何一页的 refresh（资源页那里有补 LS 号的写库）。
+- 建窗口不碰任何一页的 refresh（资源页那里有补 LS 号的写库）；
+- 2026-09-28 铁律 12「界面上不写提示」：壳层自己的字只有名字、数据与结果（标题栏那几颗键、页签的悬停、
+  开窗的结果、快速跳转的页面条目、退出确认框的标题）。
 """
 
 from __future__ import annotations
@@ -192,3 +194,62 @@ def test_window_title_and_minimum_width(win) -> None:
 
     assert win.windowTitle() == APP_TITLE
     assert win.minimumWidth() >= T.sider_width + T.px(600 + 320)
+
+
+# ---------------------------------------------------------------- 铁律 12：壳层自己的字
+
+def test_the_title_band_keys_carry_only_their_names(win) -> None:
+    """标题栏左边那一截：「开窗」「明言AI」两颗图标键悬停就是名字；「返回」键上有字、不配悬停；
+    灰着（明言AI 占满工作区时的「开窗」、没有上一页时的「返回」）**不说为什么**。"""
+    from bll.version import AI_NAME
+
+    head = win._content_header                                   # noqa: SLF001
+    assert head._window_btn.toolTip() == head._window_btn.accessibleName() == "开窗"  # noqa: SLF001
+    assert head._chat_btn.toolTip() == head._chat_btn.accessibleName() == AI_NAME      # noqa: SLF001
+    assert head._back_btn.toolTip() == ""                        # noqa: SLF001
+    win.show_chat_page(focus=False)
+    _app.processEvents()
+    assert not head._window_btn.isEnabled()                      # noqa: SLF001
+    assert head._window_btn.toolTip() == "开窗", "灰着不说为什么（原先「明言AI 不单独开窗」）"  # noqa: SLF001
+    assert head._chat_btn.isChecked() and head._chat_btn.toolTip() == AI_NAME  # noqa: SLF001
+    win.show_workspace()
+
+
+def test_tab_tooltips_are_only_the_titles_even_for_a_windowed_page(win) -> None:
+    """页签的悬停只是标题（原先「切到「X」」「…开在单独的窗口里，点它把那扇窗提到前面」）；
+    开窗的结果只说结果（原先后面接「可以和主窗口并排摆着用；关掉那扇窗它就回到主窗口」）。"""
+    win._go("orders")                                            # noqa: SLF001
+    said = win.open_in_window("orders")
+    try:
+        assert said == "已把「资源」开到单独的窗口", said
+        strip = win._content_header.tab_strip()                  # noqa: SLF001
+        for key in win.open_tabs():
+            btn = strip.tab_button(key)
+            assert btn.toolTip() == btn.title() == btn.accessibleName(), (key, btn.toolTip())
+        assert win.open_in_window("chat") == "明言AI 不单独开窗"
+    finally:
+        win._windows["orders"].close()                           # noqa: SLF001
+        _app.processEvents()
+
+
+def test_switcher_page_entries_have_no_where_to_find_it_subtitle() -> None:
+    """快速跳转的「页面」条目下面不再挂「在「资源」里」这类指路的副标题（格子留着、一律空）。"""
+    from activity.main_window import _SWITCHER_PAGES
+    from bll.search.quick import match_pages
+
+    assert all(len(row) == 4 and row[3] == "" for row in _SWITCHER_PAGES), _SWITCHER_PAGES
+    hits = match_pages("报价", _SWITCHER_PAGES)
+    assert hits and all(not h.subtitle for h in hits if h.page == "pricing"), hits
+
+
+def test_the_exit_question_is_titled_with_its_name(win, monkeypatch) -> None:
+    """退出确认框：标题就是这件事的名字「退出」（原先「提示」），正文是问题本身。"""
+    from ui.widgets import confirm_dialog
+
+    seen = []
+    monkeypatch.setattr(confirm_dialog, "ask",
+                        lambda parent, title, body, **kw: seen.append((title, body)) or False)
+    win._confirm_exit()                                          # noqa: SLF001
+    assert seen and seen[0][0] == "退出", seen
+    assert seen[0][1].endswith("是否确认退出软件？"), seen
+    assert not win.isHidden(), "取消了就不许关"

@@ -24,8 +24,9 @@
 - 关闭标的命中矩形在 `mouseReleaseEvent` 里认：按在标上、松在标上才算关，
   按在标上就不走 `QAbstractButton` 那一套（不会顺带把页签「点亮」）。中键松开也关（浏览器的习惯）。
 
-- 悬停在关闭标上说的是「关掉「X」页签（中键也可以）」，签的别处才是签本身那句（`_TabButton.event`
-  按 QHelpEvent 的位置分，同一颗按钮两句话；`tooltip_at` 给用例问）。
+- 悬停只说名字（2026-09-28 铁律 12）：签本身说它的标题（签窄、标题被省略时那是全名），
+  关闭标上说「关闭」（`_TabButton.event` 按 QHelpEvent 的位置分；`tooltip_at` 给用例问）。
+  原先那两句「切到「X」」「关掉「X」页签（中键也可以）」是用法说明，删了。
 
 **放不下就横向滚，不换行、不缩到看不清**：页签按自己的宽度一个挨一个摆（不进布局，`_relayout`
 按 `_offset` 挪），总宽超过这排时 `_offset` 往右滚；`set_current` 与 resize 之后都保证当前那一签
@@ -62,6 +63,8 @@
   收尾只在 `_end_drag` 一处，只还自己压的那一层（别处压着的等待光标原样留着）。
 - 信号：`drag_started(key)`、`drag_moved(key, 全局点)`、`drag_released(key, 全局点)`、
   `drag_cancelled(key)`；右键一签发 `context_requested(key, 全局点)`（菜单由壳层建，这里一个字不写）。
+  `drag_press_global()` = 这一趟按下去的那一点（全局，`drag_started` 那一刻就读得到）：单独窗口那一枚签
+  拖起来时壳层拿它当原点让窗口实时跟着光标走（2026-09-28 第三波），信号签名不动。
 - 帮手：`insert_index_at(全局点)` = 松在这排上会插到第几个缝（按 `_offset` 换算，滚过的也对）、
   `moved_order` 把「插到第几个缝」换成新的先后；`set_insert_marker(i)` 在那个缝上竖一道 2px 强调色
   （画的，-1 收掉）；`set_visible_keys(keys)` = 此刻摆在屏幕上的那几页（分屏时两页）——都铺底，
@@ -81,6 +84,7 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QSizePolicy, QToolT
 from bll.widgets.theme import RADIUS, T
 from ui.widgets import press_feedback
 from ui.widgets.line_icons import paint_icon, token_color
+from ui.widgets.tips import data_tip, name_tip
 
 #: 一签最窄 / 最宽（字号 1.0 时的基准，实际按 `T.px`）
 TAB_MIN_W = 56
@@ -111,8 +115,10 @@ WHEEL_STEP = 60
 #: 放不下时贴在左 / 右边缘那一小块的宽，与它上面折线箭头的边长（字号 1.0 时的基准）
 EDGE_ZONE_W = 18
 EDGE_ICON = 14
-#: 边缘那两块的悬停说明 / 读屏名（纯文字）
-EDGE_TIPS = {"left": "左边还有被遮住的页签，点一下往左看", "right": "右边还有被遮住的页签，点一下往右看"}
+#: 边缘那两块的名字（悬停与读屏名同一个，纯文字；铁律 12：只是名字，不接说明）
+EDGE_TIPS = {"left": "向左滚动", "right": "向右滚动"}
+#: 关闭标的名字（悬停在它上面时说这个）
+CLOSE_NAME = "关闭"
 #: 这排摆在什么底上：(边缘指路标铺的底, 悬停那一块的底)。2026-09-28 页签排搬进外壳灰的标题栏：
 #: `bg.hover` 在外壳灰上看不出来（浅色 #F2F3F5 压 #F5F5F6），那边悬停用侧栏悬停那一格；
 #: 边缘指路标要盖住底下被裁的半截签，铺的必须是这排真正的底色，不然是一块白补丁
@@ -123,9 +129,9 @@ def _clamp(value: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, value))
 
 
-def close_tip(title: str) -> str:
-    """悬停在某一签的关闭标上说的那句话。"""
-    return f"关掉「{title}」页签（中键也可以）"
+def close_tip(title: str) -> str:  # noqa: ARG001 - 签名留着，老调用方不用改
+    """悬停在某一签的关闭标上说什么：它的名字「关闭」（铁律 12，不接「中键也可以」）。"""
+    return CLOSE_NAME
 
 
 def moved_order(order, key: str, index: int) -> list:
@@ -269,7 +275,7 @@ class _TabButton(QAbstractButton):
         return QRect(x, y, side, side)
 
     def tooltip_at(self, pos: QPoint) -> str:
-        """鼠标停在本地坐标 `pos` 上该说哪句：关闭标上说「关掉」，别处说签本身那句（tooltip）。"""
+        """鼠标停在本地坐标 `pos` 上该说哪句：关闭标上说「关闭」，别处说签本身那句（tooltip = 标题）。"""
         if self.close_rect().contains(QPoint(pos)):
             return close_tip(self._title)
         return self.toolTip()
@@ -470,7 +476,7 @@ class _TabButton(QAbstractButton):
                     self.setDown(False)
                     self._close_hover = False
                     self._dragging = True
-                    strip._drag_begin(self, here)  # noqa: SLF001
+                    strip._drag_begin(self, here, self._press_global)  # noqa: SLF001
                     event.accept()
                     return
         super().mouseMoveEvent(event)
@@ -549,9 +555,7 @@ class _EdgeZone(QWidget):
         self.setProperty(CHROME_DRAG_PROP, "off")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        tip = EDGE_TIPS[self._direction]
-        self.setToolTip(tip)
-        self.setAccessibleName(tip)
+        name_tip(self, EDGE_TIPS[self._direction])
         self.hide()
 
     def direction(self) -> str:
@@ -624,6 +628,9 @@ class TabStrip(QWidget):
         #: 正在被拖的那一签（按钮与 key）；没在拖为 None / 空串
         self._drag_btn = None
         self._drag_key = ""
+        #: 这一趟是在哪儿按下去的（全局点，`drag_press_global`）：单独窗口那一枚签拖起来时，
+        #: 窗口按「光标离按下那一点多远」跟着挪，不落后一个起拖距离
+        self._drag_press = None
         #: 拖的时候压了一层光标（`_end_drag` 只还自己压的这一层）
         self._cursor_pushed = False
         #: 能不能拖（壳层还没接上落点那一半时可以先关掉）
@@ -643,8 +650,11 @@ class TabStrip(QWidget):
     # ---------------------------------------------------------------- 对外
 
     def set_tabs(self, items) -> None:
-        """`items` = [(key, 标题, 悬停说明), ...]，按这个顺序摆。已有的签只改标题与说明，不重建
-        （重建会把悬停状态与正在荡的波纹一起丢掉）；不在名单里的签删掉。"""
+        """`items` = [(key, 标题), ...] 或 [(key, 标题, 悬停), ...]，按这个顺序摆。已有的签只改标题与悬停，
+        不重建（重建会把悬停状态与正在荡的波纹一起丢掉）；不在名单里的签删掉。
+
+        悬停缺省就是标题（签窄、标题被省略时那是全名；读屏名也是它）。第三格给了、又不同于标题时
+        当**数据**挂上（`tips.data_tip`）——只许放数据，不许放「切到 X」这类说明（铁律 12）。"""
         wanted = []
         specs = []
         for item in items:
@@ -673,7 +683,11 @@ class TabStrip(QWidget):
                 self._buttons[key] = btn
             else:
                 btn.set_title(title)
-            btn.setToolTip(tip or f"切到「{title}」")
+            if tip and tip != title:
+                data_tip(btn, tip)
+            else:
+                btn.setProperty("tipKind", "")
+                name_tip(btn, title)
         self._order = wanted
         if self._current not in self._buttons:
             self._current = ""
@@ -831,6 +845,13 @@ class TabStrip(QWidget):
     def is_dragging(self) -> bool:
         return bool(self._drag_key)
 
+    def drag_press_global(self):
+        """正拖着的那一趟是在哪儿按下去的（全局点，QPoint）；没在拖给 None。
+        `drag_started` 发出的那一刻就读得到（接它的那一头拿它当原点）。"""
+        if not self._drag_key or self._drag_press is None:
+            return None
+        return QPoint(self._drag_press)
+
     def cancel_drag(self) -> bool:
         """把正拖着的那一趟取消（还光标、放键盘、收插入线），发 `drag_cancelled`。没在拖回 False。
         人手里的左键多半还按着：那颗签之后的移动与松手一律吞掉，松手不会变成一次点击。"""
@@ -932,12 +953,14 @@ class TabStrip(QWidget):
         self._marker.show()
         self._marker.raise_()
 
-    def _drag_begin(self, btn, global_pos: QPoint) -> None:
-        """按钮说它拖起来了：抓键盘（Esc 取消）、压一层握拳光标、发 `drag_started` 与第一下 `drag_moved`。"""
+    def _drag_begin(self, btn, global_pos: QPoint, press: QPoint | None = None) -> None:
+        """按钮说它拖起来了：抓键盘（Esc 取消）、压一层握拳光标、发 `drag_started` 与第一下 `drag_moved`。
+        `press` = 按下去的那一点（全局）；没给就当是起拖这一点。"""
         if self._drag_key:
             self.cancel_drag()
         self._drag_btn = btn
         self._drag_key = btn.key()
+        self._drag_press = QPoint(press) if press is not None else QPoint(global_pos)
         btn.grabKeyboard()
         if not self._cursor_pushed:
             QApplication.setOverrideCursor(Qt.CursorShape.ClosedHandCursor)
@@ -967,6 +990,7 @@ class TabStrip(QWidget):
         btn = self._drag_btn
         self._drag_btn = None
         self._drag_key = ""
+        self._drag_press = None
         if btn is not None:
             try:
                 btn._reset_drag(swallow=swallow)  # noqa: SLF001

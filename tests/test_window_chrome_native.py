@@ -435,6 +435,8 @@ u.SendMessageW(hwnd, 0x0083, 0, ctypes.addressof(rc))
 out["nccalc"] = [rc.left, rc.top, rc.right, rc.bottom]
 out["caption_right"] = cap.mapTo(win, QPoint(cap.width(), 0)).x()
 out["win_width"] = win.width()
+# Win10 / Win7（以及没开合成时）不最大化，窗框给 central 画 1px 窗边、留 1px 内边距：三颗键离窗口最右边差那 1px
+out["border_on"] = bool(win.chrome().border_on())
 out["native_children"] = len(wc.native_descendants(win))
 out["visible"] = bool(u.IsWindowVisible(hwnd))
 out["eye_hidden"] = win._eye.isHidden()
@@ -535,7 +537,10 @@ def test_the_real_main_window_is_frameless_on_a_hidden_native_window(tmp_path: P
     assert out["client"] == out["window"], f"客户区 {out['client']} 不等于窗口 {out['window']}：系统边框还在"
     assert out["qt_frame_margins"] == [0, 0, 0, 0]
     assert out["nccalc"] == [0, 0, 1000, 800]
-    assert out["caption_right"] == out["win_width"], "三颗窗口键要贴着窗口最右边"
+    # Win10 / Win7 不最大化时有 1px 窗边（窗框留了 1px 内边距），三颗键贴着的是窗边里面那一列（2026-09-28 复核：
+    # 原先写死相等，这台 Win11 上系统画边、不留内边距才过；换一台 Win10 当场就红）
+    inset = 1 if out["border_on"] else 0
+    assert out["caption_right"] == out["win_width"] - inset, "三颗窗口键要贴着窗口最右边"
     assert out["native_children"] == 0, "有自带原生窗口的子控件，窗边在那一块上拖不动"
     assert len(out["tabs"]) == 3
     hits = out["hits"]

@@ -186,6 +186,27 @@ def test_the_page_in_front_rule_only_holds_while_the_window_is_up(win):
     assert win._dock.current_key() == "check"                          # noqa: SLF001
 
 
+def test_refusing_a_bubble_says_why_without_a_next_step(win):
+    """借不了（那一页正摆在眼前 / 开在单独窗口里）时只说开不了与原因（2026-09-28 铁律 12）：
+    原先后面接「先关掉那扇窗再点这个泡」「要用小窗口，先切到别的页面再点这个泡」，是下一步。"""
+    said: list[str] = []
+    win.show_status = said.append
+    win._go("check")                                                   # noqa: SLF001
+    win._eye_ctl.on_bubble_picked("check")                             # noqa: SLF001
+    assert win._dock.current_key() == ""                               # noqa: SLF001
+    assert said[-1] == "「核对」这一页正摆在眼前，小窗口开不了"
+    win.open_in_window("format")
+    try:
+        win._eye_ctl.on_bubble_picked("format")                        # noqa: SLF001
+        assert win._dock.current_key() == ""                           # noqa: SLF001
+        assert said[-1] == "「整理」正开在单独的窗口里，小窗口开不了"
+    finally:
+        win._windows["format"].close()                                 # noqa: SLF001
+        _settle()
+    for text in said:
+        assert "再点" not in text and "先关掉" not in text and "先切到" not in text, text
+
+
 def test_double_click_while_minimized_opens_the_half_screen_panel(win):
     from bll.widgets.theme import T
 

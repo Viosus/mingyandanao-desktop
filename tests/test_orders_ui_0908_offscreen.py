@@ -151,23 +151,6 @@ def test_filtered_view_still_says_it_is_filtered(monkeypatch, tmp_path) -> None:
     assert "筛选" in page._orders_note.text()  # noqa: SLF001
 
 
-def test_stage_footer_only_speaks_when_blocked() -> None:
-    """底栏不再挂「2/5 步已完成 · 当前：…」；卡住时才说一句（不说会被当成没生效）。"""
-    from bll.workflow.stages import StageState
-    from ui.widgets.stage_footer import StageFooter
-
-    footer = StageFooter()
-    ok = [StageState("intake", "接单", state="done"),
-          StageState("format", "格式", state="active", detail="还有 2 张没核对。")]
-    footer.set_states(ok)
-    assert footer._text.text() == ""                       # noqa: SLF001
-
-    blocked = [StageState("intake", "接单", state="done"),
-               StageState("check", "核对", state="blocked", detail="有 3 条错误没处理。")]
-    footer.set_states(blocked)
-    assert "核对" in footer._text.text() and "3 条错误" in footer._text.text()  # noqa: SLF001
-
-
 # ------------------------------------------------------- 第 3 条：点进去的那一单就能换号
 
 def test_an_order_you_opened_can_be_renamed(monkeypatch, tmp_path) -> None:

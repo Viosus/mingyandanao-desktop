@@ -140,14 +140,14 @@ def test_page_text_is_plain(module: str, cls: str) -> None:
 
 
 def test_shell_text_is_plain(tmp_path) -> None:
-    """壳层自己的文案：侧栏（导航项、阶段角标与悬停、头像块、两个菜单）、内容区顶栏、
-    阶段底栏、底部状态条。
+    """壳层自己的文案：侧栏（导航项、阶段角标、头像块、两个菜单）、内容区顶栏、底部状态条。
 
     原先扫的是顶部阶段条 + 阶段底栏（`test_stage_bar_and_footer_text_is_plain`）。
     2026-09-24 改版阶段条退休，阶段状态挂到侧栏角标上、返回键进了内容区顶栏、时钟进了底部状态条，
-    所以改成建一个**真的** MainWindow、扫它的壳层几件。阶段状态喂两种：空库（有下一步可指）与
-    真库算出来的「卡在核对」（红角标、悬停里的原因、底栏红字）——角标与原因都是
-    `bll.workflow.stages` 拼出来的句子，只有喂进去才扫得到。
+    所以改成建一个**真的** MainWindow、扫它的壳层几件。阶段状态喂两种：空库与
+    真库算出来的「卡在核对」（红角标）——角标上的字是 `bll.workflow.stages` 算出来的，
+    只有喂进去才扫得到。2026-09-28 阶段底栏整条去掉、角标不再有悬停（铁律 12），
+    卡住只剩侧栏展开时角标上那几个字。
     菜单项不是控件文字，`_visible_texts` 扫不到，单独取；头像块下面那行小字是画出来的，也单独取。
     """
     from activity.main_window import MainWindow
@@ -178,7 +178,7 @@ def test_shell_text_is_plain(tmp_path) -> None:
 
     def scan() -> None:
         sidebar = win._sidebar                                        # noqa: SLF001
-        for part in (sidebar, win._content_header, win._stage_footer,  # noqa: SLF001
+        for part in (sidebar, win._content_header,                    # noqa: SLF001
                      win._footer, getattr(win._chat, "_header", None)):  # noqa: SLF001
             if part is not None:
                 found.extend(_visible_texts(part))
@@ -192,14 +192,13 @@ def test_shell_text_is_plain(tmp_path) -> None:
                 found.append(("菜单悬停", act.toolTip()))
 
     try:
+        # 阶段底栏 2026-09-28 整条去掉（铁律 12）；卡住只剩侧栏的红角标。展开侧栏，角标上的字才摆出来
+        win._sidebar.set_collapsed(False)                                 # noqa: SLF001
         for states in (fresh, blocked):
             win._sidebar.set_states(states)                               # noqa: SLF001
-            win._stage_footer.set_states(states)                          # noqa: SLF001
             scan()
-        assert not win._stage_footer.isHidden(), "卡住了底栏却没出来，底栏那句就没扫到"  # noqa: SLF001
-        assert any("错误" in text for _w, text in found), "卡住的角标与原因没扫到"
-        # 换个样子再扫一遍：侧栏收成图标轨（悬停里拼上了名字）、AI 栏开着（开关换了一句悬停）、
-        # 返回键能点（换了一句悬停）
+        assert any("错误" in text for _w, text in found), "卡住的角标没扫到"
+        # 换个样子再扫一遍：侧栏收成图标轨（悬停是名字）、AI 栏开着、返回键能点
         win._sidebar.set_collapsed(True)                                  # noqa: SLF001
         win.open_ai_panel(focus=False)
         win._go("check")                                                  # noqa: SLF001

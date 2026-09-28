@@ -94,19 +94,22 @@ def test_the_ai_panel_has_buttons_to_open_and_collapse_it(win) -> None:
     点的是**真按钮**（`click()`），不是直接 emit 信号：信号那一截由
     tests/test_shell_layout_offscreen.py 的 test_the_content_header_toggle_follows_the_state 管。
     原先那颗键在阶段条上、写着「收起对话 / 展开对话」；现在是一颗只有图标的开关，
-    按下态 = 开着，悬停说明白是开还是收。
+    按下态 = 开着。**悬停与读屏名只是它的名字「明言AI」，开与收都一样**（2026-09-28 铁律 12：
+    原先「打开明言AI（在右边半屏）/ 收起明言AI」两句是说明，开没开由按下态说）。
     """
+    from bll.version import AI_NAME
+
     head = win._content_header                 # noqa: SLF001
     btn = head._chat_btn                       # noqa: SLF001
     assert not win.is_chat_open()
     assert not btn.isChecked()
-    assert "打开" in btn.toolTip()
+    assert btn.toolTip() == btn.accessibleName() == AI_NAME
 
     btn.click()
     _app.processEvents()
     assert win.chat_mode() == "panel", "点了开关，右边的 AI 栏没开"
     assert btn.isChecked()
-    assert btn.toolTip().startswith("收起"), btn.toolTip()
+    assert btn.toolTip() == btn.accessibleName() == AI_NAME, btn.toolTip()
 
     collapse = win._chat._header._collapse_btn  # noqa: SLF001
     assert collapse.isVisibleTo(win._chat), "右半边的 AI 栏上没有收起键"  # noqa: SLF001

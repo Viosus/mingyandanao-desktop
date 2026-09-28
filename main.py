@@ -604,14 +604,12 @@ def _say_startup_failed(log_path: str) -> None:
     `启动.bat` 用的是 pythonw，没有控制台——不弹这一下，用户那边就真的是
     「双击了，什么都没发生」。
     """
+    # 只说没起来、详情写在哪儿（结果 + 数据）。2026-09-28 铁律 12：原先后面接「可以先试：把这份日志发给
+    # 管理员，或者双击「启动（看报错）.bat」再起一次…」，是下一步，删了（那个 bat 照旧在源码目录里）
     where = f"\n\n详情已经写到：\n{log_path}" if log_path else ""
-    # 装出来的版本没有那个 bat（它只在源码目录里），**别叫人去双击一个不存在的文件**
-    bat = SRC / "启动（看报错）.bat"
-    retry = "，或者双击「启动（看报错）.bat」再起一次，错误会留在黑窗口里" if bat.is_file() else ""
     # 名字**写字面量**、不从 bll.version 取：走到这儿时坏掉的很可能正是 bll 那一层
     # （tests/test_rename.py 锁着它与 APP_NAME 一致）
-    said = ("明言大脑电脑版 没能启动。" + where
-            + "\n\n可以先试：把这份日志发给管理员" + retry + "。")
+    said = "明言大脑电脑版 没能启动。" + where
     print(said, file=sys.stderr)
     if _has_console():
         return            # 看得见就够了，不必再弹一下

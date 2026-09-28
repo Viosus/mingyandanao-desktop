@@ -18,7 +18,8 @@
 7. 侧栏顶上标志那一块走客户区拖窗（按住挪够起拖距离交给窗框、双击最大化 / 还原）；
 8. 1px 窗边开着时浮着的侧栏按 central 的内容矩形摆；没有自带原生窗口的子控件；
 9. 单独窗口（PageWindow）同一套窗框：页名写在标题栏左边，三颗键照样，关掉把页面还回主窗口，
-   `take_page` 只摘页面。
+   `take_page` 只摘页面，交还之后那扇窗交给 Qt 收掉（`dispose`）；
+10. `__init__` 半路出错的那扇半截主窗口，closeEvent 照样不抛。
 """
 
 from __future__ import annotations
@@ -450,5 +451,55 @@ def test_a_page_window_gets_the_same_chrome_and_hands_the_page_back(win) -> None
             _settle()
     assert "orders" not in win.windowed_pages(), "点标题栏的关闭键，页面没还回主窗口"
     assert win._stack.indexOf(page) >= 0, "页面没回到页面栈里"         # noqa: SLF001
-    assert pw.layout().itemAt(0).widget() is pw.title_bar(), "take_page 只摘页面，标题栏留着"
-    assert pw.layout().count() == 1
+    # 交还之后那扇窗交给 Qt 收掉（`PageWindow.dispose`，2026-09-28 复核：不收就留给垃圾回收）
+    from PySide6.QtCore import QEvent
+
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    try:
+        pw.isHidden()
+        disposed = False
+    except RuntimeError:
+        disposed = True
+    assert disposed, "交还页面之后那扇窗该被收掉"
+
+
+def test_take_page_only_takes_the_page_and_dispose_waits_for_it() -> None:
+    """`take_page` 只摘页面、标题栏留着；页面还没交还时 `dispose` 什么都不做（页面是主窗口借出来的，
+    跟着这扇窗删掉就没了）。"""
+    from PySide6.QtWidgets import QWidget
+
+    from ui.widgets.page_window import PageWindow
+
+    page = QWidget()
+    pw = PageWindow("x", page, "明言大脑电脑版 · 甲", lambda _key: None)
+    try:
+        pw.dispose()
+        assert pw.layout().count() == 2 and pw.isAncestorOf(page), "没交还之前不收"
+        assert pw.take_page() is page and page.parent() is None
+        assert pw.layout().itemAt(0).widget() is pw.title_bar(), "take_page 只摘页面，标题栏留着"
+        assert pw.layout().count() == 1
+    finally:
+        pw.close()
+        page.deleteLater()
+
+
+def test_close_event_survives_a_half_built_main_window() -> None:
+    """`__init__` 半路出错（某一页建不起来）时，那扇半截的主窗口照样会被关（会话收尾挨个关顶层窗）：
+    closeEvent 不许再抛——原先一读 `_pages` 就 AttributeError，一条错误变成两条、还传进下一个用例
+    （2026-09-28 复核）。"""
+    from PySide6.QtGui import QCloseEvent
+    from PySide6.QtWidgets import QMainWindow
+
+    from activity.main_window import MainWindow
+
+    half = MainWindow.__new__(MainWindow)
+    QMainWindow.__init__(half)
+    try:
+        assert not hasattr(half, "_pages") and not hasattr(half, "_chat")
+        assert half._unsaved_reasons() == []                             # noqa: SLF001
+        event = QCloseEvent()
+        half.closeEvent(event)
+        assert event.isAccepted()
+    finally:
+        half.deleteLater()
+        _settle()

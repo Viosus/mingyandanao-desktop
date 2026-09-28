@@ -5,8 +5,9 @@
 拍板（scratchpad/r3_decisions.md 第 1 条，调研 r3_survey_tabs.md 的 C / D / E 三节）：
 - 拖用「按住页签键的鼠标抓取」，不用 QDrag（手势那一半在 `ui/widgets/tab_strip.py`，影子与落点那块在
   `ui/widgets/tab_drag.py`，这里只按信号判「落在哪儿算什么」）；
-- 放到工作区左半 / 右半 = 左右分屏，**最多两格**：主格仍是 `_stack`（页面栈），副格是 `_side_pane`；
-  放回页签条 = 调顺序 / 取消分屏 / 把开在单独窗口里的页收回来；拖出主窗口外 = 开到单独的窗口（带落点）；
+- 放到工作区左边 / 右边那一段 = 左右分屏，**最多两格**：主格仍是 `_stack`（页面栈），副格是 `_side_pane`；
+  放回页签条 = 调顺序 / 取消分屏 / 把开在单独窗口里的页收回来；放到工作区中间那一段、或拖出主窗口外 =
+  开到单独的窗口（带落点；三段怎么分见下面「工作区分三段」）；
 - 「客户端多开」= 同一个进程里拖出单独的窗口（页面仍是单例、状态共享），不起第二个进程；
 - 单独窗口标题栏上那一枚页签照样能拖：拖回页签条或左右半边就收回来；
 - 明言AI 打开后放不下两格：取消分屏（当前活动那格留着），**不自动恢复**；
@@ -43,7 +44,25 @@
 
 **「客户端多开」不做单实例闸**：用户要的就是多开；同一个进程里拖出来的窗共享同一份页面与状态。
 
-纯界面编排：不读库、不联网、不写字到屏幕上（落点只是一块画出来的半透明底）。
+**工作区分三段（2026-09-28 第三波补充拍板，scratchpad/r3_decisions_w3.md 第一节）**：复核指出主窗口最大化、
+只有一块屏时「拖到窗口外」根本够不着，拖出单独窗口等于做不到。所以工作区（页面那一块，不含标题栏页签条；
+明言AI 占满工作区时就是明言AI 那一块）横着分三段：
+- 左边 35%（`SIDE_BAND`）= 左分屏，右边 35% = 右分屏——落点是那一半的半透明底；
+- **中间 30% = 开到单独的窗口**（落点在松手的地方）——落点是正中一扇小窗的轮廓（`tab_drag.STYLE_WINDOW`），
+  与半边一眼分得开；
+- 放不下分屏（窗口太窄、明言AI 占着、只有一签）时左右两段不亮、光标是禁止，**中间那一段照旧能拖出窗口**；
+- 拖到主窗口外面照旧 = 开到单独的窗口。
+分屏开着时也按这三段分（不按那道分隔条分）：左右两段落进那一格，中间照旧是拖出去。
+
+**单独窗口那一枚签拖起来，那扇窗实时跟着光标走**（同一份拍板）：原点是**按下去的那一点**
+（`TabStrip.drag_press_global`），不再落后一个起拖距离；判落点时**把它自己的几何排除在外**（它就在光标底下）；
+停在主窗口的页签条或左右两段上 = 摆出落点、那扇窗淡下去（`DOCK_OPACITY`，不淡的话它正好盖住落点），
+松手收回主窗口；停在别处松手 = 那扇窗就停在那儿（放不下分屏时的左右两段也算「别处」：
+不亮、光标照常是抓着的手，不换禁止——窗已经跟着走过去了，禁止光标说的与它做的对不上）；
+Esc 取消 = 回到按下时的位置。这一路不摆影子
+（窗口自己就是影子）。那扇窗最大化 / 全屏着时不跟着走（最大化的窗挪不得），照样能拖回主窗口。
+
+纯界面编排：不读库、不联网、不写字到屏幕上（落点只是画出来的底与轮廓）。
 """
 
 from __future__ import annotations
@@ -65,7 +84,15 @@ from PySide6.QtWidgets import (
 from bll.widgets.theme import T
 from ui.widgets import eye_geometry
 from ui.widgets.line_icons import token_color
-from ui.widgets.tab_drag import HALF_GAP, DropIndicator, TabDragGhost, half_rect
+from ui.widgets.tab_drag import (
+    HALF_GAP,
+    STYLE_HALF,
+    STYLE_WINDOW,
+    DropIndicator,
+    TabDragGhost,
+    half_rect,
+    window_rect,
+)
 from ui.widgets.tab_strip import moved_order
 
 #: 分屏时每一格至少多宽（与页面栈的下限同一个数：每一页都得在 600 里活得下去，见 main_window `_WORK_MIN_W`）
@@ -86,11 +113,20 @@ MENU_CLOSE = "关掉这个页签"
 #: 拖的来源：主窗口标题栏那排页签 / 单独窗口标题栏上那一枚
 SOURCE_MAIN = "main"
 SOURCE_WINDOW = "window"
+#: 工作区左右两段各占多宽（比例）：左边这一段 = 左分屏、右边这一段 = 右分屏，中间剩下的 = 开到单独的窗口
+#: （2026-09-28 第三波补充拍板：35% / 30% / 35%）
+SIDE_BAND = 0.35
+#: 单独窗口那一枚签拖着、停在收得回去的地方（页签条 / 左右两段）时，那扇窗淡到多少：
+#: 它跟着光标走，不淡的话正好盖住主窗口里的落点与插入线
+DOCK_OPACITY = 0.6
+#: 松手就是「开到单独的窗口 / 那扇窗停在这儿」的两种落点（主窗口外 / 工作区中间那一段）
+FLOAT_KINDS = ("outside", "window")
 
 
 class DropZone(NamedTuple):
-    """松手落在哪儿：`kind` = strip（页签条，含标题栏那一行上没有键的空白）/ left / right（工作区左半 / 右半）/
-    outside（主窗口外）/ none（侧栏、AI 栏、底栏、标题栏上的键、我们别的窗上——松手什么都不做）。
+    """松手落在哪儿：`kind` = strip（页签条，含标题栏那一行上没有键的空白）/ left / right（工作区左右两段）/
+    window（工作区中间那一段：开到单独的窗口）/ outside（主窗口外）/ none（侧栏、AI 栏、底栏、标题栏上的键、
+    我们别的窗上——松手什么都不做）。
     `index` 只对 strip 有意义（插到第几个缝）；`allowed` = 这儿落得下（落不下只换禁止光标、不摆落点）。"""
 
     kind: str = "none"
@@ -100,6 +136,21 @@ class DropZone(NamedTuple):
 
 def other_side(side: str) -> str:
     return "right" if side == "left" else "left"
+
+
+def band_of(rect: QRect, x: int, side: float = SIDE_BAND) -> str:
+    """横坐标 `x` 落在 `rect` 那三段里的哪一段：left（左边 `side`）/ right（右边 `side`）/ middle（中间）。
+    `rect` 是空的给空串。纯算术，只看横坐标（纵坐标由调用方先判在不在里面）。"""
+    rect = QRect(rect)
+    width = rect.width()
+    if width <= 0:
+        return ""
+    frac = (int(x) - rect.x()) / float(width)
+    if frac < side:
+        return "left"
+    if frac >= 1.0 - side:
+        return "right"
+    return "middle"
 
 
 def tear_off_position(at: QPoint, size: QSize, screens=None, grab=None) -> QPoint:
@@ -117,13 +168,26 @@ def tear_off_position(at: QPoint, size: QSize, screens=None, grab=None) -> QPoin
     return eye_geometry.clamp_pos(picked[1], QSize(size), x, y)
 
 
-def fit_into(size: QSize, at: QPoint, screens=None) -> QSize:
-    """拖出来的窗不比光标所在那块屏的可用区大（大了就钉在左上角、右下角出屏，标题栏上的键点不着）。"""
+def fit_into(size: QSize, at: QPoint, screens=None, grab=None) -> QSize:
+    """拖出来的窗多大：不比光标所在那块屏的可用区大（大了就钉在左上角、右下角出屏，标题栏上的键点不着）；
+    再收到「光标落在它那枚签上（`grab`，同 `tear_off_position`）时右边、下边放得下」那么大——
+    主窗口最大化时拖到工作区中间松手，新窗照主窗口的大小开出来几乎占满整块屏，只能钉在左上角，
+    离松手那一点老远（2026-09-28 第三波：「落点在松手的地方」）。收也不收到那块屏的一半以下
+    （贴着屏边松手时宁可让它往回挪一点，也不开出一扇窄条）；页面自己的下限由 Qt 再兜一次。"""
     size = QSize(size)
-    picked = eye_geometry.pick_area(list(screens or ()), at=QPoint(at)) if screens else None
+    at = QPoint(at)
+    picked = eye_geometry.pick_area(list(screens or ()), at=at) if screens else None
     if picked is None:
         return size
-    return size.boundedTo(picked[1].size())
+    area = picked[1]
+    size = size.boundedTo(area.size())
+    if grab is None:
+        grab = (int(T.px(TEAR_GRAB[0])), int(T.px(TEAR_GRAB[1])))
+    room_w = area.x() + area.width() - (at.x() - int(grab[0]))
+    room_h = area.y() + area.height() - (at.y() - int(grab[1]))
+    width = min(size.width(), max(room_w, area.width() // 2))
+    height = min(size.height(), max(room_h, area.height() // 2))
+    return QSize(width, height)
 
 
 class _PaneHandle(QSplitterHandle):
@@ -165,7 +229,7 @@ class SplitController(QObject):
     """分屏与拖页签的状态和动作。外壳（`MainWindow`）只留一行转调；页面栈、页签名单、历史、单独窗口
     这几样仍是外壳的，这里按外壳的名字读写（同 `EyeController` 的先例，D12）。"""
 
-    def __init__(self, window, stack: QWidget, work_cell: QWidget) -> None:
+    def __init__(self, window, stack: QWidget, overlay: QWidget) -> None:
         super().__init__(window)
         self._win = window
         self._stack = stack
@@ -176,9 +240,12 @@ class SplitController(QObject):
         self._split_active = False
         #: 正在挪页面（挪的途中焦点会乱跳，这时候不认 focusChanged）
         self._busy = 0
-        #: 正在拖的那一趟：(key, 来源)；第一下移动的全局点（单独窗口拖那枚页签时按它算挪了多远）
+        #: 正在拖的那一趟：(key, 来源)
         self._drag = None
-        self._drag_origin = None
+        #: 单独窗口那一枚签拖着、那扇窗跟着光标走：(那扇窗, 按下时它在哪, 按下的那一点)；不跟着走为 None
+        self._live = None
+        #: 这一趟起拖时的屏幕（跟着走时钳上边用；拖的途中屏幕不会变，不每下都问一遍）
+        self._screens = []
 
         self.panes = _PaneSplitter(Qt.Orientation.Horizontal)
         self.panes.setObjectName("splitPanes")
@@ -194,9 +261,10 @@ class SplitController(QObject):
         self.panes.addWidget(self.side_pane)
         self.side_pane.hide()
 
-        #: 落点那块（工作区里的子控件，对鼠标透明，没有字）
-        self.indicator = DropIndicator(work_cell)
-        self._work_cell = work_cell
+        #: 落点那块（主窗口正文里的子控件，对鼠标透明，没有字）。建在正文名下不建在工作区名下：
+        #: 明言AI 占满工作区时工作区藏着，中间那一段的窗口轮廓照样要摆得出来
+        self._overlay = overlay
+        self.indicator = DropIndicator(overlay)
 
         app = QApplication.instance()
         if app is not None:
@@ -363,7 +431,8 @@ class SplitController(QObject):
         self._win._sync_min_width()  # noqa: SLF001
 
     def _take_from_window(self, key: str):
-        """把开在单独窗口里的那一页摘回来（不调进门 / 离开），那扇窗关掉。没有那扇窗给 None。"""
+        """把开在单独窗口里的那一页摘回来（不调进门 / 离开），那扇窗关掉、收掉（`PageWindow.dispose`：
+        摘掉窗框的过滤器再 deleteLater，不留给垃圾回收——见那边的说明）。没有那扇窗给 None。"""
         win = self._win
         holder = win._windows.pop(key, None)  # noqa: SLF001
         if holder is None:
@@ -371,7 +440,11 @@ class SplitController(QObject):
         page = holder.take_page()
         try:
             holder.close()
-            holder.deleteLater()
+            dispose = getattr(holder, "dispose", None)
+            if callable(dispose):
+                dispose()
+            else:
+                holder.deleteLater()
         except RuntimeError:
             pass
         return page
@@ -638,8 +711,9 @@ class SplitController(QObject):
     def _global_rect(widget) -> QRect:
         return QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size())
 
-    def _top_at(self, gpos: QPoint):
-        """真 Windows 上问系统光标底下是我们哪一扇顶层窗（按 z 序，影子是穿透的、不算）；
+    def _top_at(self, gpos: QPoint, skip=None):
+        """真 Windows 上问系统光标底下是我们哪一扇顶层窗（按 z 序，影子是穿透的、不算；`skip` 也不算——
+        单独窗口那一枚签拖着时那扇窗就在光标底下，判落点得把它排除在外，按几何往下判）；
         离屏与别的平台给 None，按几何判（离屏的 topLevelAt 不认 z 序，用例得是确定的）。"""
         from ui.widgets.window_chrome import on_native_windows
 
@@ -649,7 +723,9 @@ class SplitController(QObject):
             top = QApplication.topLevelAt(QPoint(gpos))
         except RuntimeError:
             return None
-        return None if top is TabDragGhost.instance() else top
+        if top is TabDragGhost.instance() or (skip is not None and top is skip):
+            return None
+        return top
 
     def _over_our_windows(self, gpos: QPoint, skip=None) -> bool:
         """落在我们别的顶层窗上（单独窗口、眼睛、小窗、四个泡）：松手什么都不做。"""
@@ -662,20 +738,31 @@ class SplitController(QObject):
                 return True
         return False
 
-    def _half_at(self, gpos: QPoint) -> str:
-        """落在工作区（两格那一块）的哪一半；不在上面给空串。分屏时按那道分隔条分，没分屏按正中分。"""
+    def _body_widget(self):
+        """工作区那一块（页面那一块，不含标题栏页签条）是哪个控件：工作区露着 = 两格那一块；
+        明言AI 占满工作区 = 明言AI 那一格。都没有（工作区藏着、明言AI 也被借走了）给 None。"""
         win = self._win
-        if win._work_cell.isHidden() or self.panes.isHidden():  # noqa: SLF001
+        try:
+            if not win._work_cell.isHidden() and not self.panes.isHidden():  # noqa: SLF001
+                return self.panes
+            holder = getattr(win, "_chat_holder", None)
+            if win.is_chat_page() and holder is not None and not holder.isHidden():
+                return holder
+        except RuntimeError:
+            pass
+        return None
+
+    def band_at(self, gpos: QPoint) -> str:
+        """落在工作区三段里的哪一段：left / middle / right（`SIDE_BAND`，按工作区的宽算，分屏时也一样）；
+        不在工作区上给空串。"""
+        body = self._body_widget()
+        if body is None:
             return ""
-        rect = self._global_rect(self.panes)
-        if not rect.contains(QPoint(gpos)):
+        rect = self._global_rect(body)
+        gpos = QPoint(gpos)
+        if not rect.contains(gpos):
             return ""
-        if self._key:
-            left = self.panes.widget(0)
-            mid = left.mapToGlobal(QPoint(left.width(), 0)).x() + self.panes.handleWidth() // 2
-        else:
-            mid = rect.x() + rect.width() // 2
-        return "left" if gpos.x() < mid else "right"
+        return band_of(rect, gpos.x())
 
     def _on_title_band(self, gpos: QPoint) -> bool:
         """落在主窗口标题栏那一行上、又不在任何一颗键上（返回 / 开窗 / 明言AI、右边三颗窗口键）：
@@ -704,19 +791,29 @@ class SplitController(QObject):
     def zone(self, key: str, gpos: QPoint, source: str = SOURCE_MAIN) -> DropZone:
         """全局点 `gpos` 上松手算什么（纯几何）。见 `DropZone`。
 
-        判的先后：单独窗口拖自己那枚签、光标还在那扇窗上 → outside（松手 = 把那扇窗挪过去）；
-        落在我们别的窗上 → none；主窗口上：侧栏 → none、页签条与标题栏那一行上没有键的空白
-        （`_on_title_band`）→ strip（插到离得最近的缝，签后面那段空白 = 最后）、工作区 → left / right、
-        别处（标题栏上的键、AI 栏、底栏）→ none；主窗口外 → outside。"""
+        判的先后：落在我们别的窗上 → none；主窗口上：侧栏 → none、页签条与标题栏那一行上没有键的空白
+        （`_on_title_band`）→ strip（插到离得最近的缝，签后面那段空白 = 最后）、工作区左右两段 → left / right
+        （放不下分屏就落不下）、工作区中间那一段 → window（开到单独的窗口，总落得下）、
+        别处（标题栏上的键、AI 栏、底栏）→ none；主窗口外 → outside。
+        单独窗口拖自己那一枚签（`source="window"`）：那扇窗跟着光标走、就在光标底下，**判的时候把它排除在外**；
+        收不回去的地方（none，以及放不下分屏时的左右两段）一律算 outside——松手那扇窗就停在那儿，
+        光标照常是抓着的手（2026-09-28 复核：落不下的半边原先仍答「左 / 右、落不下」，
+        光标成了禁止，而那扇窗早已跟着走过去、松手也停在那儿——光标说的与窗做的对不上）。"""
         win = self._win
         key = str(key or "")
         gpos = QPoint(gpos)
         if not key or key == "chat" or key not in win._pages:  # noqa: SLF001
             return DropZone()
         own = win._windows.get(key) if source == SOURCE_WINDOW else None  # noqa: SLF001
-        top = self._top_at(gpos)
-        if own is not None and (top is own or (top is None and self._contains(own, gpos))):
+        found = self._zone_under(key, gpos, own)
+        if own is not None and (found.kind == "none" or (found.kind in SIDES and not found.allowed)):
             return DropZone("outside", -1, True)
+        return found
+
+    def _zone_under(self, key: str, gpos: QPoint, own) -> DropZone:
+        """`zone` 的几何那一半（`own` = 判的时候当它不存在的那扇单独窗口）。"""
+        win = self._win
+        top = self._top_at(gpos, skip=own)
         if top is not None and top is not win:
             return DropZone()
         if self._main_up() and win.frameGeometry().contains(gpos):
@@ -726,9 +823,11 @@ class SplitController(QObject):
             strip = win._content_header.tab_strip()  # noqa: SLF001
             if strip.isVisible() and (strip.contains_global(gpos) or self._on_title_band(gpos)):
                 return DropZone("strip", strip.insert_index_at(gpos), True)
-            side = self._half_at(gpos)
-            if side:
-                return DropZone(side, -1, self.can_put(key, side))
+            band = self.band_at(gpos)
+            if band in SIDES:
+                return DropZone(band, -1, self.can_put(key, band))
+            if band == "middle":
+                return DropZone("window", -1, True)
             return DropZone()
         if self._over_our_windows(gpos, skip=own):
             return DropZone()
@@ -737,11 +836,13 @@ class SplitController(QObject):
     # ================================================================ 松手
 
     def drop(self, key: str, gpos: QPoint, source: str = SOURCE_MAIN) -> str:
-        """在 `gpos` 上松手：按 `zone` 做。回做了哪一种（strip / left / right / outside；什么都没做给空串）。"""
+        """在 `gpos` 上松手：按 `zone` 做。回做了哪一种（strip / left / right / window / outside；
+        什么都没做给空串）。"""
         return self.apply_drop(key, self.zone(key, gpos, source), gpos, source)
 
     def apply_drop(self, key: str, zone: DropZone, gpos: QPoint | None = None,
-                   source: str = SOURCE_MAIN, origin: QPoint | None = None) -> str:
+                   source: str = SOURCE_MAIN, moved: bool = False) -> str:
+        """照 `zone` 做。`moved` = 这一趟里那扇单独窗口已经跟着光标走到了松手的地方（不用再挪）。"""
         win = self._win
         key = str(key or "")
         if not zone.allowed or not key:
@@ -758,35 +859,72 @@ class SplitController(QObject):
             return "strip"
         if zone.kind in SIDES:
             return zone.kind if self.put(key, zone.kind) else ""
-        if zone.kind == "outside" and gpos is not None:
+        if zone.kind in FLOAT_KINDS and gpos is not None:
             if key in win._windows:  # noqa: SLF001
-                self._move_window(key, gpos, origin if source == SOURCE_WINDOW else None)
+                if not (source == SOURCE_WINDOW and moved):
+                    self._move_window(key, gpos)
             else:
                 win.open_in_window(key, at=QPoint(gpos))
-            return "outside"
+            return zone.kind
         return ""
 
-    def _move_window(self, key: str, gpos: QPoint, origin: QPoint | None) -> None:
-        """开在单独窗口里的那一页被拖到主窗口外：那扇窗挪过去。从它自己那枚签拖的按挪了多远平移，
-        从主窗口页签条拖的让光标落在它标题栏那枚签上。都钳进那块屏的可用区。"""
+    @staticmethod
+    def _pinned(holder) -> bool:
+        """那扇窗最大化 / 全屏着（挪不得：挪一扇最大化的窗，它还记着自己是最大化的，样子就乱了）。"""
+        try:
+            return bool(holder.isMaximized() or holder.isFullScreen())
+        except RuntimeError:
+            return True
+
+    def _move_window(self, key: str, gpos: QPoint) -> None:
+        """开在单独窗口里的那一页被拖到别处松手（从主窗口页签条上拖它那一签、或者不是一路跟着走过来的）：
+        那扇窗挪过去，光标落在它标题栏那枚签上，钳进那块屏的可用区。最大化着的不挪，只抬到前面。"""
         holder = self._win._windows.get(key)  # noqa: SLF001
         if holder is None:
             return
-        screens = eye_geometry.live_screens()
-        if origin is not None:
-            target = holder.pos() + (QPoint(gpos) - QPoint(origin))
-            picked = eye_geometry.pick_area(screens, at=QPoint(gpos)) if screens else None
-            if picked is not None:
-                target = eye_geometry.clamp_pos(picked[1], holder.size(), target.x(), target.y())
-        else:
-            target = tear_off_position(gpos, holder.size(), screens)
-        holder.move(target)
+        if not self._pinned(holder):
+            holder.move(tear_off_position(gpos, holder.size(), eye_geometry.live_screens()))
         self._win._raise_window(holder)  # noqa: SLF001
+
+    def _follow(self, gpos: QPoint) -> None:
+        """单独窗口那一枚签拖着：那扇窗跟着光标走——按下那一点在哪儿，它就在光标底下那一点上
+        （原点是按下的那一点，不落后一个起拖距离）。只钳上边：标题栏不许跑到那块屏的可用区上面去，
+        别的边随它出屏（同 Windows 自己拖标题栏；光标总在某块屏上，按下的那一点就总够得着）。"""
+        live = self._live
+        if live is None:
+            return
+        holder, origin, press = live
+        gpos = QPoint(gpos)
+        target = QPoint(origin) + (gpos - QPoint(press))
+        picked = eye_geometry.pick_area(self._screens, at=gpos) if self._screens else None
+        if picked is not None:
+            target.setY(max(target.y(), picked[1].y()))
+        try:
+            if holder.pos() != target:
+                holder.move(target)
+        except RuntimeError:
+            self._live = None
+
+    def _fade(self, on: bool) -> None:
+        """跟着走的那扇窗淡下去（停在收得回去的地方）/ 还原。只在变了的时候动。"""
+        live = self._live
+        if live is None:
+            return
+        want = DOCK_OPACITY if on else 1.0
+        try:
+            if abs(float(live[0].windowOpacity()) - want) > 0.01:
+                live[0].setWindowOpacity(want)
+        except RuntimeError:
+            pass
 
     def place_torn_off(self, holder, at: QPoint) -> None:
         """拖出来新开的那扇窗：不比那块屏大、光标落在它那枚签上（`tear_off_position`）。"""
         screens = eye_geometry.live_screens()
-        holder.resize(fit_into(holder.size(), at, screens))
+        size = fit_into(holder.size(), at, screens)
+        # 页面自己的下限：还没露面时 resize 不按布局的下限夹，露面那一下才撑开——按撑开之前的大小
+        # 算位置，右下角就会出屏（离屏实测差 14px），所以先按下限撑好再算
+        size = size.expandedTo(holder.minimumSizeHint()).expandedTo(holder.minimumSize())
+        holder.resize(size)
         holder.move(tear_off_position(at, holder.size(), screens))
 
     # ================================================================ 拖的时候屏幕上那两样
@@ -811,53 +949,82 @@ class SplitController(QObject):
         return self._drag is not None
 
     def on_drag_started(self, key: str, source: str = SOURCE_MAIN) -> None:
-        """起拖：影子露出来（签的样子；从主窗口拖一页正露着的，另备一张页面缩略图，拖出窗外才露）。"""
+        """起拖。主窗口那排：影子露出来（签的样子；从主窗口拖一页正露着的，另备一张页面缩略图，
+        拖出窗外 / 拖到工作区中间那一段才露）。单独窗口那一枚：不摆影子——那扇窗自己跟着光标走
+        （原点 = 按下的那一点，`TabStrip.drag_press_global`）；最大化 / 全屏着的不跟着走。"""
         win = self._win
         self._drag = (key, source)
-        self._drag_origin = None
+        self._live = None
+        self._screens = []
         strip = self._strip_of(key, source)
+        if source == SOURCE_WINDOW:
+            holder = win._windows.get(key)  # noqa: SLF001
+            getter = getattr(strip, "drag_press_global", None)
+            press = getter() if callable(getter) else None
+            if holder is not None and press is not None and not self._pinned(holder):
+                self._live = (holder, QPoint(holder.pos()), QPoint(press))
+                self._screens = eye_geometry.live_screens()
+            return
         btn = strip.tab_button(key) if strip is not None else None
         tab_pm = btn.grab() if btn is not None else QPixmap()
         thumb = None
         page = win._pages.get(key)  # noqa: SLF001
-        if (source == SOURCE_MAIN and page is not None and key not in win._windows  # noqa: SLF001
+        if (page is not None and key not in win._windows  # noqa: SLF001
                 and not page.isHidden()):
             thumb = page.grab()
         TabDragGhost.instance().start(tab_pm, thumb)
 
     def on_drag_moved(self, key: str, gpos: QPoint, source: str = SOURCE_MAIN) -> None:
-        """拖着挪：影子跟着光标；落在页签条上竖插入线、落在半边上铺落点、落不下换禁止光标（不写字）。"""
-        if self._drag_origin is None:
-            self._drag_origin = QPoint(gpos)
+        """拖着挪：影子（或那扇单独窗口）跟着光标；落在页签条上竖插入线、落在左右两段上铺那一半、
+        落在中间那一段上摆窗口轮廓、落不下换禁止光标（不写字）。"""
+        gpos = QPoint(gpos)
+        if source == SOURCE_WINDOW:
+            self._follow(gpos)
         zone = self.zone(key, gpos, source)
         win = self._win
         main_strip = win._content_header.tab_strip()  # noqa: SLF001
         main_strip.set_insert_marker(zone.index if zone.kind == "strip" else -1)
         if zone.kind in SIDES and zone.allowed:
-            self.indicator.show_rect(self.indicator_rect(zone.kind))
+            self.indicator.show_rect(self.indicator_rect(zone.kind), STYLE_HALF)
+        elif zone.kind == "window" and zone.allowed and source == SOURCE_MAIN:
+            self.indicator.show_rect(self.window_indicator_rect(), STYLE_WINDOW)
         else:
             self.indicator.hide_indicator()
-        ghost = TabDragGhost.instance()
-        ghost.move_to(QPoint(gpos))
-        ghost.set_thumbnail_shown(zone.kind == "outside" and source == SOURCE_MAIN
-                                  and key not in win._windows)  # noqa: SLF001
+        if source == SOURCE_WINDOW:
+            self._fade(zone.allowed and (zone.kind == "strip" or zone.kind in SIDES))
+        else:
+            ghost = TabDragGhost.instance()
+            ghost.move_to(gpos)
+            ghost.set_thumbnail_shown(zone.kind in FLOAT_KINDS and key not in win._windows)  # noqa: SLF001
         strip = self._strip_of(key, source)
         if strip is not None:
             strip.set_drag_allowed(zone.allowed)
 
     def on_drag_released(self, key: str, gpos: QPoint, source: str = SOURCE_MAIN) -> None:
+        gpos = QPoint(gpos)
+        if source == SOURCE_WINDOW:
+            self._follow(gpos)
         zone = self.zone(key, gpos, source)
-        origin = self._drag_origin
+        moved = self._live is not None
         self._end_visuals()
-        self.apply_drop(key, zone, gpos, source, origin)
+        self.apply_drop(key, zone, gpos, source, moved)
 
     def on_drag_cancelled(self, key: str, source: str = SOURCE_MAIN) -> None:  # noqa: ARG002
+        """取消（Esc、切走了程序……）：跟着走的那扇窗回到按下时的位置。"""
+        live = self._live
+        if live is not None:
+            try:
+                live[0].move(QPoint(live[1]))
+            except RuntimeError:
+                pass
         self._end_visuals()
 
     def _end_visuals(self) -> None:
-        """拖完 / 取消：影子藏起来、落点与插入线收掉。光标由页签那排自己还。"""
+        """拖完 / 取消：影子藏起来、落点与插入线收掉、淡下去的那扇窗还原。光标由页签那排自己还。"""
+        self._fade(False)
         self._drag = None
-        self._drag_origin = None
+        self._live = None
+        self._screens = []
         self.indicator.hide_indicator()
         TabDragGhost.instance().finish()
         try:
@@ -865,14 +1032,25 @@ class SplitController(QObject):
         except RuntimeError:
             pass
 
+    def _overlay_rect(self, widget) -> QRect:
+        """`widget` 在落点那一层（主窗口正文）坐标里的矩形。"""
+        return QRect(widget.mapTo(self._overlay, QPoint(0, 0)), widget.size())
+
     def indicator_rect(self, side: str) -> QRect:
-        """落点那块在工作区里的位置：分屏时就是那一格本身，没分屏是两格那一块的左半 / 右半。"""
+        """左右两段的落点在正文里的位置：分屏时就是那一格本身，没分屏是两格那一块的左半 / 右半。"""
         panes = self.panes
-        area = panes.geometry()
         if self._key:
-            widget = panes.widget(0 if side == "left" else 1)
-            return QRect(widget.mapTo(self._work_cell, QPoint(0, 0)), widget.size())
-        return half_rect(area, side, int(T.px(HALF_GAP)))
+            return self._overlay_rect(panes.widget(0 if side == "left" else 1))
+        return half_rect(self._overlay_rect(panes), side, int(T.px(HALF_GAP)))
+
+    def window_indicator_rect(self) -> QRect:
+        """中间那一段的落点：工作区正中一扇小窗的轮廓（宽 = 中间那一段的宽）。工作区没了给空矩形。"""
+        body = self._body_widget()
+        if body is None:
+            return QRect()
+        area = self._overlay_rect(body)
+        width = int(area.width() * (1.0 - 2 * SIDE_BAND))
+        return window_rect(area, width, int(T.px(HALF_GAP)))
 
     # ================================================================ 页签右键菜单
 

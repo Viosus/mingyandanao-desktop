@@ -1,8 +1,11 @@
 """左侧边栏（ui/widgets/sidebar.py，2026-09-24 照抄得到大脑的侧栏）。
 
 原先顶部阶段条那一批测试的意图搬到这里：
-- 阶段状态**只读**地挂在导航项上：卡住的那一步红角标、悬停说为什么；点一下只是去那一页，不改状态；
+- 阶段状态**只读**地挂在导航项上：卡住的那一步红角标；点一下只是去那一页，不改状态；
 - 头像块三种状态：单机（改版起也显示，不再藏）/ 已登录 / 未登录（说清看不到单价、为什么）；
+- 2026-09-28 铁律 12「界面上不写提示」：角标不配悬停说明（原先「悬停说为什么卡住」）；导航项只在图标轨上
+  悬停说名字；搜索框悬停就是「搜索」；两个右键菜单不开悬停、灰着的菜单项不说为什么；头像块的悬停只放
+  身份的数据（为什么没登录的原因），不接「到设置页…」这类下一步；
 - 双开窗口的入口（导航项右键）与退出（头像菜单最后一条）；
 - 收成图标轨；
 - 所有文字纯中文、没有图形字符（铁律 5）。
@@ -58,13 +61,18 @@ def test_every_stage_lands_on_a_nav_item() -> None:
 
 
 def test_a_blocked_stage_shows_its_badge_and_why() -> None:
+    """卡住那一项挂红角标（字是算出来的数据）；**为什么卡住不进悬停**（铁律 12，名字留着没改：
+    「why」从悬停挪走了，看角标上的数就知道卡在哪）。"""
     bar = Sidebar(pages=_ALL)
     bar.set_states(_states())
     check = bar.buttons["check"]
     assert check.badge_text() == "8 个错误" and check.badge_tone() == "blocked"
-    assert "料单与合同有 8 处对不上" in check.toolTip()
+    assert "对不上" not in check.toolTip() and check._badge.toolTip() == ""      # noqa: SLF001
+    assert check.toolTip() in ("", check.label), check.toolTip()
     assert bar.buttons["orders"].badge_text() == "", "资源那一项没卡住，不挂红"
-    assert "等核对通过" in bar.buttons["orders"].toolTip(), "报价归资源：悬停说得出来"
+    assert "等核对通过" not in bar.buttons["orders"].toolTip(), "阶段说明不进悬停"
+    bar.set_collapsed(False)
+    assert check.toolTip() == "", "展开时字就在键上，不另配悬停"
 
 
 def test_clicking_only_navigates_and_never_changes_states() -> None:
@@ -94,7 +102,8 @@ def test_rail_mode_hides_words_and_shows_only_blocked_dots() -> None:
     bar.set_states(_states(format=StageState("format", "格式", state="active", badge="2/3")))
     bar.set_collapsed(True)
     assert bar.is_rail()
-    assert bar.buttons["check"].text() == "" and "核对" in bar.buttons["check"].toolTip()
+    # 图标轨上字藏起来了，悬停说名字——**只是名字**（铁律 12，原先还拼着卡住的原因）
+    assert bar.buttons["check"].text() == "" and bar.buttons["check"].toolTip() == "核对"
     assert not bar.buttons["check"]._badge.isHidden(), "卡住的那一项在图标轨上也要亮红点"   # noqa: SLF001
     assert bar.buttons["format"]._badge.isHidden(), "正在做的那一步不在图标轨上点红点（那是误报）"  # noqa: SLF001
     bar.set_collapsed(False)
@@ -128,7 +137,11 @@ def test_menus_offer_separate_windows_and_exit_last() -> None:
     assert any("单独的窗口" in t for t in nav)
     chat_menu = bar._build_nav_menu("chat")                                           # noqa: SLF001
     window_action = next(a for a in chat_menu.actions() if "单独的窗口" in a.text())
-    assert not window_action.isEnabled() and window_action.toolTip(), "明言AI 不单独开窗，灰着也说为什么"
+    # 明言AI 不单独开窗：灰着，**不说为什么**（铁律 12）；菜单不开悬停（QAction.toolTip() 没设时回的是
+    # 它自己的字，所以判的是「悬停开没开」与「没另设一句」）
+    assert not window_action.isEnabled()
+    assert not chat_menu.toolTipsVisible()
+    assert window_action.toolTip() in ("", window_action.text().replace("&", ""))
     account = [a.text() for a in bar._build_account_menu().actions() if a.text()]   # noqa: SLF001
     assert account[-1] == "退出" and "关于" in account
 
@@ -155,6 +168,7 @@ def test_all_sidebar_text_is_plain() -> None:
     bar.set_states(_states())
     texts = [bar._wordmark.text(), bar._search.toolTip(), bar.account_text(),  # noqa: SLF001
              bar.account_detail()]
+    assert bar._search.toolTip() == bar._search.accessibleName() == "搜索", "搜索框悬停只是名字"  # noqa: SLF001
     for btn in bar.buttons.values():
         texts += [btn.label, btn.toolTip(), btn.badge_text()]
     for menu in (bar._build_nav_menu("orders"), bar._build_account_menu()):   # noqa: SLF001

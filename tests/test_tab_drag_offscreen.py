@@ -16,7 +16,9 @@
    画出来的小标；
 7. 右键一签发 `context_requested(key, 全局点)`；这排空白处 `chromeDrag="on"`、边缘指路标 `"off"`；
 8. 影子：不透明的顶层单例、只藏不删、从不抢焦点、鼠标穿过去、不压在光标底下、没有字；
-   落点：工作区里的子控件、对鼠标透明、半透明强调色 + 2px 描边、没有字。
+   落点：工作区里的子控件、对鼠标透明、半透明强调色 + 2px 描边、没有字；另一种样子是居中一扇小窗的轮廓
+   （工作区中间那一段 = 开到单独的窗口，2026-09-28 第三波），与半边分得开；
+9. 这排记得这一趟是在哪儿按下去的（`drag_press_global`，单独窗口跟着光标走时拿它当原点）。
 
 **鼠标一律从 `windowHandle()` 送（或手搓 QMouseEvent 直接送给按钮）**：`QTest.mouseMove(widget)`
 在 PySide2 上什么都不送（Qt5 那边只是 `QCursor::setPos`），Win7 版就测不到了。
@@ -705,6 +707,66 @@ def test_showing_the_same_spot_again_does_not_repaint_the_page_underneath() -> N
         assert kids[-1] is ind, "刚露出来就压在最上面"
     finally:
         host.close()
+
+
+def test_the_window_outline_style_is_a_small_centred_window_not_a_half() -> None:
+    """工作区中间那一段（开到单独的窗口，2026-09-28 第三波）的落点：居中一扇小窗的轮廓——顶上一道实一些的
+    「标题栏」、里面几乎透明，与半边（整块半透明底）一眼分得开；换样子时不挪也要重画。"""
+    from ui.widgets import tab_drag as td
+
+    host = QWidget()
+    host.resize(900, 600)
+    host.setAutoFillBackground(True)
+    pal = host.palette()
+    pal.setColor(host.backgroundRole(), QColor("#ffffff"))
+    host.setPalette(pal)
+    try:
+        ind = td.DropIndicator(host)
+        host.show()
+        _app.processEvents()
+        rect = td.window_rect(host.rect(), 270, 8)
+        assert abs(rect.center().x() - host.rect().center().x()) <= 1
+        assert abs(rect.center().y() - host.rect().center().y()) <= 1
+        assert rect.width() == 270 - 16 and rect.height() == round(rect.width() * td.WINDOW_ASPECT)
+        ind.show_rect(rect, td.STYLE_WINDOW)
+        assert ind.is_showing() and ind.indicator_style() == td.STYLE_WINDOW
+        img = host.grab().toImage()
+        accent = _token("accent.primary")
+        g = ind.geometry()
+        band = img.pixelColor(g.center().x(), g.top() + 6)
+        body = img.pixelColor(g.center())
+        assert not _near(band, QColor("#ffffff"), 20), "顶上那一道看得出来"
+        assert _near(body, QColor("#ffffff"), 20), "里面几乎透明（不是整块铺底）"
+        assert band.alpha() == 255 and not _near(band, body, 20)
+        edge = img.pixelColor(g.left() + 1, g.center().y())
+        assert _near(edge, accent, 24), "描边是强调色"
+        # 同一块换成半边的样子：里面铺了底
+        ind.show_rect(rect, td.STYLE_HALF)
+        assert ind.indicator_style() == td.STYLE_HALF
+        _app.processEvents()
+        img = host.grab().toImage()
+        assert not _near(img.pixelColor(ind.geometry().center()), QColor("#ffffff"), 2)
+        assert td.window_rect(QRect(), 100, 8) == QRect()
+        assert td.window_rect(QRect(0, 0, 100, 40), 1000, 8).height() <= 40 - 16, "不超出那一块"
+    finally:
+        host.close()
+
+
+def test_the_strip_remembers_where_the_drag_was_pressed(strip) -> None:
+    """单独窗口那一枚签拖起来时壳层让窗口跟着光标走、原点是**按下的那一点**（不是起拖那一下）：
+    这排在 `drag_started` 那一刻就交得出按下点（全局），信号签名不变；拖完 / 取消就清掉。"""
+    seen = []
+    strip.drag_started.connect(lambda key: seen.append((key, strip.drag_press_global())))
+    assert strip.drag_press_global() is None
+    p = _at(strip, "k1")
+    far = _start_drag(strip, "k1")
+    assert seen == [("k1", strip.mapToGlobal(p))]
+    assert strip.drag_press_global() == strip.mapToGlobal(p) != strip.mapToGlobal(far)
+    _release(strip, far)
+    assert strip.drag_press_global() is None
+    _start_drag(strip, "k0")
+    strip.cancel_drag()
+    assert strip.drag_press_global() is None
 
 
 def test_half_rect_splits_with_a_gap() -> None:

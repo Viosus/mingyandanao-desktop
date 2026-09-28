@@ -199,7 +199,8 @@ class EyeAssistant(QWidget):
         super().__init__(None, POPUP_FLAGS)
         self.setObjectName("eyeAssistant")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        # 不抢焦点的窗从来不是「活动窗口」，Qt 缺省只给活动窗口弹悬停说明——眼睛上那句「双击打开明言AI、拖我换位置」、泡上的说明在真机上一次都不会出现（P7 复核实测）。这个属性让它照弹
+        # 不抢焦点的窗从来不是「活动窗口」，Qt 缺省只给活动窗口弹悬停——眼睛与泡上的名字在真机上一次都不会
+        # 出现（P7 复核实测）。这个属性让它照弹（名字只剩图标可认，悬停是唯一叫得出它的地方，别摘）
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         # 关窗口不等于退程序：它不算「最后一扇窗」（Tool 窗缺省就不算，写明更稳）
@@ -208,8 +209,10 @@ class EyeAssistant(QWidget):
         side = T.px(self._DISC + 2 * self._PAD)
         self.setFixedSize(side, side)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-        #: 悬停说明的底稿；壳层挂上来的那句话（`set_note`）接在它后面，清掉之后又只剩它
-        self._base_tip = f"单击选功能：{AI_NAME}、整理、核对、工作台。双击打开{AI_NAME}对话。拖我换位置"
+        #: 悬停的底稿 = 它的名字（2026-09-28 铁律 12：原先「单击选功能…双击打开…拖我换位置」是用法说明，删了）；
+        #: 壳层挂上来的那句结果（`set_note`）另起一行接在后面，清掉之后又只剩名字
+        self._base_tip = AI_NAME
+        self.setAccessibleName(AI_NAME)
         self._note = ""
         self._sync_tooltip()
 
@@ -384,10 +387,11 @@ class EyeAssistant(QWidget):
         return self._state
 
     def set_note(self, text: str) -> None:
-        """把一句话挂到悬停说明上（底稿一行 + 这一句）。空串 = 摘掉。
+        """把一句**结果**挂到悬停上（名字一行 + 这一句）。空串 = 摘掉。
 
         眼睛不说话（2026-09-25 用户拍板），这是它唯一能带话的地方：主窗口最小化着又出了问题时，
         壳层让它亮红圈、把那句话挂在这儿，人凑近才读得到。回到「闲着」、或者人点了它，就摘掉。
+        挂的只许是那一下的结果与原因（铁律 12 的「结果」），闲着时悬停只有名字。
         """
         self._note = str(text or "").strip()
         self._sync_tooltip()

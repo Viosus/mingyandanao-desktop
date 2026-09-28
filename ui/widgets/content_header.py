@@ -4,7 +4,8 @@
 得到大脑的内容区顶上什么都没有，AI 靠右边缘那只吉祥物打开。我们这边原先顶部阶段条上挂着
 三样有用的东西——**返回**（与 Alt+左）、**把这一页开到单独窗口**（双开）、**收起 / 展开对话**——
 阶段条退休后它们得有个去处，又不能把得到那份干净糟蹋掉，所以收成这一条 36px 高、
-只有图标的细栏（悬停说明白是干什么的）。
+只有图标的细栏。**悬停与读屏名只是名字**（「返回」「开窗」「明言AI」），不接说明、不说快捷键，
+灰着也不说为什么（2026-09-28 铁律 12，取代了原先「灰着也说为什么」那条）。
 
 **2026-09-28 起这一条不在工作区卡片里了，在窗口最顶上的自绘标题栏里**（第三轮第 2 条「真无边框」，
 `ui/widgets/window_chrome.py`，照得到1 / Chrome 把页签摆在标题栏那一行）：
@@ -18,13 +19,14 @@
   它们由 `button_widgets()` 交出去）；
 - 页签排摆在外壳灰上：`set_backdrop("chrome")`（悬停与边缘指路标换成外壳灰上看得见的那一档）。
 
-- 返回：没有可返回的上一页时置灰，灰着也说为什么（铁律 6）；箭头是画的（`arrow_marks`）。
+- 返回：没有可返回的上一页时置灰（不说为什么）；箭头是画的（`arrow_marks`）。键上有字，不另配悬停。
 - 页签（2026-09-27，用户「现在没有浏览器式的标签页系统，加一个」）：`ui/widgets/tab_strip.TabStrip`
   ——开过的页面每页一签、点一下切过去、能关；**一页一签、页面仍是单例**（用户拍板），谁开着、
   关了落哪儿由壳层管（`MainWindow._sync_tabs` / `close_tab`），这里只把它摆出来、把信号转出去。
   明言AI 不进这排。
-- 在单独窗口打开：作用于**现在这一页**；明言AI 页不单独开窗（它随时能在右边打开）。
-- 明言AI 开关：打开 / 收起明言AI；按下态 = 开着（右边半屏、或者占满工作区）。
+- 在单独窗口打开（名字「开窗」）：作用于**现在这一页**；明言AI 页不单独开窗（置灰）。
+- 明言AI 开关（名字就是「明言AI」）：打开 / 收起明言AI；按下态 = 开着（右边半屏、或者占满工作区）。
+  开没开由按下态说，名字不跟着换（原先「打开明言AI（在右边半屏）/ 收起明言AI」两句是说明）。
 
 纯界面，只发信号。
 """
@@ -74,11 +76,11 @@ class ContentHeader(QFrame):
         self._tabs.set_backdrop("chrome")
         row.addWidget(self._tabs, stretch=1)
 
-        self._window_btn = IconButton("window", "把这一页开到单独的窗口")
+        self._window_btn = IconButton("window", label="开窗")
         self._window_btn.clicked.connect(self.window_requested)
         row.addWidget(self._window_btn)
 
-        self._chat_btn = IconButton("eye", f"打开{AI_NAME}")
+        self._chat_btn = IconButton("eye", label=AI_NAME)
         self._chat_btn.setCheckable(True)
         self._chat_btn.clicked.connect(self._on_chat_clicked)
         row.addWidget(self._chat_btn)
@@ -105,24 +107,18 @@ class ContentHeader(QFrame):
         return (self._back_btn, self._window_btn, self._chat_btn)
 
     def set_back_enabled(self, enabled: bool) -> None:
-        """有没有上一页可回。灰着也要说为什么，不许只是一颗点不动的键。"""
+        """有没有上一页可回。灰着就是灰着，不说为什么（铁律 12）。键上有字「返回」，不配悬停。"""
         self._back_btn.setEnabled(bool(enabled))
-        self._back_btn.setToolTip("回到上一页（Alt+左 也一样）" if enabled
-                                  else "还没有可返回的上一页（切过页面之后才有）")
         self._back_btn.setIcon(arrow_icon("left", token="text.secondary" if enabled
                                           else "text.faint"))
 
     def set_chat_open(self, open_: bool) -> None:
+        """开没开由按下态说；名字（悬停与读屏名）一直是「明言AI」。"""
         self._chat_btn.setChecked(bool(open_))
-        tip = f"收起{AI_NAME}" if open_ else f"打开{AI_NAME}（在右边半屏）"
-        self._chat_btn.setToolTip(tip)
-        self._chat_btn.setAccessibleName(tip)
 
-    def set_window_allowed(self, allowed: bool, why: str = "") -> None:
-        """现在这一页能不能单独开窗。不能时置灰并说为什么。"""
+    def set_window_allowed(self, allowed: bool) -> None:
+        """现在这一页能不能单独开窗。不能时置灰，**不说为什么**（铁律 12：灰着就是灰着）。"""
         self._window_btn.setEnabled(bool(allowed))
-        self._window_btn.setToolTip("把这一页开到单独的窗口" if allowed
-                                    else (why or "这一页不能单独开窗"))
 
     def changeEvent(self, event) -> None:  # noqa: N802
         # 换主题后返回箭头要重画（同原阶段条那条：位图不会跟着 QSS 变色）

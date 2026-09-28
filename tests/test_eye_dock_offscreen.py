@@ -348,7 +348,8 @@ def test_the_check_panel_does_not_run_by_itself(tmp_path) -> None:
     assert not page._debounce.isActive(), "关掉自动核对之后不该还排着一拍"  # noqa: SLF001
     # 框里那句话要跟着改：没人在读却说「正在读」，是本仓最不想再有的那种假话
     assert "正在读" not in page._boxes[0]._state.text()      # noqa: SLF001
-    assert "核对" in page._boxes[0]._state.text()            # noqa: SLF001
+    # 只写几份文件（事实）；原先接「等你点「核对」」，是下一步（2026-09-28 铁律 12）
+    assert page._boxes[0]._state.text() == "1 份文件"        # noqa: SLF001
 
     win._dock.close_dock()                                   # noqa: SLF001
     assert page._auto_box_check is True, "还回去要原样打开"   # noqa: SLF001
@@ -366,13 +367,15 @@ def test_the_check_panel_turns_into_a_report_and_back() -> None:
     assert not dock._inputs.isVisible(), "框和键该收起来"     # noqa: SLF001
     assert dock._report.isVisible(), "该换成那段报告"         # noqa: SLF001
 
-    # 「改文件重核」回到框那一面
+    # 「改文件重核」回到框那一面，**一个字不说**（2026-09-28 铁律 12：原先「换完文件再点一次「核对」…」
+    # 是下一步）
     for btn in dock._report.findChildren(QPushButton):       # noqa: SLF001
         if btn.text() == "改文件重核":
             btn.click()
             break
     assert dock._inputs.isVisible()                          # noqa: SLF001
     assert not dock._report.isVisible()                      # noqa: SLF001
+    assert dock._note.text() == "" and dock._note.isHidden()  # noqa: SLF001
 
 
 def test_a_failed_check_stays_on_the_boxes() -> None:
@@ -407,9 +410,39 @@ def test_adding_a_box_puts_it_in_the_panel_not_on_the_hidden_page() -> None:
     assert len(page._boxes) == before + 1                    # noqa: SLF001
     new_box = page._boxes[-1]                                # noqa: SLF001
     assert dock.isAncestorOf(new_box), "新框没摆进浮层里"
+    # 只说结果（铁律 12：原先接「框与框之间两两都会比对」，是说明）
+    assert dock._note.text() == f"已经加到 {before + 1} 个框"  # noqa: SLF001
 
     win._dock.close_dock()                                   # noqa: SLF001
     assert page.isAncestorOf(new_box), "关掉浮层，新框要回到那一页上"
+
+
+def test_the_panels_own_keys_carry_only_their_names() -> None:
+    """小窗自己的几颗键（2026-09-28 铁律 12）：有字的键不配悬停说明；只有图标的「收起」悬停就是名字，
+    不接「按 Esc 也一样」。借来的页面控件归各页自己的用例管，这里只看浮层自己建的那几颗。"""
+    win = _win()
+    win._dock.open_for("check", win._eye)                    # noqa: SLF001
+    dock = win._dock                                         # noqa: SLF001
+    own = [dock._full_btn, dock._run_btn]                    # noqa: SLF001
+    own += [b for b in dock._inputs.findChildren(QPushButton) if b.text() == "增加核对框"]  # noqa: SLF001
+    own += [b for b in dock._report.findChildren(QPushButton) if b.text() == "改文件重核"]  # noqa: SLF001
+    assert len(own) == 4, [b.text() for b in own]
+    for btn in own:
+        assert btn.text() and btn.toolTip() == "", (btn.text(), btn.toolTip())
+    close = dock._close_btn                                  # noqa: SLF001
+    assert close.toolTip() == close.accessibleName() == "收起"
+    win._dock.close_dock()                                   # noqa: SLF001
+
+
+def test_a_panel_that_cannot_open_says_why_without_a_next_step() -> None:
+    """借不到东西时那一句只说开不了与原因，不接「到工作台打开那一页一样能用」（铁律 12）。"""
+    from ui.widgets import eye_dock as dock_mod
+
+    assert dock_mod._CANT_UNKNOWN.startswith(dock_mod._CANT)          # noqa: SLF001
+    assert "工作台" not in dock_mod._CANT_UNKNOWN                     # noqa: SLF001
+    win = _win()
+    said = win._dock.open_for("nope", win._eye)              # noqa: SLF001
+    assert said.startswith(dock_mod._CANT) and win._dock.current_key() == ""  # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 摆位与大小
@@ -470,7 +503,8 @@ def test_the_new_surfaces_are_plain_text() -> None:
 
 @pytest.mark.parametrize("mode_before", _CHAT_MODES)
 def test_expanding_the_chat_column_while_it_is_docked_really_expands_it(mode_before) -> None:
-    """对话浮着的时候，明言AI 开关写的是「打开」——按下去必须真的看见对话。
+    """对话浮着的时候，明言AI 开关没按下（右边的栏收着）——按下去必须真的看见对话。
+    （原先判的是悬停写着「打开」；2026-09-28 铁律 12 起悬停只是名字，开没开由按下态说。）
 
     照常走的话会先「还回来」（照借之前的样子摆回去，可能正是开着的）再收一次，
     人点了「打开」对话反而整个不见了。2026-09-24 改版起这颗键从阶段条挪到内容区顶上那条
@@ -480,7 +514,7 @@ def test_expanding_the_chat_column_while_it_is_docked_really_expands_it(mode_bef
     _put_chat(win, mode_before)
     _dock_chat(win)
     assert not win.is_chat_open()
-    assert "打开" in win._content_header._chat_btn.toolTip()  # noqa: SLF001
+    assert not win._content_header._chat_btn.isChecked()     # noqa: SLF001
 
     assert win.toggle_chat() is True
     _app.processEvents()
@@ -856,8 +890,7 @@ def test_files_left_unchecked_go_back_to_the_pages_own_rule(tmp_path) -> None:
     """在浮层里放了文件却一次没核就收起来：那一页的规矩是「放下就自动核对」，
     收起时要把这一趟交回去。
 
-    不补这一下的话，框上留着「等你点「核对」」而核对页根本没有那颗键，
-    提示条同屏还写着「放下就自动核对」——两句话打架，而那两份单据一次都没核过。
+    不补这一下的话，那两份单据一次都没核过，也没有一个字说过。
     """
     win = _win()
     page = win._pages["check"]                               # noqa: SLF001
@@ -865,7 +898,7 @@ def test_files_left_unchecked_go_back_to_the_pages_own_rule(tmp_path) -> None:
     sample = tmp_path / "料单.csv"
     sample.write_text("编号,宽,高\nBL-1,100,200\n", encoding="utf-8-sig")
     page._boxes[0].add_paths([str(sample)])                  # noqa: SLF001
-    assert "等你点" in page._boxes[0]._state.text()           # noqa: SLF001
+    assert page._boxes[0]._state.text() == "1 份文件", "浮层里不自动跑：不许写「正在读」"  # noqa: SLF001
 
     win._dock.close_dock()                                   # noqa: SLF001
     assert page._debounce.isActive(), "收起浮层之后没人管这几份文件了"  # noqa: SLF001

@@ -26,6 +26,9 @@
   ——2026-09-26 用户拍板只给无边框顶层窗切圆角）。
   **右上角有一颗「关闭」**（2026-09-24 复核）：无边框、模态，窗外点不动，原先只有 Esc 与
   「选一条」两条出路，拿鼠标点侧栏「搜索」打开它的人找不到怎么关。
+- **只有名字、数据与结果**（2026-09-28 铁律 12）：输入框的占位就是「搜索」（原先列了一串能搜什么）；
+  关闭键的悬停就是「关闭」（原先接「Esc 也行」）；窗底那行「上下键选择，回车打开，Esc 关闭」删了；
+  查无结果只说「没有找到「X」」。「正在查」与「X 列不出来：原因」是结果，留着。
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ from PySide6.QtWidgets import (
 
 from bll.widgets.theme import T
 from ui.widgets.line_icons import IconButton
+from ui.widgets.tips import bare_placeholder
 from ui.widgets.window_corners import round_corners
 
 #: 打字之后停多久再查（毫秒）与每组最多几条。代码里一份缺省，config/ui.example.yaml 的 search 段同值。
@@ -137,11 +141,11 @@ class QuickSwitcher(QDialog):
         top.setSpacing(T.px(8))
         self._input = QLineEdit()
         self._input.setObjectName("switcherInput")
-        self._input.setPlaceholderText("搜项目、合同号、客户、文件、知识库、页面")
+        bare_placeholder(self._input, "搜索")
         self._input.textChanged.connect(self._on_text)
         self._input.returnPressed.connect(self._accept_current)
         top.addWidget(self._input, stretch=1)
-        self._close_btn = IconButton("close", "关闭（Esc 也行）")
+        self._close_btn = IconButton("close", label="关闭")
         # 对话框里的按钮缺省会抢「默认按钮」：输入框里回车没选中东西时，Qt 会替人点它，
         # 等于回车把窗口关了（订单选择窗那条同一个坑）。不许它当默认、也不进 Tab 顺序
         self._close_btn.setAutoDefault(False)
@@ -160,9 +164,6 @@ class QuickSwitcher(QDialog):
         self._note.setWordWrap(True)
         self._note.hide()
         v.addWidget(self._note)
-        hint = QLabel("上下键选择，回车打开，Esc 关闭")
-        hint.setProperty("class", "infoText")
-        v.addWidget(hint)
         self._input.installEventFilter(self)
 
         self._debounce = QTimer(self)
@@ -275,8 +276,8 @@ class QuickSwitcher(QDialog):
             item.setData(_ROLE_HIT, hit)
             self._list.addItem(item)
         if not rows and text and searched and not pending and not self._found_problems:
-            # 只有「就是这个词」那一次查成了、一条都没有，才说没有
-            empty = QListWidgetItem(f"没有找到和「{text}」相关的东西")
+            # 只有「就是这个词」那一次查成了、一条都没有，才说没有（只说事实，铁律 12）
+            empty = QListWidgetItem(f"没有找到「{text}」")
             empty.setFlags(Qt.ItemFlag.NoItemFlags)
             self._list.addItem(empty)
         self._note.setText("　".join(self._problems))

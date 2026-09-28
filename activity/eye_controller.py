@@ -309,8 +309,8 @@ class EyeController(QObject):
         # **那一页正摆在人眼前时不借**——借了他正看着的那一页当场空掉一块。
         if key in getattr(win, "_windows", {}):
             self.bubbles.hide()
-            self._tell(f"「{title}」正开在单独的窗口里，小窗口用的是同一份东西，"
-                       "两边摆不了。先关掉那扇窗再点这个泡。", problem=True)
+            # 只说开不了与原因（铁律 12：原先接「先关掉那扇窗再点这个泡」，是下一步）
+            self._tell(f"「{title}」正开在单独的窗口里，小窗口开不了", problem=True)
             return
         up = self.main_window_is_up()
         if key == "chat" and up:
@@ -321,8 +321,8 @@ class EyeController(QObject):
         # `visible_page_keys` 在明言AI 占满工作区时是空的）
         if key != "chat" and up and key in win.visible_page_keys():
             self.bubbles.hide()
-            self._tell(f"你正开着「{title}」这一页，小窗口用的就是这一页上的那几件东西。"
-                       "眼前这一页更宽敞；要用小窗口，先切到别的页面再点这个泡。", problem=True)
+            # 只说开不了与原因（铁律 12：原先接「要用小窗口，先切到别的页面再点这个泡」，是下一步）
+            self._tell(f"「{title}」这一页正摆在眼前，小窗口开不了", problem=True)
             return
         self._open_compact(key)
 
@@ -447,7 +447,7 @@ class EyeController(QObject):
             # 存不下就如实说，不假装改成功（铁律 3）。眼睛不说话，这句进主窗口的状态条；
             # 原因原文只进 stderr（铁律 6）
             print(f"eye menu: ui.yaml not saved: {exc!r}", file=sys.stderr)
-            win.show_status("这个设置没能存下来，重启后会恢复原样。")
+            win.show_status("这个设置没能存下来")
 
     # ---------------------------------------------------------------- 结果怎么交代
 
