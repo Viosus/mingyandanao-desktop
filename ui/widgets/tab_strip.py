@@ -35,13 +35,45 @@
 
 每次重建完页签 `press_feedback.attach(self)` 一次（按下有波纹；`attach` 重复调无害）。
 纯界面元素，不读库、不联网。
+
+**按住页签拖（2026-09-28 用户：「虽然有了标签页，但是没法拖拽标签页进行左右分页或者客户端多开」）**
+这里只做**拖的那一半手势**，拖到哪儿算什么（调顺序 / 左右分屏 / 开到单独的窗口）由壳层按
+`drag_released` 给的全局坐标自己判——这排仍然一件业务都不做，只报「哪一签、光标在哪」。
+- **用按键自带的鼠标抓取，不用 QDrag**：按下那一刻 Qt 把鼠标抓给这颗签（隐式抓取），之后光标
+  拖到窗口外面、拖到另一块屏上，移动与松手照样送回这颗签。QDrag 走系统拖放那一套：离屏测不了
+  （`exec` 当场回 IgnoreAction）、`exec` 是一个阻塞的嵌套事件循环、拖出窗口外 Windows 一律给禁止
+  光标、页面上认文件拖放的那几处（高亮框、丢文件的两条带子）还会跟着起反应。
+- 左键按下记下全局坐标（按在关闭标上的不记，那一下照旧是「关」）；移动够
+  `QApplication.startDragDistance()` 才算拖起来——手抖一下仍是点。拖起来那一刻 `setDown(False)`，
+  之后的移动与松手**不交给 `QAbstractButton`**（交给它的话光标回到签上它会把按下态再点亮，
+  松手就成了一次点击）。所以拖过的那一下永远不发 `activated`。
+- 拖着的时候这颗签 `grabKeyboard()`：Esc 取消。**不装应用级事件过滤器**（`eye_bubbles` 那条留档：
+  常驻的应用级过滤器要不得）。
+- 取消的几条路：Esc；来了一个左键没按着的移动（松手没送到——抓取丢了）；应用不再是前台
+  （`applicationStateChanged`）；`set_tabs` 把正在拖的那一签拿掉了；这排被藏起来；
+  `set_drag_enabled(False)`；壳层直接 `cancel_drag()`。每条都只发一次 `drag_cancelled`。
+  取消了之后人手里的左键还按着：之后的移动与松手一律吞掉，松手不会变成一次点击；
+  松手没送到的那几种，`QAbstractButton` 记着的「按着」也要清掉（`_forget_base_press`），
+  不然下回左键按着从别处划过这颗签，它会自己把按下态点亮、松手就成了点击。
+- 光标：拖着 = 握拳（`setOverrideCursor`），落不下的地方壳层 `set_drag_allowed(False)` 换成禁止；
+  收尾只在 `_end_drag` 一处，只还自己压的那一层（别处压着的等待光标原样留着）。
+- 信号：`drag_started(key)`、`drag_moved(key, 全局点)`、`drag_released(key, 全局点)`、
+  `drag_cancelled(key)`；右键一签发 `context_requested(key, 全局点)`（菜单由壳层建，这里一个字不写）。
+- 帮手：`insert_index_at(全局点)` = 松在这排上会插到第几个缝（按 `_offset` 换算，滚过的也对）、
+  `moved_order` 把「插到第几个缝」换成新的先后；`set_insert_marker(i)` 在那个缝上竖一道 2px 强调色
+  （画的，-1 收掉）；`set_visible_keys(keys)` = 此刻摆在屏幕上的那几页（分屏时两页）——都铺底，
+  底边那道强调色仍只给当前那一签；页签多一种样子 "split"（这一页在分屏的另一格里，签上一枚画出来的
+  小标，同 "window"）。
+- 这排的空白底色打 `chromeDrag="on"`（自绘标题栏按它判「按住这里拖得动整扇窗」），边缘那两块指路标
+  打 `"off"`；签本身是按钮，标题栏那边一律当成可点的。
+影子（跟着光标走的那张签的样子）与落点那块半透明底在 `ui/widgets/tab_drag.py`，由壳层按上面的信号摆。
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QFont, QFontMetrics, QPainter
-from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QToolTip, QWidget
+from PySide6.QtGui import QFont, QFontMetrics, QMouseEvent, QPainter
+from PySide6.QtWidgets import QAbstractButton, QApplication, QSizePolicy, QToolTip, QWidget
 
 from bll.widgets.theme import RADIUS, T
 from ui.widgets import press_feedback
@@ -58,12 +90,19 @@ PAD_R = 6
 GAP = 6
 #: 关闭标命中区的边长（图标画在它中间 50%）
 CLOSE_SIDE = 16
-#: 「开在单独窗口里」那枚小标的边长
+#: 标题前那枚小标（开在单独窗口里 / 在分屏的另一格里）的边长
 MARK_SIDE = 13
 #: 两签之间的缝
 SPACING = 3
-#: 页签状态：空串 = 普通；"window" = 这一页开在单独的窗口里
+#: 页签状态：空串 = 普通；"window" = 这一页开在单独的窗口里；"split" = 这一页在分屏的另一格里
 STATE_WINDOW = "window"
+STATE_SPLIT = "split"
+#: 有小标的那几种状态，与各自画哪一枚小标（`line_icons` 的名字）
+_STATE_MARKS = {STATE_WINDOW: "window", STATE_SPLIT: "split"}
+#: 插入位置那一道竖线多宽（字号 1.0 时的基准，至少 2 个像素）
+MARKER_W = 2
+#: 自绘标题栏认的属性：这块空白按住能拖整扇窗（"on"）/ 不能（"off"）
+CHROME_DRAG_PROP = "chromeDrag"
 #: 滚轮一格滚多远（字号 1.0 时的基准）
 WHEEL_STEP = 60
 #: 放不下时贴在左 / 右边缘那一小块的宽，与它上面折线箭头的边长（字号 1.0 时的基准）
@@ -82,8 +121,41 @@ def close_tip(title: str) -> str:
     return f"关掉「{title}」页签（中键也可以）"
 
 
+def moved_order(order, key: str, index: int) -> list:
+    """把 `key` 挪到第 `index` 个缝上之后的先后（`index` 同 `insert_index_at`：数的是挪之前的缝，
+    0 = 最前、len = 最后）。挪到自己左右两个缝上等于没动。`key` 不在名单里就插进去（从别处拖回来的签）。"""
+    order = [str(k) for k in order]
+    key = str(key or "")
+    if not key:
+        return order
+    index = _clamp(int(index), 0, len(order))
+    if key in order:
+        old = order.index(key)
+        order.pop(old)
+        if index > old:
+            index -= 1
+    order.insert(index, key)
+    return order
+
+
+def _left_held(event) -> bool:
+    """这一下移动时左键还按着没有（两个绑定上 buttons() 的取法一样，按位与之后转 bool）。"""
+    try:
+        return bool(event.buttons() & Qt.MouseButton.LeftButton)
+    except TypeError:
+        return event.buttons() == Qt.MouseButton.LeftButton
+
+
+def _global_point(event) -> QPoint:
+    """鼠标事件的全局坐标（Win7 垫片把 `globalPosition` 转成 Qt5 的 `screenPos`）。"""
+    return event.globalPosition().toPoint()
+
+
 class _TabButton(QAbstractButton):
-    """一个页签：画出来的标题 + 右边的关闭标。`close_clicked` = 人点了关闭标（不发 `clicked`）。"""
+    """一个页签：画出来的标题 + 右边的关闭标。`close_clicked` = 人点了关闭标（不发 `clicked`）。
+
+    按住拖的那一半手势也在这儿接（见文件头「按住页签拖」）：按钮只记按下的点、够远了就交给
+    这排（`TabStrip._drag_begin`），之后的移动 / 松手 / Esc 一律转给这排，自己不再当成点击。"""
 
     close_clicked = Signal()
 
@@ -93,9 +165,17 @@ class _TabButton(QAbstractButton):
         self._title = ""
         self._state = ""
         self._current = False
+        #: 此刻摆在屏幕上（分屏时两格里的那两页都算）：铺底，但底边那道强调色只给当前那一签
+        self._on_screen = False
         self._close_hover = False
         #: 按下那一下落在关闭标上（松开也落在标上才算关；落在别处就当没按）
         self._close_armed = False
+        #: 左键按下时的全局坐标（按在关闭标上的不记）；None = 没按着
+        self._press_global = None
+        #: 已经拖起来了（移动够了起拖距离）
+        self._dragging = False
+        #: 拖到一半被取消了、左键还按着：之后的移动与松手一律吞掉（松手不许变成一次点击）
+        self._swallow = False
         self.setObjectName("pageTab")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -142,6 +222,36 @@ class _TabButton(QAbstractButton):
         self._current = current
         self.update()
 
+    def is_on_screen(self) -> bool:
+        return self._on_screen
+
+    def set_on_screen(self, on: bool) -> None:
+        on = bool(on)
+        if on == self._on_screen:
+            return
+        self._on_screen = on
+        self.update()
+
+    def is_dragging(self) -> bool:
+        return self._dragging
+
+    def _strip(self):
+        """这颗签所在的那一排（拖的手势交给它）；不在任何一排里给 None。"""
+        strip = self.parentWidget()
+        return strip if isinstance(strip, TabStrip) else None
+
+    def _reset_drag(self, *, swallow: bool) -> None:
+        """拖完 / 取消之后把这颗签的手势状态收干净（这排的 `_end_drag` 调）。"""
+        self._dragging = False
+        self._press_global = None
+        self._swallow = bool(swallow)
+        try:
+            if QWidget.keyboardGrabber() is self:
+                self.releaseKeyboard()
+        except RuntimeError:
+            pass
+        self.update()
+
     # ---------------------------------------------------------------- 几何
 
     def close_rect(self) -> QRect:
@@ -159,6 +269,10 @@ class _TabButton(QAbstractButton):
 
     def event(self, event) -> bool:  # noqa: N802
         if event.type() == QEvent.Type.ToolTip:
+            if self._dragging or self._swallow:
+                # 拖着的时候不冒悬停说明（它会跟着光标压在落点上面）
+                event.accept()
+                return True
             # 同一颗按钮两句话，按停在哪儿分（Qt 自己只会拿整颗按钮的 toolTip 说一句）
             QToolTip.showText(event.globalPos(), self.tooltip_at(event.pos()), self)
             event.accept()
@@ -171,8 +285,8 @@ class _TabButton(QAbstractButton):
         return font
 
     def _mark_width(self) -> int:
-        """左边那枚「开在单独窗口」小标占的宽（含它右边的缝）；普通页签为 0。"""
-        return int(T.px(MARK_SIDE) + T.px(GAP)) if self._state == STATE_WINDOW else 0
+        """左边那枚小标（开在单独窗口 / 在分屏另一格）占的宽（含它右边的缝）；普通页签为 0。"""
+        return int(T.px(MARK_SIDE) + T.px(GAP)) if self._state in _STATE_MARKS else 0
 
     def sizeHint(self) -> QSize:  # noqa: N802
         fm = QFontMetrics(self._text_font())
@@ -192,8 +306,8 @@ class _TabButton(QAbstractButton):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
             radius = float(T.px(RADIUS["button"]))
-            hovered = self.isEnabled() and self.underMouse()
-            if self._current or self.isDown():
+            hovered = self.isEnabled() and self.underMouse() and not self._dragging
+            if self._current or self._on_screen or self.isDown() or self._dragging:
                 fill = "bg.active"
             elif hovered:
                 fill = "bg.hover"
@@ -217,16 +331,18 @@ class _TabButton(QAbstractButton):
             painter.save()
             painter.translate(0, press_feedback.press_offset(self))
             x = float(T.px(PAD_L))
-            if self._state == STATE_WINDOW:
+            mark = _STATE_MARKS.get(self._state, "")
+            if mark:
+                # 开在单独窗口里（"window"）/ 在分屏的另一格里（"split"）：标题前一枚画出来的小标
                 s = float(T.px(MARK_SIDE))
                 box = QRectF(x, (self.height() - s) / 2.0, s, s)
-                paint_icon(painter, box, "window",
+                paint_icon(painter, box, mark,
                            token_color("accent.primary" if self._current else "text.faint"))
                 x += s + float(T.px(GAP))
             close = QRectF(self.close_rect())
             avail = max(0.0, close.left() - float(T.px(GAP)) - x)
             painter.setFont(self._text_font())
-            painter.setPen(token_color("text.primary" if (self._current or hovered)
+            painter.setPen(token_color("text.primary" if (self._current or self._on_screen or hovered)
                                        else "text.secondary"))
             fm = painter.fontMetrics()
             text = fm.elidedText(self._title, Qt.TextElideMode.ElideRight, int(avail))
@@ -246,21 +362,55 @@ class _TabButton(QAbstractButton):
     # ---------------------------------------------------------------- 鼠标
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
+        if self._dragging or self._swallow:
+            if event.button() != Qt.MouseButton.LeftButton:
+                # 拖着 / 刚取消、左键还按着的时候又按了别的键：不理
+                event.accept()
+                return
+            # 左键又按下来了 = 上一回的松手没送到这儿：上一回就此作罢，这一下照常算
+            strip = self._strip()
+            if self._dragging and strip is not None:
+                strip.cancel_drag()
+            self._reset_drag(swallow=False)
         # 鼠标位置用 position()（Win7 垫片转成 Qt5 的 localPos()，同 card_grid 那条）
         on_close = self.close_rect().contains(event.position().toPoint())
         if event.button() == Qt.MouseButton.LeftButton and on_close:
             # 按在关闭标上：不走 QAbstractButton 那一套（否则这一签会先被「点亮」再关掉）
             self._close_armed = True
+            self._press_global = None
             event.accept()
             return
         self._close_armed = False
+        self._press_global = (_global_point(event)
+                              if event.button() == Qt.MouseButton.LeftButton else None)
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        left = event.button() == Qt.MouseButton.LeftButton
+        if self._dragging:
+            if left:
+                # 按下态早在拖起来时就收了：先交给基类只为清掉它记着的「按着」，不会变成一次点击
+                super().mouseReleaseEvent(event)
+                strip = self._strip()
+                if strip is not None:
+                    strip._drag_drop(self, _global_point(event))  # noqa: SLF001
+                else:
+                    self._reset_drag(swallow=False)
+            event.accept()
+            return
+        if self._swallow:
+            if left:
+                self._swallow = False
+                self._press_global = None
+                super().mouseReleaseEvent(event)
+            event.accept()
+            return
+        if left:
+            self._press_global = None
         if self._close_armed:
             self._close_armed = False
             on_close = self.close_rect().contains(event.position().toPoint())
-            if event.button() == Qt.MouseButton.LeftButton and on_close:
+            if left and on_close:
                 self.close_clicked.emit()
             event.accept()
             return
@@ -273,11 +423,76 @@ class _TabButton(QAbstractButton):
         super().mouseReleaseEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._dragging:
+            strip = self._strip()
+            if strip is None:
+                self._reset_drag(swallow=_left_held(event))
+            elif not _left_held(event):
+                # 来了一个左键没按着的移动：松手没送到这儿（抓取丢了），当取消；
+                # 左键已经不在手里了，后面没有松手可吞——但 QAbstractButton 还记着「按着」，
+                # 不清掉的话下回左键按着从别处划过这颗签，它会自己把按下态点亮、松手就成了点击
+                strip.cancel_drag()
+                self._swallow = False
+                self._forget_base_press(event)
+            else:
+                strip._drag_to(_global_point(event))  # noqa: SLF001
+            event.accept()
+            return
+        if self._swallow:
+            if not _left_held(event):
+                # 取消之后的那次松手没送到这儿：不用再吞了，基类记着的「按着」也清掉
+                self._swallow = False
+                self._forget_base_press(event)
+            event.accept()
+            return
         hover = self.close_rect().contains(event.position().toPoint())
         if hover != self._close_hover:
             self._close_hover = hover
             self.update()
+        if self._press_global is not None:
+            if not _left_held(event):
+                self._press_global = None
+            else:
+                here = _global_point(event)
+                strip = self._strip()
+                far = (here - self._press_global).manhattanLength() >= QApplication.startDragDistance()
+                if far and strip is not None and strip.drag_enabled():
+                    # 拖起来了：按下态收掉，之后的移动 / 松手不再交给 QAbstractButton
+                    # （交给它，光标回到签上它会把按下态再点亮，松手就成了一次点击）
+                    self.setDown(False)
+                    self._close_hover = False
+                    self._dragging = True
+                    strip._drag_begin(self, here)  # noqa: SLF001
+                    event.accept()
+                    return
         super().mouseMoveEvent(event)
+
+    def _forget_base_press(self, event) -> None:
+        """让 `QAbstractButton` 忘掉它记着的「左键按着」：按下态已经收了，交给它一个松手只会清状态，
+        不会变成一次点击（它只在按下态亮着时才认点击）。"""
+        self.setDown(False)
+        fake = QMouseEvent(QEvent.Type.MouseButtonRelease, event.position(), event.globalPosition(),
+                           Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, event.modifiers())
+        super().mouseReleaseEvent(fake)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if self._dragging:
+            # 拖着的时候键盘抓在这颗签上：Esc 取消，别的键一律吞掉（空格不许顺手「点」一下）
+            if event.key() == Qt.Key.Key_Escape:
+                strip = self._strip()
+                if strip is not None:
+                    strip.cancel_drag()
+                else:
+                    self._reset_drag(swallow=True)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        strip = self._strip()
+        if strip is not None and not self._dragging and not self._swallow:
+            strip._context(self._key, event.globalPos())  # noqa: SLF001
+        event.accept()
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self.update()                       # 画出来的东西，悬停要自己重画
@@ -287,6 +502,29 @@ class _TabButton(QAbstractButton):
         self._close_hover = False
         self.update()
         super().leaveEvent(event)
+
+
+class _InsertMarker(QWidget):
+    """拖着一签停在这排上时，「松手会插到这儿」的那一道竖线：2px 强调色，画的、不是字符。
+    对鼠标透明（它只在拖的时候露出来，那时鼠标本来就抓在被拖的那颗签上）。"""
+
+    def __init__(self, strip: QWidget) -> None:
+        super().__init__(strip)
+        self.setObjectName("tabInsertMarker")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hide()
+
+    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(token_color("accent.primary"))   # 画的时候现取（换主题不用重建）
+            r = QRectF(self.rect())
+            painter.drawRoundedRect(r, r.width() / 2.0, r.width() / 2.0)
+        finally:
+            painter.end()
 
 
 class _EdgeZone(QWidget):
@@ -299,6 +537,8 @@ class _EdgeZone(QWidget):
         super().__init__(strip)
         self._direction = "left" if direction == "left" else "right"
         self.setObjectName("tabStripEdge")
+        # 它不是按钮，自绘标题栏认不出它能点：明写「按这儿不拖窗」
+        self.setProperty(CHROME_DRAG_PROP, "off")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         tip = EDGE_TIPS[self._direction]
@@ -341,17 +581,28 @@ class _EdgeZone(QWidget):
 
 
 class TabStrip(QWidget):
-    """一排页签。`activated(key)` = 人点了某一签；`close_requested(key)` = 人点了它的关闭标。"""
+    """一排页签。`activated(key)` = 人点了某一签；`close_requested(key)` = 人点了它的关闭标。
+
+    拖的那几个信号见文件头「按住页签拖」：全局坐标原样交出去，落在哪儿算什么由壳层判。"""
 
     activated = Signal(str)
     close_requested = Signal(str)
+    drag_started = Signal(str)
+    drag_moved = Signal(str, QPoint)
+    drag_released = Signal(str, QPoint)
+    drag_cancelled = Signal(str)
+    context_requested = Signal(str, QPoint)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("tabStrip")
+        # 这排的空白底按住能拖整扇窗（自绘标题栏按这个属性判；签是按钮，那边自己当成可点的）
+        self.setProperty(CHROME_DRAG_PROP, "on")
         self._buttons: dict = {}
         self._order: list = []
         self._current = ""
+        #: 此刻摆在屏幕上的那几页（分屏时两页；`set_visible_keys`）
+        self._visible: list = []
         #: 内容往左滚了多少像素（放不下时）
         self._offset = 0
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -359,6 +610,20 @@ class TabStrip(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         #: 左 / 右边缘那两块「这边还有签」的指路标（放不下时才露出来，`_sync_edges`）
         self._edges: dict = {"left": _EdgeZone("left", self), "right": _EdgeZone("right", self)}
+        #: 正在被拖的那一签（按钮与 key）；没在拖为 None / 空串
+        self._drag_btn = None
+        self._drag_key = ""
+        #: 拖的时候压了一层光标（`_end_drag` 只还自己压的这一层）
+        self._cursor_pushed = False
+        #: 能不能拖（壳层还没接上落点那一半时可以先关掉）
+        self._drag_on = True
+        #: 插入位置那道竖线与它此刻指着的缝（-1 = 收着）
+        self._marker = _InsertMarker(self)
+        self._marker_index = -1
+        app = QApplication.instance()
+        if app is not None:
+            # 应用不在前台了（切到别的程序、弹了系统对话框）：拖到一半的算取消。信号不是过滤器
+            app.applicationStateChanged.connect(self._on_app_state)
 
     # ---------------------------------------------------------------- 对外
 
@@ -374,6 +639,9 @@ class TabStrip(QWidget):
                 continue
             wanted.append(key)
             specs.append((key, str(title or key), str(tip or "")))
+        if self._drag_key and self._drag_key not in wanted:
+            # 正在拖的那一签被拿掉了：先把这一趟收干净（还光标、放键盘），再删按钮
+            self.cancel_drag()
         for key in list(self._buttons):
             if key not in wanted:
                 btn = self._buttons.pop(key)
@@ -394,8 +662,10 @@ class TabStrip(QWidget):
         self._order = wanted
         if self._current not in self._buttons:
             self._current = ""
+        self._visible = [k for k in self._visible if k in self._buttons]
         for key, btn in self._buttons.items():
             btn.set_current(key == self._current)
+            btn.set_on_screen(key in self._visible)
         # 签少了总宽会缩：滚过的那段要收回来，不然名单只剩一签时左边那块指路标还亮着、指着一片空
         self._clamp_offset()
         self._relayout()
@@ -410,8 +680,25 @@ class TabStrip(QWidget):
         if self._current:
             self.ensure_visible(self._current)
 
+    def set_visible_keys(self, keys) -> None:
+        """此刻摆在屏幕上的那几页（分屏时左右两格各一页）：这几签都铺底，底边那道强调色
+        仍只给当前那一签（`set_current`）。给空的 = 只有当前那一签铺底（没分屏时的老样子）。
+        不发信号。"""
+        seen = []
+        for key in keys or ():
+            key = str(key or "")
+            if key and key in self._buttons and key not in seen:
+                seen.append(key)
+        self._visible = seen
+        for k, btn in self._buttons.items():
+            btn.set_on_screen(k in seen)
+
+    def visible_keys(self) -> list:
+        return list(self._visible)
+
     def set_tab_state(self, key: str, state: str) -> None:
-        """`state` 空串 = 普通；"window" = 这一页开在单独的窗口里（签上多一枚小标）。"""
+        """`state` 空串 = 普通；"window" = 这一页开在单独的窗口里；"split" = 这一页在分屏的
+        另一格里（后两种签上多一枚画出来的小标）。"""
         btn = self._buttons.get(str(key or ""))
         if btn is None:
             return
@@ -487,6 +774,70 @@ class TabStrip(QWidget):
         zone = self._edges.get(str(side or ""))
         return zone is not None and not zone.isHidden()
 
+    # ---------------------------------------------------------------- 拖（只报 key 与全局点）
+
+    def drag_enabled(self) -> bool:
+        return self._drag_on
+
+    def set_drag_enabled(self, on: bool) -> None:
+        """关掉之后按住拖只当没拖（松手照旧是一次点击）；正拖着的那一趟取消。"""
+        self._drag_on = bool(on)
+        if not self._drag_on:
+            self.cancel_drag()
+
+    def dragging_key(self) -> str:
+        """正在被拖的那一签；没在拖给空串。"""
+        return self._drag_key
+
+    def is_dragging(self) -> bool:
+        return bool(self._drag_key)
+
+    def cancel_drag(self) -> bool:
+        """把正拖着的那一趟取消（还光标、放键盘、收插入线），发 `drag_cancelled`。没在拖回 False。
+        人手里的左键多半还按着：那颗签之后的移动与松手一律吞掉，松手不会变成一次点击。"""
+        key = self._drag_key
+        if not key:
+            return False
+        self._end_drag(swallow=True)
+        self.drag_cancelled.emit(key)
+        return True
+
+    def set_drag_allowed(self, allowed: bool) -> None:
+        """光标此刻停的地方能不能落：能 = 握拳，不能 = 禁止。只在拖着的时候有用。"""
+        if not self._cursor_pushed:
+            return
+        shape = Qt.CursorShape.ClosedHandCursor if allowed else Qt.CursorShape.ForbiddenCursor
+        QApplication.changeOverrideCursor(shape)
+
+    def contains_global(self, global_pos: QPoint) -> bool:
+        """全局点落没落在这排上。"""
+        return self.rect().contains(self.mapFromGlobal(QPoint(global_pos)))
+
+    def insert_index_at(self, global_pos: QPoint) -> int:
+        """松在这排上会插到第几个缝：0 = 最前，len = 最后；数的是**现在**的先后（被拖的那一签也算），
+        换成新的先后用 `moved_order`。只看横坐标，按 `_offset` 换算（滚过的也对）；
+        落在这排左右两头之外的贴到看得见的那一头。"""
+        local = self.mapFromGlobal(QPoint(global_pos))
+        x = _clamp(local.x(), 0, max(0, self.width())) + self._offset
+        for i, (_key, left, width) in enumerate(self._spans()):
+            if x < left + width / 2.0:
+                return i
+        return len(self._order)
+
+    def set_insert_marker(self, index: int) -> None:
+        """在第 `index` 个缝上竖一道 2px 强调色（插到这儿）；-1 收掉。越界的也收掉。"""
+        index = int(index)
+        self._marker_index = index if 0 <= index <= len(self._order) and self._order else -1
+        self._place_marker()
+
+    def insert_marker_index(self) -> int:
+        """插入线此刻指着第几个缝；收着为 -1。"""
+        return self._marker_index if not self._marker.isHidden() else -1
+
+    def insert_marker(self) -> QWidget:
+        """插入线那个子控件（用例看它的位置）。"""
+        return self._marker
+
     # ---------------------------------------------------------------- 尺寸
 
     def sizeHint(self) -> QSize:  # noqa: N802
@@ -511,6 +862,91 @@ class TabStrip(QWidget):
 
         return _fire
 
+    def _spans(self) -> list:
+        """[(key, 左边在内容坐标上的位置, 宽), ...]，按现在的先后。"""
+        spacing = int(T.px(SPACING))
+        spans = []
+        x = 0
+        for key in self._order:
+            w = self._buttons[key].sizeHint().width()
+            spans.append((key, x, w))
+            x += w + spacing
+        return spans
+
+    def _place_marker(self) -> None:
+        """把插入线摆到 `_marker_index` 那个缝上（按 `_offset` 换算）；-1 就收着。"""
+        index = self._marker_index
+        spans = self._spans()
+        if index < 0 or not spans or index > len(spans):
+            self._marker.hide()
+            return
+        spacing = int(T.px(SPACING))
+        if index < len(spans):
+            gap = spans[index][1] - spacing / 2.0
+        else:
+            _key, left, width = spans[-1]
+            gap = left + width + spacing / 2.0
+        w = max(2, int(T.px(MARKER_W)))
+        x = int(round(gap - self._offset - w / 2.0))
+        x = _clamp(x, 0, max(0, self.width() - w))
+        self._marker.setGeometry(x, 0, w, self.height())
+        self._marker.show()
+        self._marker.raise_()
+
+    def _drag_begin(self, btn, global_pos: QPoint) -> None:
+        """按钮说它拖起来了：抓键盘（Esc 取消）、压一层握拳光标、发 `drag_started` 与第一下 `drag_moved`。"""
+        if self._drag_key:
+            self.cancel_drag()
+        self._drag_btn = btn
+        self._drag_key = btn.key()
+        btn.grabKeyboard()
+        if not self._cursor_pushed:
+            QApplication.setOverrideCursor(Qt.CursorShape.ClosedHandCursor)
+            self._cursor_pushed = True
+        QToolTip.hideText()
+        btn.update()
+        key = self._drag_key
+        self.drag_started.emit(key)
+        if self._drag_key == key:            # 接 drag_started 的那一头可能当场就取消了
+            self.drag_moved.emit(key, QPoint(global_pos))
+
+    def _drag_to(self, global_pos: QPoint) -> None:
+        if self._drag_key:
+            self.drag_moved.emit(self._drag_key, QPoint(global_pos))
+
+    def _drag_drop(self, btn, global_pos: QPoint) -> None:
+        """松手：先把这一趟收干净，再发 `drag_released`（接的那一头拿到的是一排干净的签）。"""
+        key = self._drag_key
+        if not key or btn is not self._drag_btn:
+            btn._reset_drag(swallow=False)  # noqa: SLF001
+            return
+        self._end_drag(swallow=False)
+        self.drag_released.emit(key, QPoint(global_pos))
+
+    def _end_drag(self, *, swallow: bool) -> None:
+        """拖的收尾只在这一处：放键盘、还光标（只还自己压的那一层）、收插入线、清状态。"""
+        btn = self._drag_btn
+        self._drag_btn = None
+        self._drag_key = ""
+        if btn is not None:
+            try:
+                btn._reset_drag(swallow=swallow)  # noqa: SLF001
+            except RuntimeError:
+                pass                         # 按钮已经被 Qt 收掉了
+        if self._cursor_pushed:
+            self._cursor_pushed = False
+            QApplication.restoreOverrideCursor()
+        self._marker_index = -1
+        self._marker.hide()
+
+    def _context(self, key: str, global_pos: QPoint) -> None:
+        if key in self._buttons and not self._drag_key:
+            self.context_requested.emit(key, QPoint(global_pos))
+
+    def _on_app_state(self, state) -> None:
+        if self._drag_key and state != Qt.ApplicationState.ApplicationActive:
+            self.cancel_drag()
+
     def _clamp_offset(self) -> None:
         room = max(0, self.content_width() - max(0, self.width()))
         self._offset = _clamp(self._offset, 0, room)
@@ -525,6 +961,8 @@ class TabStrip(QWidget):
             btn.move(x, max(0, (h - size.height()) // 2))
             x += size.width() + int(T.px(SPACING))
         self._sync_edges()
+        if self._marker_index >= 0:
+            self._place_marker()             # 滚了 / 签变宽了：插入线跟着挪到同一个缝上
 
     def _sync_edges(self) -> None:
         """哪一侧有被遮住的签，那一侧的指路标就摆出来（盖在签上面）；都露得全就都藏。"""
@@ -563,6 +1001,11 @@ class TabStrip(QWidget):
         self._relayout()
         if self._current:
             self.ensure_visible(self._current)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        # 这排被藏起来（窗口关了、顶栏收了）：拖到一半的那一趟取消，别把握拳光标留在屏幕上
+        self.cancel_drag()
+        super().hideEvent(event)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         delta = event.angleDelta().x() or event.angleDelta().y()

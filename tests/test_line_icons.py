@@ -119,6 +119,26 @@ def test_icon_button_label_keeps_the_old_text_in_the_accessible_name() -> None:
     assert bare.accessibleName() == bare.toolTip() == "复制纪要"
 
 
+def _image(name: str, side: int = 48) -> QImage:
+    img = QImage(side, side, QImage.Format.Format_ARGB32)
+    img.fill(0)
+    painter = QPainter(img)
+    try:
+        line_icons.paint_icon(painter, QRectF(0, 0, side, side), name, QColor("#000000"))
+    finally:
+        painter.end()
+    return img
+
+
+def test_the_split_mark_exists_and_is_not_the_side_panel_icon() -> None:
+    """页签拖到工作区左半 / 右半分屏（2026-09-28）：签上「这一页在分屏的另一格里」那枚小标。
+    并排两格——别和「右侧功能栏」那枚（一个框、右边一道竖线）画成一个样子。"""
+    assert "split" in line_icons.ICON_NAMES
+    assert _ink("split") > 20
+    assert _image("split") != _image("panel-right")
+    assert _image("split") != _image("window")
+
+
 def _icon_buttons(root) -> list:
     return [b for b in root.findChildren(line_icons.IconButton)]
 
