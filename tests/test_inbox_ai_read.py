@@ -195,3 +195,33 @@ def test_config_owned_items_from_text_are_not_used_when_lines_exist(tmp_path, mo
     res = service.evaluate(conn, oid)
     assert item(res, "process").value == "夹层（1 行）"
     assert item(res, "edge").status == CONFLICT              # 这一项文字说了算，照比
+
+
+def test_gate_accepts_dates_and_times_signs_it_used_to_reject():
+    """2026-09-28 真模型试跑被误拦的两条：日期里前面挨着点的数字、原文乘号与模型星号。"""
+    src = "下单日期：2026.09.16\nC001 6451×1782 2片"
+    kept, dropped = ai_read.gate([
+        {"key": "order_date", "value": "2026.09.16", "quote": "下单日期：2026.09.16"},
+        {"key": "sizes", "value": "6451*1782", "quote": "6451*1782"},
+    ], src, _specs())
+    assert [k["key"] for k in kept] == ["order_date", "sizes"] and not dropped
+
+
+def test_a_hollow_parse_is_still_read_from_the_original(tmp_path, model):
+    """扫描下单资料被当成任务单存成 0 行空壳：不能只发库里的正文（空的），要读原件。"""
+    fake = model([{"key": "edge", "value": "精磨四边", "quote": "磨边：精磨四边"}])
+    conn, oid, fid = _order_with_txt(tmp_path, "磨边：精磨四边")
+    conn.execute("INSERT INTO task_sheets(order_id, file_id, task_no) VALUES(?,?,?)", (oid, fid, ""))
+    conn.execute("UPDATE files SET parsed_json = ? WHERE id = ?",
+                 ('{"kind": "task_sheet", "fields": {"line_count": 0}}', fid))
+    conn.commit()
+    report = ai_read.read_order(conn, oid)
+    assert report.read == 1 and len(fake.prompts) == 1 and "磨边：精磨四边" in fake.prompts[0]
+
+
+def test_model_evidence_gets_the_same_aspects_as_the_zero_model_pass():
+    assert ai_read.aspect_of("film_type", "进口PVB") == "type"
+    assert ai_read.aspect_of("spacer", "12A") == "width"
+    assert ai_read.aspect_of("spacer", "暖边条") == "type"
+    assert ai_read.aspect_of("coating", "双银Low-E") == "coat"
+    assert ai_read.aspect_of("coating", "第二面") == "surface"

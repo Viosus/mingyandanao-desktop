@@ -77,8 +77,12 @@ class ReadReport:
 
 # ---------------------------------------------------------------- 闸门
 
+#: 乘号的几种写法：原文「6451×1782」、模型回「6451*1782」是同一句（2026-09-28 真模型试跑被误拦）
+_TIMES = str.maketrans({"×": "*", "✕": "*", "╳": "*", "Ｘ": "*"})
+
+
 def _squash(text: str) -> str:
-    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text or "")))
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text or "")).translate(_TIMES))
 
 
 def gate(raw_items, source_text: str, specs: list) -> tuple[list[dict], list[str]]:
@@ -104,7 +108,10 @@ def gate(raw_items, source_text: str, specs: list) -> tuple[list[dict], list[str
         if not quote or _squash(quote) not in src:
             dropped.append(f"{name}「{value}」：给的原文片段在文件里找不到")
             continue
-        bad = [n for n in _NUM_RE.findall(value) if not num_in_text(n, quote)]
+        # 数字在片段里逐字出现也算（同 ai_convert.check_numbers 的并集口径）：日期「2026.09.16」里的 16
+        # 前面紧挨着点，num_in_text 按小数的规矩认不出它（2026-09-28 真模型试跑被误拦）
+        squashed_quote = _squash(quote)
+        bad = [n for n in _NUM_RE.findall(value) if n not in squashed_quote and not num_in_text(n, quote)]
         if bad:
             dropped.append(f"{name}「{value}」：数字 {'、'.join(bad)} 不在原文片段里")
             continue
@@ -180,13 +187,43 @@ def _structured_text(data: evidence.OrderData, f: dict) -> str:
     return "\n\n".join(parts)
 
 
+def _parsed_with_body(data: evidence.OrderData, f: dict) -> bool:
+    """这份文件解析出了表体没有（料单 / 任务单有行、合同有价表）。
+
+    **解析过 ≠ 解析出了东西**（2026-09-28 真模型试跑踩到）：青岛沐鑫那份扫描下单资料被导入器当成
+    任务单，存成一张 0 行明细的空壳任务单（CLAUDE.md 记过的老问题）。只看「解析过」就只发库里的正文——
+    而正文是空的——于是模型一次都没调，这份还被记成「读过了」，以后再也不会读。
+    """
+    import json
+
+    fid = f.get("id")
+    list_ids = {m.get("id") for m in data.lists if m.get("file_id") == fid}
+    if any(ln.get("material_list_id") in list_ids for ln in data.lines):
+        return True
+    sheet_ids = {s.get("id") for s in data.sheets if s.get("file_id") == fid}
+    if any(t.get("task_sheet_id") in sheet_ids for t in data.task_lines):
+        return True
+    for c in data.contracts:
+        if c.get("file_id") == fid:
+            try:
+                if json.loads(c.get("price_rows_json") or "[]"):
+                    return True
+            except ValueError:
+                pass
+    return False
+
+
 def source_text(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
                 should_stop=None) -> tuple[str, bool, str]:
     """一份文件交给模型的正文。返回 (正文, 是不是模型抄的, 没读成时的说明)。"""
-    if _parsed_kind(f) in _PARSED_KINDS or any(
-            f.get("id") in (r.get("file_id") for r in rows)
-            for rows in (data.contracts, data.lists, data.sheets)):
-        return _structured_text(data, f), False, ""
+    parsed = _parsed_kind(f) in _PARSED_KINDS or any(
+        f.get("id") in (r.get("file_id") for r in rows)
+        for rows in (data.contracts, data.lists, data.sheets))
+    if parsed:
+        text = _structured_text(data, f)
+        if text.strip() or _parsed_with_body(data, f):
+            return text, False, ""
+        # 解析出的是空壳：照没解析过的读原件（见 _parsed_with_body）
     from bll.formats import ai_convert, content
     from bll.store import blobs
 
@@ -311,6 +348,28 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
 
 # ---------------------------------------------------------------- 读过的 → 证据
 
+def aspect_of(key: str, value: str) -> str:
+    """模型读到的这一条是这一项的哪个侧面（与 `evidence` 里零模型那一遍用的同一套名字）。
+
+    不配侧面的话，模型读到的「PVB」与配置里的「SGP」根本不会被拿来比冲突（侧面不同不比），
+    同一个「国产SGP」也会在界面上摆两遍（2026-09-28 真模型试跑看到的）。
+    """
+    text = str(value or "")
+    if key == "film_type":
+        return "type"
+    if key == "spacer":
+        return "width" if re.match(r"^\s*\d+(?:\.\d+)?\s*(?:mm)?\s*A", text, re.IGNORECASE) else "type"
+    if key == "coating":
+        if re.search(r"low-?e|银|镀膜", text, re.IGNORECASE):
+            return "coat"
+        return "surface" if "面" in text else "series"
+    if key == "mark_position":
+        return "side" if re.search(r"正标|反标", text) else "size"
+    return ""
+
+
+
+
 def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict) -> tuple[list, list]:
     """这一单读过的文件里模型读到的，变成证据。返回 (证据, 说在明处的话)。"""
     ver = int(settings.get("spec_version") or 1)
@@ -328,7 +387,8 @@ def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings:
             key = str(it.get("key") or "")
             if key in owned:
                 continue
-            out.append(Evidence(key, str(it.get("value") or ""), source=f"《{name}》{tag}",
+            value = str(it.get("value") or "")
+            out.append(Evidence(key, value, source=f"《{name}》{tag}", aspect=aspect_of(key, value),
                                 quote=str(it.get("quote") or ""), file_id=f.get("id"), by_model=True))
         if facts.dropped:
             notes.append(f"《{name}》里 AI 读到的有 {len(facts.dropped)} 条没过核对、没采用："
