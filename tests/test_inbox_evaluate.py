@@ -33,7 +33,10 @@ def test_contract_and_material_list_fill_most_items(tmp_path):
     assert item(res, "transport").value == "我司送货（附位置）"
     assert item(res, "process").status == RECEIVED
     assert "中空（2 行）" in item(res, "process").value and "夹层（1 行）" in item(res, "process").value
-    assert item(res, "temper").value == "全钢（3 行）"
+    # 夹层那一行「8超白+1.52PVB+8超白钢」第一片没写钢不钢：别的组写了全钢盖不住它
+    temper = item(res, "temper")
+    assert temper.status == PARTIAL and "有几片没写钢不钢" in temper.note
+    assert temper.value == "全钢（3 行）"
     # 下单日期两种写法是同一天：不冲突、只写一次
     assert item(res, "order_date").status == RECEIVED and item(res, "order_date").value == "2026-08-14"
     # 客户名一边包含另一边：不冲突，只留全称
@@ -139,3 +142,53 @@ def test_order_without_anything_says_so_plainly(tmp_path):
     assert item(res, "process").status == MISSING
     assert res.chip()[0].startswith("缺 ")
     assert service.evaluate(conn, 99999) is None
+
+
+# ---------------------------------------------------------------- 真文件演练照出来的（2026-09-28，合成复现）
+
+def test_a_mere_mention_is_inferred_not_received(tmp_path):
+    """金昌达那份真合同：「客户提供已切磨打孔好的原片」——打孔是客户那边做完的，关键词命中不等于回答。"""
+    conn, oid = _guanlu(tmp_path, requirements="客户提供已切磨打孔好的原片和胶片；破损自负\n铁架裸片运至工地")
+    res = service.evaluate(conn, oid)
+    cnc = item(res, "cnc")
+    assert cnc.status == INFERRED and "打孔" in cnc.evidences[0].rule
+    assert item(res, "transport").status == INFERRED           # 「运至」只是提到了
+
+
+def test_origin_written_apart_from_the_film_kind(tmp_path):
+    """「国产1.52SGP」：国产与 SGP 中间夹着厚度；配置里只写了 SGP 的那一半不与它冲突。"""
+    conn = new_db(tmp_path)
+    oid = add_order(conn)
+    cf = add_file(conn, oid, "合同.pdf", doc_kind="contract", kind="pdf")
+    add_contract(conn, oid, cf, requirements="夹层：使用客户提供胶片国产1.52SGP；")
+    mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")
+    add_material(conn, oid, mf, [("12钢+1.52SGP+12钢", 1000, 2000)])
+    film = item(service.evaluate(conn, oid), "film_type")
+    assert film.status == RECEIVED and film.value == "国产SGP"
+    conn2 = new_db(tmp_path / "b")
+    oid2 = add_order(conn2)
+    cf2 = add_file(conn2, oid2, "合同.pdf", doc_kind="contract", kind="pdf")
+    add_contract(conn2, oid2, cf2, requirements="胶片国产1.52SGP")
+    mf2 = add_file(conn2, oid2, "料单.xls", doc_kind="material_list")
+    add_material(conn2, oid2, mf2, [("12钢+1.52PVB+12钢", 1000, 2000)])
+    assert item(service.evaluate(conn2, oid2), "film_type").status == CONFLICT      # PVB 对 SGP 才是冲突
+
+
+def test_repeated_layers_and_surface_are_written_readably(tmp_path):
+    conn = new_db(tmp_path)
+    oid = add_order(conn)
+    cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
+    add_contract(conn, oid, cf, requirements="膜系：室外看第二面")
+    mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")
+    add_material(conn, oid, mf, [("6双银Low-E钢+18Ar+6钢+18Ar+6钢", 1000, 2000)])
+    res = service.evaluate(conn, oid)
+    assert item(res, "spacer").value == "18Ar×2（1 行）"
+    assert any(e.value == "第二面" for e in item(res, "coating").evidences)
+
+
+def test_two_sources_of_product_detail_are_not_a_conflict(tmp_path):
+    conn, oid = _guanlu(tmp_path)
+    conn.execute("UPDATE contracts SET price_rows_json = ?", ('[{"a": 1}, {"a": 2}]',))
+    conn.commit()
+    got = item(service.evaluate(conn, oid), "product_detail")
+    assert got.status == RECEIVED and "合同价表 2 档" in got.value and "料单 3 行" in got.value

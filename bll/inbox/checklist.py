@@ -161,10 +161,15 @@ def evidence_norm(spec: ItemSpec, ev: Evidence, synonyms: dict) -> str:
 
 # ---------------------------------------------------------------- 判定
 
-def _disagree(spec: ItemSpec, a: str, b: str) -> bool:
+def _disagree(spec: ItemSpec, a: str, b: str, *, loose: bool = False) -> bool:
+    """`loose`：有一边是只收到一半的（配置里写了 SGP 没写国产进口），一边包含另一边就算一致——
+    「国产SGP」对「SGP」不是冲突，「PVB」对「国产SGP」才是。"""
     if a == b:
         return False
-    if spec.kind != "choice" and a and b and (a in b or b in a):
+    a, b = norm_text(a), norm_text(b)       # 选项名是原样（「国产SGP」），比之前两边都归一
+    if a == b:
+        return False
+    if (loose or spec.kind != "choice") and a and b and (a in b or b in a):
         return False                        # 文字项一边包含另一边不算冲突（见文件头）
     return True
 
@@ -174,13 +179,15 @@ def _overlap(a: Evidence, b: Evidence) -> bool:
 
 
 def _conflicts(spec: ItemSpec, evs: list[Evidence], norms: dict[int, str]) -> bool:
+    if spec.kind == "file":
+        return False            # 附件类只看有没有：「合同价表 2 档」与「料单 3 行」是两份来源，不是两种说法
     for i, a in enumerate(evs):
         for b in evs[i + 1:]:
             if spec.multi and not _overlap(a, b):
                 continue
             if a.aspect != b.aspect:
                 continue
-            if _disagree(spec, norms[id(a)], norms[id(b)]):
+            if _disagree(spec, norms[id(a)], norms[id(b)], loose=bool(a.partial or b.partial)):
                 return True
     return False
 
@@ -286,14 +293,30 @@ def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: di
                           used, "", values)
     if strong:
         whole = [e for e in strong if not e.partial]
-        if not whole:
-            miss = "；".join(dict.fromkeys(e.partial for e in strong))
-            return ItemResult(spec, PARTIAL, _display(spec, strong, synonyms), used, miss, values)
-        return ItemResult(spec, RECEIVED, _display(spec, used, synonyms), used, "", values)
+        loose = [e for e in strong if e.partial and not _covered(e, whole)]
+        if loose:
+            miss = "；".join(dict.fromkeys(e.partial for e in loose))
+            shown = _display(spec, [e for e in used if not (e.partial and _covered(e, whole))], synonyms)
+            return ItemResult(spec, PARTIAL, shown, used, miss, values)
+        # 半截的都被盖住了：只写完整的（半截那几条还在 evidences 里，悬停看得到）
+        shown = _display(spec, [e for e in used if not e.partial], synonyms)
+        return ItemResult(spec, RECEIVED, shown, used, "", values)
     shown = _display(spec, used, synonyms)
     if mode == "confirm" and str(answer.get("value") or "") == shown:
         return ItemResult(spec, CONFIRMED, shown, used, _answer_source(answer), values)
     return ItemResult(spec, INFERRED, shown, used, "", values)
+
+
+def _covered(partial: Evidence, whole: list[Evidence]) -> bool:
+    """只收到一半的这一条，是不是已经被完整的盖住了：整单口径的原文专门说过这一项（「国产1.52SGP」
+    盖住配置里只写的「SGP」），或同一组配置里有完整的同一侧面。**别的玻璃组里的完整值盖不住它**——
+    中空那几行写了全钢，不等于夹层那一行也写了。"""
+    for w in whole:
+        if not w.scope:
+            return True
+        if w.aspect == partial.aspect and (not partial.scope or w.scope == partial.scope):
+            return True
+    return False
 
 
 def _answer_source(answer: dict) -> str:

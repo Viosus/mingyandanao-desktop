@@ -52,7 +52,8 @@ _SLOT_ITEMS = {
 
 _SLOT_PROCESSES = sorted({p for p, _ in _SLOT_ITEMS} | {"打孔", "包装"})
 
-_FILM_TYPE_RE = re.compile(r"(进口|国产)?\s*(PVB|SGP)", re.IGNORECASE)
+# 「国产1.52SGP」这种写法：国产 / 进口与胶种中间可以夹着厚度（金昌达那份真合同就是这么写的）
+_FILM_TYPE_RE = re.compile(r"(进口|国产)?\s*(?:\d+(?:\.\d+)?\s*(?:mm)?\s*)?(PVB|SGP)", re.IGNORECASE)
 _DATE_RE = re.compile(r"(20\d{2})\s*[-./年]\s*(\d{1,2})\s*[-./月]\s*(\d{1,2})")
 
 
@@ -290,6 +291,14 @@ def config_groups(lines: list[dict]) -> list[tuple[str, list[dict]]]:
     return list(groups.items())
 
 
+def _joined(values) -> str:
+    """一种配置里几层同样的值收成「18Ar×2」（三玻两腔两个腔一样厚），不一样的并列。"""
+    counts: dict[str, int] = {}
+    for v in values:
+        counts[v] = counts.get(v, 0) + 1
+    return "、".join(f"{v}×{n}" if n > 1 else v for v, n in counts.items())
+
+
 def _from_lines(data: OrderData) -> list[Evidence]:
     out: list[Evidence] = []
     rows = data.lines or []
@@ -332,14 +341,14 @@ def _from_lines(data: OrderData) -> list[Evidence]:
             shown = "、".join(dict.fromkeys("Low-E（没写几银）" if c == "?" else f"{c}Low-E" for c in coats))
             out.append(Evidence("coating", shown, aspect="coat", partial="膜系号、膜面没写", **base))
         if spec.spacers:
-            widths = "、".join(f"{glass_spec.fmt_mm(s.mm)}{'Ar' if s.argon else 'A'}" for s in spec.spacers)
+            widths = _joined(f"{glass_spec.fmt_mm(s.mm)}{'Ar' if s.argon else 'A'}" for s in spec.spacers)
             out.append(Evidence("spacer", widths, aspect="width", **base))
             if all(s.argon for s in spec.spacers):
                 out.append(Evidence("gas", "氩气", **base))
             elif any(s.argon for s in spec.spacers):
                 out.append(Evidence("gas", "一腔充氩一腔不充", off_option=True, **base))
         if spec.films:
-            thick = "、".join(glass_spec.fmt_mm(f.thickness_mm) for f in spec.films)
+            thick = _joined(glass_spec.fmt_mm(f.thickness_mm) for f in spec.films)
             out.append(Evidence("film_thickness", thick, **base))
             kinds = sorted({f.kind for f in spec.films})
             origins = {f.origin for f in spec.films}
@@ -393,23 +402,32 @@ def scan_text(text: str, *, source: str, file_id, settings: dict, by_model: bool
                 if item is None:
                     continue
                 key, aspect = item
-                out.append(Evidence(key, str(val), source=source, quote=_around(body, str(val)),
+                shown = f"第{val}面" if (proc, slot) == ("膜系", "膜面") else str(val)
+                out.append(Evidence(key, shown, source=source, quote=_around(body, str(val)),
                                     file_id=file_id, aspect=aspect, by_model=by_model))
         for m in _FILM_TYPE_RE.finditer(body):
             origin, kind = m.group(1) or "", m.group(2).upper()
             out.append(Evidence("film_type", f"{origin}{kind}", source=source, quote=_around(body, m.group(0)),
                                 file_id=file_id, aspect="type", by_model=by_model,
                                 partial="" if origin else "国产还是进口没写"))
-        for key, pattern in (settings.get("text_patterns") or {}).items():
+        for name, rule in (settings.get("text_patterns") or {}).items():
+            rule = rule if isinstance(rule, dict) else {"regex": str(rule)}
             try:
-                m = re.search(str(pattern), body)
+                m = re.search(str(rule.get("regex") or ""), body)
             except re.error:
                 continue
-            if m:
-                snippet = _around(body, m.group(0))
-                hit = m.group(1) if m.groups() else m.group(0)
-                value = {"shape": "是（附图纸）", "cnc": "是（附图纸）"}.get(str(key), hit)
-                out.append(Evidence(str(key), value, source=source, quote=snippet, file_id=file_id,
+            if not m or not m.group(0):
+                continue
+            snippet = _around(body, m.group(0))
+            hit = m.group(1) if m.groups() else m.group(0)
+            key = str(rule.get("item") or name)
+            value = str(rule.get("value") or hit)
+            if rule.get("hint"):
+                # 只是「提到了」：可推断、请确认，原文片段摆给人看（见 inbox.yaml 的 text_patterns 注释）
+                out.append(Evidence(key, value, kind=INFERRED, source=source, quote=snippet, file_id=file_id,
+                                    rule=f"原文提到「{hit}」：{snippet}", by_model=by_model))
+            else:
+                out.append(Evidence(key, value, source=source, quote=snippet, file_id=file_id,
                                     by_model=by_model))
         out.extend(scan_packaging(body, source=source, file_id=file_id, settings=settings, by_model=by_model))
     return out
