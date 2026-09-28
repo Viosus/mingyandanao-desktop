@@ -198,9 +198,16 @@ def test_rerendering_the_same_result_keeps_scroll_and_expansion(page):
     panel.resize(500, 200)
     tree = panel.tree()
     res = panel.result()
-    tree.verticalScrollBar().setValue(tree.verticalScrollBar().maximum())
+    from PySide6.QtCore import Qt
+
+    QApplication.processEvents()
+    mark = Qt.ItemDataRole.UserRole + 7
+    tree.topLevelItem(0).setData(0, mark, "还是那一个")      # PySide2 每次取都造新包装，不能用 is 比
+    tree.verticalScrollBar().setValue(min(3, tree.verticalScrollBar().maximum()))
     before = tree.verticalScrollBar().value()
-    panel.show_result(res)
+    panel.show_result(res, ai_said=page.inbox_board.ai_said(page.ids["A"]))    # 与页签上摆着的逐字相同
+    QApplication.processEvents()
+    assert tree.topLevelItem(0).data(0, mark) == "还是那一个"   # 同一份结果：没重摆
     assert tree.verticalScrollBar().value() == before
 
 
