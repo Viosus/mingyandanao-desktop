@@ -33,7 +33,12 @@ def main() -> int:
     # refresh() 里有「无号单自动补 LS 号」这条写操作——2026-09-11 一次自检就这样改了公司云库
     # 84 张单的合同号。`main.py --selftest` 当天就堵上了，这里一直没堵：构建树的 data_root
     # 指着真数据、机器又登录着，跑一次排查就是一次生产写入。**验证动作不许改生产数据。**
-    from main import _isolate_db_for_selftest, selftest_menu_targets
+    from main import (
+        _isolate_db_for_selftest,
+        selftest_caption_pass,
+        selftest_menu_targets,
+        selftest_split_pass,
+    )
 
     print("库已隔离到临时目录：", _isolate_db_for_selftest())
 
@@ -138,7 +143,27 @@ def main() -> int:
         finally:
             close_popups()
 
-    print(f"\n点了 {checked} 处（每张表的右键 + {n_grids} 张卡片网格的右键 + {len(targets)} 个弹出菜单）。")
+    # ---- 自绘标题栏的最小化 / 最大化-还原（2026-09-28 真无边框）：离屏退路上真点一遍，
+    # 与 main.py 自检同一份（selftest_caption_pass）。关闭键不点——这一关不关窗；
+    # 「有草稿时点关闭键会问」由 win7_dialog_sweep.py 那一条管 ----
+    n_caption = 0
+    try:
+        n_caption = selftest_caption_pass(window)
+        checked += n_caption
+    except Exception:                                 # noqa: BLE001
+        failures.append(("自绘标题栏 最小化 / 最大化-还原", traceback.format_exc()))
+
+    # ---- 工作区左右分屏 / 开到单独的窗口 / 收回半边 / 打开 AI 栏自动取消分屏（2026-09-28 第三轮第 1 条）：
+    # 与 main.py 自检同一份（selftest_split_pass）。页签右键菜单在上面那份名单里（「页签右键」）----
+    n_split = 0
+    try:
+        n_split = selftest_split_pass(window)
+        checked += n_split
+    except Exception:                                 # noqa: BLE001
+        failures.append(("工作区左右分屏", traceback.format_exc()))
+
+    print(f"\n点了 {checked} 处（每张表的右键 + {n_grids} 张卡片网格的右键 + {len(targets)} 个弹出菜单"
+          f" + 标题栏窗口键 {n_caption} 下 + 分屏 {n_split} 步）。")
     if failures:
         print(f"\n!! {len(failures)} 处点不动：")
         for what, why in failures:

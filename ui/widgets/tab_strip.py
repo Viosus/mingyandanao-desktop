@@ -3,8 +3,10 @@
 **一页一签（用户拍板）**：页面仍是单例——`MainWindow._pages` 里每种页面只有一份控件，开过的页
 在这排里各得一个页签，点一下就切过去，能关；页面的状态天然保得住（切走的时候控件只是藏在栈里，
 什么都不销毁）。**不做多实例**：一份「资源」页开两签，两份「当前单」对不上是迟早的事
-（同 `page_window.py` 那条「把页面控件搬家，不是新建一份」）。明言AI 不进这排——它占满工作区时
-这条顶栏本来就藏着。
+（同 `page_window.py` 那条「把页面控件搬家，不是新建一份」）。明言AI 不进这排（它占满工作区时
+没有哪一签是当前的）。2026-09-28 起这排跟着 `ContentHeader` 搬进了自绘标题栏（外壳灰的底上），
+`set_backdrop("chrome")` 换悬停与边缘指路标的底色；外面的布局只给它要的那么宽（后面接拖窗的空白），
+所以签的总宽一变就 `updateGeometry()`。
 
 这个模块只管**画与点**，一件业务都不做：谁开着、谁是当前、关掉之后落在哪一页，全在
 `activity/main_window.py`（`_open_tabs` / `close_tab` / `_sync_tabs`）；这里 `set_tabs` 给什么就摆什么。
@@ -15,7 +17,8 @@
 - 右边那枚关闭标是 `line_icons.paint_icon(..., "close", ...)` 画的，**绝不打一个「×」字符**
   （象形字符进了文字就是违反铁律 5，`tests/test_tab_strip_offscreen.py` 扫着）；
 - 标题在 `T.px(56)`（最窄）与 `T.px(140)`（最宽）之间按需要的宽度定，放不下的从右边省略；
-- 悬停 `bg.hover`、按下 `bg.active`、当前 `bg.active` + 底边一道 `accent.primary`；
+- 悬停 `bg.hover`（摆在外壳灰上时 `bg.navHover`，见 `BACKDROPS`）、按下 `bg.active`、
+  当前 `bg.active` + 底边一道 `accent.primary`；
   按下去标题与关闭标往下挪一格（`press_feedback.press_offset`，底不动），
   颜色画的时候现取（换主题只重抛光 QSS，缓存的颜色不会跟着变——同 `arrow_marks`）；
 - 关闭标的命中矩形在 `mouseReleaseEvent` 里认：按在标上、松在标上才算关，
@@ -110,6 +113,10 @@ EDGE_ZONE_W = 18
 EDGE_ICON = 14
 #: 边缘那两块的悬停说明 / 读屏名（纯文字）
 EDGE_TIPS = {"left": "左边还有被遮住的页签，点一下往左看", "right": "右边还有被遮住的页签，点一下往右看"}
+#: 这排摆在什么底上：(边缘指路标铺的底, 悬停那一块的底)。2026-09-28 页签排搬进外壳灰的标题栏：
+#: `bg.hover` 在外壳灰上看不出来（浅色 #F2F3F5 压 #F5F5F6），那边悬停用侧栏悬停那一格；
+#: 边缘指路标要盖住底下被裁的半截签，铺的必须是这排真正的底色，不然是一块白补丁
+BACKDROPS = {"work": ("bg.work", "bg.hover"), "chrome": ("bg.chrome", "bg.navHover")}
 
 
 def _clamp(value: int, lo: int, hi: int) -> int:
@@ -310,7 +317,8 @@ class _TabButton(QAbstractButton):
             if self._current or self._on_screen or self.isDown() or self._dragging:
                 fill = "bg.active"
             elif hovered:
-                fill = "bg.hover"
+                strip = self._strip()
+                fill = strip.hover_token() if strip is not None else BACKDROPS["work"][1]
             else:
                 fill = ""
             if fill:
@@ -553,8 +561,11 @@ class _EdgeZone(QWidget):
         painter = QPainter(self)
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            # 底用工作区的底色：这排自己是透明的，不铺底的话被裁的那半截签会从箭头底下透出来
-            painter.fillRect(self.rect(), token_color("bg.work"))
+            # 底用这排所在那一块的底色（`TabStrip.set_backdrop`）：这排自己是透明的，不铺底的话
+            # 被裁的那半截签会从箭头底下透出来
+            strip = self.parentWidget()
+            back = strip.backdrop_token() if isinstance(strip, TabStrip) else BACKDROPS["work"][0]
+            painter.fillRect(self.rect(), token_color(back))
             s = float(T.px(EDGE_ICON))
             box = QRectF((self.width() - s) / 2.0, (self.height() - s) / 2.0, s, s)
             paint_icon(painter, box, "chevron-" + self._direction,
@@ -620,6 +631,10 @@ class TabStrip(QWidget):
         #: 插入位置那道竖线与它此刻指着的缝（-1 = 收着）
         self._marker = _InsertMarker(self)
         self._marker_index = -1
+        #: 这排摆在什么底上（`BACKDROPS` 的键；`set_backdrop`）
+        self._backdrop = "work"
+        #: 上一次摆完时所有签一共多宽：变了才 `updateGeometry()`，外面的布局才会重问 sizeHint
+        self._laid_width = -1
         app = QApplication.instance()
         if app is not None:
             # 应用不在前台了（切到别的程序、弹了系统对话框）：拖到一半的算取消。信号不是过滤器
@@ -705,6 +720,30 @@ class TabStrip(QWidget):
         btn.set_state(state)
         self._clamp_offset()             # 小标收掉那一签变窄，总宽跟着缩
         self._relayout()
+
+    def set_backdrop(self, name: str) -> None:
+        """这排摆在什么底上："work"（工作区白底，缺省）/ "chrome"（外壳灰，标题栏里）。
+        只换悬停那一块与边缘指路标的底色；认不得的名字当 "work"。"""
+        name = name if name in BACKDROPS else "work"
+        if name == self._backdrop:
+            return
+        self._backdrop = name
+        self.update()
+        for btn in self._buttons.values():
+            btn.update()
+        for zone in self._edges.values():
+            zone.update()
+
+    def backdrop(self) -> str:
+        return self._backdrop
+
+    def backdrop_token(self) -> str:
+        """这排的底色（边缘指路标铺它）。"""
+        return BACKDROPS[self._backdrop][0]
+
+    def hover_token(self) -> str:
+        """悬停在一签上那一块的底色。"""
+        return BACKDROPS[self._backdrop][1]
 
     def keys(self) -> list:
         return list(self._order)
@@ -952,6 +991,12 @@ class TabStrip(QWidget):
         self._offset = _clamp(self._offset, 0, room)
 
     def _relayout(self) -> None:
+        # 签多了 / 少了 / 变宽了：sizeHint 跟着变，告诉外面的布局重问一次（标题栏里这排只拿
+        # 自己要的那么宽、后面接一段拖窗的空白，不重问的话加了签它也不长）
+        width = self.content_width()
+        if width != self._laid_width:
+            self._laid_width = width
+            self.updateGeometry()
         x = -self._offset
         h = self.height()
         for key in self._order:

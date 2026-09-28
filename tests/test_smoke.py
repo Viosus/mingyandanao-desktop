@@ -51,6 +51,11 @@ def test_selftest_offscreen() -> None:
     # 菜单闸门：自检必须真的把弹出菜单 exec 一遍（Win7 版就是栽在这条路上）
     assert "menus ok:" in proc.stdout, proc.stdout
     assert "menus ok: 0" not in proc.stdout, "一个菜单都没弹，闸门是空的"
+    # 自绘标题栏（2026-09-28 真无边框）：最大化、还原、最小化三下真点过（关闭键不点）
+    assert "caption ok: 3" in proc.stdout, proc.stdout
+    # 工作区左右分屏（2026-09-28 第三轮第 1 条）：摆左半、开 AI 栏自动取消、摆右半、开到单独窗口、
+    # 收回右半、取消分屏，五步真走过
+    assert "split ok: 5" in proc.stdout, proc.stdout
 
 
 def test_screenshots_are_isolated_from_the_real_database_too() -> None:

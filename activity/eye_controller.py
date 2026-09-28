@@ -165,8 +165,9 @@ class EyeController(QObject):
             return
         if self._skip_page_handback:
             return                  # 正在跳转途中拉回窗口：此刻摆着的还是跳之前那一页，不该据此收小窗
-        if win.is_workspace_open() and win.current_page_key() == key:
-            # 小窗借着的恰好是窗里此刻摆着的那一页：还回去，不然人一抬头就看见一页缺了几块
+        if key in win.visible_page_keys():
+            # 小窗借着的恰好是窗里此刻摆着的那一页（分屏时两格里的任一页都算，2026-09-28）：
+            # 还回去，不然人一抬头就看见一页缺了几块
             dock.close_dock()
             title = getattr(win._pages.get(key), "page_title", key) or key   # noqa: SLF001
             self._tell(f"「{title}」小窗口里的东西已经放回这一页。")
@@ -316,8 +317,9 @@ class EyeController(QObject):
             self.bubbles.hide()
             self._tell(self._open_chat_in_window())
             return
-        if (key != "chat" and up and win.is_workspace_open()
-                and win.current_page_key() == key):
+        # 「摆在人眼前」= 工作区里露着的那一两页（分屏时副格那一页也算，2026-09-28；
+        # `visible_page_keys` 在明言AI 占满工作区时是空的）
+        if key != "chat" and up and key in win.visible_page_keys():
             self.bubbles.hide()
             self._tell(f"你正开着「{title}」这一页，小窗口用的就是这一页上的那几件东西。"
                        "眼前这一页更宽敞；要用小窗口，先切到别的页面再点这个泡。", problem=True)

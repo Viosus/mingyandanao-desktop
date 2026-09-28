@@ -13,6 +13,8 @@
   `WM_NCACTIVATE` 自己答、画 1px 窗边。
 全程窗口不可见（子进程最后自己查 `IsWindowVisible`），不在用户屏幕上闪任何东西；一次几秒内跑完。
 **不发会真去最大化 / 关闭的消息**（那会把窗显示出来）。
+另有一条拿**真主窗口**跑（2026-09-28 壳层接上窗框之后）：整个 MainWindow 建在一扇从不摆上屏的原生窗口里，
+查标题栏里摆的那一条（返回 / 页签 / 开窗 / 明言AI）、三颗窗口键、正文、侧栏标志各自是标题栏还是客户区。
 """
 
 from __future__ import annotations
@@ -325,6 +327,123 @@ out["elapsed"] = time.time() - t0
 print("RESULT " + json.dumps(out))
 '''
 
+# 真主窗口（2026-09-28 接上窗框之后）：整个 MainWindow 建在一扇**从不摆上屏**的原生窗口里
+# （`WA_DontShowOnScreen`：Qt 里照常 show、布局与尺寸事件都到，Windows 那边从不 ShowWindow），
+# 放在 (-30000, -30000)。建之前照 `main.py --selftest` 把库、界面配置、待办、导出目录、明言大脑服务器
+# 都隔离掉（验证动作不碰真数据盘），眼睛那扇桌面顶层窗不让它冒出来。然后查样式位、客户区、
+# 对标题栏的空白 / 页签之间的缝 / 页签 / 返回 / 三颗窗口键 / 正文 / 侧栏标志 / 四边四角发 WM_NCHITTEST。
+_MAIN_SCRIPT = r'''
+import ctypes, json, os, sys, time
+from ctypes import wintypes
+
+t0 = time.time()
+root = os.environ["CHROME_ROOT"]
+sys.path.insert(0, root)
+os.chdir(root)
+from main import _isolate_db_for_selftest
+
+_isolate_db_for_selftest()
+
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtWidgets import QApplication
+
+app = QApplication([])
+app.setStyle("Fusion")
+from ui.styles.loader import apply_app_styles
+
+apply_app_styles(app)
+
+from activity.eye_controller import EyeController
+
+EyeController._show_eye = lambda self: None     # 眼睛是桌面上的顶层窗，这里一律不让它露面
+
+from activity.main_window import MainWindow
+from ui.widgets import window_chrome as wc
+
+u = ctypes.WinDLL("user32")
+u.SendMessageW.restype = ctypes.c_ssize_t
+u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+u.GetWindowLongW.restype = ctypes.c_long
+u.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+u.IsWindowVisible.argtypes = [wintypes.HWND]
+
+win = MainWindow()
+win.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+win.setGeometry(-30000, -30000, 1440, 900)
+win._open_tabs.extend(["orders", "check"])      # 三签：量得到页签之间的缝（不 _go：不进任何一页的门）
+win._sync_tabs()
+win.show()
+for _ in range(5):
+    app.processEvents()
+hwnd = int(win.winId())
+out = {"native": win.chrome().is_native(), "composited": win.chrome().is_composited(),
+       "snap": win.chrome().snap_layouts_enabled()}
+out["style"] = u.GetWindowLongW(hwnd, -16) & 0xFFFFFFFF
+c, r = wintypes.RECT(), wintypes.RECT()
+u.GetClientRect(hwnd, ctypes.byref(c))
+u.GetWindowRect(hwnd, ctypes.byref(r))
+out["client"] = [c.right - c.left, c.bottom - c.top]
+out["window"] = [r.right - r.left, r.bottom - r.top]
+fm = win.windowHandle().frameMargins()
+out["qt_frame_margins"] = [fm.left(), fm.top(), fm.right(), fm.bottom()]
+dpr = win.devicePixelRatioF()
+
+
+def phys(p):
+    return r.left + int(round(p.x() * dpr)), r.top + int(round(p.y() * dpr))
+
+
+def hit_at(x, y):
+    lp = ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+    return int(u.SendMessageW(hwnd, 0x0084, 0, lp))
+
+
+def center(w):
+    return w.mapTo(win, w.rect().center())
+
+
+bar = win.title_bar()
+cap = bar.caption
+header = win._content_header
+strip = header.tab_strip()
+first = strip.tab_button(strip.keys()[0])
+out["tabs"] = strip.keys()
+out["hits"] = {
+    "left": hit_at(r.left + 1, r.top + (r.bottom - r.top) // 2),
+    "right": hit_at(r.right - 2, r.top + (r.bottom - r.top) // 2),
+    "top": hit_at(r.left + (r.right - r.left) // 2, r.top + 1),
+    "bottom": hit_at(r.left + (r.right - r.left) // 2, r.bottom - 2),
+    "top_left": hit_at(r.left + 1, r.top + 1),
+    "bottom_right": hit_at(r.right - 2, r.bottom - 2),
+    "band": hit_at(*phys(QPoint(cap.mapTo(win, QPoint(0, 0)).x() - 12, bar.height() // 2))),
+    "tab_gap": hit_at(*phys(first.mapTo(win, QPoint(first.width() + 1, first.height() // 2)))),
+    "tab": hit_at(*phys(center(first))),
+    "back": hit_at(*phys(center(header._back_btn))),
+    "window_btn": hit_at(*phys(center(header._window_btn))),
+    "chat_btn": hit_at(*phys(center(header._chat_btn))),
+    "min": hit_at(*phys(center(cap.min_button))),
+    "max": hit_at(*phys(center(cap.max_button))),
+    "close": hit_at(*phys(center(cap.close_button))),
+    "body": hit_at(*phys(center(win._stack))),
+    "logo": hit_at(*phys(center(win._sidebar._logo))),
+    "search": hit_at(*phys(center(win._sidebar._search))),
+}
+rc = wintypes.RECT(0, 0, 1000, 800)
+u.SendMessageW(hwnd, 0x0083, 0, ctypes.addressof(rc))
+out["nccalc"] = [rc.left, rc.top, rc.right, rc.bottom]
+out["caption_right"] = cap.mapTo(win, QPoint(cap.width(), 0)).x()
+out["win_width"] = win.width()
+out["native_children"] = len(wc.native_descendants(win))
+out["visible"] = bool(u.IsWindowVisible(hwnd))
+out["eye_hidden"] = win._eye.isHidden()
+out["elapsed"] = time.time() - t0
+print("RESULT " + json.dumps(out), flush=True)
+sys.stdout.flush()
+os._exit(0)                                      # 不走 Qt 的收尾：窗口从没露过面，省掉析构竞争
+'''
+
 WS_CAPTION = 0x00C00000
 WS_SYSMENU = 0x00080000
 WS_THICKFRAME = 0x00040000
@@ -396,6 +515,39 @@ def test_non_composited_path(tmp_path: Path) -> None:
     assert out["nchdrawcaption"] == 0
     assert out["border_on"], "没开合成时系统不画边，自己画 1px"
     assert out["margins"] == [1, 1, 1, 1], "边开着时给那一层留 1px"
+
+
+def test_the_real_main_window_is_frameless_on_a_hidden_native_window(tmp_path: Path) -> None:
+    """真主窗口接上窗框之后（2026-09-28）：样式位齐、客户区就是整扇窗、标题栏哪儿能拖哪儿能点
+    与设计一致——整条链（壳层 nativeEvent → 窗框 → 命中判定 → 标题栏里摆的那一条）在真 Windows 上走通。"""
+    from ui.widgets import window_chrome as wc
+
+    out = _run(tmp_path, "main", _MAIN_SCRIPT)
+    assert out["native"], "真 Windows 平台插件上窗框该接管"
+    assert not out["visible"], "主窗口不许摆上屏"
+    assert out["eye_hidden"], "眼睛不许冒到桌面上"
+    style = out["style"]
+    for bit, name in ((WS_THICKFRAME, "THICKFRAME"), (WS_SYSMENU, "SYSMENU"),
+                      (WS_MINIMIZEBOX, "MINIMIZEBOX"), (WS_MAXIMIZEBOX, "MAXIMIZEBOX")):
+        assert style & bit, f"样式里少了 {name}：{hex(style)}"
+    if out["composited"]:
+        assert style & WS_CAPTION
+    assert out["client"] == out["window"], f"客户区 {out['client']} 不等于窗口 {out['window']}：系统边框还在"
+    assert out["qt_frame_margins"] == [0, 0, 0, 0]
+    assert out["nccalc"] == [0, 0, 1000, 800]
+    assert out["caption_right"] == out["win_width"], "三颗窗口键要贴着窗口最右边"
+    assert out["native_children"] == 0, "有自带原生窗口的子控件，窗边在那一块上拖不动"
+    assert len(out["tabs"]) == 3
+    hits = out["hits"]
+    assert hits["left"] == wc.HTLEFT and hits["right"] == wc.HTRIGHT
+    assert hits["top"] == wc.HTTOP and hits["bottom"] == wc.HTBOTTOM
+    assert hits["top_left"] == wc.HTTOPLEFT and hits["bottom_right"] == wc.HTBOTTOMRIGHT
+    assert hits["band"] == wc.HTCAPTION, "标题栏中间那段空白要能拖"
+    assert hits["tab_gap"] == wc.HTCAPTION, "页签之间的空白要能拖"
+    for name in ("tab", "back", "window_btn", "chat_btn", "min", "close", "body", "logo", "search"):
+        assert hits[name] == wc.HTCLIENT, f"{name} 该是客户区（能点），实为 {hits[name]}"
+    assert hits["max"] == (wc.HTMAXBUTTON if out["snap"] else wc.HTCLIENT)
+    assert out["elapsed"] < 60, f"子进程太慢：{out['elapsed']:.1f}s"
 
 
 def test_maximized_nccalcsize_clamps_to_the_monitor_of_the_proposed_rect(tmp_path: Path) -> None:

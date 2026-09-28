@@ -15,8 +15,9 @@
    永远敲不出来）；轮签跳过开在窗里的、其余全在窗里就说一声；焦点在页内 QTabWidget 里时把键让给它；
 7. 铁律 5：签上不写字（accessibleName / tooltip 是纯文字），关闭标是画的、绝不是「×」字符；
    悬停在关闭标上说「关掉」、别处说「切到」（QHelpEvent 按位置分）；
-8. 工作区最窄（600）时开八签，这排仍在顶栏两颗键之间（滚，不把工作区顶宽），当前那一签整个露着；
-   被裁掉的那一侧贴一块画出来的折线箭头，点它滚一签，都放得下时一块都没有。
+8. 窗口最窄时签开满（2026-09-28 起这一条在自绘标题栏里，八签已经放得下，开到十三签），这排仍在
+   两颗图标键之间（滚，不把窗口顶宽），后面拖窗的空白与三颗窗口键一格不让，当前那一签整个露着；
+   被裁掉的那一侧贴一块画出来的折线箭头（铺标题栏的外壳灰），点它滚一签，都放得下时一块都没有。
 9. 按住页签拖（2026-09-28）的手势、影子与落点在 `tests/test_tab_drag_offscreen.py`；这里只管
    「加了拖之后点签、关闭标、中键关照旧」（上面那几条原样跑）。
 
@@ -473,29 +474,42 @@ def test_every_tab_is_wired_for_the_press_feedback(win) -> None:
 
 # ---------------------------------------------------------------- 放不下就滚
 
-def test_the_strip_stays_inside_the_header_at_the_narrowest_workspace_with_eight_tabs(win) -> None:
+#: 在最窄的窗口上开满这么多签，标题栏里一定放不下（2026-09-28 页签排搬进标题栏之后，它能用的宽是
+#: 整条标题栏减掉三颗窗口键与拖窗的空白——比原先的工作区卡片宽，八签已经放得下了）
+_MANY_TABS = ("orders", "format", "check", "pricing", "deliver", "excel", "dict", "kb", "settings",
+              "about", "customers", "meetings")
+
+
+def test_the_strip_stays_in_the_title_bar_left_of_the_caption_buttons_when_it_overflows(win) -> None:
+    """2026-09-28 起这一条在自绘标题栏里（`[返回][页签…][开窗][明言AI] ··拖窗的空白·· [最小化][最大化][关闭]`）：
+    窗口最窄、签开满时它先缩、页签排自己滚，拖窗的空白与三颗窗口键一格不让。"""
+    from activity.main_window import _TITLE_DRAG_MIN
     from bll.widgets.theme import T
     from ui.widgets import tab_strip as ts
 
     win.resize(win.minimumWidth(), 800)
     win.open_ai_panel(focus=False)
     _app.processEvents()
-    work = win._work_cell.width()  # noqa: SLF001
-    assert work <= T.px(600) + T.px(8) * 2, f"工作区没收到最窄：{work}"
-    for key in ("orders", "format", "check", "pricing", "deliver", "kb", "settings"):
+    for key in _MANY_TABS:
         win._go(key)  # noqa: SLF001
     _app.processEvents()
-    assert len(win.open_tabs()) == 8
+    assert len(win.open_tabs()) == len(_MANY_TABS) + 1
     header = win._content_header  # noqa: SLF001
+    bar = win._title_bar  # noqa: SLF001
     strip = _strip(win)
-    # QSS 给 #workCell 画 1px 边框（base.qss），样式装上之后这条比工作区窄 2px；锁的是「铺满工作区内容宽」，装不装样式都成立
-    assert header.width() == win._work_cell.contentsRect().width() and header.height() == T.px(36)  # noqa: SLF001
-    assert strip.content_width() > strip.width() > 0, "八签放不下才谈得上滚"
+    assert bar.isAncestorOf(header) and header.height() == T.px(36), "这一条该在标题栏里"
+    assert not win._work_cell.isAncestorOf(header), "卡片里那一行该没了"  # noqa: SLF001
+    assert strip.content_width() > strip.width() > 0, "签开满了放不下才谈得上滚"
     # 这排夹在返回键与右边两颗图标键之间，没有把谁挤出去
     assert strip.geometry().left() >= header._back_btn.geometry().right()  # noqa: SLF001
     assert strip.geometry().right() <= header._window_btn.geometry().left()  # noqa: SLF001
+    # 这一截后面还留着拖窗的空白，再往右才是三颗窗口键（贴着窗口最右边）
+    header_right = header.mapTo(win, QPoint(header.width(), 0)).x()
+    caption_left = bar.caption.mapTo(win, QPoint(0, 0)).x()
+    assert caption_left - header_right >= T.px(_TITLE_DRAG_MIN), (header_right, caption_left)
+    assert caption_left + bar.caption.width() == win.width()
     # 当前那一签整个露着（滚过去了）
-    cur = strip.tab_button("settings")
+    cur = strip.tab_button(_MANY_TABS[-1])
     assert strip.offset() > 0
     assert cur.geometry().left() >= 0 and cur.geometry().right() <= strip.width()
     # 这排的下限只有一签宽，工作区 600 的下限不是它顶出来的；每一签宽在 56～140 之间
@@ -565,23 +579,30 @@ def test_a_chevron_zone_marks_the_clipped_side_and_clicking_it_scrolls_one_tab()
         strip.close()
 
 
-def test_the_chevron_zone_shows_up_in_the_real_header_with_eight_tabs(win) -> None:
-    """同上，但在真主窗口的顶栏上：工作区最窄时开八签，右边那块指路标压在被裁的签上面。"""
+def test_the_chevron_zone_shows_up_in_the_real_header_when_the_tabs_overflow(win) -> None:
+    """同上，但在真主窗口的标题栏上：窗口最窄时签开满，右边那块指路标压在被裁的签上面；
+    它铺的是标题栏的外壳灰（不是一块白补丁），标题栏认它是可点的（`chromeDrag="off"`）。"""
+    from ui.widgets import window_chrome as wc
+
     win.resize(win.minimumWidth(), 800)
     win.open_ai_panel(focus=False)
     _app.processEvents()
-    for key in ("orders", "format", "check", "pricing", "deliver", "kb", "settings"):
+    for key in _MANY_TABS:
         win._go(key)  # noqa: SLF001
     _app.processEvents()
     strip = _strip(win)
     assert strip.content_width() > strip.width() > 0
-    # 当前是最后一签（settings）：左边有被遮的、右边露全了
+    assert strip.backdrop_token() == "bg.chrome" and strip.hover_token() == "bg.navHover"
+    # 当前是最后一签：左边有被遮的、右边露全了
     assert strip.edge_shown("left") and not strip.edge_shown("right")
     win._go("home")  # noqa: SLF001
     _app.processEvents()
     assert not strip.edge_shown("left") and strip.edge_shown("right")
     zone = strip.edge_zone("right")
     assert zone.isVisible() and zone.geometry().right() == strip.width() - 1
+    # 标题栏里：按在指路标上是「点」不是「拖窗」
+    center = zone.mapTo(win, QPoint(zone.width() // 2, zone.height() // 2))
+    assert wc.hit_code(win, center, border=0, corner=0, maximized=True) == wc.HTCLIENT
     before = strip.offset()
     _click(zone, pos=QPoint(zone.width() // 2, zone.height() // 2))
     assert strip.offset() > before

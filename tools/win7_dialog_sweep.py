@@ -101,6 +101,63 @@ def review_dialog_case(fmt):
     return label, run
 
 
+def caption_close_case(window):
+    """壳层「标题栏关闭（有草稿）」：自绘标题栏右上角那颗关闭键（2026-09-28 真无边框）。
+
+    它等于窗口系统的 ×：有没保存的草稿时要问，问的是菜单「退出」那一扇 `ConfirmDialog`
+    （`_ask_to_exit`）。离屏上窗框走 `close()` 那条退路（`closing_from_titlebar()` 为真），
+    进的是 `closeEvent` 同一道闸门。这一条把「点关闭键 → 弹确认框 → 被 close_modals 取消 →
+    窗口留着」真走一遍：草稿用一句静态的话顶上（不建真草稿、不连库）。
+    **不许空跑**：确认框没弹出来、或者取消之后窗口照样往下关（各页 on_leave、眼睛收干净）都抛。
+    主窗口原先没显示就先显示（没显示过的窗，关闭键在真机上根本点不到），跑完藏回去、草稿那句拿掉。
+    返回 (说明, 可调对象)。
+    """
+    label = "壳层 标题栏关闭（有草稿）"
+
+    def run() -> None:
+        from PySide6.QtCore import QEvent, QObject
+        from PySide6.QtWidgets import QApplication
+
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        shown: list = []
+
+        class _Watch(QObject):
+            """确认框是在 closeEvent 里面建的，拿不到它本人——在全应用上看「有没有一扇确认框露出来」。"""
+
+            def eventFilter(self, obj, ev):                          # noqa: N802 - Qt 的名字
+                if ev.type() == QEvent.Type.Show and isinstance(obj, ConfirmDialog):
+                    shown.append(obj.windowTitle())
+                return False
+
+        app = QApplication.instance()
+        watch = _Watch()
+        was_hidden = window.isHidden()
+        window._unsaved_reasons = lambda: ["客户页有一份没保存的草稿"]    # noqa: SLF001 - 实例上顶一下
+        app.installEventFilter(watch)
+        try:
+            if was_hidden:
+                window.show()
+                app.processEvents()
+            window.title_bar().caption.close_button.click()
+            if not shown:
+                raise RuntimeError("点了标题栏的关闭键，确认框没弹出来：这一条是空跑。")
+            if window._eye_ctl._disposed:                                 # noqa: SLF001
+                raise RuntimeError("确认框取消了，窗口却照样往下关了（眼睛已经收掉）。")
+            if window.isHidden():
+                raise RuntimeError("确认框取消了，窗口却关掉了。")
+        finally:
+            app.removeEventFilter(watch)
+            try:
+                del window._unsaved_reasons                                # noqa: SLF001 - 拿掉实例上那一句
+            except AttributeError:
+                pass
+            if was_hidden:
+                window.hide()
+
+    return label, run
+
+
 def _tiny_pdf(path, text: str = "BL-503"):
     """手搓一份单页 PDF，页上印一串 `text`（给高亮去找）。xref 偏移量算准，PDFium 不用重建。"""
     from pathlib import Path
@@ -367,6 +424,8 @@ def main() -> int:
         cases.append(("对话页 删除对话（确认框）",
                       lambda: chat._delete_confirm("示例对话", 3).exec()))     # noqa: SLF001
     cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
+    # 自绘标题栏的关闭键（2026-09-28 真无边框）：有草稿时点它 = ×，弹同一扇确认框。见 `caption_close_case`
+    cases.append(caption_close_case(window))
 
     # 知识库与词典的删除确认（2026-09-24 P5 并页时从 QMessageBox 换成 ConfirmDialog）：
     # 以前那三处在这一关上一个都 exec 不到。关掉窗返回 False，什么都不删。

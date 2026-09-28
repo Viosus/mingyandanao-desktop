@@ -2,12 +2,12 @@
 
 2026-09-24 明言大脑电脑版改版，照抄得到大脑电脑版（参考图 docs/明言大脑电脑版ui设计/）：
 
-    ┌──────────┬───────────────────────────────┬──────────────────────┐
-    │ 明言大脑  │ 返回 [首页][资源][核对…]  开窗  明言AI │  （右半边 AI 栏，     │
-    │ 搜索 Ctrl K│                               │   得到2 那样；        │
-    │ 首页      │     当前页面（页面栈）            │   默认收着）          │
-    │ 资源      │                               │                      │
-    │ 明言AI    │                               │                      │
+    ┌──────────┬──────────────────────────────────────────────────────────────┐
+    │ 明言大脑  │ 返回 [首页][资源][核对…] 开窗 明言AI ··拖窗的空白·· 最小化 最大化 关闭 │ 自绘标题栏
+    │ 搜索 Ctrl K├───────────────────────────────┬──────────────────────┤
+    │ 首页      │     当前页面（页面栈）            │  （右半边 AI 栏，     │
+    │ 资源      │                               │   得到2 那样；        │
+    │ 明言AI    │                               │   默认收着）          │
     │ 文件与知识 │                               │                      │
     │  整理 核对 知识库                           │                      │
     │ 客户与拜访 │    阶段底栏（卡住 / 有下一步时才出来）                      │
@@ -21,6 +21,21 @@
 - 索引栏（客户 → 合同树、常用功能）→ Ctrl+K 快速跳转；
 - 启动即全屏对话（v0.4 第 3 条）→ 启动在首页，AI 栏收着（照得到1）；
 - 对话常驻左栏 → 明言AI 在**右半边**（得到2），或者点侧栏「明言AI」占满工作区。
+
+**真无边框**（2026-09-28 第三轮第 2 条，用户：「虽然有了无边浏览器的设计，但是“明言大脑电脑版V0.9”
+这几个字还是显示了，说明还没做到无边框。以及右上角的最小化，全屏化和关闭都用的是windows给的ui，
+而不是自己设计的」）：窗框在 `ui/widgets/window_chrome.py`（hybrid：Qt 那边无边框，Windows 那边的
+缩放边、系统菜单、贴靠、最小化动画全留着），这里只做四件事——
+- `__init__` 一开头装 `FramelessChrome`，内容列第一行是 `TitleBar`：左边是 `ContentHeader`
+  （返回 / 页签 / 开窗 / 明言AI，原先在工作区卡片顶上那一行），后面至少 `_TITLE_DRAG_MIN` 宽一段拖窗的空白，
+  最右三颗自绘的窗口键；卡片里那一行没了。**标题栏不横跨侧栏**：侧栏照旧从窗口顶上盖到底（它的布局
+  用例全靠这个），展开时盖住标题栏左边一截——同它盖住内容列左边一截是同一件事（已知取舍①）；
+- `nativeEvent` 交给窗框（`getattr` 先问一句：建窗过程中就有消息进来）；
+- 关闭键 = ×：真 Windows 上发 `SC_CLOSE`（与 Alt+F4 同一条路），离屏退回 `close()` 时
+  `closing_from_titlebar()` 为真，`closeEvent` 那道「有草稿 / 有会中断的任务 / 在上传才问」的闸门
+  两条都认。**不是**菜单「退出」那种每次都问；
+- 侧栏顶上标志那一块走客户区拖窗（`_WindowDragSurface`，不算标题栏：侧栏靠 underMouse 判展开）。
+`setWindowTitle(APP_TITLE)` 照旧设（任务栏、Alt+Tab 要它），窗里不画；**显示之后别再设**。
 
 几条不能破的约定：
 - **`_pages` 仍含 "chat"**，指向对话页本身。`main.py --selftest` 要遍历 `_pages` 逐页 `_go()`，
@@ -36,6 +51,16 @@
   不关（关了当场又重开，等于白跑）。Ctrl+Tab / Ctrl+Shift+Tab 只在主窗口里的签之间轮
   （开在窗里的跳过，同关签落邻居那条），焦点在页内 QTabWidget 里时把键让给它。
   不持久化：每次启动只有首页那一签。
+- **按住页签拖、工作区左右分屏**（2026-09-28 第三轮第 1 条，用户：「虽然有了标签页，但是没法拖拽标签页
+  进行左右分页或者客户端多开」）：状态与动作全在 `activity/split_controller.py`，这里只留转调。
+  外层分栏**仍是两格** [工作区 | AI 栏]；分屏嵌在工作区里（`_panes` = [`_stack` | `_side_pane`]，
+  副格没用时藏着）。**主格永远是 `_stack`**，`current_page_key()` 的意思不变；分屏时另有
+  `active_page_key()`（活动那一格：焦点落进哪格、点了哪格的签、放下去那一下）与 `visible_page_keys()`。
+  侧栏高亮、「开窗」、Ctrl+W、返回、Ctrl+Tab 的起点跟活动格；侧栏、Ctrl+K、AI 跳页一律落主格。
+  不在栈里的页（单独窗口、副格）一律经 `_off_stack` 跳过（落脚页、返回、关签落邻居）。
+  拖出主窗口外松手 = `open_in_window(key, at=全局点)`；单独窗口标题栏上那一枚签拖回页签条或半边 = 收回来。
+  打开 AI 栏放不下两格就先取消分屏、留下活动那一格（`_apply_cells` → `fit_work`），不自动恢复；
+  分屏开着时主窗口下限抬到放得下两格（`_sync_min_width`）。进门 / 离开那张表在 split_controller 文件头。
 - **分栏两格判「开没开」一律看 `isHidden()`**，不看宽度、更不看 `sizes()[0]`：窗口还没 show 的时候
   （自检、离屏测试）宽度全是 0，判宽度等于没判；收起 = `hide()`，不留一根孤零零的分隔条。
 - **阶段状态只读**：`_refresh_stages()` 每次都重新从库里算（`bll.workflow.stages`），界面上任何
@@ -73,7 +98,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QThread, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -100,6 +125,7 @@ from activity.meetings_activity import MeetingsActivity
 from activity.orders_activity import OrdersActivity
 from activity.pricing_activity import PricingActivity
 from activity.settings_activity import SettingsActivity
+from activity.split_controller import SplitController
 from bll.version import AI_NAME, APP_NAME, APP_TITLE
 from bll.widgets.theme import T
 from ui.widgets.content_header import ContentHeader
@@ -107,6 +133,7 @@ from ui.widgets.footer_bar import FooterBar
 from ui.widgets.sidebar import TIMING_DEFAULT as SIDEBAR_TIMING_DEFAULT
 from ui.widgets.sidebar import Sidebar
 from ui.widgets.stage_footer import StageFooter
+from ui.widgets.window_chrome import FramelessChrome, TitleBar
 
 #: 对话（右半边 AI 栏）的最小宽度。低于它消息列没法读。
 _CHAT_MIN_W = 320
@@ -116,6 +143,9 @@ _CHAT_MIN_W = 320
 _WORK_MIN_W = 600
 #: 面板之间那条缝（得到2 里内容与 AI 栏之间那条 8px 的外壳灰）
 _PANEL_GAP = 8
+#: 标题栏里页签那一截后面，至少留多宽一段拖窗的空白（窗口再窄，也总有一块按得住拖得动的地方；
+#: 页签排先缩、先滚，这一段不让）
+_TITLE_DRAG_MIN = 48
 #: 打开 AI 栏时它占几成——**五五分**（v0.4.1 用户拍板，得到2 也是半屏）
 _CHAT_PANEL_RATIO = 0.5
 #: 侧栏鼠标展开 / 收起的三个时长（ui.yaml `sidebar:` 那一段，2026-09-27 起）。缺省与
@@ -189,6 +219,80 @@ class _BlobSweepWorker(QThread):
             self.done.emit(0, 0, "", "")
 
 
+class _WindowDragSurface(QObject):
+    """侧栏顶上那一块（标志、「明言大脑」几个字、它们上下左右的留白）：按住拖得动整扇窗、双击最大化 / 还原。
+
+    **不回 HTCAPTION**（调研 r3_survey_frameless 第 2 节）：侧栏靠 `underMouse()` 判「鼠标还在栏上」，
+    那一块要是算成标题栏，Windows 就把它当非客户区、Qt 发一个 Leave，侧栏在光标底下自己收起来。
+    所以这里走客户区那条路：左键按下记位置，挪够起拖距离就交给窗框 `start_move()`（系统自己的挪窗
+    循环，贴靠照旧）；双击交给 `toggle_maximize()`。装在控件上的事件过滤器，不是应用级的。
+    `watch(widget, zone=)`：`zone(widget, 本地点)` 回真才算这一块（侧栏本身只认搜索框以上那一截）。
+    """
+
+    def __init__(self, window: QWidget, chrome: FramelessChrome) -> None:
+        super().__init__(window)
+        self._chrome = chrome
+        #: 按下那一刻的全局坐标（没按着为 None）
+        self._press: QPoint | None = None
+        self._zones: dict = {}
+
+    def watch(self, widget: QWidget | None, zone=None) -> None:
+        if widget is None:
+            return
+        self._zones[widget] = zone
+        widget.installEventFilter(self)
+
+    def armed(self) -> bool:
+        return self._press is not None
+
+    def _in_zone(self, obj, event) -> bool:
+        if obj not in self._zones:
+            return False
+        zone = self._zones[obj]
+        if zone is None:
+            return True
+        try:
+            return bool(zone(obj, event.position().toPoint()))
+        except Exception:  # noqa: BLE001 - 判不出来就当不在这一块（照常交给控件）
+            return False
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt 的名字
+        try:
+            kind = event.type()
+            if kind == QEvent.Type.MouseButtonDblClick:
+                if event.button() == Qt.MouseButton.LeftButton and self._in_zone(obj, event):
+                    self._press = None
+                    self._chrome.toggle_maximize()
+                    return True
+                return False
+            if kind == QEvent.Type.MouseButtonPress:
+                if event.button() == Qt.MouseButton.LeftButton and self._in_zone(obj, event):
+                    self._press = event.globalPosition().toPoint()
+                    return True
+                return False
+            if self._press is None:
+                return False
+            if kind == QEvent.Type.MouseMove:
+                try:
+                    held = bool(event.buttons() & Qt.MouseButton.LeftButton)
+                except TypeError:                # 两个绑定上按位与的写法不一样（同 tab_strip._left_held）
+                    held = event.buttons() == Qt.MouseButton.LeftButton
+                if not held:
+                    self._press = None           # 松手没送到（系统的挪窗循环吃掉了）：收掉
+                    return False
+                moved = event.globalPosition().toPoint() - self._press
+                if moved.manhattanLength() >= QApplication.startDragDistance():
+                    self._press = None
+                    self._chrome.start_move()
+                return True
+            if kind == QEvent.Type.MouseButtonRelease:
+                self._press = None
+                return True
+        except Exception:  # noqa: BLE001 - 过滤器里抛了，那个控件的每个事件都跟着坏
+            self._press = None
+        return False
+
+
 class MainWindow(QMainWindow):
     #: 测试时置 False：快速跳转那扇窗只建不弹（同各页的口径，模态会把离屏测试卡死）
     _exec_dialogs = True
@@ -202,10 +306,12 @@ class MainWindow(QMainWindow):
         from activity import brain_tasks
 
         brain_tasks.end_quit()
+        # 任务栏、Alt+Tab、缩略图上的名字——窗口里**不再画它**（2026-09-28 真无边框，见文件头）。
+        # 只在这里设一次：显示之后再设，没开桌面合成时会把经典标题栏重画一遍（window_chrome 文件头）
         self.setWindowTitle(APP_TITLE)
         self.resize(T.px(1440), T.px(900))
-        # 窗口下限：图标轨 + 工作区 600 + AI 栏 320 + 两条缝，再窄就两边都摆不下
-        self.setMinimumWidth(T.sider_width + T.px(_WORK_MIN_W + _CHAT_MIN_W + 2 * _PANEL_GAP))
+        # 窗口下限：图标轨 + 工作区 600 + AI 栏 320 + 两条缝，再窄就两边都摆不下（分屏时另算，见 `_sync_min_width`）
+        self._sync_min_width()
 
         central = QWidget()
         central.setObjectName("shellRoot")
@@ -214,6 +320,14 @@ class MainWindow(QMainWindow):
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+
+        # ---- 自绘标题栏 + 窗框（2026-09-28 第三轮第 2 条「真无边框」，见文件头） ----
+        # 窗框在原生窗口建出来之前装上：构造时就给窗加 FramelessWindowHint（这时加不会闪），
+        # 原生窗口一建（WinIdChange）就把 Windows 那几位样式补回来。三颗键缺省接到窗框的
+        # 最小化 / 最大化-还原 / 关闭；关闭走 SC_CLOSE，进的是下面 closeEvent 同一道闸门。
+        # 1px 窗边（Win10 / Win7 不最大化时）画在 #shellRoot 上
+        self._title_bar = TitleBar()
+        self._chrome = FramelessChrome(self, self._title_bar.caption, border_widget=central)
 
         # ---- 对话页（右半边 AI 栏 / 占满工作区的明言AI 页，同一个对象） ----
         self._chat = ChatActivity()
@@ -276,13 +390,29 @@ class MainWindow(QMainWindow):
         self._sidebar.search_requested.connect(self.open_switcher)
         self._sidebar.account_requested.connect(self._on_account_action)
         self._sidebar.width_changed.connect(self._place_sidebar)
+        # 侧栏顶上标志那一块：按住拖窗、双击最大化 / 还原（走客户区，不算标题栏——见 `_WindowDragSurface`）
+        self._drag_surface = _WindowDragSurface(self, self._chrome)
+        self._drag_surface.watch(getattr(self._sidebar, "_logo", None))
+        self._drag_surface.watch(getattr(self._sidebar, "_wordmark", None))
+        self._drag_surface.watch(self._sidebar, self._above_sidebar_search)
 
-        # ---- 内容列：分栏 [工作区 | AI 栏] + 底部细状态条 ----
+        # ---- 内容列：自绘标题栏 + 正文（分栏 [工作区 | AI 栏] + 底部细状态条） ----
+        # 标题栏是内容列的第一行（不横跨侧栏：侧栏照旧从窗口顶上盖到底，展开时盖住标题栏左边一截，
+        # 同它盖住内容列左边一截是一回事）；它下面的正文右边留 8px 的缝（原先是内容列的右边距，
+        # 挪到这一层：三颗窗口键要贴着窗口最右边，关闭键在最大化时就是右上角那一个像素）
         column = QWidget()
         column.setObjectName("contentColumn")
         col = QVBoxLayout(column)
-        col.setContentsMargins(0, T.px(_PANEL_GAP), T.px(_PANEL_GAP), 0)
+        col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
+        col.addWidget(self._title_bar)
+        body = QWidget()
+        body.setObjectName("contentBody")
+        body_col = QVBoxLayout(body)
+        body_col.setContentsMargins(0, 0, T.px(_PANEL_GAP), 0)
+        body_col.setSpacing(0)
+        #: 分屏时主窗口下限要按正文右边这条缝的真实宽度算（`_sync_min_width`）
+        self._body_col = body_col
 
         self._split = QSplitter(Qt.Orientation.Horizontal)
         self._split.setChildrenCollapsible(False)
@@ -294,16 +424,25 @@ class MainWindow(QMainWindow):
         work_col = QVBoxLayout(self._work_cell)
         work_col.setContentsMargins(0, 0, 0, 0)
         work_col.setSpacing(0)
+        # 返回 / 页签 / 开窗 / 明言AI 那一条在标题栏里，不在卡片里（照得到1 与 Chrome：页签摆在标题栏那一行）。
+        # 它只拿自己要的那么宽，后面接一段至少 `_TITLE_DRAG_MIN` 宽的拖窗空白，再往右是三颗窗口键
         self._content_header = ContentHeader()
         self._content_header.back_requested.connect(self._on_back)
         self._content_header.window_requested.connect(self._open_current_in_window)
         self._content_header.chat_toggled.connect(self._on_chat_toggled)
         self._content_header.tab_strip().activated.connect(self._on_tab_activated)
         self._content_header.tab_strip().close_requested.connect(self._on_tab_close)
-        work_col.addWidget(self._content_header)
+        self._title_bar.add_left(self._content_header)
+        self._title_bar.left_layout().addSpacing(T.px(_TITLE_DRAG_MIN))
         self._stack = QStackedWidget()
         self._stack.setMinimumWidth(_WORK_MIN_W)
-        work_col.addWidget(self._stack, stretch=1)
+        # 工作区里是一对 [主格 | 副格]（2026-09-28 第三轮第 1 条「拖页签左右分屏」）：主格永远是页面栈，
+        # 副格没分屏时藏着——外层分栏仍是两格 [工作区 | AI 栏]。状态、拖、右键菜单全在 SplitController
+        self._split_ctl = SplitController(self, self._stack, self._work_cell)
+        self._panes = self._split_ctl.panes
+        self._side_pane = self._split_ctl.side_pane
+        work_col.addWidget(self._panes, stretch=1)
+        self._split_ctl.watch_strip(self._content_header.tab_strip(), "main")
         self._stage_footer = StageFooter()
         self._stage_footer.navigate.connect(self._on_page_navigate)
         self._stage_footer.ask_ai.connect(self._ask_ai)
@@ -313,11 +452,12 @@ class MainWindow(QMainWindow):
         self._split.addWidget(self._chat_holder)
         self._split.setStretchFactor(0, 1)
         self._split.setStretchFactor(1, 0)
-        col.addWidget(self._split, stretch=1)
+        body_col.addWidget(self._split, stretch=1)
 
         self._footer = FooterBar()
         self._footer.stats_clicked.connect(self._on_footer_stats_clicked)
-        col.addWidget(self._footer)
+        body_col.addWidget(self._footer)
+        col.addWidget(body, stretch=1)
         root.addWidget(column, stretch=1)
 
         for key, page in self._pages.items():
@@ -457,6 +597,106 @@ class MainWindow(QMainWindow):
     def chat_width(self) -> int:
         return 0 if self._chat_holder.isHidden() else self._split.sizes()[1]
 
+    def _sync_min_width(self) -> None:
+        """主窗口下限。没分屏 = 图标轨 + 工作区 600 + AI 栏 320 + 两条缝（按字号放大）。
+
+        分屏开着 = **正好是 `SplitController.can_put` 放行的那个宽**：图标轨 + 两格（`need()`：两格的下限 +
+        中间那道分隔条）+ 正文右边那条缝 + 窗边；AI 栏同时开着再加 AI 栏的下限与它那道分隔条。
+        两边必须是同一组数（2026-09-28 复核）：原先这里按字号放大、`can_put` 看的是两格没放大的 600，
+        字号「大」（1.15）时 1366 宽的窗口放行了分屏、下限却跳到 1491，窗口被撑出屏幕、右上角的关闭键
+        够不着；字号「小」（0.9）时反过来，缩到下限两格只剩 544，又是 2026-09-16 那次互相压住。
+        放不下两格时 Qt 会悄悄违反每格的下限（见 split_controller 文件头），所以这道下限不能少。
+        取不到比没分屏时的下限小（字号很大时没分屏那一档本来就更宽）。
+
+        取消分屏就放回去。建窗口、分屏开关、AI 栏开关（`_apply_cells`）、换字号时各调一次。"""
+        base = T.sider_width + T.px(_WORK_MIN_W + _CHAT_MIN_W + 2 * _PANEL_GAP)
+        ctl = getattr(self, "_split_ctl", None)
+        if ctl is None or not ctl.is_split():
+            self.setMinimumWidth(base)
+            return
+        body = getattr(self, "_body_col", None)
+        body_gap = body.contentsMargins().right() if body is not None else T.px(_PANEL_GAP)
+        # Win10 / Win7 不最大化时窗框给 central 加的那 1px 窗边（window_chrome），两边各一
+        central = self.centralWidget()
+        frame = 0
+        if central is not None:
+            m = central.contentsMargins()
+            frame = m.left() + m.right()
+        want = T.sider_width + frame + body_gap + ctl.need()
+        if self.is_chat_open() and self.is_workspace_open():
+            # AI 栏开着还留着分屏（窗口够宽，`fit_work` 放过了）：再加 AI 栏的下限与它那道分隔条——
+            # 不加的话把窗口缩到下限，两格又被挤到 600 以下
+            want += self._chat.minimumWidth() + self._split.handleWidth()
+        self.setMinimumWidth(max(base, want))
+
+    # ------------------------------------------------------------ 分屏（工作区里的 [主格 | 副格]）
+    #
+    # 2026-09-28 第三轮第 1 条（用户：「虽然有了标签页，但是没法拖拽标签页进行左右分页或者客户端多开」）。
+    # 状态与动作全在 `activity/split_controller.py`，这里只留一行转调——测试、自检、眼睛按这几个名字找。
+
+    def is_split(self) -> bool:
+        return self._split_ctl.is_split()
+
+    def split_page_key(self) -> str:
+        """副格里是哪一页（没分屏给空串）。"""
+        return self._split_ctl.split_key()
+
+    def split_side(self) -> str:
+        """副格在哪一边（left / right；没分屏给空串）。"""
+        return self._split_ctl.split_side()
+
+    def active_page_key(self) -> str:
+        """人此刻在用的那一页：分屏时是活动的那一格（焦点在哪格、点了哪格的签），否则同 `current_page_key`。"""
+        ctl = getattr(self, "_split_ctl", None)
+        return ctl.active_key() if ctl is not None else self.current_page_key()
+
+    def visible_page_keys(self) -> list:
+        """此刻摆在工作区里的一两页（从左到右）；明言AI 占满工作区时是空的。"""
+        ctl = getattr(self, "_split_ctl", None)
+        if ctl is not None:
+            return ctl.visible_keys()
+        key = self.current_page_key()
+        return [key] if key and self.is_workspace_open() else []
+
+    def _off_stack(self, key: str) -> bool:
+        """这一页不在页面栈里（开在单独窗口、或者在副格）：切栈、返回、落邻居都跳过它。"""
+        ctl = getattr(self, "_split_ctl", None)
+        if ctl is not None:
+            return ctl.off_stack(key)
+        return key in self._windows
+
+    def tab_drop_zone(self, key: str, global_pos):
+        """某一签拖到全局点 `global_pos` 上松手算什么（`split_controller.DropZone`）。"""
+        return self._split_ctl.zone(key, global_pos)
+
+    def drop_tab(self, key: str, global_pos) -> str:
+        """某一签在全局点 `global_pos` 上松手（同真拖那一下）。回做了哪一种，什么都没做给空串。"""
+        return self._split_ctl.drop(key, global_pos)
+
+    def split_with(self, key: str, side: str) -> bool:
+        """把 `key` 那一页摆进工作区的 `side`（left / right）那一半。放不下回 False。"""
+        return self._split_ctl.put(key, side)
+
+    def unsplit(self, keep: str = "active") -> bool:
+        """取消分屏（`keep` = primary / split / active：留哪一格在眼前）。"""
+        return self._split_ctl.unsplit(keep)
+
+    def redock(self, key: str, side: str | None = None, index: int | None = None) -> bool:
+        """把开在单独窗口里的那一页收回主窗口（`side` 给了摆进那一半，没给回主格当前）。"""
+        return self._split_ctl.redock(key, side, index)
+
+    def move_tab(self, key: str, index: int) -> None:
+        self._split_ctl.move_tab(key, index)
+
+    def show_tab_menu(self, key: str = "home", pos=None) -> None:
+        """页签右键菜单（在左边分屏 / 在右边分屏 / 取消分屏 / 开到单独的窗口 / 关掉这个页签）。
+        自检与 Win7 排查从这里真 exec（`main.selftest_menu_targets`）。"""
+        self._split_ctl.show_tab_menu(key, pos)
+
+    def _active_page(self):
+        """活动那一格里的页面控件。"""
+        return self._pages.get(self.active_page_key())
+
     def _split_total(self) -> int:
         """两格能分的总宽。只露着一格时那条缝（handle）是藏着的、`sizes()` 里含着它那 8px：
         两格一起露出来它就占回去，所以要先刨掉——不刨的话五五分会差 8px（Qt 把凑不够的都从
@@ -471,10 +711,19 @@ class MainWindow(QMainWindow):
         return max(total, 1)
 
     def _apply_cells(self, *, work: int | None, chat: int | None) -> None:
-        """摆两格：None = 藏起来。**先 show 再 setSizes**（藏着的格子 setSizes 白写）。"""
+        """摆两格：None = 藏起来。**先 show 再 setSizes**（藏着的格子 setSizes 白写）。
+
+        工作区里分着屏、要摆的宽又放不下两格（打开 AI 栏五五分）：**先取消分屏**，留下人此刻在用的
+        那一格（`SplitController.fit_work`，不自动恢复）——不取消的话 Qt 会悄悄把两格挤到下限以下
+        （调研实测 512 / 506），五五分也跟着歪成 [1032, 320]。"""
+        ctl = getattr(self, "_split_ctl", None)
+        if ctl is not None:
+            ctl.fit_work(work)
         self._work_cell.setVisible(work is not None)
         self._chat_holder.setVisible(chat is not None)
         self._split.setSizes([max(0, int(work or 0)), max(0, int(chat or 0))])
+        # AI 栏开关改了分屏时要的宽（宽窗口上开 AI 栏分屏留着，下限得把 AI 栏算进去）
+        self._sync_min_width()
         self._sync_chrome_state()
 
     def open_ai_panel(self, *, focus: bool = True) -> str:
@@ -545,14 +794,21 @@ class MainWindow(QMainWindow):
         """分栏变了之后：对话页的面板头、内容区的开关、侧栏的高亮跟着对上。"""
         if self.chat_mode() != "dock":
             self._chat.set_host_mode("page" if self.is_chat_page() else "panel")
-        self._content_header.set_chat_open(self.is_chat_open() and self.is_workspace_open())
+        # 2026-09-28 起这一条在标题栏里、明言AI 占满工作区时也看得见：那时明言AI 是开着的，
+        # 开关要按着（点它 = 收起、回到底下那一页），不然一颗显示「没开」的键按下去反而把明言AI 收掉
+        self._content_header.set_chat_open(self.is_chat_open())
         # 明言AI 页占满时「返回」= 把底下那一页露出来（go_back 的第一条），没有历史也回得去；
         # 当前页有里面那一层可回（文件夹里、编辑区里、详情里）时也亮——那一下由页面自己接（`_on_back`）
+        # 分屏时副格是活动格：历史只管主格（`_on_back`），这时候亮不亮只看副格那一页自己有没有里面那一层
+        ctl = getattr(self, "_split_ctl", None)
+        history_counts = not (ctl is not None and ctl.split_active())
         self._content_header.set_back_enabled(
-            (bool(self._history) or self.is_chat_page() or self._page_handles_back())
+            ((bool(self._history) and history_counts) or self.is_chat_page() or self._page_handles_back())
             if hasattr(self, "_history") else False)
-        key = self.current_page_key()
-        self._content_header.set_window_allowed(bool(key) and key != "chat",
+        # 分屏时「开窗」、侧栏高亮、Ctrl+W 都跟着活动的那一格（`active_page_key`），没分屏时就是栈当前那一页
+        key = self.active_page_key()
+        # 明言AI 占满工作区时眼前这一页是明言AI，不是栈里压着的那一页：「开窗」对它没有意义
+        self._content_header.set_window_allowed(bool(key) and key != "chat" and not self.is_chat_page(),
                                                 "明言AI 不单独开窗")
         self._sidebar.set_current("chat" if self.is_chat_page() else key)
         self._sync_tabs()
@@ -615,6 +871,17 @@ class MainWindow(QMainWindow):
                     return said
             return f"「{title}」正开在单独的窗口里，已经把那扇窗提到前面"
 
+        # 这一页正摆在分屏的副格里：把工作区露出来、那一格当活动格，**别去动页面栈**（它不在栈里）。
+        # 同单独窗口那条：只有带着参数时才补一次 on_enter（它一直露着，没参数再进一次就是白取一遍数）
+        if key == self._split_ctl.split_key():
+            self.show_workspace()
+            self._split_ctl.activate("split")
+            if params and hasattr(page, "on_enter"):
+                said = page.on_enter(params)
+                if isinstance(said, str) and said:
+                    return said
+            return f"已打开「{getattr(page, 'page_title', key) or key}」页"
+
         if key == "chat":
             self.show_chat_page(focus=True)
             if params:
@@ -651,16 +918,20 @@ class MainWindow(QMainWindow):
 
     def _open_current_in_window(self) -> None:
         """内容区顶上那颗「开窗」键：把**现在这一页**开到单独的窗口。"""
-        key = "chat" if self.is_chat_page() else self.current_page_key()
+        key = "chat" if self.is_chat_page() else self.active_page_key()
         said = self.open_in_window(key) if key else "现在没有可以单独开窗的页面。"
         self._footer.set_status(said)
 
-    def open_in_window(self, key: str) -> str:
+    def open_in_window(self, key: str, at=None) -> str:
         """把某一页拎到单独的窗口里。返回一句中文结果。
 
         **是把同一个页面控件搬过去，不是新建一份**——新建就会有两份状态（当前单、
         左框里放着的文件、识别出来的表），对不上是迟早的事。所以从栈里摘出来换个爹，
         关窗时原样放回去。
+
+        `at`（全局点）= 把页签拖出主窗口外松手的那一点（2026-09-28 第三轮第 1 条）：新窗摆在那儿、
+        光标落在它标题栏那枚页签上，钳进那块屏的可用区（`split_controller.tear_off_position`）。
+        分屏时拎走的是两格里露着的一页：另一页留在主格当前、分屏收掉，**谁都不调进门**（两页一直露着）。
         """
         page = self._pages.get(key)
         if page is None:
@@ -683,22 +954,30 @@ class MainWindow(QMainWindow):
         # （资源页那样看着像个空台账）。所以先把栈静悄悄停到落脚页上再摘，摘完走一遍 `_go`：
         # 当前页已经是它，不压历史、不调谁的 on_leave，只做 on_enter、还浮层、对侧栏这几步。
         landing = ""
-        #: 这一页摘出来之前是不是栈的当前页——不是的话它此刻多半「没进门」（从没进过、或者人早切走了、
-        #: on_leave 过了），搬进窗里之后要补一次 on_enter（下面 C37）
+        #: 这一页摘出来之前是不是露在人眼前（栈的当前页，或者分屏的副格）——不是的话它此刻多半「没进门」
+        #: （从没进过、或者人早切走了、on_leave 过了），搬进窗里之后要补一次 on_enter（下面 C37）；
+        #: 是的话它进过门、一直露着（换个窗而已），再进一次就是白取一遍数
         was_current = self._stack.currentWidget() is page
-        if was_current:
+        if self._split_ctl.detach(key):
+            # 分屏里露着的一页：另一页留在主格当前、分屏收掉（split_controller.detach），不用落脚页
+            was_current = True
+        elif was_current:
             landing = self._landing_page(key)
             if landing:
                 self._stack.setCurrentWidget(self._pages[landing])
         if self._stack.indexOf(page) >= 0:
             self._stack.removeWidget(page)
-        win = PageWindow(key, page, f"{APP_NAME} · {title}", self._return_page)
+        # 任务栏上叫「明言大脑电脑版 · 资源」；窗里自绘的标题栏左边是这一页那一枚页签（能拖回主窗口）
+        win = PageWindow(key, page, f"{APP_NAME} · {title}", self._return_page, label=title)
         self._windows[key] = win
+        self._split_ctl.watch_strip(win.tab_strip(), "window")
         # 从没切到过的页（侧栏右键「开到单独的窗口」）也得有一签：那扇窗在顶栏上要有影子，
         # 关窗放回栈里之后人也得有地方点到它。已经有签的只换样子（`_sync_tabs` 里的 state="window"）
         if key not in self._open_tabs:
             self._open_tabs.append(key)
         win.resize(max(self.width() - T.px(120), T.px(900)), max(self.height() - T.px(80), T.px(600)))
+        if at is not None:
+            self._split_ctl.place_torn_off(win, QPoint(at))
         win.show()
         win.raise_()
         if landing:
@@ -723,7 +1002,7 @@ class MainWindow(QMainWindow):
         """某一页被拎进单独窗口之后，主窗口落在哪一页：首页，首页自己被拎走了就资源页，
         都不在就栈里随便哪一页（明言AI 不在栈里，不算）。"""
         for cand in (self._start_page, "orders", *self._pages):
-            if cand in ("chat", leaving) or cand in self._windows:
+            if cand in ("chat", leaving) or self._off_stack(cand):
                 continue
             page = self._pages.get(cand)
             if page is not None and self._stack.indexOf(page) >= 0:
@@ -815,7 +1094,7 @@ class MainWindow(QMainWindow):
             key, params = self._history.pop()
             # 「回到」眼前这一页不算回去（某一页被拎进单独窗口、主窗口落回它之前那一页时，
             # 历史末尾就是眼前这一页），跳过它接着往前找
-            if (key and key in self._pages and key != "chat" and key not in self._windows
+            if (key and key in self._pages and key != "chat" and not self._off_stack(key)
                     and key != here):
                 # 直接切，不再压历史（否则会在两页之间来回弹）
                 self._switch_stack(key, params, record=False)
@@ -823,8 +1102,12 @@ class MainWindow(QMainWindow):
         self._sync_chrome_state()
         return False
 
-    def _switch_stack(self, key: str, params: dict | None, *, record: bool):
+    def _switch_stack(self, key: str, params: dict | None, *, record: bool, enter: bool = True):
         """把页面栈切到 `key` 那一页——`_go` 的第 4、6、7、8 步，**`_go` 与 `go_back` 共用这一份**。
+
+        `enter=False`（2026-09-28 分屏）：这一页此刻本来就露着（从单独窗口拖回主格、从副格升上来），
+        换个位置而已，不再进一次门；页面这时可能还不在栈里（刚从单独窗口摘下来），先放进去。
+        切完主格就是活动格（侧栏、Ctrl+K、AI、返回都落在主格）。
 
         2026-09-24 对抗式复核 #13：`go_back` 原先自己抄了一份切栈，漏了两步——
         ① 这一页的控件正被眼睛浮层借着时先还回来（漏了就落在一页缺了几块的页面上）；
@@ -834,6 +1117,14 @@ class MainWindow(QMainWindow):
         （`go_back` 不压，否则会在两页之间来回弹）。返回那一页 `on_enter` 的话（没有就 None）。
         """
         page = self._pages[key]
+        if key and key == self._split_ctl.split_key():
+            # 副格那一页不在栈里：「切到它」就是把那一格当活动格（调用方本该先认出来，这里兜一道，
+            # 别把它从副格里硬拽进栈、留下一个空着的副格）
+            self.show_workspace()
+            self._split_ctl.activate("split")
+            if enter and params and hasattr(page, "on_enter"):
+                return page.on_enter(params)
+            return None
         # 这一页的控件正被小浮层借着：先还回去（`_go` 在第 2 步已经还过，再调一次是空操作）
         self._return_dock_for(key)
         # 从明言AI 页去任何工作页：先把工作区露出来，否则页面切了人却看不见
@@ -842,6 +1133,8 @@ class MainWindow(QMainWindow):
         # ——浮窗收起时不许再把他刚切过去的这一页盖住（不借的时候离开明言AI 页也是收起对话）
         if self._chat_docked_mode == "page":
             self._chat_docked_mode = "closed"
+        if self._stack.indexOf(page) < 0:
+            self._stack.addWidget(page)
         current = self._stack.currentWidget()
         if current is not None and current is not page:
             if record:
@@ -851,12 +1144,13 @@ class MainWindow(QMainWindow):
                 current.on_leave()
 
         self._stack.setCurrentWidget(page)
+        self._split_ctl.on_primary_switched()
         # 一页一签：第一次切到这一页就给它一签（明言AI 不在栈里，走不到这儿）
         if key != "chat" and key not in self._open_tabs:
             self._open_tabs.append(key)
         self._sync_chrome_state()
 
-        if hasattr(page, "on_enter"):
+        if enter and hasattr(page, "on_enter"):
             # 参数只由 on_enter 消化一次；这里绝不再调 apply_params
             # （2026-08-28：两处各调一次，有副作用的动作会执行两遍）
             return page.on_enter(params)
@@ -867,7 +1161,8 @@ class MainWindow(QMainWindow):
         明言AI 页占满时不算——那一下先把工作区露出来（`go_back` 第一条），页里那一层排在后面。"""
         if self.is_chat_page():
             return False
-        can = getattr(self._stack.currentWidget(), "can_handle_back", None)
+        # 分屏时问活动的那一格（副格活着就问副格那一页）
+        can = getattr(self._active_page(), "can_handle_back", None)
         return bool(callable(can) and can())
 
     def _on_back(self) -> None:
@@ -879,9 +1174,13 @@ class MainWindow(QMainWindow):
         报警文字整个盖掉（2026-09-15 查底栏时发现）。
         """
         if not self.is_chat_page():
-            handle = getattr(self._stack.currentWidget(), "handle_back", None)
+            handle = getattr(self._active_page(), "handle_back", None)
             if callable(handle) and handle():
                 self._sync_chrome_state()
+                return
+            if self._split_ctl.split_active():
+                # 跳转历史只管主格：副格活着、它自己又没有里面那一层可回，就没有可返回的
+                self._footer.notice("没有可返回的上一页")
                 return
         if not self.go_back():
             self._footer.notice("没有可返回的上一页")
@@ -915,12 +1214,32 @@ class MainWindow(QMainWindow):
             items.append((key, title, tip))
         strip = header.tab_strip()
         strip.set_tabs(items)
-        strip.set_current(self.current_page_key())
+        # 明言AI 占满工作区时没有哪一签是眼前这一页（它不进这排；这一排在标题栏里、那时也看得见）。
+        # 分屏时两格那两签都铺底、底边那道强调色给活动那一格，副格那一签多一枚分屏小标
+        chat_page = self.is_chat_page()
+        ctl = getattr(self, "_split_ctl", None)
+        split_key = ctl.split_key() if ctl is not None else ""
+        strip.set_current("" if chat_page else self.active_page_key())
+        strip.set_visible_keys(self.visible_page_keys() if split_key and not chat_page else [])
         for key in tabs:
-            strip.set_tab_state(key, "window" if key in self._windows else "")
+            state = "window" if key in self._windows else ("split" if key == split_key else "")
+            strip.set_tab_state(key, state)
 
     def _on_tab_activated(self, key: str) -> None:
-        """人点了某一签：同侧栏点那一项（开在单独窗口里的就把那扇窗提到前面）。"""
+        """人点了某一签：同侧栏点那一项（开在单独窗口里的就把那扇窗提到前面）。
+        分屏时点两格里的一签 = 那一格当活动格（不再进一次门）。"""
+        self._activate_tab(key)
+
+    def _activate_tab(self, key: str) -> None:
+        """点签 / Ctrl+Tab 轮到某一签：分屏时两格里露着的那两页只换活动格，别的页照常 `_go`。"""
+        ctl = self._split_ctl
+        if ctl.is_split() and self.is_workspace_open():
+            if key == ctl.split_key():
+                ctl.activate("split")
+                return
+            if key == self.current_page_key():
+                ctl.activate("primary")
+                return
         self._go(key)
 
     def _on_tab_close(self, key: str) -> None:
@@ -933,10 +1252,10 @@ class MainWindow(QMainWindow):
         （它的页面不在栈里，切不过去）。都没有给空串。"""
         tabs = self._open_tabs
         for i in range(idx, len(tabs)):
-            if tabs[i] not in self._windows:
+            if not self._off_stack(tabs[i]):
                 return tabs[i]
         for i in range(idx - 1, -1, -1):
-            if tabs[i] not in self._windows:
+            if not self._off_stack(tabs[i]):
                 return tabs[i]
         return ""
 
@@ -965,6 +1284,18 @@ class MainWindow(QMainWindow):
         if key in self._windows:
             self._sync_tabs()
             return f"「{title}」的页签关掉了；它还开在单独的窗口里，那扇窗没动"
+        ctl = self._split_ctl
+        if ctl.is_split() and key == ctl.split_key():
+            # 副格那一签：取消分屏，那一页回栈里藏着（on_leave），主格不动
+            ctl.unsplit("primary")
+            self._sync_tabs()
+            return f"已关掉「{title}」页签"
+        if ctl.is_split() and key == self.current_page_key():
+            # 分屏时关主格那一签：副格那一页升到主格（它一直露着，不再进门），不去落邻居
+            ctl.unsplit("split", record=False)
+            self._history[:] = [(k, p) for (k, p) in self._history if k != key]
+            self._sync_tabs()
+            return f"已关掉「{title}」页签"
         if self.current_page_key() == key:
             target = self._tab_neighbour(idx)
             if target:
@@ -986,7 +1317,8 @@ class MainWindow(QMainWindow):
         if self.is_chat_page():
             self._footer.notice(f"{AI_NAME} 页不是页签，没有可关的页签")
             return
-        key = self.current_page_key()
+        # 分屏时关的是活动那一格的签
+        key = self.active_page_key()
         if key not in self._open_tabs:
             self._footer.notice("没有可关的页签")
             return
@@ -1030,13 +1362,14 @@ class MainWindow(QMainWindow):
         if len(tabs) < 2:
             self._footer.notice("只开着一个页签，没有别的可切")
             return
-        cur = self.current_page_key()
+        # 分屏时从活动那一格那一签起轮；轮到另一格那一签就只换活动格（`_activate_tab`）
+        cur = self.active_page_key()
         i = tabs.index(cur) if cur in tabs else (-1 if step > 0 else 0)
         n = len(tabs)
         for k in range(1, n + 1):
             cand = tabs[(i + int(step) * k) % n]
             if cand != cur and cand not in self._windows:
-                self._go(cand)
+                self._activate_tab(cand)
                 return
         self._footer.notice("其余页签都开在单独的窗口里")
 
@@ -1209,13 +1542,24 @@ class MainWindow(QMainWindow):
 
     def _place_sidebar(self, *_args) -> None:
         """把侧栏摆在 central 的左上角、盖在最上面：宽是它自己的（图标轨 / 展开 / 动画途中），
-        高是整个 central。resize、第一次露面、侧栏每一帧宽度变化都走这里。"""
+        高是整个 central。resize、第一次露面、侧栏每一帧宽度变化、窗口状态变化都走这里。
+
+        按 central 的**内容矩形**摆（2026-09-28）：Win10 / Win7 不最大化时窗框给 #shellRoot 留了 1px
+        画窗边（`window_chrome` 的 chromeBorder），按 (0, 0) 摆的话侧栏会把左、上、下三条边盖掉。
+        离屏与 Win11 那 1px 是 0，结果与原先逐像素相同。"""
         sidebar = getattr(self, "_sidebar", None)
         central = self.centralWidget()
         if sidebar is None or central is None:
             return
-        sidebar.setGeometry(0, 0, sidebar.width(), central.height())
+        area = central.contentsRect()
+        sidebar.setGeometry(area.x(), area.y(), sidebar.width(), area.height())
         sidebar.raise_()
+
+    @staticmethod
+    def _above_sidebar_search(sidebar, pos) -> bool:
+        """侧栏本身那一块里，只有搜索框以上那一截（标志那一行和它四周的留白）算拖窗的地方。"""
+        search = getattr(sidebar, "_search", None)
+        return search is not None and pos.y() < search.geometry().top()
 
     # ------------------------------------------------------------ 眼睛助手
     #
@@ -1262,7 +1606,7 @@ class MainWindow(QMainWindow):
         self._chat_holder.setVisible(False)
         self._split.setSizes([self._split_total(), 0])
         self._content_header.set_chat_open(False)
-        self._sidebar.set_current(self.current_page_key())
+        self._sidebar.set_current(self.active_page_key())
         # 面板头换成小窗那一套：「收起」收的是小窗、多一颗「在工作台打开」。
         # 不换的话它还是 panel 那一套，「收起」去收一个此刻本来就藏着的右栏——点了什么都不发生
         self._chat.set_host_mode("dock")
@@ -1310,9 +1654,29 @@ class MainWindow(QMainWindow):
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
+            # 最大化键的图形与 1px 窗边由窗框自己跟（它是这扇窗的事件过滤器，比这里先看到这一下）；
+            # 窗边一开一关 central 的内容矩形差 1px，浮着的侧栏按新的重摆一次；分屏时的下限把窗边算在里面，
+            # 也跟着重算（最大化时分的屏、还原回来窗边多出 2px，不重算两格就各少 1px）
+            self._place_sidebar()
+            self._sync_min_width()
             ctl = getattr(self, "_eye_ctl", None)
             if ctl is not None:
                 ctl.on_main_window_state_changed()
+
+    def nativeEvent(self, event_type, message):  # noqa: N802 - Qt 的名字
+        """Windows 的原生消息交给窗框（`WM_NCCALCSIZE` / `WM_NCHITTEST` 这几条它替 Windows 答）。
+        建窗过程中就会有消息进来，那时 `_chrome` 还没有：先问一句在不在。离屏平台一条都不会来。"""
+        chrome = getattr(self, "_chrome", None)
+        r = chrome.native_event(event_type, message) if chrome is not None else None
+        return r if r else (False, 0)
+
+    def title_bar(self) -> TitleBar:
+        """顶上那条自绘标题栏（自检、用例、Win7 排查按它找三颗窗口键）。"""
+        return self._title_bar
+
+    def chrome(self) -> FramelessChrome:
+        """装在这扇窗上的窗框（最小化 / 最大化-还原 / 像标题栏那样关 / 从客户区拖窗）。"""
+        return self._chrome
 
     # ------------------------------------------------------------ 主题
 
@@ -1328,6 +1692,9 @@ class MainWindow(QMainWindow):
         self._load_sidebar_timing()
         # 图标轨的宽度跟字号走：空位与浮着的侧栏一起按新字号重设，内容列才不会和侧栏错开一截
         self._sidebar_seat.setFixedWidth(T.sider_width)
+        # 主窗口下限也跟着字号与图标轨宽走（分屏开着时按两格算）；两格之间那道分隔条跟着量
+        self._split_ctl.refresh_theme()
+        self._sync_min_width()
         self._sidebar.refresh_theme()
         self._place_sidebar()
         refresh_style_tree(self)
@@ -1652,7 +2019,13 @@ class MainWindow(QMainWindow):
         # 马上重开、或者去任务管理器里杀掉「卡住的」进程，传到一半（0.9.0 放行审，原先只有菜单「退出」说这句）
         from activity import brain_tasks, upload_tasks
 
-        if not getattr(self, "_exit_confirmed", False) and self._closing_from_window_system(event):
+        # 自绘标题栏的关闭键 = ×（2026-09-28 真无边框）：真 Windows 上它发 SC_CLOSE，到这里本来就是
+        # spontaneous 的；离屏 / 非 Windows 那条退路是窗框调 `close()`，那一刻 `closing_from_titlebar()`
+        # 为真——两条都与 × / Alt+F4 同一道闸门，**只在不问就会出事时问**（不是菜单「退出」那种每次都问）
+        chrome = getattr(self, "_chrome", None)
+        from_caption = bool(chrome is not None and chrome.closing_from_titlebar())
+        if not getattr(self, "_exit_confirmed", False) and (
+                from_caption or self._closing_from_window_system(event)):
             unsaved = self._unsaved_reasons()
             if (unsaved or brain_tasks.asking_tasks() or upload_tasks.busy_reason()) \
                     and not self._ask_to_exit(unsaved):

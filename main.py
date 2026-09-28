@@ -247,6 +247,10 @@ def selftest_menu_targets(window) -> list:
         # 两个菜单走的是「一张卡片都没有」那条路——全置灰、每项带理由，同样要真 exec 过
         ("客户页『卡片···』", getattr(window, "_pages", {}).get("customers"), "show_card_menu"),
         ("会话记录『卡片···』", getattr(window, "_pages", {}).get("meetings"), "show_card_menu"),
+        # 页签右键（2026-09-28 第三轮第 1 条「拖页签分屏 / 多开」）：在左边分屏 / 在右边分屏 / 取消分屏 /
+        # 开到单独的窗口 / 关掉这个页签。缺省从「首页」那一签弹（启动就有它；只有一签时分屏那两项是灰的，
+        # 灰着也要真 exec 过）。单独窗口标题栏上那一枚签的右键是同一份菜单
+        ("页签右键", window, "show_tab_menu"),
     ]
     out = []
     for label, owner, attr in targets:
@@ -256,6 +260,95 @@ def selftest_menu_targets(window) -> list:
                 "菜单没被真正点过，等于这道闸门是空的，先修这里。")
         out.append((label, getattr(owner, attr)))
     return out
+
+
+def selftest_caption_pass(window) -> int:
+    """把自绘标题栏三颗窗口键里**不关窗的那两颗**真点一遍（2026-09-28 真无边框）。返回点了几下。
+
+    自检（`main()` 的 `--selftest`）与 Win7 排查（`tools/win7_click_sweep.py`）共用这一份，
+    同 `selftest_menu_targets` 那条：两边各抄一份，改版时必有一边漏。
+    离屏平台上窗框走的是 Qt 的退路（showMaximized / showNormal / showMinimized）——真 Windows 那条
+    （WM_SYSCOMMAND、贴靠、最小化动画）只有 `tests/test_window_chrome_native.py` 在一扇从不显示的
+    真窗上验得到。**关闭键不点**：这一关不许把窗关掉（关窗那道「有草稿才问」的闸门由用例与
+    `win7_dialog_sweep.py` 的「壳层 标题栏关闭（有草稿）」管）。
+    点完把窗口摆回原样（原先没显示就藏回去）。任何一步不对都抛——让自检失败，别拿一个点不动窗口键的包去发版。
+    """
+    bar = getattr(window, "_title_bar", None)
+    caption = getattr(bar, "caption", None)
+    if caption is None:
+        raise RuntimeError("自检找不到自绘标题栏的窗口键（_title_bar.caption）——接口改名了？")
+    was_hidden = window.isHidden()
+
+    def expect(ok: bool, what: str) -> None:
+        if not ok:
+            raise RuntimeError(f"自绘标题栏：{what}")
+
+    clicks = 0
+    try:
+        caption.max_button.click()
+        clicks += 1
+        expect(window.isMaximized() and caption.is_maximized(), "点了最大化键，窗口没最大化或者键没换成还原的样子")
+        caption.max_button.click()
+        clicks += 1
+        expect(not window.isMaximized() and not caption.is_maximized(), "点了还原键，窗口没还原")
+        caption.min_button.click()
+        clicks += 1
+        expect(window.isMinimized(), "点了最小化键，窗口没最小化")
+    finally:
+        window.showNormal()
+        if was_hidden:
+            window.hide()
+    return clicks
+
+
+def selftest_split_pass(window) -> int:
+    """工作区左右分屏、开到单独的窗口、从单独的窗口收回半边、打开 AI 栏自动取消分屏——在壳层上真走一遍
+    （2026-09-28 第三轮第 1 条）。返回走了几步。
+
+    自检与 Win7 排查（`tools/win7_click_sweep.py`）共用这一份，同 `selftest_caption_pass` 那条。
+    走的是拖放与页签右键背后**同一套动作**（`split_with` / `open_in_window` / `redock` / `unsplit`），
+    不靠鼠标：自检的窗口没显示过，几何那一半（落在哪儿算什么）由 `tests/test_split_view_offscreen.py` 管。
+    走完摆回原样（分屏取消、单独窗口收回、主格回到开始那一页）。任何一步不对都抛。
+    """
+    if getattr(window, "_split_ctl", None) is None:
+        raise RuntimeError("自检找不到分屏（_split_ctl）——接口改名了？")
+
+    def expect(ok: bool, what: str) -> None:
+        if not ok:
+            raise RuntimeError(f"分屏：{what}")
+
+    start = window.current_page_key()
+    steps = 0
+    try:
+        window._go("home")                                        # noqa: SLF001
+        window._go("orders")                                      # noqa: SLF001
+        expect(window.split_with("home", "left"), "首页摆不进左半")
+        expect(window.visible_page_keys() == ["home", "orders"] and window.split_side() == "left",
+               f"左右两格不对：{window.visible_page_keys()}")
+        steps += 1
+        window.open_ai_panel(focus=False)
+        expect(not window.is_split(), "打开 AI 栏放不下两格，分屏却没取消")
+        window.hide_ai_panel()
+        steps += 1
+        expect(window.split_with("format", "right"), "整理页摆不进右半")
+        window.open_in_window("format")
+        expect(window.windowed_pages() == ["format"] and not window.is_split(),
+               "副格那一页开到单独的窗口之后，分屏没收掉")
+        steps += 1
+        expect(window.redock("format", "right"), "单独窗口里的那一页收不回右半")
+        expect(window.split_page_key() == "format" and not window.windowed_pages(),
+               "收回右半之后那扇窗还在，或者副格里不是它")
+        steps += 1
+        expect(window.unsplit("primary") and not window.is_split(), "取消分屏没成")
+        steps += 1
+    finally:
+        if window.is_split():
+            window.unsplit("primary")
+        for key in list(window.windowed_pages()):
+            window._windows[key].close()                          # noqa: SLF001
+        if start:
+            window._go(start)                                     # noqa: SLF001
+    return steps
 
 
 def _isolate_db_for_selftest() -> str:
@@ -384,10 +477,14 @@ def main() -> None:
         for key in window._pages:  # noqa: SLF001 - 自检允许触达内部页表
             window._go(key)  # noqa: SLF001
         n_menus = _selftest_menus(window, QTimer)
+        # 自绘标题栏的最小化 / 最大化-还原（2026-09-28 真无边框）：走离屏退路真点一遍，关闭键不点
+        n_caption = selftest_caption_pass(window)
+        # 工作区左右分屏 / 开到单独的窗口 / 收回半边 / 打开 AI 栏自动取消分屏（2026-09-28 第三轮第 1 条）
+        n_split = selftest_split_pass(window)
         # 这一行保持**纯 ASCII**：它会被 tests/test_smoke.py 和 CI 当子进程输出读，
         # 掺中文就得看控制台代码页脸色（2026-09-09 加「弹出菜单」时把冒烟测试撑爆过）
         print("selftest ok:", ", ".join(window._pages),  # noqa: SLF001
-              f"| menus ok: {n_menus}")
+              f"| menus ok: {n_menus}", f"| caption ok: {n_caption}", f"| split ok: {n_split}")
         QTimer.singleShot(0, app.quit)
         app.exec()
         return
