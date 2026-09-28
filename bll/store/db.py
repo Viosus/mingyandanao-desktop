@@ -581,6 +581,20 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
+# AI 收件箱（2026-09-28）：模型读一份文件读到了哪几项，按文件内容指纹（sha256）一行。
+# 存公司库是为了两台机器看同一单时结论一样、也不重复花 token；表不在时退回本机
+# `<data_root>/cache/inbox/facts/`（`bll/inbox/facts_store.py`）。不加索引：共库上建不了，行也不多。
+_INBOX_FACTS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sha256 TEXT NOT NULL DEFAULT '',
+    spec_version INTEGER NOT NULL DEFAULT 0,
+    model TEXT NOT NULL DEFAULT '',
+    facts_json TEXT NOT NULL DEFAULT '{{}}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+)
+"""
+
 #: **不进 `verify_schema` 那张必需名单**的表（2026-09-20 立）。
 #:
 #: 为什么要有这一档：`verify_schema` 缺一张表就抛 `DbUnavailable`，而共库上 `erpf_app`
@@ -593,6 +607,7 @@ _OPTIONAL_TABLES: dict[str, str] = {
     "doc_rules": _DOC_RULES_TABLE_SQL,
     "knowledge_pages": _KNOWLEDGE_PAGES_TABLE_SQL,       # 2026-09-26 公司知识页
     "knowledge_vectors": _KNOWLEDGE_VECTORS_TABLE_SQL,   # 同日预留给第三期
+    "inbox_facts": _INBOX_FACTS_TABLE_SQL,               # 2026-09-28 AI 收件箱：模型读到的
 }
 
 _TABLES: dict[str, str] = {

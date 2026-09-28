@@ -153,6 +153,20 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     if not specs:
         result.notes.append("收件清单没读到（config/inbox.yaml 与随程序发的模板都没有 items），没法核对")
         return result
+    if model_evidence is None:
+        from bll.inbox import ai_read, facts_store
+
+        try:
+            model_evidence, said = ai_read.model_evidence(conn, data, settings)
+        except Exception:  # noqa: BLE001 - 读过的取不出来，就当这一单还没被 AI 读过
+            import logging
+
+            logging.getLogger(__name__).exception("收件箱取 AI 读后记录出错")
+            model_evidence, said = [], ["AI 读过的内容这次没取出来，下面只有程序自己读出的"]
+        result.notes.extend(said)
+        where = facts_store.where()
+        if where and model_evidence:
+            result.notes.append(where)
     found = evidence.collect(data, settings) + list(model_evidence or [])
     found += infer.infer(data, found, settings, plant)
     ans = answers_mod.load(conn, order_id)

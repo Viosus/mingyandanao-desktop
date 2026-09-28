@@ -1,0 +1,197 @@
+"""AI 收件箱：qwen 读文件那一步（`bll/inbox/ai_read.py`，2026-09-28）。
+
+全程假模型（`llm_client.chat` 换成回写好 JSON 的假件）；库是临时 SQLite，缓存目录由 conftest 隔离。
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from bll.ai import availability, llm_client
+from bll.ai.llm_client import ChatResult
+from bll.inbox import ai_read, facts_store, service
+from bll.inbox.checklist import CONFLICT, RECEIVED
+from bll.inbox.config import inbox_settings
+from tests.inbox_builders import add_contract, add_file, add_material, add_order, item, new_db
+
+
+def _specs():
+    from bll.inbox import checklist
+
+    return checklist.load_specs(inbox_settings())
+
+
+class _FakeModel:
+    """记下每次发了什么，按顺序回写好的 items。"""
+
+    def __init__(self, *answers, finish="stop"):
+        self.answers = list(answers)
+        self.prompts: list[str] = []
+        self.finish = finish
+
+    def __call__(self, messages, **kw):
+        self.prompts.append(messages[-1]["content"])
+        items = self.answers.pop(0) if self.answers else []
+        return ChatResult(content=json.dumps({"items": items}, ensure_ascii=False), finish_reason=self.finish)
+
+
+@pytest.fixture
+def model(monkeypatch):
+    def install(*answers, finish="stop"):
+        fake = _FakeModel(*answers, finish=finish)
+        monkeypatch.setattr(llm_client, "chat", fake)
+        monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (True, ""))
+        return fake
+    return install
+
+
+def _txt(tmp_path, name, text):
+    p = tmp_path / name
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def _order_with_txt(tmp_path, text, *, created_at=None):
+    conn = new_db(tmp_path)
+    oid = add_order(conn)
+    p = _txt(tmp_path, "下单资料.txt", text)
+    fid = add_file(conn, oid, "下单资料.txt", kind="txt", created_at=created_at)
+    conn.execute("UPDATE files SET src_path = ? WHERE id = ?", (str(p), fid))
+    conn.commit()
+    return conn, oid, fid
+
+
+# ---------------------------------------------------------------- 闸门
+
+def test_gate_keeps_only_what_the_text_really_says():
+    src = "业务员：张三\n送货地址：济南市 历下区 1 号\n胶片 1.52PVB 进口"
+    kept, dropped = ai_read.gate([
+        {"key": "salesman", "value": "张三", "quote": "业务员：张三"},
+        {"key": "delivery_address", "value": "济南市历下区1号", "quote": "送货地址：济南市历下区 1 号"},
+        {"key": "film_thickness", "value": "2.28", "quote": "胶片 1.52PVB 进口"},       # 数字不在片段里
+        {"key": "rebate", "value": "否", "quote": "无返利"},                           # 片段不在原文里
+        {"key": "seal_depth", "value": "未提供", "quote": "x"},                        # 占位话：当没写
+        {"key": "made_up", "value": "x", "quote": "业务员"},                           # 不是清单上的项
+    ], src, _specs())
+    assert [k["key"] for k in kept] == ["salesman", "delivery_address"]
+    assert len(dropped) == 3
+    assert any("2.28" in d for d in dropped) and any("找不到" in d for d in dropped)
+
+
+def test_gate_tolerates_fullwidth_and_spacing():
+    kept, _ = ai_read.gate([{"key": "contact_phone", "value": "13800000000", "quote": "电话是13800000000"}],
+                           "联系人电话：13800000000", _specs())
+    assert not kept          # 改写过的片段（「：」换成「是」）不算原文
+    kept, _ = ai_read.gate([{"key": "contact_phone", "value": "13800000000", "quote": "联系人电话：１３８００００００００"}],
+                           "联系人电话： 13800000000", _specs())
+    assert kept              # 全角数字、多出来的空格不算改写
+
+
+# ---------------------------------------------------------------- 读、存、复用
+
+def test_read_order_stores_and_evaluate_uses_it(tmp_path, model):
+    fake = model([{"key": "salesman", "value": "张三", "quote": "业务员：张三"},
+                  {"key": "rebate", "value": "否", "quote": "无返利"}])
+    conn, oid, fid = _order_with_txt(tmp_path, "业务员：张三\n无返利，精磨四边")
+    report = ai_read.read_order(conn, oid)
+    assert report.read == 1 and not report.failed
+    assert "公司库" in report.stored_where                  # SQLite 上可选表照建
+    res = service.evaluate(conn, oid)
+    sm = item(res, "salesman")
+    assert sm.status == RECEIVED and sm.value == "张三"
+    assert "（AI 读）" in sm.evidences[0].source and sm.evidences[0].by_model
+    # 读过的不再读
+    again = ai_read.read_order(conn, oid)
+    assert again.read == 0 and len(fake.prompts) == 1
+
+
+def test_old_files_wait_for_an_explicit_request(tmp_path, model):
+    fake = model([{"key": "salesman", "value": "张三", "quote": "业务员：张三"}])
+    conn, oid, _ = _order_with_txt(tmp_path, "业务员：张三", created_at="2025-01-01 08:00:00")
+    report = ai_read.read_order(conn, oid)
+    assert report.read == 0 and report.skipped_old == 1 and not fake.prompts
+    report = ai_read.read_order(conn, oid, include_old=True)
+    assert report.read == 1
+
+
+def test_parsed_contract_sends_only_its_free_text(tmp_path, model):
+    fake = model([])
+    conn = new_db(tmp_path)
+    oid = add_order(conn)
+    cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
+    add_contract(conn, oid, cf, requirements="精磨四边，飞边见图")
+    mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")
+    add_material(conn, oid, mf, [("6钢+12A+6钢", 1000, 2000)])
+    ai_read.read_order(conn, oid)
+    assert len(fake.prompts) == 1                     # 料单没有正文可发，只发了合同那一份
+    assert "精磨四边，飞边见图" in fake.prompts[0]
+    assert "6钢+12A+6钢" not in fake.prompts[0]       # 表体不重发
+
+
+def test_missing_table_falls_back_to_this_machine_and_says_so(tmp_path, model):
+    model([{"key": "salesman", "value": "张三", "quote": "业务员：张三"}])
+    conn, oid, _ = _order_with_txt(tmp_path, "业务员：张三")
+    conn.execute("DROP TABLE inbox_facts")
+    conn.commit()
+    report = ai_read.read_order(conn, oid)
+    assert report.stored_where == {"本机"}
+    assert list((facts_store.cache_dir() / "facts").glob("*.json"))
+    res = service.evaluate(conn, oid)
+    assert item(res, "salesman").value == "张三"
+    assert any("只存在这台机器上" in n for n in res.notes)
+
+
+def test_stopping_midway_stores_nothing_for_that_file(tmp_path, model):
+    model([{"key": "salesman", "value": "张三", "quote": "业务员：张三"}], finish="stopped")
+    conn, oid, _ = _order_with_txt(tmp_path, "业务员：张三")
+    report = ai_read.read_order(conn, oid)
+    assert report.read == 0 and report.failed
+    # 没存下：下次还会再读
+    assert facts_store.get(conn, conn.execute("SELECT sha256 FROM files").fetchone()[0], 1) is None
+
+
+def test_stop_button_between_files_stops_before_the_next(tmp_path, model):
+    fake = model([], [])
+    conn, oid, _ = _order_with_txt(tmp_path, "业务员：张三")
+    p2 = _txt(tmp_path, "聊天记录.txt", "包装：铁架")
+    fid2 = add_file(conn, oid, "聊天记录.txt", kind="txt")
+    conn.execute("UPDATE files SET src_path = ? WHERE id = ?", (str(p2), fid2))
+    conn.commit()
+    calls = {"n": 0}
+
+    def stop():
+        calls["n"] += 1
+        return calls["n"] > 2              # 第一份读完之后按了停止
+    report = ai_read.read_order(conn, oid, should_stop=stop)
+    assert report.stopped and len(fake.prompts) == 1
+
+
+def test_truncated_output_says_why_instead_of_try_again(tmp_path, model):
+    model([], finish="length")
+    conn, oid, _ = _order_with_txt(tmp_path, "业务员：张三")
+    report = ai_read.read_order(conn, oid)
+    assert report.failed and "截断" in report.failed[0]
+    assert "再试一次" not in report.failed[0]
+
+
+def test_model_unavailable_is_said_plainly(tmp_path):
+    conn, oid, _ = _order_with_txt(tmp_path, "业务员：张三")
+    report = ai_read.read_order(conn, oid)              # conftest 把模型钉成不可用
+    assert report.read == 0 and report.failed and report.failed[0].startswith("AI 这次没读")
+
+
+def test_config_owned_items_from_text_are_not_used_when_lines_exist(tmp_path, model):
+    """配置是逐行原值；一段文字里的「中空」多半只说了其中一种玻璃，不拿来比、不造假冲突。"""
+    model([{"key": "process", "value": "中空", "quote": "中空玻璃"},
+           {"key": "edge", "value": "粗磨四边", "quote": "粗磨四边"}])
+    conn, oid, _ = _order_with_txt(tmp_path, "中空玻璃，粗磨四边")
+    mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")
+    add_material(conn, oid, mf, [("8+1.52PVB+8", 1000, 2000)])
+    cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
+    add_contract(conn, oid, cf, requirements="精磨四边")
+    ai_read.read_order(conn, oid)
+    res = service.evaluate(conn, oid)
+    assert item(res, "process").value == "夹层（1 行）"
+    assert item(res, "edge").status == CONFLICT              # 这一项文字说了算，照比

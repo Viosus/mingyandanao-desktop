@@ -346,6 +346,23 @@ def _isolate_todos_file(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_inbox_cache(tmp_path_factory, monkeypatch):
+    """AI 收件箱的本机缓存 `<data_root>/cache/inbox/` 落临时目录（2026-09-28，同上面那一族的第七回防在前头）。
+
+    模型读到的内容（公司库没那张表时的退路）和卡片状态缓存都写在这儿；用例写进真数据盘，下次打开资源页
+    卡片上就挂着测试造出来的「缺 3 项」。路径判据只在 `facts_store.cache_dir()` 一处，这里就换它；
+    「这一轮表不在」的探测结果也一并复位，免得前一个用例的库影响后一个。
+    """
+    from bll.inbox import facts_store
+
+    sandbox = tmp_path_factory.mktemp("inbox_cache")
+    monkeypatch.setattr(facts_store, "cache_dir", lambda: Path(sandbox))
+    facts_store.reset_probe()
+    yield
+    facts_store.reset_probe()
+
+
+@pytest.fixture(autouse=True)
 def _never_call_the_real_model(monkeypatch):
     """全套测试零联网：模型一律 mock。
 
