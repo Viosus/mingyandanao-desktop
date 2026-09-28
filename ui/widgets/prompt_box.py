@@ -10,6 +10,9 @@
 - 文件拖到输入框上 / 粘贴进来也是附件（`ChatInput`，2026-09-26）——对话页的输入框用的是同一个类。
 
 纯界面：发送 / 展开只发信号，发到哪儿由首页与壳层定。
+
+2026-09-28 铁律 12：三颗图标键（展开 / 附件 / 发送）与附件上的叉，悬停与读屏名都只写名字；
+占位「有什么可以帮到你的吗？」按用户拍板留着（它是这个框的名字，登记在 `tests/hint_allowlist.py`）。
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import refresh_style
 from ui.widgets.line_icons import IconButton, paint_icon, token_color
 from ui.widgets.press_feedback import press_offset
+from ui.widgets.tips import data_tip, name_tip
 
 PLACEHOLDER = "有什么可以帮到你的吗？"
 
@@ -81,8 +85,7 @@ class SendButton(QPushButton):
         self.setObjectName("promptSend")
         self.setFixedSize(T.px(40), T.px(32))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("发给明言AI（Enter）")
-        self.setAccessibleName("发送")
+        name_tip(self, "发送")
 
     def paintEvent(self, event) -> None:  # noqa: N802, ARG002
         painter = QPainter(self)
@@ -114,10 +117,9 @@ class AttachmentChip(QFrame):
         row.setContentsMargins(T.px(8), T.px(2), T.px(2), T.px(2))
         row.setSpacing(T.px(2))
         label = QLabel(Path(path).name)
-        label.setToolTip(path)
+        data_tip(label, path)               # 全路径：数据
         row.addWidget(label)
-        close = IconButton("close", f"不带「{Path(path).name}」了", size=T.px(20),
-                           icon_size=T.px(10))
+        close = IconButton("close", "移除", size=T.px(20), icon_size=T.px(10))
         close.clicked.connect(lambda: self.removed.emit(self.path))
         row.addWidget(close)
         # 按下的波纹：附件是人放进来时现建的，页面那一遍 `wire_button_cursors` 早跑过了，自己接
@@ -154,7 +156,7 @@ class PromptBox(QFrame):
         self._input.files_dropped.connect(self.add_paths)
         self._input.installEventFilter(self)
         top.addWidget(self._input, stretch=1)
-        self._expand_btn = IconButton("expand", "去明言AI 页接着写（话与附件都带过去，不替你发）")
+        self._expand_btn = IconButton("expand", "展开")
         self._expand_btn.clicked.connect(self._on_expand)
         top.addWidget(self._expand_btn, alignment=Qt.AlignmentFlag.AlignTop)
         col.addLayout(top)
@@ -167,7 +169,7 @@ class PromptBox(QFrame):
 
         bottom = QHBoxLayout()
         bottom.setContentsMargins(0, 0, 0, 0)
-        self._attach_btn = IconButton("paperclip", "附上文件交给明言AI 读（也可以直接拖进来）")
+        self._attach_btn = IconButton("paperclip", "附件")
         self._attach_btn.clicked.connect(self._pick_files)
         bottom.addWidget(self._attach_btn)
         bottom.addStretch()

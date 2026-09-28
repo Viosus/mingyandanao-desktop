@@ -84,8 +84,8 @@ def test_a_drawing_offers_the_contract_layouts_under_excel(monkeypatch, tmp_path
         keys = [page._layout_combo.itemData(i) for i in range(page._layout_combo.count())]  # noqa: SLF001
         assert keys[0] == "" and "图纸清单" in page._layout_combo.itemText(0)    # noqa: SLF001
         assert "contract" in keys and "order" in keys and "other" in keys
-        tip = page._layout_combo.itemData(keys.index("contract"), 3)            # noqa: SLF001
-        assert "玻璃清单" in tip and "qwen" in tip
+        # 每一条只摆名字，不挂悬停说明（2026-09-28 铁律 12；原先合同那条悬停里写着「玻璃清单 + qwen」）
+        assert page._layout_combo.itemData(keys.index("contract"), 3) in (None, "")   # noqa: SLF001
     finally:
         page.close()
 

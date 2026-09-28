@@ -403,7 +403,8 @@ def test_add_kb_opens_a_blank_editor_so_saving_inserts(home) -> None:
     said = page.on_enter({"focus": "new"})
     assert page._editing_id is None, "还在编辑条目 1，保存就把它覆盖了"   # noqa: SLF001
     assert page._title.text() == "" and page._body.toPlainText() == ""  # noqa: SLF001
-    assert "新建" in said
+    # 回给 AI 的那句要说出编辑区是空的（措辞归知识库页，2026-09-28 起是「编辑区已清空」）
+    assert "清空" in said or "新建" in said
     page._title.setText("新条目")                                        # noqa: SLF001
     page._body.setPlainText("新正文")                                    # noqa: SLF001
     page._save()                                                       # noqa: SLF001
@@ -494,7 +495,7 @@ def test_malformed_home_numbers_never_break_the_page(monkeypatch, width, lines,
 def test_quick_action_card_activates_on_return_and_enter() -> None:
     from ui.widgets.quick_action_card import QuickActionCard
 
-    card = QuickActionCard("k", "导出合同", "小字", "contract")
+    card = QuickActionCard("k", "导出合同", "contract")
     hits = []
     card.clicked.connect(lambda *_: hits.append(1))
     QTest.keyClick(card, Qt.Key.Key_Return)

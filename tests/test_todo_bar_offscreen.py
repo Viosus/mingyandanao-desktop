@@ -198,7 +198,8 @@ def test_plus_reveals_the_editor_and_enter_adds(bar) -> None:
     added = []
     bar.added.connect(added.append)
     editor = bar.add_editor()
-    assert editor.isHidden() and editor.placeholderText() == "写一条待办，回车记下"
+    # 占位只写字段名本身（2026-09-28 铁律 12：不教「回车记下」）
+    assert editor.isHidden() and editor.placeholderText() == "待办"
     bar.add_button().click()
     assert not editor.isHidden()
     editor.setText("  给冠鲁发对账单  ")
@@ -362,13 +363,15 @@ def test_rebinding_drops_the_old_feed(home) -> None:
     assert [r.title_text() for r in home.todo_bar().rows()] == ["给米兰之窗回电话 2"], "老那份说什么都不听了"
 
 
-def test_a_targeted_item_navigates_and_the_shell_s_sentence_is_shown(home) -> None:
+def test_a_targeted_item_navigates_and_home_does_not_echo_the_ai_sentence(home) -> None:
+    """点一条带去处的待办：去那一页。壳层回的那一句是目标页给 AI 的话（apply_params），
+    2026-09-28 铁律 12 起不再写到首页那一行上——人已经站在那一页上了。"""
     calls = []
     home.navigate_handler = lambda page, params: calls.append((page, params)) or "已打开核对页，停在 JX-001。"
     _bound(home, [_stage(1)])
     home.todo_bar().rows()[0].activated.emit(home.todo_bar().items()[0])
     assert calls == [("check", {"order_id": 1})]
-    assert home._note.text() == "已打开核对页，停在 JX-001。" and not home._note.isHidden()  # noqa: SLF001
+    assert home._note.isHidden() and "JX-001" not in home._note.text()  # noqa: SLF001
 
 
 def test_an_item_without_a_target_toggles_and_a_stage_item_does_nothing(home) -> None:

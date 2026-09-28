@@ -445,14 +445,13 @@ def test_scope_view_shows_the_scope_summary_and_log(monkeypatch, tmp_path) -> No
 
 
 def test_the_all_files_icon_next_to_the_heading_enters_the_scope_view(monkeypatch, tmp_path) -> None:
-    """「订单文件夹」标题旁那枚「所有文件」图标键（2026-09-25）：常亮、说清看的是范围不进某一单、
-    点一下就进范围视图（与「更多」菜单里那一条同一个入口）。"""
+    """「订单文件夹」标题旁那枚「所有文件」图标键（2026-09-25）：常亮、悬停与读屏名就是名字
+    （2026-09-28 铁律 12：不接说明）、点一下就进范围视图（与「更多」菜单里那一条同一个入口）。"""
     page, ids, _ = _page(monkeypatch, tmp_path)
     btn = page._scope_btn                                          # noqa: SLF001
     assert btn.icon_name() == "files"
     assert btn.isEnabled() and not btn.isHidden()
-    assert "全部文件" in btn.toolTip() and "不进某一单" in btn.toolTip()
-    assert btn.accessibleName() == "所有文件"
+    assert btn.toolTip() == btn.accessibleName() == "所有文件"
     assert page.folder_key() is None
     btn.click()
     _settle()
@@ -503,12 +502,12 @@ def test_bind_inside_a_folder_always_asks(monkeypatch, tmp_path) -> None:
 
 
 def test_the_delete_button_follows_the_current_order_and_says_nothing_when_grey(monkeypatch, tmp_path) -> None:
-    """灰着的按钮不说为什么（2026-09-28 界面文字新规矩）；进了文件夹就亮。"""
+    """灰着的按钮不说为什么（2026-09-28 铁律 12）；进了文件夹就亮，亮着也不挂说明——字就是名字。"""
     page, ids, _ = _page(monkeypatch, tmp_path)
     btn = page._del_order_btn                                      # noqa: SLF001
     assert not btn.isEnabled() and btn.toolTip() == ""
     page.enter_folder(ids["A"])
-    assert btn.isEnabled() and "只删当前合同号本身" in btn.toolTip()
+    assert btn.isEnabled() and btn.toolTip() == ""
 
 
 def test_one_sentence_says_why_there_is_no_current_order(monkeypatch, tmp_path) -> None:
@@ -653,7 +652,8 @@ def test_more_menu_items_and_where_they_go(monkeypatch, tmp_path) -> None:
     assert [a.text() for a in menu.actions()] == [
         "价目表与报价", "加价规则", "Excel 编辑", "", "交付导出", "导出台账", "",
         "当前范围的全部文件、概况与更改记录", "", "客户资料…"]
-    assert all(a.toolTip() for a in menu.actions() if a.text())
+    # 菜单项只有名字，不挂悬停说明（铁律 12）
+    assert not menu.toolTipsVisible()
     jumps: list = []
     page.navigate.connect(lambda k, p: jumps.append((k, p)))
     page.select_order("JX-A")                                      # 检索栏锁着 A

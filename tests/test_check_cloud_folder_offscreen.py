@@ -5,9 +5,12 @@
 
 锁四条：
 - 归到的是**壳层给的当前单**，核对页不自己另存一份单号状态（两处状态早晚打架）；
-- 没锁定单号时**不猜**是哪一单：如实说并指去接单页（铁律 3）；
+- 没锁定单号时**不猜**是哪一单：那条置灰、走到导入这一步也如实说没导（铁律 3）；
 - 导入走的是接单页那条路（`bll.sources.importer.import_paths`），一份口径两处用；
 - 导完**自动重跑核对**——补了件不重跑，界面上还是补件之前的发现，人会以为没修好。
+
+2026-09-28 铁律 12：菜单条目的说明悬停、灰着的「为什么」、空库时那条提示条与「去资源页导入」
+指路键都删了——这里原先钉着它们的几条改成钉「它们不在了」。
 """
 
 from __future__ import annotations
@@ -60,38 +63,42 @@ def test_import_lives_in_the_page_menu_not_a_button(monkeypatch, tmp_path):
     （`show_page_menu`），与「刷新库里的核对结果」「看已忽略的发现」同一个菜单。"""
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
     assert not hasattr(page, "_folder_btn")
-    assert page._more_btn.accessibleName() == "这一页的其他操作"   # noqa: SLF001
+    # 只有图标的键：悬停与读屏名都是名字本身（铁律 12；与资源页那枚「更多」同名）
+    assert page._more_btn.accessibleName() == "更多"               # noqa: SLF001
+    assert page._more_btn.toolTip() == "更多"                      # noqa: SLF001
     menu = page.show_page_menu()
     texts = [a.text() for a in menu.actions()]
     assert texts == ["导入文件到这一单…", "刷新库里的核对结果", "看已忽略的发现"], texts
     assert _import_action(menu).isEnabled()
 
 
-def test_import_tooltip_describes_what_importing_does_now(monkeypatch, tmp_path):
-    """悬停说明照现在的行为说（P9 文档审计查出）：原先写「归档到客户/项目/合同号 三层」，
-    而本机 archive/ 目录 2026-09-15 已随「本机盘的接口全部弃用」删掉——导入不再往本机
-    复制一份，记录里只有原件那一条路径。照旧那么写，人会去本机找一个不存在的目录。"""
+def test_page_menu_items_carry_no_explaining_tooltips(monkeypatch, tmp_path):
+    """2026-09-28 铁律 12：三条菜单项只有名字——不再挂说明悬停，菜单也不开 toolTipsVisible。
+
+    接替原先那条「导入的悬停说明照现在的行为说」（P9 文档审计）：说明本身删了，
+    说错的风险也就一起没了。QAction 没设悬停时 `toolTip()` 回的是它自己的名字
+    （Qt6 去掉末尾的「…」，Win7 那套 Qt5 不去——两边都认）。"""
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
-    tip = _import_action(page.show_page_menu()).toolTip()
-    assert "归档" not in tip and "三层" not in tip, tip
-    assert "传上云" in tip and "本机不再另存一份" in tip, tip
-    # 合同按自己写的合同号归单（口径 5），另落一单是常态——事前就要说
-    assert "合同号归单" in tip, tip
-    assert "重跑" in tip, tip
+    menu = page.show_page_menu()
+    assert not menu.toolTipsVisible()
+    for act in menu.actions():
+        assert act.toolTip().rstrip("…") == act.text().rstrip("…"), (act.text(), act.toolTip())
 
 
-def test_no_order_locked_greys_the_import_and_says_why(monkeypatch, tmp_path):
-    """没锁定单号时不猜是哪一单：导入那条**置灰并在悬停里说为什么**、指去资源页（原接单页）；
-    菜单本身照样弹（另外两条与单号无关）。"""
+def test_no_order_locked_greys_the_import_without_a_why(monkeypatch, tmp_path):
+    """没锁定单号时不猜是哪一单：导入那条**置灰**（灰着不说为什么，铁律 12）；
+    菜单本身照样弹（另外两条与单号无关）；真走到导入那一步也如实说没导、不猜一单。"""
     page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
     menu = page.show_folder_menu()          # 老名字仍然是同一个菜单
     assert menu is not None
     act = _import_action(menu)
     assert not act.isEnabled()
-    assert "还没锁定合同号" in act.toolTip() and "资源页" in act.toolTip(), act.toolTip()
-    assert menu.toolTipsVisible(), "灰着的那条要能把原因悬停出来"
+    assert "资源页" not in act.toolTip() and "还没锁定" not in act.toolTip(), act.toolTip()
+    assert not menu.toolTipsVisible()
     others = [a for a in menu.actions() if a is not act]
     assert others and all(a.isEnabled() for a in others)
+    said = page.import_paths(["D:/x/料单.xls"])
+    assert said == "还没锁定合同号，没有导入。", said
 
 
 def test_menu_offers_only_the_import_route(monkeypatch, tmp_path):
@@ -241,34 +248,34 @@ def test_rerun_prefers_the_current_order_when_it_did_receive_something(monkeypat
     assert reran == [1]
 
 
-# ---------------------------------------------------------------- 空库提示条的导入键（原「去导入单据」）
+# ---------------------------------------------------------------- 空库：不挂提示条、不摆指路键
 
-def test_empty_hint_points_at_the_resource_page_import(monkeypatch, tmp_path):
-    """库里一次核对都没有时，提示条那颗键要去**资源页的「导入资料」**（P9 核实）。
+def test_an_empty_library_leaves_the_page_quiet(monkeypatch, tmp_path):
+    """库里一次核对都没有时：提示条藏着、提示行空着、报告是空的（2026-09-28 铁律 12）。
 
-    原先是 `page="chat", focus=import`：那是 P0 时代对话栏还兼着导入口的遗留。2026-09-24
-    外壳改版之后 `_go("chat")` 打开的是占满工作区的明言AI 页，对话页 `apply_params` 回的那句
-    「拖进对话就能导入」被 `_on_page_navigate` 丢掉——人点了「去导入单据」，落在一整页 AI 对话上，
-    一个字的指引都没有；而同一页「还没锁定合同号」那条指的是资源页，同一件事两处指路不一。
+    接替原先那两条「空库提示条那颗键要去资源页的「导入资料」」——那颗只为指路的键
+    （连同「还没有核对记录……也可以先到资源页……」那句）整个删了。空着就空着，
+    像资源管理器里一个空文件夹那样。
     """
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
     page.refresh()
-    bar = page._bar                                      # noqa: SLF001
-    assert not bar.isHidden()
-    assert bar._target == ("orders", {"focus": "import"}), bar._target   # noqa: SLF001
-    assert "资源页" in bar._text.text(), bar._text.text()               # noqa: SLF001
-    assert "资源页" in bar._action.text(), bar._action.text()           # noqa: SLF001
+    assert page._bar.isHidden()                          # noqa: SLF001
+    assert page._hint.text() == ""                       # noqa: SLF001
+    assert page._summary.text() == ""                    # noqa: SLF001
+    assert page._table.rowCount() == 0                   # noqa: SLF001
+    assert page._report_rules == []                      # noqa: SLF001
 
 
-def test_clicking_the_empty_hint_lands_on_the_resource_page_not_the_ai_page():
-    """壳层里真点一次：落在资源页，不是明言AI 页（修前 is_chat_page() 为真、栈还停在核对页）。"""
+def test_the_check_page_in_the_shell_shows_no_hint_bar():
+    """壳层里真切到核对页（sandbox 空库）：提示条藏着、提示行空着，没有要点的指路键。"""
     from activity.main_window import MainWindow
 
     win = MainWindow()
-    win._go("check")                                     # noqa: SLF001
-    bar = win._pages["check"]._bar                       # noqa: SLF001
-    assert not bar.isHidden() and not bar._action.isHidden()   # noqa: SLF001
-    bar._action.click()                                  # noqa: SLF001
-    _app.processEvents()
-    assert not win.is_chat_page(), "点提示条那颗导入键落到了明言AI 页"
-    assert win.current_page_key() == "orders"
+    try:
+        win._go("check")                                 # noqa: SLF001
+        _app.processEvents()
+        page = win._pages["check"]                       # noqa: SLF001
+        assert page._bar.isHidden()                      # noqa: SLF001
+        assert page._hint.text() == ""                   # noqa: SLF001
+    finally:
+        win.close()

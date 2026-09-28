@@ -46,8 +46,12 @@ _KIND_ZH = {
 
 
 def describe_file(path: str | Path) -> tuple[str, str, str]:
-    """(格式, 文档类型, 一句中文说明)。认不出的如实说，不猜。"""
-    from bll.sources.scanner import can_auto_parse, classify_doc_kind
+    """(格式, 文档类型, 一行数据：格式 · 从文件名看像什么 · 大小)。认不出的如实说，不猜。
+
+    2026-09-28 铁律 12：原先后面还接一句「扫描件与图片不能自动解析入库；点「让 AI 读」……」
+    ——那是「解析入库」为什么灰着的说明 + 下一步，两样都不许再写。灰着就是灰着。
+    """
+    from bll.sources.scanner import classify_doc_kind
     from bll.parsers.registry import detect_format
 
     p = Path(path)
@@ -68,16 +72,6 @@ def describe_file(path: str | Path) -> tuple[str, str, str]:
     bits.append(f"看文件名像{kind_zh}" if kind != "unknown" else "从文件名看不出是什么单据")
     if size_mb >= 0.1:
         bits.append(f"{size_mb:.1f} MB")
-
-    if not can_auto_parse(fmt):
-        # 说辞跟着按钮走（2026-09-20「只登记档案」改叫「让 AI 读」）：指路指向一个
-        # 界面上已经没有的按钮名，人会以为功能没了（同本仓「措辞不同，指路必须一致」那条）
-        if fmt in ("pdf_scan", "image"):
-            bits.append("扫描件与图片不能自动解析入库；点「让 AI 读」交给我看，或人工录入")
-        elif fmt in ("dwg", "dxf"):
-            bits.append("图纸不解析成业务数据；点「让 AI 读」我能读图上的文字与图号")
-        else:
-            bits.append("这个格式不能自动解析；点「让 AI 读」我照样读得了它的内容")
     return fmt, kind, "　·　".join(bits)
 
 
@@ -124,10 +118,9 @@ class FileDropCard(QFrame):
         # 为什么这才该是高亮的那个：人在对话里放文件，十次有九次是想让 AI 看看它，
         # 而「解析入库」是把内容写成业务数据（料单行、合同价档）、会改库、还会牵出
         # 「挂到哪一单」这一串后果。**把重的那个做成主按钮，等于引着人去点它。**
+        # 两颗键都不带悬停说明、灰着也不说为什么（2026-09-28 铁律 12）
         self._read_btn = QPushButton("让 AI 读")
         set_btn_role(self._read_btn, "primary")
-        self._read_btn.setToolTip("登记进档案并上云，随后直接问我这份文件的内容就行。"
-                                  "不解析、不写业务数据。")
         self._read_btn.clicked.connect(lambda: self._decide("register"))
         row.addWidget(self._read_btn)
 
@@ -135,9 +128,6 @@ class FileDropCard(QFrame):
         self._parse_btn = QPushButton("解析入库…")
         set_btn_role(self._parse_btn, "ghost")
         self._parse_btn.setEnabled(self._can_parse)
-        self._parse_btn.setToolTip(
-            "这个格式不能自动解析——识别结果会有错，必须人工录入" if not self._can_parse
-            else "把内容读成料单 / 合同 / 任务单写进业务库。点了会先问挂到哪一单。")
         self._parse_btn.clicked.connect(lambda: self._decide("parse"))
         row.addWidget(self._parse_btn)
 

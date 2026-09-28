@@ -224,6 +224,8 @@ def test_one_at_a_time_targets_say_so_instead_of_picking_one(page, tmp_path) -> 
     """转 DXF / 转图片是「一份图对一份产物」，几份并不起来。
 
     **静默挑一份转是最糟的**：出来的东西和框里摆着的不是一回事，而人不会知道转的是哪份。
+    所以拦下来并说原因（几份、一次只转一份）；2026-09-28 铁律 12 起不再接「点一下框选
+    「清空这个框」…」那句怎么办。
     """
     a = _txt(tmp_path / "甲.txt", "一")
     b = _txt(tmp_path / "乙.txt", "二")
@@ -231,8 +233,8 @@ def test_one_at_a_time_targets_say_so_instead_of_picking_one(page, tmp_path) -> 
     page.wait_workers()
     for target in ("dxf", "image"):
         why = page._convert_blocked(target)                      # noqa: SLF001
-        assert "一次只对一份" in why, (target, why)
-        assert "清空这个框" in why, "要告诉人怎么办，不能只说不行"
+        assert "2 份" in why and "一次只转一份" in why, (target, why)
+        assert "清空这个框" not in why, (target, why)
     assert page._convert_blocked("text") == ""                   # noqa: SLF001
 
 

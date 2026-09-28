@@ -3,14 +3,15 @@
 得到1 的「你还可以」是五张卡：语音速记 / 多人会议 / 添加图片 / 添加链接 / 导入音视频。
 用户要的不是这些，是本厂最常用的几件事：**导出合同、图纸信息提取、添加客户信息、添加知识库**，
 「现在只想到 4 个，留个接口，以后可以添加到五个」。所以：
-- 一张卡 = 一个 `QuickAction`（名字、一句小字、图标、它要去的页面、点了做什么）；
+- 一张卡 = 一个 `QuickAction`（名字、图标、它要去的页面、点了做什么）。卡上只有名字——原先名字下面
+  那一行灰字（照抄得到的副标题）与悬停说明 2026-09-28 删了（铁律 12：界面上不写提示）；
 - **最多五张**（`MAX_SLOTS`），多了截掉并说一声；顺序与开关由 `ui.yaml` 的 `home.quick_actions` 定
   （代码里有同一份缺省，铁律 4）；
 - **要去的那一页还没落地的卡不显示**（客户页落地之前「添加客户信息」不出来，不摆一张点了没反应的卡——
   本仓的老教训：「写好了没人调用 = 这个功能不存在」，反过来「摆出来点不动 = 骗人」）；
 - 加第五张：在 `_BUILTINS` 里加一条，再把 key 写进 `ui.example.yaml` 的 `home.quick_actions`。
 
-每个 handler 收首页页面对象、返回一句中文（写在卡片下面那行提示里）。handler 只做「去哪一页、
+每个 handler 收首页页面对象、返回一句中文结果（写在卡片下面那一行）。handler 只做「去哪一页、
 带什么参数」，业务判据全在目标页里（出合同的闸门在资源页 `_export_doc`，转格式的十道拦截在
 整理页 `_convert_blocked`），首页不另写一份。
 """
@@ -67,11 +68,9 @@ HOME_INT_LIMITS = {
 class QuickAction:
     key: str
     title: str
-    subtitle: str
     icon: str
     #: 点了要去的页面。这一页没注册（还没落地）时卡片不显示
     page: str
-    tooltip: str = ""
 
     def run(self, home) -> str:
         return _HANDLERS[self.key](home)
@@ -130,15 +129,11 @@ def _add_kb(home) -> str:
 
 
 _BUILTINS = (
-    # 悬停就是名字本身（2026-09-28）：原先那句「用资源页点中的那一单出合同」在单击不再定当前单之后
-    # 成了假话，照新规矩界面上只留名字，不另写一句说明
-    QuickAction("export_contract", "导出合同", "按库里的明细出合同", "contract", "orders"),
-    QuickAction("drawing_extract", "图纸信息提取", "出玻璃与图号清单", "drawing", "format",
-                "选 DWG / DXF / PDF 图纸，整理成一份 Excel 清单"),
-    QuickAction("add_customer", "添加客户信息", "联系人与开票信息", "user-plus", "customers",
-                "新建一家客户，手机上的明言大脑也看得到"),
-    QuickAction("add_kb", "添加知识库", "记给明言AI 查的资料", "book-plus", "kb",
-                "记一条话术、做法或罕见情况，明言AI 答话时会查"),
+    # 卡上只有名字（2026-09-28 铁律 12）：副标题与悬停说明都不再有
+    QuickAction("export_contract", "导出合同", "contract", "orders"),
+    QuickAction("drawing_extract", "图纸信息提取", "drawing", "format"),
+    QuickAction("add_customer", "添加客户信息", "user-plus", "customers"),
+    QuickAction("add_kb", "添加知识库", "book-plus", "kb"),
 )
 
 _HANDLERS = {

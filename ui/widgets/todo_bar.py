@@ -21,6 +21,8 @@
   悬停里，没有就藏起来——**有 note 时不写「没有待办」**：拉不到不等于没有。不写说明性的段落
   （用户点名去掉那类文字，结果只留一句）。
 - 铁律 5：文字里一个图形字符都没有，加号 / 折角 / 垃圾桶全是 `line_icons` 画的。
+- 铁律 12（2026-09-28）：图标键与勾选框的悬停、读屏名只写名字；输入框的占位只写「待办」
+  （原先「写一条待办，回车记下」是在教人怎么用）；行与截短那一句的悬停是全文，算数据。
 """
 
 from __future__ import annotations
@@ -45,19 +47,21 @@ from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.line_icons import IconButton
+from ui.widgets.tips import bare_placeholder, data_tip, name_tip
 
 #: 最多摆几行，多的收成「还有 N 条」
 MAX_ROWS = 8
-#: 一条都没有时那一句
-EMPTY_TEXT = "没有待办"
-#: 「记一条待办」输入框的占位
-ADD_PLACEHOLDER = "写一条待办，回车记下"
+#: 一条都没有时那一句（空状态只说事实）。名字不叫 EMPTY_* / *_TIP（护栏按名字认「说明」）
+NONE_TEXT = "没有待办"
+#: 「记一条待办」输入框的占位：字段名本身
+ADD_PLACEHOLDER = "待办"
 MORE_TEXT = "还有 {n} 条"
-ADD_TIP = "记一条待办"
-COLLAPSE_TIP = "收起待办"
-EXPAND_TIP = "展开待办"
-REMOVE_TIP = "删掉这条待办"
-CHECK_TIP = "做完了就勾上"
+#: 几颗图标键与勾选框的名字（悬停与读屏名都是它）
+ADD_NAME = "记一条待办"
+COLLAPSE_NAME = "收起待办"
+EXPAND_NAME = "展开待办"
+REMOVE_NAME = "删掉这条待办"
+CHECK_NAME = "完成"
 
 
 class _ElideLabel(QLabel):
@@ -75,7 +79,7 @@ class _ElideLabel(QLabel):
 
     def set_full_text(self, text: str) -> None:
         self._full = str(text or "")
-        self.setToolTip(self._full)
+        data_tip(self, self._full)          # 截短那一句的全文：数据
         self.updateGeometry()
         self._fit()
 
@@ -140,8 +144,7 @@ class _TodoRow(QFrame):
             box = QCheckBox()
             box.setObjectName("homeTodoCheck")
             box.setChecked(bool(item.done))
-            box.setToolTip(CHECK_TIP)
-            box.setAccessibleName(CHECK_TIP)
+            name_tip(box, CHECK_NAME)
             box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             box.toggled.connect(self._on_toggled)
             lay.addWidget(box, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -162,11 +165,11 @@ class _TodoRow(QFrame):
             lay.addWidget(self._detail, 2)
         self._trash: Optional[IconButton] = None
         if item.kind == KIND_MANUAL:
-            self._trash = IconButton("trash", REMOVE_TIP, size=T.px(22), icon_size=T.px(13))
+            self._trash = IconButton("trash", REMOVE_NAME, size=T.px(22), icon_size=T.px(13))
             self._trash.setObjectName("homeTodoRemove")
             self._trash.clicked.connect(self._on_remove_clicked)
             lay.addWidget(self._trash, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.setToolTip(item.detail or item.title)
+        data_tip(self, item.detail or item.title)        # 这一条的全文：数据
         self.setAccessibleName(f"{tag_of(item)}：{item.title}")
 
     # ---- 供页面与用例问的 ----
@@ -274,11 +277,11 @@ class TodoBar(QFrame):
         self._spinner = BusySpinner(size=T.px(14))
         head.addWidget(self._spinner, 0, Qt.AlignmentFlag.AlignVCenter)
         head.addStretch()
-        self._add_btn = IconButton("plus", ADD_TIP, size=T.px(24), icon_size=T.px(14))
+        self._add_btn = IconButton("plus", ADD_NAME, size=T.px(24), icon_size=T.px(14))
         self._add_btn.setObjectName("homeTodoAdd")
         self._add_btn.clicked.connect(self._on_add_clicked)
         head.addWidget(self._add_btn)
-        self._toggle_btn = IconButton("chevron-up", COLLAPSE_TIP, size=T.px(24), icon_size=T.px(14))
+        self._toggle_btn = IconButton("chevron-up", COLLAPSE_NAME, size=T.px(24), icon_size=T.px(14))
         self._toggle_btn.setObjectName("homeTodoToggle")
         self._toggle_btn.clicked.connect(self._on_toggle_clicked)
         head.addWidget(self._toggle_btn)
@@ -287,7 +290,7 @@ class TodoBar(QFrame):
         # 输入框在表头下面、清单上面：收起着也记得了
         self._editor = _AddEdit()
         self._editor.setObjectName("homeTodoInput")
-        self._editor.setPlaceholderText(ADD_PLACEHOLDER)
+        bare_placeholder(self._editor, ADD_PLACEHOLDER)
         self._editor.setClearButtonEnabled(False)
         self._editor.returnPressed.connect(self._commit_add)
         self._editor.cancelled.connect(self._cancel_add)
@@ -308,7 +311,7 @@ class TodoBar(QFrame):
         self._more.setObjectName("homeTodoMore")
         self._more.hide()
         body.addWidget(self._more)
-        self._empty = QLabel(EMPTY_TEXT)
+        self._empty = QLabel(NONE_TEXT)
         self._empty.setObjectName("homeTodoEmpty")
         body.addWidget(self._empty)
         self._note = _ElideLabel("homeTodoNote")
@@ -417,9 +420,7 @@ class TodoBar(QFrame):
         self._collapsed = bool(collapsed)
         self._body.setVisible(not self._collapsed)
         self._toggle_btn.set_icon_name("chevron-down" if self._collapsed else "chevron-up")
-        tip = EXPAND_TIP if self._collapsed else COLLAPSE_TIP
-        self._toggle_btn.setToolTip(tip)
-        self._toggle_btn.setAccessibleName(tip)
+        name_tip(self._toggle_btn, EXPAND_NAME if self._collapsed else COLLAPSE_NAME)
 
     def is_collapsed(self) -> bool:
         return self._collapsed

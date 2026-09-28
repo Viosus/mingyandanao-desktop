@@ -183,13 +183,19 @@ def test_clicking_a_box_offers_where_to_pick_files_from(monkeypatch, tmp_path) -
 
 def test_without_a_locked_order_the_cloud_item_is_disabled(
         monkeypatch, tmp_path) -> None:
-    """没锁定合同号时**不猜**是哪一单：置灰 + tooltip 说原因（铁律 3）。"""
+    """没锁定合同号时**不猜**是哪一单：置灰（铁律 3）。
+
+    2026-09-28 铁律 12：灰着就是灰着，悬停里不再说为什么（原先写「先到资源页点中那一单」）。
+    """
     page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
     menu = page.show_box_menu(page._boxes[0])                 # noqa: SLF001
     act = menu.actions()[0]
     assert act.text() == "从这一单的文件里选（含云端）"
     assert not act.isEnabled()
-    assert "资源页" in act.toolTip()                      # 2026-09-24 改版：接单页改叫资源页
+    assert "资源页" not in act.toolTip()
+    # 走到这条路上（AI、Win7 扫描直调）也照样不猜：如实说没锁定，不弹对话框
+    said = page._pick_from_order_files(page._boxes[0])        # noqa: SLF001
+    assert said == "还没锁定合同号。"
 
 
 def test_the_page_no_longer_has_any_local_folder_route(monkeypatch, tmp_path) -> None:
@@ -247,7 +253,12 @@ def test_the_page_says_box_results_are_not_saved(monkeypatch, tmp_path) -> None:
     page._on_box_checked(boxes, report, "")                   # noqa: SLF001
     said = page._hint.text()                                  # noqa: SLF001
     assert "不写进数据库" in said and "核对框 1" in said, said
+    # 2026-09-28 铁律 12：只留这个事实，不接「要留档请用右上角「···」里的…」那条下一步
+    assert "要留档" not in said and "导入文件到这一单" not in said, said
     assert "按框核对" in page._summary.text()                  # noqa: SLF001
+    # 右上角那一句的悬停是这一次用的是哪几份——数据，打着 tipKind
+    assert "核对框 1" in page._summary.toolTip()               # noqa: SLF001
+    assert page._summary.property("tipKind") == "data"        # noqa: SLF001
 
 
 def test_box_findings_offer_no_dismiss_option(monkeypatch, tmp_path) -> None:
@@ -335,9 +346,9 @@ def test_box_menu_can_pull_this_orders_files_from_the_cloud(monkeypatch, tmp_pat
     """「核对功能没法从云数据库里拉文件」：要有一条按 files 表挑、且会 ensure_local 的路。"""
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
     page._exec_dialogs = False                                   # noqa: SLF001
-    # 没有登记文件时如实说，并指路，不猜
+    # 没有登记文件时如实说、不猜（2026-09-28 铁律 12：只说事实，不再指路去资源页）
     said = page._pick_from_order_files(page._boxes[0])           # noqa: SLF001
-    assert "库里还没有登记任何单据文件" in said
+    assert "没有单据文件" in said and "资源页" not in said, said
 
     # 库里有记录（本机没有实体、只有云端）时，要能列出来
     from bll.store import db
@@ -396,34 +407,25 @@ def test_copy_report_button_really_runs(monkeypatch, tmp_path) -> None:
     assert "BL-503" in text
 
 
-def test_report_button_tooltip_names_the_sections_the_report_really_has(monkeypatch, tmp_path) -> None:
-    """「复制核对报告」的 tooltip 照报告真有的那几节说（P9 文档审计查出）。
+def test_report_button_tooltip_is_just_its_name(monkeypatch, tmp_path) -> None:
+    """「复制核对报告」是只有图标的键：悬停与读屏名就是这个名字本身（2026-09-28 铁律 12）。
 
-    原先写「三段话——对得上的 / 要处理的 / 没核成的」，而报告 2026-09-20 起只有两节
-    （要核实的 / 其他可关注的，对上了什么与没核成的都并进第二节）。节名从
-    `report_text.build_lines` 真出的小标题里取，报告再换形状这里当场红。
+    接替原先那条「tooltip 照报告真有的那几节说」——那是说明，删了。报告真有哪几节
+    由 `report_text` 自己的用例钉着（`test_check_report.py`）。
     """
-    import re
-
-    from bll.check.report_text import build_lines
-
-    heads = [ln.text for ln in build_lines([]) if ln.kind == "head"]
-    names = [re.split("[（：]", h.split("、", 1)[1])[0] for h in heads]
-    assert names == ["要核实的", "其他可关注的"], names
-
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
-    tip = page._report_btn.toolTip()                                   # noqa: SLF001
-    for name in names:
-        assert name in tip, (name, tip)
-    assert "两节" in tip, tip
-    assert "三段" not in tip and "对得上的" not in tip, tip
+    btn = page._report_btn                                             # noqa: SLF001
+    assert btn.toolTip() == btn.accessibleName() == "复制核对报告", btn.toolTip()
+    more = page._more_btn                                              # noqa: SLF001
+    assert more.toolTip() == more.accessibleName() == "更多", more.toolTip()
 
 
 def test_copy_report_says_so_when_there_is_nothing_to_report(monkeypatch, tmp_path) -> None:
-    """还没跑过核对时按它，要说人话并指路，不许交一份空报告（铁律 3 / 6）。"""
+    """还没跑过核对时按它，如实说出不了，不许交一份空报告（铁律 3 / 6）；不再接下一步（铁律 12）。"""
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
     said = page._copy_report()                                        # noqa: SLF001
-    assert "还没有核对结果" in said and "拖进核对框" in said
+    assert said == "还没有核对结果，出不了报告。", said
+    assert page._hint.text() == said                                  # noqa: SLF001
 
 
 def test_the_report_says_what_reconciled(monkeypatch, tmp_path) -> None:

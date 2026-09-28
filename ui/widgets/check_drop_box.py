@@ -28,6 +28,12 @@
 文字纯文字、无 emoji（铁律 5）；行上那枚叉是 QPainter 画的界面元素（2026-09-15 拍板「只放行界面元素」，
 2026-09-27 起 `_FileRow` 用 `IconButton("close")`）。拖放高亮靠 `dragOver` 属性 + qss
 （2026-09-15 加强：2px 描边 + 换底 + 标题变色，原先只换 1px 边框，两个框并排时看不出）。
+
+**2026-09-28 铁律 12：空框只有名字和虚线框**。原先空框里那句「把料单、合同、任务单、图纸拖到这里
+或者点一下这个框……」（`_EMPTY_HINT`，调用方还能用 `empty_hint=` 换一句）与状态行上的「空的」都删了；
+标题上的角色只摆那个词（「核对框 1 · 范本」），整句说明不再挂进悬停；叉的悬停与读屏名就是它的名字。
+`_hint` 这个标签对象、`empty_hint=` 形参、`set_hint_visible` / `hint_visible` 都**留着**
+（格式页与眼睛的小浮层按这几个名字调），只是那一行从此什么都不摆。
 """
 
 from __future__ import annotations
@@ -54,9 +60,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import mark_card, refresh_style_tree
 from ui.widgets.discard_zones import BOX_MIME, DiscardZones, box_file_path, carries_box_file
 from ui.widgets.line_icons import IconButton
-
-_EMPTY_HINT = ("把料单、合同、任务单、图纸拖到这里\n"
-               "或者点一下这个框，从这一单的文件里选（含云端）")
+from ui.widgets.tips import data_tip
 
 #: mime 里顺带写一条「是哪个框拖出来的」（值是 `_drag_key()`）：拖回自己这个框要认得出来是
 #: 空操作。`QDropEvent.source()` 在真拖放里给得出源控件，但离屏用例合成的事件里是 None，
@@ -112,7 +116,7 @@ class _FileRow(QFrame):
         self._name = QLabel(self.name)
         self._name.setObjectName("checkDropRowName")
         self._name.setWordWrap(True)
-        self._name.setToolTip(self.note or self.name)
+        data_tip(self._name, self.note or self.name)      # 读出了什么 / 名字全文——数据
         col.addWidget(self._name)
         self._note = QLabel(self.note)
         self._note.setObjectName("checkDropRowNote")
@@ -121,7 +125,8 @@ class _FileRow(QFrame):
         col.addWidget(self._note)
         row.addLayout(col, 1)
 
-        self._close = IconButton("close", f"把「{self.name}」从这个框里拿掉",
+        # 悬停与读屏名就是名字本身（铁律 12）；带上是哪一份——一框好几行，读屏得分得出拿掉的是谁
+        self._close = IconButton("close", label=f"拿掉「{self.name}」",
                                  size=T.px(20), icon_size=T.px(10))
         self._close.setObjectName("checkDropRowClose")
         # 藏着也占位：露出来那一刻文字不往左跳
@@ -145,7 +150,7 @@ class _FileRow(QFrame):
 
     def show_path_in_tip(self) -> None:
         """名字和框里另一份撞了：悬停时带上路径，人才分得出是哪一份。"""
-        self._name.setToolTip(f"{self.note or self.name}\n{self.path}")
+        data_tip(self._name, f"{self.note or self.name}\n{self.path}")
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self._close.show()
@@ -207,7 +212,11 @@ class CheckDropBox(QFrame):
         `single=True` = 这个框只装一份（再拖一份就换掉前一份）。格式页要的是这个：
         转格式的整条链从头到尾只认一份源文件（`_source_path`），框里摆两份却只转一份，
         是「界面说的和实际做的不一样」——那比只装一份难用得多。
+
+        `empty_hint`：2026-09-28 起**不再摆出来**（铁律 12：空框只有名字和虚线框）。
+        形参留着只为调用方不必跟着改；传什么都一样。
         """
+        del empty_hint                      # 见上：空框里不写引导（铁律 12）
         super().__init__(parent)
         self._single = bool(single)
         #: 路径 → 给人看的名字。云端取回的文件在缓存里叫 <sha256>.xlsx（内容寻址），
@@ -234,27 +243,29 @@ class CheckDropBox(QFrame):
         # `expected` 取的是前一个框、`actual` 与 `spot`（双击打开的那一份）取的是后一个框
         # ——「框 1 当范本、错误记在框 2 上」2026-09-16 就落了代码，只是界面上一个字没写，
         # 人只能靠猜。原先是标题下面单独一行整句；2026-09-25 用户拍板「备注式的叙述全砍」，
-        # 改成折进标题——「核对框 1 · 范本」，整句留在标题的 tooltip 里。
+        # 改成折进标题——「核对框 1 · 范本」。2026-09-28 铁律 12 起标题的悬停也不再挂整句。
         # 空串 = 标题只有名字（格式页那两个框没有范本/被查之分）。
         self._role_text = ""
         self._title = QLabel(title)
         self._title.setObjectName("checkDropTitle")
         col.addWidget(self._title)
 
-        self._state = QLabel("空的")
+        #: 框里装着什么（「2 份文件，正在读…」「1 份文件：合同 1 份」）——数据。空框时空着、藏着
+        #: （原先写「空的」，2026-09-28 铁律 12：空框只有名字和虚线框）
+        self._state = QLabel("")
         self._state.setObjectName("checkDropState")
         self._state.setWordWrap(True)
+        self._state.hide()
         col.addWidget(self._state)
 
-        #: 空框里那句「把文件拖到这里…」准不准摆出来（2026-09-27 #16：眼睛的整理小窗只留功能、
-        #: 不留说明文字，那句话挪进框的悬停提示）。False 时不管框空不空这一行都藏着；
-        #: `_place_hint` 是唯一改它显隐的地方。
+        #: 调用方说过「这一行准不准摆」（2026-09-27 #16 给眼睛的整理小窗加的开关）。
+        #: 2026-09-28 铁律 12 起那一行本来就什么都不摆，这个开关只剩记账：`hint_visible()` 照实回。
         self._hint_allowed = True
-        #: 藏那句话之前框的悬停提示原文——放回来时要原样恢复，不是清空
-        self._tip_before_hint_hidden = ""
-        self._hint = QLabel(empty_hint or _EMPTY_HINT)
+        #: 原先空框里那句引导的标签。**对象留着、恒空、恒藏**（格式页与用例按 `_hint` 找它）
+        self._hint = QLabel("")
         self._hint.setObjectName("checkDropHint")
         self._hint.setWordWrap(True)
+        self._hint.hide()
         col.addWidget(self._hint)
 
         self._list = QListWidget()
@@ -283,34 +294,27 @@ class CheckDropBox(QFrame):
         return list(self._paths)
 
     def set_hint_visible(self, on: bool) -> None:
-        """空框里那句「把文件拖到这里…」摆不摆出来（2026-09-27 #16）。
+        """调用方说「空框那一行准不准摆」（2026-09-27 #16）。
 
-        眼睛的整理小窗只留功能、不留说明文字：那句话在小窗里藏起来，**但话本身不丢**
-        ——藏着的时候接在框的悬停提示前面（鼠标停上去就有），放回来时悬停提示恢复成
-        藏之前那一份原文。框空不空由 `_place_hint` 另判：`on=False` 时不管空不空都不摆。
-        同一个值调两次是空操作。
+        2026-09-28 铁律 12 起那一行本来就什么都不摆，这里只记下开关（`hint_visible()` 照实回）：
+        **不再往框的悬停里塞那句话**（原先藏起来时把引导句接在悬停前面，那也是提示），
+        框自己的悬停一个字不动。同一个值调两次是空操作。
         """
-        on = bool(on)
-        if on == self._hint_allowed:
-            return
-        self._hint_allowed = on
-        if not on:
-            self._tip_before_hint_hidden = self.toolTip()
-            sentence = self._hint.text().strip()
-            base = self._tip_before_hint_hidden.strip()
-            self.setToolTip("\n\n".join(t for t in (sentence, base) if t))
-        else:
-            self.setToolTip(self._tip_before_hint_hidden)
-            self._tip_before_hint_hidden = ""
-        self._place_hint(not self._paths)
+        self._hint_allowed = bool(on)
 
     def hint_visible(self) -> bool:
-        """那句空框提示现在允不允许摆出来（不是此刻画没画——框里有文件时它本来就藏着）。"""
+        """调用方最后一次说的「准不准摆」。那一行此刻恒藏着——空框里不写引导。"""
         return self._hint_allowed
 
-    def _place_hint(self, show_when_empty: bool) -> None:
-        """空框提示的显隐**只此一处**：框空着才有得摆，而且得是 `set_hint_visible` 没禁掉。"""
-        self._hint.setVisible(bool(show_when_empty) and self._hint_allowed)
+    def _place_hint(self, show_when_empty: bool) -> None:  # noqa: ARG002 - 留着这个名字给老调用点
+        """空框那一行的显隐**只此一处**：恒藏（铁律 12：空框只有名字和虚线框）。"""
+        self._hint.setVisible(False)
+
+    def _set_state(self, text: str) -> None:
+        """状态行（框里装着什么）的字与显隐只此一处：空串就藏起来，不占一行。"""
+        text = str(text or "")
+        self._state.setText(text)
+        self._state.setVisible(bool(text))
 
     def display_name(self, path: str) -> str:
         """这份文件给人看的名字：登记过原名的用原名，否则用文件名。
@@ -333,7 +337,7 @@ class CheckDropBox(QFrame):
         files, note = expand_paths(paths)
         if self._single and files:
             # 只装一份：换掉前一份，而不是往上堆。不走 clear_files（那会多发一次 changed，
-            # 页面就会先按「空的」重刷一遍，界面闪一下）
+            # 页面就会先按空框重刷一遍，界面闪一下）
             self._paths = []
             self._names = {}
             self._list.clear()
@@ -363,7 +367,7 @@ class CheckDropBox(QFrame):
     def remove_path(self, path: str) -> tuple[bool, str]:
         """把一份文件从框里拿掉。返回 (拿掉了没有, 中文说明)。
 
-        拿掉最后一份之后框的样子与 `clear_files` 一样（提示回来、状态「空的」），
+        拿掉最后一份之后框的样子与 `clear_files` 一样（只剩名字和虚线框），
         `changed` 无论如何**只发一次**。找不到这份就如实说，不发信号。
         """
         found = next((p for p in self._paths if _same_path(p, path)), None)
@@ -399,34 +403,34 @@ class CheckDropBox(QFrame):
     def set_role(self, text: str) -> None:
         """这一框在核对里是什么角色（范本 / 被查）。
 
-        整句（「范本：放你确认没问题的那一份」）由页面给；标题上只摆第一个全角冒号
-        之前那个词，整句进标题的 tooltip。空串 = 标题只有名字。
+        页面给的是角色的名字（「范本」）；万一给的是「词：一句说明」那种老写法，标题上也只摆
+        第一个全角冒号之前那个词。空串 = 标题只有名字。
+        2026-09-28 铁律 12：整句不再进标题的悬停。
         """
         self._role_text = str(text or "")
         self._render_title()
 
     def role(self) -> str:
-        """页面给的那整句角色说明（空串 = 没有角色）。"""
+        """页面给的那个角色（空串 = 没有角色）。"""
         return self._role_text
 
     @staticmethod
     def role_word(text: str) -> str:
-        """整句角色说明里摆到标题上的那个词：第一个「：」之前的部分。"""
+        """摆到标题上的那个词：第一个「：」之前的部分（只给了一个词时就是它本身）。"""
         return str(text or "").split("：", 1)[0].strip()
 
     def _render_title(self) -> None:
         word = self.role_word(self._role_text)
         self._title.setText(f"{self._title_text} · {word}" if word else self._title_text)
-        self._title.setToolTip(self._role_text)
 
     def show_reading(self) -> None:
         """正在读这一框的文件（读一份 380 页的任务单要几秒，别让框看着像没反应）。"""
         if self._paths:
-            self._state.setText(f"{len(self._paths)} 份文件，正在读…")
+            self._set_state(f"{len(self._paths)} 份文件，正在读…")
 
     def set_result(self, state_text: str, entries: list[tuple[str, str]]) -> None:
         """读完之后的样子。`entries` 是 (路径, 读出了什么/为什么没读)——名字由 `display_name` 翻。"""
-        self._state.setText(state_text or "空的")
+        self._set_state(state_text)
         self._list.clear()
         for path, note in entries:
             path = str(path)
@@ -602,7 +606,7 @@ class CheckDropBox(QFrame):
             # 那一类）：把这行「幽灵」拿掉、状态按此刻真有的文件说——别让 × 点了没反应
             print(f"[check_drop_box] {said}（{path}）", file=sys.stderr, flush=True)
             self._take_row(path)
-            self._state.setText(f"{len(self._paths)} 份文件" if self._paths else "空的")
+            self._set_state(f"{len(self._paths)} 份文件" if self._paths else "")
             self._list.setVisible(bool(self._paths))
             self._place_hint(not self._paths)
 
@@ -617,7 +621,7 @@ class CheckDropBox(QFrame):
         self._list.clear()
         self._list.hide()
         self._place_hint(True)
-        self._state.setText("空的")
+        self._set_state("")
 
     def _show_pending(self) -> None:
         """还没读之前先把文件名摆出来——拖完一片空白，人会以为没收到。"""

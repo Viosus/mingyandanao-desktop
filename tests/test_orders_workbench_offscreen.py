@@ -113,7 +113,7 @@ def test_import_button_offers_disk_and_customer_list_only(monkeypatch, tmp_path)
     本地盘的接口全都弃用」）；当场选文件与导客户清单两条留着。"""
     page, _ = _page(monkeypatch, tmp_path)
     actions = page._import_menu_actions()                  # noqa: SLF001
-    want = ["从电脑上选文件", "导入客户资料表（ERP 导出的客户清单）"]
+    want = ["从电脑上选文件", "导入客户资料表"]              # 2026-09-28 铁律 12：名字不带括号说明
     assert [t for t, _h in actions] == want
     menu = page._show_import_menu()                        # noqa: SLF001 - _exec_dialogs=False 只建不弹
     assert [a.text() for a in menu.actions()] == want
@@ -324,8 +324,9 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
     said = page.export_order()
     # 2026-09-06 起措辞带上合同：明细在合同模板里本来就有，两个来源都没有才算真的出不了
-    assert "既没有料单明细，也没有合同价档" in said and jumps == []
-    assert page._bar._alt_signal == "import"                     # noqa: SLF001
+    assert "既没有料单明细，也没有合同价档" in said and "没有导出" in said and jumps == []
+    # 2026-09-28 铁律 12：结果只说没导出、为什么；提示条上不再摆「导入资料」那条指路键
+    assert page._bar.isHidden()                                  # noqa: SLF001
 
     # 删单号：只解绑，单号框清空
     said = page.delete_current_order()
@@ -347,18 +348,21 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
 
 
 def test_export_order_without_order_offers_to_make_one(monkeypatch, tmp_path):
-    """2026-09-06 用户拍板：单号在 ERP 录入前本来就是空的，不能拿它拦住导出。
-    没有单号时要引导建一个临时号（离屏不弹框，如实说怎么做），台账那条退路仍在。"""
+    """2026-09-06 用户拍板：单号在 ERP 录入前本来就是空的，不能拿它拦住导出——真机上直接弹建号框
+    （离屏不弹）。2026-09-28 铁律 12：离屏这条路只说结果与原因，不教人「点顶栏的…再点…」，
+    提示条上也不再摆「导出台账」那条退路键；台账这条出口仍在「更多」里，照样导得出来。"""
     from bll import exports
 
     monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
     page, _ = _page(monkeypatch, tmp_path)
     said = page.export_order()
-    assert "还没有合同号" in said and "新建合同号" in said
-    # 主推的是「给你出一个号」，填号只是备选——别再把「先填单号」当成前提
-    assert said.index("新建合同号") < said.index("填完整合同号")
-    assert page._bar._alt_signal == "export_ledger"              # noqa: SLF001
-    page._on_bar_triggered("export_ledger")                      # noqa: SLF001
+    assert "还没有合同号" in said and "没有导出" in said
+    assert page._last_export is None                             # noqa: SLF001 - 没有静默导出别的东西
+    assert page._bar.isHidden()                                  # noqa: SLF001
+    ledger = [h for text, h in (e for e in page._more_menu_actions() if e)   # noqa: SLF001
+              if text == "导出台账"]
+    assert ledger, "台账那条出口仍在「更多」里"
+    ledger[0]()
     assert page._last_export is not None and page._last_export.is_file()   # noqa: SLF001
 
 
@@ -449,7 +453,7 @@ def test_customer_profile_button_and_save(monkeypatch, tmp_path):
     texts = [b.text() or b.accessibleName() for b in page.findChildren(QPushButton)]
     assert "客户资料" in texts
     page.select_customer("")
-    assert "填客户名" in page.customer_profile_dialog()
+    assert "没有当前客户" in page.customer_profile_dialog()   # 只说没打开、为什么（铁律 12，不教怎么填）
     page.select_customer("山东冠鲁玻璃")
     assert "资料已打开" in page.customer_profile_dialog()      # _exec_dialogs=False：不弹框，只报状态
     said = page.save_customer_profile("山东冠鲁玻璃", {"contact": "王总", "mobile": "13800000000"},
@@ -570,7 +574,7 @@ def test_chat_tab_timeline_filter_and_import(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
     page.select_customer("山东冠鲁玻璃")
     assert page._chat_table.rowCount() == 0                # noqa: SLF001
-    assert "还没有沟通记录" in page._chat_count.text()      # noqa: SLF001
+    assert "没有沟通记录" in page._chat_count.text()        # noqa: SLF001 - 空状态只说事实
 
     txt = tmp_path / "微信.txt"
     txt.write_text("2026-09-01 10:00 张三：料单发你了\n2026-09-01 10:05 李四：收到\n"
@@ -595,7 +599,9 @@ def test_chat_tab_timeline_filter_and_import(monkeypatch, tmp_path):
     assert page._chat_table.rowCount() == 3                # noqa: SLF001
 
     page.select_customer("")
-    assert "锁定客户" in page.import_chat_path(str(txt))
+    said = page.import_chat_path(str(txt))
+    assert "没有当前客户" in said and "没导" in said       # 拒绝了、原因说了（铁律 12：不教怎么锁）
+    assert page._chat_table.rowCount() == 3                # noqa: SLF001 - 没多进一条
 
 
 # ---------------------------------------------------------------- 预览
@@ -699,7 +705,7 @@ def test_export_order_uses_contract_price_tiers_when_there_is_no_material_list(m
     jumps: list[tuple] = []
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
     said = page.export_order()
-    assert "表体将取自合同里的价档（1 行）" in said and "逐片尺寸以料单为准" in said
+    assert "表体取自合同里的价档（1 行）" in said
     assert jumps and jumps[-1][0] == "form" and jumps[-1][1]["form"] == "order", "该直接进订单表单"
     said = page.export_contract()
     assert jumps[-1][1]["form"] == "contract", "「导出合同」该进合同表单"

@@ -23,7 +23,8 @@
 不删——反复 deleteLater 再重建两扇顶层窗，Qt5 上退出时容易撞析构竞争，conftest 的
 `_close_qt_windows_before_exit` 会把留下来的顶层窗收干净。
 
-文字只有那一句「拖到这里丢掉」，画在带子正中（QPainter 画字不是图形记号，铁律 5 无碍）；
+带子上只画它的名字「丢掉」，画在正中（QPainter 画字不是图形记号，铁律 5 无碍）；原先画的是一句
+「拖到这里丢掉」——那是用法说明，2026-09-28 铁律 12 起只留名字（同空框只留名字那条）。
 颜色每次画时现取（`T.token`），换主题不用重建。零业务逻辑、零落库。
 """
 
@@ -44,8 +45,8 @@ BOX_MIME = "application/x-erpf-boxfile"
 #: 两条带子多高（字号 1.0 时的基准，实际 `T.px`）
 ZONE_HEIGHT = 72
 
-#: 带子上那句话
-ZONE_TEXT = "拖到这里丢掉"
+#: 带子的名字（画在正中）。只是名字，不写「拖到这里…」那种用法（铁律 12）
+ZONE_TEXT = "丢掉"
 
 _INSTANCE: DiscardZones | None = None
 

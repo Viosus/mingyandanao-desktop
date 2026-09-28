@@ -201,6 +201,7 @@ def test_the_dialog_import_lists_the_entries_and_says_how_many(dlg, tmp_path, mo
     rows = [dlg._list.item(i).text() for i in range(dlg._list.count())]    # noqa: SLF001
     assert rows == ["1.　订单只有条目符号。", "2.　第二条。"]
     assert "共 4 节 8 条" in dlg._note.text() and "还没保存" in dlg._note.text()  # noqa: SLF001
+    assert "看一眼" not in dlg._note.text(), "结果只说状态，不接下一步（铁律 12）"   # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 2. 与公司库同步

@@ -111,6 +111,20 @@ def test_empty_session_shows_guidance(tmp_path) -> None:
     assert _stream_widgets(page, EmptyHint) == []
 
 
+def test_empty_session_keeps_the_greeting_and_the_chips_only() -> None:
+    """2026-09-28 铁律 12：空对话留问候与示例问题（示例问题是按钮，点了就发）；
+    chip 的悬停「点一下就问这一句」与底下那句「查库里的数据我一定先调工具……」都删了。"""
+    from PySide6.QtWidgets import QLabel
+
+    from ui.widgets.chat_bubbles import EXAMPLE_QUESTIONS, EmptyHint
+
+    hint = EmptyHint()
+    labels = [w.text() for w in hint.findChildren(QLabel) if w.text()]
+    assert labels == ["你好，来和明言AI聊聊"], labels
+    assert [c.full_text() for c in hint.chips] == list(EXAMPLE_QUESTIONS)
+    assert all(c.toolTip() == "" for c in hint.chips)
+
+
 def test_enter_sends_shift_enter_newlines(tmp_path) -> None:
     """Claude 手感：Enter 发送，Shift+Enter 换行。"""
     from PySide6.QtCore import QEvent, Qt
@@ -183,14 +197,67 @@ def test_confirm_card_shows_raw_arguments() -> None:
     assert "需要你确认" in joined
 
 
-def test_usage_hints_live_in_tooltips_not_in_labels(tmp_path) -> None:
-    """2026-09-25 P10 用户拍板「备注式的叙述全砍」：「Enter 发送，Shift+Enter 换行」进输入框的
-    tooltip、「右键对话可重命名或删除」进会话列表的 tooltip；输入框下面那一行只写动作的结果。"""
+def test_no_usage_hints_anywhere(tmp_path) -> None:
+    """2026-09-25 P10 先把「Enter 发送，Shift+Enter 换行」「右键对话可重命名或删除」挪进 tooltip，
+    2026-09-28 铁律 12（界面上不写提示）连 tooltip 一起删：标签、悬停、占位里都不许再有。
+    输入框下面那一行平时是空的，只写动作的结果。图标键的悬停就是名字本身。"""
     from PySide6.QtWidgets import QLabel
 
     page, _ = _make_page(tmp_path, "tips.db")
     assert page._hint.text() == ""                                  # noqa: SLF001
-    assert "Enter 发送" in page._input.toolTip()                     # noqa: SLF001
-    assert "重命名" in page._session_list.toolTip()                  # noqa: SLF001
+    assert page._input.toolTip() == ""                              # noqa: SLF001
+    assert page._input.placeholderText() == ""                      # noqa: SLF001
+    assert page._session_list.toolTip() == ""                       # noqa: SLF001
+    assert page._maint_btn.toolTip() == ""                          # noqa: SLF001
     texts = [w.text() for w in page.findChildren(QLabel)]
     assert not any("Enter 发送" in t or "右键对话可重命名" in t for t in texts), texts
+    for btn, name in ((page._send_btn, "发送"), (page._stop_btn, "停止"),   # noqa: SLF001
+                      (page._file_btn, "文件"), (page._panel_btn, "功能栏")):  # noqa: SLF001
+        assert btn.toolTip() == name == btn.accessibleName(), (btn.toolTip(), name)
+    # 功能栏那颗勾不勾跟着功能栏走，悬停不跟着换一句说明
+    page._side_panel.set_pinned(True)                               # noqa: SLF001
+    page._sync_panel_btn()                                          # noqa: SLF001
+    assert page._panel_btn.isChecked() and page._panel_btn.toolTip() == "功能栏"  # noqa: SLF001
+
+
+def test_confirm_card_does_not_show_the_tool_description(tmp_path) -> None:
+    """写操作确认卡上不摆工具说明——那段是写给模型的（2026-09-28 铁律 12：送给模型的字不许
+    再写到页面上）；补上的「动的是：<哪几份文件>」是数据（铁律 2 的原值回显），留着。"""
+    from PySide6.QtWidgets import QLabel
+
+    from ui.widgets.chat_bubbles import ConfirmCard
+
+    page, _ = _make_page(tmp_path, "card.db")
+    page._on_confirm_required({                                      # noqa: SLF001
+        "name": "excel_set_cells",
+        "description": "按单元格改一份 Excel（只写）。改完回传云端。\n动的是：26.8.13山东冠鲁料单.xls",
+        "arguments": '{"file_id": 37}'})
+    card = page.findChildren(ConfirmCard)[-1]
+    joined = "\n".join(w.text() for w in card.findChildren(QLabel) if w.text())
+    assert "动的是：26.8.13山东冠鲁料单.xls" in joined
+    assert "改完回传云端" not in joined and "只写" not in joined
+    assert '"file_id": 37' in joined
+
+
+def test_every_ai_tool_has_a_chinese_name() -> None:
+    """确认卡与工具条的标题就是 `ToolStrip._NAME_ZH` 那一格——卡上不再摆工具说明
+    （2026-09-28 铁律 12）之后，缺一个中文名，人在确认一次**写操作**时就只看得见英文码
+    与一串 JSON（铁律 2：参数原值回显要让人看得懂自己在确认什么；铁律 6：不摆原码）。
+    复核抓到过六个写工具（create_order / set_doc_no / assign_to_order / add_chat_note /
+    update_customer_info / sync_crm）缺名；只读的也一并要有，工具条上同样会摆出来。"""
+    from bll.ai.tools import TOOLS
+    from ui.widgets.chat_bubbles import ConfirmCard, ToolStrip
+
+    names = ToolStrip._NAME_ZH                                         # noqa: SLF001
+    missing = sorted(n for n in TOOLS if not names.get(n))
+    assert not missing, f"这些工具在界面上只剩英文码：{missing}"
+    writes = [n for n, spec in TOOLS.items() if not spec.readonly]
+    assert writes, "TOOLS 里应当有写工具"
+
+    from PySide6.QtWidgets import QLabel
+
+    for n in writes:
+        card = ConfirmCard(n, "", '{"order_id": 3}')
+        title = next(w.text() for w in card.findChildren(QLabel)
+                     if w.property("class") == "confirmTitle")
+        assert n not in title, title

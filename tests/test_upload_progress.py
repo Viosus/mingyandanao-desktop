@@ -643,7 +643,8 @@ def test_chat_page_file_import_runs_off_the_gui_thread_and_writes_the_card_when_
     assert page.context_files() == []
     assert upload_tasks.live_tasks(), "任务没起来（还是在界面线程上同步跑的）"
     _pump_until_idle(app)
-    assert any("#41" in t and "问我" in t for t in card_texts()), card_texts()
+    # 2026-09-28 铁律 12：卡片只说「文件编号 #N。」，后面那句「直接问我」删了
+    assert any("#41" in t for t in card_texts()), card_texts()
     assert page.context_files() == [{"file_id": 41, "name": "合同.pdf"}]
     assert seen and seen[-1][:3] == (6, 6, "合同.pdf") and all(on for *_x, on in seen), seen
     assert footer.progress_showing is False

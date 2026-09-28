@@ -183,7 +183,8 @@ def test_the_page_shows_a_report_not_a_findings_table(page) -> None:
     page._show_findings(_rows(n_err=1))
     assert page._table.columnCount() == 1
     head = page._table.horizontalHeaderItem(0).text()
-    assert "报告" in head and "双击" in head
+    # 2026-09-28 铁律 12：表头只写名字，括号里的用法（「双击一条，跳到……」）删了
+    assert head == "核对报告", head
 
     text = _report(page)
     assert "一、要核实的" in text and "二、其他可关注的" in text
@@ -194,10 +195,18 @@ def test_the_page_shows_a_report_not_a_findings_table(page) -> None:
 
 
 def test_every_finding_line_has_a_tooltip(page) -> None:
-    """窄窗下长说明仍可能看不全——带编号的那几行都要能看到全文。"""
+    """窄窗下长说明仍可能看不全——带编号的那几行都要能看到全文。
+
+    那是报告内容本身（数据）。打头那一行 2026-09-28 起只写规则的名字，不再写
+    「这条规则查的是什么」的说明（`rule_desc`，铁律 12）。"""
+    from bll.check.rules import rule_desc, rule_title
+
     page._show_findings(_rows(n_err=1))
     at = _row_of(page, 0)
-    assert page._table.item(at, 0).toolTip(), "带编号的那一行没有 tooltip"
+    tip = page._table.item(at, 0).toolTip()
+    assert tip, "带编号的那一行没有 tooltip"
+    assert tip.splitlines()[0] == rule_title("area-formula"), tip
+    assert rule_desc("area-formula") not in tip, tip
 
 
 def test_rule_tooltip_drops_the_english_id(page) -> None:
@@ -211,27 +220,38 @@ def test_rule_tooltip_drops_the_english_id(page) -> None:
     assert item.toolTip(), "但 tooltip 不能空（test_table_menu 也在看这条）"
 
 
-def test_selecting_a_finding_puts_one_line_in_the_hint_and_the_rest_in_the_tooltip(page) -> None:
-    """2026-09-25 P10：详情条删了。选中带编号的一条 → 提示条接一句「怎么办」（怎么回事那句
-    本来就印在表里那一行上），应该是 / 实际是 / 在哪儿三行在这一行的 tooltip 里
-    ——一样都不许丢（铁律 3）。"""
+def test_a_finding_without_a_source_gets_no_guess_in_its_tooltip(page) -> None:
+    """出处与文件都空时，tooltip 不接「这一条没有记下出处（多半是…）」那句解释
+    ——那是猜测不是数据（2026-09-28 铁律 12），「在哪儿」那行已经如实说了没有。"""
+    page._show_findings(_rows(n_info=1))
+    tip = page._table.item(_row_of(page, 0), 0).toolTip()
+    assert tip, "tooltip 仍然不能空：规则名与说明还在"
+    assert "多半是" not in tip and "没有记下出处" not in tip, tip
+
+
+def test_selecting_a_finding_leaves_the_hint_alone_and_the_rest_is_in_the_tooltip(page) -> None:
+    """2026-09-25 P10：详情条删了；应该是 / 实际是 / 在哪儿三行在这一行的 tooltip 里
+    ——一样都不许丢（铁律 3）。
+
+    2026-09-28 铁律 12：选中一条**什么都不往提示条上写**。原先接一句「双击这一行，我把这份表
+    打开……」/「这一条没有记下是哪份文件，只能自己去……翻」，是用法说明，删了。"""
     page._show_findings(_rows(n_err=1))
+    page._hint.setText("")
     at = _row_of(page, 0)
     page._table.selectRow(at)
-    hint = page._hint.text()
+    assert page._hint.text() == "", page._hint.text()
     # 怎么回事那句在报告里（编号那行下面的说明行）
     assert "单件面积与宽×高不符 0" in _report(page)
-    # 提示条要说清这一条能定位到哪一层（这批样例没记 source_ref，所以是「没记下是哪份文件」）
-    assert page._locate_hint(page._rows[0]) in hint, hint
     tip = page._table.item(at, 0).toolTip()
     assert "应该是：8.079㎡" in tip and "实际是：8.579㎡" in tip
     assert "在哪儿：" in tip and "b.xls" in tip
+    assert not hasattr(page, "_locate_hint") and not hasattr(page, "_on_row_selected")
 
 
-def test_selecting_a_finding_keeps_the_run_result_sentence_in_front(page) -> None:
+def test_selecting_rows_never_touches_the_run_result_sentence(page) -> None:
     """跑完一次核对，提示条上写着这一次的结果（不落库、这一次用的是、词表没装上那句）。
-    选中带编号的一条只在它后面接「怎么办」，选回抬头把它放回来——原先选中一条就把它整句
-    盖掉，之后再也回不来（S1 复核）。"""
+    选中带编号的一条、选回抬头、清掉选中——那句话一个字都不动（S1 复核那条的意图：
+    结果那句话不许被盖掉；2026-09-28 起选中一行本来就不写字）。"""
     from types import SimpleNamespace
 
     from bll.check.from_files import Box, BoxFile
@@ -253,27 +273,14 @@ def test_selecting_a_finding_keeps_the_run_result_sentence_in_front(page) -> Non
     page._on_box_checked([a, b], report, "")
     run_line = page._hint.text()
     assert "不写进数据库" in run_line and "这一次用的是" in run_line and vocab in run_line
-    assert page._run_hint == run_line
 
     at = _row_of(page, 0)
     page._table.selectRow(at)
-    hint = page._hint.text()
-    assert hint.startswith(run_line), hint
-    assert page._locate_hint(page._rows[0]) in hint, hint
-    assert hint != run_line, "后面要接上「怎么办」那一句"
-
-    page._table.selectRow(0)                                  # 第 0 行是抬头
-    assert page._hint.text() == run_line, "选回抬头，这一次的结果那句话要放回来"
-    page._table.clearSelection()
-    page._on_row_selected()
     assert page._hint.text() == run_line
-
-
-def test_selecting_a_finding_says_so_when_there_is_no_file(page) -> None:
-    page._show_findings(_rows(n_info=1))
-    page._table.setCurrentCell(_row_of(page, 0), 0)
-    page._on_row_selected()
-    assert "没有记下是哪份文件" in page._hint.text()
+    page._table.selectRow(0)                                  # 第 0 行是抬头
+    assert page._hint.text() == run_line
+    page._table.clearSelection()
+    assert page._hint.text() == run_line
 
 
 def test_the_persistent_detail_pane_is_gone(page) -> None:
@@ -304,7 +311,9 @@ def test_double_clicking_a_heading_says_so_instead_of_doing_nothing(page) -> Non
     page._show_findings(_rows(n_err=1))
     said = page._locate_row(page._table.item(0, 0))     # 第 0 行是抬头
     assert "抬头" in said or "小结" in said
-    assert "双击带编号的那几条" in said
+    # 2026-09-28 铁律 12：只说结果，后面那句「双击带编号的那几条」是下一步，删了
+    assert "双击" not in said, said
+    assert page._hint.text() == said
 
 
 # ---------------------------------------------------------------- 没得比 ≠ 对不上

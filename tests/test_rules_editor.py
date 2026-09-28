@@ -137,7 +137,8 @@ def test_reset_button_puts_the_shipped_text_back_but_does_not_save(dlg) -> None:
     assert "需方和项目名称是两样东西" in dlg._edit.toPlainText()  # noqa: SLF001
     # **还没落盘**：点了恢复就直接写文件，等于没给人反悔的机会
     assert "机器上改过的" in cfg.load_prompt_text(NAME)[0]
-    assert "按「保存」才算数" in dlg._note.text()                # noqa: SLF001
+    # 结果里如实写「还没保存」这个状态（2026-09-28 铁律 12：不再接「按「保存」才算数」的指路）
+    assert "还没保存" in dlg._note.text()                        # noqa: SLF001
 
 
 def test_the_dialog_is_plain_text(dlg) -> None:
@@ -165,4 +166,5 @@ def test_the_format_page_has_the_button() -> None:
     # 那时候他手上未必正选着合同版式
     assert btn.isEnabled()
     assert not btn.isHidden()
-    assert btn.toolTip().strip(), "按钮要说清它改的是什么"
+    # 带字的按钮只有名字，不挂悬停说明（2026-09-28 铁律 12；原先这里反过来要求它有一段说明）
+    assert btn.toolTip() == ""

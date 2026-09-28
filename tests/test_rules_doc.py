@@ -148,7 +148,11 @@ def test_add_and_delete_change_only_that_one_entry(dlg) -> None:
     dlg._list.setCurrentRow(dlg._list.count() - 1)                       # noqa: SLF001
     dlg._on_del()                                                        # noqa: SLF001
     assert len(rules_doc.parse(dlg.text()).section("common").entries) == n
-    assert "按「关闭」就不算数" in dlg._note.text(), dlg._note.text()      # noqa: SLF001
+    # 删了就当场说结果与状态「还没保存」（不弹确认框，退路是不保存就关窗）；
+    # 2026-09-28 铁律 12 起不再接「没保存之前按「关闭」就不算数」那句指路（erpf-35 同意改这条）
+    said = dlg._note.text()                                              # noqa: SLF001
+    assert "已经删掉" in said and "还没保存" in said, said
+    assert "按「关闭」" not in said, said
 
 
 @pytest.mark.parametrize("key", ["common", "order"])

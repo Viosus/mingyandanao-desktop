@@ -1,6 +1,9 @@
-"""首页「你还可以」的卡片（照抄得到1：浅底圆角卡，淡紫圆底里一枚线条图标，下面标题与一行灰字）。
+"""首页「你还可以」的卡片（照抄得到1：浅底圆角卡，淡紫圆底里一枚线条图标，下面是名字）。
 
 整张卡是一颗按钮（可 Tab 到、回车 / 空格按），悬停描边提一档。画出来的，颜色现取主题。
+
+2026-09-28 铁律 12：名字下面那一行灰字（照抄得到的副标题）与悬停说明都删了，卡上只有名字；
+圆底与名字那一块在卡里上下居中（少了一行字，不居中就头重脚轻）。
 """
 
 from __future__ import annotations
@@ -15,23 +18,18 @@ from ui.widgets.press_feedback import press_offset
 
 
 class QuickActionCard(QAbstractButton):
-    def __init__(self, key: str, title: str, subtitle: str, icon: str,
-                 parent: QWidget | None = None, *, tooltip: str = "") -> None:
+    def __init__(self, key: str, title: str, icon: str,
+                 parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.key = key
         self._title = title
-        self._subtitle = subtitle
         self._icon = icon
         self.setText(title)                      # 读屏与测试按名字取
         self.setObjectName("quickActionCard")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumSize(T.px(104), T.px(92))
-        self.setToolTip(tooltip or title)
         self.setAccessibleName(title)
-
-    def subtitle(self) -> str:
-        return self._subtitle
 
     def icon_name(self) -> str:
         return self._icon
@@ -48,11 +46,18 @@ class QuickActionCard(QAbstractButton):
             painter.setPen(QPen(token_color("accent.primary" if hover else "border.ctrl"), 1.0))
             painter.setBrush(token_color("bg.hover" if self.isDown() else "bg.card"))
             painter.drawRoundedRect(r, T.px(8), T.px(8))
-            # 按下去圆底、图标与两行字一起往下挪一格，卡的底不动（2026-09-26「按键会往里凹」）
+            # 按下去圆底、图标与名字一起往下挪一格，卡的底不动（2026-09-26「按键会往里凹」）
             painter.translate(0, press_offset(self))
 
+            font = QFont(self.font())
+            font.setPixelSize(max(10, T.px(13)))
+            painter.setFont(font)
+            fm = painter.fontMetrics()
             d = float(T.px(34))
-            circle = QRectF((self.width() - d) / 2, T.px(14), d, d)
+            gap = float(T.px(8))
+            # 圆底 + 名字那一块在卡里上下居中
+            top = max(0.0, (self.height() - (d + gap + fm.height())) / 2)
+            circle = QRectF((self.width() - d) / 2, top, d, d)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(token_color("accent.soft"))
             painter.drawEllipse(circle)
@@ -61,25 +66,11 @@ class QuickActionCard(QAbstractButton):
                                        s, s), self._icon, token_color("accent.icon"),
                        stroke=max(1.2, s * 0.085))
 
-            font = QFont(self.font())
-            font.setPixelSize(max(10, T.px(13)))
-            painter.setFont(font)
             painter.setPen(token_color("text.primary"))
-            y = circle.bottom() + T.px(8)
-            fm = painter.fontMetrics()
+            y = circle.bottom() + gap
             painter.drawText(QRectF(4, y, self.width() - 8, fm.height()),
                              int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
                              fm.elidedText(self._title, Qt.TextElideMode.ElideRight, self.width() - 8))
-            if self._subtitle:
-                small = QFont(font)
-                small.setPixelSize(max(9, T.px(11)))
-                painter.setFont(small)
-                painter.setPen(token_color("text.faint"))
-                sfm = painter.fontMetrics()
-                painter.drawText(QRectF(4, y + fm.height() + T.px(2), self.width() - 8, sfm.height()),
-                                 int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
-                                 sfm.elidedText(self._subtitle, Qt.TextElideMode.ElideRight,
-                                                self.width() - 8))
         finally:
             painter.end()
 

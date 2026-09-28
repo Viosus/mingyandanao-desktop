@@ -117,13 +117,15 @@ def test_format_page_takes_xlsx_and_exports_without_review(monkeypatch, tmp_path
     assert Path(products[-1]["src_path"]).is_file()
 
 
-def test_sheet_hint_names_the_format_box_not_its_position(monkeypatch, tmp_path) -> None:
-    """P9（2026-09-25）：放进 Excel 之后那句话叫格式框的名字，不说「中间」——眼睛的小浮层
-    把这几个框竖着摆，那里没有「中间」（同 2026-09-23 那条「说框的名字」口径）。"""
+def test_sheet_hint_says_only_what_was_read(monkeypatch, tmp_path) -> None:
+    """放进 Excel 之后那句话只说读出了什么（2026-09-28 铁律 12）：原先后面接着
+    「在「转成什么格式」里选一种、点「确认转换」就直接转…」那段下一步，删了。"""
     page, _db = _page(monkeypatch, tmp_path)
     said = page.open_path(str(_order_sheet(tmp_path / "订单.xlsx")))
-    assert "「转成什么格式」" in said and "「确认转换」" in said, said
-    assert "中间" not in said, said
+    assert "3 行" in said and "不经模型" in said, said
+    for tail in ("「转成什么格式」", "「确认转换」", "中间"):
+        assert tail not in said, said
+    assert page._hint.text() == said                                                # noqa: SLF001
 
 
 def test_format_page_unknown_suffix_is_kept_but_explained(monkeypatch, tmp_path) -> None:
@@ -136,7 +138,7 @@ def test_format_page_unknown_suffix_is_kept_but_explained(monkeypatch, tmp_path)
     txt = tmp_path / "说明.txt"
     txt.write_text("一行字", encoding="utf-8")
     said = page.open_path(str(txt))
-    assert "提取文字" in said and "转 Excel" in said
+    assert "已收进" in said and "提取文字" not in said, said
     assert page._convert_blocked("text") == ""                                      # noqa: SLF001
     assert page._convert_blocked("xlsx") == ""                                      # noqa: SLF001
     assert page._convert_blocked("pdf") == ""                                       # noqa: SLF001

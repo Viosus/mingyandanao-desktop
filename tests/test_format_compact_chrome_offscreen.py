@@ -1,20 +1,21 @@
-"""眼睛的整理小窗只留功能、不留说明文字（2026-09-27 用户拍板，第二轮 S6 #16，与 #10 同一条）。
+"""眼睛的整理小窗那副面孔，与 2026-09-28 铁律 12 之后的整页面孔一样干净。
 
-拍板原话的口径：小窗里只摆功能；纯说明的文字删掉；为什么转不了 / 转出来什么这类话留一句短的，
-写在提示条或悬停提示里。落成 `FormatActivity.set_compact_chrome(on)` 一副面孔，眼睛小窗借完
-那几件开它、还回去之前关它。
+由来两段：
+- 2026-09-27 用户拍板 #16（与 #10 同一条）：小窗里只摆功能，纯说明的文字删掉——当时落成
+  `FormatActivity.set_compact_chrome(on)`：小窗里把框里那句「把文件拖到这里…」、提示条上的闲话收掉，
+  挪进悬停提示；整页上照旧摆着。
+- 2026-09-28 铁律 12（用户「系统性地排查所有的提示，不管有没有用，全部都删掉」）：整页上也一句不写了，
+  悬停里也不写。于是两副面孔的字一样，`set_compact_chrome` 只剩「借没借」这一层意思（`_compact`）。
 
 锁住的是：
-1. 开着时两个文件框里那句「把文件拖到这里…」藏起来、话挪进框的悬停提示（原来的悬停提示还在，
-   不是被换掉）；「转成什么格式」那行标题**留着**（复核抓到：提示条上那几句「在「转成什么格式」里选…」
-   指的就是它，藏了就指着一个不存在的东西——它是功能标签，同「导出 Excel 的格式」那行）；
-2. 提示条上的闲话（`_IDLE_HINT`）不摆，挪进「确认转换」能点时的悬停提示；
-3. **「按钮灰着要说为什么」一个字没松**：框空着、或放了转不了的文件，那句为什么照旧写在提示条上；
-4. 关掉时逐项放回：框里那句、框的悬停提示原文、提示条上的闲话（提示条上没别的话时）；
-5. 同一个值调两次是空操作，借走前后调都行；
-6. 页面级：眼睛小窗开整理那一页就进这副面孔（小窗自己的 `_note` 一个字不写），收起（含 Alt+F4）就恢复；
-7. 没有为此多套一层 QScrollArea；新加的悬停文字守纯文字铁律；
-8. `CheckDropBox.set_hint_visible`：藏着时不管框空不空那一行都不摆、悬停提示带着那句话；放回来时恢复。
+1. 两副面孔下都**没有提示**：提示条闲着是空的、两个文件框没有悬停说明、「确认转换」没有悬停说明
+   （灰着也不说为什么——灰着就是灰着）；「转成什么格式」那行是下拉的名字，两副面孔都留着；
+2. **做不成的原因仍然说**：放了文件、换了格式之后转不了，那句原因（那一下的结果）写在提示条上，
+   开关小窗面孔不改它；
+3. 同一个值调两次是空操作；页面级：眼睛小窗开整理那一页就进这副面孔（小窗自己的 `_note` 一个字不写），
+   收起（含 Alt+F4）就恢复；
+4. 没有为此多套一层 QScrollArea；界面文字守纯文字铁律；
+5. 提示条上不挂假话：框空了、换回能转的格式，上一句结果 / 原因都清掉；后台有活在跑时进度那行不许被抹掉。
 """
 
 from __future__ import annotations
@@ -97,121 +98,79 @@ def _win(monkeypatch):
     return win
 
 
+def _no_hints(page) -> None:
+    """这一页此刻身上没有提示：两个文件框、确认按钮都没有悬停说明。"""
+    assert page._src_box.toolTip() == "", page._src_box.toolTip()      # noqa: SLF001
+    assert page._tpl_box.toolTip() == "", page._tpl_box.toolTip()      # noqa: SLF001
+    assert page._confirm_btn.toolTip() == "", page._confirm_btn.toolTip()   # noqa: SLF001
+
+
 # ---------------------------------------------------------------- 页面这一侧
 
 
-def test_compact_keeps_the_caption_but_hides_the_box_hint(page) -> None:
-    from activity.format_activity import _PURPOSE_TEXT
-
-    box = page._src_box                                      # noqa: SLF001
+def test_neither_face_carries_hints_and_the_caption_stays(page) -> None:
     caption = page._fmt_caption                              # noqa: SLF001
     assert caption.objectName() == "_fmt_caption"
     assert caption.text() == "转成什么格式"
-    assert not caption.isHidden() and not box._hint.isHidden()     # noqa: SLF001
-    sentence = box._hint.text()                              # noqa: SLF001
-
-    page.set_compact_chrome(True)
-    assert not caption.isHidden(), "「转成什么格式」是功能标签，小窗那副面孔下也要留着（提示条上那几句指的就是它）"
-    assert box._hint.isHidden(), "框里那句「把文件拖到这里…」还摆着"      # noqa: SLF001
-    tip = box.toolTip()
-    assert sentence.strip() in tip, "藏起来的那句话没挪进框的悬停提示"
-    assert _PURPOSE_TEXT in tip, "框原来那段悬停提示被换掉了，不是接上"
-    assert not box.hint_visible()
+    for on in (False, True, False):
+        page.set_compact_chrome(on)
+        assert not caption.isHidden(), "「转成什么格式」是下拉的名字，两副面孔都留着"
+        assert page._hint.text() == "", "闲着的提示条是空的"      # noqa: SLF001
+        _no_hints(page)
 
 
-def test_compact_moves_the_idle_sentence_into_the_confirm_tooltip(page, tmp_path) -> None:
-    from activity.format_activity import FormatActivity
+def test_a_grey_confirm_button_says_nothing_in_either_face(page) -> None:
+    """灰着就是灰着（铁律 12）：框空着时按钮灰着，悬停与提示条上都不说为什么。"""
+    for on in (False, True):
+        page.set_compact_chrome(on)
+        assert not page._confirm_btn.isEnabled()             # noqa: SLF001
+        assert page._confirm_btn.toolTip() == ""             # noqa: SLF001
+        assert page._hint.text() == ""                       # noqa: SLF001
 
-    idle = FormatActivity._IDLE_HINT                         # noqa: SLF001
-    assert page._hint.text() == idle                         # noqa: SLF001
-    page.set_compact_chrome(True)
-    assert idle not in page._hint.text(), "小窗那副面孔下提示条不该摆闲话"     # noqa: SLF001
-    # 按钮灰着（框里没文件）：悬停提示是为什么灰，闲话不能把它顶掉
-    assert not page._confirm_btn.isEnabled()                 # noqa: SLF001
-    assert idle not in page._confirm_btn.toolTip()           # noqa: SLF001
-    assert "框里还没有文件" in page._confirm_btn.toolTip()    # noqa: SLF001
 
+def test_an_enabled_confirm_button_has_no_tooltip_either(page, tmp_path) -> None:
     page.open_path(_txt(tmp_path))
     _pick_target(page, "xlsx")
-    assert page._confirm_btn.isEnabled(), page._confirm_btn.toolTip()   # noqa: SLF001
-    tip = page._confirm_btn.toolTip()                        # noqa: SLF001
-    assert idle in tip, "按钮能点了，闲话该在它的悬停提示里"
-    assert "整理成一张表" in tip, "这一种转法原来那句说明不能因为接了闲话就丢"
-    assert idle not in page._hint.text()                     # noqa: SLF001
-
-
-def test_a_blocking_reason_still_shows_on_the_hint_in_compact_mode(page, tmp_path) -> None:
-    """「按钮灰着要说为什么」这条在小窗里一个字没松——闲话收掉了，为什么灰的那句得有地方说。"""
-    page.set_compact_chrome(True)
-    said = page._hint.text().strip()                         # noqa: SLF001
-    assert said, "框空着、按钮灰着，提示条上却什么都不说"
-    assert "框里还没有文件" in said
-    assert said == page._confirm_btn.toolTip().strip()       # noqa: SLF001
-
-    # 放了文件却转不了（txt 出不了 DXF）：那句为什么照旧写在提示条上
-    page.open_path(_txt(tmp_path))
-    _pick_target(page, "dxf")
-    assert not page._confirm_btn.isEnabled()                 # noqa: SLF001
-    why = page._confirm_btn.toolTip().strip()                # noqa: SLF001
-    assert why and page._hint.text().strip() == why          # noqa: SLF001
-
-
-def test_compact_does_not_bury_a_result_that_was_just_said(page) -> None:
-    """框空着时只在提示条空着才写那句为什么——刚说的结果（空白表拿掉了、规则存好了）不能被盖掉。"""
-    page.set_compact_chrome(True)
-    page._hint.setText("转换规则已经存好了，下一次转换就按新的来。")   # noqa: SLF001
-    page._sync_convert_choices()                             # noqa: SLF001
-    assert page._hint.text().startswith("转换规则已经存好了")   # noqa: SLF001
-
-
-def test_restore_brings_the_caption_hint_tooltip_and_idle_text_back(page, tmp_path) -> None:
-    from activity.format_activity import _PURPOSE_TEXT, FormatActivity
-
-    idle = FormatActivity._IDLE_HINT                         # noqa: SLF001
-    box = page._src_box                                      # noqa: SLF001
-    page.set_compact_chrome(True)
-    page.set_compact_chrome(False)
-    assert not page._fmt_caption.isHidden()                  # noqa: SLF001
-    assert not box._hint.isHidden() and box.hint_visible()   # noqa: SLF001
-    assert box.toolTip() == _PURPOSE_TEXT, "框的悬停提示没恢复成原文"
-    assert page._hint.text() == idle, "提示条上什么都没有的话闲话得放回来"   # noqa: SLF001
-
-    # 放了文件、能点：悬停提示不再带闲话，只剩这一种转法的说明
-    page.open_path(_txt(tmp_path))
-    _pick_target(page, "xlsx")
-    page.set_compact_chrome(True)
-    assert idle in page._confirm_btn.toolTip()               # noqa: SLF001
-    page.set_compact_chrome(False)
-    assert idle not in page._confirm_btn.toolTip()           # noqa: SLF001
-    assert "整理成一张表" in page._confirm_btn.toolTip()      # noqa: SLF001
-    # 提示条上此刻是「已收进框」那句结果，关掉小窗面孔不许把它换成闲话
+    for on in (True, False):
+        page.set_compact_chrome(on)
+        assert page._confirm_btn.isEnabled()                 # noqa: SLF001
+        _no_hints(page)
+    # 提示条上此刻是「已收进框」那句结果（放文件这一下的结果），开关小窗面孔不改它
     assert "已收进" in page._hint.text()                      # noqa: SLF001
 
 
-def test_restore_keeps_a_real_blocking_reason_on_the_hint(page, tmp_path) -> None:
-    """放了文件却转不了：整页上那句为什么一样要说，关掉小窗面孔不许把它换成闲话。"""
+def test_a_blocking_reason_is_said_after_the_action_in_both_faces(page, tmp_path) -> None:
+    """放了文件却转不了（txt 出不了 DXF）：原因是换格式这一下的结果，照样写在提示条上。"""
     page.open_path(_txt(tmp_path))
     _pick_target(page, "dxf")
+    assert not page._confirm_btn.isEnabled()                 # noqa: SLF001
+    why = page._hint.text().strip()                          # noqa: SLF001
+    assert why and "转不了 DXF" in why, why
+    assert page._confirm_btn.toolTip() == ""                 # noqa: SLF001
     page.set_compact_chrome(True)
-    why = page._hint.text()                                  # noqa: SLF001
+    assert page._hint.text().strip() == why                  # noqa: SLF001
     page.set_compact_chrome(False)
-    assert page._hint.text() == why                          # noqa: SLF001
+    assert page._hint.text().strip() == why                  # noqa: SLF001
+
+
+def test_compact_does_not_bury_a_result_that_was_just_said(page) -> None:
+    """刚说的结果（规则存好了）不能被刷新盖掉。"""
+    page.set_compact_chrome(True)
+    page._hint.setText("转换规则已经存好了。")                 # noqa: SLF001
+    page._sync_convert_choices()                             # noqa: SLF001
+    assert page._hint.text() == "转换规则已经存好了。"          # noqa: SLF001
 
 
 def test_double_calls_are_idempotent(page) -> None:
-    from activity.format_activity import _PURPOSE_TEXT, FormatActivity
-
-    box = page._src_box                                      # noqa: SLF001
     page.set_compact_chrome(True)
-    tip_once = box.toolTip()
     page.set_compact_chrome(True)
-    assert box.toolTip() == tip_once, "开两次把那句话接了两遍"
-    assert not page._fmt_caption.isHidden() and box._hint.isHidden()   # noqa: SLF001
+    assert page._compact                                     # noqa: SLF001
     page.set_compact_chrome(False)
     page.set_compact_chrome(False)
-    assert box.toolTip() == _PURPOSE_TEXT
-    assert not page._fmt_caption.isHidden() and not box._hint.isHidden()   # noqa: SLF001
-    assert page._hint.text() == FormatActivity._IDLE_HINT    # noqa: SLF001
+    assert not page._compact                                 # noqa: SLF001
+    assert not page._fmt_caption.isHidden()                  # noqa: SLF001
+    assert page._hint.text() == ""                           # noqa: SLF001
+    _no_hints(page)
 
 
 def test_compact_adds_no_scroll_area_and_its_text_is_plain(page, tmp_path) -> None:
@@ -226,34 +185,40 @@ def test_compact_adds_no_scroll_area_and_its_text_is_plain(page, tmp_path) -> No
     assert not bad, "\n".join(bad)
 
 
+def test_the_old_hint_constants_are_gone() -> None:
+    """用途说明、闲话、每种转法的说明三份常量整个删掉（铁律 12），不是改成空串留着。"""
+    import activity.format_activity as fa
+
+    for name in ("_PURPOSE_TEXT", "_TARGET_TIPS"):
+        assert not hasattr(fa, name), name
+    assert not hasattr(fa.FormatActivity, "_IDLE_HINT")
+    assert not hasattr(fa.FormatActivity, "_idle_text")
+
+
 # ---------------------------------------------------------------- 眼睛小窗那一侧
 
 
 def test_opening_the_format_dock_sets_compact_and_closing_restores(monkeypatch) -> None:
-    from activity.format_activity import _PURPOSE_TEXT, FormatActivity
-
     win = _win(monkeypatch)
     page = win._pages["format"]                              # noqa: SLF001
     page._exec_dialogs = False                               # noqa: SLF001
-    idle = FormatActivity._IDLE_HINT                         # noqa: SLF001
-    assert page._hint.text() == idle                         # noqa: SLF001
+    assert page._hint.text() == ""                           # noqa: SLF001
 
     win._dock.open_for("format", win._eye)                   # noqa: SLF001
     assert win._dock.current_key() == "format"               # noqa: SLF001
     assert page._compact                                     # noqa: SLF001
     assert not page._fmt_caption.isHidden()                  # noqa: SLF001
-    assert page._src_box._hint.isHidden()                    # noqa: SLF001
-    assert idle not in page._hint.text()                     # noqa: SLF001
-    assert "框里还没有文件" in page._hint.text(), "小窗里按钮灰着，为什么灰的那句没说"   # noqa: SLF001
+    # 框空着、按钮灰着：提示条上一个字都没有（灰着就是灰着）
+    assert page._hint.text() == ""                           # noqa: SLF001
+    _no_hints(page)
     # 小窗自己的那一行对整理页一个字不写——页面那条提示条借来了，两条不抢话
     assert win._dock._note.isHidden() and not win._dock._note.text()   # noqa: SLF001
 
     win._dock.close_dock()                                   # noqa: SLF001
     assert not page._compact                                 # noqa: SLF001
     assert not page._fmt_caption.isHidden()                  # noqa: SLF001
-    assert not page._src_box._hint.isHidden()                # noqa: SLF001
-    assert page._src_box.toolTip() == _PURPOSE_TEXT          # noqa: SLF001
-    assert page._hint.text() == idle                         # noqa: SLF001
+    assert page._hint.text() == ""                           # noqa: SLF001
+    _no_hints(page)
 
 
 def test_alt_f4_on_the_dock_also_restores_the_chrome(monkeypatch) -> None:
@@ -267,9 +232,7 @@ def test_alt_f4_on_the_dock_also_restores_the_chrome(monkeypatch) -> None:
 
 
 def test_opening_the_dock_twice_in_a_row_keeps_the_page_restorable(monkeypatch) -> None:
-    """开、收、再开、再收：每一次收都回到整页那副面孔，框的悬停提示不越接越长。"""
-    from activity.format_activity import _PURPOSE_TEXT
-
+    """开、收、再开、再收：每一次收都回到整页那副面孔，身上一直没有提示。"""
     win = _win(monkeypatch)
     page = win._pages["format"]                              # noqa: SLF001
     for _ in range(2):
@@ -277,110 +240,33 @@ def test_opening_the_dock_twice_in_a_row_keeps_the_page_restorable(monkeypatch) 
         assert page._compact                                 # noqa: SLF001
         win._dock.close_dock()                               # noqa: SLF001
         assert not page._compact                             # noqa: SLF001
-        assert page._src_box.toolTip() == _PURPOSE_TEXT      # noqa: SLF001
+        _no_hints(page)
 
 
-# ---------------------------------------------------------------- CheckDropBox 那一件
+# ================================================================ 复核补的（2026-09-27），按铁律 12 改口径
 
-
-def test_check_drop_box_set_hint_visible(tmp_path) -> None:
-    from ui.widgets.check_drop_box import CheckDropBox
-
-    box = CheckDropBox("要转的文件", empty_hint="把文件拖到这里\n或者点一下这个框")
-    box.setToolTip("这一页能做三类事。")
-    assert box.hint_visible() and not box._hint.isHidden()   # noqa: SLF001
-
-    box.set_hint_visible(False)
-    assert not box.hint_visible()
-    assert box._hint.isHidden(), "藏了却还摆着"              # noqa: SLF001
-    assert "把文件拖到这里" in box.toolTip() and "这一页能做三类事" in box.toolTip()
-
-    # 框里放了又拿掉：`set_result` / `_show_empty` 那几处不许把它放回来
-    p = tmp_path / "a.txt"
-    p.write_text("x", encoding="utf-8")
-    box.add_paths([str(p)])
-    assert box._hint.isHidden()                              # noqa: SLF001
-    box.set_result("1 份文件", [(str(p), "文本")])
-    assert box._hint.isHidden()                              # noqa: SLF001
-    ok, _ = box.remove_path(str(p))
-    assert ok and not box.paths()
-    assert box._hint.isHidden(), "框空了，藏着的那句话又冒出来了"   # noqa: SLF001
-    box.clear_files()
-    assert box._hint.isHidden()                              # noqa: SLF001
-
-    box.set_hint_visible(True)
-    assert box.hint_visible() and not box._hint.isHidden()   # noqa: SLF001
-    assert box.toolTip() == "这一页能做三类事。", "悬停提示没恢复成原文"
-    # 框里有文件时那句话本来就藏着，放行也不改这一点
-    box.add_paths([str(p)])
-    assert box._hint.isHidden()                              # noqa: SLF001
-    box.set_hint_visible(True)
-    assert box._hint.isHidden()                              # noqa: SLF001
-
-
-def test_check_drop_box_without_a_tooltip_carries_just_the_sentence() -> None:
-    from ui.widgets.check_drop_box import CheckDropBox
-
-    box = CheckDropBox("核对框 1")
-    sentence = box._hint.text()                              # noqa: SLF001
-    box.set_hint_visible(False)
-    assert box.toolTip() == sentence.strip()
-    box.set_hint_visible(True)
-    assert box.toolTip() == ""
-
-
-# ================================================================ 复核补的（2026-09-27）
-
-def test_idle_text_is_empty_in_compact_mode(page) -> None:
-    assert page._idle_text() == page._IDLE_HINT              # noqa: SLF001
-    page.set_compact_chrome(True)
-    assert page._idle_text() == ""                           # noqa: SLF001
-    page.set_compact_chrome(False)
-    assert page._idle_text() == page._IDLE_HINT              # noqa: SLF001
-
-
-def test_removing_the_last_file_in_compact_mode_says_why_not_blank(page, tmp_path) -> None:
-    """小窗那副面孔下框空了：闲话不摆，但按钮灰着的原因得有地方说——提示条不许一片空白。"""
+def test_removing_the_last_file_in_compact_mode_leaves_no_stale_line(page, tmp_path) -> None:
+    """小窗那副面孔下框空了：上一句「已收进框」不许还挂着（那是假话），提示条归空。"""
     p = _txt(tmp_path)
     page._src_box.add_paths([p])                             # noqa: SLF001
     page.set_compact_chrome(True)
+    assert "已收进" in page._hint.text()                      # noqa: SLF001
     ok, _ = page._src_box.remove_path(p)                     # noqa: SLF001
     assert ok
-    said = page._hint.text().strip()                         # noqa: SLF001
-    assert said and said != page._IDLE_HINT, said            # noqa: SLF001
-
-
-def test_the_blank_form_box_hint_is_hidden_in_compact_mode_too(page) -> None:
-    tpl = page._tpl_box                                      # noqa: SLF001
-    assert tpl.hint_visible() is True
-    page.set_compact_chrome(True)
-    assert tpl.hint_visible() is False
-    page.set_compact_chrome(False)
-    assert tpl.hint_visible() is True
-
-
-def test_set_hint_visible_is_idempotent_and_the_tooltip_does_not_grow(page) -> None:
-    box = page._src_box                                      # noqa: SLF001
-    base = box.toolTip()
-    box.set_hint_visible(False)
-    once = box.toolTip()
-    box.set_hint_visible(False)
-    assert box.toolTip() == once, "同一个值调两次不是空操作：悬停越接越长"
-    box.set_hint_visible(True)
-    box.set_hint_visible(True)
-    assert box.toolTip() == base
+    assert page._hint.text() == ""                           # noqa: SLF001
 
 
 def test_switching_back_to_an_allowed_target_clears_the_stale_blocked_reason(page, tmp_path) -> None:
     """老毛病（复核抓到）：文本文件放着，目标切到转不了的 DXF 提示条说「转不了」，再切回转 Excel
-    按钮亮了、那句「转不了」还挂着。现在换回闲话。"""
+    按钮亮了、那句「转不了」还挂着。现在清掉（闲着的提示条是空的）。"""
     p = _txt(tmp_path)
     page._src_box.add_paths([p])                             # noqa: SLF001
     _pick_target(page, "dxf")
     blocked = page._hint.text().strip()                      # noqa: SLF001
-    assert blocked and blocked != page._IDLE_HINT            # noqa: SLF001
+    assert blocked and "转不了" in blocked
     _pick_target(page, "xlsx")
-    assert page._hint.text() == page._IDLE_HINT              # noqa: SLF001
+    assert page._confirm_btn.isEnabled()                     # noqa: SLF001
+    assert page._hint.text() == ""                           # noqa: SLF001
 
 
 def test_clearing_the_box_during_a_conversion_keeps_the_progress_line(page, tmp_path, monkeypatch) -> None:
@@ -391,3 +277,93 @@ def test_clearing_the_box_during_a_conversion_keeps_the_progress_line(page, tmp_
     page._hint.setText("正在转换……")                          # noqa: SLF001
     page._src_box.remove_path(p)                             # noqa: SLF001
     assert page._hint.text() == "正在转换……", "转换还在跑，框空了不许把进度那行抹成空白"   # noqa: SLF001
+
+
+# ================================================================ 复核补的（2026-09-28）
+
+def test_a_file_fetched_from_the_order_keeps_the_blocked_reason(page, tmp_path, monkeypatch) -> None:
+    """「从这一单的文件里选」取回来的文件转不了：原因留在提示条上，不许被「已收进」盖掉。
+
+    同放文件那一条（上面 `test_a_blocking_reason_is_said_after_the_action_in_both_faces`）；
+    原先取回那一路在 `open_path` 之后又无条件写了一遍「已收进」，按钮灰着却一个字都没说。
+    """
+    from bll.store import blobs
+
+    local = _txt(tmp_path, "a.txt")
+    monkeypatch.setattr(blobs, "materialize", lambda conn, row, **_k: (local, ""))
+    _pick_target(page, "dxf")
+    page._fetch_order_file({"id": 7, "name": "a.txt", "src_path": "a.txt"}, "any")   # noqa: SLF001
+    assert page._src_box.paths() == [local]                  # noqa: SLF001
+    assert not page._confirm_btn.isEnabled()                 # noqa: SLF001
+    why = page._hint.text()                                  # noqa: SLF001
+    assert "转不了 DXF" in why and "已收进" not in why, why
+
+
+def test_a_file_fetched_from_the_order_that_cannot_be_found_says_why(page, monkeypatch) -> None:
+    """取不回来：提示条上写取不回的原因（那一支还是自己写）。"""
+    from bll.store import blobs
+
+    monkeypatch.setattr(blobs, "materialize", lambda conn, row, **_k: ("", "云上没有这一份。"))
+    page._fetch_order_file({"id": 7, "name": "a.txt", "src_path": "a.txt"}, "any")   # noqa: SLF001
+    assert page._hint.text() == "云上没有这一份。"              # noqa: SLF001
+    assert page._src_box.paths() == []                       # noqa: SLF001
+
+
+def _handoff(page, tmp_path, monkeypatch, on_confirm) -> str:
+    """框里先放一份，再像首页「图纸信息提取」那样交一份新的过来并直接开跑。"""
+    old = tmp_path / "上一回放的合同.txt"
+    old.write_text("合同号 HT-1\n", encoding="utf-8")
+    page.open_path(str(old))
+    new = tmp_path / "这一回的.txt"
+    new.write_text("甲\n", encoding="utf-8")
+    monkeypatch.setattr(page, "_convert_blocked", lambda target: "")
+    monkeypatch.setattr(page, "_on_confirm", on_confirm)
+    said = page.apply_params({"paths": [str(new)], "target": "xlsx", "option": "", "run": True})
+    _app.processEvents()
+    return said
+
+
+def test_taking_files_out_of_the_box_is_said_on_the_page_with_the_result(page, tmp_path,
+                                                                         monkeypatch) -> None:
+    """首页跳过来之后不摆 `apply_params` 的返回值，所以「原先的 N 份已拿出去」要写在这一页上，
+    跟到这一趟的结果那一句（2026-09-24 复核 #1「清掉了几份要说出来，不许悄悄换掉」）。"""
+    _handoff(page, tmp_path, monkeypatch, lambda: page._hint.setText("转好了。"))   # noqa: SLF001
+    assert page._hint.text() == "框里原先的 1 份文件已先拿出去。　转好了。", page._hint.text()  # noqa: SLF001
+
+
+def test_taking_files_out_is_still_said_when_a_background_run_finishes(page, tmp_path,
+                                                                       monkeypatch) -> None:
+    """起了后台活：进度句会盖掉那句话，结果出来时要再接上；接过一次就不再跟着别的结果走。"""
+    running = object()
+
+    def start():
+        page._export_worker = running                        # noqa: SLF001
+        page._hint.setText("正在读文件内容……")                 # noqa: SLF001
+
+    try:
+        _handoff(page, tmp_path, monkeypatch, start)
+        assert page._hint.text().startswith("框里原先的 1 份文件已先拿出去。")   # noqa: SLF001
+        page._hint.setText("第 2 页……")                       # noqa: SLF001 （进度句）
+        page._export_worker = None                           # noqa: SLF001
+        page._on_export_done("", "这一次没转成。", "Excel")    # noqa: SLF001
+        assert page._hint.text() == "框里原先的 1 份文件已先拿出去。　这一次没转成。"  # noqa: SLF001
+        page._on_export_done("", "下一趟的结果。", "Excel")    # noqa: SLF001
+        assert page._hint.text() == "下一趟的结果。"              # noqa: SLF001
+    finally:
+        page._export_worker = None                           # noqa: SLF001
+
+
+def test_a_handoff_that_is_blocked_still_says_what_was_taken_out(page, tmp_path, monkeypatch) -> None:
+    """交接当场被拦下（没开跑）：拿出去了几份也要写在这一页上。"""
+    old = tmp_path / "上一回放的合同.txt"
+    old.write_text("合同号 HT-1\n", encoding="utf-8")
+    page.open_path(str(old))
+    new = tmp_path / "这一回的.txt"
+    new.write_text("甲\n", encoding="utf-8")
+    monkeypatch.setattr(page, "_convert_blocked", lambda target: "这份转不了。")
+    ran = []
+    monkeypatch.setattr(page, "_on_confirm", lambda: ran.append(1))
+    page.apply_params({"paths": [str(new)], "target": "xlsx", "option": "", "run": True})
+    _app.processEvents()
+    assert ran == []
+    assert page._hint.text().startswith("框里原先的 1 份文件已先拿出去。")   # noqa: SLF001

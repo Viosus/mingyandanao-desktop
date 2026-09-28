@@ -18,16 +18,23 @@
    显示用的编号，和正文里的「一、二、三」是两回事。
 
 ③ **删除不弹确认框**。本仓实测 `QMessageBox.exec()` 在 PySide2 + offscreen 上必段错误，
-   新功能一律不再加 QMessageBox（2026-09-14 留档）。所以删了就删了，但**当场说一句**
-   「没保存之前按关闭就不算数」——人有退路，且那退路是真的。
+   新功能一律不再加 QMessageBox（2026-09-14 留档）。所以删了就删了，**当场说一句结果**
+   「已经删掉：X，还没保存」——没保存之前关掉窗就不算数，这条退路是真的（`_on_save` 才落盘）。
 
 ④ **存到数据盘那份，不存仓库那份**（装出来的程序里仓库 config 在 `_internal/` 下、
    装在 Program Files 是只读的，往那儿写会静默失败）。窗上把两条路径都写出来。
+
+**界面上不写提示**（2026-09-28 铁律 12）：窗顶那段「转格式时会把这些规矩连同原件一起交给模型…」、
+编辑框的占位说明、各颗按钮的悬停说明、图标键灰着时「先在左边选中一条」这类为什么，全部删掉；
+图标键的悬停与读屏名就是名字本身。结果那一行只说刚做的那一下成没成，不接「按「保存」才算数」
+「他在这个窗里点「从文件导入」就能用上」这类下一步——没保存的状态照实写「还没保存」。
 
 纯文字、无图标（铁律 5）。读写在 `bll/config`，拆条目在 `bll/formats/rules_doc`，这里只摆控件。
 """
 
 from __future__ import annotations
+
+import re
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -49,12 +56,7 @@ from bll import config as _cfg
 from bll.formats import rules_doc as _rules
 from ui.styles.loader import set_btn_role
 from ui.widgets.line_icons import IconButton
-
-#: 列表下面那四颗图标键能点时的悬停提示（置灰时换成「为什么点不了」，见 `_sync_buttons`）
-_ADD_TIP = "新增一条：在这一节末尾加一条空的规矩，右边写正文"
-_DEL_TIP = "删除这一条：从列表里去掉选中的这一条（没保存之前按关闭就不算数）"
-_UP_TIP = "上移：把选中的这一条往前挪一位"
-_DOWN_TIP = "下移：把选中的这一条往后挪一位"
+from ui.widgets.tips import bare_placeholder
 
 #: 这扇窗改的是哪一份
 RULES_NAME = "prompt_doc_format.md"
@@ -62,6 +64,31 @@ RULES_NAME = "prompt_doc_format.md"
 #: 这份文件非有不可的那几节（少一节就是那一种单据的规矩整段不生效）。
 #: `drawing` 是图纸那一节（2026-09-23 用户「给图纸一个专门的规则区」）：CAD 来的原文都接它。
 _WANT_SECTIONS = ("common", "contract", "drawing")
+
+#: `bll/formats/rules_store` 回来的话里「下一步怎么做」那几截的记号（「请管理员照…」
+#: 「稍后再点「与公司库同步」试试」「在这儿改完保存就会存上去」「看一眼没问题再按保存」
+#: 「登录之后再点」「改回去按「保存」就会推上去」）。那边的字不归这扇窗改（另一会话的文件），
+#: 窗上只摆事实那几截（2026-09-28 铁律 12：结果一句话说完就停）。
+_GUIDE_MARKS = ("请管理员", "稍后再", "再点", "试试", "改完保存", "按保存", "按「保存」", "看一眼")
+
+
+def _facts_only(said: str) -> str:
+    """只留事实：按「。」「；」切成几截，带下一步记号的那截丢掉（记号在「——」后面的只丢后半）。
+
+    **只丢整截、不改写留下来的字**：「已存在这台机器上，但没能存进公司库」这类结果一个字都不能少。
+    """
+    kept: list[str] = []
+    for part in re.findall(r"[^。；]+[。；]?", said or ""):
+        if not any(m in part for m in _GUIDE_MARKS):
+            kept.append(part)
+            continue
+        head = part.split("——", 1)[0]
+        if head != part and head.strip() and not any(m in head for m in _GUIDE_MARKS):
+            kept.append(head.rstrip() + "。")
+    text = "".join(kept).strip()
+    if text.endswith("；"):
+        text = text[:-1] + "。"
+    return text
 
 
 class RulesDialog(QDialog):
@@ -79,20 +106,14 @@ class RulesDialog(QDialog):
         #: 写进了新一节的第 N 条。写回的目标必须是「人刚才在改的那一节」，不是「下拉现在指的那一节」。
         self._shown_key = ""
         self._filling = False              # 正在重填控件，别把信号当成人的操作
-        self.setWindowTitle("转换规则（喂给 AI 的格式细节）")
+        self.setWindowTitle("转换规则")
         self.setMinimumSize(880, 600)
 
         box = QVBoxLayout(self)
-        head = QLabel(
-            "转格式时会把这些规矩连同原件一起交给模型：需方和项目名称怎么分、日期写成什么样子、"
-            "玻璃配置写全称、加工要求怎么编号、哪几条不往合同上印。改完保存，下一次转换就按新的来，"
-            "不用重启。")
-        head.setWordWrap(True)
-        head.setProperty("class", "infoText")
-        box.addWidget(head)
+        # 窗顶原先那段「转格式时会把这些规矩连同原件一起交给模型…」的说明删了（2026-09-28 铁律 12）
 
         pick = QHBoxLayout()
-        pick.addWidget(QLabel("这一种单据："))
+        pick.addWidget(QLabel("单据"))
         self._sec = QComboBox()
         self._sec.currentIndexChanged.connect(self._on_section)
         pick.addWidget(self._sec, 1)
@@ -106,12 +127,12 @@ class RulesDialog(QDialog):
         self._list.currentRowChanged.connect(self._on_row)
         lbox.addWidget(self._list, 1)
         tools = QHBoxLayout()
-        # 列表下面那四颗 2026-09-26 起是图标键（加号 / 垃圾桶 / 上下折线），读屏名仍是原来的字；
-        # 置灰时悬停提示说为什么（`_sync_buttons`）
-        self._add_btn = IconButton("plus", _ADD_TIP, label="新增一条")
-        self._del_btn = IconButton("trash", _DEL_TIP, label="删除这一条")
-        self._up_btn = IconButton("chevron-up", _UP_TIP, label="上移")
-        self._down_btn = IconButton("chevron-down", _DOWN_TIP, label="下移")
+        # 列表下面那四颗 2026-09-26 起是图标键（加号 / 垃圾桶 / 上下折线）；悬停与读屏名就是名字
+        # （IconButton 只给 label 时两样都是它），灰着不说为什么（2026-09-28 铁律 12）
+        self._add_btn = IconButton("plus", label="新增一条")
+        self._del_btn = IconButton("trash", label="删除这一条")
+        self._up_btn = IconButton("chevron-up", label="上移")
+        self._down_btn = IconButton("chevron-down", label="下移")
         for btn, slot in ((self._add_btn, self._on_add), (self._del_btn, self._on_del),
                           (self._up_btn, lambda: self._move(-1)),
                           (self._down_btn, lambda: self._move(1))):
@@ -122,59 +143,51 @@ class RulesDialog(QDialog):
 
         self._edit = QPlainTextEdit()
         self._edit.setTabChangesFocus(True)
-        self._edit.setPlaceholderText("左边选一条，这里改它的正文。")
+        bare_placeholder(self._edit, "正文")      # 占位只是这一栏的名字（铁律 12）
         split.addWidget(self._edit)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 4)
         box.addWidget(split, 1)
 
+        # 现在生效的是哪一份、保存会写到哪一份、这是谁的规矩——数据（路径与账号），objectName 给提示护栏认
         self._where = QLabel("")
+        self._where.setObjectName("rulesWhere")
         self._where.setWordWrap(True)
         self._where.setProperty("class", "infoText")
         box.addWidget(self._where)
 
+        # 刚做的那一下的结果（存好了、删了一条还没保存、导出到哪儿…）
         self._note = QLabel("")
+        self._note.setObjectName("rulesNote")
         self._note.setWordWrap(True)
         self._note.setProperty("class", "infoText")
         box.addWidget(self._note)
 
         row = QHBoxLayout()
+        # 下面这几颗按钮一律只有名字，不带悬停说明（2026-09-28 铁律 12）。它们各自做什么：
+        # 恢复出厂那一份 = 放回随程序发的规矩（只放进窗里，按保存才落盘）；
+        # 导出给别人 / 从文件导入（2026-09-20 用户：「此规则可以导出给别的用户，所以导出导入功能也要做」，
+        # 导入同样只放进窗里）；与公司库同步（2026-09-23 用户：「同一账号在不同电脑上需要用到同一个规则，
+        # 即是说账号内要云同步，需要有一个云同步的按键」）；升为公司规矩（2026-09-26 公司知识层：
+        # 把选中这一条复制成一页公司共享的知识页，个人这份一个字不动，落进公司库是「待确认」）。
         self._reset_btn = QPushButton("恢复出厂那一份")
         set_btn_role(self._reset_btn, "ghost")
-        self._reset_btn.setToolTip("把这台机器上改过的那一份丢掉，回到随程序发出去的规矩。"
-                                   "点了还要再按「保存」才落盘。")
         self._reset_btn.clicked.connect(self._on_reset)
         row.addWidget(self._reset_btn)
-        # 导出 / 导入（2026-09-20 用户：「此规则可以导出给别的用户，所以导出导入功能也要做」）
         self._export_btn = QPushButton("导出给别人")
         set_btn_role(self._export_btn, "ghost")
-        self._export_btn.setToolTip("把现在这些规矩写成一份文件，发给别人。"
-                                    "文件开头有一行来历注释（谁、什么时候），正文就是规矩原文。")
         self._export_btn.clicked.connect(self._on_export)
         row.addWidget(self._export_btn)
         self._import_btn = QPushButton("从文件导入")
         set_btn_role(self._import_btn, "ghost")
-        self._import_btn.setToolTip("读别人给的那一份规矩。**读进来只是放进这个窗**——"
-                                    "看一眼没问题再按「保存」，才会覆盖你自己的那一份。"
-                                    .replace("**", ""))
         self._import_btn.clicked.connect(self._on_import)
         row.addWidget(self._import_btn)
-        # 与公司库同步（2026-09-23 用户：「同一账号在不同电脑上需要用到同一个规则，
-        # 即是说账号内要云同步，需要有一个云同步的按键」）
         self._sync_btn = QPushButton("与公司库同步")
         set_btn_role(self._sync_btn, "ghost")
-        self._sync_btn.setToolTip("把这个账号在公司库里存的那一份取回来（公司库那份为准，"
-                                  "本机原来那份先备份）；公司库里还没有就把眼前这份存上去。"
-                                  "要以本机这份为准，改完按「保存」就推上去了。")
         self._sync_btn.clicked.connect(self._on_sync)
         row.addWidget(self._sync_btn)
-        # 升为公司规矩（2026-09-26 公司知识层）：把选中这一条复制成一页**公司共享**的知识页，
-        # 个人这份一个字不动（09-20「绑定用户」的拍板保留）。落进公司库是「待确认」，
-        # 要在知识库的「公司知识」页确认之后才开始发给 AI。
         self._promote_btn = QPushButton("升为公司规矩")
         set_btn_role(self._promote_btn, "ghost")
-        self._promote_btn.setToolTip("把左边选中的这一条复制成一页公司共享的知识页（这一份个人规矩不动）。"
-                                     "复制过去的是「待确认」，到知识库的「公司知识」页确认后才发给 AI。")
         self._promote_btn.clicked.connect(self._on_promote)
         row.addWidget(self._promote_btn)
         row.addStretch()
@@ -244,20 +257,19 @@ class RulesDialog(QDialog):
         if where is None:
             # 一份都没有：这台机器上转格式只剩通用规则，说清楚，别让人以为列表是空的就没事
             text = _cfg.builtin_prompt_text(RULES_NAME)
-            self._where.setText(f"这台机器上还没有这份规矩。保存会写到：{target}")
+            self._where.setText(f"这台机器上没有这份规矩。\n保存会写到：{target}")
         else:
-            self._where.setText(f"现在生效的是：{where}\n保存会写到：{target}"
-                                + ("（就是这一份）" if where == target else
-                                   "（存了之后就按数据盘那一份来，随程序发的那份不动）"))
+            # 两条路径是数据；原先后面还接着「（存了之后就按数据盘那一份来，随程序发的那份不动）」
+            # 那句说明，2026-09-28 铁律 12 删了
+            self._where.setText(f"现在生效的是：{where}\n保存会写到：{target}")
         self._where.setText(self._where.text() + "\n" + self._owner_line())
         doc = _rules.parse(text)
         added = self._append_missing_sections(doc) if where is not None else []
         self._set_doc(doc)
         if added:
+            # 打开窗时程序替人做了一件事（补进缺的节），照实说结果与「还没保存」这个状态
             self._note.setText(
-                "随程序发的规矩里有「## " + "」「## ".join(added) + "」这几节，你这份里没有，"
-                "已经从出厂那一份补进来（放在最后）。看一眼没问题按「保存」就落盘；"
-                "不保存的话，转换时这几节仍用随程序发的那份。")
+                "已从出厂那一份补进「## " + "」「## ".join(added) + "」这几节（放在最后），还没保存。")
 
     def _append_missing_sections(self, doc: _rules.RulesDoc) -> list[str]:
         """把出厂版里有、这份里没有的**必有节**补到末尾（2026-09-23 加 drawing 一节时立的）。
@@ -285,23 +297,30 @@ class RulesDialog(QDialog):
         return added
 
     def _owner_line(self) -> str:
-        """「这是谁的规则、存在哪儿」——一句话说清，别让人以为改的是全厂共用的那一份。"""
+        """「这是谁的规则、存在哪儿」——数据，一句话说清，别让人以为改的是全厂共用的那一份。
+
+        2026-09-28 铁律 12 删掉了后面「换台机器不会跟过去 / 换台机器登同一个账号就是这一份」
+        那半句解释，只留事实：谁的、存在哪儿、为什么只在本机。
+        """
         who = self._owner()
         said = f"这一份是「{who.label}」的规矩"
         if who.standalone:
-            said += "：这台机器没有登录公司账号，所以只存在本机，换台机器不会跟过去。"
-        elif not who.username:
-            said += f"：{who.why_not or '还没登录'}——只存在本机，换台机器不会跟过去。"
-        else:
-            # **表还没建的时候别先许诺**（2026-09-23 放行前审逮到的）：这半句原先无条件拼上去，
-            # 而下半句紧接着是「公司库里还没有存规则的那张表……只存在这台机器上」
-            # ——一行字里自己打自己的脸。读完整行能读出真相，所以不算假话，但那是最难读的一种话。
-            # 判据只看「这一次拉取有没有撞上『表还没建』」，不另开一次连库（开窗只连一次的口径不动）。
-            said += ("，保存时会一并存进公司库，换台机器登同一个账号就是这一份。"
-                     if "还没有存规则的那张表" not in getattr(self, "_sync_said", "")
-                     else "。公司库上那张表还没建好，所以这一份**暂时只存在这台机器上**："
-                          .replace("**", ""))
-        return said + ("　" + self._sync_said if getattr(self, "_sync_said", "") else "")
+            # 名字里已经写着「没有登录公司账号」，不再说一遍（2026-09-28 复核）
+            return said + "，只存在本机。"
+        if not who.username:
+            why = who.why_not or ""
+            # 名字是「未登录」时，「还没登录公司账号」这句原因等于把名字又说一遍
+            return said + (f"，{why}" if why and "没登录" not in why else "") + "，只存在本机。"
+        pulled = getattr(self, "_sync_said", "")
+        if "还没有存规则的那张表" in pulled:
+            # **表还没建的时候别先许诺**（2026-09-23 放行前审逮到的）：「存在本机与公司库」原先
+            # 无条件拼上去，而下半句紧接着是「公司库里还没有存规则的那张表……」——一行字里
+            # 自己打自己的脸。判据只看「这一次拉取有没有撞上『表还没建』」，不另开一次连库。
+            # 拉取那句话说的正是这件事，这里已经说了，**不再接一遍**（2026-09-28 复核：同一件事
+            # 说两遍，后面还带着「请管理员…」）
+            return said + "，公司库上那张表还没建好，暂时只存在这台机器上。"
+        fact = _facts_only(pulled)
+        return said + "，存在本机与公司库。" + ("　" + fact if fact else "")
 
     def _set_doc(self, doc: _rules.RulesDoc) -> None:
         self._doc = doc
@@ -349,7 +368,8 @@ class RulesDialog(QDialog):
             self._list.clear()
             if sec is not None:
                 if self._has_lead(sec):
-                    QListWidgetItem("开头的说明（不算一条规矩，删不掉）", self._list)
+                    # 名字；「不算一条、删不掉」由删除键灰着体现，不写在名字后面（2026-09-28 铁律 12）
+                    QListWidgetItem("开头的说明", self._list)
                 for i, entry in enumerate(sec.entries, start=1):
                     QListWidgetItem(f"{i}.　{entry.label}", self._list)
         finally:
@@ -394,7 +414,9 @@ class RulesDialog(QDialog):
         sec = self._shown_section()
         i = self._at - self._offset()
         if sec is None or self._at < 0 or not (0 <= i < len(sec.entries)):
-            self._note.setText("先在左边选中要升为公司规矩的那一条（「开头的说明」不能升）。")
+            # 结果与原因，不接「先在左边选中…」（2026-09-28 铁律 12）
+            on_lead = sec is not None and self._at == 0 and bool(self._offset())
+            self._note.setText("「开头的说明」不能升。" if on_lead else "没有选中条目，没有升。")
             return
         entry = sec.entries[i]
         from bll.knowledge.store import promote_rule_entry
@@ -423,20 +445,13 @@ class RulesDialog(QDialog):
         i = self._at - off
         on_lead = bool(off) and self._at == 0
         have = sec is not None and 0 <= i < n
-        # 「开头的说明」改得、删不得、也挪不得
+        # 「开头的说明」改得、删不得、也挪不得。灰着就是灰着，悬停仍是名字本身
+        # （2026-09-28 铁律 12；原先置灰时悬停换成「先在左边选中一条」「已经是第一条了」）
         self._del_btn.setEnabled(have)
         self._up_btn.setEnabled(have and i > 0)
         self._down_btn.setEnabled(have and i < n - 1)
         self._add_btn.setEnabled(sec is not None)
         self._edit.setEnabled(have or on_lead)
-        # 置灰的键要说为什么（图标键上没有字，不说人只看到一枚灰掉的图标）
-        no_pick = "开头的说明删不得、也挪不得" if on_lead else "先在左边选中一条"
-        self._del_btn.setToolTip(_DEL_TIP if have else f"删除这一条：{no_pick}")
-        self._up_btn.setToolTip(_UP_TIP if have and i > 0
-                                else ("上移：已经是第一条了" if have else f"上移：{no_pick}"))
-        self._down_btn.setToolTip(_DOWN_TIP if have and i < n - 1
-                                  else ("下移：已经是最后一条了" if have else f"下移：{no_pick}"))
-        self._add_btn.setToolTip(_ADD_TIP if sec is not None else "新增一条：先在上面选一种单据")
 
     # ------------------------------------------------------------------ 增删挪
 
@@ -449,7 +464,7 @@ class RulesDialog(QDialog):
         sec.entries.append(_rules.make_entry(sec))
         self._fill_list(keep=len(sec.entries) - 1)
         self._edit.setFocus()
-        self._note.setText("加了一条。改完按「保存」才落盘。")
+        self._note.setText("加了一条，还没保存。")
 
     def _on_del(self) -> None:
         sec = self._shown_section()
@@ -459,8 +474,9 @@ class RulesDialog(QDialog):
         gone = sec.entries.pop(at).label
         self._at = -1
         self._fill_list(keep=at + self._offset())
-        # **不弹确认框**（PySide2 + offscreen 上 QMessageBox 必段错误），改成当场说清退路
-        self._note.setText(f"已经删掉：{gone[:30]}。没保存之前按「关闭」就不算数。")
+        # **不弹确认框**（PySide2 + offscreen 上 QMessageBox 必段错误），当场说结果与状态：
+        # 「还没保存」是事实，退路（不保存就关窗）是真的；不再接「按「关闭」就不算数」那句指路
+        self._note.setText(f"已经删掉：{gone[:30]}，还没保存。")
 
     def _move(self, step: int) -> None:
         sec = self._shown_section()
@@ -474,19 +490,18 @@ class RulesDialog(QDialog):
         sec.entries[at], sec.entries[to] = sec.entries[to], sec.entries[at]
         self._at = -1
         self._fill_list(keep=to + self._offset())
-        self._note.setText("挪了一条。**正文里的「一、二、三」没有跟着改**"
-                           "——那几个序号是正文的一部分，别处还有「按上面第四条」这种指路。"
-                           .replace("**", ""))
+        # 结果里带一个事实：正文里的「一、二、三」没跟着改（不替人重排序号，见文件头②）
+        self._note.setText("挪了一条，正文里的序号没跟着改，还没保存。")
 
     # ------------------------------------------------------------------ 保存
 
     def _on_reset(self) -> None:
         builtin = _cfg.builtin_prompt_text(RULES_NAME)
         if not builtin.strip():
-            self._note.setText("找不到随程序发出去的那一份，这次没动你改的内容。")
+            self._note.setText("找不到随程序发出去的那一份，没有换。")
             return
         self._set_doc(_rules.parse(builtin))
-        self._note.setText("已经把出厂那一份放回来了——还没落盘，按「保存」才算数。")
+        self._note.setText("已经放回出厂那一份，还没保存。")
 
     def text(self) -> str:
         """现在这些条目拼回去是什么样子（保存写的就是它；用例也看它）。"""
@@ -505,17 +520,16 @@ class RulesDialog(QDialog):
                                "数据盘可能不在、或者这个目录没有写权限。")
             return
         self.changed = True
-        self._where.setText(f"现在生效的是：{path}\n保存会写到：{path}（就是这一份）\n"
-                            + self._owner_line())
+        self._where.setText(f"现在生效的是：{path}\n保存会写到：{path}\n" + self._owner_line())
         # 再推一份到公司库这个人名下。**两件事分开报**：存本机成了而云端没成，
         # 人下次换机器才会发现规则没跟过来，而当时一个字都没说（2026-09-20 口径）。
         from bll.formats.rules_store import push
 
-        said = f"已经存好了：{path}。下一次转换就按新的来。"
+        said = f"已经存好了：{path}。"
         who = self._owner()
         if who.username:
             got = self._with_conn(lambda conn: push(conn, text, owner=who))
-            said += "　" + got.said
+            said += "　" + _facts_only(got.said)
         self._note.setText(said + self._missing_note())
 
     # ------------------------------------------------------------------ 与公司库同步
@@ -539,8 +553,7 @@ class RulesDialog(QDialog):
                 return
             self._set_doc(_rules.parse(got.body))
             self.changed = True
-            self._where.setText(f"现在生效的是：{path}\n保存会写到：{path}（就是这一份）\n"
-                                + self._owner_line())
+            self._where.setText(f"现在生效的是：{path}\n保存会写到：{path}\n" + self._owner_line())
         elif got.pushed:
             # 公司库原来没有、推上去了：本机也要落这一份，不然两边又不一样
             try:
@@ -548,7 +561,7 @@ class RulesDialog(QDialog):
                 self.changed = True
             except (PermissionError, OSError) as exc:
                 got.said += f"　但本机这份没存下来：{exc}"
-        self._note.setText(got.said + self._missing_note())
+        self._note.setText(_facts_only(got.said) + self._missing_note())
 
     # ------------------------------------------------------------------ 导出 / 导入
 
@@ -561,7 +574,7 @@ class RulesDialog(QDialog):
 
         text = self.text()
         if not text.strip():
-            self._note.setText("现在一条规矩都没有，没什么可导出的。")
+            self._note.setText("一条规矩都没有，没有导出。")
             return
         who = self._owner()
         stem = (who.username or "本机") + "的转换规则"
@@ -572,14 +585,13 @@ class RulesDialog(QDialog):
         try:
             out = export_to(path, text, owner=who)
         except OSError as exc:
-            self._note.setText(f"导出没成：写不了那个位置（{exc}）。换一个目录试试。")
+            self._note.setText(f"导出没成：写不了那个位置（{exc}）。")
             return
         from bll.formats.rules_store import outline
 
         # **把导出了什么报出来**（2026-09-23 用户「导出规则的功能现在只能错误的导出一部分规则」）：
         # 导出本来就是整份逐字，但人拿到文件看不出全不全，节数条数摆出来少一节当场看得见
-        self._note.setText(f"已导出：{out}。{outline(text)}。把这份文件发给别人，"
-                           "他在这个窗里点「从文件导入」就能用上。")
+        self._note.setText(f"已导出：{out}。{outline(text)}。")
 
     def _on_import(self) -> None:
         """读别人给的那一份。**只放进窗里，不落盘**——同「恢复出厂那一份」那条口径：
@@ -600,7 +612,7 @@ class RulesDialog(QDialog):
         from bll.formats.rules_store import outline
 
         self._set_doc(_rules.parse(body))
-        self._note.setText(said + outline(body) + "。" + self._missing_note())
+        self._note.setText(_facts_only(said) + outline(body) + "。" + self._missing_note())
 
     # ------------------------------------------------------------------ 说人话
 
@@ -616,8 +628,9 @@ class RulesDialog(QDialog):
         missing = [k for k in _WANT_SECTIONS if k not in got]
         said = ""
         if missing:
-            said = ("　要注意的：这份规矩里没有「## " + "」「## ".join(missing)
-                    + "」这一节，对应的那些规矩这一次一条都不会发给模型。")
+            # 查出来的事实：少了哪几节、那几节的规矩发不出去（不是说明怎么改）
+            said = ("　这份规矩里没有「## " + "」「## ".join(missing)
+                    + "」这一节，对应的规矩一条都不会发给模型。")
         try:
             from bll.formats.rules_lint import lint, say
 
@@ -628,9 +641,7 @@ class RulesDialog(QDialog):
 
     def _say(self) -> None:
         if not self._doc.sections:
-            self._note.setText(
-                "这份规矩里一节都没有（`## common` 那样的节名），所以这里一条都列不出来。"
-                "点「恢复出厂那一份」拿回随程序发的那一份，或者找管理员看一眼这个文件。")
+            self._note.setText("这份规矩里一节都没有。")
             return
         note = self._missing_note()
         self._note.setText(note.lstrip("　") if note else "")

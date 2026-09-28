@@ -112,22 +112,22 @@ def test_quick_actions_are_the_four_the_user_named(home) -> None:
 
 
 def test_the_registry_leaves_room_for_a_fifth_and_no_more() -> None:
-    fifth = QuickAction("daily", "今天的核对小结", "一句话看今天", "check", "check")
+    fifth = QuickAction("daily", "今天的核对小结", "check", "check")
     got = registry(_PAGES + ("customers",), extra=(fifth,),
                    order=["export_contract", "drawing_extract", "add_customer", "add_kb", "daily"])
     assert [a.key for a in got][-1] == "daily" and len(got) == MAX_SLOTS == 5
-    sixth = QuickAction("more", "多一张", "", "check", "check")
+    sixth = QuickAction("more", "多一张", "check", "check")
     got = registry(_PAGES + ("customers",), extra=(fifth, sixth),
                    order=["export_contract", "drawing_extract", "add_customer", "add_kb",
                           "daily", "more"])
     assert len(got) == 5, "最多五张"
     with pytest.raises(ValueError):
-        registry(_PAGES, extra=(QuickAction("add_kb", "重复", "", "book", "kb"),))
+        registry(_PAGES, extra=(QuickAction("add_kb", "重复", "book", "kb"),))
 
 
 def test_a_card_the_frozen_config_never_heard_of_still_shows() -> None:
     """用户的 ui.yaml 冻在第一次存设置那天：以后加的卡没写进他那份 quick_actions，也要摆出来。"""
-    fifth = QuickAction("daily", "今天的核对小结", "一句话看今天", "check", "check")
+    fifth = QuickAction("daily", "今天的核对小结", "check", "check")
     got = registry(_PAGES + ("customers",), extra=(fifth,),
                    order=["export_contract", "drawing_extract", "add_customer", "add_kb"])
     assert [a.key for a in got][-1] == "daily"
@@ -143,6 +143,8 @@ def test_export_contract_with_a_current_order_goes_to_resources(home) -> None:
     said = home.run_quick_action("export_contract")
     assert calls == [("orders", {"order_id": 7, "focus": "export", "doc": "contract"})]
     assert said == "已打开"
+    # 跳了页：那一句是目标页给 AI 的话，不写到首页那一行上（2026-09-28 铁律 12）
+    assert home._note.isHidden() and home._note.text() == ""          # noqa: SLF001
 
 
 def test_export_contract_without_an_order_says_how_to_pick(home, monkeypatch) -> None:
@@ -182,6 +184,8 @@ def test_drawing_extract_hands_the_drawings_to_the_organize_page(home, monkeypat
                                  "option": "", "run": True})]
     monkeypatch.setattr(home, "ask_open_files", lambda *a: [])
     assert home.run_quick_action("drawing_extract") == "没有选择图纸。"
+    # 没跳成：那是首页自己的结果，照写在下面
+    assert home._note.text() == "没有选择图纸。" and not home._note.isHidden()  # noqa: SLF001
 
 
 def test_building_home_touches_no_database(monkeypatch) -> None:
@@ -199,8 +203,19 @@ def test_home_text_is_plain(home) -> None:
 
     texts = [home._prompt._input.placeholderText()]                  # noqa: SLF001
     for card in home._qa_row.cards:                                   # noqa: SLF001
-        texts += [card.text(), card.subtitle(), card.toolTip()]
+        texts += [card.text(), card.toolTip()]
     assert not [t for t in texts if _pictograph_in(t)]
+
+
+def test_quick_action_cards_carry_only_their_names(home) -> None:
+    """「你还可以」的卡上只有名字（2026-09-28 铁律 12）：照抄得到的那一行灰字副标题、
+    悬停里那句说明都删了——读屏名就是名字，悬停空着。"""
+    cards = home._qa_row.cards                                        # noqa: SLF001
+    assert cards
+    for card in cards:
+        assert card.accessibleName() == card.text() and card.text()
+        assert card.toolTip() == ""
+        assert not hasattr(card, "subtitle")
 
 
 # ---------------------------------------------------------------- 整理页的 run 参数

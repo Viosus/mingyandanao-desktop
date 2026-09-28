@@ -9,7 +9,8 @@
 而他手里明明就有那个名字。**人填进去的值优先于模型**（也优先于空着）。
 
 三条别退回去的：
-1. **一个格子都不替人填**（铁律 3）：编辑框一律**空着**开，占位文字只说「表上写着什么」。
+1. **一个格子都不替人填**（铁律 3）：编辑框一律**空着**开，不带占位文字
+   （2026-09-28 铁律 12 删了原先那句「没读出来，可以填；留空就空着」——每一行左边就是那一格的名字）。
    预填一个猜出来的值，人一路回车就把猜的值印进要签章的单据里了。
 2. **「取消」是真的不出文件**，不是「出一份再说」——半份单据比没有单据糟。
 3. **`QDialog` 不是 `QMessageBox`**：后者在 PySide2 + offscreen 上必段错误
@@ -53,8 +54,11 @@ class MissingInfoDialog(QDialog):
         v.setContentsMargins(16, 14, 16, 14)
         v.setSpacing(10)
 
-        head = QLabel(f"要出的是《{title}》。下面这几格没能从原件里读出来——"
-                      "现在填进去，或者留空就这样出（留空的格子在单据上也空着，不会编数）。")
+        # 只留问题 + 对象名（2026-09-28 铁律 12；原先后面接着「现在填进去，或者留空就这样出
+        # （留空的格子在单据上也空着，不会编数）」那句说明——留空就空着是代码的规矩，不靠这句话）
+        n = len(self._asks) + self._cut
+        head = QLabel(f"《{title}》有 {n} 格没读出来，就这样出吗？")
+        head.setObjectName("missingInfoQuestion")
         head.setWordWrap(True)
         v.addWidget(head)
 
@@ -67,28 +71,33 @@ class MissingInfoDialog(QDialog):
                 edit = QLineEdit()
                 # **空着开**：预填一个猜的值，人一路回车就把它印进要签章的单据（铁律 3）
                 edit.setText(str(value or ""))
-                edit.setPlaceholderText("没读出来，可以填；留空就空着")
                 self._edits[key] = edit
-                form.addRow(QLabel(str(label or key)), edit)
+                # 这一格在表上的那句话（取自模板，数据），objectName 给提示护栏认
+                name = QLabel(str(label or key))
+                name.setObjectName("missingInfoField")
+                form.addRow(name, edit)
             area = QScrollArea()
             area.setWidgetResizable(True)
             area.setWidget(inner)
             area.setMinimumHeight(min(320, 40 + 34 * len(self._asks)))
             v.addWidget(area)
         else:
-            none = QLabel("没有空着的格子。")
+            none = QLabel("没有空着的格子")
             none.setProperty("class", "infoText")
             v.addWidget(none)
 
         if self._cut:
-            more = QLabel(f"另有 {self._cut} 格没列出来（一次最多列 {MAX_ASKS} 格），"
-                          "它们在单据上会空着。")
+            # 事实：还有几格没列出来、单据上空着（不静默截断）
+            more = QLabel(f"另有 {self._cut} 格没列出来，单据上空着。")
+            more.setObjectName("missingInfoMore")
             more.setWordWrap(True)
             more.setProperty("class", "infoText")
             v.addWidget(more)
 
         if flags:
-            said = QLabel("还要注意：" + "；".join(flags))
+            # 这一份单据填的时候查出来的问题原文（数据），objectName 给提示护栏认
+            said = QLabel("；".join(flags))
+            said.setObjectName("missingInfoFlags")
             said.setWordWrap(True)
             said.setProperty("class", "infoText")
             said.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)

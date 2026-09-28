@@ -8,10 +8,9 @@
 
 几条口径：
 
-1. **查不到文件就置灰并说清原因，不静默**（铁律 3）。归一词典、话术库这类条目
-   本来就不属于任何文件，菜单里明说「记录库条目是你自己写的，不属于某一份文件」，
-   而不是给一个点了没反应的菜单项。文件找不着、只剩归档副本，也都如实写进提示。
-2. **删除必须确认**，文案写清删的是什么、几条、可不可恢复。
+1. **查不到文件就置灰**（2026-09-28 铁律 12：灰着的菜单项不说为什么，原先挂在悬停里的原因
+   一并删掉）。订单 / 变更日志这类本来就没有「所属文件」的表，那两项干脆不加。
+2. **删除必须确认**，确认框只写删的是几条什么、删了收不回来。
 3. **「移动」= 把选中的单据归到某个订单**。这不是随口加的功能：实测 380 张任务单
    来自 77 个不同客户而库里只有 1 个订单，自动回填只认得出 15 张，
    **剩下 365 张只能人工归属**——这就是用户为什么把「全选」和「移动」放在一起说，
@@ -50,10 +49,6 @@ _OPEN_LABELS = {"order": "打开", "file": "预览"}
 
 class _TableAdapter:
     """菜单眼里的表格：今天的写法原样搬进来（行 = 表格的行，格 = 单元格）。"""
-
-    pick_hint = "先选中一行"
-    one_hint = "一次只能打开一行，请只选一行"
-    copy_all_tip = "按表头顺序、格与格之间用制表符隔开，贴进 Excel 会自动分列"
 
     def __init__(self, table: QTableWidget) -> None:
         self.widget = table
@@ -126,11 +121,6 @@ class _TableAdapter:
 
 class _CardAdapter:
     """菜单眼里的卡片网格：行 = 一张卡片（组头不算），「这一格」= 指针下面那一项。"""
-
-    pick_hint = "先选中一张卡片"
-    one_hint = "一次只能打开一张，请只选一张"
-    copy_all_tip = ("卡片上的各项按「详细信息」那张表的列序排、项与项之间用制表符隔开，"
-                    "贴进 Excel 会自动分列")
 
     def __init__(self, view: CardGridView) -> None:
         self.widget = view
@@ -367,7 +357,6 @@ class RowMenu(QObject):
             view.copy_all_label(len(sel_rows)),
             lambda: self.copy_text(view.joined(sel_rows), view.copy_all_what(len(sel_rows))))
         act_copy_row.setEnabled(bool(sel_rows))
-        act_copy_row.setToolTip(view.copy_all_tip)
         menu.addSeparator()
         self._add_file_actions(menu, rows)
         menu.addSeparator()
@@ -388,7 +377,6 @@ class RowMenu(QObject):
         menu.addSeparator()
         act_ask = menu.addAction("问 AI", lambda: self._ask(rows))
         act_ask.setEnabled(bool(rows))
-        act_ask.setToolTip("把这几条的信息填进对话输入框，发不发由你决定")
 
         if self._extra is not None:
             self._extra(menu, rows)
@@ -408,39 +396,28 @@ class RowMenu(QObject):
                 pass
 
     def _add_open_action(self, menu: QMenu, index, picked: list) -> None:
-        """第一项「打开 / 预览」：点在哪张就开哪张；键盘弹出（没有指着的那张）时看是不是正好选中一张。"""
+        """第一项「打开 / 预览」：点在哪张就开哪张；键盘弹出（没有指着的那张）时看是不是正好选中一张。
+        开不了就灰着，不说为什么（铁律 12）。"""
         view = self._view
         target = None
-        why = view.pick_hint
         if index.isValid():
             target = view.target_of(index.row(), self._row_getter)
-        else:
-            if len(picked) == 1:
-                target = view.target_of(picked[0], self._row_getter)
-            elif len(picked) > 1:
-                why = view.one_hint
+        elif len(picked) == 1:
+            target = view.target_of(picked[0], self._row_getter)
         act = menu.addAction(self._open_label, lambda: self._run(self._on_open, target))
         act.setEnabled(target is not None)
-        if target is None:
-            act.setToolTip(why)
         menu.addSeparator()
 
     def _add_file_actions(self, menu: QMenu, rows: list[dict]) -> None:
-        """「打开所属文件」三兄弟。查不到就置灰 + tooltip 写原因。
+        """「打开所属文件」三兄弟。查不到就置灰（不说为什么，铁律 12）。
 
-        订单 / 变更日志这类表没有「所属文件」的概念，两项干脆不加（订单行有自己的「打开订单文件夹」），
-        免得把内部 kind 键（如 order）拼进置灰理由露给用户（铁律 6，2026-09-07 审计）。"""
+        订单 / 变更日志这类表没有「所属文件」的概念，两项干脆不加（订单行有自己的「打开订单文件夹」）。"""
         if self._kind in _NO_FILE_KINDS:
             return
         from bll.store import links
 
         ref = None
-        why = ""
-        if not rows:
-            why = "先选中一行"
-        elif len(rows) > 1:
-            why = "一次只能打开一份文件，请只选一行"
-        else:
+        if len(rows) == 1:
             try:
                 from bll.store import db
 
@@ -449,21 +426,15 @@ class RowMenu(QObject):
                     ref = links.resolve_file(conn, self._kind, rows[0])
                 finally:
                     conn.close()
-            except OSError as exc:
-                why = f"打不开数据库：{exc}"
-            except (ValueError, KeyError):
-                # 这种表（如变更日志）没有「所属文件」的概念：两项置灰，不报错
-                why = "这一条没有对应的文件"
-            else:
-                why = ref.why_not
+            except (OSError, ValueError, KeyError):
+                # 连不上库、这种表（如变更日志）没有「所属文件」的概念：置灰，不报错
+                ref = None
 
         ok = ref is not None and ref.ok
         # 只剩「打开所属文件」：原先还有一项按 files.archive_path 在本机找目录并打开的，
         # 2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）——文件本体在云端、本机多半没有
         act = menu.addAction("打开所属文件", lambda: self._open(ref, "file"))
         act.setEnabled(ok)
-        if not ok:
-            act.setToolTip(why or "这一条找不到对应的文件")
 
         # 图纸才有「用 CAD 打开」（用户反馈第 12 条）
         # **只看记录里那个文件名的后缀，不取件**：菜单是点右键那一刻现搭的，
@@ -506,8 +477,8 @@ class RowMenu(QObject):
         # Win7 弹窗关一次都没真 exec 过它；改版后「···」按钮与卡片右键也会走到这里，入口更多了
         from ui.widgets.confirm_dialog import ask
 
-        body = (f"从列表中删除选中的 {len(rows)} 条{self._label}？\n"
-                "只删库里的记录，不会动磁盘上的原始文件。\n删除后不可恢复。")
+        # 只留问题、对象与收不回来这一半（铁律 12）
+        body = f"从列表中删除选中的 {len(rows)} 条{self._label}？删除后不可恢复。"
         if not ask(self._table, "确认删除", body, confirm_text="删除", danger=True):
             return
         self._run(self._on_delete, rows)
@@ -534,7 +505,7 @@ class RowMenu(QObject):
             import sys
 
             print(f"[table_menu] 动作失败: {exc!r}", file=sys.stderr, flush=True)
-            said = "这个操作没做成，请重试；若反复出现请联系管理员。"
+            said = "这个操作没做成。"
         self._say(said)
 
     def _say(self, said: str) -> None:

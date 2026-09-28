@@ -55,6 +55,16 @@
   （`ai_review.understand` 收 `should_stop`），中断掉的那一趟作废并说一句，不摆过期的结果。
 - `run_ai_check()` 留着当「现在就让 AI 看」的入口（AI 工具、用例），走同一个槽位。
 - 模块那一层（`from_files` / `cross_box`）本身仍然零 AI，源码扫描测试没动；挑不挑 AI 由本页定。
+
+2026-09-28 铁律 12：这一页不写提示
+-----------------------------------
+用户原话：「你做设计的习惯太差，很喜欢在一个功能旁边加很多备注……不管有没有用，全部都删掉」。
+这一页上的字只剩名字、数据（报告、读出了什么、这一次用的是哪几份）、结果（刚做的那一下成没成、
+为什么没成）。删掉的：提示条闲着时那句「放下就自动核对」（手动 / 自动两句一起，`_how_to_hint`
+没了）、空库时的提示条与「去资源页导入」那颗指路键、选中一条时接在后面的「双击这一行……」、
+表头括号里的用法、所有按钮与菜单项的说明悬停（含「导入文件到这一单」灰着时的为什么）、
+结果句后面的下一步（「请重试」「先到资源页……」「点上面的……」）。`_bar`（HintBar）对象留着、
+本页不再显示它；提示条 `_hint` 留着、闲着时是空的。报告那一列每一行的悬停是报告内容本身（数据），留着。
 """
 
 from __future__ import annotations
@@ -84,6 +94,7 @@ from ui.widgets.check_drop_box import CheckDropBox, _same_path as _same_box_path
 from ui.widgets.line_icons import IconButton
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
+from ui.widgets.tips import data_tip
 
 # 2026-09-14 用户报「晦涩难懂」后重排（原先是 级别/规则/位置/说明/期望/实际 六列）：
 # - 「位置」一列拆成两列——原先整列以 60 字符绝对路径打头，而列宽被 mark_table 全局
@@ -95,15 +106,16 @@ from ui.widgets.table_menu import install_row_menu
 # - 「期望」「实际」撤出表格——绝大多数规则的 message 里已经把这两样复述了
 #   一遍（见 rules.py:196-200、cross_box.py:258-262），摆在表里只是白占宽度；
 #   （它们先是进了下方的详情条，2026-09-25 详情条随「备注式叙述全砍」删掉，
-#   现在在每一行的 tooltip 里，选中那一行时提示条写一句要点。）
+#   现在在每一行的 tooltip 里——那是报告内容本身，铁律 12 的「数据」一类。）
 # - 表头用大白话，受众是运营部门下单核对的人，不是写规则的人。
+#   2026-09-28 铁律 12：表头只写名字，括号里的用法（「双击一条，跳到……」）删了。
 #: 2026-09-20 用户：「核对完只给用户看报告，现在的错误表可以弃用。」
 #: 于是这张表从「五列的发现表」变成**一列的报告**——每一行就是报告里的一行，
 #: 逐条编号、带「应为 / 实际」，由 `bll/check/report_text.build_lines` 排好。
 #: **仍然是 QTableWidget 不是 QListWidget**：右键菜单（忽略 / 恢复 / 问 AI / 打开文件）、
 #: 多选、双击跳转这一整套都挂在 `install_row_menu(table…)` 上，换控件等于把它们全重写一遍，
 #: 而那几样都是真在用的功能。一列的表在外观上就是一段报告。
-_COLUMNS = ("核对报告（双击一条，跳到原件里出问题的那一处）",)
+_COLUMNS = ("核对报告",)
 #: info 改叫「没核成」——它表示这一项**根本没查**（缺任务单、缺图纸、没得比），
 #: 原先叫「说明」，和真问题摆在同一张表里，运营分不出哪些是结论、哪些是没查成。
 _SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "没核成"}
@@ -134,12 +146,19 @@ def box_role_text(index: int) -> str:
     第三个框起**不能只说「和范本比」**：`compare_boxes` 是**两两都比**的
     （(1,2)、(1,3)、(2,3)…），通则是「编号小的那一框当范本」。说成只跟框 1 比，
     是一句好听的假话。
+
+    2026-09-28 铁律 12：只回角色的**名字**（标题上「核对框 1 · 范本」那个词）。原先的整句
+    （「范本：放你确认没问题的那一份」等）挂在标题的悬停里，是说明，删了。
     """
     if index <= 1:
-        return "范本：放你确认没问题的那一份"
+        return "范本"
     if index == 2:
-        return "被查：放要核对的那一份，差异算在这一框头上"
-    return "也参与：与前面每个框两两都比，编号小的那框当范本"
+        return "被查"
+    return "也参与"
+
+#: 按框核对跑完时提示条上的那个事实：这些发现关页就没了（人会拿这一页当台账）。
+#: 铁律 12 下只留事实，不接「要留档请用…」的下一步。两条路（模块 / AI）共用这一句。
+_NOT_SAVED = "结果不写进数据库。"
 
 #: 拖窗口时重排列宽的防抖毫秒数。手感参数，不是业务限值。
 #: （原先这里还有五列发现表的列宽口径 `_TABLE_W` / `_table_w()` 与 check_rules.yaml 的
@@ -175,7 +194,7 @@ class _RunCheckWorker(QThread):
             import sys
 
             print(f"[check] 跑核对异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit(None, "跑核对时出错了，请重试；若反复出现请联系管理员")
+            self.done.emit(None, "跑核对时出错了。")
 
 
 class _BoxCheckWorker(QThread):
@@ -214,8 +233,7 @@ class _BoxCheckWorker(QThread):
             import sys
 
             print(f"[check] 按框核对异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit(None, None,
-                           "读这些文件时出错了，请重试；若反复出现请联系管理员")
+            self.done.emit(None, None, "读这些文件时出错了。")
 
     def _add_row_hints(self, report) -> None:
         """把位置精确到行号（2026-09-16 用户「位置确实要精确到行号」）。
@@ -302,7 +320,7 @@ class _AiCheckWorker(QThread):
             import sys
 
             print(f"[check] AI 核对异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit(None, None, "AI 核对时出错了，请重试；若反复出现请联系管理员")
+            self.done.emit(None, None, "AI 核对时出错了。")
 
 
 def _file_size(conn, row: dict) -> int:
@@ -355,9 +373,6 @@ class CheckActivity(PageActivity):
         self._show_dismissed = False
         #: 表格现在显示的是按框比对的结果还是库里那一次的结果
         self._showing_boxes = False
-        #: 这一次核对的结果那句话（不落库 / 这一次用的是 / AI 成没成 / 词表那句），
-        #: 选中一条发现时提示条只在它后面接「怎么办」，选回抬头时放回来（`_say_run_result`）
-        self._run_hint = ""
         #: 上次导入停在哪个目录（同接单页；只是省一次点击，不参与任何判定）
         self._last_import_dir = ""
         #: 测试时置 False：文件对话框与云文件夹菜单只建不弹（模态会把离屏测试卡死）
@@ -380,7 +395,9 @@ class CheckActivity(PageActivity):
         title.setProperty("class", "pageTitle")
         head.addWidget(title)
         head.addStretch()
+        #: 此刻按哪一级筛着（「只看错误」）——状态，不是说明；没筛时是空的
         self._filter_hint = QLabel("")
+        self._filter_hint.setObjectName("checkFilterState")
         self._filter_hint.setProperty("class", "infoText")
         head.addWidget(self._filter_hint)
         self._clear_filter_btn = QPushButton("看全部")
@@ -388,22 +405,22 @@ class CheckActivity(PageActivity):
         self._clear_filter_btn.clicked.connect(self._clear_filter)
         self._clear_filter_btn.hide()
         head.addWidget(self._clear_filter_btn)
+        #: 这一次是谁跑的（「按框核对 · 2 个框」）——数据；悬停是这一次用的是哪几份（也是数据）
         self._summary = QLabel("")
+        self._summary.setObjectName("checkSummary")
         self._summary.setProperty("class", "infoText")
         head.addWidget(self._summary)
         # 右上角只剩两样（2026-09-27 用户：「右上角的按键可以砍到只有增加核对框」）：
         # 一枚「···」收着这一页不常点的三件事（导入文件到这一单 / 刷新库里的核对结果 /
         # 看已忽略的发现，`show_page_menu`），旁边是「增加核对框」。「AI 核对」那颗键没了
         # ——模型用得上时拖进框就走 AI，它成了缺省，不再是一个要人去点的选项。
-        self._more_btn = IconButton(
-            "more", "这一页的其他操作：导入文件到这一单、刷新库里的核对结果、看已忽略的发现",
-            label="这一页的其他操作")
+        # 悬停与读屏名就是名字本身（铁律 12；与资源页那枚「更多」同名）
+        self._more_btn = IconButton("more", label="更多")
         self._more_btn.clicked.connect(self.show_page_menu)
         head.addWidget(self._more_btn)
         # 右上角「增加核对框」（2026-09-11 用户）：三份四份一起对时两两都比
         self._add_box_btn = QPushButton("增加核对框")
         set_btn_role(self._add_box_btn, "primary")
-        self._add_box_btn.setToolTip("再加一个框；框与框之间两两都会比对")
         self._add_box_btn.clicked.connect(lambda: self.add_box())
         head.addWidget(self._add_box_btn)
         layout.addLayout(head)
@@ -456,9 +473,11 @@ class CheckActivity(PageActivity):
         ai_box.setContentsMargins(T.px(10), T.px(8), T.px(10), T.px(8))
         ai_box.setSpacing(T.px(4))
         self._ai_title = QLabel("AI 核对")
+        self._ai_title.setObjectName("checkAiTitle")      # AI 说的话（数据），跑过才有
         self._ai_title.setProperty("class", "infoText")
         ai_box.addWidget(self._ai_title)
         self._ai_text = QLabel("")
+        self._ai_text.setObjectName("checkAiText")
         self._ai_text.setProperty("class", "infoText")
         self._ai_text.setWordWrap(True)
         self._ai_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -490,14 +509,10 @@ class CheckActivity(PageActivity):
         bucket_row = QHBoxLayout()
         bucket_row.setSpacing(8)
         self._todo_btn = QPushButton("要处理的")
-        self._todo_btn.setToolTip("核对出来的错误与提醒——真正要你看的东西")
         self._todo_btn.clicked.connect(lambda: self._set_bucket("todo"))
         self._blocked_btn = QPushButton("没核成的")
-        self._blocked_btn.setToolTip("这些项根本没查成：缺任务单、缺图纸、两边没得比。"
-                                     "没核成不等于没问题，只是这一次查不了")
         self._blocked_btn.clicked.connect(lambda: self._set_bucket("cannot_check"))
         self._all_btn = QPushButton("全部")
-        self._all_btn.setToolTip("两样都列出来")
         self._all_btn.clicked.connect(lambda: self._set_bucket("all"))
         for b in (self._todo_btn, self._blocked_btn, self._all_btn):
             set_btn_role(b, "ghost")
@@ -507,11 +522,9 @@ class CheckActivity(PageActivity):
         # QMessageBox 那条路在 PySide2 + offscreen 上必段错误（CLAUDE.md 比例注记那条），
         # Win7 版的模态关根本验不到它。
         # 报告 2026-09-20 起只有两节（`report_text.build_lines`）：对上了什么与没核成的
-        # 都并在第二节里。tooltip 只说一句，但两节的名字要在（测试盯着）。
-        # 2026-09-26 起是一枚「复制」图标键，读屏名仍是「复制核对报告」；界面上的话说「点「复制核对报告」图标」
-        self._report_btn = IconButton(
-            "copy", "复制核对报告：把这一次核对写成两节的报告（要核实的 / 其他可关注的）复制到剪贴板",
-            label="复制核对报告")
+        # 都并在第二节里。
+        # 2026-09-26 起是一枚「复制」图标键；2026-09-28 起悬停与读屏名就是「复制核对报告」这个名字
+        self._report_btn = IconButton("copy", label="复制核对报告")
         self._report_btn.clicked.connect(self._copy_report)
         bucket_row.addWidget(self._report_btn)
         bucket_row.addStretch()
@@ -521,11 +534,9 @@ class CheckActivity(PageActivity):
         # 由业务规则定死，不该让人改。所以这一组平时整个藏起来（`_key_row`）。
         # 第一项恒为「自动（猜出来的那一列）」，就是默认选项；其余是两边都有的列。
         self._key_column = ""               # ""=自动
-        self._key_label = QLabel("按哪一列对：")
+        self._key_label = QLabel("按哪一列对")
         self._key_label.setProperty("class", "infoText")
         self._key_box = QComboBox()
-        self._key_box.setToolTip("两张表按这一列的值一一对上再逐列比。"
-                                 "缺省是自动猜的那一列；猜得不对就在这里换一列。")
         self._key_box.currentIndexChanged.connect(self._on_key_column_changed)
         bucket_row.addWidget(self._key_label)
         bucket_row.addWidget(self._key_box)
@@ -535,8 +546,9 @@ class CheckActivity(PageActivity):
 
         # 报告直接摆进页面。原先表在上、详情条在下（可拖的 QSplitter），详情条没选中时
         # 常驻一句「选中上面任意一条，这里会把整段说明摆出来」——2026-09-25 用户拍板这类
-        # 备注式叙述全砍。「话看得全」的去处改成两处：每一行的 tooltip（含应该是 / 实际是 /
-        # 在哪儿）、选中带编号的一条时提示条写一句（`_on_row_selected`）。
+        # 备注式叙述全砍。「话看得全」的去处是每一行的 tooltip（含应该是 / 实际是 / 在哪儿）。
+        # 2026-09-28 铁律 12：选中一行**什么都不做**——原先会在提示条后面接一句
+        # 「双击这一行，我把……打开」（`_on_row_selected` / `_locate_hint`），那是用法说明，删了。
         self._table = QTableWidget(0, len(_COLUMNS))
         self._table.setHorizontalHeaderLabels(_COLUMNS)
         self._table.verticalHeader().setVisible(False)
@@ -563,7 +575,6 @@ class CheckActivity(PageActivity):
         self._table.setWordWrap(True)
         self._table.verticalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents)
-        self._table.itemSelectionChanged.connect(self._on_row_selected)
         # 双击 = 打开那份文件并尽量停在出问题的那一处（2026-09-14 用户第 2 条）
         self._table.itemDoubleClicked.connect(self._locate_row)
         # 眼睛那个小浮层借这张表当「核对完的那段报告」（见 compact_parts）
@@ -581,11 +592,14 @@ class CheckActivity(PageActivity):
             extra=self._extend_menu)
         self._menu.ask_ai.connect(self.ask_ai)
 
+        #: 2026-09-28 铁律 12 起本页**不再显示**这条提示条（空库时那句「还没有核对记录…」与
+        #: 「去资源页导入」「去设置页登录」两颗指路键都删了）。对象留着：壳层与用例按 `_bar` 找它。
         self._bar = HintBar()
         self._bar.navigate.connect(self.navigate)
         layout.addWidget(self._bar)
 
-        self._hint = QLabel(self._AUTO_HINT)
+        #: 提示条：只写结果（刚做的那一下成没成、跑到哪、为什么没成）。闲着时是空的（铁律 12）。
+        self._hint = QLabel("")
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
         #: 转圈：核对跑着的时候在提示条左边转（2026-09-15 用户「加载的时候要有转圈的动画」）。
@@ -607,14 +621,13 @@ class CheckActivity(PageActivity):
         self._box_row.insertWidget(self._box_row.count() - 1, box)
         wire_button_cursors(box)
         if not quiet:
-            self._hint.setText(f"已加到 {len(self._boxes)} 个核对框；"
-                               "框与框之间两两都会比对。")
+            self._hint.setText(f"已加到 {len(self._boxes)} 个核对框。")
         return box
 
     def remove_box(self, box: CheckDropBox) -> str:
         """去掉一个框。**至少留两个**——少于两个就没有「框对框」这回事了。"""
         if len(self._boxes) <= _MIN_BOXES:
-            said = f"至少要留 {_MIN_BOXES} 个核对框，不能再少了。"
+            said = f"至少要留 {_MIN_BOXES} 个核对框。"
             self._hint.setText(said)
             return said
         self._boxes.remove(box)
@@ -667,37 +680,18 @@ class CheckActivity(PageActivity):
             return
         self._debounce.start()
 
-    #: 两种模式下提示条上那句话。**换模式必须换这句**——框被浮层借走之后不自动跑了，
-    #: 提示条却还写着「放下就自动核对」，就成了屏幕上两行字互相打架
-    #: （浮层那边正写着「点核对」）。人照着做的是提示条说的那一句。
-    _AUTO_HINT = "把要对的单据拖进上面的核对框，放下就自动核对。"
-    _MANUAL_HINT = "两个框各放一份要对的单据，然后点「核对」。"
-
-    def _how_to_hint(self) -> str:
-        """「这几个框该怎么用」那半句。**跟着当前模式走，只此一处**——
-        自动核对被浮层关掉之后，别处还照着老样子写「放下就自动核对」，
-        人照着做却什么都不会发生（本仓记了一整页的那种假话）。
-        """
-        return self._AUTO_HINT if getattr(self, "_auto_box_check", True) else self._MANUAL_HINT
-
-    def set_auto_box_check(self, on: bool) -> str:
-        """开关「拖进框就自动对」。返回一句中文（调用方要说给人听时用得上）。
+    def set_auto_box_check(self, on: bool) -> None:
+        """开关「拖进框就自动对」。
 
         只有眼睛那个小浮层会关它（借走框的那段时间），还回去时原样打开。
         关掉的同时把已经排上队的那一拍撤掉，否则刚借走就会自己跑一次。
 
-        改提示条**只改自己写上去的那一句**：跑完一次核对之后那里写的是
-        「按框比对是即时的，不写进数据库…」，那句话两种模式下都成立且更要紧，
-        无条件覆盖等于把它抹掉。
+        **不碰提示条**（2026-09-28 铁律 12）：原先换模式时换上一句「放下就自动核对」/
+        「然后点「核对」」，那是用法说明，两句都删了；提示条上此刻若有结果那句话，照旧留着。
         """
         self._auto_box_check = bool(on)
         if not self._auto_box_check and self._debounce.isActive():
             self._debounce.stop()
-        said = self._how_to_hint()
-        now = self._hint.text()
-        if now in (self._AUTO_HINT, self._MANUAL_HINT, ""):
-            self._hint.setText(said)
-        return said
 
     def show_whole_report(self, on: bool) -> None:
         """整份报告摆出来，不按分区也不按级别筛（浮层借走报告的那段时间）。
@@ -799,9 +793,10 @@ class CheckActivity(PageActivity):
         if not jobs:
             self._showing_boxes = False
             self._clear_report_state()
-            self._hint.setText("核对框都是空的。" + self._how_to_hint())
+            self._hint.setText("核对框都是空的。")
             self.refresh()
-            return "核对框都是空的，没有可核对的文件。"
+            # 返回的这句浮层也会原样摆出来（`eye_dock._on_run_check`），所以同提示条一个口径
+            return "核对框都是空的。"
         if self._box_worker is not None:
             self._box_rerun_pending = True     # 上一次还在跑，跑完再补一次，不丢这次改动
             return "上一次按框核对还在跑，等它跑完会自动再对一遍。"
@@ -826,12 +821,11 @@ class CheckActivity(PageActivity):
         self._busy.set_busy(True)
         self._box_worker_stale = False
         if use_ai:
-            self._hint.setText("AI 正在看这些文件：认单据、认列、比文字的意思；数字交给模块算……"
-                               "要十几秒到一分钟。")
+            self._hint.setText("AI 正在看这些文件……")
             worker = _AiCheckWorker(jobs, self, key_column=self._key_column)
             worker.done.connect(self._on_ai_checked)
         else:
-            self._hint.setText("正在读这些文件并逐项比对…")
+            self._hint.setText("正在读这些文件并逐项比对……")
             worker = _BoxCheckWorker(jobs, self, key_column=self._key_column)
             worker.no_ai_why = str(no_ai_why or "")
             worker.done.connect(self._on_box_checked)
@@ -857,18 +851,15 @@ class CheckActivity(PageActivity):
         self._report_tallies = []
         self._report_scope = ""
         self._report_heading = ""
-        self._run_hint = ""
         # AI 那块同理：框空了还挂着上一次 AI 的话，看着就像它刚看过这一次（2026-09-17）
         self._clear_ai_output()
 
     def _say_run_result(self, text: str) -> None:
-        """这一次核对的结果那句话写上提示条，**并记下来**。
+        """这一次核对的结果那句话写上提示条。
 
-        选中带编号的一条时提示条在它后面接「怎么办」，选回抬头、清掉选中时把它放回来
-        （`_on_row_selected`）。原先选中一条就把它整句盖掉，之后再也回不来——「不落库」、
-        「这一次用的是」、AI 那一步成没成、词表没装上那句，点一下就全没了。
+        2026-09-28 起选中一行不再往提示条上接「怎么办」（铁律 12），所以也不用再记下来
+        等着放回去（原先的 `_run_hint` 与 `_on_row_selected` 一并删了）。
         """
-        self._run_hint = text
         self._hint.setText(text)
 
     def _clear_box_worker(self) -> None:
@@ -892,11 +883,12 @@ class CheckActivity(PageActivity):
 
     def _stale_note(self) -> str:
         """跑着的那趟看的已经不是框里现在这几份、作废时说的话——**按模式说**：
-        自动模式会补跑（`_clear_box_worker` 兑现），手动模式（框被浮层借走）不补，
-        得请人再点一次「核对」；说「马上再对一遍」而不对，就是本仓最不想再有的假话。"""
+        自动模式会补跑（`_clear_box_worker` 兑现），手动模式（框被浮层借走）不补；
+        说「马上再对一遍」而不对，就是本仓最不想再有的假话。
+        手动模式原先还接一句「改好之后再点一次「核对」」，是下一步，2026-09-28 删了（铁律 12）。"""
         if getattr(self, "_auto_box_check", True):
             return "框里的文件在核对的时候变了，这一趟作废，马上按现在框里的文件再对一遍。"
-        return "框里的文件在核对的时候变了，这一趟作废；改好之后再点一次「核对」。"
+        return "框里的文件在核对的时候变了，这一趟作废。"
 
     def _boxes_stop_reading(self, why: str) -> None:
         """一趟没出结果（出错 / 作废）时把框从「正在读…」放下来（2026-09-27 复核实跑逮到：
@@ -948,10 +940,10 @@ class CheckActivity(PageActivity):
         # 右上角只说「这是谁跑的」，**结论归结论区一处说**（2026-09-14）：
         # 原先这里写「通过」、正下方写「6 处提醒」，同屏打架，而「通过」只表示没有 error
         self._summary.setText(f"按框核对 · {len(filled)} 个框")
-        self._summary.setToolTip("这一次用的是：" + describe_boxes(boxes))
+        data_tip(self._summary, "这一次用的是：" + describe_boxes(boxes))
         # **不落库**要说在明处：人会拿这一页当台账，得知道这些发现关页就没了。
-        # 这句从句尾提到句首——原先它排在 report.summary 与输入清单后面，
-        # 是一行 13px 灰字里最要紧、却最容易被漏掉的一句。
+        # 2026-09-28 铁律 12 只留这个事实（调研口径第 4 条「防丢数据的后果只留事实」），
+        # 原先的「按框比对是即时的……（要留档请用右上角「···」里的…）」说明与下一步删了。
         # 词表没装上要说在提示条上（2026-09-15）：没登录时词典打不开，文字只按字面比，
         # 而语义规则的措辞会像查过词典一样——人得知道这一次没查
         vocab_note = str(getattr(self._box_worker, "vocab_note", "") or "")
@@ -963,11 +955,10 @@ class CheckActivity(PageActivity):
         no_ai_why = str(getattr(self._box_worker, "no_ai_why", "") or "")
         self._say_run_result(
             (f"这一次没用 AI（{no_ai_why}），按模块核对。" if no_ai_why else "")
-            + "按框比对是即时的，不写进数据库（要留档请用右上角「···」里的「导入文件到这一单」）。"
-            f"这一次用的是：{describe_boxes(boxes)}"
+            + _NOT_SAVED
+            + f"这一次用的是：{describe_boxes(boxes)}"
             + (f"　{row_note}" if row_note else "")
             + (f"　{vocab_note}" if vocab_note else ""))
-        self._bar.hide()
         # 报告摆好了才说「跑完了」——放在最后一句，中途 return 的那几条路不会误报成功
         self.box_check_shown.emit(True)
 
@@ -993,13 +984,13 @@ class CheckActivity(PageActivity):
         """
         jobs = [(b.title(), b.paths()) for b in self._boxes if b.paths()]
         if not jobs:
-            said = "核对框都是空的，AI 没有可看的文件。把要对的单据拖进框里，放下就会核对。"
+            said = "核对框都是空的。"
             self._hint.setText(said)
             return said
         if self._box_worker is not None:
             # 承诺了「再对一遍」就要兑现（`_clear_box_worker` 看 `_box_rerun_pending`）
             self._box_rerun_pending = True
-            said = "上一次核对还在跑，请稍等；跑完会自动再对一遍。"
+            said = "上一次核对还在跑，跑完会自动再对一遍。"
             self._hint.setText(said)
             return said
         self._start_box_worker(jobs, use_ai=True)
@@ -1032,11 +1023,14 @@ class CheckActivity(PageActivity):
         self._show_ai_output(ai_lines)
         filled = [b for b in boxes if b.files]
         self._summary.setText(f"AI 核对 · {len(filled)} 个框")
-        self._say_run_result(
-            ("AI 这一步没成：" + result.error + " 下面的结果全是模块算的。" if not result.ok
-             else "AI 的意见都标着「需人工核实」，数字全部由模块算。")
-            + "结果不写进数据库。"
-            + (f"　{vocab_note}" if vocab_note else ""))
+        # 提示条只说结果：AI 那一步没成就说没成、为什么（浮层借走框时 AI 那块不在小窗里，
+        # 这一句是那儿唯一的交代），然后是「不写进数据库」这个事实。「需人工核实 / 数字由模块算」
+        # 由 AI 那块标题说（`describe_lines` 的第一行），原先这里再抄一遍，2026-09-28 铁律 12 删了。
+        err = str(getattr(result, "error", "") or "").strip().rstrip("。")
+        failed = ("" if result.ok else
+                  f"AI 这一步没成（{err}），按模块核对。" if err else "AI 这一步没成，按模块核对。")
+        self._say_run_result(failed + _NOT_SAVED
+                             + (f"　{vocab_note}" if vocab_note else ""))
 
     def _show_ai_output(self, lines: list[str]) -> None:
         """把 AI 说的话摆进它自己那块（2026-09-17 用户「没有一个地方专门贴 ai 的输出」）。
@@ -1051,8 +1045,9 @@ class CheckActivity(PageActivity):
             self._clear_ai_output()
             return
         self._ai_title.setText(lines[0])
-        self._ai_text.setText(chr(10).join(lines[1:]) if len(lines) > 1 else
-                              "（AI 这一次没有别的话要说。）")
+        # 只有一行时正文空着（原先填一句「（AI 这一次没有别的话要说。）」，2026-09-28 铁律 12 删了）
+        self._ai_text.setText(chr(10).join(lines[1:]))
+        self._ai_text.setVisible(len(lines) > 1)
         self._ai_scroll.show()
 
     def _clear_ai_output(self) -> None:
@@ -1061,6 +1056,7 @@ class CheckActivity(PageActivity):
         """
         self._ai_title.setText("AI 核对")
         self._ai_text.setText("")
+        self._ai_text.hide()
         self._ai_scroll.hide()
 
     # ---- 点框：从哪儿选文件 ----
@@ -1083,20 +1079,14 @@ class CheckActivity(PageActivity):
         # 一行走云端，三条挑文件的路全是在本机目录里翻，而真库 79 份文件里 78 份
         # 本机根本没有实体（都在 OSS 上）。别的路照旧留着，它们各有各的用处。
         act = menu.addAction("从这一单的文件里选（含云端）")
-        act.setEnabled(has_order)
-        act.setToolTip("按库里这一单名下的文件挑；只在云端的会先拉回本机再读"
-                       if has_order else "还没锁定合同号——先到资源页点中那一单")
+        act.setEnabled(has_order)          # 没锁定合同号时灰着，不说为什么（铁律 12）
         act.triggered.connect(lambda _=False: self._pick_from_order_files(box))
         # 2026-09-15 删掉三条走本机归档目录的路（用户「所有链接本地盘的接口全都弃用」）：
         # 「从本机备份文件夹里选」「从已链接的客户文件夹里选」「在文件管理器里打开当前单文件夹」。
         # 留下的两条是**人当场从电脑上选**——那不是「链接本地盘」，是正当的输入口。
-        for text, handler, tip in (
-                ("从电脑上选文件…", self._pick_from_any_folder,
-                 "从电脑上挑一份或几份要对的文件"),
-                ("整个文件夹都放进来…", self._pick_whole_folder,
-                 "选一个文件夹，把里面认得出的单据一次全收进这个框")):
+        for text, handler in (("从电脑上选文件…", self._pick_from_any_folder),
+                              ("整个文件夹都放进来…", self._pick_whole_folder)):
             a = menu.addAction(text)
-            a.setToolTip(tip)
             a.triggered.connect(lambda _=False, h=handler, b=box: h(b))
         menu.addSeparator()
         a = menu.addAction("清空这个框")
@@ -1172,20 +1162,17 @@ class CheckActivity(PageActivity):
         ctx = self.order_context()
         no = str(ctx.get("order_no") or "")
         if ctx.get("order_id") is None:
-            said = ("还没锁定合同号，不知道该看哪一单的文件。"
-                    "先到资源页点中那一行或那张卡片（或在检索栏「合同号」里填上），再回来选。")
+            said = "还没锁定合同号。"
             self._hint.setText(said)
             return said
         rows, why = self.order_file_rows_or_why()
         if why:
             # 库没打开（多半是没登录）——这不是「没有文件」，是「看不到」，两句话不能混。
-            # 指路统一指到设置页「账号与权限」（与顶栏、db.connection_status 同一个出口）
+            # 原因原样说（铁律 6）；原先另弹一条「去设置页登录」的指路键，2026-09-28 铁律 12 删了
             self._hint.setText(why)
-            self._bar.show_hint(why, action="去设置页登录", page="settings", kind="warn")
             return why
         if not rows:
-            said = (f"合同号「{no}」名下库里还没有登记任何单据文件。"
-                    "先在资源页把文件导进来，或用下面那几条从文件夹里挑。")
+            said = f"合同号「{no}」名下没有单据文件。"
             self._hint.setText(said)
             return said
         if not self._exec_dialogs:
@@ -1194,9 +1181,9 @@ class CheckActivity(PageActivity):
         dlg = QDialog(self.dialog_parent())
         dlg.setWindowTitle(f"从这一单的文件里选（放进「{box.title()}」）")
         v = QVBoxLayout(dlg)
-        n_cloud = sum(1 for r in rows if not r["local"])
-        tail = f"，其中 {n_cloud} 份本机没有、要从云端拉回来" if n_cloud else ""
-        v.addWidget(QLabel(f"合同号「{no}」名下共 {len(rows)} 份{tail}。可多选："))
+        # 只摆数据：哪一单、几份（原先还有「可多选：」与「要从云端拉回来」的说明，铁律 12 删了；
+        # 每一份在哪儿写在它自己那一行上）
+        v.addWidget(QLabel(f"合同号「{no}」名下 {len(rows)} 份"))
         lst = QListWidget()
         lst.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         for r in rows:
@@ -1205,7 +1192,7 @@ class CheckActivity(PageActivity):
             elif r.get("oss_key"):
                 where = "云端"
             else:
-                where = "还没上云（只在导入它的那台机器上）"
+                where = "还没上云"
             lst.addItem(f"{r['kind_zh']}　{r['name']}　（{where}）")
         lst.setCurrentRow(0)
         v.addWidget(lst)
@@ -1269,7 +1256,7 @@ class CheckActivity(PageActivity):
                     import sys
 
                     print(f"[check] 取文件失败 {r.get('id')}: {exc!r}", file=sys.stderr, flush=True)
-                    local, why = "", "取这份文件时出错了，请重试"
+                    local, why = "", "取这份文件时出错了"
                 if local:
                     paths.append(str(local))
                     if name:
@@ -1309,8 +1296,7 @@ class CheckActivity(PageActivity):
         upload_tasks.run_task(self, job, label="正在取回文件", on_done=on_done)
         if outcome:                                # 当场跑完了（SYNC）
             return outcome[0]
-        said = (f"正在取回 {len(rows)} 份文件，只在云上的要先下载，进度在底栏的进度圈上；"
-                "取回来会自动放进框里。")
+        said = f"正在取回 {len(rows)} 份文件……"
         self._hint.setText(said)
         return said
 
@@ -1360,14 +1346,15 @@ class CheckActivity(PageActivity):
         if getattr(self, "_closing", False):
             return "程序正在退出，这一次没有重新核对。"
         if self._run_worker is not None:
-            return "上一次核对还在跑，等它跑完再来。"
-        self._hint.setText("正在重新核对这一单：先补任务单归属，再逐条跑规则。")
+            return "上一次核对还在跑。"
+        self._hint.setText("正在重新核对这一单……")
         self._busy.set_busy(True)
         self._run_worker = _RunCheckWorker(order_id, self)
         self._run_worker.done.connect(self._on_checked)
         self._run_worker.finished.connect(self._clear_run_worker)
         self._run_worker.start()
-        return "已开始重新核对，跑完会在核对页列出结果。"
+        # 这句会被 `_after_import` 接在导入汇总后面写上提示条，所以只说结果、不带下一步
+        return "已开始重新核对。"
 
     def _clear_run_worker(self) -> None:
         self._run_worker = None
@@ -1375,43 +1362,30 @@ class CheckActivity(PageActivity):
 
     # ---- 右上角「···」（2026-09-27：刷新 / 导入文件到这一单 / 看已忽略 收进一个菜单） ----
 
-    #: 「导入文件到这一单…」那条的悬停说明。照现在的行为说（P9 审计查出）：原先写「归档到
-    #: 客户/项目/合同号 三层」，而本机 archive/ 目录 2026-09-15 已删（本机盘的接口全部弃用），
-    #: 记录里只有原件那一条路径；合同按自己写的合同号归单（口径 5），另落一单是常态，事前就说
-    _IMPORT_TIP = ("把缺的合同、料单、图纸补进当前单：能解析的解析落库，原件传上云"
-                   "（本机不再另存一份，没传上的会在结果里点名）。合同按它上面写的"
-                   "合同号归单，可能落到另一单，结果里会说清；解析出单据就自动重跑"
-                   "那一单的核对")
-    #: 没锁定合同号时导入那条为什么灰着（同接单页那句的指路：资源页）
-    _NO_ORDER_WHY = "还没锁定合同号——先到资源页点中那一单"
-
     def show_page_menu(self):
         """右上角「···」：这一页不常点的三件事。返回菜单（自检闸门与用例查项目用）。
 
-        「导入文件到这一单…」没锁定合同号时**置灰并在悬停里说为什么**，不藏起来、也不等人点了
-        才说——菜单里一条灰着却不说原因，人只会以为坏了（铁律 6）。导入走的仍是接单页那条路
+        「导入文件到这一单…」没锁定合同号时置灰。导入走的仍是接单页那条路
         （`import_paths`，导完自动重跑落到的那一单）。
         「看已忽略的发现」是可勾选的，勾的状态就是此刻显不显示已忽略（`_toggle_dismissed`）。
         2026-09-15 起没有别的条目：「从已链接的客户文件夹里选」「打开这一单的文件夹」都是
         链接本地盘的接口，用户拍板全部弃用。
+        2026-09-28 铁律 12：三条的说明悬停与「灰着为什么」一起删了（原 `_IMPORT_TIP` /
+        `_NO_ORDER_WHY`），菜单也不再开 `setToolTipsVisible`。
         """
         from PySide6.QtWidgets import QMenu
 
         has_order = self.order_context().get("order_id") is not None
         # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5；同资源页「更多」）
         menu = QMenu(self.dialog_parent())
-        menu.setToolTipsVisible(True)
         act = menu.addAction("导入文件到这一单…")
         act.setEnabled(has_order)
-        act.setToolTip(self._IMPORT_TIP if has_order else self._NO_ORDER_WHY)
         act.triggered.connect(lambda _=False: self._import_from_disk())
         act = menu.addAction("刷新库里的核对结果")
-        act.setToolTip("重读库里最近一次核对的结果（核对框里的比对是即时的，不用刷新）")
         act.triggered.connect(lambda _=False: self._refresh_clicked())
         act = menu.addAction("看已忽略的发现")
         act.setCheckable(True)
         act.setChecked(bool(self._show_dismissed))
-        act.setToolTip("忽略过的发现不在列表里，勾上找回来看或恢复；再点一次回到未忽略的")
         act.triggered.connect(lambda _=False: self._toggle_dismissed())
         if self._exec_dialogs:
             try:
@@ -1459,7 +1433,7 @@ class CheckActivity(PageActivity):
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            said = "还没锁定合同号，先到资源页点中那一单再导。"
+            said = "还没锁定合同号，没有导入。"
             self._hint.setText(said)
             return said
         paths = [str(p) for p in (paths or [])]
@@ -1474,7 +1448,7 @@ class CheckActivity(PageActivity):
         upload_tasks.run_import(self, paths, ctx=target, label="正在导入", on_done=on_done)
         if outcome:                      # 当场跑完了（SYNC）：那句汇总已经在手里
             return outcome[0]
-        said = f"已开始导入 {len(paths)} 份文件，进度在底栏的进度圈上；导完这里会说结果。"
+        said = f"已开始导入 {len(paths)} 份文件。"
         self._hint.setText(said)
         return said
 
@@ -1495,8 +1469,9 @@ class CheckActivity(PageActivity):
             said += " " + self.run_check(target)
             self._hint.setText(said)
         elif results:
-            self._bar.show_hint("这批文件没有解析出可核对的内容（只登记了档案）。",
-                                kind="warn")
+            # 结果的一部分，接在汇总后面说（原先另弹一条提示条，2026-09-28 起本页不再用它）
+            said = f"{said}　这批文件没有解析出可核对的内容，只登记了档案。".strip()
+            self._hint.setText(said)
         return said
 
     def _on_checked(self, run_id, said: str) -> None:
@@ -1527,15 +1502,11 @@ class CheckActivity(PageActivity):
                 # 库里一次核对记录都没有：**报告状态也要跟着空**，否则这一页会拿
                 # 上一次按框核对的规则名单出一份报告（见 `_clear_report_state`）。
                 self._clear_report_state()
+                # 空着就空着（铁律 12）：原先弹一条「还没有核对记录。放下就自动核对……
+                # 也可以先到资源页……」外加「去资源页导入」那颗指路键，2026-09-28 删了
                 self._hint.setText("")
-                # 去资源页的「导入资料」（P9 核实）：原先是 page="chat"——P0 时对话栏兼着导入口，
-                # 2026-09-24 外壳改版后 `_go("chat")` 开的是整页明言AI，对话页回的那句导入指引
-                # 被壳层丢掉，人落在一整页 AI 对话上一个字的指引都没有；同一页「还没锁定合同号」
-                # 那条指的也是资源页，指路要一致。资源页 apply_params 认 focus="import"
-                self._bar.show_hint(
-                    "还没有核对记录。" + self._how_to_hint()
-                    + "也可以先到资源页用「导入资料」把单据导进某一单再核对。",
-                    action="去资源页导入", page="orders", params={"focus": "import"})
+                self._summary.setText("")
+                data_tip(self._summary, "")
                 self._table.setRowCount(0)
                 self._rows = []
                 self._severities = []
@@ -1571,43 +1542,41 @@ class CheckActivity(PageActivity):
         self._summary.setText(
             f"{run['started_at']} · 按库里这一单核对 · 查了 {len(rules)} 条规则")
         # tooltip 两段：查了什么规则（第 9 条那层）+ 拿什么单据跑的（输入清单）。
-        # **追加不替换**——规则名那半是先交付的功能。
+        # **追加不替换**——规则名那半是先交付的功能。两段都是数据（铁律 12 的数据一类）。
         tip = f"这一次查了：{names}{more}" if names else ""
         tip_inputs = self._describe_run_inputs(run)
         if tip_inputs:
             tip = f"{tip}{chr(10)}{tip_inputs}" if tip else tip_inputs
-        self._summary.setToolTip(tip)
+        data_tip(self._summary, tip)
 
         self._show_findings([dict(f) for f in findings])
         if self._show_dismissed:
-            self._say_run_result(f"这里是被忽略的 {len(findings)} 条发现——"
-                                 "右键可以恢复显示。" if findings
+            self._say_run_result(f"已忽略的发现 {len(findings)} 条。" if findings
                                  else "没有被忽略的发现。")
         else:
             base = run["summary"] or (f"共 {len(findings)} 条发现。" if findings
                                       else "查过的规则都没挑出毛病。")
             if n_dismissed:
-                base += f"　另有 {n_dismissed} 条已忽略（右上角「···」里勾「看已忽略的发现」查看）。"
+                base += f"　另有 {n_dismissed} 条已忽略。"
             self._say_run_result(base)
 
     def _show_findings(self, rows: list[dict]) -> None:
         """把一批发现摆进表格，并在表上方出一段总结。
         按框比对与按库核对共用这一份（列与总结的口径都只有一份）。"""
         from bll.check.present import location_cells, sort_findings, where_tooltip
-        from bll.check.rules import rule_desc, rule_title
+        from bll.check.rules import rule_title
 
         # 行序按要紧程度（2026-09-16）：按框那条路的原序是**规则注册表顺序**，
         # 一条错误能排在九条「任务单未提供」下面；按库那条是 SQL 的 ORDER BY severity。
         # 同一张表两副面孔，这本身就是用户说的「紊乱」的一部分。
         rows = sort_findings(rows)
-        # 一条都没有时按处境说一句（2026-09-17 总结区砍掉之后，这句话挪到了提示条）。
+        # 一条都没有时按处境说一句事实（2026-09-17 总结区砍掉之后，这句话挪到了提示条）。
         # **不许两种处境共用一句**：在「看已忽略的发现」里看到「这一次没有发现问题」，
         # 人会以为核对本身没问题，其实只是没人忽略过任何东西。
+        # 2026-09-28 铁律 12：只留事实，后面那半句「点上面的「复制核对报告」图标」删了。
         if not rows:
-            self._say_run_result(
-                "这里列的是被忽略过的发现。现在一条都没有——说明还没有人忽略过任何东西。"
-                if self._show_dismissed else
-                "这一次没有发现问题。要看这一次到底核了什么、哪些对上了，点上面的「复制核对报告」图标。")
+            self._say_run_result("没有被忽略的发现。" if self._show_dismissed
+                                 else "这一次没有发现问题。")
         self._rows = rows
         self._severities = [str(row.get("severity") or "") for row in rows]
         # 报告排版归 `report_text`（核对页与对话那条路共用同一份，不会出两种报告）。
@@ -1627,7 +1596,9 @@ class CheckActivity(PageActivity):
                 item.setData(Qt.ItemDataRole.UserRole, rid)
                 # 缩写过的东西必须有地方看到全貌，否则就是把信息藏了（铁律 3）。
                 # 2026-09-25 详情条删掉之后，「应该是 / 实际是 / 在哪儿」三行也搬到这里
-                # ——与表里那两格同一份口径（`location_cells`）。
+                # ——与表里那两格同一份口径（`location_cells`）。这是**报告内容本身**
+                # （铁律 12 的数据一类）。打头那一行 2026-09-28 起只写规则的名字：原先写的是
+                # `rule_desc`（「这条规则查的是什么」的说明），那是说明，不是数据。
                 at_file, at = location_cells(
                     where, source_file=src, severity=str(row.get("severity") or ""),
                     at_hint=str(row.get("at_hint") or ""),
@@ -1635,12 +1606,14 @@ class CheckActivity(PageActivity):
                 at_line = "　".join(x for x in (at_file, at) if x)
                 actual = str(row.get("actual") or "")
                 item.setToolTip("\n".join(x for x in (
-                    rule_desc(rid) or rule_title(rid),
+                    rule_title(rid),
                     str(row.get("message") or ""),
                     f"应该是：{row['expected']}" if row.get("expected") else "",
                     f"实际是：{actual}" if actual and actual != "未提供" else "",
                     f"在哪儿：{at_line}" if at_line else "",
-                    where_tooltip(where, source_file=src),
+                    # 出处原文与完整路径是数据；两样都空时 `where_tooltip` 回的是一句
+                    # 带猜测的解释（「多半是…」），不是数据，上面「在哪儿」那行已经说了没有。
+                    where_tooltip(where, source_file=src) if (where or src) else "",
                 ) if x))
             self._table.setItem(r, 0, item)
         self._pick_default_bucket()
@@ -1708,49 +1681,9 @@ class CheckActivity(PageActivity):
         except Exception:       # noqa: BLE001 - 铁律 6：细节进日志，界面不炸
             return {}
 
-    def _on_row_selected(self) -> None:
-        """选中带编号的一条，提示条在这一次核对的结果后面接一句「怎么办」。
-
-        2026-09-25 之前这里往一条常驻的详情条里摆五段（怎么回事 / 应该是 / 实际是 /
-        在哪儿 / 怎么办），没选中时那条摆着一句「选中上面任意一条…」的说明——用户拍板
-        这类备注全砍。全文现在在这一行的 tooltip 里（`_show_findings`），怎么回事那句
-        本来就印在表里那一行上，不再抄进提示条。
-        **这一次核对的结果那句话（`_run_hint`：不落库、这一次用的是、AI 那一步成没成、
-        词表没装上）不许被盖掉**：选中一条时它留在前面，选回抬头小标题、清掉选中时把它
-        放回来。原先选中一条就整句顶掉，之后再也回不来。
-        """
-        rows = self._table.selectionModel().selectedRows() if self._table.selectionModel() else []
-        at = rows[0].row() if rows else self._table.currentRow()
-        idx = self._finding_at(at)
-        if idx < 0:
-            # 没有记下结果那句时（直接摆的一批发现）提示条一个字不动，别用空话盖它
-            if self._run_hint:
-                self._hint.setText(self._run_hint)
-            return
-        how = self._locate_hint(self._rows[idx])
-        self._hint.setText(f"{self._run_hint}　{how}" if self._run_hint else how)
-
-    @staticmethod
-    def _locate_hint(row: dict) -> str:
-        """选中一条时提示条后半句「怎么办」。**只看文件名后缀，不碰磁盘不查库**
-        ——它随每次选中行触发，不能在这里做 IO。真正的定位在 `_locate_row`。"""
-        from pathlib import Path
-
-        raw = str(row.get("source_ref") or row.get("source_file") or "").strip()
-        if not raw:
-            return "这一条没有记下是哪份文件，只能自己去订单文件夹里翻。"
-        suffix = Path(raw).suffix.lower()
-        if suffix in (".xls", ".xlsx", ".xlsm"):
-            return "双击这一行，我把这份表打开，能定位到哪一行就停在哪一行。"
-        if suffix == ".pdf":
-            return "双击这一行，我把这份 PDF 打开，知道页码就停在那一页。"
-        # .dxf 不再单独一句：原先那句承诺「把视野挪到那个图号上」，2026-09-28 读图纠错整个删掉之后
-        # 双击交给电脑上的 CAD 打开（`_open_plan`），落到最后那句通用的；这里不另写新话
-        if suffix == ".dwg":
-            return "这是 DWG，只能用电脑上的 CAD 打开，定位不到具体位置。"
-        if suffix in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
-            return "这是图片或扫描件，标不出具体位置；要逐格核对请去整理页。"
-        return "双击这一行，我把这份文件打开。"
+    # 选中一行：什么都不做（2026-09-28 铁律 12）。原先的 `_on_row_selected` 在提示条后面接一句
+    # 「双击这一行，我把这份表打开……」、`_locate_hint` 按后缀挑那句话——都是用法说明，一并删了。
+    # 真正的「双击 = 打开并定位」照旧在 `_locate_row`，打不开、定位不到的原因在那儿如实说。
 
     def _locate_row(self, item=None) -> str:
         """双击一条发现：打开那份文件，能定位到哪一层就停在哪一层。
@@ -1761,8 +1694,9 @@ class CheckActivity(PageActivity):
         idx = self._finding_at(at)
         if idx < 0:
             # 抬头、小标题、「对上了」那几行本来就没有出处——**说一句**，
-            # 别让人双击了以为坏了（铁律 6：点了没反应是最糟的表现）
-            said = "这一行是报告的抬头或小结，没有对应的出处。双击带编号的那几条。"
+            # 别让人双击了以为坏了（铁律 6：点了没反应是最糟的表现）。
+            # 只说结果，后面那句「双击带编号的那几条」是下一步，2026-09-28 铁律 12 删了
+            said = "这一行是报告的抬头或小结，没有对应的出处。"
             self._hint.setText(said)
             return said
         row = self._rows[idx]
@@ -1849,10 +1783,10 @@ class CheckActivity(PageActivity):
         """「···」里「看已忽略的发现」那条勾上 / 取消（勾的状态每次重建菜单时从这里读）。"""
         self._show_dismissed = not self._show_dismissed
         if self._showing_boxes:
-            # 按框比对的发现不落库，没有「已忽略」这回事。如实说，不假装切过去了。
+            # 按框比对的发现不落库，没有「已忽略」这回事：换成库里最近一次核对的结果。
+            # （原先这里另写一句说明，而紧接着的 refresh 总会把提示条换成那一次的结果——
+            # 那句话从来没被人看见过，2026-09-28 铁律 12 顺手删了。）
             self._showing_boxes = False
-            self._hint.setText("按框比对的发现不写进数据库，也就没有「已忽略」一说；"
-                               "下面显示的是库里最近一次核对的结果。")
         self.refresh()
 
     def _extend_menu(self, menu, rows: list[dict]) -> None:
@@ -1872,10 +1806,9 @@ class CheckActivity(PageActivity):
                            else "恢复显示",
                            lambda: self._dismiss_rows(rows, restore=True))
         else:
-            act = menu.addAction(f"忽略这 {len(rows)} 条{kinds}" if len(rows) > 1
-                                 else f"忽略这条{kinds}",
-                                 lambda: self._dismiss_rows(rows, restore=False))
-            act.setToolTip("忽略后重跑核对也不再列出；右上角「···」里勾「看已忽略的发现」随时能恢复")
+            menu.addAction(f"忽略这 {len(rows)} 条{kinds}" if len(rows) > 1
+                           else f"忽略这条{kinds}",
+                           lambda: self._dismiss_rows(rows, restore=False))
 
     def _dismiss_rows(self, rows: list[dict], *, restore: bool) -> None:
         from bll.check.dismiss import dismiss_findings, restore_findings
@@ -1909,7 +1842,7 @@ class CheckActivity(PageActivity):
         from bll.check.report_text import build
 
         if not self._rows and not self._report_rules:
-            said = "还没有核对结果，出不了报告。把单据拖进核对框。" + self._how_to_hint()
+            said = "还没有核对结果，出不了报告。"
             self._hint.setText(said)
             return said
         try:
@@ -1927,7 +1860,7 @@ class CheckActivity(PageActivity):
             self._hint.setText(said)
             return said
         clip_board.setText(text)
-        said = f"核对报告已复制（{len(text.splitlines())} 行），可以直接粘贴发出去。"
+        said = f"核对报告已复制（{len(text.splitlines())} 行）。"
         self._hint.setText(said)
         return said
 
@@ -1991,16 +1924,16 @@ class CheckActivity(PageActivity):
         left, right = with_tables[0].tables[0], with_tables[1].tables[0]
         guessed, _r, why = guess_key_column(left, right)
         options = shared_columns(left, right)
-        # 猜的依据写进 tooltip：自动挑出来的键不说清楚，人没法判断这批「差异」可不可信
-        self._key_box.setToolTip(
-            "两张表按这一列的值一一对上再逐列比。缺省是自动猜的那一列；猜得不对就换一列。"
-            + (chr(10) + why if why else ""))
+        # 猜的依据写进 tooltip：自动挑出来的键不说清楚，人没法判断这批「差异」可不可信。
+        # 那是算出来的（数据）；前面那句「两张表按这一列……猜得不对就换一列」是用法，
+        # 2026-09-28 铁律 12 删了
+        data_tip(self._key_box, why or "")
 
         self._key_box.blockSignals(True)
         try:
             self._key_box.clear()
             # 默认项：把猜出来的那一列写在名字里，人一眼知道现在按什么对的
-            self._key_box.addItem(f"自动（{guessed}）" if guessed else "自动（猜不出，请选一列）", "")
+            self._key_box.addItem(f"自动（{guessed}）" if guessed else "自动（猜不出）", "")
             for name in options:
                 self._key_box.addItem(name, name)
             want = self._key_column
@@ -2075,9 +2008,9 @@ class CheckActivity(PageActivity):
             by_sev = bool(self._filter) and sev != self._filter
             by_bucket = self._bucket != "all" and bucket_of(sev, cfg=cfg) != self._bucket
             self._table.setRowHidden(r, by_sev or by_bucket)
+        # 此刻按哪一级筛着——状态；后半句「点「看全部」恢复」是用法，铁律 12 删了（那颗键就在旁边）
         self._filter_hint.setText(
-            f"当前只看「{_SEVERITY_ZH.get(self._filter, self._filter)}」——点「看全部」恢复"
-            if self._filter else "")
+            f"只看{_SEVERITY_ZH.get(self._filter, self._filter)}" if self._filter else "")
         self._clear_filter_btn.setVisible(bool(self._filter))
         self._sync_bucket_buttons()
         # 列宽在这里算：要等隐藏行定下来，否则量的是上一批残留的行

@@ -144,7 +144,8 @@ def test_current_hint_is_the_hint_bar_text(monkeypatch, tmp_path) -> None:
 
 def test_manual_mode_voids_a_running_check_when_a_box_changes_and_asks_to_click_again(monkeypatch, tmp_path) -> None:
     """框被浮层借走（手动模式）：跑着的时候按 × 拿掉一份 → 那趟作废、AI 那种请它停、**不补跑**，
-    话说「再点一次核对」；框从「正在读…」放下来。原先手动模式在这一步直接 return，跑完那份又回到框里。"""
+    话里不许承诺「再对一遍」；框从「正在读…」放下来。原先手动模式在这一步直接 return，跑完那份又回到框里。
+    （2026-09-28 铁律 12：原先那句还接「改好之后再点一次「核对」」，是下一步，删了——只说作废。）"""
     from bll.check.ai_review import AiCheckResult
     from schemas.order import CheckReport
 
@@ -172,7 +173,8 @@ def test_manual_mode_voids_a_running_check_when_a_box_changes_and_asks_to_click_
     page._on_ai_checked([_box_of(a, b)], res, "")                  # noqa: SLF001
     assert shown == [False]
     hint = page._hint.text()                                       # noqa: SLF001
-    assert "作废" in hint and "再点一次" in hint and "再对一遍" not in hint, hint
+    assert "作废" in hint and "再对一遍" not in hint, hint
+    assert "再点一次" not in hint, "不接下一步（铁律 12）"
     assert "正在读" not in page._boxes[0]._state.text()             # noqa: SLF001
     assert [r.path for r in page._boxes[0].rows()] == [a]          # noqa: SLF001
     page._clear_box_worker()                                       # noqa: SLF001
@@ -205,7 +207,7 @@ def test_an_ai_failure_takes_the_boxes_out_of_reading(monkeypatch, tmp_path) -> 
     page._debounce.stop()                                          # noqa: SLF001
     page.run_box_check()
     assert "正在读" in page._boxes[0]._state.text()                 # noqa: SLF001
-    page._on_ai_checked([_box_of(a)], None, "AI 核对时出错了，请重试")   # noqa: SLF001
+    page._on_ai_checked([_box_of(a)], None, "AI 核对时出错了。")         # noqa: SLF001
     state = page._boxes[0]._state.text()                            # noqa: SLF001
     assert "正在读" not in state and "没核成" in state, state
     assert [r.path for r in page._boxes[0].rows()] == [a]          # noqa: SLF001
@@ -364,7 +366,8 @@ def test_format_hint_returns_to_idle_after_the_last_file_is_removed(tmp_path) ->
     page._hint.setText("库里的下单资料.txt 是文本，已收进「要转的文件」那个框")   # noqa: SLF001
     ok, _ = page._src_box.remove_path(str(p))                      # noqa: SLF001
     assert ok
-    assert page._hint.text() == FormatActivity._IDLE_HINT          # noqa: SLF001
+    # 回到闲着的样子。2026-09-28 铁律 12 起闲着就是空的（原先回到 `_IDLE_HINT` 那句闲话，它删了）
+    assert page._hint.text() == ""                                 # noqa: SLF001
     page.deleteLater()
     _app.processEvents()
 
@@ -376,7 +379,10 @@ def test_format_hint_says_the_blank_form_was_removed(tmp_path) -> None:
     page._exec_dialogs = False                                     # noqa: SLF001
     page._hint.setText("这张表读出来 2 行 × 4 列")                  # noqa: SLF001
     page._on_custom_template_changed()                             # noqa: SLF001
-    assert "空白表" in page._hint.text() and "2 行" not in page._hint.text()   # noqa: SLF001
+    # 意图：上一张表的那句结果不许还挂着（那句话此刻是假的），而「拿掉了」这件事本身
+    # 是结果，要说出来（2026-09-28 起只说到这儿，不接「再放一张…」那半句）
+    assert "空白表" in page._hint.text()                             # noqa: SLF001
+    assert "2 行" not in page._hint.text()                          # noqa: SLF001
     page.deleteLater()
     _app.processEvents()
 
@@ -476,7 +482,7 @@ def _dock_with_check(monkeypatch):
 
 def test_the_dock_shows_the_page_hint_while_a_check_runs(monkeypatch) -> None:
     win, page = _dock_with_check(monkeypatch)
-    page._hint.setText("AI 正在看这些文件：认单据、认列……要十几秒到一分钟。")   # noqa: SLF001
+    page._hint.setText("AI 正在看这些文件……")                      # noqa: SLF001
     monkeypatch.setattr(page, "run_box_check", lambda: "")
     monkeypatch.setattr(page, "is_box_check_running", lambda: True)
     win._dock._on_run_check()                                      # noqa: SLF001
@@ -486,7 +492,7 @@ def test_the_dock_shows_the_page_hint_while_a_check_runs(monkeypatch) -> None:
 
 def test_the_dock_says_why_when_a_check_gives_no_result(monkeypatch) -> None:
     win, page = _dock_with_check(monkeypatch)
-    page._hint.setText("AI 核对时出错了，请重试。")                  # noqa: SLF001
+    page._hint.setText("AI 核对时出错了。")                          # noqa: SLF001
     win._dock._on_check_done(False)                                # noqa: SLF001
     note = win._dock._note.text()                                  # noqa: SLF001
     assert note.startswith("这一次没有出结果：") and "AI 核对时出错了" in note, note

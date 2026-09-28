@@ -266,9 +266,10 @@ def test_single_order_items_act_on_the_row_you_right_clicked(monkeypatch, tmp_pa
         page.close()
 
 
-def test_a_menu_that_points_at_nothing_uses_the_current_card_or_says_why(monkeypatch, tmp_path) -> None:
+def test_a_menu_that_points_at_nothing_uses_the_current_card_or_greys_out(monkeypatch, tmp_path) -> None:
     """菜单键 / 面包屑那种没指着哪一张的菜单：键盘停着的那张（在选中里）就是「这一单」；
-    说不清是哪一张（选了好几张、当前那张不在里面）时这几项灰着并说为什么，不替人挑一张。"""
+    说不清是哪一张（选了好几张、当前那张不在里面）时这几项灰着，不替人挑一张
+    （2026-09-28 铁律 12：灰着不说为什么，悬停里没有那句「选中了好几单……」）。"""
     page, ids, _ = _page(monkeypatch, tmp_path, show=True)
     try:
         _cards_view(page)
@@ -282,7 +283,7 @@ def test_a_menu_that_points_at_nothing_uses_the_current_card_or_says_why(monkeyp
         menu = page._order_menu.build_menu(QPoint(-10, -10))       # noqa: SLF001
         assert menu.anchor_row is None
         act = _action(menu, "看这一单的文件")
-        assert not act.isEnabled() and "好几单" in act.toolTip()
+        assert not act.isEnabled() and "好几单" not in act.toolTip()
     finally:
         page.close()
 

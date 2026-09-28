@@ -28,6 +28,7 @@ from bll.version import AI_NAME
 from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
 from ui.widgets.line_icons import IconButton, paint_icon, token_color
+from ui.widgets.tips import name_tip
 
 HOST_MODES = ("page", "panel", "dock")
 
@@ -80,21 +81,19 @@ class AiPanelHeader(QWidget):
         row.addWidget(self._title)
         row.addStretch(1)
 
-        # 三颗图标键：objectName 仍叫 aiHeadBtn（换图标前就叫这个，找它的地方不用改），
-        # 读屏名是原来键上的字，悬停提示多一句说明
-        self._open_full_btn = IconButton("window", "在工作台打开：收起这个小窗口，回到主窗口里接着聊",
-                                         label="在工作台打开")
+        # 三颗图标键：objectName 仍叫 aiHeadBtn（换图标前就叫这个，找它的地方不用改）。
+        # 读屏名与悬停都只是原来键上的那几个字（2026-09-28 铁律 12：不接「：一句说明」）
+        self._open_full_btn = IconButton("window", label="在工作台打开")
         self._open_full_btn.setObjectName("aiHeadBtn")
         self._open_full_btn.clicked.connect(self.open_full_requested)
         row.addWidget(self._open_full_btn)
 
-        self._new_btn = IconButton("new-chat", "新建对话：开一个新的对话；之前的对话都留在「对话历史」里",
-                                   label="新建对话")
+        self._new_btn = IconButton("new-chat", label="新建对话")
         self._new_btn.setObjectName("aiHeadBtn")
         self._new_btn.clicked.connect(self.new_session_requested)
         row.addWidget(self._new_btn)
 
-        self._history_btn = IconButton("history", "对话历史：显示或收起以前的对话", label="对话历史")
+        self._history_btn = IconButton("history", label="对话历史")
         self._history_btn.setObjectName("aiHeadBtn")
         self._history_btn.clicked.connect(self.history_requested)
         row.addWidget(self._history_btn)
@@ -106,9 +105,8 @@ class AiPanelHeader(QWidget):
         mode = mode if mode in HOST_MODES else "page"
         self._mode = mode
         self._collapse_btn.setVisible(mode != "page")
-        tip = "收起这个小窗口（按 Esc 也一样）" if mode == "dock" else f"收起{AI_NAME}"
-        self._collapse_btn.setToolTip(tip)
-        self._collapse_btn.setAccessibleName(tip)
+        # 悬停 = 读屏名 = 名字本身（2026-09-28 铁律 12：原先 dock 那句还接「（按 Esc 也一样）」）
+        name_tip(self._collapse_btn, "收起这个小窗口" if mode == "dock" else f"收起{AI_NAME}")
         self._open_full_btn.setVisible(mode == "dock")
 
     def host_mode(self) -> str:

@@ -203,8 +203,12 @@ def test_the_zone_really_paints_its_fill_in_both_states(zones, mode: str) -> Non
 
 
 def test_the_zone_text_is_plain_chinese() -> None:
-    """带子上那句话是画出来的字，但字本身也守铁律 5：没有箭头、几何图形、emoji。"""
-    assert ZONE_TEXT
+    """带子上那几个字是画出来的，但字本身也守铁律 5：没有箭头、几何图形、emoji。
+
+    2026-09-28 铁律 12：只画带子的名字「丢掉」，不画「拖到这里…」那种用法说明。
+    """
+    assert ZONE_TEXT == "丢掉"
+    assert "拖到这里" not in ZONE_TEXT
     for ch in ZONE_TEXT:
         code = ord(ch)
         assert not (0x2190 <= code <= 0x21FF or 0x25A0 <= code <= 0x27BF or code >= 0x1F000), \

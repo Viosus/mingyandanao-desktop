@@ -18,7 +18,8 @@ llm mock=true 时全流程可离线演示。
 **列的宽度让着消息列**：对话摆在右半边 AI 栏（最窄 320px）或眼睛的小窗（缺省 400px）里时，
 一根 240px 的定宽柱子会把消息列压到输入框那一排都摆不下、发送键伸到页面外面去（2026-09-26
 复核实见：320px 时列右边超出页面 80px）。所以列宽 = min(PANEL_WIDTH, 页宽 − 消息列的最小宽)；
-让到 `_COL_MIN_W` 以下就整列藏起来，并在输入框下面那一行说一句为什么——**绝不静默裁掉**。
+让到 `_COL_MIN_W` 以下就整列藏起来，**绝不裁掉一截**。原先藏列时还在输入框下面说一句「这一栏太窄」，
+2026-09-28 铁律 12（界面上不写提示）起不说了：列藏着就是藏着，栏一拉宽自己回来。
 **2026-09-15 / 09-23 那套「最左边缘悬浮触发带 + 浮出的『对话历史』按钮 + 鼠标移开自动收」
 随之退役**：那两次拍板被这一次推翻，`ui/widgets/arrow_marks.EdgeArrowTab` 一并删了。
 """
@@ -68,6 +69,7 @@ from ui.widgets.chat_side_panel import PANEL_WIDTH, ChatSidePanel
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.line_icons import IconButton
 from ui.widgets.prompt_box import ChatInput, SendButton
+from ui.widgets.tips import name_tip
 
 def _session_label(title: str, mode: str) -> str:
     """会话在列表里的显示名。维护模式加纯文字前缀（铁律 5 禁图形记号）。
@@ -86,19 +88,31 @@ _MESSAGE_SPACING = 18     # 消息间距：Claude 的呼吸感靠这个
 #: 真正的下限**现算**（`_main_min_width`）：输入区那一行的 `minimumSizeHint()`——两边 28px 留白
 #: 加上加号 / 功能栏 / 转圈 / 发送那几颗键，2026-09-26 量出来是 204px；面板头那一条也算进去。
 #: 这个数只是现算那份的地板：字号缩放、多一颗键都由现算跟着走，但不许低于它——一行消息
-#: 至少得挤得下几个字。**输入框下面那行提示不参与**：写进去的那句话会把一行的最小宽撑大，
-#: 拿它算就成了「一说这一栏太窄、它就更窄」的循环。
+#: 至少得挤得下几个字。**输入框下面那行结果不参与**：写进去的那句话（「打不开数据库：…」）
+#: 会把一行的最小宽撑大，拿它算列宽就会跟着那句话忽宽忽窄。
 _MAIN_MIN_W = 204
 #: 右边那一列窄到这个数以下就不摆了：对话历史的一行标题、功能栏的一颗快捷键都放不下，
-#: 硬摆出来只剩半截字。此时列整个藏起来、输入框下面那一行说一句为什么（不许静默裁掉）。
+#: 硬摆出来只剩半截字。此时列整个藏起来（不许裁掉一截；2026-09-28 起也不写「太窄」那句）。
 _COL_MIN_W = 160
-#: 列放不下时写在输入框下面那一行的话。清掉时只认这一句——那一行还写「打不开数据库」
-#: 这类动作结果，不是自己写的一个字不动。
-_NARROW_NOTE = "这一栏太窄，对话历史 / 功能栏放不下；把明言AI 栏拉宽一点"
 
 #: 「挂到哪一单」那扇窗里按了取消。**不能用 None 表示**——None 是一个正经的选择
 #: （「先不挂单」），两者混在一起就会把「他不想导了」做成「导，但不挂单」。
 _CANCELLED = object()
+
+#: 写操作确认卡上 `description` 里**是数据的那几行**的开头：`chat_service._file_arg_note`
+#: 补的「动的是：<哪几份文件>」（铁律 2：参数原值回显要让人看得懂自己在确认什么）。
+_CARD_FACT_PREFIXES = ("动的是：",)
+
+
+def _card_facts(description) -> str:
+    """确认卡上只摆数据，不摆工具说明（2026-09-28 铁律 12）。
+
+    `confirm_required` 的 `description` = 工具的 `spec.description`（**写给模型的**那段说明）
+    + 可能补上的「动的是：…」。前者不许再写到页面上（送给模型的字不在铁律 12 的射程里，
+    但同一句不许上屏）；后者是这一次要动的文件名，是数据，留着。
+    """
+    lines = str(description or "").splitlines()
+    return "\n".join(ln for ln in lines if ln.strip().startswith(_CARD_FACT_PREFIXES))
 
 
 class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
@@ -186,7 +200,6 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 不用 QPushButton.setMenu 做下拉——Qt 会画一个三角箭头，违反铁律 5。
         self._maint_btn = QPushButton("维护模式对话…")
         set_btn_role(self._maint_btn, "muted")
-        self._maint_btn.setToolTip("需要维护口令。只有这种对话能确认或修改 AI 的规矩")
         self._maint_btn.clicked.connect(self._new_maintenance_session)
         v.addWidget(self._maint_btn)
 
@@ -199,9 +212,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 右键菜单：重命名 / 删除（用户反馈第 2 条——之前会话建了就删不掉）
         self._session_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._session_list.customContextMenuRequested.connect(self._session_menu)
-        # 「右键对话可重命名或删除」原先是列表底下常驻的一行字，2026-09-25 用户拍板
-        # 这类备注全砍，进 tooltip
-        self._session_list.setToolTip("右键对话可重命名或删除")
+        # 「右键对话可重命名或删除」原先是列表底下常驻的一行字，2026-09-25 挪进 tooltip，
+        # 2026-09-28 铁律 12（界面上不写提示）连 tooltip 一起删
         v.addWidget(self._session_list, stretch=1)
         return panel
 
@@ -216,9 +228,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         menu.addAction("重命名…", lambda: self._rename_session(sid, item))
         act_del = menu.addAction("删除这个对话", lambda: self._delete_session(sid, item))
         if self._worker is not None and sid == self._session_id:
-            # 正在生成的会话不许删：worker 还会往它里面写轮次
+            # 正在生成的会话不许删：worker 还会往它里面写轮次（灰着不说为什么，铁律 12）
             act_del.setEnabled(False)
-            act_del.setToolTip("这个对话正在生成回复，等它说完再删")
         menu.exec(self._session_list.viewport().mapToGlobal(pos))
 
     def _rename_session(self, session_id: int, item: QListWidgetItem) -> None:
@@ -227,7 +238,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 用户直接点确定的话前缀就被落进库里，下次显示变成「维护 · 维护 · …」
         original = str(item.data(Qt.ItemDataRole.UserRole + 2) or item.text())
         mode = str(item.data(Qt.ItemDataRole.UserRole + 1) or "normal")
-        title, ok = QInputDialog.getText(self, "重命名对话", "新的名字：",
+        title, ok = QInputDialog.getText(self, "重命名对话", "新的名字",
                                          text=original)
         if not ok:
             return
@@ -251,12 +262,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
         2026-09-26 从 QMessageBox 换成 `ConfirmDialog`（QDialog）：前者在 PySide2 + offscreen 上
         必段错误，Win7 弹窗关一次都没真 exec 过它；危险动作缺省焦点在「取消」，手滑回车不删。
+
+        2026-09-28 铁律 12：正文只留问题 + 对象名 + 删了找不回来那半句（条数是数据，留着）。
         """
         from ui.widgets.confirm_dialog import ConfirmDialog
 
         return ConfirmDialog(
             self, "确认删除",
-            f"删除对话「{label}」？\n连同里面的 {n} 条对话记录一起删掉，删除后不可恢复。",
+            f"删除对话「{label}」和里面的 {n} 条记录？删了找不回来。",
             confirm_text="删除", cancel_text="取消", danger=True)
 
     def _delete_session(self, session_id: int, item: QListWidgetItem) -> None:
@@ -293,13 +306,13 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     #: 才顺手把历史收起来——而 `_build` 一上来就置 `_sidebar_pinned = True`（v0.4.1「任何栏都
     #: 不自动开、不自动收」），所以这一下实际不会触发；留着是因为几处调用方（测试）按它模拟宽窄。
     #: 「消息列别被压扁」这件事由 `_sync_right_col` 管：右边那一列先让宽，让到 `_COL_MIN_W`
-    #: 以下就整列藏起来并说一句（2026-09-26）。数字沿用 2026-08-28 那次截图定的 560。
+    #: 以下就整列藏起来（2026-09-26）。数字沿用 2026-08-28 那次截图定的 560。
     _COMPACT_W = 560
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._sync_compact(self.width())
-        # 右边那一列按新宽度重排：够宽就 PANEL_WIDTH，不够先让给消息列，再让不出就整列藏起来并说一句
+        # 右边那一列按新宽度重排：够宽就 PANEL_WIDTH，不够先让给消息列，再让不出就整列藏起来
         self._sync_right_col()
 
     def _sync_compact(self, width: int) -> None:
@@ -349,8 +362,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """消息列至少要留多宽（像素）：输入区那一行与面板头的最小宽现算，与 `_MAIN_MIN_W` 取大。
 
         输入区那一行 = 两边留白（`_bottom_row` 的 contentsMargins）+ 输入框那块（`_composer`）。
-        故意不拿整块 `bottom` 的 `minimumSizeHint()`——它把输入框下面那行提示也算进去，
-        而那一行正是「这一栏太窄」那句话落脚的地方（见 `_MAIN_MIN_W` 的注释）。
+        故意不拿整块 `bottom` 的 `minimumSizeHint()`——它把输入框下面那行结果也算进去
+        （见 `_MAIN_MIN_W` 的注释）。
         """
         want = T.px(_MAIN_MIN_W)
         row = getattr(self, "_bottom_row", None)
@@ -374,8 +387,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
         宽度：列宽 = min(PANEL_WIDTH, 页宽 − 消息列的最小宽)。够宽就是 240px；右半边 AI 栏、
         眼睛的小窗那种几百像素的地方先让宽；让到 `_COL_MIN_W` 以下（AI 栏拉到最窄 320px 时
-        只剩 116px）就整列藏起来，并把 `_NARROW_NOTE` 写进输入框下面那一行——人开着的历史 /
-        功能栏没露出来，得有一句话说为什么。宽回去了列自己回来，那句话也只清自己写的那句。
+        只剩 116px）就整列藏起来。宽回去了列自己回来。原先藏列时还在输入框下面写一句「这一栏
+        太窄」，2026-09-28 铁律 12（界面上不写提示）起不写了——那一行只写动作的结果。
         列里两样东西的显隐（`_sidebar` / `_side_panel` 的 `isHidden()`）一律不动：藏的是列，
         人的选择留着，栏一拉宽就照他选的露出来。
         """
@@ -389,17 +402,6 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             col.setFixedWidth(width)
             self._side_panel.setFixedWidth(width)
         col.setVisible(wanted and fits)
-        self._note_narrow(wanted and not fits)
-
-    def _note_narrow(self, narrow: bool) -> None:
-        """右边那一列因为太窄没摆出来时，输入框下面那一行说一句；宽回去了只清自己写的那句。"""
-        hint = getattr(self, "_hint", None)
-        if hint is None:
-            return
-        if narrow:
-            hint.setText(_NARROW_NOTE)
-        elif hint.text() == _NARROW_NOTE:
-            hint.setText("")
 
     def _toggle_sidebar(self) -> None:
         """收起/展开对话历史。点过之后就由人说了算，resize 不再覆盖。"""
@@ -417,16 +419,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._sync_panel_btn()
 
     def _sync_panel_btn(self) -> None:
-        """「功能栏」那枚图标键：功能栏露着就勾上、悬停说「收起」，藏着就不勾、说「显示」。
+        """「功能栏」那枚图标键：功能栏露着就勾上，藏着就不勾。悬停与读屏名恒为「功能栏」
+        （2026-09-28 铁律 12：图标键的悬停就是它的名字，不跟着状态换一句说明）。
 
-        判 `isHidden()` 不判 `isVisible()`——对话页没 show 时后者恒 False，键会一直说「显示功能栏」。
+        判 `isHidden()` 不判 `isVisible()`——对话页没 show 时后者恒 False，键会一直不勾。
         """
         panel = getattr(self, "_side_panel", None)
         if panel is not None:
-            shown = not panel.isHidden()
-            self._panel_btn.setChecked(shown)
-            self._panel_btn.setToolTip("收起功能栏：把右边的工具、当前单与快捷动作先藏起来"
-                                       if shown else "显示功能栏：右边的工具、当前单与快捷动作")
+            self._panel_btn.setChecked(not panel.isHidden())
 
     # ---------------- 主区 ----------------
 
@@ -509,9 +509,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
         # 输入框自己也收文件（2026-09-26）：拖到框上 / 粘贴进来的本机文件走 offer_files 出卡片，
         # 不再被 QPlainTextEdit 插成一行路径文字（ChatInput 文件头说的那个洞）
+        # 占位原先是「问订单、跑核对、查话术、记录事项…」，2026-09-28 铁律 12 删（占位里不举例）
         self._input = ChatInput()
         self._input.setObjectName("chatInput")
-        self._input.setPlaceholderText("问订单、跑核对、查话术、记录事项…")
         self._input.setFixedHeight(_INPUT_MIN_H)
         self._input.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._input.textChanged.connect(self._autosize_input)
@@ -524,10 +524,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 加号（2026-09-26 起是图标键，读屏名仍是「文件」）：从电脑上当场选一份或几份（2026-09-15 改）。
         # 原先是「打开已链接的客户文件夹去挑」——系统去翻本机 / 共享盘目录树，链条的头就是本地盘，
         # 用户拍板全部弃用；当场选的文件后续照旧走 offer_files → 卡片 → import_file（登记 + 上云），
-        # 尾巴一个不少。
-        self._file_btn = IconButton(
-            "plus", "文件：从电脑上选文件放进对话；也可以把文件直接拖进对话或拖到输入框上",
-            label="文件")
+        # 尾巴一个不少。悬停与读屏名都只是「文件」（2026-09-28 铁律 12）。
+        self._file_btn = IconButton("plus", label="文件")
         self._file_btn.clicked.connect(self._pick_from_disk)
         action_row.addWidget(self._file_btn)
 
@@ -535,9 +533,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 它在面板头上（`AiPanelHeader` 的「对话历史」→ toggle_history），列表开在右边那一列。
 
         # 右侧功能栏的收起/展开（用户反馈第 3、6 条）。2026-09-26 起是一枚可勾选的图标键：
-        # 功能栏露着就勾上；说明在悬停提示里换字（`_sync_panel_btn`），读屏名恒为「功能栏」
-        self._panel_btn = IconButton("panel-right", "显示功能栏：右边的工具、当前单与快捷动作",
-                                     label="功能栏")
+        # 功能栏露着就勾上（`_sync_panel_btn`）；悬停与读屏名恒为「功能栏」
+        self._panel_btn = IconButton("panel-right", label="功能栏")
         self._panel_btn.setCheckable(True)
         self._panel_btn.clicked.connect(self._toggle_side_panel)
         action_row.addWidget(self._panel_btn)
@@ -552,24 +549,24 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         action_row.addStretch()
         # 停止 / 发送两颗 2026-09-26 起是图标键：停止是一枚方块，发送就是首页输入框那颗纸飞机
         # （`prompt_box.SendButton`，强调色底，同一份画法），读屏名仍是「停止」「发送」
-        self._stop_btn = IconButton("stop", "停止：让明言AI 停下这一轮回答", label="停止")
+        self._stop_btn = IconButton("stop", label="停止")
         self._stop_btn.clicked.connect(self._stop)
         self._stop_btn.hide()
         action_row.addWidget(self._stop_btn)
         self._send_btn = SendButton()
-        self._send_btn.setToolTip("发送：把这句话发给明言AI（Enter）")
+        name_tip(self._send_btn, "发送")
         self._send_btn.clicked.connect(self._send)
         action_row.addWidget(self._send_btn)
         cv.addLayout(action_row)
         hv.addWidget(self._composer)
 
-        # 输入框下面那一行只写动作的结果（打不开库、开不了新对话这类）。
-        # 「Enter 发送，Shift+Enter 换行」原先常驻在这里，2026-09-25 用户拍板备注全砍，进输入框的 tooltip
-        self._input.setToolTip("Enter 发送，Shift+Enter 换行")
+        # 输入框下面那一行只写动作的结果（打不开库、开不了新对话这类），平时是空的。
+        # 「Enter 发送，Shift+Enter 换行」原先常驻在这里，2026-09-25 挪进输入框的 tooltip，
+        # 2026-09-28 铁律 12（界面上不写提示）连 tooltip 一起删
         self._hint = QLabel("")
         self._hint.setObjectName("chatHint")
-        # 折行：这一行要在 320px 宽的 AI 栏里装下「这一栏太窄……」那句与「打不开数据库：…」那类
-        # 长话，不折的话后半句被裁掉——指路的那半截正好没了（同底栏那条 58 字被截成 38 字的教训）
+        # 折行：这一行要在 320px 宽的 AI 栏里装下「打不开数据库：…」那类长话，
+        # 不折的话后半句被裁掉——原因那半截正好没了（同底栏那条 58 字被截成 38 字的教训）
         self._hint.setWordWrap(True)
         hv.addWidget(self._hint)
 
@@ -617,8 +614,6 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             item.setData(Qt.ItemDataRole.UserRole + 1, mode)
             # 原始标题单独存一份：重命名预填要用它，不能用带前缀的显示名
             item.setData(Qt.ItemDataRole.UserRole + 2, s["title"])
-            if mode == "maintenance":
-                item.setToolTip("维护模式对话：可以确认或修改 AI 的规矩")
             self._session_list.addItem(item)
         if self._worker is not None and self._select_session_row(self._session_id):
             # 正在回答时**只刷新列表、不重开会话**（2026-09-24 对抗式复核 #11）：重开会把消息区
@@ -642,24 +637,25 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 return True
         return False
 
-    def _busy_refusal(self, then: str) -> str:
+    def _busy_refusal(self, outcome: str) -> str:
         """明言AI 正在回答时，换会话、开新对话、从别处交话过来一律拦住。返回原因（空串 = 不忙）。
 
         2026-09-24 对抗式复核 #11：回答途中点「新建对话」或换一个会话，`_clear_messages` 把正在
         流式写入的那条回答删掉了，而 `_current_block` 还指着它——下一段分片与收尾时
         `set_streaming` 都撞上已经释放的控件抛异常，收尾抛在 `_set_busy(False)` 之前，于是输入框
         一直只读、「停止」一直亮着、提示一直「正在思考…」。原先只有 `submit()` 看 `_worker`。
-        措辞与 `submit()` 那句同一个样子，只换最后那个动作；原因同时写在底下那行提示里。
+        措辞与 `submit()` 那句同一个样子：原因在前、这一下没做成的是什么在后（`outcome`），
+        同时写在底下那行提示里。2026-09-28 铁律 12：不再接「等它说完或先点停止」那条下一步。
         """
         if self._worker is None:
             return ""
-        return self._refuse(f"明言AI 正在回答上一个问题，等它说完或先点输入框旁边的「停止」图标{then}。")
+        return self._refuse(f"明言AI 正在回答上一个问题，{outcome}。")
 
     def _new_session(self) -> None:
         if self._service is None:
             return
         # 面板头「新建对话」、侧栏「开始新会话」都走这里：回答途中不许换（复核 #11）
-        if self._busy_refusal("再开新对话"):
+        if self._busy_refusal("没开新对话"):
             return
         try:
             sid = self._service.create_session()
@@ -679,18 +675,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """
         if self._service is None:
             return
-        if self._busy_refusal("再开维护对话"):      # 同「新建对话」（复核 #11）
+        if self._busy_refusal("没开维护对话"):      # 同「新建对话」（复核 #11）
             return
         from bll.auth.maintenance import is_configured, verify_passphrase
 
         if not is_configured():
-            self._hint.setText(
-                "还没有配置维护口令。请让管理员在这台机器上跑一次 "
-                "tools/maintenance_passphrase.py，按它的提示把哈希写进 "
-                "config/auth.yaml，再来开维护对话。")
+            # 原先还接了一段「请让管理员跑 tools/maintenance_passphrase.py…」，2026-09-28 铁律 12 删
+            self._hint.setText("这台机器还没有配置维护口令，开不了维护对话。")
             return
         text, ok = QInputDialog.getText(
-            self, "维护模式对话", "输入维护口令：", QLineEdit.EchoMode.Password)
+            self, "维护模式对话", "维护口令", QLineEdit.EchoMode.Password)
         if not ok:
             return
         passed, why = verify_passphrase(text)
@@ -710,13 +704,13 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 维护会话不用首条消息改标题——「维护 · 」前缀已经说明了它是什么。
         # 必须放在 _reload_sessions 之后：_open_session 会把这个标志按历史重置。
         self._session_titled = True
-        self._hint.setText("已开维护模式对话。这里可以确认、修改或删除 AI 的规矩。")
+        self._hint.setText("已开维护模式对话。")
 
     def _on_session_clicked(self, item: QListWidgetItem) -> None:
         sid = item.data(Qt.ItemDataRole.UserRole)
         if sid == self._session_id:
             return
-        if self._busy_refusal("再换到别的对话"):
+        if self._busy_refusal("没换对话"):
             # 列表上的高亮已经跟着鼠标挪过去了：挪回正在回答的那一个，别让人以为已经换了
             self._select_session_row(self._session_id)
             return
@@ -908,7 +902,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         回答途中返回为什么没开（复核 #11，拦在 `_new_session` 里，侧栏那颗键一样拦）。"""
         if self._service is None:
             self._init_service()
-        why = self._busy_refusal("再开新对话")
+        why = self._busy_refusal("没开新对话")
         if why:
             return why
         self._new_session()
@@ -970,12 +964,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._init_service()
         if self._service is None:
             return self._refuse(self._hint.text() or "打不开数据库，发不出去。")
-        why = self._busy_refusal("再发")
+        why = self._busy_refusal("没发出去")
         if why:
             return why
         if self._input.toPlainText().strip():
             self._input.setFocus()
-            return self._refuse("对话框里还有你没发的半句，先处理掉再从这里发。")
+            return self._refuse("对话框里还有你没发的半句，这一句没发出去。")
         return ""
 
     def _refuse(self, why: str) -> str:
@@ -1152,7 +1146,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._flush_chunks()
         self._discard_empty_block()
         self._capture_state()
-        card = ConfirmCard(str(payload.get("name")), str(payload.get("description") or ""),
+        card = ConfirmCard(str(payload.get("name")), _card_facts(payload.get("description")),
                            str(payload.get("arguments") or ""))
         card.decided.connect(self._on_confirm_decided)
         self._last_confirm_card = card
@@ -1292,7 +1286,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         upload_tasks.run_task(self, job, label="正在导入这份文件", on_done=on_done)
         if outcome:                      # 当场跑完了（SYNC）
             return outcome[0]
-        return f"已开始导入「{name}」，进度在底栏的进度圈上；导完结果写在这张卡片上。"
+        return f"已开始导入「{name}」。"
 
     def _after_file_import(self, card, path: str, action: str, result, said: str) -> None:
         """导入这份文件跑完的收尾（界面线程）。`result` 为 None = 没跑成（`said` 是中文原因）。"""
@@ -1352,6 +1346,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         （`contract_order_id`，2026-09-08 留档）。所以这里一律照 `result.order_id`
         ——**真正落到的那一单**——说话，选的和落的不是同一单时再由 `elsewhere_note`
         点名。照「我让它挂哪」说话就是报了个假位置。
+
+        2026-09-28 铁律 12：只说结果与去向，不接下一步（原先的「现在直接问我这份文件的内容就行」
+        「要挂就到资源页…点「归到合同号」图标」「原件先别删别搬…」都删了）。
         """
         from bll.sources.importer import elsewhere_note, order_no_of
 
@@ -1359,20 +1356,20 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if not result.ok:
             return " ".join(b for b in bits if b)
         if action == "register" and result.file_id:
-            bits.append(f"（文件编号 #{int(result.file_id)}）现在直接问我这份文件的内容就行。")
+            bits.append(f"文件编号 #{int(result.file_id)}。")
         if action == "parse":
             if result.order_id:
                 no = order_no_of(conn, result.order_id) or f"内部编号 {int(result.order_id)}"
                 bits.append(f"已归到合同号「{no}」名下。")
             else:
-                bits.append("还没挂到任何一单——要挂就到资源页「更多」里的「当前范围的全部文件」，选中它点「归到合同号」图标。"
+                bits.append("还没挂到任何一单。"
                             + (f"（这次选的是：{where_said}）" if where_said else ""))
             note = elsewhere_note(conn, [result], asked_order_id)
             if note:
                 bits.append(note.strip())
         if getattr(result, "cloud_note", ""):
             # 入库成功而只存在这台机器上，是「换台机器就看不见」的隐性失败（铁律 3）
-            bits.append(f"还没上云：{result.cloud_note}　原件先别删别搬，云存储通了会自动补传。")
+            bits.append(f"还没上云：{result.cloud_note}")
         return " ".join(b for b in bits if b)
 
     def _run_pipeline(self) -> None:
@@ -1392,7 +1389,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._add(NoticeLine(step))
         self.notify_stage_changed()
         if outcome.suggestion == "open_contract_form":
-            btn = QPushButton(outcome.suggestion_label or "打开合同表单")
+            # 键上只写名字（2026-09-28 铁律 12）：`suggestion_label` 带着「（已按库里的数据预填）」
+            # 那半句说明，不再照搬
+            btn = QPushButton("打开合同表单")
             set_btn_role(btn, "primary")
             btn.setMaximumWidth(360)
             btn.clicked.connect(
@@ -1447,8 +1446,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if state is None:
             # 拿不到这一轮的上下文就没法接着说下去。**如实说**，不静默吞掉
             # ——这正是 2026-08-29 之前那个「跳完页 AI 就再也不回话」的样子。
-            self._add(NoticeLine("界面动作已执行，但这一轮的上下文丢了，AI 没法接着说。"
-                                 "重新问一次就好。", kind="error"))
+            self._add(NoticeLine("界面动作已执行，但这一轮的上下文丢了，AI 没法接着说。",
+                                 kind="error"))
             self._scroll_to_bottom()
             return
         self._enqueue_resume(state, True, result)

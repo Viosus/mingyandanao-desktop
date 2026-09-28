@@ -5,6 +5,9 @@
 QDialog 不是 QMessageBox（后者在 PySide2 + offscreen 上必段错误），Win7 弹窗关真 exec 得到。
 
 零业务逻辑：单子由调用方查好传进来，它只负责让人挑一条。
+
+2026-09-28 铁律 12：窗顶上那句「为什么要挑」（原 `why` 参数）、搜索框里那句「按合同号……找」、
+确认键灰着时的悬停说明都删了——标题就是问题，搜索框只写「搜索」，没得选时只说事实。
 """
 
 from __future__ import annotations
@@ -24,13 +27,14 @@ from PySide6.QtWidgets import (
 
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.widgets.tips import bare_placeholder
 
 _ROLE_ORDER = Qt.ItemDataRole.UserRole + 1
 
 
 class OrderPickerDialog(QDialog):
     def __init__(self, orders, parent: QWidget | None = None, *, title: str = "挑一单",
-                 confirm_text: str = "就用这一单", why: str = "") -> None:
+                 confirm_text: str = "就用这一单") -> None:
         super().__init__(parent)
         self.setObjectName("orderPicker")
         self.setWindowTitle(title)
@@ -41,13 +45,8 @@ class OrderPickerDialog(QDialog):
         v = QVBoxLayout(self)
         v.setContentsMargins(T.px(16), T.px(14), T.px(16), T.px(12))
         v.setSpacing(T.px(8))
-        if why:
-            note = QLabel(why)
-            note.setWordWrap(True)
-            note.setProperty("class", "infoText")
-            v.addWidget(note)
         self._search = QLineEdit()
-        self._search.setPlaceholderText("按合同号、项目名、单据号或客户名找")
+        bare_placeholder(self._search, "搜索")
         self._search.textChanged.connect(self._fill)
         v.addWidget(self._search)
         self._list = QListWidget()
@@ -101,14 +100,13 @@ class OrderPickerDialog(QDialog):
             self._list.setCurrentRow(0)
             self._empty.setText("")
         elif not self._orders:
-            self._empty.setText("库里还没有订单。先在资源页「导入资料」或「新建合同号」。")
+            self._empty.setText("库里没有订单")
         else:
             self._empty.setText(f"没有和「{key}」对得上的单。")
         self._sync()
 
     def _sync(self) -> None:
         self._ok.setEnabled(self._list.currentItem() is not None)
-        self._ok.setToolTip("" if self._ok.isEnabled() else "先在上面点中一单")
 
     def _accept(self) -> None:
         item = self._list.currentItem()

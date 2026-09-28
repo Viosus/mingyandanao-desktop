@@ -11,10 +11,11 @@
 
 1. **不替人猜**。有锁定的单就把它列在第一条并选中（那是他刚在接单页点过的），
    没有就默认「先不挂单」——**绝不默默挑一个已有的单**。
-2. **合同那条要提前说**：合同类单据按**合同上写的合同号**自己归属，不跟这里选的走
-   （`importer.contract_order_id`，这是为了挡住「甲客户的单上挂着乙客户的合同」）。
-   选了 A 而它落到 B，事后由 `elsewhere_note` 如实点名；但**事前就该说一句**，
-   免得人以为是程序弄错了。
+2. ~~合同那条要提前说~~：**2026-09-28 铁律 12（界面上不写提示）取代**。合同类单据仍按
+   **合同上写的合同号**自己归属，不跟这里选的走（`importer.contract_order_id`，挡住「甲客户的单上
+   挂着乙客户的合同」）；选了 A 而它落到 B，事后由 `elsewhere_note` 在卡片上如实点名（那是结果）。
+   窗里原先那两段说明（「解析入库 = …」「合同类单据按合同上写的那个合同号自己归属…」）删了，
+   只留问题（挂到哪一单）、文件名与判读（数据）、三个选项的名字。
 3. **QDialog 不是 QMessageBox**：`QMessageBox.exec()` 在 PySide2 + offscreen 上必段错误
    （2026-09-14 实测留档），本仓新弹窗一律 QDialog，并进 `tools/win7_dialog_sweep.py`。
 """
@@ -54,20 +55,19 @@ class ParseTargetDialog(QDialog):
         col.setContentsMargins(T.px(16), T.px(14), T.px(16), T.px(14))
         col.setSpacing(T.px(8))
 
-        head = QLabel(f"解析入库：{file_name}")
+        # 文件名与判读是数据（窗口标题已经是「解析入库」，这里不再重复那四个字）
+        head = QLabel(file_name)
+        head.setObjectName("parseTargetFile")
         head.setWordWrap(True)
         col.addWidget(head)
 
         if detail:
             what = QLabel(detail)
+            what.setObjectName("fileDropInfo")     # 复用对话页那一档弱化文字，不另起样式
             what.setWordWrap(True)
             col.addWidget(what)
 
-        col.addWidget(_note("解析入库 = 把里面的内容读成料单 / 合同 / 任务单的明细行写进业务库，"
-                            "之后核对、报价、出单据都用得上。只想让我读一读内容的话，"
-                            "关掉这扇窗点「让 AI 读」就行。"))
-
-        col.addWidget(QLabel("解析出来的数据挂到哪一单："))
+        col.addWidget(QLabel("挂到哪一单"))
 
         self._group = QButtonGroup(self)
         self._cur_btn: QRadioButton | None = None
@@ -79,7 +79,7 @@ class ParseTargetDialog(QDialog):
             self._group.addButton(self._cur_btn)
             col.addWidget(self._cur_btn)
 
-        self._pick_btn = QRadioButton("挂到已有的一单：")
+        self._pick_btn = QRadioButton("挂到已有的一单")
         self._group.addButton(self._pick_btn)
         col.addWidget(self._pick_btn)
 
@@ -91,20 +91,17 @@ class ParseTargetDialog(QDialog):
         for row in self._orders:
             self._combo.addItem(order_label(row), int(row["id"]))
         if not self._orders:
-            self._combo.addItem("库里还没有任何订单", None)
+            self._combo.addItem("没有订单", None)
             self._pick_btn.setEnabled(False)
             self._combo.setEnabled(False)
         col.addWidget(self._combo)
 
-        self._none_btn = QRadioButton("先不挂单（解析入库，之后在资源页用「归到合同号」归属）")
+        self._none_btn = QRadioButton("先不挂单")
         self._group.addButton(self._none_btn)
         col.addWidget(self._none_btn)
 
         # **不替人猜**：有锁定的单就默认它，否则默认「先不挂单」
         (self._cur_btn or self._none_btn).setChecked(True)
-
-        col.addWidget(_note("合同类单据按合同上写的那个合同号自己归属，不跟这里选的走"
-                            "（免得甲客户的单上挂着乙客户的合同）。真落到别处时我会如实告诉你落在哪。"))
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
@@ -129,10 +126,3 @@ class ParseTargetDialog(QDialog):
             if oid is not None:
                 return int(oid), f"挂到「{self._combo.currentText()}」名下"
         return None, "先不挂单"
-
-
-def _note(text: str) -> QLabel:
-    lab = QLabel(text)
-    lab.setWordWrap(True)
-    lab.setObjectName("fileDropInfo")     # 复用对话页那一档弱化文字，不另起样式
-    return lab

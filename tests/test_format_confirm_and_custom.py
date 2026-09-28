@@ -143,9 +143,9 @@ def test_the_custom_layout_is_offered_only_under_excel() -> None:
     _app = QApplication.instance() or QApplication([])
     page = FormatActivity()
     page.refresh()
-    assert CUSTOM_LAYOUT in [v for v, _t, _tip, _ok in page._options_for("xlsx")]   # noqa: SLF001
+    assert CUSTOM_LAYOUT in [v for v, _t, _ok in page._options_for("xlsx")]   # noqa: SLF001
     for target in ("pdf", "docx"):
-        assert CUSTOM_LAYOUT not in [v for v, _t, _tip, _ok in page._options_for(target)]  # noqa: SLF001
+        assert CUSTOM_LAYOUT not in [v for v, _t, _ok in page._options_for(target)]  # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 缺漏确认
@@ -305,9 +305,10 @@ def test_the_template_box_follows_the_selection(tmp_path) -> None:
         page.hide()
 
 
-def test_choosing_other_with_an_empty_box_says_where_to_put_the_template(tmp_path) -> None:
-    """选了「其他」却没放表就点确认：**说清楚要把表放哪儿**，别静默 return
-    （2026-09-16 复核记的那条「按钮亮着、点下去不出文件、提示条一个字不变」）。"""
+def test_choosing_other_with_an_empty_box_says_why_it_did_not_run(tmp_path) -> None:
+    """选了「其他」却没放表就点确认：**说清为什么没转**，别静默 return
+    （2026-09-16 复核记的那条「按钮亮着、点下去不出文件、提示条一个字不变」）。
+    2026-09-28 铁律 12：只说原因（空白表那个框里没有表），不再接「放进下面那个框里（要 .xlsx…）」的指路。"""
     from PySide6.QtWidgets import QApplication
 
     from activity.format_activity import FormatActivity
@@ -319,7 +320,7 @@ def test_choosing_other_with_an_empty_box_says_where_to_put_the_template(tmp_pat
     page._source_path = str(_source(tmp_path))                # noqa: SLF001
     page._run_doc_plan("Excel（其他）", layout_key="other")   # noqa: SLF001
     said = page._hint.text()                                  # noqa: SLF001
-    assert "空白表" in said and "xlsx" in said
+    assert "空白表" in said and "没有转" in said, said
     assert page._export_worker is None, "没放表就不该起线程"   # noqa: SLF001
 
 

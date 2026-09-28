@@ -18,8 +18,9 @@
     左 = 一个拖放框（`CheckDropBox`，与核对页同一个控件，开 `single=True` 只装一份
          ——转格式整条链只认一份源文件，框里摆两份却只转一份就是界面骗人）；
          点一下弹菜单：从本单/云端选、从电脑选、清空。
-    中 = 「确认转换」按钮 + **按钮下面**那个格式栏位（用户指定的顺序）。转不了时按钮是灰的，
-         **理由就写在栏位下面**，不只藏在 tooltip 里（铁律 6）。
+    中 = 「确认转换」按钮 + **按钮下面**那个格式栏位（用户指定的顺序）。转不了时按钮是灰的；
+         放了文件、换了格式之后转不了的原因写在提示条上（那是那一下操作的结果），
+         灰着的按钮本身不带悬停说明（铁律 12）。
     右 = 转出来的文件（`FileDragTable`）：双击打开，**按住一行能直接拖到资源管理器或聊天窗口**
          （`QMimeData.setUrls`，拖的是真文件），选中点「存进本单」走 `stores.register_export`
          登记进这一单并上云——不是往某个目录里拷一份（口径「云端为真」）。
@@ -31,19 +32,19 @@
   「一行都没勾就不转」那道闸门从 `_convert_blocked` 挪进了 `_ensure_reviewed`——留在原处
   就成了「按钮灰着，而让人去勾的那张表根本不在眼前」。
   **能力边界没变**：这几条转换全部从识别出来的料单表出发，只认图片与扫描件 PDF；
-  xls / 文字版 PDF / DXF 摆进左框只为让人看见文件名，中间那格会说清为什么转不了。
-  `_PURPOSE_TEXT` 回答「做订单和合同要哪种格式」，口径照 CLAUDE.md：
-  Excel 料单与合同、文字版 PDF 合同在接单页「导入资料」直接入库，不必经过这一页；
-  扫描件与图片只能在这里识别，且**恒不自动入库**，必须逐格核对、勾选、走
+  xls / 文字版 PDF / DXF 摆进左框只为让人看见文件名，提示条会说清为什么转不了。
+  口径照 CLAUDE.md：Excel 料单与合同、文字版 PDF 合同在资源页「导入资料」直接入库，
+  不必经过这一页；扫描件与图片只能在这里识别，且**恒不自动入库**，必须逐格核对、勾选、走
   「存为本单料单」（2026-09-16 之前是格式下拉里的「转 Excel 并存为本单料单」一条，
-  下拉简化后搬成中栏一颗按钮）。**这段话不再常显在页面上**（2026-09-25 用户拍板：
-  纯说明文字删掉，结果只说一句短话）——它挂在「要转的文件」那个框的悬停提示里，
-  想看的人把鼠标停上去就有，页面本身只剩框、按钮与那一行提示条。
-  **眼睛的整理小窗更干净一层**（2026-09-27 用户拍板 #16「只留功能、不留说明文字」）：
-  `set_compact_chrome(True)` 把两个文件框里那句「把文件拖到这里…」与提示条上的闲话（`_IDLE_HINT`）
-  收掉——话不丢，挪进框与「确认转换」的悬停提示；提示条只剩为什么转不了 / 转出来什么 / 进行到哪。
-  「转成什么格式」那行标题**留着**（它是功能标签，提示条上那几句「在「转成什么格式」里选…」指的就是它）。
-  小窗还东西之前 `set_compact_chrome(False)` 逐项放回。
+  下拉简化后搬成中栏一颗按钮）。
+  **界面上不写提示**（2026-09-28 铁律 12，用户「系统性地排查所有的提示，不管有没有用，全部都删掉」）：
+  原先挂在「要转的文件」框悬停里的那段用途说明（`_PURPOSE_TEXT`）、提示条上的闲话（`_IDLE_HINT`）、
+  确认按钮的每种转法说明（`_TARGET_TIPS`）、第二个框每一条的悬停说明、各颗按钮的悬停说明，
+  以及每句结果后面「在「X」里选…」「点「X」…」「进度写在这里」这类下一步，全部删掉。
+  提示条闲着时是空的，只写三样：刚做的那一下成没成、正在做到哪、做不成的原因。
+  `set_compact_chrome` 留着（眼睛的整理小窗借这几件时开关它），现在两副面孔的字是一样的。
+  「按图上的比例」那条两步式的说明挪进按钮上的字：第一次点之后按钮写「按 1:5 转换」、
+  提示条写「比例 1:5」（铁律 12 的特例一：机制非说不可时，话写在按钮名上，不写成一句说明）。
   拖一份 DWG/DXF 进来只是收进框（2026-09-28 起落框不再在后台先读一遍图），
   转 Excel / PDF / 图片 / DXF 各自经 `bll/dwg/service` 转换读图（有缓存）。
 
@@ -106,7 +107,7 @@ def _shrinkable(combo) -> None:
     QComboBox 的最小宽度默认由**最长的那一条**撑着，于是一条长文案就能把整页的最小宽度
     顶上去——2026-09-16 用户报的「开对话框时格式界面 ui 有重叠」正是这么来的
     （那条 39 个字的选项一个人要 498px）。改成按「最少显示几个字」算，长的那条在框里
-    显示成省略号，全文在 tooltip 里。
+    显示不全，弹出的列表里是全文。
     """
     from PySide6.QtWidgets import QComboBox as _C
 
@@ -136,22 +137,6 @@ _TARGETS = (
     ("text", "提取文字"),
 )
 
-#: 目标 → 一句说明。挂在确认按钮的 tooltip 上，**不占版面**
-#: （用户：「『转成什么格式』的选择框下面保持干净，不要写任何的备注」）
-_TARGET_TIPS = {
-    "xlsx": "把这份文件的内容整理成一张表出成 Excel。图纸缺省出「玻璃清单 + 每张小图 + 图号对照」"
-            "（加工图与编号图一起放进来，图号才对得上），下面选合同 / 订单版式就让 qwen 从图上填单据；"
-            "已经认出料单表的，按你勾选的行出。",
-    "pdf": "把这份文件的内容整理成一张表出成 PDF。",
-    "docx": "把这份文件的内容整理成一张表出成 Word。",
-    "dxf": "出 CAD 能打开的 DXF。具体哪一种做法在下面那个框里选——能选哪几种由这份文件本身决定。",
-    "image": "出 PNG 图片。CAD 图纸按小图一页一张画出来；PDF 是逐页渲成图。"
-             "下面那个框里选怎么分页。",
-    "text": "把文件里的文字提取出来。下面那个框选输出的格式：原样纯文字（不花 token），"
-            "或让 qwen 按语义整理成分段文字 / Excel 表格 / Word（图纸缺省走整理那条：图上的文字是散着的，"
-            "哪条标注属于哪片玻璃要靠语义对应）。图片与扫描件由 qwen 视觉逐字抄录，产物标成识别件。",
-}
-
 #: 「提取文字」下面那个框：输出文本的格式（2026-09-22 用户「提取文字这个功能也要过模型，因为需要
 #: 整理成表格……也要有框可以选输出文本的格式」）。值 → (落地格式, 右栏显示的名字)。
 #: 空串 = 原样纯文字（不经过模型，老行为）；其余三条走 `export_content_as`（qwen 的 `to_document`）。
@@ -161,17 +146,13 @@ _TEXT_OPTIONS = {
     "ai_docx": ("docx", "Word（qwen 整理）"),
 }
 
-#: 图纸转 PDF / 图片时怎么分页（值对上 `bll/dwg/to_pdf.PAGE_MODES`）
+#: 图纸转 PDF / 图片时怎么分页（值对上 `bll/dwg/to_pdf.PAGE_MODES`）。
+#: 各条怎么切写在 `bll/dwg/to_pdf.py` 的文件头；界面上只摆名字（2026-09-28 铁律 12）。
 _PAGE_MODES = (
-    ("auto", "自动分页（有图框就按图框切）",
-     "先按图框 / 视口逐张裁；切不出来就退到图纸空间的布局；都没有就整张排一页。"),
-    ("tile", "按 A4 平铺切页",
-     "没有图框可切、整张又挤得看不清时用这条：按「纸上的字不小于 1.8 毫米」定比例，"
-     "把图切成一格一格的 A4，所有页同一个比例，可以拼起来看。"),
-    ("layout", "按图纸的布局（整张图纸）",
-     "一个布局出一页，出来的是设计师排好的那整张图纸（含图签）。"),
-    ("whole", "整张图挤成一页",
-     "不分页，整张图缩到一页 A4 上——只适合先看个大概。"),
+    ("auto", "自动分页"),
+    ("tile", "按 A4 平铺切页"),
+    ("layout", "按图纸的布局"),
+    ("whole", "整张图挤成一页"),
 )
 
 #: 三种「整理成一张表」的目标（版式对这三种都管用——2026-09-16 用户
@@ -205,19 +186,6 @@ _DXF_HANDLERS = {
     "pdf_raw": "_export_pdf_dxf",
     "pdf_scaled": "_export_pdf_dxf_scaled",
 }
-
-#: 「要拿去做订单和合同，系统需要哪一种格式的文件」（2026-09-14 用户第 4 条）。
-#: 口径照 CLAUDE.md：能自动读出逐片明细/价表的才算数；扫描件与图片恒不自动入库。
-#: 2026-09-25 起不再作为一段常显文字摆在页面上（用户：纯说明删掉），只挂在
-#: 「要转的文件」那个框的悬停提示里；话里点名的按钮名有用例盯着，改按钮名要一起改。
-_PURPOSE_TEXT = (
-    "这一页能做三类事：提取任何文件里的文字；把 PDF / Word / txt / 图片 / 扫描件的内容整理成 Excel"
-    "（qwen 整理，数字回原文核查）；把料单（图片、扫描件、Excel）转成 PDF / Word / DXF 编号图或存为本单料单。"
-    "要拿去做订单和合同：系统认的是「能读出逐片明细或价表」的文件——Excel 料单与合同、文字版 PDF 合同"
-    "在资源页「导入资料」直接入库；手写、拍照、扫描件先点「按料单识别」，识别出来的一律不自动入库："
-    "点「存为本单料单」会先弹逐格核对窗，勾上没问题的行才存。图片转 CAD 只能出描图底与描线参考稿。"
-)
-
 
 class _RecognizeWorker(QThread):
     """识别一张照片 / 扫描件：读字节 → vision → selfcheck。全程不碰 Qt 控件。"""
@@ -271,8 +239,7 @@ class _RecognizeWorker(QThread):
 
             pages = pdf_page_count(self._path)
             if pages > 1:
-                self.progress.emit(f"这份 PDF 共 {pages} 页，只识别第 1 页；"
-                                   "其余页要单独放进来。正在发给模型……")
+                self.progress.emit(f"这份 PDF 共 {pages} 页，只识别第 1 页。正在发给模型……")
             try:
                 conn = db.connect()
             except OSError as exc:
@@ -282,7 +249,7 @@ class _RecognizeWorker(QThread):
             try:
                 self._t0 = time.monotonic()
                 # 不写死秒数：看图那一步 flash 几秒、max 半分钟，模型名由服务器下发的配置定
-                self.progress.emit("图片已发给模型，等它看图……看完就逐行回传，进度写在这里。")
+                self.progress.emit("图片已发给模型，等它看图……")
                 table = recognize_material_photo(data, source_file=self._path,
                                                  conn=conn, progress=self._on_progress,
                                                  should_stop=lambda: self._stop)
@@ -295,7 +262,7 @@ class _RecognizeWorker(QThread):
             import sys
 
             print(f"[format] 识别异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit(None, "识别时出错了，请重试；若反复出现请联系管理员")
+            self.done.emit(None, "识别时出错了。")
 
 
 class _ExportWorker(QThread):
@@ -341,7 +308,7 @@ class _ExportWorker(QThread):
             import sys
 
             print(f"[format] 转换异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit("", "转换时出错了，请重试；若反复出现请联系管理员")
+            self.done.emit("", "转换时出错了。")
 
 
 class _DocPlanWorker(QThread):
@@ -375,7 +342,7 @@ class _DocPlanWorker(QThread):
             import sys
 
             print(f"[format] 填单据异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit(None, "填这份单据的时候出错了，请重试；若反复出现请联系管理员")
+            self.done.emit(None, "填这份单据的时候出错了。")
 
 
 class _SheetIndexWorker(QThread):
@@ -419,15 +386,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
     page_key = "format"
     theme_key = "order"
     page_title = "整理"          # 2026-09-24 改版：侧栏上叫「整理」（原「格式」），key 不变
-    #: 提示条闲着时那句话——框空了要放回来（2026-09-27：拿掉最后一份之后上一份的话还挂着，是假话）
-    _IDLE_HINT = ("把要转的文件放进「要转的文件」那个框（或者点一下它，从本单/云端选），"
-                  "在「转成什么格式」里选一种，点「确认转换」。"
-                  "转出来的文件出现在「转出来的文件」那一栏，可以直接拖出去。")
 
     def _build(self) -> None:
         self._table_data = None          # 当前的 ScanTable
-        #: 「只留功能、不留说明文字」那副面孔开着没有（2026-09-27 #16，眼睛的整理小窗借这几件时开）。
-        #: 判据只此一处：`_idle_text` / `_refresh_confirm_state` / `_sync_convert_choices` 都看它。
+        #: 眼睛的整理小窗借着这几件没有（2026-09-27 #16）。2026-09-28 铁律 12 之后两副面孔的字
+        #: 一样（整页上也不写说明了），这个标志只剩「借没借」这一层意思，给壳层与用例看。
         self._compact = False
         self._worker: _RecognizeWorker | None = None
         self._export_worker: _ExportWorker | None = None
@@ -461,8 +424,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._exec_dialogs = True
         self._sheet_worker = None
         #: 「按图上的比例转 DXF」两步式回显：上一次点「确认转换」摆出来的是哪一份图的哪个比例
-        #: （(源路径, mm_per_pt)），同一份、同一个数再点一次才用。只记数不记文件的话，
-        #: 换一份写着同样比例的图点一次就出图了，那份图上的比例人一眼都没看过（2026-09-25 P9）
+        #: （(源路径, mm_per_pt, 图上原文)），同一份、同一个数再点一次才用。只记数不记文件的话，
+        #: 换一份写着同样比例的图点一次就出图了，那份图上的比例人一眼都没看过（2026-09-25 P9）。
+        #: 记着的时候确认按钮上写「按 1:5 转换」（`_confirm_label`）——按钮上的字就是那句回显
         self._pending_scale = None
 
         layout = QVBoxLayout(self)
@@ -476,8 +440,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         title.setProperty("class", "pageTitle")
         head.addWidget(title)
         head.addStretch()
-        # 当前单常显（2026-09-08）：识别出的料单归哪一单、从哪个文件夹挑文件，都看它
+        # 当前单常显（2026-09-08）：识别出的料单归哪一单、从哪个文件夹挑文件，都看它。
+        # 这一行是**数据**（库里那一单的客户 / 项目 / 合同号），objectName 给提示护栏认
         self._ctx_label = QLabel("")
+        self._ctx_label.setObjectName("formatOrderContext")
         self._ctx_label.setProperty("class", "infoText")
         self._ctx_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         head.addWidget(self._ctx_label)
@@ -497,8 +463,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _sync_context(self) -> None:
         ctx = self.order_context()
         if ctx.get("order_id") is None:
-            self._ctx_label.setText("当前单：没有锁定——到资源页点中那一单（或在检索栏填上合同号、单据号），"
-                                    "识别出的料单才知道归哪一单。")
+            self._ctx_label.setText("当前单：没有锁定")
             return
         bits = [ctx.get("customer") or "客户未提供", ctx.get("project") or "未命名项目",
                 ctx.get("order_no") or "未提供"]
@@ -543,7 +508,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         ctx = self.order_context()
         hint = self._hint
         if ctx.get("order_id") is None:
-            hint.setText("还没有锁定合同号：先到资源页点中那一单（或在检索栏填上合同号），这里才知道该看哪个文件夹。")
+            hint.setText("还没有锁定合同号。")
             return
         rows, why = self._order_files(which)
         if why:
@@ -552,15 +517,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         if not rows:
             what = {"scan": "图片或扫描件 PDF 料单"}.get(which, "文件")
-            hint.setText(f"合同号「{ctx.get('order_no') or ''}」的文件夹里还没有{what}。"
-                         "先在资源页把文件拖到这一单的卡片上（或点顶栏的「导入资料」图标）。")
+            hint.setText(f"合同号「{ctx.get('order_no') or ''}」的文件夹里没有{what}。")
             return
         dlg = QDialog(self.dialog_parent())
         dlg.setWindowTitle("从云库/本单里选文件" if which == "any" else "从本单文件里选")
         v = QVBoxLayout(dlg)
-        v.addWidget(QLabel(
-            f"合同号「{ctx.get('order_no') or ''}」名下的文件（选一份）。"
-            "认的是库里的记录，不是某个目录；只在云上的会先取回本机。"))
+        # 只摆对象名（是哪一单的文件），不写「认的是库里的记录…」这类说明（2026-09-28 铁律 12）
+        head = QLabel(f"合同号「{ctx.get('order_no') or ''}」")
+        head.setObjectName("formatPickOrderNo")
+        v.addWidget(head)
         lst = QListWidget()
         for r in rows:
             lst.addItem(f"{r.get('doc_kind') or r.get('kind') or ''}　{r['name']}")
@@ -600,7 +565,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
             if fid is None:
                 # 同 files_open.local_path_for：没带编号的行回不了库，如实说、不看本机
-                return "", "这条记录没有带库里的编号，没法按云端取件。到「文件」页签从列表里打开它。", False
+                return "", "这条记录没有带库里的编号，没法按云端取件。", False
             fn = blobs.materialize                 # 调用那一刻才取，用例 monkeypatch 得进来
             path, note = fn(conn, row, **upload_tasks.progress_kwargs(fn, report, name))
             return str(path or ""), str(note or ""), bool(path)
@@ -610,16 +575,19 @@ class FormatActivity(PageDragFeedback, PageActivity):
         def on_done(path, note, _ok):
             if not path:                           # 没跑成时 path 是 []（run_task 的口径）
                 said = note or "这份文件已经不在了。"
-                hint.setText(said)
+                hint.setText(said)                 # 「正在取回」换成取不回的原因
             else:
-                # 云端取回的文件本机叫哈希名，把库里登记的原名带给框与提示条
+                # 云端取回的文件本机叫哈希名，把库里登记的原名带给框与提示条。
+                # 提示条由 `open_path` 那一路自己写（每一支都写，`_say_result`）：取回之后那句
+                # 「正在取回」就被换掉了；转不了时它留着的是 `_note_blocked` 写的原因——
+                # 这里再拿「已收进」盖一遍，按钮灰着就一个字都没说（2026-09-28 复核）
                 said = str(self.open_path(path, name=name, file_id=fid) or "")
             outcome.append(said)
 
         upload_tasks.run_task(self, job, label="正在取回文件", on_done=on_done)
         if outcome:                                # 当场跑完了（SYNC）
             return outcome[0]
-        said = f"正在取回「{name}」，只在云上的要先下载，进度在底栏的进度圈上；取回来会自动放进框里。"
+        said = f"正在取回「{name}」……"
         hint.setText(said)
         return said
 
@@ -651,11 +619,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._src_box.add_paths(paths)
         finally:
             self._filling_box = False
-        said = self._accept_source(self._src_box.paths()[-1])
+        self._accept_source(self._src_box.paths()[-1])
         n = len(self._source_paths)
-        return (f"收进 {n} 份文件。「提取文字」与「转 Excel / PDF / Word」会把这 {n} 份"
-                f"一起读、并成一份产物；一次只对一份的那几种（转 DXF、图纸转 PDF / 图片、"
-                f"按料单识别）只认最后那份。　{said}")
+        # 只说结果（2026-09-28 铁律 12）。框里有几份、每一份是什么，框自己那几行写着
+        # （`_show_source`：「N 份文件」+ 逐份一行）
+        said = f"收进 {n} 份文件。"
+        self._say_result(said)
+        return said
 
     def open_path(self, path: str, name: str = "", file_id: int | None = None) -> str:
         """页面级入口（拖到页面上、菜单里选、别的页转过来）：把这一份放进左边那个框。
@@ -722,7 +692,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 2026-09-28 起落框不再在后台先读一遍图（那是给读图纠错页签用的，整个删了）：
             # 转 Excel / PDF / 图片 / DXF 各自经 `bll/dwg/service` 转换并读图（有缓存）。
             # 这句只说结果，不接「选哪一条、到哪一页」（2026-09-28 用户「提示全部删掉」）。
-            return f"{shown} 是{self._sniff.zh}，已收进「要转的文件」那个框。"
+            said = f"{shown} 是{self._sniff.zh}，已收进「要转的文件」那个框。"
+            self._say_result(said)
+            return said
         kind = self._sniff.kind
         if kind in ("sheet", "csv"):
             # Excel / CSV 是逐格读出来的（代码解析，毫秒级、零 token），落框就读没有代价
@@ -741,8 +713,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from bll.formats.content import READABLE_KINDS
 
         if kind not in READABLE_KINDS:
-            said = (f"{shown}：{self._sniff.why or '这种文件这一页还不会读'}"
-                    "。认的是 PDF、Word、txt、Excel / CSV、图片、DWG / DXF。")
+            said = f"{shown}：{self._sniff.why or '这种文件这一页还不会读'}。"
             self._hint.setText(said)
             return said
         # **落框只收下，不自动开工**（2026-09-16 用户反复在说的那件事）。
@@ -750,18 +721,22 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 对一份扫描合同还注定认不出；这期间「提取文字」被拦着，识别完闸门又没重算，
         # 按钮索性永远灰着——用户报的「pdf 没法提取文字，我怀疑图片也不能」就是它。
         # 现在：要识别料单，中栏那颗「按料单识别」点一下；别的转换立刻就能用。
+        # 这句只说结果（2026-09-28 铁律 12）：原先后面接着「在「转成什么格式」里选…点确认」
+        # 「点那颗「按料单识别」」一类下一步，删了。
         said = f"{shown} 是{self._sniff.zh}，已收进「要转的文件」那个框。"
-        if kind in ("image", "pdf_scan", "pdf_scan_marked"):
-            said += ("它没有电子文字，内容要靠 qwen 看图认——"
-                     "「提取文字」把上面的字抄下来，「转 Excel」整理成表。"
-                     "要按玻璃料单逐片认（出编号图、存为本单料单），点那颗「按料单识别」。")
-        else:
-            said += ("它的文字读得出来，不用识别——在「转成什么格式」里选「转 Excel」把内容整理成表，"
-                     "或者「提取文字」把字抄下来，点确认就开始。")
-            if kind == "pdf_vector":
-                said += "要把它转成 CAD，选「转 DXF」。"
-        self._hint.setText(said)
+        self._say_result(said)
         return said
+
+    def _say_result(self, said: str) -> None:
+        """放文件这一下的结果写上提示条——**除非**现在选的格式对它转不了。
+
+        转不了时 `_show_source` → `_sync_convert_choices` 已经把那句为什么写在提示条上了
+        （`_note_blocked`），那才是人接着要知道的：拿「已收进」盖掉它，按钮灰着就一个字都没说。
+        """
+        shown = getattr(self, "_blocked_shown", "")
+        if shown and self._hint.text() == shown:
+            return
+        self._hint.setText(said)
 
     # ------------------------------------------------------------ 转换那一页（原「料单转换」页签）
 
@@ -779,12 +754,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         v = QVBoxLayout(page)
         v.setSpacing(8)
 
-        # 提示条先建——下面几个框的右键菜单、栏位联动都会往它写字
-        # **说框的名字，不说它在左边还是中间**（2026-09-23）：同样这三个框，
-        # 眼睛那个小浮层是把它们竖着摆的（见 `compact_parts`），
-        # 写「左边那个框」在那儿就是一句对不上的话。同眼睛引导文案那条口径
-        # ——「不写按钮长什么样，界面会变」。
-        self._hint = QLabel(self._IDLE_HINT)
+        # 提示条先建——下面几个框的右键菜单、栏位联动都会往它写字。
+        # **闲着时是空的**（2026-09-28 铁律 12）：只写刚做的那一下成没成、正在做到哪、做不成的原因。
+        # 结果里要提到某个框时说框的名字，不说它在左边还是中间（2026-09-23）：
+        # 眼睛那个小浮层是把这三个框竖着摆的（见 `compact_parts`）。
+        self._hint = QLabel("")
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
 
@@ -802,8 +776,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         row.addWidget(self._product_box_w, 4)
         v.addLayout(row, stretch=1)
 
-        # 「要用于做订单和合同需要哪一种格式」那段话不摆在这里——2026-09-25 用户拍板纯说明
-        # 文字删掉，它挂在「要转的文件」框的悬停提示里（`_build_source_box`）。
         #: 转圈：识别 / 图纸清单跑着的时候在提示条左边转（2026-09-15 用户「加载的时候要有转圈的动画」）
         self._busy = BusyHintRow(self._hint)
         busy_row = QHBoxLayout()
@@ -811,10 +783,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         busy_row.addWidget(self._busy, stretch=1)
         # 「停止」：2026-09-16 补。打一次模型要几十秒到几分钟，之前**中途停不掉**
         # （llm_client 早就支持 should_stop，两个调用点一个都没传），人只能干等。
+        # 停下来不写半截文件（半截产物比没有产物糟）——这句只在按下之后的结果里说。
         self._stop_btn = QPushButton("停止")
         set_btn_role(self._stop_btn, "ghost")
-        self._stop_btn.setToolTip("停掉正在跑的那一条。已经收到的半截结果不会写成文件——"
-                                  "半截产物比没有产物糟。")
         self._stop_btn.clicked.connect(self._on_stop_clicked)
         self._stop_btn.hide()
         busy_row.addWidget(self._stop_btn)
@@ -837,9 +808,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         借出去期间这一页上就少了这三栏，所以壳层**必须在有人要来这一页之前还回去**
         （`MainWindow._return_dock_for`）。`foot` 那两件（提示条带转圈、停止键）不能省：
-        「为什么不能转」那句话就写在提示条上，按钮灰着却不说为什么是铁律 6 点名最糟的那种。
-        借走之后小窗再调 `set_compact_chrome(True)` 把说明文字收掉（2026-09-27 #16），
-        还回来之前调 `set_compact_chrome(False)` 原样放回。
+        转出来什么、进行到哪、为什么转不了，都写在提示条上。
+        借走之后小窗调 `set_compact_chrome(True)`，还回来之前调 `set_compact_chrome(False)`。
         """
         return {
             "body": [self._src_box_w, self._convert_box_w, self._product_box_w],
@@ -847,60 +817,39 @@ class FormatActivity(PageDragFeedback, PageActivity):
         }
 
     def set_compact_chrome(self, on: bool) -> None:
-        """「只留功能、不留说明文字」那副面孔（2026-09-27 用户拍板 #16，与 #10 同一条）。
+        """眼睛的整理小窗借走这几件之后开、还回去之前关（2026-09-27 用户拍板 #16）。
 
-        眼睛的整理小窗借走这几件之后开它；还回去之前关它。开着时：
-        - 「转成什么格式」那行标题**留着**（复核抓到：提示条上那几句「在「转成什么格式」里选…」
-          指的就是它，藏了它们就指着一个不存在的东西；它与「导出 Excel 的格式」一样是功能标签，不是说明）；
-        - 「要转的文件」框里那句「把文件拖到这里…」藏起来，话挪进框的悬停提示
-          （`CheckDropBox.set_hint_visible`）；
-        - 提示条不摆那句闲话（`_IDLE_HINT`）——它挪进「确认转换」按钮的悬停提示，
-          **只在按钮能点时**（灰着时悬停提示是为什么灰，那句不能被顶掉）；
-          提示条只剩不闲的话：为什么转不了、转出来什么、进行到哪——
-          「按钮灰着要说为什么」这条一个字没松。
-        关掉时逐项放回：标题、框里那句、提示条上什么都没有的话把闲话放回去
-        （有别的话——结果、为什么——就留着，那是人正要看的）。
-        同一个值调两次是空操作；借走前后调都行——这几件都不是被借的那几个控件本身。
+        #16 那时的做法是小窗里把说明文字收掉、整页上留着（框里那句「把文件拖到这里…」、
+        提示条上的闲话、确认按钮的每种转法说明）。2026-09-28 铁律 12 之后整页上也一句不写了，
+        两副面孔的字已经一样，所以这里只记「借没借」（`_compact`）。入口留着是因为壳层
+        （`ui/widgets/eye_dock.py`）借还时调它。同一个值调两次是空操作。
         """
-        on = bool(on)
-        if on == self._compact:
-            return
-        self._compact = on
-        self._src_box.set_hint_visible(not on)
-        # 选「其他」才露出来的那个空白表框同样只留功能（它的那句「把空白表放进来」也进悬停）
-        self._tpl_box.set_hint_visible(not on)
-        target = self._current_target()
-        if on:
-            if self._hint.text() == self._IDLE_HINT:
-                self._hint.setText("")
-            why = self._refresh_confirm_state(target)
-            if why and not self._hint.text().strip():
-                self._note_blocked(why)
-            return
-        why = self._refresh_confirm_state(target)
-        now = self._hint.text().strip()
-        # 框空着时小窗里写上去的那句「为什么」（整页上这时本来摆的是闲话）也换回闲话；
-        # 放了文件却转不了的那句在整页上一样要说，留着
-        if not now or (not self._source_path and now == why):
-            self._hint.setText(self._IDLE_HINT)
-
-    def _idle_text(self) -> str:
-        """提示条闲着时该写什么：整页上是 `_IDLE_HINT`，小窗那副面孔下什么都不写。"""
-        return "" if self._compact else self._IDLE_HINT
+        self._compact = bool(on)
 
     def _refresh_confirm_state(self, target: str) -> str:
-        """算一遍「现在能不能转、为什么不能」，写进确认按钮（能不能点 + 悬停提示）。返回那句为什么，空串 = 能转。
+        """算一遍「现在能不能转、为什么不能」，写进确认按钮（能不能点、按钮上的字）。返回那句为什么，空串 = 能转。
 
-        悬停提示：灰着 = 为什么灰；能点 = 这一种转法的说明；小窗那副面孔下能点时前面再接那句闲话
-        （页面上不摆了，它得有个去处）。
+        **灰着的按钮不带悬停说明**（2026-09-28 铁律 12：灰着就是灰着）。为什么转不了，
+        在放文件、换格式那一下写进提示条（`_sync_convert_choices` → `_note_blocked`）——
+        那是那一下操作的结果，框空着、什么都没动时提示条是空的。
         """
-        why = self._convert_blocked(target) if target else "先在下面选一种要转的格式。"
+        why = self._convert_blocked(target) if target else "没选要转的格式。"
         self._confirm_btn.setEnabled(not why)
-        tip = why or _TARGET_TIPS.get(target, "")
-        if self._compact and not why:
-            tip = "\n\n".join(t for t in (self._IDLE_HINT, tip) if t)
-        self._confirm_btn.setToolTip(tip)
+        self._confirm_btn.setText(self._confirm_label(target))
         return why
+
+    def _confirm_label(self, target: str) -> str:
+        """确认按钮上写什么：「按图上的比例」回显过一次、下一次点就按它转时写「按 1:5 转换」，
+        别的时候都是「确认转换」（铁律 12 特例一：机制非说不可时，话写在按钮名上）。
+
+        回显记着的不是现在这一份图、这一种做法时，那次回显**作废**——不然按钮上写着
+        「确认转换」，点下去却按上一次看过的比例出了图，人没在按钮上看见过那个比例（铁律 2）。
+        """
+        pend = self._pending_scale
+        if pend and not (target == "dxf" and self._current_option() == "pdf_scaled"
+                         and pend[0] == self._source_path):
+            self._pending_scale = pend = None
+        return f"按 {pend[2]} 转换" if pend else "确认转换"
 
     # ---- 左：要转的文件 ----
 
@@ -917,12 +866,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """
         from ui.widgets.check_drop_box import CheckDropBox
 
-        self._src_box = CheckDropBox(
-            "要转的文件",
-            empty_hint=("把要转格式的文件拖到这里（可以放几份）\n"
-                        "或者点一下这个框，从本单/云端、电脑上选"))
-        # 「做订单和合同要哪种格式」那段话只在悬停里说（2026-09-25 用户：纯说明文字不摆在页面上）
-        self._src_box.setToolTip(_PURPOSE_TEXT)
+        # 空框只摆名字与虚线框（2026-09-28 铁律 12）：原先框里那句「把要转格式的文件拖到这里…」
+        # 与挂在悬停里的那段用途说明（`_PURPOSE_TEXT`）一起删了，不传 `empty_hint`
+        self._src_box = CheckDropBox("要转的文件")
         self._src_box.changed.connect(self._on_source_box_changed)
         self._src_box.clicked.connect(self._show_source_menu)
         return self._src_box
@@ -934,23 +880,22 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         menu = QMenu(self.dialog_parent())
         act_order = menu.addAction("从这一单的文件里选（含云端）")
-        act_local = menu.addAction("从电脑上选（可以多选）")
+        act_local = menu.addAction("从电脑上选")
         menu.addSeparator()
         act_clear = menu.addAction("清空这个框")
         act_clear.setEnabled(bool(self._src_box.paths()))
-        if self.order_context().get("order_id") is None:
-            act_order.setEnabled(False)
-            act_order.setToolTip("还没锁定合同号——到资源页点中那一单（或在检索栏填上合同号），这里才列得出本单的文件。")
+        # 没锁定单时灰着，不说为什么（2026-09-28 铁律 12）
+        act_order.setEnabled(self.order_context().get("order_id") is not None)
         if not self._exec_dialogs:      # 离屏用例：不真 exec，菜单建出来就算数
             return
         picked = menu.exec(self._src_box.mapToGlobal(self._src_box.rect().center()))
         if picked is act_order:
             self._choose_order_file("any")
         elif picked is act_local:
-            paths, _ = QFileDialog.getOpenFileNames(self.dialog_parent(), "选要转的文件（可以多选）", "",
+            paths, _ = QFileDialog.getOpenFileNames(self.dialog_parent(), "选要转的文件", "",
                                                     "所有文件 (*)")
             if paths:
-                self._hint.setText(self.open_paths(list(paths)))
+                self.open_paths(list(paths))      # 结果它自己写上提示条
         elif picked is act_clear:
             self._src_box.clear_files()
 
@@ -981,11 +926,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._grid.setRowCount(0)
             self._photo.clear()
             # 提示条也归零：框空了、按钮灰了，那句「库里的 X 已收进框…」还挂着就是假话（2026-09-27 复核）。
-            # 小窗那副面孔下闲话不摆（`_idle_text` 给空串），紧接着 `_sync_convert_choices` 会把
-            # 「框里还没有文件」那句为什么写上去——按钮灰着总得说为什么。
-            # 后台有活在跑时不动它：那一行写的是进度，小窗那副面孔下闲话是空串，会把进度抹成一片空白（复核抓到）
+            # 归零 = 空着（2026-09-28 铁律 12：闲着不写字，灰着的按钮不说为什么）。
+            # 后台有活在跑时不动它：那一行写的是进度，清空会把进度抹成一片空白（复核抓到）
             if not self._workers():
-                self._hint.setText(self._idle_text())
+                self._hint.setText("")
             self._sync_convert_choices()
             return
         main = self._source_path
@@ -1018,8 +962,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._confirm_btn.clicked.connect(self._on_confirm)
         bv.addWidget(self._confirm_btn)
 
-        # 这一行标题在眼睛的整理小窗里也留着（2026-09-27 #16 复核：提示条上那几句「在「转成什么格式」里选…」
-        # 指的就是它，藏了就指着一个不存在的东西；小窗收掉的是框里那句与闲话，见 `set_compact_chrome`）
+        # 这一行是下拉的名字（字段名，不是说明），整页与眼睛的整理小窗里都留着
         self._fmt_caption = QLabel("转成什么格式")
         self._fmt_caption.setObjectName("_fmt_caption")
         self._fmt_caption.setProperty("class", "infoText")
@@ -1037,8 +980,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 2026-09-16 用户两条：「『转成什么格式』的选择框下面保持干净，不要写任何的备注。
         # 此选择框下面再加一个框，用来选择导出 excel 的格式」、
         # 「在没有选到转 excel 的选项时，导出 excel 格式的选择栏不应该出现」。
-        # 所以：原先那个写说明与理由的 `_fmt_why` 标签删了（说明挪进确认按钮的 tooltip、
-        # 理由挪到页面底下那条提示条——理由一句都不能少，铁律 6），
+        # 所以：原先那个写说明与理由的 `_fmt_why` 标签删了（2026-09-28 起说明一句不留，
+        # 为什么转不了在放文件、换格式那一下写进页面底下那条提示条），
         # 这个框**没得选的时候连标题一起藏起来**，不是灰着摆在那儿。
         self._option_label = QLabel("")
         self._option_label.setProperty("class", "infoText")
@@ -1055,10 +998,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 所以另起一个，不往左边那个框里混。
         from ui.widgets.check_drop_box import CheckDropBox
 
-        self._tpl_box = CheckDropBox(
-            "当版式的空白表",
-            empty_hint="把要照着填的那张空白表拖到这里（.xlsx），或者点一下从电脑上选",
-            single=True)
+        # 同「要转的文件」那个框：只摆名字与虚线框，不传 `empty_hint`（2026-09-28 铁律 12）
+        self._tpl_box = CheckDropBox("当版式的空白表", single=True)
         self._tpl_box.setMinimumHeight(88)
         self._tpl_box.clicked.connect(self._pick_custom_template)
         self._tpl_box.changed.connect(self._on_custom_template_changed)
@@ -1073,17 +1014,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 改成显式点一下。只在这份文件是图片 / 扫描件时露出来。
         self._recognize_btn = QPushButton("按料单识别")
         set_btn_role(self._recognize_btn, "outline")
-        self._recognize_btn.setToolTip("按玻璃料单逐片认这张图（打视觉模型，几十秒到一两分钟）。"
-                                       "认完才能出编号图、存为本单料单。"
-                                       "只想要文字或一张表的话，直接选上面那几种格式，不用先识别。")
         self._recognize_btn.clicked.connect(self._on_recognize_clicked)
         self._recognize_btn.hide()
         bv.addWidget(self._recognize_btn)
 
         self._save_order_btn = QPushButton("存为本单料单")
         set_btn_role(self._save_order_btn, "outline")
-        self._save_order_btn.setToolTip("把核对勾选过的料单入库成当前这一单的料单并上云，"
-                                        "核对页接着就能跑。要做订单和合同，走的就是这一步。")
         self._save_order_btn.clicked.connect(self._save_to_order)
         self._save_order_btn.hide()
         bv.addWidget(self._save_order_btn)
@@ -1094,9 +1030,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 转出来的东西不对，才想起来去改规矩，那时候他手上未必正选着合同。
         self._rules_btn = QPushButton("转换规则")
         set_btn_role(self._rules_btn, "ghost")
-        self._rules_btn.setToolTip("改「转成合同 / 订单 / 对账单」时喂给 AI 的那份格式细节："
-                                   "需方和项目名称怎么分、日期写成什么样子、加工要求怎么排。"
-                                   "存完下一次转换就按新的来，不用重启。")
         self._rules_btn.clicked.connect(self._open_rules)
         bv.addWidget(self._rules_btn)
         return box
@@ -1108,21 +1041,20 @@ class FormatActivity(PageDragFeedback, PageActivity):
         dlg = RulesDialog(self.dialog_parent())
         dlg.exec()
         if getattr(dlg, "changed", False):
-            self._hint.setText("转换规则已经存好了，下一次转换就按新的来。")
+            self._hint.setText("转换规则已经存好了。")
 
     def _on_recognize_clicked(self) -> None:
         """「按料单识别」：显式去打一次视觉模型，认这张图上的玻璃料单。"""
         src = self._source_path
         if not src:
-            self._hint.setText("「要转的文件」那个框里还没有文件。")
+            self._hint.setText("框里还没有文件。")
             return
         got = self._sniff_of(src)
         if got is None or not got.is_image_like:
-            self._hint.setText(f"这是{got.zh if got else '认不出的文件'}，没有图可认——"
-                               "按料单识别要的是一张图片或扫描件。")
+            self._hint.setText(f"这是{got.zh if got else '认不出的文件'}，没有图可认。")
             return
         if self._worker is not None:
-            self._hint.setText("还在识别，等它出来。")
+            self._hint.setText("还在识别。")
             return
         self._recognize_path(src)
 
@@ -1145,35 +1077,33 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._filling_options = False
 
     @staticmethod
-    def _text_options(kind: str) -> list[tuple[str, str, str, bool]]:
+    def _text_options(kind: str) -> list[tuple[str, str, bool]]:
         """「提取文字」下面那个框：输出文本的格式（2026-09-22 用户点名）。
 
         四条：原样纯文字（不经过模型）、qwen 整理成分段文字 / Excel 表格 / Word。
         **图纸缺省走整理那条**——图上的文字是散着的标注，哪条说明属于哪片玻璃、哪张小图，
         得靠语义对应，原样抽出来只是一堆散句；别的文件缺省仍是原样（文字版直接抽是准的、不花 token）。
+        界面上只摆名字，每条怎么整理不写成悬停说明（2026-09-28 铁律 12）。
         """
-        raw = ("", "纯文字 txt（原样，不经过模型）",
-               "文字版直接抽出来存成 txt，不花 token；图纸出的是模块读出的玻璃清单加图上散着的文字。", True)
+        raw = ("", "原样纯文字 txt", True)
         ai = [
-            ("ai_txt", "整理成文字 txt（qwen 按语义分段）",
-             "让 qwen 把散着的文字按语义归拢：抬头字段、表格、成段说明各归各处，表格用竖线排成行。"
-             "图纸按每张小图与每片玻璃整理。数字回原文查一遍，查不到的写进说明；整理结果要人核对。", True),
-            ("ai_xlsx", "整理成表格 Excel（qwen）",
-             "同上，落成 Excel：信息 / 内容 / 其余的表 / 文字 / 说明各一页。", True),
-            ("ai_docx", "整理成 Word（qwen）",
-             "同上，落成 Word：字段与表接在正文里逐条印。", True),
+            ("ai_txt", "整理成文字 txt（qwen）", True),
+            ("ai_xlsx", "整理成表格 Excel（qwen）", True),
+            ("ai_docx", "整理成 Word（qwen）", True),
         ]
         return ai + [raw] if kind == "drawing" else [raw] + ai
 
-    def _options_for(self, target: str) -> list[tuple[str, str, str, bool]]:
-        """第二个框里该摆哪几条：(值, 显示文字, tooltip, 能不能选)。
+    def _options_for(self, target: str) -> list[tuple[str, str, bool]]:
+        """第二个框里该摆哪几条：(值, 显示文字, 能不能选)。
 
         **由目标 + 这份文件是什么一起决定**，不是固定一张表：
-        - 转 Excel / PDF / Word：厂里那几种单据版式（图纸走「每张小图一行」那条，没得选）；
+        - 转 Excel / PDF / Word：厂里那几种单据版式（图纸缺省走「图纸清单」那条）；
         - 转 DXF：手上有料单表就能出编号图、是图就能铺描图底或自动描线、
           是矢量图纸 PDF 就能原样转（定不定比例两种）；
-        - 提取文字：没得选。
+        - 提取文字：输出文本的格式。
         返回空列表或只有一条时，调用方把这个框连标题一起藏起来（用户第 2 条）。
+        每一条只摆名字：2026-09-28 之前每条都挂着一句悬停说明（这一条怎么转、为什么少了几条、
+        为什么灰着），铁律 12 之后一句不留——灰着的那几条就是灰着。
         """
         got = self._sniff_of(self._source_path)
         kind = got.kind if got is not None else ""
@@ -1182,83 +1112,48 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return self._text_options(kind)
         # 图纸转 PDF / 图片：挑的是**怎么分页**（2026-09-17 用户「dwg 没法转 pdf 和图片」）
         if kind == "drawing" and target in ("pdf", "image"):
-            return [(key, zh, tip, True) for key, zh, tip in _PAGE_MODES]
+            return [(key, zh, True) for key, zh in _PAGE_MODES]
         if target == "image":
-            if got is not None and got.is_pdf:
-                return []           # PDF 逐页渲图，没什么可挑的
-            return []
+            return []               # PDF 逐页渲图，没什么可挑的
         if target in _TABLE_TARGETS:
             from bll.formats.any_export import DOC_LAYOUTS
 
-            docs = [lay for lay in self._layouts() if lay.ok and lay.key in DOC_LAYOUTS]
             if kind == "drawing" and target == "xlsx":
                 # 2026-09-22 用户「CAD 文件一旦放进转化框，就没有了转化成 excel 合同的选项……CAD 里面的
                 # 信息很多是要写进合同的」：此前图纸转 Excel 只有图纸清单那一条、版式框整个藏起来。
                 # 现在缺省仍是图纸清单（不经过模型），厂里那几种版式照样摆出来——选了就让 qwen 拿
                 # 图上的文字加模块读出的玻璃清单去填真模板。
-                tip0 = ("不经过模型：模块按块属性与轮廓读出的「玻璃清单 + 每张小图 + 图号对照」"
-                        "（加工图与编号图一起放进来，图号才对得上）。")
-                first = ("", "图纸清单（玻璃 / 小图 / 图号对照）", tip0, True)
+                out = [("", "图纸清单（玻璃 / 小图 / 图号对照）", True)]
             else:
-                tip0 = "不钉死表头，让 qwen 按原文的样子整理成一张表。"
-                first = None
-            if target != "xlsx" and docs:
-                # 名字从版式清单现取，别再手写一份——加一种单据时手写的那份必然走样
-                said = "」「".join(lay.title for lay in docs)
-                tip0 += f"（「{said}」这几种版式的模板本身就是 Excel，只出得了 Excel；"
-                tip0 += "要 PDF 就先出 Excel 再打印成 PDF。）"
-            out = [first or ("", "不指定", tip0, True)]
+                out = [("", "不指定", True)]
             for lay in self._layouts():
                 if not lay.ok:
-                    out.append(("", f"{lay.title}（用不了）", lay.why, False))
+                    # 摆出来但点不中——悄悄少一项，人只会以为系统没有这个功能（铁律 3）
+                    out.append(("", lay.title, False))
                     continue
                 # 合同 / 订单 / 对账单是**整份文书**（模板就是 xlsx），只出得了 Excel。
                 # 在「转 PDF / 转 Word」下面摆出来是骗人——要 PDF 就先出 Excel 再打印。
                 if lay.key in DOC_LAYOUTS and target != "xlsx":
                     continue
-                if lay.key in DOC_LAYOUTS:
-                    how = ("让 qwen 把原文填成这份单据，再套厂里那份真模板出——"
-                           "抬头、合同号、加工要求、合计、条款、落款都在。"
-                           "出来的东西要人逐格核对之后才能签。")
-                    if kind == "drawing":
-                        how = ("让 qwen 拿图上的文字（技术要求、图签）加模块从图上读出的玻璃清单"
-                               "（编号 / 数量 / 宽高 / 配置）填成这份单据，再套厂里那份真模板出。"
-                               "图上没有的（需方、合同号、单价）会空着或弹窗问你；"
-                               "出来的东西要人逐格核对之后才能签。")
-                else:
-                    how = ("按这几列摆，值取你核对勾选过的那一份，不经过模型："
-                           if has_table else "把这几列交给 qwen，让它照这个整理：") + "、".join(lay.columns)
-                out.append((lay.key, lay.title, how, True))
+                out.append((lay.key, lay.title, True))
             if target == "xlsx":
                 # 2026-09-20 用户：「导出格式加一个『其他』，选择『其他』时会出现文件框，
                 # 可以把其他格式的文件放进去，让 ai 填写放进去的格式」。
                 # **只在转 Excel 下面**：这条是往那张表的副本上逐格写字，产物只能是 xlsx。
-                out.append((_CUSTOM_LAYOUT, "其他（自己放一张表当版式）",
-                            "下面会多出一个框：把要照着填的那张空白表（.xlsx）放进去，"
-                            "qwen 按它的样子逐格填。表上原本印着字的格子一个都不会动，"
-                            "数字要在原文里查得到才填——落在哪一格对不对，要你自己看一遍。",
-                            True))
+                out.append((_CUSTOM_LAYOUT, "其他", True))
             return out
         if target == "dxf":
             out = []
             if has_table:
-                out.append(("numbering", "编号图（按勾选的行画）",
-                            "按核对过的编号与尺寸画一张标准编号图。", True))
+                out.append(("numbering", "编号图", True))
             if got is not None and got.is_image_like:
-                out.append(("underlay", "描图底（把原图铺进去，照着描）",
-                            "把图铺进 DXF 当参照底图，在 CAD 里照着描。"
-                            "图片自动转成准确的 CAD 线条做不到（2026-08-28 实测），描图是最快的路。",
-                            True))
-                out.append(("sketch", "自动描线（参考稿）",
-                            "把图上的线条自动抽成直线段，同一份 DXF 里附原图底图层。"
-                            "这是参考稿：不定比例、圆弧不抽、会有错线，要在 CAD 里对着底图改。", True))
+                # 图片自动转成准确的 CAD 线条做不到（2026-08-28 实测）：描图底是最快的路，
+                # 自动描线只是参考稿（不定比例、圆弧不抽、会有错线）——名字上带着「参考稿」
+                out.append(("underlay", "描图底", True))
+                out.append(("sketch", "自动描线（参考稿）", True))
             if kind == "pdf_vector":
-                out.append(("pdf_scaled", "按图上的比例换算成毫米",
-                            "按图签里的比例注记（1:5 这样的）换算。比例会先回显给你确认；"
-                            "图上没写或写了两个不一样的，就不给数、退回不定比例那一条。", True))
-                out.append(("pdf_raw", "不定比例（1 个单位 = 1 个点）",
-                            "原样抽成 DXF，在 CAD 里自己缩放。这一条不经过识别——"
-                            "PDF 里存的就是精确坐标，抽出来是等价变换。", True))
+                out.append(("pdf_scaled", "按图上的比例换算成毫米", True))
+                out.append(("pdf_raw", "不定比例", True))
             return out
         return []
 
@@ -1282,29 +1177,27 @@ class FormatActivity(PageDragFeedback, PageActivity):
         combo.blockSignals(True)
         try:
             combo.clear()
-            for value, text, tip, usable in opts:
+            for value, text, usable in opts:
                 combo.addItem(text, value)
-                i = combo.count() - 1
-                combo.setItemData(i, tip, Qt.ItemDataRole.ToolTipRole)
                 if not usable:
-                    # 摆出来但点不中，并在 tooltip 里写明为什么——悄悄少一项，
-                    # 人只会以为系统没有这个功能（铁律 3/6）
+                    # 摆出来但点不中（灰着，不说为什么——2026-09-28 铁律 12）。
+                    # 悄悄少一项，人只会以为系统没有这个功能（铁律 3）
                     model = combo.model()
-                    item = model.item(i) if hasattr(model, "item") else None
+                    item = model.item(combo.count() - 1) if hasattr(model, "item") else None
                     if item is not None:
                         item.setEnabled(False)
             back = -1
             if keep:
                 # 换了目标之后这一条可能不在了（合同只在「转 Excel」下面摆），那就不勉强
                 for i, opt in enumerate(opts):
-                    if opt[0] == keep and opt[3]:
+                    if opt[0] == keep and opt[2]:
                         back = i
                         break
             if back >= 0:
                 combo.setCurrentIndex(back)
-            elif combo.count() and not opts[0][3]:
+            elif combo.count() and not opts[0][2]:
                 for i, opt in enumerate(opts):
-                    if opt[3]:
+                    if opt[2]:
                         combo.setCurrentIndex(i)
                         break
         finally:
@@ -1363,7 +1256,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 w.request_stop()
                 stopped += 1
         if stopped:
-            self._hint.setText("正在停……收到模型的下一段就断开，这一次不会出文件。")
+            self._hint.setText("正在停……这一次不会出文件。")
             self._stop_btn.setEnabled(False)
             self._stop_btn.setText("正在停…")
 
@@ -1393,10 +1286,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._blocked_shown = said
 
     def _clear_blocked_note(self) -> None:
-        """上一次写的「转不了」还挂在提示条上、而现在能转了：换回闲话（小窗那副面孔下是空）。"""
+        """上一次写的「转不了」还挂在提示条上、而现在能转了：清掉（闲着的提示条是空的）。"""
         shown = getattr(self, "_blocked_shown", "")
         if shown and self._hint.text() == shown and not self._workers():
-            self._hint.setText(self._idle_text())
+            self._hint.setText("")
         self._blocked_shown = ""
 
     def _all_sources(self) -> list[str]:
@@ -1428,9 +1321,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _sync_convert_choices(self) -> None:
         """按「框里放了什么、选了哪个目标」刷新两个框、确认按钮与那个入库按钮。
 
-        转不了的理由写进**页面底下那条提示条**与确认按钮的 tooltip，不再摆在下拉框底下
-        （2026-09-16 用户「选择框下面保持干净，不要写任何的备注」）。理由一句都没少，
-        只是换了地方——按钮灰着却不说为什么，是铁律 6 点名最糟的那种。
+        放了文件却转不了：理由写进**页面底下那条提示条**（那是放文件、换格式这一下的结果）。
+        框空着时什么都不写，确认按钮灰着、不带悬停说明（2026-09-28 铁律 12：灰着就是灰着；
+        此前 2026-09-16「按钮灰着却不说为什么是最糟的那种」那条由铁律 12 取代）。
         """
         target = self._current_target()
         # 能选哪几种做法由「目标 + 这份文件是什么」一起决定，所以每次刷新都重建一遍
@@ -1455,15 +1348,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
             rec.setText("正在识别……" if self._worker is not None
                         else ("重新按料单识别" if has_table else "按料单识别"))
         if why and self._source_path:
-            # 已经放了文件却转不了：把原因说出来（放文件那一刻的说明别被覆盖掉）
+            # 已经放了文件却转不了：把原因说出来
             self._note_blocked(why)
         elif not why:
             self._clear_blocked_note()
-        elif why and self._compact and not self._hint.text().strip():
-            # 小窗那副面孔、框还空着：整页上这时摆的是那句闲话（`_IDLE_HINT`），小窗里闲话不摆，
-            # 提示条就空了——而按钮灰着，为什么灰的那句得有地方说（铁律 6）。只在提示条空着时写，
-            # 别把「空白表已从框里拿掉」「转换规则已经存好了」这类刚说的结果盖掉。
-            self._note_blocked(why)
 
     def _on_confirm(self) -> None:
         """确认转换。用到料单表的先弹逐格核对窗，核对过才真转。"""
@@ -1503,9 +1391,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             handler = getattr(self, name, None) if name else None
             if handler is None:
                 # **静默 return 是这一页最糟的失败**：按钮亮着、点下去什么都不发生
-                self._hint.setText(f"「{self._source_name or '这份文件'}」还没有可用的转 DXF 做法"
-                                   "——在「转 DXF 的做法」那个框里挑一条（编号图 / 描图底 / 自动描线 / "
-                                   "矢量图纸原样转），挑不出来说明这份文件转不了 DXF。")
+                self._hint.setText(f"「{self._source_name or '这份文件'}」没有可用的转 DXF 做法。")
                 return
             handler()
             return
@@ -1569,7 +1455,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         dlg.setWindowTitle("逐格核对识别结果")
         dlg.resize(1100, 680)
         dv = QVBoxLayout(dlg)
+        # 抬头与下面那行问题清单都是**数据**（文件名、读出几行、自检查出的问题），objectName 给提示护栏认
         self._review_head = QLabel("")
+        self._review_head.setObjectName("formatReviewHead")
         self._review_head.setProperty("class", "infoText")
         self._review_head.setWordWrap(True)
         dv.addWidget(self._review_head)
@@ -1598,6 +1486,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         rv.addWidget(self._grid, stretch=1)
 
         self._issues = QLabel("")
+        self._issues.setObjectName("formatReviewIssues")
         self._issues.setProperty("class", "infoText")
         self._issues.setWordWrap(True)
         rv.addWidget(self._issues)
@@ -1694,21 +1583,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if self._reviewed_for != self._source_path:
             dlg = self._ensure_review_dialog()
             n_issues = sum(1 for r in table.detail_rows if r.issues)
-            if self._photo.has_image():
-                how = ("对着左边的原图逐格核对，把没问题的行勾上——识别恒不可信，"
-                       "入库的是你核对、勾选之后的值。")
-            else:
-                how = ("这份是 Excel，值是代码逐格读出来的（左边没有原图）；"
-                       "没问题的行已经勾上，只需处理标出的那几行：改好了再勾，或者不勾。")
+            # 抬头只摆数据：哪份文件、读出了什么、自检查出几行（2026-09-28 铁律 12 删掉了后面
+            # 「对着左边的原图逐格核对，把没问题的行勾上…」那句怎么核的说明）
             self._review_head.setText(
                 f"{self._source_name or Path(self._source_path).name}：{table.note or ''}　"
-                f"自检发现 {n_issues} 行有问题（已标出、默认不勾选）。" + how)
+                f"自检发现 {n_issues} 行有问题（已标出、默认不勾选）。")
             if self._exec_dialogs and dlg.exec() != QDialog.DialogCode.Accepted:
                 self._hint.setText(f"取消了，没有{doing}。")
                 return False
             self._reviewed_for = self._source_path
         if not any(r.selected for r in table.detail_rows):
-            self._hint.setText(f"一行都没勾上，没有可{doing}的内容——有问题的行改好了才让勾。")
+            self._hint.setText(f"一行都没勾上，没有可{doing}的内容。")
             return False
         return True
 
@@ -1729,8 +1614,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         self._products = FileDragTable(0, 3)
         self._products.setHorizontalHeaderLabels(["时间", "格式", "文件名"])
-        # 怎么用这一栏进 tooltip（2026-09-25 用户拍板：常驻的备注全砍），写在下面那颗键建出来
-        # 之后——句里点的名要取键上真写的字；「转了几份」那句结果由 `_add_product` 写进提示条
+        # 怎么用这一栏（双击打开、按住拖走、选中存进本单）一句不写（2026-09-28 铁律 12）
         self._products.verticalHeader().setVisible(False)
         self._products.setAlternatingRowColors(True)
         self._products.horizontalHeader().setStretchLastSection(True)
@@ -1745,27 +1629,22 @@ class FormatActivity(PageDragFeedback, PageActivity):
         bv.addWidget(self._products, stretch=1)
 
         self._save_btn = QPushButton("存进本单（云文件夹）")
-        self._save_btn.setToolTip("把选中的文件登记进当前这一单的档案并上云——"
-                                  "登记走 stores.register_export，不是往某个目录里拷一份。")
         self._save_btn.clicked.connect(self._save_selected_to_order)
         bv.addWidget(self._save_btn)
-        self._products.setToolTip("双击打开；按住一行可以直接拖到资源管理器或聊天窗口；"
-                                  f"选中后点「{self._save_btn.text()}」会登记进这一单并上云")
         return box
 
     def _save_selected_to_order(self) -> str:
         """把右栏选中的文件存进当前单的云文件夹（登记 + 上云，走 stores.register_export）。"""
         paths = self._products.selected_paths()
         if not paths:
-            # 叫那一栏的名字、不说「右边」（P9）：眼睛的小浮层把三个框竖着摆，它在最底下
-            said = "先在「转出来的文件」那一栏里选中要存的那一份（或几份）。"
+            said = "「转出来的文件」里没有选中的文件。"
             self._hint.setText(said)
             return said
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            said = ("还没有锁定合同号：先到资源页点中那一单（或在检索栏填上合同号、单据号），"
-                    "这里才知道该存进哪一单。文件不会替你归到一个编出来的单上。")
+            # 文件不会替人归到一个编出来的单上——没锁定就不存
+            said = "还没有锁定合同号，没有存。"
             self._hint.setText(said)
             return said
         from activity import upload_tasks
@@ -1811,7 +1690,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
                     report(done_before, total, name)   # 这份算完了（传没传都一样，圈别卡在半路）
             said = f"{ok} 份已存进合同号「{order_no}」名下并上云。"
             if failed:
-                said += "没存进去的：" + "、".join(failed) + "（原因见日志）。"
+                said += "没存进去的：" + "、".join(failed) + "。"
             return ok, said, bool(ok)
 
         outcome: list = []
@@ -1825,14 +1704,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         upload_tasks.run_task(self, job, label="正在存进本单", on_done=on_done)
         if outcome:                                # 当场跑完了（SYNC）
             return outcome[0]
-        said = (f"已开始把 {len(todo)} 份文件存进合同号「{order_no}」名下，"
-                "进度在底栏的进度圈上；存完这里会说结果。")
+        said = f"已开始把 {len(todo)} 份文件存进合同号「{order_no}」名下。"
         self._hint.setText(said)
         return said
 
     def _recognize_path(self, path: str) -> None:
         if self._worker is not None:
-            self._hint.setText("上一张还在识别，等它出来再拖下一张。")
+            self._hint.setText("上一张还在识别。")
             return
         self._source_path = path
         self._table_data = None
@@ -1845,8 +1723,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 self._photo.set_pixmap(pix)
         # 2026-09-16 实测（40 行、2560px）：qwen3.8-max 看图 35 秒、之后每行约 1.5 秒，一张几十行
         # 的料单要一两分钟；同日拍板视觉换 qwen3.8-flash（首字 4～7 秒、40 行 42～50 秒）。
-        # 原先写「几秒到几十秒」是估的，人等到两分钟只会以为死了——这里只说量级，秒数由进度条说。
-        self._hint.setText("正在读图并发给模型……一张几十行的料单要一分钟上下，进度会写在这里。")
+        # 秒数与行数由进度那句逐段说（`_RecognizeWorker._on_progress`），这里只说开始了
+        self._hint.setText("正在读图并发给模型……")
         self._busy.set_busy(True)
         self._worker = _RecognizeWorker(path, self)
         self._worker.image_ready.connect(self._show_photo_bytes)
@@ -1872,7 +1750,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from bll.parsers.sheet_scan import read_sheet_table
 
         if self._worker is not None:
-            self._hint.setText("上一张还在识别，等它出来再放下一份。")
+            self._hint.setText("上一张还在识别。")
             return self._hint.text()
         self._source_path = path
         self._table_data = None
@@ -1887,15 +1765,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
             said = f"{shown}：{table.note}"
             self._hint.setText(said)
             return said
-        n_issues = sum(1 for r in table.detail_rows if r.issues)
-        if not n_issues:
+        # 只说读出了什么（2026-09-28 铁律 12 删掉了后面「在「转成什么格式」里选…点「确认转换」…」）。
+        # 有几行有问题 `table.note` 里已经写着（sheet_scan 的「自检 N 行有问题」），这里不再接一遍
+        said = f"{shown}：{table.note}"
+        if not any(r.issues for r in table.detail_rows):
             self._reviewed_for = path
-            said = (f"{shown}：{table.note}在「转成什么格式」里选一种、点「确认转换」就直接转"
-                    "（值是从 Excel 逐格读出来的，不用逐格核）。")
-        else:
-            said = (f"{shown}：{table.note}点「确认转换」会先弹核对窗——有问题的那几行"
-                    "改好或者不勾，其余已勾上。")
-        self._hint.setText(said)
+        self._say_result(said)
         return said
 
     def _show_photo_bytes(self, data: bytes) -> None:
@@ -1937,9 +1812,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             say(table.note or "没识别出内容。")
             return
         n_issues = sum(1 for r in table.detail_rows if r.issues)
-        say(f"{table.note}　自检发现 {n_issues} 行有问题（已标出、默认不勾选）。"
-            "在「转成什么格式」里选一种、点「确认转换」，或者点「存为本单料单」，"
-            "都会先弹出逐格核对窗——对着原图核对、把没问题的行勾上，勾完才真转、真存。")
+        say(f"{table.note}　自检发现 {n_issues} 行有问题（已标出、默认不勾选）。")
 
     def _fill_grid(self) -> None:
         from bll.parsers.scan_table import COLUMNS
@@ -1949,6 +1822,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         try:
             rows = table.detail_rows if table else []
             self._grid.setRowCount(len(rows))
+            # 格子上的悬停是**数据**：这一行自检查出来的问题原文（铁律 12 放行的那一类，不是用法说明）
             for i, row in enumerate(rows):
                 check = QTableWidgetItem()
                 check.setFlags(Qt.ItemFlag.ItemIsUserCheckable
@@ -2036,6 +1910,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         同日下拉简化成五条之后，这里也从「逐条判十二个 key」改成「判五个目标」——
         具体走哪条出口由 `_on_confirm` 按文件类型决定，不再是人选出来的。
+
+        原因只说原因（2026-09-28 铁律 12）：原先每句后面接着「拖一份进去，或者点一下它…」
+        「点一下框选「清空这个框」…」「能转的是：…」这类下一步与说明，删了。
+        这句话也回给 AI（`apply_params` 的「没有开始转：…」），同一句，不另写一份。
         """
         from bll.formats.content import READABLE_KINDS
 
@@ -2045,30 +1923,27 @@ class FormatActivity(PageDragFeedback, PageActivity):
         kind = got.kind if got is not None else ""
         zh = got.zh if got is not None else ""
         if not src:
-            return "「要转的文件」那个框里还没有文件——拖一份进去，或者点一下它从本单/云端选。"
+            return "框里还没有文件。"
         if self._export_worker is not None:
-            return "上一份还在转，等它出来。"
+            return "上一份还在转。"
         # **「还在识别」只拦真正要用料单表的目标**（2026-09-16）：
         # 原先它拦住所有目标，于是一份扫描件在识别那一两分钟里连「提取文字」都点不动
         # ——而提取文字根本用不上料单表。
         needs_table = (target == "dxf" and self._current_option() == "numbering") or (
             target in _TABLE_TARGETS and bool(self._table_data and self._table_data.rows))
         if self._worker is not None and needs_table:
-            return "还在按料单识别，等它出来再用这一条。"
+            return "还在按料单识别。"
         n = len(self._all_sources())
         if n > 1 and target in ("dxf", "image"):
             # **说清楚，别静默挑一份就转**（2026-09-18）：转 DXF 与转图片都是「一份图对一份
             # 产物」，几份并不起来。挑一份转出来的东西和框里摆着的不是一回事，
             # 而人不会知道转的是哪一份。
-            return (f"框里放着 {n} 份文件，而这一条一次只对一份。点一下框选「清空这个框」，"
-                    "再只放要转的那一份；「提取文字」和「转 Excel / PDF / Word」"
-                    "可以几份一起转成一份。")
+            return f"框里放着 {n} 份文件，这一条一次只转一份。"
 
         if target == "dxf":
             opts = self._options_for("dxf")
             if not opts:
-                return (f"「{name}」是{zh}，转不了 DXF。能转的是：认出料单表的（出编号图）、"
-                        "图片或扫描件（铺描图底 / 自动描线）、CAD 导出的矢量 PDF 图纸（原样转）。")
+                return f"「{name}」是{zh}，转不了 DXF。"
             if self._current_option() in ("pdf_raw", "pdf_scaled"):
                 # 这份矢量 PDF 到底转不转得了交给 bll 判（数页面对象，真实 11.5MB 图纸 0.12 秒），
                 # 转不了时它给的就是人话
@@ -2079,24 +1954,21 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return ""
 
         if kind not in READABLE_KINDS:
-            return (f"「{name}」{got.why or '这种文件还不会读'}。"
-                    "认的是 PDF、Word、txt、Excel / CSV、图片、DWG / DXF。")
+            return f"「{name}」{got.why or '这种文件还不会读'}。"
         if target == "text":
             return ""
         if target == "image":
             # 2026-09-17 用户「dwg 没法转 pdf 和图片」：图纸画出来，PDF 逐页渲
             if kind == "drawing" or (got is not None and got.is_pdf):
                 return ""
-            return (f"「{name}」是{zh}，这一条出不了图片。能出图片的是 CAD 图纸（画出来）"
-                    "和 PDF（逐页渲成图）。")
+            return f"「{name}」是{zh}，出不了图片。"
         if target in _TABLE_TARGETS:
             if kind == "drawing":
                 if target in ("xlsx", "pdf"):
                     return ""       # Excel = 玻璃清单 + 每张小图 + 图号对照；PDF = 画出来
                 from bll.formats.any_export import TABLE_FORMATS
 
-                return (f"「{name}」是 CAD 图纸，出不了 {TABLE_FORMATS.get(target, target)}。"
-                        "图纸能出的是 PDF、图片，和「玻璃清单 + 每张小图 + 图号对照」的清单（转 Excel）。")
+                return f"「{name}」是 CAD 图纸，出不了 {TABLE_FORMATS.get(target, target)}。"
             # 料单那条路（有料单表）在 _on_confirm 里走，闸门是逐格核对窗（_ensure_reviewed）：
             # 2026-09-15 重做之后核对表不再常摆在页面上，在这里拦就成了
             # 「按钮灰着、而让人去勾的那张表根本不在眼前」。点确认 → 弹核对窗 → 勾完才真转。
@@ -2139,7 +2011,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if len(entries) == 1:
             state = f"1 份文件：{entries[0][1]}" if entries[0][1] else "1 份文件"
         else:
-            state = f"{len(entries)} 份文件，一起转成一份"
+            # 只写几份（数据）。原先接着「，一起转成一份」——那是在讲转换会怎么做，
+            # 而且对转 DXF / 转图片是假话（那两条一次只转一份，放几份就拦住）
+            state = f"{len(entries)} 份文件"
         self._src_box.set_result(state, entries)
         self._sync_convert_choices()
 
@@ -2207,21 +2081,27 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if not found.found:
             self._hint.setText(found.say)
             self._pending_scale = None
+            self._confirm_btn.setText("确认转换")
             return
         # 两步式回显：第一次点「确认转换」只把比例摆出来，再点一次才真转。
         # （2026-09-14 定的时候入口是中间那棵树上的一项、双击它；2026-09-16 下拉简化之后
         # 入口是「转 DXF 的做法」选这一条 + 「确认转换」按钮，回显那句话 P9 才跟着改过来。）
+        # 2026-09-28 铁律 12：「没问题就再点一次「确认转换」」那句说明删了，**话挪进按钮上的字**
+        # ——第一次点之后按钮写「按 1:5 转换」，提示条写「比例 1:5」（特例一）。人看见的按钮名
+        # 就是下一次点会做的事，比例原文就在按钮上，比一句说明更难看漏。
         # 为什么不用 QMessageBox：2026-09-14 实测 `QMessageBox.exec()` 在 PySide2 + offscreen
         # 上必段错误（三种关法都炸，拿现成的 orders_activity._confirm 直接调也炸），
         # 于是 Win7 那一关根本验不到它——本仓所有 QMessageBox 确认框在那一关上都没真 exec 过
         # （详见 tools/win7_dialog_sweep.py 里记的覆盖缺口）。比例错了玻璃就切错，
         # 这一格恰恰最不该靠「没验过的模态」把关，所以改成不走模态的两步式。
-        shown = (src, found.mm_per_pt)
-        if self._pending_scale != shown:
-            self._pending_scale = shown
-            self._hint.setText(found.say + " 没问题就再点一次「确认转换」，按这个比例出图。")
+        pend = self._pending_scale
+        if not pend or pend[:2] != (src, found.mm_per_pt):
+            self._pending_scale = (src, found.mm_per_pt, found.note_text)
+            self._hint.setText(f"比例 {found.note_text}")
+            self._confirm_btn.setText(f"按 {found.note_text} 转换")
             return
         self._pending_scale = None
+        self._confirm_btn.setText("确认转换")
         self._export_pdf_dxf(mm_per_pt=found.mm_per_pt)
 
     def _drawing_sources(self) -> list[str]:
@@ -2251,9 +2131,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if not src:
             return
         if self._sheet_worker is not None:
-            self._hint.setText("上一份清单还在整理，等它出来再点。")
+            self._hint.setText("上一份清单还在整理。")
             return
-        self._hint.setText("正在读图纸、切小图、按块属性与轮廓整理玻璃清单……大图要十几秒。")
+        self._hint.setText("正在读图纸、整理玻璃清单……")
         self._busy.set_busy(True)
         self._sheet_worker = _SheetIndexWorker(src if len(src) > 1 else src[0], self)
         self._sheet_worker.done.connect(self._on_sheet_index_done)
@@ -2271,6 +2151,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._sheet_worker = None
         self._sync_busy()
         self._hint.setText(said)
+        self._show_handoff_note()
         self._add_product(path, "Excel（图纸清单：玻璃 / 小图 / 图号对照）", doc_kind="drawing_sheets")
         if path:
             self.notify_stage_changed()
@@ -2296,13 +2177,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._products.setItem(row, col, _Item(text))
         self._products.set_row_path(row, str(path))
         self._products.scrollToBottom()
-        # 第一份转出来时在提示条**后面接一句**说它在哪儿、能拖走（2026-09-25：原先右栏底下
-        # 常驻一条备注说这些，砍了）。接而不是换——调用方刚把这一次转换的结果写在提示条上
-        # （含缺项、提货方式认不出这类要人看的话），盖掉它就是「干完了不吱声」的反面。
-        if self._products.rowCount() == 1:
-            now = self._hint.text().strip()
-            said = "转出来的文件已列进「转出来的文件」那一栏，可以直接拖出去。"
-            self._hint.setText(f"{now}　{said}" if now else said)
+        # 2026-09-25 起第一份转出来时在提示条后面接过一句「已列进那一栏，可以直接拖出去」；
+        # 2026-09-28 铁律 12 删了（那是用法说明）。提示条上留的是调用方刚写的这一次转换的结果。
 
     def _open_product(self, item) -> None:
         path = self._products.path_of(item.row())
@@ -2332,8 +2208,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            said = ("还没有锁定合同号：先到资源页点中那一单（或在检索栏填上合同号、单据号），再回来点「存为本单料单」。"
-                    "料单必须有归属，这里不会替你编一个合同号。")
+            # 料单必须有归属，这里不会替人编一个合同号——没锁定就不存
+            said = "还没有锁定合同号，没有存。"
             self._hint.setText(said)
             return said
         if not self._ensure_reviewed("存"):
@@ -2483,10 +2359,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         src = ([self._rotated.get(p, p) for p in src] if isinstance(src, list)
                else self._rotated.get(src, src))
         if self._export_worker is not None:
-            self._hint.setText("上一份还在转，等它出来。")
+            self._hint.setText("上一份还在转。")
             return
-        self._hint.setText("正在读文件内容……文字版几秒钟；要叫 qwen 的（图片、扫描件、整理成表）"
-                           "要几十秒到一两分钟，进度写在这里。")
+        self._hint.setText("正在读文件内容……")
         self._export_worker = _ExportWorker(fn, src, self, **kwargs)
         self._sync_busy()
         self._export_worker.progress.connect(self._hint.setText)
@@ -2531,7 +2406,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         path = self._custom_template_path()
         if not path:
             # 空白表被拿掉了：别让「这张表读出来 N 行 × M 列」还挂在提示条上（2026-09-27 复核）
-            self._hint.setText("空白表已从框里拿掉；要按自己的表填，再放一张 xlsx 进来。")
+            self._hint.setText("空白表已从框里拿掉。")
             self._sync_convert_choices()
             return
         from bll.formats.custom_form import read_blank_form
@@ -2540,9 +2415,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if not got.ok:
             self._hint.setText(got.why)
         else:
+            # 只说读出了什么（印着字的格子不会被动，那是 `custom_form` 的规矩，不在这里讲）
             said = (f"这张表读出来 {got.nrows} 行 × {got.ncols} 列，"
-                    f"上面印着字的格子有 {len(got.printed)} 个——那些一个都不会动，"
-                    "只往空格里填。")
+                    f"印着字的格子有 {len(got.printed)} 个。")
             self._hint.setText(said + ("　" + got.truncated if got.truncated else ""))
         self._sync_convert_choices()
 
@@ -2555,14 +2430,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         src = [self._rotated.get(p, p) for p in src]
         if self._export_worker is not None:
-            self._hint.setText("上一份还在转，等它出来。")
+            self._hint.setText("上一份还在转。")
             return
         template = self._custom_template_path() if layout_key == _CUSTOM_LAYOUT else None
         if layout_key == _CUSTOM_LAYOUT and not template:
-            self._hint.setText("选了「其他」，先把当版式的那份空白表放进下面那个框里"
-                               "（要 .xlsx，我们会往它的副本上逐格填，表上原有的字一个都不动）。")
+            self._hint.setText("「当版式的空白表」里还没有表，没有转。")
             return
-        self._hint.setText("正在读文件内容……要叫 qwen 的要几十秒到一两分钟，进度写在这里。")
+        self._hint.setText("正在读文件内容……")
         self._export_worker = _DocPlanWorker(src, self, layout_key=layout_key,
                                              template=template)
         self._sync_busy()
@@ -2576,6 +2450,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """填完了。缺了格子就先弹窗问，确认了才渲染（渲染不调模型，主线程上就够快）。"""
         if plan is None or not getattr(plan, "ok", False):
             self._hint.setText(why or getattr(plan, "note", "") or "没填出这份单据。")
+            self._show_handoff_note()
             return
         filled: dict = {}
         if plan.asks and self._confirm_missing() and self._exec_dialogs:
@@ -2586,6 +2461,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 # **「先不出」就真的不出**：半份单据比没有单据糟
                 self._hint.setText(f"这一次没有出文件（有 {len(plan.asks)} 格没读出来，"
                                    "你选了先不出）。")
+                self._show_handoff_note()
                 return
             filled = dlg.filled()
         from bll.formats.any_export import render_plan
@@ -2597,7 +2473,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             import sys
 
             print(f"[format] 落单据异常: {exc!r}", file=sys.stderr, flush=True)
-            self._hint.setText("写这份单据的时候出错了，请重试；若反复出现请联系管理员")
+            self._hint.setText("写这份单据的时候出错了。")
+            self._show_handoff_note()
             return
         finally:
             if conn is not None:
@@ -2628,6 +2505,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _on_export_done(self, path: str, said: str, fmt: str) -> None:
         self._hint.setText(said)
+        self._show_handoff_note()
         if path:
             from bll.formats.any_export import DOC_KIND
 
@@ -2721,6 +2599,33 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._layout_combo.setCurrentIndex(j)
         return ""
 
+    def _show_handoff_note(self, keep: bool = False) -> None:
+        """把「框里原先的 N 份文件已先拿出去」接在提示条现在那句前面（`apply_params` 交接那一趟）。
+
+        `keep=True`：这一趟还在后台跑，结果那一句（`_on_export_done` / `_on_sheet_index_done` /
+        `_on_doc_planned`）出来时再接一次——进度句会把它盖掉，而清掉了几份这件事要一直看得见
+        （2026-09-24 复核 #1「清掉了几份要说出来，不许悄悄换掉」）。
+        """
+        note = getattr(self, "_handoff_note", "")
+        if not note:
+            return
+        text = self._hint.text()
+        if not text.startswith(note):
+            joined = f"{note}　{text}" if text else note
+            if text and text == getattr(self, "_blocked_shown", ""):
+                # 还是那句「转不了」：换成能转之后要认得出、撤得掉（`_clear_blocked_note`）
+                self._blocked_shown = joined
+            self._hint.setText(joined)
+        if not keep:
+            self._handoff_note = ""
+
+    def _confirm_handed_over(self) -> None:
+        """交接那一趟的「确认」。起了后台活就把那句留到结果出来，没起（当场转完 / 当场拦下）就当场接上。"""
+        before = list(self._workers())
+        self._on_confirm()
+        started = any(all(w is not b for b in before) for w in self._workers())
+        self._show_handoff_note(keep=started)
+
     def apply_params(self, params: dict) -> str:
         """`paths` / `target` / `option` / `run` 是 2026-09-24 加的：首页「图纸信息提取」那张卡
         把选好的图纸交过来、选好「转 Excel」、直接开跑。**开跑走的是这一页自己的「确认」**
@@ -2729,6 +2634,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         2026-09-28 删读图纠错时一并拿掉的：`path` + `drawing_no`（核对页双击图纸类发现跳过来、
         把视野挪到图号上——核对页现在把 DXF 直接交给 CAD 打开，这条路没有调用方了）
         与 `focus="readhints"`。老调用方传进来的这几样落到最后那句缺省话上。
+
+        **返回值是给调用方（AI 回灌、用例）的，提示条上写的是另一句**（2026-09-28
+        铁律 12 特例二）：送给模型的话可以带「回资源页…」这类指路，但同一句不许再写到这一页的
+        提示条上——提示条只写这一下的结果。首页跳过来之后**不摆**这个返回值（人已经站在这一页上，
+        `home_activity.run_quick_action`），所以凡是人得知道的结果都要落在这一页的提示条上：
+        「框里原先的 N 份文件已先拿出去」由 `_handoff_note` 写上提示条，一直跟到这一趟转完的
+        那句话（`_show_handoff_note`）。
         """
         focus = str(params.get("focus") or "").strip()
         many = [str(p) for p in (params.get("paths") or []) if p]
@@ -2752,20 +2664,28 @@ class FormatActivity(PageDragFeedback, PageActivity):
                               if str(Path(p)).lower() not in handed)
                 self._src_box.clear_files()
             said = self.open_paths(many) if many else ""
+            # 清掉了几份是**这一下的结果**，要写在这一页上、一直跟到这一趟转完的那句话
+            # （首页跳过来之后不再摆这一页的返回值——那是回给模型的话，2026-09-28 铁律 12）
+            self._handoff_note = f"框里原先的 {dropped} 份文件已先拿出去。" if dropped else ""
             if dropped:
                 said = (f"框里原先的 {dropped} 份文件已先拿出去，这一趟只转刚交过来的这 "
                         f"{len(many)} 份。　{said}")
             if target:
                 wrong = self.choose_target(target, str(params.get("option") or ""))
                 if wrong:
+                    self._show_handoff_note()
                     return (f"{said}　{wrong}").strip()
             if params.get("run"):
                 why = self._convert_blocked(self._current_target())
                 if why:
+                    self._show_handoff_note()
                     return (f"{said}　没有开始转：{why}").strip()
                 # 同「从这一单的文件里选」那条：排到事件循环下一轮再开跑，别把壳层的切页卡在半路
-                QTimer.singleShot(0, self._on_confirm)
-                said = (f"{said}　已经开始转，进度写在下面的提示条里。").strip()
+                self._show_handoff_note(keep=True)
+                QTimer.singleShot(0, self._confirm_handed_over)
+                said = (f"{said}　已经开始转。").strip()
+            else:
+                self._show_handoff_note()
             return said
         if focus == "pick_order_file":
             # 接单页「导出订单/合同」跳过来（2026-09-20 用户拍板）：
@@ -2776,21 +2696,20 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
             ctx = self.order_context()
             if ctx.get("order_id") is None:
-                # 这一句和接单页那边说的是同一件事，但**指路不同**：那边人还在能填的地方，
-                # 这边得把他指回去（同本仓「措辞不同，指路必须一致」那条）
+                # 回给 AI 的这句带指路（模型要据此告诉人怎么锁定）；提示条上只写结果
                 said = ("已打开「整理」页，但还不知道是哪一单："
                         "回资源页点中那一行或那张卡片（或在检索栏「合同号」里填完整合同号），"
                         "进它的文件夹再点「导出订单/合同」。")
-                self._hint.setText(said)
+                self._hint.setText("还没有锁定合同号。")
                 return said
             if self._exec_dialogs:
                 # **要等这一页真的显示出来再弹**：apply_params 还在壳层切页那一串调用里，
                 # 当场 exec 会把导航卡在半路——调用方拿不到返回值（接单页那句提示条就写不出来），
                 # 而人看到的是一个浮在旧页面上的对话框。singleShot(0) 排到事件循环下一轮。
                 QTimer.singleShot(0, lambda: self._choose_order_file("any"))
-            said = (f"已打开「整理」页，正在列合同号「{ctx.get('order_no') or ''}」名下的文件"
+            # 回给 AI 的；提示条上不写——挑文件的窗紧接着就弹出来，窗关了之后「正在列…」
+            # 还挂着就是假话
+            return (f"已打开「整理」页，正在列合同号「{ctx.get('order_no') or ''}」名下的文件"
                     "（认的是库里的记录，不是某个目录；只在云上的会先取回本机）："
                     "选一份，再在「导出 Excel 的格式」里选出订单 / 合同 / 明细 / 对账单哪一种。")
-            self._hint.setText(said)
-            return said
         return "已打开「整理」页——手写 / 拍照 / 扫描的料单在这里识别、核对、存为本单料单。"

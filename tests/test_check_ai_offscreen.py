@@ -130,7 +130,9 @@ def test_run_box_check_falls_back_to_modules_and_says_why_first(monkeypatch, tmp
     page._on_box_checked([_box()], CheckReport(), "")             # noqa: SLF001
     hint = page._hint.text()                                       # noqa: SLF001
     assert hint.startswith(f"这一次没用 AI（{why}），按模块核对。"), hint
-    assert "按框比对是即时的" in hint
+    assert "这一次用的是" in hint, "后面接的是这一次读了哪几份（数据）"
+    # 2026-09-28 铁律 12：不再接「按框比对是即时的，不写进数据库（要留档请用…）」那句说明与下一步
+    assert "按框比对是即时的" not in hint and "导入文件到这一单" not in hint, hint
     assert "订单云文件夹" not in hint, "指去一颗已经不存在的键"
     page._clear_box_worker()                                       # noqa: SLF001
 
@@ -228,7 +230,9 @@ def test_ai_result_is_shown_with_its_own_heading_and_notes(monkeypatch, tmp_path
     # 2026-09-20 起这张表装的是**报告**（一条发现占好几行），不再是一行一条发现
     assert any(page._finding_at(r) == 0                         # noqa: SLF001
                for r in range(page._table.rowCount())), "那一条 AI 发现要在报告里"
-    assert "需人工核实" in page._hint.text()                    # noqa: SLF001
+    # 「AI 的意见需人工核实、数字由模块算」由 AI 那块的标题说（上面钉着「数字全部由模块算」），
+    # 提示条不再抄一遍（2026-09-28 铁律 12）；只留「不写进数据库」这个事实
+    assert page._hint.text() == "结果不写进数据库。", page._hint.text()   # noqa: SLF001
     assert page._summary.text() == "AI 核对 · 1 个框"           # noqa: SLF001
 
 
@@ -243,7 +247,9 @@ def test_failed_ai_step_is_said_plainly(monkeypatch, tmp_path) -> None:
                         error="模型是演示（mock）模式，AI 这一步没有真的看文件。")
     page._on_ai_checked([box], res, "")                        # noqa: SLF001
     assert page._hint.text().startswith("AI 这一步没成")         # noqa: SLF001
-    assert "下面的结果全是模块算的" in page._hint.text()         # noqa: SLF001
+    assert "mock" in page._hint.text(), "原因要说出来"           # noqa: SLF001
+    assert "按模块核对" in page._hint.text()                     # noqa: SLF001
+    assert "下面的" not in page._hint.text()                     # noqa: SLF001
     assert page._ai_title.text().startswith("AI 这一步没成")     # noqa: SLF001
 
 
@@ -253,6 +259,19 @@ def test_no_result_at_all_tells_the_dock_it_did_not_show(monkeypatch, tmp_path) 
     page = _page(monkeypatch, tmp_path)
     shown: list[bool] = []
     page.box_check_shown.connect(shown.append)
-    page._on_ai_checked(None, None, "AI 核对时出错了，请重试；若反复出现请联系管理员")  # noqa: SLF001
+    page._on_ai_checked(None, None, "AI 核对时出错了。")           # noqa: SLF001
     assert shown == [False]
     assert page._hint.text().startswith("AI 核对时出错了")       # noqa: SLF001
+
+
+def test_worker_failure_sentences_carry_no_next_step() -> None:
+    """三种线程出错时交回来的那句只说结果（2026-09-28 铁律 12：不接「请重试 / 联系管理员」）。"""
+    import inspect
+
+    from activity import check_activity as ca
+
+    for cls in (ca._RunCheckWorker, ca._BoxCheckWorker, ca._AiCheckWorker):   # noqa: SLF001
+        src = inspect.getsource(cls.run)
+        assert "出错了" in src, cls
+        for tail in ("请重试", "联系管理员", "稍后"):
+            assert tail not in src, (cls, tail)

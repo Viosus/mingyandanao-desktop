@@ -88,6 +88,8 @@ def test_each_file_is_a_row_whose_painted_close_is_hidden_until_hover(tmp_path) 
         assert close.text() == "", "叉是画出来的，按钮上不许有字（铁律 5）"
         assert close.objectName() == "checkDropRowClose"
         assert row.name in close.accessibleName(), "读屏名要说清拿掉的是哪一份"
+        # 铁律 12：只有图标的键，悬停就是它的名字本身（不接「：一句说明」）
+        assert close.toolTip() == close.accessibleName(), close.toolTip()
         assert close.isHidden(), "常态叉要藏着"
         row.enterEvent(QEnterEvent(QPointF(1, 1), QPointF(1, 1), QPointF(1, 1)))
         assert not close.isHidden(), "鼠标放上去叉要露出来"
@@ -124,14 +126,38 @@ def test_removing_the_last_file_behaves_like_clear_files(tmp_path) -> None:
 
     assert ok and "料单甲.csv" in said and "核对框 1" in said, said
     assert box.paths() == [] and box.rows() == []
-    assert box._state.text() == "空的"                                     # noqa: SLF001
-    assert not box._hint.isHidden(), "空了提示要回来"                        # noqa: SLF001
+    # 2026-09-28 铁律 12：空框只有名字和虚线框——状态行空着藏着，那句引导也不回来
+    assert box._state.text() == "" and box._state.isHidden()                # noqa: SLF001
+    assert box._hint.isHidden() and box._hint.text() == ""                  # noqa: SLF001
     assert box._list.isHidden()                                            # noqa: SLF001
     assert len(changed) == 1
     # 再拿一次：如实说没有，不发信号
     ok2, said2 = box.remove_path(a)
     assert not ok2 and said2 == "这个框里没有这份文件。"
     assert len(changed) == 1
+    box.deleteLater()
+    _app.processEvents()
+
+
+def test_an_empty_box_shows_only_its_name(tmp_path) -> None:
+    """2026-09-28 铁律 12：空框只有名字和虚线框。
+
+    原先那句「把料单、合同、任务单、图纸拖到这里 / 或者点一下这个框……」与状态行上的「空的」
+    都删了；调用方再传 `empty_hint=` 也不摆（形参留着只为老调用方不必改）；
+    `set_hint_visible` 只记开关，不再往框的悬停里塞那句话；标题的悬停不挂角色整句。
+    """
+    from PySide6.QtWidgets import QLabel
+
+    box = CheckDropBox("核对框 1", empty_hint="把文件拖到这里\n或者点一下这个框")
+    box.set_role("范本")
+    shown = [w.text() for w in box.findChildren(QLabel) if not w.isHidden() and w.text()]
+    assert shown == ["核对框 1 · 范本"], shown
+    assert box._title.toolTip() == ""                                      # noqa: SLF001
+    assert box.toolTip() == ""
+    box.set_hint_visible(False)
+    assert box.hint_visible() is False and box.toolTip() == "", box.toolTip()
+    box.set_hint_visible(True)
+    assert box.hint_visible() is True and box._hint.isHidden()              # noqa: SLF001
     box.deleteLater()
     _app.processEvents()
 

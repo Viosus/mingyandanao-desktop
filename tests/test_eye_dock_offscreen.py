@@ -494,10 +494,10 @@ def test_expanding_the_chat_column_while_it_is_docked_really_expands_it(mode_bef
 
 def test_the_docked_chat_never_clips_its_right_column() -> None:
     """眼睛那扇小窗缺省 400px 宽：人在里面点开功能栏，列**不许伸出页面**、发送键要整个在页面里
-    （2026-09-26 复核实见：列定死 240px，在小窗里右边被裁掉一截）。装不下就整列藏起来，
-    并在输入框下面那一行说一句为什么——不许第三种「露着、裁掉一截」。
+    （2026-09-26 复核实见：列定死 240px，在小窗里右边被裁掉一截）。装不下就整列藏起来
+    ——不许第三种「露着、裁掉一截」。藏起来时不写字（2026-09-28 铁律 12：原先那句
+    「太窄」的说明删了）。
     """
-    from activity.chat_activity import _NARROW_NOTE
     from bll.widgets.theme import T
 
     win = _win()
@@ -512,7 +512,7 @@ def test_the_docked_chat_never_clips_its_right_column() -> None:
     right = send.mapTo(chat, send.rect().bottomRight()).x()
     assert 0 < right < chat.width(), f"发送键被裁掉了：右边缘 {right}，页宽 {chat.width()}"
     if col.isHidden():
-        assert chat._hint.text() == _NARROW_NOTE, "列藏了却一个字不说"  # noqa: SLF001
+        assert chat._hint.text() == "", "列藏起来不写说明（铁律 12）"  # noqa: SLF001
     else:
         assert col.geometry().right() < chat.width(), f"列伸出页面了：{col.geometry()} 页宽 {chat.width()}"
         assert main.geometry().right() <= col.x(), "消息列压到列底下去了"
@@ -531,22 +531,23 @@ def test_asking_ai_from_a_table_goes_to_the_docked_chat() -> None:
 
 
 def test_the_how_to_sentence_follows_the_mode() -> None:
-    """「这几个框该怎么用」那句话跟着当前模式走。
+    """「这几个框该怎么用」那句话：两种模式下都不写（2026-09-28 铁律 12）。
 
-    浮层里是手动的，别处还照着老样子写「放下就自动核对」，人照着做却什么都不会发生。
+    原先换模式时换上「放下就自动核对」/「然后点「核对」」两句用法说明，都删了；
+    浮层借走、还回去，提示条上都不许冒出这两句。空框点「核对」只说结果。
     """
     win = _win()
     page = win._pages["check"]                               # noqa: SLF001
-    assert "自动核对" in page._hint.text()                    # noqa: SLF001
+    assert page._hint.text() == ""                           # noqa: SLF001
 
     win._dock.open_for("check", win._eye)                    # noqa: SLF001
-    assert "点「核对」" in page._hint.text()                   # noqa: SLF001
+    assert "点「核对」" not in page._hint.text()               # noqa: SLF001
     assert "自动核对" not in page._hint.text()                # noqa: SLF001
     win._dock._run_btn.click()          # 空框：这条路也不许说「自动」  # noqa: SLF001
     assert "自动核对" not in page._hint.text()                # noqa: SLF001
 
     win._dock.close_dock()                                   # noqa: SLF001
-    assert "自动核对" in page._hint.text()                    # noqa: SLF001
+    assert page._hint.text() == ""                           # noqa: SLF001
 
 
 def test_a_real_check_keeps_its_own_sentence() -> None:

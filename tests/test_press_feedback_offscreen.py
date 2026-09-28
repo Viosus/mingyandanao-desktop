@@ -241,7 +241,7 @@ def test_the_other_painted_buttons_paint_in_both_states() -> None:
     from ui.widgets.prompt_box import SendButton
     from ui.widgets.quick_action_card import QuickActionCard
 
-    for btn in (SendButton(), QuickActionCard("k", "导出合同", "一句说明", "contract"), PlayMark()):
+    for btn in (SendButton(), QuickActionCard("k", "导出合同", "contract"), PlayMark()):
         for down in (False, True):
             btn.setDown(down)
             assert pf.press_offset(btn) == (1 if down else 0)

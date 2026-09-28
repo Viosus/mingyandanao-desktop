@@ -88,7 +88,15 @@ def test_dxf_that_cad_cannot_open_says_why(page, monkeypatch, tmp_path) -> None:
     assert "没找到能打开这张图的程序" in extra
 
 
-def test_the_hint_for_a_dxf_row_no_longer_promises_moving_the_view(page) -> None:
-    # 只锁「不再承诺挪视野」这一件；那句话其余怎么写（写不写、写什么）归删提示那一份
-    said = page._locate_hint({"source_file": "D:/x/加工图.dxf"})     # noqa: SLF001
-    assert "视野" not in said
+def test_selecting_a_dxf_row_promises_nothing(page) -> None:
+    """只锁「不再承诺挪视野」这一件。2026-09-28 铁律 12 起选中一行根本不往提示条上写字
+    （`_locate_hint` 那一整套「双击这一行，我把……打开」删了），所以更谈不上承诺。"""
+    page._show_findings([{"severity": "warning", "rule_id": "drawing-ref",   # noqa: SLF001
+                          "message": "图号对不上", "where_text": "",
+                          "source_file": "D:/x/加工图.dxf"}])
+    page._hint.setText("")                                          # noqa: SLF001
+    at = next(r for r in range(page._table.rowCount())             # noqa: SLF001
+              if page._finding_at(r) == 0)                          # noqa: SLF001
+    page._table.selectRow(at)                                       # noqa: SLF001
+    assert page._hint.text() == "", page._hint.text()               # noqa: SLF001
+    assert not hasattr(page, "_locate_hint")

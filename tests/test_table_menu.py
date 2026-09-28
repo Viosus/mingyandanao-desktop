@@ -5,8 +5,9 @@
 右键还需要包括从列表中删除、全选、移动、问 ai 选项」。
 
 两条不能破的口径：
-- **查不到文件就置灰 + tooltip 写原因**，不给一个点了没反应的菜单项（铁律 3）。
-  归一词典、话术库这类条目本来就不属于任何文件，要说清是「没有」不是「找不到」。
+- **查不到文件就置灰**，不给一个点了没反应的菜单项（铁律 3）。2026-09-28 铁律 12 起灰着的菜单项
+  不在悬停里说为什么；归一词典、话术库这类条目本来就不属于任何文件，数据层
+  （`links.resolve_file` 的 `why_not`）仍要说清是「没有」不是「找不到」。
 - **删除必须确认**，且只删库里的记录，不动磁盘上的原始文件。
 """
 
@@ -300,7 +301,6 @@ def test_check_page_shows_chinese_and_keeps_the_id(win) -> None:
     rid = item.data(Qt.ItemDataRole.UserRole)
     assert rid and not any(c.isascii() and c.isalpha() for c in item.text()), \
         f"规则列还是英文：{item.text()}"
-    assert item.toolTip(), "规则没有一句话说明"
 
 
 # ---------------------------------------------------------------- 第 12 条 CAD
@@ -516,7 +516,7 @@ def test_a_month_header_is_not_a_card_for_the_menu() -> None:
     assert not model.item(0).is_card, "前提：第一行是月份组头"
     menu = menu_obj.build_menu(grid.visualRect(model.index(0, 0)).center())
     acts = {a.text(): a for a in menu.actions() if not a.isSeparator()}
-    assert not acts["打开"].isEnabled() and acts["打开"].toolTip() == "先选中一张卡片"
+    assert not acts["打开"].isEnabled() and "先选中" not in acts["打开"].toolTip()
     assert not acts["复制这一格"].isEnabled()
     assert grid.selected_rows() == [], "点组头不替人选中什么"
     assert not grid.currentIndex().isValid(), "也不把当前项挪到组头上（当前项就是当前单）"
@@ -551,18 +551,18 @@ def test_card_copy_cell_is_the_item_under_the_pointer() -> None:
     assert menu.actions()[2].text() == "复制「LS260900001」", "别处缺省复制合同号"
 
 
-def test_open_item_says_why_when_it_cannot_open() -> None:
-    """指在空白处弹菜单（菜单键）时：没选中就说先选一张，选了好几张就说一次只能开一张——
-    不给一个点了没反应的菜单项（铁律 3）。"""
+def test_open_item_greys_out_when_it_cannot_open() -> None:
+    """指在空白处弹菜单（菜单键）时：没选中、选了好几张，「打开」都灰着——不给一个点了没反应的
+    菜单项（铁律 3）；灰着不说为什么（2026-09-28 铁律 12，原先悬停里那两句「先选一张」「只能打开一张」删了）。"""
     calls: list = []
     _table, _tmenu, grid, cmenu, _rows = _pair("order", calls)
     blank = QPoint(grid.viewport().width() - 3, grid.viewport().height() - 3)
     assert grid.item_at(blank) is None
     first = cmenu.build_menu(blank).actions()[0]
-    assert first.text() == "打开" and not first.isEnabled() and first.toolTip() == "先选中一张卡片"
+    assert first.text() == "打开" and not first.isEnabled() and "先选中" not in first.toolTip()
     grid.selectAll()
     first = cmenu.build_menu(blank).actions()[0]
-    assert not first.isEnabled() and "只能打开一张" in first.toolTip()
+    assert not first.isEnabled() and "只能打开一张" not in first.toolTip()
 
 
 def test_every_card_grid_has_a_row_menu(win) -> None:

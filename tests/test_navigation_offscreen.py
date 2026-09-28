@@ -207,11 +207,11 @@ def test_hint_bar_alt_action() -> None:
 
 
 def test_pages_show_actionable_hint_when_empty(tmp_path, monkeypatch) -> None:
-    """空库时核对页给的是**可点的**提示，不再是死文案。
+    """空库时两页都不弹提示条（2026-09-28 铁律 12 起核对页也不弹）。
 
     2026-09-08 用户第 2 条：**接单页不再有这条提示**——「库里还没有单据，点导入资料…」
     每次刷新都念一遍，而「导入资料」本来就是常驻按钮，劝一遍没有新信息。空表自己会说话。
-    核对页那条留着：它说的是「核对没跑」而不是「数据是空的」，点一下能直接跑。
+    核对页那条原先留着（「核对没跑」+ 一颗指路键），2026-09-28 铁律 12 连同指路键一起删了。
     """
     from bll.store import db as db_mod
 
@@ -230,7 +230,8 @@ def test_pages_show_actionable_hint_when_empty(tmp_path, monkeypatch) -> None:
 
     check = CheckActivity()
     check.refresh()
-    assert not check._bar.isHidden()           # noqa: SLF001
+    # 2026-09-28 铁律 12：空库那条提示条与「去资源页导入」指路键删了，核对页空着就空着
+    assert check._bar.isHidden() and check._hint.text() == ""  # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 明言AI 栏（原「对话常驻」）

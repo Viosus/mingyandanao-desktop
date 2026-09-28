@@ -31,7 +31,8 @@
 - **上面那截不动、只有网格滚**：得到是整页一起滚，这里不照抄——网格外面再套一层滚动区，
   网格就被撑成全部卡片那么高，「只画看得见的那几张」（上千单也不卡）整个失效。
 - **列不出不等于没有**：打不开库时网格正中写「列不出订单：打不开数据库——原因」，角标不写数；
-  还没列过（刚建好、没进过首页）什么都不写；真列出来一个都没有时写一句中性的指路。
+  还没列过（刚建好、没进过首页）什么都不写；真列出来一个都没有时只写事实「没有订单文件夹」
+  （2026-09-28 铁律 12：空状态只说事实，不指路）。
 - 拖到网格上的文件照样挂进会话框（网格自己不收拖放，交给页面）；导入去资源页。
 - **「大图标 / 详细信息」是首页自己的一格**（2026-09-28 用户「主页的订单文件夹逻辑应该是默认以框的
   形式排列而非条的形式」）：记在 ui.yaml `home.folder_view`（缺省 cards，`home_actions.HOME_DEFAULT`）。
@@ -40,10 +41,11 @@
   卡片复制出来的那八格，表头就是资源页那张表的表头）、右键是同一份订单菜单——判据仍只在资源页一处，
   首页不另查、不另算。
 
-「待办事项」那一条（2026-09-27 第二轮 S5 #5，`ui/widgets/todo_bar.py`）：摆在那行提示与「订单文件夹」
+「待办事项」那一条（2026-09-27 第二轮 S5 #5，`ui/widgets/todo_bar.py`）：摆在那一行结果与「订单文件夹」
 之间。**数据不是首页的**：壳层把 `activity/todo_feed.py` 的那份交过来（`bind_todo_feed`），这里只接线、
 按它手里的摆、把人做的事（点一条、勾一条、记一条、删一条）交回给它。单独建时零 IO，条上只写「没有待办」。
-- 点一条：带 `target` 的去那一页（`navigate_handler`，壳层回的那句中文写在 `_note`）；没有去处、能勾的
+- 点一条：带 `target` 的去那一页（`navigate_handler`；壳层回的那句是目标页给 AI 的话，2026-09-28 起
+  不写到首页的 `_note` 上——铁律 12）；没有去处、能勾的
   就当勾了一下；「卡住」那种没有「做完」一说，点了什么都不做（`TodoItem.can_toggle`）。
 - 勾 / 记 / 删都交给数据那边（`set_manual_done` / `set_meeting_done` / `add_manual` / `remove_manual`），
   完了照它现在手里的重摆一遍——它自己也会发 `changed`，多摆一次只是几行内存里的东西。
@@ -81,14 +83,16 @@ from ui.widgets.line_icons import IconButton
 from ui.widgets.prompt_box import PromptBox
 from ui.widgets.quick_action_card import QuickActionCard, QuickActionRow
 from ui.widgets.table_menu import install_card_menu, install_row_menu
+from ui.widgets.tips import data_tip
 from ui.widgets.todo_bar import TodoBar
 
 _log = logging.getLogger(__name__)
 
-#: 首页单独建（壳层没交资源页那份数据过来）时网格正中那句话
-UNBOUND_TEXT = "订单文件夹在「资源」页里列着；首页这一块还没接上那边的数据，先去资源页看。"
-#: 真列出来一个都没有（不是列不出）时那句中性的指路
-EMPTY_TEXT = "订单文件夹会列在这里：到「资源」页导入资料或新建一单。"
+#: 首页单独建（壳层没交资源页那份数据过来）时网格正中那句话：只说事实（铁律 12，不指路）
+UNBOUND_TEXT = "订单文件夹没有接上"
+#: 真列出来一个都没有（不是列不出）时那句话：空状态只说事实（铁律 12）。
+#: 名字不叫 EMPTY_*（护栏按名字认「空状态引导」）
+NONE_TEXT = "没有订单文件夹"
 #: 打不开库时网格正中那句话（列不出不等于没有）
 GATE_TEXT = "列不出订单：打不开数据库——{why}"
 
@@ -108,7 +112,7 @@ class _NoteLabel(QLabel):
 
     def set_full_text(self, text: str) -> None:
         self._full = str(text or "")
-        self.setToolTip(self._full)
+        data_tip(self, self._full)          # 截短那一句的全文：数据，不是说明
         self.updateGeometry()
         self._fit()
 
@@ -163,6 +167,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         #: 已注册的页面 key（壳层注入）；卡片按它决定显示哪几张
         self.available_pages: tuple = ()
         self._pick_note = ""
+        #: 这一趟（点卡片）有没有真的跳页：跳了，回来的那一句就是目标页给 AI 的话，不写到首页上
+        self._navigated = False
         #: 资源页交过来的订单文件夹（`FolderFeed`）；单独建时为 None
         self._feed = None
         #: 至少列过一次了没有（没列过就什么都不说——没查过的事不下结论）
@@ -236,14 +242,15 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._filter_note = _NoteLabel("homeFilterNote")
         self._filter_note.hide()
         head.addWidget(self._filter_note)
-        # 「清除」2026-09-26 起是一枚叉的图标键（objectName 照旧叫 homeClearFilter），读屏名仍是「清除」
-        self._clear_btn = IconButton("close", "清除：清掉资源页上的筛选条件，列出全部订单文件夹", label="清除")
+        # 「清除」2026-09-26 起是一枚叉的图标键（objectName 照旧叫 homeClearFilter）；
+        # 悬停与读屏名就是「清除」（2026-09-28 铁律 12：只写名字）
+        self._clear_btn = IconButton("close", "清除")
         self._clear_btn.setObjectName("homeClearFilter")
         self._clear_btn.clicked.connect(self._on_clear_filters)
         self._clear_btn.hide()
         head.addWidget(self._clear_btn)
         head.addStretch()
-        self._filter_btn = IconButton("filter", "筛选：去资源页设条件")
+        self._filter_btn = IconButton("filter", "筛选")
         self._filter_btn.clicked.connect(self._on_filter_clicked)
         head.addWidget(self._filter_btn)
         self._sort_btn = IconButton("sort", "排序")
@@ -280,8 +287,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         """按配置与已注册的页面重摆卡片（壳层把页面都建好之后调一次）。"""
         cards = []
         for action in registry(self.available_pages):
-            card = QuickActionCard(action.key, action.title, action.subtitle, action.icon,
-                                   tooltip=action.tooltip)
+            card = QuickActionCard(action.key, action.title, action.icon)
             card.clicked.connect(lambda _=False, k=action.key: self.run_quick_action(k))
             cards.append(card)
         self._qa_row.set_cards(cards)
@@ -291,10 +297,14 @@ class HomeActivity(PageDragFeedback, PageActivity):
         return [c.key for c in self._qa_row.cards]
 
     def run_quick_action(self, key: str) -> str:
+        """点一张卡。返回那一句（给 AI 与用例）；**跳了页就不写到首页上**：那一句是目标页回给
+        模型的话（`apply_params`），人已经站在那一页上了（2026-09-28 铁律 12：送给模型的字
+        不许再写到页面上）。没跳成（没挑单、没选图纸……）才是首页自己的结果，写在下面。"""
         for action in registry(self.available_pages):
             if action.key == key:
+                self._navigated = False
                 said = str(action.run(self) or "")
-                self._say(said)
+                self._say("" if self._navigated else said)
                 return said
         said = f"「你还可以」里没有这一项（{key}）。"
         self._say(said)
@@ -455,7 +465,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             _log.exception("首页刷新订单文件夹失败")
             self._listed = True
             self._sync_from_feed()
-            said = "列不出订单：刷新时出了错，稍后点刷新再试。"
+            said = "列不出订单：刷新时出了错。"
             self._grid.set_empty_text(said)
             self._say(said)
             return
@@ -485,7 +495,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._sync_from_feed()
 
     def _sync_from_feed(self) -> None:
-        """角标、「当前单」、筛选那一句、排序的提示与网格正中那句话，全照 `feed.state()` 摆。"""
+        """角标、「当前单」、筛选那一句与网格正中那句话，全照 `feed.state()` 摆。"""
         if self._feed is None:
             return
         st = self._feed_state()
@@ -502,8 +512,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._filter_note.set_full_text(flt)
         self._filter_note.setVisible(bool(flt))
         self._clear_btn.setVisible(bool(flt))
-        label = self._sort_label()
-        self._sort_btn.setToolTip(f"排序：{label}" if label else "排序")
+        # 排序键的悬停只写名字「排序」（铁律 12）：现在按哪种排，菜单里打着勾
         # 视图不跟 feed 走（首页自己的一格），选中也不跟当前单挪（选中只是样子，见文件头）
 
         if why:
@@ -511,9 +520,9 @@ class HomeActivity(PageDragFeedback, PageActivity):
         elif not self._listed:
             text = ""                      # 还没列过：没查过的事不下结论
         elif flt:
-            text = f"按现在的筛选列出来 0 个订单文件夹（{flt}）。点上面的「清除」图标看全部。"
+            text = f"按现在的筛选列出来 0 个订单文件夹（{flt}）。"
         else:
-            text = EMPTY_TEXT
+            text = NONE_TEXT
         self._grid.set_empty_text(text)
 
         # 库挡住了、网格里却还摆着上一回的卡片：说一句，别让人把旧的当成刚列出来的
@@ -533,19 +542,6 @@ class HomeActivity(PageDragFeedback, PageActivity):
                 self._say("")              # 只收回自己说的那句，别的话不动
             self._said_gate = ""
 
-    def _sort_label(self) -> str:
-        feed = self._feed
-        if feed is None:
-            return ""
-        try:
-            current = feed.current_sort()
-            for key, label in feed.sort_choices() or ():
-                if key == current:
-                    return str(label)
-        except Exception:  # noqa: BLE001
-            _log.exception("首页取排序方式失败")
-        return ""
-
     def _on_refresh_clicked(self, *_args) -> None:
         if self._feed is None:
             self._say(UNBOUND_TEXT)
@@ -560,7 +556,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             feed.clear_filters()
         except Exception:  # noqa: BLE001
             _log.exception("首页清除筛选失败")
-            self._say("清除筛选时出了错，到资源页的筛选栏里清。")
+            self._say("清除筛选时出了错。")
             return
         self._sync_from_feed()
         # 清筛选会让资源页整页重列，重列时可能自动补了临时号：补号要如实报（2026-09-11），
@@ -587,9 +583,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
                 _log.exception("首页取排序方式失败")
                 choices = []
         if not choices:
-            why = "订单文件夹还没接上资源页，排不了序" if feed is None \
-                else "列不出排序方式，到资源页排"
-            menu.addAction(why).setEnabled(False)
+            # 没得排就灰着一项事实，不指路（铁律 12）
+            menu.addAction("没有可选的排序").setEnabled(False)
             return menu
         for key, label in choices:
             act = menu.addAction(label)
@@ -614,7 +609,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             feed.set_sort(key)
         except Exception:  # noqa: BLE001
             _log.exception("首页换排序失败")
-            self._say("换排序时出了错，稍后再试。")
+            self._say("换排序时出了错。")
             return
         self._sync_from_feed()
 
@@ -656,7 +651,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             note = str(feed.note() or "")
         except Exception:  # noqa: BLE001 - 槽里抛出去 = 点了没反应；原因进日志
             _log.exception("首页取待办失败")
-            items, note = [], "待办列不出来，稍后再试。"
+            items, note = [], "待办列不出来。"
         self._todo_bar.set_items(items, note)
 
     def _on_todo_activated(self, item) -> None:
@@ -670,9 +665,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
                 _log.warning("待办的去处认不出：%r", target)
                 self._say("这条待办没有能去的页面。")
                 return
-            said = self.go(str(page), dict(params or {}))
-            if said:
-                self._say(said)
+            # 去那一页；壳层回的那一句是给 AI 的（目标页的 apply_params），不写到首页上（铁律 12）
+            self.go(str(page), dict(params or {}))
             return
         can_toggle = getattr(item, "can_toggle", None)
         if callable(can_toggle) and can_toggle():
@@ -696,7 +690,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
                 return
         except Exception:  # noqa: BLE001
             _log.exception("首页记待办的勾失败")
-            self._say("这条待办的勾没记住，稍后再试。")
+            self._say("这条待办的勾没记住。")
             self._reload_todos()          # 勾选框放回真实状态，别让人以为记上了
             return
         self._reload_todos()
@@ -710,7 +704,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             feed.add_manual(title)
         except Exception:  # noqa: BLE001
             _log.exception("首页记待办失败")
-            self._say("这条待办没记下，稍后再试。")
+            self._say("这条待办没记下。")
             return
         self._reload_todos()
 
@@ -722,7 +716,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             feed.remove_manual(key)
         except Exception:  # noqa: BLE001
             _log.exception("首页删待办失败")
-            self._say("这条待办没删掉，稍后再试。")
+            self._say("这条待办没删掉。")
             return
         self._reload_todos()
 
@@ -842,7 +836,9 @@ class HomeActivity(PageDragFeedback, PageActivity):
     # ---- 卡片 handler 要用的几样（见 home_actions） ----
 
     def go(self, page_key: str, params: dict | None = None) -> str:  # type: ignore[override]
-        """跳页并拿回一句中文结果；壳层没注入时退回发信号（离屏单页测试）。"""
+        """跳页并拿回一句中文结果（那是目标页回给 AI 的话，首页不把它写到自己的结果行上）；
+        壳层没注入时退回发信号（离屏单页测试）。"""
+        self._navigated = True
         handler = self.navigate_handler
         if callable(handler):
             return str(handler(page_key, params) or "")
@@ -881,8 +877,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             return None
         from ui.widgets.order_picker_dialog import OrderPickerDialog
 
-        dlg = OrderPickerDialog(orders, self, title=f"{what} · 挑一单",
-                                confirm_text=what, why="还没有当前单，挑一单来做：")
+        dlg = OrderPickerDialog(orders, self, title=f"{what} · 挑一单", confirm_text=what)
         if not dlg.exec():
             self._pick_note = f"没有选订单，{what}没有做。"
             return None
@@ -934,7 +929,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
     def on_files_dropped(self, paths: list[str]) -> None:
         """拖到首页上的文件：挂进会话框交给明言AI（**不导入**——导入去资源页）。"""
         self._prompt.add_paths(paths)
-        self._say(f"已附上 {len(paths)} 份文件，写一句要明言AI 做什么，再点发送。")
+        self._say(f"已附上 {len(paths)} 份文件。")
 
     def apply_params(self, params: dict) -> str:
         opened = f"已打开首页{self._list_sentence()}。"

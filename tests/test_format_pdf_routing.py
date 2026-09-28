@@ -76,8 +76,10 @@ def test_text_pdf_never_goes_to_vision_recognition(monkeypatch, tmp_path) -> Non
     page.wait_workers()
 
     assert not seen.get("calls"), "文字版 PDF 不许打视觉模型：它的字读得出来"
-    assert "识别" not in said.replace("不用识别", "")
-    assert "文字版 PDF" in said and "转 Excel" in said
+    assert "识别" not in said
+    # 只说结果（判成了什么、收进了框），不接「选「转 Excel」…」的下一步（2026-09-28 铁律 12）
+    assert "文字版 PDF" in said and "已收进" in said, said
+    assert "转 Excel" not in said, said
     assert page._convert_blocked("xlsx") == ""            # noqa: SLF001 - 立刻就能转
     assert page._convert_blocked("text") == ""            # noqa: SLF001
     # 转 DXF 要如实拦住，并说清能转的是哪几种
@@ -99,7 +101,8 @@ def test_scanned_pdf_waits_for_you_to_ask(monkeypatch, tmp_path) -> None:
     said = page.open_path(str(_s(SCAN_PDF)))
     page.wait_workers()
     assert not seen.get("calls"), "落框不该自动去打模型"
-    assert "扫描件 PDF" in said and "按料单识别" in said
+    assert "扫描件 PDF" in said and "已收进" in said, said
+    assert "按料单识别" not in said, "那颗按钮自己摆在那儿，结果那句不接「点那颗…」"
     # 用 isHidden 不用 isVisible：页面没 show 时子控件的 isVisible 一律 False
     assert not page._recognize_btn.isHidden()              # noqa: SLF001 - 识别改成显式入口
     # 别的转换立刻可用，不再被识别挡住

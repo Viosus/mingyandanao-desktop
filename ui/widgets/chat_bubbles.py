@@ -156,6 +156,20 @@ class ToolStrip(QFrame):
         "read_file": "读文件内容",
         "convert_file": "转格式",
         "check_files": "拿文件互相核对",
+        # 2026-09-28：确认卡上不再摆工具说明（铁律 12），标题就是这一格——缺了就只剩英文码
+        # （铁律 2 / 6）。`tests/test_chat_ui_offscreen.py` 盯着 TOOLS 里每一个都得有中文名
+        "db_status": "查连的是哪个库",
+        "create_order": "新建合同号",
+        "get_order": "查一单",
+        "set_doc_no": "填单据号",
+        "assign_to_order": "归到合同号",
+        "add_chat_note": "记一条沟通记录",
+        "order_export_readiness": "出单前查缺项",
+        "get_customer_info": "查客户资料",
+        "get_customer_finance": "查客户回款与欠款",
+        "get_receivables": "查全厂应收",
+        "update_customer_info": "改客户资料",
+        "sync_crm": "同步综合管理系统",
     }
 
     def __init__(self, name: str, arguments: str, parent: QWidget | None = None) -> None:
@@ -254,7 +268,7 @@ class ConfirmCard(QFrame):
             desc.setProperty("class", "confirmDesc")
             layout.addWidget(desc)
 
-        cap = QLabel("将写入的内容（原值）")
+        cap = QLabel("将写入的内容")
         cap.setProperty("class", "confirmCaption")
         layout.addWidget(cap)
         args = body_label(arguments)
@@ -388,11 +402,14 @@ class SuggestChip(QPushButton):
 
 
 class EmptyHint(QWidget):
-    """空对话时的引导（2026-09-24 照抄得到2：一句问候 + 几颗可点的示例问题）。
+    """空对话时的样子（2026-09-24 照抄得到2：一句问候 + 几颗可点的示例问题）。
 
     得到2 右半边 AI 栏空着时是「Hi, 来和小步聊聊」加两颗浅灰圆角的示例问题，点一颗就问那一句。
-    我们一样：问候、四颗示例 chip（点了发出去，`picked`），再一句说清查数与改数的规矩。
+    我们一样：问候、四颗示例 chip（点了发出去，`picked`）。
     AI 栏再窄，问候与示例问题都跟着折行，不被裁掉（复核 #25，见 `SuggestChip`）。
+
+    2026-09-28 铁律 12（界面上不写提示）：问候留着；chip 的悬停「点一下就问这一句」与底下那句
+    「查库里的数据我一定先调工具……我留在右边」删了。
     """
 
     #: 点了哪一颗示例问题
@@ -414,18 +431,9 @@ class EmptyHint(QWidget):
         for line in EXAMPLE_QUESTIONS:
             chip = SuggestChip(line)
             chip.setObjectName("suggestChip")
-            chip.setToolTip("点一下就问这一句")
             chip.clicked.connect(lambda _=False, t=line: self.picked.emit(t))
             self.chips.append(chip)
             layout.addWidget(chip, alignment=Qt.AlignmentFlag.AlignLeft)
-        # 2026-09-24 对抗式复核 #44：原先写「点左边的导航或直接吩咐我：页面在左边打开，我留在右边」，
-        # 而在占满工作区的明言AI 页上点侧栏导航，AI 栏是跟着收起的（CLAUDE.md「人从明言AI 页点去别处
-        # AI 栏跟着收」）——空对话最常出现的正是那一页。只留真话：**吩咐我**开页面时我才留在右边。
-        tail = QLabel("查库里的数据我一定先调工具再回答；要改数据会先弹卡片给你过目。"
-                      "直接吩咐我开哪一页：页面在左边打开，我留在右边。")
-        tail.setProperty("class", "emptyTail")
-        tail.setWordWrap(True)
-        layout.addWidget(tail)
         wire_button_cursors(self)
 
 

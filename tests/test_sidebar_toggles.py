@@ -350,10 +350,9 @@ def test_at_the_narrowest_panel_the_column_gives_way_and_says_so(win) -> None:
     """AI 栏拉到最窄 320px、人开着对话历史：列**不许伸出页面**，发送键要整个在页面里。
 
     320 减去消息列的最小宽（输入框那一排 204px）只剩 116px，连一行标题都放不下，
-    所以列整个藏起来——而人明明点开了历史，输入框下面那一行得说一句为什么（不许静默裁掉）。
+    所以列整个藏起来（不许露着裁掉一截）。2026-09-28 铁律 12：藏起来不再写「太窄」那句说明，
+    输入框下面那一行空着。
     """
-    from activity.chat_activity import _NARROW_NOTE
-
     chat = _chat_in_panel_at(win, 320)
     chat.toggle_history()
     _app.processEvents()
@@ -363,14 +362,13 @@ def test_at_the_narrowest_panel_the_column_gives_way_and_says_so(win) -> None:
         f"列伸出页面了：col={col.geometry()} 页宽 {chat.width()}"
     assert main.geometry().right() < chat.width(), f"消息列伸出页面了：{main.geometry()}"
     assert 0 < _send_btn_right(chat) < chat.width(), f"发送键被裁掉了：右边缘 {_send_btn_right(chat)}"
-    assert chat._hint.text() == _NARROW_NOTE, f"列藏了却一个字不说：{chat._hint.text()!r}"  # noqa: SLF001
+    assert col.isHidden() and chat._hint.text() == "", \
+        f"列该藏起来且不写说明：hidden={col.isHidden()} hint={chat._hint.text()!r}"  # noqa: SLF001
 
 
 def test_in_a_400px_panel_both_parts_fit_or_the_column_says_why(win) -> None:
     """400px（眼睛小窗的缺省宽）里开着历史 + 功能栏：两样都装在列里、列装在页面里，
-    要么列藏起来并说一句。**不许第三种**：列露着、右边被裁掉一截。"""
-    from activity.chat_activity import _NARROW_NOTE
-
+    要么列藏起来（2026-09-28 铁律 12 起不写说明）。**不许第三种**：列露着、右边被裁掉一截。"""
     chat = _chat_in_panel_at(win, 400)
     chat.toggle_history()
     chat._toggle_side_panel()                                  # noqa: SLF001
@@ -379,7 +377,7 @@ def test_in_a_400px_panel_both_parts_fit_or_the_column_says_why(win) -> None:
     hist, panel = chat._sidebar, chat._side_panel              # noqa: SLF001
     assert 0 < _send_btn_right(chat) < chat.width(), f"发送键被裁掉了：右边缘 {_send_btn_right(chat)}"
     if col.isHidden():
-        assert chat._hint.text() == _NARROW_NOTE, "列藏了却一个字不说"   # noqa: SLF001
+        assert chat._hint.text() == "", "列藏起来不写说明（铁律 12）"   # noqa: SLF001
         return
     assert col.geometry().right() < chat.width(), f"列伸出页面了：{col.geometry()} 页宽 {chat.width()}"
     assert main.geometry().right() <= col.x(), "消息列压到列底下去了"
@@ -404,26 +402,26 @@ def test_a_wide_panel_keeps_the_column_at_panel_width(win) -> None:
 
 
 def test_the_column_comes_back_when_the_panel_widens_and_only_its_own_note_is_cleared(win) -> None:
-    """窄的时候藏起来的列，栏一拉宽就自己回来、那句「太窄」也清掉；
-    那一行里别人写的话（「打不开数据库」这类）**不动**——清的只能是自己写的那句。"""
-    from activity.chat_activity import _NARROW_NOTE
-
+    """窄的时候藏起来的列，栏一拉宽就自己回来；
+    那一行里别人写的话（「打不开数据库」这类）**不动**——藏列、回列都不许碰它。
+    （2026-09-28 铁律 12：藏列时原先写的那句「太窄」删了，藏列不再写任何字。）"""
     chat = _chat_in_panel_at(win, 320)
     chat.toggle_history()
     _app.processEvents()
     main, col = _root_children(chat)
-    assert col.isHidden() and chat._hint.text() == _NARROW_NOTE  # noqa: SLF001
+    assert col.isHidden() and chat._hint.text() == ""        # noqa: SLF001
 
     _chat_in_panel_at(win, 900)
     assert col.isVisible(), "栏拉宽了，人开着的历史没回来"
-    assert chat._hint.text() == "", "列回来了，「太窄」那句还挂着"  # noqa: SLF001
+    assert chat._hint.text() == "", "列回来了，那一行不该冒出字来"  # noqa: SLF001
 
     chat._hint.setText("打不开数据库，没改成：测试用")              # noqa: SLF001
     _chat_in_panel_at(win, 320)
-    assert col.isHidden() and chat._hint.text() == _NARROW_NOTE, "藏列的时候该说太窄"  # noqa: SLF001
+    assert col.isHidden() and chat._hint.text() == "打不开数据库，没改成：测试用", \
+        "藏列不许盖掉别人写的话"                                   # noqa: SLF001
     _chat_in_panel_at(win, 900)
-    assert col.isVisible() and chat._hint.text() == "", "宽回去只清自己那句"  # noqa: SLF001
-    chat._hint.setText("打不开数据库，没改成：测试用")              # noqa: SLF001
+    assert col.isVisible() and chat._hint.text() == "打不开数据库，没改成：测试用", \
+        "宽回去不许清掉别人写的话"                                 # noqa: SLF001
     win.resize(win.width() + 40, 900)                          # 宽着再动一下：不是自己写的一个字不动
     _app.processEvents()
     assert chat._hint.text() == "打不开数据库，没改成：测试用"        # noqa: SLF001
@@ -450,17 +448,16 @@ def test_side_panel_can_be_summoned_by_hand(win) -> None:
 
     # 拖窗口不许把它弹回去：人的选择（panel 没被 hide）必须留着。窗口缩到 1200 时对话只剩 364px，
     # 右栏够不够放由 `_sync_right_col` 按消息列的最小宽度算——Qt6 上正好剩 160px 放得下，
-    # Qt5（Win7 版）报的最小宽度大 18px 就放不下：那时右栏整个藏起并在提示条说一句，
-    # 也是对的（2026-09-26 复核：静默裁掉才是错），两种都接受；窗口拉回来右栏要回来
+    # Qt5（Win7 版）报的最小宽度大 18px 就放不下：那时整列藏起来（2026-09-28 铁律 12 起不写说明），
+    # 也是对的（2026-09-26 复核：露着裁掉一截才是错），两种都接受；窗口拉回来右栏要回来
     win.resize(1200, 900)
     _app.processEvents()
     assert not panel.isHidden(), "缩窗口不许替人把功能栏关掉"
-    from activity.chat_activity import _NARROW_NOTE as narrow
-    assert panel.isVisible() or chat._hint.text() == narrow, "放不下就得说一句，不许静默裁"  # noqa: SLF001
+    assert panel.isVisible() or chat._right_col.isHidden(), "放不下就整列藏起来，不许露着裁掉"  # noqa: SLF001
     win.resize(1440, 900)
     _app.processEvents()
     assert panel.isVisible(), "窗口拉宽了右栏要回来"
-    assert chat._hint.text() != narrow          # noqa: SLF001 - 那句只在放不下时说
+    assert chat._hint.text() == ""              # noqa: SLF001 - 藏列、回列都不写字
 
     chat._toggle_side_panel()                  # noqa: SLF001
     assert panel.isHidden()

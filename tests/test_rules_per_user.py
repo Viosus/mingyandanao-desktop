@@ -217,7 +217,7 @@ def test_an_exported_file_can_be_imported_back(tmp_path) -> None:
 # ---------------------------------------------------------------- 窗上的那几句话
 
 @pytest.mark.parametrize("owner_kw, want", [
-    ({"username": "zhangsan"}, "存进公司库"),
+    ({"username": "zhangsan"}, "存在本机与公司库"),
     ({"standalone": True}, "只存在本机"),
     ({"why_not": "令牌过期了"}, "只存在本机"),
 ])
@@ -234,6 +234,88 @@ def test_the_dialog_says_whose_rules_these_are(owner_kw, want, monkeypatch) -> N
     monkeypatch.setattr(RulesDialog, "_with_conn", lambda self, fn: fn(None))
     dlg = RulesDialog()
     assert want in dlg._owner_line()                  # noqa: SLF001
+
+
+class _BrokenConn:
+    """一碰就抛的连接：`fetch` 那一句 SELECT 撞上什么错，由构造时给的那句话决定。"""
+
+    def __init__(self, err: str) -> None:
+        self._err = err
+
+    def execute(self, *_a, **_k):
+        raise RuntimeError(self._err)
+
+
+def _open_dialog(monkeypatch, owner_kw: dict, conn=None):
+    from PySide6.QtWidgets import QApplication
+
+    import bll.formats.rules_store as store
+    from ui.widgets.rules_dialog import RulesDialog
+
+    _app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(store, "current_owner", lambda: store.Owner(**owner_kw))
+    monkeypatch.setattr(RulesDialog, "_with_conn", lambda self, fn: fn(conn))
+    return RulesDialog()
+
+
+def test_the_missing_table_is_said_once_and_without_a_next_step(monkeypatch) -> None:
+    """表还没建（共库上至今如此）：窗一打开那一行只说一遍事实，不接「请管理员照…」（2026-09-28 复核）。
+
+    原先拉取那句话原样接在后面：「……公司库上那张表还没建好，暂时只存在这台机器上。　公司库里还没有
+    存规则的那张表（erpf_doc_rules），所以规则现在只存在这台机器上。请管理员照《装机与部署》……」
+    ——同一件事说两遍，人什么都没点，窗上就挂着一句给管理员的指路。
+    """
+    dlg = _open_dialog(monkeypatch, {"username": "zhangsan"},
+                       _BrokenConn("no such table: doc_rules"))
+    line = dlg._where.text()                                              # noqa: SLF001
+    assert "还没建好" in line, line
+    assert line.count("只存在这台机器上") == 1, line
+    assert "请管理员" not in line and "装机与部署" not in line, line
+
+
+def test_a_failed_pull_keeps_the_fact_and_drops_the_retry_tail(monkeypatch) -> None:
+    dlg = _open_dialog(monkeypatch, {"username": "zhangsan"}, _BrokenConn("连接被重置"))
+    line = dlg._where.text()                                              # noqa: SLF001
+    assert "从公司库读规则没成，这一次只看本机那一份。" in line, line
+    assert "稍后再" not in line and "试试" not in line, line
+
+
+def test_the_standalone_line_does_not_repeat_itself(monkeypatch) -> None:
+    """名字里已经写着「没有登录公司账号」，后面不再说一遍。"""
+    dlg = _open_dialog(monkeypatch, {"standalone": True})
+    line = dlg._owner_line()                                              # noqa: SLF001
+    assert line.count("没有登录公司账号") == 1 and "只存在本机" in line, line
+
+
+def test_only_the_facts_of_the_store_messages_reach_the_window() -> None:
+    """`rules_store` 那边的话带着「下一步怎么做」的尾巴（那份文件不归这扇窗改），
+    窗上只摆事实那几截；**留下来的字一个都不改**。"""
+    from ui.widgets.rules_dialog import _facts_only
+
+    cases = {
+        "公司库里还没有你的规则，先用本机这一份；在这儿改完保存就会存上去。":
+            "公司库里还没有你的规则，先用本机这一份。",
+        "从公司库读规则没成，这一次只看本机那一份；稍后再点「与公司库同步」试试。":
+            "从公司库读规则没成，这一次只看本机那一份。",
+        "已存在这台机器上，但没能存进公司库：那张表还没建（erpf_doc_rules）。"
+        "换一台机器登录就看不到这次的改动。请管理员照《装机与部署》里「公司库上要建的可选表」"
+        "那一节做（要建表并且授权，缺一不可）。":
+            "已存在这台机器上，但没能存进公司库：那张表还没建（erpf_doc_rules）。"
+            "换一台机器登录就看不到这次的改动。",
+        "这台机器没有登录公司账号，公司库里没有「这个人」的那一份，同步不了。登录之后再点。":
+            "这台机器没有登录公司账号，公司库里没有「这个人」的那一份，同步不了。",
+        "公司库里那一份（存于 2026-09-28 10:00:00）与这台机器上的不一样，已按公司库那一份为准"
+        "换进来并存到本机；本机原来那一份备份在 D:/x/a.bak。要是本机这份才是你要的，"
+        "改回去按「保存」就会推上去。":
+            "公司库里那一份（存于 2026-09-28 10:00:00）与这台机器上的不一样，已按公司库那一份为准"
+            "换进来并存到本机；本机原来那一份备份在 D:/x/a.bak。",
+        "已读入「a.md」（来自 b，2026-09-28）。还没保存——看一眼没问题再按保存。":
+            "已读入「a.md」（来自 b，2026-09-28）。还没保存。",
+        "已存到公司库「zhangsan」名下，换台机器登录也是这一份。":
+            "已存到公司库「zhangsan」名下，换台机器登录也是这一份。",
+    }
+    for raw, want in cases.items():
+        assert _facts_only(raw) == want, raw
 
 
 def test_a_machine_with_no_account_never_touches_the_database(monkeypatch) -> None:

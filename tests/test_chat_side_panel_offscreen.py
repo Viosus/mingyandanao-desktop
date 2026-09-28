@@ -74,18 +74,30 @@ def test_panel_appears_only_by_button(db):
 
 # ---------------------------------------------------------------- 上下文
 
-def test_empty_db_offers_to_import(db):
+def _section_texts(panel, key) -> tuple[list[str], list[str]]:
+    """某一区里的 (文字, 按钮上的字)。"""
+    from ui.widgets.flow_label import FlowLabel
+
+    box = panel._sections[key]              # noqa: SLF001
+    texts, buttons = [], []
+    for i in range(box.count()):
+        w = box.itemAt(i).widget()
+        if isinstance(w, FlowLabel) and w.text():
+            texts.append(w.text())
+        elif isinstance(w, QPushButton) and w.text():
+            buttons.append(w.text())
+    return texts, buttons
+
+
+def test_empty_db_is_a_bare_fact(db):
+    """空库只说「没有订单」（2026-09-28 铁律 12：空状态只说事实）——原先那句「可以把单据直接
+    拖进对话，或到资源页用「导入资料」」和那颗只为指路的「去资源页导入」都删了。"""
     panel = ChatSidePanel()
     panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
 
-    captions = [b.text() for b in _buttons(panel)]
-    assert "去资源页导入" in captions
-
-    # 去资源页的「导入资料」（2026-09-25 P9）：原先指向 chat 自己，点了界面上什么都不变
-    got: list[tuple] = []
-    panel.navigate.connect(lambda p, q: got.append((p, q)))
-    next(b for b in _buttons(panel) if b.text() == "去资源页导入").click()
-    assert got == [("orders", {"focus": "import"})]
+    texts, buttons = _section_texts(panel, "context")
+    assert texts == ["没有订单"], texts
+    assert buttons == [], buttons
 
 
 def test_context_shows_current_order_and_stage(db):
@@ -104,8 +116,9 @@ def test_context_shows_current_order_and_stage(db):
     assert "山东冠鲁" in texts and "HT001" in texts
     assert "当前：" in texts               # 阶段摘要
 
-    captions = [b.text() for b in _buttons(panel)]
-    assert "看这一单的台账" in captions
+    # 只剩打开这一单的那颗；阶段摘要下面那颗「下一步」（next_hint，同阶段底栏）删了（铁律 12）
+    _texts, buttons = _section_texts(panel, "context")
+    assert buttons == ["看这一单的台账"], buttons
 
 
 def test_context_jump_carries_the_order(db):
@@ -152,37 +165,41 @@ def test_actions_come_from_kb_entries(db):
     # 没绑页面的 → 把 body 丢进输入框让 AI 干
     asked: list[str] = []
     panel.ask.connect(asked.append)
-    next(b for b in _buttons(panel) if b.text() == "统计本月任务单").click()
+    unbound = next(b for b in _buttons(panel) if b.text() == "统计本月任务单")
+    # 悬停是这一条记下的正文——数据，不是用法说明（打着 tipKind=data，护栏据此放行）
+    assert unbound.toolTip() == "帮我统计一下这个月有多少张任务单"
+    assert unbound.property("tipKind") == "data"
+    unbound.click()
     assert asked == ["帮我统计一下这个月有多少张任务单"]
 
 
-def test_no_actions_points_at_the_kb(db):
+def test_no_actions_is_a_bare_fact(db):
+    """一条常用操作都没有：只说「没有常用操作」（铁律 12）——原先那句「在记录库里新建……
+    就会出现在这里」和「去记录库」那颗跳转键都删了。"""
     panel = ChatSidePanel()
     panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
-    from ui.widgets.flow_label import FlowLabel
 
-    texts = " ".join(w.text() for w in panel.findChildren(FlowLabel) if w.text())
-    assert "还没有记下常用操作" in texts
-    assert "去记录库" in [b.text() for b in _buttons(panel)]
+    texts, buttons = _section_texts(panel, "actions")
+    assert texts == ["没有常用操作"], texts
+    assert buttons == [], buttons
 
 
 def test_actions_that_cannot_be_read_are_not_called_missing(db, capsys):
     """列不出不等于没有（2026-09-25 P9）：读常用操作那一句 SQL 出错时，原先吞掉异常、照「一条都没有」
-    说「还没有记下常用操作」——库里明明记着，人却被告知没有。现在说读不出来，英文只进日志。"""
-    from ui.widgets.flow_label import FlowLabel
-
+    说「还没有记下常用操作」——库里明明记着，人却被告知没有。现在说读不出来，英文只进日志。
+    2026-09-28 铁律 12：只说「读不出来」这个结果，不接「稍后再看 / 到记录库里找」与跳转键。"""
     class _Broken:
         def execute(self, *_a, **_k):
             raise RuntimeError("no such table: kb_entries")
 
     panel = ChatSidePanel()
     panel._fill_actions(_Broken())          # noqa: SLF001
-    box = panel._sections["actions"]        # noqa: SLF001
-    texts = " ".join(w.text() for w in panel.findChildren(FlowLabel)
-                     if w.text() and box.indexOf(w) >= 0)
-    assert "读不出来" in texts and "不等于没有" in texts
-    assert "还没有记下常用操作" not in texts
-    assert "RuntimeError" not in texts and "kb_entries" not in texts
+    texts, buttons = _section_texts(panel, "actions")
+    joined = " ".join(texts)
+    assert "读不出来" in joined
+    assert "没有常用操作" not in joined, "读不出来被说成了没有"
+    assert "RuntimeError" not in joined and "kb_entries" not in joined
+    assert buttons == [], buttons
     assert "RuntimeError" in capsys.readouterr().err
 
 
@@ -208,7 +225,7 @@ def test_tools_list_updates(db):
 
     panel.set_tools([])
     texts = " ".join(w.text() for w in panel.findChildren(FlowLabel) if w.text())
-    assert "还没有调用工具" in texts
+    assert "没有调用工具" in texts
 
     panel.set_tools(["get_check_report", "show_check_errors"])
     texts = " ".join(w.text() for w in panel.findChildren(FlowLabel) if w.text())

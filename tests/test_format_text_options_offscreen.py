@@ -78,7 +78,9 @@ def test_a_drawing_defaults_to_the_organized_text_and_offers_all_four(monkeypatc
         keys = [page._layout_combo.itemData(i) for i in range(page._layout_combo.count())]  # noqa: SLF001
         assert keys == ["ai_txt", "ai_xlsx", "ai_docx", ""]
         assert page._current_option() == "ai_txt", "图纸缺省走整理那条"              # noqa: SLF001
-        assert "不经过模型" in page._layout_combo.itemText(3)                         # noqa: SLF001
+        # 名字就够分得清（「原样」对「（qwen）」），不再在名字后面接「不经过模型」的说明（铁律 12）
+        assert page._layout_combo.itemText(3) == "原样纯文字 txt"                    # noqa: SLF001
+        assert all("qwen" in page._layout_combo.itemText(i) for i in range(3))      # noqa: SLF001
     finally:
         page.close()
 

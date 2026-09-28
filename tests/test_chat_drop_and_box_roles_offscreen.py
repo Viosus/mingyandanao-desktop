@@ -68,7 +68,10 @@ def test_the_register_only_button_is_gone_and_let_ai_read_does_its_job(tmp_path)
 
 
 def test_a_scan_still_cannot_be_parsed_but_ai_can_still_read_it(tmp_path):
-    """扫描件的「解析入库」照旧禁用，而说辞要指向界面上真有的那个按钮。"""
+    """扫描件的「解析入库」照旧禁用、「让 AI 读」照旧能点。
+
+    2026-09-28 铁律 12：灰着不说为什么——判读那一行只剩数据（格式 · 文件名看着像什么 · 大小），
+    原先接在后面的「扫描件与图片不能自动解析入库；点「让 AI 读」……」删了；悬停也是空的。"""
     from ui.widgets.file_drop import describe_file
 
     png = tmp_path / "回传合同.png"
@@ -77,8 +80,10 @@ def test_a_scan_still_cannot_be_parsed_but_ai_can_still_read_it(tmp_path):
 
     assert card._parse_btn.isEnabled() is False                      # noqa: SLF001
     assert card._read_btn.isEnabled() is True                        # noqa: SLF001
+    assert card._parse_btn.toolTip() == "" and card._read_btn.toolTip() == ""  # noqa: SLF001
     _fmt, _kind, detail = describe_file(png)
-    assert "让 AI 读" in detail and "只登记档案" not in detail
+    assert "图片" in detail
+    assert "只登记档案" not in detail and "点「" not in detail and "不能自动解析" not in detail
 
 
 # ---------------------------------------------------------------- 挂到哪一单
@@ -95,6 +100,23 @@ def test_the_dialog_defaults_to_the_locked_order_and_never_guesses(tmp_path):
     # 没锁定单时**默认先不挂单**，绝不替人从列表里挑一个
     no_lock = ParseTargetDialog("料单.xls", "老版 Excel", orders=orders, current={})
     assert no_lock.chosen()[0] is None
+
+
+def test_the_dialog_only_asks_the_question():
+    """2026-09-28 铁律 12：窗里只有问题、文件名与判读（数据）、选项的名字——
+    原先那两段说明（「解析入库 = ……」「合同类单据按合同上写的那个合同号自己归属……」）删了。"""
+    from PySide6.QtWidgets import QLabel, QRadioButton
+
+    from ui.widgets.parse_target_dialog import ParseTargetDialog
+
+    dlg = ParseTargetDialog("料单.xls", "老版 Excel　·　看文件名像料单", orders=[], current={})
+    labels = [w.text() for w in dlg.findChildren(QLabel) if w.text()]
+    assert labels == ["料单.xls", "老版 Excel　·　看文件名像料单", "挂到哪一单"], labels
+    radios = [w.text() for w in dlg.findChildren(QRadioButton)]
+    assert radios == ["挂到已有的一单", "先不挂单"], radios
+    # 没有订单时那一格只说事实，不指路
+    assert dlg._combo.itemText(0) == "没有订单"                      # noqa: SLF001
+    assert not dlg._pick_btn.isEnabled()                              # noqa: SLF001
 
 
 def test_picking_from_the_list_returns_that_order(tmp_path):
@@ -190,7 +212,8 @@ def test_a_contract_landing_elsewhere_is_named_not_glossed_over(tmp_path):
 
 
 def test_let_ai_read_tells_you_the_file_id(tmp_path):
-    """登记完要给出编号并说「可以直接问我」——否则人不知道下一步能干嘛。"""
+    """登记完要给出编号（结果）。原先还接一句「现在直接问我这份文件的内容就行」，
+    2026-09-28 铁律 12 删：结果说完就停，不接下一步。"""
     from activity.chat_activity import ChatActivity
     from bll.sources.importer import ImportResult
     from bll.store import db
@@ -202,7 +225,8 @@ def test_let_ai_read_tells_you_the_file_id(tmp_path):
             conn, ImportResult(True, 37, "合同.pdf：已登记档案（没有解析内容）。"),
             "register", None, "")
 
-        assert "#37" in said and "问我" in said
+        assert "#37" in said
+        assert "问我" not in said and "就行" not in said
     finally:
         conn.close()
 
@@ -222,6 +246,28 @@ def test_a_file_that_did_not_reach_the_cloud_says_so(tmp_path):
             "register", None, "")
 
         assert "还没上云" in said and "云存储还没配好" in said
+        # 2026-09-28 铁律 12：只说状态（没上云 + 原因），不接「原件先别删别搬……」那条嘱咐
+        assert "先别删" not in said
+    finally:
+        conn.close()
+
+
+def test_parsed_but_not_attached_says_so_without_pointing_anywhere(tmp_path):
+    """解析入库了但没挂到任何一单：如实说「还没挂到任何一单」（结果），
+    不再接「要挂就到资源页「更多」里……点「归到合同号」图标」那条下一步（铁律 12）。"""
+    from activity.chat_activity import ChatActivity
+    from bll.sources.importer import ImportResult
+    from bll.store import db
+
+    conn = db.connect(str(tmp_path / "c.db"))
+    try:
+        page = ChatActivity()
+        said = page._import_said(                                    # noqa: SLF001
+            conn, ImportResult(True, 5, "料单.xls：已入库料单，3 张分表共 75 行。", parsed=True),
+            "parse", None, "先不挂单")
+
+        assert "75 行" in said and "还没挂到任何一单" in said and "先不挂单" in said
+        assert "资源页" not in said and "点「" not in said
     finally:
         conn.close()
 
@@ -231,8 +277,9 @@ def test_a_file_that_did_not_reach_the_cloud_says_so(tmp_path):
 def test_box_one_is_the_reference_and_box_two_is_the_one_being_checked():
     assert "范本" in box_role_text(1)
     assert "被查" in box_role_text(2)
-    # 第三个框起**不许说成只跟框 1 比**：compare_boxes 是两两都比的
-    assert "两两" in box_role_text(3)
+    # 第三个框起**不许说成只跟框 1 比**：compare_boxes 是两两都比的。
+    # （2026-09-28 铁律 12 之后这句说明可能被核对页收短，所以只钉「不许说假话」这一半）
+    assert "只跟框 1" not in box_role_text(3) and "只和框 1" not in box_role_text(3)
 
 
 def test_the_role_line_shows_up_in_the_check_boxes(tmp_path):
@@ -250,7 +297,8 @@ def test_the_role_line_shows_up_in_the_check_boxes(tmp_path):
     assert boxes[0]._title.text() == "核对框 1 · 范本"                # noqa: SLF001
     assert boxes[1]._title.text() == "核对框 2 · 被查"                # noqa: SLF001
     assert boxes[0].title() == "核对框 1" and boxes[1].title() == "核对框 2"
-    assert boxes[0]._title.toolTip() == boxes[0].role()               # noqa: SLF001
+    # （原先还钉着「整句进标题的 tooltip」——2026-09-28 铁律 12 之后那句说明不一定还在悬停里，
+    # 由核对页那一组定，这里不再钉）
     # 整句不许再作为单独一行摆在框上
     from PySide6.QtWidgets import QLabel
 
@@ -277,7 +325,7 @@ def test_the_format_page_boxes_have_no_role_line():
     """范本 / 被查是核对页的事；格式页那两个框没有这回事，标题就只是名字。"""
     from ui.widgets.check_drop_box import CheckDropBox
 
-    box = CheckDropBox("放文件", empty_hint="把要转的文件拖到这里", single=True)
+    box = CheckDropBox("放文件", single=True)
 
     assert box.role() == ""
     assert box._title.text() == "放文件" and box.title() == "放文件"   # noqa: SLF001

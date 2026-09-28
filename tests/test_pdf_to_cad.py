@@ -344,7 +344,7 @@ def test_the_convert_tree_offers_pdf_to_dxf_and_greys_it_out_with_a_reason(tmp_p
     scan = _scan_pdf(tmp_path / "scan.pdf")
     page.open_path(str(scan))                                      # noqa: SLF001
     page.wait_workers()          # 扫描件会起一条识别线程（mock 模式，很快）
-    ways = {k for k, _t, _tip, _ok in page._options_for("dxf")}    # noqa: SLF001
+    ways = {k for k, _t, _ok in page._options_for("dxf")}    # noqa: SLF001
     assert "underlay" in ways and "pdf_raw" not in ways, ways
 
     # 选了一份真图纸：矢量那两种做法出现，闸门放行
@@ -354,7 +354,7 @@ def test_the_convert_tree_offers_pdf_to_dxf_and_greys_it_out_with_a_reason(tmp_p
     drawing = _drawing_pdf(tmp_path / "d.pdf")
     page.open_path(str(drawing))                                   # noqa: SLF001
     page.wait_workers()
-    ways = {k for k, _t, _tip, _ok in page._options_for("dxf")}    # noqa: SLF001
+    ways = {k for k, _t, _ok in page._options_for("dxf")}    # noqa: SLF001
     assert {"pdf_raw", "pdf_scaled"} <= ways, ways
     assert page._convert_blocked("dxf") == ""                      # noqa: SLF001
 
@@ -366,7 +366,7 @@ def test_the_convert_tree_offers_pdf_to_dxf_and_greys_it_out_with_a_reason(tmp_p
     Image.new("RGB", (8, 8), "white").save(png, format="PNG")
     page.open_path(str(png))                                       # noqa: SLF001
     page.wait_workers()
-    ways = {k for k, _t, _tip, _ok in page._options_for("dxf")}    # noqa: SLF001
+    ways = {k for k, _t, _ok in page._options_for("dxf")}    # noqa: SLF001
     assert "underlay" in ways and "pdf_raw" not in ways, ways
 
 
@@ -392,18 +392,21 @@ def test_scaled_entry_refuses_without_a_note_and_never_scales_silently(tmp_path,
     assert "没找到比例注记" in page._hint.text()                    # noqa: SLF001
     assert not (tmp_path / "exports").is_dir() or not list((tmp_path / "exports").glob("*.dxf"))
 
-    # 有注记：**第一次只回显，不出图**；再点一次「确认转换」才转（两步式代替模态确认框）。
-    # P9（2026-09-25）：界面早已不是一棵双击的树，是下拉 + 「确认转换」按钮，话要照实指路
+    # 有注记：**第一次只回显，不出图**；再点一次才转（两步式代替模态确认框）。
+    # 2026-09-28 铁律 12：回显不再是一句「没问题就再点一次「确认转换」」，而是**按钮上的字**
+    # 换成「按 1:5 转换」、提示条写「比例 1:5」——下一次点会做的事就写在按钮上
     with_note = _drawing_pdf(tmp_path / "note.pdf", note="1:5")
     page._source_path = str(with_note)                             # noqa: SLF001
     page._export_pdf_dxf_scaled()                                  # noqa: SLF001
-    assert "1:5" in page._hint.text() and "再点一次「确认转换」" in page._hint.text()  # noqa: SLF001
-    assert "双击" not in page._hint.text()                         # noqa: SLF001
+    assert page._hint.text() == "比例 1:5"                          # noqa: SLF001
+    assert page._confirm_btn.text() == "按 1:5 转换"                # noqa: SLF001
+    assert "双击" not in page._hint.text() and "再点" not in page._hint.text()  # noqa: SLF001
     assert not (tmp_path / "exports").is_dir() or not list((tmp_path / "exports").glob("*.dxf"))
 
     page._export_pdf_dxf_scaled()                                  # noqa: SLF001
     made = list((tmp_path / "exports").glob("*.dxf"))
     assert len(made) == 1, page._hint.text()                       # noqa: SLF001
+    assert page._confirm_btn.text() == "确认转换", "转完按钮上的字要回来"   # noqa: SLF001
     import ezdxf
 
     assert ezdxf.readfile(str(made[0])).header.get("$INSUNITS") == 4
@@ -413,6 +416,7 @@ def test_scaled_entry_refuses_without_a_note_and_never_scales_silently(tmp_path,
     page._source_path = str(other)                                 # noqa: SLF001
     page._export_pdf_dxf_scaled()                                  # noqa: SLF001
     assert "1:10" in page._hint.text()                             # noqa: SLF001
+    assert page._confirm_btn.text() == "按 1:10 转换"               # noqa: SLF001
     assert len(list((tmp_path / "exports").glob("*.dxf"))) == 1
 
 
@@ -439,12 +443,12 @@ def _dxf_made(tmp_path) -> list:
 
 
 def test_scaled_entry_is_confirmed_by_pressing_the_confirm_button_again(tmp_path, monkeypatch):
-    """P9（2026-09-25）：照着回显那句话做，真的能出图。
+    """P9（2026-09-25）：照着回显做，真的能出图。
 
     这条的入口早就不是「中间那棵树上的一项、双击它」了（2026-09-16 下拉简化成五条）：
     现在是「转成什么格式」选「转 DXF」、「转 DXF 的做法」选「按图上的比例」、点「确认转换」。
-    回显原先写「确认无误就再双击一次这一条」——人照着去找一条能双击的东西，找不到，
-    以为比例没确认上。这里**只按真按钮**，不直接调出口方法。
+    2026-09-28 铁律 12：第一次点之后**按钮上的字**变成「按 1:5 转换」（回显就在按钮上），
+    提示条写「比例 1:5」；再点那颗键才出图。这里**只按真按钮**，不直接调出口方法。
     """
     page = _scaled_page(tmp_path, monkeypatch)
     drawing = _drawing_pdf(tmp_path / "note.pdf", note="1:5")
@@ -454,16 +458,42 @@ def test_scaled_entry_is_confirmed_by_pressing_the_confirm_button_again(tmp_path
     i = page._layout_combo.findData("pdf_scaled")                        # noqa: SLF001
     assert i >= 0, "矢量图纸转 DXF 要摆出「按图上的比例」这一条"
     page._layout_combo.setCurrentIndex(i)                                # noqa: SLF001
-    assert page._confirm_btn.isEnabled(), page._confirm_btn.toolTip()    # noqa: SLF001
+    assert page._confirm_btn.isEnabled(), page._hint.text()              # noqa: SLF001
+    assert page._confirm_btn.text() == "确认转换"                         # noqa: SLF001
 
     page._confirm_btn.click()                                            # noqa: SLF001
     said = page._hint.text()                                             # noqa: SLF001
-    assert "1:5" in said and "再点一次「确认转换」" in said, said
-    assert "双击" not in said and "这一条" not in said, said
+    assert said == "比例 1:5", said
+    assert page._confirm_btn.text() == "按 1:5 转换"                      # noqa: SLF001
     assert _dxf_made(tmp_path) == [], "第一次只回显，不许出图"
 
     page._confirm_btn.click()                                            # noqa: SLF001
     assert len(_dxf_made(tmp_path)) == 1, page._hint.text()              # noqa: SLF001
+    assert page._confirm_btn.text() == "确认转换"                         # noqa: SLF001
+
+
+def test_leaving_the_scaled_entry_drops_the_echo_and_the_button_label(tmp_path, monkeypatch):
+    """回显过的比例只对「这一份图 + 按图上的比例这一条」算数：换了格式，按钮上的字
+    回到「确认转换」，**再换回来要重新回显**——不然按钮写着「确认转换」、点下去却按上一次
+    看过的比例出了图，人没在按钮上看见过那个比例（铁律 2）。"""
+    page = _scaled_page(tmp_path, monkeypatch)
+    drawing = _drawing_pdf(tmp_path / "note.pdf", note="1:5")
+    page.open_path(str(drawing))
+    page.wait_workers()
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("dxf"))     # noqa: SLF001
+    page._layout_combo.setCurrentIndex(page._layout_combo.findData("pdf_scaled"))   # noqa: SLF001
+    page._confirm_btn.click()                                            # noqa: SLF001
+    assert page._confirm_btn.text() == "按 1:5 转换"                      # noqa: SLF001
+
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("xlsx"))    # noqa: SLF001
+    assert page._confirm_btn.text() == "确认转换"                         # noqa: SLF001
+    assert page._pending_scale is None                                   # noqa: SLF001
+    page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("dxf"))     # noqa: SLF001
+    page._layout_combo.setCurrentIndex(page._layout_combo.findData("pdf_scaled"))   # noqa: SLF001
+    assert page._confirm_btn.text() == "确认转换"                         # noqa: SLF001
+    page._confirm_btn.click()                                            # noqa: SLF001
+    assert _dxf_made(tmp_path) == [], "换回来要重新回显，不许顺着上一次的确认直接出图"
+    assert page._confirm_btn.text() == "按 1:5 转换"                      # noqa: SLF001
 
 
 def test_scaled_echo_belongs_to_one_file_not_to_a_number(tmp_path, monkeypatch):
@@ -477,12 +507,13 @@ def test_scaled_echo_belongs_to_one_file_not_to_a_number(tmp_path, monkeypatch):
     second = _drawing_pdf(tmp_path / "乙.pdf", note="1:5")
     page._source_path = str(first)                                       # noqa: SLF001
     page._export_pdf_dxf_scaled()                                        # noqa: SLF001
-    assert "再点一次" in page._hint.text()                                # noqa: SLF001
+    assert page._confirm_btn.text() == "按 1:5 转换"                      # noqa: SLF001
 
     page._source_path = str(second)                                      # noqa: SLF001
     page._export_pdf_dxf_scaled()                                        # noqa: SLF001
     assert _dxf_made(tmp_path) == [], "乙图的比例还没回显过，不许直接出图"
-    assert "1:5" in page._hint.text() and "再点一次" in page._hint.text()  # noqa: SLF001
+    assert page._hint.text() == "比例 1:5"                                # noqa: SLF001
+    assert page._pending_scale[0] == str(second)                         # noqa: SLF001
 
     page._export_pdf_dxf_scaled()                                        # noqa: SLF001
     assert len(_dxf_made(tmp_path)) == 1, page._hint.text()              # noqa: SLF001

@@ -1,8 +1,9 @@
 """会话里的可填写表单卡片（离屏）。用户反馈第 4 条。
 
 锁四条：
-- **每一格都告诉用户该填什么**（第 4 条明确要求）；
-- **带不出来的字段留空 + 说清原因**，绝不填占位数字；
+- ~~每一格都告诉用户该填什么~~——2026-09-28 铁律 12 取代：forms.yaml 的 `hint:` 不再渲染，
+  字段名只写名字；
+- **带不出来的字段留空 + 说清原因**，绝不填占位数字（那是这一格的状态，不是提示）；
 - **缺项逐项列出**，不含糊地说「信息不全」；2026-09-08 起合同项不拦生成，缺项写进确认卡；
 - **提交仍过确认闸门**：点「生成」先弹确认卡回显最终值，确认才产文件（铁律 2）。
 """
@@ -53,7 +54,11 @@ def _spec(db_path, order_id=1):
 
 # ---------------------------------------------------------------- 提示
 
-def test_every_field_has_an_editor_and_a_hint(db):
+def test_every_field_has_an_editor_and_no_usage_hint(db):
+    """每一格都有编辑框；forms.yaml 里的 `hint:`（「客户公司全称，要与营业执照一致……」
+    「从客户资料带出」这类）**不再渲染**——2026-09-28 铁律 12 取代第 4 条的「每一格下面写清该填什么」。
+    在代码里停，不靠改模板：升级上来的机器留着自己那份 forms.yaml。字段名只写名字，
+    不再接「（必填）」「（建议填）」。"""
     card = FormCard(_spec(db))
     spec = _spec(db)
     for fld in spec.all_fields():
@@ -61,10 +66,22 @@ def test_every_field_has_an_editor_and_a_hint(db):
 
     from PySide6.QtWidgets import QLabel
 
-    texts = " ".join(w.text() for w in card.findChildren(QLabel) if w.text())
-    # 第 4 条要的「提示用户要往文本框里输入哪些东西」
-    assert "客户公司全称" in texts
-    assert "从客户资料带出" in texts
+    texts = [w.text() for w in card.findChildren(QLabel) if w.text()]
+    joined = " ".join(texts)
+    hints = [f.hint for f in spec.all_fields() if f.hint]
+    assert hints, "forms.yaml 里本来就写着 hint——这条用例要证明的是它们不上屏"
+    for h in hints:
+        assert h not in joined, h
+    assert "从客户资料带出" not in joined and "客户公司全称" not in joined
+    assert not any(t.endswith("（必填）") or t.endswith("（建议填）") for t in texts), texts
+    labels = {w.text() for w in card.findChildren(QLabel) if w.objectName() == "formFieldLabel"}
+    assert {f.label for f in spec.all_fields()} <= labels
+    # 分组标题也只写名字：forms.yaml 里「下单信息（合同上没有的项，选填；答了的印进…）」
+    # 那半句括号是用法说明（复核抓到的），在代码里剥
+    groups = [w.text() for w in card.findChildren(QLabel) if w.objectName() == "formGroupName"]
+    assert "下单信息" in groups, groups
+    assert any("选填" in g.name for g in spec.groups), "模板里本来就写着——要证明的是它不上屏"
+    assert not any("选填" in g or "答了的" in g for g in groups), groups
     # 选项题（下单信息表）是能选也能敲的下拉
     from PySide6.QtWidgets import QComboBox
 
@@ -74,6 +91,36 @@ def test_every_field_has_an_editor_and_a_hint(db):
     assert card.values()["temper"] == ""
     card.set_values({"temper": "全钢", "edge": "自己敲的"})
     assert card.values()["temper"] == "全钢" and card.values()["edge"] == "自己敲的"
+
+
+def test_group_caption_strips_only_usage_brackets():
+    """只剥末尾那段带句读或偏长的括号；短括号（单位）与没有括号的名字原样留着。"""
+    from ui.widgets.chat_form import group_caption
+
+    assert group_caption("下单信息（选填；答了的印进订单右边的「加工要求」栏）") == "下单信息"
+    assert group_caption("下单信息（合同上没有的项，选填；答了的印进「加工要求」栏"
+                         "与「下单信息表」附件页）") == "下单信息"
+    assert group_caption("付款") == "付款"
+    assert group_caption("定金（万元）") == "定金（万元）"
+    assert group_caption("（选填，都可以不答）") == "（选填，都可以不答）"   # 整个就是括号：不剥成空
+    assert group_caption("") == ""
+
+
+def test_required_missing_says_the_result_only():
+    """必填缺了：逐项说出来、说没生成就停（2026-09-28 铁律 12：不接「补齐之后才能生成」）。"""
+    from bll.forms import FormField, FormGroup, FormSpec
+
+    spec = FormSpec(key="t", title="测试单", groups=[FormGroup(name="产品", fields=[
+        FormField(key="glass", label="玻璃配置", required=True),
+        FormField(key="qty", label="片数", required=True, value="3"),
+    ])])
+    card = FormCard(spec)
+    submitted: list[dict] = []
+    card.submitted.connect(submitted.append)
+    card._on_submit()                              # noqa: SLF001
+    assert not submitted
+    text = card._problem.text()                    # noqa: SLF001
+    assert text == "还有 1 项必填没写：玻璃配置，没生成。", text
 
 
 def test_missing_field_says_why_not_a_placeholder(db):
@@ -90,13 +137,28 @@ def test_missing_field_says_why_not_a_placeholder(db):
     assert "0.00" not in values["deposit_wan"]
 
 
-def test_prefilled_fields_are_marked(db):
+def test_prefilled_fields_carry_no_note(db):
+    """预填来的值就摆在格子里（数据）；原先底下那行「（已按库里的数据带出来，可以改）」
+    2026-09-28 铁律 12 删了。带不出来的那一句照旧（铁律 3，见上一条）。"""
     from PySide6.QtWidgets import QLabel
 
     card = FormCard(_spec(db))
     assert card.values()["customer"] == "山东冠鲁"
     texts = " ".join(w.text() for w in card.findChildren(QLabel) if w.text())
-    assert "已按库里的数据带出来" in texts
+    assert "已按库里的数据带出来" not in texts
+
+
+def test_readout_panel_without_files_says_only_the_fact():
+    """这一单名下没有文件：标题上只写「没有文件」这件事实，展开键不摆（没东西可展开）；
+    原先那句「到资源页「导入资料」把合同或料单导进来……」与展开键的悬停说明都删了（铁律 12）。"""
+    from PySide6.QtWidgets import QLabel
+
+    from ui.widgets.chat_form import ReadoutPanel
+
+    panel = ReadoutPanel([])
+    texts = [w.text() for w in panel.findChildren(QLabel) if w.text()]
+    assert texts == ["从文件读出来的信息（没有文件）"], texts
+    assert panel._toggle.isHidden() and panel._toggle.toolTip() == ""   # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 自检
@@ -117,8 +179,8 @@ def test_advised_fields_do_not_block_submit(db):
     spec = _spec(db)
     for fld in spec.all_fields():
         fld.value = submitted[0].get(fld.key, "")
-    text = spec.advice_text()
-    assert "项目名称" in text and "合同编号" in text and "2 项" in text
+    labels = [f.label for f in spec.missing_advised()]
+    assert labels == ["项目名称", "合同编号"], labels
 
 
 def test_confirm_card_lists_missing_advised(db):
@@ -136,7 +198,11 @@ def test_confirm_card_lists_missing_advised(db):
     confirms = page.findChildren(ConfirmCard)
     assert confirms
     text = " ".join(w.text() for w in confirms[-1].findChildren(QLabel) if w.text())
-    assert "项目名称" in text and "合同编号" in text and "不填也能生成" in text
+    assert "空着的：" in text and "项目名称" in text and "合同编号" in text
+    # 卡片上只有问题与要写进去的值（2026-09-28 铁律 12）：缺项只列名字，
+    # 不接「不填也能生成（…），填了更完整」那半句说明
+    assert "确认之后会生成文件" not in text
+    assert "不填也能生成" not in text and "填了更完整" not in text
 
 
 def test_empty_date_is_not_filled_with_today(db):
@@ -178,6 +244,7 @@ def test_save_and_load_draft_through_the_card(db):
     card2 = page2._form_cards["contract"]          # noqa: SLF001
     assert not card2._load_btn.isHidden()          # noqa: SLF001
     assert "上次保存于" in card2._draft_line.text()  # noqa: SLF001
+    assert "点「" not in card2._draft_line.text()    # noqa: SLF001 - 不接下一步（铁律 12）
 
     card2.load_draft_requested.emit()
     assert card2.values()["deposit_wan"] == "19000"

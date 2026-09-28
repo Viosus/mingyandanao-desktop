@@ -136,16 +136,17 @@ class FormFlowMixin:
             lines.append("会生成：" + "、".join(names[k] for k in which))
         elif spec.key == "order" and spec.order_id is not None:
             lines.append("明细、合计、合计金额与应付余额：按这一单的料单明细与最新报价自动填入。")
-            lines.append("会生成：订单（Excel）。合同是另一种单据：在资源页那一单的卡片或那一行上右键，"
-                         "点「按库里这一单出合同…」。")
+            lines.append("会生成：订单（Excel）")
         # 「建议填」的缺项在这里说一次（2026-09-08 用户：硬约束只有产品参数，
-        # 所以表单不拦，但人按下确认之前得知道文书上哪几格是空的）
-        advice = spec.advice_text()
-        if advice:
-            lines.append(advice)
-        confirm = ConfirmCard(f"生成{spec.title}",
-                              "确认之后会生成文件，请核对以下内容：",
-                              chr(10).join(lines))
+        # 所以表单不拦，但人按下确认之前得知道文书上哪几格是空的）。只列字段名（数据）：
+        # 原先的 `spec.advice_text()` 还接着「不填也能生成（…），填了更完整。」那半句说明，
+        # 2026-09-28 铁律 12 删，措辞同 `_render_order` 的「单据里空着的：」
+        advised = spec.missing_advised()
+        if advised:
+            lines.append("空着的：" + "、".join(f.label for f in advised))
+        # 卡片上只有问题（标题）与要写进去的值（2026-09-28 铁律 12：原先那句
+        # 「确认之后会生成文件，请核对以下内容：」与「合同是另一种单据：……右键……」都删了）
+        confirm = ConfirmCard(f"生成{spec.title}", "", chr(10).join(lines))
         confirm.decided.connect(lambda ok, s=spec, v=values, c=card:
                                 self._do_generate(s, v, ok, card=c))
         self._add(confirm)
@@ -217,7 +218,7 @@ class FormFlowMixin:
         finally:
             conn.close()
         if missing:
-            note += "　要注意（单据里空着，补齐后再发出去）：" + "；".join(missing)
+            note += "　单据里空着的：" + "；".join(missing)
         return [path], note
 
     def _render_contract(self, spec, values: dict):
@@ -253,7 +254,7 @@ class FormFlowMixin:
                     continue
                 paths.append(path)
                 if missing:
-                    note += "　要注意（文书里空着，补齐后再发给客户）：" + "；".join(missing)
+                    note += "　文书里空着的：" + "；".join(missing)
                 notes.append(f"【{title}】{note}")
         finally:
             conn.close()

@@ -239,11 +239,11 @@ def test_submit_and_the_handoffs_share_one_refusal_wording(win) -> None:
     _app.processEvents()
     chat._worker = _FakeWorker()                                    # noqa: SLF001
     assert chat.submit("问一句") == chat.refusal_reason() == \
-        "明言AI 正在回答上一个问题，等它说完或先点输入框旁边的「停止」图标再发。"
+        "明言AI 正在回答上一个问题，没发出去。"
     chat._worker = None                                             # noqa: SLF001
     chat._input.setPlainText("半句")                                 # noqa: SLF001
     assert chat.submit("问一句") == chat.refusal_reason() == \
-        "对话框里还有你没发的半句，先处理掉再从这里发。"
+        "对话框里还有你没发的半句，这一句没发出去。"
 
 
 # ---------------------------------------------------------------- #12 眼前这一页开到单独窗口
@@ -565,11 +565,10 @@ def test_example_chips_fit_the_narrowest_ai_panel(win) -> None:
 
 
 def test_empty_hint_does_not_promise_the_ai_stays_on_sidebar_clicks() -> None:
+    """空状态那行「尾巴」（原先许诺「我留在右边」）2026-09-28 铁律 12 整行删了：
+    只剩问候语与快捷 chip，一句承诺都不许再冒出来。"""
     from ui.widgets.chat_bubbles import EmptyHint
 
     hint = EmptyHint()
     tails = [lb.text() for lb in hint.findChildren(QLabel) if lb.property("class") == "emptyTail"]
-    assert len(tails) == 1
-    tail = tails[0]
-    assert "点左边的导航" not in tail, "在明言AI 页上点侧栏，AI 栏是跟着收起的"
-    assert "吩咐我" in tail and "我留在右边" in tail
+    assert tails == []

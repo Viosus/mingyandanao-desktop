@@ -4,10 +4,11 @@
 里输入哪些东西，当然，这些信息也是需要可以重复写的、保存的」。
 
 设计要点：
-- **每一格下面写清该填什么、数据从哪儿来**——这是第 4 条明确要的。文案在
-  `config/forms.yaml` 里，改文案不用动代码。
-- **预填与手敲分得开**：预填来的值加一行小字说明来源；填不出来的显示「未提供」
-  并说清为什么（如「最新一版报价里有 41 行算不出价」），**绝不填占位数字**。
+- ~~每一格下面写清该填什么、数据从哪儿来~~：**2026-09-28 铁律 12（界面上不写提示）取代**。
+  `config/forms.yaml` 里每一格的 `hint:` 与「（已按库里的数据带出来，可以改）」不再渲染
+  ——在代码里停，不靠改模板（升级上来的机器留着自己那份 forms.yaml）。
+- **填不出来的如实说**：显示「未提供」并说清为什么（如「最新一版报价里有 41 行算不出价」），
+  **绝不填占位数字**。这是这一格的状态（铁律 3），不是提示，留着。
 - **可重复写、可保存**：随时「保存草稿」，下次开同一张表可「载入上次」。
 - **提交仍过闸门**：点「生成」不直接出文件，先弹确认卡片把最终值原样回显，
   确认才产出（铁律 2 不因为这是表单就放宽）。
@@ -20,7 +21,8 @@
    没解析的文件也列，并写清为什么没读（扫描件/图纸/认不出的格式）——这正好回答
    用户同一天问的「格式是 pdf，为什么 AI 没有读」。取数在 `bll/readout.py`。
 2. 「硬约束只有产品本身的参数，交期之类的无所谓的」→ 合同项标「建议填」而不是
-   「必填」，缺了在确认卡上如实列出来但**不拦**生成（`FormSpec.advice_text`）。
+   「必填」，缺了在确认卡上如实列出来但**不拦**生成（`FormSpec.missing_advised`，
+   卡上只列字段名：2026-09-28 起不再接 `advice_text` 那半句说明）。
 3. 折叠指示器一律用「展开」「收起」文字，不用三角符号（禁图形小图标，同 ToolStrip）。
 """
 
@@ -43,6 +45,43 @@ from bll.forms import FormSpec
 from bll.widgets.theme import T
 from ui.styles.loader import mark_card, refresh_style, set_btn_role, wire_button_cursors
 from ui.widgets.flow_label import FlowLabel
+from ui.widgets.tips import bare_placeholder
+
+#: 括号里有这些，就是一句用法说明而不是名字的一部分（「（选填；答了的印进…）」）
+_CLAUSE_MARKS = "，；。,;"
+#: 括号里超过这么多字也当说明——名字里的括号是单位这一类（「（天）」「（万元）」）
+_NAME_PAREN_MAX = 6
+
+
+def group_caption(name: str) -> str:
+    """分组标题只写名字（2026-09-28 铁律 12）：去掉末尾那段带说明的括号。
+
+    forms.yaml 里分组名写的是「下单信息（合同上没有的项，选填；答了的印进「加工要求」栏
+    与「下单信息表」附件页）」这一类——括号里那半句是用法说明。**在代码里剥**，不靠改模板：
+    升级上来的机器留着自己那份 forms.yaml（同字段 `hint:` 不再渲染那条）。
+
+    只剥**末尾**那一段、只剥带句读或偏长的：短括号多半是单位（「（天）」），留着。
+    只用在分组标题上——字段名的括号是单位，选项的括号是存进单据的值（`_FORMATS` /
+    `wants_detail` 按原文认），两样都不许动。
+    """
+    text = (name or "").strip()
+    if not text or text[-1] not in "）)":
+        return text
+    depth = 0
+    for i in range(len(text) - 1, -1, -1):
+        ch = text[i]
+        if ch in "）)":
+            depth += 1
+        elif ch in "（(":
+            depth -= 1
+            if depth == 0:
+                inner = text[i + 1:-1]
+                head = text[:i].rstrip()
+                if head and (any(m in inner for m in _CLAUSE_MARKS)
+                             or len(inner) > _NAME_PAREN_MAX):
+                    return head
+                return text
+    return text
 
 
 class ReadoutPanel(QFrame):
@@ -68,29 +107,28 @@ class ReadoutPanel(QFrame):
         n_skip = len(entries) - n_parsed
         summary = f"从文件读出来的信息（{len(entries)} 份文件"
         summary += f"，其中 {n_skip} 份没解析）" if n_skip else "）"
-        cap = QLabel(summary if entries else "从文件读出来的信息（这一单名下还没有文件）")
+        cap = QLabel(summary if entries else "从文件读出来的信息（没有文件）")
         cap.setObjectName("readoutCaption")
         head.addWidget(cap)
         head.addStretch()
         self._toggle = QPushButton("展开")
         set_btn_role(self._toggle, "ghost")
-        self._toggle.setToolTip("核对一下：合同/料单里读出来的原值是什么，哪些没读出来")
         self._toggle.clicked.connect(self._on_toggle)
         head.addWidget(self._toggle)
         col.addLayout(head)
 
+        # 2026-09-28 铁律 12：展开键的悬停说明、没有文件时那句「到资源页「导入资料」…」都删了
+        # ——标题上已经写着「没有文件」，那是事实；没东西可展开就不摆展开键
         self._body = QWidget()
         body = QVBoxLayout(self._body)
         body.setContentsMargins(0, T.px(4), 0, 0)
         body.setSpacing(T.px(8))
-        if not entries:
-            body.addWidget(FlowLabel("这一单名下还没有登记任何文件。到资源页「导入资料」"
-                                     "把合同或料单导进来，这里就会列出读到的每一项。"))
         for e in entries:
             body.addWidget(self._build_entry(e))
         self._body.hide()
         col.addWidget(self._body)
-        self._toggle.setEnabled(True)
+        if not entries:
+            self._toggle.hide()
 
     def _build_entry(self, entry: dict) -> QWidget:
         host = QWidget()
@@ -164,8 +202,9 @@ class FormCard(QFrame):
             col.addWidget(self._readout)
 
         for group in spec.groups:
-            if group.name:
-                cap = QLabel(group.name)
+            name = group_caption(group.name)
+            if name:
+                cap = QLabel(name)
                 cap.setObjectName("formGroupName")
                 col.addWidget(cap)
             for fld in group.fields:
@@ -187,7 +226,6 @@ class FormCard(QFrame):
 
         save = QPushButton("保存草稿")
         set_btn_role(save, "ghost")
-        save.setToolTip("随时存，下次开这张表可以载入接着填")
         save.clicked.connect(lambda: self.saved.emit(self.values()))
         row.addWidget(save)
 
@@ -213,10 +251,10 @@ class FormCard(QFrame):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(T.px(3))
 
-        # 「建议填」不是「必填」：合同项缺了照样能生成（2026-09-08 用户第 3 条，
-        # 硬约束只留产品参数），但标出来提醒人别漏
-        suffix = "（必填）" if fld.required else ("（建议填）" if fld.advise else "")
-        label = QLabel(fld.label + suffix)
+        # 字段名只写名字（2026-09-28 铁律 12）：原先接在后面的「（必填）」「（建议填）」删了，
+        # 必填 / 建议填只剩字的样子（`required` 属性，chat.qss 里加粗）——必填的缺了，
+        # 按「生成」时 `_problem` 会逐项说出来（结果，不是提示）
+        label = QLabel(fld.label)
         label.setObjectName("formFieldLabel")
         label.setProperty("required", "true" if (fld.required or fld.advise) else "false")
         v.addWidget(label)
@@ -225,18 +263,14 @@ class FormCard(QFrame):
         self._editors[fld.key] = editor
         v.addWidget(editor)
 
-        # 提示：该填什么、从哪儿来（第 4 条明确要求）
-        hint_bits = []
-        if fld.hint:
-            hint_bits.append(fld.hint)
-        if fld.prefilled:
-            hint_bits.append("（已按库里的数据带出来，可以改）")
-        elif fld.missing_reason:
-            hint_bits.append(f"（这一项带不出来：{fld.missing_reason}）")
-        if hint_bits:
-            hint = FlowLabel("　".join(hint_bits))
+        # 格子底下只写**这一项为什么带不出来**（铁律 3：缺值如实说，那是这一格的状态）。
+        # 原先还渲染 forms.yaml 里每一格的 `hint:`（「客户公司全称」「从客户资料带出」这类）与
+        # 「（已按库里的数据带出来，可以改）」——2026-09-28 铁律 12 删，**在代码里删**：
+        # 升级上来的机器留着自己那份 forms.yaml，改模板改不到它们
+        if fld.missing_reason and not fld.prefilled:
+            hint = FlowLabel(f"（这一项带不出来：{fld.missing_reason}）")
             hint.setObjectName("formFieldHint")
-            hint.setProperty("missing", "true" if fld.missing_reason else "false")
+            hint.setProperty("missing", "true")
             v.addWidget(hint)
         return host
 
@@ -251,13 +285,13 @@ class FormCard(QFrame):
             for opt in fld.options:
                 editor.addItem(opt)
             editor.setCurrentText(fld.value or "")
-            editor.lineEdit().setPlaceholderText("未提供")
+            bare_placeholder(editor.lineEdit(), "未提供")      # 缺值如实说（铁律 3），是数据
             return editor
         if fld.kind == "multiline":
             editor = QPlainTextEdit()
             editor.setPlainText(fld.value)
             editor.setFixedHeight(T.px(72))
-            editor.setPlaceholderText("未提供" if not fld.value else "")
+            bare_placeholder(editor, "未提供" if not fld.value else "")
             return editor
         if fld.kind == "date":
             editor = QDateEdit()
@@ -271,7 +305,7 @@ class FormCard(QFrame):
             return editor
         editor = QLineEdit(fld.value)
         editor.setReadOnly(fld.kind == "readonly")
-        editor.setPlaceholderText("未提供")
+        bare_placeholder(editor, "未提供")
         return editor
 
     def values(self) -> dict:
@@ -320,7 +354,8 @@ class FormCard(QFrame):
         """告诉用户有上次存的草稿可以载入。"""
         if not when:
             return
-        self._draft_line.setText(f"上次保存于 {when}，点「载入上次」接着填。")
+        # 只说什么时候存的（数据）；原先接的「点「载入上次」接着填」2026-09-28 铁律 12 删
+        self._draft_line.setText(f"上次保存于 {when}")
         self._draft_line.show()
         self._load_btn.show()
 
@@ -335,9 +370,13 @@ class FormCard(QFrame):
         """
         for fld in self._spec.all_fields():
             fld.value = self.values().get(fld.key, "")
-        problem = self._spec.check_text()
-        if problem:
-            self._problem.setText(problem)
+        # 判「缺了哪几项必填」仍只在 `FormSpec.missing_required` 一处；这里只管措辞：
+        # 结果一句话说完就停（2026-09-28 铁律 12）——`check_text()` 末尾那句「补齐之后才能生成。」
+        # 是下一步，不接
+        missing = self._spec.missing_required()
+        if missing:
+            names = "、".join(f.label for f in missing)
+            self._problem.setText(f"还有 {len(missing)} 项必填没写：{names}，没生成。")
             self._problem.setProperty("missing", "true")
             refresh_style(self._problem)
             self._problem.show()

@@ -52,15 +52,18 @@ def test_unknown_document_says_so_not_guesses(tmp_path):
 
 
 def test_scan_and_image_cannot_be_parsed(tmp_path):
-    """**闸门**：扫描件与图片的「解析入库」按钮必须禁用。"""
+    """**闸门**：扫描件与图片的「解析入库」按钮必须禁用。
+
+    2026-09-28 铁律 12：灰着就是灰着——悬停不说为什么，判读那一行也不再接「……人工录入」
+    那句说明；判读只剩数据（格式 · 文件名看着像什么 · 大小）。"""
     for name, data in (("回传合同.pdf", _PDF_SCAN), ("手绘草图.png", _PNG)):
         f = tmp_path / name
         f.write_bytes(data)
         card = FileDropCard(str(f))
         assert card._parse_btn.isEnabled() is False, name   # noqa: SLF001
-        assert "人工" in card._parse_btn.toolTip()          # noqa: SLF001
+        assert card._parse_btn.toolTip() == "", name        # noqa: SLF001
         _fmt, _kind, detail = describe_file(f)
-        assert "人工录入" in detail or "登记档案" in detail
+        assert "人工录入" not in detail and "点「" not in detail, detail
 
 
 def test_xls_can_be_parsed(tmp_path):

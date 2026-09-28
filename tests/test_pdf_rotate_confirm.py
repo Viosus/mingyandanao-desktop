@@ -184,9 +184,9 @@ def _two_page_pdf(path: Path) -> Path:
     return path
 
 
-def test_the_page_buttons_say_why_when_greyed_out(tmp_path) -> None:
-    """翻页那两颗只有图标：置灰时悬停也得说为什么（铁律 6）——第一页上「上一页」灰着、
-    最后一页上「下一页」灰着，各说一句；能点时换回原来那句说明（2026-09-26 复核）。"""
+def test_the_icon_buttons_carry_only_their_names(tmp_path) -> None:
+    """四颗图标键的悬停与读屏名就是名字本身（2026-09-28 铁律 12）：不接「：一句说明」，
+    翻页键灰着就是灰着，悬停不换成「已经是第一页了」（2026-09-26 那条「置灰要说为什么」由铁律 12 取代）。"""
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
@@ -194,13 +194,30 @@ def test_the_page_buttons_say_why_when_greyed_out(tmp_path) -> None:
 
     dlg = PdfRotateDialog(_two_page_pdf(tmp_path / "两页.pdf"))
     prev, nxt = dlg._prev, dlg._next                         # noqa: SLF001
-    assert not prev.isEnabled() and prev.toolTip() == "上一页：已经是第一页了"
-    assert nxt.isEnabled() and nxt.toolTip() == "下一页：看后一页正不正"
+    names = {dlg._left: "向左转 90 度", dlg._right: "向右转 90 度",   # noqa: SLF001
+             prev: "上一页", nxt: "下一页"}
+    for btn, name in names.items():
+        assert btn.toolTip() == name and btn.accessibleName() == name, (btn.toolTip(), name)
+    assert not prev.isEnabled() and nxt.isEnabled()
     nxt.click()
-    assert not nxt.isEnabled() and nxt.toolTip() == "下一页：已经是最后一页了"
-    assert prev.isEnabled() and prev.toolTip() == "上一页：看前一页正不正"
-    for btn in (prev, nxt):
-        assert btn.accessibleName() in ("上一页", "下一页"), "读屏名仍是那两个字，不跟着悬停变"
+    assert not nxt.isEnabled() and prev.isEnabled()
+    for btn, name in names.items():
+        assert btn.toolTip() == name, "翻页之后悬停不许换成一句为什么"
+    dlg.close()
+
+
+def test_the_dialog_asks_only_the_question(tmp_path) -> None:
+    """窗里只剩问题 + 文件名（2026-09-28 铁律 12）：原先那句「歪着的转正了再转格式——
+    方向不对，模型多半认不出上面的字」删了。"""
+    from PySide6.QtWidgets import QApplication, QLabel
+
+    QApplication.instance() or QApplication([])
+    from ui.widgets.pdf_rotate_dialog import PdfRotateDialog
+
+    dlg = PdfRotateDialog(_upright_pdf(tmp_path / "正的.pdf"), display_name="下单资料.pdf")
+    texts = [w.text() for w in dlg.findChildren(QLabel)]
+    assert "下单资料.pdf：方向对吗？" in texts, texts
+    assert not any("模型多半认不出" in t or "转正了再转" in t for t in texts), texts
     dlg.close()
 
 

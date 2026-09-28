@@ -116,7 +116,7 @@ def test_the_rules_window_adds_the_missing_section_from_the_shipped_copy(monkeyp
     dlg = rd.RulesDialog()
     keys = [dlg._sec.itemData(i) for i in range(dlg._sec.count())]         # noqa: SLF001
     assert keys == ["common", "contract", "drawing"]
-    assert "补进来" in dlg._note.text() and "drawing" in dlg._note.text()   # noqa: SLF001
+    assert "补进" in dlg._note.text() and "drawing" in dlg._note.text()   # noqa: SLF001
     text = dlg.text()
     assert "## drawing" in text and DRAWING_SENTENCE in text
     assert "只有这一条" in text and "合同那条" in text, "人自己的条目一字不动"
@@ -124,7 +124,7 @@ def test_the_rules_window_adds_the_missing_section_from_the_shipped_copy(monkeyp
     cfg.save_prompt_text(NAME, text)
     again = rd.RulesDialog()
     assert [again._sec.itemData(i) for i in range(again._sec.count())] == keys   # noqa: SLF001
-    assert "补进来" not in again._note.text()                                 # noqa: SLF001
+    assert "补进" not in again._note.text()                                 # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 几份并起来分得出图纸

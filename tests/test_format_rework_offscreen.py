@@ -204,7 +204,9 @@ def test_save_to_order_refuses_without_current_order(monkeypatch, tmp_path) -> N
     page, _db = _page(monkeypatch, tmp_path)
     page._table_data = _scan_table("x.jpg")  # noqa: SLF001
     said = page._save_to_order()             # noqa: SLF001
-    assert "还没有锁定合同号" in said and "不会替你编" in said
+    # 没锁定就不存（这里不会替人编一个合同号），只说原因与结果（2026-09-28 铁律 12）
+    assert "还没有锁定合同号" in said and "没有存" in said, said
+    assert page._hint.text() == said         # noqa: SLF001
 
 
 def test_save_to_order_lands_in_order_folder_and_db(monkeypatch, tmp_path) -> None:

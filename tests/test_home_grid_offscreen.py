@@ -171,10 +171,11 @@ def _shown(home, width: int = 1200, height: int = 900):
 
 # ---------------------------------------------------------------- 单独建
 
-def test_built_alone_points_to_the_resources_page(home) -> None:
+def test_built_alone_says_it_is_not_bound(home) -> None:
+    """单独建（没接上资源页那一份）：网格正中只说事实，不指路（2026-09-28 铁律 12）。"""
     grid = home.folder_grid()
     assert isinstance(grid, CardGridView)
-    assert grid.empty_text() == ha.UNBOUND_TEXT and "资源" in ha.UNBOUND_TEXT
+    assert grid.empty_text() == ha.UNBOUND_TEXT and "资源页" not in ha.UNBOUND_TEXT
     assert grid.showing_empty_text()
     home.refresh()                                                    # 没接上：什么都不做、不抛
     home._refresh_btn.click()                                         # noqa: SLF001
@@ -182,7 +183,7 @@ def test_built_alone_points_to_the_resources_page(home) -> None:
     # 页面上每一张网格都有菜单（没接上时是一份空菜单，「···」按下去不会什么都不出）
     assert sum(isinstance(c, RowMenu) for c in grid.children()) == 1
     acts = home.build_sort_menu().actions()
-    assert len(acts) == 1 and not acts[0].isEnabled() and "资源页" in acts[0].text()
+    assert len(acts) == 1 and not acts[0].isEnabled() and "资源页" not in acts[0].text()
 
 
 def test_only_the_grid_scrolls(home) -> None:
@@ -207,10 +208,9 @@ def test_the_header_row_is_the_one_the_spec_named(home) -> None:
 
     assert "订单文件夹" in [lb.text() for lb in home.findChildren(QLabel)]
     assert home._refresh_btn.toolTip() and home._sort_btn.toolTip()   # noqa: SLF001
-    assert "筛选" in home._filter_btn.toolTip()                        # noqa: SLF001
-    # 「清除」2026-09-26 起是一枚叉的图标键：字在读屏名里，悬停提示带一句说明
-    assert home._clear_btn.accessibleName() == "清除"                   # noqa: SLF001
-    assert home._clear_btn.toolTip().startswith("清除：")                # noqa: SLF001
+    # 图标键的悬停与读屏名就是名字本身（2026-09-28 铁律 12：不接「：一句说明」）
+    assert home._filter_btn.toolTip() == home._filter_btn.accessibleName() == "筛选"  # noqa: SLF001
+    assert home._clear_btn.toolTip() == home._clear_btn.accessibleName() == "清除"    # noqa: SLF001
     assert home._count_badge.isHidden(), "没列过就不写数"                  # noqa: SLF001
     assert home._current_note.isHidden() and home._filter_note.isHidden()  # noqa: SLF001
     assert home._clear_btn.isHidden()                                  # noqa: SLF001
@@ -310,11 +310,12 @@ def test_a_genuinely_empty_library_shows_the_neutral_text(home) -> None:
     home.bind_folder_feed(feed)
     home.refresh()
     grid = home.folder_grid()
-    assert grid.empty_text() == ha.EMPTY_TEXT
+    assert grid.empty_text() == ha.NONE_TEXT
     assert not grid.empty_text().startswith("列不出")
     assert home._count_badge.text() == "0"                            # noqa: SLF001
     feed.set_state(filter_note="按 客户「甲」筛选")
-    assert "清除" in grid.empty_text() and "按 客户「甲」筛选" in grid.empty_text()
+    # 筛空了说是筛的（事实），不接「点上面的「清除」」（铁律 12）
+    assert "按 客户「甲」筛选" in grid.empty_text() and "清除" not in grid.empty_text()
 
 
 def test_a_feed_that_raises_is_told_in_words(home) -> None:
@@ -322,7 +323,7 @@ def test_a_feed_that_raises_is_told_in_words(home) -> None:
     feed.refresh_error = RuntimeError("OperationalError: boom")
     home.refresh()
     said = home._note.text()                                          # noqa: SLF001
-    assert said.startswith("列不出订单") and "再试" in said
+    assert said.startswith("列不出订单") and "再试" not in said      # 只说原因，不接下一步（铁律 12）
     assert "日志" not in said          # 装出来的程序没有日志文件（0.9.0 放行审）
     assert "boom" not in said and "Error" not in said, "异常原文只进日志（铁律 6）"
     assert home.folder_grid().empty_text() == said
@@ -405,7 +406,7 @@ def test_the_sort_menu_is_the_feed_choices_with_the_current_one_checked(home) ->
     assert [a.isChecked() for a in acts] == [True, False, False]
     acts[1].trigger()
     assert ("sort", "updated") in feed.calls
-    assert home._sort_btn.toolTip() == "排序：最近改动"                  # noqa: SLF001
+    assert home._sort_btn.toolTip() == "排序"                            # noqa: SLF001 - 只写名字，现在的排法在菜单里打着勾
     assert [a.isChecked() for a in home.build_sort_menu().actions()] == [False, True, False]
 
 
@@ -545,7 +546,7 @@ def test_home_grid_text_is_plain(home) -> None:
     home.refresh()
     feed.set_state(current_label="JX-001 · 甲项目", filter_note="按 客户「米兰之窗」筛选")
     pairs = _visible_texts(home)
-    pairs += [("空态", t) for t in (ha.UNBOUND_TEXT, ha.EMPTY_TEXT, ha.GATE_TEXT)]
+    pairs += [("空态", t) for t in (ha.UNBOUND_TEXT, ha.NONE_TEXT, ha.GATE_TEXT)]
     pairs += [("排序", a.text()) for a in home.build_sort_menu().actions()]
     assert not _offenders(pairs)
 

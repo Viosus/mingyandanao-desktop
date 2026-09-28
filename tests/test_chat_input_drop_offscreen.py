@@ -160,7 +160,10 @@ def test_a_drop_on_the_chat_input_makes_a_card_and_turns_the_light_off(tmp_path)
 
 
 def test_the_file_button_is_a_plus_icon_that_still_says_file(tmp_path) -> None:
-    """「文件」键换成加号图标：属性名、读屏名、点了走 _pick_from_disk 一样不变；提示里说得出两种放法。"""
+    """「文件」键换成加号图标：属性名、读屏名、点了走 _pick_from_disk 一样不变。
+
+    2026-09-28 铁律 12：图标键的悬停就是它的名字「文件」，不再接「：从电脑上选……也可以拖……」。
+    交给模型的那句（apply_params 的返回值）不在射程里，照旧说得出两种放法。"""
     from activity.chat_activity import ChatActivity
     from ui.widgets.line_icons import IconButton
 
@@ -168,7 +171,7 @@ def test_the_file_button_is_a_plus_icon_that_still_says_file(tmp_path) -> None:
     btn = page._file_btn                                         # noqa: SLF001
     assert isinstance(btn, IconButton) and btn.icon_name() == "plus"
     assert btn.accessibleName() == "文件"
-    assert "拖到输入框" in btn.toolTip() and "从电脑上选" in btn.toolTip()
+    assert btn.toolTip() == "文件"
     # 指路的话跟着换：界面上已经没有写着「文件」两个字的键了
     said = page.apply_params({"focus": "import"})
     assert "加号" in said and "「文件」" not in said

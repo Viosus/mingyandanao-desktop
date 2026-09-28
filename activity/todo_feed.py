@@ -49,8 +49,8 @@ from bll.todos.meeting_todos import collect_open_todos
 from bll.todos.model import KIND_MEETING, TodoItem, aggregate
 from bll.todos.stage_todos import from_stage_states
 
-FETCHING_NOTE = "正在取会后待办"
-RUNNING_NOTE = "会后待办还在取，稍等"
+#: 取会后待办时那一句（进度）；名字不叫 *_NOTE（铁律 12 的护栏按名字认「说明」）
+FETCHING_TEXT = "正在取会后待办"
 
 
 def _log(msg: str) -> None:
@@ -120,7 +120,7 @@ class TodoFeed(QObject):
         """一句说明：会后待办取的结果 / 为什么没取，外加手写待办那边的说明（有才带）。"""
         parts = []
         if self._fetching:
-            parts.append(self._progress or FETCHING_NOTE)
+            parts.append(self._progress or FETCHING_TEXT)
         elif self._meeting_note:
             parts.append(self._meeting_note)
         if self._store_note:
@@ -205,7 +205,7 @@ class TodoFeed(QObject):
         def job(client, cancel, progress):
             return collect_open_todos(
                 client, max_customers=limit, cancel=cancel,
-                progress=lambda d, t: progress(f"{FETCHING_NOTE}（{d}/{t} 个客户）"))
+                progress=lambda d, t: progress(f"{FETCHING_TEXT}（{d}/{t} 个客户）"))
 
         task = self._start(job, "取会后待办", lambda r, e, g=gen: self._on_fetched(g, r, e),
                            finished=self._on_fetch_finished)

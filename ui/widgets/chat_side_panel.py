@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.flow_label import FlowLabel
+from ui.widgets.tips import data_tip
 
 #: 低于这个对话宽度就不显示右栏（再窄消息列就没法读了）
 #: 自动露出右栏的对话宽度门槛。
@@ -120,15 +121,16 @@ class ChatSidePanel(QFrame):
         公司库要登录才连（`db.company_db_login_gate`）之后，没登录时 `db.connect()` 抛
         DbUnavailable。原先这里 `except Exception: return`——侧栏就那么空着或挂着上一次的内容，
         人不知道是没订单、还是没登录、还是侧栏坏了。0.6.7/0.6.8 已带闸门发到真机，这是常态。
-        现在：连不上库 → 「当前上下文」区只留一句原因 + 一条去登录的链接；其它异常照旧
-        不拖垮对话，但也留一句「侧栏读不出来」而不是什么都不说。
+        现在：连不上库 → 「当前上下文」区只留一句原因；其它异常照旧不拖垮对话，但也留一句
+        「侧栏读不出来」而不是什么都不说。（原先原因底下还挂一条「去设置页登录」的链接，
+        2026-09-28 铁律 12 删：只为指路的跳转键不留。）
         """
         from bll.store import db
 
         try:
             conn = db.connect()
         except OSError as exc:
-            self._show_only_note(f"读不到库：{exc}", link=("去设置页登录", "settings", {}))
+            self._show_only_note(f"读不到库：{exc}")
             return
         except Exception as exc:  # noqa: BLE001 - 辅助面板失败不该拖垮对话，但要留一句话
             # 英文类名只进日志（铁律 6；2026-09-25 P9 复核查出原先「侧栏读不出来（RuntimeError）」上了屏）
@@ -145,17 +147,20 @@ class ChatSidePanel(QFrame):
         finally:
             conn.close()
 
-    def _show_only_note(self, text: str, *, link: tuple | None = None) -> None:
-        """两个区都清掉，只在「当前上下文」留一句话（可选一条链接）。"""
+    def _show_only_note(self, text: str) -> None:
+        """两个区都清掉，只在「当前上下文」留一句话。"""
         for key in ("context", "actions"):
             _clear(self._sections[key])
-        box = self._sections["context"]
-        box.addWidget(_note(text))
-        if link is not None:
-            label, page, params = link
-            box.addWidget(self._link(label, page, params))
+        self._sections["context"].addWidget(_note(text))
 
     def _fill_context(self, conn) -> None:
+        """这一单是谁、卡在哪一步——只摆数据。
+
+        2026-09-28 铁律 12：空库时原先那句「可以把单据直接拖进对话，或到资源页用「导入资料」」
+        与「去资源页导入」那颗跳转键删了，只说「没有订单」；阶段摘要下面那颗「下一步」键
+        （`next_hint`，与阶段底栏同一份）也删了——只为指路的跳转键不留。「看这一单的台账」留着：
+        它打开的就是上面摆着的这一单（点数据开数据），不是指路。
+        """
         from bll.workflow.stages import current_stage, stage_states
 
         box = self._sections["context"]
@@ -165,10 +170,7 @@ class ChatSidePanel(QFrame):
             "SELECT contract_no, customer FROM orders ORDER BY id DESC LIMIT 1"
         ).fetchone()
         if row is None:
-            box.addWidget(_note("库里还没有订单。可以把单据直接拖进对话，或到资源页用「导入资料」。"))
-            # 原先指向 chat 自己（2026-09-25 P9 查出）：点了只调对话页 apply_params，回的那句又被壳层
-            # 丢掉，界面上什么都不变。去资源页的「导入资料」（对话留在右边，走 _go_keep_chat）
-            box.addWidget(self._link("去资源页导入", "orders", {"focus": "import"}))
+            box.addWidget(_note("没有订单"))
             return
 
         who = row["customer"] or "未提供客户名"
@@ -180,9 +182,6 @@ class ChatSidePanel(QFrame):
         cur = current_stage(states)
         if cur is not None:
             box.addWidget(_note(f"当前：{cur.title}——{cur.detail}"))
-            if cur.next_hint:
-                page, params = cur.hint_target
-                box.addWidget(self._link(cur.next_hint, page, params))
 
     def _fill_actions(self, conn) -> None:
         """快捷动作：kb_entries 里 kind='action' 的条目。
@@ -202,14 +201,13 @@ class ChatSidePanel(QFrame):
             # 「还没有记下常用操作」——库里明明记着，人却被告知没有、还被指去重新建一遍
             print(f"[chat_side_panel] 读常用操作出错：{type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
-            box.addWidget(_note("常用操作这会儿读不出来，不等于没有记下。稍后再看，或到知识库「记录库」里找。"))
-            box.addWidget(self._link("去记录库", "kb", {}))
+            # 「读不出来」与「没有」是两句话（上面那条教训）；2026-09-28 铁律 12 起两句都只说事实，
+            # 不再接「稍后再看 / 到记录库里建」与「去记录库」那颗跳转键
+            box.addWidget(_note("常用操作读不出来"))
             return
 
         if not rows:
-            box.addWidget(_note(
-                "还没有记下常用操作。在记录库里新建「常用功能」条目，就会出现在这里。"))
-            box.addWidget(self._link("去记录库", "kb", {}))
+            box.addWidget(_note("没有常用操作"))
             return
 
         for r in rows:
@@ -225,7 +223,8 @@ class ChatSidePanel(QFrame):
                 text = str(r["body"] or r["title"])
                 btn = QPushButton(r["title"])
                 set_btn_role(btn, "muted")
-                btn.setToolTip(text[:120])
+                # 悬停是这一条记下的正文（数据），不是用法说明
+                data_tip(btn, text[:120])
                 btn.clicked.connect(lambda _=False, t=text: self.ask.emit(t))
                 box.addWidget(btn)
         wire_button_cursors(self)
@@ -235,7 +234,7 @@ class ChatSidePanel(QFrame):
         box = self._sections["tools"]
         _clear(box)
         if not names:
-            box.addWidget(_note("这一轮还没有调用工具。"))
+            box.addWidget(_note("这一轮没有调用工具"))
             return
         for name in names[-8:]:
             box.addWidget(_note(f"· {name}"))
@@ -249,8 +248,9 @@ class ChatSidePanel(QFrame):
         return btn
 
 
-#: 侧栏自己读不出来时那一句（不是「没有」，是这会儿读不出来；原因只进日志）
-_UNREADABLE = "侧栏这会儿读不出来，不等于没有内容。稍后再看，或直接问明言AI。"
+#: 侧栏自己读不出来时那一句（不是「没有」，是读不出来；原因只进日志）。
+#: 2026-09-28 铁律 12：不再接「不等于没有内容。稍后再看，或直接问明言AI」
+_UNREADABLE = "侧栏读不出来"
 
 
 def _note(text: str) -> QWidget:

@@ -46,8 +46,9 @@ class FormActivity(FormFlowMixin, PageActivity):
         self._scroll.setWidget(canvas)
         layout.addWidget(self._scroll, stretch=1)
 
-        self._hint = QLabel("这里放要填写的单据表单。从交付页点「生成合同文书」，"
-                            "或在对话里让 AI 打开合同表单，都会出现在这里。")
+        # 页底那一行原先挂着一段「这里放要填写的单据表单。从交付页点…」的说明，
+        # 2026-09-28 铁律 12（界面上不写提示）删；控件留着，平时是空的
+        self._hint = QLabel("")
         self._hint.setProperty("class", "infoText")
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
