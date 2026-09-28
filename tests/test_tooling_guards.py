@@ -336,3 +336,29 @@ def test_dialog_sweep_registers_both_and_prints_the_degraded_note() -> None:
     assert "review_dialog_case(fmt)" in body
     assert "pdf_preview_entry(" in body
     assert "本来就不弹" in body
+
+
+def test_after_the_per_test_patches_are_undone_nothing_reaches_the_real_disk_or_model(monkeypatch) -> None:
+    """2026-09-28 发 0.9.0 前查实：会话收尾 `processEvents()` 时，前面用例留下的核对页计时器照样会响，
+    而那时每个用例的 monkeypatch 都撤了——读到真模型配置、起 AI 核对、往真数据盘写知识日志。
+    conftest 的 `pytest_configure` 装了会话级兜底：这里把本用例的补丁全撤掉，看落回来的是不是兜底。"""
+    import tests.conftest as conftest
+    from bll.ai import llm_client
+    from bll.formats import convert_log
+    from bll.knowledge import knowledge_log, snapshot
+    from bll.todos import local_store
+
+    monkeypatch.undo()                                  # 模拟「用例已经收尾」
+    sandbox = conftest.SESSION_SANDBOX
+    assert sandbox is not None and sandbox.is_dir()
+    assert llm_client.load_llm_config().get("mock") is True
+    for path in (knowledge_log.log_path(), snapshot.path(), convert_log.log_path(), local_store.path()):
+        assert Path(path).parent == sandbox, path
+    import bll.config as cfg_mod
+    import bll.store.blobs as blobs_mod
+    import bll.store.db as db_mod
+    from bll.brain import cache as brain_cache
+
+    assert db_mod.load_db_config() == {"engine": "sqlite"}             # 连不到公司云库
+    for path in (cfg_mod.user_config_dir(), db_mod.default_db_path(), blobs_mod.cache_root(), brain_cache._root()):
+        assert sandbox in Path(path).parents, path

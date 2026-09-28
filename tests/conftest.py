@@ -22,6 +22,74 @@ from pathlib import Path
 import pytest
 
 
+#: 会话级兜底装在哪儿（`pytest_configure` 里定下；用例 `test_tooling_guards` 看它）
+SESSION_SANDBOX: Path | None = None
+
+
+def pytest_configure(config):
+    """**会话级兜底**：函数级 monkeypatch 撤掉之后，那几个「会碰真数据盘 / 真模型」的入口落到这里，
+    而不是落回真的那一份（2026-09-28 发 0.9.0 前查实）。
+
+    下面那几条 autouse 夹具都是**每个用例**的 monkeypatch：用例一收尾就撤掉。而会话最后
+    `_close_qt_windows_before_exit` 要 `processEvents()` 把窗口收干净——那一刻，前面某个用例留下的核对页
+    自动核对计时器照样会响：`llm_available()` 读到开发机数据盘上的**真模型配置**、判成「能用」，
+    起一条 AI 核对线程，往真数据盘的 `知识引用记录.log` 写了两行，并且很可能已经拿测试里的合成文件
+    去问了真模型。复现：把那一批用例原样再跑一遍，挂一个只记「晚到的调用」的插件，
+    `load_llm_config` 与 `knowledge_log.log_path` 各被调了三次、全在用例之外。
+
+    所以在任何夹具之前把这些模块属性换成**永远指向沙箱 / 永远 mock** 的版本，而且**不撤**：
+    函数级 monkeypatch 收尾时放回的就是这一份。要测真函数的用例（`test_ai_availability` 那样）
+    照旧自己 reload / monkeypatch。"""
+    import tempfile
+
+    global SESSION_SANDBOX
+    sandbox = Path(tempfile.mkdtemp(prefix="erpf_pytest_session_"))
+    SESSION_SANDBOX = sandbox
+
+    from bll.ai import llm_client
+
+    real_load = llm_client.load_llm_config
+
+    def _mock_llm_config():
+        try:
+            cfg = dict(real_load() or {})
+        except Exception:  # noqa: BLE001 - 配置读不出也照样 mock
+            cfg = {}
+        cfg["mock"] = True
+        return cfg
+
+    llm_client.load_llm_config = _mock_llm_config
+
+    from bll.knowledge import knowledge_log, snapshot
+
+    knowledge_log.log_path = lambda: sandbox / knowledge_log.LOG_NAME
+    snapshot.path = lambda: sandbox / "knowledge_pages.json"
+
+    from bll.formats import convert_log
+
+    convert_log.log_path = lambda: sandbox / convert_log.LOG_NAME
+
+    from bll.todos import local_store
+
+    local_store.path = lambda: sandbox / local_store.FILE_NAME
+
+    # 同一个晚到的计时器走模块核对那条路时会连库（读词典）、会读写缓存与可写配置：
+    # 下面几条与 `_isolate_user_config` / `_isolate_real_database` / `_isolate_blob_cache` /
+    # `_isolate_brain_cache` 一一对应，是它们撤掉之后的落脚处（断网那条本来就是整个进程断着）
+    import bll.config as cfg_mod
+    import bll.store.blobs as blobs_mod
+    import bll.store.db as db_mod
+    from bll.brain import cache as brain_cache
+
+    (sandbox / "user_config").mkdir()
+    cfg_mod.user_config_dir = lambda: sandbox / "user_config"
+    db_mod.default_db_path = lambda: sandbox / "erpf.db"
+    db_mod.load_db_config = lambda: {"engine": "sqlite"}
+    blobs_mod.cache_root = lambda cfg=None: sandbox / "blob_cache" / (
+        blobs_mod._safe_seg(getattr(cfg, "bucket", "")) or "_unconfigured")
+    brain_cache._root = lambda: sandbox / "brain_cache"
+
+
 @pytest.fixture(autouse=True)
 def _isolate_user_config(tmp_path_factory, monkeypatch):
     """把可写配置目录指到临时路径，隔离掉对真实 ui.yaml 的写入。"""
