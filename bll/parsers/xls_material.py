@@ -222,6 +222,9 @@ def _parse_piece_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | 
             qty=row.qty,
             total_area_m2=row.total_area_m2,
             unit_price=row.unit_price,
+            # 原件这一行写着的金额（2026-09-28）：格式页直接读表出单据时要用原件的数，
+            # 不能拿面积 × 单价重算（四舍五入差几分也是改了客户的单据）
+            amount=row.amount,
             remark=row.remark,
         ))
     ms.total_qty = table.total_qty

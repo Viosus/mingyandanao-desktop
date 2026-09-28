@@ -157,6 +157,12 @@ def build_summary_rows(data: dict) -> list[dict]:
     items = data.get("items") or []
     if not items:
         return build_body_rows(data)
+    if data.get("contract_items"):
+        # 逐片明细与签过字的合同价档**都在**（2026-09-28，格式页读了一份按价档签的 Excel 合同 +
+        # 客户料单；接单页那条路只在没有料单时才给 contract_items，两者从不同时出现）：
+        # 客户料单不写金额，按逐片重算的钱哪怕差一分也是改客户的合同——合同这一张照原件的价档摆，
+        # 逐片留给明细那一张。
+        return build_body_rows({**data, "items": []})
     groups: dict[tuple, dict] = {}
     order: list[tuple] = []
     for it in items:

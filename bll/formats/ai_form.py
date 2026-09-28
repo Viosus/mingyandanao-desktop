@@ -57,6 +57,9 @@ class FormResult:
     note: str = ""
     #: 模型原样回的那份 JSON（落档用，出问题时能回查）
     raw: dict = field(default_factory=dict)
+    #: 逐片明细是谁读的：`program` 程序直接从 Excel 料单读 / `model` 模型读 / 空 = 没有明细
+    #: （2026-09-28 起能直接读的料单不再经模型，见 `bll/formats/sheet_facts.py`）
+    rows_from: str = ""
 
 
 def _cfg() -> dict:
@@ -367,17 +370,48 @@ _FALLBACK_FIELDS = (
 )
 
 #: 表体与钱那几项：**它们不是模板上的空格**（表体是逐行摆进去的，合计与定金余款由模块算），
-#: 所以不随模板走，固定问。
-_BODY_FIELDS = (
+#: 所以不随模板走，固定问。拆成「逐片那一项」与「其余」两段：逐片明细由程序直接读的时候
+#: （2026-09-28，`sheet_facts`），前一段换成 `_program_items_field`，后一段照旧。
+_ITEMS_FIELD = (
     '  "items": [{"product_config": "玻璃配置（产品名称那一行写的）",\n'
     '             "glass_no": "编号", "height_mm": "高", "width_mm": "宽",\n'
     '             "qty": "数量", "area_m2": "面积", "unit_price": "单价", "amount": "金额"}],\n'
+)
+_BODY_REST = (
     '  "extras": [{"name": "附加计费项（粘附框 / 切边 / 调弧这类）", "qty": "数量",\n'
     '              "unit": "米 或 个", "unit_price": "单价", "amount": "金额"}],\n'
     '  "total_qty": "合计数量", "total_area": "合计面积", "total_amount": "合计金额",\n'
     '  "deposit": "预付定金", "balance": "应结算货款 / 应付余额",\n'
     '  "texts": [{"title": "这段文字是什么", "body": "整段原文"}],\n'
     '  "note": "一句话说明这是什么单据"\n'
+)
+_BODY_FIELDS = _ITEMS_FIELD + _BODY_REST
+
+
+def _program_items_field(facts) -> str:
+    """逐片明细由程序直接从 Excel 读了的时候，问模型的那一项换成这个：
+    items 留空，只要它把料单里出现的玻璃配置写成全称（规矩 common 三），程序再逐行换上。"""
+    shown = facts.configs[:40]
+    listed = "、".join(f"「{c}」" for c in shown)
+    more = f" 等 {len(facts.configs)} 种" if len(facts.configs) > len(shown) else ""
+    return (
+        f'  "items": [] （留空：逐片明细共 {len(facts.rows)} 行，程序已经直接从 Excel 料单里'
+        '读出来了，一行不删一行不改，你不用抄）,\n'
+        '  "configs": [{"原文": "料单上的玻璃配置原文", "写成": "照下面格式规矩里写玻璃配置的那一条'
+        '写成的全称；不用改就原样写"}] （料单上的玻璃配置原文就是这几种，逐种写一条：'
+        f'{listed}{more}）,\n'
+    )
+
+
+#: 逐片明细由程序读了的时候替掉 `_MULTI_RULES` 的那一块（2026-09-28）：items 已经不用模型给，
+#: 讲「items 该取哪一份」的那几条就不该再出现——留着只会让模型又去抄一遍明细。
+_PROGRAM_RULES = (
+    "这一次**逐片明细由程序直接从 Excel 料单读**，不用你抄。再加两条：",
+    (
+        "items 留空数组；configs 里把列出来的每一种玻璃配置都写一条，只许补格式规矩里说的那几个字，"
+        "数字、层数、加号、括号一个都不许动，不用改就原样写；",
+        "几份文件时，抬头、合同号、日期、定金这类一格一个值的，取合同 / 订单那一份。",
+    ),
 )
 
 
@@ -414,7 +448,12 @@ _MULTI_RULES = (
     (
         "items 取**最细的那一份**——料单那种一片一行、带编号与高宽的才是逐片明细；",
         "合同上那种「一档一行、只有面积和单价」的价表**不要当成 items**，它是同一批货的汇总；",
-        "**同一片玻璃只列一次**：几份文件说的往往是同一批货，两份都列进去就是把钱算两遍。"
+        # 2026-09-28 改：原先写「同一片玻璃只列一次」，真跑三遍模型都把它用到了单份料单**内部**，
+        # 删掉了料单里真写了两遍的 BL-503 / BL-504（合同的钱正是按两遍算的），合计因此印不出来。
+        # 要说死的是「跨文件别重复列」，同一份料单里写了几行就是几行——重不重复由核对去查。
+        "**同一批货不要从两份文件里各列一遍**：合同价表和料单说的是同一批货时，只列料单那一份；"
+        "但**同一份料单里自己写了两行的（编号、尺寸都一样），照原样两行都列**，"
+        "那是不是写重了由核对去查，不由你删。"
         "抬头、合同号、日期、定金这类一格一个值的，取合同 / 订单那一份。",
     ),
 )
@@ -547,7 +586,7 @@ def _file_count(content: Content) -> int:
 
 def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
             drawing: bool = False, mixed: bool = False,
-            knowledge: str = "") -> tuple[str, list[str]]:
+            knowledge: str = "", program=None) -> tuple[str, list[str]]:
     """问法。返回 (提示词, 这份模板上的空格 key)。
 
     `files`：这一次并了几份文件（>1 时多给三条「怎么合」的规矩，见 `_MULTI_RULES`）。
@@ -556,9 +595,13 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
     `mixed`：图纸先单独过了一层，这一层拿到的是「料单 + 图纸信息」（多给 `_MIXED_RULES`）。
     `knowledge`：公司知识层按键挑出来的那几页（`bll/knowledge/assemble.py`，2026-09-26），
     接在规矩之后、原文之前；空串 = 这一次没有相关的页，提示词与以前逐字相同。
+    `program`：程序直接从 Excel 料单读出的逐片明细（`sheet_facts.SheetFacts`，2026-09-28）。
+    给了且有行时，items 那一项换成「留空 + 把玻璃配置写成全称」，讲 items 怎么取的
+    `_MULTI_RULES` 换成 `_PROGRAM_RULES`；不给（或没有行）时提示词与以前逐字相同。
     """
     from bll.formats.excel_layouts import template_picture
 
+    by_program = program is not None and program.has_rows
     fields, keys = _fields_block(layout)
     picture = template_picture(layout) if layout is not None else ""
     where = f"{files} 份单据" if files > 1 else "一份单据"
@@ -568,15 +611,20 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
         # 自己抄回来的东西该是什么粒度。「＿＿」就是要它填的空。
         head += (f"\n【这份《{kind_zh}》的空白原版长这样，「＿＿」是要填的空】\n"
                  f"{picture}\n【原版到此为止】\n\n")
+    if by_program:
+        items_field, rule_blocks = _program_items_field(program), [_PROGRAM_RULES]
+    else:
+        items_field, rule_blocks = _ITEMS_FIELD, ([_MULTI_RULES] if files > 1 else [])
     return (
         head
         + "只输出一个 JSON 对象（每一项后面那句话是它在表上的位置与填法）：\n{\n"
         + fields
-        + _BODY_FIELDS
+        + items_field
+        + _BODY_REST
         + "}\n"
         "规则：\n"
         + _numbered(("", _BASE_RULES),
-                    *([_MULTI_RULES] if files > 1 else []),
+                    *rule_blocks,
                     *([_DRAWING_RULES] if drawing else []),
                     *([_MIXED_RULES] if mixed else []))
         + ((_RULES_PREAMBLE + f"{rules}\n") if rules.strip() else "")
@@ -625,6 +673,15 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     mixed = brief is not None and brief.ok
     from_drawing = _from_drawing(content) and not mixed
 
+    # **能直接读的 Excel 料单，逐片明细由程序读、不经模型**（2026-09-28 用户「都修，怎么稳妥怎么来」）。
+    # 真跑量出来的：冠鲁那份料单里 BL-503 / BL-504 各写两遍，模型三遍都删掉一遍，合计因此印不出。
+    # 合同原件（按价档签的 Excel）里的钱也一并由程序读，加得平才用（`sheet_facts` 文件头）。
+    # 读不了的（PDF、扫描件、图片、Word）照旧交给模型；PDF 表体只读个行数给下面那道提醒当参照。
+    from bll.formats import sheet_facts
+
+    facts = sheet_facts.collect(content)
+    row_reference = None if facts.has_rows else sheet_facts.pdf_row_reference(content)
+
     layout = load_layout(layout_key)
     # 只要原文来自 CAD 图纸，就把规矩文件里 `## drawing` 那一节也接上（2026-09-23）
     rules, why_no_rules = format_rules(layout_key, drawing=from_drawing)
@@ -636,7 +693,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                                                       drawing=from_drawing, text_probe=content.text))
     head, blank_keys = _prompt(_DOC_ZH.get(layout_key, "单据"), layout if layout.ok else None,
                                files=_file_count(content), rules=rules,
-                               drawing=from_drawing, mixed=mixed, knowledge=knowledge.text)
+                               drawing=from_drawing, mixed=mixed, knowledge=knowledge.text,
+                               program=facts)
     if content.text.strip():
         # **原文之后再说一遍最硬的那几条**（2026-09-23）：指令全在前面、原文一万多字在后面，
         # 模型动笔前读到的最后一行是原件的落款行。扫描件直发那一支不接（见下面那支的说明）。
@@ -684,17 +742,20 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         except Exception:      # noqa: BLE001 - 读不出空白原版只少一条检查，不该让转换崩
             picture = ""
         checked = verify(obj, content.text, layout_key=layout_key, template=picture,
-                         cfg=cfg, from_model_text=transcribed)
+                         cfg=cfg, from_model_text=transcribed,
+                         rows_by_program=facts.has_rows, row_reference=row_reference)
         out.flags.extend(checked.flags)
         # 留一条回执（**只记长度与字段名，不记原文与值**）：「这一次忘了哪条」在此之前
         # 是量不出来的——`out.raw` 全仓没有一处读它，改动的收益只能凭感觉。
         from bll.formats.convert_log import record
 
         sections = _rule_sections(layout_key, drawing=from_drawing)
+        said_rows = f"逐片明细 {len(facts.rows)} 行由程序直接从 Excel 读" if facts.has_rows else ""
         record(layout_key=layout_key, model=_text_model(),
                prompt_chars=len(head), source_chars=len(content.text),
                reply_chars=len(json.dumps(obj, ensure_ascii=False)) if obj else 0,
-               obj=obj, sections=sections, verify=checked, note=why_no_rules,
+               obj=obj, sections=sections, verify=checked,
+               note="；".join(x for x in (why_no_rules, said_rows) if x),
                pages=knowledge.included, omitted=knowledge.omitted)
         from bll.knowledge.knowledge_log import record as record_knowledge
 
@@ -702,13 +763,40 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                          omitted=knowledge.omitted, chars=knowledge.chars,
                          budget=knowledge.budget, legacy=[f"rules:{s}" for s in sections],
                          note=knowledge.note, probe_hits=knowledge.probe_hits)
+    if facts.has_rows and isinstance(obj, dict):
+        # **跑在落地前核对之后**：那道闸门只查模型交回的东西；程序读的是原件原样，
+        # 不该被当成模型的数去回查（误清一格比漏拦更糟）
+        _use_program_rows(out, obj, facts)
     _build(out, obj, layout_key, blank_keys,
-           needs_pickup=layout.ok and template_has(layout, "pickup_ship"))
+           needs_pickup=layout.ok and template_has(layout, "pickup_ship"), facts=facts)
+    if not out.rows_from and out.data.get("items"):
+        out.rows_from = "model"
     return out
 
 
+def _use_program_rows(out: FormResult, obj: dict, facts) -> None:
+    """把程序从 Excel 料单读出的逐片行换进模型那份 JSON，玻璃配置按模型给的全称改写（有护栏）。"""
+    from bll.formats.sheet_facts import apply_config_names
+
+    rows = [dict(r) for r in facts.rows]
+    renamed, rejected = apply_config_names(rows, obj.get("configs"))
+    obj["items"] = rows
+    out.rows_from = "program"
+    said = (f"逐片明细 {len(rows)} 行是程序直接从 Excel 料单读的（{'、'.join(facts.row_files)}），"
+            "一行不删、一行不改，没经过模型")
+    if renamed:
+        said += f"；玻璃配置按格式规矩改写了 {renamed} 种写法"
+    out.flags.append(said)
+    out.flags.extend(rejected)
+    out.flags.extend(n for n in facts.notes if n not in out.flags)
+    if facts.money:
+        # 合同原件上的附加计费（粘附框按米、切边按个）也由程序读——它们是合计的一部分
+        obj["extras"] = [dict(e) for e in facts.extras]
+
+
 def _build(out: FormResult, obj: dict, layout_key: str,
-           blank_keys: list[str] | None = None, *, needs_pickup: bool = True) -> None:
+           blank_keys: list[str] | None = None, *, needs_pickup: bool = True,
+           facts=None) -> None:
     items = []
     for raw in (obj.get("items") or []):
         if not isinstance(raw, dict):
@@ -761,7 +849,15 @@ def _build(out: FormResult, obj: dict, layout_key: str,
             out.flags.append(said)
     if layout_key in _WORDING_LAYOUTS:
         data["requirements"] = _apply_wording(data["requirements"], mode)
-    _totals(out, data, obj, items, extras)
+    if facts is not None and facts.has_rows and facts.money:
+        # 合同原件上的钱加得平（`sheet_facts._take_money`）：合计、定金取原件，不拿逐片重算
+        _totals_from_contract(out, data, items, facts)
+        if any(it.get("amount") is None for it in items):
+            # 逐片没有金额（客户料单本来就不写）：合同那一张照合同原件的价档摆，
+            # 逐片挂到明细那一张（`exports_piece_sheet.build_summary_rows`）
+            data["contract_items"] = [dict(t) for t in facts.tiers]
+    else:
+        _totals(out, data, obj, items, extras)
 
     values = {
         "customer": data["customer"],
@@ -802,6 +898,53 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     if said:
         bits.append(f"模型说明：{said}")
     out.note = "。".join(bits)
+
+
+#: 逐片面积加起来与合同上的合计面积之间允许的差（㎡）。合同是按价档先把面积留两位再加的，
+#: 8 个档最多差 0.04；少一片玻璃至少差零点几平方米，这个数挡得住漏行
+_AREA_TOL_M2 = 0.1
+
+
+def _totals_from_contract(out: FormResult, data: dict, items: list, facts) -> None:
+    """合计 / 定金 / 余款取**合同原件**（程序读的、价档加附加计费正好等于合计）。
+
+    2026-09-28 由来：冠鲁那一单按价档签的合同写着 622384.45，料单逐行按单价算只到 619914.57
+    ——差的是按米 / 按个的附加计费，外加合同把每档面积先留两位再乘价。拿逐片重算哪怕差一分，
+    也是改了客户签过字的合同（同 `exports_order.contract_price_items` 的口径）。
+    数量照逐片加（原件上的数）；面积印合同上的那个，逐片加出来差得多就说出来（多半是漏行或多行）。
+    """
+    money = facts.money
+    qtys = [it.get("qty") for it in items]
+    data["total_qty"] = (int(round(sum(qtys))) if qtys and all(q is not None for q in qtys)
+                         else None)
+    areas = [it.get("area_m2") for it in items]
+    got_area = sum(areas) if areas and all(a is not None for a in areas) else None
+    stated_area = money.get("total_area")
+    if stated_area is not None and got_area is not None \
+            and abs(stated_area - got_area) > _AREA_TOL_M2:
+        out.flags.append(f"料单逐片面积加起来是 {_fmt(round(got_area, 4))}，合同上写的合计面积是 "
+                         f"{_fmt(stated_area)}，差 {_fmt(round(abs(got_area - stated_area), 4))} ㎡"
+                         "——单据上印的是合同原件那个数；请对着原件看明细有没有漏行或多行")
+    data["total_area"] = (stated_area if stated_area is not None
+                          else (round(got_area, 4) if got_area is not None else None))
+    total = money["total_amount"]
+    data["total_amount"] = total
+    deposit = money.get("deposit")
+    if deposit is None:
+        data["deposit"] = data["balance"] = None
+        out.flags.append("合同原件上没读出预付定金，定金与应结算货款两格空着")
+    else:
+        balance = round(total - float(deposit), 2)
+        stated = money.get("balance_due")
+        if stated is not None and abs(float(stated) - balance) > 0.005:
+            out.flags.append(f"应结算货款对不上：合同原件写的是 {_fmt(stated)}，合计 {_fmt(total)} "
+                             f"减去定金 {_fmt(deposit)} 是 {_fmt(balance)}"
+                             "——单据上写的是算出来的那个，请对着原件确认")
+        data["deposit"], data["balance"] = float(deposit), balance
+    n_extra = len(facts.extras)
+    out.flags.append(f"合计金额与预付定金取自合同原件「{facts.contract_file}」："
+                     f"{len(facts.tiers)} 个价档" + (f"加 {n_extra} 项附加计费" if n_extra else "")
+                     + f"正好加出合同上的合计 {_fmt(total)}，没有拿料单重算")
 
 
 def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list) -> None:

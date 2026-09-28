@@ -159,14 +159,43 @@ def test_text_that_came_from_the_model_says_so() -> None:
 
 
 def test_the_row_count_only_reports_and_never_changes_anything() -> None:
-    """漏抄是逐格回查结构性够不着的一半（留档：75 行料单读回 73 行）。只报一句。"""
+    """漏抄是逐格回查结构性够不着的一半（留档：75 行料单读回 73 行）。只报一句。
+
+    2026-09-28 起**粗数不报数**：它按「一行里有几个数字」数，日期、账号、备注行也会被数进去
+    （真跑：金昌达真 3 行数成 13 行）。只提醒去数一遍，不说原件有几行。"""
     src = "\n".join(f"BL-{i:03d} 1000 2000 2 2.0 300 600" for i in range(1, 21))
     obj = {"items": [{"glass_no": "BL-001", "width_mm": "1000", "height_mm": "2000",
                       "qty": "2", "unit_price": "300"}]}
     rep = form_check.verify(obj, src, layout_key="contract")
     said = " ".join(rep.flags)
-    assert "20 行" in said and "只交回 1 行" in said, said
+    assert "交回 1 行" in said and "请对着原件数一遍" in said, said
+    assert "20 行" not in said, "粗数出来的原件行数不许报给人看"
     assert len(obj["items"]) == 1, "一格都不许动"
+
+
+def test_a_program_counted_reference_is_reported_with_numbers() -> None:
+    """厂里合同 PDF 的表体由程序数出了行数：拿它比，报具体数（2026-09-28）。"""
+    obj = {"items": [{"glass_no": "", "width_mm": "2415", "height_mm": "7920", "qty": "1"}]}
+    rep = form_check.verify(obj, SRC, layout_key="contract", row_reference=3)
+    said = " ".join(rep.flags)
+    assert "逐片明细有 3 行" in said and "只交回 1 行" in said and "少了 2 行" in said, said
+    # 模型交回的不比参照少：一句都不说（多出来的可能来自别的文件，这里判不了）
+    rep = form_check.verify({"items": [{}, {}, {}]}, SRC, layout_key="contract", row_reference=3)
+    assert not any("逐片明细" in f for f in rep.flags), rep.flags
+
+
+def test_rows_read_by_the_program_get_no_row_count_note() -> None:
+    """逐片由程序直接从 Excel 读（不看模型的）：行数提醒不报。"""
+    src = "\n".join(f"BL-{i:03d} 1000 2000 2 2.0 300 600" for i in range(1, 21))
+    rep = form_check.verify({"items": []}, src, layout_key="contract", rows_by_program=True)
+    assert not any("逐片明细" in f for f in rep.flags), rep.flags
+
+
+def test_the_rough_count_does_not_double_count_the_same_line() -> None:
+    """文字版 PDF 的一行明细在原文里出现两遍（纯文字一遍、版面划表一遍，只差空白）：只算一次。"""
+    one = "7920 2415 1 19.1268 610.00 11667.35"
+    src = one + "\n" + one.replace(" ", "\t") + "\n\t" + one.replace(" ", "\t") + "\t"
+    assert form_check.source_row_count(src) == 1
 
 
 def test_the_switch_turns_it_off_and_says_so() -> None:

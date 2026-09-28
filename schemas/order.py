@@ -23,6 +23,10 @@ class MaterialLine(BaseModel):
     piece_area_m2: float | None = None
     total_area_m2: float | None = None
     unit_price: float | None = None       # 敏感字段；提料单-分单无此列
+    #: 原件这一行**写着**的金额（2026-09-28）。只有厂里自己开的逐片表体（订单 / 加工承揽合同）
+    #: 有「金额」列；客户料单没有这一列，恒为 None——**不拿面积 × 单价顶上**（铁律 3）。
+    #: 入库那边另按「总面积 × 单价」算一份存进库（`stores._line_amount`），两者不混用。
+    amount: float | None = None
     drawing_no: str = ""                  # 玻璃加工图编号（BLJG-xxx；DWG 连接键）
     frame_drawing_no: str = ""            # 副框加工图编号（FKJG-xxx；"-"=无副框）
     remark: str = ""

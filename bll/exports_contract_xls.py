@@ -377,6 +377,9 @@ def render_contract_sheet(data: dict, values: dict, *,
     # 一行都没有的时候说「取自合同价档」是假话——那时哪儿都没取到（2026-09-18）
     source = "料单明细" if data.get("items") else "合同价档"
     where = f"（取自{source}）" if pieces else "（表体是空的：这份原件里没有可用的明细）"
+    if with_detail and data.get("items") and data.get("contract_items"):
+        # 汇总照合同原件的价档、逐片取自料单（2026-09-28，见 build_summary_rows）
+        where = "（合同这一张照合同原件的价档，明细取自料单）"
     if with_detail:
         note = (f"已按模板「{template.name}」+「{detail_template.name}」生成一个工作簿两张表："
                 f"合同写 {groups} 个产品的汇总（尺寸见明细），明细挂 {n_pieces} 行逐片"

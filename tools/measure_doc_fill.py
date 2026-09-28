@@ -389,6 +389,8 @@ def run_case(case: dict, *, verify: bool) -> dict:
         "本该空着却填了": wrongly_filled,
         "模型填了本该空着的": model_filled,
         "逐片行数": len(form.data.get("items") or []),
+        # 2026-09-28 起能直接读的 Excel 料单由程序读逐片（program），模型那边就交回 0 行
+        "逐片行来自": getattr(form, "rows_from", ""),
         "模型交回行数": len(raw.get("items") or []),
         "落地前核对": ({"查了吗": rep.checked, "比了几格": rep.compared, "清了几格": rep.cleared,
                       "没查的原因": rep.why_not} if rep is not None else None),

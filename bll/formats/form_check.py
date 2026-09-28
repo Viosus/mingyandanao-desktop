@@ -150,12 +150,18 @@ def source_row_count(source_text: str) -> int:
     判据故意粗：一行里有 `_ROW_MIN_NUMS` 个以上的数字就算一行。真实料单一行是
     「编号 宽 高 数量 面积 单价 金额」，数字远不止四个；而抬头、条款、落款那些行没有。
     宁可少数几行（那样就不提醒），也不要多数（那样是凭空说模型漏抄）。
+
+    **空白不同、内容相同的行只算一次**（2026-09-28 真跑查出）：文字版 PDF 的每一行明细在
+    交给模型的原文里出现两遍——纯文字一遍（空格隔开）、版面划表一遍（制表符隔开），
+    原先按原样比，两遍都算，金昌达真 3 行被数成 13 行。代价是料单里真写了两遍的同一行
+    也只算一次（少数，不会凭空报漏）。这个数现在只用来决定「要不要提醒去数」，不报给人看。
     """
-    n = 0
+    seen: set[str] = set()
     for line in (source_text or "").splitlines():
-        if len(_NUM_TOKEN.findall(line)) >= _ROW_MIN_NUMS:
-            n += 1
-    return n
+        key = " ".join(line.split())
+        if key and key not in seen and len(_NUM_TOKEN.findall(key)) >= _ROW_MIN_NUMS:
+            seen.add(key)
+    return len(seen)
 
 
 def _charge_areas(h, w, q) -> list[float]:
@@ -290,7 +296,8 @@ def _check_delivery(obj: dict, source: str, rep: VerifyReport) -> None:
 
 
 def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str = "",
-           cfg: dict | None = None, from_model_text: bool = False) -> VerifyReport:
+           cfg: dict | None = None, from_model_text: bool = False,
+           rows_by_program: bool = False, row_reference: int | None = None) -> VerifyReport:
     """核查模型回的那份 JSON。**原地改 `obj`**（把查不过的格子清成 None），返回这一趟的说明。
 
     `source_text`：交给模型看的那份原文。空 = 整份 PDF 直发那条路，一格都查不了。
@@ -298,6 +305,10 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
         用来认「照抄了表上印着的字」。取不到就跳过那一条。
     `from_model_text`：原文本身是模型抄出来的（图片走过 `transcribe_first`），
         这时回查是拿模型的输出查模型的输出，要说在明处。
+    `rows_by_program`：逐片明细由程序直接从 Excel 读（`sheet_facts`），不看模型的——行数提醒不报。
+    `row_reference`：原件逐片明细有几行，**程序直接从表体读出来的**（厂里合同 PDF，
+        `sheet_facts.pdf_row_reference`）。给了就拿它比、报具体数；不给就只凭粗数提醒去数一遍，
+        **不报数**（2026-09-28 真跑：粗数在两份真单据上都数多了，金昌达真 3 行说 13 行）。
 
     **跑在 `_build` 之前、只看模型原样回的东西**：这样 `_apply_wording` / `_norm_date` /
     `_lead_delivery` / `_delivery_mode` 那几样程序自己补出来的东西天然在射程之外，
@@ -335,15 +346,26 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
     _check_delivery(obj, source, rep)
     _check_items(obj, source, float(params["tol"]), rep)
 
-    if params["row_count"]:
+    if params["row_count"] and not rows_by_program:
+        # **只报不改**：这一条抓的是「漏抄」，逐格查对它的覆盖率是零
         items = [r for r in (obj.get("items") or []) if isinstance(r, dict)]
-        n_src = source_row_count(source)
-        if n_src and n_src - len(items) >= int(params["row_margin"]):
-            # **只报不改**：这一条抓的是「漏抄」，逐格查对它的覆盖率是零
-            rep.flags.append(
-                f"原文里看着有 {n_src} 行逐片明细，模型只交回 {len(items)} 行，"
-                f"少了 {n_src - len(items)} 行——请对着原件数一遍（这一条只是提醒，"
-                "没有改动任何一格）")
+        n_model = len(items)
+        if row_reference:
+            if row_reference > n_model:
+                rep.flags.append(
+                    f"原件表体里逐片明细有 {row_reference} 行（程序直接从表体读的），"
+                    f"模型只交回 {n_model} 行，少了 {row_reference - n_model} 行"
+                    "——请对着原件数一遍（这一条只是提醒，没有改动任何一格）")
+        else:
+            n_src = source_row_count(source)
+            if n_src and n_src - n_model >= int(params["row_margin"]):
+                # **不报原件的行数**：这个数是按「一行里有几个数字」粗数的，日期、账号、备注
+                # 这类行也会被数进去（2026-09-28 真跑：金昌达真 3 行数成 13 行、冠鲁真 75 行
+                # 数成 100 行）。报一个假数会让人以为模型经常漏行，真漏了的反而被淹掉。
+                rep.flags.append(
+                    f"模型交回 {n_model} 行逐片明细，原件里看着可能比这多——程序数不准原件到底"
+                    "有几行（原件不是能直接读的表格），请对着原件数一遍（这一条只是提醒，"
+                    "没有改动任何一格）")
 
     if from_model_text:
         rep.flags.append("要注意的：这一份的原文是模型从图上逐字抄下来的，"

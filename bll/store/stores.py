@@ -51,7 +51,9 @@ def _order_scope(order_id: int | None) -> tuple[str, tuple]:
 def _line_amount(line: MaterialLine) -> float | None:
     """行金额 = 总面积 × 单价。任一缺失就留空——绝不用 0 顶替（铁律 3）。
 
-    契约里没有 amount 字段（它是算出来的），但 DB 存一份便于报价与导出直接取。
+    库里存的是**算出来的**这一份，便于报价与导出直接取。契约里的 `MaterialLine.amount`
+    装的是原件写着的那个（2026-09-28 起，只有厂里开的逐片表体才有），这里不读它——
+    入库口径一直是算出来的，两者不混用。
     """
     if line.total_area_m2 is None or line.unit_price is None:
         return None
