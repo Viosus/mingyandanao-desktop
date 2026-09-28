@@ -909,7 +909,7 @@ class DictActivity(PageActivity):
 
         title = self._p_title.text().strip()
         slug = ""
-        if self._p_edit_id.startswith("shipped:"):
+        if self._p_edit_id.startswith(("shipped:", "local:")):
             slug = self._p_edit_id.split("/", 1)[-1]       # 同 slug 才盖得住随程序发的那页
         elif self._p_edit_id.startswith("db:"):
             row = next((p for p in self._p_rows if p.id == self._p_edit_id), None)

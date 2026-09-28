@@ -7,7 +7,9 @@
 （`retrieval.py`，未落）；向量作第三层、按触发条件上。
 
 这一包只管**新的那一层**：随包发的 `config/prompt_knowledge_*.md`（开发者写）+ 公司库表
-`knowledge_pages`（内勤在「知识库 · 公司知识」里改）。既有的两个注入点——转换规矩
+`knowledge_pages`（内勤在「知识库 · 公司知识」里改）+ 本机数据盘 `<data_root>/config/` 下的同类文件
+（来源 `local`，只在这台机器上；公司库那张表没建时，某一家厂自己的内容先放这儿）。
+**随包发的只放每家厂都适用的东西**（2026-09-28 用户：软件不只给一家厂用）。既有的两个注入点——转换规矩
 `prompt_doc_format.md`、对话的 `skill_entries`——**不经过这里**，
 它们各自的渲染逐字不变、一条不裁；这里只在旁边多接一段，并把两边一起记进回执。
 （原先还有第三个：识图的 `read_hints`，2026-09-28 随读图纠错整个删掉，识图提示词里
@@ -17,7 +19,7 @@
 ----
 - `model.py`      页的数据类与键的词表
 - `pagefile.py`   `prompt_knowledge_*.md` 的解析 / 重建；导出导入
-- `sources.py`    随包页 + 库里的页（连不上库读本机快照）合成一份
+- `sources.py`    文件里的页（随包的 + 本机的）+ 库里的页（连不上库读本机快照）合成一份
 - `snapshot.py`   `<data_root>/knowledge/pages.json`
 - `store.py`      `knowledge_pages` 表的唯一写入口
 - `assemble.py`   唯一装配函数：按键挑、按优先级排、按预算裁、逐页记账

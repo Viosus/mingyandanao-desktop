@@ -1,11 +1,17 @@
-"""把两个来源的知识页合成一份：随程序发的 `config/prompt_knowledge_*.md` + 公司库 `knowledge_pages`。
+"""把几个来源的知识页合成一份：文件里的页（随程序发的 + 本机数据盘上的）+ 公司库 `knowledge_pages`。
 
 两种维护方式在这里汇合（2026-09-26 用户「两者都要」）：
 - **开发者**写随包的 md（装机即有、只读；文件名必须 `prompt_` 开头才进安装包，
   `tests/test_packaging.py` 锁着）；
 - **内勤**在「知识库 · 公司知识」里增删改，写进公司库。
-库里同 `(owner, slug)` 的页**覆盖**随包那页（同「用户配置目录覆盖仓库 config」的优先级）；
-状态 `hidden` 的库行把同 slug 的随包页**关掉**——随包文件在应用里删不了，这是唯一的例外。
+库里同 `(owner, slug)` 的页**覆盖**文件里那页（同「用户配置目录覆盖仓库 config」的优先级）；
+状态 `hidden` 的库行把同 slug 的文件页**关掉**——文件在应用里删不了，这是唯一的例外。
+
+**随程序发的只放每家厂都适用的东西**（2026-09-28 用户：「这个软件不只是给锦绣前程用的，注意写死的
+内容的边界，不能影响到别的公司使用」）。某一家厂自己的客户、红章、习惯写在公司库里；公司库那张表
+还没建的时候，先写在本机数据盘的 `<data_root>/config/prompt_knowledge_*.md`——这种页的来源是
+`local`（界面上叫「本机文件」），**只在这一台机器上**，不随安装包走、别的机器看不见，
+所以不许标成「随程序发」。同名文件以数据盘那份为准（那一份才是这台机器真在用的）。
 
 库读不到（没连接 / 表没建 / 网断）就读本机快照（`snapshot.py`），并把原因说出来；
 有连接、读成了，快照比 `refresh_minutes` 旧就顺手刷一次。
@@ -35,41 +41,58 @@ def current_owner_name() -> str:
         return ""
 
 
-def shipped_files() -> list[Path]:
-    """随包的知识文件：仓库 config 下的，加上用户配置目录里同名 / 新增的（后者覆盖前者）。"""
+def _same_dir(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return a == b
+
+
+def knowledge_files() -> list[tuple[Path, str]]:
+    """知识文件与它的来源：仓库 config 下的是 `shipped`，数据盘 config 下的是 `local`。
+
+    同名的以数据盘那份为准。数据盘 config 恰好就是仓库 config（开发机配错时会这样）时，
+    那几份仍算随程序发的——判的是文件在哪儿，不是从哪条路找到的。"""
     from bll import config as _cfg
 
-    seen: dict[str, Path] = {}
+    repo_dir = _cfg._CONFIG_DIR                                    # noqa: SLF001 - 同包内的路径
+    seen: dict[str, tuple[Path, str]] = {}
     try:
-        for p in sorted(_cfg._CONFIG_DIR.glob(SHIPPED_GLOB)):     # noqa: SLF001 - 同包内的路径
-            seen[p.name] = p
+        for p in sorted(repo_dir.glob(SHIPPED_GLOB)):
+            seen[p.name] = (p, "shipped")
     except OSError:
         pass
     try:
         user_dir = _cfg.user_config_dir()
+        source = "shipped" if _same_dir(user_dir, repo_dir) else "local"
         for p in sorted(user_dir.glob(SHIPPED_GLOB)):
-            seen[p.name] = p
+            seen[p.name] = (p, source)
     except Exception:  # noqa: BLE001 - data_root 读不到就只用仓库那几份
         pass
     return [seen[k] for k in sorted(seen)]
 
 
 def load_shipped() -> tuple[list[Page], list[str]]:
-    """随包的页。返回 (页, 问题)。文件坏了跳过那一份并点名。"""
+    """文件里的页（随程序发的 + 本机数据盘上的）。返回 (页, 问题)。文件坏了跳过那一份并点名。
+
+    名字沿用 `load_shipped`：知识库页签按这个名字调它。每一页的 `source` 说清它是哪一种。"""
     from bll.knowledge import pagefile
 
     pages: list[Page] = []
     problems: list[str] = []
-    for path in shipped_files():
+    for path, source in knowledge_files():
+        where = "本机数据盘上的 " if source == "local" else ""
         try:
             text = path.read_text(encoding="utf-8-sig")
         except OSError as exc:
-            problems.append(f"{path.name} 读不出来（{exc.__class__.__name__}），这一份没接进去")
+            # 异常类名只进日志（铁律 6），给人看的只说哪一份、没接进去
+            print(f"[knowledge] 读不出 {path}：{exc!r}", file=sys.stderr, flush=True)
+            problems.append(f"{where}{path.name} 读不出来，这一份没接进去")
             continue
         label = path.name.replace("prompt_knowledge_", "").replace(".md", "")
-        got, bad = pagefile.parse(text, source="shipped", file_label=label)
+        got, bad = pagefile.parse(text, source=source, file_label=label)
         pages.extend(got)
-        problems.extend(bad)
+        problems.extend(where + b for b in bad)
     return pages, problems
 
 
@@ -125,7 +148,7 @@ def refresh_snapshot(conn, owner: str = "") -> tuple[bool, str]:
 
 
 def merge(shipped: list[Page], db_pages: list[Page]) -> list[Page]:
-    """库里的页按 (owner, slug) 覆盖随包的；hidden 的库行把同 slug 的随包页关掉、自己也不出场。"""
+    """库里的页按 (owner, slug) 覆盖文件里的；hidden 的库行把同 slug 的文件页关掉、自己也不出场。"""
     by_key: dict[tuple[str, str], Page] = {(p.owner, p.slug): p for p in shipped}
     for p in db_pages:
         key = (p.owner, p.slug)
@@ -140,12 +163,13 @@ def merge(shipped: list[Page], db_pages: list[Page]) -> list[Page]:
 
 def load_pages(conn=None, *, owner: str | None = None,
                cfg: dict | None = None) -> tuple[list[Page], dict[str, str]]:
-    """两个来源合成一份。返回 (页, {"shipped": 说明, "db": 说明, "how": db/snapshot/none})。"""
+    """文件里的页 + 库里的页合成一份。返回 (页, {"shipped": 说明, "db": 说明, "how": db/snapshot/none})。
+    `shipped` 这个键装的是所有文件页的问题（随程序发的与本机的都在，每条自己点名是哪一份）。"""
     who = current_owner_name() if owner is None else owner
     status: dict[str, str] = {}
     shipped, problems = load_shipped()
     if problems:
-        status["shipped"] = "随程序发的知识文件里有几页没接进去：" + "；".join(problems)
+        status["shipped"] = "知识文件里有几页没接进去：" + "；".join(problems)
         print(f"[knowledge] {status['shipped']}", file=sys.stderr, flush=True)
     db_pages, why, how = load_db(conn, who, cfg=cfg)
     status["how"] = how

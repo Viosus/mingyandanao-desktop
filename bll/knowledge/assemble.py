@@ -170,6 +170,7 @@ def assemble(ctx: Context, *, conn=None, cfg: dict | None = None,
         hit, words = _customer_hit(page, ctx, probe, folded_customers)
         if not hit:
             continue
+        # 同样具体、同样级别时，通用的随包页排前；本机文件与公司库同档（都是这一家自己的内容）
         source_rank = 0 if page.source == "shipped" else 1
         key = (-_specificity(page, hit), -int(page.priority or 0), source_rank, page.id)
         picked.append((key, page, words))

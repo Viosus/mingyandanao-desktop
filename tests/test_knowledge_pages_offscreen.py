@@ -130,6 +130,33 @@ def test_export_and_import_round_trip(page, tmp_path) -> None:
     assert any(p.source == "db" and p.status == "pending" for p in page._p_rows)   # noqa: SLF001
 
 
+def test_a_page_from_this_machines_data_disk_says_so_and_keeps_its_slug_when_edited(page) -> None:
+    """数据盘 config 下的知识文件只在这一台机器上（2026-09-28 用户：软件不只给一家厂用）：
+    页签上的来源写「本机文件」、不写「随程序发」；改一页、保存时**沿用它的 slug**——
+    库里那一行才盖得住它，表里不会多出一条。"""
+    from bll import config
+    from bll.knowledge.model import SOURCE_ZH
+
+    path = config.user_config_dir() / "prompt_knowledge_本厂客户.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("## stamp-names 某客户：红章上的字样与全称\n- 适用：转格式\n- 类型：客户档案\n"
+                    "章上认出某个简称的，需方写全称。\n", encoding="utf-8")
+    page.refresh_pages()
+    i = _row_of(page, lambda p: p.slug == "stamp-names")
+    row = page._p_rows[i]                                                        # noqa: SLF001
+    assert row.source == "local" and row.id == "local:本厂客户/stamp-names"
+    table = page._p_table                                                        # noqa: SLF001
+    cells = [table.item(i, c).text() for c in range(table.columnCount()) if table.item(i, c)]
+    assert SOURCE_ZH["local"] == "本机文件" and "本机文件" in cells and "随程序发" not in cells
+    table.selectRow(i)
+    page._p_body.setPlainText("改过的正文。")                                    # noqa: SLF001
+    assert page._page_from_editor().slug == "stamp-names"                         # noqa: SLF001
+    page._save_page()                                                            # noqa: SLF001
+    page.refresh_pages()
+    same = [p for p in page._p_rows if p.slug == "stamp-names"]                  # noqa: SLF001
+    assert [p.source for p in same] == ["db"], "库里那一行盖住本机文件那页，不多出一条"
+
+
 def test_db_gate_reason_reaches_the_hint_and_shipped_pages_still_list(page, monkeypatch) -> None:
     from bll.store import db
     from bll.store.dbapi import DbUnavailable

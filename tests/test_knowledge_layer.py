@@ -199,6 +199,85 @@ def test_db_pages_override_shipped_by_slug_and_hidden_removes_them() -> None:
     assert got[0].body == "新正文"
 
 
+# ---------------------------------------------------------------- 本机文件（2026-09-28）
+# 用户：「这个软件不只是给锦绣前程用的，注意写死的内容的边界，不能影响到别的公司使用」。
+# 某一家厂自己的页（红章对照这类）在公司库那张表建好之前放在数据盘 config 下——
+# 那只在这一台机器上，界面上必须说「本机文件」，不许说「随程序发」。
+
+_LOCAL_TEXT = """# 本厂自己的知识（只在这台机器上）
+
+## stamp-names 某客户：红章上的字样与全称
+- 适用：转格式
+- 类型：客户档案
+- 级别：应带
+章上认出某个简称的，需方写全称。
+"""
+
+
+def _write_local(name: str, text: str) -> Path:
+    from bll import config as cfg_mod
+
+    path = cfg_mod.user_config_dir() / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_pages_on_the_data_disk_are_local_not_shipped() -> None:
+    from bll.knowledge.model import SOURCE_ZH
+
+    _write_local("prompt_knowledge_本厂客户.md", _LOCAL_TEXT)
+    pages, problems = sources.load_shipped()
+    assert problems == [], problems
+    mine = [p for p in pages if p.slug == "stamp-names"]
+    assert len(mine) == 1
+    page = mine[0]
+    assert page.source == "local" and page.id == "local:本厂客户/stamp-names"
+    assert SOURCE_ZH[page.source] == "本机文件"
+    # 仓库里随程序发的那几份仍然是 shipped
+    others = [p for p in pages if p is not page]
+    assert others and all(p.source == "shipped" for p in others)
+    # 装配照常带它，记账用的就是这个 id
+    got = A.assemble(_ctx(), pages=sources.merge(pages, []))
+    assert page.id in got.included
+    # 库里同 slug 的页照样盖住它、hidden 照样关掉它（同随包页的规矩）
+    assert [p.id for p in sources.merge([page], [_page("stamp-names", "库里的")])] == ["db:stamp-names"]
+    assert sources.merge([page], [_page("stamp-names", status="hidden")]) == []
+
+
+def test_a_data_disk_copy_of_a_shipped_file_wins_and_is_labelled_local() -> None:
+    """同名文件以数据盘那份为准——那份才是这台机器真在用的，所以它的页是本机文件。"""
+    shipped_before, _ = sources.load_shipped()
+    shipped_labels = {p.id.split(":", 1)[1].split("/", 1)[0] for p in shipped_before}
+    assert "cases" in shipped_labels
+    _write_local("prompt_knowledge_cases.md", _LOCAL_TEXT)
+    pages, problems = sources.load_shipped()
+    assert problems == [], problems
+    from_cases = [p for p in pages if p.id.split(":", 1)[1].startswith("cases/")]
+    assert [p.id for p in from_cases] == ["local:cases/stamp-names"]
+
+
+def test_a_data_disk_config_that_is_the_repo_config_still_counts_as_shipped(monkeypatch) -> None:
+    from bll import config as cfg_mod
+
+    monkeypatch.setattr(cfg_mod, "user_config_dir", lambda: cfg_mod._CONFIG_DIR)   # noqa: SLF001
+    pages, _ = sources.load_shipped()
+    assert pages and all(p.source == "shipped" for p in pages)
+
+
+def test_a_broken_local_file_is_named_as_local_without_a_class_name(monkeypatch, tmp_path) -> None:
+    _write_local("prompt_knowledge_坏的.md", "## bad 一页\n- 适用：没有这个功能\n正文\n")
+    pages, problems = sources.load_shipped()
+    assert any(b.startswith("本机数据盘上的 坏的 ## bad") for b in problems), problems
+    _all, status = sources.load_pages(None, owner="")
+    assert status["shipped"].startswith("知识文件里有几页没接进去") and "本机数据盘上的" in status["shipped"]
+    # 读不出来的那份：只说哪一份没接进去，异常类名只进日志（铁律 6）
+    gone = tmp_path / "prompt_knowledge_不在了.md"
+    monkeypatch.setattr(sources, "knowledge_files", lambda: [(gone, "local")])
+    pages, problems = sources.load_shipped()
+    assert pages == [] and problems == ["本机数据盘上的 prompt_knowledge_不在了.md 读不出来，这一份没接进去"]
+
+
 def test_missing_table_falls_back_to_snapshot_and_names_the_table(conn) -> None:
     class _Boom:
         def execute(self, *_a, **_k):

@@ -44,9 +44,12 @@ PRIORITIES = (3, 2, 1)
 PRIORITY_ZH = {3: "必带", 2: "应带", 1: "提示"}
 PRIORITY_WORD = {"must": 3, "should": 2, "hint": 1, "必带": 3, "应带": 2, "提示": 1}
 
-#: 来源：随程序发的 md / 公司库
-SOURCES = ("shipped", "db")
-SOURCE_ZH = {"shipped": "随程序发", "db": "公司库"}
+#: 来源：随程序发的 md / 本机数据盘上的 md / 公司库。
+#: 「本机文件」单列一档（2026-09-28 用户：「这个软件不只是给锦绣前程用的，注意写死的内容的边界」）：
+#: `<data_root>/config/` 下的知识文件只在这一台机器上，别的公司、别的机器都没有。标成「随程序发」
+#: 等于把只属于一家的东西说成人人都有，也会让人以为它随安装包走、丢不了。
+SOURCES = ("shipped", "local", "db")
+SOURCE_ZH = {"shipped": "随程序发", "local": "本机文件", "db": "公司库"}
 
 _TERM_SPLIT = re.compile(r"[、,，;；\n]+")
 
@@ -73,7 +76,7 @@ def slugify(title: str) -> str:
 
 @dataclass
 class Page:
-    """一页。`id` 是给记账用的稳定标识：`db:12` / `shipped:<文件>/<slug>`。"""
+    """一页。`id` 是给记账用的稳定标识：`db:12` / `shipped:<文件>/<slug>` / `local:<文件>/<slug>`。"""
 
     slug: str
     title: str
