@@ -95,6 +95,15 @@ def pytest_configure(config):
 
     company.FETCH_ENABLED = False
 
+    # AI 收件箱（2026-09-28）：`_isolate_inbox_cache` 撤掉之后的落脚处。会话收尾时晚到的计时器要是让
+    # 资源页 refresh 一次，不许起线程、不许往真数据盘写卡片状态缓存与模型读后记录
+    from activity import inbox_board
+    from bll.inbox import facts_store
+
+    facts_store.cache_dir = lambda: sandbox / "inbox_cache"
+    inbox_board.AUTO = False
+    inbox_board.SYNC = True
+
 
 #: 锦绣前程那份本厂资料——与 2026-09-28 之前写死在模板与代码里的逐字相同。
 #: **只给要按「照旧」口径断言的用例用**（`jx_company` 夹具）：那些用例是照着锦绣前程的单据写的。
