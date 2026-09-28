@@ -190,6 +190,12 @@ def contract_rows(data: dict) -> list[dict]:
             "amount": _fmt(r.get("amount")),
             "remark": "",
         })
+    return rows + extra_rows(data)
+
+
+def extra_rows(data: dict) -> list[dict]:
+    """合同上的附加计费行（粘附框按米、切边按个）→ 大合同产品表的行。单价写进备注列，理由见 `contract_rows`。"""
+    rows: list[dict] = []
     for r in data.get("contract_extras") or []:
         unit = r.get("unit") or ""
         price = _fmt(r.get("unit_price"))
@@ -200,6 +206,20 @@ def contract_rows(data: dict) -> list[dict]:
             "remark": ("按" + unit + "计价；" if unit else "") + note,
         })
     return rows
+
+
+def product_rows(data: dict) -> list[dict]:
+    """大合同产品表摆哪几行。**判据只此一处**（2026-09-28 用户「接单页那个也修」）：
+
+    - 取数给了 `contract_items`（签过字的合同价档要印：没有料单，或逐片金额与合同对不上）→ 照价档印；
+    - 否则有逐片就按「配置 + 单价」并行，**再补上合同原件的附加计费行**——不补的话产品表加起来
+      少了粘附框、切边那几笔，对不上印在下面的合同合计；
+    - 什么都没有 → 空。
+    """
+    if data.get("contract_items"):
+        return contract_rows(data)
+    grouped = group_items(data.get("items") or [])
+    return grouped + extra_rows(data) if grouped else contract_rows(data)
 
 
 def group_items(items: list[dict]) -> list[dict]:
@@ -599,7 +619,7 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
         else:
             missing.append("交货方式（方式 1 / 方式 2 都留在合同里，请手工删掉一条）")
     # 产品表来源：有料单用料单（逐片并成配置行），没有料单用合同价档（本来就是配置行）
-    rows = group_items(data.get("items") or []) or contract_rows(data)
+    rows = product_rows(data)
     _fill_table(doc, rows, data.get("total_amount"), str(values.get("packaging") or ""))
     if data.get("total_amount") is None and rows:
         missing.append("合计与大写（有明细行没有价，合计不给）")
@@ -636,7 +656,8 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
     from bll.store.stores import register_export
 
     register_export(conn, out, order_id=int(order_id))
-    source = "合同价档" if not (data.get("items") or []) and data.get("contract_items") else "料单明细"
+    # 有 contract_items 就是照价档印的（没有料单，或逐片金额与签过字的合同对不上，2026-09-28）
+    source = "合同价档" if data.get("contract_items") else "料单明细"
     note = f"已按模板「{template.name}」生成，产品表 {len(rows)} 行（取自{source}）"
     if data.get("priced_from_quote"):
         note += f"，其中 {data['priced_from_quote']} 片的价格取自最新一版报价"

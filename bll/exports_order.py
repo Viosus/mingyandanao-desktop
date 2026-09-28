@@ -16,6 +16,12 @@
   算得出的行（算不出的行仍算缺）；产品名称 = 明细里的玻璃配置去重；
   加工要求 = 合同的 requirements_text，没有就用料单表尾备注，再没有就用任务单备注。
 - 价格是敏感字段：看价权限由调用方（exports_contract）在落文件前查。
+- **有料单、又有一份签过字的合同时，钱以合同原件为准**（2026-09-28 用户「接单页那个也修」）：
+  合同的价档 + 附加计费正好加出合同合计（`signed_contract_total`）才算签过字的数；这时合计、
+  附加计费行都取合同原件。逐片金额（入库时按面积 × 单价算的）加上附加计费也正好等于合同合计，
+  就照印；对不上（冠鲁那单：619914.57 + 2468.25 ≠ 622384.45，差在合同把每档面积先留两位再乘价），
+  逐片就**不印金额**、合同那一页照签过字的价档印——自己算的钱不跟签过字的钱摆在同一份文书里打架。
+  格式页那条路（`bll/formats/sheet_facts.py`）是同一个口径。
 """
 
 from __future__ import annotations
@@ -27,6 +33,11 @@ from bll import exports as _exports
 from bll.config import load_company_config
 
 _DATE_RE = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})")
+
+#: 「加得平」允许的差（元）：只容浮点尾差，不容四舍五入的差
+_MONEY_EPS = 0.005
+#: 逐片面积加起来与合同合计面积之间允许的差（㎡）：合同按价档先留两位再加，少一片玻璃差得远比这多
+_AREA_TOL_M2 = 0.1
 
 
 # ---------------------------------------------------------------- 小工具
@@ -176,6 +187,22 @@ def contract_price_items(conn: sqlite3.Connection, order_id: int) -> tuple[list[
     return items, extras, totals
 
 
+def signed_contract_total(tiers: list[dict], extras: list[dict], totals: dict) -> float | None:
+    """合同上签过字的合计。**只有价档金额 + 附加计费金额正好加出它**（差不过半分）才算数，否则 None。
+
+    加不平说明合同解析缺了行或读错了格，那样的「原值」不能拿来顶掉别的数（铁律 1）。
+    """
+    total = totals.get("total_amount")
+    if total is None or not tiers:
+        return None
+    parts = [r.get("amount") for r in tiers] + [e.get("amount") for e in extras]
+    if any(p is None for p in parts):
+        return None
+    if abs(sum(float(p) for p in parts) - float(total)) > _MONEY_EPS:
+        return None
+    return float(total)
+
+
 def requirements_text(conn: sqlite3.Connection, order_id: int) -> str:
     """加工要求：合同的 requirements_text → 料单表尾备注 → 任务单备注，第一个非空的。"""
     contract = conn.execute(
@@ -275,6 +302,33 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
                 missing.append(f"合同价档里 {n_missing} 行没有金额")
         else:
             missing.append("明细行（这个合同号名下既没有料单明细，也没有合同价档）")
+    # 有料单、又有一份签过字的合同（2026-09-28 用户「接单页那个也修」）：钱以合同原件为准。
+    # 原先这里只在「没有料单」时才看合同，于是冠鲁那单导出去合计印 619914.57（料单逐行算、
+    # 不含合同上按米 / 按个的附加计费），而签过字的是 622384.45。
+    use_signed = False
+    signed_total = None
+    if items:
+        tiers, extras, totals = contract_price_items(conn, order_id)
+        signed_total = signed_contract_total(tiers, extras, totals)
+        if signed_total is not None:
+            use_signed = True
+            contract_extras, contract_totals = extras, totals
+            piece_sum = (sum(float(i["amount"]) for i in items) if not amount_missing else None)
+            extras_sum = sum(float(e["amount"]) for e in extras)
+            if piece_sum is None or abs(piece_sum + extras_sum - signed_total) > _MONEY_EPS:
+                # 逐片金额是入库时按面积 × 单价算的，和签过字的合同对不上：逐片不印金额，
+                # 合同那一页照价档印（`exports_piece_sheet.build_summary_rows` / Word 的 product_rows）
+                contract_items = tiers
+                for it in items:
+                    it["amount"] = None
+                amount_missing = 0          # 故意不印的，不算「缺金额」
+                got = ("有明细行没有价，逐片金额加不齐" if piece_sum is None else
+                       f"逐片金额（按面积 × 单价算的）加上附加计费是 {piece_sum + extras_sum:.2f}")
+                missing.append(f"提示：{got}，合同原件的合计是 {signed_total:.2f}，对不上"
+                               "——这一次逐片不印金额，合同那一页照签过字的价档印，合计与定金取合同原件")
+            elif extras:
+                missing.append("提示：合同原件上的附加计费（粘附框按米、切边按个这类）已照原件补进文书，"
+                               "合计取合同原件")
     if qty_missing:
         missing.append(f"{qty_missing} 行的数量")
     if area_missing:
@@ -322,9 +376,16 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
                   if items and not area_missing else None)
     total_amount = (sum(float(i["amount"]) for i in items if i["amount"] is not None)
                     if items and not amount_missing else None)
-    if contract_items:
-        # 合计用合同上签过字的原值，不由价档行重算（差一分也是改客户的合同）
-        total_area = contract_totals.get("total_area")
+    if contract_items or use_signed:
+        # 合计用合同上签过字的原值，不由价档行 / 逐片重算（差一分也是改客户的合同）
+        stated_area = contract_totals.get("total_area")
+        if items and stated_area is not None and total_area is not None \
+                and abs(float(total_area) - float(stated_area)) > _AREA_TOL_M2:
+            missing.append(f"提示：料单逐片面积加起来是 {float(total_area):.4f}，合同原件写的合计面积是 "
+                           f"{float(stated_area):.4f}，对不上——文书上印的是合同原件那个数，"
+                           "请核对料单有没有漏行或多行")
+        if stated_area is not None or not items:
+            total_area = stated_area
         total_amount = contract_totals.get("total_amount")
     deposit = contract.get("deposit")
     balance = (float(total_amount) - float(deposit)
