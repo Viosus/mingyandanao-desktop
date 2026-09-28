@@ -207,6 +207,13 @@ CONTRAST_PAIRS = [
     ("eye.sclera", "eye.body", 3.0, "眼白压底盘"),
     ("eye.pupil", "eye.sclera", 4.5, "瞳孔压眼白"),
     ("eye.speaking", "bg.app", 3.0, "说话时的外圈（外圈底下垫一道 bg.app，跟它比）"),
+    # 2026-09-28 自绘标题栏右上角那三颗窗口键（ui/widgets/window_chrome.py）：图形在悬停 / 按下的底上
+    # 要看得清；关闭键悬停是红底白叉
+    ("text.secondary", "bg.captionHover", 4.5, "窗口键悬停：常态色图形压悬停底"),
+    ("text.primary", "bg.captionHover", 4.5, "窗口键悬停：图形提一档"),
+    ("text.primary", "bg.captionPress", 4.5, "窗口键按下"),
+    ("text.secondary", "bg.chrome", 3.0, "窗口键常态：图形压外壳灰"),
+    ("text.onBrand", "state.errorBg", 4.5, "关闭键悬停：白叉压红底"),
 ]
 
 

@@ -119,6 +119,10 @@ DARK: dict[str, str] = {
     "border.card": "#1c2433",
     "border.search": "#2a3344",
     "shadow.base": "#000000",
+    # 自绘标题栏右上角那三颗窗口键（2026-09-28 真无边框，ui/widgets/window_chrome.py）的悬停 / 按下底。
+    # 底下压的是 bg.chrome；关闭键悬停另用 state.errorBg 配 text.onBrand（同 Windows 的红底白叉）
+    "bg.captionHover": "#202838",
+    "bg.captionPress": "#2b3446",
     # 小眼睛自己的一族（2026-09-25 用户拍板「把小眼睛换回本来的蓝配色，现在的橙色配色弃用了」）。
     # 只给眼睛本身和它自己的泡用，别处一律还是 accent.primary（test_single_accent 锁着）。
     # - eye.body 就是 2026-08-28 建眼睛时的 brand.blue（那个键 09-15 退休了，值在这里）；
@@ -238,6 +242,10 @@ LIGHT: dict[str, str] = {
     "border.card": "#ECECEE",
     "border.search": "#DEDEE1",
     "shadow.base": "#1D2129",    # QPainter 画软阴影时配 alpha 用
+    # 标题栏三颗窗口键的悬停 / 按下底（口径见 DARK 那一段）。压在外壳灰 #F5F5F6 上：
+    # bg.hover #F2F3F5 在这上面几乎看不出来，所以另配两档
+    "bg.captionHover": "#E6E6E8",
+    "bg.captionPress": "#D6D6D9",
     # 小眼睛自己的一族（2026-09-25 用户拍板「把小眼睛换回本来的蓝配色，现在的橙色配色弃用了」，
     # 口径见 DARK 那一段）。浅色值是当年 brand.blue / accent.chat 的浅色版
     "eye.body": "#1257c4",

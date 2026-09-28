@@ -1,6 +1,6 @@
 """窗口圆角那几件（2026-09-25 立；2026-09-26 补 `round_corners` / `square_corners`）。
 
-三件东西：
+四件东西（第四件 `dwm_round_corners` 是 2026-09-28 加的，见下）：
 
 - `rounded_mask(rect, radius) -> QRegion`：圆角矩形遮罩。没开桌面合成时（Win7 经典主题 / 关了 Aero）
   切给无边框的窗——那时透明的角会变黑，只好切掉。它原先住在 `eye_assistant.py`，说话气泡与四个泡
@@ -22,10 +22,17 @@
 被明确拒绝了半透明（`WA_TranslucentBackground`）——Win7 上分层窗口每重画一次都要推一整张位图，
 半屏那么大一扇里还在流式出字，代价付不起；而且没开合成时透明的四角是黑的。所以圆角只能靠
 「合成器切」或「遮罩切」，遮罩是退路，边不抗锯齿是它的代价。
-**只给无边框的顶层窗用**（同一天拍板：带系统边框的主窗口、双开窗口、对话框一律不动）
-——带边框的窗 Win11 自己就是圆角的，切遮罩反而会把系统边框切坏。
+**`round_corners` / `square_corners` 只给那种「真·无边框」的小顶层窗用**（眼睛小窗、Ctrl+K）
+——对话框仍带系统边框，Win11 自己就是圆角的，切遮罩反而会把系统边框切坏。
 
-**永不抛**：这两个函数跑在 `showEvent` / `resizeEvent` 里，抛了那扇窗就开不出来。
+**2026-09-28 起主窗口与双开窗口也是无边框的了**（第三轮第 2 条，`ui/widgets/window_chrome.py`），
+但它们走的是「hybrid」：Windows 那边照样留着缩放边与标题栏样式。**这两扇窗绝不许 `round_corners`**
+——它退回遮罩时会把缩放边切掉、把最大化弄坏。它们只用第四件：
+- `dwm_round_corners(widget) -> "dwm" | "none"`：只请 Win11 的合成器切圆角，切不动就算了，
+  **从不 `setMask`**。Win11 对这种窗本来就会画圆角，这一下只是明说一声（保险）；Win10 / Win7 上
+  它什么都不做，那边的 1px 窗边由 `window_chrome` 画。
+
+**永不抛**：这几个函数跑在 `showEvent` / `resizeEvent` / 原生窗口建出来那一刻，抛了那扇窗就开不出来。
 HWND 用 `c_void_p` 传（不是裸 int）：64 位上裸 int 会被 ctypes 按 32 位 C int 截掉高位。
 纯几何 + 一次系统调用，零业务、零配置。
 """
@@ -87,6 +94,19 @@ def round_corners(widget, radius: int) -> str:
         widget.setMask(rounded_mask(widget.rect(), max(0.0, float(radius))))
         return "mask"
     except Exception:  # noqa: BLE001 - 窗已经拆了（RuntimeError）之类：不抛，说切不动
+        return "none"
+
+
+def dwm_round_corners(widget) -> str:
+    """只请 Win11 的合成器把这扇窗切成圆角。回 "dwm"（成了）/ "none"（不是 Win11、离屏、失败）。
+
+    **从不退回遮罩**：给主窗口与双开窗口用（它们留着系统的缩放边，遮罩会把边切掉、把最大化弄坏）。
+    """
+    try:
+        if widget is None:
+            return "none"
+        return "dwm" if _dwm_corners(widget, _DWMWCP_ROUND) else "none"
+    except Exception:  # noqa: BLE001 - 窗已经拆了之类：不抛
         return "none"
 
 

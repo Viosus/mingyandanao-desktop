@@ -38,6 +38,9 @@
 - 返回键：内容区顶栏那颗 `contentBack`，客户页 / 会话记录页页内那两颗打了 `pressFeedback="off"`；
 - 侧栏的三种（`navItem` / `sidebarSearch` / `accountButton`）与眼睛头上的泡（`eyeBubbleKey`）：
   用户点名不要。名单在 `EXCLUDED`。
+- 标题栏右上角的最小化 / 最大化-还原 / 关闭（`captionMin` / `captionMax` / `captionClose`，
+  `ui/widgets/window_chrome.py`，2026-09-28 真无边框）：从窗边上荡出去一圈是坏掉的样子，
+  Windows 自己那三颗也不荡，也不往里凹（贴靠布局那条路上它们收不到客户区的按下）。
 
 颜色每次画的时候现取（`accent.primary`），不缓存——同 `arrow_marks` 那条：换主题只重抛光 QSS。
 纯界面元素，一个字都不写（铁律 5 放行的那一档，同 `busy_spinner`）。零业务逻辑、零落库。
@@ -61,8 +64,9 @@ DURATION_MS = 220
 ALPHA_MAX = 90
 #: 按下去往里凹几格（画出来的按钮用；QSS 那五种角色在 buttons.qss 里也是 1）
 SINK_PX = 1
-#: 按 objectName 排除的：返回键、侧栏三种、眼睛头上的泡
-EXCLUDED = frozenset({"contentBack", "navItem", "sidebarSearch", "accountButton", "eyeBubbleKey"})
+#: 按 objectName 排除的：返回键、侧栏三种、眼睛头上的泡、标题栏右上角那三颗窗口键
+EXCLUDED = frozenset({"contentBack", "navItem", "sidebarSearch", "accountButton", "eyeBubbleKey",
+                      "captionMin", "captionMax", "captionClose"})
 #: 接过波纹的按钮上打的记号（`attach` 重复调不重复接）
 WIRED_PROP = "pressFx"
 #: 按钮上写这个属性为 "off" = 不要波纹（页内的返回键这么用）

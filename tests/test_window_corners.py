@@ -1,5 +1,9 @@
 """无边框顶层窗的圆角（离屏）。2026-09-26 用户拍板：**只给无边框的顶层窗切圆角**，
-带系统边框的主窗口、双开窗口、对话框一律不动。
+带系统边框的对话框一律不动。
+
+2026-09-28 起主窗口与双开窗口也是无边框的了（`ui/widgets/window_chrome.py`，hybrid：Windows 那边
+照样留着缩放边）。它们**绝不许切遮罩**（遮罩会把缩放边切掉、把最大化弄坏），只许请 Win11 的合成器切
+——`dwm_round_corners`，离屏回 "none" 且一个遮罩都不设，末尾两条用例盯着。
 
 眼下两扇：眼睛头上的小窗（`eye_dock.py`，小窗那一种圆、半屏那一种贴着屏幕边是直角）
 与 Ctrl+K 快速跳转（`quick_switcher.py`）。这两扇窗被明确拒绝了半透明（D5：Win7 分层窗口的重画
@@ -188,3 +192,48 @@ def test_the_mask_radius_is_not_font_scaled() -> None:
             assert dock.mask() != rounded_mask(dock.rect(), theme.px(10)), "遮罩跟着字号放大了"
     finally:
         dock.close()
+
+
+def test_dwm_round_corners_never_falls_back_to_a_mask() -> None:
+    """主窗 / 双开窗用的那一件：离屏没有 DWM，回 "none"，**不许**退回遮罩。"""
+    from ui.widgets.window_corners import dwm_round_corners
+
+    w = _frameless()
+    try:
+        assert dwm_round_corners(w) == "none", "离屏没有 DWM"
+        assert w.mask().isEmpty(), "它从不切遮罩"
+        w.resize(400, 300)
+        _app.processEvents()
+        assert dwm_round_corners(w) == "none"
+        assert w.mask().isEmpty()
+    finally:
+        w.close()
+    assert dwm_round_corners(None) == "none"
+
+    class _Dead:
+        def winId(self):
+            raise RuntimeError("Internal C++ object already deleted.")
+
+    assert dwm_round_corners(_Dead()) == "none"
+
+
+def test_a_window_with_the_frameless_chrome_never_gets_a_mask() -> None:
+    """装了窗框的窗（主窗 / 双开窗那种）显示、最大化、还原一圈，遮罩始终是空的。"""
+    from ui.widgets.window_chrome import FramelessChrome, TitleBar
+
+    w = QWidget()
+    bar = TitleBar(w)
+    FramelessChrome(w, bar.caption)
+    try:
+        w.resize(600, 400)
+        w.show()
+        _app.processEvents()
+        assert w.mask().isEmpty()
+        w.showMaximized()
+        _app.processEvents()
+        assert w.mask().isEmpty()
+        w.showNormal()
+        _app.processEvents()
+        assert w.mask().isEmpty()
+    finally:
+        w.close()
