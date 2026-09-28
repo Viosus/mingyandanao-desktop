@@ -1,0 +1,311 @@
+"""AI 收件箱的调度（2026-09-28）：资源页卡片上的状态片、文件夹里「AI收件箱」页签的数据都从这里来。
+
+- **什么时候算**：资源页 `refresh()` 列完订单后交来列着的那些单（`scan`）——后台线程按指纹
+  （`service.fingerprints`：五路并集下的文件 + 订单改动时间 + 人工答案改动时间）只重算变了的。
+  资源页导入完本来就会 `refresh()`；别的页（对话页拖放、核对页导入、AI 写库）发 `stage_changed`
+  → 资源页 `mark_folders_dirty` → 下次列的时候重算；**插件直写 `erpf_files`、别的机器导入的文件
+  也是靠指纹变了被发现的**（应用里没有文件监视，也不新加）。进文件夹、点「重新核对」直接排这一单（`recheck`）。
+- **线程里做什么**：自己 `db.connect()`；每一单先跑零模型那一遍、马上交出结论，再把这一单还没读过的
+  文件逐份送 qwen（`ai_read.read_order`），读到东西就再算一遍交出去。停下来不存半截（`ai_read` 那边管）。
+- **建窗口时不跑、不碰库**：第一次 `scan` 在资源页第一次 `refresh` 之后。
+- **收尾接 `finished` 不接 `done`**：线程怎么结束都要把「忙」撤掉，转圈必停。
+
+两个测试缝（同 `upload_tasks.SYNC` 的写法）：`SYNC = True` 时 `start()` 当场在调用线程上跑完；
+`AUTO = False` 时资源页刷新不自动排——conftest 缺省关掉，免得几十条既有的资源页用例平白多起一条线程。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import sys
+
+from PySide6.QtCore import QObject, QThread, Signal
+
+#: 测试缝：True = start() 当场跑完（不起线程）
+SYNC = False
+#: 测试缝：False = 资源页刷新之后不自动排（conftest 缺省关）
+AUTO = True
+
+_log = logging.getLogger(__name__)
+
+
+def db_key() -> str:
+    """「连的是哪个库」的一个短名：卡片状态缓存按它分开存（两个库的订单 id 会撞号）。不含口令。"""
+    try:
+        from bll.config import load_db_config
+        from bll.store import db
+
+        cfg = dict(load_db_config() or {})
+        if str(cfg.get("engine") or "") != "mysql":
+            cfg = {"engine": "sqlite", "path": str(db.default_db_path())}
+        safe = {k: v for k, v in cfg.items() if not any(w in str(k).lower() for w in ("pass", "secret", "key"))}
+        return hashlib.sha1(json.dumps(safe, ensure_ascii=False, sort_keys=True, default=str)
+                            .encode("utf-8")).hexdigest()[:16]
+    except Exception:  # noqa: BLE001 - 认不出库就用一个固定名，最坏是换库后卡片先挂一会儿旧状态
+        return "default"
+
+
+class InboxWorker(QThread):
+    """跑一轮：比指纹、重算、读文件。"""
+
+    #: (订单 id, InboxResult)
+    evaluated = Signal(int, object)
+    #: (订单 id, 正在读的文件份数；0 = 这一单读完了)
+    reading = Signal(int, int)
+    #: (订单 id, AI 那一步的一句话：读不了 / 老文件没自动读 / 丢了几条)
+    ai_said = Signal(int, str)
+    #: 连不上库之类，整轮没跑成（中文原因）
+    failed = Signal(str)
+
+    def __init__(self, order_ids, *, known: dict, force=(), include_old=(), parent=None) -> None:
+        super().__init__(parent)
+        self._ids = [int(i) for i in order_ids]
+        self._known = dict(known or {})
+        self._force = {int(i) for i in force}
+        self._old = {int(i) for i in include_old}
+        self._stop = False
+
+    def request_stop(self) -> None:
+        self._stop = True
+
+    def stopping(self) -> bool:
+        return self._stop
+
+    def start(self, *args) -> None:  # noqa: D102
+        if SYNC:
+            self._execute()
+            self.finished.emit()
+            return
+        super().start(*args)
+
+    def run(self) -> None:  # noqa: D102
+        self._execute()
+
+    def _execute(self) -> None:
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except Exception as exc:  # noqa: BLE001 - 原因五花八门，一条都不许让线程带着异常死掉
+            print(f"[inbox] 连库失败：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            self.failed.emit(str(exc) if isinstance(exc, OSError) and str(exc) else "打不开数据库，这一轮没核对")
+            return
+        try:
+            self._work(conn)
+        except Exception:  # noqa: BLE001 - 堆栈只进日志
+            _log.exception("收件箱后台核对出错")
+            self.failed.emit("收件箱这一轮核对出错了，已记进日志")
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _work(self, conn) -> None:
+        from bll.inbox import ai_read, evidence, service
+        from bll.inbox.config import inbox_settings
+
+        settings = inbox_settings()
+        fps, files = service.fingerprints(conn, self._ids)
+        todo = [oid for oid in self._ids if oid in self._force]
+        todo += [oid for oid in self._ids if oid not in self._force and fps.get(oid) != self._known.get(oid)]
+        limit = int((settings.get("scan") or {}).get("max_orders") or 30)
+        todo = todo[: max(limit, len(self._force))]
+        ai_on = bool((settings.get("ai") or {}).get("enabled", True))
+        for oid in todo:
+            if self._stop:
+                return
+            res = service.evaluate(conn, oid, files=files.get(oid), settings=settings)
+            if res is None:
+                continue
+            res.fingerprint = fps.get(oid, "")
+            self.evaluated.emit(oid, res)
+            if not ai_on:
+                continue
+            data = evidence.load(conn, oid, files=files.get(oid))
+            if data is None:
+                continue
+            pending, old = ai_read.pending_files(conn, data, settings, include_old=oid in self._old)
+            said = []
+            if pending:
+                self.reading.emit(oid, len(pending))
+                report = ai_read.read_order(conn, oid, files=files.get(oid), include_old=oid in self._old,
+                                            should_stop=self.stopping, settings=settings)
+                self.reading.emit(oid, 0)
+                said += report.failed
+                if report.read:
+                    again = service.evaluate(conn, oid, files=files.get(oid), settings=settings)
+                    if again is not None:
+                        again.fingerprint = fps.get(oid, "")
+                        self.evaluated.emit(oid, again)
+                if report.stopped:
+                    said.append("已停下来了，没读完的文件下次再读")
+            if old:
+                said.append(f"有 {old} 份文件是 {int((settings.get('ai') or {}).get('auto_read_days') or 14)}"
+                            " 天前登记的，没自动交给 AI 读")
+            self.ai_said.emit(oid, "；".join(said))
+
+
+class InboxBoard(QObject):
+    """资源页手里的那一份：每单的状态片、最近一次的结论、AI 那一步的话；排队起线程。"""
+
+    #: 某一单的状态变了（界面重画那张卡片 / 页签）
+    changed = Signal(int)
+    #: 有没有线程在跑
+    busy_changed = Signal(bool)
+    #: 整轮没跑成（中文原因）
+    failed = Signal(str)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._key = ""
+        self._states: dict[int, dict] = {}
+        self._loaded = False
+        self._results: dict = {}
+        self._reading: set[int] = set()
+        self._ai_said: dict[int, str] = {}
+        self._worker: InboxWorker | None = None
+        self._queue: list[int] = []
+        self._queue_force: set[int] = set()
+        self._queue_old: set[int] = set()
+        self._stopped = False
+
+    # ------------------------------------------------------------ 读
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        from bll.inbox import chip_cache
+
+        self._key = db_key()
+        self._states = chip_cache.load(self._key)
+        self._loaded = True
+
+    def chip(self, order_id) -> tuple[str, str, str]:
+        """(状态片的字, 级别, 悬停那一行)。还没算过返回三个空串。"""
+        try:
+            oid = int(order_id)
+        except (TypeError, ValueError):
+            return "", "", ""
+        if oid in self._reading:
+            st = self._states.get(oid) or {}
+            return "正在读", "busy", str(st.get("tooltip") or "")
+        st = self._states.get(oid)
+        if not st:
+            return "", "", ""
+        return str(st.get("chip") or ""), str(st.get("level") or ""), str(st.get("tooltip") or "")
+
+    def result(self, order_id):
+        return self._results.get(int(order_id)) if order_id is not None else None
+
+    def ai_said(self, order_id) -> str:
+        return self._ai_said.get(int(order_id), "") if order_id is not None else ""
+
+    def is_busy(self) -> bool:
+        return self._worker is not None
+
+    def is_reading(self, order_id) -> bool:
+        return order_id is not None and int(order_id) in self._reading
+
+    # ------------------------------------------------------------ 排
+
+    def scan(self, order_ids) -> None:
+        """资源页列完订单后交来列着的那些单：指纹变了的才重算。"""
+        if not AUTO:
+            return
+        self._ensure_loaded()
+        self._enqueue(order_ids)
+
+    def recheck(self, order_id, *, include_old: bool = False) -> None:
+        """这一单立刻重算（进文件夹、「重新核对」、「让 AI 读一遍」）。"""
+        if order_id is None:
+            return
+        self._ensure_loaded()
+        oid = int(order_id)
+        self._stopped = False
+        self._queue_force.add(oid)
+        if include_old:
+            self._queue_old.add(oid)
+        self._enqueue([oid], front=True)
+
+    def stop(self) -> None:
+        """「停止」：这一轮停下来，排着的也不跑了。"""
+        self._stopped = True
+        self._queue.clear()
+        self._queue_force.clear()
+        self._queue_old.clear()
+        if self._worker is not None:
+            self._worker.request_stop()
+
+    def _enqueue(self, order_ids, *, front: bool = False) -> None:
+        ids = [int(i) for i in order_ids or [] if i is not None]
+        if front:
+            self._queue = ids + [i for i in self._queue if i not in ids]
+        else:
+            self._queue += [i for i in ids if i not in self._queue]
+        if self._worker is None:
+            self._start_next()
+
+    def _start_next(self) -> None:
+        if not self._queue:
+            return
+        ids, self._queue = self._queue, []
+        force, self._queue_force = {i for i in self._queue_force if i in ids}, set()
+        old, self._queue_old = {i for i in self._queue_old if i in ids}, set()
+        known = {oid: str((self._states.get(oid) or {}).get("fp") or "") for oid in ids}
+        worker = InboxWorker(ids, known=known, force=force, include_old=old, parent=self)
+        worker.evaluated.connect(self._on_evaluated)
+        worker.reading.connect(self._on_reading)
+        worker.ai_said.connect(self._on_ai_said)
+        worker.failed.connect(self.failed)
+        worker.finished.connect(self._on_finished)       # 收尾接 finished（怎么结束都撤「忙」）
+        self._worker = worker
+        self._stopped = False
+        self.busy_changed.emit(True)
+        worker.start()
+
+    # ------------------------------------------------------------ 收
+
+    def _on_evaluated(self, oid: int, res) -> None:
+        self._results[oid] = res
+        text, level = res.chip()
+        self._states[oid] = {"fp": res.fingerprint, "chip": text, "level": level, "tooltip": res.tooltip()}
+        self.changed.emit(oid)
+
+    def _on_reading(self, oid: int, count: int) -> None:
+        if count:
+            self._reading.add(oid)
+        else:
+            self._reading.discard(oid)
+        self.changed.emit(oid)
+
+    def _on_ai_said(self, oid: int, text: str) -> None:
+        self._ai_said[oid] = text
+        self.changed.emit(oid)
+
+    def _on_finished(self) -> None:
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            # 同 upload_tasks._forget：先等线程真退出再松手，别让排队的信号送给一个没了的发送者
+            if not SYNC and worker.isRunning():
+                worker.wait(2000)
+            worker.deleteLater()
+        stuck = list(self._reading)
+        self._reading.clear()
+        for oid in stuck:
+            self.changed.emit(oid)
+        from bll.inbox import chip_cache
+
+        chip_cache.save(self._key or db_key(), self._states)
+        if self._queue and not self._stopped:
+            self._start_next()
+        else:
+            self.busy_changed.emit(False)
+
+    def shutdown(self) -> None:
+        """关窗口时：停下、等线程退出（别让 QThread 带着活被析构）。"""
+        self.stop()
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.wait(5000)

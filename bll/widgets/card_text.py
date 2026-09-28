@@ -72,6 +72,9 @@ class CardItem:
     - `footer`：左下角那行时间（「9月23日 下单」）；
     - `badge`：文件类型角标的字母（只有文件卡片有）；
     - `tooltip`：悬停时的全文；
+    - `status` / `status_level`：文件夹卡片页脚右侧那枚 AI 收件箱状态片（2026-09-28：「缺 3 项」「有冲突 1 项」
+      「外协 2 行」「正在读」「齐了」）与它的级别（`bll/inbox/service` 的 LEVEL_*，界面按它挑颜色）；
+      还没核对过就是空串，不画。**不进 `copy_values`**——那几格与表格逐格相同，测试钉着；
     - `copy_values`：「复制全部信息」复制的那几格，**与表格那一行逐格相同**；
     - `row`：原始数据行，**不参与比较**（`compare=False`）——界面判「这回的卡片与上回一样」
       时只看画出来的东西，行里别的字段（如 sha256）变了不该让整张网格重置、丢了选中。
@@ -87,6 +90,8 @@ class CardItem:
     tooltip: str = ""
     copy_values: tuple = ()
     row: object = field(default=None, compare=False)
+    status: str = ""
+    status_level: str = ""
 
     @property
     def is_card(self) -> bool:
@@ -355,9 +360,15 @@ def _folder_tooltip(o: dict) -> str:
     return "\n".join(parts)
 
 
-def folder_card(o: dict, *, sort_key: str = DEFAULT_SORT, today=None) -> CardItem:
+def folder_card(o: dict, *, sort_key: str = DEFAULT_SORT, today=None, inbox=None) -> CardItem:
+    """`inbox` = AI 收件箱给这一单的 `(状态片的字, 级别, 悬停那一行)`（`InboxBoard.chip`）；
+    没给或还没核对过就不画状态片，悬停也不多那一行。"""
     title, missing = folder_title(o)
     oid = _order_id(o)
+    chip, level, line = (tuple(inbox) + ("", "", ""))[:3] if inbox else ("", "", "")
+    tooltip = _folder_tooltip(o)
+    if line:
+        tooltip = f"{tooltip}\n{line}"
     return CardItem(
         kind="folder",
         key=oid if oid >= 0 else None,
@@ -365,9 +376,11 @@ def folder_card(o: dict, *, sort_key: str = DEFAULT_SORT, today=None) -> CardIte
         title_missing=missing,
         lines=_folder_lines(o),
         footer=folder_footer(o, sort_key, today),
-        tooltip=_folder_tooltip(o),
+        tooltip=tooltip,
         copy_values=order_values(o),
         row=o,
+        status=str(chip or ""),
+        status_level=str(level or "") if chip else "",
     )
 
 
@@ -375,12 +388,12 @@ def header_card(key: str, today=None) -> CardItem:
     return CardItem(kind="header", key=f"header:{key or '-'}", title=month_header(key, today))
 
 
-def folder_cards(orders, *, sort_key: str = DEFAULT_SORT, today=None) -> list:
+def folder_cards(orders, *, sort_key: str = DEFAULT_SORT, today=None, inbox=None) -> list:
     """资源页 / 首页那一网格的全部卡片：按 `sort_orders` 的顺序，每换一个月插一行组头；
     按合同号排时**不分组**（合同号的先后与月份无关，插组头会把同一个月拆成好几段）。
 
     没有「未归属的文件」那张伪卡片（2026-09-24 计划的「不做」清单：「当前范围的全部文件」
-    视图已经覆盖它）。
+    视图已经覆盖它）。`inbox(订单 id)` 给这一单的 AI 收件箱状态（见 `folder_card`）；不给就不画。
     """
     key = _norm_sort(sort_key)
     out: list = []
@@ -391,7 +404,8 @@ def folder_cards(orders, *, sort_key: str = DEFAULT_SORT, today=None) -> list:
             if month != last:
                 out.append(header_card(month, today))
                 last = month
-        out.append(folder_card(o, sort_key=key, today=today))
+        chip = inbox(_order_id(o)) if inbox is not None and _order_id(o) >= 0 else None
+        out.append(folder_card(o, sort_key=key, today=today, inbox=chip))
     return out
 
 

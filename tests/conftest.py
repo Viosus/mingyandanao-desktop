@@ -358,6 +358,12 @@ def _isolate_inbox_cache(tmp_path_factory, monkeypatch):
     sandbox = tmp_path_factory.mktemp("inbox_cache")
     monkeypatch.setattr(facts_store, "cache_dir", lambda: Path(sandbox))
     facts_store.reset_probe()
+    # 调度的两个测试缝（同 upload_tasks.SYNC）：资源页刷新后缺省不自动排（几十条既有的资源页用例
+    # 不该平白多起一条线程）；要排的用例（test_inbox_*_offscreen）自己把 AUTO 打开，线程一律当场跑完。
+    from activity import inbox_board
+
+    monkeypatch.setattr(inbox_board, "AUTO", False)
+    monkeypatch.setattr(inbox_board, "SYNC", True)
     yield
     facts_store.reset_probe()
 
