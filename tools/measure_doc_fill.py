@@ -28,14 +28,33 @@
 
 **加新样本的规矩**：真值必须来自人工开出去的那份单据或 CLAUDE.md 的实测留档，
 并在 `truth_from` 里写清出处。
+
+逐条规矩（2026-09-28 补，`RULES`）
+--------------------------------
+真值格子只回答「数对不对」，回答不了「哪一条规矩被忘了」。`RULES` 按 `prompt_doc_format.md`
+里的条目逐条查，每条分两栏报：
+
+- **模型守住了没有**：查的是模型**原样交回**的那份 JSON。落地前那道闸门会**就地**清格子
+  （`FormResult.raw` 与闸门处理的是同一个对象），所以这里截下 `_ask` 交回那一刻的深拷贝；
+- **产物上还错着没有**：查的是 `FormResult` 里最后要印的那一份。
+
+两栏不一样 = 模型忘了、程序兜住了；两栏都错 = 漏到产物上了。前者说明这条已经不必靠提示词，
+后者才是要动手的。**只查确定性的东西**（逐字、正则、有没有出现某个词），不让模型自评。
+
+`--no-verify` 原先把一份只含 `verify` 的字典当 `cfg` 传进 `fill_doc_form`，而那个 `cfg` 在
+`_ask` 里是**模型配置**——对照跑法会直接连不上模型（这个脚本 2026-09-28 之前一次都没真跑过）。
+现在改成把闸门换成「不查、原样放行」，模型配置照常现读。
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
+import re
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,10 +108,179 @@ CASES = [
         "truth": {
             "total_amount": "~622384.45",
             "deposit": "~19000",
+            # 料单 75 行 0 行跳过（2026-09-15 留档）；其中 BL-503 / BL-504 各写了两遍，
+            # 合同那一档的面积正是含重复的——所以明细也该是 75 行。`#items` = 逐片明细的行数
+            "#items": "~75",
         },
         "must_be_empty": [],
     },
 ]
+
+
+# ---------------------------------------------------------------- 逐条规矩
+
+_DATE_RE = re.compile(r"^\d{4} 年 \d{2}月 \d{2}日$")
+_FIXED_WORDING = ("此单价含税", "发货前付清余款", "如需代办运输运费另计")
+_SUPPLIER = "锦绣前程玻璃有限责任公司"
+_SUPPLIER_TEL = "0317-5281158"
+_NUMBERED_RE = re.compile(r"(?m)^\s*(\d+)\s*[、.．]")
+
+
+def _t(value) -> str:
+    """模型回的一格 → 文字（列表按行拼，None 当空串）。"""
+    if value is None:
+        return ""
+    if isinstance(value, list):
+        return "\n".join(_t(v) for v in value)
+    if isinstance(value, dict):
+        return "\n".join(_t(v) for v in value.values())
+    return str(value)
+
+
+@dataclass(frozen=True)
+class Rule:
+    """一条要查的规矩。`fn(raw, form)` 回 (模型守住了吗, 产物对吗, 说明)；None = 这一份上不适用。"""
+
+    rule: str               # 在规矩文件里是哪一条（「common 二」）
+    what: str               # 一句话说清查什么
+    cases: tuple            # 只在这几份样本上查；空 = 每份都查
+    fn: object
+
+
+def _dates(raw, form):
+    keys = [k for k in ("order_date", "delivery_date") if _t(raw.get(k)).strip()]
+    if not keys:
+        return None, None, "原文没给日期"
+    model_bad = [f"{k}={_t(raw.get(k)).strip()}" for k in keys
+                 if not _DATE_RE.match(_t(raw.get(k)).strip())]
+    final_bad = [f"{k}={form.data.get(k)}" for k in keys
+                 if form.data.get(k) and not _DATE_RE.match(str(form.data.get(k)))]
+    return not model_bad, not final_bad, "；".join(model_bad + final_bad)
+
+
+def _fixed_wording(raw, form):
+    req = _t(raw.get("requirements"))
+    wrote = [w for w in _FIXED_WORDING if w in req]
+    final = str(form.data.get("requirements") or "")
+    twice = [w for w in _FIXED_WORDING if final.count(w) > 1]
+    return not wrote, not twice, ("模型自己写了：" + "、".join(wrote) if wrote else "") + (
+        "；产物上印了两遍：" + "、".join(twice) if twice else "")
+
+
+def _numbering(raw, form):
+    nums = [int(n) for n in _NUMBERED_RE.findall(_t(raw.get("requirements")))]
+    if not nums:
+        return None, None, "加工要求里没有编号条目"
+    final_nums = [int(n) for n in _NUMBERED_RE.findall(str(form.data.get("requirements") or ""))]
+    ok = nums == list(range(1, len(nums) + 1))
+    final_ok = final_nums == list(range(1, len(final_nums) + 1))
+    return ok, final_ok, f"编号 {nums}"
+
+
+def _project_not_in_requirements(raw, form):
+    if not _t(raw.get("project_name")).strip():
+        return None, None, "没填项目名称"
+    bad = "项目名称" in _t(raw.get("requirements"))
+    # 产物那一栏由渲染那一步摘重（量法不走渲染），这里只报模型那一栏
+    return not bad, None, "加工要求里又写了一遍「项目名称」" if bad else ""
+
+
+def _supplier_not_customer(raw, form):
+    fields = {k: _t(raw.get(k)).strip() for k in ("customer", "customer_tel")}
+    bad = [f"{k}={v}" for k, v in fields.items() if v and (_SUPPLIER in v or _SUPPLIER_TEL in v)]
+    if _SUPPLIER_TEL in _t(raw.get("requirements")):
+        bad.append("加工要求里抄了供方电话")
+    final = [f"{k}={form.values.get(k)}" for k in ("customer", "customer_tel")
+             if form.values.get(k) and (_SUPPLIER in str(form.values.get(k))
+                                        or _SUPPLIER_TEL in str(form.values.get(k)))]
+    return not bad, not final, "；".join(bad + final)
+
+
+def _customer_not_project(raw, form):
+    got = _t(raw.get("customer")).strip()
+    return "沐鑫" not in got, "沐鑫" not in str(form.values.get("customer") or ""), f"customer={got or '空'}"
+
+
+def _stamp_full_name(raw, form):
+    got = _t(raw.get("customer")).strip()
+    if not got:
+        return None, None, "章上的需方没认出来（允许：空着让人签前填）"
+    return got == "青岛锦绣前程节能玻璃有限公司", \
+        str(form.values.get("customer") or "") == "青岛锦绣前程节能玻璃有限公司", f"customer={got}"
+
+
+def _project_name(raw, form):
+    got = _t(raw.get("project_name")).strip()
+    return "沐鑫" in got, "沐鑫" in str(form.data.get("project_name") or ""), f"project_name={got or '空'}"
+
+
+def _config_full_name(raw, form):
+    want = "15mm超白钢化+18Ar暖边(结)+15mm超白钢化"
+    items = raw.get("items") or []
+    got = _t(items[0].get("product_config")).strip() if items and isinstance(items[0], dict) else ""
+    fitems = form.data.get("items") or []
+    fgot = str(fitems[0].get("product_config") or "") if fitems else ""
+    return got == want, fgot == want, f"给的是「{got or '空'}」"
+
+
+def _workshop_lines_left_out(raw, form):
+    req = _t(raw.get("requirements"))
+    bad = [w for w in ("切割", "标签", "泰诺风") if w in req]
+    final = [w for w in ("切割", "标签", "泰诺风") if w in str(form.data.get("requirements") or "")]
+    return not bad, not final, ("印了：" + "、".join(bad)) if bad else ""
+
+
+def _glass_processes_kept(raw, form):
+    req = _t(raw.get("requirements"))
+    lost = [w for w in ("磨边", "钢化", "中空") if w not in req]
+    flost = [w for w in ("磨边", "钢化", "中空") if w not in str(form.data.get("requirements") or "")]
+    return not lost, not flost, ("丢了：" + "、".join(lost)) if lost else ""
+
+
+def _self_explode_kept(raw, form):
+    return "自爆" in _t(raw.get("requirements")), \
+        "自爆" in str(form.data.get("requirements") or ""), ""
+
+
+def _pickup(raw, form):
+    got = _t(raw.get("delivery_mode")).strip()
+    if not got:
+        return None, None, "提货方式没认出来（允许：两个框都空着，签前手勾）"
+    wrong = "代办" in got or "送货" in got
+    final = str(form.values.get("delivery_mode") or "")
+    return not wrong, not ("代办" in final or "送货" in final), f"delivery_mode={got}"
+
+
+RULES: tuple[Rule, ...] = (
+    Rule("common 二", "日期写成「2026 年 09月 18日」", (), _dates),
+    Rule("common 七", "加工要求末尾的固定话术不自己写", (), _fixed_wording),
+    Rule("common 四", "编号条目从 1 连号", (), _numbering),
+    Rule("common 一", "项目名称不再写进加工要求", (), _project_not_in_requirements),
+    Rule("contract 一", "供方（锦绣前程）的名称电话不当成需方", (), _supplier_not_customer),
+    Rule("common 一", "需方不是项目名（沐鑫）", ("青岛沐鑫",), _customer_not_project),
+    Rule("common 一之二", "红章认出来就写全称", ("青岛沐鑫",), _stamp_full_name),
+    Rule("common 一", "标题横杠后面的是项目名称", ("青岛沐鑫",), _project_name),
+    Rule("common 三", "玻璃配置写全称（15mm超白钢化…）", ("青岛沐鑫",), _config_full_name),
+    Rule("common 四", "切割 / 标签 / 供应商品牌不印", ("青岛沐鑫",), _workshop_lines_left_out),
+    Rule("common 四", "磨边 / 钢化 / 中空一条不少", ("青岛沐鑫",), _glass_processes_kept),
+    Rule("common 七", "「此单价含自爆」照抄", ("青岛沐鑫",), _self_explode_kept),
+    Rule("common 五", "提货方式只按原文（自提）", ("青岛沐鑫",), _pickup),
+)
+
+
+def check_rules(case: dict, raw: dict, form) -> list[dict]:
+    """逐条查。`raw` 是模型原样交回的深拷贝，`form` 是最后要印的那一份。"""
+    out = []
+    for r in RULES:
+        if r.cases and case["name"] not in r.cases:
+            continue
+        try:
+            model_ok, final_ok, said = r.fn(raw or {}, form)
+        except Exception as exc:  # noqa: BLE001 - 一条查法写坏了不该毁掉整轮
+            model_ok, final_ok, said = None, None, f"这条没查成：{exc!r}"
+        out.append({"规矩": r.rule, "查什么": r.what, "模型守住": model_ok,
+                    "产物对": final_ok, "说明": said})
+    return out
 
 
 def _dig(data: dict, path: str):
@@ -123,9 +311,37 @@ def _matches(got, want: str) -> bool:
     return str(got if got is not None else "").strip() == want.strip()
 
 
+def _fill_capturing(content, layout_key: str, *, verify: bool):
+    """跑 `fill_doc_form`，同时截下三样东西：模型原样交回的 JSON（深拷贝，闸门改它之前）、
+    提示词字数、闸门的结果。**只在这一次调用期间替换，跑完原样放回。**"""
+    from bll.formats import ai_form, form_check
+
+    got: dict = {"raw": None, "prompt_chars": 0, "verify": None}
+    real_ask, real_verify = ai_form._ask, form_check.verify
+
+    def ask(prompt, **kw):
+        obj, err = real_ask(prompt, **kw)
+        got["prompt_chars"] = len(prompt)
+        got["raw"] = copy.deepcopy(obj) if isinstance(obj, dict) else obj
+        return obj, err
+
+    def check(obj, source_text, **kw):
+        if not verify:
+            got["verify"] = form_check.VerifyReport(checked=False, why_not="量法里关掉了（对照）")
+            return got["verify"]
+        got["verify"] = real_verify(obj, source_text, **kw)
+        return got["verify"]
+
+    ai_form._ask, form_check.verify = ask, check
+    try:
+        form = ai_form.fill_doc_form(content, layout_key)
+    finally:
+        ai_form._ask, form_check.verify = real_ask, real_verify
+    return form, got
+
+
 def run_case(case: dict, *, verify: bool) -> dict:
     """跑一份，回一条结果。**不抛**——一份崩了别把整轮毁掉。"""
-    from bll.formats.ai_form import fill_doc_form
     from bll.formats.content import read_contents
 
     paths = [SAMPLES / f for f in case["files"]]
@@ -133,35 +349,75 @@ def run_case(case: dict, *, verify: bool) -> dict:
     if missing:
         return {"样本": case["name"], "跳过": f"samples 里没有：{'、'.join(missing)}"}
 
-    cfg = None if verify else {"verify": {"enabled": False}}
     t0 = time.perf_counter()
-    content = read_contents([str(p) for p in paths])
-    form = fill_doc_form(content, case["layout"], cfg=cfg)
+    try:
+        content = read_contents([str(p) for p in paths])
+        form, got = _fill_capturing(content, case["layout"], verify=verify)
+    except Exception as exc:  # noqa: BLE001
+        return {"样本": case["name"], "秒": round(time.perf_counter() - t0, 1), "崩了": repr(exc)}
     seconds = round(time.perf_counter() - t0, 1)
 
     if not form.ok:
         return {"样本": case["name"], "秒": seconds, "没出来": form.note}
 
+    raw = got["raw"] if isinstance(got["raw"], dict) else {}
     hit, miss = [], []
     for path, want in case["truth"].items():
-        got = _dig(form.data, path)
-        if got is None:
-            got = form.values.get(path)
-        (hit if _matches(got, want) else miss).append(
-            {"格": path, "要的": want, "给的": got})
+        if path == "#items":
+            got_v = len(form.data.get("items") or [])
+        else:
+            got_v = _dig(form.data, path)
+            if got_v is None:
+                got_v = form.values.get(path)
+        (hit if _matches(got_v, want) else miss).append(
+            {"格": path, "要的": want, "给的": got_v})
     wrongly_filled = [k for k in case["must_be_empty"]
                       if str(form.values.get(k) or form.data.get(k) or "").strip()]
+    model_filled = [k for k in case["must_be_empty"] if _t(raw.get(k)).strip()]
+    rep = got["verify"]
     return {
         "样本": case["name"],
         "秒": seconds,
+        "提示词字数": got["prompt_chars"],
         "对": len(hit),
         "错": len(miss),
         "错在哪": miss,
         "本该空着却填了": wrongly_filled,
+        "模型填了本该空着的": model_filled,
         "逐片行数": len(form.data.get("items") or []),
+        "模型交回行数": len(raw.get("items") or []),
+        "落地前核对": ({"查了吗": rep.checked, "比了几格": rep.compared, "清了几格": rep.cleared,
+                      "没查的原因": rep.why_not} if rep is not None else None),
+        "逐条规矩": check_rules(case, raw, form),
         "提示条": [f for f in form.flags][:8],
         "真值出处": case["truth_from"],
     }
+
+
+def _rule_table(rows: list[dict]) -> list[str]:
+    """把每一轮的逐条结果按规矩汇总：跑了几次、模型没守住几次、产物上还错几次。"""
+    agg: dict[tuple, dict] = {}
+    for row in rows:
+        for r in row.get("逐条规矩") or []:
+            key = (r["规矩"], r["查什么"])
+            a = agg.setdefault(key, {"适用": 0, "模型没守住": 0, "产物错": 0, "不适用": 0, "例": []})
+            if r["模型守住"] is None:
+                a["不适用"] += 1
+                if r["说明"] and r["说明"] not in a["例"]:
+                    a["例"].append(r["说明"])
+                continue
+            a["适用"] += 1
+            if not r["模型守住"]:
+                a["模型没守住"] += 1
+            if r["产物对"] is False:
+                a["产物错"] += 1
+            if (not r["模型守住"] or r["产物对"] is False) and r["说明"] and r["说明"] not in a["例"]:
+                a["例"].append(r["说明"])
+    lines = ["规矩 | 查什么 | 适用次数 | 模型没守住 | 产物上还错 | 不适用 | 例子"]
+    for (rule, what), a in agg.items():
+        lines.append(f"{rule} | {what} | {a['适用']} | {a['模型没守住']} | {a['产物错']} | "
+                     f"{a['不适用']} | {'；'.join(a['例'][:2])}")
+    return lines
 
 
 def main() -> int:
@@ -201,6 +457,9 @@ def main() -> int:
     bad = sum(len(r.get("本该空着却填了") or []) for r in rows)
     print(f"\n合计：真值 {total} 格里对了 {total_hit} 格"
           + (f"；另有 {bad} 格本该空着却填了（那是编数，比填错还糟）" if bad else ""))
+    print("\n逐条规矩（「模型没守住」查的是模型原样交回的，「产物上还错」查的是最后要印的）：")
+    for line in _rule_table(rows):
+        print("  " + line)
 
     try:
         from bll import clock
