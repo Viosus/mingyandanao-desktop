@@ -31,6 +31,10 @@ from bll.store import db, order_ops  # noqa: E402
 openpyxl = pytest.importorskip("openpyxl")
 xlrd = pytest.importorskip("xlrd")
 
+#: 这些用例是照锦绣前程的单据写的：本厂资料一律用那一份（2026-09-28 起厂名、地址、收款户头
+#: 不在模板里，按公司下发——见 bll/company.py 与 conftest 的 `jx_company`）
+pytestmark = pytest.mark.usefixtures("jx_company")
+
 TEMPLATE = ROOT / "templates" / "加工承揽合同.xlsx"
 #: 原版（真实空白单据，不进 git）。有就比对条款，没有就跳过那几条。
 ORIGINALS = (ROOT / "docs" / "合同.xls", ROOT / "docs" / "合同模板02.28.xls")
@@ -131,11 +135,16 @@ def test_template_keeps_every_clause_and_holds_all_placeholders():
     assert str(ws.cell(row=pay, column=2).value or "").strip() in ("预付定金:", "预付定金：")
 
 
-def test_template_copies_the_original_clauses_and_column_widths():
+def test_template_copies_the_original_clauses_and_column_widths(jx_company):
+    """条款一字不动——**本厂那几格用锦绣前程那份资料填回去之后**与原版逐行相同
+    （2026-09-28 起厂名、地址、电话、收款户头、诉讼法院在模板里是 `{{company_*}}`）。"""
+    from bll import company
+
     src_path = _original()
     if src_path is None:
         pytest.skip("docs/ 下没有原版空白单据（真实单据不进 git）")
     ws = _sheet(TEMPLATE)
+    company.fill_sheet(ws, prof=jx_company)
     text = _texts(ws)
     book = xlrd.open_workbook(str(src_path), formatting_info=True)
     src = book.sheet_by_index(0)
@@ -718,3 +727,62 @@ def test_every_renderer_named_in_the_table_really_exists() -> None:
         mod = importlib.import_module(mod_name)
         fn = getattr(mod, fn_name, None)
         assert callable(fn), f"版式 {key} 指着 {mod_name}.{fn_name}，取不到"
+
+
+# ---------------------------------------------------------------- 本厂资料（2026-09-28）
+# 用户：「这个软件不只是给锦绣前程用的，注意写死的内容的边界，不能影响到别的公司使用」，
+# 随后拍板「现在就做」：模板上的厂名、地址、电话、收款户头、诉讼法院按公司下发。
+
+_OTHER = {"name": "某某玻璃科技有限公司", "address": "某省某市某区某路 1 号", "phone": "010-12345678",
+          "bank_name": "某某银行某某支行", "bank_account": "6222 0000 1111 2222",
+          "bank_code": "102100000001", "court": "某某市某区人民法院"}
+
+
+def test_the_template_itself_names_no_factory():
+    """模板随安装包发给每一家：上面一个字都不许有原版那家厂的名字与户头，本厂那几格是占位格。"""
+    text = _texts(_sheet(TEMPLATE))
+    for word in ("锦绣", "沧州", "青县", "0317-5281158", "5380 1201", "313143205386"):
+        assert word not in text, word
+    for key in ("company_name", "company_address", "company_phone", "company_bank_name",
+                "company_bank_account", "company_bank_code", "company_court"):
+        assert "{{" + key + "}}" in text, key
+
+
+def test_another_factory_gets_its_own_name_and_account(out_dir, monkeypatch):
+    """换一家厂：合同抬头、落款、收款户头、诉讼法院都是它自己的，锦绣前程一个字都不出现。"""
+    from bll import company
+
+    monkeypatch.setattr(company, "load_company_config", lambda: dict(_OTHER))
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    path, missing, _note = exports_contract_xls.render_contract_xlsx(conn, oid, _VALUES)
+    text = _texts(_sheet(path))
+    assert "某某玻璃科技有限公司加工承揽合同" in text
+    assert "供方：   单  位：某某玻璃科技有限公司" in text
+    assert "地  址：某省某市某区某路 1 号" in text and "电  话：010-12345678" in text
+    assert "开户行：某某银行某某支行" in text and "账  号：6222 0000 1111 2222" in text
+    assert "可向某某市某区人民法院起诉" in text
+    for word in ("锦绣", "沧州", "青县", "0317-5281158"):
+        assert word not in text, word
+    assert not any("本厂资料" in m for m in missing), missing
+    conn.close()
+
+
+def test_without_a_profile_the_factory_cells_stay_blank_and_say_so(out_dir, monkeypatch):
+    """没有本厂资料：厂名、户头那几格空着（**不拿任何一家顶上**），诉讼法院写对哪家都成立的那句，
+    并在缺项里说清缺了哪几格、怎么取回来。"""
+    from bll import company
+
+    monkeypatch.setattr(company, "load_company_config", lambda: {})
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    path, missing, _note = exports_contract_xls.render_contract_xlsx(conn, oid, _VALUES)
+    ws = _sheet(path)
+    text = _texts(ws)
+    assert ws["A2"].value == "加工承揽合同"
+    assert "可向供方所在地人民法院起诉" in text
+    assert "{{" not in text
+    said = next(m for m in missing if "本厂资料" in m)
+    assert "厂名" in said and "账号" in said and "刷新配置" in said
+    assert "供方所在地人民法院" in said
+    conn.close()

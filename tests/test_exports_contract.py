@@ -58,22 +58,30 @@ def _text(path: Path) -> str:
 
 
 @pytest.fixture
-def out_dir(monkeypatch, tmp_path):
+def out_dir(monkeypatch, tmp_path, jx_company):
+    """出文书的用例照锦绣前程的单据写：本厂资料用那一份（2026-09-28 起乙方那几格按公司下发）。"""
     monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
-    monkeypatch.setattr(exports_contract, "load_company_config", lambda: {"phone": "0317-5281158"})
     return tmp_path / "exports"
 
 
 # ---------------------------------------------------------------- 模板
 
-def test_template_keeps_every_clause_and_holds_all_placeholders():
+def test_template_keeps_every_clause_and_holds_all_placeholders(jx_company):
+    """条款一字不动——**乙方那几格用锦绣前程那份资料填回去之后**与原版逐段相同
+    （2026-09-28 起厂名、地址、开户银行、账号在模板里是 `{{company_*}}`，按公司下发）。"""
+    from bll import company
+
     assert TEMPLATE.is_file(), "templates/工程玻璃定作加工合同.docx 要进 git（tools/make_contract_template.py 生成）"
     text = _text(TEMPLATE)
     for key in ("contract_no", "customer", "project_name", "delivery_address", "delivery_date",
                 "deposit_days", "deposit_wan", "payment_terms", "order_signer", "acceptor",
                 "customer_rep", "customer_address", "customer_bank", "customer_bank_account",
-                "customer_tel", "company_phone", "sign_yy", "sign_month", "sign_day"):
+                "customer_tel", "company_phone", "sign_yy", "sign_month", "sign_day",
+                "company_name", "company_address", "company_word_bank_name", "company_word_bank_account"):
         assert "{{" + key + "}}" in text, key
+    for word in ("锦绣", "沧州", "青县", "100640161460"):
+        assert word not in text, f"模板随安装包发给每一家，不该带着「{word}」"
+    text = company.fill_text(text, prof=jx_company)
     if ORIGINAL.is_file():
         original = _text(ORIGINAL)
         # 条款一字不动：原版里每个非空白、不含画线空白的段落都还在

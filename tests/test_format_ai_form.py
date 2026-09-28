@@ -270,7 +270,10 @@ def test_the_blank_form_itself_goes_into_the_prompt(monkeypatch) -> None:
     fill_doc_form(_content(), "contract")
     prompt = _prompt_of(seen)
     assert "空白原版长这样" in prompt
-    assert "锦绣前程玻璃有限责任公司加工承揽合同" in prompt      # 抬头
+    # 抬头的厂名是程序按本厂资料填的，给模型看的写成「（本厂）」（2026-09-28）——
+    # 不要模型抄，也用不着把本厂的收款账户发给模型
+    assert "（本厂）加工承揽合同" in prompt
+    assert "5380 1201" not in prompt and "313143205386" not in prompt
     assert "需方：＿＿" in prompt                              # 空格标成了「＿＿」
     assert "备注：1.本合同所述部分商品" in prompt               # 表上印好的条款也看得见
 
@@ -294,9 +297,14 @@ def test_every_blank_in_the_template_is_asked_for(monkeypatch) -> None:
         for cell in row:
             keys.update(re.findall(r"\{\{([a-zA-Z0-9_]+)\}\}", str(cell.value or "")))
     assert keys, "模板里应该有占位符"
-    for key in keys - {"pickup_ship", "pickup_self"}:
+    mine = {k for k in keys if k.startswith("company_")}
+    assert mine, "本厂那几格（厂名、户头…）应当是 {{company_*}} 占位格"
+    for key in keys - {"pickup_ship", "pickup_self"} - mine:
         assert f'"{key}"' in prompt, f"模板上有 {key} 这个空，提示词里却没问"
     assert '"pickup_ship"' not in prompt and '"pickup_self"' not in prompt
+    # 本厂那几格由程序按本厂资料填，**不问模型**（2026-09-28）
+    for key in mine:
+        assert f'"{key}"' not in prompt, f"{key} 是本厂资料，不该问模型"
 
 
 def test_order_blanks_reach_the_sheet(monkeypatch, tmp_path) -> None:
@@ -408,10 +416,11 @@ def test_dates_are_rewritten_the_way_the_factory_writes_them(monkeypatch) -> Non
     assert form.values["delivery_date"] == "2026 年 09月 30日"
 
 
-def test_the_fixed_tail_is_pasted_by_the_module_not_the_model(monkeypatch) -> None:
+def test_the_fixed_tail_is_pasted_by_the_module_not_the_model(monkeypatch, jx_company) -> None:
     """加工要求末尾那段固定话术（2026-09-18 用户「此段为固定格式」）。
 
     原件写「此单价含自爆。」→ 并成「此单价含税含自爆。」；后面固定跟两句。
+    话术是那家厂自己的，2026-09-28 起在本厂资料里（这里用锦绣前程那份）。
     """
     from bll.formats.ai_form import fill_doc_form
 
@@ -422,7 +431,7 @@ def test_the_fixed_tail_is_pasted_by_the_module_not_the_model(monkeypatch) -> No
                      "发货前付清余款", "如需代办运输运费另计。"]
 
 
-def test_the_freight_line_goes_away_when_the_factory_ships(monkeypatch) -> None:
+def test_the_freight_line_goes_away_when_the_factory_ships(monkeypatch, jx_company) -> None:
     """用户原话：「如订单为代办运输则删掉这句」。"""
     from bll.formats.ai_form import fill_doc_form
 
@@ -433,7 +442,7 @@ def test_the_freight_line_goes_away_when_the_factory_ships(monkeypatch) -> None:
     assert "发货前付清余款" in text and "此单价含税。" in text
 
 
-def test_the_model_copying_the_tail_does_not_print_it_twice(monkeypatch) -> None:
+def test_the_model_copying_the_tail_does_not_print_it_twice(monkeypatch, jx_company) -> None:
     from bll.formats.ai_form import fill_doc_form
 
     _stub(monkeypatch, _payload(
@@ -453,10 +462,11 @@ def test_the_tail_is_only_for_the_contract(monkeypatch) -> None:
     assert form.data["requirements"] == "1、磨边：精磨四边；"
 
 
-def test_hollow_glass_with_no_delivery_date_gets_the_default_lead_time(monkeypatch) -> None:
+def test_hollow_glass_with_no_delivery_date_gets_the_default_lead_time(monkeypatch, jx_company) -> None:
     """用户：「交期中空玻璃无要求默认12天」。真实那一单 09-18 订货、09-30 交货。
 
     补了就要说出来——单据上凭空多一个日子而没人提过，比空着糟。
+    12 天是那家厂的规矩，2026-09-28 起在本厂资料里（这里用锦绣前程那份）。
     """
     from bll.formats.ai_form import fill_doc_form
 
@@ -477,6 +487,43 @@ def test_the_lead_time_is_not_invented_for_anything_else(monkeypatch) -> None:
     items = [dict(_ITEMS[0], product_config="15mm超白钢化+18Ar暖边(结)+15mm超白钢化")]
     _stub(monkeypatch, _payload(order_date=None, delivery_date=None, items=items))
     assert fill_doc_form(_content(), "contract").values["delivery_date"] == ""
+
+
+def test_a_factory_without_its_own_wording_gets_no_tail_and_no_lead_time(monkeypatch) -> None:
+    """固定话术与中空默认交期是**那家厂自己的**（2026-09-28 用户：软件不只给一家厂用，按公司下发）：
+    本厂资料没配、formats.yaml 也没写，就一句都不贴、交期不补——代码里不再有任何一家厂的话术。"""
+    from bll import company
+    from bll.formats.ai_form import fill_doc_form
+
+    monkeypatch.setattr(company, "load_company_config", lambda: {"name": "某某玻璃科技有限公司"})
+    items = [dict(_ITEMS[0], product_config="15mm超白钢化+18Ar暖边(结)+15mm超白钢化")]
+    _stub(monkeypatch, _payload(order_date="2026.09.18", delivery_date=None, items=items,
+                                requirements="1、磨边：精磨四边；"))
+    form = fill_doc_form(_content(), "contract")
+    assert form.values["requirements"].splitlines() == ["1、磨边：精磨四边；"]
+    assert form.values["delivery_date"] == ""
+
+
+def test_an_installed_machines_old_formats_wording_still_counts(monkeypatch) -> None:
+    """已经装好的机器上，formats.yaml 里原先写着的话术**仍然认**（本厂资料里没写的那几项才用它）；
+    随程序发的那份空白本厂资料（没有厂名）不许把它盖掉——盖掉就是静默抹掉人家的话术。"""
+    from bll import company
+    from bll.formats import ai_form
+
+    blank = {"name": "TODO(plant) 公司全称", "contract_wording": {"price_note": "", "tail": []}}
+    monkeypatch.setattr(company, "load_company_config", lambda: dict(blank))
+    real = ai_form._cfg
+    monkeypatch.setattr(ai_form, "_cfg", lambda: {
+        **real(), "contract_wording": {"price_note": "此单价含税", "tail": ["款到发货"]}})
+    _stub(monkeypatch, _payload(requirements="1、磨边：精磨四边；"))
+    form = ai_form.fill_doc_form(_content(), "contract")
+    assert form.values["requirements"].splitlines() == ["1、磨边：精磨四边；", "此单价含税。", "款到发货"]
+
+    # 真填过的本厂资料说了「不要」（tail: []）就照办，不再去翻老位置
+    mine = {"name": "某某玻璃科技有限公司", "contract_wording": {"price_note": "", "tail": []}}
+    monkeypatch.setattr(company, "load_company_config", lambda: dict(mine))
+    form = ai_form.fill_doc_form(_content(), "contract")
+    assert form.values["requirements"].splitlines() == ["1、磨边：精磨四边；"]
 
 
 def test_the_rules_file_still_has_the_sections_the_code_asks_for() -> None:

@@ -151,8 +151,8 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _bundle_transport(*, auth_text=None, gls1=None, missing=(), status=None):
-    """一个会发令牌、也会给四份配置的假服务器。"""
+def _bundle_transport(*, auth_text=None, gls1=None, missing=(), status=None, company_text=None):
+    """一个会发令牌、也会给那几份配置的假服务器（`company_text` 给了才有本厂资料那一份）。"""
     if auth_text is None:
         auth_text = _auth_yaml()
     if gls1 is None:
@@ -162,6 +162,8 @@ def _bundle_transport(*, auth_text=None, gls1=None, missing=(), status=None):
               "/erpf-private/db.yaml": "engine: mysql\nhost: h\n",
               "/erpf-private/oss.yaml": "enabled: true\n",
               "/erpf-private/llm.yaml": "text: {}\n"}
+    if company_text is not None:
+        bodies["/erpf-private/company.yaml"] = company_text
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -244,6 +246,62 @@ def test_bad_password_says_so_and_writes_nothing(home):
                                           transport=httpx.MockTransport(handler))
     assert not ok and "账号或密码不对" in lines[0]
     assert not (home / "credential.json").exists()
+
+
+# ================================================================ 本厂资料（2026-09-28）
+# 用户：「这个软件不只是给锦绣前程用的」→ 印在单据上的厂名、地址、收款户头与合同话术按公司下发，
+# 登录时与另外几份一起取回（bll/company.py）。
+
+_COMPANY = 'server_id: "jxqc"\nname: "某某玻璃科技有限公司"\nbank_account: "6222 0000 1111 2222"\n'
+
+
+@pytest.fixture
+def quiet_validators(monkeypatch):
+    """db / oss / llm 三份用假内容，校验器放行（它们各自的拒收规则另有用例）。"""
+    monkeypatch.setattr("bll.auth.db_provision.validate_db_yaml", lambda t: ({"engine": "mysql"}, ""))
+    monkeypatch.setattr("bll.auth.oss_provision.validate_oss_yaml", lambda t: ({"enabled": True}, ""))
+    monkeypatch.setattr("bll.auth.llm_provision.validate_llm_yaml", lambda t: ({"text": {}}, ""))
+
+
+def test_the_company_profile_comes_down_with_the_login(home, quiet_validators):
+    transport, seen = _bundle_transport(company_text=_COMPANY)
+    ok, lines, _sid = login_and_provision("zhang3", "pw", transport=transport)
+    assert ok
+    assert "/erpf-private/company.yaml" in seen
+    assert seen.index("/erpf-private/company.yaml") > seen.index("/erpf-private/auth.yaml")
+    assert (home / "config" / "company.yaml").read_text(encoding="utf-8") == _COMPANY
+    assert any(line.startswith("本厂资料：已取回") for line in lines)
+
+
+def test_a_profile_for_another_company_is_refused_but_the_rest_still_lands(home, quiet_validators):
+    """本厂资料写着别家的公司标识 → 这一份拒收（把别家的收款账号印在合同上比空着严重得多），
+    另外几份照常落盘，并逐行说清。"""
+    transport, _seen = _bundle_transport(company_text=_COMPANY.replace("jxqc", "另一家"))
+    ok, lines, _sid = login_and_provision("zhang3", "pw", transport=transport)
+    assert ok
+    assert not (home / "config" / "company.yaml").exists()
+    assert (home / "config" / "db.yaml").is_file()
+    said = next(line for line in lines if line.startswith("本厂资料："))
+    assert "另一家" in said and "拒收" in said
+
+
+def test_a_server_without_the_profile_still_logs_in(home, quiet_validators):
+    """服务器上还没给这家放本厂资料：照常登录，只多一行「还没有」。"""
+    transport, _seen = _bundle_transport()
+    ok, lines, _sid = login_and_provision("zhang3", "pw", transport=transport)
+    assert ok
+    assert any(line.startswith("本厂资料：") and "还没有" in line for line in lines)
+    assert not (home / "config" / "company.yaml").exists()
+
+
+def test_an_unquoted_account_number_is_refused(home, quiet_validators):
+    """账号不加引号，YAML 会把开头的 0 吃掉——印出去就是错的号。整份拒收并说清要加引号。"""
+    text = 'name: "某某玻璃科技有限公司"\nbank_account: 0100640161460\n'
+    transport, _seen = _bundle_transport(company_text=text)
+    ok, lines, _sid = login_and_provision("zhang3", "pw", transport=transport)
+    assert ok
+    assert not (home / "config" / "company.yaml").exists()
+    assert any(line.startswith("本厂资料：") and "引号" in line for line in lines)
 
 
 # ================================================================ 写入护栏没被放宽

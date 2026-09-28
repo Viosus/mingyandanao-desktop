@@ -46,7 +46,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from bll import clock
+from bll import clock, company
 from bll import exports as _exports
 from bll import exports_piece_sheet as sheet
 from bll.exports_contract import (
@@ -191,7 +191,8 @@ def money(data: dict, values: dict) -> tuple[float | None, float | None]:
 
 def _append_detail_sheet(wb, template: Path, pieces: list[dict], totals: dict,
                          filled: dict, requirements: str,
-                         deposit, balance, missing: list[str]) -> None:
+                         deposit, balance, missing: list[str],
+                         company_filled: company.Filled | None = None) -> None:
     """把《订货明细》做成同一个工作簿的第二张表（合同 + 明细，一份文件两张纸）。
 
     版式 = `templates/明细.xlsx`（原版是 `docs/合同+明细.xls` 的第二张表）。
@@ -204,6 +205,7 @@ def _append_detail_sheet(wb, template: Path, pieces: list[dict], totals: dict,
     from openpyxl import load_workbook
 
     src_wb = load_workbook(str(template))
+    company.fill_workbook(src_wb, filled=company_filled)     # 抬头的厂名先填上再搬
     src = sheet.copy_sheet_into(wb, src_wb.active, _DETAIL_TITLE)
     layout = sheet.locate(src, what="明细")
     out_layout = sheet.render_sheet(wb, src, layout, pieces, totals, block_text=requirements)
@@ -328,6 +330,9 @@ def render_contract_sheet(data: dict, values: dict, *,
         missing.append("合计金额（有明细行没有价，合计不给）")
 
     wb = load_workbook(str(template))
+    # 本厂那几格（厂名、地址、电话、收款账户、诉讼法院）**一打开就先填**：后面排版、按全文估
+    # 「加工要求」栏行数看到的就是填好的字（2026-09-28，见 bll/company.py）
+    company_filled = company.fill_workbook(wb)
     title = wb.active.title
     layout = sheet.locate(wb.active, what=_WHAT)
     out_layout = sheet.render_sheet(wb, wb.active, layout, body, totals, block_text=requirements)
@@ -362,7 +367,10 @@ def render_contract_sheet(data: dict, values: dict, *,
 
     if with_detail:
         _append_detail_sheet(wb, detail_template, pieces, totals, filled, requirements,
-                             deposit, balance, missing)
+                             deposit, balance, missing, company_filled=company_filled)
+    said = company_filled.note()
+    if said:
+        missing.append(said)
 
     if out_path is None:
         tag = safe_part(sheet.text_of(data.get("customer"))) or "未提供客户"

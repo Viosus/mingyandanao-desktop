@@ -2,7 +2,7 @@
 
 四件可判定的事：
 ① 页里写「第 X 条」——知识页没有序号，模型找不到你指的那一条；
-② 提到了**程序总是覆盖**的格子（合计、定金余款、固定话术；名单复用 `rules_lint._TAKEN`）；
+② 提到了**程序总是覆盖**的格子（合计、定金余款、固定话术；名单复用 `rules_lint.taken()`）；
 ③ 转格式的页里写着像金额 / 面积的数——知识页只管写法与取舍，数字由程序算与查，
    写在这里不会被采用，还可能被模型抄进单据（铁律 2 / 3）；
 ④ 一页比它那个功能的预算还长——除了「必带」永远装不下。
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 
-from bll.formats.rules_lint import _REF_RE, _SAFE_WORDS, _TAKEN, LintNote
+from bll.formats.rules_lint import _REF_RE, _SAFE_WORDS, LintNote, taken
 from bll.knowledge.config import budget_for
 from bll.knowledge.model import FEATURE_ZH, Page
 
@@ -22,6 +22,7 @@ _MONEY_RE = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:元|块|万元|㎡|平方米|�
 
 def lint_pages(pages: list[Page], *, cfg: dict | None = None) -> list[LintNote]:
     notes: list[LintNote] = []
+    taken_now = taken()
     for page in pages:
         where = f"「{page.label}」"
         body = f"{page.title}\n{page.body}"
@@ -32,7 +33,7 @@ def lint_pages(pages: list[Page], *, cfg: dict | None = None) -> list[LintNote]:
                 "——把那条的内容直接写进来")))
         formatish = page.feature in ("format", "any")
         if formatish and not any(w in body for w in _SAFE_WORDS):
-            for words, who in _TAKEN:
+            for words, who in taken_now:
                 hit = next((w for w in words if w in body), "")
                 if hit:
                     notes.append(LintNote(where, (

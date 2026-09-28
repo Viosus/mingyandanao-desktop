@@ -89,8 +89,8 @@
   那比两个框都空着严重得多。空着的那两个框，人签字之前会自己勾。
 
 六、`delivery_date`（交货时间）原件没写就填 null，**不要自己往后数日子**。
-原件没写而这一单是中空玻璃的，程序会按「订货日期往后 12 天」补上并在提示里说明
-（天数在 `config/formats.yaml` 的 `contract_wording.insulated_lead_days`）。
+原件没写而这一单是中空玻璃的，程序会按本厂资料里配的天数补上并在提示里说明
+（本厂资料 `company.yaml` 的 `contract_wording.insulated_lead_days`；没配就不补）。
 
 ## contract 加工承揽合同
 

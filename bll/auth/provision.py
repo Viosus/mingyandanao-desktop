@@ -127,7 +127,7 @@ def fetch_private_file(username: str, password: str, *, remote_path: str, target
     return True, "", payload, backed
 
 
-# ---------------------------------------------------------------- 一次登录，四份配置
+# ---------------------------------------------------------------- 一次登录，几份配置一起取
 
 _BAD_HOST = ("本机配置的账号服务地址不在授权名单里，为安全起见不会把账号口令发过去。"
              "请联系管理员核对 config/auth.yaml 的 base_url。")
@@ -149,19 +149,55 @@ def _still_using_old(target_name: str) -> str:
     return ""
 
 #: 取配置的顺序。**auth.yaml 必须第一个**：它带着 `cloud_secret` 与 `server_id`，
-#: 后面三份「取回来的是不是本公司那一份」全靠它验；它自己取不回来就别往下走。
+#: 后面几份「取回来的是不是本公司那一份」全靠它验；它自己取不回来就别往下走。
+#: 本厂资料（company.yaml，2026-09-28）：印在单据上的厂名、地址、开户行账号与合同话术，
+#: 每家公司一份（见 `bll/company.py`）。服务器上还没放这一份的公司照常登录，只多一行「还没有」。
 _BUNDLE = (
     ("账号配置", "/erpf-private/auth.yaml", "auth.yaml"),
     ("公司数据库", "/erpf-private/db.yaml", "db.yaml"),
     ("云存储", "/erpf-private/oss.yaml", "oss.yaml"),
     ("模型服务", "/erpf-private/llm.yaml", "llm.yaml"),
+    ("本厂资料", "/erpf-private/company.yaml", "company.yaml"),
 )
+
+
+def _validators() -> dict:
+    """每份配置的校验器（两个入口共用一份，别各写各的）。"""
+    from bll.auth.auth_provision import validate_auth_yaml
+    from bll.auth.company_provision import validate_company_yaml
+    from bll.auth.db_provision import validate_db_yaml
+    from bll.auth.llm_provision import validate_llm_yaml
+    from bll.auth.oss_provision import validate_oss_yaml
+
+    return {"auth.yaml": validate_auth_yaml, "db.yaml": validate_db_yaml,
+            "oss.yaml": validate_oss_yaml, "llm.yaml": validate_llm_yaml,
+            "company.yaml": validate_company_yaml}
+
+
+def _company_ok(target: str, parsed, server_id: str) -> tuple[bool, str]:
+    """本厂资料写了公司标识时，要与这次登录的公司对得上（别把别家的收款账号取回来）。"""
+    if target != "company.yaml":
+        return True, ""
+    from bll.auth.company_provision import company_matches
+
+    return company_matches(parsed if isinstance(parsed, dict) else {}, server_id)
+
+
+def _after_install(target: str) -> None:
+    """本厂资料换了：这个进程里之前「没取到」的那句话作废（下一张单据用新的）。"""
+    if target == "company.yaml":
+        try:
+            from bll import company
+
+            company.reset_fetch_state()
+        except Exception:  # noqa: BLE001 - 作废不了只影响一句提示
+            pass
 
 
 def login_and_provision(username: str, password: str, *,
                         transport: httpx.BaseTransport | None = None
                         ) -> tuple[bool, list[str], str]:
-    r"""**一次登录，把这台机器需要的四份配置一起取回来**。返回 (有没有成功过, 逐行结果, 公司标识)。
+    r"""**一次登录，把这台机器需要的几份配置一起取回来**（`_BUNDLE`）。返回 (有没有成功过, 逐行结果, 公司标识)。
 
     为什么合成一个（2026-09-12「上线账号系统」）
     -------------------------------------------
@@ -185,13 +221,9 @@ def login_and_provision(username: str, password: str, *,
     恢复路径不会被坏配置自己堵死。这是坏配置**唯一的出口**，改这个函数时别把它改成先验本机密钥。
     """
     from bll.auth import service
-    from bll.auth.auth_provision import base_url_allowed, validate_auth_yaml
-    from bll.auth.db_provision import validate_db_yaml
-    from bll.auth.llm_provision import validate_llm_yaml
-    from bll.auth.oss_provision import validate_oss_yaml
+    from bll.auth.auth_provision import base_url_allowed
 
-    validators = {"auth.yaml": validate_auth_yaml, "db.yaml": validate_db_yaml,
-                  "oss.yaml": validate_oss_yaml, "llm.yaml": validate_llm_yaml}
+    validators = _validators()
 
     cfg = service.load_auth_config()
     base = str(cfg.get("base_url") or "").strip().rstrip("/")
@@ -254,7 +286,12 @@ def login_and_provision(username: str, password: str, *,
                         lines.append(f"{what}：{why}")
                         return False, lines, ""
                     server_id = str(parsed.get("server_id") or "")
+                ok, why = _company_ok(target, parsed, server_id)
+                if not ok:
+                    lines.append(f"{what}：{why}{_still_using_old(target)}")
+                    continue
                 _target, backed = install_private_file(fr.text, target)
+                _after_install(target)
                 lines.append(f"{what}：已取回并存到本机{backed}。")
                 any_ok = True
     except httpx.HTTPError as exc:
@@ -296,15 +333,10 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
     if not session:
         return False, ["这台机器还没有登录过公司账号。请到设置页「账号与权限」登录。"]
 
-    from bll.auth.auth_provision import validate_auth_yaml
-    from bll.auth.db_provision import validate_db_yaml
-    from bll.auth.llm_provision import validate_llm_yaml
-    from bll.auth.oss_provision import validate_oss_yaml
-
-    validators = {"auth.yaml": validate_auth_yaml, "db.yaml": validate_db_yaml,
-                  "oss.yaml": validate_oss_yaml, "llm.yaml": validate_llm_yaml}
+    validators = _validators()
     lines: list[str] = []
     any_ok = False
+    server_id = str(cred.get("server_id") or "")
     timeout = float(cfg.get("timeout_s") or 10)
     try:
         with httpx.Client(trust_env=False, timeout=timeout, transport=transport) as client:
@@ -340,7 +372,13 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
                     if not ok:
                         lines.append(f"{what}：{why}")
                         return False, lines
+                    server_id = str(parsed.get("server_id") or "") or server_id
+                ok, why = _company_ok(target, parsed, server_id)
+                if not ok:
+                    lines.append(f"{what}：{why}{_still_using_old(target)}")
+                    continue
                 _target, backed = install_private_file(fr.text, target)
+                _after_install(target)
                 lines.append(f"{what}：已取回并存到本机{backed}。")
                 any_ok = True
     except httpx.HTTPError as exc:
@@ -354,6 +392,64 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
         # cache_ttl_s 那道闸门要记的正是这个时刻。
         service.touch_credential(cfg)
     return any_ok, lines
+
+
+def fetch_company_profile(*, transport: httpx.BaseTransport | None = None,
+                          timeout_s: float = 5.0) -> tuple[bool, str]:
+    """**只取本厂资料那一份**。返回 (取到没有, 没取到时说给人听的一句话)。
+
+    给 `bll/company.ensure_profile` 用：已经登录过、升级上来的机器，数据盘上还没有
+    `company.yaml`，第一次出单据时顺手补上（不用人去点「刷新配置」）。
+    只在**这台机器正用公司账号登录着**（`current_identity().via == "cloud"`）时去取；
+    取回来的那份写了公司标识就要与登录的公司对得上（`company_matches`），对不上一个字不落盘。
+    时限比登录短（缺省 5 秒）：这一步跑在出单据的路上，网断了不该让人干等。
+    """
+    from bll.auth import service
+    from bll.auth.auth_provision import base_url_allowed
+    from bll.auth.company_provision import FETCH_PATH, TARGET_NAME, validate_company_yaml
+
+    try:
+        who = service.current_identity()
+    except Exception as exc:  # noqa: BLE001 - 判不出身份就不去取
+        print(f"[provision] 取本厂资料前判身份失败: {exc!r}", file=sys.stderr, flush=True)
+        return False, "判不出这台机器登录的是哪家公司，本厂资料没去取。"
+    if who.via != "cloud":
+        return False, "这台机器没在用公司账号登录，本厂资料没法从公司服务器取。"
+    cfg = service.load_auth_config()
+    base = str(cfg.get("base_url") or "").strip().rstrip("/")
+    if not base or base.startswith("TODO") or not base_url_allowed(base):
+        return False, "本机配置的账号服务地址不能用，本厂资料没去取。"
+    session = str(service.read_credential(cfg).get("session_token") or "")
+    if not session:
+        return False, "这台机器没有留着登录会话，本厂资料没去取。请到设置页「账号与权限」重新登录。"
+    try:
+        timeout = min(float(cfg.get("timeout_s") or timeout_s), float(timeout_s))
+    except (TypeError, ValueError):
+        timeout = float(timeout_s)
+    try:
+        with httpx.Client(trust_env=False, timeout=timeout, transport=transport) as client:
+            fr = client.get(base + FETCH_PATH, headers={"X-Token": session})
+    except httpx.HTTPError as exc:
+        print(f"[provision] 取本厂资料网络异常: {exc!r}", file=sys.stderr, flush=True)
+        return False, "连不上公司服务器，本厂资料这次没取到。"
+    if fr.status_code in (401, 403):
+        return False, "登录已经过期了，本厂资料没取到。请到设置页「账号与权限」重新登录。"
+    if fr.status_code == 404:
+        return False, "公司服务器上还没有放本厂资料，请联系管理员。"
+    if fr.status_code != 200:
+        return False, f"取本厂资料失败（服务器返回 {fr.status_code}）。"
+    parsed, why = validate_company_yaml(fr.text)
+    if parsed is None:
+        return False, why
+    ok, why = _company_ok(TARGET_NAME, parsed, who.server_id)
+    if not ok:
+        return False, why
+    try:
+        install_private_file(fr.text, TARGET_NAME)
+    except OSError as exc:
+        print(f"[provision] 本厂资料落盘失败: {exc!r}", file=sys.stderr, flush=True)
+        return False, "本厂资料写不进本机数据盘，请检查磁盘后重试。"
+    return True, ""
 
 
 def _accept_auth(parsed: dict, gls1: str) -> tuple[bool, str]:

@@ -31,7 +31,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from bll import clock
+from bll import clock, company
 from bll import exports as _exports
 from bll import exports_piece_sheet as sheet
 from bll.exports_contract import find_template, require_price_permission
@@ -170,6 +170,8 @@ def render_order_sheet(data: dict, values: dict, *,
         missing.append("合计金额（有明细行没有价，合计不给）")
 
     wb = load_workbook(str(template))
+    # 抬头的厂名**一打开就先填**（2026-09-28，见 bll/company.py）
+    company_filled = company.fill_workbook(wb)
     layout = sheet.locate(wb.active, what=_WHAT)
     out_layout = sheet.render_sheet(wb, wb.active, layout, body, totals, block_text=requirements)
     ws = wb.active
@@ -195,6 +197,9 @@ def render_order_sheet(data: dict, values: dict, *,
             blank_labels.append(label)
     if blank_labels:
         missing.append("订单上空着的：" + "、".join(blank_labels))
+    said = company_filled.note()
+    if said:
+        missing.append(said)
 
     if out_path is None:
         tag = safe_part(sheet.text_of(data.get("customer"))) or "未提供客户"

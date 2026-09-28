@@ -28,6 +28,9 @@ from bll.store import db, order_ops  # noqa: E402
 openpyxl = pytest.importorskip("openpyxl")
 xlrd = pytest.importorskip("xlrd")
 
+#: 这些用例是照锦绣前程的单据写的：本厂资料一律用那一份（2026-09-28 起抬头的厂名按公司下发）
+pytestmark = pytest.mark.usefixtures("jx_company")
+
 TEMPLATE = ROOT / "templates" / "订单.xlsx"
 ORIGINAL = ROOT / "docs" / "订单.xls"
 
@@ -97,7 +100,8 @@ def test_template_is_the_order_not_the_contract():
     assert TEMPLATE.is_file(), "templates/订单.xlsx 要进 git（tools/make_xls_templates.py 生成）"
     ws = _sheet(TEMPLATE)
     text = _texts(ws)
-    assert "锦绣前程玻璃有限责任公司订单" in text
+    # 抬头是「<厂名>订单」，厂名按公司下发（2026-09-28）——模板上一个字都不留原版那家厂的名字
+    assert "{{company_name}}订单" in text and "锦绣" not in text
     # 订单**没有**合同那一套：不是要双方盖章的合同
     assert "加工承揽合同" not in text
     assert "请核对规格" not in text and "供方：" not in text
@@ -330,3 +334,27 @@ def test_a_long_product_name_gets_a_taller_row_on_the_order(out_dir):
                 short_h = ws.row_dimensions[cell.row].height
     assert short_h and long_h, "两个分组行都该在"
     assert long_h > short_h * 1.4, f"长名字那一行没撑开（{long_h} vs {short_h}）"
+
+
+def test_the_title_is_whichever_factory_is_using_it(out_dir, monkeypatch):
+    """抬头「<厂名>订单」按本厂资料填（2026-09-28）：锦绣前程那份填出来与原先一字不差，
+    换一家厂就是它自己的名字；没有本厂资料就只写「订单」并说清缺了厂名。"""
+    from bll import company
+
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    path, _missing, _note = exports_order_xls.render_order_xlsx(
+        conn, oid, _VALUES, out_path=out_dir / "jx.xlsx")
+    assert _sheet(path)["A1"].value == "锦绣前程玻璃有限责任公司订单"
+
+    monkeypatch.setattr(company, "load_company_config", lambda: {"name": "某某玻璃科技有限公司"})
+    path, _missing, _note = exports_order_xls.render_order_xlsx(
+        conn, oid, _VALUES, out_path=out_dir / "other.xlsx")
+    assert _sheet(path)["A1"].value == "某某玻璃科技有限公司订单"
+
+    monkeypatch.setattr(company, "load_company_config", lambda: {})
+    path, missing, _note = exports_order_xls.render_order_xlsx(
+        conn, oid, _VALUES, out_path=out_dir / "none.xlsx")
+    assert _sheet(path)["A1"].value == "订单"
+    assert any("本厂资料里没有厂名" in m for m in missing), missing
+    conn.close()

@@ -79,8 +79,9 @@ def test_an_area_that_is_computed_not_copied_still_passes() -> None:
     assert rep.cleared == 0, rep.flags
 
 
-def test_the_statement_minimum_charge_area_is_accepted() -> None:
-    """对账单口径：不足 0.5 ㎡ 按 0.5 计（厂里真实的计费公式）。两种算法都收。"""
+def test_the_statement_minimum_charge_area_is_accepted(jx_company) -> None:
+    """对账单口径：不足 0.5 ㎡ 按 0.5 计（那家厂真实的计费公式，2026-09-28 起在本厂资料里配，
+    这里用锦绣前程那份）。两种算法都收。"""
     src = "编号 X1 宽 300 高 400 数量 4\n"
     raw = 300 * 400 * 4 / 1_000_000            # 0.48
     obj = {"items": [{"glass_no": "X1", "width_mm": "300", "height_mm": "400",
@@ -89,6 +90,18 @@ def test_the_statement_minimum_charge_area_is_accepted() -> None:
     obj2 = {"items": [{"glass_no": "X1", "width_mm": "300", "height_mm": "400",
                        "qty": "4", "area_m2": str(raw)}]}
     assert form_check.verify(obj2, src, layout_key="statement").cleared == 0
+
+
+def test_without_a_minimum_charge_only_the_real_area_passes(monkeypatch) -> None:
+    """本厂资料没配最低计费面积的厂：只收实际面积。按别家的 0.5 口径凑出来的数照样清掉
+    ——那不是这家的算法，放行就等于替它认了一个多算的面积。"""
+    from bll import company
+
+    monkeypatch.setattr(company, "load_company_config", lambda: {"name": "某某玻璃科技有限公司"})
+    src = "编号 X1 宽 300 高 400 数量 4\n"
+    obj = {"items": [{"glass_no": "X1", "width_mm": "300", "height_mm": "400",
+                      "qty": "4", "area_m2": "2.0"}]}          # 0.5 × 4：这家不这么算
+    assert form_check.verify(obj, src, layout_key="statement").cleared == 1
 
 
 def test_a_width_that_is_not_in_the_source_is_cleared_but_the_row_survives() -> None:

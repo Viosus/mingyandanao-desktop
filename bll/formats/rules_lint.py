@@ -16,7 +16,7 @@
    生效文件的 order 节就是这么写的）是对的，不报。
 ② **这一条提到的格子，程序已经接管了**。写在规矩里不会生效——模型照做了，程序也会用
    自己算的那份覆盖或清空。名单与真正执行它的那几处共用一份常量（`_TAKEN`），
-   不另起一张表。
+   不另起一张表；固定话术那一条按这家厂在本厂资料里配的话术认（`taken()`，2026-09-28）。
 
 **明确不做的**：「同一条里同时出现钱字样与算字样」那种启发式。在生效文件上实测命中 2 条，
 其中 `contract` 三（完全正确的那一条）是误报，精度只有一半——误报会让人学会忽略提醒。
@@ -110,10 +110,32 @@ _TAKEN = (
      "对不上两个都不印并说清差多少"),
     (("定金", "订金", "预付定金", "余款", "应结算", "应付余额"),
      "预付定金与应结算货款由程序算（余款恒 = 合计 − 定金），模型给的不采用"),
-    (("此单价含税", "发货前付清余款", "如需代办运输运费另计"),
-     "加工要求末尾那几句固定话术由程序贴（ai_form._apply_wording，参数在 formats.yaml 的 "
-     "contract_wording），模型抄回来的那几句会被去掉、不会印两遍"),
 )
+
+_WORDING_WHO = ("加工要求末尾那几句固定话术由程序贴（ai_form._apply_wording，话术在本厂资料的 "
+                "contract_wording），模型抄回来的那几句会被去掉、不会印两遍")
+
+
+def taken() -> tuple:
+    """程序接管的那几样：`_TAKEN` 再加上**这家厂自己配的**固定话术（2026-09-28 起按公司下发，
+    各家不一样——原先这里写死的是一家厂的那三句）。没配话术就不查那一条。
+    只看本机那份本厂资料，不去服务器取：这是规则窗保存那一刻的提醒，不该等网络。"""
+    try:
+        from bll import company
+        from bll.config import load_formats_config
+
+        wording = company.contract_wording((load_formats_config() or {}).get("contract_wording"),
+                                           fetch=False)
+    except Exception:  # noqa: BLE001 - 读不出话术就只查钱那两条
+        return _TAKEN
+    words: list[str] = []
+    for text in [wording.get("price_note")] + list(wording.get("tail") or []):
+        text = str(text or "").strip().rstrip("。")
+        if text:
+            words.append(text)
+    if not words:
+        return _TAKEN
+    return _TAKEN + ((tuple(dict.fromkeys(words)), _WORDING_WHO),)
 
 #: 这几个词出现时**不报**——它们是在说「照抄就行 / 别自己算 / 填 null」，
 #: 正是我们要的写法。`null` 那一族是实测补的：图纸那一节第三条写着
@@ -126,6 +148,7 @@ _SAFE_WORDS = ("照抄", "原样", "不要自己", "不用自己", "别自己", 
 def lint(doc) -> list[LintNote]:
     """查一份 `rules_doc.RulesDoc`。返回要说给人听的几条；干净就返回空列表。"""
     notes: list[LintNote] = []
+    taken_now = taken()
     per_section = {s.key: _ordinals_of(s) for s in getattr(doc, "sections", []) or []}
     common = per_section.get("common", set())
     for sec in getattr(doc, "sections", []) or []:
@@ -154,7 +177,7 @@ def lint(doc) -> list[LintNote]:
             # ② 程序已经接管的格子
             if any(w in body for w in _SAFE_WORDS):
                 continue
-            for words, who in _TAKEN:
+            for words, who in taken_now:
                 if any(w in body for w in words):
                     hit = next(w for w in words if w in body)
                     notes.append(LintNote(where, (

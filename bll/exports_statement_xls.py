@@ -19,7 +19,9 @@
    `locate(..., block=False)`。那道护栏对合同是有用的，对账单是天生没有。
 2. **面积与金额照搬原版的公式**（用户拍板）：
    `=IF(高*宽/1000000<0.5, 0.5*数量, 高*宽*数量/1000000)`，即**不足 0.5 ㎡ 的按 0.5 ㎡ 计**。
-   这是厂里真实的计费口径，四份原版里三份这么写。两个后果要知道：
+   这是原版那家厂真实的计费口径，四份原版里三份这么写。**2026-09-28 起这个 0.5 在本厂资料里配**
+   （`statement.min_area_m2`，`min_area_m2()`）：它是那家厂的规矩，不是每家都这么算；没配就按
+   高 × 宽 × 数量。两个后果要知道：
    · 公式**只在高 / 宽 / 数量三样都有的行才写**——空格子在 Excel 里当 0，
      照写就会算出「0.5 × 数量」这么一个**看着很像真的假面积**（铁律 3）；
    · 由此算出来的合计会**比 ERPF 别处的合计大**（那边按实际面积算）。两边对不上时
@@ -36,7 +38,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from bll import clock
+from bll import clock, company
 from bll import exports as _exports
 from bll import exports_piece_sheet as sheet
 from bll.exports_contract import find_template, require_price_permission
@@ -55,8 +57,21 @@ LAYOUTS = {
 _EMPTY_BODY = ("没有逐片明细，表体整个是空的——这一份只填了抬头那几格，"
                "空着的格子一个都没有补。")
 
-#: 原版那条最小计费面积：不足这么多平米的，按这么多算
-MIN_AREA_M2 = 0.5
+def min_area_m2() -> float:
+    """最低计费面积（㎡）：不足这么多的按这么多算。
+
+    **是那家厂自己的计费规矩**，2026-09-28 起在本厂资料 `statement.min_area_m2` 里配
+    （`bll/company.statement_min_area`）；没配就是 0 = 按实际面积算。原先这里是写死的 0.5
+    ——那是原版那家厂的规矩，别的厂装上，对账单上的面积与金额就照它的口径多算
+    （用户 2026-09-28：软件不只给一家厂用，写死的内容不能影响别的公司）。
+    """
+    from bll import company
+
+    return company.statement_min_area()
+
+
+def _area_text(m: float) -> str:
+    return f"{m:g}"
 
 
 def _num(value):
@@ -69,21 +84,25 @@ def _num(value):
         return None
 
 
-def piece_area(height, width, qty):
-    """一行的计费面积，**和原版公式逐字同一个口径**。算不出返回 None（不猜、不当 0）。"""
+def piece_area(height, width, qty, min_area: float | None = None):
+    """一行的计费面积，**和对账单上的公式逐字同一个口径**。算不出返回 None（不猜、不当 0）。
+
+    `min_area` 不给就按本厂资料配的最低计费面积（`min_area_m2()`）；0 = 按实际面积。"""
     h, w, q = _num(height), _num(width), _num(qty)
     if h is None or w is None or q is None:
         return None
+    m = min_area_m2() if min_area is None else float(min_area)
     one = h * w / 1_000_000.0
-    return round(MIN_AREA_M2 * q if one < MIN_AREA_M2 else one * q, 4)
+    return round(m * q if (m > 0 and one < m) else one * q, 4)
 
 
-def statement_totals(body: list[dict]) -> dict:
+def statement_totals(body: list[dict], min_area: float | None = None) -> dict:
     """按对账单自己的口径把表体加一遍。
 
     返回 `{"qty", "area", "amount", "complete"}`。`complete=False` = **有行缺东西**
     （缺尺寸或缺单价），这时合计一个都不给——「有一行缺就整列留空」（同明细小计那条）。
     """
+    m = min_area_m2() if min_area is None else float(min_area)
     qty = area = amount = 0.0
     complete = True
     counted = 0
@@ -99,7 +118,7 @@ def statement_totals(body: list[dict]) -> dict:
             continue
         if kind != "piece":
             continue
-        a = piece_area(row.get("height"), row.get("width"), row.get("qty"))
+        a = piece_area(row.get("height"), row.get("width"), row.get("qty"), min_area=m)
         price = _num(row.get("unit_price"))
         q = _num(row.get("qty"))
         if a is None or price is None or q is None:
@@ -146,9 +165,11 @@ def summary_text(total, deposit, balance) -> str:
 
 # ---------------------------------------------------------------- 写公式
 
-def _write_formulas(ws, layout, first_row: int, last_row: int) -> tuple[int, int]:
-    """把表体里**三样都齐全**的那些行的面积与金额换成原版的公式。
+def _write_formulas(ws, layout, first_row: int, last_row: int,
+                    min_area: float = 0.0) -> tuple[int, int]:
+    """把表体里**三样都齐全**的那些行的面积与金额换成公式。
 
+    配了最低计费面积就是原版那条 `IF(单片<最低, 最低×数量, 实际)`；没配就是 高×宽×数量。
     返回 (写了公式的行数, 缺东西没写的行数)。按格子里的值认行——`render_sheet` 会
     补空行、会插分组行，照它的返回值反推行号不如直接看格子里有没有数。
     """
@@ -170,9 +191,13 @@ def _write_formulas(ws, layout, first_row: int, last_row: int) -> tuple[int, int
             if hv is not None or wv is not None or qv is not None:
                 skipped += 1
             continue
-        ws.cell(row=r, column=cols["area"]).value = (
-            f"=IF({h}{r}*{w}{r}/1000000<{MIN_AREA_M2},{MIN_AREA_M2}*{q}{r},"
-            f"{h}{r}*{w}{r}*{q}{r}/1000000)")
+        if min_area > 0:
+            m = _area_text(min_area)
+            ws.cell(row=r, column=cols["area"]).value = (
+                f"=IF({h}{r}*{w}{r}/1000000<{m},{m}*{q}{r},"
+                f"{h}{r}*{w}{r}*{q}{r}/1000000)")
+        else:
+            ws.cell(row=r, column=cols["area"]).value = f"={h}{r}*{w}{r}*{q}{r}/1000000"
         if _num(ws.cell(row=r, column=cols["unit_price"]).value) is None:
             # 面积照算（尺寸是真的），但金额没有单价就空着——绝不写 0（铁律 3）
             ws.cell(row=r, column=cols["amount"]).value = None
@@ -239,7 +264,8 @@ def _render(layout_key: str, data: dict, values: dict, *,
             raise ValueError("这份单据里既没有逐片明细、也没有价档，出不了对账单。")
         missing.append(_EMPTY_BODY)
 
-    tally = statement_totals(body)
+    min_area = min_area_m2()                  # 本厂的计费规矩，这一张只取一次
+    tally = statement_totals(body, min_area=min_area)
     total_amount = tally["amount"]
     from bll.exports_contract_xls import money as contract_money
 
@@ -258,13 +284,14 @@ def _render(layout_key: str, data: dict, values: dict, *,
         balance = round(float(total_amount) - float(deposit), 2)
 
     wb = load_workbook(str(template))
+    company_filled = company.fill_workbook(wb)          # 本厂那几格（有的话）一打开就先填
     layout = sheet.locate(wb.active, what=zh, block=False)
     totals = {"qty": tally["qty"], "area": tally["area"], "amount": total_amount}
     out_layout = sheet.render_sheet(wb, wb.active, layout, body, totals)
     ws = wb.active
 
     first, last = out_layout.group_row, out_layout.total_row - 1
-    done, skipped = _write_formulas(ws, out_layout, first, last)
+    done, skipped = _write_formulas(ws, out_layout, first, last, min_area=min_area)
     if tally["complete"] and done:
         _write_total_formulas(ws, out_layout, first, last, out_layout.total_row)
     if skipped:
@@ -278,7 +305,9 @@ def _render(layout_key: str, data: dict, values: dict, *,
 
     said = summary_text(total_amount, deposit, balance)
     blank = sheet.fill_placeholders(ws, {
-        "supplier": sheet.text_of(values.get("supplier")) or sheet.text_of(data.get("supplier")),
+        # 供方就是本厂：本厂资料有厂名就用它；没有才用原件 / 库里读出来的那个（2026-09-28）
+        "supplier": (company.display_name() or sheet.text_of(values.get("supplier"))
+                     or sheet.text_of(data.get("supplier"))),
         "customer": sheet.text_of(values.get("customer")) or sheet.text_of(data.get("customer")),
         "statement_date": _statement_date(values, data),
         "summary": said,
@@ -287,6 +316,9 @@ def _render(layout_key: str, data: dict, values: dict, *,
     blank_labels = [labels[k] for k in blank if k in labels]
     if blank_labels:
         missing.append("对账单上空着的：" + "、".join(dict.fromkeys(blank_labels)))
+    company_said = company_filled.note()
+    if company_said:
+        missing.append(company_said)
 
     if out_path is None:
         tag = safe_part(sheet.text_of(data.get("customer"))) or "未提供客户"
@@ -298,18 +330,20 @@ def _render(layout_key: str, data: dict, values: dict, *,
 
     pieces = sum(1 for r in body if r.get("kind") == "piece")
     groups = sum(1 for r in body if r.get("kind") == "group")
-    note = (f"已按模板「{template.name}」生成，表体 {groups} 个产品 / {pieces} 行明细，"
-            f"面积与金额是原版那条公式（不足 {MIN_AREA_M2} ㎡ 的按 {MIN_AREA_M2} ㎡ 计）"
+    how = (f"面积与金额是公式算的（不足 {_area_text(min_area)} ㎡ 的按 {_area_text(min_area)} ㎡ 计）"
+           if min_area > 0 else "面积与金额是公式算的（按 高 × 宽 × 数量，本厂资料没配最低计费面积）")
+    note = (f"已按模板「{template.name}」生成，表体 {groups} 个产品 / {pieces} 行明细，{how}"
             if body else
             f"已按模板「{template.name}」生成，"
             "但表体是空的：这份原件里没有可用的逐片明细")
     said_total = data.get("total_amount")
     if total_amount is not None and said_total is not None and \
             abs(float(said_total) - float(total_amount)) > 0.01:
-        # 差额是**预期内**的（最低计费面积），但不说一句人就会以为哪边抄错了
+        # 配了最低计费面积时差额是**预期内**的，但不说一句人就会以为哪边抄错了
+        way = (f"按最低计费面积 {_area_text(min_area)} ㎡ 算出来是" if min_area > 0
+               else "按 高 × 宽 × 数量 算出来是")
         missing.append(
-            f"合计与原文写的不一样：原文 {yuan(said_total)} 元，"
-            f"按最低计费面积 {MIN_AREA_M2} ㎡ 算出来是 {yuan(total_amount)} 元"
+            f"合计与原文写的不一样：原文 {yuan(said_total)} 元，{way} {yuan(total_amount)} 元"
             "——对账单上印的是算出来的那个，发出去之前请对一下")
     note += "。"
     return out, missing, note

@@ -89,6 +89,47 @@ def pytest_configure(config):
         blobs_mod._safe_seg(getattr(cfg, "bucket", "")) or "_unconfigured")
     brain_cache._root = lambda: sandbox / "brain_cache"
 
+    # 本厂资料：测试全程不去公司服务器取（`bll/company.ensure_profile` 缺资料时会顺手去取，
+    # 2026-09-28）。要测取件那条路的用例自己把它打开、并注入假服务器。
+    from bll import company
+
+    company.FETCH_ENABLED = False
+
+
+#: 锦绣前程那份本厂资料——与 2026-09-28 之前写死在模板与代码里的逐字相同。
+#: **只给要按「照旧」口径断言的用例用**（`jx_company` 夹具）：那些用例是照着锦绣前程的单据写的。
+#: 测试不随安装包发，这份放在这里不影响别的公司。
+JX_COMPANY = {
+    "server_id": "jxqc",
+    "name": "锦绣前程玻璃有限责任公司",
+    "address": "河北省沧州市青县经济开发区北区",
+    "phone": "0317-5281158",
+    "bank_name": "沧州银行股份有限公司青县支行",
+    "bank_account": "5380 1201 0000 0694 806",
+    "bank_code": "313143205386",
+    "word_bank_name": "中国银行青县支行",
+    "word_bank_account": "100640161460",
+    "court": "河北省青县人民法院",
+    "contract_wording": {
+        "price_note": "此单价含税",
+        "tail": ["发货前付清余款", "如需代办运输运费另计。"],
+        "drop_when_ship": ["如需代办运输运费另计。"],
+        "insulated_lead_days": 12,
+    },
+    "statement": {"min_area_m2": 0.5},
+}
+
+
+@pytest.fixture
+def jx_company(monkeypatch):
+    """这一个用例里本厂资料 = 锦绣前程那份（见 `JX_COMPANY`）。"""
+    import copy
+
+    from bll import company
+
+    monkeypatch.setattr(company, "load_company_config", lambda: copy.deepcopy(JX_COMPANY))
+    return JX_COMPANY
+
 
 @pytest.fixture(autouse=True)
 def _isolate_user_config(tmp_path_factory, monkeypatch):

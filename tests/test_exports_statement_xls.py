@@ -23,6 +23,10 @@ if str(ROOT) not in sys.path:
 
 pytest.importorskip("openpyxl")
 
+#: 这些用例是照原版那家厂（锦绣前程）的对账单写的：本厂资料一律用那一份——最低计费面积 0.5 ㎡
+#: 2026-09-28 起不再写死在代码里，按公司下发（bll/company.py 与 conftest 的 `jx_company`）
+pytestmark = pytest.mark.usefixtures("jx_company")
+
 
 def _data(**over) -> dict:
     """一份「从文件里读出来的」对账单数据：一片小玻璃（不足 0.5 ㎡）+ 两片大的 + 运费。"""
@@ -66,6 +70,32 @@ def test_a_small_piece_is_billed_at_the_minimum_area() -> None:
     assert piece_area(400, 300, 2) == 1.0        # 实算 0.24 ㎡/片 → 按 0.5 × 2 片
     assert piece_area(2640, 2970, 1) == pytest.approx(7.8408, abs=1e-4)
     assert piece_area(1000, 1000, 3) == pytest.approx(3.0)
+
+
+def test_the_minimum_area_is_the_factorys_own_rule(monkeypatch, tmp_path) -> None:
+    """最低计费面积是**那家厂自己的计费规矩**（2026-09-28 用户：软件不只给一家厂用）：
+    没配就按 高 × 宽 × 数量；别家配 0.3 就按 0.3——公式与合计都跟着它走，说明里也照实说。"""
+    from bll import company, exports
+    from bll.exports_statement_xls import piece_area, render_statement_sheet
+
+    monkeypatch.setattr(exports, "export_root", lambda: tmp_path)
+    monkeypatch.setattr(company, "load_company_config", lambda: {"name": "某某玻璃科技有限公司"})
+    assert piece_area(400, 300, 2) == pytest.approx(0.24)       # 没配：按实际
+    path, _missing, note = render_statement_sheet(_data(), {}, out_path=tmp_path / "plain.xlsx")
+    cells = _cells(path)
+    formulas = [v for v in cells.values() if isinstance(v, str) and v.startswith("=") and "1000000" in v]
+    assert formulas and not any("IF(" in f for f in formulas)
+    assert "本厂资料没配最低计费面积" in note
+    assert any("某某玻璃科技有限公司" in str(v) for v in cells.values())   # 供方就是本厂
+    assert not any("锦绣前程" in str(v) for v in cells.values()), "原件上读出来的供方不该盖过本厂资料"
+
+    monkeypatch.setattr(company, "load_company_config",
+                        lambda: {"name": "某某玻璃科技有限公司", "statement": {"min_area_m2": 0.3}})
+    assert piece_area(400, 300, 2) == pytest.approx(0.6)        # 0.12 ㎡/片 → 按 0.3 × 2
+    path, _missing, note = render_statement_sheet(_data(), {}, out_path=tmp_path / "min03.xlsx")
+    formulas = [v for v in _cells(path).values() if isinstance(v, str) and "IF(" in v]
+    assert formulas and all("<0.3," in f and "0.3*" in f for f in formulas)
+    assert "不足 0.3 ㎡ 的按 0.3 ㎡ 计" in note
 
 
 def test_a_row_missing_a_size_gives_no_area_at_all() -> None:

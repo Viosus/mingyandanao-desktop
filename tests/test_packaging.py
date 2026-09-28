@@ -10,6 +10,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -303,9 +305,8 @@ def test_shipped_text_names_no_particular_factory_or_customer() -> None:
     这些文件装到**每一家**用这个软件的厂的机器上：提示词发给模型、模板注释有人读、手册有人照着做。
     写着一家厂的名字，别的厂出的单据、读到的说明就带着它（原先 `ai_form._DOC_ZH` 把订单叫
     「锦绣前程玻璃有限责任公司订单」，别的厂转订单模型看到的也是这句）。一家厂自己的东西放公司知识
-    （公司库）或数据盘上的本机文件。
-    **已知没清的**：`templates/*.xlsx` 上印着一家厂的厂名、地址与开户行——要不要改成按公司下发
-    等用户拍板（CLAUDE.md 2026-09-28 那条），所以不在这条的射程里。
+    （公司库）或数据盘上的本机文件；印在单据上的厂名、户头、话术放本厂资料（`bll/company.py`，
+    按公司下发）。`templates/` 那几份单据模板另有一条（下一条用例）。
     """
     offenders = []
     for path in _shipped_text_files():
@@ -319,6 +320,57 @@ def test_shipped_text_names_no_particular_factory_or_customer() -> None:
     assert not offenders, (
         "这些随包文件里写着某一家厂或客户的东西（别的公司装上也带着）：" + chr(10) + "  "
         + (chr(10) + "  ").join(offenders))
+
+
+#: 单据模板上一串十位以上的数字，只可能是某一家的账号、行号、电话——模板里一个都不该有
+_LONG_NUMBER_RE = re.compile(r"(?<!\d)\d{10,}(?!\d)|(?<!\d)0\d{2,3}-\d{7,8}(?!\d)")
+
+
+def _template_texts(path: Path) -> list[str]:
+    """一份单据模板上**印出来的字**（xlsx 逐格、docx 逐段 + 表格 + 页眉页脚）。"""
+    if path.suffix.lower() == ".xlsx":
+        from openpyxl import load_workbook
+
+        wb = load_workbook(str(path))
+        try:
+            return [str(c.value) for ws in wb.worksheets for row in ws.iter_rows()
+                    for c in row if isinstance(c.value, str)]
+        finally:
+            wb.close()
+    import docx
+
+    doc = docx.Document(str(path))
+    out = [p.text for p in doc.paragraphs]
+    out += [c.text for t in doc.tables for r in t.rows for c in r.cells]
+    for section in doc.sections:
+        for part in (section.header, section.footer):
+            out += [p.text for p in part.paragraphs]
+    return out
+
+
+def test_shipped_templates_name_no_particular_factory() -> None:
+    """随包发的单据模板（`templates/`）上不许印某一家厂的厂名、地址、电话、开户行、账号。
+
+    2026-09-28 之前加工承揽合同、Word 大合同、订单、订货明细四份模板把原版那家厂的这些东西
+    直接印在格子里——换一家厂装上，导出的合同落款与**收款账号**都是那家的。用户拍板
+    「现在就做」之后改成 `{{company_*}}` 占位格，由本厂资料（`bll/company.py`，按公司下发）填。
+    """
+    pytest.importorskip("openpyxl")
+    pytest.importorskip("docx")
+    offenders = []
+    for path in sorted((ROOT / "templates").iterdir()):
+        if path.suffix.lower() not in (".xlsx", ".docx"):
+            continue
+        for text in _template_texts(path):
+            hit = next((w for w in _ONE_FACTORY_WORDS if w in text), "")
+            if not hit:
+                m = _PRIVATE_NUMBER_RE.search(text) or _LONG_NUMBER_RE.search(text)
+                hit = m.group(0) if m else ""
+            if hit:
+                offenders.append(f"{path.name}: {hit}")
+    assert not offenders, (
+        "这些随包发的单据模板上印着某一家厂的东西（别的公司导出的单据也带着）：" + chr(10) + "  "
+        + (chr(10) + "  ").join(dict.fromkeys(offenders)))
 
 
 def test_release_ops_doc_exists_and_is_internal() -> None:

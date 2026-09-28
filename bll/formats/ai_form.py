@@ -222,31 +222,31 @@ def format_rules(layout_key: str, *, drawing: bool = False) -> tuple[str, str]:
 
 # ---------------------------------------------------------------- 固定话术与交期
 
-#: 加工要求栏尾部那几句固定话术，与「中空玻璃默认交期」。
-#: **代码层有同样一份**——厂里机器上的 `config/formats.yaml` 是装机那天铺出来的，
-#: 之后覆盖安装一律原样保留，而 `bll/config` 是「命中第一份就整份返回、不与模板合并」，
-#: 新版新增的段在升级上来的机器上一行都读不到（CLAUDE.md 记过的同一个坑，这是第五次）。
-#: 哪几种单据要贴这段固定话术。**只有合同**——用户 2026-09-18 给的那份固定段说的是
+#: 哪几种单据要贴加工要求栏尾部那段固定话术。**只有合同**——用户 2026-09-18 给的那份固定段说的是
 #: 加工承揽合同；订单那张表最右栏虽然也装加工要求，但没有样本，不擅自贴。
 _WORDING_LAYOUTS = ("contract",)
 
+#: 固定话术与「中空玻璃默认交期」的**代码缺省是空的**（2026-09-28 用户：软件不只给一家厂用，
+#: 写死的内容不能影响别的公司）。原先这里写着一家厂的那几句话与「12 天」，别的厂不改配置就照它
+#: 出合同。现在按公司下发：本厂资料的 `contract_wording` > formats.yaml 里的老位置 > 这里
+#: （`bll/company.contract_wording`）。只有「凭什么认中空」那几个词是行业通用的，留在代码里。
 _WORDING_DEFAULTS = {
-    "price_note": "此单价含税",
-    "tail": ["发货前付清余款", "如需代办运输运费另计。"],
-    "drop_when_ship": ["如需代办运输运费另计。"],
-    "insulated_lead_days": 12,
+    "price_note": "",
+    "tail": [],
+    "drop_when_ship": [],
+    "insulated_lead_days": 0,
     "insulated_marks": ["中空", "暖边", "空气层", "Ar", "氩"],
 }
 
 
 def _wording() -> dict:
-    """逐项覆盖，不整段替换：配置里只写了一格，别的仍按缺省。"""
-    got = _cfg().get("contract_wording")
+    """逐项覆盖，不整段替换：本厂资料或配置里只写了一格，别的仍按缺省。"""
+    from bll import company
+
     out = dict(_WORDING_DEFAULTS)
-    if isinstance(got, dict):
-        for key, value in got.items():
-            if key in out and value is not None:
-                out[key] = value
+    for key, value in company.contract_wording(_cfg().get("contract_wording")).items():
+        if key in out and value is not None:
+            out[key] = value
     return out
 
 
@@ -322,7 +322,7 @@ def _lead_delivery(order_date: str, items: list[dict]) -> tuple[str, str]:
     订货日期没读出来、或者看不出是不是中空，都如实空着（铁律 3）。
 
     依据：2026-09-18 用户「交期中空玻璃无要求默认12天」。真实那一单 09-18 订货、
-    09-30 交货，正好 12 天。
+    09-30 交货，正好 12 天。天数是那家厂的规矩，2026-09-28 起在本厂资料里配，代码缺省是 0（不补）。
     """
     days = _wording().get("insulated_lead_days")
     try:

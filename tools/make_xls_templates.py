@@ -18,6 +18,11 @@
 口径（两份一样，也与 Word 那一路一致）
 --------------------------------------
 - **条款一字不动**：抬头、备注、落款、加工要求栏尾部的收款账户，全部按原版搬；只把要填的格换成 `{{键}}`。
+- **本厂的东西不留在模板里**（2026-09-28 用户：软件不只给一家厂用，写死的内容不能影响别的公司）：
+  抬头与落款里的厂名、地址、电话，加工要求栏尾部的收款户头（公司名称 / 开户行 / 账号 / 行号），
+  备注里「协商不成，可向……起诉」的法院，一律换成 `{{company_*}}`，出单据时由本厂资料
+  （`config/company.yaml`，按公司下发，见 `bll/company.py`）填。**按位置认，不按字认**：
+  这里一个字都不写原版那家厂的名字，换一家厂的原版照样认得出。
 - **版式照搬**：列宽、行高、合并、字体、字号、对齐、边框逐格从原版读出来再写进 xlsx。
 - **预印的样例数字一律清空**：合计行的 0、预付定金的 0.00、「合计金额 / 预付订金 / 应付余额」那三个 0。
   留着就会被当成「这一单不收定金、金额为零」（铁律 3：缺值如实说，绝不用 0 顶替）。
@@ -57,6 +62,11 @@ _V_ALIGN = {0: "top", 1: "center", 2: "bottom", 3: "justify", 4: "distributed"}
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([\w.]+)\s*\}\}")
 _REQUIREMENT_HEAD = "加工要求："
 _REQUIREMENT_TAIL_ANCHOR = "公司名称："
+#: 加工要求栏尾巴上的收款户头：标签 → 换成的本厂占位格（标签留着，后面那家厂自己的值换掉）
+_TAIL_COMPANY = ((r"公司名称：", "{{company_name}}"),
+                 (r"开户行：", "{{company_bank_name}}"),
+                 (r"账\s*号：", "{{company_bank_account}}"),
+                 (r"行\s*号：", "{{company_bank_code}}"))
 
 #: 打印设置：照抄厂里**真开出去的那几份**（2026-09-14 用 Excel 读 PageSetup 实测）。
 #: A4 横向、页边距很窄、整表缩放到一页（Zoom=False + FitToPagesWide/Tall=1）——
@@ -106,6 +116,14 @@ CONTRACT = Spec(
     sources=[ROOT / "docs" / "合同.xls", ROOT / "docs" / "合同模板02.28.xls"],
     dst=ROOT / "templates" / "加工承揽合同.xlsx",
     substitutions=(
+        # 本厂那几格（2026-09-28）：抬头「<厂名>加工承揽合同」、「供方：<厂名>」、
+        # 备注里的诉讼法院、左边落款的单位 / 地址 / 电话
+        (1, 0, r"^", r".+?(?=加工承揽合同)", "{{company_name}}"),
+        (2, 0, r"供方：\s*", r"[^\s]+", "{{company_name}}"),
+        (20, 0, r"可向", r"[^，。,；;]+?(?=起诉)", "{{company_court}}"),
+        (22, 0, r"供方：\s*单\s*位：", r".*", "{{company_name}}"),
+        (23, 0, r"地\s*址：", r".*", "{{company_address}}"),
+        (27, 0, r"电\s*话：", r".*", "{{company_phone}}"),
         (3, 0, r"需方：", r".*", "{{customer}}"),
         (3, 7, r"合同号：", r".*", "{{contract_no}}"),
         (2, 0, r"合同号：", r".*", "{{contract_no}}"),      # 02.28 老版把合同号挤在供方那一行
@@ -140,12 +158,13 @@ CONTRACT = Spec(
     optional_keys=("customer_tax_no",),
 )
 
-#: 《锦绣前程玻璃有限责任公司订单》。没有合同条款，尾部是合计金额 / 预付订金 / 应付余额与签字栏。
+#: 《<厂名>订单》。没有合同条款，尾部是合计金额 / 预付订金 / 应付余额与签字栏。
 ORDER = Spec(
     name="订单",
     sources=[ROOT / "docs" / "订单.xls"],
     dst=ROOT / "templates" / "订单.xlsx",
     substitutions=(
+        (0, 0, r"^", r".+?(?=订单\s*$)", "{{company_name}}"),     # 抬头「<厂名>订单」
         (1, 0, r"客户名称：", r".*", "{{customer}}"),
         (1, 4, r"订货日期：\s*", _DATE_BLANK, "{{order_date}}"),
         (1, 7, r"交货日期：\s*", _DATE_BLANK, "{{delivery_date}}"),
@@ -167,6 +186,7 @@ DETAIL = Spec(
     dst=ROOT / "templates" / "明细.xlsx",
     sheet_index=1,
     substitutions=(
+        (0, 0, r"^", r"[^\n]+(?=\n)", "{{company_name}}"),        # 抬头「<厂名>\n订货明细」
         (1, 0, r"客户名称：", r".*", "{{customer}}"),
         (1, 4, r"订货时间：\s*", _DATE_BLANK, "{{order_date}}"),
         (1, 7, r"交货时间[:：]\s*", _DATE_BLANK, "{{delivery_date}}"),
@@ -201,10 +221,24 @@ def _requirement_text(original: str) -> str:
     tail = ""
     if idx > 0:
         line_start = original.rfind("\n", 0, idx) + 1
-        tail = original[line_start:]
+        tail = _company_tail(original[line_start:])
     head = (_REQUIREMENT_HEAD + "\n{{requirements}}"
             if _REQUIREMENT_HEAD in original else "{{requirements}}")
     return f"{head}\n\n{tail}" if tail else head
+
+
+def _company_tail(tail: str) -> str:
+    """收款户头那几行：标签留着，标签后面那家厂自己的值换成本厂占位格（2026-09-28）。"""
+    out: list[str] = []
+    for line in tail.split("\n"):
+        for label, repl in _TAIL_COMPANY:
+            if re.search(label, line):
+                new = _swap_after(line, label, r".*", repl)
+                if new is not None:
+                    line = new
+                break
+        out.append(line)
+    return "\n".join(out)
 
 
 def _swap_after(text: str, label: str, tail: str, repl: str) -> str | None:
@@ -380,7 +414,8 @@ def make_template(spec: Spec, src: Path | None = None, dst: Path | None = None) 
         # 合同那张有「加工要求：」抬头，明细那张没有（正文直接写在格子里）——
         # 有抬头就留抬头，没有就整格换成占位符，不替原版添一个它没有的标题
         req_cell.value = _requirement_text(original_req)
-        placed["requirements"] = 1
+        for key in _PLACEHOLDER_RE.findall(req_cell.value):
+            placed[key] = 1 if key == "requirements" else placed.get(key, 0) + 1
 
     wanted = {k for *_x, repl in spec.substitutions for k in _PLACEHOLDER_RE.findall(repl)}
     absent = sorted(wanted - set(placed))

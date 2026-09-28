@@ -11,6 +11,13 @@
 不放占位符，渲染时按锚文本填（它们要按明细行数增删表行）。
 
 键与合同位置的对应见 _BLANK_MAP；改了原版合同重新跑一遍即可，模板进 git 与安装包。
+
+**乙方（本厂）那几处不留在模板里**（2026-09-28 用户：软件不只给一家厂用，写死的内容不能影响
+别的公司）：封面与抬头的厂名、「承揽方：」、落款「乙  方：」、乙方的地址 / 开户银行 / 账号，
+一律换成 `{{company_*}}`，出合同时由本厂资料（`config/company.yaml`，按公司下发，见
+`bll/company.py`）填。**按位置认，不按字认**：厂名取自「承揽方：」后面、「(以下简称」前面那一段，
+再把全文里的这个名字换掉；地址 / 开户银行 / 账号取落款那一行里**第二个**标签后面的那段
+（第一个是甲方的）。这里一个字都不写原版那家厂的名字。
 """
 
 from __future__ import annotations
@@ -87,6 +94,73 @@ def _fill_groups(paragraph, keys: tuple[str, ...], *, anchor: str = "") -> int:
     return n
 
 
+def _replace_span(paragraph, start: int, end: int, repl: str) -> bool:
+    """把段落文字 [start, end) 那一段换成 `repl`，**按 run 改**：第一个碰到的 run 放占位符，
+    后面几个 run 里属于这一段的字删掉——各 run 的字体、下划线原样留着。"""
+    pos = 0
+    placed = False
+    for run in paragraph.runs:
+        text = run.text
+        r0, r1 = pos, pos + len(text)
+        pos = r1
+        if r1 <= start or r0 >= end:
+            continue
+        a, b = max(start, r0) - r0, min(end, r1) - r0
+        if not placed:
+            run.text = text[:a] + repl + text[b:]
+            placed = True
+        else:
+            run.text = text[:a] + text[b:]
+    return placed
+
+
+def _company_name_of(doc) -> str:
+    """原版里本厂的全称：「承揽方：」后面、「(以下简称」前面那一段。"""
+    for paragraph in doc.paragraphs:
+        text = paragraph.text.strip()
+        if text.startswith("承揽方："):
+            name = re.split(r"[(（]以下简称", text[len("承揽方："):])[0]
+            return name.strip()
+    return ""
+
+
+def _second_label_value(paragraph, label: str) -> tuple[int, int] | None:
+    """落款那一行里**第二个** `label` 后面那一段（第一个是甲方的）。返回 (起, 止) 或 None。"""
+    text = paragraph.text
+    first = text.find(label)
+    second = text.find(label, first + len(label)) if first >= 0 else -1
+    if second < 0:
+        return None
+    start = second + len(label)
+    got = re.match(r"\s*(\S+)", text[start:])
+    if got is None:
+        return None
+    return start + got.start(1), start + got.end(1)
+
+
+def _company_placeholders(doc, note) -> None:
+    """乙方（本厂）那几处换成 `{{company_*}}`。"""
+    name = _company_name_of(doc)
+    if name:
+        for paragraph in doc.paragraphs:
+            text = paragraph.text
+            spans = [m.span() for m in re.finditer(re.escape(name), text)]
+            for start, end in reversed(spans):          # 从后往前换，前面的位置不动
+                if _replace_span(paragraph, start, end, "{{company_name}}"):
+                    note("company_name")
+    for paragraph in doc.paragraphs:
+        stripped = paragraph.text.strip()
+        for label, key in (("地址：", "company_address"), ("开户银行：", "company_word_bank_name"),
+                           ("号：", "company_word_bank_account")):
+            if label == "号：" and not stripped.startswith("账"):
+                continue
+            if label != "号：" and not stripped.startswith(label):
+                continue
+            span = _second_label_value(paragraph, label)
+            if span and _replace_span(paragraph, span[0], span[1], "{{" + key + "}}"):
+                note(key)
+
+
 def _is_cover_date(text: str) -> bool:
     stripped = text.strip()
     return (stripped.startswith("20") and "年" in stripped and "月" in stripped
@@ -130,6 +204,7 @@ def make_template(src: Path, dst: Path) -> dict[str, int]:
                     run.text = new
                     note("customer_bank")
 
+    _company_placeholders(doc, note)
     dst.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(dst))
     return placed
@@ -145,7 +220,9 @@ def main(argv: list[str]) -> int:
     print(f"已生成模板：{dst}")
     for key, n in sorted(placed.items()):
         print(f"  {{{{{key}}}}} × {n}")
-    expected = {k for _a, keys in _BLANK_MAP for k in keys} | set(_COVER_DATE_KEYS) | {"customer_bank", "company_phone"}
+    expected = ({k for _a, keys in _BLANK_MAP for k in keys} | set(_COVER_DATE_KEYS)
+                | {"customer_bank", "company_phone", "company_name", "company_address",
+                   "company_word_bank_name", "company_word_bank_account"})
     missing = sorted(expected - set(placed))
     if missing:
         print("没放进去的键（原版里没找到对应空白）：" + "、".join(missing))

@@ -254,10 +254,16 @@ class Blank:
 
 
 def _clean_label(text: str, key: str) -> str:
-    """一格的原文 → 给模型看的标签。把占位符抹掉、只留人看得懂的那句话。"""
+    """一格的原文 → 给模型看的标签。把占位符抹掉、只留人看得懂的那句话。
+
+    本厂那几格（`{{company_*}}`）写成「（本厂）」：那是程序按本厂资料填的，不要模型抄，
+    也用不着把本厂的开户行账号发给模型（2026-09-28，见 bll/company.py）。"""
     import re
 
-    said = re.sub(r"\{\{[a-zA-Z0-9_]+\}\}", "＿＿", str(text or ""))
+    from bll import company
+
+    said = company.picture_text(str(text or ""))
+    said = re.sub(r"\{\{[a-zA-Z0-9_]+\}\}", "＿＿", said)
     said = " ".join(said.split())
     return said[:60]
 
@@ -273,9 +279,11 @@ def template_blanks(layout: ExcelLayout) -> list[Blank]:
 
     同一个 key 在表上出现两次（「需方：」与落款「需方 单位：」都是 customer）只问一次。
     `_MODULE_FILLS` 那两个打勾的格子不问模型（铁律 1：打勾由模块按提货方式定）。
+    本厂那几格（`{{company_*}}`）也不问：由程序按本厂资料填（`bll/company.py`）。
     """
     import re
 
+    from bll import company
     from bll.exports_contract import find_template
 
     path = find_template(layout.template) if layout.template else None
@@ -297,7 +305,7 @@ def template_blanks(layout: ExcelLayout) -> list[Blank]:
             for cell in row:
                 text = str(cell.value or "")
                 for key in re.findall(r"\{\{([a-zA-Z0-9_]+)\}\}", text):
-                    if key in seen or key in _MODULE_FILLS:
+                    if key in seen or key in _MODULE_FILLS or company.is_company_key(key):
                         continue
                     seen.add(key)
                     out.append(Blank(key=key, label=_clean_label(text, key),

@@ -31,8 +31,7 @@ import sqlite3
 from pathlib import Path
 
 from bll import exports as _exports
-from bll import clock
-from bll.config import load_company_config
+from bll import clock, company
 from bll.exports_order import collect_order_sheet, safe_part, zh_date
 
 TEMPLATE_NAME = "工程玻璃定作加工合同.docx"
@@ -267,14 +266,6 @@ def group_items(items: list[dict]) -> list[dict]:
 
 # ---------------------------------------------------------------- 值
 
-def _company_phone() -> str:
-    try:
-        phone = str((load_company_config() or {}).get("phone") or "").strip()
-    except Exception:  # noqa: BLE001
-        phone = ""
-    return "" if phone.startswith("TODO") else phone
-
-
 def _wan(value) -> str:
     """定金填的是元还是万元都认：≥ 1000 视为元、换算成万元；否则按万元原样。"""
     text = str(value or "").strip()
@@ -315,8 +306,10 @@ def build_values(data: dict, values: dict) -> dict[str, str]:
         "customer_bank": v.get("customer_bank", ""),
         "customer_bank_account": v.get("customer_bank_account", ""),
         "customer_tel": v.get("customer_tel", ""),
-        "company_phone": _company_phone(),
     }
+    # 乙方（本厂）那几格：厂名、地址、电话、开户银行、账号——取本厂资料，按公司下发
+    # （2026-09-28，见 bll/company.py）。**只认本厂资料**，表单或模型给的同名键一律不采信。
+    out.update(company.template_values())
     if out["delivery_date"] and re.match(r"^\d{4}-\d{1,2}-\d{1,2}$", out["delivery_date"]):
         out["delivery_date"] = zh_date(out["delivery_date"], blank="")
     return out
@@ -630,11 +623,16 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
         "delivery_date": "交期", "deposit_days": "定金天数", "deposit_wan": "定金金额",
         "payment_terms": "付款方式", "order_signer": "订单签字人", "acceptor": "验收人员",
         "customer_rep": "甲方代表人", "customer_address": "甲方地址", "customer_bank": "甲方开户银行",
-        "customer_bank_account": "甲方账号", "customer_tel": "甲方电话", "company_phone": "乙方电话",
+        "customer_bank_account": "甲方账号", "customer_tel": "甲方电话",
         "delivery_address": "送货地址", "sign_yy": "签订日期", "sign_month": "签订日期", "sign_day": "签订日期",
     }
     blank_labels: list[str] = []
+    company_filled = company.Filled()
     for key in blank:
+        if company.is_company_key(key):
+            # 本厂那几格空着：统一由本厂资料那句话说（缺了哪几格、怎么取回来）
+            company_filled.missing.append(company.TEMPLATE_KEYS.get(key, (key, key))[1])
+            continue
         label = labels.get(key, key)
         if key == "delivery_address" and str(values.get("delivery_mode") or "") != "乙方送货":
             continue
@@ -642,6 +640,9 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
             blank_labels.append(label)
     if blank_labels:
         missing.append("合同上空着的：" + "、".join(blank_labels))
+    company_said = company_filled.note()
+    if company_said:
+        missing.append(company_said)
 
     if out_path is None:
         tag = safe_part(data.get("customer") or "") or "未提供客户"
