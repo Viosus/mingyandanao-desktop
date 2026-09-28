@@ -2297,10 +2297,13 @@
   `bll/auth/company_provision.py`。**登录时与另外四份一起取回**（`provision._BUNDLE` 第五份）；已经登录过、
   升级上来还没有这份的机器，第一次出单据时 `ensure_profile` 用留着的会话顺手取一次（`fetch_company_profile`，
   一个进程只试一次，时限 5 秒）；单机的厂照 `company.example.yaml` 手填。锦绣前程那份在开发机数据盘
-  `D:\明言大脑电脑版_data\config\company.yaml`（每一格取自原先写死在模板里的原字）。
-  **服务器那两步归管理员，发下一版之前要做完**（我这边读线上服务器被权限拦下，没碰）：nginx 按公司目录那个
-  location 的 `(auth|db|oss)` 改成 `(auth|db|oss|company)`，把上面那份放进 `/opt/erpf/private/jxqc/`。
-  步骤、验证、回退在 `docs/账号系统上线_管理员落地.md` 第 7 节。没做之前发版，锦绣前程的新单据上厂名户头会空着。
+  `D:\明言大脑电脑版_data\config\company.yaml`（每一格取自原先写死在模板里的原字）；**正本在服务器上**，
+  要改就改服务器那份、各机「刷新配置」。
+  **服务器那两步同日已做完**（用户「你可以直接操作服务器」之后）：nginx 按公司目录那个 location 的
+  `(auth|db|oss)` 改成 `(auth|db|oss|company)`（改前备份、`nginx -t` 过了才 reload），上面那份放进
+  `/opt/erpf/private/jxqc/company.yaml`（640 root:www-data，摘要与开发机那份一致）。验过：不带令牌五份
+  一律 401、名字不对 404、下载页照常 200；带令牌 company.yaml 200 且逐字节相同，auth/db/oss 照常 200。
+  步骤、回退与落地记录在 `docs/账号系统上线_管理员落地.md` 第 7 节。**接新公司时**在它的目录里放它自己那份。
   **七条别退回去的**：
   ① **模板一打开就先填本厂那几格**（`company.fill_workbook`），再排版：「加工要求」栏按填完之后的全文估行数，
   晚填一步行数就算错。锦绣前程那份填回去与改动前的三份 Excel 模板**逐格相同**（本次实测 0 处不同），
