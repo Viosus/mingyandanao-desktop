@@ -1,0 +1,160 @@
+"""对话里维护公司知识与记录库的工具（2026-09-29，知识库维护权限按人按公司分发）。
+
+由来：用户 2026-09-29「现在用户能不能通过 ai 会话窗口维护知识库？」——在此之前对话里**一个公司知识的工具都没有**，
+AI 只是被动收到装配好的几页；记录库只能 `kb_add`。登记在 `bll/ai/tools.TOOLS`，这里只放处理函数
+（`tools.py` 已经一千多行，同 `file_tools.py` 的分法）。
+
+口径：
+- 写操作一律 `readonly=False`，过确认卡片；**权限的判据在 bll 那一层**（`bll/knowledge/store`、`bll/store/kb_entries`
+  各自调 `bll/auth/caps.py`），这里不另判一份。工具上的 `requires_cap` 只是让模型在出卡片之前就知道做不了。
+- 提议人人可：`kb_page_propose` 存成待确认、公司共享；`kb_add`（在 tools.py）没有维护权限时自动存成提议。
+- **AI 不能删**（2026-09-04 用户第 6 条，`tests/test_ai_no_delete.py` 锁着）：公司知识给的是「关掉」
+  （状态改成已关掉，能恢复），记录库只有改和确认；要删回界面上由有权限的人删。
+- 检索只看公司库里的页（知识文件里随程序发的那几页不在这里改，也改不了）。
+"""
+
+from __future__ import annotations
+
+import json
+
+_UPDATED_BY = "对话"
+
+
+def _dump(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False, default=str)
+
+
+def _ids(args: dict) -> list[int]:
+    raw = args.get("ids")
+    if isinstance(raw, int):
+        raw = [raw]
+    out = []
+    for x in raw or []:
+        try:
+            out.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _owner_zh(owner: str) -> str:
+    return "公司共享" if not owner else f"个人（{owner}）"
+
+
+# ---------------------------------------------------------------- 公司知识
+
+def kb_page_search(conn, args: dict) -> str:
+    """按关键词查公司库里的知识页（标题、正文、客户、命中词）。只读。"""
+    from bll.knowledge import store
+    from bll.knowledge.model import FEATURE_ZH, STATUS_ZH
+    from bll.knowledge.sources import current_owner_name
+
+    keyword = str(args.get("keyword") or "").strip()
+    status = str(args.get("status") or "").strip()
+    pages, why = store.list_pages(conn, owner=current_owner_name(), keyword=keyword, status=status, limit=20)
+    if why:
+        return why
+    if not pages:
+        return "公司知识里没有相关的页" if keyword else "公司知识里还没有页"
+    return _dump({"count": len(pages), "pages": [
+        {"id": p.db_id, "title": p.title, "status": STATUS_ZH.get(p.status, p.status),
+         "feature": FEATURE_ZH.get(p.feature, p.feature), "owner": _owner_zh(p.owner),
+         "body": p.body[:300] + ("…" if len(p.body) > 300 else "")}
+        for p in pages]})
+
+
+def kb_page_propose(conn, args: dict) -> str:
+    """提议一页公司共享的知识（待确认，确认之前不发给 AI）。人人可。"""
+    from bll.knowledge import store
+    from bll.knowledge.model import Page, slugify, split_terms
+
+    title = str(args.get("title") or "").strip()
+    body = str(args.get("body") or "").strip()
+    if not title or not body:
+        return "参数缺失：title 与 body 都必填"
+    page = Page(slug=slugify(title), title=title, body=body,
+                feature=str(args.get("feature") or "any").strip() or "any",
+                match_terms=split_terms(args.get("match_terms") or ""),
+                kind="rule", priority=2, owner="", status="pending", source="db",
+                source_ref="对话里提议")
+    _ok, said = store.add_page(conn, page, updated_by=_UPDATED_BY)
+    return said
+
+
+def kb_page_update(conn, args: dict) -> str:
+    """改一页（只改给到的字段）。改完退回待确认。要「维护知识库」。"""
+    from bll.knowledge import store
+    from bll.knowledge.model import split_terms
+
+    try:
+        page_id = int(args.get("id"))
+    except (TypeError, ValueError):
+        return "参数缺失：id（整数）"
+    try:
+        row = conn.execute(f"SELECT * FROM {store.TABLE} WHERE id = ?", (page_id,)).fetchone()
+    except Exception as exc:  # noqa: BLE001
+        return store._trouble(exc, "读不出这一页")        # noqa: SLF001 - 同包口径的那句人话
+    if row is None:
+        return f"没有编号为 {page_id} 的页。"
+    page = store.row_to_page(row)
+    for key in ("title", "body", "feature"):
+        value = str(args.get(key) or "").strip()
+        if value:
+            setattr(page, key, value)
+    if args.get("match_terms") is not None:
+        page.match_terms = split_terms(args.get("match_terms") or "")
+    _ok, said = store.update_page(conn, page_id, page, updated_by=_UPDATED_BY)
+    return said
+
+
+def kb_page_hide(conn, args: dict) -> str:
+    """关掉几页（不再发给 AI，能恢复）。要「维护知识库」。"""
+    from bll.knowledge import store
+
+    ids = _ids(args)
+    if not ids:
+        return "参数缺失：ids（整数列表）"
+    return store.set_status(conn, ids, "hidden", updated_by=_UPDATED_BY)
+
+
+def kb_page_confirm(conn, args: dict) -> str:
+    """待确认 → 已确认（开始发给 AI）。要「审核确认」。"""
+    from bll.knowledge import store
+
+    ids = _ids(args)
+    if not ids:
+        return "参数缺失：ids（整数列表）"
+    return store.set_status(conn, ids, "confirmed", updated_by=_UPDATED_BY)
+
+
+# ---------------------------------------------------------------- 记录库
+
+def kb_update(conn, args: dict) -> str:
+    """改记录库的一条（只改给到的字段，页面绑定原样保留）。要「维护知识库」。"""
+    from bll.store import kb_entries
+
+    try:
+        entry_id = int(args.get("id"))
+    except (TypeError, ValueError):
+        return "参数缺失：id（整数）"
+    row = conn.execute("SELECT id, kind, title, body, action_json FROM kb_entries WHERE id = ?",
+                       (entry_id,)).fetchone()
+    if row is None:
+        return f"没有编号为 {entry_id} 的条目。"
+    kind = str(args.get("kind") or row["kind"] or "note").strip()
+    if kind not in ("note", "action"):
+        return "kind 只能是 note（知识条目）或 action（常用功能）"
+    title = str(args.get("title") or row["title"] or "").strip()
+    body = str(args.get("body") or row["body"] or "").strip()
+    _ok, said = kb_entries.update(conn, entry_id, kind, title, body, str(row["action_json"] or ""))
+    return said
+
+
+def kb_confirm(conn, args: dict) -> str:
+    """记录库里待确认的提议 → 生效。要「审核确认」。"""
+    from bll.store import kb_entries
+
+    ids = _ids(args)
+    if not ids:
+        return "参数缺失：ids（整数列表）"
+    return kb_entries.confirm(conn, ids)

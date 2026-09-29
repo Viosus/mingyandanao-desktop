@@ -720,6 +720,15 @@ def _deny_reason(spec, state: TurnState) -> str:
         return (f"{spec.name} 只能在维护模式对话里用。请在「对话历史」里点"
                 "「维护模式对话…」、输入维护口令新开一个对话再来改规矩；"
                 "在普通对话里你可以用 skill_propose 先把问题记成待确认的提议。")
+    # 维护权限（2026-09-29，按人按公司随令牌下发，判据在 bll/auth/caps.py）。这句是回灌给模型的，
+    # 要它转告用户并改走提议那条路
+    cap = getattr(spec, "requires_cap", "")
+    if cap:
+        from bll.auth import caps
+
+        if not caps.has(cap):
+            return (f"{caps.denied_said(cap)}，{spec.name} 做不了。可以用 kb_page_propose / kb_add / "
+                    "skill_propose / add_remark_template 把想改的记成待确认的提议，等有权限的人确认。")
     return ""
 
 

@@ -28,6 +28,7 @@ from bll import clock
 # 而那三条各自要拖进格式页与核对页的一大摞模块。**它不在模块层 import 本文件**
 # （取件那个 `_library_file` 在函数里现取），所以不会绕成环。
 from bll.ai import file_tools as _file_tools
+from bll.ai import kb_tools as _kb_tools
 from bll.config import load_remark_slots
 
 
@@ -1098,6 +1099,10 @@ class ToolSpec:
     #: "" = 任何会话可用；"maintenance" = 只有维护模式会话可用。
     #: 闸门在 chat_service（tool_schemas 过滤 + _process_queue + _exec_tool 两道硬拦）。
     requires_mode: str = ""
+    #: 要哪一项维护权限（2026-09-29，`bll/auth/caps.py`：kb.edit / rules.edit / kb.review）；"" = 不要。
+    #: 没有的人：tool_schemas 不给模型看（软闸），chat_service._deny_reason 出卡片前与执行前各拦一次（硬闸）。
+    #: 权限的真正判据在 bll 写函数里，这一格只是让模型别白出一张卡片。
+    requires_cap: str = ""
     #: True = handler 是三参签名 fn(conn, args, ctx: ToolContext)——
     #: 需要知道「这是哪个会话的哪一轮」的工具（skill 的 source_ref）用它。
     #: 缺省 False 保持两参签名，既有工具与直接调 handler 的测试都不用动。
@@ -1254,17 +1259,17 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("skill_confirm",
              "把规矩标记为已确认（开始约束 AI）。只有维护模式对话可用。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
-             _skill_confirm, False, requires_mode="maintenance"),
+             _skill_confirm, False, requires_mode="maintenance", requires_cap="kb.review"),
     ToolSpec("skill_update",
              "修改一条规矩（改完退回待确认）。只有维护模式对话可用。写操作，需用户确认",
              _p({"id": {"type": "integer"}, "title": {"type": "string"},
                  "body": {"type": "string"}, "category": {"type": "string"},
                  "severity": {"type": "string"}, "stage": {"type": "string"}}, ["id"]),
-             _skill_update, False, requires_mode="maintenance"),
+             _skill_update, False, requires_mode="maintenance", requires_cap="rules.edit"),
     ToolSpec("skill_delete",
              "删除规矩。只有维护模式对话可用。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
-             _skill_delete, False, requires_mode="maintenance"),
+             _skill_delete, False, requires_mode="maintenance", requires_cap="rules.edit"),
     ToolSpec("run_check",
              "重新跑一遍信息核对（拿库里的合同、料单、任务单互相对）。"
              "用户说「重新核对一下」「再对一遍」时用这个；只是想看上次结果就用"
@@ -1311,12 +1316,50 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "keyword": {"type": "string", "description": "打开后定位的关键词"}},
                 ["title", "body"]),
              _kb_add, False),
+    # 记录库的改与确认（2026-09-29 知识库维护权限）。AI 不能删（test_ai_no_delete），删回界面上删
+    ToolSpec("kb_update",
+             "改记录库的一条（只改给到的字段）。要「维护知识库」权限。写操作，需用户确认",
+             _p({"id": {"type": "integer"}, "kind": {"type": "string"},
+                 "title": {"type": "string"}, "body": {"type": "string"}}, ["id"]),
+             _kb_tools.kb_update, False, requires_cap="kb.edit"),
+    ToolSpec("kb_confirm",
+             "把记录库里待确认的提议转成生效。要「审核确认」权限。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
+             _kb_tools.kb_confirm, False, requires_cap="kb.review"),
+    # 公司知识（2026-09-29）：查、提议、改、关掉、确认。提议人人可；关掉能恢复（AI 不能删）
+    ToolSpec("kb_page_search",
+             "查公司知识里的页（按关键词找标题、正文、客户、命中词；可按状态筛）。"
+             "用户问公司知识里写了什么、想改哪一页时先用这个找到编号。只读",
+             _p({"keyword": {"type": "string"},
+                 "status": {"type": "string", "description": "pending 待确认 / confirmed 已确认 / hidden 已关掉，空=全部"}}),
+             _kb_tools.kb_page_search, True),
+    ToolSpec("kb_page_propose",
+             "提议一页公司共享的知识（存成待确认，确认之前不发给 AI）。任何人都能提议。写操作，需用户确认",
+             _p({"title": {"type": "string"}, "body": {"type": "string"},
+                 "feature": {"type": "string",
+                             "description": "适用哪个功能：any 都适用 / chat 对话 / format 转格式 / check 核对 / scan 识图"},
+                 "match_terms": {"type": "string", "description": "命中词，顿号或逗号分开；原文里出现才带上这一页"}},
+                ["title", "body"]),
+             _kb_tools.kb_page_propose, False),
+    ToolSpec("kb_page_update",
+             "改公司知识的一页（只改给到的字段，改完退回待确认）。要「维护知识库」权限。写操作，需用户确认",
+             _p({"id": {"type": "integer"}, "title": {"type": "string"}, "body": {"type": "string"},
+                 "feature": {"type": "string"}, "match_terms": {"type": "string"}}, ["id"]),
+             _kb_tools.kb_page_update, False, requires_cap="kb.edit"),
+    ToolSpec("kb_page_hide",
+             "关掉公司知识的几页（不再发给 AI，能恢复）。要「维护知识库」权限。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
+             _kb_tools.kb_page_hide, False, requires_cap="kb.edit"),
+    ToolSpec("kb_page_confirm",
+             "把公司知识里待确认的页确认（开始发给 AI）。要「审核确认」权限。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
+             _kb_tools.kb_page_confirm, False, requires_cap="kb.review"),
     ToolSpec("add_remark_template", "把一条新话术加入话术库（状态=待确认）。写操作，需用户确认",
              _p({"process": {"type": "string"}, "text": {"type": "string"}}, ["text"]),
              _add_remark_template, False),
-    ToolSpec("confirm_remark_template", "把话术模板标记为已确认。写操作，需用户确认",
+    ToolSpec("confirm_remark_template", "把话术模板标记为已确认。要「审核确认」权限。写操作，需用户确认",
              _p({"template_id": {"type": "integer"}}, ["template_id"]),
-             _confirm_remark_template, False),
+             _confirm_remark_template, False, requires_cap="kb.review"),
     ToolSpec("update_order_field",
              "改订单主档的一个字段（仅限 status/order_date/delivery_date/project_name/customer）。写操作，需用户确认",
              _p({"contract_no": {"type": "string"}, "field": {"type": "string"},
@@ -1467,10 +1510,14 @@ def tool_schemas(session_mode: str = "normal") -> list[dict]:
 
     按会话模式过滤：`requires_mode` 不满足的工具**不进表**——这是软闸门
     （模型看不见就不会去调），硬闸门在 chat_service 的 _deny_reason 两处。
+    `requires_cap`（2026-09-29 维护权限）同理：这个人没有那一项，工具不给模型看。
     """
+    from bll.auth import caps
+
     return [
         {"type": "function", "function": {
             "name": t.name, "description": t.description, "parameters": t.parameters}}
         for t in TOOLS.values()
-        if not t.requires_mode or t.requires_mode == session_mode
+        if (not t.requires_mode or t.requires_mode == session_mode)
+        and (not t.requires_cap or caps.has(t.requires_cap))
     ]
