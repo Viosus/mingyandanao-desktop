@@ -572,8 +572,9 @@ def require_price_permission() -> None:
         import sys
 
         print(f"[exports_contract] 看价权限判定失败: {exc!r}", file=sys.stderr, flush=True)
+        # 2026-09-28 铁律 12：只说原因，「请联系管理员检查安装是否完整」那句下一步删了
         raise PermissionError("判不出当前账号有没有看价权限（权限模块没加载起来），"
-                              "带单价和金额的订单文书先不生成。请联系管理员检查安装是否完整。") from exc
+                              "带单价和金额的订单文书先不生成。") from exc
     if not allowed:
         raise PermissionError("当前账号没有查看价格的权限，导不了带单价和金额的订单文书。")
 
@@ -605,12 +606,12 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
     if not _apply_delivery_mode(doc, mode_raw):
         if mode_raw:
             # 认不得的写法（合同上读来的「代办运输」之类）：不替人猜它是哪一种
+            # 铁律 12：只说结果（两条都留着）与原因，「请手工删掉一条」删了
             missing.append(f"交货方式写的是「{mode_raw}」，不是「"
                            + "」「".join(_DELIVERY_MODES)
-                           + "」中的一种，没法判断该留哪条；方式 1 / 方式 2 都留在合同里，"
-                             "请手工删掉一条")
+                           + "」中的一种，没法判断该留哪条；方式 1 / 方式 2 都留在合同里")
         else:
-            missing.append("交货方式（方式 1 / 方式 2 都留在合同里，请手工删掉一条）")
+            missing.append("交货方式（方式 1 / 方式 2 都留在合同里）")
     # 产品表来源：有料单用料单（逐片并成配置行），没有料单用合同价档（本来就是配置行）
     rows = product_rows(data)
     _fill_table(doc, rows, data.get("total_amount"), str(values.get("packaging") or ""))

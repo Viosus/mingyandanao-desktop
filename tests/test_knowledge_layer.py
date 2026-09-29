@@ -159,7 +159,7 @@ def test_budget_drops_whole_pages_keeps_must_and_says_so() -> None:
     assert "db:p2a" in got.included and "db:p2b" in got.omitted   # 整页取舍
     assert "db:p1" in got.included                         # 装不下的跳过、后面短的继续试
     assert "为省篇幅略去 1 页" in got.note and "应带乙" in got.note
-    assert "budget_chars.format" in got.note
+    assert "budget_chars" not in got.note                  # 2026-09-28 铁律 12：不指去配置文件
     assert got.budget == 500
 
 
@@ -436,7 +436,8 @@ def test_lint_flags_refs_money_taken_cells_and_oversize() -> None:
     assert "「合计」" in said and "由程序" in said
     assert "「太长」" in said and "预算" in said
     assert "「好页」" not in said
-    assert lint.say([]) == "" and "提醒" in lint.say(notes)
+    assert lint.say([]) == "" and "要注意的" in lint.say(notes)
+    assert "照样可以保存" not in lint.say(notes)          # 2026-09-28 铁律 12：只说哪几处可能不生效
 
 
 def test_knowledge_log_writes_jsonl_and_never_raises(monkeypatch) -> None:

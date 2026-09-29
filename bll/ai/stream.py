@@ -90,14 +90,14 @@ class ChatTurnWorker(_BaseChatWorker):
             self.state = self._service.run_turn(self._session_id, self._user_text, self._on_event,
                                                 context_files=self._context_files)
         except DbUnavailable as e:
-            # 它的消息本来就是中文人话（主机名 + 下一步怎么办），原样给用户。
+            # 它的消息本来就是中文人话（主机名 + 原因），原样给用户。
             # 兜底那句「对话处理出错了」会把「连不上公司数据库」这个真原因盖掉
             # ——2026-09-11「AI 看不到云数据库」查起来绕远路，一半是被它盖的。
             self.error.emit(str(e))
         except Exception as e:  # noqa: BLE001 - 兜底：异常进日志，界面给人话
             import sys
             print(f"[chat] 轮次异常: {e!r}", file=sys.stderr, flush=True)
-            self.error.emit("对话处理出错了，请重试；若反复出现请联系管理员")
+            self.error.emit("对话处理出错了。")   # 2026-09-28 铁律 12：不接「请重试 / 联系管理员」
 
 
 class ChatResumeWorker(_BaseChatWorker):
@@ -123,4 +123,4 @@ class ChatResumeWorker(_BaseChatWorker):
         except Exception as e:  # noqa: BLE001
             import sys
             print(f"[chat] 确认回程异常: {e!r}", file=sys.stderr, flush=True)
-            self.error.emit("操作执行出错了，请重试；若反复出现请联系管理员")
+            self.error.emit("操作执行出错了。")

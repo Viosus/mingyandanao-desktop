@@ -58,7 +58,7 @@ class BrandLogo(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("brandLogo")
-        data_tip(self, COMPANY_NAME)            # 公司名是数据（config 里读来的），不是说明
+        data_tip(self, COMPANY_NAME)            # 悬停是这枚 logo 的名字（公司名）；读屏名多「标志」二字、两句不等，按数据登记
         self.setAccessibleName(f"{COMPANY_NAME} 标志")
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._images: dict = {}

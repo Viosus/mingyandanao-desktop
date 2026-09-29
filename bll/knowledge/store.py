@@ -37,7 +37,7 @@ TABLE = "knowledge_pages"
 #: 2026-09-28 铁律 12：这一族的话只说结果与原因，不再接「请管理员照《装机与部署》…」
 #: 「请稍后再试；一直不行请联系管理员」「到知识库的「公司知识」页确认」这类下一步。
 MISSING_SAID = ("公司库里还没有存公司知识的那张表（erpf_knowledge_pages），所以现在新写、改过的页都"
-                "存不进去（随程序发的那几页照常能看、能用）。")
+                "存不进去（知识文件里的页照常能看、能用）。")
 
 _COLUMNS = ("id", "slug", "owner", "feature", "layout", "stage", "doc_kind", "customer",
             "match_terms", "kind", "title", "body", "priority", "status", "source_ref",

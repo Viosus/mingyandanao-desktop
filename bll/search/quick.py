@@ -16,7 +16,7 @@
   全页扫的那条口径）。
 - **原因只说中文人话**（铁律 6，2026-09-24 复核）：`DbUnavailable` 本来就是中文、原样说；
   别的异常（查询中途断线的 `(2013, "Lost connection …")`、SQLite 的 `database is locked`）
-  原文只进 stderr，界面上一律「读库出错，稍后再试」。判据只此一处（`reason_of`），
+  原文只进 stderr，界面上一律「读库出错了。」。判据只此一处（`reason_of`），
   快速跳转的工作线程连库那一步也走它。
 - **比字不分大小写**（2026-09-24 复核）：SQL 的 LIKE 在两个引擎上都不分大小写
   （SQLite 只管 ASCII；RDS 是 `utf8mb4_0900_ai_ci`，全角半角也不分），而 Python 这一侧原先
@@ -43,8 +43,8 @@ _SKIP_DOC_KINDS = ("export", "ledger", "drawing_sheets", "converted")
 #: ——库里文件是几百份的量级，这个上限只防一个极常见的词把整张表翻一遍。
 _FILE_SCAN_MAX = 400
 
-#: 读库出错、但原因不是中文人话时，界面上说的那一句
-GENERIC_REASON = "读库出错，稍后再试"
+#: 读库出错、但原因不是中文人话时，界面上说的那一句（2026-09-28 铁律 12：不接「稍后再试」）
+GENERIC_REASON = "读库出错了。"
 
 
 def _fold(text) -> str:

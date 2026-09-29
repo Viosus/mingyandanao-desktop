@@ -42,8 +42,8 @@ def register_cjk_font() -> tuple[str, str]:
         from reportlab.pdfbase import pdfmetrics
         from reportlab.pdfbase.ttfonts import TTFont
     except ImportError:
-        return "", ("没有安装 reportlab，出不了 PDF。请在这台机器上执行 "
-                    ".venv\\Scripts\\pip install reportlab 后重试；"
+        # 2026-09-28 铁律 12：只说原因与影响范围，「请在这台机器上执行 pip install … 后重试」删了
+        return "", ("没有安装 reportlab，出不了 PDF；"
                     "Excel/Word/DXF 三条出口不受影响。")
 
     if FONT_NAME in pdfmetrics.getRegisteredFontNames():
@@ -71,8 +71,7 @@ def register_cjk_font() -> tuple[str, str]:
         pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
         return "STSong-Light", "（没找到黑体/雅黑，PDF 用的是内置宋体，笔画会偏细）"
     except Exception:  # noqa: BLE001
-        return "", ("找不到任何能画中文的字体。请在 config/paths.yaml 的"
-                    " pdf_font_path 里指定一个 .ttf 字体文件的路径。")
+        return "", "找不到任何能画中文的字体，出不了 PDF。"     # 铁律 12：不接「请在 config/… 里指定」
 
 
 def render_table_pdf(out_path: str | Path, *, title: str,
@@ -100,7 +99,7 @@ def render_table_pdf(out_path: str | Path, *, title: str,
         )
         from reportlab.lib.styles import ParagraphStyle
     except ImportError:
-        return "", "reportlab 装了一半，请重新安装后重试。"
+        return "", "reportlab 装了一半，出不了 PDF。"           # 铁律 12：不接「请重新安装后重试」
 
     out = Path(str(out_path))
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -93,8 +93,8 @@ def _require_cv2():
         import cv2  # noqa: F401
         import numpy  # noqa: F401
     except ImportError as exc:
-        raise RuntimeError("这台机器没装 OpenCV（opencv-python-headless），自动描线用不了；"
-                           "可以先用「原图转描图底 DXF」。") from exc
+        # 2026-09-28 铁律 12：只说原因，「可以先用「原图转描图底 DXF」」那半句删了
+        raise RuntimeError("这台机器没装 OpenCV（opencv-python-headless），自动描线用不了。") from exc
 
 
 def read_gray(path: str | Path):
@@ -324,14 +324,13 @@ def sketch_to_dxf(image_path: str | Path, out_path: str | Path, *,
     p = load_params(params)
     segs, stats = vectorize(gray, p)
     if not segs:
-        return "", (f"{src.name} 里没抽出可用的直线段（可能笔画太淡、太细或图太糊）。"
-                    "可以调 config/dwg.yaml 的 sketch 阈值再试，或先用「原图转描图底 DXF」人工描。"), stats
+        # 铁律 12：只说结果与原因，「可以调 sketch 阈值再试，或先用…人工描」删了
+        return "", f"{src.name} 里没抽出可用的直线段（可能笔画太淡、太细或图太糊）。", stats
 
     out = write_dxf(segs, stats["image_px"], out_path,
                     image_path=src if p["with_underlay"] else None, dxf_version=dxf_version)
     said = (f"已把 {src.name} 自动描成 {stats['segments']} 条直线段写进 {out.name}"
             f"（图层「{LAYER_LINES}」；其中 {stats['orthogonal']} 条已拉成横平竖直"
             f"{'，另附「' + LAYER_UNDERLAY + '」层' if p['with_underlay'] else ''}）。"
-            "这是参考稿：1 像素 = 1 个图形单位、没定比例，请在 CAD 里按一段已知尺寸缩放，"
-            "对着底图删改错线；圆弧曲线没有自动抽。")
+            "这是参考稿：1 像素 = 1 个图形单位、没定比例；圆弧曲线没有自动抽。")
     return str(out), said, stats

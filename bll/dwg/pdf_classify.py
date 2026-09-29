@@ -136,7 +136,8 @@ def classify_pdf(pdf_path: str | Path, *, page_no: int = 1,
         print(f"[pdf_classify] 打不开 {p}: {exc!r}", file=_sys.stderr, flush=True)
         text = str(exc).lower()
         if "password" in text or "encrypt" in text:
-            return PdfKind(error="这份 PDF 有打开口令，先用 Acrobat / WPS 去掉口令再放进来。")
+            # 2026-09-28 铁律 12：只说原因，「先用 Acrobat / WPS 去掉口令再放进来」那半句删了
+            return PdfKind(error="这份 PDF 有打开口令，读不了。")
         return PdfKind(error="这份 PDF 打不开——可能没传完、已损坏，或者加了打开口令。")
     try:
         n_pages = len(doc)
@@ -289,8 +290,9 @@ def _say(kind: PdfKind, cfg: dict) -> str:
     if kind.kind == "pdf_vector":
         return f"这是一份矢量图纸，可以转成 CAD。{tail}{raster}"
     if kind.kind == "pdf_scan_marked":
+        # 铁律 12：只说为什么转不了，「请用整理页的扫描件那条路人工核对」那句指路删了
         return ("这份 PDF 是一张扫描图上描了几条线：图纸本身是图片，转出来只会有那几条描线，"
-                f"图纸内容一条都拿不到。请用整理页的扫描件那条路人工核对。{tail}")
+                f"图纸内容一条都拿不到。{tail}")
     if kind.kind == "pdf_scan":
         return f"这是扫描件（整页就是一张图片），没有矢量图元，转不了 CAD。{tail}"
     if kind.segments >= cfg["min_convertible_segs"]:

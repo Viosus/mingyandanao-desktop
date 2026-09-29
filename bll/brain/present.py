@@ -544,9 +544,11 @@ def recap_header(recap_or_count: Any) -> str:
     """「上次这家」开头那句。收 Recap / dict（取 meetings_scanned）或直接一个整数。
     扫到 0 场时不用它（整块换成 `recap_none_scanned_text`），这里也不说「按最近 0 场」。"""
     n = recap_scanned(recap_or_count)
+    # 2026-09-28 铁律 12：只说数据，「见客户前扫一眼。条目只读，请核对后再用。」那半句删了
+    # （界面那一侧 `recap_view.header_for` 早就只摆前半句）
     if n is not None and n > 0:
-        return f"按最近 {n} 场已复盘的记录整理，见客户前扫一眼。条目只读，请核对后再用。"
-    return "按最近几场已复盘的记录整理，见客户前扫一眼。条目只读，请核对后再用。"
+        return f"按最近 {n} 场已复盘的记录整理"
+    return "按最近几场已复盘的记录整理"
 
 
 def recap_kind_label(kind: Any) -> str:
@@ -599,7 +601,7 @@ DEBRIEF_GROUP_TITLE = "复盘点评"
 MINUTES_TITLE = "纪要"
 MINUTES_DECISIONS_TITLE = "定下的事（原话，可回听）"
 MINUTES_EMPTY = "这场没整理出纪要内容"
-MINUTES_MISSING = "这场还没生成纪要，点「重新生成复盘」即可"
+MINUTES_MISSING = "这场还没生成纪要"          # 铁律 12：不接「点「重新生成复盘」即可」
 HIGHLIGHTS_TITLE = "高亮时刻"
 HIGHLIGHTS_SUBTITLE = "客户在意、疑虑、没谈定的事，只列原话不打分"
 HIGHLIGHT_NOT_VERBATIM_NOTE = "AI 整理，未对上原话，请回听核实"
@@ -616,13 +618,13 @@ MINUTES_COPIED = "纪要已复制（纯文字，可以直接贴进微信）"
 MINUTES_NOT_READY = "复盘生成后才能导出纪要"
 DEBRIEF_MISSING_TITLE = "复盘内容缺失"
 DEBRIEF_MISSING_NOTE = "这条记录标记为已复盘，但服务器没有返回复盘内容，纪要与复盘点评都展示不了。可以重新生成一次。"
-FAILED_NO_REASON = "服务器没有说明原因，请稍后重试。"
+FAILED_NO_REASON = "服务器没有说明原因。"      # 铁律 12：不接「请稍后重试」
 TRANSCRIBING_NOTE = "AI 正在转写并整理复盘，通常几分钟内完成，本页会自动刷新。"
 NOTE_TRANSCRIBING_NOTE = "AI 正在整理这条笔记（起主题、提待办），通常几十秒，本页会自动刷新。"
 RECORDING_STUCK_NOTE = "这条记录还停留在录音中，没有提交生成复盘。录音块在手机上，要在手机上补传。"
 STOPPED_NOTE = "录音超时已自动停止，没有提交生成复盘。"
 LOCAL_ONLY_NOTE = "这场录音只存在手机上，还没上传，上传后才能生成复盘。"
-KIND_CHANGED_NOTE = "改了之后复盘不会自动重算，要按新的来就点「重新生成复盘」"
+KIND_CHANGED_NOTE = "改了之后复盘不会自动重算"  # 铁律 12：不接「要按新的来就点「重新生成复盘」」
 
 
 @dataclass

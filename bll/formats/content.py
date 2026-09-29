@@ -223,8 +223,9 @@ def read_contents(paths, *, known: Sniff | None = None) -> Content:
     out.text = text
     out.truncated = out.truncated or clipped
     if clipped:
-        out.flags.append("几份文件加起来太长，超出上限的那部分没有进来"
-                         "（上限在 config/formats.yaml 的 text.max_chars）")
+        # 2026-09-28 铁律 12：上限写数（数据），不写「上限在 config/… 的哪一格」那句指路
+        limit = int((cfg.get("text") or {}).get("max_chars", 60000))
+        out.flags.append(f"几份文件加起来太长，超出上限的那部分没有进来（上限 {limit} 字）")
     out.method = "；".join(methods) or "逐份读出"
     out.ok = True
     bits = [f"{len(items)} 份文件", f"{len(ok_names)} 份读出了内容"]
@@ -295,11 +296,13 @@ def _sheet_why(p: Path, got: "Sniff | None") -> str:
     在此之前它是通用说辞，于是一份完好的 BIFF8（只是没带后缀）、一份 utf-8-sig 的 csv
     都被这么说，还把人往「另存为真 .xlsx」这个解决不了问题的方向指（铁律 3/6）。
     """
+    # 2026-09-28 铁律 12：只说读出了什么、可能的原因；「另存为真 .xlsx 再放进来」
+    # 「用 Excel 打开看一眼」这两句下一步删了
     if got is not None and got.kind == "xls_html":
         return ("这其实是一张网页表格改了名字（不少 ERP 的「导出 Excel」就是这样），"
-                "用 Excel 或 WPS 打开、另存为真 .xlsx 再放进来。")
+                "里面没读出格子。")
     return ("这份表格里没读出任何有内容的格子——它可能是空的，"
-            "也可能整张表都是图片或公式截图。用 Excel 打开看一眼里面有没有字。")
+            "也可能整张表都是图片或公式截图。")
 
 
 def _sheet_fmt(p: Path, got: "Sniff | None") -> str:
@@ -330,8 +333,7 @@ def _read_docx(p: Path, out: Content, cfg: dict) -> None:
     out.ok = bool(out.text.strip())
     out.method = "python-docx 读段落与表格"
     out.note = (f"读出 {len(paragraphs)} 段文字、{len(out.grids)} 张表格" if out.ok
-                else "这份 Word 里没读出文字（可能整页是图片）。"
-                     "整页是图片的 Word 请先另存为 PDF 或截图再放进来。")
+                else "这份 Word 里没读出文字（可能整页是图片）。")     # 铁律 12：不接「请先另存为…」
 
 
 # ---------------------------------------------------------------- PDF
@@ -498,7 +500,8 @@ def _pdf_open_error(exc: Exception) -> str:
     """打不开 PDF 的中文原因。异常类名只进日志（铁律 6）。"""
     text = str(exc).lower()
     if "password" in text or "encrypt" in text:
-        return "这份 PDF 有打开口令，先用 Acrobat / WPS 去掉口令再放进来。"
+        # 铁律 12：只说原因（同 pdf_classify），「先用 Acrobat / WPS 去掉口令再放进来」删了
+        return "这份 PDF 有打开口令，读不了。"
     return "这份 PDF 打不开——可能没传完、已损坏，或者加了打开口令。"
 
 
@@ -510,7 +513,7 @@ def _fill_pdf_text(p: Path, out: Content, cfg: dict, pages: list[tuple[int, str]
     broken = [i for i, t in pages if t.strip() and _looks_cid_broken(t)]
     if broken:
         out.flags.append(f"第 {_page_list(broken)} 页的字体缺编码表，抽出来是乱码，"
-                         "这几页的文字不可信——要这几页的内容，把它们截图之后单独放进来")
+                         "这几页的文字不可信")        # 铁律 12：不接「把它们截图之后单独放进来」
 
     # **划不划表看这几页有没有文字层，不看整份判成了什么**（2026-09-16 对抗式复核查出）：
     # 整份的 `got.kind` 由 `classify_pdf` **只看第 1 页**定下来，于是第 1 页是扫描页 /
@@ -543,14 +546,13 @@ def _fill_pdf_text(p: Path, out: Content, cfg: dict, pages: list[tuple[int, str]
         sideways = sorted(i for i, how in tilted.items() if how == "sideways")
         flipped = sorted(i for i, how in tilted.items() if how == "flipped")
         if sideways:
+            # 铁律 12：两句都只说结果与原因，「先把方向转正再放进来」那半句删了
             out.flags.append(f"第 {_page_list(sideways)} 页的内容是横躺着的，按版面划出来的表会"
-                             "整张转置（行列对调），所以这几页没有划表——纯文字那一份是好的；"
-                             "要这几页的表格，先把这份 PDF 的方向转正再放进来")
+                             "整张转置（行列对调），所以这几页没有划表——纯文字那一份是好的")
         if flipped:
             out.flags.append(f"第 {_page_list(flipped)} 页的内容是倒过来的（上下颠倒），"
-                             "这几页没有划表，而且**连纯文字都是逐字倒着抽出来的**"
-                             "（93395.15 会变成 51.59339）——这几页的内容一概不可信，"
-                             "先把方向转正再放进来".replace("**", ""))
+                             "这几页没有划表，而且连纯文字都是逐字倒着抽出来的"
+                             "（93395.15 会变成 51.59339）——这几页的内容一概不可信")
 
 
 def _pdf_tables(p: Path, cfg: dict,

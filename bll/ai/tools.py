@@ -368,7 +368,7 @@ def _excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:
         import sys
 
         print(f"[ai] excel 回传失败 {fid}: {exc!r}", file=sys.stderr, flush=True)
-        sync_note = "没能回传云端，改动只在这台机器上；请到 Excel 页打开这份表再保存一次。"
+        sync_note = "没能回传云端，改动只在这台机器上。"   # 确认卡上会印这一句（铁律 12：只说结果）
     return f"{said}　{sync_note}" if sync_note else said
 
 
@@ -445,7 +445,11 @@ def _regen_note(conn: sqlite3.Connection) -> str:
         _files, said = generate(conn)
         return "　" + said
     except OSError as exc:
-        return f"　（md 册子没生成出来：{exc}。库里已经改了，稍后可在知识库「AI 规矩」里重新生成。）"
+        # 这一句会印在确认卡上：只说结果（铁律 12），异常原文只进日志（铁律 6）
+        import sys
+
+        print(f"[tools] 规矩 md 册子生成失败: {exc!r}", file=sys.stderr, flush=True)
+        return "　（库里已经改了，md 册子没生成出来。）"
 
 
 def _get_check_report(conn: sqlite3.Connection, args: dict) -> str:

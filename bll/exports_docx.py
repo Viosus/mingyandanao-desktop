@@ -75,19 +75,19 @@ def render_form_docx(
         _register(out_path)
         note = f"已按模板「{template.name}」生成，替换了 {replaced} 处。"
         if missed:
+            # 2026-09-28 铁律 12：只说结果，「请打开文件手工补上」那半句删了
             note += (f" 模板里还有 {len(missed)} 个占位没有对应的值"
-                     f"（{'、'.join(sorted(missed)[:5])}），已原样留着——"
-                     f"请打开文件手工补上。")
+                     f"（{'、'.join(sorted(missed)[:5])}），已原样留着。")
         return out_path, note
 
     _plain_layout(doc := Document(), title, values, labels or {})
     doc.save(str(out_path))
     _register(out_path)
     where = templates_dir() / (template_name or "合同模板.docx")
+    # 铁律 12：只说结果与原因（没找到的是哪一份模板、这一份不能当正式合同用）；
+    # 原先接的「请核对格式与条款。把现场的模板放到…之后，以后就会按模板出」删了
     return out_path, (
-        f"没找到合同模板，已按朴素排版生成——**这一份不能直接当正式合同用**，"
-        f"请核对格式与条款。把现场的模板放到 {where} 之后，"
-        f"以后就会按模板出。".replace("**", ""))
+        f"没找到合同模板（{where}），已按朴素排版生成——这一份不能直接当正式合同用。")
 
 
 # ---------------------------------------------------------------- 模板法
@@ -152,8 +152,7 @@ def _plain_layout(doc, title: str, values: dict, labels: dict) -> None:
     _set_cjk_font(run, "Microsoft YaHei")
 
     warn = doc.add_paragraph()
-    wr = warn.add_run("（本文件由系统按朴素排版生成，非正式合同模板，"
-                      "请核对格式与条款后再使用）")
+    wr = warn.add_run("（本文件由系统按朴素排版生成，非正式合同模板）")
     wr.font.size = Pt(9)
     _set_cjk_font(wr, "Microsoft YaHei")
 

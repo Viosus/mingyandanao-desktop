@@ -46,11 +46,11 @@ NO_FILE_KINDS = {
     "kb_entry": "记录库条目是你自己写的，不属于某一份文件",
     "skill_entry": "AI 的规矩是从对话里记下来的，不属于某一份文件",
     "scan_row": "识别行还在核对中、没有入库，不指向档案里的任何文件",
-    "excel_row": "Excel 行属于正在编辑的这份文件，用页面上方的按钮打开或保存",
+    "excel_row": "Excel 行属于正在编辑的这份文件",
     "remark_template": "话术模板来自多份单据的汇总，不指向某一份文件",
     "price_item": "价目表是全局的，不属于某一份文件",
     "price_rule": "加价规则是全局的，不属于某一份文件",
-    "chat_message": "沟通记录是聊天导入的，不属于档案里的某一份文件；带附件的那条双击可打开附件",
+    "chat_message": "沟通记录是聊天导入的，不属于档案里的某一份文件",
 }
 
 
@@ -180,7 +180,7 @@ def _from_check_finding(conn, row_id: int, row: dict) -> FileRef | None:
         return None
     return FileRef(why_not=(
         f"这条发现是核对多份单据时产生的，没记录具体是哪一份"
-        f"（这一单共有 {n} 份文件）。请在资源页进这一单的文件夹，按文件逐一查看。"))
+        f"（这一单共有 {n} 份文件）。"))
 
 
 def _from_file(conn, row_id: int, row: dict) -> FileRef | None:

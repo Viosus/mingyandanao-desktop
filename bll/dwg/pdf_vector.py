@@ -372,8 +372,8 @@ def pdf_to_dxf(pdf_path: str | Path, out_path: str | Path, *, page_no: int = 1,
     if mm_per_pt:
         said += f"；已按 1 点 = {mm_per_pt:.6g} mm 缩放，图纸单位是毫米。"
     else:
-        said += ("；图上没有定比例，DXF 里 1 个图形单位 = 1 个 PDF 点，"
-                 "请在 CAD 里按一段已知尺寸缩放到位。")
+        # 2026-09-28 铁律 12：说清没定比例、单位是什么，不接「请在 CAD 里按一段已知尺寸缩放到位」
+        said += "；图上没有定比例，DXF 里 1 个图形单位 = 1 个 PDF 点。"
     if n_cid:
         said += f"　另有 {n_cid} 条文字的字体没带编码表，抽出来是乱码，没有写进图。"
     if page.rotation:

@@ -150,7 +150,7 @@ def test_blank_page_and_missing_file_say_so(tmp_path):
 
 
 def test_missing_opencv_is_reported_not_raised(monkeypatch, tmp_path):
-    """没装 OpenCV：如实说、指向打底出口，不崩（铁律 6）。"""
+    """没装 OpenCV：如实说、不崩（铁律 6）；2026-09-28 铁律 12 起不再指向打底出口。"""
     import builtins
 
     real_import = builtins.__import__
@@ -164,7 +164,8 @@ def test_missing_opencv_is_reported_not_raised(monkeypatch, tmp_path):
     src = tmp_path / "草图.jpg"
     src.write_bytes(b"\xff\xd8\xff")
     path, said, _ = sv.sketch_to_dxf(src, tmp_path / "out.dxf")
-    assert path == "" and "OpenCV" in said and "原图转描图底" in said
+    assert path == "" and "OpenCV" in said and "自动描线用不了" in said
+    assert "原图转描图底" not in said and "可以" not in said
 
 
 # ---------------------------------------------------------------- 底图尺寸不许编（2026-09-13 审计）

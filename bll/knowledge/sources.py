@@ -119,7 +119,7 @@ def load_db(conn, owner: str, *, cfg: dict | None = None) -> tuple[list[Page], s
     age = snapshot.age_minutes(taken)
     why = ""
     if age is not None and age > stale_h * 60:
-        why = f"公司知识用的是本机 {taken} 的快照（已 {age / 60:.0f} 小时没刷），登录或打开知识库页会刷新。"
+        why = f"公司知识用的是本机 {taken} 的快照（已 {age / 60:.0f} 小时没刷）。"
     return pages, why, "snapshot"
 
 

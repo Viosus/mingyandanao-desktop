@@ -28,7 +28,11 @@
 
 诉讼法院是唯一有缺省的一格：它嵌在合同备注的一句话中间（「协商不成，可向…起诉」），
 空着这句话就断了。缺省写「供方所在地人民法院」——对哪一家都成立，不编一个具体的法院，
-并且在提示里说一句。
+并且在结果里说一句。
+
+2026-09-28 铁律 12（界面上不写提示）：`Filled.note()` 只说缺了哪几格、诉讼法院用的是缺省、
+去服务器取没取到；原先每句后面都接一段「用公司账号的机器到设置页「账号与权限」点「刷新配置」
+取回……」（`HOW_TO_GET`），删了。
 """
 
 from __future__ import annotations
@@ -60,10 +64,6 @@ _FALLBACK = {"word_bank_name": "bank_name", "word_bank_account": "bank_account"}
 COURT_DEFAULT = "供方所在地人民法院"
 #: 合同话术的键（与 formats.yaml 老位置同名）
 WORDING_KEYS = ("price_note", "tail", "drop_when_ship", "insulated_lead_days", "insulated_marks")
-#: 缺了怎么补（一句话，所有提示都用它，指路一致）
-HOW_TO_GET = ("本厂资料按公司下发：用公司账号的机器到设置页「账号与权限」点「刷新配置」取回；"
-              "没用公司账号的机器照安装目录 config 里的 company.example.yaml 填一份 company.yaml，"
-              "放进数据盘的 config 目录。")
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*(company_[a-z_]+)\s*\}\}")
 
@@ -165,8 +165,9 @@ class Filled:
             parts.append(f"本厂资料没配诉讼法院，合同备注里写的是「{COURT_DEFAULT}」")
         if not parts:
             return ""
-        fetched = fetch_said()
-        return "；".join(parts) + "。" + (fetched + " " if fetched else "") + HOW_TO_GET
+        # 2026-09-28 铁律 12：只说缺了哪几格、去服务器取没取到（结果与原因），原先接在后面的
+        # 「到设置页「账号与权限」点「刷新配置」取回…」那句怎么补（HOW_TO_GET）删了
+        return "；".join(parts) + "。" + fetch_said()
 
 
 def _value_for(key: str, prof: dict, filled: Filled | None) -> str:

@@ -77,7 +77,7 @@ class FormFlowMixin:
         where = (f"已在{self._FORM_WHERE}里打开「{spec.title}」表单，"
                  "点表单上的「从文件读出来的信息」可以核对文件里读到的每一项。")
         if picked_newest:
-            where += " 没有指定哪一单，按最新录入的那一单预填，不对的话先在资源里点中那一单再开。"
+            where += " 没有指定哪一单，按最新录入的那一单预填，不对的话先在资源里双击进那一单的文件夹再开。"
         blank = spec.missing_required()
         if blank:
             return (where + f" 其中 {len(blank)} 项必填还带不出来"

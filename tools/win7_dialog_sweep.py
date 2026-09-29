@@ -406,7 +406,7 @@ def main() -> int:
     cases.append(("对话页 解析入库挂哪一单", _parse_target_dialog))
 
     # 确认小窗（2026-09-24 起替掉三处 QMessageBox：表格删除、资源页删除类、退出；P5 又换了知识库与
-    # 词典那三处，2026-09-26 换了对话页删对话；还没换的只剩一处——Excel 页不保存就走，
+    # 词典那三处，2026-09-26 换了对话页删对话，Excel 页不保存就走那一问也换了——全仓已没有 QMessageBox，
     # 见 ui/widgets/confirm_dialog.py 文件头）。
     # 它是 QDialog，这一关**真 exec 得到**——以前那三处在这里要么早退空跑、要么根本没登记。
     def _confirm_danger():
@@ -424,6 +424,19 @@ def main() -> int:
         cases.append(("对话页 删除对话（确认框）",
                       lambda: chat._delete_confirm("示例对话", 3).exec()))     # noqa: SLF001
     cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
+
+    # Excel 页 有未保存改动时换表 / 换文件（2026-09-28 从 QMessageBox 换成 ConfirmDialog）：
+    # 造一处假改动让它真问一声；关掉窗按「取消」算，什么都不丢。问完把假改动清掉
+    excel = pages.get("excel")
+    if excel is not None and hasattr(excel, "_confirm_discard"):
+        def _excel_discard(p=excel):
+            saved = (p._dirty, p._exec_dialogs)                            # noqa: SLF001
+            p._dirty, p._exec_dialogs = {(1, 1): "示例"}, True              # noqa: SLF001
+            try:
+                return p._confirm_discard()                                # noqa: SLF001
+            finally:
+                p._dirty, p._exec_dialogs = saved                          # noqa: SLF001
+        cases.append(("Excel 页 丢改动确认", _excel_discard))
     # 自绘标题栏的关闭键（2026-09-28 真无边框）：有草稿时点它 = ×，弹同一扇确认框。见 `caption_close_case`
     cases.append(caption_close_case(window))
 

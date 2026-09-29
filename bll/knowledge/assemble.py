@@ -202,8 +202,7 @@ def assemble(ctx: Context, *, conn=None, cfg: dict | None = None,
     if out.omitted:
         titles = [p.title for _k, p, _w in picked if p.id in set(out.omitted)]
         shown = "、".join(titles[:5]) + ("…" if len(titles) > 5 else "")
-        notes.append(f"为省篇幅略去 {len(out.omitted)} 页公司知识：{shown}"
-                     f"（上限在 config/knowledge.yaml 的 budget_chars.{ctx.feature}）")
+        notes.append(f"为省篇幅略去 {len(out.omitted)} 页公司知识：{shown}")
     for key in ("db", "shipped"):
         if out.sources_status.get(key):
             notes.append(out.sources_status[key])

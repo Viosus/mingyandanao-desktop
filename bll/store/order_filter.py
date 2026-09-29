@@ -116,7 +116,7 @@ def build_task_sheet_where(
         if not v:
             continue
         if not _DATE_RE.match(v):
-            raise ValueError("制单日期格式不对，请用 YYYY-MM-DD。")
+            raise ValueError("制单日期格式不对，不是 YYYY-MM-DD。")
         conds.append(f"{column} {op} ?")
         params.append(v)
 
@@ -244,7 +244,7 @@ def resolve_filters(conn: sqlite3.Connection, **raw) -> LedgerFilter:
     for key, zh in (("date_from", "制单日期从"), ("date_to", "制单日期到")):
         v = _clean(raw.get(key, ""))
         if v and not _DATE_RE.match(v):
-            raise ValueError("制单日期格式不对，请用 YYYY-MM-DD。")
+            raise ValueError("制单日期格式不对，不是 YYYY-MM-DD。")
 
     customer = _clean(raw.get("customer", ""))
     names: tuple[str, ...] = ()

@@ -2699,8 +2699,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             if ctx.get("order_id") is None:
                 # 回给 AI 的这句带指路（模型要据此告诉人怎么锁定）；提示条上只写结果
                 said = ("已打开「整理」页，但还不知道是哪一单："
-                        "回资源页点中那一行或那张卡片（或在检索栏「合同号」里填完整合同号），"
-                        "进它的文件夹再点「导出订单/合同」。")
+                        "回资源页双击进那一单的文件夹（或在检索栏「合同号」里填完整合同号），"
+                        "再点「导出订单/合同」。")
                 self._hint.setText("还没有锁定合同号。")
                 return said
             if self._exec_dialogs:

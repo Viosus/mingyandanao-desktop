@@ -93,7 +93,9 @@ def test_filling_a_sheet_replaces_only_company_cells_and_reports_gaps():
     assert ws["A4"].value == "税号：91XXXX"
     assert filled.missing == ["账号"] and filled.court_default
     said = filled.note()
-    assert "本厂资料里没有账号" in said and "供方所在地人民法院" in said and "刷新配置" in said
+    assert "本厂资料里没有账号" in said and "供方所在地人民法院" in said
+    # 2026-09-28 铁律 12：只说缺了什么（结果与原因），不再接「到设置页…点「刷新配置」取回」
+    assert "刷新配置" not in said and "设置页" not in said
     assert company.Filled().note() == "", "什么都不缺就一个字都不说"
 
 

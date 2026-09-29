@@ -59,5 +59,5 @@ def digest_texts(doc, *, cfg: dict | None = None) -> tuple[str, str]:
 
     digest = sanitize_reply(result.content or "").strip()
     if not digest:
-        return "", "模型没有返回整理结果，请重试。"
+        return "", "模型没有返回整理结果。"
     return digest, note

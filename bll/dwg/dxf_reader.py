@@ -73,7 +73,9 @@ LABELED_DRAWING_NO_RE = re.compile(
 # DIMENSION 的 dxf.text 取这些值时代表"没有覆盖文本"
 _DIM_NO_OVERRIDE = frozenset({"", "<>", " "})
 
-_DWG_NEEDS_CONVERT = "DWG 需先转 DXF（见设置页 CAD 通道），本次未读取图内文字"
+#: 2026-09-28 铁律 12：只说原因，括号里的「见设置页 CAD 通道」指路删了；「需先转 DXF」这几个字
+#: `service.open_drawing` 转成功后按它把这条降级说明滤掉，别改
+_DWG_NEEDS_CONVERT = "DWG 需先转 DXF，本次未读取图内文字"
 
 
 def read_dxf(path: str | Path, *, doc=None) -> DrawingDoc:
@@ -369,8 +371,8 @@ def _assert_readable_dxf(p: Path) -> None:
             head = f.read(512)
     except OSError as exc:
         log.exception("读图纸文件失败：%s", p)
-        raise ValueError("这个图纸文件打不开，请确认文件没被占用或损坏") from exc
+        raise ValueError("这个图纸文件打不开（可能被占用或已损坏）") from exc
     if head.startswith(b"AC10"):
-        raise ValueError("这是 DWG 图纸，不能直接当 DXF 读；请先转成 DXF（见设置页 CAD 通道）")
+        raise ValueError("这是 DWG 图纸，不能直接当 DXF 读。")
     if not head.strip():
         raise ValueError("这个文件是空的，不是有效的 DXF 图纸")

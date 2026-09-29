@@ -132,16 +132,16 @@ def test_too_large_is_refused_before_any_request_using_the_configured_limit(tmp_
     fake = FakeClient(max_bytes=2000)
     with pytest.raises(BrainError) as ei:
         upload.import_recording(fake, wav)
-    assert ei.value.message == "这个录音文件有 3 KB，超过单次上传上限 2 KB，请先裁剪或压缩。"
+    assert ei.value.message == "这个录音文件有 3 KB，超过单次上传上限 2 KB。"
     assert fake.calls == []
 
 
 def test_too_large_message_uses_decimal_sizes_and_never_says_equal_numbers() -> None:
     assert upload.too_large_msg(250_000_000, 200_000_000) == \
-        "这个录音文件有 250 MB，超过单次上传上限 200 MB，请先裁剪或压缩。"
+        "这个录音文件有 250 MB，超过单次上传上限 200 MB。"
     # 只超了一点、按 MB 写出来一模一样：改写字节数，不说「有 200 MB，超过上限 200 MB」
     assert upload.too_large_msg(200_000_001, 200_000_000) == \
-        "这个录音文件有 200000001 字节，超过单次上传上限 200000000 字节，请先裁剪或压缩。"
+        "这个录音文件有 200000001 字节，超过单次上传上限 200000000 字节。"
 
 
 def test_a_file_the_server_would_accept_passes_whatever_its_suffix(tmp_path) -> None:

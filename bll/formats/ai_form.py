@@ -660,8 +660,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
             out.flags.append(said_first)
             transcribed = True
     if not content.text.strip() and content.raw_pdf is None:
-        out.note = ("这份文件没有可读的文字，视觉模型也没从图上抄出字来"
-                    "——换一张更清楚的照片，或者先用「提取文字」看看抄不抄得出来。")
+        # 2026-09-28 铁律 12：只说结果，「换一张更清楚的照片，或者先用「提取文字」…」删了
+        out.note = "这份文件没有可读的文字，视觉模型也没从图上抄出字来。"
         return out
 
     from bll.formats.drawing_brief import prepare_mixed
@@ -728,7 +728,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 「自提」被打了勾，图上一个字都没提过）。正式合同上印错运输责任比空着严重得多——
         # 规则 > AI（铁律 1）：不采信，两个框都空着，签之前人手工勾。
         obj["delivery_mode"] = None
-        out.flags.append("提货方式图纸上不会写，模型给的那一个没有依据、不采信——合同上两个框都空着，签之前手工勾一个")
+        out.flags.append("提货方式图纸上不会写，模型给的那一个没有依据、不采信——合同上两个框都空着")
     # **落地前逐格核对**（2026-09-23 用户「规则太多，qwen3.8 忘记规则」查出来的真问题）：
     # 这条出签章单据的路此前一道确定性校验都没有——`check_numbers` 的调用方在
     # ai_convert / custom_form / drawing_brief 都有，唯独这里零命中，而唯一的算术闸门
@@ -828,9 +828,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         # return，于是抬头、合同号、加工要求这些**模型已经抄回来的东西一并作废**，
         # 人手里什么都没有。空着的格子仍然空着——这里一个数都不补（铁律 3 禁的是编数，
         # 不是少填）。
+        # 2026-09-28 铁律 12：只说结果与原因，「要一张通用的表，把「导出格式」改成…再转一次」删了
         out.flags.append("没从原文里读出逐片明细，这份单据的表体是空的"
-                         "（可能它本来就不是一份带明细的单据）。要一张通用的表，"
-                         "把「导出格式」改成「不指定」再转一次。")
+                         "（可能它本来就不是一份带明细的单据）。")
 
     mode = _delivery_mode(_s(obj.get("delivery_mode")))
     data: dict = {
@@ -883,8 +883,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     elif needs_pickup:
         # **这份单据上真有那两个框才说**：对账单上压根没有提货方式，照说一句
         # 「两个框都空着」是对着一份没有那两个框的单据说瞎话（铁律 6）
+        # 铁律 12：只说结果（两个框都空着）与原因，「签之前手工勾一个」删了
         out.flags.append("提货方式认不出来（原文写的不是「代办运输」也不是「自提」），"
-                         "合同上两个框都空着——签之前手工勾一个")
+                         "合同上两个框都空着")
 
     out.data, out.values, out.ok = data, values, True
     texts = [t for t in (obj.get("texts") or []) if isinstance(t, dict) and t.get("body")]
@@ -926,7 +927,7 @@ def _totals_from_contract(out: FormResult, data: dict, items: list, facts) -> No
             and abs(stated_area - got_area) > _AREA_TOL_M2:
         out.flags.append(f"料单逐片面积加起来是 {_fmt(round(got_area, 4))}，合同上写的合计面积是 "
                          f"{_fmt(stated_area)}，差 {_fmt(round(abs(got_area - stated_area), 4))} ㎡"
-                         "——单据上印的是合同原件那个数；请对着原件看明细有没有漏行或多行")
+                         "（明细可能漏行或多行）——单据上印的是合同原件那个数")
     data["total_area"] = (stated_area if stated_area is not None
                           else (round(got_area, 4) if got_area is not None else None))
     total = money["total_amount"]
@@ -941,7 +942,7 @@ def _totals_from_contract(out: FormResult, data: dict, items: list, facts) -> No
         if stated is not None and abs(float(stated) - balance) > 0.005:
             out.flags.append(f"应结算货款对不上：合同原件写的是 {_fmt(stated)}，合计 {_fmt(total)} "
                              f"减去定金 {_fmt(deposit)} 是 {_fmt(balance)}"
-                             "——单据上写的是算出来的那个，请对着原件确认")
+                             "——单据上写的是算出来的那个")
         data["deposit"], data["balance"] = float(deposit), balance
     n_extra = len(facts.extras)
     out.flags.append(f"合计金额与预付定金取自合同原件「{facts.contract_file}」："
@@ -981,7 +982,7 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list) -
             data[key] = None
             out.flags.append(f"合计{zh}对不上：原文写的是 {_fmt(said)}，"
                              f"逐行加出来是 {_fmt(got)}"
-                             "——两个都没采用，请对着原件确认")
+                             "——两个都没采用")
         else:
             data[key] = round(got, 4) if key != "total_qty" else int(round(got))
 
@@ -1011,7 +1012,7 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list) -
     if balance is not None and abs(balance - got) > max(0.01, abs(balance) * 0.001):
         out.flags.append(f"应结算货款对不上：原文写的是 {_fmt(balance)}，"
                          f"合计 {_fmt(total)} 减去定金 {_fmt(deposit)} 是 {_fmt(got)}"
-                         "——单据上写的是算出来的那个，请对着原件确认")
+                         "——单据上写的是算出来的那个")
     data["deposit"], data["balance"] = deposit, got
 
 
@@ -1116,5 +1117,5 @@ def _ask(prompt: str, *, cfg: dict | None, progress,
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
         print(f"[ai_form] 模型输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)
-        return {}, "模型这次没有按格式回答，请再试一次。"
+        return {}, "模型这次没有按格式回答。"          # 铁律 12：不接「请再试一次」
     return obj, ""

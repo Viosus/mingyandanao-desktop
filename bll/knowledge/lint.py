@@ -29,15 +29,14 @@ def lint_pages(pages: list[Page], *, cfg: dict | None = None) -> list[LintNote]:
         if _REF_RE.search(body):
             got = _REF_RE.search(body).group(0)
             notes.append(LintNote(where, (
-                f"写着「{got}」，可是知识页没有序号，模型找不到你指的那一条"
-                "——把那条的内容直接写进来")))
+                f"写着「{got}」，可是知识页没有序号，模型找不到你指的那一条")))
         formatish = page.feature in ("format", "any")
         if formatish and not any(w in body for w in _SAFE_WORDS):
             for words, who in taken_now:
                 hit = next((w for w in words if w in body), "")
                 if hit:
                     notes.append(LintNote(where, (
-                        f"提到了「{hit}」，而这一格由程序算，写在这里不会生效：{who}。确认一下是不是你要的")))
+                        f"提到了「{hit}」，而这一格由程序算，写在这里不会生效：{who}")))
                     break
         if formatish:
             money = _MONEY_RE.search(page.body)
@@ -50,7 +49,7 @@ def lint_pages(pages: list[Page], *, cfg: dict | None = None) -> list[LintNote]:
             if budget and page.chars > budget and int(page.priority or 0) < 3:
                 notes.append(LintNote(where, (
                     f"这一页 {page.chars} 字，比{FEATURE_ZH.get(page.feature, page.feature)}的预算"
-                    f" {budget} 字还长，除了改成「必带」否则永远装不下——拆短一点")))
+                    f" {budget} 字还长，不是「必带」就永远装不下")))
     return notes
 
 
@@ -61,4 +60,4 @@ def say(notes: list[LintNote], limit: int = 3) -> str:
     head = f"　要注意的：有 {len(notes)} 处可能不生效或指不明白——"
     shown = "；".join(f"{n.where}：{n.what}" for n in notes[:limit])
     more = f"；另有 {len(notes) - limit} 处" if len(notes) > limit else ""
-    return head + shown + more + "。这只是提醒，照样可以保存。"
+    return head + shown + more + "。"          # 2026-09-28 铁律 12：同 rules_lint.say，不接「照样可以保存」

@@ -137,7 +137,7 @@ class ReplayResult:
         if self.failed:
             parts.append(f"失败 {self.failed} 条（仍在队列里，下次联网再试）")
         if self.given_up:
-            parts.append(f"另有 {self.given_up} 条重试过多需人工处理（仍留在队列，请到同步页看原因）")
+            parts.append(f"另有 {self.given_up} 条重试过多需人工处理（仍留在队列）")
         if not parts:
             return "没有要补记的操作。"
         return "，".join(parts) + "。"
@@ -205,9 +205,9 @@ def _op_label(op: PendingOp) -> str:
 def _human_error(exc: BaseException) -> str:
     """异常 → 中文人话（铁律 6：类名/堆栈只进日志）。"""
     if isinstance(exc, (ConnectionError, TimeoutError)):
-        return "连不上服务端，请检查网络后重试"
+        return "连不上服务端"
     if isinstance(exc, OSError):
-        return "网络不通或磁盘不可用，请稍后重试"
+        return "网络不通或磁盘不可用"
     text = str(exc).strip()
     return _truncate(text, _ERROR_MAX_CHARS) if text else "未知原因（详情见日志）"
 
@@ -321,7 +321,7 @@ def replay(conn: sqlite3.Connection, sender: Callable[[PendingOp], None], *,
             given_up += 1
             reason = f"（上次原因：{op.last_error}）" if op.last_error else ""
             errors.append(
-                f"{_op_label(op)}：已重试 {op.retry_count} 次仍不成功，暂停重试，请人工处理{reason}"
+                f"{_op_label(op)}：已重试 {op.retry_count} 次仍不成功，暂停重试{reason}"
             )
             continue
         try:
@@ -446,5 +446,5 @@ def local_apply(conn: sqlite3.Connection, op_type: str, payload: dict) -> str:
     """
     handler = _LOCAL_APPLIERS.get(op_type)
     if handler is None:
-        return f"不支持离线执行的操作类型「{op_type}」：本机无法先行落地，请联网后重试"
+        return f"不支持离线执行的操作类型「{op_type}」：本机无法先行落地"
     return handler(conn, dict(payload or {}))

@@ -336,8 +336,9 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
     if amount_missing:
         missing.append(f"{amount_missing} 行的金额（缺单价或面积）")
     if n_lists > 1:
+        # 2026-09-28 铁律 12：只说做了什么、会有什么后果，「请先删掉重复的那份再导」删了
         missing.append(f"提示：这个合同号名下有 {n_lists} 份料单，明细已按导入顺序合并、合计一起算；"
-                       "若其中有同一份料单的不同格式，请先删掉重复的那份再导")
+                       "若其中有同一份料单的不同格式，明细会重复")
 
     products = []
     for ln in lines:
@@ -381,9 +382,9 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
         stated_area = contract_totals.get("total_area")
         if items and stated_area is not None and total_area is not None \
                 and abs(float(total_area) - float(stated_area)) > _AREA_TOL_M2:
+            # 铁律 12：「请核对料单有没有漏行或多行」改成原因（料单可能漏行或多行）
             missing.append(f"提示：料单逐片面积加起来是 {float(total_area):.4f}，合同原件写的合计面积是 "
-                           f"{float(stated_area):.4f}，对不上——文书上印的是合同原件那个数，"
-                           "请核对料单有没有漏行或多行")
+                           f"{float(stated_area):.4f}，对不上（料单可能漏行或多行）——文书上印的是合同原件那个数")
         if stated_area is not None or not items:
             total_area = stated_area
         total_amount = contract_totals.get("total_amount")

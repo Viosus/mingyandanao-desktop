@@ -399,6 +399,15 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/dwg/pdf_scale.py", "bll/dwg/service.py", "bll/dwg/to_pdf.py", "bll/formats/rules_lint.py",
     "bll/formats/rules_store.py", "bll/knowledge/store.py", "bll/store/blobs.py", "bll/store/db.py",
     "bll/store/dbapi.py", "bll/store/order_ops.py", "bll/store/oss.py",
+    # 第五波（2026-09-28 收尾）
+    "bll/ai/stream.py", "bll/brain/client.py", "bll/brain/present.py", "bll/brain/session.py",
+    "bll/brain/upload.py", "bll/company.py", "bll/dwg/dxf_reader.py", "bll/dwg/pdf_classify.py",
+    "bll/dwg/pdf_vector.py", "bll/dwg/raster_underlay.py", "bll/dwg/sketch_vector.py",
+    "bll/dwg/text_digest.py", "bll/exports_contract.py", "bll/exports_docx.py", "bll/exports_order.py",
+    "bll/formats/ai_convert.py", "bll/formats/ai_form.py", "bll/formats/content.py",
+    "bll/formats/pdf_cn.py", "bll/formats/to_order.py", "bll/knowledge/assemble.py",
+    "bll/knowledge/lint.py", "bll/knowledge/sources.py", "bll/parsers/sheet_scan.py",
+    "bll/search/quick.py", "bll/store/links.py", "bll/store/order_filter.py", "bll/store/sync.py",
 )
 
 

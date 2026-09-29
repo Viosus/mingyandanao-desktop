@@ -29,8 +29,9 @@ from typing import Tuple
 
 from bll.brain.errors import NO_SESSION_MSG, NO_SESSION_TOKEN_MSG, STANDALONE_MSG
 
-#: 读不出本机登录状态时的那句话（取身份这一步自己出错了——凭证文件坏、配置坏）
-READ_FAILED_MSG = "读不出这台机器的登录状态，请到设置页「账号与权限」重新登录一次。"
+#: 读不出本机登录状态时的那句话（取身份这一步自己出错了——凭证文件坏、配置坏）。
+#: 2026-09-28 铁律 12：只说原因，「请到设置页「账号与权限」重新登录一次」那半句下一步删了
+READ_FAILED_MSG = "读不出这台机器的登录状态。"
 
 
 def _log(msg: str) -> None:

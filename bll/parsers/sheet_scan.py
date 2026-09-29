@@ -77,8 +77,8 @@ def read_sheet_table(path: str | Path) -> ScanTable:
         import sys
 
         print(f"[sheet_scan] 读不了 {p}: {exc!r}", file=sys.stderr, flush=True)
-        table.note = ("这份 Excel 打不开或读不了（文件损坏、加了密，或者不是 Excel 格式），"
-                      "请用 Excel 另存一份再试。")
+        # 2026-09-28 铁律 12：只说原因，「请用 Excel 另存一份再试」删了
+        table.note = "这份 Excel 打不开或读不了（文件损坏、加了密，或者不是 Excel 格式）。"
         return table
 
     sheets = [s for s in ml.sheets if s.lines]

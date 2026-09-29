@@ -149,8 +149,9 @@ def check_numbers(rows: list[list[str]], source_text: str) -> list[str]:
                 if n and n not in src and not num_in_text(n, source_text):
                     bad.append(m)
         if bad:
+            # 2026-09-28 铁律 12：只说结果与原因，「请对着原件核」那半句删了
             out.append(f"第 {i} 行的数字 {' / '.join(sorted(set(bad)))} 在原文里找不到，"
-                       "可能是模型算出来或编出来的，请对着原件核")
+                       "可能是模型算出来或编出来的")
     return out
 
 
@@ -178,7 +179,7 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         if content.has_visual_pages:
             out.needs_review = True
             out.flags.append("有几页没有文字层，那几页的内容不在这份文字里——"
-                             "它们只能靠视觉模型认，要的话把那几页单独放进来")
+                             "它们只能靠视觉模型认")      # 铁律 12：不接「要的话把那几页单独放进来」
         return out
     if content.text.strip() and content.images:
         # 两半都要：文件里本来就有的电子文字 + 图上抄下来的字，接起来一并交出去
@@ -507,7 +508,7 @@ def to_document(content: Content, *, cfg: dict | None = None,
         if heads and rows:
             out.tables.append((_s(raw.get("title")) or "表格", heads, rows))
     if not (out.fields or out.tables or out.texts):
-        out.note = "模型没从这份文件里读出内容（原文可能是空的；或者模型这次没答好，可以再试一次）。"
+        out.note = "模型没从这份文件里读出内容（原文可能是空的；或者模型这次没答好）。"
         return out
 
     out.ok, out.method, out.needs_review = True, method, True
@@ -521,7 +522,7 @@ def to_document(content: Content, *, cfg: dict | None = None,
             bad.extend(check_numbers(rows, content.text))
         out.flags.extend(bad)
         bits.append(_recheck_said(bad, [r for _t, _h, rs in out.tables for r in rs]))
-        bits.append("回查只查了数字在不在原文里，没查它落在哪一列哪一行，行列对不对要人看一眼")
+        bits.append("回查只查了数字在不在原文里，没查它落在哪一列哪一行")
     else:
         bits.append("没有原文可回查，每一格都要人对着原件核")
     said = _s(obj.get("note"))
@@ -643,11 +644,12 @@ def to_table(content: Content, *, cfg: dict | None = None,
         elif moved:
             order = matched
             said_lost = (f"，这几列没对上、留空了：{'、'.join(lost)}" if lost else "")
+            # 铁律 12：只说做了什么，「请逐列核对」「逐列核对一眼」删了
             out.flags.append(f"模型回的表头与《{layout.title}》的列序对不上，"
-                             f"已经按列名把每一格挪到对应的列上{said_lost}——请逐列核对")
+                             f"已经按列名把每一格挪到对应的列上{said_lost}")
         else:
             out.flags.append(f"模型回的表头与《{layout.title}》的不一样，已经按版式那一份摆正"
-                             "（认得出的列都还在原来的位置，值按原序对位）——逐列核对一眼")
+                             "（认得出的列都还在原来的位置，值按原序对位）")
     for r in raw_rows:
         if isinstance(r, list):
             cells = ["" if c is None else str(c) for c in r]
@@ -659,7 +661,7 @@ def to_table(content: Content, *, cfg: dict | None = None,
             got = {_norm_head(str(k)): ("" if v is None else str(v)) for k, v in r.items()}
             rows.append([got.get(_norm_head(h), "") for h in headers])
     if not headers or not rows:
-        out.note = "模型没整理出表格内容（原文里可能没有表；或者模型这次没答好，可以再试一次）。"
+        out.note = "模型没整理出表格内容（原文里可能没有表；或者模型这次没答好）。"
         return out
     _fit(out, headers, rows, max_rows, max_cols)
     out.method = method
@@ -676,7 +678,7 @@ def to_table(content: Content, *, cfg: dict | None = None,
         bad = check_numbers(out.rows, content.text)
         out.flags.extend(bad)
         bits.append(_recheck_said(bad, out.rows))
-        bits.append("回查只查了数字在不在原文里，没查它落在哪一列哪一行，行列对不对要人看一眼")
+        bits.append("回查只查了数字在不在原文里，没查它落在哪一列哪一行")
     else:
         bits.append("图片没有原文可回查，每一格都要人对着原图核")
     out.note = "。".join(b for b in bits if b)
@@ -689,7 +691,7 @@ def _recheck_said(bad: list[str], rows: list[list[str]]) -> str:
     if bad:
         return f"数字回查：{len(bad)} 行里有原文找不到的数，已经标出来"
     if not any(_NUM_RE.search(str(c)) for row in rows for c in row):
-        return "数字回查：这张表里一个数字都没有，没什么可回查的——它是不是空的，要人看一眼"
+        return "数字回查：这张表里一个数字都没有，没什么可回查的"
     return "数字回查：表里每个数字都在原文里找得到"
 
 
@@ -789,7 +791,7 @@ def _ask_text(prompt: str, *, cfg: dict | None, progress,
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
         print(f"[ai_convert] 模型输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)
-        return None, "模型这次没有按格式回答，请再试一次。"
+        return None, "模型这次没有按格式回答。"          # 铁律 12：不接「请再试一次」
     return obj, ""
 
 
@@ -828,5 +830,5 @@ def _ask_vision(prompt: str, images: list[bytes], *, cfg: dict | None,
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
         print(f"[ai_convert] 视觉输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)
-        return None, "模型这次没有按格式回答，请再试一次。"
+        return None, "模型这次没有按格式回答。"          # 铁律 12：不接「请再试一次」
     return obj, ""

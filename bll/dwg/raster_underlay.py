@@ -76,7 +76,8 @@ def write_underlay_dxf(image_path: str | Path, out_path: str | Path, *,
         doc.saveas(str(out))
     except OSError as exc:
         return "", f"DXF 写不出去:{exc}"
+    # 2026-09-28 铁律 12：只说做成了什么（底图怎么挂、建了哪一层、没有比例尺）；原先接的
+    # 「在 CAD 里打开后照着底图画」「请先量一段已知尺寸把图缩放到位」两句下一步删了
     return str(out), (
-        f"已生成打底 DXF:{out.name}（底图 {img_copy.name} 必须和它放在同一个"
-        "文件夹）。在 CAD 里打开后，在「描线」图层上照着底图画；"
-        "图上没有比例尺，请先量一段已知尺寸把图缩放到位。")
+        f"已生成打底 DXF:{out.name}（底图 {img_copy.name} 在同一个文件夹里，DXF 按文件名引用它；"
+        "另建了一个空的「描线」图层）。图上没有比例尺。")

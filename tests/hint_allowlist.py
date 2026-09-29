@@ -91,6 +91,9 @@ SITES: tuple[Site, ...] = (
     Site("tail-marker", "bll/ai/chat_service.py", "_deny_reason",
          "维护模式专用工具在普通对话里被拦时回给模型的那句（叫模型怎么转告、改用哪个工具）；"
          "同上，第三波 bll-a 核过、有意不动"),
+    Site("tail-marker", "bll/brain/upload.py", "_RETRY_RE",
+         "正则不是话：从服务器转过来的原话（5xx 的中文 detail）末尾摘掉「请稍后重试」那半截，"
+         "摘完才上屏——它恰恰是这条规矩的执行者"),
     Site("tail-marker", "bll/check/rules.py", "RULE_DESCS",
          "规则说明表：rule_desc 2026-09-28 起不上屏（核对页不再摆「这条规则查的是什么」），只有测试读；"
          "「拿错单子先在这里拦住」说的是这条规则拦什么，不是叫人去哪儿"),
@@ -105,7 +108,7 @@ SITES: tuple[Site, ...] = (
     Site("tail-marker", "activity/form_flow.py", "FormFlowMixin.open_form", _AI
          + "（open_form 的返回只回给模型或被丢掉，从不写进标签——G5 2026-09-28 核过）"),
     Site("tail-marker", "activity/orders_activity.py", "OrdersActivity.apply_params", _AI
-         + "（focus=search 那一句；erpf-a1 的文件）"),
+         + "（focus=filter 那一句：首页「筛选」跳过来时返回值被丢弃）"),
 )
 
 
@@ -204,6 +207,8 @@ PLACEHOLDERS: dict[str, str] = {
 
 #: 页面类名 → (空库、一进页时状态行 `_hint` 上那一句, 为什么)。
 #: 决定第 4 条「空状态只说事实（「没有记录」）」：不带引导、不指路，一句事实。
+#: 2026-09-28 主会话拍板的读法：「空状态只说事实」允许这一句写在状态行 `_hint` 上（它就是数据），
+#: 所以「一进页 `_hint` 为空」对这三页不成立、只对其余各页成立；换成别的句子得回来登记。
 IDLE_FACTS: dict[str, tuple[str, str]] = {
     "PricingActivity": ("库里没有订单。", "空状态事实：原先接「先到资源页导入」，已删"),
     "DeliverActivity": ("没有导出记录。", "空状态事实：原先接「上面四枚按钮就是出口」，已删"),

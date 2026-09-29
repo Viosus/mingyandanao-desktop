@@ -262,7 +262,7 @@ def test_read_drawing_on_dwg_can_save_thumbnail(tmp_path: Path) -> None:
     doc = read_drawing(DWG_PNG_SAMPLE, thumbnail_dir=tmp_path)
     assert doc.thumbnail_path
     assert Path(doc.thumbnail_path).is_file()
-    assert doc.warnings == ["DWG 需先转 DXF（见设置页 CAD 通道），本次未读取图内文字"]
+    assert doc.warnings == ["DWG 需先转 DXF，本次未读取图内文字"]      # 铁律 12：不带「见设置页」
 
 
 def test_read_drawing_on_dxf_delegates(tmp_path: Path) -> None:
@@ -311,7 +311,8 @@ def test_read_dxf_on_dwg_raises_chinese_hint() -> None:
     with pytest.raises(ValueError) as exc:
         read_dxf(DWG_PNG_SAMPLE)
     _assert_chinese_message(exc)
-    assert "先转成 DXF" in str(exc.value)
+    assert "不能直接当 DXF 读" in str(exc.value)
+    assert "请" not in str(exc.value) and "设置页" not in str(exc.value)   # 铁律 12：只说原因
 
 
 def test_read_drawing_on_missing_file_raises_chinese(tmp_path: Path) -> None:

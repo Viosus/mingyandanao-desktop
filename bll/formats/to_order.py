@@ -88,19 +88,22 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
     from bll.exports import _write_tables
     from bll.store import stores
 
+    # 2026-09-28 铁律 12：这几句只说结果与原因。原先接的「先到资源页点中那一单…再回来」「请回资源页
+    # 重新选一单」「先逐格核对并勾选」「下一步到核对页跑一遍核对」都是下一步，删了；
+    # 「点中那一单」也早就不是锁定单的办法（当前单 = 双击进去的那个文件夹，或检索栏里的完整合同号）
     if not order_id:
-        return "", "还没有锁定合同号：先到资源页点中那一单（或在检索栏填上合同号、单据号），再回来存为本单料单。"
+        return "", "还没有锁定合同号，没有存。"
     row = conn.execute("SELECT contract_no, customer, project_name FROM orders WHERE id = ?",
                        (int(order_id),)).fetchone()
     if row is None:
-        return "", "这个合同号在库里找不到了，请回资源页重新选一单。"
+        return "", "这个合同号在库里找不到了，没有存。"
     customer = str(row["customer"] or "")
     project = str(row["project_name"] or "")
     order_no = str(row["contract_no"] or "")
 
     ml, skipped = scan_to_material_list(table, source_file=source_path)
     if not ml.sheets:
-        return "", "没有勾选任何行，没什么可存的。先逐格核对并勾选要入库的行。"
+        return "", "没有勾选任何行，没什么可存的。"
     lines = ml.sheets[0].lines
 
     # 2026-09-15 起不落合同号的本机备份目录（用户「本机备份目录去掉」）：产物写进导出目录，
@@ -165,8 +168,8 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
     said = (f"已存为合同号「{order_no or '未提供'}」的料单：{written.name}，共 {len(lines)} 行，"
             f"已入库并上云")
     if skipped:
-        said += f"（另有 {skipped} 行没勾选、没入库——有问题的行核对完才能勾）"
-    said += "。下一步到核对页跑一遍核对。"
+        said += f"（另有 {skipped} 行没勾选、没入库）"
+    said += "。"
     return str(written), said
 
 

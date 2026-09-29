@@ -770,7 +770,7 @@ def test_another_factory_gets_its_own_name_and_account(out_dir, monkeypatch):
 
 def test_without_a_profile_the_factory_cells_stay_blank_and_say_so(out_dir, monkeypatch):
     """没有本厂资料：厂名、户头那几格空着（**不拿任何一家顶上**），诉讼法院写对哪家都成立的那句，
-    并在缺项里说清缺了哪几格、怎么取回来。"""
+    并在缺项里说清缺了哪几格（2026-09-28 铁律 12：只说缺了什么，不再接怎么取回来）。"""
     from bll import company
 
     monkeypatch.setattr(company, "load_company_config", lambda: {})
@@ -783,6 +783,7 @@ def test_without_a_profile_the_factory_cells_stay_blank_and_say_so(out_dir, monk
     assert "可向供方所在地人民法院起诉" in text
     assert "{{" not in text
     said = next(m for m in missing if "本厂资料" in m)
-    assert "厂名" in said and "账号" in said and "刷新配置" in said
+    assert "本厂资料里没有" in said and "厂名" in said and "账号" in said
+    assert "刷新配置" not in said
     assert "供方所在地人民法院" in said
     conn.close()
