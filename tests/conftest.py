@@ -386,9 +386,26 @@ def _restore_theme_state():
     from bll.widgets import theme
 
     mode, scale = theme.current_mode(), theme.font_scale()
+    # 应用级的样式表 / 字体 / 调色板同理（2026-09-28 晚查出）：`test_arrows_and_text_check` 给整个应用
+    # `apply_app_styles` 之后没撤，于是按字母排在它后面的几千条用例全在全局样式下跑、排在前面的不在——
+    # 分屏那 6 条在全套里红、单跑绿，就是这么来的。没变就不动（换样式表要把所有控件重抛光一遍，不白花）
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError:
+        QApplication = None
+    app = QApplication.instance() if QApplication is not None else None
+    saved = (app.styleSheet(), app.font(), app.palette()) if app is not None else None
     yield
     theme.set_mode(mode)
     theme.set_font_scale(scale)
+    if app is not None and saved is not None and QApplication.instance() is app:
+        sheet, font, palette = saved
+        if app.styleSheet() != sheet:
+            app.setStyleSheet(sheet)
+        if app.font() != font:
+            app.setFont(font)
+        if app.palette() != palette:
+            app.setPalette(palette)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -502,3 +519,56 @@ def _never_call_the_real_model(monkeypatch):
 
     monkeypatch.setattr(availability, "llm_available",
                         lambda *a, **k: (False, "测试不联网：模型是演示模式"))
+
+
+
+@pytest.fixture(autouse=True)
+def _drop_windows_this_test_left_behind(_isolate_user_config, _isolate_real_database, _isolate_blob_cache,
+                                        _isolate_convert_log, _isolate_brain_cache, _isolate_export_dirs,
+                                        _isolate_knowledge_files, _isolate_todos_file, _isolate_inbox_cache,
+                                        _never_call_the_real_model):
+    """用例跑完，把**这一条用例**建出来的顶层窗口删掉（2026-09-28 晚，全套卡死查出来的）。
+
+    离屏用例没有事件循环：`deleteLater()` 排队的删除永远不执行，`close()` 又不删（窗口没设
+    `WA_DeleteOnClose`），而主窗口被页面拿着的绑定方法（`navigate_handler = win._go` 这类）和
+    shiboken 的父子关系兜成一个 gc 看不穿的环——于是**每一扇 MainWindow 都活到进程结束**。
+    erpf-cd 的探针：开关 12 次主窗口，12 扇全活着，顶层控件从几个涨到 363（首页换视图时
+    `setParent(None)` 摘下来等删的那张卡片网格与表、二十几个 QFrame……）。全套几百处 `MainWindow()`
+    攒到 8GB，排在后面的分屏用例（量窗口宽度、换字号）在一台机器上红 6 条、在另一台上单核 100% 卡死。
+
+    做法：开头记下已有的顶层窗，收尾把新冒出来的逐个 `deleteLater()`，再把排队的删除送出去
+    （`sendPostedEvents(None, DeferredDelete)`——没有事件循环时只有这一句会真删）。三条讲究：
+    - **不 `close()`**：主窗口的关闭会问「还有草稿，确定退出？」，离屏里一问就卡住；删不走关闭那条路。
+    - **后台线程还在跑的那扇不删**：子线程随窗口一起析构、线程还没停，Qt 当场 abort。先请它停、等 10 秒，
+      还不停就留着这一扇（宁可多占内存，不许把整个进程带崩）。
+    - **排在隔离夹具之后收尾**（参数里点名要了它们）：析构时有控件会存配置（眼睛位置之类），
+      那一刻 `user_config_dir` 等必须还指着沙箱，不然就写进开发机的真数据盘。
+    """
+    try:
+        from PySide6.QtCore import QCoreApplication, QEvent, QThread
+        from PySide6.QtWidgets import QApplication
+    except ImportError:
+        yield
+        return
+    app = QApplication.instance()
+    before = list(app.topLevelWidgets()) if app is not None else []
+    seen = {id(w) for w in before}              # `before` 拿着这些包装，id 在这条用例里不会被复用
+    yield
+    app = QApplication.instance()
+    if app is None:
+        return
+    for widget in list(app.topLevelWidgets()):
+        if id(widget) in seen:
+            continue
+        try:
+            busy = [t for t in widget.findChildren(QThread) if t.isRunning()]
+            for thread in busy:
+                thread.requestInterruption()
+                thread.wait(10000)
+            if any(t.isRunning() for t in busy):
+                continue
+            widget.deleteLater()
+        except RuntimeError:
+            pass                                # 包装还在、C++ 那头已经没了
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    del before

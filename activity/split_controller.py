@@ -328,6 +328,18 @@ class SplitController(QObject):
         """两格并排至少要多宽（两格的下限 + 中间那道分隔条）。"""
         return int(self._stack.minimumWidth() + self.side_pane.minimumWidth() + self.panes.handleWidth())
 
+    def cell_frame(self) -> int:
+        """两格外面那一层 `workCell` 的左右边框加起来多宽。全局样式给它画了 1px 边（base.qss `#workCell`），
+        两格能分的只是框里面那一截：从外面量的地方（窗口下限、`fit_work` 拿到的工作区宽、窗口没显示时估的
+        `room`）都要刨掉它。2026-09-28 查出：不刨的话缩到下限两格各 599——离屏单跑的用例没有全局样式、一直是绿的，
+        排在给整个应用上过样式的用例后面才红（真程序恒有全局样式，红的那一面才是真的）。"""
+        cell = self.panes.parentWidget()
+        if cell is None:
+            return 0
+        cell.ensurePolished()
+        m = cell.contentsMargins()
+        return int(m.left() + m.right())
+
     def room(self) -> int:
         """工作区此刻能给两格多宽。主窗口没显示过（自检、有的用例）时按窗口宽估。"""
         win = self._win
@@ -337,7 +349,7 @@ class SplitController(QObject):
             width = self.panes.width()
             if width > 0:
                 return int(width)
-        total = max(0, win.width() - T.sider_width - int(T.px(_BODY_GAP)))
+        total = max(0, win.width() - T.sider_width - int(T.px(_BODY_GAP)) - self.cell_frame())
         if win.is_chat_open():
             total //= 2
         return int(total)
@@ -586,7 +598,7 @@ class SplitController(QObject):
     def fit_work(self, work) -> None:
         """外壳要把工作区摆成 `work` 宽（`_apply_cells`）：放不下两格就先取消分屏、留下人此刻在用的那一格
         （AI 栏五五分赢，v0.4.1 第 3 条；**不自动恢复**）。工作区要藏起来（`work` 为 None）时不动分屏。"""
-        if self._key and work is not None and int(work) < self.need():
+        if self._key and work is not None and int(work) - self.cell_frame() < self.need():
             self.unsplit("active")
 
     def detach(self, key: str) -> bool:

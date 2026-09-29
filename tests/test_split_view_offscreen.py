@@ -52,7 +52,11 @@ _NOMOD = Qt.KeyboardModifier.NoModifier
 @pytest.fixture
 def win():
     from activity.main_window import MainWindow
+    from ui.styles.loader import apply_app_styles
 
+    # 照真程序那样先给整个应用上样式（conftest 收尾撤掉）：真程序恒有全局样式，而它给 `workCell`
+    # 画了 1px 边——不上样式，量窗口下限的那几条单跑是绿的、真程序里两格却各只有 599（2026-09-28 晚查出）
+    apply_app_styles(QApplication.instance(), sync_config=False)
     w = MainWindow()
     w.resize(1440, 900)
     w.show()
@@ -163,13 +167,17 @@ def _base_min(win) -> int:
 
 
 def _split_min(win) -> int:
-    """分屏开着时的主窗口下限：正好是 `can_put` 放行的那个宽——图标轨 + 两格（`need()`）+ 正文右边那条缝；
-    AI 栏同时开着再加它的下限（320）与它那道分隔条。不比没分屏的下限小。"""
+    """分屏开着时的主窗口下限：正好是 `can_put` 放行的那个宽——图标轨 + 两格（`need()`）+ 两格外面那层框的边
+    + 正文右边那条缝；AI 栏同时开着再加它的下限（320）与它那道分隔条。不比没分屏的下限小。
+    框的边在这里**自己量**（`workCell` 的内容边距，全局样式给它画了 1px 边），不借 `cell_frame()`——
+    借了就是拿被测的那一格去验它自己（2026-09-28 晚：不算这一格，缩到下限两格各 599）。"""
     from bll.widgets.theme import T
 
-    want = T.sider_width + win._split_ctl.need() + T.px(8)            # noqa: SLF001
+    m = win._work_cell.contentsMargins()                              # noqa: SLF001
+    want = T.sider_width + win._split_ctl.need() + m.left() + m.right() + T.px(8)   # noqa: SLF001
     if win.is_chat_open() and win.is_workspace_open():
-        want += 320 + T.px(8)
+        hm = win._chat_holder.contentsMargins()                        # noqa: SLF001 - AI 栏那层框同样自己量
+        want += 320 + hm.left() + hm.right() + T.px(8)
     return max(_base_min(win), want)
 
 
@@ -991,7 +999,10 @@ def test_at_every_font_scale_splitting_never_widens_the_window(scale) -> None:
     from activity.main_window import MainWindow
     from bll.widgets import theme
 
+    from ui.styles.loader import apply_app_styles
+
     theme.set_font_scale(scale)                                        # conftest 跑完会还原
+    apply_app_styles(QApplication.instance(), sync_config=False)       # 照真程序上全局样式（见 `win` 夹具）
     w = MainWindow()
     try:
         w.resize(1440, 900)

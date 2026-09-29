@@ -194,7 +194,15 @@ class DiscardZones(QObject):
 
     @classmethod
     def instance(cls) -> DiscardZones:
+        """进程里那一对；两条带子是无父件的顶层窗，被收掉了（测试收尾清顶层窗、会话收尾）就重建一对
+        （同 `tab_drag.TabDragGhost.instance`）——拿着死掉的 C++ 对象，下一次拖文件一摆带子就抛。"""
         global _INSTANCE
+        if _INSTANCE is not None:
+            try:
+                for zone in _INSTANCE.zones():
+                    zone.isHidden()
+            except RuntimeError:
+                _INSTANCE = None
         if _INSTANCE is None:
             _INSTANCE = cls()
         return _INSTANCE

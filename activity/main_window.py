@@ -625,11 +625,15 @@ class MainWindow(QMainWindow):
         if central is not None:
             m = central.contentsMargins()
             frame = m.left() + m.right()
-        want = T.sider_width + frame + body_gap + ctl.need()
+        want = T.sider_width + frame + body_gap + ctl.cell_frame() + ctl.need()
         if self.is_chat_open() and self.is_workspace_open():
             # AI 栏开着还留着分屏（窗口够宽，`fit_work` 放过了）：再加 AI 栏的下限与它那道分隔条——
-            # 不加的话把窗口缩到下限，两格又被挤到 600 以下
-            want += self._chat.minimumWidth() + self._split.handleWidth()
+            # 不加的话把窗口缩到下限，两格又被挤到 600 以下。AI 栏外面那层 `chatCell` 同 `workCell` 有 1px 边，
+            # 一样要算（2026-09-28 晚：不算就两格各 599）
+            holder = self._chat_holder
+            holder.ensurePolished()
+            hm = holder.contentsMargins()
+            want += self._chat.minimumWidth() + hm.left() + hm.right() + self._split.handleWidth()
         self.setMinimumWidth(max(base, want))
 
     # ------------------------------------------------------------ 分屏（工作区里的 [主格 | 副格]）
