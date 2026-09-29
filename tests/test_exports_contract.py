@@ -311,11 +311,20 @@ def test_the_contract_carries_no_strangers_name_in_its_properties(out_dir):
     """
     import docx
 
+    from bll.exports_docx import templates_dir
+
     conn = db.connect(":memory:")
     oid = _seed(conn)
+    # 随包那份 2026-09-29 已清干净（tools/make_contract_template.scrub_metadata），下面单锁；
+    # 这条要守的是「现场换进来的模板带着人名，出去的文书也要干净」，所以自己造一份带人名的放进数据盘模板目录
+    bundled = docx.Document(str(exports_contract.bundled_templates_dir() / exports_contract.TEMPLATE_NAME))
+    assert not (bundled.core_properties.author or bundled.core_properties.last_modified_by), \
+        "随包的合同模板又带上了人名（模板重新生成过？走 tools/make_contract_template.py，它会清）"
+    bundled.core_properties.author = "某位同事"
+    bundled.core_properties.last_modified_by = "某位同事"
+    bundled.save(str(templates_dir() / exports_contract.TEMPLATE_NAME))
     tpl = docx.Document(str(exports_contract.find_template()))
-    assert (tpl.core_properties.last_modified_by or tpl.core_properties.author), \
-        "模板本身已经没有人名了？那这条用例就失去了它要守的东西，去看模板是不是换过"
+    assert tpl.core_properties.last_modified_by == "某位同事", "现场模板没顶上随包那份，这条用例测不到东西"
 
     path, _missing, _note = exports_contract.render_contract_docx(
         conn, oid, {"customer": "甲公司", "contract_no": "JX260811001"})

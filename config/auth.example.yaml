@@ -20,7 +20,7 @@ enabled: false
 
 # 公司统一账号服务地址（云端 8630，nginx 反代）。登录会 POST 到
 # <base_url>/api/auth/login；设置页「账号」登录一次会从这个地址一并取回
-# auth/db/oss/llm 四份配置（GET <base_url>/erpf-private/<文件>，须带登录 token），
+# auth / db / oss / llm / company / plant 六份配置（GET <base_url>/erpf-private/<文件>，须带登录 token），
 # 之后「刷新配置」用留着的会话重拉（2026-09-12 合一，见 bll/auth/provision.py）。
 # 这里直接填公司服务器的真实地址——地址本身不是密钥（下载页就挂在同一台上），
 # 装好即用不需要现场改。**主机必须在代码级白名单里**（bll/auth/auth_provision.py 的

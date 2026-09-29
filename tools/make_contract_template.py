@@ -207,7 +207,40 @@ def make_template(src: Path, dst: Path) -> dict[str, int]:
     _company_placeholders(doc, note)
     dst.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(dst))
+    scrub_metadata(dst)
     return placed
+
+
+def scrub_metadata(path: Path) -> None:
+    """清掉从原版带过来的个人元数据（2026-09-29 发 0.10.0 前的放行审查出）。
+
+    原版是某位同事在 WPS 里存的，`docProps/core.xml` 的作者 / 最后修改人是他的昵称，
+    `custom.xml` 里有 WPS 的账号编号，`app.xml` 里有公司名——这份模板随安装包发给每一家厂，
+    这些不该跟着走。只动这三份元数据，正文一个字节不碰。"""
+    import zipfile
+
+    path = Path(path)
+    with zipfile.ZipFile(path) as zin:
+        items = [(info, zin.read(info.filename)) for info in zin.infolist()]
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info, data in items:
+            if info.filename == "docProps/core.xml":
+                text = data.decode("utf-8")
+                text = re.sub(r"<dc:creator>.*?</dc:creator>", "<dc:creator></dc:creator>", text, flags=re.S)
+                text = re.sub(r"<cp:lastModifiedBy>.*?</cp:lastModifiedBy>",
+                              "<cp:lastModifiedBy></cp:lastModifiedBy>", text, flags=re.S)
+                data = text.encode("utf-8")
+            elif info.filename == "docProps/app.xml":
+                text = data.decode("utf-8")
+                data = re.sub(r"<Company>.*?</Company>", "<Company></Company>", text, flags=re.S).encode("utf-8")
+            elif info.filename == "docProps/custom.xml":
+                data = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+                        '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"'
+                        ' xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"/>'
+                        ).encode("utf-8")
+            zout.writestr(info, data)
+    tmp.replace(path)
 
 
 def main(argv: list[str]) -> int:
