@@ -2400,6 +2400,7 @@
   （补号失败的单等下次）。老库有重号时 `ensure_schema` **只打日志不抛**，不能让一堆脏数据把所有人
   挡在库外。MySQL 上 `ensure_schema` 不跑，索引要管理员执行 `tools/db_migrate_to_mysql.py --check`
   给出的那一条 DDL；没建也只是少一道兜底，客户端照常连（`verify_schema` 不查索引）。
+  **锦绣前程共库上 2026-09-29 已建**（用户同意，`jx_admin` 建；建前 173 单零重号，若依表清单前后一致）。
   补号要**如实报**（底栏写补了几单、号是什么），号不许自己悄悄冒出来。
   ② 「单号」→「合同号」只改**用户看得见的字符串**，注释与 docstring 里的留档一个字没动
   （旧留档里的「单号」= `orders.contract_no`，`CONVENTIONS.md` 第一行有指路）；
@@ -3210,13 +3211,14 @@
   **公司库那半边**：用锦绣前程的 RDS 管理员账号 `jx_admin`（口令只经环境变量、用完即弃；`erpf_app` 权限一点没加）
   一次性建好四张可选表（knowledge_pages / knowledge_vectors / doc_rules / inbox_facts + 索引 + 逐表 DML），
   若依 140 张表前后清单一致；锦绣前程 7 页公司知识（红章 + 本厂工艺 6 页）导入、公司共享、已确认，开发机数据盘那两份
-  本机文件改名 `.imported-20260929.bak`。`--check` 只剩 9-11 的老遗留 `idx_orders_contract_uniq`（会拦重号，没动，待用户定）。
+  本机文件改名 `.imported-20260929.bak`。`--check` 只剩的 9-11 老遗留 `idx_orders_contract_uniq` 同日由用户同意补上（零重号）。
   **账号服务那半边**（`D:\GlassApp\server`，9-29 17:47 已部署，回退 = 还原 `/opt/glassauth/backup/*-20260929-174654`）：
   先收下 9-18 没提交也没部署的多公司 ①（多对多授权表），再做 ② 第一批 `server/caps.py`——三项 `kb.edit` 维护知识库
   （公司知识、记录库）/ `rules.edit` 维护 AI 规则（AI 规矩、话术库、归一词典）/ `kb.review` 审核确认；存在单独一张
   `account_caps`（不挂在授权行上：分配能力不会顺带开通进公司的门）；随 gls1 令牌下发在 `c`，**`m` 保留**
   （老版本 ERPF 只认它）；`GET /api/auth/caps/members` + `POST /api/auth/caps` 只认 admin、只管这次登录连着的那家、
-  明之言内部号不列不改；`manage_accounts caps` 命令行。**锦绣前程没有自己的 admin 号**（5 个 admin 全是明之言 `mzy*`）。
+  明之言内部号不列不改；`manage_accounts caps` 命令行。锦绣前程原先没有自己的 admin 号（5 个 admin 全是明之言 `mzy*`），
+  **同日用户拍板把张永斐（`czzyf`）从 pro 升成 admin**，由他在 0.10.0 的设置页「维护权限」给同事分配。
   **ERPF 这半边**：判据只在 `bll/auth/caps.py`（单机全有、未登录全无、admin 全有、老令牌非 admin 全无、否则看 `c`）；
   令牌在启动时（后台）与「刷新配置」时用留着的会话换新（`service.refresh_token`，判据与登录逐条相同）——改了权限，
   那人重启或点一下「刷新配置」就生效。**闸门落在 bll 写函数上**，界面与对话同一道：提议（新增为待确认）人人可、没权限
