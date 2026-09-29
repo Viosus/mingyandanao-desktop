@@ -86,16 +86,17 @@ def rank_at_least(membership: str, level: str) -> bool:
 
 
 def sign_gls1(secret: str, username: str, membership: str,
-              server_id: str, expires_at: str) -> str:
+              server_id: str, expires_at: str, caps: list[str] | None = None) -> str:
     """签发 gls1 令牌。
 
     生产环境由云端账号服务签发（本机没有 secret 的签发权责）；这里保留实现
     是为了让测试能造令牌、以及现场排障时手工比对签名，属工具函数。
+    `caps` 给了才写 `c`（2026-09-29，与账号服务 `sign_server_token` 同口径：键序 u/m/s/e/c）。
     """
-    payload = json.dumps(
-        {"u": username, "m": membership, "s": server_id, "e": expires_at},
-        separators=(",", ":"), ensure_ascii=False,
-    )
+    body = {"u": username, "m": membership, "s": server_id, "e": expires_at}
+    if caps is not None:
+        body["c"] = list(caps)
+    payload = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
     b64 = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
     sig = hmac.new(secret.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{_PREFIX}.{b64}.{sig}"
@@ -104,7 +105,9 @@ def sign_gls1(secret: str, username: str, membership: str,
 def verify_gls1(secret: str, token: str, *, now: str | datetime | None = None) -> dict | None:
     """离线验签 gls1 令牌：签名不符或已过期 → None（不抛异常）。
 
-    返回 {username, membership, server_id, expires_at}。
+    返回 {username, membership, server_id, expires_at, caps}。
+    `caps`（2026-09-29，账号服务多公司改造 ②）= 令牌里的 `c`：这个人在这家公司的能力清单；
+    老令牌没有这一格时是 **None**（与「有这一格但是空」分开——判据在 `bll/auth/caps.py`）。
     `now` 可注入（字符串或 datetime），便于测过期分支。
     """
     if not secret or not token:
@@ -123,11 +126,13 @@ def verify_gls1(secret: str, token: str, *, now: str | datetime | None = None) -
         expires_at = str(payload.get("e", ""))
         if expires_at < _as_now_str(now):
             return None
+        caps = payload.get("c")
         return {
             "username": str(payload.get("u", "")),
             "membership": str(payload.get("m", "basic")),
             "server_id": str(payload.get("s", "")),
             "expires_at": expires_at,
+            "caps": tuple(str(c) for c in caps) if isinstance(caps, list) else None,
         }
     except (ValueError, TypeError, KeyError, AttributeError):
         return None

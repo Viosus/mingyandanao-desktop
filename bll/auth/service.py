@@ -199,6 +199,9 @@ class Identity:
     #: 未登录时的**中文原因**（令牌过期 / 配错了公司 / 根本没登录过）。
     #: 有身份时恒为空串。铁律 6：说不出为什么的「未登录」没法让人自己解决。
     why_not: str = ""
+    #: 这个人在这家公司的能力（令牌里的 `c`，2026-09-29 知识库维护权限）；**None = 令牌里没有这一格**
+    #: （账号服务还没升级 / 单机 / 未登录）。判据只在 `bll/auth/caps.py`，别在别处读它。
+    caps: tuple[str, ...] | None = None
 
     @property
     def authenticated(self) -> bool:
@@ -348,12 +351,13 @@ def current_identity(cfg: dict | None = None) -> Identity:
         _LOG.info("本地凭证超出离线沿用时长（cache_ttl_s），需要重新登录")
         return _anonymous("离线太久了，本机的登录已经失效。")
 
-    # 等级取签过名的令牌，不取凭证文件里的自述字段（文件用户可改）
+    # 等级与能力都取签过名的令牌，不取凭证文件里的自述字段（文件用户可改）
     return Identity(
         username=claims["username"],
         membership=claims["membership"],
         via="cloud",
         server_id=got_sid,
+        caps=claims.get("caps"),
     )
 
 
@@ -477,7 +481,7 @@ def save_session(*, username: str, token: str, session_token: str = "",
         },
     )
     return Identity(username=resolved_name, membership=membership, via="cloud",
-                    server_id=got_sid or str(server_id or ""))
+                    server_id=got_sid or str(server_id or ""), caps=claims.get("caps"))
 
 
 def _rejection_detail(resp) -> str:
@@ -592,4 +596,74 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
         },
     )
     return Identity(username=resolved_name, membership=membership, via="cloud",
-                    server_id=got_sid)
+                    server_id=got_sid, caps=claims.get("caps"))
+
+
+_PROFILE_PATH = "/api/auth/profile"
+
+
+def refresh_token(cfg: dict | None = None, *, transport: httpx.BaseTransport | None = None,
+                  timeout_s: float = 8.0) -> tuple[bool, str]:
+    """用留着的会话向账号服务换一张新的 gls1 令牌（2026-09-29，知识库维护权限按人按公司分发）。
+
+    为什么要有它：令牌只在登录时拿一次，而能力（`c`）是管理员随时会改的——不换令牌，改了权限的人
+    得重新输一遍密码才生效。账号服务的 `/api/auth/profile` 每次都按**现在**的授权签一张新的
+    （授权撤了立刻拿不到），所以启动时（后台）与「刷新配置」时各换一次就够。
+
+    判据与登录**逐条相同**（同 `save_session` 那条口径：两条路不能一条严一条松）：新令牌本机验签过、
+    公司对得上才落盘；否则一个字不动、旧令牌照用。成功时顺手记下这一刻（`saved_at`）——这就是一次回连。
+    返回 (换成了没有, 没换成时的一句人话)。单机 / 没登录过 / 没留会话 = 不去敲服务器。
+    """
+    conf = _cfg(cfg)
+    if not _is_enabled(conf):
+        return False, ""
+    path = credential_path(conf)
+    cred = _read_credential(path)
+    session = str(cred.get("session_token") or "")
+    if not session:
+        return False, "这台机器没有留着登录会话。"
+    base = str(conf.get("base_url") or "").strip().rstrip("/")
+    try:
+        from bll.auth.auth_provision import base_url_allowed
+
+        allowed = bool(base) and not base.startswith("TODO") and base_url_allowed(base)
+    except Exception:  # noqa: BLE001 - 判不了就不送会话出去
+        allowed = False
+    if not allowed:
+        return False, "本机配置的账号服务地址不能用。"
+    try:
+        with httpx.Client(trust_env=False, timeout=timeout_s, transport=transport) as client:
+            resp = client.get(base + _PROFILE_PATH, headers={"X-Token": session})
+    except httpx.HTTPError as exc:
+        _LOG.info("换令牌时连不上账号服务：%r", exc)
+        return False, "连不上账号服务。"
+    if resp.status_code in (401, 403):
+        return False, "公司账号的登录已经过期了。"
+    if resp.status_code != 200:
+        return False, f"换令牌失败（账号服务返回 {resp.status_code}）。"
+    try:
+        profile = resp.json().get("profile") or {}
+    except ValueError:
+        return False, "账号服务回的不是能读的内容。"
+    gls1 = str(profile.get("server_token") or "")
+    claims = verify_gls1(str(conf.get("cloud_secret") or ""), gls1) if gls1 else None
+    if claims is None:
+        return False, "账号服务下发的凭证本机验证不通过。"
+    want_sid = str(conf.get("server_id") or "").strip()
+    got_sid = str(claims.get("server_id") or "").strip()
+    if want_sid and want_sid != got_sid:
+        return False, "这台机器配的是另一家公司的账号服务，你的账号不属于这家。"
+    cred.update({
+        "token": gls1,
+        "username": claims["username"] or str(cred.get("username") or ""),
+        "membership": claims["membership"] or "basic",
+        "server_id": got_sid,
+        "expires_at": peek_gls1_expires(gls1),
+        "saved_at": datetime.now().isoformat(timespec="seconds"),
+    })
+    try:
+        _write_credential(path, cred)
+    except OSError as exc:
+        _LOG.warning("新令牌写不进凭证文件：%s（%s）", path, exc)
+        return False, "新令牌写不进本机。"
+    return True, ""

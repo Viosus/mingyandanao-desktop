@@ -406,6 +406,9 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
         # 能走到这里 = auth.yaml 已按新密钥验过、会话有效：这就是一次「回连账号服务」，
         # cache_ttl_s 那道闸门要记的正是这个时刻。
         service.touch_credential(cfg)
+        # 顺手换一张新令牌（2026-09-29）：管理员改了谁的知识库维护权限，那人点一下「刷新配置」就生效
+        ok_t, said_t = service.refresh_token(transport=transport)
+        lines.append("登录凭证：已更新。" if ok_t else f"登录凭证：{said_t or '没有更新'}")
     return any_ok, lines
 
 

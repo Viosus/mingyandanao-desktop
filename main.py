@@ -511,6 +511,11 @@ def main() -> None:
     # 没上云的文件本体补传（2026-09-12）：只在真正启动这条路上发起。自检与截图都在上面
     # 提前 return 了，碰不到它——**验证动作不许改生产数据**（2026-09-11 那次事故的口径）。
     QTimer.singleShot(window._SWEEP_DELAY_MS, window.start_blob_sweep)  # noqa: SLF001
+    # 换一张新的登录令牌（2026-09-29 知识库维护权限按人按公司分发）：管理员改了谁的权限，那人下次启动就生效。
+    # 同上，只在真正启动这条路上发起；走网络，放守护线程，失败只记日志（旧令牌照用）
+    import threading
+
+    threading.Thread(target=_refresh_login_token, daemon=True, name="refresh-login-token").start()
     # 底栏统计开机就刷一次（2026-09-15）。**发起时机放在这里而不是 MainWindow.__init__**，
     # 理由同上面那条：建窗口不该有连库这种副作用，离屏测试与截图碰不到才对。
     # 不刷的话底栏会一直挂着「正在读取统计…」——同样是一句没被核实过的话。
@@ -636,6 +641,18 @@ def _say_startup_failed(log_path: str) -> None:
         t.join(600)
     except Exception:      # noqa: BLE001 - 非 Windows 或 user32 取不到
         pass
+
+
+def _refresh_login_token() -> None:
+    """启动时在后台换一张新的 gls1 令牌（`bll.auth.service.refresh_token`）。一个字都不上屏。"""
+    try:
+        from bll.auth.service import refresh_token
+
+        ok, said = refresh_token()
+        if not ok and said:
+            print(f"[auth] 启动时换令牌没成：{said}", file=sys.stderr, flush=True)
+    except Exception as exc:  # noqa: BLE001 - 换不成旧令牌照用，绝不拖垮启动
+        print(f"[auth] 启动时换令牌出错：{exc!r}", file=sys.stderr, flush=True)
 
 
 def _has_console() -> bool:
