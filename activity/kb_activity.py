@@ -375,22 +375,23 @@ class KbActivity(PageActivity):
             # 没登录时这里原先直接在「保存」的槽里抛，表现是「点了没反应」（2026-09-15）
             self._hint.setText(f"打不开数据库：{exc}")
             return
+        # 写入口收在 bll/store/kb_entries（2026-09-29 维护权限）：没有「维护知识库」时新增存成待确认、改不了
+        from bll.store import kb_entries
+
         try:
             if self._editing_id is None:
-                conn.execute(
-                    "INSERT INTO kb_entries(kind, title, body, action_json)"
-                    " VALUES(?,?,?,?)",
-                    (kind, title, body, action_json))
+                new_id, said = kb_entries.add(conn, kind, title, body, action_json)
+                ok = new_id is not None
             else:
-                conn.execute(
-                    "UPDATE kb_entries SET kind=?, title=?, body=?, action_json=?,"
-                    " updated_at=datetime('now', '+8 hours') WHERE id=?",
-                    (kind, title, body, action_json, self._editing_id))
-            conn.commit()
+                ok, said = kb_entries.update(conn, self._editing_id, kind, title, body, action_json)
         finally:
             conn.close()
+        if not ok:
+            self._hint.setText(said)
+            return
         self._clear_editor()
         self.refresh()
+        self._hint.setText(said)
 
     def _collect_action_json(self, kind: str) -> str:
         """编辑区的页面绑定 → action_json。罕见情况（note）恒空——绑定没有意义。"""
@@ -424,14 +425,15 @@ class KbActivity(PageActivity):
             conn = db.connect()
         except OSError as exc:
             return f"打不开数据库：{exc}"
+        from bll.store import kb_entries
+
         try:
-            conn.executemany("DELETE FROM kb_entries WHERE id=?", [(i,) for i in ids])
-            conn.commit()
+            said = kb_entries.delete(conn, ids)
         finally:
             conn.close()
         self._clear_editor()
         self.refresh()
-        return f"已删除 {len(ids)} 条记录。"
+        return said
 
     def _confirm_delete(self, body: str) -> bool:
         """删之前问一句。QDialog 不是 QMessageBox（2026-09-24）：后者在 PySide2 + offscreen 上
@@ -472,10 +474,12 @@ class KbActivity(PageActivity):
         except OSError as exc:
             self._hint.setText(f"打不开数据库：{exc}")
             return
+        from bll.store import kb_entries
+
         try:
-            conn.executemany("DELETE FROM kb_entries WHERE id=?", [(i,) for i in ids])
-            conn.commit()
+            said = kb_entries.delete(conn, ids)
         finally:
             conn.close()
         self._clear_editor()
         self.refresh()
+        self._hint.setText(said)

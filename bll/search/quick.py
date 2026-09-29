@@ -158,8 +158,10 @@ def _files(conn, text: str, n: int) -> list[Hit]:
 
 
 def _kb(conn, text: str, n: int) -> list[Hit]:
+    from bll.store.kb_entries import LIVE     # 待确认的提议不算数（2026-09-29 维护权限）
+
     rows = conn.execute(
-        "SELECT id, title, body FROM kb_entries WHERE title LIKE ? OR body LIKE ?"
+        f"SELECT id, title, body FROM kb_entries WHERE (title LIKE ? OR body LIKE ?) AND {LIVE}"
         " ORDER BY updated_at DESC LIMIT ?", (_like(text), _like(text), int(n))).fetchall()
     out = []
     for r in rows:

@@ -63,8 +63,15 @@ def add_template(conn: sqlite3.Connection, process: str, text: str, *,
 
 
 def confirm_templates(conn: sqlite3.Connection, ids: list[int]) -> str:
+    """待确认 → 已确认。要「审核确认」权限（2026-09-29，`bll/auth/caps.py`）；
+    词典页「确认选中」与对话 `confirm_remark_template` 都走这里（原先两处各写一条 UPDATE）。"""
+    from bll.auth import caps
+
     if not ids:
         return "没有选中任何话术。"
+    ok, why = caps.check(caps.KB_REVIEW)
+    if not ok:
+        return f"{why}，话术没有确认。"
     conn.executemany(
         "UPDATE remark_templates SET status = 'confirmed',"
         " updated_at = datetime('now', '+8 hours') WHERE id = ?",
@@ -74,8 +81,14 @@ def confirm_templates(conn: sqlite3.Connection, ids: list[int]) -> str:
 
 
 def delete_templates(conn: sqlite3.Connection, ids: list[int]) -> str:
+    """删话术。要「维护 AI 规则」权限（2026-09-29）；词典页两种删法都走这里。"""
+    from bll.auth import caps
+
     if not ids:
         return "没有选中任何话术。"
+    ok, why = caps.check(caps.RULES_EDIT)
+    if not ok:
+        return f"{why}，话术没有删。"
     conn.executemany("DELETE FROM remark_templates WHERE id = ?", [(i,) for i in ids])
     conn.commit()
     return f"已删除 {len(ids)} 条话术。"

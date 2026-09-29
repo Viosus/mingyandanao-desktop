@@ -193,9 +193,11 @@ class ChatSidePanel(QFrame):
         _clear(box)
 
         try:
+            from bll.store.kb_entries import LIVE     # 待确认的提议不算数（2026-09-29 维护权限）
+
             rows = conn.execute(
                 "SELECT title, body, action_json FROM kb_entries"
-                " WHERE kind = 'action' ORDER BY updated_at DESC LIMIT 8").fetchall()
+                f" WHERE kind = 'action' AND {LIVE} ORDER BY updated_at DESC LIMIT 8").fetchall()
         except Exception as exc:  # noqa: BLE001
             # **列不出不等于没有**（2026-09-25 P9 验收查出）：原先吞掉异常、照「一条都没有」说
             # 「还没有记下常用操作」——库里明明记着，人却被告知没有、还被指去重新建一遍

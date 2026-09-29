@@ -212,13 +212,15 @@ def _function_doc(rel: str, name: str) -> str:
 # ---------------------------------------------------------------- ③ kb_actions.py 文件头
 
 _WRITE_ACTION_JSON = re.compile(r"(INSERT INTO kb_entries|UPDATE kb_entries SET).*action_json")
-_READ_ACTIONS_SQL = re.compile(r"FROM kb_entries[\"'\s]*WHERE kind = 'action'")
+# 2026-09-29：读的一侧多拼了一截「跳过待确认」（f 字符串），前缀 f 也要认
+_READ_ACTIONS_SQL = re.compile(r"FROM kb_entries[\"'\s]*f?[\"'\s]*WHERE kind = 'action'")
 
 
 def test_kb_actions_header_names_both_writers() -> None:
+    # 2026-09-29 维护权限：两处原先各写的 SQL 收进了 bll/store/kb_entries，界面与 AI 工具都调它
     writers = {_rel(p) for p, src in _prod_sources()
                if any(_WRITE_ACTION_JSON.search(line) for line in src.splitlines())}
-    assert writers == {"activity/kb_activity.py", "bll/ai/tools.py"}, (
+    assert writers == {"bll/store/kb_entries.py"}, (
         f"写 kb_entries.action_json 的地方变了：{sorted(writers)}——kb_actions.py 文件头要跟着改")
     doc = _module_doc("bll/store/kb_actions.py")
     assert "**写入口只有一处**：记录库（知识库）页给条目绑页面" not in doc, (

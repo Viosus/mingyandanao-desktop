@@ -496,15 +496,15 @@ class DictActivity(PageActivity):
         conn = self._open_db(self._r_hint)
         if conn is None:
             return
+        # 走 bll/remarks/library（2026-09-29 维护权限：确认要「审核确认」，闸门只在那一处）
+        from bll.remarks.library import confirm_templates
+
         try:
-            conn.executemany(
-                "UPDATE remark_templates SET status='confirmed',"
-                " updated_at=datetime('now', '+8 hours') WHERE id=?",
-                [(i,) for i in ids])
-            conn.commit()
+            said = confirm_templates(conn, ids)
         finally:
             conn.close()
         self.refresh_remarks()
+        self._r_hint.setText(said)
 
     def _confirm_delete(self, body: str) -> bool:
         """删之前问一句（话术、规矩两处共用）。QDialog 不是 QMessageBox（2026-09-24）：后者在
@@ -540,12 +540,14 @@ class DictActivity(PageActivity):
         conn = self._open_db(self._r_hint)
         if conn is None:
             return
+        from bll.remarks.library import delete_templates   # 删要「维护 AI 规则」（2026-09-29）
+
         try:
-            conn.executemany("DELETE FROM remark_templates WHERE id=?", [(i,) for i in ids])
-            conn.commit()
+            said = delete_templates(conn, ids)
         finally:
             conn.close()
         self.refresh_remarks()
+        self._r_hint.setText(said)
 
     # ---------------- AI 规矩（skill，用户反馈第 13、14 条） ----------------
 
@@ -1268,16 +1270,18 @@ class DictActivity(PageActivity):
         conn = self._open_db(self._d_hint)
         if conn is None:
             return
+        # 写入口收在 bll/store/normalize_dict（2026-09-29）：没有「维护 AI 规则」存成待确认的提议
+        from bll.store import normalize_dict
+
         try:
-            conn.execute(
-                "INSERT INTO normalize_dict(dict_type, variant, standard) VALUES(?,?,?)",
-                (self._d_type.currentText(), variant, standard))
-            conn.commit()
+            ok, said = normalize_dict.add(conn, self._d_type.currentText(), variant, standard)
         finally:
             conn.close()
-        self._d_variant.clear()
-        self._d_standard.clear()
+        if ok:
+            self._d_variant.clear()
+            self._d_standard.clear()
         self.refresh_dict()
+        self._d_hint.setText(said)
 
     def _delete_dict_selected(self) -> None:
         rows = self._d_table.selectionModel().selectedRows() if self._d_table.selectionModel() else []
@@ -1287,9 +1291,11 @@ class DictActivity(PageActivity):
         conn = self._open_db(self._d_hint)
         if conn is None:
             return
+        from bll.store import normalize_dict   # 删要「维护 AI 规则」（2026-09-29）
+
         try:
-            conn.executemany("DELETE FROM normalize_dict WHERE id=?", [(i,) for i in ids])
-            conn.commit()
+            said = normalize_dict.delete(conn, ids)
         finally:
             conn.close()
         self.refresh_dict()
+        self._d_hint.setText(said)

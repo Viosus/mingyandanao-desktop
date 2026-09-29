@@ -630,9 +630,11 @@ def _kb_search(conn: sqlite3.Connection, args: dict) -> str:
     keyword = str(args.get("keyword") or "").strip()
     if not keyword:
         return "参数缺失：keyword"
+    from bll.store.kb_entries import LIVE
+
     rows = _rows(conn.execute(
         "SELECT id, kind, title, body FROM kb_entries"
-        " WHERE title LIKE ? OR body LIKE ? ORDER BY updated_at DESC LIMIT 10",
+        f" WHERE (title LIKE ? OR body LIKE ?) AND {LIVE} ORDER BY updated_at DESC LIMIT 10",
         (f"%{keyword}%", f"%{keyword}%"),
     ))
     # 检索为空拒答不编造（kb_qa.py 口径）
@@ -670,13 +672,11 @@ def _kb_add(conn: sqlite3.Connection, args: dict) -> str:
         if keyword:
             params["keyword"] = keyword
         action_json = _dump({"page": page, "params": params})
-    cur = conn.execute(
-        "INSERT INTO kb_entries(kind, title, body, action_json) VALUES(?,?,?,?)",
-        (kind, title, body, action_json)
-    )
-    conn.commit()
-    said = f"已记入记录库（条目 id={cur.lastrowid}）"
-    if action_json:
+    # 写入口收在 bll/store/kb_entries（2026-09-29 维护权限）：没有「维护知识库」时存成待确认的提议
+    from bll.store import kb_entries
+
+    new_id, said = kb_entries.add(conn, kind, title, body, action_json, source_ref="AI 提议")
+    if new_id is not None and action_json:
         said += f"，已绑定到「{page}」页——侧栏「搜索」（Ctrl+K）的「常用功能」里点一下就能跳"
     return said
 
@@ -698,11 +698,13 @@ def _confirm_remark_template(conn: sqlite3.Connection, args: dict) -> str:
     row = conn.execute("SELECT id, status FROM remark_templates WHERE id = ?", (tid,)).fetchone()
     if row is None:
         return f"没有找到话术模板 id={tid}"
-    conn.execute(
-        "UPDATE remark_templates SET status = 'confirmed',"
-        " updated_at = datetime('now', '+8 hours') WHERE id = ?", (tid,))
-    conn.commit()
-    return f"话术模板 id={tid} 已确认（{row['status']} → confirmed）"
+    # 走 bll/remarks/library（2026-09-29）：原先这里自己写一条 UPDATE，权限闸门只能落在一处
+    from bll.remarks.library import confirm_templates
+
+    said = confirm_templates(conn, [tid])
+    if said.startswith("已确认"):
+        return f"话术模板 id={tid} 已确认（{row['status']} → confirmed）"
+    return said
 
 
 # 可改字段白名单：金额/单价/明细行不在此列——那些走导入重建，不开放单点改

@@ -56,6 +56,13 @@ def add_entry(conn: sqlite3.Connection, stage: str, category: str, title: str,
         return False, f"级别只能是 must / should / hint,收到的是「{severity}」。"
     if status not in STATUS_ZH:
         status = "pending"
+    downgraded = False
+    if status == "confirmed":
+        # 直接存成已确认 = 连审核一起做了，要「审核确认」权限；没有就降成待确认的提议（2026-09-29）
+        from bll.auth import caps
+
+        if not caps.has(caps.KB_REVIEW):
+            status, downgraded = "pending", True
 
     dup = conn.execute(
         "SELECT id, seen_count FROM skill_entries WHERE stage = ? AND title = ?",
@@ -76,6 +83,8 @@ def add_entry(conn: sqlite3.Connection, stage: str, category: str, title: str,
     conn.commit()
     said = (f"已记下「{STAGE_ZH[stage]}」的规矩(编号 {cur.lastrowid},"
             f"状态:{STATUS_ZH[status]})")
+    if downgraded:
+        said += "。没有「审核确认」权限,已作为待确认的提议记下"
     if status == "pending":
         said += "。要在维护模式对话里确认之后,才会真正开始约束 AI。"
     return True, said
@@ -102,8 +111,14 @@ def list_entries(conn: sqlite3.Connection, *, stage: str = "", status: str = "",
 
 
 def confirm_entries(conn: sqlite3.Connection, ids: list[int]) -> str:
+    """待确认 → 已确认。要「审核确认」权限（2026-09-29，`bll/auth/caps.py`）。"""
+    from bll.auth import caps
+
     if not ids:
         return "没有选中任何规矩。"
+    ok, why = caps.check(caps.KB_REVIEW)
+    if not ok:
+        return f"{why}，规矩没有确认。"
     conn.executemany(
         "UPDATE skill_entries SET status = 'confirmed',"
         " confirmed_at = datetime('now', '+8 hours'),"
@@ -119,6 +134,11 @@ def update_entry(conn: sqlite3.Connection, entry_id: int, *, title: str = "",
     """改一条规矩。只改给到的字段;改完**退回 pending**——改过的内容没人看过，
     不能顶着「已确认」的名义继续约束 AI（与话术库「人工确认后转正」同理）。
     """
+    from bll.auth import caps
+
+    ok, why = caps.check(caps.RULES_EDIT)       # 要「维护 AI 规则」权限（2026-09-29）
+    if not ok:
+        return False, f"{why}，规矩没有改。"
     row = conn.execute("SELECT id FROM skill_entries WHERE id = ?",
                        (entry_id,)).fetchone()
     if row is None:
@@ -156,8 +176,14 @@ def update_entry(conn: sqlite3.Connection, entry_id: int, *, title: str = "",
 
 
 def delete_entries(conn: sqlite3.Connection, ids: list[int]) -> str:
+    """删规矩。要「维护 AI 规则」权限（2026-09-29）。"""
+    from bll.auth import caps
+
     if not ids:
         return "没有选中任何规矩。"
+    ok, why = caps.check(caps.RULES_EDIT)
+    if not ok:
+        return f"{why}，规矩没有删。"
     conn.executemany("DELETE FROM skill_entries WHERE id = ?", [(i,) for i in ids])
     conn.commit()
     return f"已删除 {len(ids)} 条规矩。"

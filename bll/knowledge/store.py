@@ -163,10 +163,51 @@ def list_pages(conn, *, owner: str | None = None, status: str = "", feature: str
     return [row_to_page(r) for r in rows], ""
 
 
+def _me() -> str:
+    try:
+        from bll.knowledge.sources import current_owner_name
+
+        return current_owner_name()
+    except Exception:  # noqa: BLE001 - 认不出是谁就当谁都不是（闸门往紧的方向错）
+        return ""
+
+
+def _denied(cap: str, owners) -> str:
+    """维护权限的闸门（2026-09-29，`bll/auth/caps.py`）：公司共享的页（owner 为空）与别人的页要这一项，
+    **自己的个人页不拦**——维护自己的东西不用人授权。返回拒绝的那句；空串 = 放行。"""
+    from bll.auth import caps
+
+    me = _me()
+    owners = list(owners)
+    if owners and all(o and o == me for o in owners):
+        return ""
+    ok, why = caps.check(cap)
+    return "" if ok else why
+
+
+def _owners_of(conn, ids: list[int]) -> list[str]:
+    marks = ",".join("?" * len(ids))
+    rows = conn.execute(f"SELECT owner FROM {TABLE} WHERE id IN ({marks})", list(ids)).fetchall()
+    return [str(r["owner"] or "") for r in rows] or [""]
+
+
 def add_page(conn, page: Page, *, updated_by: str = "") -> tuple[bool, str]:
-    """新增一页。键不合法如实说；同 owner 下 slug 撞了自动补后缀。"""
+    """新增一页。键不合法如实说；同 owner 下 slug 撞了自动补后缀。
+
+    权限（2026-09-29）：新增为「待确认」人人可（提议）；直接存成「已确认」要「审核确认」，没有就降成待确认；
+    存成「已关掉」（把一页随程序发的页关掉）要「维护知识库」，没有就不存。自己的个人页不拦。
+    """
+    from bll.auth import caps
+
+    note = ""
+    if page.status == "confirmed" and _denied(caps.KB_REVIEW, [page.owner]):
+        page.status, note = "pending", "没有「审核确认」权限，已作为待确认的提议记下；"
+    elif page.status == "hidden":
+        why = _denied(caps.KB_EDIT, [page.owner])
+        if why:
+            return False, f"{why}，这一页没有关掉。"
     ok, said, _db_failed = _add_page(conn, page, updated_by)
-    return ok, said
+    return ok, (note + said) if ok else said
 
 
 def _add_page(conn, page: Page, updated_by: str) -> tuple[bool, str, bool]:
@@ -210,6 +251,11 @@ def update_page(conn, page_id: int, page: Page, *, updated_by: str = "") -> tupl
         if row is None:
             return False, f"没有编号为 {page_id} 的页。"
         owner = str(row["owner"] or "")
+        from bll.auth import caps
+
+        why = _denied(caps.KB_EDIT, [owner])      # 改公司共享的页要「维护知识库」（2026-09-29）
+        if why:
+            return False, f"{why}，这一页没有改。"
         slug = unique_slug(conn, owner, page.slug or slugify(page.title), exclude_id=page_id)
         conn.execute(
             f"UPDATE {TABLE} SET slug = ?, feature = ?, layout = ?, stage = ?, doc_kind = ?,"
@@ -232,7 +278,13 @@ def set_status(conn, ids: list[int], status: str, *, updated_by: str = "") -> st
         return "没有选中任何页。"
     if status not in STATUS_ZH:
         return f"状态只能是 {'/'.join(STATUS_ZH)}，收到的是「{status}」。"
+    from bll.auth import caps
+
     try:
+        # 确认要「审核确认」，关掉 / 退回待确认要「维护知识库」（2026-09-29）；自己的个人页不拦
+        why = _denied(caps.KB_REVIEW if status == "confirmed" else caps.KB_EDIT, _owners_of(conn, ids))
+        if why:
+            return f"{why}，没有改。"
         conn.executemany(
             f"UPDATE {TABLE} SET status = ?, updated_at = ?, updated_by = ? WHERE id = ?",
             [(status, clock.now_str(), updated_by, i) for i in ids])
@@ -247,9 +299,15 @@ def set_status(conn, ids: list[int], status: str, *, updated_by: str = "") -> st
 
 
 def delete_pages(conn, ids: list[int]) -> str:
+    """删页。公司共享的页要「维护知识库」（2026-09-29）；自己的个人页不拦。"""
+    from bll.auth import caps
+
     if not ids:
         return "没有选中任何页。"
     try:
+        why = _denied(caps.KB_EDIT, _owners_of(conn, ids))
+        if why:
+            return f"{why}，没有删。"
         conn.executemany(f"DELETE FROM {TABLE} WHERE id = ?", [(i,) for i in ids])
         conn.commit()
     except Exception as exc:  # noqa: BLE001
@@ -298,7 +356,18 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
     """整批放进库里（导入别人给的文件 / 第二期切页）。返回 (存进几页, 跳过几页, 一句话)。
 
     同 owner 下已有同 slug 的页**不覆盖**，跳过并计数——别人给的文件里可能装着一份你已经改过的页。
+
+    权限（2026-09-29）：往公司共享里整批导要「维护知识库」，没有就一页不导；导成「已确认」还要「审核确认」，
+    没有就整批降成待确认。导进自己的个人页不拦。
     """
+    from bll.auth import caps
+
+    why = _denied(caps.KB_EDIT, [owner])
+    if why:
+        return 0, len(pages), f"{why}，一页都没有导。"
+    note = ""
+    if status == "confirmed" and _denied(caps.KB_REVIEW, [owner]):
+        status, note = "pending", "没有「审核确认」权限，都作为待确认的提议导入；"
     kept = skipped = 0
     for page in pages:
         page.owner = owner
@@ -322,7 +391,7 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
             kept += 1
         else:
             skipped += 1
-    said = f"存进 {kept} 页"
+    said = f"{note}存进 {kept} 页"
     if skipped:
         said += f"，跳过 {skipped} 页（已有同名的页，或键不合法）"
     if status == "pending" and kept:
