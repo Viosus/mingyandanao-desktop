@@ -43,6 +43,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -371,10 +373,145 @@ class SettingsActivity(PageActivity):
         self._account_hint.setProperty("class", "infoText")
         self._account_hint.setWordWrap(True)
         grid.addWidget(self._account_hint, 91, 0, 1, 2)
+        grid.addWidget(self._build_caps_box(), 92, 0, 1, 2)
         return page
+
+    # ------------------------------------------------------------ 维护权限（管理员分配，2026-09-29）
+
+    #: 表格里那三列（与 `bll/auth/caps.CAPS` 同序）
+    _CAPS_COL0 = 3
+
+    def _build_caps_box(self) -> QWidget:
+        """管理员给本公司的人分配知识库维护权限（用户 2026-09-29：「具体权限需要能分发」）。
+
+        只有 admin 用公司账号登录时摆出来（`_refresh_account` 里判）。权限存在明之言的账号服务里，
+        按人按公司、随登录令牌下发；这里改完，被改的人重启或点「刷新配置」就生效。
+        文字只写名字、数据、结果（铁律 12）。"""
+        from bll.auth.caps import CAP_LABELS, CAPS
+
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 8, 0, 0)
+        v.setSpacing(6)
+        bar = QHBoxLayout()
+        bar.addWidget(_label("维护权限"))
+        load_btn = QPushButton("列出本公司的人")
+        set_btn_role(load_btn, "ghost")
+        load_btn.clicked.connect(self._load_caps_members)
+        self._caps_save_btn = QPushButton("保存权限")
+        set_btn_role(self._caps_save_btn, "primary")
+        self._caps_save_btn.clicked.connect(self._save_caps)
+        self._caps_save_btn.setEnabled(False)
+        bar.addWidget(load_btn)
+        bar.addWidget(self._caps_save_btn)
+        bar.addStretch()
+        v.addLayout(bar)
+        headers = ("账号", "姓名", "等级", *(CAP_LABELS[c] for c in CAPS))
+        self._caps_table = QTableWidget(0, len(headers))
+        self._caps_table.setHorizontalHeaderLabels(headers)
+        self._caps_table.verticalHeader().setVisible(False)
+        self._caps_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._caps_table.horizontalHeader().setStretchLastSection(True)
+        self._caps_table.setMinimumHeight(160)
+        # 每张表都要有右键菜单（tests/test_table_menu.py 那条护栏）：这张只有复制与问 AI，没有所属文件
+        from ui.widgets.table_menu import install_row_menu
+
+        self._caps_menu = install_row_menu(
+            self._caps_table, kind="account", label="账号",
+            row_getter=lambda i: self._caps_members[i] if 0 <= i < len(self._caps_members) else None,
+            on_result=lambda t: self._caps_hint.setText(t))
+        self._caps_menu.ask_ai.connect(self.ask_ai)
+        v.addWidget(self._caps_table)
+        self._caps_hint = QLabel("")
+        self._caps_hint.setObjectName("capsHint")              # 列出 / 保存的结果
+        self._caps_hint.setProperty("class", "infoText")
+        self._caps_hint.setWordWrap(True)
+        v.addWidget(self._caps_hint)
+        self._caps_members: list[dict] = []
+        self._caps_box = box
+        box.setVisible(False)
+        return box
+
+    @staticmethod
+    def _is_cloud_admin() -> bool:
+        try:
+            from bll.auth.service import current_identity
+
+            ident = current_identity()
+            return ident.via == "cloud" and ident.membership == "admin"
+        except Exception:  # noqa: BLE001 - 判不出来就不摆
+            return False
+
+    def _load_caps_members(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from bll.auth import caps_admin
+        from bll.auth.caps import CAPS
+
+        self._caps_hint.setText("正在读取…")
+        QApplication.processEvents()
+        members, why = caps_admin.list_members()
+        if members is None:
+            self._caps_hint.setText(why)
+            return
+        self._caps_members = members
+        t = self._caps_table
+        t.setRowCount(len(members))
+        for i, m in enumerate(members):
+            for c, value in enumerate((m["username"], m["name"], m["membership_label"])):
+                t.setItem(i, c, QTableWidgetItem(value))
+            for j, cap in enumerate(CAPS):
+                item = QTableWidgetItem("")
+                flags = Qt.ItemFlag.ItemIsEnabled
+                if not m["fixed"]:
+                    flags |= Qt.ItemFlag.ItemIsUserCheckable      # admin 恒全有，不给勾
+                item.setFlags(flags)
+                item.setCheckState(Qt.CheckState.Checked if cap in m["caps"] else Qt.CheckState.Unchecked)
+                t.setItem(i, self._CAPS_COL0 + j, item)
+        t.resizeColumnsToContents()
+        self._caps_save_btn.setEnabled(bool(members))
+        self._caps_hint.setText(f"共 {len(members)} 人。")
+
+    def _checked_caps(self, row: int) -> tuple[str, ...]:
+        from bll.auth.caps import CAPS
+
+        out = []
+        for j, cap in enumerate(CAPS):
+            item = self._caps_table.item(row, self._CAPS_COL0 + j)
+            if item is not None and item.checkState() == Qt.CheckState.Checked:
+                out.append(cap)
+        return tuple(out)
+
+    def _save_caps(self) -> str:
+        """只发改过的那几个人。一个人没保存成不拦其余的人，逐个说出来。"""
+        from PySide6.QtWidgets import QApplication
+
+        from bll.auth import caps_admin
+
+        changed = [(m["username"], self._checked_caps(i)) for i, m in enumerate(self._caps_members)
+                   if not m["fixed"] and set(self._checked_caps(i)) != set(m["caps"])]
+        if not changed:
+            self._caps_hint.setText("没有改动。")
+            return "没有改动。"
+        self._caps_hint.setText("正在保存…")
+        QApplication.processEvents()
+        fails = []
+        for username, caps in changed:
+            ok, why = caps_admin.assign(username, caps)
+            if not ok:
+                fails.append(why)
+        saved = len(changed) - len(fails)
+        said = f"已保存 {saved} 人的权限。" + ("".join(f"\n{w}" for w in fails))
+        self._load_caps_members()
+        self._caps_hint.setText(said)
+        return said
 
     def _refresh_account(self) -> None:
         _fill_grid(self._account_grid, self._account_rows(), skip_after=89)
+        # 维护权限那一块只给用公司账号登录的管理员看（2026-09-29）
+        box = getattr(self, "_caps_box", None)
+        if box is not None:
+            box.setVisible(self._is_cloud_admin())
         # 侧栏的身份也一起刷：登录/登出之后不该要人重启才看得到（走 `_shell`：设置页可能开在单独窗口里）
         refresh = self._shell("refresh_identity")
         if refresh is not None:
@@ -411,12 +548,20 @@ class SettingsActivity(PageActivity):
             "cloud": "已登录（云端账号，本机离线验签）",
             "cache": "未登录 / 凭证已失效",
         }.get(identity.via, identity.via)
+        try:
+            from bll.auth.caps import CAP_LABELS, granted
+
+            mine = "、".join(CAP_LABELS[c] for c in granted(identity)) or "只能提议"
+        except Exception:  # noqa: BLE001 - 判不出来就说判不出来
+            mine = "读不出来"
         rows = [
             ("运行模式", mode),
             # 未登录必须带原因（Identity.why_not）：「凭证已失效」和「配置文件读坏了」要分得出来
             ("当前身份", identity.label + (f"　{identity.why_not}" if identity.why_not else "")),
             ("单价与金额", "可查看" if price else
              ("不可查看（未登录）" if not identity.authenticated else "不可查看（需专业及以上权限）")),
+            # 知识库与 AI 规则的维护权限（2026-09-29，按人按公司随令牌下发，判据在 bll/auth/caps.py）
+            ("维护权限", mine),
         ]
         if identity.via == "standalone":
             # **单机模式要说清「为什么没在用公司账号」**（2026-09-18 用户报「在其他电脑上

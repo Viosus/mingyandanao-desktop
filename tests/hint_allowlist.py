@@ -184,7 +184,7 @@ DATA_LABELS.update(_names(
     "dictPageEditing dictNormalizeHint",
     "知识库各页：正在编辑哪一条、规矩正文（数据），各 *Hint 是做完一下的结果"))
 DATA_LABELS.update(_names(
-    "settingsHint accountHint provisionHint cacheState cadState settingsValue aboutValue",
+    "settingsHint accountHint provisionHint capsHint cacheState cadState settingsValue aboutValue",
     "设置与关于：每一格的值（路径、版本、身份、CAD 通道状态、库里的计数），各 *Hint 是结果"))
 DATA_LABELS.update(_names(
     "pricingHint quoteExplain quoteSummary hintBarText",

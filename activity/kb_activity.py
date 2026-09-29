@@ -90,13 +90,17 @@ class KbActivity(PageActivity):
         btn_search.clicked.connect(self.refresh)
         head.addWidget(btn_search)
         head.addStretch()
-        head.addWidget(self._make_btn("删除选中", "fail", self._delete_selected))
+        # 确认选中（2026-09-29 维护权限）：没有「维护知识库」的人新增的是待确认的提议，要有人确认才生效
+        self._confirm_btn = self._make_btn("确认选中", "primary", self._confirm_selected)
+        head.addWidget(self._confirm_btn)
+        self._delete_btn = self._make_btn("删除选中", "fail", self._delete_selected)
+        head.addWidget(self._delete_btn)
         layout.addLayout(head)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        self._table = QTableWidget(0, 4)
-        self._table.setHorizontalHeaderLabels(("编号", "类型", "标题", "更新时间"))
+        self._table = QTableWidget(0, 5)
+        self._table.setHorizontalHeaderLabels(("编号", "类型", "标题", "更新时间", "状态"))
         self._table.verticalHeader().setVisible(False)
         self._table.setAlternatingRowColors(True)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -198,7 +202,40 @@ class KbActivity(PageActivity):
 
     # ---- 数据 ----
 
+    def _sync_caps(self) -> None:
+        """按维护权限开关按钮（2026-09-29，判据在 `bll/auth/caps.py`）：删要「维护知识库」、确认要「审核确认」。
+        「保存」不置灰——新增人人可（没有维护权限时存成待确认的提议），改那一条由 bll 那道闸拦。"""
+        try:
+            from bll.auth import caps
+
+            kb, review = caps.has(caps.KB_EDIT), caps.has(caps.KB_REVIEW)
+        except Exception:  # noqa: BLE001 - 判不出来就当没有（往紧的方向错）
+            kb = review = False
+        self._delete_btn.setEnabled(kb)
+        self._confirm_btn.setEnabled(review)
+
+    def _confirm_selected(self) -> None:
+        model = self._table.selectionModel()
+        rows = model.selectedRows() if model else []
+        ids = [self._rows[ix.row()]["id"] for ix in rows if 0 <= ix.row() < len(self._rows)]
+        if not ids:
+            return
+        from bll.store import db, kb_entries
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{exc}")
+            return
+        try:
+            said = kb_entries.confirm(conn, ids)
+        finally:
+            conn.close()
+        self.refresh()
+        self._hint.setText(said)
+
     def refresh(self) -> None:
+        self._sync_caps()
         try:
             from bll.store import db
 
@@ -213,21 +250,24 @@ class KbActivity(PageActivity):
             keyword = self._search.text().strip()
             if keyword:
                 rows = conn.execute(
-                    "SELECT id, kind, title, body, action_json, updated_at FROM kb_entries"
+                    "SELECT id, kind, title, body, action_json, updated_at, status FROM kb_entries"
                     " WHERE title LIKE ? OR body LIKE ? ORDER BY updated_at DESC, id DESC",
                     (f"%{keyword}%", f"%{keyword}%"),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT id, kind, title, body, action_json, updated_at FROM kb_entries"
+                    "SELECT id, kind, title, body, action_json, updated_at, status FROM kb_entries"
                     " ORDER BY updated_at DESC, id DESC"
                 ).fetchall()
         finally:
             conn.close()
+        from bll.store.kb_entries import STATUS_ZH as _KB_STATUS
+
         self._rows = [dict(r) for r in rows]
         self._table.setRowCount(len(self._rows))
         for i, r in enumerate(self._rows):
-            values = (str(r["id"]), _KIND_ZH.get(r["kind"], r["kind"]), r["title"], r["updated_at"])
+            values = (str(r["id"]), _KIND_ZH.get(r["kind"], r["kind"]), r["title"], r["updated_at"],
+                      _KB_STATUS.get(str(r.get("status") or "active"), "生效"))
             for c, value in enumerate(values):
                 self._table.setItem(i, c, QTableWidgetItem(str(value)))
         self._table.resizeColumnsToContents()

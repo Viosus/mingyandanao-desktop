@@ -300,6 +300,7 @@ class DictActivity(PageActivity):
         delete = QPushButton("删除选中")
         set_btn_role(delete, "fail")
         delete.clicked.connect(self._delete_selected)
+        self._r_confirm_btn, self._r_delete_btn = confirm, delete      # 按权限开关（_sync_caps）
         for combo in (self._r_process, self._r_status):
             # 按内容最窄能摆多窄就多窄（选中项仍完整显示在下拉里），这一排才进得了 600
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -432,6 +433,7 @@ class DictActivity(PageActivity):
         self.refresh_remarks()
 
     def refresh_remarks(self) -> None:
+        self._sync_caps()
         conn = self._open_db(self._r_hint)
         if conn is None:
             return
@@ -552,9 +554,9 @@ class DictActivity(PageActivity):
     # ---------------- AI 规矩（skill，用户反馈第 13、14 条） ----------------
 
     def _build_skills_tab(self) -> QWidget:
-        """管理「AI 的规矩」。**界面上的确认/删除不要口令**——人直接在界面上操作
-        本来就是最高权限（与话术库页「人已在环」的口径一致，见文件头）；
-        口令挡的是**对话里的 AI**，不是坐在机器前的人。这条口径如有异议再收紧。
+        """管理「AI 的规矩」。**界面上的确认/删除不要口令**——口令挡的是**对话里的 AI**，
+        不是坐在机器前的人。但 2026-09-29 起按人的**维护权限**管（用户：维护要有权限、权限能分发）：
+        确认要「审核确认」、删要「维护 AI 规则」，没有就置灰（`_sync_caps`），bll 那道闸兜底。
         """
         page = QWidget()
         v = QVBoxLayout(page)
@@ -571,6 +573,7 @@ class DictActivity(PageActivity):
         delete = QPushButton("删除选中")
         set_btn_role(delete, "fail")
         delete.clicked.connect(self._delete_skills)
+        self._s_confirm_btn, self._s_delete_btn = confirm, delete      # 按权限开关（_sync_caps）
         regen = QPushButton("重新生成规矩文件")
         set_btn_role(regen, "ghost")
         regen.clicked.connect(self._regen_skills)
@@ -615,6 +618,7 @@ class DictActivity(PageActivity):
 
     def refresh_skills(self) -> None:
         from bll.skills.store import SEVERITY_ZH, STAGE_ZH, STATUS_ZH, list_entries
+        self._sync_caps()
         conn = self._open_db(self._s_hint)
         if conn is None:
             self._s_state_said = self._s_hint.text()       # 库好了之后下一回刷新要能把它收回来
@@ -761,6 +765,9 @@ class DictActivity(PageActivity):
         imp = QPushButton("从文件导入")
         set_btn_role(imp, "ghost")
         imp.clicked.connect(self._import_pages)
+        # 按权限开关（_sync_caps）。自己的个人页 bll 那道闸不拦，右键删除照样走得通
+        self._p_confirm_btn, self._p_hide_btn, self._p_delete_btn, self._p_import_btn = \
+            confirm, hide, delete, imp
         for w in (confirm, hide, delete, export, imp):
             acts.addWidget(w)
         acts.addStretch()
@@ -887,6 +894,7 @@ class DictActivity(PageActivity):
         return {"id": p.db_id, "title": p.title, "source": p.source, "page_id": p.id}
 
     def refresh_pages(self) -> None:
+        self._sync_caps()
         from bll.knowledge import store
         from bll.knowledge.model import (FEATURE_ZH, KIND_ZH, LAYOUT_ZH, PRIORITY_ZH, SOURCE_ZH,
                                          STAGE_ZH, STATUS_ZH)
@@ -1212,16 +1220,21 @@ class DictActivity(PageActivity):
         add.clicked.connect(self._add_dict_entry)
         refresh = IconButton("refresh", label="刷新")
         refresh.clicked.connect(self.refresh_dict)
+        # 确认选中（2026-09-29）：没有「维护 AI 规则」的人添加的是待确认的提议，要有人确认才生效
+        confirm = QPushButton("确认选中")
+        set_btn_role(confirm, "primary")
+        confirm.clicked.connect(self._confirm_dict_selected)
         delete = QPushButton("删除选中")
         set_btn_role(delete, "fail")
         delete.clicked.connect(self._delete_dict_selected)
-        for w in (self._d_type, self._d_variant, self._d_standard, add, refresh, delete):
+        self._d_confirm_btn, self._d_delete_btn = confirm, delete      # 按权限开关（_sync_caps）
+        for w in (self._d_type, self._d_variant, self._d_standard, add, refresh, confirm, delete):
             bar.addWidget(w)
         bar.addStretch()
         v.addLayout(bar)
 
-        self._d_table = QTableWidget(0, 4)
-        self._d_table.setHorizontalHeaderLabels(("编号", "类型", "变体", "标准名"))
+        self._d_table = QTableWidget(0, 5)
+        self._d_table.setHorizontalHeaderLabels(("编号", "类型", "变体", "标准名", "状态"))
         self._d_table.verticalHeader().setVisible(False)
         self._d_table.setAlternatingRowColors(True)
         self._d_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -1244,22 +1257,62 @@ class DictActivity(PageActivity):
         return page
 
     def refresh_dict(self) -> None:
+        self._sync_caps()
         conn = self._open_db(self._d_hint)
         if conn is None:
             return
         try:
             rows = conn.execute(
-                "SELECT id, dict_type, variant, standard FROM normalize_dict ORDER BY dict_type, id"
+                "SELECT id, dict_type, variant, standard, status FROM normalize_dict ORDER BY dict_type, id"
             ).fetchall()
         finally:
             conn.close()
+        from bll.store.normalize_dict import STATUS_ZH as _NORM_STATUS
+
         self._d_rows = [dict(r) for r in rows]
         self._d_table.setRowCount(len(rows))
         for i, r in enumerate(self._d_rows):
-            for c, value in enumerate((str(r["id"]), r["dict_type"], r["variant"], r["standard"])):
+            status = _NORM_STATUS.get(str(r.get("status") or "confirmed"), "生效")
+            for c, value in enumerate((str(r["id"]), r["dict_type"], r["variant"], r["standard"], status)):
                 self._d_table.setItem(i, c, QTableWidgetItem(str(value)))
         self._d_table.resizeColumnsToContents()
         self._d_hint.setText(f"共 {len(rows)} 条映射。")
+
+    def _confirm_dict_selected(self) -> None:
+        """待确认的映射 → 生效（2026-09-29）。要「审核确认」，闸门在 bll/store/normalize_dict。"""
+        rows = self._d_table.selectionModel().selectedRows() if self._d_table.selectionModel() else []
+        ids = [self._d_rows[ix.row()]["id"] for ix in rows if 0 <= ix.row() < len(self._d_rows)]
+        if not ids:
+            return
+        conn = self._open_db(self._d_hint)
+        if conn is None:
+            return
+        from bll.store import normalize_dict
+
+        try:
+            said = normalize_dict.confirm(conn, ids)
+        finally:
+            conn.close()
+        self.refresh_dict()
+        self._d_hint.setText(said)
+
+    def _sync_caps(self) -> None:
+        """按这个人的维护权限开关按钮（2026-09-29，判据在 `bll/auth/caps.py`）。灰着不写原因（铁律 12）；
+        bll 那道闸照样兜底，右键菜单走的也是那道闸。"""
+        try:
+            from bll.auth import caps
+
+            review, rules, kb = (caps.has(caps.KB_REVIEW), caps.has(caps.RULES_EDIT),
+                                 caps.has(caps.KB_EDIT))
+        except Exception:  # noqa: BLE001 - 判不出来就当没有（往紧的方向错）
+            review = rules = kb = False
+        for name, on in (("_r_confirm_btn", review), ("_s_confirm_btn", review), ("_p_confirm_btn", review),
+                         ("_d_confirm_btn", review), ("_r_delete_btn", rules), ("_s_delete_btn", rules),
+                         ("_d_delete_btn", rules), ("_p_hide_btn", kb), ("_p_delete_btn", kb),
+                         ("_p_import_btn", kb)):
+            btn = getattr(self, name, None)
+            if btn is not None:
+                btn.setEnabled(on)
 
     def _add_dict_entry(self) -> None:
         variant = self._d_variant.text().strip()
