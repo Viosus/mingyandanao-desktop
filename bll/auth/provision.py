@@ -158,7 +158,12 @@ _BUNDLE = (
     ("云存储", "/erpf-private/oss.yaml", "oss.yaml"),
     ("模型服务", "/erpf-private/llm.yaml", "llm.yaml"),
     ("本厂资料", "/erpf-private/company.yaml", "company.yaml"),
+    # 工厂加工能力（2026-09-29）：AI 收件箱判「能做还是外协」用，每家厂的设备不一样，按公司放
+    ("工厂能力", "/erpf-private/plant.yaml", "plant.yaml"),
 )
+
+#: 这几份写了公司标识（server_id）就要与这次登录的公司对得上 → 缺了它时怎么称呼
+_PER_COMPANY = {"company.yaml": "本厂资料", "plant.yaml": "工厂能力"}
 
 
 def _validators() -> dict:
@@ -168,29 +173,39 @@ def _validators() -> dict:
     from bll.auth.db_provision import validate_db_yaml
     from bll.auth.llm_provision import validate_llm_yaml
     from bll.auth.oss_provision import validate_oss_yaml
+    from bll.auth.plant_provision import validate_plant_yaml
 
     return {"auth.yaml": validate_auth_yaml, "db.yaml": validate_db_yaml,
             "oss.yaml": validate_oss_yaml, "llm.yaml": validate_llm_yaml,
-            "company.yaml": validate_company_yaml}
+            "company.yaml": validate_company_yaml, "plant.yaml": validate_plant_yaml}
 
 
 def _company_ok(target: str, parsed, server_id: str) -> tuple[bool, str]:
-    """本厂资料写了公司标识时，要与这次登录的公司对得上（别把别家的收款账号取回来）。"""
-    if target != "company.yaml":
+    """本厂资料 / 工厂能力写了公司标识时，要与这次登录的公司对得上（别把别家的收款账号、
+    别家的设备尺寸取回来）。"""
+    what = _PER_COMPANY.get(target)
+    if not what:
         return True, ""
     from bll.auth.company_provision import company_matches
 
-    return company_matches(parsed if isinstance(parsed, dict) else {}, server_id)
+    return company_matches(parsed if isinstance(parsed, dict) else {}, server_id, what=what)
 
 
 def _after_install(target: str) -> None:
-    """本厂资料换了：这个进程里之前「没取到」的那句话作废（下一张单据用新的）。"""
+    """本厂资料 / 工厂能力换了：这个进程里之前「没取到」的那句话作废（下一次用新的）。"""
     if target == "company.yaml":
         try:
             from bll import company
 
             company.reset_fetch_state()
         except Exception:  # noqa: BLE001 - 作废不了只影响一句提示
+            pass
+    elif target == "plant.yaml":
+        try:
+            from bll.inbox import config as inbox_config
+
+            inbox_config.reset_plant_fetch()
+        except Exception:  # noqa: BLE001
             pass
 
 
@@ -404,51 +419,69 @@ def fetch_company_profile(*, transport: httpx.BaseTransport | None = None,
     取回来的那份写了公司标识就要与登录的公司对得上（`company_matches`），对不上一个字不落盘。
     时限比登录短（缺省 5 秒）：这一步跑在出单据的路上，网断了不该让人干等。
     """
+    from bll.auth.company_provision import FETCH_PATH, TARGET_NAME, validate_company_yaml
+
+    return _fetch_one(TARGET_NAME, FETCH_PATH, validate_company_yaml, "本厂资料",
+                      transport=transport, timeout_s=timeout_s)
+
+
+def fetch_plant_profile(*, transport: httpx.BaseTransport | None = None,
+                        timeout_s: float = 5.0) -> tuple[bool, str]:
+    """**只取工厂能力那一份**（2026-09-29）。口径同 `fetch_company_profile`：已经登录过、升级上来的
+    机器第一次跑 AI 收件箱时顺手补上（`bll/inbox/config.ensure_plant`，只在后台线程里调）。"""
+    from bll.auth.plant_provision import FETCH_PATH, TARGET_NAME, validate_plant_yaml
+
+    return _fetch_one(TARGET_NAME, FETCH_PATH, validate_plant_yaml, "工厂能力",
+                      transport=transport, timeout_s=timeout_s)
+
+
+def _fetch_one(target_name: str, fetch_path: str, validator: Validator, what: str, *,
+               transport: httpx.BaseTransport | None, timeout_s: float) -> tuple[bool, str]:
+    """用留着的登录会话取回一份按公司放的配置（本厂资料 / 工厂能力共用，别各写一份）。"""
     from bll.auth import service
     from bll.auth.auth_provision import base_url_allowed
-    from bll.auth.company_provision import FETCH_PATH, TARGET_NAME, validate_company_yaml
 
     try:
         who = service.current_identity()
     except Exception as exc:  # noqa: BLE001 - 判不出身份就不去取
-        print(f"[provision] 取本厂资料前判身份失败: {exc!r}", file=sys.stderr, flush=True)
-        return False, "判不出这台机器登录的是哪家公司，本厂资料没去取。"
+        print(f"[provision] 取{what}前判身份失败: {exc!r}", file=sys.stderr, flush=True)
+        return False, f"判不出这台机器登录的是哪家公司，{what}没去取。"
     if who.via != "cloud":
-        return False, "这台机器没在用公司账号登录，本厂资料没法从公司服务器取。"
+        return False, f"这台机器没在用公司账号登录，{what}没法从公司服务器取。"
     cfg = service.load_auth_config()
     base = str(cfg.get("base_url") or "").strip().rstrip("/")
     if not base or base.startswith("TODO") or not base_url_allowed(base):
-        return False, "本机配置的账号服务地址不能用，本厂资料没去取。"
+        return False, f"本机配置的账号服务地址不能用，{what}没去取。"
     session = str(service.read_credential(cfg).get("session_token") or "")
     if not session:
-        return False, "这台机器没有留着登录会话，本厂资料没去取。"
+        return False, f"这台机器没有留着登录会话，{what}没去取。"
     try:
         timeout = min(float(cfg.get("timeout_s") or timeout_s), float(timeout_s))
     except (TypeError, ValueError):
         timeout = float(timeout_s)
     try:
         with httpx.Client(trust_env=False, timeout=timeout, transport=transport) as client:
-            fr = client.get(base + FETCH_PATH, headers={"X-Token": session})
+            fr = client.get(base + fetch_path, headers={"X-Token": session})
     except httpx.HTTPError as exc:
-        print(f"[provision] 取本厂资料网络异常: {exc!r}", file=sys.stderr, flush=True)
-        return False, "连不上公司服务器，本厂资料这次没取到。"
+        print(f"[provision] 取{what}网络异常: {exc!r}", file=sys.stderr, flush=True)
+        return False, f"连不上公司服务器，{what}这次没取到。"
     if fr.status_code in (401, 403):
-        return False, "公司账号的登录已经过期了，本厂资料没取到。"
+        return False, f"公司账号的登录已经过期了，{what}没取到。"
     if fr.status_code == 404:
-        return False, "公司服务器上还没有放本厂资料。"
+        return False, f"公司服务器上还没有放{what}。"
     if fr.status_code != 200:
-        return False, f"取本厂资料失败（服务器返回 {fr.status_code}）。"
-    parsed, why = validate_company_yaml(fr.text)
+        return False, f"取{what}失败（服务器返回 {fr.status_code}）。"
+    parsed, why = validator(fr.text)
     if parsed is None:
         return False, why
-    ok, why = _company_ok(TARGET_NAME, parsed, who.server_id)
+    ok, why = _company_ok(target_name, parsed, who.server_id)
     if not ok:
         return False, why
     try:
-        install_private_file(fr.text, TARGET_NAME)
+        install_private_file(fr.text, target_name)
     except OSError as exc:
-        print(f"[provision] 本厂资料落盘失败: {exc!r}", file=sys.stderr, flush=True)
-        return False, "本厂资料写不进本机数据盘。"
+        print(f"[provision] {what}落盘失败: {exc!r}", file=sys.stderr, flush=True)
+        return False, f"{what}写不进本机数据盘。"
     return True, ""
 
 

@@ -178,6 +178,13 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     result.capability = _judge(data, result.items, plant)
     if result.capability is None:
         result.notes.append("工厂能不能做这次没判成（plant.yaml 可能写坏了），其余照常")
+    elif getattr(result.capability, "missing", None):
+        # 工厂能力按公司下发（2026-09-29）：没取到时判到的参数一路「还没填」，得说出是没取到，不是厂里没填
+        from bll.inbox.config import plant_fetch_said
+
+        said = plant_fetch_said()
+        if said:
+            result.notes.append(f"工厂能力没从公司服务器取到：{said}")
     return result
 
 

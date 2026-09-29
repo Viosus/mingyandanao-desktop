@@ -94,6 +94,10 @@ def pytest_configure(config):
     from bll import company
 
     company.FETCH_ENABLED = False
+    # 工厂能力同理（AI 收件箱按公司下发的 plant.yaml，2026-09-29，`bll/inbox/config.ensure_plant`）
+    from bll.inbox import config as inbox_config
+
+    inbox_config.PLANT_FETCH_ENABLED = False
 
     # AI 收件箱（2026-09-28）：`_isolate_inbox_cache` 撤掉之后的落脚处。会话收尾时晚到的计时器要是让
     # 资源页 refresh 一次，不许起线程、不许往真数据盘写卡片状态缓存与模型读后记录

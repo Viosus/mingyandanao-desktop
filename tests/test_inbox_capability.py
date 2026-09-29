@@ -23,9 +23,9 @@ def _filled(**over) -> dict:
         eq["present"] = True
         for key, p in (eq.get("params") or {}).items():
             if capability.is_todo(p.get("value")):
-                if key.startswith("min") or key == "radius_min":
+                if key.startswith("min") or key in ("radius_min", "hole_min"):
                     p["value"] = 1
-                elif key.startswith("max") or key.endswith("_long") or key == "hole_max":
+                elif key.startswith("max") or key.endswith("_long"):
                     p["value"] = 10000
                 elif key == "max_plies":
                     p["value"] = 5

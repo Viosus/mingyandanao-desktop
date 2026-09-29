@@ -7,9 +7,11 @@
 判法（逐行，全部确定性，铁律 1）：先由这一行的玻璃配置（加上整单的异形 / 钻铣）推出要走哪几道工序，
 再逐道查设备有没有、尺寸在不在范围里。每一行落在四种之一：
 - ok        能做
-- outsource 外协：设备没有、尺寸超了、能力开关是「不能」，或加工要求写了先钢化后镀膜
+- outsource 外协：设备没有、超过最大尺寸、能力开关是「不能」，或加工要求写了先钢化后镀膜
 - unknown   判断不了：用到的参数还是 TODO(plant)，或这一行没写宽高 / 配置读不出——**不当成能做，也不当成不能做**
-- confirm   要确认：原片厚度、胶片厚度组合、中空层厚度不在工艺清单里（文档没说它一定外协，就不判外协）
+- confirm   要确认：原片厚度、胶片厚度组合、中空层厚度不在工艺清单里（文档没说它一定外协，就不判外协）；
+            比设备的最小尺寸还小（2026-09-29 用户拍板：厂里真接过比设备表最小值还小的片，得问车间）
+参数写「不限」= 填过了、这台设备不单独限这一项（`is_unlimited`），不算没填。
 优先级 outsource > unknown > confirm > ok。一单汇总成：工厂能做 / 部分外协（N 行）/ 需外协 / 判断不了 / 要确认。
 
 `missing_params(plant)` 列出还没填的参数（带 label / unit / ask）——以后「AI 在会话里引导回答」就吃它。
@@ -49,8 +51,20 @@ def is_todo(value) -> bool:
     return value is None or str(value).strip().upper().startswith("TODO")
 
 
+def is_unlimited(value) -> bool:
+    """「不限」：这台设备不单独限这一项（2026-09-29）。
+
+    两种来源：厂里的工艺表上写的就是「不限」（夹胶线最多合几片）；表上只给了一个最大值、没给宽，
+    宽由每一行都要走的切割 / 磨边 / 钢化管着（工艺文档原话：「工厂可加工玻璃的最大尺寸，按照钢化炉
+    可加工最大尺寸判断」）。与 `TODO(plant)` 不一样——那是「还没填、判断不了」，这是「填过了、不设限」。
+    词表与下发时的校验同一份（`bll/auth/plant_provision.UNLIMITED_WORDS`）。"""
+    from bll.auth.plant_provision import UNLIMITED_WORDS
+
+    return isinstance(value, str) and value.strip() in UNLIMITED_WORDS
+
+
 def _num(value) -> float | None:
-    if is_todo(value):
+    if is_todo(value) or is_unlimited(value):
         return None
     try:
         return float(value)
@@ -101,7 +115,7 @@ def missing_params(plant: dict) -> list[Param]:
         value, p = _param(plant, eq_key, "present")
         if is_todo(value):
             out.append(p)
-        if value is False:
+        if _yes(value) is False:
             continue                        # 没有这台设备，它的参数就不用问了
         for key in (eq.get("params") or {}):
             value, p = _param(plant, eq_key, str(key))
@@ -135,10 +149,11 @@ def _machine(line: _Line, plant: dict, eq_key: str, long_: float | None, short: 
     """查一台设备：有没有、尺寸在不在范围里。返回这台设备能不能用（判断不了也算「不能确定」→ False）。"""
     present, p = _param(plant, eq_key, "present")
     name = p.name
-    if present is False:
+    has = _yes(present)                 # 「没有」「否」这类中文写法与 false 同义（下发校验放行的就是这几种）
+    if has is False:
         line.mark(OUTSOURCE, f"{name}：厂里没有这台设备")
         return False
-    if is_todo(present):
+    if has is None:
         line.mark(UNKNOWN, f"{name}：有没有这台设备还没填", p)
         return False
     fine = True
@@ -149,16 +164,21 @@ def _machine(line: _Line, plant: dict, eq_key: str, long_: float | None, short: 
         if key not in (eq.get("params") or {}):
             continue
         value, prm = _param(plant, eq_key, key)
-        limit = _num(value)
-        if got is None:
+        if got is None or is_unlimited(value):
             continue
+        limit = _num(value)
         if limit is None:
             line.mark(UNKNOWN, f"{name}：{prm.label}还没填", prm)
             fine = False
             continue
-        if (op == ">" and got > limit) or (op == "<" and got < limit):
-            word = "超过最大" if op == ">" else "小于最小"
-            line.mark(OUTSOURCE, f"{name}：{side} {_fmt(got)} {word} {_fmt(limit)}")
+        if op == ">" and got > limit:
+            line.mark(OUTSOURCE, f"{name}：{side} {_fmt(got)} 超过最大 {_fmt(limit)}")
+            fine = False
+        elif op == "<" and got < limit:
+            # 小于最小值只判「要确认」、不判外协（2026-09-29 用户拍板）：厂里真接过比设备表上写的最小值
+            # 还小的片（一份真合同里 254×2639 的钢化夹胶中空，设备表写钢化炉最小 400），小片多半另有办法，
+            # 能不能做得问车间。超过最大值照旧判外协——炉子放不进去就是放不进去。
+            line.mark(CONFIRM, f"{name}：{side} {_fmt(got)} 小于最小 {_fmt(limit)}，要跟车间确认")
             fine = False
     return fine
 
@@ -167,11 +187,13 @@ def _either(line: _Line, plant: dict, eq_keys, long_, short, what: str) -> None:
     """几台设备任一台能做就行（异形：CNC 或水刀；钻铣：CNC 或钻孔机）。
 
     都做不了时：**只要有一台还判断不了，整体就是判断不了**，不是外协（2026-09-28 复核：CNC 超了、水刀的参数
-    还没填，原先整行判「需外协」，连「水刀：最大长边还没填」都被当成外协的理由）。"""
+    还没填，原先整行判「需外协」，连「水刀：最大长边还没填」都被当成外协的理由）；否则**有一台只是「要确认」**
+    （比最小值小，2026-09-29），整体就是要确认；几台都是外协才外协。"""
     probes = [_Line() for _ in eq_keys]
     if any(_machine(p, plant, k, long_, short) for p, k in zip(probes, eq_keys)):
         return
-    status = UNKNOWN if any(p.status == UNKNOWN for p in probes) else OUTSOURCE
+    got = {p.status for p in probes}
+    status = UNKNOWN if UNKNOWN in got else CONFIRM if CONFIRM in got else OUTSOURCE
     for p in probes:
         for r in p.reasons:
             line.mark(status, f"{what}：{r}")
@@ -245,7 +267,9 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
         _machine(line, plant, "laminating", long_, short)
         plies, prm = _param(plant, "laminating", "max_plies")
         n = _num(plies)
-        if n is None:
+        if is_unlimited(plies):
+            pass
+        elif n is None:
             line.mark(UNKNOWN, f"夹胶线：{prm.label}还没填", prm)
         elif len(spec.panes) > n:
             line.mark(OUTSOURCE, f"夹胶线：{len(spec.panes)} 片合片超过最多 {_fmt(n)} 片")

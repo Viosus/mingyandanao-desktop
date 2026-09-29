@@ -115,9 +115,10 @@ class InboxWorker(QThread):
         from bll.inbox.config import inbox_settings
 
         from bll.ai import availability
-        from bll.inbox.config import plant_settings
+        from bll.inbox.config import ensure_plant, plant_settings
 
         settings = inbox_settings()
+        ensure_plant()                   # 工厂能力按公司下发，这台机器还没有就顺手取一次（走网络，所以放线程里）
         plant = plant_settings()
         ai_on = bool((settings.get("ai") or {}).get("enabled", True))
         try:

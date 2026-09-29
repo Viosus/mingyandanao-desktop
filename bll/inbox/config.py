@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import copy
+import sys
+import threading
 
 #: 开关的代码层缺省（清单本身只在模板里，不在这里抄第二份）
 INBOX_DEFAULTS: dict = {
@@ -68,3 +70,57 @@ def inbox_settings(cfg: dict | None = None) -> dict:
 def plant_settings(cfg: dict | None = None) -> dict:
     """现在生效的 plant 配置（同上）。"""
     return _layered("plant", PLANT_DEFAULTS, cfg)
+
+
+# ---------------------------------------------------------------- 工厂能力：顺手去公司服务器取一次
+
+#: 数据盘上还没有 plant.yaml 时要不要顺手去公司服务器取（测试里关掉，同 `bll/company.FETCH_ENABLED`）
+PLANT_FETCH_ENABLED = True
+_plant_lock = threading.Lock()
+_plant_tried = False
+_plant_said = ""
+
+
+def ensure_plant() -> str:
+    """工厂能力按公司下发（2026-09-29，`bll/auth/provision._BUNDLE` 第六份）。已经登录过、升级上来的机器
+    数据盘上还没有这一份，第一次跑收件箱时在这里补上，不用人去点「刷新配置」。
+
+    **会走网络（时限 5 秒），只许在后台线程里调**（`activity/inbox_board.InboxWorker.run`）；
+    界面线程上那几处同步重算（补答之后、`put_result`）照现有的读，不等它。一个进程只试一次：
+    取不到就记下原因，返回那句话（取到了 / 不用取 = 空串）。"""
+    global _plant_tried, _plant_said
+    if not PLANT_FETCH_ENABLED:
+        return ""
+    try:
+        from bll import config as _cfg
+
+        if (_cfg.user_config_dir() / "plant.yaml").is_file():
+            return ""
+    except Exception:  # noqa: BLE001 - 判不了在不在就当在，不去敲服务器
+        return ""
+    with _plant_lock:
+        if _plant_tried:
+            return _plant_said
+        _plant_tried = True
+        try:
+            from bll.auth.provision import fetch_plant_profile
+
+            ok, said = fetch_plant_profile()
+        except Exception as exc:  # noqa: BLE001 - 取不到就当没有
+            print(f"[inbox] 去服务器取工厂能力出错：{exc!r}", file=sys.stderr, flush=True)
+            ok, said = False, "去公司服务器取工厂能力时出错了。"
+        _plant_said = "" if ok else said
+        return _plant_said
+
+
+def plant_fetch_said() -> str:
+    """这个进程里去服务器取工厂能力没取到的原因（取到了、没去取都是空串）。"""
+    return _plant_said
+
+
+def reset_plant_fetch() -> None:
+    """让下一次 `ensure_plant` 重新去取（测试用；登录 / 刷新配置换了这一份之后也调）。"""
+    global _plant_tried, _plant_said
+    with _plant_lock:
+        _plant_tried = False
+        _plant_said = ""

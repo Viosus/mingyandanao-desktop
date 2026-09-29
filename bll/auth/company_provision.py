@@ -95,11 +95,12 @@ def _wording_problem(wording) -> str:
     return ""
 
 
-def company_matches(parsed: dict, server_id: str) -> tuple[bool, str]:
-    """下发的本厂资料是不是这台机器登录的那一家。两边都写了公司标识才比；比不上就拒收。"""
+def company_matches(parsed: dict, server_id: str, *, what: str = "本厂资料") -> tuple[bool, str]:
+    """下发的这一份是不是这台机器登录的那一家。两边都写了公司标识才比；比不上就拒收。
+    `what`：这一份叫什么（本厂资料 / 工厂能力，2026-09-29 工厂能力也按公司下发，同一道闸）。"""
     want = str((parsed or {}).get("server_id") or "").strip()
     got = str(server_id or "").strip()
     if want and got and want != got:
-        return False, (f"下发的本厂资料写的是公司「{want}」，而这台机器登录的是「{got}」，整份拒收，"
+        return False, (f"下发的{what}写的是公司「{want}」，而这台机器登录的是「{got}」，整份拒收，"
                        "多半是服务器上放错了目录。")
     return True, ""
