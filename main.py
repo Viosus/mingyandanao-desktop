@@ -396,6 +396,12 @@ def _isolate_db_for_selftest() -> str:
     from bll.todos import local_store as _todos
 
     _todos.path = lambda: sandbox / "todos.json"
+    # AI 收件箱的本机缓存（2026-09-28）：资源页 / 首页一摆卡片就把各单的角标算好写进
+    # `<data_root>/cache/inbox/orders.json`。当晚一次 `--shots` 真在生产数据盘上建出了这个目录
+    # （里面是截图用的演示单 1～5）——它只认 `facts_store.cache_dir()` 这一个出口，换这里就全换了
+    from bll.inbox import facts_store as _inbox_facts
+
+    _inbox_facts.cache_dir = lambda: sandbox / "inbox_cache"
 
     # **导出目录与用户模板目录也落沙箱**（2026-09-25 P9 验收查出）：`bll.exports.export_root()` 与
     # `bll.exports_docx.templates_dir()` 一被调就在 `<data_root>` 下 mkdir——建窗口时设置页、交付页

@@ -159,6 +159,20 @@ def test_selftest_isolation_keeps_exports_and_templates_off_the_real_disk(tmp_pa
         shutil.rmtree(sandbox, ignore_errors=True)
 
 
+def test_selftest_isolation_keeps_the_inbox_cache_off_the_real_disk(monkeypatch) -> None:
+    """AI 收件箱的角标缓存也落沙箱（2026-09-28）：资源页 / 首页一摆卡片就写
+    `<data_root>/cache/inbox/orders.json`，当晚一次 `--shots` 真在生产数据盘上建出了这个目录。"""
+    from bll.inbox import chip_cache, facts_store
+
+    monkeypatch.setattr(facts_store, "cache_dir", facts_store.cache_dir)
+    sandbox = _selftest_isolation(monkeypatch)
+    try:
+        assert _under(facts_store.cache_dir(), sandbox)
+        assert _under(chip_cache._path(), sandbox)                # noqa: SLF001
+    finally:
+        shutil.rmtree(sandbox, ignore_errors=True)
+
+
 def test_about_page_under_pytest_isolation_never_opens_the_real_disk(tmp_path, monkeypatch) -> None:
     """pytest 这边只有 conftest 那道隔离（没走自检的隔离函数），关于页同样不许摸到真盘。"""
     from activity.about_activity import AboutPanel
