@@ -169,6 +169,10 @@ _TABLE_TARGETS = ("xlsx", "pdf", "docx")
 #: （同 `sheets.is_scale_pair is pdf_scale.is_scale_pair` 那条）。
 _CUSTOM_LAYOUT = "other"
 
+#: 图纸转 Excel 的「玻璃尺寸统计（立面图）」（2026-09-29 用户：「要让 qwen 也能实现一样的功能」，
+#: 照 Claude 给 S1 配套楼平立面图出的那份统计）。程序读数、qwen 看语义，见 `bll/formats/glass_takeoff.py`
+_TAKEOFF = "glass_takeoff"
+
 #: 第二个框的标题，跟着目标变
 _OPTION_LABEL = {
     "xlsx": "导出 Excel 的格式",
@@ -377,6 +381,45 @@ class _SheetIndexWorker(QThread):
         except Exception as exc:    # noqa: BLE001 - 线程里抛出去没人接（铁律 6）
             log.exception("整理图纸文字清单失败：%s", self._path)
             path, said = "", f"整理不出来：{exc}"
+        finally:
+            if conn is not None:
+                conn.close()
+        self.done.emit(path, said)
+
+
+class _TakeoffWorker(QThread):
+    """立面图 → 玻璃尺寸统计 xlsx。读图十几二十秒、qwen 再二三十秒，一定在线程里。不碰 Qt 控件。"""
+
+    progress = Signal(str)
+    done = Signal(str, str)        # (产物路径或空串, 一句结果)
+
+    def __init__(self, path, parent=None) -> None:
+        super().__init__(parent)
+        self._path = list(path) if isinstance(path, (list, tuple)) else path
+        self._stop = False
+
+    def request_stop(self) -> None:
+        self._stop = True
+
+    def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
+        from bll.formats.glass_takeoff import export_takeoff_xlsx
+        from bll.store import db
+
+        conn = None
+        no_db = ""
+        try:
+            try:
+                conn = db.connect()
+            except Exception as exc:  # noqa: BLE001 - 连不上库照样能导，只是不登记档案
+                conn = None
+                no_db = str(exc)
+            path, said = export_takeoff_xlsx(self._path, conn=conn, progress=self.progress.emit,
+                                             should_stop=lambda: self._stop)
+            if path and no_db:
+                said += f"　没登记进档案（打不开数据库：{no_db}）。"
+        except Exception:           # noqa: BLE001 - 线程里抛出去没人接（铁律 6）
+            log.exception("玻璃尺寸统计失败：%s", self._path)
+            path, said = "", "这份图纸没统计出来。"
         finally:
             if conn is not None:
                 conn.close()
@@ -1121,7 +1164,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 # 信息很多是要写进合同的」：此前图纸转 Excel 只有图纸清单那一条、版式框整个藏起来。
                 # 现在缺省仍是图纸清单（不经过模型），厂里那几种版式照样摆出来——选了就让 qwen 拿
                 # 图上的文字加模块读出的玻璃清单去填真模板。
-                out = [("", "图纸清单（玻璃 / 小图 / 图号对照）", True)]
+                out = [("", "图纸清单（玻璃 / 小图 / 图号对照）", True),
+                       (_TAKEOFF, "玻璃尺寸统计（立面图）", True)]
             else:
                 out = [("", "不指定", True)]
             for lay in self._layouts():
@@ -1399,6 +1443,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         if target == "image" and one:
             self._export_pdf_images()
+            return
+        if target == "xlsx" and kind == "drawing" and option == _TAKEOFF and (one or self._drawing_sources()):
+            self._export_takeoff()
             return
         if target == "xlsx" and kind == "drawing" and not option and (one or self._drawing_sources()):
             # 一份图纸，或框里**全是**图纸（加工图 + 编号图一起出一份清单，图号对照才对得上）。
@@ -2140,6 +2187,38 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._sheet_worker.finished.connect(self._clear_sheet_worker)
         self._sheet_worker.start()
         self._sync_busy()               # 同上：停止键只有它在管
+
+    def _export_takeoff(self) -> None:
+        """幕墙立面图 → 玻璃尺寸统计 xlsx（程序读数 + qwen 看部位与待确认）。
+
+        和图纸清单**共用一个线程槽**（`_sheet_worker`）：同一时刻只跑一份读图的活，
+        停止键与转圈照旧由 `_workers` / `_sync_busy` 管，不另起一套。
+        """
+        src = self._drawing_sources() or ([self._source_path] if self._source_path else [])
+        if not src:
+            return
+        if self._sheet_worker is not None:
+            self._hint.setText("上一份图纸还在读。")
+            return
+        self._hint.setText("正在读立面图")
+        self._sheet_worker = _TakeoffWorker(src if len(src) > 1 else src[0], self)
+        self._sheet_worker.progress.connect(self._on_takeoff_progress)
+        self._sheet_worker.done.connect(self._on_takeoff_done)
+        self._sheet_worker.finished.connect(self._clear_sheet_worker)
+        self._sheet_worker.start()
+        self._sync_busy()
+
+    def _on_takeoff_progress(self, said: str) -> None:
+        if self._sheet_worker is not None:
+            self._hint.setText(said)
+
+    def _on_takeoff_done(self, path: str, said: str) -> None:
+        self._sheet_worker = None
+        self._sync_busy()
+        self._hint.setText(said)
+        self._add_product(path, "Excel（玻璃尺寸统计）", doc_kind="converted")
+        if path:
+            self.notify_stage_changed()
 
     def _clear_sheet_worker(self) -> None:
         self._sheet_worker = None

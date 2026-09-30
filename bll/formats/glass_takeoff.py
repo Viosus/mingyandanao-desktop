@@ -1,0 +1,552 @@
+"""幕墙立面图 → 玻璃尺寸统计 Excel：程序读数、qwen 看语义（2026-09-29）。
+
+用户原话：「现在重点改进『整理』中的 CAD 信息读取功能。现在在 docs 里面有一份 s1 配置平立面图和一份
+s1 配置楼的玻璃尺寸统计，尺寸统计是给 claude 平立面图做的，现在要让 qwen 也能实现一样的功能。」
+Claude 那份的做法是九步（转 DXF → 递归抽实体 → 看图 → 图例填充对照 → 尺寸分链 → 问人取哪一排 →
+逐行录入 → 出 Excel → 回复）。qwen 在应用里跑不了脚本、也看不见填充，所以分成两半：
+
+- **读数全在程序**（`bll/dwg/elevation.py`）：图例对照、分立面、分链、按规则取排、跨柱、拆门、待确认。
+  那张真图上与 Claude 那份逐项对：297 块里 284 块配置 + 宽 + 高 + 块数完全一样，剩下 13 块是高度的
+  依据不同（Claude 借了别的立面的标注，这边按图上的填充量取并标「图形量取」），都写在「尺寸来源」里。
+- **qwen 只做语义那一半**（本模块 `review_with_ai`）：给每一行起部位名（栏板玻璃 / 主幕墙 / 门扇 /
+  亮子 / 窗…）、把不像一块玻璃的行挪去待确认、给没有图名的立面起名、写「需要人工核实」的几条。
+  **它碰不到数字**：部位名里不许有数字；挪行的理由、立面名、核实的话里出现的数字必须在给它看的
+  摘要里逐字找得到，找不到那一条整条丢掉并在说明页点名丢了几条（同 `ai_convert.check_numbers`
+  的口径，铁律 1 / 2）。qwen 没配、没回 JSON、被停下，**表照出**，说明页第一句写清这一次没请 qwen 看。
+
+出的表照 Claude 那份的四张（用户要的就是那个样子）：
+1. **玻璃明细**：序号、图号、立面、部位、玻璃配置、宽、高、数量、单块面积（公式）、小计面积（公式）、
+   尺寸来源、打孔、飞边、飞边涂黑、挖缺、备注。**配置和尺寸在同一行**。有备注的格子、「图形量取」
+   的格子填黄。打孔 / 飞边 / 涂黑 / 挖缺立面图上本来就没有，写「未标注」（铁律 3，不编）。
+2. **按配置尺寸汇总**：数量用 SUMIFS 从明细取，最后一行「汇总合计减明细合计」应为 0。
+3. **未计入_待确认**：有玻璃填充、没有分块尺寸的区（不编分块），qwen 挪过来的行也在这里。
+4. **说明**：结果一句话、各配置用在哪、取值规则、配置怎么判的、要人核实的、这一次 qwen 看没看。
+
+产物恒 needs_review，不落库、不进报价与导出；登记成 `converted`（转格式产物），不把交付判成 done。
+纯 bll、零 Qt。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import sys
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from bll.dwg.elevation import ElevationRead, PendingZone, TakeoffRow, _fmt
+
+log = logging.getLogger(__name__)
+
+#: 立面图上本来就没有的四样（Claude 那份的四列），一律写这个，不编
+NOT_MARKED = "未标注"
+
+_DETAIL_COLS = ("序号", "图号", "立面", "部位", "玻璃配置", "宽 W(mm)", "高 H(mm)", "数量(块)",
+                "单块面积(㎡)", "小计面积(㎡)", "尺寸来源", "打孔", "飞边", "飞边涂黑", "挖缺", "备注")
+_SUM_COLS = ("玻璃配置", "宽 W(mm)", "高 H(mm)", "数量(块)", "小计面积(㎡)")
+_PEND_COLS = ("图号", "立面", "区域", "玻璃配置", "原因")
+
+_YELLOW = "FFFFF2CC"        # 8 位色值（铁律 8）
+_HEAD = "FFD9E1F2"
+
+
+@dataclass
+class AiReview:
+    """qwen 看过之后的决定。全部是「怎么叫、挪不挪」，没有一个数。"""
+
+    ran: bool = False
+    model: str = ""
+    note: str = ""                                   # 这一次看没看、为什么没看
+    parts: dict[str, str] = field(default_factory=dict)          # 行号 → 部位名
+    moves: dict[str, str] = field(default_factory=dict)          # 行号 → 为什么挪去待确认
+    elevations: dict[int, str] = field(default_factory=dict)     # 立面序号 → 新名字
+    checks: list[str] = field(default_factory=list)              # 需要人工核实的
+    dropped: int = 0                                             # 数字查不到、整条丢掉的条数
+
+
+# ── 读图 ──────────────────────────────────────────────────────────────────
+def read_drawing(path: str | Path, *, progress=None, should_stop=None
+                 ) -> tuple[ElevationRead | None, str, list[str]]:
+    """一份 DWG / DXF → (读出来的东西, 读不了的中文原因, 转换时的说明)。不抛。"""
+    from bll.dwg import elevation, service
+
+    say = progress or (lambda _m: None)
+    say("正在把图纸转成 DXF")
+    dxf, why = service.resolve_dxf_path(path)
+    if dxf is None:
+        return None, why, []
+    notes = service.conversion_notes(dxf) if str(dxf) != str(path) else []
+    say("正在打开图纸")
+    try:
+        import ezdxf
+
+        doc = ezdxf.readfile(str(dxf))
+    except Exception:  # noqa: BLE001 - 坏文件说人话，不吐堆栈（铁律 6）
+        log.exception("读 DXF 失败：%s", dxf)
+        return None, "这份图纸打不开（文件可能损坏，或者是这个版本还读不了）。", notes
+    if should_stop is not None and should_stop():
+        return None, "", notes
+    read = elevation.read_elevations(doc, path=str(path), progress=say, should_stop=should_stop)
+    return read, "", notes
+
+
+# ── qwen 复核 ─────────────────────────────────────────────────────────────
+_PROMPT = """你在帮玻璃深加工厂整理一份幕墙立面图读出来的玻璃清单。
+下面的清单是程序从 CAD 图上算出来的：配置按图例里的填充对照、宽度按尺寸标注、高度按竖向标注或填充范围。
+**所有数字都是程序算的，你一个都不许改、不许添、不许重算。**
+
+你只做四件事：
+1. 部位：给每一行起一个部位名，比如 栏板玻璃、主幕墙、门扇玻璃、门上亮子、窗、雨棚玻璃、采光顶、嵌入玻璃。
+   参考这一行的玻璃配置、程序给的缺省名、备注、所在立面、立面里的文字。部位名里不要写数字。
+   程序的缺省名是对的就照抄。
+2. 挪去待确认：只挪**明显不是一块玻璃**的行（比如按部位看是百叶、格栅、装饰条，或者宽度窄得不像玻璃）。
+   备注里写着「跨柱」「横跨几块填充」「上排为……」的行**不要挪**——那是按规则选定的那一排，
+   冲突已经标在备注里，照规则出表、把冲突写进第 4 条就行。拿不准就不挪。
+3. 立面名：名字是「立面N」这种编号的立面，如果立面里的文字能看出它是哪个立面，给一个名字；看不出就不给。
+4. 需要人工核实：写三到六条最要紧的，每条一句话，可以写行号（比如 R12），不要写新的数字。
+   打孔、飞边、涂黑、挖缺立面图上本来就没有，这一条已经由程序写了，不用再写。
+
+只输出一个 JSON，不要别的文字：
+{"parts": {"R1": "栏板玻璃"}, "move": [{"row": "R5", "why": "……"}],
+ "elevations": {"7": "……立面"}, "checks": ["……"]}
+
+"""
+
+
+def digest(read: ElevationRead) -> str:
+    """给 qwen 看的摘要：图例、立面、明细、待确认。**只有程序读出来的东西**。"""
+    lines = ["【图例（填充 → 材料）】"]
+    for e in read.legend:
+        lines.append(f"- {e.pattern} → {e.material}{'（玻璃）' if e.is_glass else ''}")
+    lines.append("")
+    lines.append("【立面】")
+    for e in read.elevations:
+        how = {"标题": "图上的标题", "图块名": "图块名", "轴号": "按轴号",
+               "编号": "没读出图名"}.get(e.name_how, e.name_how)
+        txt = "；立面里的文字：" + "、".join(e.texts[:20]) if e.texts else ""
+        lines.append(f"- 立面{e.idx}：{e.name}（{how}；图号 {e.sheet_no or '未读出'}）{txt}")
+    lines.append("")
+    lines.append("【明细（行号｜立面｜缺省部位｜玻璃配置｜宽×高｜块数｜尺寸来源｜备注）】")
+    for r in read.rows:
+        lines.append(f"{r.rid}｜{r.elevation}｜{r.part}｜{r.config}｜{_fmt(r.w)}×{_fmt(r.h)}｜{r.qty}｜"
+                     f"{r.source}｜{'；'.join(r.notes) or '—'}")
+    lines.append("")
+    lines.append("【待确认（程序已经放进去的）】")
+    for p in read.pending:
+        lines.append(f"- {p.elevation}｜{p.region}｜{p.config}｜{p.reason}")
+    return "\n".join(lines)
+
+
+_DIGITS = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _numbers_ok(text: str, source: str) -> bool:
+    """这句话里的每一个数都在 source 里逐字找得到（行号 R12 里的 12 也算，它就在摘要里）。"""
+    return all(n in source for n in _DIGITS.findall(str(text or "")))
+
+
+def _clean(text, limit: int) -> str:
+    from bll.ai.sanitize import sanitize_reply as sanitize
+
+    s = sanitize(str(text or "")).strip()
+    s = re.sub(r"\s+", " ", s)
+    return s[:limit]
+
+
+def validate_review(obj: dict, read: ElevationRead, source: str) -> AiReview:
+    """qwen 回的 JSON → AiReview。**过闸门**：行号要存在、部位名不许带数字、
+    别的话里的数必须在摘要里找得到，过不了整条丢掉并记数（铁律 1 / 2）。"""
+    out = AiReview(ran=True)
+    rids = {r.rid for r in read.rows}
+    parts = obj.get("parts") if isinstance(obj, dict) else None
+    for rid, name in (parts.items() if isinstance(parts, dict) else []):
+        rid = str(rid).strip()
+        name = _clean(name, 16)
+        if rid not in rids or not name:
+            continue
+        if _DIGITS.search(name):
+            out.dropped += 1
+            continue
+        out.parts[rid] = name
+    moves = obj.get("move") if isinstance(obj, dict) else None
+    for m in (moves if isinstance(moves, list) else []):
+        if not isinstance(m, dict):
+            continue
+        rid = str(m.get("row") or "").strip()
+        why = _clean(m.get("why"), 80)
+        if rid not in rids:
+            continue
+        if not _numbers_ok(why, source):
+            out.dropped += 1
+            continue
+        out.moves[rid] = why or "qwen 认为这一行不像一块玻璃"
+    names = obj.get("elevations") if isinstance(obj, dict) else None
+    renamable = {e.idx: e for e in read.elevations if e.name_how in ("编号", "轴号")}
+    for k, v in (names.items() if isinstance(names, dict) else []):
+        try:
+            idx = int(str(k).strip())
+        except ValueError:
+            continue
+        name = _clean(v, 20)
+        if idx not in renamable or not name or name == renamable[idx].name:
+            continue
+        if not _numbers_ok(name, source):
+            out.dropped += 1
+            continue
+        out.elevations[idx] = name
+    checks = obj.get("checks") if isinstance(obj, dict) else None
+    for c in (checks if isinstance(checks, list) else [])[:8]:
+        c = _clean(c, 120)
+        if not c:
+            continue
+        if not _numbers_ok(c, source):
+            out.dropped += 1
+            continue
+        out.checks.append(c)
+    return out
+
+
+def review_with_ai(read: ElevationRead, *, cfg: dict | None = None, progress=None,
+                   should_stop=None) -> AiReview:
+    """请 qwen 看一遍。**不抛**：没配模型 / 没回 JSON / 被停下都返回 ran=False 并说清为什么。"""
+    from bll.formats import ai_convert
+
+    if not read.rows:
+        return AiReview(note="明细是空的，没有请 qwen 看。")
+    source = digest(read)
+    prompt = _PROMPT + source
+    say = progress or (lambda _m: None)
+    say("正在请 qwen 看部位与待确认")
+    try:
+        obj, err = ai_convert._ask_text(prompt, cfg=cfg, progress=lambda n: say(f"qwen 已回 {n} 字"),
+                                        should_stop=should_stop)
+    except Exception as exc:  # noqa: BLE001 - 模型那一步坏了，表照出
+        print(f"[glass_takeoff] qwen 复核异常: {exc!r}", file=sys.stderr, flush=True)
+        return AiReview(note="这一次 qwen 没有看（调用出错了）。")
+    if obj is None:
+        return AiReview(note=f"这一次 qwen 没有看：{err or '没有回答'}")
+    out = validate_review(obj, read, source)
+    out.model = ai_convert._text_model() or ""
+    return out
+
+
+def apply_review(read: ElevationRead, review: AiReview) -> None:
+    """把 qwen 的决定落到读出来的结果上（改名、挪行）。**数一个不动**。"""
+    if not review.ran:
+        return
+    for e in read.elevations:
+        if e.idx in review.elevations:
+            e.name = review.elevations[e.idx]
+            e.name_how = "qwen 起的名"
+    name_of = {e.idx: e.name for e in read.elevations}
+    kept: list[TakeoffRow] = []
+    for r in read.rows:
+        r.elevation = name_of.get(r.elev, r.elevation)
+        if r.rid in review.parts:
+            r.part = review.parts[r.rid]
+        if r.rid in review.moves:
+            read.pending.append(PendingZone(
+                r.elev, r.sheet_no, r.elevation, f"{r.part} {_fmt(r.w)}×{_fmt(r.h)}（{r.qty} 块，原 {r.rid}）",
+                r.config, "qwen 挪过来的：" + review.moves[r.rid], r.w or 0, r.h or 0))
+            continue
+        kept.append(r)
+    for p in read.pending:
+        p.elevation = name_of.get(p.elev, p.elevation)
+    read.rows = kept
+
+
+# ── 出表 ──────────────────────────────────────────────────────────────────
+def _merged(rows: list[TakeoffRow]) -> list[TakeoffRow]:
+    """qwen 改名之后，配置、宽、高、备注都相同的再并一次。"""
+    out: dict[tuple, TakeoffRow] = {}
+    order: list[tuple] = []
+    for r in rows:
+        key = (r.sheet_no, r.elevation, r.part, r.config, r.w, r.h, r.source, tuple(r.notes))
+        if key in out:
+            out[key].qty += r.qty
+        else:
+            out[key] = TakeoffRow(**{**r.__dict__, "notes": list(r.notes)})
+            order.append(key)
+    return [out[k] for k in order]
+
+
+def _merged_with_serials(rows: list[TakeoffRow]) -> tuple[list[TakeoffRow], dict[str, int]]:
+    """并完之后的行 + 原行号 → 表上序号（并进同一行的几个原行号指向同一个序号）。"""
+    merged = _merged(rows)
+    serial_of: dict[str, int] = {}
+    keys = [(r.sheet_no, r.elevation, r.part, r.config, r.w, r.h, r.source, tuple(r.notes)) for r in merged]
+    index = {k: n for n, k in enumerate(keys, start=1)}
+    for r in rows:
+        k = (r.sheet_no, r.elevation, r.part, r.config, r.w, r.h, r.source, tuple(r.notes))
+        if k in index:
+            serial_of[r.rid] = index[k]
+    return merged, serial_of
+
+
+def by_config(rows: list[TakeoffRow]) -> dict[str, dict]:
+    """各配置：块数、面积、用在哪几个立面的哪几个部位。说明页与回复用。"""
+    info: dict[str, dict] = defaultdict(lambda: {"pieces": 0, "area": 0.0, "where": Counter()})
+    for r in rows:
+        d = info[r.config]
+        d["pieces"] += r.qty
+        d["area"] += (r.w or 0) * (r.h or 0) * r.qty / 1e6
+        d["where"][f"{r.elevation}{r.part}"] += r.qty
+    return info
+
+
+def _explain_lines(read: ElevationRead, review: AiReview, files: list[str], conv_notes: list[str]) -> list[str]:
+    total = sum(r.qty for r in read.rows)
+    area = sum((r.w or 0) * (r.h or 0) * r.qty for r in read.rows) / 1e6
+    lines = [f"结果：共 {total} 块、约 {area:.2f}㎡（{len(read.elevations)} 个立面）"
+             + (f"；另有 {len(read.pending)} 处待确认没有计入" if read.pending else "") + "。"]
+    if review.ran:
+        lines.append(f"部位名称、待确认的挪动与要核实的几条是 qwen（{review.model or '文本模型'}）看过的；"
+                     "所有数字都是程序从图上算的，qwen 没有改过一个数。"
+                     + (f" qwen 回的话里有 {review.dropped} 条带着摘要里没有的数字，已整条丢掉。"
+                        if review.dropped else ""))
+    else:
+        lines.append("这一次没有请 qwen 看：" + (review.note or "没有调用。") + " 部位名称是程序给的缺省名。")
+    lines.append("图纸来源：" + "、".join(files) + "（产物由程序从图上读出，未经核对）。")
+    sheets = sorted({(e.sheet_no, e.sheet_title) for e in read.elevations if e.sheet_no})
+    if sheets:
+        lines.append("图号：" + "；".join(f"{no} {title}".strip() for no, title in sheets) + "。")
+    lines.append("立面：" + "；".join(
+        f"{e.name}（{'图上的标题' if e.name_how == '标题' else e.name_how}）" for e in read.elevations) + "。")
+    lines.append("玻璃配置：按立面上每格玻璃的填充图案，与图例里各配置的填充一一对照得出（"
+                 + "，".join(f"{e.pattern}={e.material}" for e in read.legend if e.is_glass) + "）。")
+    if read.legend_note:
+        lines.append(read.legend_note)
+    lines.append(f"玻璃宽度：{read.rule}；别的几排怎么写、所选那一排跨没跨柱，逐行写在「备注」里。")
+    lines.append("玻璃高度：按图上的竖向标注取；没有标注的按填充范围量取，栏板填充被雨棚或饰面挡住一截的"
+                 "按玻璃竖线量取，「尺寸来源」列标黄。")
+    lines.append("门：嵌在玻璃区里的另一种玻璃填充单独成行（门扇、门上亮子），门扇按门洞整体尺寸，"
+                 "单扇尺寸待门窗深化。")
+    lines.append("没有分块尺寸的玻璃区不编分块，放进「未计入_待确认」，写明配置与填充范围的尺寸。")
+    lines.append(f"打孔、飞边、飞边涂黑、挖缺：立面图上没有这些信息，统一写「{NOT_MARKED}」；"
+                 "它们一般在玻璃加工图或下单表里。")
+    lines.append("注意：分格尺寸不等于玻璃尺寸（没扣胶缝、没扣框）；下单前请逐行核实。")
+    for c in read.caveats + conv_notes:
+        lines.append("读图时：" + c)
+    info = by_config(read.rows)
+    lines.append("各配置用在哪里：")
+    for cfg_name, d in sorted(info.items(), key=lambda kv: -kv[1]["pieces"]):
+        where = "、".join(f"{k} {v} 块" for k, v in d["where"].most_common())
+        lines.append(f"- {cfg_name}：{d['pieces']} 块、约 {d['area']:.2f}㎡（{where}）")
+    if review.checks:
+        lines.append("需要人工核实（qwen 看出来的）：")
+        lines += [f"- {c}" for c in review.checks]
+    return lines
+
+
+_RID = re.compile(r"R(\d+)(?:\s*[-~～至到]\s*R?(\d+))?")
+
+
+def renumber(text: str, serial_of: dict[str, int], moved: set[str]) -> str:
+    """qwen 写的行号（R12、R71-75）→ 表上的序号（第 12 行、第 60～64 行）。
+    挪去待确认的写成「（已挪去待确认）」；找不到的原样留着——它就是摘要里的行号，不是编的。"""
+    def _one(m: re.Match) -> str:
+        a = int(m.group(1))
+        b = int(m.group(2)) if m.group(2) else a
+        if b < a or b - a > 200:
+            return m.group(0)
+        serials = sorted({serial_of[f"R{i}"] for i in range(a, b + 1) if f"R{i}" in serial_of})
+        gone = [f"R{i}" for i in range(a, b + 1) if f"R{i}" in moved]
+        if not serials and not gone:
+            return m.group(0)
+        parts: list[str] = []
+        if serials:
+            runs: list[list[int]] = []
+            for n in serials:
+                if runs and n == runs[-1][-1] + 1:
+                    runs[-1].append(n)
+                else:
+                    runs.append([n])
+            parts.append("第 " + "、".join(f"{r[0]}～{r[-1]}" if len(r) > 1 else f"{r[0]}" for r in runs) + " 行")
+        if gone:
+            parts.append("（" + "、".join(gone) + " 已挪去待确认）")
+        return "".join(parts)
+    return _RID.sub(_one, text)
+
+
+def write_xlsx(read: ElevationRead, review: AiReview, out: Path, *, files: list[str],
+               conv_notes: list[str] | None = None) -> Path:
+    """四张表写进 out。面积用公式、合计用 SUM、汇总用 SUMIFS、最后一行核对。"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    yellow = PatternFill("solid", fgColor=_YELLOW)
+    head_fill = PatternFill("solid", fgColor=_HEAD)
+    bold = Font(bold=True)
+    wrap = Alignment(wrap_text=True, vertical="top")
+
+    rows, serial_of = _merged_with_serials(read.rows)
+    moved = set(review.moves)
+    review_checks = [renumber(c, serial_of, moved) for c in review.checks]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "玻璃明细"
+    ws.append(list(_DETAIL_COLS))
+    for n, r in enumerate(rows, start=1):
+        i = n + 1
+        ws.append([n, r.sheet_no or NOT_MARKED, r.elevation, r.part, r.config, r.w, r.h, r.qty,
+                   f"=F{i}*G{i}/1000000", f"=I{i}*H{i}", r.source,
+                   NOT_MARKED, NOT_MARKED, NOT_MARKED, NOT_MARKED, "；".join(r.notes)])
+        if r.notes:
+            ws.cell(i, 16).fill = yellow
+        if "量取" in r.source:
+            ws.cell(i, 11).fill = yellow
+        ws.cell(i, 16).alignment = wrap
+    last = len(rows) + 1
+    total_row = last + 1
+    ws.append(["", "", "", "合计", "", "", "", f"=SUM(H2:H{last})", "", f"=SUM(J2:J{last})"])
+    for c in range(1, len(_DETAIL_COLS) + 1):
+        ws.cell(1, c).font = bold
+        ws.cell(1, c).fill = head_fill
+        ws.cell(total_row, c).font = bold
+    for c in (9, 10):
+        for i in range(2, total_row + 1):
+            ws.cell(i, c).number_format = "0.000"
+    widths = (6, 8, 16, 14, 44, 10, 10, 9, 12, 12, 16, 8, 8, 10, 8, 60)
+    for c, w in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(c)].width = w
+    ws.freeze_panes = "A2"
+
+    ws2 = wb.create_sheet("按配置尺寸汇总")
+    ws2.append(list(_SUM_COLS))
+    keys = sorted({(r.config, r.w or 0, r.h or 0) for r in rows},
+                  key=lambda k: (k[0], -k[1], -k[2]))
+    for n, (cfg_name, w, h) in enumerate(keys, start=2):
+        ws2.append([cfg_name, w, h,
+                    (f"=SUMIFS(玻璃明细!$H$2:$H${last},玻璃明细!$E$2:$E${last},A{n},"
+                     f"玻璃明细!$F$2:$F${last},B{n},玻璃明细!$G$2:$G${last},C{n})"),
+                    f"=B{n}*C{n}/1000000*D{n}"])
+        ws2.cell(n, 5).number_format = "0.000"
+    s_last = len(keys) + 1
+    ws2.append(["合计", "", "", f"=SUM(D2:D{s_last})", f"=SUM(E2:E{s_last})"])
+    ws2.append(["核对：与明细合计之差（应为0）", "", "", f"=D{s_last + 1}-玻璃明细!H{total_row}",
+                f"=E{s_last + 1}-玻璃明细!J{total_row}"])
+    ws2.cell(s_last + 1, 5).number_format = "0.000"
+    ws2.cell(s_last + 2, 5).number_format = "0.000"
+    for c in range(1, len(_SUM_COLS) + 1):
+        ws2.cell(1, c).font = bold
+        ws2.cell(1, c).fill = head_fill
+        ws2.cell(s_last + 1, c).font = bold
+        ws2.cell(s_last + 2, c).font = bold
+    for c, w in enumerate((48, 10, 10, 10, 12), start=1):
+        ws2.column_dimensions[get_column_letter(c)].width = w
+    ws2.freeze_panes = "A2"
+
+    ws3 = wb.create_sheet("未计入_待确认")
+    ws3.append(list(_PEND_COLS))
+    for p in read.pending:
+        ws3.append([p.sheet_no or NOT_MARKED, p.elevation, p.region, p.config, p.reason])
+        ws3.cell(ws3.max_row, 5).alignment = wrap
+    for c in range(1, len(_PEND_COLS) + 1):
+        ws3.cell(1, c).font = bold
+        ws3.cell(1, c).fill = head_fill
+    for c, w in enumerate((8, 16, 40, 44, 80), start=1):
+        ws3.column_dimensions[get_column_letter(c)].width = w
+    ws3.freeze_panes = "A2"
+
+    ws4 = wb.create_sheet("说明")
+    shown = AiReview(**{**review.__dict__, "checks": review_checks})
+    for line in _explain_lines(read, shown, files, conv_notes or []):
+        ws4.append([line])
+        ws4.cell(ws4.max_row, 1).alignment = wrap
+    ws4.column_dimensions["A"].width = 120
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(str(out))
+    return out
+
+
+# ── 主入口 ────────────────────────────────────────────────────────────────
+STOPPED = "已停下来了，这一次没有出文件。"
+
+
+def export_takeoff_xlsx(path, *, conn=None, out_path: str | Path | None = None,
+                        order_id: int | None = None, use_ai: bool = True, cfg: dict | None = None,
+                        progress=None, should_stop=None) -> tuple[str, str]:
+    """一份立面图 → 玻璃尺寸统计 xlsx。返回 (产物路径或空串, 一句结果)。不抛（铁律 6）。
+
+    `path` 可以是一串（几份立面图一起统计）。停下来不写半截文件。
+    """
+    from bll import clock
+    from bll.exports import export_root
+
+    paths = [Path(str(p)) for p in (path if isinstance(path, (list, tuple)) else [path]) if str(p).strip()]
+    if not paths:
+        return "", "没有选中任何图纸文件。"
+    stop = should_stop or (lambda: False)
+    combined = ElevationRead()
+    conv_notes: list[str] = []
+    whys: list[str] = []
+    for p in paths:
+        read, why, notes = read_drawing(p, progress=progress, should_stop=stop)
+        if stop():
+            return "", STOPPED
+        if read is None:
+            whys.append(f"{p.name}：{why}")
+            continue
+        conv_notes += notes
+        _absorb(combined, read, p.name if len(paths) > 1 else "")
+    if stop():
+        return "", STOPPED
+    if not combined.ok:
+        why = "；".join(whys) or combined.note or "图上没读出带填充的玻璃。"
+        return "", why
+    review = review_with_ai(combined, cfg=cfg, progress=progress, should_stop=stop) if use_ai \
+        else AiReview(note="这一次没有调用模型。")
+    if stop():
+        return "", STOPPED
+    apply_review(combined, review)
+    stem = paths[0].stem if len(paths) == 1 else f"{paths[0].stem}等{len(paths)}份"
+    out = Path(out_path) if out_path else export_root() / f"玻璃尺寸统计_{stem}_{clock.stamp()}.xlsx"
+    try:
+        written = write_xlsx(combined, review, out, files=[p.name for p in paths], conv_notes=conv_notes)
+    except OSError as exc:
+        return "", f"表写不出去（{exc}）。"
+    if conn is not None:
+        try:
+            from bll.store.stores import register_export
+
+            register_export(conn, written, order_id=order_id, doc_kind="converted")
+        except Exception:  # noqa: BLE001 - 登记失败不动摇导出本身
+            log.exception("登记玻璃尺寸统计失败：%s", written)
+    total = sum(r.qty for r in combined.rows)
+    area = sum((r.w or 0) * (r.h or 0) * r.qty for r in combined.rows) / 1e6
+    said = f"共 {total} 块、约 {area:.2f}㎡（{len(combined.elevations)} 个立面）"
+    if combined.pending:
+        said += f"，待确认 {len(combined.pending)} 处"
+    if whys:
+        said += "；没读成的：" + "；".join(whys)
+    return str(written), said
+
+
+def _absorb(into: ElevationRead, read: ElevationRead, prefix: str) -> None:
+    """几份图并成一份：立面序号接着往下编，行号重排，立面名前面带上文件名（只有一份时不带）。"""
+    base = len(into.elevations)
+    for e in read.elevations:
+        e.idx += base
+        if prefix:
+            e.name = f"{prefix}·{e.name}"
+        into.elevations.append(e)
+    name_of = {e.idx: e.name for e in read.elevations}
+    for r in read.rows:
+        r.elev += base
+        r.elevation = name_of.get(r.elev, r.elevation)
+        into.rows.append(r)
+    for p in read.pending:
+        p.elev += base
+        p.elevation = name_of.get(p.elev, p.elevation)
+        into.pending.append(p)
+    for n, r in enumerate(into.rows, start=1):
+        r.rid = f"R{n}"
+    have = {(e.key, e.material) for e in into.legend}
+    into.legend += [e for e in read.legend if (e.key, e.material) not in have]
+    into.legend_note = into.legend_note or read.legend_note
+    into.caveats += read.caveats
+    into.rule = into.rule or read.rule
+    into.note = into.note or read.note

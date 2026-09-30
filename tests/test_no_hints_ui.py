@@ -408,6 +408,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/formats/pdf_cn.py", "bll/formats/to_order.py", "bll/knowledge/assemble.py",
     "bll/knowledge/lint.py", "bll/knowledge/sources.py", "bll/parsers/sheet_scan.py",
     "bll/search/quick.py", "bll/store/links.py", "bll/store/order_filter.py", "bll/store/sync.py",
+    # 2026-09-29 立面图玻璃尺寸统计：进度与结果进整理页状态行
+    "bll/dwg/elevation.py", "bll/formats/glass_takeoff.py",
 )
 
 
