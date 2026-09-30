@@ -319,7 +319,8 @@ def login_and_provision(username: str, password: str, *,
     # 配置就位了才存凭证：顺序反过来的话，一份取不回来就留下一个「登录了但没配置」的半成品
     try:
         who = service.save_session(username=username, token=gls1, session_token=session,
-                                   server_id=server_id)
+                                   server_id=server_id,
+                                   display_name=str((profile or {}).get("name") or ""))
         lines.insert(0, f"账号：{who.label}" + (f" · 公司 {server_id}" if server_id else ""))
     except service.AuthError as exc:
         lines.insert(0, f"账号：{exc}")

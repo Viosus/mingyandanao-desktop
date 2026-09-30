@@ -44,3 +44,10 @@ embedding:
   enabled: false
   model: "text-embedding-v4"
   enable_over_pages: 500
+
+# 审核待确认的 AI 规则时，让 AI 按意思查新规则和已有规则有没有矛盾 / 重复（2026-09-30）。
+# 有冲突的在「AI 规矩」页签上提出二选一，由有「审核确认」权限的人点。
+# model 留空 = llm.yaml 的 text 段（强模型）；thinking 缺省关。同一批规则查过一次就记在本机、不重复问。
+conflicts:
+  model: ""
+  thinking: false

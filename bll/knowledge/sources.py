@@ -44,6 +44,22 @@ def current_owner_name() -> str:
     return str(getattr(who, "username", "") or "")
 
 
+def current_proposer_label() -> str:
+    """记在「是谁交的 / 谁改的」那一格里的名字：「张浩雨（czzhy）」；没有中文姓名就账号名；单机 = 本机。
+
+    2026-09-30 用户：审核的人要分得清哪条规则是谁交的（营运部各人写了不少转换规则，升级时一起交上来）。"""
+    who = current_owner_name()
+    if not who:
+        return "本机"
+    try:
+        from bll.auth.service import display_name
+
+        name = display_name()
+    except Exception:  # noqa: BLE001
+        name = ""
+    return f"{name}（{who}）" if name and name != who else who
+
+
 def _same_dir(a: Path, b: Path) -> bool:
     try:
         return a.resolve() == b.resolve()

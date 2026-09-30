@@ -502,6 +502,13 @@ class DictActivity(PageActivity):
     def refresh_pages(self) -> None:
         self._pages.refresh()
 
+    def stop_workers(self) -> None:
+        """关窗时：「AI 规矩」页签在后台让 AI 查冲突的线程，停下并等到它停（同核对页那条）。"""
+        self._rules.stop_workers()
+
+    def workers_running(self) -> bool:
+        return self._rules.workers_running()
+
     # ---------------- 归一词典 ----------------
 
     def _build_dict_tab(self) -> QWidget:

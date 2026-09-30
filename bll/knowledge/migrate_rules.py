@@ -269,11 +269,17 @@ def run(conn, owner: str) -> Result:
         out.said = "找不到数据盘的 config 目录，这一次不迁。"
         return out
     marker = _marker(cfg_dir)
+    try:
+        from bll.knowledge.sources import current_proposer_label
+
+        label = current_proposer_label() if owner else "本机"
+    except Exception:  # noqa: BLE001
+        label = owner or "本机"
     local = cfg_dir / LEGACY_NAME
     texts: list[tuple[str, str]] = []
     if local.is_file():
         try:
-            texts.append(("这台电脑上的转换规则", local.read_text(encoding="utf-8-sig")))
+            texts.append((f"{label} 这台电脑上的转换规则", local.read_text(encoding="utf-8-sig")))
         except OSError as exc:
             out.said = f"读不出本机那份转换规则：{exc}"
             return out
@@ -282,7 +288,7 @@ def run(conn, owner: str) -> Result:
     if not cloud_done:
         got = _cloud_text(conn, owner)
         if got.strip():
-            texts.append((f"{owner or '本机'}存在公司库里的转换规则", got))
+            texts.append((f"{label} 存在公司库里的转换规则", got))
     if not texts:
         if not cloud_done:
             marker.setdefault("owners", {})[owner_key] = "没有可迁的"
@@ -296,7 +302,7 @@ def run(conn, owner: str) -> Result:
                     shipped_priority=priority)
     kept = 0
     for page in got_plan.pages:
-        ok, said, db_failed = store._add_page(conn, page, owner or "迁移")   # noqa: SLF001 - 只要提议，不经权限降级
+        ok, said, db_failed = store._add_page(conn, page, label)   # noqa: SLF001 - 只要提议，不经权限降级
         if db_failed:
             # 库那边出错（表没建 / 没权限 / 断了）：什么都不改，下次再试
             out.said = f"交了 {kept} 条之后停下了：{said}" if kept else said

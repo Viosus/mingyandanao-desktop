@@ -17,7 +17,14 @@ from __future__ import annotations
 
 import json
 
-_UPDATED_BY = "对话"
+def _who() -> str:
+    """记在「谁交的 / 谁改的」那一格：对话里谁在说话（2026-09-30 起写明是谁，审核的人分得清）。"""
+    try:
+        from bll.knowledge.sources import current_proposer_label
+
+        return f"对话（{current_proposer_label()}）"
+    except Exception:  # noqa: BLE001
+        return "对话"
 
 
 def _dump(obj) -> str:
@@ -82,7 +89,7 @@ def kb_page_propose(conn, args: dict) -> str:
                 match_terms=split_terms(args.get("match_terms") or ""),
                 kind=kind, priority=2, owner="", status="pending", source="db",
                 source_ref="对话里提议")
-    _ok, said = store.add_page(conn, page, updated_by=_UPDATED_BY)
+    _ok, said = store.add_page(conn, page, updated_by=_who())
     return said
 
 
@@ -134,7 +141,7 @@ def skill_propose(conn, args: dict, ctx=None) -> str:
                 match_terms=split_terms(args.get("match_terms") or ""),
                 kind=RULE_KIND, priority=_rule_priority(args), owner="", status="pending",
                 source="db", source_ref=str(getattr(ctx, "source_ref", "") or "对话里提议"))
-    _ok, said = store.add_page(conn, page, updated_by=_UPDATED_BY)
+    _ok, said = store.add_page(conn, page, updated_by=_who())
     return said
 
 
@@ -194,7 +201,7 @@ def skill_confirm(conn, args: dict) -> str:
     ids, why = _rule_ids(conn, args)
     if why:
         return why
-    return store.set_status(conn, ids, "confirmed", updated_by=_UPDATED_BY)
+    return store.set_status(conn, ids, "confirmed", updated_by=_who())
 
 
 def skill_delete(conn, args: dict) -> str:
@@ -245,13 +252,13 @@ def skill_update(conn, args: dict) -> str:
     if args.get("severity") or args.get("priority"):
         page.priority = _rule_priority(args, int(page.priority or 2))
     if page_id is not None:
-        _ok, said = store.update_page(conn, page_id, page, updated_by=_UPDATED_BY)
+        _ok, said = store.update_page(conn, page_id, page, updated_by=_who())
         return said
     # 文件里的规则：另存一条同 slug 的公司共享规则盖住它（确认之后生效）
     page.owner, page.status, page.source = "", "pending", "db"
     page.source_ref = f"对话里改{'随程序发的' if page.id.startswith('shipped:') else '本机文件里的'} {page.id}"
     page.db_id = None
-    _ok, said = store.add_page(conn, page, updated_by=_UPDATED_BY)
+    _ok, said = store.add_page(conn, page, updated_by=_who())
     return said
 
 
@@ -277,7 +284,7 @@ def kb_page_update(conn, args: dict) -> str:
             setattr(page, key, value)
     if args.get("match_terms") is not None:
         page.match_terms = split_terms(args.get("match_terms") or "")
-    _ok, said = store.update_page(conn, page_id, page, updated_by=_UPDATED_BY)
+    _ok, said = store.update_page(conn, page_id, page, updated_by=_who())
     return said
 
 
@@ -288,7 +295,7 @@ def kb_page_hide(conn, args: dict) -> str:
     ids = _ids(args)
     if not ids:
         return "参数缺失：ids（整数列表）"
-    return store.set_status(conn, ids, "hidden", updated_by=_UPDATED_BY)
+    return store.set_status(conn, ids, "hidden", updated_by=_who())
 
 
 def kb_page_confirm(conn, args: dict) -> str:
@@ -298,7 +305,7 @@ def kb_page_confirm(conn, args: dict) -> str:
     ids = _ids(args)
     if not ids:
         return "参数缺失：ids（整数列表）"
-    return store.set_status(conn, ids, "confirmed", updated_by=_UPDATED_BY)
+    return store.set_status(conn, ids, "confirmed", updated_by=_who())
 
 
 # ---------------------------------------------------------------- 记录库

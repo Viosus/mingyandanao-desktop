@@ -172,7 +172,8 @@ DATA_LABELS.update(_names(
     "visitCardBarTitle visitAttachName",
     "会话记录：列表卡片与详情里的纪要、复盘、转写、待办（数据）与进度 / 失败原因（结果）"))
 DATA_LABELS.update(_names(
-    "kbHint kbEditing dictSlots dictRemarksHint dictRulesHint dictRuleEditing dictPagesHint "
+    "kbHint kbEditing dictSlots dictRemarksHint dictRulesHint dictRuleEditing dictRuleConflict "
+    "dictRuleConflictNote dictPagesHint "
     "dictPageEditing dictNormalizeHint",
     "知识库各页：正在编辑哪一条、规矩正文（数据），各 *Hint 是做完一下的结果"))
 DATA_LABELS.update(_names(

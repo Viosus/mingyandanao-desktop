@@ -26,6 +26,9 @@ DEFAULTS: dict = {
     "import": {"max_chunk_chars": 1500},
     # 第三期（向量）：缺省关。已获授权（2026-09-26），按触发条件上
     "embedding": {"enabled": False, "model": "text-embedding-v4", "enable_over_pages": 500},
+    # 新规则和已有规则有没有冲突，让 AI 按意思查（2026-09-30，`bll/knowledge/conflicts.py`）。
+    # model 留空 = llm.yaml 的 text 段（强模型）；thinking 缺省关（实测快一个数量级）
+    "conflicts": {"model": "", "thinking": False},
 }
 
 

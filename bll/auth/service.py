@@ -288,6 +288,23 @@ def read_credential(cfg: dict | None = None) -> dict:
     return _read_credential(credential_path(_cfg(cfg)))
 
 
+def display_name(cfg: dict | None = None) -> str:
+    """现在登录的这个人的中文姓名（登录 / 换令牌时从账号服务 profile 记下来的）。没有就空串。
+
+    **只给显示用**（2026-09-30：规则提议写明是谁交的，审核的人分得清）；判权一律看令牌，不看它。
+    凭证里的账号名与现在的身份对不上（换了人登录、凭证是别人的）就不认。"""
+    try:
+        who = current_identity(cfg)
+        if who.via != "cloud":
+            return ""
+        cred = read_credential(cfg)
+        if str(cred.get("username") or "") != who.username:
+            return ""
+        return str(cred.get("name") or "").strip()
+    except Exception:  # noqa: BLE001 - 显示用的东西取不到就不显示
+        return ""
+
+
 def _cache_still_valid(saved_at: str, cache_ttl_s: object, now: datetime) -> bool:
     """离线沿用闸：凭证存盘超过 cache_ttl_s 就不再认，即使令牌本身还没过期。
 
@@ -448,7 +465,7 @@ def logout(cfg: dict | None = None) -> None:
 
 
 def save_session(*, username: str, token: str, session_token: str = "",
-                 server_id: str = "", cfg: dict | None = None) -> Identity:
+                 server_id: str = "", display_name: str = "", cfg: dict | None = None) -> Identity:
     """把一次登录的结果存成本地凭证并返回身份。验签不过 / 公司对不上抛 AuthError。
 
     给 `provision.login_and_provision` 用：那条路自己发登录请求（因为要用同一个会话接着取
@@ -478,6 +495,8 @@ def save_session(*, username: str, token: str, session_token: str = "",
             "server_id": got_sid or str(server_id or ""),
             "expires_at": peek_gls1_expires(token),
             "saved_at": datetime.now().isoformat(timespec="seconds"),
+            # 账号服务 profile 里的中文姓名（2026-09-30）：只用来**显示**谁交的规则提议，不参与任何判权
+            "name": str(display_name or ""),
         },
     )
     return Identity(username=resolved_name, membership=membership, via="cloud",
@@ -660,6 +679,7 @@ def refresh_token(cfg: dict | None = None, *, transport: httpx.BaseTransport | N
         "server_id": got_sid,
         "expires_at": peek_gls1_expires(gls1),
         "saved_at": datetime.now().isoformat(timespec="seconds"),
+        "name": str(profile.get("name") or cred.get("name") or ""),
     })
     try:
         _write_credential(path, cred)

@@ -2128,6 +2128,10 @@ class MainWindow(QMainWindow):
         # 收到下一片就停，连接那一段由请求自己的超时兜着）
         if check_page is not None:
             check_page.stop_workers()
+        # 知识库「AI 规矩」页签在后台让 AI 查规则冲突（2026-09-30），同一条理由等到它停
+        dict_page = pages.get("dict")
+        if dict_page is not None and hasattr(dict_page, "stop_workers"):
+            dict_page.stop_workers()
         worker = getattr(getattr(self, "_chat", None), "_worker", None)
         if worker is not None and worker.isRunning():
             worker.requestInterruption()

@@ -354,6 +354,56 @@ def delete_pages(conn, ids: list[int]) -> str:
     return f"已删除 {len(ids)} 页。"
 
 
+def resolve_conflict(conn, keep: Page, drop: Page, *, updated_by: str = "") -> tuple[bool, str]:
+    """两条冲突的规则二选一（2026-09-30，冲突由 AI 按意思查出来、`bll/knowledge/conflicts.py`）。
+
+    **要「审核确认」权限**——二选一就是审核：留下的那条是待确认的就确认它；不要的那条是待确认的提议就
+    **驳回**（删掉这条提议），是已经生效的规则就**关掉**（公司库里的改成「已关掉」、文件里的另存一行同 slug 的
+    「已关掉」盖住它，都能恢复）。留下的那条和不要的那条同 slug 时（新提议本来就是要盖住随包那条），
+    确认新的就已经盖住了，不另外关。返回 (成没成, 一句话)。
+    """
+    from bll.auth import caps
+
+    why = _denied(caps.KB_REVIEW, [keep.owner, drop.owner])
+    if why:
+        return False, f"{why}，没有改。"
+    try:
+        now = clock.now_str()
+        said: list[str] = []
+        if keep.db_id is not None and keep.status == "pending":
+            conn.execute(f"UPDATE {TABLE} SET status = 'confirmed', updated_at = ?, updated_by = ? WHERE id = ?",
+                         (now, updated_by, keep.db_id))
+            said.append(f"已确认「{keep.title}」")
+        else:
+            said.append(f"留下「{keep.title}」")
+        same_slot = (keep.owner, keep.slug) == (drop.owner, drop.slug)
+        if drop.db_id is not None and drop.status == "pending":
+            conn.execute(f"DELETE FROM {TABLE} WHERE id = ?", (drop.db_id,))
+            said.append(f"驳回了「{drop.title}」这条提议")
+        elif drop.db_id is not None:
+            conn.execute(f"UPDATE {TABLE} SET status = 'hidden', updated_at = ?, updated_by = ? WHERE id = ?",
+                         (now, updated_by, drop.db_id))
+            said.append(f"关掉了「{drop.title}」（能恢复）")
+        elif same_slot:
+            said.append(f"随程序发的「{drop.title}」被它盖住了")
+        else:
+            conn.execute(
+                f"INSERT INTO {TABLE}(slug, owner, feature, layout, stage, doc_kind, customer,"
+                " match_terms, kind, title, body, priority, status, source_ref, heading_path,"
+                " file_id, updated_at, updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (drop.slug, drop.owner, drop.feature, drop.layout, drop.stage, drop.doc_kind,
+                 drop.customer, join_terms(drop.match_terms), drop.kind, drop.title, drop.body,
+                 int(drop.priority or 2), "hidden", f"二选一时关掉 {drop.id}", drop.heading_path,
+                 drop.file_id, now, updated_by))
+            said.append(f"关掉了随程序发的「{drop.title}」（能恢复）")
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        if is_missing_table(exc):
+            return False, MISSING_SAID
+        return False, _trouble(exc, "没改成")
+    return True, "；".join(said) + "。下一次装配开始生效。"
+
+
 def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pending",
                  updated_by: str = "") -> tuple[int, int, str]:
     """整批放进库里（导入别人给的文件 / 第二期切页）。返回 (存进几页, 跳过几页, 一句话)。

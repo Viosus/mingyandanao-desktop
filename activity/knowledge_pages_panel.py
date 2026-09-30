@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -130,8 +131,42 @@ def owner_name() -> str:
     return current_owner_name()
 
 
+def who_label() -> str:
+    """记在「谁交的 / 谁改的」那一格里的名字（「张浩雨（czzhy）」，单机 = 本机）。"""
+    from bll.knowledge.sources import current_proposer_label
+
+    return current_proposer_label()
+
+
+class _ConflictWorker(QThread):
+    """让 AI 按意思查待确认的规则和已有规则有没有冲突（`bll/knowledge/conflicts.check`）。
+    线程里只调模型、不碰任何控件；结果由 `done` 交回面板。"""
+
+    done = Signal(object, str)          # (Report, 这一批的指纹)
+
+    def __init__(self, pending, existing, key: str, parent=None) -> None:
+        super().__init__(parent)
+        self._pending, self._existing, self._key = pending, existing, key
+
+    def run(self) -> None:  # noqa: D102
+        from bll.knowledge import conflicts
+
+        try:
+            report = conflicts.check(self._pending, self._existing,
+                                     should_stop=self.isInterruptionRequested)
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[rule-conflicts] 查冲突出错: {exc!r}", file=sys.stderr, flush=True)
+            report = conflicts.Report(note="这一次没能让 AI 查冲突。")
+        self.done.emit(report, self._key)
+
+
 class PagesPanel(QWidget):
     """一个页签：列表 + 筛选 + 动作 + 编辑区。`rules` 决定列的是 AI 规则还是公司知识。"""
+
+    #: 测试里置 False：查冲突不起线程，在刷新里当场跑（conftest 把模型钉成 mock，不会真打网）
+    _conflict_threads = True
 
     def __init__(self, host, *, rules: bool) -> None:
         super().__init__()
@@ -144,6 +179,13 @@ class PagesPanel(QWidget):
         self.edit_id = ""           # "" 新的 / "db:12" / "shipped:…"
         self.last_export_text = ""  # 离屏用例看导出的内容（不弹文件框时）
         self.rows: list = []        # bll.knowledge.model.Page，与表格行一一对应
+        #: AI 查冲突（只在「AI 规矩」页签、看的人有「审核确认」权限、有待确认的规则时跑）
+        self.conflicts = None                  # bll.knowledge.conflicts.Report | None
+        self._conflict_pages: dict = {}        # id → Page（待确认的 + 已有的，二选一时要用）
+        self._conflict_key = ""                # 这一批规则的指纹（结果对不上这一批就不摆）
+        self._conflict_workers: list = []      # 还在跑的线程（留着引用，关窗时等它们停）
+        self._closing = False
+        self._pair = None                      # 编辑区下面那个二选一框现在摆的是哪一对 (a, b)
         self._build()
 
     # ---------------------------------------------------------------- 搭界面
@@ -206,8 +248,18 @@ class PagesPanel(QWidget):
         acts.addStretch()
         v.addLayout(acts)
 
+        # 「AI 查冲突」那一行状态（查着 / 查出几处 / 没查成）；只有「AI 规矩」页签用得上
+        self.conflict_note = QLabel("")
+        self.conflict_note.setObjectName("dictRuleConflictNote")
+        self.conflict_note.setProperty("class", "infoText")
+        self.conflict_note.setWordWrap(True)
+        self.conflict_note.setVisible(False)
+        v.addWidget(self.conflict_note)
+
+        # 「提议人」= 谁交的 / 谁最后改的（2026-09-30：审核的人要分得清哪条是谁写的）；
+        # 「冲突」= AI 按意思查出来的（只在「AI 规矩」页签）
         heads = ["编号", "适用", "版式", "阶段", "客户"] + ([] if self.rules else ["类型"]) + \
-            ["级别", "状态", "来源", "标题"]
+            ["级别", "状态"] + (["冲突"] if self.rules else []) + ["来源", "提议人", "标题"]
         self.table = QTableWidget(0, len(heads))
         self.table.setHorizontalHeaderLabels(heads)
         self.table.verticalHeader().setVisible(False)
@@ -282,6 +334,30 @@ class PagesPanel(QWidget):
         e.addLayout(row4)
         v.addWidget(edit)
 
+        # 二选一（2026-09-30 用户：「检测到新规则本身和已有规则冲突再提出二选一」）：选中一条有冲突的规则时摆出来
+        self.conflict_box = QFrame()
+        cb = QVBoxLayout(self.conflict_box)
+        cb.setContentsMargins(0, 0, 0, 0)
+        cb.setSpacing(6)
+        self.conflict_text = QLabel("")
+        self.conflict_text.setObjectName("dictRuleConflict")
+        self.conflict_text.setProperty("class", "infoText")
+        self.conflict_text.setWordWrap(True)
+        cb.addWidget(self.conflict_text)
+        pick = QHBoxLayout()
+        self.keep_a_btn = QPushButton("留这一条")
+        set_btn_role(self.keep_a_btn, "primary")
+        self.keep_a_btn.clicked.connect(lambda: self._resolve(first=True))
+        self.keep_b_btn = QPushButton("留另一条")
+        set_btn_role(self.keep_b_btn, "ghost")
+        self.keep_b_btn.clicked.connect(lambda: self._resolve(first=False))
+        pick.addWidget(self.keep_a_btn)
+        pick.addWidget(self.keep_b_btn)
+        pick.addStretch()
+        cb.addLayout(pick)
+        self.conflict_box.setVisible(False)
+        v.addWidget(self.conflict_box)
+
         # 开页空着，只写动作的结果（2026-09-28 铁律 12）
         self.hint = QLabel("")
         self.hint.setObjectName("dictRulesHint" if self.rules else "dictPagesHint")
@@ -306,6 +382,8 @@ class PagesPanel(QWidget):
         self.confirm_btn.setEnabled(review)
         for btn in (self.hide_btn, self.delete_btn, self.import_btn):
             btn.setEnabled(edit)
+        for btn in (self.keep_a_btn, self.keep_b_btn):     # 二选一就是审核
+            btn.setEnabled(review)
 
     # ---------------------------------------------------------------- 列表
 
@@ -341,6 +419,7 @@ class PagesPanel(QWidget):
                 and (not feature or p.feature in (feature, "any"))
                 and (not keyword or keyword in (p.title + p.body + p.customer + "、".join(p.match_terms)))]
         why = ""
+        conflict_input = None
         conn = self._host._open_db(self.hint)                     # noqa: SLF001 - 同一页的开库口径
         # 开库失败那句（`_open_db` 刚写上）也算这回的状态：下面若还有别的要说，别把它盖掉
         db_said = self.hint.text() if conn is None else ""
@@ -348,6 +427,8 @@ class PagesPanel(QWidget):
             try:
                 got, why = store.list_pages(conn, owner=owner, status=status, keyword=keyword,
                                             rules=self.rules)
+                if self.rules:
+                    conflict_input = self._gather_conflicts(conn, owner)
             finally:
                 conn.close()
             if feature:
@@ -363,11 +444,16 @@ class PagesPanel(QWidget):
                       STAGE_ZH.get(p.stage, p.stage), p.customer]
             if not self.rules:
                 values.append(KIND_ZH.get(p.kind, p.kind))
-            values += [priority_zh(p) or str(p.priority), STATUS_ZH.get(p.status, p.status),
-                       SOURCE_ZH.get(p.source, p.source), p.title]
+            values += [priority_zh(p) or str(p.priority), STATUS_ZH.get(p.status, p.status)]
+            if self.rules:
+                values.append(self._conflict_cell(p))
+            values += [SOURCE_ZH.get(p.source, p.source),
+                       p.updated_by if p.db_id is not None else "", p.title]
             for c, value in enumerate(values):
                 self.table.setItem(i, c, QTableWidgetItem(str(value)))
         self.table.resizeColumnsToContents()
+        if self.rules:
+            self._start_conflict_check(conflict_input)
         said = [s for s in (db_said, why) if s]
         if problems:
             # 每一条自己点名是哪一份（本机数据盘上的那几份带「本机数据盘上的」），这里不再冠「随程序发的」
@@ -380,6 +466,185 @@ class PagesPanel(QWidget):
     def set_feature_filter(self, feature: str) -> None:
         """按「用在哪」筛（不重复刷新：换选项本身就会触发 refresh）。"""
         _pick(self.feature_filter, feature or "")
+
+    # ---------------------------------------------------------------- AI 查冲突（只在「AI 规矩」页签）
+    #
+    # 2026-09-30 用户：「检测到新规则本身和已有规则冲突再提出二选一，这个检测完全要用语义去理解，
+    # 不要靠标签和模块」。判断全交给模型（`bll/knowledge/conflicts.py`），这里只管：什么时候查、
+    # 结果摆在哪、二选一点下去交给 `store.resolve_conflict`。**只有看的人有「审核确认」权限才查**
+    # ——查一次要花一次强模型，没权限的人看了也点不了二选一。同一批规则查过就走本机缓存。
+
+    def _gather_conflicts(self, conn, owner: str):
+        """这一次要查的 (待确认, 已有)。取不到返回 None（维持上一回的结果不动）。"""
+        try:
+            from bll.knowledge import conflicts
+
+            pending, existing, _why = conflicts.gather(conn, owner)
+        except Exception as exc:  # noqa: BLE001 - 查冲突出错不该让列表刷不出来
+            import sys
+
+            print(f"[rule-conflicts] 取待查的规则出错: {exc!r}", file=sys.stderr, flush=True)
+            return None
+        self._conflict_pages = {p.id: p for p in existing + pending}
+        return pending, existing
+
+    @staticmethod
+    def _can_review() -> bool:
+        try:
+            from bll.auth import caps
+
+            return caps.has(caps.KB_REVIEW)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _set_note(self, text: str) -> None:
+        self.conflict_note.setText(text)
+        self.conflict_note.setVisible(bool(text))
+
+    def _start_conflict_check(self, got) -> None:
+        if got is None:
+            return
+        pending, existing = got
+        if not pending:
+            self.conflicts, self._conflict_key = None, ""
+            self._set_note("")
+            self._refresh_conflict_view()
+            return
+        if not self._can_review():
+            self._set_note("")
+            return
+        from bll.knowledge import conflicts
+
+        key = conflicts.batch_key(pending, existing)
+        running = any(getattr(w, "_key", "") == key and w.isRunning() for w in self._conflict_workers)
+        if key == self._conflict_key and (self.conflicts is not None or running):
+            self._refresh_conflict_view()
+            return
+        self._conflict_key = key
+        self.conflicts = None
+        if self._closing:
+            return
+        if not self._conflict_threads:
+            self.apply_conflicts(conflicts.check(pending, existing), key)
+            return
+        self._set_note(f"正在让 AI 按意思查这 {len(pending)} 条待确认的规则和已有规则有没有冲突…")
+        worker = _ConflictWorker(pending, existing, key, parent=self)
+        worker.done.connect(self.apply_conflicts)
+        worker.finished.connect(lambda w=worker: self._forget_worker(w))
+        self._conflict_workers.append(worker)
+        worker.start()
+
+    def _forget_worker(self, worker) -> None:
+        if worker in self._conflict_workers:
+            self._conflict_workers.remove(worker)
+        worker.deleteLater()
+
+    def apply_conflicts(self, report, key: str) -> None:
+        """线程交回来的结果。不是这一批的（规则在查的时候又变了）就不摆。"""
+        if key != self._conflict_key or self._closing:
+            return
+        self.conflicts = report
+        if not report.ok:
+            self._set_note(report.note or "这一次没能让 AI 查冲突。")
+        else:
+            n = len(report.conflicts)
+            said = (f"AI 按意思查了 {len(report.checked)} 条待确认的规则："
+                    + (f"{n} 处和别的规则冲突（AI 看出来的，需人工核实）。" if n else "没有发现冲突。"))
+            if report.dropped:
+                said += f"另有 {report.dropped} 条回答对不上规则编号，没有采用。"
+            self._set_note(said)
+        self._refresh_conflict_view()
+
+    def _related(self, page_id: str) -> list:
+        report = self.conflicts
+        if report is None or not report.ok:
+            return []
+        return report.for_page(page_id)
+
+    def _other(self, c, page_id: str):
+        other_id = c.old_id if c.new_id == page_id else c.new_id
+        return self._conflict_pages.get(other_id)
+
+    def _conflict_cell(self, page) -> str:
+        related = self._related(page.id)
+        if not related:
+            return ""
+        c = related[0]
+        other = self._other(c, page.id)
+        name = other.title if other is not None else "另一条"
+        pending = "（待确认）" if other is not None and other.status == "pending" else ""
+        more = f" 等 {len(related)} 处" if len(related) > 1 else ""
+        return f"{c.kind}：「{name}」{pending}{more}"
+
+    def _refresh_conflict_view(self) -> None:
+        """「冲突」那一列与二选一框跟着结果重摆（不重新读库）。"""
+        col = next((i for i in range(self.table.columnCount())
+                    if self.table.horizontalHeaderItem(i).text() == "冲突"), None)
+        if col is not None:
+            for i, p in enumerate(self.rows):
+                self.table.setItem(i, col, QTableWidgetItem(self._conflict_cell(p)))
+        model = self.table.selectionModel()
+        sel = model.selectedRows() if model else []
+        if sel and 0 <= sel[0].row() < len(self.rows):
+            self._show_pair(self.rows[sel[0].row()])
+        else:
+            self._show_pair(None)
+
+    def _show_pair(self, page) -> None:
+        related = self._related(page.id) if page is not None else []
+        other = self._other(related[0], page.id) if related else None
+        if not related or other is None:
+            self._pair = None
+            self.conflict_box.setVisible(False)
+            return
+        c = related[0]
+        self._pair = (page, other)
+        text = f"AI 看出来的，需人工核实：「{page.title}」和「{other.title}」{c.kind}——{c.why}"
+        if len(related) > 1:
+            text += f"（这一条还和另外 {len(related) - 1} 条有冲突）"
+        self.conflict_text.setText(text)
+
+        def short(p) -> str:
+            return p.title if len(p.title) <= 14 else p.title[:14] + "…"
+
+        self.keep_a_btn.setText(f"留「{short(page)}」")
+        self.keep_b_btn.setText(f"留「{short(other)}」")
+        self.conflict_box.setVisible(True)
+
+    def _resolve(self, *, first: bool) -> None:
+        """二选一：留下点的那一条，另一条驳回（待确认的提议）或关掉（已经生效的）。"""
+        if self._pair is None:
+            return
+        from bll.knowledge import store
+
+        a, b = self._pair
+        keep, drop = (a, b) if first else (b, a)
+        conn = self._host._open_db(self.hint)                     # noqa: SLF001
+        if conn is None:
+            return
+        try:
+            ok, said = store.resolve_conflict(conn, keep, drop, updated_by=who_label())
+            if ok:
+                note = self._snapshot_said(conn)
+                said = (said + " " + note).strip()
+        finally:
+            conn.close()
+        self.refresh()
+        self.hint.setText(said)
+
+    def stop_workers(self) -> None:
+        """关窗时：请查冲突的线程停下并等到它停（模型那头流式，收到下一片就停）。"""
+        self._closing = True
+        for worker in list(self._conflict_workers):
+            try:
+                if worker.isRunning():
+                    worker.requestInterruption()
+                    worker.wait()
+            except RuntimeError:
+                pass          # 已经被 Qt 释放了
+
+    def workers_running(self) -> bool:
+        return any(w.isRunning() for w in self._conflict_workers)
 
     # ---------------------------------------------------------------- 编辑区
 
@@ -402,8 +667,15 @@ class PagesPanel(QWidget):
         self.customer.setText(p.customer)
         self.terms.setText("、".join(p.match_terms))
         self.body.setPlainText(p.body)
-        self.editing.setText(f"正在改：{p.title}（{SOURCE_ZH.get(p.source, p.source)}，"
-                             f"{STATUS_ZH.get(p.status, p.status)}）")
+        facts = [SOURCE_ZH.get(p.source, p.source), STATUS_ZH.get(p.status, p.status)]
+        if p.db_id is not None and p.updated_by:
+            facts.append(f"提议人 {p.updated_by}")
+        text = f"正在改：{p.title}（{'，'.join(facts)}）"
+        if p.source_ref:
+            text += f"　来历：{p.source_ref}"
+        self.editing.setText(text)
+        if self.rules:
+            self._show_pair(p)
 
     def new_page(self) -> None:
         self.edit_id = ""
@@ -453,7 +725,7 @@ class PagesPanel(QWidget):
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return
-        who = owner_name() or "本机"
+        who = who_label()
         try:
             if self.edit_id.startswith("db:"):
                 ok, said = store.update_page(conn, int(self.edit_id[3:]), page, updated_by=who)
@@ -492,7 +764,7 @@ class PagesPanel(QWidget):
             if conn is None:
                 return
             try:
-                said.append(store.set_status(conn, ids, "confirmed", updated_by=owner_name() or "本机"))
+                said.append(store.set_status(conn, ids, "confirmed", updated_by=who_label()))
                 said.append(self._snapshot_said(conn))
             finally:
                 conn.close()
@@ -515,7 +787,7 @@ class PagesPanel(QWidget):
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return
-        who = owner_name() or "本机"
+        who = who_label()
         said = []
         try:
             ids = [p.db_id for p in pages if p.db_id is not None]
@@ -642,7 +914,7 @@ class PagesPanel(QWidget):
         try:
             _kept, _skipped, said = store.import_pages(
                 conn, mine, owner=str(self.owner.currentData() or ""), status="pending",
-                updated_by=owner_name() or "本机")
+                updated_by=who_label())
         finally:
             conn.close()
         if origin:
