@@ -6,8 +6,9 @@ Claude 那份的做法是九步（转 DXF → 递归抽实体 → 看图 → 图
 逐行录入 → 出 Excel → 回复）。qwen 在应用里跑不了脚本、也看不见填充，所以分成两半：
 
 - **读数全在程序**（`bll/dwg/elevation.py`）：图例对照、分立面、分链、按规则取排、跨柱、拆门、待确认。
-  那张真图上与 Claude 那份逐项对：297 块里 284 块配置 + 宽 + 高 + 块数完全一样，剩下 13 块是高度的
-  依据不同（Claude 借了别的立面的标注，这边按图上的填充量取并标「图形量取」），都写在「尺寸来源」里。
+  **宽、高只写图上标注的数，没有标注写「缺数据」**（2026-09-30 用户：「claude 出的结果里面有几片玻璃
+  其实是缺失了数据，但是依旧伪造数据标上去了……没有数据可以提醒数据缺失」）。量得的数单列一栏
+  「图上量得（仅供参考）」，不进面积、不进汇总。
 - **qwen 只做语义那一半**（本模块 `review_with_ai`）：给每一行起部位名（栏板玻璃 / 主幕墙 / 门扇 /
   亮子 / 窗…）、把不像一块玻璃的行挪去待确认、给没有图名的立面起名、写「需要人工核实」的几条。
   **它碰不到数字**：部位名里不许有数字；挪行的理由、立面名、核实的话里出现的数字必须在给它看的
@@ -16,9 +17,11 @@ Claude 那份的做法是九步（转 DXF → 递归抽实体 → 看图 → 图
 
 出的表照 Claude 那份的四张（用户要的就是那个样子）：
 1. **玻璃明细**：序号、图号、立面、部位、玻璃配置、宽、高、数量、单块面积（公式）、小计面积（公式）、
-   尺寸来源、打孔、飞边、飞边涂黑、挖缺、备注。**配置和尺寸在同一行**。有备注的格子、「图形量取」
-   的格子填黄。打孔 / 飞边 / 涂黑 / 挖缺立面图上本来就没有，写「未标注」（铁律 3，不编）。
-2. **按配置尺寸汇总**：数量用 SUMIFS 从明细取，最后一行「汇总合计减明细合计」应为 0。
+   尺寸来源、图上量得（仅供参考）、打孔、飞边、飞边涂黑、挖缺、备注。**配置和尺寸在同一行**。
+   缺数据的宽 / 高格子写「缺数据」标红、面积留空；有备注的格子填黄。打孔 / 飞边 / 涂黑 / 挖缺立面图上
+   本来就没有，写「未标注」（铁律 3，不编）。
+2. **按配置尺寸汇总**：只汇宽高齐全的行，数量用 SUMIFS 从明细取；缺宽或高的块数单独一行；
+   最后一行「汇总合计减明细里宽高齐全的块数」应为 0。
 3. **未计入_待确认**：有玻璃填充、没有分块尺寸的区（不编分块），qwen 挪过来的行也在这里。
 4. **说明**：结果一句话、各配置用在哪、取值规则、配置怎么判的、要人核实的、这一次 qwen 看没看。
 
@@ -35,7 +38,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll.dwg.elevation import ElevationRead, PendingZone, TakeoffRow, _fmt
+from bll.dwg.elevation import MISSING, ElevationRead, PendingZone, TakeoffRow, _fmt
 
 log = logging.getLogger(__name__)
 
@@ -43,11 +46,13 @@ log = logging.getLogger(__name__)
 NOT_MARKED = "未标注"
 
 _DETAIL_COLS = ("序号", "图号", "立面", "部位", "玻璃配置", "宽 W(mm)", "高 H(mm)", "数量(块)",
-                "单块面积(㎡)", "小计面积(㎡)", "尺寸来源", "打孔", "飞边", "飞边涂黑", "挖缺", "备注")
+                "单块面积(㎡)", "小计面积(㎡)", "尺寸来源", "图上量得（仅供参考）",
+                "打孔", "飞边", "飞边涂黑", "挖缺", "备注")
 _SUM_COLS = ("玻璃配置", "宽 W(mm)", "高 H(mm)", "数量(块)", "小计面积(㎡)")
 _PEND_COLS = ("图号", "立面", "区域", "玻璃配置", "原因")
 
 _YELLOW = "FFFFF2CC"        # 8 位色值（铁律 8）
+_RED = "FFFFC7CE"           # 缺数据的格子
 _HEAD = "FFD9E1F2"
 
 
@@ -93,8 +98,10 @@ def read_drawing(path: str | Path, *, progress=None, should_stop=None
 
 # ── qwen 复核 ─────────────────────────────────────────────────────────────
 _PROMPT = """你在帮玻璃深加工厂整理一份幕墙立面图读出来的玻璃清单。
-下面的清单是程序从 CAD 图上算出来的：配置按图例里的填充对照、宽度按尺寸标注、高度按竖向标注或填充范围。
+下面的清单是程序从 CAD 图上算出来的：配置按图例里的填充对照、宽度按尺寸标注、高度按竖向标注。
 **所有数字都是程序算的，你一个都不许改、不许添、不许重算。**
+宽或高写着「缺数据」的，是图上没有标注：**不要替它补数，也不要把括号里量得的参考数当成尺寸**，
+在第 4 条里提醒哪几行缺尺寸、要去哪里补（门窗深化图、加工图、下单表）。
 
 你只做四件事：
 1. 部位：给每一行起一个部位名，比如 栏板玻璃、主幕墙、门扇玻璃、门上亮子、窗、雨棚玻璃、采光顶、嵌入玻璃。
@@ -129,13 +136,22 @@ def digest(read: ElevationRead) -> str:
     lines.append("")
     lines.append("【明细（行号｜立面｜缺省部位｜玻璃配置｜宽×高｜块数｜尺寸来源｜备注）】")
     for r in read.rows:
-        lines.append(f"{r.rid}｜{r.elevation}｜{r.part}｜{r.config}｜{_fmt(r.w)}×{_fmt(r.h)}｜{r.qty}｜"
+        lines.append(f"{r.rid}｜{r.elevation}｜{r.part}｜{r.config}｜{size_text(r)}｜{r.qty}｜"
                      f"{r.source}｜{'；'.join(r.notes) or '—'}")
     lines.append("")
     lines.append("【待确认（程序已经放进去的）】")
     for p in read.pending:
         lines.append(f"- {p.elevation}｜{p.region}｜{p.config}｜{p.reason}")
     return "\n".join(lines)
+
+
+def size_text(r: TakeoffRow) -> str:
+    """宽×高；缺数据的那一边写「缺数据（量得约 X，仅参考）」。"""
+    def one(v, ref) -> str:
+        if v is not None:
+            return _fmt(v)
+        return f"{MISSING}（量得约 {_fmt(ref)}，仅参考）" if ref else MISSING
+    return f"{one(r.w, r.w_ref)}×{one(r.h, r.h_ref)}"
 
 
 _DIGITS = re.compile(r"\d+(?:\.\d+)?")
@@ -197,7 +213,7 @@ def validate_review(obj: dict, read: ElevationRead, source: str) -> AiReview:
         out.elevations[idx] = name
     checks = obj.get("checks") if isinstance(obj, dict) else None
     for c in (checks if isinstance(checks, list) else [])[:8]:
-        c = _clean(c, 120)
+        c = _clean(c, 400)          # 一条核实常先列一串行号再说事，120 字会把后半句切掉（实跑踩到）
         if not c:
             continue
         if not _numbers_ok(c, source):
@@ -247,7 +263,7 @@ def apply_review(read: ElevationRead, review: AiReview) -> None:
             r.part = review.parts[r.rid]
         if r.rid in review.moves:
             read.pending.append(PendingZone(
-                r.elev, r.sheet_no, r.elevation, f"{r.part} {_fmt(r.w)}×{_fmt(r.h)}（{r.qty} 块，原 {r.rid}）",
+                r.elev, r.sheet_no, r.elevation, f"{r.part} {size_text(r)}（{r.qty} 块，原 {r.rid}）",
                 r.config, "qwen 挪过来的：" + review.moves[r.rid], r.w or 0, r.h or 0))
             continue
         kept.append(r)
@@ -257,12 +273,17 @@ def apply_review(read: ElevationRead, review: AiReview) -> None:
 
 
 # ── 出表 ──────────────────────────────────────────────────────────────────
+def _key(r: TakeoffRow) -> tuple:
+    return (r.sheet_no, r.elevation, r.part, r.config, r.w, r.h, r.w_ref, r.h_ref,
+            r.w_ref_how, r.h_ref_how, tuple(r.notes))
+
+
 def _merged(rows: list[TakeoffRow]) -> list[TakeoffRow]:
-    """qwen 改名之后，配置、宽、高、备注都相同的再并一次。"""
+    """qwen 改名之后，配置、宽、高、量得的参考、备注都相同的再并一次。"""
     out: dict[tuple, TakeoffRow] = {}
     order: list[tuple] = []
     for r in rows:
-        key = (r.sheet_no, r.elevation, r.part, r.config, r.w, r.h, r.source, tuple(r.notes))
+        key = _key(r)
         if key in out:
             out[key].qty += r.qty
         else:
@@ -275,10 +296,9 @@ def _merged_with_serials(rows: list[TakeoffRow]) -> tuple[list[TakeoffRow], dict
     """并完之后的行 + 原行号 → 表上序号（并进同一行的几个原行号指向同一个序号）。"""
     merged = _merged(rows)
     serial_of: dict[str, int] = {}
-    keys = [(r.sheet_no, r.elevation, r.part, r.config, r.w, r.h, r.source, tuple(r.notes)) for r in merged]
-    index = {k: n for n, k in enumerate(keys, start=1)}
+    index = {_key(r): n for n, r in enumerate(merged, start=1)}
     for r in rows:
-        k = (r.sheet_no, r.elevation, r.part, r.config, r.w, r.h, r.source, tuple(r.notes))
+        k = _key(r)
         if k in index:
             serial_of[r.rid] = index[k]
     return merged, serial_of
@@ -286,20 +306,35 @@ def _merged_with_serials(rows: list[TakeoffRow]) -> tuple[list[TakeoffRow], dict
 
 def by_config(rows: list[TakeoffRow]) -> dict[str, dict]:
     """各配置：块数、面积、用在哪几个立面的哪几个部位。说明页与回复用。"""
-    info: dict[str, dict] = defaultdict(lambda: {"pieces": 0, "area": 0.0, "where": Counter()})
+    info: dict[str, dict] = defaultdict(lambda: {"pieces": 0, "missing": 0, "area": 0.0, "where": Counter()})
     for r in rows:
         d = info[r.config]
         d["pieces"] += r.qty
-        d["area"] += (r.w or 0) * (r.h or 0) * r.qty / 1e6
+        if r.complete:
+            d["area"] += r.w * r.h * r.qty / 1e6
+        else:
+            d["missing"] += r.qty
         d["where"][f"{r.elevation}{r.part}"] += r.qty
     return info
 
 
+def missing_lines(rows: list[TakeoffRow]) -> list[str]:
+    """缺数据按立面、部位、缺什么归拢：北立面门扇玻璃 缺高 13 块。"""
+    c: Counter = Counter()
+    for r in rows:
+        if not r.complete:
+            what = "宽和高" if (r.w is None and r.h is None) else ("宽" if r.w is None else "高")
+            c[(r.elevation, r.part, what)] += r.qty
+    return [f"{el}{part} 缺{what} {n} 块" for (el, part, what), n in c.items()]
+
+
 def _explain_lines(read: ElevationRead, review: AiReview, files: list[str], conv_notes: list[str]) -> list[str]:
-    total = sum(r.qty for r in read.rows)
-    area = sum((r.w or 0) * (r.h or 0) * r.qty for r in read.rows) / 1e6
-    lines = [f"结果：共 {total} 块、约 {area:.2f}㎡（{len(read.elevations)} 个立面）"
-             + (f"；另有 {len(read.pending)} 处待确认没有计入" if read.pending else "") + "。"]
+    lines = [result_sentence(read, prefix="结果：") + "。"]
+    if read.missing_pieces:
+        lines.append(f"缺数据：{read.missing_pieces} 块玻璃的宽或高图上没有标注，表上写「{MISSING}」并标红，"
+                     "没有编数、没有拿别处的标注去套；图上量得的数单列在「图上量得（仅供参考）」一栏，"
+                     "不进面积、不进汇总。要补这些尺寸，得看门窗深化图、玻璃加工图或下单表。")
+        lines += [f"- {x}" for x in missing_lines(read.rows)]
     if review.ran:
         lines.append(f"部位名称、待确认的挪动与要核实的几条是 qwen（{review.model or '文本模型'}）看过的；"
                      "所有数字都是程序从图上算的，qwen 没有改过一个数。"
@@ -318,8 +353,8 @@ def _explain_lines(read: ElevationRead, review: AiReview, files: list[str], conv
     if read.legend_note:
         lines.append(read.legend_note)
     lines.append(f"玻璃宽度：{read.rule}；别的几排怎么写、所选那一排跨没跨柱，逐行写在「备注」里。")
-    lines.append("玻璃高度：按图上的竖向标注取；没有标注的按填充范围量取，栏板填充被雨棚或饰面挡住一截的"
-                 "按玻璃竖线量取，「尺寸来源」列标黄。")
+    lines.append("玻璃高度：只取图上的竖向标注；没有标注的写「缺数据」。填充范围、玻璃竖线量得的数"
+                 "（栏板填充常被雨棚或饰面挡住一截）只写进「图上量得」那一栏当参考。")
     lines.append("门：嵌在玻璃区里的另一种玻璃填充单独成行（门扇、门上亮子），门扇按门洞整体尺寸，"
                  "单扇尺寸待门窗深化。")
     lines.append("没有分块尺寸的玻璃区不编分块，放进「未计入_待确认」，写明配置与填充范围的尺寸。")
@@ -332,7 +367,8 @@ def _explain_lines(read: ElevationRead, review: AiReview, files: list[str], conv
     lines.append("各配置用在哪里：")
     for cfg_name, d in sorted(info.items(), key=lambda kv: -kv[1]["pieces"]):
         where = "、".join(f"{k} {v} 块" for k, v in d["where"].most_common())
-        lines.append(f"- {cfg_name}：{d['pieces']} 块、约 {d['area']:.2f}㎡（{where}）")
+        gap = f"，其中 {d['missing']} 块缺宽或高、面积没算进来" if d["missing"] else ""
+        lines.append(f"- {cfg_name}：{d['pieces']} 块、宽高齐全的约 {d['area']:.2f}㎡{gap}（{where}）")
     if review.checks:
         lines.append("需要人工核实（qwen 看出来的）：")
         lines += [f"- {c}" for c in review.checks]
@@ -377,6 +413,7 @@ def write_xlsx(read: ElevationRead, review: AiReview, out: Path, *, files: list[
     from openpyxl.utils import get_column_letter
 
     yellow = PatternFill("solid", fgColor=_YELLOW)
+    red = PatternFill("solid", fgColor=_RED)
     head_fill = PatternFill("solid", fgColor=_HEAD)
     bold = Font(bold=True)
     wrap = Alignment(wrap_text=True, vertical="top")
@@ -390,17 +427,27 @@ def write_xlsx(read: ElevationRead, review: AiReview, out: Path, *, files: list[
     ws.append(list(_DETAIL_COLS))
     for n, r in enumerate(rows, start=1):
         i = n + 1
-        ws.append([n, r.sheet_no or NOT_MARKED, r.elevation, r.part, r.config, r.w, r.h, r.qty,
-                   f"=F{i}*G{i}/1000000", f"=I{i}*H{i}", r.source,
+        # 缺数据的格子写「缺数据」，面积那两格用 IF 留空——**不拿量得的数去凑**
+        ws.append([n, r.sheet_no or NOT_MARKED, r.elevation, r.part, r.config,
+                   r.w if r.w is not None else MISSING, r.h if r.h is not None else MISSING, r.qty,
+                   f'=IF(AND(ISNUMBER(F{i}),ISNUMBER(G{i})),F{i}*G{i}/1000000,"")',
+                   f'=IF(ISNUMBER(I{i}),I{i}*H{i},"")', r.source, r.ref_text,
                    NOT_MARKED, NOT_MARKED, NOT_MARKED, NOT_MARKED, "；".join(r.notes)])
+        for c, v in ((6, r.w), (7, r.h)):
+            if v is None:
+                ws.cell(i, c).fill = red
+        if not r.complete:
+            ws.cell(i, 11).fill = red
+            ws.cell(i, 12).alignment = wrap
         if r.notes:
-            ws.cell(i, 16).fill = yellow
-        if "量取" in r.source:
-            ws.cell(i, 11).fill = yellow
-        ws.cell(i, 16).alignment = wrap
+            ws.cell(i, 17).fill = yellow
+        ws.cell(i, 17).alignment = wrap
     last = len(rows) + 1
     total_row = last + 1
-    ws.append(["", "", "", "合计", "", "", "", f"=SUM(H2:H{last})", "", f"=SUM(J2:J{last})"])
+    missing = sum(r.qty for r in rows if not r.complete)
+    ws.append(["", "", "", "合计", "", "", "", f"=SUM(H2:H{last})", "", f"=SUM(J2:J{last})",
+               "", "", "", "", "", "",
+               (f"面积合计只含宽高齐全的行；另有 {missing} 块缺宽或高，面积没算进来" if missing else "")])
     for c in range(1, len(_DETAIL_COLS) + 1):
         ws.cell(1, c).font = bold
         ws.cell(1, c).fill = head_fill
@@ -408,14 +455,14 @@ def write_xlsx(read: ElevationRead, review: AiReview, out: Path, *, files: list[
     for c in (9, 10):
         for i in range(2, total_row + 1):
             ws.cell(i, c).number_format = "0.000"
-    widths = (6, 8, 16, 14, 44, 10, 10, 9, 12, 12, 16, 8, 8, 10, 8, 60)
+    widths = (6, 8, 16, 14, 44, 10, 10, 9, 12, 12, 14, 30, 8, 8, 10, 8, 60)
     for c, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(c)].width = w
     ws.freeze_panes = "A2"
 
     ws2 = wb.create_sheet("按配置尺寸汇总")
     ws2.append(list(_SUM_COLS))
-    keys = sorted({(r.config, r.w or 0, r.h or 0) for r in rows},
+    keys = sorted({(r.config, r.w, r.h) for r in rows if r.complete},
                   key=lambda k: (k[0], -k[1], -k[2]))
     for n, (cfg_name, w, h) in enumerate(keys, start=2):
         ws2.append([cfg_name, w, h,
@@ -424,17 +471,23 @@ def write_xlsx(read: ElevationRead, review: AiReview, out: Path, *, files: list[
                     f"=B{n}*C{n}/1000000*D{n}"])
         ws2.cell(n, 5).number_format = "0.000"
     s_last = len(keys) + 1
-    ws2.append(["合计", "", "", f"=SUM(D2:D{s_last})", f"=SUM(E2:E{s_last})"])
-    ws2.append(["核对：与明细合计之差（应为0）", "", "", f"=D{s_last + 1}-玻璃明细!H{total_row}",
+    ws2.append(["合计（宽高齐全的）", "", "", f"=SUM(D2:D{s_last})", f"=SUM(E2:E{s_last})"])
+    # 核对：汇总的块数 = 明细里宽和高都是数的那几行的块数（缺数据那几行在下一行单列）
+    ws2.append(["核对：与明细里宽高齐全的块数之差（应为0）", "", "",
+                (f'=D{s_last + 1}-SUMIFS(玻璃明细!$H$2:$H${last},玻璃明细!$F$2:$F${last},">0",'
+                 f'玻璃明细!$G$2:$G${last},">0")'),
                 f"=E{s_last + 1}-玻璃明细!J{total_row}"])
+    ws2.append(["缺宽或高、没进本表（明细里标红的行）", "", "",
+                f'=SUMIFS(玻璃明细!$H$2:$H${last},玻璃明细!$K$2:$K${last},"*缺数据")', ""])
     ws2.cell(s_last + 1, 5).number_format = "0.000"
     ws2.cell(s_last + 2, 5).number_format = "0.000"
     for c in range(1, len(_SUM_COLS) + 1):
         ws2.cell(1, c).font = bold
         ws2.cell(1, c).fill = head_fill
-        ws2.cell(s_last + 1, c).font = bold
-        ws2.cell(s_last + 2, c).font = bold
-    for c, w in enumerate((48, 10, 10, 10, 12), start=1):
+        for extra in (1, 2, 3):
+            ws2.cell(s_last + extra, c).font = bold
+    ws2.cell(s_last + 3, 1).fill = red
+    for c, w in enumerate((52, 10, 10, 10, 12), start=1):
         ws2.column_dimensions[get_column_letter(c)].width = w
     ws2.freeze_panes = "A2"
 
@@ -515,14 +568,21 @@ def export_takeoff_xlsx(path, *, conn=None, out_path: str | Path | None = None,
             register_export(conn, written, order_id=order_id, doc_kind="converted")
         except Exception:  # noqa: BLE001 - 登记失败不动摇导出本身
             log.exception("登记玻璃尺寸统计失败：%s", written)
-    total = sum(r.qty for r in combined.rows)
-    area = sum((r.w or 0) * (r.h or 0) * r.qty for r in combined.rows) / 1e6
-    said = f"共 {total} 块、约 {area:.2f}㎡（{len(combined.elevations)} 个立面）"
-    if combined.pending:
-        said += f"，待确认 {len(combined.pending)} 处"
+    said = result_sentence(combined)
     if whys:
         said += "；没读成的：" + "；".join(whys)
     return str(written), said
+
+
+def result_sentence(read: ElevationRead, prefix: str = "") -> str:
+    """一句结果：共 N 块（其中 M 块缺宽或高），宽高齐全的约 X㎡（E 个立面），待确认 P 处。"""
+    said = f"{prefix}共 {read.total_pieces} 块"
+    if read.missing_pieces:
+        said += f"（其中 {read.missing_pieces} 块缺宽或高，没算面积）"
+    said += f"，宽高齐全的约 {read.total_area:.2f}㎡（{len(read.elevations)} 个立面）"
+    if read.pending:
+        said += f"，待确认 {len(read.pending)} 处"
+    return said
 
 
 def _absorb(into: ElevationRead, read: ElevationRead, prefix: str) -> None:

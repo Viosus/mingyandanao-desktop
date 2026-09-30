@@ -151,13 +151,15 @@ def test_a_width_that_spans_a_column_is_kept_and_flagged(tmp_path) -> None:
 
 
 def test_a_door_inside_the_glass_is_split_into_leaf_and_transom(tmp_path) -> None:
+    """门那一格拆成门扇 + 亮子。宽度有标注；**高度图上没标就是缺数据**，填充量得的数只当参考。"""
     read = _read(_drawing(tmp_path))
     got = _rows(read, "测试立面图")
-    assert got[("门扇玻璃", DOOR, 2000.0, 3000.0)] == 1
-    assert got[("门上亮子", TRANSOM, 2000.0, 2000.0)] == 1
+    assert got[("门扇玻璃", DOOR, 2000.0, None)] == 1
+    assert got[("门上亮子", TRANSOM, 2000.0, None)] == 1
     assert not any(k[0] == "主幕墙" and k[2] == 2000.0 for k in got), "门那一格不再按主幕墙另计"
     leaf = next(r for r in read.rows if r.part == "门扇玻璃")
-    assert leaf.w_how == "图上标注" and leaf.h_how == "图形量取"
+    assert leaf.w_how == "图上标注" and leaf.h_how == E.MISSING and leaf.source == "高度缺数据"
+    assert leaf.h_ref == 3000.0 and "按填充范围量" in leaf.ref_text
     assert "单扇尺寸待门窗深化" in "".join(leaf.notes)
 
 
@@ -193,8 +195,64 @@ def test_a_rail_hidden_behind_a_canopy_is_measured_by_its_glass_lines(tmp_path) 
         msp.add_line((i * 1000 + 500, 0), (i * 1000 + 500, 2020))
     read = E.read_elevations(doc)
     row = read.rows[0]
-    assert row.h == 2020.0 and row.h_how == "图形量取"
-    assert "只画了露出来的 1200" in "；".join(row.notes)
+    assert row.h is None and row.h_how == E.MISSING, "图上没标高，量得的 2020 不许填进高那一格"
+    assert row.h_ref == 2020.0 and "按玻璃竖线量" in row.ref_text and "只画了露出来的 1200" in row.ref_text
+    assert read.missing_pieces == 6 and read.total_area == 0.0, "缺数据的那几块不进面积"
+
+
+# ── 不编数（2026-09-30 用户：「claude 出的结果里面有几片玻璃其实是缺失了数据，但是依旧伪造数据标上去了，
+#    望现在的版本不要伪造数据，没有数据可以提醒数据缺失」）───────────────────────────────
+def test_stacked_dimensions_that_happen_to_add_up_are_only_a_reference(tmp_path) -> None:
+    """同一条链上 750 + 1270 首尾相接正好盖住栏板：那可能是楼层标高的分段（洽谈区）、圆柱外包板的分块
+    （南立面），不是这块玻璃的高。只写进「图上量得」，不填进高那一格。"""
+    doc = ezdxf.new(setup=True)
+    msp = doc.modelspace()
+    _legend(msp)
+    _hatch(msp, "ANSI31", 0, 0, 3000, 2020)
+    for i in range(3):
+        _dim(msp, i * 1000, i * 1000 + 1000, 2400)
+    _dim(msp, 0, 750, -800, vertical=True)
+    _dim(msp, 750, 2020, -800, vertical=True)
+    read = E.read_elevations(doc)
+    row = read.rows[0]
+    assert row.h is None and row.h_ref == 2020.0
+    assert "750+1270" in row.ref_text and "不当尺寸用" in row.ref_text
+
+
+def test_a_single_dimension_is_the_only_thing_that_counts_as_a_height(tmp_path) -> None:
+    doc = ezdxf.new(setup=True)
+    msp = doc.modelspace()
+    _legend(msp)
+    _hatch(msp, "ANSI31", 0, 0, 3000, 2020)
+    for i in range(3):
+        _dim(msp, i * 1000, i * 1000 + 1000, 2400)
+    _dim(msp, 0, 2020, -800, vertical=True)
+    read = E.read_elevations(doc)
+    assert {(r.w, r.h, r.source) for r in read.rows} == {(1000.0, 2020.0, "图上标注")}
+    assert read.missing_pieces == 0 and not any(r.ref_text for r in read.rows)
+
+
+def test_a_vertical_dimension_beside_a_column_is_not_lent_to_far_away_glass(tmp_path) -> None:
+    """立面**边上**的竖向尺寸管整条带子；立面**中间**某个构件旁边那串只管它自己——南立面圆柱外包板
+    那串里的 1059 曾被 18 米外一扇门的亮子拿去当了高。"""
+    doc = ezdxf.new(setup=True)
+    msp = doc.modelspace()
+    _legend(msp)
+    _hatch(msp, "ANSI32", 0, 0, 2000, 3000)             # 左边一块，边上有竖向标注
+    _hatch(msp, "ANSI32", 20000, 0, 22000, 1060)        # 远处一块矮的
+    _hatch(msp, "ANSI32", 30000, 0, 32000, 3000)        # 最右边一块（让立面够宽）
+    for x in (0, 20000, 30000):
+        _dim(msp, x, x + 2000, 500)
+    # 底下一串首尾相接的总尺寸把三块连成同一个立面（隔得远的玻璃区靠它并团）
+    for a, b in ((0, 2000), (2000, 20000), (20000, 22000), (22000, 30000), (30000, 32000)):
+        _dim(msp, a, b, -1500)
+    _dim(msp, 0, 3000, -800, vertical=True)             # 边上：管整条带子
+    _dim(msp, 0, 1059, 10000, vertical=True)            # 中间一根柱子旁边的分块，离那块矮玻璃 10 米
+    read = E.read_elevations(doc)
+    far = next(r for r in read.rows if r.x == 20000)
+    assert far.h is None and far.h_how == E.MISSING, "中间那串不许借给 10 米外的玻璃"
+    tall = [r for r in read.rows if r.h == 3000.0]
+    assert sum(r.qty for r in tall) == 2, "边上那条照样管到最右边那块（与最左那块同尺寸，并成一行 ×2）"
 
 
 def test_parameters_live_in_config_with_code_defaults() -> None:
@@ -264,6 +322,7 @@ def test_the_workbook_has_the_four_sheets_with_formulas(tmp_path, monkeypatch) -
     out = tmp_path / "统计.xlsx"
     path, said = G.export_takeoff_xlsx(_drawing(tmp_path), out_path=out)
     assert path == str(out) and "块" in said and "㎡" in said and "待确认 1 处" in said
+    assert "其中 2 块缺宽或高" in said
     import openpyxl
 
     wb = openpyxl.load_workbook(path)
@@ -271,28 +330,43 @@ def test_the_workbook_has_the_four_sheets_with_formulas(tmp_path, monkeypatch) -
     ws = wb["玻璃明细"]
     head = [c.value for c in ws[1]]
     assert head[:8] == ["序号", "图号", "立面", "部位", "玻璃配置", "宽 W(mm)", "高 H(mm)", "数量(块)"]
-    assert head[11:15] == ["打孔", "飞边", "飞边涂黑", "挖缺"]
+    assert head[10:12] == ["尺寸来源", "图上量得（仅供参考）"]
+    assert head[12:16] == ["打孔", "飞边", "飞边涂黑", "挖缺"]
     body = [r for r in ws.iter_rows(min_row=2, values_only=True) if isinstance(r[0], int)]
-    assert body and all(r[11:15] == ("未标注",) * 4 for r in body), "图上没有的写未标注，不编"
-    assert body[0][8] == "=F2*G2/1000000" and body[0][9] == "=I2*H2"
+    assert body and all(r[12:16] == ("未标注",) * 4 for r in body), "图上没有的写未标注，不编"
+    assert body[0][8] == '=IF(AND(ISNUMBER(F2),ISNUMBER(G2)),F2*G2/1000000,"")'
+    assert body[0][9] == '=IF(ISNUMBER(I2),I2*H2,"")'
     total = ws.max_row
     assert ws.cell(total, 8).value == f"=SUM(H2:H{total - 1})"
+    assert "另有 2 块缺宽或高，面积没算进来" in ws.cell(total, 17).value
+    # 缺数据：格子里写「缺数据」、标红，量得的数只在参考那一栏（门扇、亮子的高图上没标）
+    gaps = [(i, r) for i, r in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2)
+            if isinstance(r[0], int) and "缺数据" in (str(r[5]), str(r[6]))]
+    assert len(gaps) == 2
+    for i, r in gaps:
+        assert r[6] == "缺数据" and r[10] == "高度缺数据" and "按填充范围量" in r[11]
+        assert ws.cell(i, 7).fill.fgColor.rgb == "FFFFC7CE"
     # 有备注的格子填黄；色值 8 位（铁律 8）
-    noted = next(i for i, r in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2) if r[15])
-    assert ws.cell(noted, 16).fill.fgColor.rgb == "FFFFF2CC"
+    noted = next(i for i, r in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2) if r[16])
+    assert ws.cell(noted, 17).fill.fgColor.rgb == "FFFFF2CC"
     ws2 = wb["按配置尺寸汇总"]
     assert str(ws2.cell(2, 4).value).startswith("=SUMIFS(玻璃明细!$H$2:$H$")
-    assert ws2.cell(ws2.max_row, 1).value.startswith("核对") and "玻璃明细!H" in ws2.cell(ws2.max_row, 4).value
+    assert all(isinstance(r[1], (int, float)) and isinstance(r[2], (int, float))
+               for r in ws2.iter_rows(min_row=2, max_row=ws2.max_row - 3, values_only=True)), "汇总只汇宽高齐全的"
+    check = [r for r in ws2.iter_rows(values_only=True) if str(r[0]).startswith("核对")][0]
+    assert '">0"' in check[3], "核对比的是明细里宽高齐全的块数"
+    assert ws2.cell(ws2.max_row, 1).value.startswith("缺宽或高") and "*缺数据" in ws2.cell(ws2.max_row, 4).value
     # 公式算出来的块数 = 明细的块数（按公式的意思在 Python 里算一遍，不靠 Excel）
     by_key = collections.Counter()
     for r in body:
         by_key[(r[4], r[5], r[6])] += r[7]
     for r in ws2.iter_rows(min_row=2, values_only=True):
-        if r[0] and not str(r[0]).startswith(("合计", "核对")):
+        if r[0] and not str(r[0]).startswith(("合计", "核对", "缺宽或高")):
             assert (r[0], r[1], r[2]) in by_key
     lines = [r[0] for r in wb["说明"].iter_rows(values_only=True)]
-    assert lines[0].startswith("结果：共 ")
-    assert "这一次没有请 qwen 看：打桩：没调模型。" in lines[1]
+    assert lines[0].startswith("结果：共 ") and "其中 2 块缺宽或高" in lines[0]
+    assert lines[1].startswith("缺数据：2 块玻璃的宽或高图上没有标注") and "没有编数" in lines[1]
+    assert any("这一次没有请 qwen 看：打桩：没调模型。" in x for x in lines)
 
 
 def test_stopping_writes_no_half_file(tmp_path) -> None:
@@ -344,8 +418,10 @@ def _norm_cfg(c: str) -> str:
 
 @pytest.mark.skipif(not (SAMPLE.is_file() and CLAUDE.is_file()), reason="真图样例只在开发机上（samples/ 不进 git）")
 def test_the_real_s1_elevations_match_the_claude_takeoff() -> None:
-    """2026-09-29 实测 297 块里 284 块逐项一样；剩下 13 块是高度的依据不同（Claude 借了别处的标注，
-    这边按填充量取并标出）。门槛定在 280，往下掉就是判据退了。"""
+    """两条，都是 2026-09-30 用户那句「不要伪造数据」之后的口径：
+    ① 这边**宽高都有标注**的那些块（实测 179 块），和 Claude 那份一块不差；
+    ② Claude 那份里图上没有依据的那几类（东立面 19+3.04SGP 写的 5870 借自泳池那张、LM-02 栏板写的 2020
+       图上一条都没有、南立面右段写的 4650 沿用左段），这边必须是「缺数据」。"""
     from bll.dwg import service
 
     ok, _why = service.probe_channel()
@@ -364,8 +440,17 @@ def test_the_real_s1_elevations_match_the_claude_takeoff() -> None:
             theirs[alias.get(r[2], r[2])][(_norm_cfg(r[4]), int(r[5]), int(r[6]))] += int(r[7])
     ours: dict = collections.defaultdict(collections.Counter)
     for r in read.rows:
-        ours[r.elevation][(_norm_cfg(r.config), int(round(r.w)), int(round(r.h)))] += r.qty
-    assert set(theirs) <= set(ours), f"立面对不上：{set(theirs) - set(ours)}"
-    same = sum(sum((theirs[k] & ours[k]).values()) for k in theirs)
-    assert same >= 280, f"与 Claude 那份逐项一样的只有 {same} 块"
+        if r.complete:
+            ours[r.elevation][(_norm_cfg(r.config), int(round(r.w)), int(round(r.h)))] += r.qty
+    assert set(theirs) == {e.name for e in read.elevations}, "立面对不上"
+    complete = sum(sum(c.values()) for c in ours.values())
+    same = sum(sum((theirs[k] & ours[k]).values()) for k in ours)
+    assert complete >= 170 and same == complete, f"宽高都有标注的 {complete} 块里只有 {same} 块和 Claude 一样"
+    invented = [("东立面", "19+3.04SGP"), ("棋牌室西立面图", "(玻璃栏板)"), ("泳池南立面图", "(玻璃栏板)"),
+                ("泳池北立面图", "(玻璃栏板)")]
+    for el, cfg in invented:
+        rows = [r for r in read.rows if r.elevation == el and cfg in r.config]
+        assert rows and all(r.h is None and r.h_how == E.MISSING for r in rows), f"{el}{cfg} 的高图上没有，不许有数"
+    south_right = [r for r in read.rows if r.elevation == "南立面" and r.part == "主幕墙" and r.w in (4704, 5580, 4677)]
+    assert len(south_right) == 3 and all(r.h is None for r in south_right), "右段不许套左段的 4650"
     assert {e.sheet_no for e in read.elevations} == {"LM-01", "LM-02"}

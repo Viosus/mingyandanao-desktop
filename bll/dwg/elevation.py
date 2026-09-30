@@ -42,18 +42,33 @@ qwen 只做理解语义的那一半（部位叫什么、哪几行该挪去待确
   （北立面的栏板是两条不同高度的链拼起来的）。上方隔着别的玻璃区的链不算——那是别人的。
 - 其余：只取**玻璃区里面**的链，逐段取最低的那一排。区里一条链都没有的，**不退到区外的链**，
   整块放进待确认并把区外那几排写出来（北立面 15+2.28SGP 左中段就是这样，Claude 同样放进了待确认）。
-- 门、亮子这类**嵌在玻璃区里的另一种玻璃填充**（西立面 2100 那一格：十字花纹 2100×3500 +
-  ANGLE 2100×1550）单独成行：宽度找一段与它两边对得上的标注（交并比 ≥ `sub_iou`），对不上用填充
-  量出来的宽；高度同理找竖向标注，找不到就量。被它们占掉大半的那一段主幕墙不再另计。
+- 门、亮子这类**嵌在玻璃区里的另一种玻璃填充**（西立面 2100 那一格：十字花纹 + ANGLE）单独成行：
+  宽度找一段与它两边对得上的标注（交并比 ≥ `sub_iou`），高度同理找竖向标注。被它们占掉大半的那一段
+  主幕墙不再另计。
 - 区里没有分块尺寸、又不是一块独立的小玻璃的（大门洞、弧形门厅、柱间大片），不编分块，放进待确认
   并写上配置与填充范围的尺寸（Claude 工作流第 7 步）。独立的小玻璃（四周不挨着别的玻璃、两边都
-  不超过 `single_pane_max`，比如桌球室东立面那两块窗）按填充量取计入并标「宽高均图形量取」。
+  不超过 `single_pane_max`，比如桌球室东立面那两块窗）计块数，宽高没标注就是缺数据（见下一节）。
+
+宽、高只写图上标注的数；没有标注就是「缺数据」（2026-09-30 用户拍板）
+--------------------------------------------------------------------
+用户原话：「claude 出的结果里面有几片玻璃其实是缺失了数据，但是依旧伪造数据标上去了，望现在的版本
+不要伪造数据，没有数据可以提醒数据缺失。」逐行查过：Claude 那份有 15 行 41 块的高度在所在立面上
+根本没有标注——东立面 19+3.04SGP 那 6 块写的 5870（来源还写着「图上标注」）是借了泳池那张图的，
+LM-02 那 35 块栏板的 2020 图上一条都没有，南立面右段那 3 块的 4650 是沿用左段的。
+第一版这里也犯同一个毛病，只是换成了「量」：124 块的高（4 块连宽）是按填充范围或玻璃竖线**量**出来
+填进去的——填充画多大不等于玻璃多大（东立面那块填充 6070，真高是多少图上没说）。所以：
+
+- 宽、高那两个字段（`TakeoffRow.w` / `h`）**只放标注值**，没有标注就是 None、`w_how` / `h_how` 写
+  `MISSING`（「缺数据」）；
+- 量得的数放在 `w_ref` / `h_ref`（连同怎么量的：按填充范围 / 按玻璃竖线），**只供参考、不进面积**；
+- 块数照计（块数来自填充与分格，是图上有的）；面积只算宽高都有标注的行（`ElevationRead.total_area`），
+  缺了几块单独报（`missing_pieces`）。
 
 做不到的（铁律 3，别让人顺手取）
 --------------------------------
 - **打孔 / 飞边 / 涂黑 / 挖缺**：立面图上本来就没有，这里不读，出表写「未标注」。
 - **天正代理实体**（ACAD_PROXY_ENTITY，天正的图名、标高）读不出，要报数。
-- **分格尺寸不等于玻璃尺寸**：这里给的是图上的分格（或填充量取），不扣胶缝、不扣框。
+- **分格尺寸不等于玻璃尺寸**：这里给的是图上的分格标注，不扣胶缝、不扣框；跨柱的在备注里写明。
 - 样本只有这一份，判据是照它量的；产物恒 needs_review，不落库、不进报价与导出。
 
 零 Qt、不读库、不写文件（铁律 9）。
@@ -114,6 +129,11 @@ _DEFAULTS: dict = {
     "door_min_h": 1800.0,
     # 栏板玻璃竖线至少这么多条同一长度才采信
     "min_rail_lines": 3,
+    # 同一条链上首尾相接的几段标注加起来正好盖住一块玻璃时，最多看几段——**只当参考写进
+    # 「图上量得」，不当尺寸**（南立面圆柱外包板的分块、洽谈区楼层标高的分段都会碰巧和玻璃一样高）
+    "max_sum_parts": 4,
+    # 画在立面中间（不在立面两边）的竖向尺寸，只给离它这么近（mm）的玻璃当高度用
+    "local_dim_reach": 1000.0,
     # 分格线落在门里、离门两边都远于这个数（mm），这一排就不是这块区的分格
     "cut_tol": 100.0,
     # 小块占掉那一段这么大比例，那一段的主幕墙就不再另计
@@ -124,7 +144,7 @@ _DEFAULTS: dict = {
     "height_tol": 150.0,
     # 量出来的尺寸取整到几毫米（填充边界常差一两毫米：5021 → 5020）
     "measure_round": 5.0,
-    # 独立的小玻璃（四周不挨着别的玻璃、没有分块尺寸）两边都不超过这个数才按量取计入（mm）
+    # 独立的小玻璃（四周不挨着别的玻璃、没有分块尺寸）两边都不超过这个数才计块数（宽高没标注照样是缺数据）（mm）
     "single_pane_max": [3000.0, 6000.0],
     # 挨着：两块玻璃区之间空这么多以内算挨着（mm）
     "touch_tol": 50.0,
@@ -145,6 +165,10 @@ _DEFAULTS: dict = {
 }
 
 _ROW_ZH = {"top": "最上一排", "bottom": "玻璃区内最低一排", "inside_top": "玻璃区内最高一排"}
+
+#: 宽或高图上没有标注时，表上那一格写这个（2026-09-30 用户：「不要伪造数据，没有数据可以提醒数据缺失」）
+MISSING = "缺数据"
+LABELED = "图上标注"
 
 
 def load_params(overrides: dict | None = None) -> dict:
@@ -304,21 +328,41 @@ class TakeoffRow:
     w: float | None
     h: float | None
     qty: int = 1
-    w_how: str = ""           # 图上标注 / 图形量取
+    w_how: str = ""           # 图上标注 / 缺数据
     h_how: str = ""
     notes: list[str] = field(default_factory=list)
     x: float = 0.0            # 排序用
     y: float = 0.0
+    #: 图上**量得**的数（缺数据时才有）：只供参考，**不进宽高那两格、不进面积**（2026-09-30 用户：
+    #: 「claude 出的结果里面有几片玻璃其实是缺失了数据，但是依旧伪造数据标上去了……没有数据可以提醒数据缺失」）
+    w_ref: float | None = None
+    h_ref: float | None = None
+    w_ref_how: str = ""       # 按填充范围量 / 按玻璃竖线量（…）
+    h_ref_how: str = ""
+
+    @property
+    def complete(self) -> bool:
+        return self.w is not None and self.h is not None
 
     @property
     def source(self) -> str:
-        if self.w_how == "图形量取" and self.h_how == "图形量取":
-            return "宽高均图形量取"
-        if self.w_how == "图形量取":
-            return "宽度图形量取"
-        if self.h_how == "图形量取":
-            return "高度图形量取"
+        if self.w is None and self.h is None:
+            return "宽高都缺数据"
+        if self.w is None:
+            return "宽度缺数据"
+        if self.h is None:
+            return "高度缺数据"
         return "图上标注"
+
+    @property
+    def ref_text(self) -> str:
+        """「图上量得（仅供参考）」那一格：宽约 1600（按填充范围量）；高约 2625（按填充范围量）。"""
+        parts = []
+        if self.w is None and self.w_ref:
+            parts.append(f"宽约 {_fmt(self.w_ref)}（{self.w_ref_how}）")
+        if self.h is None and self.h_ref:
+            parts.append(f"高约 {_fmt(self.h_ref)}（{self.h_ref_how}）")
+        return "；".join(parts)
 
 
 @dataclass
@@ -371,8 +415,14 @@ class ElevationRead:
         return sum(r.qty for r in self.rows)
 
     @property
+    def missing_pieces(self) -> int:
+        """宽或高图上没有标注的块数（表上写「缺数据」，不进面积）。"""
+        return sum(r.qty for r in self.rows if not r.complete)
+
+    @property
     def total_area(self) -> float:
-        return sum((r.w or 0) * (r.h or 0) * r.qty for r in self.rows) / 1e6
+        """**只算宽高都有标注的行**。缺数据的那几块不拿量得的数去凑（铁律 3）。"""
+        return sum(r.w * r.h * r.qty for r in self.rows if r.complete) / 1e6
 
 
 # ── 第 2 步：递归抽实体 ────────────────────────────────────────────────────
@@ -1115,31 +1165,82 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
     n_row = [0]
     col_min = float(params["column_note_min"])
 
-    def _row(part: str, config: str, w, h, w_how, h_how, notes, x, y) -> None:
+    def _row(part: str, config: str, w: tuple, h: tuple, notes, x, y) -> None:
+        """w / h 是 (值或 None, 图上标注 / 缺数据, 量得的参考值或 None, 怎么量的 / 几段相加的算式)。"""
         n_row[0] += 1
         rows.append(TakeoffRow(f"E{info.idx}-{n_row[0]}", info.idx, info.sheet_no, info.name, part,
-                               config, w, h, 1, w_how, h_how, list(notes), x, y))
+                               config, w[0], h[0], 1, w[1], h[1], list(notes), x, y,
+                               w_ref=w[2], h_ref=h[2], w_ref_how=w[3] if w[0] is None else "",
+                               h_ref_how=h[3] if h[0] is None else ""))
+
+    # 立面边上的竖向尺寸管整条横向带子（西立面最左边那条 5050 管到最右那块玻璃）；立面**中间**某个
+    # 构件旁边的竖向尺寸只管它自己——南立面圆柱外包板那串 1201、1059 被 18 米外一扇门的亮子拿去当了高
+    # （2026-09-30 实图看过）。所以中间那种只给离它 local_dim_reach 以内的玻璃用。
+    glass_x0 = min((z.box[0] for z in tops), default=0.0)
+    glass_x1 = max((z.box[2] for z in tops), default=0.0)
+    reach = float(params["local_dim_reach"])
+
+    def _v_chain_reaches(c: Chain, xlo: float, xhi: float) -> bool:
+        if c.pos <= glass_x0 + reach or c.pos >= glass_x1 - reach:
+            return True                     # 画在立面边上
+        return xlo - reach <= c.pos <= xhi + reach
 
     def _dim_match(axis: str, lo: float, hi: float, size: float, iou_min: float,
-                   tol: float | None) -> float | None:
+                   tol: float | None, *, sums: bool = False, xlo: float = 0.0,
+                   xhi: float = 0.0) -> tuple[float | None, str]:
+        """(标注值或 None, 几段相加时的算式)。
+
+        **只有一段标注直接对得上才算图上有数**（`sums=False`）。`sums=True` 时找的是「同一条链上
+        首尾相接的几段加起来正好盖住它」——**那只当参考，不算有数**：2026-09-30 实图上看过，
+        南立面那串 1201+1201+1059+1059 标的是圆柱外包板的分块，洽谈区那串 750+1270 是楼层标高的
+        分段，都只是碰巧和玻璃一样高；当成玻璃高就是拿别的构件的分格造了一个数。"""
         best = None
+        jt = float(params["join_tol"])
         for c in chains:
             if c.axis != axis:
                 continue
-            for s in c.segs:
-                r = _iou(s.a, s.b, lo, hi)
-                if r < iou_min or (tol is not None and abs(s.value - size) > tol):
-                    continue
-                if best is None or r > best[0]:
-                    best = (r, s.value)
-        return best[1] if best is not None else None
+            if axis == "V" and not _v_chain_reaches(c, xlo, xhi):
+                continue
+            segs = c.segs
+            for i in range(len(segs)):
+                total = 0.0
+                top = min(len(segs), i + int(params["max_sum_parts"])) if sums else i + 1
+                for j in range(i, top):
+                    if j > i and abs(segs[j].a - segs[j - 1].b) > jt:
+                        break
+                    total += segs[j].value
+                    if sums and j == i:
+                        continue                  # 找相加的时候单段不算（单段那一路另外找过了）
+                    r = _iou(segs[i].a, segs[j].b, lo, hi)
+                    if r < iou_min or (tol is not None and abs(total - size) > tol):
+                        continue
+                    key = (r, -(j - i))
+                    if best is None or key > best[0]:
+                        expr = "+".join(_fmt(x.value) for x in segs[i:j + 1]) if j > i else ""
+                        best = (key, total, expr)
+        return (best[1], best[2]) if best is not None else (None, "")
 
-    def _height(z: Zone) -> tuple[float, str, str]:
-        """(高, 怎么来的, 要写进备注的话)。竖向标注优先；栏板没标注时按玻璃竖线量；再不行量填充。"""
-        v = _dim_match("V", z.box[1], z.box[3], z.h, float(params["height_iou"]),
-                       float(params["height_tol"]))
+    def _sum_ref(axis: str, lo: float, hi: float, size: float, iou_min: float,
+                 tol: float | None, xlo: float = 0.0, xhi: float = 0.0) -> tuple[float | None, str]:
+        v, expr = _dim_match(axis, lo, hi, size, iou_min, tol, sums=True, xlo=xlo, xhi=xhi)
+        if v is None:
+            return None, ""
+        return v, (f"图上 {expr} 几段标注首尾相接、加起来正好盖住这块；"
+                   "也可能是柱子、饰面或楼层的分格，不当尺寸用")
+
+    def _height(z: Zone) -> tuple:
+        """(高或 None, 图上标注 / 缺数据, 量得的参考值, 怎么量的)。
+
+        **只有竖向标注才算有数**。没有标注就是缺数据——栏板按玻璃竖线量、别的按填充范围量，
+        量得的数只当参考，不填进高那一格（2026-09-30 用户：Claude 那份「缺失了数据，但是依旧伪造数据
+        标上去了」——东立面那 6 块写的 5870 是借了泳池那张图的标注，LM-02 那 35 块栏板的 2020 图上一条
+        标注都没有）。"""
+        v, _ = _dim_match("V", z.box[1], z.box[3], z.h, float(params["height_iou"]),
+                          float(params["height_tol"]), xlo=z.box[0], xhi=z.box[2])
         if v is not None:
-            return v, "图上标注", ""
+            return v, LABELED, None, ""
+        sv, shows = _sum_ref("V", z.box[1], z.box[3], z.h, float(params["height_iou"]),
+                             float(params["height_tol"]), z.box[0], z.box[2])
         if _is_rail(z, params):
             tol = float(params["touch_tol"])
             lens: dict[float, int] = defaultdict(int)
@@ -1160,15 +1261,20 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
                 # （北立面柱间那块 3900 宽的栏板实跑量出过 2980）
                 spread = len(xs[length])
                 if cnt >= int(params["min_rail_lines"]) and spread >= max(3, int(z.w / 2000)):
-                    return length, "图形量取", (f"栏板填充只画了露出来的 {_fmt(_round_measure(z.h, params))}，"
-                                                f"高度按玻璃竖线量取（{cnt} 条竖线都是 {_fmt(length)}）")
-        return _round_measure(z.h, params), "图形量取", ""
+                    return None, MISSING, length, (f"按玻璃竖线量，{cnt} 条都是这么长；"
+                                                   f"栏板填充只画了露出来的 {_fmt(_round_measure(z.h, params))}")
+        if sv is not None:
+            return None, MISSING, sv, shows
+        return None, MISSING, _round_measure(z.h, params), "按填充范围量"
 
-    def _width_of(z: Zone) -> tuple[float, str]:
-        v = _dim_match("H", z.box[0], z.box[2], z.w, float(params["sub_iou"]), None)
+    def _width_of(z: Zone) -> tuple:
+        v, _ = _dim_match("H", z.box[0], z.box[2], z.w, float(params["sub_iou"]), None)
         if v is not None:
-            return v, "图上标注"
-        return _round_measure(z.w, params), "图形量取"
+            return v, LABELED, None, ""
+        sv, shows = _sum_ref("H", z.box[0], z.box[2], z.w, float(params["sub_iou"]), None)
+        if sv is not None:
+            return None, MISSING, sv, shows
+        return None, MISSING, _round_measure(z.w, params), "按填充范围量"
 
     # ---- 每块区各自按规则挑段；同一段被几块区挑中时归玻璃最多的那块
     picked: dict[tuple[int, int], tuple[Zone, Chain, Segment, list[Chain]]] = {}
@@ -1240,10 +1346,8 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
         if glass < float(params["min_glass_ratio"]) * s.width:
             continue                        # 这一段是柱子 / 饰面，不是玻璃
         owner = max(band, key=lambda o: _covered(s.a, s.b, _zone_glass_iv(o)))
-        h, h_how, h_note = _height(owner)
+        h = _height(owner)
         notes: list[str] = []
-        if h_note:
-            notes.append(h_note)
         non_glass = max(0.0, s.width - glass)
         if non_glass >= col_min:
             mats = sorted({m for b, m in facings if _band(z, b) and _overlap(b[0], b[2], s.a, s.b) > 0})
@@ -1281,15 +1385,15 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
                 rel = "区外上方一排" if o.pos >= owner.box[3] else "区外下方一排"
             notes.append(f"{rel}为 " + "+".join(_fmt(x.value) for x in inner))
         part = "栏板玻璃" if _is_rail(owner, params) else "主幕墙"
-        _row(part, owner.config, s.value, h, "图上标注", h_how, notes, s.a, c.pos)
+        _row(part, owner.config, (s.value, LABELED, None, ""), h, notes, s.a, c.pos)
         got_width[owner.zid].append((s.value, s.a, s.b))
         rows_of[owner.zid].append(rows[-1])
 
     # ---- 嵌入的小块（门扇、亮子）：每块一行
     for u in sorted(subs, key=lambda u: (u.box[0], u.box[1])):
         parent = by_id.get(u.parent)
-        w, w_how = _width_of(u)
-        h, h_how, h_note = _height(u)
+        w = _width_of(u)
+        h = _height(u)
         part = _sub_part(u, parent, subs, params)
         if part == "嵌入玻璃" and parent is not None and parent in unchained:
             out.pending.append(PendingZone(
@@ -1299,12 +1403,12 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
                 u.config, "外圈玻璃区没有分块尺寸，这一块也没有", _round_measure(u.w, params),
                 _round_measure(u.h, params)))
             continue
-        notes = [h_note] if h_note else []
+        notes = []
         if part == "门扇玻璃":
             notes.append("按门洞整体尺寸，单扇尺寸待门窗深化")
         if parent is not None and parent in unchained:
             notes.append(f"所在玻璃区（{parent.config}）没有分块尺寸，已列入待确认")
-        _row(part, u.config, w, h, w_how, h_how, notes, u.box[0], u.box[1])
+        _row(part, u.config, w, h, notes, u.box[0], u.box[1])
 
     # ---- 没挑到标注的区
     tol = float(params["touch_tol"])
@@ -1325,7 +1429,7 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
                 break
         if mate is not None:
             o, w = mate
-            h, h_how, h_note = _height(z)
+            h = _height(z)
             above = z.box[1] >= o.box[3] - tol
             door = above and _looks_door(o) and o.h >= float(params["door_min_h"])
             part = "门上亮子" if door else ("栏板玻璃" if _is_rail(z, params) else "主幕墙")
@@ -1335,9 +1439,8 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
                     if r0.part == "主幕墙":
                         r0.part = "门扇玻璃"
                         r0.notes.append("按门洞整体尺寸，单扇尺寸待门窗深化")
-            notes = [h_note] if h_note else []
-            notes.append(f"宽度跟着{'下面' if above else '上面'}那块（{o.config}）的分格取")
-            _row(part, z.config, w, h, "图上标注", h_how, notes, z.box[0], z.box[1])
+            notes = [f"宽度跟着{'下面' if above else '上面'}那块（{o.config}）的分格取"]
+            _row(part, z.config, (w, LABELED, None, ""), h, notes, z.box[0], z.box[1])
             continue
         group = _stack(z, unchained, params)
         alone = not any(o is not z and o not in group and _gap(o.box, z.box) <= tol for o in tops)
@@ -1346,12 +1449,11 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
             gb = _union(gb, g.box)
         mw, mh = params["single_pane_max"][0], params["single_pane_max"][1]
         if alone and (gb[2] - gb[0]) <= mw and all(g.h <= mh for g in group):
-            w, w_how = _width_of(z)
-            h, h_how, h_note = _height(z)
-            notes = [h_note] if h_note else []
-            notes.append("没有分格标注，按填充范围量取" if w_how == "图形量取" else "宽度按与它两边对得上的那段标注取")
+            w = _width_of(z)
+            h = _height(z)
+            notes = ["没有分格标注" if w[0] is None else "宽度按与它两边对得上的那段标注取"]
             part = "栏板玻璃" if _is_rail(z, params) else "窗"
-            _row(part, z.config, w, h, w_how, h_how, notes, z.box[0], z.box[1])
+            _row(part, z.config, w, h, notes, z.box[0], z.box[1])
             continue
         alts = []
         for c in chains:
@@ -1503,7 +1605,8 @@ def _merge_rows(rows: list[TakeoffRow]) -> list[TakeoffRow]:
     merged: dict[tuple, TakeoffRow] = {}
     order: list[tuple] = []
     for r in sorted(rows, key=lambda r: (r.elev, r.part != "栏板玻璃", r.x)):
-        key = (r.elev, r.part, r.config, r.w, r.h, r.w_how, r.h_how, tuple(r.notes))
+        key = (r.elev, r.part, r.config, r.w, r.h, r.w_ref, r.h_ref, r.w_ref_how, r.h_ref_how,
+               tuple(r.notes))
         if key in merged:
             merged[key].qty += r.qty
         else:
@@ -1518,8 +1621,10 @@ def _merge_rows(rows: list[TakeoffRow]) -> list[TakeoffRow]:
 def _summary(out: ElevationRead) -> str:
     if not out.ok:
         return out.note or "图上没读出玻璃。"
-    parts = [f"{len(out.elevations)} 个立面",
-             f"明细 {len(out.rows)} 行、共 {out.total_pieces} 块、约 {out.total_area:.2f}㎡"]
+    parts = [f"{len(out.elevations)} 个立面", f"明细 {len(out.rows)} 行、共 {out.total_pieces} 块"]
+    if out.missing_pieces:
+        parts.append(f"其中 {out.missing_pieces} 块缺宽或高")
+    parts.append(f"宽高齐全的约 {out.total_area:.2f}㎡")
     if out.pending:
         parts.append(f"待确认 {len(out.pending)} 处")
     return "，".join(parts) + "（模块从图上读出、未经核对）"
