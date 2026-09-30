@@ -20,19 +20,35 @@ FEATURES = ("any", "chat", "format", "check", "scan")
 FEATURE_ZH = {"any": "都适用", "chat": "对话", "format": "转格式", "check": "核对", "scan": "识图"}
 
 #: 版式（只对转格式有意义）。`any` = 每种版式都带。
-LAYOUTS = ("any", "contract", "order", "statement", "detail", "drawing")
-LAYOUT_ZH = {"any": "都适用", "contract": "加工承揽合同", "order": "订单",
+#: `forms` = **填厂里那几种单据时都带**（合同 / 订单 / 对账单 / 明细），整理成文、自定义表、
+#: 图纸单独整理那几条路不带（2026-09-30 转换规则并进规则库：原先 `common` 那一节只在填单据时接，
+#: 规则里讲的是 customer / requirements 这些单据上的格子，整理成文那份 JSON 里根本没有它们）。
+LAYOUTS = ("any", "forms", "contract", "order", "statement", "detail", "drawing")
+LAYOUT_ZH = {"any": "都适用", "forms": "各种单据", "contract": "加工承揽合同", "order": "订单",
              "statement": "对账单", "detail": "订货明细", "drawing": "图纸"}
-#: 同族版式（与 `ai_form._RULES_ALIAS` 同一口径，别另抄）
+#: 同族版式（转格式那边的版式 key → 这里的词）。只此一份。
 LAYOUT_ALIAS = {"statement_plain": "statement", "contract_flat": "contract"}
+#: `forms` 管得着的版式（归一之后的词）
+DOC_LAYOUTS = ("contract", "order", "statement", "detail")
 
 #: 阶段。`global` = 每个阶段都带（与 skill_entries 同一词）。
 STAGES = ("global", *STAGE_ORDER)
 STAGE_ZH = {"global": "全阶段", **STAGE_TITLES}
 
-#: 页的类型：规矩 / 客户档案 / 案例 / 制度文档。只影响显示与检索时的筛选，不影响挑选。
+#: 页的类型：规矩 / 客户档案 / 案例 / 制度文档。
+#: **「规矩」就是 AI 规则**（2026-09-30 用户：「我本意是想把 ai 规则做进 RAG 里面，这样就可以避免
+#: ai 规则没读全的问题」「个人转换规则……不应该独立于 ai 规则存在」）：与另外三类同一张表、同一套
+#: 按键挑选，区别有三——① 改它要「维护 AI 规则」权限（另外三类是「维护知识库」）；② 挑中的规则
+#: **一条不裁**（另外三类按功能预算裁）；③ 在提示词里单独成段、标明「必须遵守」。
 KINDS = ("rule", "profile", "case", "doc")
 KIND_ZH = {"rule": "规矩", "profile": "客户档案", "case": "案例", "doc": "制度文档"}
+RULE_KIND = "rule"
+#: 公司知识那三类（知识库「公司知识」页签列这些，「AI 规矩」页签列规矩）
+KNOWLEDGE_KINDS = ("profile", "case", "doc")
+
+
+def is_rule(page) -> bool:
+    return str(getattr(page, "kind", "") or "") == RULE_KIND
 
 #: 状态三态（同话术库 / skill 的口径）：pending 不进提示词；hidden 只用来关掉一页随包的内容
 #: ——随包文件在应用里删不了，这是「删除就是删除」唯一的例外。
@@ -42,7 +58,20 @@ STATUS_ZH = {"pending": "待确认", "confirmed": "已确认", "hidden": "已关
 #: 级别：3 = 必带（预算装不下也不裁）、2 = 应带、1 = 提示。词与 skill 的 must / should / hint 对上。
 PRIORITIES = (3, 2, 1)
 PRIORITY_ZH = {3: "必带", 2: "应带", 1: "提示"}
-PRIORITY_WORD = {"must": 3, "should": 2, "hint": 1, "必带": 3, "应带": 2, "提示": 1}
+#: 规则（AI 规则）的级别换一套叫法：规则一条不裁，没有「带不带」，只有「守得多严」。
+#: 3 = 必守（原文之后再复述一遍标题）、2 = 应当、1 = 提示。词与旧 skill 的 must / should / hint 对上。
+RULE_PRIORITY_ZH = {3: "必守", 2: "应当", 1: "提示"}
+PRIORITY_WORD = {"must": 3, "should": 2, "hint": 1, "必带": 3, "应带": 2, "提示": 1,
+                 "必守": 3, "应当": 2, "铁律": 3}
+
+
+def priority_zh(page) -> str:
+    """这一条的级别怎么叫：规则用「必守 / 应当 / 提示」，知识页用「必带 / 应带 / 提示」。"""
+    table = RULE_PRIORITY_ZH if is_rule(page) else PRIORITY_ZH
+    try:
+        return table.get(int(getattr(page, "priority", 2) or 2), "")
+    except (TypeError, ValueError):
+        return ""
 
 #: 来源：随程序发的 md / 本机数据盘上的 md / 公司库。
 #: 「本机文件」单列一档（2026-09-28 用户：「这个软件不只是给锦绣前程用的，注意写死的内容的边界」）：
@@ -88,7 +117,8 @@ class Page:
     doc_kind: str = ""
     customer: str = ""
     match_terms: tuple[str, ...] = ()
-    kind: str = "rule"
+    #: 缺省是「制度文档」不是「规矩」：规矩就是 AI 规则、权限与挑法都不一样，要明写才算（2026-09-30）
+    kind: str = "doc"
     priority: int = 2
     owner: str = ""                 # '' = 公司共享；登录名 = 个人
     status: str = "confirmed"
@@ -144,7 +174,7 @@ def normalize(page: Page) -> Page:
     page.stage = (str(page.stage or "global").strip() or "global")
     page.doc_kind = str(page.doc_kind or "").strip()
     page.customer = str(page.customer or "").strip()
-    page.kind = (str(page.kind or "rule").strip() or "rule")
+    page.kind = (str(page.kind or "doc").strip() or "doc")
     page.status = (str(page.status or "confirmed").strip() or "confirmed")
     if isinstance(page.priority, str):
         word = page.priority.strip()

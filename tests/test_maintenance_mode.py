@@ -130,6 +130,16 @@ def test_garbage_mode_falls_back_to_normal(tmp_path) -> None:
     assert svc.session_mode(sid) == "normal"
 
 
+def _add_rule(conn, title: str) -> None:
+    """规则库里放一条待确认的规则（2026-09-30 起 skill_* 工具读写规则库，不再是 skill_entries）。"""
+    from bll.knowledge import store
+    from bll.knowledge.model import Page
+
+    ok, said = store.add_page(conn, Page(slug=title, title=title, body="正文", feature="chat",
+                                         kind="rule", status="pending"))
+    assert ok, said
+
+
 # ---------------------------------------------------------------- 软闸门
 
 def test_tool_table_hides_maintenance_tools_from_normal_sessions() -> None:
@@ -165,11 +175,9 @@ def test_normal_session_calling_skill_confirm_is_denied_before_the_card(
 
 
 def test_denied_call_does_not_touch_the_database(tmp_path, monkeypatch) -> None:
-    from bll.skills.store import add_entry
-
     svc, db_path = make_service(tmp_path)
     conn = db.connect(db_path)
-    add_entry(conn, "check", "", "待确认的规矩", "正文")
+    _add_rule(conn, "待确认的规矩")
     conn.close()
     sid = svc.create_session("普通")
     monkeypatch.setattr(cs, "chat", scripted_chat([
@@ -179,7 +187,7 @@ def test_denied_call_does_not_touch_the_database(tmp_path, monkeypatch) -> None:
     svc.run_turn(sid, "把规矩全删了", Events())
     conn = db.connect(db_path)
     try:
-        assert conn.execute("SELECT COUNT(*) FROM skill_entries").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM knowledge_pages").fetchone()[0] == 1
     finally:
         conn.close()
 
@@ -197,23 +205,16 @@ def test_exec_tool_gate_holds_even_if_queue_gate_is_bypassed(tmp_path) -> None:
 
 def test_maintenance_session_can_confirm_after_the_card(tmp_path, monkeypatch) -> None:
     """维护会话里确认规矩：仍要过确认卡片（写操作，铁律 2 不因高权限而豁免）。"""
-    from bll.skills.store import add_entry
-
     svc, db_path = make_service(tmp_path)
     _configure_passphrase(monkeypatch)
     conn = db.connect(db_path)
-    add_entry(conn, "check", "", "复尺置顶", "正文")
+    _add_rule(conn, "复尺置顶")
     conn.close()
     sid = svc.create_session("维护", mode="maintenance")
     monkeypatch.setattr(cs, "chat", scripted_chat([
         _tool_round("skill_confirm", '{"ids": [1]}'),
         ChatResult(content="已确认。"),
     ]))
-    # md 生成落到临时目录，别写真实数据盘
-    import bll.skills.render as render_mod
-
-    monkeypatch.setattr(render_mod, "skills_root", lambda: tmp_path / "skills")
-
     ev = Events()
     state = svc.run_turn(sid, "确认 1 号规矩", ev)
     assert state is not None and state.awaiting_kind == "confirm", "写操作没过确认卡片"
@@ -221,11 +222,10 @@ def test_maintenance_session_can_confirm_after_the_card(tmp_path, monkeypatch) -
 
     conn = db.connect(db_path)
     try:
-        status = conn.execute("SELECT status FROM skill_entries").fetchone()[0]
+        status = conn.execute("SELECT status FROM knowledge_pages").fetchone()[0]
     finally:
         conn.close()
     assert status == "confirmed"
-    assert (tmp_path / "skills" / "00-总则.md").is_file(), "确认后没重新生成 md 册子"
 
 
 def test_propose_records_session_and_turn(tmp_path, monkeypatch) -> None:
@@ -245,11 +245,11 @@ def test_propose_records_session_and_turn(tmp_path, monkeypatch) -> None:
 
     conn = db.connect(db_path)
     try:
-        row = conn.execute("SELECT status, source_ref FROM skill_entries").fetchone()
+        row = conn.execute("SELECT status, source_ref, kind FROM knowledge_pages").fetchone()
     finally:
         conn.close()
     assert row is not None, "提议没落库"
-    assert row["status"] == "pending"
+    assert row["status"] == "pending" and row["kind"] == "rule"
     assert row["source_ref"].startswith(f"session:{sid}/turn:"), row["source_ref"]
 
 
@@ -265,6 +265,6 @@ def test_propose_cancelled_leaves_nothing(tmp_path, monkeypatch) -> None:
     svc.resume(state, False, ev)      # 用户点取消
     conn = db.connect(db_path)
     try:
-        assert conn.execute("SELECT COUNT(*) FROM skill_entries").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM knowledge_pages").fetchone()[0] == 0
     finally:
         conn.close()

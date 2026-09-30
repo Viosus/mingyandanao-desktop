@@ -167,16 +167,11 @@ def _save_yaml(stem: str, data: dict) -> Path:
 
 # ── 提示词（md）的读写 ────────────────────────────────────────────
 #
-# 提示词不是 YAML，走单独一条路；口径与 `_save_yaml` 一样：
-# 读 = 用户配置目录 → 仓库 config；写 = **恒定落 `<data_root>/config/`**
-# （打包后仓库 config 在 `_internal/` 里，装到 Program Files 就是只读的，
-#  往那儿写会静默失败，人改了却存不下还不知道为什么）。
-
-#: 允许程序写的提示词。**只有格式规矩这一份**——`prompt_chat.md` 与
-#: `prompt_check_ai.md` 里写着铁律（「涉及库里数据必须先调工具」「你一个数都不算」），
-#: 界面上给改就等于给了一个「把护栏拆掉」的按钮，而拆掉之后不会有任何一处报警。
-_WRITABLE_PROMPTS = {"prompt_doc_format.md"}
-
+# 提示词不是 YAML，走单独一条路：读 = 用户配置目录 → 仓库 config。
+# **程序不写任何一份提示词**（2026-09-30 起）：原先唯一能写的是格式规矩 `prompt_doc_format.md`
+# （规则窗改的那份「个人转换规则」），它并进了 AI 规则库（公司知识表里「类型 = 规矩」的页），
+# 规则窗随之撤掉。剩下的 `prompt_chat.md` / `prompt_check_ai.md` / `prompt_inbox.md` 里写着铁律，
+# 只能手工编辑。
 
 def prompt_search_paths(name: str) -> list[Path]:
     """某份提示词的查找顺序（诊断用，也是界面上要如实写出来的那两行）。"""
@@ -192,41 +187,6 @@ def load_prompt_text(name: str) -> tuple[str, Path | None]:
         except OSError:
             continue
     return "", None
-
-
-def builtin_prompt_text(name: str) -> str:
-    """随程序发出去的那一份（「恢复出厂」用）。没有就返回空串。"""
-    path = _CONFIG_DIR / name
-    try:
-        return path.read_text(encoding="utf-8") if path.is_file() else ""
-    except OSError:
-        return ""
-
-
-def save_prompt_text(name: str, text: str) -> Path:
-    """原子写入用户配置目录。只允许 `_WRITABLE_PROMPTS` 里的那几份。"""
-    if name not in _WRITABLE_PROMPTS:
-        raise PermissionError(
-            f"提示词「{name}」不允许由界面改——它里面写着铁律，只能手工编辑 config/{name}"
-        )
-    target = user_config_dir() / name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    os.replace(tmp, target)
-    return target
-
-
-def reset_prompt_text(name: str) -> Path | None:
-    """把用户配置目录那一份删掉 = 回到随程序发出去的那一份。返回删掉的那条路径。"""
-    if name not in _WRITABLE_PROMPTS:
-        raise PermissionError(f"提示词「{name}」不允许由界面改")
-    target = user_config_dir() / name
-    if not target.is_file():
-        return None
-    target.unlink()
-    return target
 
 
 # ── 只读配置 ──────────────────────────────────────────────────────
@@ -395,12 +355,6 @@ def update_paths_config(**patch) -> dict:
     data.update(patch)
     save_paths_config(data)
     return data
-
-
-def load_skills_config() -> dict:
-    """skill 的类别词表与 md 生成参数。每次现读（铁律 4）。**只读**：
-    skills.yaml 是人工维护的词表，程序不写（不在 _WRITABLE 里）。"""
-    return _load_yaml("skills")
 
 
 def load_forms_config() -> dict:

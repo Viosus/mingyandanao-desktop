@@ -44,39 +44,213 @@ def _owner_zh(owner: str) -> str:
 # ---------------------------------------------------------------- 公司知识
 
 def kb_page_search(conn, args: dict) -> str:
-    """按关键词查公司库里的知识页（标题、正文、客户、命中词）。只读。"""
+    """按关键词查公司库里的知识页（标题、正文、客户、命中词）。只读。**不含规则**——规则用 skill_list。"""
     from bll.knowledge import store
-    from bll.knowledge.model import FEATURE_ZH, STATUS_ZH
+    from bll.knowledge.model import FEATURE_ZH, KIND_ZH, STATUS_ZH
     from bll.knowledge.sources import current_owner_name
 
     keyword = str(args.get("keyword") or "").strip()
     status = str(args.get("status") or "").strip()
-    pages, why = store.list_pages(conn, owner=current_owner_name(), keyword=keyword, status=status, limit=20)
+    pages, why = store.list_pages(conn, owner=current_owner_name(), keyword=keyword, status=status,
+                                  rules=False, limit=20)
     if why:
         return why
     if not pages:
         return "公司知识里没有相关的页" if keyword else "公司知识里还没有页"
     return _dump({"count": len(pages), "pages": [
         {"id": p.db_id, "title": p.title, "status": STATUS_ZH.get(p.status, p.status),
+         "kind": KIND_ZH.get(p.kind, p.kind),
          "feature": FEATURE_ZH.get(p.feature, p.feature), "owner": _owner_zh(p.owner),
          "body": p.body[:300] + ("…" if len(p.body) > 300 else "")}
         for p in pages]})
 
 
 def kb_page_propose(conn, args: dict) -> str:
-    """提议一页公司共享的知识（待确认，确认之前不发给 AI）。人人可。"""
+    """提议一页公司共享的知识（待确认，确认之前不发给 AI）。人人可。规则走 skill_propose。"""
     from bll.knowledge import store
-    from bll.knowledge.model import Page, slugify, split_terms
+    from bll.knowledge.model import KNOWLEDGE_KINDS, Page, slugify, split_terms
+
+    title = str(args.get("title") or "").strip()
+    body = str(args.get("body") or "").strip()
+    if not title or not body:
+        return "参数缺失：title 与 body 都必填"
+    kind = str(args.get("kind") or "doc").strip() or "doc"
+    if kind not in KNOWLEDGE_KINDS:
+        return "kind 只能是 profile（客户档案）/ case（案例）/ doc（制度文档）；规则请用 skill_propose"
+    page = Page(slug=slugify(title), title=title, body=body,
+                feature=str(args.get("feature") or "any").strip() or "any",
+                match_terms=split_terms(args.get("match_terms") or ""),
+                kind=kind, priority=2, owner="", status="pending", source="db",
+                source_ref="对话里提议")
+    _ok, said = store.add_page(conn, page, updated_by=_UPDATED_BY)
+    return said
+
+
+# ---------------------------------------------------------------- AI 规则（2026-09-30）
+# 工具名沿用 skill_*（提示词、确认卡上的中文名、维护模式的口令都按它写着），读写的是规则库：
+# 公司知识表里「类型 = 规矩」的页 + 随程序发的那几条（`config/prompt_knowledge_rules.md`）。
+# 原先的 skill_entries 表停用（用户「把 ai 规则做进 RAG 里面」「个人转换规则……不应该独立于 ai 规则存在」）。
+
+_SEVERITY = {"must": 3, "should": 2, "hint": 1}
+
+
+def _rule_priority(args: dict, default: int = 2) -> int:
+    from bll.knowledge.model import PRIORITY_WORD
+
+    raw = str(args.get("severity") or args.get("priority") or "").strip()
+    if not raw:
+        return default
+    if raw.isdigit():
+        return min(3, max(1, int(raw)))
+    return int(_SEVERITY.get(raw, PRIORITY_WORD.get(raw, default)))
+
+
+def _all_rules(conn) -> tuple[list, str]:
+    """规则库的全册：随程序发的（含本机文件）+ 公司库里的，库里同 slug 的盖住文件里的。"""
+    from bll.knowledge import store
+    from bll.knowledge.model import is_rule
+    from bll.knowledge.sources import current_owner_name, load_shipped
+
+    files, _problems = load_shipped()
+    got, why = store.list_pages(conn, owner=current_owner_name(), rules=True, limit=500)
+    keys = {(p.owner, p.slug) for p in got}
+    return [p for p in files if is_rule(p) and (p.owner, p.slug) not in keys] + got, why
+
+
+def skill_propose(conn, args: dict, ctx=None) -> str:
+    """提议一条规则（公司共享、待确认，确认之前不发给 AI）。人人可。`ctx` 带着是哪次会话哪一轮提的。"""
+    from bll.knowledge import store
+    from bll.knowledge.model import RULE_KIND, Page, slugify, split_terms
 
     title = str(args.get("title") or "").strip()
     body = str(args.get("body") or "").strip()
     if not title or not body:
         return "参数缺失：title 与 body 都必填"
     page = Page(slug=slugify(title), title=title, body=body,
-                feature=str(args.get("feature") or "any").strip() or "any",
+                feature=str(args.get("feature") or "chat").strip() or "chat",
+                layout=str(args.get("layout") or "any").strip() or "any",
+                stage=str(args.get("stage") or "global").strip() or "global",
+                customer=str(args.get("customer") or "").strip(),
                 match_terms=split_terms(args.get("match_terms") or ""),
-                kind="rule", priority=2, owner="", status="pending", source="db",
-                source_ref="对话里提议")
+                kind=RULE_KIND, priority=_rule_priority(args), owner="", status="pending",
+                source="db", source_ref=str(getattr(ctx, "source_ref", "") or "对话里提议"))
+    _ok, said = store.add_page(conn, page, updated_by=_UPDATED_BY)
+    return said
+
+
+def skill_list(conn, args: dict) -> str:
+    """规则库的全册（按适用 / 阶段 / 状态 / 关键词筛）。只读。"""
+    from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH, priority_zh
+
+    rules, why = _all_rules(conn)
+    feature = str(args.get("feature") or "").strip()
+    stage = str(args.get("stage") or "").strip()
+    status = str(args.get("status") or "").strip()
+    keyword = str(args.get("keyword") or "").strip()
+    picked = [p for p in rules
+              if (not feature or p.feature in (feature, "any"))
+              and (not stage or p.stage in (stage, "global"))
+              and (not status or p.status == status)
+              and (not keyword or keyword in (p.title + p.body + p.customer))]
+    head = {"count": len(picked)}
+    if why:
+        head["公司库"] = why
+    if not picked:
+        return _dump({**head, "rules": [], "说明": "没有匹配的规则"})
+    return _dump({**head, "rules": [
+        {"id": p.db_id if p.db_id is not None else p.id, "title": p.title,
+         "status": STATUS_ZH.get(p.status, p.status), "level": priority_zh(p),
+         "feature": FEATURE_ZH.get(p.feature, p.feature), "layout": LAYOUT_ZH.get(p.layout, p.layout),
+         "stage": STAGE_ZH.get(p.stage, p.stage), "customer": p.customer,
+         "source": SOURCE_ZH.get(p.source, p.source),
+         "body": p.body[:300] + ("…" if len(p.body) > 300 else "")}
+        for p in picked[:50]]})
+
+
+def _rule_ids(conn, args: dict) -> tuple[list[int], str]:
+    """ids 里只收公司库里的规则；混进了别的（知识页、不存在的编号）如实说。"""
+    from bll.knowledge import store
+    from bll.knowledge.model import RULE_KIND
+
+    ids = _ids(args)
+    if not ids:
+        return [], "参数缺失：ids（整数列表）"
+    marks = ",".join("?" * len(ids))
+    try:
+        rows = conn.execute(f"SELECT id, kind FROM {store.TABLE} WHERE id IN ({marks})", ids).fetchall()
+    except Exception as exc:  # noqa: BLE001
+        return [], store._trouble(exc, "读不出这几条")          # noqa: SLF001 - 同包口径的那句人话
+    ok = [int(r["id"]) for r in rows if str(r["kind"] or "") == RULE_KIND]
+    bad = [i for i in ids if i not in ok]
+    if bad:
+        return [], f"编号 {'、'.join(map(str, bad))} 不是规则库里的规则（知识页用 kb_page_* 那几个工具）。"
+    return ok, ""
+
+
+def skill_confirm(conn, args: dict) -> str:
+    """待确认 → 已确认（开始约束 AI）。要「审核确认」。"""
+    from bll.knowledge import store
+
+    ids, why = _rule_ids(conn, args)
+    if why:
+        return why
+    return store.set_status(conn, ids, "confirmed", updated_by=_UPDATED_BY)
+
+
+def skill_delete(conn, args: dict) -> str:
+    """删规则（只在维护模式里给看）。要「维护 AI 规则」。随程序发的规则删不了，只能关掉（界面上）。"""
+    from bll.knowledge import store
+
+    ids, why = _rule_ids(conn, args)
+    if why:
+        return why
+    return store.delete_pages(conn, ids)
+
+
+def skill_update(conn, args: dict) -> str:
+    """改一条规则（只改给到的字段，改完退回待确认）。要「维护 AI 规则」。
+
+    `id` 是整数 = 公司库里的那一条；是 `shipped:…` / `local:…` 那一串 = 随程序发的（或本机文件里的）
+    那一条——它的原件在应用里改不了，照界面上的做法**另存一条同 slug 的**（待确认），确认之后盖住它。"""
+    from bll.knowledge import store
+    from bll.knowledge.model import RULE_KIND, split_terms
+
+    raw = args.get("id")
+    page = None
+    page_id = None
+    if isinstance(raw, int) or (isinstance(raw, str) and raw.strip().isdigit()):
+        page_id = int(raw)
+        try:
+            row = conn.execute(f"SELECT * FROM {store.TABLE} WHERE id = ?", (page_id,)).fetchone()
+        except Exception as exc:  # noqa: BLE001
+            return store._trouble(exc, "读不出这一条")           # noqa: SLF001
+        if row is None:
+            return f"没有编号为 {page_id} 的规则。"
+        page = store.row_to_page(row)
+    elif isinstance(raw, str) and raw.strip():
+        rules, _why = _all_rules(conn)
+        page = next((p for p in rules if p.id == raw.strip()), None)
+        if page is None:
+            return f"规则库里没有「{raw}」这一条（skill_list 里 id 那一格写的是什么就传什么）。"
+    else:
+        return "参数缺失：id（公司库里的是整数，随程序发的是 shipped:… 那一串）"
+    if page.kind != RULE_KIND:
+        return f"「{page.title}」不是规则（知识页用 kb_page_update）。"
+    for key in ("title", "body", "feature", "layout", "stage", "customer"):
+        value = str(args.get(key) or "").strip()
+        if value:
+            setattr(page, key, value)
+    if args.get("match_terms") is not None:
+        page.match_terms = split_terms(args.get("match_terms") or "")
+    if args.get("severity") or args.get("priority"):
+        page.priority = _rule_priority(args, int(page.priority or 2))
+    if page_id is not None:
+        _ok, said = store.update_page(conn, page_id, page, updated_by=_UPDATED_BY)
+        return said
+    # 文件里的规则：另存一条同 slug 的公司共享规则盖住它（确认之后生效）
+    page.owner, page.status, page.source = "", "pending", "db"
+    page.source_ref = f"对话里改{'随程序发的' if page.id.startswith('shipped:') else '本机文件里的'} {page.id}"
+    page.db_id = None
     _ok, said = store.add_page(conn, page, updated_by=_UPDATED_BY)
     return said
 

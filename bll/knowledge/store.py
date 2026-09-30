@@ -5,9 +5,11 @@
 （随包文件在应用里删不了）。改过的页**退回 pending**——改过的内容没人看过，
 不能顶着「已确认」的名义继续约束 AI。
 
-**表可能还没建**（共库上 `erpf_app` 没有建表权，`doc_rules` 那张拖了六天）：每个函数都兜住
-1146 / no such table，返回的那句话点名表名与《装机与部署》那一节
-（照 `bll/formats/rules_store._missing_table` 的口径，只认这一种）。
+**表可能还没建**（共库上 `erpf_app` 没有建表权，锦绣前程那一套 2026-09-29 才由管理员建上）：
+每个函数都兜住 1146 / no such table，返回的那句话点名表名，只认这一种。
+
+**AI 规则也存在这里**（2026-09-30）：「类型 = 规矩」的页就是 AI 规则。改 / 关掉 / 删 / 导入规则要
+「维护 AI 规则」权限，另外三类（公司知识）要「维护知识库」（`_edit_caps`）；确认都要「审核确认」。
 **没有这张表的权限**（1142）另说一句，而且**不断言表已经建了**：MySQL 先查权限再开表，
 对一张不存在又没授过权的表同样回 1142（0.9.0 放行审的复核实测口径）。读与写各自带上「什么没成」，
 读的时候不许说「没存进去」。别的错只说没成、请稍后再试；异常类名与原文只进日志（铁律 6）
@@ -20,6 +22,7 @@ import logging
 
 from bll import clock
 from bll.knowledge.model import (
+    RULE_KIND,
     STATUS_ZH,
     Page,
     join_terms,
@@ -91,7 +94,7 @@ def row_to_page(row) -> Page:
     page.doc_kind = str(get("doc_kind") or "")
     page.customer = str(get("customer") or "")
     page.match_terms = split_terms(get("match_terms"))
-    page.kind = str(get("kind") or "rule")
+    page.kind = str(get("kind") or "doc")
     try:
         page.priority = int(get("priority") or 2)
     except (TypeError, ValueError):
@@ -136,15 +139,22 @@ def load_for_prompt(conn, owner: str = "") -> tuple[list[Page], str]:
 
 
 def list_pages(conn, *, owner: str | None = None, status: str = "", feature: str = "",
-               layout: str = "", kind: str = "", keyword: str = "",
+               layout: str = "", kind: str = "", keyword: str = "", rules: bool | None = None,
                limit: int = 500) -> tuple[list[Page], str]:
     """界面列表用。`owner=None` = 公司共享的 + 所有人的（管理视角）；传字串 = 公司的 + 这个人的。
+    `rules`：True 只列规矩（AI 规则）、False 只列另外三类（公司知识）、None 都列。
     待确认排最前，其次新的在前（照话术库页的排序惯例）。"""
     sql = f"SELECT * FROM {TABLE} WHERE 1=1"
     params: list = []
     if owner is not None:
         sql += " AND (owner = '' OR owner = ?)"
         params.append(owner)
+    if rules is True:
+        sql += " AND kind = ?"
+        params.append(RULE_KIND)
+    elif rules is False:
+        sql += " AND kind <> ?"
+        params.append(RULE_KIND)
     for col, val in (("status", status), ("feature", feature), ("layout", layout), ("kind", kind)):
         if val:
             sql += f" AND {col} = ?"
@@ -185,17 +195,44 @@ def _denied(cap: str, owners) -> str:
     return "" if ok else why
 
 
-def _owners_of(conn, ids: list[int]) -> list[str]:
+def _edit_caps(kinds) -> list[str]:
+    """改 / 关掉 / 删 / 导入这几类页要哪几项（2026-09-30）：规矩（= AI 规则）要「维护 AI 规则」，
+    另外三类（公司知识）要「维护知识库」；一次动到两类就两项都要。"""
+    from bll.auth import caps
+
+    kinds = {str(k or "") for k in kinds} or {""}
+    need = []
+    if any(k != RULE_KIND for k in kinds):
+        need.append(caps.KB_EDIT)
+    if RULE_KIND in kinds:
+        need.append(caps.RULES_EDIT)
+    return need
+
+
+def _denied_all(need, owners) -> str:
+    """`need` 里每一项都过一遍 `_denied`；第一项不过就返回那一句。"""
+    for cap in need:
+        why = _denied(cap, owners)
+        if why:
+            return why
+    return ""
+
+
+def _rows_of(conn, ids: list[int]) -> tuple[list[str], list[str]]:
+    """这几行的 (归属, 类型)。一行都没找到时归属当公司共享（闸门往紧的方向错）。"""
     marks = ",".join("?" * len(ids))
-    rows = conn.execute(f"SELECT owner FROM {TABLE} WHERE id IN ({marks})", list(ids)).fetchall()
-    return [str(r["owner"] or "") for r in rows] or [""]
+    rows = conn.execute(f"SELECT owner, kind FROM {TABLE} WHERE id IN ({marks})", list(ids)).fetchall()
+    owners = [str(r["owner"] or "") for r in rows] or [""]
+    kinds = [str(r["kind"] or "") for r in rows]
+    return owners, kinds
 
 
 def add_page(conn, page: Page, *, updated_by: str = "") -> tuple[bool, str]:
     """新增一页。键不合法如实说；同 owner 下 slug 撞了自动补后缀。
 
     权限（2026-09-29）：新增为「待确认」人人可（提议）；直接存成「已确认」要「审核确认」，没有就降成待确认；
-    存成「已关掉」（把一页随程序发的页关掉）要「维护知识库」，没有就不存。自己的个人页不拦。
+    存成「已关掉」（把一页随程序发的页关掉）要「维护知识库」（规矩要「维护 AI 规则」），没有就不存。
+    自己的个人页不拦。
     """
     from bll.auth import caps
 
@@ -203,7 +240,7 @@ def add_page(conn, page: Page, *, updated_by: str = "") -> tuple[bool, str]:
     if page.status == "confirmed" and _denied(caps.KB_REVIEW, [page.owner]):
         page.status, note = "pending", "没有「审核确认」权限，已作为待确认的提议记下；"
     elif page.status == "hidden":
-        why = _denied(caps.KB_EDIT, [page.owner])
+        why = _denied_all(_edit_caps([page.kind]), [page.owner])
         if why:
             return False, f"{why}，这一页没有关掉。"
     ok, said, _db_failed = _add_page(conn, page, updated_by)
@@ -247,13 +284,12 @@ def update_page(conn, page_id: int, page: Page, *, updated_by: str = "") -> tupl
     if bad:
         return False, "；".join(bad)
     try:
-        row = conn.execute(f"SELECT id, owner FROM {TABLE} WHERE id = ?", (page_id,)).fetchone()
+        row = conn.execute(f"SELECT id, owner, kind FROM {TABLE} WHERE id = ?", (page_id,)).fetchone()
         if row is None:
             return False, f"没有编号为 {page_id} 的页。"
         owner = str(row["owner"] or "")
-        from bll.auth import caps
-
-        why = _denied(caps.KB_EDIT, [owner])      # 改公司共享的页要「维护知识库」（2026-09-29）
+        # 改公司共享的页要「维护知识库」，规矩要「维护 AI 规则」；把一页改成别的类型，新旧两类的权限都要
+        why = _denied_all(_edit_caps({str(row["kind"] or ""), page.kind}), [owner])
         if why:
             return False, f"{why}，这一页没有改。"
         slug = unique_slug(conn, owner, page.slug or slugify(page.title), exclude_id=page_id)
@@ -281,8 +317,10 @@ def set_status(conn, ids: list[int], status: str, *, updated_by: str = "") -> st
     from bll.auth import caps
 
     try:
-        # 确认要「审核确认」，关掉 / 退回待确认要「维护知识库」（2026-09-29）；自己的个人页不拦
-        why = _denied(caps.KB_REVIEW if status == "confirmed" else caps.KB_EDIT, _owners_of(conn, ids))
+        # 确认要「审核确认」，关掉 / 退回待确认要「维护知识库」（规矩要「维护 AI 规则」）；自己的个人页不拦
+        owners, kinds = _rows_of(conn, ids)
+        need = [caps.KB_REVIEW] if status == "confirmed" else _edit_caps(kinds)
+        why = _denied_all(need, owners)
         if why:
             return f"{why}，没有改。"
         conn.executemany(
@@ -299,13 +337,12 @@ def set_status(conn, ids: list[int], status: str, *, updated_by: str = "") -> st
 
 
 def delete_pages(conn, ids: list[int]) -> str:
-    """删页。公司共享的页要「维护知识库」（2026-09-29）；自己的个人页不拦。"""
-    from bll.auth import caps
-
+    """删页。公司共享的页要「维护知识库」、规矩要「维护 AI 规则」；自己的个人页不拦。"""
     if not ids:
         return "没有选中任何页。"
     try:
-        why = _denied(caps.KB_EDIT, _owners_of(conn, ids))
+        owners, kinds = _rows_of(conn, ids)
+        why = _denied_all(_edit_caps(kinds), owners)
         if why:
             return f"{why}，没有删。"
         conn.executemany(f"DELETE FROM {TABLE} WHERE id = ?", [(i,) for i in ids])
@@ -317,52 +354,18 @@ def delete_pages(conn, ids: list[int]) -> str:
     return f"已删除 {len(ids)} 页。"
 
 
-def promote_rule_entry(section_key: str, label: str, text: str) -> str:
-    """规则窗「升为公司规矩」：把个人转换规矩里的一条复制成一页**公司共享**的知识页（待确认）。
-
-    个人那份一个字不动（09-20「绑定用户」拍板保留）。节名就是版式：`common` → 都适用，
-    其余照搬；`feature` 恒为转格式。自己连库、自己关，返回一句给人看的话。
-    """
-    from bll.store import db
-
-    key = (section_key or "").strip()
-    page = Page(slug=slugify(label), title=(label or "").strip()[:80] or "（无题）",
-                body=(text or "").strip(), feature="format",
-                layout="any" if key in ("", "common") else key,
-                kind="rule", priority=2, owner="", status="pending", source="db",
-                source_ref=f"从个人转换规矩 {key or 'common'} 一节升上来")
-    try:
-        conn = db.connect()
-    except Exception as exc:  # noqa: BLE001 - 连不上库如实说（DbUnavailable 自带中文）
-        return f"没升上去：{exc}"
-    try:
-        who = ""
-        try:
-            from bll.formats.rules_store import current_owner
-
-            who = current_owner().label
-        except Exception:  # noqa: BLE001
-            pass
-        ok, said = add_page(conn, page, updated_by=who)
-        if ok:
-            said = "已复制成一页公司共享的知识页，这一份个人规矩不动。" + said
-        return said
-    finally:
-        conn.close()
-
-
 def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pending",
                  updated_by: str = "") -> tuple[int, int, str]:
     """整批放进库里（导入别人给的文件 / 第二期切页）。返回 (存进几页, 跳过几页, 一句话)。
 
     同 owner 下已有同 slug 的页**不覆盖**，跳过并计数——别人给的文件里可能装着一份你已经改过的页。
 
-    权限（2026-09-29）：往公司共享里整批导要「维护知识库」，没有就一页不导；导成「已确认」还要「审核确认」，
-    没有就整批降成待确认。导进自己的个人页不拦。
+    权限（2026-09-29）：往公司共享里整批导要「维护知识库」（里面有规矩还要「维护 AI 规则」），没有就一页不导；
+    导成「已确认」还要「审核确认」，没有就整批降成待确认。导进自己的个人页不拦。
     """
     from bll.auth import caps
 
-    why = _denied(caps.KB_EDIT, [owner])
+    why = _denied_all(_edit_caps([p.kind for p in pages]), [owner])
     if why:
         return 0, len(pages), f"{why}，一页都没有导。"
     note = ""

@@ -361,39 +361,40 @@ def test_a_new_blank_needs_no_code_change(monkeypatch, tmp_path) -> None:
 # 然后放进合同转换的功能里……给 ai 额外喂一个 prompt，里面都是关于格式的细节，
 # 这样可以通过知识库维护 prompt，通过 prompt 维护功能」。
 #
-# 比出来的差异分两半：**写法**那一半交给 `config/prompt_doc_format.md`（模型看），
+# 比出来的差异分两半：**写法**那一半交给规则（模型看；2026-09-30 起是 AI 规则库里的规则页，
+# 随包的在 `config/prompt_knowledge_rules.md`，原先是 `prompt_doc_format.md`），
 # **固定不变**那一半交给模块（固定话术、日期归一、中空缺省交期）——每份合同都一样的
 # 商务话术交给模型，每次都可能被改写一遍，而这是要签字盖章的文书（铁律 1）。
 
 
 def test_the_format_rules_file_reaches_the_prompt(monkeypatch) -> None:
-    """知识库里 common + 这一种单据那一节，原样接进提示词；别的单据那一节不许串进来。"""
+    """「各种单据」的规则 + 这一种单据的规则接进提示词；别的单据的规则不许串进来。"""
     from bll.formats.ai_form import fill_doc_form
 
     seen = _stub(monkeypatch, _payload())
     fill_doc_form(_content(), "contract")
     prompt = _prompt_of(seen)
     assert "格式上的细节" in prompt
-    assert "需方和项目名称是两样东西" in prompt, "common 那一节没接进来"
+    assert "需方和项目名称是两样东西" in prompt, "「各种单据」那几条没接进来"
     assert "加工承揽合同" in prompt
     # 对账单那一节只该出现在对账单的提示词里
     assert "本次对账单玻璃款共计" not in prompt
 
     seen2 = _stub(monkeypatch, _payload())
     fill_doc_form(_content(), "statement_plain")
-    assert "本次对账单玻璃款共计" in _prompt_of(seen2), "statement_plain 该用 statement 那一节"
+    assert "本次对账单玻璃款共计" in _prompt_of(seen2), "statement_plain 该用对账单的规则"
 
 
-def test_a_missing_rules_file_is_said_out_loud(monkeypatch, tmp_path) -> None:
-    """知识库找不到就如实说一句——静默少接一段，差在哪人是看不出来的（铁律 6）。"""
+def test_no_rules_at_all_is_said_out_loud(monkeypatch, tmp_path) -> None:
+    """一条规则都没挑到就如实说一句——静默少接一段，差在哪人是看不出来的（铁律 6）。"""
     import bll.formats.ai_form as ai_form
+    from bll.knowledge import sources
 
-    monkeypatch.setattr(ai_form, "_RULES_PATH", tmp_path / "没有这份.md")
-    monkeypatch.setattr(ai_form, "_rules_text", lambda: "")
+    monkeypatch.setattr(sources, "load_shipped", lambda: ([], []))
     _stub(monkeypatch, _payload())
     form = ai_form.fill_doc_form(_content(), "contract")
     assert form.ok
-    assert any("没找到格式规矩文件" in f for f in form.flags)
+    assert any("规则库里没有适用于" in f for f in form.flags)
 
 
 def test_dates_are_rewritten_the_way_the_factory_writes_them(monkeypatch) -> None:
@@ -526,15 +527,14 @@ def test_an_installed_machines_old_formats_wording_still_counts(monkeypatch) -> 
     assert form.values["requirements"].splitlines() == ["1、磨边：精磨四边；"]
 
 
-def test_the_rules_file_still_has_the_sections_the_code_asks_for() -> None:
-    """节名改了 / 删了要当场红——静默少接一段是这条链上最难发现的失败。"""
-    from bll.formats.ai_form import _RULES_PATH, _sections
+def test_the_shipped_rules_cover_every_document_layout() -> None:
+    """哪一种单据都得挑得到规则（原先是「节名改了 / 删了要当场红」）——静默少接一段是这条链上最难发现的失败。"""
+    from bll.knowledge.assemble import Context, assemble
 
-    got = _sections(_RULES_PATH.read_text(encoding="utf-8"))
-    for key in ("common", "contract", "order", "statement"):
-        assert got.get(key), f"config/{_RULES_PATH.name} 里缺「{key}」这一节"
-    assert "prompt_" in _RULES_PATH.name and _RULES_PATH.suffix == ".md", \
-        "提示词文件要叫 prompt_*.md，否则进不了安装包"
+    for key in ("contract", "order", "statement"):
+        got = assemble(Context(feature="format", layout=key))
+        assert any(p.layout == key for p in got.rule_pages), f"随包规则里没有「{key}」自己的规则"
+        assert any(p.layout == "forms" for p in got.rule_pages)
 
 
 def test_one_or_two_pieces_do_not_get_a_separate_detail_sheet(monkeypatch) -> None:

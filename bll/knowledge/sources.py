@@ -34,11 +34,14 @@ SHIPPED_GLOB = "prompt_knowledge_*.md"
 def current_owner_name() -> str:
     """现在登录的是谁（个人页归他）。单机 / 没登录 = 空串 = 只看公司共享的页。"""
     try:
-        from bll.formats.rules_store import current_owner
+        from bll.auth.service import current_identity
 
-        return str(current_owner().username or "")
+        who = current_identity()
     except Exception:  # noqa: BLE001 - 账号模块取不到就当没登录
         return ""
+    if getattr(who, "via", "") == "standalone" or not getattr(who, "authenticated", False):
+        return ""
+    return str(getattr(who, "username", "") or "")
 
 
 def _same_dir(a: Path, b: Path) -> bool:
@@ -113,6 +116,11 @@ def load_db(conn, owner: str, *, cfg: dict | None = None) -> tuple[list[Page], s
         return [], why, "none"
     pages, taken = snapshot.read()
     pages = [p for p in pages if p.owner in ("", owner)]
+    if not taken:
+        # 一份快照都没有：这台电脑还没连上过公司库（启动时连上会刷一份，`startup.warm`）。
+        # 公司库里厂里自己加的规则这一次带不上——**要说出来**，不许静默少一段（2026-09-30）
+        return [], ("这台电脑上还没有公司库里规则与知识的本机副本，这一次只用了随程序发的规则"
+                    "（连上公司库之后会自动补上）。"), "none"
     if not pages:
         return [], "", "none"
     stale_h = float((settings(cfg).get("stale_hours") or 24))

@@ -377,80 +377,8 @@ def _excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:
 # 读图纠错整个删掉（用户「把读图纠错的整个功能删掉」）。记 AI 读图的错处仍走 skill_propose。
 
 # ---------------------------------------------------------------- skill（第 13、14 条）
-
-def _skill_propose(conn: sqlite3.Connection, args: dict, ctx: "ToolContext") -> str:
-    """任何会话都能**提议**一条规矩（pending，过确认卡片）。真正生效要维护会话确认。"""
-    from bll.skills.store import add_entry
-
-    _created, said = add_entry(
-        conn, str(args.get("stage") or "global"), str(args.get("category") or ""),
-        str(args.get("title") or ""), str(args.get("body") or ""),
-        severity=str(args.get("severity") or "hint"), source_ref=ctx.source_ref)
-    return said
-
-
-def _skill_list(conn: sqlite3.Connection, args: dict) -> str:
-    from bll.skills.store import STAGE_ZH, STATUS_ZH, list_entries
-
-    rows = list_entries(conn, stage=str(args.get("stage") or ""),
-                        status=str(args.get("status") or ""),
-                        keyword=str(args.get("keyword") or ""), limit=50)
-    if not rows:
-        return "还没有匹配的规矩。"
-    out = [{"id": r["id"], "stage": STAGE_ZH.get(r["stage"], r["stage"]),
-            "category": r["category"], "title": r["title"], "body": r["body"],
-            "status": STATUS_ZH.get(r["status"], r["status"]),
-            "severity": r["severity"], "seen": r["seen_count"],
-            "source": r["source_ref"]} for r in rows]
-    return _dump({"count": len(out), "entries": out})
-
-
-def _skill_confirm(conn: sqlite3.Connection, args: dict) -> str:
-    from bll.skills.store import confirm_entries
-
-    ids = args.get("ids")
-    if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
-        return "参数缺失：ids（要确认的规矩编号列表，整数）"
-    said = confirm_entries(conn, ids)
-    return said + _regen_note(conn)
-
-
-def _skill_update(conn: sqlite3.Connection, args: dict) -> str:
-    from bll.skills.store import update_entry
-
-    entry_id = args.get("id")
-    if not isinstance(entry_id, int):
-        return "参数缺失：id（要修改的规矩编号，整数）"
-    _changed, said = update_entry(
-        conn, entry_id, title=str(args.get("title") or ""),
-        body=str(args.get("body") or ""), category=str(args.get("category") or ""),
-        severity=str(args.get("severity") or ""), stage=str(args.get("stage") or ""))
-    return said
-
-
-def _skill_delete(conn: sqlite3.Connection, args: dict) -> str:
-    from bll.skills.store import delete_entries
-
-    ids = args.get("ids")
-    if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
-        return "参数缺失：ids（要删除的规矩编号列表，整数）"
-    said = delete_entries(conn, ids)
-    return said + _regen_note(conn)
-
-
-def _regen_note(conn: sqlite3.Connection) -> str:
-    """规矩变了就重新生成 md 册子（库是真值源，文件是产物，改完要跟上）。"""
-    try:
-        from bll.skills.render import generate
-
-        _files, said = generate(conn)
-        return "　" + said
-    except OSError as exc:
-        # 这一句会印在确认卡上：只说结果（铁律 12），异常原文只进日志（铁律 6）
-        import sys
-
-        print(f"[tools] 规矩 md 册子生成失败: {exc!r}", file=sys.stderr, flush=True)
-        return "　（库里已经改了，md 册子没生成出来。）"
+# 2026-09-30 起 skill_* 五个工具读写的是**规则库**（公司知识表里「类型 = 规矩」的页 + 随程序发的那几条），
+# 处理函数在 `bll/ai/kb_tools.py`；原先的 skill_entries 表停用、md 册子不再生成。
 
 
 def _get_check_report(conn: sqlite3.Connection, args: dict) -> str:
@@ -1237,39 +1165,52 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                 ["file_id", "cells"]),
              _excel_set_cells, False),
     ToolSpec("skill_propose",
-             "把一条「AI 的规矩」记成待确认的提议（发现 AI 哪里做错了就用这个记下来）。"
-             "要在维护模式对话里确认之后才会真正约束 AI。写操作，需用户确认",
-             # 阶段 key 以 bll/workflow/stages.STAGE_ORDER 为准（skills.store 只认那五个 + global）。
-             # 原先这里写着「dwg 图纸」——那一步 2026-09-05 就裁了，模型照着填只会被拒（2026-09-24 删）
-             _p({"stage": {"type": "string",
-                           "description": "属于哪一步：intake 接单 / format 格式 / check 核对"
+             "把一条 AI 规则记成待确认的提议（发现 AI 哪里做错了、厂里有新的写法要求，就用这个记下来）。"
+             "确认之后才会真正约束 AI。任何人都能提议。写操作，需用户确认",
+             # 键的词表以 bll/knowledge/model.py 为准（FEATURES / LAYOUTS / STAGES）
+             _p({"title": {"type": "string", "description": "一句话标题（规则之间互相指的时候靠它认）"},
+                 "body": {"type": "string", "description": "规则正文：什么情况下该怎么写 / 怎么做"},
+                 "feature": {"type": "string",
+                             "description": "用在哪：chat 对话 / format 转格式 / check 核对 / scan 识图 / any 都用；"
+                                            "缺省 chat"},
+                 "layout": {"type": "string",
+                            "description": "转格式时用在哪种单据：forms 各种单据 / contract 合同 / order 订单 / "
+                                           "statement 对账单 / detail 明细 / drawing 图纸 / any；缺省 any"},
+                 "stage": {"type": "string",
+                           "description": "对话时属于哪一步：intake 接单 / format 格式 / check 核对"
                                           " / quote 报价 / deliver 交付 / global 全阶段通用"},
-                 "category": {"type": "string", "description": "问题类别（如 读表格/读图/备注）"},
-                 "title": {"type": "string", "description": "一句话标题"},
-                 "body": {"type": "string", "description": "规矩正文：什么情况下该怎么做"},
+                 "customer": {"type": "string", "description": "只对某一家客户：写客户全称，缺省空"},
+                 "match_terms": {"type": "string",
+                                 "description": "命中词，顿号或逗号分开；原文里出现了才带这一条"},
                  "severity": {"type": "string",
-                              "description": "must 铁律 / should 应当 / hint 提示"}},
+                              "description": "must 必守（原文之后再点一次名）/ should 应当 / hint 提示"}},
                 ["title", "body"]),
-             _skill_propose, False, needs_ctx=True),
-    ToolSpec("skill_list", "查看已有的规矩（按阶段/状态/关键词筛）",
-             _p({"stage": {"type": "string"}, "status": {"type": "string",
-                 "description": "pending 待确认 / confirmed 已确认，空=全部"},
+             _kb_tools.skill_propose, False, needs_ctx=True),
+    ToolSpec("skill_list", "查看规则库里的规则（随程序发的与公司库里的都在；按适用 / 阶段 / 状态 / 关键词筛）",
+             _p({"feature": {"type": "string", "description": "chat / format / check / scan，空=全部"},
+                 "stage": {"type": "string"},
+                 "status": {"type": "string",
+                            "description": "pending 待确认 / confirmed 已确认 / hidden 已关掉，空=全部"},
                  "keyword": {"type": "string"}}),
-             _skill_list, True),
+             _kb_tools.skill_list, True),
     ToolSpec("skill_confirm",
-             "把规矩标记为已确认（开始约束 AI）。只有维护模式对话可用。写操作，需用户确认",
+             "把规则标记为已确认（开始约束 AI）。只有维护模式对话可用。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
-             _skill_confirm, False, requires_mode="maintenance", requires_cap="kb.review"),
+             _kb_tools.skill_confirm, False, requires_mode="maintenance", requires_cap="kb.review"),
     ToolSpec("skill_update",
-             "修改一条规矩（改完退回待确认）。只有维护模式对话可用。写操作，需用户确认",
-             _p({"id": {"type": "integer"}, "title": {"type": "string"},
-                 "body": {"type": "string"}, "category": {"type": "string"},
-                 "severity": {"type": "string"}, "stage": {"type": "string"}}, ["id"]),
-             _skill_update, False, requires_mode="maintenance", requires_cap="rules.edit"),
+             "修改一条规则（只改给到的字段，改完退回待确认）。随程序发的规则会另存一条盖住它。"
+             "只有维护模式对话可用。写操作，需用户确认",
+             _p({"id": {"type": "string",
+                        "description": "skill_list 里 id 那一格：公司库里的是数字，随程序发的是 shipped:… 那一串"},
+                 "title": {"type": "string"}, "body": {"type": "string"},
+                 "feature": {"type": "string"}, "layout": {"type": "string"},
+                 "stage": {"type": "string"}, "customer": {"type": "string"},
+                 "match_terms": {"type": "string"}, "severity": {"type": "string"}}, ["id"]),
+             _kb_tools.skill_update, False, requires_mode="maintenance", requires_cap="rules.edit"),
     ToolSpec("skill_delete",
-             "删除规矩。只有维护模式对话可用。写操作，需用户确认",
+             "删除公司库里的规则（随程序发的删不了）。只有维护模式对话可用。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
-             _skill_delete, False, requires_mode="maintenance", requires_cap="rules.edit"),
+             _kb_tools.skill_delete, False, requires_mode="maintenance", requires_cap="rules.edit"),
     ToolSpec("run_check",
              "重新跑一遍信息核对（拿库里的合同、料单、任务单互相对）。"
              "用户说「重新核对一下」「再对一遍」时用这个；只是想看上次结果就用"
@@ -1336,6 +1277,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("kb_page_propose",
              "提议一页公司共享的知识（存成待确认，确认之前不发给 AI）。任何人都能提议。写操作，需用户确认",
              _p({"title": {"type": "string"}, "body": {"type": "string"},
+                 "kind": {"type": "string",
+                          "description": "profile 客户档案 / case 案例 / doc 制度文档（缺省）；规则请用 skill_propose"},
                  "feature": {"type": "string",
                              "description": "适用哪个功能：any 都适用 / chat 对话 / format 转格式 / check 核对 / scan 识图"},
                  "match_terms": {"type": "string", "description": "命中词，顿号或逗号分开；原文里出现才带上这一页"}},

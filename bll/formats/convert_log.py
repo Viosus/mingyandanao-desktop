@@ -70,13 +70,14 @@ def _empty_keys(obj: dict) -> list[str]:
 
 
 def record(*, layout_key: str, model: str, prompt_chars: int, source_chars: int,
-           reply_chars: int, obj: dict | None, sections: list[str],
+           reply_chars: int, obj: dict | None, rules: list[str],
            verify=None, note: str = "", pages: list[str] | None = None,
            omitted: list[str] | None = None) -> Path | None:
     """记一条。返回写到哪儿；没记成返回 None（**绝不抛**）。
 
+    `rules`：这一次带了哪几条规则（规则的 id，2026-09-30 起规则一条一条挑，不再按节）。
     `pages` / `omitted`：这一次带了哪几页公司知识、为省篇幅略去了哪几页（2026-09-26 知识层）。
-    传了才记（老调用方不传，回执一个字不变）。
+    传了才记。
     """
     try:
         path = log_path()
@@ -92,7 +93,7 @@ def record(*, layout_key: str, model: str, prompt_chars: int, source_chars: int,
             "提示词字数": int(prompt_chars),
             "原文字数": int(source_chars),
             "交回字数": int(reply_chars),
-            "带了哪几节规矩": list(sections),
+            "带了哪几条规则": list(rules),
             "逐片行数": len(items),
             "回空的字段": _empty_keys(obj or {}),
         }

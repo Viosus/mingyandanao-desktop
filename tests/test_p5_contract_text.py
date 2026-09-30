@@ -107,7 +107,7 @@ def test_focus_dict_points_at_the_knowledge_base() -> None:
 
 def test_other_tool_texts_drop_dwg_and_retired_page_names() -> None:
     from bll.ai.tools import _ACTION_PAGES, TOOLS
-    from bll.skills.store import VALID_STAGES
+    from bll.knowledge.model import STAGES as VALID_STAGES
 
     kb_page = TOOLS["kb_add"].parameters["properties"]["page"]["description"]
     assert not _mentions(kb_page, "dwg")
@@ -115,7 +115,7 @@ def test_other_tool_texts_drop_dwg_and_retired_page_names() -> None:
 
     stage = TOOLS["skill_propose"].parameters["properties"]["stage"]["description"]
     listed = re.findall(r"\b([a-z]+) ", stage)
-    assert listed and set(listed) <= set(VALID_STAGES), f"写着 store 不认的阶段：{listed}"
+    assert listed and set(listed) <= set(VALID_STAGES), f"写着规则库不认的阶段：{listed}"
 
     offenders = [f"{name}：{word}" for name, spec in TOOLS.items()
                  for word in _RETIRED if word in _all_descriptions(spec)]
@@ -136,17 +136,6 @@ def test_prompt_glosses_use_the_new_names_and_rule_one_stays() -> None:
     assert rule_one in text
     assert text.index(rule_one) < text.index("二、**工具没返回的内容 = 不存在的内容。**")
     assert "宁可多调一次工具，也不许编一个字。" in text
-
-
-# ================================================================ 3. 生成的规矩文件头
-
-def test_skill_md_header_points_at_the_knowledge_base_without_an_arrow() -> None:
-    from bll.skills.render import _HEADER_NOTICE
-    from tests.test_plain_text_ui import _pictograph_in
-
-    assert "「知识库」" in _HEADER_NOTICE and "AI 规矩" in _HEADER_NOTICE
-    assert "词典与话术库" not in _HEADER_NOTICE
-    assert not _pictograph_in(_HEADER_NOTICE)
 
 
 # ================================================================ 4. 交付页

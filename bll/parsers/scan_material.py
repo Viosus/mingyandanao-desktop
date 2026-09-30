@@ -45,7 +45,8 @@ def _prompt(conn: sqlite3.Connection | None) -> str:
         "3. 「总计/合计」行照抄，并把 is_total 设为 true；",
         "4. 绝对不许编造编号、尺寸或数量。",
     ]
-    # 公司知识层（2026-09-26）：识图那一族的页。有连接读库、没连接读本机快照；读不到就不接
+    # 规则与公司知识（2026-09-26 知识层，2026-09-30 规则并进来）：识图那一族的规则与页。
+    # 有连接读库、没连接读本机快照；读不到就不接
     try:
         from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
 

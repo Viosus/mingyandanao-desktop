@@ -5,11 +5,12 @@
 
 三件事，这个模块管后两件：
 
-1. **专门的规则区**：`config/prompt_doc_format.md` 多一节 `## drawing`（图纸规矩），
-   与 common / contract 那几节一样在规则窗里按条改。取它的函数在 `ai_form.drawing_rules`。
+1. **专门的规则区**：AI 规则里「版式：图纸」的那一族（随程序发的几条在
+   `config/prompt_knowledge_rules.md`，厂里在知识库「AI 规矩」里加改）。2026-09-30 之前它是
+   `prompt_doc_format.md` 的 `## drawing` 一节，随「个人转换规则」一起并进了规则库。
 2. **只要是 CAD 格式的都走图纸规则**：原文来自 DWG / DXF 的转换（填单据 `ai_form.fill_doc_form`、
-   不指定版式 `ai_convert.to_document`）一律把那一节接进提示词——不管人选的是合同、订单还是
-   「整理成 Excel」。
+   不指定版式 `ai_convert.to_document`）一律带上图纸那一族规则（`assemble` 的 `drawing=True`）——
+   不管人选的是合同、订单还是「整理成 Excel」。
 3. **图纸和别的文件一起转时，图纸额外过一层**（`prepare_mixed`）：先只拿图纸那几份、只带图纸规矩
    问一次模型，整理成一份「图纸信息」（`DrawingBrief`：逐片 / 加工要求 / 项目 / 要注意的）；
    再把这份信息**替掉**图纸的散文字，和料单、合同那几份一起进第二层。
@@ -137,13 +138,14 @@ _BRIEF_TEMPLATE = (
 
 
 def drawing_prompt(text: str, files: list[str], rules: str, knowledge: str = "") -> str:
-    """第一层的问法：只有图纸、只带图纸规矩（`knowledge` 是公司知识层挑出来的图纸相关页，可空）。"""
+    """第一层的问法：只有图纸、只带图纸规则（`rules` 是规则库里挑中的图纸那一族规则，
+    `knowledge` 是公司知识层挑出来的图纸相关页，都可空）。"""
     where = "、".join(files) if files else "图纸"
     return (
         f"下面是从 CAD 图纸（{where}）里读出来的全部内容：开头是程序整理的玻璃清单与每张小图，"
         "后面是图上散着的文字。请只按图纸来，把它整理成一份「图纸信息」。\n"
         + _BRIEF_TEMPLATE
-        + (("\n【图纸规矩（转换规则里的 drawing 一节）】\n" + rules + "\n") if rules.strip() else "")
+        + (("\n" + rules.strip() + "\n") if rules.strip() else "")
         + (("\n" + knowledge.strip() + "\n") if knowledge.strip() else "")
         + "\n【原文开始】\n" + text + "\n【原文结束】"
     )
@@ -216,26 +218,23 @@ def _strs(value) -> list[str]:
 def brief_drawings(parts: list[Content], *, cfg: dict | None = None,
                    progress: Callable[[int], None] | None = None,
                    should_stop=None) -> DrawingBrief:
-    """让模型只看图纸、只按图纸规矩整理一份「图纸信息」。永不抛。"""
-    from bll.formats.ai_form import drawing_rules
-
+    """让模型只看图纸、只按图纸规则整理一份「图纸信息」。永不抛。"""
     out = DrawingBrief(files=[Path(p.path).name for p in parts if p.path])
     text = _merged_text(parts)
     if not text.strip():
         out.note = "图纸上没读出文字。"
         return out
-    rules, why = drawing_rules()
-    if why:
-        out.flags.append(why)
-    # 公司知识层（2026-09-26）：图纸那一族的页与「都适用」的页
+    # 规则与公司知识（2026-09-26 知识层，2026-09-30 规则并进来）：图纸那一族与「都适用」的规则和页
     from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
 
     knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout="drawing",
                                                       drawing=True, text_probe=text))
+    if not knowledge.rules:
+        out.flags.append("规则库里没有图纸那一族的规则，这一次图纸只按程序里的通用规矩整理")
     if knowledge.note:
         out.flags.append(knowledge.note)
-    obj, err = _ask(drawing_prompt(text, out.files, rules, knowledge.text), cfg=cfg,
-                    progress=progress, should_stop=should_stop)
+    obj, err = _ask(drawing_prompt(text, out.files, knowledge.rules_text, knowledge.knowledge_text),
+                    cfg=cfg, progress=progress, should_stop=should_stop)
     if err:
         out.note = err
         return out

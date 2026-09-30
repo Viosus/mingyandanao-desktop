@@ -78,11 +78,6 @@ SITES: tuple[Site, ...] = (
          "QSS 里用了没定义的颜色令牌时抛的 KeyError：开发机上一建窗口就当场抛，写样式的人看的，"
          "发不到用户手里（令牌名册由 tests/test_theme_tokens.py 锁着）"),
 
-    # ------------------------------------------------------------ 记号表本身
-    Site("tail-marker", "ui/widgets/rules_dialog.py", "_GUIDE_MARKS",
-         "过滤用的记号表：bll/formats/rules_store 回来的话里带这几个记号的那一截整截丢掉"
-         "（_facts_only，test_rules_per_user 钉着），表里的字本身从不上屏"),
-
     # ------------------------------------------------------------ bll：不上屏 / 说给模型听的
     Site("tail-marker", "bll/ai/chat_service.py", "ChatService._exec_tool",
          "工具出错时回给模型的那句（「请重试并给出正确的参数」「请换个方式或稍后再试」是叫模型换个调法，"
@@ -136,9 +131,6 @@ DATA_LABELS.update(_names(
     "missingInfoQuestion missingInfoMore missingInfoFlags missingInfoField",
     "缺漏确认窗：问题本身、模板上那一格的原话（取自模板）、模型没对上的地方（结果）"))
 DATA_LABELS.update(_names(
-    "rulesWhere rulesNote",
-    "转换规则窗：规则文件在哪 / 归谁（数据），存没存上（结果）"))
-DATA_LABELS.update(_names(
     "checkSummary checkFilterState checkAiTitle checkAiText checkDropState checkDropRowName "
     "checkDropRowNote checkDropTitle",
     "核对页：核对报告与小结、AI 核对的原话、框里每份文件读出了什么（数据）"))
@@ -180,7 +172,7 @@ DATA_LABELS.update(_names(
     "visitCardBarTitle visitAttachName",
     "会话记录：列表卡片与详情里的纪要、复盘、转写、待办（数据）与进度 / 失败原因（结果）"))
 DATA_LABELS.update(_names(
-    "kbHint kbEditing dictSlots dictRemarksHint dictSkillBody dictSkillsHint dictPagesHint "
+    "kbHint kbEditing dictSlots dictRemarksHint dictRulesHint dictRuleEditing dictPagesHint "
     "dictPageEditing dictNormalizeHint",
     "知识库各页：正在编辑哪一条、规矩正文（数据），各 *Hint 是做完一下的结果"))
 DATA_LABELS.update(_names(

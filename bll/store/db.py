@@ -448,6 +448,9 @@ CREATE TABLE IF NOT EXISTS {name} (
 # ── v0.3 新表 ──
 
 # AI 要遵守的规矩（用户反馈第 13、14 条）。
+# **2026-09-30 起停用**：AI 规则并进公司知识表（「类型 = 规矩」的页，`bll/knowledge/`），
+# 这张表不再有代码读写。表留着——共库上不能 DROP，也留着 0.10.0 之前那几台机器照旧用；
+# 锦绣前程共库上它停用那天是 0 行。
 # **状态机与 remark_templates 完全同构**（status/seen_count/source_ref 三件套），
 # 那套「AI 提议 pending → 人工确认 confirmed」的闭环已经跑通两轮，直接照搬。
 #
@@ -527,6 +530,8 @@ CREATE TABLE IF NOT EXISTS {name} (
 # 所以只是本地保存规则不可取」）。一行 = 一个人的一份提示词；`owner` 是登录账号，
 # 单机模式下是空串（那台机器上只有一个「人」）。正文整份存，不拆条目——拆了之后
 # 「同一条规矩在两台机器上被改成两样」要合并，而这是一份给模型看的文字，没有可合并的语义。
+# **2026-09-30 起只读**：「个人转换规则」撤掉（用户：「个人转换规则是完全弃用的，这个东西不应该独立于
+# ai 规则存在」），只在升级那一次由 `bll/knowledge/migrate_rules.py` 读一遍、把改过的条目交成 AI 规则的提议。
 _DOC_RULES_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -601,7 +606,8 @@ CREATE TABLE IF NOT EXISTS {name} (
 #: **没有建表权**——把新表加进 `_TABLES`，所有客户端在管理员执行那条 DDL 之前**直接连不上库**
 #: （同 CLAUDE.md 记的「往 `_ADDED_COLUMNS` 加列」那个坑，代价是一样的）。
 #: 所以：SQLite 上照建（`ensure_schema`）、DDL 照进 `--print-ddl` 给管理员，
-#: 但**核对时不要求它在**。用它的那条路自己兜住「表还没建」并如实说（`bll/formats/rules_store`）。
+#: 但**核对时不要求它在**。用它的那条路自己兜住「表还没建」并如实说（`bll/knowledge/store`、
+#: `bll/knowledge/migrate_rules` 读 doc_rules 时表不在就当没有）。
 #: 一句话：**没有这张表只是少一个功能，不能变成「谁都连不上库」。**
 _OPTIONAL_TABLES: dict[str, str] = {
     "doc_rules": _DOC_RULES_TABLE_SQL,

@@ -392,13 +392,11 @@ def test_every_button_under_the_main_window_and_the_dialogs_is_wired_by_itself(t
     from ui.widgets.pdf_rotate_dialog import PdfRotateDialog
     from ui.widgets.prompt_box import AttachmentChip
     from ui.widgets.quick_switcher import QuickSwitcher
-    from ui.widgets.rules_dialog import RulesDialog
 
     win = MainWindow()
     roots = [
         ("MainWindow", win),
         ("QuickSwitcher", QuickSwitcher(pages=[], run_search=False)),
-        ("RulesDialog", RulesDialog()),
         ("PdfRotateDialog", PdfRotateDialog(tmp_path / "没有这一份.pdf")),
         ("ImageViewer", ImageViewer()),
         ("ContentHeader", ContentHeader()),

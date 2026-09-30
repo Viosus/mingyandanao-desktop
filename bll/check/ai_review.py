@@ -357,8 +357,8 @@ def _prompt() -> str:
 
 
 def _knowledge_block(views: list[FileView]) -> tuple[str, str]:
-    """公司知识层（2026-09-26）：按框里认出的单据种类与原文里出现的客户词挑页。
-    返回 (接进 system 的那一段, 要说给人听的一句)。这条路没有数据库连接，读的是本机快照。"""
+    """规则与公司知识（2026-09-26 知识层，2026-09-30 规则并进来）：按框里认出的单据种类与原文里
+    出现的客户词挑。返回 (接进 system 的那一段, 要说给人听的一句)。这条路没有数据库连接，读的是本机快照。"""
     try:
         from bll.knowledge.assemble import Context, assemble
         from bll.knowledge.knowledge_log import record
@@ -367,7 +367,7 @@ def _knowledge_block(views: list[FileView]) -> tuple[str, str]:
         probe = "\n".join(v.all_text() for v in views)
         got = assemble(Context(feature="check", doc_kinds=kinds, text_probe=probe))
         record(feature="check", included=got.included, omitted=got.omitted, chars=got.chars,
-               budget=got.budget, note=got.note, probe_hits=got.probe_hits)
+               budget=got.budget, rules=got.rules, note=got.note, probe_hits=got.probe_hits)
         return got.text, got.note
     except Exception as exc:    # noqa: BLE001 - 知识层出错不该拦住核对
         print(f"[ai_check] 公司知识没接上: {exc!r}", file=sys.stderr, flush=True)

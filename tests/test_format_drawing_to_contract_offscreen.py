@@ -123,7 +123,7 @@ def test_the_model_is_told_which_lines_are_the_piece_list(tmp_path, monkeypatch)
         return {"items": [], "texts": []}, ""
 
     monkeypatch.setattr(ai_form, "_ask", fake_ask)
-    monkeypatch.setattr(ai_form, "_rules_text", lambda: "")
+    monkeypatch.setattr("bll.knowledge.sources.load_shipped", lambda: ([], []))
     c = read_content(_numbering_dxf(tmp_path / "编号图.dxf"))
     ai_form.fill_doc_form(c, "contract")
     assert "来自 **CAD 图纸**" in seen["prompt"]
@@ -146,7 +146,7 @@ def test_a_pickup_tick_the_model_invents_for_a_drawing_is_dropped(tmp_path, monk
                 "texts": []}, ""
 
     monkeypatch.setattr(ai_form, "_ask", fake_ask)
-    monkeypatch.setattr(ai_form, "_rules_text", lambda: "")
+    monkeypatch.setattr("bll.knowledge.sources.load_shipped", lambda: ([], []))
     form = ai_form.fill_doc_form(read_content(_numbering_dxf(tmp_path / "编号图.dxf")), "contract")
     assert form.ok, form.note
     assert not form.values.get("delivery_mode")

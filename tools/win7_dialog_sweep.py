@@ -359,9 +359,8 @@ def main() -> int:
 
             cases.append(("格式页 PDF 方向确认窗", _pdf_rotate_dialog))
 
-    if fmt is not None and hasattr(fmt, "_open_rules"):
-        # 「转换规则」编辑窗（2026-09-18 加）。同样是 QDialog，这一关真 exec 得到。
-        cases.append(("格式页 转换规则", lambda: fmt._open_rules()))          # noqa: SLF001
+    # 「转换规则」编辑窗（2026-09-18 加）2026-09-30 撤掉了：转换规则并进 AI 规则库，那颗键改成跳到
+    # 知识库「AI 规矩」页签，不再弹窗，这一关少一个模态入口。
 
     # 整理页「逐格核对识别结果」（2026-09-25 P9 补登记，doc 21 §4.3 说它是**风险最高的遗漏**）：
     # 识别件转换前挡着的那一扇，铁律 1/2/3 的人工防线。裸 QDialog，真 exec 得到；静态假数据，

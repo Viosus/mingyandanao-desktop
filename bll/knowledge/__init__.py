@@ -9,9 +9,13 @@
 这一包只管**新的那一层**：随包发的 `config/prompt_knowledge_*.md`（开发者写）+ 公司库表
 `knowledge_pages`（内勤在「知识库 · 公司知识」里改）+ 本机数据盘 `<data_root>/config/` 下的同类文件
 （来源 `local`，只在这台机器上；公司库那张表没建时，某一家厂自己的内容先放这儿）。
-**随包发的只放每家厂都适用的东西**（2026-09-28 用户：软件不只给一家厂用）。既有的两个注入点——转换规矩
-`prompt_doc_format.md`、对话的 `skill_entries`——**不经过这里**，
-它们各自的渲染逐字不变、一条不裁；这里只在旁边多接一段，并把两边一起记进回执。
+**随包发的只放每家厂都适用的东西**（2026-09-28 用户：软件不只给一家厂用）。
+
+**AI 规则也在这一层**（2026-09-30 用户：「我本意是想把 ai 规则做进 RAG 里面，这样就可以避免 ai 规则
+没读全的问题」「个人转换规则……不应该独立于 ai 规则存在」）：原先不经过这里的两个注入点——转换规矩
+`prompt_doc_format.md`（每人一份）与对话的 `skill_entries`——并进来了，「类型 = 规矩」的页就是规则，
+同一套键挑，**一条不裁**；随包的转换规则在 `config/prompt_knowledge_rules.md`，各人旧的那一份升级时
+由 `migrate_rules.py` 交成待确认的提议。
 （原先还有第三个：识图的 `read_hints`，2026-09-28 随读图纠错整个删掉，识图提示词里
 那一段没了，厂里单据的私有约定改在这一层的 feature=scan 页里写。）
 
@@ -24,6 +28,8 @@
 - `store.py`      `knowledge_pages` 表的唯一写入口
 - `assemble.py`   唯一装配函数：按键挑、按优先级排、按预算裁、逐页记账
 - `lint.py`       保存时的提醒（只提醒不拦）
+- `migrate_rules.py` / `legacy_rule_hashes.py`  各人旧的转换规则迁进规则库（出厂原样的不交）
+- `startup.py`    启动时在后台：迁一次旧规则、刷一次本机快照
 - `knowledge_log.py`  `<data_root>/知识引用记录.log`
 - `config.py`     `config/knowledge.yaml` 的读取与代码层缺省
 

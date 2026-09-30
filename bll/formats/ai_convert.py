@@ -430,17 +430,10 @@ def to_document(content: Content, *, cfg: dict | None = None,
             # 2026-09-22 用户「提取文字这个功能也要过模型……信息的对应是需要自动切割和语义理解的」：
             # 图上的文字是散着的标注，得告诉模型开头那两段是程序整理的骨架、散文字要按语义归位
             hint += _DRAWING_HINT
-            # 只要原文来自 CAD 图纸，规矩文件里 `## drawing` 那一节也接上（2026-09-23）
-            from bll.formats.ai_form import drawing_rules
-
-            rules, why = drawing_rules()
-            if rules:
-                hint += "\n【图纸规矩（转换规则里的 drawing 一节）】\n" + rules + "\n"
-            if why:
-                out.flags.append(why)
         if mixed:
             hint += _MIXED_HINT
-        # 公司知识层（2026-09-26）：整理成文没有版式，只带「都适用」的页（图纸来的再带图纸那一族）
+        # 规则与公司知识（2026-09-26 知识层，2026-09-30 规则并进来）：整理成文没有版式，只带「都适用」的
+        # 规则与页；原文来自 CAD 图纸时图纸那一族规则也带（2026-09-23「只要是 CAD 格式的都要走图纸规则」）
         from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
 
         knowledge = _assemble_knowledge(_KnowledgeContext(

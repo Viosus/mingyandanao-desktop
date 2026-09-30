@@ -124,21 +124,26 @@ def test_the_ai_confirm_tool_goes_through_the_library(conn, as_user):
 
 # ---------------------------------------------------------------- AI 规矩
 
-def test_skill_entries_gates(conn, as_user):
-    from bll.skills import store
+def test_ai_rule_gates(conn, as_user):
+    """AI 规则（2026-09-30 起是公司知识表里「类型 = 规矩」的页）：改 / 删要「维护 AI 规则」，确认要「审核确认」。"""
+    from bll.knowledge import store
+    from bll.knowledge.model import Page
 
     as_user(_who())
-    ok, said = store.add_entry(conn, "global", "", "标题", "正文", status="confirmed")
+    ok, said = store.add_page(conn, Page(slug="r", title="标题", body="正文", kind="rule",
+                                         status="confirmed"))
     assert ok and "待确认的提议" in said, "直接存成已确认要审核权限，没有就降级"
-    sid = conn.execute("SELECT id, status FROM skill_entries").fetchone()
-    assert sid[1] == "pending"
-    assert store.update_entry(conn, sid[0], title="新标题")[0] is False
-    assert "没有「维护 AI 规则」权限" in store.delete_entries(conn, [sid[0]])
-    assert "没有「审核确认」权限" in store.confirm_entries(conn, [sid[0]])
+    rid, status = conn.execute("SELECT id, status FROM knowledge_pages").fetchone()
+    assert status == "pending"
+    changed = Page(slug="r", title="新标题", body="正文", kind="rule")
+    assert store.update_page(conn, rid, changed)[0] is False
+    assert "没有「维护 AI 规则」权限" in store.delete_pages(conn, [rid])
+    assert "没有「审核确认」权限" in store.set_status(conn, [rid], "confirmed")
+    as_user(_who("kb.edit"))
+    assert store.update_page(conn, rid, changed)[0] is False, "维护知识库管不了规则"
     as_user(_who("rules.edit", "kb.review"))
-    assert store.update_entry(conn, sid[0], title="新标题")[0] is True
-    assert store.confirm_entries(conn, [sid[0]]).startswith("已确认")
-    assert store.delete_entries(conn, [sid[0]]).startswith("已删除")
+    assert store.update_page(conn, rid, changed)[0] is True
+    assert store.set_status(conn, [rid], "confirmed").startswith("已确认")
 
 
 # ---------------------------------------------------------------- 公司知识

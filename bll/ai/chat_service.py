@@ -150,9 +150,9 @@ def _base_prompt() -> tuple[str, bool]:
 def build_system_prompt(conn, stage: str, mode: str) -> tuple[str, bool]:
     """拼一轮对话的 system 消息。返回 (提示词, 是否用了内置兜底)。
 
-    结构：基础提示词 + 硬规矩（无条件） + 按阶段拼上已确认的 skill 条目 + 公司知识页。
-    普通会话拼 global + 当前阶段；维护模式会话拼**全部阶段**（改规矩要看全册），
-    并在末尾告诉模型它有维护权限。只有 confirmed 的条目进来（skills 口径 2）。
+    结构：基础提示词 + 硬规矩（无条件，程序里的护栏） + 规则库里挑中的对话规则 + 公司知识页。
+    普通会话挑 global + 当前阶段；维护模式会话挑**全部阶段**（改规矩要看全册），
+    并在末尾告诉模型它有维护权限。只有已确认的规则进来。
     二元组签名不动（既有调用与用例都按它写着）；要拿知识层的记账用 `build_system_prompt_ex`。
     """
     prompt, fell_back, _knowledge = build_system_prompt_ex(conn, stage, mode)
@@ -162,27 +162,13 @@ def build_system_prompt(conn, stage: str, mode: str) -> tuple[str, bool]:
 def build_system_prompt_ex(conn, stage: str, mode: str, *, user_text: str = ""):
     """同 `build_system_prompt`，多返回公司知识层的装配结果（2026-09-26）。
 
-    返回 (提示词, 是否用了内置兜底, Assembled | None)。知识页接在 skill 段之后、维护模式那句之前；
+    返回 (提示词, 是否用了内置兜底, Assembled | None)。规则与知识页接在硬规矩之后、维护模式那句之前
+    （2026-09-30 起规则也从规则库挑——原先的 skill_entries 那一段并进来了，用户「把 ai 规则做进 RAG」）；
     `user_text` 是用户这一句——页上写的「命中词」（客户简称这类）在里面找，找到了才带那一页。
-    知识层出任何错都不拦对话（返回 None），既有的段一字不变。
+    知识层出任何错都不拦对话（返回 None），硬规矩一字不变。
     """
     base, fell_back = _base_prompt()
     parts = [base, _HARD_RULES]
-
-    try:
-        from bll.skills.store import STAGE_ZH, confirmed_for_prompt
-
-        entries = confirmed_for_prompt(conn, "all" if mode == "maintenance" else stage)
-    except Exception:  # noqa: BLE001 - skill 拼不上不该拦住对话本身
-        entries = []
-    if entries:
-        lines = ["", "【本厂的规矩 · 由人工确认过的 skill 生成，必须遵守】"]
-        for e in entries:
-            where = STAGE_ZH.get(str(e.get("stage")), str(e.get("stage")))
-            cat = str(e.get("category") or "").strip()
-            head = f"[{where}]" + (f"[{cat}]" if cat else "")
-            lines.append(f"{head} {e.get('title')}：{e.get('body')}")
-        parts.append("\n".join(lines))
     knowledge = None
     try:
         from bll.knowledge.assemble import Context, assemble
@@ -195,8 +181,8 @@ def build_system_prompt_ex(conn, stage: str, mode: str, *, user_text: str = ""):
         print(f"[knowledge] 对话这一轮没接上公司知识: {exc!r}", file=sys.stderr, flush=True)
         knowledge = None
     if mode == "maintenance":
-        parts.append("\n【本会话是维护模式】你可以用 skill_confirm / skill_update /"
-                     " skill_delete 管理上面这些规矩（写操作仍要用户确认）。")
+        parts.append("\n【本会话是维护模式】你可以用 skill_list 看规则库里的全部规则，用 skill_confirm /"
+                     " skill_update / skill_delete 管理它们（写操作仍要用户确认）。")
     return "".join(parts), fell_back, knowledge
 
 
@@ -378,8 +364,9 @@ class ChatService:
         if knowledge is not None:
             # 公司知识层的记账（2026-09-26）：带了哪几页进 stderr 与回执；**裁了页才打提示**
             # ——「表还没建」那类说明每轮都弹会把人烦走，它进日志与知识库页顶上那一行
-            if knowledge.included or knowledge.omitted:
-                print(f"[knowledge] 对话带了 {len(knowledge.included)} 页公司知识"
+            if knowledge.included or knowledge.omitted or knowledge.rules:
+                print(f"[knowledge] 对话带了 {len(knowledge.rules)} 条规则"
+                      f"（{knowledge.rules_chars} 字）、{len(knowledge.included)} 页公司知识"
                       f"（{knowledge.chars} 字）：{knowledge.included}"
                       + (f"；略去 {knowledge.omitted}" if knowledge.omitted else ""),
                       file=sys.stderr, flush=True)
@@ -390,8 +377,8 @@ class ChatService:
 
                 record_knowledge(feature="chat", included=knowledge.included,
                                  omitted=knowledge.omitted, chars=knowledge.chars,
-                                 budget=knowledge.budget, note=knowledge.note,
-                                 probe_hits=knowledge.probe_hits)
+                                 budget=knowledge.budget, rules=knowledge.rules,
+                                 note=knowledge.note, probe_hits=knowledge.probe_hits)
             except Exception:  # noqa: BLE001 - 记账绝不能拦住对话
                 pass
 

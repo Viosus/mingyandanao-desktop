@@ -13,12 +13,15 @@
 
 2026-09-26 加第四个页签「公司知识」（key `pages`）：公司知识层（`bll/knowledge/`）的页在这里维护，
 AI 在对话 / 转格式 / 核对 / 识图里按键取用。前三个页签的 key 与名字照旧。
+
+2026-09-30「AI 规矩」（key `skills`）换了底子：AI 规则并进规则库（公司知识表里「类型 = 规矩」的页，
+格式页原先那份「个人转换规则」也在这里），两个页签是同一个编辑器
+（`activity/knowledge_pages_panel.PagesPanel`）的两个实例，只差列哪一类。
 """
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from PySide6.QtWidgets import (
     QComboBox,
@@ -26,7 +29,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPlainTextEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -37,44 +39,13 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from activity.knowledge_header import KnowledgeHeader
+from activity.knowledge_pages_panel import _NO_PAGES, _NO_RULES, PagesPanel  # noqa: F401 - 测试按老名字取
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.line_icons import IconButton
 from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import bare_placeholder
 
 _STATUS_ZH = {"seed": "种子", "pending": "待确认", "confirmed": "已确认"}
-
-#: 列表一条都没有、也没带任何筛选条件时底下那一行写的事实（空着只说事实，2026-09-28 铁律 12）。
-#: 带了关键词 / 状态时这两句不成立（筛掉了不等于没有），改说「没有匹配…」（`_pages_empty_fact`）
-_NO_PAGES = "没有公司知识页。"
-_NO_SKILLS = "没有规矩。"
-
-
-def _pages_empty_fact(keyword: str, status_zh: str) -> str:
-    """「公司知识」列表空着时那一句事实：没带筛选才说「没有公司知识页」，带了就照筛选条件说。"""
-    if keyword and status_zh:
-        return f"没有匹配「{keyword}」、{status_zh}的页。"
-    if keyword:
-        return f"没有匹配「{keyword}」的页。"
-    if status_zh:
-        return f"没有{status_zh}的页。"
-    return _NO_PAGES
-
-
-def _say_state(hint, text: str, last: str) -> str:
-    """把列表刷新得出的那一句状态（空着的事实 / 开库失败 / 读页出的问题）写到 `hint` 上，返回这回写的字。
-
-    这一句只在它还成立时挂着：这回没什么要说、而那一行上还是上一回刷新写的那句，就清掉——
-    否则加了一条、或把筛选条件清掉之后，表里明明有行，底下还写着「没有…」（2026-09-28 复核，
-    同报价页 `_NO_ORDERS` 那条）。那一行上是别的字（动作的结果）时不碰它。
-    """
-    if text:
-        hint.setText(text)
-        return text
-    if last and hint.text() == last:
-        hint.setText("")
-    return ""
-
 
 def _library_processes() -> list[str]:
     """工序名册（配置驱动，改 config/remark_slots.yaml 即生效）。
@@ -94,34 +65,6 @@ def _library_processes() -> list[str]:
             "粘副框", "U槽", "膜系", "标签", "包装", "注"]
 
 
-#: 文件里的页按来源怎么称呼（与表里「来源」那一列同一份叫法：随程序发 / 本机文件）
-_FILE_SOURCE_SAID = {"shipped": "随程序发的", "local": "本机文件里的"}
-
-
-def _file_pages_said(pages) -> str:
-    """几页**文件里的页**按来源数一数：「随程序发的 2 页、本机文件里的 1 页」。
-
-    文件里的页有两种（2026-09-28 起分两档）：随程序发的（安装目录里）与本机文件（数据盘 config 下，
-    只在这一台机器上）。两种都**在应用里删不了、只能关掉**，所以「删不了 / 本来就在生效」这类结果
-    要对两种都成立，并照实说是哪一种（表里「来源」那一列写什么，这里就说什么）。
-    认 `Page`，也认右键菜单交来的行 dict（带 "source"）。
-    """
-    from bll.knowledge.model import SOURCE_ZH
-
-    counts: dict[str, int] = {}
-    for p in pages:
-        src = p.get("source") if isinstance(p, dict) else getattr(p, "source", "")
-        src = str(src or "")
-        counts[src] = counts.get(src, 0) + 1
-    order = [s for s in _FILE_SOURCE_SAID if s in counts] + \
-            [s for s in counts if s not in _FILE_SOURCE_SAID]
-    parts = []
-    for src in order:
-        head = _FILE_SOURCE_SAID.get(src) or (f"{SOURCE_ZH.get(src, src)}的" if src else "文件里的")
-        parts.append(f"{head} {counts[src]} 页")
-    return "、".join(parts)
-
-
 class DictActivity(PageActivity):
     page_key = "dict"
     theme_key = "order"
@@ -135,9 +78,6 @@ class DictActivity(PageActivity):
     def _build(self) -> None:
         #: 最近一次开库失败的原因（空串 = 上次开成了）。apply_params 回给 AI 的那句话据此说实话
         self._db_why = ""
-        #: 「公司知识」「AI 规矩」两个列表上一回刷新时写在底下那一行的状态（`_say_state`）
-        self._p_state_said = ""
-        self._s_state_said = ""
         #: 最近一次删除确认框（离屏用例看它说了什么）
         self._last_confirm = None
         layout = QVBoxLayout(self)
@@ -151,8 +91,11 @@ class DictActivity(PageActivity):
         self._tabs = QTabWidget()
         self._tabs.addTab(self._build_remarks_tab(), "话术库")
         self._tabs.addTab(self._build_dict_tab(), "归一词典")
-        self._tabs.addTab(self._build_skills_tab(), "AI 规矩")
-        self._tabs.addTab(self._build_pages_tab(), "公司知识")
+        # AI 规矩与公司知识是同一张表、同一个编辑器（2026-09-30，AI 规则并进规则库），只差列哪一类
+        self._rules = PagesPanel(self, rules=True)
+        self._pages = PagesPanel(self, rules=False)
+        self._tabs.addTab(self._rules, "AI 规矩")
+        self._tabs.addTab(self._pages, "公司知识")
         # 页签条藏起来、换成页头那一排（页签名还在，AI 契约按它们认）；documentMode 去掉
         # 页签区的外框，不然藏了页签条还剩一圈空框
         self._tabs.tabBar().hide()
@@ -214,32 +157,31 @@ class DictActivity(PageActivity):
         if tab:
             self._tabs.setCurrentIndex(self._TAB_INDEX[tab])
 
-        if tab == "pages":
-            # 公司知识：不带关键词也要刷一遍再说话——连不上公司库这件事得当场说出来（铁律 6）
-            self._p_keyword.setText(keyword)
-            self.refresh_pages()
+        if tab in ("pages", "skills"):
+            # AI 规矩 / 公司知识：不带关键词也要刷一遍再说话——连不上公司库这件事得当场说出来（铁律 6）。
+            # `feature`：格式页「转换规则」那颗键跳过来时带 format，只列转格式用的规则（2026-09-30）
+            panel, zh, unit = ((self._pages, "公司知识", "页") if tab == "pages"
+                               else (self._rules, "AI 规矩", "条"))
+            panel.keyword.setText(keyword)
+            feature = str(params.get("feature") or "").strip()
+            panel.feature_filter.blockSignals(True)
+            panel.set_feature_filter(feature)
+            panel.feature_filter.blockSignals(False)
+            panel.refresh()
             if self._db_why:
-                # 文件里的页（随程序发的 + 本机文件，2026-09-28 起分两档）不看库，照常列着
-                return (f"已打开「公司知识」，但列不出公司库里的页：打不开数据库——{self._db_why}"
-                        "（知识文件里的页照常列着）")
-            n = self._p_table.rowCount()
+                # 文件里的条目（随程序发的 + 本机文件，2026-09-28 起分两档）不看库，照常列着
+                return (f"已打开「{zh}」，但列不出公司库里的{unit}：打不开数据库——{self._db_why}"
+                        f"（知识文件里的{unit}照常列着）")
+            n = panel.table.rowCount()
+            scope = "转格式用的" if feature == "format" else ""
             if not keyword:
-                return f"已打开知识库的「公司知识」，共 {n} 页。"
-            return f"已打开「公司知识」并检索「{keyword}」，找到 {n} 页。"
+                return f"已打开知识库的「{zh}」，{scope}共 {n} {unit}。"
+            return f"已打开「{zh}」并检索「{keyword}」，找到{scope} {n} {unit}。"
 
         # 没指定页签时说真正摆着的那一个，不一律说「话术库」
         where = self._TAB_ZH.get(tab or self._tab_key(self._tabs.currentIndex()), "话术库")
         if not keyword:
             return f"已打开知识库的「{where}」。"
-
-        if tab == "skills":
-            self.refresh_skills()
-            if self._db_why:
-                return f"已打开「AI 规矩」，但列不出内容：打不开数据库——{self._db_why}"
-            keyword_note = (f"（这个页签不能按「{keyword}」定位）"
-                            if keyword else "")
-            n = self._s_table.rowCount()
-            return f"已打开「AI 规矩」，共 {n} 条规矩。{keyword_note}"
 
         if (tab or "remarks") == "remarks":
             # 话术库有检索框，直接填进去查
@@ -551,654 +493,14 @@ class DictActivity(PageActivity):
         self.refresh_remarks()
         self._r_hint.setText(said)
 
-    # ---------------- AI 规矩（skill，用户反馈第 13、14 条） ----------------
-
-    def _build_skills_tab(self) -> QWidget:
-        """管理「AI 的规矩」。**界面上的确认/删除不要口令**——口令挡的是**对话里的 AI**，
-        不是坐在机器前的人。但 2026-09-29 起按人的**维护权限**管（用户：维护要有权限、权限能分发）：
-        确认要「审核确认」、删要「维护 AI 规则」，没有就置灰（`_sync_caps`），bll 那道闸兜底。
-        """
-        page = QWidget()
-        v = QVBoxLayout(page)
-        v.setSpacing(8)
-
-        bar = QHBoxLayout()
-        self._s_keyword = QLineEdit()
-        bare_placeholder(self._s_keyword, "搜索")
-        search = IconButton("search", label="检索")
-        search.clicked.connect(self.refresh_skills)
-        confirm = QPushButton("确认选中")
-        set_btn_role(confirm, "primary")
-        confirm.clicked.connect(self._confirm_skills)
-        delete = QPushButton("删除选中")
-        set_btn_role(delete, "fail")
-        delete.clicked.connect(self._delete_skills)
-        self._s_confirm_btn, self._s_delete_btn = confirm, delete      # 按权限开关（_sync_caps）
-        regen = QPushButton("重新生成规矩文件")
-        set_btn_role(regen, "ghost")
-        regen.clicked.connect(self._regen_skills)
-        for w in (self._s_keyword, search, confirm, delete, regen):
-            bar.addWidget(w)
-        bar.addStretch()
-        v.addLayout(bar)
-
-        self._s_table = QTableWidget(0, 8)
-        self._s_table.setHorizontalHeaderLabels(
-            ("编号", "阶段", "类别", "级别", "状态", "出现次数", "来源", "标题"))
-        self._s_table.verticalHeader().setVisible(False)
-        self._s_table.setAlternatingRowColors(True)
-        self._s_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._s_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._s_table.horizontalHeader().setStretchLastSection(True)
-        self._s_table.itemSelectionChanged.connect(self._show_skill_body)
-        mark_table(self._s_table)
-        from ui.widgets.table_menu import install_row_menu
-
-        self._s_rows: list[dict] = []
-        s_menu = install_row_menu(
-            self._s_table, kind="skill_entry", label="规矩",
-            row_getter=lambda i: self._s_rows[i] if 0 <= i < len(self._s_rows) else None,
-            on_delete=self._menu_delete_skills,
-            on_result=lambda t: self._s_hint.setText(t))
-        s_menu.ask_ai.connect(self.ask_ai)
-        v.addWidget(self._s_table, stretch=1)
-
-        # 两行都开页空着：选中一行才写正文（数据），动作做完才写结果（2026-09-28 铁律 12）
-        self._s_body = QLabel("")
-        self._s_body.setObjectName("dictSkillBody")
-        self._s_body.setProperty("class", "infoText")
-        self._s_body.setWordWrap(True)
-        v.addWidget(self._s_body)
-        self._s_hint = QLabel("")
-        self._s_hint.setObjectName("dictSkillsHint")
-        self._s_hint.setProperty("class", "infoText")
-        self._s_hint.setWordWrap(True)
-        v.addWidget(self._s_hint)
-        return page
+    # ---------------- AI 规矩 / 公司知识（activity/knowledge_pages_panel.py） ----------------
 
     def refresh_skills(self) -> None:
-        from bll.skills.store import SEVERITY_ZH, STAGE_ZH, STATUS_ZH, list_entries
-        self._sync_caps()
-        conn = self._open_db(self._s_hint)
-        if conn is None:
-            self._s_state_said = self._s_hint.text()       # 库好了之后下一回刷新要能把它收回来
-            return
-        keyword = self._s_keyword.text().strip()
-        try:
-            rows = list_entries(conn, keyword=keyword)
-        finally:
-            conn.close()
-        self._s_rows = rows
-        self._s_table.setRowCount(len(rows))
-        for i, r in enumerate(rows):
-            values = (str(r["id"]), STAGE_ZH.get(r["stage"], r["stage"]),
-                      r["category"], SEVERITY_ZH.get(r["severity"], r["severity"]),
-                      STATUS_ZH.get(r["status"], r["status"]),
-                      str(r["seen_count"]), r["source_ref"], r["title"])
-            for c, value in enumerate(values):
-                self._s_table.setItem(i, c, QTableWidgetItem(str(value)))
-        self._s_table.resizeColumnsToContents()
-        empty = "" if rows else (f"没有匹配「{keyword}」的规矩。" if keyword else _NO_SKILLS)
-        self._s_state_said = _say_state(self._s_hint, empty, self._s_state_said)
-
-    def _show_skill_body(self) -> None:
-        model = self._s_table.selectionModel()
-        sel = model.selectedRows() if model else []
-        if sel and 0 <= sel[0].row() < len(self._s_rows):
-            r = self._s_rows[sel[0].row()]
-            self._s_body.setText(f"{r['title']}：{r['body']}")
-
-    def _selected_skill_ids(self) -> list[int]:
-        model = self._s_table.selectionModel()
-        sel = model.selectedRows() if model else []
-        return [int(self._s_rows[ix.row()]["id"]) for ix in sel
-                if 0 <= ix.row() < len(self._s_rows)]
-
-    def _confirm_skills(self) -> None:
-        from bll.skills.store import confirm_entries
-
-        ids = self._selected_skill_ids()
-        if not ids:
-            self._s_hint.setText("没有选中规矩。")
-            return
-        conn = self._open_db(self._s_hint)
-        if conn is None:
-            return
-        try:
-            said = confirm_entries(conn, ids)
-        finally:
-            conn.close()
-        self.refresh_skills()
-        self._s_hint.setText(said)
-        self._regen_skills(quiet=True)
-
-    def _delete_skills(self) -> None:
-        ids = self._selected_skill_ids()
-        if not ids:
-            return
-        if not self._confirm_delete(f"删除选中的 {len(ids)} 条规矩？删除后不可恢复。"):
-            return
-        self._menu_delete_skills([{"id": i} for i in ids])
-
-    def _menu_delete_skills(self, rows: list[dict]) -> str:
-        from bll.skills.store import delete_entries
-
-        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
-        conn = self._open_db(self._s_hint)
-        if conn is None:
-            return self._s_hint.text()
-        try:
-            said = delete_entries(conn, ids)
-        finally:
-            conn.close()
-        self.refresh_skills()
-        self._regen_skills(quiet=True)
-        self._s_hint.setText(said)
-        return said
-
-    def _regen_skills(self, quiet: bool = False) -> None:
-        from bll.skills.render import generate
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-            try:
-                _files, said = generate(conn)
-            finally:
-                conn.close()
-        except OSError as exc:
-            said = f"规矩文件没生成出来：{exc}"
-        if not quiet:
-            self._s_hint.setText(said)
-
-    # ---------------- 公司知识（knowledge_pages，2026-09-26） ----------------
-
-    def _build_pages_tab(self) -> QWidget:
-        """「公司知识」：AI 在对话 / 转格式 / 核对 / 识图里按键取用的公司内容页
-        （`bll/knowledge/`，2026-09-26 用户「让 ai 在所有的功能里记住更多公司相关的内容」）。
-
-        表里同时列**文件里的页**（来源「随程序发」或「本机文件」：原件在应用里改不了、删不了，
-        能关掉、能另存一页盖住它）与**公司库里的页**。在这里新加、改过的页一律先是「待确认」，确认之后下一次装配才带
-        （三态口径同话术库 / AI 规矩）。界面上的确认 / 关掉 / 删除不要口令——人已在环。
-        每次改动后顺手把库里的页写成本机快照（转格式那条路只读快照、不连库）。
-        """
-        from bll.knowledge.model import FEATURE_ZH, KIND_ZH, LAYOUT_ZH, PRIORITY_ZH, STAGE_ZH, STATUS_ZH
-
-        page = QWidget()
-        v = QVBoxLayout(page)
-        v.setSpacing(8)
-
-        # 按钮分两排：一排九颗会把这一页的最小宽度顶到 800 多，超过工作区的下限 600
-        # （2026-09-24 P5 量出来的那条：这一页一宽，明言AI 栏一开三栏互压）
-        bar = QHBoxLayout()
-        self._p_keyword = QLineEdit()
-        bare_placeholder(self._p_keyword, "搜索")
-        self._p_keyword.returnPressed.connect(self.refresh_pages)
-        search = IconButton("search", label="检索")
-        search.clicked.connect(self.refresh_pages)
-        self._p_status = self._narrow_combo()
-        self._p_status.addItem("全部状态", "")
-        for key, zh in STATUS_ZH.items():
-            self._p_status.addItem(zh, key)
-        self._p_status.currentIndexChanged.connect(lambda _i: self.refresh_pages())
-        new = QPushButton("新增一页")
-        set_btn_role(new, "ghost")
-        new.clicked.connect(self._new_page)
-        for w in (self._p_keyword, search, self._p_status, new):
-            bar.addWidget(w)
-        bar.addStretch()
-        v.addLayout(bar)
-
-        acts = QHBoxLayout()
-        confirm = QPushButton("确认选中")
-        set_btn_role(confirm, "primary")
-        confirm.clicked.connect(self._confirm_pages)
-        hide = QPushButton("关掉选中")
-        set_btn_role(hide, "ghost")
-        hide.clicked.connect(self._hide_pages)
-        delete = QPushButton("删除选中")
-        set_btn_role(delete, "fail")
-        delete.clicked.connect(self._delete_pages)
-        export = QPushButton("导出给别人")
-        set_btn_role(export, "ghost")
-        export.clicked.connect(self._export_pages)
-        imp = QPushButton("从文件导入")
-        set_btn_role(imp, "ghost")
-        imp.clicked.connect(self._import_pages)
-        # 按权限开关（_sync_caps）。自己的个人页 bll 那道闸不拦，右键删除照样走得通
-        self._p_confirm_btn, self._p_hide_btn, self._p_delete_btn, self._p_import_btn = \
-            confirm, hide, delete, imp
-        for w in (confirm, hide, delete, export, imp):
-            acts.addWidget(w)
-        acts.addStretch()
-        v.addLayout(acts)
-
-        self._p_table = QTableWidget(0, 10)
-        self._p_table.setHorizontalHeaderLabels(
-            ("编号", "适用", "版式", "阶段", "客户", "类型", "级别", "状态", "来源", "标题"))
-        self._p_table.verticalHeader().setVisible(False)
-        self._p_table.setAlternatingRowColors(True)
-        self._p_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._p_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._p_table.horizontalHeader().setStretchLastSection(True)
-        self._p_table.itemSelectionChanged.connect(self._show_page)
-        mark_table(self._p_table)
-        self._p_rows: list = []            # bll.knowledge.model.Page，与表格行一一对应
-        p_menu = install_row_menu(
-            self._p_table, kind="knowledge_page", label="知识页",
-            row_getter=self._page_row_dict,
-            on_delete=self._menu_delete_pages,
-            on_result=lambda t: self._p_hint.setText(t))
-        p_menu.ask_ai.connect(self.ask_ai)
-        v.addWidget(self._p_table, stretch=1)
-
-        # 编辑区：选中一行就摆进来改；「新增一页」清空它
-        edit = QFrame()
-        e = QVBoxLayout(edit)
-        e.setContentsMargins(0, 0, 0, 0)
-        e.setSpacing(6)
-        row1 = QHBoxLayout()
-        row1.addWidget(QLabel("标题"))
-        # 旁边已经摆着字段名，输入框不另写占位（2026-09-28 铁律 12）
-        self._p_title = QLineEdit()
-        row1.addWidget(self._p_title, 1)
-        e.addLayout(row1)
-        # 六个键分两排、下拉按内容取最小宽（同格式页那两个下拉的做法），不然这一排就要 700 多
-        self._p_feature = self._combo_of(FEATURE_ZH)
-        self._p_layout = self._combo_of(LAYOUT_ZH)
-        self._p_stage = self._combo_of(STAGE_ZH)
-        self._p_kind = self._combo_of(KIND_ZH)
-        self._p_priority = self._narrow_combo()
-        for n, zh in PRIORITY_ZH.items():
-            self._p_priority.addItem(zh, n)
-        self._p_priority.setCurrentIndex(1)
-        self._p_owner = self._narrow_combo()
-        self._p_owner.addItem("公司共享", "")
-        for group in ((("适用", self._p_feature), ("版式", self._p_layout), ("阶段", self._p_stage)),
-                      (("类型", self._p_kind), ("级别", self._p_priority), ("归属", self._p_owner))):
-            row2 = QHBoxLayout()
-            for lab, combo in group:
-                row2.addWidget(QLabel(lab))
-                row2.addWidget(combo)
-            row2.addStretch()
-            e.addLayout(row2)
-        row3 = QHBoxLayout()
-        row3.addWidget(QLabel("客户"))
-        self._p_customer = QLineEdit()
-        row3.addWidget(self._p_customer, 1)
-        row3.addWidget(QLabel("命中词"))
-        self._p_terms = QLineEdit()
-        row3.addWidget(self._p_terms, 1)
-        e.addLayout(row3)
-        self._p_body = QPlainTextEdit()
-        bare_placeholder(self._p_body, "正文")
-        self._p_body.setTabChangesFocus(True)
-        self._p_body.setMaximumHeight(140)
-        e.addWidget(self._p_body)
-        row4 = QHBoxLayout()
-        save = QPushButton("保存这一页")
-        set_btn_role(save, "primary")
-        save.clicked.connect(self._save_page)
-        row4.addWidget(save)
-        self._p_editing = QLabel("新的一页")
-        self._p_editing.setObjectName("dictPageEditing")     # 编辑区现在是哪一页（状态）
-        self._p_editing.setProperty("class", "infoText")
-        self._p_editing.setWordWrap(True)
-        row4.addWidget(self._p_editing, 1)
-        e.addLayout(row4)
-        v.addWidget(edit)
-
-        self._p_edit_id = ""          # "" 新页 / "db:12" / "shipped:…"
-        self._last_export_text = ""   # 离屏用例看导出的内容（不弹文件框时）
-        # 开页空着，只写动作的结果（2026-09-28 铁律 12）
-        self._p_hint = QLabel("")
-        self._p_hint.setObjectName("dictPagesHint")
-        self._p_hint.setProperty("class", "infoText")
-        self._p_hint.setWordWrap(True)
-        v.addWidget(self._p_hint)
-        return page
-
-    @staticmethod
-    def _narrow_combo() -> QComboBox:
-        """按内容取最小宽的下拉（缺省策略会按最长一项撑开，几个并排就把页面顶宽）。"""
-        combo = QComboBox()
-        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        combo.setMinimumContentsLength(4)
-        return combo
-
-    @classmethod
-    def _combo_of(cls, words: dict) -> QComboBox:
-        combo = cls._narrow_combo()
-        for key, zh in words.items():
-            combo.addItem(zh, key)
-        return combo
-
-    @staticmethod
-    def _pick(combo: QComboBox, key) -> None:
-        for i in range(combo.count()):
-            if combo.itemData(i) == key:
-                combo.setCurrentIndex(i)
-                return
-        combo.setCurrentIndex(0)
-
-    @staticmethod
-    def _page_owner_name() -> str:
-        from bll.knowledge.sources import current_owner_name
-
-        return current_owner_name()
-
-    def _page_row_dict(self, i: int):
-        if not (0 <= i < len(self._p_rows)):
-            return None
-        p = self._p_rows[i]
-        return {"id": p.db_id, "title": p.title, "source": p.source, "page_id": p.id}
+        """「AI 规矩」页签刷新（key `skills` 是 AI 契约，名字不动）。"""
+        self._rules.refresh()
 
     def refresh_pages(self) -> None:
-        self._sync_caps()
-        from bll.knowledge import store
-        from bll.knowledge.model import (FEATURE_ZH, KIND_ZH, LAYOUT_ZH, PRIORITY_ZH, SOURCE_ZH,
-                                         STAGE_ZH, STATUS_ZH)
-        from bll.knowledge.sources import load_shipped
-
-        keyword = self._p_keyword.text().strip()
-        status = str(self._p_status.currentData() or "")
-        owner = self._page_owner_name()
-        if self._p_owner.count() == 1 and owner:
-            self._p_owner.addItem(f"我自己（{owner}）", owner)
-        shipped, problems = load_shipped()
-        rows = [p for p in shipped
-                if (not status or p.status == status)
-                and (not keyword or keyword in (p.title + p.body + p.customer + "、".join(p.match_terms)))]
-        why = ""
-        conn = self._open_db(self._p_hint)
-        # 开库失败那句（`_open_db` 刚写上）也算这回的状态：下面若还有别的要说，别把它盖掉
-        db_said = self._p_hint.text() if conn is None else ""
-        if conn is not None:
-            try:
-                got, why = store.list_pages(conn, owner=owner, status=status, keyword=keyword)
-            finally:
-                conn.close()
-            # 库里的页按 (owner, slug) 盖掉同名的文件里的页——显示上也一样，不然人看到两条
-            keys = {(p.owner, p.slug) for p in got}
-            rows = [p for p in rows if (p.owner, p.slug) not in keys] + got
-        self._p_rows = rows
-        self._p_table.setRowCount(len(rows))
-        for i, p in enumerate(rows):
-            values = (p.db_id if p.db_id is not None else "",
-                      FEATURE_ZH.get(p.feature, p.feature), LAYOUT_ZH.get(p.layout, p.layout),
-                      STAGE_ZH.get(p.stage, p.stage), p.customer, KIND_ZH.get(p.kind, p.kind),
-                      PRIORITY_ZH.get(int(p.priority or 2), str(p.priority)),
-                      STATUS_ZH.get(p.status, p.status), SOURCE_ZH.get(p.source, p.source), p.title)
-            for c, value in enumerate(values):
-                self._p_table.setItem(i, c, QTableWidgetItem(str(value)))
-        self._p_table.resizeColumnsToContents()
-        said = [s for s in (db_said, why) if s]
-        if problems:
-            # 每一条自己点名是哪一份（本机数据盘上的那几份带「本机数据盘上的」），这里不再冠「随程序发的」
-            said.append("知识文件里有几页没接进去：" + "；".join(problems))
-        if not rows and not said:
-            # 库没开成时 db_said 已在 said 里，走不到这儿：没读到库就不说「没有」
-            said.append(_pages_empty_fact(keyword, STATUS_ZH.get(status, status)))
-        self._p_state_said = _say_state(self._p_hint, " ".join(said), self._p_state_said)
-
-    def _show_page(self) -> None:
-        model = self._p_table.selectionModel()
-        sel = model.selectedRows() if model else []
-        if not sel or not (0 <= sel[0].row() < len(self._p_rows)):
-            return
-        from bll.knowledge.model import SOURCE_ZH, STATUS_ZH
-
-        p = self._p_rows[sel[0].row()]
-        self._p_edit_id = p.id
-        self._p_title.setText(p.title)
-        self._pick(self._p_feature, p.feature)
-        self._pick(self._p_layout, p.layout)
-        self._pick(self._p_stage, p.stage)
-        self._pick(self._p_kind, p.kind)
-        self._pick(self._p_priority, int(p.priority or 2))
-        self._pick(self._p_owner, p.owner)
-        self._p_customer.setText(p.customer)
-        self._p_terms.setText("、".join(p.match_terms))
-        self._p_body.setPlainText(p.body)
-        self._p_editing.setText(f"正在改：{p.title}（{SOURCE_ZH.get(p.source, p.source)}，"
-                                f"{STATUS_ZH.get(p.status, p.status)}）")
-
-    def _new_page(self) -> None:
-        self._p_edit_id = ""
-        self._p_table.clearSelection()
-        for box in (self._p_title, self._p_customer, self._p_terms):
-            box.clear()
-        self._p_body.clear()
-        for combo in (self._p_feature, self._p_layout, self._p_stage, self._p_kind, self._p_owner):
-            combo.setCurrentIndex(0)
-        self._p_priority.setCurrentIndex(1)
-        self._p_editing.setText("新的一页")
-        self._p_title.setFocus()
-
-    def _page_from_editor(self):
-        from bll.knowledge.model import Page, slugify, split_terms
-
-        title = self._p_title.text().strip()
-        slug = ""
-        if self._p_edit_id.startswith(("shipped:", "local:")):
-            slug = self._p_edit_id.split("/", 1)[-1]       # 同 slug 才盖得住文件里的那页
-        elif self._p_edit_id.startswith("db:"):
-            row = next((p for p in self._p_rows if p.id == self._p_edit_id), None)
-            slug = row.slug if row is not None else ""
-        return Page(slug=slug or slugify(title), title=title, body=self._p_body.toPlainText(),
-                    feature=str(self._p_feature.currentData() or "any"),
-                    layout=str(self._p_layout.currentData() or "any"),
-                    stage=str(self._p_stage.currentData() or "global"),
-                    kind=str(self._p_kind.currentData() or "rule"),
-                    priority=int(self._p_priority.currentData() or 2),
-                    owner=str(self._p_owner.currentData() or ""),
-                    customer=self._p_customer.text().strip(),
-                    match_terms=split_terms(self._p_terms.text()),
-                    status="pending", source="db")
-
-    def _snapshot_said(self, conn) -> str:
-        """改完顺手刷本机快照；刷成了不说话，没刷成说一句。"""
-        from bll.knowledge.sources import refresh_snapshot
-
-        ok, said = refresh_snapshot(conn, self._page_owner_name())
-        return "" if ok else said
-
-    def _save_page(self) -> None:
-        from bll.knowledge import store
-        from bll.knowledge.lint import lint_pages, say
-
-        page = self._page_from_editor()
-        conn = self._open_db(self._p_hint)
-        if conn is None:
-            return
-        who = self._page_owner_name() or "本机"
-        try:
-            if self._p_edit_id.startswith("db:"):
-                ok, said = store.update_page(conn, int(self._p_edit_id[3:]), page, updated_by=who)
-            else:
-                ok, said = store.add_page(conn, page, updated_by=who)
-            if ok:
-                said += " " + self._snapshot_said(conn)
-        finally:
-            conn.close()
-        if ok:
-            said += say(lint_pages([page]))
-            self.refresh_pages()
-            if page.id:
-                self._p_edit_id = page.id
-        self._p_hint.setText(said.strip())
-
-    def _selected_pages(self) -> list:
-        model = self._p_table.selectionModel()
-        sel = model.selectedRows() if model else []
-        return [self._p_rows[ix.row()] for ix in sel if 0 <= ix.row() < len(self._p_rows)]
-
-    def _confirm_pages(self) -> None:
-        from bll.knowledge import store
-
-        pages = self._selected_pages()
-        if not pages:
-            self._p_hint.setText("没有选中页。")
-            return
-        ids = [p.db_id for p in pages if p.db_id is not None]
-        in_files = [p for p in pages if p.db_id is None]      # 随程序发的 + 本机文件
-        said = []
-        if ids:
-            conn = self._open_db(self._p_hint)
-            if conn is None:
-                return
-            try:
-                said.append(store.set_status(conn, ids, "confirmed",
-                                             updated_by=self._page_owner_name() or "本机"))
-                said.append(self._snapshot_said(conn))
-            finally:
-                conn.close()
-        if in_files:
-            said.append(f"{_file_pages_said(in_files)}本来就在生效。")
-        self.refresh_pages()
-        self._p_hint.setText(" ".join(s for s in said if s))
-
-    def _hide_pages(self) -> None:
-        from bll.knowledge import store
-        from bll.knowledge.model import Page
-
-        pages = self._selected_pages()
-        if not pages:
-            self._p_hint.setText("没有选中页。")
-            return
-        conn = self._open_db(self._p_hint)
-        if conn is None:
-            return
-        who = self._page_owner_name() or "本机"
-        said = []
-        try:
-            ids = [p.db_id for p in pages if p.db_id is not None]
-            if ids:
-                said.append(store.set_status(conn, ids, "hidden", updated_by=who))
-            for p in pages:
-                if p.db_id is not None:
-                    continue
-                # 文件里的页（随程序发的 / 本机文件）：另存一行同 slug 的「已关掉」公司页盖住它
-                # （原件在安装目录或数据盘上，应用里不改它）
-                src_said = _FILE_SOURCE_SAID.get(p.source, "文件里的")
-                mask = Page(slug=p.slug, title=p.title, body=p.body, feature=p.feature,
-                            layout=p.layout, stage=p.stage, kind=p.kind, priority=p.priority,
-                            customer=p.customer, match_terms=p.match_terms, owner="",
-                            status="hidden", source="db", source_ref=f"关掉{src_said} {p.id}")
-                ok, s = store.add_page(conn, mask, updated_by=who)
-                said.append(f"已关掉「{p.title}」。" if ok else s)
-            said.append(self._snapshot_said(conn))
-        finally:
-            conn.close()
-        self.refresh_pages()
-        self._p_hint.setText(" ".join(s for s in said if s))
-
-    def _delete_pages(self) -> None:
-        pages = self._selected_pages()
-        if not pages:
-            return
-        ids = [p.db_id for p in pages if p.db_id is not None]
-        in_files = [p for p in pages if p.db_id is None]      # 随程序发的 + 本机文件：删不了，只能关掉
-        if not ids:
-            self._p_hint.setText(f"{_file_pages_said(in_files)}删不了。")
-            return
-        if not self._confirm_delete(f"删除选中的 {len(ids)} 页公司知识？删除后不可恢复。"):
-            return
-        said = self._menu_delete_pages([{"id": i} for i in ids])
-        if in_files:
-            said += f" 另外{_file_pages_said(in_files)}删不了。"
-        self._p_hint.setText(said)
-
-    def _menu_delete_pages(self, rows: list[dict]) -> str:
-        from bll.knowledge import store
-
-        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
-        if not ids:
-            # 右键点在文件里的页上（随程序发的 / 本机文件）：行 dict 带着 "source"，照实说是哪一种
-            said = f"{_file_pages_said(rows) or '文件里的页'}删不了。"
-            self._p_hint.setText(said)
-            return said
-        conn = self._open_db(self._p_hint)
-        if conn is None:
-            return self._p_hint.text()
-        try:
-            said = store.delete_pages(conn, ids)
-            note = self._snapshot_said(conn)
-        finally:
-            conn.close()
-        # 右键一次选了库里的页和文件里的页：文件里那几页没删，照实说（不许让人以为全删了）
-        in_files = [r for r in rows if r.get("id") is None]
-        if in_files:
-            said += f" 另外{_file_pages_said(in_files)}删不了。"
-        self.refresh_pages()
-        self._p_hint.setText((said + " " + note).strip())
-        return said
-
-    def _export_pages(self) -> None:
-        from bll.knowledge.pagefile import EXPORT_SUFFIX, export_text
-
-        pages = self._selected_pages() or list(self._p_rows)
-        if not pages:
-            self._p_hint.setText("表里没有可导出的页。")
-            return
-        text = export_text(pages, who=self._page_owner_name() or "本机")
-        if not self._exec_dialogs:
-            self._last_export_text = text
-            self._p_hint.setText(f"（离屏）已备好 {len(pages)} 页的导出内容。")
-            return
-        from PySide6.QtWidgets import QFileDialog
-
-        path, _f = QFileDialog.getSaveFileName(self, "导出公司知识页", f"公司知识{EXPORT_SUFFIX}",
-                                               f"公司知识页 (*{EXPORT_SUFFIX})")
-        if not path:
-            return
-        try:
-            Path(path).write_text(text, encoding="utf-8")
-        except OSError as exc:
-            self._p_hint.setText(f"没写成：{exc}")
-            return
-        self._p_hint.setText(f"已把 {len(pages)} 页写到 {path}。")
-
-    def _import_pages(self) -> None:
-        if not self._exec_dialogs:
-            return
-        from PySide6.QtWidgets import QFileDialog
-
-        from bll.knowledge.pagefile import EXPORT_SUFFIX
-
-        path, _f = QFileDialog.getOpenFileName(self, "导入公司知识页", "",
-                                               f"公司知识页 (*{EXPORT_SUFFIX});;所有文件 (*)")
-        if path:
-            self.import_pages_from(path)
-
-    def import_pages_from(self, path: str) -> str:
-        """读一份 .erpfkb.md 放进公司库（待确认）。返回说给人听的一句。"""
-        from bll.knowledge import store
-        from bll.knowledge.pagefile import parse_export
-
-        try:
-            text = Path(path).read_text(encoding="utf-8-sig")
-        except OSError as exc:
-            said = f"读不出这份文件：{exc}"
-            self._p_hint.setText(said)
-            return said
-        pages, problems, origin = parse_export(text)
-        conn = self._open_db(self._p_hint)
-        if conn is None:
-            return self._p_hint.text()
-        try:
-            _kept, _skipped, said = store.import_pages(
-                conn, pages, owner=str(self._p_owner.currentData() or ""), status="pending",
-                updated_by=self._page_owner_name() or "本机")
-        finally:
-            conn.close()
-        if origin:
-            said = f"来历：{origin}。" + said
-        if problems:
-            said += " 有几页没进来：" + "；".join(problems)
-        self.refresh_pages()
-        self._p_hint.setText(said)
-        return said
+        self._pages.refresh()
 
     # ---------------- 归一词典 ----------------
 
@@ -1302,17 +604,17 @@ class DictActivity(PageActivity):
         try:
             from bll.auth import caps
 
-            review, rules, kb = (caps.has(caps.KB_REVIEW), caps.has(caps.RULES_EDIT),
-                                 caps.has(caps.KB_EDIT))
+            review, rules = caps.has(caps.KB_REVIEW), caps.has(caps.RULES_EDIT)
         except Exception:  # noqa: BLE001 - 判不出来就当没有（往紧的方向错）
-            review = rules = kb = False
-        for name, on in (("_r_confirm_btn", review), ("_s_confirm_btn", review), ("_p_confirm_btn", review),
-                         ("_d_confirm_btn", review), ("_r_delete_btn", rules), ("_s_delete_btn", rules),
-                         ("_d_delete_btn", rules), ("_p_hide_btn", kb), ("_p_delete_btn", kb),
-                         ("_p_import_btn", kb)):
+            review = rules = False
+        for name, on in (("_r_confirm_btn", review), ("_d_confirm_btn", review),
+                         ("_r_delete_btn", rules), ("_d_delete_btn", rules)):
             btn = getattr(self, name, None)
             if btn is not None:
                 btn.setEnabled(on)
+        for panel in (getattr(self, "_rules", None), getattr(self, "_pages", None)):
+            if panel is not None:
+                panel.sync_caps()
 
     def _add_dict_entry(self) -> None:
         variant = self._d_variant.text().strip()

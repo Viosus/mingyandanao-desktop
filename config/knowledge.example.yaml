@@ -6,8 +6,8 @@
 # 2026-09-26 拍板（评估 prompt wiki 与 RAG）：不是二选一，是分层。这里管的是第一层——
 # 随包发的 config/prompt_knowledge_*.md 与公司库 erpf_knowledge_pages 里的页，按看得见的键
 # （功能 / 版式 / 阶段 / 单据种类 / 客户）确定性地挑出来接进提示词，逐页记进回执。
-# 既有的转换规矩（prompt_doc_format.md）、AI 规矩（skill_entries）
-# 不经过这一层、一字不裁。
+# 2026-09-30 起 AI 规则（原先的转换规矩 prompt_doc_format.md 与对话的 skill_entries）也在这一层：
+# 「类型 = 规矩」的页就是规则，同一套键挑出来，**一条不裁、不占下面的预算**；预算只管知识页。
 
 # 每个功能一次最多接多少字的知识页。装不下的页会在提示条 / 回执里点名「为省篇幅略去」。
 budget_chars:

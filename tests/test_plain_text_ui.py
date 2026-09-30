@@ -232,12 +232,6 @@ def test_the_scan_reads_accessible_names() -> None:
 
 # ---------------------------------------------------------------- 页面清单之外的几扇窗
 
-def _rules_dialog(_tmp_path):
-    from ui.widgets.rules_dialog import RulesDialog
-
-    return RulesDialog()
-
-
 def _pdf_rotate_dialog(tmp_path):
     from ui.widgets.pdf_rotate_dialog import PdfRotateDialog
 
@@ -258,7 +252,6 @@ def _quick_switcher(_tmp_path):
 
 
 _DIALOG_BUILDERS = (
-    ("RulesDialog", _rules_dialog),
     ("PdfRotateDialog", _pdf_rotate_dialog),
     ("ImageViewer", _image_viewer),
     ("QuickSwitcher", _quick_switcher),

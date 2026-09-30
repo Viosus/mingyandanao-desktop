@@ -55,12 +55,21 @@ def test_dict_page_buttons_follow_caps(temp_db, as_user):
     page = DictActivity()
     for fn in (page.refresh_remarks, page.refresh_dict):
         fn()
-    off = ("_r_confirm_btn", "_r_delete_btn", "_s_confirm_btn", "_s_delete_btn", "_p_confirm_btn",
-           "_p_hide_btn", "_p_delete_btn", "_p_import_btn", "_d_confirm_btn", "_d_delete_btn")
-    assert not any(getattr(page, n).isEnabled() for n in off)
+    # 「AI 规矩」「公司知识」两个页签 2026-09-30 起是同一个面板的两个实例（_rules / _pages）
+    off = [getattr(page, n) for n in ("_r_confirm_btn", "_r_delete_btn", "_d_confirm_btn", "_d_delete_btn")]
+    off += [getattr(panel, n) for panel in (page._rules, page._pages)          # noqa: SLF001
+            for n in ("confirm_btn", "hide_btn", "delete_btn", "import_btn")]
+    assert not any(b.isEnabled() for b in off)
     as_user(_who("kb.edit", "rules.edit", "kb.review"))
     page.refresh_dict()
-    assert all(getattr(page, n).isEnabled() for n in off)
+    assert all(b.isEnabled() for b in off)
+    # 规矩要「维护 AI 规则」、公司知识要「维护知识库」：各给一项，只亮各自那一边
+    as_user(_who("rules.edit"))
+    page.refresh_dict()
+    assert page._rules.delete_btn.isEnabled() and not page._pages.delete_btn.isEnabled()  # noqa: SLF001
+    as_user(_who("kb.edit"))
+    page.refresh_dict()
+    assert page._pages.delete_btn.isEnabled() and not page._rules.delete_btn.isEnabled()  # noqa: SLF001
 
 
 def test_normalize_proposal_shows_as_pending_and_can_be_confirmed(temp_db, as_user):

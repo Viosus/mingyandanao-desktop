@@ -254,25 +254,35 @@ def test_both_modules_share_one_placeholder_list() -> None:
 def test_rule_numbers_are_unique_and_sequential(kw) -> None:
     """2026-09-23 实测：多份那组与图纸那组都从「7.」起编，两份图纸一起转时同时在场，
     于是同一份提示词里真的有两条「7.」——「第 7 条」这个引用手段就此失效。"""
-    rules, _ = ai_form.format_rules("contract", drawing=kw.get("drawing", False))
+    rules = _rules("contract", drawing=kw.get("drawing", False))
     head, _ = ai_form._prompt("加工承揽合同", load_layout("contract"),      # noqa: SLF001
                               rules=rules, **kw)
     nums = [int(m.group(1)) for m in re.finditer(r"^(\d{1,2})\. ", head, re.M)]
     assert nums == list(range(1, len(nums) + 1)), nums
 
 
-def test_each_rules_section_gets_a_banner() -> None:
-    """不补横幅的话，两串各自从「一、」起的序号会焊在一起，模型分不出哪条属于哪节。"""
-    rules, _ = ai_form.format_rules("contract", drawing=True)
-    for key in ("common", "contract", "drawing"):
-        assert f"〔{key}" in rules, key
-    assert rules.count("以下每条的序号只在本节内有效") == 3
+def _rules(layout: str, *, drawing: bool = False) -> str:
+    """规则库里挑中的规则段（2026-09-30 起转换规则是一条条的 AI 规则，不再按节接）。"""
+    from bll.knowledge.assemble import Context, assemble
+
+    return assemble(Context(feature="format", layout=layout, drawing=drawing)).rules_text
+
+
+def test_rules_are_one_block_named_by_title() -> None:
+    """原先每节一行横幅（两串各自从「一、」起的序号会焊在一起）；现在规则是一整段，
+    每条「规则N【标题】」，互相指按标题认。"""
+    from bll.knowledge.assemble import RULES_HEAD
+
+    rules = _rules("contract", drawing=True)
+    assert rules.count(RULES_HEAD) == 1
+    assert "规则1【" in rules and "【加工图不读尺寸】" in rules and "【合同抬头那几格】" in rules
+    assert "第四条" not in rules and "common" not in rules, "随包规则里不许再按旧序号 / 节名互指"
 
 
 def test_the_money_rules_say_who_wins_when_the_knowledge_base_disagrees() -> None:
     """厂里的人在规则窗里写过「如果信息充分，先计算好价格再填表」，与第 5 条正面打架，
     而原先的前言只裁决了第 1 条——模型照哪条做都算守规矩。"""
-    rules, _ = ai_form.format_rules("contract")
+    rules = _rules("contract")
     head, _ = ai_form._prompt("加工承揽合同", load_layout("contract"), rules=rules)  # noqa: SLF001
     assert "下面这些规矩推不翻" in head and "第 5 条" in head
 
@@ -311,47 +321,32 @@ def test_every_consumer_uses_the_shared_judgement() -> None:
         assert "result.truncated" in src, name
 
 
-# ---------------------------------------------------------------- 规则窗的提醒
+# ---------------------------------------------------------------- 保存规则时的提醒
 
 def test_the_lint_only_reports_what_is_really_broken() -> None:
     """第一版在真文件上命中 5 条而只有 2 条是真的（精度 40%）——误报会让人学会忽略提醒。
-    现在只查两件可判定的事，且随程序发的那份模板必须一条都不报。"""
-    from bll.formats import rules_lint
+    随程序发的规则必须一条都不报（2026-09-30 起提醒挂在规则 / 知识页保存那一刻，`bll/knowledge/lint.py`）。"""
+    from bll.knowledge.lint import lint_pages
+    from bll.knowledge.model import Page
+    from bll.knowledge.sources import load_shipped
 
-    shipped = (ROOT / "config" / "prompt_doc_format.md").read_text(encoding="utf-8")
-    assert rules_lint.lint_text(shipped) == [], "随程序发的那份自己要干净"
+    shipped, _problems = load_shipped()
+    assert lint_pages([p for p in shipped if p.kind == "rule"]) == [], "随程序发的规则自己要干净"
 
-    # **歧义要两节都有那个序号才成立**：只有 common 有「四」时，一句裸的「第四条」
-    # 指得唯一，不该报——这正是判据该有的样子
-    bad = ("## common 通用\n一、第一条。\n二、第二条。\n三、第三条。\n四、第四条。\n\n"
-           "## contract 合同\n一、照上面第四条排。\n"
-           "二、合计那一格你自己加一遍写进去。\n三、照 common 第四条排。\n"
-           "四、本节自己的第四条内容。\n")
-    notes = rules_lint.lint_text(bad)
-    where = [(n.where, n.what) for n in notes]
-    assert any("contract 第 1 条" == w and "分不出你指的是哪一条" in t for w, t in where), where
-    assert any("contract 第 2 条" == w and "合计" in t for w, t in where), where
-    assert not any("contract 第 3 条" == w for w, _t in where), "带了节名的互指不许报"
-
-    # 只有 common 有那个序号时，裸的「第四条」指得唯一，不报
-    only_one = ("## common 通用\n一、甲。\n二、乙。\n三、丙。\n四、丁。\n\n"
-                "## contract 合同\n一、照上面第四条排。\n")
-    assert rules_lint.lint_text(only_one) == []
+    bad = [Page(slug="a", title="照上面第四条排", body="照上面第四条排。", feature="format", kind="rule"),
+           Page(slug="b", title="合计", body="合计那一格你自己加一遍写进去。", feature="format", kind="rule")]
+    notes = [(n.where, n.what) for n in lint_pages(bad)]
+    assert any("照上面第四条排" in w and "没有固定序号" in t for w, t in notes), notes
+    assert any(w == "「合计」" and "由程序算" in t for w, t in notes), notes
 
 
 def test_the_lint_does_not_flag_telling_the_model_to_fill_null() -> None:
-    """图纸那节写着「合同号、单价、金额、定金一律 null」——那是对的写法，报它是误伤。"""
-    from bll.formats import rules_lint
+    """图纸规则写着「合同号、单价、金额、定金一律 null」——那是对的写法，报它是误伤。"""
+    from bll.knowledge.lint import lint_pages
+    from bll.knowledge.model import Page
 
-    notes = rules_lint.lint_text("## drawing 图纸\n一、合同号、定金、金额一律 null。\n")
-    assert notes == [], notes
-
-
-def test_chinese_ordinals_parse() -> None:
-    from bll.formats.rules_lint import cn_to_int
-
-    assert [cn_to_int(x) for x in ("一", "四", "十", "十一", "二十一", "9")] == [1, 4, 10, 11, 21, 9]
-    assert cn_to_int("一之二") is None and cn_to_int("") is None
+    page = Page(slug="d", title="图签", body="合同号、定金、金额一律 null。", feature="format", kind="rule")
+    assert lint_pages([page]) == []
 
 
 # ---------------------------------------------------------------- 回原文查的两个方向

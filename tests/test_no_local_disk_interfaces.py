@@ -307,14 +307,13 @@ def test_no_config_key_points_at_a_local_directory():
     assert not hasattr(blobs, "blob_source_dirs") and not hasattr(blobs, "_from_source_dirs")
 
 
-def test_export_and_skills_roots_ignore_paths_yaml(tmp_path, monkeypatch):
+def test_export_root_ignores_paths_yaml(tmp_path, monkeypatch):
+    """（原先还查 AI 规矩 md 册子的目录；2026-09-30 规则并进规则库，册子不再生成）"""
     from bll import exports
-    from bll.skills import render
 
     monkeypatch.setattr("bll.exports.load_app_config", lambda: {"data_root": str(tmp_path / "d")})
     monkeypatch.setattr("bll.config.load_app_config", lambda: {"data_root": str(tmp_path / "d")})
     monkeypatch.setattr("bll.config.load_paths_config",
                         lambda: {"export_root": str(tmp_path / "x"), "skills_root": str(tmp_path / "y")})
     assert exports.export_root() == tmp_path / "d" / "exports"
-    assert render.skills_root() == tmp_path / "d" / "skills"
     assert not (tmp_path / "x").exists() and not (tmp_path / "y").exists()

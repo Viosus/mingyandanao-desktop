@@ -44,20 +44,22 @@ def conn(tmp_path):
 
 # ---------------------------------------------------------------- 对话
 
-def test_chat_prompt_carries_pages_after_skills_and_keeps_the_two_tuple(conn, pages) -> None:
+def test_chat_prompt_carries_rules_then_pages_and_keeps_the_two_tuple(conn, pages) -> None:
+    """2026-09-30 起对话的规则也从规则库挑（原先 skill_entries 那一段并进来了）：规则段在前、知识段在后。"""
     from bll.ai.chat_service import build_system_prompt, build_system_prompt_ex
-    from bll.skills import store as skills
+    from bll.knowledge.assemble import RULES_HEAD
 
-    skills.add_entry(conn, "global", "读图", "负色号是关闭层", "正文", status="confirmed")
-    pages["pages"] = [_page("co", "本厂对账单按最低计费面积算", feature="chat"),
+    pages["pages"] = [_page("rule-neg", "负色号是关闭层", feature="chat", kind="rule"),
+                      _page("co", "本厂对账单按最低计费面积算", feature="chat"),
                       _page("fmt", "只给转格式的", feature="format")]
     prompt, fell_back = build_system_prompt(conn, "check", "normal")
     assert not fell_back
     assert "负色号是关闭层" in prompt and "本厂对账单按最低计费面积算" in prompt
     assert "只给转格式的" not in prompt
-    assert prompt.index("【本厂的规矩") < prompt.index("〔公司知识")
+    assert prompt.index(RULES_HEAD) < prompt.index("〔公司知识")
     p2, _fb, asm = build_system_prompt_ex(conn, "check", "normal", user_text="随便问一句")
     assert p2 == prompt and asm is not None and asm.included == ["db:co"]
+    assert asm.rules == ["db:rule-neg"]
     # 维护模式那句仍在最后
     maint, _ = build_system_prompt(conn, "check", "maintenance")
     assert maint.index("〔公司知识") < maint.index("【本会话是维护模式】")
@@ -105,9 +107,9 @@ def test_run_turn_notices_only_when_pages_were_dropped(conn, pages, monkeypatch,
 # ---------------------------------------------------------------- 转格式
 
 def test_ai_form_prompt_appends_pages_after_the_rules_and_before_the_source(pages) -> None:
-    from bll.formats.ai_form import _prompt, format_rules
+    from bll.formats.ai_form import _prompt
 
-    rules, _why = format_rules("contract")
+    rules = "〔规则 · 必须遵守〕\n规则1【需方和项目名称是两样东西】正文"
     plain, keys = _prompt("加工承揽合同", None, rules=rules)
     with_k, keys2 = _prompt("加工承揽合同", None, rules=rules, knowledge="〔公司知识〕\n〔db:x〕某页\n正文")
     assert keys == keys2
@@ -135,9 +137,9 @@ def test_convert_log_records_pages_only_when_given(tmp_path, monkeypatch) -> Non
 
     monkeypatch.setattr(convert_log, "log_path", lambda: tmp_path / "转格式记录.log")
     convert_log.record(layout_key="contract", model="m", prompt_chars=1, source_chars=2,
-                       reply_chars=3, obj={}, sections=["common"])
+                       reply_chars=3, obj={}, rules=["shipped:rules/a"])
     convert_log.record(layout_key="contract", model="m", prompt_chars=1, source_chars=2,
-                       reply_chars=3, obj={}, sections=["common"], pages=["db:1"], omitted=[])
+                       reply_chars=3, obj={}, rules=["shipped:rules/a"], pages=["db:1"], omitted=[])
     rows = [json.loads(l) for l in (tmp_path / "转格式记录.log").read_text(encoding="utf-8-sig").splitlines()]
     assert "带了哪几页知识" not in rows[0]
     assert rows[1]["带了哪几页知识"] == ["db:1"] and rows[1]["为省篇幅略去"] == []

@@ -39,9 +39,11 @@ def _rotate(path: Path) -> None:
 
 
 def record(*, feature: str, included: list[str], omitted: list[str], chars: int,
-           budget: int, legacy: list[str] | None = None, note: str = "",
+           budget: int, rules: list[str] | None = None, note: str = "",
            probe_hits: dict | None = None) -> Path | None:
-    """记一条。返回写到哪儿；没记成返回 None（**绝不抛**）。"""
+    """记一条。返回写到哪儿；没记成返回 None（**绝不抛**）。
+
+    `rules`：这一次带了哪几条规则（2026-09-30 起规则也从这里挑，一条不裁，所以只记带了哪几条）。"""
     try:
         path = log_path()
         if path is None:
@@ -56,8 +58,8 @@ def record(*, feature: str, included: list[str], omitted: list[str], chars: int,
             "知识页字数": int(chars),
             "预算": int(budget),
         }
-        if legacy:
-            row["既有来源"] = list(legacy)
+        if rules:
+            row["带了哪几条规则"] = list(rules)
         if probe_hits:
             row["命中词"] = {str(k): list(v) for k, v in probe_hits.items()}
         if note:

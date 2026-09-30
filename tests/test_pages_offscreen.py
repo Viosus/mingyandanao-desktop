@@ -300,8 +300,8 @@ def test_knowledge_and_settings_pages_open_without_explanations(monkeypatch, tmp
 
     _use_temp_db(monkeypatch, tmp_path, "no_hints.db")
     kb, dct, st, xl = KbActivity(), DictActivity(), SettingsActivity(), ExcelActivity()
-    for hint in (kb._hint, dct._r_hint, dct._s_hint, dct._p_hint, dct._d_hint,   # noqa: SLF001
-                 dct._r_slots, dct._s_body, st._hint, st._provision_hint, xl._hint):  # noqa: SLF001
+    for hint in (kb._hint, dct._r_hint, dct._rules.hint, dct._pages.hint, dct._d_hint,   # noqa: SLF001
+                 dct._r_slots, st._hint, st._provision_hint, xl._hint):  # noqa: SLF001
         assert hint.text() == "", hint.text()
     for page in (kb, dct, st, xl):
         for edit in page.findChildren(QLineEdit) + page.findChildren(QPlainTextEdit):

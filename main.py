@@ -644,7 +644,10 @@ def _say_startup_failed(log_path: str) -> None:
 
 
 def _refresh_login_token() -> None:
-    """启动时在后台换一张新的 gls1 令牌（`bll.auth.service.refresh_token`）。一个字都不上屏。"""
+    """启动时在后台换一张新的 gls1 令牌（`bll.auth.service.refresh_token`）。一个字都不上屏。
+
+    换完接着做规则与知识那两件（`bll.knowledge.startup.warm`，2026-09-30）：迁一次旧的转换规则、
+    刷一次本机快照——放在换令牌**之后**，是因为连公司库要过登录闸门，新令牌才作数。"""
     try:
         from bll.auth.service import refresh_token
 
@@ -653,6 +656,12 @@ def _refresh_login_token() -> None:
             print(f"[auth] 启动时换令牌没成：{said}", file=sys.stderr, flush=True)
     except Exception as exc:  # noqa: BLE001 - 换不成旧令牌照用，绝不拖垮启动
         print(f"[auth] 启动时换令牌出错：{exc!r}", file=sys.stderr, flush=True)
+    try:
+        from bll.knowledge.startup import warm
+
+        warm()
+    except Exception as exc:  # noqa: BLE001 - 规则与知识的后台动作绝不拖垮启动
+        print(f"[knowledge] 启动时的后台动作出错：{exc!r}", file=sys.stderr, flush=True)
 
 
 def _has_console() -> bool:

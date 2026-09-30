@@ -1,0 +1,32 @@
+"""随程序发过的每一版转换规则里每一条的指纹（`tools/make_legacy_rule_hashes.py` 生成，别手改）。
+
+来自 git 里 `config/prompt_doc_format.md` 的 6 个版本（507e364、eaab474、bd0b109、dbd2558、82f5238、f3bbd1b），
+共 24 个指纹。迁移时对得上的条目算「出厂原样」，不交成提议（`migrate_rules.py`）。
+"""
+
+SHIPPED = frozenset({
+    "0098213154f3ac4219eb6dd224835c8776dda3a3",
+    "0c0dcf447fabc5c43ebf85802fd32028735bd261",
+    "17efbbea9d63e9121d123edb27b4e5cfb209e25a",
+    "3483e044709e2ff7e810bee0010b005d3fd19017",
+    "4562bdd2048927f4e79e0cfa463477a2e2a247b6",
+    "4bd965b622b3554dd31a6b96ca0d253addc14aa6",
+    "51fdda5480c0a757c87fe5b82fbb9caa071fd81f",
+    "65395d37d48d5bfdb29657cd264298cb7aa791a3",
+    "672f92933515e0db04d17e8e3e22316a188ad979",
+    "71ebcf665da256b0c9459f9d530db9e884ff92ee",
+    "789dd4a98e2093c4f0fed09ac9b05d260a140323",
+    "7ac22e45175b478d238cc9e35afcc7fa857a4698",
+    "7fbd79b7ac7fddf1cea4bd4a8a531fa59f013b93",
+    "9cc5127e38f69233d035329713b24969cd1c78b3",
+    "a1d0063a37f2bee798f490a3dd0a0a4ad7c6b882",
+    "a417f94e675f314862e983492a052fac23cd5ae6",
+    "a7ce115dd3ff6f109e3833deea40b73003fc420e",
+    "a8c601fc39fa4676be2db257e729745a38d87a39",
+    "b51092c0f3fec812ac22bd7e1d2802621f3ae68a",
+    "c6d8c878bd0570d34d462064718c4cd22016e509",
+    "c97597c58efce3d3730056d5af0273ef91286662",
+    "cae0cee944afc9349dce442513468d49c3ae5f22",
+    "f6e879584465b0216e131ffe2e672d92de5ba629",
+    "f9b7ae199e17ea74d2d3bd9da9410f3b7a3353c9",
+})

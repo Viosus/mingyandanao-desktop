@@ -193,7 +193,7 @@ _ALLOWED_OLD = (
 #: 会被人看到的文件：显示文字里不许再有旧名字
 _DISPLAY_FILES = (
     "main.py", "activity/main_window.py", "activity/about_activity.py",
-    "bll/version.py", "bll/ai/chat_service.py", "bll/skills/render.py",
+    "bll/version.py", "bll/ai/chat_service.py",
     "config/prompt_chat.md", "config/prompt_check_ai.md",
     "tools/publish_release.py", "tools/first_run_setup.py",
     "installer/erpf.iss", "installer/erpf_win7.iss",

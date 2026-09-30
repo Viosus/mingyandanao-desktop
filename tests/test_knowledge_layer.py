@@ -304,9 +304,10 @@ def test_without_a_connection_the_snapshot_is_used_and_staleness_is_said(monkeyp
     snapshot.path().write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
     pages, why, how = sources.load_db(None, "")
     assert how == "snapshot" and "快照" in why and "2020-01-01" in why
-    # 没快照没连接：什么都没有，也不报错
+    # 没快照没连接：什么都没有、也不报错，但**要说出来**（2026-09-30：公司库里的规则这一次带不上）
     snapshot.path().unlink()
-    assert sources.load_db(None, "") == ([], "", "none")
+    pages, why, how = sources.load_db(None, "")
+    assert pages == [] and how == "none" and "还没有公司库里规则与知识的本机副本" in why
 
 
 def test_reading_from_the_db_refreshes_the_snapshot(conn) -> None:
@@ -375,27 +376,9 @@ def test_store_missing_table_is_named_never_swallowed() -> None:
     assert "RuntimeError" not in why
 
 
-def test_promote_rule_entry_makes_a_pending_company_page(monkeypatch, tmp_path) -> None:
-    """规则窗「升为公司规矩」：自己连缺省库、落一页公司共享的待确认页；个人那份不动。"""
-    path = tmp_path / "erpf.db"
-    monkeypatch.setattr(db, "default_db_path", lambda: path)
-    said = store.promote_rule_entry("contract", "需方怎么认", "一、需方看红章。")
-    assert "待确认" in said and "个人规矩不动" in said
-    c = db.connect(str(path))
-    try:
-        got, _ = store.list_pages(c, owner="")
-    finally:
-        c.close()
-    assert len(got) == 1 and got[0].layout == "contract" and got[0].status == "pending"
-    assert got[0].feature == "format" and got[0].owner == "" and "升上来" in got[0].source_ref
-    # common 那一节 → 都适用
-    store.promote_rule_entry("common", "日期写法", "二、日期写成 2026 年 09月 18日。")
-    c = db.connect(str(path))
-    try:
-        layouts = {p.slug: p.layout for p in store.list_pages(c, owner="")[0]}
-    finally:
-        c.close()
-    assert layouts["日期写法"] == "any"
+# 原先这里还有 `test_promote_rule_entry_makes_a_pending_company_page`（规则窗「升为公司规矩」）。
+# 2026-09-30 转换规则并进 AI 规则库、规则窗撤掉，那个函数随之删了；旧规则怎么进库见
+# `tests/test_ai_rules_library.py` 里迁移那几条。
 
 
 # ---------------------------------------------------------------- 表是可选的
@@ -442,12 +425,12 @@ def test_lint_flags_refs_money_taken_cells_and_oversize() -> None:
 
 def test_knowledge_log_writes_jsonl_and_never_raises(monkeypatch) -> None:
     path = knowledge_log.record(feature="chat", included=["db:1"], omitted=["db:2"], chars=12,
-                                budget=3000, legacy=["rules:common"], note="裁了一页",
+                                budget=3000, rules=["shipped:rules/fmt-date-style"], note="裁了一页",
                                 probe_hits={"db:1": ["冠鲁"]})
     assert path is not None and path.is_file()
     row = json.loads(path.read_text(encoding="utf-8-sig").splitlines()[-1])
     assert row["功能"] == "chat" and row["带了哪几页"] == ["db:1"] and row["为省篇幅略去"] == ["db:2"]
-    assert row["既有来源"] == ["rules:common"] and row["命中词"] == {"db:1": ["冠鲁"]}
+    assert row["带了哪几条规则"] == ["shipped:rules/fmt-date-style"] and row["命中词"] == {"db:1": ["冠鲁"]}
     monkeypatch.setattr(knowledge_log, "log_path", lambda: Path("Z:/不存在/x.log"))
     assert knowledge_log.record(feature="chat", included=[], omitted=[], chars=0, budget=0) is None
 

@@ -1,10 +1,9 @@
-"""「转换规则」按条目编辑（2026-09-18 用户：「修改规则一栏显示了裸露的 prompt，
-应该按序号显示为一条条的条目，可以选择新增或者删除条目」）。
+"""旧格式「转换规则」的解析器（`bll/formats/rules_doc.py`）。
 
-**这份用例真正盯的是「往返无损」**。那份 md 装的是厂里的人一条条攒出来的经验
-（需方怎么认、日期怎么写、哪几条不往合同上印）；解析再重组要是丢一行，
-丢的就是别人现场踩出来的东西，而且**没有任何一处会报错**——下一次转出来的单据
-只是「格式有点不对」，没人会想到是编辑器吃掉的。所以第一条用真文件逐字比。
+2026-09-30 起转换规则并进了 AI 规则库，规则窗撤掉，这个解析器只剩一个用处：
+**迁移**——把各台机器上那份旧的 `prompt_doc_format.md` 拆成一条条交成提议
+（`bll/knowledge/migrate_rules.py`）。拆错一条，迁过去的就是半条规则，所以「往返无损」与
+「按人看到的样子切条」这两条照旧钉着。仓库里的那份模板已经删了，用下面这份照原样抄的样本。
 """
 
 from __future__ import annotations
@@ -21,17 +20,53 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-REAL = ROOT / "config" / "prompt_doc_format.md"
+#: 旧模板的样子（2026-09-28 那一版的 common 与 order 两节，照原样抄的片段）
+SAMPLE = """# 单据格式细节（喂给 qwen 的知识库）
+
+写法约定（改这份文件的人看）。
+
+---
+
+## common 每种单据都适用
+
+一、需方和项目名称是两样东西，别混。
+
+- `customer`（需方）= 下这一单的**那家公司的全称**。
+- 两者分不清就把它填进 `project_name`、`customer` 填 null。
+
+一之二、需方常常只写在**红色印章**上。
+
+- 章糊了、认不出是哪家，`customer` 仍然填 null。
+
+二、日期一律写成「2026 年 09月 18日」这个样子。
+
+- 年份四位；月和日不足两位的前面补 0。
+
+三、玻璃配置（`product_config`）写全称，不照抄简写。
+
+四、`requirements`（加工要求）怎么排。
+
+- **编号那几条只给玻璃工艺**。
+
+五、`delivery_mode`（提货方式）只在原文明确说了才回答。
+
+六、`delivery_date`（交货时间）原件没写就填 null，**不要自己往后数日子**。
+
+## order 订单
+
+- 这张表的最右栏标题写的是「备注」不是「加工要求」，
+  照 common 第四条排。
+- 表尾的「业务经理」「制单人」原件上有就抄，没有填 null。
+"""
 
 
 # ---------------------------------------------------------------- 往返
 
-def test_the_real_file_survives_a_round_trip_byte_for_byte() -> None:
+def test_the_sample_survives_a_round_trip_byte_for_byte() -> None:
     """**最要紧的一条**：拆开再拼回去，与原文逐字相同。"""
     from bll.formats import rules_doc
 
-    text = REAL.read_text(encoding="utf-8")
-    assert rules_doc.build(rules_doc.parse(text)) == text
+    assert rules_doc.build(rules_doc.parse(SAMPLE)) == SAMPLE
 
 
 @pytest.mark.parametrize("text", [
@@ -75,11 +110,9 @@ def test_entries_are_split_the_way_a_person_reads_them() -> None:
     不该各自成条（人在文件里看到的就是「一、二、三」）。"""
     from bll.formats import rules_doc
 
-    doc = rules_doc.parse(REAL.read_text(encoding="utf-8"))
+    doc = rules_doc.parse(SAMPLE)
     common = doc.section("common")
     assert common is not None
-    # 2026-09-28 用户拍板删掉 common 七（「固定话术不要自己写」）：它和「逐字照抄」打架，
-    # 而那几句一直由代码贴、由代码去重（ai_form._apply_wording），所以 8 条变 7 条
     assert len(common.entries) == 7, [e.label for e in common.entries]
     assert common.entries[0].label.startswith("一、")
     assert "- `customer`" in common.entries[0].text, "序号下面的细则要跟着这一条走"
@@ -93,122 +126,10 @@ def test_the_ordinals_in_the_text_are_never_renumbered() -> None:
     互相指路的说法，删一条就把序号顺下来，会把那些指路悄悄指到别的条上。"""
     from bll.formats import rules_doc
 
-    doc = rules_doc.parse(REAL.read_text(encoding="utf-8"))
+    doc = rules_doc.parse(SAMPLE)
     common = doc.section("common")
     del common.entries[2]                                  # 删掉「二、日期…」
     out = rules_doc.build(doc)
     assert "三、玻璃配置" in out, "后面那几条的序号一个字都不该动"
     assert "四、`requirements`" in out
     assert "二、日期一律写成" not in out
-
-
-# ---------------------------------------------------------------- 这扇窗
-
-@pytest.fixture
-def dlg(tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QApplication
-
-    QApplication.instance() or QApplication([])
-    import bll.config as cfg
-
-    monkeypatch.setattr(cfg, "user_config_dir", lambda: tmp_path)
-    from ui.widgets.rules_dialog import RulesDialog
-
-    return RulesDialog()
-
-
-def test_the_window_lists_entries_not_raw_markdown(dlg) -> None:
-    """用户点名要改掉的就是这个：左边是一条条带序号的条目，不是一整坨 prompt。"""
-    rows = [dlg._list.item(i).text() for i in range(dlg._list.count())]   # noqa: SLF001
-    assert rows, "至少要列得出 common 那一节的条目"
-    assert rows[0].startswith("1."), rows[0]
-    said = " ".join(rows)
-    assert "##" not in said, "列表里不该出现 markdown 的节名记号"
-    # 用户点名的就是「裸露的 prompt」：加粗记号与反引号不该摆在人眼前
-    assert "**" not in said and "`" not in said, said
-    # 但**正文里那些记号一个字符都不许动**——它们是发给模型的
-    assert "**" in dlg.text(), "正文里的强调记号不该被擦掉"
-    # 编辑框里装的是**选中那一条**，不是整份文件
-    shown = dlg._edit.toPlainText()                                      # noqa: SLF001
-    assert shown and "## common" not in shown
-
-
-def test_add_and_delete_change_only_that_one_entry(dlg) -> None:
-    from bll.formats import rules_doc
-
-    before = rules_doc.parse(dlg.text())
-    n = len(before.section("common").entries)
-
-    dlg._on_add()                                                        # noqa: SLF001
-    got = rules_doc.parse(dlg.text())
-    assert len(got.section("common").entries) == n + 1
-    assert len(got.section("contract").entries) == \
-        len(before.section("contract").entries), "别的节一条都不该动"
-
-    dlg._list.setCurrentRow(dlg._list.count() - 1)                       # noqa: SLF001
-    dlg._on_del()                                                        # noqa: SLF001
-    assert len(rules_doc.parse(dlg.text()).section("common").entries) == n
-    # 删了就当场说结果与状态「还没保存」（不弹确认框，退路是不保存就关窗）；
-    # 2026-09-28 铁律 12 起不再接「没保存之前按「关闭」就不算数」那句指路（erpf-35 同意改这条）
-    said = dlg._note.text()                                              # noqa: SLF001
-    assert "已经删掉" in said and "还没保存" in said, said
-    assert "按「关闭」" not in said, said
-
-
-@pytest.mark.parametrize("key", ["common", "order"])
-def test_a_new_entry_survives_being_reparsed(dlg, key) -> None:
-    """**新加的一条，存完再打开还要在。**
-
-    2026-09-18 写这条用例时当场抓到的：新条目若以普通文字开头，在按中文序号切的那种节里
-    会被**并进上一条**——列表上看着加了一条，重新打开就没了，而且一处都不会报错。
-    所以两种节各验一遍（common 按序号切、order 按 `- ` 切）。
-    """
-    from bll.formats import rules_doc
-
-    dlg._sec.setCurrentIndex(                                            # noqa: SLF001
-        [dlg._sec.itemData(i) for i in range(dlg._sec.count())].index(key))  # noqa: SLF001
-    n = len(rules_doc.parse(dlg.text()).section(key).entries)
-    dlg._on_add()                                                        # noqa: SLF001
-    again = rules_doc.parse(dlg.text()).section(key)
-    assert len(again.entries) == n + 1, [e.label for e in again.entries]
-    assert "新的一条规矩" in again.entries[-1].text
-
-
-def test_editing_one_entry_is_kept_when_you_click_another(dlg) -> None:
-    """**换选中项之前要先把编辑框收回去**——不然人刚改完就切走，那几个字一声不吭地没了。"""
-    dlg._list.setCurrentRow(0)                                           # noqa: SLF001
-    dlg._edit.setPlainText("一、改过的第一条。\n")                        # noqa: SLF001
-    dlg._list.setCurrentRow(1)                                           # noqa: SLF001
-    assert "改过的第一条" in dlg.text()
-
-
-def test_moving_an_entry_says_the_ordinals_did_not_follow(dlg) -> None:
-    """挪了位置但正文里的「一、二、三」没跟着改——要说出来，别让人以为程序顺手改了。"""
-    dlg._list.setCurrentRow(0)                                           # noqa: SLF001
-    dlg._move(1)                                                         # noqa: SLF001
-    assert "序号" in dlg._note.text(), dlg._note.text()                   # noqa: SLF001
-
-
-def test_a_section_preamble_is_visible_and_editable(tmp_path, monkeypatch) -> None:
-    """既不是「一、」也不是 `- ` 的段落会落在节的开头。
-
-    **界面上必须看得见**：不显示的话人既看不见也改不了，还会以为这一节是空的
-    ——而它照样在发给模型。
-    """
-    from PySide6.QtWidgets import QApplication
-
-    QApplication.instance() or QApplication([])
-    import bll.config as cfg
-
-    monkeypatch.setattr(cfg, "user_config_dir", lambda: tmp_path)
-    (tmp_path / "prompt_doc_format.md").write_text(
-        "## common 通用\n\n这是一段没有序号的话\n\n一、有序号的一条。\n",
-        encoding="utf-8")
-    from ui.widgets.rules_dialog import RulesDialog
-
-    d = RulesDialog()
-    rows = [d._list.item(i).text() for i in range(d._list.count())]      # noqa: SLF001
-    assert rows[0].startswith("开头的说明"), rows
-    d._list.setCurrentRow(0)                                             # noqa: SLF001
-    assert "这是一段没有序号的话" in d._edit.toPlainText()                # noqa: SLF001
-    assert not d._del_btn.isEnabled(), "开头那一段删不得"                 # noqa: SLF001

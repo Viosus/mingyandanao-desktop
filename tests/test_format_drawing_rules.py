@@ -4,8 +4,8 @@
 图纸规则，包括如果和料单一起出合同的时候，图纸要额外过一层 prompt。」
 
 锁住的：
-- `config/prompt_doc_format.md` 有 `## drawing` 一节；原文来自 CAD 时它接进提示词，不来自 CAD 时不接；
-- 老机器上那份规矩没有这一节 → 退回随程序发的那份并说一句；规则窗打开会把这一节补进去；
+- AI 规则里有「版式：图纸」那一族（2026-09-30 起在规则库，随程序发的在 `config/prompt_knowledge_rules.md`；
+  原先是 `prompt_doc_format.md` 的 `## drawing` 一节）；原文来自 CAD 时它接进提示词，不来自 CAD 时不接；
 - 几份并起来时 `Content.parts` 分得出哪份是图纸；
 - 图纸 + 料单：第一层只看图纸、只带图纸规矩；第二层看到的是「料单 + 图纸信息」，不再有图上的散文字，
   并多三条「以料单为准」的规矩；
@@ -31,8 +31,7 @@ import pytest  # noqa: E402
 from bll.formats import ai_convert, ai_form, drawing_brief  # noqa: E402
 from bll.formats.content import read_content, read_contents  # noqa: E402
 
-NAME = "prompt_doc_format.md"
-#: 模板 drawing 那一节里独有的一句（改模板时这句也要跟着改）
+#: 图纸那一族规则里独有的一句（随包那条规则的标题；改规则时这句也要跟着改）
 DRAWING_SENTENCE = "加工图不读尺寸"
 
 
@@ -79,52 +78,21 @@ def _fake_stage2(calls):
 
 # ---------------------------------------------------------------- 规则区
 
-def test_the_shipped_rules_have_a_drawing_section() -> None:
-    text = (ROOT / "config" / NAME).read_text(encoding="utf-8")
-    got = ai_form._sections(text)                                           # noqa: SLF001
-    assert "drawing" in got and DRAWING_SENTENCE in got["drawing"]
+def test_the_shipped_rules_have_a_drawing_family() -> None:
+    from bll.knowledge.sources import load_shipped
+
+    pages, _problems = load_shipped()
+    drawing = [p for p in pages if p.kind == "rule" and p.layout == "drawing"]
+    assert drawing and any(DRAWING_SENTENCE in p.title for p in drawing)
 
 
 def test_drawing_rules_join_only_when_the_source_is_a_drawing() -> None:
-    with_drawing, why = ai_form.format_rules("contract", drawing=True)
-    # 2026-09-23 起每节前面是一行横幅（原先那句「图纸规矩」标题被横幅替下去了）
-    assert DRAWING_SENTENCE in with_drawing and "〔drawing" in with_drawing and not why
-    plain, why = ai_form.format_rules("contract")
-    assert DRAWING_SENTENCE not in plain and not why
+    from bll.knowledge.assemble import Context, assemble
 
-
-def test_an_old_rules_file_without_the_section_falls_back_to_the_shipped_one() -> None:
-    from bll import config as cfg
-
-    cfg.save_prompt_text(NAME, "## common\n一、只有这一条。\n\n## contract\n一、合同那条。\n")
-    text, why = ai_form.drawing_rules()
-    assert DRAWING_SENTENCE in text, "退回随程序发的那份，别让图纸没规矩"
-    assert "drawing" in why and "转换规则" in why
-    joined, why2 = ai_form.format_rules("contract", drawing=True)
-    assert "只有这一条" in joined and DRAWING_SENTENCE in joined and why2 == why
-
-
-def test_the_rules_window_adds_the_missing_section_from_the_shipped_copy(monkeypatch) -> None:
-    from PySide6.QtWidgets import QApplication
-
-    QApplication.instance() or QApplication([])
-    from bll import config as cfg
-    from ui.widgets import rules_dialog as rd
-
-    cfg.save_prompt_text(NAME, "## common\n一、只有这一条。\n\n## contract\n一、合同那条。\n")
-    monkeypatch.setattr(rd.RulesDialog, "_pull_once", lambda self: "")
-    dlg = rd.RulesDialog()
-    keys = [dlg._sec.itemData(i) for i in range(dlg._sec.count())]         # noqa: SLF001
-    assert keys == ["common", "contract", "drawing"]
-    assert "补进" in dlg._note.text() and "drawing" in dlg._note.text()   # noqa: SLF001
-    text = dlg.text()
-    assert "## drawing" in text and DRAWING_SENTENCE in text
-    assert "只有这一条" in text and "合同那条" in text, "人自己的条目一字不动"
-    # 补的是模板整节，重开不再重复补
-    cfg.save_prompt_text(NAME, text)
-    again = rd.RulesDialog()
-    assert [again._sec.itemData(i) for i in range(again._sec.count())] == keys   # noqa: SLF001
-    assert "补进" not in again._note.text()                                 # noqa: SLF001
+    with_drawing = assemble(Context(feature="format", layout="contract", drawing=True))
+    assert DRAWING_SENTENCE in with_drawing.rules_text
+    plain = assemble(Context(feature="format", layout="contract"))
+    assert plain.rules and DRAWING_SENTENCE not in plain.rules_text
 
 
 # ---------------------------------------------------------------- 几份并起来分得出图纸
@@ -152,7 +120,10 @@ def test_a_drawing_with_a_sheet_goes_through_its_own_prompt_first(tmp_path, monk
 
     assert len(first) == 1 and len(second) == 1
     p1 = first[0]
-    assert "图纸规矩" in p1 and DRAWING_SENTENCE in p1, "第一层只带图纸规矩"
+    from bll.knowledge.assemble import RULES_HEAD
+
+    assert RULES_HEAD in p1 and DRAWING_SENTENCE in p1, "第一层只带图纸规则"
+    assert "需方和项目名称" not in p1, "第一层不带填单据那几条规则"
     assert "精磨四边" in p1 and "编号图.dxf" in p1
     assert "BL-102" not in p1, "第一层只看图纸，料单的行不许进去"
     p2 = second[0]

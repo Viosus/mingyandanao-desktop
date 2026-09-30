@@ -29,7 +29,6 @@ import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from bll.config import load_formats_config
 from bll.formats.ai_convert import is_placeholder, transcribe_first
@@ -81,143 +80,14 @@ def _thinking() -> bool | None:
     return None if got is None else bool(got)
 
 
-# ---------------------------------------------------------------- 格式细节知识库
+# ---------------------------------------------------------------- 格式上的写法（规则）
 
-#: 版式上的格式细节写在这份 md 里，不写在代码里（2026-09-18 用户：「预想的是给 ai 额外喂
-#: 一个 prompt，里面都是关于格式的细节，这样可以通过知识库维护 prompt，通过 prompt 维护功能」）。
-_RULES_PATH = Path(__file__).resolve().parents[2] / "config" / "prompt_doc_format.md"
-
-#: 没有自己那一节的版式，用同族那一节
-_RULES_ALIAS = {"statement_plain": "statement", "contract_flat": "contract"}
-
-
-def _rules_text() -> str:
-    """现在生效的那一份规矩：用户配置目录 → 仓库 config → 空串。
-
-    **查找顺序只此一处**（`bll.config.load_prompt_text`）——格式页那扇「转换规则」窗
-    改的必须正是这里读的那一份，两边各写一份判据的下场就是「改了没反应」。
-    """
-    try:
-        from bll.config import load_prompt_text
-
-        return load_prompt_text(_RULES_PATH.name)[0]
-    except Exception:           # noqa: BLE001 - data_root 读不到也不该让转换崩
-        try:
-            return _RULES_PATH.read_text(encoding="utf-8") if _RULES_PATH.is_file() else ""
-        except OSError:
-            return ""
-
-
-def _sections(text: str) -> dict[str, str]:
-    """`## <键> 中文标题` 起一节，键只认第一个词。第一个 `## ` 之前的是文件头，丢掉。"""
-    out: dict[str, str] = {}
-    key = ""
-    body: list[str] = []
-    for line in text.splitlines():
-        if line.startswith("## "):
-            if key:
-                out[key] = "\n".join(body).strip()
-            key = line[3:].split()[0] if line[3:].split() else ""
-            body = []
-        elif key:
-            body.append(line)
-    if key:
-        out[key] = "\n".join(body).strip()
-    return out
-
-
-def _section_titles(text: str) -> dict[str, str]:
-    """`## <键> <中文标题>` 里的中文标题。给提示词里那行节名横幅用。"""
-    out: dict[str, str] = {}
-    for line in (text or "").splitlines():
-        if line.startswith("## "):
-            bits = line[3:].split(None, 1)
-            if bits:
-                out[bits[0]] = (bits[1].strip() if len(bits) > 1 else "")
-    return out
-
-
-def _banner(key: str, title: str) -> str:
-    """一节规矩前面那行横幅。
-
-    2026-09-23 补：`format_rules` 原先只取每节的**正文**，`## common` / `## contract`
-    的标题整个丢掉，于是模型看到的是两串各自从「一、」重新开始的序号焊在一起
-    （实测一次提示词里「一、」出现三次）。正文里还有「按上面第四条排好」这种互指，
-    在拼出来的文本里同时命中两条说相反事情的「四、」。横幅补不回互指的歧义
-    （那要改厂里的人自己写的正文，归规则窗那道提醒），但至少让「哪条属于哪节」是清楚的。
-    """
-    return f"〔{key}{('　' + title) if title else ''}　以下每条的序号只在本节内有效〕"
-
-
-#: 图纸那一节的 key（2026-09-23 用户「给图纸一个专门的规则区」）
-DRAWING_SECTION = "drawing"
-
-
-def drawing_rules() -> tuple[str, str]:
-    """图纸规矩：`## drawing` 那一节。返回 (那一节的正文, 要说给人听的一句)。
-
-    **只要原文来自 CAD 图纸就接这一节**，不管人选的是合同、订单还是「整理成 Excel」
-    （2026-09-23 用户「只要是 CAD 格式的都要走图纸规则」）。
-    用户机器上那份规矩文件是他自己攒的、不与模板合并，所以老机器上多半**没有**这一节
-    ——那时退回随程序发的那份并说一句（规则窗打开会把这一节补进他的文件里）。
-    """
-    from bll.config import builtin_prompt_text
-
-    got = _sections(_rules_text()).get(DRAWING_SECTION, "")
-    if got.strip():
-        return got, ""
-    shipped = _sections(builtin_prompt_text(_RULES_PATH.name)).get(DRAWING_SECTION, "")
-    if shipped.strip():
-        return shipped, (f"这台机器的规矩文件里还没有「{DRAWING_SECTION}」（图纸）这一节，"
-                         "这次图纸规矩用的是随程序发的那份；打开「转换规则」窗会把它补进来")
-    return "", f"{_RULES_PATH.name} 里没有「{DRAWING_SECTION}」（图纸）这一节，这次图纸只按通用规则转"
-
-
-def _rule_sections(layout_key: str, *, drawing: bool = False) -> list[str]:
-    """这一次真正接进提示词的是哪几节（回执里记这个：带了几条规矩是可量的）。
-
-    **judge 要和 `format_rules` 真正接进去的那几节一致**（2026-09-23 放行前审逮到的）：
-    原先只看用户那份文件，而 `drawing_rules()` 在用户那份**没有** drawing 节时会退回
-    随程序发的那一份——升级上来的机器正是这个形态，于是提示词里明明带着图纸规矩，
-    回执却记成没带。回执记错比不记更糟：以后拿它比「带了规矩有没有用」会比出假结论。
-    """
-    got = _sections(_rules_text())
-    want = ["common", _RULES_ALIAS.get(layout_key, layout_key)]
-    out = [k for k in dict.fromkeys(want) if got.get(k, "").strip()]
-    if drawing and drawing_rules()[0].strip():
-        out.append(DRAWING_SECTION + ("" if got.get(DRAWING_SECTION, "").strip()
-                                      else "（用的是随程序发的那一份）"))
-    return out
-
-
-def format_rules(layout_key: str, *, drawing: bool = False) -> tuple[str, str]:
-    """这种单据在格式上的细节。返回 (接进提示词的那一段, 要说给人听的中文原因，没有就空串)。
-
-    取 `common` 那一节 + 这一种单据自己那一节，原样接在提示词后面；`drawing=True`
-    （原文来自 CAD 图纸）再接 `## drawing` 那一节。
-    **取不到要如实说**（铁律 6）：静默少接一段，出来的单据和厂里开的那份差在哪，
-    人是看不出来的——同 CLAUDE.md 反复记的「没跑过的活被说成跑完没问题」那一族。
-    """
-    text = _rules_text()
-    if not text.strip():
-        return "", (f"没找到格式规矩文件 {_RULES_PATH.name}，这一次按内置的通用规则转"
-                    "——版式细节可能和厂里开出去的那份不一样。")
-    got = _sections(text)
-    titles = _section_titles(text)
-    want = ("common", _RULES_ALIAS.get(layout_key, layout_key))
-    # **每节前面补一行横幅**（2026-09-23）：不补的话两串各自从「一、」起的序号会焊在一起
-    parts = [_banner(k, titles.get(k, "")) + "\n" + got[k] for k in want if got.get(k)]
-    if drawing:
-        section, why = drawing_rules()
-        if section:
-            parts.append(_banner(DRAWING_SECTION, titles.get(DRAWING_SECTION, "图纸（CAD）"))
-                         + "\n" + section)
-        if why:
-            return "\n\n".join(parts), why
-    if not parts:
-        return "", (f"{_RULES_PATH.name} 里没有「{want[1]}」这一节，"
-                    "这一次只按通用规则转。")
-    return "\n\n".join(parts), ""
+# 版式上的写法原先写在 `config/prompt_doc_format.md`（每人一份的「个人转换规则」），按 `common` +
+# 这种单据那一节**整节**接进提示词。2026-09-30 用户：「我本意是想把 ai 规则做进 RAG 里面，这样就可以
+# 避免 ai 规则没读全的问题」「个人转换规则是完全弃用的，这个东西不应该独立于 ai 规则存在」——
+# 现在它们是一条一条的 AI 规则（公司知识表里「类型 = 规矩」的页；随程序发的那几条在
+# `config/prompt_knowledge_rules.md`），由 `bll/knowledge/assemble` 按版式 / 图纸 / 客户挑，
+# 挑中的一条不裁。这里不再读任何规则文件。
 
 
 # ---------------------------------------------------------------- 固定话术与交期
@@ -493,7 +363,8 @@ _MIXED_RULES = (
 )
 
 
-#: 每次都发的那六条。**第 1 条与第 5 条是 md 规矩不许推翻的**（见 `_RULES_PREAMBLE`）。
+#: 每次都发的那六条（程序里的护栏，不进规则库——2026-09-30 用户拍板「护栏留在程序里」）。
+#: **第 1 条与第 5 条是规则库里的规则不许推翻的**（见 `_RULES_PREAMBLE`）。
 _BASE_RULES = (
     "每一格都逐字照抄原文，不换算、不补全、不润色；",
     "**原文里没有的一律填 null**，绝不编、绝不算、也不要写「无」「未提供」这类占位话；",
@@ -537,13 +408,21 @@ _TAIL_RULES = (1, 2, 4)
 _TAIL_HEAD = "\n【再说一遍，上面那份原文里没有的东西一个都不许填】\n"
 
 
-def restate_tail(cfg: dict | None = None) -> str:
-    """原文之后重述的那一小段。关掉或取不到就返回空串。"""
+#: 规则库里标了「必守」的规则，原文之后只复述**标题**（正文前面已经给过；2026-09-30 用户「避免 ai 规则
+#: 没读全」——必守的那几条摆在最近处，模型动笔前最后看到的是它们的名字）
+_TAIL_MUST_HEAD = "上面「这种单据在格式上的细节」里标了（必守）的几条，动笔前再对一遍："
+
+
+def restate_tail(cfg: dict | None = None, *, must_titles=()) -> str:
+    """原文之后重述的那一小段。关掉或取不到就返回空串。`must_titles`：这一次挑中的必守规则的标题。"""
     section = ((cfg if cfg is not None else _cfg()) or {}).get("prompt")
     if isinstance(section, dict) and section.get("restate_after_text") is not None:
         if not section.get("restate_after_text"):
             return ""
     lines = [f"{i + 1}. {_BASE_RULES[i]}" for i in _TAIL_RULES]
+    must = [str(t).strip() for t in must_titles if str(t).strip()]
+    if must:
+        lines.append(_TAIL_MUST_HEAD + "、".join(f"【{t}】" for t in must) + "。")
     return (_TAIL_HEAD + "\n".join(lines)
             + "\n只输出那一个 JSON 对象，不要写别的话。\n")
 
@@ -592,7 +471,7 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
     """问法。返回 (提示词, 这份模板上的空格 key)。
 
     `files`：这一次并了几份文件（>1 时多给三条「怎么合」的规矩，见 `_MULTI_RULES`）。
-    `rules`：`config/prompt_doc_format.md` 里这种单据的格式细节，原样接在规则后面。
+    `rules`：规则库里挑中的这种单据的写法规则（`assemble(...).rules_text`，一条不裁），接在程序护栏后面。
     `drawing`：原文来自 CAD 图纸（多给 `_DRAWING_RULES` 那三条）。
     `mixed`：图纸先单独过了一层，这一层拿到的是「料单 + 图纸信息」（多给 `_MIXED_RULES`）。
     `knowledge`：公司知识层按键挑出来的那几页（`bll/knowledge/assemble.py`，2026-09-26），
@@ -685,22 +564,29 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     row_reference = None if facts.has_rows else sheet_facts.pdf_row_reference(content)
 
     layout = load_layout(layout_key)
-    # 只要原文来自 CAD 图纸，就把规矩文件里 `## drawing` 那一节也接上（2026-09-23）
-    rules, why_no_rules = format_rules(layout_key, drawing=from_drawing)
-    # 公司知识层（2026-09-26）：按版式 / 是否图纸 / 原文里出现的客户词挑出相关的页，接在规矩之后。
+    # 规则与公司知识（2026-09-30 规则并进规则库）：按版式 / 是否图纸 / 原文里出现的客户词挑，
+    # 规则一条不裁、接在程序护栏之后；知识页按预算裁、接在规则之后。原文来自 CAD 图纸时图纸那一族
+    # 规则也带（2026-09-23「只要是 CAD 格式的都要走图纸规则」）。
     # **只读本机快照、不连库**（转一份文书不走 RDS 往返，09-20 口径）；裁掉的页在 flags 里点名。
     from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
 
     knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout=layout_key,
                                                       drawing=from_drawing, text_probe=content.text))
-    head, blank_keys = _prompt(_DOC_ZH.get(layout_key, "单据"), layout if layout.ok else None,
-                               files=_file_count(content), rules=rules,
-                               drawing=from_drawing, mixed=mixed, knowledge=knowledge.text,
-                               program=facts)
+    kind_zh = _DOC_ZH.get(layout_key, "单据")
+    # 一条规则都没挑到要如实说：出来的单据和厂里开的那份差在哪，人是看不出来的
+    why_no_rules = "" if knowledge.rules else (
+        f"规则库里没有适用于《{kind_zh}》的规则，这一次只按程序里的通用规矩转"
+        "——版式细节可能和厂里开出去的那份不一样。")
+    head, blank_keys = _prompt(kind_zh, layout if layout.ok else None,
+                               files=_file_count(content), rules=knowledge.rules_text,
+                               drawing=from_drawing, mixed=mixed,
+                               knowledge=knowledge.knowledge_text, program=facts)
     if content.text.strip():
         # **原文之后再说一遍最硬的那几条**（2026-09-23）：指令全在前面、原文一万多字在后面，
         # 模型动笔前读到的最后一行是原件的落款行。扫描件直发那一支不接（见下面那支的说明）。
-        obj, err = _ask(head + content.text + "\n【原文结束】" + restate_tail(cfg),
+        # 规则库里标了必守的那几条，这里再点一次名（2026-09-30）。
+        obj, err = _ask(head + content.text + "\n【原文结束】"
+                        + restate_tail(cfg, must_titles=knowledge.must_titles),
                         cfg=cfg, progress=progress, should_stop=should_stop)
     else:
         # 扫描件：**整份 PDF 交给模型自己 OCR 再填**（2026-09-16 实测比渲染成图 + 视觉准：
@@ -751,19 +637,18 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 是量不出来的——`out.raw` 全仓没有一处读它，改动的收益只能凭感觉。
         from bll.formats.convert_log import record
 
-        sections = _rule_sections(layout_key, drawing=from_drawing)
         said_rows = f"逐片明细 {len(facts.rows)} 行由程序直接从 Excel 读" if facts.has_rows else ""
         record(layout_key=layout_key, model=_text_model(),
                prompt_chars=len(head), source_chars=len(content.text),
                reply_chars=len(json.dumps(obj, ensure_ascii=False)) if obj else 0,
-               obj=obj, sections=sections, verify=checked,
+               obj=obj, rules=knowledge.rules, verify=checked,
                note="；".join(x for x in (why_no_rules, said_rows) if x),
                pages=knowledge.included, omitted=knowledge.omitted)
         from bll.knowledge.knowledge_log import record as record_knowledge
 
         record_knowledge(feature="format", included=knowledge.included,
                          omitted=knowledge.omitted, chars=knowledge.chars,
-                         budget=knowledge.budget, legacy=[f"rules:{s}" for s in sections],
+                         budget=knowledge.budget, rules=knowledge.rules,
                          note=knowledge.note, probe_hits=knowledge.probe_hits)
     if facts.has_rows and isinstance(obj, dict):
         # **跑在落地前核对之后**：那道闸门只查模型交回的东西；程序读的是原件原样，

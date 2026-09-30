@@ -34,6 +34,7 @@ from bll.knowledge.model import (
     Page,
     join_terms,
     normalize,
+    priority_zh,
     split_terms,
     validate_keys,
 )
@@ -138,7 +139,7 @@ def _meta_lines(page: Page) -> list[str]:
         out.append(f"- 客户：{page.customer}")
     if page.match_terms:
         out.append(f"- 命中词：{join_terms(page.match_terms)}")
-    out.append(f"- 级别：{PRIORITY_ZH.get(int(page.priority or 2), '应带')}")
+    out.append(f"- 级别：{priority_zh(page) or PRIORITY_ZH.get(2)}")
     out.append(f"- 类型：{KIND_ZH.get(page.kind, page.kind)}")
     if page.status and page.status != "confirmed":
         out.append(f"- 状态：{STATUS_ZH.get(page.status, page.status)}")

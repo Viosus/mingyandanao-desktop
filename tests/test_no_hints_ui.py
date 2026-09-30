@@ -396,8 +396,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/ai/llm_client.py", "bll/auth/auth_provision.py", "bll/auth/company_provision.py",
     "bll/auth/db_provision.py", "bll/auth/llm_provision.py", "bll/auth/oss_provision.py",
     "bll/auth/provision.py", "bll/auth/service.py", "bll/brain/errors.py", "bll/dwg/channels.py",
-    "bll/dwg/pdf_scale.py", "bll/dwg/service.py", "bll/dwg/to_pdf.py", "bll/formats/rules_lint.py",
-    "bll/formats/rules_store.py", "bll/knowledge/store.py", "bll/store/blobs.py", "bll/store/db.py",
+    "bll/dwg/pdf_scale.py", "bll/dwg/service.py", "bll/dwg/to_pdf.py",
+    "bll/knowledge/store.py", "bll/store/blobs.py", "bll/store/db.py",
     "bll/store/dbapi.py", "bll/store/order_ops.py", "bll/store/oss.py",
     # 第五波（2026-09-28 收尾）
     "bll/ai/stream.py", "bll/brain/client.py", "bll/brain/present.py", "bll/brain/session.py",

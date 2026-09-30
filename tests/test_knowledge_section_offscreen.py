@@ -130,7 +130,8 @@ def test_apply_params_focus_moves_the_highlight() -> None:
     said = dct.apply_params({"focus": "skills"})
     assert dct._tabs.currentIndex() == dct._TAB_INDEX["skills"]      # noqa: SLF001
     assert dct._header.current() == "skills"                         # noqa: SLF001
-    assert said == "已打开知识库的「AI 规矩」。"
+    # 2026-09-30 起「AI 规矩」与公司知识同一个编辑器，打开时刷一遍并报条数（连不上库也当场说）
+    assert said.startswith("已打开知识库的「AI 规矩」"), said
     # AI 的 focus_dict 最终也是切 _tabs：直接切一下，页头照样跟
     dct._tabs.setCurrentIndex(dct._TAB_INDEX["normalize"])           # noqa: SLF001
     assert dct._header.current() == "normalize"                      # noqa: SLF001
@@ -343,18 +344,22 @@ def test_dict_deletes_ask_through_confirm_dialog() -> None:
     assert isinstance(page._last_confirm, ConfirmDialog)             # noqa: SLF001
     assert "删除选中的 2 条话术" in page._last_confirm.body_text()    # noqa: SLF001
 
+    from bll.knowledge.model import Page
+
     deleted: list = []
-    page._selected_skill_ids = lambda: [7]                           # noqa: SLF001
-    page._menu_delete_skills = lambda rows: deleted.append(rows) or ""  # noqa: SLF001
-    page._delete_skills()                                            # noqa: SLF001
-    assert "删除选中的 1 条规矩" in page._last_confirm.body_text()     # noqa: SLF001
+    rule = Page(slug="r7", title="规则七", body="b", kind="rule")
+    rule.db_id = 7
+    page._rules.selected = lambda: [rule]                            # noqa: SLF001
+    page._rules.menu_delete = lambda rows: deleted.append(rows) or ""  # noqa: SLF001
+    page._rules.delete_selected()                                    # noqa: SLF001
+    assert "删除选中的 1 条 AI 规则" in page._last_confirm.body_text()  # noqa: SLF001
     assert deleted == [], "没人点「删除」就删了"
 
     page._exec_dialogs = True                                        # noqa: SLF001 - 真 exec、点删除
     _answer(True)
-    page._delete_skills()                                            # noqa: SLF001
+    page._rules.delete_selected()                                    # noqa: SLF001
     assert deleted == [[{"id": 7}]]
 
     page._confirm_dialogs = False                                    # noqa: SLF001 - 测试开关：直接放行
-    page._delete_skills()                                            # noqa: SLF001
+    page._rules.delete_selected()                                    # noqa: SLF001
     assert len(deleted) == 2

@@ -63,10 +63,10 @@ def test_remarks_tab_confirm_says_why(page, monkeypatch) -> None:
     assert REASON in page._r_hint.text()                       # noqa: SLF001
 
 
-def test_skills_tab_menu_delete_returns_why(page) -> None:
-    said = page._menu_delete_skills([{"id": 5}])               # noqa: SLF001
+def test_rules_tab_menu_delete_returns_why(page) -> None:
+    said = page._rules.menu_delete([{"id": 5}])                # noqa: SLF001
     assert REASON in said
-    assert REASON in page._s_hint.text()                       # noqa: SLF001
+    assert REASON in page._rules.hint.text()                   # noqa: SLF001
 
 
 def test_no_bare_connect_left_in_dict_page() -> None:
