@@ -61,6 +61,10 @@ class FormResult:
     #: 逐片明细是谁读的：`program` 程序直接从 Excel 料单读 / `model` 模型读 / 空 = 没有明细
     #: （2026-09-28 起能直接读的料单不再经模型，见 `bll/formats/sheet_facts.py`）
     rows_from: str = ""
+    #: 这一次带了哪几条规则（标题，按发给模型的顺序）——给人看「这次按什么规矩填的」（2026-09-30）
+    rule_titles: list[str] = field(default_factory=list)
+    #: AI 逐条复查的结果（`bll/formats/rule_review.ReviewResult`）；这种单据不复查时是 None
+    review: object = None
 
 
 def _cfg() -> dict:
@@ -516,8 +520,10 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
 
 def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                   progress: Callable[[int], None] | None = None,
-                  should_stop=None) -> FormResult:
-    """让 qwen 把一份文件的内容填成单据表单。返回可直接渲染的 data / values。"""
+                  should_stop=None, say: Callable[[str], None] | None = None) -> FormResult:
+    """让 qwen 把一份文件的内容填成单据表单。返回可直接渲染的 data / values。
+
+    `say`：一句话的进度（复查那几步用；`progress` 只报收到了多少字）。"""
     out = FormResult()
     if not content.ok:
         out.note = content.note
@@ -581,13 +587,15 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                                files=_file_count(content), rules=knowledge.rules_text,
                                drawing=from_drawing, mixed=mixed,
                                knowledge=knowledge.knowledge_text, program=facts)
+    out.rule_titles = [p.title for p in knowledge.rule_pages]
     if content.text.strip():
         # **原文之后再说一遍最硬的那几条**（2026-09-23）：指令全在前面、原文一万多字在后面，
         # 模型动笔前读到的最后一行是原件的落款行。扫描件直发那一支不接（见下面那支的说明）。
         # 规则库里标了必守的那几条，这里再点一次名（2026-09-30）。
-        obj, err = _ask(head + content.text + "\n【原文结束】"
-                        + restate_tail(cfg, must_titles=knowledge.must_titles),
-                        cfg=cfg, progress=progress, should_stop=should_stop)
+        asked = (head + content.text + "\n【原文结束】"
+                 + restate_tail(cfg, must_titles=knowledge.must_titles))
+        obj, err = _ask(asked, cfg=cfg, progress=progress, should_stop=should_stop)
+        fill_messages = _messages(asked, None)
     else:
         # 扫描件：**整份 PDF 交给模型自己 OCR 再填**（2026-09-16 实测比渲染成图 + 视觉准：
         # 同一份扫描合同，直发读对了合同号，渲染那条把年份抄错了一年）。
@@ -597,6 +605,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         head = head.replace("\n【原文开始】\n", "")
         obj, err = _ask(head, cfg=cfg, progress=progress, pdf=content.raw_pdf,
                         should_stop=should_stop)
+        fill_messages = _messages(head, content.raw_pdf)
     if err:
         out.note = err
         return out
@@ -615,6 +624,23 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 规则 > AI（铁律 1）：不采信，两个框都空着，签之前人手工勾。
         obj["delivery_mode"] = None
         out.flags.append("提货方式图纸上不会写，模型给的那一个没有依据、不采信——合同上两个框都空着")
+    if isinstance(obj, dict) and knowledge.rule_pages:
+        from bll.formats import rule_review
+
+        if rule_review.enabled_for(layout_key):
+            # **AI 逐条复查规则，没守住的让填表的模型改，改完再查一遍**（2026-09-30 用户：
+            # 「既然能查出 qwen 漏了什么规则，为什么不查出之后直接让他补上呢」）。
+            # 跑在落地前逐格核对**之前**：改过的那几格照样要过那道确定性闸门（铁律 1）。
+            obj, reviewed = rule_review.run(
+                obj, knowledge.rule_pages, kind_zh=kind_zh, source_text=content.text,
+                pdf=content.raw_pdf if not content.text.strip() else None,
+                knowledge_text=knowledge.knowledge_text, rows_by_program=facts.has_rows,
+                fill_messages=fill_messages, fill_model=_text_model(), fill_thinking=_thinking(),
+                locked=("delivery_mode",) if from_drawing else (),
+                llm_cfg=cfg, should_stop=should_stop, progress=say)
+            out.review = reviewed
+            out.raw = obj
+            out.flags.extend(reviewed.flags)
     # **落地前逐格核对**（2026-09-23 用户「规则太多，qwen3.8 忘记规则」查出来的真问题）：
     # 这条出签章单据的路此前一道确定性校验都没有——`check_numbers` 的调用方在
     # ai_convert / custom_form / drawing_brief 都有，唯独这里零命中，而唯一的算术闸门
@@ -970,11 +996,21 @@ def _date(value) -> str:
     return _norm_date(text.strip())
 
 
+def _messages(prompt: str, pdf: tuple[str, bytes] | None) -> list[dict]:
+    """填表那一次发出去的消息。复查让它接着改时原样再发一遍（同一份原件、同一份规矩）。"""
+    from bll.ai.llm_client import attach_pdf
+
+    messages = [{"role": "user", "content": prompt}]
+    if pdf is not None:
+        messages = attach_pdf(messages, pdf[0], pdf[1])
+    return messages
+
+
 def _ask(prompt: str, *, cfg: dict | None, progress,
          pdf: tuple[str, bytes] | None = None, should_stop=None) -> tuple[dict, str]:
     """问文本模型。`pdf` 非空时把**整份 PDF** 挂上去让平台自己 OCR
     （走 text 段——vision 段实测拒收 PDF）。"""
-    from bll.ai.llm_client import LlmError, attach_pdf, chat, extract_json_object
+    from bll.ai.llm_client import LlmError, chat, extract_json_object
 
     received: list[str] = []
 
@@ -983,9 +1019,7 @@ def _ask(prompt: str, *, cfg: dict | None, progress,
         if progress is not None:
             progress(sum(len(x) for x in received))
 
-    messages = [{"role": "user", "content": prompt}]
-    if pdf is not None:
-        messages = attach_pdf(messages, pdf[0], pdf[1])
+    messages = _messages(prompt, pdf)
     try:
         result = chat(messages, cfg=cfg, json_mode=True,
                       temperature=0.0, stream_cb=_cb, model=_text_model(),

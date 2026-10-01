@@ -42,6 +42,9 @@ def pytest_configure(config):
     照旧自己 reload / monkeypatch。"""
     import tempfile
 
+    config.addinivalue_line(
+        "markers", "rule_review: 这个用例要转格式填单据之后那一步 AI 复查（缺省关，见 _rule_review_off）")
+
     global SESSION_SANDBOX
     sandbox = Path(tempfile.mkdtemp(prefix="erpf_pytest_session_"))
     SESSION_SANDBOX = sandbox
@@ -453,6 +456,20 @@ def _isolate_knowledge_files(monkeypatch, tmp_path):
     root.mkdir(exist_ok=True)
     monkeypatch.setattr(snapshot, "path", lambda: root / "pages.json")
     monkeypatch.setattr(knowledge_log, "log_path", lambda: root / "知识引用记录.log")
+
+
+@pytest.fixture(autouse=True)
+def _rule_review_off(request, monkeypatch):
+    """转格式填单据之后的 AI 复查（`bll/formats/rule_review.py`，2026-09-30）在测试里缺省关。
+
+    产品里合同 / 订单 / 对账单缺省开；而现有几十条用例把「最后一次发给模型的提示词」当成填表那一次
+    来断言，复查是后一次调用，开着就把它们的断言换成了复查的问法。复查自己的行为在
+    `tests/test_rule_review.py` 里测，那些用例挂 `@pytest.mark.rule_review` 打开。"""
+    if request.node.get_closest_marker("rule_review"):
+        return
+    from bll.formats import rule_review
+
+    monkeypatch.setattr(rule_review, "enabled_for", lambda *_a, **_k: False)
 
 
 @pytest.fixture(autouse=True)

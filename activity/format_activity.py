@@ -2530,14 +2530,22 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._show_handoff_note()
             return
         filled: dict = {}
-        if plan.asks and self._confirm_missing() and self._exec_dialogs:
+        review_open = list(getattr(plan, "review_open", []) or [])
+        if (plan.asks or review_open) and self._confirm_missing() and self._exec_dialogs:
             from ui.widgets.missing_info_dialog import MissingInfoDialog
 
-            dlg = MissingInfoDialog(plan.title, plan.asks, plan.flags, self.dialog_parent())
+            # AI 复查之后仍说没守住的几处也摆在这扇窗上（2026-09-30）：那是 AI 看出来的，
+            # 程序不替人改，出不出由人定
+            # 复查那几处窗上单列了，提示里同一句就不再摆一遍
+            flags = [f for f in plan.flags if "需人工核实）：" not in f] if review_open else plan.flags
+            dlg = MissingInfoDialog(plan.title, plan.asks, flags, self.dialog_parent(),
+                                    review=review_open)
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 # **「先不出」就真的不出**：半份单据比没有单据糟
-                self._hint.setText(f"这一次没有出文件（有 {len(plan.asks)} 格没读出来，"
-                                   "你选了先不出）。")
+                why = "，".join(x for x in (
+                    f"有 {len(plan.asks)} 格没读出来" if plan.asks else "",
+                    f"AI 复查还有 {len(review_open)} 处说没守住规则" if review_open else "") if x)
+                self._hint.setText(f"这一次没有出文件（{why}，你选了先不出）。")
                 self._show_handoff_note()
                 return
             filled = dlg.filled()

@@ -195,6 +195,9 @@ class DocPlan:
     flags: list = field(default_factory=list)
     ok: bool = False
     note: str = ""
+    #: 这一次按哪几条规则填的（标题）；AI 复查之后仍没守住、要人看一眼的那几处（2026-09-30）
+    rule_titles: list = field(default_factory=list)
+    review_open: list = field(default_factory=list)
 
 
 def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
@@ -227,12 +230,16 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
         progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把它填成单据……")
     form = fill_doc_form(content, layout_key, cfg=cfg, should_stop=should_stop,
                          progress=(lambda n: progress(f"qwen 正在填表：已收到 {n} 字……"))
-                         if progress is not None else None)
+                         if progress is not None else None, say=progress)
     plan.form = form
     if not form.ok:
         plan.note = form.note or "没填出这份单据。"
         return plan
     plan.flags = list(form.flags)
+    plan.rule_titles = list(getattr(form, "rule_titles", []) or [])
+    from bll.formats.rule_review import open_items
+
+    plan.review_open = open_items(getattr(form, "review", None))
     layout = load_layout(layout_key)
     if layout.ok:
         plan.asks = _plan_asks(form, layout)
@@ -315,6 +322,11 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
         return "", str(exc)
     _register(conn, out)
     said = f"已按《{plan.title}》的版式出好：{note}{said_filled}"
+    if plan.rule_titles:
+        # 这次按哪几条规则填的（2026-09-30 用户「怎么查验 qwen 是否漏读？用户怎么知道？」）：
+        # 规则发没发给它是程序的事、可以说死；守没守住看下面「要注意的」里 AI 复查那一句
+        said += (f"　这次按 {len(plan.rule_titles)} 条规则填的："
+                 + "、".join(f"【{t}】" for t in plan.rule_titles))
     flags = list(plan.flags) + list(missing)
     if flags:
         said += "　要注意的：" + "；".join(_money_first(flags))

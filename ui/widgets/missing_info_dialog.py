@@ -41,9 +41,12 @@ MAX_ASKS = 20
 class MissingInfoDialog(QDialog):
     """「这几格没读出来，要不要就这样出」。`filled()` 给人填进去的那几格。"""
 
-    def __init__(self, title: str, asks, flags, parent=None) -> None:
+    def __init__(self, title: str, asks, flags, parent=None, *, review=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("有几格没读出来")
+        #: AI 复查之后仍没守住的那几处（2026-09-30）：一处一行的人话，**只摆不改**——
+        #: 那是 AI 看出来的，要人看一眼再决定出不出
+        self._review = [str(x) for x in (review or []) if str(x).strip()]
+        self.setWindowTitle("有几格没读出来" if asks else "出之前看一眼")
         self._asks = list(asks or [])[:MAX_ASKS]
         self._cut = max(0, len(asks or []) - MAX_ASKS)
         self._edits: dict[str, QLineEdit] = {}
@@ -57,10 +60,23 @@ class MissingInfoDialog(QDialog):
         # 只留问题 + 对象名（2026-09-28 铁律 12；原先后面接着「现在填进去，或者留空就这样出
         # （留空的格子在单据上也空着，不会编数）」那句说明——留空就空着是代码的规矩，不靠这句话）
         n = len(self._asks) + self._cut
-        head = QLabel(f"《{title}》有 {n} 格没读出来，就这样出吗？")
+        bits = []
+        if n:
+            bits.append(f"有 {n} 格没读出来")
+        if self._review:
+            bits.append(f"AI 复查还有 {len(self._review)} 处说没守住规则")
+        head = QLabel(f"《{title}》{'，'.join(bits) or '填好了'}，就这样出吗？")
         head.setObjectName("missingInfoQuestion")
         head.setWordWrap(True)
         v.addWidget(head)
+
+        if self._review:
+            # AI 复查的原话（数据），objectName 给提示护栏认
+            said = QLabel("\n".join(f"{i + 1}. {x}" for i, x in enumerate(self._review)))
+            said.setObjectName("missingInfoReview")
+            said.setWordWrap(True)
+            said.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            v.addWidget(said)
 
         if self._asks:
             inner = QWidget()
@@ -81,7 +97,7 @@ class MissingInfoDialog(QDialog):
             area.setWidget(inner)
             area.setMinimumHeight(min(320, 40 + 34 * len(self._asks)))
             v.addWidget(area)
-        else:
+        elif not self._review:
             none = QLabel("没有空着的格子")
             none.setProperty("class", "infoText")
             v.addWidget(none)
