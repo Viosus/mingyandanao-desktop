@@ -150,6 +150,7 @@ class ToolStrip(QFrame):
         # 2026-09-29 知识库维护权限：记录库改与确认、公司知识查 / 提议 / 改 / 关掉 / 确认
         "kb_update": "改记录库条目", "kb_confirm": "确认记录库条目",
         "kb_page_search": "查公司知识", "kb_page_propose": "提议公司知识",
+        "search_reference": "查国标与工艺资料",
         "kb_page_update": "改公司知识", "kb_page_hide": "关掉公司知识", "kb_page_confirm": "确认公司知识",
         "add_remark_template": "话术入库", "confirm_remark_template": "确认话术",
         "update_order_field": "改订单字段", "export_task_sheets_csv": "导出任务单",

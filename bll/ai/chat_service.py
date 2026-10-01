@@ -93,6 +93,46 @@ class TurnState:
     context_files: list = field(default_factory=list)
 
 
+def _reference_note(user_text: str) -> str:
+    """按用户这句话从参考资料里自动查一次（`bll/knowledge/retrieve.auto_context`）。
+
+    分数够不着门槛（`search.auto_min_coverage`）就返回空串——日常的「把这单转成合同」不带任何条文。
+    查到了就记一笔回执（交给模型的是哪几段）。永不抛：检索出任何错都不该拦住对话。"""
+    try:
+        from bll.knowledge import retrieve
+
+        text, found = retrieve.auto_context(user_text)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[knowledge] 自动检索出错: {exc!r}", file=sys.stderr, flush=True)
+        return ""
+    if text:
+        cites = [h.chunk.cite for h in found.hits]
+        print(f"[knowledge] 对话自动检索带了 {len(cites)} 段：{cites}", file=sys.stderr, flush=True)
+        try:
+            from bll.knowledge.knowledge_log import record as record_knowledge
+
+            record_knowledge(feature="chat", included=[], omitted=[], chars=len(text), budget=0,
+                             retrieved=cites, note="按用户这句话自动检索参考资料")
+        except Exception:  # noqa: BLE001
+            pass
+    return text
+
+
+def _unseen_standards_note(answer: str, messages: list[dict]) -> str:
+    """回答里提到的标准号，这一轮交给模型的东西里一处都没有 → 说一句（2026-09-30）。
+
+    同日实测：不给原文时 qwen 张口就是「依据 GB/T 11944-2012 第 5.3.2 条」，版本条号几乎全错。
+    这道是确定性的：只比标准号在不在这一轮的提示词、用户原话与工具结果里，不判内容对不对。"""
+    from bll.knowledge.retrieve import unseen_standards
+
+    seen = "\n".join(str(m.get("content") or "") for m in messages if isinstance(m.get("content"), str))
+    missing = unseen_standards(answer, seen)
+    if not missing:
+        return ""
+    return ("回答里提到的 " + "、".join(missing) + " 不在这一轮查到的资料里，"
+            "是模型凭记忆说的，版本与条号未经核对。")
+
+
 def context_files_note(files: list[dict]) -> str:
     """摆在用户这句话前面的那条 system 提示：本会话刚放进来的是哪几份（2026-09-23）。
 
@@ -389,6 +429,11 @@ class ChatService:
         if files:
             # 刚放进来的那几份**摆在用户这句话前面**，模型一眼看得到；不存历史（见 docstring）
             messages.append({"role": "system", "content": context_files_note(files)})
+        reference = _reference_note(user_text)
+        if reference:
+            # 按这句话从参考资料（国标、作业指导书）里检索出的几段，带出处（2026-09-30 第二期）。
+            # 不存历史：下一轮按下一句话重新找
+            messages.append({"role": "system", "content": reference})
         messages.append({"role": "user", "content": user_text})
 
         user_turn_id = self._save_turn(session_id, "user", user_text)
@@ -525,6 +570,9 @@ class ChatService:
             # （UI 纯文字铁律；只去格式记号，不改文字与数字）
             final = sanitize_reply(result.content) or "（模型没有返回内容）"
             on_event("done", final)
+            said = _unseen_standards_note(final, state.messages)
+            if said:
+                on_event("notice", said)
             self._finish(state, final)
             return None
 

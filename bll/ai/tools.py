@@ -1274,6 +1274,13 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"keyword": {"type": "string"},
                  "status": {"type": "string", "description": "pending 待确认 / confirmed 已确认 / hidden 已关掉，空=全部"}}),
              _kb_tools.kb_page_search, True),
+    # 参考资料检索（2026-09-30 第二期）：国标、作业指导书全文按条款切好，按问题找几段原文、带出处
+    ToolSpec("search_reference",
+             "按问题从资料库（国家标准、本厂作业指导书与公司知识）里检索几段原文，每段带出处"
+             "（标准号 + 条号 / 资料名）。问国标或工艺怎么规定时用；一次没找到就换个说法再查。只读",
+             _p({"query": {"type": "string", "description": "想查什么，用标准里可能出现的词，如「中空玻璃 露点」"},
+                 "top_k": {"type": "integer", "description": "最多返回几段，默认 5"}}, ["query"]),
+             _kb_tools.search_reference, True),
     ToolSpec("kb_page_propose",
              "提议一页公司共享的知识（存成待确认，确认之前不发给 AI）。任何人都能提议。写操作，需用户确认",
              _p({"title": {"type": "string"}, "body": {"type": "string"},

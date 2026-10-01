@@ -183,6 +183,9 @@ def _visible(page: Page, ctx: Context, owner: str, probe: str,
     """这一页这一次该不该带（两类共用一份判据）。返回 (带不带, 命中的词)。"""
     if page.status != "confirmed":
         return False, []
+    if page.kind == "reference":
+        # 参考资料（国标、作业指导书全文）只按问题检索（`retrieve.py`），整页带一份就是几万字
+        return False, []
     if page.owner and ctx.owner is not None and page.owner != owner:
         return False, []
     if page.feature not in ("any", ctx.feature):

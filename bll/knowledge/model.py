@@ -40,11 +40,15 @@ STAGE_ZH = {"global": "全阶段", **STAGE_TITLES}
 #: ai 规则没读全的问题」「个人转换规则……不应该独立于 ai 规则存在」）：与另外三类同一张表、同一套
 #: 按键挑选，区别有三——① 改它要「维护 AI 规则」权限（另外三类是「维护知识库」）；② 挑中的规则
 #: **一条不裁**（另外三类按功能预算裁）；③ 在提示词里单独成段、标明「必须遵守」。
-KINDS = ("rule", "profile", "case", "doc")
-KIND_ZH = {"rule": "规矩", "profile": "客户档案", "case": "案例", "doc": "制度文档"}
+#: 「参考资料」（2026-09-30 用户「首先要录入所有国标文档和深加工工艺」）：国标、作业指导书这类**整份全文**，
+#: 几万字一份——**永不按标签整页带进提示词**，只按问题检索、带出处取几段（`retrieve.py`）。
+#: 改它与另外三类一样要「维护知识库」权限。
+KINDS = ("rule", "profile", "case", "doc", "reference")
+KIND_ZH = {"rule": "规矩", "profile": "客户档案", "case": "案例", "doc": "制度文档",
+           "reference": "参考资料"}
 RULE_KIND = "rule"
-#: 公司知识那三类（知识库「公司知识」页签列这些，「AI 规矩」页签列规矩）
-KNOWLEDGE_KINDS = ("profile", "case", "doc")
+#: 公司知识那几类（知识库「公司知识」页签列这些，「AI 规矩」页签列规矩）
+KNOWLEDGE_KINDS = ("profile", "case", "doc", "reference")
 
 
 def is_rule(page) -> bool:

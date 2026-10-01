@@ -40,10 +40,11 @@ def _rotate(path: Path) -> None:
 
 def record(*, feature: str, included: list[str], omitted: list[str], chars: int,
            budget: int, rules: list[str] | None = None, note: str = "",
-           probe_hits: dict | None = None) -> Path | None:
+           probe_hits: dict | None = None, retrieved: list[str] | None = None) -> Path | None:
     """记一条。返回写到哪儿；没记成返回 None（**绝不抛**）。
 
-    `rules`：这一次带了哪几条规则（2026-09-30 起规则也从这里挑，一条不裁，所以只记带了哪几条）。"""
+    `rules`：这一次带了哪几条规则（2026-09-30 起规则也从这里挑，一条不裁，所以只记带了哪几条）。
+    `retrieved`：按问题从参考资料里检索出、交给模型的那几段的出处（2026-09-30 第二期）。"""
     try:
         path = log_path()
         if path is None:
@@ -62,6 +63,8 @@ def record(*, feature: str, included: list[str], omitted: list[str], chars: int,
             row["带了哪几条规则"] = list(rules)
         if probe_hits:
             row["命中词"] = {str(k): list(v) for k, v in probe_hits.items()}
+        if retrieved:
+            row["检索到的资料"] = list(retrieved)
         if note:
             row["说明"] = note
         _rotate(path)

@@ -1,0 +1,400 @@
+"""把一份整的资料（国标 PDF、作业指导书 Word）读成一页「参考资料」（`kind = reference`）。
+
+2026-09-30 用户：「首先要录入所有国标文档和深加工工艺。国标的录入和整理基本上是一次性的，因为行业通用」
+「可以用最新版，以及原文可以每次都录入一遍，你加工好存在我 d 盘里面备份」。
+所以这里只做**确定性的整理**——抽文字、去页眉页脚、按条款切、每条写上完整的条款路径——不调模型、不改写
+一个字（铁律 1：整理错一条，后面每次检索都错）。产物是一页，正文里用 `### ` 标题行分条，
+`retrieve.chunks_of` 照它切；存公司库或导出成 `.erpfkb.md` 都是这一份。
+
+**国标原文不随安装包发**（GB/T 有版权）：每家公司用自己手里的文件在知识库页导入一次，存进自己公司的库。
+
+三条踩出来的口径（同日拿 4 份 2025 版国标实跑）：
+1. **条款号只认「往后走」的**：正文里「15mm 内」「2.5;对于」这种数字开头的行不是条款，判据是
+   条号要比上一个大、且章号只许往下一章走一步（`_accept_heading`）；
+2. **页码按页去**：每页最后一行是阿拉伯 / 罗马数字的才当页码丢掉，不在全文里删「单独一个数字」的行
+   ——表格里一格一行的数值会被一起删掉；
+3. **认不出条款结构就按段落存**（不是国标的 PDF、扫描件转出来的乱序文字），并在 `note` 里说清，
+   别交一份切得乱七八糟的「条款」。
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from bll.knowledge.model import Page, slugify
+
+REFERENCE_KIND = "reference"
+#: 参考资料页的「单据」那一格**恒填这个**（2026-09-30）：0.11.0 及以前的客户端不认得 `reference`
+#: 这一类，会把它当普通知识页按标签整页带进每一次提示词（钻孔、钻铣那几份只有几百字，装得进预算）；
+#: 而老客户端判「单据」那一格是「这一次认出的单据种类里有它才带」，从来没有哪种单据叫这个名字，
+#: 于是老机器上自然跳过。新版本不看这一格（`assemble` 直接按类型跳过）。
+REFERENCE_DOC_KIND = "参考资料"
+
+_STD_RE = re.compile(r"^(GB(?:\s*/\s*T)?)\s*(\d{4,5}(?:\.\d{1,2})?)\s*[—\-－–]+\s*(\d{4})$")
+_REPLACE_RE = re.compile(r"^代替\s*(.+)$")
+_DATES_RE = re.compile(r"(\d{4}-\d{2}-\d{2})\s*发布\s*(\d{4}-\d{2}-\d{2})\s*实施")
+_HEAD_RE = re.compile(r"^((?:\d{1,2}|[A-H])(?:\.\d{1,2}){0,4})\s*([一-鿿（(“\"].{0,80})$")
+#: 附录的标题行：**整行**就是「附录 A」（后面至多跟「(资料性)」）。同日实测：正文注释折行成
+#: 「…见\n附录 D。」，只认行首的写法把它当成了附录标题，第 6 章往后的条款全被吞进了附录 D
+_APPENDIX_RE = re.compile(r"^附\s*录\s*([A-H])\s*(?:[（(]\s*(?:资料性|规范性)\s*[)）].*)?$")
+_ROMAN = set("ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩIVX")
+_TOC_RE = re.compile(r"…{2,}|\.{6,}")
+
+
+@dataclass
+class Imported:
+    page: Page | None = None
+    ok: bool = False
+    note: str = ""
+    clauses: int = 0
+    chars: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+
+def _nfkc(text: str) -> str:
+    return unicodedata.normalize("NFKC", str(text or ""))
+
+
+def _squash_cjk(text: str) -> str:
+    """「中 空 玻 璃」→「中空玻璃」（封面上的大字常常一字一空格）。英文与数字之间的空格不动。"""
+    return re.sub(r"(?<=[一-鿿])\s+(?=[一-鿿])", "", text)
+
+
+def _is_page_no(line: str) -> bool:
+    s = line.strip()
+    return bool(s) and (s.isdigit() and len(s) <= 3 or all(ch in _ROMAN for ch in s))
+
+
+# ---------------------------------------------------------------- PDF（国标）
+
+def _pdf_pages(path: Path) -> list[str]:
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(str(path))
+    try:
+        out = []
+        for i in range(len(doc)):
+            page = doc[i]
+            tp = page.get_textpage()
+            out.append(tp.get_text_range())
+            tp.close()
+            page.close()
+        return out
+    finally:
+        doc.close()
+
+
+@dataclass
+class _Cover:
+    code: str = ""          # GB/T 11944-2025
+    title: str = ""         # 中空玻璃
+    replaces: str = ""
+    issued: str = ""
+    effective: str = ""
+
+
+def _cover(first_page: str) -> _Cover:
+    got = _Cover()
+    lines = [_nfkc(x).strip() for x in first_page.splitlines() if x.strip()]
+    at = -1
+    for i, line in enumerate(lines):
+        m = _STD_RE.match(line.replace(" ", ""))
+        if m:
+            prefix = "GB/T" if "/" in m.group(1) else "GB"
+            got.code = f"{prefix} {m.group(2)}-{m.group(3)}"
+            at = i
+            break
+    if at < 0:
+        return got
+    title: list[str] = []
+    for line in lines[at + 1:]:
+        rep = _REPLACE_RE.match(line)
+        if rep:
+            got.replaces = re.sub(r"\s*[—\-－–]+\s*", "-", rep.group(1).replace(" ", ""))
+            got.replaces = re.sub(r"^(GB/T|GB)", r"\1 ", got.replaces)
+            continue
+        dates = _DATES_RE.search(line.replace(" ", ""))
+        if dates:
+            got.issued, got.effective = dates.group(1), dates.group(2)
+            break
+        if re.search(r"[A-Za-z]{3,}", line):
+            continue                        # 英文名
+        if re.search(r"[一-鿿]", line):
+            title.append(_squash_cjk(line))
+    got.title = " ".join(title).replace(":", "：")
+    return got
+
+
+def _clean_pages(pages: list[str], code: str) -> list[str]:
+    """去页眉（标准号）、页码（每页最后一行的数字）、目录行。返回整份的行。"""
+    bare = code.replace(" ", "").replace("-", "") if code else ""
+    out: list[str] = []
+    for text in pages:
+        lines = []
+        for raw in text.replace("\f", "\n").splitlines():
+            s = _nfkc(raw).strip()
+            if not s or _TOC_RE.search(s):
+                continue
+            if bare and re.sub(r"[\s—\-－–]+", "", s) == bare:
+                continue                    # 页眉上的标准号（先去掉它，页码才会落到最后一行）
+            lines.append(s)
+        while lines and _is_page_no(lines[-1]):
+            lines.pop()                     # 页码
+        out.extend(lines)
+    return out
+
+
+def _key(num: str) -> tuple:
+    return tuple((0, int(p)) if p.isdigit() else (1, ord(p)) for p in num.split("."))
+
+
+def _accept_heading(k: tuple, last: tuple) -> bool:
+    """条号要比上一个大；正文章号只许原地或往下一章走一步；附录（字母）在正文之后。"""
+    if k <= last:
+        return False
+    if k[0][0] == 0 and last[0][0] == 0:
+        return k[0][1] in (last[0][1], last[0][1] + 1)
+    return k[0][0] == 1
+
+
+def _clause_body(lines: list[str]) -> tuple[list[tuple[str, list[str]]], list[str]]:
+    """按条款切。返回 ([(条款路径, 正文行)], 前言的行)。"""
+    start = next((i for i, s in enumerate(lines) if re.match(r"^1\s*范\s*围$", s.replace(" ", " "))), -1)
+    if start < 0:
+        start = next((i for i, s in enumerate(lines) if re.match(r"^1\s*范\s*围", s)), -1)
+    preface: list[str] = []
+    if start > 0:
+        head = lines[:start]
+        at = next((i for i, s in enumerate(head) if re.sub(r"\s+", "", s) == "前言"), -1)
+        if at >= 0:
+            for s in head[at + 1:]:
+                if s.startswith(("请注意本文件", "本文件由", "本文件起草单位", "本文件主要起草人")):
+                    break
+                preface.append(s)
+    units: list[tuple[str, list[str]]] = []
+    path: dict[int, str] = {}
+    last: tuple = ((0, 0),)
+    cur: list[str] | None = None
+    for s in lines[max(start, 0):]:
+        app = _APPENDIX_RE.match(s)
+        if app:
+            k = ((1, ord(app.group(1))),)
+            if k > last:
+                last = k
+                path = {0: f"附录 {app.group(1)}"}
+                cur = []
+                units.append((path[0], cur))
+                continue
+        m = _HEAD_RE.match(s)
+        if m:
+            num, rest = m.group(1), m.group(2).strip()
+            k = _key(num)
+            # 章标题（不带点的号）里不会有数字与 √○ 这类记号：同日实测夹层玻璃那份的检验项目表
+            # 一行一个序号（「8 耐热性能 5.9 6.8 √ ○」），一路 +1 被当成了第 8～13 章
+            table_row = "." not in num and (re.search(r"[\d√○●×—]", rest) or len(rest) > 20)
+            if not table_row and _accept_heading(k, last):
+                last = k
+                depth = num.count(".") + (1 if num[0].isalpha() else 0)
+                short = len(rest) <= 30 and not re.search(r"[，。；,;]", rest)
+                path = {d: v for d, v in path.items() if d < depth}
+                path[depth] = f"{num} {rest}" if short else num
+                cur = [] if short else [rest]
+                units.append((" > ".join(path[d] for d in sorted(path)), cur))
+                continue
+        if cur is not None:
+            cur.append(s)
+    return units, preface
+
+
+def from_standard_pdf(path: str | Path) -> Imported:
+    """一份国标 PDF → 一页参考资料。封面认不出标准号就按普通 PDF 资料存。"""
+    p = Path(path)
+    got = Imported()
+    try:
+        pages = _pdf_pages(p)
+    except Exception as exc:  # noqa: BLE001 - 坏文件说人话
+        got.note = f"这份 PDF 打不开（{exc.__class__.__name__}）。"
+        return got
+    text_chars = sum(len(x.strip()) for x in pages)
+    if text_chars < 200:
+        got.note = "这份 PDF 没有文字层（像是扫描件），程序抽不出字，没有导入。"
+        return got
+    cover = _cover(pages[0] if pages else "")
+    lines = _clean_pages(pages, cover.code)
+    units, preface = _clause_body(lines) if cover.code else ([], [])
+    if cover.code and len(units) >= 10:
+        title = f"{cover.code} {cover.title}".strip()
+        meta = [f"{title}"]
+        if cover.issued or cover.effective:
+            meta.append(f"{cover.issued} 发布，{cover.effective} 实施" if cover.issued else f"{cover.effective} 实施")
+        if cover.replaces:
+            meta.append(f"代替 {cover.replaces}")
+        body = ["；".join(meta) + "。"]
+        if preface:
+            body += ["### 前言", *preface]
+        for heading, rows in units:
+            if not rows:
+                continue
+            body += [f"### {heading}", *rows]
+        page = Page(slug=slugify(cover.code.replace("/", "-")), title=title, body="\n".join(body),
+                    kind=REFERENCE_KIND, feature="any", doc_kind=REFERENCE_DOC_KIND,
+                    source_ref=f"从文件导入：{p.name}", match_terms=())
+        got.page, got.ok, got.clauses = page, True, len([u for u in units if u[1]])
+        got.chars = len(page.body)
+        got.note = f"{title}：按条款切成 {got.clauses} 条，{got.chars} 字。"
+        return got
+    # 认不出条款结构：按段落存（`retrieve.chunks_of` 没有标题行时按空行分段）
+    body = "\n".join(lines)
+    title = p.stem
+    page = Page(slug=slugify(title), title=title, body=body, kind=REFERENCE_KIND, feature="any",
+                doc_kind=REFERENCE_DOC_KIND, source_ref=f"从文件导入：{p.name}")
+    got.page, got.ok, got.chars = page, True, len(body)
+    got.note = f"{title}：认不出国标那种条款结构，按段落存了 {got.chars} 字。"
+    if cover.code:
+        got.warnings.append(f"封面认出是 {cover.code}，但只认出 {len(units)} 个条款，没有按条款切")
+    return got
+
+
+# ---------------------------------------------------------------- Word（作业指导书 / 工艺资料）
+
+_CN_NO = "一二三四五六七八九十"
+_L1_RE = re.compile(rf"^[{_CN_NO}]{{1,3}}[、.．]")
+_L2_RE = re.compile(rf"^[（(][{_CN_NO}]{{1,3}}[)）]")
+#: 「1、接受任务及审单」「2、进炉」这种短的编号小标题（带逗号句号的是一步操作，不是标题）
+_L3_RE = re.compile(r"^\d{1,2}[、.．](?!\d)\s*[^，。；,;：:]{1,18}$")
+
+
+_PAGE_NO_RE = re.compile(r"^第\s*\d+\s*页\s*共\s*\d+\s*页$")
+
+
+def _docx_blocks(path: Path) -> list[tuple[str, str]]:
+    """按文档顺序给出 (样式名, 文字)。
+
+    表格：一行只有一格（作业指导书常把整段「程序」装在一个大格子里）就按格子里的段落一段一块、
+    照样参与认标题；一行好几格就用「 | 」连成一块（合并格只写一次）。
+    同日实测：原先把格子里的换行一律压成空格，「一、制定目的」「1、接受任务及审单」这些小标题
+    全被挤进一长行，整份作业指导书只切得出一两段。
+    页眉在每一页重复一遍（「锦绣前程…管理体系文件 | 文件编号…」）：同一块文字第二次出现就不再收；
+    「第 1 页 共 4 页」不收。"""
+    import docx
+    from docx.table import Table, _Cell
+    from docx.text.paragraph import Paragraph
+
+    doc = docx.Document(str(path))
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def put(style: str, text: str) -> None:
+        text = text.strip()
+        if not text or _PAGE_NO_RE.match(re.sub(r"\s+", " ", text)):
+            return
+        key = re.sub(r"\s+", "", text)
+        if style.startswith("__") and key in seen:
+            return
+        seen.add(key)
+        out.append((style, text))
+
+    for child in doc.element.body.iterchildren():
+        tag = child.tag.rsplit("}", 1)[-1]
+        if tag == "p":
+            para = Paragraph(child, doc)
+            style = getattr(para.style, "name", "") or ""
+            put(style, para.text)
+        elif tag == "tbl":
+            table = Table(child, doc)
+            for row in table.rows:
+                cells = []
+                for cell in row.cells:
+                    if not cells or cells[-1] is not cell._tc:      # noqa: SLF001 - 合并格同一个 tc
+                        cells.append(cell._tc)                      # noqa: SLF001
+                texts = []
+                for tc in cells:
+                    lines = [x.strip() for x in _Cell(tc, table).text.splitlines() if x.strip()]
+                    if lines and (not texts or texts[-1] != lines):
+                        texts.append(lines)
+                if len(texts) == 1:
+                    for line in texts[0]:
+                        put("__cell__", line)
+                elif texts:
+                    put("__table__", " | ".join(" ".join(t) for t in texts))
+    return out
+
+
+def _heading_level(style: str, text: str) -> int:
+    name = style.lower()
+    got = re.search(r"(?:heading|标题)\s*(\d)", name)
+    if got:
+        return int(got.group(1))
+    if style == "__table__":
+        return 0
+    s = text.strip()
+    if len(s) <= 30 and _L1_RE.match(s):
+        return 1
+    if len(s) <= 30 and _L2_RE.match(s):
+        return 2
+    if _L3_RE.match(s):
+        return 3
+    return 0
+
+
+def _doc_title(path: Path) -> str:
+    stem = re.sub(r"^\d+[.、．]\s*", "", path.stem)
+    return stem.strip() or path.stem
+
+
+def from_word(path: str | Path, *, title: str = "") -> Imported:
+    """一份 .docx → 一页参考资料（标题样式或「一、」「（一）」当条目标题）。老版 .doc 读不了，说清。"""
+    p = Path(path)
+    got = Imported()
+    if p.suffix.lower() == ".doc":
+        got.note = "老版 Word（.doc）程序读不了，要先在 Word / WPS 里另存成 .docx 再导入。"
+        return got
+    try:
+        blocks = _docx_blocks(p)
+    except Exception as exc:  # noqa: BLE001
+        got.note = f"这份 Word 打不开（{exc.__class__.__name__}）。"
+        return got
+    title = title or _doc_title(p)
+    body: list[str] = []
+    path_: dict[int, str] = {}
+    heads = 0
+    for style, text in blocks:
+        text = _nfkc(text).strip()
+        if not text:
+            continue
+        level = 0 if style == "__table__" else _heading_level(style, text)
+        if level:
+            path_ = {d: v for d, v in path_.items() if d < level}
+            path_[level] = text
+            body.append("### " + " > ".join(path_[d] for d in sorted(path_)))
+            heads += 1
+            continue
+        body.append(text)
+    if not body:
+        got.note = "这份 Word 里没有文字。"
+        return got
+    page = Page(slug=slugify(title), title=title, body="\n".join(body), kind=REFERENCE_KIND,
+                feature="any", doc_kind=REFERENCE_DOC_KIND, source_ref=f"从文件导入：{p.name}")
+    got.page, got.ok, got.clauses, got.chars = page, True, heads, len(page.body)
+    got.note = (f"{title}：按标题切成 {heads} 节，{got.chars} 字。" if heads
+                else f"{title}：没有标题可切，按段落存了 {got.chars} 字。")
+    return got
+
+
+def from_file(path: str | Path) -> Imported:
+    """按内容判档：PDF 走国标那条、Word 走 Word 那条，别的说清读不了。"""
+    p = Path(path)
+    try:
+        head = p.read_bytes()[:8]
+    except OSError as exc:
+        return Imported(note=f"读不出这份文件（{exc.__class__.__name__}）。")
+    if head.startswith(b"%PDF"):
+        return from_standard_pdf(p)
+    if head.startswith(b"PK"):
+        return from_word(p)
+    if head.startswith(b"\xd0\xcf\x11\xe0"):
+        return Imported(note="老版 Word（.doc）程序读不了，要先在 Word / WPS 里另存成 .docx 再导入。")
+    return Imported(note="只收 PDF 与 Word（.docx）两种资料文件。")

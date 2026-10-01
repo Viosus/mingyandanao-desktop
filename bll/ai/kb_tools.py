@@ -72,6 +72,28 @@ def kb_page_search(conn, args: dict) -> str:
         for p in pages]})
 
 
+def search_reference(conn, args: dict) -> str:
+    """按问题从参考资料（国标、作业指导书全文）与公司知识里检索几段原文，带出处。只读。"""
+    from bll.knowledge import retrieve
+
+    query = str(args.get("query") or args.get("keyword") or "").strip()
+    if not query:
+        return "要给出想查什么（query）"
+    try:
+        top_k = max(1, min(8, int(args.get("top_k") or 5)))
+    except (TypeError, ValueError):
+        top_k = 5
+    found = retrieve.search(query, top_k=top_k, conn=conn)
+    if not found.hits:
+        why = f"（{found.note}）" if found.note else ""
+        return (f"按「{query}」在资料库里没查到相关的条文{why}。"
+                f"资料库现有 {found.pages} 页、{found.chunks} 段可检索。")
+    return _dump({"query": query, "count": len(found.hits), "hits": [
+        {"出处": h.chunk.cite, **({"怎么来的": h.via} if h.via else {}),
+         "原文": h.chunk.text if len(h.chunk.text) <= 1500 else h.chunk.text[:1500] + "…"}
+        for h in found.hits]})
+
+
 def kb_page_propose(conn, args: dict) -> str:
     """提议一页公司共享的知识（待确认，确认之前不发给 AI）。人人可。规则走 skill_propose。"""
     from bll.knowledge import store

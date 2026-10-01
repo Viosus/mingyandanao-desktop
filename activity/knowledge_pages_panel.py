@@ -887,24 +887,31 @@ class PagesPanel(QWidget):
 
         from bll.knowledge.pagefile import EXPORT_SUFFIX
 
-        path, _f = QFileDialog.getOpenFileName(self, f"导入{self._noun}", "",
-                                               f"{self._noun} (*{EXPORT_SUFFIX});;所有文件 (*)")
+        # 公司知识页签还收整份的资料文件（国标 PDF、作业指导书 Word），读成一页「参考资料」（2026-09-30）
+        kinds = f"{self._noun} (*{EXPORT_SUFFIX})"
+        if not self.rules:
+            kinds = f"{self._noun}与资料文件 (*{EXPORT_SUFFIX} *.pdf *.docx);;" + kinds
+        path, _f = QFileDialog.getOpenFileName(self, f"导入{self._noun}", "", kinds + ";;所有文件 (*)")
         if path:
             self.import_from(path)
 
     def import_from(self, path: str) -> str:
         """读一份 .erpfkb.md 放进公司库（待确认）。返回说给人听的一句。
 
-        导进哪个页签就只收哪一类：在「AI 规矩」里导的，文件里的知识页不收（反过来一样），并说一句。"""
+        导进哪个页签就只收哪一类：在「AI 规矩」里导的，文件里的知识页不收（反过来一样），并说一句。
+        公司知识页签还收 PDF / Word：整份读成一页「参考资料」（按条款切好，只按问题检索，`doc_import`）。"""
         from bll.knowledge import store
         from bll.knowledge.pagefile import parse_export
 
         try:
-            text = Path(path).read_text(encoding="utf-8-sig")
+            raw = Path(path).read_bytes()
         except OSError as exc:
             said = f"读不出这份文件：{exc}"
             self.hint.setText(said)
             return said
+        if not self.rules and raw[:4] in (b"%PDF", b"PK\x03\x04", b"\xd0\xcf\x11\xe0"):
+            return self._import_document(path)
+        text = raw.decode("utf-8-sig", errors="replace")
         pages, problems, origin = parse_export(text)
         mine = [p for p in pages if self._mine(p)]
         other = len(pages) - len(mine)
@@ -924,6 +931,31 @@ class PagesPanel(QWidget):
                      f"（到「{'公司知识' if self.rules else 'AI 规矩'}」页签导入）。")
         if problems:
             said += " 有几条没进来：" + "；".join(problems)
+        self.refresh()
+        self.hint.setText(said)
+        return said
+
+    def _import_document(self, path: str) -> str:
+        """一份 PDF / Word 资料 → 一页「参考资料」，放进公司库（待确认，同「从文件导入」的口径）。"""
+        from bll.knowledge import store
+        from bll.knowledge.doc_import import from_file
+
+        got = from_file(path)
+        if not got.ok or got.page is None:
+            self.hint.setText(got.note)
+            return got.note
+        conn = self._host._open_db(self.hint)                     # noqa: SLF001
+        if conn is None:
+            return self.hint.text()
+        try:
+            _kept, _skipped, said = store.import_pages(
+                conn, [got.page], owner=str(self.owner.currentData() or ""), status="pending",
+                updated_by=who_label())
+        finally:
+            conn.close()
+        said = got.note + said
+        if got.warnings:
+            said += " " + "；".join(got.warnings)
         self.refresh()
         self.hint.setText(said)
         return said
