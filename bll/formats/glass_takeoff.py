@@ -68,6 +68,10 @@ class AiReview:
     elevations: dict[int, str] = field(default_factory=dict)     # 立面序号 → 新名字
     checks: list[str] = field(default_factory=list)              # 需要人工核实的
     dropped: int = 0                                             # 数字查不到、整条丢掉的条数
+    #: 核实里叫人「按比例 / 反推 / 按周边分格」去算尺寸的条数（整条丢掉：算出来的就是编的）
+    guessing: int = 0
+    #: 核实里引用了、但那一行并不属于它说的那一类的行号个数（剔掉）
+    refs_removed: int = 0
 
 
 # ── 读图 ──────────────────────────────────────────────────────────────────
@@ -110,8 +114,12 @@ _PROMPT = """你在帮玻璃深加工厂整理一份幕墙立面图读出来的�
 2. 挪去待确认：只挪**明显不是一块玻璃**的行（比如按部位看是百叶、格栅、装饰条，或者宽度窄得不像玻璃）。
    备注里写着「跨柱」「横跨几块填充」「上排为……」的行**不要挪**——那是按规则选定的那一排，
    冲突已经标在备注里，照规则出表、把冲突写进第 4 条就行。拿不准就不挪。
-3. 立面名：名字是「立面N」这种编号的立面，如果立面里的文字能看出它是哪个立面，给一个名字；看不出就不给。
+3. 立面名：名字是「立面N」这种编号的立面，看它「立面正下方的文字」（图名一般写在那儿，越靠前越近）
+   和「立面里的文字」，能看出是哪个立面就给一个名字，照图上写的抄；看不出就不给。
 4. 需要人工核实：写三到六条最要紧的，每条一句话，可以写行号（比如 R12），不要写新的数字。
+   - **只说去哪份图纸找**（门窗深化图、玻璃加工图、下单表、节点大样），**不要建议按比例、反推、
+     按周边分格或设计意图去算尺寸**——立面图上没有的数，算出来的就是编的。
+   - 行号区间（R6-R9）只用在**连着的每一行都属于你说的那一类**的时候；拿不准就一行一行写。
    打孔、飞边、涂黑、挖缺立面图上本来就没有，这一条已经由程序写了，不用再写。
 
 只输出一个 JSON，不要别的文字：
@@ -132,7 +140,8 @@ def digest(read: ElevationRead) -> str:
         how = {"标题": "图上的标题", "图块名": "图块名", "轴号": "按轴号",
                "编号": "没读出图名"}.get(e.name_how, e.name_how)
         txt = "；立面里的文字：" + "、".join(e.texts[:20]) if e.texts else ""
-        lines.append(f"- 立面{e.idx}：{e.name}（{how}；图号 {e.sheet_no or '未读出'}）{txt}")
+        below = "；立面正下方的文字（由近到远）：" + "、".join(e.below) if e.below else ""
+        lines.append(f"- 立面{e.idx}：{e.name}（{how}；图号 {e.sheet_no or '未读出'}）{below}{txt}")
     lines.append("")
     lines.append("【明细（行号｜立面｜缺省部位｜玻璃配置｜宽×高｜块数｜尺寸来源｜备注）】")
     for r in read.rows:
@@ -212,6 +221,8 @@ def validate_review(obj: dict, read: ElevationRead, source: str) -> AiReview:
             continue
         out.elevations[idx] = name
     checks = obj.get("checks") if isinstance(obj, dict) else None
+    guess_words = _guess_words()
+    rows = {r.rid: r for r in read.rows}
     for c in (checks if isinstance(checks, list) else [])[:8]:
         c = _clean(c, 400)          # 一条核实常先列一串行号再说事，120 字会把后半句切掉（实跑踩到）
         if not c:
@@ -219,8 +230,90 @@ def validate_review(obj: dict, read: ElevationRead, source: str) -> AiReview:
         if not _numbers_ok(c, source):
             out.dropped += 1
             continue
+        # 叫人去「推算」尺寸的整条丢掉（2026-09-30 评测：flash 8 遍里 3 次建议「按立面整体比例、
+        # 周边分格、设计意图拆分计算」——立面图上没有的数，算出来的就是编的，和「不编数」正相反）
+        if any(w in c for w in guess_words):
+            out.guessing += 1
+            continue
+        c, removed, kept = _keep_matching_refs(c, rows)
+        out.refs_removed += removed
+        if removed and not kept:
+            continue                # 它点名的行一个都不属于它说的那一类：这条话整条不成立
         out.checks.append(c)
     return out
+
+
+def _guess_words() -> list[str]:
+    from bll.dwg.elevation import load_params
+
+    return list(load_params()["ai_guess_words"])
+
+
+_RID_TOKEN = re.compile(r"R(\d+)(?:\s*([-~～至到])\s*R?(\d+))?")
+
+#: 核实里说的是哪一类事 → 一行属于这一类的判据。**只用来剔掉明显不属于的行号**：一条话提到几类时，
+#: 一行属于其中任一类就留（「门扇及门上亮子」「跨柱或含饰面」都是这种写法）。说不出是哪一类的，一行不剔。
+_CHECK_KINDS: list[tuple[tuple[str, ...], object]] = [
+    (("缺数据", "缺高", "缺宽", "缺失", "没有标注", "未标注", "无标注", "高度缺", "宽度缺", "宽高均缺",
+      "宽高都缺", "仅参考", "量得", "参考值"), lambda r: not r.complete),
+    (("跨柱", "饰面", "铝板", "石材", "不锈钢", "非玻璃"), lambda r: any("跨柱" in n for n in r.notes)),
+    (("横跨", "不止一块", "多块填充"), lambda r: any("横跨" in n for n in r.notes)),
+    (("上排", "下排", "区外"), lambda r: any(re.search(r"(上排|下排|区外.{0,4}一排)为", n) for n in r.notes)),
+    (("无分块", "没有分块", "待确认", "无明确分块"), lambda r: any("没有分块" in n for n in r.notes)),
+    (("亮子",), lambda r: "亮子" in r.part),
+    (("门扇",), lambda r: "门扇" in r.part),
+    (("栏板",), lambda r: "栏板" in r.part),
+    (("跟随", "跟着"), lambda r: any("跟着" in n for n in r.notes)),
+]
+
+
+def _kinds_in(text: str) -> list:
+    tests = [test for words, test in _CHECK_KINDS if any(w in text for w in words)]
+    if re.search(r"(?<!门)窗", text):        # 「门窗深化图」里的「窗」不算在说窗
+        tests.append(lambda r: "窗" in r.part)
+    return tests
+
+
+def _keep_matching_refs(text: str, rows: dict) -> tuple[str, int, int]:
+    """把一条核实里**不属于它说的那一类**的行号剔掉（2026-09-30 评测：qwen 写「R6-R11 缺数据」，
+    其中 R10 是有标注的；写「R66至R72 门扇及亮子缺高」，扫进了两行主幕墙）。返回 (改过的话, 剔掉几个, 留下几个)。"""
+    tests = _kinds_in(text)
+    if not tests:
+        refs = sum(1 for _ in _RID_TOKEN.finditer(text))
+        return text, 0, refs
+    removed = kept = 0
+
+    def _ok(rid: str) -> bool:
+        r = rows.get(rid)
+        return r is None or any(t(r) for t in tests)    # 不存在的行号留给 renumber 原样处理
+
+    def _one(m: re.Match) -> str:
+        nonlocal removed, kept
+        a = int(m.group(1))
+        b = int(m.group(3)) if m.group(3) else a
+        if b < a or b - a > 200:
+            return m.group(0)
+        ids = list(range(a, b + 1))
+        good = [i for i in ids if _ok(f"R{i}")]
+        removed += len(ids) - len(good)
+        kept += len(good)
+        if len(good) == len(ids):
+            return m.group(0)
+        runs: list[list[int]] = []
+        for i in good:
+            if runs and i == runs[-1][-1] + 1:
+                runs[-1].append(i)
+            else:
+                runs.append([i])
+        dash = m.group(2) or "-"
+        return "、".join(f"R{r[0]}{dash}R{r[-1]}" if len(r) > 1 else f"R{r[0]}" for r in runs)
+
+    out = _RID_TOKEN.sub(_one, text)
+    # 剔掉之后留下的空分隔（「R6、、R12」「：」前面拖着的逗号）收拾干净
+    out = re.sub(r"(?:[、,，]\s*){2,}", "、", out)
+    out = re.sub(r"^[、,，\s]+", "", out)
+    out = re.sub(r"[、,，\s]+(?=[：:等])", "", out)
+    return out, removed, kept
 
 
 def review_with_ai(read: ElevationRead, *, cfg: dict | None = None, progress=None,
@@ -339,7 +432,11 @@ def _explain_lines(read: ElevationRead, review: AiReview, files: list[str], conv
         lines.append(f"部位名称、待确认的挪动与要核实的几条是 qwen（{review.model or '文本模型'}）看过的；"
                      "所有数字都是程序从图上算的，qwen 没有改过一个数。"
                      + (f" qwen 回的话里有 {review.dropped} 条带着摘要里没有的数字，已整条丢掉。"
-                        if review.dropped else ""))
+                        if review.dropped else "")
+                     + (f" 有 {review.guessing} 条叫人按比例、反推或按周边分格去算尺寸，已整条丢掉"
+                        "（立面图上没有的数，算出来的就是编的）。" if review.guessing else "")
+                     + (f" 核实里有 {review.refs_removed} 个行号不属于它说的那一类，已剔掉。"
+                        if review.refs_removed else ""))
     else:
         lines.append("这一次没有请 qwen 看：" + (review.note or "没有调用。") + " 部位名称是程序给的缺省名。")
     lines.append("图纸来源：" + "、".join(files) + "（产物由程序从图上读出，未经核对）。")

@@ -162,6 +162,10 @@ _DEFAULTS: dict = {
     "width_row_default": "bottom",
     # 标注值保留几位小数（立面分格图上都是整数）
     "dim_decimals": 0,
+    # qwen 写的「需要人工核实」里出现这些字样（叫人去推算尺寸）就整条丢掉（bll/formats/glass_takeoff.py）。
+    # 2026-09-30 评测实见：「按立面整体比例及相邻构件关系补全」「依据周边分格线或设计意图拆分计算」「反推」
+    "ai_guess_words": ["反推", "倒推", "推算", "估算", "按比例", "整体比例", "相邻构件", "设计意图",
+                       "拆分计算", "按周边", "根据周边", "依据周边", "参照周边", "折算"],
 }
 
 _ROW_ZH = {"top": "最上一排", "bottom": "玻璃区内最低一排", "inside_top": "玻璃区内最高一排"}
@@ -391,6 +395,10 @@ class ElevationInfo:
     chains: int = 0
     #: 立面范围里的文字（去掉纯数字 / 标高 / 尺寸，去重，至多 40 条）——给 qwen 起部位名、立面名用
     texts: list[str] = field(default_factory=list)
+    #: 立面**正下方**的文字（图名一般写在这儿），由近到远，至多 8 条。程序认不出图名时
+    #: （标题里没写「立面」二字、写的是「展开图」之类），qwen 靠它起名——2026-09-30 测过：
+    #: 不给它这一段，立面名抹掉之后它 0/10 认得回来（它没瞎起，是没线索）
+    below: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -977,6 +985,7 @@ def read_elevations(doc, *, path: str = "", params: dict | None = None,
         sheet_no, sheet_title = _sheet_of(boxes[r], frames)
         info = ElevationInfo(n, nm or f"立面{n}", how if nm else "编号", sheet_no, sheet_title, boxes[r])
         info.texts = _texts_in(boxes[r], flat)
+        info.below = _texts_below(boxes[r], flat, params, [b for o, b in boxes.items() if o != r])
         out.elevations.append(info)
         vl = [v for v in flat.vlines if boxes[r][0] - link <= v[0] <= boxes[r][2] + link
               and v[2] >= boxes[r][1] - link and v[1] <= boxes[r][3] + link]
@@ -1014,6 +1023,30 @@ def _texts_in(box: Box, flat: Flat, limit: int = 40) -> list[str]:
         if len(txt) < 2 or len(txt) > 30 or _NUMERIC.match(txt) or txt in seen:
             continue
         seen.append(txt)
+        if len(seen) >= limit:
+            break
+    return seen
+
+
+def _texts_below(box: Box, flat: Flat, params: dict, others: list[Box], limit: int = 8) -> list[str]:
+    """立面正下方（与认标题同一个范围）有字义的文字，由近到远。落在别的立面里的不要。"""
+    x0, y0, x1, _y1 = box
+    gap = float(params["title_max_gap"])
+    pad = max(1000.0, 0.1 * (x1 - x0))
+    hits: list[tuple[float, str]] = []
+    for t in flat.texts:
+        if not (x0 - pad <= t.x <= x1 + pad and y0 - gap <= t.y < y0):
+            continue
+        if any(o[0] <= t.x <= o[2] and o[1] <= t.y <= o[3] for o in others):
+            continue
+        txt = re.sub(r"\s+", "", t.text)
+        if len(txt) < 2 or len(txt) > 20 or _NUMERIC.match(txt):
+            continue
+        hits.append((y0 - t.y, txt))
+    seen: list[str] = []
+    for _d, txt in sorted(hits):
+        if txt not in seen:
+            seen.append(txt)
         if len(seen) >= limit:
             break
     return seen
@@ -1168,6 +1201,8 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
     def _row(part: str, config: str, w: tuple, h: tuple, notes, x, y) -> None:
         """w / h 是 (值或 None, 图上标注 / 缺数据, 量得的参考值或 None, 怎么量的 / 几段相加的算式)。"""
         n_row[0] += 1
+        # 同一句备注只留一次：两排别的链写出同一句「上排为 2175」（西立面那行实见重复了两遍）
+        notes = list(dict.fromkeys(notes))
         rows.append(TakeoffRow(f"E{info.idx}-{n_row[0]}", info.idx, info.sheet_no, info.name, part,
                                config, w[0], h[0], 1, w[1], h[1], list(notes), x, y,
                                w_ref=w[2], h_ref=h[2], w_ref_how=w[3] if w[0] is None else "",

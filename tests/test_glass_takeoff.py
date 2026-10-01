@@ -310,6 +310,74 @@ def test_moved_rows_land_in_pending_and_numbers_never_change(tmp_path) -> None:
     assert all(before[k] == v for k, v in after.items()), "改名、挪行都不许动一个数"
 
 
+# ── 2026-09-30 评测之后补的四条（qwen 跑 11 遍查出来的）──────────────────────────────────
+def _review_fixture() -> E.ElevationRead:
+    """四行：有标注的主幕墙 / 缺高的门扇 / 跨柱的主幕墙 / 缺高的栏板。"""
+    def row(rid, part, w, h, notes=()):
+        return E.TakeoffRow(rid, 1, "LM-01", "西立面", part, IGU, w, h, 1,
+                            "图上标注" if w else E.MISSING, "图上标注" if h else E.MISSING, list(notes))
+    read = E.ElevationRead()
+    read.elevations = [E.ElevationInfo(1, "西立面", "标题", "LM-01", "", (0, 0, 1, 1))]
+    read.rows = [row("R1", "主幕墙", 4000.0, 5050.0), row("R2", "门扇玻璃", 2000.0, None),
+                 row("R3", "主幕墙", 4950.0, 5050.0, ["跨柱或饰面：含约 600 宽铝板，实际玻璃约 4350 宽"]),
+                 row("R4", "栏板玻璃", 1000.0, None)]
+    return read
+
+
+def test_checks_telling_people_to_work_sizes_out_are_dropped() -> None:
+    """flash 8 遍里 3 次建议「按立面整体比例、周边分格、设计意图拆分计算」——立面图上没有的数，算出来的
+    就是编的。词表在 config/dwg.yaml 的 elevation.ai_guess_words（代码层同样缺省）。"""
+    read = _review_fixture()
+    review = G.validate_review({"checks": [
+        "R2、R4 高度缺数据，需根据立面整体比例及相邻构件关系补全尺寸。",
+        "R2 门扇高度需依据周边已标注的分格线或设计意图进行拆分计算。",
+        "R2、R4 高度缺数据，需去门窗深化图或下单表补。",
+    ]}, read, G.digest(read))
+    assert review.checks == ["R2、R4 高度缺数据，需去门窗深化图或下单表补。"]
+    assert review.guessing == 2
+
+
+def test_row_references_outside_the_claimed_kind_are_removed() -> None:
+    """qwen 写「R6-R11 缺数据」而 R10 是有标注的；写「R66至R72 门扇及亮子缺高」扫进了两行主幕墙。
+    程序逐行核：一行属于它说的任一类就留，都不属于就从那句话里剔掉；剔光了整条不要。"""
+    read = _review_fixture()
+    review = G.validate_review({"checks": [
+        "R1-R4：高度缺数据，需去门窗深化图补。",
+        "R1至R3等门扇高度缺数据。",
+        "R1、R3 备注显示跨柱或含饰面，需核实净宽。",
+        "R1：缺数据。",
+        "R12 不存在的行号原样留着给后面处理。",
+    ]}, read, G.digest(read))
+    assert review.checks[0] == "R2、R4：高度缺数据，需去门窗深化图补。"
+    assert review.checks[1] == "R2等门扇高度缺数据。"
+    assert review.checks[2] == "R3 备注显示跨柱或含饰面，需核实净宽。"
+    assert "R1：缺数据。" not in review.checks, "点名的行一个都不属于它说的那一类，整条不成立"
+    assert review.refs_removed == 2 + 2 + 1 + 1
+
+
+def test_the_same_note_is_written_once(tmp_path) -> None:
+    """两排别的链写出同一句「上排为 …」时只留一句（西立面那行实见重复了两遍）。"""
+    doc = ezdxf.new(setup=True)
+    msp = doc.modelspace()
+    _legend(msp)
+    _hatch(msp, "ANSI32", 0, 0, 4000, 5000)
+    _dim(msp, 0, 4000, 500)
+    for y in (3500, 4500):
+        _dim(msp, 0, 2000, y)
+        _dim(msp, 2000, 4000, y)
+    read = E.read_elevations(doc)
+    notes = read.rows[0].notes
+    assert notes.count("上排为 2000+2000") == 1, notes
+
+
+def test_the_digest_carries_the_text_under_each_elevation(tmp_path) -> None:
+    """图名一般写在立面正下方。不给 qwen 这一段，立面名抹掉之后它 0/10 认得回来（没线索，不是瞎）。"""
+    read = _read(_drawing(tmp_path))
+    titled = next(e for e in read.elevations if e.name == "测试立面图")
+    assert titled.below and titled.below[0] == "测试立面图"
+    assert "立面正下方的文字（由近到远）：测试立面图" in G.digest(read)
+
+
 def test_row_references_are_rewritten_to_the_sheet_serials() -> None:
     serial = {"R12": 12, "R71": 60, "R72": 61, "R73": 61, "R74": 62, "R75": 63}
     said = G.renumber("R12、R71-75 跨柱；R30 要看", serial, {"R30"})
@@ -454,3 +522,5 @@ def test_the_real_s1_elevations_match_the_claude_takeoff() -> None:
     south_right = [r for r in read.rows if r.elevation == "南立面" and r.part == "主幕墙" and r.w in (4704, 5580, 4677)]
     assert len(south_right) == 3 and all(r.h is None for r in south_right), "右段不许套左段的 4650"
     assert {e.sheet_no for e in read.elevations} == {"LM-01", "LM-02"}
+    assert all(len(r.notes) == len(set(r.notes)) for r in read.rows), "同一句备注只写一次"
+    assert all(e.name in e.below for e in read.elevations), "每个立面正下方的文字里都带着它的图名（给 qwen 的线索）"
