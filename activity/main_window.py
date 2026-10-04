@@ -81,8 +81,10 @@
   → 各页 `on_leave` → 关单独窗口、等快速跳转 → 有明言大脑任务在跑就先把主窗口、眼睛、小窗、四个泡藏起来
   → `wait_all(None)` → 上传任务 `upload_tasks.wait_all(None)`（2026-09-27 #13b，紧跟明言大脑那一步；上传不可
   中途打断；60 秒超时只管单次读写停下来多久，整批要等多久看份数、大小与网速，没有总上限）→ 核对页的两种工人 `stop_workers()`（页面的子 QThread，
-  自动走 AI 之后一趟几十秒是常态）→ 对话、补传线程 → 眼睛 dispose。`main.py` 在 `app.exec()` 之后
-  把明言大脑与上传两份 `wait_all(None)` 各再等一次。
+  自动走 AI 之后一趟几十秒是常态）→ 整理页、设置页的 `stop_workers()` → 对话、补传线程（2026-10-04 起都等到停，
+  原先各等 3 秒就放手，进程退出时析构还在跑的线程就是 0xC0000409）→ `stop_child_threads` 兜底 → 眼睛 dispose。
+  `main.py` 在 `app.exec()` 之后把明言大脑与上传两份 `wait_all(None)` 各再等一次、再兜一次 `stop_child_threads`。
+  整理页转换、明言AI 回答、CAD 测试在跑时 × 也先问一句（`_work_quit_notes`）。
 - **上传进度交给底栏**（2026-09-27 #13b）：每一页都注入 `progress_sink = 底栏.set_progress` 与
   `progress_done = _clear_progress_if_idle`（还有别的上传在跑就不清——一枚圈是共用的，先完的那份
   不许把后完那份的圈灭掉），页面把导入 / 上传交给 `activity/upload_tasks.run_import`，
@@ -194,6 +196,72 @@ def _notice_stages_unreadable(win, exc) -> None:
         footer.notice(f"阶段状态读不出来：{exc}")
 
 
+def _thread_running(worker) -> bool:
+    """这条 QThread 还在跑没有（已经被 Qt 释放的当没在跑）。"""
+    try:
+        return bool(worker is not None and worker.isRunning())
+    except RuntimeError:
+        return False
+
+
+def _page_workers_running(page) -> bool:
+    """这一页有没有还在跑的后台活（页面提供 `workers_running()` 才问）。"""
+    ask = getattr(page, "workers_running", None)
+    if not callable(ask):
+        return False
+    try:
+        return bool(ask())
+    except RuntimeError:
+        return False
+
+
+def child_threads_running(root) -> bool:
+    """`root` 底下有没有还在跑的 QThread（与 `stop_child_threads` 等的是同一批）。"""
+    from PySide6.QtCore import QThread
+
+    try:
+        threads = list(root.findChildren(QThread))
+    except RuntimeError:
+        return False
+    return any(_thread_running(t) for t in threads)
+
+
+def stop_child_threads(root) -> int:
+    """`root` 底下还在跑的 QThread：请它停（有 `request_stop` 的先叫它），然后**等到停**。返回等了几条。
+
+    2026-10-04 卡顿排查实锤的闪退：页面起的 QThread 以页面为父，进程退出时窗口析构、里面还在跑的线程
+    跟着被析构就是 qFatal（0xC0000409，PySide6 与 Win7 的 PySide2 都复现过），而等它跑完就不会。
+    `closeEvent` 在各页自己的 `stop_workers` 之后调一次兜底，`main._run_event_loop` 在事件循环停了之后
+    再调一次（关窗之后排队送到的 done 里还可能起一条）。不设时限：上限由各自的超时兜着。
+    """
+    from PySide6.QtCore import QThread
+
+    try:
+        threads = list(root.findChildren(QThread))
+    except RuntimeError:
+        return 0
+    waited = 0
+    for t in threads:
+        try:
+            if not t.isRunning():
+                continue
+            stop = getattr(t, "request_stop", None)
+            if callable(stop):
+                stop()
+            t.requestInterruption()
+            t.quit()          # 跑着自己事件循环的线程（缺省 run()）不叫 quit 永远不会停；重写了 run() 的不受影响
+        except RuntimeError:
+            continue
+    for t in threads:
+        try:
+            if t.isRunning():
+                t.wait()
+                waited += 1
+        except RuntimeError:
+            continue
+    return waited
+
+
 class _BlobSweepWorker(QThread):
     """把没上云的文件本体补传到 OSS。本线程不碰任何 Qt 控件（公司 worker 范式）。"""
 
@@ -212,7 +280,8 @@ class _BlobSweepWorker(QThread):
                 self.done.emit(0, 0, "", f"没能补传上云：{exc}")
                 return
             try:
-                ok, bad, said = blobs.upload_pending(conn)
+                # 退出程序时 closeEvent 会请它停：两份之间看一眼，别让人关完窗还等一整批传完
+                ok, bad, said = blobs.upload_pending(conn, should_stop=self.isInterruptionRequested)
             finally:
                 conn.close()
             self.done.emit(int(ok), int(bad), said, "")
@@ -1973,6 +2042,9 @@ class MainWindow(QMainWindow):
         uploading = upload_tasks.busy_quit_note()
         if uploading:
             warns.append(uploading)
+        # 整理页的转换、明言AI 的回答、设置页的 CAD 通道测试（2026-10-04）：退出会等它们停下来，
+        # 有的要等一两分钟，窗口先收起来——不说一声人以为关了就会再开一份或去杀进程（同上传那条）
+        warns.extend(self._work_quit_notes())
         # 有页面攥着没保存的改动（客户页的草稿）也要说——退出就没了（P8a 复核 R2#14）
         for said in (self._unsaved_reasons() if unsaved is None else unsaved):
             warns.append(f"{said}，退出就丢了。")
@@ -1982,6 +2054,18 @@ class MainWindow(QMainWindow):
         if warns:
             body = "\n".join(warns) + "\n\n" + body
         return bool(ask(self, "退出", body, confirm_text="退出"))
+
+    def _work_quit_notes(self) -> list:
+        """退出要等、而人看不见的页面后台活，每样一句（只说正在做什么、退出会怎样：铁律 12）。"""
+        pages = dict(getattr(self, "_pages", None) or {})
+        notes = []
+        if _page_workers_running(pages.get("format")):
+            notes.append("整理页还在转换；退出会先请它停下，等它停了再关，窗口先收起来。")
+        if _thread_running(getattr(getattr(self, "_chat", None), "_worker", None)):
+            notes.append("明言AI 还在回答；退出会等这一次回答停下来再关，窗口先收起来。")
+        if _page_workers_running(pages.get("settings")):
+            notes.append("CAD 转换器测试还在跑；退出会等它跑完再关，窗口先收起来。")
+        return notes
 
     def _clear_progress_if_idle(self) -> None:
         """底栏那枚进度圈只有一枚、几条上传共用：一条跑完时别的还在跑就不清（它下一次报进度会接着画）。
@@ -2012,10 +2096,6 @@ class MainWindow(QMainWindow):
         except (AttributeError, RuntimeError):
             return False
 
-    #: 退出时最多等 AI 请求与补传线程收尾多久（毫秒）。等不到就不再等——
-    #: 线程只在分片之间检查中断标志，卡在一次 HTTP 上时拖不动它。
-    #: 快速跳转收养来的查询线程**不用这个时限**，一直等到它停（见 closeEvent，复核 #29）。
-    _CLOSE_WAIT_MS = 3000
 
     def closeEvent(self, event) -> None:  # noqa: N802
         """退出前把单独开着的窗口关掉、把在跑的工作线程收干净（快速跳转的查询、AI 请求、补传）。"""
@@ -2038,8 +2118,8 @@ class MainWindow(QMainWindow):
         if not getattr(self, "_exit_confirmed", False) and (
                 from_caption or self._closing_from_window_system(event)):
             unsaved = self._unsaved_reasons()
-            if (unsaved or brain_tasks.asking_tasks() or upload_tasks.busy_reason()) \
-                    and not self._ask_to_exit(unsaved):
+            if (unsaved or brain_tasks.asking_tasks() or upload_tasks.busy_reason()
+                    or self._work_quit_notes()) and not self._ask_to_exit(unsaved):
                 event.ignore()
                 return
 
@@ -2099,10 +2179,19 @@ class MainWindow(QMainWindow):
 
         check_page = pages.get("check")
         check_busy = bool(check_page is not None and check_page.workers_running())
+        # 整理页的转换 / 识别 / 读图、设置页的 CAD 通道测试、对话那条流、文件补传（2026-10-04 卡顿排查
+        # 实锤的闪退：它们一样是还在跑就被析构的 QThread）——有在跑的同样先把窗口藏起来再等
+        # 判据与下面 `stop_child_threads` 等的是同一批（2026-10-04 复核：只列几页的话，别的页起的线程
+        # 在跑时窗口不藏、界面线程却堵在 wait() 里，Windows 过 5 秒就标「未响应」）
+        other_busy = (any(_page_workers_running(pages.get(key)) for key in ("format", "settings"))
+                      or _thread_running(getattr(getattr(self, "_chat", None), "_worker", None))
+                      or _thread_running(getattr(self, "_sweep_worker", None))
+                      or child_threads_running(self))
         # AI 收件箱的后台核对（2026-09-28）：同一条理由，停下并等到它退出（模型调用走流式、每段都看停止标志）
         inbox = getattr(pages.get("orders"), "inbox_board", None)
         inbox_busy = bool(inbox is not None and inbox.is_busy())
-        if brain_tasks.live_tasks() or upload_tasks.live_tasks() or check_busy or inbox_busy:
+        if (brain_tasks.live_tasks() or upload_tasks.live_tasks() or check_busy or inbox_busy
+                or other_busy):
             self.hide()
             for name in ("_eye", "_dock", "_bubbles"):
                 widget = getattr(self, name, None)
@@ -2132,14 +2221,29 @@ class MainWindow(QMainWindow):
         dict_page = pages.get("dict")
         if dict_page is not None and hasattr(dict_page, "stop_workers"):
             dict_page.stop_workers()
-        worker = getattr(getattr(self, "_chat", None), "_worker", None)
-        if worker is not None and worker.isRunning():
-            worker.requestInterruption()
-            worker.wait(self._CLOSE_WAIT_MS)
-        sweep = getattr(self, "_sweep_worker", None)
-        if sweep is not None and sweep.isRunning():
-            sweep.requestInterruption()
-            sweep.wait(self._CLOSE_WAIT_MS)
+        # 整理页与设置页的后台活（2026-10-04）：同核对页那一条，请它停、等到停
+        for key in ("format", "settings"):
+            page = pages.get(key)
+            stop = getattr(page, "stop_workers", None)
+            if callable(stop):
+                try:
+                    stop()
+                except RuntimeError:
+                    pass          # 已经被 Qt 释放了
+        # 对话那条流与文件补传：原先各等 3 秒就放手——模型首字常要几十秒、补传一整批要几分钟，
+        # 3 秒一过就放手的结果就是进程退出时析构一条还在跑的 QThread（0xC0000409，2026-10-04 实测
+        # 「对话还在答时关窗」7 秒后崩）。**不设短时限，等到停**；窗口上面已经藏起来了
+        for worker in (getattr(getattr(self, "_chat", None), "_worker", None),
+                       getattr(self, "_sweep_worker", None)):
+            try:
+                if worker is not None and worker.isRunning():
+                    worker.requestInterruption()
+                    worker.wait()
+            except RuntimeError:
+                pass              # 已经被 Qt 释放了
+        # 兜底：窗口底下还有别的页面起的 QThread 在跑（会话记录、客户、Excel……任何一页的子线程），
+        # 同一条理由请它停、等到停——漏一条就是退出时那一下闪退
+        stop_child_threads(self)
         # 眼睛那几扇收干净（在等完工作线程之后，改版计划「closeEvent 顺序」）：小窗借着的那几件先还回
         # 它们自己那一页去（同「关窗必须交还」那条），摘掉泡装在 QApplication 上的过滤器，停眼睛的计时器，
         # 三扇窗都藏起来、眼睛交给 deleteLater。它们是桌面上的顶层窗，不收的话主窗口没了它们还在

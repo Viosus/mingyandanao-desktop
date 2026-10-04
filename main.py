@@ -432,7 +432,30 @@ def _isolate_db_for_selftest() -> str:
     return str(sandbox)
 
 
+def _tune_process() -> None:
+    """两个进程级旋钮，必须在任何应用模块与 numpy 之前设（2026-10-04 卡顿排查，两套绑定都实测过）。
+
+    - **GIL 让出间隔 5 毫秒 → 0.5 毫秒**：后台线程跑纯 Python 的解析（ezdxf 读图、pdfplumber 读 PDF、
+      图纸转 PDF）时，界面线程每次从 Qt 回到 Python（卡片的 paint / data / sizeHint）都要等到下一次让出——
+      卡片网格一次重绘从约 2 毫秒涨到 p95 46～95 毫秒、最长 185～381 毫秒，导入、拖进核对框、
+      收件箱后台读文件那几十秒里滚动和悬停一卡一卡。设成 0.5 毫秒后 p95 3.7 毫秒（Win7 那套 6.1 毫秒），
+      解析本身快慢在 -3%～+5% 之间。**不写进 tests / tools**：只管这个程序自己。
+    - **OpenBLAS 只开一条线程**：一 import numpy（ezdxf、openpyxl、手画图描线都会带进来）它就按逻辑核数
+      各起一条线程、每条先占约 32 MB 的提交内存（4 核约 110 MB、16 线程约 0.5 GB），而本程序一次
+      矩阵运算都不做。`setdefault`：人自己设过环境变量就照他的。
+    """
+    import os
+
+    try:
+        sys.setswitchinterval(0.0005)
+    except (AttributeError, ValueError):
+        pass
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+
+
 def main() -> None:
+    _tune_process()
     selftest = "--selftest" in sys.argv
     shots = _shots_dir()
     if selftest or shots:
@@ -538,6 +561,15 @@ def _run_event_loop(app) -> int:
     brain_tasks.wait_all(None)
     # 上传 / 导入任务同一条理由（2026-09-27 #13b）：页面 on_done 里起的新任务可能漏过 closeEvent 那一次等
     upload_tasks.wait_all(None)
+    # 页面自己起的 QThread 同一条理由（2026-10-04 卡顿排查实锤的闪退）：closeEvent 已经等过一遍，
+    # 关窗之后排队送到的 done 里可能又起了一条，进程退出时它还在跑就是 0xC0000409
+    try:
+        from activity.main_window import stop_child_threads
+
+        for widget in list(app.topLevelWidgets()):
+            stop_child_threads(widget)
+    except Exception as exc:  # noqa: BLE001 - 收尾这一步不许再抛
+        print(f"[main] 退出前等后台线程出错：{exc!r}", file=sys.stderr, flush=True)
     return rc
 
 

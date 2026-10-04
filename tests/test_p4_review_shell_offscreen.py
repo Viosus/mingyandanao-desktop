@@ -486,7 +486,6 @@ def test_closing_waits_for_adopted_workers_past_the_short_deadline(win) -> None:
     worker = _StuckQuery()
     worker.start()
     win._adopted_workers.append(worker)                             # noqa: SLF001
-    win._CLOSE_WAIT_MS = 30                                         # noqa: SLF001 - AI 与补传线程的短时限
     try:
         win.close()
         assert not worker.isRunning(), "还在跑的 QThread 被丢下，进程退出时 Qt 会 qFatal"

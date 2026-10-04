@@ -373,7 +373,8 @@ def upload_file(conn: sqlite3.Connection, file_id: int, *,
     return True, f"已上传到云端：{name}"
 
 
-def upload_pending(conn: sqlite3.Connection, *, limit: int = 200) -> tuple[int, int, str]:
+def upload_pending(conn: sqlite3.Connection, *, limit: int = 200,
+                   should_stop=None) -> tuple[int, int, str]:
     """把还没上云的文件批量补传（换机器 / 之前没配好云存储时用）。
 
     返回 (成功数, 失败数, 中文小结)。失败不抛——逐条尽力而为。
@@ -383,6 +384,9 @@ def upload_pending(conn: sqlite3.Connection, *, limit: int = 200) -> tuple[int, 
     腾出的位置又被下一批新行补上，**库底那几份最早没上云的文件一辈子传不上去**，
     而它们恰恰是最可能本机实体已经不在了的。升序则相反：传成一个就永久少一个，
     队列从头往后排干，扫到的就是「最该救的那几份」。
+
+    `should_stop()` 回真就在两份之间停下（2026-10-04：退出程序时补传那条线程要等它停，
+    一整批在慢线路上要好几分钟；传到一半的那一份照旧传完，不留半截）。
     """
     cli = oss.load_client()
     if cli is None:
@@ -395,6 +399,8 @@ def upload_pending(conn: sqlite3.Connection, *, limit: int = 200) -> tuple[int, 
     ok_n = bad_n = 0
     reasons: dict[str, int] = {}
     for r in rows:
+        if should_stop is not None and should_stop():
+            break
         ok, said = upload_file(conn, int(r["id"]), client=cli)
         if ok:
             ok_n += 1

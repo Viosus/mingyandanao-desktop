@@ -91,6 +91,17 @@ def _mask_key(key: str) -> str:
     return f"已配置（{key[:4]}••••{key[-2:]}）"
 
 
+def _forget_db_failures() -> None:
+    """人点的登录 / 刷新配置 / 同步：留着的公司库连接关掉、上一次「连不上」的缓存清掉（2026-10-04，
+    见 bll/store/conn_reuse.py）——网刚恢复、人马上点一下，要的是真去连一次，不是 10 秒内的那句旧原因。"""
+    try:
+        from bll.store import db
+
+        db.reset_connection_pool()
+    except Exception:  # noqa: BLE001 - 清不掉也不拦这一下
+        pass
+
+
 class SettingsActivity(PageActivity):
     page_key = "settings"
     theme_key = "order"
@@ -633,6 +644,7 @@ class SettingsActivity(PageActivity):
 
         self._account_hint.setText("正在登录并取回配置…")
         QApplication.processEvents()
+        _forget_db_failures()       # 人点的登录：留着的公司库连接与上一次「连不上」的缓存都不要了
         try:
             _ok, lines, _sid = login_and_provision(user, password)
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
@@ -738,6 +750,7 @@ class SettingsActivity(PageActivity):
 
         self._hint.setText("正在同步…")
         QApplication.processEvents()
+        _forget_db_failures()       # 人点的同步：真去连一次，不吃上一次「连不上」的缓存
         try:
             conn = db.connect()
         except OSError as exc:
@@ -766,6 +779,7 @@ class SettingsActivity(PageActivity):
 
         self._provision_hint.setText("正在从公司服务器取回配置…")
         QApplication.processEvents()
+        _forget_db_failures()       # 人点的刷新配置：留着的公司库连接与上一次「连不上」的缓存都不要了
         try:
             any_ok, results = refresh_provision()
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
@@ -1040,6 +1054,28 @@ class SettingsActivity(PageActivity):
 
     def _clear_cad_worker(self) -> None:
         self._cad_worker = None
+
+    def workers_running(self) -> bool:
+        """CAD 通道测试还在跑没有（壳层退出前问）。"""
+        worker = self._cad_worker
+        try:
+            return bool(worker is not None and worker.isRunning())
+        except RuntimeError:
+            return False          # 已经被 Qt 释放了
+
+    def stop_workers(self) -> None:
+        """退出前等 CAD 通道测试跑完（2026-10-04 卡顿排查实锤的闪退）：它是这一页的子 QThread，
+        转换器最长要等到超时；页面随窗口析构时它还在跑就是 qFatal（0xC0000409）。测试本身停不下来，
+        只能等它自己结束（上限是转换器的超时）。"""
+        worker = self._cad_worker
+        if worker is None:
+            return
+        try:
+            if worker.isRunning():
+                worker.requestInterruption()
+                worker.wait()
+        except RuntimeError:
+            pass                  # 已经被 Qt 释放了
 
     def wait_cad_probe(self, timeout_ms: int = 300000) -> None:
         """等测试跑完并把结果送进界面（离屏测试用）。"""

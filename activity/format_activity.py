@@ -1290,6 +1290,37 @@ class FormatActivity(PageDragFeedback, PageActivity):
                             getattr(self, "_export_worker", None),
                             getattr(self, "_sheet_worker", None)) if w is not None]
 
+    def workers_running(self) -> bool:
+        """还有没有后台活在跑（壳层退出前问：有就先把窗口藏起来再等）。"""
+        out = False
+        for w in self._workers():
+            try:
+                out = out or w.isRunning()
+            except RuntimeError:
+                pass              # 已经被 Qt 释放了
+        return out
+
+    def stop_workers(self) -> None:
+        """退出前把这一页的后台活收干净（2026-10-04 卡顿排查实锤的闪退）。
+
+        识别 / 转换 / 填单据 / 图纸清单 / 立面图统计都是这一页的子 QThread（parent=self），
+        一趟几十秒到几分钟是常态；人在这时关程序，页面随窗口析构、里面还在跑的 QThread 跟着被析构
+        就是 qFatal（0xC0000409，两个绑定都复现过）。所以同核对页 `stop_workers` 那条：请它停、
+        **等到停**（不设时限——等 3 秒就放手照样崩），之后这一页不再起新的活。
+        """
+        self._closing = True
+        for w in self._workers():
+            try:
+                if not w.isRunning():
+                    continue
+                stop = getattr(w, "request_stop", None)
+                if callable(stop):
+                    stop()
+                w.requestInterruption()
+                w.wait()
+            except RuntimeError:
+                pass              # 已经被 Qt 释放了
+
     def _on_stop_clicked(self) -> None:
         """停掉所有正在跑的后台活。真正停下来要等模型那一侧断开，所以先说一声。"""
         stopped = 0
@@ -1754,6 +1785,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return said
 
     def _recognize_path(self, path: str) -> None:
+        if getattr(self, "_closing", False):
+            return                   # 正在退出：不再起新的后台活（stop_workers 之后）
         if self._worker is not None:
             self._hint.setText("上一张还在识别。")
             return
@@ -1837,6 +1870,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._sync_convert_choices()
 
     def _on_recognized(self, table, err: str) -> None:
+        if getattr(self, "_closing", False):
+            return                   # 正在退出：排队送到的结果不再弹窗、不再登记产物（2026-10-04 复核）
         # 识别的结果**不许盖掉还在跑的那条转换**（2026-09-16 审出来的：识别先回来
         # 就把提示条改成失败句，而「整理成 Excel」还在后台跑一分多钟）
         busy = self._export_worker is not None
@@ -2172,6 +2207,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         表现完全一样）。同一时刻只许跑一个，第二次点就如实说还在跑。
         框里全是图纸时几份一起出一份清单。
         """
+        if getattr(self, "_closing", False):
+            return                   # 正在退出：不再起新的后台活（stop_workers 之后）
         src = self._drawing_sources() or ([self._source_path] if self._source_path else [])
         if not src:
             return
@@ -2194,6 +2231,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         和图纸清单**共用一个线程槽**（`_sheet_worker`）：同一时刻只跑一份读图的活，
         停止键与转圈照旧由 `_workers` / `_sync_busy` 管，不另起一套。
         """
+        if getattr(self, "_closing", False):
+            return                   # 正在退出：不再起新的后台活（stop_workers 之后）
         src = self._drawing_sources() or ([self._source_path] if self._source_path else [])
         if not src:
             return
@@ -2213,6 +2252,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._hint.setText(said)
 
     def _on_takeoff_done(self, path: str, said: str) -> None:
+        if getattr(self, "_closing", False):
+            return                   # 正在退出：排队送到的结果不再弹窗、不再登记产物（2026-10-04 复核）
         self._sheet_worker = None
         self._sync_busy()
         self._hint.setText(said)
@@ -2225,6 +2266,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._sync_busy()
 
     def _on_sheet_index_done(self, path: str, said: str) -> None:
+        if getattr(self, "_closing", False):
+            return                   # 正在退出：排队送到的结果不再弹窗、不再登记产物（2026-10-04 复核）
         self._sheet_worker = None
         self._sync_busy()
         self._hint.setText(said)
@@ -2428,6 +2471,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         `multi=True`：把**框里全部文件**交给出口（`read_contents` 并成一份内容）。
         只有内容那条路这么传；一次只对一份的那几种照旧传主文件。
         """
+        if getattr(self, "_closing", False):
+            return                   # 正在退出：不再起新的后台活（stop_workers 之后）
         src = self._all_sources() if multi else self._source_path
         if not src:
             return
@@ -2502,6 +2547,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _run_doc_plan(self, label: str, *, layout_key: str) -> None:
         """厂里那几种版式 / 「其他」那条：先填，**缺漏先问人**，确认了才落文件。"""
+        if getattr(self, "_closing", False):
+            return                   # 正在退出：不再起新的后台活（stop_workers 之后）
         src = self._all_sources()
         if not src:
             return
@@ -2525,6 +2572,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _on_doc_planned(self, plan, why: str, label: str) -> None:
         """填完了。缺了格子就先弹窗问，确认了才渲染（渲染不调模型，主线程上就够快）。"""
+        if getattr(self, "_closing", False):
+            return                   # 正在退出：排队送到的结果不再弹窗、不再登记产物（2026-10-04 复核）
         if plan is None or not getattr(plan, "ok", False):
             self._hint.setText(why or getattr(plan, "note", "") or "没填出这份单据。")
             self._show_handoff_note()
@@ -2589,6 +2638,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._sync_convert_choices()
 
     def _on_export_done(self, path: str, said: str, fmt: str) -> None:
+        if getattr(self, "_closing", False):
+            return                   # 正在退出：排队送到的结果不再弹窗、不再登记产物（2026-10-04 复核）
         self._hint.setText(said)
         self._show_handoff_note()
         if path:
