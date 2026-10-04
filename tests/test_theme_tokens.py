@@ -167,7 +167,6 @@ CONTRAST_PAIRS = [
     ("accent.chat", "bg.app", 3.0, "四维度键（=橙）"),
     ("accent.dwg", "bg.app", 3.0, "四维度键（=橙）"),
     ("state.error", "bg.app", 3.0, "错误色"),
-    ("state.ok", "bg.app", 3.0, "成功色（语义色，界面上不用，留给报表层）"),
     ("state.warn", "bg.app", 3.0, "警示黄（与橙拉开，警告才跳得出来）"),
     ("state.info", "bg.app", 3.0, "信息色"),
     ("accent.primary", "bg.app", 3.0, "强调橙（主按钮底、焦点框、页签、阶段线、拖放高亮）"),
@@ -277,7 +276,6 @@ def test_theme_proxy_follows_the_active_mode() -> None:
     before = theme.current_mode()
     theme.set_mode("dark")
     assert theme.T.token("bg.app") == "#05070c"
-    assert theme.T.token("brand.green") == "#27c06b"
     assert theme.T.sider_width == 72
     # 切到浅色后同一个键给出浅色值
     theme.set_mode("light")
@@ -295,7 +293,7 @@ def test_theme_proxy_token_does_not_hand_out_the_table() -> None:
 
 
 def test_retired_aliases_and_dead_tokens_are_gone() -> None:
-    """2026-10-04 W17 删掉的兼容层不许悄悄长回来；brand.green / state.ok 是否删另拍板，留着。"""
+    """2026-10-04 W17 删掉的兼容层不许悄悄长回来；退休绿 brand.green / state.ok 同日随 D15 删了，同样不许回来。"""
     for name in ("bg_app", "brand_green", "accent", "pass_badge", "header_height", "footer_height"):
         with pytest.raises(AttributeError):
             getattr(theme.T, name)
@@ -303,9 +301,8 @@ def test_retired_aliases_and_dead_tokens_are_gone() -> None:
         assert not hasattr(theme, name), name
     for mode in ("dark", "light"):
         t = theme.tokens(mode)
-        for key in ("brand.accent", "brand.headerGreen", "table.grid"):
+        for key in ("brand.accent", "brand.headerGreen", "table.grid", "brand.green", "state.ok"):
             assert key not in t, f"{mode}: {key}"
-        assert "brand.green" in t and "state.ok" in t
 
 
 def test_theme_proxy_rejects_unknown_attr() -> None:

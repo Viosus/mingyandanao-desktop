@@ -5,8 +5,9 @@
 QSS 也在共用的 `widgets/brain.qss`，两页的作者不必各写一份。
 
 颜色**不在代码里写**：`tone` 属性（accent / warn / neutral / error / done，由
-`bll.brain.present.status_tone` 给）交给 QSS 按主题 token 上色。`done` 故意不用 `state.ok` 绿——
-界面上的绿 2026-09-15 起退休了（`tests/test_single_accent.py` 锁着 QSS 不许引用它）。
+`bll.brain.present.status_tone` 给）交给 QSS 按主题 token 上色。`done` 故意不用绿——
+界面上的绿 2026-09-15 起退休了，成功绿 `state.ok` 那支 token 2026-10-04 随 D15 从主题表里删了
+（`tests/test_theme_tokens.py` 锁着不许再有）。
 """
 
 from __future__ import annotations

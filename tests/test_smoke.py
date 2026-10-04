@@ -21,9 +21,10 @@ def test_theme_tokens() -> None:
     sys.path.insert(0, str(ROOT))
     from bll.widgets.theme import tokens
 
-    # 深色那套的底色与退休绿锁值不变；2026-09-24 起缺省是浅色，所以显式取深色那套
+    # 深色那套的底色锁值不变；2026-09-24 起缺省是浅色，所以显式取深色那套。
+    # 退休绿 brand.green 原先也在这里锁值，2026-10-04 随 D15 从主题表里删了（不许再有：test_theme_tokens）
     assert tokens("dark")["bg.app"] == "#05070c"
-    assert tokens("dark")["brand.green"] == "#27c06b"
+    assert "brand.green" not in tokens("dark")
     assert tokens("light")["bg.app"].upper() == "#FFFFFF", "浅色正文区照得到是纯白"
     # 2026-09-15 第二轮：四维度并成一支（用户报「还是有很多绿色的文字和按键」，见 theme.py 文件头）。
     # 四个键值相同，都是 accent.primary。ACCENT / THEME_KEYS 两个导出 2026-10-04 删了（零调用）。

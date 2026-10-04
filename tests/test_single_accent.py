@@ -50,7 +50,9 @@ from bll.widgets import theme  # noqa: E402
 
 STYLES = ROOT / "ui" / "styles"
 _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-#: 界面上退休的绿族 token
+#: 界面上退休的绿族 token。后三支 2026-10-04 已从主题表里删掉（brand.headerGreen 随 W17，
+#: brand.green / state.ok 随 D15；不许再有由 test_theme_tokens 锁），这里照旧扫：QSS 里写回
+#: `@{state.ok}` 不光是把绿请回来，还是一个取不到值的占位符
 _RETIRED = ("accent.order", "brand.green", "brand.headerGreen", "state.ok")
 #: 绿的 rgba 手抄值（39,192,107 = 老 accent.order 深色值）
 _GREEN_RGBA = re.compile(r"rgba\(\s*39\s*,\s*192\s*,\s*107")

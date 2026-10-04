@@ -39,9 +39,11 @@
   绿主按钮、绿页签、绿阶段线与橙输入框、琥珀「发送」并排，四套强调色就是「混乱」本身。
   第二轮起 ``accent.order / check / chat / dwg`` **全部指向 ``accent.primary`` 那一支**，
   键名留着只为 QSS 与测试兼容，不再表示四种颜色；``brand.green`` / ``brand.headerGreen`` /
-  ``state.ok`` 三支绿**从界面退休**（当时值保留，``brand.headerGreen`` 2026-10-04 删了：
-  ``brand.green`` 有测试锁着，``state.ok`` 是
-  语义成功色，留给报表 / 导出层），``tests/test_orange_only.py`` 锁 QSS 里不许再引用它们。
+  ``state.ok`` 三支绿**从界面退休**（当时值保留；2026-10-04 三支都删了——``brand.headerGreen``
+  随 W17 瘦身，``brand.green`` 与 ``state.ok`` 随用户拍板 D15「按推荐」：应用代码与 QSS 里
+  一处都不引用。报表 / 导出层的绿是那边自己写的色值，不走这里），
+  ``tests/test_single_accent.py``（原 ``test_orange_only.py``）锁 QSS 里不许再引用它们，
+  ``tests/test_retired_tokens_gone.py`` 锁两张表里不许再有、全仓代码与 QSS 里不许再取。
   **底色 / 文字 / 描边一格没动**。
 - 两条实测结论，决定了「为什么不是只改四个色值」（2026-09-15 离屏探针，PySide6 与
   C:/erpf7 的 PySide2 逐行同值）：① 窗口级 ``set_theme_key(win)`` 只 ``refresh_style(win)``，
@@ -63,7 +65,8 @@
 - **2026-10-04 瘦身（W17）**：删了 22 个 ``T.bg_app`` 式属性别名、``header_height`` /
   ``footer_height``、``ACCENT`` / ``accent()`` / ``THEME_KEYS``，以及全仓没人引用的
   ``brand.accent`` / ``brand.headerGreen`` / ``table.grid`` 三支色。``brand.green`` 与 ``state.ok``
-  留着（删不删另拍板）；``accent.order / check / chat / dwg`` 四个键留着——QSS 里已只剩
+  当时留着，同日随 D15 删了（``tests/test_theme_tokens.py`` 锁着两套表里都不许再有）；
+  ``accent.order / check / chat / dwg`` 四个键留着——QSS 里已只剩
   ``menus.qss`` 一处还写 ``@{accent.chat}``，``tests/test_single_accent.py`` 还锁着四键同值。
 
 状态色：``state.error`` 粉红（错 / 卡住）、``state.warn`` 黄（要看一眼，**刻意与橙拉开**——
@@ -143,8 +146,7 @@ DARK: dict[str, str] = {
     "eye.sclera": "#e8edf4",        # 眼白，也是瞳孔上那点高光
     "eye.pupil": "#05070c",         # 瞳孔（两套都深）
     "eye.speaking": "#53B2CF",      # 说话时的外圈（当年的 accent.chat 青）
-    # 状态色。state.ok 是语义成功色，**界面上不用**（test_orange_only 锁着），留给报表层
-    "state.ok": "#34c98a",
+    # 状态色（成功绿 state.ok 2026-10-04 随 D15 删了：界面上不用绿，见文件头）
     "state.warn": "#F0C24B",        # 黄：与橙拉开，警示才跳得出来（压 bg.app ≈ 12:1）
     "state.error": "#ff6b8a",       # 文字用的亮粉（画在暗底上）
     "state.errorBg": "#c0392f",     # 危险按钮的底（配白字 ≈5.3:1；亮粉当底只有 1.9:1）
@@ -153,7 +155,6 @@ DARK: dict[str, str] = {
     "text.onDanger": "#ffffff",     # 深红底上的字：两套主题都用白（text.inverse 深色底时是深色，不通用）
     "state.info": "#8277F5",
     # 品牌
-    "brand.green": "#27c06b",       # 界面已退休（tests/test_smoke.py 锁值）；删不删另拍板（D15）
     "text.onBrand": "#ffffff",      # 告警红底上的字：两套都用白
     "brand.alarmRed": "#d83a3a",
     # 表格
@@ -207,14 +208,12 @@ LIGHT: dict[str, str] = {
     "accent.dwg": "#5E51E0",
     "accent.soft": "#F1F2FF",       # 得到图标底下那圈淡紫
     "accent.icon": "#8277F5",       # 得到的图标紫（原色，只用在画出来的图形上）
-    "state.ok": "#1a8f4d",          # 语义成功色，界面上不用
     "state.warn": "#8a6200",        # 黄的加深版（压白底 ≈ 5.6:1）
     "state.error": "#c2334f",
     "state.errorBg": "#b02a44",     # 浅色主题下的危险按钮底（配白字 ≈6.3:1）
     "state.errorSoft": "#FDECEE",   # 淡红底（同深色那条：丢文件的带子；压 text.primary ≈ 14:1，压 state.error ≈ 4.7:1）
     "text.onDanger": "#ffffff",
     "state.info": "#5E51E0",
-    "brand.green": "#1a8f4d",       # 界面已退休
     "text.onBrand": "#ffffff",
     "brand.alarmRed": "#c2334f",
     "table.row": "#FFFFFF",
