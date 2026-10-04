@@ -18,25 +18,21 @@
 的 base_url 必须是 DeepSeek / 阿里 dashscope 两家的官方 https 域名，
 其他一律整份拒收——就算服务器被改了，客户端也不会把订单数据发去别家。
 这份白名单故意写死在代码里（配置可改的白名单等于没有白名单）。
+
+2026-10-04：单份取配置的老路 `connect_model_service`（与只有它用的登录 / 登出路径常量）删——
+2026-09-13 登录合一起生产零调用，且不查 base_url 白名单、不做 `_accept_auth` 与公司校验。
+取 llm.yaml 只走 `provision.login_and_provision` / `refresh_provision`（备份与原子落盘在
+`provision.install_private_file`），本模块只剩校验器 `validate_llm_yaml` 与两家白名单。
 """
 
 from __future__ import annotations
 
-import os
-import sys
-from datetime import datetime
-from pathlib import Path
 from urllib.parse import urlparse
 
-import httpx
 import yaml
 
 #: 仅此两家（2026-08-26 拍板留档于 config/llm.example.yaml 头部 ⚠ 块）
 _ALLOWED_HOSTS = ("api.deepseek.com", "dashscope.aliyuncs.com")
-
-_FETCH_PATH = "/erpf-private/llm.yaml"
-_LOGIN_PATH = "/api/auth/login"
-_LOGOUT_PATH = "/api/auth/logout"
 
 
 def _host_allowed(base_url: str) -> bool:
@@ -75,33 +71,3 @@ def validate_llm_yaml(text: str) -> tuple[dict | None, str]:
         if not str(seg.get("model") or ""):
             return None, f"{section} 段没写模型名，已拒收。"
     return cfg, ""
-
-
-def connect_model_service(username: str, password: str,
-                          *, transport: httpx.BaseTransport | None = None
-                          ) -> tuple[bool, str]:
-    """登录 → 拉配置 → 校验 → 落盘 → 登出。返回 (成功与否, 中文结果)。
-
-    通道在 bll/auth/provision.py（2026-09-05 抽出来与 db.yaml 共用），本函数只管校验规则与文案。
-    transport 仅测试注入用（httpx.MockTransport，零联网）。
-
-    **生产代码已经不走这条路了**（2026-09-13 登录合一）：设置页那颗「登录并连接」按钮是唯一的
-    调用点，它并进「账号与权限」面板的「登录」之后，本函数只剩测试在调——那几条用例锁着
-    `fetch_private_file` 这条通用通道的真实行为（备份、原子写、用完登出），所以留着。
-    **新代码别用它**：它不验「下发的密钥能不能验过这个账号的令牌」、也不验公司对不对得上，
-    那两道闸门只在 `provision.login_and_provision` / `refresh_provision` 里。要取配置走那两个。
-    """
-    from bll.auth.provision import fetch_private_file
-
-    ok, said, cfg_dict, backed = fetch_private_file(
-        username, password, remote_path=_FETCH_PATH, target_name="llm.yaml",
-        validator=validate_llm_yaml, what="模型配置",
-        missing_hint="服务器上还没有放模型配置文件。",
-        transport=transport)
-    if not ok:
-        return False, said
-
-    text_model = str((cfg_dict.get("text") or {}).get("model") or "未知")
-    vision_model = str((cfg_dict.get("vision") or {}).get("model") or "未知")
-    return True, (f"模型服务已连接：文本 {text_model}，视觉 {vision_model}。"
-                  f"配置已存到本机数据盘{backed}，立即生效。")

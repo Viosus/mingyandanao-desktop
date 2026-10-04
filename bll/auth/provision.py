@@ -1,12 +1,17 @@
 # -*- coding: utf-8 -*-
-"""登录公司账号 → 从服务器私有目录取一份受控配置 → 整份校验 → 备份 → 原子落盘 → 登出（通用通道）。
+"""登录公司账号 → 从服务器私有目录取回受控配置 → 整份校验 → 备份 → 原子落盘（通用通道）。
 
 来历
 ----
 2026-08-31 为模型密钥（llm.yaml）建的通道（见 bll/auth/llm_provision.py 文件头的拍板原话）；
 2026-09-05 共库后，公司数据库的连接配置（db.yaml）也要走同一条路——于是把「登录 / 取 / 校验 /
-落盘 / 登出」抽到这里，两份配置各自只写校验规则与文案。**行为与 llm 那条路逐字节一致**
-（tests/test_llm_provision.py 锁着落盘字节与登出调用）。
+落盘」抽到这里，各份配置只在自己的模块里写校验规则。2026-09-13 登录合一：一次登录取回
+`_BUNDLE` 里那几份（`login_and_provision`），之后用留着的会话重拉（`refresh_provision`）。
+2026-10-04 删掉单份取配置的老路 `fetch_private_file`（与它的三个包装
+`connect_company_database` / `connect_model_service` / `connect_object_storage`）：生产代码自
+2026-09-13 起零调用，而且它不查 base_url 白名单、不做 `_accept_auth` 与公司校验——留着就是一个
+「谁接上它，人属 A 公司、库属 B 公司的事就回来了」的口子。它唯一锁着的真实行为（备份、逐字节
+落盘）已搬到 tests/test_install_private_file.py 直接锁 `install_private_file`。
 
 口径
 ----
@@ -31,7 +36,6 @@ from typing import Callable
 import httpx
 
 _LOGIN_PATH = "/api/auth/login"
-_LOGOUT_PATH = "/api/auth/logout"
 
 #: 校验器：原文 → (解析后的对象 | None, 中文原因)
 # 写成字符串(前向引用):**类型别名是普通赋值,`from __future__ import annotations`
@@ -64,67 +68,6 @@ def install_private_file(raw_text: str, target_name: str) -> tuple[Path, str]:
     except OSError:
         pass
     return target, backed
-
-
-def fetch_private_file(username: str, password: str, *, remote_path: str, target_name: str,
-                       validator: Validator, what: str, missing_hint: str,
-                       transport: httpx.BaseTransport | None = None,
-                       ) -> tuple[bool, str, object | None, str]:
-    """登录 → GET remote_path → 校验 → 落盘 → 登出。
-
-    返回 (成功与否, 中文说明, 校验器给的对象, 备份说明)。失败时对象为 None、说明是可直接进
-    界面的中文；成功时说明为空串（调用方按自己的语义拼成功文案）。
-    """
-    from bll.auth.service import load_auth_config
-
-    cfg = load_auth_config()
-    base = str(cfg.get("base_url") or "").strip().rstrip("/")
-    if not base or base.startswith("TODO"):
-        return False, "还没有配置账号服务地址（config/auth.yaml 的 base_url）。", None, ""
-    username = (username or "").strip()
-    if not username or not password:
-        return False, "账号和密码没填全。", None, ""
-
-    timeout = float(cfg.get("timeout_s") or 10)
-    tag = target_name.split(".")[0]
-    try:
-        # trust_env=False：防 Windows 系统代理劫持（bll/auth/service.py 踩坑留档）
-        with httpx.Client(trust_env=False, timeout=timeout,
-                          transport=transport) as client:
-            r = client.post(base + _LOGIN_PATH, json={
-                "username": username, "password": password, "client": "desktop"})
-            if r.status_code != 200:
-                try:
-                    detail = str(r.json().get("detail") or "")
-                except ValueError:
-                    detail = ""
-                return False, detail or f"登录失败（服务器返回 {r.status_code}）。", None, ""
-            token = str(r.json().get("token") or "")
-            if not token:
-                return False, "登录成功但服务器没有给出会话令牌。", None, ""
-
-            fr = client.get(base + remote_path, headers={"X-Token": token})
-            try:
-                if fr.status_code == 404:
-                    return False, missing_hint, None, ""
-                if fr.status_code != 200:
-                    return False, f"取{what}失败（服务器返回 {fr.status_code}）。", None, ""
-                payload, why = validator(fr.text)
-                if payload is None:
-                    return False, why, None, ""
-                _target, backed = install_private_file(fr.text, target_name)
-            finally:
-                try:
-                    client.post(base + _LOGOUT_PATH, headers={"X-Token": token})
-                except httpx.HTTPError:
-                    pass          # 登出失败不影响结果，会话 30 天自然过期
-    except httpx.HTTPError as exc:
-        print(f"[{tag}_provision] 网络异常: {exc!r}", file=sys.stderr, flush=True)
-        return False, "连不上公司服务器。", None, ""
-    except OSError as exc:
-        print(f"[{tag}_provision] 落盘失败: {exc!r}", file=sys.stderr, flush=True)
-        return False, "配置写不进本机数据盘。", None, ""
-    return True, "", payload, backed
 
 
 # ---------------------------------------------------------------- 一次登录，几份配置一起取
@@ -226,8 +169,8 @@ def login_and_provision(username: str, password: str, *,
     发现自己登不进去，而且看不出为什么——不如当场拒收并说清（铁律 3 / 6）。
 
     **不登出**：会话令牌留在凭证文件里，设置页的「刷新配置」据它重拉，不必再输密码。
-    这与 `fetch_private_file` 每次用完就登出的口径不同，是有意的——那条通道是「一次性取一份」，
-    这条是「这台机器从此归这个账号」。
+    这与 2026-10-04 删掉的老路 `fetch_private_file` 每次用完就登出的口径不同，是有意的——
+    那条是「一次性取一份」，这条是「这台机器从此归这个账号」。
 
     **本机 `auth.yaml` 坏掉时这条路仍然走得通**（erpf-49 2026-09-13 核过，写在这儿免得以后有人
     以为是死锁）：坏配置让 `load_auth_config` 打上 `BROKEN_KEY`、`cloud_secret` 退回安装目录那份

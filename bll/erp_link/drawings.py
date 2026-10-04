@@ -5,8 +5,10 @@
 - `tb_hrmpdteam_order.drawing_url` 是英文逗号分隔的多个阿里云 OSS URL（桶公共读）。登记走
   `stores.register_url_file`（kind='url'，sha256 取 URL）；登记完 `blobs.upload_file` 按
   `config/oss.yaml` 的 `fetch_hosts` 白名单取回本体传进私有桶。
-- **下载来源白名单写死在代码里**（同 llm_provision 的做法）：只允许若依系统那个 OSS 桶的主机；
-  别的主机一律不认——服务器被改了也不会把任意网址的东西拉进数据盘。
+- **取件主机名单在配置里，不在本模块**：真正把关「从哪些主机取文件本体」的是
+  `blobs.fetch_hosts()`（读 `config/oss.yaml` 的 `fetch_hosts`，随登录按公司下发）；名单外的主机
+  一律不取。本模块原先那份写死的 `_ALLOWED_DOWNLOAD_HOSTS` / `host_allowed` / `is_url` 是
+  `ensure_local`（2026-09-15 删）的残留，生产代码零调用，2026-10-04 删（D5）。
 - 取件（打开 / 核对 / AI 读）统一走 `blobs.materialize`：落 `<data_root>/cache/blobs/`、不写库。
   原先这里的 `ensure_local`（把云端图纸下到 `<data_root>/archive/<客户>/<单号>/` 并回写
   `files.archive_path`）2026-09-15 删——用户「本机备份目录去掉」，且它在生产代码里早已零调用。
@@ -15,10 +17,6 @@
 from __future__ import annotations
 
 import sqlite3
-from urllib.parse import urlparse
-
-#: 允许下载的主机（若依系统的 OSS 桶，见结构说明第四节）
-_ALLOWED_DOWNLOAD_HOSTS = ("oceanjacy-big-event.oss-cn-beijing.aliyuncs.com",)
 
 
 def split_urls(text) -> list[str]:
@@ -29,18 +27,6 @@ def split_urls(text) -> list[str]:
         if u and u not in out:
             out.append(u)
     return out
-
-
-def is_url(path: str) -> bool:
-    return str(path or "").lower().startswith(("http://", "https://"))
-
-
-def host_allowed(url: str) -> bool:
-    try:
-        host = (urlparse(str(url or "")).hostname or "").lower()
-    except ValueError:
-        return False
-    return bool(host) and host in _ALLOWED_DOWNLOAD_HOSTS
 
 
 def register_url_files(conn: sqlite3.Connection, order_id: int | None, customer: str,

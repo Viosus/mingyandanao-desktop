@@ -7,7 +7,7 @@
 ----
 - customers.py   tb_hrmcrm_customer → customers（补 crm_customer_id）
 - orders.py      tb_hrmpdteam_order / tb_api_erp_bupian → orders（采用 JX 号）+ 图纸 URL → files
-- drawings.py    云端图纸的登记与按需下载（主机白名单）
+- drawings.py    云端图纸的登记（取件主机名单在 blobs.fetch_hosts，随登录按公司下发）
 - follow_ups.py  tb_hrmcrm_follow_up → chat_messages（source='crm_follow_up'，只读镜像）
 - sync.py        sync_all：三步各自容错，返回中文汇总
 

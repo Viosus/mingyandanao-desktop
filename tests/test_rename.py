@@ -115,7 +115,7 @@ def test_stable_identifiers_are_untouched() -> None:
     """改名不许碰的那些：已装机器的数据、共用库、云存储、服务器路径、交付图纸里的名字。"""
     import bll.auth.service as auth_service
     import bll.config as cfg
-    from bll.auth import auth_provision, db_provision, llm_provision, oss_provision
+    from bll.auth import company_provision, plant_provision, provision
     from bll.dwg import numbering_plan
     from bll.formats import pdf_cn
     from bll.store import dbapi, order_ops
@@ -126,9 +126,13 @@ def test_stable_identifiers_are_untouched() -> None:
     assert dbapi.DEFAULT_PREFIX == "erpf_"
     assert order_ops._NUMBER_LOCK == "erpf_assign_order_no", "新旧版本并存时要抢同一把锁"  # noqa: SLF001
     assert OssConfig.key_prefix == "erpf/blobs/"
-    for mod, name in ((auth_provision, "auth"), (db_provision, "db"),
-                      (oss_provision, "oss"), (llm_provision, "llm")):
-        assert mod._FETCH_PATH == f"/erpf-private/{name}.yaml"         # noqa: SLF001
+    # 服务器私有目录的路径：登录那条路真正在取的是 `provision._BUNDLE`（2026-10-04 起各模块的
+    # `_FETCH_PATH` 常量随单份取配置的老路删了，原先这里盯的是那几个没人用的常量）
+    bundle = {target: remote for _what, remote, target in provision._BUNDLE}  # noqa: SLF001
+    for name in ("auth", "db", "oss", "llm", "company", "plant"):
+        assert bundle[f"{name}.yaml"] == f"/erpf-private/{name}.yaml"
+    assert company_provision.FETCH_PATH == "/erpf-private/company.yaml"
+    assert plant_provision.FETCH_PATH == "/erpf-private/plant.yaml"
     assert pdf_cn.FONT_NAME == "ERPF-CJK"
     assert numbering_plan.LAYER_OUTLINE == "ERPF-轮廓" and numbering_plan.LAYER_TITLE == "ERPF-标题栏"
     assert 'root / "erpf.db"' in _text("bll/store/db.py")

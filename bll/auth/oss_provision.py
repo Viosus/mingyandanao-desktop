@@ -14,18 +14,19 @@
   等于没有白名单；服务器被改也不会把料单和聊天截图传去别家的桶；
 - 桶名、AccessKey ID / Secret 非空非占位；`enabled: false` 的配置视为不像正式配置，整份拒收；
 - 键前缀只允许小写字母、数字、`/`、`_`、`-`，防止注入奇怪路径。
-成功文案只带桶名与 endpoint，**不含任何密钥**；全程不打印密钥。
+状态文案只带桶名与 endpoint，**不含任何密钥**；全程不打印密钥。
+
+2026-10-04：单份取配置的老路 `connect_object_storage` 删（2026-09-13 登录合一起生产零调用，
+且不查 base_url 白名单、不做 `_accept_auth` 与公司校验）。取 oss.yaml 只走
+`provision.login_and_provision` / `refresh_provision`，本模块只剩校验器与状态文案。
 """
 
 from __future__ import annotations
 
 import re
 
-import httpx
 import yaml
 
-_FETCH_PATH = "/erpf-private/oss.yaml"
-TARGET_NAME = "oss.yaml"
 _PREFIX_RE = re.compile(r"^[a-z0-9_\-/]*$")
 
 
@@ -52,32 +53,6 @@ def validate_oss_yaml(text: str) -> tuple[dict | None, str]:
     if not _PREFIX_RE.match(parsed.key_prefix):
         return None, f"下发的对象键前缀「{parsed.key_prefix}」含不允许的字符，已拒收。"
     return cfg, ""
-
-
-def connect_object_storage(username: str, password: str,
-                           *, transport: httpx.BaseTransport | None = None
-                           ) -> tuple[bool, str]:
-    """登录 → 拉 oss.yaml → 校验 → 落盘 → 登出。返回 (成功与否, 中文结果，不含密钥)。
-
-    **生产代码已经不走这条路了**（2026-09-13 登录合一）：设置页那颗「登录并连接」按钮是唯一的
-    调用点，它并进「账号与权限」面板的「登录」之后，本函数只剩测试在调——那几条用例锁着
-    `fetch_private_file` 这条通用通道的真实行为（备份、原子写、用完登出），所以留着。
-    **新代码别用它**：它不验「下发的密钥能不能验过这个账号的令牌」、也不验公司对不对得上，
-    那两道闸门只在 `provision.login_and_provision` / `refresh_provision` 里。要取配置走那两个。
-    """
-    from bll.auth.provision import fetch_private_file
-    from bll.store.oss import OssConfig
-
-    ok, said, cfg, backed = fetch_private_file(
-        username, password, remote_path=_FETCH_PATH, target_name=TARGET_NAME,
-        validator=validate_oss_yaml, what="云存储配置",
-        missing_hint="服务器上还没有放云存储配置。",
-        transport=transport)
-    if not ok:
-        return False, said
-    parsed = OssConfig.from_dict(cfg)
-    return True, (f"云存储已连接：桶 {parsed.bucket}，endpoint {parsed.endpoint}。"
-                  f"配置已存到本机数据盘{backed}，之后导入的文件会自动上云。")
 
 
 def status_text() -> str:

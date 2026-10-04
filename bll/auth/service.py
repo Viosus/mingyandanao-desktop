@@ -16,7 +16,7 @@ ERPF 缺省是运营部**自己电脑上的单机应用**，不是多人服务�
      ⇒ Identity(via="cloud")，等级取令牌里的 m（不取凭证文件里自述的 membership，
        文件是用户可改的，令牌才是签过名的真值）；
    - 验签不过 / 已过期 / 超出 `cache_ttl_s` 离线沿用时长 / 没有凭证文件
-     ⇒ Identity(username="", membership="basic", via="cache")，`is_authenticated()`
+     ⇒ Identity(username="", membership="basic", via="cache")，`.authenticated`
        为 False，等同未登录，不放行任何等级（连 basic 都不放）。
 
 价格口径（`can_see_price`，容易混，务必分清两件事）
@@ -413,11 +413,6 @@ def standalone_diagnosis(cfg: dict | None = None) -> str:
                 "多半是两种情况：config/app.yaml 的 data_root 指到了别的目录（换机换盘最常见），"
                 "或者那次登录只取回了一半配置。")
     return said + "　凭据文件也不在，看起来是真的还没登录过。"
-
-
-def is_authenticated(cfg: dict | None = None) -> bool:
-    """是否有可用身份（单机模式恒为 True）。"""
-    return current_identity(cfg).authenticated
 
 
 def can(level: str, cfg: dict | None = None) -> bool:

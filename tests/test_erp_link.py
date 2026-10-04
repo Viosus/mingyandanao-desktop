@@ -159,15 +159,9 @@ def test_external_order_exists_without_ruoyi_tables_is_false():
 
 # ---------------------------------------------------------------- 图纸下载
 
-def test_split_urls_and_host_whitelist():
+def test_split_urls():
     assert drawings.split_urls(f" {OSS}/a.dwg ,, {OSS}/b.pdf\n{OSS}/a.dwg") == [f"{OSS}/a.dwg", f"{OSS}/b.pdf"]
     assert drawings.split_urls(None) == []
-    assert drawings.host_allowed(f"{OSS}/a.dwg")
-    assert drawings.host_allowed("http://oceanjacy-big-event.oss-cn-beijing.aliyuncs.com/x")
-    assert not drawings.host_allowed("https://evil.example.com/a.dwg")
-    assert not drawings.host_allowed("https://oceanjacy-big-event.oss-cn-beijing.aliyuncs.com.evil.com/a")
-    assert not drawings.host_allowed("D:/本地/a.dwg")
-    assert not drawings.host_allowed("")
 
 
 def test_drawings_no_longer_download_into_a_local_archive(conn):

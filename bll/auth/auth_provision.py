@@ -53,11 +53,7 @@ from __future__ import annotations
 
 import math
 
-import httpx
 import yaml
-
-_FETCH_PATH = "/erpf-private/auth.yaml"
-TARGET_NAME = "auth.yaml"
 
 #: `data_root` 也禁：`service.credential_path()` 会拿它决定凭证往哪写，不挡就绕过了 `credential_path` 那条
 _FORBIDDEN_KEYS = ("maintenance", "credential_path", "data_root")
@@ -164,10 +160,11 @@ def validate_auth_yaml(text: str) -> tuple[dict | None, str]:
     return cfg, ""
 
 
-#: 这份配置在服务器上的位置。取它的**唯一**一条路是 `provision.login_and_provision` 与
-#: `refresh_provision`（`_BUNDLE` 里第一项）。
+#: 这份配置在服务器上的位置（`/erpf-private/auth.yaml`）只写在 `provision._BUNDLE` 里：取它的
+#: **唯一**一条路是 `provision.login_and_provision` 与 `refresh_provision`（`_BUNDLE` 里第一项）。
+#: 原先这里另有一个 `_FETCH_PATH` 常量，2026-10-04 随单份取配置的老路一起删（只剩改名测试在读它）。
 #:
-#: **别照另外三个 provision 模块的样子再加一个 `connect_account_service`**：那种「单份重取」的
+#: **别再加一个 `connect_account_service` 这样的单份取配置函数**：那种「单份重取」的
 #: 通道不验「下发的密钥能不能验过这个账号的令牌」、也不验公司对不对得上，而这两道闸门正是这份
 #: 配置存在的理由。2026-09-13 真加过一个，从落地到删除**全程零调用**——同 `blobs.upload_pending`
 #: 那次的教训：写好了没人调，等于这个功能不存在，却让人以为有这条路。

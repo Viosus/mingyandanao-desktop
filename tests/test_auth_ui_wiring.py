@@ -172,6 +172,15 @@ def test_there_is_exactly_one_login_entry_point():
     """
     dead = ("connect_company_database", "connect_model_service",
             "connect_object_storage", "connect_account_service", "fetch_private_file")
+    # 2026-10-04 这几条单份取配置的老路连定义都删了（它们不查 base_url 白名单、不做 _accept_auth
+    # 与公司校验）。盯住别在 bll/auth 里再长回来——不只是界面别接它。
+    import importlib
+
+    for mod_name in ("provision", "auth_provision", "db_provision", "llm_provision",
+                     "oss_provision"):
+        mod = importlib.import_module(f"bll.auth.{mod_name}")
+        for name in dead:
+            assert not hasattr(mod, name), f"bll.auth.{mod_name} 又长回了单份取配置的老路：{name}"
     for folder in ("activity", "ui"):
         for path in (ROOT / folder).rglob("*.py"):
             text = path.read_text(encoding="utf-8")

@@ -180,7 +180,7 @@ def test_enabled_without_credential_is_anonymous(tmp_path) -> None:
     assert ident.via == "cache"
     assert not ident.authenticated
     assert ident.label == "未登录"
-    assert svc.is_authenticated(cfg) is False
+    assert svc.current_identity(cfg).authenticated is False
     assert svc.can_see_price(cfg) is False
     assert svc.can("basic", cfg) is False      # 没身份 ≠ 基础用户
 
@@ -217,7 +217,7 @@ def test_expired_credential_is_anonymous(tmp_path) -> None:
     cfg = _cfg(tmp_path)
     _save_credential(cfg, sign_gls1(SECRET, "张三", "pro", "srv-1", _past()))
     assert svc.current_identity(cfg).via == "cache"
-    assert svc.is_authenticated(cfg) is False
+    assert svc.current_identity(cfg).authenticated is False
 
 
 def test_wrong_secret_credential_is_anonymous(tmp_path) -> None:
@@ -249,9 +249,9 @@ def test_corrupt_credential_file_is_anonymous_not_crash(tmp_path) -> None:
 def test_logout_clears_credential(tmp_path) -> None:
     cfg = _cfg(tmp_path)
     _save_credential(cfg, sign_gls1(SECRET, "张三", "pro", "srv-1", _future()))
-    assert svc.is_authenticated(cfg) is True
+    assert svc.current_identity(cfg).authenticated is True
     svc.logout(cfg)
-    assert svc.is_authenticated(cfg) is False
+    assert svc.current_identity(cfg).authenticated is False
     svc.logout(cfg)   # 幂等：再删一次不报错
 
 
