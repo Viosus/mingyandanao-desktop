@@ -114,36 +114,64 @@ def _open_cad(src: Path, fmt: str, thumbnail_dir) -> AnyDrawing:
 
 # ---------------------------------------------------------------- PDF 文字版
 
-def _open_pdf_text(src: Path) -> AnyDrawing:
-    out = AnyDrawing(path=str(src), fmt="pdf_text")
-    try:
-        import pdfplumber
-    except ImportError:
-        out.note = "读 PDF 需要 pdfplumber，当前环境里没有装。"
-        return out
+#: 有文字层的 PDF 最多抽多少页（代码层缺省；`config/formats.yaml` 的 `pdf.drawing_text_max_pages`
+#: 读得到就用它——装过老版本的机器上那一行不存在）
+DRAWING_TEXT_MAX_PAGES = 2000
 
-    texts: list[str] = []
+
+def _drawing_text_max_pages() -> int:
     try:
-        # 中文路径：pdfplumber 收字符串路径没问题，但统一用 Path 转 str 防拼接错
-        with pdfplumber.open(str(src)) as pdf:
-            out.page_count = len(pdf.pages)
-            for page in pdf.pages:
-                content = page.extract_text() or ""
-                texts.extend(line.strip() for line in content.splitlines()
-                             if line.strip())
-    except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+        from bll.config import load_formats_config
+
+        value = int((load_formats_config().get("pdf") or {}).get("drawing_text_max_pages"))
+    except (TypeError, ValueError, AttributeError, OSError):
+        return DRAWING_TEXT_MAX_PAGES
+    return value if value > 0 else DRAWING_TEXT_MAX_PAGES
+
+
+def _open_pdf_text(src: Path) -> AnyDrawing:
+    """有文字层的 PDF：逐页抽文字、找图号。
+
+    **用 pdfium 抽，不用 pdfplumber**（2026-10-04 卡顿排查实测）：原先逐页 pdfplumber `extract_text`、
+    不分页释放缓存——380 页的任务单 35 秒、+0.9 GB；一份 59 页的矢量图纸 PDF 46 秒、**+2.05 GB**，
+    8 GB 的电脑会被拖垮，而它是拖进核对框就自动跑的。同样的页 pdfium 0.7 秒、整个进程峰值不到 100 MB
+    ——整理页那条早就这么读（`formats.content._pdf_text_pages`，共用它，不另写一份）。
+    手上 17 份真 PDF 新旧两种读法找出的图号逐个相同（ReportServer 569 对 569）。
+    页数上限见 `_drawing_text_max_pages`，超了如实说只读了前几页。
+    （没给 `fmt` 的调用方——按库里那一单核对的图纸、AI 核对的读件——判档那一步仍走 `detect_format`，
+    它对第 1 页用 pdfplumber；那一半归「两套判档并成一套」那件事，不在这里。）
+    pdfium 把行尾断字的连字符记成 U+FFFE（不是字符），换回「-」，与原先读出来的一样。
+    """
+    from bll.formats.content import _pdf_text_pages  # noqa: PLC2701 - 同仓，共用同一份读法
+
+    out = AnyDrawing(path=str(src), fmt="pdf_text")
+    cap = _drawing_text_max_pages()
+    try:
+        pages, total, why = _pdf_text_pages(src, cap)
+    except Exception as exc:  # noqa: BLE001 - 某一页坏了（页树指向不存在的对象）：这份当读不出，别拖垮整单核对
         import sys
 
         print(f"[drawings] 读 PDF 失败 {src.name}: {exc!r}", file=sys.stderr, flush=True)
-        out.note = "这份 PDF 读不出来，可能已损坏或加了密。"
+        out.note = "这份 PDF 读到一半出错了，可能已损坏。"
         return out
-
+    if why:
+        out.note = why
+        return out
+    out.page_count = total
+    texts = [line.strip() for _i, text in pages
+             for line in text.replace("\ufffe", "-").splitlines() if line.strip()]
     out.texts = texts
     out.drawing_nos = _find_drawing_nos(texts)
     out.readable = bool(texts)
-    out.note = (f"这份 PDF 有文字层，读出 {len(texts)} 行、{out.page_count} 页"
-                + (f"，其中 {len(out.drawing_nos)} 个图号。" if out.drawing_nos else "。")
-                ) if texts else "这份 PDF 有文字层但没读出内容。"
+    read_part = (f"（共 {total} 页，只读了前 {len(pages)} 页）" if total > len(pages)
+                 else f"、{total} 页")
+    if texts:
+        out.note = (f"这份 PDF 有文字层，读出 {len(texts)} 行{read_part}"
+                    + (f"，其中 {len(out.drawing_nos)} 个图号" if out.drawing_nos else "") + "。")
+    else:
+        out.note = ("这份 PDF 有文字层但没读出内容"
+                    + (f"（共 {total} 页，只读了前 {len(pages)} 页）" if total > len(pages) else "")
+                    + "。")
     return out
 
 
