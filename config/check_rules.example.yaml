@@ -261,10 +261,8 @@ locate:
     # 与 bll/excel/session.read_sheet 的显示上限保持一致。
     # 命中行超出它就不假装定位了，改劝人用 Excel 打开
     preview_max_rows: 500
-  pdf:
-    # 先用内置预览（能停在某一页）；它不可用时（Win7 版没有 QtPdf）退外部程序，
-    # 而外部只有 Edge 认页码，认不了就整份打开并把页码写进那句中文
-    prefer_builtin: true
+  # （原先这里还有 `pdf.prefer_builtin`：没人读它，跳 PDF 恒先用内置预览（能停在某一页），
+  #  它不可用时（Win7 版没有 QtPdf）退外部程序。2026-10-04 删（D13）。）
 
 
 # ── 通用表格比对（bll/check/generic_diff.py，2026-09-14）────────────────────

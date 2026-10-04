@@ -590,20 +590,12 @@ _CAD_FONTS = (
 def _cjk_font_file() -> str:
     """本机能画中文的字体文件名。找不到返回空串。
 
-    顺序与 `bll/formats/pdf_cn.py` 那边一致：配置指定的 → Windows 自带的那三个。
+    顺序与 `bll/formats/pdf_cn.py` 那边一致：Windows 自带的那三个。原先排在最前的「配置指定的」
+    （paths.yaml 的 `pdf_font_path`）2026-10-04 随 D13 删了——指向本机文件的配置项，用户 09-15 拍板不留。
     """
     from ezdxf.fonts import fonts
 
-    names = []
-    try:
-        from bll import config as _cfg
-
-        said = str((_cfg.load_paths_config() or {}).get("pdf_font_path") or "").strip()
-        if said:
-            names.append(Path(said).name)
-    except Exception:  # noqa: BLE001 - 配置坏了就用系统字体
-        pass
-    names += ["simhei.ttf", "msyh.ttc", "simsun.ttc"]
+    names = ["simhei.ttf", "msyh.ttc", "simsun.ttc"]
     fm = fonts.font_manager
     for name in names:
         try:

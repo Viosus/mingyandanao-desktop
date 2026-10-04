@@ -4,10 +4,12 @@
 字体文件名字符串（CAD 打开时自己找字体），reportlab 必须**在进程里真正注册
 TTF** 才画得出中文——不注册的话中文全是黑方块，而且不报错。
 
-字体查找顺序（每次现读 config/paths.yaml 的 pdf_font_path，铁律 4）：
-1. 配置指定的字体文件；
-2. Windows 自带的 simhei.ttf / msyh.ttc（开发机与厂里的机器都有）；
-3. reportlab 内置的 STSong-Light CID 字体（不用外部文件，但笔画偏细）。
+字体查找顺序：
+1. Windows 自带的 simhei.ttf / msyh.ttc / simsun.ttc（开发机与厂里的机器都有）；
+2. reportlab 内置的 STSong-Light CID 字体（不用外部文件，但笔画偏细）。
+（原先第 1 步还有 `config/paths.yaml` 的 `pdf_font_path`「配置指定的字体文件」：哪份模板都没写过它，
+2026-10-04 按 D13 删——那是一个指向本机文件的配置项，而 2026-09-15 用户拍板「指向本地目录的配置全不留」，
+上面两级兜底本来就够。）
 全都不行 → 返回 (空串, 中文原因)，**绝不 raise**——PDF 只是四条出口之一，
 出不了 PDF 不该把整个格式页拖垮（铁律 6；范式照 exports.py 的 openpyxl 降级）。
 """
@@ -27,15 +29,6 @@ _WINDOWS_FONTS = (
 )
 
 
-def _configured_font() -> str:
-    from bll import config as _cfg
-
-    try:
-        return str((_cfg.load_paths_config() or {}).get("pdf_font_path") or "").strip()
-    except Exception:  # noqa: BLE001
-        return ""
-
-
 def register_cjk_font() -> tuple[str, str]:
     """注册一个能画中文的字体。返回 (字体名, 中文说明)；失败时字体名为空串。"""
     try:
@@ -49,8 +42,7 @@ def register_cjk_font() -> tuple[str, str]:
     if FONT_NAME in pdfmetrics.getRegisteredFontNames():
         return FONT_NAME, ""
 
-    candidates = [c for c in (_configured_font(), *_WINDOWS_FONTS) if c]
-    for cand in candidates:
+    for cand in _WINDOWS_FONTS:
         p = Path(cand)
         if not p.is_file():
             continue

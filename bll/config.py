@@ -13,7 +13,9 @@
 ——20 毫秒这一小段就是给它留的，过了这一段改动时间必然不同。
 
 **写入口径（2026-08-27 加，为设置页的可调项服务）**：
-- 只有 `_WRITABLE` 里的允许程序写：`ui`（外观、眼睛位置）与 `paths`（导出目录）。
+- 只有 `_WRITABLE` 里的允许程序写：`ui`（外观、眼睛位置）与 `dwg`（CAD 转换器路径）。
+  （原先还有 `paths`（导出目录）：2026-09-15 起导出目录固定 `<data_root>/exports`，那两个写函数
+  再没人调，2026-10-04 连同白名单里的 `paths` 一起删；`paths.yaml` 现在只装发版脚本读的 `web_release`。）
   **绝不写 `llm.yaml`（含 API Key）与 `auth.yaml`（含 cloud_secret、维护口令哈希）**
   ——那两份只能由人手工编辑，避免密钥经由界面状态、日志或误操作外泄。
 - 写入位置**恒定落在 `<data_root>/config/`**，不写仓库目录：打包后 `config/`
@@ -38,7 +40,7 @@ _CONFIG_DIR = _ROOT / "config"
 # 允许程序写入的配置（其余一律只读，见文件头口径）
 #: dwg.yaml 里只有转换器路径、超时这类不含密钥的键，2026-09-08 起允许设置页写它
 #: （「CAD 通道没有打通」：装好的程序没有任何地方能填转换器路径）。
-_WRITABLE = {"ui", "paths", "dwg"}
+_WRITABLE = {"ui", "dwg"}
 
 _DEFAULT_DATA_ROOT = "D:/明之言ERPF系统_data"
 
@@ -328,7 +330,7 @@ def load_knowledge_config() -> dict:
 
 
 def update_dwg_config(**patch) -> dict:
-    """读—改—写 dwg.yaml（落 `<data_root>/config/dwg.yaml`）。浅合并，同 update_paths_config。
+    """读—改—写 dwg.yaml（落 `<data_root>/config/dwg.yaml`）。浅合并，同 update_ui_config 的顶层键。
 
     设置页「CAD 通道」用：填转换器路径、切通道。没有密钥，所以允许程序写。
     """
@@ -352,7 +354,7 @@ def load_sources_config() -> dict:
 
 
 def load_pricing_config() -> dict:
-    """报价开关与舍入口径。**价目表本身在库里不在这**（见该文件头部口径）。"""
+    """报价的舍入口径与成本模型系数。**价目表本身在库里不在这**（见该文件头部口径）。"""
     return _load_yaml("pricing")
 
 
@@ -366,20 +368,9 @@ def load_cost_model_config() -> dict:
 
 
 def load_paths_config() -> dict:
-    """可由界面修改的路径（导出目录、skill 目录）。见 config/paths.example.yaml。"""
+    """发版脚本的上传目标（`web_release`，`tools/publish_release.py` / `publish_resume.py` 读）。
+    见 config/paths.example.yaml。**只读**：2026-10-04 起不在 `_WRITABLE` 里，程序不写这一份。"""
     return _load_yaml("paths")
-
-
-def save_paths_config(data: dict) -> Path:
-    return _save_yaml("paths", data)
-
-
-def update_paths_config(**patch) -> dict:
-    """读—改—写。与 `update_ui_config` 同样是**浅合并**，改嵌套键要先读旧值。"""
-    data = load_paths_config()
-    data.update(patch)
-    save_paths_config(data)
-    return data
 
 
 def load_forms_config() -> dict:

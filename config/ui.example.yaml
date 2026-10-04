@@ -59,17 +59,13 @@ eye:
 
 # 对话区
 chat:
-  dock_width: 420         # 常驻分栏时的宽度
-  right_panel: false      # 右侧功能栏是否展开（仅对话独占模式可用）
   # 打开一个对话时先摆最后几条记录，更早的点消息列最上面的「更早的对话」一批一批补（每次补这么多条）。
   # 代码里有同一份缺省（activity/chat_activity.py 的 HISTORY_RENDER_DEFAULT）：老机器那份 ui.yaml
   # 读不到这一格就照缺省摆。写坏了退回 40，越界夹到 1–1000
   history_render_turns: 40
 
-# 主窗口
-window:
-  width: 1440
-  height: 900
+# （原先这里还有 `window.width / height`，对话段还有 `dock_width` / `right_panel`：程序从来没读过，
+#  主窗口的初始大小写在代码里。2026-10-04 删（D13）。老机器那份 ui.yaml 里留着也不碍事，没人读它。）
 
 # 首页（2026-09-24 明言大脑电脑版改版）。**代码里有同一份缺省**（activity/home_actions.py 的
 # HOME_DEFAULT，测试拿两份比着钉住）：升级上来的机器那份 ui.yaml 是当初写出来的，这一段读不到，

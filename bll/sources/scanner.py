@@ -32,7 +32,6 @@ from bll.parsers.registry import detect_format
 _FALLBACK = {
     "max_depth": 6,
     "max_files": 5000,
-    "hash_limit_mb": 200,
     "skip_dirs": (".git", "__pycache__", "node_modules",
                   "$RECYCLE.BIN", "System Volume Information"),
     "skip_patterns": ("~$*", ".~lock.*", "*.tmp", "Thumbs.db", ".DS_Store"),

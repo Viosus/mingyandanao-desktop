@@ -3,7 +3,7 @@
 口径（2026-08-28 拍板：新建会话时选「维护模式」+ 口令,不依赖账号系统）：
 
 - 口令哈希存 `config/auth.yaml` 的 `maintenance.passphrase_hash`。
-  **程序永远不写那份文件**（`bll/config.py` 的 `_WRITABLE` 白名单只有 ui 和 paths）,
+  **程序永远不写那份文件**（`bll/config.py` 的 `_WRITABLE` 白名单只有 ui 和 dwg）,
   由 `tools/maintenance_passphrase.py` 打印哈希,人手工粘贴。
 - **没配置口令 = 不能开维护会话**,绝不默认放行——「没设密码所以随便进」
   在权限系统里是最经典的洞。
