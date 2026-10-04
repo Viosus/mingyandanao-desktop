@@ -1039,29 +1039,51 @@ def company_db_login_gate(cfg: dict | None = None) -> str:
     return "这台机器还没登录过公司账号，公司数据库要登录之后才能连。"
 
 
+def _open_mysql(cfg: dict):
+    """新连一条公司云库连接（复用池没有可借的时候走这里）。"""
+    from bll.store import dbapi
+
+    # **可选表也要进这张名单**：它只管「SQL 里这个名字要不要加 erpf_ 前缀」，
+    # 与「必须存在」无关（那是 verify_schema 的事，它只看 _TABLES）。
+    # 漏了的后果很隐蔽：`SELECT … FROM doc_rules` 不会被翻成 `erpf_doc_rules`，
+    # 于是 1146 报的是 `doc_rules` ——看着正好像「表还没建」，
+    # 管理员照着建了 `erpf_doc_rules` 也永远好不了（2026-09-20 写规则同步时差点漏掉）。
+    return dbapi.connect_mysql(cfg, tables=tuple({**_TABLES, **_OPTIONAL_TABLES}),
+                               verify=verify_schema)
+
+
+def reset_connection_pool() -> None:
+    """把界面线程上留着的公司库连接全关掉、断库快速失败的记录清掉。
+
+    调它的是设置页里人点的那几下（登录、刷新配置、同步综合管理系统）：网刚恢复、人马上点一下，
+    要的是真去连一次。退出程序由 conn_reuse 自己的 atexit 收，换账号由连接配置的指纹变了自然作废。"""
+    from bll.store import conn_reuse
+
+    conn_reuse.reset()
+
+
 def connect(db_path: str | Path | None = None):
     """打开库并保证 schema 就绪。
 
     - 给了 `db_path`：永远是 SQLite（测试、工具、离线库）；
     - 没给：按 config 的 `database.engine` 分流——sqlite 开 `<data_root>/erpf.db`；
       mysql 连 RDS（返回 dbapi.MySqlConn，表面与 sqlite3.Connection 一致）。
-    连不上 MySQL 抛 dbapi.DbUnavailable（OSError 子类，中文）。
+      **界面线程上的 MySQL 连接 `close()` 是还回去、下一次接着用**（2026-10-04，见 bll/store/conn_reuse.py）：
+      调用方照旧「用完就 close」，不用改；没提交的改动在还回去时回滚，与真关一样。
+    连不上 MySQL 抛 dbapi.DbUnavailable（OSError 子类，中文）；刚慢失败过的那份配置在
+    `database.fail_fast_s` 秒内直接抛同一句原因，不再干等超时。
     """
     if db_path is None:
         cfg = load_db_config()
         if str(cfg.get("engine") or "sqlite").lower() == "mysql":
-            from bll.store import dbapi
+            from bll.store import conn_reuse, dbapi
 
             blocked = company_db_login_gate(cfg)
             if blocked:
+                conn_reuse.reset()      # 登录不在了：留着的公司库连接一条不留（2026-10-04）
                 raise dbapi.DbUnavailable(blocked)
-            # **可选表也要进这张名单**：它只管「SQL 里这个名字要不要加 erpf_ 前缀」，
-            # 与「必须存在」无关（那是 verify_schema 的事，它只看 _TABLES）。
-            # 漏了的后果很隐蔽：`SELECT … FROM doc_rules` 不会被翻成 `erpf_doc_rules`，
-            # 于是 1146 报的是 `doc_rules` ——看着正好像「表还没建」，
-            # 管理员照着建了 `erpf_doc_rules` 也永远好不了（2026-09-20 写规则同步时差点漏掉）。
-            return dbapi.connect_mysql(cfg, tables=tuple({**_TABLES, **_OPTIONAL_TABLES}),
-                                       verify=verify_schema)
+            # 界面线程上的连接复用、断库快速失败（2026-10-04 卡顿排查）：见 bll/store/conn_reuse.py
+            return conn_reuse.open_company_db(cfg, lambda: _open_mysql(cfg))
         path = default_db_path()
     else:
         path = Path(db_path)

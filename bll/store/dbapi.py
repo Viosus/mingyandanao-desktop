@@ -180,8 +180,49 @@ class _Cursor:
 
 # ---------------------------------------------------------------- 连接包装
 
+def _set_timeouts(raw, seconds: float) -> None:
+    """把一条 PyMySQL 连接之后的读写超时设成 `seconds`（属性不在就不动：换了驱动版本也不拦连库）。"""
+    try:
+        raw._read_timeout = seconds  # noqa: SLF001
+        raw._write_timeout = seconds  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _shorten_timeouts(raw, seconds: float) -> Callable[[], None]:
+    """把这条连接的读写超时临时收到 `seconds`，返回还原函数。
+
+    改的是 PyMySQL 的 `_read_timeout` / `_write_timeout`：Win10 包里那套 PyMySQL 1.2 在下一次读写时
+    比一下、不同就重设 socket 超时，Win7 包里那套 1.1 每次读写前都按它设——两边都认。
+    属性不在（换了驱动版本）就什么都不做。"""
+    if not seconds or seconds <= 0:
+        return lambda: None
+    try:
+        r0, w0 = raw._read_timeout, raw._write_timeout  # noqa: SLF001
+        raw._read_timeout = min(seconds, r0) if r0 else seconds  # noqa: SLF001
+        raw._write_timeout = min(seconds, w0) if w0 else seconds  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        return lambda: None
+
+    def restore() -> None:
+        try:
+            raw._read_timeout, raw._write_timeout = r0, w0  # noqa: SLF001
+        except Exception:  # noqa: BLE001
+            pass
+
+    return restore
+
+
 class MySqlConn:
-    """模仿 sqlite3.Connection 表面的 MySQL 连接。构造用 connect_mysql()，别直接 new。"""
+    """模仿 sqlite3.Connection 表面的 MySQL 连接。构造用 connect_mysql()，别直接 new。
+
+    复用（2026-10-04，`bll/store/conn_reuse.py`）：界面线程上 `db.connect()` 给出的连接带一个
+    `_release`，`close()` 时把底层连接还回去而不是真关；还回去之后这个包装作废（`_raw` 置空，
+    再用抛的与用一条关掉的 PyMySQL 连接一样）。`_dirty` 是**客户端自己记的**「上次提交 / 回滚之后
+    跑过语句没有」——还回去时据它决定要不要回滚：PyMySQL 的 `server_status` 只在 OK 包里更新，
+    只跑过 SELECT（结果集以 EOF 结尾）或语句报错（ERR 包）时它一位都不变，靠它判会把开着的事务
+    连同元数据锁、行锁一起留在池子里（2026-10-04 复核用合成回包在两个版本上都实测过）。
+    `_used` 记这一次借用跑没跑过语句（没跑过就不刷新空闲计时）。这几样都由 conn_reuse 读写，别的地方不碰。"""
 
     row_factory = None      # 与 sqlite3 同名属性，db.connect 不会去设它
 
@@ -192,6 +233,12 @@ class MySqlConn:
         self.tables = tuple(tables)
         self.host = host
         self.database = database
+        self._release: Callable[["MySqlConn"], None] | None = None
+        self._dirty = False
+        self._used = False
+        self._since = 0.0
+        self._no_reuse = False
+        self._owner: int | None = None
 
     # -- 翻译与参数 --
 
@@ -210,32 +257,67 @@ class MySqlConn:
 
     # -- sqlite3 表面 --
 
+    def _live(self):
+        """底层连接；这个包装已经关了 / 还回去了就抛（与用一条关掉的 PyMySQL 连接同一种错）。"""
+        raw = self._raw
+        if raw is None:
+            if pymysql is not None:
+                raise pymysql.err.InterfaceError(0, "")
+            raise DbUnavailable("这条数据库连接已经关了。")
+        return raw
+
     def execute(self, sql: str, params=()) -> _Cursor:
-        cur = self._raw.cursor()
-        try:
-            cur.execute(self.translate(sql), self._args(params))
-        except BaseException:
-            cur.close()
-            raise
-        return _Cursor(cur)
+        text = self.translate(sql)
+        if "GET_LOCK" in text.upper():
+            self._no_reuse = True       # 咨询锁跟着会话走：这条会话用完不留给别人
+        args = self._args(params)
+        return self._run(lambda cur: cur.execute(text, args))
 
     def executemany(self, sql: str, seq_of_params) -> _Cursor:
-        cur = self._raw.cursor()
+        text = self.translate(sql)
+        rows = [self._args(p) or () for p in seq_of_params]
+        return self._run(lambda cur: cur.executemany(text, rows))
+
+    @staticmethod
+    def _once(raw, op) -> _Cursor:
+        cur = raw.cursor()
         try:
-            cur.executemany(self.translate(sql), [self._args(p) or () for p in seq_of_params])
+            op(cur)
         except BaseException:
             cur.close()
             raise
         return _Cursor(cur)
 
+    def _run(self, op) -> _Cursor:
+        raw = self._live()
+        # 先记账再执行：执行失败的语句也可能已经拿了锁（重复键的 INSERT 会在那条记录上加共享锁）
+        self._dirty = True
+        self._used = True
+        return self._once(raw, op)
+
     def commit(self) -> None:
-        self._raw.commit()
+        self._live().commit()
+        self._dirty = False
 
     def rollback(self) -> None:
-        self._raw.rollback()
+        self._live().rollback()
+        self._dirty = False
+
+    def detach(self):
+        """把底层连接交出来、这个包装作废（复用池用）。已经作废的返回 None。"""
+        raw, self._raw = self._raw, None
+        self._release = None
+        return raw
 
     def close(self) -> None:
-        self._raw.close()
+        hook = self._release
+        if hook is not None:
+            self._release = None
+            hook(self)                   # 还回去（或真关）；这个包装从此不能再用
+            return
+        raw, self._raw = self._raw, None
+        if raw is not None:
+            raw.close()
 
     def cursor(self):
         raise NotImplementedError("MySqlConn 不提供裸游标；请用 conn.execute()（全仓约定）。")
@@ -245,9 +327,9 @@ class MySqlConn:
 
     def __exit__(self, exc_type, exc, tb) -> None:
         if exc_type is None:
-            self._raw.commit()
+            self.commit()
         else:
-            self._raw.rollback()
+            self.rollback()
 
 
 def is_mysql(conn) -> bool:
@@ -305,11 +387,14 @@ def connect_mysql(cfg: dict, *, tables: Sequence[str],
     except (TypeError, ValueError):
         port = 3306
     try:
+        # 握手与会话初始化的读写也用连接超时兜住（2026-10-04 卡顿排查实测）：PyMySQL 等服务器问候包
+        # 用的是 read_timeout，原先给的是 30 秒——链路「半通」（TCP 连上了、对面不回话）时一次连接
+        # 就要干等 30 秒，界面线程上一次双击连几次就是几分钟。初始化完再放回长超时给正常查询用。
         raw = pymysql.connect(
             host=host, port=port, user=user, password=password, database=database,
             charset="utf8mb4", autocommit=False, client_flag=_CLIENT.FOUND_ROWS,
-            connect_timeout=timeout, read_timeout=max(timeout, 30.0),
-            write_timeout=max(timeout, 30.0), ssl=ssl_opt)
+            connect_timeout=timeout, read_timeout=timeout,
+            write_timeout=timeout, ssl=ssl_opt)
     except (*_MYSQL_ERRORS, OSError) as exc:
         code = exc.args[0] if getattr(exc, "args", None) else None
         if code in (1044, 1045):
@@ -327,6 +412,7 @@ def connect_mysql(cfg: dict, *, tables: Sequence[str],
             c.execute("SELECT VERSION()")
             version = str((c.fetchone() or ("",))[0])
         raw.commit()
+        _set_timeouts(raw, max(timeout, 30.0))     # 初始化完了：正常查询放回长超时（verify 那条就要它）
         if parse_version(version) < MIN_MYSQL_VERSION:
             raise DbUnavailable(
                 f"公司数据库的 MySQL 版本是 {version}，低于 8.0.13，表达式默认值用不了。")
