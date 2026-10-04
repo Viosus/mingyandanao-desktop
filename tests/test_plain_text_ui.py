@@ -251,10 +251,18 @@ def _quick_switcher(_tmp_path):
     return QuickSwitcher(pages=[], run_search=False)
 
 
+def _customer_sync_dialog(_tmp_path):
+    from ui.widgets.brain.customer_sync_dialog import CustomerSyncDialog, demo_snapshot
+
+    # 五个页签都有内容的那一份：勾选、下拉、表头、页签名、上下两行数据一并扫（2026-10-03 双端同步）
+    return CustomerSyncDialog(None, demo_snapshot())
+
+
 _DIALOG_BUILDERS = (
     ("PdfRotateDialog", _pdf_rotate_dialog),
     ("ImageViewer", _image_viewer),
     ("QuickSwitcher", _quick_switcher),
+    ("CustomerSyncDialog", _customer_sync_dialog),
 )
 
 

@@ -40,6 +40,9 @@ def test_defaults_are_what_the_page_authors_expect() -> None:
     assert s.todo_max_customers == 30 and s.todo_refresh_minutes == 15.0
     # 上传录音与重新生成复盘（2026-09-27 S7）：上限是十进制字节，= 服务器 asr.max_upload_bytes 缺省
     assert (s.upload_s, s.rerun_s, s.upload_max_bytes) == (600.0, 180.0, 200000000)
+    # 客户双端同步（2026-10-03）：只决定摆不摆出来问人、缺省勾不勾
+    assert (s.sync_similar_ratio, s.sync_min_core_chars, s.sync_max_candidates) == (0.85, 2, 5)
+    assert "有限公司" in s.sync_legal_words and "山东" in s.sync_region_words and "测试" in s.sync_junk_words
 
 
 def test_load_settings_reads_the_brain_yaml_through_bll_config(monkeypatch) -> None:
@@ -147,7 +150,8 @@ def test_example_holds_no_secret() -> None:
     text = EXAMPLE.read_text(encoding="utf-8").lower()
     for word in ("password", "secret", "api_key", "session_token", "x-token"):
         assert word not in text, word
-    assert set(data) == {"base_url", "timeout", "customers", "meetings", "todos", "upload"}
+    assert set(data) == {"base_url", "timeout", "customers", "meetings", "todos", "upload",
+                         "customer_sync"}
 
 
 # ── 2026-09-25 复核（R1#8 + R3#4）：每一个数字项都有上限 ──────────────────────
@@ -169,6 +173,10 @@ _NUMERIC_KEYS = [
     # 上传录音与重新生成复盘（2026-09-27 S7）
     ("timeout", "upload_s", "upload_s"), ("timeout", "rerun_s", "rerun_s"),
     ("upload", "max_bytes", "upload_max_bytes"),
+    # 客户双端同步（2026-10-03）
+    ("customer_sync", "similar_ratio", "sync_similar_ratio"),
+    ("customer_sync", "min_core_chars", "sync_min_core_chars"),
+    ("customer_sync", "max_candidates", "sync_max_candidates"),
 ]
 
 

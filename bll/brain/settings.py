@@ -41,6 +41,13 @@ PySide 当场抛 OverflowError——实测配一个 `search_debounce_ms: 3000000
   这一格调短了按住也不跟着缩。
 - `upload.max_bytes`（缺省 200000000，**上限也是它**，只能往小配）：单个录音文件多大，按字节、**十进制**
   ——服务器 `asr.max_upload_bytes` 的缺省正好是这个数，配大了服务器照样回 400，等于白传一趟。
+
+客户双端同步（2026-10-03，`bll/brain/sync_customers.py`）
+------------------------------------------------------
+`customer_sync` 段：两边没对上的客户里，哪些摆出来问人「是不是同一家」——名字核心（去掉开头的地名、
+结尾的「有限公司」这类字样）逐字相似到 `similar_ratio`（0～1，上限 1）、或一个包含另一个（核心至少
+`min_core_chars` 个字），一家最多摆 `max_candidates` 对；`junk_words` 里的词出现在名字里的缺省不勾。
+**只决定摆不摆出来、缺省勾不勾，不决定合不合**——合不合永远由人认（用户 2026-10-03 拍板）。
 """
 
 from __future__ import annotations
@@ -77,6 +84,19 @@ _DEFAULTS: dict = {
     "todos": {"max_customers": 30, "refresh_minutes": 15},
     # 从电脑上传录音（2026-09-27 S7）：单个文件上限，字节、十进制（= 服务器 asr.max_upload_bytes 缺省）
     "upload": {"max_bytes": 200000000},
+    # 客户双端同步（2026-10-03）：两边没对上的客户里，哪些摆出来问人「是不是同一家」、哪些缺省不勾
+    "customer_sync": {
+        "similar_ratio": 0.85,
+        "min_core_chars": 2,
+        "max_candidates": 5,
+        "legal_words": ["股份有限公司", "有限责任公司", "有限公司", "集团公司", "集团", "分公司", "总公司",
+                        "公司", "厂"],
+        "region_words": ["北京", "天津", "上海", "重庆", "河北", "山西", "辽宁", "吉林", "黑龙江", "江苏",
+                         "浙江", "安徽", "福建", "江西", "山东", "河南", "湖北", "湖南", "广东", "海南",
+                         "四川", "贵州", "云南", "陕西", "甘肃", "青海", "台湾", "内蒙古", "广西", "西藏",
+                         "宁夏", "新疆", "香港", "澳门"],
+        "junk_words": ["测试", "样品", "备片", "样例", "示例", "test"],
+    },
 }
 
 
@@ -117,6 +137,10 @@ _UPPER: dict = {
     ("timeout", "rerun_s"): 280,
     # 服务器 routers/meetings.py::_DEFAULT_MAX_AUDIO_BYTES：只能往小配，配大了服务器照样 400
     ("upload", "max_bytes"): 200000000,
+    # 客户双端同步：相似度是 0～1 的比值；名字核心再长也只要几个字就够认；一家最多问几对
+    ("customer_sync", "similar_ratio"): 1,
+    ("customer_sync", "min_core_chars"): 10,
+    ("customer_sync", "max_candidates"): 50,
 }
 
 #: 数字项的下限（含：正好等于下限的收）。只有「配小了整个功能就失灵」的项才有：
@@ -164,6 +188,18 @@ class BrainSettings:
     todo_refresh_minutes: float
     #: 单个录音文件最多多少字节（十进制；上传前本机先比一次，零请求就拦下）
     upload_max_bytes: int
+    #: 客户双端同步（2026-10-03）：两个名字核心逐字相似到多少（0～1）才拿来问「是不是同一家」
+    sync_similar_ratio: float
+    #: 去掉地名与「有限公司」这类字样后，剩下至少几个字才拿来比「一个包含另一个」
+    sync_min_core_chars: int
+    #: 一家客户最多摆几对「可能是同一家」
+    sync_max_candidates: int
+    #: 比名字之前从结尾去掉的字样
+    sync_legal_words: Tuple[str, ...]
+    #: 比名字之前从开头去掉的地名
+    sync_region_words: Tuple[str, ...]
+    #: 名字里带着这些词的客户缺省不勾（像测试数据）
+    sync_junk_words: Tuple[str, ...]
 
 
 def _log(msg: str) -> None:
@@ -269,12 +305,13 @@ def settings_from(cfg: Any) -> BrainSettings:
             _log(f"brain.yaml 整份不是一组键值（写的是 {type(cfg).__name__}），全部按缺省走")
         cfg = {}
     d_to, d_cu, d_me = _DEFAULTS["timeout"], _DEFAULTS["customers"], _DEFAULTS["meetings"]
-    d_td, d_up = _DEFAULTS["todos"], _DEFAULTS["upload"]
+    d_td, d_up, d_cs = _DEFAULTS["todos"], _DEFAULTS["upload"], _DEFAULTS["customer_sync"]
     to = _section(cfg, "timeout")
     cu = _section(cfg, "customers")
     me = _section(cfg, "meetings")
     td = _section(cfg, "todos")
     up = _section(cfg, "upload")
+    cs = _section(cfg, "customer_sync")
     return BrainSettings(
         base_url=_base_url(cfg),
         connect_s=_pos_num(to, "connect_s", d_to["connect_s"], "timeout"),
@@ -303,6 +340,12 @@ def settings_from(cfg: Any) -> BrainSettings:
         todo_max_customers=_pos_int(td, "max_customers", d_td["max_customers"], "todos"),
         todo_refresh_minutes=_pos_num(td, "refresh_minutes", d_td["refresh_minutes"], "todos"),
         upload_max_bytes=_pos_int(up, "max_bytes", d_up["max_bytes"], "upload"),
+        sync_similar_ratio=_pos_num(cs, "similar_ratio", d_cs["similar_ratio"], "customer_sync"),
+        sync_min_core_chars=_pos_int(cs, "min_core_chars", d_cs["min_core_chars"], "customer_sync"),
+        sync_max_candidates=_pos_int(cs, "max_candidates", d_cs["max_candidates"], "customer_sync"),
+        sync_legal_words=_str_list(cs, "legal_words", d_cs["legal_words"], "customer_sync"),
+        sync_region_words=_str_list(cs, "region_words", d_cs["region_words"], "customer_sync"),
+        sync_junk_words=_str_list(cs, "junk_words", d_cs["junk_words"], "customer_sync"),
     )
 
 

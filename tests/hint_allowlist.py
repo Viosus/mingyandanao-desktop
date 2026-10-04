@@ -164,6 +164,9 @@ DATA_LABELS.update(_names(
     "brainStateText brainStatusChip brainChoiceTitle brainChoiceNote visitInfoValue visitInfoLabel",
     "明言大脑两页共用：取数进度与取不到的原因（结果）、状态片、挑一项窗的问题与对象名、本场信息（数据）"))
 DATA_LABELS.update(_names(
+    "customerSyncHead customerSyncTotals",
+    "客户双端同步的清单窗：读到了两边各几家、照现在的勾选会写多少（数据；2026-10-03）"))
+DATA_LABELS.update(_names(
     "visitCountBadge visitFilterNote visitSearchHint visitCardTitle visitCardSub visitMeta visitWhen "
     "visitMonth visitTag visitTopicTag visitWorkingNote visitFailNote visitPlayText visitOpenLink "
     "visitDetailTitle visitDetailSub visitDetailSummary visitDetailNote visitBarText visitWarnText "

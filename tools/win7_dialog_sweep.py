@@ -532,6 +532,15 @@ def main() -> int:
                   ("客户页 改动还没保存（确认框）", lambda: customers.confirm_discard("示例幕墙工程有限公司")),
                   ("客户页 别处改过（确认框）", lambda: customers.confirm_overwrite())]
 
+    def _customer_sync():
+        # 2026-10-03 客户双端同步的清单窗：五个页签都有内容的示例快照（勾选、下拉都在），关掉 = 什么都不写。
+        # 不走页面的 `sync_both`——那一条先要连上明言大脑读两边，这一关不联网
+        from ui.widgets.brain.customer_sync_dialog import CustomerSyncDialog, demo_snapshot
+
+        return CustomerSyncDialog(window, demo_snapshot()).exec()
+
+    cases.append(("客户页 双端同步清单", _customer_sync))
+
     failures, ran = [], 0
     for label, fn in cases:
         try:

@@ -299,10 +299,14 @@ def test_sync_job_says_the_local_db_cannot_be_opened_in_chinese(monkeypatch) -> 
         raise sqlite3.OperationalError("unable to open database file")
 
     monkeypatch.setattr(db_mod, "connect", boom)
+    # 两段（读两边 / 照清单写）开库都走同一个 `_open_local_db`，都说同一句人话
     with pytest.raises(BrainError) as ei:
-        ca.sync_customers_job(object(), lambda: False, lambda text: None)
+        ca.sync_read_job(object(), lambda: False, lambda text: None)
     assert ei.value.message == ca.SYNC_DB_OPEN_FAILED
     assert "OperationalError" not in ei.value.message
+    with pytest.raises(BrainError) as ei:
+        ca.sync_apply_job(object(), None)(object(), lambda: False, lambda text: None)
+    assert ei.value.message == ca.SYNC_DB_OPEN_FAILED
 
 
 def test_sync_job_write_failure_says_earlier_batches_are_kept(monkeypatch, tmp_path) -> None:
@@ -315,12 +319,12 @@ def test_sync_job_write_failure_says_earlier_batches_are_kept(monkeypatch, tmp_p
     real = db_mod.connect
     monkeypatch.setattr(db_mod, "connect", lambda p=None: real(str(tmp_path / "j.db")))
 
-    def locked(conn, client, **kw):
+    def locked(conn, client, plan, choices, **kw):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(sync_customers, "sync_into_local", locked)
+    monkeypatch.setattr(sync_customers, "apply_plan", locked)
     with pytest.raises(BrainError) as ei:
-        ca.sync_customers_job(object(), lambda: False, lambda text: None)
+        ca.sync_apply_job(object(), None)(object(), lambda: False, lambda text: None)
     assert ei.value.message == ca.SYNC_DB_FAILED
     # 结果 + 原因（出错之前那几批已经在本机）；2026-09-28 铁律 12 起不接「稍后再试 / 联系管理员」
     assert "已经写进本机" in ei.value.message and "稍后再试" not in ei.value.message
@@ -332,7 +336,7 @@ def test_entering_the_customers_page_never_syncs_by_itself(monkeypatch) -> None:
     page = CustomersActivity()
     page._exec_dialogs = False                                     # noqa: SLF001
     calls: list = []
-    monkeypatch.setattr(page, "sync_to_local", lambda: calls.append(1) or "")
+    monkeypatch.setattr(page, "sync_both", lambda: calls.append(1) or "")
     page.on_enter(None)
     page.on_enter({"focus": "new"})
     page.on_leave()

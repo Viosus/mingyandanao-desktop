@@ -83,6 +83,29 @@ def test_import_workbook_upserts_and_keeps_local_edits(tmp_path):
     conn.close()
 
 
+def test_reimport_keeps_the_two_way_sync_bookkeeping(tmp_path):
+    """再导一次 ERP 客户资料表只换 ERP 那一份，客户双端同步记的来历照留（2026-10-03 复核：原先整份替换，
+    人在同步清单上去掉勾的几家下一次又勾上推到了手机端、人认过「不是同一家」的又来问）。"""
+    import json
+
+    conn = db.connect(":memory:")
+    path = _workbook(tmp_path / "客户资料.xlsx", [_row("01862", "山东依旺建筑工程有限公司")])
+    customers_xlsx.import_customer_workbook(conn, path)
+    sync_keys = {"brain_id": 7, "brain_not_same": [3], "brain_push_skip": True,
+                 "sync_base": {"tax_no": "X"}, "sync_origin": "none"}
+    row = dict(conn.execute("SELECT * FROM customers").fetchone())
+    prof = json.loads(row["profile_json"])
+    prof.update(sync_keys)
+    conn.execute("UPDATE customers SET profile_json = ? WHERE id = ?",
+                 (json.dumps(prof, ensure_ascii=False), row["id"]))
+    conn.commit()
+    customers_xlsx.import_customer_workbook(conn, path)
+    after = json.loads(conn.execute("SELECT profile_json FROM customers").fetchone()[0])
+    assert {k: after.get(k) for k in sync_keys} == sync_keys
+    assert after["客户名称"] == "山东依旺建筑工程有限公司"            # ERP 那一份照样换成新导的
+    conn.close()
+
+
 def test_workbook_without_headers_is_rejected(tmp_path):
     openpyxl = pytest.importorskip("openpyxl")
     wb = openpyxl.Workbook()

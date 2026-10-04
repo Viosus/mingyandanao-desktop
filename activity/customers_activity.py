@@ -7,8 +7,11 @@
 每次进页现取（`bll/brain/` 的客户端层，线程在 `activity/brain_tasks.BrainTask`）。
 销售只看得见自己名下的客户，管理员看得见全部（服务器的口径，这里照说、不自己放宽也不收紧）。
 它和资源页那份「合同用的客户资料」（本机库 customers 表）是**两回事**：这里建的客户不会自动
-进合同的甲方落款；标题行那颗「同步到本机」（2026-09-25 拍板、09-27 落地）点了才把服务器上的客户
-写进本机表——按名对上、只补空格、本机改过的不覆盖（`bll/brain/sync_customers.py`），不自动跑。
+进合同的甲方落款；标题行那颗「双端同步」（2026-09-25 拍板单向「同步到本机」、09-27 落地；
+2026-10-03 改双向）点了才把两边对一遍——先在后台读两边、算出清单，人在清单窗
+（`ui/widgets/brain/customer_sync_dialog.py`）里认「可能是同一家」、勾、选，点了「同步」才在后台写
+（`bll/brain/sync_customers.py`，口径见它的文件头），不自动跑。读好的时候人不在这一页，回来时
+状态条上说一句、摆一颗「看清单」；再点「双端同步」就丢掉那一份、重读一遍（隔久了的清单不拿来写）。
 
 页面长什么样
 ------------
@@ -162,12 +165,24 @@ SEARCH_PLACEHOLDER = "搜索"
 NEW_TEXT = "新建客户"
 #: 两颗只有图标的键：悬停与读屏名都是这几个字（铁律 12：不接「：一句说明」，灰着也不换）
 REFRESH_LABEL = "刷新"
-#: 「同步到本机」图标键（2026-09-25 拍板「客户列表从明言大脑同步进本机表」）
-SYNC_LABEL = "同步到本机"
-SYNCING = "正在把客户同步到本机"
+#: 「双端同步」图标键（2026-09-25 拍板「客户列表从明言大脑同步进本机表」；2026-10-03 改双向）
+SYNC_LABEL = "双端同步"
+SYNC_READING = "正在读两边的客户"
+SYNCING = "正在同步客户"
 SYNC_FAILED = "没同步成："
-#: 同步正在跑时又叫了一次（AI 那条路；那颗键此刻灰着）：结果
-SYNC_RUNNING = "已经在同步到本机了。"
+#: 同步正在跑时又叫了一次（那颗键此刻灰着）：结果
+SYNC_RUNNING = "已经在同步客户了。"
+#: 读好了、清单还没人看（人当时不在这一页）：结果 + 一颗打开清单的键（动作）
+SYNC_READY = "两边的客户读好了，还没同步。"
+SYNC_REVIEW_ACTION = "看清单"
+#: 清单关掉、没点「同步」：结果
+SYNC_DROPPED = "没同步：一个都没写。"
+#: 读完一看两边已经一样（没有要人看的）：结果（与 bll 那一句同一句，`sync_customers.ALL_SAME`）
+SYNC_NOTHING = "两边已经一样了。"
+#: 读 / 写的时候状态条上那颗键（动作：读的时候停 = 一个都没写，写的时候停在手上这一家）
+SYNC_STOP_ACTION = "停止"
+#: 写的时候退出：退出确认框里那一句（事实：会停在手上这一家，后面的这次不同步）
+SYNC_QUIT_TEXT = "正在双端同步客户，还没做完。退出会停在手上这一家（每次请求最多等它超时），后面的这次不同步。"
 #: 本机库打不开（连不上库之外的错：SQLite 抛的是 sqlite3.OperationalError）：异常名只进日志，这句上界面
 #: （结果 + 原因；2026-09-28 铁律 12 起不接「请检查数据盘后重试 / 联系管理员」）
 SYNC_DB_OPEN_FAILED = "本机数据库打不开，这一次没同步。"
@@ -282,42 +297,106 @@ def locked_reason(why: str) -> str:
     return f"本机的登录状态失效了：{why}"
 
 
-def sync_customers_job(client: Any, cancel: Callable[[], bool], progress: Callable[[str], None]) -> Any:
-    """「同步到本机」在 `BrainTask` 线程里跑的那一段：**自己开、自己关**本机库的连接
-    （界面线程上的连接不许跨线程用），跑 `sync_into_local`，回 `SyncResult`。
-
-    失败一律变成 `BrainError`（中文一句话）：连不上库 / 没配好（`DbUnavailable`，消息已是人话）原样交出；
-    库打不开的别的错（SQLite 的 OperationalError 这种）→ `SYNC_DB_OPEN_FAILED`；写到一半的库错误（磁盘、锁、
-    表坏了）→ `SYNC_DB_FAILED`（一批一提交，出错之前那几批已经在库里，那句话得说对）。异常名只进日志。
-    服务器那边的 `BrainError` 原样往上抛（翻页是在写库之前整份翻完的，那时一个都还没写）。
-    """
-    from bll.brain.sync_customers import sync_into_local
+def _open_local_db() -> Any:
+    """线程里开本机库（界面线程上的连接不许跨线程用）。失败一律变成 `BrainError`（中文一句话）：
+    连不上库 / 没配好（`DbUnavailable`，消息已是人话）原样交出；别的（SQLite 的 OperationalError 这种）
+    → `SYNC_DB_OPEN_FAILED`，异常名只进日志。"""
     from bll.store import db as _db
     from bll.store.dbapi import DbUnavailable
 
     try:
-        conn = _db.connect()
+        return _db.connect()
     except DbUnavailable as exc:
         raise BrainError("server", str(exc)) from None
     except Exception as exc:  # noqa: BLE001 - SQLite 那条路抛的是 sqlite3.OperationalError，不是 OSError（复核 F9）
-        _log(f"同步到本机：开本机库出错：{type(exc).__name__}: {exc}")
+        _log(f"双端同步：开本机库出错：{type(exc).__name__}: {exc}")
         raise BrainError("server", SYNC_DB_OPEN_FAILED) from None
+
+
+@dataclasses.dataclass
+class SyncReview:
+    """读好的两边与第一份清单（在线程里算好：认「像不像」要两两比，几百家乘几百家放在界面线程上会卡一下）。"""
+
+    snapshot: Any
+    plan: Any
+    params: Any
+    limits: Dict[str, int]
+
+
+def sync_read_job(client: Any, cancel: Callable[[], bool], progress: Callable[[str], None]) -> SyncReview:
+    """「双端同步」第一段（`BrainTask` 线程里）：读两边、算清单，**一个字不写**。
+    服务器那边的 `BrainError` 原样往上抛（停下的是 `cancelled`）；本机库出错变成人话。"""
+    from bll.brain.sync_customers import (
+        CANCELLED_BEFORE_WRITE,
+        build_plan,
+        column_limits,
+        load_params,
+        read_snapshot,
+    )
+    from bll.store.dbapi import DbUnavailable
+
+    conn = _open_local_db()
     try:
-        return sync_into_local(
-            conn, client, cancel=cancel,
-            progress=lambda done, total: progress(f"{SYNCING}……已对上 {done} / {total} 个"))
+        def said(n: int, total: int) -> None:
+            progress(f"{SYNC_READING}……手机端已读 {n}" + (f" / {total}" if total else "") + " 家")
+
+        snapshot = read_snapshot(conn, client, cancel=cancel, progress=said)
+        if cancel():
+            raise BrainError("cancelled", CANCELLED_BEFORE_WRITE)
+        progress(f"{SYNC_READING}……正在对两边")
+        params, limits = load_params(), column_limits()
+        plan = build_plan(snapshot, params=params, limits=limits, cancel=cancel)
+        if cancel():
+            raise BrainError("cancelled", CANCELLED_BEFORE_WRITE)
+        return SyncReview(snapshot=snapshot, plan=plan, params=params, limits=limits)
     except BrainError:
         raise
     except DbUnavailable as exc:           # 共库中途断了：原因已是人话
         raise BrainError("server", str(exc)) from None
     except Exception as exc:  # noqa: BLE001 - 库错误：异常名只进日志
-        _log(f"同步到本机：写本机库出错：{type(exc).__name__}: {exc}")
-        raise BrainError("server", SYNC_DB_FAILED) from None
+        _log(f"双端同步：读本机客户表出错：{type(exc).__name__}: {exc}")
+        raise BrainError("server", SYNC_DB_OPEN_FAILED) from None
     finally:
         try:
             conn.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+def sync_apply_job(plan: Any, choices: Any) -> Callable[..., Any]:
+    """「双端同步」第二段：照人在清单上的决定写两边（`apply_plan`），回 `ApplyResult`。
+    手机端出错不抛（记在结果里）；跑这一段的账号与读清单时不是同一个 → `BrainError`（一个字没写）；
+    本机库写到一半出错 → `SYNC_DB_FAILED`（发请求之前都提交过，出错之前做的已经在库里，那句话得说对），
+    手机端那一半已经做了的接在后面说（复核：原先只怪本机库，手机端真改了的一个字不提）。"""
+
+    def job(client: Any, cancel: Callable[[], bool], progress: Callable[[str], None]) -> Any:
+        from bll.brain.sync_customers import SyncAborted, apply_plan
+        from bll.store.dbapi import DbUnavailable
+
+        conn = _open_local_db()
+        try:
+            return apply_plan(conn, client, plan, choices, cancel=cancel,
+                              progress=lambda done, total: progress(f"{SYNCING}……{done} / {total}"))
+        except BrainError:
+            raise
+        except SyncAborted as ab:
+            done = ab.result.server_done_text()
+            if isinstance(ab.cause, DbUnavailable):     # 共库中途断了：原因已是人话
+                raise BrainError("server", f"{ab.cause}{done}") from None
+            _log(f"双端同步：写本机库出错：{type(ab.cause).__name__}: {ab.cause}")
+            raise BrainError("server", f"{SYNC_DB_FAILED}{done}") from None
+        except DbUnavailable as exc:
+            raise BrainError("server", str(exc)) from None
+        except Exception as exc:  # noqa: BLE001 - 库错误：异常名只进日志
+            _log(f"双端同步：写本机库出错：{type(exc).__name__}: {exc}")
+            raise BrainError("server", SYNC_DB_FAILED) from None
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    return job
 
 
 def unsure_cause(err: Any) -> str:
@@ -445,8 +524,17 @@ class CustomersActivity(PageActivity):
         self._reads_unsure = ReadGeneration()
         #: 本页发出去还没回来的任务（wait_idle 等它们）
         self._tasks: set = set()
-        #: 「同步到本机」正在跑（那颗键灰着、说正在同步）
-        self._syncing = False
+        #: 「双端同步」走到哪一段：空 = 没在同步；reading 读两边 / review 清单等人看 / writing 写两边
+        #: （读与写的时候那颗键灰着）
+        self._sync_phase = ""
+        #: 读好的那一份（清单还没人看）；`sync_dialog` 是开着的那扇清单窗（测试不 exec 时留着它）
+        self._sync_review: Optional[SyncReview] = None
+        self.sync_dialog: Any = None
+        #: 正在跑的那一段任务（「停止」叫它的 cancel）
+        self._sync_task: Any = None
+        #: 同步的代次：起一段任务、换了账号都加一；任务收尾只认自己那一代（复核：读完直接写的那条路上，
+        #: 读的那一段收尾时把正在写的那一段当成做完了，键亮了、「停止」不管用了）
+        self._sync_gen = 0
         #: 本页此刻是不是露在人眼前（on_enter / on_leave 维护；不看 isVisible，见文件头第 8 条）
         self._active = False
         # ---- 列表的状态 ----
@@ -547,8 +635,8 @@ class CustomersActivity(PageActivity):
         self._refresh_btn = IconButton("refresh", label=REFRESH_LABEL)
         self._refresh_btn.clicked.connect(self.refresh)
         head.addWidget(self._refresh_btn)
-        self._sync_btn = IconButton("download", label=SYNC_LABEL)
-        self._sync_btn.clicked.connect(lambda _c=False: self.sync_to_local())
+        self._sync_btn = IconButton("sync", label=SYNC_LABEL)
+        self._sync_btn.clicked.connect(lambda _c=False: self.sync_both())
         head.addWidget(self._sync_btn)
         self._new_btn = QPushButton(NEW_TEXT)
         set_btn_role(self._new_btn, "primary")
@@ -938,7 +1026,7 @@ class CustomersActivity(PageActivity):
                 empty = empty_query_text(self._query)
             else:
                 empty = NO_CUSTOMERS_ADMIN if self._admin else NO_CUSTOMERS_SALES
-        if offer is not None or notice or empty:
+        if offer is not None or notice or empty or self._sync_waiting():
             self._say_on_list(notice + empty, offer, tone=tone)
         else:
             self._list_state.clear()
@@ -966,6 +1054,11 @@ class CustomersActivity(PageActivity):
 
     def _say_on_list(self, text: str, offer: Optional[dict], *, tone: str = "info") -> None:
         if offer is None:
+            if self._sync_waiting():
+                # 读好的清单还等着人看（人当时不在这一页）：说一句、摆「看清单」
+                self._list_state.show_message(f"{text}{SYNC_READY}", action_text=SYNC_REVIEW_ACTION,
+                                              on_action=self._open_sync_review, tone=tone)
+                return
             self._list_state.show_message(text, tone=tone)
             return
         ask = f"刚才要{new_request_text(offer)}，现在去新建？"
@@ -975,7 +1068,7 @@ class CustomersActivity(PageActivity):
     def _show_list_notice(self) -> None:
         """回到列表但不重取时，把攒着的话（与新建的提醒）说出来；什么都没攒就不动状态条。"""
         notice, offer, tone = self._take_list_notice()
-        if offer is not None or notice:
+        if offer is not None or notice or self._sync_waiting():
             self._say_on_list(notice, offer, tone=tone)
 
     def _offer_after_error(self) -> None:
@@ -2125,6 +2218,18 @@ class CustomersActivity(PageActivity):
         self._account = None
         self._locked_why = ""
         self._pending_new = None
+        # 上一个账号读的两边（还在读的、没人看的那份清单）不留给下一个账号：手机端那一半是按他的权限读的。
+        # 代次加一，还在路上的那一趟读回来也不认（复核：原先只丢等人看的那一份，读到一半换账号照样弹给下一个人）。
+        # 正在写的那一段不拦：写之前它自己问一次 /api/me，账号不是读清单时那个就整份作废
+        if self._sync_phase in ("reading", "review") and self.sync_dialog is None:
+            task = self._sync_task
+            if task is not None and callable(getattr(task, "cancel", None)):
+                task.cancel()
+            self._sync_gen += 1
+            self._sync_phase = ""
+            self._sync_review = None
+            self._sync_task = None
+            self._sync_sync_button()
         self._items, self._total, self._listed, self._query = [], None, False, ""
         self._grid.set_items([])
         self._sync_count()
@@ -2191,10 +2296,15 @@ class CustomersActivity(PageActivity):
         client.close()
         return ""
 
-    # ================================================================ 同步到本机
+    # ================================================================ 双端同步
+
+    @property
+    def _syncing(self) -> bool:
+        """读或写正在跑（清单等人看的时候不算：那颗键亮着，再点就丢掉那一份重读）。"""
+        return self._sync_phase in ("reading", "writing")
 
     def _sync_button_reason(self) -> str:
-        """「同步到本机」现在为什么点不了：正在同步 > 连不上明言大脑（断网 / 没配地址 / 没会话）。
+        """「双端同步」现在为什么点不了：正在读 / 写 > 连不上明言大脑（断网 / 没配地址 / 没会话）。
         空串 = 能点。判据借 `_session_reason`（注入了 client 工厂时由它说了算）。"""
         if self._syncing:
             return SYNC_RUNNING
@@ -2202,15 +2312,13 @@ class CustomersActivity(PageActivity):
 
     def _sync_sync_button(self) -> None:
         """按此刻能不能同步，把那颗键亮起来或灰掉。灰着不说为什么（2026-09-28 铁律 12，取代 B9 那条
-        「灰着一律说为什么」）：悬停恒是名字「同步到本机」。"""
+        「灰着一律说为什么」）：悬停恒是名字「双端同步」。"""
         self._sync_btn.setEnabled(not self._sync_button_reason())
 
-    def sync_to_local(self) -> str:
-        """「同步到本机」：把明言大脑里的客户写进本机 `customers` 表（`bll/brain/sync_customers`）。
-        写操作：结果永远不丢——本页露着写在列表的状态条上，切走了攒着下次说。返回一句话（测试看它）。
-        **不自动跑**：只有人点了才同步（doc 22 记着「登录后自动同步」还没拍板）。
-        键灰着还被叫到（AI 那条路）：正在同步就只回一句、不动状态条（上面正转着进度）；
-        连不上就把原因当结果说在状态条上（「没同步成：原因」）。"""
+    def sync_both(self) -> str:
+        """「双端同步」第一段：后台读两边、算清单（`sync_read_job`），一个字不写。返回一句话（测试看它）。
+        **不自动跑**：只有人点了才同步。键灰着还被叫到：正在读 / 写就只回一句、不动状态条；
+        连不上就把原因当结果说在状态条上（「没同步成：原因」）。清单还等着人看时再点 = 丢掉那一份、重读。"""
         why = self._sync_button_reason()
         if why:
             self._sync_sync_button()
@@ -2219,42 +2327,137 @@ class CustomersActivity(PageActivity):
             said = f"{SYNC_FAILED}{why}"
             self._list_state.show_message(said, tone="warn")
             return said
-        self._syncing = True
+        self._sync_review = None
+        self._sync_phase = "reading"
+        self._sync_gen += 1
+        gen = self._sync_gen
         self._sync_sync_button()
-        self._list_state.show_loading(f"{SYNCING}……")
-
-        def finished() -> None:
-            self._syncing = False
-            self._sync_sync_button()
-
-        task = self._start(sync_customers_job, SYNCING, self._on_synced, finished=finished, writes=True)
+        self._show_sync_progress(f"{SYNC_READING}……")
+        task = self._start(sync_read_job, SYNC_READING,
+                           lambda result, err, g=gen: self._on_sync_read(g, result, err),
+                           finished=lambda g=gen: self._on_sync_task_finished(g))
         task.progress.connect(self._on_sync_progress)
-        return f"{SYNCING}……"
+        self._sync_task = task
+        return f"{SYNC_READING}……"
+
+    def _show_sync_progress(self, text: str) -> None:
+        self._list_state.show_loading(text, action_text=SYNC_STOP_ACTION, on_action=self._stop_sync)
+
+    def _stop_sync(self) -> None:
+        """「停止」：读的时候停 = 一个都没写；写的时候停在手上这一家（`apply_plan` 每一项之前问一次）。"""
+        task = self._sync_task
+        if task is not None and callable(getattr(task, "cancel", None)):
+            task.cancel()
 
     def _on_sync_progress(self, text: str) -> None:
         if self._syncing and self._list_state.is_loading():
-            self._list_state.show_loading(text)
+            self._show_sync_progress(text)
 
-    def _on_synced(self, result: Any, err: Any) -> None:
-        """同步的收尾：成没成都要交代。成了通知壳层阶段可能变了（本机客户表多了档案）。"""
+    def _on_sync_task_finished(self, gen: int) -> None:
+        """一段任务收尾（挂在 finished 上）：读完没进清单、写完了，都回到「没在同步」。
+        不是这一代的不管（读完紧接着写的那条路上，读的那一段收尾时写的那一段正在跑）。"""
+        if gen != self._sync_gen:
+            return
+        self._sync_task = None
+        if self._sync_phase in ("reading", "writing"):
+            self._sync_phase = ""
+        self._sync_sync_button()
+
+    def _say_sync(self, text: str, *, warn: bool = False) -> None:
+        """同步的结果：本页露着写在列表的状态条上，切走了攒着下次说（写操作的结果永远不丢）。"""
+        if self._active:
+            self._list_state.show_message(text, tone="warn" if warn else "info")
+        else:
+            self._hold_notice(text, warn=warn)
+
+    def _on_sync_read(self, gen: int, result: Any, err: Any) -> None:
+        if gen != self._sync_gen:
+            return                                             # 换过账号（或丢掉了这一份）：这一趟读的不要了
         if err is not None:
-            if self._active:
+            self._sync_phase = ""
+            if getattr(err, "kind", "") == "cancelled":
+                self._say_sync(str(getattr(err, "message", "") or SYNC_DROPPED))
+            elif self._active:
                 self._list_state.show_error(err, prefix=SYNC_FAILED)
             else:
                 self._hold_notice(f"{SYNC_FAILED}{getattr(err, 'message', '') or err}", warn=True)
             return
-        message = str(getattr(result, "message", "") or "").strip() or "已同步到本机。"
+        review: SyncReview = result
+        if not review.plan.has_work():
+            # 没有要人看的：照缺省写一趟（只会补记对应关系，不改任何一格）；人没看过清单，没勾的不记成「人没勾」
+            self._start_sync_apply(review.plan, None)
+            return
+        self._sync_phase = "review"
+        self._sync_review = review
         if self._active:
-            self._list_state.show_message(message)
-        else:
-            self._hold_notice(message)
+            QTimer.singleShot(0, self._open_sync_review)       # 排队开：此刻还在任务收尾的信号里
+        # 人不在这一页：不当场弹窗，回来时列表摆出来那一刻说一句、摆「看清单」（`_say_on_list`）
+
+    def _sync_waiting(self) -> bool:
+        """读好的清单还等着人看（窗没开着）。"""
+        return self._sync_phase == "review" and self._sync_review is not None and self.sync_dialog is None
+
+    def _open_sync_review(self) -> None:
+        """开清单窗。人点「同步」才起写的那一段；关掉就什么都不写。"""
+        review = self._sync_review
+        if review is None or self.sync_dialog is not None:
+            return
+        from ui.widgets.brain.customer_sync_dialog import CustomerSyncDialog
+
+        dlg = CustomerSyncDialog(self, review.snapshot, params=review.params, limits=review.limits,
+                                 plan=review.plan)
+        self.sync_dialog = dlg
+        if not self._exec_dialogs:
+            return                                             # 测试：由 finish_sync_review 作答
+        self.finish_sync_review(int(dlg.exec()) == 1)
+
+    def finish_sync_review(self, ok: bool) -> str:
+        """清单窗关了：点了「同步」就起写的那一段，没点就什么都不写。返回一句话（测试看它）。"""
+        dlg, self.sync_dialog = self.sync_dialog, None
+        self._sync_review = None
+        if not ok or dlg is None:
+            self._sync_phase = ""
+            self._sync_sync_button()
+            if dlg is not None:
+                dlg.deleteLater()
+            self._list_state.show_message(SYNC_DROPPED)
+            return SYNC_DROPPED
+        plan, choices = dlg.outcome()
+        dlg.deleteLater()
+        self._start_sync_apply(plan, choices)
+        return f"{SYNCING}……"
+
+    def _start_sync_apply(self, plan: Any, choices: Any) -> None:
+        self._sync_phase = "writing"
+        self._sync_gen += 1
+        gen = self._sync_gen
+        self._sync_sync_button()
+        self._show_sync_progress(f"{SYNCING}……")
+        task = self._start(sync_apply_job(plan, choices), SYNCING, self._on_synced,
+                           finished=lambda g=gen: self._on_sync_task_finished(g), writes=True,
+                           quit_note=SYNC_QUIT_TEXT)
+        task.progress.connect(self._on_sync_progress)
+        self._sync_task = task
+
+    def _on_synced(self, result: Any, err: Any) -> None:
+        """写的收尾：成没成都要交代（换过账号也说：写的结果永远不丢）。写过东西就通知壳层阶段可能变了。
+        什么都没写时那一句由 bll 定（`ALL_SAME` 只在两边真没留着不一样的时候说，复核）。"""
+        self._sync_phase = ""
+        if err is not None:
+            self._say_sync(f"{SYNC_FAILED}{getattr(err, 'message', '') or err}", warn=True)
+            return
+        message = str(getattr(result, "message", "") or "").strip() or SYNC_NOTHING
+        warn = bool(getattr(result, "server_error", "") or getattr(result, "cancelled", False))
+        self._say_sync(message, warn=warn)
         self.notify_stage_changed()
 
     # ================================================================ 任务
 
     def _start(self, job: Callable, label: str, on_done: Callable[[Any, Any], None], *,
-               finished: Optional[Callable[[], None]] = None, writes: bool = False) -> BrainTask:
-        task = BrainTask(job, client_factory=self.client_factory, label=label, writes=writes)
+               finished: Optional[Callable[[], None]] = None, writes: bool = False,
+               quit_note: str = "") -> BrainTask:
+        task = BrainTask(job, client_factory=self.client_factory, label=label, writes=writes,
+                         quit_note=quit_note)
         self._tasks.add(task)
         task.done.connect(on_done)
         if finished is not None:

@@ -410,6 +410,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/search/quick.py", "bll/store/links.py", "bll/store/order_filter.py", "bll/store/sync.py",
     # 2026-09-29 立面图玻璃尺寸统计：进度与结果进整理页状态行
     "bll/dwg/elevation.py", "bll/formats/glass_takeoff.py",
+    # 2026-10-03 客户双端同步：写完的那句话进客户页的状态条
+    "bll/brain/sync_customers.py",
 )
 
 

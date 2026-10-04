@@ -14,6 +14,9 @@
 - 「停止销售 / 停止下单 = 是」的客户照样导（是历史客户，单据里会出现），在 note 里不动、
   category 照录；要不要接单由人判断。
 - 电话「1」「0」这种占位值不当真：纯 0/1 一位数不落到 phone 列（原值仍在 profile_json）。
+- **profile_json 里客户双端同步记的来历照留**（`brain_*` / `sync_*` 那几个键，`bll/brain/sync_customers.py`）：
+  再导一次表只换 ERP 那一份，不许把「这一行对上了手机端哪一家、人认过哪几对不是同一家、哪几家人没勾」整份冲掉
+  （2026-10-03 双端同步提交前复核：原先整份替换，人去掉勾的几家下一次又勾上推到了手机端）。
 - 读不到表头如实报错（ValueError 中文），不猜列。
 """
 
@@ -24,6 +27,23 @@ import sqlite3
 from datetime import date, datetime
 from pathlib import Path
 from bll import clock
+
+
+#: profile_json 里客户双端同步记的那几个键的前缀（再导一次表时照留）
+_SYNC_PREFIXES = ("brain_", "sync_")
+
+
+def _keep_sync_keys(old_json: object, values: dict) -> str:
+    """新导进来的 ERP 那一份 + 原来 profile_json 里双端同步记的那几个键（见文件头）。"""
+    try:
+        old = json.loads(old_json or "{}") if isinstance(old_json, str) else {}
+    except (TypeError, ValueError):
+        old = {}
+    kept = {k: v for k, v in (old.items() if isinstance(old, dict) else ())
+            if str(k).startswith(_SYNC_PREFIXES)}
+    merged = dict(values)
+    merged.update(kept)
+    return json.dumps(merged, ensure_ascii=False)
 
 
 #: 表头中文 → customers 列
@@ -154,7 +174,7 @@ def import_customer_workbook(conn: sqlite3.Connection, path: str | Path) -> dict
             old = old if isinstance(old, list) else []
             if short not in old and short != current.get("name"):
                 sets["aliases_json"] = json.dumps([*old, short], ensure_ascii=False)
-        sets["profile_json"] = profile
+        sets["profile_json"] = _keep_sync_keys(current.get("profile_json"), values)
         if not str(current.get("source") or "").strip():
             sets["source"] = "lkd_xlsx"
         if current.get("customer_no") != no and no and not str(current.get("customer_no") or "").strip():

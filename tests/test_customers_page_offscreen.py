@@ -2159,119 +2159,247 @@ def test_c19_a_deferred_conflict_is_not_asked_while_locked(monkeypatch) -> None:
     assert len(sent) == 1 and sent[0][2]["contacts"][0]["role"] == "董事长"
 
 
-# ════════════════════════════════════════════════════════════════════ 同步到本机（2026-09-27，第二轮 S5 #3）
+# ════════════════════════════════════════════════════════════════════ 双端同步（2026-09-27 单向 S5 #3；2026-10-03 改双向）
 
-def _fake_task():
-    """`_start` 被打桩时回的东西：页面只会往它的 `progress` 上接一个槽。"""
+def _fake_task(cancels=None):
+    """`_start` 被打桩时回的东西：页面往它的 `progress` 上接一个槽，「停止」叫它的 `cancel`。"""
     from types import SimpleNamespace
 
-    return SimpleNamespace(progress=SimpleNamespace(connect=lambda _f: None))
+    return SimpleNamespace(progress=SimpleNamespace(connect=lambda _f: None),
+                           cancel=lambda: cancels.append(1) if cancels is not None else None)
+
+
+def _review(server=(), local=(), *, admin=True):
+    """一份读好的两边（`sync_read_job` 在线程里交回来的那个）。"""
+    from bll.brain.models import Customer
+    from bll.brain.sync_customers import Snapshot, build_plan, column_limits, load_params
+
+    snap = Snapshot(server=[Customer.from_api(c) for c in server], local=[dict(r) for r in local],
+                    runner="admin01", admin=admin)
+    params, limits = load_params(), column_limits()
+    return ca.SyncReview(snapshot=snap, plan=build_plan(snap, params=params, limits=limits),
+                         params=params, limits=limits)
+
+
+def _capture_start(page, monkeypatch, cancels=None):
+    started = []
+
+    def fake_start(job, label, on_done, *, finished=None, writes=False, quit_note=""):
+        started.append({"job": job, "label": label, "on_done": on_done, "finished": finished,
+                        "writes": writes, "quit_note": quit_note})
+        return _fake_task(cancels)
+
+    monkeypatch.setattr(page, "_start", fake_start)
+    return started
 
 
 def test_sync_button_is_there_with_its_accessible_name_and_lit_with_a_session() -> None:
     page = _page(FakeBrain())
     btn = page.buttons()["sync"]
-    assert btn.accessibleName() == ca.SYNC_LABEL == "同步到本机"
-    assert btn.icon_name() == "download"
+    assert btn.accessibleName() == ca.SYNC_LABEL == "双端同步"
+    assert btn.icon_name() == "sync"
     _enter(page)                      # 进页时按此刻的会话重算亮不亮（假 client 是建页之后才注入的）
     assert btn.isEnabled() and btn.toolTip() == ca.SYNC_LABEL      # 只有图标：悬停就是名字（铁律 12）
 
 
 def test_sync_button_is_grey_without_a_session_and_a_forced_call_says_why() -> None:
     """不注入 client：conftest 断着网，键灰着（2026-09-28 铁律 12 起不说为什么，悬停只剩名字）；
-    硬调（AI 那条路）也不跑，把 `from_login` 说的原因当结果说在列表上（和列表那句同源）。"""
+    硬调也不跑，把 `from_login` 说的原因当结果说在列表上（和列表那句同源）。"""
     page = CustomersActivity()
     btn = page.buttons()["sync"]
     assert not btn.isEnabled()
     assert btn.toolTip() == ca.SYNC_LABEL
-    said = page.sync_to_local()                                   # 硬调也不跑，只说原因
+    said = page.sync_both()                                       # 硬调也不跑，只说原因
     assert said.startswith(ca.SYNC_FAILED) and "测试不联网" in said
     assert page.list_state().message() == said
     assert page.wait_idle(3000)
 
 
-def test_clicking_sync_starts_a_write_task_and_the_result_reaches_the_page(monkeypatch) -> None:
-    from bll.brain.sync_customers import SyncResult
+def test_clicking_sync_reads_first_and_writes_only_after_the_review_is_confirmed(monkeypatch) -> None:
+    from bll.brain.sync_customers import ApplyResult
 
     page = _page(FakeBrain())
     _enter(page)
-    started = []
-
-    def fake_start(job, label, on_done, *, finished=None, writes=False):
-        started.append({"job": job, "label": label, "on_done": on_done, "finished": finished,
-                        "writes": writes})
-        return _fake_task()
-
-    monkeypatch.setattr(page, "_start", fake_start)
+    started = _capture_start(page, monkeypatch)
     stages = []
     page.stage_changed.connect(lambda: stages.append(1))
     QTest.mouseClick(page.buttons()["sync"], Qt.MouseButton.LeftButton)
-    assert len(started) == 1 and started[0]["writes"] is True    # 写操作：结果永远不丢
-    assert started[0]["job"] is ca.sync_customers_job and started[0]["label"] == ca.SYNCING
+    assert len(started) == 1 and started[0]["job"] is ca.sync_read_job
+    assert started[0]["writes"] is False                          # 第一段只读：一个字不写
     btn = page.buttons()["sync"]
     assert not btn.isEnabled() and btn.toolTip() == ca.SYNC_LABEL
-    assert page.list_state().is_loading()
-    assert page.sync_to_local() == ca.SYNC_RUNNING                # 同步正在跑时再叫：只回一句，不动状态条
-    assert page.list_state().is_loading() and len(started) == 1
-    result = SyncResult(total=3, created=2, updated=1,
-                        message="明言大脑：共 3 个客户，新建档 2，补齐/更新 1，本机改过没动 0，其余一致。")
-    started[0]["on_done"](result, None)
+    assert page.list_state().is_loading() and page.list_state().action_text() == ca.SYNC_STOP_ACTION
+    assert page.sync_both() == ca.SYNC_RUNNING                    # 正在读时再叫：只回一句，不动状态条
+    assert len(started) == 1
+    review = _review(server=[{"id": 1, "name": "山东冠鲁", "contacts": []}])
+    started[0]["on_done"](review, None)
     started[0]["finished"]()
+    _app.processEvents()                                           # 清单窗是排队开的
+    dlg = page.sync_dialog
+    assert dlg is not None and len(started) == 1                   # 清单开着：还没有写的那一段
+    assert dlg.tab_titles() == ["只在手机端（1）"]
+    assert page.finish_sync_review(True).startswith(ca.SYNCING)
+    assert len(started) == 2 and started[1]["writes"] is True     # 写操作：结果永远不丢
+    assert started[1]["quit_note"] == ca.SYNC_QUIT_TEXT
+    result = ApplyResult(local_created=1, message="电脑端新建 1 家、补改了 0 家的格子；手机端新建 0 家、补改了 0 家的格子。")
+    started[1]["on_done"](result, None)
+    started[1]["finished"]()
     assert page.list_state().message() == result.message
     assert stages == [1]                                          # 本机客户表变了，壳层阶段要重算
-    assert btn.isEnabled() and btn.toolTip() == ca.SYNC_LABEL
+    assert btn.isEnabled() and page.sync_dialog is None
+
+
+def test_closing_the_review_writes_nothing(monkeypatch) -> None:
+    page = _page(FakeBrain())
+    _enter(page)
+    started = _capture_start(page, monkeypatch)
+    page.sync_both()
+    started[0]["on_done"](_review(local=[{"id": 5, "name": "米兰之窗"}]), None)
+    started[0]["finished"]()
+    _app.processEvents()
+    assert page.sync_dialog is not None
+    assert page.finish_sync_review(False) == ca.SYNC_DROPPED
+    assert len(started) == 1 and page.list_state().message() == ca.SYNC_DROPPED
+    assert page.buttons()["sync"].isEnabled()
+
+
+def test_nothing_to_review_writes_quietly_and_keeps_the_write_running(monkeypatch) -> None:
+    """没有要人看的：不弹清单，直接起写的那一段（只补记来历）。读的那一段的收尾晚到，不许把正在写的那一段
+    当成做完了（复核：原先键亮了、「停止」不管用了、还能再起一趟）。"""
+    from bll.brain.sync_customers import ApplyResult
+
+    page = _page(FakeBrain())
+    _enter(page)
+    started = _capture_start(page, monkeypatch)
+    page.sync_both()
+    started[0]["on_done"](_review(), None)                         # 两边都空：没有要人看的
+    _app.processEvents()
+    assert page.sync_dialog is None and len(started) == 2 and started[1]["writes"] is True
+    started[0]["finished"]()                                       # 读的那一段这时才收尾
+    assert not page.buttons()["sync"].isEnabled() and page.sync_both() == ca.SYNC_RUNNING
+    assert len(started) == 2
+    started[1]["on_done"](ApplyResult(message=ca.SYNC_NOTHING), None)
+    started[1]["finished"]()
+    assert page.list_state().message() == ca.SYNC_NOTHING
+    assert page.buttons()["sync"].isEnabled()
+
+
+def test_a_read_that_lands_after_an_account_switch_is_dropped(monkeypatch) -> None:
+    """复核：读到一半换了账号，读回来的那一份原先照样弹给下一个人。"""
+    page = _page(FakeBrain())
+    _enter(page)
+    cancels = []
+    started = _capture_start(page, monkeypatch, cancels)
+    page.sync_both()
+    page._account = ("fp-a", "sales01")                          # noqa: SLF001
+    monkeypatch.setattr(page, "_session_now", lambda: ("fp-b", "sales02", ""))
+    page._check_account()                                        # noqa: SLF001
+    assert cancels == [1]                                        # 在路上的那一趟叫停
+    started[0]["on_done"](_review(local=[{"id": 5, "name": "米兰之窗"}]), None)
+    started[0]["finished"]()
+    _app.processEvents()
+    assert page.sync_dialog is None and not page._sync_waiting()  # noqa: SLF001
+    assert page.buttons()["sync"].isEnabled()
+
+
+def test_stopping_after_the_last_page_still_writes_nothing(monkeypatch) -> None:
+    """复核：最后一页已经在路上、或者正在算清单时按「停止」，原先照样弹清单（或照缺省写一趟）。"""
+    from bll.brain.errors import BrainError as _BE
+
+    calls = {"n": 0}
+
+    def cancel_after_snapshot() -> bool:
+        calls["n"] += 1
+        return calls["n"] > 1                                    # 翻页时没停、读完之后才喊停
+
+    fake = FakeBrain()
+    with pytest.raises(_BE) as ei:
+        ca.sync_read_job(fake, cancel_after_snapshot, lambda text: None)
+    assert ei.value.kind == "cancelled"
+
+
+def test_stop_cancels_the_running_part(monkeypatch) -> None:
+    page = _page(FakeBrain())
+    _enter(page)
+    cancels = []
+    _capture_start(page, monkeypatch, cancels)
+    page.sync_both()
+    page.list_state().trigger_action()                            # 「停止」
+    assert cancels == [1]
 
 
 def test_sync_failure_is_one_chinese_sentence_and_does_not_touch_the_stage(monkeypatch) -> None:
     page = _page(FakeBrain())
     _enter(page)
-    started = []
-    monkeypatch.setattr(page, "_start", lambda job, label, on_done, **kw: (
-        started.append((on_done, kw.get("finished"))) or _fake_task()))
+    started = _capture_start(page, monkeypatch)
     stages = []
     page.stage_changed.connect(lambda: stages.append(1))
-    page.sync_to_local()
-    on_done, finished = started[0]
-    on_done(None, BrainError("server", "明言大脑服务器太忙"))
-    finished()
+    page.sync_both()
+    started[0]["on_done"](None, BrainError("server", "明言大脑服务器太忙"))
+    started[0]["finished"]()
     msg = page.list_state().message()
     assert msg == f"{ca.SYNC_FAILED}明言大脑服务器太忙" and "Error" not in msg
     assert stages == [] and page.buttons()["sync"].isEnabled()
 
 
-def test_sync_result_that_lands_while_away_is_said_next_time_the_list_shows(monkeypatch) -> None:
-    from bll.brain.sync_customers import SyncResult
+def test_a_review_that_lands_while_away_waits_for_the_person(monkeypatch) -> None:
+    page = _page(FakeBrain())
+    _enter(page)
+    started = _capture_start(page, monkeypatch)
+    page.sync_both()
+    page.on_leave()                                               # 人切走了
+    started[0]["on_done"](_review(local=[{"id": 5, "name": "米兰之窗"}]), None)
+    started[0]["finished"]()
+    _app.processEvents()
+    assert page.sync_dialog is None                               # 人不在：不当场弹窗
+    assert page.buttons()["sync"].isEnabled()                     # 再点就丢掉这一份、重读
+    monkeypatch.undo()                                            # 回来时列表真取一遍
+    _enter(page)
+    assert page.list_state().message().endswith(ca.SYNC_READY)
+    assert page.list_state().action_text() == ca.SYNC_REVIEW_ACTION
+    page.list_state().trigger_action()                            # 「看清单」
+    assert page.sync_dialog is not None
+    page.finish_sync_review(False)
+
+
+def test_a_write_result_that_lands_while_away_is_said_next_time(monkeypatch) -> None:
+    from bll.brain.sync_customers import ApplyResult
 
     page = _page(FakeBrain())
     _enter(page)
-    started = []
-    monkeypatch.setattr(page, "_start", lambda job, label, on_done, **kw: (
-        started.append((on_done, kw.get("finished"))) or _fake_task()))
-    page.sync_to_local()
-    page.on_leave()                                               # 人切走了
-    on_done, finished = started[0]
-    result = SyncResult(total=1, created=1,
-                        message="明言大脑：共 1 个客户，新建档 1，补齐/更新 0，本机改过没动 0，其余一致。")
-    on_done(result, None)
-    finished()
-    monkeypatch.undo()                                            # 回来时列表真取一遍
+    started = _capture_start(page, monkeypatch)
+    page.sync_both()
+    started[0]["on_done"](_review(server=[{"id": 1, "name": "山东冠鲁", "contacts": []}]), None)
+    started[0]["finished"]()
+    _app.processEvents()
+    page.finish_sync_review(True)
+    page.on_leave()                                               # 写着的时候人切走了
+    result = ApplyResult(local_created=1, message="电脑端新建 1 家、补改了 0 家的格子；手机端新建 0 家、补改了 0 家的格子。")
+    started[1]["on_done"](result, None)
+    started[1]["finished"]()
+    monkeypatch.undo()
     _enter(page)
     assert page.list_state().message() == result.message
 
 
 def test_sync_end_to_end_writes_the_sandbox_customers_table() -> None:
-    """真跑 `sync_customers_job`：线程里自己开 `db.connect()`（conftest 把缺省库指到临时目录），
-    假 client 的三家客户写进本机表，消息回到列表的状态条上。"""
+    """真跑两段：线程里自己开 `db.connect()`（conftest 把缺省库指到临时目录），假 client 的三家客户
+    读回来、清单窗开出来（不 exec，替人点「同步」），写进本机表，结果回到列表的状态条上。"""
     from bll.store import db as db_mod
 
     page = _page(FakeBrain())
     _enter(page)
     stages = []
     page.stage_changed.connect(lambda: stages.append(1))
-    assert page.sync_to_local().startswith(ca.SYNCING)
+    assert page.sync_both().startswith(ca.SYNC_READING)
+    assert page.wait_idle(8000)
+    _app.processEvents()
+    dlg = page.sync_dialog
+    assert dlg is not None and dlg.tab_titles() == ["只在手机端（3）"]
+    assert page.finish_sync_review(True).startswith(ca.SYNCING)
     assert page.wait_idle(8000)
     assert page.list_state().message() == (
-        "明言大脑：共 3 个客户，新建档 3，补齐/更新 0，本机改过没动 0，其余一致。")
+        "电脑端新建 3 家、补改了 0 家的格子；手机端新建 0 家、补改了 0 家的格子。")
     assert stages == [1] and page.buttons()["sync"].isEnabled()
     conn = db_mod.connect()
     try:
@@ -2280,3 +2408,19 @@ def test_sync_end_to_end_writes_the_sandbox_customers_table() -> None:
         conn.close()
     assert set(rows) == {"山东冠鲁", "金昌达", "米兰之窗"}
     assert rows["山东冠鲁"]["contact"] == "王总" and rows["山东冠鲁"]["source"] == "brain"
+
+
+def test_a_pending_review_is_dropped_when_the_account_changes(monkeypatch) -> None:
+    """换了人：上一个账号读的那份清单（手机端那一半是按他的权限读的）不留给下一个账号。"""
+    page = _page(FakeBrain())
+    _enter(page)
+    started = _capture_start(page, monkeypatch)
+    page.sync_both()
+    page.on_leave()
+    started[0]["on_done"](_review(local=[{"id": 5, "name": "米兰之窗"}]), None)
+    started[0]["finished"]()
+    assert page._sync_waiting()                                  # noqa: SLF001
+    page._account = ("fp-a", "sales01")                          # noqa: SLF001
+    monkeypatch.setattr(page, "_session_now", lambda: ("fp-b", "sales02", ""))
+    page._check_account()                                        # noqa: SLF001
+    assert not page._sync_waiting() and page._sync_phase == ""   # noqa: SLF001
