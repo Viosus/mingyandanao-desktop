@@ -521,7 +521,7 @@
   + `Vocabulary.configured()`（**不就地改调用方那一份**：同一份词表同时给几处用）；
   缺省在 `bll/check/semantics.DEFAULTS`、**逐项等于接上之前的行为**（升级机器上这一段根本
   不存在，同 `material-dup` 缺省严重度那个坑）；关了词典要说在明处，不许让人以为查过了。
-  `locate.pdf.prefer_builtin` 同样零读取，**这一条没动**（留着当已知项）。
+  `locate.pdf.prefer_builtin` 同样零读取，**这一条没动**（留着当已知项；2026-10-04 卡顿与瘦身 D13 删了）。
   **核对框也改成按内容判档（用户拍板「复用 formats/sniff」）**：`from_files.read_into` 原先走
   `registry.detect_format` 再用 `path.suffix` 给 `.dxf` / `.csv` 兜底，两半都要命——云端取回的
   文件按 oss_key 命名、**天然可能没有原后缀**（核对框菜单第一条就是「从这一单的文件里选
@@ -2884,8 +2884,8 @@
   客户页、会话记录页各自实现。返回键「没历史且页内没有一层可回」才灰。
   **切页卡顿六处（`tests/test_switch_lag_guards.py` 逐条锁）**：建窗不连库（`_refresh_stages` 排到首页打开之后，
   `db.connect` 抛也能建窗）；SQLite `connect` 先读 `PRAGMA user_version`，等于 DDL 文本的 CRC 戳就跳过 `ensure_schema`
-  （老库是 0 照跑，MySQL 不动）；资源页 `refresh` 不再喂两张**藏着的**任务单表 / 沟通表（`want_hidden_tables(True)` 给
-  测试与选行分支）——**由此差点丢了一个功能**：`export_ledger` 原先从那张藏表的行缓存取 id，改后静默导出零张任务单，
+  （老库是 0 照跑，MySQL 不动）；资源页 `refresh` 不再喂两张**藏着的**任务单表 / 沟通表（那两张表与 `want_hidden_tables`
+  2026-10-04 随 D2 删了）——**由此差点丢了一个功能**：`export_ledger` 原先从那张藏表的行缓存取 id，改后静默导出零张任务单，
   复核逮到，现在自己按当前筛选查；首页重进只在脏 / 过期时重列（`home.stale_after_s`，0 = 每次都列——**用 `>=`**，
   Py3.8 的 `time.monotonic()` 是 15.6 ms 一跳、严格大于时 0 永远不成立），**库里的东西变了要 `notify_stage_changed()`**
   ——对话页写工具落地那条路原先没发，首页就不重列（同一族：AI 工具写库的地方都要发）；设置页只刷一次、按组懒刷；
@@ -3821,11 +3821,72 @@
 - **一处要说在明处的**：一个实现代理在测试目录外跑了一份测试副本（conftest 没加载），从工作线程真连了一次公司云库——
   只做了表结构校验就关了，没有任何业务语句；副本当场删了，之后没再发生。验证一律在 tests/ 里或先 `iso.isolate()`。
 
-**还没做的（第四波，等 erpf-24 把接单页 / 设置页提交了再动）**：开机首页列文件夹与进文件夹整个挪后台（要收件箱的当场核对
-能在后台线程里带连接跑）、设置页登录 / 同步 / 刷新配置挪后台与滚轮误改外观、`data_root` 只在一处解析（自检隔离至今还有
-一条漏到真数据盘的路）、重复判据收成一份（数字 / 日期 / 一单有哪些文件）、剩下的死代码（各页 `theme_key` 类属性等）、
-删资源页两张看不到的旧表（D2）、没人读的配置项（D13）、收件箱那几处性能（erpf-24 的文件）。没拍板的：D9（资源页重进要不要
-每次整页刷新）、D14（规则迁移链，等各机都升过 0.11.0）。
+**第四波已落地（2026-10-04；erpf-24 提交 d0790cf 后把接单页 / 设置页 / 收件箱后台交过来；三条线，每条复核后再修）**：
+- **双击进文件夹、开机首页列文件夹整个挪后台**（`orders_activity._open_folder_async` / `_start_listing`）：列表那一层是新的时，
+  双击只换层、清页签、转圈、把文件那一排键灰掉；这一单的行 / 文件 / 概况 / 更改记录 / 回传，加上收件箱当场零模型核对
+  （`policy.load` 一次 + `service.evaluate(conn, oid, rules=…)`），在**一趟** `run_task(transfer=False, ask_on_quit=False)` 里用
+  自己一条连接读完；读回来只摆还算数的（`_folder_open_gen` / `_folder_data_gen` / `_list_gen`：又进了别的文件夹、已经出来了、
+  整页刷新先摆过了都不摆数据）。**作废的只是数据，那一趟里已经做成的事照说**——列文件夹那一趟补的临时号（`_say_numbered_late`，
+  「补号要如实报」）、进文件夹那一趟回传的文件（`_say_late`）。「已打开…，N 份文件」只在这一单的文件摆上之后才写进提示条，
+  读着的时候 `enter_folder` 回「正在打开合同号「X」的文件夹」；用例（SYNC）与自检 / 截图当场跑完，回的话一字不差。
+  首页先画出来再转圈，头一回没列回来时不写数、不说「没有」。实测（40/400 模拟）：开机冻结 742 毫秒 → 约 50 毫秒；
+  首页 / 资源页双击 1.43～1.45 秒 → 不到 10 毫秒，界面线程 0 条语句。D9（离开文件夹、普通重进那次整页刷新）没拍板，照旧。
+- **单机 SQLite 建表排队**（`db.connect`，`_SCHEMA_LOCK`）：首页那一趟与阶段角标那一趟开机时同时开库，单机版升级后的第一次
+  启动两条线程都去跑 `ensure_schema`，WAL 下两个事务都想从读升成写，后到的直接 BUSY、不走等待（4 条线程 30 轮撞 18 轮
+  「database is locked」；`tests/test_sqlite_schema_race.py` 在老代码上 4 条里 3 条锁死）。现在建表那一段同一进程里排队、
+  排到了再看一眼章；跨进程（同时开两份程序）仍可能撞，罕见。
+- **只读的后台活不问退出**（`upload_tasks.run_task(..., ask_on_quit=False)`）：进文件夹 / 列文件夹一两秒的活关窗时不为它先问、
+  照样等它停；好几趟在跑时退出那句话先说真在搬字节的那一趟（「还没传完」不许被「还没做完」顶掉）。
+- **删资源页两张看不到的旧表（D2，用户「全部按建议删」）**：任务单明细表、沟通记录页签连同右键移动 / 删除、「导入聊天记录」
+  删了（2026-09-08 起就不在任何布局里，没人够得着；归属走明言AI 的「归到合同号」），光这一项 orders_activity.py
+  5021 → 4557 行（上面那条后台读又加回来一些，这一波做完是 5051 行）。
+  AI 按关键词定位原先把全部任务单整行取回、摆进看不见的表再找字，现在 `order_filter.locate_task_sheet` 一次连库两句
+  （COUNT + LIMIT 1），回话不变；查不成如实说原因、不说「没找到」。随之只剩测试在用的库层函数（`links.orders_for_picker`、
+  `chat_records.import_chat_file` / `parse_chat_*`、`deletes.delete_task_sheets` / `delete_chat_messages`、
+  `customer_overview.chat_part`）留到第五波一起清。
+- **收件箱后台一轮的往返**（erpf-24 交接 2～6 号）：一单只 `evidence.load` 一次，两次 evaluate 与 `read_order` 共用；读后记录
+  一次 evaluate 一条 IN 查询（图纸行不取）；三种表单草稿一条查询，读文件那段时间人在页签上填 / 免了一项，交结论之前
+  `evidence.refresh_drafts` 重读草稿、变了再算（别拿读之前的答案把它盖回「缺」）；客户别名表 `evidence.CustomerNames`
+  **一轮一份、绝不跨轮**，scan / recheck 时作废，判据逐字同 `match_names` / `get_customer`（「订单客户名 + 已着落客户名 + 两者
+  别名、精确相等」，用例逐个名字比着）；Policy 照旧一轮读一次、两次 evaluate 共用。矢量图纸 PDF 与超过 `ai.max_file_mb`
+  （缺省 20，代码层同值，等于缺省时不进指纹）的文件记成「没读成」，不交给模型（原先整份直发，实见 21 MB）。
+  一单七份文件：界面线程 evaluate 28 → 13 条，后台一轮 53～111 → 19～32 条。全量扫要不要节流在等用户（erpf-24 问）。
+- **`data_root` 只认一处**（W20）：`<data_root>/…` 一律从 `bll.config.data_root()` 或新 `data_path(*parts)` 出，**不许再写
+  `load_app_config().get("data_root") or "D:/…"`**——那是第二份判据：人手往数据盘放一份 `config/app.yaml`，库、图纸缓存、归档
+  就悄悄挪走，而设置页与 `connection_status` 说的还是安装目录那一份；隔离也得逐个模块去换（自检隔离之后两份判据都还指着真盘）。
+  **隔离只换 `bll.config._data_root` 这一处**（`main._isolate_db_for_selftest`、conftest 会话级 + 每条用例一个空目录、探针）。
+  YAML 改走 libyaml（25 份配置 100.8 → 11.9 毫秒；**随包模板上**结果逐份相同，人手改的文件两边有出入：Tab 纯 Python 版抛错、
+  libyaml 读得出，文件中间的 BOM 反过来——钉在 `tests/test_data_root_single_source.py`）；账号配置借 `_read_yaml_file` 的缓存
+  （每次连公司库都要判身份，977 → 38 微秒），数据盘那份读坏照样打 BROKEN_KEY。
+  **隔离住之后露出一条一直靠真数据盘才绿的用例**（全套测试逮到的）：`test_drawings_any` 的「CAD 通道没配好」那条
+  换的是 `service._cache_dir`——模块里根本没有这个名字（真名 `_cache_root`），`raising=False` 让它静默没生效，
+  转换缓存一直落在真数据盘 `cache/dxf`，那张图转好的一份就在那里，于是用例走「命中缓存、读得出来」绿着、
+  `if not readable` 里那几句一句都没验过；它的假通道也过时了（写的是真接口里没有的 `to_dxf`，没有 `require()`）。
+  现在假通道继承 `DwgChannel`、换 `_cache_root` 不写 `raising=False`（名字再换错当场红）、断言不再带 `if`。
+- **没人读的配置键删了（D13，用户「全部按建议删」）**：`pricing.enabled`（注释许诺「关掉时报价如实说未启用」，关了照报价）、
+  `auto_quote`、`rule_kinds`、ui 的 `chat.dock_width / right_panel`、`window.width / height`、app 的 `company_name / font_scale`、
+  `remark_slots.flow_steps`、`sources.scan.hash_limit_mb`、`check_rules.locate.pdf.prefer_builtin`；`pdf_font_path`（指向本机文件的
+  配置项）整理页与图纸转 PDF 两处都不读了；`paths` 出了可写名单、两个没人调的写函数删了，paths.yaml 只剩发版用的 web_release。
+  **分两步读的那几段没动**（先取整段再逐键 get：company 的 `inbox.rules_enabled`、knowledge 的 `search` / `conflicts`、formats 的
+  `review` / `verify` / `prompt.restate_after_text`——只搜完整键路径会以为没人读，erpf-24 提醒的）。
+  `tests/test_config_templates_all_read.py`：模板里每个键都得有代码读，**新加一个旋钮必须同一笔带上读它的代码**；按 key 当数据
+  读的进 DATA_MAPS、有理由留着的进 ALLOWED_UNREAD（写明理由）、删掉的进 GONE 墓碑（enabled、width 这种名字 grep 抓不住）。
+- **设置页**（W12）：进门一条库连接都不开（457～905 毫秒 / 1～2 条连接 → 约 14 毫秒 / 0）；登录、登出、刷新配置、同步综合管理系统、
+  列出 / 保存维护权限在后台跑（`settings_activity._run_job`，借 BrainTask 的退出等待，登录 / 登出 / 刷新配置共用一把、跑着时三颗键
+  一起灰，登录与同步在跑时点 × 先问一句）。外观下拉没点过的滚轮扫过去不换格（`_WheelOnlyWhenFocused`）；**ui.yaml 每换一格
+  当场写**（带 ui_version），**只有整个应用重抛光**等 300 毫秒没再换才来最后那一次（连选三下原先卡 4 秒，现在选的时候不卡）——
+  写和重抛光分开是复核改的：连写也延迟的话，选完不到 300 毫秒就关程序，下次启动静默回到旧主题。「关于」每次进门只读一遍、
+  拆旧标签前先 hide()（原先冒 24～48 张没有主人的标签小窗）。
+- **一次环境事故，说在明处**：第四波跑到一半 C 盘被占满（代理为在 Python 3.8 下跑用例各复制了一份源码，一份约 1.9GB，外加测试沙箱），
+  随后系统上的 360 清理组件清了 %TEMP%，把会话临时目录里没被占用的文件（计划、笔记、探针隔离工具）一起删了；仓库、真数据盘、
+  git 备份都没受影响。**以后的 Python 3.8 用例拷贝放 D 盘、用完就删，别放 C 盘临时目录**。
+
+**还没做的（第五波）**：重复判据收成一份（W21：数字 / 日期 / 一单有哪些文件，`bll/ai/tools.py` 已空出来）、剩下的死代码（W22：
+各页 `theme_key` 类属性 16 处、D2 之后只剩测试在用的那几个库层函数、`text_digest` 等）、收件箱全量扫节流（等用户）、
+按设置页「模型」那一组进门仍数一次「待上云」（界面线程上一条连接）、测试里另两处 `raising=False` 换了模块里不存在的名字
+（`test_format_ai_form.py` 换 `excel_layouts.find_template`、`test_format_review_fixes.py` 换
+`excel_layouts.load_formats_config`，与上面 `test_drawings_any` 同一种静默没生效，没碰真数据盘、所以这一波没动）。
+没拍板的：D9（资源页重进要不要每次整页刷新）、D14（规则迁移链，等各机都升过 0.11.0）。
 
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 
