@@ -22,12 +22,23 @@ QLabel 开了 wordWrap 之后，它的 `sizeHint()` / `minimumSizeHint()` 是按
 
 配套的另外两处改动见 activity/chat_activity.py：
 ① 消息列末尾不再放 addStretch（移到外层 canvas）；② 滚动改「粘底」而非一次性定时器。
+
+**高度记一笔（2026-10-04，卡顿排查 F9-1）**：`sizeHint` 与 `minimumSizeHint` 都走 heightForWidth，
+一次布局里同一个宽度会被问四五遍，而开着「可选中」的 QLabel 每问一遍都要把整段字重新排一次版。
+200 轮的对话开关 AI 栏、拖分栏、缩窗口，cProfile 里七成的时间都花在这上面。所以记住**上一次**
+问的宽度、文字和答案，同样的再问就直接给——**给的数与 QLabel 自己算的一个像素不差**，
+只是不再重复算。字体、样式、调色板、内容边距一变就清掉；换互动方式（可选中 / 不可选中，流式输出时
+正文先不给选中）也清掉：两种情况下 QLabel 走的是两条排版路，高度可能差一两个像素。
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
+
+#: 这几种变化之后记下的高度作废（字号、QSS、主题、内容边距都可能改排版）
+_RESET_EVENTS = (QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.PaletteChange,
+                 QEvent.Type.ContentsRectChange)
 
 
 class FlowLabel(QLabel):
@@ -35,6 +46,8 @@ class FlowLabel(QLabel):
 
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
+        #: 上一次 heightForWidth 的 (键, 高)。键 = (宽, 文字)；见文件头「高度记一笔」
+        self._hfw_memo: tuple | None = None
         self.setWordWrap(True)
         self.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -50,6 +63,25 @@ class FlowLabel(QLabel):
     def sizeHint(self) -> QSize:  # noqa: N802
         w = max(1, self.width())
         return QSize(w, self._height_for(w))
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        key = (int(width), self.text())
+        memo = getattr(self, "_hfw_memo", None)
+        if memo is not None and memo[0] == key:
+            return memo[1]
+        h = super().heightForWidth(width)
+        self._hfw_memo = (key, h)
+        return h
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        if event.type() in _RESET_EVENTS:
+            self._hfw_memo = None
+        super().changeEvent(event)
+
+    def setTextInteractionFlags(self, flags) -> None:  # noqa: N802
+        super().setTextInteractionFlags(flags)
+        self._hfw_memo = None
+        self.updateGeometry()           # 两种互动方式排版路不同，高度要重报
 
     def _height_for(self, width: int) -> int:
         w = max(1, int(width))

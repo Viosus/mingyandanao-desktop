@@ -124,3 +124,7 @@ class ChatResumeWorker(_BaseChatWorker):
             import sys
             print(f"[chat] 确认回程异常: {e!r}", file=sys.stderr, flush=True)
             self.error.emit("操作执行出错了。")
+        finally:
+            # 回程用完的那一份上下文放掉（2026-10-04 卡顿排查 F6-9）：还要接着挂起的话
+            # 它已经在 self.state 上（resume 返回的就是同一份），这里只是不再多攥一个引用
+            self._resume_state = None

@@ -251,6 +251,7 @@ def test_chat_page_buttons_say_why(gate, monkeypatch) -> None:
         def create_session(self, *a, **k): raise DbUnavailable(REASON)
         def rename_session(self, *a, **k): raise DbUnavailable(REASON)
         def load_history(self, *a, **k): raise DbUnavailable(REASON)
+        def count_turns(self, *a, **k): raise DbUnavailable(REASON)
         def delete_session(self, *a, **k): raise DbUnavailable(REASON)
 
     page._service = Svc()                                          # noqa: SLF001
@@ -265,7 +266,7 @@ def test_chat_page_buttons_say_why(gate, monkeypatch) -> None:
     assert REASON in page._hint.text() and item.text() == "旧名字"  # noqa: SLF001
 
     page._hint.setText("")                                         # noqa: SLF001
-    page._delete_session(3, item)                                  # noqa: SLF001 - load_history 先抛，确认框都不弹
+    page._delete_session(3, item)                                  # noqa: SLF001 - count_turns 先抛，确认框都不弹
     assert REASON in page._hint.text()                             # noqa: SLF001
 
     page._hint.setText("")                                         # noqa: SLF001

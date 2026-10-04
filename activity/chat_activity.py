@@ -27,6 +27,7 @@ llm mock=true 时全流程可离线演示。
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
@@ -83,6 +84,15 @@ def _session_label(title: str, mode: str) -> str:
 _INPUT_MIN_H = 44
 _INPUT_MAX_H = 168        # 约 8 行，再多就滚动
 _MESSAGE_SPACING = 18     # 消息间距：Claude 的呼吸感靠这个
+
+#: 流式分片攒多久刷一次（2026-10-04 卡顿排查 F9-1）。每刷一次都要把整条回答按列宽重新排版，
+#: 回答越长一次越贵（实测 6000 字一次 7~16 毫秒，普通电脑再慢两三倍），固定 50 毫秒的话长回答
+#: 会把界面线程吃满、打字滚动都发顿。所以短回答仍是 50 毫秒，从 1500 字起间隔随长度往上走，
+#: 6000 字到 150 毫秒封顶；上一次刷新本身花得久（慢机器）也跟着放宽。一秒刷六七次，看着仍是连续的。
+_FLUSH_MIN_MS = 50
+_FLUSH_MAX_MS = 150
+_FLUSH_GROW_FROM = 1500
+_FLUSH_GROW_TO = 6000
 
 #: 消息列（面板头 + 消息流 + 输入区）至少要留多宽，右边那一列才许占位。
 #: 真正的下限**现算**（`_main_min_width`）：输入区那一行的 `minimumSizeHint()`——两边 28px 留白
@@ -159,6 +169,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._live_tools: dict[str, ToolStrip] = {}
         # 流式分片缓冲（见 _on_chunk：FlowLabel 每次 setText 要重排，攒一攒再写）
         self._chunk_buffer: list[str] = []
+        #: 上一次刷分片花了多少毫秒（`_flush_interval` 据它在慢机器上放宽间隔）
+        self._last_flush_ms = 0.0
         self._flush_timer = QTimer(self)
         self._flush_timer.setSingleShot(True)
         self._flush_timer.timeout.connect(self._flush_chunks)
@@ -249,7 +261,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if self._worker is not None and sid == self._session_id:
             # 正在生成的会话不许删：worker 还会往它里面写轮次（灰着不说为什么，铁律 12）
             act_del.setEnabled(False)
-        menu.exec(self._session_list.viewport().mapToGlobal(pos))
+        try:
+            menu.exec(self._session_list.viewport().mapToGlobal(pos))
+        finally:
+            # 每点一次右键就新建一个菜单，用完不删就一直挂在窗口底下（2026-10-04 卡顿排查 F9-11）。
+            # PySide2 上 exec 期间 Qt 可能已经把它删了，所以接住 RuntimeError（同 table_menu）
+            try:
+                menu.deleteLater()
+            except RuntimeError:
+                pass
 
     def _rename_session(self, session_id: int, item: QListWidgetItem) -> None:
         assert self._service is not None
@@ -295,7 +315,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """删会话。**必须先确认**（用户反馈第 2 条明确要求），删完不可恢复。"""
         assert self._service is not None
         try:
-            n = len(self._service.load_history(session_id))
+            n = self._service.count_turns(session_id)
         except OSError as exc:
             # 没登录时这里先抛，连确认框都弹不出来——「点了没反应」（2026-09-15）
             self._hint.setText(f"打不开数据库，删不了：{exc}")
@@ -625,7 +645,11 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     def _reload_sessions(self, select_id: int | None = None) -> None:
         assert self._service is not None
         self._session_list.clear()
-        sessions = self._service.list_sessions()
+        # 会话列表与要打开的那个会话的记录一条连接读完（2026-10-04，F10-13：第一次进对话页原先连 2~3 次库）
+        # 正在回答时只刷新列表（见下面那段早退），记录用不上：别在界面线程上白读一整段长会话（2026-10-04 复核）
+        busy = self._worker is not None
+        entry = self._service.sessions_with_history(select_id, with_history=not busy)
+        sessions = entry["sessions"]
         for s in sessions:
             mode = str(s.get("mode") or "normal")
             item = QListWidgetItem(_session_label(s["title"], mode))
@@ -642,9 +666,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if not sessions:
             self._new_session()
             return
-        target = select_id if select_id is not None else sessions[0]["id"]
+        if busy:
+            # 正在回答的那个会话不在列表里了（罕见）：照常打开目标会话，这时才读它的记录
+            entry = self._service.sessions_with_history(select_id)
+        target = entry["target"]
         self._select_session_row(target)
-        self._open_session(target)
+        self._show_session(target, entry["history"], entry["mode"], entry["history_error"])
 
     def _select_session_row(self, session_id) -> bool:
         """在历史列表里把某个会话选中。返回找没找到这一行。"""
@@ -738,19 +765,27 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
     def _open_session(self, session_id: int) -> None:
         assert self._service is not None
+        try:
+            history = self._service.load_history(session_id)
+            # 只有空会话才要问模式（见 `_show_session`）：有记录的会话本来就算已命名
+            mode = "normal" if history else self._service.session_mode(session_id)
+            why = ""
+        except OSError as exc:
+            history, mode, why = [], "normal", str(exc)
+        self._show_session(session_id, history, mode, why)
+
+    def _show_session(self, session_id: int, history: list, mode: str, why: str) -> None:
+        """把一个会话摆进消息区。`why` 非空 = 记录读不出来（中文原因）。"""
         self._session_id = session_id
         self._clear_messages()
         # 消息区已经清空了，历史读不出来（没登录时 db.connect() 抛 DbUnavailable）必须在流里
         # 说一句，否则人看到的是一片空白、以为这个会话本来就是空的（2026-09-15）
-        try:
-            history = self._service.load_history(session_id)
-            # 维护会话恒视为已命名——「维护 · 」前缀已说明身份，
-            # 不然空的维护会话被点开再发言，首条消息会把前缀顶掉
-            self._session_titled = (bool(history)
-                                    or self._service.session_mode(session_id) == "maintenance")
-        except OSError as exc:
-            self._add(NoticeLine(f"这个对话的记录读不出来：{exc}", "error"))
+        if why:
+            self._add(NoticeLine(f"这个对话的记录读不出来：{why}", "error"))
             return
+        # 维护会话恒视为已命名——「维护 · 」前缀已说明身份，
+        # 不然空的维护会话被点开再发言，首条消息会把前缀顶掉
+        self._session_titled = bool(history) or mode == "maintenance"
         if not history:
             self._show_empty_hint()
             return
@@ -835,11 +870,23 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             vbar.setValue(vbar.maximum())
 
     def _scroll_to_bottom(self) -> None:
-        """请求滚到底（重新粘上，并立刻跟一次）。"""
+        """请求滚到底（重新粘上，并立刻跟一次）。
+
+        下一拍再跟一次的那个定时器，开火时页面可能已经没了（关掉的单独窗口、用例收尾）：
+        对着析构掉的滚动条 setValue 会抛 RuntimeError，在槽里抛就是「点了没反应」那一类（2026-10-04）。
+        """
         self._stick_bottom = True
         vbar = self._scroll.verticalScrollBar()
         vbar.setValue(vbar.maximum())
-        QTimer.singleShot(0, lambda: self._stick_bottom and vbar.setValue(vbar.maximum()))
+
+        def _follow() -> None:
+            try:
+                if self._stick_bottom:
+                    vbar.setValue(vbar.maximum())
+            except RuntimeError:      # 页面已经析构：这一拍不跟了
+                pass
+
+        QTimer.singleShot(0, _follow)
 
     # ---------------- 输入交互 ----------------
 
@@ -1057,11 +1104,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         worker.done.connect(self._on_done)
         worker.error.connect(self._on_error)
         worker.finished.connect(self._on_worker_finished)
+        # 跑完就释放（2026-10-04 卡顿排查 F6-9）：挂在页面底下的 QThread 置 None 也不会走，
+        # 一直攥着这一轮的上下文到退出。接在 `_on_worker_finished` 之后：它在同一个槽里先读完
+        # worker.state，deleteLater 是排队的，回到事件循环才删；挂起的那一份已经存在 `_suspended` 上
+        worker.finished.connect(worker.deleteLater)
 
     # ---------------- 事件 ----------------
 
     def _ensure_block(self) -> MessageBlock:
         if self._current_block is None:
+            self._last_flush_ms = 0.0   # 新的一条回答从 50 毫秒起算，别背着上一条的账
             self._current_block = MessageBlock("assistant")
             self._current_block.set_streaming(True)
             self._add(self._current_block)
@@ -1071,19 +1123,38 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """流式分片：缓冲后合并刷新。
 
         FlowLabel 每次 setText 都要按当前宽度重算高度并触发父布局重排，
-        逐字刷新在长回答上会明显卡顿。攒 50ms 一次性写，观感一样但省一个量级。
+        逐字刷新在长回答上会明显卡顿。攒一段（50~150 毫秒，见 `_flush_interval`）一次性写，
+        观感一样但省一个量级。
         """
         self._chunk_buffer.append(piece)
         if not self._flush_timer.isActive():
-            self._flush_timer.start(50)
+            self._flush_timer.start(self._flush_interval())
+
+    def _flush_interval(self) -> int:
+        """这一次攒多少毫秒再刷：按正在写的这条回答有多长、上一次刷新花了多久（见 `_FLUSH_MIN_MS`）。"""
+        block = self._current_block
+        if block is None:
+            # 新的一条回答（工具条 / 文件卡片之后另起的一块也算）：第一刷从 50 毫秒起算，
+            # 别背着上一块最后一刷的账（`_ensure_block` 要等到刷的时候才建块，在这之后）
+            self._last_flush_ms = 0.0
+        try:
+            n = len(block.text()) if block is not None else 0
+        except RuntimeError:            # 块已经被清掉了（换会话的那一瞬）
+            n = 0
+        span = _FLUSH_GROW_TO - _FLUSH_GROW_FROM
+        by_len = _FLUSH_MIN_MS + (_FLUSH_MAX_MS - _FLUSH_MIN_MS) * min(1.0, max(0, n - _FLUSH_GROW_FROM) / span)
+        by_cost = 4.0 * self._last_flush_ms
+        return int(min(_FLUSH_MAX_MS, max(_FLUSH_MIN_MS, by_len, by_cost)))
 
     def _flush_chunks(self) -> None:
         if not self._chunk_buffer:
             return
+        started = time.perf_counter()
         text = "".join(self._chunk_buffer)
         self._chunk_buffer.clear()
         self._ensure_block().append_text(text)
         self._scroll_to_bottom()
+        self._last_flush_ms = (time.perf_counter() - started) * 1000.0
 
     def _note_tool(self, name: str) -> None:
         panel = getattr(self, "_side_panel", None)
@@ -1635,6 +1706,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return          # 迟到的旧 worker 收尾信号，不许动当前这个
         worker = self._worker if sender is None else sender
         self._worker = None
+        self._release_stop_hook(worker)
         if self._current_block is not None:
             self._current_block.set_streaming(False)
 
@@ -1653,6 +1725,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 否则下一次跳转会拿上一轮的旧 state 去回灌。
         self._suspended = None
         self._set_busy(False)
+
+    def _release_stop_hook(self, worker) -> None:
+        """服务上的「停没停」查询还指着这个跑完的 worker 就摘掉（2026-10-04，F6-9）。
+
+        `_BaseChatWorker` 建的时候把自己的 `isInterruptionRequested` 挂到服务上；不摘的话那个绑定方法
+        攥着最后一个 worker 的包装和它身上的整轮上下文一直不放。已经换成下一个 worker 的不动。"""
+        service = self._service
+        hook = getattr(service, "_should_stop", None) if service is not None else None
+        if hook is not None and worker is not None and getattr(hook, "__self__", None) is worker:
+            service._should_stop = None             # noqa: SLF001
 
     def _set_busy(self, busy: bool, *, keep_hint: bool = False) -> None:
         self._send_btn.setVisible(not busy)

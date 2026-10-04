@@ -113,7 +113,17 @@ class MessageBlock(QFrame):
         self._render()
 
     def set_streaming(self, streaming: bool) -> None:
-        """流式中末尾显示光标；收笔时去掉。"""
+        """流式中末尾显示光标；收笔时去掉。
+
+        **流式期间正文不给选中，收笔恢复**（2026-10-04，卡顿排查 F9-1）：可选中的 QLabel 背后挂着一份
+        QTextDocument，每刷一次分片都要把整段字重新排版好几遍——6000 字的回答一次刷新 16 毫秒，
+        不可选中时 7 毫秒。字还在往外冒的时候本来也没法好好选；收笔那一下（含点「停止」）恢复可选中，
+        复制回答照旧。
+        """
+        if streaming != self._streaming:
+            self._body.setTextInteractionFlags(
+                Qt.TextInteractionFlag.NoTextInteraction if streaming
+                else Qt.TextInteractionFlag.TextSelectableByMouse)
         self._streaming = streaming
         self._render()
 

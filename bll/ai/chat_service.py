@@ -16,6 +16,16 @@ skill 权限（2026-08-30，用户反馈第 13 条）：工具可声明 requires
 卡片**之前**拦（免得用户确认了个执行不了的东西），_exec_tool 再拦一道（它是
 handler 唯一的调用口）。提示词按当前业务阶段拼上已确认的 skill 条目，见
 build_system_prompt。
+
+一轮一条连接（2026-10-04 卡顿排查 F10-9）：原先读历史、拼提示词、存用户那句、每个工具、存回答各连一次库，
+公司云库上新连一条要 0.6~0.75 秒，一轮没调工具也要连 4 次（模拟实测 2.4 秒压在回答前后）。现在
+`run_turn` / `resume` 各借一条（`_TurnDb`，按线程挂，界面线程上同一个服务的改名、删会话不会拿到它），
+读完那一段先回滚（只读事务、元数据锁不跨过几十秒的模型调用），工具跑完也回滚——与原先「用完就关」
+时服务器做的一样，工具没提交的东西照旧作废，工具出错留下的半截不会被后面存回答那一下顺手提交。
+隔了几秒没用（中间等过模型）先探一下活，探不通、或语句报「连接断了」（2006 / 2013）就扔掉重连——
+重连走 `db.connect`，连不上照旧抛 DbUnavailable，那句中文原因原样交给模型与界面。
+**绝不跨挂起持有**：等确认卡片、等界面动作时这一轮的 run 已经返回，连接随之关掉；回程（resume）
+跑在另一个线程上，自己再借一条。
 """
 
 from __future__ import annotations
@@ -23,6 +33,9 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
+import threading
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -62,6 +75,83 @@ _HARD_RULES = (
 _MAX_TOOL_ROUNDS = 8
 # 带入上下文的历史轮数上限
 _HISTORY_TURNS = 30
+#: 一轮里的连接隔了这么久没用（中间等过模型）就先探一下活再用（秒）
+_PING_AFTER_S = 5.0
+#: MySQL 报这几个码 = 连接已经断了（2006 gone away / 2013 lost / 2055 lost at）
+_LOST_CODES = (2006, 2013, 2055)
+
+
+def _connection_lost(exc: BaseException) -> bool:
+    """这个异常是不是「连接已经断了」（只认 PyMySQL 的；SQLite 没有这回事）。"""
+    from bll.store import dbapi
+
+    pm = getattr(dbapi, "pymysql", None)
+    if pm is None:
+        return False
+    if isinstance(exc, pm.err.InterfaceError):
+        return True
+    return (isinstance(exc, pm.err.OperationalError) and bool(exc.args)
+            and exc.args[0] in _LOST_CODES)
+
+
+def _still_alive(conn) -> bool:
+    """公司云库那条探一下活（一次往返）；SQLite 恒为活的。"""
+    from bll.store import dbapi
+
+    if not dbapi.is_mysql(conn):
+        return True
+    from bll.store import conn_reuse
+
+    try:
+        raw = conn._live()                                  # noqa: SLF001
+    except Exception:  # noqa: BLE001 - 包装已经作废
+        return False
+    return conn_reuse._alive(raw)                           # noqa: SLF001 - 同一份探活写法
+
+
+class _TurnDb:
+    """一轮对话（一次 run_turn 或 resume）借的那一条连接。见文件头「一轮一条连接」。"""
+
+    def __init__(self, opener) -> None:
+        self._open = opener
+        self.conn = None
+        self._last = 0.0
+
+    def get(self):
+        """拿这一轮的连接：还没连就连（连不上抛 DbUnavailable），闲久了先探活、探不通就重连。"""
+        conn = self.conn
+        if conn is not None and time.monotonic() - self._last > _PING_AFTER_S and not _still_alive(conn):
+            self.drop()
+            conn = None
+        if conn is None:
+            conn = self._open()
+            self.conn = conn
+        self._last = time.monotonic()
+        return conn
+
+    def settle(self) -> None:
+        """用完一段：没提交的一律回滚（= 原先关连接时服务器做的事）。回滚不成就扔掉，下一次重连。"""
+        conn = self.conn
+        if conn is None:
+            return
+        if getattr(conn, "_dirty", True) is False:
+            # 公司云库那条自己记着「提交之后跑过语句没有」（dbapi.MySqlConn）：刚提交过就不必再白跑一个来回
+            self._last = time.monotonic()
+            return
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001 - 连接已经断了：扔掉，下一次 get() 重连
+            self.drop()
+            return
+        self._last = time.monotonic()
+
+    def drop(self) -> None:
+        conn, self.conn = self.conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001 - 已经断了
+                pass
 
 
 @dataclass
@@ -236,12 +326,53 @@ class ChatService:
         # 可选的中断查询函数（UI 的「停止」按钮接这里）：返回 True 即尽快收笔。
         # 只在分片之间与工具轮之间检查——不硬杀 HTTP 连接，避免留下半截状态。
         self._should_stop = should_stop
+        #: 每个线程上正在跑的那一轮借的连接（`_turn_scope`）；界面线程上的会话管理永远看不到它
+        self._local = threading.local()
 
     def _stopped(self) -> bool:
         return bool(self._should_stop and self._should_stop())
 
     def _connect(self) -> sqlite3.Connection:
         return db.connect(self._db_path)
+
+    # ---- 一轮一条连接（见文件头） ----
+
+    def _turn(self) -> _TurnDb | None:
+        """当前线程上正在跑的那一轮的连接；不在一轮里（界面线程上的会话管理）返回 None。"""
+        local = self.__dict__.get("_local")      # 用例里有 `ChatService.__new__` 出来、没走 __init__ 的
+        return getattr(local, "turn", None) if local is not None else None
+
+    @contextmanager
+    def _turn_scope(self):
+        """包住一次 run_turn / resume：这期间 `_borrow` 都拿同一条连接，出来就关。"""
+        local = self.__dict__.setdefault("_local", threading.local())
+        if getattr(local, "turn", None) is not None:     # 嵌套（不该有）：沿用外层那一条
+            yield local.turn
+            return
+        turn = _TurnDb(self._connect)
+        local.turn = turn
+        try:
+            yield turn
+        finally:
+            local.turn = None
+            turn.drop()
+
+    @contextmanager
+    def _borrow(self):
+        """借一条连接用一段：在一轮里就是这一轮那条（用完回滚、不关），不在就现开现关。"""
+        turn = self._turn()
+        if turn is None:
+            conn = self._connect()
+            try:
+                yield conn
+            finally:
+                conn.close()
+            return
+        conn = turn.get()
+        try:
+            yield conn
+        finally:
+            turn.settle()
 
     def _file_arg_note(self, arguments: str) -> str:
         """写操作参数里带 `file_id` / `file_ids` 时，补一句「动的是哪几份文件」给确认卡
@@ -261,17 +392,12 @@ class ChatService:
         if not isinstance(ids, list):
             ids = [ids]
         try:
-            conn = self._connect()
-        except OSError:
-            return ""
-        try:
-            from bll.ai.tools import file_label
+            with self._borrow() as conn:
+                from bll.ai.tools import file_label
 
-            labels = [lab for lab in (file_label(conn, one) for one in ids) if lab]
-        except Exception:  # noqa: BLE001 - 只是补一句说明，出错不拦确认
+                labels = [lab for lab in (file_label(conn, one) for one in ids) if lab]
+        except Exception:  # noqa: BLE001 - 只是补一句说明，连不上库、出错都不拦确认
             return ""
-        finally:
-            conn.close()
         return ("\n动的是：" + "；".join(labels)) if labels else ""
 
     # ---- 会话管理 ----
@@ -344,23 +470,58 @@ class ChatService:
     def list_sessions(self) -> list[dict]:
         conn = self._connect()
         try:
-            rows = conn.execute(
-                "SELECT id, title, mode, updated_at FROM chat_sessions"
-                " ORDER BY updated_at DESC, id DESC"
-            ).fetchall()
-            return [dict(r) for r in rows]
+            return _sessions(conn)
         finally:
             conn.close()
 
     def load_history(self, session_id: int) -> list[dict]:
+        """一个会话的全部轮次，**带 tool_calls_json**——对话页按它把工具条重新摆出来。"""
         conn = self._connect()
         try:
-            rows = conn.execute(
-                "SELECT role, content, tool_calls_json FROM chat_turns"
-                " WHERE session_id = ? ORDER BY id",
-                (session_id,),
-            ).fetchall()
-            return [dict(r) for r in rows]
+            return _history(conn, session_id)
+        finally:
+            conn.close()
+
+    def count_turns(self, session_id: int) -> int:
+        """一个会话有几条记录（删对话前那扇确认窗要摆这个数；不必把整段记录拉回来）。"""
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT COUNT(*) FROM chat_turns WHERE session_id = ?",
+                               (session_id,)).fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            conn.close()
+
+    def sessions_with_history(self, select_id: int | None = None, *,
+                              with_history: bool = True) -> dict:
+        """进对话页、重列会话时用：会话列表 + 要打开的那个会话的记录，一条连接读完（2026-10-04，F10-13）。
+
+        原先列会话、读记录、（空会话时）再查一次模式各连一次库，第一次进对话页要连 2~3 次。
+        返回 {sessions, target, history, mode, history_error}：`target` = `select_id`，没给就是最新的那个，
+        一个会话都没有时为 None。**连不上库照旧抛**（调用方当「列不出会话」说）；连上了而记录那一句读不出来
+        **不抛**，中文原因放在 `history_error`——列表已经出来了，记录读不出要单独说一句，不许让人以为是空会话。
+        `with_history=False`：只要列表（正在回答时重列会话用不上那份记录，别在界面线程上白读一整段长会话）。
+        """
+        conn = self._connect()
+        try:
+            sessions = _sessions(conn)
+            target = select_id if select_id is not None else (sessions[0]["id"] if sessions else None)
+            out = {"sessions": sessions, "target": target, "history": [], "mode": "normal",
+                   "history_error": ""}
+            if target is None or not with_history:
+                return out
+            mode = next((str(s.get("mode") or "normal") for s in sessions if s["id"] == target), None)
+            try:
+                out["history"] = _history(conn, target)
+                if mode is None:
+                    row = conn.execute("SELECT mode FROM chat_sessions WHERE id = ?",
+                                       (target,)).fetchone()
+                    mode = str(row["mode"] or "normal") if row else "normal"
+            except Exception as exc:  # noqa: BLE001 - 记录读不出单独报，列表照常给
+                print(f"[chat] 读对话记录出错: {exc!r}", file=sys.stderr, flush=True)
+                out["history_error"] = str(exc) if isinstance(exc, OSError) else "读数据库时出错了。"
+            out["mode"] = mode or "normal"
+            return out
         finally:
             conn.close()
 
@@ -375,20 +536,22 @@ class ChatService:
         并交给工具当缺省——不进 chat_turns（历史里那几份文件是「当时的」，下一轮用户再放
         别的文件时不该还指着旧的）。
         """
-        try:
-            history = self.load_history(session_id)[-_HISTORY_TURNS:]
+        with self._turn_scope():
+            return self._run_turn(session_id, user_text, on_event, context_files)
 
-            # 会话模式、当前阶段、skill 条目：一个连接读完，别开三次
-            conn = self._connect()
-            try:
+    def _run_turn(self, session_id: int, user_text: str, on_event,
+                  context_files: list | None) -> TurnState | None:
+        try:
+            # 历史（只要喂给模型的那几十条的 role 与 content）、会话模式、当前阶段、规则与知识页：
+            # 这一轮的那条连接一次读完，读完回滚（见文件头「一轮一条连接」）
+            with self._borrow() as conn:
+                history = _model_history(conn, session_id)
                 row = conn.execute("SELECT mode FROM chat_sessions WHERE id = ?",
                                    (session_id,)).fetchone()
                 mode = str(row["mode"] or "normal") if row else "normal"
                 stage = _current_stage_key(conn)
                 prompt, fell_back, knowledge = build_system_prompt_ex(
                     conn, stage, mode, user_text=user_text)
-            finally:
-                conn.close()
         except DbUnavailable as exc:
             # 连不上公司数据库：它自带的就是中文人话（主机名、下一步怎么办），
             # **原样交给界面**。别让它掉进 stream.py 的兜底 except 变成
@@ -458,6 +621,11 @@ class ChatService:
         """
         if not state.awaiting or not state.queue:
             return None
+        with self._turn_scope():
+            return self._resume(state, approved, on_event, result)
+
+    def _resume(self, state: TurnState, approved: bool, on_event,
+                result: str | None) -> TurnState | None:
         call = state.queue[0]
 
         if state.awaiting_kind == "ui_action":
@@ -680,8 +848,10 @@ class ChatService:
         # 模型据此对用户说实话（铁律 3：连不上就说连不上，不许拿空库装没事）。
         conn = None
         ctx = None
+        turn = self._turn()
         try:
-            conn = self._connect()
+            # 一轮里拿这一轮那条（闲久了先探活，断了重连——连不上照旧抛 DbUnavailable，落到下面那句）
+            conn = turn.get() if turn is not None else self._connect()
             if getattr(spec, "needs_ctx", False):
                 from bll.ai.tools import ToolContext
 
@@ -706,7 +876,12 @@ class ChatService:
             result = f"工具执行出错（{call.name}），请换个方式或稍后再试"
         finally:
             if conn is not None:
-                conn.close()
+                if turn is not None:
+                    # 不关、回滚：工具没提交的照旧作废（同原先关连接），出错留下的半截
+                    # 不会被后面存回答那一下顺手提交
+                    turn.settle()
+                else:
+                    conn.close()
         if on_event is not None:
             # **产出的文件要真的送到用户手里**（2026-09-20）：工具结果里写一句
             # 「已导出到 X」而人打不开，等于没交付。转格式那条把产物挂在 ctx.outputs 上，
@@ -726,22 +901,90 @@ class ChatService:
 
     def _save_turn(self, session_id: int, role: str, content: str,
                    tool_trace: list[dict] | None = None) -> int:
-        """存一轮。返回这条 chat_turns 的 rowid（skill 的 source_ref 要用）。"""
-        conn = self._connect()
+        """存一轮。返回这条 chat_turns 的 rowid（skill 的 source_ref 要用）。
+
+        在一轮里用这一轮那条连接；语句报「连接断了」就扔掉、经 `db.connect` 重连再存一次
+        （连不上照旧抛 DbUnavailable，原因交给界面）。"""
+        trace = json.dumps(tool_trace or [], ensure_ascii=False)
+        turn = self._turn()
+        if turn is None:
+            conn = self._connect()
+            try:
+                return _insert_turn(conn, session_id, role, content, trace)
+            finally:
+                conn.close()
+        lost_once = False
+        while True:
+            conn = turn.get()
+            try:
+                rowid = _write_turn(conn, session_id, role, content, trace)
+            except Exception as exc:
+                if not lost_once and _connection_lost(exc):
+                    lost_once = True
+                    turn.drop()
+                    continue
+                turn.settle()            # 存了半截的不许留着被后面的提交带走
+                raise
+            break
+        # 提交不在重试圈里（2026-10-04 复核）：服务器可能已经提交、只是回执丢了（2013），
+        # 这时重连再插一遍，同一句话就在 chat_turns 里存了两行、之后还会被喂回模型两遍。
+        # 提交那一下断了照旧抛，连接扔掉，下一次重连
         try:
-            cur = conn.execute(
-                "INSERT INTO chat_turns(session_id, role, content, tool_calls_json)"
-                " VALUES(?,?,?,?)",
-                (session_id, role, content,
-                 json.dumps(tool_trace or [], ensure_ascii=False)),
-            )
-            conn.execute(
-                "UPDATE chat_sessions SET updated_at = datetime('now', '+8 hours')"
-                " WHERE id = ?", (session_id,))
             conn.commit()
-            return int(cur.lastrowid)
-        finally:
-            conn.close()
+        except Exception:
+            turn.drop()
+            raise
+        turn.settle()
+        return rowid
+
+
+def _insert_turn(conn, session_id: int, role: str, content: str, trace_json: str) -> int:
+    rowid = _write_turn(conn, session_id, role, content, trace_json)
+    conn.commit()
+    return rowid
+
+
+def _write_turn(conn, session_id: int, role: str, content: str, trace_json: str) -> int:
+    """写一轮（不提交）。"""
+    cur = conn.execute(
+        "INSERT INTO chat_turns(session_id, role, content, tool_calls_json)"
+        " VALUES(?,?,?,?)",
+        (session_id, role, content, trace_json),
+    )
+    conn.execute(
+        "UPDATE chat_sessions SET updated_at = datetime('now', '+8 hours')"
+        " WHERE id = ?", (session_id,))
+    return int(cur.lastrowid)
+
+
+def _sessions(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, title, mode, updated_at FROM chat_sessions"
+        " ORDER BY updated_at DESC, id DESC"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _history(conn, session_id: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT role, content, tool_calls_json FROM chat_turns"
+        " WHERE session_id = ? ORDER BY id",
+        (session_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _model_history(conn, session_id: int) -> list[dict]:
+    """喂给模型的历史：最近 `_HISTORY_TURNS` 条的 role 与 content（2026-10-04，F10-3）。
+
+    原先把整个会话连同每一轮的工具结果（tool_calls_json，一轮可能几十 KB）全拉回来、再只取末尾 30 条的
+    两列；60 轮带工具的会话一轮要多搬约 200 KB。条目与顺序与原先 `load_history(...)[-30:]` 一样。"""
+    rows = conn.execute(
+        "SELECT role, content FROM chat_turns WHERE session_id = ?"
+        f" ORDER BY id DESC LIMIT {int(_HISTORY_TURNS)}",
+        (session_id,),
+    ).fetchall()
+    return [dict(r) for r in reversed(rows)]
 
 
 def _deny_reason(spec, state: TurnState) -> str:
