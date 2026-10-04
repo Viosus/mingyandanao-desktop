@@ -891,8 +891,10 @@ def test_folder_feed_contract(monkeypatch, tmp_path) -> None:
     feed.changed.connect(lambda: fired.append(1))
 
     st = feed.state()
-    assert set(st) == {"count", "filter_note", "db_why", "current_label"}
+    # listing / listed：2026-10-04 W13 首页列文件夹挪到后台之后，首页据此转圈、头一回没列回来时不下「没有」的结论
+    assert set(st) == {"count", "filter_note", "db_why", "current_label", "listing", "listed"}
     assert st["count"] == 3 and st["db_why"] == "" and st["current_label"] == "" and st["filter_note"] == ""
+    assert st["listing"] is False and st["listed"] is True
 
     # 刷新：补号那句话攒着，取一次就清
     conn = db_mod.connect(db_path)

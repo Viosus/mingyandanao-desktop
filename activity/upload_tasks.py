@@ -91,12 +91,15 @@ class UploadTask(QThread):
     failed = Signal(str)
 
     def __init__(self, job: Callable[..., Any], *, label: str = "", transfer: bool = True,
-                 parent=None) -> None:
+                 ask_on_quit: bool = True, parent=None) -> None:
         super().__init__(parent)
         self._job = job
         self.label = str(label or "")
         #: 这一趟是不是在搬字节（上传 / 取回）：退出确认那句话按它说「还没传完」还是「还没做完」
         self.transfer = bool(transfer)
+        #: 关窗时要不要为它先问一句（2026-10-04 第四波：进文件夹、列文件夹这类只读的一两秒的活不问——
+        #: 原先一双击就点 × 会弹「打开文件夹还没做完」，还可能顶掉真在上传的那一趟的说法）。不问也照样等它停
+        self.ask_on_quit = bool(ask_on_quit)
         self.finished.connect(self._forget)
 
     # ------------------------------------------------------------------ 线程里
@@ -188,10 +191,13 @@ def busy_reason() -> str:
 
 
 def _busy_task():
-    for task in list(_LIVE):
-        if task.isRunning():
+    """退出确认要说的那一趟：只看要问的（`ask_on_quit`）；好几趟在跑时**先说真在搬字节的**——
+    「还没传完」比「还没做完」要紧，别让一趟只读的活把正在上传的那一趟的话顶掉。"""
+    running = [t for t in list(_LIVE) if t.isRunning() and getattr(t, "ask_on_quit", True)]
+    for task in running:
+        if getattr(task, "transfer", True):
             return task
-    return None
+    return running[0] if running else None
 
 
 def busy_quit_note() -> str:
@@ -285,7 +291,8 @@ def run_import(page, paths, *, ctx: Optional[dict], label: str = "正在上传",
 
 
 def run_task(page, job: Callable[..., Any], *, label: str,
-             on_done: Callable[[Any, str, bool], Any], transfer: bool = True) -> UploadTask:
+             on_done: Callable[[Any, str, bool], Any], transfer: bool = True,
+             ask_on_quit: bool = True) -> UploadTask:
     """把任意一段 `job(conn, report)` 装进 `UploadTask` 跑（对话 / 整理 / 核对页取件那几处用，2026-09-27）。
 
     与 `run_import` 同一套接线：进度接页面上壳层注入的 `progress_sink`、跑完清掉（`progress_done`）、
@@ -296,8 +303,9 @@ def run_task(page, job: Callable[..., Any], *, label: str,
     `job` 的 `report(已传字节, 总字节, 正在传的文件名)` 在工作线程上被调（文件头规矩 2）；
     报 `总字节 < 0` = 不知道总量（底栏的环像转圈一样转，不写百分比）。
     `transfer=False`：这一趟不搬字节（自动核对之类），退出确认里说「还没做完」而不是「还没传完」。
+    `ask_on_quit=False`：只读的一两秒的活（进文件夹、列文件夹），关窗时不为它先问一句；照样等它停（`wait_all`）。
     """
-    task = UploadTask(job, label=label, transfer=transfer)
+    task = UploadTask(job, label=label, transfer=transfer, ask_on_quit=ask_on_quit)
     sink = getattr(page, "progress_sink", None)
     if callable(sink):
         task.progress.connect(sink)

@@ -33,7 +33,8 @@
 - 旧签名 `build_overview(conn, customer_name, order_id=...)` 保留为兼容入口（内部转成条件对象）。
 - **少往返共库（2026-10-04 卡顿与瘦身）**：资源页每次刷新都在界面线程上调这里，共库一次往返
   40～60 毫秒。文件只取用得着的那几列（`_FILE_COLS`，不再拉 parsed_json）；订单概况六个数一句取齐；
-  沟通记录可以不取（`include_chat=False`，那张表建着不挂）；同一份条件的订单行可以由调用方交进来；
+  沟通记录可以不取（`include_chat=False`；资源页那张沟通记录表 2026-10-04 随 D2 删了，资源页恒不取）；
+  同一份条件的订单行可以由调用方交进来；
   客户名册可以把这一趟已经取过的 `customer_choices` 交给 `customer_name_index`。缺省全是老行为。
 """
 
@@ -607,9 +608,9 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
     时按没选处理，不编）转成条件对象。
 
     2026-10-04 卡顿与瘦身加的两个开关（缺省 = 老行为）：
-    - `include_chat=False`：不取沟通记录。资源页的沟通记录表建着不挂（2026-09-07 下线），每次刷新
-      原先照样查两条；不取时 `chat` 是 None、`stats.message_count` 是 None——**没取不等于 0 条**，
-      要用的地方（`chat_part`）当场取。
+    - `include_chat=False`：不取沟通记录。资源页的沟通记录表 2026-09-07 下线、2026-10-04 删了（D2），
+      每次刷新原先照样查两条；不取时 `chat` 是 None、`stats.message_count` 是 None——**没取不等于 0 条**，
+      要用的地方（`chat_part`）当场取（D2 之后 `chat_part` 只剩测试在用，CLAUDE.md 记着第五波一起清）。
     - `orders`：调用方这一趟已经按**同一份条件**列过的订单行，给了就不再查一遍 orders 表。
     """
     if filters is None:

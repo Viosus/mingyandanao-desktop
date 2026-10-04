@@ -34,11 +34,14 @@ class FolderFeed(QObject):
     - `changed`：卡片、筛选、当前单、库连不连得上，任何一样变了都发（单击卡片不算——单击什么都不变）；
     - `model`：资源页那一份 `CardListModel`；
     - `refresh(force=False)`：只列文件夹那一层（`OrdersActivity.refresh_folders`），不取文件与沟通记录；
-      缺省该重列才重列（过期 / 库里的东西变了），`force=True` 一定列；
-    - `state()`：`{"count", "filter_note", "db_why", "current_label"}`——
+      缺省该重列才重列（过期 / 库里的东西变了），`force=True` 一定列；2026-10-04 第四波（W13）起
+      **在后台线程上列**，当场就回来，列完发 `changed`；
+    - `state()`：`{"count", "filter_note", "db_why", "current_label", "listing", "listed"}`——
       `count` 列出来几个文件夹；`filter_note` 「按 … 筛选」那一句（没筛就是空串）；
       `db_why` 列不出时的原因（空串 = 上一次连上了，**列不出不等于没有**）；
       `current_label` 当前单的叫法（合同号；没号写「还没有合同号的那一单」；没有当前单是空串）；
+      `listing` 列文件夹那一趟还在后台、`listed` 订单文件夹真列出来过没有（W13）——没列过时 `count` 的 0
+      不是数过的 0，首页据此转圈、不说「没有」；
     - `take_notice()`：取走资源页攒着的那句提示（如「自动补上了临时号」），取一次就清；
     - `sort_choices()` / `current_sort()` / `set_sort(key)`：排序（与资源页那颗排序键同一份）；
     - `clear_filters()`：清掉资源页检索栏的条件（首页那句「按…筛选」旁边的「清除」）；

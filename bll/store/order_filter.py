@@ -134,8 +134,7 @@ def filter_task_sheets(
 ) -> list[dict]:
     """按条件筛任务单，按任务单号排序。limit <= 0 表示不限。
 
-    返回整行 dict（含 id/file_id/order_id/page_no——订单页右键菜单与双击
-    定位靠它们，筛选后必须还在）。订单页与 AI 工具共用这一条路。
+    返回整行 dict（含 id/file_id/order_id/page_no）。资源页「导出台账」按检索条件取这一份。
     """
     where, params = build_task_sheet_where(**filters)
     sql = f"SELECT * FROM task_sheets {where} ORDER BY task_no"
@@ -145,16 +144,29 @@ def filter_task_sheets(
     return [dict(r) for r in conn.execute(sql, params)]
 
 
-def task_sheet_total(conn: sqlite3.Connection) -> int:
-    """库里任务单总数（不看筛选条件）——底栏「筛选出 N 张（库里共 M 张）」用。"""
-    return int(conn.execute("SELECT COUNT(*) AS n FROM task_sheets").fetchone()["n"])
-
-
 def task_sheet_count(conn: sqlite3.Connection, **filters) -> int:
     """按条件数任务单张数——与 `filter_task_sheets` 同一份 WHERE，只数不取行
-    （2026-09-25：资源页那张建着不挂的任务单表缺省不填了，台账那句「共 N 张任务单」靠这个数）。"""
+    （资源页台账那句「共 N 张任务单」靠这个数）。"""
     where, params = build_task_sheet_where(**filters)
     return int(conn.execute(f"SELECT COUNT(*) AS n FROM task_sheets {where}", params).fetchone()["n"])
+
+
+def locate_task_sheet(conn: sqlite3.Connection, keyword: str, **filters) -> tuple[int, dict | None]:
+    """按关键词找任务单：`(命中张数, 第一张)`；第一张按任务单号排（同 `filter_task_sheets`），
+    只带 id / task_no / order_id 三格。没命中给 `(0, None)`。
+
+    2026-10-04（卡顿与瘦身 D2）：资源页「按关键词定位」原先把**全部**任务单整行取回来、逐格摆进一张
+    建着不挂的表、再在格子里找字——那张表删了，换成这里一条 COUNT + 一条 LIMIT 1，走同一份 WHERE
+    （关键词按 `_KEYWORD_COLUMNS` 那五列 LIKE，叠检索栏的条件）。"""
+    where, params = build_task_sheet_where(keyword=keyword, **filters)
+    n = int(conn.execute(f"SELECT COUNT(*) AS n FROM task_sheets {where}", params).fetchone()["n"])
+    if not n:
+        return 0, None
+    row = conn.execute(f"SELECT id, task_no, order_id FROM task_sheets {where} ORDER BY task_no LIMIT 1",
+                       params).fetchone()
+    if row is None:              # 两句之间别处删光了：当没命中说，不编一张出来
+        return 0, None
+    return n, dict(row)
 
 
 def task_sheet_counts(conn: sqlite3.Connection) -> dict[int, int]:

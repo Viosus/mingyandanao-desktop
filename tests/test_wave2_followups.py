@@ -76,6 +76,43 @@ def test_quit_note_keeps_the_upload_wording_for_transfers(monkeypatch):
         task.wait(5000)
 
 
+def test_read_only_jobs_do_not_ask_on_quit_and_never_hide_an_upload(monkeypatch):
+    """进文件夹、列文件夹这类只读的一两秒的活（ask_on_quit=False）关窗时不为它先问；同时有上传在跑时，
+    退出那句话说的是上传那一趟（「还没传完」），不被只读的那一趟顶掉（2026-10-04 第四波复核）。"""
+    from activity import upload_tasks
+
+    monkeypatch.setattr(upload_tasks, "SYNC", False)
+    monkeypatch.setattr("bll.store.db.connect", lambda *a, **k: _NoConn())
+    gate = threading.Event()
+
+    def job(conn, report):
+        gate.wait(5)
+        return [], "", False
+
+    read = upload_tasks.run_task(None, job, label="打开文件夹", on_done=lambda *a: None,
+                                 transfer=False, ask_on_quit=False)
+    tasks = [read]
+    try:
+        for _ in range(100):
+            if read.isRunning():
+                break
+            threading.Event().wait(0.01)
+        assert upload_tasks.busy_quit_note() == "", "只读的活不该让关窗先问一句"
+        up = upload_tasks.run_task(None, job, label="正在上传", on_done=lambda *a: None)
+        tasks.append(up)
+        for _ in range(100):
+            if up.isRunning():
+                break
+            threading.Event().wait(0.01)
+        note = upload_tasks.busy_quit_note()
+        assert note.startswith("正在上传还没传完"), note
+    finally:
+        gate.set()
+        for t in tasks:
+            t.wait(5000)
+    assert upload_tasks.busy_quit_note() == ""
+
+
 class _NoConn:
     def close(self):
         pass

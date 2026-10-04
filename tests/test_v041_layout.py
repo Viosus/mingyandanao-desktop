@@ -262,12 +262,16 @@ def test_open_at_page_non_pdf_just_opens(tmp_path, monkeypatch) -> None:
 
 
 def test_orders_double_click_is_wired(win) -> None:
+    """资源页双击订单行 = 进这一单的文件夹。任务单明细表连同它的「双击定位到 PDF 那一页」
+    2026-10-04 D2 删了（那张表 2026-09-08 起就不在布局里）；`open_at_page` 核对页还在用，上面三条锁着。"""
     page = win._pages["orders"]                        # noqa: SLF001
-    assert hasattr(page, "_open_row_at_page")
-    page.want_hidden_tables(True)       # 行缓存跟着那张建着不挂的表走（2026-09-25 起缺省不填）
+    assert not hasattr(page, "_open_row_at_page")
     page.refresh()
-    if page._rows:                                     # noqa: SLF001
-        assert "page_no" in page._rows[0], "行缓存没带 page_no，定位不了页"  # noqa: SLF001
+    if page._order_rows:                               # noqa: SLF001
+        oid = page._order_rows[0].get("id")            # noqa: SLF001
+        page._orders_table.cellDoubleClicked.emit(0, 0)    # noqa: SLF001
+        assert page.folder_key() == oid
+        page.leave_folder()
 
 
 # ---------------------------------------------------------------- 规则 5：核对忽略

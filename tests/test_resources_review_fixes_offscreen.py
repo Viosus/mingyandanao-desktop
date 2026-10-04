@@ -375,10 +375,12 @@ def test_a_read_failing_half_way_into_another_folder_is_said_not_raised(monkeypa
     page.enter_folder(ids["A"])
     assert "JX-A" in page._summary.text()                          # noqa: SLF001
 
-    def boom(self, conn, rows, filters):
+    def boom(conn, oid):
         raise RuntimeError("(2013, 'Lost connection to MySQL server during query')")
 
-    monkeypatch.setattr(type(page), "_panel_data", boom)
+    # 2026-10-04 W13：进文件夹那一趟（后台）取某一单的概况与更改记录走 `_order_panel_data`
+    # （整页刷新的 `_panel_data` 讲某一单时也走它）
+    monkeypatch.setattr(type(page), "_order_panel_data", staticmethod(boom))
     page.enter_folder(ids["B"])
     assert "Lost connection" not in page._summary.text()           # noqa: SLF001
     assert page._summary.text().startswith("列不出")               # noqa: SLF001

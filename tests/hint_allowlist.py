@@ -112,7 +112,7 @@ def _names(names: str, why: str) -> dict[str, str]:
 DATA_LABELS: dict[str, str] = {}
 DATA_LABELS.update(_names(
     "ordersStats ordersHint ordersFilterNote ordersSelectionNote folderMeta summaryTitle summaryText "
-    "logNote sheetsNote filesNote chatCount crumbTitle countBadge",
+    "logNote filesNote crumbTitle countBadge",
     "资源页：统计、筛选条件、文件夹概况与记录（数据），ordersHint 是做完一下的结果"))
 DATA_LABELS.update(_names(
     "homeNote homeCurrentNote homeFilterNote homeCountBadge homeTodoTitle homeTodoDetail homeTodoMore "

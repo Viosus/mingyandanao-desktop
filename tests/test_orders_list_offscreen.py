@@ -69,7 +69,6 @@ def _page(monkeypatch, tmp_path, *, seed=True):
     page = OrdersActivity()
     page._exec_dialogs = False        # noqa: SLF001 - 离屏不能 exec 模态框
     page._confirm_dialogs = False     # noqa: SLF001
-    page.want_hidden_tables(True)     # 这里要看那张建着不挂的任务单表（2026-09-25 起缺省不填）
     page.refresh()
     return page
 
@@ -84,9 +83,9 @@ def test_lists_every_order_even_without_task_sheets(monkeypatch, tmp_path) -> No
     nos = _col_texts(t, _NO_COL)
     assert sorted(nos) == ["JX260801001", "JX260801002", "LS260907001"]
     assert page._orders_note.text() == ""  # noqa: SLF001 - 2026-09-08：没筛选就不念数目
-    # 下半部任务单表仍在、仍列着那 2 张
-    assert page._table.rowCount() == 2  # noqa: SLF001
-    assert "任务单 2 张" in page._sheets_note.text()  # noqa: SLF001
+    # 任务单照旧按检索条件数出来（台账那句「共 2 张任务单」；那张建着不挂的明细表 2026-10-04 删了）
+    assert page._sheets_listed == 2  # noqa: SLF001
+    assert "共 2 张任务单、3 个订单" in page.apply_params({})
 
 
 def test_task_sheet_count_left_the_table_but_still_feeds_the_summary(monkeypatch, tmp_path) -> None:
@@ -136,7 +135,7 @@ def test_click_row_only_selects_it_and_changes_no_filter(monkeypatch, tmp_path) 
         assert page._f_order_no.text() == ""    # noqa: SLF001
         assert page._f_customer.text() == ""    # noqa: SLF001
         assert page.scoped_order_id() is None
-        assert page._table.rowCount() == 2      # noqa: SLF001 - 任务单表没被缩掉
+        assert page._sheets_listed == 2         # noqa: SLF001 - 任务单的范围没被缩掉
         assert page._stats.text() == stats and page._ledger_note.text() == ledger  # noqa: SLF001
         assert "名下" not in page._files_note.text()    # noqa: SLF001 - 范围照检索条件说，不照选中说
     finally:
@@ -198,7 +197,7 @@ def test_filter_by_this_order_is_the_right_click_action(monkeypatch, tmp_path) -
     assert "JX260801002" in said
     assert page._f_order_no.text() == "JX260801002"   # noqa: SLF001
     assert page.scoped_order_id() is not None
-    assert page._table.rowCount() == 0                # noqa: SLF001 - 那一单没有任务单
+    assert page._sheets_listed == 0                   # noqa: SLF001 - 那一单没有任务单
     assert page._orders_table.rowCount() == 3         # noqa: SLF001 - 订单列表仍看得到全部
 
     page._clear_filters()                             # noqa: SLF001
@@ -235,7 +234,7 @@ def test_orders_without_sheets_do_not_claim_empty_library(monkeypatch, tmp_path)
     page._f_customer.setText("别家")  # noqa: SLF001 - 这个客户只有订单、没有任务单
     page.refresh()
     assert page._orders_table.rowCount() == 1  # noqa: SLF001
-    assert page._table.rowCount() == 0  # noqa: SLF001
+    assert page._sheets_listed == 0  # noqa: SLF001
     assert page._hint.text() == ""  # noqa: SLF001 - 刷新不再往底栏写字
 
 

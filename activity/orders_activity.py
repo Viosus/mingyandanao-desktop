@@ -77,12 +77,13 @@
 - AI 带的 {"focus": "import"} 落到本页：**不弹文件框**，只把焦点放到按钮并说清。
 - 文件夹 / 范围视图的数据出自 bll/store/customer_overview.build_overview 一次取齐；
   首页那一网格只要文件夹那一层（`refresh_folders`），不取文件与沟通记录。
-- **建着不挂的两张表（任务单明细、沟通记录）缺省不填**（2026-09-25 切页卡顿那一轮）：
-  它们不在布局里，人看不见，而每次 refresh 都把几百张任务单逐格摆进去是切页那一下最贵的活。
-  `_hidden_tables_wanted`（`want_hidden_tables(True)`，测试用）打开才随 refresh 填；
-  真要用到表里的行（`apply_params` 按关键词定位到某一张任务单）由 `_ensure_hidden_tables()`
-  当场查一次、填一次。台账那句「共 N 张任务单」的数照旧按筛选条件 COUNT 出来（`_sheets_listed`），
-  不因为表没填就说 0。
+- **建着不挂的两张表（任务单明细、沟通记录）删了**（2026-10-04 卡顿与瘦身 D2，用户「全部按建议删」）：
+  它们从 2026-09-08 / 09-07 起就不在任何布局里，连同右键移动 / 删除、双击定位到 PDF 那一页、
+  「导入聊天记录」都没有人够得着；任务单与沟通记录的归属今天走 AI 的「归到合同号」（assign_to_order）。
+  按关键词定位（`apply_params`）原先把全部任务单整行取回、摆进那张看不见的表再找字，现在是
+  `order_filter.locate_task_sheet` 一条 COUNT + 一条 LIMIT 1（`_locate_task_sheet`），回的那句
+  「含「X」的有 N 张，已定位到第一张「…」」不变。台账那句「共 N 张任务单」按筛选条件 COUNT 出来
+  （`_sheets_listed`）。
 - **首页回来不重列，除非过期或库里的东西变了**（同一轮）：`refresh_folders_if_stale` 只在
   从没列过、`_folders_dirty`（连不上库、某页报「阶段变了」——导入、删单、换号都走它）、
   或上一次列出来已经超过 `ui.yaml` 的 `home.stale_after_s` 秒时才重列；首页那颗「刷新」键仍是强制的。
@@ -91,9 +92,17 @@
   `on_enter` 只在 `apply_params` 一定自己重列时不先刷（点名订单编号 / 客户 / 合同号 / 范围视图；
   **按关键词定位照旧先刷**，「列不出不等于没有」）；`_ensure_visible` 只问那一单列不列得出，
   不再整页重列三遍；列表那一层刚列好、检索栏没改过时，`enter_folder` 只取这一单那一行 + 文件 +
-  概况 + 更改记录（`_load_folder_only`），订单列表留着上一回的，回列表时照旧整页重列。
+  概况 + 更改记录，订单列表留着上一回的，回列表时照旧整页重列。
   整页刷新里重复的几条也收掉了（客户名册 UNION 跑两遍、同一份条件把 orders 表查两三遍、
   看不见的沟通记录两条、同一个 WHERE 数两遍任务单）。
+- **进文件夹与首页列文件夹挪到后台**（2026-10-04 卡顿与瘦身 W13）：列表那一层是新的时，双击只换层、清页签、
+  转圈、灰掉文件那一排键，这一单的行 / 文件 / 概况 / 更改记录与收件箱当场零模型核对在**一趟**
+  `upload_tasks.run_task(transfer=False)` 里读（自己一条连接，`_open_folder_async`）；读回来只摆还算数的
+  （后来又进了别的文件夹、已经出来了、整页刷新摆过了都不摆，代号 `_folder_open_gen` / `_folder_data_gen`）。
+  「已打开…，N 份文件」只在文件摆上之后才说（写进提示条），读着的时候 `enter_folder` 回「正在打开…」。
+  首页进门列文件夹（`refresh_folders`）同一个做法：窗口先画出来，`feed_state()["listing"]` 期间首页转圈，
+  晚到的一份不摆（`_list_gen`）。列表那一层不是新的时照旧整页刷新（D9 没拍板，回列表、重进本页都不动）。
+  用例（`upload_tasks.SYNC`）与自检 / 截图当场跑完，回的话与原来一字不差。
 - **AI收件箱「不算缺」**（2026-10-04 用户「是否无关紧要用户也需要判断」，实现计划第 8 步，判法在
   `bll/inbox/policy.py`）：页签右键「不算缺…」弹小窗（`ui/widgets/inbox_excuse_dialog.py`），这一页备数据
   （`_inbox_excuse_context`：开关、客户、能摆的条件、没读到的文件、试跑、规则全文）、把人的选择写下去：
@@ -106,8 +115,9 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any, Optional
 
 from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QKeySequence, QPainter, QShortcut
@@ -142,6 +152,7 @@ from activity.inbox_board import InboxBoard
 from activity.orders_feed import FolderFeed
 from ui.styles.loader import mark_table, refresh_style, set_btn_role, wire_button_cursors
 from ui.widgets.arrow_marks import paint_chevron
+from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.card_grid import ROLE_ITEM, CardGridView, CardListModel, grid_config
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.hint_bar import HintBar
@@ -152,7 +163,6 @@ from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 
 _log = logging.getLogger(__name__)
 
-_COLUMNS = ("任务单号", "质量等级", "客户名称", "项目名称", "业务员", "制单日期", "交货日期", "数量", "面积㎡")
 #: 订单主表（2026-09-07 用户：「订单界面没有罗列出所有的订单」——此前这页只画任务单，
 #: 共库后 340 个从 ERP 镜像来的订单没有任务单，整页看着是空的；改成订单为主、任务单为详情）
 #: A 列单号、B 列单据号（2026-09-07 用户第 8 条）；单据号 = ERP 给的 S 打头号
@@ -168,11 +178,9 @@ _STATUS_ZH = card_text.STATUS_ZH
 _SOURCE_ZH = card_text.SOURCE_ZH
 #: 文件表的列：改版加了最后一列「最后修改」（文件卡片页脚写的就是它）
 _FILE_COLUMNS = ("文件名", "单据类型", "查看方式", "大小", "所属合同号", "登记时间", "最后修改")
-_CHAT_COLUMNS = ("时间", "发送人", "类型", "内容", "附件", "合同号")
 
 _IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png *.jpg *.jpeg *.bmp)"
                   ";;所有文件 (*.*)")
-_CHAT_FILTER = "聊天记录 (*.txt *.csv);;所有文件 (*.*)"
 
 #: 「当前范围的全部文件、概况与更改记录」那个视图的 `_folder_key`（不属于哪一单）
 _SCOPE = "scope"
@@ -199,6 +207,59 @@ _SCROLL_RETRIES = 40
 
 #: 概况与更改记录还一回都没填过（与任何 `_panels_key` 都不相等）
 _UNFILLED = object()
+
+#: 进文件夹、首页列文件夹那两趟后台读的名字（`upload_tasks.run_task` 的 label：退出确认那句话用它，
+#: 底栏不写——这两趟不报进度）
+_FOLDER_LOAD_LABEL = "打开文件夹"
+_LISTING_LABEL = "列订单文件夹"
+#: `UploadTask` 开库失败而异常不是 `DbUnavailable`（SQLite 的 `OperationalError`……）时报的那半句原因
+_NO_DB_PLAIN = "打不开数据库"
+#: 开库时抛的不是 `DbUnavailable`（没有中文原因）时给人看的那半句（英文原文只进日志）
+_OPEN_FAILED = "开库时出了错"
+#: 单机 SQLite 上撞上别的线程正在建表（「database is locked」）时等多久再来一次（毫秒，见 `_start_listing`）
+_LOCKED_RETRY_MS = 500
+
+
+def _db_locked(exc: BaseException) -> bool:
+    """SQLite 的「库被别的连接锁着」（一阵子的事，不是库打不开）。"""
+    return "database is locked" in str(exc).lower()
+
+
+@dataclass
+class _FolderLayer:
+    """文件夹那一层（订单列表）从库里读回来的东西，**纯数据、不含控件**（2026-10-04 W13）。
+
+    首页列文件夹那一趟在后台线程上读出它、回到界面线程再摆（`_apply_layer_meta` + `_apply_listing`）；
+    整页刷新在界面线程上读、当场摆（`_load_folder_layer`）。两条路读的是同一个函数（`_folder_layer_data`）。
+    `bad_filter`：检索栏写错（日期格式……）时的人话，此时 `filters` 以下几格没读。"""
+
+    src: dict
+    grades: list
+    numbered: list
+    index: Optional[dict] = None
+    filters: Any = None
+    bad_filter: str = ""
+    stats_base: str = ""
+    order_rows: list = field(default_factory=list)
+    sheet_counts: dict = field(default_factory=dict)
+
+
+@dataclass
+class _FolderLoad:
+    """进一单的文件夹那一趟后台读回来的东西（2026-10-04 W13）：这一单那一行、文件、概况、更改记录、
+    本会话打开过的文件回传了几份，外加收件箱当场零模型核对的结论。纯数据。
+
+    `gone`：按现在的条件列不出这一单（别处删了、改了客户）；`failed`：读到一半出错时给人看的原因
+    （原文进日志）。两样都不是时其余几格才算数。"""
+
+    row: Optional[dict] = None
+    overview: dict = field(default_factory=dict)
+    synced: list = field(default_factory=list)
+    counts: dict = field(default_factory=dict)
+    logs: list = field(default_factory=list)
+    inbox: Any = None
+    gone: bool = False
+    failed: str = ""
 
 
 def _as_id(value):
@@ -352,6 +413,19 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._drop_target = None
         self._scroll_key = None
         self._scroll_tries = 0
+        #: 进文件夹那一趟后台读（2026-10-04 W13，见 `_open_folder_async`）：每进一次 / 出来一次文件夹 +1，
+        #: 读回来时不是这一次的不摆
+        self._folder_open_gen = 0
+        #: 文件夹的数据被别的路（整页刷新）摆过一次就 +1：后台那份晚到了、比屏幕上的旧，不摆
+        self._folder_data_gen = 0
+        #: 正在后台读的那一单（None = 没在读）；读着的时候文件那一排键灰着、转圈
+        self._folder_loading = None
+        #: 首页列文件夹那一趟（`refresh_folders`）：代号与「正在列」
+        self._list_gen = 0
+        self._list_loading = False
+        #: 后台那一趟已经做成了的事（回传了文件），读回来的东西却作废了、而另一单的文件夹还在读：
+        #: 那句话等它摆上时一起说（2026-10-04 W13 复核，见 `_say_late`）
+        self._carried_said: list = []
         #: 订单文件夹的模型：资源页的网格与首页的网格**共用这一份**（当前单只有一个主人）；
         #: 选中是资源页自己的（2026-09-28 起选中只是样子，首页的网格另有一份）
         self._folder_model = CardListModel(self)
@@ -505,13 +579,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._views.addWidget(self._build_list_page())
         self._views.addWidget(self._build_folder_page())
         layout.addWidget(self._views, stretch=1)
-        # 任务单明细表与沟通记录：建着不挂（右键移动 / 删除、双击定位到 PDF 那一页、
-        # 导入聊天记录、AI 关键词定位这些既有能力与测试靠它们；日后要回来不用重建）
-        self._sheets_box = self._build_sheets_box()
-        self._chat_page = self._build_chat_tab()
-        #: 那两张建着不挂的表要不要随 refresh 填（见文件头）。缺省不填；测试 `want_hidden_tables(True)`
-        self._hidden_tables_wanted = False
-        #: 按筛选条件数出来的任务单张数（表没填时台账那句话靠它，别对着一张空表说 0）
+        #: 按筛选条件数出来的任务单张数（台账那句「共 N 张任务单」靠它）
         self._sheets_listed = 0
         #: 首页回来要不要重列文件夹（见文件头 / `refresh_folders_if_stale`）：
         #: 从没列过 → None；列过就是那一刻的 `time.monotonic()`；`_folders_dirty` 是「库里的东西变了」
@@ -679,6 +747,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._folder_meta.setWordWrap(True)
         self._folder_meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         row.addWidget(self._folder_meta, stretch=1)
+        # 进文件夹时这一单的文件、概况、更改记录在后台读，读着的时候转圈（2026-10-04 W13；不配字，铁律 12）
+        self._folder_spinner = BusySpinner(page, size=16)
+        row.addWidget(self._folder_spinner, 0, Qt.AlignmentFlag.AlignVCenter)
         # 2026-09-20 用户：「两个按键并成『导出订单/合同』，点击就会跳转到格式页并且
         # 自动打开『从这一单的文件里选』功能」。出哪一种单据的选择在格式页
         # （订单 / 加工承揽合同（附明细 / 不附）/ 订货明细 / 对账单两种列位），这里不再分一次。
@@ -909,53 +980,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._inbox.failed.connect(self._on_inbox_failed)
         return panel
 
-    def _build_sheets_box(self) -> QWidget:
-        """任务单明细表：**建着不挂**（2026-09-08 用户：「数据列表太小了，把下面任务单的操作键和
-        操作栏删掉，只需要知道里面有没有任务单」）。
-
-        有没有任务单看「订单概况」页签（当前单那一行「任务单：N 张」、范围那一句
-        「其中 N 个已有任务单」；订单表上原来那列「任务单数」2026-09-25 已去掉）；
-        任务单 PDF 本身在这一单的文件夹里。
-        控件仍建着：右键移动 / 删除、双击定位到 PDF 那一页、AI 关键词定位这些既有能力与测试靠它。
-        """
-        sheets_box = QWidget()
-        scol = QVBoxLayout(sheets_box)
-        scol.setContentsMargins(0, 0, 0, 0)
-        scol.setSpacing(4)
-        bar = QHBoxLayout()
-        self._sheets_note = QLabel("任务单")
-        self._sheets_note.setObjectName("sheetsNote")
-        self._sheets_note.setProperty("class", "infoText")
-        bar.addWidget(self._sheets_note, stretch=1)
-        self._del_sheets_btn = QPushButton("删除选中任务单")
-        set_btn_role(self._del_sheets_btn, "ghost")
-        self._del_sheets_btn.clicked.connect(self.delete_selected_sheets)
-        bar.addWidget(self._del_sheets_btn)
-        scol.addLayout(bar)
-
-        self._table = QTableWidget(0, len(_COLUMNS))
-        self._table.setHorizontalHeaderLabels(_COLUMNS)
-        self._table.verticalHeader().setVisible(False)
-        self._table.setAlternatingRowColors(True)
-        self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._table.horizontalHeader().setStretchLastSection(True)
-        mark_table(self._table)
-        scol.addWidget(self._table, stretch=1)
-
-        # 右键菜单（用户反馈第 7 条）。「移动」在这一页尤其要紧：实测 380 张任务单
-        # 来自 77 个不同客户，而库里只有 1 个订单，365 张需要人工归属。
-        self._rows: list[dict] = []
-        self._menu = install_row_menu(
-            self._table, kind="task_sheet", label="任务单",
-            row_getter=lambda i: self._rows[i] if 0 <= i < len(self._rows) else None,
-            on_delete=self._delete_rows, on_move=self._move_rows,
-            on_result=self._hint_later)
-        self._menu.ask_ai.connect(self.ask_ai)
-        # 双击一行 → 打开这张任务单所属的文件并**定位到它那一页**
-        # （v0.4.1 用户拍板：几个任务单在同一份 PDF 里，点哪个就要精准跳到哪张）
-        self._table.itemDoubleClicked.connect(self._open_row_at_page)
-        return sheets_box
-
     def _build_files_tab(self) -> QWidget:
         page = QWidget()
         col = QVBoxLayout(page)
@@ -1042,57 +1066,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         col.addWidget(self._files_stack, stretch=1)
         return page
 
-    def _build_chat_tab(self) -> QWidget:
-        page = QWidget()
-        col = QVBoxLayout(page)
-        col.setContentsMargins(0, 8, 0, 0)
-        col.setSpacing(8)
-
-        bar = QHBoxLayout()
-        self._chat_search = QLineEdit()
-        bare_placeholder(self._chat_search, "搜索")
-        self._chat_search.setMinimumWidth(160)
-        self._chat_search.textChanged.connect(self._apply_chat_filter)
-        bar.addWidget(self._chat_search)
-        self._chat_count = QLabel("")
-        self._chat_count.setObjectName("chatCount")
-        self._chat_count.setProperty("class", "infoText")
-        self._chat_count.setWordWrap(True)
-        bar.addWidget(self._chat_count, stretch=1)
-        self._chat_import_btn = QPushButton("导入聊天记录")
-        set_btn_role(self._chat_import_btn, "primary")
-        self._chat_import_btn.clicked.connect(self._import_chat)
-        bar.addWidget(self._chat_import_btn)
-        bind = QPushButton("归到合同号")
-        set_btn_role(bind, "ghost")
-        bind.clicked.connect(self.bind_selected_chat_to_order)
-        bar.addWidget(bind)
-        delete = QPushButton("删除选中")
-        set_btn_role(delete, "ghost")
-        delete.clicked.connect(self.delete_selected_chat)
-        bar.addWidget(delete)
-        col.addLayout(bar)
-
-        self._chat_table = QTableWidget(0, len(_CHAT_COLUMNS))
-        self._chat_table.setHorizontalHeaderLabels(_CHAT_COLUMNS)
-        self._chat_table.verticalHeader().setVisible(False)
-        self._chat_table.setAlternatingRowColors(True)
-        self._chat_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._chat_table.setWordWrap(True)
-        self._chat_table.horizontalHeader().setStretchLastSection(True)
-        mark_table(self._chat_table)
-        self._chat_rows: list[dict] = []
-        self._chat_menu = install_row_menu(
-            self._chat_table, kind="chat_message", label="沟通记录",
-            row_getter=lambda i: self._chat_rows[i] if 0 <= i < len(self._chat_rows) else None,
-            on_delete=lambda rows: self._delete_chat([r["id"] for r in rows]),
-            on_result=self._hint_later, extra=self._chat_menu_extra)
-        self._chat_menu.ask_ai.connect(self.ask_ai)
-        self._chat_table.itemDoubleClicked.connect(
-            lambda item: self._open_chat_attachment(item.row()))
-        col.addWidget(self._chat_table, stretch=1)
-        return page
-
     # ================================================================ 刷新
 
     def on_enter(self, params: dict | None = None) -> str:
@@ -1141,36 +1114,75 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         返回 `(filters, order_rows, sheet_counts, numbered)`；日期写错这类人为错误抛 ValueError。
         `sheet_counts` 只喂「订单概况」范围视图那一句「其中 N 个已有任务单」（`_fill_summary`），
         不进表格的格子与卡片（2026-09-25 去掉了「任务单数」那一列）。
+
+        读与摆分开（2026-10-04 W13）：读在 `_folder_layer_data`（不碰控件，首页那一趟在后台线程上调同一个），
+        摆在 `_apply_layer_meta`。写错的检索栏照旧在摆完等级与名册之后才抛（同原先的顺序）。
+        """
+        layer = self._folder_layer_data(conn, self._current_filters(), self._folder_key)
+        self._apply_layer_meta(layer)
+        if layer.bad_filter:
+            raise ValueError(layer.bad_filter)
+        return layer.filters, layer.order_rows, layer.sheet_counts, layer.numbered
+
+    def _folder_layer_data(self, conn, src: dict, folder_key) -> _FolderLayer:
+        """文件夹那一层要的数据：等级选项、补号、名册、解析检索栏、列订单、数任务单。
+
+        **不碰控件、不读页面上会变的东西**——`src`（检索栏原文）与 `folder_key`（在哪一层）由调用方在界面线程上
+        取好交进来，首页那一趟在后台线程上调它（2026-10-04 W13）。检索栏写错不抛，写进 `bad_filter`。
         """
         from bll.store import customer_overview, order_filter, order_ops, stores
 
-        self._fill_grade_choices(conn)
+        grades = self._grade_choices(conn)
         # 没有合同号的单当场补上临时号（2026-09-11 用户第 1 条）。插件（erp-assistant）
         # 与老数据是直接写库的，走不到 stores.upsert_order 那个钩子，只能在这里兜。
         # 补完这条查询就再也捞不到行；补了几单要如实说，别让号自己冒出来。
         numbered = order_ops.assign_missing_order_nos(conn)
-        src = self._current_filters()
+        src = dict(src)
+        layer = _FolderLayer(src=src, grades=grades, numbered=list(numbered or []))
         blank = not any(str(v or "").strip() for v in src.values())
         if not blank:
-            # 名册要先于「单号框锁没锁定一单」那一判（`_list_filter` → `current_order_id` 查的就是它）
-            self._fill_indexes(conn)
-        filters = order_filter.resolve_filters(conn, **src)
-        self._filters = filters
-        self._filters_src = src
-        self._stats_base = stores.order_stats_text(conn)
-        order_rows = customer_overview.list_orders(conn, self._list_filter(filters))
+            # 名册要先于「单号框锁没锁定一单」那一判（`_list_filter_for` 认的就是它）
+            layer.index = self._index_data(conn)
+        try:
+            filters = order_filter.resolve_filters(conn, **src)
+        except ValueError as exc:
+            layer.bad_filter = str(exc)
+            return layer
+        layer.filters = filters
+        layer.stats_base = stores.order_stats_text(conn)
+        if isinstance(folder_key, int):
+            current = folder_key
+        else:
+            current = self._lookup_order_no(
+                (layer.index or {}).get("order_index") or {}, src.get("order_no") or "")
+        layer.order_rows = customer_overview.list_orders(conn, self._list_filter_for(filters, current))
         if blank:
             # 检索栏全空：列出来的就是全部订单，名册直接从这一份里取，不再查一遍 orders 表
             # （2026-10-04 卡顿与瘦身）；有条件时列表是筛过的，名册仍要全部订单，照原样另查
-            self._fill_indexes(conn, order_rows)
-        sheet_counts = order_filter.task_sheet_counts(conn)
-        return filters, order_rows, sheet_counts, numbered
+            layer.index = self._index_data(conn, layer.order_rows)
+        layer.sheet_counts = dict(order_filter.task_sheet_counts(conn) or {})
+        return layer
+
+    def _apply_layer_meta(self, layer: _FolderLayer) -> None:
+        """把读回来的等级选项、名册摆上；检索栏没写错时再记下这一回的条件与页眉统计。界面线程上调。"""
+        self._apply_grade_choices(layer.grades)
+        if layer.index is not None:
+            self._apply_indexes(layer.index)
+        if layer.bad_filter:
+            return
+        self._filters = layer.filters
+        self._filters_src = layer.src
+        self._stats_base = layer.stats_base
 
     def _list_filter(self, filters):
         """订单列表用的条件（2026-09-07）：单号框**精确**锁定了当前单时，列表不按单号缩成一行
         （否则一点某行就只剩它自己，看不到全部订单），只按客户等其他条件筛；半截单号则照常按包含匹配筛。
-        整页刷新与 `_ensure_visible` 的单条查询共用这一份判据。"""
-        if filters.order_ids is not None and self.current_order_id() is not None:
+        整页刷新与 `_ensure_visible` 的单条查询共用这一份判据（`_list_filter_for`，后台那一趟也用它）。"""
+        return self._list_filter_for(filters, self.current_order_id())
+
+    @staticmethod
+    def _list_filter_for(filters, current):
+        if filters.order_ids is not None and current is not None:
             return replace(filters, order_ids=None)
         return filters
 
@@ -1237,12 +1249,20 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._log_note.setText(said)
 
     def refresh(self) -> None:
+        # 整页刷新摆的比还在后台读的那两趟新（2026-10-04 W13）：首页那一趟列的文件夹、进文件夹那一趟读的
+        # 文件与概况，晚到了一律不摆（收件箱那半照摆，见 `_on_folder_loaded`）；文件那一排键这一遍摆完就算数
+        self._supersede_background_loads()
         try:
             from bll.store import customer_overview, db, order_filter
 
             conn = db.connect()
         except OSError as exc:
             self._db_down(str(exc))
+            return
+        except Exception:  # noqa: BLE001 - 开库时 SQLite 抛的不是 OSError（别的线程正建表时的「database is locked」，
+            # W13 后台读多了之后撞得上）：原文进日志、说列不出，别让它从槽里冒出去（点了没反应）
+            _log.exception("资源页开库出错")
+            self._db_down(_OPEN_FAILED)
             return
         self._db_why = ""
         overview: dict = {}
@@ -1260,21 +1280,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # 列文件用的条件与列订单的是同一份（列表层、范围视图，单号框没精确锁定）：订单行直接交过去，
             # 不再按同一份条件把 orders 表查第二遍（2026-10-04 卡顿与瘦身）
             same_rows = file_filter is filters and self._list_filter(filters) is filters
+            # 沟通记录不取：这一页不摆它（2026-10-04 D2 起连那张建着不挂的表也删了）
             overview = customer_overview.build_overview(
-                conn, filters=file_filter, include_chat=self._hidden_tables_wanted,
+                conn, filters=file_filter, include_chat=False,
                 orders=order_rows if same_rows else None)
-            if self._hidden_tables_wanted:
-                # id 必须带出来（2026-08-29）：右键菜单要靠主键回查所属文件、批量移动也要靠它
-                rows = order_filter.filter_task_sheets(conn, **filters.sheet_kwargs())
-                total = order_filter.task_sheet_total(conn)
+            # 台账那句「共 N 张任务单」的数（见文件头）。列文件的条件就是检索栏那一份时，
+            # 总览里那个数就是按同一个 WHERE 数出来的，不再数第二遍
+            if file_filter is filters:
+                self._sheets_listed = int(overview["stats"]["sheet_count"])
             else:
-                # 表不填，只数一个数（台账那句「共 N 张任务单」要如实，见文件头）。列文件的条件就是
-                # 检索栏那一份时，总览里那个数就是按同一个 WHERE 数出来的，不再数第二遍
-                rows, total = None, 0
-                if file_filter is filters:
-                    self._sheets_listed = int(overview["stats"]["sheet_count"])
-                else:
-                    self._sheets_listed = order_filter.task_sheet_count(conn, **filters.sheet_kwargs())
+                self._sheets_listed = order_filter.task_sheet_count(conn, **filters.sheet_kwargs())
             # 本会话打开过的文件：本地改过就回传云端（用户第 3 条）；失败只提示不拦
             synced = self._resync_opened(conn)
             summary_counts, log_rows = self._panel_data(conn, order_rows, filters)
@@ -1300,10 +1315,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._fill_orders(order_rows, filters)
         self._folders_listed()
         self._inbox_scan(order_rows)
-        if rows is not None:
-            self._fill_ledger(rows, total, filters)
-        else:
-            self._after_ledger()
+        self._after_ledger()
         self._fill_summary(overview, order_rows, sheet_counts, summary_counts)
         self._fill_log(log_rows)
         said = list(synced)
@@ -1314,8 +1326,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if said:
             self._hint.setText("；".join(said))
         self._fill_files(overview)
-        if self._hidden_tables_wanted:
-            self._fill_chat(overview)
         self._update_stats_text()
         self._sync_order_buttons()
         self._sync_crumbs()
@@ -1337,57 +1347,273 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 and not self._folders_dirty
                 and getattr(self, "_filters_src", None) == self._current_filters()
                 and not self._db_why and not self._filter_error
-                and not self._hidden_tables_wanted
                 and self._row_listed(self._order_rows, oid))
 
-    def _load_folder_only(self) -> None:
-        """只列开着的那个文件夹：这一单那一行（按检索栏现在的条件，顺带看它还在不在）、文件、
-        概况、更改记录，外加本会话打开过的文件回传。连不上库 / 读坏了同整页刷新：说原因，
-        屏幕上不是这一层的东西清掉（`_db_down`）。这一单按现在的条件列不出来了（别处删了、改了客户）
-        就交给整页刷新——退回列表并说一声的那一套只写在一处。"""
-        oid = self._folder_key
-        try:
-            from bll.store import customer_overview, db
+    # ---- 进文件夹那一趟挪到后台（2026-10-04 卡顿与瘦身 W13） ----
+    #
+    # 只列文件夹那一层之后，双击一张卡片在界面线程上还剩两次连库、十几条往返（这一单那一行、文件、概况、
+    # 更改记录一次，收件箱当场核对一次）：40～60 毫秒一个来回的共库上照样僵一秒多。现在双击那一下只换层、
+    # 清页签、转圈、把文件那一排键灰掉，读库挪进**一趟** `upload_tasks.run_task`（自己一条连接，收件箱
+    # 当场零模型核对也在这一趟里：结论随文件一起回来，不排进 InboxWorker 的队）。读回来在界面线程上摆，
+    # **只摆还算数的**：后来又进了别的文件夹 / 已经出来了（`_folder_open_gen`、`_folder_key`）就什么都不做；
+    # 整页刷新在这期间已经摆过这一单（`_folder_data_gen`）就只摆收件箱那一半。
+    # 「已打开合同号「X」的文件夹，N 份文件」**只在这一单的文件摆上之后才说**（写进提示条）；后台读着的时候
+    # `enter_folder` 回的是「正在打开…」。用例（`upload_tasks.SYNC`）与自检 / 截图当场跑完，回的仍是原来那句。
 
-            conn = db.connect()
-        except OSError as exc:
-            self._db_down(str(exc))
-            return
-        self._db_why = ""
-        row = None
+    def _open_folder_async(self, oid: int, note: str) -> str:
+        """列表那一层是新的时进 `oid` 的文件夹：当场换层、清页签、转圈，读库交给后台（见上）。
+        返回给调用方的那句话：当场读完了（用例 / 自检）就是「已打开…，N 份文件」，否则是「正在打开…」。"""
+        no = self._order_contract.get(oid, "")
+        opening = f"正在打开合同号「{no}」的文件夹" if no else "正在打开这一单的文件夹（还没有合同号）"
+        if self._folder_loading == oid:
+            # 同一个文件夹正在读（连着双击了两下）：不另起一趟，等那一趟回来
+            return f"{note}；{opening}" if note else opening
+        self._folder_open_gen += 1
+        self._folder_data_gen += 1
+        open_gen, data_gen = self._folder_open_gen, self._folder_data_gen
+        filters = self._filters
+        opened = dict(self._opened_file_ids)
+        # 屏幕上已经是这一单的文件（同一个文件夹再进一次）就原样留着、键也不灰（列不出不等于没有）；
+        # 不是这一单的一律先清掉——别处的文件不许摆在这一单名下
+        fresh = not (self._files_scope == oid and not self._files_why)
+        if fresh:
+            self._clear_folder_panels()
+        self._begin_folder_loading(oid, disable=fresh)
+        self._hint.setText(note)
+        self._sync_crumbs()
+        self.back_state_changed.emit()
+        self._folder_tabs.setTabVisible(_FOLDER_TABS.index("inbox"), True)
+        if self._inbox.result(oid) is not None:
+            self._show_inbox()
+        else:
+            self._inbox_panel.show_empty("")      # 上一单的结论不许留在这一单的页签上
+
+        def job(conn, _report):
+            return self._folder_load_data(conn, oid, filters, opened), "", True
+
+        box: list = []
+
+        def on_done(payload, said, _ok):
+            box.append(self._on_folder_loaded(oid, open_gen, data_gen, note, payload, said))
+
+        self._run_page_task(job, label=_FOLDER_LOAD_LABEL, on_done=on_done)
+        if box:
+            return box[0]
+        return f"{note}；{opening}" if note else opening
+
+    def _run_page_task(self, job, *, label: str, on_done) -> None:
+        """跑一趟后台读（`upload_tasks.run_task`，不搬字节）。关窗时壳层 `closeEvent` 等它停（`_LIVE`）。
+
+        自检 / 截图当场跑完（判据同阶段角标 `stage_refresh.run_inline`：自检逐页切完就退出，不许留一条还在跑的
+        线程被析构）；用例的 `upload_tasks.SYNC` 本来就当场跑。起不了线程也照样交代一次（`on_done` 收原因）。"""
+        from activity import stage_refresh, upload_tasks
+
+        inline = stage_refresh.run_inline() and not upload_tasks.SYNC
+        if inline:
+            upload_tasks.SYNC = True
         try:
-            rows = customer_overview.list_orders(conn, replace(self._filters, order_ids=(oid,)))
-            if rows:
-                row = rows[0]
-                overview = customer_overview.build_overview(
-                    conn, filters=self._file_filter(None, [row]), include_chat=False, orders=[row])
-                synced = self._resync_opened(conn)
-                summary_counts, log_rows = self._panel_data(conn, [row], None)
+            # 只读、一两秒：关窗时不为它先问一句（照样等它停）——2026-10-04 第四波复核
+            upload_tasks.run_task(self, job, label=label, on_done=on_done, transfer=False, ask_on_quit=False)
+        except Exception:  # noqa: BLE001 - 起不了线程：原文进日志，交代一次（同 sync_files_to_cloud）
+            _log.exception("资源页起不了后台读：%s", label)
+            on_done([], f"{label}时出错了。", False)
+        finally:
+            if inline:
+                upload_tasks.SYNC = False
+
+    @staticmethod
+    def _task_failure(said: str, label: str) -> str:
+        """`UploadTask.failed` 那句换成给人看的原因：连不上库是 `DbUnavailable` 的中文原因（原样，诚实闸门），
+        读到一半出错（原文已进日志）是 `_READ_FAILED`。"""
+        head = f"{label}没做成："
+        said = str(said or "")
+        if said.startswith(head):
+            why = said[len(head):]
+            # 没有中文原因的那种（SQLite 的 OperationalError……）：「打不开数据库：打不开数据库」读不通
+            return _OPEN_FAILED if why in ("", _NO_DB_PLAIN) else why
+        return _READ_FAILED
+
+    def _folder_load_data(self, conn, oid: int, filters, opened: dict) -> _FolderLoad:
+        """进一单的文件夹那一趟要读的：这一单那一行（按检索栏的条件，顺带看它还在不在）、文件、概况、更改记录、
+        本会话打开过的文件回传，最后收件箱当场零模型核对一遍。**不碰控件**（后台线程上调），
+        条件与打开过的文件都是调用方在界面线程上取好的拷贝。读到一半出错写进 `failed`（原文进日志）。"""
+        from bll.store import customer_overview
+        from bll.store.order_filter import LedgerFilter
+
+        load = _FolderLoad()
+        try:
+            base = filters if filters is not None else LedgerFilter()
+            rows = customer_overview.list_orders(conn, replace(base, order_ids=(oid,)))
+            if not rows:
+                load.gone = True
+                return load
+            row = dict(rows[0])
+            load.row = row
+            load.overview = customer_overview.build_overview(
+                conn, filters=self._folder_files_filter(oid, row), include_chat=False, orders=[row])
+            load.synced = self._resync_files(conn, opened)
+            load.counts, load.logs = self._order_panel_data(conn, oid)
         except Exception:  # noqa: BLE001 - 读到一半断了（驱动的英文报错）：原文进日志，界面说人话
             _log.exception("资源页列文件夹那一单时读库出错")
-            self._db_down(_READ_FAILED)
-            return
-        finally:
-            conn.close()
-        if row is None:
-            self.refresh()
-            return
+            load.failed = _READ_FAILED
+            return load
+        load.inbox = self._inbox_evaluate_in(conn, oid)
+        return load
+
+    def _on_folder_loaded(self, oid: int, open_gen: int, data_gen: int, note: str,
+                          payload, said: str) -> str:
+        """后台读回来了（界面线程）：还算数才摆（见上）。返回「已打开…」那句话（不算数时是空串）。"""
+        from activity.file_fetch import quitting
+
+        if quitting():
+            return ""                         # 程序正在退出：不摆、不连库、不起收件箱那一轮
+        load = payload if isinstance(payload, _FolderLoad) else None
+        synced = list(load.synced) if load is not None else []
+        if open_gen != self._folder_open_gen or self._folder_key != oid:
+            # 后来又进了别的文件夹 / 已经出来了：这一趟的东西作废——但回传是真传了，那句话照说
+            self._say_late(synced)
+            return ""
+        sentence = ""
+        if data_gen != self._folder_data_gen:
+            self._say_late(synced)            # 整页刷新摆过了：数据作废，回传那句照说
+        else:
+            self._end_folder_loading()
+            if load is None:
+                self._db_down(self._task_failure(said, _FOLDER_LOAD_LABEL))
+            elif load.failed:
+                self._db_down(load.failed)
+            elif load.gone:
+                # 按现在的条件列不出这一单了（别处删了、改了客户）：交给整页刷新——退回列表并说一声的那一套只写在一处
+                self.refresh()
+                if self._folder_key != oid:
+                    return self._hint.text() or "没能打开这一单的文件夹。"
+            else:
+                self._apply_folder_load(oid, load)
+            sentence = self._folder_opened_sentence(oid, note)
+            # 回传了几份（这一趟的，加上前一趟作废了还没说的）接在后面——原先 `_apply_folder_load` 写上去
+            # 紧跟着就被这一句盖掉，传了却一个字不说（2026-10-04 W13 复核）
+            carried, self._carried_said = self._carried_said, []
+            self._hint.setText("；".join([sentence] + carried + synced) + "。")
+        # 收件箱：当场零模型核对的那一份摆上，再交给调度补读文件（同 `_inbox_enter`）。整页刷新已经摆过文件
+        # 的那种（数据那一半作废）也照摆这一半——那一遍刷新不算收件箱
+        self._inbox_enter_with(oid, load.inbox if load is not None else None)
+        return sentence
+
+    def _apply_folder_load(self, oid: int, load: _FolderLoad) -> None:
+        """把读回来的这一单摆上（界面线程）。"""
+        self._db_why = ""
+        row = load.row or {}
         # 这一行换成刚取的（别处改了号 / 项目名，页眉、面包屑、「已打开合同号 X」要说新的）
         self._order_rows = [dict(row) if _as_id(o.get("id")) == oid else o for o in self._order_rows]
         self._order_contract[oid] = str(row.get("contract_no") or "")
         self._order_customer[oid] = str(row.get("customer") or "")
-        self._overview = overview
+        self._overview = load.overview
         self._after_ledger()
-        self._fill_summary(overview, self._order_rows, self._sheet_counts, summary_counts)
-        self._fill_log(log_rows)
-        if synced:
-            self._hint.setText("；".join(synced))
-        self._fill_files(overview)
+        self._fill_summary(load.overview, self._order_rows, self._sheet_counts, load.counts)
+        self._fill_log(load.logs)
+        if load.synced:
+            self._hint.setText("；".join(load.synced))
+        self._fill_files(load.overview)
         self._update_stats_text()
         self._sync_order_buttons()
         self._sync_crumbs()
         self._apply_filter_collapse()
         self._emit_changed()
+
+    def _folder_opened_sentence(self, oid: int, note: str) -> str:
+        """「已打开合同号「X」的文件夹，N 份文件」——只在这一单的文件真摆上了才这么说；列不出就说列不出。"""
+        no = self._order_contract.get(oid, "")
+        if self._db_why:
+            said = f"打开了这一单的文件夹，但列不出文件：打不开数据库——{self._db_why}"
+        elif self._files_why or self._files_scope != self._folder_key:
+            # 屏幕上的文件不是这一单的（这一回没列成）：不许报「N 份文件」（P6 复核）
+            said = f"打开了这一单的文件夹，但{self._files_why or '列不出文件'}"
+        elif no:
+            said = f"已打开合同号「{no}」的文件夹，{len(self._files)} 份文件"
+        else:
+            said = f"已打开这一单的文件夹（还没有合同号），{len(self._files)} 份文件"
+        if note:
+            said = f"{note}；{said}"
+        if self._filter_error and not self._db_why:
+            # 文件夹照样列出来了，资源列表却还是上一回的：说一声，别让人以为列表也是新的
+            said = f"{said}（资源列表没重列：检索栏里{self._filter_error.rstrip('。')}）"
+        return said
+
+    def _say_late(self, notes) -> None:
+        """后台那一趟已经做成了的事（回传了文件），读回来的数据却不摆了：那句话照样说，别做了不吱声。
+        另一单的文件夹还在读时先攒着（马上会被「已打开…」那句盖掉），等它摆上时一起说；否则接在提示条后面。"""
+        notes = [s for s in notes if s]
+        if self._folder_loading is not None:
+            self._carried_said.extend(notes)
+            return
+        notes = self._carried_said + notes
+        self._carried_said = []
+        if notes:
+            self._append_hint("；".join(notes))
+
+    def _append_hint(self, text: str) -> None:
+        """往提示条现有那句话后面接一句（不盖掉前面说过的）。"""
+        cur = self._hint.text().rstrip("。")
+        self._hint.setText("；".join(s for s in (cur, text) if s) + "。")
+
+    def _say_numbered_late(self, numbered) -> None:
+        """补号已经落库、而补号那一趟列出来的东西不摆了（被整页刷新 / 又一遍列顶掉，2026-10-04 W13 复核）：
+        顶掉它的那一遍再补号时已经没有可补的，不在这儿说就没人说了——补号要如实报，号不许自己悄悄冒出来
+        （2026-09-11）。攒进 `_pending_notice`（首页取）、接在提示条后面、通知首页。"""
+        notice = self._numbered_notice(numbered)
+        if not notice:
+            return
+        self._add_notice(notice)
+        self._append_hint(notice)
+        self._emit_changed()
+
+    def _add_notice(self, notice: str) -> None:
+        """攒一句给首页说的话：接在已经攒着的后面，不盖掉（首页还没取走的那句也是实话）。"""
+        if notice and notice not in self._pending_notice:
+            self._pending_notice = "；".join(s for s in (self._pending_notice, notice) if s)
+
+    def _clear_folder_panels(self) -> None:
+        """进另一单的文件夹、读回来之前：文件、概况、更改记录三个页签先清空（不写字，转圈在那一行上）。"""
+        self._files = []
+        self._files_table.setRowCount(0)
+        self._file_grid.set_items([])
+        self._file_grid.set_empty_text("")
+        self._files_note.setText("")
+        self._files_scope = _UNFILLED       # 屏幕上的文件不属于任何一层（`_files_unavailable` 据此写原因）
+        self._files_why = ""
+        self._panels_subject = _UNFILLED
+        self._summary_title.setText("")
+        self._summary.setText("")
+        self._log_rows = []
+        self._log_table.setRowCount(0)
+        self._log_note.setText("")
+
+    def _begin_folder_loading(self, oid: int, *, disable: bool) -> None:
+        self._folder_loading = oid
+        self._folder_spinner.start()
+        if disable:
+            for b in self._files_buttons:
+                b.setEnabled(False)
+
+    def _end_folder_loading(self) -> None:
+        self._folder_loading = None
+        self._folder_spinner.stop()
+        syncing = bool(getattr(self, "_sync_running", False))
+        for b in self._files_buttons:
+            # 「同步到云端」那一趟还在传时那颗照旧灰着（它自己传完才放开）
+            b.setEnabled(not (syncing and b is getattr(self, "_sync_btn", None)))
+
+    def folder_loading(self) -> bool:
+        """这一单的文件夹还在后台读（测试与自检用）。"""
+        return self._folder_loading is not None
+
+    def _supersede_background_loads(self) -> None:
+        """整页刷新要摆的比后台那两趟新：首页列文件夹那一趟、进文件夹那一趟读回来的数据都不再摆。"""
+        self._list_gen += 1
+        self._list_loading = False
+        self._folder_data_gen += 1
+        if self._folder_loading is not None:
+            self._end_folder_loading()
 
     def _folder_only_data(self, conn):
         """检索栏写错时只列开着的那一单的文件夹：`(overview, 概况计数, 更改记录)`。不在某一单的文件夹里
@@ -1401,8 +1627,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         try:
             overview = customer_overview.build_overview(
-                conn, filters=self._file_filter(None, self._order_rows),
-                include_chat=self._hidden_tables_wanted)
+                conn, filters=self._file_filter(None, self._order_rows), include_chat=False)
             counts, logs = self._panel_data(conn, self._order_rows, None)
         except Exception:  # noqa: BLE001 - 读到一半断了：原文进日志，界面说人话
             _log.exception("资源页（检索栏写错时）列文件夹那一单读库出错")
@@ -1423,8 +1648,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._fill_summary(overview, self._order_rows, self._sheet_counts, counts)
             self._fill_log(logs)
             self._fill_files(overview)
-            if self._hidden_tables_wanted:
-                self._fill_chat(overview)
         elif folder_data == _READ_FAILED:
             self._db_down(_READ_FAILED)
         else:
@@ -1434,6 +1657,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._update_stats_text()
         self._sync_order_buttons()
         self._sync_crumbs()
+        # 通知首页（2026-10-04 W13 复核）：这一遍刷新顶掉了首页那一趟列（`_list_loading` 已清），
+        # 不通知的话首页那个圈一直转、那句话也一直没人取
+        self._emit_changed()
 
     def refresh_folders(self) -> None:
         """只列文件夹那一层（首页用）：补号 → 名册 → 解析检索栏 → 列订单 → 数任务单 → 摆卡片。
@@ -1441,43 +1667,114 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         不取文件、沟通记录、任务单明细，不做回传——首页只要卡片。连不上库、日期写错，
         处理同整页刷新：说原因，不动已列出来的东西。攒着的那句话只留**这一次**列出来的
         （首页列完就取走说出来，上一回资源页自己说过的不再说一遍）。
+
+        2026-10-04 W13（开机那一下窗口先画出来）：读库在后台（`_run_page_task`，自己一条连接），读回来在界面线程上
+        摆（`_apply_listing`）。列着的时候 `feed_state()["listing"]` 为真（首页据此转圈、不下「没有」的结论）；
+        后来又列了一遍、或整页刷新摆过了，这一份晚到的不摆（`_list_gen`）。用例与自检当场列完。
         """
         self._pending_notice = ""
-        try:
-            from bll.store import db
+        self._start_listing(retried=False)
 
-            conn = db.connect()
-        except OSError as exc:
-            self._db_down(str(exc))
+    def _start_listing(self, *, retried: bool) -> None:
+        """`refresh_folders` 的本体。`retried`：这已经是「库被别的线程锁着」之后再来的那一次（只再来一次）。
+
+        为什么要再来一次（2026-10-04 W13 实测）：单机 SQLite 上换了新版本头一回开库，库还没盖这一版的章，
+        几条线程同时开库会一起去建表，撞上的那条报「database is locked」（4 条线程同时开 30 轮里 18 轮有人撞上）。
+        开机那一下首页这一趟与阶段角标那一趟正是同时开库的两条线程——原先首页这一趟在界面线程上、先跑完，
+        撞不上。撞上的是一阵子的事，不是库打不开：读的时候撞上就在线程里等半秒再读一次，开库就撞上
+        （`UploadTask` 报的是没有原因的「打不开数据库」）就过一会儿再列一次；再撞上才照实说列不出。"""
+        self._list_gen += 1
+        gen = self._list_gen
+        src = self._current_filters()
+        folder_key = self._folder_key
+        self._list_loading = True
+
+        def job(conn, _report):
+            import time
+
+            for attempt in (0, 1):
+                try:
+                    return self._folder_layer_data(conn, src, folder_key), "", True
+                except Exception as exc:  # noqa: BLE001 - 同 refresh：读到一半断了，原文进日志（首页据此不写数）
+                    if attempt == 0 and _db_locked(exc):
+                        try:
+                            conn.rollback()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        time.sleep(_LOCKED_RETRY_MS / 1000.0)
+                        continue
+                    _log.exception("首页列订单文件夹时读库出错")
+                    return None, _READ_FAILED, False
+            return None, _READ_FAILED, False
+
+        def on_done(payload, said, _ok):
+            from activity.file_fetch import quitting
+
+            if quitting():
+                if gen == self._list_gen:
+                    self._list_loading = False
+                return                    # 程序正在退出：不摆、不起收件箱那一轮
+            if gen != self._list_gen:
+                # 后来又列了一遍 / 整页刷新摆过了：这一份旧了，不摆。但这一趟补的号已经落库，那句话照说
+                if isinstance(payload, _FolderLayer):
+                    self._say_numbered_late(payload.numbered)
+                return
+            if (not retried and not isinstance(payload, _FolderLayer)
+                    and self._task_failure(said, _LISTING_LABEL) == _OPEN_FAILED):
+                # 开库就撞上了（见上）：过一会儿再列一次，这期间照旧算「正在列」
+                QTimer.singleShot(_LOCKED_RETRY_MS, lambda: self._retry_listing(gen))
+                return
+            self._list_loading = False
+            self._apply_listing(payload, said)
+
+        self._run_page_task(job, label=_LISTING_LABEL, on_done=on_done)
+
+    def _retry_listing(self, gen: int) -> None:
+        from activity.file_fetch import quitting
+
+        if gen != self._list_gen:
+            return                        # 这期间又列了一遍 / 整页刷新摆过了
+        if quitting():
+            self._list_loading = False
             return
+        self._start_listing(retried=True)
+
+    def _apply_listing(self, payload, said: str) -> None:
+        """首页列文件夹那一趟读回来了（界面线程）。连不上库、日期写错：说原因，不动已列出来的东西。"""
+        if not isinstance(payload, _FolderLayer):
+            # 连不上库是 `DbUnavailable` 的中文原因（原样）；读到一半断了是 `_READ_FAILED`
+            self._db_down(self._task_failure(said, _LISTING_LABEL))
+            return
+        layer = payload
         self._db_why = ""
-        try:
-            filters, order_rows, sheet_counts, numbered = self._load_folder_layer(conn)
-        except ValueError as exc:
-            self._hint.setText(str(exc))
-            self._pending_notice = str(exc)
-            self._filter_error = str(exc)
+        self._apply_layer_meta(layer)
+        if layer.bad_filter:
+            # 补号在解析检索栏之前就落了库：检索栏写错也照说（2026-10-04 W13 复核）
+            bad = "；".join(s for s in (layer.bad_filter, self._numbered_notice(layer.numbered)) if s)
+            self._hint.setText(bad)
+            self._pending_notice = bad
+            self._filter_error = layer.bad_filter
             self._folders_dirty = True   # 没列成；人改好检索栏之前每次进首页都该再说一遍
             self._emit_changed()
             return
-        except Exception:  # noqa: BLE001 - 同 refresh：读到一半断了，记下原因（首页据此不写数）
-            _log.exception("首页列订单文件夹时读库出错")
-            self._db_down(_READ_FAILED)
-            return
-        finally:
-            conn.close()
         self._filter_error = ""
+        filters, order_rows = layer.filters, layer.order_rows
         if isinstance(self._folder_key, int) and not self._row_listed(order_rows, self._folder_key):
-            # 本页正开着的那一单被筛掉了：走整页刷新，退出文件夹那一套（连同那句话）只写一处
+            # 本页正开着的那一单被筛掉了：走整页刷新，退出文件夹那一套（连同那句话）只写一处。
+            # 这一趟补的号刷新那一遍已经补不到了：那句话在这儿说（2026-10-04 W13 复核）
             self.refresh()
+            self._say_numbered_late(layer.numbered)
             return
-        self._sheet_counts = dict(sheet_counts or {})
+        self._sheet_counts = dict(layer.sheet_counts or {})
+        # 补号那句话先攒上：摆卡片时就会通知首页（`changed`），首页在那一下取走它。
+        # 接在已经攒着的后面——前一趟被顶掉的那份补号的话可能还没被首页取走
+        notice = self._numbered_notice(layer.numbered)
+        if notice:
+            self._add_notice(notice)
         self._fill_orders(order_rows, filters)
         self._folders_listed()
         self._inbox_scan(order_rows)
-        notice = self._numbered_notice(numbered)
         if notice:
-            self._pending_notice = notice
             self._hint.setText(notice)
         self._set_note(self._ledger_note, self._selection_text())
         self._update_stats_text()
@@ -1516,61 +1813,27 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return (time.monotonic() - self._folders_listed_at) >= home_int("stale_after_s")
 
     def refresh_folders_if_stale(self) -> bool:
-        """首页进门那一下用：该重列才重列（`refresh_folders`）。返回这一次列没列。"""
-        if not self.folders_stale():
+        """首页进门那一下用：该重列才重列（`refresh_folders`）。返回这一次列没列。
+        上一趟还在后台列着就不另起一趟（等它回来）。"""
+        if self._list_loading or not self.folders_stale():
             return False
         self.refresh_folders()
         return True
-
-    # ---- 建着不挂的两张表（2026-09-25，见文件头） ----
-
-    def want_hidden_tables(self, on: bool) -> None:
-        """要不要随 refresh 填任务单明细表与沟通记录表（测试用；界面上它们不在布局里）。
-        打开时若本页已经列过，当场补填一次，免得调用方还得再 refresh 一遍。"""
-        self._hidden_tables_wanted = bool(on)
-        if on and self._filters is not None:
-            self._ensure_hidden_tables()
-
-    def _ensure_hidden_tables(self) -> None:
-        """把那两张建着不挂的表按现在的检索条件填一次（一条连接）。
-        真要用到表里的行时才调（`apply_params` 按关键词定位到某一张任务单）。连不上库就算了：
-        调用方看到的是上一回的行（或空表），它自己会按 `_db_why` 说清。"""
-        if self._filters is None:
-            return
-        try:
-            from bll.store import db, order_filter
-
-            conn = db.connect()
-        except OSError:
-            return
-        try:
-            rows = order_filter.filter_task_sheets(conn, **self._filters.sheet_kwargs())
-            total = order_filter.task_sheet_total(conn)
-            if self._overview and self._overview.get("chat") is None:
-                # 刷新时没取沟通记录（2026-10-04 起缺省不取，那张表建着不挂）：按总览那份条件当场取
-                from bll.store import customer_overview
-
-                f = self._overview.get("filters")
-                if f is not None:
-                    self._overview = dict(self._overview, chat=customer_overview.chat_part(conn, f))
-        except Exception:  # noqa: BLE001 - 读到一半断了：原文进日志，表照旧
-            _log.exception("资源页填任务单明细表时读库出错")
-            return
-        finally:
-            conn.close()
-        self._fill_ledger_table(rows, total)     # 只填表，不清提示条（refresh 刚写上去的话要留着）
-        self._fill_chat(self._overview)
 
     def _file_filter(self, filters, order_rows: list[dict]):
         """列文件用的条件：文件夹里只认这一单（五路并集，不叠检索栏的日期 / 任务单号），
         列表层与范围视图照检索栏（与改版前三个页签同筛一致）。"""
         if isinstance(self._folder_key, int):
-            from bll.store.order_filter import LedgerFilter
-
-            row = self._row_of(order_rows, self._folder_key) or {}
-            return LedgerFilter(order_ids=(self._folder_key,),
-                                order_no=str(row.get("contract_no") or ""))
+            return self._folder_files_filter(self._folder_key,
+                                             self._row_of(order_rows, self._folder_key))
         return filters
+
+    @staticmethod
+    def _folder_files_filter(oid: int, row: dict | None):
+        """某一单的文件夹列文件用的条件（只认这一单，见 `_file_filter`）。后台那一趟用同一份。"""
+        from bll.store.order_filter import LedgerFilter
+
+        return LedgerFilter(order_ids=(oid,), order_no=str((row or {}).get("contract_no") or ""))
 
     def _panel_order_id(self, rows: list[dict] | None = None):  # noqa: ARG002 - 老签名，调用方照传
         """概况与更改记录讲的是哪一单：文件夹里是那一单；范围视图里不讲某一单（None）；
@@ -1585,18 +1848,25 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _panel_data(self, conn, order_rows: list[dict], filters) -> tuple:
         """订单概况的计数与更改记录的行。与 `_where_text()` 的分工：那句「XX 名下还没有文件」说的是
         **列出来的东西**，照检索栏说；概况与更改记录讲的是**某一单**（或范围），照 `_panel_order_id` 说。"""
-        from bll.store import changelog, customer_overview
+        from bll.store import changelog
 
         oid = self._panel_order_id(order_rows)
-        counts = customer_overview.order_summary(conn, oid) if oid is not None else {}
         if oid is not None:
-            logs = changelog.list_changes(conn, order_id=oid)
-        elif filters is not None and filters.is_empty() is False:
+            return self._order_panel_data(conn, oid)
+        counts: dict = {}
+        if filters is not None and filters.is_empty() is False:
             ids = [int(o["id"]) for o in order_rows if o.get("id") is not None]
             logs = changelog.list_changes(conn, order_ids=ids)
         else:
             logs = changelog.list_changes(conn)
         return counts, logs
+
+    @staticmethod
+    def _order_panel_data(conn, oid: int) -> tuple:
+        """某一单的 `(概况计数, 更改记录)`。不碰控件：进文件夹那一趟在后台线程上调同一个。"""
+        from bll.store import changelog, customer_overview
+
+        return customer_overview.order_summary(conn, oid), changelog.list_changes(conn, order_id=oid)
 
     def _update_stats_text(self) -> None:
         """页眉那行：库里统计 + **当前单是谁**（点进去的文件夹，或检索栏锁着的那一单）。
@@ -1613,8 +1883,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         no = self._order_contract.get(oid, "") or "未提供合同号"
         self._stats.setText(f"{base}　｜　当前单：{no}")
 
-    def _fill_indexes(self, conn, all_orders: list[dict] | None = None) -> None:
-        """客户 / 单号名册与补全器（选项没变就不重建，免得打断正在输入的补全）。
+    @staticmethod
+    def _index_data(conn, all_orders: list[dict] | None = None) -> dict:
+        """客户 / 单号名册要的数据（不碰控件，后台线程上也能调；摆在 `_apply_indexes`）。
 
         `all_orders`：调用方这一趟已经列出来的**全部**订单（检索栏全空时的订单列表），给了就不再
         查一遍 orders 表，按选择器的顺序（下单日期新的在前，同日 id 大的在前，空日期排后）重排
@@ -1623,31 +1894,47 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.store.order_ops import order_label, orders_for_selector
 
         choices = customer_overview.customer_choices(conn)
-        self._customer_index = customer_overview.customer_name_index(conn, choices)
-        if choices != self._customer_choices:
-            self._customer_choices = choices
-            self._customer_completer.model().setStringList(choices)
+        name_index = customer_overview.customer_name_index(conn, choices)
         if all_orders is None:
             orders = orders_for_selector(conn, [])
         else:
             orders = sorted(all_orders, key=_selector_key, reverse=True)
-        self._order_index = {str(o.get("contract_no") or ""): int(o["id"]) for o in orders
-                             if str(o.get("contract_no") or "").strip()}
+        order_index = {str(o.get("contract_no") or ""): int(o["id"]) for o in orders
+                       if str(o.get("contract_no") or "").strip()}
         # 单据号也进名册（2026-09-07：单据号与单号一一对应，单号框输入 S 打头的单据号即锁定那一单）
-        self._order_contract = {int(o["id"]): str(o.get("contract_no") or "") for o in orders}
         doc_labels = []
         for o in orders:
             dn = str(o.get("doc_no") or "").strip()
             if dn:
-                self._order_index.setdefault(dn, int(o["id"]))
+                order_index.setdefault(dn, int(o["id"]))
                 doc_labels.append(dn)
-        self._order_customer = {int(o["id"]): str(o.get("customer") or "") for o in orders}
         labels = [str(o.get("contract_no") or "") for o in orders
                   if str(o.get("contract_no") or "").strip()] + doc_labels
+        return {
+            "choices": choices,
+            "name_index": name_index,
+            "order_index": order_index,
+            "order_contract": {int(o["id"]): str(o.get("contract_no") or "") for o in orders},
+            "order_customer": {int(o["id"]): str(o.get("customer") or "") for o in orders},
+            "labels": labels,
+            "picker_labels": [(int(o["id"]), order_label(o)) for o in orders],
+        }
+
+    def _apply_indexes(self, data: dict) -> None:
+        """名册与补全器摆上（选项没变就不重建，免得打断正在输入的补全）。界面线程上调。"""
+        choices = data["choices"]
+        self._customer_index = data["name_index"]
+        if choices != self._customer_choices:
+            self._customer_choices = choices
+            self._customer_completer.model().setStringList(choices)
+        self._order_index = data["order_index"]
+        self._order_contract = data["order_contract"]
+        self._order_customer = data["order_customer"]
+        labels = data["labels"]
         if labels != self._order_labels:
             self._order_labels = labels
             self._order_completer.model().setStringList(labels)
-        self._order_picker_labels = [(int(o["id"]), order_label(o)) for o in orders]
+        self._order_picker_labels = data["picker_labels"]
 
     def _fill_orders(self, orders: list[dict], filters) -> None:
         """订单文件夹：表格（详细信息）与卡片（大图标）**同一份行、同一个顺序**。
@@ -1781,12 +2068,18 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _resync_opened(self, conn) -> list[str]:
         """本会话用外部程序打开过的文件：本地改了就回传云端。返回中文说明列表（只列真回传了的）。"""
-        if not self._opened_file_ids:
+        return self._resync_files(conn, dict(self._opened_file_ids))
+
+    @staticmethod
+    def _resync_files(conn, opened: dict) -> list[str]:
+        """`_resync_opened` 的本体：`opened` 是 id → 打开时那条路径的一份**拷贝**（后台那一趟在线程上调它，
+        不读页面上的字典）。"""
+        if not opened:
             return []
         from bll.store import blobs
 
         said: list[str] = []
-        for fid, opened_at in list(self._opened_file_ids.items()):
+        for fid, opened_at in list(opened.items()):
             try:
                 changed, note = blobs.resync_if_changed(conn, fid, local_path=opened_at)
             except Exception as exc:  # noqa: BLE001 - 回传是旁路，任何异常都不拦刷新
@@ -1814,9 +2107,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         rows = self._selected_files() or list(self._files)
         if not rows:
-            # 列文件那步连不上库时 self._files 就是空的，「没有文件」是假话（2026-09-15）
-            said = (f"列不出文件：打不开数据库——{self._db_why}" if self._db_why
-                    else "文件页签里没有文件。")
+            # 列文件那步连不上库时 self._files 就是空的，「没有文件」是假话（2026-09-15）；
+            # 文件夹还在后台读时也是空的（W13），同样不许说「没有」
+            if self._db_why:
+                said = f"列不出文件：打不开数据库——{self._db_why}"
+            elif self._folder_loading is not None:
+                said = "这一单的文件还没列出来，没有同步。"
+            else:
+                said = "文件页签里没有文件。"
             self._hint.setText(said)
             return said
         if getattr(self, "_sync_running", False):
@@ -2202,31 +2500,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return
         self.enter_folder(self._order_rows[row].get("id"))
 
-    def _fill_ledger(self, rows, total: int, filters) -> None:  # noqa: ARG002
-        """任务单明细表（建着不挂）填一遍，再做列表头小字与提示条那几步（`_after_ledger`）。
-        表不填时（缺省）refresh 只走 `_after_ledger`。"""
-        self._fill_ledger_table(rows, total)
-        self._after_ledger()
-
-    def _fill_ledger_table(self, rows, total: int) -> None:
-        #: 行缓存：表格里第 r 行对应的库记录（右键菜单要用）
-        self._rows = [dict(r) for r in rows]
-        self._sheets_listed = len(rows)
-        self._sheets_note.setText(
-            f"任务单 {len(rows)} 张" + (f"（库里共 {total} 张）" if total != len(rows) else ""))
-        self._table.setRowCount(len(rows))
-        for r, row in enumerate(rows):
-            values = (
-                row["task_no"], row["quality_grade"], row["customer"],
-                row["project_name"], row["salesman"], row["order_date"],
-                row["delivery_date"],
-                "" if row["total_qty"] is None else str(row["total_qty"]),
-                "" if row["total_area_m2"] is None else f"{row['total_area_m2']:.2f}",
-            )
-            for c, value in enumerate(values):
-                self._table.setItem(r, c, QTableWidgetItem(str(value)))
-        self._table.resizeColumnsToContents()
-
     def _after_ledger(self) -> None:
         self._set_note(self._ledger_note, self._selection_text())
         # 2026-09-08 用户第 2 条：「共 N 个订单，但…」「库里还没有单据…」这类每次刷新都要
@@ -2328,50 +2601,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             row["doc_kind_zh"] = "未知类型"
         return row
 
-    def _fill_chat(self, overview: dict) -> None:
-        from bll.store.chat_records import MESSAGE_TYPE_ZH
-
-        chat = overview.get("chat") or {}
-        msgs = list(reversed(chat.get("messages") or []))     # 最新在底部
-        self._chat_rows = msgs
-        order_nos = {oid: no for no, oid in self._order_index.items()}
-        self._chat_table.setRowCount(len(msgs))
-        for r, m in enumerate(msgs):
-            attach = str(m.get("attachment_path") or "")
-            oid = m.get("order_id")
-            values = (m.get("sent_at") or "未提供", m.get("sender") or "未提供",
-                      MESSAGE_TYPE_ZH.get(str(m.get("message_type") or "text"),
-                                          str(m.get("message_type") or "")),
-                      m.get("content") or "未提供",
-                      Path(attach).name if attach else "未提供",
-                      (order_nos.get(int(oid)) or str(oid)) if oid is not None else "未归属")
-            for c, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if c == 4 and attach:
-                    item_data_tip(item, attach)
-                self._chat_table.setItem(r, c, item)
-        self._chat_table.resizeColumnsToContents()
-        self._chat_table.resizeRowsToContents()
-        self._apply_chat_filter()
-        self._chat_table.scrollToBottom()
-
-    def _apply_chat_filter(self) -> None:
-        keyword = self._chat_search.text().strip().lower()
-        shown = 0
-        for i, m in enumerate(self._chat_rows):
-            hay = f"{m.get('content', '')} {m.get('sender', '')}".lower()
-            hit = (not keyword) or (keyword in hay)
-            self._chat_table.setRowHidden(i, not hit)
-            shown += 1 if hit else 0
-        total = int(((self._overview.get("chat") or {}).get("total")) or 0)
-        loaded = len(self._chat_rows)
-        if not loaded:
-            self._chat_count.setText(f"{self._where_text()}没有沟通记录")
-        elif keyword:
-            self._chat_count.setText(f"含「{keyword}」的有 {shown} 条（已加载 {loaded} 条）")
-        else:
-            self._chat_count.setText(f"最近 {loaded} 条（共 {total} 条）")
-
     # ================================================================ 当前客户 / 当前单（从检索栏推）
 
     @staticmethod
@@ -2405,14 +2634,19 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _search_box_order(self) -> int | None:
         """检索栏「合同号」框里的文本**精确**等于某单的合同号或单据号（单据号小写 s 也认）时那一单。"""
-        no = self._f_order_no.text().strip()
+        return self._lookup_order_no(self._order_index, self._f_order_no.text())
+
+    @staticmethod
+    def _lookup_order_no(index: dict, text: str) -> int | None:
+        """合同号（或单据号）**精确**认出是哪一单；认不出 None。首页那一趟在后台线程上用同一份判据。"""
+        no = str(text or "").strip()
         if not no:
             return None
-        hit = self._order_index.get(no)
+        hit = index.get(no)
         if hit is None:
             from bll.store.order_ops import normalize_doc_no
 
-            hit = self._order_index.get(normalize_doc_no(no))
+            hit = index.get(normalize_doc_no(no))
         return hit
 
     def current_order_id(self) -> int | None:
@@ -2782,7 +3016,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     # 这两个连同它们的轻刷新 `_refresh_panels` 一起删了（见文件头）
 
     def _set_list_view(self) -> None:
-        """回到列表层（只换层，不查库；调用方负责刷新）。"""
+        """回到列表层（只换层，不查库；调用方负责刷新）。还在后台读的那个文件夹，读回来也不再摆（W13）。"""
+        self._folder_open_gen += 1
+        self._folder_data_gen += 1
+        if self._folder_loading is not None:
+            self._end_folder_loading()
         self._folder_key = None
         self._views.setCurrentIndex(0)
         self._sync_crumbs()
@@ -2894,6 +3132,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         `oid` 不给就用当前单（检索栏锁着的那一单）；没有就说清为什么。这一单被检索栏筛掉了就清掉
         筛选再进（`_ensure_visible`，清了要说）。返回「已打开合同号「X」的文件夹，N 份文件」。
+
+        2026-10-04 W13：列表那一层是新的时读库在后台（`_open_folder_async`），这时返回的是「正在打开合同号「X」
+        的文件夹」——文件还没到，不报份数；读回来那句「已打开…，N 份文件」写进提示条。用例（`upload_tasks.SYNC`）
+        与自检当场读完，返回的仍是「已打开…」。
         """
         oid = self.current_order_id() if oid is None else _as_id(oid)
         if oid is None:
@@ -2914,29 +3156,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._views.setCurrentIndex(1)
         self._folder_tabs.setCurrentIndex(_FOLDER_TABS.index("files"))
         if lean:
-            self._load_folder_only()
-        else:
-            self.refresh()
+            # 列表那一层是新的：读库挪到后台（2026-10-04 W13，见 `_open_folder_async`）
+            return self._open_folder_async(oid, note)
+        # 列表那一层不是新的（从没列过、检索栏改过、别处报过「库里变了」）：照旧整页刷新
+        self.refresh()
         self._sync_crumbs()
         self.back_state_changed.emit()
         if self._folder_key != oid:
             said = self._hint.text() or "没能打开这一单的文件夹。"
             return said
-        no = self._order_contract.get(oid, "")
-        if self._db_why:
-            said = f"打开了这一单的文件夹，但列不出文件：打不开数据库——{self._db_why}"
-        elif self._files_why or self._files_scope != self._folder_key:
-            # 屏幕上的文件不是这一单的（这一回没列成）：不许报「N 份文件」（P6 复核）
-            said = f"打开了这一单的文件夹，但{self._files_why or '列不出文件'}"
-        elif no:
-            said = f"已打开合同号「{no}」的文件夹，{len(self._files)} 份文件"
-        else:
-            said = f"已打开这一单的文件夹（还没有合同号），{len(self._files)} 份文件"
-        if note:
-            said = f"{note}；{said}"
-        if self._filter_error and not self._db_why:
-            # 文件夹照样列出来了，资源列表却还是上一回的：说一声，别让人以为列表也是新的
-            said = f"{said}（资源列表没重列：检索栏里{self._filter_error.rstrip('。')}）"
+        said = self._folder_opened_sentence(oid, note)
         self._hint.setText(said + "。")
         # 连没连上库都要重摆页签（2026-09-28 复核：连库失败时原先不摆，页签上还是上一单的清单，
         # 而补答写进的是这一单）
@@ -2983,11 +3212,33 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return self._folder_key if isinstance(self._folder_key, int) else None
 
     def _inbox_enter(self, oid) -> None:
-        """进一单的文件夹：页签亮出来、当场零模型算一遍摆上（不等后台那一轮），再交给调度补读文件。"""
+        """进一单的文件夹：页签亮出来、当场零模型算一遍摆上（不等后台那一轮），再交给调度补读文件。
+        整页刷新那条路（列表那一层不是新的）走这里，在界面线程上算；列表那一层是新的时这一遍算在进文件夹
+        那一趟后台读里（`_folder_load_data`），回来走 `_inbox_enter_with`。"""
         self._folder_tabs.setTabVisible(_FOLDER_TABS.index("inbox"), True)
         self._inbox_evaluate_now(oid)
+        self._inbox_enter_with(oid, None)
+
+    def _inbox_enter_with(self, oid, res) -> None:
+        """`_inbox_enter` 的后半：`res`（当场零模型算好的那一份；没算成是 None）交给调度记下、页签重摆，
+        再叫调度补读文件。"""
+        self._folder_tabs.setTabVisible(_FOLDER_TABS.index("inbox"), True)
+        if res is not None:
+            self._inbox.put_result(oid, res)
         self._show_inbox()
         self._inbox.recheck(oid)
+
+    @staticmethod
+    def _inbox_evaluate_in(conn, oid):
+        """在调用方给的连接上零模型算这一单（后台线程上也能调：`service.evaluate` 不碰 Qt）。
+        收件规则读一次（`policy.load`）交进去。出错返回 None（堆栈进日志），页签照「还没核对」摆。"""
+        from bll.inbox import policy, service
+
+        try:
+            return service.evaluate(conn, oid, rules=policy.load(conn))
+        except Exception:  # noqa: BLE001 - 读坏了：堆栈进日志，页签说没核对成
+            _log.exception("收件箱当场核对出错")
+            return None
 
     def _inbox_evaluate_now(self, oid, conn=None) -> None:
         """在界面线程上零模型算这一单（几条查询，人点了一单才算这一次），交给调度记下。连不上库就算了，
@@ -3464,7 +3715,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         except OSError as exc:
             self._db_down(str(exc))
             return False, f"没能定位这一单：打不开数据库——{self._db_why}"
-        boxes = (self._f_customer, self._f_order_no, self._f_task_no, self._f_project,
+        except Exception:  # noqa: BLE001 - 开库时 SQLite 抛的不是 OSError（「database is locked」）：同 refresh
+            _log.exception("资源页定位一单时开库出错")
+            self._db_down(_OPEN_FAILED)
+            return False, f"没能定位这一单：打不开数据库——{self._db_why}"
+        boxes =(self._f_customer, self._f_order_no, self._f_task_no, self._f_project,
                  self._f_salesman, self._f_date_from, self._f_date_to)
         before = ([w.text() for w in boxes], self._f_grade.currentIndex())
         try:
@@ -3850,6 +4105,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             "filter_note": self._orders_note.text(),
             "db_why": self._db_why,
             "current_label": self._current_label(),
+            # 首页列文件夹那一趟还在后台（W13）：首页转圈、不拿 0 说「没有」
+            "listing": bool(self._list_loading),
+            # 订单文件夹真列出来过没有（没列过时 count 的 0 不是数过的 0）
+            "listed": bool(self._orders_listed),
         }
 
     def _current_label(self) -> str:
@@ -3883,12 +4142,15 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             "date_to": self._f_date_to.text(),
         }
 
-    def _fill_grade_choices(self, conn) -> None:
-        """等级下拉的选项 = 库里 DISTINCT quality_grade（现场会扩，不写死）。
-        选项没变就不动下拉，避免打断用户正在看的选择。"""
-        grades = [r[0] for r in conn.execute(
+    @staticmethod
+    def _grade_choices(conn) -> list:
+        """等级下拉的选项 = 库里 DISTINCT quality_grade（现场会扩，不写死）。不碰控件。"""
+        return [r[0] for r in conn.execute(
             "SELECT DISTINCT quality_grade FROM task_sheets"
             " WHERE TRIM(quality_grade) <> '' ORDER BY quality_grade")]
+
+    def _apply_grade_choices(self, grades: list) -> None:
+        """等级下拉摆上。选项没变就不动下拉，避免打断用户正在看的选择。"""
         current = {self._f_grade.itemData(i) for i in range(1, self._f_grade.count())}
         if set(grades) == current:
             return
@@ -4212,8 +4474,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """把当前台账导出为 Excel（订单头 + 筛出的任务单及明细，不含价格）。返回中文结果。
 
         要导哪几张任务单**按检索栏的条件当场查**（`resolve_filters` + `sheet_kwargs`，与 refresh
-        同一份判据），不从 `self._rows` 取：那张任务单明细表建着不挂、缺省不随 refresh 填
-        （见文件头），照它取就是「导出台账」静默出一份零张任务单的台账。
+        同一份判据）。（2026-09-25 到 10-04 之间曾有一张建着不挂、缺省不填的任务单明细表，
+        照它取就是「导出台账」静默出一份零张任务单的台账；那张表 2026-10-04 D2 删了。）
 
         2026-10-04 卡顿与瘦身 W05：查任务单、写文件、登记上云整趟挪进 `upload_tasks.run_task`
         （原先界面线程上 1～2.6 秒 + 上云时间）；每一句结果原样留在收尾那一步。上没上成云
@@ -4594,263 +4856,38 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._hint.setText(said)
         return said
 
-    # ================================================================ 沟通记录
-
-    def _import_chat(self) -> None:
-        from PySide6.QtWidgets import QFileDialog
-
-        if not self.current_customer():
-            self._hint.setText("没有当前客户，聊天记录没导。")
-            return
-        path, _flt = QFileDialog.getOpenFileName(
-            self, "选择聊天记录文件", self._last_import_dir, _CHAT_FILTER)
-        if not path:
-            self._hint.setText("没有选择文件。")
-            return
-        self._last_import_dir = str(Path(path).parent)
-        self.import_chat_path(path)
-
-    def import_chat_path(self, path: str) -> str:
-        """把一份聊天导出文件归到当前客户（和当前单号）名下。返回中文结果（也写进底栏）。"""
-        from bll.store import db
-        from bll.store.chat_records import import_chat_file
-
-        customer = self.current_customer()
-        if not customer:
-            said = "没有当前客户，聊天记录没导。"
-            self._hint.setText(said)
-            return said
-        cust = self._overview.get("customer") or {}
-        customer_id = cust.get("id") if cust.get("found") else None
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            said = f"打不开数据库：{exc}"
-            self._hint.setText(said)
-            return said
-        try:
-            res = import_chat_file(conn, path, customer=customer, customer_id=customer_id,
-                                   order_id=self.current_order_id())
-        finally:
-            conn.close()
-        self.refresh()
-        # （沟通记录页签已下线，导入后不再切页签；记录仍入库、仍可由 AI 查询）
-        self._hint.setText(res.message)
-        return res.message
-
-    def _selected_chat_ids(self) -> list[int]:
-        rows = sorted({i.row() for i in self._chat_table.selectedIndexes()})
-        return [int(self._chat_rows[r]["id"]) for r in rows
-                if 0 <= r < len(self._chat_rows) and self._chat_rows[r].get("id") is not None]
-
-    def bind_selected_chat_to_order(self) -> str:
-        ids = self._selected_chat_ids()
-        if not ids:
-            said = "没有选中沟通记录。"
-            self._hint.setText(said)
-            return said
-        target, ok = self._pick_target_order()
-        if not ok:
-            return ""
-        return self.bind_chat_to(target, ids)
-
-    def bind_chat_to(self, order_id: int | None, ids: list[int]) -> str:
-        """把若干沟通记录归到某单号（None = 取消归属）。返回中文结果。"""
-        from bll.store import db
-        from bll.store.order_ops import bind_chat_messages
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            said = f"打不开数据库，沟通记录没归到单上：{exc}"
-            self._hint.setText(said)
-            return said
-        try:
-            said = bind_chat_messages(conn, order_id, ids)
-        except ValueError as exc:
-            said = str(exc)
-        finally:
-            conn.close()
-        self.refresh()
-        self._hint.setText(said)
-        return said
-
-    def delete_selected_chat(self) -> str:
-        ids = self._selected_chat_ids()
-        if not ids:
-            said = "没有选中沟通记录。"
-            self._hint.setText(said)
-            return said
-        return self._delete_chat(ids)
-
-    def _delete_chat(self, ids: list[int]) -> str:
-        if not ids:
-            return "没有选中要删除的沟通记录。"
-        if not self._confirm("删除沟通记录", f"要删除选中的 {len(ids)} 条沟通记录吗？", "删除"):
-            return ""
-        from bll.store import db
-        from bll.store.deletes import delete_chat_messages
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            said = f"打不开数据库，沟通记录没删成：{exc}"
-            self._hint.setText(said)
-            return said
-        try:
-            said = delete_chat_messages(conn, ids)
-        finally:
-            conn.close()
-        self.refresh()
-        self._hint.setText(said)
-        return said
-
-    def _open_chat_attachment(self, index: int) -> None:
-        if not (0 <= index < len(self._chat_rows)):
-            return
-        attach = str(self._chat_rows[index].get("attachment_path") or "")
-        if not attach:
-            self._hint.setText("这条记录没有附件。")
-            return
-        # attachment_path 有两种形态，都不是 files 表里的一行（加列做不到：erpf_app 没有 ALTER）：
-        # ① CRM 跟进镜像来的若依公共桶 URL——原先拿它当本机路径 Path.exists()，必然报
-        #   「文件已经不在了：https:\…」；现在交给浏览器打开。
-        # ② 手工 / 导入记录留下的一条本机路径——只在当初那台机器上有。2026-09-15 起本系统
-        #   不再从本机盘读文件，如实说并指去正路（作为文件导入这一单，任何机器都打得开）。
-        if attach.lower().startswith(("http://", "https://")):
-            import os
-
-            try:
-                os.startfile(attach)        # noqa: S606 - 交给默认浏览器
-                said = "这条附件在云端，已交给浏览器打开。"
-            except OSError as exc:
-                said = f"打不开这个网址：{exc}"
-        else:
-            said = "这条附件记的是一条本机路径，只在当初导入它的那台机器上有。"
-        self._hint.setText(said)
-
-    def _chat_menu_extra(self, menu, rows: list[dict]) -> None:
-        """右键：有附件的那条给「打开附件」。"""
-        if len(rows) != 1:
-            return
-        attach = str(rows[0].get("attachment_path") or "")
-        if not attach:
-            return
-        menu.addSeparator()
-        index = self._chat_rows.index(rows[0]) if rows[0] in self._chat_rows else -1
-        menu.addAction("打开附件", lambda: self._open_chat_attachment(index))
-
-    # ================================================================ 任务单（双击 / 右键 / 删除）
-
-    def _open_row_at_page(self, item) -> None:
-        """双击 → 打开所属文件并定位到这张任务单（page_no 就是为这个存的）。"""
-        i = item.row()
-        if not (0 <= i < len(self._rows)):
-            return
-        row = self._rows[i]
-        from bll.files_open import local_path_for, open_at_page
-        from bll.store import db, links
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
-            return
-        try:
-            ref = links.resolve_file(conn, "task_sheet", row)
-        finally:
-            conn.close()
-        if not ref.ok:
-            self._hint.setText(ref.why_not or "这张任务单没有关联到文件。")
-            return
-        # 按 file_id 取件，**别拿 src/archive 两列自己拼一个裸 dict**：
-        # 那样的行没有 id，`best_path` 回不了库，云端那份就永远看不见（2026-09-12）。
-        path, note = local_path_for(ref.file_id)
-        if not path:
-            self._hint.setText(note or "文件已经不在了。")
-            return
-        page_no = row.get("page_no")
-        _ok, said = open_at_page(path, int(page_no) if page_no else None)
-        self._hint.setText((note + said) if note else said)
-
     def _hint_later(self, said: str) -> None:
         self._hint.setText(said)
 
-    def delete_selected_sheets(self) -> str:
-        rows = sorted({i.row() for i in self._table.selectedIndexes()})
-        picked = [self._rows[r] for r in rows if 0 <= r < len(self._rows)]
-        if not picked:
-            said = "没有选中任务单。"
-            self._hint.setText(said)
-            return said
-        return self._delete_rows(picked, confirm=True)
-
-    def _delete_rows(self, rows: list[dict], *, confirm: bool = False) -> str:
-        """从库里删任务单（连同明细）。**不动磁盘上的原始文件**。右键菜单自带确认，
-        按钮入口 confirm=True 才弹。"""
-        from bll.store import db
-        from bll.store.deletes import delete_task_sheets
-
-        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
-        if not ids:
-            return "选中的行没有带出主键，删不了。"
-        if confirm and not self._confirm(
-                "删除任务单", f"要从库里删除选中的 {len(ids)} 张任务单（连同明细）吗？",
-                "删除"):
-            return ""
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            said = f"打不开数据库，任务单没删成：{exc}"
-            self._hint.setText(said)
-            return said
-        try:
-            said = delete_task_sheets(conn, ids)
-        finally:
-            conn.close()
-        self.refresh()
-        self.notify_stage_changed()
-        self._hint.setText(said)
-        return said
-
-    def _move_rows(self, rows: list[dict]) -> str:
-        """把选中的任务单归到某个订单。"""
-        from PySide6.QtWidgets import QInputDialog
-
-        from bll.store import db, links
-
-        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
-        if not ids:
-            return "选中的行没有带出主键，移不了。"
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            # 先接再弹框：原先在「移动到哪个订单」弹出来之前就抛，右键「移动」没反应（2026-09-15）
-            said = f"打不开数据库，没法移动：{exc}"
-            self._hint.setText(said)
-            return said
-        try:
-            orders = links.orders_for_picker(conn)
-            if not orders:
-                return "库里没有订单，任务单没移动。"
-            labels = ["（取消归属）"] + [
-                f"{o['customer'] or '未提供客户'} · {o['contract_no'] or '无合同号'}"
-                f" · {o['project_name'] or '未提供项目'}" for o in orders]
-            choice, ok = QInputDialog.getItem(
-                self, "移动到哪个订单", f"把选中的 {len(ids)} 张任务单归到",
-                labels, 0, False)
-            if not ok:
-                return ""
-            i = labels.index(choice)
-            order_id = None if i == 0 else int(orders[i - 1]["id"])
-            said = links.move_task_sheets(conn, ids, order_id)
-        finally:
-            conn.close()
-        self.refresh()
-        self.notify_stage_changed()
-        return said
-
     # ================================================================ 定位（AI 跳转与首页都走这里）
+
+    def _locate_task_sheet(self, keyword: str):
+        """按关键词找任务单（叠检索栏现在的条件）：`(命中张数, 第一张)`；查不成给一句中文原因。
+
+        2026-10-04 D2：原先把全部任务单整行取回、摆进一张建着不挂的表再在格子里找字（共库上一次连库 +
+        几百行），现在一次连库两句（`order_filter.locate_task_sheet`：COUNT + LIMIT 1）。
+        驱动的英文报错只进日志（铁律 6）。"""
+        from bll.store import db, order_filter
+        from bll.store.order_filter import LedgerFilter
+
+        f = self._filters if self._filters is not None else LedgerFilter()
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            return f"打不开数据库——{exc}"
+        except Exception:  # noqa: BLE001 - 开库时 SQLite 抛的不是 OSError（别的线程正建表时的「database is locked」）：
+            # 原文进日志、说人话，别让它从 apply_params（槽）里冒出去（同 refresh，2026-10-04 W13 复核）
+            _log.exception("资源页按关键词定位任务单时开库出错")
+            return f"打不开数据库——{_OPEN_FAILED}"
+        try:
+            return order_filter.locate_task_sheet(conn, keyword, **f.sheet_kwargs())
+        except ValueError as exc:               # 条件本身不对（日期格式……）：原话就是人话
+            return str(exc)
+        except Exception:  # noqa: BLE001 - 读到一半断了：原文进日志，界面说人话
+            _log.exception("资源页按关键词定位任务单时读库出错")
+            return _READ_FAILED
+        finally:
+            conn.close()
 
     def apply_params(self, params: dict) -> str:
         """按参数定位：进某一单的文件夹（`order_id`）、填客户 / 单号进检索栏、进文件夹 / 切页签、
@@ -4957,34 +4994,30 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         keyword = str(params.get("keyword") or "").strip()
         if keyword and self._folder_key is not None:
             self.leave_folder()
-        if keyword and not self._db_why and not self._hidden_tables_wanted:
-            # 按关键词定位要翻任务单明细表的格子，而那张表缺省不填（见文件头）：现在填一次
-            self._ensure_hidden_tables()
-        #: 台账那句「共 N 张任务单」：表填了它就是表里的行数，没填是按同一份筛选条件 COUNT 出来的
+        #: 台账那句「共 N 张任务单」：按检索栏那一份条件 COUNT 出来的（见文件头）
         n = self._sheets_listed
         n_orders = self._orders_table.rowCount()
         if keyword and self._db_why:
-            # 表是空的（或是上一回的）只因为列不出来：不能说「台账里没找到」——回给 AI，模型会原样转述
+            # 列不出来就没查过：不能说「台账里没找到」——回给 AI，模型会原样转述
             # 成「库里没有这一单」（P6 复核，同下面「列不出台账」那一句）
             said.append(f"列不出台账，没能按「{keyword}」定位：打不开数据库——{self._db_why}")
         elif keyword:
-            n = self._table.rowCount()          # 刚填过的表
-            hits = []
-            for r in range(n):
-                row_text = " ".join(
-                    (self._table.item(r, c).text() if self._table.item(r, c) else "")
-                    for c in range(self._table.columnCount()))
-                if keyword in row_text:
-                    hits.append(r)
+            found = self._locate_task_sheet(keyword)
+            failed = found if isinstance(found, str) else ""
+            hits, first_sheet = (0, None) if failed else found
             # 订单主表也找（2026-09-07 订单为主）：任务单没命中而订单命中，就定位到订单
             order_hits = []
-            for r in range(n_orders):
+            for r in range(n_orders if not failed else 0):
                 row_text = " ".join(
                     (self._orders_table.item(r, c).text() if self._orders_table.item(r, c) else "")
                     for c in range(self._orders_table.columnCount()))
                 if keyword in row_text:
                     order_hits.append(r)
-            if not hits and order_hits:
+            if failed:
+                # 查不成：不能说「台账里没找到」（回给 AI，模型会原样转述成「库里没有这一单」），
+                # 也不退去订单表里找——任务单命中优先，没查过就不知道它命中不命中
+                said.append(f"没能按「{keyword}」定位：{failed}")
+            elif not hits and order_hits:
                 first = self._orders_table.item(order_hits[0], 0)
                 no = first.text() if first else "未提供"
                 # 命中即打开那一单的文件夹（2026-09-28：看得见的跳转。原先悄悄「锁定为当前单」、人留在
@@ -4995,15 +5028,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             elif not hits:
                 said.append(f"订单台账里没找到含「{keyword}」的单据")
             else:
-                self._table.selectRow(hits[0])
-                self._table.scrollToItem(self._table.item(hits[0], 0))
-                first = self._table.item(hits[0], 0)
-                task_no = first.text() if first else "未提供"
-                if len(hits) == 1:
+                task_no = str(first_sheet.get("task_no") or "").strip() or "未提供"
+                if hits == 1:
                     said.append(f"已定位到「{task_no}」")
                 else:
-                    said.append(f"含「{keyword}」的有 {len(hits)} 张，已定位到第一张「{task_no}」")
-                sheet_order = _as_id(self._rows[hits[0]].get("order_id")) if hits[0] < len(self._rows) else None
+                    said.append(f"含「{keyword}」的有 {hits} 张，已定位到第一张「{task_no}」")
+                sheet_order = _as_id(first_sheet.get("order_id"))
                 if sheet_order is not None:
                     # 任务单归在某一单名下：进那一单的文件夹，它的 PDF 就在那里
                     said.append(self.enter_folder(sheet_order))

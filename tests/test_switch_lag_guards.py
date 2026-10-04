@@ -5,7 +5,7 @@
    共用一条连接；
 2. SQLite 上 `ensure_schema` 不再每次 connect 都跑：库上盖了这一版 DDL 的章（`PRAGMA user_version`）
    就跳过，章变了 / 老库（0）照旧全跑；
-3. 资源页 refresh 不再填那两张建着不挂的表（任务单明细、沟通记录），要用到表里的行时才当场填一次；
+3. 资源页 refresh 不取任务单明细行与沟通记录（那两张建着不挂的表 2026-10-04 D2 删了），按关键词定位只数一个数、取第一张；
    台账那句「共 N 张任务单」照旧按筛选条件数出来；
 4. 回到首页不重列，除非从没列过、库里的东西变了（某页报「阶段变了」）、或超过 `home.stale_after_s`；
 5. 设置页进门只读账号、外观与当前那一组，模型 / CAD 切过去才读各自的；`showEvent` 不再整页 refresh；
@@ -215,7 +215,7 @@ def test_the_stamp_follows_the_ddl_text() -> None:
         assert idx in text
 
 
-# ---------------------------------------------------------------- 3. 建着不挂的表不填
+# ---------------------------------------------------------------- 3. 刷新不取任务单明细与沟通记录
 
 def _orders_page(monkeypatch, tmp_path):
     db_path = _use_temp_db(monkeypatch, tmp_path)
@@ -228,7 +228,7 @@ def _orders_page(monkeypatch, tmp_path):
     return page
 
 
-def test_plain_refresh_does_not_fill_the_hidden_tables(monkeypatch, tmp_path) -> None:
+def test_plain_refresh_fetches_no_sheet_rows_and_no_chat(monkeypatch, tmp_path) -> None:
     from bll.store import order_filter
 
     page = _orders_page(monkeypatch, tmp_path)
@@ -241,42 +241,33 @@ def test_plain_refresh_does_not_fill_the_hidden_tables(monkeypatch, tmp_path) ->
 
     monkeypatch.setattr(order_filter, "filter_task_sheets", counted)
     page.refresh()
-    assert spy == [], "缺省 refresh 仍在查任务单明细（那张表不在布局里，人看不见）"
-    assert page._table.rowCount() == 0 and page._chat_table.rowCount() == 0   # noqa: SLF001
+    assert spy == [], "refresh 在取任务单明细行（这一页不摆它们）"
+    assert page._overview.get("chat") is None, "refresh 在取沟通记录（这一页不摆它们）"   # noqa: SLF001
     assert page._orders_table.rowCount() == 1, "订单本身照列"                 # noqa: SLF001
     # 台账那句话的数照旧是按筛选条件数出来的，不因为表没填就说 0
     said = page.apply_params({})
     assert "共 2 张任务单" in said and "1 个订单" in said, said
 
 
-def test_keyword_locating_fills_the_table_on_demand(monkeypatch, tmp_path) -> None:
+def test_keyword_locating_counts_instead_of_listing(monkeypatch, tmp_path) -> None:
+    """按关键词定位（2026-10-04 D2）：不再把全部任务单整行取回来摆进一张看不见的表再找字，
+    只数命中几张、取第一张（`order_filter.locate_task_sheet`，一次连库两句）。"""
     from bll.store import order_filter
 
     page = _orders_page(monkeypatch, tmp_path)
-    spy = []
-    real = order_filter.filter_task_sheets
+    listed, located = [], []
+    real_list, real_locate = order_filter.filter_task_sheets, order_filter.locate_task_sheet
     monkeypatch.setattr(order_filter, "filter_task_sheets",
-                        lambda conn, **kw: (spy.append(1) or real(conn, **kw)))
+                        lambda conn, **kw: (listed.append(1) or real_list(conn, **kw)))
+    monkeypatch.setattr(order_filter, "locate_task_sheet",
+                        lambda conn, kw, **f: (located.append(kw) or real_locate(conn, kw, **f)))
     page.refresh()
     said = page.apply_params({"keyword": "JX260801001.2"})
-    assert spy == [1], "按关键词定位要翻表里的格子，得当场填一次"
-    assert "JX260801001.2" in said and page._table.currentRow() >= 0        # noqa: SLF001
-
-
-def test_want_hidden_tables_restores_the_old_behaviour(monkeypatch, tmp_path) -> None:
-    page = _orders_page(monkeypatch, tmp_path)
-    page.want_hidden_tables(True)
-    page.refresh()
-    assert page._table.rowCount() == 2                                      # noqa: SLF001
-    assert "任务单 2 张" in page._sheets_note.text()                         # noqa: SLF001
-    assert len(page._rows) == 2 and "page_no" in page._rows[0]              # noqa: SLF001
-    # 已经列过再打开：当场补填，不用再 refresh
-    page.want_hidden_tables(False)
-    page.refresh()
-    assert page._table.rowCount() == 2, "关掉只是不再随 refresh 填，已填的不清"   # noqa: SLF001
-    page._table.setRowCount(0)                                              # noqa: SLF001
-    page.want_hidden_tables(True)
-    assert page._table.rowCount() == 2                                      # noqa: SLF001
+    assert listed == [] and located == ["JX260801001.2"]
+    assert "已定位到「JX260801001.2」" in said and page.folder_key() is not None, said
+    page.leave_folder()
+    said = page.apply_params({"keyword": "JX260801001"})
+    assert "含「JX260801001」的有 2 张，已定位到第一张「JX260801001.1」" in said, said
 
 
 # ---------------------------------------------------------------- 4. 首页回来不重列

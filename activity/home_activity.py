@@ -28,6 +28,9 @@
 - **建窗口不碰库**：绑定时只接线、不列；列是进首页那一刻（`on_enter` → `refresh` → `feed.refresh()`，
   2026-09-25 起进门那一下该重列才重列：过期 / 库里的东西变了才列，「刷新」键一定列），
   资源页 refresh 里有「补 LS 号」这条写库（`tests/test_shell_layout_offscreen.py` 钉着）。
+  2026-10-04 W13 起那一遍列在后台线程上（资源页 `refresh_folders`），窗口先画出来：列着的时候表头那枚
+  小圈在转（`feed.state()["listing"]`），头一回还没列回来时角标与网格正中一个字都不写（没数过的 0 不说成「没有」）；
+  首页发起的那一趟列完（`changed`）再把资源页攒着的那句话取走说出来。
 - **上面那截不动、只有网格滚**：得到是整页一起滚，这里不照抄——网格外面再套一层滚动区，
   网格就被撑成全部卡片那么高，「只画看得见的那几张」（上千单也不卡）整个失效。
 - **列不出不等于没有**：打不开库时网格正中写「列不出订单：打不开数据库——原因」，角标不写数；
@@ -77,6 +80,7 @@ from activity.home_actions import home_choice, home_int, home_setting, registry
 from bll.todos.model import KIND_MANUAL, KIND_MEETING
 from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
+from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.card_grid import CardGridView
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.line_icons import IconButton
@@ -175,6 +179,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._listed = False
         #: 上一次因为打不开库写在 `_note` 里的那句（库好了要收回，别的话不动）
         self._said_gate = ""
+        #: 首页发起的那一趟列文件夹还在后台（W13）：列完（`changed`）再把资源页攒着的那句话取走说出来
+        self._notice_pending = False
 
         # 上面那截不动、只有网格滚（见文件头）：不套滚动区，列内容居中、最宽 column_max_width
         outer = QHBoxLayout(self)
@@ -233,6 +239,9 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._count_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._count_badge.hide()
         head.addWidget(self._count_badge, 0, Qt.AlignmentFlag.AlignVCenter)   # 小角标，不撑满整行高
+        # 订单文件夹在后台列着的时候转圈（2026-10-04 W13：开机窗口先画出来，列表随后到；不配字，铁律 12）
+        self._list_spinner = BusySpinner(self, size=14)
+        head.addWidget(self._list_spinner, 0, Qt.AlignmentFlag.AlignVCenter)
         self._refresh_btn = IconButton("refresh", "刷新订单文件夹")
         self._refresh_btn.clicked.connect(self._on_refresh_clicked)
         head.addWidget(self._refresh_btn)
@@ -471,7 +480,12 @@ class HomeActivity(PageDragFeedback, PageActivity):
             return
         self._listed = True
         self._sync_from_feed()
+        if self._feed_state().get("listing"):
+            # 列在后台（2026-10-04 W13）：那句话等列完（`changed`）再取
+            self._notice_pending = True
+            return
         # 这一次是首页发起的列：列的时候补了号、筛选挡住了什么，资源页攒下的那句话由首页说出来
+        self._notice_pending = False
         notice = self._take_notice()
         if notice:
             self._say(notice)
@@ -493,6 +507,12 @@ class HomeActivity(PageDragFeedback, PageActivity):
     def _on_feed_changed(self) -> None:
         self._listed = True
         self._sync_from_feed()
+        if self._notice_pending and not self._feed_state().get("listing"):
+            # 首页发起的那一趟列完了（W13）：资源页攒下的那句话（补了临时号、检索栏写错）由首页说出来
+            self._notice_pending = False
+            notice = self._take_notice()
+            if notice:
+                self._say(notice)
 
     def _sync_from_feed(self) -> None:
         """角标、「当前单」、筛选那一句与网格正中那句话，全照 `feed.state()` 摆。"""
@@ -501,8 +521,15 @@ class HomeActivity(PageDragFeedback, PageActivity):
         st = self._feed_state()
         why = str(st.get("db_why") or "").strip()
         count = _as_count(st.get("count"))
+        # 后台还在列（W13）：转圈；从没列出来过的时候手上的 0 不是数过的 0，不下结论
+        listing = bool(st.get("listing"))
+        if listing:
+            self._list_spinner.start()
+        else:
+            self._list_spinner.stop()
+        known = self._listed and (bool(st.get("listed", True)) or not listing)
         # 角标只在真数过的时候写数：列不出时写个 0 就是在说「没有」
-        show_count = self._listed and not why and count is not None
+        show_count = known and not why and count is not None
         self._count_badge.setText(str(count) if show_count else "")
         self._count_badge.setVisible(show_count)
         current = str(st.get("current_label") or "").strip()
@@ -517,8 +544,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
 
         if why:
             text = GATE_TEXT.format(why=why)
-        elif not self._listed:
-            text = ""                      # 还没列过：没查过的事不下结论
+        elif not known:
+            text = ""                      # 还没列过 / 头一回还在列：没查过的事不下结论
         elif flt:
             text = f"按现在的筛选列出来 0 个订单文件夹（{flt}）。"
         else:
@@ -830,6 +857,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         why = str(st.get("db_why") or "").strip()
         if why:
             return "；" + GATE_TEXT.format(why=why)
+        if st.get("listing") and not st.get("listed", True):
+            return ""                      # 头一回还在后台列（W13）：手上的 0 不是数过的 0
         count = _as_count(st.get("count"))
         return f"，订单文件夹 {count} 个" if count is not None else ""
 

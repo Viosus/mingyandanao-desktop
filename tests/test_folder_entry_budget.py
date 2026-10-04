@@ -3,10 +3,12 @@
 用户报「双击以后卡」：共库一次往返 40～60 毫秒，而首页双击一张卡片原先整页列两遍再算收件箱
 （三次连库、七十来条往返），资源页双击一张卡片两次连库、五十来条，回列表十九条。这里锁的是：
 1. 点名订单编号进文件夹（首页双击交过来的 `{order_id, focus: folder}`）不再先整页刷一遍，
-   列表那一层刚列好时只列文件夹那一层（`_load_folder_only`）；
+   列表那一层刚列好时只列文件夹那一层（`_open_folder_async`：一趟后台读，文件夹与收件箱当场核对同一条连接；
+   这里 `upload_tasks.SYNC` 当场跑完，数到的就是那一趟的账）；
 2. 按关键词定位**照旧先刷**（「列不出不等于没有」，2026-09-15）；
 3. 列表那一层不是新的（从没列过 / 检索栏改过没回车 / 别处删了 / 别处改了号）时行为不变；
-4. 整页刷新里重复的那几条收掉之后，读隐藏数据的地方（沟通记录表、台账、补传）照旧拿得到；
+4. 整页刷新里重复的那几条收掉之后，读隐藏数据的地方（台账、补传）照旧拿得到，沟通记录一条不取
+   （那张建着不挂的表 2026-10-04 D2 删了）；
 5. `customer_overview` 的几处省往返：文件只取用得着的列（输出逐格不变）、订单概况一句取齐（数不变）。
 """
 
@@ -132,8 +134,8 @@ def test_named_order_entry_lists_only_the_folder(monkeypatch, tmp_path) -> None:
     assert page.folder_key() == ids["A"] and page.current_section() == "files"
     assert "已打开合同号「JX-A」的文件夹，2 份文件" in said, said
     assert refreshes == [], "列表那一层刚列好：进文件夹不再整页重列"
-    # 文件夹那一层 + 收件箱当场核对（erpf-24 那边），各一次连库
-    assert count.connects <= 2, count.connects
+    # 文件夹那一层 + 收件箱当场核对（erpf-24 那边）：2026-10-04 W13 起同一趟、同一条连接
+    assert count.connects == 1, count.connects
     assert len(count.statements) <= 45, count.statements
     folder_only = [s for s in count.statements if "inbox" not in s and "form_drafts" not in s]
     assert not any("UNION SELECT DISTINCT customer" in s for s in folder_only), "文件夹里看不见客户名册"
@@ -173,7 +175,7 @@ def test_resources_double_click_then_back_is_one_lean_load_each(monkeypatch, tmp
     assert len(listed) == 1, "列表那一层只列一遍订单（名册与文件列表都用这一份）"
     assert sum("UNION SELECT DISTINCT customer" in s for s in count.statements) == 1
     assert not any("chat_messages" in s and "UNION" not in s for s in count.statements), \
-        "沟通记录表建着不挂，不查（客户名册那条 UNION 里带着它，那是另一回事）"
+        "资源页不摆沟通记录，不查（客户名册那条 UNION 里带着它，那是另一回事）"
 
 
 # ---------------------------------------------------------------- 2. 关键词照旧先刷
@@ -196,7 +198,7 @@ def test_keyword_navigation_keeps_its_first_refresh(monkeypatch, tmp_path) -> No
     page, ids, _count, _ = _page(monkeypatch, tmp_path, listed=False)
     refreshes = _spy_refresh(monkeypatch, page)
     said = page.on_enter({"keyword": "T1"})
-    assert refreshes, "按关键词定位翻的是这一遍列出来的表：不刷就会把列不出说成没找到"
+    assert refreshes, "按关键词定位先刷一遍：不刷就不知道库打不打得开，会把列不出说成没找到"
     assert "已定位到「T1」" in said and page.folder_key() == ids["A"]
 
 
@@ -280,15 +282,16 @@ def test_db_down_while_locating_says_it_could_not_open(monkeypatch, tmp_path) ->
 
 # ---------------------------------------------------------------- 4. 读隐藏数据的地方照旧拿得到
 
-def test_hidden_chat_table_loads_its_rows_on_demand(monkeypatch, tmp_path) -> None:
-    page, _ids, count, _ = _page(monkeypatch, tmp_path)
-    assert page._overview.get("chat") is None, "缺省刷新不取沟通记录"                 # noqa: SLF001
-    page.want_hidden_tables(True)
-    assert page._chat_table.rowCount() == 1                                        # noqa: SLF001
-    assert "共 1 条" in page._chat_count.text()                                     # noqa: SLF001
+def test_refresh_never_fetches_chat_records(monkeypatch, tmp_path) -> None:
+    """资源页不摆沟通记录（2026-10-04 D2 连那张建着不挂的表也删了）：刷新、进文件夹都不取它。"""
+    page, ids, count, _ = _page(monkeypatch, tmp_path)
+    assert page._overview.get("chat") is None, "刷新不取沟通记录"                     # noqa: SLF001
     count.reset()
     page.refresh()
-    assert any("chat_messages" in s and "UNION" not in s for s in count.statements), "要表的时候随刷新取"
+    page.enter_folder(ids["A"])
+    page.leave_folder()
+    assert not any("chat_messages" in s and "UNION" not in s for s in count.statements), count.statements
+    assert not hasattr(page, "want_hidden_tables") and not hasattr(page, "_chat_table")
 
 
 def test_readers_after_a_lean_entry_and_back(monkeypatch, tmp_path) -> None:

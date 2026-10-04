@@ -335,6 +335,14 @@ def test_orders_page_lists_nothing_but_never_says_there_is_nothing(gate) -> None
     assert REASON in said and "库里没有单据" not in said
     said = page.apply_params({"customer": "甲公司", "order_no": "JX-1"})
     assert REASON in said and "库里没有" not in said               # 「库里没有叫甲公司的客户」也是假话
+    said = page.apply_params({"keyword": "JX-1"})
+    assert REASON in said and "没找到" not in said
+    # 列表那一遍连上了、按关键词定位那一下才断（`_locate_task_sheet` 自己那条路）：同样不说「没找到」
+    page._folder_key = None                                        # noqa: SLF001
+    page._db_why = ""                                              # noqa: SLF001
+    said = page.apply_params({"keyword": "JX-1"})
+    assert said.startswith("已打开资源页，没能按「JX-1」定位：") and REASON in said, said
+    assert "没找到" not in said
 
 
 @pytest.mark.parametrize("name, call", [
@@ -346,9 +354,7 @@ def test_orders_page_lists_nothing_but_never_says_there_is_nothing(gate) -> None
     ("_delete_order_rows", lambda p: p._delete_order_rows([{"id": 1}])),                  # noqa: SLF001
     ("bind_files_to", lambda p: p.bind_files_to(1, [1])),
     ("_delete_files", lambda p: p._delete_files([1])),                                     # noqa: SLF001
-    ("bind_chat_to", lambda p: p.bind_chat_to(1, [1])),
-    ("_delete_chat", lambda p: p._delete_chat([1])),                                       # noqa: SLF001
-    ("_delete_rows", lambda p: p._delete_rows([{"id": 1}])),                              # noqa: SLF001
+    # bind_chat_to / _delete_chat / _delete_rows 随那两张建着不挂的表 2026-10-04 D2 删了
 ])
 def test_orders_page_slots_do_not_raise_and_say_why(gate, name, call) -> None:
     """A 类：这些槽原先 `db.connect()` 裸着，没登录时异常只进 stderr、按钮无声。现在不抛、原因上提示条，
@@ -360,14 +366,14 @@ def test_orders_page_slots_do_not_raise_and_say_why(gate, name, call) -> None:
 
 
 def test_orders_page_catches_before_opening_a_dialog(gate) -> None:
-    """「填单据号」与右键「移动」都是先查库再弹框：原先在弹出之前就抛，点了什么都不出现。
-    这两条要在 `_exec_dialogs=True` 下验——接在弹框之前，所以弹框根本到不了。"""
+    """「填单据号」是先查库再弹框：原先在弹出之前就抛，点了什么都不出现。
+    要在 `_exec_dialogs=True` 下验——接在弹框之前，所以弹框根本到不了。
+    （任务单表右键「移动」原先也在这里验，那张表 2026-10-04 D2 删了。）"""
     page = _orders_page_under_gate()
     page._exec_dialogs = True                                      # noqa: SLF001
     said = page.doc_no_dialog()
     assert REASON in said and "没有指定单据号" not in said
-    said = page._move_rows([{"id": 1}])                            # noqa: SLF001
-    assert REASON in said and REASON in page._hint.text()          # noqa: SLF001
+    assert REASON in page._hint.text()                             # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 主窗口：补传 worker 与阶段角标

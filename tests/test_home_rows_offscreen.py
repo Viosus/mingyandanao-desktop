@@ -345,10 +345,11 @@ def test_a_read_that_fails_half_way_is_reported_as_could_not_list(monkeypatch, t
     try:
         page.bind_folder_feed(orders.folder_feed())
 
-        def boom(self, conn):
+        def boom(self, conn, src, folder_key):
             raise RuntimeError("(2013, 'Lost connection to MySQL server during query')")
 
-        monkeypatch.setattr(OrdersActivity, "_load_folder_layer", boom)
+        # 2026-10-04 W13：首页那一趟在后台读，读的是 `_folder_layer_data`（整页刷新的 `_load_folder_layer` 也走它）
+        monkeypatch.setattr(OrdersActivity, "_folder_layer_data", boom)
         # 2026-09-25 起进首页「该重列才重列」（switch-lag #13a）：_page() 已经列过一次，得先标「变了」，
         # 这一次进门才会真的去列、才撞得上那个查询时断掉的错
         orders.mark_folders_dirty()

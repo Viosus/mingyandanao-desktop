@@ -85,8 +85,8 @@ def main() -> int:
                 name = table.objectName() or table.__class__.__name__
             except RuntimeError:
                 continue        # 排着队等删的控件（换了一张新的那种），上一次弹菜单时已经删了
-            # 有几张表是「建着不挂」的（接单页的任务单表），照样要点——用户看不见它，
-            # 但它的菜单代码与别的表共用一份，炸了就是全仓的事
+            # 只扫得到挂在页面里的表（findChildren 够不着没有父控件的）。资源页原先那两张
+            # 「建着不挂」的表（任务单明细、沟通记录）从来没被这里扫到过，2026-10-04 D2 已删
             try:
                 table.setRowCount(max(table.rowCount(), 1))
                 for ms in (60, 200, 500):

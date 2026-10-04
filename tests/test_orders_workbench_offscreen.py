@@ -5,7 +5,9 @@
 - 「当前单」= 单号框精确等于某 contract_no；「当前客户」= 客户框精确命中（或当前单的客户）；
 - 「导入资料」一个按钮两个选项；
 - 选着客户 / 单号导入的文件挂到它们名下；「导出订单」出订单文书，没当前单退回台账；
-- 删除入口齐全；沟通记录最新在底部、本地过滤、导入幂等；PDF 在应用内预览。
+- 删除入口齐全；PDF 在应用内预览。
+- 2026-10-04 D2：建着不挂的任务单明细表与沟通记录表（连同「导入聊天记录」）删了。任务单张数看
+  台账那句「共 N 张任务单」（`_sheets_listed`），筛出哪几张看「导出台账」用的同一份条件。
 """
 
 from __future__ import annotations
@@ -61,9 +63,22 @@ def _page(monkeypatch, tmp_path, name="wb.db"):
     page = OrdersActivity()
     page._exec_dialogs = False        # noqa: SLF001 - 离屏不能 exec 模态框 / 弹菜单
     page._confirm_dialogs = False     # noqa: SLF001 - 删除确认框同理
-    page.want_hidden_tables(True)     # 这里要看建着不挂的任务单表与沟通记录表（2026-09-25 起缺省不填）
     page.refresh()
     return page, db_path
+
+
+def _listed_sheets(page) -> set[str]:
+    """检索栏现在这份条件筛出的任务单号（「导出台账」按的就是这一份；数目同 `_sheets_listed`）。"""
+    from bll.store import db as db_mod
+    from bll.store.order_filter import filter_task_sheets
+
+    conn = db_mod.connect()
+    try:
+        nos = {r["task_no"] for r in filter_task_sheets(conn, **page._filters.sheet_kwargs())}  # noqa: SLF001
+    finally:
+        conn.close()
+    assert len(nos) == page._sheets_listed, "台账那句的数与按同一份条件筛出来的不一致"   # noqa: SLF001
+    return nos
 
 
 def _minimal_pdf(path: Path) -> None:
@@ -102,7 +117,8 @@ def test_intake_page_has_import_export_and_sections(monkeypatch, tmp_path):
     # 2026-09-24 改版：四个页签变成「订单文件夹」列表 + 文件夹里的三个页签
     assert page.section_titles() == ["订单文件夹", "文件", "订单概况", "更改记录", "AI收件箱"]
     assert page.current_section() == "orders"
-    assert page._table.rowCount() == 3                     # noqa: SLF001
+    assert len(_listed_sheets(page)) == 3
+    assert "导入聊天记录" not in texts                       # 2026-10-04 D2：连同那张沟通记录表删了
     # 客户补全器 = 档案 + 单据里出现过的名字
     assert page._customer_completer.model().rowCount() == 3   # noqa: SLF001
     assert not hasattr(page, "_customer_box") and not hasattr(page, "_card_values")
@@ -144,8 +160,7 @@ def test_customer_field_exact_hit_locks_customer_and_filters_all_tabs(monkeypatc
     page, _ = _page(monkeypatch, tmp_path)
     assert page.select_customer("山东冠鲁玻璃")
     assert page.current_customer() == "山东冠鲁玻璃"
-    nos = {page._table.item(r, 0).text() for r in range(page._table.rowCount())}  # noqa: SLF001
-    assert nos == {"JX260801001.1", "JX260801002.1"}        # 别名「冠鲁玻璃」那张也在
+    assert _listed_sheets(page) == {"JX260801001.1", "JX260801002.1"}   # 别名「冠鲁玻璃」那张也在
     assert "当前客户「山东冠鲁玻璃」" in page._ledger_note.text()   # noqa: SLF001
 
     assert page.select_customer("冠鲁玻璃")                  # 别名精确命中 → 标准名
@@ -153,12 +168,12 @@ def test_customer_field_exact_hit_locks_customer_and_filters_all_tabs(monkeypatc
 
     page._f_customer.setText("山东冠")                       # noqa: SLF001 - 半截：只做包含匹配，不算锁定
     page.refresh()
-    assert page.current_customer() == "" and page._table.rowCount() == 1   # noqa: SLF001
+    assert page.current_customer() == "" and _listed_sheets(page) == {"JX260801001.1"}
     # 2026-09-08 用户第 2 条：没锁定就**一个字都不说**（原先挂着「没有锁定客户或单号：…」）
     assert page._ledger_note.text() == ""                     # noqa: SLF001
 
     assert page.select_customer("")
-    assert page._table.rowCount() == 3                      # noqa: SLF001
+    assert len(_listed_sheets(page)) == 3
 
 
 def test_order_no_field_exact_match_defines_current_order(monkeypatch, tmp_path):
@@ -166,7 +181,7 @@ def test_order_no_field_exact_match_defines_current_order(monkeypatch, tmp_path)
     assert page.select_order("JX-1") and page.current_order_id() is not None
     assert page.current_order_no() == "JX-1" and page.current_customer() == "山东冠鲁玻璃"
     # 底栏不再每次刷新念数目（2026-09-08 用户第 2 条），锁定状态看 _ledger_note
-    assert page._table.rowCount() == 0 and page._hint.text() == ""        # noqa: SLF001
+    assert _listed_sheets(page) == set() and page._hint.text() == ""      # noqa: SLF001
     assert "当前合同号「JX-1」" in page._ledger_note.text()      # noqa: SLF001
     assert page._del_order_btn.isEnabled()                   # noqa: SLF001
 
@@ -175,13 +190,15 @@ def test_order_no_field_exact_match_defines_current_order(monkeypatch, tmp_path)
     assert page.current_order_id() is None and not page._del_order_btn.isEnabled()  # noqa: SLF001
     assert not page.select_order("没有的合同号")
     # 筛过却没命中：表是空的，但「按…筛选」必须留着，否则和「订单丢了」长得一模一样
-    assert page._table.rowCount() == 0 and page._hint.text() == ""        # noqa: SLF001
+    assert _listed_sheets(page) == set() and page._hint.text() == ""      # noqa: SLF001
     assert "筛选" in page._orders_note.text()                 # noqa: SLF001
     assert page.select_order("")
-    assert page._table.rowCount() == 3                      # noqa: SLF001
+    assert len(_listed_sheets(page)) == 3
 
 
-def test_global_search_filters_files_and_chat(monkeypatch, tmp_path):
+def test_global_search_filters_files_and_task_sheets(monkeypatch, tmp_path):
+    """任务单条件同时筛任务单与文件（文件经任务单反查到来源文件）。沟通记录经任务单反查那一路
+    由 `test_customer_overview` 锁着——资源页 2026-10-04 起不摆沟通记录。"""
     page, db_path = _page(monkeypatch, tmp_path)
     page.select_customer("山东冠鲁玻璃")
     page.create_order_no(project_name="歇甲庄二期")
@@ -189,9 +206,6 @@ def test_global_search_filters_files_and_chat(monkeypatch, tmp_path):
     dxf = tmp_path / "立面图.dxf"
     dxf.write_text("0\nEOF\n", encoding="utf-8")
     page.import_paths([str(dxf)])
-    txt = tmp_path / "微信.txt"
-    txt.write_text("2026-09-01 10:00 张三：料单发你了\n", encoding="utf-8")
-    page.import_chat_path(str(txt))
     fid = int(page._files[0]["id"])                          # noqa: SLF001
     from bll.store import db as db_mod
 
@@ -202,15 +216,14 @@ def test_global_search_filters_files_and_chat(monkeypatch, tmp_path):
     conn.close()
 
     page._clear_filters()
-    page._f_task_no.setText("JX260801001.1")                 # noqa: SLF001 - 任务单条件也筛文件与沟通
+    page._f_task_no.setText("JX260801001.1")                 # noqa: SLF001 - 任务单条件也筛文件
     page.refresh()
-    assert page._table.rowCount() == 1                       # noqa: SLF001
+    assert _listed_sheets(page) == {"JX260801001.1"}
     assert page._files_table.rowCount() == 1                 # noqa: SLF001 - 经任务单反查到来源文件
-    assert page._chat_table.rowCount() == 1                  # noqa: SLF001 - 经任务单反查到单号
     page._f_task_no.setText("JX260801003.1")                 # noqa: SLF001 - 别家、没挂单
     page.refresh()
-    assert page._table.rowCount() == 1                       # noqa: SLF001
-    assert page._files_table.rowCount() == 0 and page._chat_table.rowCount() == 0  # noqa: SLF001
+    assert _listed_sheets(page) == {"JX260801003.1"}
+    assert page._files_table.rowCount() == 0                 # noqa: SLF001
     assert "按 任务单号「JX260801003.1」检索" in page._files_note.text()   # noqa: SLF001
 
 
@@ -228,7 +241,10 @@ def test_apply_params_customer_order_focus_keyword(monkeypatch, tmp_path):
 
     page._clear_filters()
     said = page.on_enter({"keyword": "JX260801003.1"})
-    assert "JX260801003.1" in said and page.current_section() == "orders"
+    assert "已定位到「JX260801003.1」" in said and page.current_section() == "orders"
+    assert "这张任务单还没归到任何一单" in said           # 没挂单：留在列表层，如实说
+    said = page.on_enter({"keyword": "歇甲庄"})             # 三张都在这个项目里
+    assert "含「歇甲庄」的有 3 张，已定位到第一张「JX260801001.1」" in said, said
     said = page.on_enter({"keyword": "查无此单"})
     assert "没找到" in said and "查无此单" in said
 
@@ -286,7 +302,7 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
     assert no.startswith(order_no_rule()["prefix"]) and page.current_order_id() is not None
     assert page._f_order_no.text() == no                     # noqa: SLF001 - 新建的号填进了单号框
     page.refresh()
-    assert page._table.rowCount() == 0 and page._hint.text() == ""       # noqa: SLF001
+    assert _listed_sheets(page) == set() and page._hint.text() == ""     # noqa: SLF001
 
     # 锁着单号导入 → 文件挂在单号下
     dxf = tmp_path / "立面图.dxf"
@@ -309,15 +325,6 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
     page.select_order(no)
     assert page._files_table.rowCount() == 1                     # noqa: SLF001
 
-    # 沟通记录也绑单号
-    txt = tmp_path / "微信.txt"
-    txt.write_text("2026-09-01 10:00 张三：料单发你了\n", encoding="utf-8")
-    page.import_chat_path(str(txt))
-    assert page._chat_table.rowCount() == 1                      # noqa: SLF001
-    assert page._chat_table.item(0, 5).text() == no              # noqa: SLF001 - 单号列
-    page.select_order("")
-    assert page._chat_table.rowCount() == 1                      # noqa: SLF001
-
     # 导出订单：锁着单号但没有料单明细 → 如实说，不出空文书（2026-09-05 第 2、3 条）
     page.select_order(no)
     jumps: list[tuple] = []
@@ -335,16 +342,12 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
     assert page._files_table.rowCount() == 1                     # noqa: SLF001 - 文件还在
     assert page._files_table.item(0, 4).text() == "未归属"        # noqa: SLF001
 
-    # 删文件 / 沟通记录 / 任务单
+    # 删文件（任务单与沟通记录的删除入口在那两张建着不挂的表上，2026-10-04 D2 随表删了；
+    # 库层的删法由 test_deletes 锁着）
     page._files_table.selectRow(0)                               # noqa: SLF001
     said = page.delete_selected_files()
     assert "已删除 1 份文件" in said and page._files_table.rowCount() == 0   # noqa: SLF001
-    page._chat_table.selectRow(0)                                # noqa: SLF001
-    assert "1 条沟通记录" in page.delete_selected_chat()
-    assert page._chat_table.rowCount() == 0                      # noqa: SLF001
-    page._table.selectRow(0)                                     # noqa: SLF001
-    said = page.delete_selected_sheets()
-    assert "1 张任务单" in said and page._table.rowCount() == 1  # noqa: SLF001
+    assert not hasattr(page, "delete_selected_sheets") and not hasattr(page, "delete_selected_chat")
 
 
 def test_export_order_without_order_offers_to_make_one(monkeypatch, tmp_path):
@@ -510,10 +513,9 @@ def test_export_ledger_writes_file_without_touching_deliver_stage(monkeypatch, t
         assert [c.value for c in wb["订单"][1]][0] == "合同号"
 
 
-def test_export_ledger_does_not_depend_on_the_hidden_task_sheet_table(monkeypatch, tmp_path):
-    """2026-09-25 起任务单明细表建着不挂、缺省不随 refresh 填（切页卡顿那一轮）——「导出台账」
-    要导哪几张任务单得按检索条件当场查；照那张没填的表取，就是静默出一份零张任务单的台账。
-    这里**不**开 `want_hidden_tables`：表是空的，台账照样要把这一单的两张任务单都导出来。"""
+def test_export_ledger_queries_the_task_sheets_by_the_search_box(monkeypatch, tmp_path):
+    """「导出台账」要导哪几张任务单按检索条件当场查（2026-09-25 起那张任务单明细表就不随 refresh
+    填，2026-10-04 D2 整张删了）——照任何屏幕上的行缓存取，就是静默出一份零张任务单的台账。"""
     from bll import exports
     from bll.store import db as db_mod
 
@@ -532,8 +534,8 @@ def test_export_ledger_does_not_depend_on_the_hidden_task_sheet_table(monkeypatc
     page = OrdersActivity()
     page._exec_dialogs = False                                     # noqa: SLF001
     page._confirm_dialogs = False                                  # noqa: SLF001
-    page.refresh()                                                 # 缺省：那张表不填
-    assert page._table.rowCount() == 0 and page._rows == []        # noqa: SLF001
+    page.refresh()
+    assert page._sheets_listed == 2                                # noqa: SLF001
 
     said = page.export_ledger()
     assert "已导出" in said, said
@@ -570,38 +572,27 @@ def test_export_ledger_all_customers_and_empty(monkeypatch, tmp_path):
 
 # ---------------------------------------------------------------- 沟通记录
 
-def test_chat_tab_timeline_filter_and_import(monkeypatch, tmp_path):
-    page, _ = _page(monkeypatch, tmp_path)
+def test_chat_records_are_not_on_this_page(monkeypatch, tmp_path):
+    """2026-09-07 用户第 6 条沟通记录页签下线；2026-10-04 D2（用户「全部按建议删」）连那张建着不挂的
+    沟通记录表与「导入聊天记录」一起删了——归属走 AI 的「归到合同号」。库里的记录不动；
+    AI / 别的页带 focus=chat 过来照旧说清它不在这一页。"""
+    from bll.store import db as db_mod
+
+    page, db_path = _page(monkeypatch, tmp_path)
+    conn = db_mod.connect(db_path)
+    conn.execute("INSERT INTO chat_messages(customer, sender, content, sent_at)"
+                 " VALUES('山东冠鲁玻璃', '张三', '料单发你了', '2026-09-01 10:00')")
+    conn.commit()
+    conn.close()
     page.select_customer("山东冠鲁玻璃")
-    assert page._chat_table.rowCount() == 0                # noqa: SLF001
-    assert "没有沟通记录" in page._chat_count.text()        # noqa: SLF001 - 空状态只说事实
-
-    txt = tmp_path / "微信.txt"
-    txt.write_text("2026-09-01 10:00 张三：料单发你了\n2026-09-01 10:05 李四：收到\n"
-                   "2026-09-02 09:00 张三\n[图片]\n", encoding="utf-8")
-    said = page.import_chat_path(str(txt))
-    assert "3 条" in said                                   # 页签下线后不再切页签，但导入照常入库
-    assert page._chat_table.rowCount() == 3                # noqa: SLF001 - 控件仍在（未挂进页签）
-    # 最新在底部
-    assert page._chat_table.item(0, 0).text() == "2026-09-01 10:00:00"   # noqa: SLF001
-    assert page._chat_table.item(2, 0).text() == "2026-09-02 09:00:00"   # noqa: SLF001
-    assert page._chat_table.item(2, 2).text() == "图片"                   # noqa: SLF001
-
-    page._chat_search.setText("收到")                       # noqa: SLF001
-    hidden = [page._chat_table.isRowHidden(i) for i in range(3)]  # noqa: SLF001
-    assert hidden == [True, False, True]
-    assert "1 条" in page._chat_count.text()                # noqa: SLF001
-    page._chat_search.setText("")                          # noqa: SLF001
-    assert not any(page._chat_table.isRowHidden(i) for i in range(3))  # noqa: SLF001
-
-    again = page.import_chat_path(str(txt))
-    assert "之前已经导入过" in again and "3 条都已存在" in again
-    assert page._chat_table.rowCount() == 3                # noqa: SLF001
-
-    page.select_customer("")
-    said = page.import_chat_path(str(txt))
-    assert "没有当前客户" in said and "没导" in said       # 拒绝了、原因说了（铁律 12：不教怎么锁）
-    assert page._chat_table.rowCount() == 3                # noqa: SLF001 - 没多进一条
+    for gone in ("_chat_table", "_chat_page", "import_chat_path", "bind_chat_to", "_sheets_box",
+                 "want_hidden_tables"):
+        assert not hasattr(page, gone), gone
+    texts = [b.text() or b.accessibleName() for b in page.findChildren(QPushButton)]
+    assert "导入聊天记录" not in texts
+    assert page._overview.get("chat") is None              # noqa: SLF001 - 刷新不取
+    said = page.apply_params({"focus": "chat"})
+    assert "沟通记录页签已下线" in said
 
 
 # ---------------------------------------------------------------- 预览

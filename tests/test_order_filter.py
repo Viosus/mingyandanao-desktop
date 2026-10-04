@@ -112,12 +112,27 @@ def test_limit_caps_rows(conn) -> None:
     assert _nos(_filter(conn, limit=2)) == ["JX260801001.1", "JX260801002.1"]
 
 
-def test_total_ignores_filters(conn) -> None:
-    from bll.store.order_filter import task_sheet_total
+def test_count_uses_the_same_where_as_the_list(conn) -> None:
+    from bll.store.order_filter import task_sheet_count
 
-    assert task_sheet_total(conn) == 4
-    assert len(_filter(conn, customer="冠鲁")) == 2
-    assert task_sheet_total(conn) == 4
+    assert task_sheet_count(conn) == 4
+    assert task_sheet_count(conn, customer="冠鲁") == len(_filter(conn, customer="冠鲁")) == 2
+    assert task_sheet_count(conn, keyword="钢化") == 2
+
+
+def test_locate_task_sheet_counts_and_takes_the_first_by_task_no(conn) -> None:
+    """资源页「按关键词定位」（2026-10-04 D2）：一条 COUNT + 一条 LIMIT 1，叠检索栏的条件，
+    第一张按任务单号排（同列表与台账导出），只带 id / task_no / order_id。"""
+    from bll.store.order_filter import locate_task_sheet
+
+    n, first = locate_task_sheet(conn, "歇甲庄")
+    assert n == 2 and first["task_no"] == "JX260801001.1"
+    assert set(first) == {"id", "task_no", "order_id"}
+    n, first = locate_task_sheet(conn, "歇甲庄", customer="明言")      # 叠检索栏的客户条件
+    assert n == 1 and first["task_no"] == "JX260802003.1"
+    assert locate_task_sheet(conn, "查无此单") == (0, None)
+    with pytest.raises(ValueError, match="制单日期格式不对"):
+        locate_task_sheet(conn, "歇甲庄", date_from="08-01")
 
 
 def test_describe_filters_human_text() -> None:
@@ -151,15 +166,27 @@ def _make_orders_page(tmp_path, monkeypatch):
     from activity.orders_activity import OrdersActivity
 
     page = OrdersActivity()
-    page.want_hidden_tables(True)     # 这里数的是那张建着不挂的任务单表（2026-09-25 起缺省不填）
     return page
+
+
+def _listed_sheets(page) -> list[str]:
+    """检索栏现在这份条件筛出的任务单号——「导出台账」与台账那句「共 N 张任务单」用的就是它
+    （那张建着不挂的任务单明细表 2026-10-04 D2 删了，这里不再数表格行）。"""
+    from bll.store import db as db_mod
+
+    conn = db_mod.connect()
+    try:
+        return _nos(_filter(conn, **page._filters.sheet_kwargs()))      # noqa: SLF001
+    finally:
+        conn.close()
 
 
 def test_orders_page_filter_bar_offscreen(tmp_path, monkeypatch) -> None:
     page = _make_orders_page(tmp_path, monkeypatch)
     page._f_customer.setText("冠鲁")          # noqa: SLF001
     page.refresh()
-    assert page._table.rowCount() == 2
+    assert page._sheets_listed == 2           # noqa: SLF001
+    assert _listed_sheets(page) == ["JX260801001.1", "JX260801002.1"]
     # 2026-09-08 用户第 2 条：刷新不再往底栏念数目；「这张表是筛过的」还得说
     assert page._hint.text() == ""            # noqa: SLF001
     assert "筛选" in page._orders_note.text()  # noqa: SLF001
@@ -167,21 +194,23 @@ def test_orders_page_filter_bar_offscreen(tmp_path, monkeypatch) -> None:
     page._f_grade.setCurrentIndex(            # noqa: SLF001 - 等级 A 叠加
         page._f_grade.findData("A"))
     page.refresh()
-    assert page._table.rowCount() == 1
-    assert page._table.item(0, 0).text() == "JX260801001.1"
+    assert page._sheets_listed == 1           # noqa: SLF001
+    assert _listed_sheets(page) == ["JX260801001.1"]
+    # 按关键词定位叠着检索栏的条件找（「明言」的那两张被客户 + 等级筛掉了）
+    assert "已定位到「JX260801001.1」" in page.apply_params({"keyword": "歇甲庄"})
 
     page._clear_filters()                     # 清除恢复全量
-    assert page._table.rowCount() == 4
+    assert page._sheets_listed == 4           # noqa: SLF001
 
 
 def test_orders_page_bad_date_says_so(tmp_path, monkeypatch) -> None:
     page = _make_orders_page(tmp_path, monkeypatch)
     page.refresh()
-    assert page._table.rowCount() == 4
+    assert page._sheets_listed == 4           # noqa: SLF001
     page._f_date_from.setText("08-01")        # noqa: SLF001
     page.refresh()
     assert "制单日期格式不对" in page._hint.text()  # noqa: SLF001
-    assert page._table.rowCount() == 4, "格式错误不许清掉已显示的数据"
+    assert page._sheets_listed == 4, "格式错误不许清掉已显示的数据"   # noqa: SLF001
 
 
 def test_orders_page_filtered_empty_still_shows_it_is_filtered(tmp_path, monkeypatch) -> None:
@@ -189,7 +218,7 @@ def test_orders_page_filtered_empty_still_shows_it_is_filtered(tmp_path, monkeyp
     page = _make_orders_page(tmp_path, monkeypatch)
     page._f_customer.setText("不存在的客户")  # noqa: SLF001
     page.refresh()
-    assert page._table.rowCount() == 0
+    assert page._sheets_listed == 0           # noqa: SLF001
     assert page._hint.text() == ""            # noqa: SLF001
     assert "筛选" in page._orders_note.text()  # noqa: SLF001
     assert page._bar.isHidden(), "库里有单，只是没命中——别弹导入提示"
