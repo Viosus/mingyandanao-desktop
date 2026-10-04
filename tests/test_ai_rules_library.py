@@ -235,6 +235,16 @@ def test_the_plan_skips_shipped_entries_and_proposes_the_rest() -> None:
     assert "换成了标题" in contract.source_ref
 
 
+def test_a_dash_without_a_space_does_not_stay_in_the_title() -> None:
+    """2026-10-01 张浩雨那台机器真迁出来一条标题「-加工要求规则按此顺序」：条目符号后面没空格。
+    指纹不受影响（`normalize_text` 一个字没动，否则和出厂指纹表对不上）。"""
+    from bll.knowledge.migrate_rules import _title_of, fingerprint
+
+    assert _title_of("-加工要求规则按此顺序") == "加工要求规则按此顺序"
+    assert _title_of("- 加工要求规则按此顺序") == "加工要求规则按此顺序"
+    assert fingerprint("common", "-甲") != fingerprint("common", "甲")
+
+
 def test_the_real_shipped_versions_are_known() -> None:
     """git 里随程序发过的每一版，逐条都在指纹表里（生成器 tools/make_legacy_rule_hashes.py）。"""
     from bll.knowledge.legacy_rule_hashes import SHIPPED
