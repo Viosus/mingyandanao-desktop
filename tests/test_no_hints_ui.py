@@ -384,6 +384,8 @@ def scan_source(source: str, path: str) -> list[Hit]:
 #: 界面那几条规矩（名字、标签、悬停调用）是 activity/ 与 ui/ 的事，bll 里没有控件，这里**只查「下一步」的
 #: 记号**；只回给模型、从不上屏的字照样登记放行（`hint_allowlist.SITES`，理由写清）。
 #: 没在名单上的 bll 模块还没收过，名单只许变长——收完一个加一个。
+#: 唯一的例外是模块本身被删了：删文件的同一笔里把它的那一项一起拿掉（2026-10-04 删
+#: `bll/store/sync.py` 时立的口径，不然 `test_bll_message_module_list_points_at_real_files` 那条会红）。
 BLL_MESSAGE_MODULES: tuple[str, ...] = (
     # bll-a
     "bll/ai/availability.py", "bll/ai/chat_service.py", "bll/auth/maintenance.py",
@@ -407,7 +409,7 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/formats/ai_convert.py", "bll/formats/ai_form.py", "bll/formats/content.py",
     "bll/formats/pdf_cn.py", "bll/formats/to_order.py", "bll/knowledge/assemble.py",
     "bll/knowledge/lint.py", "bll/knowledge/sources.py", "bll/parsers/sheet_scan.py",
-    "bll/search/quick.py", "bll/store/links.py", "bll/store/order_filter.py", "bll/store/sync.py",
+    "bll/search/quick.py", "bll/store/links.py", "bll/store/order_filter.py",
     # 2026-09-29 立面图玻璃尺寸统计：进度与结果进整理页状态行
     "bll/dwg/elevation.py", "bll/formats/glass_takeoff.py",
     # 2026-10-03 客户双端同步：写完的那句话进客户页的状态条

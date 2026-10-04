@@ -484,9 +484,9 @@ def bind_task_sheets(conn: sqlite3.Connection, order_id: int | None, ids: list[i
     return said
 
 
-# ---------------------------------------------------------------- 改单字段的校验（AI 工具与离线队列共用）
+# ---------------------------------------------------------------- 改单字段的校验（AI 工具用）
 
-#: 可改字段白名单（与 bll/ai/tools._ORDER_FIELDS、bll/store/sync.LOCAL_ORDER_FIELDS 一致）
+#: 可改字段白名单（与 bll/ai/tools._ORDER_FIELDS 一致）
 ORDER_FIELDS = ("status", "order_date", "delivery_date", "project_name", "customer")
 
 

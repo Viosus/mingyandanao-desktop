@@ -163,12 +163,8 @@ def test_missing_advised_fields_are_listed_by_name(conn):
     missing = spec.missing_advised()
     labels = {f.label for f in missing}
     assert "合同编号" in labels and "项目名称" in labels
-
-    text = spec.advice_text()
-    assert "合同编号" in text and "项目名称" in text
-    assert str(len(missing)) in text
-    # 2026-09-28 铁律 12：只列空着的是哪几项，不接「不填也能生成…填了更完整」那半句说明
-    assert "不填也能生成" not in text and "填了更完整" not in text
+    # 措辞（「空着的：…」只列字段名）在 activity/form_flow._confirm_form 那一处；
+    # 原先这里还锁着 `FormSpec.advice_text` 那份没人上屏的措辞，2026-10-04 随函数一起删
 
 
 def test_advised_fields_do_not_block_generating(conn):
@@ -180,7 +176,7 @@ def test_advised_fields_do_not_block_generating(conn):
     order_id = _order(conn, contract_no="", project_name="", delivery_date="")
     spec = load_form_spec("contract", conn=conn, order_id=order_id)
     assert spec.missing_advised()          # 确实缺了几项
-    assert spec.check_text() == ""         # 但**不拦**
+    assert not spec.missing_required()     # 但**不拦**：拦不拦只看必填（chat_form._on_submit）
 
 
 def test_complete_form_passes_check(conn):
@@ -189,7 +185,7 @@ def test_complete_form_passes_check(conn):
     for fld in spec.all_fields():
         if (fld.required or fld.advise) and not fld.value:
             fld.value = "手工补的"
-    assert spec.check_text() == "" and spec.advice_text() == ""
+    assert not spec.missing_required() and not spec.missing_advised()
 
 
 # ---------------------------------------------------------------- 草稿

@@ -8,7 +8,8 @@
 - 枚举不用 CHECK 锁死（现场会扩），校验在 config 层。
 
 库文件位置：`<data_root>/erpf.db`（data_root 见 config/app.yaml；仓库内不落业务数据）。
-pending_ops 为多机预留（M4 落地重放；建表先行，客户端代码日后不重写）。
+pending_ops 建表留着（共库没有 DROP 权限、老客户端兼容）；原先读写它的离线写队列
+bll/store/sync.py 生产代码从没调过，2026-10-04 按用户拍板删了（D3），现在没有代码读写这张表。
 
 共库（2026-09-05）：`connect()` 按 config 的 `database.engine` 分流——sqlite 照旧；mysql 走
 bll/store/dbapi.connect_mysql（同一份 DDL 模板加 `erpf_` 前缀建在 RDS 上，翻译规则见 dbapi 文件头）。

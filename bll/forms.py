@@ -37,7 +37,7 @@ class FormField:
     required: bool = False
     source: str = ""
     #: 建议填但**不拦**：缺了只在提交时如实列出来，照样能生成（2026-09-08 用户拍板，
-    #: 见 FormSpec.check_text）。与 required 互斥：required 才拦。
+    #: 见 FormSpec.missing_advised）。与 required 互斥：required 才拦。
     advise: bool = False
     #: kind=choice 时的候选项
     options: list[str] = field(default_factory=list)
@@ -79,37 +79,19 @@ class FormSpec:
                 if f.required and not str(f.value or "").strip()]
 
     def missing_advised(self) -> list[FormField]:
-        """建议填但还空着的字段（如实列出来，但**不拦**）。"""
-        return [f for f in self.all_fields()
-                if f.advise and not f.required and not str(f.value or "").strip()]
-
-    def check_text(self) -> str:
-        """提交前的自检结论。都齐了返回空串。
+        """建议填但还空着的字段（如实列出来，但**不拦**）。
 
         2026-09-08 用户拍板：「导出订单的时候硬约束只有产品本身的参数，交期之类的无所谓的」。
         产品参数（有没有明细、面积/数量齐不齐、价格算不算得出来）的闸门在
         `bll/exports_order.price_status` 与接单页「导出订单」那一层，缺了照旧拦；
-        表单这一层的合同项（客户、项目、合同编号、签订日期、交期…）一律改成**建议填**：
-        缺了在提交前如实列出来给人看一眼，但不拦住生成——它们不是产品参数，
-        客户还没定交期照样要先把订单文书发出去。缺项也会进文书的「要注意」说明里
-        （见 activity/form_flow._render_contract），文书本身空着，绝不编数（铁律 3）。
+        表单这一层的合同项（客户、项目、合同编号、签订日期、交期…）一律是**建议填**：
+        缺了在提交前的确认卡上如实列出来（`activity/form_flow._confirm_form`），但不拦住生成
+        ——它们不是产品参数，客户还没定交期照样要先把订单文书发出去。文书本身空着，
+        绝不编数（铁律 3）。缺必填时那句话只在 `ui/widgets/chat_form._on_submit` 一处
+        （原先这里的 `check_text` / `advice_text` 各抄过一份措辞、只有测试读，2026-10-04 删）。
         """
-        missing = self.missing_required()
-        if not missing:
-            return ""
-        names = "、".join(f.label for f in missing)
-        # 2026-09-28 铁律 12：结果一句话说完就停，「补齐之后才能生成」是下一步；
-        # 措辞与 chat_form 那一行同一句
-        return f"还有 {len(missing)} 项必填没写：{names}，没生成。"
-
-    def advice_text(self) -> str:
-        """建议填的缺项提示。都填了返回空串。**不拦生成**。"""
-        missing = self.missing_advised()
-        if not missing:
-            return ""
-        names = "、".join(f.label for f in missing)
-        # 2026-09-28 铁律 12：只列空着的是哪几项，「不填也能生成…填了更完整」是说明，删
-        return f"这 {len(missing)} 项合同上有、这里还空着：{names}。"
+        return [f for f in self.all_fields()
+                if f.advise and not f.required and not str(f.value or "").strip()]
 
 
 # ---------------------------------------------------------------- 读定义

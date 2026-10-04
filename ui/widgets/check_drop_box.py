@@ -32,8 +32,9 @@
 **2026-09-28 铁律 12：空框只有名字和虚线框**。原先空框里那句「把料单、合同、任务单、图纸拖到这里
 或者点一下这个框……」（`_EMPTY_HINT`，调用方还能用 `empty_hint=` 换一句）与状态行上的「空的」都删了；
 标题上的角色只摆那个词（「核对框 1 · 范本」），整句说明不再挂进悬停；叉的悬停与读屏名就是它的名字。
-`_hint` 这个标签对象、`empty_hint=` 形参、`set_hint_visible` / `hint_visible` 都**留着**
-（格式页与眼睛的小浮层按这几个名字调），只是那一行从此什么都不摆。
+`_hint` 这个标签对象与 `empty_hint=` 形参**留着**（用例按 `_hint` 找它；传了 `empty_hint=` 也不摆），
+只是那一行从此什么都不摆。原先给眼睛的整理小窗加的开关 `set_hint_visible` / `hint_visible`
+到这时只剩记账、没人调，2026-10-04 删。
 """
 
 from __future__ import annotations
@@ -258,9 +259,6 @@ class CheckDropBox(QFrame):
         self._state.hide()
         col.addWidget(self._state)
 
-        #: 调用方说过「这一行准不准摆」（2026-09-27 #16 给眼睛的整理小窗加的开关）。
-        #: 2026-09-28 铁律 12 起那一行本来就什么都不摆，这个开关只剩记账：`hint_visible()` 照实回。
-        self._hint_allowed = True
         #: 原先空框里那句引导的标签。**对象留着、恒空、恒藏**（格式页与用例按 `_hint` 找它）
         self._hint = QLabel("")
         self._hint.setObjectName("checkDropHint")
@@ -292,19 +290,6 @@ class CheckDropBox(QFrame):
 
     def paths(self) -> list[str]:
         return list(self._paths)
-
-    def set_hint_visible(self, on: bool) -> None:
-        """调用方说「空框那一行准不准摆」（2026-09-27 #16）。
-
-        2026-09-28 铁律 12 起那一行本来就什么都不摆，这里只记下开关（`hint_visible()` 照实回）：
-        **不再往框的悬停里塞那句话**（原先藏起来时把引导句接在悬停前面，那也是提示），
-        框自己的悬停一个字不动。同一个值调两次是空操作。
-        """
-        self._hint_allowed = bool(on)
-
-    def hint_visible(self) -> bool:
-        """调用方最后一次说的「准不准摆」。那一行此刻恒藏着——空框里不写引导。"""
-        return self._hint_allowed
 
     def _place_hint(self, show_when_empty: bool) -> None:  # noqa: ARG002 - 留着这个名字给老调用点
         """空框那一行的显隐**只此一处**：恒藏（铁律 12：空框只有名字和虚线框）。"""

@@ -206,35 +206,64 @@ def _kind_of(path: str) -> str:
     return "other"
 
 
-def _resolve_path(row: dict, conn=None) -> tuple[str, int | None, str]:
-    """(本机路径, file_id, 说不通时的中文原因)。
+def _accepts_progress(fn) -> bool:
+    """`fn` 收不收 `progress=` 关键字（用例换进来的假 materialize 常常不收）。看不出签名按收算。"""
+    import inspect
 
-    行里带库主键就走正路 `files_open.local_path_for`（云端为真，需要时取回本机）；
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return True
+    if "progress" in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _resolve_path(row: dict, conn=None, progress=None) -> tuple[str, int | None, str, str]:
+    """(本机路径, file_id, 说不通时的中文原因, 给人看的文件名)。
+
+    行里带库主键就走正路 `blobs.materialize`（云端为真，需要时取回本机）；
     **按框核对的发现没有主键**，但它的 `source_file` 就是磁盘上的实路径——
     在此之前这种行右键恒置灰、理由还是「这一行没有带出主键，没法回查数据库」
     （内部术语甩给用户，铁律 6），其实根本不用查库。
-    """
-    from bll.files_open import local_path_for
 
+    2026-10-04 卡顿与瘦身 W11：取件**用调用方手上这条连接**直接调 `blobs.materialize(conn, 行)`，
+    不再经 `files_open.local_path_for`——那个函数自己再 `db.connect()` 一次，一次双击就是两条
+    新连接（RDS 上每条 0.6～0.75 秒）。`local_path_for` 本身不动：别处不带连接调它时照旧自己开库。
+    `progress(已传, 总)` 只在给了、而且 materialize 收它时才往下传（同 `upload_tasks.progress_kwargs`）。
+    第四格是库里登记的原名：云端取回的那份落在缓存里、按内容哈希命名，照它说「已打开 e91aa…xlsx」
+    人认不出是哪份（同 W11 实测）；没有原名时空着，由 `plan_for` 退回路径上的名字。
+    """
     if row.get("id") is not None and conn is not None:
-        from bll.store import links
+        from bll.store import blobs, links
 
         ref = links.resolve_file(conn, "check_finding", row)
         if getattr(ref, "ok", False) and getattr(ref, "file_id", None) is not None:
-            path, note = local_path_for(int(ref.file_id))
+            fn = blobs.materialize              # 调用那一刻才取，用例 monkeypatch 得进来
+            kwargs = {"progress": progress} if progress is not None and _accepts_progress(fn) else {}
+            path, note = fn(conn, {"id": int(ref.file_id)}, **kwargs)
+            shown = ""
+            for raw_name in (getattr(ref, "src_path", ""), getattr(ref, "archive_path", "")):
+                raw_name = str(raw_name or "").strip()
+                if raw_name and not raw_name.lower().startswith(("http://", "https://")):
+                    shown = Path(raw_name.replace("\\", "/")).name
+                    break
             if path:
-                return path, int(ref.file_id), ""
-            return "", int(ref.file_id), note or "这份文件取不回来。"
+                return path, int(ref.file_id), "", shown
+            return "", int(ref.file_id), note or "这份文件取不回来。", shown
     raw = str(row.get("source_ref") or row.get("source_file") or "").strip()
     if raw and Path(raw).is_file():
-        return raw, None, ""
+        return raw, None, "", ""
     if raw:
-        return "", None, f"这一条来自「{Path(raw).name}」，但它已经不在本机了。"
-    return "", None, "这一条没有记下它来自哪份文件。"
+        return "", None, f"这一条来自「{Path(raw).name}」，但它已经不在本机了。", ""
+    return "", None, "这一条没有记下它来自哪份文件。", ""
 
 
-def plan_for(row: dict, conn=None, *, cfg: dict | None = None) -> LocatePlan:
-    """一条发现 → 打开什么、停在哪。**每一步降级都如实写进 `said`。**"""
+def plan_for(row: dict, conn=None, *, cfg: dict | None = None, progress=None) -> LocatePlan:
+    """一条发现 → 打开什么、停在哪。**每一步降级都如实写进 `said`。**
+
+    会连库（页码）、会取件、会重扫表格，所以核对页把它放在后台线程上调（2026-10-04 W11）；
+    `progress` 交给取件那一步画底栏那枚环。"""
     opts = ((cfg or {}).get("locate") or {})
     xls_opts = opts.get("excel") or {}
     # **跨框发现优先用 `at_where`（被查那一侧的半截）**，2026-09-16。
@@ -244,12 +273,12 @@ def plan_for(row: dict, conn=None, *, cfg: dict | None = None) -> LocatePlan:
     # 真值是「4-南立面玻璃第 5 行」，两行都真实存在）。`where` 本身一个字符不动。
     where = (str(row.get("at_where") or "")
              or str(row.get("where_text") or row.get("where") or ""))
-    path, file_id, why = _resolve_path(row, conn)
+    path, file_id, why, shown = _resolve_path(row, conn, progress)
     if not path:
         return LocatePlan(said=why or "这一条没法定位到文件。", file_id=file_id)
 
     kind = _kind_of(path)
-    name = Path(path).name
+    name = shown or Path(path).name
     plan = LocatePlan(kind=kind, path=path, file_id=file_id, ok=True, depth="file",
                       said=f"已打开 {name}。")
 

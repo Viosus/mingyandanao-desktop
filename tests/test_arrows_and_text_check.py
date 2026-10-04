@@ -101,8 +101,8 @@ def test_the_back_arrow_is_repainted_when_the_theme_changes():
     """换主题 / 换字号之后箭头要重画（2026-09-23 放行前审第二条与我这批相关的）。
 
     `arrow_marks` 那边为颜色特地写了「每次现画、不缓存」，而当年的阶段条**只在建按钮和
-    `set_back_enabled` 时调过它**——设置页换主题走 `reload_app_styles`（重设 app 样式表
-    + `refresh_style_tree`），那两步只重抛光 QSS，按钮上那枚**位图**不跟着变，
+    `set_back_enabled` 时调过它**——设置页换主题走 `reload_app_styles`（重设 app 样式表；
+    2026-10-04 起不再整树 `refresh_style_tree`），那一步只重抛光 QSS，按钮上那枚**位图**不跟着变，
     于是浅色主题里留着一枚深色主题的浅灰箭头，看不见。内容区顶栏接手后同一个坑照样在，
     所以这条锁的是 `ContentHeader`。
     """
@@ -278,10 +278,9 @@ def test_a_truncated_text_file_never_passes_quietly(tmp_path):
 def test_the_text_rule_has_a_chinese_name_and_a_code_level_default():
     """新规则的缺省不许只写在 YAML 里——升级上来的机器读不到新增段（那个坑的第 N 次）。"""
     from bll.check.cross_box import RULE_IDS, _text_params
-    from bll.check.rules import rule_desc, rule_title
+    from bll.check.rules import rule_title
 
     assert "box-text-diff" in RULE_IDS
     assert rule_title("box-text-diff") != "box-text-diff"
-    assert rule_desc("box-text-diff")
     assert _text_params({})["enabled"] is True        # 配置里没这一段也照样跑
     assert _text_params({"rules": {"box-text-diff": {"enabled": False}}})["enabled"] is False

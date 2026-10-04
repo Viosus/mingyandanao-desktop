@@ -295,11 +295,10 @@ def test_box_check_never_calls_a_model() -> None:
 def test_cross_box_rules_have_chinese_names() -> None:
     """铁律 6：界面上给人看的是中文名，不是 box-piece-diff 这种 id。"""
     from bll.check.cross_box import RULE_IDS
-    from bll.check.rules import rule_desc, rule_title
+    from bll.check.rules import rule_title
 
     for rid in RULE_IDS:
         assert rule_title(rid) != rid, f"{rid} 没有中文名"
-        assert rule_desc(rid), f"{rid} 没有一句话说明"
 
 
 def test_shipped_config_declares_every_cross_box_rule() -> None:

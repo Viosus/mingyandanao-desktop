@@ -8,8 +8,7 @@
 ② AI 工具 `kb_add`（`bll/ai/tools._kb_add`，写操作过确认卡片，能绑的页面在 `_ACTION_PAGES`）。
 没有「维护知识库」权限的人新增的条目是**待确认**的提议，读的地方一律跳过（`kb_entries.LIVE`）。
 （doc 21 §六-12：这一对关系断了不会报错，只是读的地方从此永远是空的。）
-`bll/store/sync._local_add_kb_entry`（断网先落本机）也能写 kind='action'，但它不写 `action_json`，
-而且生产代码里没人调 `sync.local_apply`，不算一个入口。
+（原先的离线写队列 `bll/store/sync.py` 也能写 kind='action'，生产代码从没调过它，2026-10-04 删。）
 
 读的一侧**以代码为准**（原先写的「三处读同一份」不成立）：
 - 本模块的 `list_actions` 眼下只有 Ctrl+K 快速跳转一个调用方（`bll/search/quick._actions`）；

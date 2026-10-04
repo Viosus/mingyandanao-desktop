@@ -371,8 +371,8 @@ class FormCard(QFrame):
         for fld in self._spec.all_fields():
             fld.value = self.values().get(fld.key, "")
         # 判「缺了哪几项必填」仍只在 `FormSpec.missing_required` 一处；这里只管措辞：
-        # 结果一句话说完就停（2026-09-28 铁律 12）——`check_text()` 末尾那句「补齐之后才能生成。」
-        # 是下一步，不接
+        # 结果一句话说完就停（2026-09-28 铁律 12）——原先 `FormSpec.check_text()` 末尾那句「补齐之后才能生成。」
+        # 是下一步，不接。那个函数 2026-10-04 删了，下面这句措辞从此只此一份
         missing = self._spec.missing_required()
         if missing:
             names = "、".join(f.label for f in missing)

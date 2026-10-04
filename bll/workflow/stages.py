@@ -72,8 +72,8 @@ class StageState:
     badge: str = ""
     #: 详情：一句中文人话，鼠标悬停或底栏显示
     detail: str = ""
-    #: 下一步该干什么（给底栏的引导用），空串表示没有建议
-    next_hint: str = ""
+    # 原先这里还有 `next_hint`（「下一步该干什么」那一句，给阶段底栏的引导用）。底栏
+    # 2026-09-28 整条去掉之后它只剩赋值没人读，2026-10-04 删（铁律 12：界面不写下一步）。
     #: **这一步归哪个页面管**——阶段条靠它判断「用户正站在哪一步」。
     #: 这是阶段的身份，任何分支都不许改它（2026-08-28 踩过：当年的图纸阶段在缺料单
     #: 明细时把 page 改成 "orders" 去指导入口，结果站在那页时阶段条整条不亮）。
@@ -137,7 +137,6 @@ def _stage_intake(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         # 只说做到哪儿、卡在哪儿；「把…导进来就算…」「先处理…再往下走」「在…能找回」这类
         # 下一步与说明一律不接（下面各档同此）
         st.detail = "库里还没有订单。"
-        st.next_hint = "导入第一份单据"
         st.params = {"focus": "import"}
         return st
 
@@ -150,7 +149,6 @@ def _stage_intake(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         st.state = "active"
         st.badge = f"缺{'、'.join(missing)}"
         st.detail = f"已有 {orders} 个订单，但还缺{'、'.join(missing)}。"
-        st.next_hint = f"补上{'、'.join(missing)}"
         st.params = {"focus": "import"}
         return st
 
@@ -167,7 +165,8 @@ def _stage_format(conn: sqlite3.Connection, order_id: int | None) -> StageState:
     判据（2026-08-30，按对抗核验订正后的七档）：
     - `wanted` = 需要人工核对的识别件数。**显式白名单**：doc_kind='handwritten'
       或 kind='image'。刻意不用 kind LIKE '%scan%'——那会把合同扫描件捞进来，
-      而合同扫描件归 pdf_scan 那条链路管（有电子原件一律用原件，拍板口径）。
+      而合同扫描件不归这一步管——有电子原件一律用原件（拍板口径）；只有扫描件的合同
+      只登记档案（scanner.can_auto_parse 对 pdf_scan 恒 False），不进人工逐格核对这一档。
     - wanted == 0 → skipped：本单的单据都是电子原件，用不上这一步。
     - 有 review_status='rejected' → blocked（这一档要**先于**「核了一半」判，
       否则部分完成会把「有废件」盖过去）。
@@ -192,7 +191,6 @@ def _stage_format(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         st.state = "blocked"
         st.badge = f"{rejected} 张废件"
         st.detail = f"有 {rejected} 张识别件被标记为不可用（照片太糊或不是料单）。"
-        st.next_hint = "去整理页处理"
         return st
 
     done_n = _count(conn, "SELECT COUNT(*) " + base
@@ -201,7 +199,6 @@ def _stage_format(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         st.state = "active"
         st.badge = f"{done_n}/{wanted}"
         st.detail = f"有 {wanted - done_n} 张手写/拍照单据还没人逐格核对完。"
-        st.next_hint = "去整理页核对"
         st.next_page = "format"
         return st
 
@@ -228,7 +225,6 @@ def _stage_check(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         # 行为不改（不落库这条锁着测试），改说辞：说清「留档」才算数，并指向真实的去处。
         # 括号里是原因（为什么核对页出过结论、这里仍说没有），不是下一步，留着
         st.detail = "这一单还没有留档的核对记录（按框比对的结果不写进数据库）。"
-        st.next_hint = "去核对页把单据拖进框"
         return st
 
     # 已忽略的不算数（v0.4.1 用户右键忽略过的），但 detail 里如实带一句
@@ -252,7 +248,6 @@ def _stage_check(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         st.state = "blocked"
         st.badge = f"{errors} 个错误"
         st.detail = f"最近一次核对有 {errors} 个错误、{warnings} 条提醒。{ignored_note}"
-        st.next_hint = "看看错在哪"
         st.params = {"focus": "errors"}
         return st
 
@@ -269,7 +264,6 @@ def _stage_check(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         st.state = "blocked"
         st.badge = "未通过"
         st.detail = (run["summary"] or "").strip() or "最近一次核对未通过。"
-        st.next_hint = "看看核对结论"
         return st
 
     st.state = "done"
@@ -299,7 +293,6 @@ def _stage_quote(conn: sqlite3.Connection, order_id: int | None) -> StageState:
     if not n:
         st.state = "active"
         st.detail = "还没出过报价。"
-        st.next_hint = "算一次价"
         return st
 
     st.state = "done"
@@ -320,7 +313,6 @@ def _stage_deliver(conn: sqlite3.Connection, order_id: int | None) -> StageState
     if not n:
         st.state = "active"
         st.detail = "还没导出过提料分单或任务单。"
-        st.next_hint = "导出提料分单"
         return st
 
     st.state = "done"
@@ -363,7 +355,6 @@ def stage_states(
             if st.state == "skipped":
                 continue
             st.state = "pending"
-            st.next_hint = ""
             if not st.detail:
                 st.detail = f"「{states[blocked_at].title}」那一步卡住了。"
         return states
@@ -378,7 +369,6 @@ def stage_states(
             seen_active = True
         else:
             st.state = "pending"
-            st.next_hint = ""
     return states
 
 

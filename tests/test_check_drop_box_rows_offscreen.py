@@ -143,8 +143,7 @@ def test_an_empty_box_shows_only_its_name(tmp_path) -> None:
     """2026-09-28 铁律 12：空框只有名字和虚线框。
 
     原先那句「把料单、合同、任务单、图纸拖到这里 / 或者点一下这个框……」与状态行上的「空的」
-    都删了；调用方再传 `empty_hint=` 也不摆（形参留着只为老调用方不必改）；
-    `set_hint_visible` 只记开关，不再往框的悬停里塞那句话；标题的悬停不挂角色整句。
+    都删了；调用方再传 `empty_hint=` 也不摆；框的悬停里不塞那句话；标题的悬停不挂角色整句。
     """
     from PySide6.QtWidgets import QLabel
 
@@ -154,10 +153,7 @@ def test_an_empty_box_shows_only_its_name(tmp_path) -> None:
     assert shown == ["核对框 1 · 范本"], shown
     assert box._title.toolTip() == ""                                      # noqa: SLF001
     assert box.toolTip() == ""
-    box.set_hint_visible(False)
-    assert box.hint_visible() is False and box.toolTip() == "", box.toolTip()
-    box.set_hint_visible(True)
-    assert box.hint_visible() is True and box._hint.isHidden()              # noqa: SLF001
+    assert box._hint.isHidden() and box._hint.text() == ""                  # noqa: SLF001
     box.deleteLater()
     _app.processEvents()
 

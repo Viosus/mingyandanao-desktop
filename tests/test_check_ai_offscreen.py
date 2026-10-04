@@ -4,8 +4,9 @@
 可用就起 AI 那种线程，不可用退回模块并在提示条第一句说为什么。
 
 锁的：没有那颗键了、框空着时如实说；模型可用 → 拖入排 1500ms 那一拍、`run_box_check` 起
-`_AiCheckWorker`；不可用 → `_BoxCheckWorker`、提示条第一句带原因；`run_ai_check` 仍是「现在
-就让 AI 看」的入口、与自动那条路共用一个槽位；AI 跑着时框里又变了 → 请它停、作废那一趟；
+`_AiCheckWorker`；不可用 → `_BoxCheckWorker`、提示条第一句带原因；两种线程只有一个槽位，
+AI 跑着时再来一次就说「还在跑」并记下要补一次（页面上原先那个 `run_ai_check()` 入口只剩用例在调，
+2026-10-04 删）；AI 跑着时框里又变了 → 请它停、作废那一趟；
 AI 的结果走按框核对同一条显示路但抬头 / 总结 / 提示条说明这是 AI 核对；AI 没成时第一句就说，
 没出结果时也要发 box_check_shown(False)。
 """
@@ -75,7 +76,8 @@ def _model(monkeypatch, ok: bool, why: str = "") -> None:
 def test_the_ai_button_is_gone_and_empty_boxes_say_so(monkeypatch, tmp_path) -> None:
     page = _page(monkeypatch, tmp_path)
     assert not hasattr(page, "_ai_btn"), "「AI 核对」不再是一颗键——模型可用时它是缺省"
-    said = page.run_ai_check()
+    _model(monkeypatch, True)
+    said = page.run_box_check()
     assert "空的" in said
     assert page._ai_worker is None and page._box_worker is None   # noqa: SLF001
     assert "「AI 核对」" not in said, "指去一颗已经不存在的键"
@@ -137,24 +139,24 @@ def test_run_box_check_falls_back_to_modules_and_says_why_first(monkeypatch, tmp
     page._clear_box_worker()                                       # noqa: SLF001
 
 
-def test_run_ai_check_is_the_ai_now_entry_and_shares_the_single_slot(monkeypatch, tmp_path) -> None:
-    """`run_ai_check` 不问模型可不可用（用不上时 ai_review 自己会如实回 ok=False）；
-    它起的线程落在与自动那条路**同一个**槽位上，第二次来就说「还在跑」并记下要补一次。"""
+def test_the_ai_worker_shares_the_single_slot(monkeypatch, tmp_path) -> None:
+    """AI 那种线程落在与模块那种**同一个**槽位上：它跑着时再来一次，就说「还在跑」并记下要补一次，
+    不另起第二条线程。"""
     from activity import check_activity as ca
 
     page = _page(monkeypatch, tmp_path)
     _no_threads(monkeypatch)
-    _model(monkeypatch, False, "模型是演示（mock）模式")
+    _model(monkeypatch, True)
     _drop(page, tmp_path)
     page._debounce.stop()                                          # noqa: SLF001
-    said = page.run_ai_check()
-    assert "已开始 AI 核对" in said
-    assert isinstance(page._box_worker, ca._AiCheckWorker)        # noqa: SLF001
+    page.run_box_check()
+    worker = page._box_worker                                      # noqa: SLF001
+    assert isinstance(worker, ca._AiCheckWorker)
     assert page.is_box_check_running()
     again = page.run_box_check()
     assert "还在跑" in again
+    assert page._box_worker is worker                              # noqa: SLF001
     assert page._box_rerun_pending is True                         # noqa: SLF001
-    assert "还在跑" in page.run_ai_check()
     page._box_rerun_pending = False                                # noqa: SLF001
     page._clear_box_worker()                                       # noqa: SLF001
 

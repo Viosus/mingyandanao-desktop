@@ -1,7 +1,7 @@
 """核对结果怎么摆给人看——**纯显示层，一个字符都不回写**（2026-09-14）。
 
-管三件事：出处怎么拆（`split_where`）、结论那句话怎么说（`verdict_line`）、
-一条发现该进哪个分区（`bucket_of`）。都是纯函数、零 Qt（铁律 9），
+管两件事：出处怎么拆（`split_where`）、一条发现该进哪个分区（`bucket_of`）。
+（结论那一句 `verdict_line` 2026-09-17 起没人上屏，2026-10-04 删。）都是纯函数、零 Qt（铁律 9），
 核对页与将来别的消费方共用一份。**跳转定位在隔壁 `bll/check/locate.py`**，
 那一头要连库、要读磁盘，和这里的纯字符串加工分开放。
 
@@ -209,9 +209,6 @@ def clip(text: str, limit: int) -> str:
 #: 默认分区口径。真值以 `config/check_rules.yaml` 的 `presentation.triage` 为准
 _DEFAULT_TRIAGE = {"todo": ("error", "warning"), "cannot_check": ("info",)}
 
-#: 出现这些级别就说「先别下单」。真值以 `presentation.verdict.block_on` 为准
-_DEFAULT_BLOCK_ON = ("error",)
-
 #: 同一个分区里再按这个排（`sort_findings`）。认不出的级别当提醒——
 #: 与 `bucket_of` 的「认不出归 todo」一个口径，宁可排前面也不埋掉
 _SEV_RANK = {"error": 0, "warning": 1, "info": 2}
@@ -302,29 +299,3 @@ def count_buckets(rows, *, cfg: dict | None = None) -> dict:
         if sev in ("error", "warning"):
             n[sev] += 1
     return n
-
-
-def verdict_line(counts: dict, *, cfg: dict | None = None) -> str:
-    """结论那一句。**「通过」这个词本轮从核对页退休了。**
-
-    它原本只表示「没有 error」（`engine.summarize` 的 `passed = n_err == 0`），
-    而界面上一个字没解释，于是右上角写着「通过」、正下方写着「6 处提醒」，
-    运营只会问「到底过没过」。现在改成一句能照着做的话。
-
-    四档，**不重算对错、不改判严重度**，数字全用传进来的（铁律 3）。
-    """
-    block_on = tuple(((cfg or {}).get("presentation") or {}).get("verdict", {}).get("block_on")
-                     or _DEFAULT_BLOCK_ON)
-    n_err = int(counts.get("error") or 0)
-    n_warn = int(counts.get("warning") or 0)
-    n_skip = int(counts.get("cannot_check") or 0)
-    blocked = n_err if "error" in block_on else 0
-
-    if blocked:
-        return f"结论：先别下单——有 {blocked} 处对不上，改完再核一遍。"
-    if n_warn:
-        return f"结论：没有必须改的地方，但有 {n_warn} 处要先看一眼。"
-    if n_skip:
-        return (f"结论：没查出对不上的地方。但有 {n_skip} 项根本没核成"
-                "（缺东西或没得比），这不等于全对。")
-    return "结论：这一次没有发现问题。"

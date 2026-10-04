@@ -164,11 +164,15 @@ def fetch_then(owner: Any, target: Any,
                name: str = "",
                label: str = LABEL,
                prepare: Optional[Callable[[str], Any]] = None,
-               key: Any = None) -> str:
+               key: Any = None,
+               resolve_progress: bool = False) -> str:
     """后台取件，取回来在界面线程上调 `on_ready(path, note, extra)`。返回一句中文（见文件头规矩 3）。
 
     `owner`：页面（进度圈、代号记在它身上）；`say`：把话写到哪儿（一般是提示条的 `setText`）。
     同一份正在取、而且这一趟还是最新要的那一次时返回空串、什么都不做（规矩 1）。
+    `resolve_progress=True`（2026-10-04 W11，核对页双击一条发现）：`resolve` 自己在工作线程上取件
+    （它还要用同一条连接查页码、重扫表格），这时按 `resolve(conn, progress)` 调，`progress(已传, 总)`
+    画底栏那枚环；缺省 False，既有调用方仍按 `resolve(conn)` 调，一个字不变。
     """
     from activity import upload_tasks
 
@@ -228,7 +232,10 @@ def fetch_then(owner: Any, target: Any,
 
         the_row = row
         if resolver is not None:
-            got = resolver(conn)
+            if resolve_progress:
+                got = resolver(conn, lambda sent, total: report(sent, total, shown))
+            else:
+                got = resolver(conn)
             the_row, why = (got if isinstance(got, tuple) and len(got) == 2 else (got, ""))
             if not isinstance(the_row, dict):
                 return None, str(why or "这一条没有关联到任何文件。"), False

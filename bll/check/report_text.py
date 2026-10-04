@@ -109,7 +109,7 @@ def _limits(cfg: dict | None) -> dict:
 
 def _get(f, *names: str) -> str:
     """发现有两种形态：引擎里是 CheckFinding（`where`），库里取出来是字典
-    （`where_text`）。两边都要认——口径同 `engine.highlights`。"""
+    （`where_text`）。两边都要认（原先 `engine.highlights` 也这么认，那个函数 2026-10-04 删了）。"""
     for name in names:
         value = f.get(name) if isinstance(f, dict) else getattr(f, name, None)
         if value:

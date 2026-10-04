@@ -198,15 +198,14 @@ def test_every_finding_line_has_a_tooltip(page) -> None:
     """窄窗下长说明仍可能看不全——带编号的那几行都要能看到全文。
 
     那是报告内容本身（数据）。打头那一行 2026-09-28 起只写规则的名字，不再写
-    「这条规则查的是什么」的说明（`rule_desc`，铁律 12）。"""
-    from bll.check.rules import rule_desc, rule_title
+    「这条规则查的是什么」的说明（铁律 12；那张说明表 2026-10-04 删了）。"""
+    from bll.check.rules import rule_title
 
     page._show_findings(_rows(n_err=1))
     at = _row_of(page, 0)
     tip = page._table.item(at, 0).toolTip()
     assert tip, "带编号的那一行没有 tooltip"
     assert tip.splitlines()[0] == rule_title("area-formula"), tip
-    assert rule_desc("area-formula") not in tip, tip
 
 
 def test_rule_tooltip_drops_the_english_id(page) -> None:
@@ -321,10 +320,9 @@ def test_double_clicking_a_heading_says_so_instead_of_doing_nothing(page) -> Non
 def test_nothing_to_compare_no_longer_wears_the_mismatch_name() -> None:
     """「…逐片比对这一项没得比」不该顶着「两框逐片对账」这个名字。"""
     from bll.check.cross_box import NOCOMPARE_ID, RULE_IDS
-    from bll.check.rules import rule_desc, rule_title
+    from bll.check.rules import rule_title
 
     assert rule_title(NOCOMPARE_ID) == "两框没得比"
-    assert rule_desc(NOCOMPARE_ID)
     assert NOCOMPARE_ID not in RULE_IDS, \
         "它不是一条可开关的规则，是结果标签；进了 RULE_IDS 就得在出厂 YAML 里配它"
 
@@ -340,5 +338,5 @@ def test_stage_bar_no_longer_points_at_a_button_that_is_gone(tmp_path) -> None:
     finally:
         conn.close()
     assert st.state == "pending"
-    assert "跑一次核对" not in (st.next_hint or "")
+    assert "跑一次核对" not in st.detail
     assert "不写进数据库" in st.detail, "要说清按框比的那次为什么不算数"

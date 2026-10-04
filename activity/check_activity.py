@@ -53,7 +53,8 @@
 - **合并连续拖入的那一拍分两档**：模块 250ms、AI 1500ms——AI 一趟十几秒到一分钟，人拖第二份
   慢半拍就白跑一趟。AI 正跑着时框里又变了：记下「跑完再补一次」并请求中断那条线程
   （`ai_review.understand` 收 `should_stop`），中断掉的那一趟作废并说一句，不摆过期的结果。
-- `run_ai_check()` 留着当「现在就让 AI 看」的入口（AI 工具、用例），走同一个槽位。
+- 原先留着当「现在就让 AI 看」入口的页面方法 `run_ai_check()` 只剩用例在调（AI 工具直接调
+  `bll/check/ai_review.run_ai_check`），2026-10-04 删；页面上起 AI 那种线程只走 `run_box_check`。
 - 模块那一层（`from_files` / `cross_box`）本身仍然零 AI，源码扫描测试没动；挑不挑 AI 由本页定。
 
 2026-09-28 铁律 12：这一页不写提示
@@ -70,6 +71,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -838,6 +840,9 @@ class CheckActivity(PageActivity):
             worker.no_ai_why = str(no_ai_why or "")
             worker.done.connect(self._on_box_checked)
         worker.finished.connect(self._clear_box_worker)
+        # 收尾槽跑完再交给 Qt 收（2026-10-04 W11，F6-9）：它是这一页的子对象，光把引用置 None
+        # 收不掉，每跑一趟留一个 QThread 和它手上的结果到程序退出
+        worker.finished.connect(worker.deleteLater)
         self._box_worker = worker
         worker.start()
 
@@ -982,28 +987,6 @@ class CheckActivity(PageActivity):
         w = self._box_worker
         return w if isinstance(w, _AiCheckWorker) else None
 
-    def run_ai_check(self) -> str:
-        """现在就让 AI 看框里的文件一次（AI 的工具、用例走这里）。返回中文人话。
-
-        2026-09-27 起拖进框缺省就走 AI（模型用得上时），所以这不再是一颗键，只是个入口：
-        不问模型可不可用、一律起 AI 那种线程——用不上时 `ai_review.understand` 会如实回
-        ok=False，模块那份报告照出、提示条第一句说「AI 这一步没成」。与自动那条路共用
-        同一个槽位 `_box_worker`。
-        """
-        jobs = [(b.title(), b.paths()) for b in self._boxes if b.paths()]
-        if not jobs:
-            said = "核对框都是空的。"
-            self._hint.setText(said)
-            return said
-        if self._box_worker is not None:
-            # 承诺了「再对一遍」就要兑现（`_clear_box_worker` 看 `_box_rerun_pending`）
-            self._box_rerun_pending = True
-            said = "上一次核对还在跑，跑完会自动再对一遍。"
-            self._hint.setText(said)
-            return said
-        self._start_box_worker(jobs, use_ai=True)
-        return "已开始 AI 核对，比完会在下面列出结果。"
-
     def _on_ai_checked(self, boxes, result, error: str) -> None:
         worker = self._box_worker
         if self._box_worker_stale:
@@ -1104,7 +1087,13 @@ class CheckActivity(PageActivity):
         a.setEnabled(len(self._boxes) > _MIN_BOXES)
         a.triggered.connect(lambda _=False, b=box: self.remove_box(b))
         if self._exec_dialogs:
-            menu.exec(box.mapToGlobal(box.rect().bottomLeft()))
+            # 用完交给 Qt 收（2026-10-04 W11，F9-11）；不 exec 的那条路（用例要翻菜单项）不收
+            from activity.file_fetch import dispose
+
+            try:
+                menu.exec(box.mapToGlobal(box.rect().bottomLeft()))
+            finally:
+                dispose(menu)
         return menu
 
     def _pick_from_any_folder(self, box: CheckDropBox) -> str:
@@ -1211,10 +1200,17 @@ class CheckActivity(PageActivity):
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
         v.addWidget(buttons)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
+        from activity.file_fetch import dispose
+
+        # 选中的那几行在收窗之前读出来，读完把窗交给 Qt 收（2026-10-04 W11：原先每开一次留一扇）
+        try:
+            accepted = dlg.exec() == QDialog.DialogCode.Accepted
+            picked = [rows[i.row()] for i in lst.selectedIndexes()] if accepted else []
+        finally:
+            dispose(dlg)
+        if not accepted:
             self._hint.setText("没有选择文件。")
             return "没有选择文件。"
-        picked = [rows[i.row()] for i in lst.selectedIndexes()]
         if not picked:
             self._hint.setText("没有选择文件。")
             return "没有选择文件。"
@@ -1360,6 +1356,7 @@ class CheckActivity(PageActivity):
         self._run_worker = _RunCheckWorker(order_id, self)
         self._run_worker.done.connect(self._on_checked)
         self._run_worker.finished.connect(self._clear_run_worker)
+        self._run_worker.finished.connect(self._run_worker.deleteLater)   # 同 _start_box_worker
         self._run_worker.start()
         # 这句会被 `_after_import` 接在导入汇总后面写上提示条，所以只说结果、不带下一步
         return "已开始重新核对。"
@@ -1396,10 +1393,12 @@ class CheckActivity(PageActivity):
         act.setChecked(bool(self._show_dismissed))
         act.triggered.connect(lambda _=False: self._toggle_dismissed())
         if self._exec_dialogs:
+            from activity.file_fetch import dispose
+
             try:
                 menu.exec(self._more_btn.mapToGlobal(self._more_btn.rect().bottomLeft()))
             finally:
-                menu.deleteLater()
+                dispose(menu)          # exec 期间已经被 Qt 收掉时不报错（PySide2 实见）
         return menu
 
     def show_folder_menu(self):
@@ -1488,6 +1487,17 @@ class CheckActivity(PageActivity):
         self._hint.setText(said)
         self.notify_stage_changed()
 
+    def on_leave(self) -> None:
+        """离开本页：还在后台取的出处文件取回来不再打开（`file_fetch.supersede`，2026-10-04 复核）。
+
+        W11 把「双击报告跳原件」挪进工作线程之后，取件那几秒里人可以走开；不作废的话取回来照样
+        `go("excel")` 把人从别的页拽走、或在别的页上弹出 PDF 预览窗。眼睛浮层借这张表跳转不受影响：
+        本页在前时浮层不借，所以浮层发起的跳转总在本页 on_leave 之后才起步。缓存照样落盘。"""
+        super().on_leave()
+        from activity.file_fetch import supersede
+
+        supersede(self)
+
     # ---- 表格 ----
 
     def refresh(self) -> None:
@@ -1571,8 +1581,7 @@ class CheckActivity(PageActivity):
     def _show_findings(self, rows: list[dict]) -> None:
         """把一批发现摆进表格，并在表上方出一段总结。
         按框比对与按库核对共用这一份（列与总结的口径都只有一份）。"""
-        from bll.check.present import location_cells, sort_findings, where_tooltip
-        from bll.check.rules import rule_title
+        from bll.check.present import sort_findings
 
         # 行序按要紧程度（2026-09-16）：按框那条路的原序是**规则注册表顺序**，
         # 一条错误能排在九条「任务单未提供」下面；按库那条是 SQL 的 ORDER BY severity。
@@ -1592,6 +1601,43 @@ class CheckActivity(PageActivity):
         # ——双击跳转、右键忽略、按分区隐藏都照它走。
         lines = self._build_report_lines()
         self._line_finding = [int(getattr(ln, "finding", -1)) for ln in lines]
+        with self._rows_batch():
+            self._fill_report_rows(rows, lines)
+        self._pick_default_bucket()
+        self._refresh_visibility()
+
+    @contextmanager
+    def _rows_batch(self):
+        """一批 `setItem` / `setRowHidden` 期间行高先不跟着量，批完量一遍（2026-10-04 W11，F9-3）。
+
+        报告这张表折行 + 竖表头 `ResizeToContents`：表露着的时候**每塞一格、每放出一行都把整张表
+        的行高重量一遍**，摆满 85 行（`presentation.report` 的上限）要 83～115 ms，是平方级的。
+        批内换成 `Interactive`、批完换回 `ResizeToContents`——只量一遍，行高与原先逐像素相同
+        （实测）。**平时仍是 `ResizeToContents`**：眼睛那个小浮层把这张表借到 400 px 宽的窗里时
+        没有本页的 resizeEvent，只有它会跟着宽度把折行重新量。
+        可以嵌套：只有最外层那一次换模式、还原模式。
+        """
+        depth = int(getattr(self, "_rows_batch_depth", 0) or 0)
+        vh = self._table.verticalHeader()
+        saved = None
+        if depth == 0:
+            saved = vh.sectionResizeMode(0) if vh.count() else None
+            if saved is None:
+                saved = QHeaderView.ResizeMode.ResizeToContents
+            vh.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self._rows_batch_depth = depth + 1
+        try:
+            yield
+        finally:
+            self._rows_batch_depth = depth
+            if depth == 0:
+                vh.setSectionResizeMode(saved)
+
+    def _fill_report_rows(self, rows: list[dict], lines: list) -> None:
+        """把报告逐行塞进表格（`_show_findings` 在 `_rows_batch` 里调）。可见性不在这里定。"""
+        from bll.check.present import location_cells, where_tooltip
+        from bll.check.rules import rule_title
+
         self._table.setRowCount(len(lines))
         for r, ln in enumerate(lines):
             item = QTableWidgetItem(ln.text)
@@ -1606,7 +1652,8 @@ class CheckActivity(PageActivity):
                 # 2026-09-25 详情条删掉之后，「应该是 / 实际是 / 在哪儿」三行也搬到这里
                 # ——与表里那两格同一份口径（`location_cells`）。这是**报告内容本身**
                 # （铁律 12 的数据一类）。打头那一行 2026-09-28 起只写规则的名字：原先写的是
-                # `rule_desc`（「这条规则查的是什么」的说明），那是说明，不是数据。
+                # `rule_desc`（「这条规则查的是什么」的说明，2026-10-04 连同说明表一起删了），
+                # 那是说明，不是数据。
                 at_file, at = location_cells(
                     where, source_file=src, severity=str(row.get("severity") or ""),
                     at_hint=str(row.get("at_hint") or ""),
@@ -1624,8 +1671,6 @@ class CheckActivity(PageActivity):
                     where_tooltip(where, source_file=src) if (where or src) else "",
                 ) if x))
             self._table.setItem(r, 0, item)
-        self._pick_default_bucket()
-        self._refresh_visibility()
 
     def _build_report_lines(self) -> list:
         """这一次的报告有哪几行。排版归 `bll/check/report_text`，本页一个数都不算。"""
@@ -1707,31 +1752,58 @@ class CheckActivity(PageActivity):
             said = "这一行是报告的抬头或小结，没有对应的出处。"
             self._hint.setText(said)
             return said
-        row = self._rows[idx]
-        conn = None
-        try:
-            if row.get("id") is not None:
-                from bll.store import db
+        row = dict(self._rows[idx])
+        from bll.check.locate import plan_for
+        from bll.config import load_check_rules
 
-                conn = db.connect()
-            from bll.check.locate import plan_for
-            from bll.config import load_check_rules
-
-            plan = plan_for(row, conn, cfg=load_check_rules() or {})
-        except OSError as exc:
-            said = f"打不开数据库：{exc}"
-            self._hint.setText(said)
-            return said
-        finally:
-            if conn is not None:
-                conn.close()
-
+        cfg = load_check_rules() or {}
+        if row.get("id") is not None:
+            return self._locate_in_background(row, idx, cfg)
+        # 按框核对的发现（不落库、没有主键）：出处就是磁盘上的实路径，一个字节都不碰库——
+        # 照旧当场算。别挪进 `fetch_then`：那条路一起步就开库，没登录的机器上按框核对的
+        # 发现从此一条都跳不过去（按框核对本来就不要库）
+        plan = plan_for(row, None, cfg=cfg)
         if not plan.ok:
             self._hint.setText(plan.said)
             return plan.said
         said = plan.said + self._open_plan(plan)
         self._hint.setText(said)
         return said
+
+    def _locate_in_background(self, row: dict, idx: int, cfg: dict) -> str:
+        """库里那一单的发现：算计划（查页码、取件、重扫表格）放到后台线程，算完回界面线程打开。
+
+        2026-10-04 W11（F5-8）：原先在界面线程上 `db.connect()` 一次、`local_path_for` 里再
+        `db.connect()` 一次，缓存命中也要僵 0.9～1 秒（RDS 上每条新连接 0.6～0.75 秒），没命中时整份
+        文件在界面线程上下载。现在走 `activity/file_fetch.fetch_then`：一条连接（任务自己的那条）、
+        取件进度画在底栏那枚环上、同一条正在取时再双击不另起一趟、离开这一页或退出时取回来不再弹窗。
+        算不出来时（`plan.ok` 为假）那句如实的原因原样交给提示条；连不上库时是 `DbUnavailable`
+        的中文原因（经 `file_fetch.plain_failure`）。用例里 `upload_tasks.SYNC` 为真，返回的就是打开
+        之后那句话，与原先同步时一样。
+        """
+        from activity.file_fetch import fetch_then
+        from bll.check.locate import plan_for
+
+        holder: dict = {}
+
+        def resolve(conn, progress):
+            plan = plan_for(row, conn, cfg=cfg, progress=progress)
+            if not plan.ok:
+                return None, plan.said
+            holder["plan"] = plan
+            # 不带 id：取件已经在 plan_for 里用这条连接做完了，`fetch_then` 不再取第二遍
+            return {"id": None, "src_path": plan.path}, ""
+
+        def ready(_path, _note, extra):
+            plan = extra if extra is not None else holder.get("plan")
+            if plan is None:
+                return "这一条没法定位到文件。"
+            return plan.said + self._open_plan(plan)
+
+        return fetch_then(self, resolve, ready, say=self._hint.setText,
+                          prepare=lambda _p: holder.get("plan"),
+                          key=("check_locate", row.get("id"), idx),
+                          resolve_progress=True)
 
     def _open_plan(self, plan) -> str:
         """照计划打开。返回补充说明（打不开时说为什么）。"""
@@ -1753,16 +1825,24 @@ class CheckActivity(PageActivity):
 
             # `highlight` 只是**看的时候**亮着（Qt 的搜索高亮画在视图上），
             # 这份 PDF 一个字节都不动（2026-09-20 用户点名）
+            from activity.file_fetch import dispose
+
             dlg = PdfPreviewDialog(plan.path, self.dialog_parent(), page=plan.page,
                                    highlight=plan.highlight)
-            if dlg.ok:
-                # **先 exec 再问点亮了几处**：搜索是异步的，模态循环转起来结果才回得来。
-                # 反过来当场问，拿到的恒是 0，会说出一句「没在这份 PDF 里找到」的假话。
-                if self._exec_dialogs:
-                    dlg.exec()
-                else:
-                    dlg.wait_for_highlight()    # 离屏：没有模态循环，自己等一下
-                return dlg.highlight_note()
+            # 用完交给 Qt 收（2026-10-04 W11，F6-5）：原先每跳一次就在页面底下留一扇带着
+            # QPdfDocument 的窗，约 15 MB 一扇、到退出才还。**不用 WA_DeleteOnClose**：
+            # 关窗那一刻就删，exec 之后再问 `highlight_note()` 就是问一个没了的对象
+            try:
+                if dlg.ok:
+                    # **先 exec 再问点亮了几处**：搜索是异步的，模态循环转起来结果才回得来。
+                    # 反过来当场问，拿到的恒是 0，会说出一句「没在这份 PDF 里找到」的假话。
+                    if self._exec_dialogs:
+                        dlg.exec()
+                    else:
+                        dlg.wait_for_highlight()    # 离屏：没有模态循环，自己等一下
+                    return dlg.highlight_note()
+            finally:
+                dispose(dlg)
             ok, note = open_at_page(plan.path, plan.page)
             return "" if ok else f"　{note}"
         if plan.kind == "dxf":
@@ -2005,17 +2085,20 @@ class CheckActivity(PageActivity):
         from bll.check.present import bucket_of
 
         cfg = self._cfg()
-        for r in range(self._table.rowCount()):
-            idx = self._finding_at(r)
-            if idx < 0:
-                # **抬头、小标题、「对上了」那几行一律留着**：把它们跟着藏掉，
-                # 剩下的就是一堆没有上下文的碎句子，报告整个散架
-                self._table.setRowHidden(r, False)
-                continue
-            sev = self._severities[idx] if idx < len(self._severities) else ""
-            by_sev = bool(self._filter) and sev != self._filter
-            by_bucket = self._bucket != "all" and bucket_of(sev, cfg=cfg) != self._bucket
-            self._table.setRowHidden(r, by_sev or by_bucket)
+        # 逐行放出 / 藏起时行高先不跟着量（`_rows_batch`，2026-10-04 W11）；滚到某一行那一步在批外，
+        # 那时行高已经量过
+        with self._rows_batch():
+            for r in range(self._table.rowCount()):
+                idx = self._finding_at(r)
+                if idx < 0:
+                    # **抬头、小标题、「对上了」那几行一律留着**：把它们跟着藏掉，
+                    # 剩下的就是一堆没有上下文的碎句子，报告整个散架
+                    self._table.setRowHidden(r, False)
+                    continue
+                sev = self._severities[idx] if idx < len(self._severities) else ""
+                by_sev = bool(self._filter) and sev != self._filter
+                by_bucket = self._bucket != "all" and bucket_of(sev, cfg=cfg) != self._bucket
+                self._table.setRowHidden(r, by_sev or by_bucket)
         # 此刻按哪一级筛着——状态；后半句「点「看全部」恢复」是用法，铁律 12 删了（那颗键就在旁边）
         self._filter_hint.setText(
             f"只看{_SEVERITY_ZH.get(self._filter, self._filter)}" if self._filter else "")

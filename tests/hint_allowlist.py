@@ -89,9 +89,6 @@ SITES: tuple[Site, ...] = (
     Site("tail-marker", "bll/brain/upload.py", "_RETRY_RE",
          "正则不是话：从服务器转过来的原话（5xx 的中文 detail）末尾摘掉「请稍后重试」那半截，"
          "摘完才上屏——它恰恰是这条规矩的执行者"),
-    Site("tail-marker", "bll/check/rules.py", "RULE_DESCS",
-         "规则说明表：rule_desc 2026-09-28 起不上屏（核对页不再摆「这条规则查的是什么」），只有测试读；"
-         "「拿错单子先在这里拦住」说的是这条规则拦什么，不是叫人去哪儿"),
 
     # ------------------------------------------------------------ 送给模型的字
     Site("tail-marker", "activity/customers_activity.py", "NEW_OPENED", _AI

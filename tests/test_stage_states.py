@@ -126,7 +126,6 @@ def test_errors_block_and_freeze_everything_after(tmp_path) -> None:
 
     for key in ("quote", "deliver"):
         assert st[key].state == "pending", key
-        assert st[key].next_hint == ""      # 卡住时不给后面的步骤出主意
     # 卡住的那步优先当「当前阶段」
     assert current_stage(states).key == "check"
 
@@ -261,6 +260,6 @@ def test_details_never_leak_python_repr(tmp_path) -> None:
     oid = _add_order(conn)
     _add_check_run(conn, oid, passed=0, errors=2)
     for st in stage_states(conn):
-        for text in (st.detail, st.badge, st.next_hint):
+        for text in (st.detail, st.badge):
             assert "None" not in text
             assert "Error" not in text and "Traceback" not in text

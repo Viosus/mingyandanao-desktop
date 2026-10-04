@@ -22,7 +22,6 @@ from bll.check.present import (  # noqa: E402
     clip,
     count_buckets,
     split_where,
-    verdict_line,
     where_tooltip,
 )
 
@@ -88,25 +87,6 @@ def test_counts_are_counted_not_guessed() -> None:
     rows = [{"severity": "error"}] * 2 + [{"severity": "warning"}] + [{"severity": "info"}] * 9
     n = count_buckets(rows)
     assert (n["error"], n["warning"], n["todo"], n["cannot_check"]) == (2, 1, 3, 9)
-
-
-@pytest.mark.parametrize("rows,must_have", [
-    ([{"severity": "error"}] * 2, "先别下单"),
-    ([{"severity": "warning"}] * 3, "看一眼"),
-    ([{"severity": "info"}] * 9, "没核成"),
-    ([], "没有发现问题"),
-])
-def test_verdict_says_what_to_do(rows, must_have) -> None:
-    """结论是一句能照着做的话。「通过」这个词已经从核对页退休。"""
-    said = verdict_line(count_buckets(rows))
-    assert must_have in said
-    assert "通过" not in said, "「通过」只表示没有 error，界面从不解释，容易误解"
-
-
-def test_all_info_does_not_read_as_all_clear() -> None:
-    """全是「没核成」时绝不能说成「没问题」——那是这次改造最要紧的一句。"""
-    said = verdict_line(count_buckets([{"severity": "info"}] * 9))
-    assert "不等于全对" in said
 
 
 # ---------------------------------------------------------------- 回原文定位

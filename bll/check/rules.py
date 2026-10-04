@@ -921,47 +921,6 @@ RULE_TITLES: dict[str, str] = {
     "ai-mapping": "AI 认表",
 }
 
-#: 一句话说清这条规则在查什么（界面上做 tooltip）。
-RULE_DESCS: dict[str, str] = {
-    "area-formula": "拿宽×高÷1e6 重算单件面积、再乘数量对总面积，算不平就是抄错了数。",
-    "material-dup": "同一份料单里，同一个玻璃编号写了不止一行——多半是分表之间抄重了，"
-                    "重复的那几片会跟着报价一起进合同。",
-    "perimeter-formula": "拿 2×(宽+高)÷1000 重算周长，对不上说明尺寸或周长有一个是错的。",
-    "contract-vs-material": "合同里每个价档的面积，应该等于料单里按同一单价分组汇总的面积。",
-    "flow-remark-consistency": "有中空工序就该有「中空：」的备注，反过来也一样——"
-                               "备注和工序是同一件事的两种写法。",
-    "config-flow-consistency": "玻璃配置里有夹层就该有夹层工序，有空气层就该有中空工序。",
-    "packaging-consistency": "包装备注里写的箱数、块数要和明细对得上。",
-    "incoming-material": "客户带料的单子，切割工序的写法与常规单不同，单独查一遍。",
-    "drawing-ref": "任务单加工要求里写的图号，要能在料单的加工图编号里找到"
-                   "——两份文字单据互相对，不碰图纸文件。",
-    "drawing-crossref": "真正打开图纸：料单点名的图号图纸里要有，图纸里的图号"
-                        "料单里也要有，两边都对。",
-    "qty-reconcile": "各表片数之和要等于总计行写的片数。",
-    "box-piece-diff": "按玻璃编号把两个核对框里的明细摆到一起：这边有那边没有、"
-                      "尺寸不一样、片数不一样，都列出来。",
-    "box-config-diff": "同一个玻璃编号，两个框里的玻璃配置写的不是同一串字。",
-    "box-total-diff": "两个框各自的合计片数与合计面积对不对得上。",
-    "box-drawing-diff": "两个框里出现的图号：图纸上的、料单加工图编号、任务单里写的，"
-                        "哪个号只在一边有。",
-    "box-head-diff": "两个框的客户、项目、合同号、供方是不是同一单——拿错单子先在这里拦住。",
-    "box-text-diff": "两个框里整份就是文字的文件（txt / 聊天记录 / 日志 / md）逐行比："
-                     "哪几行只有范本有、哪几行只有被查的有。JSON 不走这条，它按字段比。",
-    "box-nothing-to-compare": "两个框里至少有一边没有可比的内容（合同只有价档、"
-                              "图纸只有图号、扫描件读不出），这一项这次核不了。",
-    "table-row-missing": "按对齐的那一列看，某个值只有一边有——多了会收成一条并给总数。",
-    "table-value-diff": "同一行、同一列，两边的值不一样。数字按容差比，"
-                        "文字过归一词典：同义算一样，上下位（如 Low-E 是镀膜的一种）"
-                        "只算「一边更笼统」，不算对不上。",
-    "table-column-diff": "有的列只有一边有，这几列没得比。",
-    "table-key-dup": "用来对齐的那一列里有重复值——重复的键没法一一对上，"
-                     "按它比出来的结论要当心。",
-    "ai-semantic": "AI 看过两份单据的文字后给的意见：加工要求、配置、备注这类文字是不是"
-                   "一个意思。是意见不是结论，每条都要人再看一眼；数字不由它算。",
-    "ai-mapping": "AI 认这份文件是什么、哪一列是哪一样，与模块读出的不一致时在这里说一句；"
-                  "以模块读出的为准。",
-}
-
 
 def rule_title(rule_id: str, *, config: dict | None = None) -> str:
     """规则的中文名。`config` 里写了 `title:` 就用它（现场可改），否则用内置名册。
@@ -973,8 +932,3 @@ def rule_title(rule_id: str, *, config: dict | None = None) -> str:
         if custom:
             return custom
     return RULE_TITLES.get(rule_id, rule_id)
-
-
-def rule_desc(rule_id: str) -> str:
-    """一句话说清这条规则在查什么。没写的返回空串，不硬凑。"""
-    return RULE_DESCS.get(rule_id, "")

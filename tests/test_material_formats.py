@@ -220,12 +220,13 @@ def test_unreadable_drawing_is_reported_not_guessed() -> None:
 
 
 def test_rule_is_registered_with_chinese_name() -> None:
-    from bll.check.rules import RULE_DESCS, RULE_TITLES, RULES
+    from bll.check.rules import RULE_TITLES, RULES
 
     assert "drawing-crossref" in RULES
     assert RULE_TITLES["drawing-crossref"] == "图纸对图号"
-    # 旧规则的描述必须改掉——它原来描述的正是新规则做的事
-    assert "不碰图纸" in RULE_DESCS["drawing-ref"]
+    # 旧规则的名字不许和新规则撞（原先还锁着规则说明表里 drawing-ref 那句「不碰图纸」，
+    # 那张说明表 2026-10-04 删了）
+    assert RULE_TITLES["drawing-ref"] != RULE_TITLES["drawing-crossref"]
 
 
 def test_from_db_loads_drawings_with_archive_fallback(tmp) -> None:
