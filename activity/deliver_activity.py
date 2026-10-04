@@ -84,6 +84,7 @@ class DeliverActivity(PageActivity):
         set_btn_role(plain, "primary")
         plain.clicked.connect(lambda: self._export_material(with_price=False))
         bar.addWidget(plain)
+        self._plain_btn = plain              # 后台导出跑着时灰着（2026-10-04 W05）
         self._priced_btn = QPushButton("导出带价料单")
         set_btn_role(self._priced_btn, "ghost")
         self._priced_btn.clicked.connect(lambda: self._export_material(with_price=True))
@@ -92,6 +93,7 @@ class DeliverActivity(PageActivity):
         set_btn_role(sheets, "ghost")
         sheets.clicked.connect(self._export_task_sheets)
         bar.addWidget(sheets)
+        self._sheets_btn = sheets
         self._contract_btn = QPushButton("生成合同文书")
         set_btn_role(self._contract_btn, "ghost")
         self._contract_btn.clicked.connect(self._open_contract_form)
@@ -132,6 +134,12 @@ class DeliverActivity(PageActivity):
         wire_button_cursors(self)
 
     # ------------------------------------------------------------ 数据
+
+    def on_leave(self) -> None:
+        """离开本页：还在后台取的导出记录取回来不再打开（`file_fetch.supersede`，2026-10-04 复核）。"""
+        from activity.file_fetch import supersede
+
+        supersede(self)
 
     def refresh(self) -> None:
         from bll.exports import export_root
@@ -244,66 +252,115 @@ class DeliverActivity(PageActivity):
 
         原先直接 `open_file(src_path)`——那是导出那一刻写文件的本机路径，换台机器、
         改过导出目录、数据盘搬过家就是「文件已经不在了」，而这一行明明带着 id、本体在云端。
+
+        2026-10-04 卡顿与瘦身 W05：取件挪到后台线程（`activity/file_fetch.fetch_then`，与资源页
+        双击、表格右键同一份），取回来再交给系统程序。
         """
-        from bll.files_open import local_path_for, open_file
+        from activity.file_fetch import fetch_then
 
         i = item.row()
         if not (0 <= i < len(self._rows)):
             return
-        fid = self._rows[i].get("id")
-        if fid is None:
+        row = dict(self._rows[i])
+        if row.get("id") is None:
             self._hint.setText("这一条没有带库里的编号，没法取件。")
             return
-        path, note = local_path_for(int(fid))
-        if not path:
-            self._hint.setText(note or "这份文件取不回来。")
-            return
-        _ok, said = open_file(path)
-        self._hint.setText(f"{note} {said}".strip() if note else said)
 
-    def _export_material(self, *, with_price: bool) -> None:
-        try:
-            from bll.exports import export_material_list
-            from bll.store import db
+        def ready(path: str, note: str, _extra) -> str:
+            from bll.files_open import open_file
 
-            conn = db.connect()
-        except OSError as exc:
-            self._hint.setText(f"打不开数据库:{exc}")
-            return
-        try:
-            # export_material_list 内部已 register_export（W4·A5），这里不再重复登记
-            path = export_material_list(conn, with_price=with_price)
-        except ValueError as exc:
-            self._hint.setText(str(exc))
-            return
-        except OSError as exc:
-            self._hint.setText(f"导出文件写不出去:{exc}")
-            return
-        finally:
-            conn.close()
+            _ok, said = open_file(path)
+            return f"{note} {said}".strip() if note else said
+
+        fetch_then(self, row, ready, say=self._hint.setText)
+
+    def _export_material(self, *, with_price: bool) -> str:
         kind = "带单价料单" if with_price else "提料分单（下车间版，不含价格）"
-        self._after_export(f"已导出{kind}:{path}")
 
-    def _export_task_sheets(self) -> None:
-        try:
+        def write(conn):
+            from bll.exports import export_material_list
+
+            # export_material_list 内部已 register_export（W4·A5），这里不再重复登记
+            return export_material_list(conn, with_price=with_price)
+
+        return self._run_export(write, lambda path: f"已导出{kind}:{path}")
+
+    def _export_task_sheets(self) -> str:
+        def write(conn):
             from bll.exports import export_task_sheets
-            from bll.store import db
 
-            conn = db.connect()
-        except OSError as exc:
-            self._hint.setText(f"打不开数据库:{exc}")
-            return
+            return export_task_sheets(conn)      # 内部已 register_export
+
+        return self._run_export(write, lambda path: f"已导出生产任务单:{path}")
+
+    def _run_export(self, write, said_of) -> str:
+        """三条导出共用：取数、写文件、登记上云整趟在 `upload_tasks.run_task` 里（2026-10-04 卡顿与瘦身
+        W05：原先界面线程上 2.3～2.6 秒 + 上云时间）。跑着时三颗导出键都灰着，跑完按权限复原；
+        每一句结果与原先逐字相同，后面如实接一句上没上成云（在任务里按登记的那一行查）。
+        `upload_tasks.SYNC` 时当场跑完、返回结果那句话。"""
+        from activity import upload_tasks
+        from activity.file_fetch import export_in_cloud, plain_failure, quitting
+
+        if getattr(self, "_export_running", False):
+            return ""
+        label = "正在导出"
+
+        def job(conn, _report):
+            try:
+                path = write(conn)
+            except ValueError as exc:
+                return None, str(exc), False
+            except OSError as exc:
+                return None, f"导出文件写不出去:{exc}", False
+            return (str(path), export_in_cloud(conn, path)), "", True
+
+        outcome: list = []
+
+        def on_done(payload, note, _ok):
+            self._set_export_busy(False)
+            if quitting():
+                return                               # 程序正在退出：不再连库刷新（2026-10-04 复核）
+            if not isinstance(payload, tuple):
+                if isinstance(payload, list):       # 没跑成：连不上库（DbUnavailable 的中文原因）/ 出错
+                    said = plain_failure(note, label, "导出")
+                    head = "导出没做成："
+                    if said.startswith(head):
+                        why = said[len(head):]
+                        # 原因本身就是「打不开数据库」（UploadTask 连库抛了非 OSError）时不再叠一遍
+                        said = why if why.startswith("打不开数据库") else f"打不开数据库:{why}"
+                else:
+                    said = note
+                said = said or "没有导出。"
+                self._hint.setText(said)
+                outcome.append(said)
+                return
+            path, in_cloud = payload
+            said = said_of(path) + ("（已上云）" if in_cloud else "（没上云）")
+            self._after_export(said)
+            outcome.append(said)
+
+        self._set_export_busy(True)
         try:
-            path = export_task_sheets(conn)      # 内部已 register_export
-        except ValueError as exc:
-            self._hint.setText(str(exc))
-            return
-        except OSError as exc:
-            self._hint.setText(f"导出文件写不出去:{exc}")
-            return
-        finally:
-            conn.close()
-        self._after_export(f"已导出生产任务单:{path}")
+            upload_tasks.run_task(self, job, label=label, on_done=on_done)
+        except Exception as exc:  # noqa: BLE001 - 起不了任务也不能让三颗键永远灰着
+            print(f"[deliver] 导出起不了后台任务: {exc!r}", file=sys.stderr, flush=True)
+            on_done([], f"{label}时出错了。", False)
+        if outcome:                                  # 当场跑完了（SYNC）
+            return outcome[0]
+        said = "正在导出……"
+        self._hint.setText(said)
+        return said
+
+    def _set_export_busy(self, busy: bool) -> None:
+        self._export_running = bool(busy)
+        for name in ("_plain_btn", "_sheets_btn"):
+            btn = getattr(self, name, None)
+            if btn is not None:
+                btn.setEnabled(not busy)
+        if busy:
+            self._priced_btn.setEnabled(False)
+        else:
+            self._sync_price_permission()          # 带价那颗按权限复原，不一律点亮
 
     def _after_export(self, msg: str) -> None:
         self.refresh()

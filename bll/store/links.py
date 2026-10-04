@@ -89,6 +89,21 @@ def _file_row(conn: sqlite3.Connection, file_id) -> FileRef | None:
                    doc_kind=row["doc_kind"] or "")
 
 
+def needs_db(kind: str, row: dict | None = None) -> bool:
+    """给这一行找所属文件要不要查库（2026-10-04 W05）。
+
+    右键菜单原先**每一次**都先 `db.connect()` 再问 `resolve_file`——连记录库条目、词典这种
+    `resolve_file` 一句库都不查的表也连（实测一次右键白等 0.40 秒，库连不上就是 8 秒）。
+    这里判据与 `resolve_file` 的前几步**同一份**：本来就没有所属文件的表、还不支持的表、
+    没带主键的行（按框核对的发现，路径就在行里）都不查库；为 False 时 `resolve_file(None, …)` 照样给出原因。
+    """
+    if kind in NO_FILE_KINDS or kind not in _FINDERS:
+        return False
+    if row is not None and row.get("id") is None:
+        return False
+    return True
+
+
 def resolve_file(conn: sqlite3.Connection, kind: str, row: dict) -> FileRef:
     """给一行数据找它的文件。`row` 是表格行缓存里的那个 dict（至少要有 id）。"""
     if kind in NO_FILE_KINDS:

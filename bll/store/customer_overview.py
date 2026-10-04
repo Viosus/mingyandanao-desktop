@@ -31,6 +31,10 @@
 - 沟通记录取最近 N 条（`workbench.chat_limit`，缺省 50），按时间倒序返回；页面自己倒过来画。
 - `order` = 单号框**精确**等于某 contract_no 的那一单；没有就是 None，**不编**（铁律 3）。
 - 旧签名 `build_overview(conn, customer_name, order_id=...)` 保留为兼容入口（内部转成条件对象）。
+- **少往返共库（2026-10-04 卡顿与瘦身）**：资源页每次刷新都在界面线程上调这里，共库一次往返
+  40～60 毫秒。文件只取用得着的那几列（`_FILE_COLS`，不再拉 parsed_json）；订单概况六个数一句取齐；
+  沟通记录可以不取（`include_chat=False`，那张表建着不挂）；同一份条件的订单行可以由调用方交进来；
+  客户名册可以把这一趟已经取过的 `customer_choices` 交给 `customer_name_index`。缺省全是老行为。
 """
 
 from __future__ import annotations
@@ -144,12 +148,15 @@ def preview_table() -> dict[str, tuple[str, ...]]:
     return out or dict(_DEFAULT_PREVIEW)
 
 
-def preview_kind(name: str) -> str:
-    """pdf / image / cad / excel / docx / other。"""
+def preview_kind(name: str, table: dict[str, tuple[str, ...]] | None = None) -> str:
+    """pdf / image / cad / excel / docx / other。
+
+    `table` 是调用方已经读好的 `preview_table()`（2026-10-04 卡顿与瘦身）：`_files` 一次列几百份，
+    原先逐行各读一遍 app.yaml；现在每次列文件读一遍、逐行共用，配置仍是「每次使用现读」（铁律 4）。"""
     suffix = Path(str(name or "")).suffix.lower().lstrip(".")
     if not suffix:
         return "other"
-    for kind, exts in preview_table().items():
+    for kind, exts in (table if table is not None else preview_table()).items():
         if suffix in exts:
             return kind
     return "other"
@@ -237,14 +244,17 @@ def customer_choices(conn: sqlite3.Connection) -> list[str]:
     return [str(r[0]) for r in rows]
 
 
-def customer_name_index(conn: sqlite3.Connection) -> dict[str, str]:
+def customer_name_index(conn: sqlite3.Connection, choices: list[str] | None = None) -> dict[str, str]:
     """每种写法 → 标准名。档案里的简称 / 别名折到标准名**优先**（任务单里也常写别名，
-    不能让它把别名映射成自己）；名册里其余的名字指向自己。"""
+    不能让它把别名映射成自己）；名册里其余的名字指向自己。
+
+    `choices` 是调用方这一趟已经取过的 `customer_choices(conn)`（2026-10-04 卡顿与瘦身：资源页
+    每次刷新原先把那条五表 UNION 跑两遍）；不给就自己取一遍，老调用方不变。"""
     index: dict[str, str] = {}
     for std, variants in _customer_variants(conn):
         for v in variants:
             index.setdefault(v, std)
-    for name in customer_choices(conn):
+    for name in (customer_choices(conn) if choices is None else choices):
         index.setdefault(name, name)
     return index
 
@@ -296,17 +306,23 @@ def _customer_conds(f: LedgerFilter, table: str) -> tuple[list[str], list]:
 def order_summary(conn: sqlite3.Connection, order_id: int) -> dict:
     """订单概况页签（2026-09-07 用户第 6 条）：一单名下各类单据的数量。缺值为 0，不编。"""
     oid = int(order_id)
-    out: dict = {}
-    for key, sql in (
-        ("task_sheets", "SELECT COUNT(*) AS n FROM task_sheets WHERE order_id = ?"),
-        ("material_lists", "SELECT COUNT(*) AS n FROM material_lists WHERE order_id = ?"),
-        ("contracts", "SELECT COUNT(*) AS n FROM contracts WHERE order_id = ?"),
-        ("files", "SELECT COUNT(*) AS n FROM files WHERE order_id = ? AND doc_kind <> 'export'"),
-        ("quotes", "SELECT COUNT(*) AS n FROM quotes WHERE order_id = ?"),
-        ("exports", "SELECT COUNT(*) AS n FROM files WHERE order_id = ? AND doc_kind = 'export'"),
-    ):
-        out[key] = int(conn.execute(sql, (oid,)).fetchone()["n"] or 0)
-    return out
+    # 六个数一句 SQL 取齐（2026-10-04 卡顿与瘦身：原先六条各一次往返共库，每进一次文件夹就是六次）。
+    # 每个子查询与原先那六条逐字同一个 WHERE（files 那两格的 `doc_kind <> 'export'` 对 NULL 的口径不变）；
+    # 标量子查询在 SQLite 与 MySQL 上写法一致。
+    parts = ", ".join(f"({sql}) AS {key}" for key, sql in _SUMMARY_COUNTS)
+    row = conn.execute(f"SELECT {parts}", (oid,) * len(_SUMMARY_COUNTS)).fetchone()
+    return {key: int(row[key] or 0) for key, _sql in _SUMMARY_COUNTS}
+
+
+#: 订单概况那六个数：(键, 数它的那条子查询)。顺序即返回 dict 的顺序。
+_SUMMARY_COUNTS: tuple[tuple[str, str], ...] = (
+    ("task_sheets", "SELECT COUNT(*) FROM task_sheets WHERE order_id = ?"),
+    ("material_lists", "SELECT COUNT(*) FROM material_lists WHERE order_id = ?"),
+    ("contracts", "SELECT COUNT(*) FROM contracts WHERE order_id = ?"),
+    ("files", "SELECT COUNT(*) FROM files WHERE order_id = ? AND doc_kind <> 'export'"),
+    ("quotes", "SELECT COUNT(*) FROM quotes WHERE order_id = ?"),
+    ("exports", "SELECT COUNT(*) FROM files WHERE order_id = ? AND doc_kind = 'export'"),
+)
 
 
 def list_orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
@@ -494,11 +510,20 @@ def order_file_marks(conn: sqlite3.Connection, order_ids) -> dict[int, list[dict
     return {oid: [rows[k] for k in sorted(rows)] for oid, rows in found.items()}
 
 
+#: `_files` 真正读的那几列（2026-10-04 卡顿与瘦身）：原先 `SELECT *`，连 parsed_json（读出来的整份
+#: 快照）一起从共库拉回来再扔掉，每次刷新多传几百 KB。**加一格输出就要在这里加一列**——
+#: tests/test_folder_entry_budget.py 拿 `SELECT *` 的结果逐格比着。
+_FILE_COLS = ("id, order_id, sha256, src_path, archive_path, kind, doc_kind, size_bytes, mtime,"
+              " customer, oss_key, created_at")
+
+
 def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
            limit: int) -> list[dict]:
     conds, params = _files_where(f)
-    sql = f"SELECT * FROM files WHERE {' AND '.join(conds)} ORDER BY id DESC LIMIT ?"
+    sql = (f"SELECT {_FILE_COLS} FROM files WHERE {' AND '.join(conds)}"
+           " ORDER BY id DESC LIMIT ?")
     params.append(max(1, int(limit)))
+    table = preview_table()
 
     order_label = {
         int(o["id"]): _order_label_text(o.get("contract_no"), o.get("project_name"))
@@ -526,7 +551,7 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
     for row in rows:
         src, archive = str(row.get("src_path") or ""), str(row.get("archive_path") or "")
         file_name = Path(src or archive).name if (src or archive) else "未提供"
-        kind = preview_kind(file_name)
+        kind = preview_kind(file_name, table)
         oid = row.get("order_id")
         if oid is not None:
             label = order_label.get(int(oid), "")
@@ -574,11 +599,18 @@ def _sheet_stats(conn: sqlite3.Connection, f: LedgerFilter) -> tuple[int, str]:
 
 def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
                    order_id: int | None = None, filters: LedgerFilter | None = None,
-                   chat_limit_override: int | None = None) -> dict:
+                   chat_limit_override: int | None = None, include_chat: bool = True,
+                   orders: list[dict] | None = None) -> dict:
     """按全局检索条件取总览。结构见文件头；所有缺值都是空串 / None，界面自己写「未提供」。
 
     兼容入口：不传 `filters` 时按 `customer_name`（精确名单）+ `order_id`（单号不属于该客户
     时按没选处理，不编）转成条件对象。
+
+    2026-10-04 卡顿与瘦身加的两个开关（缺省 = 老行为）：
+    - `include_chat=False`：不取沟通记录。资源页的沟通记录表建着不挂（2026-09-07 下线），每次刷新
+      原先照样查两条；不取时 `chat` 是 None、`stats.message_count` 是 None——**没取不等于 0 条**，
+      要用的地方（`chat_part`）当场取。
+    - `orders`：调用方这一趟已经按**同一份条件**列过的订单行，给了就不再查一遍 orders 表。
     """
     if filters is None:
         name = (customer_name or "").strip()
@@ -594,11 +626,10 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
                 order_no = str(row["contract_no"] or "")
         filters = LedgerFilter(customer_names=names, order_ids=order_ids, order_no=order_no)
     f = filters
-    limit = chat_limit_override or chat_limit()
 
     head_name = f.customer_names[0] if f.customer_names else f.customer
     customer = _customer_card(conn, head_name, f.customer_names)
-    orders = _orders(conn, f)
+    orders = _orders(conn, f) if orders is None else [dict(o) for o in orders]
     order = None
     if f.order_no:
         # 「当前单」精确命中：单号，或单据号（S 打头，小写 s 也认；2026-09-07 单据号与单号一一对应）
@@ -609,8 +640,7 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
                       if str(o.get("contract_no") or "") == f.order_no
                       or (str(o.get("doc_no") or "") and str(o.get("doc_no") or "") == wanted_doc)), None)
     files = _files(conn, f, orders, file_limit())
-    messages = chat_records.list_messages(conn, [], limit=limit, filters=f)
-    message_total = chat_records.count_messages(conn, [], filters=f)
+    chat = chat_part(conn, f, chat_limit_override) if include_chat else None
     sheet_count, last_order_date = _sheet_stats(conn, f)
 
     return {
@@ -622,12 +652,20 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
             "order_count": len(orders),
             "sheet_count": sheet_count,
             "file_count": len(files),
-            "message_count": message_total,
+            "message_count": chat["total"] if chat is not None else None,
             "last_order_date": last_order_date,
         },
         "orders": orders,
         "files": files,
-        "chat": {"messages": messages, "limit": limit, "total": message_total,
-                 "order": "desc"},
+        "chat": chat,
         "generated_at": clock.now_str(),
     }
+
+
+def chat_part(conn: sqlite3.Connection, f: LedgerFilter, chat_limit_override: int | None = None) -> dict:
+    """总览里「沟通记录」那一段：最近 N 条（倒序）+ 总数。`build_overview(include_chat=False)` 之后
+    真要用沟通记录的地方（那张建着不挂的表）按同一份条件当场取它。"""
+    limit = chat_limit_override or chat_limit()
+    messages = chat_records.list_messages(conn, [], limit=limit, filters=f)
+    total = chat_records.count_messages(conn, [], filters=f)
+    return {"messages": messages, "limit": limit, "total": total, "order": "desc"}

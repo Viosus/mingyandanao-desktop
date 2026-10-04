@@ -149,7 +149,9 @@ def test_no_page_offers_a_local_folder_entry_any_more():
 
 
 def test_deliver_page_opens_exports_by_file_id(monkeypatch, tmp_path):
-    """交付页双击原先 open_file(src_path)——行里明明带 id，改走 local_path_for。"""
+    """交付页双击原先 open_file(src_path)——行里明明带 id，改走按 id 取件。
+    2026-10-04 起取件挪到后台线程里、直接走 `blobs.materialize`（不再经 `files_open.local_path_for`
+    在界面线程上连库），口径不变：按 file_id 取，不按 src_path。"""
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication, QTableWidgetItem
 
@@ -159,8 +161,8 @@ def test_deliver_page_opens_exports_by_file_id(monkeypatch, tmp_path):
     page = DeliverActivity()
     page._rows = [{"id": 42, "src_path": "D:/别的机器/分单.xlsx"}]      # noqa: SLF001
     got: list[int] = []
-    monkeypatch.setattr("bll.files_open.local_path_for",
-                        lambda fid: (got.append(int(fid)) or (str(tmp_path / "x.xlsx"), "已从云端取回")))
+    monkeypatch.setattr("bll.store.blobs.materialize",
+                        lambda conn, row, **kw: (got.append(int(row["id"])) or (str(tmp_path / "x.xlsx"), "已从云端取回")))
     opened: list[str] = []
     monkeypatch.setattr("bll.files_open.open_file", lambda p: (opened.append(str(p)) or (True, "已打开")))
     item = QTableWidgetItem("x")

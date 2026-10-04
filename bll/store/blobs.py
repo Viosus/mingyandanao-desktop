@@ -560,9 +560,38 @@ def preview_url(conn: sqlite3.Connection, file_id: int, *, ttl_s: int | None = N
     return cli.signed_get_url(key, ttl_s=ttl_s), ""
 
 
+_RESYNC_COLS = "id, sha256, src_path, archive_path, oss_key, order_id, mtime, size_bytes"
+
+#: 一条 `IN (...)` 里最多放几个 id（MySQL / SQLite 的参数个数都远大于它，取个整数好算批次）
+RESYNC_BATCH = 500
+
+
+def rows_for_resync(conn: sqlite3.Connection, file_ids) -> dict:
+    """「同步到云端」要回查的那几行，**每 500 个 id 一条 `SELECT … WHERE id IN (…)`**（2026-10-04 W05）。
+
+    原先按钮里逐份 `resync_if_changed(conn, id)`，每份一次主键查询：范围视图列着 500 份时就是
+    500 个来回，40 ms 的线路上界面僵 20 秒。返回 {id: 行}；库里没有的 id 不在里面。
+    列与 `resync_if_changed` 自己查的那一份一字不差（交给它的 `row=` 就是这个）。"""
+    ids = []
+    for fid in file_ids or ():
+        try:
+            ids.append(int(fid))
+        except (TypeError, ValueError):
+            continue
+    ids = list(dict.fromkeys(ids))
+    out: dict = {}
+    for start in range(0, len(ids), RESYNC_BATCH):
+        chunk = ids[start:start + RESYNC_BATCH]
+        holes = ",".join("?" * len(chunk))
+        for r in conn.execute(f"SELECT {_RESYNC_COLS} FROM files WHERE id IN ({holes})", chunk):
+            row = dict(r)
+            out[int(row["id"])] = row
+    return out
+
+
 def resync_if_changed(conn: sqlite3.Connection, file_id: int, *,
                       client: "oss.OssClient | None" = None,
-                      local_path: str = "") -> tuple[bool, str]:
+                      local_path: str = "", row: dict | None = None) -> tuple[bool, str]:
     """本机用别的程序改过这份文件后，把新内容回传云端（2026-09-07 用户第 3 条
     「所有格式都需要可以用本地应用编辑，然后同步到云端」）。
 
@@ -574,12 +603,15 @@ def resync_if_changed(conn: sqlite3.Connection, file_id: int, *,
     云端为真之后，Excel 编辑页打开的是 `cache/blobs/<键>` 那份缓存，而 `archive_path`
     指的是导入时留的备份——两份不是同一个文件。不传这个参数就退回老口径（认归档那份），
     旧调用方行为逐字不变。
+
+    `row`：调用方**刚从库里**批量取来的那一行（`rows_for_resync`，2026-10-04 W05）。给了就不再逐份查；
+    必须是新鲜的（判「比基准新」靠的正是库里那一格 mtime / sha256），别拿列表里缓存的行冒充。
     """
-    row = conn.execute(
-        "SELECT id, sha256, src_path, archive_path, oss_key, order_id, mtime, size_bytes"
-        " FROM files WHERE id = ?", (int(file_id),)).fetchone()
     if row is None:
-        return False, "库里没有这条文件记录。"
+        row = conn.execute(
+            f"SELECT {_RESYNC_COLS} FROM files WHERE id = ?", (int(file_id),)).fetchone()
+        if row is None:
+            return False, "库里没有这条文件记录。"
     row = dict(row)
     local = str(local_path or "").strip() or _local_path_of(row)
     if not local or not Path(local).is_file():

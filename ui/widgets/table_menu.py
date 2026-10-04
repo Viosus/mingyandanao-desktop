@@ -416,59 +416,115 @@ class RowMenu(QObject):
             return
         from bll.store import links
 
+        # **弹菜单之前一句库都不查**（2026-10-04 卡顿与瘦身 W05）。原先每一次右键都先 `db.connect()`
+        # 再问 `resolve_file`，只为决定这一项亮不亮：实测 0.40～0.49 秒，库连不上就是 8 秒，
+        # 连记录库、词典这种根本没有所属文件的表也照连。现在分三种：
+        # - 本来就没有所属文件 / 还不支持 / 没带主键的行（`links.needs_db` 为 False）：
+        #   `resolve_file(None, …)` 当场给出结论，不查库，照旧置灰（「没有」与「找不到」的原因不变）；
+        # - 文件行（kind="file"）：行里就带着 file_id 与文件名，直接用；
+        # - 其余（任务单、核对发现、料单行……）：亮着，**点下去那一刻**在后台查它属于哪份文件
+        #   （`activity/file_fetch.fetch_then`），查不到如实说一句——灰着不说为什么本来就是铁律 12，
+        #   先亮着并不丢任何话。
         ref = None
+        lazy_row = None
         if len(rows) == 1:
+            row = rows[0]
             try:
-                from bll.store import db
+                if not links.needs_db(self._kind, row):
+                    ref = links.resolve_file(None, self._kind, row)
+                elif self._kind == "file":
+                    ref = links.FileRef(file_id=int(row["id"]), src_path=str(row.get("src_path") or ""),
+                                        archive_path=str(row.get("archive_path") or ""),
+                                        doc_kind=str(row.get("doc_kind") or ""), kind="file")
+                else:
+                    lazy_row = dict(row)
+            except (OSError, ValueError, KeyError, TypeError):
+                # 行里的东西认不出：置灰，不报错
+                ref, lazy_row = None, None
 
-                conn = db.connect()
-                try:
-                    ref = links.resolve_file(conn, self._kind, rows[0])
-                finally:
-                    conn.close()
-            except (OSError, ValueError, KeyError):
-                # 连不上库、这种表（如变更日志）没有「所属文件」的概念：置灰，不报错
-                ref = None
-
-        ok = ref is not None and ref.ok
+        ok = (ref is not None and ref.ok) or lazy_row is not None
         # 只剩「打开所属文件」：原先还有一项按 files.archive_path 在本机找目录并打开的，
         # 2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）——文件本体在云端、本机多半没有
-        act = menu.addAction("打开所属文件", lambda: self._open(ref, "file"))
+        act = menu.addAction("打开所属文件", lambda: self._open(ref, "file", lazy_row))
         act.setEnabled(ok)
 
         # 图纸才有「用 CAD 打开」（用户反馈第 12 条）
         # **只看记录里那个文件名的后缀，不取件**：菜单是点右键那一刻现搭的，
         # 为了决定要不要摆一个菜单项而去云端下一份文件，人会以为程序卡死了（2026-09-12）。
-        if ok and ref is not None:
+        # 点下去才查库的那几种表，看的是行里自己带着的文件名（`source_ref` 这类）；行里没带就不摆
+        if ok:
             from pathlib import Path
 
             from bll.files_open import CAD_SUFFIXES
 
-            named = str(ref.archive_path or ref.src_path or "")
+            if ref is not None:
+                named = str(ref.archive_path or ref.src_path or "")
+            else:
+                named = next((str(lazy_row.get(k) or "") for k in
+                              ("source_ref", "source_file", "src_path", "file_name")
+                              if str(lazy_row.get(k) or "").strip()), "")
             if named and Path(named).suffix.lower() in CAD_SUFFIXES:
-                menu.addAction("用 CAD 打开", lambda: self._open(ref, "cad"))
+                menu.addAction("用 CAD 打开", lambda: self._open(ref, "cad", lazy_row))
 
     # ---------------------------------------------------------------- 动作
 
-    def _open(self, ref, how: str) -> None:
-        from bll.files_open import local_path_for, open_file, open_in_cad
+    def _open(self, ref, how: str, lazy_row: dict | None = None) -> str:
+        """「打开所属文件 / 用 CAD 打开」。返回中文一句话（`upload_tasks.SYNC` 时是打开之后那句）。
 
-        if ref is None:
-            self._say("这一条没有关联到任何文件。")
-            return
-        # 按 file_id 取件：拼 src/archive 两列的裸 dict 回不了库，云端那份看不见（2026-09-12）。
-        # 没有 file_id 的那种（按框核对的发现不落库）走 ref 里那条实路径——
-        # `local_path_for(None)` 查不出东西，别拿它去问库（2026-09-14）。
-        if ref.file_id is None:
-            path, note = ref.src_path, ""
-        else:
-            path, note = local_path_for(ref.file_id)
-        if not path:
-            self._say(note or "文件已经不在了。")
-            return
-        opener = {"file": open_file, "cad": open_in_cad}[how]
-        _ok, said = opener(path)
-        self._say(f"{note}{said}" if note else said)
+        取件（连库 + 缓存核对 + 没命中时下载）与「这一行属于哪份文件」的查询都在后台线程上
+        （`activity/file_fetch.fetch_then`，2026-10-04 W05），取回来再交给系统程序 / CAD。"""
+        from bll import files_open
+
+        def opener(path: str):
+            # 点下去那一刻才取（用例 monkeypatch 得进来）
+            return {"file": files_open.open_file, "cad": files_open.open_in_cad}[how](path)
+
+        def ready(path: str, note: str, _extra) -> str:
+            _ok, said = opener(path)
+            return f"{note}{said}" if note else said
+
+        if ref is None and lazy_row is None:
+            said = "这一条没有关联到任何文件。"
+            self._say(said)
+            return said
+        if ref is not None and ref.file_id is None:
+            # 没有 file_id 的那种（按框核对的发现不落库）走 ref 里那条实路径——
+            # 回不了库，别拿它去问库（2026-09-14）
+            if not ref.src_path:
+                said = ref.why_not or "文件已经不在了。"
+                self._say(said)
+                return said
+            said = ready(ref.src_path, "", None)
+            self._say(said)
+            return said
+        from activity.file_fetch import fetch_then, page_of
+
+        owner = page_of(self._table)
+        if ref is not None:
+            # 按 file_id 取件：拼 src/archive 两列的裸 dict 回不了库，云端那份看不见（2026-09-12）
+            return fetch_then(owner, int(ref.file_id), ready, say=self._say,
+                              name=self._shown_name(ref.archive_path or ref.src_path))
+        kind = self._kind
+        row = dict(lazy_row)
+
+        def resolve(conn):
+            from bll.store import links
+
+            found = links.resolve_file(conn, kind, row)
+            if not found.ok:
+                return None, found.why_not or f"这条{links.KINDS.get(kind, self._label)}没有关联到任何文件"
+            return {"id": found.file_id, "src_path": found.src_path,
+                    "archive_path": found.archive_path}, ""
+
+        return fetch_then(owner, resolve, ready, say=self._say,
+                          key=("menu", kind, row.get("id"), how))
+
+    @staticmethod
+    def _shown_name(raw: str) -> str:
+        from pathlib import Path
+
+        raw = str(raw or "").strip()
+        return Path(raw.replace("\\", "/")).name if raw else ""
 
     def _delete(self, rows: list[dict]) -> None:
         if not rows or self._on_delete is None:

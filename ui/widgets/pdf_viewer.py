@@ -65,6 +65,8 @@ class PdfPreviewDialog(QDialog):
         self._path = Path(str(path))
         self._highlight = str(highlight or "").strip()
         self._search = None
+        #: 要点亮的那一页（搜索结果回来时把视野挪到这一页上那一处）
+        self._hl_page = None
         self.ok = False
         self.why_not = ""
         #: 点亮了几处。0 = 那串字在这份 PDF 里没找到（要如实说，别让人以为点亮过）
@@ -85,19 +87,19 @@ class PdfPreviewDialog(QDialog):
         # 工具栏 2026-09-26 起全是图标键（翻页、适应宽度、放大缩小、外部程序打开、关闭）：
         # 键上不写字，悬停与读屏名就是名字本身（2026-09-28 铁律 12）
         prev_btn = IconButton("chevron-left", label="上一页")
-        prev_btn.clicked.connect(lambda: self._step(-1))
+        prev_btn.clicked.connect(self._prev_page)
         bar.addWidget(prev_btn)
         next_btn = IconButton("chevron-right", label="下一页")
-        next_btn.clicked.connect(lambda: self._step(1))
+        next_btn.clicked.connect(self._next_page)
         bar.addWidget(next_btn)
         fit = IconButton("expand", label="适应宽度")
         fit.clicked.connect(self._fit_width)
         bar.addWidget(fit)
         zoom_in = IconButton("zoom-in", label="放大")
-        zoom_in.clicked.connect(lambda: self._zoom(_ZOOM_STEP))
+        zoom_in.clicked.connect(self._zoom_in)
         bar.addWidget(zoom_in)
         zoom_out = IconButton("zoom-out", label="缩小")
-        zoom_out.clicked.connect(lambda: self._zoom(1 / _ZOOM_STEP))
+        zoom_out.clicked.connect(self._zoom_out)
         bar.addWidget(zoom_out)
         external = IconButton("open-external", label="用系统程序打开")
         external.clicked.connect(self._open_external)
@@ -144,7 +146,7 @@ class PdfPreviewDialog(QDialog):
         self._view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
         col.insertWidget(1, self._view, stretch=1)
         nav = self._view.pageNavigator()
-        nav.currentPageChanged.connect(lambda *_: self._update_label())
+        nav.currentPageChanged.connect(self._on_page_changed)
         if page is not None and 1 <= int(page) <= count:
             nav.jump(int(page) - 1, QPointF(), 0)
         self.ok = True
@@ -171,13 +173,35 @@ class PdfPreviewDialog(QDialog):
             # 回来，得事件循环真正转起来才有）。所以这里**不当场读 count**——
             # 当场读出来的 0 会变成一句「没在这份 PDF 里找到」的假话。
             # 接信号，`hits` 随时更新；`highlight_note()` 由调用方在 exec() 之后再问。
-            self._search.countChanged.connect(lambda *_: self._on_hits(page))
+            self._hl_page = page
+            self._search.countChanged.connect(self._on_search_count)
             self._on_hits(page)
         except Exception as exc:  # noqa: BLE001 - 点不亮不该让预览整个打不开
             import sys
 
             print(f"[pdf_viewer] 高亮没成: {exc!r}", file=sys.stderr, flush=True)
             self.hits = 0
+
+    # 信号一律接绑定方法、不接捕获 self 的 lambda（2026-10-04 W05，F6-5）：lambda 挂在子控件的连接上，
+    # 窗收了之后 Python 那一侧还被这些闭包拽着，整份 PDF 文档跟着留下不还
+
+    def _prev_page(self) -> None:
+        self._step(-1)
+
+    def _next_page(self) -> None:
+        self._step(1)
+
+    def _zoom_in(self) -> None:
+        self._zoom(_ZOOM_STEP)
+
+    def _zoom_out(self) -> None:
+        self._zoom(1 / _ZOOM_STEP)
+
+    def _on_page_changed(self, *_args) -> None:
+        self._update_label()
+
+    def _on_search_count(self, *_args) -> None:
+        self._on_hits(self._hl_page)
 
     def _on_hits(self, page: int | None) -> None:
         """搜索有结果了：记下几处，并把视野挪到**目标页上**那一处。"""

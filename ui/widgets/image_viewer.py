@@ -163,7 +163,10 @@ class ImageViewer(QWidget):
         lay.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
         wire_button_cursors(dlg)
         dlg.showMaximized()
-        dlg.exec()
+        try:
+            dlg.exec()
+        finally:
+            _dispose(dlg)              # 用完就收：Win7 版不收的话每次全屏都留一份整图（F9-12）
 
 
 def show_image_dialog(parent: QWidget | None, path, *, title: str = "",
@@ -193,6 +196,19 @@ def show_image_dialog(parent: QWidget | None, path, *, title: str = "",
     close.clicked.connect(dlg.accept)
     lay.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
     wire_button_cursors(dlg)
-    if exec_:
-        dlg.exec()
+    try:
+        if exec_:
+            dlg.exec()
+    finally:
+        # 用完就收（2026-10-04 W05，F6-5）：原先窗挂在页面下面从不删，每看一张 4000×3000 的照片
+        # 就留下约 48 MB 的整图不还，看二三十张就是上 GB
+        _dispose(dlg)
     return True, f"已预览 {p.name}"
+
+
+def _dispose(dlg) -> None:
+    """把用完的预览窗交给 Qt 收；exec 期间已经被 Qt 收掉的不报错（PySide2 实见）。"""
+    try:
+        dlg.deleteLater()
+    except RuntimeError:
+        pass
