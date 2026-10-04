@@ -72,6 +72,9 @@
   （资源页 refresh 里有「补 LS 号」这条写操作，离屏测试与自检建窗口不许触发它；2026-09-25 起
   `__init__` 里也不再 `_refresh_stages()`——连库要几百毫秒，建窗口那一下不该等它）。
   某页报「阶段变了」时阶段与底栏统计**共用一条连接**（`_on_stage_changed`），两个方法都收 `conn=`。
+  2026-10-04 起（卡顿与瘦身 W04）`stage_changed` 接的是 `_request_stage_refresh`：首页文件夹同步标脏，
+  阶段 / 待办 / 底栏统计在**后台一趟**里一条连接算完（一阵子最多两趟、晚回来的旧结果按序号扔掉），
+  开机那一下也只发这一趟；`_on_stage_changed` 等三个同步方法留着给用例、测试缝与自检（`activity/stage_refresh.py`）。
 - 工作线程收尾（AI 请求线程、补传、快速跳转）在 closeEvent 里等待完成；单独开着的页面窗口
   也在那儿一起关（它们是顶层窗，不关的话进程退不了）。**closeEvent 的顺序**（2026-09-25 P8a 第二轮复核）：
   没保存的草稿、退出前该问的任务（`brain_tasks.asking_tasks()`：会被中断的上传录音，2026-09-27 第二轮 S7
@@ -194,6 +197,37 @@ def _notice_stages_unreadable(win, exc) -> None:
     footer = getattr(win, "_footer", None)
     if footer is not None:
         footer.notice(f"阶段状态读不出来：{exc}")
+
+
+def _take_stage_seq(win) -> int:
+    """阶段 / 底栏统计这一次读库的序号（越晚开始读的越大；W04：晚回来的旧结果按它扔掉）。
+
+    模块级、按 getattr 取：`_refresh_stages` 有用例拿假对象当 self 调（见上一个函数）。
+    """
+    seq = int(getattr(win, "_stage_seq", 0) or 0) + 1
+    try:
+        win._stage_seq = seq                  # noqa: SLF001
+    except AttributeError:
+        pass
+    return seq
+
+
+#: 连不上库时底栏左边那句（`_say_db_unreachable` 写，连上了只清**这一句**）
+_DB_DOWN_STATUS = "公司数据库未连接"
+
+
+def _clear_db_down_status(win) -> None:
+    """连上了：底栏左边若还挂着「公司数据库未连接」就清掉，**别的话一句不动**。
+
+    原先连上就无条件 `set_status("")`；W04 之后统计改在后台算、晚到 0.7 秒～几秒，无条件清会把
+    这段时间里别处写上去的结果（单独窗口打开没有、切页结果、眼睛的话）刚摆出来就抹掉
+    （2026-10-04 W04 复核）。比的是底栏此刻的字，不另记标志：别处盖过那句之后它本来就不在了。
+    """
+    footer = getattr(win, "_footer", None)
+    if footer is None:
+        return
+    if str(getattr(footer, "status_text", "") or "") == _DB_DOWN_STATUS:
+        footer.set_status("")
 
 
 def _thread_running(worker) -> bool:
@@ -541,7 +575,9 @@ class MainWindow(QMainWindow):
             # 点一下功能栏，对话整个收掉了；同一页里 apply_params 开表单却是留着的，自相矛盾）
             page.navigate.connect(self._on_chat_navigate if key == "chat"
                                   else self._on_page_navigate)
-            page.stage_changed.connect(self._on_stage_changed)
+            # 「阶段变了」一律走后台那一趟（2026-10-04 卡顿与瘦身 W04：原先每次都在界面线程上连库，
+            # 写一次库窗口僵近 1 秒）；`_on_stage_changed` 留着给用例与自检同步调
+            page.stage_changed.connect(self._request_stage_refresh)
             # 壳层 → 页面：「当前单」由资源页决定，其他页经壳层问它
             if hasattr(page, "context_provider"):
                 page.context_provider = self.order_context
@@ -1783,24 +1819,97 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ 阶段
 
-    def _on_stage_changed(self) -> None:
+    #: 后台算阶段 / 底栏统计（2026-10-04 卡顿与瘦身 W04，见 `activity/stage_refresh.py` 文件头）：
+    #: 正在跑的那一趟、跑着时又来了请求（跑完再来一趟）、序号（晚回来的旧结果不许盖掉新的）
+    _stage_worker = None
+    _stage_rerun = False
+    _stage_seq = 0
+    _stages_applied_seq = 0
+    _stats_applied_seq = 0
+
+    def _mark_folders_dirty(self) -> None:
+        """首页的订单文件夹要知道「库里的东西变了」——**同步**标，下次进首页才会重列。"""
+        orders = self._pages.get("orders")
+        mark = getattr(orders, "mark_folders_dirty", None)
+        if callable(mark):
+            mark()
+
+    def _request_stage_refresh(self, mark_dirty: bool = True) -> None:
+        """某页报「阶段变了」：标首页文件夹（同步），阶段角标 / 待办 / 底栏统计交给后台那一趟。
+
+        一次只跑一趟；跑着时又来了请求只记一笔，跑完再来**一趟**（一阵子报五次，最多两趟）。
+        测试缝 / 自检 / 截图时当场同步算（`stage_refresh.run_inline`），与原来 `_on_stage_changed` 一字不差。
+        `mark_dirty=False` 只给开机那一下用（`main._first_enter`）：首页刚列过文件夹，库里什么都没变，
+        标脏的话人第一次回首页就要在界面线程上再列一遍（2026-10-04 W04 复核）。信号 `stage_changed`
+        不带参数，走缺省值，照旧标。
+        """
+        from activity import stage_refresh
+
+        if stage_refresh.run_inline():
+            self._on_stage_changed(mark_dirty=mark_dirty)
+            return
+        if mark_dirty:
+            self._mark_folders_dirty()
+        if self._stage_worker is not None:
+            self._stage_rerun = True
+            return
+        self._start_stage_worker()
+
+    def _start_stage_worker(self) -> None:
+        from activity.stage_refresh import StageRefreshWorker
+
+        self._stage_rerun = False
+        worker = StageRefreshWorker(_take_stage_seq(self), self)   # 以窗口为父：关窗时 stop_child_threads 等它
+        worker.done.connect(self._apply_stage_refresh)
+        worker.finished.connect(self._on_stage_worker_finished)
+        self._stage_worker = worker
+        worker.start()
+
+    def _on_stage_worker_finished(self) -> None:
+        worker, self._stage_worker = self._stage_worker, None
+        if worker is not None:
+            try:
+                worker.wait()           # finished 排队送到时线程可能还没完全退出；没退出就 deleteLater 会崩
+                worker.deleteLater()
+            except RuntimeError:
+                pass
+        if self._stage_rerun:
+            self._start_stage_worker()
+
+    def _apply_stage_refresh(self, seq: int, snap) -> None:
+        """后台那一趟的结果（界面线程上）：比已经摆上去的旧就扔掉，否则照同步那条的口径摆。"""
+        if getattr(snap, "unreachable", False):
+            if seq > self._stages_applied_seq:
+                _notice_stages_unreadable(self, snap.reason)
+            if seq > self._stats_applied_seq:
+                self._stats_applied_seq = seq
+                self._say_db_unreachable(snap.reason)
+            return
+        if snap.states is not None and seq > self._stages_applied_seq:
+            self._stages_applied_seq = seq
+            self._apply_stage_states(snap.states)
+        if snap.stats is not None and seq > self._stats_applied_seq:
+            self._stats_applied_seq = seq
+            self._footer.set_stats(snap.stats)
+            _clear_db_down_status(self)
+
+    def _on_stage_changed(self, mark_dirty: bool = True) -> None:
         """某页改了会影响阶段完成度的数据 → 重算阶段并刷底栏。
 
         **只开一条连接**（2026-09-25 切页卡顿那一轮）：原先阶段与底栏统计各开各的，导入一份文件
         就是两次连库；公司库一次连接几百毫秒。连不上时两边各按自己的说法说（角标那句进底栏的提示，
         统计那句写在底栏上并指去登录）。首页的订单文件夹也要知道「库里的东西变了」（`mark_folders_dirty`）
-        ——下次进首页才会重列，不然它照上一次列的摆。
+        ——下次进首页才会重列，不然它照上一次列的摆。`mark_dirty=False` 见 `_request_stage_refresh`。
         """
-        orders = self._pages.get("orders")
-        mark = getattr(orders, "mark_folders_dirty", None)
-        if callable(mark):
-            mark()
+        if mark_dirty:
+            self._mark_folders_dirty()
         try:
             from bll.store import db
 
             conn = db.connect()
         except OSError as exc:
             _notice_stages_unreadable(self, exc)
+            self._stats_applied_seq = _take_stage_seq(self)
             self._say_db_unreachable(exc)
             return
         except Exception:  # noqa: BLE001 - 导航辅助失败不打断主流程
@@ -1831,6 +1940,7 @@ class MainWindow(QMainWindow):
                 return
             except Exception:  # noqa: BLE001 - 导航辅助失败不打断主流程
                 return
+        seq = _take_stage_seq(self)
         try:
             from bll.workflow.stages import stage_states
 
@@ -1841,6 +1951,13 @@ class MainWindow(QMainWindow):
             if own:
                 conn.close()
 
+        # 同步这一趟比还在后台跑的那趟新：那趟晚回来时按序号扔掉（W04）
+        if seq > getattr(self, "_stages_applied_seq", 0):
+            self._stages_applied_seq = seq
+        MainWindow._apply_stage_states(self, states)      # 有用例拿只带几个属性的假对象当 self 调
+
+    def _apply_stage_states(self, states) -> None:
+        """把算好的阶段状态摆到侧栏角标与首页待办栏上（同步那条与后台那趟共用）。"""
         self._sidebar.set_states(states)
         # 首页待办栏里「单子卡在哪一步」那几条就是这份状态（2026-09-27 S5）；顺带让会后待办按节流刷一次
         # ——没登录 / 断网时它只记一句，不起线程
@@ -1951,7 +2068,7 @@ class MainWindow(QMainWindow):
         said = str(exc).strip() or "连不上数据库"
         head = said.split("。", 1)[0].strip() or said
         self._footer.set_stats(f"公司数据库未连接：{head}", tooltip=said, problem=True)
-        self._footer.set_status("公司数据库未连接")
+        self._footer.set_status(_DB_DOWN_STATUS)
 
     def refresh_footer_stats(self, conn=None) -> None:
         """底栏统计。读不了库就**如实说为什么**，不弹窗、不保持原样。
@@ -1970,13 +2087,18 @@ class MainWindow(QMainWindow):
 
                 conn = db.connect()
             except OSError as exc:
+                self._stats_applied_seq = _take_stage_seq(self)
                 self._say_db_unreachable(exc)
                 return
+        seq = _take_stage_seq(self)
         try:
             from bll.store import stores
 
-            self._footer.set_stats(stores.order_stats_text(conn))
-            self._footer.set_status("")
+            text = stores.order_stats_text(conn)
+            # 同步这一趟比还在后台跑的那趟新：那趟晚回来时按序号扔掉（W04）
+            self._stats_applied_seq = max(seq, getattr(self, "_stats_applied_seq", 0))
+            self._footer.set_stats(text)
+            _clear_db_down_status(self)
         except Exception:  # noqa: BLE001 - 统计文案失败不该影响主流程
             pass
         finally:

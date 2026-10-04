@@ -268,7 +268,7 @@ def test_window_waits_for_the_worker_on_close(win) -> None:
         def requestInterruption(self):   # noqa: N802
             calls.append("interrupt")
 
-        def wait(self, ms):
+        def wait(self, ms=None):
             calls.append(("wait", ms))
             return True
 
@@ -278,6 +278,8 @@ def test_window_waits_for_the_worker_on_close(win) -> None:
     win._chat._worker = None               # noqa: SLF001
     assert calls and calls[0] == "interrupt", "退出时没有请求中断工作线程"
     assert calls[1][0] == "wait", "请求了中断却没等它收尾"
+    # 2026-10-04：等到停，不设 3 秒上限——3 秒一过就放手，进程退出时析构还在跑的线程就是 0xC0000409
+    assert calls[1][1] is None, calls
     assert win._eye.isHidden(), "主窗口关了，眼睛还留在桌面上"      # noqa: SLF001
     assert win._bubbles.isHidden()                               # noqa: SLF001
     assert not win._eye._timer.isActive(), "眼睛的计时器还在跑"    # noqa: SLF001

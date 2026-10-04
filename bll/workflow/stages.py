@@ -283,13 +283,19 @@ def _stage_quote(conn: sqlite3.Connection, order_id: int | None) -> StageState:
     """报价：定价模块（P2）落地前如实说未启用，绝不假装通过。"""
     st = StageState("quote", STAGE_TITLES["quote"], page=STAGE_PAGES["quote"])
 
-    if not _table_exists(conn, "quotes"):
+    where, params = _where_order(order_id)
+    # 先数、数不出来再问表在不在（2026-10-04 卡顿与瘦身 W04）：quotes 在 `db._TABLES` 必需名单里，
+    # SQLite 上 `ensure_schema` 必建、MySQL 上 `verify_schema` 缺它就连不上，所以正常库里它恒在——
+    # 原先每算一次阶段都先问一趟 information_schema，公司库上白跑一个来回。
+    # 表真不在（老库升级过来那一刻）只在报错这条路上才问，降级说法一字不变；表在而数不出就照原样抛。
+    try:
+        n = _count(conn, "SELECT COUNT(*) FROM quotes" + where, params)
+    except Exception:
+        if _table_exists(conn, "quotes"):
+            raise
         st.state = "pending"
         st.detail = "定价模块尚未启用，暂时还不能在这里算价。"
         return st
-
-    where, params = _where_order(order_id)
-    n = _count(conn, "SELECT COUNT(*) FROM quotes" + where, params)
     if not n:
         st.state = "active"
         st.detail = "还没出过报价。"

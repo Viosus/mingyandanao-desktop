@@ -528,7 +528,11 @@ def main() -> None:
         # 阶段角标的第一次计算跟在首页进门**之后**（2026-09-25 切页卡顿那一轮：原先建窗口就连库算一次，
         # 窗口要等那次连库才画得出来）；自检与截图上面已经 return 了，碰不到这里
         window._go(window._start_page)  # noqa: SLF001
-        window._refresh_stages()        # noqa: SLF001
+        # 阶段角标、待办栏阶段那几条、底栏统计：**一趟后台**、一条连接一起算（2026-10-04 卡顿与瘦身 W04：
+        # 原先这里 `_refresh_stages()` 在界面线程上再连一次库，300 毫秒后底栏统计又连第三次、
+        # 把同样三条 COUNT 再跑一遍——窗口一出来就僵 2.3 秒）
+        # 不标首页文件夹为脏：它刚列过，库里没变（标了的话第一次回首页又在界面线程上重列一遍）
+        window._request_stage_refresh(mark_dirty=False)  # noqa: SLF001
 
     QTimer.singleShot(0, _first_enter)
     # 没上云的文件本体补传（2026-09-12）：只在真正启动这条路上发起。自检与截图都在上面
@@ -539,10 +543,9 @@ def main() -> None:
     import threading
 
     threading.Thread(target=_refresh_login_token, daemon=True, name="refresh-login-token").start()
-    # 底栏统计开机就刷一次（2026-09-15）。**发起时机放在这里而不是 MainWindow.__init__**，
-    # 理由同上面那条：建窗口不该有连库这种副作用，离屏测试与截图碰不到才对。
-    # 不刷的话底栏会一直挂着「正在读取统计…」——同样是一句没被核实过的话。
-    QTimer.singleShot(300, window.refresh_footer_stats)
+    # 底栏统计开机就刷一次（2026-09-15）：已并进上面 `_first_enter` 那一趟后台（2026-10-04 W04），
+    # 不再另起 `QTimer.singleShot(300, refresh_footer_stats)`。不刷的话底栏会一直挂着「正在读取统计…」
+    # ——那一趟连不上库时照样把原因写到底栏上。
     sys.exit(_run_event_loop(app))
 
 
