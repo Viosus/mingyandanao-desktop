@@ -655,7 +655,15 @@ class CheckActivity(PageActivity):
         关掉自动核对的时候（框被眼睛那个小浮层借走了）这里什么都不做——**跑不跑由那颗
         「核对」键说了算**。注意浮层那边会把框里「正在读…」那句话改掉：没人在读却说
         正在读，是本仓最不想再有的那种假话。
+        框全空了就把读文件的备忘清掉（`from_files` 的进程级小缓存，2026-10-04）。
         """
+        if not any(b.paths() for b in self._boxes):
+            try:
+                from bll.check.from_files import clear_read_memo
+
+                clear_read_memo()
+            except Exception:  # noqa: BLE001 - 清不掉只是多占一点内存
+                pass
         if not getattr(self, "_auto_box_check", True):
             # 手动模式不自动跑；但正跑着的那趟看的已经不是框里现在这几份，照旧作废
             # （2026-09-27 复核实跑：小窗里点「核对」后按 × 拿掉一份，跑完那份又回到框里、× 还点不动）。

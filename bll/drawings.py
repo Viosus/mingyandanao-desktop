@@ -19,6 +19,8 @@
 
 from __future__ import annotations
 
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -44,7 +46,8 @@ class AnyDrawing:
 
 def open_any_drawing(path: str | Path, *,
                      thumbnail_dir: str | Path | None = None,
-                     fmt: str = "") -> AnyDrawing:
+                     fmt: str = "", automatic: bool = False,
+                     convert_dwg: bool = True, should_stop=None) -> AnyDrawing:
     """打开任意格式的图纸。**认不出就如实说**，不硬塞给某个解析器。
 
     `fmt`：调用方已经**按内容**判出来的格式（"dxf" / "dwg" / "pdf_text" / "pdf_scan" /
@@ -52,6 +55,15 @@ def open_any_drawing(path: str | Path, *,
     一份改过名或云端取回的没后缀的 DXF 在这里仍会掉进「认不出这是什么格式的图纸」
     （路由对了、读的这一侧还按后缀，同 `read_grids` 那一处的病）。
     留空 = 老行为（detect_format + 后缀兜底），别的调用方一个字不用改。
+    "pdf_vector"（矢量图纸 PDF）与 "pdf_text" 同一条读法：pdfium 抽文字层，不碰 pdfplumber。
+
+    `automatic=True`：这是「自动」那几条路（拖进核对框、按库里一单核对、AI 核对的读件）。
+    按 2026-10-04 用户拍板设上限——DXF（DWG 就是转出来的那份）超过 `auto_read.max_dxf_mb`
+    （缺省 80）不解析、PDF 超过 `auto_read.max_pdf_pages`（缺省 120）页不读，各说一句。
+    人自己点的转换不传这个，不受限。
+    `convert_dwg=False`：DWG 不叫转换器，只给版本号与缩略图（转换刚失败过、不想再跑一遍时用）。
+    `should_stop`：DWG 转 DXF 那一步（转换器子进程，最长几分钟）按下就杀掉、不留半截（复核 2026-10-04：
+    核对框里的 DWG 原先停不下来，关窗要等它转完）。
     """
     src = Path(path)
     if not src.is_file():
@@ -60,14 +72,20 @@ def open_any_drawing(path: str | Path, *,
 
     fmt = str(fmt or "").strip()
     if not fmt:
+        # 先按内容判（PDF 交给 pdfium，几十毫秒）；判不出再退回老的 detect_format + 后缀兜底
+        # ——那个判 PDF 用 pdfplumber，真实矢量图纸上有 89 秒的记录（2026-10-04）。
+        fmt = drawing_fmt_of(src)
+    if not fmt:
         fmt = detect_format(src)
         if src.suffix.lower() == ".dxf":
             fmt = "dxf"
 
+    limits = auto_read_limits() if (automatic or _auto_on()) else {}
     if fmt in ("dwg", "dxf"):
-        return _open_cad(src, fmt, thumbnail_dir)
-    if fmt == "pdf_text":
-        return _open_pdf_text(src)
+        return _open_cad(src, fmt, thumbnail_dir, max_dxf_mb=limits.get("max_dxf_mb", 0),
+                         convert_dwg=convert_dwg, should_stop=should_stop)
+    if fmt in ("pdf_text", "pdf_vector"):
+        return _open_pdf_text(src, refuse_over=limits.get("max_pdf_pages", 0), fmt=fmt)
     if fmt in ("pdf_scan", "image"):
         return _open_picture(src, fmt, thumbnail_dir)
 
@@ -76,14 +94,97 @@ def open_any_drawing(path: str | Path, *,
         note="认不出这是什么格式的图纸。支持的是 DWG、DXF、PDF 和常见图片。")
 
 
+#: 「自动」那几条路的上限（2026-10-04 用户拍板「取复核建议值的两倍」）。
+#: `config/check_rules.yaml` 的 `auto_read` 段读得到就用它——装过老版本的机器上那一段不存在，
+#: 所以代码层有同样一份缺省。
+AUTO_READ_DEFAULTS: dict = {"max_dxf_mb": 80.0, "max_pdf_pages": 120}
+
+
+_AUTO = threading.local()
+
+
+@contextmanager
+def automatic_reads():
+    """在这个 with 里调 `open_any_drawing` 都按「自动」那条路的上限读（同 `automatic=True`）。
+
+    给那几处只能按 `open_any_drawing(path)` 调的地方用（按库里一单核对的 `load_drawings`
+    ——它的调用形状有用例钉着）。只管当前线程，嵌套也对。
+    """
+    depth = getattr(_AUTO, "depth", 0)
+    _AUTO.depth = depth + 1
+    try:
+        yield
+    finally:
+        _AUTO.depth = depth
+
+
+def _auto_on() -> bool:
+    return getattr(_AUTO, "depth", 0) > 0
+
+
+def auto_read_limits(cfg: dict | None = None) -> dict:
+    """{"max_dxf_mb": float, "max_pdf_pages": int}；`<= 0` 的那一项 = 不设限。不抛。"""
+    if cfg is None:
+        try:
+            from bll.config import load_check_rules
+
+            cfg = load_check_rules() or {}
+        except Exception:  # noqa: BLE001 - 配置坏了按缺省走，别让核对跑不起来
+            cfg = {}
+    section = (cfg or {}).get("auto_read") if isinstance(cfg, dict) else None
+    out = dict(AUTO_READ_DEFAULTS)
+    if isinstance(section, dict):
+        for key in AUTO_READ_DEFAULTS:
+            if section.get(key) is not None:
+                out[key] = section[key]
+    try:
+        out["max_dxf_mb"] = float(out["max_dxf_mb"])
+    except (TypeError, ValueError):
+        out["max_dxf_mb"] = AUTO_READ_DEFAULTS["max_dxf_mb"]
+    try:
+        out["max_pdf_pages"] = int(out["max_pdf_pages"])
+    except (TypeError, ValueError):
+        out["max_pdf_pages"] = AUTO_READ_DEFAULTS["max_pdf_pages"]
+    return out
+
+
+def drawing_fmt_of(path: str | Path) -> str:
+    """按**内容**判这份图纸该用哪种读法交给 `open_any_drawing(fmt=…)`。判不出返回空串（老行为）。
+
+    走 `formats.sniff`（PDF 交给 pdfium 的 `classify_pdf`，几十毫秒），不走 `detect_format`
+    ——那个判 PDF 用 pdfplumber 抽第 1 页，真实矢量图纸上有 89 秒的记录。
+    """
+    try:
+        from bll.formats.sniff import sniff
+
+        got = sniff(Path(str(path)))
+    except Exception:  # noqa: BLE001 - 判不出就退回老行为
+        return ""
+    kind = got.kind
+    if kind == "drawing":
+        try:
+            with open(str(path), "rb") as f:
+                head = f.read(6)
+        except OSError:
+            return ""
+        return "dwg" if head.startswith(b"AC10") else "dxf"
+    if kind in ("pdf_text", "pdf_vector", "image"):
+        return kind
+    if kind in ("pdf_scan", "pdf_scan_marked"):
+        return "pdf_scan"
+    return ""
+
+
 # ---------------------------------------------------------------- CAD
 
-def _open_cad(src: Path, fmt: str, thumbnail_dir) -> AnyDrawing:
+def _open_cad(src: Path, fmt: str, thumbnail_dir, *, max_dxf_mb: float = 0,
+              convert_dwg: bool = True, should_stop=None) -> AnyDrawing:
     from bll.dwg.service import open_drawing
 
     out = AnyDrawing(path=str(src), fmt=fmt)
     try:
-        doc = open_drawing(src, thumbnail_dir=thumbnail_dir, fmt=fmt)
+        doc = open_drawing(src, thumbnail_dir=thumbnail_dir, fmt=fmt, max_dxf_mb=max_dxf_mb,
+                           convert_dwg=convert_dwg, should_stop=should_stop)
     except ValueError as exc:
         out.note = str(exc)
         return out
@@ -100,6 +201,8 @@ def _open_cad(src: Path, fmt: str, thumbnail_dir) -> AnyDrawing:
     if out.readable:
         out.note = (f"读出 {len(out.texts)} 条图内文字"
                     + (f"、{len(out.drawing_nos)} 个图号。" if out.drawing_nos else "。"))
+    elif fmt == "dwg" and should_stop is not None and _stopped(should_stop):
+        out.note = "已停下，这一次没有读。"
     elif fmt == "dwg":
         # 往哪儿指按通道现状说（2026-09-22 用户「说是要配通道，但是通道已经有了」）
         from bll.dwg.service import channel_hint
@@ -110,6 +213,13 @@ def _open_cad(src: Path, fmt: str, thumbnail_dir) -> AnyDrawing:
     else:
         out.note = "这张图里没有文字对象。"
     return out
+
+
+def _stopped(should_stop) -> bool:
+    try:
+        return bool(should_stop())
+    except Exception:  # noqa: BLE001 - 问不出就当没停
+        return False
 
 
 # ---------------------------------------------------------------- PDF 文字版
@@ -129,7 +239,7 @@ def _drawing_text_max_pages() -> int:
     return value if value > 0 else DRAWING_TEXT_MAX_PAGES
 
 
-def _open_pdf_text(src: Path) -> AnyDrawing:
+def _open_pdf_text(src: Path, *, refuse_over: int = 0, fmt: str = "pdf_text") -> AnyDrawing:
     """有文字层的 PDF：逐页抽文字、找图号。
 
     **用 pdfium 抽，不用 pdfplumber**（2026-10-04 卡顿排查实测）：原先逐页 pdfplumber `extract_text`、
@@ -141,12 +251,23 @@ def _open_pdf_text(src: Path) -> AnyDrawing:
     （没给 `fmt` 的调用方——按库里那一单核对的图纸、AI 核对的读件——判档那一步仍走 `detect_format`，
     它对第 1 页用 pdfplumber；那一半归「两套判档并成一套」那件事，不在这里。）
     pdfium 把行尾断字的连字符记成 U+FFFE（不是字符），换回「-」，与原先读出来的一样。
+    矢量图纸 PDF（`fmt="pdf_vector"`）也走这里：图上的字多半是真文字，pdfium 一样抽得出图号。
+
+    `refuse_over > 0`（「自动」那几条路，见 `auto_read_limits`）：页数超过它就整份不读、说一句，
+    **不截一半**——只读前几页找出来的图号是残的，图号核对会把后面那些说成「图上没有」。
     """
     from bll.formats.content import _pdf_text_pages  # noqa: PLC2701 - 同仓，共用同一份读法
 
-    out = AnyDrawing(path=str(src), fmt="pdf_text")
+    out = AnyDrawing(path=str(src), fmt=fmt or "pdf_text")
     cap = _drawing_text_max_pages()
     try:
+        if refuse_over and refuse_over > 0:
+            _none, total, why = _pdf_text_pages(src, 0)      # 只数页数，一页都不抽
+            if not why and total > refuse_over:
+                out.page_count = total
+                out.note = (f"这份 PDF 有 {total} 页，超过自动读取的上限 {refuse_over} 页，"
+                            "这一次没有读。")
+                return out
         pages, total, why = _pdf_text_pages(src, cap)
     except Exception as exc:  # noqa: BLE001 - 某一页坏了（页树指向不存在的对象）：这份当读不出，别拖垮整单核对
         import sys

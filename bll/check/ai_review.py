@@ -279,6 +279,7 @@ def _fill_view(v: FileView, box, bf, p: dict) -> None:
         v.text = text
         return
     text = ""
+    head_of = None
     if fmt == "docx" or suffix == ".docx":
         try:
             from bll.parsers.docx_io import docx_full_text
@@ -287,23 +288,50 @@ def _fill_view(v: FileView, box, bf, p: dict) -> None:
         except Exception:       # noqa: BLE001 - 读不出就按没文字处理
             text = ""
     else:
+        # 框里读图那一步读过的（图纸、图纸 PDF、说明类 PDF）**直接用它读出的文字**，不再打开一遍
         doc = next((d for d in (getattr(box, "drawings", []) or [])
                     if str(getattr(d, "path", "")) == v.path), None)
-        if doc is None and (fmt == "pdf_text" or suffix == ".pdf"):
-            try:
-                from bll.drawings import open_any_drawing
-
-                doc = open_any_drawing(v.path)
-            except Exception:   # noqa: BLE001 - 同上
-                doc = None
-        text = "\n".join(str(t) for t in (getattr(doc, "texts", []) or []) if str(t).strip())
+        if doc is None and (fmt.startswith("pdf") or suffix == ".pdf"):
+            # 合同 / 任务单 PDF：框里只留了解析出的单据，没留正文。用 pdfium 抽、**抽够
+            # max_chars 就停**（2026-10-04 实测：原先整份交给 pdfplumber 逐页抽，380 页的任务单
+            # 35 秒、+0.9GB，而模型只看前 1.2 万字）。
+            text, total, read_pages = _pdf_head_text(v.path, max_chars)
+            if read_pages < total:
+                head_of = (total, read_pages)
+        else:
+            text = "\n".join(str(t) for t in (getattr(doc, "texts", []) or []) if str(t).strip())
     if not text.strip():
         v.note = v.note or "这份文件没读出可给模型看的文字。"
         return
-    if len(text) > max_chars:
+    if head_of is not None:
+        # 后面几页根本没抽，说不出全文多少字——按页数说
+        text = text[:max_chars]
+        v.note = f"共 {head_of[0]} 页，只给模型看了前 {head_of[1]} 页里的 {len(text)} 字"
+    elif len(text) > max_chars:
         v.note = f"正文 {len(text)} 字，只给模型看了前 {max_chars} 字"
         text = text[:max_chars]
     v.text = text
+
+
+def _pdf_head_text(path: str, max_chars: int) -> tuple[str, int, int]:
+    """PDF 正文的前 `max_chars` 字（pdfium，抽够就停）。返回 (文字, 总页数, 抽了几页)。读不了返回空文字。
+
+    行的整理与读图那条（`drawings._open_pdf_text`）一样：去空行、行尾断字记号 U+FFFE 换回「-」。
+    """
+    try:
+        from bll.drawings import _drawing_text_max_pages  # noqa: PLC2701 - 同仓，共用同一个页数上限
+        from bll.formats.content import _pdf_text_pages  # noqa: PLC2701
+
+        pages, total, why = _pdf_text_pages(Path(path), _drawing_text_max_pages(),
+                                            max_chars=max(1, int(max_chars)) + 1)
+    except Exception as exc:  # noqa: BLE001 - 读不出就按没文字处理
+        print(f"[ai_review] 读 PDF 正文失败 {Path(path).name}: {exc!r}", file=sys.stderr, flush=True)
+        return "", 0, 0
+    if why:
+        return "", total, 0
+    lines = [ln.strip() for _i, t in pages for ln in t.replace("\ufffe", "-").splitlines()
+             if ln.strip()]
+    return "\n".join(lines), total, len(pages)
 
 
 def render_prompt_text(views: list[FileView]) -> str:

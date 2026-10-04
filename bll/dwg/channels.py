@@ -43,6 +43,7 @@ from bll.config import load_dwg_config
 
 __all__ = [
     "DwgChannelError",
+    "DwgStopped",
     "DwgChannel",
     "OdaChannel",
     "ComChannel",
@@ -55,6 +56,13 @@ __all__ = [
 
 class DwgChannelError(Exception):
     """CAD 通道不可用或转换失败。args[0] 是可直接展示给用户的中文人话。"""
+
+
+class DwgStopped(DwgChannelError):
+    """人按了「停止」，转换器进程已经杀掉（2026-10-04）。临时目录照常清掉，缓存里什么都不留。"""
+
+    def __init__(self, message: str = "已停下，这一次没有转。") -> None:
+        super().__init__(message)
 
 
 # ---------- 缺省值（config/dwg.yaml 里没配就用这些；改配置即生效，不改代码） ----------
@@ -308,7 +316,8 @@ class OdaChannel(DwgChannel):
             ) from e
 
     def _convert(self, src_path: str, out_path: str, out_type: str, *,
-                 audit: bool | None = None, version: str | None = None) -> str:
+                 audit: bool | None = None, version: str | None = None,
+                 should_stop=None) -> str:
         self.require()
         cfg = self._conf()
         exe = self._exe(cfg)
@@ -348,7 +357,7 @@ class OdaChannel(DwgChannel):
                 audit,              # 审核并修复
                 f"*{src_ext}",      # 文件过滤
             ]
-            self._run(argv, timeout_s, src)
+            self._run(argv, timeout_s, src, should_stop=should_stop)
             produced = self._pick_product(out_dir, src.stem, out_type)
             if produced is None:
                 self._log_oda_report(out_dir)
@@ -393,7 +402,7 @@ class OdaChannel(DwgChannel):
         except OSError as e:
             _log(f"写转换报告失败: {e.__class__.__name__}: {e}")
 
-    def _run(self, argv: list[str], timeout_s: float, src: Path) -> None:
+    def _run(self, argv: list[str], timeout_s: float, src: Path, *, should_stop=None) -> None:
         """跑转换器。命令行/退出码/stderr 只进日志，抛出去的全是中文人话。
 
         **不把我们自己的 Qt 环境变量传给它**（2026-09-22 实测）：ODA File Converter 本身是个
@@ -403,6 +412,11 @@ class OdaChannel(DwgChannel):
         """
         _log(f"ODA 命令: {argv}")
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("QT_")}
+        if should_stop is not None:
+            # 人能按「停止」的那几条路（整理页图纸转 PDF / 图片）：用 Popen 每 0.25 秒看一眼，
+            # 按了就杀掉转换器（2026-10-04）。没给 should_stop 的照旧走 subprocess.run，行为一字不变。
+            self._run_stoppable(argv, timeout_s, src, env, should_stop)
+            return
         kwargs: dict = {"capture_output": True, "timeout": timeout_s, "check": False, "env": env}
         if os.name == "nt":
             # 转换器自带界面，这里只是不让它再闪一个控制台黑窗
@@ -423,6 +437,58 @@ class OdaChannel(DwgChannel):
         code = getattr(proc, "returncode", 0)
         if code:
             _log(f"ODA 退出码={code} stderr={_snippet(getattr(proc, 'stderr', b''))}")
+            raise DwgChannelError(
+                f"转换器没能正常完成这次转换（退出代码 {code}）。"
+                "常见原因是图纸损坏、输出目录没有写入权限，或转换器安装不完整。"
+            )
+
+    def _run_stoppable(self, argv: list[str], timeout_s: float, src: Path, env: dict,
+                       should_stop) -> None:
+        """同 `_run`，但转换器跑着的时候能被「停止」打断：按了就杀进程、抛 `DwgStopped`。
+
+        产物在临时目录里，`_convert` 的 finally 照常整个删掉——停下来缓存里一个字节都不留。
+        """
+        import time
+
+        kwargs: dict = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "env": env}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.Popen(argv, **kwargs)
+        except OSError as e:
+            _log(f"启动 ODA 失败: {e.__class__.__name__}: {e}")
+            raise DwgChannelError(
+                "启动 ODA File Converter 没成功（转换器没装好，或 config/dwg.yaml 里填的路径不对）。"
+            ) from e
+        deadline = time.monotonic() + max(1.0, float(timeout_s))
+        stderr = b""
+        while True:
+            try:
+                _out, stderr = proc.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                stopped = False
+                try:
+                    stopped = bool(should_stop())
+                except Exception:  # noqa: BLE001 - 停止判据自己出错就当没按
+                    stopped = False
+                if stopped or time.monotonic() > deadline:
+                    proc.kill()
+                    try:
+                        proc.communicate(timeout=10)
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
+                    if stopped:
+                        _log(f"ODA 被停止: {src.name}")
+                        raise DwgStopped() from None
+                    _log(f"ODA 超时 {timeout_s}s: {src.name}")
+                    raise DwgChannelError(
+                        f"转换这份图纸超过了 {int(timeout_s)} 秒还没完成：{src.name}。"
+                        "图纸可能太大，或者转换器卡住了（有时它会弹窗等人点）。"
+                    ) from None
+        code = proc.returncode
+        if code:
+            _log(f"ODA 退出码={code} stderr={_snippet(stderr)}")
             raise DwgChannelError(
                 f"转换器没能正常完成这次转换（退出代码 {code}）。"
                 "常见原因是图纸损坏、输出目录没有写入权限，或转换器安装不完整。"
@@ -457,13 +523,28 @@ class OdaChannel(DwgChannel):
 
     @staticmethod
     def _deliver(produced: Path, out: Path) -> str:
-        """把临时目录里的产物挪到调用方要的位置。"""
+        """把临时目录里的产物挪到调用方要的位置。
+
+        **先挪到目标同目录下的临时名，再 `os.replace` 顶上去**（2026-10-04 卡顿排查实测）：
+        原先先删目标、再从 %TEMP% `shutil.move` 过去——跨盘的 move 是「复制 + 删」，
+        中间有一段目标文件不存在或只写了一半；同一张 DWG 两件活同时转时，另一件正读着它，
+        三轮里两轮报「存不到目标位置…被别的程序占用」（WinError 32）。同目录 `os.replace`
+        是原子的：别人看到的要么是旧的完整文件，要么是新的完整文件。
+        同一张图的并发由 `service.convert_dwg_to_dxf` 的逐文件锁挡住，这里只管换得干净。
+        """
+        import threading
+
+        tmp = out.with_name(f".{out.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
             out.parent.mkdir(parents=True, exist_ok=True)
-            if out.exists():
-                out.unlink()
-            shutil.move(str(produced), str(out))
+            shutil.move(str(produced), str(tmp))
+            os.replace(str(tmp), str(out))
         except OSError as e:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
             _log(f"取回产物失败: {e.__class__.__name__}: {e}")
             raise DwgChannelError(
                 f"转换出来了，但存不到目标位置：{out}"

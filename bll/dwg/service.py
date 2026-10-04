@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import sqlite3
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll.config import load_app_config
-from bll.dwg.channels import DwgChannelError, get_channel
+from bll.dwg.channels import DwgChannelError, DwgStopped, get_channel
 from bll.dwg.dxf_reader import read_dxf, read_drawing
 from bll.parsers.registry import detect_format, dwg_version
 from schemas.dwg import DrawingDoc
@@ -43,20 +45,62 @@ def _file_key(path: Path) -> str:
     return h.hexdigest()[:16]
 
 
-def convert_dwg_to_dxf(dwg_path: str | Path, *, use_cache: bool = True) -> Path:
+def convert_dwg_to_dxf(dwg_path: str | Path, *, use_cache: bool = True,
+                       should_stop=None) -> Path:
     """DWG → DXF（走配置选定的 CAD 通道）。命中缓存直接返回。
 
-    通道不可用 / 转换失败时抛 DwgChannelError（message 是中文人话，可直接上界面）。
+    通道不可用 / 转换失败时抛 DwgChannelError（message 是中文人话，可直接上界面）；
+    `should_stop` 给了且被按下时抛 `DwgStopped`（它是 DwgChannelError 的子类），缓存里什么都不留。
+
+    **缓存与并发（2026-10-04 卡顿排查实测）**：
+    - 缓存名只按内容：`cache/dxf/<内容 sha256 前 16 位>.dxf`。原先名字里带文件名，同一张图改个名
+      再放进来就再转一遍——真实缓存里 4 份一模一样的 12.6MB DXF 就是这么来的。老名字
+      （`<文件名>_<指纹>.dxf`）里完整的那份照样认（`_legacy_cached`，升级上来的机器不用再转一遍），
+      以后新转的只按指纹存。
+    - **每个产物一把锁**：同一张 DWG 两件活同时转（比如转 PDF 时明言AI 也在读这张图），原先
+      两边都往同一个缓存文件里写，三轮里两轮报「存不到目标位置」。现在第二件拿到锁之后**再看一眼**
+      缓存是不是已经完整了，是就直接用，不再叫一次转换器。
     """
     src = Path(dwg_path)
     if not src.is_file():
         raise DwgChannelError(f"找不到图纸文件：{src}")
     out_dir = _cache_root() / "dxf"
     out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"{src.stem}_{_file_key(src)}.dxf"
+    key = _file_key(src)
+    out = out_dir / f"{key}.dxf"
+    if use_cache and dxf_complete(out):
+        return out                 # 快路：完整的缓存不用排队（产物是 os.replace 换上去的，不会读到半截）
+    if use_cache:
+        legacy = _legacy_cached(out_dir, key)
+        if legacy is not None:
+            return legacy          # 老版本按「文件名_指纹」存的那份，内容一样，接着用，不再转一遍
+    lock = _lock_for(out)
+    _acquire_stoppable(lock, should_stop)
+    try:
+        return _convert_locked(src, out, use_cache, should_stop)
+    finally:
+        lock.release()
+
+
+def _acquire_stoppable(lock: threading.Lock, should_stop) -> None:
+    """拿产物锁。给了 `should_stop` 就每 0.25 秒看一眼：别的活正占着这张图转换（最长几分钟）时，
+    这边按「停止」要当场停，不许干等到那边转完（复核 2026-10-04）。"""
+    if should_stop is None:
+        lock.acquire()
+        return
+    while not lock.acquire(timeout=0.25):
+        if should_stop():
+            raise DwgStopped()
+    if should_stop():
+        lock.release()
+        raise DwgStopped()
+
+
+def _convert_locked(src: Path, out: Path, use_cache: bool, should_stop) -> Path:
+    """拿到产物锁之后的那一段（见 convert_dwg_to_dxf）。"""
     if use_cache and out.is_file():
         if dxf_complete(out):
-            return out
+            return out         # 等锁的这段时间，前一件活已经转好了
         # 缓存里躺着一份没写完的 DXF（2026-09-21 在 cache/dxf 里实见一份：951KB、
         # 缺 ENDSEC/EOF，ezdxf 报 DXFStructureError）。**命中它就等于永远读不了这张图**
         # ——转换器中途被杀 / 磁盘满 / 拷贝断了都会留下这种半截文件。扔掉重转一次。
@@ -67,8 +111,19 @@ def convert_dwg_to_dxf(dwg_path: str | Path, *, use_cache: bool = True) -> Path:
             pass
     channel = get_channel()
     channel.require()          # 不可用即抛中文原因
-    channel.dwg_to_dxf(str(src), str(out))
-    if not dxf_complete(out) and not _retry_with_audit(channel, src, out):
+    try:
+        _to_dxf(channel, src, out, should_stop)
+        ok = dxf_complete(out) or _retry_with_audit(channel, src, out, should_stop)
+    except DwgStopped:
+        # 停在「审核并修复」那一趟时，缺省那一趟的半截 DXF 已经落在缓存里了：
+        # 「缓存里什么都不留」（复核 2026-10-04）
+        if not dxf_complete(out):
+            try:
+                out.unlink()
+            except OSError:
+                pass
+        raise
+    if not ok:
         try:
             out.unlink()       # 半截产物不留在缓存里，留着下次命中又是同一趟
         except OSError:
@@ -79,6 +134,40 @@ def convert_dwg_to_dxf(dwg_path: str | Path, *, use_cache: bool = True) -> Path:
                if _audit_retry_enabled() and _is_oda(channel) else
                "，转换可能中途失败了。"))
     return out
+
+
+def _legacy_cached(out_dir: Path, key: str) -> Path | None:
+    """2026-10-04 之前的缓存名是 `<文件名>_<指纹>.dxf`。指纹一样就是同一份内容转出来的，
+    完整的那份直接用——升级上来的机器不用把转过的图再转一遍。半截的不认（也不删，留给老规矩）。"""
+    try:
+        hits = sorted(out_dir.glob(f"*_{key}.dxf"))
+    except OSError:
+        return None
+    for p in hits:
+        if dxf_complete(p):
+            return p
+    return None
+
+
+#: 每个缓存产物一把锁（键是规范化的路径）。字典只增不减：一张图一把，量很小。
+_LOCKS_GUARD = threading.Lock()
+_OUT_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _lock_for(out: Path) -> threading.Lock:
+    key = os.path.normcase(os.path.abspath(str(out)))
+    with _LOCKS_GUARD:
+        lock = _OUT_LOCKS.get(key)
+        if lock is None:
+            lock = _OUT_LOCKS[key] = threading.Lock()
+        return lock
+
+
+def _to_dxf(channel, src: Path, out: Path, should_stop, **opts) -> None:
+    """调通道转一次。`should_stop` 只在给了的时候才往下传——别家通道（COM、测试替身）不收这个参数。"""
+    if should_stop is not None and _is_oda(channel):
+        opts["should_stop"] = should_stop
+    channel.dwg_to_dxf(str(src), str(out), **opts)
 
 
 def _is_oda(channel) -> bool:
@@ -98,7 +187,7 @@ def _audit_retry_enabled() -> bool:
     return value is None or bool(value)
 
 
-def _retry_with_audit(channel, src: Path, out: Path) -> bool:
+def _retry_with_audit(channel, src: Path, out: Path, should_stop=None) -> bool:
     """转出来的 DXF 是半截的：按「审核并修复」再转一次，返回这次转全了没有（2026-09-22）。
 
     真实案例 `玻璃加工图-ZH99901264格拉斯1045（采光井）(1)(2).dwg`（客户微信发来的 5.4MB 加工图）：
@@ -122,7 +211,9 @@ def _retry_with_audit(channel, src: Path, out: Path) -> bool:
         earlier = ""
     log.warning("转出来的 DXF 不完整，按「审核并修复」重转：%s", src)
     try:
-        channel.dwg_to_dxf(str(src), str(out), audit=True)
+        _to_dxf(channel, src, out, should_stop, audit=True)
+    except DwgStopped:
+        raise                  # 人按了停止：别当成「审核修复也没成」接着说下去
     except DwgChannelError as exc:
         log.warning("审核修复重转也失败：%s", exc)
         return False
@@ -196,7 +287,8 @@ class DrawingRead:
     why: str = ""
 
 
-def resolve_dxf_path(path: str | Path, *, fmt: str = "") -> tuple[Path | None, str]:
+def resolve_dxf_path(path: str | Path, *, fmt: str = "",
+                     should_stop=None) -> tuple[Path | None, str]:
     """DWG → 缓存里的 DXF；DXF 原样返回。返回 (DXF 路径, 读不了的中文原因)。"""
     src = Path(path)
     if not src.is_file():
@@ -207,7 +299,7 @@ def resolve_dxf_path(path: str | Path, *, fmt: str = "") -> tuple[Path | None, s
     if fmt != "dwg":
         return None, "这个文件不是 DWG/DXF 图纸，无法读取"
     try:
-        return convert_dwg_to_dxf(src), ""
+        return convert_dwg_to_dxf(src, should_stop=should_stop), ""
     except DwgChannelError as exc:
         return None, str(exc)
     except OSError as exc:
@@ -215,17 +307,27 @@ def resolve_dxf_path(path: str | Path, *, fmt: str = "") -> tuple[Path | None, s
 
 
 def open_drawing_full(path: str | Path, *, fmt: str = "", ezdoc=None,
-                      with_pieces: bool = True) -> DrawingRead:
+                      with_pieces: bool = True, should_stop=None,
+                      max_dxf_mb: float = 0) -> DrawingRead:
     """一次解析，读全一份图纸（文字 + 小图 + 玻璃）。**不抛**：读不了把原因放 `why`。
 
     `ezdoc` 传已经 `ezdxf.readfile` 好的 Drawing 可以再省一次解析（调用方手上有的话）。
+    `max_dxf_mb > 0`：要解析的 DXF（DWG 就是转出来的那份）超过这么多 MB 就不解析，`why` 是那一句人话，
+    `dxf_path` 照样填上（转换本身是成了的）。只给「自动」那几条路用（收件箱读订单文件夹，2026-10-04 复核）。
     """
     out = DrawingRead()
-    dxf, why = resolve_dxf_path(path, fmt=fmt)
+    dxf, why = resolve_dxf_path(path, fmt=fmt, should_stop=should_stop)
     if dxf is None:
         out.why = why
         return out
     out.dxf_path = str(dxf)
+    if ezdoc is None and max_dxf_mb:
+        try:
+            _refuse_if_too_big(Path(dxf), max_dxf_mb,
+                               "这份 DXF 图纸" if str(dxf) == str(Path(path)) else "这份 DWG 转成 DXF 后")
+        except DrawingTooLarge as exc:
+            out.why = str(exc)
+            return out
     if ezdoc is None:
         try:
             import ezdxf
@@ -381,7 +483,8 @@ def probe_channel() -> tuple[bool, str]:
 
 
 def open_drawing(path: str | Path, *, thumbnail_dir: str | Path | None = None,
-                 convert_dwg: bool = True, fmt: str = "") -> DrawingDoc:
+                 convert_dwg: bool = True, fmt: str = "",
+                 max_dxf_mb: float = 0, should_stop=None) -> DrawingDoc:
     """读一张图纸（DXF 直读；DWG 视配置自动转换后读）。
 
     转换不可用时不抛异常：返回 read_drawing() 的基础信息版并把中文原因放进 warnings，
@@ -390,10 +493,15 @@ def open_drawing(path: str | Path, *, thumbnail_dir: str | Path | None = None,
     `fmt`：调用方按内容判好的格式（"dxf" / "dwg"），留空 = 老行为（detect_format +
     后缀兜底）。2026-09-17 随核对框「按内容判档」补上：没这个口子的话，一份没有后缀的
     DXF 判得出也读不了（`detect_format` 对 DXF 返回 unknown，它没有魔数）。
+
+    `max_dxf_mb`（2026-10-04 用户拍板）：大于 0 时，要解析的 DXF（DWG 就是转出来的那份）超过
+    这么多 MB 就**不解析**，抛 `DrawingTooLarge`（ValueError，消息是一句人话）。只给「自动」那几条路
+    （拖进核对框、按库里一单核对、AI 核对的读件）用；人自己点的转换不传，不受限。
     """
     src = Path(path)
     fmt = str(fmt or "").strip() or detect_format(src)
     if fmt == "dxf" or src.suffix.lower() == ".dxf":
+        _refuse_if_too_big(src, max_dxf_mb, "这份 DXF 图纸")
         doc = read_dxf(src)
         doc.channel = "dxf"
         return doc
@@ -404,14 +512,15 @@ def open_drawing(path: str | Path, *, thumbnail_dir: str | Path | None = None,
     if not convert_dwg:
         return base
     try:
-        dxf_path = convert_dwg_to_dxf(src)
-    except DwgChannelError as e:
+        dxf_path = convert_dwg_to_dxf(src, should_stop=should_stop)
+    except DwgChannelError as e:   # 含 DwgStopped：说「已停下，这一次没有转。」
         base.warnings.append(str(e))
         return base
     except OSError as e:
         base.warnings.append(f"转换图纸时读写出错：{e}")
         return base
 
+    _refuse_if_too_big(Path(dxf_path), max_dxf_mb, "这份 DWG 转成 DXF 后")
     doc = read_dxf(dxf_path)
     # 保留源文件身份：上层看到的是"这张 DWG"，不是缓存里的中间 DXF
     doc.source_file = str(src)
@@ -422,6 +531,31 @@ def open_drawing(path: str | Path, *, thumbnail_dir: str | Path | None = None,
     doc.warnings.extend(w for w in base.warnings if "需先转 DXF" not in w)
     doc.warnings.extend(conversion_notes(dxf_path))
     return doc
+
+
+class DrawingTooLarge(ValueError):
+    """要解析的 DXF 超过了自动读取的上限。args[0] 是一句人话（说了多大、上限多少，不接下一步）。"""
+
+
+def _refuse_if_too_big(dxf: Path, max_mb: float, what: str) -> None:
+    """DXF 超过 `max_mb` 就抛 DrawingTooLarge。`max_mb <= 0` = 不设限。
+
+    为什么按文件大小：ezdxf 读 DXF 每 MB 约 0.15 秒、8 MB 内存，而且整份读完才能用
+    （实测 122MB 的编号图 18 秒、+0.97GB）。看文件大小一下就知道，不用先读。
+    """
+    try:
+        limit = float(max_mb or 0)
+    except (TypeError, ValueError):
+        limit = 0.0
+    if limit <= 0:
+        return
+    try:
+        size_mb = dxf.stat().st_size / (1024 * 1024)
+    except OSError:
+        return
+    if size_mb > limit:
+        raise DrawingTooLarge(f"{what}有 {size_mb:.0f} MB，超过自动读取的上限 {limit:g} MB，"
+                              "这一次没有读。")
 
 
 # ---------------------------------------------------------------- 图号关联

@@ -82,6 +82,29 @@ class RenderResult:
     note: str = ""
     flags: list[str] = field(default_factory=list)
     ok: bool = False
+    #: 人按了「停止」：没出文件（2026-10-04）
+    stopped: bool = False
+
+
+#: 停下来时的那句话（PDF 与图片两条出口同一句）
+STOPPED_NOTE = "已停下，这一次没有出文件。"
+
+
+class _Stopped(BaseException):
+    """录制 / 排版途中发现人按了「停止」。
+
+    用 BaseException 不用 Exception：ezdxf 的绘图前端里有几处 `except Exception` 兜着单个实体的
+    错误，用 Exception 会被它们当成「这个实体画不出来」吞掉、接着往下画。
+    """
+
+
+def _stop_requested(should_stop) -> bool:
+    if should_stop is None:
+        return False
+    try:
+        return bool(should_stop())
+    except Exception:  # noqa: BLE001 - 停止判据自己出错就当没按
+        return False
 
 
 def _cfg() -> dict:
@@ -232,16 +255,19 @@ class _Canvas:
 
 # ---------------------------------------------------------------- 分页
 
-def _open(src: Path) -> tuple[object, str]:
-    """打开图纸（dwg 先转 dxf）。返回 (doc, 中文原因)。"""
+def _open(src: Path, should_stop=None) -> tuple[object, str]:
+    """打开图纸（dwg 先转 dxf）。返回 (doc, 中文原因)。转换途中按了停止抛 `_Stopped`。"""
     import ezdxf
 
     path = src
     if src.suffix.lower() == ".dwg" or _looks_dwg(src):
+        from bll.dwg.channels import DwgStopped
         from bll.dwg.service import channel_hint, convert_dwg_to_dxf
 
         try:
-            path = Path(convert_dwg_to_dxf(src))
+            path = Path(convert_dwg_to_dxf(src, should_stop=should_stop))
+        except DwgStopped:
+            raise _Stopped() from None
         except Exception as exc:  # noqa: BLE001 - 通道没配好是常态，说人话
             # 原因按通道现状说（2026-09-22）：通道通着时不许说成通道没配。
             # 2026-09-28：那句只在补得出新东西时才接——通道不通时异常本身已经说了
@@ -320,14 +346,47 @@ def _pages_of(doc, src: Path, mode: str) -> tuple[str, list[tuple[str, object, t
 
 # ---------------------------------------------------------------- 出 PDF
 
-def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto") -> RenderResult:
-    """图纸 → PDF。一页一张小图（怎么分页见模块文件头）。"""
+def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto",
+               should_stop=None, progress=None) -> RenderResult:
+    """图纸 → PDF。一页一张小图（怎么分页见模块文件头）。
+
+    `should_stop`（2026-10-04）：人按了「停止」就停——转 DWG 时杀掉转换器、录制途中每画几百个图元
+    看一眼、排版时每页之前看一眼。**停下来不出文件**（`stopped=True`，note 是 `STOPPED_NOTE`）：
+    半份图纸和完整的图纸从外观上分不出来。原先这两个参数在出口那一层就被吞了，按停止没用，
+    59 张小图的加工图要两分多钟、122MB 的编号图第一页出来之前就要 7 分钟。
+    `progress(str)`：每排一页报一句「正在排版：第 i / n 页」。
+    """
     out = RenderResult(mode=mode)
     p = Path(str(src))
     if not p.is_file():
         out.note = f"找不到文件：{p.name}"
         return out
-    doc, why = _open(p)
+    target = Path(str(out_path))
+    try:
+        return _render_pdf(p, target, mode, out, should_stop, progress)
+    except _Stopped:
+        # 画布只在最后 save 那一下才落盘，停在这之前就一个字节都没写（不去删目标路径：
+        # 那里要是原本就有一份别的文件，不该替人删掉）
+        out.path, out.ok, out.stopped, out.pages = "", False, True, 0
+        out.note = STOPPED_NOTE
+        return out
+
+
+def _say(progress, text: str) -> None:
+    if progress is None:
+        return
+    try:
+        progress(text)
+    except Exception:  # noqa: BLE001 - 报进度失败不该拦住出图
+        pass
+
+
+def _render_pdf(p: Path, target: Path, mode: str, out: RenderResult, should_stop,
+                progress) -> RenderResult:
+    _say(progress, "正在读图……")
+    doc, why = _open(p, should_stop)
+    if _stop_requested(should_stop):
+        raise _Stopped()
     if doc is None:
         out.note = why
         return out
@@ -349,12 +408,12 @@ def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto") -> 
         except ImportError:
             out.note = "这台机器缺少 reportlab，出不了 PDF 版图纸。"
             return out
-        target = Path(str(out_path))
         target.parent.mkdir(parents=True, exist_ok=True)
         c = _canvas.Canvas(str(target))
         out.mode = "tile"
         try:
-            drawn = _draw_tiles(c, doc, doc.modelspace(), out, max_pages)
+            drawn = _draw_tiles(c, doc, doc.modelspace(), out, max_pages,
+                                should_stop=should_stop, progress=progress)
             c.save()
         except Exception as exc:  # noqa: BLE001
             print(f"[to_pdf] 平铺 {p} 失败: {exc!r}", file=sys.stderr, flush=True)
@@ -385,7 +444,6 @@ def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto") -> 
         out.note = "这台机器缺少 reportlab，出不了 PDF 版图纸。"
         return out
 
-    target = Path(str(out_path))
     target.parent.mkdir(parents=True, exist_ok=True)
     c = _canvas.Canvas(str(target))
     try:
@@ -399,9 +457,12 @@ def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto") -> 
         # 复制记录再裁 —— `Player.copy()` 复制的是画好的图元，不是 DXF 实体。
         recorded: dict[int, object] = {}
         for n_page, (title, space, rect) in enumerate(pages, start=1):
+            if _stop_requested(should_stop):
+                raise _Stopped()
+            _say(progress, f"正在排版：第 {n_page} / {len(pages)} 页……")
             key = id(space)
             if key not in recorded:
-                recorded[key] = _record(doc, space)[0]
+                recorded[key] = _record(doc, space, should_stop)[0]
             n = _draw_page(c, recorded[key], rect)
             drawn_total += n
             out.titles.append(title)
@@ -480,9 +541,10 @@ def _tile_plan(box, text_h: float, max_pages: int) -> tuple[float, int, int, flo
     return k, cols, rows, page_w, page_h, shrunk
 
 
-def _draw_tiles(c, doc, space, out: RenderResult, max_pages: int) -> int:
+def _draw_tiles(c, doc, space, out: RenderResult, max_pages: int, *,
+                should_stop=None, progress=None) -> int:
     """按 A4 平铺画。**所有页共用一个比例**，拼起来才对得上。返回画了多少图元。"""
-    player, _cfg_unused = _record(doc, space)
+    player, _cfg_unused = _record(doc, space, should_stop)
     box = player.bbox()
     if not box.has_data:
         return 0
@@ -494,6 +556,9 @@ def _draw_tiles(c, doc, space, out: RenderResult, max_pages: int) -> int:
     c.setPageSize((page_w, page_h))
     for r in range(rows):
         for col in range(cols):
+            if _stop_requested(should_stop):
+                raise _Stopped()
+            _say(progress, f"正在排版：第 {r * cols + col + 1} / {rows * cols} 页……")
             # 从上往下、从左往右排，和人看图的顺序一致
             left = x0 + col * tile_w
             top = y0 + (rows - r) * tile_h
@@ -614,8 +679,12 @@ def _drop_wipeouts(doc) -> int:
     return n
 
 
-def _record(doc, space):
-    """把一片空间录一遍（文字转轮廓、黑白）。返回 (player, 配置)。"""
+def _record(doc, space, should_stop=None):
+    """把一片空间录一遍（文字转轮廓、黑白）。返回 (player, 配置)。
+
+    `should_stop`：录制是最慢的一步（122MB 编号图的布局上 12 个视口要录 6 分多钟，视口是绘图前端
+    在里面一个个画的，外面插不进去），所以在**记录器**里每收几百个图元看一眼，按了就抛 `_Stopped`。
+    """
     from ezdxf.addons.drawing import Frontend, RenderContext
     from ezdxf.addons.drawing.config import (
         BackgroundPolicy,
@@ -630,9 +699,41 @@ def _record(doc, space):
         background_policy=BackgroundPolicy.WHITE,
         color_policy=ColorPolicy.BLACK,      # 一律黑白：图纸是拿去打印看的
     )
-    rec = Recorder()
+    rec = _stoppable_recorder(Recorder, should_stop)
     Frontend(RenderContext(doc), rec, config=cfg).draw_layout(space, finalize=True)
     return rec.player(), cfg
+
+
+#: 记录器每收这么多个图元 / 实体看一眼「停止」
+_STOP_CHECK_EVERY = 256
+
+
+def _stoppable_recorder(recorder_cls, should_stop):
+    """没给 should_stop 就是原样的记录器；给了就换成会看停止键的子类。
+
+    只覆盖 `store`（每个图元都经过它）与 `enter_entity`（画不出东西的实体也经过它）——
+    这两个在 ezdxf 1.1.4（Win7 版）与 1.4.4 上都有，签名都不碰，原样转给父类。
+    """
+    if should_stop is None:
+        return recorder_cls()
+
+    class _StoppableRecorder(recorder_cls):
+        _ticks = 0
+
+        def _tick(self) -> None:
+            self._ticks += 1
+            if self._ticks % _STOP_CHECK_EVERY == 0 and _stop_requested(should_stop):
+                raise _Stopped()
+
+        def store(self, *args, **kwargs):
+            self._tick()
+            return super().store(*args, **kwargs)
+
+        def enter_entity(self, *args, **kwargs):
+            self._tick()
+            return super().enter_entity(*args, **kwargs)
+
+    return _StoppableRecorder()
 
 
 def _draw_page(c, source, rect) -> int:
@@ -665,7 +766,8 @@ def _draw_page(c, source, rect) -> int:
 # ---------------------------------------------------------------- 出图片
 
 def render_images(src: str | Path, out_dir: str | Path, *, mode: str = "auto",
-                  dpi: int = 150, stem: str = "") -> RenderResult:
+                  dpi: int = 150, stem: str = "", should_stop=None,
+                  progress=None) -> RenderResult:
     """图纸 → PNG（一页一张）。
 
     **先出 PDF 再渲成图**：PDF 那一步已经把分页与排版做完了，渲图用的是本仓一直在用的
@@ -678,7 +780,8 @@ def render_images(src: str | Path, out_dir: str | Path, *, mode: str = "auto",
     folder.mkdir(parents=True, exist_ok=True)
     name = stem or Path(str(src)).stem
     with tempfile.TemporaryDirectory() as tmp:
-        pdf = render_pdf(src, Path(tmp) / "图纸.pdf", mode=mode)
+        pdf = render_pdf(src, Path(tmp) / "图纸.pdf", mode=mode, should_stop=should_stop,
+                         progress=progress)
         if not pdf.ok:
             return pdf
         out.mode, out.titles, out.flags = pdf.mode, pdf.titles, list(pdf.flags)
@@ -692,12 +795,24 @@ def render_images(src: str | Path, out_dir: str | Path, *, mode: str = "auto",
             doc = pdfium.PdfDocument(str(pdf.path))
             try:
                 for i in range(len(doc)):
+                    if _stop_requested(should_stop):
+                        raise _Stopped()
+                    _say(progress, f"正在出图片：第 {i + 1} / {len(doc)} 张……")
                     img = doc[i].render(scale=scale).to_pil()
                     one = folder / (f"{name}_第{i + 1}页.png" if len(doc) > 1 else f"{name}.png")
                     img.save(str(one))
                     out.images.append(str(one))
             finally:
                 doc.close()
+        except _Stopped:
+            for one in out.images:          # 已经出的那几张也不留：半套图片同样分不出缺了哪几张
+                try:
+                    Path(one).unlink()
+                except OSError:
+                    pass
+            out.images, out.path, out.ok, out.stopped = [], "", False, True
+            out.note = STOPPED_NOTE
+            return out
         except Exception as exc:  # noqa: BLE001
             print(f"[to_pdf] 渲图失败 {src}: {exc!r}", file=sys.stderr, flush=True)
             out.note = "图画出来了，但渲成图片这一步失败了。"

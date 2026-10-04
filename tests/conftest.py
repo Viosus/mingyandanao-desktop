@@ -340,6 +340,17 @@ def _restore_export_dirs():
 
 
 @pytest.fixture(autouse=True)
+def _clear_check_read_memo():
+    """核对框读文件的备忘（`bll.check.from_files`，2026-10-04 起）是进程级的：两条用例对同一份真样例
+    换了不同的打桩，后一条会直接拿到前一条读出来的结果。每条前后各清一次。"""
+    from bll.check import from_files
+
+    from_files.clear_read_memo()
+    yield
+    from_files.clear_read_memo()
+
+
+@pytest.fixture(autouse=True)
 def _upload_tasks_run_inline(monkeypatch):
     """上传 / 导入任务在用例里当场跑完（2026-09-27 #13b）。
 

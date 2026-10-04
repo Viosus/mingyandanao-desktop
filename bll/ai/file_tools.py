@@ -254,11 +254,12 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
         path, said = any_export.export_text_file(paths, conn=conn, out_path=out_path,
                                                  should_stop=stop)
     elif target == "images":
-        path, said = _to_images(any_export, paths, kinds, conn)
+        path, said = _to_images(any_export, paths, kinds, conn, should_stop=stop)
     elif target == "pdf" and all(k == "drawing" for k in kinds):
         if len(paths) > 1:
             return "图纸一次只转一份（几张图要分几次转）。"
-        path, said = any_export.export_drawing_pdf(paths[0], conn=conn, out_path=out_path)
+        path, said = any_export.export_drawing_pdf(paths[0], conn=conn, out_path=out_path,
+                                                   should_stop=stop)
     elif layout in any_export.DOC_LAYOUTS:
         # 厂里那几种单据（合同 / 订单 / 对账单）**只出得了 Excel**：模板本身就是 xlsx
         if target != "excel":
@@ -308,14 +309,14 @@ def _product_path(got: Got, target: str, layout: str) -> Path | None:
 
 
 def _to_images(any_export, paths: list[str], kinds: list[str],
-               conn: sqlite3.Connection) -> tuple[str, str]:
+               conn: sqlite3.Connection, *, should_stop=None) -> tuple[str, str]:
     """转图片：图纸走排版渲染，PDF 逐页渲。两条都**不经过模型**。"""
     if len(paths) > 1:
         return "", "转图片一次只转一份（几份要分几次转）。"
     if kinds[0] == "drawing":
-        return any_export.export_drawing_images(paths[0], conn=conn)
+        return any_export.export_drawing_images(paths[0], conn=conn, should_stop=should_stop)
     if kinds[0].startswith("pdf_"):
-        return any_export.pdf_to_images(paths[0], conn=conn)
+        return any_export.pdf_to_images(paths[0], conn=conn, should_stop=should_stop)
     return "", (f"「{Path(paths[0]).name}」是{kinds[0]}，不是 PDF 也不是 CAD 图纸，"
                 "转不成一页一张的图片。")
 
@@ -395,7 +396,8 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
         jobs.append(("核对框 2", other.paths))
         notes.extend(other.notes)
 
-    boxes = [read_box(paths, label=label) for label, paths in jobs]
+    stop = getattr(ctx, "should_stop", None)
+    boxes = [read_box(paths, label=label, should_stop=stop) for label, paths in jobs]
     if not any(b.has_content() for b in boxes):
         # 扫描件与照片 2026-09-23 起也读（先让视觉模型抄成文字）；走到这儿是连抄都没抄出来
         return ("这几份文件里没有一份读得出可核对的内容（扫描件与照片靠视觉模型抄录，"

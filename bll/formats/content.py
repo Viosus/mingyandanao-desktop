@@ -121,7 +121,7 @@ def _clip_text(text: str, cfg: dict) -> tuple[str, bool]:
 
 
 def read_content(path: str | Path, *, known: Sniff | None = None,
-                 allow_direct: bool = True) -> Content:
+                 allow_direct: bool = True, automatic: bool = False) -> Content:
     """读一份文件。永不抛；读不出在 note 里说清。
 
     `known`：调用方（格式页）已经判过档就传进来，省一次判档。
@@ -129,6 +129,9 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
     要这么传——直发是一次只挂得上一份的，若一份扫描件走了直发，它的内容就既不在
     `text` 里也不在 `images` 里，几份并起来时那一份等于凭空消失（而且不会报错）。
     关掉之后它回落到现成的「扫描页渲染成图」那条路，图能并、也说得清。
+    `automatic=True`：这是「自动」那条路（收件箱读订单文件夹，2026-10-04 用户拍板设上限）——
+    要解析的 DXF（DWG 就是转出来的那份）超过 `check_rules.yaml` 的 `auto_read.max_dxf_mb`（缺省 80）
+    不解析，说一句。PDF 这里本来就只抽前 `pdf.max_text_pages` 页（缺省 60），不另设。人自己点的转换不传。
     """
     p = Path(str(path))
     got = known if known is not None and known.path == str(p) else sniff(p)
@@ -149,7 +152,7 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
         elif got.kind == "image":
             _read_image(p, out, cfg)
         elif got.kind == "drawing":
-            _read_drawing(p, out, cfg)
+            _read_drawing(p, out, cfg, automatic=automatic)
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
         print(f"[content] 读不了 {p}: {exc!r}", file=sys.stderr, flush=True)
         out.ok = False
@@ -159,7 +162,7 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
 
 # ---------------------------------------------------------------- 各格式
 
-def read_contents(paths, *, known: Sniff | None = None) -> Content:
+def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False) -> Content:
     """几份文件读成**一份**内容（2026-09-18 用户「那就改成接受多份转」）。
 
     合并的口径，四条：
@@ -177,7 +180,7 @@ def read_contents(paths, *, known: Sniff | None = None) -> Content:
     if not items:
         return Content(note="一份文件都没有。")
     if len(items) == 1:
-        return read_content(items[0], known=known)
+        return read_content(items[0], known=known, automatic=automatic)
 
     out = Content(path=str(items[0]), kind="multi", fmt="multi")
     cfg = _cfg()
@@ -186,7 +189,7 @@ def read_contents(paths, *, known: Sniff | None = None) -> Content:
     ok_names: list[str] = []
     bad: list[str] = []
     for i, p in enumerate(items, start=1):
-        got = read_content(p, allow_direct=False)
+        got = read_content(p, allow_direct=False, automatic=automatic)
         head = f"【第 {i} 份 / 共 {len(items)} 份：{p.name}】"
         if not got.ok:
             bad.append(p.name)
@@ -467,8 +470,13 @@ def _page_list(nums: list[int]) -> str:
     return "、".join(str(n) for n in nums[:8]) + f" 等共 {len(nums)}"
 
 
-def _pdf_text_pages(p: Path, max_pages: int) -> tuple[list[tuple[int, str]], int, str]:
-    """逐页抽文字层。返回 ([(页码, 文字)], 总页数, 读不了的中文原因)。"""
+def _pdf_text_pages(p: Path, max_pages: int,
+                    max_chars: int = 0) -> tuple[list[tuple[int, str]], int, str]:
+    """逐页抽文字层。返回 ([(页码, 文字)], 总页数, 读不了的中文原因)。
+
+    `max_chars > 0`：抽够这么多字就停（2026-10-04，AI 核对给模型看的正文本来就只要前 1.2 万字，
+    原先把 380 页整份抽完再截）。`max_pages=0` = 只数页数、一页都不抽。
+    """
     try:
         import pypdfium2 as pdfium
     except ImportError:
@@ -481,16 +489,21 @@ def _pdf_text_pages(p: Path, max_pages: int) -> tuple[list[tuple[int, str]], int
     try:
         total = len(doc)
         out: list[tuple[int, str]] = []
+        got = 0
         for i in range(min(total, max_pages)):
             page = doc[i]
             try:
                 tp = page.get_textpage()
                 try:
-                    out.append((i + 1, tp.get_text_range() or ""))
+                    text = tp.get_text_range() or ""
                 finally:
                     tp.close()
             finally:
                 page.close()
+            out.append((i + 1, text))
+            got += len(text)
+            if max_chars and got >= max_chars:
+                break
         return out, total, ""
     finally:
         doc.close()
@@ -705,7 +718,7 @@ def _read_image(p: Path, out: Content, cfg: dict) -> None:
     out.note = "一张图片，内容要由视觉模型认"
 
 
-def _read_drawing(p: Path, out: Content, cfg: dict) -> None:
+def _read_drawing(p: Path, out: Content, cfg: dict, *, automatic: bool = False) -> None:
     """图纸：图上文字 + 模块整理的玻璃清单与每张小图（2026-09-21）。
 
     此前只给图上散着的文字。真实编号图的 194 片玻璃全在图纸空间布局里、一条都没读到；
@@ -716,14 +729,28 @@ def _read_drawing(p: Path, out: Content, cfg: dict) -> None:
     from bll.dwg.service import open_drawing_full
 
     out.fmt = "drawing"
-    read = open_drawing_full(p)
-    if read.doc is None:
-        from bll.drawings import open_any_drawing
+    max_mb = 0.0
+    if automatic:
+        from bll.drawings import auto_read_limits
 
-        drawing = open_any_drawing(p)      # 老路：通道没配好 / 文件坏了，它给的是中文原因
-        texts = [str(t) for t in (drawing.texts or []) if str(t).strip()]
-        note_when_empty = drawing.note or read.why
-        warnings = list(drawing.warnings or [])
+        max_mb = float(auto_read_limits().get("max_dxf_mb") or 0)
+    read = open_drawing_full(p, max_dxf_mb=max_mb)
+    if read.doc is None:
+        # **转换刚失败过就别再转一遍**（2026-10-04 卡顿排查）：原先这里退回 `open_any_drawing(p)`，
+        # 对 DWG 它会再叫一次转换器（一次最长 180 秒，还可能再按审核修复补一枪），换来的是同一句失败。
+        # DWG 只取版本号与缩略图那份说明（不转换），失败原因用 open_drawing_full 已经给的那句；
+        # DXF 本身坏了也不再读第二遍。
+        texts = []
+        warnings = [read.why] if read.why else []
+        note_when_empty = read.why
+        # 只在**转换本身没成**（没拿到 DXF）时才取「转成 DXF 那一步没成」那份说明。转成了而 DXF
+        # 打不开 / 超过上限，原因就是 read.why——再接「转换没成」+ 通道说明就是两句假话（复核 2026-10-04）。
+        if _is_dwg_file(p) and not read.dxf_path:
+            from bll.drawings import open_any_drawing
+
+            drawing = open_any_drawing(p, fmt="dwg", convert_dwg=False)
+            note_when_empty = drawing.note or read.why     # 「转成 DXF 那一步没成」+ channel_hint
+            warnings += [w for w in (drawing.warnings or []) if w not in warnings]
     else:
         texts = [str(t.text) for t in read.doc.texts if str(t.text or "").strip()]
         note_when_empty = "这份图纸里没读出文字（天正代理实体或纯线条图）。"
@@ -754,6 +781,14 @@ def _read_drawing(p: Path, out: Content, cfg: dict) -> None:
         out.flags.append("末尾那段「玻璃清单 / 每张小图」是模块从块属性与轮廓里读出来的，未经核对，"
                          "转述时要说明来自图纸")
     out.flags.extend(w for w in warnings if w not in out.flags)
+
+
+def _is_dwg_file(p: Path) -> bool:
+    try:
+        with open(str(p), "rb") as f:
+            return f.read(6).startswith(b"AC10")
+    except OSError:
+        return False
 
 
 def first_page_png(path: str | Path) -> tuple[bytes, str]:

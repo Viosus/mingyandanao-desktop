@@ -42,7 +42,11 @@ AI 辅助，能用模块用模块」。
 
 from __future__ import annotations
 
+import copy
+import os
 import re
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -209,26 +213,137 @@ def expand_paths(paths) -> tuple[list[str], str]:
 
 # ---------------------------------------------------------------- 读一个框
 
-def read_box(paths, *, label: str = "") -> Box:
-    """把一批路径读成一个框。**只读不写**，任何一份文件读崩都不拖垮整框。"""
+# ---- 逐份文件的读取备忘（2026-10-04 卡顿排查）
+#
+# 核对框里任何一个框一变（放进 / 拿掉一份），核对页就把**所有框里的所有文件**从头再读一遍：
+# 框 1 躺着一张 122MB 的编号图，往框 2 每放一份文件就再付一次 15 秒、+1GB。
+# 现在按「路径 + 大小 + 改动时间（纳秒）」记住每份文件读出来的那几样东西，文件没动就直接用；
+# 文件在原地被改过（大小或改动时间变了）就重读。只记读出来的单据对象，不记 ezdxf / pdfplumber 的文档。
+# 存进去与取出来**各深拷贝一次**：框里的东西之后会被改（AI 核对会改 BoxFile 的说明与类型），
+# 改的必须是这一趟自己那一份，不能改到备忘里那份。
+# 不记的：读崩了的、要模型的那几份没读出来的（模型这次不可用，下次可能就可用了）、
+# DWG 没转成的（通道这次不通，配好了就该重读）。
+
+_MEMO_MAX = 24
+_MEMO: "OrderedDict[tuple, dict]" = OrderedDict()
+_MEMO_LOCK = threading.Lock()
+_PARTS = ("files", "contracts", "material_lists", "task_sheets", "drawings", "texts",
+          "tables", "documents")
+
+
+def clear_read_memo() -> None:
+    """把读取备忘清空（核对页清空所有框时调）。"""
+    with _MEMO_LOCK:
+        _MEMO.clear()
+
+
+def _memo_key(path: Path, sig: tuple = ()):
+    """「路径 + 大小 + 改动时间」再加上影响读法的那几项配置（`sig`，见 `_memo_config_sig`）：
+    改了自动读取的上限或视觉抄录的开关，没动过的文件也要按新配置重读（复核 2026-10-04）。"""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (os.path.normcase(os.path.abspath(str(path))), int(st.st_size), int(st.st_mtime_ns),
+            tuple(sig))
+
+
+def _memo_config_sig() -> tuple:
+    """影响「一份文件读出什么」的配置：自动读取上限 + visual 段。读不出就给空（不影响读）。"""
+    try:
+        from bll.config import load_check_rules
+        from bll.drawings import auto_read_limits
+
+        cfg = load_check_rules() or {}
+        lim = auto_read_limits(cfg)
+        vis = visual_params(cfg)
+        return (lim.get("max_dxf_mb"), lim.get("max_pdf_pages"),
+                vis.get("enabled"), vis.get("material_table"), vis.get("min_piece_lines"))
+    except Exception:  # noqa: BLE001 - 配置坏了照样读，只是备忘不区分配置
+        return ()
+
+
+def _memo_get(key) -> dict | None:
+    if key is None:
+        return None
+    with _MEMO_LOCK:
+        parts = _MEMO.get(key)
+        if parts is None:
+            return None
+        _MEMO.move_to_end(key)
+    return copy.deepcopy(parts)
+
+
+def _memo_put(key, parts: dict) -> None:
+    if key is None:
+        return
+    for bf in parts.get("files") or []:
+        if not bf.read and bf.fmt in ("pdf_scan", "image", "dwg"):
+            return                       # 这次没成的原因可能下次就没了（模型 / CAD 通道），不记
+    frozen = copy.deepcopy(parts)
+    with _MEMO_LOCK:
+        _MEMO[key] = frozen
+        _MEMO.move_to_end(key)
+        while len(_MEMO) > _MEMO_MAX:
+            _MEMO.popitem(last=False)
+
+
+def _read_one(box: Box, path: Path, sig: tuple = ()) -> bool:
+    """读一份文件挂进框里；文件没动过就用上次读出来的（见上面「读取备忘」）。
+
+    返回这一次是不是真解析了（False = 用的备忘）——收垃圾只为真解析过的大图纸收。
+    """
+    key = _memo_key(path, sig)
+    cached = _memo_get(key)
+    if cached is not None:
+        for name in _PARTS:
+            getattr(box, name).extend(cached.get(name) or [])
+        return False
+    part = Box(label=box.label)
+    read_into(part, path)
+    parts = {name: list(getattr(part, name)) for name in _PARTS}
+    for name in _PARTS:
+        getattr(box, name).extend(parts[name])
+    try:
+        _memo_put(key, parts)
+    except Exception as exc:  # noqa: BLE001 - 记不住只是下次再读一遍，不影响这一次
+        import sys
+
+        print(f"[check.box] 记读取备忘失败 {path}: {exc!r}", file=sys.stderr, flush=True)
+    return True
+
+
+#: 这一趟解析过的 DXF 加起来超过这么多 MB，读完就在工作线程里收一次垃圾（见 read_box）
+_GC_AFTER_DXF_MB = 20.0
+
+
+def read_box(paths, *, label: str = "", should_stop=None) -> Box:
+    """把一批路径读成一个框。**只读不写**，任何一份文件读崩都不拖垮整框。
+
+    `should_stop`：按下之后没读的文件不再读（各登一句「已停下」），正在转的 DWG 当场杀掉转换器。
+    不给就问**当前 QThread** 有没有被请停（核对页的工作线程、关窗时 `stop_child_threads` 都是
+    `requestInterruption()`）——复核 2026-10-04：核对框里的 DWG 转换原先停不下来，关窗要干等几分钟。
+    """
+    stop = should_stop if should_stop is not None else _qthread_interruption()
     box = Box(label=label)
     seen: set[str] = set()
-    for raw in paths or []:
-        path = Path(str(raw))
-        key = str(path).lower()
-        if key in seen:
-            continue                     # 同一份文件拖两次只算一次
-        seen.add(key)
-        try:
-            read_into(box, path)
-        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
-
-            print(f"[check.box] 读 {path} 出错: {exc!r}", file=sys.stderr, flush=True)
-            box.files.append(BoxFile(
-                path=str(path), fmt="", doc_kind="",
-                # 2026-09-28 铁律 12：只说出错与可能的原因，「请确认…」删
-                note="读这份文件时出错了（可能被别的程序占着，或者文件已损坏）。"))
+    parsed: set[str] = set()             # 这一趟真解析过的（不含从备忘取的）
+    sig = _memo_config_sig()             # 一个框读一次配置，不逐份读
+    prev = getattr(_STOP_TLS, "fn", None)
+    _STOP_TLS.fn = stop
+    try:
+        for raw in paths or []:
+            path = Path(str(raw))
+            key = str(path).lower()
+            if key in seen:
+                continue                 # 同一份文件拖两次只算一次
+            seen.add(key)
+            if stop is not None and _asked_to_stop(stop):
+                box.files.append(BoxFile(path=str(path), note="已停下，这一次没有读。"))
+                continue
+            _read_guarded(box, path, parsed, sig)
+    finally:
+        _STOP_TLS.fn = prev
 
     # 同一个框里同时有「带价料单」和「提料分单」是常事——分单就是带价版删掉单价列
     # 做出来的，**同一批玻璃两种写法**。两份一起算，这一框的片数与面积直接翻倍。
@@ -237,7 +352,82 @@ def read_box(paths, *, label: str = "") -> Box:
     from bll.check.from_db import dedupe_material_views
 
     box.material_lists, box.dropped_views = dedupe_material_views(box.material_lists)
+    _collect_after_big_drawings(box, parsed)
     return box
+
+
+#: read_box 这一趟的「停止」（只管当前线程；_read_drawing 取它交给转换器）
+_STOP_TLS = threading.local()
+
+
+def _asked_to_stop(stop) -> bool:
+    try:
+        return bool(stop())
+    except Exception:  # noqa: BLE001 - 问不出就当没停
+        return False
+
+
+def _qthread_interruption():
+    """当前线程是 QThread 就返回「它被请停了没有」；不在 Qt 里（没导入过 Qt）返回 None。
+
+    只看 sys.modules 里**已经**导入的 QtCore，bll 不为这个去导入 Qt（命令行、测试里不带 Qt 照常跑）。
+    界面线程上问到的是主线程，永远不会被请停，等于没设。
+    """
+    import sys
+
+    qtcore = sys.modules.get("PySide6.QtCore")
+    if qtcore is None:
+        return None
+    try:
+        thread = qtcore.QThread.currentThread()
+    except Exception:  # noqa: BLE001
+        return None
+    if thread is None:
+        return None
+    return lambda: bool(thread.isInterruptionRequested())
+
+
+def _read_guarded(box: Box, path: Path, parsed: set, sig: tuple = ()) -> None:
+    try:
+        if _read_one(box, path, sig):
+            parsed.add(_norm_path(path))
+    except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+        import sys
+
+        print(f"[check.box] 读 {path} 出错: {exc!r}", file=sys.stderr, flush=True)
+        box.files.append(BoxFile(
+            path=str(path), fmt="", doc_kind="",
+            # 2026-09-28 铁律 12：只说出错与可能的原因，「请确认…」删
+            note="读这份文件时出错了（可能被别的程序占着，或者文件已损坏）。"))
+
+
+def _norm_path(path) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def _collect_after_big_drawings(box: Box, parsed: set | None = None) -> None:
+    """解析过大图纸就在**这条工作线程上**收一次垃圾（2026-10-04 实测）。
+
+    ezdxf 的文档是一张互相引用的大图，读完之后 0.6～0.9GB 要等循环垃圾回收才还给系统，
+    而那一次全量回收要 1.5 秒；落在界面线程上就是一次卡顿（Python 3.8 的 Win7 版上更明显）。
+    在这里收掉，内存早还。没读大图就不收（收一次也要时间）。
+    """
+    total = 0.0
+    for d in box.drawings:
+        if getattr(d, "fmt", "") not in ("dxf", "dwg") or not getattr(d, "readable", False):
+            continue
+        if parsed is not None and _norm_path(d.path) not in parsed:
+            continue                     # 从备忘取的：这一趟没解析，没有垃圾可收（复核 2026-10-04）
+        try:
+            mb = Path(str(d.path)).stat().st_size / (1024 * 1024)
+        except OSError:
+            continue
+        # DWG 是压缩过的：转成 DXF 一般大 6～7 倍（实测 5.9～7.0），解析的是那份 DXF
+        total += mb * 6 if getattr(d, "fmt", "") == "dwg" else mb
+    if total >= _GC_AFTER_DXF_MB:
+        import gc
+
+        gc.collect()
 
 
 def read_into(box: Box, path: Path) -> None:
@@ -270,10 +460,15 @@ def read_into(box: Box, path: Path) -> None:
         _read_sheet(box, path, sheet_format(path, got) or "xlsx")
     elif kind == "pdf_text":
         _read_pdf_text(box, path, "pdf_text")
-    elif kind in ("drawing", "pdf_vector"):
+    elif kind == "pdf_vector":
         # 矢量图纸 PDF 也走读图那条路（`open_any_drawing` 读得出图上文字与图号），
         # 别再丢给任务单解析器——那正是 CLAUDE.md 记的「存成 0 行明细的空壳任务单」。
-        _read_drawing(box, path, "dxf" if kind == "drawing" else "pdf_text")
+        # 读法是 pdfium 抽文字层（2026-10-04：原先交给 pdfplumber 逐页抽，59 页 46 秒、+2GB）。
+        _read_drawing(box, path, "pdf_vector")
+    elif kind == "drawing":
+        # DWG 与 DXF 分开交：原先一律当 DXF 交，DWG 一份都读不出来（读 DXF 那一侧当场拒）。
+        # DWG 现在照常转成 DXF 再读，转出来的超过自动读取的上限就不解析（见 _read_drawing）。
+        _read_drawing(box, path, "dwg" if _is_dwg(path) else "dxf")
     elif kind == "docx":
         _read_docx(box, path, "docx")
     elif kind in ("pdf_scan", "pdf_scan_marked", "image"):
@@ -494,10 +689,17 @@ def _read_pdf_text(box: Box, path: Path, fmt: str) -> None:
 
     from bll.parsers.pdf_task_sheet import parse_task_sheets
 
+    # 页数过了自动读取的上限、第 1 页又不像任务单的，**不整份按任务单解析**（2026-10-04 复核）：
+    # 任务单解析走 pdfplumber 逐页，150 页的说明书 / 报价单在这里先付 6 秒（380 页 30 秒、+0.9GB），
+    # 付完才在下面被页数上限拒掉——上限等于没设。真任务单第 1 页就认得出单号或明细，照旧整份读、不设限。
+    if _skip_task_sheet_parse(path):
+        _read_drawing(box, path, fmt)
+        return
+
     sheets = parse_task_sheets(path)
-    if sheets:
+    n = sum(len(t.lines) for t in sheets)
+    if sheets and n:
         box.task_sheets.extend(sheets)
-        n = sum(len(t.lines) for t in sheets)
         box.files.append(BoxFile(
             path=str(path), fmt=fmt, doc_kind="task_sheet", read=True,
             note=f"生产任务单 {len(sheets)} 张，共 {n} 行明细。"))
@@ -505,19 +707,84 @@ def _read_pdf_text(box: Box, path: Path, fmt: str) -> None:
 
     # 既不是合同也不是任务单的文字版 PDF（图纸、说明、报价单…）：读文字，参与图号比对。
     # **不硬塞给某个解析器**——塞出来的是假数据，比读不出糟得多。
-    _read_drawing(box, path, fmt)
+    # 按任务单读出来几张、却一行明细都没有的，**不当任务单收**（2026-10-04）：原先照收，
+    # 框里说一句「生产任务单 N 张，共 0 行明细」，规则再拿这些空壳去比——CLAUDE.md 记的
+    # 「空壳任务单」那句假话。改按文字读，并把为什么不当任务单写在说明最前面。
+    # 那句「不当任务单用」只给**看着就是任务单**（认出了单号）的空壳说——parse_task_sheets
+    # 对任何 PDF 都每页交一张，说明书、报价单前面都挂这句就是把它们说成了任务单（复核 2026-10-04）。
+    _read_drawing(box, path, fmt,
+                  lead=(f"按生产任务单读出 {len(sheets)} 张，但一行明细都没有，不当任务单用；"
+                        if any(getattr(s, "task_no", "") for s in sheets) else ""))
 
 
-def _read_drawing(box: Box, path: Path, fmt: str) -> None:
+def _pdf_page_count(path: Path) -> int:
+    """pdfium 数页数（毫秒级，不抽字）。数不出返回 0。"""
+    try:
+        from bll.formats.content import _pdf_text_pages
+
+        _pages, total, _why = _pdf_text_pages(path, 0)
+        return int(total or 0)
+    except Exception:  # noqa: BLE001 - 数不出就当没超限，走老路
+        return 0
+
+
+def _first_page_looks_like_task_sheet(path: Path) -> bool:
+    """只解析第 1 页：认出了任务单号或明细行就算像。打不开当不像（后面读文字那条会如实说）。"""
+    try:
+        import pdfplumber
+
+        from bll.parsers.pdf_task_sheet import parse_task_sheet_page
+
+        with pdfplumber.open(str(path)) as pdf:
+            if not pdf.pages:
+                return False
+            sheet = parse_task_sheet_page(pdf.pages[0], 1)
+        return bool(sheet.task_no or sheet.lines)
+    except Exception as exc:  # noqa: BLE001 - 细节进日志
+        import sys
+
+        print(f"[check.box] 试读第 1 页 {path}: {exc!r}", file=sys.stderr, flush=True)
+        return False
+
+
+def _skip_task_sheet_parse(path: Path) -> bool:
+    """页数超过自动读取上限、且第 1 页不像任务单 → 不整份按任务单解析。"""
+    from bll.drawings import auto_read_limits
+
+    cap = int(auto_read_limits().get("max_pdf_pages") or 0)
+    if cap <= 0:
+        return False
+    total = _pdf_page_count(path)
+    if total <= cap:
+        return False
+    return not _first_page_looks_like_task_sheet(path)
+
+
+def _read_drawing(box: Box, path: Path, fmt: str, *, lead: str = "") -> None:
     from bll.drawings import open_any_drawing
 
-    # 判档已经按内容做过了，把结论交给它——不交就又退回按后缀（没后缀的 DXF 读不了）
-    doc = open_any_drawing(path, fmt=fmt)
+    # 判档已经按内容做过了，把结论交给它——不交就又退回按后缀（没后缀的 DXF 读不了）。
+    # `automatic=True`：拖进框就自动读的这条路按 2026-10-04 用户拍板设上限
+    # （DXF 超过 80MB 不解析、图纸 / 附带的 PDF 超过 120 页不读，各说一句；数值在 check_rules.yaml）。
+    stop = getattr(_STOP_TLS, "fn", None)
+    if stop is not None:
+        doc = open_any_drawing(path, fmt=fmt, automatic=True, should_stop=stop)
+    else:
+        doc = open_any_drawing(path, fmt=fmt, automatic=True)
     box.drawings.append(doc)
     box.files.append(BoxFile(
         path=str(path), fmt=fmt, doc_kind="drawing",
         read=bool(getattr(doc, "readable", False)),
-        note=str(getattr(doc, "note", "") or "")))
+        note=lead + str(getattr(doc, "note", "") or "")))
+
+
+def _is_dwg(path: Path) -> bool:
+    """DWG 有魔数（AC10xx），DXF 是纯文本没有。看内容不看后缀。"""
+    try:
+        with open(str(path), "rb") as f:
+            return f.read(6).startswith(b"AC10")
+    except OSError:
+        return False
 
 
 def _read_text(box: Box, path: Path) -> None:

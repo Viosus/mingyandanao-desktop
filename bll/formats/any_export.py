@@ -757,22 +757,22 @@ def write_table_xlsx(table: AiTable, out: Path, *, source_name: str = "",
 def export_drawing_pdf(src: str | Path, *, conn: sqlite3.Connection | None = None,
                        out_path: str | Path | None = None, page_mode: str = "auto",
                        progress: Callable[[str], None] | None = None,
-                       **_ignored) -> tuple[str, str]:
+                       should_stop=None, **_ignored) -> tuple[str, str]:
     """CAD 图纸 → PDF（2026-09-17 用户「dwg 没法转 pdf 和图片」）。
 
     分页怎么定、为什么不装新依赖，全在 `bll/dwg/to_pdf.py` 的文件头。
+    `should_stop` 一路交到排版那一层（2026-10-04：原先被 `**_ignored` 吞掉，按停止没用）；
+    进度按页报（「正在排版：第 i / n 页」），不再先许一句「一两分钟」。
     """
     from bll.dwg.to_pdf import render_pdf
 
-    if progress is not None:
-        progress("正在读图并排版……大图要一两分钟，进度写在这里。")
     try:
         folder = _out_dir()
     except OSError as exc:
         return "", f"导出目录建不出来：{exc}"
     stem = Path(str(src)).stem or "图纸"
     out = Path(out_path) if out_path else folder / f"{stem}_图纸_{clock.stamp()}.pdf"
-    got = render_pdf(src, out, mode=page_mode)
+    got = render_pdf(src, out, mode=page_mode, should_stop=should_stop, progress=progress)
     if not got.ok:
         return "", got.note or "这份图纸没转出来。"
     _register(conn, got.path)
@@ -785,18 +785,20 @@ def export_drawing_pdf(src: str | Path, *, conn: sqlite3.Connection | None = Non
 def export_drawing_images(src: str | Path, *, conn: sqlite3.Connection | None = None,
                           page_mode: str = "auto", dpi: int = 150,
                           progress: Callable[[str], None] | None = None,
-                          **_ignored) -> tuple[str, str]:
-    """CAD 图纸 → PNG（一页一张）。**登记的是第一张**，其余在同一个目录里。"""
+                          should_stop=None, **_ignored) -> tuple[str, str]:
+    """CAD 图纸 → PNG（一页一张）。**登记的是第一张**，其余在同一个目录里。
+
+    `should_stop` / 进度同 `export_drawing_pdf`（2026-10-04）。
+    """
     from bll.dwg.to_pdf import render_images
 
-    if progress is not None:
-        progress("正在读图并排版……大图要一两分钟，进度写在这里。")
     try:
         folder = _out_dir()
     except OSError as exc:
         return "", f"导出目录建不出来：{exc}"
     stem = Path(str(src)).stem or "图纸"
-    got = render_images(src, folder, mode=page_mode, dpi=dpi, stem=f"{stem}_{clock.stamp()}")
+    got = render_images(src, folder, mode=page_mode, dpi=dpi, stem=f"{stem}_{clock.stamp()}",
+                        should_stop=should_stop, progress=progress)
     if not got.ok:
         return "", got.note or "这份图纸没转出来。"
     for one in got.images:
@@ -809,7 +811,7 @@ def export_drawing_images(src: str | Path, *, conn: sqlite3.Connection | None = 
 
 def pdf_to_images(src: str | Path, *, conn: sqlite3.Connection | None = None,
                   dpi: int = 150, progress: Callable[[str], None] | None = None,
-                  **_ignored) -> tuple[str, str]:
+                  should_stop=None, **_ignored) -> tuple[str, str]:
     """PDF → PNG（一页一张）。**不经过模型**，就是把每一页渲出来。"""
     try:
         import pypdfium2 as pdfium
@@ -822,11 +824,15 @@ def pdf_to_images(src: str | Path, *, conn: sqlite3.Connection | None = None,
     p = Path(str(src))
     stem = f"{p.stem}_{clock.stamp()}"
     made: list[str] = []
+    stopped = False
     try:
         doc = pdfium.PdfDocument(str(p))
         try:
             total = len(doc)
             for i in range(total):
+                if should_stop is not None and should_stop():
+                    stopped = True
+                    break
                 if progress is not None:
                     progress(f"正在渲第 {i + 1} / {total} 页……")
                 img = doc[i].render(scale=max(0.5, float(dpi)) / 72.0).to_pil()
@@ -840,6 +846,14 @@ def pdf_to_images(src: str | Path, *, conn: sqlite3.Connection | None = None,
 
         print(f"[any_export] PDF 渲图失败 {p}: {exc!r}", file=sys.stderr, flush=True)
         return "", "这份 PDF 渲不成图片（文件可能损坏或加了密）。"
+    if stopped:
+        # 停下来不留半套（同图纸转图片那条）：缺了后面几页的一批图片看不出缺了
+        for one in made:
+            try:
+                Path(one).unlink()
+            except OSError:
+                pass
+        return "", "已停下，这一次没有出文件。"
     if not made:
         return "", "这份 PDF 一页都没有。"
     for one in made:

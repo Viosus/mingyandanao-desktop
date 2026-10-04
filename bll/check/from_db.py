@@ -44,10 +44,27 @@ def context_from_db(conn: sqlite3.Connection,
     输入清单是给人看的账：这一次到底拿什么跑的。**不做任何猜测性补齐**——
     取不到就是取不到，数字如实记下来。
     """
+    docs = _load_documents(conn, order_id)
+    return _with_drawings(conn, order_id, docs)
+
+
+def _load_documents(conn: sqlite3.Connection, order_id: int | None) -> tuple:
+    """合同、料单、任务单（不含图纸）。返回 (合同, 料单, 去重丢掉几份, 任务单)。
+
+    与图纸分开取（2026-10-04 卡顿排查实测）：图纸要从云端取件、DWG 要转 DXF、还要整份解析
+    （20MB 的编号图 27 秒、+1GB），而一单名下一份单据都没有时核对根本跑不起来——
+    `run_check_from_db` 先看这三样，空的就直接说，不去碰图纸。
+    """
     contract = stores.load_contract(conn, order_id=order_id) if order_id else None
     material_lists, dropped = dedupe_material_views(
         stores.load_material_lists(conn, order_id=order_id))
     task_sheets = stores.load_task_sheets(conn, order_id=order_id, limit=100000)
+    return contract, material_lists, dropped, task_sheets
+
+
+def _with_drawings(conn: sqlite3.Connection, order_id: int | None,
+                   docs: tuple) -> tuple[CheckContext, dict]:
+    contract, material_lists, dropped, task_sheets = docs
     drawings, unreadable = load_drawings(conn, order_id)
 
     unassigned = conn.execute(
@@ -70,7 +87,7 @@ def context_from_db(conn: sqlite3.Connection,
 
 
 def load_drawings(conn: sqlite3.Connection,
-                  order_id: int | None) -> tuple[list, int]:
+                  order_id: int | None, *, automatic: bool = True) -> tuple[list, int]:
     """把库里登记过的图纸文件打开，喂给 drawing-crossref 规则。
 
     返回 (打开的图纸列表, 其中读不出内容的份数)。
@@ -84,8 +101,13 @@ def load_drawings(conn: sqlite3.Connection,
     全在 OSS 上、本机没有实体，于是**云端图纸一张都进不了核对**，`drawings=0`，
     `describe_inputs` 接着对模型和核对页说「没有图纸」。用户没点名任何文件、只是让 AI
     核对一单，就被平静地告知没有图纸。AI 的 `run_check` 工具与导入后自动重跑都走这条路。
+
+    **按内容判读法、带上限**（2026-10-04）：每份图纸先按内容判出读法交给 `open_any_drawing`
+    （`drawings.drawing_fmt_of`，PDF 走 pdfium 判档，不再走 pdfplumber 的 `detect_format`），
+    并按「自动」那条路的上限读（DXF 超过 80MB 不解析、PDF 超过 120 页不读，读不了的照样算进
+    「读不出」并在图纸的说明里说一句）。这条路是导入后自动重跑与明言AI 的核对在用，不是人点的转换。
     """
-    from bll.drawings import open_any_drawing
+    from bll import drawings as _drawings
     from bll.store import blobs
 
     where = " WHERE" if order_id is None else " WHERE order_id = ? AND"
@@ -102,7 +124,13 @@ def load_drawings(conn: sqlite3.Connection,
         if not path:
             unreadable += 1
             continue
-        d = open_any_drawing(path)
+        # 读法不传：`open_any_drawing` 没给 fmt 时自己按内容判（drawing_fmt_of）。
+        # 上限用 automatic_reads 包着，调用形状仍是 open_any_drawing(path)（有用例按这个形状打桩）
+        if automatic:
+            with _drawings.automatic_reads():
+                d = _drawings.open_any_drawing(path)
+        else:
+            d = _drawings.open_any_drawing(path)
         drawings.append(d)
         if not d.readable:
             unreadable += 1
@@ -211,10 +239,13 @@ def run_check_from_db(conn: sqlite3.Connection, order_id: int | None = None, *,
     if order_id is None:
         return None, "库里还没有订单，没法核对。"
 
-    ctx, inputs = context_from_db(conn, order_id)
-    if not ctx.material_lists and not ctx.task_sheets and ctx.contract is None:
+    docs = _load_documents(conn, order_id)
+    contract, material_lists, _dropped, task_sheets = docs
+    if not material_lists and not task_sheets and contract is None:
+        # 空单先说、不碰图纸（2026-10-04：原先先把这一单的图纸全取回、全解析，再发现没得核）
         return None, (f"这一单（编号 {order_id}）名下一份单据都没有，没什么可核对的。"
                       f"{'　' + backfilled if backfilled else ''}")
+    ctx, inputs = _with_drawings(conn, order_id, docs)
 
     report: CheckReport = run_checks(ctx)
     run_id = save_run(conn, report, order_id=order_id, inputs=inputs)
