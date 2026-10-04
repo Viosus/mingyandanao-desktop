@@ -21,14 +21,14 @@ import re
 from pathlib import Path
 
 from bll import clock
-from bll.config import load_app_config
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([\w.]+)\s*\}\}")
 
 
 def templates_dir() -> Path:
-    root = Path(str(load_app_config().get("data_root") or "D:/明之言ERPF系统_data"))
-    d = root / "templates"
+    from bll.config import data_path      # 数据盘只认这一处（2026-10-04），延迟 import 好让隔离换得到
+
+    d = data_path("templates")
     d.mkdir(parents=True, exist_ok=True)
     return d
 

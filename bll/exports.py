@@ -21,7 +21,6 @@ import sqlite3
 from pathlib import Path
 
 from bll import clock
-from bll.config import load_app_config
 
 # 表头底色与字色（8 位 ARGB；工控绿黑的表头绿）
 _HEADER_FILL = "FF0C1422"
@@ -49,8 +48,9 @@ def export_root() -> Path:
     导出产物登记进 files 并上云，交付页按 file_id 从云端取，这个目录只是写文件那一刻的落点，
     没有理由让人把它指到别处（2026-09-12 实见两份导出物因目录被改到 data_root 之外而永远补传不上）。
     """
-    root = Path(str(load_app_config().get("data_root") or "D:/明之言ERPF系统_data"))
-    out = root / "exports"
+    from bll.config import data_path      # 数据盘只认这一处（2026-10-04），延迟 import 好让隔离换得到
+
+    out = data_path("exports")
     out.mkdir(parents=True, exist_ok=True)
     return out
 

@@ -122,7 +122,9 @@ def test_stable_identifiers_are_untouched() -> None:
     from bll.store.oss import OssConfig
 
     assert cfg._DEFAULT_DATA_ROOT == "D:/明之言ERPF系统_data"          # noqa: SLF001
-    assert auth_service._DEFAULT_DATA_ROOT == "D:/明之言ERPF系统_data"  # noqa: SLF001
+    # 账号那边 2026-10-04 起不再自带一份缺省盘符，凭据位置的缺省数据盘借 `bll.config.data_root()`
+    # ——缺省值只剩上面那一份，不许再长出第二份
+    assert not hasattr(auth_service, "_DEFAULT_DATA_ROOT")
     assert dbapi.DEFAULT_PREFIX == "erpf_"
     assert order_ops._NUMBER_LOCK == "erpf_assign_order_no", "新旧版本并存时要抢同一把锁"  # noqa: SLF001
     assert OssConfig.key_prefix == "erpf/blobs/"

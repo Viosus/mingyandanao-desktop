@@ -324,7 +324,7 @@ def test_export_root_is_fixed_under_data_root(tmp_path, monkeypatch) -> None:
     `paths.yaml` 里写了 export_root 也不认，导出恒落 <data_root>/exports（登记进 files 并上云）。"""
     from bll.exports import export_root
 
-    monkeypatch.setattr("bll.exports.load_app_config", lambda: {"data_root": str(tmp_path / "data")})
+    monkeypatch.setattr("bll.config._data_root", lambda: tmp_path / "data")  # 数据盘只认这一处（2026-10-04）
     monkeypatch.setattr("bll.config.load_paths_config", lambda: {"export_root": str(tmp_path / "别处")})
     assert export_root() == tmp_path / "data" / "exports"
     assert not (tmp_path / "别处").exists()

@@ -390,6 +390,12 @@ def _isolate_db_for_selftest() -> str:
             shutil.copy2(real_ui, cfg_box / "ui.yaml")
     except OSError:
         pass
+    # **数据盘根本身也换成沙箱**（2026-10-04「data_root 只认一处」）：凡是 `<data_root>/…` 的路径
+    # 都从 `bll.config.data_root()` / `data_path()` 出，它们按模块属性现查 `_data_root`——换这一个，
+    # 库、图纸缓存、取件缓存、归档目录、回执日志、凭据位置一并落沙箱。必须排在上面复制 ui.yaml
+    # 之后（那一步读的是真配置）。下面几条逐个换的照旧留着：库还要钉死 sqlite（不连公司云库），
+    # 断网与 mock 不是路径的事；`user_config_dir` 换成的 cfg_box 正是 `<沙箱>/config`，与这里一致。
+    _cfg._data_root = lambda: sandbox
     _cfg.user_config_dir = lambda: cfg_box
     # 首页待办栏的手写待办文件（2026-09-27 S5）：绑上 feed 那一下会读一次 `<data_root>/todos.json`，
     # 自检 / 截图一律读写沙盒里那一份，生产数据盘上的一个字节不碰

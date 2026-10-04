@@ -25,6 +25,13 @@ import pytest
 #: 会话级兜底装在哪儿（`pytest_configure` 里定下；用例 `test_tooling_guards` 看它）
 SESSION_SANDBOX: Path | None = None
 
+#: `bll.config._data_root` 的原函数（照装机目录那份 app.yaml 认数据盘）。`pytest_configure` 换掉它之前存在
+#: 这里——要验证「判据本身」的用例拿它换回去，再把装机目录（`_CONFIG_DIR`）指到假的
+REAL_DATA_ROOT_FN = None
+
+#: 同理，另外两个被会话级兜底换掉的原函数（`bll.config.user_config_dir`、`bll.store.db.default_db_path`）
+REAL_FNS: dict = {}
+
 
 def pytest_configure(config):
     """**会话级兜底**：函数级 monkeypatch 撤掉之后，那几个「会碰真数据盘 / 真模型」的入口落到这里，
@@ -85,6 +92,15 @@ def pytest_configure(config):
     from bll.brain import cache as brain_cache
 
     (sandbox / "user_config").mkdir()
+    # 数据盘根本身（2026-10-04「data_root 只认一处」）：`<data_root>/…` 一律经 `bll.config._data_root`
+    # 出，这里换掉它，晚到的计时器算出来的每一条数据盘路径都落沙箱。原函数留在 `REAL_DATA_ROOT_FN`，
+    # 要照「装机那份 app.yaml」验证判据的用例（`test_data_root_single_source`）拿它换回去。
+    global REAL_DATA_ROOT_FN
+    REAL_DATA_ROOT_FN = cfg_mod._data_root
+    REAL_FNS.update({"user_config_dir": cfg_mod.user_config_dir,
+                     "default_db_path": db_mod.default_db_path})
+    (sandbox / "data_root").mkdir()
+    cfg_mod._data_root = lambda: sandbox / "data_root"
     cfg_mod.user_config_dir = lambda: sandbox / "user_config"
     db_mod.default_db_path = lambda: sandbox / "erpf.db"
     db_mod.load_db_config = lambda: {"engine": "sqlite"}
@@ -111,46 +127,9 @@ def pytest_configure(config):
     inbox_board.AUTO = False
     inbox_board.SYNC = True
 
-    # 导出目录与用户模板目录：`_isolate_export_dirs` 撤掉之后的落脚处（晚到的计时器让交付页 / 整理页
-    # refresh 一次，同样会在真数据盘下 mkdir）
-    _redirect_export_dirs(sandbox / "data_root")
-
-
-def _redirect_export_dirs(sandbox: Path, patch=None) -> None:
-    """`<data_root>/exports` 与 `<data_root>/templates` 落沙箱（2026-09-28 删提示那一轮整理页用例查实）。
-
-    整理页一建出来就摆「导出格式」下拉，经 `excel_layouts → find_template` 调 `exports_docx.templates_dir()`；
-    交付页、设置页一 refresh 就问 `exports.export_root()`——两个函数都**先 mkdir 再返回**，走的是真的
-    `data_root`。开发机上两个目录早就在、是空操作，看不出来；换一台新机器（或一份 data_root 指着不存在的
-    目录的 ASCII 副本）跑一遍整理页用例，真盘上就凭空多出 `exports/` 与 `templates/`——更糟的是**连
-    data_root 本身都被 mkdir 出来**，那道「data_root 指的目录不存在」的诚实闸门从此判不出来了。
-
-    换的是这两个模块里的 `load_app_config`（它们按名字导入、`export_root` / `templates_dir` 每次现调），
-    而不是 `export_root` 本身：别的模块 `from bll.exports import export_root` 早早拿走了函数对象，
-    换函数挡不住它们；换函数里读的配置，谁拿着哪一份函数都一样落沙箱。
-    **只在 data_root 还是真配置那一份时才改**：用例自己换了配置目录 / data_root 的（`_fake_real_disk`
-    那种「假真盘」），照它换的走，隔离不掩盖那条口径。
-    """
-    import bll.config as cfg_mod
-    import bll.exports as exports_mod
-    import bll.exports_docx as exports_docx_mod
-
-    try:
-        real = str((cfg_mod.load_app_config() or {}).get("data_root") or "")
-    except Exception:  # noqa: BLE001 - 配置读不出也照样隔离
-        real = ""
-
-    def _load():
-        cfg = dict(cfg_mod.load_app_config() or {})
-        if str(cfg.get("data_root") or "") == real:
-            cfg["data_root"] = str(sandbox)
-        return cfg
-
-    for mod in (exports_mod, exports_docx_mod):
-        if patch is None:
-            mod.load_app_config = _load
-        else:
-            patch(mod, "load_app_config", _load)
+    # 导出目录与用户模板目录（2026-09-28 那一回）不用再单独换：`export_root` / `templates_dir` 从
+    # 2026-10-04 起都经上面换掉的 `_data_root` 出，晚到的计时器让交付页 / 整理页 refresh 一次也只会在
+    # 沙箱下 mkdir
 
 
 #: 锦绣前程那份本厂资料——与 2026-09-28 之前写死在模板与代码里的逐字相同。
@@ -314,15 +293,24 @@ def _isolate_brain_cache(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_export_dirs(tmp_path_factory, monkeypatch):
-    """导出目录与用户模板目录落临时目录，绝不在真数据盘下 mkdir（2026-09-28，同上面那一族的第八回）。
+def _isolate_data_root(tmp_path_factory, monkeypatch):
+    """数据盘根落临时目录：`bll.config._data_root` 换成这条用例自己的一个空目录（2026-10-04）。
 
-    判据与为什么换 `load_app_config` 而不换 `export_root`，见 `_redirect_export_dirs`。
-    要验证真实位置的用例照旧自己 monkeypatch（`bll.exports.load_app_config` / `export_root`）即可——
-    函数级的 monkeypatch 排在这条后面，盖得住它。
+    凡是 `<data_root>/…` 的路径——库、导出目录、用户模板目录、图纸缓存、归档目录、凭据位置——
+    从这天起都经 `bll.config.data_root()` / `data_path()` 出，它们按模块属性现查 `_data_root`，
+    换这一个就全换了。在此之前这里换的是 `bll.exports` / `bll.exports_docx` 两个模块里的
+    `load_app_config`（2026-09-28 第八回：整理页、交付页一建就在真数据盘下 mkdir `exports/` 与
+    `templates/`，连 data_root 本身都被建出来，「data_root 指的目录不存在」那道闸门从此判不出来），
+    而图纸缓存（`test_oda_real` 真往数据盘的 `cache/dxf` 写过）、归档目录、凭据位置一直没人换。
+
+    要验证某个位置的用例照旧自己 monkeypatch（`bll.config._data_root` / `data_root` / 那个函数本身）——
+    函数级的 monkeypatch 排在这条后面，盖得住它。要验证「装机那份 app.yaml 怎么判」的用例把
+    `_data_root` 换回 `REAL_DATA_ROOT_FN`。
     """
-    sandbox = tmp_path_factory.mktemp("data_root")
-    _redirect_export_dirs(Path(sandbox), patch=monkeypatch.setattr)
+    import bll.config as cfg_mod
+
+    sandbox = Path(tmp_path_factory.mktemp("data_root"))
+    monkeypatch.setattr(cfg_mod, "_data_root", lambda: sandbox)
     yield
 
 
@@ -556,7 +544,7 @@ def _never_call_the_real_model(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _drop_windows_this_test_left_behind(_isolate_user_config, _isolate_real_database, _isolate_blob_cache,
-                                        _isolate_convert_log, _isolate_brain_cache, _isolate_export_dirs,
+                                        _isolate_convert_log, _isolate_brain_cache, _isolate_data_root,
                                         _isolate_knowledge_files, _isolate_todos_file, _isolate_inbox_cache,
                                         _never_call_the_real_model):
     """用例跑完，把**这一条用例**建出来的顶层窗口删掉（2026-09-28 晚，全套卡死查出来的）。

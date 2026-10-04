@@ -37,10 +37,9 @@ ERPF 缺省是运营部**自己电脑上的单机应用**，不是多人服务�
 - 凭证文件用 os.chmod(0o600) 只是**尽力而为**：Windows 上 chmod 只切换只读位，
   并不做 ACL 限制。真要严格隔离得上 icacls；当前部署形态是"个人电脑单用户"，
   按公司惯例接受这个限度，此处留档以免日后误以为已经加固。
-- 配置读取自带一个小 loader（`_load_yaml`），刻意不 import bll/config.py：本模块要
-  能被独立测试、且 config.py 是逐个 `load_xxx_config()` 显式列举的写法。日后若
-  bll/config.py 加了 `load_auth_config()`，把本文件的 loader 换成 import 即可，
-  行为一致（同样是"真配置优先、缺失回落 *.example.yaml、每次现读不缓存"）。
+- 配置读取自带一个小 loader（`_load_yaml`）：只看安装目录、真配置优先、缺失回落 *.example.yaml。
+  2026-10-04 起解析借 `bll/config._read_yaml_file`（按改动时间缓存，改完即生效不变；
+  延迟 import），凭据位置的缺省数据盘借 `bll/config.data_root()`——不再自带一份盘符。
 """
 
 from __future__ import annotations
@@ -54,7 +53,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
-import yaml
 
 from bll.auth.tokens import membership_label, peek_gls1_expires, rank_at_least, verify_gls1
 
@@ -73,7 +71,6 @@ PRICE_LEVEL = "pro"
 _LOGIN_PATH = "/api/auth/login"
 _LOGOUT_PATH = "/api/auth/logout"
 _DEFAULT_TIMEOUT_S = 10.0
-_DEFAULT_DATA_ROOT = "D:/明之言ERPF系统_data"
 
 
 class AuthError(Exception):
@@ -83,12 +80,18 @@ class AuthError(Exception):
 # ---------- 配置（每次现读，改完即生效；真配置优先、回落模板） ----------
 
 def _load_yaml(stem: str) -> dict:
-    """照 bll/config.py 的 _load_yaml：<stem>.yaml 优先，缺失回落 <stem>.example.yaml。"""
+    """安装目录那份：<stem>.yaml 优先，缺失回落 <stem>.example.yaml。**只看安装目录**（`_CONFIG_DIR`），
+    不看数据盘——`maintenance` / `credential_path` / `data_root` 只认这一份（见 `_LOCAL_ONLY_KEYS`）。
+
+    解析走 `bll.config._read_yaml_file`（2026-10-04 卡顿排查）：原先这里每次 `current_identity()`
+    都重新解析一遍，而那一步还跑在每一次连公司库里。那个函数按 `(mtime_ns, 大小, inode)` 缓存、
+    刚写过 20 毫秒内一律重读，改完即生效不变；读坏了照样抛，调用方的判据不变。"""
+    from bll.config import _read_yaml_file
+
     for name in (f"{stem}.yaml", f"{stem}.example.yaml"):
         path = _CONFIG_DIR / name
         if path.is_file():
-            with open(path, encoding="utf-8") as f:
-                return yaml.safe_load(f) or {}
+            return _read_yaml_file(path)
     return {}
 
 
@@ -143,8 +146,11 @@ def load_auth_config() -> dict:
     if not path.is_file():
         return base                     # 从没下发过，正当单机
     try:
-        with open(path, encoding="utf-8") as f:
-            sent = yaml.safe_load(f)
+        # 走同一份缓存（`_read_yaml_file`）：读不出 / 解析不出照样抛到下面，判据不变——
+        # **不能**换成会跳过坏文件的 `bll.config._load_yaml`，那样坏文件就静默退回单机 admin
+        from bll.config import _read_yaml_file
+
+        sent = _read_yaml_file(path)
     except Exception as exc:  # noqa: BLE001 - 读不出 / 解析不出，都是「判据坏了」
         _LOG.error("数据盘上的账号配置读不出来，按未登录处理：%s（%s）", path, exc)
         return _broken(base, "这台机器数据盘上的账号配置读不出来（文件可能被别的程序改坏了）")
@@ -172,7 +178,13 @@ def credential_path(cfg: dict | None = None) -> Path:
     """本地凭证文件路径。
 
     优先级：cfg 的 `credential_path`（测试重定向到 tmp_path 用）> cfg 的 `data_root`
-    > config/app.yaml 的 `data_root` > 兜底默认盘。仓库目录内不落业务数据。
+    > `bll.config.data_root()`（安装目录 config/app.yaml 的 `data_root`，没有就缺省数据盘）。
+    仓库目录内不落业务数据。
+
+    第三级 2026-10-04 起不再自己读 app.yaml、自带一份缺省盘符：那是第三份「数据盘在哪」的判据，
+    自检 / 截图 / pytest / 探针三道隔离都换不到它，凭据位置一直指着真数据盘。`bll.config.data_root()`
+    同样只认安装目录那一份（不看数据盘上的 app.yaml，更不看下发的配置），「data_root 不许由服务器
+    下发」这条不动——前两级 cfg 里的 `data_root` / `credential_path` 本来就只取安装目录那份 auth.yaml。
     """
     conf = _cfg(cfg)
     explicit = str(conf.get("credential_path") or "").strip()
@@ -180,7 +192,9 @@ def credential_path(cfg: dict | None = None) -> Path:
         return Path(explicit)
     root = str(conf.get("data_root") or "").strip()
     if not root:
-        root = str(_load_yaml("app").get("data_root") or "").strip() or _DEFAULT_DATA_ROOT
+        from bll.config import data_root
+
+        return data_root() / "auth" / "credential.json"
     return Path(root) / "auth" / "credential.json"
 
 

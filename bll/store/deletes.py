@@ -20,12 +20,14 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from bll.config import load_app_config
-
 
 def _archive_root() -> Path:
-    root = Path(str(load_app_config().get("data_root") or "D:/明之言ERPF系统_data"))
-    return root / "archive"
+    """老备份目录 `<data_root>/archive/`。**转调 `importer._archive_root`**（2026-10-04）——原先这里是
+    第二份同样的实现，各自去读 `load_app_config()["data_root"]`，换一处的隔离换不到另一处。
+    延迟 import：删东西才用得上，不让这个存储层模块一导入就把导入那一整套带进来。"""
+    from bll.sources.importer import _archive_root as _root
+
+    return _root()
 
 
 def _under_archive(path: str) -> bool:

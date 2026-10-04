@@ -25,6 +25,7 @@ SQLite 上 `ensure_schema` 不再每次 connect 都跑（2026-09-25 切页卡顿
 from __future__ import annotations
 
 import sqlite3
+import threading
 import zlib
 from pathlib import Path
 
@@ -919,8 +920,13 @@ def verify_schema(conn) -> None:
 
 
 def default_db_path() -> Path:
-    cfg = load_app_config()
-    root = Path(str(cfg.get("data_root") or "D:/明之言ERPF系统_data"))
+    """单机库 `<data_root>/erpf.db`。数据盘只认 `bll.config.data_root()`（2026-10-04；原先读
+    `load_app_config()["data_root"]`，那一份先看数据盘上的 app.yaml——人手放一份进去，库就悄悄
+    挪到别处，而 `connection_status` 与设置页说的还是安装目录那一份）。延迟 import，换
+    `bll.config._data_root` 就换得到这里。"""
+    from bll.config import data_root
+
+    root = data_root()
     return root / "erpf.db"
 
 
@@ -1091,13 +1097,25 @@ def connect(db_path: str | Path | None = None):
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
     # 这一份库上一次已经按**这一版** DDL 建齐过了就不再跑一遍（见 SCHEMA_STAMP）；
     # 老库（没盖过章，user_version 是 0）与换过 DDL 的照旧全跑、照旧补列
     if _schema_stamp_of(conn) != SCHEMA_STAMP:
-        ensure_schema(conn)
+        # 建表那一段同一进程里排队（2026-10-04 第四波）：几条线程同时第一次开一份没盖这一版章的库，
+        # WAL 下两个事务都想从读升成写，后到的直接 BUSY、不走等待——4 条线程 30 轮撞 18 轮「database is locked」。
+        # 首页列文件夹挪进后台之后，开机就是它与阶段角标两条线程同时开库（单机版升级后的第一次启动）。
+        with _SCHEMA_LOCK:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            if _schema_stamp_of(conn) != SCHEMA_STAMP:      # 排到了再看一眼：前一条线程可能已经建完盖了章
+                ensure_schema(conn)
+        return conn
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
     return conn
+
+
+#: 建表那一段的进程内锁（见 `connect`）
+_SCHEMA_LOCK = threading.Lock()
 
 
 def _schema_stamp_text() -> str:

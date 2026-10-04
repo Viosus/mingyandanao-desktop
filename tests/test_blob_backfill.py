@@ -61,7 +61,7 @@ def test_path_on_an_old_data_disk_is_relocated(tmp_path, monkeypatch) -> None:
     root = tmp_path / "明之言ERPF系统_data"
     (root / "exports").mkdir(parents=True)
     (root / "exports" / "提料单.xlsx").write_bytes(b"X")
-    monkeypatch.setattr("bll.config.load_app_config", lambda: {"data_root": str(root)})
+    monkeypatch.setattr("bll.config._data_root", lambda: root)      # 数据盘只认这一处（2026-10-04）
 
     stale = r"D:\明之言ERPF系统_data\exports\提料单.xlsx"
     data, name, _why = blobs.content_for_upload({"src_path": stale})
@@ -76,7 +76,7 @@ def test_relocation_never_guesses_a_same_named_file(tmp_path, monkeypatch) -> No
     root = tmp_path / "明之言ERPF系统_data"
     (root / "别处").mkdir(parents=True)
     (root / "别处" / "提料单.xlsx").write_bytes(b"NOT THE SAME FILE")
-    monkeypatch.setattr("bll.config.load_app_config", lambda: {"data_root": str(root)})
+    monkeypatch.setattr("bll.config._data_root", lambda: root)      # 数据盘只认这一处（2026-10-04）
 
     stale = r"D:\明之言ERPF系统_data\exports\提料单.xlsx"
     data, _n, why = blobs.content_for_upload({"src_path": stale})

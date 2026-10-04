@@ -97,28 +97,34 @@ def test_dwg_degrades_honestly_without_channel(tmp_path, monkeypatch):
     """CAD 通道没配好时如实说读不了文字，**不假装图里没文字**。"""
     from bll.dwg import channels, service
 
-    class _NullChannel:
+    # 假通道照真接口长（继承 DwgChannel，`require()` 跟着来）。原先自己写了个 `to_dxf`——真接口里
+    # 没有这个名字，转换入口第一句调的 `require()` 它也没有
+    class _NullChannel(channels.DwgChannel):
         label = "未配置"
         name = "null"
 
         def available(self):
             return False, "还没有配 CAD 通道"
 
-        def to_dxf(self, src, out_dir):
+        def dwg_to_dxf(self, dwg_path, out_dxf):
+            raise channels.DwgChannelError("还没有配 CAD 通道")
+
+        def dxf_to_dwg(self, dxf_path, out_dwg):
             raise channels.DwgChannelError("还没有配 CAD 通道")
 
     monkeypatch.setattr(channels, "get_channel", lambda *a, **k: _NullChannel())
-    monkeypatch.setattr(service, "get_channel", lambda *a, **k: _NullChannel(),
-                        raising=False)
-    # 隔离转换缓存，否则命中缓存就绕过通道了
-    monkeypatch.setattr(service, "_cache_dir", lambda: tmp_path / "cache",
-                        raising=False)
+    monkeypatch.setattr(service, "get_channel", lambda *a, **k: _NullChannel())
+    # 隔离转换缓存，否则命中缓存就绕过通道了。**名字换错了要当场红**（不写 raising=False）：
+    # 原先换的是一个不存在的 `_cache_dir`、静默没生效，转换缓存一直落在真数据盘的 cache/dxf，
+    # 那里有这张图转好的那一份，这条用例就一直走「命中缓存、读得出来」那条路绿着、`if` 里的话
+    # 一句都没验过——2026-10-04「data_root 只认一处」把缓存隔离住才露出来。
+    monkeypatch.setattr(service, "_cache_root", lambda: tmp_path / "cache")
 
     out = open_any_drawing(DWG, thumbnail_dir=tmp_path / "thumbs")
     assert out.fmt == "dwg"
-    if not out.readable:
-        assert "CAD 通道" in out.note
-        assert out.texts == []
+    assert not out.readable, "通道没配、缓存是空的，读不出来才对"
+    assert "CAD 通道" in out.note
+    assert out.texts == []
 
 
 def test_preview_failure_does_not_break_opening(tmp_path, monkeypatch):

@@ -75,9 +75,9 @@ def _relocated(path: str) -> str:
     同名的不一定是同一份，猜错了传上去的就是另一份文件的内容（铁律 3）。
     """
     try:
-        from bll.config import load_app_config
+        from bll.config import data_root
 
-        root = Path(str(load_app_config().get("data_root") or ""))
+        root = data_root()
     except Exception:  # noqa: BLE001 - 配置读不到就当重定位不了
         return ""
     if not root.name:

@@ -22,7 +22,6 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll.config import load_app_config
 from bll.dwg.channels import DwgChannelError, DwgStopped, get_channel
 from bll.dwg.dxf_reader import read_dxf, read_drawing
 from bll.parsers.registry import detect_format, dwg_version
@@ -32,8 +31,12 @@ log = logging.getLogger(__name__)
 
 
 def _cache_root() -> Path:
-    cfg = load_app_config()
-    return Path(str(cfg.get("data_root") or "D:/明之言ERPF系统_data")) / "cache"
+    """`<data_root>/cache`。数据盘只认 `bll.config.data_root()` 那一处（2026-10-04；延迟 import，
+    换 `bll.config._data_root` 就换得到这里——原先自己读 `load_app_config()["data_root"]`，
+    自检与测试的隔离都换不到它，`test_oda_real` 真往数据盘的 `cache/dxf` 写过）。"""
+    from bll.config import data_path
+
+    return data_path("cache")
 
 
 def _file_key(path: Path) -> str:

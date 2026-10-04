@@ -56,6 +56,18 @@ _FRESH_WINDOW_NS = 20_000_000
 #: 时钟刻度里的原地改写读得到新内容」，靠真时钟跑不出确定的结果。
 _now_ns = time.time_ns
 
+#: 解析 YAML 用 libyaml 那一版（2026-10-04 卡顿排查实测：26 份配置逐份结果相同，快约 8 倍——
+#: 建界面那一下 8 次解析 12.9 → 1.6 毫秒）。两套 venv 与打出来的包都带着 `_yaml` 那个扩展；
+#: 万一哪个构建里没有（`yaml.cyaml` 导不进来时 PyYAML 不定义这个名字），退回纯 Python 的 SafeLoader，
+#: 认的标签一样（都是 YAML 1.1 的安全子集），抛的异常也是同一族 `yaml.YAMLError`。
+#: **「结果相同」只对随包那几份模板成立**（同日复核实测，PyYAML 6.0.3）：人手改的文件里两边有出入——
+#: 冒号后 / 行尾 / 注释前 / 流式列表里夹着 Tab，纯 Python 那一版抛 ScannerError（整份当坏文件跳过、
+#: 数据盘的 auth.yaml 判 BROKEN_KEY），libyaml 照常读出来（auth.yaml 仍要过 `enabled` 必须是布尔那道闸）；
+#: 反过来，**文件中间**某一行开头夹着 BOM（两份文件拼接出来的），纯 Python 那一版把它读进键名，
+#: libyaml 抛 ParserError、整份跳过。文件开头的 BOM（Win7 记事本另存的 UTF-8）两边一样。
+#: 前者是放宽（原先读不出的现在读得出、内容照样过各自的校验），后者罕见且是跳过不是读错，所以不为它退回慢的那一版。
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 
 def _just_written(mtime_ns: int) -> bool:
     """这份文件是不是刚被写过（改动时间离现在不到 `_FRESH_WINDOW_NS`）。
@@ -79,7 +91,7 @@ def _read_yaml_file(path: Path) -> dict:
     if hit is not None and hit[0] == key and not _just_written(st.st_mtime_ns):
         return deepcopy(hit[1])
     with open(path, encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+        data = yaml.load(f, Loader=_YAML_LOADER) or {}
     _YAML_CACHE[path] = (key, data)
     return deepcopy(data)
 
@@ -116,6 +128,19 @@ def data_root() -> Path:
     于是连接配置找不到、程序静默退回单机空库）。要判在不在用 `.is_dir()`，
     诊断口径见 `bll/store/db.connection_status`。"""
     return _data_root()
+
+
+def data_path(*parts: str) -> Path:
+    """`<data_root>/<parts…>`——数据盘上的一个位置（2026-10-04 「data_root 只认一处」）。
+
+    **凡是落在数据盘上的路径都从这里或 `data_root()` 出**，不许再写
+    `load_app_config().get("data_root") or "D:/…"`：那是第二份判据——它先看
+    `<data_root>/config/app.yaml`，人手放一份进去就能把库、图纸缓存、归档目录悄悄挪到别处，
+    而设置页与 `connection_status` 说的还是这里这一份；隔离（自检 / 截图 / pytest / 探针）也就
+    得逐个模块去换，漏一个就是验证动作写进生产数据盘（留档里记着四回）。
+    走 `data_root()`（按模块属性现查）而不是 `_data_root()`：换哪一个都换得到这里。
+    **不建目录**——要建由调用方建，判在不在的口径见 `data_root`。"""
+    return data_root().joinpath(*parts)
 
 
 def user_config_dir() -> Path:

@@ -313,8 +313,7 @@ def test_export_root_ignores_paths_yaml(tmp_path, monkeypatch):
     """（原先还查 AI 规矩 md 册子的目录；2026-09-30 规则并进规则库，册子不再生成）"""
     from bll import exports
 
-    monkeypatch.setattr("bll.exports.load_app_config", lambda: {"data_root": str(tmp_path / "d")})
-    monkeypatch.setattr("bll.config.load_app_config", lambda: {"data_root": str(tmp_path / "d")})
+    monkeypatch.setattr("bll.config._data_root", lambda: tmp_path / "d")   # 数据盘只认这一处（2026-10-04）
     monkeypatch.setattr("bll.config.load_paths_config",
                         lambda: {"export_root": str(tmp_path / "x"), "skills_root": str(tmp_path / "y")})
     assert exports.export_root() == tmp_path / "d" / "exports"

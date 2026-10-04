@@ -1123,12 +1123,14 @@ class SettingsActivity(PageActivity):
         return page
 
     def _refresh_advanced(self) -> None:
-        from bll.config import load_app_config, user_config_dir
+        from bll.config import data_root as _data_root, user_config_dir
         from bll.exports import export_root
+        from bll.store.db import default_db_path
 
-        app_cfg = load_app_config()
-        data_root = Path(str(app_cfg.get("data_root") or ""))
-        db_path = data_root / "erpf.db"
+        # 数据盘与库都照程序真正用的那一份说（2026-10-04「data_root 只认一处」）：原先这里另读
+        # `load_app_config()["data_root"]`，数据盘上放了一份 app.yaml 就会和程序实际开的库对不上
+        data_root = _data_root()
+        db_path = default_db_path()
         _fill_grid(self._advanced_grid, [
             ("数据根目录", f"{data_root}　（{'已就绪' if data_root.is_dir() else '尚未创建'}）"),
             ("数据库", f"{db_path}　（{'已建库' if db_path.is_file() else '尚未建库'}）"),

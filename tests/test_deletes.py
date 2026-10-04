@@ -34,7 +34,7 @@ def _seed(conn, tmp_path):
 
 
 def test_delete_files_cascades_and_keeps_source(monkeypatch, tmp_path):
-    monkeypatch.setattr(deletes, "load_app_config", lambda: {"data_root": str(tmp_path)})
+    monkeypatch.setattr("bll.config._data_root", lambda: tmp_path)      # 数据盘只认这一处（2026-10-04）
     conn = db.connect(":memory:")
     fid, src, archive = _seed(conn, tmp_path)
 
@@ -49,7 +49,7 @@ def test_delete_files_cascades_and_keeps_source(monkeypatch, tmp_path):
 
 
 def test_delete_files_never_touches_paths_outside_archive(monkeypatch, tmp_path):
-    monkeypatch.setattr(deletes, "load_app_config", lambda: {"data_root": str(tmp_path / "root")})
+    monkeypatch.setattr("bll.config._data_root", lambda: tmp_path / "root")
     conn = db.connect(":memory:")
     outside = tmp_path / "别处" / "x.pdf"
     outside.parent.mkdir()
@@ -64,7 +64,7 @@ def test_delete_files_never_touches_paths_outside_archive(monkeypatch, tmp_path)
 
 def test_delete_files_keeps_shared_copy_and_source_inside_archive(monkeypatch, tmp_path):
     """复核意见：副本还有别的记录引用、或原件本身就在归档目录里时，不删。"""
-    monkeypatch.setattr(deletes, "load_app_config", lambda: {"data_root": str(tmp_path)})
+    monkeypatch.setattr("bll.config._data_root", lambda: tmp_path)      # 数据盘只认这一处（2026-10-04）
     conn = db.connect(":memory:")
     shared = tmp_path / "archive" / "甲" / "N1" / "共用.pdf"
     shared.parent.mkdir(parents=True)

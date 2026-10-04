@@ -64,7 +64,13 @@ def _fake_real_disk(tmp_path: Path, monkeypatch, orders: int = 3) -> Path:
     (repo_cfg / "app.yaml").write_text(
         f'data_root: "{disk.as_posix()}"\n', encoding="utf-8")
     monkeypatch.setattr(cfg_mod, "_CONFIG_DIR", repo_cfg)
+    # conftest 把 `_data_root` 换成了每条用例自己的沙箱（2026-10-04）；这里要的是「照装机那份 app.yaml
+    # 认数据盘」的真判据，换回原函数，它读的正是上面那份假仓库配置
+    import tests.conftest as conftest
+
+    monkeypatch.setattr(cfg_mod, "_data_root", conftest.REAL_DATA_ROOT_FN)
     assert Path(str(cfg_mod.load_app_config().get("data_root"))) == disk, "假盘没接上"
+    assert cfg_mod.data_root() == disk, "假盘没接上"
     return disk
 
 
@@ -103,6 +109,7 @@ def _selftest_isolation(monkeypatch) -> Path:
     monkeypatch.setattr(db_mod, "default_db_path", db_mod.default_db_path)
     monkeypatch.setattr(db_mod, "load_db_config", db_mod.load_db_config)
     monkeypatch.setattr(cfg_mod, "user_config_dir", cfg_mod.user_config_dir)
+    monkeypatch.setattr(cfg_mod, "_data_root", cfg_mod._data_root)                # noqa: SLF001
     return Path(main_mod._isolate_db_for_selftest())          # noqa: SLF001
 
 

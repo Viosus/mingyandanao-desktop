@@ -61,9 +61,13 @@ class ImportResult:
 
 def _archive_root() -> Path:
     """老备份目录 `<data_root>/archive/` 的位置。**2026-09-15 起不再往里写**（用户「本机备份目录去掉」），
-    只给两处老数据维护用：换号时搬旧目录（`order_ops.rename_order_no`）、删文件时清旧副本（`deletes`）。"""
-    root = Path(str(load_app_config().get("data_root") or "D:/明之言ERPF系统_data"))
-    return root / "archive"
+    只给两处老数据维护用：换号时搬旧目录（`order_ops.rename_order_no`）、删文件时清旧副本（`deletes`）。
+
+    **这是唯一的一份**（2026-10-04 起 `deletes._archive_root` 转调这里），数据盘只认
+    `bll.config.data_root()`；名字留着是因为十几条用例按名字换它。"""
+    from bll.config import data_path
+
+    return data_path("archive")
 
 
 def _safe_dir_name(text: str) -> str:
