@@ -345,7 +345,7 @@ max 更快（19～22 秒对 28 秒）但只点一部分（14～55/61），所以
 写成 DXF 再重画成 PDF 逐像素比差异 2.57%（全是抗锯齿）；
 `samples/玻璃编号图.dxf` 走 DXF→PDF→读回 150/150 多段线、361/361 文字，包围盒误差中位 0.0052 mm。
 
-**用 pdfium 不用 pdfplumber**：数对象 0.12 秒对 `detect_format` 的 89 秒；文字是**整串**且
+**用 pdfium 不用 pdfplumber**：数对象 0.12 秒对当时 `detect_format`（pdfplumber；2026-10-04 起它也走 sniff / pdfium）的 89 秒；文字是**整串**且
 字号是真的（pdfplumber 逐字符给，`char["size"]` 对旋转字是错的、`adv` 是文本空间的量，
 图纸上全是旋转标注，拼串会揉成「1数61量4.27片5×3554」）。
 代价是 **pdfium 不吃 `/Rotate`**，自己转（四个方向都与 pdfplumber 逐点对齐，测试锁定）。
@@ -391,6 +391,9 @@ max 更快（19～22 秒对 28 秒）但只点一部分（14～55/61），所以
 2026-09-14 实测 **`QMessageBox.exec()` 在 PySide2 + offscreen 上必段错误**，
 于是 Win7 那一关**根本验不到任何 QMessageBox**。比例错了玻璃就切错，
 这一格最不该靠没验过的模态把关。缺口已记在 `tools/win7_dialog_sweep.py`。
+2026-10-04（W08）起整理页这几条转 DXF 都在后台线程里跑，第一下找比例也在线程里（`_ScaleWorker`），
+第二下用第一下找到的数、按文件改动时间与大小认；比例刚摆上按钮的一个系统双击间隔里鼠标点进来的不算确认。
+见 [阶段/02-格式.md](../阶段/02-格式.md) 七之三。
 
 ## 五、写图
 
@@ -438,13 +441,17 @@ svg 只出 SVG 而本仓没有 SVG → PDF 的路；所以写了个把 ezdxf 的
 **每页带书签（2026-09-21）**：按小图分页时每页挂「N. 图号 图名」的书签（reportlab
 `bookmarkPage` + `addOutlineEntry`），PDF 阅读器左栏按图号直接跳；页序与清单「每张小图」的序号一致。
 
-## 六、已知的另一个 bug（没修，留给对应的人）
+## 六、已知的另一个 bug（2026-10-04 W09 已修）
 
-一份**图纸 PDF** 导进来会被 `parsers/registry.detect_format` 判成 `pdf_text` → 丢给任务单解析器
+原先：一份**图纸 PDF** 导进来会被 `parsers/registry.detect_format` 判成 `pdf_text` → 丢给任务单解析器
 → **存成 0 行明细的空壳任务单**（`samples/2026年价格表.pdf` 一次造 32 张），
 核对框还照着说一句假话「生产任务单 1 张，共 0 行明细」。
 
-（整理页那条路 2026-09-16 已改成走 `sniff` / `pdf_classify`，**导入链路这条还没改**。）
+现在：导入判档换成 sniff（`detect_format` 是它上面的换名适配，见
+[15-解析器与单据版式.md](15-解析器与单据版式.md) 第一节），矢量图纸 PDF 判成 `pdf_vector`、只登记档案；
+任务单解析器读出的页里，既没有任务单号也没有明细的一律不存——价格表那份现在说「这份 PDF 里没读出生产任务单，
+已只登记档案」、存 0 张；带任务单号而没有明细的页照存（多页任务单的「加工要求 / 备注」常常只印在最后一页）。
+画满表格线、过了 500 段那道线的任务单页由 `legacy_kind` 读第 1 页文字改判 `pdf_text`，`classify_pdf` 的线不动。
 
 ## 七、改这块要跑的测试
 
@@ -456,6 +463,8 @@ tests/test_dwg_sheets.py         按小图切分与七条口径、画出来的�
 tests/test_dwg_pieces.py         读玻璃：块属性 / 轮廓 / 裸文字、两种尺寸留空、编号判据、参数与模板一致
 tests/test_drawing_sheets_export.py  清单 xlsx：玻璃 / 小图 / 图号对照、没切出小图照出、什么都没有才不出
 tests/test_pdf_to_cad.py         矢量 PDF → DXF、比例判据
+tests/test_format_dxf_worker_offscreen.py  整理页转 DXF 在后台线程、找比例不重找、鼠标双击确认不了没看过的比例
+tests/test_detect_adapter.py     导入判档：矢量图纸 PDF 是 pdf_vector、画满表格线的任务单页改判 pdf_text
 tests/test_numbering_plan.py     编号图
 tests/test_sketch_vector.py      自动描线
 tests/test_drawings_any.py       统一入口

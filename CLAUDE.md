@@ -96,7 +96,11 @@
   合计面积三次给出三个错数，6 个字段最好只对 1 个。故：
   **有电子原件一律用原件**（回传合同的原件就是那份合同 XLS）；只有扫描件时，
   识别结果仅作录入辅助，每字段恒 `needs_review`，必须人工逐项核对后才入库
-  （见 `bll/parsers/pdf_scan.py`，护栏有测试锁定，不要放宽）。
+  （护栏在活的识别路径上：`bll/parsers/scan_table.py` 的 `ScanCell`（`needs_review` 恒 True、置信度永不给 high）、
+  `scan_material`、`scan_selfcheck`（有问题的行默认不勾、强行勾也打回），以及 `scanner.can_auto_parse`（扫描件与图片
+  永不自动解析入库）；`tests/test_scan_selfcheck.py` 与 `tests/test_sources.py::test_scanned_images_never_auto_parse` 锁定，
+  「有电子原件一律用原件」由 `tests/test_contract_file_link.py` 锁定，**不要放宽**。合同扫描件的辅助录入从来没接进应用，
+  `bll/parsers/pdf_scan.py` 2026-10-04 随 D4 删了；只有扫描件的合同只登记档案、可在格式页转换）。
 - **看图调用一律流式，非流式会被 120 秒盖死（2026-09-16 用户报「转格式放一个文件进去几分钟
   最后说模型响应超时」）**。实测（40 行合成表、2560px、qwen3.8-max）：模型看图要 35 秒才吐第一个字，
   之后每行明细约 1.5 秒，40 行 96 秒；真实料单 60～75 行必撞 `request.timeout_s` 的 120 秒——
@@ -602,8 +606,9 @@
   与接单 / 核对两页的「从已链接的客户文件夹里选」、对话页顶部那条横幅、核对框菜单的
   「选择一个订单文件夹」——全按 `files.archive_path` 或 `sources` 表在本机找目录，而真库里绝大多数
   文件本机没有实体，给出的是「文件夹还没建 / 文件已经不在了」这类假话。`bll/files_open.py` 只剩
-  `open_file / open_in_cad / open_at_page / local_path_for / best_path`。`sources` 表与
-  `bll/sources/store.py` 留着（共库不能 DROP），只是界面上没有入口。
+  `open_file / open_in_cad / open_at_page / local_path_for / best_path`。`sources` 表留着（共库不能 DROP，
+  customer_overview 按客户名筛文件时还 JOIN 它），只是界面上没有入口；`bll/sources/store.py` 里资料源那一半
+  （DataSource 与增删改查、mark_scanned、sources_banner_text）2026-10-04 随 D6 删了，只剩客户档案那几个函数。
   ② **读的是库里的记录，看的却是本机路径**：交付页双击 `open_file(src_path)`（行里明明带 id）→ 走
   `local_path_for`；Excel 页从本机选 / 拖进来的表直接改 → 先 `import_file` 登记上云、再按 file_id 打开
   （不登记就回传不了，改动只留在一台机器上）；`to_order._mark_source_reviewed` 有 id 按 id 回标
@@ -2854,7 +2859,8 @@
   **跑 Win7 三关之后同一个 shell 里别直接跑 D: 的 `main.py`**：先 `unset PYTHONPATH`。
   另一条「测试里绝不 `app.setStyleSheet`」主会话判了：两条验真实换主题 / 换字号那条路的用例是有意的例外，理由写在 doc 23。
   **本期不发版**：打包（`build_windows.bat` 的 PyInstaller 那一步、`tools/build_win7.ps1`）+ 两份 ISCC 编译到
-  Successful compile 为止，**不跑 `build_installer.bat`**（它配了 `web_release` 就会自动发布）、不跑 `publish_release.py`。
+  Successful compile 为止，不跑 `publish_release.py`（当时 `build_installer.bat` 配了 `web_release` 会自动发布，所以也不跑它；
+  2026-10-04 起它只构建：PyInstaller → `tools/verify_dist.py` → ISCC，发布只走 `publish_release.py`，先 `--dry-run`）。
   （后来用户要求把 0.8.0 发出去：P9 打的那两份包在 logo 之前、作废不发，logo 提交之后两份**重打**再发；
   2026-09-25 两份都发了，记录在 `docs/发版与运维.md` 第三节「0.8.0」那一条。）
 
@@ -3124,7 +3130,7 @@
   「点了别处就收」那道应用级过滤器一字没动（2026-09-23 那条 blocker：真鼠标按下时 Qt 第一个 notify 的是 QWindow，放过它），
   新用例照旧走 `QTest.mouseClick(bubbles.windowHandle(), …)` 真点第二颗开出整理小窗。
   **#16**（用户「整理小窗只留功能、不留说明」，与 #10 同一条）：`FormatActivity.set_compact_chrome(on)`——藏两个文件框里那句
-  「把文件拖到这里…」（`CheckDropBox.set_hint_visible`，话进框的悬停）、提示条上不摆闲话 `_IDLE_HINT`
+  「把文件拖到这里…」（`CheckDropBox.set_hint_visible`，话进框的悬停；这个开关 2026-10-04 已删）、提示条上不摆闲话 `_IDLE_HINT`
   （挪进「确认转换」按钮的悬停，**只在能点时**：灰着时悬停仍是为什么灰）；提示条只剩为什么转不了 / 转出来什么 / 进行到哪
   （「按钮灰着要说为什么」一个字没松）；关掉逐项放回、悬停原文恢复、开收几轮不越接越长。「能不能点 + tooltip」的判据收成
   `_refresh_confirm_state` 一处。`EyeDock._mount_format` 借完开、`_give_back_all` 还完关（`close_dock` / Alt+F4 / `return_dock_for`
@@ -3579,7 +3585,7 @@
   `ui/widgets/tips.py`（`name_tip` / `data_tip` / `item_data_tip` / `bare_placeholder`）；各页的数据与结果标签都起了 objectName（给护栏按名字认数据用）。
   **别退回去的几处**：
   ① **阶段底栏整条删了**（`ui/widgets/stage_footer.py` 与它的 QSS、「下一步」「问 AI」、卡住那句）：阶段状态照旧喂侧栏角标与首页待办栏，
-  卡住只剩侧栏那枚红角标、**没有悬停**（`NavButton.set_badge(text, tone=)` 去掉了 `tip`）；`stages.StageState.next_hint` 从此没人读。
+  卡住只剩侧栏那枚红角标、**没有悬停**（`NavButton.set_badge(text, tone=)` 去掉了 `tip`）；`stages.StageState.next_hint` 从此没人读，2026-10-04 连同 11 处赋值删了。
   侧栏导航项的悬停只在收成图标轨时才有、就是名字；头像块的悬停只摆身份数据（`why_not`，或单机用的是哪个库），不接「到设置页…」
   「联系管理员」。
   ② **底栏闲着一个字都不写**：没有「系统运行正常」（那是没人查过的话），统计开头是空的（原先「正在读取统计…」），时钟没有悬停；
@@ -3635,7 +3641,8 @@
   知识库「点击后打开」改名「绑定页面」；资源页导入菜单那一项叫「导入客户资料表」（说明不进名字）。
   ⑯ 启动失败的原生弹窗只剩「明言大脑电脑版 没能启动。」与日志路径。
   **留作已知**：`ai_review` 摆到 AI 那一栏的一句里带「↔」（铁律 5 禁的箭头，`tests/test_check_ai_review.py` 钉着它），这一轮没动；
-  `present.verdict_line`、`rules.RULE_DESCS` 里的旧说明现在没人上屏。护栏见铁律 12。
+  `present.verdict_line`、`rules.RULE_DESCS` / `rule_desc` 2026-10-04 已删（连同 `presentation.verdict` 配置段与
+  hint_allowlist 那条放行）。护栏见铁律 12。
 
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 
@@ -3705,9 +3712,79 @@
   Win10 程序目录 347MB → 247MB、安装包 109MB → 81MB，冻结自检与真窗口冒烟都过。**Win7 那份只做了静态修改、没打过包**
   ——下一次 Win7 构建时 spec 会按断言当场报出哪条落空。样式插件删了，前提是 main.py 一直 `setStyle("Fusion")`（有测试盯着）。
 
-**还没做的**：整理页四个 DXF 出口挪后台、开机首页列文件夹挪后台、两套判档并成一套、逐行 INSERT 改批量、明言AI 长对话渲染、
-核对页的跳转与报告表、设置页的登录 / 同步挪后台、样式表重刷三遍、按用户拍板删老代码（离线写队列、老取配置路径、
-数据源残留、没人读的配置项、资源页两张看不到的旧表）、重复判据收成一份。
+**第三波已落地（2026-10-04；九条线并行，每条实现之后一名复核者默认它是错的、实跑驳一遍，再修；pdfium 那把锁另起一路、两名复核）**：
+- **pdfium 不是线程安全的，两个线程同时碰它进程直接没了——「闪退」的一个真来源（复核实测）**。pypdfium2 / PDFium 自己没有锁，
+  本仓原先也没有：一个线程开 / 读 / 关 PDF 的同时另一个线程也在碰，进程当场 abort（0x80000003 / 0xC0000374 / 0xC0000005），
+  **应用自己的日志一个字都不留**。这扇窗早就开着：核对框、收件箱、明言AI 读文件 / 转格式、导入判档都在工作线程上碰 pdfium，
+  而往对话框 / 核对框 / 整理框里放一份 PDF、方向确认窗的预览都在界面线程上碰；整理页转 DXF 挪进后台之后窗口从 0 变成整次
+  转换的 7～10 秒，复核用探针才把它逼出来。现在**全进程一把锁** `bll/pdfium_guard.py`（RLock）：bll 里每一处 pypdfium2 调用
+  ——开文档、取页、每个 `raw.FPDF*`、渲染、另存、**关**——都在 `held()` 里，**每段都短**：按页拿；长循环里 `breathe()`；
+  渲染走 pdfium 的分步渲染（`render_pil`：`FPDF_RenderPageBitmap_Start / Continue / Close`，与 `page.render` 逐像素相同），
+  A0 大幅面稠密图纸原先一口气 2.7～3.1 秒，现在后台最长一段约 0.15 秒。**让不让锁只看 `pdfium_guard._due()` 一处**：
+  界面线程自己的段、`try_hold` 拿到的段永远不让（让出去自己反倒要等后台一整段，复核实测 0.2 秒拖成 3.2 秒）；
+  有界面线程在等时后台攥满 5 毫秒就让（核对框展开 20 份 PDF 的文件夹原来白等 2 秒，现在 0.3～0.6 秒）；两个后台线程之间按
+  80 毫秒轮流。所以界面线程上的调用可以直接等锁；整理页那几处用 `try_hold(GUI_TRY_S)`（最多等 30 毫秒），拿不到就 250 毫秒后再判。
+  放不开的只剩开一页（稠密页约 0.1～0.16 秒）。代价说在明处：界面线程不停地调 pdfium 时后台那条活会让出对等的时间。
+  **新代码的规矩**：碰 pypdfium2 的每一句都在 `held()` 里；在锁里**显式关**（`doc.close()` 连页一起关；`raw.FPDFText_LoadPage`
+  这种裸句柄自己 `FPDFText_ClosePage`），别交给垃圾回收——finalizer 在哪个线程上跑不由你定；锁里不发 Qt 信号、不调进度 /
+  停止回调、不拿别的锁（图纸缓存锁、库）；渲染用 `pdfium_guard.render_pil`。`tests/test_pdfium_guard_audit.py` 把 pypdfium2.raw
+  的 468 个函数全包一层，哪一句不在锁里就记下来（含 finalizer），外加认别名、盯「开在锁里、用在锁外」句柄的静态扫描；
+  `tests/test_pdfium_guard_stress.py` 在子进程里让几个线程一起狂开 PDF（把锁换成空的 4 次崩 3 次，有锁全过）并量界面线程等锁多久。
+  顺手堵掉两处泄漏：pdf_vector 的文字页句柄从来没关过、核对框缩略图的文档与位图一直交给垃圾回收。
+  **唯一还没接上的是 `bll/knowledge/doc_import.py`（erpf-24 的文件，改法已交给它）**：审计测试里它是唯一一条放行。
+  Qt 自带的 PDF 预览（QtPdf）是 Qt 自己那份 PDFium，与 pypdfium2 互不相干。
+- **整理页转 DXF 那五条出口挪后台**（`_ExportWorker`）：稠密矢量图纸点确认时界面卡 7～7.5 秒 → 1 毫秒内；它们停不下来，
+  所以**不摆停止键**（worker 带 `stoppable=False`，「停止」也不许说「这一次不会出文件」）；交给出口的是原件不是转正副本。
+  按图上的比例仍是两步式：第一下在线程里找比例，第二下用第一下找到的数（按文件改动时间与大小认，换了文件重找）；
+  比例刚摆上按钮那一个系统双击间隔里的**鼠标**点击不算确认，仍不走模态。整理页建页时不再用 openpyxl 打开 6 份版式模板
+  （启动少约 28MB、近 300 个模块），第一次露出来时才摆（约 0.27 秒一次）；版式缓存在 `excel_layouts._LAYOUT_CACHE`，
+  按模板改动时间认，改模板不用重启。`can_convert_pdf` 按 (文件, 改动时间, 大小, dwg.yaml 参数) 记住、只记成功的。
+- **判档只有一份**：`registry.detect_format` 是 `formats.sniff` 上面的换名适配，换名只在 `registry.legacy_kind`
+  （对话卡片、核对框都调它）；`_pdf_has_text`（pdfplumber）删了。**画满表格线的单据不是图纸**：ReportServer.pdf 380 页
+  任务单里 105 页过了 500 段那道线，`legacy_kind` 对 pdf_vector 再用 pdfium 读第 1 页，写着「生产任务单」+ JX 号或合同
+  抬头的改判 pdf_text（`classify_pdf` 的线不动，格式页转 CAD 靠它）。导入只把 pdf_text 交给合同 / 任务单解析器，
+  矢量图纸只登记；**既没有任务单号也没有明细的页不存**（价格表那份原来造 32 张空壳，现在 0 张、说「没读出生产任务单」），
+  **带任务单号而没有明细的页照存**——多页任务单的「加工要求 / 备注」常常只印在最后一页（JX260814015.1 第 207 页）。
+  话术库播种与槽位回填按批：1000 条片段 1013 条语句 / 41 秒 → 11 条 / 0.5 秒。
+- **子表成批写、成批读**：料单 / 任务单 / 核对结果 / 报价明细一次 `executemany`（75 行料单 78 → 4 次往返、169 行报价
+  172 → 4、380 张任务单读回 382 → 3、删 5 份文件 51 → 14）；**PyMySQL 只把 INSERT 并成一条，UPDATE / DELETE 的
+  executemany 仍是一行一个来回，要写成 `WHERE id IN (...)`**；IN 每块 900 个（Win7 那套 SQLite 上限 999）。报价页进一次
+  3 连接 19 条 → 1 / 6，知识库首访 2 → 1。删文件判共享副本按 casefold 比（共库的 collation 本来就不分大小写，只会多留不会多删）。
+- **核对页**：双击报告跳原件走 `file_fetch.fetch_then`（2 条连接、界面冻 0.94 秒 → 0.3 毫秒），离开这一页取回来不再打开；
+  按框核对的发现（没有主键）仍当场算、不碰库。报告表成批摆行（85 行约 55～69 毫秒 → 9～12 毫秒，行高逐像素相同）。
+  预览窗、菜单、跑完的核对线程用完都释放。
+- **对话**：FlowLabel 记住上一次高度（与 QLabel 一像素不差）；流式期间正文不可选、收笔恢复；**一轮一条连接**（不调工具的一轮
+  4 次连库 → 1 次，读完与每个工具之后回滚、绝不跨确认卡片持有、断线经 db.connect 重连；**提交那一下不重试**——回执丢了
+  再插一遍就是同一句话存两行）。D12（只渲染最近 N 轮）没拍板，没做。
+- **渲染**：资源卡片整张画成图记着（整屏重画 12.2 → 2.3 毫秒，藏起来就扔）；眼睛瞳孔挪不到 0.5 像素不重画（16 → 2～4 次 / 秒）；
+  会议列表按场比、只重建变了的卡片（一场状态变 340 → 9 毫秒，搜索停 250 毫秒再摆）；方向确认窗按 (页, 角度) 记预览、
+  关窗就放；BrainTask 收尾改弱引用（原先 lambda 握着任务本身，跑完的一个都放不掉）；按钮图标颜色尺寸没变不重画。
+- **样式**：换主题 / 字号只抛光一遍（约 1.3 → 1.1～1.2 秒，剩下的是 Qt 自己的 repolish）；chat.qss 出错提示那一块少了「;}」、
+  出错与警示一直是提示灰，已修；二级导航当前项的选择器改 `:checked`；message_box.qss 与 22 个 `T.bg_app` 式别名删了。
+  `brand.green` / `state.ok` 两个色值留着（D15 没拍板）。
+- **按用户拍板删的老代码**：D3 离线写队列 `bll/store/sync.py`（连测试近 700 行）、D4 `bll/parsers/pdf_scan.py`（护栏指针挪到
+  活的识别路径，见「真实模型实测结论」那条）、D5 老取配置路径（`fetch_private_file` 与三个 `connect_*`，它们不查 base_url
+  白名单、不做 `_accept_auth` 与公司校验；备份与逐字节落盘挪到 `tests/test_install_private_file.py` 直接锁）、D6 资料源
+  增删改查、核对页残留（`engine.highlights`、`verdict_line`、`RULE_DESCS`、`next_hint`、`check_text / advice_text`、页面
+  `run_ai_check`）、6 个没人调的 stores 读函数、`erp_link/drawings.host_allowed` 与写死的取件主机（真闸门是
+  `blobs.fetch_hosts`，`tests/test_fetch_host_spoof.py` 锁着后缀冒充）、客户页 BrainTask 的 lambda 与 `customers.profile_json`
+  （erpf-5e 交过来的）。`tests/test_no_hints_ui.py` 的 BLL_MESSAGE_MODULES「只许变长」改成：模块删了，同一笔去掉它那一项。
+- **发版链**：`build_installer.bat` **只构建不发布**（PyInstaller → `tools/verify_dist.py` → ISCC）；发布只走
+  `publish_release.py`，先 `--dry-run`（不连服务器）；带认不出的参数（含缩写）一律返回 2、什么都不做（原先 `--help` 也照常发）。
+  `verify_dist` 查模板与提示词、整包真配置与 key、离屏冻结自检、DLL 闭包（Win7 对照 Win7 SP1 自带清单），过了写检查戳
+  （含整包文件清单的哈希）；发布闸门第四条要它对得上，发布时再扫一遍密钥，**`--allow-dirty` 放不过这一条**。
+  `.gitattributes` 让 `*.bat` 恒 CRLF（取代了 `build_installer.bat` 里那段 LF 兜底）。Win7 发版在 `C:\erpf7\wt`
+  从提交建的工作树里打；**第二波瘦身过的 Win7 spec 第一次真打**：必须删到的每组都删到，216MB（0.12.0 是 292MB），
+  冻结自检、DLL 闭包、真窗口启动都过。`-SyncOnly` 不再把 git 忽略的东西（`规则用/`、`samples/`、`docs/` 下的客户原件与
+  人员名单、发信口令）抄进 `C:\erpf7\src`，已经抄过去的同步时撤掉。2026-10-04 之前打的包没有检查戳，发布闸门不放行，要重打。
+- **一处要说在明处的**：一个实现代理在测试目录外跑了一份测试副本（conftest 没加载），从工作线程真连了一次公司云库——
+  只做了表结构校验就关了，没有任何业务语句；副本当场删了，之后没再发生。验证一律在 tests/ 里或先 `iso.isolate()`。
+
+**还没做的（第四波，等 erpf-24 把接单页 / 设置页提交了再动）**：开机首页列文件夹与进文件夹整个挪后台（要收件箱的当场核对
+能在后台线程里带连接跑）、设置页登录 / 同步 / 刷新配置挪后台与滚轮误改外观、`data_root` 只在一处解析（自检隔离至今还有
+一条漏到真数据盘的路）、重复判据收成一份（数字 / 日期 / 一单有哪些文件）、剩下的死代码（各页 `theme_key` 类属性等）、
+删资源页两张看不到的旧表（D2）、没人读的配置项（D13）、收件箱那几处性能（erpf-24 的文件）。没拍板的：D9（资源页重进要不要
+每次整页刷新）、D12（长对话只渲染最近 40 轮）、D14（规则迁移链，等各机都升过 0.11.0）、D15（两个退休色值）。
 
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 
@@ -3721,7 +3798,9 @@
   PySide2 也认，实测过。故意不提供 QtPdf —— 让 `pdf_viewer.available()` 走它已有的降级路径。
 - **构建机必须纯 ASCII 路径**：PySide2/Qt5.15 装在中文路径下 `QApplication` 一构造就
   0xC0000409 崩（Qt 连日志都来不及打），Python 3.8 的 pathlib 解析中文路径抛 WinError 123。
-  Qt6 没这毛病，所以 Win10 版一直没暴露。构建在 `C:\erpf7\src`（源码）+ `C:\erpf7\venv`（3.8 环境）。
+  Qt6 没这毛病，所以 Win10 版一直没暴露。发版构建在 `C:\erpf7\wt`（`tools/build_win7.ps1` 从提交建的 git 工作树，
+  缺省 HEAD）+ `C:\erpf7\venv`（3.8 环境）；`C:\erpf7\src` 只是 `-SyncOnly` 的目标（给三关排查用，含没提交的改动、
+  不带 .git、不带 git 忽略的真实单据与真配置；要 git 的测试不在那里跑）。
 - **安装目录用 ASCII 是保险，不是必需**：中文路径崩的是**开发环境**（site-packages 里的
   PySide2）；**打包后的产物实测不受影响**——2026-09-09 在中文路径下离屏自检连过 3 次、
   真实窗口模式（qwindows.dll）也正常启动。但没有 Win7 真机可验，而这条限制代价为零
@@ -3823,7 +3902,8 @@
   `tests/test_theme_tokens.py` 扫。第一轮换掉的是 `brand.accent`（原 `brand.blue`）、
   `table.sel` / `menu.sel` / `bg.active` 三个选中态，新增 `accent.primary` 与 `text.onBrand`。
 - **强调色只有一支 `accent.primary`（第二轮）**。`accent.order / check / chat / dwg` 四个键
-  **值全部 = `accent.primary`**（键留着只为 chat.qss / check.qss 与测试兼容），
+  **值全部 = `accent.primary`**（键留着只为 menus.qss 那一处 `@{accent.chat}` 与 tests/test_single_accent.py 兼容；
+  chat.qss / check.qss 2026-10-04 已改写成 accent.primary），
   `brand.green` / `brand.headerGreen` / `state.ok` **从界面退休**（值保留：前者有测试锁着，
   `state.ok` 是语义成功色留给报表层；`bll/exports.py` 与 `bll/formats/pdf_cn.py` 的交付件
   表头绿 `#53E7A6`、`tools/publish_release.py` 下载页的绿**没动**——那是发给客户的文件
@@ -3840,7 +3920,8 @@
   ——「颜色来回跳」就是它，`main.py --shots` 浅色那一轮拍的正是翻色之后的形态，所以浅色
   截图里的绿严重低估。因此 QSS 里四族 `QWidget[themeKey=…]` 规则**整个删掉**收成无前缀单条
   （`test_orange_only` 锁着不许再出现），`set_theme_key` / `_STAGE_THEME` 那条属性链路
-  留着但对颜色已无作用。顺带：主按钮 `:hover` 第一次真正生效（原先被后代双属性规则压住），
+  2026-10-04 拆掉（页面不再设 themeKey、不再多抛光一遍；loader 的 set_theme_key / set_nav_theme 一并删了，
+  各页的 `theme_key` 类属性只剩无害的残留，下一波一起删）。顺带：主按钮 `:hover` 第一次真正生效（原先被后代双属性规则压住），
   悬停提亮是预期内的新反馈。
 - **底栏不再是满宽色带**：常态壳层灰（同顶栏）+ `text.secondary`，只有 alarm 才红底白字。
   用户说的「页底一直有红色的数据库链接提示」看到的是常态 `#9A4A10` 深褐橙——alarm 红底
