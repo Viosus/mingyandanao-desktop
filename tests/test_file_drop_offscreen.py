@@ -27,7 +27,8 @@ from ui.widgets.file_drop import FileDropCard, describe_file  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
-_XLS = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64
+# 2026-10-04 起卡片按内容判档（formats.sniff）：真 xls 的目录里有 Workbook 流名，假件也得带上
+_XLS = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64 + "Workbook".encode("utf-16-le")
 _PDF_SCAN = b"%PDF-1.4\n" + b"\x00" * 64
 _PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 

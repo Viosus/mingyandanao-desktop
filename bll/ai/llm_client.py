@@ -10,14 +10,24 @@ llm mock=true 时返回固定演示样例（不打网）：pytest 全程用 mock
 报错人话层（异常类名/上游响应体只进日志）、双路由（文本 DeepSeek / 视觉 qwen-vl）、
 图片 data URI 压缩、落库快照去 base64、JSON 花括号平衡扫描。
 本文件新增：SSE 流式增量回调、OpenAI tools 工具调用（含流式下的 tool_calls 增量拼装）。
+
+2026-10-04（卡顿与瘦身 W15，实测 F6-1 / F7-7）：**停止要在一秒上下停得下来**。原先 `should_stop`
+只在流式时「每收一行」查一次——模型看图首字要 35 秒、`request.timeout_s` 是 120 秒，这段时间里
+按「停止」或关窗都要干等，关窗时等不完就是 0xC0000409 闪退。现在调用时另起一个守望线程
+（照 `bll/brain/client._StopWatch` 的做法），每 0.2 秒问一次「停不停」，要停就关掉这次请求的
+httpx 客户端：卡在等首字 / 等下一段 / 非流式整次等回话上的那一下当场断开，按「用户中断」交回
+（`finish_reason="stopped"`，已收到的内容原样带回，半截的 tool_calls 不交）。
+`timeout_s` 照旧是「两段回传之间最长多久没有回音」，截断判据（`truncated`）不动。
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -158,6 +168,130 @@ def _mock_result(messages: list[dict], stream_cb) -> ChatResult:
     return ChatResult(content=text, finish_reason="stop")
 
 
+# ---------- 停止守望（2026-10-04 W15） ----------
+
+#: 守望线程多久问一次「停不停」。0.2 秒 = 按停止之后最多再等这么久（同 bll/brain/client）
+_STOP_POLL_S = 0.2
+
+
+def _asked_to_stop(should_stop) -> bool:
+    """问一次「停不停」。问不出（回调自己抛了）按不停算，照常往下走。"""
+    try:
+        return bool(should_stop())
+    except Exception as exc:  # noqa: BLE001 - 回调坏了不能把这次调用拖死
+        print(f"[llm] 问「停不停」出错：{type(exc).__name__}", file=sys.stderr, flush=True)
+        return False
+
+
+def _stop_requested(watch, should_stop) -> bool:
+    """这次调用是不是被叫停的：守望线程已动过手，或此刻问下来就是要停。"""
+    if watch is not None and watch.fired:
+        return True
+    return should_stop is not None and _asked_to_stop(should_stop)
+
+
+class _StopWatch:
+    """模型调用在等的时候另起的守望线程：每 `_STOP_POLL_S` 秒问一次「停不停」，要停就调一次 `on_stop`
+    （关掉这次请求的 httpx 客户端，卡在等首字 / 等回话上的那个 socket 当场报错，调用就此停下）。
+
+    照搬 `bll/brain/client._StopWatch`：`stop()` 之后**绝不会再调 `on_stop`**（锁住判断与调用）；
+    守望线程是 daemon，最多晚 `_STOP_POLL_S` 秒自己退出。
+    """
+
+    def __init__(self, stopped, on_stop) -> None:
+        self._stopped = stopped
+        self._on_stop = on_stop
+        self._done = threading.Event()
+        self._lock = threading.Lock()
+        self.fired = False
+        self._thread = threading.Thread(target=self._run, name="llm-stopwatch", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._done.wait(_STOP_POLL_S):
+            try:
+                want = bool(self._stopped())
+            except Exception as exc:  # noqa: BLE001 - 问不出就不守了，照流式那一层逐行的判断走
+                print(f"[llm] 守望线程问「停不停」出错：{type(exc).__name__}", file=sys.stderr, flush=True)
+                return
+            if not want:
+                continue
+            with self._lock:
+                if self._done.is_set():
+                    return
+                self.fired = True
+                try:
+                    self._on_stop()
+                except Exception as exc:  # noqa: BLE001 - 关不掉就等超时，不能让守望线程抛
+                    print(f"[llm] 停止时关连接没成：{type(exc).__name__}", file=sys.stderr, flush=True)
+            return
+
+    def stop(self) -> None:
+        with self._lock:
+            self._done.set()
+
+
+class _Sender:
+    """把「发请求、等到回话头」放到一条 daemon 线程上做，调用线程每 `_STOP_POLL_S` 秒问一次停不停。
+
+    2026-10-04 复核补：`_StopWatch` 关客户端只断得开**已经连上**的那一下（等首字、等下一段）。
+    还在连的时候（DNS、TCP 握手、TLS 握手卡住——慢网、防火墙吞了握手包），httpcore 手里还没有
+    连接对象，`client.close()` 什么都关不到，原先要干等到 `timeout_s`（120 秒）才停，关窗也就等这么久。
+    这里调用线程不陪它等：要停就当场按「用户中断」交回，那条线程连上 / 超时之后自己收尾
+    （拿到的回话没人要就关掉）。
+    """
+
+    def __init__(self, client: httpx.Client, request: httpx.Request, stream: bool) -> None:
+        self._client = client
+        self._request = request
+        self._stream = stream
+        self._lock = threading.Lock()
+        self._done = threading.Event()
+        self._abandoned = False
+        self.resp = None
+        self.exc = None
+        threading.Thread(target=self._run, name="llm-send", daemon=True).start()
+
+    def _run(self) -> None:
+        resp = None
+        exc = None
+        try:
+            resp = self._client.send(self._request, stream=self._stream)
+        except Exception as e:  # noqa: BLE001 - 交给调用线程按原样处理
+            exc = e
+        with self._lock:
+            drop = self._abandoned
+            if not drop:
+                self.resp, self.exc = resp, exc
+            self._done.set()
+        if drop and resp is not None:
+            try:
+                resp.close()
+            except Exception:  # noqa: BLE001 - 没人要的回话，关不掉也无妨
+                pass
+
+    def wait(self, stopped) -> "httpx.Response | None":
+        """等回话头。要停了返回 None（这一次就算停下了）；出错原样抛给调用线程。"""
+        while not self._done.wait(_STOP_POLL_S):
+            if stopped():
+                with self._lock:
+                    if not self._done.is_set():
+                        self._abandoned = True
+                        return None
+                break
+        if self.exc is not None:
+            raise self.exc
+        return self.resp
+
+
+def _send(client: httpx.Client, request: httpx.Request, *, stream: bool,
+          watch, should_stop) -> "httpx.Response | None":
+    """发请求。不带 should_stop 时就在本线程发（老行为）；带了就交给 `_Sender`，要停返回 None。"""
+    if should_stop is None:
+        return client.send(request, stream=stream)
+    return _Sender(client, request, stream).wait(lambda: _stop_requested(watch, should_stop))
+
+
 # ---------- 主调用 ----------
 
 def chat(
@@ -177,8 +311,10 @@ def chat(
     模型请求工具时 ChatResult.tool_calls 非空（流式下增量已拼装完整）。
     mock 模式不打网返回演示样例。
 
-    should_stop：可选的中断查询函数（UI 停止按钮）。流式时每收一个分片检查一次，
-    返回 True 就断开连接并把已收到的内容原样返回——不抛异常，调用方按正常结果处理。
+    should_stop：可选的中断查询函数（UI 停止按钮 / 关窗）。流式时每收一个分片检查一次，
+    另有守望线程每 0.2 秒查一次（等首字、非流式整次等回话时也断得开，2026-10-04 W15）；
+    返回 True 就断开连接并把已收到的内容原样返回（`finish_reason="stopped"`）——不抛异常，
+    调用方按正常结果处理。
 
     model：**只覆盖模型名**，base_url / api_key / 超时仍取配置里对应那段
     （2026-09-11 对话分流用，见 bll/ai/router.py）。空串 = 用配置里的模型。
@@ -208,10 +344,20 @@ def chat(
         # 三行明细逐格相同。抽取这类「照抄原文」的活不需要它想。
         payload["enable_thinking"] = bool(thinking)
 
+    if should_stop is not None and _asked_to_stop(should_stop):
+        # 还没发就已经要停了：一个字节都不发（与流式「收第一行就停」结果相同，只是不白打一次网）
+        print(f"[llm] model={model} vision={use_vision} 发出之前已要求停止，没发请求",
+              file=sys.stderr, flush=True)
+        return ChatResult(finish_reason="stopped")
+
     t0 = time.monotonic()
     try:
         if stream_cb is None:
-            return _post_once(base_url, api_key, payload, timeout_s, use_vision, t0)
+            if should_stop is None:
+                # 不带 should_stop 时按老的六个参数调（`tests/test_ai_routing.py` 换掉它时就是这个形状）
+                return _post_once(base_url, api_key, payload, timeout_s, use_vision, t0)
+            return _post_once(base_url, api_key, payload, timeout_s, use_vision, t0,
+                              should_stop=should_stop)
         return _post_stream(base_url, api_key, payload, timeout_s, use_vision, t0,
                             stream_cb, should_stop)
     except httpx.HTTPError as e:
@@ -223,13 +369,36 @@ def chat(
 
 
 def _post_once(base_url: str, api_key: str, payload: dict, timeout_s: float,
-               use_vision: bool, t0: float) -> ChatResult:
-    resp = httpx.post(
-        base_url + "/chat/completions",
-        headers={"Authorization": f"Bearer {api_key}"},
-        json=payload,
-        timeout=timeout_s,
-    )
+               use_vision: bool, t0: float, should_stop=None) -> ChatResult:
+    client = httpx.Client(timeout=timeout_s)
+    watch = _StopWatch(should_stop, client.close) if should_stop is not None else None
+    try:
+        request = client.build_request(
+            "POST",
+            base_url + "/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json=payload,
+        )
+        resp = _send(client, request, stream=False, watch=watch, should_stop=should_stop)
+        if resp is None:
+            print(f"[llm] model={payload['model']} vision={use_vision}"
+                  f" 耗时={time.monotonic() - t0:.1f}s 完成=用户中断（还在连 / 等回话时停下）",
+                  file=sys.stderr, flush=True)
+            return ChatResult(finish_reason="stopped")
+    except Exception:
+        if _stop_requested(watch, should_stop):
+            print(f"[llm] model={payload['model']} vision={use_vision}"
+                  f" 耗时={time.monotonic() - t0:.1f}s 完成=用户中断（等回话时断开）",
+                  file=sys.stderr, flush=True)
+            return ChatResult(finish_reason="stopped")
+        raise
+    finally:
+        if watch is not None:
+            watch.stop()
+        client.close()
+    if _stop_requested(watch, should_stop):
+        # 回话刚好在按停止的那一刻到了：照「已停下来」交回，不把这一次的结果当成正常完成
+        return ChatResult(finish_reason="stopped")
     print(f"[llm] model={payload['model']} vision={use_vision}"
           f" 耗时={time.monotonic() - t0:.1f}s 状态={resp.status_code}",
           file=sys.stderr, flush=True)
@@ -260,27 +429,60 @@ def _post_stream(base_url: str, api_key: str, payload: dict, timeout_s: float,
     """SSE 流式：data: 行逐条解析；文本增量回调；tool_calls 按 index 增量拼装。
 
     should_stop 返回 True 时跳出循环（with 块退出即断连），已收内容照常返回。
+    卡在等首字 / 等下一段上时由守望线程关掉客户端断开（2026-10-04 W15），同样按「用户中断」交回。
     """
     payload = dict(payload)
     payload["stream"] = True
     content_parts: list[str] = []
+    client = httpx.Client(timeout=timeout_s)
+    watch = _StopWatch(should_stop, client.close) if should_stop is not None else None
+    try:
+        return _read_stream(client, base_url, api_key, payload, use_vision, t0,
+                            stream_cb, should_stop, content_parts, watch=watch)
+    except LlmError:
+        raise
+    except Exception:
+        if _stop_requested(watch, should_stop):
+            print(f"[llm] model={payload['model']} vision={use_vision} 流式"
+                  f" 耗时={time.monotonic() - t0:.1f}s 完成=用户中断（等回传时断开）",
+                  file=sys.stderr, flush=True)
+            # 中断时不返回半截的 tool_calls：参数可能没拼完，执行了会出错
+            return ChatResult(content="".join(content_parts), finish_reason="stopped")
+        raise
+    finally:
+        if watch is not None:
+            watch.stop()
+        client.close()
+
+
+def _read_stream(client: httpx.Client, base_url: str, api_key: str, payload: dict,
+                 use_vision: bool, t0: float, stream_cb, should_stop,
+                 content_parts: list[str], watch=None) -> ChatResult:
+    """`_post_stream` 的读流那一段。`content_parts` 由调用方给：被守望线程断开时已收的内容还在它手上。"""
     finish_reason = ""
     # index → {"id":…, "name":…, "arguments": 累积串}
     pending: dict[int, dict] = {}
     stopped = False
-    with httpx.stream(
+    request = client.build_request(
         "POST",
         base_url + "/chat/completions",
         headers={"Authorization": f"Bearer {api_key}"},
         json=payload,
-        timeout=timeout_s,
-    ) as resp:
+    )
+    resp = _send(client, request, stream=True, watch=watch, should_stop=should_stop)
+    if resp is None:
+        # 还在连 / 等回话头时就停下了（2026-10-04 复核补：TLS 握手卡住也停得下）
+        print(f"[llm] model={payload['model']} vision={use_vision} 流式"
+              f" 耗时={time.monotonic() - t0:.1f}s 完成=用户中断（还在连时停下）",
+              file=sys.stderr, flush=True)
+        return ChatResult(finish_reason="stopped")
+    with contextlib.closing(resp):
         if resp.status_code != 200:
             body = resp.read().decode("utf-8", errors="replace")
             print(f"[llm] 流式上游非 200: {body[:500]}", file=sys.stderr, flush=True)
             raise LlmError(_http_error_text(resp.status_code))
         for line in resp.iter_lines():
-            if should_stop is not None and should_stop():
+            if should_stop is not None and _asked_to_stop(should_stop):
                 stopped = True
                 break      # 退出 with 即断连；已收内容原样返回
             if not line or not line.startswith("data:"):

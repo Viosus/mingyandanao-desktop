@@ -99,6 +99,19 @@ _COL_MIN_W = 160
 #: （「先不挂单」），两者混在一起就会把「他不想导了」做成「导，但不挂单」。
 _CANCELLED = object()
 
+#: 「哪个会话」没传：按当下这个会话算（老调用方式，用例直接调 `_after_file_import` 时就是这样）
+_NOW_SESSION = object()
+
+
+def _quitting() -> bool:
+    """壳层已经在退出（`brain_tasks.begin_quit`，关窗那一刻打开）。"""
+    try:
+        from activity import brain_tasks
+
+        return bool(brain_tasks.quitting())
+    except Exception:  # noqa: BLE001 - 问不出就按没在退出算
+        return False
+
 #: 写操作确认卡上 `description` 里**是数据的那几行**的开头：`chat_service._file_arg_note`
 #: 补的「动的是：<哪几份文件>」（铁律 2：参数原值回显要让人看得懂自己在确认什么）。
 _CARD_FACT_PREFIXES = ("动的是：",)
@@ -162,6 +175,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._compact = False
         #: 拖进来还没处理完的文件卡片 {路径: 卡片}
         self._drop_cards: dict = {}
+        #: 解析入库之后的自动核对（2026-10-04 W06 复核）：**一次只跑一份**，后来的排队。
+        #: 原先界面卡住时它们天然一个接一个；挪到后台之后连着两次「解析入库」就是两份 after_import
+        #: 同时跑（每份可能是一次 ODA 转换 + ezdxf 全量解析，20 MB 的 DWG 实测 +968 MB），8GB 的机器扛不住。
+        #: 队列里同一单只留一份（核对是按单跑的，跑一次就把这一单名下的都对了）。
+        self._relay_busy = False
+        self._relay_queue: list = []
         #: 每个会话里用户放进对话、已经拿到 file_id 的文件 {session_id: [{file_id, name}, …]}，
         #: 先放的在前。每一轮发给对话服务，工具不传编号时默认只用这几份（2026-09-23 用户
         #: 「时常读错文件，引用错误的历史文件……前后脚放进对话框……默认只读这几个」）。
@@ -1199,12 +1218,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         只记**拿到编号的**（登记成了、或解析入库成了）；取消的、导入失败的没有编号，
         模型也读不了它。同一份放两次只记一次，但挪到最后——「刚放进来的」按最近那次算。
         """
-        if self._session_id is None or not getattr(result, "ok", False):
+        self._remember_file_in(self._session_id, result, path)
+
+    def _remember_file_in(self, session, result, path: str) -> None:
+        """同 `_remember_file`，记在**放文件时**那个会话名下（传的这几秒里人可能换了会话，2026-10-04 复核）。"""
+        if session is None or not getattr(result, "ok", False):
             return
         fid = getattr(result, "file_id", None)
         if not fid:
             return
-        rows = self._session_files.setdefault(self._session_id, [])
+        rows = self._session_files.setdefault(session, [])
         rows[:] = [r for r in rows if r.get("file_id") != int(fid)]
         rows.append({"file_id": int(fid), "name": Path(path).name})
 
@@ -1234,7 +1257,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         （卡片写结果 / 记编号 / 通知阶段条 / 接力流水线）。卡片上的三颗键在按下那一刻就已经灰了
         （`FileDropCard._decide`），传的这几秒钟里再点不出第二次导入。
         """
-        card = self._drop_cards.pop(path, None)
+        # 先 get 不 pop：问「挂到哪一单」那扇窗要用卡片上已经判好的那一行判读（不再判第二遍）
+        card = self._drop_cards.get(path)
+        # 按键这一刻在哪个会话：导入 / 核对跑完时人可能已经换了会话，结果要认这一个（2026-10-04 复核）
+        session = self._session_id
+        if action != "parse":
+            self._drop_cards.pop(path, None)
         if action == "cancel":
             said = "已取消，这份文件没有动。"
             if card is not None:
@@ -1250,6 +1278,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             try:
                 conn = db.connect()
             except OSError as exc:
+                self._drop_cards.pop(path, None)
                 said = f"打不开数据库：{exc}"
                 if card is not None:
                     card.set_result(said)
@@ -1258,6 +1287,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 order_id, where_said = self._ask_parse_target(conn, path)
             finally:
                 conn.close()
+                self._drop_cards.pop(path, None)
             if order_id is _CANCELLED:
                 said = "已取消，这份文件没有动。"
                 if card is not None:
@@ -1281,15 +1311,25 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             outcome.append(said)
             # 没跑成时 `result` 是 `[]`（`run_task` 的口径）——只把原因写上卡片
             self._after_file_import(card, path, action,
-                                    result if not isinstance(result, list) else None, said)
+                                    result if not isinstance(result, list) else None, said,
+                                    session=session)
 
         upload_tasks.run_task(self, job, label="正在导入这份文件", on_done=on_done)
         if outcome:                      # 当场跑完了（SYNC）
             return outcome[0]
         return f"已开始导入「{name}」。"
 
-    def _after_file_import(self, card, path: str, action: str, result, said: str) -> None:
-        """导入这份文件跑完的收尾（界面线程）。`result` 为 None = 没跑成（`said` 是中文原因）。"""
+    def _after_file_import(self, card, path: str, action: str, result, said: str,
+                           session=_NOW_SESSION) -> None:
+        """导入这份文件跑完的收尾（界面线程）。`result` 为 None = 没跑成（`said` 是中文原因）。
+
+        `session` 是按键那一刻的会话（没传 = 当下这个）：文件编号记在它名下，接力核对的结果也只摆进它
+        ——人在传的这几秒里换了会话，不许把 A 会话的文件和核对结果摆进 B（2026-10-04 复核）。
+        """
+        if session is _NOW_SESSION or session is None:
+            # 按键时还没有会话（新会话第一句之前）：照老规矩认当下这个
+            session = self._session_id
+        moved = session != self._session_id
         if card is not None:
             # 导入挪到线程上之后（2026-09-27 #13b）人可能在传的这几秒里切了会话——`_clear_messages`
             # 已把那张卡片 deleteLater 了，再碰它就是 RuntimeError；卡片没了不影响入库已经成了这件事，
@@ -1301,14 +1341,19 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if result is None:
             self._scroll_to_bottom()
             return
-        self._remember_file(result, path)
+        if moved:
+            self._remember_file_in(session, result, path)
+        else:
+            self._remember_file(result, path)
         # 入库可能改变阶段完成度（接单那步就是看有没有单据）
         self.notify_stage_changed()
 
         # 半自动流水线（v0.4 第 4 条）：解析入库成功后自动接力核对→报价试算。
         # 只在真解析入库时接力——「只登记档案」没有新数据，接力是白跑。
+        # 核对的是**这份文件真正落到的那一单**（`result.order_id`），不是库里最新的那一单。
         if action == "parse" and getattr(result, "parsed", False):
-            self._run_pipeline()
+            self._run_pipeline(getattr(result, "order_id", None), Path(path).name,
+                               session=session)
         self._scroll_to_bottom()
 
     def _ask_parse_target(self, conn, path: str):
@@ -1330,7 +1375,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
             print(f"[chat] 列订单失败: {exc!r}", file=sys.stderr, flush=True)
             orders = []
-        _fmt, _kind, detail = describe_file(path)
+        # 卡片建的时候已经判过一遍（2026-10-04 W06：别在界面线程上再判第二遍）；卡片不在了才现判
+        detail = getattr(self._drop_cards.get(path), "detail", "") or describe_file(path)[2]
         dialog = ParseTargetDialog(Path(path).name, detail, orders=orders,
                                    current=self.order_context(), parent=self)
         if not dialog.exec():
@@ -1372,19 +1418,91 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             bits.append(f"还没上云：{result.cloud_note}")
         return " ".join(b for b in bits if b)
 
-    def _run_pipeline(self) -> None:
-        """导入后的自动接力。每步一条 NoticeLine，如实报；建议动作给按钮。"""
-        from bll.store import db
-        from bll.workflow.pipeline import after_import
+    def _run_pipeline(self, order_id=None, name: str = "", session=_NOW_SESSION) -> None:
+        """导入后的自动接力：核对 → 报价试算。每步一条 NoticeLine，如实报；建议动作给按钮。
+
+        2026-10-04（卡顿与瘦身 W06，实测 F7-2）：原先在界面线程上连库、`after_import(conn)` 不带单号
+        ——一份 20 MB 的 DWG 落在最新那一单里时界面整整卡 27.5 秒（ODA 转换 + ezdxf 全量解析，
+        内存 +968 MB），核对的还是**库里最新的那一单**，不是刚导进去的那一单。现在：
+        - 跑在 `upload_tasks.run_task` 的后台线程上（用它自己的连接），结果回到界面线程再摆；
+        - 只核对 `order_id`（这份文件真正落到的那一单）；没挂单就不核对，如实说一句，
+          **绝不退回「最新那一单」**；
+        - 连不上库 / 出错的原因经 `run_task` 的失败那条路写上来（原先 `except OSError: return`
+          一个字不说）。
+
+        2026-10-04 复核补两条：
+        - **一次只跑一份**（`_relay_queue`）：挪到后台之后连着两次「解析入库」会让两份 after_import
+          同时跑，大图纸各吃近 1 GB；同一单在队列里只留一份。退出时（任务被请停）队列清空、不再起新的；
+        - 结果认**按键那一刻的会话**（`session`），不认导入跑完时的会话。
+        """
+        if session is _NOW_SESSION:
+            session = self._session_id
+        if not order_id:
+            if session == self._session_id:
+                self._add(NoticeLine("这份文件没挂到任何一单，没有自动核对。"))
+                self._scroll_to_bottom()
+            return
+        oid = int(order_id)
+        # 同一单只留一份：核对按单跑，后来那份跑的时候前面导进去的也都在库里了
+        self._relay_queue = [entry for entry in self._relay_queue if entry[0] != oid]
+        self._relay_queue.append((oid, name, session))
+        self._next_relay()
+
+    def _next_relay(self) -> None:
+        """队列里还有、眼下没在跑：起下一份自动核对（界面线程）。"""
+        if self._relay_busy or not self._relay_queue:
+            return
+        from activity import upload_tasks
+
+        oid, name, session = self._relay_queue.pop(0)
+        self._relay_busy = True
+
+        def job(conn, report):
+            from PySide6.QtCore import QThread
+
+            from bll.workflow.pipeline import after_import
+
+            report(0, -1, name)            # 不知道总量：底栏的圈转着写「自动核对 <文件名>」，跑完由 finished 收掉
+            outcome = after_import(conn, oid)
+            # 跑的这一阵有没有被请停（退出时 `upload_tasks.wait_all` 会请停全部）。要在线程还活着的时候问：
+            # 线程一结束 `isInterruptionRequested` 就恒为 False
+            return outcome, "", bool(QThread.currentThread().isInterruptionRequested())
+
+        def on_done(outcome, said, interrupted):
+            try:
+                self._show_relay(outcome, said, session)
+            finally:
+                self._relay_busy = False
+                if interrupted or _quitting():
+                    # 正在退出：排着的不再起——退出那一步等的是它当时手上那几条线程，这时再起一条就没人等它了
+                    self._relay_queue.clear()
+                else:
+                    self._next_relay()
 
         try:
-            conn = db.connect()
-        except OSError:
+            upload_tasks.run_task(self, job, label="自动核对", on_done=on_done, transfer=False)
+        except Exception:
+            # 起都没起来：别让「正在跑」一直挂着，后面的自动核对从此一份都不跑
+            self._relay_busy = False
+            raise
+
+    def _show_relay(self, outcome, said: str, session) -> None:
+        """一次自动核对跑完：摆进按键时那个会话；人已换了会话就只进日志（核对记录已落库，核对页看得到）。"""
+        if self._session_id != session:
+            import sys
+
+            print(f"[chat] 自动核对跑完时已换了会话，结果没摆出来：{said or '核对完成'}",
+                  file=sys.stderr, flush=True)
+            self.notify_stage_changed()
             return
-        try:
-            outcome = after_import(conn)
-        finally:
-            conn.close()
+        if isinstance(outcome, list):  # 没跑成（`run_task` 的口径）：原因照说
+            self._add(NoticeLine(said, "error"))
+            self._scroll_to_bottom()
+            return
+        self._show_pipeline(outcome)
+
+    def _show_pipeline(self, outcome) -> None:
+        """把一次接力的结果摆进对话（界面线程）。"""
         for step in outcome.steps:
             self._add(NoticeLine(step))
         self.notify_stage_changed()

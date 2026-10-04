@@ -19,6 +19,7 @@ QFileDialog 当场选，尾巴（登记 + 上云）一个不少。
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Signal
@@ -38,6 +39,9 @@ _FMT_ZH = {
     "xls": "老版 Excel", "xlsx": "Excel", "docx": "Word", "dxf": "DXF 图纸",
     "pdf_text": "PDF（有文字层）", "pdf_scan": "PDF（扫描件）",
     "dwg": "DWG 图纸", "image": "图片", "unknown": "认不出的格式",
+    # 2026-10-04 换成按内容判档（sniff）之后多出来的几档
+    "pdf_vector": "PDF（矢量图纸）", "pdf_scan_marked": "PDF（扫描件，上面描过线）",
+    "csv": "CSV 表格", "doc": "老版 Word", "text": "文本", "xls_html": "网页表格改名的假 Excel",
 }
 _KIND_ZH = {
     "contract": "合同", "material_list": "料单", "task_sheet": "任务单", "base_sheet": "底单",
@@ -50,14 +54,15 @@ def describe_file(path: str | Path) -> tuple[str, str, str]:
 
     2026-09-28 铁律 12：原先后面还接一句「扫描件与图片不能自动解析入库；点「让 AI 读」……」
     ——那是「解析入库」为什么灰着的说明 + 下一步，两样都不许再写。灰着就是灰着。
+
+    2026-10-04（卡顿与瘦身 W06）：判档换成 `sniff_fmt`（pdfium），不再走 `registry.detect_format`
+    ——后者拿 pdfplumber 抽第 1 页文字，而这张卡片是在界面线程上建的：2.37 MB 的矢量图纸 PDF
+    实测卡 4.1 秒，还判成了「扫描件」。
     """
     from bll.sources.scanner import classify_doc_kind
-    from bll.parsers.registry import detect_format
 
     p = Path(path)
-    fmt = detect_format(p)
-    if p.suffix.lower() == ".dxf":
-        fmt = "dxf"
+    fmt = sniff_fmt(p)
     kind = classify_doc_kind(p.name)
 
     fmt_zh = _FMT_ZH.get(fmt, fmt)
@@ -88,6 +93,9 @@ class FileDropCard(QFrame):
         self._path = path
 
         fmt, _kind, detail = describe_file(path)
+        #: 判出来的格式与那一行判读：对话页问「挂到哪一单」时直接拿这两样，不再判第二遍
+        self.fmt = fmt
+        self.detail = detail
         self._can_parse = _can_parse(fmt)
 
         col = QVBoxLayout(self)
@@ -237,5 +245,49 @@ def _can_parse(fmt: str) -> bool:
     from bll.sources.scanner import can_auto_parse
 
     return can_auto_parse(fmt)
+
+
+def sniff_fmt(path: str | Path) -> str:
+    """按内容判档（`bll.formats.sniff`，pdfium，毫秒级），换成导入那一侧认的老格式名
+    （`config/sources.yaml` 的 `auto_parse` 与上面的 `_FMT_ZH` 都按这套词写着）。
+
+    换名的口径与核对框 `bll/check/from_files.read_into` 一致：sheet 再看一眼魔数分 xls / xlsx
+    （`sniff.sheet_format`，判据只此一处）；CAD 图纸按 DWG 魔数分 dwg / dxf；其余几档
+    （pdf_text / pdf_scan / pdf_vector / pdf_scan_marked / docx / doc / csv / text / image /
+    xls_html / unknown）原名照用。`pdf_vector`、`pdf_scan_marked` 在 `auto_parse` 里没有，
+    「解析入库」于是灰着——矢量图纸交给任务单解析器只会存出一张空壳任务单。
+    """
+    from bll.formats.sniff import _DWG_MAGIC_PREFIX, sheet_format, sniff  # noqa: PLC2701 - 同仓共用判据
+
+    got = sniff(path)
+    kind = got.kind
+    if kind == "sheet":
+        return sheet_format(path, got) or "xlsx"
+    if kind == "drawing":
+        try:
+            with Path(str(path)).open("rb") as fh:
+                head = fh.read(4096)
+        except OSError:
+            return "unknown"
+        if head.startswith(_DWG_MAGIC_PREFIX):
+            return "dwg"
+        # sniff 认 DXF 只看几个词（SECTION + HEADER / ENTITIES…），一份讲 CAD 的 md / txt 会被它认成图纸
+        # （2026-10-04 复核实见：docs/CAD通道装机指引.md 显示成「DXF 图纸」）。卡片上要真见到 DXF 的组码结构
+        # ——单独一行「0」紧跟一行「SECTION」，或二进制 DXF 的抬头——才叫 DXF，不然按纯文本算
+        return "dxf" if _has_dxf_structure(head) else "text"
+    return kind or "unknown"
+
+
+#: 二进制 DXF 的抬头（AutoCAD 自己写的那一行）
+_BINARY_DXF_HEAD = b"AutoCAD Binary DXF"
+#: 文本 DXF 的开头结构：组码 0 独占一行、下一行是 SECTION（前后可带空白与回车）
+_DXF_SECTION_RE = re.compile(rb"(?m)^[ \t]*0[ \t]*\r?\n[ \t]*SECTION[ \t]*\r?$")
+
+
+def _has_dxf_structure(head: bytes) -> bool:
+    """开头这一段有没有 DXF 的组码结构（不认词，认「组码一行、值一行」的样子）。"""
+    if head.startswith(_BINARY_DXF_HEAD):
+        return True
+    return _DXF_SECTION_RE.search(head) is not None
 
 

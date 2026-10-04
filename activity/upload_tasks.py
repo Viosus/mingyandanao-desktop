@@ -90,10 +90,13 @@ class UploadTask(QThread):
     #: 没跑成：打不开数据库 / job 抛了。参数是中文原因，堆栈只进日志
     failed = Signal(str)
 
-    def __init__(self, job: Callable[..., Any], *, label: str = "", parent=None) -> None:
+    def __init__(self, job: Callable[..., Any], *, label: str = "", transfer: bool = True,
+                 parent=None) -> None:
         super().__init__(parent)
         self._job = job
         self.label = str(label or "")
+        #: 这一趟是不是在搬字节（上传 / 取回）：退出确认那句话按它说「还没传完」还是「还没做完」
+        self.transfer = bool(transfer)
         self.finished.connect(self._forget)
 
     # ------------------------------------------------------------------ 线程里
@@ -180,10 +183,15 @@ def live_tasks() -> list:
 
 def busy_reason() -> str:
     """有上传在跑时返回它的 label（退出确认框用）；没有返回空串。"""
+    task = _busy_task()
+    return (task.label or _DEFAULT_LABEL) if task is not None else ""
+
+
+def _busy_task():
     for task in list(_LIVE):
         if task.isRunning():
-            return task.label or _DEFAULT_LABEL
-    return ""
+            return task
+    return None
 
 
 def busy_quit_note() -> str:
@@ -192,9 +200,13 @@ def busy_quit_note() -> str:
     **不许写一个没人兜着的上限**（0.9.0 放行审：原先写「最多约 60 秒」，而 60 秒超时只管单次读写
     停顿，一整批大文件在慢线路上要好几分钟；窗口先收起、进程在后台等，人以为卡死就会去杀进程或再开一份）。
     """
-    label = busy_reason()
+    label = busy_reason()            # 说的是哪一趟：只认这一处（几份用例换的就是它）
     if not label:
         return ""
+    task = _busy_task()
+    if task is not None and not getattr(task, "transfer", True):
+        # 不搬字节的活（明言AI 解析入库之后的自动核对，2026-10-04）：说「还没传完」是假话
+        return f"{label}还没做完；退出会等它做完再关，窗口先收起来，这一次的结果不再显示。"
     # 只说退出会怎样、要等多久（事实）：窗口先收起来那半句要留——人以为卡死就会去杀进程或再开一份
     return (f"{label}还没传完；退出会等它传完：文件大、份数多时要好几分钟，"
             "窗口先收起来、程序在后台传完再关，这一次的结果不再显示。")
@@ -273,7 +285,7 @@ def run_import(page, paths, *, ctx: Optional[dict], label: str = "正在上传",
 
 
 def run_task(page, job: Callable[..., Any], *, label: str,
-             on_done: Callable[[Any, str, bool], Any]) -> UploadTask:
+             on_done: Callable[[Any, str, bool], Any], transfer: bool = True) -> UploadTask:
     """把任意一段 `job(conn, report)` 装进 `UploadTask` 跑（对话 / 整理 / 核对页取件那几处用，2026-09-27）。
 
     与 `run_import` 同一套接线：进度接页面上壳层注入的 `progress_sink`、跑完清掉（`progress_done`）、
@@ -281,9 +293,11 @@ def run_task(page, job: Callable[..., Any], *, label: str,
     对话页导的是**一份**文件（`importer.import_file`）、格式页取回的是一条 files 行
     （`blobs.materialize`）或登记几份产物（`stores.register_export`）——都不是 `import_paths`，
     所以要这一个通用入口；`run_import` 只是它的一种 job。
-    `job` 的 `report(已传字节, 总字节, 正在传的文件名)` 在工作线程上被调（文件头规矩 2）。
+    `job` 的 `report(已传字节, 总字节, 正在传的文件名)` 在工作线程上被调（文件头规矩 2）；
+    报 `总字节 < 0` = 不知道总量（底栏的环像转圈一样转，不写百分比）。
+    `transfer=False`：这一趟不搬字节（自动核对之类），退出确认里说「还没做完」而不是「还没传完」。
     """
-    task = UploadTask(job, label=label)
+    task = UploadTask(job, label=label, transfer=transfer)
     sink = getattr(page, "progress_sink", None)
     if callable(sink):
         task.progress.connect(sink)

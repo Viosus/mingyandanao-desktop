@@ -135,8 +135,18 @@ class FooterBar(QFrame):
     # ---- 右边：上传进度 ----
 
     def set_progress(self, done: int, total: int, label: str = "", verb: str = "") -> None:
-        """上传走到 `done / total`（字节）。`total <= 0` 等于没东西可显示，环与字都藏起来。
+        """上传走到 `done / total`（字节）。`total == 0` 等于没东西可显示，环与字都藏起来；
+        `total < 0` = 不知道总量（2026-10-04：明言AI 解析入库之后的自动核对没有字节数可报），
+        环像转圈一样转、字里不写百分比。
         `verb` 是这一趟在干什么（`UploadTask.progress` 第四格）：取回云端文件时不许写「正在上传」。"""
+        if total < 0:
+            self._ring.set_indeterminate(label)
+            name = _shorten(str(label or ""))
+            verb = str(verb or "正在处理")
+            self._ring_text.setText(f"{verb} {name}" if name else verb)
+            data_tip(self._ring_text, self._ring.tooltip_text())
+            self._ring_text.show()
+            return
         self._ring.set_progress(done, total, label, verb)
         if self._ring.isHidden():
             self._ring_text.setText("")
