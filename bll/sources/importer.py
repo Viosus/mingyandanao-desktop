@@ -38,7 +38,7 @@ from bll import readout
 from bll.config import load_app_config
 from bll.parsers.registry import detect_format
 from bll.sources.scanner import can_auto_parse, classify_doc_kind
-from bll.store import dbapi, stores
+from bll.store import stores
 
 
 @dataclass
@@ -227,7 +227,6 @@ def import_file(
     *,
     parse: bool = True,
     order_id: int | None = None,
-    source_id: int | None = None,
     customer: str = "",
     progress=None,
 ) -> ImportResult:
@@ -240,10 +239,18 @@ def import_file(
     if not src.is_file():
         return ImportResult(False, None, f"找不到文件：{src}")
     customer = (customer or "").strip()
+    # 资料源链接 2026-09-15 撤掉之后，`import_file` 的 `source_id` 形参一处都没人传过，
+    # 2026-10-04 随 D6 删了。下面那几个内部函数仍收这个位置参数（测试按位置调它们），
+    # 一律交 None——与删之前每一次真实导入写进 `files.source_id` 的值相同。
+    source_id = None
 
+    # 按内容判（`registry.detect_format` 2026-10-04 起是 sniff 上面的换名适配：PDF 交给 pdfium，
+    # 几毫秒到几十毫秒；DXF 认组码结构，不再靠 `.dxf` 后缀补丁）
     fmt = detect_format(src)
-    if src.suffix.lower() == ".dxf":
-        fmt = "dxf"
+    if fmt in ("text", "csv"):
+        # 老判据对纯文本与 CSV 一律判 unknown，库里 files.kind 与导入回执一直按 unknown 写着；
+        # 判据换了，导入这一侧的口径不变（核对框与对话卡片那边才用得上这两个名字）
+        fmt = "unknown"
     doc_kind = classify_doc_kind(src.name)
 
     if not parse or not can_auto_parse(fmt):
@@ -272,7 +279,11 @@ def import_file(
             res.message = (f"{src.name}：这份表格里既没读出合同价档、也没读出料单明细，"
                            f"已只登记档案。")
             return res
-        if doc_kind == "task_sheet" or fmt == "pdf_text":
+        if fmt == "pdf_text":
+            # **只有文字版 PDF 交给合同 / 任务单解析器**（2026-10-04 W09）。原先这里还收
+            # 「文件名像任务单」的别的格式；矢量图纸 PDF、扫描件上描过线的 PDF（pdf_vector /
+            # pdf_scan_marked）在 auto_parse 里没有，走不到这里，只登记档案（说辞见 readout.skip_reason）。
+            # 画满表格线、首页却是任务单 / 合同抬头的 PDF，判档时已改判成 pdf_text（registry.legacy_kind）。
             # 合同也会打印成 PDF（`26.8.17金昌达合同带料钢均质夹胶.pdf`）。原先这里
             # 不分青红皂白全丢给生产任务单解析器，结果合同被存成**一张 0 明细行的空壳
             # 任务单**——库里凭空多一张不存在的任务单，合同一个字段都没进去，
@@ -517,7 +528,15 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
                         progress=None) -> ImportResult:
     from bll.parsers.pdf_task_sheet import parse_task_sheets
 
-    sheets = parse_task_sheets(src)
+    parsed = parse_task_sheets(src)
+    # **既没有任务单号、也没有一行明细的页不存**（2026-10-04 W09，复核后收窄）：解析器每页出一张，
+    # 原先抬头认出来就存，于是一份价目表 PDF 一次存出 32 张 0 行的空壳任务单（32 页一个任务单号
+    # 都没有）。**带任务单号的页一张都不丢**，哪怕没有明细：真实多页任务单的「加工要求 / 备注」
+    # 与送货地址常常只印在最后一页，那一页正是 0 行明细（ReportServer.pdf 里 JX260814015.1
+    # 第 207 页、JX260817010.1 第 237 页……），丢了它这一单的备注就整段没了。
+    sheets = [ts for ts in parsed
+              if getattr(ts, "lines", None) or str(getattr(ts, "task_no", "") or "").strip()]
+    dropped = len(parsed) - len(sheets)
     if not sheets:
         res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
                              asked_to_parse=False, customer=customer, progress=progress)
@@ -555,8 +574,10 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
     adopt_note = ""
     if adopted:
         adopt_note = f"按 ERP 合同号归到 {len(adopted)} 个订单（新建 {created} 单）。"
+    empty_note = f"另有 {dropped} 页没有任务单号也没有明细，没有存。" if dropped else ""
     return ImportResult(
-        True, fid, f"{src.name}：已入库生产任务单 {len(sheets)} 张。{adopt_note}{remarks_note}",
+        True, fid,
+        f"{src.name}：已入库生产任务单 {len(sheets)} 张。{empty_note}{adopt_note}{remarks_note}",
         fmt=fmt, doc_kind="task_sheet", order_id=file_order, parsed=True, cloud_note=cloud_note)
 
 
@@ -591,10 +612,14 @@ def _backfill_remarks(conn) -> str:
 
     try:
         return backfill_all(conn)
-    except dbapi.Error as exc:
+    except Exception as exc:  # noqa: BLE001 - 任务单已经入库并提交了；回填出任何错都不许把导入拖黄（W09）
         import sys
 
         print(f"[import] 备注回填失败: {exc!r}", file=sys.stderr, flush=True)
+        try:
+            conn.rollback()          # 回填写了一半的不留着（任务单那部分早已提交）
+        except Exception:  # noqa: BLE001
+            pass
         return "（备注槽位与话术库这一步没跑成。）"
 
 
@@ -721,11 +746,3 @@ def order_no_of(conn, order_id) -> str:
     公开的只是这个名字——**判据仍然只有一处**，`elsewhere_note` 与它读的是同一行。
     """
     return _order_no_of(conn, order_id)
-
-
-def _project_of(conn, order_id) -> str:
-    if not order_id:
-        return ""
-    row = conn.execute("SELECT project_name FROM orders WHERE id = ?",
-                       (order_id,)).fetchone()
-    return (row["project_name"] if row else "") or ""

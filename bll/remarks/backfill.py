@@ -39,7 +39,8 @@ def backfill_remark_slots(conn: sqlite3.Connection, *, overwrite: bool = False) 
     """
     sql = ("SELECT id, task_no, remark_raw, remark_slots_json FROM task_sheets"
            " WHERE remark_raw IS NOT NULL AND remark_raw <> ''")
-    filled = skipped = empty = 0
+    skipped = empty = 0
+    writes: list = []
     for row in conn.execute(sql).fetchall():
         existing = str(row["remark_slots_json"] or "").strip()
         if existing and existing not in ("[]", "{}") and not overwrite:
@@ -54,11 +55,30 @@ def backfill_remark_slots(conn: sqlite3.Connection, *, overwrite: bool = False) 
         if not payload:
             empty += 1
             continue
-        conn.execute("UPDATE task_sheets SET remark_slots_json = ? WHERE id = ?",
-                     (json.dumps(payload, ensure_ascii=False), row["id"]))
-        filled += 1
-    conn.commit()
-    return {"filled": filled, "skipped": skipped, "empty": empty}
+        writes.append((int(row["id"]), json.dumps(payload, ensure_ascii=False)))
+    # 按批写（2026-10-04 W09）：原先一张一条 UPDATE，在共库上一张就是一个来回
+    _set_by_id(conn, "task_sheets", "remark_slots_json", writes)
+    if writes:
+        conn.commit()
+    return {"filled": len(writes), "skipped": skipped, "empty": empty}
+
+
+#: 一条 UPDATE 里最多改几行（每行 3 个参数，SQLite 老版本一条语句最多 999 个参数）
+_UPDATE_CHUNK = 300
+
+
+def _set_by_id(conn, table: str, column: str, pairs: list) -> None:
+    """把 `pairs`（[(id, 值)]）写进 `table.column`，一批一条语句。表名列名只来自本模块的常量。"""
+    for i in range(0, len(pairs), _UPDATE_CHUNK):
+        part = pairs[i:i + _UPDATE_CHUNK]
+        whens = " ".join("WHEN ? THEN ?" for _ in part)
+        marks = ",".join("?" for _ in part)
+        args: list = []
+        for rid, value in part:
+            args += [rid, value]
+        args += [rid for rid, _v in part]
+        conn.execute(f"UPDATE {table} SET {column} = CASE id {whens} END WHERE id IN ({marks})",
+                     args)
 
 
 def seed_templates_from_db(conn: sqlite3.Connection) -> dict:
@@ -86,15 +106,23 @@ def backfill_material_notes(conn: sqlite3.Connection) -> dict:
     `material_lists.notes_json` 是 2026-08-29 才加的列，之前入库的料单里
     那句「待现场复尺、尺寸无误后方可下单!」根本没落下来。备注只存在于源文件，
     库里推不出来，所以必须重读；**文件不在了就如实计数，不猜也不留空当作没事**。
+
+    2026-10-04（卡顿与瘦身 W09）：导入每一份任务单都会跑到这里（它唯一的调用方是导入链路的
+    `backfill_all`），而原先的条件把**今天导入、本来就没有表尾备注**的料单也算进来
+    （`save_material_list` 没备注时写的是空串）——于是每导一份任务单，库里所有没备注、原件又还在
+    这台机器上的料单都被重新解析一遍。现在只认老料单：这一列是 08-29 用 ALTER 补上的，
+    老行留着的是列的缺省值 `'[]'`，而现在的代码从来不写 `'[]'`。补过一遍、确实没有备注的，
+    改写成空串（与新导入的料单同一个写法），下一次就不再碰它；原件找不到的照旧留着、照旧计数。
     """
     from bll.parsers.xls_material import parse_material_list
 
     rows = conn.execute(
         "SELECT ml.id, f.src_path, f.archive_path FROM material_lists ml"
         " LEFT JOIN files f ON f.id = ml.file_id"
-        " WHERE ml.notes_json IS NULL OR ml.notes_json IN ('', '[]', '{}')"
+        " WHERE ml.notes_json = '[]'"
     ).fetchall()
     filled = missing = no_notes = 0
+    writes: list = []
     for row in rows:
         path = ""
         for candidate in (row["src_path"], row["archive_path"]):
@@ -112,11 +140,13 @@ def backfill_material_notes(conn: sqlite3.Connection) -> dict:
         notes = {s.sheet_name: list(s.notes) for s in ml.sheets if s.notes}
         if not notes:
             no_notes += 1
+            writes.append((int(row["id"]), ""))       # 补过了、确实没有：下次不再重读
             continue
-        conn.execute("UPDATE material_lists SET notes_json = ? WHERE id = ?",
-                     (json.dumps(notes, ensure_ascii=False), row["id"]))
+        writes.append((int(row["id"]), json.dumps(notes, ensure_ascii=False)))
         filled += 1
-    conn.commit()
+    _set_by_id(conn, "material_lists", "notes_json", writes)
+    if writes:
+        conn.commit()
     return {"filled": filled, "missing": missing, "no_notes": no_notes}
 
 

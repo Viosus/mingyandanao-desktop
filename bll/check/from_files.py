@@ -51,7 +51,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll import readout
-from bll.formats.sniff import sheet_format, sniff
+from bll.formats.sniff import sniff
+from bll.parsers.registry import legacy_kind
 from bll.sources.scanner import classify_doc_kind
 from schemas.order import Contract, MaterialList, TaskSheet
 
@@ -450,14 +451,16 @@ def read_into(box: Box, path: Path) -> None:
         return
 
     got = sniff(path)
-    kind = got.kind
     # 下面这几个 `fmt` 字串是**给人看的与给读表那一侧用的**，沿用老名字
     # （`readout.skip_reason` 与 BoxFile.fmt 都按这套词写着，别改词）。
+    # sniff 的档 → 老名字只换一处：`registry.legacy_kind`（2026-10-04 W09，这里原先自己抄了一份：
+    # sheet 看容器魔数分 xls / xlsx、CAD 图纸看 DWG 魔数分 dwg / dxf，后缀叫 .xls 的网页才算 xls_html）
+    kind = legacy_kind(got, path)
     if kind == "csv":
         _read_generic_table(box, path, "csv")
-    elif kind == "sheet":
-        # 容器是 OLE2 还是 ZIP 再看一眼魔数：老 xls 与 xlsx 的读法不同
-        _read_sheet(box, path, sheet_format(path, got) or "xlsx")
+    elif kind in ("xls", "xlsx"):
+        # 老 xls 与 xlsx 的读法不同
+        _read_sheet(box, path, kind)
     elif kind == "pdf_text":
         _read_pdf_text(box, path, "pdf_text")
     elif kind == "pdf_vector":
@@ -465,10 +468,10 @@ def read_into(box: Box, path: Path) -> None:
         # 别再丢给任务单解析器——那正是 CLAUDE.md 记的「存成 0 行明细的空壳任务单」。
         # 读法是 pdfium 抽文字层（2026-10-04：原先交给 pdfplumber 逐页抽，59 页 46 秒、+2GB）。
         _read_drawing(box, path, "pdf_vector")
-    elif kind == "drawing":
+    elif kind in ("dwg", "dxf"):
         # DWG 与 DXF 分开交：原先一律当 DXF 交，DWG 一份都读不出来（读 DXF 那一侧当场拒）。
         # DWG 现在照常转成 DXF 再读，转出来的超过自动读取的上限就不解析（见 _read_drawing）。
-        _read_drawing(box, path, "dwg" if _is_dwg(path) else "dxf")
+        _read_drawing(box, path, kind)
     elif kind == "docx":
         _read_docx(box, path, "docx")
     elif kind in ("pdf_scan", "pdf_scan_marked", "image"):
@@ -776,15 +779,6 @@ def _read_drawing(box: Box, path: Path, fmt: str, *, lead: str = "") -> None:
         path=str(path), fmt=fmt, doc_kind="drawing",
         read=bool(getattr(doc, "readable", False)),
         note=lead + str(getattr(doc, "note", "") or "")))
-
-
-def _is_dwg(path: Path) -> bool:
-    """DWG 有魔数（AC10xx），DXF 是纯文本没有。看内容不看后缀。"""
-    try:
-        with open(str(path), "rb") as f:
-            return f.read(6).startswith(b"AC10")
-    except OSError:
-        return False
 
 
 def _read_text(box: Box, path: Path) -> None:

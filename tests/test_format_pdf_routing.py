@@ -118,6 +118,32 @@ def test_scanned_pdf_waits_for_you_to_ask(monkeypatch, tmp_path) -> None:
 
 # ---------------------------------------------------------------- ② 发出去的是第 1 页
 
+def _biggest_embedded_jpeg(pdf_path: Path) -> bytes | None:
+    """原先那条错路的复刻，只当这条用例的反面基准：在**整份文件的字节流**里找最大的 JPEG。
+
+    出处是 `bll/parsers/pdf_scan.extract_jpeg_from_pdf`；那个模块 2026-09-16 起应用里一处都不再
+    import，2026-10-04 随 D4 删了，这条回归用例要的那十几行就地抄过来，逐字节同一个判法。
+    """
+    try:
+        raw = pdf_path.read_bytes()
+    except OSError:
+        return None
+    best = None
+    pos = 0
+    while True:
+        start = raw.find(b"\xff\xd8\xff", pos)
+        if start < 0:
+            break
+        end = raw.find(b"\xff\xd9", start)
+        if end < 0:
+            break
+        blob = raw[start:end + 2]
+        if best is None or len(blob) > len(best):
+            best = blob
+        pos = end + 2
+    return best
+
+
 def test_vision_gets_page_one_not_the_biggest_embedded_image() -> None:
     """原先 `extract_jpeg_from_pdf` 在整份字节流里取最大的 JPEG，发出去的是合同里那枚公章。
 
@@ -126,7 +152,6 @@ def test_vision_gets_page_one_not_the_biggest_embedded_image() -> None:
     """
     import pypdfium2 as pdfium
 
-    from bll.parsers.pdf_scan import extract_jpeg_from_pdf
     from bll.parsers.scan_material import pdf_first_page_image
 
     src = _s(TEXT_PDF)
@@ -145,11 +170,12 @@ def test_vision_gets_page_one_not_the_biggest_embedded_image() -> None:
         got_ratio = im.width / im.height
     assert abs(got_ratio - w / h) < 0.02, "渲出来的不是这一页（宽高比对不上）"
 
-    embedded = extract_jpeg_from_pdf(src)
-    if embedded:                      # 这份合同里确实嵌着一张图（公章）
-        with Image.open(io.BytesIO(embedded)) as stamp:
-            assert (stamp.width, stamp.height) != (im.width, im.height), \
-                "发出去的仍然是内嵌图，不是页面"
+    embedded = _biggest_embedded_jpeg(src)
+    # 这份合同里确实嵌着一张图（公章，575×572）；基准取不到时这条比较就成了空过，所以先钉住它在
+    assert embedded, "反面基准没找到那枚内嵌公章，这条用例比不出东西"
+    with Image.open(io.BytesIO(embedded)) as stamp:
+        assert (stamp.width, stamp.height) != (im.width, im.height), \
+            "发出去的仍然是内嵌图，不是页面"
 
 
 # ---------------------------------------------------------------- ③ 逐页判

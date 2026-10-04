@@ -157,7 +157,8 @@ def _from_contract(conn, row_id: int, row: dict) -> FileRef | None:
                      (row_id,)).fetchone()
     if r is None:
         return None
-    # 电子原件优先；只有扫描件时用扫描件（口径同 pdf_scan.prefer_source）
+    # 电子原件优先；只有扫描件时用扫描件（2026-08-27 拍板「有电子原件一律用原件」；
+    # tests/test_contract_file_link.py 锁定）
     return _file_row(conn, r["file_id"]) or _file_row(conn, r["scan_file_id"])
 
 

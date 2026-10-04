@@ -55,22 +55,6 @@ def export_root() -> Path:
     return out
 
 
-def export_root_writable() -> tuple[bool, str]:
-    """导出目录当下能不能写。设置页保存前先问这个——选到断了的网络盘/只读 U 盘时
-    要当场说清楚，而不是等用户点导出才失败（铁律 6）。"""
-    try:
-        out = export_root()
-    except OSError as exc:
-        return False, f"这个目录建不出来：{exc}"
-    probe = out / ".erpf_write_test"
-    try:
-        probe.write_text("x", encoding="utf-8")
-        probe.unlink()
-    except OSError as exc:
-        return False, f"这个目录写不进去（{exc}）。换一个本机目录试试。"
-    return True, str(out)
-
-
 def _stamp() -> str:
     return clock.stamp()
 

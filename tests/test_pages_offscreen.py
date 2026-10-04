@@ -222,8 +222,8 @@ def test_dict_page_remarks_tab_lists_templates(monkeypatch, tmp_path) -> None:
 
 def test_settings_has_no_sources_panel_any_more() -> None:
     """「数据源」组（链接本机 / 共享盘目录、立即扫描）2026-09-15 整组摘掉——
-    用户「所有链接本地盘的接口全都弃用」。表与 bll/sources/store.py 留着（共库不能 DROP），
-    只是界面上没有入口。
+    用户「所有链接本地盘的接口全都弃用」。data_sources 表留着（共库不能 DROP），界面上没有入口；
+    bll/sources/store.py 里资料源那一半 2026-10-04 随 D6 删了，只剩客户档案那几个函数。
     """
     from activity.settings_activity import SettingsActivity
 

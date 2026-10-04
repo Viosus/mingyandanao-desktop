@@ -19,7 +19,6 @@ QFileDialog 当场选，尾巴（登记 + 上云）一个不少。
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from PySide6.QtCore import Signal
@@ -251,43 +250,11 @@ def sniff_fmt(path: str | Path) -> str:
     """按内容判档（`bll.formats.sniff`，pdfium，毫秒级），换成导入那一侧认的老格式名
     （`config/sources.yaml` 的 `auto_parse` 与上面的 `_FMT_ZH` 都按这套词写着）。
 
-    换名的口径与核对框 `bll/check/from_files.read_into` 一致：sheet 再看一眼魔数分 xls / xlsx
-    （`sniff.sheet_format`，判据只此一处）；CAD 图纸按 DWG 魔数分 dwg / dxf；其余几档
-    （pdf_text / pdf_scan / pdf_vector / pdf_scan_marked / docx / doc / csv / text / image /
-    xls_html / unknown）原名照用。`pdf_vector`、`pdf_scan_marked` 在 `auto_parse` 里没有，
-    「解析入库」于是灰着——矢量图纸交给任务单解析器只会存出一张空壳任务单。
+    换名只此一处：`bll.parsers.registry.legacy_kind`（2026-10-04 W09 收回去的——这里原先自己抄了
+    一份，核对框 `bll/check/from_files.read_into` 也抄了一份）。`pdf_vector`、`pdf_scan_marked`
+    在 `auto_parse` 里没有，「解析入库」于是灰着——矢量图纸交给任务单解析器只会存出一张空壳任务单。
     """
-    from bll.formats.sniff import _DWG_MAGIC_PREFIX, sheet_format, sniff  # noqa: PLC2701 - 同仓共用判据
+    from bll.formats.sniff import sniff
+    from bll.parsers.registry import legacy_kind
 
-    got = sniff(path)
-    kind = got.kind
-    if kind == "sheet":
-        return sheet_format(path, got) or "xlsx"
-    if kind == "drawing":
-        try:
-            with Path(str(path)).open("rb") as fh:
-                head = fh.read(4096)
-        except OSError:
-            return "unknown"
-        if head.startswith(_DWG_MAGIC_PREFIX):
-            return "dwg"
-        # sniff 认 DXF 只看几个词（SECTION + HEADER / ENTITIES…），一份讲 CAD 的 md / txt 会被它认成图纸
-        # （2026-10-04 复核实见：docs/CAD通道装机指引.md 显示成「DXF 图纸」）。卡片上要真见到 DXF 的组码结构
-        # ——单独一行「0」紧跟一行「SECTION」，或二进制 DXF 的抬头——才叫 DXF，不然按纯文本算
-        return "dxf" if _has_dxf_structure(head) else "text"
-    return kind or "unknown"
-
-
-#: 二进制 DXF 的抬头（AutoCAD 自己写的那一行）
-_BINARY_DXF_HEAD = b"AutoCAD Binary DXF"
-#: 文本 DXF 的开头结构：组码 0 独占一行、下一行是 SECTION（前后可带空白与回车）
-_DXF_SECTION_RE = re.compile(rb"(?m)^[ \t]*0[ \t]*\r?\n[ \t]*SECTION[ \t]*\r?$")
-
-
-def _has_dxf_structure(head: bytes) -> bool:
-    """开头这一段有没有 DXF 的组码结构（不认词，认「组码一行、值一行」的样子）。"""
-    if head.startswith(_BINARY_DXF_HEAD):
-        return True
-    return _DXF_SECTION_RE.search(head) is not None
-
-
+    return legacy_kind(sniff(path), path)

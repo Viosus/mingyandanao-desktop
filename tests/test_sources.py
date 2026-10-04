@@ -1,4 +1,7 @@
-"""客户资料源：扫描、分类、增量、链接管理（纯 bll，零 Qt）。
+"""客户资料文件夹扫描、分类与客户档案（纯 bll，零 Qt）。
+
+2026-10-04 D6：资料源链接的增删改查、增量扫描（`conn` / `source_id`）随功能一起删了，
+锁它们的 5 条用例跟着删；扫描、分类、客户别名这些活着的口径照旧锁着。
 
 重点锁四条：
 - 系统对客户目录**只读**——扫完之后目录里一个文件都不许多、不许少、不许改；
@@ -143,35 +146,6 @@ def test_scan_missing_folder_says_so(tmp_path):
     assert "不是一个能打开的文件夹" in result.truncated
 
 
-def test_incremental_skips_unchanged(tmp_path):
-    """增量：库里登记过且没改动的文件标 unchanged（共享盘上省掉算哈希）。"""
-    _make_tree(tmp_path)
-    conn = db_mod.connect(str(tmp_path / "t.db"))
-
-    first = scan_folder(tmp_path, conn=conn)
-    assert len(first.new_items) == len(first.items)
-
-    # 把其中一个登记进库（含 mtime/size）
-    item = [i for i in first.items if i.path.endswith(".xls")][0]
-    conn.execute(
-        "INSERT INTO files(src_path, kind, doc_kind, mtime, size_bytes)"
-        " VALUES(?,?,?,?,?)",
-        (item.path, item.fmt, item.doc_kind, item.mtime, item.size_bytes))
-    conn.commit()
-
-    second = scan_folder(tmp_path, conn=conn)
-    same = [i for i in second.items if i.path == item.path][0]
-    assert same.unchanged is True
-    assert len(second.new_items) == len(second.items) - 1
-
-    # 文件改了 → 又算新的
-    Path(item.path).write_bytes(_XLS_HEAD + b"\x01" * 32)
-    third = scan_folder(tmp_path, conn=conn)
-    changed = [i for i in third.items if i.path == item.path][0]
-    assert changed.unchanged is False
-    conn.close()
-
-
 def test_summary_is_chinese_and_counts(tmp_path):
     _make_tree(tmp_path)
     text = scan_folder(tmp_path).summary_text()
@@ -179,68 +153,7 @@ def test_summary_is_chinese_and_counts(tmp_path):
     assert "None" not in text
 
 
-# ---------------------------------------------------------------- 链接管理
-
-def test_add_and_load_sources(tmp_path):
-    conn = db_mod.connect(str(tmp_path / "t.db"))
-    folder = tmp_path / "山东冠鲁"
-    folder.mkdir()
-
-    sid = src_store.add_data_source(conn, folder, customer_name="山东冠鲁玻璃")
-    assert src_store.add_data_source(conn, folder) == sid      # 幂等
-
-    sources = src_store.load_data_sources(conn)
-    assert len(sources) == 1
-    assert sources[0].label == "山东冠鲁"
-    assert sources[0].customer_name == "山东冠鲁玻璃"
-    assert sources[0].exists is True
-    conn.close()
-
-
-def test_source_status_says_when_unreachable(tmp_path):
-    """共享盘断了要如实说，不装作正常。"""
-    conn = db_mod.connect(str(tmp_path / "t.db"))
-    src_store.add_data_source(conn, tmp_path / "断掉的盘")
-    s = src_store.load_data_sources(conn)[0]
-    assert s.exists is False
-    assert "连不上" in s.status_text()
-    conn.close()
-
-
-def test_remove_source_keeps_files_and_data(tmp_path):
-    """取消链接**只解除关系**：不删文件、不删已入库的单据。"""
-    conn = db_mod.connect(str(tmp_path / "t.db"))
-    folder = tmp_path / "客户"
-    folder.mkdir()
-    (folder / "料单.xls").write_bytes(_XLS_HEAD)
-    sid = src_store.add_data_source(conn, folder)
-    conn.execute(
-        "INSERT INTO files(src_path, kind, source_id) VALUES(?, 'xls', ?)",
-        (str(folder / "料单.xls"), sid))
-    conn.commit()
-
-    said = src_store.remove_data_source(conn, sid)
-    assert "一个字没动" in said and "1 份单据仍在库里" in said
-    assert (folder / "料单.xls").is_file()                 # 文件还在
-    assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1  # 登记还在
-    assert src_store.load_data_sources(conn) == []
-    conn.close()
-
-
-def test_banner_tells_user_to_link_a_folder(tmp_path):
-    """用户反馈第 10 条：没链接时对话页要一直有行小字。"""
-    conn = db_mod.connect(str(tmp_path / "t.db"))
-    assert "还没有链接" in src_store.sources_banner_text(conn)
-
-    folder = tmp_path / "客户"
-    folder.mkdir()
-    src_store.add_data_source(conn, folder)
-    assert src_store.sources_banner_text(conn) == ""       # 好了就不啰嗦
-
-    src_store.add_data_source(conn, tmp_path / "断掉的")
-    assert "连不上" in src_store.sources_banner_text(conn)
-    conn.close()
-
+# ---------------------------------------------------------------- 客户档案
 
 def test_customer_alias_lookup(tmp_path):
     conn = db_mod.connect(str(tmp_path / "t.db"))

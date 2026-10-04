@@ -10,8 +10,9 @@
    要留档就复制到 `<data_root>/archive/` 下，原文件不动不删。
 2. **判不出就标 unknown，不猜**（铁律 3）。把合同当料单解析会产出一堆假数据，
    比不分类糟得多。
-3. **增量**。共享盘上算 sha256 要读全文件，几百兆的图纸能卡几十秒。所以先按
-   `(路径, 修改时间, 大小)` 判有没有变，没变就跳过，不碰哈希。
+3. **不碰哈希**。扫描不读全文件算 sha256（共享盘上几百兆的图纸能卡几十秒），
+   只判格式、记大小与修改时间。原先还有一套「对着库里登记过的判增量」的模式（`conn` / `source_id`），
+   只给已撤掉的资料源链接用，2026-10-04 随 D6 删了；现在唯一的调用方是核对框摊平拖进来的文件夹。
 4. **中文路径**（铁律 7）。全程用 `pathlib.Path` 不拼字符串，读文件显式 encoding。
 
 扫描本身是纯 bll（无 Qt）；界面那边包一层 QThread——共享盘首扫可能几十秒到
@@ -21,7 +22,6 @@
 from __future__ import annotations
 
 import fnmatch
-import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -44,19 +44,16 @@ class ScanItem:
     """扫到的一个文件。"""
 
     path: str
-    fmt: str                    # detect_format 的结果
+    fmt: str                    # detect_format 的结果（按内容判，见 bll/parsers/registry）
     doc_kind: str               # 语义分类：contract/material_list/…/unknown
     size_bytes: int
     mtime: float
-    #: 相对资料源根目录的路径（显示用，避免整条盘符路径刷屏）
+    #: 相对扫描根目录的路径（显示用，避免整条盘符路径刷屏）
     rel_path: str = ""
-    #: 库里已有同路径同 mtime 同大小的登记 → 本次跳过
-    unchanged: bool = False
 
 
 @dataclass
 class ScanResult:
-    source_id: int | None
     root: str
     items: list[ScanItem] = field(default_factory=list)
     #: 因为深度/数量上限被截断时，这里写清截断了多少——**绝不静默截断**
@@ -64,23 +61,17 @@ class ScanResult:
     #: 读不了的目录（权限、断网），如实列出
     unreadable: list[str] = field(default_factory=list)
 
-    @property
-    def new_items(self) -> list[ScanItem]:
-        return [i for i in self.items if not i.unchanged]
-
     def summary_text(self) -> str:
         """一句中文人话。"""
         if not self.items:
             base = "这个文件夹里没有找到可识别的单据。"
         else:
-            fresh = len(self.new_items)
             by_kind: dict[str, int] = {}
-            for it in self.new_items:
+            for it in self.items:
                 by_kind[it.doc_kind] = by_kind.get(it.doc_kind, 0) + 1
             detail = "、".join(
-                f"{_KIND_ZH.get(k, k)} {n} 份" for k, n in sorted(by_kind.items())) or "无"
-            base = (f"扫到 {len(self.items)} 个文件，其中 {fresh} 个是新的或有改动"
-                    f"（{detail}）。")
+                f"{_KIND_ZH.get(k, k)} {n} 份" for k, n in sorted(by_kind.items()))
+            base = f"扫到 {len(self.items)} 个文件（{detail}）。"
         if self.truncated:
             base += self.truncated
         if self.unreadable:
@@ -99,10 +90,6 @@ def _cfg() -> dict:
         return load_sources_config() or {}
     except Exception:  # noqa: BLE001 - 配置坏了就用兜底，不让扫描整个瘫掉
         return {}
-
-
-def _scan_cfg(key: str):
-    return (_cfg().get("scan") or {}).get(key, _FALLBACK[key])
 
 
 def classify_doc_kind(name: str, cfg: dict | None = None) -> str:
@@ -136,11 +123,9 @@ def _should_skip_file(name: str, patterns) -> bool:
 def scan_folder(
     root: str | Path,
     *,
-    conn: sqlite3.Connection | None = None,
-    source_id: int | None = None,
     should_stop=None,
 ) -> ScanResult:
-    """递归扫一个文件夹。`conn` 给了就顺带判增量（哪些是新的/改过的）。
+    """递归扫一个文件夹。
 
     `should_stop` 是个返回 bool 的可调用（界面的「停止」按钮接这里），
     中途停下时如实写进 truncated，不假装扫完了。
@@ -153,12 +138,11 @@ def scan_folder(
     skip_dirs = scan.get("skip_dirs") or _FALLBACK["skip_dirs"]
     skip_patterns = scan.get("skip_patterns") or _FALLBACK["skip_patterns"]
 
-    result = ScanResult(source_id=source_id, root=str(root_path))
+    result = ScanResult(root=str(root_path))
     if not root_path.is_dir():
         result.truncated = f"「{root_path}」不是一个能打开的文件夹。"
         return result
 
-    known = _known_files(conn, root_path) if conn is not None else {}
     seen = 0
     stopped = False
 
@@ -186,7 +170,7 @@ def scan_folder(
             if seen >= max_files:
                 stopped = True
                 return
-            item = _describe(entry, root_path, cfg, known)
+            item = _describe(entry, root_path, cfg)
             if item is not None:
                 result.items.append(item)
                 seen += 1
@@ -202,28 +186,52 @@ def scan_folder(
     return result
 
 
-def _describe(path: Path, root: Path, cfg: dict, known: dict) -> ScanItem | None:
+#: 文件夹扫描不收的几档（见 `_describe`）
+_NOT_DOCUMENTS = ("unknown", "text", "csv")
+#: 文件夹扫描收的图片只有这两种（老判据只认 JPEG / PNG）
+_SCAN_IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG")
+#: 网页表格只收名字叫这几个的（老判据同样只认这两个后缀）
+_SCAN_HTML_SUFFIXES = (".xls", ".xlsx")
+
+
+def _kept_like_before(path: Path, fmt: str) -> bool:
+    """判据换成 sniff 之后多认出来的两类，文件夹扫描仍按老口径不收（2026-10-04 复核）：
+
+    - GIF / TIFF / BMP / WEBP 图片：核对框里每一张都要交给视觉模型抄一遍，
+      客户文件夹里的截图、图标、扫描小样一收进来就是一串模型调用；
+    - 不叫 .xls / .xlsx 的网页（存下来的网页、帮助页）：不是单据。
+    """
+    if fmt == "image":
+        try:
+            with open(path, "rb") as fh:
+                head = fh.read(4)
+        except OSError:
+            return False
+        return head.startswith(_SCAN_IMAGE_MAGIC)
+    if fmt == "xls_html":
+        return path.suffix.lower() in _SCAN_HTML_SUFFIXES
+    return True
+
+
+def _describe(path: Path, root: Path, cfg: dict) -> ScanItem | None:
     try:
         stat = path.stat()
     except OSError:
         return None
     fmt = detect_format(path)
-    if fmt == "unknown" and path.suffix.lower() not in (".dxf",):
-        # 认不出格式的一律不登记（客户文件夹里什么都有，别把杂物也收进来）
+    if fmt in _NOT_DOCUMENTS:
+        # 认不出格式的一律不登记（客户文件夹里什么都有，别把杂物也收进来）。
+        # 纯文本与 CSV 也算杂物：老判据对它们本来就判 unknown（说明.txt、导出日志这类），
+        # 2026-10-04 判据换成 sniff 之后它们有了名字，收不收的口径不变。
+        # DXF 不再靠 `.dxf` 后缀补丁：sniff 认组码结构，二进制 DXF 认抬头（没后缀的也认得出）
         return None
-    if path.suffix.lower() == ".dxf":
-        fmt = "dxf"
+    if not _kept_like_before(path, fmt):
+        return None
 
     try:
         rel = str(path.relative_to(root))
     except ValueError:
         rel = path.name
-
-    prev = known.get(str(path))
-    unchanged = bool(
-        prev is not None
-        and prev[0] is not None and abs(float(prev[0]) - stat.st_mtime) < 1e-6
-        and prev[1] == stat.st_size)
 
     return ScanItem(
         path=str(path),
@@ -232,13 +240,5 @@ def _describe(path: Path, root: Path, cfg: dict, known: dict) -> ScanItem | None
         size_bytes=stat.st_size,
         mtime=stat.st_mtime,
         rel_path=rel,
-        unchanged=unchanged,
     )
 
-
-def _known_files(conn: sqlite3.Connection, root: Path) -> dict:
-    """库里已登记过的 {路径: (mtime, size)}，用于判增量。"""
-    rows = conn.execute(
-        "SELECT src_path, mtime, size_bytes FROM files WHERE src_path LIKE ?",
-        (f"{root}%",)).fetchall()
-    return {r["src_path"]: (r["mtime"], r["size_bytes"]) for r in rows}

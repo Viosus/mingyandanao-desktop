@@ -152,13 +152,25 @@ def skip_reason(fmt: str, *, registered: bool = True) -> str:
     # 只说为什么没解析；「要录入请人工逐项核对」「在资源页的「文件」里可以预览…」
     # 「请在 Excel 或 WPS 里打开它另存为 .xlsx 再导一次」都是下一步，删
     kept = "只登记了档案" if registered else "这一次没有读它的内容"
-    if fmt in ("pdf_scan", "image"):
+    # pdf_vector / pdf_scan_marked / doc / csv / text 是 2026-10-04（W09）导入换成按内容判档
+    # （`registry.detect_format` → sniff）之后才会出现的档名：没有这几条，界面上就会摆出
+    # 「「pdf_vector」这种格式还不能自动解析」这种代码词（铁律 6）
+    if fmt in ("pdf_scan", "pdf_scan_marked", "image"):
         return ("扫描件与图片的识别结果不可靠（会认错公司名、把数字读串），"
                 f"不能自动入库，{kept}。")
     if fmt in ("dwg", "dxf"):
         return f"图纸不在这里解析，{kept}。"
+    if fmt == "pdf_vector":
+        return f"这是矢量图纸 PDF，图纸不在这里解析，{kept}。"
+    if fmt == "doc":
+        return f"老版 Word（.doc）读不了，{kept}。"
+    if fmt == "csv":
+        return f"CSV 表格不在这里解析，{kept}。"
+    if fmt == "text":
+        return f"纯文本文件不在这里解析，{kept}。"
     if fmt == "xls_html":
-        return f"这份文件名字叫 .xls，内容其实是网页表格，{kept}。"
+        # 不说「名字叫 .xls」：核对框从云端取回的文件按对象键命名、没有后缀（2026-10-04 复核）
+        return f"这份文件内容其实是网页表格，不是真的 Excel，{kept}。"
     if fmt == "unknown":
         return f"认不出这是什么格式，{kept}，没有解析。"
     if fmt == "docx":
@@ -176,7 +188,10 @@ _FMT_ZH = {"pdf_text": "PDF（文字版）", "pdf_scan": "PDF（扫描件）", "
            "xlsx": "Excel（xlsx）", "docx": "Word", "dwg": "CAD 图纸（dwg）",
            "dxf": "CAD 图纸（dxf）", "image": "图片", "xls_html": "网页表格改名的假 xls",
            "unknown": "认不出的格式", "contract_pdf": "PDF（文字版）",
-           "contract_xls": "Excel", "material_xls": "Excel", "task_pdf": "PDF（文字版）"}
+           "contract_xls": "Excel", "material_xls": "Excel", "task_pdf": "PDF（文字版）",
+           # 2026-10-04 W09：导入按内容判档之后多出来的几档
+           "pdf_vector": "PDF（矢量图纸）", "pdf_scan_marked": "PDF（扫描件，上面描过线）",
+           "doc": "老版 Word（doc）", "csv": "CSV 表格", "text": "文本"}
 
 
 

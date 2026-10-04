@@ -1,11 +1,12 @@
 """手绘/拍照料单的**行级**识别结构。
 
-为什么另起一个结构（`pdf_scan.ScanExtraction` 不动）：那个是「一份合同的若干平铺
-字段」，表达不了「手绘料单第 3 行的宽度可疑」。手绘料单是一张表，错误是按**格**
-发生的，护栏也得按格来。
+为什么另起一个结构：原先的 `pdf_scan.ScanExtraction` 是「一份合同的若干平铺字段」，
+表达不了「手绘料单第 3 行的宽度可疑」。手绘料单是一张表，错误是按**格**发生的，
+护栏也得按格来。
 
-`pdf_scan.py` 一个字不改——它的护栏有测试锁着，CLAUDE.md 明令不放宽。这里是并存
-的新结构，护栏只增不减：
+`pdf_scan.py`（合同扫描件辅助录入）2026-09-16 起应用里就没人 import，2026-10-04 随 D4 删了；
+**这里的 `ScanCell` 连同 `scan_material` / `scan_selfcheck` 就是活着的视觉识别护栏**
+（tests/test_scan_selfcheck.py 锁着，CLAUDE.md 明令不放宽），只增不减：
 
 - `ScanCell.needs_review` **恒为 True**，没有改成 False 的路径；
 - `confidence` 只给 `low` / `medium`，**永远不给 high**——2026-08-27 实测模型会

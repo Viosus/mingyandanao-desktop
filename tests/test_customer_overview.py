@@ -34,7 +34,7 @@ from bll.store.order_filter import LedgerFilter  # noqa: E402
 
 
 def _seed(conn):
-    from bll.sources.store import add_data_source, upsert_customer
+    from bll.sources.store import upsert_customer
 
     cid = upsert_customer(conn, "山东冠鲁玻璃", short_name="冠鲁", aliases=["冠鲁玻璃"])
     conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('JX-1','山东冠鲁玻璃','歇甲庄')")
@@ -59,7 +59,12 @@ def _seed(conn):
     f_export = file("D:/out/分单.xlsx", order_id=o1, doc_kind="export")
     f_ledger = file("D:/out/台账.xlsx", doc_kind="ledger", customer="山东冠鲁玻璃")
     f_other = file("D:/客户/z.xls", order_id=o2, doc_kind="material_list")
-    sid = add_data_source(conn, "D:/客户/山东冠鲁", customer_name="山东冠鲁玻璃")
+    # 老机器上 2026-09-05～09-15 链接过的客户文件夹：链接的增删改查 2026-10-04 删了（D6），
+    # 表与 customer_overview 那条按客户找资料源的子查询还在，所以这里直接往表里写一行
+    cur = conn.execute(
+        "INSERT INTO data_sources(label, root_path, customer_id, enabled, scan_mode)"
+        " VALUES(?,?,?,1,'manual')", ("山东冠鲁", "D:/客户/山东冠鲁", cid))
+    sid = int(cur.lastrowid)
     f_source = file("D:/客户/山东冠鲁/d.png", doc_kind="unknown", source_id=sid)
 
     for i, (at, who, text) in enumerate((
