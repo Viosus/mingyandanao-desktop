@@ -19,17 +19,17 @@ def test_third_party_imports() -> None:
 
 def test_theme_tokens() -> None:
     sys.path.insert(0, str(ROOT))
-    from bll.widgets.theme import ACCENT, THEME_KEYS, tokens
+    from bll.widgets.theme import tokens
 
     # 深色那套的底色与退休绿锁值不变；2026-09-24 起缺省是浅色，所以显式取深色那套
     assert tokens("dark")["bg.app"] == "#05070c"
     assert tokens("dark")["brand.green"] == "#27c06b"
     assert tokens("light")["bg.app"].upper() == "#FFFFFF", "浅色正文区照得到是纯白"
-    assert set(THEME_KEYS) == {"order", "check", "chat", "dwg"}
-    # 2026-09-15 第二轮：四维度并成一支橙（用户报「还是有很多绿色的文字和按键」，
-    # 见 theme.py 文件头）。四个键值相同，都是 accent.primary。
-    from bll.widgets.theme import DARK
-    assert ACCENT["order"] == ACCENT["check"] == ACCENT["chat"] == ACCENT["dwg"] == DARK["accent.primary"]
+    # 2026-09-15 第二轮：四维度并成一支（用户报「还是有很多绿色的文字和按键」，见 theme.py 文件头）。
+    # 四个键值相同，都是 accent.primary。ACCENT / THEME_KEYS 两个导出 2026-10-04 删了（零调用）。
+    for mode in ("dark", "light"):
+        t = tokens(mode)
+        assert {t[f"accent.{k}"] for k in ("order", "check", "chat", "dwg")} == {t["accent.primary"]}
 
 
 def test_selftest_offscreen() -> None:

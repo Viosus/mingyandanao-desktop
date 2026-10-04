@@ -1,6 +1,6 @@
 /* 核对页：核对框（ui/widgets/check_drop_box.py）。
    纯文字，无图标无 emoji（铁律 5）；拖入时的高亮靠 dragOver 属性换色，不画图形。
-   强调色与全应用同一支橙（accent.check 现在就是 accent.primary，2026-09-15 起不再分维度）。
+   强调色与全应用同一支橙（accent.primary，2026-09-15 起不再分维度）。
    2026-09-28 铁律 12：空框只有名字和虚线框，原先空框里那句引导（#checkDropHint）的样式随之删了。 */
 
 #checkBoxArea {
@@ -26,7 +26,7 @@
 }
 
 #checkDropBox:hover {
-    border-color: @{accent.check};
+    border-color: @{accent.primary};
 }
 
 #checkDropTitle {
@@ -36,7 +36,7 @@
 }
 
 #checkDropState {
-    color: @{accent.check};
+    color: @{accent.primary};
     font-size: 12px;
 }
 

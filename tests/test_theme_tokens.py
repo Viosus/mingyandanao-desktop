@@ -272,18 +272,40 @@ def test_scale_px_only_touches_heights() -> None:
     assert "width: 212px" in out           # 未被缩放
 
 
-def test_theme_proxy_keeps_legacy_attrs() -> None:
-    """既有调用点（side_nav/header_bar 等）的属性名必须继续可用。"""
+def test_theme_proxy_follows_the_active_mode() -> None:
+    """``T.token`` 与 ``T.sider_width`` 随当前主题 / 字号走（2026-10-04 起 token 直接查当前那张表）。"""
     before = theme.current_mode()
     theme.set_mode("dark")
-    assert theme.T.bg_app == "#05070c"
-    assert theme.T.brand_green == "#27c06b"
+    assert theme.T.token("bg.app") == "#05070c"
+    assert theme.T.token("brand.green") == "#27c06b"
     assert theme.T.sider_width == 72
-    assert theme.T.header_height == 48
-    # 切到浅色后同名属性给出浅色值
+    # 切到浅色后同一个键给出浅色值
     theme.set_mode("light")
-    assert theme.T.bg_app == theme.tokens("light")["bg.app"]
+    assert theme.T.token("bg.app") == theme.tokens("light")["bg.app"]
     theme.set_mode(before)
+
+
+def test_theme_proxy_token_does_not_hand_out_the_table() -> None:
+    """``tokens()`` 交出去的是副本（调用方改了也不脏主题表）；``T.token`` 只读一格。"""
+    copy = theme.tokens("dark")
+    copy["bg.app"] = "#123456"
+    assert theme.tokens("dark")["bg.app"] == "#05070c"
+    with pytest.raises(KeyError):
+        theme.T.token("no.such")
+
+
+def test_retired_aliases_and_dead_tokens_are_gone() -> None:
+    """2026-10-04 W17 删掉的兼容层不许悄悄长回来；brand.green / state.ok 是否删另拍板，留着。"""
+    for name in ("bg_app", "brand_green", "accent", "pass_badge", "header_height", "footer_height"):
+        with pytest.raises(AttributeError):
+            getattr(theme.T, name)
+    for name in ("ACCENT", "accent", "THEME_KEYS"):
+        assert not hasattr(theme, name), name
+    for mode in ("dark", "light"):
+        t = theme.tokens(mode)
+        for key in ("brand.accent", "brand.headerGreen", "table.grid"):
+            assert key not in t, f"{mode}: {key}"
+        assert "brand.green" in t and "state.ok" in t
 
 
 def test_theme_proxy_rejects_unknown_attr() -> None:

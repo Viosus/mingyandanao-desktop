@@ -39,7 +39,8 @@
   绿主按钮、绿页签、绿阶段线与橙输入框、琥珀「发送」并排，四套强调色就是「混乱」本身。
   第二轮起 ``accent.order / check / chat / dwg`` **全部指向 ``accent.primary`` 那一支**，
   键名留着只为 QSS 与测试兼容，不再表示四种颜色；``brand.green`` / ``brand.headerGreen`` /
-  ``state.ok`` 三支绿**从界面退休**（值保留：``brand.green`` 有测试锁着，``state.ok`` 是
+  ``state.ok`` 三支绿**从界面退休**（当时值保留，``brand.headerGreen`` 2026-10-04 删了：
+  ``brand.green`` 有测试锁着，``state.ok`` 是
   语义成功色，留给报表 / 导出层），``tests/test_orange_only.py`` 锁 QSS 里不许再引用它们。
   **底色 / 文字 / 描边一格没动**。
 - 两条实测结论，决定了「为什么不是只改四个色值」（2026-09-15 离屏探针，PySide6 与
@@ -58,7 +59,12 @@
   Token 留在 ``ui`` 会形成 ``bll → ui`` 的反向依赖（铁律 9）。
 - QSS 里写 ``@{token}`` 占位符，由 ui/styles/loader.py 在加载时替换成当前主题的值。
   Qt QSS 不支持 CSS 变量，这是业界通行的替代法。
-- Python 侧取色一律走 ``T.xxx``（属性名保持不变，值随当前主题走）。
+- Python 侧取色一律走 ``T.token("bg.app")``（值随当前主题走），尺寸走 ``T.px(n)``。
+- **2026-10-04 瘦身（W17）**：删了 22 个 ``T.bg_app`` 式属性别名、``header_height`` /
+  ``footer_height``、``ACCENT`` / ``accent()`` / ``THEME_KEYS``，以及全仓没人引用的
+  ``brand.accent`` / ``brand.headerGreen`` / ``table.grid`` 三支色。``brand.green`` 与 ``state.ok``
+  留着（删不删另拍板）；``accent.order / check / chat / dwg`` 四个键留着——QSS 里已只剩
+  ``menus.qss`` 一处还写 ``@{accent.chat}``，``tests/test_single_accent.py`` 还锁着四键同值。
 
 状态色：``state.error`` 粉红（错 / 卡住）、``state.warn`` 黄（要看一眼，**刻意与橙拉开**——
 四维度并成橙之后，警示若仍是 #F19134 就和主按钮同色，警告再也跳不出来）、``state.info`` = 橙。
@@ -101,7 +107,8 @@ DARK: dict[str, str] = {
     # （深底上原色 #8277F5 压深色字 5.66:1，够用，不必加深）
     "accent.primary": "#8277F5",
     # 四维度键**全部 = accent.primary**（2026-09-15 第二轮，见文件头）。键名留着只为
-    # chat.qss / check.qss 与测试兼容；别再给它们各配一色，那正是「混乱」的来源。
+    # menus.qss 那一处 @{accent.chat} 与测试兼容（chat.qss / check.qss 2026-10-04 已改写成
+    # accent.primary）；别再给它们各配一色，那正是「混乱」的来源。
     "accent.order": "#8277F5",
     "accent.check": "#8277F5",
     "accent.chat": "#8277F5",
@@ -146,15 +153,12 @@ DARK: dict[str, str] = {
     "text.onDanger": "#ffffff",     # 深红底上的字：两套主题都用白（text.inverse 深色底时是深色，不通用）
     "state.info": "#8277F5",
     # 品牌
-    "brand.green": "#27c06b",       # 界面已退休（tests/test_smoke.py 锁值），仅 T.brand_green 兼容
-    "brand.accent": "#9A4A10",      # 界面已退休：底条不再是满宽色带
+    "brand.green": "#27c06b",       # 界面已退休（tests/test_smoke.py 锁值）；删不删另拍板（D15）
     "text.onBrand": "#ffffff",      # 告警红底上的字：两套都用白
-    "brand.headerGreen": "#53E7A6", # 界面已退休：页标题改 text.primary
     "brand.alarmRed": "#d83a3a",
     # 表格
     "table.row": "#080c14",
     "table.rowAlt": "#0e131d",
-    "table.grid": "#1c2433",
     "table.sel": "#2c2850",
     "table.header": "#0c1422",
     "scroll.handle": "#2a3344",
@@ -211,13 +215,10 @@ LIGHT: dict[str, str] = {
     "text.onDanger": "#ffffff",
     "state.info": "#5E51E0",
     "brand.green": "#1a8f4d",       # 界面已退休
-    "brand.accent": "#9A4A10",      # 界面已退休
     "text.onBrand": "#ffffff",
-    "brand.headerGreen": "#127a4a", # 界面已退休
     "brand.alarmRed": "#c2334f",
     "table.row": "#FFFFFF",
     "table.rowAlt": "#FAFAFB",
-    "table.grid": "#ECECEE",
     "table.sel": "#E6E4FD",
     "table.header": "#F7F7F8",
     "scroll.handle": "#D5D7DD",
@@ -304,36 +305,20 @@ def px(value: int | float) -> int:
     return max(1, round(float(value) * _font_scale))
 
 
-# ── 兼容层：保持 `T.bg_app` 这类既有调用不变，值随当前主题走 ──────────
-_ATTR_TO_TOKEN = {
-    "bg_app": "bg.app", "bg_panel": "bg.panel", "bg_card": "bg.card",
-    "bg_input": "bg.input", "bg_chrome": "bg.chrome",
-    "border_main": "border.main", "border_ctrl": "border.ctrl",
-    "text_primary": "text.primary", "text_secondary": "text.secondary",
-    "text_hint": "text.hint", "text_faint": "text.faint",
-    "brand_green": "brand.green", "header_green": "brand.headerGreen",
-    "accent": "brand.accent", "alarm_red": "brand.alarmRed",
-    "theme_order": "accent.order", "theme_check": "accent.check",
-    "theme_chat": "accent.chat", "theme_dwg": "accent.dwg",
-    "pass_list": "state.info", "fail_list": "state.error",
-    "pass_badge": "state.ok",
-}
-
-# 尺寸：跟随字号缩放（原先是写死的常量）
-_BASE_SIZES = {"sider_width": 72, "header_height": 48, "footer_height": 36}
+# 尺寸：跟随字号缩放（原先是写死的常量）。2026-10-04 起只剩图标轨宽这一项：
+# header_height / footer_height 与顶栏、底栏的老写法一起退休了，全仓零调用
+_BASE_SIZES = {"sider_width": 72}
 
 
 class _ThemeProxy:
-    """按属性名取当前主题的色值/尺寸。
+    """取当前主题的色值（``T.token("bg.app")``）与随字号缩放的尺寸（``T.px(8)``、``T.sider_width``）。
 
-    存在的理由：`T.bg_app` 这类调用散落在 side_nav/header_bar/footer_bar 等处，
-    改成 dict 取值要动很多地方；用代理保持写法不变，值却能随主题切换。
+    2026-10-04（卡顿与瘦身 W17）删掉了 22 个 ``T.bg_app`` 式的属性别名：它们是给 side_nav /
+    header_bar / footer_bar 留的兼容层；side_nav 与 header_bar 早已删了，footer_bar 还在但早已改用
+    ``T.token``，全仓没有一处再取别名，只剩测试在用。
     """
 
     def __getattr__(self, name: str):
-        token = _ATTR_TO_TOKEN.get(name)
-        if token is not None:
-            return tokens()[token]
         if name in _BASE_SIZES:
             return px(_BASE_SIZES[name])
         raise AttributeError(f"Theme 没有 {name!r} 这个令牌")
@@ -343,26 +328,11 @@ class _ThemeProxy:
         return px(value)
 
     def token(self, key: str) -> str:
-        """按 token 全名取色（如 T.token("accent.dwg")）。"""
-        return tokens()[key]
+        """按 token 全名取当前主题的色值（如 T.token("accent.primary")）。
+
+        直接查当前那一张表，不复制整张字典——自绘卡片每画一格都要取几次色。
+        """
+        return _MODES.get(_mode, _MODES[DEFAULT_MODE])[key]
 
 
 T = _ThemeProxy()
-
-# 四维度键（2026-09-15 起四个值相同，都是 accent.primary；THEME_KEYS 供遍历维度的地方用，
-# 只剩 loader.set_theme_key 那条对颜色已无作用的属性链路在用；阶段条 2026-09-24 随改版退休）
-ACCENT = {
-    "order": DARK["accent.order"],
-    "check": DARK["accent.check"],
-    "chat": DARK["accent.chat"],
-    "dwg": DARK["accent.dwg"],
-}
-
-
-def accent(mode: str | None = None) -> dict[str, str]:
-    """四维度强调色（随主题）。"""
-    t = tokens(mode)
-    return {k: t[f"accent.{k}"] for k in ("order", "check", "chat", "dwg")}
-
-
-THEME_KEYS = dict(ACCENT)

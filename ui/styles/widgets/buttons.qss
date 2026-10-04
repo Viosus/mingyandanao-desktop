@@ -65,14 +65,3 @@ QPushButton[btnRole="settingsNav"]:pressed {
 QPushButton[btnRole="fail"]:pressed {
     background-color: @{state.error|darken:18};
 }
-
-/* ── 消息框 ── */
-QMessageBox QPushButton:pressed {
-    background-color: @{bg.hover|darken:20};
-    border-color: @{border.ctrl|lighten:20};
-}
-
-QMessageBox QPushButton:default:pressed {
-    background-color: @{table.sel|darken:15};
-    border-color: @{accent.primary|darken:18};
-}

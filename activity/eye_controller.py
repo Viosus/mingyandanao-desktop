@@ -217,14 +217,14 @@ class EyeController(QObject):
             self.dock.reclamp()             # 眼睛已经自己重摆过了
 
     def refresh_theme(self) -> None:
-        """换主题 / 字号之后：眼睛按新字号量一次，小窗与泡重抛光（画出来的颜色本来就是现取的）。"""
+        """换主题 / 字号之后：眼睛按新字号量一次、泡重新对准、小窗重新夹进屏幕（画出来的颜色本来就是现取的）。
+
+        小窗与泡不再单独 `refresh_style_tree`（2026-10-04 W17）：它们也是顶层窗，`app.setStyleSheet`
+        已经连它们一起重抛光过了。
+        """
         if self._disposed:
             return
-        from ui.styles.loader import refresh_style_tree
-
         self.eye.refresh_metrics()
-        for window in (self.bubbles, self.dock):
-            refresh_style_tree(window)
         if not self.bubbles.isHidden():
             self.bubbles.point_at(self.eye)
         self.dock.reclamp()

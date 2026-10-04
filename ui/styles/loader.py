@@ -1,18 +1,29 @@
 """加载 QSS：base + 组件 + 各页独立样式（类似 HTML 的 base.css + page.css）。
 
 改造自 D:\\GlassApp正式版\\ui\\styles\\loader.py：页面表换成 ERPF 页面集，
-去掉时间轴/图片槽相关的重排逻辑；themeKey/btnRole 机制原样保留。
+去掉时间轴/图片槽相关的重排逻辑；btnRole 等属性选择器机制原样保留（themeKey 那条 2026-10-04 拆了）。
 
 **占位符替换（2026-08-27 加）**：QSS 里可以写
 - ``__ASSETS__``            → 资产目录绝对路径（Qt QSS 的 url() 不认相对路径）
 - ``@{token}``              → 当前主题的色值（token 表见 bll/widgets/theme.py）
 - ``@{token|lighten:12}``   → 同色提亮 12%（``darken`` 同理），用于 hover/pressed 变体
 
-替换**下沉在 `_read()` 里**，这点很关键：`apply_message_box_style()` 是直接调 `_read()` 的旁路，不下沉的话那个弹窗会拿到
-字面量 `@{bg.panel}` 导致整条规则失效（Qt 会静默丢弃非法值）。
+替换**下沉在 `_read()` 里**：任何直接调 `_read()` / `load_*_stylesheet()` 的地方（测试把整份样式设在
+一棵小控件树上就是这么取的）拿到的都是换好的值，不会拿到字面量 `@{bg.panel}` 导致整条规则失效
+（Qt 会静默丢弃非法值）。
 
 未定义的 token 会**抛异常并指明出处**，绝不静默留字面量——静默留着就等于
 某个控件透明或花掉，而且很难查。
+
+**换主题 / 字号只抛光一遍（2026-10-04 卡顿与瘦身 W17）**：`app.setStyleSheet()` 本身就会把每个活着的
+控件重抛光一遍，属性选择器（btnRole / kind / dragOver …）跟着重算——离屏探针在 PySide6 与 PySide2 上都量过。
+原先 `reload_app_styles` 之后再对每个顶层窗口 `refresh_style_tree`、`MainWindow.refresh_theme` 里再来一遍，
+是 themeKey 机制留下的两遍整树抛光，机制早拆了。开发机离屏实测（约 2100 个控件）：老路约 1.3 秒，
+那两遍多出约 3.8 千次抛光；新路约 1.1–1.2 秒，剩下的大头是 Qt 自己的 repolish(qApp)
+（每个控件按祖先数各抛光一次，约 13 次），不归这里管。
+`refresh_style_tree` 函数本身留着：**祖先的**动态属性变了 Qt 不重刷后代（核对框的 dragOver 就靠它）。
+同日删掉的：`message_box.qss` 与 `apply_message_box_style`（全仓早已没有 QMessageBox，确认框是 QDialog）、
+`set_theme_key` / `set_nav_theme`（没有一条 QSS 认 themeKey / navTheme）。
 """
 
 from __future__ import annotations
@@ -58,7 +69,7 @@ PAGE_STYLES: dict[str, str] = {
 }
 
 # 组件级 qss（按顺序拼在 base 之后）。brain = 两页共用的小控件（ui/widgets/brain/）
-WIDGET_STYLES: tuple[str, ...] = ("buttons", "menus", "message_box", "brain")
+WIDGET_STYLES: tuple[str, ...] = ("buttons", "menus", "brain")
 
 
 def _shift(hex_color: str, mode: str, percent: int) -> str:
@@ -107,8 +118,8 @@ def _substitute(qss: str, where: str) -> str:
 def _read(path: Path) -> str:
     """读一个 qss 并完成全部占位符替换。
 
-    替换放这里而不是放在拼装函数里——`apply_message_box_style()` 等旁路
-    直接调本函数，放在上层会漏掉它们。
+    替换放这里而不是放在拼装函数里——单独取某一份样式的调用方直接调本函数，
+    放在上层会漏掉它们。
     """
     if not path.is_file():
         return ""
@@ -209,15 +220,13 @@ def reload_app_styles(app: QApplication | None = None, *, from_config: bool = Fa
     缺省 `from_config=False`：沿用内存里当前的 theme 状态。若传 True 则重新读配置
     （比如外部改了 ui.yaml 想让界面跟上）。
 
-    动态属性选择器（themeKey / navTheme / btnRole / pageKey …）在 setStyleSheet
-    之后不会自动重算，必须对每棵顶层窗口树调 refresh_style_tree。
+    **只抛光这一遍**：`app.setStyleSheet()` 自己会把每个活着的控件重抛光、属性选择器跟着重算
+    （见文件头）。画出来的东西（logo、头像、图标位图）QSS 管不着，由 `MainWindow.refresh_theme` 重画。
     """
     app = app or QApplication.instance()
     if app is None:
         return
     apply_app_styles(app, sync_config=from_config)
-    for window in app.topLevelWidgets():
-        refresh_style_tree(window)
 
 
 def refresh_style(widget: QWidget) -> None:
@@ -230,8 +239,9 @@ def refresh_style(widget: QWidget) -> None:
 def refresh_style_tree(widget: QWidget) -> None:
     """重刷 widget 及其全部后代控件。
 
-    Qt 不会在祖先动态属性（如 themeKey）变化时自动重刷后代，
-    依赖 ``[themeKey=x] 子选择器`` 的样式需手动遍历重刷。
+    Qt 不会在**祖先**的动态属性变化时自动重刷后代，依赖 ``[prop=x] 后代选择器`` 的样式
+    （如核对框的 ``[dragOver=true] #checkDropTitle``）需手动遍历重刷。换主题 / 字号用不着它
+    （`app.setStyleSheet` 已经整体抛光过一遍）。
     """
     refresh_style(widget)
     for child in widget.findChildren(QWidget):
@@ -243,16 +253,6 @@ def mark_page_key(page: QWidget, key: str) -> None:
     page.setProperty("pageKey", key)
     page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
     refresh_style(page)
-
-
-def set_theme_key(widget: QWidget, key: str) -> None:
-    widget.setProperty("themeKey", key)
-    refresh_style(widget)
-
-
-def set_nav_theme(nav: QWidget, key: str) -> None:
-    nav.setProperty("navTheme", key)
-    refresh_style(nav)
 
 
 def set_btn_role(button: QWidget, role: str) -> None:
@@ -303,11 +303,3 @@ def mark_table(table: QWidget) -> None:
         if head is not None:
             head.setMaximumSectionSize(_MAX_COLUMN_W)
     refresh_style(table)
-
-
-def apply_message_box_style(box: QWidget) -> None:
-    """为 QMessageBox 强制应用深色样式（Windows 下需单独 setStyleSheet）。"""
-    box.setObjectName("appMessageBox")
-    box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-    box.setStyleSheet(load_widget_stylesheet("message_box"))
-    wire_button_cursors(box)

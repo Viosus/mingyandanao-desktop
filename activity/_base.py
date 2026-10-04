@@ -23,11 +23,15 @@ from __future__ import annotations
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
-from ui.styles.loader import mark_page_key, set_theme_key
+from ui.styles.loader import mark_page_key
 
 
 class PageActivity(QWidget):
-    """带 pageKey/themeKey 标记与导航能力的页面基类。"""
+    """带 pageKey 标记与导航能力的页面基类。
+
+    `theme_key` 留着只是各页的一个无害类属性（2026-10-04 起不再设 themeKey 属性、不再多抛光一遍：
+    没有一条 QSS 认它）。
+    """
 
     #: 页面 → 壳层：请求跳到 page_key，带 params（dict 或 None）
     navigate = Signal(str, object)
@@ -56,7 +60,6 @@ class PageActivity(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         mark_page_key(self, self.page_key)
-        set_theme_key(self, self.theme_key)
         #: 壳层注入的「当前单」提供者（页面之间不互相持有引用）：格式页要知道识别出来的料单
         #: 归哪一单，就问它；没注入（离屏测试、单页跑）时返回空 dict。
         self.context_provider = None

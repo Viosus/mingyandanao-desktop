@@ -107,11 +107,6 @@ QFrame[zjRole="infoBox"] {
     border-radius: 6px;
 }
 
-QLabel[class="diagramCaption"] {
-    color: @{text.faint};
-    font-size: 12px;
-}
-
 QTableWidget[zjRole="table"] {
     background-color: @{table.row};
     alternate-background-color: @{bg.panel};
@@ -187,34 +182,9 @@ QTextEdit:focus,
 QPlainTextEdit:focus,
 QDateTimeEdit:focus { border: 1px solid @{accent.primary}; }
 
-/* 带高亮态的字段 */
-QDoubleSpinBox[fieldActive="true"],
-QLineEdit[fieldActive="true"] {
-    border: 1px solid @{accent.primary};
-    color: @{accent.primary};
-    font-weight: 600;
-}
-
 QLabel[class="fieldLabel"] {
     color: @{text.secondary};
     font-size: 13px;
-}
-
-QLabel[class="unitLabel"] {
-    color: @{text.hint};
-    font-size: 13px;
-}
-
-QLabel[class="fieldHint"] {
-    color: @{text.faint};
-    font-size: 12px;
-}
-
-QLabel[class="sectionNum"] {
-    font-size: 15px;
-    font-weight: 700;
-    min-width: 24px;
-    color: @{accent.primary};
 }
 
 QLabel[class="formSectionTitle"] {
@@ -321,8 +291,10 @@ QPushButton[btnRole="settingsNav"] {
     font-size: 13px;
 }
 
-/* 选中项：左侧 2px 橙竖线 + 橙字。不再手抄 rgba——那四行是「改了 token 也不跟着变」的老坑 */
-QPushButton[btnRole="settingsNav"][navActive="true"] { border-left-color: @{accent.primary}; color: @{accent.primary}; }
+/* 选中项：左侧 2px 强调色竖线 + 强调色字。不再手抄 rgba——那四行是「改了 token 也不跟着变」的老坑。
+ * 2026-10-04 改：原先写的是 [navActive="true"]，而 NavRail 标当前项用的是 setChecked，没有一处设过
+ * navActive，设置页与报价页的当前项与别的项画得一模一样。tests/test_qss_guards.py 拿像素锁着。 */
+QPushButton[btnRole="settingsNav"]:checked { border-left-color: @{accent.primary}; color: @{accent.primary}; }
 
 QPushButton[btnRole="fail"] {
     background-color: @{state.errorBg};
@@ -334,11 +306,6 @@ QPushButton[btnRole="fail"] {
 }
 
 QPushButton[btnRole="fail"]:hover { background-color: @{state.errorBg|lighten:10}; }
-
-#paginationLabel {
-    color: @{text.secondary};
-    font-size: 13px;
-}
 
 QScrollArea {
     background: transparent;
@@ -716,11 +683,6 @@ QPushButton#suggestChip:hover {
 }
 
 /* 首页（activity/home_activity.py）：顶上的大会话框、「你还可以」、结果那一行 */
-#homeScroll,
-#homeCanvas {
-    background-color: transparent;
-}
-
 #promptBox {
     background-color: @{bg.input};
     border: 1px solid @{border.main};

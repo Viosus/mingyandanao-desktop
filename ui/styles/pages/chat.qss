@@ -1,4 +1,4 @@
-/* 对话页：Claude 式文档流 × 工控深色（themeKey=chat 暖橙 @{accent.chat} 为强调色）
+/* 对话页：Claude 式文档流 × 工控深色（强调色 @{accent.primary}，全应用同一支）
  *
  * 版式口径：内容区居中限宽 760px；助手消息无背景、文字直接落在页面上；
  * 用户消息是带强调色左边线的浅块；工具调用弱化成一行可展开的条。
@@ -56,7 +56,7 @@
 #pageRoot[pageKey="chat"] #sessionPanel QListWidget::item:selected {
     background-color: @{bg.active};
     color: @{text.primary};
-    border-left: 2px solid @{accent.chat};
+    border-left: 2px solid @{accent.primary};
 }
 
 /* ── 消息流容器 ── */
@@ -81,7 +81,7 @@ QLabel[class="roleLabel"][role="user"] {
 }
 
 QLabel[class="roleLabel"][role="assistant"] {
-    color: @{accent.chat};
+    color: @{accent.primary};
 }
 
 /* ── 用户消息：浅块 + 青左线 ── */
@@ -89,7 +89,7 @@ QLabel[class="roleLabel"][role="assistant"] {
 #userBlock {
     background-color: @{bg.hover};
     border: none;
-    border-left: 2px solid @{accent.chat|darken:40};
+    border-left: 2px solid @{accent.primary|darken:40};
     border-radius: 8px;
 }
 
@@ -136,14 +136,14 @@ QLabel[class="messageBody"] {
 #toolStrip QPushButton[class="toolToggle"] {
     background: transparent;
     border: none;
-    color: @{accent.chat};
+    color: @{accent.primary};
     font-size: 11px;
     padding: 1px 4px;
     min-height: 16px;
 }
 
 #toolStrip QPushButton[class="toolToggle"]:hover {
-    color: @{accent.chat|lighten:15};
+    color: @{accent.primary|lighten:15};
     text-decoration: underline;
 }
 
@@ -163,13 +163,13 @@ QLabel[class="messageBody"] {
 
 #confirmCard {
     background-color: @{bg.app|lighten:8};
-    border: 1px solid @{accent.check|darken:45};
-    border-left: 3px solid @{accent.check};
+    border: 1px solid @{accent.primary|darken:45};
+    border-left: 3px solid @{accent.primary};
     border-radius: 8px;
 }
 
 #confirmCard QLabel[class="confirmTitle"] {
-    color: @{accent.check};
+    color: @{accent.primary};
     font-size: 13px;
     font-weight: 700;
 }
@@ -190,7 +190,7 @@ QLabel[class="messageBody"] {
     font-size: 12px;
     font-family: "Consolas", "Microsoft YaHei", monospace;
     background-color: @{bg.app|lighten:4};
-    border: 1px solid @{accent.check|darken:60};
+    border: 1px solid @{accent.primary|darken:60};
     border-radius: 6px;
     padding: 8px 10px;
     line-height: 155%;
@@ -209,12 +209,15 @@ QLabel[class="messageBody"] {
     padding: 2px 0;
 }
 
+/* 2026-10-04 修：这一块原先少了「;}」，把下面 warn 那条一起吞掉，Qt 两条都丢，出错与警示
+   一直是 text.hint 灰。warn 也不能写成「#noticeLine[...] QLabel」——NoticeLine 自己就是 QLabel，
+   后代选择器永远命中不了。tests/test_qss_guards.py 锁着。 */
 #noticeLine[kind="error"] {
-    color: @{state.error|lighten:15}
+    color: @{state.error};
+}
 
-#noticeLine[kind="warn"] QLabel {
+#noticeLine[kind="warn"] {
     color: @{state.warn};
-};
 }
 
 /* ── 空会话引导（2026-09-24 照得到2：一句大字问候，正文色、不加粗、不上强调色——
@@ -243,7 +246,7 @@ QPushButton#suggestChip:pressed {
 }
 
 #pageRoot[pageKey="chat"] #composer[focused="true"] {
-    border: 1px solid @{accent.chat};
+    border: 1px solid @{accent.primary};
 }
 
 #pageRoot[pageKey="chat"] #chatInput {
@@ -261,7 +264,7 @@ QPushButton#suggestChip:pressed {
 }
 
 #pageRoot[pageKey="chat"] #busyHint {
-    color: @{accent.chat};
+    color: @{accent.primary};
     font-size: 12px;
 }
 
@@ -272,7 +275,7 @@ QPushButton#suggestChip:pressed {
 #fileDropCard {
     background-color: @{bg.card};
     border: 1px solid @{border.main};
-    border-left: 3px solid @{accent.chat};
+    border-left: 3px solid @{accent.primary};
     border-radius: 8px;
 }
 
@@ -298,7 +301,7 @@ QPushButton#suggestChip:pressed {
 #formCard {
     background-color: @{bg.card};
     border: 1px solid @{border.main};
-    border-left: 3px solid @{accent.chat};
+    border-left: 3px solid @{accent.primary};
     border-radius: 8px;
 }
 
@@ -309,7 +312,7 @@ QPushButton#suggestChip:pressed {
 }
 
 #formCard #formGroupName {
-    color: @{accent.chat};
+    color: @{accent.primary};
     font-size: 12px;
     font-weight: 600;
     padding-top: 6px;
@@ -353,7 +356,7 @@ QPushButton#suggestChip:pressed {
 /* 「建议填」的缺项 / 生成结果：只是给人看一眼，不是拦路，用中性色不用告警橙
    （2026-09-08 用户：硬约束只有产品本身的参数）*/
 #formCard #formProblem[missing="false"] {
-    border-left: 3px solid @{accent.chat};
+    border-left: 3px solid @{accent.primary};
 }
 
 /* ── 「从文件读出来的信息」核对面板（2026-09-08 用户第 2 条）──
@@ -366,7 +369,7 @@ QPushButton#suggestChip:pressed {
 }
 
 #formCard #readoutPanel #readoutCaption {
-    color: @{accent.chat};
+    color: @{accent.primary};
     font-size: 12px;
     font-weight: 600;
 }
@@ -410,7 +413,7 @@ QPushButton#suggestChip:pressed {
 }
 
 #chatSidePanel #sidePanelCaption {
-    color: @{accent.chat};
+    color: @{accent.primary};
     font-size: 12px;
     font-weight: 600;
 }

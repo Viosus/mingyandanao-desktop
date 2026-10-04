@@ -1798,10 +1798,12 @@ class MainWindow(QMainWindow):
         """主题（深/浅、字号）改完之后调一次。
 
         QSS 与 QPalette 由 `reload_app_styles` 负责，但**画出来的东西 QSS 管不着**——侧栏的 logo、
-        搜索框、头像，都要重画；单独开着的窗口一起刷。设置页改外观后走这个入口。
-        """
-        from ui.styles.loader import refresh_style_tree
+        搜索框、头像，都要重画。设置页改外观后走这个入口。
 
+        2026-10-04（卡顿与瘦身 W17）：这里不再对本窗与单独开着的窗口 `refresh_style_tree`——
+        `app.setStyleSheet` 已经把每个活着的控件（含单独的窗口）重抛光过一遍，再来一遍只是把约
+        2100 个控件多抛光一次（见 ui/styles/loader.py 文件头）。
+        """
         # 界面配置刚重载过：侧栏的三个时长也重读一次（悬停与 resize 只用交进去的数，复核 #42 那条口径）
         self._load_sidebar_timing()
         # 图标轨的宽度跟字号走：空位与浮着的侧栏一起按新字号重设，内容列才不会和侧栏错开一截
@@ -1811,9 +1813,6 @@ class MainWindow(QMainWindow):
         self._sync_min_width()
         self._sidebar.refresh_theme()
         self._place_sidebar()
-        refresh_style_tree(self)
-        for win in self._windows.values():
-            refresh_style_tree(win)
         # 眼睛那几扇是桌面上的顶层窗，不在这棵树里：换了字号要按新字号量一次（颜色画的时候现取）
         self._eye_ctl.refresh_theme()
 
