@@ -199,14 +199,14 @@ def test_menu_exec_with_a_point_is_callable_on_this_binding():
     """`menu.exec(QPoint)` 在当前绑定上必须能调、能返回。
 
     Win10（PySide6）本来就有 exec；Win7（PySide2）靠垫片。这条两边都锁。
-    """
-    from PySide6.QtCore import QTimer
 
+    2026-10-04：原先用两枪 `QTimer.singleShot` 关菜单，没用上的那一枪留到后面别的用例里
+    才开火，对着一个已经析构的 QMenu 调 close，被那边的 no_slot_errors 闸门记成错误
+    （test_brain_tasks 紧跟在它后面跑时实见）。改走 `_exec_and_close`，用完就停。
+    """
     menu = QMenu()
     menu.addAction("甲")
-    QTimer.singleShot(150, lambda: (QApplication.activePopupWidget() or menu).close())
-    QTimer.singleShot(600, lambda: (QApplication.activePopupWidget() or menu).close())
-    menu.exec(QPoint(0, 0))       # 不崩即可（返回 None 表示没选中）
+    _exec_and_close(lambda: menu.exec(QPoint(0, 0)))   # 不崩即可（返回 None 表示没选中）
 
 
 # ---------------------------------------------- 2026-09-12 系统排查扫出来的两处

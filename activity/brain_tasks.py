@@ -95,6 +95,7 @@ from __future__ import annotations
 
 import sys
 import traceback
+import weakref
 from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QElapsedTimer, QThread, QTimer, Signal
@@ -214,6 +215,24 @@ class BrainTask(QThread):
 
     def _drop(self) -> None:
         _LIVE.discard(self)
+
+
+def discard_on_finish(task: BrainTask, bucket: set) -> None:
+    """任务跑完从页面那个集合 `bucket` 里拿出来（2026-10-04 卡顿与瘦身第二波）。
+
+    原先两页写的是 `task.finished.connect(lambda t=task: bucket.discard(t))`：连接挂在任务自己身上，
+    lambda 又握着任务本身——任务、它的 C++ 对象、连同挂着的几个 lambda 一个都放不掉，
+    每次访问服务器留下一份（实测 5 个任务跑完 5 个都还在）。这里 lambda 只握一个弱引用，
+    任务从 `_LIVE` 拿出来之后就真的回收了。**`_LIVE` 的退出语义一个字没动**：它仍在 `_drop` 时才松手。
+    """
+    ref = weakref.ref(task)
+
+    def _discard() -> None:
+        t = ref()
+        if t is not None:
+            bucket.discard(t)
+
+    task.finished.connect(_discard)
 
 
 def live_tasks() -> list:

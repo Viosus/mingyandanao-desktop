@@ -1112,4 +1112,12 @@ class SplitController(QObject):
         if pos is None:
             btn = self._win._content_header.tab_strip().tab_button(key)  # noqa: SLF001
             pos = btn.mapToGlobal(QPoint(0, btn.height())) if btn is not None else QCursor.pos()
-        menu.exec(QPoint(pos))
+        try:
+            menu.exec(QPoint(pos))
+        finally:
+            # 用完就收（2026-10-04）：不收就每右键一次页签多一扇藏着的菜单窗（约 174 KB，换主题逐个重抛光）。
+            # exec 期间 Qt 可能已经删了它（PySide2 上实见，同 table_menu._show），收不了就算了
+            try:
+                menu.deleteLater()
+            except RuntimeError:
+                pass

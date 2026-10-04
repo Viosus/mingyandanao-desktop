@@ -9,8 +9,12 @@
 三样东西，资源页与首页各摆一份，**共用同一个模型**（选中各管各的，2026-09-28 起选中只是样子）：
 - `CardListModel`：卡片数据（`bll.widgets.card_text.CardItem`）。**内容没变不重置**——
   刷新时选中与滚动位置不能跳；
-- `CardDelegate`：一张卡片怎么画。全部自己画（QPainter），**颜色画的那一刻现取主题**
-  （`T.token`），不缓存——同 `arrow_marks.py` 那条：换主题只重抛光 QSS，缓存的颜色不会跟着变；
+- `CardDelegate`：一张卡片怎么画。全部自己画（QPainter），**颜色画的那一刻按当前主题取**
+  （`T.token`）——同 `arrow_marks.py` 那条：换主题只重抛光 QSS，不认主题的缓存不会跟着变。
+  2026-10-04（卡顿第二波）起记了三样，**钥匙里都带着主题**：颜色按 (主题, token)、字体按
+  (视图字体, 字号缩放)、整张卡片画好的图按 (卡片内容, 大小, 选中 / 悬停 / 焦点 / 拖放 / 「···」悬停,
+  主题, 字号, 字体, 像素比)——滚一格原先把看得见的几十张卡片从头画一遍（FHD 一屏约 8 ms），
+  现在只是贴图。图的总量按视区大小封顶（8～64 MB），换一批卡片 / 换主题 / 换字号 / 改尺寸就扔掉；
 - `CardGridView`：一个 `QListView`（列表模式、从左到右、自动换行）。选中、滚动、键盘、
   悬停提示、无障碍都是 Qt 自带的，而且**只画看得见的那几张**——上千单也不卡。
   手写一个滚动区就得把选中、键盘、命中测试全重写一遍。
@@ -54,6 +58,9 @@
 
 from __future__ import annotations
 
+import math
+from collections import OrderedDict
+
 from PySide6.QtCore import (
     QAbstractListModel,
     QEvent,
@@ -67,7 +74,17 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QTextLayout, QTextOption
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QTextLayout,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -75,8 +92,10 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
     QStyleOption,
+    QStyleOptionViewItem,
 )
 
+from bll.widgets import theme as _theme
 from bll.widgets.card_text import SORT_KEYS, CardItem
 from bll.widgets.theme import T
 
@@ -118,6 +137,11 @@ GRID_CHOICES = {
 #: 模型里取整张卡片（`CardItem`）用的角色
 ROLE_ITEM = Qt.ItemDataRole.UserRole + 1
 
+#: 画好的卡片图最多占多少（2026-10-04，见 `CardDelegate._pixmap_budget`）：至少 8 MB，最多 64 MB。
+#: 是内存上的护栏，不是给人调的业务限值
+_PIXMAP_MIN_BYTES = 8 * 1024 * 1024
+_PIXMAP_MAX_BYTES = 64 * 1024 * 1024
+
 
 def _clamped_int(key: str, value):
     """数字项按 `GRID_INT_LIMITS` 夹紧；读不成整数（含 True / False）返回 None，由调用方决定退路。"""
@@ -151,12 +175,26 @@ def grid_config() -> dict:
     return out
 
 
+#: (主题, token) -> QColor（2026-10-04）。键里有主题：换主题取的就是另一格，不会留着旧颜色；
+#: 一张卡片要取十来次色，`T.token` 每次都抄一整份主题字典，记一下省掉这一截
+_COLOR_CACHE: dict = {}
+
+
 def _color(token: str) -> QColor:
-    """当前主题的色（每次现取）；配错 token 退一个中性灰，不抛（同 line_icons.token_color）。"""
-    try:
-        return QColor(T.token(token))
-    except (KeyError, AttributeError):
-        return QColor("#8b94a6")
+    """当前主题的色（画的那一刻按当前主题取）；配错 token 退一个中性灰，不抛（同 line_icons.token_color）。
+
+    返回的是一份新的 QColor（调用方会 setAlpha），记着的那一份不会被改脏。"""
+    key = (_theme.current_mode(), token)
+    hit = _COLOR_CACHE.get(key)
+    if hit is None:
+        try:
+            hit = QColor(T.token(token))
+        except (KeyError, AttributeError):
+            hit = QColor("#8b94a6")
+        if len(_COLOR_CACHE) > 512:
+            _COLOR_CACHE.clear()
+        _COLOR_CACHE[key] = hit
+    return QColor(hit)
 
 
 def _align(*flags) -> int:
@@ -267,7 +305,25 @@ class CardListModel(QAbstractListModel):
 
 # ================================================================ 画一张卡片
 
+#: (种类, 宽, 高, 圆角, 耳朵的宽高) -> 摆在原点的外轮廓（2026-10-04）。文件夹那条要 `united` 一次，
+#: 每张卡片每次重画都算一遍（实测一张 31 µs）；同样大小的卡片轮廓一模一样，算一次挪过去就行
+_OUTLINE_CACHE: dict = {}
+
+
 def _outline(box: QRectF, kind: str, radius: float) -> QPainterPath:
+    """卡片外轮廓（同样大小的只算一次，挪到 box 的位置交出去）。"""
+    tab = (float(T.px(6)), float(T.px(72)), float(T.px(6))) if kind == "folder" else None
+    key = (kind, round(box.width(), 3), round(box.height(), 3), round(float(radius), 3), tab)
+    path = _OUTLINE_CACHE.get(key)
+    if path is None:
+        path = _outline_at_origin(QRectF(0.0, 0.0, box.width(), box.height()), kind, radius)
+        if len(_OUTLINE_CACHE) > 64:
+            _OUTLINE_CACHE.clear()
+        _OUTLINE_CACHE[key] = path
+    return path.translated(box.x(), box.y())
+
+
+def _outline_at_origin(box: QRectF, kind: str, radius: float) -> QPainterPath:
     """卡片外轮廓。文件夹左上角多一个小耳朵，一眼看得出是文件夹。"""
     path = QPainterPath()
     if kind == "folder":
@@ -340,6 +396,89 @@ class CardDelegate(QStyledItemDelegate):
     def __init__(self, view: "CardGridView") -> None:
         super().__init__(view)
         self._view = view
+        #: (视图字体, 字号缩放) -> (几种字体, 它们的 QFontMetrics)；见 `_fonts`
+        self._font_key = None
+        self._font_set: dict = {}
+        self._metric_set: dict = {}
+        #: 整张卡片画好的图（见 `_card_pixmap`）：钥匙 -> QPixmap，按用过的先后排
+        self._pixmaps = OrderedDict()
+        self._pixmap_bytes = 0
+
+    # ---- 缓存（2026-10-04 卡顿第二波：滚一格原先把看得见的几十张卡片从头画一遍） ----
+
+    def clear_cache(self) -> None:
+        """扔掉画好的卡片图与记着的字体（换了一批卡片、换主题 / 换字号 / 改了尺寸时网格调）。"""
+        self._pixmaps.clear()
+        self._pixmap_bytes = 0
+        self._font_key = None
+
+    def cached_pixmaps(self) -> int:
+        """记着几张画好的卡片图（测试与量数用）。"""
+        return len(self._pixmaps)
+
+    def _pixmap_budget(self) -> int:
+        """画好的卡片图最多占多少字节：视区那么大的三屏，夹在 8～64 MB 之间。
+
+        一屏放得下的卡片都要记得住（不然滚一格就互相挤掉，比不记还慢）；记多了又白占内存
+        ——这台机器可能只有 8 GB。"""
+        vp = self._view.viewport()
+        try:
+            ratio = max(1.0, float(vp.devicePixelRatioF()))
+        except (AttributeError, RuntimeError):
+            ratio = 1.0
+        screen = int(vp.width() * vp.height() * ratio * ratio * 4)
+        return max(_PIXMAP_MIN_BYTES, min(_PIXMAP_MAX_BYTES, screen * 3))
+
+    def _card_pixmap(self, painter: QPainter, option, index, item: CardItem):
+        """这张卡片此刻该长的样子，画成一张图记着；同样子再画就直接贴图。画不了返回 None（照常现画）。
+
+        钥匙里有画出来会不一样的每一样：卡片内容（`CardItem`，原始数据行不算）、大小、选中 / 悬停 /
+        键盘焦点 / 拖放高亮 / 「···」悬停、当前主题（颜色仍按画的那一刻的主题取）、字号缩放、
+        视图字体、屏幕像素比（图按像素比画，高分屏上不糊）。"""
+        rect = option.rect
+        w, h = rect.width(), rect.height()
+        if w <= 0 or h <= 0:
+            return None
+        try:
+            ratio = max(1.0, float(painter.device().devicePixelRatioF()))
+        except (AttributeError, RuntimeError):
+            ratio = 1.0
+        state = option.state
+        row = index.row()
+        key = (item, w, h,
+               bool(state & QStyle.StateFlag.State_Selected),
+               bool(state & QStyle.StateFlag.State_MouseOver),
+               bool(state & QStyle.StateFlag.State_HasFocus),
+               self._view.drop_row() == row, self._view.more_hover_row() == row,
+               _theme.current_mode(), _theme.font_scale(), self._view.font().key(), round(ratio, 3))
+        try:
+            pm = self._pixmaps.get(key)
+        except TypeError:          # 卡片里有不可哈希的东西：不记，照常现画
+            return None
+        if pm is not None:
+            self._pixmaps.move_to_end(key)
+            return pm
+        pm = QPixmap(int(math.ceil(w * ratio)), int(math.ceil(h * ratio)))
+        if pm.isNull():
+            return None
+        pm.setDevicePixelRatio(ratio)
+        pm.fill(Qt.GlobalColor.transparent)
+        local = QStyleOptionViewItem(option)
+        local.rect = QRect(0, 0, w, h)
+        p = QPainter(pm)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+            self._paint_card(p, local, index, item)
+        finally:
+            p.end()
+        self._pixmaps[key] = pm
+        self._pixmap_bytes += pm.width() * pm.height() * 4
+        budget = self._pixmap_budget()
+        while self._pixmap_bytes > budget and len(self._pixmaps) > 1:
+            _old, gone = self._pixmaps.popitem(last=False)
+            self._pixmap_bytes -= gone.width() * gone.height() * 4
+        return pm
 
     # ---- 字体（跟着视图的字体与字号缩放走） ----
 
@@ -350,14 +489,26 @@ class CardDelegate(QStyledItemDelegate):
         return font
 
     def _fonts(self) -> dict:
-        return {
-            "title": self._font(15, bold=True),
-            "title_missing": self._font(15),
-            "line": self._font(13),
-            "foot": self._font(12),
-            "badge": self._font(10, bold=True),
-            "header": self._font(12),
-        }
+        """六种字体；视图字体与字号缩放没变就用记着的那一份（原先每张卡片每次重画都新建 6 个 QFont）。
+        交出去的字典调用方只读不改。"""
+        key = (self._view.font().key(), _theme.font_scale())
+        if key != self._font_key:
+            self._font_set = {
+                "title": self._font(15, bold=True),
+                "title_missing": self._font(15),
+                "line": self._font(13),
+                "foot": self._font(12),
+                "badge": self._font(10, bold=True),
+                "header": self._font(12),
+            }
+            self._metric_set = {name: QFontMetrics(f) for name, f in self._font_set.items()}
+            self._font_key = key
+        return self._font_set
+
+    def _metrics(self, name: str) -> QFontMetrics:
+        """`_fonts()` 里那几种字体的 QFontMetrics（同一份记着）。"""
+        self._fonts()
+        return self._metric_set[name]
 
     # ---- 尺寸 ----
 
@@ -393,7 +544,7 @@ class CardDelegate(QStyledItemDelegate):
         foot_right = geo.more.left() - T.px(6)
         if item.status:
             # AI 收件箱状态片（2026-09-28）：贴着「···」、页脚那一行垂直居中；日期让出这一截
-            sfm = QFontMetrics(fonts["badge"])
+            sfm = self._metrics("badge")
             sw = sfm.horizontalAdvance(item.status) + T.px(12)
             sh = max(T.px(18), sfm.height() + T.px(4))
             # 最多占页脚那一行的一半多一点：卡片窄（170～210px）时原先把日期整个吃成「…」
@@ -404,12 +555,12 @@ class CardDelegate(QStyledItemDelegate):
         limit = geo.footer.top() - T.px(2)
 
         title_font = fonts["title_missing"] if item.title_missing else fonts["title"]
-        title_fm = QFontMetrics(title_font)
+        title_fm = self._metrics("title_missing" if item.title_missing else "title")
         line_h = title_fm.height()
         widths = [inner_w, inner_w]
         first_x = left
         if item.kind == "file":
-            bfm = QFontMetrics(fonts["badge"])
+            bfm = self._metrics("badge")
             geo.badge_text = item.badge or "FILE"
             bw = bfm.horizontalAdvance(geo.badge_text) + T.px(12)
             bh = max(T.px(18), bfm.height() + T.px(4))
@@ -425,8 +576,7 @@ class CardDelegate(QStyledItemDelegate):
             y += line_h
         y += T.px(6)
 
-        line_font = fonts["line"]
-        lfm = QFontMetrics(line_font)
+        lfm = self._metrics("line")
         lh = lfm.height()
         for n, text in enumerate(item.lines):
             if y + lh > limit:
@@ -462,7 +612,7 @@ class CardDelegate(QStyledItemDelegate):
                 contract = str(row.get("contract_no") or "").strip()
                 doc_no = str(row.get("doc_no") or "").strip()
                 if doc_no and contract:
-                    fm = QFontMetrics(self._fonts()["line"])
+                    fm = self._metrics("line")
                     split = box.left() + fm.horizontalAdvance(f"{contract} ·")
                     if pos.x() > split:
                         return doc_no
@@ -508,7 +658,11 @@ class CardDelegate(QStyledItemDelegate):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
             if item.is_card:
-                self._paint_card(painter, option, index, item)
+                pm = self._card_pixmap(painter, option, index, item)
+                if pm is not None:
+                    painter.drawPixmap(QRect(option.rect).topLeft(), pm)
+                else:
+                    self._paint_card(painter, option, index, item)
             else:
                 self._paint_header(painter, QRect(option.rect), item)
         finally:
@@ -518,7 +672,7 @@ class CardDelegate(QStyledItemDelegate):
         painter.setFont(self._fonts()["header"])
         painter.setPen(_color("text.faint"))
         box = QRect(rect).adjusted(T.px(2), 0, 0, -T.px(6))
-        fm = QFontMetrics(painter.font())
+        fm = self._metrics("header")
         painter.drawText(box, _LEFT_BOTTOM,
                          fm.elidedText(item.title, Qt.TextElideMode.ElideRight, max(1, box.width())))
 
@@ -578,13 +732,14 @@ class CardDelegate(QStyledItemDelegate):
         if item.footer:
             painter.setFont(fonts["foot"])
             painter.setPen(_color("text.hint"))
-            fm = QFontMetrics(fonts["foot"])
+            fm = self._metrics("foot")
             painter.drawText(geo.footer, _LEFT_MID,
                              fm.elidedText(item.footer, Qt.TextElideMode.ElideRight,
                                            max(1, geo.footer.width())))
 
         if item.status and not geo.status.isNull():
-            self._paint_status(painter, geo.status, item.status, item.status_level, fonts["badge"])
+            self._paint_status(painter, geo.status, item.status, item.status_level, fonts["badge"],
+                               self._metrics("badge"))
 
         self._paint_more(painter, geo.more, self._view.more_hover_row() == index.row())
 
@@ -599,7 +754,8 @@ class CardDelegate(QStyledItemDelegate):
     }
 
     @classmethod
-    def _paint_status(cls, painter: QPainter, rect: QRect, text: str, level: str, font) -> None:
+    def _paint_status(cls, painter: QPainter, rect: QRect, text: str, level: str, font,
+                      fm=None) -> None:
         """AI 收件箱状态片：一块圆角底 + 状态词（数据，不是说明；颜色每次现取，换主题跟着变）。"""
         fg, bg, alpha = cls._STATUS_COLORS.get(level or "", cls._STATUS_COLORS["ok"])
         fill = QColor(_color(bg))
@@ -610,7 +766,7 @@ class CardDelegate(QStyledItemDelegate):
         painter.fillPath(path, fill)
         painter.setFont(font)
         painter.setPen(_color(fg))
-        fm = QFontMetrics(font)
+        fm = fm if fm is not None else QFontMetrics(font)
         painter.drawText(rect, _CENTER, fm.elidedText(text, Qt.TextElideMode.ElideRight,
                                                       max(1, rect.width() - T.px(8))))
 
@@ -768,6 +924,8 @@ class CardGridView(QListView):
         height = self.card_height()
         changed = (cols, card_w, row_w, half, height) != (
             self._cols, self._card_w, self._row_w, self.spacing(), getattr(self, "_laid_height", None))
+        if changed:
+            self._drop_card_cache()          # 卡片换了尺寸，旧尺寸的图用不上了
         self._cols, self._card_w, self._row_w = cols, card_w, row_w
         self._laid_height = height
         if self.spacing() != half:
@@ -904,9 +1062,17 @@ class CardGridView(QListView):
         finally:
             self._applying_scroll = False
 
+    def _drop_card_cache(self) -> None:
+        delegate = self.itemDelegate()
+        clear = getattr(delegate, "clear_cache", None)
+        if callable(clear):
+            clear()
+
     def reset(self) -> None:
-        """模型重置（`set_items` 换了一批卡片）：记着行号的那几样一并清掉（文件头第 7 条）。"""
+        """模型重置（`set_items` 换了一批卡片）：记着行号的那几样一并清掉（文件头第 7 条），
+        画好的卡片图也扔掉（2026-10-04：上一批的图留着只是白占内存）。"""
         super().reset()
+        self._drop_card_cache()
         self._pending_scroll = None
         self._drop_row = -1
         if self._more_hover >= 0:
@@ -1183,10 +1349,18 @@ class CardGridView(QListView):
             self.scheduleDelayedItemsLayout()
         super().showEvent(event)
 
+    def hideEvent(self, event) -> None:  # noqa: N802
+        # 藏起来（切到别的页、最小化）就把画好的卡片图扔掉：四张网格各能攒到 8～64 MB，
+        # 人在别的页干活时那些图谁也看不见。再露出来时第一遍照常现画、顺手记上。
+        self._drop_card_cache()
+        super().hideEvent(event)
+
     def changeEvent(self, event) -> None:  # noqa: N802
         kind = event.type()
         if kind in (QEvent.Type.StyleChange, QEvent.Type.PaletteChange, QEvent.Type.FontChange):
-            # 换主题 / 换字号：颜色本来就是画的时候现取的，重画一遍就跟上；字号变了卡片尺寸也要重算
+            # 换主题 / 换字号：颜色本来就是画的时候现取的，重画一遍就跟上；字号变了卡片尺寸也要重算。
+            # 画好的卡片图一并扔掉（钥匙里本来就有主题与字号，这里扔是不让旧图白占着内存）
+            self._drop_card_cache()
             if self._apply_geometry():
                 self.scheduleDelayedItemsLayout()
             self.viewport().update()

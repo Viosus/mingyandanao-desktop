@@ -42,7 +42,7 @@ from typing import Any, Callable, Dict, List, Optional, Set
 from PySide6.QtCore import QElapsedTimer, QObject, Signal
 from PySide6.QtWidgets import QApplication
 
-from activity.brain_tasks import BrainTask, ReadGeneration
+from activity.brain_tasks import BrainTask, ReadGeneration, discard_on_finish
 from bll.brain.errors import BrainError
 from bll.todos import local_store
 from bll.todos.meeting_todos import collect_open_todos
@@ -362,7 +362,8 @@ class TodoFeed(QObject):
         task.done.connect(on_done)
         if finished is not None:
             task.finished.connect(finished)
-        task.finished.connect(lambda t=task: self._tasks.discard(t))
+        # 弱引用摘（brain_tasks.discard_on_finish）：lambda 握着任务本身，任务就永远放不掉
+        discard_on_finish(task, self._tasks)
         task.start()
         return task
 

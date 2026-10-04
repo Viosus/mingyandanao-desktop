@@ -51,7 +51,7 @@ import math
 import time
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QPainter
+from PySide6.QtGui import QColor, QCursor, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
 from bll.version import AI_NAME
@@ -190,6 +190,8 @@ class EyeAssistant(QWidget):
     _ACTIVE_S = 2.0
     #: 在想 / 在忙时外圈每一拍转多少度
     _SPIN_STEP = 12
+    #: 瞳孔至少挪这么多像素才重画（2026-10-04；挪不到半个像素肉眼看不出，白画一遍阴影）
+    _PUPIL_STEP_PX = 0.5
     #: 多久重查一次桌面合成开没开（秒）。Win7 上换主题会把它开开关关
     _COMPOSITION_RECHECK_S = 5.0
     #: 钟。单拆出来是为了让用例换掉它（`eye._now = lambda: t`）
@@ -455,7 +457,9 @@ class EyeAssistant(QWidget):
             dist = math.hypot(dx, dy)
             if dist >= 1.0:
                 angle, offset = math.atan2(dy, dx), min(1.0, dist / 240.0)
-                if abs(angle - self._angle) > 1e-3 or abs(offset - self._offset) > 1e-3:
+                # 瞳孔挪不到半个像素就不重画（2026-10-04）：鼠标在别的程序里、离眼睛很远地动，
+                # 方向角每拍只变一丁点，原先照样每 60ms 整只眼睛连阴影重画一遍（实测 16 次/秒）
+                if self._pupil_shift(angle, offset) >= self._PUPIL_STEP_PX:
                     self._angle, self._offset = angle, offset
                     dirty = True
         if dirty:
@@ -465,6 +469,19 @@ class EyeAssistant(QWidget):
         want = self._TRACK_MS if self._wants_fast(now) else self._IDLE_MS
         if self._timer.interval() != want:
             self._timer.setInterval(want)
+
+    def _pupil_shift(self, angle: float, offset: float) -> float:
+        """看向 (angle, offset) 时瞳孔中心离上一次画的位置多远（像素）。
+        与 `eye_paint.paint_eye` 同一个算法：瞳孔偏 r × 0.28 × max(0.25, min(1, offset))。"""
+        r = self._body_rect().height() / 2.0
+
+        def at(a: float, o: float) -> tuple:
+            scale = r * 0.28 * max(0.25, min(1.0, float(o)))
+            return scale * math.cos(a), scale * math.sin(a)
+
+        x0, y0 = at(self._angle, self._offset)
+        x1, y1 = at(angle, offset)
+        return math.hypot(x1 - x0, y1 - y0)
 
     # ---------------------------------------------------------------- 桌面合成（Win7 兜底）
 
@@ -567,7 +584,16 @@ class EyeAssistant(QWidget):
         menu.addAction("回到右下角", lambda: self._snap_to("br"))
         menu.addSeparator()
         menu.addAction("不显示眼睛助手", lambda: self.menu_action.emit("hide"))
-        menu.exec(at if at is not None else self.geometry().center())
+        try:
+            menu.exec(at if at is not None else self.geometry().center())
+        finally:
+            # 用完就收（2026-10-04）：挂在眼睛上的 QMenu 不收，每右键一次多一扇藏着的菜单窗。
+            # 照旧把它交回去（自检与用例要读它的几项），收是排在事件队列里的，读完才真删；
+            # exec 期间 Qt 可能已经删了它（PySide2 上实见，同 table_menu._show），收不了就算了
+            try:
+                menu.deleteLater()
+            except RuntimeError:
+                pass
         return menu
 
     def _snap_to(self, corner: str) -> None:
@@ -688,18 +714,58 @@ class EyeAssistant(QWidget):
             return QPointF(body.right() - half, body.center().y())
         return body.center()
 
+    def _paint_static(self, p: QPainter, tk: dict, body: QRectF) -> None:
+        """不随眼珠动的那一层：没开合成时垫底的圆、底盘与软阴影。"""
+        if not self._composited:
+            # 没开合成：遮罩里面的每个像素都得画上东西，不然是黑的
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(tk.get("bg.app") or "#ffffff"))
+            p.drawEllipse(QRectF(self._ring_box()))
+        paint.paint_eye_body(p, body, self._edge, tk, shadow=self._composited)
+
+    def _static_layer(self, tk: dict, body: QRectF):
+        """底盘 + 软阴影画一次记成一张图（2026-10-04）：8 层阴影占了每一帧的七成，而在想 / 在忙时
+        外圈要 60ms 转一拍。钥匙里有窗口大小、像素比、贴哪条边、合成开没开、底盘的矩形与**这一层用到的
+        三个颜色**——颜色仍是画的时候现取的（`tokens()`），换主题钥匙就变，不会留着旧颜色。
+        画不出来（尺寸为 0 之类）返回 None，照原样直接画。"""
+        try:
+            ratio = max(1.0, float(self.devicePixelRatioF()))
+        except (AttributeError, RuntimeError):
+            ratio = 1.0
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return None
+        key = (w, h, round(ratio, 3), self._edge, self._composited,
+               (body.x(), body.y(), body.width(), body.height()),
+               tk.get("eye.body"), tk.get("shadow.base"), tk.get("bg.app"))
+        cached = getattr(self, "_layer_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        pm = QPixmap(int(math.ceil(w * ratio)), int(math.ceil(h * ratio)))
+        if pm.isNull():
+            return None
+        pm.setDevicePixelRatio(ratio)
+        pm.fill(Qt.GlobalColor.transparent)
+        lp = QPainter(pm)
+        try:
+            lp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            self._paint_static(lp, tk, body)
+        finally:
+            lp.end()
+        self._layer_cache = (key, pm)
+        return pm
+
     def paintEvent(self, event) -> None:  # noqa: N802, ARG002
         p = QPainter(self)
         try:
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             tk = tokens()
             body = self._body_rect()
-            if not self._composited:
-                # 没开合成：遮罩里面的每个像素都得画上东西，不然是黑的
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(tk.get("bg.app") or "#ffffff"))
-                p.drawEllipse(QRectF(self._ring_box()))
-            paint.paint_eye_body(p, body, self._edge, tk, shadow=self._composited)
+            layer = self._static_layer(tk, body)
+            if layer is not None:
+                p.drawPixmap(0, 0, layer)
+            else:
+                self._paint_static(p, tk, body)
             paint.paint_state_ring(p, body, self._edge, self._state, self._spin, tk)
             paint.paint_eye(p, self._eye_center(), body.height() / 2.0, self._angle,
                             self._offset, tk, body=False)

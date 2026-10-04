@@ -35,6 +35,8 @@ from ui.widgets.line_icons import IconButton
 
 #: 预览区最小高度（像素）。矮了看不出横竖，人就没法判断
 _VIEW_MIN_H = 380
+#: 记着最近几张渲好的预览（页 × 角度）。一张约 5 MB，翻页来回转几下够用，不一路攒着
+_RENDER_KEEP = 6
 
 
 class PdfRotateDialog(QDialog):
@@ -51,6 +53,10 @@ class PdfRotateDialog(QDialog):
         self._turn = 0
         self._page = 1
         self._pages = max(1, pdf_rotate.page_count(self._path))
+        #: (页, 角度) -> (QPixmap | None, 渲出来没有, 说明)，见 `_rendered`；按用过的先后排
+        self._renders: dict = {}
+        #: 预览区此刻摆着的那一份（含渲不出来的那一份），改大小只把它重新缩一下
+        self._shown = None
         shown = display_name or self._path.name
 
         self.setWindowTitle("确认方向" + (f"（第 {index} 份 / 共 {total} 份）"
@@ -129,12 +135,44 @@ class PdfRotateDialog(QDialog):
         self._page = max(1, min(self._pages, self._page + step))
         self._refresh()
 
+    def _rendered(self) -> tuple:
+        """这一页、这个角度渲出来的图与说明 `(QPixmap | None, png 渲出来没有, 说明)`。
+
+        按 (页, 角度) 记着（2026-10-04）：原先改一下窗口大小就把这一页从 PDF 重新渲一遍
+        （pdfium 渲染 + PNG 编码再解码，一次 70～80 ms，拖一下窗边十几次就是一秒多），
+        现在只有换页、换角度才渲，改大小只把记着的那张重新缩一下。只记最近几张——一页一张
+        千把像素的图约 5 MB，翻几十页不能一路攒着。"""
+        key = (self._page, self._turn % 360)
+        hit = self._renders.pop(key, None)
+        if hit is None:
+            png, said = pdf_rotate.preview_png(self._path, page_no=self._page, turn=self._turn)
+            pix = None
+            if png:
+                pix = QPixmap()
+                pix.loadFromData(png, "PNG")
+            hit = (pix, bool(png), said)
+            if not png:
+                # 渲不出来的不记：多半是文件一时被同步盘 / 杀毒占着，换页回来或转一圈要能重试
+                return hit
+        self._renders[key] = hit                       # 放回最后 = 最近用过
+        while len(self._renders) > _RENDER_KEEP:
+            self._renders.pop(next(iter(self._renders)))
+        return hit
+
     def _refresh(self) -> None:
-        png, said = pdf_rotate.preview_png(self._path, page_no=self._page, turn=self._turn)
-        if png:
-            pix = QPixmap()
-            pix.loadFromData(png, "PNG")
-            if not pix.isNull():
+        self._shown = self._rendered()
+        pix, rendered, said = self._shown
+        self._show_pixmap(pix, rendered, said)
+        turned = f"已转 {self._turn} 度" if self._turn else "没转"
+        self._note.setText("　".join(t for t in ((said if rendered else ""), turned) if t))
+        # 翻页键灰着就是灰着，悬停仍是名字本身（2026-09-28 铁律 12，原先置灰时换成「为什么点不动」）
+        self._prev.setEnabled(self._page > 1)
+        self._next.setEnabled(self._page < self._pages)
+
+    def _show_pixmap(self, pix, rendered: bool, said: str) -> None:
+        """把记着的那张按预览区现在的大小缩进去（改大小只走这一步，不重渲）。"""
+        if rendered:
+            if pix is not None and not pix.isNull():
                 self._view.setPixmap(pix.scaled(
                     self._view.width() or 520, self._view.height() or _VIEW_MIN_H,
                     Qt.AspectRatioMode.KeepAspectRatio,
@@ -144,12 +182,18 @@ class PdfRotateDialog(QDialog):
         else:
             # **渲不出来也要让人能往下走**：说清为什么，按确定就按原方向转
             self._view.setText(said or "这一页渲染不出来。")
-        turned = f"已转 {self._turn} 度" if self._turn else "没转"
-        self._note.setText("　".join(t for t in ((said if png else ""), turned) if t))
-        # 翻页键灰着就是灰着，悬停仍是名字本身（2026-09-28 铁律 12，原先置灰时换成「为什么点不动」）
-        self._prev.setEnabled(self._page > 1)
-        self._next.setEnabled(self._page < self._pages)
 
     def resizeEvent(self, event):      # noqa: N802 - Qt 命名
         super().resizeEvent(event)
-        self._refresh()
+        if self._shown is None:
+            if self.isVisible():               # 关掉之后（done 已放掉预览）藏着改大小不重渲
+                self._refresh()
+            return
+        self._show_pixmap(*self._shown)       # 渲不出来的那一份也只摆说明，不重渲
+
+    def done(self, r):                         # noqa: D401 - Qt 命名
+        # 确定 / 取消 / Esc 都走这里。调用方读完 turn() 未必把窗删掉（窗挂在页面上活到页面没了），
+        # 记着的那几张整页预览（一张几 MB）在这儿就放掉；turn() 只读角度，不受影响。
+        self._renders.clear()
+        self._shown = None
+        super().done(r)

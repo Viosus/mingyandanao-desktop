@@ -624,6 +624,32 @@ class VisitCard(QFrame):
 
 # ── 整张列表 ──────────────────────────────────────────────────────────────
 
+#: 筛掉的卡片最多藏着留多少张（2026-10-04）：搜索清空时直接摆回来不用重建；一张十几个控件，不一路攒着
+_PARK_LIMIT = 200
+
+
+def _snapshot(m: Any) -> Any:
+    """一场的样子（比较用），抄一份浅拷贝：页面会原地改那一份（提交生成复盘后 `m.status = new`
+    再重摆），只记着对象本身的话，改完与改前「一样」，卡片就停在旧状态上。
+    字典抄字典；`MeetingSummary` 这类对象抄它的字段表；都不是的按对象本身比。"""
+    if isinstance(m, dict):
+        return dict(m)
+    fields = getattr(m, "__dict__", None)
+    if isinstance(fields, dict):
+        return (type(m), dict(fields))
+    return m
+
+
+def _card_sig(m: Any, depth: int, orphan_of: Optional[int], sending: bool, halting: bool) -> tuple:
+    """一张卡片长什么样只看这几样：这一场服务器回来的那一份、缩进、挂在谁下面、在不在传 / 在不在停。"""
+    return (_get(m, "id"), _snapshot(m), int(depth), orphan_of, bool(sending), bool(halting))
+
+
+def _discard_widget(w: QWidget) -> None:
+    w.hide()
+    w.deleteLater()
+
+
 class VisitList(QScrollArea):
     """月份分组 + 父子缩进的卡片列表，末尾一颗「加载更多」。`set_items(已筛好的那几场)`。"""
 
@@ -658,6 +684,8 @@ class VisitList(QScrollArea):
         self._cards: List[VisitCard] = []
         self._months: List[QLabel] = []
         self._sig: List[Any] = []
+        #: 筛掉的卡片（场 id -> 卡片），藏着留着；按放进来的先后排，多了先扔最早的（见 `set_items`）
+        self._parked: dict = {}
 
     # ------------------------------------------------------------------ 摆
 
@@ -665,10 +693,16 @@ class VisitList(QScrollArea):
                   uploading: Iterable[int] = (), stopping: Iterable[int] = ()) -> None:
         """按父子归组、按月份分组重摆。滚动位置尽量保住（轮询刷新时不跳回顶上）。
 
-        摆的东西跟上一次一模一样（轮询回来什么都没变）就不重建：每 8 秒整排重建一次，
-        悬停、焦点会跟着跳。判据是每场的 id、状态、存放状态、服务器原样回来的那一份，
-        以及这一场在不在 `uploading`（正从这台电脑上传的那几场的编号）里——传完了卡片要换回来；
+        摆的东西跟上一次一模一样（轮询回来什么都没变）就什么都不动：每 8 秒整排重建一次，
+        悬停、焦点会跟着跳。判据是每一张卡片自己的样子（见 `_card_sig`）：这一场服务器回来的那一份、
+        缩进层级、挂在哪一场下面，以及在不在 `uploading`（正从这台电脑上传的那几场）里——传完了卡片要换回来；
         在不在 `stopping`（按了「停止」、还没收完的那几场，复核 #210）里——那一行要换成停止的说法。
+
+        **按场比、只重建变了的那几张**（2026-10-04）：原先任何一场变了就整排拆掉重建（30 场 94 ms、
+        100 场 314 ms，每张卡片十几个控件逐个抛光），搜索框每敲一个字也是整排重建。现在：
+        没变的卡片原样留着、只是重新排进去；筛掉的卡片藏起来留着（换回来时不用再建）；
+        「加载更多」只建新的那几张。月份组头与父子缩进照旧每次按这一批重新排。
+        `force=True` 照旧整排重建。
         """
         items = list(items)
         stop = set(stopping or ())
@@ -682,30 +716,68 @@ class VisitList(QScrollArea):
             mid = _get(m, "id")
             return isinstance(mid, int) and mid in stop
 
-        sig = [(_get(m, "id"), _get(m, "status"), _get(m, "share_state"), _get(m, "raw"),
-                sending(m), halting(m)) for m in items]
-        if not force and sig == self._sig and len(self._cards) == len(items):
-            return
-        self._sig = sig
-        bar = self.verticalScrollBar()
-        keep = bar.value()
-        self._clear()
+        plan = []
         last_month = None
         for m, depth, orphan_of in present.group_children(items):
             if depth == 0:
                 month = present.month_key(_get(m, "started_at"), today=today)
                 if month != last_month:
-                    head = QLabel(month)
+                    plan.append(("month", month))
+                    last_month = month
+            plan.append(("card", m, depth, orphan_of, sending(m), halting(m)))
+        sig = [("month", e[1]) if e[0] == "month" else ("card", _card_sig(*e[1:])) for e in plan]
+        if not force and sig == self._sig and len(self._cards) == len(items):
+            return
+        self._sig = sig
+        bar = self.verticalScrollBar()
+        keep = bar.value()
+
+        if force:
+            self._clear()
+            self._drop_parked()
+        # 现有的卡片按场收进池子（没有 id 的卡片打不开，也认不出是哪一场，照旧重建）；组头按字收
+        pool = dict(self._parked)
+        self._parked = {}
+        for card in self._cards:
+            if card.mid() is not None and card.mid() not in pool:
+                pool[card.mid()] = card
+            else:
+                _discard_widget(card)
+        months = {}
+        for head in self._months:
+            months.setdefault(head.text(), []).append(head)
+        self._take_rows()
+        self._cards = []
+        self._months = []
+
+        for entry in plan:
+            if entry[0] == "month":
+                spare = months.get(entry[1])
+                head = spare.pop() if spare else None
+                if head is None:
+                    head = QLabel(entry[1])
                     head.setObjectName("visitMonth")
                     head.setTextFormat(Qt.TextFormat.PlainText)
-                    self._rows.addWidget(head)
-                    self._months.append(head)
-                    last_month = month
-            card = VisitCard(m, depth=depth, orphan_of=orphan_of, uploading=sending(m),
-                             stopping=halting(m))
-            card.open_requested.connect(self.open_requested)
-            card.menu_requested.connect(self.menu_requested)
-            card.play_requested.connect(self.play_requested)
+                self._rows.addWidget(head)
+                head.show()
+                self._months.append(head)
+                continue
+            _tag, m, depth, orphan_of, is_sending, is_halting = entry
+            mid = _get(m, "id")
+            card_sig = _card_sig(m, depth, orphan_of, is_sending, is_halting)
+            card = pool.pop(mid, None) if isinstance(mid, int) else None
+            if card is not None and getattr(card, "_list_sig", None) != card_sig:
+                _discard_widget(card)
+                card = None
+            if card is None:
+                card = VisitCard(m, depth=depth, orphan_of=orphan_of, uploading=is_sending,
+                                 stopping=is_halting)
+                card._list_sig = card_sig                      # noqa: SLF001
+                card.open_requested.connect(self.open_requested)
+                card.menu_requested.connect(self.menu_requested)
+                card.play_requested.connect(self.play_requested)
+            else:
+                card._m = m                                    # noqa: SLF001 - 同一场的新那一份（菜单 / 打开拿它）
             if depth:
                 wrap = QHBoxLayout()
                 wrap.setContentsMargins(T.px(24), 0, 0, 0)
@@ -713,13 +785,40 @@ class VisitList(QScrollArea):
                 self._rows.addLayout(wrap)
             else:
                 self._rows.addWidget(card)
+            card.show()
             self._cards.append(card)
+
+        # 这一批里没有的：筛掉的藏起来留着（搜索清空、换回「全部」时直接摆回来），多了才扔
+        for mid, card in pool.items():
+            card.hide()
+            self._parked[mid] = card
+        while len(self._parked) > _PARK_LIMIT:
+            _discard_widget(self._parked.pop(next(iter(self._parked))))
+        for spare in months.values():
+            for head in spare:
+                _discard_widget(head)
 
         def restore() -> None:
             bar.setValue(min(keep, bar.maximum()))
 
         restore()
         QTimer.singleShot(0, restore)
+
+    def _take_rows(self) -> None:
+        """把卡片与组头从排列里拿出来（不删控件，下一步按新顺序摆回去）；缩进用的那层小排列删掉。"""
+        def take(layout) -> None:
+            while layout.count():
+                item = layout.takeAt(0)
+                inner = item.layout()
+                if inner is not None:
+                    take(inner)
+                    inner.deleteLater()
+        take(self._rows)
+
+    def _drop_parked(self) -> None:
+        for card in self._parked.values():
+            _discard_widget(card)
+        self._parked = {}
 
     def _clear(self) -> None:
         def drop(layout) -> None:

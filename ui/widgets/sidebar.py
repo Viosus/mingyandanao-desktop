@@ -54,7 +54,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QCursor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -98,6 +98,16 @@ LOGO_HEIGHT = 32
 LOGO_MAX_WIDTH = 68
 #: 收成图标轨时 logo 最高多高（宽度就是图标轨里能用的那么宽）
 RAIL_LOGO_HEIGHT = 28
+
+
+def _dispose_menu(menu) -> None:
+    """菜单用完就收（2026-10-04）：`QMenu(self)` 挂在侧栏上，不收就每右键一次多一扇藏着的菜单窗
+    （约 174 KB，换主题还要逐个重抛光）。exec 期间 Qt 可能已经把它删了（PySide2 上实见，同
+    `table_menu._show`），收不了就算了。"""
+    try:
+        menu.deleteLater()
+    except RuntimeError:
+        pass
 
 
 def _standalone_tip() -> str:
@@ -375,6 +385,10 @@ class Sidebar(QFrame):
         super().__init__(parent)
         self.setObjectName("sidebar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        # 不透明（2026-10-04）：展开动画每一帧原先连底下那一页一起重画（实测一次展开 433 次绘制）；
+        # 侧栏的 QSS 底色本来就是铺满的一整块纯色（base.qss `#sidebar`），自己在 paintEvent 里铺上
+        # 同一个 token，样子一个像素不变，底下的页面就不用跟着画了
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         wanted = set(pages) if pages is not None else None
         self._wanted = wanted
         self._current = ""
@@ -545,6 +559,19 @@ class Sidebar(QFrame):
         self._anim.setStartValue(int(self.width()))
         self._anim.setEndValue(int(target))
         self._anim.start()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        """先铺底色（`bg.sidebar`，画的时候现取，换主题跟着变），再交给 QFrame 照常画。
+
+        设了 WA_OpaquePaintEvent 之后 Qt 不再替它铺 QSS 的背景，这里铺的就是 base.qss 里同一个 token。"""
+        p = QPainter(self)
+        try:
+            p.fillRect(event.rect(), QColor(T.token("bg.sidebar")))
+        except (KeyError, AttributeError):
+            p.fillRect(event.rect(), self.palette().window())
+        finally:
+            p.end()
+        super().paintEvent(event)
 
     def _set_width(self, width: int) -> None:
         width = int(width)
@@ -750,7 +777,10 @@ class Sidebar(QFrame):
 
     def show_nav_menu(self, key: str = "orders", pos: QPoint | None = None) -> None:
         menu = self._build_nav_menu(key)
-        menu.exec(pos if pos is not None else QCursor.pos())
+        try:
+            menu.exec(pos if pos is not None else QCursor.pos())
+        finally:
+            _dispose_menu(menu)
 
     def _build_account_menu(self) -> QMenu:
         menu = QMenu(self)
@@ -763,4 +793,7 @@ class Sidebar(QFrame):
     def show_account_menu(self) -> None:
         menu = self._build_account_menu()
         pos = self._account.mapToGlobal(QPoint(0, 0))
-        menu.exec(QPoint(pos.x(), pos.y() - menu.sizeHint().height()))
+        try:
+            menu.exec(QPoint(pos.x(), pos.y() - menu.sizeHint().height()))
+        finally:
+            _dispose_menu(menu)

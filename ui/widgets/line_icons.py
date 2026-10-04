@@ -365,8 +365,20 @@ class _IconRefresher(QObject):
             spec = getattr(obj, "_line_icon_spec", None)
             if spec is not None:
                 name, token, size = spec
-                obj.setIcon(line_icon(name, size=size, token=token))
+                # 颜色、边长、像素比都没变就不重画（2026-10-04）：侧栏展开 / 收起一次，QSS 换字号的
+                # 那一下给 11 颗导航键各发一遍，原先每次都重建两枚位图（实测一来一回 36 次、7.4 ms）
+                built = _icon_build_key(token, size)
+                if built != getattr(obj, "_line_icon_built", None):
+                    obj.setIcon(line_icon(name, size=size, token=token))
+                    obj._line_icon_built = built          # noqa: SLF001
         return False
+
+
+def _icon_build_key(token: str, size: int) -> tuple:
+    """一枚图标长什么样只看这几样：常态与置灰两种颜色、边长（0 = 跟字号走）、屏幕像素比。
+    颜色每次现取（换主题跟着变），所以这把钥匙本身就跟着主题走。"""
+    return (token_color(token).rgba(), token_color("text.faint").rgba(),
+            int(size or T.px(16)), _ratio())
 
 
 _REFRESHER: _IconRefresher | None = None
@@ -377,6 +389,7 @@ def bind_icon(button, name: str, *, token: str = "text.secondary", size: int = 0
     global _REFRESHER
     button._line_icon_spec = (name, token, size)       # noqa: SLF001
     button.setIcon(line_icon(name, size=size, token=token))
+    button._line_icon_built = _icon_build_key(token, size)   # noqa: SLF001
     side = int(size or T.px(16))
     button.setIconSize(QSize(side, side))
     if _REFRESHER is None:

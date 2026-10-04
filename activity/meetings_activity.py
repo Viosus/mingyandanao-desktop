@@ -252,7 +252,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
-from activity.brain_tasks import BrainTask, ReadGeneration
+from activity.brain_tasks import BrainTask, ReadGeneration, discard_on_finish
 from bll.brain import audio_sniff, present
 from bll.brain import upload as recording_upload
 from bll.brain.errors import BrainError
@@ -296,6 +296,8 @@ from ui.widgets.tips import bare_placeholder, data_tip
 
 #: 搜索框的占位只写名字（「我的」「团队共享」两边同一个；原先列出搜哪几样，2026-09-28 铁律 12 删）
 SEARCH_PLACEHOLDER = "搜索"
+#: 人在搜索框里连着敲字时，停这么久没再敲才重摆列表（毫秒；2026-10-04）。是手感上的节拍，不是业务限值
+SEARCH_PAUSE_MS = 250
 LIST_LOADING = "正在从明言大脑取会话记录……"
 LIST_FAILED = "会话记录没取回来："
 STALE_FAILED = "刷新没成功（下面是上一次取回来的）："
@@ -1020,7 +1022,13 @@ class MeetingsActivity(PageActivity):
         self._search.setClearButtonEnabled(True)
         self._search.setMinimumWidth(T.px(160))
         self._search.setMaximumWidth(T.px(300))
-        self._search.textChanged.connect(lambda _t: self._on_search_changed())
+        # 人在打字时停一下再摆（2026-10-04，`SEARCH_PAUSE_MS`）：原先每敲一个字就整排重摆两张列表，
+        # 一个字 150～300 ms；程序里 setText（AI 跳过来带的关键词、清空筛选）照旧当场摆
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(SEARCH_PAUSE_MS)
+        self._search_timer.timeout.connect(self._on_search_changed)
+        self._search.textChanged.connect(lambda _t: self._on_search_text())
         head.addWidget(self._search, 1)
         v.addLayout(head)
 
@@ -1715,7 +1723,8 @@ class MeetingsActivity(PageActivity):
 
     def _start(self, task: BrainTask) -> BrainTask:
         self._tasks.add(task)
-        task.finished.connect(lambda t=task: self._tasks.discard(t))
+        # 弱引用摘（brain_tasks.discard_on_finish）：lambda 握着任务本身，任务就永远放不掉
+        discard_on_finish(task, self._tasks)
         task.start()
         return task
 
@@ -1979,8 +1988,19 @@ class MeetingsActivity(PageActivity):
         self._render_more()
         self._render_list_state()
 
+    def _on_search_text(self) -> None:
+        """搜索框的字变了：人敲的（`isModified`，含清空键）停顿 `SEARCH_PAUSE_MS` 再摆，一阵连敲只摆一次；
+        程序 setText 进来的（isModified 被 setText 复位成 False）当场摆——跳过来带关键词的那条路
+        紧接着就要按摆好的列表说「搜到几场」。"""
+        if self._search.isModified():
+            self._search_timer.start()
+            return
+        self._search_timer.stop()
+        self._on_search_changed()
+
     def _on_search_changed(self) -> None:
         """搜索框两边共用：两边都按新关键词重摆（没取过的那一边摆的是空的，不费事）。"""
+        self._search_timer.stop()
         self._render_list()
         self._render_team()
 

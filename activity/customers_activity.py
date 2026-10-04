@@ -143,7 +143,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
-from activity.brain_tasks import BrainTask, ReadGeneration
+from activity.brain_tasks import BrainTask, ReadGeneration, discard_on_finish
 from bll.brain import present
 from bll.brain.drafts import NAME_REQUIRED, CustomerDraft, bank_info_of
 from bll.brain.errors import BrainError
@@ -2462,7 +2462,7 @@ class CustomersActivity(PageActivity):
         task.done.connect(on_done)
         if finished is not None:
             task.finished.connect(finished)
-        task.finished.connect(lambda t=task: self._tasks.discard(t))
+        discard_on_finish(task, self._tasks)   # 弱引用：lambda 攥着任务本身，跑完的一个都放不掉（2026-10-04）
         task.start()
         return task
 
