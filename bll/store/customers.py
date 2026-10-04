@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from bll import clock
@@ -185,11 +184,3 @@ def list_customers(conn: sqlite3.Connection, keyword: str = "", *, limit: int = 
     sql += " ORDER BY name LIMIT ?"
     params.append(int(limit))
     return [dict(r) for r in conn.execute(sql, params)]
-
-
-def profile_json(row: dict) -> dict:
-    try:
-        data = json.loads(row.get("profile_json") or "{}")
-    except (TypeError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}

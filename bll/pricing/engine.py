@@ -667,7 +667,17 @@ def _quote_one(row: dict, items: list[dict], rules: list[dict],
 # ---------------------------------------------------------------- 落库
 
 def save_quote(conn: sqlite3.Connection, quote: Quote, *, note: str = "") -> int:
-    """存一版报价。**版本号 +1，不覆盖历史**——改过价要能查出改前是什么。"""
+    """存一版报价。**版本号 +1，不覆盖历史**——改过价要能查出改前是什么。返回新报价的 id。"""
+    return save_quote_versioned(conn, quote, note=note)[0]
+
+
+def save_quote_versioned(conn: sqlite3.Connection, quote: Quote, *,
+                         note: str = "") -> tuple[int, int]:
+    """同 `save_quote`，返回 (报价 id, 版本号)。
+
+    2026-10-04 W10：报价页存完要说「已存为第 N 版」，原先存完再 `SELECT version` 回查一次；
+    版本号本来就是这里算出来的，直接交回去。明细行一次成批写（原先 169 行就是 169 条 INSERT，
+    在界面线程上）。`save_quote` 的返回值（只是 id）不变，老调用方一个不用改。"""
     row = conn.execute(
         "SELECT COALESCE(MAX(version), 0) FROM quotes WHERE order_id = ?",
         (quote.order_id,)).fetchone()
@@ -680,19 +690,26 @@ def save_quote(conn: sqlite3.Connection, quote: Quote, *, note: str = "") -> int
          quote.total_area_m2, len(quote.needs_input_lines), note))
     quote_id = int(cur.lastrowid)
 
-    for ln in quote.lines:
-        conn.execute(
-            "INSERT INTO quote_lines(quote_id, material_line_id, glass_no,"
-            " product_config, width_mm, height_mm, qty, charge_area_m2,"
-            " base_unit_price, base_amount, extra_amount, amount, needs_input,"
-            " reason, trace_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (quote_id, ln.material_line_id, ln.glass_no, ln.product_config,
-             ln.width_mm, ln.height_mm, ln.qty, ln.charge_area_m2,
-             ln.base_unit_price, ln.base_amount, ln.extra_amount, ln.amount,
-             1 if ln.needs_input else 0, ln.reason,
-             json.dumps([s.to_dict() for s in ln.trace], ensure_ascii=False)))
+    rows = [
+        (quote_id, ln.material_line_id, ln.glass_no, ln.product_config,
+         ln.width_mm, ln.height_mm, ln.qty, ln.charge_area_m2,
+         ln.base_unit_price, ln.base_amount, ln.extra_amount, ln.amount,
+         1 if ln.needs_input else 0, ln.reason,
+         json.dumps([s.to_dict() for s in ln.trace], ensure_ascii=False))
+        for ln in quote.lines
+    ]
+    if rows:
+        conn.executemany(QUOTE_LINE_INSERT, rows)
     conn.commit()
-    return quote_id
+    return quote_id, version
+
+
+#: 报价明细的 INSERT（成批写；翻成 MySQL 之后 PyMySQL 并成一条多行 INSERT，测试锁着）
+QUOTE_LINE_INSERT = (
+    "INSERT INTO quote_lines(quote_id, material_line_id, glass_no,"
+    " product_config, width_mm, height_mm, qty, charge_area_m2,"
+    " base_unit_price, base_amount, extra_amount, amount, needs_input,"
+    " reason, trace_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
 
 
 def load_quote(conn: sqlite3.Connection, quote_id: int) -> Quote | None:

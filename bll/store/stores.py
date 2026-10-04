@@ -2,6 +2,12 @@
 
 约定：所有函数吃 sqlite3.Connection（由 db.connect() 给出，schema 已就绪），
 调用方管事务边界；本层只做 SQL，不做业务校验（校验在 bll/check）。
+
+2026-10-04（卡顿第二波 W10）：明细行一律成批写、成批读。共库每条语句 40～60 ms，原先一行一条：
+75 行料单入库 78 条语句、380 张任务单读回 382 条。现在写明细走 `executemany`（`MySqlConn.executemany`
+同样过翻译；翻出来的 `INSERT … VALUES(%s,…)` 能被 PyMySQL 认成一条多行 INSERT，测试锁着），
+读明细按 `IN (…)` 每批至多 900 个 id（Win7 那套 Python 3.8 自带的 SQLite 一条语句最多 999 个参数）。
+口径一个字没动：行的先后（按 id）、`_line_amount`、发现的 file_id 对照都照旧。
 """
 
 from __future__ import annotations
@@ -13,7 +19,6 @@ from pathlib import Path
 
 from bll.store import dbapi
 from schemas.order import (
-    CheckFinding,
     CheckReport,
     Contract,
     ContractExtraRow,
@@ -28,6 +33,34 @@ from schemas.order import (
 
 def _dump(obj) -> str:
     return json.dumps(obj, ensure_ascii=False)
+
+
+#: 一条 `IN (…)` 最多带多少个 id。Win7 版的 SQLite 每条语句至多 999 个参数，留出余量给别的条件。
+IN_CHUNK = 900
+
+
+def chunks(ids, size: int | None = None):
+    """把 id 序列切成每段至多 `size` 个（缺省 `IN_CHUNK`，给 `IN (…)` 用）。空序列不产出任何段。"""
+    seq = list(ids)
+    step = max(1, int(size or IN_CHUNK))
+    for i in range(0, len(seq), step):
+        yield seq[i:i + step]
+
+
+def holes(n: int) -> str:
+    """`IN (?,?,…)` 里那一串占位符。"""
+    return ",".join("?" * int(n))
+
+
+def _files_src_paths(conn: sqlite3.Connection, file_ids) -> dict:
+    """一批 file_id → 原件路径（原件没了用归档副本），一批一条语句。查不到的不进字典。"""
+    wanted = sorted({int(f) for f in file_ids if f is not None})
+    out: dict = {}
+    for part in chunks(wanted):
+        for row in conn.execute(
+                f"SELECT id, src_path, archive_path FROM files WHERE id IN ({holes(len(part))})", part):
+            out[int(row["id"])] = str(row["src_path"] or row["archive_path"] or "")
+    return out
 
 
 def _order_scope(order_id: int | None) -> tuple[str, tuple]:
@@ -335,11 +368,12 @@ def save_material_list(
     有号合同那一支（`save_contract` 按 contract_no）不动：那是按合同号认身份，同号必同单。
     """
     if replace and file_id is not None:
-        for row in conn.execute(
+        old = [int(r["id"]) for r in conn.execute(
             "SELECT id FROM material_lists WHERE file_id = ?", (file_id,)
-        ).fetchall():
-            conn.execute("DELETE FROM material_lines WHERE material_list_id = ?", (row["id"],))
-            conn.execute("DELETE FROM material_lists WHERE id = ?", (row["id"],))
+        ).fetchall()]
+        for part in chunks(old):
+            conn.execute(f"DELETE FROM material_lines WHERE material_list_id IN ({holes(len(part))})", part)
+            conn.execute(f"DELETE FROM material_lists WHERE id IN ({holes(len(part))})", part)
     # 表尾备注按**工作表分组**存（2026-08-29 补，用户反馈第 19 条）：
     # 「待现场复尺、尺寸无误后方可下单!」这类是**下生产的闸门条件**，
     # 之前解析出来只在内存里给核对规则用过，入库那一步直接丢掉，导出自然是空的。
@@ -352,22 +386,27 @@ def save_material_list(
          json.dumps(notes, ensure_ascii=False) if notes else ""),
     )
     list_id = int(cur.lastrowid)
-    for sheet in ml.sheets:
-        for line in sheet.lines:
-            conn.execute(
-                "INSERT INTO material_lines(material_list_id, sheet_name, seq, glass_no,"
-                " product_config, width_mm, height_mm, qty, piece_area_m2, total_area_m2,"
-                " unit_price, amount, drawing_no, frame_drawing_no, remark)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    list_id, sheet.sheet_name, line.seq, line.glass_no,
-                    line.product_config, line.width_mm, line.height_mm, line.qty,
-                    line.piece_area_m2, line.total_area_m2, line.unit_price,
-                    _line_amount(line),
-                    line.drawing_no, line.frame_drawing_no, line.remark,
-                ),
-            )
+    rows = [
+        (
+            list_id, sheet.sheet_name, line.seq, line.glass_no,
+            line.product_config, line.width_mm, line.height_mm, line.qty,
+            line.piece_area_m2, line.total_area_m2, line.unit_price,
+            _line_amount(line),
+            line.drawing_no, line.frame_drawing_no, line.remark,
+        )
+        for sheet in ml.sheets for line in sheet.lines
+    ]
+    if rows:
+        conn.executemany(MATERIAL_LINE_INSERT, rows)
     return list_id
+
+
+#: 料单明细的 INSERT（成批写；`tests/test_batched_writes.py` 盯着它翻成 MySQL 之后仍是 PyMySQL 认得的多行形态）
+MATERIAL_LINE_INSERT = (
+    "INSERT INTO material_lines(material_list_id, sheet_name, seq, glass_no,"
+    " product_config, width_mm, height_mm, qty, piece_area_m2, total_area_m2,"
+    " unit_price, amount, drawing_no, frame_drawing_no, remark)"
+    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
 
 
 def save_contract(
@@ -426,12 +465,13 @@ def save_task_sheet(
     而不是又插 380 张。task_no 不能单独当键：跨页任务单会有同号多页。
     """
     if replace and file_id is not None and ts.page_no is not None:
-        for row in conn.execute(
+        old = [int(r["id"]) for r in conn.execute(
             "SELECT id FROM task_sheets WHERE file_id = ? AND page_no = ?",
             (file_id, ts.page_no),
-        ).fetchall():
-            conn.execute("DELETE FROM task_lines WHERE task_sheet_id = ?", (row["id"],))
-            conn.execute("DELETE FROM task_sheets WHERE id = ?", (row["id"],))
+        ).fetchall()]
+        for part in chunks(old):
+            conn.execute(f"DELETE FROM task_lines WHERE task_sheet_id IN ({holes(len(part))})", part)
+            conn.execute(f"DELETE FROM task_sheets WHERE id IN ({holes(len(part))})", part)
     cur = conn.execute(
         "INSERT INTO task_sheets(order_id, file_id, page_no, task_no, quality_grade,"
         " customer, project_name, salesman, order_date, delivery_date, packaging,"
@@ -447,18 +487,23 @@ def save_task_sheet(
         ),
     )
     sheet_id = int(cur.lastrowid)
-    for line in ts.lines:
-        conn.execute(
-            "INSERT INTO task_lines(task_sheet_id, seq, glass_no, width_mm, height_mm,"
-            " qty, area_m2, perimeter_m, process_req, flow_card)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (
-                sheet_id, line.seq, line.glass_no, line.width_mm, line.height_mm,
-                line.qty, line.area_m2, line.perimeter_m, line.process_req,
-                line.flow_card,
-            ),
+    rows = [
+        (
+            sheet_id, line.seq, line.glass_no, line.width_mm, line.height_mm,
+            line.qty, line.area_m2, line.perimeter_m, line.process_req,
+            line.flow_card,
         )
+        for line in ts.lines
+    ]
+    if rows:
+        conn.executemany(TASK_LINE_INSERT, rows)
     return sheet_id
+
+
+TASK_LINE_INSERT = (
+    "INSERT INTO task_lines(task_sheet_id, seq, glass_no, width_mm, height_mm,"
+    " qty, area_m2, perimeter_m, process_req, flow_card)"
+    " VALUES(?,?,?,?,?,?,?,?,?,?)")
 
 
 def save_check_report(
@@ -474,17 +519,22 @@ def save_check_report(
     run_id = int(cur.lastrowid)
     # 源文件路径 → files.id 的映射查一次就够（发现可能上百条，别每条都查库）
     file_ids = _file_id_index(conn)
+    rows = []
     for f in report.findings:
         src = str(getattr(f, "source_file", "") or "")
-        conn.execute(
-            "INSERT INTO check_findings(check_run_id, rule_id, severity, message,"
-            " expected, actual, where_text, file_id, source_kind, source_ref)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (run_id, f.rule_id, f.severity, f.message, f.expected, f.actual, f.where,
-             file_ids.get(_norm_path(src)),
-             str(getattr(f, "source_kind", "") or ""), src),
-        )
+        rows.append((run_id, f.rule_id, f.severity, f.message, f.expected, f.actual, f.where,
+                     file_ids.get(_norm_path(src)),
+                     str(getattr(f, "source_kind", "") or ""), src))
+    # 一次成批写；行的先后就是 report.findings 的先后（id 递增），读回时再按严重程度排
+    if rows:
+        conn.executemany(CHECK_FINDING_INSERT, rows)
     return run_id
+
+
+CHECK_FINDING_INSERT = (
+    "INSERT INTO check_findings(check_run_id, rule_id, severity, message,"
+    " expected, actual, where_text, file_id, source_kind, source_ref)"
+    " VALUES(?,?,?,?,?,?,?,?,?,?)")
 
 
 def _norm_path(path: str) -> str:
@@ -516,11 +566,13 @@ def order_stats_text(conn: sqlite3.Connection) -> str:
     （doc_kind='export'）——2026-08-29 起导出会登记进 files 表，
     不排除的话每导一次这个数字就涨一，看着像凭空多了单据。
     """
-    orders = conn.execute("SELECT COUNT(*) AS n FROM orders").fetchone()["n"]
-    sheets = conn.execute("SELECT COUNT(*) AS n FROM task_sheets").fetchone()["n"]
-    files = conn.execute(
-        "SELECT COUNT(*) AS n FROM files"
-        " WHERE doc_kind IS NULL OR doc_kind <> 'export'").fetchone()["n"]
+    # 三个数一条语句取回（2026-10-04 W10：原先三条，共库上每条 40～60 ms）
+    row = conn.execute(
+        "SELECT (SELECT COUNT(*) FROM orders) AS o,"
+        " (SELECT COUNT(*) FROM task_sheets) AS s,"
+        " (SELECT COUNT(*) FROM files"
+        " WHERE doc_kind IS NULL OR doc_kind <> 'export') AS f").fetchone()
+    orders, sheets, files = int(row["o"] or 0), int(row["s"] or 0), int(row["f"] or 0)
     return f"订单 {orders} 个，任务单 {sheets} 张，文件 {files} 份"
 
 
@@ -555,56 +607,14 @@ def set_doc_kind(conn: sqlite3.Connection, file_id: int, doc_kind: str) -> str:
 # 读接口
 #
 # 本层原先只写不读，各页面与 AI 工具各自手写 SQL——同一个查询在四五处重复，
-# 改一个字段要满仓库找。这一组是唯一读入口：**返回 pydantic 契约对象**
-# （不是 dict），核对引擎/定价/导出/AI 工具共用同一条路。
+# 改一个字段要满仓库找。2026-08-28 本想让这一组当唯一读入口（**返回 pydantic 契约对象**，
+# 不是 dict），实际只有按单重建核对上下文那条路（bll/check/from_db.py）在用，见下一段。
+#
+# 2026-10-04（W22 清旧代码）：删掉 load_order / load_order_by_contract / load_orders /
+# load_customers / load_check_run / load_files 六个——2026-08-28 写下以来没有一处业务代码调过，
+# 页面各走各的查询，留着只会让人以为这里是唯一读口。现在这一组只剩按单重建核对上下文用的那几个
+# （bll/check/from_db.py）。
 # ==================================================================
-
-def load_order(conn: sqlite3.Connection, order_id: int) -> dict | None:
-    row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
-    return dict(row) if row is not None else None
-
-
-def load_order_by_contract(conn: sqlite3.Connection, contract_no: str) -> dict | None:
-    row = conn.execute(
-        "SELECT * FROM orders WHERE contract_no = ?", (contract_no,)
-    ).fetchone()
-    return dict(row) if row is not None else None
-
-
-def load_orders(
-    conn: sqlite3.Connection,
-    *,
-    customer: str = "",
-    keyword: str = "",
-    status: str = "",
-    limit: int = 200,
-) -> list[dict]:
-    """订单列表。customer 精确匹配，keyword 在合同号/客户/项目里模糊找。"""
-    sql = "SELECT * FROM orders WHERE 1=1"
-    params: list = []
-    if customer:
-        sql += " AND customer = ?"
-        params.append(customer)
-    if status:
-        sql += " AND status = ?"
-        params.append(status)
-    if keyword:
-        sql += " AND (contract_no LIKE ? OR customer LIKE ? OR project_name LIKE ?)"
-        params += [f"%{keyword}%"] * 3
-    sql += " ORDER BY id DESC LIMIT ?"
-    params.append(max(1, limit))
-    return [dict(r) for r in conn.execute(sql, params)]
-
-
-def load_customers(conn: sqlite3.Connection) -> list[dict]:
-    """按客户聚合的订单概览（客户维度原先全库无 GROUP BY）。"""
-    rows = conn.execute(
-        "SELECT customer, COUNT(*) AS order_count, MAX(updated_at) AS last_at"
-        " FROM orders WHERE customer != ''"
-        " GROUP BY customer ORDER BY last_at DESC, customer"
-    ).fetchall()
-    return [dict(r) for r in rows]
-
 
 def load_contract(
     conn: sqlite3.Connection,
@@ -670,12 +680,19 @@ def load_material_lists(
     sql += " ORDER BY id"
 
     out: list[MaterialList] = []
-    for head in conn.execute(sql, params).fetchall():
-        sheets: dict[str, MaterialSheet] = {}
+    heads = conn.execute(sql, params).fetchall()
+    # 明细与来源文件成批取（2026-10-04 W10：原先每份料单各查一次明细、一次文件）
+    lines_by_list: dict[int, list] = {}
+    for part in chunks([int(h["id"]) for h in heads]):
         for r in conn.execute(
-            "SELECT * FROM material_lines WHERE material_list_id = ? ORDER BY id",
-            (head["id"],),
+            f"SELECT * FROM material_lines WHERE material_list_id IN ({holes(len(part))}) ORDER BY id",
+            part,
         ):
+            lines_by_list.setdefault(int(r["material_list_id"]), []).append(r)
+    src_by_file = _files_src_paths(conn, [h["file_id"] for h in heads])
+    for head in heads:
+        sheets: dict[str, MaterialSheet] = {}
+        for r in lines_by_list.get(int(head["id"]), ()):
             sheet = sheets.setdefault(r["sheet_name"], MaterialSheet(sheet_name=r["sheet_name"]))
             sheet.lines.append(MaterialLine(
                 seq=r["seq"], glass_no=r["glass_no"], product_config=r["product_config"],
@@ -697,7 +714,8 @@ def load_material_lists(
             # 来源文件也要还原：核对发现靠它回查「这条问题出在哪份文件」
             # （用户反馈第 4 条）。不还原的话每条发现的 file_id 都是空，
             # 右键「打开所属文件」永远降级到订单级。
-            source_file=_src_path_of(conn, head["file_id"]),
+            source_file=(src_by_file.get(int(head["file_id"]), "")
+                         if head["file_id"] is not None else ""),
             sheets=list(sheets.values()),
         ))
     return out
@@ -751,14 +769,22 @@ def load_task_sheets(
     params.append(max(1, limit))
 
     out: list[TaskSheet] = []
+    heads = conn.execute(sql, params).fetchall()
     # 一次性建好 file_id → 路径的索引：380 张任务单逐张回查会打 380 次库
-    src_by_file: dict = {}
-    for head in conn.execute(sql, params).fetchall():
+    src_by_file = _files_src_paths(conn, [h["file_id"] for h in heads])
+    # 明细也成批取（2026-10-04 W10：原先每张任务单一条，380 张就是 380 条）
+    lines_by_sheet: dict[int, list] = {}
+    if with_lines:
+        for part in chunks([int(h["id"]) for h in heads]):
+            for r in conn.execute(
+                f"SELECT * FROM task_lines WHERE task_sheet_id IN ({holes(len(part))}) ORDER BY id",
+                part,
+            ):
+                lines_by_sheet.setdefault(int(r["task_sheet_id"]), []).append(r)
+    for head in heads:
         fid = head["file_id"]
-        if fid is not None and fid not in src_by_file:
-            src_by_file[fid] = _src_path_of(conn, fid)
         sheet = TaskSheet(
-            source_file=src_by_file.get(fid, ""),
+            source_file=src_by_file.get(int(fid), "") if fid is not None else "",
             page_no=head["page_no"], task_no=head["task_no"],
             quality_grade=head["quality_grade"], customer=head["customer"],
             project_name=head["project_name"], salesman=head["salesman"],
@@ -769,10 +795,7 @@ def load_task_sheets(
             total_area_m2=head["total_area_m2"], total_perimeter_m=head["total_perimeter_m"],
         )
         if with_lines:
-            for r in conn.execute(
-                "SELECT * FROM task_lines WHERE task_sheet_id = ? ORDER BY id",
-                (head["id"],),
-            ):
+            for r in lines_by_sheet.get(int(head["id"]), ()):
                 sheet.lines.append(TaskLine(
                     seq=r["seq"], glass_no=r["glass_no"], width_mm=r["width_mm"],
                     height_mm=r["height_mm"], qty=r["qty"], area_m2=r["area_m2"],
@@ -781,69 +804,6 @@ def load_task_sheets(
                 ))
         out.append(sheet)
     return out
-
-
-def load_check_run(
-    conn: sqlite3.Connection,
-    *,
-    order_id: int | None = None,
-    run_id: int | None = None,
-    limit: int = 500,
-) -> tuple[dict, list[CheckFinding]] | None:
-    """最近一次核对（或指定 run_id）。返回 (运行信息, 发现列表)；没有则 None。
-
-    发现按 error → warning → info 排序，与界面展示口径一致。
-    """
-    if run_id is not None:
-        run = conn.execute("SELECT * FROM check_runs WHERE id = ?", (run_id,)).fetchone()
-    elif order_id is not None:
-        run = conn.execute(
-            "SELECT * FROM check_runs WHERE order_id = ? ORDER BY id DESC LIMIT 1",
-            (order_id,),
-        ).fetchone()
-    else:
-        run = conn.execute("SELECT * FROM check_runs ORDER BY id DESC LIMIT 1").fetchone()
-    if run is None:
-        return None
-    # source_file / source_kind 也要还原——写进去读不回来等于没存
-    # （notes_json 与任务单 source_file 都踩过同一个坑，2026-08-30 第三次补）
-    findings = [
-        CheckFinding(rule_id=r["rule_id"], severity=r["severity"], message=r["message"],
-                     expected=r["expected"], actual=r["actual"], where=r["where_text"],
-                     source_file=str(r["source_ref"] or ""),
-                     source_kind=str(r["source_kind"] or ""))
-        for r in conn.execute(
-            "SELECT * FROM check_findings WHERE check_run_id = ?"
-            " ORDER BY CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, id"
-            " LIMIT ?",
-            (run["id"], max(1, limit)),
-        )
-    ]
-    return dict(run), findings
-
-
-def load_files(
-    conn: sqlite3.Connection,
-    *,
-    order_id: int | None = None,
-    doc_kind: str = "",
-    kind: str = "",
-    limit: int = 500,
-) -> list[dict]:
-    sql = "SELECT * FROM files WHERE 1=1"
-    params: list = []
-    if order_id is not None:
-        sql += " AND order_id = ?"
-        params.append(order_id)
-    if doc_kind:
-        sql += " AND doc_kind = ?"
-        params.append(doc_kind)
-    if kind:
-        sql += " AND kind = ?"
-        params.append(kind)
-    sql += " ORDER BY id DESC LIMIT ?"
-    params.append(max(1, limit))
-    return [dict(r) for r in conn.execute(sql, params)]
 
 
 def backfill_task_sheet_orders(conn: sqlite3.Connection) -> str:
@@ -874,21 +834,32 @@ def backfill_task_sheet_orders(conn: sqlite3.Connection) -> str:
     if not order_nos:
         return f"有 {len(orphans)} 张任务单没有归属，但库里没有挂到订单的料单可供比对。"
 
-    linked = 0
-    for row in orphans:
-        sheet_id = int(row["id"])
-        nos = {
-            norm_glass_no(r["glass_no"])
-            for r in conn.execute(
-                "SELECT glass_no FROM task_lines WHERE task_sheet_id = ?", (sheet_id,))
-        }
+    # 无归属任务单的楼层编号成批取（2026-10-04 W10：原先每张一条）
+    orphan_ids = [int(row["id"]) for row in orphans]
+    nos_by_sheet: dict[int, set[str]] = {}
+    for part in chunks(orphan_ids):
+        for r in conn.execute(
+                f"SELECT task_sheet_id, glass_no FROM task_lines WHERE task_sheet_id IN ({holes(len(part))})",
+                part):
+            nos_by_sheet.setdefault(int(r["task_sheet_id"]), set()).add(norm_glass_no(r["glass_no"]))
+
+    # 按归到的那一单分组写：一单一条 UPDATE … IN（PyMySQL 的 executemany 只把 INSERT 并成一条，
+    # UPDATE 照样逐行一个来回）
+    by_order: dict[int, list[int]] = {}
+    for sheet_id in orphan_ids:
+        nos = set(nos_by_sheet.get(sheet_id, ()))
         nos.discard("")
         if not nos:
             continue
         hit = next((oid for oid, pool in order_nos.items() if nos & pool), None)
         if hit is not None:
-            conn.execute("UPDATE task_sheets SET order_id = ? WHERE id = ?", (hit, sheet_id))
-            linked += 1
+            by_order.setdefault(hit, []).append(sheet_id)
+    linked = 0
+    for hit, sheet_ids in by_order.items():
+        for part in chunks(sheet_ids):
+            conn.execute(f"UPDATE task_sheets SET order_id = ? WHERE id IN ({holes(len(part))})",
+                         (hit, *part))
+        linked += len(sheet_ids)
     conn.commit()
     rest = len(orphans) - linked
     if not linked:

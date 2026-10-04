@@ -155,6 +155,18 @@ class PricingActivity(PageActivity):
         for k, btn in self._nav_buttons.items():
             btn.setChecked(k == key)
 
+    def on_enter(self, params: dict | None = None) -> str:
+        """进页。带参数时只刷新一次（2026-10-04 W10）。
+
+        原先基类先刷一次、`apply_params` 见到 order_id 再刷一次、没有 focus 时末尾还刷第三次——
+        带着订单进来是 3 次连库、同一组语句跑三遍。现在由 `apply_params` 先把 order_id / return_to /
+        doc 记下、再刷新**一次**、然后才定位页签；回程那颗键（`_show_return_hint`）挂在刷新画报价那一步上，
+        所以照旧在刷新之后出现。返回值仍是 `apply_params` 那一句（壳层只认这一份）。"""
+        if not params:
+            self.refresh()
+            return ""
+        return self.apply_params(params)
+
     def apply_params(self, params: dict) -> str:
         focus = str(params.get("focus") or "").strip()
         order_id = params.get("order_id")
@@ -167,8 +179,8 @@ class PricingActivity(PageActivity):
         doc = str(params.get("doc") or "").strip()
         if doc:
             self._return_doc = "contract" if doc == "contract" else "order"
-        if order_id or self._return_to:
-            self.refresh()
+        # 状态先记全，再刷新一次（这一页的进门由 on_enter 交到这里，不再另刷）
+        self.refresh()
         if focus and focus in self._sections:
             self.show_section(focus)
             said = f"已打开报价页的「{dict(_SECTIONS)[focus]}」。"
@@ -177,7 +189,6 @@ class PricingActivity(PageActivity):
                 said += (f"这一单是从「导出{what}」转过来的："
                          f"报完价点提示条上的「报价完成，回去出{what}」。")
             return said
-        self.refresh()
         return self._hint.text() or "已打开报价页。"
 
     # ------------------------------------------------------------ 从导出订单转来（2026-09-05 第 2 条）
@@ -502,7 +513,7 @@ class PricingActivity(PageActivity):
         self._explain.setText(self._quote.lines[row].explain())
 
     def _save_quote(self) -> None:
-        from bll.pricing.engine import save_quote
+        from bll.pricing.engine import save_quote_versioned
         from bll.store import db
 
         if self._quote is None:
@@ -514,9 +525,8 @@ class PricingActivity(PageActivity):
             self._hint.setText(f"打不开数据库：{exc}")
             return
         try:
-            qid = save_quote(conn, self._quote)
-            version = conn.execute("SELECT version FROM quotes WHERE id = ?",
-                                   (qid,)).fetchone()["version"]
+            # 版本号由存的那一步交回来，不再回查一次（2026-10-04 W10）
+            _qid, version = save_quote_versioned(conn, self._quote)
         finally:
             conn.close()
         bad = len(self._quote.needs_input_lines)

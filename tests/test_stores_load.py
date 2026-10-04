@@ -182,18 +182,27 @@ def test_check_run_roundtrip(tmp_path) -> None:
             CheckFinding(rule_id="qty-reconcile", severity="info", message="未提供"),
         ],
     )
-    stores.save_check_report(conn, report, order_id=oid)
+    run_id = stores.save_check_report(conn, report, order_id=oid)
     conn.commit()
 
-    got = stores.load_check_run(conn, order_id=oid)
-    assert got is not None
-    run, findings = got
+    # 按库直接读回（2026-10-04 W22：load_check_run 没有业务调用方，已删）。
+    # 查询与核对页读发现的那一句同口径（activity/check_activity.py）。
+    run = conn.execute("SELECT * FROM check_runs WHERE order_id = ? ORDER BY id DESC LIMIT 1",
+                       (oid,)).fetchone()
+    assert run is not None and run["id"] == run_id
     assert run["passed"] == 0
     assert "2 处错误" in run["summary"]
+    findings = conn.execute(
+        "SELECT severity, expected, actual, where_text FROM check_findings"
+        " WHERE check_run_id = ? AND dismissed = 0"
+        " ORDER BY CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, id",
+        (run_id,),
+    ).fetchall()
     # 按 error → warning → info 排序
-    assert [f.severity for f in findings] == ["error", "warning", "info"]
-    assert findings[0].expected == "8.079"
-    assert stores.load_check_run(conn, order_id=99999) is None
+    assert [f["severity"] for f in findings] == ["error", "warning", "info"]
+    assert findings[0]["expected"] == "8.079" and findings[0]["actual"] == "8.1"
+    assert findings[0]["where_text"] == "料单/1-玻璃单/BL-101"
+    assert conn.execute("SELECT COUNT(*) FROM check_runs WHERE order_id = 99999").fetchone()[0] == 0
     conn.close()
 
 
@@ -251,34 +260,6 @@ def test_contract_import_is_idempotent(tmp_path) -> None:
         stores.save_contract(conn, _contract(), order_id=oid)
     conn.commit()
     assert conn.execute("SELECT COUNT(1) n FROM contracts").fetchone()["n"] == 1
-    conn.close()
-
-
-# ---------------------------------------------------------------- 订单与客户
-
-def test_load_orders_filters(tmp_path) -> None:
-    conn = _conn(tmp_path)
-    stores.upsert_order(conn, contract_no="C-1", customer="山东冠鲁", project_name="歇甲庄")
-    stores.upsert_order(conn, contract_no="C-2", customer="北京孙建峰", project_name="万象城")
-    conn.commit()
-
-    assert len(stores.load_orders(conn)) == 2
-    assert len(stores.load_orders(conn, customer="山东冠鲁")) == 1
-    assert len(stores.load_orders(conn, keyword="万象")) == 1
-    assert len(stores.load_orders(conn, keyword="不存在")) == 0
-    assert stores.load_order_by_contract(conn, "C-1")["customer"] == "山东冠鲁"
-    assert stores.load_order_by_contract(conn, "C-9") is None
-    conn.close()
-
-
-def test_load_customers_aggregates(tmp_path) -> None:
-    conn = _conn(tmp_path)
-    stores.upsert_order(conn, contract_no="C-1", customer="山东冠鲁")
-    stores.upsert_order(conn, contract_no="C-2", customer="山东冠鲁")
-    stores.upsert_order(conn, contract_no="C-3", customer="北京孙建峰")
-    conn.commit()
-    by_name = {c["customer"]: c["order_count"] for c in stores.load_customers(conn)}
-    assert by_name == {"山东冠鲁": 2, "北京孙建峰": 1}
     conn.close()
 
 

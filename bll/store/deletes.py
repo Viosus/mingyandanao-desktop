@@ -49,6 +49,18 @@ def _same_file(a: str, b: str) -> bool:
         return a == b
 
 
+def _holder_key(path: str) -> str:
+    """「哪几条记录指着同一个归档副本」用的键。
+
+    2026-10-04 W10 复核：原先逐份 `SELECT COUNT(*) … WHERE archive_path = ?` 比的是**库里的**等于——
+    共库表是 utf8mb4_0900_ai_ci，不分大小写（`D:/…` 与 `d:/…` 算同一个，在 Windows 上也确实是同一个文件）。
+    成批改成 IN 查回来再在 Python 里配对之后，两边要用同一种宽松的比法，否则库里认作同一个的那条
+    在这里配不上，副本就会在别人还指着它时被删掉。宽松只会让副本多留，不会多删。
+    SQLite 上 IN 本来就逐字比，查回来的行逐字相同，这一步不改变结果。
+    """
+    return path.casefold()
+
+
 def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
                  remove_archive: bool = True) -> str:
     """删若干份文件（档案行 + 解析内容 + 归档副本）。原件不动。
@@ -64,43 +76,77 @@ def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
     kept_copies = 0
     deleted = n_sheets = n_lists = n_contracts = 0
     from bll.store import changelog
+    from bll.store.stores import chunks, holes
 
+    # 2026-10-04 W10：成批删（原先每份文件 9～10 条语句，删 5 份就是 50 来条、全在界面线程上）。
+    # 结果与逐份删一模一样：同一个 id 选了两次只算一次；归档副本「还有别人在用」按**选中的先后**判——
+    # 两份记录共用一个副本且都在这次删的里面时，先删的那份看见后一份还在、留着副本，
+    # 后删的那份看见前一份已经没了、删掉副本（与原先逐份删的结果相同）。
     with conn:
+        rows: dict[int, object] = {}
+        for part in chunks(sorted(set(ids))):
+            for r in conn.execute(
+                    f"SELECT id, src_path, archive_path, order_id FROM files WHERE id IN ({holes(len(part))})",
+                    part):
+                rows[int(r["id"])] = r
+        found: list[int] = []
         for fid in ids:
-            row = conn.execute("SELECT src_path, archive_path, order_id FROM files WHERE id = ?",
-                               (fid,)).fetchone()
-            if row is None:
-                continue
-            deleted += 1
+            if fid in rows and fid not in found:
+                found.append(fid)
+        deleted = len(found)
+        for fid in found:
+            row = rows[fid]
             changelog.record(conn, action="delete_file", entity_kind="file", entity_id=fid,
                              order_id=row["order_id"],
                              old=Path(str(row["src_path"] or row["archive_path"] or "")).name,
                              commit=False)
-            # 解析出来的内容
-            for ts in conn.execute("SELECT id FROM task_sheets WHERE file_id = ?", (fid,)):
-                conn.execute("DELETE FROM task_lines WHERE task_sheet_id = ?", (ts["id"],))
-                n_sheets += 1
-            conn.execute("DELETE FROM task_sheets WHERE file_id = ?", (fid,))
-            for ml in conn.execute("SELECT id FROM material_lists WHERE file_id = ?", (fid,)):
-                conn.execute("DELETE FROM material_lines WHERE material_list_id = ?", (ml["id"],))
-                n_lists += 1
-            conn.execute("DELETE FROM material_lists WHERE file_id = ?", (fid,))
-            cur = conn.execute("DELETE FROM contracts WHERE file_id = ? OR scan_file_id = ?",
-                               (fid, fid))
-            n_contracts += int(cur.rowcount or 0)
-            conn.execute("UPDATE check_findings SET file_id = NULL WHERE file_id = ?", (fid,))
-            # 归档副本：只删数据盘归档目录里、且没人再引用、且不是原件本身的
-            archive = str(row["archive_path"] or "")
-            src = str(row["src_path"] or "")
-            if remove_archive and archive and _under_archive(archive):
-                shared = int(conn.execute(
-                    "SELECT COUNT(*) FROM files WHERE archive_path = ? AND id <> ?",
-                    (archive, fid)).fetchone()[0])
-                if shared or _same_file(src, archive):
+
+        # 归档副本：只删数据盘归档目录里、且没人再引用、且不是原件本身的
+        candidates = {}
+        if remove_archive:
+            for fid in found:
+                archive = str(rows[fid]["archive_path"] or "")
+                if archive and _under_archive(archive):
+                    candidates[fid] = archive
+        holders: dict[str, set[int]] = {}
+        wanted = sorted(set(candidates.values()))
+        for part in chunks(wanted):
+            for r in conn.execute(
+                    f"SELECT id, archive_path FROM files WHERE archive_path IN ({holes(len(part))})", part):
+                holders.setdefault(_holder_key(str(r["archive_path"])), set()).add(int(r["id"]))
+        gone: set[int] = set()
+        for fid in found:
+            archive = candidates.get(fid)
+            if archive is not None:
+                shared = holders.get(_holder_key(archive), set()) - gone - {fid}
+                if shared or _same_file(str(rows[fid]["src_path"] or ""), archive):
                     kept_copies += 1
                 else:
                     to_unlink.append(archive)
-            conn.execute("DELETE FROM files WHERE id = ?", (fid,))
+            gone.add(fid)
+
+        # 解析出来的内容（合同那一条两处 IN，每批减半才守得住 999 个参数）
+        for part in chunks(found, 450):
+            marks = holes(len(part))
+            sheet_ids = [int(r["id"]) for r in conn.execute(
+                f"SELECT id FROM task_sheets WHERE file_id IN ({marks})", part)]
+            n_sheets += len(sheet_ids)
+            for sub in chunks(sheet_ids):
+                conn.execute(f"DELETE FROM task_lines WHERE task_sheet_id IN ({holes(len(sub))})", sub)
+            if sheet_ids:
+                conn.execute(f"DELETE FROM task_sheets WHERE file_id IN ({marks})", part)
+            list_ids = [int(r["id"]) for r in conn.execute(
+                f"SELECT id FROM material_lists WHERE file_id IN ({marks})", part)]
+            n_lists += len(list_ids)
+            for sub in chunks(list_ids):
+                conn.execute(f"DELETE FROM material_lines WHERE material_list_id IN ({holes(len(sub))})", sub)
+            if list_ids:
+                conn.execute(f"DELETE FROM material_lists WHERE file_id IN ({marks})", part)
+            cur = conn.execute(f"DELETE FROM contracts WHERE file_id IN ({marks}) OR scan_file_id IN ({marks})",
+                               (*part, *part))
+            n_contracts += int(cur.rowcount or 0)
+            conn.execute(f"UPDATE check_findings SET file_id = NULL WHERE file_id IN ({marks})", part)
+            conn.execute(f"DELETE FROM files WHERE id IN ({marks})", part)
 
     removed_copies = 0
     for path in to_unlink:

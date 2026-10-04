@@ -8,6 +8,7 @@
 - importer 自动认出客户资料表并走客户导入，不当料单解析。
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -72,7 +73,7 @@ def test_import_workbook_upserts_and_keeps_local_edits(tmp_path):
     assert new["customer_no"] == "01862" and new["short_name"] == "依旺" and new["aliases_json"] == '["依旺"]'
     assert new["category"] == "幕墙公司" and new["mobile"] == "13011251534" and new["phone"] == ""  # 「1」是占位
     assert new["bank"] == "潍坊农商银行" and new["source"] == "lkd_xlsx"
-    assert customers.profile_json(new)["客户名称"] == "山东依旺建筑工程有限公司"
+    assert json.loads(new["profile_json"])["客户名称"] == "山东依旺建筑工程有限公司"
     old = rows["北京马利君"]
     assert old["customer_no"] == "01861" and old["note"] == "老客户"       # 人改过的不覆盖
     assert old["phone"] == "010-88888888" and old["mobile"] == "13011251534"  # 空的才补

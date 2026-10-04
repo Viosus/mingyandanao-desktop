@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 
 from activity._base import PageActivity
 from activity.knowledge_header import KnowledgeHeader
@@ -65,6 +65,8 @@ class KbActivity(PageActivity):
         self._editing_id: int | None = None
         #: 上一次 refresh 为什么没列出来（空串 = 列出来了）
         self._db_why = ""
+        #: showEvent 刚列过、紧跟着的 on_enter 不再列（2026-10-04 W10，见 showEvent）
+        self._entry_refreshed = False
         #: 最近一次删除确认框（离屏用例看它说了什么）
         self._last_confirm = None
 
@@ -196,9 +198,33 @@ class KbActivity(PageActivity):
         self.go("dict", {"focus": key})
 
     def showEvent(self, event) -> None:  # noqa: N802
+        """没进过门就露出来的那几条路（分屏副格、从单独窗口拖回来）也要有东西看，所以空着就列一遍。
+
+        2026-10-04 W10：切栈时 showEvent 先于 on_enter 触发，第一次进来原先连库两次、同一条查询跑两遍
+        （库空着时每次进来都是两次）。这里列过就记一笔「这一趟进门已经刷过」，紧跟着的 on_enter 认它、
+        不再刷；事件循环转过一圈就作废——没有 on_enter 跟上来时，下一次进门照常刷新。"""
         super().showEvent(event)
         if not self._rows:
             self.refresh()
+            self._entry_refreshed = True
+            QTimer.singleShot(0, self._forget_entry_refresh)
+
+    def _forget_entry_refresh(self) -> None:
+        self._entry_refreshed = False
+
+    def on_enter(self, params: dict | None = None) -> str:
+        """进页：刷新一次再按参数定位（返回值仍是 apply_params 那一句）。
+
+        showEvent 刚列过（`_entry_refreshed`）就不再列；带检索词 / 条目编号的参数由 apply_params 自己
+        按新的检索词重列，这里也不先列一遍。"""
+        fresh = bool(getattr(self, "_entry_refreshed", False))
+        self._entry_refreshed = False
+        p = params or {}
+        relists = (str(p.get("focus") or "").strip() != "new"
+                   and (bool(str(p.get("keyword") or "").strip()) or _as_int(p.get("entry_id")) is not None))
+        if not fresh and not relists:
+            self.refresh()
+        return self.apply_params(params) if params else ""
 
     # ---- 数据 ----
 
