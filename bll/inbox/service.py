@@ -2,17 +2,41 @@
 
 `evaluate(conn, oid)` 把几样收成一份 `InboxResult`，**每次现算、不存库**：
 零模型取证（`evidence`）+ 模型读到的（`facts_store`，第二段接上）+ 推断（`infer`）+ 人工答案（`answers`）
-→ 逐项判定（`checklist`）→ 工厂能不能做（`capability`，第三段接上）。
+→ 逐项判定（`checklist`）→ 收件规则与这一单的人工判断（`policy.apply`，只改「算不算缺」）
+→ 工厂能不能做（`capability`，第三段接上）。
 
 给界面的三样也在这里算，界面只摆：
 - `chip()`：卡片页脚那枚状态片，只写一样最要紧的。优先级：正在读 > 缺 N 项 > 有冲突 > 需外协 / 部分外协
-  > 待确认 N 项 > 齐了。**「判断不了」不上卡片**——设备参数还没填时几乎每一单都判断不了，
-  摆上去等于每张卡片都挂同一句话，把真要看的「缺几项」挤掉；它只在页签里说。
+  > 待确认 N 项 > 异形 / 钻铣没问到 > 齐了（N 项不算缺）> 齐了。**「判断不了」不上卡片**——设备参数还没填时
+  几乎每一单都判断不了，摆上去等于每张卡片都挂同一句话，把真要看的「缺几项」挤掉；它只在页签里说。
 - `summary()`：页签顶上那一句结论。
 - `followup_text()`：「复制追问清单」——没收到 + 有冲突整理成一段能直接发给业务员的话。
 
 `fingerprints(conn, oids)`：一次查齐资源页列着的那些单的指纹（文件 + 订单改动时间 + 人工答案改动时间），
 只重算变了的。在后台线程里调，不在资源页 `refresh`（界面线程）里调。
+
+收件规则与「这一单不算缺 / 还是要问」（2026-10-04 用户拍板，判法全在 `bll/inbox/policy.py`）
+--------------------------------------------------------------------------------------
+- **插在哪**：`checklist.resolve` 之后、`tally` 之前调 `policy.apply`（`evaluate(rules=…)`）：后台一轮读一次规则、
+  交给这一轮的每一次 evaluate（`activity/inbox_board`）；界面线程那条（`_inbox_evaluate_now`）不传，由这里现读——
+  **同一个函数**，所以界面线程与后台对同一个库给出同一个结论。读规则、套规则出了岔子就照清单原样判、在「说明」里说一句
+  （收件规则是旁路，不许让整份结论出不来）。
+- **被放过的项不许让卡片只写「齐了」**（2026-10-04 评审：同 09-28 记过的「卡片还说齐了」一类）：有被放过的项时
+  状态片写「齐了（N 项不算缺）」；被放过的里有「是否异形」「钻铣」时更糟——工厂能不能做只认有着落的值（`_judge`），
+  它们没问到就等于按「不异形、不钻铣」判完了——所以工厂判断那一行接一句「异形 / 钻铣没问到，按不异形、不钻铣判的」，
+  状态片写「异形 / 钻铣没问到」、不落到「齐了」。
+- **下游行说人话**：控制项（是否异形、运输……）这一单整项不算缺之后，下游那一行（异形图纸、送货地址）照旧是待定，
+  原先写的是「先要知道「是否异形」」——可那一项已经判了不追了，说明改成「「是否异形」这一单不算缺，这一项跟着不问」
+  （`_follow_excused`；状态一个字不动，只换那一句）。
+- **交上去的规则后来被驳回 / 关掉**（评审第 12 条）：「不算缺」那一格记着同一个窗里交的规则编号时，悬停与「说明」
+  照 `answers.rule_fates` 说一句「交的规则……已驳回」——审核的人的判断要回得到提议的那一单。
+- **指纹**：`global_tag` 多一截 `rules_tag`——已确认的收件规则的版本，有按客户的规则时再并上客户名与别名表的摘要
+  （客户资料补了一个别名，套不套得上就变了，而 `fingerprints` 那一路只按 `c.name = o.customer` 连，连不上别名）。
+  没有收件规则时那一截是空串，`global_tag` 的尾巴**逐字不变**；这一版新加的 `relax` 那一段等于代码缺省时也不进指纹
+  （2026-10-04 复核：原先整份 settings 照哈希，每一家厂升级后列着的单都要重算一遍）：没开收件规则的厂升级后不会整批重算。
+- 给「不算缺」小窗的三样数据：`customer_label`（「只这家」写的客户）、`class_values`（「条件」那一格能摆的已着落值）、
+  `canonical_customer`（订单客户名的几种写法，`evidence.load` 查好的原样留着：小窗拿草拟的规则对列着的几单当场试跑时，
+  `policy.customer_names(结论, 结论.items)` 拿它认客户，不再逐单查库）。
 """
 
 from __future__ import annotations
@@ -20,12 +44,12 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from bll.inbox import answers as answers_mod
-from bll.inbox import checklist, evidence, infer
-from bll.inbox.checklist import (CONFLICT, INFERRED, MISSING, NOT_NEEDED, PARTIAL, PENDING,
-                                 SETTLED, ItemResult, Tally)
+from bll.inbox import checklist, evidence, infer, policy
+from bll.inbox.checklist import (CONFLICT, INFERRED, MANUAL, MISSING, NOT_NEEDED, PARTIAL, PENDING,
+                                 RECEIVED, SETTLED, ItemResult, Tally)
 from bll.inbox.config import inbox_settings, plant_settings
 
 #: 状态片的级别（界面按它挑颜色）：warn 缺东西 / error 有冲突 / out 要外协 / busy 正在读 / wait 待确认 / ok 齐了
@@ -35,6 +59,29 @@ LEVEL_CONFLICT = "error"
 LEVEL_OUTSOURCE = "out"
 LEVEL_CONFIRM = "wait"
 LEVEL_OK = "ok"
+
+#: 「不算缺」与「不用问 / 待定 / 可不填」两组缺省收起（页签按 `InboxResult.folded` 摆；人展开过的照人的来）
+EXCUSED_GROUP = "不算缺"
+REST_GROUP = "不用问 / 待定 / 可不填"
+FOLDED_GROUPS = (EXCUSED_GROUP, REST_GROUP)
+
+#: 被放过之后、工厂能不能做按「没有」判的两项：(项的键, 说的时候叫什么, 按什么判的)。`_judge` 只认有着落的值，
+#: 这两项没着落就是 shape=False、drill=False 交给 `capability.judge`
+_ASSUMED = (("shape", "异形", "不异形"), ("cnc", "钻铣", "不钻铣"))
+
+
+def _unasked(items) -> list:
+    """被放过的「是否异形」「钻铣」（这一单人工判了不算缺、或按收件规则不算缺）：[(叫什么, 按什么判的), …]。"""
+    excused = {r.spec.key for r in items or [] if r.excused_kind}
+    return [(word, assumed) for key, word, assumed in _ASSUMED if key in excused]
+
+
+def unasked_said(items) -> str:
+    """「异形 / 钻铣没问到，按不异形、不钻铣判的」；没有被放过的这两项回空串。"""
+    got = _unasked(items)
+    if not got:
+        return ""
+    return f"{' / '.join(w for w, _a in got)}没问到，按{'、'.join(a for _w, a in got)}判的"
 
 
 @dataclass
@@ -48,8 +95,18 @@ class InboxResult:
     capability: object | None = None                   # capability.Verdict（第三段）
     reading: bool = False                              # 模型还在读这一单的文件
     fingerprint: str = ""
+    # ---- 给「不算缺」小窗的数据（2026-10-04）
+    customer_label: str = ""                           # 「只这家」那一格写的客户（订单客户的标准名；订单没写就用着落的客户名称）
+    class_values: dict = field(default_factory=dict)   # 「条件」那一格能摆的：{项的键: (这一单已着落的问卷选项, …)}
+    #: 订单客户名的几种写法 → 标准名（`evidence.load` 已经查好的那一份，原样留着）。小窗拿草拟的规则对列着的几单
+    #: 当场试跑时，`policy.customer_names(结论, 结论.items)` 拿它认客户（结论本身就有 `order` 与这一格）——试跑不再逐单查库
+    canonical_customer: dict = field(default_factory=dict)
 
     # ---- 给界面的字
+    def excused(self) -> int:
+        """被放过（原本算缺、现在不算）的项数：按收件规则的 + 这一单人工判的。"""
+        return self.tally.excused_rule + self.tally.excused_manual
+
     def chip(self) -> tuple[str, str]:
         t = self.tally
         if self.reading:
@@ -65,6 +122,12 @@ class InboxResult:
             return cap.chip, LEVEL_OUTSOURCE
         if t.inferred:
             return f"待确认 {t.inferred} 项", LEVEL_CONFIRM
+        # 被放过的项绝不许只写「齐了」（2026-10-04 评审）：异形 / 钻铣被放过时工厂判断是按「没有」算的，不落到「齐了」
+        unasked = _unasked(self.items)
+        if unasked:
+            return f"{' / '.join(w for w, _a in unasked)}没问到", LEVEL_CONFIRM
+        if self.excused():
+            return f"齐了（{self.excused()} 项不算缺）", LEVEL_OK
         return "齐了", LEVEL_OK
 
     def summary(self) -> str:
@@ -76,6 +139,10 @@ class InboxResult:
             bits.append(f"可推断 {t.inferred}")
         if t.missing:
             bits.append(f"没收到 {t.missing}")
+        if self.excused():
+            how = "、".join(x for x in (f"按规则 {t.excused_rule}" if t.excused_rule else "",
+                                        f"人工 {t.excused_manual}" if t.excused_manual else "") if x)
+            bits.append(f"不算缺 {self.excused()}（{how}）")
         if t.conflict:
             bits.append(f"有冲突 {t.conflict}")
         if t.pending:
@@ -118,7 +185,9 @@ class InboxResult:
 
     # ---- 分组（页签用）
     def groups(self) -> list[tuple[str, list]]:
-        buckets = {"missing": [], "conflict": [], "inferred": [], "settled": [], "rest": []}
+        """没收到 / 有冲突 / 可推断 / 已收到 / 不算缺 / 不用问·待定·可不填。「没收到」按**有效必答**认
+        （`counts_as_missing`：收件规则改过的、这一单判过的都算进去），被放过的另起「不算缺」一组、排在已收到之后。"""
+        buckets = {"missing": [], "conflict": [], "inferred": [], "settled": [], "excused": [], "rest": []}
         for r in self.items:
             if r.status == CONFLICT:
                 buckets["conflict"].append(r)
@@ -126,24 +195,33 @@ class InboxResult:
                 buckets["inferred"].append(r)
             elif r.status in SETTLED:
                 buckets["settled"].append(r)
-            elif r.status in (MISSING, PARTIAL) and r.spec.required:
+            elif r.counts_as_missing:
                 buckets["missing"].append(r)
+            elif r.excused_kind and r.status in (MISSING, PARTIAL):
+                buckets["excused"].append(r)
             else:
                 buckets["rest"].append(r)
         names = {"missing": "没收到", "conflict": "有冲突", "inferred": "可推断",
-                 "settled": "已收到", "rest": "不用问 / 待定 / 可不填"}
+                 "settled": "已收到", "excused": EXCUSED_GROUP, "rest": REST_GROUP}
         return [(names[k], v) for k, v in buckets.items() if v]
+
+    @staticmethod
+    def folded(name: str) -> bool:
+        """这一组缺省收起吗（「不算缺」与「不用问 / 待定 / 可不填」）。"""
+        return name in FOLDED_GROUPS
 
 
 # ---------------------------------------------------------------- 算
 
 def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = None,
              model_evidence: list | None = None, settings: dict | None = None,
-             plant: dict | None = None) -> InboxResult | None:
+             plant: dict | None = None, rules=None) -> InboxResult | None:
     """一单的结论。订单不在返回 None。
 
     `model_evidence`：模型读到的证据（第二段由 `facts_store` 取；这里只收，不在这里调模型）。
     `settings` / `plant`：给了就用（测试），不给就现读配置（铁律 4）。
+    `rules`：这一次用的收件规则（`policy.load` 的结果；后台一轮读一次交进来）。不给就现读——界面线程那条走这里，
+    与后台是同一个函数、同一个库，结论逐字一样。开关关着时读到的是一份空的，只套这一单的人工判断。
     """
     settings = settings if settings is not None else inbox_settings()
     plant = plant if plant is not None else plant_settings()
@@ -172,9 +250,24 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     found = evidence.collect(data, settings) + list(model_evidence or [])
     found += infer.infer(data, found, settings, plant)
     ans = answers_mod.load(conn, order_id)
-    result.items = checklist.resolve(specs, found, ans, settings.get("synonyms") or {},
-                                     settings.get("negations") or {})
+
+    def resolve() -> list:
+        return checklist.resolve(specs, found, ans, settings.get("synonyms") or {},
+                                 settings.get("negations") or {})
+
+    result.items = resolve()
+    try:
+        result.notes.extend(_relax(conn, data, result.items, specs, ans, settings, rules))
+    except Exception:  # noqa: BLE001 - 收件规则是旁路：套不上就照清单原样判，说一句，别让整份结论出不来
+        import logging
+
+        logging.getLogger(__name__).exception("收件箱套收件规则出错")
+        result.items = resolve()            # 套到一半的那几格不留：重新判一遍，照清单原样
+        result.notes.append("收件规则与这一单标的「不算缺」这一次没套上，按清单原样判")
     result.tally = checklist.tally(result.items)
+    result.customer_label = _customer_label(data, result.items)
+    result.class_values = _class_values(result.items, settings)
+    result.canonical_customer = dict(data.canonical_customer or {})     # 已经查好的，原样留着（不多查一趟）
     result.capability = _judge(data, result.items, plant)
     if result.capability is None:
         result.notes.append("工厂能不能做这次没判成（plant.yaml 可能写坏了），其余照常")
@@ -188,8 +281,97 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     return result
 
 
+def _relax(conn, data, items: list, specs: list, ans: dict, settings: dict, rules) -> list:
+    """收件规则与这一单的人工判断（`policy.apply`：只改算不算缺），再补两句人话：下游行的说明（`_follow_excused`）、
+    交上去的规则后来怎样了（`_rule_fates`）。返回进「说明」组的话。
+
+    客户名（`customer_names`，要查一趟客户资料）只在规则里真有按客户写的时候才取：开关关着、没有按客户的规则时
+    一趟都不多查。"""
+    pol = rules if rules is not None else policy.load(conn, specs, settings)
+    by_customer = any(r.customers for r in list(pol.rules) + list(pol.pending))
+    names = policy.customer_names(data, items, conn=conn) if by_customer else ()
+    notes = policy.apply(items, pol, names, ans, settings)
+    _follow_excused(items)
+    return notes + _rule_fates(conn, items, ans)
+
+
+def _follow_excused(items: list) -> None:
+    """控制项这一单整项不算缺之后，下游那一行（异形图纸、送货地址）照旧是待定、不算缺，只是原先那句
+    「先要知道「是否异形」」不对了——那一项已经判了不追。换成「「是否异形」这一单不算缺，这一项跟着不问」
+    （按规则放过的写「按收件规则不算缺」）。**只换说明，状态一个字不动**；只认整项不算缺的（「没收齐不算缺」只放宽了
+    没收齐那一半，下游照旧要先知道读不出的那几行）。哪一项把它卡在待定，判据就是 `checklist._condition` 本身：
+    逐个控制项问一遍，第一个答「待定」的那一个。"""
+    by_key = {r.spec.key: r for r in items}
+    for r in items:
+        if r.status != PENDING:
+            continue
+        for ctrl, wanted in (r.spec.when or {}).items():
+            gate, _why = checklist._condition(replace(r.spec, when={ctrl: wanted}), by_key)  # noqa: SLF001
+            if not gate:
+                continue
+            dep = by_key.get(ctrl)
+            if gate == PENDING and dep is not None and dep.excused_kind and dep.required is False:
+                how = "这一单" if dep.excused_kind == "manual" else "按收件规则"
+                r.note = f"「{dep.spec.label}」{how}不算缺，这一项跟着不问"
+            break
+
+
+def _rule_fates(conn, items: list, ans: dict) -> list:
+    """这一单「不算缺」那几格是跟一条收件规则一起交的、那条后来被驳回 / 关掉 / 删掉了：那一行的悬停接一句
+    「交的规则……已驳回」，「说明」里也说一句（评审第 12 条：审核的人的判断要回得到提议的那一单）。"""
+    fates = answers_mod.rule_fates(conn, ans)
+    if not fates:
+        return []
+    notes: list = []
+    for r in items:
+        got = fates.get(r.spec.key)
+        if got is None:
+            continue
+        line = answers_mod.fate_said(*got)
+        r.rule_notes = tuple(dict.fromkeys(tuple(r.rule_notes) + (line,)))
+        notes.append(f"「{r.spec.label}」这一单标过不算缺，{line}")
+    return notes
+
+
+def _customer_label(data, items: list) -> str:
+    """「只这家」那一格写的客户：订单上的客户（建了客户资料就用标准名）；订单没写客户时用已着落的「客户名称」那一项
+    （合同需方、任务单客户、人填的）。都没有回空串——小窗那边就只摆「所有客户」，不替人编一个客户名（评审第 4 条）。
+    写进规则的这个名字，`policy.customer_names` 在这一单上认得出来（订单客户名、标准名、着落的客户名称都在里面）。"""
+    name = str((data.order or {}).get("customer") or "").strip()
+    if name:
+        return str((data.canonical_customer or {}).get(name) or name)
+    for r in items:
+        if r.spec.key == "customer" and r.status in SETTLED:
+            if r.value and "；" not in r.value:
+                return str(r.value)
+            got = [str(e.value).strip() for e in r.evidences if e.kind in (RECEIVED, MANUAL) and str(e.value).strip()]
+            return max(got, key=len) if got else ""
+    return ""
+
+
+def _class_values(items: list, settings: dict) -> dict:
+    """「以后都不算缺」那扇窗里「条件」一格能摆的：`relax.class_keys` 那几项（缺省加工、运输）这一单已着落的问卷选项
+    （没收齐的按读出的几组，同 `policy.condition_state` 的口径）。有一个值对不上问卷选项就不摆这一项——
+    条件只认问卷选项，摆出来交上去，这一单自己反倒套不上。"""
+    by_key = {r.spec.key: r for r in items}
+    out: dict = {}
+    for key in policy.class_keys(settings):
+        r = by_key.get(key)
+        if r is None or r.spec.kind != "choice" or not r.values:
+            continue
+        if r.status not in SETTLED and r.status != PARTIAL:
+            continue
+        if any(v not in r.spec.options for v in r.values):
+            continue
+        out[key] = tuple(r.values)
+    return out
+
+
 def _judge(data, items: list, plant: dict):
-    """工厂能不能做：料单逐行 + 整单的异形 / 钻铣 + 加工要求里有没有「先钢化后镀膜」。"""
+    """工厂能不能做：料单逐行 + 整单的异形 / 钻铣 + 加工要求里有没有「先钢化后镀膜」。
+
+    「是否异形」「钻铣」被放过（这一单不算缺 / 按收件规则不算缺）时，它们没着落，下面就是按「不异形、不钻铣」判的——
+    判过料单的，工厂判断那一行接一句「异形 / 钻铣没问到，按不异形、不钻铣判的」（2026-10-04 评审），别让人以为问过了。"""
     from bll.inbox import capability
 
     # 只认有着落的（收到 / 人工 / 已确认）：原文「提到了打孔」只是可推断，不拿它去判钻铣设备
@@ -201,13 +383,17 @@ def _judge(data, items: list, plant: dict):
     texts += [str(ln.get("remark") or "") for ln in data.lines]
     texts += [str(s.get("remark_raw") or "") for s in data.sheets]
     try:
-        return capability.judge(data.lines, plant, shape=shape, drill=drill,
-                                coat_after_temper=capability.coat_after_temper_in(texts, plant))
+        verdict = capability.judge(data.lines, plant, shape=shape, drill=drill,
+                                   coat_after_temper=capability.coat_after_temper_in(texts, plant))
     except Exception:  # noqa: BLE001 - 能力配置手改坏了不该让整份收件结论出不来
         import logging
 
         logging.getLogger(__name__).exception("收件箱判工厂能力出错")
         return None
+    said = unasked_said(items)
+    if said and verdict.total and verdict.status != "none":
+        verdict.summary = f"{verdict.summary}，{said}"
+    return verdict
 
 
 # ---------------------------------------------------------------- 指纹
@@ -278,14 +464,47 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
     return out, files
 
 
-def global_tag(settings: dict, plant: dict, ai_ready: bool) -> str:
-    """指纹里全局的那一截：清单 / 能力配置改了、模型从不能用变成能用了（登录之后），都该让每一单重算一遍。"""
+def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str = "") -> str:
+    """指纹里全局的那一截：清单 / 能力配置改了、模型从不能用变成能用了（登录之后），都该让每一单重算一遍。
+    `rules_version`（`rules_tag`）：收件规则确认 / 改 / 关掉之后版本就变，列着的单下一轮整批重算（零模型，
+    受 `scan.max_orders` 限速，分几轮跑完）。**空串时尾巴逐字不变**：没开收件规则的厂升级后不会整批重算。
+
+    **`relax` 那一段等于代码缺省时不算进来**（2026-10-04 复核，旧版与新版各跑一轮对过）：那一段是这一版新加的
+    （`INBOX_DEFAULTS` 与随包模板都有），整份 settings 照哈希的话，升级上来的每一家厂——开关关着、一条收件规则都没有的
+    也算——列着的单全要重算一遍，与上面那句相反。数据盘上把它改严了（`never` 多几项、`max_dependents` 更小，人工标的
+    不算缺可能就不生效了）才算进来，那时该重算。"""
+    from bll.inbox.config import INBOX_DEFAULTS
+
+    if isinstance(settings, dict) and settings.get("relax") == INBOX_DEFAULTS.get("relax"):
+        settings = {k: v for k, v in settings.items() if k != "relax"}
     try:
         text = json.dumps([settings, plant], ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):
         text = ""
-    return f"{_digest(text)}|{'ai' if ai_ready else 'noai'}"
+    tag = f"{_digest(text)}|{'ai' if ai_ready else 'noai'}"
+    return f"{tag}|{rules_version}" if rules_version else tag
 
 
-__all__ = ["InboxResult", "evaluate", "fingerprints", "LEVEL_BUSY", "LEVEL_MISSING", "LEVEL_CONFLICT",
-           "LEVEL_OUTSOURCE", "LEVEL_CONFIRM", "LEVEL_OK", "NOT_NEEDED", "PENDING", "ItemResult"]
+def rules_tag(conn, pol) -> str:
+    """指纹里收件规则那一截：已确认的收件规则的版本（`policy.Policy.version`）；有按客户写的规则时再并上
+    客户名与别名表的摘要——客户资料补了一个别名，那几单套不套得上就变了，而 `fingerprints` 那一路只按
+    `c.name = o.customer` 连客户资料，连不上别名（2026-10-04 评审第 4 条）。
+    没有收件规则（开关关着、一条都没确认）是空串。读不出客户表就只用规则版本（最坏是补别名之后要等下一次改动才重算）。"""
+    version = str(getattr(pol, "version", "") or "")
+    if not version:
+        return ""
+    if getattr(pol, "by_customer", False):
+        try:
+            rows = conn.execute("SELECT name, short_name, aliases_json FROM customers ORDER BY name, id").fetchall()
+            version += "+" + _digest(json.dumps([[str(r["name"] or ""), str(r["short_name"] or ""),
+                                                  str(r["aliases_json"] or "")] for r in rows], ensure_ascii=False))
+        except Exception:  # noqa: BLE001
+            import logging
+
+            logging.getLogger(__name__).warning("收件箱指纹取客户名表没取成", exc_info=True)
+    return version
+
+
+__all__ = ["InboxResult", "evaluate", "fingerprints", "global_tag", "rules_tag", "unasked_said",
+           "LEVEL_BUSY", "LEVEL_MISSING", "LEVEL_CONFLICT", "LEVEL_OUTSOURCE", "LEVEL_CONFIRM", "LEVEL_OK",
+           "EXCUSED_GROUP", "REST_GROUP", "FOLDED_GROUPS", "NOT_NEEDED", "PENDING", "ItemResult"]

@@ -16,8 +16,22 @@ from dataclasses import dataclass, field
 from bll.workflow.stages import STAGE_ORDER, STAGE_TITLES
 
 #: 适用的功能。`any` = 每个功能都带。
-FEATURES = ("any", "chat", "format", "check", "scan")
-FEATURE_ZH = {"any": "都适用", "chat": "对话", "format": "转格式", "check": "核对", "scan": "识图"}
+#: `inbox` = 收件核对（2026-10-04）：**这一档永远不进提示词**——收件规则是程序照着判「AI收件箱里这一项
+#: 算不算缺」的结构化句式（`bll/inbox/policy.py`），不是给模型看的话；`assemble` 按功能等值挑，
+#: feature=inbox 的页本来就挑不进 chat / format / check / scan。被老版编辑器强转成「都适用」的那种
+#: 由 `is_inbox_rule` 认正文首行。
+FEATURES = ("any", "chat", "format", "check", "scan", "inbox")
+FEATURE_ZH = {"any": "都适用", "chat": "对话", "format": "转格式", "check": "核对", "scan": "识图",
+              "inbox": "收件核对"}
+
+#: 收件规则（2026-10-04 用户拍板「收件箱的检查规则写进规则库」）的三样身份记号，判据只此一处：
+#: - `INBOX_FEATURE`：「适用」那一格的值；
+#: - `INBOX_MARK`：正文第一个非空行的开头（老版编辑器会把「适用」改成「都适用」，正文它不动）；
+#: - `INBOX_SENTINEL`：命中词里补的记号。老版装配按命中词在原文里找，这个记号不会出现在任何原文里，
+#:   所以就算被强转成「都适用」又被人确认，老版也一次都不把它带进提示词（研究阶段实跑过）。
+INBOX_FEATURE = "inbox"
+INBOX_MARK = "收件规则"
+INBOX_SENTINEL = "〔收件规则·不进提示词〕"
 
 #: 版式（只对转格式有意义）。`any` = 每种版式都带。
 #: `forms` = **填厂里那几种单据时都带**（合同 / 订单 / 对账单 / 明细），整理成文、自定义表、
@@ -53,6 +67,38 @@ KNOWLEDGE_KINDS = ("profile", "case", "doc", "reference")
 
 def is_rule(page) -> bool:
     return str(getattr(page, "kind", "") or "") == RULE_KIND
+
+
+def first_line(text) -> str:
+    """正文第一个非空行（去首尾空白）。"""
+    for line in str(text or "").splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def is_inbox_rule(page) -> bool:
+    """这一页是不是收件规则：类型是规矩，并且「适用」是收件核对、或正文首行是「收件规则」、
+    或命中词里带着那个记号（三样任一，见 `INBOX_*` 上面那段）。**只做字串判断**，不 import `bll.inbox`
+    ——装配、冲突、界面都要调它，不能让知识层反过来依赖收件箱。"""
+    if not is_rule(page):
+        return False
+    if str(getattr(page, "feature", "") or "") == INBOX_FEATURE:
+        return True
+    if first_line(getattr(page, "body", "")).startswith(INBOX_MARK):
+        return True
+    return INBOX_SENTINEL in tuple(getattr(page, "match_terms", ()) or ())
+
+
+def is_inbox_page(page) -> bool:
+    """只给收件核对用的页：收件规则（`is_inbox_rule`），或「适用」写着收件核对的任何一页（2026-10-04）。
+
+    这一种**永远不进提示词**（`assemble._visible`）、知识文件里写了也不接（`pagefile.parse`，只认公司库里的）、
+    AI 查冲突那一批里没有它（`conflicts.ai_batch`）——几处判据只此一处。
+    与 `bll.inbox.policy.looks_inbox` 的分别：那一道是**写入口**的闸，任何一样记号都算、不看类型（带着记号的页
+    只能是一条句式对的收件规则）；这里认的是**已经在库里 / 文件里的这一页**是不是收件那一类——类型不是规矩、
+    只是正文开头恰好写着「收件规则」几个字的知识页不算，它是知识，照常能用（静默丢掉一页公司知识比多带一页糟）。"""
+    return is_inbox_rule(page) or str(getattr(page, "feature", "") or "") == INBOX_FEATURE
 
 #: 状态三态（同话术库 / skill 的口径）：pending 不进提示词；hidden 只用来关掉一页随包的内容
 #: ——随包文件在应用里删不了，这是「删除就是删除」唯一的例外。

@@ -660,6 +660,28 @@ class SettingsActivity(PageActivity):
         self._account_hint.setText(chr(10).join(lines))
         self._refresh_account()
         self._refresh_model()
+        if _ok:
+            self._warm_after_login()
+
+    def _warm_after_login(self):
+        """登录成了：在后台迁一次旧的转换规则、刷一次规则与知识的本机快照（`bll.knowledge.startup.warm`）。
+
+        2026-10-04（审计 s4）：原先只在启动时、换完令牌之后跑一次，启动以后才在这里登录的要再重启一次，
+        另一台电脑上的旧规则就一直交不上来。守护线程、一个字都不上屏（同启动那一条）；和启动那一条同时跑
+        也不会交两遍——`migrate_rules.run` 进程内有锁。返回起的那条线程（测试等它）。"""
+        import threading
+
+        try:
+            from bll.knowledge.startup import warm
+        except Exception as exc:  # noqa: BLE001 - 后台动作起不来不拦登录
+            import sys
+
+            print(f"[knowledge] 登录后的后台动作起不来：{exc!r}", file=sys.stderr, flush=True)
+            return None
+        thread = threading.Thread(target=warm, daemon=True, name="knowledge-warm-after-login")
+        thread.start()
+        self._warm_thread = thread
+        return thread
 
     def _do_logout(self) -> None:
         try:

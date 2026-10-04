@@ -140,7 +140,10 @@ def test_export_and_import_round_trip(page, tmp_path) -> None:
 def test_a_page_from_this_machines_data_disk_says_so_and_keeps_its_slug_when_edited(page) -> None:
     """数据盘 config 下的知识文件只在这一台机器上（2026-09-28 用户：软件不只给一家厂用）：
     页签上的来源写「本机文件」、不写「随程序发」；改一页、保存时**沿用它的 slug**——
-    库里那一行才盖得住它，表里不会多出一条。"""
+    库里那一行确认之后才盖得住它，表里不会多出一条。
+
+    2026-10-04 改：库里那一行**待确认时不盖**——它还没生效，本机文件那一页一直在生效，藏掉它审核的人就看不到
+    自己要确认的这一条会顶掉谁（#8 待确认期间随包原条被藏掉那一条）。确认之后才只剩库里那一行。"""
     from bll import config
     from bll.knowledge.model import SOURCE_ZH
 
@@ -161,7 +164,13 @@ def test_a_page_from_this_machines_data_disk_says_so_and_keeps_its_slug_when_edi
     page._pages.save()                                                            # noqa: SLF001
     page.refresh_pages()
     same = [p for p in page._pages.rows if p.slug == "stamp-names"]                  # noqa: SLF001
-    assert [p.source for p in same] == ["db"], "库里那一行盖住本机文件那页，不多出一条"
+    assert [(p.source, p.status) for p in same] == [("local", "confirmed"), ("db", "pending")], \
+        "待确认的不盖本机文件那页：那一页还在生效，两条都摆出来"
+    page._pages.table.selectRow(next(i for i, p in enumerate(page._pages.rows)     # noqa: SLF001
+                                     if p.slug == "stamp-names" and p.source == "db"))
+    page._pages.confirm_selected()                                                   # noqa: SLF001
+    same = [p for p in page._pages.rows if p.slug == "stamp-names"]                  # noqa: SLF001
+    assert [p.source for p in same] == ["db"], "确认之后库里那一行盖住本机文件那页，不多出一条"
 
 
 def test_db_gate_reason_reaches_the_hint_and_shipped_pages_still_list(page, monkeypatch) -> None:
@@ -367,3 +376,467 @@ def test_the_empty_rules_fact_goes_away_once_a_rule_exists_and_a_keyword_miss_sa
     page._rules.hint.setText("已确认 1 条。")                                          # noqa: SLF001
     page.refresh_skills()
     assert page._rules.hint.text() == "已确认 1 条。"                                  # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 2026-10-04 确认与二选一的结构性修补
+#
+# 用户拍板（四条都按推荐）：多选「确认选中」跳过冲突列里有字的、AI 还在查这一批时一条都不确认、只选一条照确认；
+# 二选一留下的那条还和别的有冲突时不确认它；程序查出的「同一条的两个版本」进冲突列（零模型，谁打开都看得见）、
+# 按钮名带编号；「驳回选中」按「审核确认」置灰；已确认的随包改法关掉时缺省退回随程序发的，右键另给连带关。
+
+_SHIPPED_SLUG = "fmt-product-config-full-name"
+_SHIPPED_TITLE = "玻璃配置写全称，不照抄简写"
+
+
+def _as(monkeypatch, *granted) -> None:
+    """把这个人的维护权限钉成 `granted`（归属仍按单机算：页都是公司共享的）。"""
+    from bll.auth import caps
+    from bll.auth.service import Identity
+
+    ident = Identity("czlq", "basic", "cloud", "jxqc", caps=tuple(granted))
+    monkeypatch.setattr(caps, "_identity", lambda ident_=None: ident_ if ident_ is not None else ident)
+
+
+def _add_rules(*titles, slug: str = "") -> dict:
+    """往临时库里加几条待确认的规则，返回 {标题: 编号}（同一个标题加两次时后一条覆盖前一条的键）。"""
+    from bll.knowledge import store
+    from bll.knowledge.model import Page
+    from bll.store import db
+
+    conn = db.connect()
+    ids = {}
+    try:
+        for title in titles:
+            p = Page(slug=slug, title=title, body=f"{title}：正文。", feature="format", layout="forms",
+                     kind="rule", status="pending")
+            ok, said = store.add_page(conn, p, updated_by="测试")
+            assert ok, said
+            ids[title] = p.db_id
+    finally:
+        conn.close()
+    return ids
+
+
+def _fake_ai(monkeypatch, pairs) -> None:
+    """AI 查冲突换成假的：当场跑、报 `pairs` 里那几对矛盾。"""
+    from activity import knowledge_pages_panel as panel_mod
+    from bll.knowledge import conflicts
+
+    monkeypatch.setattr(panel_mod.PagesPanel, "_conflict_threads", False)
+
+    def fake_check(pending, existing, **_kw):
+        return conflicts.Report(ok=True, checked=[p.id for p in pending], conflicts=[
+            conflicts.Conflict(f"db:{a}", f"db:{b}", "矛盾", "两条说法相反") for a, b in pairs])
+
+    monkeypatch.setattr(conflicts, "check", fake_check)
+
+
+def _select(panel, ids) -> None:
+    from PySide6.QtCore import QItemSelectionModel
+
+    panel.table.clearSelection()
+    model = panel.table.selectionModel()
+    flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+    for i, p in enumerate(panel.rows):
+        if p.db_id in ids:
+            model.select(panel.table.model().index(i, 0), flags)
+
+
+def _statuses(panel) -> dict:
+    return {p.title: p.status for p in panel.rows if p.db_id is not None}
+
+
+def test_confirming_many_skips_the_ones_with_conflicts_but_one_alone_goes_through(page, monkeypatch) -> None:
+    ids = _add_rules("规则甲", "规则乙", "规则丙")
+    _fake_ai(monkeypatch, [(ids["规则甲"], ids["规则乙"])])
+    page.refresh_skills()
+    panel = page._rules                                                              # noqa: SLF001
+    _select(panel, set(ids.values()))
+    panel.confirm_selected()
+    assert _statuses(panel) == {"规则甲": "pending", "规则乙": "pending", "规则丙": "confirmed"}
+    hint = panel.hint.text()
+    assert "已确认 1 页" in hint and "2 条有冲突没确认：" in hint, hint
+    assert "「规则甲」" in hint and "「规则乙」" in hint and "「规则丙」" not in hint, hint
+    # 只选一条照确认：AI 误报的出口
+    _select(panel, {ids["规则甲"]})
+    panel.confirm_selected()
+    assert _statuses(panel)["规则甲"] == "confirmed"
+
+
+class _ForeverWorker:
+    """一直在跑的查冲突线程（结果永远不回来）。"""
+
+    def __init__(self, pending, existing, key, parent=None) -> None:
+        from PySide6.QtCore import QObject, Signal
+
+        class _Sig(QObject):
+            done = Signal(object, str)
+            finished = Signal()
+
+        self._sig = _Sig()
+        self.done, self.finished = self._sig.done, self._sig.finished
+        self._key = key
+
+    def start(self) -> None:
+        pass
+
+    def isRunning(self) -> bool:  # noqa: N802 - 照 QThread 的名字
+        return True
+
+    def requestInterruption(self) -> None:  # noqa: N802
+        pass
+
+    def wait(self, *_a) -> bool:
+        return True
+
+    def deleteLater(self) -> None:  # noqa: N802
+        pass
+
+
+def test_nothing_is_confirmed_in_bulk_while_the_ai_is_still_checking(page, monkeypatch) -> None:
+    from activity import knowledge_pages_panel as panel_mod
+    from bll.knowledge import conflicts
+
+    ids = _add_rules("规则甲", "规则乙")
+    monkeypatch.setattr(panel_mod, "_ConflictWorker", _ForeverWorker)
+    monkeypatch.setattr(conflicts, "check", lambda *_a, **_k: pytest.fail("在线程里查，界面线程不该当场查"))
+    page.refresh_skills()
+    panel = page._rules                                                              # noqa: SLF001
+    assert panel.workers_running()
+    _select(panel, set(ids.values()))
+    panel.confirm_selected()
+    assert panel.hint.text() == "AI 还在查这一批有没有冲突，这一次没确认。"
+    assert set(_statuses(panel).values()) == {"pending"}
+
+
+def test_picking_one_that_still_conflicts_with_a_third_rejects_the_other_only(page, monkeypatch) -> None:
+    ids = _add_rules("规则甲", "规则乙", "规则丁")
+    _fake_ai(monkeypatch, [(ids["规则甲"], ids["规则乙"]), (ids["规则甲"], ids["规则丁"])])
+    page.refresh_skills()
+    panel = page._rules                                                              # noqa: SLF001
+    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.title == "规则甲"))
+    assert not panel.conflict_box.isHidden()
+    assert panel.keep_a_btn.text() == f"留「规则甲」#{ids['规则甲']}"
+    assert panel.keep_b_btn.text() == f"留「规则乙」#{ids['规则乙']}"
+    panel.keep_a_btn.click()
+    got = _statuses(panel)
+    assert "规则乙" not in got and got["规则甲"] == "pending" and got["规则丁"] == "pending"
+    assert "驳回了「规则乙」这条提议" in panel.hint.text()
+    assert "「规则甲」还和「规则丁」有冲突，这一次没确认。" in panel.hint.text(), panel.hint.text()
+
+
+def test_two_edits_of_a_shipped_rule_show_up_as_a_program_conflict(page, monkeypatch) -> None:
+    from activity import knowledge_pages_panel as panel_mod
+    from bll.knowledge import conflicts
+
+    monkeypatch.setattr(panel_mod.PagesPanel, "_conflict_threads", False)
+    monkeypatch.setattr(conflicts, "check", lambda pending, existing, **_k: conflicts.Report(
+        ok=True, checked=[p.id for p in pending]))
+    first = _add_rules(_SHIPPED_TITLE, slug=_SHIPPED_SLUG)[_SHIPPED_TITLE]
+    second = _add_rules(_SHIPPED_TITLE, slug=_SHIPPED_SLUG)[_SHIPPED_TITLE]
+    _as(monkeypatch)                                                    # 没有审核权限：程序查出来的照样看得见
+    page.refresh_skills()
+    panel = page._rules                                                              # noqa: SLF001
+    same = [(p.source, p.status) for p in panel.rows if p.slug.startswith(_SHIPPED_SLUG)]
+    assert same == [("shipped", "confirmed"), ("db", "pending"), ("db", "pending")], \
+        "待确认的改法不把随包原条藏掉：它一直在生效"
+    heads = [panel.table.horizontalHeaderItem(k).text() for k in range(panel.table.columnCount())]
+    i = next(i for i, p in enumerate(panel.rows) if p.db_id == second)
+    cell = panel.table.item(i, heads.index("冲突")).text()
+    assert cell == f"两个版本（程序查出）：「{_SHIPPED_TITLE}」#{first}（待确认）", cell
+    assert "程序查出 1 处同一条规则的两个版本" in panel.conflict_note.text()
+
+    _as(monkeypatch, "kb.review")
+    page.refresh_skills()
+    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == second))
+    assert panel.conflict_text.text().startswith("程序查出来的：")
+    assert panel.keep_a_btn.text().endswith(f"#{second}") and panel.keep_b_btn.text().endswith(f"#{first}"), \
+        "两条标题一字不差，按钮靠编号分"
+    panel.keep_a_btn.click()
+    db_rows = [(p.db_id, p.slug, p.status) for p in panel.rows if p.db_id is not None]
+    assert db_rows == [(second, _SHIPPED_SLUG, "confirmed")], db_rows
+    assert not any(p.source == "shipped" and p.slug == _SHIPPED_SLUG for p in panel.rows), \
+        "确认之后它盖住随包那条"
+
+
+def test_the_reject_button_follows_the_review_cap(page, monkeypatch) -> None:
+    from activity import knowledge_pages_panel as panel_mod
+
+    monkeypatch.setattr(panel_mod.PagesPanel, "_conflict_threads", False)
+    ids = _add_rules("规则甲")
+    _as(monkeypatch, "kb.review")                                    # 有审核、没有「维护 AI 规则」
+    page.refresh_skills()
+    panel = page._rules                                                              # noqa: SLF001
+    assert panel.reject_btn.isEnabled() and panel.confirm_btn.isEnabled()
+    assert not panel.hide_btn.isEnabled() and not panel.delete_btn.isEnabled()
+    assert page._pages.reject_btn is None, "驳回只在「AI 规矩」页签"                 # noqa: SLF001
+    _select(panel, {ids["规则甲"]})
+    panel.reject_selected()
+    assert "驳回了 1 条提议：「规则甲」" in panel.hint.text()
+    assert "规则甲" not in _statuses(panel)
+    _as(monkeypatch)
+    page.refresh_skills()
+    assert not panel.reject_btn.isEnabled()
+
+
+def test_switching_off_a_confirmed_edit_of_a_shipped_rule_offers_two_ways(page, monkeypatch) -> None:
+    from PySide6.QtWidgets import QMenu
+
+    from activity import knowledge_pages_panel as panel_mod
+    from bll.knowledge import store
+    from bll.store import db
+
+    monkeypatch.setattr(panel_mod.PagesPanel, "_conflict_threads", False)
+    first = _add_rules(_SHIPPED_TITLE, slug=_SHIPPED_SLUG)[_SHIPPED_TITLE]
+    conn = db.connect()
+    try:
+        store.set_status(conn, [first], "confirmed")
+    finally:
+        conn.close()
+    page.refresh_skills()
+    panel = page._rules                                                              # noqa: SLF001
+    i = next(i for i, p in enumerate(panel.rows) if p.db_id == first)
+    panel.table.selectRow(i)
+    menu = QMenu()
+    try:
+        panel._menu_extra(menu, [panel.row_dict(i)])                                 # noqa: SLF001
+        assert [a.text() for a in menu.actions() if a.text()] == ["退回随程序发的", "连随程序发的一起关"]
+    finally:
+        menu.deleteLater()
+    panel.hide_selected()                                               # 「关掉选中」那颗键：缺省退回随程序发的
+    assert f"退回了待确认，随程序发的「{_SHIPPED_TITLE}」重新生效" in panel.hint.text(), panel.hint.text()
+    assert _statuses(panel)[_SHIPPED_TITLE] == "pending"
+    assert any(p.source == "shipped" and p.slug == _SHIPPED_SLUG for p in panel.rows)
+    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == first))
+    panel.hide_selected(with_shipped=True)
+    assert f"随程序发的「{_SHIPPED_TITLE}」也跟着关掉了（能恢复）" in panel.hint.text(), panel.hint.text()
+    assert not any(p.source == "shipped" and p.slug == _SHIPPED_SLUG for p in panel.rows), \
+        "连带关掉之后随包那条被已关掉的那一行盖住"
+
+
+# ---------------------------------------------------------------- 2026-10-04 收件规则进「AI 规矩」页签（实现计划第 9 步）
+#
+# 一条收件规则就是规则库里 kind=rule、适用 = 收件核对的一行，程序照它判 AI收件箱里「这一项算不算缺」，不发给 AI。
+# 这一页只管摆：「全部功能」里多一项「收件核对」（严格相等，只在「AI 规矩」页签）；表格「客户」写正文里的、「级别」空着；
+# 编辑区正文下面一行「程序读到的」；新增时适用选收件核对摆六行骨架、锁住用不上的几格；按公司下发的开关关着时
+# 「适用」里没有这一项（拍板第 4 条）；收件规则之间程序查出的冲突进冲突列；`page_from_editor` 带上原行的单据 / 来历 / 标题路径。
+
+@pytest.fixture
+def inbox_switch(monkeypatch):
+    """按公司下发的收件规则开关（本厂资料 company.yaml 的 `inbox.rules_enabled`）：缺省关，`inbox_switch(True)` 打开。"""
+    from bll import company
+    from bll.inbox import policy
+
+    policy.reset_cache()
+
+    def use(on: bool) -> None:
+        monkeypatch.setattr(company, "load_company_config", lambda: {"inbox": {"rules_enabled": on}})
+
+    use(False)
+    yield use
+    policy.reset_cache()
+
+
+def _sealant(action: str = "excuse", **kw):
+    from bll.inbox import policy
+
+    return policy.InboxRule(item="sealant", action=action, conds=(("process", ("中空",)),),
+                            reason="本厂中空一律黑色结构胶", **kw)
+
+
+def _insert_inbox(rule=None, *, status: str = "confirmed", feature: str = "inbox") -> int:
+    """直接写库（同收件箱那几份测试）：公司共享、kind=rule、命中词带记号；`feature="any"` 造被老版强转过的那种。"""
+    from bll.inbox import policy
+    from bll.knowledge.model import INBOX_SENTINEL
+    from bll.store import db
+
+    rule = rule or _sealant()
+    conn = db.connect()
+    try:
+        cur = conn.execute(
+            "INSERT INTO knowledge_pages(slug, owner, feature, kind, title, body, status, match_terms, updated_at,"
+            " updated_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (f"inbox-{rule.item}-{rule.action}-{status}-{feature}", "", feature, "rule", policy.title_for(rule),
+             policy.format_body(rule), status, INBOX_SENTINEL, "2026-10-04 09:00:00", "张浩雨（czzhy）"))
+        conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def _cells(panel, page_id: int) -> dict:
+    heads = [panel.table.horizontalHeaderItem(k).text() for k in range(panel.table.columnCount())]
+    i = next(i for i, p in enumerate(panel.rows) if p.db_id == page_id)
+    return {h: (panel.table.item(i, k).text() if panel.table.item(i, k) else "") for k, h in enumerate(heads)}
+
+
+def _db_ids(panel) -> set:
+    return {p.db_id for p in panel.rows if p.db_id is not None}
+
+
+def test_the_inbox_filter_lists_only_inbox_rules_including_forced_ones(page, inbox_switch) -> None:
+    from activity.knowledge_pages_panel import _pick
+    from bll.inbox import policy
+
+    real = _insert_inbox()
+    forced = _insert_inbox(policy.InboxRule(item="rebate", action="excuse", customers=("某某门窗",),
+                                            reason="返利另谈"), feature="any")
+    normal = _add_rules("规则甲")["规则甲"]
+    panel = page._rules                                                              # noqa: SLF001
+    assert panel.feature_filter.findData("inbox") >= 0, "「AI 规矩」页签能按收件核对筛"
+    assert page._pages.feature_filter.findData("inbox") == -1                        # noqa: SLF001
+    assert page._pages.feature.findData("inbox") == -1, "公司知识页签两个下拉都没有收件核对"   # noqa: SLF001
+    _pick(panel.feature_filter, "inbox")
+    assert _db_ids(panel) == {real, forced}, "被老版强转成「都适用」的也认正文首行，列在这里"
+    assert not any(p.db_id is None for p in panel.rows), "随程序发的规则没有一条是收件规则"
+    got = _cells(panel, real)
+    assert (got["适用"], got["客户"], got["级别"]) == ("收件核对", "所有客户", "")
+    got = _cells(panel, forced)
+    assert (got["适用"], got["客户"], got["级别"]) == ("都适用", "某某门窗", "")
+    _pick(panel.feature_filter, "format")
+    assert normal in _db_ids(panel) and not ({real, forced} & _db_ids(panel)), "别的功能下不列收件规则"
+    _pick(panel.feature_filter, "")
+    assert {real, forced, normal} <= _db_ids(panel)
+
+
+def test_selecting_an_inbox_rule_shows_what_the_program_reads(page, inbox_switch) -> None:
+    from bll.inbox import policy
+
+    inbox_switch(True)
+    real = _insert_inbox()
+    forced = _insert_inbox(_sealant(customers=("某某门窗",)), feature="any")
+    page.refresh_skills()
+    panel = page._rules                                                              # noqa: SLF001
+    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == real))
+    assert not panel.readout.isHidden()
+    assert panel.readout.text() == "程序读到的：项 封胶｜不算缺｜所有客户｜加工是中空"
+    assert panel.feature.currentData() == "inbox" and panel.terms.text() == "", "命中词那个记号不摆出来"
+    assert not any(w.isEnabled() for w in (panel.layout_combo, panel.stage, panel.customer, panel.terms,
+                                           panel.owner, panel.priority))
+    # 改坏了：点名第几行、哪一格
+    panel.body.setPlainText(f"{policy.HEADER}\n项：封胶\n处理：不要\n客户：所有客户\n条件：无\n理由：x")
+    panel._sync_readout()                                                            # noqa: SLF001
+    assert panel.readout.text().startswith("程序读不出：第 3 行「处理」写的是「不要」"), panel.readout.text()
+    # 被老版编辑器强转成「都适用」的：读得出，但存不进去并说为什么
+    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == forced))
+    assert panel.feature.currentData() == "any"
+    lines = panel.readout.text().splitlines()
+    assert lines[0] == "程序读到的：项 封胶｜不算缺｜某某门窗｜加工是中空"
+    assert lines[1].startswith("存不进去：正文是收件规则，「适用」却是「都适用」"), lines
+    # 开关关上之后：选着收件规则时「适用」里照样摆得出「收件核对」（不然这一格显示不出它真正的值）
+    inbox_switch(False)
+    page.refresh_skills()
+    assert not panel.inbox_option_shown()
+    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == real))
+    assert panel.inbox_option_shown() and panel.feature.currentData() == "inbox"
+    panel.new_page()
+    assert not panel.inbox_option_shown(), "换成新的一条：那一项收回去"
+
+
+def test_a_new_inbox_rule_gets_the_skeleton_and_the_option_follows_the_switch(page, inbox_switch) -> None:
+    from activity.knowledge_pages_panel import _pick
+    from bll.inbox import policy
+    from bll.knowledge.model import INBOX_SENTINEL
+    from bll.store import db
+
+    panel = page._rules                                                              # noqa: SLF001
+    page.refresh_skills()
+    assert not panel.inbox_option_shown(), "开关关着：「适用」里没有收件核对"
+    inbox_switch(True)
+    page.refresh_skills()
+    assert panel.inbox_option_shown()
+    assert page._pages.feature.findData("inbox") == -1                               # noqa: SLF001
+    panel.new_page()
+    _pick(panel.feature, "inbox")
+    assert panel.body.toPlainText() == policy.skeleton()
+    assert not any(w.isEnabled() for w in (panel.layout_combo, panel.stage, panel.customer, panel.terms,
+                                           panel.owner, panel.priority))
+    assert panel.readout.text().startswith("程序读不出：")
+    # 骨架没动过就换走：正文清掉、几格放开
+    _pick(panel.feature, "format")
+    assert panel.body.toPlainText() == "" and panel.layout_combo.isEnabled() and panel.readout.isHidden()
+    _pick(panel.feature, "inbox")
+    panel.body.setPlainText(policy.skeleton().replace("项：", "项：封胶").replace("处理：", "处理：不算缺")
+                            .replace("条件：无", "条件：加工是中空").replace("理由：", "理由：本厂习惯"))
+    panel._sync_readout()                                                            # noqa: SLF001
+    assert panel.readout.text() == "程序读到的：项 封胶｜不算缺｜所有客户｜加工是中空"
+    panel.save()
+    assert "确认之前不会拿来判缺" in panel.hint.text(), panel.hint.text()
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT slug, title, feature, match_terms, status, layout, stage, customer, owner"
+                           " FROM knowledge_pages").fetchone()
+    finally:
+        conn.close()
+    assert tuple(row) == ("inbox-sealant", "收件：封胶不算缺（加工是中空）", "inbox", INBOX_SENTINEL, "pending",
+                          "any", "global", "", ""), tuple(row)
+
+
+def test_editing_keeps_doc_kind_source_ref_and_heading_path(page) -> None:
+    """原先 `page_from_editor` 把这三格一律清空：参考资料页改一次，「参考资料」那个记号就没了（0.11.0 老版靠它跳过
+    整页）；迁移来的规则改一次标题，来历就没了。"""
+    from bll.knowledge import store
+    from bll.knowledge.model import Page
+    from bll.store import db
+
+    conn = db.connect()
+    try:
+        ok, said = store.add_page(conn, Page(slug="gb-11944", title="中空玻璃国标", body="### 5 要求\n正文。",
+                                             kind="reference", doc_kind="参考资料", source_ref="GB/T 11944-2025",
+                                             heading_path="5 要求"), updated_by="测试")
+        assert ok, said
+        ok, said = store.add_page(conn, Page(slug="moved", title="加工要求按此顺序", body="正文。", kind="rule",
+                                             feature="format", source_ref="从张浩雨这台电脑上的转换规则迁来"),
+                                  updated_by="测试")
+        assert ok, said
+    finally:
+        conn.close()
+    page.refresh_pages()
+    panel = page._pages                                                              # noqa: SLF001
+    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.slug == "gb-11944"))
+    panel.body.setPlainText("### 5 要求\n改过的正文。")
+    got = panel.page_from_editor()
+    assert (got.doc_kind, got.source_ref, got.heading_path) == ("参考资料", "GB/T 11944-2025", "5 要求")
+    panel.save()
+    page.refresh_skills()
+    rules = page._rules                                                              # noqa: SLF001
+    rules.table.selectRow(next(i for i, p in enumerate(rules.rows) if p.slug == "moved"))
+    rules.title.setText("加工要求按这个顺序排")
+    rules.save()
+    conn = db.connect()
+    try:
+        ref = conn.execute("SELECT doc_kind, source_ref FROM knowledge_pages WHERE slug = 'gb-11944'").fetchone()
+        moved = conn.execute("SELECT title, source_ref FROM knowledge_pages WHERE slug = 'moved'").fetchone()
+    finally:
+        conn.close()
+    assert tuple(ref) == ("参考资料", "GB/T 11944-2025")
+    assert tuple(moved) == ("加工要求按这个顺序排", "从张浩雨这台电脑上的转换规则迁来")
+
+
+def test_inbox_rules_that_disagree_show_up_as_a_program_conflict(page, inbox_switch) -> None:
+    inbox_switch(True)
+    old = _insert_inbox()
+    new = _insert_inbox(_sealant("require"), status="pending")
+    page.refresh_skills()
+    panel = page._rules                                                              # noqa: SLF001
+    assert _cells(panel, new)["冲突"] == f"矛盾（程序查出）：「收件：封胶不算缺（加工是中空）」#{old}"
+    assert "程序查出 1 处收件规则重复或说法相反。" in panel.conflict_note.text()
+    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == new))
+    assert panel.conflict_text.text().startswith("程序查出来的：")
+    assert panel.keep_a_btn.text().endswith(f"#{new}") and panel.keep_b_btn.text().endswith(f"#{old}")
+    # 只选它一条点「确认选中」：store 那道闸拦下（同档说法相反的不确认）
+    panel.confirm_selected()
+    assert "说法相反，这一条没确认" in panel.hint.text(), panel.hint.text()
+    assert {p.db_id: p.status for p in panel.rows if p.db_id is not None}[new] == "pending"
+
+
+def test_apply_params_for_the_inbox_says_so_and_selects_the_rule(page, inbox_switch) -> None:
+    inbox_switch(True)
+    rid = _insert_inbox()
+    said = page.apply_params({"focus": "skills", "feature": "inbox", "select": rid})
+    assert said == f"已打开知识库的「AI 规矩」，收件核对用的共 1 条，选中了「收件：封胶不算缺（加工是中空）」（编号 {rid}）。"
+    assert [p.db_id for p in page._rules.selected()] == [rid]                       # noqa: SLF001
+    said = page.apply_params({"focus": "skills", "feature": "inbox", "select": rid + 100})
+    assert said.endswith(f"，编号 {rid + 100} 不在这个列表里。")
+    assert "转格式用的" in page.apply_params({"focus": "skills", "feature": "format"})
+    assert "用的" not in page.apply_params({"focus": "skills", "feature": "any"}), "筛不了的不说「X 用的」"

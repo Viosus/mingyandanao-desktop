@@ -14,6 +14,8 @@
 - 图纸（DWG / DXF）不读（`auto_parse.dwg` 本来就关着，太慢）。
 - **只自动读登记时间在 `ai.auto_read_days` 天内的文件**；更老的要人点「让 AI 读一遍」才读——
   否则第一次开资源页就会把全库几百份历史文件全送去读一遍。
+- `unread` / `unread_said`（2026-10-04）：这一单还有几份文件 AI 没读到内容（图纸、太老、上次没读成、还没读），
+  「不算缺」小窗摆成一行数据——判「这一项不要紧」之前人得看得到原件里可能还有没读的。
 
 **落地前闸门**（铁律 1，照 `formats/form_check` 的口径，代码层、不靠提示词）：
 - key 必须是清单里的项；
@@ -239,6 +241,55 @@ def pending_files(conn: sqlite3.Connection, data: evidence.OrderData, settings: 
             continue
         todo.append(f)
     return todo, old
+
+
+#: `unread` 的几种原因 → 说的时候叫什么（`days` 那一种另拼）
+_UNREAD_WORDS = (("drawing", "DWG / DXF 图纸"), ("old", ""), ("failed", "上次没读成"), ("todo", "还没读的"))
+
+
+def unread(conn: sqlite3.Connection, files, settings: dict, *, now: _dt.datetime | None = None) -> dict:
+    """这一单的文件里 AI 没读到内容的几份，按原因数（2026-10-04 评审第 16 条：人在收件箱里判「这一单不算缺」的时候，
+    要看得到这一单还有几份文件没让 AI 读过——原件里可能正好写着这一项）：
+    {"drawing": 图纸（DWG / DXF 不读）, "old": 登记超过 `ai.auto_read_days` 天、没自动读的,
+     "failed": 读过、没读成的, "todo": 还没读到的（模型用不上、还没轮到）}。
+    口径同 `pending_files`（图纸不读、按登记时间判老、读后记录取不出的当没读）。`files` 是 `evidence.load` 列的那几行。"""
+    from bll import clock
+
+    now = now or clock.now().replace(tzinfo=None)
+    ver = int(settings.get("spec_version") or 1)
+    days = int((settings.get("ai") or {}).get("auto_read_days") or 14)
+    out = {key: 0 for key, _word in _UNREAD_WORDS}
+    files = list(files or [])
+    # 一次取齐（`facts_store.get_many`，2026-10-04 复核：原先逐份一趟库，在界面线程上、小窗出来之前）
+    try:
+        known = facts_store.get_many(conn, [fact_key(f) for f in files if not is_drawing(f)], ver)
+    except Exception:  # noqa: BLE001 - 读后记录取不出就当没读（宁可多说一份）
+        known = {}
+    for f in files:
+        if is_drawing(f):
+            out["drawing"] += 1
+            continue
+        got = known.get(str(fact_key(f) or "").strip())
+        if got is not None:
+            if not got.get("ok"):
+                out["failed"] += 1
+            continue
+        out["todo" if _recent(f, days, now) else "old"] += 1
+    return out
+
+
+def unread_said(counts: dict, settings: dict) -> str:
+    """「这一单有 4 份文件 AI 没读到内容：DWG / DXF 图纸 1 份、14 天前登记的 2 份、上次没读成 1 份」（数据）；
+    一份都没有回空串。"""
+    days = int((settings.get("ai") or {}).get("auto_read_days") or 14)
+    parts: list[str] = []
+    total = 0
+    for key, word in _UNREAD_WORDS:
+        n = int((counts or {}).get(key) or 0)
+        if n:
+            total += n
+            parts.append(f"{word or f'{days} 天前登记的'} {n} 份")
+    return f"这一单有 {total} 份文件 AI 没读到内容：{'、'.join(parts)}" if total else ""
 
 
 def fact_key(f: dict) -> str:

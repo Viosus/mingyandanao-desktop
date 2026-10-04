@@ -7,6 +7,9 @@
   也是靠指纹变了被发现的**（应用里没有文件监视，也不新加）。进文件夹、点「重新核对」直接排这一单（`recheck`）。
 - **线程里做什么**：自己 `db.connect()`；每一单先跑零模型那一遍、马上交出结论，再把这一单还没读过的
   文件逐份送 qwen（`ai_read.read_order`），读到东西就再算一遍交出去。停下来不存半截（`ai_read` 那边管）。
+- **收件规则**（2026-10-04）：一轮读一次（`policy.load`，开关关着是一份空的），版本并进指纹的全局那一截
+  （`service.rules_tag`：规则一确认 / 改 / 关掉，列着的单下一轮整批重算），交给这一轮的两处 evaluate。
+  界面线程那条（资源页 `_inbox_evaluate_now`）不传，由 evaluate 自己现读——同一个函数，结论一样。
 - **建窗口时不跑、不碰库**：第一次 `scan` 在资源页第一次 `refresh` 之后。
 - **收尾接 `finished` 不接 `done`**：线程怎么结束都要把「忙」撤掉，转圈必停。
 
@@ -111,7 +114,7 @@ class InboxWorker(QThread):
                 pass
 
     def _work(self, conn) -> None:
-        from bll.inbox import ai_read, evidence, service
+        from bll.inbox import ai_read, evidence, policy, service
         from bll.inbox.config import inbox_settings
 
         from bll.ai import availability
@@ -125,8 +128,12 @@ class InboxWorker(QThread):
             ai_ready = ai_on and bool(availability.llm_available()[0])
         except Exception:  # noqa: BLE001 - 判不出就当用不上
             ai_ready = False
-        # 指纹带上全局那一截：配置改了、模型从用不上变成用得上（登录之后），每一单都该重算、补读
-        fps, files = service.fingerprints(conn, self._ids, extra=service.global_tag(settings, plant, ai_ready))
+        # 收件规则（2026-10-04）：一轮读一次，交给这一轮的每一次 evaluate（`policy.load` 永不抛；开关关着是一份空的）。
+        # 读不到的那句话由 evaluate 放进每单的「说明」，这里不另说
+        rules = policy.load(conn, settings=settings)
+        # 指纹带上全局那一截：配置改了、模型从用不上变成用得上（登录之后）、收件规则确认 / 改 / 关掉了，每一单都该重算、补读
+        tag = service.global_tag(settings, plant, ai_ready, service.rules_tag(conn, rules))
+        fps, files = service.fingerprints(conn, self._ids, extra=tag)
         changed = [oid for oid in self._ids if oid not in self._force and fps.get(oid) != self._known.get(oid)]
         # 带 retry 记号的（上一轮一时没成的）排在最后：模型断着的时候，它们不许每轮都占满 max_orders、
         # 把后面真有新文件的单饿死（2026-09-28 复核：max_orders=1 时 A 被重读 12 次，B 一次都没核对）
@@ -142,7 +149,7 @@ class InboxWorker(QThread):
                 return
             interrupted = False
             try:
-                interrupted = self._one(conn, oid, fps, files, settings, plant, ai_on)
+                interrupted = self._one(conn, oid, fps, files, settings, plant, ai_on, rules)
             except Exception:  # noqa: BLE001 - 一单出错不许整轮作废（后面那些单的状态片永远空着）
                 _log.exception("收件箱核对订单 %s 出错", oid)
                 self.ai_said.emit(oid, "这一单这次没核对成")
@@ -151,11 +158,13 @@ class InboxWorker(QThread):
                 self.remaining = ([oid] if interrupted else []) + todo[n + 1:]
                 return
 
-    def _one(self, conn, oid: int, fps: dict, files: dict, settings: dict, plant: dict, ai_on: bool) -> bool:
-        """跑一单。返回这一单的读文件是不是被「让路」打断了（打断了要交回去重排）。"""
+    def _one(self, conn, oid: int, fps: dict, files: dict, settings: dict, plant: dict, ai_on: bool,
+             rules=None) -> bool:
+        """跑一单。返回这一单的读文件是不是被「让路」打断了（打断了要交回去重排）。
+        `rules`：这一轮读到的收件规则（`_work` 读一次），两次 evaluate 都用它。"""
         from bll.inbox import ai_read, evidence, service
 
-        res = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant)
+        res = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant, rules=rules)
         if res is None:
             return False
         res.fingerprint = fps.get(oid, "")
@@ -176,7 +185,7 @@ class InboxWorker(QThread):
         said = list(report.transient)
         if report.stopped and self._stop:
             said.append("已停下来了")
-        again = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant)
+        again = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant, rules=rules)
         if again is not None:
             # 有一时没成的、没轮到的：指纹打个记号，下一次扫到时照样重来（别让它就此「算过了」）
             again_fp = fps.get(oid, "")

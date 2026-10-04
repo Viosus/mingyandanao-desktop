@@ -1,0 +1,561 @@
+# -*- coding: utf-8 -*-
+"""知识层认得收件规则，并且永远不进提示词（2026-10-04 用户拍板「收件箱的检查规则写进规则库」，实现计划第 5 步）。
+
+收件规则就是规则库 `knowledge_pages` 里 kind=rule、feature=inbox 的一行，程序照它判 AI收件箱「这一项算不算缺」
+（`bll/inbox/policy.py`），不发给 AI。这一步锁住的是知识层那一侧（`bll/knowledge/store.py` 等）：
+- **写入口**（新增、修改、导入）：按公司下发的开关关着时只说一句事实、不存；开着时核句式（点名第几行）与列值
+  ——owner 空（个人页能自己建自己确认）、「客户」那一格空、版式 / 阶段 / 单据缺省、类型是规矩、命中词只许是那个记号
+  （没写就补上）；收件规则一律存成待确认；
+- **确认时再核一遍**：开关、句式、「适用」（被老版编辑器强转成「都适用」的拒）；和已确认的收件规则说法相反的
+  不确认（评审第 5 条），同一批选了互相说法相反的几条都不确认；
+- **二选一的方向闸**：不许「留收件规则、关别的规则」，反过来照常；
+- **永远不进提示词**：装配一律不带（强转成「都适用」的、只剩记号的也认得出），知识文件里写的不接、点名原因；
+- **审计**：每一次新增、修改、状态变化、删除各记一笔 change_log（实体 = 知识库条目，正文写进「改后」），
+  中文动作名齐全；理由末尾记下是谁、几点、从哪一单提的；
+- 保存提醒不拿转格式那几条去烦收件规则，只提醒没写理由；
+- 对话里：收件规则不能提议、不能改，列出来时标明「程序判缺用」、按 inbox 筛时只列收件规则，确认走 store 那几道闸。
+库是临时 SQLite，身份与开关用 monkeypatch 钉住（开关走真读法：本厂资料 company.yaml 的 inbox.rules_enabled），零模型。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import replace
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from bll.ai import kb_tools, tools  # noqa: E402
+from bll.auth import caps  # noqa: E402
+from bll.auth.service import Identity  # noqa: E402
+from bll.inbox import policy  # noqa: E402
+from bll.knowledge import assemble as A  # noqa: E402
+from bll.knowledge import lint, pagefile, sources, store  # noqa: E402
+from bll.knowledge.model import INBOX_SENTINEL, Page  # noqa: E402
+from bll.store import changelog  # noqa: E402
+
+_WHO = "李群（czlq）"
+
+
+def _who(*granted, membership="basic", username="czlq"):
+    return Identity(username, membership, "cloud", "jxqc", caps=tuple(granted))
+
+
+@pytest.fixture
+def conn(tmp_path):
+    from bll.store import db
+
+    c = db.connect(tmp_path / "inbox_rules_store.db")
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def as_user(monkeypatch):
+    def use(ident):
+        monkeypatch.setattr(caps, "_identity", lambda ident_=None: ident_ if ident_ is not None else ident)
+        monkeypatch.setattr("bll.knowledge.sources.current_owner_name", lambda: ident.username)
+    monkeypatch.setattr("bll.auth.service.display_name", lambda cfg=None: "李群")
+    return use
+
+
+@pytest.fixture
+def switch(monkeypatch):
+    """按公司下发的收件规则开关：缺省关（同代码层缺省）；`switch(True)` 打开。"""
+    from bll import company
+
+    def use(on: bool) -> None:
+        monkeypatch.setattr(company, "load_company_config", lambda: {"inbox": {"rules_enabled": on}})
+
+    use(False)
+    return use
+
+
+def _body(item, action="不算缺", customer="所有客户", cond="无", why="本厂习惯，单据上一般不写"):
+    return f"{policy.HEADER}\n项：{item}\n处理：{action}\n客户：{customer}\n条件：{cond}\n理由：{why}"
+
+
+def _inbox_page(item="封胶", action="不算缺", customer="所有客户", cond="无", why="本厂习惯") -> Page:
+    rule, bad = policy.parse_body(_body(item, action, customer, cond, why))
+    assert rule is not None, bad
+    return policy.make_page(rule)
+
+
+def _insert(conn, body, *, status="pending", feature="inbox", title="收件规则", slug=None, owner="",
+            kind="rule", terms=INBOX_SENTINEL) -> int:
+    """直接写库（不过写入口那道闸）：老版本交进来的、开关关上之前交的、被老版编辑器存过一下的那种行。"""
+    cur = conn.execute(
+        "INSERT INTO knowledge_pages(slug, owner, feature, kind, title, body, status, match_terms, updated_at,"
+        " updated_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (slug or f"inbox-{title}", owner, feature, kind, title, body, status, terms, "2026-10-04 09:00:00", _WHO))
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def _row(conn, pid):
+    got = conn.execute("SELECT * FROM knowledge_pages WHERE id = ?", (pid,)).fetchone()
+    return store.row_to_page(got) if got is not None else None
+
+
+def _status(conn, pid):
+    got = _row(conn, pid)
+    return got.status if got is not None else None
+
+
+def _count(conn) -> int:
+    return int(conn.execute("SELECT COUNT(*) FROM knowledge_pages").fetchone()[0])
+
+
+def _log(conn) -> list[tuple]:
+    return [tuple(r) for r in conn.execute(
+        "SELECT action, entity_kind, entity_id, field, old_value, new_value, note FROM change_log ORDER BY id")]
+
+
+# ---------------------------------------------------------------- 写入口
+
+def test_an_inbox_rule_is_saved_only_with_a_good_body_and_gets_the_sentinel(conn, as_user, switch):
+    switch(True)
+    as_user(_who())
+    bad = _inbox_page("封胶")
+    bad.body = _body("封胶", action="无所谓")
+    ok, said = store.add_page(conn, bad, updated_by=_WHO)
+    assert not ok and said.startswith("没存：") and "第 3 行「处理」写的是「无所谓」" in said, said
+    assert _count(conn) == 0 and _log(conn) == []
+
+    good = _inbox_page("封胶", cond="加工是中空")
+    good.match_terms = ()                    # 编辑区不摆命中词：存的时候程序补回去
+    ok, said = store.add_page(conn, good, updated_by=_WHO)
+    assert ok and said.endswith("确认之前不会拿来判缺。") and "发给 AI" not in said, said
+    row = conn.execute("SELECT feature, kind, owner, customer, match_terms, status FROM knowledge_pages").fetchone()
+    assert tuple(row) == ("inbox", "rule", "", "", INBOX_SENTINEL, "pending")
+    assert _log(conn) == [("kb_inbox_rule_add", "knowledge_page", good.db_id, good.title, "", good.body,
+                           f"状态：待确认；{_WHO}")]
+
+
+def test_a_reviewer_cannot_save_an_inbox_rule_straight_as_confirmed(conn, as_user, switch):
+    """确认只走 set_status / resolve_conflict 那一条路：那里有确认闸（说法相反的不确认）。"""
+    switch(True)
+    as_user(_who("kb.review"))
+    page = _inbox_page("是否有返利")
+    page.status = "confirmed"
+    ok, said = store.add_page(conn, page)
+    assert ok and said.startswith("收件规则存成了待确认（确认时程序再核一遍）；已记下"), said
+    assert _status(conn, page.db_id) == "pending"
+
+
+def test_the_switch_off_refuses_inbox_rules_with_one_fact_and_nothing_else(conn, as_user, switch):
+    """拍板第 4 条：开关关着时存不进收件规则，只说一句事实；别的规则照常。已经在库里的照样能驳回、关掉、删，
+    就是确认不了（确认 = 让它开始管收件箱）。"""
+    as_user(_who("rules.edit", "kb.review"))
+    ok, said = store.add_page(conn, _inbox_page("封胶"))
+    assert (ok, said) == (False, "没存：这家公司还没开收件规则。")
+    ok, said = store.add_page(conn, Page(slug="", title="合同号别编", body="没有就空着", feature="format",
+                                         kind="rule", status="pending"))
+    assert ok and said.endswith("确认之前不会发给 AI。")
+
+    rid = _insert(conn, _body("封胶"), title="收件：封胶不算缺", slug="inbox-a")
+    said = store.set_status(conn, [rid], "confirmed")
+    assert said == f"「收件：封胶不算缺」（编号 {rid}）没确认：这家公司还没开收件规则。"
+    assert _status(conn, rid) == "pending"
+    assert store.set_status(conn, [rid], "hidden") == "已关掉 1 页，下一轮收件核对开始生效。"
+    assert store.delete_pages(conn, [rid]).startswith("已删除 1 页")
+    other = _insert(conn, _body("胶膜颜色"), title="收件：胶膜颜色不算缺", slug="inbox-b")
+    assert store.reject_pending(conn, [other]).startswith("驳回了 1 条提议")
+
+
+@pytest.mark.parametrize("change, said", [
+    (dict(owner="czlq"), "不能归个人"),                 # 自己的个人页 store._denied 不拦：这一道必须拦
+    (dict(customer="某某门窗"), "「客户」那一格要空着"),
+    (dict(layout="contract"), "只能是缺省的"),
+    (dict(stage="intake"), "只能是缺省的"),
+    (dict(doc_kind="contract"), "只能是缺省的"),
+    (dict(kind="doc"), "「类型」只能是规矩"),
+    (dict(feature="any"), "「适用」却是「都适用」"),
+    (dict(match_terms=("封胶",)), "收件规则不用命中词，这一格写着「封胶」"),
+])
+def test_column_rules_are_checked_on_the_way_in(conn, as_user, switch, change, said):
+    switch(True)
+    as_user(_who("rules.edit", "kb.edit"))
+    page = _inbox_page("封胶")
+    for key, value in change.items():
+        setattr(page, key, value)
+    ok, got = store.add_page(conn, page)
+    assert not ok and got.startswith("没存：") and said in got, got
+    assert _count(conn) == 0
+
+
+def test_update_rechecks_and_keeps_the_body_before_and_after(conn, as_user, switch):
+    switch(True)
+    as_user(_who("rules.edit"))
+    page = _inbox_page("封胶")
+    ok, _said = store.add_page(conn, page, updated_by=_WHO)
+    pid = page.db_id
+    old_body, old_title = page.body, page.title
+
+    # 老版编辑器那种「存一下」：适用落到都适用、正文不动——新版的写入口拒
+    forced = replace(_row(conn, pid), feature="any")
+    ok, said = store.update_page(conn, pid, forced, updated_by=_WHO)
+    assert not ok and "「适用」却是「都适用」" in said and _row(conn, pid).feature == "inbox"
+
+    edited = _row(conn, pid)
+    edited.body = _body("封胶", cond="加工是中空")
+    edited.title = "收件：封胶不算缺（加工是中空）"
+    edited.match_terms = ()
+    ok, said = store.update_page(conn, pid, edited, updated_by=_WHO)
+    assert ok and said.endswith("改过的内容要重新确认才会拿来判缺。"), said
+    assert tuple(conn.execute("SELECT status, match_terms FROM knowledge_pages WHERE id = ?", (pid,)).fetchone()) \
+        == ("pending", INBOX_SENTINEL)
+    action, kind, eid, field, old, new, note = _log(conn)[-1]
+    assert (action, kind, eid, field, old, new) == (
+        "kb_inbox_rule_edit", "knowledge_page", pid, "收件：封胶不算缺（加工是中空）", old_body, edited.body)
+    assert note == f"仍是待确认；原标题「{old_title}」；{_WHO}"
+
+    # 开关关上之后改不了（和新增同一句事实）
+    switch(False)
+    ok, said = store.update_page(conn, pid, _row(conn, pid), updated_by=_WHO)
+    assert (ok, said) == (False, "没存：这家公司还没开收件规则。")
+
+    # 一条收件规则改成写单据的规则：照常能存，那一笔也记着它原来是收件规则
+    plain = _row(conn, pid)
+    plain.feature, plain.title, plain.body, plain.match_terms = "format", "合同号别编", "没有就空着", ()
+    ok, said = store.update_page(conn, pid, plain, updated_by=_WHO)
+    assert ok and said.endswith("才会发给 AI。")
+    assert _log(conn)[-1][:6] == ("kb_inbox_rule_edit", "knowledge_page", pid, "合同号别编", edited.body, "没有就空着")
+
+
+def test_importing_a_file_says_why_the_inbox_pages_stayed_out(conn, as_user, switch):
+    """导入别人给的一份（`parse_export` 照收）也过写入口那一道：开关关着时那一句就是事实，不许只数成「键不合法」。"""
+    as_user(_who("rules.edit", "kb.edit"))
+    page = _inbox_page("封胶")
+    text = pagefile.export_text([page, Page(slug="fmt-x", title="合同号别编", body="没有就空着", feature="format",
+                                            kind="rule")])
+    pages, problems, _origin = pagefile.parse_export(text)
+    assert not problems and [p.slug for p in pages] == ["inbox-sealant", "fmt-x"]
+    kept, skipped, said = store.import_pages(conn, pages)
+    assert (kept, skipped) == (1, 1)
+    assert "；收件规则那几页没存：这家公司还没开收件规则" in said, said
+
+
+# ---------------------------------------------------------------- 确认时再核一遍
+
+def test_confirming_rechecks_the_body_and_the_feature(conn, as_user, switch):
+    switch(True)
+    as_user(_who("kb.review"))
+    forced = _insert(conn, _body("封胶"), feature="any", title="收件：封胶不算缺", slug="inbox-a")   # 被老版存过一下
+    broken = _insert(conn, _body("封胶", action="无所谓"), title="写坏了", slug="inbox-b")              # 老版交进来的
+    good = _insert(conn, _body("是否有返利"), title="收件：是否有返利不算缺", slug="inbox-c")
+    said = store.set_status(conn, [forced, broken, good], "confirmed", updated_by=_WHO)
+    assert said.startswith("已确认 1 页，下一轮收件核对开始生效。"), said
+    assert f"「收件：封胶不算缺」（编号 {forced}）没确认：正文是收件规则，「适用」却是「都适用」。" in said
+    assert f"「写坏了」（编号 {broken}）没确认：第 3 行「处理」写的是「无所谓」" in said
+    assert [_status(conn, i) for i in (forced, broken, good)] == ["pending", "pending", "confirmed"]
+    assert [r[:4] for r in _log(conn)] == [("kb_inbox_rule_confirm", "knowledge_page", good, "收件：是否有返利不算缺")]
+    assert _log(conn)[0][6] == f"从待确认改成已确认；{_WHO}"
+
+
+def test_opposite_rules_in_one_tier_are_not_confirmed(conn, as_user, switch):
+    """评审第 5 条：同一档说法相反的两条原先能一条条确认，确认之后收件箱按「算缺」判，审核的人当场看不到另一条被压住。"""
+    switch(True)
+    as_user(_who("kb.review"))
+    a = _insert(conn, _body("封胶", cond="加工是中空"), status="confirmed", title="收件：封胶不算缺（加工是中空）",
+                slug="inbox-a")
+    b = _insert(conn, _body("封胶", "算缺", cond="加工是中空"), title="收件：封胶算缺（加工是中空）", slug="inbox-b")
+    c = _insert(conn, _body("封胶", "算缺", cond="运输是客户自提"), title="收件：封胶算缺（运输是客户自提）",
+                slug="inbox-c")
+    d = _insert(conn, _body("封胶", "算缺", customer="某某门窗"), title="收件：封胶算缺（某某门窗）", slug="inbox-d")
+    said = store.set_status(conn, [b], "confirmed")
+    assert said == (f"「收件：封胶算缺（加工是中空）」（编号 {b}）和已确认的「收件：封胶不算缺（加工是中空）」"
+                    f"（编号 {a}）说法相反，这一条没确认。")
+    # 同样具体、可能套在同一单上的也拦；更具体的（写了客户）不算冲突
+    said = store.set_status(conn, [c, d], "confirmed")
+    assert said.startswith("已确认 1 页") and f"（编号 {c}）和已确认的" in said, said
+    assert [_status(conn, i) for i in (a, b, c, d)] == ["confirmed", "pending", "pending", "confirmed"]
+
+    # 同一批选了互相说法相反的两条：两条都不确认（不按选的先后挑一条）
+    e = _insert(conn, _body("是否有返利"), title="收件：是否有返利不算缺", slug="inbox-e")
+    f = _insert(conn, _body("是否有返利", "算缺"), title="收件：是否有返利算缺", slug="inbox-f")
+    said = store.set_status(conn, [f, e], "confirmed")
+    assert said == (f"「收件：是否有返利不算缺」（编号 {e}）和「收件：是否有返利算缺」（编号 {f}）都没确认："
+                    "这几条说法相反，这一次一起选了。")
+    assert _status(conn, e) == _status(conn, f) == "pending"
+
+    # 关掉过的再确认回来也要查
+    g = _insert(conn, _body("封胶", "算缺", cond="加工是中空"), status="hidden", title="关掉过的", slug="inbox-g")
+    assert "说法相反，这一条没确认" in store.set_status(conn, [g], "confirmed")
+    assert _status(conn, g) == "hidden"
+    # 被老版强转成「都适用」的已确认那条不生效，不拿它拦人
+    _insert(conn, _body("胶膜颜色", "算缺"), status="confirmed", feature="any", title="强转过的", slug="inbox-h")
+    h2 = _insert(conn, _body("胶膜颜色"), title="收件：胶膜颜色不算缺", slug="inbox-i")
+    assert store.set_status(conn, [h2], "confirmed").startswith("已确认 1 页")
+
+
+# ---------------------------------------------------------------- 二选一
+
+def test_pick_one_never_keeps_an_inbox_rule_over_another_kind_of_rule(conn, as_user, switch):
+    switch(True)
+    as_user(_who("kb.review"))
+    inbox = _insert(conn, _body("封胶"), title="收件：封胶不算缺", slug="inbox-a")
+    fmt = Page(slug="", title="封胶写全称", body="封胶写成黑色结构胶", feature="format", kind="rule",
+               status="confirmed")
+    ok, _said = store.add_page(conn, fmt)
+    assert ok and _status(conn, fmt.db_id) == "confirmed"
+    before = _log(conn)
+
+    ok, said = store.resolve_conflict(conn, _row(conn, inbox), _row(conn, fmt.db_id), updated_by=_WHO)
+    assert (ok, said) == (False, "没有改：「收件：封胶不算缺」是收件规则，只管 AI收件箱里算不算缺，管不着「封胶写全称」。")
+    shipped = next(p for p in sources.load_shipped()[0] if p.kind == "rule")
+    ok, said = store.resolve_conflict(conn, _row(conn, inbox), shipped, updated_by=_WHO)
+    assert not ok and "管不着" in said
+    assert [_status(conn, i) for i in (inbox, fmt.db_id)] == ["pending", "confirmed"]
+    assert _count(conn) == 2 and _log(conn) == before, "随包那条也没被一行「已关掉」盖住"
+
+    # 反过来：留写单据的规则、驳回收件规则的提议照常
+    ok, said = store.resolve_conflict(conn, _row(conn, fmt.db_id), _row(conn, inbox), updated_by=_WHO)
+    assert ok and "驳回了「收件：封胶不算缺」这条提议" in said
+    assert said.endswith("下一次装配与下一轮收件核对开始生效。"), said
+    assert _row(conn, inbox) is None and _log(conn)[-1][0] == store.REJECT_ACTION
+
+
+def test_pick_one_between_inbox_rules_logs_both_and_rechecks_the_kept_one(conn, as_user, switch):
+    switch(True)
+    as_user(_who("kb.review"))
+    a = _insert(conn, _body("封胶", cond="加工是中空"), status="confirmed", title="收件：封胶不算缺（加工是中空）",
+                slug="inbox-a")
+    b = _insert(conn, _body("封胶", "算缺", cond="加工是中空"), title="收件：封胶算缺（加工是中空）", slug="inbox-b")
+    ok, said = store.resolve_conflict(conn, _row(conn, b), _row(conn, a), updated_by=_WHO)
+    assert ok and said == ("已确认「收件：封胶算缺（加工是中空）」；关掉了「收件：封胶不算缺（加工是中空）」（能恢复）。"
+                           "下一轮收件核对开始生效。"), said
+    assert (_status(conn, a), _status(conn, b)) == ("hidden", "confirmed")
+    got = {r[0]: (r[2], r[6]) for r in _log(conn)}
+    assert got["kb_inbox_rule_hide"] == (a, f"从已确认改成已关掉；二选一留下「收件：封胶算缺（加工是中空）」；{_WHO}")
+    assert got["kb_inbox_rule_confirm"] == (b, f"从待确认改成已确认；二选一不要「收件：封胶不算缺（加工是中空）」；{_WHO}")
+
+    # 留下的那条还和第三条已确认的说法相反：不要的那条照关，留下的那条不确认、点名是谁
+    c = _insert(conn, _body("飞边", cond="加工是中空"), status="confirmed", title="收件：飞边不算缺（加工是中空）",
+                slug="inbox-c")
+    d = _insert(conn, _body("飞边", "算缺", cond="运输是客户自提"), title="收件：飞边算缺（运输是客户自提）",
+                slug="inbox-d")
+    e = _insert(conn, _body("飞边", "算缺", cond="加工是中空"), status="confirmed", title="收件：飞边算缺（加工是中空）",
+                slug="inbox-e")
+    ok, said = store.resolve_conflict(conn, _row(conn, d), _row(conn, e), updated_by=_WHO)
+    assert ok and (f"「收件：飞边算缺（运输是客户自提）」（编号 {d}）和已确认的「收件：飞边不算缺（加工是中空）」"
+                   f"（编号 {c}）说法相反，这一条没确认") in said, said
+    assert (_status(conn, c), _status(conn, d), _status(conn, e)) == ("confirmed", "pending", "hidden")
+
+
+# ---------------------------------------------------------------- 永远不进提示词
+
+def _never_prompted_pages() -> list[Page]:
+    def p(pid, **kw):
+        base = dict(slug=f"s{pid}", title=f"页{pid}", body="写法规矩", kind="rule", status="confirmed", source="db",
+                    id=f"db:{pid}", db_id=pid)
+        base.update(kw)
+        return Page(**base)
+
+    return [
+        p(1, title="收件：封胶不算缺", body=_body("封胶"), feature="inbox", match_terms=(INBOX_SENTINEL,)),
+        p(2, title="被老版存过一下", body=_body("胶膜颜色"), feature="any"),               # 命中词也被清掉了
+        p(3, title="只剩那个记号", feature="any", match_terms=(INBOX_SENTINEL,)),
+        p(4, title="适用写着收件核对的知识页", body="说明", feature="inbox", kind="doc"),
+        p(5, title="合同号别编", body="没有就空着", feature="any"),
+    ]
+
+
+@pytest.mark.parametrize("ctx", [
+    A.Context(feature="chat", owner=""), A.Context(feature="chat", mode="maintenance", owner=""),
+    A.Context(feature="format", layout="contract", owner=""), A.Context(feature="check", owner=""),
+    A.Context(feature="scan", owner=""), A.Context(feature="inbox", owner=""),
+])
+def test_assemble_never_carries_an_inbox_rule(ctx):
+    probe = f"{INBOX_SENTINEL} 收件规则 封胶 胶膜颜色 说明"
+    got = A.assemble(replace(ctx, text_probe=probe), pages=_never_prompted_pages())
+    assert got.rules + got.included == ["db:5"], (got.rules, got.included)
+    assert policy.HEADER not in got.text and "收件：" not in got.text
+
+
+def test_assemble_through_the_database_leaves_inbox_rules_out(conn, as_user):
+    as_user(_who())
+    rid = _insert(conn, _body("封胶"), status="confirmed", title="收件：封胶不算缺", slug="inbox-a")
+    forced = _insert(conn, _body("胶膜颜色"), status="confirmed", feature="any", title="被老版存过", slug="inbox-b",
+                     terms="")
+    plain = _insert(conn, "没有就空着", status="confirmed", feature="any", title="合同号别编", slug="plain", terms="")
+    for ctx in (A.Context(feature="chat", mode="maintenance", owner=""),
+                A.Context(feature="format", layout="contract", owner="")):
+        got = A.assemble(ctx, conn=conn)
+        assert f"db:{plain}" in got.rules and f"db:{rid}" not in got.rules and f"db:{forced}" not in got.rules
+        assert policy.HEADER not in got.text
+
+
+def test_knowledge_files_do_not_take_inbox_rules():
+    text = ("文件头\n\n"
+            "## inbox-a 收件：封胶不算缺\n- 适用：收件核对\n- 类型：规矩\n" + _body("封胶") + "\n\n"
+            "## inbox-b 被改成都适用的\n- 适用：都适用\n- 类型：规矩\n" + _body("胶膜颜色") + "\n\n"
+            "## inbox-c 适用写着收件核对的知识页\n- 适用：收件核对\n- 类型：制度文档\n说明\n\n"
+            "## note-a 正文碰巧以这四个字开头的知识页\n- 适用：对话\n- 类型：制度文档\n收件规则这件事由营运部定。\n\n"
+            "## plain 合同号别编\n- 适用：转格式\n- 类型：规矩\n没有就空着\n")
+    for source in ("shipped", "local"):
+        pages, problems = pagefile.parse(text, source=source, file_label="t")
+        assert [p.slug for p in pages] == ["note-a", "plain"], source
+        assert problems == [f"t ## {slug}：收件核对的规则只认公司库里的，这一页没接进去"
+                            for slug in ("inbox-a", "inbox-b", "inbox-c")]
+    # 别人导出给你的那一份照收（来源是公司库），交给 store 写入口那道闸
+    pages, problems, _origin = pagefile.parse_export(text)
+    assert [p.slug for p in pages] == ["inbox-a", "inbox-b", "inbox-c", "note-a", "plain"] and not problems
+
+
+def test_a_local_knowledge_file_with_an_inbox_rule_is_named():
+    from bll import config as cfg
+
+    path = cfg.user_config_dir() / "prompt_knowledge_mine.md"
+    path.write_text("## inbox-a 收件：封胶不算缺\n- 适用：收件核对\n- 类型：规矩\n" + _body("封胶") + "\n",
+                    encoding="utf-8")
+    pages, problems = sources.load_shipped()
+    assert not any(p.slug == "inbox-a" for p in pages)
+    assert "本机数据盘上的 mine ## inbox-a：收件核对的规则只认公司库里的，这一页没接进去" in problems
+
+
+# ---------------------------------------------------------------- 审计
+
+def test_every_move_of_an_inbox_rule_leaves_a_change_log_row(conn, as_user, switch):
+    switch(True)
+    as_user(_who("rules.edit", "kb.review"))
+    page = _inbox_page("封胶")
+    ok, _said = store.add_page(conn, page, updated_by=_WHO, order_id=42)
+    pid = page.db_id
+    for status in ("confirmed", "pending", "confirmed", "hidden"):
+        store.set_status(conn, [pid], status, updated_by=_WHO)
+    store.delete_pages(conn, [pid], updated_by=_WHO)
+    rows = _log(conn)
+    assert [r[0] for r in rows] == ["kb_inbox_rule_add", "kb_inbox_rule_confirm", "kb_inbox_rule_pending",
+                                    "kb_inbox_rule_confirm", "kb_inbox_rule_hide", "kb_inbox_rule_delete"]
+    assert all(r[1:4] == ("knowledge_page", pid, page.title) and r[5] == page.body for r in rows)
+    assert [r[6] for r in rows[1:]] == [f"从待确认改成已确认；{_WHO}", f"从已确认改成待确认；{_WHO}",
+                                        f"从待确认改成已确认；{_WHO}", f"从已确认改成已关掉；{_WHO}", f"删掉时已关掉；{_WHO}"]
+    assert not [r for r in rows if any(0x2190 <= ord(ch) <= 0x21FF for ch in r[6])], \
+        "备注在「更改记录」里上屏，不用箭头（铁律 5）"
+    # 交上来的那一笔挂在那一单上：那一单的更改记录里看得见
+    mine = changelog.list_changes(conn, order_id=42)
+    assert [r["action"] for r in mine] == ["kb_inbox_rule_add"] and mine[0]["text"].startswith("新增收件规则，")
+    # 驳回待确认的收件规则：同别的规则提议记 kb_rule_reject（正文留着）
+    other = _inbox_page("是否有返利")
+    store.add_page(conn, other, updated_by=_WHO)
+    store.reject_pending(conn, [other.db_id], updated_by=_WHO)
+    assert _log(conn)[-1][0] == store.REJECT_ACTION and _log(conn)[-1][5] == other.body
+    # 不是收件规则的规则改状态不另记（照旧）
+    plain = Page(slug="", title="合同号别编", body="没有就空着", feature="format", kind="rule", status="pending")
+    store.add_page(conn, plain)
+    n = len(_log(conn))
+    store.set_status(conn, [plain.db_id], "confirmed")
+    assert len(_log(conn)) == n
+    # 每一行的动作、实体都是中文
+    for row in changelog.list_changes(conn):
+        assert row["action_zh"] != row["action"] and row["entity_zh"] != row["entity_kind"], row
+
+
+def test_new_actions_have_chinese_names():
+    # 收件箱这一单的两种人工判断照旧记 inbox_answer（2026-10-04 复核，老客户端认得的那一个），不在这里
+    codes = [*store.INBOX_ACTIONS.values(), store.REJECT_ACTION]
+    for code in codes:
+        assert changelog.ACTION_ZH.get(code, code) != code, code
+    assert len({changelog.ACTION_ZH[c] for c in codes}) == len(codes), "中文名不许撞"
+    assert changelog.ENTITY_ZH["knowledge_page"] == "知识库条目"
+
+
+def test_the_proposal_line_records_who_when_and_which_order(conn, as_user, switch):
+    switch(True)
+    as_user(_who())
+    rule, _bad = policy.parse_body(_body("封胶", why="本厂一律黑色结构胶"))
+    page = policy.make_page(rule, updated_by=_WHO, order="JX260904001", at="2026-10-04 10:30")
+    line = "提议：李群（czlq） 2026-10-04 10:30（从 JX260904001 那一单）"
+    assert page.body.endswith(f"理由：本厂一律黑色结构胶\n{line}")
+    back, bad = policy.parse_body(page.body)
+    assert not bad and back.reason == f"本厂一律黑色结构胶\n{line}"
+    assert policy.make_page(back, updated_by=_WHO, order="JX260904001").body.count("提议：") == 1, "拼两遍不会出两行"
+    ok, said = store.add_page(conn, page, updated_by=_WHO, order_id=7)
+    assert ok, said
+    assert conn.execute("SELECT body FROM knowledge_pages").fetchone()[0].endswith(line)
+    assert re.fullmatch(r"提议：张浩雨（czzhy） \d{4}-\d{2}-\d{2} \d{2}:\d{2}", policy.proposal_line("张浩雨（czzhy）"))
+    assert policy.proposal_line("", "JX1", "2026-10-04 10:30") == "提议：本机 2026-10-04 10:30（从 JX1 那一单）"
+    assert "提议" not in policy.make_page(rule).body, "不是交规则（没给谁、没给单）就不接这一行"
+
+
+# ---------------------------------------------------------------- 保存提醒
+
+def test_lint_keeps_model_side_reminders_off_inbox_rules_and_asks_for_a_reason():
+    noisy = _inbox_page("封胶", why="照第三条，合计 93395.15 元")
+    forced = replace(noisy, feature="any")
+    assert lint.lint_pages([noisy, forced]) == []
+    bare = _inbox_page("封胶", why="")
+    notes = lint.lint_pages([bare])
+    assert [n.what for n in notes] == ["没写理由，审核的人看不出这一项为什么这样判"]
+    assert "没写理由" in lint.say(notes)
+    # 程序接在理由末尾的「提议：谁 时间（从哪一单）」那一行不算理由
+    rule, _bad = policy.parse_body(bare.body)
+    proposed = policy.make_page(rule, updated_by=_WHO, order="JX1", at="2026-10-04 10:30")
+    assert "提议：" in proposed.body and len(lint.lint_pages([proposed])) == 1
+    # 对照：同样的话写在转格式的规则里照旧提醒
+    assert lint.lint_pages([Page(slug="f", title="f", body="照第三条，合计 93395.15 元", feature="format",
+                                 kind="rule")])
+
+
+# ---------------------------------------------------------------- 对话
+
+def test_chat_neither_proposes_nor_rewrites_inbox_rules(conn, as_user, switch):
+    switch(True)
+    as_user(_who("rules.edit", "kb.edit", "kb.review"))
+    for args in ({"title": "封胶不算缺", "body": _body("封胶"), "feature": "inbox"},
+                 {"title": "封胶不算缺", "body": _body("封胶"), "feature": "any"},       # 正文首行就认得出
+                 {"title": "x", "body": "写法", "feature": "format", "match_terms": INBOX_SENTINEL}):
+        said = kb_tools.skill_propose(conn, args)
+        assert said.startswith("没有记下：收件核对的规则不从对话里交——"), said
+    assert kb_tools.kb_page_propose(conn, {"title": "t", "body": "b", "feature": "inbox"}).startswith("没有记下")
+    assert _count(conn) == 0
+
+    rid = _insert(conn, _body("封胶"), title="收件：封胶不算缺", slug="inbox-a")
+    said = kb_tools.skill_update(conn, {"id": rid, "body": _body("封胶", customer="某某门窗")})
+    assert said.startswith("没有改：收件核对的规则不从对话里改——"), said
+    assert kb_tools.kb_page_update(conn, {"id": rid, "title": "新标题"}).startswith("没有改")
+    assert _row(conn, rid).body == _body("封胶")
+    # 把一条普通规则改成收件规则也不行
+    plain = Page(slug="", title="合同号别编", body="没有就空着", feature="format", kind="rule", status="pending")
+    store.add_page(conn, plain)
+    assert kb_tools.skill_update(conn, {"id": plain.db_id, "feature": "inbox"}).startswith("没有改")
+    assert _row(conn, plain.db_id).feature == "format"
+    # 工具说明里也写着
+    assert "收件规则" in tools.TOOLS["skill_propose"].description
+    assert "inbox" in tools.TOOLS["skill_propose"].parameters["properties"]["feature"]["description"]
+    assert "inbox" in tools.TOOLS["skill_list"].parameters["properties"]["feature"]["description"]
+
+
+def test_skill_list_marks_inbox_rules_and_filters_them_strictly(conn, as_user):
+    as_user(_who())
+    _insert(conn, _body("封胶"), title="收件：封胶不算缺", slug="inbox-a")
+    _insert(conn, _body("胶膜颜色"), feature="any", title="被老版存过", slug="inbox-b")
+    store.add_page(conn, Page(slug="", title="合同号别编", body="没有就空着", feature="any", kind="rule",
+                              status="pending"))
+    inbox = json.loads(kb_tools.skill_list(conn, {"feature": "inbox"}))
+    assert sorted(r["title"] for r in inbox["rules"]) == ["收件：封胶不算缺", "被老版存过"], "都适用的那些不列"
+    assert all(r["feature"] == "收件核对（收件规则，程序判缺用，不发给 AI）" for r in inbox["rules"])
+    fmt = [r["title"] for r in json.loads(kb_tools.skill_list(conn, {"feature": "format"}))["rules"]]
+    assert "合同号别编" in fmt and "收件：封胶不算缺" not in fmt and "被老版存过" not in fmt
+    every = {r["title"]: r["feature"] for r in json.loads(kb_tools.skill_list(conn, {}))["rules"]}
+    assert every["收件：封胶不算缺"].startswith("收件核对（") and every["合同号别编"] == "都适用"
+
+
+def test_skill_confirm_runs_inbox_rules_through_the_store_gates(conn, as_user, switch):
+    switch(True)
+    as_user(_who("kb.review"))
+    a = _insert(conn, _body("封胶"), status="confirmed", title="收件：封胶不算缺", slug="inbox-a")
+    b = _insert(conn, _body("封胶", "算缺"), title="收件：封胶算缺", slug="inbox-b")
+    c = _insert(conn, _body("是否有返利"), title="收件：是否有返利不算缺", slug="inbox-c")
+    store.add_page(conn, Page(slug="", title="合同号别编", body="没有就空着", feature="format", kind="rule",
+                              status="pending"))                      # AI 那一批里有一条没查过的
+    said = kb_tools.skill_confirm(conn, {"ids": [b]})
+    assert (f"「收件：封胶算缺」（编号 {b}）和已确认的「收件：封胶不算缺」（编号 {a}）说法相反" in said
+            and "还没让 AI 查过冲突" not in said), said
+    said = kb_tools.skill_confirm(conn, {"ids": [c]})
+    assert said == "已确认 1 页，下一轮收件核对开始生效。", "收件规则不在 AI 那一批里，不说「还没让 AI 查过」"
+    assert (_status(conn, b), _status(conn, c)) == ("pending", "confirmed")

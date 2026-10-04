@@ -15,6 +15,11 @@
 标签接中文也接英文键（`适用：format` 与 `适用：转格式` 一样），词表只此一份在 `model.py`。
 认不出的标签当正文；键不合法的页整页跳过并点名（`problems`），不让一页坏键把整份文件作废。
 
+**收件规则只认公司库里的**（2026-10-04，`model.is_inbox_page`）：随程序发的、本机数据盘上的文件里写着
+「适用：收件核对」的页（或正文首行是「收件规则」的规矩）一律不接，并点名原因——文件里的页缺省就是已确认，
+接了就等于不经审核；而收件规则只在公司库里才被程序拿来判缺（`bll/inbox/policy.load`），摆在列表上像在生效
+其实没有，更糟。导入别人给的那一份（`parse_export`，来源是公司库）照收，交给 `store` 写入口那道闸核。
+
 导出给别人的文件后缀 `.erpfkb.md`：开头一行 HTML 注释写来历（同 `rules_store.export_text`），
 正文就是上面这种格式——别人当 md 打开也读得懂。
 """
@@ -32,6 +37,7 @@ from bll.knowledge.model import (
     STAGE_ZH,
     STATUS_ZH,
     Page,
+    is_inbox_page,
     join_terms,
     normalize,
     priority_zh,
@@ -119,9 +125,13 @@ def parse(text: str, *, source: str = "shipped", file_label: str = "",
         if not page.id:
             page.id = f"{source}:{file_label}/{page.slug}" if file_label else f"{source}:{page.slug}"
         bad = validate_keys(page)
+        where = f"{file_label} " if file_label else ""
         if bad:
-            where = f"{file_label} " if file_label else ""
             problems.append(f"{where}## {slug}：" + "；".join(bad) + "——这一页没接进去")
+            continue
+        if source != "db" and is_inbox_page(page):
+            # 文件头「收件规则只认公司库里的」
+            problems.append(f"{where}## {slug}：收件核对的规则只认公司库里的，这一页没接进去")
             continue
         pages.append(page)
     return pages, problems

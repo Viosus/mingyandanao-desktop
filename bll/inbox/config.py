@@ -29,6 +29,11 @@ INBOX_DEFAULTS: dict = {
     "ai": {"enabled": True, "model": "qwen3.8-flash", "thinking": False,
            "auto_read_days": 14, "max_chars_per_file": 12000, "max_files_per_pass": 20},
     "scan": {"max_orders": 30},
+    # 收件规则（2026-10-04，`bll/inbox/policy.py`）：「以后都不算缺」窗里「条件」那一格摆哪几项（这一单已着落的值）。
+    # 判不得的项（never）与依赖数上限（max_dependents）**不在这份缺省里**：写在 `policy.NEVER` /
+    # `policy.MAX_DEPENDENTS`（代码常量）。数据盘那份只许往里加——never 取并集、max_dependents 只认更严的——
+    # 一台机器写一行 `relax: {never: []}` 就放行「加工」的话，那台存进公司库的人工判断在别的机器上又判没用上。
+    "relax": {"class_keys": ["process", "transport"]},
 }
 
 PLANT_DEFAULTS: dict = {}

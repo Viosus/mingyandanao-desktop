@@ -13,6 +13,9 @@ ai 规则没读全的问题」；拍板「按标签挑，对上的一条不少�
 
 挑法（两类相同）
 ----------------
+0. **收件规则一律不带**（2026-10-04，`model.is_inbox_page`）：它是程序照着判 AI收件箱里「这一项算不算缺」的
+   结构化句式，不是给模型看的话。不论「适用」写的是什么——被老版编辑器强转成「都适用」的那种按正文首行 /
+   命中词里的记号也认得出——对话、转格式、核对、识图、维护模式都不带。
 1. 状态 `confirmed`；归属是公司共享或这个人自己的。
 2. 功能：页的 `feature` 是 `any` 或等于这一次的功能。
 3. 版式：页写了版式的，只在转格式且版式对得上时带（图纸那一族在原文来自 CAD 时也带）；
@@ -34,7 +37,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from bll.knowledge.config import budget_for, settings
-from bll.knowledge.model import DOC_LAYOUTS, LAYOUT_ALIAS, Page, is_rule
+from bll.knowledge.model import DOC_LAYOUTS, LAYOUT_ALIAS, Page, is_inbox_page, is_rule
 
 #: 知识段的抬头：说清这是什么、序号与上面的规则无关
 HEAD = "〔公司知识 · 本厂资料，由人工确认；与上面各节的序号无关〕"
@@ -182,6 +185,9 @@ def _visible(page: Page, ctx: Context, owner: str, probe: str,
              folded_customers: set[str]) -> tuple[bool, list[str]]:
     """这一页这一次该不该带（两类共用一份判据）。返回 (带不带, 命中的词)。"""
     if page.status != "confirmed":
+        return False, []
+    if is_inbox_page(page):
+        # 收件规则（文件头第 0 条）：不论 feature 写的是什么都不带——维护模式看全册也不带
         return False, []
     if page.kind == "reference":
         # 参考资料（国标、作业指导书全文）只按问题检索（`retrieve.py`），整页带一份就是几万字

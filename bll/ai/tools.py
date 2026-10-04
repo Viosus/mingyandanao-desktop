@@ -1166,13 +1166,15 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _excel_set_cells, False),
     ToolSpec("skill_propose",
              "把一条 AI 规则记成待确认的提议（发现 AI 哪里做错了、厂里有新的写法要求，就用这个记下来）。"
-             "确认之后才会真正约束 AI。任何人都能提议。写操作，需用户确认",
-             # 键的词表以 bll/knowledge/model.py 为准（FEATURES / LAYOUTS / STAGES）
+             "确认之后才会真正约束 AI。任何人都能提议。"
+             "AI收件箱里「哪一项不算缺」的收件规则不在这里提（只在资源页 AI收件箱那一单上交）。写操作，需用户确认",
+             # 键的词表以 bll/knowledge/model.py 为准（FEATURES / LAYOUTS / STAGES）；inbox（收件核对）这一档
+             # 对话里不收（kb_tools 文件头最后一条，2026-10-04）
              _p({"title": {"type": "string", "description": "一句话标题（规则之间互相指的时候靠它认）"},
                  "body": {"type": "string", "description": "规则正文：什么情况下该怎么写 / 怎么做"},
                  "feature": {"type": "string",
                              "description": "用在哪：chat 对话 / format 转格式 / check 核对 / scan 识图 / any 都用；"
-                                            "缺省 chat"},
+                                            "缺省 chat。inbox（收件核对）不在这里提"},
                  "layout": {"type": "string",
                             "description": "转格式时用在哪种单据：forms 各种单据 / contract 合同 / order 订单 / "
                                            "statement 对账单 / detail 明细 / drawing 图纸 / any；缺省 any"},
@@ -1187,7 +1189,9 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                 ["title", "body"]),
              _kb_tools.skill_propose, False, needs_ctx=True),
     ToolSpec("skill_list", "查看规则库里的规则（随程序发的与公司库里的都在；按适用 / 阶段 / 状态 / 关键词筛）",
-             _p({"feature": {"type": "string", "description": "chat / format / check / scan，空=全部"},
+             _p({"feature": {"type": "string",
+                             "description": "chat / format / check / scan / inbox（收件规则：程序照它判 AI收件箱"
+                                            "里哪一项算不算缺，不发给 AI），空=全部"},
                  "stage": {"type": "string"},
                  "status": {"type": "string",
                             "description": "pending 待确认 / confirmed 已确认 / hidden 已关掉，空=全部"},
@@ -1199,7 +1203,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _kb_tools.skill_confirm, False, requires_mode="maintenance", requires_cap="kb.review"),
     ToolSpec("skill_update",
              "修改一条规则（只改给到的字段，改完退回待确认）。随程序发的规则会另存一条盖住它。"
-             "只有维护模式对话可用。写操作，需用户确认",
+             "收件规则（收件核对）不在这里改。只有维护模式对话可用。写操作，需用户确认",
              _p({"id": {"type": "string",
                         "description": "skill_list 里 id 那一格：公司库里的是数字，随程序发的是 shipped:… 那一串"},
                  "title": {"type": "string"}, "body": {"type": "string"},

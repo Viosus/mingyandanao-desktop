@@ -8,6 +8,11 @@
    写在这里不会被采用，还可能被模型抄进单据（铁律 2 / 3）；
 ④ 一页知识比它那个功能的预算还长——除了「必带」永远装不下（规则一条不裁，不查这一条）。
 
+**收件规则另算**（2026-10-04，`model.is_inbox_page`）：它不进提示词，上面四件说的都是模型那一边（序号模型找不到、
+格子由程序接管、数会被模型抄进单据、预算装不下），对它一条都不成立，一条都不查——被老版编辑器强转成「都适用」的
+那种原先会白白挨「转格式」那几条提醒。它只提醒一件：⑤ **没写理由**（收件箱里交规则的小窗必填，手写时空着也能存）
+——审核的人看不出这一项为什么不算缺。理由按 `bll/inbox/policy.parse_body` 解析出来的算，判据不另写一份。
+
 ②③ 的名单与判据原先在 `bll/formats/rules_lint.py`（规则窗保存时的提醒，2026-09-23），
 2026-09-30 规则窗随「个人转换规则」一起撤掉，搬到这里。**名单收得很窄是量出来的**：
 第一版把提货方式与每行面积也列进「程序接管」，在真文件上命中 5 条而只有 2 条是真的（精度 40%）
@@ -21,7 +26,7 @@ import re
 from dataclasses import dataclass
 
 from bll.knowledge.config import budget_for
-from bll.knowledge.model import FEATURE_ZH, Page, is_rule
+from bll.knowledge.model import FEATURE_ZH, Page, is_inbox_page, is_rule
 
 #: 像金额 / 面积的数：「93395.15 元」「1283.86㎡」「19000 块」
 _MONEY_RE = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:元|块|万元|㎡|平方米|平米|平方)")
@@ -82,11 +87,30 @@ def taken() -> tuple:
     return _TAKEN + ((tuple(dict.fromkeys(words)), _WORDING_WHO),)
 
 
+def _inbox_notes(page: Page, where: str) -> list[LintNote]:
+    """收件规则那一件提醒（文件头 ⑤）：解析得出、理由却是空的（程序接在理由末尾的「提议：谁 时间」那一行不算理由）。
+    解析不出来不提醒——句式坏了存的时候那道闸（`store` 写入口）已经拦过，强转过的那种由收件箱「说明」组说它没用上。"""
+    try:
+        from bll.inbox import policy
+
+        rule, _bad = policy.parse_body(page.body)
+    except Exception:  # noqa: BLE001 - 读不出这台电脑的收件清单就不提醒，提醒不该让保存出错
+        return []
+    if rule is None:
+        return []
+    said = [ln for ln in str(rule.reason or "").splitlines()
+            if ln.strip() and not ln.strip().startswith(policy.PROPOSAL_HEAD + "：")]
+    return [] if said else [LintNote(where, "没写理由，审核的人看不出这一项为什么这样判")]
+
+
 def lint_pages(pages: list[Page], *, cfg: dict | None = None) -> list[LintNote]:
     notes: list[LintNote] = []
     taken_now = taken()
     for page in pages:
         where = f"「{page.label}」"
+        if is_inbox_page(page):
+            notes.extend(_inbox_notes(page, where))
+            continue
         body = f"{page.title}\n{page.body}"
         unit = "规则" if is_rule(page) else "知识页"
         if _REF_RE.search(body):

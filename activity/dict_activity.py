@@ -17,6 +17,9 @@ AI 在对话 / 转格式 / 核对 / 识图里按键取用。前三个页签的 k
 2026-09-30「AI 规矩」（key `skills`）换了底子：AI 规则并进规则库（公司知识表里「类型 = 规矩」的页，
 格式页原先那份「个人转换规则」也在这里），两个页签是同一个编辑器
 （`activity/knowledge_pages_panel.PagesPanel`）的两个实例，只差列哪一类。
+
+2026-10-04 收件规则：资源页「AI收件箱」页签的「收件规则」键与行上的「看规则」跳过来时带 `feature="inbox"`
+（只列收件规则，那句话说「收件核对用的」）与 `select=规则编号`（刷完选中那一条，状态筛选先放回「全部状态」）。
 """
 
 from __future__ import annotations
@@ -159,24 +162,42 @@ class DictActivity(PageActivity):
 
         if tab in ("pages", "skills"):
             # AI 规矩 / 公司知识：不带关键词也要刷一遍再说话——连不上公司库这件事得当场说出来（铁律 6）。
-            # `feature`：格式页「转换规则」那颗键跳过来时带 format，只列转格式用的规则（2026-09-30）
+            # `feature`：格式页「转换规则」那颗键跳过来时带 format，只列转格式用的规则（2026-09-30）；
+            # 收件箱「收件规则」/「看规则」跳过来时带 inbox，只列收件规则（2026-10-04）。
+            # `select`：收件箱「看规则」给的规则编号，刷完选中那一条（状态筛选先放回「全部状态」，不然可能筛掉它）
             panel, zh, unit = ((self._pages, "公司知识", "页") if tab == "pages"
                                else (self._rules, "AI 规矩", "条"))
             panel.keyword.setText(keyword)
             feature = str(params.get("feature") or "").strip()
+            select = params.get("select")
             panel.feature_filter.blockSignals(True)
             panel.set_feature_filter(feature)
             panel.feature_filter.blockSignals(False)
+            if select not in (None, ""):
+                panel.status.blockSignals(True)
+                panel.status.setCurrentIndex(0)
+                panel.status.blockSignals(False)
             panel.refresh()
             if self._db_why:
                 # 文件里的条目（随程序发的 + 本机文件，2026-09-28 起分两档）不看库，照常列着
                 return (f"已打开「{zh}」，但列不出公司库里的{unit}：打不开数据库——{self._db_why}"
                         f"（知识文件里的{unit}照常列着）")
             n = panel.table.rowCount()
-            scope = "转格式用的" if feature == "format" else ""
+            from bll.knowledge.model import FEATURE_ZH
+
+            # 只有真筛上了才说「X 用的」（「都适用」这种筛不了的不说）
+            scope = (f"{FEATURE_ZH.get(feature, feature)}用的"
+                     if feature and panel.feature_filter.currentData() == feature else "")
+            picked = ""
+            if select not in (None, ""):
+                if panel.select_page(select):
+                    row = next((p for p in panel.rows if str(p.db_id) == str(select).strip()), None)
+                    picked = f"，选中了「{row.title}」（编号 {row.db_id}）" if row is not None else ""
+                else:
+                    picked = f"，编号 {select} 不在这个列表里"
             if not keyword:
-                return f"已打开知识库的「{zh}」，{scope}共 {n} {unit}。"
-            return f"已打开「{zh}」并检索「{keyword}」，找到{scope} {n} {unit}。"
+                return f"已打开知识库的「{zh}」，{scope}共 {n} {unit}{picked}。"
+            return f"已打开「{zh}」并检索「{keyword}」，找到{scope} {n} {unit}{picked}。"
 
         # 没指定页签时说真正摆着的那一个，不一律说「话术库」
         where = self._TAB_ZH.get(tab or self._tab_key(self._tabs.currentIndex()), "话术库")
@@ -450,19 +471,21 @@ class DictActivity(PageActivity):
         self.refresh_remarks()
         self._r_hint.setText(said)
 
-    def _confirm_delete(self, body: str) -> bool:
+    def _confirm_delete(self, body: str, *, title: str = "确认删除", confirm_text: str = "删除") -> bool:
         """删之前问一句（话术、规矩两处共用）。QDialog 不是 QMessageBox（2026-09-24）：后者在
         PySide2 + offscreen 上必段错误，Win7 弹窗关里这两扇确认框一直验不到
         （`ui/widgets/confirm_dialog.py` 文件头）。
 
         危险动作：确认键红、缺省焦点在「取消」。`_confirm_dialogs=False` 直接放行（测试用）；
         `_exec_dialogs=False` 只建不弹、按没确认算——没人点「删除」就不该删。
+        `title` / `confirm_text`：窗题与确认键照动作写（「AI 规矩」页签的「驳回选中」借这一扇时写「确认驳回」「驳回」，
+        2026-10-04 复核：驳回与删除是用户分开的两件事、要的权限也不一样）。
         """
         if not self._confirm_dialogs:
             return True
         from ui.widgets.confirm_dialog import ConfirmDialog
 
-        dlg = ConfirmDialog(self, "确认删除", body, confirm_text="删除",
+        dlg = ConfirmDialog(self, title, body, confirm_text=confirm_text,
                             cancel_text="取消", danger=True)
         if not self._exec_dialogs:
             if self._last_confirm is not None:

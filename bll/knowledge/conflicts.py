@@ -19,6 +19,24 @@
 
 模型：缺省用 llm.yaml 的 text 段（强模型，判语义是长难活），`config/knowledge.yaml` 的 `conflicts.model` 可改；
 思考链缺省关（同转格式那条：实测快一个数量级，判断不变差）。纯 bll、零 Qt。
+
+程序查出来的那一种（2026-10-04 用户拍板）
+----------------------------------------
+**同一条规则的几个版本**（两台电脑各改了一遍、先后交上来）由程序认，不问模型：`version_conflicts`，
+判据在 `bll/knowledge/versions.py` 一处。这一种标 `by="program"`，冲突列写「（程序查出）」，零模型，
+所以**不看审核权限、谁打开都算**；AI 查出来的照旧 `by="ai"`。两种并在冲突列里由界面合，同一对只摆一条、程序的优先。
+**缓存只写原来那四格**（`_CACHE_FIELDS`）：程序那一种每次现算、不进缓存；多写一格 `by`，老版本读这份缓存时
+`Conflict(**c)` 就当场抛。`cached_report` 只读缓存、不调模型——对话里 `skill_confirm` 确认前拿它看一眼。
+
+收件规则不进 AI 那一批（2026-10-04 评审）
+----------------------------------------
+收件规则（`model.is_inbox_rule`，程序照它判 AI收件箱算不算缺、不发给 AI）之间的冲突**交给程序查**
+（`bll.inbox.policy.review_conflicts`：同一项同一范围的重复、说法相反，以及同样具体、可能套在同一单上而说法相反的），
+AI 按意思查的那一批里**一条都不放**——待确认的不放、已有的也不放（`ai_batch`；`gather` / `check` / `cached_report` /
+`batch_key` 都过它）。放进来的话，每交一条收件规则，转格式那一批的指纹就变一次，审核的人每打开一次「AI 规矩」就
+再花一次强模型；而收件规则只管催不催，本来就不会和写单据、对话、核对的规则同时用上。
+程序那一份由 `gather_all` 一并取出（`Gathered.inbox_*`），`program_conflicts` 把两种程序查出来的并成一份
+交给冲突列（同一对只留一条）。
 """
 
 from __future__ import annotations
@@ -30,19 +48,22 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, STAGE_ZH, Page, priority_zh
+from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, STAGE_ZH, Page, is_inbox_rule, is_rule, priority_zh
 
 KINDS = ("矛盾", "重复")
 #: 缓存最多留几批（一批 = 一次提问的全部规则）
 _CACHE_KEEP = 20
+#: 缓存里一条冲突只写这几格（文件头「缓存只写原来那四格」）
+_CACHE_FIELDS = ("new_id", "old_id", "kind", "why")
 
 
 @dataclass
 class Conflict:
     new_id: str        # 待确认那一条的 id（`db:12`）
     old_id: str        # 和它冲突的那一条（已有的，或另一条待确认的）
-    kind: str          # 矛盾 / 重复
-    why: str           # 模型的一句话（已剥格式记号）
+    kind: str          # 矛盾 / 重复（程序查出来的是「两个版本」）
+    why: str           # 模型的一句话（已剥格式记号）；程序查出来的是程序拼的那一句
+    by: str = "ai"     # ai = AI 按意思看出来的；program = 程序查出来的（同一条规则的两个版本）
 
 
 @dataclass
@@ -127,6 +148,12 @@ def _settings(cfg: dict | None = None) -> dict:
     return got if isinstance(got, dict) else {}
 
 
+def ai_batch(pages) -> list[Page]:
+    """交给 AI 按意思查的那一批里留哪几条：**收件规则一条都不放**（文件头「收件规则不进 AI 那一批」）。
+    调用方给的是什么都过这一道——指纹、问法、`checked` 都按过完的这一份算。"""
+    return [p for p in (pages or []) if not is_inbox_rule(p)]
+
+
 def _fingerprint(pending: list[Page], existing: list[Page], model: str) -> str:
     rows = [(p.id, p.title, p.body, p.feature, p.layout, p.stage, p.customer,
              list(p.match_terms), int(p.priority or 0), p.status) for p in existing + pending]
@@ -135,8 +162,9 @@ def _fingerprint(pending: list[Page], existing: list[Page], model: str) -> str:
 
 
 def batch_key(pending: list[Page], existing: list[Page]) -> str:
-    """这一批规则的指纹（界面拿它认「查回来的结果是不是眼前这一批的」）。"""
-    return _fingerprint(pending, existing, "")
+    """这一批规则的指纹（界面拿它认「查回来的结果是不是眼前这一批的」）。收件规则不算在里面（`ai_batch`）：
+    交一条收件规则，这一批的指纹不变、不重查。"""
+    return _fingerprint(ai_batch(pending), ai_batch(existing), "")
 
 
 def cache_path() -> Path | None:
@@ -148,6 +176,19 @@ def cache_path() -> Path | None:
         return p.parent / "rule_conflicts.json" if p is not None else None
     except Exception:  # noqa: BLE001
         return None
+
+
+def _from_cache(hit: dict) -> list[Conflict]:
+    """缓存里那几条 → 冲突。只认 `_CACHE_FIELDS` 那几格（多了少了都不抛）。"""
+    out = []
+    for c in hit.get("conflicts") or []:
+        if isinstance(c, dict):
+            out.append(Conflict(**{k: str(c.get(k) or "") for k in _CACHE_FIELDS}))
+    return out
+
+
+def _to_cache(conflicts: list[Conflict]) -> list[dict]:
+    return [{k: getattr(c, k) for k in _CACHE_FIELDS} for c in conflicts]
 
 
 def _cache_read(key: str) -> dict | None:
@@ -233,18 +274,10 @@ def parse(obj, codes: dict[str, str], pending_ids: set[str],
     return out, dropped
 
 
-def check(pending: list[Page], existing: list[Page], *, cfg: dict | None = None,
-          llm_cfg: dict | None = None, chat_fn=None, should_stop=None,
-          use_cache: bool = True) -> Report:
-    """查一批待确认的规则。永不抛：没成就在 `note` 里说清为什么。`chat_fn` 留给测试塞假模型。"""
-    out = Report(checked=[p.id for p in pending])
-    if not pending:
-        out.ok = True
-        return out
-    conf = _settings(cfg)
-    model = str(conf.get("model") or "").strip()
-    thinking = conf.get("thinking", False)
-    thinking = None if thinking is None else bool(thinking)
+def _model_of(cfg: dict | None, llm_cfg: dict | None) -> tuple[str, dict, str]:
+    """(配置里写的模型名, 模型配置, 实际会用的模型名)。缓存按「实际会用的」那个名字分开记，
+    `check` 与 `cached_report` 都从这里取——两边算出来的指纹必须一样，不然缓存永远对不上。"""
+    model = str(_settings(cfg).get("model") or "").strip()
     try:
         from bll.ai import llm_client
 
@@ -252,13 +285,51 @@ def check(pending: list[Page], existing: list[Page], *, cfg: dict | None = None,
     except Exception:  # noqa: BLE001
         llm_cfg = llm_cfg or {}
     shown = model or str(((llm_cfg or {}).get("text") or {}).get("model") or "")
+    return model, llm_cfg or {}, shown
+
+
+def cached_report(pending: list[Page], existing: list[Page], *, cfg: dict | None = None,
+                  llm_cfg: dict | None = None) -> Report:
+    """只读缓存、不调模型：这一批规则让 AI 查过没有、查出了什么。没查过 `ok` 为假，`note` 说一句。
+    对话里 `skill_confirm` 确认之前看它（2026-10-04：对话那条确认路原先一眼都不看冲突）。"""
+    pending, existing = ai_batch(pending), ai_batch(existing)
+    out = Report(checked=[p.id for p in pending])
+    if not pending:
+        out.ok = True
+        return out
+    _model, _cfg, shown = _model_of(cfg, llm_cfg)
+    out.model = shown
+    hit = _cache_read(_fingerprint(pending, existing, shown))
+    if hit is None:
+        out.note = "这一批还没让 AI 查过冲突。"
+        return out
+    out.ok, out.cached = True, True
+    out.conflicts = _from_cache(hit)
+    out.dropped = int(hit.get("dropped") or 0)
+    return out
+
+
+def check(pending: list[Page], existing: list[Page], *, cfg: dict | None = None,
+          llm_cfg: dict | None = None, chat_fn=None, should_stop=None,
+          use_cache: bool = True) -> Report:
+    """查一批待确认的规则。永不抛：没成就在 `note` 里说清为什么。`chat_fn` 留给测试塞假模型。
+    收件规则不交给模型（`ai_batch`）：只剩收件规则待确认时一次都不问，`checked` 是空的。"""
+    pending, existing = ai_batch(pending), ai_batch(existing)
+    out = Report(checked=[p.id for p in pending])
+    if not pending:
+        out.ok = True
+        return out
+    conf = _settings(cfg)
+    thinking = conf.get("thinking", False)
+    thinking = None if thinking is None else bool(thinking)
+    model, llm_cfg, shown = _model_of(cfg, llm_cfg)
     out.model = shown
     key = _fingerprint(pending, existing, shown)
     if use_cache:
         hit = _cache_read(key)
         if hit is not None:
             out.ok, out.cached = True, True
-            out.conflicts = [Conflict(**c) for c in hit.get("conflicts") or [] if isinstance(c, dict)]
+            out.conflicts = _from_cache(hit)
             out.dropped = int(hit.get("dropped") or 0)
             return out
     if (llm_cfg or {}).get("mock"):
@@ -290,18 +361,79 @@ def check(pending: list[Page], existing: list[Page], *, cfg: dict | None = None,
     titles = {p.id: p.title for p in existing + pending}
     out.conflicts, out.dropped = parse(obj, codes, set(out.checked), titles)
     out.ok = True
-    _cache_write(key, {"model": shown,
-                       "conflicts": [c.__dict__ for c in out.conflicts], "dropped": out.dropped})
+    _cache_write(key, {"model": shown, "conflicts": _to_cache(out.conflicts), "dropped": out.dropped})
     return out
 
 
-def gather(conn, owner: str = "") -> tuple[list[Page], list[Page], str]:
-    """这一次要查的：(待确认的规则, 已有规则, 取不到公司库时的原因)。
+def version_conflicts(pending: list[Page], existing: list[Page], shipped_slugs=None) -> list[Conflict]:
+    """程序查出来的：同一条规则的两个版本（判据在 `versions.same_rule`）。零模型、永不抛。
+
+    `pending` / `existing` 同 `gather` 交回的那两份（公司库里待确认的规则、合成之后已生效的规则）；只看其中
+    公司库里的行。待确认对待确认、待确认对已生效、两条都已生效（老数据里两种写法已经一起在生效）都标；
+    随程序发的那一条本身不标——待确认的 S 对随包原条是有意的替换；**例外**是已确认的 S-数字 和还在生效的随包原条
+    （没落回 S，两条一起在生效，`versions.live_pair_said`）。`shipped_slugs`：随包规则的 slug → 标题
+    （给集合也认，那时说不出随包那条的标题、就说 slug）；不给就现读（`versions.shipped_titles`）。"""
+    from bll.knowledge import versions
+
+    try:
+        shipped = versions.shipped_titles() if shipped_slugs is None else shipped_slugs
+        rows: list[Page] = []
+        seen: set[str] = set()
+        for p in list(pending) + list(existing):
+            if (p.db_id is None or p.id in seen or not is_rule(p)
+                    or p.status not in versions.LIVE_STATUSES):
+                continue
+            seen.add(p.id)
+            rows.append(p)
+        rows.sort(key=lambda p: int(p.db_id))
+        out: list[Conflict] = []
+        for i, a in enumerate(rows):
+            for b in rows[i + 1:]:
+                root = versions.same_rule(a, b, shipped)
+                if not root:
+                    continue
+                # 「新的」那一格放待确认的那条；两条都待确认放后交的那条（编号大的）
+                new, old = (a, b) if (a.status == "pending" and b.status != "pending") else (b, a)
+                out.append(Conflict(new.id, old.id, versions.VERSION_KIND,
+                                    versions.pair_said(new, old, root, shipped), by="program"))
+        # 随包原条也在生效、它的一个改法 S-数字 也已确认（没落回 S，盖不住它）：两种写法一起发给模型，同样是两个版本
+        # （2026-10-04 复核：老客户端二选一留下的残局里删掉 S 上那一行已关掉的，就是这样，原先谁都查不出来）。
+        # 随包原条在 `existing` 里 = 合成之后它还在生效（S 上没有已确认 / 已关掉的行）
+        originals = {p.slug: p for p in existing if p.db_id is None and is_rule(p) and p.slug in shipped}
+        for p in rows:
+            root = versions.shipped_root(p, shipped)
+            if p.status == "confirmed" and root and root != p.slug and root in originals:
+                out.append(Conflict(p.id, originals[root].id, versions.VERSION_KIND,
+                                    versions.live_pair_said(p, originals[root]), by="program"))
+        return out
+    except Exception as exc:  # noqa: BLE001 - 程序查不出来就当没有，不拖垮列表
+        print(f"[rule-conflicts] 程序查版本冲突出错: {exc!r}", file=sys.stderr, flush=True)
+        return []
+
+
+@dataclass
+class Gathered:
+    """`gather_all` 交回的一份：AI 那一批（不含收件规则）+ 收件规则那一份（只给程序查）。"""
+
+    pending: list = field(default_factory=list)          # AI 那一批：待确认的规则
+    existing: list = field(default_factory=list)         # AI 那一批：已生效的规则（随包的 + 库里已确认的，合成之后）
+    inbox_pending: list = field(default_factory=list)    # 公司库里待确认的收件规则
+    inbox_existing: list = field(default_factory=list)   # 公司库里已确认的收件规则
+    why: str = ""                                        # 取不到公司库时的原因
+
+    @property
+    def pages(self) -> dict:
+        """编号 → 页（冲突列认「另一条是谁」用，收件规则也在里面）。"""
+        return {p.id: p for p in self.existing + self.pending + self.inbox_existing + self.inbox_pending}
+
+
+def gather_all(conn, owner: str = "") -> Gathered:
+    """这一次要查的全部：AI 那一批（`pending` / `existing`）与收件规则那一份（`inbox_*`）。
 
     已有规则 = 随包（含本机文件）的规则 + 公司库里已确认的规则，库里同 slug 的盖住文件里的、
-    「已关掉」的把文件里的关掉（同装配时的口径，`sources.merge`）。**一条都不按标签筛**。"""
+    「已关掉」的把文件里的关掉（同装配时的口径，`sources.merge`）。AI 那一批**一条都不按标签筛**，
+    只把收件规则拿出去（文件头「收件规则不进 AI 那一批」）。"""
     from bll.knowledge import store
-    from bll.knowledge.model import is_rule
     from bll.knowledge.sources import load_shipped, merge
 
     files, _problems = load_shipped()
@@ -310,4 +442,36 @@ def gather(conn, owner: str = "") -> tuple[list[Page], list[Page], str]:
     existing = [p for p in merge([p for p in files if is_rule(p)], confirmed)
                 if is_rule(p) and p.status == "confirmed"]
     pending = [p for p in db_rules if p.status == "pending"]
-    return pending, existing, why
+    return Gathered(pending=ai_batch(pending), existing=ai_batch(existing),
+                    inbox_pending=[p for p in pending if is_inbox_rule(p)],
+                    inbox_existing=[p for p in existing if is_inbox_rule(p)], why=why)
+
+
+def gather(conn, owner: str = "") -> tuple[list[Page], list[Page], str]:
+    """这一次要交给 AI 查的：(待确认的规则, 已有规则, 取不到公司库时的原因)。收件规则不在里面（`gather_all`）。"""
+    got = gather_all(conn, owner)
+    return got.pending, got.existing, got.why
+
+
+def program_conflicts(got: Gathered, *, shipped_slugs=None, specs=None, settings: dict | None = None) -> list[Conflict]:
+    """程序查出来的两种，零模型、谁打开都算（冲突列标「程序查出」）：
+    - 同一条规则的几个版本（`version_conflicts`；收件规则也在里面——`store` 确认那道闸认的也是全部规则）；
+    - 收件规则之间的重复 / 矛盾（`bll.inbox.policy.review_conflicts`）。
+    同一对只留一条，版本那一种在前。永不抛。`specs` / `settings`：这台电脑的收件清单（不给就现读）。"""
+    out = version_conflicts(got.pending + got.inbox_pending, got.existing + got.inbox_existing, shipped_slugs)
+    if got.inbox_pending or got.inbox_existing:
+        try:
+            from bll.inbox import policy
+
+            out += policy.review_conflicts(got.inbox_pending, got.inbox_existing, specs, settings)
+        except Exception as exc:  # noqa: BLE001 - 程序查不出来就当没有，不拖垮列表
+            print(f"[rule-conflicts] 程序查收件规则冲突出错: {exc!r}", file=sys.stderr, flush=True)
+    seen: set = set()
+    kept: list[Conflict] = []
+    for c in out:
+        key = frozenset((c.new_id, c.old_id))
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(c)
+    return kept

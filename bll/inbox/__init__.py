@@ -12,7 +12,9 @@
 - `glass_spec`  玻璃配置读法（包一层 `pricing.cost_model.parse_layers`，补报价用不上的几样）
 - `evidence`    零模型取证：库里现成的数 + 备注正则 + 玻璃配置
 - `infer`       推断规则（只由代码按写明的规则做，模型不推）
-- `answers`     人工填写 / 确认（存 `form_drafts`，`form_key="inbox"`）
+- `answers`     人工填写 / 确认 / 这一单不算缺 / 这一单还是要问（存 `form_drafts`，`form_key="inbox"`）
+- `policy`      收件规则（规则库里「适用：收件核对」的那一类，2026-10-04）与这一单的「不算缺 / 还是要问」：
+                只改「算不算缺」，状态与值一个字不动；按公司的开关缺省关
 - `service`     `evaluate(conn, oid)`：把上面几样收成一份结论
 
 口径（别退回去）：

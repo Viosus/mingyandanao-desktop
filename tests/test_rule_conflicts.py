@@ -9,7 +9,9 @@
 - 二选一要「审核确认」权限：留下的待确认的确认、不要的提议驳回、已生效的关掉、随包的另存一行盖住
   （同 slug 的新提议确认了就已经盖住，不另外关）；
 - 谁交的记成「姓名（账号）」；
-- 「AI 规矩」页签：有待确认规则、看的人有审核权限才查；冲突列、二选一框、点下去真改了。
+- 「AI 规矩」页签：有待确认规则、看的人有审核权限才查；冲突列、二选一框、点下去真改了；
+- **收件规则不进 AI 那一批**（2026-10-04 评审）：待确认的不放、已有的也不放，交一条收件规则这一批的指纹不变；
+  调用方自己塞进来也一条都不交给模型；收件规则之间的冲突由程序查（`program_conflicts`，标「程序查出」）。
 模型全是假的（`chat_fn` 打桩），库是临时 SQLite。
 """
 
@@ -148,6 +150,65 @@ def test_gather_takes_every_rule_and_lets_a_proposal_meet_the_rule_it_overrides(
         "待确认的新提议还没盖住随包那条，随包那条要在「已有」里和它比"
     assert all(p.kind == "rule" for p in existing), "知识页不算规则"
     assert len(existing) == 17
+
+
+def _inbox_body(item: str, action: str = "不算缺") -> str:
+    from bll.inbox import policy
+
+    return f"{policy.HEADER}\n项：{item}\n处理：{action}\n客户：所有客户\n条件：无\n理由：本厂习惯"
+
+
+def _insert_inbox(conn, body: str, *, title: str, slug: str, status: str = "pending", feature: str = "inbox") -> int:
+    """直接写库（不过 store 写入口那道闸、不看开关）：查冲突这一侧只管读。"""
+    from bll.knowledge.model import INBOX_SENTINEL
+
+    cur = conn.execute("INSERT INTO knowledge_pages(slug, owner, feature, kind, title, body, status, match_terms)"
+                       " VALUES(?,?,?,?,?,?,?,?)", (slug, "", feature, "rule", title, body, status, INBOX_SENTINEL))
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def test_the_ai_batch_never_carries_inbox_rules(conn, as_user) -> None:
+    """收件规则之间的冲突交给程序查；AI 按意思查的那一批里一条都不放——放进来的话，每交一条收件规则转格式那一批的
+    指纹就变一次，审核的人每打开一次「AI 规矩」就再花一次强模型。"""
+    from bll.inbox import policy
+    from bll.knowledge import store
+
+    as_user(_who(membership="admin"))
+    store.add_page(conn, Page(slug="fmt-x", title="新写法", body="照原件抄", feature="format", kind="rule",
+                              status="pending"))
+    a = _insert_inbox(conn, _inbox_body("封胶"), status="confirmed", title="收件：封胶不算缺", slug="inbox-a")
+    b = _insert_inbox(conn, _inbox_body("封胶", "算缺"), title="收件：封胶算缺", slug="inbox-b")
+    forced = _insert_inbox(conn, _inbox_body("胶膜颜色"), title="被老版存过一下", slug="inbox-c", feature="any")
+
+    pending, existing, _why = conflicts.gather(conn, "")
+    assert [p.title for p in pending] == ["新写法"]
+    assert not [p for p in existing if p.slug.startswith("inbox-")]
+    key = conflicts.batch_key(pending, existing)
+    # 再交一条收件规则：这一批的指纹不变，不重查
+    d = _insert_inbox(conn, _inbox_body("是否有返利"), title="收件：是否有返利不算缺", slug="inbox-d")
+    pending2, existing2, _why = conflicts.gather(conn, "")
+    assert conflicts.batch_key(pending2, existing2) == key
+
+    got = conflicts.gather_all(conn, "")
+    assert sorted(p.db_id for p in got.inbox_pending) == sorted([b, forced, d])
+    assert [p.db_id for p in got.inbox_existing] == [a]
+    # 调用方自己把收件规则塞进来，也一条都不交给模型；只剩收件规则待确认时一次都不问
+    seen: list = []
+    rep = conflicts.check(got.pending + got.inbox_pending, got.existing + got.inbox_existing,
+                          llm_cfg=_REAL_CFG, chat_fn=_fake_chat({"conflicts": []}, seen), use_cache=False)
+    assert rep.ok and rep.checked == [p.id for p in got.pending]
+    assert policy.HEADER not in seen[0] and "收件：" not in seen[0]
+    none = conflicts.check(got.inbox_pending, got.inbox_existing, llm_cfg=_REAL_CFG, use_cache=False,
+                           chat_fn=lambda *_a, **_k: pytest.fail("只剩收件规则不该问模型"))
+    assert none.ok and none.checked == []
+    assert conflicts.batch_key(pending + got.inbox_pending, existing + got.inbox_existing) == key
+    assert conflicts.cached_report(got.inbox_pending, got.existing).ok, "只有收件规则时没有要查的"
+
+    # 收件规则那一份由程序查：说法相反的那一对进冲突列、标明程序查出；冲突列认得出「另一条是谁」
+    found = {(c.new_id, c.old_id): (c.kind, c.by) for c in conflicts.program_conflicts(got)}
+    assert found[(f"db:{b}", f"db:{a}")] == ("矛盾", "program")
+    assert {f"db:{a}", f"db:{b}"} <= set(got.pages)
 
 
 # ---------------------------------------------------------------- 二选一

@@ -258,11 +258,29 @@ def _customer_sync_dialog(_tmp_path):
     return CustomerSyncDialog(None, demo_snapshot())
 
 
+def _legacy_rules_dialog(_tmp_path):
+    from ui.widgets.legacy_rules_dialog import LegacyRulesDialog, demo_preview
+
+    # 导入旧转换规则的预检窗（2026-10-04）：两条要交的、一处程序查出的两个版本、一处 AI 看出来的冲突
+    return LegacyRulesDialog(None, demo_preview(), file_name="示例.erpfrules.md")
+
+
+def _inbox_excuse_dialog(_tmp_path):
+    from ui.widgets.inbox_excuse_dialog import InboxExcuseDialog, demo_kwargs
+
+    # 资源页「AI收件箱」页签的「不算缺」小窗（2026-10-04）：示例数据（不连库、不调模型），「以后都不算缺」那一档摊开
+    dlg = InboxExcuseDialog(None, **demo_kwargs())
+    dlg.pick_rule_mode()
+    return dlg
+
+
 _DIALOG_BUILDERS = (
     ("PdfRotateDialog", _pdf_rotate_dialog),
     ("ImageViewer", _image_viewer),
     ("QuickSwitcher", _quick_switcher),
     ("CustomerSyncDialog", _customer_sync_dialog),
+    ("LegacyRulesDialog", _legacy_rules_dialog),
+    ("InboxExcuseDialog", _inbox_excuse_dialog),
 )
 
 

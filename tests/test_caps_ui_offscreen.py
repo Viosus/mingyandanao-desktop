@@ -58,8 +58,12 @@ def test_dict_page_buttons_follow_caps(temp_db, as_user):
     # 「AI 规矩」「公司知识」两个页签 2026-09-30 起是同一个面板的两个实例（_rules / _pages）
     off = [getattr(page, n) for n in ("_r_confirm_btn", "_r_delete_btn", "_d_confirm_btn", "_d_delete_btn")]
     off += [getattr(panel, n) for panel in (page._rules, page._pages)          # noqa: SLF001
-            for n in ("confirm_btn", "hide_btn", "delete_btn", "import_btn")]
+            for n in ("confirm_btn", "hide_btn", "delete_btn")]
+    off.append(page._pages.import_btn)                                          # noqa: SLF001
     assert not any(b.isEnabled() for b in off)
+    # 「AI 规矩」页签的「从文件导入」人人可点（2026-10-04）：拷来的旧转换规则交的都是待确认的提议，
+    # 导 .erpfkb.md 的权限闸在 bll
+    assert page._rules.import_btn.isEnabled()                                   # noqa: SLF001
     as_user(_who("kb.edit", "rules.edit", "kb.review"))
     page.refresh_dict()
     assert all(b.isEnabled() for b in off)

@@ -338,6 +338,21 @@ def _joined(values) -> str:
     return "、".join(f"{v}×{n}" if n > 1 else v for v, n in counts.items())
 
 
+def note_row(row: dict) -> bool:
+    """玻璃编号、配置、宽高、数量全空的一行：料单里的纯说明行（「以上为洞口尺寸」「续上行」「合计」这种），不是一片玻璃。
+
+    2026-10-04 复核抓到：这种行原先也算进加工与尺寸——「加工」判成「没收齐：1 行没写玻璃配置」、
+    「尺寸」判成「1 行没写宽高」，整单恒算缺，按加工设条件的收件规则也一条套不上（控制项没收齐）。
+    只认**五样全空**：配置空着但写了宽高或数量的，是一片真玻璃没写配置，照旧算没收齐。
+    **写了玻璃编号的不是说明行**（2026-10-04 第二轮复核，真实导入实跑）：xls 料单解析只收「序号是数字、玻璃编号不空」
+    的行，那条路上根本产不出编号也空的说明行——编号齐全、其余四格空着的「3 | BL-3 | … | 尺寸待复测」是一片还没定
+    尺寸的真玻璃，按说明行丢掉就是尺寸、加工两项（都在判不得名单里）从「没收齐」静默翻成「已收到」，状态片能一路落到
+    「齐了」。"""
+    return (not str(row.get("glass_no") or "").strip()
+            and not str(row.get("product_config") or "").strip()
+            and not row.get("width_mm") and not row.get("height_mm") and not row.get("qty"))
+
+
 def _from_lines(data: OrderData) -> list[Evidence]:
     out: list[Evidence] = []
     rows = data.lines or []
@@ -347,6 +362,8 @@ def _from_lines(data: OrderData) -> list[Evidence]:
                             source="料单"))
     elif data.task_lines:
         out.append(Evidence("product_detail", f"任务单明细 {len(data.task_lines)} 行", source="任务单"))
+    # 纯说明行不进加工与尺寸的判定（`note_row`）；产品明细那一行的「N 行」照旧按原样数
+    size_rows = [r for r in size_rows if not note_row(r)]
     if size_rows:
         bad = [r for r in size_rows if not r.get("width_mm") or not r.get("height_mm")]
         where = "料单" if rows else "任务单"
@@ -357,7 +374,7 @@ def _from_lines(data: OrderData) -> list[Evidence]:
         else:
             out.append(Evidence("sizes", f"{len(size_rows)} 行都有宽高", source=where, aspect="rows"))
 
-    for config, group in config_groups(rows):
+    for config, group in config_groups([r for r in rows if not note_row(r)]):
         n = len(group)
         spec = glass_spec.read(config)
         base = dict(source="料单 · 玻璃配置", quote=config, scope=config or "（没写配置）", lines=n)
@@ -590,4 +607,4 @@ def drawing_files(data: OrderData) -> list[dict]:
 
 
 __all__ = ["OrderData", "load", "collect", "scan_text", "scan_packaging", "config_groups",
-           "drawing_files", "norm_date", "RECEIVED", "INFERRED"]
+           "drawing_files", "norm_date", "note_row", "RECEIVED", "INFERRED"]

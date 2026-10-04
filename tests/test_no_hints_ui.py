@@ -414,6 +414,11 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/dwg/elevation.py", "bll/formats/glass_takeoff.py",
     # 2026-10-03 客户双端同步：写完的那句话进客户页的状态条
     "bll/brain/sync_customers.py",
+    # 2026-10-04 规则的几个版本 / 旧转换规则迁移与导入预检 / 收件规则与「这一单不算缺」：
+    # 二选一框与确认结果、预检窗、收件箱说明组与悬停、驳回结果里「是从哪一单交的」都上屏
+    "bll/knowledge/versions.py", "bll/knowledge/migrate_rules.py", "bll/knowledge/pagefile.py",
+    "bll/knowledge/conflicts.py", "bll/inbox/policy.py", "bll/inbox/service.py",
+    "bll/inbox/answers.py", "bll/inbox/ai_read.py",
 )
 
 
@@ -789,8 +794,9 @@ def _extra_dialog_builders():
     def inbox_answer(_tmp):
         from ui.widgets.inbox_panel import InboxAnswerDialog
 
+        # can_excuse=True：「不算缺…」那颗键也摆出来一起扫（2026-10-04）
         return InboxAnswerDialog(None, label="是否均质", kind="choice", options=("是", "否"),
-                                 inferred="否", can_clear=True)
+                                 inferred="否", can_clear=True, can_excuse=True)
 
     def customer(_tmp):
         from ui.widgets.customer_dialog import CustomerDialog

@@ -114,3 +114,56 @@ def test_the_kb_add_tool_falls_back_to_a_proposal(conn, as_user):
     as_user(_who())
     said = tools._kb_add(conn, {"kind": "note", "title": "t", "body": "b"})   # noqa: SLF001
     assert "待确认的提议" in said
+
+
+# ---------------------------------------------------------------- 2026-10-04 确认规则只走 skill_confirm、确认前看冲突
+
+def _propose_rules(conn, *titles) -> dict:
+    from bll.knowledge import store
+    from bll.knowledge.model import Page
+
+    ids = {}
+    for title in titles:
+        page = Page(slug="", title=title, body=f"{title}：正文。", feature="format", kind="rule", status="pending")
+        ok, said = store.add_page(conn, page)
+        assert ok, said
+        ids[title] = page.db_id
+    return ids
+
+
+def test_kb_page_confirm_refuses_rule_ids(conn, as_user):
+    """普通会话里有「审核确认」的人用 kb_page_confirm 就能确认规则（它原先不分类型），绕过了「确认规则只在
+    维护模式」和确认前看冲突那一眼。现在规则的编号一条都不收，并说规则用哪个工具。"""
+    as_user(_who())
+    rid = _propose_rules(conn, "合同号别编")["合同号别编"]
+    as_user(_who("kb.review"))
+    said = kb_tools.kb_page_confirm(conn, {"ids": [rid]})
+    assert f"编号 {rid} 是 AI 规则" in said and "skill_confirm" in said, said
+    assert conn.execute("SELECT status FROM knowledge_pages WHERE id=?", (rid,)).fetchone()[0] == "pending"
+
+
+def _seed_conflict_cache(conn, owner: str, pairs) -> None:
+    """照「AI 规矩」页签查过一遍的样子，把这一批的结果写进本机缓存（`conflicts.check` 写的就是这一份）。"""
+    from bll.knowledge import conflicts
+
+    pending, existing, _why = conflicts.gather(conn, owner)
+    _model, _cfg, shown = conflicts._model_of(None, None)                    # noqa: SLF001
+    conflicts._cache_write(conflicts._fingerprint(pending, existing, shown), {   # noqa: SLF001
+        "model": shown, "dropped": 0,
+        "conflicts": [{"new_id": f"db:{a}", "old_id": f"db:{b}", "kind": "矛盾", "why": "两条说法相反"}
+                      for a, b in pairs]})
+
+
+def test_skill_confirm_reads_the_conflict_cache_before_confirming(conn, as_user):
+    as_user(_who())
+    ids = _propose_rules(conn, "规则甲", "规则乙", "规则丙")
+    as_user(_who("kb.review"))
+    said = kb_tools.skill_confirm(conn, {"ids": [ids["规则丙"]]})
+    assert said.startswith("已确认 1 页") and "这一批还没让 AI 查过冲突。" in said, said
+
+    _seed_conflict_cache(conn, "sales", [(ids["规则甲"], ids["规则乙"])])
+    said = kb_tools.skill_confirm(conn, {"ids": [ids["规则甲"]]})
+    assert f"编号 {ids['规则甲']}「规则甲」没确认" in said and "它和「规则乙」矛盾——两条说法相反" in said, said
+    assert "还没让 AI 查过" not in said
+    status = dict(conn.execute("SELECT title, status FROM knowledge_pages").fetchall())
+    assert status == {"规则甲": "pending", "规则乙": "pending", "规则丙": "confirmed"}

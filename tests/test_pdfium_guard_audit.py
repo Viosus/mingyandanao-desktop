@@ -275,10 +275,7 @@ def test_stepwise_rendering_in_a_worker_holds_the_lock(audit, pdfs, tmp_path, mo
 # ---------------------------------------------------------------- 静态
 
 #: 写在锁外、有理由的。键 = (文件, 所在函数)。
-_ALLOWED = {
-    # 另一个会话（erpf-24）的地盘：国标导入逐页抽字。改法交接给它了（开、逐页、关各一段 held()）
-    ("bll/knowledge/doc_import.py", "_pdf_pages"): "erpf-24 的文件，改法已交接",
-}
+_ALLOWED: dict = {}
 
 _GUARDS = {"held", "try_hold"}
 

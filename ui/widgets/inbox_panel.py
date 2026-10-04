@@ -5,11 +5,24 @@
 `activity/inbox_board`。
 
 摆法：
-- 顶上一句结论（`InboxResult.summary()`）+ 转圈 + 停止 + 三颗图标键（复制追问清单 / 让 AI 读一遍 / 重新核对）；
-- 一棵树：没收到 / 有冲突 / 可推断 / 已收到 / 不用问·待定·可不填（最后一组缺省收起）、工厂能不能做、说明。
+- 顶上一句结论（`InboxResult.summary()`）+ 转圈 + 停止 + 图标键（复制追问清单 / 让 AI 读一遍 / 重新核对，
+  收件规则开关打开时多一颗「收件规则」，跳到知识库「AI 规矩」并筛好「收件核对」）；
+- 一棵树：没收到 / 有冲突 / 可推断 / 已收到 / 不算缺 / 不用问·待定·可不填（后两组缺省收起，2026-10-04 起
+  「不算缺」由 `bll/inbox/service` 分出）、工厂能不能做、说明。
   每行三列：项 | 值 | 从哪来。**规则依据、原文片段、哪几行要问，一律放悬停**（铁律 12：界面只写名字、数据、结果）。
 - 双击：没收到 / 没收齐 / 有冲突 / 可推断 → 补答小窗；已收到 → 打开出处那份文件。右键菜单同几样。
 纯文字（铁律 5）。
+
+「不算缺」（2026-10-04 用户拍板「是否无关紧要用户也需要判断」，判法在 `bll/inbox/policy.py`）：
+- 右键按行摆：「不算缺…」（现在算缺、判得的行，`excusable`）/「撤回不算缺」（这一单那一格还在就有——被证据盖过去的
+  也撤得掉，评审第 16 条）/「这一单还是要问」（按收件规则放过的行）/「撤回要问」/「看规则」（有规则编号或待审核规则的行）。
+  可推断行的菜单不变（填写… / 确认）。填写窗里也有一颗「不算缺」。
+- 「不算缺…」弹 `ui/widgets/inbox_excuse_dialog.InboxExcuseDialog`：窗里要的数据（开关、客户、条件能摆的值、
+  没读到的文件、试跑、规则全文）由资源页经 `excuse_context(key)` 交进来，这里只管弹窗与把人的选择发出去
+  （`excuse_requested`）——这一份控件不做业务。测试缝同补答小窗：`exec_dialogs=False` + `excuse_hook`。
+- 「从哪来」那一格：被放过的写「按规则「…」」或「人工（谁）」；悬停接上 `rule_notes`（按哪条规则、谁几号确认、
+  理由、这一单人工判的、待审核的、要等哪一项定下来——都是数据）。`_signature` 带上这几格，判完之后状态与值都没变，
+  不带的话页签不重摆，人看到的就是点了没反应。
 """
 
 from __future__ import annotations
@@ -39,10 +52,20 @@ def _group_key(text: str) -> str:
     return re.split("[（：]", str(text or ""), maxsplit=1)[0]
 
 
+def _relaxed(r) -> tuple:
+    """收件规则与这一单的人工判断改过的那几格（`policy.apply` 写的）。老结果（没套过规则的）各格都是缺省值。"""
+    return (getattr(r, "required", None), bool(getattr(r, "partial_ok", False)), getattr(r, "excused_kind", ""),
+            getattr(r, "excused_by", ""), getattr(r, "waived_by", ""), getattr(r, "asked_by", ""),
+            tuple(getattr(r, "rule_ids", ()) or ()), tuple(getattr(r, "pending_rules", ()) or ()),
+            tuple(getattr(r, "waiting_rules", ()) or ()), bool(getattr(r, "excusable", False)),
+            tuple(getattr(r, "rule_notes", ()) or ()))
+
+
 def _signature(result, ai_said: str) -> tuple:
-    """这一份摆出来是什么样（比「要不要重摆」用）：每一项的状态、值、出处、说明，外加结论与说明页。"""
+    """这一份摆出来是什么样（比「要不要重摆」用）：每一项的状态、值、出处、说明、算不算缺的那几格，外加结论与说明页。
+    「算不算缺」那几格必须在里面（2026-10-04）：标了「不算缺」之后状态与值一个字没变，不带它们页签就不重摆。"""
     items = tuple((r.spec.key, r.status, r.value, r.note, _sources(r.evidences),
-                   tuple((e.value, e.quote, e.rule) for e in r.evidences)) for r in result.items)
+                   tuple((e.value, e.quote, e.rule) for e in r.evidences), _relaxed(r)) for r in result.items)
     cap = result.capability
     cap_sig = (cap.summary, tuple((g.config, g.status, g.lines, tuple(g.reasons)) for g in cap.groups),
                len(cap.missing)) if cap is not None else None
@@ -70,17 +93,31 @@ def _tooltip(res) -> str:
             lines.append(f"  依据：{e.rule}")
         elif e.quote and e.quote != e.value:
             lines.append(f"  原文：{e.quote}")
+    # 收件规则与这一单的人工判断（按哪条规则、谁几号确认、理由、待审核、要等哪一项……都是数据，`policy.apply` 拼好的）
+    lines += [str(x) for x in (getattr(res, "rule_notes", ()) or ()) if str(x)]
     return "\n".join(lines)
+
+
+def _rule_ref(res) -> int | None:
+    """「看规则」跳到哪一条：定了这一项的规则 > 待审核的 > 在等控制项定下来的。没有回 None。"""
+    for got in ((getattr(res, "rule_ids", ()) or ()),
+                tuple(x[0] for x in (getattr(res, "pending_rules", ()) or ()) if x),
+                tuple(x[0] for x in (getattr(res, "waiting_rules", ()) or ()) if x)):
+        for rid in got:
+            if rid is not None and int(rid) > 0:
+                return int(rid)
+    return None
 
 
 class InboxAnswerDialog(QDialog):
     """补答一项：单选给问卷选项（可以手写「其他」），填空就是一格。**不预填任何猜的值**（铁律 3）。
 
-    `exec()` 之后看 `action`：fill（保存）/ confirm（确认推断）/ clear（撤回）/ ""（取消）。
+    `exec()` 之后看 `action`：fill（保存）/ confirm（确认推断）/ clear（撤回）/ excuse（不算缺，页签接着弹
+    「不算缺」小窗）/ ""（取消）。`can_excuse`：这一行现在算缺、判得（2026-10-04）。
     """
 
     def __init__(self, parent: QWidget | None, *, label: str, kind: str, options=(),
-                 inferred: str = "", can_clear: bool = False) -> None:
+                 inferred: str = "", can_clear: bool = False, can_excuse: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("inboxAnswerDialog")
         self.setWindowTitle(f"填写：{label}")
@@ -114,6 +151,13 @@ class InboxAnswerDialog(QDialog):
             set_btn_role(clear, "ghost")
             clear.clicked.connect(lambda: self._done("clear"))
             row.addWidget(clear)
+        if can_excuse:
+            # 2026-10-04：这一项现在算缺、判得——填不上的时候人当场判它不要紧（接着弹「不算缺」小窗）
+            excuse = QPushButton("不算缺")
+            excuse.setObjectName("inboxExcuseButton")
+            set_btn_role(excuse, "ghost")
+            excuse.clicked.connect(lambda: self._done("excuse"))
+            row.addWidget(excuse)
         row.addStretch()
         cancel = QPushButton("取消")
         set_btn_role(cancel, "muted")
@@ -171,6 +215,12 @@ class InboxPanel(QWidget):
     recheck_requested = Signal()
     stop_requested = Signal()
     said = Signal(str)                       # 一句结果（资源页写进提示条）
+    # ---- 2026-10-04「不算缺」与收件规则
+    excuse_requested = Signal(str, object)   # (项的键, {"mode": once / rule, "why", "rule", "also_waive"})
+    unexcuse_requested = Signal(str)         # 撤回这一单的「不算缺」
+    ask_requested = Signal(str)              # 这一单还是要问（推翻收件规则的放宽，只管这一单）
+    unask_requested = Signal(str)            # 撤回「这一单还是要问」
+    rules_requested = Signal(str)            # 看规则：规则编号；空串 = 只筛「收件核对」
 
     #: 测试缝：False = 补答小窗不 exec，改由 `answer_hook(dialog)` 决定（离屏用例用）
     exec_dialogs = True
@@ -180,6 +230,10 @@ class InboxPanel(QWidget):
         self.setObjectName("inboxPanel")
         self._result = None
         self.answer_hook = None
+        #: 测试缝（同 `answer_hook`）：`exec_dialogs=False` 时「不算缺」小窗交给它替人看窗、点键
+        self.excuse_hook = None
+        #: 资源页给的：项的键 → 「不算缺」小窗要的数据（`InboxExcuseDialog` 的关键字参数）。不给就只有「只这一单」
+        self.excuse_context = None
         col = QVBoxLayout(self)
         col.setContentsMargins(0, T.px(8), 0, 0)
         col.setSpacing(T.px(8))
@@ -208,6 +262,11 @@ class InboxPanel(QWidget):
         self._recheck_btn = IconButton("refresh", label="重新核对")
         self._recheck_btn.clicked.connect(self.recheck_requested)
         top.addWidget(self._recheck_btn)
+        # 收件规则（2026-10-04）：跳到知识库「AI 规矩」、筛好「收件核对」。按公司下发的开关关着时不摆（`set_rules_enabled`）
+        self._rules_btn = IconButton("book", label="收件规则")
+        self._rules_btn.clicked.connect(lambda: self.rules_requested.emit(""))
+        self._rules_btn.hide()
+        top.addWidget(self._rules_btn)
         col.addLayout(top)
 
         self._tree = QTreeWidget()
@@ -247,6 +306,13 @@ class InboxPanel(QWidget):
             self._spinner.stop()
         self._stop_btn.setVisible(busy)
 
+    def set_rules_enabled(self, on: bool) -> None:
+        """收件规则开关（按公司下发，`policy.switch_on`，资源页每次摆页签时告诉这里）：开着才摆「收件规则」那颗键。"""
+        self._rules_btn.setVisible(bool(on))
+
+    def rules_enabled(self) -> bool:
+        return not self._rules_btn.isHidden()
+
     def show_result(self, result, *, ai_said: str = "", reading: bool = False) -> None:
         self._result = result
         self._copy_btn.setEnabled(True)
@@ -277,7 +343,8 @@ class InboxPanel(QWidget):
             group = self._group(f"{name}（{len(rows)}）")
             for r in rows:
                 self._row(group, r)
-            group.setExpanded(expanded.get(name, not name.startswith("不用问")))
+            # 「不算缺」与「不用问 / 待定 / 可不填」缺省收起（哪几组由 service 定，`InboxResult.folded`）
+            group.setExpanded(expanded.get(name, not result.folded(name)))
         self._capability(result, expanded)
         notes = list(result.notes) + ([ai_said] if ai_said else [])
         if notes:
@@ -308,14 +375,22 @@ class InboxPanel(QWidget):
         if not value:
             value = res.note if res.status in ("pending", "not_needed") else "未提供"
         label = f"{res.spec.no}. {res.spec.label}" if res.spec.no else res.spec.label
-        it = QTreeWidgetItem(group, [label, value, _sources(res.evidences)])
+        excused_kind = str(getattr(res, "excused_kind", "") or "")
+        # 「从哪来」：被放过的写按哪条规则 / 哪个人（2026-10-04）；出处原文照旧在悬停里
+        where = str(getattr(res, "excused_by", "") or "") if excused_kind else ""
+        it = QTreeWidgetItem(group, [label, value, where or _sources(res.evidences)])
         tip = _tooltip(res)
         for c in range(len(_COLUMNS)):
             item_data_tip(it, tip, c)
         file_id = next((e.file_id for e in res.evidences if e.file_id), None)
         it.setData(0, _ROLE, {"key": res.spec.key, "status": res.status, "file_id": file_id,
                               "shown": res.value, "label": res.spec.label, "kind": res.spec.kind,
-                              "options": list(res.spec.options)})
+                              "options": list(res.spec.options),
+                              "excusable": bool(getattr(res, "excusable", False)),
+                              "excused_kind": excused_kind,
+                              "waived": bool(getattr(res, "waived_by", "")),
+                              "asked": bool(getattr(res, "asked_by", "")),
+                              "rule_ref": _rule_ref(res)})
 
     def _capability(self, result, expanded: dict) -> None:
         cap = result.capability
@@ -386,14 +461,18 @@ class InboxPanel(QWidget):
             self.answer(d["key"])
 
     def answer(self, key: str) -> str:
-        """给这一项补答（弹小窗）。返回做了什么：fill / confirm / clear / 空串。"""
+        """给这一项补答（弹小窗）。返回做了什么：fill / confirm / clear / excuse / 空串。
+        excuse = 点了填写窗里的「不算缺」：接着弹「不算缺」小窗（`excuse`）。"""
         item = self.row_for(key)
         d = item.data(0, _ROLE) if item is not None else None
         if not isinstance(d, dict):
             return ""
+        # 撤回也认这一单的「不算缺」「还是要问」那两种格（2026-10-04）
         dlg = InboxAnswerDialog(self, label=d["label"], kind=d["kind"], options=d["options"],
                                 inferred=d["shown"] if d["status"] == "inferred" else "",
-                                can_clear=d["status"] in ("manual", "confirmed"))
+                                can_clear=d["status"] in ("manual", "confirmed") or bool(d.get("waived"))
+                                or bool(d.get("asked")),
+                                can_excuse=bool(d.get("excusable")))
         if self.exec_dialogs:
             dlg.exec()
         elif self.answer_hook is not None:
@@ -406,7 +485,42 @@ class InboxPanel(QWidget):
         elif action == "clear":
             self.clear_requested.emit(key)
         dlg.deleteLater()
+        if action == "excuse":
+            self.excuse(key)
         return action
+
+    def excuse(self, key: str) -> str:
+        """「不算缺…」：弹「不算缺」小窗（`InboxExcuseDialog`），人点了「确定」就把选择发出去（`excuse_requested`）。
+        返回 once / rule / 空串（没判）。窗里的数据由资源页经 `excuse_context(key)` 给；这里不做业务。
+        只对现在算缺、判得的行（`excusable`）弹。"""
+        item = self.row_for(key)
+        d = item.data(0, _ROLE) if item is not None else None
+        if not isinstance(d, dict) or not d.get("excusable"):
+            return ""
+        from ui.widgets.inbox_excuse_dialog import InboxExcuseDialog
+
+        ctx: dict = {}
+        if self.excuse_context is not None:
+            try:
+                ctx = dict(self.excuse_context(key) or {})
+            except Exception:  # noqa: BLE001 - 数据没备齐也让人判这一单（只少几行数据、少「以后都不算缺」那一档）
+                import logging
+
+                logging.getLogger(__name__).exception("「不算缺」小窗的数据没备齐")
+                ctx = {}
+        ctx.setdefault("label", d["label"])
+        ctx.setdefault("key", key)
+        dlg = InboxExcuseDialog(self, **ctx)
+        if self.exec_dialogs:
+            dlg.exec()
+        elif self.excuse_hook is not None:
+            self.excuse_hook(dlg)
+        mode = dlg.action
+        opts = dlg.opts() if mode else None
+        dlg.deleteLater()
+        if mode:
+            self.excuse_requested.emit(key, opts)
+        return mode
 
     def _on_menu(self, pos) -> None:
         item = self._tree.itemAt(pos)
@@ -418,7 +532,10 @@ class InboxPanel(QWidget):
                 menu.deleteLater()                        # 不释放的话每右键一次就挂一个 QMenu 在页签下面
 
     def build_menu(self, item: QTreeWidgetItem | None) -> QMenu | None:
-        """这一行的右键菜单（离屏用例与 Win7 那一关直接拿它）。"""
+        """这一行的右键菜单（离屏用例与 Win7 那一关直接拿它）。
+
+        2026-10-04 按行多几项：不算缺…（现在算缺、判得）/ 撤回不算缺（这一单那一格还在，含被证据盖过去的）/
+        这一单还是要问（按收件规则放过的）/ 撤回要问 / 看规则（有规则编号或待审核规则）。可推断行不变。"""
         d = item.data(0, _ROLE) if item is not None else None
         if not isinstance(d, dict):
             return None
@@ -430,6 +547,16 @@ class InboxPanel(QWidget):
             menu.addAction("确认", lambda: self.confirm_requested.emit(key, d["shown"]))
         if d["status"] in ("manual", "confirmed"):
             menu.addAction("撤回", lambda: self.clear_requested.emit(key))
+        if d.get("excusable"):
+            menu.addAction("不算缺…", lambda: self.excuse(key))
+        if d.get("waived"):
+            menu.addAction("撤回不算缺", lambda: self.unexcuse_requested.emit(key))
+        if d.get("excused_kind") == "rule" and not d.get("asked"):
+            menu.addAction("这一单还是要问", lambda: self.ask_requested.emit(key))
+        if d.get("asked"):
+            menu.addAction("撤回要问", lambda: self.unask_requested.emit(key))
+        if d.get("rule_ref"):
+            menu.addAction("看规则", lambda: self.rules_requested.emit(str(d["rule_ref"])))
         if d.get("file_id"):
             menu.addAction("打开出处文件", lambda: self.open_file_requested.emit(int(d["file_id"])))
         return menu if menu.actions() else None

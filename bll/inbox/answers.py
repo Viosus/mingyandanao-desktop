@@ -1,25 +1,52 @@
-"""AI 收件箱的人工填写与确认（2026-09-28 用户拍板「能直接填，也能确认」）。
+"""AI 收件箱的人工填写与确认（2026-09-28 用户拍板「能直接填，也能确认」）；这一单的两种判断（2026-10-04 用户拍板）。
 
 存在现有的 `form_drafts`（`form_key="inbox"`，一单一行，`values_json` = {项的键: 这一格}），
 走 `bll/forms.save_draft` / `load_draft`——**不建新表、不用管理员**。一格长这样：
 
-    {"mode": "fill" | "confirm", "value": "…", "by": "账号@机器", "at": "2026-09-28 10:30"}
+    {"mode": "fill" | "confirm" | "waive" | "ask", "value": "…", "by": "账号@机器", "at": "2026-09-28 10:30"}
 
 - fill：人填的答案（没收到 / 有冲突时打电话问到了）。最可信，但与原文对不上时照样判冲突，不盖掉原文。
 - confirm：人点了确认的推断值。推断值后来变了（又来了一份文件），确认就不再作数，回到「可推断」。
+- waive（`waive()`）：**这一单不算缺**。`value` 空着，`why` 是理由（可以空着），`rule` 是从收件箱交上去的那条
+  收件规则的编号（「以后都不算缺」又勾了「这一单也先不算缺」时才有，`rule_fates` 照它说那条规则后来怎样了）。
+  **不写任何值、不进证据**：「无关紧要」不是「客户说不要」——手填「不需要」会被归成问卷选项「否」，这一格不会；
+  之后来了真资料照常显示已收到，两份资料对不上照常是有冲突。判法在 `policy.apply`（只改「算不算缺」；
+  判不得的项、依赖数超限的项在那里不生效并说原因，这里只管存）。
+- ask（`ask()`）：**这一单还是要问**——逐单推翻收件规则的放宽，只管这一单。
+waive 与 ask **不受按公司下发的收件规则开关管**（拍板第 4 条）：它们存在每一单自己这一格里，开关只管公司规则。
+mode 的两个名字定义在 `bll/inbox/policy.py`（判据只此一处），这里引过来。
+
+老客户端（0.10～0.12）怎么看这两种格（研究阶段实跑过）：`checklist._resolve_one` 只认 fill / confirm，
+waive / ask 那一格在老判定里照旧是没收到、照旧算缺，不崩；老客户端改别的格时走的也是下面这条「先读、只合那一格」，
+这一格原样保留；它的页签对这一行只给「填写」，填了就盖掉——那是人的意思。
 
 `save_draft` 是整行覆盖，所以每次改一格都**先读、只合这一格、马上写**——两台机器同时改同一单的
 不同格时互相盖掉的窗口压到最小（整行读出来改完再存，会把别人刚存的那一格冲掉）。
-每次改动记一笔 `change_log`（动作 `inbox_answer`）。填空题不预填任何猜的值（铁律 3），清空 = 撤回。
+每次改动记一笔 `change_log`，**动作一律 `inbox_answer`**（老客户端认得的那一个，用备注分是哪一种）：fill / confirm
+改前 / 改后是那一格的值；waive 改后写「不算缺：理由」、备注「标为这一单不算缺」，ask 改后写「这一单要问」、备注
+「定了这一单要问」——这两种的 value 是空的，照值记就只剩一行「（空） → （空）」，看不出判过什么、为什么（2026-10-04 评审，
+审计那一条）；撤回或被别的写法盖掉时，改前照这一格原来的样子写（`said`：「不算缺：理由」「这一单要问」）、备注「撤回」。
+（2026-10-04 复核：原先 waive / ask 各记一个新动作码，0.10～0.12 的「更改记录」把它原样摆成英文。）
+填空题不预填任何猜的值（铁律 3），清空 = 撤回。
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
+
+from bll.inbox.policy import ASK, WAIVE
 
 FORM_KEY = "inbox"
 FILL = "fill"
 CONFIRM = "confirm"
+
+#: mode → (change_log 的动作, 备注)。撤回（这一格删掉）另记 inbox_answer / 撤回。
+#: 四种都记 **inbox_answer**、用备注分（2026-10-04 复核：原先 waive / ask 各记一个新动作码，0.10～0.12 的「更改记录」
+#: 翻不出就把 inbox_waive / inbox_ask 原样摆给人看，而「这一单不算缺」不受开关管、新版一装上就会写。设计稿原本就是
+#: 「action=inbox_answer、note 写说法」；改后那一格已经写着「不算缺：理由」「这一单要问」，什么都不丢）
+_LOGGED = {FILL: ("inbox_answer", "人工填写"), CONFIRM: ("inbox_answer", "确认推断"),
+           WAIVE: ("inbox_answer", "标为这一单不算缺"), ASK: ("inbox_answer", "定了这一单要问")}
 
 
 def load(conn: sqlite3.Connection, order_id: int, *, strict: bool = False) -> dict:
@@ -34,6 +61,19 @@ def load(conn: sqlite3.Connection, order_id: int, *, strict: bool = False) -> di
             raise
         return {}
     return {str(k): v for k, v in (values or {}).items() if isinstance(v, dict)}
+
+
+def said(cell: dict | None) -> str:
+    """这一格在更改记录里写成什么：填写 / 确认是那个值；不算缺是「不算缺：理由」（没写理由就「不算缺」）；
+    要问是「这一单要问」。认不出的 mode 照值写。"""
+    cell = cell if isinstance(cell, dict) else {}
+    mode = str(cell.get("mode") or "")
+    if mode == WAIVE:
+        why = str(cell.get("why") or "").strip()
+        return f"不算缺：{why}" if why else "不算缺"
+    if mode == ASK:
+        return "这一单要问"
+    return str(cell.get("value") or "")
 
 
 def _write(conn: sqlite3.Connection, order_id: int, key: str, cell: dict | None, *,
@@ -52,11 +92,13 @@ def _write(conn: sqlite3.Connection, order_id: int, key: str, cell: dict | None,
         cell["at"] = clock.now_str()
         current[key] = cell
     save_draft(conn, FORM_KEY, current, order_id=int(order_id), title="AI收件箱")
-    changelog.record(conn, action="inbox_answer", entity_kind="order", entity_id=int(order_id),
+    if cell is None:
+        action, note = "inbox_answer", "撤回"
+    else:
+        action, note = _LOGGED.get(str(cell.get("mode") or ""), ("inbox_answer", ""))
+    changelog.record(conn, action=action, entity_kind="order", entity_id=int(order_id),
                      order_id=int(order_id), field=label or key,
-                     old=str(old.get("value") or ""), new="" if cell is None else str(cell.get("value") or ""),
-                     note={FILL: "人工填写", CONFIRM: "确认推断"}.get((cell or {}).get("mode", ""), "撤回"),
-                     actor=actor)
+                     old=said(old), new="" if cell is None else said(cell), note=note, actor=actor)
     return current
 
 
@@ -76,6 +118,175 @@ def confirm(conn: sqlite3.Connection, order_id: int, key: str, shown_value: str,
                   label=label, actor=actor)
 
 
+def waive(conn: sqlite3.Connection, order_id: int, key: str, why: str = "", *,
+          label: str = "", actor: str = "", rule_id: int | None = None) -> dict:
+    """这一单不算缺（2026-10-04）。`why` 是理由，可以空着；`rule_id`：同一个窗里还交了一条收件规则时给那条的编号
+    （那条规则后来被驳回、关掉，这一单的悬停照它说一句，`rule_fates`）。
+    判不判得了（判不得的项、依赖数超限的项）由调用方先问 `policy.waivable` / `can_relax`，这里只管存；
+    存进去了 `policy.apply` 照样再核一遍，过不了就不生效并说原因。"""
+    cell = {"mode": WAIVE, "value": "", "why": str(why or "").strip()}
+    if rule_id is not None:
+        cell["rule"] = int(rule_id)
+    return _write(conn, order_id, key, cell, label=label, actor=actor)
+
+
+def ask(conn: sqlite3.Connection, order_id: int, key: str, *, label: str = "", actor: str = "") -> dict:
+    """这一单还是要问（2026-10-04）：收件规则把这一项放宽了，这一单照样算缺。"""
+    return _write(conn, order_id, key, {"mode": ASK, "value": ""}, label=label, actor=actor)
+
+
 def clear(conn: sqlite3.Connection, order_id: int, key: str, *, label: str = "", actor: str = "") -> dict:
-    """撤回这一格（人工填写或确认都撤）。"""
+    """撤回这一格（人工填写、确认、这一单不算缺、这一单还是要问都撤）。"""
     return _write(conn, order_id, key, None, label=label, actor=actor)
+
+
+# ---------------------------------------------------------------- 交上去的收件规则后来怎样了
+#
+# 评审第 12 条：小窗里「以后都不算缺」缺省勾着「这一单也先不算缺」，提议的那一单立刻被人工格放过；审核的人认为
+# 这一项要紧、驳回了规则，那一单仍是不算缺——审核的人的判断回不到触发它的那一单，提议的人也看不到被驳回。
+# 两头各补一句数据：那一单「不算缺」那一格的悬停写「交的规则……已驳回」（`rule_fates` + `fate_said`，评估时现查，
+# 不往那一格里写字）；驳回 / 关掉 / 删掉的结果后面接「是从哪一单交的，那一单还标着不算缺」（`proposed_said`）。
+
+def _gone_fate() -> dict:
+    """规则那一行不在了时，change_log 里最后一笔是什么 → 结局（动作名取 `bll/knowledge/store` 那一份，不另抄）。"""
+    from bll.knowledge import store
+
+    return {store.REJECT_ACTION: "驳回", store.INBOX_ACTIONS["delete"]: "删掉"}
+
+
+def _rule_of(cell) -> int | None:
+    """这一格是「这一单不算缺」、又记着同一个窗里交上去的那条收件规则：那条的编号；否则 None。"""
+    if not isinstance(cell, dict) or str(cell.get("mode") or "") != WAIVE:
+        return None
+    try:
+        return int(cell.get("rule"))
+    except (TypeError, ValueError):
+        return None
+
+
+def rule_fates(conn: sqlite3.Connection, cells: dict) -> dict:
+    """这一单「不算缺」那几格记着的收件规则后来怎样了：{项的键: (编号, 标题, 结局)}，结局是
+    驳回 / 删掉 / 关掉 / 不在了；还待审核、已确认的不在里面（`policy.apply` 自己写「待审核」「按规则本来不算缺」）。
+    一格都没记规则编号就不查库；读不出（表没建、没权限）当没有，不抛——它只是悬停里的一行。"""
+    wanted: dict = {}
+    for key, cell in (cells or {}).items():
+        rid = _rule_of(cell)
+        if rid is not None:
+            wanted[str(key)] = rid
+    if not wanted:
+        return {}
+    ids = sorted(set(wanted.values()))
+    try:
+        from bll.knowledge import store
+
+        fates = _gone_fate()
+        holes = ",".join("?" * len(ids))
+        alive = {int(r["id"]): (str(r["status"] or ""), str(r["title"] or ""))
+                 for r in conn.execute(f"SELECT id, status, title FROM {store.TABLE} WHERE id IN ({holes})", ids)}
+        gone = [i for i in ids if i not in alive]
+        logged: dict = {}
+        if gone:
+            marks = ",".join("?" * len(gone))
+            for r in conn.execute(
+                    f"SELECT entity_id, action, field FROM change_log WHERE entity_kind = 'knowledge_page'"
+                    f" AND action IN ({','.join('?' * len(fates))}) AND entity_id IN ({marks}) ORDER BY id",
+                    list(fates) + gone):
+                logged[int(r["entity_id"])] = (str(r["action"] or ""), str(r["field"] or ""))   # 留最后一笔
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).warning("收件箱查交上去的收件规则没查成", exc_info=True)
+        return {}
+    out: dict = {}
+    for key, rid in wanted.items():
+        if rid in alive:
+            status, title = alive[rid]
+            if status == "hidden":
+                out[key] = (rid, title, "关掉")
+            continue
+        action, title = logged.get(rid, ("", ""))
+        out[key] = (rid, title, fates.get(action, "不在了"))
+    return out
+
+
+def fate_said(rid: int, title: str, fate: str) -> str:
+    """「交的规则「收件：封胶不算缺」（编号 15）已驳回」；标题查不到时只写编号。"""
+    name = f"「{title}」（编号 {rid}）" if title else f"（编号 {rid}）"
+    if fate == "不在了":
+        return f"交的规则{name}已经不在规则库里了"
+    return f"交的规则{name}已{fate}"
+
+
+def proposed_said(conn: sqlite3.Connection, pages) -> str:
+    """收件规则被驳回、关掉、删掉之后接在结果后面的那一句：它是从哪一单交上来的、那一单是不是还标着这一单不算缺——
+    「「收件：封胶不算缺」是从 JX261001001 那一单交的，那一单的「封胶」还标着这一单不算缺。」
+    两个来源：交规则那一笔 change_log 挂着的单（`store.add_page(order_id=)`）、「不算缺」那一格记着的规则编号。
+    订单已经删了的不说；一单都对不上、读不出都回空串（这是结果后面接的一句数据，不许把驳回本身拦下来）。"""
+    pages = [p for p in pages or [] if getattr(p, "db_id", None) is not None]
+    if not pages:
+        return ""
+    ids = sorted({int(p.db_id) for p in pages})
+    try:
+        from bll.knowledge import store
+
+        holes = ",".join("?" * len(ids))
+        orders: dict = {i: [] for i in ids}                      # 规则编号 → [订单 id]
+        for r in conn.execute(
+                f"SELECT entity_id, order_id FROM change_log WHERE entity_kind = 'knowledge_page' AND action = ?"
+                f" AND order_id IS NOT NULL AND entity_id IN ({holes}) ORDER BY id",
+                [store.INBOX_ACTIONS["add"]] + ids):
+            got = orders[int(r["entity_id"])]
+            if int(r["order_id"]) not in got:
+                got.append(int(r["order_id"]))
+        waived: dict = {}                                         # (规则编号, 订单 id) → [项的键]
+        for r in conn.execute("SELECT order_id, values_json FROM form_drafts WHERE form_key = ?"
+                              " AND order_id IS NOT NULL AND values_json LIKE ?", (FORM_KEY, f"%{WAIVE}%")):
+            try:
+                cells = json.loads(r["values_json"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            for key, cell in (cells.items() if isinstance(cells, dict) else ()):
+                rid = _rule_of(cell)
+                if rid not in orders:
+                    continue
+                oid = int(r["order_id"])
+                if oid not in orders[rid]:
+                    orders[rid].append(oid)
+                waived.setdefault((rid, oid), []).append(str(key))
+        every = sorted({o for got in orders.values() for o in got})
+        if not every:
+            return ""
+        marks = ",".join("?" * len(every))
+        numbers = {int(r["id"]): str(r["contract_no"] or "").strip() or f"编号 {int(r['id'])}"
+                   for r in conn.execute(f"SELECT id, contract_no FROM orders WHERE id IN ({marks})", every)}
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).warning("查收件规则是从哪一单交的没查成", exc_info=True)
+        return ""
+    labels = _labels()
+    out: list = []
+    for p in sorted(pages, key=lambda x: int(x.db_id)):
+        rid = int(p.db_id)
+        known = [o for o in orders.get(rid, []) if o in numbers]
+        if not known:
+            continue
+        line = f"「{p.title}」是从 {'、'.join(numbers[o] for o in known)} {'那一单' if len(known) == 1 else '这几单'}交的"
+        held = [(o, key) for o in known for key in waived.get((rid, o), [])]
+        if held and len(known) == 1:
+            line += "，那一单的" + "、".join(f"「{labels.get(k, k)}」" for _o, k in held) + "还标着这一单不算缺"
+        elif held:
+            line += "；" + "；".join(f"{numbers[o]} 的「{labels.get(k, k)}」还标着这一单不算缺" for o, k in held)
+        out.append(line + "。")
+    return "".join(out)
+
+
+def _labels() -> dict:
+    """项的键 → 名字（这台电脑的收件清单）。读不出就空着，调用方退回写键。"""
+    try:
+        from bll.inbox import checklist
+        from bll.inbox.config import inbox_settings
+
+        return {s.key: s.label for s in checklist.load_specs(inbox_settings())}
+    except Exception:  # noqa: BLE001
+        return {}

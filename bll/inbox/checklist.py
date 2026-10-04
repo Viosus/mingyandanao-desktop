@@ -20,6 +20,11 @@
 - **multi 项按玻璃配置分组**：中空 60 行、钢化单片 15 行是两种玻璃，不是冲突；整单口径的说法（`scope=""`）
   与每一组都比。
 - **文字项一边包含另一边不算冲突**（「冠鲁」对「山东冠鲁玻璃」、项目名多写了「一期」），真不一样才算。
+
+收件规则（2026-10-04）：`resolve` 之后由 `bll/inbox/policy.apply` 再走一遍，**只改「算不算缺」**
+（`ItemResult.required` / `partial_ok` 那几格），状态、值、证据一个字不动；`_resolve_one` 与 `_condition`
+一行没改——它们问的是「要不要问」，规则问的是「没收到算不算缺」，两件事。`counts_as_missing` 按有效必答算，
+没套规则时与原先逐字相同。
 """
 
 from __future__ import annotations
@@ -90,10 +95,30 @@ class ItemResult:
     evidences: list = field(default_factory=list)
     note: str = ""                     # 为什么待定 / 不用问 / 缺什么
     values: tuple = ()                 # 归一后的取值（给别的项判条件用）
+    # ---- 下面几格只由 `bll/inbox/policy.apply` 写（2026-10-04 收件规则）：**只改「算不算缺」**，
+    # 上面的状态、值、证据、说明一个字不动（`_resolve_one` 整段不读 `spec.required`，改它不会让任何一项换状态）
+    required: bool | None = None       # 有效必答：None = 照清单；收件规则 / 这一单的人工判断改过就是 True / False
+    partial_ok: bool = False           # 没收齐不算缺（只放宽没收齐，一点没收到仍按必答算）
+    excused_kind: str = ""             # 原本算缺、现在不算：rule = 按收件规则，manual = 这一单人工判的
+    excused_by: str = ""               # 「从哪来」那一格：按规则「…」/ 人工（谁）
+    waived_by: str = ""                # 这一单标过不算缺（谁 时间）——人工那一格还在就有，生没生效都写
+    asked_by: str = ""                 # 这一单定了要问（谁 时间）
+    rule_ids: tuple = ()               # 定了这一项算不算缺的收件规则编号
+    pending_rules: tuple = ()          # ((编号, 标题), …) 对得上这一项、还没审核的
+    waiting_rules: tuple = ()          # ((编号, 标题, 等的是哪一项), …) 条件还定不下来、没用上的
+    excusable: bool = False            # 现在能不能标「这一单不算缺」（算缺、判得、依赖数没超限）
+    rule_notes: tuple = ()             # 悬停里的几行：按哪条规则、理由、在等什么（都是数据）
 
     @property
     def counts_as_missing(self) -> bool:
-        return self.spec.required and self.status in (MISSING, PARTIAL)
+        """算不算进「缺 N 项」：有效必答，并且没收到、或者没收齐而又不是「没收齐不算缺」。
+        没套过收件规则时（`required` 为 None、`partial_ok` 为假）与原先逐字相同。"""
+        required = self.spec.required if self.required is None else bool(self.required)
+        if not required:
+            return False
+        if self.status == MISSING:
+            return True
+        return self.status == PARTIAL and not self.partial_ok
 
 
 # ---------------------------------------------------------------- 清单
@@ -381,13 +406,15 @@ def _answer_source(answer: dict) -> str:
 
 @dataclass
 class Tally:
-    missing: int = 0            # 必答里没收到 / 没收齐
+    missing: int = 0            # 必答里没收到 / 没收齐（套过收件规则之后的「有效必答」）
     conflict: int = 0
     inferred: int = 0           # 可推断、还没确认
     settled: int = 0            # 收到 / 人工 / 已确认
     not_needed: int = 0         # 不用问
     pending: int = 0            # 待定（先要知道 / 确认另一项）——**不叫「不用问」**：它们多半是要问的
     optional_missing: int = 0   # 非必答没收到
+    excused_rule: int = 0       # 原本算缺、按收件规则不算缺（2026-10-04）
+    excused_manual: int = 0     # 原本算缺、这一单人工判了不算缺
 
 
 def tally(results: list[ItemResult]) -> Tally:
@@ -405,6 +432,10 @@ def tally(results: list[ItemResult]) -> Tally:
             t.pending += 1
         elif r.counts_as_missing:
             t.missing += 1
+        elif r.excused_kind == "rule":
+            t.excused_rule += 1
+        elif r.excused_kind == "manual":
+            t.excused_manual += 1
         else:
             t.optional_missing += 1
     return t

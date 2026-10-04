@@ -457,9 +457,26 @@ def main() -> int:
         # 资源页文件夹「AI收件箱」页签的补答小窗（2026-09-28，QDialog 不是 QMessageBox，这一关真 exec 得到）
         from ui.widgets.inbox_panel import InboxAnswerDialog
 
+        # can_excuse=True：「不算缺…」那颗键也摆出来（2026-10-04）
         InboxAnswerDialog(None, label="是否均质", kind="choice", options=("是", "否"),
-                          inferred="否", can_clear=True).exec()
+                          inferred="否", can_clear=True, can_excuse=True).exec()
     cases.append(("资源页 AI收件箱 补答小窗", _inbox_answer))
+
+    def _inbox_excuse() -> None:
+        # 资源页「AI收件箱」页签的「不算缺」小窗（2026-10-04，QDialog 不是 QMessageBox，这一关真 exec 得到）：
+        # 示例数据（不连库、不调模型），关掉 = 什么都不判
+        from ui.widgets.inbox_excuse_dialog import InboxExcuseDialog, demo_kwargs
+
+        InboxExcuseDialog(None, **demo_kwargs()).exec()
+    cases.append(("资源页 AI收件箱 不算缺小窗", _inbox_excuse))
+
+    def _legacy_rules_preview():
+        # 2026-10-04「AI 规矩」页签导入旧转换规则之前的预检窗：QDialog，真 exec 得到；示例预检（不连库、不调模型），
+        # 关掉 = 什么都不交
+        from ui.widgets.legacy_rules_dialog import LegacyRulesDialog, demo_preview
+
+        return LegacyRulesDialog(window, demo_preview(), file_name="示例.erpfrules.md").exec()
+    cases.append(("知识库 导入旧转换规则（预检窗）", _legacy_rules_preview))
 
     def _order_picker():
         from ui.widgets.order_picker_dialog import OrderPickerDialog

@@ -90,6 +90,53 @@ def get(conn: sqlite3.Connection, sha: str, spec_version: int) -> dict | None:
     return None
 
 
+#: 一条 IN 查询最多带几个指纹（语句别太长；一单的文件一般几份到几十份）
+_MANY_CHUNK = 200
+
+
+def get_many(conn: sqlite3.Connection, shas, spec_version: int) -> dict:
+    """几份文件的读后记录一次取齐：{指纹: 记录}，没有的不在里面。先库（一条 `IN` 查询，按块）、后本机。
+
+    2026-10-04 复核：收件箱「不算缺」小窗打开之前在界面线程上数这一单还有几份文件没读到（`ai_read.unread`），
+    原先逐份 `get`、每份一趟库——共库上一份四十毫秒，四十多份文件的单要等将近两秒窗才出来。口径同 `get`
+    （同一份取最新的那一行、本机那份要对得上 spec_version、表不在 / 没权限就只看本机）。"""
+    want = sorted({str(s or "").strip() for s in (shas or [])} - {""})
+    out: dict = {}
+    if not want:
+        return out
+    if not _TABLE_MISSING["hit"]:
+        try:
+            for i in range(0, len(want), _MANY_CHUNK):
+                part = want[i:i + _MANY_CHUNK]
+                marks = ",".join("?" * len(part))
+                rows = conn.execute(f"SELECT sha256, facts_json FROM {TABLE} WHERE spec_version = ?"
+                                    f" AND sha256 IN ({marks}) ORDER BY id", [int(spec_version), *part]).fetchall()
+                for row in rows:                       # 按编号排：同一份文件留最新的那一行（同 `_db_get`）
+                    try:
+                        got = json.loads(row["facts_json"] or "{}")
+                    except ValueError:
+                        continue
+                    if isinstance(got, dict):
+                        out[str(row["sha256"])] = got
+        except Exception as exc:  # noqa: BLE001 - 同 `get`
+            if is_missing_table(exc) or is_denied(exc):
+                _TABLE_MISSING["hit"] = True
+            else:
+                print(f"[inbox] 读 inbox_facts 出错：{exc!r}", file=sys.stderr, flush=True)
+    for sha in want:
+        if sha in out:
+            continue
+        path = _local_path(sha)
+        try:
+            if path.is_file():
+                got = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(got, dict) and int(got.get("spec_version") or 0) == int(spec_version):
+                    out[sha] = got
+        except (OSError, ValueError):
+            continue
+    return out
+
+
 def put(conn: sqlite3.Connection, sha: str, facts: dict, *, model: str, spec_version: int) -> str:
     """存一份读后记录。返回存在哪儿：「公司库」/「本机」/ 空串（都没存成）。绝不抛。"""
     sha = str(sha or "").strip()
