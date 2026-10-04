@@ -343,13 +343,27 @@ def _make_preview(src: Path, thumbnail_dir) -> str:
     try:
         import pypdfium2
 
+        from bll import pdfium_guard
+
         # 中文路径：pypdfium2 收 bytes 更稳，不传路径字符串（铁律 7 同源的坑）
-        pdf = pypdfium2.PdfDocument(src.read_bytes())
-        if len(pdf) == 0:
-            return ""
-        bitmap = pdf[0].render(scale=2)
+        data = src.read_bytes()
+        # 开文档、开第 1 页、渲染、关各是锁里的一段（bll/pdfium_guard；渲染是分步的，
+        # 大幅面图纸一口气渲要好几秒）；存 PNG 在段外。
+        # 原先文档与位图都没关、交给垃圾回收——那会在随便哪个线程、锁外关
+        with pdfium_guard.held():
+            pdf = pypdfium2.PdfDocument(data)
+        page = None
+        try:
+            with pdfium_guard.held():
+                if len(pdf) == 0:
+                    return ""
+                page = pdf[0]
+            image = pdfium_guard.render_pil(page, scale=2)
+        finally:
+            with pdfium_guard.held():
+                pdfium_guard.close_quietly(page, pdf)
         target = out_dir / f"{src.stem}_p1.png"
-        bitmap.to_pil().save(str(target))
+        image.save(str(target))
         return str(target)
     except Exception:  # noqa: BLE001 - 预览失败不该拦住打开文件
         return ""

@@ -791,19 +791,33 @@ def render_images(src: str | Path, out_dir: str | Path, *, mode: str = "auto",
             out.note = "这台机器缺少 pypdfium2，出不了图片。"
             return out
         scale = max(0.5, min(float(dpi), float(_limit("max_dpi", 600)))) / 72.0
+        from bll import pdfium_guard
+
         try:
-            doc = pdfium.PdfDocument(str(pdf.path))
+            # pdfium 不是线程安全的（bll/pdfium_guard）：开、每一页渲染、关各在锁里一段；
+            # 停不停、报进度、存 PNG 都在段外
+            with pdfium_guard.held():
+                doc = pdfium.PdfDocument(str(pdf.path))
             try:
-                for i in range(len(doc)):
+                with pdfium_guard.held():
+                    total = len(doc)
+                for i in range(total):
                     if _stop_requested(should_stop):
                         raise _Stopped()
-                    _say(progress, f"正在出图片：第 {i + 1} / {len(doc)} 张……")
-                    img = doc[i].render(scale=scale).to_pil()
-                    one = folder / (f"{name}_第{i + 1}页.png" if len(doc) > 1 else f"{name}.png")
+                    _say(progress, f"正在出图片：第 {i + 1} / {total} 张……")
+                    with pdfium_guard.held():     # 开页一段、渲染一段
+                        page = doc[i]
+                    with pdfium_guard.held():
+                        try:
+                            img = pdfium_guard.render_pil(page, scale=scale)
+                        finally:
+                            page.close()
+                    one = folder / (f"{name}_第{i + 1}页.png" if total > 1 else f"{name}.png")
                     img.save(str(one))
                     out.images.append(str(one))
             finally:
-                doc.close()
+                with pdfium_guard.held():
+                    pdfium_guard.close_quietly(doc)
         except _Stopped:
             for one in out.images:          # 已经出的那几张也不留：半套图片同样分不出缺了哪几张
                 try:

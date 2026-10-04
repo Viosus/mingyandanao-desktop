@@ -157,95 +157,122 @@ def read_page(pdf_path: str | Path, *, page_no: int = 1,
     cfg = load_params(params)
     min_pts = max(2, int(cfg["min_polyline_pts"]))
     want_text = bool(cfg["with_text"])
-    try:
-        doc = pdfium.PdfDocument(str(p))
-    except Exception as exc:                # noqa: BLE001
-        return PdfPage(error=f"这份 PDF 打不开（可能已损坏）：{type(exc).__name__}")
+    from bll import pdfium_guard
+
+    # pdfium 不是线程安全的（bll/pdfium_guard）：开、取点、关都在锁里；稠密图纸一页几十万个
+    # 顶点要 7～10 秒，取点循环里 `breathe()`——攥够一小段就放一下，界面线程上的判档不跟着等
+    with pdfium_guard.held():
+        try:
+            doc = pdfium.PdfDocument(str(p))
+        except Exception as exc:            # noqa: BLE001
+            doc, open_name = None, type(exc).__name__
+    if doc is None:
+        return PdfPage(error=f"这份 PDF 打不开（可能已损坏）：{open_name}")
 
     polylines: list = []
     texts: list = []
+    fail = None
+    text_page = None
+    empty = False
+    rotation, page_pt = 0, (0.0, 0.0)
     try:
-        if len(doc) == 0:
-            return PdfPage(error="这份 PDF 一页都没有。")
-        idx = max(0, min(int(page_no) - 1, len(doc) - 1))
-        page = doc[idx]
-        rotation = int(raw.FPDFPage_GetRotation(page.raw)) * 90
-        # pdfium 的 get_width/get_height 已按旋转给「看到的」尺寸；旋转公式要未旋转的那对
-        vis_w, vis_h = float(page.get_width()), float(page.get_height())
-        raw_w, raw_h = (vis_h, vis_w) if rotation % 180 == 90 else (vis_w, vis_h)
-        place, page_pt = _rotate_page(rotation, raw_w, raw_h)
+        with pdfium_guard.held():
+            if len(doc) == 0:
+                empty = True
+            else:
+                idx = max(0, min(int(page_no) - 1, len(doc) - 1))
+                page = doc[idx]
+                rotation = int(raw.FPDFPage_GetRotation(page.raw)) * 90
+                # pdfium 的 get_width/get_height 已按旋转给「看到的」尺寸；旋转公式要未旋转的那对
+                vis_w, vis_h = float(page.get_width()), float(page.get_height())
+                raw_w, raw_h = (vis_h, vis_w) if rotation % 180 == 90 else (vis_w, vis_h)
+                place, page_pt = _rotate_page(rotation, raw_w, raw_h)
 
-        text_page = raw.FPDFText_LoadPage(page.raw) if want_text else None
-        mat = raw.FS_MATRIX()
-        fx, fy = ctypes.c_float(), ctypes.c_float()
-        fsize = ctypes.c_float()
+                text_page = raw.FPDFText_LoadPage(page.raw) if want_text else None
+                mat = raw.FS_MATRIX()
+                fx, fy = ctypes.c_float(), ctypes.c_float()
+                fsize = ctypes.c_float()
 
-        def walk(obj, pm) -> None:
-            kind = raw.FPDFPageObj_GetType(obj)
-            ok = raw.FPDFPageObj_GetMatrix(obj, ctypes.byref(mat))
-            m = (mat.a, mat.b, mat.c, mat.d, mat.e, mat.f) if ok else (1, 0, 0, 1, 0, 0)
-            # 父矩阵 × 子矩阵（Form 的子对象矩阵不含父矩阵）
-            comp = (pm[0] * m[0] + pm[2] * m[1], pm[1] * m[0] + pm[3] * m[1],
-                    pm[0] * m[2] + pm[2] * m[3], pm[1] * m[2] + pm[3] * m[3],
-                    pm[0] * m[4] + pm[2] * m[5] + pm[4], pm[1] * m[4] + pm[3] * m[5] + pm[5])
+                def walk(obj, pm) -> None:
+                    kind = raw.FPDFPageObj_GetType(obj)
+                    ok = raw.FPDFPageObj_GetMatrix(obj, ctypes.byref(mat))
+                    m = (mat.a, mat.b, mat.c, mat.d, mat.e, mat.f) if ok else (1, 0, 0, 1, 0, 0)
+                    # 父矩阵 × 子矩阵（Form 的子对象矩阵不含父矩阵）
+                    comp = (pm[0] * m[0] + pm[2] * m[1], pm[1] * m[0] + pm[3] * m[1],
+                            pm[0] * m[2] + pm[2] * m[3], pm[1] * m[2] + pm[3] * m[3],
+                            pm[0] * m[4] + pm[2] * m[5] + pm[4], pm[1] * m[4] + pm[3] * m[5] + pm[5])
 
-            def apply(x, y):
-                return place(comp[0] * x + comp[2] * y + comp[4],
-                             comp[1] * x + comp[3] * y + comp[5])
+                    def apply(x, y):
+                        return place(comp[0] * x + comp[2] * y + comp[4],
+                                     comp[1] * x + comp[3] * y + comp[5])
 
-            if kind == raw.FPDF_PAGEOBJ_PATH:
-                n_seg = raw.FPDFPath_CountSegments(obj)
-                cur: list = []
-                for i in range(n_seg):
-                    seg = raw.FPDFPath_GetPathSegment(obj, i)
-                    seg_type = raw.FPDFPathSegment_GetType(seg)
-                    raw.FPDFPathSegment_GetPoint(seg, ctypes.byref(fx), ctypes.byref(fy))
-                    pt = apply(fx.value, fy.value)
-                    if seg_type == raw.FPDF_SEGMENT_MOVETO:
+                    if kind == raw.FPDF_PAGEOBJ_PATH:
+                        n_seg = raw.FPDFPath_CountSegments(obj)
+                        cur: list = []
+                        for i in range(n_seg):
+                            seg = raw.FPDFPath_GetPathSegment(obj, i)
+                            seg_type = raw.FPDFPathSegment_GetType(seg)
+                            raw.FPDFPathSegment_GetPoint(seg, ctypes.byref(fx), ctypes.byref(fy))
+                            pt = apply(fx.value, fy.value)
+                            if seg_type == raw.FPDF_SEGMENT_MOVETO:
+                                if len(cur) >= min_pts:
+                                    polylines.append(cur)
+                                cur = [pt]
+                            else:
+                                cur.append(pt)
+                            if raw.FPDFPathSegment_GetClose(seg) and cur:
+                                cur.append(cur[0])
+                            if i and not i & 0x7FF:  # 一条路径上万段的也在中间放一下
+                                pdfium_guard.breathe()
                         if len(cur) >= min_pts:
                             polylines.append(cur)
-                        cur = [pt]
-                    else:
-                        cur.append(pt)
-                    if raw.FPDFPathSegment_GetClose(seg) and cur:
-                        cur.append(cur[0])
-                if len(cur) >= min_pts:
-                    polylines.append(cur)
-            elif kind == raw.FPDF_PAGEOBJ_FORM:
-                for i in range(raw.FPDFFormObj_CountObjects(obj)):
-                    walk(raw.FPDFFormObj_GetObject(obj, i), comp)
-            elif kind == raw.FPDF_PAGEOBJ_TEXT and text_page is not None:
-                need = raw.FPDFTextObj_GetText(obj, text_page, None, 0)
-                if need <= 2:
-                    return
-                buf = ctypes.create_string_buffer(need)
-                raw.FPDFTextObj_GetText(
-                    obj, text_page, ctypes.cast(buf, ctypes.POINTER(ctypes.c_ushort)), need)
-                s = buf.raw[:need - 2].decode("utf-16-le", "replace")
-                if not s.strip():
-                    return
-                raw.FPDFTextObj_GetFontSize(obj, ctypes.byref(fsize))
-                x, y = place(comp[4], comp[5])
-                # 页面旋转也要加到文字角度上，否则字躺着
-                angle = math.degrees(math.atan2(comp[1], comp[0])) + rotation
-                scale = math.hypot(comp[0], comp[1]) or 1.0
-                texts.append(PdfText(text=s, x=x, y=y,
-                                     angle_deg=round(angle % 360, 4),
-                                     height_pt=round(fsize.value * scale, 4),
-                                     cid_broken=_looks_cid_broken(s)))
+                    elif kind == raw.FPDF_PAGEOBJ_FORM:
+                        for i in range(raw.FPDFFormObj_CountObjects(obj)):
+                            walk(raw.FPDFFormObj_GetObject(obj, i), comp)
+                            if i and not i & 0xFF:
+                                pdfium_guard.breathe()
+                    elif kind == raw.FPDF_PAGEOBJ_TEXT and text_page is not None:
+                        need = raw.FPDFTextObj_GetText(obj, text_page, None, 0)
+                        if need <= 2:
+                            return
+                        buf = ctypes.create_string_buffer(need)
+                        raw.FPDFTextObj_GetText(
+                            obj, text_page, ctypes.cast(buf, ctypes.POINTER(ctypes.c_ushort)), need)
+                        s = buf.raw[:need - 2].decode("utf-16-le", "replace")
+                        if not s.strip():
+                            return
+                        raw.FPDFTextObj_GetFontSize(obj, ctypes.byref(fsize))
+                        x, y = place(comp[4], comp[5])
+                        # 页面旋转也要加到文字角度上，否则字躺着
+                        angle = math.degrees(math.atan2(comp[1], comp[0])) + rotation
+                        scale = math.hypot(comp[0], comp[1]) or 1.0
+                        texts.append(PdfText(text=s, x=x, y=y,
+                                             angle_deg=round(angle % 360, 4),
+                                             height_pt=round(fsize.value * scale, 4),
+                                             cid_broken=_looks_cid_broken(s)))
 
-        for i in range(raw.FPDFPage_CountObjects(page.raw)):
-            walk(raw.FPDFPage_GetObject(page.raw, i), (1, 0, 0, 1, 0, 0))
-    except Exception as exc:                # noqa: BLE001 - 细节进日志，界面给人话
+                for i in range(raw.FPDFPage_CountObjects(page.raw)):
+                    walk(raw.FPDFPage_GetObject(page.raw, i), (1, 0, 0, 1, 0, 0))
+                    if not i & 0xFF:
+                        pdfium_guard.breathe()
+    except Exception as exc:                # noqa: BLE001 - 细节进日志，界面给人话（下面说）
+        fail = exc
+    finally:
+        with pdfium_guard.held():
+            # 裸句柄 pypdfium2 不登记，关文档时不会替它关：先关它，再关文档（连带页）
+            if text_page is not None:
+                try:
+                    raw.FPDFText_ClosePage(text_page)
+                except Exception:           # noqa: BLE001
+                    pass
+            pdfium_guard.close_quietly(doc)
+    if fail is not None:
         import sys
 
-        print(f"[pdf_vector] {p.name} 抽取异常: {exc!r}", file=sys.stderr, flush=True)
+        print(f"[pdf_vector] {p.name} 抽取异常: {fail!r}", file=sys.stderr, flush=True)
         return PdfPage(error="读这份 PDF 的矢量图形时出错了。")
-    finally:
-        try:
-            doc.close()
-        except Exception:                   # noqa: BLE001
-            pass
+    if empty:
+        return PdfPage(error="这份 PDF 一页都没有。")
 
     return PdfPage(polylines=polylines, texts=texts, page_pt=page_pt, rotation=rotation,
                    points=sum(len(line) for line in polylines))

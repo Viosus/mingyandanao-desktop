@@ -58,6 +58,17 @@
 
 识别与转换都跑在 QThread（打视觉模型几秒到几十秒、大图转换也要十几秒，不能卡界面；
 worker 不碰控件）。
+
+2026-10-04 卡顿排查（W08）：
+- 转 DXF 那几条（矢量原样转、按图上的比例、描图底、自动描线、编号图）原先在界面线程上当场转，
+  稠密图纸一次卡 7～10 秒；现在走 `_ExportWorker`（`_run_dxf`），模块级几个转接把 progress /
+  should_stop 收下不用、把落 PNG 那一步也挪进线程。它们停不下来，所以不摆「停止」；
+  交给出口的是原件不是转正副本；收尾一处（`_on_dxf_done`），产物按 `export` 记。
+- 「按图上的比例」：第一下在线程里找比例（`_ScaleWorker`），第二下用第一下找到的数（认这份文件的
+  改动时间与大小），比例刚摆上按钮的一个双击间隔里鼠标点进来的不算确认（不走模态，铁律 2）。
+- 第二个框（版式）建页时不摆，第一次露出来 / 眼睛小窗借 / 放文件 / 换目标时才摆（`_ensure_choices`）：
+  建页不再用 openpyxl 打开 6 份模板。版式表头的缓存挪进 `bll/formats/excel_layouts`，按模板改动时间认。
+- 「要转的文件」那个菜单 exec 完就 deleteLater；「按料单识别」接着用落框时已解出来的那张图。
 """
 
 from __future__ import annotations
@@ -66,7 +77,7 @@ import logging
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QThread, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -233,16 +244,18 @@ class _RecognizeWorker(QThread):
             from bll.parsers.scan_selfcheck import selfcheck
             from bll.store import db
 
+            from bll.parsers.scan_material import pdf_page_count
+
+            # 渲第 1 页与数页数都走 pdfium：锁由 bll 那几处自己按段拿（bll/pdfium_guard），
+            # 这里不在外面再包一层；发给模型那一段本来就不碰 pdfium
             data, err = read_image_bytes(self._path)
+            pages = 0 if err else pdf_page_count(self._path)
             if err:
                 self.done.emit(None, err)
                 return
             self.image_ready.emit(bytes(data))
             # 多页扫描件只识别第 1 页。以前这件事**一个字都不说**（函数 docstring 写着
             # 「其余页如实在说明里提醒」，而那句提醒从来没实现过），2026-09-16 补上。
-            from bll.parsers.scan_material import pdf_page_count
-
-            pages = pdf_page_count(self._path)
             if pages > 1:
                 self.progress.emit(f"这份 PDF 共 {pages} 页，只识别第 1 页。正在发给模型……")
             try:
@@ -291,29 +304,145 @@ class _ExportWorker(QThread):
         """用户按了「停止」。流式那一层每收一个分片查一次，断连后按正常结果返回。"""
         self._stop = True
 
+    #: 这一条能不能中途停（DXF 那几条出口停不下来：bll 那一侧不认 should_stop，2026-10-04）。
+    #: 停不下来的活**不摆「停止」**——摆了、点了、提示条写「这一次不会出文件」，而文件照样出来，
+    #: 那是一句假话。
+    stoppable = True
+
     def run(self) -> None:  # noqa: D102
+        path, said = _export_job(self._fn, self._src, self._kwargs,
+                                 progress=self.progress.emit, should_stop=lambda: self._stop)
+        self.done.emit(path, said)
+
+
+def _export_job(fn, src, kwargs: dict, *, progress, should_stop) -> tuple[str, str]:
+    """`_ExportWorker` 的活本身：连库（连不上照样转，只是不登记档案）→ 调出口 → 拼一句结果。
+
+    抽出来是给 `upload_tasks.SYNC` 那条测试缝用（DXF 出口在测试里当场跑完，见 `_start_export`）：
+    线程上与当场跑走的是同一段代码，「没登记进档案」那句话只有这一种说法。不抛。
+    """
+    try:
+        from bll.store import db
+
+        no_db = ""
         try:
-            from bll.store import db
+            conn = db.connect()
+        except OSError as exc:
+            conn, no_db = None, str(exc)      # 没登录也能转，只是登记不进档案
+        try:
+            path, said = fn(src, conn=conn, progress=progress, should_stop=should_stop, **kwargs)
+        finally:
+            if conn is not None:
+                conn.close()
+        if path and no_db:
+            said += f"（这份产物没登记进档案：{no_db}）"
+        return path or "", said
+    except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
+        import sys
 
-            no_db = ""
-            try:
-                conn = db.connect()
-            except OSError as exc:
-                conn, no_db = None, str(exc)      # 没登录也能转，只是登记不进档案
-            try:
-                path, said = self._fn(self._src, conn=conn, progress=self.progress.emit,
-                                      should_stop=lambda: self._stop, **self._kwargs)
-            finally:
-                if conn is not None:
-                    conn.close()
-            if path and no_db:
-                said += f"（这份产物没登记进档案：{no_db}）"
-            self.done.emit(path or "", said)
-        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
+        print(f"[format] 转换异常: {e!r}", file=sys.stderr, flush=True)
+        return "", "转换时出错了。"
 
-            print(f"[format] 转换异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit("", "转换时出错了。")
+
+# ---- 转 DXF 那几条出口的转接（2026-10-04 卡顿排查 F7-6）----
+# 原先 `_on_confirm` 在界面线程上直接调这几条：一页稠密的矢量图纸转 DXF 要把窗口卡住 7～10 秒
+# （Win7 上更久），自动描线 0.6 秒，按比例那条每点一次还要再找一遍比例 1.5 秒。现在一律交给
+# `_ExportWorker`（与转 PDF / 图片同一条路），这几个转接只做两件事：把 worker 递过来的
+# progress / should_stop 收下不用（bll 那一侧不认这两个参数），以及把扫描件 / 图片先落一张 PNG
+# 的那一步（`image_for_cad`）也挪进线程。出口本身「(路径, 中文说明)、不抛」的口径不变。
+# pdfium 那把全进程锁（bll/pdfium_guard）由 bll 里每个调 pdfium 的地方按段自己拿，这几个转接
+# **不在外面整段包**：第一轮那样包，转一次 DXF 就把锁攥上 7～10 秒，别的页面放文件判档全得等。
+
+def _dxf_pdf(src, *, conn=None, progress=None, should_stop=None, mm_per_pt=None):
+    from bll.formats.exporters import export_pdf_dxf
+
+    return export_pdf_dxf(src, conn=conn, mm_per_pt=mm_per_pt)
+
+
+def _dxf_underlay(src, *, conn=None, progress=None, should_stop=None):
+    from bll.formats.any_export import image_for_cad
+    from bll.formats.exporters import export_underlay_dxf
+
+    img, why = image_for_cad(src)
+    return export_underlay_dxf(img, conn=conn) if img else ("", why)
+
+
+def _dxf_sketch(src, *, conn=None, progress=None, should_stop=None):
+    from bll.formats.any_export import image_for_cad
+    from bll.formats.exporters import export_sketch_dxf
+
+    img, why = image_for_cad(src)
+    return export_sketch_dxf(img, conn=conn) if img else ("", why)
+
+
+def _dxf_numbering(_src, *, conn=None, progress=None, should_stop=None, scan_table=None):
+    from bll.formats.exporters import export_scan_dxf
+
+    return export_scan_dxf(scan_table, conn=conn)
+
+
+def _images_pdf(src, **kwargs):
+    """PDF → 图片（逐页渲）。锁由 `pdf_to_images` 逐页自己拿（bll/pdfium_guard），
+    进度与停止在两页之间，不在锁里。"""
+    from bll.formats.any_export import pdf_to_images
+
+    return pdf_to_images(src, **kwargs)
+
+
+def _file_stamp(path: str) -> tuple | None:
+    """(改动时间, 大小)：「按图上的比例」那次回显认的是**这一份文件的这一个样子**。"""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+class _ScaleWorker(QThread):
+    """「按图上的比例」第一次点：在线程里找图上的比例注记（`pdf_scale.recover_scale`）。
+
+    稠密图纸上要一秒多，原先每点一次都在界面线程上找一遍。结果交回界面线程，由那边把比例
+    摆上按钮（回显只在界面线程上写）。不碰 Qt 控件；`done` 三条路都发（出错发 None）。
+    """
+
+    done = Signal(object)            # ScaleFinding 或 None
+    stoppable = False                # 找比例停不下来，也很快：不摆「停止」
+
+    def __init__(self, src: str, parent=None) -> None:
+        super().__init__(parent)
+        self._src = src
+
+    def run(self) -> None:  # noqa: D102
+        self.done.emit(_find_scale(self._src))
+
+
+class _ConfirmMouseClock(QObject):
+    """记下确认键上最后一次鼠标松开的时刻（`page._confirm_mouse_t`），给 `_too_soon_after_echo` 用。
+
+    只记不拦（返回 False，事件照常交给按钮）：判「双击的第二下」要知道这一下是不是鼠标点的、
+    在比例摆出来之后多久点的——代码里调的 `click()` 没有鼠标事件，不会被当成双击。
+    """
+
+    def __init__(self, page) -> None:
+        super().__init__(page)
+        self._page = page
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt 命名
+        if event.type() == QEvent.Type.MouseButtonRelease:
+            import time
+
+            self._page._confirm_mouse_t = time.monotonic()
+        return False
+
+
+def _find_scale(src: str):
+    try:
+        from bll.dwg import pdf_scale
+
+        return pdf_scale.recover_scale(src)      # 锁由 bll 按段自己拿（bll/pdfium_guard）
+    except Exception:  # noqa: BLE001 - 细节进日志，界面给人话
+        log.exception("找图上的比例出错：%s", src)
+        return None
 
 
 class _DocPlanWorker(QThread):
@@ -467,6 +596,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         #: 离屏测试把它置 False，跳过真正 exec 的模态框（约定同 activity/check_activity.py）
         self._exec_dialogs = True
         self._sheet_worker = None
+        #: 后台拿着 pdfium 时落进框、判档挪后的 PDF（`_sniff_guarded` / `_resniff_deferred`）
+        self._sniff_deferred: set = set()
         #: 「按图上的比例转 DXF」两步式回显：上一次点「确认转换」摆出来的是哪一份图的哪个比例
         #: （(源路径, mm_per_pt, 图上原文)），同一份、同一个数再点一次才用。只记数不记文件的话，
         #: 换一份写着同样比例的图点一次就出图了，那份图上的比例人一眼都没看过（2026-09-25 P9）。
@@ -716,13 +847,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         再由提示条说清为什么转不了，比当场拒收有用——在此之前这一页直接不收，
         人连文件名都看不到。
         """
-        from bll.formats.sniff import sniff
-
         self._source_name = name or self._src_box.display_name(path)
         self._source_file_id = file_id          # 拖进来的本机文件走这里时是 None
         # 框里可能不止这一份：内容那条路要读全部，别的路只认这一份（见 `_source_paths`）
         self._source_paths = list(self._src_box.paths()) or [path]
-        self._sniff = sniff(path)
+        self._sniff = self._sniff_guarded(path)
         shown = self._source_name
         if self._sniff.kind == "drawing":
             self._source_path = path
@@ -749,10 +878,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._photo.clear()
         self._grid.setRowCount(0)
         got = self._sniff
+        self._photo_for = ""
         if got.kind == "image":
             pix = QPixmap(str(path))
             if not pix.isNull():
                 self._photo.set_pixmap(pix)
+                self._photo_for = str(path)   # 「按料单识别」时不再解一遍（_recognize_path）
         self._show_source(path)
         from bll.formats.content import READABLE_KINDS
 
@@ -838,8 +969,30 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 逐格核对那套（原图 + 表格）挪进一个平时不显示的窗口，见 _ensure_review_dialog。
         # 识别出来的数字**永远要人逐格看过才能落地**，这条没松；松的只是「它是不是一直摆在页面上」。
         self._ensure_review_dialog()
-        self._sync_convert_choices()
+        # **建页时不摆第二个框**（2026-10-04 卡顿排查 F8-2）：原先这里当场 `_sync_convert_choices()`，
+        # 而「转 Excel」下面那几种版式要用 openpyxl 打开 6 份模板读表头——每次启动多 0.25 秒 CPU、
+        # 27MB 内存、近 300 个模块（numpy / PIL / lxml 跟着进来），哪怕这一页一次都不打开。
+        # 改成第一次真要用时才摆（`_ensure_choices`：这一页第一次露出来、眼睛小窗来借、
+        # 放进文件、换目标）。在那之前框空着，确认键灰着（框里也确实什么都没有）。
+        self._choices_ready = False
+        self._confirm_btn.setEnabled(False)
+        self._layout_combo.hide()
+        self._option_label.hide()
         return page
+
+    def _ensure_choices(self) -> None:
+        """第二个框与确认键第一次真要用时才摆（见 `_build_convert_tab` 末尾那条）。
+
+        之后每次刷新照旧走 `_sync_convert_choices`（它自己把 `_choices_ready` 置上），
+        这里只补「还一次都没摆过」那一下，所以人选过的那条（`_option_wanted`）不受影响。
+        """
+        if getattr(self, "_choices_ready", True):
+            return
+        self._sync_convert_choices()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        self._ensure_choices()
 
     def compact_parts(self) -> dict:
         """眼睛那个小浮层要借走的那几件，按它从上到下摆的顺序（2026-09-23）。
@@ -854,7 +1007,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         （`MainWindow._return_dock_for`）。`foot` 那两件（提示条带转圈、停止键）不能省：
         转出来什么、进行到哪、为什么转不了，都写在提示条上。
         借走之后小窗调 `set_compact_chrome(True)`，还回来之前调 `set_compact_chrome(False)`。
+        借走之前先把第二个框摆好（`_ensure_choices`）：这一页可能一次都没露出来过。
         """
+        self._ensure_choices()
         return {
             "body": [self._src_box_w, self._convert_box_w, self._product_box_w],
             "foot": [self._busy, self._stop_btn],
@@ -932,7 +1087,19 @@ class FormatActivity(PageDragFeedback, PageActivity):
         act_order.setEnabled(self.order_context().get("order_id") is not None)
         if not self._exec_dialogs:      # 离屏用例：不真 exec，菜单建出来就算数
             return
-        picked = menu.exec(self._src_box.mapToGlobal(self._src_box.rect().center()))
+        # exec 完就释放（2026-10-04 F9-11）：原先每点一次框就留下一个藏着的顶层菜单，
+        # 一直到退出。用 deleteLater 不用 WA_DeleteOnClose——下面还要拿 picked 跟这几个动作比，
+        # 它们是菜单的子对象。PySide2 上 Qt 可能已在 exec 里把它删了，所以包着 RuntimeError。
+        try:
+            picked = menu.exec(self._src_box.mapToGlobal(self._src_box.rect().center()))
+            self._on_source_menu_picked(picked, act_order, act_local, act_clear)
+        finally:
+            try:
+                menu.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _on_source_menu_picked(self, picked, act_order, act_local, act_clear) -> None:
         if picked is act_order:
             self._choose_order_file("any")
         elif picked is act_local:
@@ -1004,6 +1171,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._confirm_btn = QPushButton("确认转换")
         set_btn_role(self._confirm_btn, "primary")
         self._confirm_btn.clicked.connect(self._on_confirm)
+        # 「按图上的比例」第二下的双击闸门要知道这一下是不是鼠标点的（`_too_soon_after_echo`）
+        self._confirm_mouse_t = None
+        self._confirm_clock = _ConfirmMouseClock(self)
+        self._confirm_btn.installEventFilter(self._confirm_clock)
         bv.addWidget(self._confirm_btn)
 
         # 这一行是下拉的名字（字段名，不是说明），整页与眼睛的整理小窗里都留着
@@ -1253,15 +1424,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._option_label.setText(_OPTION_LABEL.get(target, "") if self._option_shown else "")
 
     def _layouts(self) -> list:
-        """厂里那几种版式。**缓存一次**——available() 每次都要开三个 xlsx 读表头，
-        而刷新界面是很频繁的事，每次都读盘会卡。换了模板重启应用即可。"""
-        got = getattr(self, "_layouts_cache", None)
-        if got is None:
-            from bll.formats.excel_layouts import available
+        """厂里那几种版式。缓存在 `excel_layouts` 里、按模板文件的改动时间认（2026-10-04 F8-2）：
+        模板没改过时这里只是读一次配置加几次 stat；改了模板下一次刷新就是新的，不用重启。
+        原先缓存挂在这一页上、页面一建出来就读——启动时多开 6 份 xlsx，见 `_ensure_choices`。"""
+        from bll.formats.excel_layouts import available
 
-            got = available()
-            self._layouts_cache = got
-        return got
+        return available()
 
     def _current_target(self) -> str:
         data = self._fmt_combo.currentData() if hasattr(self, "_fmt_combo") else None
@@ -1278,7 +1446,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         判据改成「框里有条目就回它的值」，显不显示仍按 `len(opts) > 1`——两件事分开。
         """
         combo = getattr(self, "_layout_combo", None)
-        if combo is None or not combo.count():
+        if combo is None:
+            return ""
+        self._ensure_choices()          # 一次都没摆过时先摆（别的代码路径不经过露出这一页）
+        if not combo.count():
             return ""
         return str(combo.currentData() or "")
 
@@ -1324,12 +1495,18 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _on_stop_clicked(self) -> None:
         """停掉所有正在跑的后台活。真正停下来要等模型那一侧断开，所以先说一声。"""
         stopped = 0
+        unstoppable = False
         for w in self._workers():
-            if hasattr(w, "request_stop"):
+            # 停不下来的（转 DXF、找比例）不算：别对着一条照样会出文件的活说「这一次不会出文件」
+            if hasattr(w, "request_stop") and getattr(w, "stoppable", True):
                 w.request_stop()
                 stopped += 1
+            elif not getattr(w, "stoppable", True):
+                unstoppable = True
         if stopped:
-            self._hint.setText("正在停……这一次不会出文件。")
+            # 旁边还有一条停不下来的（例如识别时又起了转 DXF）：它照样会出文件，
+            # 「这一次不会出文件」那半句就不能说（S-format 复核）
+            self._hint.setText("正在停……" if unstoppable else "正在停……这一次不会出文件。")
             self._stop_btn.setEnabled(False)
             self._stop_btn.setText("正在停…")
 
@@ -1339,11 +1516,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         2026-09-16 审出来的：原先谁跑完谁就 `set_busy(False)`，于是识别先回来就把圈灭了，
         而「整理成 Excel」还在后台跑一分多钟——页面看着像已经停了。
         """
-        running = bool(self._workers())
+        workers = self._workers()
+        running = bool(workers)
         self._busy.set_busy(running)
         btn = getattr(self, "_stop_btn", None)
         if btn is not None:
-            btn.setVisible(running)
+            # 「停止」只在有**停得下来**的活时露出来（转 DXF 那几条停不下来，2026-10-04）
+            btn.setVisible(any(getattr(w, "stoppable", True) for w in workers))
             if running and not btn.isEnabled():
                 pass                      # 已经按过停止了，保持「正在停…」
             else:
@@ -1386,10 +1565,82 @@ class FormatActivity(PageDragFeedback, PageActivity):
         got = getattr(self, "_sniff", None)
         if got is not None and got.path == str(src):
             return got
-        from bll.formats.sniff import sniff
-
-        self._sniff = sniff(src)
+        self._sniff = self._sniff_guarded(src)
         return self._sniff
+
+    #: 判档挪后时那一份的说法（`_sniff_guarded`）。kind 留 unknown：不冒充判出来的档。
+    _SNIFF_LATER = "后台正在处理 PDF，这一份还没认"
+
+    def _sniff_guarded(self, path: str):
+        """界面线程上判档：PDF 要碰 pdfium，**只在拿得到全进程那把锁时判**（bll/pdfium_guard）。
+
+        2026-10-04 S-format 复核实测：转 DXF / 找比例挪进后台线程之后，那 7～10 秒里往框里放一份
+        PDF，界面线程的 `classify_pdf` 与后台的 pdfium 撞在一起，进程直接 abort、日志一个字不留。
+        最多等 `pdfium_guard.GUI_TRY_S`（30 毫秒；等着的时候后台攥满 5 毫秒就让，复核第二轮），
+        还拿不到就**不再等**：先按「还没认」摆进框，记下来，过一小会儿再试
+        （`_arm_resniff_retry`；锁现在由 bll 按段拿、一段零点一秒上下，转 DXF 写文件那几秒根本不拿），
+        那条活跑完（`_clear_export_worker` / `_clear_worker` / 识别渲完第 1 页）也再判一次
+        （`_resniff_deferred`）。不是 PDF 的不碰 pdfium，照常当场判。
+        """
+        from bll import pdfium_guard
+        from bll.formats.sniff import Sniff, sniff
+
+        if not pdfium_guard.is_pdf_file(path):
+            return sniff(path)
+        with pdfium_guard.try_hold(pdfium_guard.GUI_TRY_S) as ok:
+            if ok:
+                return sniff(path)
+        if getattr(self, "_sniff_deferred", None) is None:
+            self._sniff_deferred = set()
+        self._sniff_deferred.add(str(path))
+        self._arm_resniff_retry()
+        return Sniff(path=str(path), kind="unknown", why=self._SNIFF_LATER)
+
+    #: 判档挪后之后隔多久再试一次（毫秒）。不必等那条活整个跑完：锁一段只攥零点一秒上下
+    _RESNIFF_RETRY_MS = 250
+
+    def _arm_resniff_retry(self) -> None:
+        """过 `_RESNIFF_RETRY_MS` 再试一次挪后的判档（同一时刻只排一个）。"""
+        if getattr(self, "_resniff_armed", False) or getattr(self, "_closing", False):
+            return
+        from PySide6.QtCore import QTimer
+
+        self._resniff_armed = True
+        QTimer.singleShot(self._RESNIFF_RETRY_MS, self._on_resniff_retry)
+
+    def _on_resniff_retry(self) -> None:
+        self._resniff_armed = False
+        try:
+            self._resniff_deferred()
+        except RuntimeError:         # 页面已经拆掉了（Qt 那一半没了）：这一次就算了
+            log.debug("挪后的判档补不上：页面已关", exc_info=True)
+
+    def _resniff_deferred(self) -> None:
+        """挪后的判档补上（后台那条 pdfium 的活刚放手）。还拿不到就过一会儿再试。
+
+        锁只试一下看空不空，**判档本身不在这把锁里做**：下面 `_show_source` 是整段界面刷新，
+        拿着 pdfium 的锁刷界面就是把锁攥长、还在锁里发 Qt 信号（bll/pdfium_guard 的口径不许）。
+        刷新里那几次判档各自再 `try_hold`，又撞上就再挪后。
+        """
+        pending = getattr(self, "_sniff_deferred", None)
+        if not pending or getattr(self, "_closing", False):
+            return
+        from bll import pdfium_guard
+
+        with pdfium_guard.try_hold(pdfium_guard.GUI_TRY_S) as ok:
+            pass
+        if not ok:
+            self._arm_resniff_retry()
+            return
+        self._sniff_deferred = set()
+        in_box = {str(p) for p in self._all_sources()}
+        if not (pending & in_box):
+            return                   # 挪后的那几份已经被拿出框了
+        got = getattr(self, "_sniff", None)
+        if got is not None and got.path in pending:
+            self._sniff = None       # 主文件那份缓存是「还没认」：让 `_sniff_of` 重判
+        if self._source_path:
+            self._show_source(self._source_path)
 
     def _sync_convert_choices(self) -> None:
         """按「框里放了什么、选了哪个目标」刷新两个框、确认按钮与那个入库按钮。
@@ -1398,6 +1649,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         框空着时什么都不写，确认按钮灰着、不带悬停说明（2026-09-28 铁律 12：灰着就是灰着；
         此前 2026-09-16「按钮灰着却不说为什么是最糟的那种」那条由铁律 12 取代）。
         """
+        self._choices_ready = True
         target = self._current_target()
         # 能选哪几种做法由「目标 + 这份文件是什么」一起决定，所以每次刷新都重建一遍
         if not getattr(self, "_filling_options", False):
@@ -1618,10 +1870,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
             dlg = PdfRotateDialog(path, index=i, total=len(pdfs),
                                   display_name=self._src_box.display_name(path),
                                   parent=self.dialog_parent())
-            if dlg.exec() != QDialog.DialogCode.Accepted:
+            accepted = dlg.exec() == QDialog.DialogCode.Accepted
+            turn = dlg.turn()
+            # 窗挂在主窗口下面，不拆就一直留到退出（每一扇还记着几张预览图）；
+            # 不用 WA_DeleteOnClose：上面还要在 exec 回来之后读 turn()
+            dlg.deleteLater()
+            if not accepted:
                 self._hint.setText("这一次没转——你在方向确认那一步点了取消。")
                 return False
-            turn = dlg.turn()
             if not turn:
                 continue
             out, why = pdf_rotate.rotated_copy(path, turn)
@@ -1793,12 +2049,19 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._source_path = path
         self._table_data = None
         self._reviewed_for = ""
-        self._photo.clear()
         got = self._sniff_of(path)
-        if got is not None and got.kind == "image":   # PDF 的预览由 worker 渲好了再发过来
+        # 放进框那一下已经把这张图解出来摆着了：同一张就接着用，不在界面线程上再整张解一遍
+        # （2026-10-04 F9-12：十几兆的照片 QPixmapCache 不留，每次重解要一两百毫秒）
+        same = (got is not None and got.kind == "image" and self._photo.has_image()
+                and getattr(self, "_photo_for", "") == str(path))
+        if not same:
+            self._photo.clear()
+            self._photo_for = ""
+        if got is not None and got.kind == "image" and not same:   # PDF 的预览由 worker 渲好了再发过来
             pix = QPixmap(str(path))
             if not pix.isNull():
                 self._photo.set_pixmap(pix)
+                self._photo_for = str(path)
         # 2026-09-16 实测（40 行、2560px）：qwen3.8-max 看图 35 秒、之后每行约 1.5 秒，一张几十行
         # 的料单要一两分钟；同日拍板视觉换 qwen3.8-flash（首字 4～7 秒、40 行 42～50 秒）。
         # 秒数与行数由进度那句逐段说（`_RecognizeWorker._on_progress`），这里只说开始了
@@ -1806,6 +2069,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._busy.set_busy(True)
         self._worker = _RecognizeWorker(path, self)
         self._worker.image_ready.connect(self._show_photo_bytes)
+        # 渲完第 1 页 pdfium 那把锁就放了：挪后的判档不必等模型那几十秒
+        self._worker.image_ready.connect(lambda _data: self._resniff_deferred())
         self._worker.progress.connect(self._hint.setText)
         self._worker.done.connect(self._on_recognized)
         self._worker.finished.connect(self._clear_worker)
@@ -1857,12 +2122,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         pix = QPixmap()
         if pix.loadFromData(bytes(data)):
             self._photo.set_pixmap(pix)
+            self._photo_for = ""
 
     def _clear_worker(self) -> None:
         # 接的是 QThread.finished：**成功、失败、异常三条路都会走到这里**，
         # 只在 _on_recognized 的成功分支里停转圈的话，识别失败时圈会一直转下去。
         self._worker = None
         self._sync_busy()          # 别的活还在跑就继续转（2026-09-16）
+        self._resniff_deferred()   # 渲第 1 页时落进框的 PDF，现在判（bll/pdfium_guard）
         # **识别完了必须把闸门重算一遍**：`_convert_blocked` 在识别期间回的是
         # 「还在识别，等它出来」，识别结束却没有人再算一次，于是确认按钮**永远灰着**、
         # tooltip 还挂着那句话——用户报的「pdf 没法提取文字，我怀疑图片也不能」，
@@ -2027,9 +2294,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             if self._current_option() in ("pdf_raw", "pdf_scaled"):
                 # 这份矢量 PDF 到底转不转得了交给 bll 判（数页面对象，真实 11.5MB 图纸 0.12 秒），
                 # 转不了时它给的就是人话
-                from bll.formats.exporters import can_convert_pdf
-
-                ok, why = can_convert_pdf(src)
+                ok, why = self._can_convert_pdf(src)
                 return "" if ok else why
             return ""
 
@@ -2054,6 +2319,44 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 「按钮灰着、而让人去勾的那张表根本不在眼前」。点确认 → 弹核对窗 → 勾完才真转。
             return ""
         return f"还不会转成「{target}」。"
+
+    def _can_convert_pdf(self, src: str) -> tuple[bool, str]:
+        """`exporters.can_convert_pdf` 记一次：同一份文件（路径 + 改动时间 + 大小）不再重判。
+
+        这道闸每刷新一次界面就要问一遍（点确认、换目标、转完收尾各一次），稠密图纸上一次要
+        0.25～0.3 秒，全在界面线程上（2026-10-04 F7-6 实测：DXF 挪进线程之后剩下的就是它）。
+        文件一改改动时间就变，自然重判。
+        """
+        from bll import pdfium_guard
+        from bll.dwg.pdf_classify import load_params
+
+        stamp = _file_stamp(src)
+        # 键里带上 dwg.yaml 里那几格判据（铁律 4：改完即生效）；load_params 走 bll.config 的
+        # 按改动时间缓存，几乎不花时间
+        try:
+            params = tuple(sorted(load_params().items()))
+        except Exception:      # noqa: BLE001 - 读不出判据就不记，每次照判
+            params = None
+        key = (src, stamp, params)
+        memo = getattr(self, "_pdf_ok_memo", None)
+        if stamp is not None and params is not None and memo is not None and memo[0] == key:
+            return memo[1]
+        from bll.formats.exporters import can_convert_pdf
+
+        with pdfium_guard.try_hold(pdfium_guard.GUI_TRY_S) as ok:
+            if not ok:
+                # 后台正拿着 pdfium（bll/pdfium_guard）：不判、不记；记进挪后的那一串，
+                # 那条活放手时 `_resniff_deferred` 重刷这一页（闸门跟着重算）
+                if getattr(self, "_sniff_deferred", None) is None:
+                    self._sniff_deferred = set()
+                self._sniff_deferred.add(str(src))
+                self._arm_resniff_retry()
+                return False, "后台正在处理 PDF，这一份还没判。"
+            got = can_convert_pdf(src)
+        # **只记「能转」**：转不了的里面有一时打不开（还在写、被占着）这种，记下来就一直判成转不了
+        if stamp is not None and params is not None and got[0]:
+            self._pdf_ok_memo = (key, got)
+        return got
 
     # ---- 三栏的交互：选文件 / 点确认转 / 产物清单 ----
 
@@ -2103,15 +2406,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         不走 `_sniff_of` 的那份缓存——那份缓存记的是主文件，拿它去判别的文件会把
         主文件的判档结果冲掉（下一次 `_convert_blocked` 就按错的档拦人）。
         """
-        from bll.formats.sniff import sniff
-
         try:
-            return sniff(path)
+            return self._sniff_guarded(path)
         except Exception:      # noqa: BLE001 - 判不出就只显示文件名，不该拦住这一页
             return None
 
     def _db_or_why(self):
-        """三条「连不上库照样能导」的 DXF 出口共用：返回 (conn 或 None, 连不上的原因)。"""
+        """落单据那一步（`_on_doc_planned`）用：返回 (conn 或 None, 连不上的原因)。
+        转 DXF 那几条 2026-10-04 起走 `_ExportWorker`，连库与「没登记进档案」那句话在 `_export_job` 里。"""
         from bll.store import db
 
         try:
@@ -2119,31 +2421,41 @@ class FormatActivity(PageDragFeedback, PageActivity):
         except OSError as exc:
             return None, str(exc)
 
-    @staticmethod
-    def _note_unregistered(said: str, path: str, no_db: str) -> str:
-        """导出来了但没登记进档案，要说出来——不说的话人以为它已经在这一单名下了（2026-09-15）。"""
-        if path and no_db:
-            return f"{said}　没登记进档案（打不开数据库：{no_db}）。"
-        return said
+    # ---- 转 DXF：一律在后台线程里转（2026-10-04 卡顿排查 F7-6） ----
 
-    def _export_pdf_dxf(self, mm_per_pt: float | None = None) -> None:
-        """矢量 PDF 图纸 → DXF（与另外两条 DXF 出口同口径：不抛，结果写提示条）。"""
-        from bll.formats.exporters import export_pdf_dxf
-        from bll.store import db
+    def _run_dxf(self, fn, label: str, *, need_src: bool = True, **kwargs) -> bool:
+        """起一条转 DXF 的后台活。起了（或测试里当场转完）返回 True。
 
+        **交给出口的是原件，不是转正的副本**（`_ROTATE_TARGETS` 里没有 dxf）：矢量图纸那条自己
+        按 `/Rotate` 算坐标，再给它一份转过的副本就是转两次——所以这里不走 `_run_export`
+        那一处替换。
+        """
+        if getattr(self, "_closing", False):
+            return False             # 正在退出：不再起新的后台活（stop_workers 之后）
         src = self._source_path
-        if not src:
-            return
-        conn, no_db = self._db_or_why()
-        try:
-            path, said = export_pdf_dxf(src, conn=conn, mm_per_pt=mm_per_pt)
-        finally:
-            if conn is not None:
-                conn.close()
-        self._hint.setText(self._note_unregistered(said, path, no_db))
-        self._add_product(path, "DXF（PDF 图纸）" if mm_per_pt is None else "DXF（PDF 图纸·按比例）")
+        if need_src and not src:
+            return False
+        return self._start_export(fn, src, lambda path, said, f=label: self._on_dxf_done(path, said, f),
+                                  busy_text="正在转 DXF……", dxf=True, **kwargs)
+
+    def _on_dxf_done(self, path: str, said: str, label: str) -> None:
+        """转 DXF 那几条共用的收尾：结果写提示条，产物进右栏。
+
+        出口自己按 `export` 登记过档案（`register_export`），右栏同一个码（交付阶段数的就是它）；
+        连不上库时那句「这份产物没登记进档案：…」由 `_export_job` 统一接上，只有一种说法。
+        """
+        if getattr(self, "_closing", False):
+            return                   # 正在退出：排队送到的结果不再登记产物（同 _on_export_done）
+        self._hint.setText(said)
+        self._show_handoff_note()
+        self._add_product(path, label)
         if path:
             self.notify_stage_changed()
+
+    def _export_pdf_dxf(self, mm_per_pt: float | None = None) -> None:
+        """矢量 PDF 图纸 → DXF（出口不抛，结果写提示条）。"""
+        self._run_dxf(_dxf_pdf, "DXF（PDF 图纸）" if mm_per_pt is None else "DXF（PDF 图纸·按比例）",
+                      mm_per_pt=mm_per_pt)
 
     def _export_pdf_dxf_scaled(self) -> None:
         """按图上的比例注记转。**比例先回显给人确认才用**（铁律 2）。
@@ -2151,17 +2463,78 @@ class FormatActivity(PageDragFeedback, PageActivity):
         比例错了玻璃就切错，而玻璃是定制品——这是这条链上唯一会害人的一格，
         所以它和别的转换不一样，多一道确认。图上没写、或写了两个不一样的，就不给数，
         如实说并让人走不定比例那一条（铁律 3）。
-        """
-        from bll.dwg import pdf_scale
 
+        2026-10-04（F7-6）起两步各在哪儿跑：第一下在后台线程里找比例（`_ScaleWorker`，稠密图纸
+        一秒多），找到了由界面线程把比例写上按钮；第二下**不再找一遍**，直接用第一下找到的
+        那个数——认的是「这一份文件、这个改动时间与大小」（`_pending_scale` 第 4 项），
+        文件换了或被改过就重新找、重新回显。第二下有两道闸：后台还在跑时确认键是灰的；
+        比例刚摆上按钮的那一个双击间隔里，鼠标点进来的不算（`_too_soon_after_echo`）——
+        不然一次双击的第二下会落在刚出现的比例上，确认了一个人没看见的数。
+        """
         src = self._source_path
         if not src:
             return
-        found = pdf_scale.recover_scale(src)
+        if self._export_worker is not None:
+            self._hint.setText("上一份还在转。")
+            return
+        stamp = _file_stamp(src)
+        pend = self._pending_scale
+        if pend and stamp is not None and pend[0] == src and pend[3] == stamp:
+            if self._too_soon_after_echo(pend[4]):
+                return               # 双击的第二下：比例才刚摆出来，不算确认
+            self._pending_scale = None
+            self._confirm_btn.setText("确认转换")
+            self._export_pdf_dxf(mm_per_pt=pend[1])
+            return
+        self._pending_scale = None
+        if getattr(self, "_closing", False):
+            return
+        from activity import upload_tasks
+
+        if getattr(upload_tasks, "SYNC", False):         # 测试缝：当场找完（同 _start_export）
+            self._on_scale_found(src, stamp, _find_scale(src))
+            return
+        self._hint.setText("正在找图上的比例……")
+        worker = _ScaleWorker(src, self)
+        self._export_worker = worker
+        worker.done.connect(lambda found, s=src, st=stamp: self._on_scale_found(s, st, found))
+        worker.finished.connect(self._clear_export_worker)
+        self._sync_busy()
+        worker.start()
+        self._refresh_confirm_state(self._current_target())
+
+    def _too_soon_after_echo(self, shown_at: float) -> bool:
+        """这一下是不是鼠标在比例刚摆上按钮的一个双击间隔里点进来的（`_ConfirmMouseClock` 记的时刻）。
+
+        间隔用系统的双击间隔（人在控制面板里设的那个），不另设一个数。只认鼠标：
+        代码里调 `click()`（AI 交接、用例）没有鼠标事件，不受这道闸影响。
+        """
+        t = getattr(self, "_confirm_mouse_t", None)
+        self._confirm_mouse_t = None     # 一次松手只认一次：之后代码里调的 click() 不受它影响
+        if t is None:
+            return False
+        guard = max(QApplication.doubleClickInterval(), 1) / 1000.0
+        return 0.0 <= t - shown_at < guard
+
+    def _on_scale_found(self, src: str, stamp, found) -> None:
+        """找比例那一下的结果（界面线程上）。回显只在这里写：按钮上的字与提示条上的「比例 1:5」。"""
+        import time
+
+        if getattr(self, "_closing", False):
+            return
+        if src != self._source_path:
+            return                   # 找的时候框里换了文件：这个比例不是现在这一份的，不摆
+        if found is None:
+            self._pending_scale = None
+            self._hint.setText("找图上的比例时出错了。")
+            self._confirm_btn.setText("确认转换")
+            self._show_handoff_note()
+            return
         if not found.found:
             self._hint.setText(found.say)
             self._pending_scale = None
             self._confirm_btn.setText("确认转换")
+            self._show_handoff_note()
             return
         # 两步式回显：第一次点「确认转换」只把比例摆出来，再点一次才真转。
         # （2026-09-14 定的时候入口是中间那棵树上的一项、双击它；2026-09-16 下拉简化之后
@@ -2174,15 +2547,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 于是 Win7 那一关根本验不到它——本仓所有 QMessageBox 确认框在那一关上都没真 exec 过
         # （详见 tools/win7_dialog_sweep.py 里记的覆盖缺口）。比例错了玻璃就切错，
         # 这一格恰恰最不该靠「没验过的模态」把关，所以改成不走模态的两步式。
-        pend = self._pending_scale
-        if not pend or pend[:2] != (src, found.mm_per_pt):
-            self._pending_scale = (src, found.mm_per_pt, found.note_text)
-            self._hint.setText(f"比例 {found.note_text}")
-            self._confirm_btn.setText(f"按 {found.note_text} 转换")
-            return
-        self._pending_scale = None
-        self._confirm_btn.setText("确认转换")
-        self._export_pdf_dxf(mm_per_pt=found.mm_per_pt)
+        # 记的是 (源路径, mm_per_pt, 图上原文, 文件的改动时间与大小, 摆上按钮的时刻)：
+        # 第二下按它转、不再找一遍（`_export_pdf_dxf_scaled`）
+        self._pending_scale = (src, found.mm_per_pt, found.note_text, stamp, time.monotonic())
+        self._hint.setText(f"比例 {found.note_text}")
+        self._confirm_btn.setText(f"按 {found.note_text} 转换")
+        self._show_handoff_note()      # 首页交接那一趟：「框里原先的 N 份已先拿出去」跟到这一下的结果
 
     def _drawing_sources(self) -> list[str]:
         """框里**全部**文件都是图纸时返回全部路径，否则返回空表。
@@ -2388,9 +2758,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._export_with(export_scan_pdf, "PDF")
 
     def _export_dxf(self) -> None:
-        from bll.formats.exporters import export_scan_dxf
+        """料单表 → 编号图 DXF。走后台线程（2026-10-04 F7-6，与另外几条 DXF 出口一条路）；
+        交给线程的是料单表的一份副本：转的那一会儿人还能在核对窗里改格子。"""
+        if self._table_data is None:
+            return
+        import copy
 
-        self._export_with(export_scan_dxf, "DXF（编号图）")
+        try:
+            table = copy.deepcopy(self._table_data)
+        except Exception:  # noqa: BLE001 - 复制不了就用原表（与原先在界面线程上直接用一样）
+            table = self._table_data
+        self._run_dxf(_dxf_numbering, "DXF（编号图）", need_src=False, scan_table=table)
 
     # ---- 任何文件 → 文字 / Excel（qwen 主线，bll/formats/any_export；跑在线程里） ----
 
@@ -2415,9 +2793,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _export_pdf_images(self) -> None:
         """PDF → 图片（逐页渲，不经过模型）。"""
-        from bll.formats.any_export import pdf_to_images
-
-        self._run_export(pdf_to_images, "图片（PDF 逐页）")
+        self._run_export(_images_pdf, "图片（PDF 逐页）")
 
     def _export_content(self, target: str, option: str) -> None:
         """任何文件 → xlsx / pdf / docx（qwen 主线，跑在线程里）。
@@ -2480,17 +2856,42 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 从这个漏斗走，放在这儿改一次就够，判档 / 计数那些仍然看原件（不然文件名都变了）。
         src = ([self._rotated.get(p, p) for p in src] if isinstance(src, list)
                else self._rotated.get(src, src))
+        self._start_export(fn, src, lambda path, said, f=label: self._on_export_done(path, said, f),
+                           busy_text="正在读文件内容……", **kwargs)
+
+    def _start_export(self, fn, src, on_done, *, busy_text: str, dxf: bool = False,
+                      **kwargs) -> bool:
+        """起一条 `_ExportWorker`（`_run_export` 与转 DXF 那几条共用）。起了返回 True。
+
+        `dxf=True`（2026-10-04 F7-6）：① 那几条出口停不下来，不摆「停止」（`stoppable`）；
+        ② 起了就把确认键灰掉——转着的时候再点一次只会得到「上一份还在转」，而「按图上的比例」
+        那条的第二下点是**确认比例**，不能让一次双击在比例还没摆出来时就点进去；
+        ③ 测试里（`upload_tasks.SYNC`，本仓唯一的测试缝）当场在调用线程上跑完——同一段
+        `_export_job`，结果照样交给 `on_done`。
+        """
         if self._export_worker is not None:
             self._hint.setText("上一份还在转。")
-            return
-        self._hint.setText("正在读文件内容……")
+            return False
+        if dxf:
+            from activity import upload_tasks
+
+            if getattr(upload_tasks, "SYNC", False):
+                path, said = _export_job(fn, src, kwargs, progress=None,
+                                         should_stop=lambda: False)
+                on_done(path, said)
+                return True
+        self._hint.setText(busy_text)
         self._export_worker = _ExportWorker(fn, src, self, **kwargs)
+        if dxf:
+            self._export_worker.stoppable = False
         self._sync_busy()
         self._export_worker.progress.connect(self._hint.setText)
-        self._export_worker.done.connect(
-            lambda path, said, f=label: self._on_export_done(path, said, f))
+        self._export_worker.done.connect(on_done)
         self._export_worker.finished.connect(self._clear_export_worker)
         self._export_worker.start()
+        if dxf:
+            self._refresh_confirm_state(self._current_target())
+        return True
 
     # ---------------------------------------------------- 「其他」：人自己放的那张版式
 
@@ -2635,6 +3036,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 接 finished：成功 / 失败 / 异常三条路都走到这里，圈才停得下来
         self._export_worker = None
         self._sync_busy()
+        self._resniff_deferred()   # 这条活拿着 pdfium 时落进框的 PDF，现在判（bll/pdfium_guard）
         self._sync_convert_choices()
 
     def _on_export_done(self, path: str, said: str, fmt: str) -> None:
@@ -2648,48 +3050,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._add_product(path, fmt, doc_kind=DOC_KIND)
             self.notify_stage_changed()
 
-    def _image_for_cad(self, src: str) -> tuple[str, str]:
-        """扫描件 PDF / gif / tif 先落一张 PNG（bll/formats/any_export.image_for_cad）。"""
-        from bll.formats.any_export import image_for_cad
-
-        return image_for_cad(src)
-
     def _export_underlay(self) -> None:
-        from bll.formats.exporters import export_underlay_dxf
-        from bll.store import db
-
-        src = self._source_path
-        if not src:
-            return
-        conn, no_db = self._db_or_why()
-        try:
-            img, why = self._image_for_cad(src)
-            path, said = export_underlay_dxf(img, conn=conn) if img else ("", why)
-        finally:
-            if conn is not None:
-                conn.close()
-        self._hint.setText(self._note_unregistered(said, path, no_db))
-        self._add_product(path, "DXF（描图底）")
+        """图片 / 扫描件 → 描图底 DXF。扫描件先落一张 PNG（`image_for_cad`），两步都在线程里。"""
+        self._run_dxf(_dxf_underlay, "DXF（描图底）")
 
     def _export_sketch(self) -> None:
         """手画图自动描线成 DXF 参考稿（与 _export_underlay 同口径：不抛，结果写提示条）。"""
-        from bll.formats.exporters import export_sketch_dxf
-        from bll.store import db
-
-        src = self._source_path
-        if not src:
-            return
-        conn, no_db = self._db_or_why()
-        try:
-            img, why = self._image_for_cad(src)
-            path, said = export_sketch_dxf(img, conn=conn) if img else ("", why)
-        finally:
-            if conn is not None:
-                conn.close()
-        self._hint.setText(self._note_unregistered(said, path, no_db))
-        self._add_product(path, "DXF（自动描线）")
-        if path:
-            self.notify_stage_changed()
+        self._run_dxf(_dxf_sketch, "DXF（自动描线）")
 
     # ------------------------------------------------------------ 杂项
 
@@ -2715,6 +3082,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def refresh(self) -> None:
         self._sync_context()
+        self._ensure_choices()
 
     def choose_target(self, target: str, option: str = "") -> str:
         """代人选「转成什么格式」与第二个框。成了返回空串；认不得那个目标就说为什么。

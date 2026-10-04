@@ -825,22 +825,35 @@ def pdf_to_images(src: str | Path, *, conn: sqlite3.Connection | None = None,
     stem = f"{p.stem}_{clock.stamp()}"
     made: list[str] = []
     stopped = False
+    from bll import pdfium_guard
+
     try:
-        doc = pdfium.PdfDocument(str(p))
+        # pdfium 不是线程安全的（bll/pdfium_guard）：开、每一页渲染、关各在锁里一段；
+        # 停不停、报进度、存 PNG 都在段外
+        with pdfium_guard.held():
+            doc = pdfium.PdfDocument(str(p))
         try:
-            total = len(doc)
+            with pdfium_guard.held():
+                total = len(doc)
             for i in range(total):
                 if should_stop is not None and should_stop():
                     stopped = True
                     break
                 if progress is not None:
                     progress(f"正在渲第 {i + 1} / {total} 页……")
-                img = doc[i].render(scale=max(0.5, float(dpi)) / 72.0).to_pil()
+                with pdfium_guard.held():     # 开页一段、渲染一段
+                    page = doc[i]
+                with pdfium_guard.held():
+                    try:
+                        img = pdfium_guard.render_pil(page, scale=max(0.5, float(dpi)) / 72.0)
+                    finally:
+                        page.close()
                 one = folder / (f"{stem}_第{i + 1}页.png" if total > 1 else f"{stem}.png")
                 img.save(str(one))
                 made.append(str(one))
         finally:
-            doc.close()
+            with pdfium_guard.held():
+                pdfium_guard.close_quietly(doc)
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
         import sys
 

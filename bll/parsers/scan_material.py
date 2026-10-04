@@ -1,8 +1,9 @@
 """手写/拍照料单的行级视觉识别器：图片 → ScanTable（喂给 selfcheck 自检）。
 
-定位（用户反馈第 11 条的识别一环）。与 `bll/parsers/pdf_scan.py` **并存**，
-那个文件一个字不改（CLAUDE.md 明令、护栏测试锁定）；它认合同的平铺字段，
-这里认料单的**逐行表格**——结构不同，硬塞进同一个抽取器只会两头都糊。
+定位（用户反馈第 11 条的识别一环）。原先与认合同平铺字段的 `bll/parsers/pdf_scan.py` 并存，
+那个文件 2026-10-04 已删；现在视觉识别那几道护栏就是这里、`scan_table.ScanCell`（每格置信度与
+needs_review）和 `scan_selfcheck`（算术 / 量纲 / 唯一性 / 合计对账）这三处。
+这里认料单的**逐行表格**。
 
 识别质量口径（CLAUDE.md 2026-08-27 实测结论，别放宽）：
 - qwen-vl 对扫描件 6 个字段最好只对 1 个、会编造不存在的公司名。手绘更难。
@@ -173,11 +174,14 @@ def pdf_page_count(path: str | Path) -> int:
     try:
         import pypdfium2 as pdfium
 
-        doc = pdfium.PdfDocument(str(path))
-        try:
-            return len(doc)
-        finally:
-            doc.close()
+        from bll import pdfium_guard
+
+        with pdfium_guard.held():        # 开、数、关一段（bll/pdfium_guard）
+            doc = pdfium.PdfDocument(str(path))
+            try:
+                return len(doc)
+            finally:
+                pdfium_guard.close_quietly(doc)
     except Exception:  # noqa: BLE001 - 读不出就不说页数，别编一个
         return 0
 

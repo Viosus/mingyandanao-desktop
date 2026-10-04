@@ -20,6 +20,9 @@
 合同那一格里装的是「提货方式：代办运输（{{…}}）自提（{{…}}）」，是整块合并区不是逐行的列，
 当成列喂给模型，模型就会逐行去填提货方式——那是编数。
 
+读表头的结果按「模板文件 + 改动时间 + 大小」缓存在本模块（2026-10-04，`_LAYOUT_CACHE`）：
+整理页不再在启动时把 6 份模板都打开一遍，而是第一次要摆下拉时才读；模板改了下一次自然重读。
+
 零 Qt、不联网、不落库。
 """
 
@@ -167,8 +170,37 @@ def _columns_of(ws, what: str, *, block: bool = True) -> tuple[list[str], list[s
     return cols, roles
 
 
+#: 读过的模板表头（2026-10-04 卡顿排查 F8-2）：(版式 key, 模板路径) →
+#: ((配置那一行, 模板改动时间, 模板大小), 读出来的结果)。
+#: 原先缓存挂在整理页的实例上、一次读够到退出（「换了模板重启应用即可」），而且整理页一建出来
+#: 就把 6 份模板全用 openpyxl 打开一遍——每次启动多 0.25 秒 CPU、27MB 内存、近 300 个模块，
+#: 那个下拉多半一次都不会打开。现在挪到这里、按**模板文件的改动时间与大小**认：模板改了下一次
+#: 自然重读（铁律 4「改完即生效」），AI 工具（`bll/ai/file_tools`）与整理页共用这一份。
+#: 一个键只留最新一份，不会越攒越多；工作线程与界面线程都会来读，字典单步读写在 GIL 下是安全的，
+#: 最坏是两边各读一遍同一份模板，结果一样。
+_LAYOUT_CACHE: dict = {}
+
+
+def _template_stamp(path) -> tuple | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _copy(layout: ExcelLayout) -> ExcelLayout:
+    """缓存里那一份不交出去：调用方拿到的是副本，改了也不会改到下一个人。"""
+    return ExcelLayout(key=layout.key, title=layout.title, template=layout.template,
+                       columns=list(layout.columns), roles=list(layout.roles),
+                       block=layout.block, ok=layout.ok, why=layout.why)
+
+
 def load_layout(key: str) -> ExcelLayout:
-    """按 key 取一种版式（含列名）。取不到时 `ok=False`、`why` 说人话。"""
+    """按 key 取一种版式（含列名）。取不到时 `ok=False`、`why` 说人话。
+
+    读模板表头按「模板文件 + 改动时间 + 大小」缓存（`_LAYOUT_CACHE`），模板一改下一次就重读。
+    """
     row = next((d for d in _declared() if d["key"] == key), None)
     if row is None:
         return ExcelLayout(key=key, ok=False,
@@ -182,6 +214,20 @@ def load_layout(key: str) -> ExcelLayout:
         out.why = (f"找不到版式模板「{row['template']}」——它应该在安装目录的 templates 里，"
                    f"或者放一份到数据盘的 templates 目录。这一次按「不指定」整理。")
         return out
+    stamp = _template_stamp(path)
+    slot = (row["key"], str(path))
+    want = (row["title"], row["template"], out.block, stamp)
+    hit = _LAYOUT_CACHE.get(slot)
+    if stamp is not None and hit is not None and hit[0] == want:
+        return _copy(hit[1])
+    got = _read_layout(out, row, path)
+    if stamp is not None:
+        _LAYOUT_CACHE[slot] = (want, _copy(got))
+    return got
+
+
+def _read_layout(out: ExcelLayout, row: dict, path) -> ExcelLayout:
+    """真去打开模板读表头（openpyxl）。只由 `load_layout` 在缓存没中时调。"""
     try:
         from openpyxl import load_workbook
 
@@ -205,7 +251,10 @@ def load_layout(key: str) -> ExcelLayout:
 
 
 def available() -> list[ExcelLayout]:
-    """界面上可选的全部版式（含读不出来的那些——如实摆出来并写明为什么）。"""
+    """界面上可选的全部版式（含读不出来的那些——如实摆出来并写明为什么）。
+
+    模板没改过时走 `load_layout` 的缓存：只剩读配置（`bll/config` 自己也按改动时间缓存）
+    与每份模板一次 stat，界面每刷新一次调一遍也不卡。"""
     return [load_layout(d["key"]) for d in _declared()]
 
 

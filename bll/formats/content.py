@@ -481,32 +481,43 @@ def _pdf_text_pages(p: Path, max_pages: int,
         import pypdfium2 as pdfium
     except ImportError:
         return [], 0, "这台机器缺少 pypdfium2，读不了 PDF。"
+    from bll import pdfium_guard
+
+    # pdfium 不是线程安全的（bll/pdfium_guard）：开、每一页、关各在锁里一段，页与页之间放手
+    # ——380 页的任务单整份抽要一两秒，界面线程上的判档不该跟着等完整份
+    open_exc = None
+    with pdfium_guard.held():
+        try:
+            doc = pdfium.PdfDocument(str(p))
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话（下面说）
+            doc, open_exc = None, exc
+    if doc is None:
+        print(f"[content] PDF 打不开 {p}: {open_exc!r}", file=sys.stderr, flush=True)
+        return [], 0, _pdf_open_error(open_exc)
     try:
-        doc = pdfium.PdfDocument(str(p))
-    except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-        print(f"[content] PDF 打不开 {p}: {exc!r}", file=sys.stderr, flush=True)
-        return [], 0, _pdf_open_error(exc)
-    try:
-        total = len(doc)
+        with pdfium_guard.held():
+            total = len(doc)
         out: list[tuple[int, str]] = []
         got = 0
         for i in range(min(total, max_pages)):
-            page = doc[i]
-            try:
-                tp = page.get_textpage()
+            with pdfium_guard.held():     # 一页一段
+                page = doc[i]
                 try:
-                    text = tp.get_text_range() or ""
+                    tp = page.get_textpage()
+                    try:
+                        text = tp.get_text_range() or ""
+                    finally:
+                        tp.close()
                 finally:
-                    tp.close()
-            finally:
-                page.close()
+                    page.close()
             out.append((i + 1, text))
             got += len(text)
             if max_chars and got >= max_chars:
                 break
         return out, total, ""
     finally:
-        doc.close()
+        with pdfium_guard.held():
+            pdfium_guard.close_quietly(doc)
 
 
 def _pdf_open_error(exc: Exception) -> str:
@@ -659,32 +670,54 @@ def _fill_pdf_images(p: Path, out: Content, cfg: dict, page_nos: list[int],
     pdf_cfg = cfg.get("pdf") or {}
     dpi = float(pdf_cfg.get("render_dpi", 200))
     max_px = int(pdf_cfg.get("max_render_pixels", 40_000_000))
-    try:
-        doc = pdfium.PdfDocument(str(p))
-    except Exception:  # noqa: BLE001 - 上面抽文字层时已经说过原因
+    from bll import pdfium_guard
+
+    # 每一页渲染各是锁里的一段（bll/pdfium_guard）；PNG 编码在段外做
+    with pdfium_guard.held():
+        try:
+            doc = pdfium.PdfDocument(str(p))
+        except Exception:  # noqa: BLE001 - 上面抽文字层时已经说过原因
+            doc = None
+    if doc is None:
         return
     try:
         for no in page_nos[:max_pages]:
-            page = doc[no - 1]
-            try:
-                data = _render_one(page, dpi, max_px)
-            finally:
-                page.close()
+            with pdfium_guard.held():     # 开页一段（稠密的页解析内容流就要零点一秒）
+                page = doc[no - 1]
+            with pdfium_guard.held():     # 渲染一段
+                try:
+                    image = _render_page(page, dpi, max_px)
+                finally:
+                    page.close()
+            data = _png_of(image)
             if data:
                 out.images.append(data)
     finally:
-        doc.close()
+        with pdfium_guard.held():
+            pdfium_guard.close_quietly(doc)
 
 
-def _render_one(page, dpi: float, max_px: int) -> bytes:
-    """渲一页成 PNG。页框特别大时自动降倍数，别渲出一张谁也打不开的巨图。"""
+def _render_page(page, dpi: float, max_px: int):
+    """渲一页成 PIL 图（**在 `pdfium_guard.held()` 里调**）。页框特别大时自动降倍数，
+    别渲出一张谁也打不开的巨图。渲不出返回异常对象（日志在段外由 `_png_of` 写）。"""
+    from bll import pdfium_guard
+
     scale = dpi / 72.0
     width, height = page.get_size()
     px = (width * scale) * (height * scale)
     if max_px and px > max_px:
         scale *= (max_px / px) ** 0.5
     try:
-        image = page.render(scale=scale).to_pil()
+        return pdfium_guard.render_pil(page, scale=scale)
+    except Exception as exc:  # noqa: BLE001 - 细节进日志（段外）
+        return exc
+
+
+def _png_of(image) -> bytes:
+    """`_render_page` 的结果 → PNG 字节（不碰 pdfium，锁外做）。渲不出 / 编不出返回空字节。"""
+    try:
+        if isinstance(image, Exception):
+            raise image
         buf = io.BytesIO()
         image.convert("RGB").save(buf, format="PNG")
         return buf.getvalue()
@@ -811,23 +844,37 @@ def first_page_png(path: str | Path) -> tuple[bytes, str]:
         import pypdfium2 as pdfium
     except ImportError:
         return b"", "这台机器缺少 pypdfium2，读不了 PDF。"
-    try:
-        doc = pdfium.PdfDocument(str(p))
-    except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-        print(f"[content] PDF 打不开 {p}: {exc!r}", file=sys.stderr, flush=True)
-        return b"", _pdf_open_error(exc)
-    try:
-        if not len(doc):
-            return b"", "这份 PDF 没有页面。"
-        pdf_cfg = _cfg().get("pdf") or {}
-        page = doc[0]
+    from bll import pdfium_guard
+
+    pdf_cfg = _cfg().get("pdf") or {}
+    # 开文档、开第 1 页、渲染、关各是锁里的一段（bll/pdfium_guard）：稠密图纸上开页与渲染
+    # 各要零点一到零点二秒，并成一段界面线程就得多等一倍；PNG 编码在段外做
+    open_exc = image = page = None
+    empty = False
+    with pdfium_guard.held():
         try:
-            data = _render_one(page, float(pdf_cfg.get("render_dpi", 200)),
-                               int(pdf_cfg.get("max_render_pixels", 40_000_000)))
-        finally:
-            page.close()
+            doc = pdfium.PdfDocument(str(p))
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话（下面说）
+            doc, open_exc = None, exc
+    if doc is None:
+        print(f"[content] PDF 打不开 {p}: {open_exc!r}", file=sys.stderr, flush=True)
+        return b"", _pdf_open_error(open_exc)
+    try:
+        with pdfium_guard.held():
+            if not len(doc):
+                empty = True
+            else:
+                page = doc[0]
+        if page is not None:
+            with pdfium_guard.held():
+                image = _render_page(page, float(pdf_cfg.get("render_dpi", 200)),
+                                     int(pdf_cfg.get("max_render_pixels", 40_000_000)))
     finally:
-        doc.close()
+        with pdfium_guard.held():
+            pdfium_guard.close_quietly(page, doc)
+    if empty:
+        return b"", "这份 PDF 没有页面。"
+    data = _png_of(image)
     if not data:
         return b"", "这份 PDF 的第一页渲染不出来。"
     return data, ""

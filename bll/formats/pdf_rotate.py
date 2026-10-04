@@ -61,17 +61,17 @@ def page_count(path: str | Path) -> int:
         import pypdfium2 as pdfium
     except ImportError:
         return 0
-    try:
-        doc = pdfium.PdfDocument(str(path))
-    except Exception:      # noqa: BLE001
-        return 0
-    try:
-        return len(doc)
-    finally:
+    from bll import pdfium_guard
+
+    with pdfium_guard.held():        # 开、数、关一段（bll/pdfium_guard）
         try:
-            doc.close()
-        except Exception:  # noqa: BLE001
-            pass
+            doc = pdfium.PdfDocument(str(path))
+        except Exception:      # noqa: BLE001
+            return 0
+        try:
+            return len(doc)
+        finally:
+            pdfium_guard.close_quietly(doc)
 
 
 def current_rotation(path: str | Path, page_no: int = 1) -> int:
@@ -84,25 +84,25 @@ def current_rotation(path: str | Path, page_no: int = 1) -> int:
         import pypdfium2 as pdfium
     except ImportError:
         return 0
-    try:
-        doc = pdfium.PdfDocument(str(path))
-    except Exception:      # noqa: BLE001
-        return 0
-    try:
-        if not len(doc):
+    from bll import pdfium_guard
+
+    with pdfium_guard.held():        # 开、读、关一段（bll/pdfium_guard）
+        try:
+            doc = pdfium.PdfDocument(str(path))
+        except Exception:      # noqa: BLE001
             return 0
-        page = doc[max(0, min(int(page_no) - 1, len(doc) - 1))]
         try:
-            return _norm(int(page.get_rotation()))
+            if not len(doc):
+                return 0
+            page = doc[max(0, min(int(page_no) - 1, len(doc) - 1))]
+            try:
+                return _norm(int(page.get_rotation()))
+            finally:
+                page.close()
+        except Exception:      # noqa: BLE001
+            return 0
         finally:
-            page.close()
-    except Exception:      # noqa: BLE001
-        return 0
-    finally:
-        try:
-            doc.close()
-        except Exception:  # noqa: BLE001
-            pass
+            pdfium_guard.close_quietly(doc)
 
 
 def preview_png(path: str | Path, *, page_no: int = 1, turn: int = 0,
@@ -116,27 +116,39 @@ def preview_png(path: str | Path, *, page_no: int = 1, turn: int = 0,
         import pypdfium2 as pdfium
     except ImportError:
         return b"", "这台机器缺少 pypdfium2，看不了 PDF 预览。"
-    try:
-        doc = pdfium.PdfDocument(str(path))
-    except Exception as exc:      # noqa: BLE001 - 细节进日志，界面给人话
-        print(f"[pdf_rotate] 打不开 {path}: {exc!r}", file=sys.stderr, flush=True)
+    from bll import pdfium_guard
+
+    # 开、渲这一页、关是锁里的一段（bll/pdfium_guard；这扇窗在界面线程上，段要短）；
+    # PNG 编码在段外做
+    open_exc = None
+    with pdfium_guard.held():
+        try:
+            doc = pdfium.PdfDocument(str(path))
+        except Exception as exc:      # noqa: BLE001 - 细节进日志，界面给人话（下面说）
+            doc, open_exc = None, exc
+    if doc is None:
+        print(f"[pdf_rotate] 打不开 {path}: {open_exc!r}", file=sys.stderr, flush=True)
         return b"", "这份 PDF 打不开——可能没传完、已损坏，或者加了打开口令。"
     try:
-        total = len(doc)
+        with pdfium_guard.held():     # 开页一段（稠密图纸解析内容流零点一秒上下）
+            total = len(doc)
+            if total:
+                idx = max(0, min(int(page_no) - 1, total - 1))
+                page = doc[idx]
+        if total:
+            with pdfium_guard.held():     # 渲染一段
+                try:
+                    base = _norm(int(page.get_rotation()))
+                    w, h = float(page.get_width()), float(page.get_height())
+                    long_pt = max(w, h) or 1.0
+                    scale = max(0.2, min(4.0, float(max_px) / long_pt))
+                    # **渲染要把本来的 /Rotate 一起传**：pdfium 渲染不会自己应用它
+                    img = pdfium_guard.render_pil(page, scale=scale,
+                                                  rotation=_norm(base + _norm(turn)))
+                finally:
+                    page.close()
         if not total:
             return b"", "这份 PDF 一页都没有。"
-        idx = max(0, min(int(page_no) - 1, total - 1))
-        page = doc[idx]
-        try:
-            base = _norm(int(page.get_rotation()))
-            w, h = float(page.get_width()), float(page.get_height())
-            long_pt = max(w, h) or 1.0
-            scale = max(0.2, min(4.0, float(max_px) / long_pt))
-            # **渲染要把本来的 /Rotate 一起传**：pdfium 渲染不会自己应用它
-            bitmap = page.render(scale=scale, rotation=_norm(base + _norm(turn)))
-            img = bitmap.to_pil()
-        finally:
-            page.close()
         import io
 
         buf = io.BytesIO()
@@ -149,10 +161,8 @@ def preview_png(path: str | Path, *, page_no: int = 1, turn: int = 0,
         print(f"[pdf_rotate] 渲不出 {path} 第 {page_no} 页: {exc!r}", file=sys.stderr, flush=True)
         return b"", "这一页渲染不出来（文件可能损坏）。"
     finally:
-        try:
-            doc.close()
-        except Exception:  # noqa: BLE001
-            pass
+        with pdfium_guard.held():
+            pdfium_guard.close_quietly(doc)
 
 
 def _cache_dir() -> Path:
@@ -197,20 +207,22 @@ def rotated_copy(path: str | Path, turn: int, *, out_dir: Path | None = None) ->
         out = folder / _cache_name(p, turn)
         if out.is_file() and out.stat().st_size > 0:
             return out, f"已按你选的方向（顺时针 {turn} 度）转正。"
-        doc = pdfium.PdfDocument(str(p))
-        try:
-            for i in range(len(doc)):
-                page = doc[i]
-                try:
-                    page.set_rotation(_norm(int(page.get_rotation()) + turn))
-                finally:
-                    page.close()
-            doc.save(str(out))
-        finally:
+        from bll import pdfium_guard
+
+        # 开、逐页改角度、存、关都在锁里（bll/pdfium_guard）；页数多的逐页放一下
+        with pdfium_guard.held():
+            doc = pdfium.PdfDocument(str(p))
             try:
-                doc.close()
-            except Exception:      # noqa: BLE001
-                pass
+                for i in range(len(doc)):
+                    page = doc[i]
+                    try:
+                        page.set_rotation(_norm(int(page.get_rotation()) + turn))
+                    finally:
+                        page.close()
+                    pdfium_guard.breathe()
+                doc.save(str(out))
+            finally:
+                pdfium_guard.close_quietly(doc)
         if not out.is_file() or not out.stat().st_size:
             return p, "没能把这份 PDF 转正（写副本失败），按原方向转的。"
         return out, f"已按你选的方向（顺时针 {turn} 度）转正。"

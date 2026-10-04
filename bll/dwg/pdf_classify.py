@@ -125,68 +125,80 @@ def classify_pdf(pdf_path: str | Path, *, page_no: int = 1,
         return PdfKind(error="这台机器缺少 pypdfium2，判不出这份 PDF 是不是图纸。")
 
     cfg = load_params(params)
-    try:
-        doc = pdfium.PdfDocument(str(p))
-    except Exception as exc:                # noqa: BLE001 - 坏 PDF 说人话，不抛
+    from bll import pdfium_guard
+
+    counts = {"text": 0, "path": 0, "image": 0, "form": 0, "other": 0, "segments": 0}
+    cover = 0.0
+    n_pages, pw, ph, rotation = 0, 0.0, 0.0, 0
+    left, bottom = ctypes.c_float(), ctypes.c_float()
+    right, top = ctypes.c_float(), ctypes.c_float()
+
+    def walk(obj) -> None:
+        nonlocal cover
+        kind = raw.FPDFPageObj_GetType(obj)
+        if kind == raw.FPDF_PAGEOBJ_PATH:
+            counts["path"] += 1
+            counts["segments"] += raw.FPDFPath_CountSegments(obj)
+        elif kind == raw.FPDF_PAGEOBJ_TEXT:
+            counts["text"] += 1
+        elif kind == raw.FPDF_PAGEOBJ_IMAGE:
+            counts["image"] += 1
+            if raw.FPDFPageObj_GetBounds(obj, ctypes.byref(left), ctypes.byref(bottom),
+                                         ctypes.byref(right), ctypes.byref(top)):
+                w = abs(right.value - left.value)
+                h = abs(top.value - bottom.value)
+                cover = max(cover, (w * h) / area)
+        elif kind == raw.FPDF_PAGEOBJ_FORM:
+            counts["form"] += 1
+            for i in range(raw.FPDFFormObj_CountObjects(obj)):
+                walk(raw.FPDFFormObj_GetObject(obj, i))
+        else:
+            counts["other"] += 1
+
+    open_exc = fail = None
+    area = 1.0
+    # pdfium 不是线程安全的：开、数、关都在锁里（bll/pdfium_guard）；对象多的页数到一半放一下
+    with pdfium_guard.held():
+        try:
+            doc = pdfium.PdfDocument(str(p))
+        except Exception as exc:            # noqa: BLE001 - 坏 PDF 说人话，不抛（下面说）
+            doc, open_exc = None, exc
+        if doc is not None:
+            try:
+                n_pages = len(doc)
+                if n_pages:
+                    idx = max(0, min(int(page_no) - 1, n_pages - 1))
+                    page = doc[idx]
+                    pw, ph = float(page.get_width()), float(page.get_height())
+                    rotation = int(raw.FPDFPage_GetRotation(page.raw))
+                    area = pw * ph or 1.0
+                    for i in range(raw.FPDFPage_CountObjects(page.raw)):
+                        walk(raw.FPDFPage_GetObject(page.raw, i))
+                        if not i & 0x3FF:
+                            pdfium_guard.breathe()
+            except Exception as exc:        # noqa: BLE001 - 细节进日志，界面给人话（下面说）
+                fail = exc
+            finally:
+                pdfium_guard.close_quietly(doc)
+    if open_exc is not None:
         # 异常类名只进日志（铁律 6）。原先这句把 `PdfiumError` 直接印给用户看，
         # 而且不管什么原因都说「可能已损坏」——有打开口令的 PDF 最常见，说损坏会让人
         # 去修一份根本没坏的文件（2026-09-16 审出来的）。
         import sys as _sys
 
-        print(f"[pdf_classify] 打不开 {p}: {exc!r}", file=_sys.stderr, flush=True)
-        text = str(exc).lower()
+        print(f"[pdf_classify] 打不开 {p}: {open_exc!r}", file=_sys.stderr, flush=True)
+        text = str(open_exc).lower()
         if "password" in text or "encrypt" in text:
             # 2026-09-28 铁律 12：只说原因，「先用 Acrobat / WPS 去掉口令再放进来」那半句删了
             return PdfKind(error="这份 PDF 有打开口令，读不了。")
         return PdfKind(error="这份 PDF 打不开——可能没传完、已损坏，或者加了打开口令。")
-    try:
-        n_pages = len(doc)
-        if n_pages == 0:
-            return PdfKind(error="这份 PDF 一页都没有。")
-        idx = max(0, min(int(page_no) - 1, n_pages - 1))
-        page = doc[idx]
-        pw, ph = float(page.get_width()), float(page.get_height())
-        rotation = int(raw.FPDFPage_GetRotation(page.raw))
-        counts = {"text": 0, "path": 0, "image": 0, "form": 0, "other": 0, "segments": 0}
-        cover = 0.0
-        area = pw * ph or 1.0
-        left, bottom = ctypes.c_float(), ctypes.c_float()
-        right, top = ctypes.c_float(), ctypes.c_float()
-
-        def walk(obj) -> None:
-            nonlocal cover
-            kind = raw.FPDFPageObj_GetType(obj)
-            if kind == raw.FPDF_PAGEOBJ_PATH:
-                counts["path"] += 1
-                counts["segments"] += raw.FPDFPath_CountSegments(obj)
-            elif kind == raw.FPDF_PAGEOBJ_TEXT:
-                counts["text"] += 1
-            elif kind == raw.FPDF_PAGEOBJ_IMAGE:
-                counts["image"] += 1
-                if raw.FPDFPageObj_GetBounds(obj, ctypes.byref(left), ctypes.byref(bottom),
-                                             ctypes.byref(right), ctypes.byref(top)):
-                    w = abs(right.value - left.value)
-                    h = abs(top.value - bottom.value)
-                    cover = max(cover, (w * h) / area)
-            elif kind == raw.FPDF_PAGEOBJ_FORM:
-                counts["form"] += 1
-                for i in range(raw.FPDFFormObj_CountObjects(obj)):
-                    walk(raw.FPDFFormObj_GetObject(obj, i))
-            else:
-                counts["other"] += 1
-
-        for i in range(raw.FPDFPage_CountObjects(page.raw)):
-            walk(raw.FPDFPage_GetObject(page.raw, i))
-    except Exception as exc:                # noqa: BLE001 - 细节进日志，界面给人话
+    if fail is not None:
         import sys
 
-        print(f"[pdf_classify] {p.name} 判定异常: {exc!r}", file=sys.stderr, flush=True)
+        print(f"[pdf_classify] {p.name} 判定异常: {fail!r}", file=sys.stderr, flush=True)
         return PdfKind(error="读这份 PDF 的时候出错了，先按文字版处理。")
-    finally:
-        try:
-            doc.close()
-        except Exception:                   # noqa: BLE001
-            pass
+    if n_pages == 0:
+        return PdfKind(error="这份 PDF 一页都没有。")
 
     vectors = counts["path"] + counts["form"]
     kind = _decide(counts, vectors, cover, cfg)
@@ -218,53 +230,65 @@ def image_cover_of_pages(pdf_path: str | Path, pages) -> dict[int, float]:
         import pypdfium2.raw as raw
     except ImportError:
         return {}
-    try:
-        doc = pdfium.PdfDocument(str(p))
-    except Exception as exc:                # noqa: BLE001 - 细节进日志，判不出就算了
+    from bll import pdfium_guard
+
+    # pdfium 不是线程安全的：开、每一页、关各在锁里一段（bll/pdfium_guard），段与段之间放手
+    open_exc = None
+    with pdfium_guard.held():
+        try:
+            doc = pdfium.PdfDocument(str(p))
+        except Exception as exc:            # noqa: BLE001 - 细节进日志，判不出就算了（下面说）
+            doc, open_exc = None, exc
+    if doc is None:
         import sys as _sys
 
-        print(f"[pdf_classify] 打不开 {p}: {exc!r}", file=_sys.stderr, flush=True)
+        print(f"[pdf_classify] 打不开 {p}: {open_exc!r}", file=_sys.stderr, flush=True)
         return {}
     out: dict[int, float] = {}
     left, bottom = ctypes.c_float(), ctypes.c_float()
     right, top = ctypes.c_float(), ctypes.c_float()
+    fail = None
     try:
-        total = len(doc)
+        with pdfium_guard.held():
+            total = len(doc)
         for no in want:
             if not 1 <= no <= total:
                 continue
-            page = doc[no - 1]
-            try:
-                area = (float(page.get_width()) * float(page.get_height())) or 1.0
-                cover = 0.0
+            with pdfium_guard.held():       # 一页一段
+                page = doc[no - 1]
+                try:
+                    area = (float(page.get_width()) * float(page.get_height())) or 1.0
+                    cover = 0.0
 
-                def walk(obj) -> None:
-                    nonlocal cover
-                    kind = raw.FPDFPageObj_GetType(obj)
-                    if kind == raw.FPDF_PAGEOBJ_IMAGE:
-                        if raw.FPDFPageObj_GetBounds(obj, ctypes.byref(left), ctypes.byref(bottom),
-                                                     ctypes.byref(right), ctypes.byref(top)):
-                            w = abs(right.value - left.value)
-                            h = abs(top.value - bottom.value)
-                            cover = max(cover, (w * h) / area)
-                    elif kind == raw.FPDF_PAGEOBJ_FORM:
-                        for k in range(raw.FPDFFormObj_CountObjects(obj)):
-                            walk(raw.FPDFFormObj_GetObject(obj, k))
+                    def walk(obj) -> None:
+                        nonlocal cover
+                        kind = raw.FPDFPageObj_GetType(obj)
+                        if kind == raw.FPDF_PAGEOBJ_IMAGE:
+                            if raw.FPDFPageObj_GetBounds(obj, ctypes.byref(left), ctypes.byref(bottom),
+                                                         ctypes.byref(right), ctypes.byref(top)):
+                                w = abs(right.value - left.value)
+                                h = abs(top.value - bottom.value)
+                                cover = max(cover, (w * h) / area)
+                        elif kind == raw.FPDF_PAGEOBJ_FORM:
+                            for k in range(raw.FPDFFormObj_CountObjects(obj)):
+                                walk(raw.FPDFFormObj_GetObject(obj, k))
 
-                for i in range(raw.FPDFPage_CountObjects(page.raw)):
-                    walk(raw.FPDFPage_GetObject(page.raw, i))
-                out[no] = round(cover, 4)
-            finally:
-                page.close()
+                    for i in range(raw.FPDFPage_CountObjects(page.raw)):
+                        walk(raw.FPDFPage_GetObject(page.raw, i))
+                        if not i & 0x3FF:
+                            pdfium_guard.breathe()
+                    out[no] = round(cover, 4)
+                finally:
+                    page.close()
     except Exception as exc:                # noqa: BLE001 - 同上，判不出不抛
+        fail = exc
+    finally:
+        with pdfium_guard.held():
+            pdfium_guard.close_quietly(doc)
+    if fail is not None:
         import sys as _sys
 
-        print(f"[pdf_classify] {p.name} 逐页算图片覆盖出错: {exc!r}", file=_sys.stderr, flush=True)
-    finally:
-        try:
-            doc.close()
-        except Exception:                   # noqa: BLE001
-            pass
+        print(f"[pdf_classify] {p.name} 逐页算图片覆盖出错: {fail!r}", file=_sys.stderr, flush=True)
     return out
 
 
