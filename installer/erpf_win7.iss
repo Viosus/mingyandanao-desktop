@@ -270,6 +270,90 @@ Type: files; Name: "{autodesktop}\明之言ERPF系统.lnk"
 
 
 
+; ── 安装包瘦身（2026-10-04）：新包里不再带的文件，覆盖安装时先删掉 ─────────────
+
+; 覆盖安装只会新增 / 覆盖，不会删掉旧版装过、新版不再带的文件；不删的话这些旧文件一直躺在
+
+; _internal 里（老机器白占几十 MB，而且排掉的 Python 模块还可能被从磁盘上捡起来用）。
+
+; **只点名删，绝不整个删 {app}\_internal**：那下面的 config\*.yaml 是现场生成的真配置（带 key）。
+
+; 每一条对应 spec 里一条排除 / 过滤，改 spec 时两边一起改（tests/test_packaging.py 盯着）。
+
+Type: files; Name: "{app}\_internal\cv2\opencv_videoio_ffmpeg*.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\opengl32sw.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\d3dcompiler_47.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\libEGL.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\libGLESv2.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\Qt5VirtualKeyboard.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\Qt5Quick.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\Qt5QmlModels.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\Qt5Pdf.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\Qt5WebSockets.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\Qt5DBus.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\Qt5Svg.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\QtNetwork.pyd"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide2\translations"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide2\plugins\platforminputcontexts"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide2\plugins\platformthemes"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide2\plugins\bearer"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide2\plugins\generic"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide2\plugins\iconengines"
+
+Type: files; Name: "{app}\_internal\PySide2\plugins\imageformats\qpdf.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\plugins\imageformats\qsvg.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\plugins\imageformats\qicns.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\plugins\imageformats\qtga.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\plugins\imageformats\qwbmp.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\plugins\platforms\qwebgl.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\plugins\platforms\qdirect2d.dll"
+
+Type: files; Name: "{app}\_internal\PySide2\plugins\platforms\qminimal.dll"
+
+Type: files; Name: "{app}\_internal\libssl-3-x64.dll"
+
+Type: files; Name: "{app}\_internal\libcrypto-3-x64.dll"
+
+Type: files; Name: "{app}\_internal\PIL\_avif*.pyd"
+
+Type: files; Name: "{app}\_internal\PIL\_imagingtk*.pyd"
+
+Type: files; Name: "{app}\_internal\lxml\objectify*.pyd"
+
+Type: filesandordirs; Name: "{app}\_internal\lxml\html"
+
+Type: filesandordirs; Name: "{app}\_internal\lxml\isoschematron"
+
+Type: filesandordirs; Name: "{app}\_internal\setuptools"
+
+Type: filesandordirs; Name: "{app}\_internal\setuptools-*.dist-info"
+
+
+
 [Icons]
 
 Name: "{group}\{#AppDisplayName}"; Filename: "{app}\{#AppExe}"

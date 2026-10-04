@@ -1,7 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Win7 版打包配置（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）。
+r"""Win7 版打包配置（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）。
 
-与 ERPF.spec 的差别只有三处，别的一律照抄——两个版本出的是**同一份源码**：
+与 ERPF.spec 的差别只有三处（外加 2026-10-04 瘦身那段的 Qt5 / Python 3.8 清单），
+别的一律照抄——两个版本出的是**同一份源码**：
 1. `pathex` 加上 `packaging/win7`，让 `import PySide6` 落到那个转发给 PySide2 的垫片上
    （为什么用垫片而不分叉代码库，见 packaging/win7/PySide6/__init__.py 的文件头）；
 2. 收集 PySide2 而不是 PySide6；
@@ -22,6 +23,7 @@ pathlib 解析中文路径也会抛 WinError 123。Qt6 没这个毛病，所以 
 # 在运行时求值并抛 TypeError（2026-09-09 首次构建就撞上）。
 from __future__ import annotations
 
+import fnmatch as _fnmatch
 import json as _json
 import re as _re
 import subprocess as _subprocess
@@ -73,6 +75,30 @@ _build_info.write_text(_json.dumps({
     "clean": _clean,
 }, ensure_ascii=False, indent=2), encoding="utf-8")
 
+# ---------------------------------------------------------------- 安装包瘦身（2026-10-04）
+# 与 ERPF.spec 同一套做法与理由（那边逐条写着）；这里只写 Win7 / PySide2 / Qt5 不一样的地方。
+# **这一半没在 Win7 上打过包、没跑过三关**：每一条都是对着 0.12.0 的 dist/ERPF-win7 清单与 PE 导入表
+# 静态推的，下次跑 tools/build_win7.ps1 时，构建会按下面的断言当场报出哪条对不上。
+# **别排 html、lxml、lxml.etree，也别排 cffi**（cffi / _cffi_backend 要原样留在 Win7 包里；
+# 只排它那个编译扩展才用的 distutils 垫片）。
+_EXCLUDES = [
+    "tkinter",
+    "setuptools", "_distutils_hack", "pkg_resources", "distutils", "tomli",
+    "pydantic.mypy", "pydantic.v1.mypy",
+    # Win7 这边 setuptools 是从这里进来的：cffi 编译扩展才用的 distutils 垫片，运行时从不 import；
+    # 它带进 setuptools 56 + pkg_resources 和**两个**每次启动都跑的运行时 hook（合计约 0.13 秒）
+    "cffi._shimmed_dist_utils",
+    "httpx._main", "pygments",
+    "_pytest", "pytest", "pluggy", "iniconfig",
+    # Qt 网络的 Python 绑定（QtNetwork.pyd）：PySide2/__init__ 只在 PySide2\openssl 目录存在时才试着
+    # import 它（try 包着），包里没有那个目录。**Qt5Network.dll 留着**：pyside2.abi3.dll → Qt5Qml.dll
+    # → Qt5Network.dll 是链接期依赖（下面有断言）
+    "PySide2.QtNetwork",
+    # Pillow 10.4 没有 AVIF，排了也无妨；Tk 桥用不上
+    "PIL._avif", "PIL._imagingtk", "PIL.ImageTk",
+    "lxml.objectify", "lxml.html", "lxml.isoschematron",
+]
+
 a = Analysis(
     ["main.py"],
     # 让 `import PySide6` 落到转发给 PySide2 的垫片上
@@ -94,12 +120,14 @@ a = Analysis(
     hiddenimports=["pymysql", "pymysql.cursors", "pymysql.constants.CLIENT",
                    # 垫片是 `from PySide2.X import *`，PyInstaller 的静态分析看不透 *，
                    # 显式点名这三个模块（源码真正用到的只有它们）
-                   "PySide2.QtCore", "PySide2.QtGui", "PySide2.QtWidgets"],
+                   "PySide2.QtCore", "PySide2.QtGui", "PySide2.QtWidgets",
+                   # 按字符串挑的文书渲染器，理由见 ERPF.spec 同一处（2026-10-04 F1-5）
+                   "bll.exports_contract_xls", "bll.exports_order_xls", "bll.exports_statement_xls"],
     # 空 hook 盖掉内置的 PySide6 hook，否则 PyInstaller 会以为要收两套 Qt 而中止
     hookspath=[str(_ROOT / "packaging" / "win7" / "hooks")],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter"],
+    excludes=_EXCLUDES,
     noarchive=False,
 )
 # __pycache__ 一律不进包（2026-09-09 审出来的）：`datas` 里 ui/styles 与 ui/assets 是
@@ -116,6 +144,119 @@ a.datas = [_d for _d in a.datas if "__pycache__" not in str(_d[0]).replace("\\",
 _before = len(a.scripts)
 a.scripts = [_s for _s in a.scripts if "pyi_rth_pyside6" not in str(_s[0]).lower()]
 print(f"[ERPF_win7.spec] 摘掉 PySide6 运行时 hook：{_before} -> {len(a.scripts)} 个启动脚本")
+
+# ---- 瘦身第二层：按包内路径删（2026-10-04，未在 Win7 上验证，见上面 _EXCLUDES 那段） ----
+# 每组：(说明, 是否必须删到, [模式…])，口径同 ERPF.spec。
+_SLIM_BINARIES = [
+    ("OpenCV 视频插件", True, ["cv2/opencv_videoio_ffmpeg*.dll"]),
+    # GL / ANGLE 整套：qwindows 只在有人建 OpenGL 上下文时才动态加载它们，应用从不建
+    ("OpenGL / ANGLE", True, ["pyside2/opengl32sw.dll", "pyside2/d3dcompiler_47.dll",
+                              "pyside2/libegl.dll", "pyside2/libglesv2.dll"]),
+    # 虚拟键盘 → Quick 这一串。**Qt5Qml.dll 不在里面**：pyside2.abi3.dll 链接它
+    ("虚拟键盘与 Quick", True, ["pyside2/plugins/platforminputcontexts/*", "pyside2/qt5virtualkeyboard.dll",
+                              "pyside2/qt5quick.dll", "pyside2/qt5qmlmodels.dll"]),
+    # Qt5Pdf 只被「把 PDF 当图片读」的插件引用；垫片故意不提供 QtPdf，Win7 版的 PDF 预览走降级那条路
+    ("Qt5Pdf", True, ["pyside2/qt5pdf.dll", "pyside2/plugins/imageformats/qpdf.dll"]),
+    # 浏览器里远程显示的平台插件与它的 WebSockets
+    ("WebGL 平台插件", True, ["pyside2/plugins/platforms/qwebgl.dll", "pyside2/qt5websockets.dll"]),
+    # Linux 桌面门户主题与它的 DBus
+    ("DBus 与门户主题", True, ["pyside2/qt5dbus.dll", "pyside2/plugins/platformthemes/*"]),
+    ("SVG", True, ["pyside2/qt5svg.dll", "pyside2/plugins/iconengines/*",
+                   "pyside2/plugins/imageformats/qsvg.dll"]),
+    ("用不上的图片格式插件", True, ["pyside2/plugins/imageformats/qicns.dll",
+                               "pyside2/plugins/imageformats/qtga.dll",
+                               "pyside2/plugins/imageformats/qwbmp.dll"]),
+    ("备用平台插件", True, ["pyside2/plugins/platforms/qdirect2d.dll", "pyside2/plugins/platforms/qminimal.dll"]),
+    ("TUIO 触摸插件", True, ["pyside2/plugins/generic/*"]),
+    # 样式插件 qwindowsvistastyle **留着**：Win10 那边删了（加载了就被 Fusion 换掉），
+    # 这边要等在 Win7 上看过一眼界面再说
+    # 以下「本来可能就没有」：
+    # bearer 是 QtNetwork 的插件，绑定排除后正常不会再被收进来
+    ("QtNetwork 的 bearer 插件", False, ["pyside2/plugins/bearer/*"]),
+    # Python 3.8 自己的 OpenSSL 叫 libssl-1_1 / libcrypto-1_1，不受影响
+    ("PATH 上捡来的 Git OpenSSL", False, ["libssl-3-x64.dll", "libcrypto-3-x64.dll"]),
+    # **UCRT 转发库（api-ms-win-*、ucrtbase）这边一个都不删**：没装 KB2999226 的 Win7 靠它们
+]
+_SLIM_DATAS = [
+    ("Qt 翻译", True, ["pyside2/translations/*"]),
+]
+_MUST_KEEP = [
+    "pyside2/qt5qml.dll", "pyside2/qt5network.dll",   # pyside2.abi3 → Qt5Qml → Qt5Network
+    "pyside2/plugins/platforms/qwindows.dll", "pyside2/plugins/platforms/qoffscreen.dll",
+    "pyside2/plugins/imageformats/qjpeg.dll", "pyside2/plugins/imageformats/qgif.dll",
+    "pyside2/plugins/imageformats/qico.dll", "pyside2/plugins/imageformats/qwebp.dll",
+    "pyside2/plugins/imageformats/qtiff.dll",
+    "pyside2/plugins/styles/qwindowsvistastyle.dll",
+    "cv2/cv2.pyd",
+    "libssl-1_1.dll", "libcrypto-1_1.dll",
+]
+# UCRT 单独一张：python38.dll / Qt5Core / pyside2.abi3 导入的 api-ms-win-crt-* 转发库加 ucrtbase。
+# 没装 KB2999226 的 Win7 缺了它们就起不来。它们不在 Python 3.8 安装目录里，是 PyInstaller
+# 从 PATH 上捡的（Windows Kits\10\Redist\ucrt 或 Windows Performance Toolkit）——缺了多半是
+# 打包那个 shell 的 PATH 不对，不是瘦身删多了，所以报错另说一句（2026-10-04 复核）。
+_MUST_KEEP_UCRT = [
+    "ucrtbase.dll",
+    "api-ms-win-crt-conio-l1-1-0.dll", "api-ms-win-crt-convert-l1-1-0.dll",
+    "api-ms-win-crt-environment-l1-1-0.dll", "api-ms-win-crt-filesystem-l1-1-0.dll",
+    "api-ms-win-crt-heap-l1-1-0.dll", "api-ms-win-crt-locale-l1-1-0.dll",
+    "api-ms-win-crt-math-l1-1-0.dll", "api-ms-win-crt-process-l1-1-0.dll",
+    "api-ms-win-crt-runtime-l1-1-0.dll", "api-ms-win-crt-stdio-l1-1-0.dll",
+    "api-ms-win-crt-string-l1-1-0.dll", "api-ms-win-crt-time-l1-1-0.dll",
+    "api-ms-win-crt-utility-l1-1-0.dll",
+]
+
+
+def _check_ucrt(left) -> None:
+    """包里缺 Win7 要的 UCRT 就让构建失败，并说清是从哪儿来的。"""
+    missing = [p for p in _MUST_KEEP_UCRT if p not in left]
+    if missing:
+        raise SystemExit(f"[ERPF_win7.spec] 包里缺 Win7 要的 UCRT：{missing}。这些不是瘦身删掉的："
+                         f"PyInstaller 从 PATH 上收它们（Windows Kits\\10\\Redist\\ucrt 或 "
+                         f"Windows Performance Toolkit 目录），这次打包的 PATH 里没有那个目录。"
+                         f"没装 KB2999226 的 Win7 缺了它们打不开，别删掉这道检查。")
+
+
+def _slim_norm(name) -> str:
+    return str(name).replace("\\", "/").lower()
+
+
+def _slim(entries, groups, label):
+    """按组删条目，返回留下的；必须删到的模式一条没删到就让构建失败。"""
+    hits = {}
+    kept = []
+    for entry in entries:
+        name = _slim_norm(entry[0])
+        pat = next((p for _why, _must, pats in groups for p in pats if _fnmatch.fnmatchcase(name, p)), None)
+        if pat is None:
+            kept.append(entry)
+        else:
+            hits[pat] = hits.get(pat, 0) + 1
+    missed = []
+    for why, must, pats in groups:
+        n = sum(hits.get(p, 0) for p in pats)
+        print(f"[ERPF_win7.spec] 瘦身 {label}：{why} 删掉 {n} 条")
+        if must:
+            missed += [p for p in pats if not hits.get(p)]
+    if missed:
+        raise SystemExit(f"[ERPF_win7.spec] 瘦身过滤器有 {len(missed)} 条模式一条都没删到（{label}）："
+                         f"{missed}。多半是 PyInstaller / Qt 升级后文件改了名或换了位置，"
+                         f"先查清再改模式，别删掉这道检查。")
+    return kept
+
+
+_n_bin, _n_dat = len(a.binaries), len(a.datas)
+a.binaries = _slim(a.binaries, _SLIM_BINARIES, "binaries")
+a.datas = _slim(a.datas, _SLIM_DATAS, "datas")
+print(f"[ERPF_win7.spec] 瘦身：binaries {_n_bin} -> {len(a.binaries)}，datas {_n_dat} -> {len(a.datas)}")
+
+_left = {_slim_norm(_e[0]) for _e in a.binaries}
+_gone = [_p for _p in _MUST_KEEP if _p not in _left]
+if _gone:
+    raise SystemExit(f"[ERPF_win7.spec] 瘦身删多了，这些必须留在包里：{_gone}")
+_check_ucrt(_left)
+_rth = [str(_s[0]) for _s in a.scripts if str(_s[0]).lower() in ("pyi_rth_setuptools", "pyi_rth_pkgres")]
+if _rth:
+    raise SystemExit(f"[ERPF_win7.spec] setuptools / pkg_resources 的运行时 hook 又被带进来了：{_rth}")
 
 pyz = PYZ(a.pure)
 

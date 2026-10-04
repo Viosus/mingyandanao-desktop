@@ -415,3 +415,260 @@ def test_publish_refuses_when_build_was_dirty(tmp_path, monkeypatch) -> None:
     ok, reasons = publish_release.check_build_is_publishable()
     assert not ok
     assert any("不干净" in r for r in reasons)
+
+
+# ---------------------------------------------------------------- 安装包瘦身（2026-10-04）
+# 用户「现在重点关注桌面端应用瘦身问题」。两份 spec 排掉开发包与用不上的 Qt / 编解码，
+# Analysis 之后按包内路径再删一层；安装脚本点名删掉老机器上残留的那些文件。
+# 这几条盯的是「以后有人改一边忘了另一边」与「删过头」。
+
+import ast  # noqa: E402
+import fnmatch  # noqa: E402
+
+WIN7_SPEC = ROOT / "ERPF_win7.spec"
+ISS_WIN7 = ROOT / "installer" / "erpf_win7.iss"
+
+#: 两份 spec 都必须排掉的模块（开发 / 测试包、setuptools 运行时 hook 的源头、用不上的编解码与扩展）
+_BOTH_EXCLUDES = ("pygments", "httpx._main", "_pytest", "pytest", "pluggy", "iniconfig",
+                  "setuptools", "pkg_resources", "_distutils_hack", "distutils", "tomli",
+                  "pydantic.mypy", "pydantic.v1.mypy", "PIL._avif", "PIL.ImageTk",
+                  "lxml.objectify", "lxml.html", "lxml.isoschematron")
+#: 绝不能排的：标准库 html 界面在用；docx / openpyxl / xlrd 靠 lxml.etree；Win7 的 cryptography 靠 cffi
+_NEVER_EXCLUDE = ("html", "lxml", "lxml.etree", "cffi", "PIL", "numpy", "cv2", "pydantic", "httpx")
+
+
+def _spec_literals(path: Path) -> dict:
+    """spec 顶层那几张字面量表（_EXCLUDES / _SLIM_* / _MUST_KEEP）。"""
+    out = {}
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in ("_EXCLUDES", "_SLIM_BINARIES", "_SLIM_DATAS", "_MUST_KEEP",
+                                           "_MUST_KEEP_UCRT")):
+            out[node.targets[0].id] = ast.literal_eval(node.value)
+    return out
+
+
+def _analysis_kw(path: Path, kw: str):
+    """Analysis(...) 调用里某个关键字参数的字面量。"""
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Analysis":
+            for k in node.keywords:
+                if k.arg == kw:
+                    return k.value
+    raise AssertionError(f"{path.name} 里找不到 Analysis({kw}=...)")
+
+
+def _drop_patterns(lits: dict) -> list:
+    return [p for _why, _must, pats in lits["_SLIM_BINARIES"] + lits["_SLIM_DATAS"] for p in pats]
+
+
+def _dropped(name: str, lits: dict) -> bool:
+    name = name.replace("\\", "/").lower()
+    return any(fnmatch.fnmatchcase(name, p) for p in _drop_patterns(lits))
+
+
+@pytest.mark.parametrize("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
+def test_spec_excludes_dev_packages_and_unused_extras(spec) -> None:
+    lits = _spec_literals(spec)
+    assert isinstance(_analysis_kw(spec, "excludes"), ast.Name), f"{spec.name}：excludes 要用上面那张 _EXCLUDES"
+    excludes = lits["_EXCLUDES"]
+    missing = [m for m in _BOTH_EXCLUDES if m not in excludes]
+    assert not missing, f"{spec.name} 少排了：{missing}"
+    bad = [m for m in _NEVER_EXCLUDE if m in excludes]
+    assert not bad, f"{spec.name} 排了不能排的模块：{bad}（标准库 html / lxml.etree / cffi 都在用）"
+    qt_net = "PySide6.QtNetwork" if spec is SPEC else "PySide2.QtNetwork"
+    assert qt_net in excludes, f"{spec.name}：Qt 网络绑定没人用，要排掉"
+    if spec is WIN7_SPEC:
+        assert "cffi._shimmed_dist_utils" in excludes, "Win7 的 setuptools 是从 cffi 的 distutils 垫片进来的"
+
+
+@pytest.mark.parametrize("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
+def test_every_string_registered_renderer_is_a_hidden_import(spec) -> None:
+    """整理页按字符串挑文书渲染器（importlib），PyInstaller 看不见——每一个都得点名进包（F1-5）。"""
+    from bll.formats import any_export
+
+    hidden = ast.literal_eval(_analysis_kw(spec, "hiddenimports"))
+    modules = sorted({where[0] for where in any_export._SHEET_RENDERERS.values()})
+    assert modules, "渲染器注册表是空的？"
+    missing = [m for m in modules if m not in hidden]
+    assert not missing, f"{spec.name} 的 hiddenimports 少了这些按字符串挑的渲染器：{missing}"
+
+
+@pytest.mark.parametrize("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
+def test_slim_filters_drop_the_planned_files(spec) -> None:
+    lits = _spec_literals(spec)
+    qt = "pyside6" if spec is SPEC else "pyside2"
+    must_go = ["cv2/opencv_videoio_ffmpeg500_64.dll", f"{qt}/opengl32sw.dll",
+               f"{qt}/translations/qt_zh_CN.qm", f"{qt}/plugins/platforminputcontexts/qtvirtualkeyboardplugin.dll",
+               f"{qt}/plugins/imageformats/qsvg.dll", f"{qt}/plugins/platforms/qminimal.dll",
+               f"{qt}/plugins/generic/qtuiotouchplugin.dll", "libssl-3-x64.dll", "libcrypto-3-x64.dll"]
+    if spec is SPEC:
+        must_go += ["pyside6/qt6quick.dll", "pyside6/qt6qml.dll", "pyside6/qt6svg.dll",
+                    "pyside6/plugins/styles/qmodernwindowsstyle.dll", "api-ms-win-crt-heap-l1-1-0.dll",
+                    "ucrtbase.dll"]
+    else:
+        must_go += ["pyside2/qt5quick.dll", "pyside2/qt5pdf.dll", "pyside2/libegl.dll",
+                    "pyside2/d3dcompiler_47.dll", "pyside2/qt5dbus.dll", "pyside2/qt5svg.dll"]
+    kept = [n for n in must_go if not _dropped(n, lits)]
+    assert not kept, f"{spec.name} 的瘦身过滤器漏了：{kept}"
+
+
+@pytest.mark.parametrize("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
+def test_slim_filters_keep_what_the_app_loads(spec) -> None:
+    """删多了比删少了糟：装得上、开得了，点到某处才炸。"""
+    lits = _spec_literals(spec)
+    if spec is SPEC:
+        keep = ["PySide6\\Qt6Network.dll", "PySide6\\Qt6Pdf.dll", "PySide6\\Qt6PdfWidgets.dll",
+                "PySide6\\QtPdf.pyd", "PySide6\\QtPdfWidgets.pyd",
+                "PySide6\\plugins\\platforms\\qwindows.dll", "PySide6\\plugins\\platforms\\qoffscreen.dll",
+                "libssl-3.dll", "libcrypto-3.dll"]
+    else:
+        keep = ["PySide2\\Qt5Qml.dll", "PySide2\\Qt5Network.dll",
+                "PySide2\\plugins\\platforms\\qwindows.dll", "PySide2\\plugins\\platforms\\qoffscreen.dll",
+                "PySide2\\plugins\\styles\\qwindowsvistastyle.dll",
+                "libssl-1_1.dll", "libcrypto-1_1.dll", "ucrtbase.dll", "api-ms-win-crt-heap-l1-1-0.dll"]
+    qt = "PySide6" if spec is SPEC else "PySide2"
+    keep += [f"{qt}\\plugins\\imageformats\\q{f}.dll" for f in ("jpeg", "gif", "ico", "webp", "tiff")]
+    keep += ["cv2\\cv2.pyd", "numpy.libs\\libscipy_openblas64_.dll", "pypdfium2_raw\\pdfium.dll"]
+    wrongly = [n for n in keep if _dropped(n, lits)]
+    assert not wrongly, f"{spec.name} 把要用的删了：{wrongly}"
+    # 构建期的「必须还在」断言也要点名最要紧的几样
+    must_keep = lits["_MUST_KEEP"]
+    for n in (f"{qt}/plugins/platforms/qwindows.dll", f"{qt}/plugins/platforms/qoffscreen.dll", "cv2/cv2.pyd"):
+        assert n.lower() in must_keep, f"{spec.name} 的 _MUST_KEEP 少了 {n}"
+    assert ("pyside6/qt6network.dll" if spec is SPEC else "pyside2/qt5qml.dll") in must_keep
+
+
+def _slim_function(spec: Path):
+    """把 spec 里的 `_slim_norm` 与 `_slim` 原样拿出来跑（不跑整份 spec——那要 PyInstaller）。"""
+    tree = ast.parse(spec.read_text(encoding="utf-8"))
+    funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_slim_norm", "_slim")]
+    assert len(funcs) == 2, f"{spec.name} 里要有 _slim_norm 与 _slim"
+    ns = {"_fnmatch": fnmatch}
+    exec(compile(ast.Module(body=funcs, type_ignores=[]), spec.name, "exec"), ns)  # noqa: S102
+    return ns["_slim"]
+
+
+@pytest.mark.parametrize("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
+def test_slim_normalises_backslashes_and_fails_loudly_when_a_pattern_misses(spec, capsys) -> None:
+    slim = _slim_function(spec)
+    groups = [("视频插件", True, ["cv2/opencv_videoio_ffmpeg*.dll"]),
+              ("可能没有", False, ["libssl-3-x64.dll"])]
+    entries = [("cv2\\opencv_videoio_ffmpeg500_64.dll", "src", "BINARY"),     # TOC 名是反斜杠
+               ("cv2\\cv2.pyd", "src", "EXTENSION")]
+    kept = slim(entries, groups, "binaries")
+    assert [e[0] for e in kept] == ["cv2\\cv2.pyd"]
+    assert "删掉 1 条" in capsys.readouterr().out
+    # 必须删到的模式一条没删到（比如升级后改了名）→ 构建当场失败，不许静默放过
+    with pytest.raises(SystemExit) as exc:
+        slim([("cv2\\cv2.pyd", "src", "EXTENSION")], groups, "binaries")
+    assert "opencv_videoio_ffmpeg" in str(exc.value)
+
+
+#: Win7 包里 python38.dll / Qt5Core / pyside2.abi3 导入的 UCRT 转发库（0.12.0 dist 上 pefile 实查）
+_WIN7_UCRT_IMPORTED = ["api-ms-win-crt-" + n + "-l1-1-0.dll" for n in (
+    "conio", "convert", "environment", "filesystem", "heap", "locale", "math", "process",
+    "runtime", "stdio", "string", "time", "utility")]
+
+
+def test_win7_ucrt_is_checked_separately_and_names_its_source() -> None:
+    """Win7 的 UCRT 是从 PATH 上收的；缺了要构建失败，而且不能说成「瘦身删多了」（2026-10-04 复核）。"""
+    lits = _spec_literals(WIN7_SPEC)
+    ucrt = lits["_MUST_KEEP_UCRT"]
+    missing = [n for n in ["ucrtbase.dll"] + _WIN7_UCRT_IMPORTED if n not in ucrt]
+    assert not missing, f"Win7 的 _MUST_KEEP_UCRT 少了：{missing}"
+    assert not [n for n in ucrt if n in lits["_MUST_KEEP"]], "UCRT 不要再混进 _MUST_KEEP（报错原因不一样）"
+    assert not [n for n in ucrt if _dropped(n, lits)], "Win7 的瘦身过滤器不许删 UCRT"
+    tree = ast.parse(WIN7_SPEC.read_text(encoding="utf-8"))
+    funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_check_ucrt"]
+    assert funcs, "ERPF_win7.spec 里要有 _check_ucrt"
+    calls = [n for n in tree.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+             and getattr(n.value.func, "id", "") == "_check_ucrt"]
+    assert calls, "_check_ucrt 定义了却没在顶层调用"
+    ns = {"_MUST_KEEP_UCRT": ucrt}
+    exec(compile(ast.Module(body=funcs, type_ignores=[]), WIN7_SPEC.name, "exec"), ns)  # noqa: S102
+    ns["_check_ucrt"](set(ucrt))                                  # 齐了不报
+    left = set(ucrt) - {"api-ms-win-crt-runtime-l1-1-0.dll"}      # 只缺一个转发库也要拦
+    with pytest.raises(SystemExit) as exc:
+        ns["_check_ucrt"](left)
+    msg = str(exc.value)
+    assert "api-ms-win-crt-runtime-l1-1-0.dll" in msg and "PATH" in msg
+    assert "瘦身删多了" not in msg
+
+
+def test_style_plugin_drop_relies_on_fusion() -> None:
+    """Win10 删掉了样式插件，只因为 main.py 紧接着 setStyle("Fusion") 把它换掉。那一行没了就得把插件放回来。"""
+    assert _dropped("PySide6\\plugins\\styles\\qmodernwindowsstyle.dll", _spec_literals(SPEC))
+    assert 'app.setStyle("Fusion")' in (ROOT / "main.py").read_text(encoding="utf-8")
+
+
+def test_win7_spec_stays_python38_compatible() -> None:
+    """Win7 版用 Python 3.8 打包：spec 里不许出现 3.8 解析不了的写法。"""
+    src = WIN7_SPEC.read_text(encoding="utf-8")
+    ast.parse(src, feature_version=(3, 8))
+    assert "from __future__ import annotations" in src
+
+
+def _install_delete(iss: Path) -> list:
+    """[InstallDelete] 里指向 {app} 的条目：(类型, 包内相对路径，正斜杠小写)。"""
+    out = []
+    for line in iss.read_text(encoding="utf-8-sig").splitlines():
+        m = re.match(r'Type:\s*(files|filesandordirs|dirifempty);\s*Name:\s*"\{app\}\\(.+)"', line.strip())
+        if m:
+            out.append((m.group(1), m.group(2).replace("\\", "/").lower()))
+    return out
+
+
+def _deleted_by(entries: list, rel: str) -> bool:
+    rel = rel.lower()
+    for typ, pat in entries:
+        if fnmatch.fnmatchcase(rel, pat):
+            return True
+        if typ == "filesandordirs":
+            parts = rel.split("/")
+            if any(fnmatch.fnmatchcase("/".join(parts[:i]), pat) for i in range(1, len(parts))):
+                return True
+    return False
+
+
+@pytest.mark.parametrize("spec,iss", [(SPEC, ISS), (WIN7_SPEC, ISS_WIN7)], ids=["win10", "win7"])
+def test_installer_deletes_what_the_spec_stopped_shipping(spec, iss) -> None:
+    """覆盖安装不会删旧文件：spec 里每一条过滤，安装脚本都得有一条点名删掉老机器上的那份。"""
+    entries = _install_delete(iss)
+    lits = _spec_literals(spec)
+    uncovered = []
+    for pat in _drop_patterns(lits):
+        sample = "_internal/" + pat.replace("*", "x")
+        if not _deleted_by(entries, sample):
+            uncovered.append(pat)
+    assert not uncovered, f"{iss.name} 没删这些老文件：{uncovered}"
+    qt = "pyside6" if spec is SPEC else "pyside2"
+    for rel in (f"_internal/{qt}/qtnetwork.pyd", "_internal/lxml/html/diff.cp38-win_amd64.pyd",
+                "_internal/lxml/isoschematron/resources/rng/iso-schematron.rng",
+                "_internal/lxml/objectify.cp314-win_amd64.pyd", "_internal/pil/_imagingtk.cp38-win_amd64.pyd"):
+        assert _deleted_by(entries, rel), f"{iss.name} 没删 {rel}"
+
+
+@pytest.mark.parametrize("iss", [ISS, ISS_WIN7], ids=["win10", "win7"])
+def test_installer_never_deletes_config_or_what_is_still_shipped(iss) -> None:
+    """_internal\\config 里是现场生成的真配置（带 key）：绝不整个删 _internal，也不碰 config。"""
+    entries = _install_delete(iss)
+    for typ, pat in entries:
+        assert pat not in ("_internal", "_internal/*", "*", "_internal/config") and not pat.startswith(
+            "_internal/config"), f"{iss.name} 删得太宽：{typ} {pat}"
+    protected = ["_internal/config/llm.yaml", "_internal/config/app.yaml", "erpf.exe",
+                 "_internal/cv2/cv2.pyd", "_internal/base_library.zip"]
+    if iss is ISS:
+        protected += ["_internal/pyside6/qt6network.dll", "_internal/pyside6/qt6pdf.dll",
+                      "_internal/pyside6/plugins/platforms/qwindows.dll",
+                      "_internal/pyside6/plugins/imageformats/qjpeg.dll",
+                      "_internal/libssl-3.dll", "_internal/libcrypto-3.dll"]
+    else:
+        protected += ["_internal/pyside2/qt5qml.dll", "_internal/pyside2/qt5network.dll",
+                      "_internal/pyside2/plugins/platforms/qwindows.dll",
+                      "_internal/pyside2/plugins/styles/qwindowsvistastyle.dll",
+                      "_internal/ucrtbase.dll", "_internal/api-ms-win-crt-heap-l1-1-0.dll",
+                      "_internal/libssl-1_1.dll"]
+    hit = [p for p in protected if _deleted_by(entries, p)]
+    assert not hit, f"{iss.name} 会删掉还要用的文件：{hit}"

@@ -242,6 +242,92 @@ Type: files; Name: "{autodesktop}\明之言ERPF系统.lnk"
 
 
 
+; ── 安装包瘦身（2026-10-04）：新包里不再带的文件，覆盖安装时先删掉 ─────────────
+
+; 覆盖安装只会新增 / 覆盖，不会删掉旧版装过、新版不再带的文件；不删的话这些旧文件一直躺在
+
+; _internal 里（老机器白占几十 MB，而且排掉的 Python 模块还可能被从磁盘上捡起来用）。
+
+; **只点名删，绝不整个删 {app}\_internal**：那下面的 config\*.yaml 是现场生成的真配置（带 key）。
+
+; 每一条对应 spec 里一条排除 / 过滤，改 spec 时两边一起改（tests/test_packaging.py 盯着）。
+
+Type: files; Name: "{app}\_internal\cv2\opencv_videoio_ffmpeg*.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\opengl32sw.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\Qt6VirtualKeyboard.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\Qt6Quick.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\Qt6Qml.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\Qt6QmlModels.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\Qt6QmlMeta.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\Qt6QmlWorkerScript.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\Qt6OpenGL.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\Qt6Svg.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\QtNetwork.pyd"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide6\translations"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide6\plugins\platforminputcontexts"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide6\plugins\tls"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide6\plugins\networkinformation"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide6\plugins\generic"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide6\plugins\iconengines"
+
+Type: filesandordirs; Name: "{app}\_internal\PySide6\plugins\styles"
+
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qsvg.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qicns.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qtga.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qwbmp.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qpdf.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\plugins\platforms\qdirect2d.dll"
+
+Type: files; Name: "{app}\_internal\PySide6\plugins\platforms\qminimal.dll"
+
+; Git for Windows 的 OpenSSL（Python 自己的 libssl-3.dll / libcrypto-3.dll 名字不同，不在此列）
+
+Type: files; Name: "{app}\_internal\libssl-3-x64.dll"
+
+Type: files; Name: "{app}\_internal\libcrypto-3-x64.dll"
+
+; UCRT 转发库：Win10 起系统自带（Win7 版的安装脚本里没有这两条，那边要留）
+
+Type: files; Name: "{app}\_internal\api-ms-win-*.dll"
+
+Type: files; Name: "{app}\_internal\ucrtbase.dll"
+
+Type: files; Name: "{app}\_internal\PIL\_avif*.pyd"
+
+Type: files; Name: "{app}\_internal\PIL\_imagingtk*.pyd"
+
+Type: files; Name: "{app}\_internal\lxml\objectify*.pyd"
+
+Type: filesandordirs; Name: "{app}\_internal\lxml\html"
+
+Type: filesandordirs; Name: "{app}\_internal\lxml\isoschematron"
+
+Type: filesandordirs; Name: "{app}\_internal\setuptools"
+
+
+
 [Icons]
 
 Name: "{group}\{#AppDisplayName}"; Filename: "{app}\{#AppExe}"
