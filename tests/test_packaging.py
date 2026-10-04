@@ -18,10 +18,7 @@ if str(ROOT) not in sys.path:
 
 SPEC = ROOT / "ERPF.spec"
 CONFIG_DIR = ROOT / "config"
-DIST_CONFIG = ROOT / "dist" / "ERPF" / "_internal" / "config"
-
-# 真实 key 的形态：百炼 sk-ws-… 或 sk-+32 位十六进制
-_KEY_RE = re.compile(r"sk-ws-|sk-[a-f0-9]{32}")
+# 「包里有没有真配置 / key」「模板齐不齐」的判据只此一份，在 tools/verify_dist.py（2026-10-04 挪过去）。
 
 
 def _spec_text() -> str:
@@ -111,37 +108,102 @@ def test_real_config_is_gitignored() -> None:
         assert not ignored(name), f"{name} 是模板，不该被忽略"
 
 
-def test_built_package_has_no_api_key() -> None:
-    """已构建的包里不许出现任何 API Key（没构建过就跳过）。"""
-    if not DIST_CONFIG.is_dir():
-        return
-    names = {p.name for p in DIST_CONFIG.iterdir()}
-    leaked = {n for n in names if n.endswith(".yaml") and not n.endswith(".example.yaml")}
-    assert not leaked, f"包内混入了真配置：{leaked}"
-
-    for path in (ROOT / "dist").rglob("*"):
-        if not path.is_file() or path.suffix.lower() not in (".yaml", ".yml", ".json", ".md", ".txt"):
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        assert not _KEY_RE.search(text), f"包内文件含 API Key：{path}"
+#: 两个变体的程序包目录（2026-10-04 起两份都查；原先只查 Win10 那份的模板）
+_DISTS = {"win10": ROOT / "dist" / "ERPF", "win7": ROOT / "dist" / "ERPF-win7"}
 
 
-def test_built_package_has_all_templates() -> None:
-    """已构建的包里模板要齐（没构建过就跳过）。"""
-    if not DIST_CONFIG.is_dir():
-        return
-    packed = {p.name for p in DIST_CONFIG.iterdir()}
-    expected = {p.name for p in CONFIG_DIR.glob("*.example.yaml")}
-    missing = expected - packed
-    assert not missing, f"包内缺少模板：{missing}"
-    prompts = {p.name for p in CONFIG_DIR.glob("prompt_*.md")}
-    assert prompts <= packed, f"包内缺少提示词：{prompts - packed}"
-    # 合同原版模板（2026-09-05「导出订单」按大合同版式出）也得在包里
-    dist_templates = DIST_CONFIG.parent / "templates"
-    assert (dist_templates / "工程玻璃定作加工合同.docx").is_file(), "包内缺少合同模板 templates/工程玻璃定作加工合同.docx"
+def _fresh_dist(variant: str) -> Path:
+    """磁盘上那份 dist 是不是**这一个提交**打的；不是就跳过（2026-10-04 F4-9）。
+
+    原先这两条对着磁盘上随便哪一份旧 dist 比：每加一份模板或提示词，全套测试就红到下次重打包
+    （0.6.12 / 0.10.0 / 0.11.0 三次发版记录里都写着「这条红是预期的」），红成了常态，人就学会了
+    不看红。判据本身没丢：挪进了 `tools/verify_dist.py`（每次打完包对着刚打的包跑，发布那一侧
+    认它写的检查戳），这里只在 dist 恰好就是 HEAD 打的时候顺手再查一遍。
+    """
+    from tools import verify_dist
+
+    dist = _DISTS[variant]
+    try:
+        built = str(verify_dist.read_build_info(dist).get("git_head") or "")
+    except (OSError, ValueError):
+        pytest.skip(f"没有 {variant} 的程序包（或读不出 build_info）：打包后由 tools/verify_dist.py 查")
+    head = verify_dist._git(ROOT, "rev-parse", "HEAD")
+    if not verify_dist.same_commit(built, head):
+        pytest.skip(f"dist/{dist.name} 是 {built or '未知提交'} 打的，不是 HEAD：打包后由 tools/verify_dist.py 查")
+    return dist
+
+
+@pytest.mark.parametrize("variant", sorted(_DISTS))
+def test_built_package_has_no_api_key(variant) -> None:
+    """已构建的包里不许出现真配置与任何 API Key（2026-08-27 事故）。判据在 verify_dist，只此一份。"""
+    from tools import verify_dist
+
+    # 不看是不是 HEAD 打的（2026-10-04 复核）：密钥扫描与提交无关，磁盘上有哪份旧包就扫哪份——
+    # 只有模板那条才需要「dist 就是 HEAD 打的」（拿这棵树的模板去比旧包没有意义）。
+    dist = _DISTS[variant]
+    if not dist.is_dir():
+        pytest.skip(f"没有 {variant} 的程序包")
+    assert not verify_dist.real_config_leaks(dist), "包内混入了真配置"
+    assert not verify_dist.key_leaks(dist), "包内文件含 API Key"
+
+
+def test_nothing_under_dist_has_a_key() -> None:
+    """dist/ 下面不管哪个目录（两个变体之外的旧包、手工拷出来的副本）都不许有 key 形态。"""
+    from tools import verify_dist
+
+    if not (ROOT / "dist").is_dir():
+        pytest.skip("没有 dist/")
+    assert not verify_dist.key_leaks(ROOT / "dist"), "dist/ 下有文件含 API Key"
+
+
+@pytest.mark.parametrize("variant", sorted(_DISTS))
+def test_built_package_has_all_templates(variant) -> None:
+    """已构建的包里模板、提示词、单据原版要齐（两个变体都查）。判据在 verify_dist，只此一份。"""
+    from tools import verify_dist
+
+    dist = _fresh_dist(variant)
+    assert not verify_dist.missing_templates(dist, ROOT)
+
+
+def _fake_dist(root: Path) -> Path:
+    """一份最小的假程序包：照源码树把该进包的全放进去。"""
+    from tools import verify_dist
+
+    dist = root / "ERPF"
+    for rel in verify_dist.expected_packed_files(ROOT):
+        dst = dist / "_internal" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(b"x")
+    return dist
+
+
+def test_verify_dist_catches_real_config_and_keys(tmp_path) -> None:
+    """判据本身每次都测（不依赖磁盘上有没有 dist）：真配置、任何文本里的 key 形态都抓得到。"""
+    from tools import verify_dist
+
+    dist = _fake_dist(tmp_path)
+    assert not verify_dist.real_config_leaks(dist) and not verify_dist.key_leaks(dist)
+    (dist / "_internal" / "config" / "llm.yaml").write_text("api_key: x\n", encoding="utf-8")
+    assert verify_dist.real_config_leaks(dist) == ["llm.yaml"]
+    deep = dist / "_internal" / "somepkg" / "notes.txt"
+    deep.parent.mkdir(parents=True)
+    deep.write_text("key = sk-" + "0123456789abcdef" * 2 + "\n", encoding="utf-8")
+    assert verify_dist.key_leaks(dist) == ["_internal/somepkg/notes.txt"]
+
+
+def test_verify_dist_catches_a_missing_template_or_prompt(tmp_path) -> None:
+    """少一份模板、少一份提示词、少一份单据原版都要点名（0.6.11 漏 prompt_check_ai.md 那一类）。"""
+    from tools import verify_dist
+
+    dist = _fake_dist(tmp_path)
+    assert verify_dist.missing_templates(dist, ROOT) == []
+    expected = verify_dist.expected_packed_files(ROOT)
+    assert "config/prompt_chat.md" in expected and "templates/工程玻璃定作加工合同.docx" in expected
+    assert any(r.endswith(".example.yaml") for r in expected)
+    for rel in ("config/prompt_check_ai.md", "templates/工程玻璃定作加工合同.docx"):
+        (dist / "_internal" / rel).unlink()
+    assert verify_dist.missing_templates(dist, ROOT) == ["config/prompt_check_ai.md",
+                                                         "templates/工程玻璃定作加工合同.docx"]
 
 
 def test_contract_template_is_shipped_and_packed() -> None:

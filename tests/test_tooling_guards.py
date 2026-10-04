@@ -9,10 +9,9 @@ Win7 构建脚本不许拿坏掉的 .git 去盖好的。
    这两个脚本一直开着：构建树的 data_root 指着真数据、机器登录着，跑一次排查就是一次生产写入。
 2. 两个脚本与 `main.py --selftest` **各抄一份弹出菜单名单**（这边四条、那边五条），
    改版时各改各的必然漏。现在只有 `main.selftest_menu_targets(window)` 一份。
-3. `tools/build_win7.ps1` 的 `/MIR` 连 .git 一起镜像到 `C:\\erpf7\\src`。**.git 不能排除**
-   （ERPF_win7.spec 的 `_git_state` 在那里读 HEAD 写进 build_info.json，publish_release 的
-   放行审拿它比对仓库，排除了每个 Win7 包都发不出去），要防的是「坏 .git 盖掉好 .git」
-   ——所以镜像之前先体检，不过就停。
+3. `tools/build_win7.ps1` 的 `/MIR` 连 .git 一起镜像到 `C:\\erpf7\\src`，于是得防「坏 .git 盖掉好 .git」。
+   2026-10-04 起发版改成从提交建工作树（`C:\\erpf7\\wt`），.git 不再镜像、那套体检也就撤了；
+   `-SyncOnly` 那条开发同步不带 .git。
 
 另外把 `转格式记录.log` 也隔离进沙盒：之前每跑一遍全套测试都往真实 data_root 追加几十条
 测试产生的回执（同 conftest 里 ui.yaml / 真库 / 取件缓存那三回是一类伤害）。
@@ -104,50 +103,77 @@ def _step(src: str, needle: str) -> int:
     raise AssertionError(f"build_win7.ps1 里找不到这一步：{needle}")
 
 
-def test_build_win7_checks_git_health_before_touching_anything() -> None:
-    """体检在**挪真配置、镜像之前**；不过就 throw。.git 不在排除表里（排除了发不了版）。"""
+def _sync_block(src: str) -> str:
+    """-SyncOnly 那个分支（到它的 `exit 0` 为止）。"""
+    start = _step(src, "if ($SyncOnly)")
+    return src[start:start + src[start:].index("    exit 0")]
+
+
+def test_build_win7_release_builds_a_commit_in_a_worktree() -> None:
+    """发版从提交建工作树（2026-10-04 F4-12）：不再镜像 .git、不再前后各 fsck、不再挪真配置。
+
+    打的是**提交**不是共用工作树，别的会话没写完的改动进不了包；工作树在 ASCII 路径下
+    （PySide2 装在中文路径下 QApplication 一构造就 0xC0000409）。"""
     src = _src("tools/build_win7.ps1")
-    check = _step(src, 'Assert-GitHealthy $repo "源仓库"')
-    move_cfg = _step(src, 'Get-ChildItem (Join-Path $src "config")')
-    mir = _step(src, "& robocopy $repo $src /MIR")
-    assert check < move_cfg < mir, "体检必须在挪配置与镜像之前，不过就一个字节都不动"
-    exclude_line = next(line for line in src.splitlines() if line.startswith("$exclude"))
-    assert "'.git'" not in exclude_line, \
-        ".git 不能排除：ERPF_win7.spec 的 _git_state 与 publish_release 放行审都靠它"
+    assert '[string]$AsciiRoot = "C:\\erpf7"' in src
+    assert '$wt   = Join-Path $AsciiRoot "wt"' in src
+    assert '[string]$Commit    = "HEAD"' in src
+    release = src[_step(src, "if ($SyncOnly)") + len(_sync_block(src)):]
+    assert 'rev-parse --verify "$Commit^{commit}"' in release
+    assert "worktree add --detach $wt $head" in release
+    assert _step(src, "worktree add --detach $wt $head") < _step(src, "PyInstaller ERPF_win7.spec")
+    assert "robocopy $repo" not in release, "发版那一段不许再从共用工作树镜像源码"
+    code = "\n".join(line for line in src.splitlines() if not line.lstrip().startswith("#"))
+    for gone in ("fsck", "config_kept", "Assert-GitHealthy"):
+        assert gone not in code, f"{gone}：工作树模式下用不着了，别留着没人调用的半套"
 
 
-def test_build_win7_git_check_is_real() -> None:
-    """三处坑都堵上：git 找不到不许空过；全量 fsck（不是 --connectivity-only）；
-    仓库根按脚本位置取（从 tools\\ 里跑时 `git -C` 往上找得到仓库，体检照过而 /MIR 只镜像 tools\\）。"""
+def test_build_win7_verifies_the_package_before_handing_it_back() -> None:
+    """打完先跑 verify_dist（模板、密钥、离屏自检、DLL 闭包，写检查戳），过了才取回给 ISCC。"""
     src = _src("tools/build_win7.ps1")
-    func = src[src.index("function Assert-GitHealthy"):]
-    func = func[:func.index("\n}\n") if "\n}\n" in func else func.index("\r\n}\r\n")]
-    assert "rev-parse --verify HEAD" in func and "fsck --no-dangling" in func
-    assert "--connectivity-only" not in func, "只查连通性看不出「.idx 完好、包里数据坏了」"
-    assert "*> $null" not in func, "git 自己说的原因要带进报错，不能扔掉"
-    assert _step(src, "Get-Command git") < _step(src, 'Assert-GitHealthy $repo "源仓库"')
-    assert "$repo = Split-Path $PSScriptRoot -Parent" in src
-    assert "(Get-Location).Path" not in src
+    build = _step(src, "PyInstaller ERPF_win7.spec")
+    verify = _step(src, "verify_dist.py\") --variant win7")
+    copy_back = _step(src, "& robocopy $dist $OutDist /MIR")
+    assert build < verify < copy_back
+    assert "if ($LASTEXITCODE -ne 0) { throw" in src[verify:copy_back], "检查没过要停下，不许取回产物"
+    code = [line for line in src.splitlines() if not line.lstrip().startswith("#")]
+    assert not [line for line in code if "--selftest" in line], \
+        "冻结自检归 verify_dist 跑（它把 data_root 指到临时目录），脚本里别再自己起一遍"
 
 
-def test_build_win7_rechecks_the_mirrored_git_after_restoring_configs() -> None:
-    """镜像那几秒里别的会话提交或 gc，目标那份 refs 会指向没拷过去的对象——拷完再查一次；
-    而且要在真配置放回去之后查，查不过也不能把 llm.yaml 困在 config_kept 里。"""
-    src = _src("tools/build_win7.ps1")
-    mir = _step(src, "& robocopy $repo $src /MIR")
-    restore = _step(src, 'ForEach-Object { Move-Item $_.FullName (Join-Path $src "config")')
-    recheck = _step(src, 'Assert-GitHealthy $src "构建树"')
-    sync_exit = _step(src, "if ($SyncOnly)")
-    assert mir < restore < recheck < sync_exit
-
-
-def test_build_win7_has_a_sync_only_switch() -> None:
+def test_build_win7_sync_only_mirrors_the_tree_without_git_or_real_configs() -> None:
+    """-SyncOnly 还在（三关要跑**没提交**的改动，提交建的工作树做不到）；不带 .git、不带真配置，
+    在建工作树、PyInstaller 之前就停。"""
     src = _src("tools/build_win7.ps1")
     assert re.search(r"\[switch\]\$SyncOnly", src)
-    restore = _step(src, 'ForEach-Object { Move-Item $_.FullName (Join-Path $src "config")')
-    sync_exit = _step(src, "if ($SyncOnly)")
-    assert restore < sync_exit, "-SyncOnly 要在真配置放回去之后才退出，否则 llm.yaml 困在 config_kept 里"
-    assert sync_exit < _step(src, "PyInstaller ERPF_win7.spec"), "-SyncOnly 要在构建之前就停"
+    sync = _step(src, "if ($SyncOnly)")
+    assert sync < _step(src, "worktree add --detach") < _step(src, "PyInstaller ERPF_win7.spec")
+    block = _sync_block(src)
+    exclude_line = next(line for line in block.splitlines() if line.strip().startswith("$exclude"))
+    assert "'.git'" in exclude_line, "开发同步不带 .git"
+    assert "/XD $exclude $cfgSrc" in block, "config 整个交给单独那一段，/MIR 不碰它"
+    # git 忽略的（真实客户单据、发信口令）不带过去、构建树里已有的撤掉（2026-10-04）
+    assert "ls-files --others --ignored --exclude-standard" in block
+    assert "'规则用'" in block and "$xdIgnored" in block and "$xfIgnored" in block
+    # config 按名字从工作树取模板形状的文件（2026-10-04 复核）：按 ls-files 取的话，
+    # 没提交的新提示词过不去，读它的代码却过去了——-SyncOnly 就是为了带上没提交的改动
+    block_code = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
+    assert not [line for line in block_code.splitlines() if "ls-files" in line and "--ignored" not in line], \
+        "config 不按 git ls-files 取（没提交的模板会漏）；ls-files 只用来列 git 忽略的东西"
+    copy_filter = next(line for line in block.splitlines() if "Where-Object" in line and "-like" in line)
+    assert "'*.example.yaml'" in copy_filter and "'prompt_*.md'" in copy_filter
+    stale = next(line for line in block.splitlines() if "-notcontains" in line)
+    assert "'*.example.yaml'" in stale and "'prompt_*.md'" in stale, "删旧模板与拷模板同一套名字判据"
+    assert "Remove-Item -LiteralPath $srcGit -Recurse" in block, "src 里过期的 .git 镜像要撤掉"
+    assert "Move-Item" not in block, "不再把真配置挪来挪去"
+
+
+def test_build_win7_checks_git_and_repo_root_first() -> None:
+    """git 找不到不许空过；仓库根按脚本位置取（从 tools\\ 里跑时当前目录不是仓库根）。"""
+    src = _src("tools/build_win7.ps1")
+    assert _step(src, "Get-Command git") < _step(src, "if ($SyncOnly)")
+    assert "$repo = Split-Path $PSScriptRoot -Parent" in src
+    assert "(Get-Location).Path" not in src
 
 
 def test_build_win7_keeps_its_bom() -> None:

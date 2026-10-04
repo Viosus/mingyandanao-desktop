@@ -96,7 +96,7 @@ def test_unconfigured_publish_skips_honestly(monkeypatch, capsys):
     from tools import publish_release
 
     monkeypatch.setattr(bll.config, "load_paths_config", lambda: {})
-    assert publish_release.main() == 0
+    assert publish_release.main([]) == 0
     out = capsys.readouterr().out
     assert "跳过发布" in out
     assert "web_release" in out
@@ -136,7 +136,7 @@ def test_partial_web_config_does_not_upload(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr("bll.version.VERSION", "9.9.9")
     monkeypatch.setattr(publish_release, "check_build_is_publishable", lambda *_a, **_k: (True, []))
     calls = _record_web(monkeypatch, publish_release)
-    assert publish_release.main() == 0
+    assert publish_release.main([]) == 0
     out = capsys.readouterr().out
     assert "跳过发布" in out and not calls
 
@@ -175,6 +175,8 @@ def test_allow_dirty_publishes_but_leaves_a_trace(monkeypatch, capsys, tmp_path)
     monkeypatch.setattr("bll.version.VERSION", "9.9.9")
     monkeypatch.setattr(publish_release, "check_build_is_publishable",
                         lambda *_a, **_k: (False, ["构建那一刻工作树不干净。"]))
+    # 检查戳那一条 --allow-dirty 放不过（2026-10-04），这里只测「树脏」那一类被放行并留痕
+    monkeypatch.setattr(publish_release, "stamp_reasons", lambda *_a, **_k: [])
     monkeypatch.setattr(publish_release.sys, "argv", ["publish_release.py", "--allow-dirty"])
     calls = _record_web(monkeypatch, publish_release)
 
@@ -239,6 +241,7 @@ def test_gate_reads_each_variant_own_build_info(monkeypatch, tmp_path):
         (d / "build_info.json").write_text(
             '{"version": "0.5.9", "git_head": "%s", "clean": %s}'
             % (head, "true" if clean else "false"), encoding="utf-8")
+        _stamp_passed(d.parent, v.key)       # 两份都过了发布前检查，这条只看 build_info 读没读对
     monkeypatch.setattr(publish_release, "_git",
                         lambda *a: "aaaaaaa" if a[0] == "rev-parse" else "")
 
@@ -246,6 +249,15 @@ def test_gate_reads_each_variant_own_build_info(monkeypatch, tmp_path):
     ok7, why7 = publish_release.check_build_is_publishable(VARIANTS["win7"])
     assert ok10, "Win10 那份干净且 HEAD 对得上，应当放行"
     assert not ok7 and any("不干净" in r for r in why7), why7
+
+
+def _stamp_passed(dist, variant_key):
+    """给假程序包写一份「发布前检查通过」的戳（2026-10-04 起放行审要认它）。"""
+    from tools import verify_dist
+
+    (dist / "ERPF.exe").write_bytes(b"fake exe " + variant_key.encode())
+    checks = {k: "ok" for k in ("build_info", "templates", "secrets", "selftest", "dll_closure")}
+    verify_dist.write_stamp(dist, verify_dist.make_stamp(dist, variant_key, [], checks))
 
 
 def test_other_variant_facts_come_from_the_server(monkeypatch, tmp_path):

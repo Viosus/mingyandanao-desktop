@@ -36,13 +36,16 @@ def _git_state() -> tuple[str, bool, str]:
     def run(*args: str) -> str:
         # core.quotepath=false：不加的话中文文件名会被 git 转义成 \350\243... 的八进制串，
         # 警告里列出来人看不懂是哪个文件（铁律 6，2026-09-08 实际打出来才发现）
-        out = _subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=str(_ROOT),
+        # --no-optional-locks：别的会话正在提交时，`git status` 不去抢 .git/index.lock（2026-10-04 F4-13）
+        out = _subprocess.run(["git", "--no-optional-locks", "-c", "core.quotepath=false", *args],
+                              cwd=str(_ROOT),
                               capture_output=True, text=True, encoding="utf-8",
                               timeout=30, check=True)
         return out.stdout.strip()
 
     try:
-        return run("rev-parse", "--short", "HEAD"), not run("status", "--porcelain"), run("status", "--porcelain")
+        _dirty_now = run("status", "--porcelain")          # 只查一次：两次之间树还可能变
+        return run("rev-parse", "--short", "HEAD"), not _dirty_now, _dirty_now
     except Exception as exc:  # noqa: BLE001 - git 不在 PATH / 不是仓库 / 超时，一律按脏处理
         return "", False, f"(git 状态查不到：{exc.__class__.__name__}: {exc})"
 

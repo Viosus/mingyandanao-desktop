@@ -19,6 +19,7 @@
     python tools/publish_resume.py            # Win10
     python tools/publish_resume.py --win7     # Win7
     python tools/publish_resume.py --both     # 先 Win7 后 Win10，最后统一出页面
+    python tools/publish_resume.py --dry-run  # 只看要续传什么，不连服务器（2026-10-04 加，--help 看全部）
 
 不是替代 `publish_release.py`：正常情况仍先跑它；它在 scp 那步失败了再跑这个。
 """
@@ -155,16 +156,59 @@ def finish_variant(remote: Remote, v: pr.Variant, now) -> None:
     print(f"[完成] {v.latest} / {v.latest_raw} / {v.latest_zip} 已指向 {setup.name}", flush=True)
 
 
-def main() -> int:
+def build_parser():
+    """命令行参数（2026-10-04 加）：原先认不出的参数一律当没看见、照常续传，`--help` 也一样。"""
+    import argparse
+
+    p = argparse.ArgumentParser(
+        prog="publish_resume.py",
+        allow_abbrev=False,  # `--pr` 不许被认成 --prune、`--a` 不许被认成 --allow-dirty
+        description="publish_release.py 的上传断了之后接着传完：核过服务器上半截文件的前缀再续，"
+                    "zip 在服务器上生成，清单 / 下载页 / 恒定名照原脚本补齐。")
+    who = p.add_mutually_exclusive_group()
+    who.add_argument("--win7", action="store_true", help="续传 Win7 那份（缺省 Win10）")
+    who.add_argument("--both", action="store_true", help="先 Win7 后 Win10，最后统一出下载页")
+    p.add_argument("--dry-run", action="store_true",
+                   help="只看：查闸门、算本机 SHA-256、说要续传什么，不连服务器")
+    return p
+
+
+def _dry_run(cfg: dict, order: list) -> int:
+    """`--dry-run`：只在本机查和算，一个网络连接都不开（不建 Remote、不问服务器有多少字节）。"""
+    worst = 0
+    for v in order:
+        setup = ROOT / "dist_installer" / v.setup_name(VERSION)
+        print(f"[续传] 只看不传（--dry-run）：{v.title} 那份")
+        if not setup.is_file():
+            print(f"[续传]   找不到当前版本的安装包：{setup}")
+            worst = 1
+            continue
+        ok, problems = pr.check_build_is_publishable(v)
+        print(f"[续传]   安装包：{setup.name}（{setup.stat().st_size / 1048576:.1f} MB）")
+        print(f"[续传]   SHA-256：{hashlib.sha256(setup.read_bytes()).hexdigest()}")
+        print("[续传]   闸门：" + ("通过" if ok else "不通过——" + "；".join(p.rstrip("。") for p in problems)))
+        worst = worst or (0 if ok else 1)
+    print(f"[续传]   会续传到：{cfg.get('ssh_target')}:{str(cfg.get('remote_dir')).rstrip('/')}/")
+    print("[续传] 没有连服务器、没有上传。")
+    return worst
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    args, unknown = build_parser().parse_known_args(sys.argv[1:] if argv is None else argv)
+    if unknown:
+        print(f"[续传] 不认识的参数：{' '.join(unknown)}。什么都没做；看用法加 --help。")
+        return 2
     cfg = (load_paths_config() or {}).get("web_release") or {}
     if not all(str(cfg.get(k) or "").strip() for k in ("ssh_target", "remote_dir")):
         print("[续传] 没有配置发布目标（config/paths.yaml 的 web_release），什么都不做。")
         return 0
-    remote = Remote(cfg)
-    if "--both" in sys.argv:
+    if args.both:
         order = [pr.VARIANTS["win7"], pr.VARIANTS["win10"]]
     else:
-        order = [pr.VARIANTS["win7"] if "--win7" in sys.argv else pr.VARIANTS["win10"]]
+        order = [pr.VARIANTS["win7"] if args.win7 else pr.VARIANTS["win10"]]
+    if args.dry_run:
+        return _dry_run(cfg, order)
+    remote = Remote(cfg)
     now = clock.now()
     for v in order:
         finish_variant(remote, v, now)

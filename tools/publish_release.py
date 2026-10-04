@@ -6,7 +6,9 @@ v0.4.1 收尾（2026-08-30）补的本地目录发布；2026-08-31 用户拍板�
 **免登录下载页 + 恒定下载链接**（明言大脑是 FastAPI 动态页 + APK 原地覆盖；
 ERPF 没有服务端进程，用 nginx 静态目录 + 发布时现生成的 index.html，效果一样）。
 
-用法：`build_installer.bat` 出完安装包后自动调用；也可手动跑。
+用法：手动跑，`--help` 看参数，先 `--dry-run` 看一遍再真发。
+（2026-10-04 起 `build_installer.bat` 只构建、不再自动调本脚本：发版机上 web_release 是配好的，
+原先「试打一个包」就等于「发到下载页」，于是发版的人都绕开那个脚本手工打。）
 
 配置都在 `config/paths.yaml`（模板见 paths.example.yaml）：
 - `web_release:` —— ssh_target / remote_dir / public_url 三项全填才上传，
@@ -266,7 +268,8 @@ def _ssh_base(cfg: dict) -> list[str]:
 
 
 def _publish_web(cfg: dict, setup: Path, manifest: str, page: str,
-                 zip_path: Path | None = None, variant: Variant | None = None) -> int:
+                 zip_path: Path | None = None, variant: Variant | None = None,
+                 prune: "bool | None" = None) -> int:
     """把一个变体的包 + 新的下载页传上去。**只碰这个变体自己的文件名**，
     另一个变体在服务器上那几份原样不动（2026-09-09「win10 版本不变」）。"""
     v = variant or VARIANTS["win10"]
@@ -306,7 +309,7 @@ def _publish_web(cfg: dict, setup: Path, manifest: str, page: str,
     print(f"[发布] 云端已更新：{setup.name} 已上传，{v.latest} 已指向它。")
     if zip_path is not None:
         print(f"[发布] 同时放了 {v.latest_zip} 与 {v.latest_raw}（浏览器拦 exe 时的两条备选）。")
-    _prune_remote(cfg, v)
+    _prune_remote(cfg, v, enabled=prune)
     if url:
         print(f"[发布] 下载页：{url}")
     return 0
@@ -362,7 +365,8 @@ def prune_enabled(argv: "list[str] | None" = None) -> bool:
     return "--prune" in list(sys.argv if argv is None else argv)
 
 
-def _prune_remote(cfg: dict, v: Variant, keep: int = KEEP_VERSIONS) -> None:
+def _prune_remote(cfg: dict, v: Variant, keep: int = KEEP_VERSIONS,
+                  enabled: "bool | None" = None) -> None:
     """清掉这个变体在服务器上多余的历史包（2026-09-16 用户「以后最多只留两版」）。
 
     两步走：先 `ls -1` 把目录列回来交给 `files_to_prune` 定夺，再照着名字删。多一趟
@@ -371,7 +375,7 @@ def _prune_remote(cfg: dict, v: Variant, keep: int = KEEP_VERSIONS) -> None:
     **失败一律不影响发布结果**：包已经传上去、恒定名也已经指过去了，清不干净只是多占地方。
     所以这里只如实说一句就返回，不回错误码——让「没清干净」看着像「没发出去」更糟。
     """
-    if not prune_enabled():
+    if not (prune_enabled() if enabled is None else enabled):
         print("[发布] 旧包清理这次没开（要清加 --prune）：真往服务器删文件那条路还没验过。")
         return
     remote = str(cfg.get("remote_dir") or "").rstrip("/")
@@ -411,10 +415,31 @@ def _prune_remote(cfg: dict, v: Variant, keep: int = KEEP_VERSIONS) -> None:
 def _git(*args: str) -> str:
     # core.quotepath=false + utf-8：仓库里全是中文文件名，不指定的话拒发理由里列出来的是
     # \350\243... 八进制转义，看不出是哪个文件挡的路（铁律 6）
-    out = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=str(ROOT),
+    # --no-optional-locks：几个会话共用这棵树，别人正提交时 `git status` 不去抢 index.lock（2026-10-04）
+    out = subprocess.run(["git", "--no-optional-locks", "-c", "core.quotepath=false", *args], cwd=str(ROOT),
                          capture_output=True, text=True, encoding="utf-8",
                          timeout=30, check=True)
     return out.stdout.strip()
+
+
+def _verify_dist():
+    """tools/verify_dist.py（同目录）。按包名或按文件名都 import 得到：
+    测试里是 `tools.publish_release`，命令行与 publish_resume 里是顶层的 `publish_release`。"""
+    try:
+        from tools import verify_dist
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import verify_dist  # type: ignore[no-redef]
+    return verify_dist
+
+
+def stamp_reasons(variant: "Variant | None" = None) -> list:
+    """第四条单拿出来：这个包过没过 tools/verify_dist.py（返回中文理由，空 = 过了）。
+
+    `--allow-dirty` 只放得过「树脏 / HEAD 动过 / 构建信息不 clean」那三条；这一条它放不过
+    ——没过检查的包可能缺模板、夹带真配置与 key、根本起不来（2026-10-04 复核）。"""
+    v = variant or VARIANTS["win10"]
+    return _verify_dist().stamp_problems(ROOT / "dist" / v.dist_name)
 
 
 def check_build_is_publishable(variant: "Variant | None" = None) -> tuple[bool, list[str]]:
@@ -432,6 +457,9 @@ def check_build_is_publishable(variant: "Variant | None" = None) -> tuple[bool, 
 
     查不到 git 或读不到 build_info 一律**拒发**（fail-closed）：失败时默认放行的闸门
     比没有闸门更糟，它让人以为查过了。
+
+    2026-10-04 加第四条：包里要有 `tools/verify_dist.py` 写的检查戳，结果是通过、
+    而且与这个包的 build_info 和 ERPF.exe 对得上（判据在 `verify_dist.stamp_problems`）。
     """
     reasons: list[str] = []
     v = variant or VARIANTS["win10"]
@@ -450,6 +478,10 @@ def check_build_is_publishable(variant: "Variant | None" = None) -> tuple[bool, 
     if info and not info.get("clean"):
         reasons.append("构建那一刻工作树不干净：包里可能夹带了没提交的改动"
                        f"（构建于 {info.get('built_at') or '时间未知'}）。")
+    if info:
+        # 第四条（2026-10-04）：这个包过了 tools/verify_dist.py（模板、密钥、冻结自检、DLL 闭包），
+        # 而且过的就是眼前这个包。只在构建脚本里调一次会被手工 / 并行发版绕过去，所以在这里认戳。
+        reasons += stamp_reasons(v)
     try:
         head_now = _git("rev-parse", "--short", "HEAD")
         dirty_now = _git("status", "--porcelain")
@@ -473,11 +505,12 @@ def check_build_is_publishable(variant: "Variant | None" = None) -> tuple[bool, 
     return (not reasons), reasons
 
 
-def _passes_publish_gate(variant: "Variant | None" = None) -> bool:
+def _passes_publish_gate(variant: "Variant | None" = None, allow_dirty: "bool | None" = None) -> bool:
     """闸门判定 + 中文说明。放行返回 True；拒发时已经把理由打完了。
 
     `--allow-dirty` 是逃生口：放行，但把问题原样打出来并追加进 dist_installer/publish.log
     ——逃生口用过这件事本身不许无痕。
+    它放不过第四条（发布前检查戳，见 `stamp_reasons`）。
     """
     ok, reasons = check_build_is_publishable(variant)
     if ok:
@@ -485,9 +518,15 @@ def _passes_publish_gate(variant: "Variant | None" = None) -> bool:
     print("[发布] 这个包不能发给客户：")
     for line in reasons:
         print(f"[发布]   - {line}")
-    if "--allow-dirty" not in sys.argv:
+    if not ("--allow-dirty" in sys.argv if allow_dirty is None else allow_dirty):
         print("[发布] 已停下，什么都没上传。先提交或还原改动、重新构建一次再发。")
         print("[发布] 确实要强行发布（例如临时给人验一个包），显式加 --allow-dirty 重跑。")
+        return False
+    hard = stamp_reasons(variant)
+    if hard:
+        print("[发布] 已停下，什么都没上传：--allow-dirty 放不过「发布前检查」这一条——")
+        for line in hard:
+            print(f"[发布]   - {line}")
         return False
     print("[发布] !! 已用 --allow-dirty 强行放行，上面这些问题原样带进了这次发布 !!")
     try:
@@ -500,7 +539,37 @@ def _passes_publish_gate(variant: "Variant | None" = None) -> bool:
     return True
 
 
-def main() -> int:
+def build_parser():
+    """命令行参数（2026-10-04 加）。原先一个参数都不认：`--help` 也好、打错一个字母也好，
+    统统照常往服务器发（0.8.0 发版记录里有人拿 --help 探参数，靠脏树闸门才没发出去）。"""
+    import argparse
+
+    p = argparse.ArgumentParser(
+        prog="publish_release.py",
+        allow_abbrev=False,  # `--pr` 不许被认成 --prune、`--a` 不许被认成 --allow-dirty
+        description="把 dist_installer 里当前版本的安装包发到云服务器下载页。"
+                    "构建（build_installer.bat / tools\\build_win7.ps1）不会自动发布，发布只走这一条命令。")
+    p.add_argument("--win7", action="store_true", help="发 Win7 那份（缺省发 Win10 那份）")
+    p.add_argument("--dry-run", action="store_true",
+                   help="只看：查闸门、算 SHA-256、说要传什么，不连服务器、不打 zip、不上传")
+    p.add_argument("--allow-dirty", action="store_true",
+                   help="闸门不过也强行发（会记进 dist_installer\\publish.log）")
+    p.add_argument("--prune", action="store_true", help="发完顺手清掉这个变体在服务器上多余的旧包")
+    return p
+
+
+def parse_args(argv: "list[str] | None" = None):
+    """解析参数；认不出的参数返回 (None, 那几个参数)——**认不出就什么都不做**，不猜意思。"""
+    args, unknown = build_parser().parse_known_args(sys.argv[1:] if argv is None else argv)
+    return (None, unknown) if unknown else (args, [])
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    args, unknown = parse_args(argv)
+    if args is None:
+        print(f"[发布] 不认识的参数：{' '.join(unknown)}。什么都没做；看用法加 --help。")
+        return 2
+
     from bll import clock
     from bll.config import load_paths_config
     from bll.version import VERSION
@@ -518,7 +587,7 @@ def main() -> int:
     # 发哪个变体：默认 Win10（历史行为一字不变），`--win7` 发 Win7 那份。
     # 2026-09-09 用户「做一个 win7 能用的版本发布网上，win10 版本不变」——所以这是两次
     # 独立的发布，各自过各自的闸门，谁也不覆盖谁的文件。
-    variant = VARIANTS["win7"] if "--win7" in sys.argv else VARIANTS["win10"]
+    variant = VARIANTS["win7"] if args.win7 else VARIANTS["win10"]
     setup = ROOT / "dist_installer" / variant.setup_name(VERSION)
     if not setup.is_file():
         print(f"[发布] 找不到当前版本的安装包：{setup}")
@@ -530,7 +599,9 @@ def main() -> int:
 
     # 闸门放在这里：**确实有东西要发**才查（没配发布目标时上面已经如实跳过、什么都不会发出去，
     # 那种情况下拦一道只会吵人）。
-    if not _passes_publish_gate(variant):
+    if args.dry_run:
+        return _dry_run(web, setup, variant)
+    if not _passes_publish_gate(variant, allow_dirty=args.allow_dirty):
         return 1
 
     # 下载页与版本清单上的「发布时间」是给厂里人看的，走北京时间（bll/clock.py，
@@ -546,7 +617,27 @@ def main() -> int:
 
     return _publish_web(web, setup, manifest,
                         _page_for_all_variants(VERSION, now, variant, zip_path, web),
-                        zip_path, variant)
+                        zip_path, variant, prune=args.prune)
+
+
+def _dry_run(web: dict, setup: Path, variant: Variant) -> int:
+    """`--dry-run`：只在本机查和算，**一个网络连接都不开**——不问服务器另一个变体的事实、
+    不打 zip、不 scp。返回码与真发时闸门那一步一致：闸门不过返回 1。"""
+    ok, reasons = check_build_is_publishable(variant)
+    sha = hashlib.sha256(setup.read_bytes()).hexdigest()
+    print(f"[发布] 只看不发（--dry-run）：{variant.title} 那份")
+    print(f"[发布]   安装包：{setup.name}（{setup.stat().st_size / 1048576:.1f} MB）")
+    print(f"[发布]   SHA-256：{sha}")
+    print(f"[发布]   会传到：{web.get('ssh_target')}:{str(web.get('remote_dir')).rstrip('/')}/"
+          f"（带版本号包、zip、版本清单、下载页；恒定名 {variant.latest} 指向它）")
+    if ok:
+        print("[发布]   闸门：通过")
+    else:
+        print("[发布]   闸门：不通过——")
+        for line in reasons:
+            print(f"[发布]     - {line}")
+    print("[发布] 没有连服务器、没有打 zip、没有上传。")
+    return 0 if ok else 1
 
 
 def _remote_facts(cfg: dict, v: Variant) -> dict | None:

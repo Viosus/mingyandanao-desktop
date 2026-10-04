@@ -1,0 +1,6 @@
+# 批处理一律 CRLF（2026-10-04）。cmd.exe 只认 CRLF：裸 LF 的 .bat 在 chcp 65001 下会被从中间
+# 把行切断，满屏 "... is not recognized as an internal or external command"（2026-08-27 打包时实测）。
+# 仓库里存的是 LF，检出时按这里换成 CRLF，不再看各台机器的 core.autocrlf。
+# 这一行管不到「工具事后把文件写成 LF」，所以 tests/test_build_chain.py 另外逐个查磁盘上的文件。
+*.bat text eol=crlf
+*.cmd text eol=crlf
