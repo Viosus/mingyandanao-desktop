@@ -21,6 +21,24 @@ CAD 通道状态、数据口径声明、库统计、版本、文档入口这些*
 **2026-09-25 起每一组都这么办**（切页卡顿那一轮）：进门只读账号、外观与当前露着的那一组，
 模型 / CAD / 高级切过去那一刻才读各自的（`_refresh_section`）；`showEvent` 不再整页 `refresh()`。
 
+2026-10-04 卡顿与瘦身 W12（四件，别退回去）：
+- **进门一条库连接都不开**：底栏那句库状态原先挂在 `_refresh_account` 上、每次进门都刷（云库上新建一条
+  连接 0.6～0.75 秒），现在只在登录 / 登出 / 刷新配置做完之后刷（`_refresh_footer`）。带着能认的 focus
+  进门时那一组只由 `apply_params` 读一次（`on_enter`）。停在「模型」那一组时进门仍会数一次「待上云」——
+  那是露着的那一组自己的数，不在这一条里。
+- **登录、登出、刷新配置、同步综合管理系统、列出 / 保存维护权限在后台跑**（`_run_job`，借
+  `brain_tasks.BrainTask` 的退出等待与「正在退出」开关，不要明言大脑 client）：跑着时对应的键灰着，
+  结果回界面线程才摆；登录那串的先后（auth.yaml 先取、令牌先验再落盘）与逐份那几行在 bll 里，一字没动；
+  点之前照旧先 `_forget_db_failures()`。测试缝只认 `upload_tasks.SYNC` 那一个。
+- **外观下拉**：滚轮不抢焦点，没点过的下拉滚轮扫过去不换格（`_WheelOnlyWhenFocused`）；换了格等
+  `_APPEARANCE_DEBOUNCE_MS` 没再换才重抛光最后那次（整个应用重抛光一遍）。**ui.yaml 每换一格当场写**
+  （带 ui_version，几毫秒）：延迟的只有重抛光——选完不到 300 毫秒就关程序，下次启动照样是人选的那个；
+  写不下去当场说「外观设置存不下来」、不排重抛光（复核同日改：原先连写也一起延迟，关得快就静默丢了）。
+- **登录 / 登出 / 刷新配置、同步综合管理系统在跑时点 ×，壳层先问一句**（`asks_on_quit`）：
+  每份配置各有超时，退出要等它做完，窗口一藏人以为关了、马上重开就是两份进程同时写配置。
+- **「关于」每次进门只读一遍**，拆旧标签之前先藏（`AboutPanel._fill`、`_fill_grid`）：原先重进一次
+  冒出 24～48 张没有主人的标签小窗。
+
 两条安全口径（别放宽）：
 - **key 只读打码，界面里不给编辑**。`bll/config.py` 的白名单只允许写 `ui.yaml`，
   含 API key 的 `llm.yaml` 与含 cloud_secret 的 `auth.yaml` 程序永远不写。
@@ -32,7 +50,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -76,6 +94,40 @@ _SECTIONS = (
 _INFO_SECTIONS = (("about", "关于"),)
 
 _FONT_SCALES = (("小", 0.9), ("标准", 1.0), ("大", 1.15), ("特大", 1.3))
+
+#: 外观下拉换了之后等多久才真应用（W12）：连着按方向键 / 连点几下只应用最后那一下。
+#: 应用一次 = 整个应用重抛光一遍（开发机 1.5 秒上下、普通电脑估计 5～12 秒），每换一格来一遍就是卡死。
+#: 这是界面节拍不是业务限值，与 `drag_feedback` 的 120 毫秒、会议搜索的 250 毫秒同一类
+_APPEARANCE_DEBOUNCE_MS = 300
+
+#: 在跑时点标题栏 × 也要先问一句的那几把（`BrainTask.asks_on_quit`）：退出要等得久、人又看不见
+_ASK_ON_QUIT_KEYS = frozenset({"auth", "crm"})
+
+#: 后台活跑着时退出确认框说的那句（`brain_tasks.busy_quit_note` 收它）。只说事实：在做什么、退出会怎样。
+#: 不写秒数——一次登录要取四五份配置、每份各有超时，没有一个兜得住的总数
+_QUIT_SAID = "{label}，还没做完。退出会等它做完再关（网络慢时要等到它超时），只是这次看不到结果。"
+
+
+class _WheelOnlyWhenFocused(QObject):
+    """下拉上的滚轮只在**点过它**（有焦点）或弹出框开着时才算数（W12）。
+
+    原先页面上随手一滚，指针恰好扫过「字号」「主题」，设置就被改掉、整个应用重抛光一遍——人根本没想动它。
+    焦点策略改 StrongFocus 只管「滚轮不再抢焦点」，QComboBox 自己的 wheelEvent 不看焦点照样换格，
+    换成 `activated` 信号也挡不住（滚轮同样发它），所以要在这里把事件拦下。
+    拦下时 `ignore()` 再返回 True：下拉不收，事件照常往父控件传（外面若有滚动区，照样滚）。
+    """
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.Wheel and isinstance(obj, QComboBox):
+            try:
+                popup_open = obj.view().isVisible()
+                focused = obj.hasFocus()
+            except RuntimeError:
+                return False
+            if not focused and not popup_open:
+                event.ignore()
+                return True
+        return False
 
 
 def _mask_key(key: str) -> str:
@@ -121,6 +173,17 @@ class SettingsActivity(PageActivity):
         head.addWidget(title)
         head.addStretch()
         layout.addLayout(head)
+
+        # W12（2026-10-04）：几颗要走网络 / 连库的键在后台跑（`_run_job`），这里记着哪件活在跑；
+        # 下拉的滚轮闸门与外观的延迟应用在建各组之前就要在
+        self._jobs: dict = {}
+        self._wheel_guard = _WheelOnlyWhenFocused(self)
+        self._appearance_timer = QTimer(self)
+        self._appearance_timer.setSingleShot(True)
+        self._appearance_timer.setInterval(_APPEARANCE_DEBOUNCE_MS)
+        self._appearance_timer.timeout.connect(self._apply_appearance)
+        #: 「关于」露出来了、还没读（showEvent 置上，排一拍再看；那一组读过就放下）
+        self._about_show_pending = False
 
         body = QHBoxLayout()
         body.setSpacing(16)
@@ -178,11 +241,15 @@ class SettingsActivity(PageActivity):
             "model": self._refresh_model,
             "cad": self._refresh_cad,
             "advanced": self._refresh_advanced,
-            "about": self._about.refresh,
+            "about": self._read_about,
         }
         fn = readers.get(key)
         if fn is not None:
             fn()
+
+    def _read_about(self) -> None:
+        self._about_show_pending = False      # 读过了：showEvent 排的那一拍不用再读
+        self._about.refresh()
 
     def current_section(self) -> str:
         """左边现在选中的是哪一组（key）。"""
@@ -210,16 +277,49 @@ class SettingsActivity(PageActivity):
         # **这里不再 `refresh()`**（2026-09-25 切页卡顿那一轮）：进门的读数由 `on_enter` 发起一次，
         # 拎到单独窗口里时壳层也会补一次 `on_enter(None)`；露出来就再读一遍是白做。
         # 上次停在「关于」、这次没带 focus 直接回到设置页：那一组还是要新的（库统计会变），
-        # 不然摆着的是上一次进来时读的数。停在别的组时不读，理由同 show_section
+        # 不然摆着的是上一次进来时读的数。停在别的组时不读，理由同 show_section。
+        # **只排一拍、不当场读**（2026-10-04 卡顿与瘦身 W12）：壳层是先切栈（这里）再 `on_enter`，
+        # on_enter 那一下也会读「关于」——原先一进门读两三遍，后一遍把前一遍刚摆上的标签拆下来，
+        # 那批标签就成了满屏没有主人的小窗（实测 24～48 张）。紧跟着的 on_enter 读过了，这一拍就什么都不做
         if self._stack.currentWidget() is self._about:
-            self._about.refresh()
+            self._about_show_pending = True
+            QTimer.singleShot(0, self._about_after_show)
+
+    def _about_after_show(self) -> None:
+        if not self._about_show_pending:
+            return
+        self._about_show_pending = False
+        try:
+            if self.isVisible() and self._stack.currentWidget() is self._about:
+                self._about.refresh()
+        except RuntimeError:
+            pass          # 这一页已经被 Qt 释放了
+
+    def on_enter(self, params: dict | None = None) -> str:
+        """进门（W12）：带着能认的 focus 时，那一组交给 `apply_params` 读一次，这里不先读一遍当前那组。
+
+        原先 `refresh()` 读当前那一组、`apply_params` → `show_section` 又读要去的那一组——停在「关于」
+        再从头像菜单点「关于」就是同一组读两遍（再加 showEvent 一遍）。返回值照基类：就是 apply_params 那句。
+        """
+        focus = str((params or {}).get("focus") or "").strip()
+        if focus and focus in self._pages_by_key:
+            self._enter_reads(skip_section=True, skip_account=(focus == "account"))
+        else:
+            self.refresh()
+        return self.apply_params(params) if params else ""
 
     def refresh(self) -> None:
         """进门那一下读：账号、外观、加上**现在露着的那一组**（别的组切过去时再读，见 `_refresh_section`）。"""
-        self._refresh_account()
+        self._enter_reads()
+
+    def _enter_reads(self, *, skip_section: bool = False, skip_account: bool = False) -> None:
+        if not skip_account:
+            self._refresh_account()
         # 外观那几格也按配置重摆（P7 复核）：从眼睛右键点了「不显示眼睛助手」，这里原先仍写着「显示」，
         # 再选「显示」不算改动、信号不发，眼睛就回不来；过时的吸附角还会在下次改动时把拖好的位置冲掉
         self._load_appearance()
+        if skip_section:
+            return
         current = self.current_section()
         if current != "account":
             self._refresh_section(current)
@@ -233,14 +333,14 @@ class SettingsActivity(PageActivity):
         # 2026-09-24 起浅色是缺省（照抄得到大脑），排在前面；深色留作可选
         self._theme_box.addItem("浅色", "light")
         self._theme_box.addItem("深色", "dark")
-        self._theme_box.currentIndexChanged.connect(self._on_appearance_changed)
+        self._theme_box.currentIndexChanged.connect(self._schedule_appearance)
         grid.addWidget(_label("主题"), 0, 0)
         grid.addWidget(self._theme_box, 0, 1)
 
         self._scale_box = QComboBox()
         for label, value in _FONT_SCALES:
             self._scale_box.addItem(label, value)
-        self._scale_box.currentIndexChanged.connect(self._on_appearance_changed)
+        self._scale_box.currentIndexChanged.connect(self._schedule_appearance)
         grid.addWidget(_label("字号"), 1, 0)
         grid.addWidget(self._scale_box, 1, 1)
 
@@ -248,7 +348,7 @@ class SettingsActivity(PageActivity):
         self._font_box.addItem("跟随系统", "")
         for name in ("Microsoft YaHei", "微软雅黑", "PingFang SC", "SimHei", "Noto Sans CJK SC"):
             self._font_box.addItem(name, name)
-        self._font_box.currentIndexChanged.connect(self._on_appearance_changed)
+        self._font_box.currentIndexChanged.connect(self._schedule_appearance)
         grid.addWidget(_label("字体"), 2, 0)
         grid.addWidget(self._font_box, 2, 1)
 
@@ -271,6 +371,12 @@ class SettingsActivity(PageActivity):
         grid.addWidget(self._eye_corner_box, 4, 1)
         # 原先这里有一段说明（即时生效、配色、眼睛怎么拖）——2026-09-28 铁律 12 删了
 
+        # 滚轮误改（W12）：滚轮不抢焦点，没点过的下拉滚轮滚过去也不换格（见 `_WheelOnlyWhenFocused`）
+        for box in (self._theme_box, self._scale_box, self._font_box,
+                    self._eye_box, self._eye_corner_box):
+            box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            box.installEventFilter(self._wheel_guard)
+
         self._load_appearance()
         return page
 
@@ -278,6 +384,8 @@ class SettingsActivity(PageActivity):
         """从配置回填（**回填期间不触发保存**，否则会把缺省值写回去）。"""
         from bll.config import load_ui_config, ui_theme
 
+        # 人刚选的那一下还在等（W12 的延迟应用）：先应用掉再重摆，不然重摆按配置里的旧值把它冲回去
+        self.flush_appearance()
         cfg = load_ui_config() or {}
         eye = cfg.get("eye") or {}
         self._loading_appearance = True
@@ -317,9 +425,32 @@ class SettingsActivity(PageActivity):
             reload()
         self._hint.setText("眼睛助手的设置已更新。")
 
-    def _on_appearance_changed(self) -> None:
+    def _schedule_appearance(self) -> None:
+        """主题 / 字号 / 字体换了一格：**ui.yaml 当场写**，重抛光等 `_APPEARANCE_DEBOUNCE_MS` 没再换才来最后那次（W12）。
+
+        重抛光一次就是整个应用重抛光一遍；原先每换一格（方向键按一下、滚轮滚一格）都来一遍。
+        写文件只要几毫秒，不跟着延迟（同日复核）：延迟的话，选完不到 300 毫秒就关程序，下拉上显示的是新的、
+        ui.yaml 里还是旧的，下次启动静默回到旧主题。写不下去当场说，也就不排重抛光。
+        回填（`_loading_appearance`）不算人选的，照旧不写不排。"""
         if getattr(self, "_loading_appearance", False):
             return
+        if not self._save_appearance():
+            self._appearance_timer.stop()
+            return
+        self._appearance_timer.start()          # 再换一格就重新计时
+
+    def flush_appearance(self) -> bool:
+        """还排着没重抛光的那一下当场重抛光（重摆那几格之前、用例里不想等那 300 毫秒时）。返回做了没有。
+
+        ui.yaml 在换格那一刻已经写过了，这里不再写一遍。"""
+        timer = getattr(self, "_appearance_timer", None)
+        if timer is None or not timer.isActive():
+            return False
+        self._apply_appearance()
+        return True
+
+    def _save_appearance(self) -> bool:
+        """把三个下拉此刻的值写进 ui.yaml（带 ui_version）。写不下去就在页底说一句、返回 False。"""
         from bll.config import UI_CONFIG_VERSION, update_ui_config
 
         theme = self._theme_box.currentData()
@@ -331,7 +462,20 @@ class SettingsActivity(PageActivity):
                              ui_version=UI_CONFIG_VERSION)
         except OSError as exc:
             self._hint.setText(f"外观设置存不下来：{exc}")
+            return False
+        return True
+
+    def _on_appearance_changed(self) -> None:
+        """当场写并重抛光（直接调进来的入口：用例与旧调用方）。"""
+        if getattr(self, "_loading_appearance", False):
             return
+        self._appearance_timer.stop()           # 排着的那一下就是这一下
+        if self._save_appearance():
+            self._apply_appearance()
+
+    def _apply_appearance(self) -> None:
+        """整个应用按 ui.yaml 重抛光一遍、通知壳层（计时器到点、flush、直接调用都走这里）。"""
+        self._appearance_timer.stop()
 
         from PySide6.QtWidgets import QApplication
 
@@ -413,6 +557,7 @@ class SettingsActivity(PageActivity):
         set_btn_role(self._caps_save_btn, "primary")
         self._caps_save_btn.clicked.connect(self._save_caps)
         self._caps_save_btn.setEnabled(False)
+        self._caps_load_btn = load_btn
         bar.addWidget(load_btn)
         bar.addWidget(self._caps_save_btn)
         bar.addStretch()
@@ -453,18 +598,112 @@ class SettingsActivity(PageActivity):
         except Exception:  # noqa: BLE001 - 判不出来就不摆
             return False
 
-    def _load_caps_members(self) -> None:
-        from PySide6.QtWidgets import QApplication
+    # ------------------------------------------------------------ 后台活（W12，2026-10-04）
 
+    def _job_buttons(self, key: str) -> list:
+        """每件后台活管哪几颗键（跑着时灰着）。登录、登出、刷新配置都要写配置 / 凭证，互相不能并着跑，
+        所以共用一个 key「auth」：哪一件在跑，三颗键一起灰。"""
+        names = {"auth": ("_login_btn", "_logout_btn", "_provision_btn"),
+                 "crm": ("_sync_btn",),
+                 "caps": ("_caps_load_btn", "_caps_save_btn")}.get(key, ())
+        return [b for b in (getattr(self, n, None) for n in names) if b is not None]
+
+    def _sync_job_buttons(self) -> None:
+        """按「哪件活在跑」摆每颗键的灰亮。保存权限键另看手上有没有名单（没有名单时本来就灰着）。"""
+        for key in ("auth", "crm", "caps"):
+            idle = key not in self._jobs
+            for btn in self._job_buttons(key):
+                try:
+                    if btn is getattr(self, "_caps_save_btn", None):
+                        btn.setEnabled(idle and bool(self._caps_members))
+                    else:
+                        btn.setEnabled(idle)
+                except RuntimeError:
+                    pass          # 已经被 Qt 释放了
+
+    def _run_job(self, key: str, job, *, label: str, writes: bool, on_done) -> bool:
+        """把要走网络 / 连库的那一段 `job()` 放到后台跑，跑完在界面线程上调 `on_done(结果, 出错了没有)`。
+
+        2026-10-04 卡顿与瘦身 W12（F5-11）：登录（一次登录请求 + 四五份配置，每份 10 秒超时）、刷新配置、
+        同步综合管理系统（每个客户一两条语句）、列出 / 保存维护权限原先全在界面线程上跑，网络一慢窗口就
+        「未响应」。现在用 `brain_tasks.BrainTask`（不要明言大脑的 client：`client_factory` 给 None）：
+        - 退出时壳层 `brain_tasks.wait_all(None)` 等它跑完（写配置写到一半就析构线程是 qFatal），
+          写类的活在退出确认框里说一句（`_QUIT_SAID`）；正在退出时不再起新的；
+        - 结果只用 Python 纯数据（元组 / 字符串 / 列表）过信号，PySide2 上也一样；
+        - **测试缝只有一个**：`upload_tasks.SYNC` 为 True（tests/conftest.py 钉的）时当场在调用它的线程上跑完、
+          当场调 `on_done`——既有的同步用例（`page._do_login()` 之后立刻看结果）一字不改照样过。
+        同一个 key 的活在跑时不再起第二件，返回 False。`job` 自己接住业务异常、返回人话；
+        漏出来的异常（只进日志）按「出错了」交给 `on_done`。
+        """
+        if key in self._jobs:
+            return False
+        from activity import brain_tasks, upload_tasks
+
+        if brain_tasks.quitting():
+            return False          # 人已经点了退出：不再起线程，这次也看不到结果
+        self._jobs[key] = None
+        self._sync_job_buttons()
+
+        def finish(result, failed: bool) -> None:
+            self._jobs.pop(key, None)
+            try:
+                self._sync_job_buttons()
+                if not brain_tasks.quitting():
+                    on_done(result, failed)
+            except RuntimeError:
+                pass              # 页面已经被 Qt 释放了（关窗之后排队送到的结果）
+
+        if upload_tasks.SYNC:
+            try:
+                result, failed = job(), False
+            except Exception as exc:  # noqa: BLE001 - 堆栈只进日志，界面给人话
+                import sys
+
+                print(f"[settings] 「{label}」出错：{exc!r}", file=sys.stderr, flush=True)
+                result, failed = None, True
+            finish(result, failed)
+            return True
+
+        task = brain_tasks.BrainTask(
+            lambda _client, _cancel, _progress: job(), client_factory=lambda: None,
+            label=label, writes=writes, quit_note=_QUIT_SAID.format(label=label) if writes else "",
+            # 登录 / 登出 / 刷新配置（四五份配置，每份各有超时）与同步综合管理系统（每个客户一两条语句）
+            # 退出要等很久、人又看不见：× 也先问一句，别让人以为关了马上重开、两份进程同时写配置（同 #124）
+            asks_on_quit=key in _ASK_ON_QUIT_KEYS)
+        # BrainTask 把漏出来的异常记日志后交一个 BrainError 回来（err 不为 None）：这里只当「出错了」
+        task.done.connect(lambda result, err: finish(result, err is not None))
+        self._jobs[key] = task
+        task.start()
+        return True
+
+    def _load_caps_members(self) -> str:
+        """列出本公司的人（后台跑，W12）。返回此刻那一行字（测试里当场跑完时就是结果）。"""
         from bll.auth import caps_admin
-        from bll.auth.caps import CAPS
 
         self._caps_hint.setText("正在读取…")
-        QApplication.processEvents()
-        members, why = caps_admin.list_members()
-        if members is None:
-            self._caps_hint.setText(why)
+
+        def job():
+            return caps_admin.list_members()
+
+        if not self._run_job("caps", job, label="正在列出本公司的人", writes=False,
+                             on_done=self._on_caps_listed):
+            self._caps_hint.setText("上一次还没做完。")
+        return self._caps_hint.text()
+
+    def _on_caps_listed(self, result, failed: bool, said: str = "") -> None:
+        if failed or not isinstance(result, tuple):
+            self._caps_hint.setText(said or "读取时出了内部错误。")
             return
+        members, why = result
+        if members is None:
+            self._caps_hint.setText(said or why)
+            return
+        self._fill_caps_table(members)
+        self._caps_hint.setText(said or f"共 {len(members)} 人。")
+
+    def _fill_caps_table(self, members: list) -> None:
+        from bll.auth.caps import CAPS
+
         self._caps_members = members
         t = self._caps_table
         t.setRowCount(len(members))
@@ -480,8 +719,7 @@ class SettingsActivity(PageActivity):
                 item.setCheckState(Qt.CheckState.Checked if cap in m["caps"] else Qt.CheckState.Unchecked)
                 t.setItem(i, self._CAPS_COL0 + j, item)
         t.resizeColumnsToContents()
-        self._caps_save_btn.setEnabled(bool(members))
-        self._caps_hint.setText(f"共 {len(members)} 人。")
+        self._sync_job_buttons()          # 保存键跟着名单亮（有活在跑时仍灰着）
 
     def _checked_caps(self, row: int) -> tuple[str, ...]:
         from bll.auth.caps import CAPS
@@ -494,9 +732,10 @@ class SettingsActivity(PageActivity):
         return tuple(out)
 
     def _save_caps(self) -> str:
-        """只发改过的那几个人。一个人没保存成不拦其余的人，逐个说出来。"""
-        from PySide6.QtWidgets import QApplication
+        """只发改过的那几个人。一个人没保存成不拦其余的人，逐个说出来。
 
+        后台跑（W12）：逐个发、发完再取一遍名单，都在同一件活里；表格与那一行字回到界面线程上才摆。
+        返回此刻那一行字（测试里当场跑完时就是结果）。"""
         from bll.auth import caps_admin
 
         changed = [(m["username"], self._checked_caps(i)) for i, m in enumerate(self._caps_members)
@@ -505,17 +744,27 @@ class SettingsActivity(PageActivity):
             self._caps_hint.setText("没有改动。")
             return "没有改动。"
         self._caps_hint.setText("正在保存…")
-        QApplication.processEvents()
-        fails = []
-        for username, caps in changed:
-            ok, why = caps_admin.assign(username, caps)
-            if not ok:
-                fails.append(why)
-        saved = len(changed) - len(fails)
-        said = f"已保存 {saved} 人的权限。" + ("".join(f"\n{w}" for w in fails))
-        self._load_caps_members()
-        self._caps_hint.setText(said)
-        return said
+
+        def job():
+            fails = []
+            for username, caps in changed:
+                ok, why = caps_admin.assign(username, caps)
+                if not ok:
+                    fails.append(why)
+            saved = len(changed) - len(fails)
+            said = f"已保存 {saved} 人的权限。" + ("".join(f"\n{w}" for w in fails))
+            return said, caps_admin.list_members()
+
+        def done(result, failed: bool) -> None:
+            if failed or not isinstance(result, tuple):
+                self._caps_hint.setText("保存时出了内部错误。")
+                return
+            said, listed = result
+            self._on_caps_listed(listed, False, said=said)
+
+        if not self._run_job("caps", job, label="正在保存维护权限", writes=True, on_done=done):
+            self._caps_hint.setText("上一次还没做完。")
+        return self._caps_hint.text()
 
     def _refresh_account(self) -> None:
         _fill_grid(self._account_grid, self._account_rows(), skip_after=89)
@@ -527,8 +776,12 @@ class SettingsActivity(PageActivity):
         refresh = self._shell("refresh_identity")
         if refresh is not None:
             refresh()
-        # 底栏那句连库状态也一起刷（2026-09-15）：公司库要登录才连，登录成功那一刻底栏还写着
-        # 「还没登录过公司账号」，原先要重启才消失
+        # 底栏那句连库状态**不在这里刷**（2026-10-04 W12）：这里每次进门都走，而刷底栏要连一次库
+        # （云库上新建一条连接 0.6～0.75 秒）。它只在登录 / 登出 / 刷新配置做完之后刷（`_refresh_footer`）
+
+    def _refresh_footer(self) -> None:
+        """底栏那句连库状态（2026-09-15）：公司库要登录才连，登录成功那一刻底栏还写着「还没登录过公司账号」，
+        原先要重启才消失。登录、登出、刷新配置做完都调它；连不上时底栏自己说 DbUnavailable 的原因。"""
         refresh_footer = self._shell("refresh_footer_stats")
         if refresh_footer is not None:
             refresh_footer()
@@ -623,45 +876,65 @@ class SettingsActivity(PageActivity):
             print(f"[settings] 查连库状态失败: {exc!r}", file=sys.stderr, flush=True)
         return rows
 
-    def _do_login(self) -> None:
+    def _do_login(self) -> str:
         """「登录」= 登录 + 把这台机器的四份配置一起取回来（2026-09-12 合一）。
 
         在此之前这一页有**两处**要输账号密码：这里的「登录」只拿身份、不下发配置，
         模型面板那颗「登录并连接」只拿 llm/db/oss、不留身份。同一套账号密码输两遍，
         而且做完任意一半都像是做完了——换台机器装好之后「登录了却连不上库」就是这么来的。
+
+        2026-10-04 W12：取配置那一串在后台跑（`_run_job`），登录 / 登出 / 刷新配置三颗键跑着时灰着；
+        `login_and_provision` 自己的先后（auth.yaml 先取、令牌先验过再落盘）与逐份那几行一字没动。
+        返回此刻 `_account_hint` 那一行（测试里当场跑完时就是结果）。
         """
         try:
             from bll.auth.provision import login_and_provision
         except ImportError:
             self._account_hint.setText("账号模块加载失败。")
-            return
+            return self._account_hint.text()
         user = self._login_user.text().strip()
         password = self._login_pass.text()
         if not user or not password:
             self._account_hint.setText("账号或密码没填。")
-            return
-        from PySide6.QtWidgets import QApplication
-
+            return self._account_hint.text()
+        if "auth" in self._jobs:
+            self._account_hint.setText("上一次还没做完。")
+            return self._account_hint.text()
         self._account_hint.setText("正在登录并取回配置…")
-        QApplication.processEvents()
         _forget_db_failures()       # 人点的登录：留着的公司库连接与上一次「连不上」的缓存都不要了
-        try:
-            _ok, lines, _sid = login_and_provision(user, password)
-        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
 
-            print(f"[auth] 登录异常: {exc!r}", file=sys.stderr, flush=True)
-            self._login_pass.clear()
+        def job():
+            try:
+                return login_and_provision(user, password)
+            except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+                import sys
+
+                print(f"[auth] 登录异常: {exc!r}", file=sys.stderr, flush=True)
+                return None
+
+        self._run_job("auth", job, label="正在登录并取回配置", writes=True, on_done=self._on_login_done)
+        return self._account_hint.text()
+
+    def _on_login_done(self, result, failed: bool) -> None:
+        self._login_pass.clear()
+        if failed or not isinstance(result, tuple):
             # 网络异常在 login_and_provision 里就接住了，能逃到这里的恰恰不是网络问题
             self._account_hint.setText("登录时出了内部错误。")
             return
-        self._login_pass.clear()
+        _ok, lines, _sid = result
         # 四行结果逐行显示：哪一份没取到要看得见，别用一句「登录成功」把它盖过去（铁律 3）
         self._account_hint.setText(chr(10).join(lines))
         self._refresh_account()
-        self._refresh_model()
+        self._refresh_model_if_shown()
+        self._refresh_footer()
         if _ok:
             self._warm_after_login()
+
+    def _refresh_model_if_shown(self) -> None:
+        """「模型」那一组露着才当场重读（W12）：它要连一次库数「待上云」、扫一遍缓存目录；
+        没露着的话切过去那一刻 `show_section` 本来就会读，这里读了也是白读。"""
+        if self.current_section() == "model":
+            self._refresh_model()
 
     def _warm_after_login(self):
         """登录成了：在后台迁一次旧的转换规则、刷一次规则与知识的本机快照（`bll.knowledge.startup.warm`）。
@@ -683,19 +956,38 @@ class SettingsActivity(PageActivity):
         self._warm_thread = thread
         return thread
 
-    def _do_logout(self) -> None:
+    def _do_logout(self) -> str:
+        """登出：删本机凭证、尽力通知服务器（那一下最多等 5 秒，W12 起在后台跑）。"""
         try:
             from bll.auth.service import AuthError, logout
         except ImportError:
             self._account_hint.setText("账号模块加载失败。")
-            return
-        try:
-            logout()
-        except AuthError as exc:
-            self._account_hint.setText(str(exc))
-            return
-        self._account_hint.setText("已登出。")
-        self._refresh_account()
+            return self._account_hint.text()
+        if "auth" in self._jobs:
+            self._account_hint.setText("上一次还没做完。")
+            return self._account_hint.text()
+
+        def job():
+            try:
+                logout()
+            except AuthError as exc:
+                return False, str(exc)
+            return True, ""
+
+        def done(result, failed: bool) -> None:
+            if failed or not isinstance(result, tuple):
+                self._account_hint.setText("登出时出了内部错误。")
+                return
+            ok, why = result
+            if not ok:
+                self._account_hint.setText(why)
+                return
+            self._account_hint.setText("已登出。")
+            self._refresh_account()
+            self._refresh_footer()
+
+        self._run_job("auth", job, label="正在登出", writes=True, on_done=done)
+        return self._account_hint.text()
 
     # ------------------------------------------------------------ 模型
 
@@ -719,6 +1011,7 @@ class SettingsActivity(PageActivity):
         refresh_btn = QPushButton("刷新配置")
         set_btn_role(refresh_btn, "primary")
         refresh_btn.clicked.connect(self._do_refresh_provision)
+        self._provision_btn = refresh_btn
         rl.addWidget(refresh_btn)
         rl.addStretch()
         grid.addWidget(row, 91, 1)
@@ -759,62 +1052,83 @@ class SettingsActivity(PageActivity):
         # 按钮下面原先常驻一句说明，2026-09-25 挪进 tooltip，2026-09-28 铁律 12 连 tooltip 也删了；
         # 同步的结果写到页面提示条（`_hint`）
         sync_btn.clicked.connect(self._do_sync_crm)
+        self._sync_btn = sync_btn
         sl.addWidget(sync_btn)
         sl.addStretch()
         grid.addWidget(sync_row, 93, 1)
         return page
 
     def _do_sync_crm(self) -> str:
-        from bll.erp_link.sync import sync_all
-        from bll.store import db
-
-        from PySide6.QtWidgets import QApplication
-
+        """同步综合管理系统（只读若依的表、写本库镜像）。W12 起在后台跑：每个客户一两条语句，
+        云库上一条 40～60 毫秒，客户一多界面线程上就是几十秒的「未响应」。
+        返回此刻 `_hint` 那一行（测试里当场跑完时就是逐段那几行）。"""
+        if "crm" in self._jobs:
+            self._hint.setText("上一次还没做完。")
+            return self._hint.text()
         self._hint.setText("正在同步…")
-        QApplication.processEvents()
         _forget_db_failures()       # 人点的同步：真去连一次，不吃上一次「连不上」的缓存
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            said = f"打不开数据库：{exc}"
-            self._hint.setText(said)
-            return said
-        try:
-            said = sync_all(conn)
-        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
 
-            print(f"[erp_link] 同步异常: {exc!r}", file=sys.stderr, flush=True)
-            said = "同步时出了内部错误。"
-        finally:
-            conn.close()
-        self._hint.setText(said)
-        return said
+        def job():
+            from bll.erp_link.sync import sync_all
+            from bll.store import db
+
+            try:
+                conn = db.connect()
+            except OSError as exc:
+                # DbUnavailable 的中文原因原样说出来（未登录 / 口令被换 / 连不上）
+                return f"打不开数据库：{exc}"
+            try:
+                return sync_all(conn)
+            except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+                import sys
+
+                print(f"[erp_link] 同步异常: {exc!r}", file=sys.stderr, flush=True)
+                return "同步时出了内部错误。"
+            finally:
+                conn.close()
+
+        def done(result, failed: bool) -> None:
+            self._hint.setText("同步时出了内部错误。" if failed else str(result or ""))
+
+        self._run_job("crm", job, label="正在同步综合管理系统", writes=True, on_done=done)
+        return self._hint.text()
 
     def _do_refresh_provision(self) -> str:
         """「刷新配置」：用凭证里留着的会话令牌重拉四份配置，**不再要账号密码**。
 
-        会话过期（401）时如实说去账号栏重登，别让人对着一句「失败了」猜。
+        会话过期（401）时如实说去账号栏重登，别让人对着一句「失败了」猜。auth.yaml 被拒时
+        `refresh_provision` 自己停下、别的几份不换（那条判据在 bll 里，这里只摆它逐份说的话）。
+        W12 起在后台跑，跑着时登录 / 登出 / 刷新配置三颗键灰着。返回此刻 `_provision_hint` 那一行。
         """
         from bll.auth.provision import refresh_provision
-        from PySide6.QtWidgets import QApplication
 
+        if "auth" in self._jobs:
+            self._provision_hint.setText("上一次还没做完。")
+            return self._provision_hint.text()
         self._provision_hint.setText("正在从公司服务器取回配置…")
-        QApplication.processEvents()
         _forget_db_failures()       # 人点的刷新配置：留着的公司库连接与上一次「连不上」的缓存都不要了
-        try:
-            any_ok, results = refresh_provision()
-        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
 
-            print(f"[provision] 刷新配置异常: {exc!r}", file=sys.stderr, flush=True)
-            any_ok, results = False, ["取配置时出了内部错误。"]
-        said = chr(10).join(results)
-        self._provision_hint.setText(said)
-        if any_ok:
-            self._refresh_model()
-            self._refresh_account()
-        return said
+        def job():
+            try:
+                return refresh_provision()
+            except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+                import sys
+
+                print(f"[provision] 刷新配置异常: {exc!r}", file=sys.stderr, flush=True)
+                return False, ["取配置时出了内部错误。"]
+
+        def done(result, failed: bool) -> None:
+            if failed or not isinstance(result, tuple):
+                result = (False, ["取配置时出了内部错误。"])
+            any_ok, results = result
+            self._provision_hint.setText(chr(10).join(results))
+            if any_ok:
+                self._refresh_model_if_shown()
+                self._refresh_account()
+                self._refresh_footer()
+
+        self._run_job("auth", job, label="正在从公司服务器取回配置", writes=True, on_done=done)
+        return self._provision_hint.text()
 
     def _pending_note(self) -> str:
         """「库里还有 N 份没上云」。这是「去本地化」做完没做完的唯一一个可核对的数字。
@@ -1186,6 +1500,7 @@ def _fill_grid(grid: QGridLayout, rows: list[tuple[str, str]], *,
         w = item.widget()
         if w is not None:
             grid.removeWidget(w)
+            w.hide()            # 先藏再拆：理由同 about_activity.AboutPanel._fill（不藏就成了没有主人的小窗）
             w.setParent(None)
             w.deleteLater()
     for i, (label, value) in enumerate(rows):

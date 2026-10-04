@@ -181,6 +181,11 @@ class AboutPanel(QWidget):
             item = grid.takeAt(0)
             w = item.widget()
             if w is not None:
+                # **先藏再拆**（2026-10-04 卡顿与瘦身 W12）：刚摆进一个露着的布局的标签身上排着一个
+                # 「待显示」，不藏就 setParent(None) 的话那一下照样送到——它成了一张没有主人的顶层小窗
+                # （Windows 上各带一个原生窗口），直到 deleteLater 真删掉为止。重进设置页「关于」实测
+                # 一次 24～48 张。光 deleteLater 不拆也不行：拆下来的那几格会在框里多留一帧
+                w.hide()
                 w.setParent(None)
                 w.deleteLater()
         for i, (label, value) in enumerate(rows):
@@ -234,9 +239,30 @@ class AboutActivity(PageActivity):
         """老测试按格子取「出品」那一行（`page._grids["app"]`），真身在 AboutPanel。"""
         return self._panel._grids   # noqa: SLF001
 
+    #: 露出来之后还没读过（W12）：`showEvent` 置上、排一拍再看；`refresh()` 读过就放下
+    _show_pending = False
+
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        self.refresh()
+        # **一次进门只读一遍**（2026-10-04 卡顿与瘦身 W12）：`_go` 是先切栈（这里）再 `on_enter`（又一次
+        # refresh），原先一进门读两遍、第二遍把第一遍刚摆上的标签拆下来，那批就成了满屏的小窗。
+        # 这里只排一拍：紧跟着来的 on_enter 读过了，这一拍什么都不做；没有 on_enter 跟着（窗口从最小化
+        # 还原这类）才在这一拍里读
+        self._show_pending = True
+        from PySide6.QtCore import QTimer
+
+        QTimer.singleShot(0, self._refresh_after_show)
+
+    def _refresh_after_show(self) -> None:
+        if not self._show_pending:
+            return
+        self._show_pending = False
+        try:
+            if self.isVisible():
+                self._panel.refresh()
+        except RuntimeError:
+            pass          # 这一页已经被 Qt 释放了
 
     def refresh(self) -> None:
+        self._show_pending = False
         self._panel.refresh()
