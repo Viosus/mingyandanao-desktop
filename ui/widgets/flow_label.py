@@ -29,12 +29,20 @@ QLabel 开了 wordWrap 之后，它的 `sizeHint()` / `minimumSizeHint()` 是按
 问的宽度、文字和答案，同样的再问就直接给——**给的数与 QLabel 自己算的一个像素不差**，
 只是不再重复算。字体、样式、调色板、内容边距一变就清掉；换互动方式（可选中 / 不可选中，流式输出时
 正文先不给选中）也清掉：两种情况下 QLabel 走的是两条排版路，高度可能差一两个像素。
+
+**按宽度记几份，不只记上一次（2026-10-04 D12 复核）**：一次布局里同一个标签会被问 4～7 个**不同**的宽度
+（640 / 610 / 642 / 1151 / 532…：滚动区、列、气泡各问一遍），只记上一次的话几乎每问都落空——
+长对话点一次「更早的对话」实测真排版 5840 次、卡 1.3～3.5 秒且越点越慢。现在同一段文字下按宽度记最多
+`_HFW_KEEP` 份（满了丢最早记的那份），文字一换整份重来；作废的时机与上面一样。
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
+
+#: 同一段文字下按宽度记几份高度（见文件头「按宽度记几份」）
+_HFW_KEEP = 8
 
 #: 这几种变化之后记下的高度作废（字号、QSS、主题、内容边距都可能改排版）
 _RESET_EVENTS = (QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.PaletteChange,
@@ -46,8 +54,9 @@ class FlowLabel(QLabel):
 
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
-        #: 上一次 heightForWidth 的 (键, 高)。键 = (宽, 文字)；见文件头「高度记一笔」
-        self._hfw_memo: tuple | None = None
+        #: heightForWidth 记下的高度：这段文字（`_hfw_text`）下 {宽: 高}；见文件头「高度记一笔」
+        self._hfw_text: str | None = None
+        self._hfw_memo: dict | None = None
         self.setWordWrap(True)
         self.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -65,12 +74,19 @@ class FlowLabel(QLabel):
         return QSize(w, self._height_for(w))
 
     def heightForWidth(self, width: int) -> int:  # noqa: N802
-        key = (int(width), self.text())
+        text = self.text()
         memo = getattr(self, "_hfw_memo", None)
-        if memo is not None and memo[0] == key:
-            return memo[1]
-        h = super().heightForWidth(width)
-        self._hfw_memo = (key, h)
+        if memo is None or getattr(self, "_hfw_text", None) != text:
+            memo = {}
+            self._hfw_memo = memo
+            self._hfw_text = text
+        w = int(width)
+        h = memo.get(w)
+        if h is None:
+            h = super().heightForWidth(width)
+            if len(memo) >= _HFW_KEEP:
+                memo.pop(next(iter(memo)))      # 满了丢最早记的那份
+            memo[w] = h
         return h
 
     def changeEvent(self, event) -> None:  # noqa: N802

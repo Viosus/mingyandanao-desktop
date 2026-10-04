@@ -61,6 +61,10 @@ eye:
 chat:
   dock_width: 420         # 常驻分栏时的宽度
   right_panel: false      # 右侧功能栏是否展开（仅对话独占模式可用）
+  # 打开一个对话时先摆最后几条记录，更早的点消息列最上面的「更早的对话」一批一批补（每次补这么多条）。
+  # 代码里有同一份缺省（activity/chat_activity.py 的 HISTORY_RENDER_DEFAULT）：老机器那份 ui.yaml
+  # 读不到这一格就照缺省摆。写坏了退回 40，越界夹到 1–1000
+  history_render_turns: 40
 
 # 主窗口
 window:

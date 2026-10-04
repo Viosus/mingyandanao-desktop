@@ -113,6 +113,30 @@ def test_flow_label_heights_equal_qlabels_before_and_after_a_font_change(selecta
     assert flow.heightForWidth(333) > before, "字号变大了还给旧高度：记下来的那份没作废"
 
 
+def test_flow_label_keeps_several_widths_and_each_is_pixel_exact() -> None:
+    """一次布局里同一个标签会被问好几个不同的宽度（2026-10-04 D12 复核：只记上一次的话几乎每问都落空，
+    长对话点一次「更早的对话」卡 1.3～3.5 秒）。按宽度记几份，每一份都得与 QLabel 自己算的一像素不差；
+    记满了丢最早那份，文字一换整份重来。"""
+    from ui.widgets import flow_label
+
+    flow, plain = _twin(_TEXT * 3)
+    widths = (640, 610, 642, 1151, 532, 610, 640, 1151)
+    for w in widths:
+        assert flow.heightForWidth(w) == plain.heightForWidth(w), w
+    assert set(flow._hfw_memo) == set(widths)                                  # noqa: SLF001
+    for w in widths:                                                             # 第二轮全走记下来的那几份
+        assert flow.heightForWidth(w) == plain.heightForWidth(w), w
+    many = list(range(200, 200 + 20 * (flow_label._HFW_KEEP + 3), 20))
+    for w in many:
+        assert flow.heightForWidth(w) == plain.heightForWidth(w), w
+    assert len(flow._hfw_memo) == flow_label._HFW_KEEP                          # noqa: SLF001
+    assert many[0] not in flow._hfw_memo and many[-1] in flow._hfw_memo        # noqa: SLF001
+    flow.setText(_TEXT)
+    plain.setText(_TEXT)
+    assert flow.heightForWidth(640) == plain.heightForWidth(640)
+    assert set(flow._hfw_memo) == {640}, "文字换了还留着旧文字的高度"            # noqa: SLF001
+
+
 def test_flow_label_memo_follows_text_and_stylesheet_changes() -> None:
     flow, plain = _twin("短")
     assert flow.heightForWidth(300) == plain.heightForWidth(300)

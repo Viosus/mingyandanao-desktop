@@ -30,7 +30,7 @@ import json
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -85,6 +85,31 @@ _INPUT_MIN_H = 44
 _INPUT_MAX_H = 168        # 约 8 行，再多就滚动
 _MESSAGE_SPACING = 18     # 消息间距：Claude 的呼吸感靠这个
 
+#: 打开一个对话时先摆最后几条记录（一条 = chat_turns 的一行，连同它的工具条），更早的由消息列
+#: 最上面那颗「更早的对话」一批一批往上补，一条都不丢（2026-10-04 用户拍板 D12「按推荐」）。
+#: 量过的动机：200 条的对话每次打开 AI 栏、换会话、拖分栏都要重排整段，开发机 0.4~0.54 秒、
+#: 普通电脑估 1~2.5 秒，而且随对话变长一直涨。
+#: **ui.yaml 的 `chat.history_render_turns` 可改，这里是同一份缺省**（铁律 4）：装过的机器那份
+#: ui.yaml 是当初写出来的，读不到这一格就照这个数摆。写坏了（不是整数）退回缺省，越界夹进范围。
+HISTORY_RENDER_DEFAULT = 40
+HISTORY_RENDER_LIMITS = (1, 1000)
+
+
+def history_render_turns() -> int:
+    """现读 `ui.yaml` 的 `chat.history_render_turns`：打开对话时先摆几条、每点一次「更早的对话」补几条。"""
+    try:
+        from bll.config import load_ui_config
+
+        value = ((load_ui_config() or {}).get("chat") or {}).get(
+            "history_render_turns", HISTORY_RENDER_DEFAULT)
+        if isinstance(value, bool):        # YAML 里写个 yes，int(True) 是 1——那是写坏了，不是 1 条
+            raise TypeError(value)
+        number = int(value)
+    except Exception:  # noqa: BLE001 - 配置坏了按缺省摆，不拦对话页
+        number = HISTORY_RENDER_DEFAULT
+    lo, hi = HISTORY_RENDER_LIMITS
+    return max(lo, min(number, hi))
+
 #: 流式分片攒多久刷一次（2026-10-04 卡顿排查 F9-1）。每刷一次都要把整条回答按列宽重新排版，
 #: 回答越长一次越贵（实测 6000 字一次 7~16 毫秒，普通电脑再慢两三倍），固定 50 毫秒的话长回答
 #: 会把界面线程吃满、打字滚动都发顿。所以短回答仍是 50 毫秒，从 1500 字起间隔随长度往上走，
@@ -93,6 +118,12 @@ _FLUSH_MIN_MS = 50
 _FLUSH_MAX_MS = 150
 _FLUSH_GROW_FROM = 1500
 _FLUSH_GROW_TO = 6000
+
+#: 「更早的对话」那颗钉子：补上来的那一批排完版、滚动范围这么久不再变，就算沉降完了，钉子自己放开
+#: （2026-10-04 复核 #1）。原先一直挂到人自己滚一下，沉降完之后人再点开上面那条工具条的「展开」，
+#: 钉子照样把他看着的那条拉回原位，他刚点的那颗键被推出视口。从最后一次范围变化起算，不是从点键起算：
+#: 慢机器上一批要排好几轮，每轮都会重新起算。
+_ANCHOR_SETTLE_MS = 400
 
 #: 消息列（面板头 + 消息流 + 输入区）至少要留多宽，右边那一列才许占位。
 #: 真正的下限**现算**（`_main_min_width`）：输入区那一行的 `minimumSizeHint()`——两边 28px 留白
@@ -167,6 +198,18 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._session_titled = False
         self._empty_hint: EmptyHint | None = None
         self._live_tools: dict[str, ToolStrip] = {}
+        #: 这个对话里还没摆出来的那段较早的记录（按先后，`_show_session` 只摆最后几条，见
+        #: `history_render_turns`）。点「更早的对话」从它的尾巴上一批一批往上摆。
+        self._older_turns: list[dict] = []
+        #: 「更早的对话」点下去那一刻人正看着的那条消息，与它离视口顶边多远 (控件, 偏移)。
+        #: 布局沉降期间每次滚动范围变了都按它把视口拉回原处；人自己一滚就放开（见 `_hold_anchor`）。
+        self._anchor: tuple[QWidget, int] | None = None
+        self._anchoring = False
+        #: 范围 `_ANCHOR_SETTLE_MS` 毫秒不再变就放开钉子（每次范围变化都重新起算）
+        self._anchor_release = QTimer(self)
+        self._anchor_release.setSingleShot(True)
+        self._anchor_release.setInterval(_ANCHOR_SETTLE_MS)
+        self._anchor_release.timeout.connect(self._release_anchor)
         # 流式分片缓冲（见 _on_chunk：FlowLabel 每次 setText 要重排，攒一攒再写）
         self._chunk_buffer: list[str] = []
         #: 上一次刷分片花了多少毫秒（`_flush_interval` 据它在慢机器上放宽间隔）
@@ -509,9 +552,23 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         center_row.addStretch()
         column = QWidget()
         column.setMaximumWidth(CONTENT_MAX_WIDTH)
-        self._messages = QVBoxLayout(column)
+        column_v = QVBoxLayout(column)
+        column_v.setContentsMargins(0, 0, 0, 0)
+        column_v.setSpacing(_MESSAGE_SPACING)
+        # 「更早的对话」（2026-10-04 用户拍板 D12）：长对话打开时只摆最后几条，这颗键摆在消息列最上面，
+        # 一次往上补一批。**放在 `_messages` 外面**：`_clear_messages` 清的是 `_messages` 里的全部控件，
+        # 键在里面就会跟着被删掉；藏着的时候不占位（QVBoxLayout 跳过藏着的项，间距也不算）。
+        # 键上只有名字（铁律 12），不写还剩几条。
+        self._earlier_btn = QPushButton("更早的对话")
+        self._earlier_btn.setObjectName("chatEarlierBtn")
+        set_btn_role(self._earlier_btn, "ghost")
+        self._earlier_btn.clicked.connect(self._show_earlier)
+        self._earlier_btn.hide()
+        column_v.addWidget(self._earlier_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._messages = QVBoxLayout()
         self._messages.setContentsMargins(0, 0, 0, 0)
         self._messages.setSpacing(_MESSAGE_SPACING)
+        column_v.addLayout(self._messages)
         center_row.addWidget(column, stretch=1)
         center_row.addStretch()
         canvas_col.addLayout(center_row)
@@ -789,14 +846,111 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if not history:
             self._show_empty_hint()
             return
-        for turn in history:
-            self._add(MessageBlock(turn["role"], turn["content"]))
+        # 只摆最后几条（D12）；更早的留在 `_older_turns`，「更早的对话」点一次往上补一批。
+        # 记录整段照旧一次读回来（不分页读）：读的那一步一条语句，贵的是排版，见 `history_render_turns`
+        n = history_render_turns()
+        self._older_turns = list(history[:-n]) if len(history) > n else []
+        for turn in history[-n:]:
+            for widget in self._turn_widgets(turn):
+                self._messages.addWidget(widget)
+        self._sync_earlier_btn()
+        self._scroll_to_bottom()
+
+    @staticmethod
+    def _turn_widgets(turn: dict) -> list[QWidget]:
+        """一条记录摆成的控件：消息块，后面跟着按 tool_calls_json 重建的工具条（先摆的、后补的都走这里）。
+
+        工具记录坏了（不是 JSON、不是一列工具调用）这一条照样摆出来，工具条换成一句说明
+        （2026-10-04 复核 #3）。原先在这里抛异常：打开时只摆最后几条碰不到，点「更早的对话」才撞上，
+        槽里抛异常就是「点了没反应」，而且这一批连同更早的记录从此再也摆不出来。
+        """
+        widgets: list[QWidget] = [MessageBlock(turn["role"], turn["content"])]
+        strips: list[QWidget] = []
+        try:
             for t in json.loads(turn.get("tool_calls_json") or "[]"):
                 strip = ToolStrip(str(t.get("name")), str(t.get("arguments") or ""))
                 if t.get("result"):
                     strip.set_result(str(t["result"]))
-                self._add(strip)
-        self._scroll_to_bottom()
+                strips.append(strip)
+        except (ValueError, TypeError, AttributeError):
+            for strip in strips:            # 坏在半截：已经建好的那几条也不要，免得摆出半份
+                strip.deleteLater()
+            strips = [NoticeLine("这一条的工具记录读不出来。", "warn")]
+        return widgets + strips
+
+    def _sync_earlier_btn(self) -> None:
+        """还有没摆出来的较早记录才露「更早的对话」；全摆出来了键就收起来。"""
+        self._earlier_btn.setVisible(bool(self._older_turns))
+
+    def _show_earlier(self) -> None:
+        """「更早的对话」：往消息列最上面补一批较早的记录（一次 `history_render_turns` 条）。
+
+        视口钉在人点键那一刻正看着的那条消息上——内容是在上面长出来的，不拉回顶上、也不跳到底。
+        """
+        older = self._older_turns
+        if not older:
+            self._sync_earlier_btn()
+            return
+        n = history_render_turns()
+        # 先把这一批摆成控件、再从没摆的那段里摘掉：摆的时候出了错（坏掉的 tool_calls_json），
+        # 这一批还留在 `_older_turns` 里，键也还在，不会凭空少一截
+        widgets = [w for turn in older[-n:] for w in self._turn_widgets(turn)]
+        self._older_turns = older[:-n]
+        anchor = self._top_visible_widget()
+        vbar = self._scroll.verticalScrollBar()
+        offset = self._canvas_y(anchor) - vbar.value() if anchor is not None else 0
+        for i, widget in enumerate(widgets):
+            self._messages.insertWidget(i, widget)
+        self._sync_earlier_btn()
+        self._stick_bottom = False
+        self._anchor = (anchor, offset) if anchor is not None else None
+        self._hold_anchor()
+        self._anchor_release.start()
+        # 新补的这几条要等下一拍排完版才知道多高：那时滚动范围会变，`_on_scroll_range_changed`
+        # 会再拉一次；这一拍也补一次，范围恰好没变（比如没显示出来）时位置照样对
+        QTimer.singleShot(0, self._hold_anchor)
+
+    def _canvas_y(self, widget: QWidget) -> int:
+        """控件顶边在整块可滚动画布上的纵坐标。"""
+        return widget.mapTo(self._scroll.widget(), QPoint(0, 0)).y()
+
+    def _top_visible_widget(self) -> QWidget | None:
+        """消息列里视口顶边处的那条（下边沿在视口顶边以下的第一条）；一条都没有返回 None。"""
+        top = self._scroll.verticalScrollBar().value()
+        first = None
+        for i in range(self._messages.count()):
+            widget = self._messages.itemAt(i).widget()
+            if widget is None or widget.isHidden():
+                continue
+            if first is None:
+                first = widget
+            if self._canvas_y(widget) + widget.height() > top:
+                return widget
+        return first
+
+    def _release_anchor(self) -> None:
+        """补上来的那一批沉降完了：放开钉子（不动视口，也不重新粘底——人此刻在上面看着）。"""
+        self._anchor = None
+
+    def _hold_anchor(self) -> None:
+        """按 `_anchor` 把视口拉回去：那条消息离视口顶边还是点键那一刻的距离。"""
+        anchor = self._anchor
+        if anchor is None:
+            return
+        widget, offset = anchor
+        try:
+            canvas = self._scroll.widget()
+            if canvas is None or not canvas.isAncestorOf(widget):
+                self._anchor = None          # 那条已经不在消息列里了（换会话、被清掉）
+                return
+            vbar = self._scroll.verticalScrollBar()
+            self._anchoring = True
+            try:
+                vbar.setValue(self._canvas_y(widget) - offset)
+            finally:
+                self._anchoring = False
+        except RuntimeError:                 # 控件已经析构：这一下不拉了
+            self._anchor = None
 
     # ---------------- 消息流 ----------------
 
@@ -829,6 +983,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         控件抛 RuntimeError；攒着没写的分片与那只 50ms 的计时器是上一个会话的，也不许写进这一个。
         """
         self._empty_hint = None
+        # 上一个对话里还没摆出来的那段较早记录与「更早的对话」的钉子都是上一个对话的，一并放掉
+        self._older_turns = []
+        self._anchor = None
+        self._sync_earlier_btn()
         self._live_tools.clear()
         self._current_block = None
         self._last_confirm_card = None
@@ -854,7 +1012,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     # ---- 滚动：粘底而非一次性定时器 ----
 
     def _on_scroll_value_changed(self, value: int) -> None:
-        """用户手动上翻就松开粘底；翻回底部再粘上。"""
+        """用户手动上翻就松开粘底；翻回底部再粘上。
+
+        「更早的对话」钉着视口时（`_anchor`），只有人自己滚这一下才放开那颗钉子；`_hold_anchor`
+        自己拉的那一下不算，也不许把粘底重新粘上（全摆得下时值恰好等于最大值）。
+        """
+        if self._anchoring:
+            return
+        self._anchor = None
         vbar = self._scroll.verticalScrollBar()
         self._stick_bottom = value >= vbar.maximum() - 4
 
@@ -864,7 +1029,13 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         这条比 `singleShot(0) + setValue(maximum)` 可靠：布局沉降会多次触发
         rangeChanged，每次都跟；而一次性定时器只在那一刻滚一次，收笔后
         maximum 还会再涨约 90px，就留下几行看不到（2026-08-27 实测）。
+
+        刚点过「更早的对话」时按钉子走（`_hold_anchor`）：上面长出来的那一截不许把人看着的那条推走。
         """
+        if self._anchor is not None:
+            self._hold_anchor()
+            self._anchor_release.start()      # 还在沉降：从这一次变化重新起算
+            return
         if self._stick_bottom:
             vbar = self._scroll.verticalScrollBar()
             vbar.setValue(vbar.maximum())
@@ -875,6 +1046,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         下一拍再跟一次的那个定时器，开火时页面可能已经没了（关掉的单独窗口、用例收尾）：
         对着析构掉的滚动条 setValue 会抛 RuntimeError，在槽里抛就是「点了没反应」那一类（2026-10-04）。
         """
+        self._anchor = None               # 要到底了：「更早的对话」那颗钉子放开
         self._stick_bottom = True
         vbar = self._scroll.verticalScrollBar()
         vbar.setValue(vbar.maximum())
@@ -1153,7 +1325,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         text = "".join(self._chunk_buffer)
         self._chunk_buffer.clear()
         self._ensure_block().append_text(text)
-        self._scroll_to_bottom()
+        # 只在粘着底的时候跟到底（2026-10-04 复核 #2）。原先每一刷都强行 `_scroll_to_bottom`：
+        # 回答途中点「更早的对话」，下一刷就把钉子拔掉、把人拽回最底下；人自己往上翻看前面的话，
+        # 每一刷也都被拽回去——与上面「用户手动上翻则松手，不再强行拽回」那条粘底规矩自相矛盾。
+        # 粘着底时照旧显式跟一次（范围变化那条也会跟，这里多保一道）；人翻回底下就重新粘上。
+        if self._stick_bottom and self._anchor is None:
+            self._scroll_to_bottom()
         self._last_flush_ms = (time.perf_counter() - started) * 1000.0
 
     def _note_tool(self, name: str) -> None:
