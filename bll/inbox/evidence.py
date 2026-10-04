@@ -6,6 +6,8 @@
   `customers`（客户资料：电话、地址、税号——只当兜底，见 `infer`）、`form_drafts` 里合同 / 订单表单
   已经答过的下单信息那一组（人填的）。
 - 文件归属走 `customer_overview.order_file_marks`——与资源页进文件夹同一份五路并集。
+- 2026-10-04 卡顿与瘦身：三种表单草稿（order / contract / 收件箱人工答案）一条查询（`_drafts`）；客户写法表
+  `CustomerNames` 一轮一份（客户表只扫一趟，绝不跨轮，判据逐字同 `customer_overview.match_names`）。
 - 备注正则走 `bll/remarks/slots.extract_slots`（`config/remark_slots.yaml`，铁律 4）。
 
 **正则分两档用**（实测踩出来的，别合成一档）：带工序前缀的备注条目（「中空：…」）跑那道工序的全部正则；
@@ -84,6 +86,12 @@ class OrderData:
     customer: dict | None = None
     drafts: dict = field(default_factory=dict)       # form_key → values
     canonical_customer: dict = field(default_factory=dict)   # 客户名写法 → 标准名
+    #: 这一单的人工答案（`form_drafts` 里 form_key="inbox" 那一行，口径同 `answers.load`：只留是字典的格；
+    #: 读不出是 {}）。None = 没跟着 `load` 一起读（调用方自己造的 OrderData），`service.evaluate` 就照旧另读一趟
+    answers: dict | None = None
+    #: 模型读后记录（`ai_read.known_facts` 一次取齐、按 spec_version 放）：{版本: {指纹: 记录}}。
+    #: **一次 evaluate 取一次**，`model_evidence` 与 `pending_files` 共用，后台那一单接着用它数还没读的
+    facts: dict = field(default_factory=dict)
 
     def file_name(self, file_id) -> str:
         for f in self.files:
@@ -106,8 +114,104 @@ def _in(ids) -> str:
     return ",".join("?" * len(ids))
 
 
-def load(conn: sqlite3.Connection, order_id: int, *, files: list | None = None) -> OrderData | None:
-    """一单要看的行。订单不在返回 None。`files` 给了就不再查（批量算指纹时已经取过）。"""
+#: 客户资料改过之后（资源页刷新、人点一单重算时由 `activity/inbox_board` 调 `forget_customer_names`）加一：
+#: 手上的 `CustomerNames` 下一次用时整份重读
+_CUSTOMER_GEN = [0]
+
+
+def forget_customer_names() -> None:
+    """客户资料可能改过了：正在用的客户写法表下一次用时重读（不跨这一刻）。"""
+    _CUSTOMER_GEN[0] += 1
+
+
+class CustomerNames:
+    """客户写法表（标准名 + 简称 + 别名）：`customers` 整表**只读一次**，同一轮里的每一单共用（2026-10-04 卡顿与瘦身）。
+
+    原先每一单 `evidence.load` 都整表扫两趟（`customers.get_customer` 认不出标准名时一趟、`match_names` 一趟），
+    按客户写的收件规则再按每个着落的客户名各扫一趟；共库上一趟几十毫秒、整表一百多行。
+    **只活一轮**（`InboxWorker._work` 一轮一份；界面线程那条 `service.evaluate` 一次一份），绝不跨轮：
+    客户资料别的机器、客户同步随时在改，过期的别名会认错标准名、造出假冲突。这台机器上改了客户资料，
+    资源页刷新 / 人点一单时 `forget_customer_names` 让手上这份下一次用时重读。
+    判据**逐字照** `customer_overview.match_names`（只认精确相等）；`tests/test_inbox_perf_round.py` 拿两边逐个名字比着。"""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+        self._variants: list | None = None
+        self._gen = -1
+        self._rows: dict = {}
+
+    def _all(self) -> list:
+        if self._variants is None or self._gen != _CUSTOMER_GEN[0]:
+            from bll.store import customer_overview
+
+            gen = _CUSTOMER_GEN[0]
+            # 先读到手再换：读的时候抛了，别留着一张「已经换过代」的旧表（下一次用时照样重读）
+            got = customer_overview._customer_variants(self._conn)   # noqa: SLF001 - 同一份读法
+            self._variants, self._gen, self._rows = got, gen, {}
+        return self._variants
+
+    def match(self, name: str) -> list[str]:
+        """同 `customer_overview.match_names`：用户给的那个写法排第一，其余按字排。传空返回空表。"""
+        name = (name or "").strip()
+        if not name:
+            return []
+        names = {name}
+        for _std, variants in self._all():
+            if name in variants:
+                names |= variants
+                break
+        others = sorted(n for n in names if n and n.strip() and n != name)
+        return [name, *others]
+
+    def customer(self, name: str) -> dict | None:
+        """同 `customers.get_customer(conn, name)`：先按标准名取那一行，取不到再按简称 / 别名（精确）认。
+        同一轮里同一个名字只取一次。"""
+        name = (name or "").strip()
+        if not name:
+            return None
+        self._all()                                   # 换过一代就连行一起重取
+        if name not in self._rows:
+            row = self._conn.execute("SELECT * FROM customers WHERE name = ?", (name,)).fetchone()
+            if row is None:
+                names = self.match(name)
+                if len(names) > 1:
+                    row = self._conn.execute(f"SELECT * FROM customers WHERE name IN ({_in(names)})"
+                                             " ORDER BY id LIMIT 1", names).fetchone()
+            self._rows[name] = dict(row) if row is not None else None
+        got = self._rows[name]
+        return dict(got) if got is not None else None
+
+
+#: 一单要读的三种表单草稿（下单信息那一组在 order / contract，人工答案在 inbox）
+def _draft_keys() -> tuple:
+    from bll.inbox.answers import FORM_KEY
+
+    return ("order", "contract", FORM_KEY)
+
+
+def _drafts(conn: sqlite3.Connection, oid: int) -> dict:
+    """三种草稿一次取齐：{form_key: values}。口径同 `forms.load_draft`（`COALESCE(order_id, -1)` 那样比单号、
+    一个 form_key 取第一行、JSON 坏了当没有）。读不出就抛，调用方当没有。"""
+    keys = _draft_keys()
+    out: dict = {}
+    rows = conn.execute(f"SELECT form_key, values_json FROM form_drafts WHERE form_key IN ({_in(keys)})"
+                        " AND COALESCE(order_id, -1) = COALESCE(?, -1)", [*keys, oid]).fetchall()
+    for row in rows:
+        key = str(row["form_key"])
+        if key in out:
+            continue
+        try:
+            values = json.loads(row["values_json"] or "{}")
+        except ValueError:
+            values = {}
+        out[key] = values if isinstance(values, dict) else {}
+    return out
+
+
+def load(conn: sqlite3.Connection, order_id: int, *, files: list | None = None,
+         names: CustomerNames | None = None) -> OrderData | None:
+    """一单要看的行。订单不在返回 None。`files` 给了就不再查（批量算指纹时已经取过）。
+    `names`：这一轮的客户写法表（后台一轮一份）；不给就这一次现建一份。"""
     from bll.store import customer_overview
 
     order = conn.execute("SELECT * FROM orders WHERE id = ?", (int(order_id),)).fetchone()
@@ -140,25 +244,40 @@ def load(conn: sqlite3.Connection, order_id: int, *, files: list | None = None) 
     name = str(data.order.get("customer") or "").strip()
     if name:
         try:
-            from bll.store import customers
-
-            data.customer = customers.get_customer(conn, name)
-            names = customer_overview.match_names(conn, name)
+            names = names if names is not None else CustomerNames(conn)
+            data.customer = names.customer(name)
             canon = (data.customer or {}).get("name") or name
-            for n in names or [name]:
+            for n in names.match(name) or [name]:
                 data.canonical_customer[str(n)] = str(canon)
         except Exception:  # noqa: BLE001 - 客户资料读不出只是少一条兜底
             data.customer = None
+    # 三种草稿一条查询（原先 order / contract 各一趟、`answers.load` 再一趟）
     try:
-        from bll.forms import load_draft
-
-        for key in ("order", "contract"):
-            values, _ = load_draft(conn, key, order_id=oid)
-            if values:
-                data.drafts[key] = values
-    except Exception:  # noqa: BLE001 - 草稿读不出只是少一个来源
-        pass
+        got = _drafts(conn, oid)
+    except Exception:  # noqa: BLE001 - 草稿读不出只是少一个来源；人工答案同 `answers.load`：看的时候读不出当没人填过
+        got = {}
+    _apply_drafts(data, got)
     return data
+
+
+def _apply_drafts(data: OrderData, got: dict) -> None:
+    """把 `_drafts` 取回来的那一份摆进 `data`（下单信息两种草稿 + 人工答案；口径同 `answers.load`）。"""
+    data.drafts = {key: got[key] for key in ("order", "contract") if got.get(key)}
+    data.answers = {str(k): v for k, v in (got.get(_draft_keys()[2]) or {}).items() if isinstance(v, dict)}
+
+
+def refresh_drafts(conn: sqlite3.Connection, data: OrderData) -> bool:
+    """重读这一单的三种草稿（一条查询），换进 `data`；返回跟手上那一份比变没变。
+
+    后台那一单读文件要几秒到几分钟，这期间人可能在页签上填了 / 免了一项（`answers.fill` 不叫 recheck）。
+    读完再交结论之前重读一次，别拿读之前那份答案盖掉人刚填的（2026-10-04 复核）。读不出就当没变、手上那份照用。"""
+    try:
+        got = _drafts(conn, int(data.order.get("id")))
+    except Exception:  # noqa: BLE001 - 读不出：手上那份照用
+        return False
+    before = (dict(data.drafts), data.answers)
+    _apply_drafts(data, got)
+    return (dict(data.drafts), data.answers) != before
 
 
 # ---------------------------------------------------------------- 收证据

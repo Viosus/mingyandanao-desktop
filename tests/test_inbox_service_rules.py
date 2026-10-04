@@ -201,6 +201,8 @@ def test_without_inbox_rules_the_global_tag_is_word_for_word_the_old_one(tmp_pat
     # 改之前的那一版没有 `relax` 这一段（这一版新加的，等于代码缺省时不进指纹，2026-10-04 复核）：
     # 「逐字相同」比的是旧实现对旧配置算出来的那一个
     before = {k: v for k, v in settings.items() if k != "relax"}
+    # `ai.max_file_mb` 同理（2026-10-04 卡顿与瘦身新加，等于代码缺省时不进指纹）
+    before["ai"] = {k: v for k, v in (before.get("ai") or {}).items() if k != "max_file_mb"}
     for ai in (True, False):
         old = _old_global_tag(before, plant, ai)
         assert service.global_tag(settings, plant, ai) == old

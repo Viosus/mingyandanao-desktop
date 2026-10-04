@@ -215,8 +215,13 @@ class InboxResult:
 
 def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = None,
              model_evidence: list | None = None, settings: dict | None = None,
-             plant: dict | None = None, rules=None) -> InboxResult | None:
+             plant: dict | None = None, rules=None, data=None, names=None) -> InboxResult | None:
     """一单的结论。订单不在返回 None。
+
+    `data`：调用方已经 `evidence.load` 过的那一份（后台那一单读文件前后两次 evaluate 共用一份，2026-10-04
+    卡顿与瘦身）；不给就这里读。读后记录（`ai_read.known_facts`）不随它走旧的：**每次 evaluate 现取一次**。
+    `names`：这一轮的客户写法表（`evidence.CustomerNames`，后台一轮一份）；不给就这一次现建一份，
+    `evidence.load` 与按客户的收件规则共用（客户表这一次只扫一趟）。
 
     `model_evidence`：模型读到的证据（第二段由 `facts_store` 取；这里只收，不在这里调模型）。
     `settings` / `plant`：给了就用（测试），不给就现读配置（铁律 4）。
@@ -225,7 +230,10 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     """
     settings = settings if settings is not None else inbox_settings()
     plant = plant if plant is not None else plant_settings()
-    data = evidence.load(conn, order_id, files=files)
+    if names is None:
+        names = evidence.CustomerNames(conn)
+    if data is None:
+        data = evidence.load(conn, order_id, files=files, names=names)
     if data is None:
         return None
     result = InboxResult(order_id=int(order_id), order=data.order, files=data.files)
@@ -237,6 +245,7 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
         from bll.inbox import ai_read, facts_store
 
         try:
+            ai_read.known_facts(conn, data, settings, fresh=True)     # 一次 evaluate 取一次，下面两处共用
             model_evidence, said = ai_read.model_evidence(conn, data, settings)
         except Exception:  # noqa: BLE001 - 读过的取不出来，就当这一单还没被 AI 读过
             import logging
@@ -249,7 +258,8 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
             result.notes.append(where)
     found = evidence.collect(data, settings) + list(model_evidence or [])
     found += infer.infer(data, found, settings, plant)
-    ans = answers_mod.load(conn, order_id)
+    # 人工答案随 `evidence.load` 的那一条草稿查询一起读过了；调用方自己造的 OrderData 没带就照旧另读
+    ans = data.answers if data.answers is not None else answers_mod.load(conn, order_id)
 
     def resolve() -> list:
         return checklist.resolve(specs, found, ans, settings.get("synonyms") or {},
@@ -257,7 +267,7 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
 
     result.items = resolve()
     try:
-        result.notes.extend(_relax(conn, data, result.items, specs, ans, settings, rules))
+        result.notes.extend(_relax(conn, data, result.items, specs, ans, settings, rules, names))
     except Exception:  # noqa: BLE001 - 收件规则是旁路：套不上就照清单原样判，说一句，别让整份结论出不来
         import logging
 
@@ -281,7 +291,7 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     return result
 
 
-def _relax(conn, data, items: list, specs: list, ans: dict, settings: dict, rules) -> list:
+def _relax(conn, data, items: list, specs: list, ans: dict, settings: dict, rules, names=None) -> list:
     """收件规则与这一单的人工判断（`policy.apply`：只改算不算缺），再补两句人话：下游行的说明（`_follow_excused`）、
     交上去的规则后来怎样了（`_rule_fates`）。返回进「说明」组的话。
 
@@ -289,8 +299,9 @@ def _relax(conn, data, items: list, specs: list, ans: dict, settings: dict, rule
     一趟都不多查。"""
     pol = rules if rules is not None else policy.load(conn, specs, settings)
     by_customer = any(r.customers for r in list(pol.rules) + list(pol.pending))
-    names = policy.customer_names(data, items, conn=conn) if by_customer else ()
-    notes = policy.apply(items, pol, names, ans, settings)
+    match = names.match if names is not None else None
+    found = policy.customer_names(data, items, conn=conn, match=match) if by_customer else ()
+    notes = policy.apply(items, pol, found, ans, settings)
     _follow_excused(items)
     return notes + _rule_fates(conn, items, ans)
 
@@ -477,6 +488,13 @@ def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str =
 
     if isinstance(settings, dict) and settings.get("relax") == INBOX_DEFAULTS.get("relax"):
         settings = {k: v for k, v in settings.items() if k != "relax"}
+    # `ai.max_file_mb`（2026-10-04 卡顿与瘦身新加）同理：等于代码缺省时不进指纹，升级上来的厂不整批重算
+    ai = settings.get("ai") if isinstance(settings, dict) else None
+    if isinstance(ai, dict) and "max_file_mb" in ai:
+        from bll.inbox.ai_read import MAX_FILE_MB
+
+        if ai.get("max_file_mb") == MAX_FILE_MB:
+            settings = dict(settings, ai={k: v for k, v in ai.items() if k != "max_file_mb"})
     try:
         text = json.dumps([settings, plant], ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):

@@ -11,7 +11,10 @@
   `customer_source` / `other`）：走云端取件 `blobs.materialize` → `formats.content.read_content`；
   只有图的（图片、扫描件）先让模型抄成字（`ai_convert.extract_text`，整份扫描 PDF 直发、图片走视觉），
   有字又有图的走 `transcribe_first`。**抄出来的恒标「模型抄录，需人工核对」**（2026-08-27 视觉口径）。
-- 图纸（DWG / DXF）不读（`auto_parse.dwg` 本来就关着，太慢）。
+- 图纸（DWG / DXF）不读（`auto_parse.dwg` 本来就关着，太慢）。**矢量图纸 PDF 也不读**（2026-10-04 卡顿与瘦身：
+  原先没有文字层就整份直发给模型，实见 21 MB）：取回之后按内容判档（`sniff` + `registry.legacy_kind`，首页写着任务单 /
+  合同抬头的画线单据照常读），记成「没读成」并写明是图纸；超过 `ai.max_file_mb`（缺省 20）的文件同样记成没读成。
+- 读后记录一次 evaluate 一条 `IN` 查询（`known_facts`），`model_evidence` 与 `pending_files` 共用。
 - **只自动读登记时间在 `ai.auto_read_days` 天内的文件**；更老的要人点「让 AI 读一遍」才读——
   否则第一次开资源页就会把全库几百份历史文件全送去读一遍。
 - `unread` / `unread_said`（2026-10-04）：这一单还有几份文件 AI 没读到内容（图纸、太老、上次没读成、还没读），
@@ -36,6 +39,7 @@ import sqlite3
 import sys
 import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from bll.inbox import checklist, evidence, facts_store
 from bll.inbox.checklist import INFERRED, Evidence
@@ -47,6 +51,17 @@ _SKIP_KINDS = ("dwg", "dxf")
 CONFIG_OWNED = ("process", "temper", "film_thickness")
 
 _TAIL = "再说一遍：只交原文里真写了的项，quote 逐字、数字照抄，只输出那一个 JSON。"
+
+#: 一份文件超过多少 MB 不交给 AI 读（`config/inbox.yaml` 的 `ai.max_file_mb`，铁律 4；数据盘那份没有这一格时照这个）。
+#: 2026-10-04 卡顿与瘦身：没有文字层的 PDF 是整份直发给模型的，实见 21 MB 的一份被整份送出去
+MAX_FILE_MB = 20
+#: 没读成的两种说明（记进读后记录的 note，页签上照「《文件》AI 没读成：…」说）
+NOT_READ_DRAWING_PDF = "这是一份矢量图纸 PDF，图纸不交给 AI 读"
+NOT_READ_TOO_BIG = "文件有 {size}，超过交给 AI 读的上限 {cap}"
+
+
+def _mb(n: int) -> str:
+    return f"{n / (1024 * 1024):.1f} MB"
 
 
 @dataclass
@@ -217,23 +232,44 @@ def _recent(f: dict, days: int, now: _dt.datetime) -> bool:
     return (now - at).days < max(0, int(days))
 
 
+def known_facts(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict, *,
+                fresh: bool = False) -> dict:
+    """这一单（图纸以外）每份文件的读后记录，一条 `IN` 查询取齐（`facts_store.get_many`）：{指纹: 记录}。
+
+    2026-10-04 卡顿与瘦身：原先 `model_evidence` 与 `pending_files` 各逐份 `facts_store.get`，一次 evaluate
+    两倍文件数那么多趟库。现在**一次 evaluate 取一次**（`fresh=True`，`service.evaluate` 调），放在
+    `data.facts` 里给这两处和后台那一单接着用；读后又存了新的（`read_order`）就作废，下一次 evaluate 重取。
+    表不在 / 没权限的探测、本机那份的退路、`facts_store.where()` 那句话都在 `get_many` 里，口径同 `get`。"""
+    ver = int(settings.get("spec_version") or 1)
+    if not fresh and ver in data.facts:
+        return data.facts[ver]
+    got = facts_store.get_many(conn, [fact_key(f) for f in data.files if not is_drawing(f)], ver)
+    data.facts = {ver: got}
+    return got
+
+
+def _fact_of(known: dict, f: dict):
+    return known.get(str(fact_key(f) or "").strip())
+
+
 def pending_files(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict, *,
                   include_old: bool = False, now: _dt.datetime | None = None) -> tuple[list[dict], int]:
     """这一单还没读过的文件。返回 (要读的, 因为太老而没自动读的份数)。
 
     读过的包括**读失败的**（失败也记一笔，`ok=False`）：失败的不在每次刷新时自动重读——截断、格式不对这种
-    重读多半还是一样，每次都读就是每次都花钱；要再试由人点「让 AI 读一遍」（`include_old=True`）。"""
+    重读多半还是一样，每次都读就是每次都花钱；要再试由人点「让 AI 读一遍」（`include_old=True`）。
+    读后记录用 `known_facts`（这一次 evaluate 已经取过就不再查库）。"""
     from bll import clock
 
     now = now or clock.now().replace(tzinfo=None)
-    ver = int(settings.get("spec_version") or 1)
     days = int((settings.get("ai") or {}).get("auto_read_days") or 14)
+    known = known_facts(conn, data, settings)
     todo: list[dict] = []
     old = 0
     for f in data.files:
         if is_drawing(f):
             continue
-        got = facts_store.get(conn, fact_key(f), ver)
+        got = _fact_of(known, f)
         if got is not None and (got.get("ok") or not include_old):
             continue
         if not include_old and not _recent(f, days, now):
@@ -355,9 +391,22 @@ def _parsed_with_body(data: evidence.OrderData, f: dict) -> bool:
     return False
 
 
+def max_file_bytes(settings: dict | None) -> int:
+    """一份文件最大多大还交给 AI 读（`config/inbox.yaml` 的 `ai.max_file_mb`，缺省 `MAX_FILE_MB`；0 = 不设）。"""
+    try:
+        mb = float(((settings or {}).get("ai") or {}).get("max_file_mb", MAX_FILE_MB))
+    except (TypeError, ValueError):
+        mb = float(MAX_FILE_MB)
+    return int(mb * 1024 * 1024) if mb > 0 else 0
+
+
 def source_text(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
-                should_stop=None) -> tuple[str, bool, str]:
-    """一份文件交给模型的正文。返回 (正文, 是不是模型抄的, 没读成时的说明)。"""
+                should_stop=None, settings: dict | None = None) -> tuple[str, bool, str]:
+    """一份文件交给模型的正文。返回 (正文, 是不是模型抄的, 没读成时的说明)。
+
+    取回原件之后先挡两种（2026-10-04 卡顿与瘦身，见 `NOT_READ_*`）：**矢量图纸 PDF**（图纸不读，同 DWG / DXF；
+    原先整份 PDF 直发给模型，实见 21 MB）与**超过 `ai.max_file_mb` 的文件**。都记成「没读成」（`ok=False`）、
+    带一句说明：之后不在每次刷新时自动重试，页签上照「《文件》AI 没读成：…」如实说。"""
     parsed = _parsed_kind(f) in _PARSED_KINDS or any(
         f.get("id") in (r.get("file_id") for r in rows)
         for rows in (data.contracts, data.lists, data.sheets))
@@ -372,7 +421,21 @@ def source_text(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
     path, said = blobs.materialize(conn, {"id": f.get("id")})
     if not path:
         return "", False, said or "文件取不回来"
-    got = content.read_content(path)
+    cap = max_file_bytes(settings)
+    try:
+        size = Path(str(path)).stat().st_size
+    except OSError:
+        size = 0
+    if cap and size > cap:
+        return "", False, NOT_READ_TOO_BIG.format(size=_mb(size), cap=_mb(cap))
+    from bll.formats.sniff import sniff
+    from bll.parsers.registry import legacy_kind
+
+    kind = sniff(path)
+    if legacy_kind(kind, path) == "pdf_vector":
+        # 首页写着任务单 / 合同抬头的画线单据 `legacy_kind` 已经改判成 pdf_text，照常读
+        return "", False, NOT_READ_DRAWING_PDF
+    got = content.read_content(path, known=kind)
     if not got.ok and not got.images and not got.raw_pdf:
         return "", False, got.note or "这份文件读不出内容"
     if got.text.strip() and not got.images:
@@ -432,7 +495,7 @@ def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict |
 def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs: list, settings: dict, *,
              should_stop=None, cfg: dict | None = None) -> FileFacts:
     """读一份文件并过闸门（不存）。`FileFacts.retry` 为真 = 这次没成是一时的（连不上 / 按了停止），别记成失败。"""
-    text, transcribed, why = source_text(conn, data, f, should_stop=should_stop)
+    text, transcribed, why = source_text(conn, data, f, should_stop=should_stop, settings=settings)
     if not text.strip():
         # 已解析文件没有正文可给（料单只有表体）不算没读成：零模型那一遍已经全看过了
         return FileFacts(ok=not why, note=why)
@@ -451,8 +514,13 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
 
 def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = None,
                include_old: bool = False, should_stop=None, on_file=None,
-               settings: dict | None = None, cfg: dict | None = None) -> ReadReport:
-    """把这一单还没读过的文件逐份读一遍并存下。`on_file(文件名)` 每读完一份回调一次。"""
+               settings: dict | None = None, cfg: dict | None = None,
+               data: evidence.OrderData | None = None) -> ReadReport:
+    """把这一单还没读过的文件逐份读一遍并存下。`on_file(文件名)` 每读完一份回调一次。
+
+    `data`：调用方刚 `evidence.load` 过的那一份（后台那一单已经取过、evaluate 也用过），给了就不再读一遍库；
+    它带着的读后记录（`data.facts`）照用——人点「让 AI 读一遍」（`include_old`）时先重探公司库再重取。
+    存了新的读后记录之后 `data.facts` 作废：拿这一份再 evaluate 时重取。"""
     from bll.ai import availability
     from bll.inbox.config import inbox_settings
 
@@ -467,12 +535,14 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
             report.failed.append(f"AI 这次没读：{why}")
             report.transient.append(f"AI 这次没读：{why}")
             return report
-    data = evidence.load(conn, order_id, files=files)
+    if data is None:
+        data = evidence.load(conn, order_id, files=files)
     if data is None:
         return report
     specs = checklist.load_specs(settings)
     if include_old:
         facts_store.reset_probe()
+        known_facts(conn, data, settings, fresh=True)   # 管理员可能刚把表建好：手上那份是按「表不在」取的
     todo, report.skipped_old = pending_files(conn, data, settings, include_old=include_old)
     ver = int(settings.get("spec_version") or 1)
     limit = int(ai.get("max_files_per_pass") or 20)
@@ -502,6 +572,7 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
             report.retry = True
             continue
         report.stored_where.add(where)
+        data.facts = {}                    # 手上那份读后记录过期了：拿 data 再 evaluate 时重取
         if facts.ok:
             report.read += 1
             if on_file is not None:
@@ -535,12 +606,14 @@ def aspect_of(key: str, value: str) -> str:
 
 def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict) -> tuple[list, list]:
     """这一单读过的文件里模型读到的，变成证据。返回 (证据, 说在明处的话)。"""
-    ver = int(settings.get("spec_version") or 1)
     owned = set(CONFIG_OWNED) if data.lines else set()
     out: list[Evidence] = []
     notes: list[str] = []
+    known = known_facts(conn, data, settings)
     for f in data.files:
-        got = facts_store.get(conn, fact_key(f), ver)
+        if is_drawing(f):
+            continue                                    # 图纸不读（`pending_files` 同一条），也就没有读后记录可取
+        got = _fact_of(known, f)
         if got is None:
             continue
         facts = FileFacts.from_dict(got)

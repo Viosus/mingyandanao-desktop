@@ -947,10 +947,13 @@ def load(conn, specs=None, settings: dict | None = None, *, switch: bool | None 
 
 # ---------------------------------------------------------------- 客户
 
-def customer_names(data, items=None, *, conn=None) -> tuple:
+def customer_names(data, items=None, *, conn=None, match=None) -> tuple:
     """这一单的客户都叫什么：订单客户名、它的标准名与别名（`evidence.load` 已经查好的 `canonical_customer`）、
     已着落的「客户名称」那一项的值（合同需方、任务单客户、人填的），再加上它们各自的别名（给了 `conn` 才查）。
-    归一后去重，保留第一次的写法。比的时候**精确相等**（同 `customer_overview.match_names` 的口径）。"""
+    归一后去重，保留第一次的写法。比的时候**精确相等**（同 `customer_overview.match_names` 的口径）。
+
+    `match`：查别名用的那一个函数（`evidence.CustomerNames.match`：这一轮客户表只扫一趟，判据逐字同
+    `match_names`）；不给就照旧 `customer_overview.match_names(conn, …)`，每个名字一趟库。"""
     out: dict = {}
 
     def add(name) -> None:
@@ -974,9 +977,13 @@ def customer_names(data, items=None, *, conn=None) -> tuple:
         add(canon.get(value))
         if conn is not None:
             try:
-                from bll.store import customer_overview
+                if match is None:
+                    from bll.store import customer_overview
 
-                for name in customer_overview.match_names(conn, str(value)):
+                    got = customer_overview.match_names(conn, str(value))
+                else:
+                    got = match(str(value))
+                for name in got:
                     add(name)
             except Exception:  # noqa: BLE001 - 别名查不出只是少几个写法
                 pass

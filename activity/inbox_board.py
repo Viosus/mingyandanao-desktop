@@ -7,6 +7,11 @@
   也是靠指纹变了被发现的**（应用里没有文件监视，也不新加）。进文件夹、点「重新核对」直接排这一单（`recheck`）。
 - **线程里做什么**：自己 `db.connect()`；每一单先跑零模型那一遍、马上交出结论，再把这一单还没读过的
   文件逐份送 qwen（`ai_read.read_order`），读到东西就再算一遍交出去。停下来不存半截（`ai_read` 那边管）。
+- **一单读一遍库**（2026-10-04 卡顿与瘦身）：`evidence.load` 一次，两次 evaluate 与 `read_order` 共用；读后记录一次
+  evaluate 一条 `IN` 查询；三种表单草稿一条查询；客户写法表一轮一份（`evidence.CustomerNames`，绝不跨轮，
+  `scan` / `recheck` 时作废）；读完文件存下了东西才再算一遍；模型用不上时不进 `read_order`。
+  一单七份文件实测（隔离库）：后台一轮 53～111 条语句 → 19～32 条，界面线程那条 evaluate 28 → 13 条
+  （`tests/test_inbox_perf_round.py` 锁着上限）。
 - **收件规则**（2026-10-04）：一轮读一次（`policy.load`，开关关着是一份空的），版本并进指纹的全局那一截
   （`service.rules_tag`：规则一确认 / 改 / 关掉，列着的单下一轮整批重算），交给这一轮的两处 evaluate。
   界面线程那条（资源页 `_inbox_evaluate_now`）不传，由 evaluate 自己现读——同一个函数，结论一样。
@@ -19,6 +24,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -48,6 +54,17 @@ def db_key() -> str:
                             .encode("utf-8")).hexdigest()[:16]
     except Exception:  # noqa: BLE001 - 认不出库就用一个固定名，最坏是换库后卡片先挂一会儿旧状态
         return "default"
+
+
+def _forget_customers() -> None:
+    """资源页刷新（别的页改了客户资料也走这里：`stage_changed` → 下次列的时候 `scan`）、人点一单时：
+    正在跑的那一轮手上的客户写法表下一次用时重读（`evidence.CustomerNames` 只活一轮，这里再收一道）。"""
+    try:
+        from bll.inbox import evidence
+
+        evidence.forget_customer_names()
+    except Exception:  # noqa: BLE001 - 收不了最坏是这一轮用的还是轮开头那份
+        pass
 
 
 class InboxWorker(QThread):
@@ -124,10 +141,15 @@ class InboxWorker(QThread):
         ensure_plant()                   # 工厂能力按公司下发，这台机器还没有就顺手取一次（走网络，所以放线程里）
         plant = plant_settings()
         ai_on = bool((settings.get("ai") or {}).get("enabled", True))
+        ai_why = ""
         try:
-            ai_ready = ai_on and bool(availability.llm_available()[0])
-        except Exception:  # noqa: BLE001 - 判不出就当用不上
+            ok, why = availability.llm_available() if ai_on else (False, "")
+            ai_ready = ai_on and bool(ok)
+            ai_why = "" if ai_ready else str(why or "")
+        except Exception:  # noqa: BLE001 - 判不出就当用不上（原因说人话，堆栈进日志）
+            _log.exception("收件箱判断模型能不能用时出错")
             ai_ready = False
+            ai_why = "判断不了模型这会儿能不能用"
         # 收件规则（2026-10-04）：一轮读一次，交给这一轮的每一次 evaluate（`policy.load` 永不抛；开关关着是一份空的）。
         # 读不到的那句话由 evaluate 放进每单的「说明」，这里不另说
         rules = policy.load(conn, settings=settings)
@@ -141,6 +163,8 @@ class InboxWorker(QThread):
         todo = [oid for oid in self._ids if oid in self._force] + changed
         limit = int((settings.get("scan") or {}).get("max_orders") or 30)
         todo = todo[: max(limit, len(self._force))]
+        # 客户写法表这一轮一份（`evidence.CustomerNames`：客户表这一轮只扫一趟），**绝不跨轮**
+        names = evidence.CustomerNames(conn)
         for n, oid in enumerate(todo):
             if self._stop:
                 return
@@ -149,7 +173,7 @@ class InboxWorker(QThread):
                 return
             interrupted = False
             try:
-                interrupted = self._one(conn, oid, fps, files, settings, plant, ai_on, rules)
+                interrupted = self._one(conn, oid, fps, files, settings, plant, ai_on, rules, ai_ready, ai_why, names)
             except Exception:  # noqa: BLE001 - 一单出错不许整轮作废（后面那些单的状态片永远空着）
                 _log.exception("收件箱核对订单 %s 出错", oid)
                 self.ai_said.emit(oid, "这一单这次没核对成")
@@ -159,38 +183,60 @@ class InboxWorker(QThread):
                 return
 
     def _one(self, conn, oid: int, fps: dict, files: dict, settings: dict, plant: dict, ai_on: bool,
-             rules=None) -> bool:
+             rules=None, ai_ready=None, ai_why: str = "", names=None) -> bool:
         """跑一单。返回这一单的读文件是不是被「让路」打断了（打断了要交回去重排）。
-        `rules`：这一轮读到的收件规则（`_work` 读一次），两次 evaluate 都用它。"""
+        `rules`：这一轮读到的收件规则（`_work` 读一次），两次 evaluate 都用它。
+        `ai_ready` / `ai_why`：这一轮模型用不用得上、用不上的原因（`_work` 问一次）；`names`：这一轮的客户写法表。
+
+        2026-10-04 卡顿与瘦身（原先一单最多读四遍库里那一单、读后记录逐份查两遍）：这一单的行只 `evidence.load` 一次，
+        两次 evaluate 与 `read_order` 共用；读完文件**存下了东西**（`stored_where` 非空：读到的、记成没读成的、
+        改存本机的）才再算一遍，否则结论与第一次一字不差，只在要重来时给第一次那份的指纹打 `|retry` 记号再交一次。
+        模型用不上时不进 `read_order`，照原样说「AI 这次没读：原因」（有要读的文件才说，同原先）。"""
         from bll.inbox import ai_read, evidence, service
 
-        res = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant, rules=rules)
+        if ai_ready is None:
+            ai_ready = ai_on
+        data = evidence.load(conn, oid, files=files.get(oid), names=names)
+        if data is None:
+            return False
+        res = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant, rules=rules,
+                               data=data, names=names)
         if res is None:
             return False
         res.fingerprint = fps.get(oid, "")
         self.evaluated.emit(oid, res)
         if not ai_on:
             return False
-        data = evidence.load(conn, oid, files=files.get(oid))
-        if data is None:
-            return False
+        # 读后记录用第一次 evaluate 取好的那一份（`data.facts`），不再查库
         pending, _old = ai_read.pending_files(conn, data, settings, include_old=oid in self._old)
         if not pending:
             self.ai_said.emit(oid, "")
             return False
+        if not ai_ready:
+            # 同 `read_order` 在模型用不上时交回来的那句（不存、不打记号：模型回来时全局那一截变了，整批重算）
+            self.ai_said.emit(oid, f"AI 这次没读：{ai_why}")
+            return False
         self.reading.emit(oid, len(pending))
         report = ai_read.read_order(conn, oid, files=files.get(oid), include_old=oid in self._old,
-                                    should_stop=self.stopping, settings=settings)
+                                    should_stop=self.stopping, settings=settings, data=data)
         self.reading.emit(oid, 0)
         said = list(report.transient)
         if report.stopped and self._stop:
             said.append("已停下来了")
-        again = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant, rules=rules)
+        # 有一时没成的、没轮到的：指纹打个记号，下一次扫到时照样重来（别让它就此「算过了」）
+        again_fp = fps.get(oid, "")
+        if report.retry or report.left or report.stopped:
+            again_fp += "|retry"
+        # 读文件这段时间人可能在页签上填了 / 免了一项：交结论之前重读草稿（一条查询），别拿读之前的答案盖掉它
+        drafts_moved = evidence.refresh_drafts(conn, data)
+        if report.stored_where or drafts_moved:
+            again = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant, rules=rules,
+                                     data=data, names=names)
+        elif again_fp != res.fingerprint:
+            again = dataclasses.replace(res, fingerprint=again_fp)      # 什么都没存：结论不变，只换记号
+        else:
+            again = None                                                 # 一字不差的那一份已经交过了
         if again is not None:
-            # 有一时没成的、没轮到的：指纹打个记号，下一次扫到时照样重来（别让它就此「算过了」）
-            again_fp = fps.get(oid, "")
-            if report.retry or report.left or report.stopped:
-                again_fp += "|retry"
             again.fingerprint = again_fp
             self.evaluated.emit(oid, again)
         self.ai_said.emit(oid, "；".join(said))
@@ -283,6 +329,7 @@ class InboxBoard(QObject):
         if not AUTO or self._closing:
             return
         self._ensure_loaded()
+        _forget_customers()
         self._enqueue(order_ids)
 
     def recheck(self, order_id, *, include_old: bool = False) -> None:
@@ -293,6 +340,7 @@ class InboxBoard(QObject):
         if order_id is None or self._closing:
             return
         self._ensure_loaded()
+        _forget_customers()
         oid = int(order_id)
         self._stopped = False
         self._queue_force.add(oid)
