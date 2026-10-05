@@ -30,6 +30,8 @@ import csv
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bll.numfmt import cell_text
+
 #: 找表头时最多往下看几行（真实单据的抬头最多三五行）
 _HEADER_SCAN_ROWS = 12
 #: 一行至少有这么多个非空格子才可能是表头
@@ -75,12 +77,15 @@ class GenericTable:
 
 
 def _text(value) -> str:
-    """格子转字符串。**不动内容**——整数别变成 `1.0`，日期保持原样。"""
-    if value is None:
-        return ""
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    return str(value).strip()
+    """格子转字符串。**不动内容**——整数别变成 `1.0`，日期保持原样。
+
+    2026-10-04 起走 `bll/numfmt.cell_text`（这一波收成的那一份）。原先小数是 `str(浮点)`，于是公式算出来的
+    格子带着浮点噪声原样出去：冠鲁那份合同的合计面积印成「1283.8600000000001」，格式页零 token 的
+    「提取文字」与 AI 核对看的格子都是这一份（冠鲁那份带单价料单的格子里实数 25 处，廊坊顺捷 3 处）；
+    极小 / 极大的数还会印成 `1e-05` 这种科学计数法，AI 核对按「纯数字」认格子时就认不出来了。
+    现在照 Excel 的口径写 15 位有效数字（8.0789968 原样，不截成 6 位小数——数字闸门按子串比对原文）。
+    """
+    return cell_text(value)
 
 
 def _looks_numeric(text: str) -> bool:

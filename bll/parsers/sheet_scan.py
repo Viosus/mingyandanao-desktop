@@ -12,6 +12,11 @@
 - **零模型调用**（测试锁定：本模块不 import `bll.ai`）。qwen 不读 xls 也不需要读。
 - 值原样转文字：数字去掉无意义的尾零（1626.0 → 1626），空值留空串——铁律 3，不编数。
   `piece_area_m2` 源表通常没有（厂里的表写的是该行总面积），留空由自检按宽×高×数量核。
+  2026-10-04 起格子转文字走 `bll/numfmt.cell_text`（这一波收成的那一份，Excel 同口径 15 位有效数字）：
+  原先这里自己截到 6 位小数，8.0789968 成了 8.078997，存成料单、导出去的都是截过的数。
+- 自检 `verbatim=True` 的面积算术用核对规则 area-formula 自己的容差（2026-10-04，见
+  `scan_selfcheck` 文件头）：算不平的行不再被默认勾上；格式页不许勾有问题的行，所以这种行要人把那一格
+  改对才转得出去（例如单件面积只写两位小数的料单，那份文件头里写着代价）。
 - 自检走 `scan_selfcheck.selfcheck(verbatim=True)`：算术 / 量纲 / 编号重复 / 合计对账照跑
   （2026-09-15 冠鲁那单料单里 BL-503 / BL-504 写了两遍，这一条能当场抓出来），
   但**不做库内比对、编号为空不算问题**——「可能读错了」对逐格读出来的值不成立，
@@ -26,6 +31,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from bll.numfmt import cell_text
 from bll.parsers.scan_table import COLUMNS, ScanCell, ScanRow, ScanTable
 
 #: 这条路认的后缀（xlrd 1.2 两种都读）
@@ -33,16 +39,8 @@ SHEET_SUFFIXES = frozenset({".xls", ".xlsx"})
 
 
 def _text(value) -> str:
-    """数字转成人看的文字：整数不拖 .0，小数最多留 6 位并去尾零；None → 空串。"""
-    if value is None:
-        return ""
-    if isinstance(value, bool):
-        return str(value)
-    if isinstance(value, (int, float)):
-        if float(value) == int(value) and abs(value) < 1e15:
-            return str(int(value))
-        return f"{value:.6f}".rstrip("0").rstrip(".")
-    return str(value).strip()
+    """格子的值转成人看的文字：整数不拖 .0，小数照原样（去掉浮点噪声）；None → 空串。见 `numfmt.cell_text`。"""
+    return cell_text(value)
 
 
 def read_sheet_table(path: str | Path) -> ScanTable:

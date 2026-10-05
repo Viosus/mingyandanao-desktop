@@ -39,6 +39,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bll.numfmt import fmt_num
+
 #: 合同上「价档 + 附加计费」与合计之间允许的差（元）。只容浮点尾差，不容四舍五入的差
 _MONEY_EPS = 0.005
 
@@ -70,11 +72,11 @@ class SheetFacts:
 
 
 def _fmt(value) -> str:
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        return str(value)
-    return str(int(v)) if v == int(v) else f"{v:.3f}".rstrip("0").rstrip(".")
+    """说给人听的钱数：小数最多三位、整数不拖 `.0`（写法是 `bll/numfmt.fmt_num` 那一份，2026-10-04）。
+
+    None 与 nan / inf 印空串（2026-10-04 起；原先 `float(None)` 落进 except、原样印出英文「None」）。
+    两个调用点给的都是合同上读出来的数或算出来的和，到不了这一支。"""
+    return fmt_num(value, 3)
 
 
 def _paths_of(content, fmts: tuple[str, ...]) -> list[Path]:

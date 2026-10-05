@@ -10,6 +10,9 @@
    「关于」那一组每次进门只读一遍；
 5. 登录在后台跑：跑的时候登录、登出、刷新配置三颗键都灰着，结果回到界面线程上才摆；
    登录 / 同步在跑时点 × 壳层要先问一句（`asks_on_quit`）。
+6. 停在「模型」那一组进门（第五波，2026-10-04）：「待上云」与本机缓存在后台数，界面线程 0 条连接；
+   数回来之前那两格不写任何新字，回来的说法与原先逐字相同；数的过程中又刷过就作废重数；
+   数的过程中点了「清理缓存」，清完的那一行不被旧数盖回去；缓存目录翻不下去不连累「待上云」那个数。
 """
 
 from __future__ import annotations
@@ -549,4 +552,160 @@ def test_caps_list_runs_off_the_gui_thread(monkeypatch, threaded) -> None:
     assert page._caps_table.rowCount() == 1                                # noqa: SLF001
     assert page._caps_load_btn.isEnabled() and page._caps_save_btn.isEnabled()   # noqa: SLF001
     assert page._caps_hint.text() == "共 1 人。"                              # noqa: SLF001
+    page.close()
+
+
+# ---------------------------------------------------------------- 6 停在「模型」那一组进门：待上云在后台数（第五波）
+
+
+def _model_texts(page) -> list:
+    grid = page._model_grid                                                # noqa: SLF001
+    return [grid.itemAt(i).widget().text() for i in range(grid.count())
+            if isinstance(grid.itemAt(i).widget(), QLabel)]
+
+
+def test_entering_on_the_model_group_opens_no_gui_connection(connects, threaded, monkeypatch) -> None:
+    """2026-10-04 第五波：停在「模型」那一组进设置页，界面线程上原先要连一次库数「待上云」、翻一遍缓存目录。
+    现在两样都在后台：进门那一下界面线程 0 条连接，数回来才接到「云存储」那一格后面（说法同原先）。"""
+    from activity.settings_activity import SettingsActivity
+    from bll.store import blobs
+
+    gate = threading.Event()
+    counted_on: list = []
+
+    def slow_count(conn):
+        counted_on.append(threading.current_thread() is threading.main_thread())
+        assert gate.wait(5)
+        return 3
+
+    monkeypatch.setattr(blobs, "pending_count", slow_count)
+    page = SettingsActivity()
+    _hooks(page, [])
+    page.show()
+    _app.processEvents()
+    page.show_section("model")
+    gate.set()
+    _settle_tasks()
+    connects.clear()
+    counted_on.clear()
+    gate.clear()
+    try:
+        page.on_enter(None)                                  # 停在「模型」进门
+        _app.processEvents()
+        assert [c for c in connects if c] == [], "停在「模型」进设置页，界面线程上连库了"
+        status = page._oss_status                                          # noqa: SLF001
+        assert status and page._oss_value.text() == status, "数还没回来，「云存储」那一格不该多出任何字"   # noqa: SLF001
+        assert not any("没上云" in t or "待上云" in t for t in _model_texts(page))
+    finally:
+        gate.set()
+    _settle_tasks()
+    assert counted_on == [False], "待上云要在后台数"
+    assert connects and not any(connects), f"连库只该在后台线程上：{connects}"
+    assert page._oss_value.text() == status + "　库里还有 3 份没上云。"      # noqa: SLF001 - 说法与原先逐字相同
+    assert page._cache_state.text().startswith(("还没有缓存文件。目录：", "云存储还没配好"))   # noqa: SLF001
+    page.close()
+
+
+def test_a_refresh_while_counting_recounts_for_the_new_grid(monkeypatch, threaded) -> None:
+    """数的过程中又刷过一次（登录 / 刷新配置之后、又切回这一组）：旧的那一趟作废、再数一遍，
+    数出来的接到**新摆的那一格**上。"""
+    from activity.settings_activity import SettingsActivity
+    from bll.store import blobs
+
+    gates = [threading.Event(), threading.Event()]
+    answers = iter([1, 2])
+    calls: list = []
+
+    def count(conn):
+        i = len(calls)
+        calls.append(i)
+        assert gates[min(i, 1)].wait(5)
+        return next(answers)
+
+    monkeypatch.setattr(blobs, "pending_count", count)
+    page = SettingsActivity()
+    _hooks(page, [])
+    page.show_section("model")                        # 第一趟开始数，卡在 gates[0]
+    first_label = page._oss_value                                         # noqa: SLF001
+    page._refresh_model()                             # noqa: SLF001 - 刷一次：格子重摆，代数变了
+    second_label = page._oss_value                                        # noqa: SLF001
+    assert second_label is not first_label
+    gates[0].set()
+    gates[1].set()
+    _settle_tasks()
+    assert calls == [0, 1], "旧的那一趟回来之后要再数一遍"
+    assert second_label.text().endswith("　库里还有 2 份没上云。"), second_label.text()
+    page.close()
+
+
+def test_count_failure_says_so_in_the_old_words(monkeypatch) -> None:
+    """数不出来照原先那句说（测试缝 SYNC 下当场跑完）；库打不开的原因原样接上。"""
+    from activity.settings_activity import SettingsActivity
+    from bll.store import blobs, db, dbapi
+
+    def boom(conn):
+        raise RuntimeError("坏了")
+
+    monkeypatch.setattr(blobs, "pending_count", boom)
+    page = SettingsActivity()
+    _hooks(page, [])
+    page.show_section("model")
+    assert page._oss_value.text().endswith("　待上云数量数不出来。")          # noqa: SLF001
+
+    def no_db(*a, **k):
+        raise dbapi.DbUnavailable("还没登录公司账号")
+
+    monkeypatch.setattr(db, "connect", no_db)
+    page._refresh_model()                                                  # noqa: SLF001
+    assert page._oss_value.text().endswith("　待上云数量读不出来：打不开数据库——还没登录公司账号")   # noqa: SLF001
+    page.close()
+
+
+def test_clearing_the_cache_while_counting_keeps_the_cleared_line(monkeypatch, threaded, tmp_path) -> None:
+    """后台在数的时候人点了「清理缓存」：那一行当场摆的是清完的数，数回来的清之前的旧数不许盖回去。"""
+    from activity.settings_activity import SettingsActivity
+    from bll.store import blobs
+
+    root = tmp_path / "blobs"
+    root.mkdir()
+    (root / "a.bin").write_bytes(b"x" * 10)
+    monkeypatch.setattr(blobs, "cache_root", lambda cfg=None: root)
+    gate, entered = threading.Event(), threading.Event()
+
+    def slow_count(conn):
+        entered.set()                                 # 走到这里时缓存已经量完了（1 份）
+        assert gate.wait(5)
+        return 0
+
+    monkeypatch.setattr(blobs, "pending_count", slow_count)
+    page = SettingsActivity()
+    _hooks(page, [])
+    page.show_section("model")
+    assert entered.wait(5)
+    said = page._do_clear_cache()                                          # noqa: SLF001
+    assert said == "已清掉 1 份缓存。"
+    cleared_line = page._cache_state.text()                                # noqa: SLF001
+    gate.set()
+    _settle_tasks()
+    assert page._cache_state.text() == cleared_line, "清之前数的旧数把清完的那一行盖回去了"   # noqa: SLF001
+    assert page._oss_value.text().endswith("　库里的文件全都在云端了。")      # noqa: SLF001
+    page.close()
+
+
+def test_an_unreadable_cache_folder_does_not_hide_the_pending_count(monkeypatch) -> None:
+    """缓存目录翻不下去（权限、被占着）：「待上云」那个数照样摆出来，本机缓存那一行不动。
+    原先两样串在界面线程上，翻目录一抛异常，整组「模型」连同云存储那一格都画不出来。"""
+    from activity.settings_activity import SettingsActivity
+    from bll.store import blobs
+
+    def no_walk(self):
+        raise PermissionError("拒绝访问")
+
+    monkeypatch.setattr(SettingsActivity, "_cache_usage", no_walk)
+    monkeypatch.setattr(blobs, "pending_count", lambda conn: 2)
+    page = SettingsActivity()
+    _hooks(page, [])
+    page.show_section("model")
+    assert page._oss_value.text().endswith("　库里还有 2 份没上云。")          # noqa: SLF001
+    assert page._cache_state.text() == ""                                  # noqa: SLF001
     page.close()

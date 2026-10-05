@@ -33,6 +33,7 @@ from pathlib import Path
 from bll import exports as _exports
 from bll import clock, company
 from bll.exports_order import collect_order_sheet, safe_part, zh_date
+from bll.numfmt import fmt_num
 
 TEMPLATE_NAME = "工程玻璃定作加工合同.docx"
 _ROOT = Path(__file__).resolve().parents[1]
@@ -149,15 +150,14 @@ def cn_upper(amount) -> str:
 # ---------------------------------------------------------------- 取数：按配置汇总
 
 def _fmt(value, digits: int = 2) -> str:
+    """Word 合同上的数：缺值空着，小数最多 `digits` 位（缺省 2 位）、整数不拖 `.0`。
+
+    写法收进 `bll/numfmt.fmt_num`（2026-10-04，这一波收成的那一份）；这里只留「合同上 2 位、缺值空着」
+    的口径。nan / inf 同样空着（原先印成「nan」）。
+    """
     if value is None or value == "":
         return ""
-    try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return str(value)
-    if f.is_integer():
-        return str(int(f))
-    return f"{f:.{digits}f}".rstrip("0").rstrip(".")
+    return fmt_num(value, digits)
 
 
 def _size_text(ws: list[float], hs: list[float]) -> str:

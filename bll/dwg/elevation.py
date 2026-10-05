@@ -83,6 +83,7 @@ from dataclasses import dataclass, field
 from typing import Tuple
 
 from bll.dwg.dxf_reader import strip_text_codes
+from bll.numfmt import fmt_num
 
 log = logging.getLogger(__name__)
 
@@ -1166,9 +1167,15 @@ def _describe_chain(c: Chain, z: Zone, a: float, b: float) -> str:
 
 
 def _fmt(v: float | None) -> str:
+    """毫米数写成给人看的样子：整数不拖 `.0`，小数最多 3 位（写法是 `bll/numfmt.fmt_num` 那一份）。
+
+    原先小数走 `f"{v:g}"`（2026-10-04 换掉）：6 位有效数字，`dim_decimals` 配成 2 时 12345.67 会被说成
+    12345.7——和图上标注对不上的那一位正是人要核的那一位。截到 3 位而不是照原样写全：CAD 里量出来的数
+    带着第十位小数上的浮点噪声（1599.9999999998），原先靠「离整数不到 1e-6 就写整数」挡掉，
+    定点 3 位同样挡得住，毫米以下 3 位也够写下任何一个真标注。None 照旧印空串。"""
     if v is None:
         return ""
-    return str(int(round(v))) if abs(v - round(v)) < 1e-6 else f"{v:g}"
+    return fmt_num(v, 3)
 
 
 def _pos_word(x: float, box: Box) -> str:

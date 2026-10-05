@@ -40,6 +40,8 @@
   「合计金额 … 预付订金 … 应付余额」与「付款方式 预付定金: … 应结算货款：…」两种写法
   都按「标签在左、数字在右」顺序配对取定金与余款。
 - 读不出的一律留 None / 空串，绝不用 0 顶替。
+- 数字格转文字（编号、表头这些文字列里偶尔是数字格）走 `bll/numfmt.cell_text`（2026-10-04，
+  这一波收成的那一份）：原先 `str(浮点)` 会把公式格子的浮点噪声原样写出来。
 
 本模块只管**表体**：`PieceRow` / `ExtraRow` 两个数据类与并档函数 `merge_piece_rows` 与载体无关
 （XLS 与打印成 PDF 的同一份合同都用），`find_piece_table` 是 XLS（xlrd）那一路的读取；
@@ -52,6 +54,8 @@ import re
 from dataclasses import dataclass, field
 
 import xlrd
+
+from bll.numfmt import cell_text
 
 #: 附加计费行：「调弧共计3个」「粘附框共计156.55米」→ 数量与单位
 EXTRA_QTY_RE = re.compile(r"共计\s*([\d.]+)\s*([一-龥]?)")
@@ -171,8 +175,7 @@ def _text(sheet: xlrd.sheet.Sheet, r: int, c: int) -> str:
     if cell.ctype == xlrd.XL_CELL_TEXT:
         return str(cell.value).strip()
     if cell.ctype == xlrd.XL_CELL_NUMBER:
-        v = float(cell.value)
-        return str(int(v)) if v.is_integer() else str(v)
+        return cell_text(float(cell.value))
     return ""
 
 

@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from bll.numfmt import fmt_num
 from bll.pricing.engine import RULE_KINDS, rule_kind_zh
 from bll.widgets.theme import T
 from ui.widgets.table_menu import install_row_menu
@@ -911,13 +912,13 @@ def _none_if_zero(value: float):
 
 
 def _fmt(value) -> str:
-    """表格里的数字：空值显示「未提供」，整数不带尾零（铁律 3：缺值如实说）。"""
+    """表格里的数字：空值显示「未提供」，整数不带尾零（铁律 3：缺值如实说）。
+
+    不用 %g：它只保留 6 位有效数字，会把 622384.45 显示成 622384。数的写法 2026-10-04 起是
+    `bll/numfmt.fmt_num` 那一份（4 位小数，同报价 engine）；**文字格子原样摆**——这张表里还有配置名、
+    编号这些字，读成数会把「001」摆成「1」，所以这里只把真正的数交给它。"""
     if value is None or value == "":
         return "未提供"
     if isinstance(value, (int, float)):
-        f = float(value)
-        if f == int(f):
-            return str(int(f))
-        # 不用 %g：它只保留 6 位有效数字，会把 622384.45 显示成 622384
-        return f"{f:.4f}".rstrip("0").rstrip(".")
+        return fmt_num(value, 4) or "未提供"
     return str(value)

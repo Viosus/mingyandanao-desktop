@@ -41,6 +41,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 
+from bll.numfmt import fmt_num
 from bll.pricing.config_match import _THICKNESS_RE  # 同一套厚度文法，不重复造
 
 #: 云库里成本模型价目表的名字（seed / load 两边共用；改名两边一起改）
@@ -286,11 +287,14 @@ class Step:
 
 
 def _fmt(v) -> str:
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return str(v)
-    return str(int(f)) if f.is_integer() else f"{f:.4f}".rstrip("0").rstrip(".")
+    """算价留痕里的数：小数最多 4 位（同报价 engine 的口径）、整数不拖 `.0`，写法是 `bll/numfmt.fmt_num`。
+
+    缺值说「未提供」（2026-10-04 起；原先 `float(None)` 落进 except、原样印出英文「None」——
+    取材率只配了上限时那一步会写成「超出 None~0.9」；nan / inf 同样说「未提供」）。
+    读不成数的字照原样印（空字串也照原样印空，同原先）。"""
+    if isinstance(v, str) and not v:
+        return v
+    return fmt_num(v, 4) or "未提供"
 
 
 def _profit_factor(params: dict, thickness_mm: float, length_mm: float) -> float | None:

@@ -17,6 +17,10 @@
   才落库——这是铁律 1/2 要求的确定性闸门 + 人工确认，模型的原始输出从不直接入库。
 - 没有当前单不落库（料单必须有归属；铁律 3：不编一个单号）。
 - 返回 (路径, 中文说明)，失败路径为空串，不抛（铁律 6）。
+- **格子里的字读成数只走 `bll/numfmt.parse_num`**（2026-10-04 卡顿与瘦身第五波）：原先这里自己写了
+  一份、只去半角逗号，于是识别表里写着「6，451」（全角逗号）的一行——自检那边读得出 6451——存成
+  料单时宽高静默丢成空。核对框读扫描件那条路（`check/from_files._recognize_table`）把每一行都勾上
+  再走这里，那一行的面积公式就再也没人核了。
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ import sqlite3
 from pathlib import Path
 
 from bll import clock
+from bll.numfmt import parse_num
 from bll.parsers.scan_table import COLUMNS, ScanTable
 from schemas.order import MaterialLine, MaterialList, MaterialSheet
 
@@ -33,13 +38,8 @@ SHEET_COLUMNS = (("seq", "序号"), *COLUMNS)
 
 
 def _num(text: str) -> float | None:
-    s = str(text or "").strip().replace(",", "")
-    if not s:
-        return None
-    try:
-        return float(s)
-    except ValueError:
-        return None
+    """格子里的字 → 数；读不出 None，不编数（铁律 3）。判据见 `bll/numfmt.parse_num`。"""
+    return parse_num(text)
 
 
 def _int(text: str) -> int | None:

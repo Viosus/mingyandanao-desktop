@@ -43,6 +43,7 @@ from bll import exports as _exports
 from bll import exports_piece_sheet as sheet
 from bll.exports_contract import find_template, require_price_permission
 from bll.exports_order import safe_part
+from bll.numfmt import fmt_num, parse_num
 
 #: 版式 key → (模板文件名, 说人话的名字)
 LAYOUTS = {
@@ -71,17 +72,17 @@ def min_area_m2() -> float:
 
 
 def _area_text(m: float) -> str:
-    return f"{m:g}"
+    """最低计费面积写进公式与说明里的样子：照原值写全（`bll/numfmt.fmt_num`，不截小数）。
+
+    原先是 `f"{m:g}"`（6 位有效数字，2026-10-04 换掉）：0.5 这种值看不出差别，配成 0.5555555 就会在
+    公式里悄悄变成 0.555556——Excel 按公式算的面积与 `piece_area` / `statement_totals` 按原值算的对不上。"""
+    return fmt_num(m)
 
 
 def _num(value):
-    """能当数用就返回 float，否则 None。"""
-    if value is None or value == "":
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+    """能当数用就返回 float，否则 None。判据是 `bll/numfmt.parse_num`（2026-10-04 收成一份）：
+    带千分位逗号的「1,234.50」原先读成 None（那一行就算成「缺东西」），nan / inf 原先当成数。"""
+    return parse_num(value)
 
 
 def piece_area(height, width, qty, min_area: float | None = None):

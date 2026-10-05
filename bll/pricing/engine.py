@@ -25,6 +25,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from bll.config import load_pricing_config
+from bll.numfmt import fmt_num
 from bll.pricing.cost_model import COST_BOOK_NAME, auto_unit_price, is_cost_cell, load_cost_cells
 
 #: 加价规则的算法。数据驱动——加新算法要同时改这里与 config 的说明。
@@ -166,16 +167,13 @@ def _num(value) -> str:
     坑（2026-08-28）：原先用 `f"{f:g}"`，而 `%g` 只保留 **6 位有效数字**——
     622384.45 会显示成 622384、289503.85 会被四舍五入成 289504。
     金额显示错在报价单上就是事故（客户拿着它对账）。改成定点格式再剥尾零。
+    2026-10-04 起写法收进 `bll/numfmt.fmt_num`（这一波收成的那一份），这里只留「4 位、缺值说未提供」
+    这一处的口径；读不成数的字照原样印（同原先，空字串也照原样印空），nan / inf 说「未提供」（原先在这里
+    抛异常）。
     """
-    if value is None:
-        return "未提供"
-    try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return str(value)
-    if f == int(f):
-        return str(int(f))
-    return f"{f:.4f}".rstrip("0").rstrip(".")
+    if isinstance(value, str) and not value:
+        return value
+    return fmt_num(value, 4) or "未提供"
 
 
 # ---------------------------------------------------------------- 取数

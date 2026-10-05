@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 
 from bll.config import load_formats_config
 from bll.formats.ai_convert import is_placeholder, num_in_text
+from bll.numfmt import fmt_num, parse_num
 
 #: `config/formats.yaml` 的 `verify` 段读不到时的缺省
 DEFAULTS = {
@@ -118,14 +119,8 @@ def load_params(cfg: dict | None = None) -> dict:
 
 
 def _num(value):
-    """读成数，读不出 None。与 `ai_form._num` 同口径（去千分位逗号）。"""
-    s = str(value if value is not None else "").replace(",", "").replace("，", "").strip()
-    if not s:
-        return None
-    try:
-        return float(s)
-    except ValueError:
-        return None
+    """读成数，读不出 None。与 `ai_form._num` 同一份判据：`bll/numfmt.parse_num`（2026-10-04 收成一份）。"""
+    return parse_num(value)
 
 
 def _close(a: float, b: float, tol: float) -> bool:
@@ -135,13 +130,11 @@ def _close(a: float, b: float, tol: float) -> bool:
 
 def _fmt(value) -> str:
     """说人话用的数字写法。同 `ai_form._fmt`：小数留三位、整数不拖 `.0`
-    （科学计数法不是人话，铁律 6）。"""
+    （科学计数法不是人话，铁律 6）。写法本身是 `bll/numfmt.fmt_num` 那一份；读不成数的原样印。"""
     num = _num(value)
     if num is None:
         return str(value)
-    if abs(num - round(num)) < 1e-9:
-        return str(int(round(num)))
-    return f"{num:.3f}".rstrip("0").rstrip(".")
+    return fmt_num(num, 3)
 
 
 def source_row_count(source_text: str) -> int:

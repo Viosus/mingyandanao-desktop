@@ -4,8 +4,12 @@
 让它自己检查错误」。这套测试就是那些硬约束的规格。
 
 **每一条断言都构造一个「AI 会犯的错」，然后要求自检抓住它**。
-最后两条反过来——诚实地记录**它挡不住什么**（把 1200 抄成 1300 这类自洽的错），
+「挡不住什么」那两条反过来——诚实地记录**它挡不住什么**（把 1200 抄成 1300 这类自洽的错），
 免得下一个人以为有了自检就可以不人工核对了。
+
+2026-10-04 起末尾那一组锁「面积容差分两条路」：Excel 逐格读出来的行（verbatim）与核对规则
+area-formula 同一句判据、同一组容差，逐个例子比着两边的结论；视觉识别 / 手写的行照旧宽松
+（相对容差 `scan.area_relative_tol` 进了配置，代码层同值缺省）。
 """
 
 import sys
@@ -210,6 +214,15 @@ def test_odd_thickness_is_flagged():
     assert any("不在常见档位" in t for t in table.detail_rows[0].issues)
 
 
+def test_thickness_options_are_quoted_as_configured(monkeypatch):
+    """档位照配置原样写（2026-10-04）：原先 `str(int(档位))`，配一个 2.28（夹胶片）就被说成「2」。"""
+    import bll.parsers.scan_selfcheck as sc
+
+    monkeypatch.setattr(sc, "load_check_rules", lambda: {"scan": {"thickness_options": [5, 6, 2.28]}})
+    issues = " ".join(selfcheck(_table(_good_row(0, product_config="7厚钢化"))).detail_rows[0].issues)
+    assert "（5/6/2.28）" in issues, issues
+
+
 def test_unknown_config_is_flagged_against_db(tmp_path):
     """库里查无此名 = 高度可疑（那个编造的公司名就是这么露馅的）。"""
     conn = db_mod.connect(str(tmp_path / "t.db"))
@@ -285,3 +298,204 @@ def test_but_the_total_row_does_catch_it():
 
     table = selfcheck(_table(*rows, total))
     assert any("合计面积对不上" in t for t in table.issues)
+
+
+# ---------------------------------------------------------------- 面积容差分两条路（2026-10-04 第五波）
+
+def _area_row(w: str, h: str, piece: str, *, qty: str = "1", total=None) -> ScanRow:
+    """一行只用来看面积算术的数据（编号、配置都正常）。"""
+    if total is None:
+        total = str(round(float(piece) * int(qty), 6))
+    return _row(0, glass_no="BL-101", product_config="6厚钢化", width_mm=w, height_mm=h,
+                qty=qty, piece_area_m2=piece, total_area_m2=total)
+
+
+def test_verbatim_rows_use_the_check_rules_own_area_tolerance():
+    """Excel 逐格读出来的行：2000×2000 写成 4.03（差 0.03㎡，不到 1%）。核对规则 area-formula 判它错误
+    （料单单件容差 0.001㎡），自检原先按 max(0.01㎡, 1%) 放过、默认勾上、能直接存成本单料单——
+    存进去核对页再报「单件面积与宽×高不符」。自检的文件头还写着「复用核对引擎的公式」。"""
+    table = selfcheck(_table(_area_row("2000", "2000", "4.03")), verbatim=True)
+    row = table.detail_rows[0]
+    assert any("单件面积对不上" in t for t in row.issues), row.issues
+    assert row.selected is False
+
+
+def test_vision_rows_keep_the_looser_relative_tolerance():
+    """视觉识别 / 手写那条路照旧是 max(0.01㎡, 1%)：手写单的面积常常只写两位小数，
+    按 0.001 判会把大半行都标出来。差在 1% 以内的照样算平。"""
+    for w, h, piece in (("2000", "2000", "4.03"), ("1234", "1234", "1.52"), ("1500", "1200", "1.81")):
+        table = selfcheck(_table(_area_row(w, h, piece)))
+        row = table.detail_rows[0]
+        assert row.issues == [], (w, h, piece, row.issues)
+        row.selected = True                       # 人逐格核过、勾上：自检不把它打回去
+        row.sync_selection()
+        assert row.selected is True
+
+
+def _rule_flags(w: float, h: float, piece: float, qty: int, total: float) -> bool:
+    """同一行交给核对规则 area-formula（模板里那组容差）判，有没有发现。"""
+    from types import SimpleNamespace
+
+    import yaml
+
+    from bll.check.rules import check_area_formula
+    from schemas.order import MaterialLine, MaterialList, MaterialSheet
+
+    ml = MaterialList(source_file="料单.xlsx")
+    sheet = MaterialSheet(sheet_name="1")
+    sheet.lines.append(MaterialLine(seq=1, glass_no="BL-101", width_mm=w, height_mm=h, qty=qty,
+                                    piece_area_m2=piece, total_area_m2=total))
+    ml.sheets.append(sheet)
+    ctx = SimpleNamespace(material_lists=[ml], task_sheets=[])
+    tpl = yaml.safe_load((ROOT / "config" / "check_rules.example.yaml").read_text(encoding="utf-8"))
+    return bool(check_area_formula(ctx, dict(tpl["rules"]["area-formula"])))
+
+
+@pytest.mark.parametrize("w, h, piece, qty, total", [
+    (2000, 2000, 4.03, 1, 4.03), (1500, 1200, 1.81, 1, 1.81), (600, 400, 0.25, 1, 0.25),
+    (1234, 1234, 1.52, 1, 1.52), (1234, 1234, 1.523, 1, 1.523), (3000, 2400, 7.25, 1, 7.25),
+    (2000, 2000, 4.0, 3, 12.1), (2000, 2000, 4.0, 3, 12.0), (1000, 2000, 2.0, 3, 6.0),
+    (2000, 2000, 4.0005, 1, 4.0005),
+])
+def test_the_verbatim_selfcheck_and_the_check_rule_say_the_same(w, h, piece, qty, total):
+    """自检放过的行，核对页不该再报错误；反过来也一样。两边是同一句判据（`rules.area_off`）、同一组容差。"""
+    def text(v) -> str:
+        return str(int(v)) if float(v).is_integer() else str(v)
+
+    row = _area_row(text(w), text(h), text(piece), qty=str(qty), total=text(total))
+    table = selfcheck(_table(row), verbatim=True)
+    flagged = any("面积对不上" in t for t in table.detail_rows[0].issues)
+    assert flagged == _rule_flags(w, h, piece, qty, total), table.detail_rows[0].issues
+
+
+def test_relative_tolerance_is_a_config_key_with_the_same_code_default(monkeypatch):
+    """1% 原先写死在代码里（铁律 4）。现在是 `scan.area_relative_tol`，代码层有同值缺省
+    （升级上来的机器上那份 check_rules.yaml 没有这一格，照缺省查）。"""
+    import yaml
+
+    import bll.parsers.scan_selfcheck as sc
+
+    tpl = yaml.safe_load((ROOT / "config" / "check_rules.example.yaml").read_text(encoding="utf-8"))
+    assert tpl["scan"]["area_relative_tol"] == sc._FALLBACK["area_relative_tol"] == 0.01   # noqa: SLF001
+
+    monkeypatch.setattr(sc, "load_check_rules", lambda: {"scan": {}})            # 老机器：没有这一格
+    assert selfcheck(_table(_area_row("2000", "2000", "4.03"))).detail_rows[0].issues == []
+    monkeypatch.setattr(sc, "load_check_rules", lambda: {"scan": {"area_relative_tol": 0}})
+    issues = selfcheck(_table(_area_row("2000", "2000", "4.03"))).detail_rows[0].issues
+    assert any("单件面积对不上" in t for t in issues), "改了这一格要当场生效"
+
+
+def test_verbatim_tolerance_follows_the_check_rule_config(monkeypatch):
+    """Excel 那条路读的是核对规则那一段：厂里把 material_piece_tol 放宽，两边一起放宽。"""
+    import bll.parsers.scan_selfcheck as sc
+
+    loose = {"rules": {"area-formula": {"material_piece_tol": 0.05, "line_total_tol": 0.05}}}
+    monkeypatch.setattr(sc, "load_check_rules", lambda: loose)
+    table = selfcheck(_table(_area_row("2000", "2000", "4.03")), verbatim=True)
+    assert table.detail_rows[0].issues == []
+
+
+def test_fullwidth_comma_is_a_thousands_separator_like_the_halfwidth_one():
+    """「1,000」原先过格式检查而「1，000」被说成「不是纯数字」——而两边读出来都是 1000。
+    判「纯数字」与读数现在用同一份归一（`numfmt.clean_text`），判成纯数字的一定读得出来。"""
+    for raw in ("1,000", "1，000", "１０００"):
+        table = selfcheck(_table(_good_row(0, width_mm=raw)))
+        assert table.detail_rows[0].issues == [], (raw, table.detail_rows[0].issues)
+    table = selfcheck(_table(_good_row(0, width_mm="1000mm")))
+    assert any("不是纯数字" in t for t in table.detail_rows[0].issues)
+
+
+# ---------------------------------------------------------------- 没有单件面积那一格（2026-10-04 复核）
+
+def _template_area_params() -> dict:
+    import yaml
+
+    tpl = yaml.safe_load((ROOT / "config" / "check_rules.example.yaml").read_text(encoding="utf-8"))
+    return dict(tpl["rules"]["area-formula"])
+
+
+def _no_piece_row(w, h, qty, total) -> ScanRow:
+    """订单版式那样的一行：只有宽、高、数量与行总面积（订单上叫「平方米」），没有单件面积那一格。"""
+    def text(v) -> str:
+        return str(int(v)) if float(v).is_integer() else str(v)
+
+    return _row(0, glass_no="BL-101", product_config="6厚钢化", width_mm=text(w), height_mm=text(h),
+                qty=str(qty), total_area_m2=text(total))
+
+
+@pytest.mark.parametrize("w, h, qty", [(1234, 1234, 50), (1111, 1111, 40), (1500, 1333, 30)])
+def test_a_row_the_rule_accepts_also_passes_without_its_piece_column(w, h, qty):
+    """客户料单按 3 位小数写单件（核对规则自己的「料单 3 位小数口径」）：1234×1234 写 1.523、50 片、
+    行总面积 76.15，核对规则放过。ERPF 从它导出的订单只有「平方米」= 行总面积、没有单件那一列；读回格式页，
+    第一版自检拿 宽×高×数量 = 76.1378 按 line_total_tol 0.01 一格判，差 0.0122 标成「总面积对不上」——
+    勾不上、转不出去，而核对规则对这一行一个字都不说（它要单件面积那一格）。"""
+    piece = round(w * h / 1e6, 3)
+    total = round(piece * qty, 4)
+    assert not _rule_flags(w, h, piece, qty, total)            # 有单件那一格：核对规则放过
+    row = selfcheck(_table(_no_piece_row(w, h, qty, total)), verbatim=True).detail_rows[0]
+    assert not any("面积对不上" in t for t in row.issues), row.issues
+    assert row.issues == [], row.issues
+
+
+@pytest.mark.parametrize("w, h, qty, total", [
+    (1234, 1234, 50, 76.15), (1111, 1111, 40, 49.36), (2000, 2000, 3, 12.012),
+    (3130, 1415, 2, 8.90), (2000, 2000, 3, 12.1), (2000, 2000, 3, 12.02), (1111, 1111, 40, 49.30),
+])
+def test_without_a_piece_column_it_flags_exactly_what_no_piece_value_could_save(w, h, qty, total):
+    """反过来也一样：Excel 那条路上没有单件面积的行，自检标出来的正是「单件面积不管写成多少，核对规则
+    都放不过」的那些。拿最有利的那个单件面积（宽×高 加减 material_piece_tol 以内、离 行总面积 ÷ 数量
+    最近的那个）交给规则判，两边结论相同——容差 line_total_tol + 数量 × material_piece_tol 就是这么来的。"""
+    m = float(_template_area_params()["material_piece_tol"])
+    exact = w * h / 1e6
+    best = min(max(total / qty, exact - m), exact + m)
+    row = selfcheck(_table(_no_piece_row(w, h, qty, total)), verbatim=True).detail_rows[0]
+    flagged = any("面积对不上" in t for t in row.issues)
+    assert flagged == _rule_flags(w, h, best, qty, total), row.issues
+
+
+def test_vision_rows_without_a_piece_column_keep_the_relative_tolerance():
+    """视觉识别 / 手写那条路的这一句照旧是 max(0.01㎡, 1%)：2000×2000×3 = 12㎡ 写成 12.1，差 0.1 在 1% 以内。
+    Excel 那条路同一行标出来（12.1 对 12 差 0.1，规则有单件那一格时最多放过 0.013）。"""
+    vision = selfcheck(_table(_no_piece_row(2000, 2000, 3, 12.1))).detail_rows[0]
+    assert vision.issues == [], vision.issues
+    verbatim = selfcheck(_table(_no_piece_row(2000, 2000, 3, 12.1)), verbatim=True).detail_rows[0]
+    assert any("总面积对不上" in t for t in verbatim.issues), verbatim.issues
+
+
+def test_area_formula_code_defaults_are_the_template_values():
+    """`AREA_FORMULA_DEFAULTS` 是升级机器读不到那一段时自检用的缺省，写着「与模板同值」就得真同值。"""
+    from bll.check.rules import AREA_FORMULA_DEFAULTS
+
+    tpl = _template_area_params()
+    assert AREA_FORMULA_DEFAULTS == {k: tpl[k] for k in AREA_FORMULA_DEFAULTS}
+
+
+@pytest.mark.parametrize("cfg", [["x"], "写坏了", {"scan": ["x"]}, {"rules": ["x"]},
+                                 {"rules": {"area-formula": ["x"]}}])
+def test_a_broken_config_falls_back_instead_of_raising(monkeypatch, cfg):
+    """check_rules.yaml 哪一层写坏了（不是字典），自检按代码缺省照查，不整个抛异常（2026-10-04 复核：
+    第一版把 `.get("scan")` 挪到了 try 外面，顶层是列表就当场 AttributeError）。"""
+    import bll.parsers.scan_selfcheck as sc
+
+    monkeypatch.setattr(sc, "load_check_rules", lambda: cfg)
+    assert selfcheck(_table(_area_row("2000", "2000", "4.03"))).detail_rows[0].issues == []   # 1% 缺省
+    issues = selfcheck(_table(_area_row("2000", "2000", "4.03")), verbatim=True).detail_rows[0].issues
+    assert any("单件面积对不上" in t for t in issues), issues                                    # 0.001 缺省
+
+
+@pytest.mark.parametrize("key, raw", [
+    ("width_mm", "6451．5"), ("width_mm", "１２３４．５"), ("width_mm", "1234.5"), ("width_mm", "1，234"),
+    ("width_mm", "１２３４"), ("height_mm", "1999．9"), ("qty", "3．0"), ("qty", "３"), ("qty", "3"),
+])
+def test_a_cell_judged_a_number_reads_the_same_on_every_exit(key, raw):
+    """判成数的那一格，几条出口读出来要一样：存成料单（`to_order`）、转 DXF 编号图（`ScanRow.number`）、
+    自检自己（`parse_num`）。2026-10-04 复核：第一版放宽了「纯数字」（全角小数点也算），而 `ScanRow.number`
+    还不认全角小数点——「6451．5」那一行勾上、存进料单是 6451.5，转编号图却说「宽未提供」。"""
+    from bll.formats.to_order import _num as save_num
+    from bll.numfmt import parse_num
+
+    row = selfcheck(_table(_good_row(0, **{key: raw}))).detail_rows[0]
+    if any(("不是纯数字" in t) or ("不是数字" in t) for t in row.issues):
+        return                                 # 判成不是数：勾不上，哪条出口都到不了
+    got = row.number(key)
+    assert got is not None and got == save_num(raw) == parse_num(raw), (key, raw, got, row.issues)

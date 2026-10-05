@@ -223,14 +223,14 @@ def _lead_delivery(order_date: str, items: list[dict]) -> tuple[str, str]:
 
 
 def _num(value):
-    """读成数。读不出返回 None——**不猜、不用 0 顶替**（铁律 3）。"""
-    s = str(value if value is not None else "").replace(",", "").replace("，", "").strip()
-    if not s:
-        return None
-    try:
-        return float(s)
-    except ValueError:
-        return None
+    """读成数。读不出返回 None——**不猜、不用 0 顶替**（铁律 3）。
+
+    2026-10-04 起判据收进 `bll/numfmt.parse_num`（这一波收成的那一份）：去千分位逗号（全角半角都去）
+    照旧（全角数字 float() 本来就认），多认了全角小数点、全角负号，另加「nan / inf / 1_000 不算数」
+    ——模型回的 "nan" 原先读成 NaN、当成一个数往下传。上标、圈码（「12²」「⑫」）照旧不算数。"""
+    from bll.numfmt import parse_num
+
+    return parse_num(value)
 
 
 #: 模板读不出来时的兜底字段表（老写法，逐字保留）。**只在读不到空白原版时用**
@@ -951,17 +951,11 @@ def _delivery_mode(text: str) -> str:
 def _fmt(value) -> str:
     """把数印成人话。**别用 `f"{v:g}"`**——那是 6 位有效数字：99999.99 会印成「100000」、
     122 万会印成「1.23457e+06」（CLAUDE.md 2026-09-15 记过同一个坑）。
-    小数最多留三位，整数不拖 `.0`。
+    小数最多留三位，整数不拖 `.0`；None 印空串。2026-10-04 起写法收进 `bll/numfmt.fmt_num`。
     """
-    if value is None:
-        return ""
-    try:
-        num = float(value)
-    except (TypeError, ValueError):
-        return str(value)
-    if num == int(num) and abs(num) < 1e15:
-        return str(int(num))
-    return f"{num:.3f}".rstrip("0").rstrip(".")
+    from bll.numfmt import fmt_num
+
+    return fmt_num(value, 3)
 
 
 def _s(value) -> str:

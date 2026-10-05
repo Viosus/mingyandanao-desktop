@@ -4,7 +4,8 @@
 ① `sheet_scan.read_sheet_table`：厂里自己开的订单版式 xlsx → ScanTable，值逐格原文、
    没问题的行已勾选、合计行进来了、**不 import 模型**；
 ② 自检 `verbatim=True`：编号为空不算问题、库内比对不跑（新单的新配置不会被标成可疑）；
-   编号重复照样抓（冠鲁那单 BL-503 写两遍那类）；
+   编号重复照样抓（冠鲁那单 BL-503 写两遍那类）；面积算术用核对规则 area-formula 自己的容差
+   （2026-10-04），算不平的行不默认勾上；
 ③ 格式页拖进 xlsx：读出行数、无问题时不弹核对窗（`_reviewed_for` 已记）、
    料单四条出口可用、「料单转 Excel」真能导出；
 ④ 拖进不认识的后缀仍然收进框，但话要说清。
@@ -93,6 +94,27 @@ def test_verbatim_selfcheck_skips_db_and_empty_glass_no(tmp_path) -> None:
     assert table.rows[1].issues == []
     assert any("重复" in s for s in table.rows[2].issues)             # 重复照样抓
 
+
+
+def test_sheet_rows_whose_area_does_not_add_up_are_not_pre_ticked(tmp_path) -> None:
+    """2026-10-04 第五波：Excel 那条路的行没问题就默认勾上、能直接存成本单料单或导出。
+    订单版式没有单件面积那一格，核对规则 area-formula 不核这一行（它要单件面积）；自检拿 宽×高×数量
+    核行总面积，容差取「规则有单件那一格时最多能放过的差」：line_total_tol + 数量 × material_piece_tol
+    = 0.01 + 2 × 0.001 = 0.012㎡。3130×1415×2 = 8.8579㎡，表上写成 8.90（差 0.042㎡，不到 1%）：
+    单件面积不管写成多少，规则都放不过它；原先自检按 max(0.01㎡, 1%) 放过、默认勾上。"""
+    from bll.parsers.sheet_scan import read_sheet_table
+
+    path = _order_sheet(tmp_path / "订单.xlsx")
+    wb = openpyxl.load_workbook(path)
+    ws = wb.active
+    assert ws.cell(row=6, column=6).value == 8.8579
+    ws.cell(row=6, column=6).value = 8.90
+    wb.save(path)
+    table = read_sheet_table(path)
+    first, *rest = table.detail_rows
+    assert first.selected is False and any("总面积对不上" in t for t in first.issues), first.issues
+    assert all(r.selected for r in rest), [r.issues for r in rest]
+    assert "自检 1 行有问题" in table.note
 
 def _page(monkeypatch, tmp_path):
     from tests.test_format_rework_offscreen import _page as build

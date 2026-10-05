@@ -6,6 +6,8 @@ CheckContext，params 为 config/check_rules.yaml 里该规则的整段配置（
 口径（2026-08-26 拍板）：
 - 容差/词表/开关全部来自 YAML，Python 内不写死业务数字；YAML 缺参数时产出
   info 级「参数未配置」发现并跳过该项，不猜默认值；
+  （唯一的例外是 `AREA_FORMULA_DEFAULTS`，2026-10-04：那一份**规则自己不用**，只给识别表自检
+  补缺——自检与规则共用 `area_off` 那一句判据，读不到 YAML 时不能就此不查。值与模板逐个相同。）
 - 缺件（无合同/无任务单等）→ info 级「未提供，无法核对」发现，绝不静默放行；
 - 发现的 message 用中文人话，expected/actual 原值回显，where 指明文件/表/行/单号；
 - 流程↔备注映射复用 config/remark_slots.yaml 的 flow_to_remark；
@@ -19,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from bll.config import load_remark_slots
+from bll.numfmt import fmt_num
 from bll.remarks.split import split_remark_block
 from schemas.order import CheckFinding, MaterialLine, MaterialList, TaskSheet
 
@@ -130,12 +133,50 @@ def _fmt(v: float | int | None) -> str:
     小数留三位（面积够用、尺寸 4653.8 这种原样保留），整数不拖 `.0`。
     **`_fmt` 不参与出处字符串**（`_ml_where` / `_ts_where` 里一次都没调），
     所以改它对忽略签名零影响——这一点在动手前实查过。
+    2026-10-04 起写法本身收进 `bll/numfmt.fmt_num`（这一波收成的那一份），这里只留「3 位、缺值说未提供」
+    这一处的口径；nan / inf 也说「未提供」（原先印成「nan」）。
     """
-    if v is None:
-        return "未提供"
-    if isinstance(v, int) or float(v).is_integer():
-        return f"{int(v)}"
-    return f"{v:.3f}".rstrip("0").rstrip(".")
+    return fmt_num(v, 3) or "未提供"
+
+
+#: area-formula 三个容差在代码里的缺省，**与 config/check_rules.example.yaml 同值**（铁律 4：
+#: 升级上来的机器读不到新增的段）。核对规则自己缺参数时照旧报「参数未配置」（2026-08-26 口径不动）；
+#: 这一份只给识别表自检（`bll/parsers/scan_selfcheck`）用——自检不出核对发现，读不到参数时不能就此不查。
+AREA_FORMULA_DEFAULTS = {"material_piece_tol": 0.001, "task_piece_tol": 0.01, "line_total_tol": 0.01}
+
+
+def area_formula_params(cfg: dict | None = None) -> dict:
+    """area-formula 那一段的三个容差：现读 `check_rules.yaml`（`rules.area-formula`），缺的按代码缺省补。"""
+    if cfg is None:
+        try:
+            from bll.config import load_check_rules
+
+            cfg = load_check_rules() or {}
+        except Exception:  # noqa: BLE001 - 配置坏了按缺省查，不让自检整个瘫掉
+            cfg = {}
+    # 哪一层写坏了（不是字典）都按缺省查——自检拿它取容差，不能因为配置写坏整个抛异常
+    rules_cfg = cfg.get("rules") if isinstance(cfg, dict) else None
+    section = rules_cfg.get("area-formula") if isinstance(rules_cfg, dict) else None
+    if not isinstance(section, dict):
+        section = {}
+    out = dict(AREA_FORMULA_DEFAULTS)
+    for key in AREA_FORMULA_DEFAULTS:
+        got = _num(section, key)
+        if got is not None:
+            out[key] = got
+    return out
+
+
+def area_off(expect: float, written: float, tol: float, rel: float = 0.0) -> bool:
+    """写着的面积和按尺寸算出来的差得超没超容差：|写的 − 算的| > max(tol, |算的| × rel)。
+
+    **核对规则 area-formula 与识别表自检共用这一句**（2026-10-04 卡顿与瘦身第五波，审计 F11-7）：
+    自检原先自己写了一份公式、容差是 max(0.01㎡, 1%)，文件头还写着「与核对引擎同一套口径」——
+    4㎡ 的一片宽松 40 倍，Excel 读进来的行算不平也被默认勾上，存进料单之后核对页再报错误。
+    `rel` 只给视觉识别 / 手写那条路（`scan_selfcheck`），核对规则恒为 0。
+    """
+    limit = max(tol, abs(expect) * rel) if rel > 0 else tol
+    return abs(written - expect) > limit + _EPS
 
 
 # ╔══════════════════════════════════════════════════════════════════════════╗
@@ -237,7 +278,7 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                 if ln.width_mm is not None and ln.height_mm is not None and ln.piece_area_m2 is not None:
                     touched = True
                     expect = ln.width_mm * ln.height_mm / 1e6
-                    if abs(ln.piece_area_m2 - expect) > mat_tol + _EPS:
+                    if area_off(expect, ln.piece_area_m2, mat_tol):
                         findings.append(_finding(
                             rule_id, params,
                             f"单件面积与宽×高不符：按 {_fmt(ln.width_mm)}×{_fmt(ln.height_mm)} "
@@ -246,7 +287,7 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                 if ln.piece_area_m2 is not None and ln.qty is not None and ln.total_area_m2 is not None:
                     touched = True
                     expect_total = ln.piece_area_m2 * ln.qty
-                    if abs(ln.total_area_m2 - expect_total) > total_tol + _EPS:
+                    if area_off(expect_total, ln.total_area_m2, total_tol):
                         findings.append(_finding(
                             rule_id, params,
                             f"行总面积与 单件×数量 不符：{_fmt(ln.piece_area_m2)}㎡ × {ln.qty} 片 "
@@ -258,7 +299,7 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
             if ln.width_mm is not None and ln.height_mm is not None and ln.area_m2 is not None:
                 n_cmp += 1
                 expect = ln.width_mm * ln.height_mm / 1e6
-                if abs(ln.area_m2 - expect) > task_tol + _EPS:
+                if area_off(expect, ln.area_m2, task_tol):
                     findings.append(_finding(
                         rule_id, params,
                         f"单件面积与宽×高不符：按 {_fmt(ln.width_mm)}×{_fmt(ln.height_mm)} "

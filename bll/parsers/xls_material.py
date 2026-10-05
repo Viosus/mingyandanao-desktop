@@ -25,6 +25,7 @@ from pathlib import Path
 
 import xlrd
 
+from bll.numfmt import cell_text, fmt_num
 from schemas.order import MaterialLine, MaterialList, MaterialSheet
 
 # 表头关键词 -> 逻辑列名（按「包含」匹配，表头文字含换行，先去空白再比对）
@@ -46,15 +47,18 @@ _NOTE_CONT_RE = re.compile(r"^\d+、")  # 备注续行形如「2、此单为…�
 
 
 def _cell_text(sheet: xlrd.sheet.Sheet, r: int, c: int) -> str:
-    """取单元格文本；数字单元格转字符串（整数去掉 .0），空/越界返回空串。"""
+    """取单元格文本；数字单元格转字符串（整数去掉 .0），空/越界返回空串。
+
+    数字格转文字走 `bll/numfmt.cell_text`（2026-10-04，这一波收成的那一份）：原先是 `str(浮点)`，
+    公式算出来的格子带着浮点噪声（4653.799999999999）进了编号、备注这些文字列。
+    """
     if c >= sheet.ncols or r >= sheet.nrows:
         return ""
     cell = sheet.cell(r, c)
     if cell.ctype == xlrd.XL_CELL_TEXT:
         return str(cell.value).strip()
     if cell.ctype == xlrd.XL_CELL_NUMBER:
-        v = cell.value
-        return str(int(v)) if float(v).is_integer() else str(v)
+        return cell_text(float(cell.value))
     return ""
 
 
@@ -231,8 +235,9 @@ def _parse_piece_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | 
     ms.total_area_m2 = table.total_area_m2
     ms.notes = list(table.notes)
     for extra in table.extras:
-        qty = "未提供" if extra.qty is None else f"{extra.qty:g}{extra.unit}"
-        price = "未提供" if extra.unit_price is None else f"{extra.unit_price:g}元/{extra.unit or '单位未提供'}"
+        # 照原样写全，不用 %g（6 位有效数字：1234.567 米会说成 1234.57）——numfmt 那一份
+        qty = "未提供" if extra.qty is None else f"{fmt_num(extra.qty)}{extra.unit}"
+        price = "未提供" if extra.unit_price is None else f"{fmt_num(extra.unit_price)}元/{extra.unit or '单位未提供'}"
         ms.notes.append(f"附加计费：{extra.name}（{qty}，{price}）")
     return ms, table.has_price
 

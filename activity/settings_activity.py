@@ -24,8 +24,9 @@ CAD 通道状态、数据口径声明、库统计、版本、文档入口这些*
 2026-10-04 卡顿与瘦身 W12（四件，别退回去）：
 - **进门一条库连接都不开**：底栏那句库状态原先挂在 `_refresh_account` 上、每次进门都刷（云库上新建一条
   连接 0.6～0.75 秒），现在只在登录 / 登出 / 刷新配置做完之后刷（`_refresh_footer`）。带着能认的 focus
-  进门时那一组只由 `apply_params` 读一次（`on_enter`）。停在「模型」那一组时进门仍会数一次「待上云」——
-  那是露着的那一组自己的数，不在这一条里。
+  进门时那一组只由 `apply_params` 读一次（`on_enter`）。停在「模型」那一组时进门仍会数一次「待上云」、
+  量一遍本机缓存——**2026-10-04 第五波起这两样也挪到后台**（`_count_model_numbers`，同一个 `_run_job`）：
+  进门那一下当场只摆读配置就得到的几行，两个数回来才接上，回来之前那两格不写任何新字。
 - **登录、登出、刷新配置、同步综合管理系统、列出 / 保存维护权限在后台跑**（`_run_job`，借
   `brain_tasks.BrainTask` 的退出等待与「正在退出」开关，不要明言大脑 client）：跑着时对应的键灰着，
   结果回界面线程才摆；登录那串的先后（auth.yaml 先取、令牌先验再落盘）与逐份那几行在 bll 里，一字没动；
@@ -184,6 +185,13 @@ class SettingsActivity(PageActivity):
         self._appearance_timer.timeout.connect(self._apply_appearance)
         #: 「关于」露出来了、还没读（showEvent 置上，排一拍再看；那一组读过就放下）
         self._about_show_pending = False
+        #: 「模型」那一组「云存储」那一格：配置那半句（当场读）与它的标签。待上云的数在后台数完才接上
+        #: （`_count_model_numbers`）；代数记着「数的这一趟之后又刷过没有」
+        self._oss_status = ""
+        self._oss_value = None
+        self._model_count_gen = 0
+        #: 「清理缓存」点过几次：后台数缓存的那一趟回来时比一下，中途清过就不拿旧数盖掉清完的那一行
+        self._cache_cleared = 0
 
         body = QHBoxLayout()
         body.setSpacing(16)
@@ -931,8 +939,9 @@ class SettingsActivity(PageActivity):
             self._warm_after_login()
 
     def _refresh_model_if_shown(self) -> None:
-        """「模型」那一组露着才当场重读（W12）：它要连一次库数「待上云」、扫一遍缓存目录；
-        没露着的话切过去那一刻 `show_section` 本来就会读，这里读了也是白读。"""
+        """「模型」那一组露着才当场重读（W12）：它要数一次「待上云」（连库）、扫一遍缓存目录（2026-10-04
+        第五波起这两样都在后台，见 `_count_model_numbers`）；没露着的话切过去那一刻 `show_section`
+        本来就会读，这里读了也是白读。"""
         if self.current_section() == "model":
             self._refresh_model()
 
@@ -1153,6 +1162,57 @@ class SettingsActivity(PageActivity):
             return "　库里的文件全都在云端了。"
         return f"　库里还有 {n} 份没上云。"
 
+    def _count_model_numbers(self) -> None:
+        """「待上云」与本机缓存这两个数在后台数（2026-10-04 卡顿与瘦身第五波，W12 剩下的那一半）。
+
+        原先停在「模型」那一组进设置页（或切到这一组），界面线程上要连一次库数 `files`（云库上新建一条
+        连接 0.6～0.75 秒），再 rglob 一遍整个缓存目录（几千份时又是几百毫秒）。现在 `_refresh_model`
+        当场只摆读配置就得到的那几行，这两个数借 `_run_job` 到后台数，回来才接到「云存储」那一格后面、
+        写进「本机缓存」那一行——**回来之前什么新字都不写**（数是数据：没数完就是没有，不写「正在数」，
+        铁律 12），说法与原先逐字相同。
+        数的过程中又刷过一次（登录 / 刷新配置之后、又切回这一组）：那一趟数的可能是换配置之前的库，
+        回来时看代数不对就作废、再数一遍，不把旧库的数接到新配置后面。同一时刻只有一趟在数。
+        """
+        self._model_count_gen += 1
+        gen = self._model_count_gen
+        if "model" in self._jobs:
+            return          # 在数的那一趟回来时看见代数变了，会再数一遍
+        cleared = self._cache_cleared
+
+        def job():
+            # 两样都不碰界面：一个只翻文件系统，一个开自己的库连接数一下就关。
+            # 缓存目录翻不下去（权限、被别的程序占着）不连累「待上云」那个数：那一行照旧不动
+            try:
+                usage = self._cache_usage()
+            except OSError:
+                usage = None
+            return self._pending_note(), usage
+
+        def done(result, failed: bool) -> None:
+            if gen != self._model_count_gen:
+                self._count_model_numbers()
+                return
+            if failed or not isinstance(result, tuple):
+                note, usage = "　待上云数量数不出来。", None
+            else:
+                note, usage = result
+            if cleared != self._cache_cleared:
+                usage = None    # 数的过程中人点了「清理缓存」：那一行已经当场摆了清完的数，别拿清之前的盖回去
+            self._show_model_counts(note, usage)
+
+        self._run_job("model", job, label="正在数待上云的文件", writes=False, on_done=done)
+
+    def _show_model_counts(self, note: str, usage) -> None:
+        """后台数回来的两个数摆上去（界面线程）。「云存储」那一格是 `_refresh_model` 刚摆的那个标签。"""
+        label = self._oss_value
+        if label is not None:
+            try:
+                label.setText(self._oss_status + str(note or ""))
+            except RuntimeError:
+                pass          # 那一格已经被下一次重填拆掉了（排队送到的结果）
+        if usage is not None:
+            self._show_cache_state(usage)
+
     def _cache_usage(self) -> tuple[str, int, int]:
         """本机缓存 (目录, 份数, 占用字节)。目录不在就是 0 份。"""
         from bll.store import blobs
@@ -1173,7 +1233,11 @@ class SettingsActivity(PageActivity):
         return str(root), n, total
 
     def _refresh_cache_state(self) -> None:
-        root, n, total = self._cache_usage()
+        """当场量一遍缓存再摆（「清理缓存」之后用——那是人点的动作，本来就在界面线程上删文件）。"""
+        self._show_cache_state(self._cache_usage())
+
+    def _show_cache_state(self, usage) -> None:
+        root, n, total = usage
         if not root:
             self._cache_state.setText("云存储还没配好，本机还没有缓存目录。")
             return
@@ -1186,6 +1250,7 @@ class SettingsActivity(PageActivity):
         """清掉 `cache/blobs` 下的全部文件。**绝不碰 `archive/`**（那是本机备份，清了就真没了）。"""
         import shutil
 
+        self._cache_cleared += 1
         root, n, _total = self._cache_usage()
         if not root or not n:
             said = "本机没有缓存文件。"
@@ -1238,9 +1303,8 @@ class SettingsActivity(PageActivity):
             oss_status = oss_status_text()
         except Exception:  # noqa: BLE001
             oss_status = "云存储配置读取失败"
-        oss_status += self._pending_note()
-        self._refresh_cache_state()
-        _fill_grid(self._model_grid, [
+        # 「待上云」那半句与本机缓存那一行要连库、要翻目录：2026-10-04 起在后台数，回来再接上
+        rows = [
             ("运行模式", "演示模式（不联网）" if cfg.get("mock") else "联网调用真实模型"),
             ("文本模型", f"{text_cfg.get('model') or '未配置'}　@　{text_cfg.get('base_url') or '—'}"),
             ("文本 key", _mask_key(str(text_cfg.get("api_key") or ""))),
@@ -1249,7 +1313,11 @@ class SettingsActivity(PageActivity):
             # 原先这里还有一行「视觉识别口径」——口径说明不是状态，2026-09-28 铁律 12 删了
             ("公司数据库", db_status),
             ("云存储", oss_status),
-        ], skip_after=89)
+        ]
+        values = _fill_grid(self._model_grid, rows, skip_after=89)
+        self._oss_status = oss_status
+        self._oss_value = values[[k for k, _v in rows].index("云存储")]
+        self._count_model_numbers()
 
     # ------------------------------------------------------------ 高级
 
@@ -1490,8 +1558,10 @@ def _label(text: str) -> QLabel:
 
 
 def _fill_grid(grid: QGridLayout, rows: list[tuple[str, str]], *,
-               skip_after: int) -> None:
-    """重填信息行。`skip_after` 之后的行是固定控件（按钮、说明），不动它们。"""
+               skip_after: int) -> list:
+    """重填信息行。`skip_after` 之后的行是固定控件（按钮、说明），不动它们。
+
+    返回新摆的值标签（与 `rows` 一一对应）：后台数回来的数要接到其中某一格上（「模型」那一组的云存储）。"""
     for i in reversed(range(grid.count())):
         item = grid.itemAt(i)
         pos = grid.getItemPosition(i)
@@ -1503,6 +1573,7 @@ def _fill_grid(grid: QGridLayout, rows: list[tuple[str, str]], *,
             w.hide()            # 先藏再拆：理由同 about_activity.AboutPanel._fill（不藏就成了没有主人的小窗）
             w.setParent(None)
             w.deleteLater()
+    values = []
     for i, (label, value) in enumerate(rows):
         # FlowLabel 而不是 wordWrap 的 QLabel——理由同 about_activity._fill
         val = FlowLabel(value)
@@ -1513,6 +1584,8 @@ def _fill_grid(grid: QGridLayout, rows: list[tuple[str, str]], *,
         lab.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
         grid.addWidget(lab, i, 0)
         grid.addWidget(val, i, 1)
+        values.append(val)
+    return values
 
 
 def _select_by_data(box: QComboBox, value) -> None:
