@@ -1314,7 +1314,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._sheet_counts = dict(sheet_counts or {})
         self._fill_orders(order_rows, filters)
         self._folders_listed()
-        self._inbox_scan(order_rows)
+        self._inbox_scan(self._order_rows)    # 卡片的顺序（`_fill_orders` 刚排好）：屏幕上靠前的先核对
         self._after_ledger()
         self._fill_summary(overview, order_rows, sheet_counts, summary_counts)
         self._fill_log(log_rows)
@@ -1773,7 +1773,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._add_notice(notice)
         self._fill_orders(order_rows, filters)
         self._folders_listed()
-        self._inbox_scan(order_rows)
+        self._inbox_scan(self._order_rows)    # 卡片的顺序（同 refresh）
         if notice:
             self._hint.setText(notice)
         self._set_note(self._ledger_note, self._selection_text())

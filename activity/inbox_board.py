@@ -15,6 +15,13 @@
 - **收件规则**（2026-10-04）：一轮读一次（`policy.load`，开关关着是一份空的），版本并进指纹的全局那一截
   （`service.rules_tag`：规则一确认 / 改 / 关掉，列着的单下一轮整批重算），交给这一轮的两处 evaluate。
   界面线程那条（资源页 `_inbox_evaluate_now`）不传，由 evaluate 自己现读——同一个函数，结论一样。
+- **全查并补漏**（2026-10-05，用户 10-04 在「照旧全查 / 全查并补漏 / 只查看得见的 / 点开才查」里选的）：什么时候查、
+  查哪些单不变（列着的都比指纹，只重算变了的，一轮最多 `scan.max_orders` 单）；补三处——交来的顺序是卡片的顺序
+  （资源页 `_inbox_scan(self._order_rows)`，屏幕上靠前的先核对）；一轮没轮到的变动单，这一轮跑完停
+  `scan.continue_after_s` 秒自己接着排、直到排完（`_on_finished` → `_continue`；按了停止、关窗、换库、`AUTO` 关着
+  都不排，计时器带代号 `_chain_gen`，作废的到点什么都不做）；一时没读成（指纹只差 `|retry`）的单在
+  `scan.retry_after_min` 分钟内不自动重读（`_retry_at`，只记在内存里：重开程序第一次刷新照旧重读一次），
+  资料变了照算、人点「重新核对」不受限。
 - **建窗口时不跑、不碰库**：第一次 `scan` 在资源页第一次 `refresh` 之后。
 - **收尾接 `finished` 不接 `done`**：线程怎么结束都要把「忙」撤掉，转圈必停。
 
@@ -28,14 +35,19 @@ import dataclasses
 import hashlib
 import json
 import logging
+import math
 import sys
+import time
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 #: 测试缝：True = start() 当场跑完（不起线程）
 SYNC = False
 #: 测试缝：False = 资源页刷新之后不自动排（conftest 缺省关）
 AUTO = True
+#: `scan` 段两格的代码层缺省（与 `bll.inbox.config.INBOX_DEFAULTS` 同值；升级上来的机器读不到新加的配置段那个坑）
+CONTINUE_AFTER_S = 5
+RETRY_AFTER_MIN = 10
 
 _log = logging.getLogger(__name__)
 
@@ -78,8 +90,10 @@ class InboxWorker(QThread):
     ai_said = Signal(int, str)
     #: 连不上库之类，整轮没跑成（中文原因）
     failed = Signal(str)
+    #: (订单 id) 这一单读文件一时没成（连不上模型、原件一时取不回）：调度记下时刻，冷却期内不自动重读
+    retried = Signal(int)
 
-    def __init__(self, order_ids, *, known: dict, force=(), include_old=(), parent=None) -> None:
+    def __init__(self, order_ids, *, known: dict, force=(), include_old=(), cooling=(), parent=None) -> None:
         super().__init__(parent)
         self._ids = [int(i) for i in order_ids]
         self._known = dict(known or {})
@@ -89,6 +103,12 @@ class InboxWorker(QThread):
         self._yield = False
         #: 这一轮没跑到的单（让路 / 停止时交回调度重新排）
         self.remaining: list[int] = []
+        #: 一时没读成、还在冷却期内的单（调度算好交来的）：指纹只差 `|retry` 时这一轮不排
+        self._cooling = {int(i) for i in cooling}
+        #: 变了但这一轮因 `max_orders` 没轮到的单（不含带 `|retry` 的）：调度停几秒接着排
+        self.leftover: list[int] = []
+        #: 这一轮读到的 `scan` 段（调度拿它定接着排要停几秒、冷却多久，不在界面线程上再读一遍配置）
+        self.scan_cfg: dict = {}
 
     def request_stop(self) -> None:
         self._stop = True
@@ -138,6 +158,7 @@ class InboxWorker(QThread):
         from bll.inbox.config import ensure_plant, plant_settings
 
         settings = inbox_settings()
+        self.scan_cfg = dict(settings.get("scan") or {})
         ensure_plant()                   # 工厂能力按公司下发，这台机器还没有就顺手取一次（走网络，所以放线程里）
         plant = plant_settings()
         ai_on = bool((settings.get("ai") or {}).get("enabled", True))
@@ -157,12 +178,21 @@ class InboxWorker(QThread):
         tag = service.global_tag(settings, plant, ai_ready, service.rules_tag(conn, rules))
         fps, files = service.fingerprints(conn, self._ids, extra=tag)
         changed = [oid for oid in self._ids if oid not in self._force and fps.get(oid) != self._known.get(oid)]
+        # 一时没读成的（指纹只差 `|retry` 记号：资料没变）在冷却期内不排；资料变了指纹就变了，照算（2026-10-05）
+        changed = [oid for oid in changed
+                   if not (oid in self._cooling and self._known.get(oid) == f"{fps.get(oid, '')}|retry")]
         # 带 retry 记号的（上一轮一时没成的）排在最后：模型断着的时候，它们不许每轮都占满 max_orders、
         # 把后面真有新文件的单饿死（2026-09-28 复核：max_orders=1 时 A 被重读 12 次，B 一次都没核对）
         changed.sort(key=lambda o: str(self._known.get(o) or "").endswith("|retry"))
         todo = [oid for oid in self._ids if oid in self._force] + changed
-        limit = int((settings.get("scan") or {}).get("max_orders") or 30)
+        # 至少一单：写成 0 / 负数时一轮一单都不排，「接着排」就会原地打转（每一轮交回的都是同一批）
+        limit = max(1, int((settings.get("scan") or {}).get("max_orders") or 30))
         todo = todo[: max(limit, len(self._force))]
+        # 没轮到的变动单交回调度接着排（只差 `|retry` 记号的不进这一串：它们照旧等下一次刷新、受冷却期管；
+        # 带着记号但资料又变了的照进——新文件不该等到下一次刷新）
+        picked = set(todo)
+        self.leftover = [oid for oid in changed
+                         if oid not in picked and self._known.get(oid) != f"{fps.get(oid, '')}|retry"]
         # 客户写法表这一轮一份（`evidence.CustomerNames`：客户表这一轮只扫一趟），**绝不跨轮**
         names = evidence.CustomerNames(conn)
         for n, oid in enumerate(todo):
@@ -227,6 +257,9 @@ class InboxWorker(QThread):
         again_fp = fps.get(oid, "")
         if report.retry or report.left or report.stopped:
             again_fp += "|retry"
+        if report.retry and not report.left and not report.stopped:
+            # 只有「一时没成」才进冷却期；每单 20 份没读完、按了停止的不算（那是还没轮到，下一次照常接着读）
+            self.retried.emit(oid)
         # 读文件这段时间人可能在页签上填了 / 免了一项：交结论之前重读草稿（一条查询），别拿读之前的答案盖掉它
         drafts_moved = evidence.refresh_drafts(conn, data)
         if report.stored_where or drafts_moved:
@@ -270,6 +303,12 @@ class InboxBoard(QObject):
         self._queue_force: set[int] = set()
         self._queue_old: set[int] = set()
         self._stopped = False
+        #: 一时没读成的单：最近一次的时刻（`time.monotonic()`）。冷却期内后台不自动重读（只在内存里）
+        self._retry_at: dict[int, float] = {}
+        #: 「接着排」计时器的代号：停止、关窗、换库时加一，到点的计时器认不出代号就什么都不做
+        self._chain_gen = 0
+        #: 最近一轮读到的 `scan` 段（定冷却多久用；还没跑过一轮就用代码缺省）
+        self._scan_cfg: dict = {}
 
     # ------------------------------------------------------------ 读
 
@@ -288,6 +327,8 @@ class InboxBoard(QObject):
         self._states = chip_cache.load(self._key)
         self._results.clear()
         self._ai_said.clear()
+        self._retry_at.clear()            # 两个库的订单 id 会撞号
+        self._chain_gen += 1              # 排着的「接着排」是上一个库的单，作废
         self._loaded = True
         if switched:
             self.all_changed.emit()
@@ -330,6 +371,8 @@ class InboxBoard(QObject):
             return
         self._ensure_loaded()
         _forget_customers()
+        # 新列的这一批会把该核对的都交进来：上一批没轮到、正等着「接着排」的那一串作废，不重复排
+        self._chain_gen += 1
         self._enqueue(order_ids)
 
     def recheck(self, order_id, *, include_old: bool = False) -> None:
@@ -360,6 +403,7 @@ class InboxBoard(QObject):
     def stop(self) -> None:
         """「停止」：这一轮停下来，排着的也不跑了。"""
         self._stopped = True
+        self._chain_gen += 1                  # 排着的「接着排」作废
         self._queue.clear()
         self._queue_force.clear()
         self._queue_old.clear()
@@ -382,8 +426,11 @@ class InboxBoard(QObject):
         force, self._queue_force = {i for i in self._queue_force if i in ids}, set()
         old, self._queue_old = {i for i in self._queue_old if i in ids}, set()
         known = {oid: str((self._states.get(oid) or {}).get("fp") or "") for oid in ids}
-        worker = InboxWorker(ids, known=known, force=force, include_old=old, parent=self)
+        cooling = self._cooling(ids, force)
+        worker = InboxWorker(ids, known=known, force=force, include_old=old, cooling=cooling, parent=self)
+        worker.chain_gen = self._chain_gen  # 交回「接着排」那一串时认这个：停止 / 新列一批 / 换库之后就作废
         worker.evaluated.connect(self._on_evaluated)
+        worker.retried.connect(self._on_retried)
         worker.reading.connect(self._on_reading)
         worker.ai_said.connect(self._on_ai_said)
         worker.failed.connect(self.failed)
@@ -397,6 +444,8 @@ class InboxBoard(QObject):
 
     def _on_evaluated(self, oid: int, res) -> None:
         self._results[oid] = res
+        if not str(getattr(res, "fingerprint", "") or "").endswith("|retry"):
+            self._retry_at.pop(oid, None)  # 读成了 / 资料变了重算过了：出冷却期
         text, level = res.chip()
         self._states[oid] = {"fp": res.fingerprint, "chip": text, "level": level, "tooltip": res.tooltip()}
         self.changed.emit(oid)
@@ -412,6 +461,48 @@ class InboxBoard(QObject):
         self._ai_said[oid] = text
         self.changed.emit(oid)
 
+    def _on_retried(self, oid: int) -> None:
+        self._retry_at[int(oid)] = time.monotonic()
+
+    def _scan_number(self, key: str, default: float, top: float) -> float:
+        """`scan` 段里的一个数（最近一轮读到的那份；读不出 / 不像数 / 负数用缺省，夹到 [0, top]）。"""
+        try:
+            value = float((self._scan_cfg or {}).get(key, default))
+        except (TypeError, ValueError):
+            value = float(default)
+        if not math.isfinite(value):          # `.nan` 一路漏到 int() 抛在 `_on_finished` 里，转圈就停不下来
+            value = float(default)
+        return min(max(value, 0.0), float(top))
+
+    def _cooling(self, ids, force) -> set:
+        """这一批里还在冷却期的（一时没读成之后不满 `scan.retry_after_min` 分钟）；人点的那几单不受限。"""
+        window = self._scan_number("retry_after_min", RETRY_AFTER_MIN, 24 * 60) * 60.0
+        if window <= 0 or not self._retry_at:
+            return set()
+        now = time.monotonic()
+        return {oid for oid in ids
+                if oid not in force and oid in self._retry_at and now - self._retry_at[oid] < window}
+
+    def _schedule_rest(self, leftover) -> None:
+        """一轮因 `max_orders` 没轮到的变动单：停 `scan.continue_after_s` 秒自己接着排（2026-10-05「全查并补漏」）。
+        按了停止、关窗、`AUTO` 关着都不排；计时器带代号，停止 / 关窗 / 换库之后到点也不排。"""
+        rest = [int(i) for i in leftover or [] if int(i) not in self._queue]
+        if not rest or not AUTO or self._stopped or self._closing:
+            return
+        self._chain_gen += 1
+        gen, key = self._chain_gen, self._key
+        delay_ms = int(self._scan_number("continue_after_s", CONTINUE_AFTER_S, 600) * 1000)
+        # 两个参数的写法（Win7 那套 PySide2 不认带上下文对象的三参数写法）；关窗之后到点由 `_closing` 挡住
+        QTimer.singleShot(delay_ms, lambda: self._continue(gen, key, rest))
+
+    def _continue(self, gen: int, key: str, ids) -> None:
+        """「接着排」到点：代号没变、没停、没关窗、`AUTO` 开着、连的还是那个库，才排。"""
+        if gen != self._chain_gen or self._closing or self._stopped or not AUTO:
+            return
+        if db_key() != key:
+            return
+        self._enqueue(ids)
+
     def _on_finished(self) -> None:
         worker, self._worker = self._worker, None
         if worker is not None:
@@ -424,6 +515,11 @@ class InboxBoard(QObject):
                 self._queue += back
                 self._queue_force.update(back)
                 self._queue_old.update(i for i in back if i in worker._old)    # noqa: SLF001
+            # 只读写自己设过的两格（测试里替身 worker 没有它们）
+            self._scan_cfg = dict(getattr(worker, "scan_cfg", None) or self._scan_cfg)
+            # 起跑之后按过停止（哪怕随后又点了一单、`_stopped` 已复位）、新列过一批、换过库：代号对不上，不接着排
+            if getattr(worker, "chain_gen", None) == self._chain_gen and not getattr(worker, "_stop", False):
+                self._schedule_rest(getattr(worker, "leftover", ()))
             worker.deleteLater()
         stuck = list(self._reading)
         self._reading.clear()

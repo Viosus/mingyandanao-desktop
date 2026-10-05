@@ -72,16 +72,23 @@ class FileFacts:
     note: str = ""
     ok: bool = False
     retry: bool = False                                 # 没成是一时的（连不上 / 停止）：不记失败，下一轮再读
+    #: 存下来的「没读成」是定了的（重来多半一样）。0.13.1 起存失败时都打上（`read_order`）；读后记录里**没有这一格**的
+    #: 失败是 0.13.0 以前存的——那时连不上模型、原件一时取不回也记成了没读成（公司共享，哪台机器都不再自动读），
+    #: 所以老记录照新文件那样自动再读一次（`pending_files`），读成了就盖掉，还是读不成就记成定了的（2026-10-05）
+    final: bool = False
 
     def to_dict(self) -> dict:
-        return {"items": self.items, "transcribed": self.transcribed, "dropped": self.dropped,
-                "note": self.note, "ok": self.ok}
+        out = {"items": self.items, "transcribed": self.transcribed, "dropped": self.dropped,
+               "note": self.note, "ok": self.ok}
+        if self.final:
+            out["final"] = True
+        return out
 
     @classmethod
     def from_dict(cls, d: dict) -> "FileFacts":
         return cls(items=list(d.get("items") or []), transcribed=bool(d.get("transcribed")),
                    dropped=list(d.get("dropped") or []), note=str(d.get("note") or ""),
-                   ok=bool(d.get("ok")))
+                   ok=bool(d.get("ok")), final=bool(d.get("final")))
 
 
 @dataclass
@@ -258,6 +265,8 @@ def pending_files(conn: sqlite3.Connection, data: evidence.OrderData, settings: 
 
     读过的包括**读失败的**（失败也记一笔，`ok=False`）：失败的不在每次刷新时自动重读——截断、格式不对这种
     重读多半还是一样，每次都读就是每次都花钱；要再试由人点「让 AI 读一遍」（`include_old=True`）。
+    **例外是老记录**（没有 `final` 那一格，0.13.0 以前存的）：那时一时没读成的也记成了没读成，照新文件那样
+    自动再读一次（同样只读近 `auto_read_days` 天登记的），读完就有定论（2026-10-05，用户选「全查并补漏」那一轮）。
     读后记录用 `known_facts`（这一次 evaluate 已经取过就不再查库）。"""
     from bll import clock
 
@@ -270,10 +279,11 @@ def pending_files(conn: sqlite3.Connection, data: evidence.OrderData, settings: 
         if is_drawing(f):
             continue
         got = _fact_of(known, f)
-        if got is not None and (got.get("ok") or not include_old):
+        if got is not None and (got.get("ok") or (got.get("final") and not include_old)):
             continue
         if not include_old and not _recent(f, days, now):
-            old += 1
+            if got is None:            # 老的「没读成」不算进「太老没自动读」：它读过，照「没读成」那一句说
+                old += 1
             continue
         todo.append(f)
     return todo, old
@@ -583,7 +593,9 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
                 report.retry = True        # 一时没成（连不上）：不记，下一轮再读
                 report.transient.append(f"《{name}》这次没读成：{facts.note}")
                 continue
-            # 记成「读失败」：不在每次刷新时自动重读（重读多半一样、每次都花钱），人点「让 AI 读一遍」再试
+            # 记成「读失败」：不在每次刷新时自动重读（重读多半一样、每次都花钱），人点「让 AI 读一遍」再试。
+            # 打上「定了的」：没有这一格的老记录会被自动再读一次（见 `FileFacts.final`）
+            facts.final = True
         where = facts_store.put(conn, fact_key(f), facts.to_dict(),
                                 model=str(ai.get("model") or ""), spec_version=ver)
         if not where:

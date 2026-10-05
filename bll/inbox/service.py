@@ -482,7 +482,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 分几轮跑完）。不加的话，卡片挂着旧版的结论，点进文件夹那一遍才按新判法算——同一单两处说的不一样。
 #: 1 = 0.13.0（2026-10-04 用户拍板「升级当天重算」）：料单里编号、配置、宽高、数量全空的纯说明行
 #: 不再算「没写配置 / 没写宽高」（d0790cf）。0.12.0 及以前的尾巴上没有这一截。
-LOGIC_VERSION = 1
+#: 2 = 0.13.1（2026-10-05）：0.13.0 以前存的「没读成」（没有 `final`）要自动再读一次——可补读只在那一单重算时发生，
+#: 而升级上来资料没变的单指纹不变、永远轮不到（独立复查查出）；加一让列着的单整批重算一遍，「接着排」会自己排完。
+LOGIC_VERSION = 2
 
 
 def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str = "") -> str:
@@ -506,6 +508,12 @@ def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str =
 
         if ai.get("max_file_mb") == MAX_FILE_MB:
             settings = dict(settings, ai={k: v for k, v in ai.items() if k != "max_file_mb"})
+    # `scan` 段 0.13.1 新加的两格（接着排停几秒、一时没读成冷却多久）只管调度、不影响任何一单的结论：
+    # 一律不进指纹——升级上来不整批重算，改了它们也不整批重算。`max_orders` 0.13.0 就在指纹里，照旧（拿掉也会整批重算一次）
+    scan = settings.get("scan") if isinstance(settings, dict) else None
+    if isinstance(scan, dict) and ("continue_after_s" in scan or "retry_after_min" in scan):
+        settings = dict(settings, scan={k: v for k, v in scan.items()
+                                        if k not in ("continue_after_s", "retry_after_min")})
     try:
         text = json.dumps([settings, plant], ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):

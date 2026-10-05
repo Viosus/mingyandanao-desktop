@@ -204,6 +204,9 @@ def test_without_inbox_rules_the_global_tag_is_the_old_one_plus_the_logic_versio
     before = {k: v for k, v in settings.items() if k != "relax"}
     # `ai.max_file_mb` 同理（2026-10-04 卡顿与瘦身新加，等于代码缺省时不进指纹）
     before["ai"] = {k: v for k, v in (before.get("ai") or {}).items() if k != "max_file_mb"}
+    # `scan` 段 0.13.1 新加的两格（接着排、冷却）只管调度，一律不进指纹（2026-10-05）
+    before["scan"] = {k: v for k, v in (before.get("scan") or {}).items()
+                      if k not in ("continue_after_s", "retry_after_min")}
     # 0.12.0 那一版的尾巴上没有判法版本：多出来的只有「|j<版本>」那一截——升级上来那天列着的单整批重算一遍
     # （用户拍板），而没开收件规则、没改配置的厂，除此之外一个字不多
     for ai in (True, False):
