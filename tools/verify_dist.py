@@ -27,6 +27,8 @@
      `api-ms-win-crt-*` 与 `ucrtbase.dll` 必须打在包里（没装 KB2999226 的 Win7 靠它们）；
      别的 API set 要么在包里、要么在 Win7 SP1 自带的那几个里；普通系统 DLL 对照一张
      Win7 SP1 自带清单（`WIN7_SYSTEM_DLLS`）。延迟导入的缺口只记提醒（用到才加载）。
+     Win7 另按**函数名**查一遍（`WIN8_ONLY_FUNCTIONS`）：DLL 在、函数是 Win8 以后才有的，
+     静态导入判没过、延迟导入记提醒——光看 DLL 名会放过 cryptography 45 那一类（0.13.0 放行审查出）。
 
 查完往包里写一份 `_internal/verify_stamp.json`（结果、提交、build_info 与 ERPF.exe 的 SHA-256）。
 `tools/publish_release.py` 的放行审要求这份戳在、结果是通过、而且和眼前这个包对得上
@@ -93,6 +95,27 @@ core-rtlsupport-l1-1-0 core-string-l1-1-0 core-synch-l1-1-0 core-sysinfo-l1-1-0
 core-threadpool-l1-1-0 core-ums-l1-1-0 core-util-l1-1-0 core-xstate-l1-1-0
 security-base-l1-1-0 security-lsalookup-l1-1-0 security-sddl-l1-1-0 service-core-l1-1-0
 service-management-l1-1-0 service-management-l2-1-0 service-winsvc-l1-1-0
+""".split())
+
+#: Win8 及以后才有的导出函数（区分大小写）。Win7 那一半**按函数名查，不按 DLL 名查**
+#: （2026-10-04 发 0.13.0 前的放行审查出来的）：Win7 构建环境里的 cryptography 45.0.7，它的
+#: `_rust.pyd` 静态导入 WaitOnAddress / WakeByAddress*（api-ms-win-core-synch-l1-2-0）与
+#: bcryptprimitives!ProcessPrng——bcryptprimitives.dll Win7 SP1 上本来就有、只是没有这个导出，
+#: 那份 synch 转发库我们自己打在包里，所以 DLL 闭包照样判「都找得到」，而真 Win7 上 pdfminer
+#: 一 import cryptography 就失败，合同 / 任务单 PDF 全读不了（09-11 起每个 Win7 包都这样）。
+#: 不收 SetDefaultDllDirectories / AddDllDirectory / RemoveDllDirectory：Win7 装了 KB2533623 就有，
+#: Python 3.8 自己就在用。
+WIN8_ONLY_FUNCTIONS = frozenset("""
+WaitOnAddress WakeByAddressAll WakeByAddressSingle ProcessPrng
+GetSystemTimePreciseAsFileTime CreateFile2 CopyFile2
+PathCchAppend PathCchAppendEx PathCchCanonicalize PathCchCanonicalizeEx PathCchCombine PathCchCombineEx
+PathCchRemoveFileSpec PathCchSkipRoot PathCchStripToRoot PathAllocCanonicalize PathAllocCombine
+GetCurrentThreadStackLimits PrefetchVirtualMemory DiscardVirtualMemory OfferVirtualMemory ReclaimVirtualMemory
+GetProcessMitigationPolicy SetProcessMitigationPolicy GetFirmwareType
+SetThreadDescription GetThreadDescription
+InitializeSynchronizationBarrier EnterSynchronizationBarrier DeleteSynchronizationBarrier
+RoInitialize RoUninitialize RoGetActivationFactory RoActivateInstance WindowsCreateString WindowsDeleteString
+GetPackageFamilyName GetCurrentPackageFullName GetCurrentPackageId
 """.split())
 
 
@@ -177,18 +200,31 @@ def missing_templates(dist: Path, repo: Path) -> list:
 
 # ------------------------------------------------------------------ DLL 闭包
 
-def _pe_imports(path: Path, pefile) -> tuple:
-    """(普通导入, 延迟导入)，都是小写 DLL 名。"""
+def _pe_import_table(path: Path, pefile) -> tuple:
+    """(普通导入的 DLL, 延迟导入的 DLL, 普通导入的 (DLL, 函数), 延迟导入的 (DLL, 函数))。
+    DLL 名小写；函数名照原样（按序号导入的没有名字，不收）。"""
     pe = pefile.PE(str(path), fast_load=True)
     try:
         pe.parse_data_directories(directories=[
             pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
             pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT"]])
-        imps = [e.dll.decode("ascii", "replace").lower() for e in getattr(pe, "DIRECTORY_ENTRY_IMPORT", [])]
-        dimps = [e.dll.decode("ascii", "replace").lower()
-                 for e in getattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT", [])]
+        out = []
+        for attr in ("DIRECTORY_ENTRY_IMPORT", "DIRECTORY_ENTRY_DELAY_IMPORT"):
+            dlls, funcs = [], []
+            for e in getattr(pe, attr, []) or []:
+                dll = e.dll.decode("ascii", "replace").lower()
+                dlls.append(dll)
+                funcs += [(dll, i.name.decode("ascii", "replace")) for i in (e.imports or []) if i.name]
+            out.append((dlls, funcs))
     finally:
         pe.close()
+    (imps, funcs), (dimps, dfuncs) = out
+    return imps, dimps, funcs, dfuncs
+
+
+def _pe_imports(path: Path, pefile) -> tuple:
+    """(普通导入, 延迟导入)，都是小写 DLL 名。"""
+    imps, dimps, _funcs, _dfuncs = _pe_import_table(path, pefile)
     return imps, dimps
 
 
@@ -224,10 +260,11 @@ def dll_closure(dist: Path, variant: str) -> tuple:
                 pes.append(Path(dirpath) / f)
     sysdir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
     missing, delayed, unreadable = {}, {}, []
+    newer, newer_delayed = {}, {}           # Win7：导入了 Win8 以后才有的函数（按函数名，见 WIN8_ONLY_FUNCTIONS）
     for path in pes:
         rel = path.relative_to(dist).as_posix()
         try:
-            imps, dimps = _pe_imports(path, pefile)
+            imps, dimps, funcs, dfuncs = _pe_import_table(path, pefile)
         except Exception as exc:  # noqa: BLE001 - 读不了的 PE 照实记下，不当它没问题
             unreadable.append(f"{rel}（{exc.__class__.__name__}）")
             continue
@@ -237,6 +274,11 @@ def dll_closure(dist: Path, variant: str) -> tuple:
         for name in dimps:
             if not _resolvable(name, variant, have, sysdir):
                 delayed.setdefault(name, []).append(rel)
+        if variant == "win7":
+            for found, bucket in ((funcs, newer), (dfuncs, newer_delayed)):
+                for dll, func in found:
+                    if func in WIN8_ONLY_FUNCTIONS:
+                        bucket.setdefault(rel, []).append(f"{dll}!{func}")
     where = "Win7 SP1 自带的系统 DLL 与包" if variant == "win7" else "包与本机 System32"
     errors = [f"{name} 在{where}里都找不到，用它的：{'、'.join(users[:4])}"
               + (f" 等 {len(users)} 个" if len(users) > 4 else "")
@@ -244,8 +286,13 @@ def dll_closure(dist: Path, variant: str) -> tuple:
     errors += [f"这个文件读不出导入表：{u}" for u in unreadable]
     if variant == "win7" and "ucrtbase.dll" not in have:
         errors.append("包里没有 ucrtbase.dll：没装 KB2999226 的 Win7 打不开（它是从构建那个 shell 的 PATH 上收的）。")
+    errors += [f"{rel} 导入了 Win8 以后才有的函数（{'、'.join(sorted(set(fs)))}）：Win7 上这个文件一加载就失败——"
+               "多半是这个包的构建环境里装了新版的第三方库，换成还支持 Win7 的版本"
+               for rel, fs in sorted(newer.items())]
     warnings = [f"延迟导入的 {name} 找不到（用到才加载）：{'、'.join(users[:4])}"
                 for name, users in sorted(delayed.items())]
+    warnings += [f"{rel} 延迟导入了 Win8 以后才有的函数（{'、'.join(sorted(set(fs)))}）：用到那一处才会在 Win7 上出错"
+                 for rel, fs in sorted(newer_delayed.items())]
     return errors, warnings, len(pes)
 
 

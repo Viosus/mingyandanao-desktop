@@ -3964,6 +3964,18 @@
 - 打包：`ERPF_win7.spec`（与 ERPF.spec 只差 pathex / PySide2 / 产物名三处）。
 - **两版本共存**：Win10 版 = Python 3.14 + PySide6，仓库 `.venv`，`ERPF.spec`，照旧发布；
   Win7 版另出一份包与下载入口，版本号跟随同一个 `bll/version.py`。
+- **DLL 在不等于函数在：Win7 那一半按函数名查（2026-10-04 发 0.13.0 前的放行审查出来）**。Win7 构建环境
+  `C:\erpf7\venv` 里 09-11 装进来的 cryptography 45.0.7，它的 `_rust.pyd` 静态导入 `WaitOnAddress` /
+  `WakeByAddress*`（`api-ms-win-core-synch-l1-2-0`）与 `bcryptprimitives!ProcessPrng`——都是 Win8 以后才有的函数；
+  pdfminer 顶层 import cryptography，于是**真 Win7 上 pdfplumber 整个起不来**：合同 / 任务单 PDF 解析、核对框读 PDF、
+  整理页划表全挂（有的报错、有的静默当没有）。而 `verify_dist` 的 DLL 闭包只看 DLL 名：bcryptprimitives.dll Win7 SP1
+  自带，synch 那份转发库我们自己打在包里，所以一直判「都找得到」，0.6.x 起每个 Win7 包都带着它。
+  修法两半：Win7 环境钉 `cryptography==42.0.5`（上游 #10944，42.0.6 起 Win7 起不来；**只钉 Win7，Win10 照旧跟新版**，
+  写在《发版与运维》2.1）；`verify_dist` 的 Win7 变体多一道按函数名的查（`WIN8_ONLY_FUNCTIONS`：静态导入判没过、
+  延迟导入记提醒；`SetDefaultDllDirectories` / `AddDllDirectory` 不收——Win7 装了 KB2533623 就有，Python 3.8 自己在用）。
+  0.13.0 的 Win7 包用 42.0.5 重打，整包 135 个 PE 再扫一遍零命中。**仍然没在 Win7 真机上跑过**，这道查只证明
+  「导入表里没有这张名单上的函数」，名单外的 Win8+ 函数照样漏得过去。
+  测试 `tests/test_build_chain.py` 两条（改回只看 DLL 名就红）。
 
 ## 常用命令
 

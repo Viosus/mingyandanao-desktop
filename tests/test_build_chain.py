@@ -191,6 +191,46 @@ def test_win7_dll_rules_do_not_trust_the_build_host() -> None:
     assert not ok("surely-not-a-real-dll.dll", "win10")
 
 
+def test_win7_flags_win8_only_functions_even_when_the_dll_is_there(tmp_path, monkeypatch) -> None:
+    """Win7 那一半按**函数名**查：DLL 在（bcryptprimitives Win7 自带、synch 转发库打在包里），函数是
+    Win8 以后才有的，照样判没过——改回只看 DLL 名，这条就红（2026-10-04 发 0.13.0 前的放行审：
+    cryptography 45.0.7 的 _rust.pyd，真 Win7 上 pdfplumber 整个起不来）。"""
+    dist = tmp_path / "ERPF-win7"
+    (dist / "_internal").mkdir(parents=True)
+    for name in ("ucrtbase.dll", "api-ms-win-core-synch-l1-2-0.dll", "_rust.pyd", "lazy.pyd", "fine.pyd"):
+        (dist / "_internal" / name).write_bytes(b"MZ")
+    table = {
+        "_rust.pyd": (["api-ms-win-core-synch-l1-2-0.dll", "bcryptprimitives.dll", "kernel32.dll"], [],
+                      [("api-ms-win-core-synch-l1-2-0.dll", "WaitOnAddress"),
+                       ("bcryptprimitives.dll", "ProcessPrng"), ("kernel32.dll", "GetProcAddress")], []),
+        "lazy.pyd": (["kernel32.dll"], ["kernel32.dll"], [("kernel32.dll", "GetProcAddress")],
+                     [("kernel32.dll", "GetSystemTimePreciseAsFileTime")]),
+        "fine.pyd": (["kernel32.dll"], [], [("kernel32.dll", "SetDefaultDllDirectories")], []),
+    }
+    monkeypatch.setattr(vd, "_pe_import_table",
+                        lambda path, _pefile: table.get(Path(path).name, ([], [], [], [])))
+    errors, warnings, n_pe = vd.dll_closure(dist, "win7")
+    assert n_pe == 5
+    assert len(errors) == 1 and "_rust.pyd" in errors[0], errors
+    assert "WaitOnAddress" in errors[0] and "ProcessPrng" in errors[0], "两个函数都要点名"
+    assert any("lazy.pyd" in w and "GetSystemTimePreciseAsFileTime" in w for w in warnings), "延迟导入只记提醒"
+    assert not any("fine.pyd" in line for line in errors + warnings), "SetDefaultDllDirectories：Win7 装了 KB2533623 就有"
+    errors10, warnings10, _n = vd.dll_closure(dist, "win10")
+    assert not any("Win8" in line for line in errors10 + warnings10), "Win10 那一半不按这张名单查"
+
+
+def test_the_import_table_reader_reads_function_names_from_a_real_pe() -> None:
+    """`_pe_import_table` 对真 PE 读得出函数名，`_pe_imports` 与它一致（DLL 闭包与函数名两道查的是同一份导入表）。"""
+    pefile = pytest.importorskip("pefile")
+    exe = Path(sys.executable)
+    imps, dimps, funcs, dfuncs = vd._pe_import_table(exe, pefile)
+    assert imps and all(d == d.lower() for d in imps)
+    assert funcs and all(isinstance(f, str) and f for _d, f in funcs)
+    assert {d for d, _f in funcs} <= set(imps)
+    assert all(isinstance(f, str) for _d, f in dfuncs)
+    assert vd._pe_imports(exe, pefile) == (imps, dimps)
+
+
 def test_frozen_selftest_never_touches_the_real_data_root(tmp_path, monkeypatch) -> None:
     """自检把 data_root 指到临时目录（临时 app.yaml 跑完就删）、离屏、临时文件落临时目录；
     跑完包里多出文件要不放行（多出来的会进安装包）。"""
