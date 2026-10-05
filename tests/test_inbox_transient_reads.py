@@ -149,12 +149,18 @@ def test_a_scan_the_model_could_not_be_reached_for_is_not_recorded(tmp_path, mon
 
 
 def test_which_http_failures_count_as_one_off():
-    """模型服务回的状态码：请求本身过不去的（400 / 413 / 415 / 422）不是一时的；key、额度、限流、服务端故障、
-    模型名配错这类整个账号或整台机器的事是（管理员改了就好，不该把文件记成永远读不成）。"""
+    """不是一时的只有「这份东西本身过不去」：413 / 415 / 422，与 400 里内容审核没过的那一种。别的 400（百炼欠费
+    回的就是 400 Arrearage、参数 / 模型名配错）与 key、额度、限流、服务端故障都算一时的——充了值、改了配置就好，
+    不该把文件记成永远读不成（第一版只按状态码分，对改法的复核查出欠费那一格）。"""
     from bll.ai import llm_client as lc
 
-    for status in (400, 413, 415, 422):
+    for status in (413, 415, 422):
         assert lc._http_retryable(status) is False, status
+    assert lc._http_retryable(400, '{"error": {"code": "data_inspection_failed"}}') is False   # 兼容格式
+    assert lc._http_retryable(400, '{"code": "DataInspectionFailed", "message": "x"}') is False  # 百炼原生
+    assert lc._http_retryable(400, '{"error": {"code": "Arrearage"}}') is True                    # 欠费
+    assert lc._http_retryable(400, '{"error": {"code": "InvalidParameter"}}') is True
+    assert lc._http_retryable(400, "") is True and lc._http_retryable(400, "不是 JSON") is True
     for status in (401, 402, 403, 404, 408, 429, 500, 502, 503):
         assert lc._http_retryable(status) is True, status
     assert LlmError("连不上").retryable is True                  # 缺省：一时的（老的抛法不变）
@@ -162,7 +168,7 @@ def test_which_http_failures_count_as_one_off():
 
 
 def test_a_scan_the_model_rejects_is_recorded_once_not_resent_every_round(tmp_path, monkeypatch):
-    """模型回 400 拒收这份扫描件：记一笔「没读成」、不打 retry——原先当一时的，每一轮、每台机器都整份重传一遍。"""
+    """模型拒收这份扫描件（内容审核没过这类）：记一笔「没读成」、不打 retry——原先当一时的，每一轮、每台机器都整份重传一遍。"""
     conn, oid, (fid,) = _order_with(tmp_path, ("回传合同.png", "image", _png_bytes()))
     calls = []
 
@@ -179,3 +185,80 @@ def test_a_scan_the_model_rejects_is_recorded_once_not_resent_every_round(tmp_pa
     n = len(calls)
     ai_read.read_order(conn, oid)                               # 下一轮：不再发
     assert len(calls) == n
+
+
+@pytest.mark.parametrize("retryable", [True, False])
+def test_ask_passes_the_errors_retryable_through(monkeypatch, retryable):
+    """收件箱文字那一步（`ai_read.ask`）照 `LlmError.retryable` 分，不再一律当一时的。"""
+    def fake(messages, **kw):
+        raise LlmError("模型服务未能处理本次请求（400）", retryable=retryable)
+
+    monkeypatch.setattr(llm_client, "chat", fake)
+    items, why, transient = ai_read.ask("业务员：张三", [], inbox_settings())
+    assert items == [] and why and transient is retryable
+
+
+def test_a_whole_pdf_the_model_rejects_is_not_called_one_off(monkeypatch):
+    """整份 PDF 直发那一支（`_ask_text_x`）也照它分：内容审核没过的不是一时的，欠费是。"""
+    for retryable in (False, True):
+        def fake(messages, **kw):
+            raise LlmError("模型服务未能处理本次请求（400）", retryable=retryable)
+
+        monkeypatch.setattr(llm_client, "chat", fake)
+        got = ai_convert.extract_text(Content(ok=True, raw_pdf=("扫描.pdf", b"%PDF-1.4"), note="扫描件"))
+        assert got.ok is False and got.transient is retryable
+
+
+class _Reply:
+    """本机假模型服务：每个请求都回同一个状态码与正文（127.0.0.1，不碰外网、不碰真模型）。"""
+
+    def __init__(self, status: int, body: str) -> None:
+        import http.server
+        import threading
+
+        status_, body_ = status, body.encode("utf-8")
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802 - http.server 的写法
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(status_)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body_)))
+                self.end_headers()
+                self.wfile.write(body_)
+
+            def log_message(self, *args):
+                pass
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.cfg = {"text": {"base_url": f"http://127.0.0.1:{self.srv.server_port}/v1", "model": "m",
+                             "api_key": "sk-test"}, "request": {"timeout_s": 10}}
+
+    def close(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["once", "stream"])
+@pytest.mark.parametrize("status, body, retryable", [
+    (400, '{"error": {"code": "Arrearage", "message": "Access denied, please make sure your account is in good standing."}}',
+     True),
+    (400, '{"error": {"code": "data_inspection_failed", "message": "Input data may contain inappropriate content."}}',
+     False),
+    (413, "", False),
+    (503, "", True),
+], ids=["arrears", "inspection", "too-big", "server"])
+def test_both_raise_sites_carry_retryable_from_the_status_and_the_error_code(monkeypatch, stream, status, body,
+                                                                              retryable):
+    """非流式与流式两处 raise 都把状态码与正文交给 `_http_retryable`（删掉任何一处的 retryable=，这条就红）。"""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    fake = _Reply(status, body)
+    try:
+        kw = {"stream_cb": lambda _piece: None} if stream else {}
+        with pytest.raises(LlmError) as got:
+            llm_client.chat([{"role": "user", "content": "你好"}], cfg=fake.cfg, **kw)
+        assert got.value.retryable is retryable
+    finally:
+        fake.close()

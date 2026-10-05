@@ -310,6 +310,7 @@ def _shipped_text_files() -> list:
     out = [p for p in sorted((ROOT / "config").glob("*.example.yaml"))]
     out += sorted((ROOT / "config").glob("prompt_*.md"))
     out += [DOCS / name for name in ("使用手册.md", "装机与部署.md", "CAD通道装机指引.md")]
+    out += [ROOT / "tools" / "first_run_setup.py"]   # 两份 iss 都把装机向导装进 {app}\tools（2026-10-04 放行审）
     return [p for p in out if p.is_file()]
 
 
@@ -388,24 +389,28 @@ def test_shipped_text_names_no_particular_factory_or_customer() -> None:
 #: 下载页上谁都能解出来——写在文档串里的「姓名（账号）」等于把账号服务的登录名公之于众。
 #: 随包的文本与编译进包的字符串（文档串也是字符串常量）一律不许出现；例子用「姓名（账号）」「某某」。
 _PEOPLE = ("czzyf", "czzhy", "czlq", "张永斐", "张浩雨", "张浩宇", "李群")
+#: 编译进包的字符串里也不许出现的：某一家厂的桶名（2026-10-04 从 blobs 的文档串里拿掉的那一个）。
+#: `_INTERNAL_TOKENS` 别的几项（库账号名、私有目录……）现在还躺在一批文档串里，要等 optimize=2 那一笔一起清，
+#: 不在这里一刀切——切了当场红一片，红成了常态就没人看了。
+_CODE_STRING_TOKENS = ("oceanjacy",)
 
 
 def test_shipped_text_and_code_strings_name_no_staff_or_accounts() -> None:
     import ast
 
     offenders = []
-    for path in _shipped_text_files() + [ROOT / "tools" / "first_run_setup.py"]:
+    for path in _shipped_text_files():
         for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             hit = next((w for w in _PEOPLE if w in line), "")
             if hit:
                 offenders.append(f"{path.name}:{i}: {hit}")
-    sources = [ROOT / "main.py"] + [p for base in ("bll", "activity", "ui", "schemas")
+    sources = [ROOT / "main.py"] + [p for base in ("bll", "activity", "ui", "schemas", "packaging/win7")
                                     for p in sorted((ROOT / base).rglob("*.py"))]
     for path in sources:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                hit = next((w for w in _PEOPLE if w in node.value), "")
+                hit = next((w for w in _PEOPLE + _CODE_STRING_TOKENS if w in node.value), "")
                 if hit:
                     offenders.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno}: {hit}")
     assert not offenders, "这些随包的文本 / 编译进包的字符串里写着员工姓名或登录账号：" + chr(10) + "  " + (

@@ -482,7 +482,7 @@ def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict |
     """问一次模型。返回 (原样的 items, 没成时的说明, 没成是不是一时的)。
 
     一时的（连不上、按了停止、限流、key / 额度，见 `LlmError.retryable`）下一轮再读；截断、没按格式回答、
-    模型回 400 / 413 拒收这种重读多半一样，记成失败、不自动重读。"""
+    内容审核没过、文件太大 / 格式不认这种重读多半一样，记成失败、不自动重读。"""
     from bll.ai.llm_client import LlmError, chat, extract_json_object
 
     ai = settings.get("ai") or {}
@@ -494,7 +494,8 @@ def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict |
                       thinking=bool(ai.get("thinking", False)), should_stop=should_stop,
                       stream_cb=lambda _piece: None)
     except LlmError as exc:
-        # 一时的才下一轮再读（`LlmError.retryable`）：模型回 400 / 413 拒收这类重来多半一样，记成没读成
+        # 一时的才下一轮再读（`LlmError.retryable`）：内容审核没过、太大这类重来多半一样，记成没读成；
+        # 欠费（百炼是 400 Arrearage）、key、限流算一时的，充了值 / 改了配置下一轮就读得上
         return [], str(exc), getattr(exc, "retryable", True)
     if result.stopped:
         return [], "已停下来了", True

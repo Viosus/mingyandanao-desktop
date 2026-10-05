@@ -40,9 +40,9 @@ from bll.config import load_llm_config
 class LlmError(Exception):
     """模型调用失败（网络/HTTP/配置缺失），message 为中文可展示文案。
 
-    `retryable`：这一次没成是不是一时的。连不上、超时、限流、服务端故障，以及 key / 额度 / 配置这类整台机器或
-    整个账号的事是（换个时候、换台机器、管理员改了配置就可能好了）；400 / 413 / 415 / 422 与图片本身坏了这类
-    「这份东西本身过不去」的不是（重来多半一样）。收件箱读文件按它分「记不记成没读成」（2026-10-04 发 0.13.0
+    `retryable`：这一次没成是不是一时的。连不上、超时、限流、服务端故障，以及 key / 额度 / 欠费 / 配置这类整台机器或
+    整个账号的事是（换个时候、换台机器、管理员改了配置、充了值就可能好了）；413 / 415 / 422、400 里内容审核没过的
+    那一种（`_http_retryable`）与图片本身坏了这类「这份东西本身过不去」的不是（重来多半一样）。收件箱读文件按它分「记不记成没读成」（2026-10-04 发 0.13.0
     前的放行审：原先一律当一时的，一份模型每次都拒收的文件会每一轮、每台机器都整份重传一遍）。"""
 
     def __init__(self, message: str = "", *, retryable: bool = True) -> None:
@@ -50,14 +50,39 @@ class LlmError(Exception):
         self.retryable = bool(retryable)
 
 
-#: 模型服务回这几种状态码 = 这份请求本身过不去（内容审核没过、太大、格式不认），重来多半一样
-_NOT_RETRYABLE_STATUS = frozenset({400, 413, 415, 422})
+#: 模型服务回这几种状态码 = 这份请求本身过不去（太大、格式不认），重来多半一样
+_NOT_RETRYABLE_STATUS = frozenset({413, 415, 422})
+#: 400 只有回这几种错误码才算「这份东西本身过不去」（内容审核没过）。**别的 400 都算一时的**：
+#: 百炼账户欠费回的就是 400（错误码 Arrearage），参数 / 模型名配错也常是 400——那是整个账号或整台机器的事，
+#: 只按状态码分的话，欠费那段时间收件箱读过的每一份都被记成「永远读不成」，充完值也不会自己重读
+#: （2026-10-04 发 0.13.0 前，对放行审改法的复核查出）。比较前去掉大小写与 _ - . 空格。
+_NOT_RETRYABLE_CODES = frozenset({"datainspectionfailed"})
 
 
-def _http_retryable(status: int) -> bool:
-    """非 200 的这一次是不是一时的（见 `LlmError.retryable`）。401 / 402 / 403 是 key 与额度，
-    整个账号的事、管理员改了就好，算一时的；404 多半是模型名或地址配错了，同理。"""
-    return int(status) not in _NOT_RETRYABLE_STATUS
+def _error_code(body: str) -> str:
+    """模型服务报错正文里的错误码：OpenAI 兼容格式 `{"error": {"code": …}}`、百炼原生格式 `{"code": …}`。
+    小写、去掉 _ - . 与空格；读不出就是空串。"""
+    try:
+        obj = json.loads(body or "")
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(obj, dict):
+        return ""
+    err = obj.get("error")
+    code = (err.get("code") or err.get("type") or "") if isinstance(err, dict) else ""
+    code = code or obj.get("code") or ""
+    return "".join(ch for ch in str(code) if ch not in " _.-").lower()
+
+
+def _http_retryable(status: int, body: str = "") -> bool:
+    """非 200 的这一次是不是一时的（见 `LlmError.retryable`）。只有「这份东西本身过不去」才不是：
+    413 / 415 / 422，与 400 里内容审核没过的那一种（`_NOT_RETRYABLE_CODES`）。key、额度、欠费、限流、
+    服务端故障、模型名配错都算一时的——管理员改了、充了值就好，不该把文件记成永远读不成。"""
+    if int(status) in _NOT_RETRYABLE_STATUS:
+        return False
+    if int(status) == 400 and _error_code(body) in _NOT_RETRYABLE_CODES:
+        return False
+    return True
 
 
 # ---------- 报错人话层：给用户看的话里不出现异常类名、上游 JSON、堆栈 ----------
@@ -423,7 +448,8 @@ def _post_once(base_url: str, api_key: str, payload: dict, timeout_s: float,
           file=sys.stderr, flush=True)
     if resp.status_code != 200:
         print(f"[llm] 上游非 200 响应体: {resp.text[:500]}", file=sys.stderr, flush=True)
-        raise LlmError(_http_error_text(resp.status_code), retryable=_http_retryable(resp.status_code))
+        raise LlmError(_http_error_text(resp.status_code),
+                       retryable=_http_retryable(resp.status_code, resp.text))
     try:
         msg = resp.json()["choices"][0]
         content = msg["message"].get("content") or ""
@@ -499,7 +525,7 @@ def _read_stream(client: httpx.Client, base_url: str, api_key: str, payload: dic
         if resp.status_code != 200:
             body = resp.read().decode("utf-8", errors="replace")
             print(f"[llm] 流式上游非 200: {body[:500]}", file=sys.stderr, flush=True)
-            raise LlmError(_http_error_text(resp.status_code), retryable=_http_retryable(resp.status_code))
+            raise LlmError(_http_error_text(resp.status_code), retryable=_http_retryable(resp.status_code, body))
         for line in resp.iter_lines():
             if should_stop is not None and _asked_to_stop(should_stop):
                 stopped = True

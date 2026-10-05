@@ -61,7 +61,7 @@ class AiText:
     flags: list[str] = field(default_factory=list)
     ok: bool = False
     #: 没成是一时的：连不上模型、按了停止、限流、key / 额度这类（`LlmError.retryable`）；
-    #: 截断、没按格式回答、模型回 400 / 413 拒收、图片本身坏了不算——重来多半一样。
+    #: 截断、没按格式回答、内容审核没过、文件太大 / 格式不认、图片本身坏了不算——重来多半一样。
     #: 收件箱读文件要分这两种（2026-10-04）：一时的不许记进公司共享的读后记录，记了哪台机器都不再自动读它。
     transient: bool = False
 

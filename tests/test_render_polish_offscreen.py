@@ -199,7 +199,10 @@ def test_a_theme_switch_still_recolours_cached_cards() -> None:
         view.close()
 
 
-def test_card_pixmaps_are_drawn_at_the_screen_pixel_ratio() -> None:
+def test_card_pixmaps_are_drawn_at_the_screen_pixel_ratio(monkeypatch) -> None:
+    """卡片那张记着的图按**视口**（屏幕）的像素比画，高分屏上不糊。像素比取视口的、不取 `painter.device()`
+    （2026-10-04 发 0.13.0 前的放行审：PySide2 上 painter.device() 会让视口的 Python 包装每画一张卡片就失效），
+    所以这里让视口报 2.0，而画的那张图是 1.0——记着的图跟视口走。"""
     from PySide6.QtGui import QImage, QPainter
     from PySide6.QtWidgets import QStyleOptionViewItem
 
@@ -208,8 +211,9 @@ def test_card_pixmaps_are_drawn_at_the_screen_pixel_ratio() -> None:
     view = _grid(640, 600)
     delegate = view.itemDelegate()
     delegate.clear_cache()
+    monkeypatch.setattr(type(view.viewport()), "devicePixelRatioF", lambda self: 2.0)
     image = QImage(400, 400, QImage.Format.Format_ARGB32_Premultiplied)
-    image.setDevicePixelRatio(2.0)
+    image.setDevicePixelRatio(1.0)   # 画在一张 1.0 的图上：结果仍是 2.0，钉住「像素比取视口的」（改回取 painter.device() 就红）
     painter = QPainter(image)
     try:
         option = QStyleOptionViewItem()

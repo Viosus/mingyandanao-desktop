@@ -66,7 +66,7 @@ TODO_HELP: dict[tuple[str, str], str] = {
         "        申请：浏览器打开 https://bailian.console.aliyun.com -> 用阿里云账号登录 ->\n"
         "              开通「百炼」服务 -> 右上角「API-KEY」-> 「创建我的 API-KEY」->\n"
         "              复制 sk- 开头的那一串。\n"
-        "        注意：要在百炼控制台把 qwen3.8-max 模型开通/授权，否则调用会报没权限。\n"
+        "        注意：要在百炼控制台把 qwen3.8-max 与 qwen3.8-flash 两个模型都开通/授权，否则调用会报没权限。\n"
         "              （视觉模型缺省是 qwen3.8-flash，文本是 qwen3.8-max，同一把 key。）"
     ),
     ("auth.yaml", "base_url"): (
