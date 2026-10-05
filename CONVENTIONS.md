@@ -44,11 +44,11 @@
 ## 主题维度（themeKey）
 
 **2026-09-15 第二轮起只有一支强调色**：`accent.primary` 橙（深 `#F5822B` / 浅 `#B4530B`）。
-`accent.order / check / chat / dwg` 四个键仍在，**值全部等于 `accent.primary`**——键名留着只为
-QSS 与测试兼容，不再表示四种颜色；QSS 里四族 `QWidget[themeKey=…]` 规则已删。
+`accent.order / check / chat / dwg` 四个键原先还留着、值全部等于 `accent.primary`，2026-10-05 第五波随 QSS
+最后一处引用一起删了，各页的 `theme_key` 类属性同批删；QSS 里四族 `QWidget[themeKey=…]` 规则早已删。
 起因：第一轮「整体转橙」只换了选中态，绿页标题 / 绿主按钮 / 绿页签 / 绿阶段线与橙输入框、
 琥珀「发送」并存，用户报「整体美术设计非常混乱」。留档在 `bll/widgets/theme.py` 文件头，
-锁在 `tests/test_orange_only.py`。**色值以 theme.py 为准，这里只是索引。**
+锁在 `tests/test_single_accent.py`。**色值以 theme.py 为准，这里只是索引。**
 
 ## 数据库
 

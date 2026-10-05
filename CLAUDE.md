@@ -1173,7 +1173,7 @@
   模型于是看得见抬头、表体那几列、合计行、付款方式行、落款。合同那份提示词 2141 字。
   **三条别退回去**：① **打勾的两格不问模型**（`_MODULE_FILLS`）——提货方式认不出就两个框都空，
   2026-09-08 那条口径不动；② 表体、合计、定金余款**不随模板走**（表体是逐行摆进去的，
-  钱由模块算，铁律 1/2），它们在 `_BODY_FIELDS` 里固定问；③ `build_values` 把**没写到的 key
+  钱由模块算，铁律 1/2），它们在 `_ITEMS_FIELD` 与 `_BODY_REST` 两段里固定问（原先的合称 `_BODY_FIELDS` 2026-10-05 第五波删了）；③ `build_values` 把**没写到的 key
   原样带过去**，所以模板加一格就能用（用例造了一份带 `{{supervisor}}` 的临时模板钉住这条）。
   读不出模板时退回老的那份字段清单，不比今天差。
   顺带治好一处：模型不再把「交货时间」后面那段**表上印好的**括号说明抄回来（提示词里现在写着
@@ -3883,7 +3883,7 @@
   AI 按关键词定位原先把全部任务单整行取回、摆进看不见的表再找字，现在 `order_filter.locate_task_sheet` 一次连库两句
   （COUNT + LIMIT 1），回话不变；查不成如实说原因、不说「没找到」。随之只剩测试在用的库层函数（`links.orders_for_picker`、
   `chat_records.import_chat_file` / `parse_chat_*`、`deletes.delete_task_sheets` / `delete_chat_messages`、
-  `customer_overview.chat_part`）留到第五波一起清。
+  `customer_overview.chat_part`）留到第五波一起清（2026-10-05 第五波已清，见下面「第五波已落地」）。
 - **收件箱后台一轮的往返**（erpf-24 交接 2～6 号）：一单只 `evidence.load` 一次，两次 evaluate 与 `read_order` 共用；读后记录
   一次 evaluate 一条 IN 查询（图纸行不取）；三种表单草稿一条查询，读文件那段时间人在页签上填 / 免了一项，交结论之前
   `evidence.refresh_drafts` 重读草稿、变了再算（别拿读之前的答案把它盖回「缺」）；客户别名表 `evidence.CustomerNames`
@@ -3922,12 +3922,59 @@
   随后系统上的 360 清理组件清了 %TEMP%，把会话临时目录里没被占用的文件（计划、笔记、探针隔离工具）一起删了；仓库、真数据盘、
   git 备份都没受影响。**以后的 Python 3.8 用例拷贝放 D 盘、用完就删，别放 C 盘临时目录**。
 
-**还没做的（第五波）**：重复判据收成一份（W21：数字 / 日期 / 一单有哪些文件，`bll/ai/tools.py` 已空出来）、剩下的死代码（W22：
-各页 `theme_key` 类属性 16 处、D2 之后只剩测试在用的那几个库层函数、`text_digest` 等）、收件箱全量扫节流（等用户）、
-按设置页「模型」那一组进门仍数一次「待上云」（界面线程上一条连接）、测试里另两处 `raising=False` 换了模块里不存在的名字
-（`test_format_ai_form.py` 换 `excel_layouts.find_template`、`test_format_review_fixes.py` 换
-`excel_layouts.load_formats_config`，与上面 `test_drawings_any` 同一种静默没生效，没碰真数据盘、所以这一波没动）。
-没拍板的：D9（资源页重进要不要每次整页刷新）、D14（规则迁移链，等各机都升过 0.11.0）。
+**第五波已落地（2026-10-05；0.13.0 发版期间在独立 worktree 里做，四路各一个分支、两两并行，代理不跑全套，
+发完版后变基到 0d7060f 合进来）**：一样判据只留一份（W21）+ 剩下的死代码（W22）。
+- **数字的读法与写法只此一份**（`bll/numfmt.py`：`parse_num` / `fmt_num` / `cell_text`）。先修两个真 bug：`to_order._num`
+  不认全角逗号（识别表里「6，451」存成料单时宽高变空）、`table_read._text` 印浮点噪声（冠鲁料单 25 处
+  「1283.8600000000001」）；`%g` 残余换掉（1234567.89 不再写成 1.23457e+06，1197.919 不再截成 1197.92）。
+  报价 4 位、核对报告 3 位、Word 合同 2 位、各处缺值说法逐字不变；`exports_order` 原值透传、对账单 `yuan()` 的钱写法
+  有意不并（理由在 numfmt 文件头）。`tests/test_shared_numbers.py` 用 AST 扫 `':g}'`，放行名单只许变短
+  （剩 pdf_vector 的 `.6g` 与收件箱 glass_spec，后者归收件箱的主人）。`ScanRow.number`、`generic_diff`、`forms` 同批收进来，
+  全角小数点从此三条出口读法一致。
+- **料单自检的面积容差跟核对规则同一份**：Excel 逐格读出的行（verbatim）用 area-formula 自己的容差
+  （`rules.area_off` 两边共用），算不平的行不再默认勾上；视觉与手写的行仍是 max(0.01㎡, 1%)，那个 1% 挪进
+  `check_rules.yaml` 的 `scan.area_relative_tol`（代码同值缺省）。**代价说在明处**：Excel 表里单件面积与宽×高差得超过
+  规则容差的行被标出来、格式页不许勾，要人改对那一格才转得出去——15 份真实表格收紧之后新增误报 0 行，所以收着。
+  格式页改一格后，Excel 读进来的表按 verbatim 复检（`_table_verbatim` 按对象判 `_table_data is _sheet_table`，不开库）。
+- **「一单有哪些文件」只此一份**（`customer_overview.order_file_rows`，资源页文件夹那份五路并集）：AI 的 order_files /
+  get_order、读出面板、订单概况、`links` 那句「共有 N 份」、两扇挑文件的窗（`activity/order_file_choices.py`）都用它。
+  原先同一单六七处给出三四种答案，一份任务单 PDF 采用了几单时 AI 说「没有登记任何文件」、两扇窗挑不到它。
+  **两扇窗只差列不列本系统的产物**：整理页那扇全列（「存进本单」存进来的转格式产物换台机器只有它挑得回来）；
+  核对页那扇只不列导出文书与台账（`CHECK_PICKER_SKIPS`，2026-09-11 的口径），转格式产物与图纸文字清单照列——
+  第一版连它们一起不列，等于拿掉一样原有的能力，复核改回。单据类型一律中文、文件名一律 `tools.name_of`。
+- **日期认法只此一份**（`bll/dates.py`：`parse` / `iso` / `zh`）：五处调用方各自的退路与输出格式不变（3 份合同、
+  380 张任务单新旧 0 差异）；「2026 年 08月 1 4日」这种被空格劈开的日子回空，不读成 1 号；两位年份要调用方明开。
+  收件箱 `evidence.norm_date` 归收件箱的主人，没并。
+- **CRM 跟进记录成批**（`erp_link/follow_ups.py`）：已镜像的 `source_ref` 一次读回、按 `rstrip()` 原值比、不折大小写，
+  新行一次插；沙箱 200 客户 301 条：语句 562 / 283 → 5 / 4，写入的 280 行逐行相同。客户与订单两步牵涉共库
+  collation 与「只补空格」的合并规则，没动。
+- **设置页停在「模型」组进门**：「待上云」计数与缓存目录扫描挪进 `_run_job`，界面线程上的库连接 1 → 0，说法逐字不变。
+- **小件收成一份**：交货时间 `exports_piece_sheet.delivery_text`；`bll/dwg/geom` 的 `tags_of` / `new_doc` / `dwg_params`
+  （五份 `load_params` 与 sketch_vector 那份；引号里的 "false" 不再读成 True）；`brain_tasks.session_reason` /
+  `wait_tasks_idle`（客户页、待办条转调；会议页那份判法不同，留着）；窗框 WM_NCCALCSIZE 夹不夹只在
+  `window_chrome.nccalc_rect` 一处判（原先离屏用例测的是一份副本）。
+- **删的**（全部登记进 `tests/test_wave5_dead_code_gone.py`，删之前按标识符与字面量全仓搜过，图标名按字符串搜）：
+  `bll/dwg/text_digest.py`、rules_doc 的编辑器小件（parse / uses_ordinals / build 与往返用例留着，迁移在用）、
+  `slots.extract_slots_llm`、`IconBadge`、MainWindow 七个转调与眼睛几个只剩用例的接口、`chat_records` 整条导入、
+  `links.orders_for_picker`、`deletes.delete_task_sheets` / `delete_chat_messages`、`chat_part` 与 `include_chat=True` 那条路、
+  `stages.summary_text`、`FormField.hint`、`forms.apply_draft`、`scan_selfcheck.report_text`、`CheckActivity.show_folder_menu`
+  等。**旧主题层**：删 `accent.order / check / chat / dwg` 与 `bg.index`（menus.qss 最后一处改 `accent.primary`，界面一个像素
+  没变）、`PageActivity.theme_key` 与 13 个页面那一行、`PAGE_STYLES` 五个没有文件的条目。模板删 `workbench.chat_limit`、
+  `workbench.chat_import`（墓碑钉住）。
+- **测试卫生**：`tests/test_monkeypatch_targets.py` 扫两种「换了等于没换」的打桩（`raising=False` 换模块里没有的名字、
+  往 `load_app_config` 里塞没人读的 `data_root`），带防腐检查；第四波点名的几处与 test_customers / test_format_ai_form /
+  test_format_review_fixes 同批修了。
+- **怎么验的**：每路一个实现、一个默认它错的复核、一个按复核修；各路新用例都在老代码上跑红过（代理用只读 `git show`
+  取老版本换进来）；变基后全套一份 + Win7 三关。
+
+**还没做的（等主人的）**：资源页 `orders_activity` 里那一行 `theme_key`、`export_order`、三处 `include_chat=False` 与
+`test_resources_keyword_locate_offscreen` 那道护栏（等收件箱 0.13.1 提交，之后 `build_overview` 的 `include_chat` 形参与
+`chat_records.list_messages` / `count_messages` 一起删）；会议页的 `theme_key` 与 `RERUN_QUIT_TEXT`；明言大脑那一片
+（`bll/brain/present.py` 24 处零引用、customer_editor / visit_detail / tab_strip 九个零引用访问器、brain `_FlowLayout`）；
+收件箱 `glass_spec.fmt_mm` 的 `%g` 与 `evidence.norm_date`；`ai_convert._thinking` 与 `ai_form` 那份收成一份、`LIST_TITLE`
+收成一处。`scan_selfcheck._check_totals` 的 0.5% 还写死在代码里（铁律 4，已在文件头记成已知例外）。
+没拍板的：D9（资源页重进要不要每次整页刷新）、D14（规则迁移链，等各机都升过 0.11.0）、183 个只剩测试在用的页面访问器
+要不要统一当测试缝（F2-1）、四张没人读写的表要不要挪进可选表（F3-12）。
 
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 

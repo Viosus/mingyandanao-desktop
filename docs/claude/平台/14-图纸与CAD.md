@@ -15,7 +15,8 @@
 - 立面图读玻璃 [elevation.py](../../../bll/dwg/elevation.py)（配置看填充、尺寸看标注）→
   [bll/formats/glass_takeoff.py](../../../bll/formats/glass_takeoff.py)（qwen 看语义 + 出统计表）
 - 切小图 [sheets.py](../../../bll/dwg/sheets.py)、读玻璃 [pieces.py](../../../bll/dwg/pieces.py)、
-  两者共用的坐标 / 多边形小工具 [geom.py](../../../bll/dwg/geom.py)
+  两者共用的坐标 / 多边形小工具 [geom.py](../../../bll/dwg/geom.py)（2026-10-04 第五波起还管读 `dwg.yaml` 一段的
+  `dwg_params`、新建 DXF 的 `new_doc`、块属性的 `tags_of`，见五之三）
 - 一次解析读全（文字 + 小图 + 玻璃）`service.open_drawing_full`；清单 xlsx
   [bll/formats/drawing_sheets.py](../../../bll/formats/drawing_sheets.py)
 - 写图 [numbering_plan.py](../../../bll/dwg/numbering_plan.py)（编号图）、
@@ -75,7 +76,8 @@ DXF→DWG 往返 0.3 秒全通。文件头那句「真实转换路径未经端�
 只有一张填了），`pieces._form_pieces` 读出 `C1 / 1 樘 / 5G+24A+6G双层钢化中空玻璃`。
 
 `dwg.yaml` 的 `dxf_version` 是 **ODA 写法**（ACAD2018），**ezdxf 只认 R2018**
-——已在 `_new_doc` 映射。
+——已在 `bll/dwg/geom.new_doc` 映射（2026-10-04 卡顿与瘦身第五波之前是 `pdf_vector._new_doc` 与 `sketch_vector._new_doc` 逐字各一份，
+两份都删了，见五之三）。
 
 ## 二、从 CAD 里读图：编号图能对账，加工图不许读尺寸
 
@@ -441,6 +443,25 @@ svg 只出 SVG 而本仓没有 SVG → PDF 的路；所以写了个把 ezdxf 的
 **每页带书签（2026-09-21）**：按小图分页时每页挂「N. 图号 图名」的书签（reportlab
 `bookmarkPage` + `addOutlineEntry`），PDF 阅读器左栏按图号直接跳；页序与清单「每张小图」的序号一致。
 
+## 五之三、几把小工具收成一份（2026-10-04 卡顿与瘦身第五波 W21）
+
+`bll/dwg/geom.py` 原先只放 `sheets` 与 `pieces` 共用的坐标 / 多边形判据，这一波又收进三样原先几个模块逐字各一份的：
+
+- **`dwg_params(section, defaults, overrides)`**：「代码缺省 ← `config/dwg.yaml` 的那一段 ← 调用方 overrides」，现读现用（铁律 4）。
+  `pdf_classify` / `pdf_scale` / `pdf_vector` / `pieces` / `sheets` / `sketch_vector` 六处的 `load_params` 都转调它（名字照旧留着，用例会
+  monkeypatch 它）。只认缺省里有的键；列表给的是列表才换；**布尔严格认**——只认 true / false / 1 / 0 / yes / no / on / off，认不出的跳过、
+  照缺省。原先一律 `type(缺省)(值)`（`sketch_vector` 是 `bool(值)`），YAML 里写成带引号的 `"false"` 会读成 True，`pdf_vector.with_text`
+  这种开关就关不掉；配置文件读不了照缺省，不让一格配置拖垮功能。
+- **`new_doc(version)`**：按 `dwg.yaml` 写的版本号新建 DXF（`ACADxxxx` 换成 ezdxf 认的 `Rxxxx`，还不认就回落 R2010）。
+  `pdf_vector._new_doc` 与 `sketch_vector._new_doc` 两份删了（后者合并那一笔跟着收过来，`tests/test_wave5_dead_code_gone.py` 钉着）。
+- **`tags_of(insert)`**：块引用的属性 → {tag: 文字}（去 MTEXT 格式码与两头空白），`pieces` 与 `sheets` 共用。
+
+同一波的数字写法：`pieces` 里写 `%g` 的 14 处（块转了几度、块内标注对不上、一个编号画成几种尺寸那几句）与 `service` 自动读取上限
+那个数都改走 `numfmt.fmt_num`——`%g` 只留 6 位有效数字，同一个编号画成 12345.67 与 12345.68 两种宽度时，那句话会摆出两个一模一样的
+「12345.7」；上限配成 0.00001 MB 时印成「1e-05 MB」。全仓规矩见 [00-架构总览.md](../00-架构总览.md) 第四节「数字的读与写」；
+`pdf_vector` 那一处 `.6g`（比例换算系数）是有意留的。另：「AI 整理图内文字」`bll/dwg/text_digest.py` 同一波整份删了——唯一的调用方是
+2026-09-06 删掉的图纸页，同一件事现在走整理页「提取文字 → qwen 整理」。
+
 ## 六、已知的另一个 bug（2026-10-04 W09 已修）
 
 原先：一份**图纸 PDF** 导进来会被 `parsers/registry.detect_format` 判成 `pdf_text` → 丢给任务单解析器
@@ -472,4 +493,6 @@ tests/test_dwg_to_pdf.py         图纸 → PDF / 图片、分页与中文字体
 tests/test_dwg_dedupe_and_codes.py / test_dwg_service.py
 tests/test_glass_takeoff.py      立面图 → 玻璃尺寸统计（合成图钉判据 + qwen 闸门 + 真图金标准）
 tests/test_glass_takeoff_offscreen.py  整理页那一条
+tests/test_shared_files_dates.py 末段  块属性、新建 DXF 各只一份；dwg_params / sketch 参数的布尔严格认（2026-10-04 第五波）
+tests/test_shared_numbers.py     读玻璃那几句尺寸、自动读取上限、立面图尺寸不用 %g（2026-10-04 第五波）
 ```
