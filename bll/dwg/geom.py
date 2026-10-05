@@ -7,11 +7,11 @@
 2026-10-04（卡顿与瘦身第五波 W21）又收进来三样，原先都是几个模块逐字各一份：
 - `tags_of`：块引用的属性 → {tag: 文字}（`pieces` 与 `sheets` 各一份）；
 - `new_doc`：按 dwg.yaml 写的版本号新建一份 DXF（`pdf_vector` 与 `sketch_vector` 各一份——
-  后者不归这一笔改，见交接）；
+  后者在第五波合并那一笔跟着收过来）；
 - `dwg_params`：「代码缺省 ← dwg.yaml 的某一段 ← 调用方 overrides」那一套读法（`pdf_classify` /
-  `pdf_scale` / `pdf_vector` / `pieces` / `sheets` 五份）。**布尔改成严格认**：原先一律
-  `type(缺省)(值)`，于是 YAML 里写成带引号的 `"false"` 会被读成 True（`bool("false")`）；
-  现在只认 true / false / 1 / 0 / yes / no / on / off，认不出的跳过、照缺省。
+  `pdf_scale` / `pdf_vector` / `pieces` / `sheets` 五份，合并那一笔再加 `sketch_vector` 一份）。
+  **布尔改成严格认**：原先一律 `type(缺省)(值)`（`sketch_vector` 是 `bool(值)`），于是 YAML 里写成带引号的
+  `"false"` 会被读成 True（`bool("false")`）；现在只认 true / false / 1 / 0 / yes / no / on / off，认不出的跳过、照缺省。
 各模块的 `load_params` 名字照旧留着（用例会 monkeypatch 它），只是转调这里。
 
 零 Qt、不读库、不写文件（`dwg_params` 读一份配置，`new_doc` 只在内存里建文档）。

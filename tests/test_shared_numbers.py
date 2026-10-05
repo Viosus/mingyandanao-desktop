@@ -247,6 +247,46 @@ def test_elevation_sizes_keep_their_decimals() -> None:
     assert elevation._fmt(4653.8) == "4653.8" and elevation._fmt(None) == ""   # noqa: SLF001
 
 
+def test_drawing_piece_sizes_that_differ_in_the_second_decimal_stay_two_numbers() -> None:
+    """图纸读玻璃（`dwg/pieces`）：同一个编号画成两种尺寸时，那句话里要摆出两个不同的数。
+    %g 只留 6 位有效数字，12345.67 与 12345.68 都印成 12345.7——「画成了 2 种尺寸：12345.7×3045.5 /
+    12345.7×3045.5」，一句话里两个一模一样的数（2026-10-04 第五波合并那一笔换成 fmt_num(x, 3)）。"""
+    ezdxf = pytest.importorskip("ezdxf")
+    from bll.dwg import pieces
+
+    doc = ezdxf.new(setup=True)
+    msp = doc.modelspace()
+    for name, w, x in (("PIECE_C", 12345.67, 0.0), ("PIECE_D", 12345.68, 20000.0)):
+        blk = doc.blocks.new(name=name)
+        blk.add_lwpolyline([(0, 0), (w, 0), (w, 3045.5), (0, 3045.5)], close=True)
+        blk.add_attdef("BH", insert=(100, 100), height=100)
+        msp.add_blockref(name, (x, 0)).add_auto_attribs({"BH": "BL-414"})
+    got = {p.glass_no: p for p in pieces.read_pieces(doc).pieces}["BL-414"]
+    said = " ".join(got.flags)
+    assert "12345.67×3045.5 / 12345.68×3045.5" in said, said
+    assert got.width is None and got.height is None
+
+
+def test_box_size_mismatch_quotes_both_sizes_in_full() -> None:
+    """按框核对「两边尺寸对不上」那句（`check/cross_box._sizes_text`）：原值回显，不替人四舍五入。"""
+    from bll.check.cross_box import _sizes_text
+
+    assert _sizes_text([(12345.67, 1000.0), (4653.799999999999, 1736.0)]) == \
+        "12345.67×1000、4653.8×1736"                                          # noqa: SLF001
+
+
+def test_drawing_size_limit_is_said_without_an_exponent(tmp_path) -> None:
+    """自动读取上限（`dwg/service._refuse_if_too_big`）配得很小时那句话：%g 印成「1e-05 MB」（铁律 6）。"""
+    from bll.dwg.service import DrawingTooLarge, _refuse_if_too_big
+
+    dxf = tmp_path / "图.dxf"
+    dxf.write_bytes(b"0" * 2048)
+    with pytest.raises(DrawingTooLarge) as err:
+        _refuse_if_too_big(dxf, 0.00001, "这份图纸")                          # noqa: SLF001
+    said = str(err.value)
+    assert "上限 0.00001 MB" in said and "e-" not in said, said
+
+
 def test_extra_charge_notes_keep_their_digits(tmp_path) -> None:
     """附加计费那一句括号里的数照原样写全：%g 只留 6 位有效数字，1234.567 米说成 1234.57 米、
     1234567 个说成 1.23457e+06 个、1234.5678 元/个说成 1234.57 元/个。断言落在括号里——名字
@@ -318,6 +358,14 @@ def test_each_caller_keeps_its_recorded_precision_and_missing_text() -> None:
     assert sheet_facts._fmt(None) == "" and sheet_facts._fmt(nan) == ""               # noqa: SLF001
     assert ai_form._fmt(nan) == ""                                                    # noqa: SLF001
 
+    # 表单预填（`forms._num`，与报价同样 4 位）：第五波合并那一笔转调 numfmt。三个调用点只交数，
+    # 结果逐字不变；nan 原先在 int(f) 那一步抛 ValueError
+    from bll import forms
+
+    assert forms._num(622384.45) == "622384.45" and forms._num(19000.0) == "19000"     # noqa: SLF001
+    assert forms._num(22.99144) == "22.9914" and forms._num(3) == "3"                 # noqa: SLF001
+    assert forms._num(nan) == ""                                                      # noqa: SLF001
+
 
 def test_model_answers_like_nan_are_not_numbers() -> None:
     """读的那一份：去千分位逗号（全角半角）照旧；模型回的 "nan" / "inf" 原先读成 NaN / inf 往下传。"""
@@ -359,15 +407,11 @@ G_ALLOWED = {
 #: 别家文件里的 %g：**只当上限，不查「改好了没删」**。这几个文件不归第五波 A 流改——有的已交接给别的流 /
 #: 会话，有的是有意留着的；那边去掉 %g 时不会、也不该来动这份测试，按处数卡死下限的话，交接一落地这条
 #: 用例就在别人的合并上红（2026-10-04 复核指出）。改好了想顺手删掉这一项也行，不删不红。
+#: 交接里的 dwg/pieces（14 处）、check/cross_box（2 处）、dwg/service（1 处）第五波合并那一笔换成了
+#: numfmt.fmt_num，三项同一笔删了；剩下的一项是有意留的、一项归收件箱。
 G_ELSEWHERE = {
     ("bll/dwg/pdf_vector.py", ".6g"): (
         1, "比例换算系数（1 点 = 多少 mm）本来就只要 6 位有效数字（2026-10-03 复核认过）；它不是金额也不是尺寸"),
-    ("bll/dwg/pieces.py", "g"): (
-        14, "第五波 A 流交接（不归 A 流改）：14 处毫米数 / 旋转角改 numfmt.fmt_num(x, 3)"),
-    ("bll/check/cross_box.py", "g"): (
-        2, "第五波 A 流交接：_sizes_text 的宽 × 高改 numfmt.fmt_num(x, 3)"),
-    ("bll/dwg/service.py", "g"): (
-        1, "第五波 A 流交接：自动读取上限的 MB 数改 numfmt.fmt_num(limit)"),
     ("bll/inbox/glass_spec.py", "g"): (
         1, "收件箱归 erpf-24，这一波不动：fmt_mm 只写厚度 / 宽度这种毫米数，6 位以内 %g 是准的"),
 }
@@ -436,7 +480,7 @@ def test_a_fix_in_someone_elses_file_does_not_turn_the_guard_red(monkeypatch) ->
 
     def fewer(source: str) -> list:
         got = real(source)
-        if "def _sizes_text" in source and got:            # bll/check/cross_box.py 落地了一处交接
+        if "def fmt_mm" in source and got:                 # bll/inbox/glass_spec.py 那边改好了
             got = got[1:]
         return got
 

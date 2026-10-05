@@ -189,7 +189,8 @@ def test_the_prompt_is_unchanged_when_nothing_is_read_by_the_program() -> None:
     same, keys2 = ai_form._prompt("加工承揽合同", None, files=2,            # noqa: SLF001
                                   program=sheet_facts.SheetFacts())
     assert plain == same and keys == keys2
-    assert ai_form._BODY_FIELDS in plain and "items 取**最细的那一份**" in plain   # noqa: SLF001
+    assert ai_form._ITEMS_FIELD + ai_form._BODY_REST in plain                   # noqa: SLF001
+    assert "items 取**最细的那一份**" in plain
 
 
 def test_the_multi_file_rule_keeps_rows_written_twice_in_one_list() -> None:

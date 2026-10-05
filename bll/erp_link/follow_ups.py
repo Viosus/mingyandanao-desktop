@@ -6,8 +6,20 @@
   挂在 CRM 销售订单上的（owner_type='order'）要读 tb_hrmcrm_sales_order 才能对上客户，
   那张表 v1 没授权——只数出来如实报，第 2 期再接。
 - 幂等键 `source_ref = 'crm:follow:<follow_id>'`：先查再插（MySQL 上这列不是唯一索引）。
-- 镜像来的记录在 ERPF 里**不许删**（bll/store/deletes.delete_chat_messages 跳过并说明）：
+- 镜像来的记录在 ERPF 里**不许删**：ERPF 里本来就没有删沟通记录的路（`deletes.delete_chat_messages`
+  2026-10-04 随沟通记录页签的右键删除一起删了；删合同号只解绑）。
   它们的真源在综合管理系统，删了下次同步又回来，只会让人误以为删掉了。
+
+成批读、成批写（2026-10-04 卡顿与瘦身第五波合并）
+------------------------------------------------
+原先每一条跟进先 `SELECT 1 … WHERE source_ref = ?` 查一次、没有再 INSERT 一次：300 条跟进首次同步
+562 条语句、再同步 283 条，共库上一条 40～60 毫秒，光这一步就是十几秒到半分钟。现在已经镜像过的
+`source_ref` 一次读回来（只读 `crm:follow:` 打头的那些），要插的行收齐了一次 `executemany`（PyMySQL 把
+INSERT 并成一条）：首次 5 条、再同步 4 条，写进去的行与原先逐行相同（隔离库比过，见合并那一笔的报告）。
+**比的是去掉尾部空白之后的原值，不折大小写**：共库 collation 的 `=` 不看尾部空格（PAD SPACE），这一格
+照它；它也不分大小写，而这里不跟——程序自己写的 `crm:follow:<数字>` 只有固定的小写前缀和数字，碰不到
+大小写；折了大小写，SQLite 上（`=` 分大小写）就会比原先多认出一条「已经有了」。这不是通用的等价，
+只对这一步自己写的键成立。
 """
 
 from __future__ import annotations
@@ -45,7 +57,11 @@ def pull_follow_ups(conn: sqlite3.Connection) -> str:
                           " WHERE crm_customer_id IS NOT NULL").fetchall():
         crm_to_name[int(r["crm_customer_id"])] = (int(r["id"]), str(r["name"] or ""))
 
-    total = added = unknown = 0
+    # 已经镜像过的一次读回来（见文件头「成批读、成批写」：去掉尾部空白比原值，不折大小写）
+    seen = {str(r["source_ref"] or "").rstrip() for r in conn.execute(
+        "SELECT source_ref FROM chat_messages WHERE source_ref LIKE ?", ("crm:follow:%",)).fetchall()}
+    total = unknown = 0
+    rows: list[tuple] = []
     for r in conn.execute(_SQL).fetchall():
         total += 1
         try:
@@ -59,19 +75,21 @@ def pull_follow_ups(conn: sqlite3.Connection) -> str:
             continue
         customer_id, customer = hit
         ref = f"crm:follow:{r['follow_id']}"
-        if conn.execute("SELECT 1 FROM chat_messages WHERE source_ref = ? LIMIT 1", (ref,)).fetchone():
+        if ref.rstrip() in seen:
             continue
+        seen.add(ref.rstrip())
         urls = split_urls(r["attachment_urls"])
         content = str(r["content"] or "").strip()
         if len(urls) > 1:
             content = (content + "\n" if content else "") + "\n".join(urls[1:])
-        conn.execute(
+        rows.append((customer_id, None, customer, str(r["create_by"] or "CRM"), "text", content,
+                     urls[0] if urls else "", _stamp(r["follow_time"]), "crm_follow_up", ref))
+    if rows:
+        conn.executemany(
             "INSERT INTO chat_messages(customer_id, order_id, customer, sender, message_type,"
             " content, attachment_path, sent_at, source, source_ref)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (customer_id, None, customer, str(r["create_by"] or "CRM"), "text", content,
-             urls[0] if urls else "", _stamp(r["follow_time"]), "crm_follow_up", ref))
-        added += 1
+            " VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
+    added = len(rows)
     order_type = int(conn.execute(_ORDER_TYPE_SQL).fetchone()[0])
     conn.commit()
     bits = [f"跟进记录：CRM 里客户维度 {total} 条，新镜像 {added} 条"]

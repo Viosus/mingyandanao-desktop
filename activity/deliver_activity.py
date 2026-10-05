@@ -167,12 +167,15 @@ class DeliverActivity(PageActivity):
             conn.close()
         self._rows = rows
         self._table.setRowCount(len(rows))
-        from pathlib import Path
+        # files 行显示成什么名字只此一份：`bll.ai.tools.name_of`（归档名 → 原始路径名 → 云端对象键最后一截；
+        # 2026-10-04 第五波合并）。原先这里只看 src_path，与资源页、AI 不是同一个取法——src_path 空着、
+        # 只有云端对象键的行，名字那一栏就是空的
+        from bll.ai.tools import name_of
 
         for i, r in enumerate(rows):
             values = (str(r.get("created_at") or ""),
                       _EXPORT_KIND_ZH.get(str(r.get("kind") or ""), r.get("kind") or ""),
-                      Path(str(r.get("src_path") or "")).name)
+                      name_of(r))
             for c, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 if c == 2:

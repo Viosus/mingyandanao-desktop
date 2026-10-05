@@ -8,9 +8,9 @@
 现在谁在用（2026-10-04 卡顿与瘦身第五波核过）：
 - 明言AI 的「记沟通要点」（`bll/ai/tools._add_chat_note` → `add_message`，时间先过 `normalize_stamp`）；
 - 明言AI 的「归到合同号」（`bll/store/order_ops.bind_chat_messages`，直接改表）；
-- `bll/store/customer_overview.chat_part` → `list_messages` / `count_messages`（资源页概况里那一段沟通记录）。
-  **D2 之后生产路径已经不走它**：资源页三处 `build_overview` 都传 `include_chat=False`，只剩用例在走；
-  `chat_part` 不归这一路删（交接在第五波的报告里），它删了之后这两个与 `_where` 也就跟着没人调了；
+- `list_messages` / `count_messages`（连同 `_where`）原先给 `customer_overview.chat_part`（资源页概况里那一段
+  沟通记录）读；`chat_part` 第五波 B 路删了，这三样从此**只剩用例在调**。它们与 `build_overview` 的
+  `include_chat` 形参同一笔删（形参要等资源页那三处 `include_chat=False` 去掉，交接在第五波的报告里）；
 - 若依 CRM 跟进记录的只读镜像（`bll/erp_link/follow_ups.py`，自己写表，`source='crm_follow_up'`）。
 
 **导入聊天记录那一整条 2026-10-04 删了**：「导入聊天记录」与沟通记录页签 2026-09-08 起就不在任何布局里
@@ -22,10 +22,8 @@
 ----
 - 表 `chat_messages`（bll/store/db.py）：一条消息一行。`customer` 存客户名文本
   （与 orders.customer 同口径，按名字关联）；`customer_id` 对得上客户档案才填。
-- 标记词表现读 config/app.yaml 的 `workbench.chat_import.type_markers`（铁律 4），配置缺失回落代码里的缺省。
-  **它是给导入用的**：导入删了之后，按标记分类的 `classify_content` 跟着删了；读词表的 `type_markers`
-  （连同 `_DEFAULT_MARKERS`）只因为随包模板里还印着那一格才留着（`tests/test_config_templates_all_read.py`
-  要求模板里每一格都有程序读，而模板不归这一路改）——模板那一格与这两样要同一笔删，交接在第五波的报告里。
+- 导入用的消息类型标记词表（`workbench.chat_import.type_markers` 与读它的 `type_markers` / `_DEFAULT_MARKERS`）
+  第五波合并那一笔连同模板里那一格一起删了（`tests/test_config_templates_all_read.py` 的墓碑钉着）。
 """
 
 from __future__ import annotations
@@ -33,38 +31,8 @@ from __future__ import annotations
 import re
 import sqlite3
 
-from bll.config import load_app_config
-
-#: 缺省标记词表；真值在 config/app.yaml，这里只是配置缺失时的兜底
-_DEFAULT_MARKERS: dict[str, tuple[str, ...]] = {
-    "image": ("[图片]", "[Image]", "[照片]"),
-    "voice": ("[语音]", "[Voice]"),
-    "file": ("[文件]", "[File]"),
-    "video": ("[视频]", "[Video]"),
-}
-
 _STAMP_RE = re.compile(
     r"^(?P<date>\d{4}[-/.]\d{1,2}[-/.]\d{1,2})[ T](?P<time>\d{1,2}:\d{2}(?::\d{2})?)$")
-
-
-# ---------------------------------------------------------------- 词表与分类
-
-def type_markers() -> dict[str, tuple[str, ...]]:
-    """正文开头标记 → 消息类型。现读配置，缺失回落缺省。"""
-    try:
-        cfg = ((load_app_config().get("workbench") or {}).get("chat_import") or {}
-               ).get("type_markers")
-    except Exception:  # noqa: BLE001 - 配置坏了回落缺省，不往外抛
-        cfg = None
-    if not isinstance(cfg, dict) or not cfg:
-        return dict(_DEFAULT_MARKERS)
-    out: dict[str, tuple[str, ...]] = {}
-    for key, tokens in cfg.items():
-        if isinstance(tokens, (list, tuple)):
-            toks = tuple(str(t) for t in tokens if str(t).strip())
-            if toks:
-                out[str(key)] = toks
-    return out or dict(_DEFAULT_MARKERS)
 
 
 # ---------------------------------------------------------------- 时间

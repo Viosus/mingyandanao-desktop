@@ -16,7 +16,7 @@
 五条口径
 --------
 1. **没会话 / 断网 / 地址没配，同步判、不起线程**：判据借 `BrainClient.from_login()` 那一份
-   （同客户页 `_session_reason`），原因写进 `note()`。注入了 `client_factory`（测试）就不判。
+   （`brain_tasks.session_reason`，与客户页同一份），原因写进 `note()`。注入了 `client_factory`（测试）就不判。
 2. **节流**：上一次取成功不到 `todos.refresh_minutes` 分钟不再取（首页进出一次打 30 次网太贵），
    上一次取**失败**不到 `_FAIL_BACKOFF_S`（60 秒）也不再自动试（每次导单改单都会触发阶段刷新，服务器
    挂了不该每次都去撞）；`force=True` 一定取；正在取的时候再叫不起第二条。
@@ -39,11 +39,15 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from PySide6.QtCore import QElapsedTimer, QObject, Signal
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QObject, Signal
 
-from activity.brain_tasks import BrainTask, ReadGeneration, discard_on_finish
-from bll.brain.errors import BrainError
+from activity.brain_tasks import (
+    BrainTask,
+    ReadGeneration,
+    discard_on_finish,
+    session_reason,
+    wait_tasks_idle,
+)
 from bll.todos import local_store
 from bll.todos.meeting_todos import collect_open_todos
 from bll.todos.model import KIND_MEETING, TodoItem, aggregate
@@ -340,20 +344,9 @@ class TodoFeed(QObject):
     # ================================================================ 任务
 
     def _session_reason(self) -> str:
-        """现在连不连得上明言大脑（不发请求）：连得上空串，连不上中文原因。注入了工厂就不判。"""
-        if self.client_factory is not None:
-            return ""
-        try:
-            from bll.brain.client import BrainClient
-
-            client = BrainClient.from_login()
-        except BrainError as err:
-            return err.message
-        except Exception as exc:  # noqa: BLE001 - 判不出来就让真去取的那一趟说
-            _log(f"判会话出错：{type(exc).__name__}")
-            return ""
-        client.close()
-        return ""
+        """现在连不连得上明言大脑（不发请求）：连得上空串，连不上中文原因。注入了工厂就不判。
+        判据只此一份：`brain_tasks.session_reason`（2026-10-04 第五波合并，原先这里与客户页各抄一份）。"""
+        return session_reason(self.client_factory)
 
     def _start(self, job: Callable, label: str, on_done: Callable[[Any, Any], None], *,
                finished: Optional[Callable[[], None]] = None, writes: bool = False) -> BrainTask:
@@ -368,23 +361,6 @@ class TodoFeed(QObject):
         return task
 
     def wait_idle(self, ms: int = 3000) -> bool:
-        """等这里发出去的任务都回来（回来之后又发的也等），再 processEvents 三次。都回来了返回 True。"""
-        app = QApplication.instance()
-        timer = QElapsedTimer()
-        timer.start()
-        while True:
-            pending = list(self._tasks)
-            if not pending:
-                break
-            left = int(ms) - int(timer.elapsed())
-            if left <= 0:
-                break
-            for task in pending:
-                task.wait(max(0, left))
-            if app is not None:
-                for _ in range(3):
-                    app.processEvents()
-        if app is not None:
-            for _ in range(3):
-                app.processEvents()
-        return not self._tasks
+        """等这里发出去的任务都回来（回来之后又发的也等），再 processEvents 三次。都回来了返回 True。
+        写法只此一份：`brain_tasks.wait_tasks_idle`（2026-10-04 第五波合并）。"""
+        return wait_tasks_idle(self._tasks, ms)

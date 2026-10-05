@@ -10,7 +10,7 @@
 - 一格的键名（叶子）要在程序代码（`activity/ bll/ ui/ main.py`）里以字符串字面量出现过，
   **而且不能只出现在字典字面量的键位置**（`"x": 值`）——只写在一份缺省字典里、没有任何
   `.get("x")` / `["x"]` / 键名元组去取它，等于没人读；
-- 只往下走「键全是标识符」的那一层；键是数据的映射（工序词、设备清单、标记词表）不往下走，
+- 只往下走「键全是标识符」的那一层；键是数据的映射（设备清单、规则名 → 正则）不往下走，
   它们是被循环读的，不是一格一格取的；
 - 叶子名在别处被读过就算过——它管不住「同名的键在 A 段有人读、在 B 段没人读」。那一类由下面的
   `GONE` 墓碑名单逐格钉死，这一轮删的那几格都在里面（`enabled` / `width` 这种名字全仓到处都是）。
@@ -32,7 +32,6 @@ _IDENT = re.compile(r"[A-Za-z_][\w-]*\Z")
 
 #: 这几条路径以下的键是**数据**（被循环读），不是一格一格的旋钮，不往下查。
 DATA_MAPS = {
-    ("app", "workbench", "chat_import", "type_markers"): "消息类型 → 标记词，chat_records.type_markers 整张循环",
     ("inbox", "text_patterns"): "规则名 → 正则，bll/inbox/evidence.py 整张循环",
     ("plant", "equipment"): "设备 → 参数清单，bll/inbox/capability.missing_params 整张循环",
 }
@@ -68,6 +67,8 @@ GONE = (
     ("check_rules", "presentation", "digest"),
     # 2026-10-04 第五波：「沟通记录」页签随 D2 删了，customer_overview.chat_limit 跟着删，这一格没人读了
     ("app", "workbench", "chat_limit"),
+    # 2026-10-04 第五波：「导入聊天记录」整条删了，读标记词表的 chat_records.type_markers 跟着删
+    ("app", "workbench", "chat_import"),
 )
 
 

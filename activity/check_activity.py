@@ -45,8 +45,9 @@
 
 - **右上角**：「刷新 / 订单云文件夹 / 看已忽略 / AI 核对」四颗键撤了，前三样收进一枚「···」
   （`show_page_menu`：导入文件到这一单 / 刷新库里的核对结果 / 看已忽略的发现；没锁定合同号时
-  导入那条置灰、悬停里说为什么）；「AI 核对」不再是一颗键，因为它成了缺省。
-  `show_folder_menu()` 留作 `show_page_menu()` 的别名（AI 工具与旧用例按这个名字调）。
+  导入那条置灰，2026-09-28 铁律 12 起灰着不说为什么）；「AI 核对」不再是一颗键，因为它成了缺省。
+  原先留作别名的 `show_folder_menu()` 2026-10-04 第五波合并删了：没有 AI 工具、自检名单或 Win7 排查脚本
+  按这个名字调，只剩两条用例（改调 `show_page_menu()`）。
 - **拖进框那一拍先问模型可不可用**（`bll/ai/availability.llm_available`，判据只此一处：
   ai_review.enabled 关着 / 演示模式 / 没配模型或密钥）：可用就起 `_AiCheckWorker`
   （AI 先认单据、认列、比文字的意思，数字仍由模块算，`bll/check/ai_review`），不可用才起
@@ -1100,13 +1101,9 @@ class CheckActivity(PageActivity):
     def _pick_from_any_folder(self, box: CheckDropBox) -> str:
         return self._pick_files(box, self._last_import_dir)
 
-    def order_file_rows(self) -> list[dict]:
-        """当前单名下、**库里**登记的单据文件（不含本系统出的产物）。只要列表；要原因用下面那个。"""
-        rows, _why = self.order_file_rows_or_why()
-        return rows
-
     def order_file_rows_or_why(self) -> tuple[list[dict], str]:
-        """同上，多回一句「为什么列不出来」。
+        """当前单名下、**库里**登记的单据文件（不列导出文书与台账），外加一句「为什么列不出来」。
+        （只回列表的 `order_file_rows()` 应用里没人调、只剩用例，2026-10-04 第五波合并删了。）
 
         **空列表不等于「没有文件」**（2026-09-15）：公司库要登录才连（`db.company_db_login_gate`），
         没登录时 `db.connect()` 抛 DbUnavailable，原先这里 `except OSError: return []`，
@@ -1378,10 +1375,6 @@ class CheckActivity(PageActivity):
                 dispose(menu)          # exec 期间已经被 Qt 收掉时不报错（PySide2 实见）
         return menu
 
-    def show_folder_menu(self):
-        """老名字（原「订单云文件夹」那颗键的菜单），现在就是右上角「···」——AI 工具与旧用例按它调。"""
-        return self.show_page_menu()
-
     def _import_from_disk(self) -> None:
         from PySide6.QtWidgets import QFileDialog
 
@@ -1643,9 +1636,8 @@ class CheckActivity(PageActivity):
                     f"应该是：{row['expected']}" if row.get("expected") else "",
                     f"实际是：{actual}" if actual and actual != "未提供" else "",
                     f"在哪儿：{at_line}" if at_line else "",
-                    # 出处原文与完整路径是数据；两样都空时 `where_tooltip` 回的是一句
-                    # 带猜测的解释（「多半是…」），不是数据，上面「在哪儿」那行已经说了没有。
-                    where_tooltip(where, source_file=src) if (where or src) else "",
+                    # 出处原文与完整路径是数据（两样都空时回空串，2026-10-04）
+                    where_tooltip(where, source_file=src),
                 ) if x))
             self._table.setItem(r, 0, item)
 

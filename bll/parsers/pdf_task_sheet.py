@@ -59,7 +59,6 @@ _LINE_TOL = 2.5              # 同一视觉行 top 聚类容差（同行两半�
 
 _COLONS = "：:"
 _TASK_NO_RE = re.compile(r"JX\d{9}\.\d+")
-_INT_RE = re.compile(r"\d+")
 _PAGE_NO_RE = re.compile(r"第\d+/\d+页")
 _VERT_LABEL_CHARS = set("加工要求备注")
 

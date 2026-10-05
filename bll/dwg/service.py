@@ -24,6 +24,7 @@ from pathlib import Path
 
 from bll.dwg.channels import DwgChannelError, DwgStopped, get_channel
 from bll.dwg.dxf_reader import read_dxf, read_drawing
+from bll.numfmt import fmt_num
 from bll.parsers.registry import detect_format, dwg_version
 from schemas.dwg import DrawingDoc
 
@@ -545,6 +546,7 @@ def _refuse_if_too_big(dxf: Path, max_mb: float, what: str) -> None:
 
     为什么按文件大小：ezdxf 读 DXF 每 MB 约 0.15 秒、8 MB 内存，而且整份读完才能用
     （实测 122MB 的编号图 18 秒、+0.97GB）。看文件大小一下就知道，不用先读。
+    上限那个数写成字走 `numfmt.fmt_num`（2026-10-04 第五波 W21：原先 `%g`，配成 0.00001 就印成「1e-05 MB」）。
     """
     try:
         limit = float(max_mb or 0)
@@ -557,7 +559,7 @@ def _refuse_if_too_big(dxf: Path, max_mb: float, what: str) -> None:
     except OSError:
         return
     if size_mb > limit:
-        raise DrawingTooLarge(f"{what}有 {size_mb:.0f} MB，超过自动读取的上限 {limit:g} MB，"
+        raise DrawingTooLarge(f"{what}有 {size_mb:.0f} MB，超过自动读取的上限 {fmt_num(limit)} MB，"
                               "这一次没有读。")
 
 

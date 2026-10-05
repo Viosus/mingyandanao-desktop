@@ -52,18 +52,6 @@ STAGE_PAGES = {
     "deliver": "deliver",
 }
 
-#: 状态取值：
-#: - done     做完了
-#: - active   当前该做这步
-#: - pending  还没轮到（前面的没走完）
-#: - blocked  卡住了，要人处理完才准往下
-#: - skipped  **本单用不上这步**（如料单里压根没点名任何图号）
-#:
-#: skipped 是 2026-08-28 补的第五种：没有它，「这步无事可做」只能在 done（撒谎，
-#: 铁律 3）和 active（把用户停在一个干不了任何事的阶段）之间二选一。它在推进上
-#: 跟 done 一样被跳过，但不计入完成数、显示上也跟做完了区分开。
-STATES = ("done", "active", "pending", "blocked", "skipped")
-
 #: 推进时可以跳过的状态（轮到它时不停下来）
 _PASSABLE = ("done", "skipped")
 
@@ -72,6 +60,16 @@ _PASSABLE = ("done", "skipped")
 class StageState:
     key: str
     title: str
+    #: 状态取值（五种，2026-10-04 第五波合并起只记在这里：原先那份没人读的 `STATES` 元组删了）：
+    #: - done     做完了
+    #: - active   当前该做这步
+    #: - pending  还没轮到（前面的没走完）
+    #: - blocked  卡住了，要人处理完才准往下
+    #: - skipped  **本单用不上这步**（如料单里压根没点名任何图号）
+    #:
+    #: skipped 是 2026-08-28 补的第五种：没有它，「这步无事可做」只能在 done（撒谎，
+    #: 铁律 3）和 active（把用户停在一个干不了任何事的阶段）之间二选一。它在推进上
+    #: 跟 done 一样被跳过，但不计入完成数、显示上也跟做完了区分开。
     state: str = "pending"
     #: 角标：短到能塞进标签里的一句，如「8 个错误」「46/48 已关联」。纯文字。
     badge: str = ""

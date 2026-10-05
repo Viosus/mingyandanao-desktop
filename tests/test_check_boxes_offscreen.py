@@ -361,7 +361,7 @@ def test_box_menu_can_pull_this_orders_files_from_the_cloud(monkeypatch, tmp_pat
         conn.commit()
     finally:
         conn.close()
-    rows = page.order_file_rows()
+    rows, _why = page.order_file_rows_or_why()
     assert len(rows) == 1
     assert rows[0]["name"] == "料单.xlsx" and rows[0]["kind_zh"] == "料单"
     assert rows[0]["local"] is False, "本机没有实体——正是要靠云端拉回来的那一类"
@@ -497,4 +497,4 @@ def test_not_logged_in_is_not_reported_as_no_files(monkeypatch, tmp_path) -> Non
     said = page._pick_from_order_files(page._boxes[0])            # noqa: SLF001
     assert "还没登录" in said, said
     assert "还没有登记" not in said, "不许把没登录说成没文件"
-    assert page.order_file_rows() == []                           # 老接口照旧只回列表
+    assert page.order_file_rows_or_why()[0] == []

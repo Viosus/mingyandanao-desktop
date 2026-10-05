@@ -533,9 +533,10 @@ def test_block_attributes_are_read_by_one_function() -> None:
 
 
 def test_new_dxf_doc_is_made_by_one_function(tmp_path) -> None:
-    from bll.dwg import geom, pdf_vector
+    from bll.dwg import geom, pdf_vector, sketch_vector
 
     assert not hasattr(pdf_vector, "_new_doc")
+    assert not hasattr(sketch_vector, "_new_doc"), "第五波合并那一笔收过来了"
     assert geom.new_doc("ACAD2018").dxfversion == "AC1032"                 # ODA 写法换成 ezdxf 认的
     assert geom.new_doc("胡写的").dxfversion == "AC1024"                   # 认不出回落 R2010
     page = pdf_vector.PdfPage(polylines=[[(0.0, 0.0), (10.0, 0.0), (10.0, 5.0)]], page_pt=(100.0, 100.0))
@@ -566,3 +567,17 @@ def test_dwg_params_read_switches_strictly(monkeypatch) -> None:
     p = pieces.load_params()
     assert p["glass_no_tags"] == ["BH", "7"] and p["size_tol"] == 2.0 and p["label_pattern"] == "12"
     assert sheets.load_params()["frame_scale_tags"] == ["比例", "比 例"], "给的不是列表就照缺省"
+
+
+def test_sketch_params_read_switches_strictly_too(monkeypatch) -> None:
+    """手画图自动描线（`sketch_vector.load_params`）第五波合并那一笔也收进 `geom.dwg_params`：原先 `bool(值)`，
+    YAML 里写成带引号的 `"false"` 读成 True，「原图底图」那一层关不掉。数值那几格照旧按缺省的类型转。"""
+    from bll import config as cfg_mod
+    from bll.dwg import sketch_vector
+
+    conf = {"sketch": {"with_underlay": "false", "min_len_px": "12.5", "hough_threshold": "不是数"}}
+    monkeypatch.setattr(cfg_mod, "load_dwg_config", lambda: conf)
+    p = sketch_vector.load_params()
+    assert p["with_underlay"] is False
+    assert p["min_len_px"] == 12.5 and p["hough_threshold"] == 40, "坏值跳过、照缺省"
+    assert sketch_vector.load_params({"with_underlay": 0})["with_underlay"] is False

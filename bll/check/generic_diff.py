@@ -55,10 +55,11 @@ _DEFAULT_NUM_TOL = 0.0
 
 
 def _num(text: str):
-    try:
-        return float(str(text).replace(",", "").strip())
-    except (TypeError, ValueError):
-        return None
+    """格子里的字读成数，读不出 None。读法只此一份：`bll/numfmt.parse_num`（2026-10-04 第五波合并：
+    原先只去半角逗号，「1，234」读不成数、退回按文字比，与另一边的「1,234」被报成「一边是数字、一边不是」）。"""
+    from bll.numfmt import parse_num
+
+    return parse_num(text)
 
 
 def _norm_header(name: str) -> str:

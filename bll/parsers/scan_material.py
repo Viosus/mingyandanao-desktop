@@ -140,12 +140,6 @@ def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
     return table
 
 
-#: 能直接喂视觉模型的图片后缀
-IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".webp"})
-#: 扫描件 PDF 渲染成图的分辨率（dpi）。A4 在 200dpi 是 1654×2339，再经 2560 上限缩放后细节够用
-_PDF_RENDER_DPI = 200
-
-
 def read_image_bytes(path: str | Path) -> tuple[bytes, str]:
     """读一份要识别的料单：图片直接读字节；扫描件 PDF 取第一页成图（2026-09-08：料单也常是扫描件）。
 

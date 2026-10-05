@@ -13,6 +13,8 @@
    `rules.norm_glass_no`，剥掉「·1孔」这类修饰后缀）。两边都有的编号比尺寸、比数量；
    只有一边有的如实报「这边有、那边没有」。
 2. **原值回显**，一个数都不换算、不四舍五入；差多少让人自己看（铁律 3）。
+   写成字走 `numfmt.fmt_num(x, 3)`（核对报告的 3 位口径；2026-10-04 第五波 W21 之前是 `%g`，
+   只留 6 位有效数字，12345.67 印成 12345.7——那正是在替人四舍五入）。
 3. **容差、开关、上限全在 `config/check_rules.yaml`**（铁律 4），缺参数就产出
    info 级「参数未配置」并跳过该项，**不猜默认值**——判据同 rules.py。
 4. **刷屏要有闸门**。真实任务单一份 380 页，编号对不上时能刷出上千条；
@@ -27,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll.check.rules import drawing_refs_in, norm_glass_no
+from bll.numfmt import fmt_num
 from schemas.order import CheckFinding
 
 #: 本模块的规则 id（与 rules.RULES 分开注册：那些按角色对，这些按框对）。
@@ -558,7 +561,7 @@ def _sizes_differ(sa, sb, tol: float) -> bool:
 
 
 def _sizes_text(sizes) -> str:
-    return "、".join(f"{w:g}×{h:g}" for w, h in sizes)
+    return "、".join(f"{fmt_num(w, 3)}×{fmt_num(h, 3)}" for w, h in sizes)
 
 
 # ---------------------------------------------------------------- 2 配置写法

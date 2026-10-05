@@ -344,6 +344,29 @@ def test_kb_hint_tells_a_keyword_miss_from_an_empty_library(monkeypatch, tmp_pat
     assert page._hint.text() == "共 1 条记录。"                                   # noqa: SLF001
 
 
+def test_deliver_names_an_export_the_way_the_resources_page_does(monkeypatch, tmp_path) -> None:
+    """导出记录那一栏的文件名与资源页、AI 同一个取法（`bll.ai.tools.name_of`，2026-10-04 第五波合并）：
+    原先只看 src_path，只有云端对象键的那一行名字一栏是空的。"""
+    from activity.deliver_activity import DeliverActivity
+    from bll.store import db as db_mod
+
+    db_path = _use_temp_db(monkeypatch, tmp_path, "deliver_names.db")
+    monkeypatch.setattr("bll.exports.export_root", lambda: tmp_path)
+    conn = db_mod.connect(db_path)
+    try:
+        conn.execute("INSERT INTO files(sha256, src_path, oss_key, kind, doc_kind) VALUES(?,?,?,?,?)",
+                     ("e1", "", "erpf/exports/2026/对账单.xlsx", "export_xlsx", "export"))
+        conn.execute("INSERT INTO files(sha256, src_path, kind, doc_kind) VALUES(?,?,?,?)",
+                     ("e2", str(tmp_path / "提料分单.xlsx"), "export_xlsx", "export"))
+        conn.commit()
+    finally:
+        conn.close()
+    page = DeliverActivity()
+    page.refresh()
+    names = [page._table.item(i, 2).text() for i in range(page._table.rowCount())]   # noqa: SLF001
+    assert names == ["提料分单.xlsx", "对账单.xlsx"], names
+
+
 def test_deliver_empty_fact_goes_away_once_an_export_is_listed(monkeypatch, tmp_path) -> None:
     """「没有导出记录」只在真没有时挂着：有了一条导出记录，下一回刷新就收回（原先只写不收，
     表里一行、底下还写着「没有导出记录」）。开库失败那句在库好了之后同样收回；

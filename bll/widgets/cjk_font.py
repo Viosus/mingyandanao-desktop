@@ -2,6 +2,9 @@
 
 与 ``theme`` 同理落在 ``bll.widgets``：图表控件在链路第 6 步离屏烘焙时要取字体，
 放在 ``ui`` 会造成 ``bll → ui`` 反向依赖。
+
+现在只有样式加载（``ui/styles/loader.py``）在用：``pick_cjk_family`` / ``register_cjk_fonts``。
+直接造一个 ``QFont`` 的 ``cjk_font()`` 一处都没人调，2026-10-04 卡顿与瘦身第五波合并删了。
 """
 
 from __future__ import annotations
@@ -9,7 +12,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtGui import QFont, QFontDatabase
+from PySide6.QtGui import QFontDatabase
 
 _CJK_FAMILIES = (
     "Microsoft YaHei",
@@ -79,12 +82,3 @@ def pick_cjk_family() -> str:
             return fam
     _picked = _CJK_FAMILIES[0]
     return _picked
-
-
-def cjk_font(pixel_size: int = 11, *, bold: bool = False) -> QFont:
-    family = pick_cjk_family()
-    font = QFont(family)
-    font.setFamilies([family, *_CJK_FAMILIES])
-    font.setPixelSize(pixel_size)
-    font.setBold(bold)
-    return font

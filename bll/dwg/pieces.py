@@ -49,6 +49,10 @@ BL-105 1971×4653.8×8、BL-217 ×11、BL-408 ×10，图上读出来的与料单
   `YPBL-001` / `C001` 这些真实写法都认；`A3`、`22.090`、`Low-E` 不认。判错的两种后果都
   看得见：漏的落在 `sheets.py` 的文字清单里，多认的会带着「只有编号」的说明。
 
+说给人听的尺寸、标注与旋转角一律 `numfmt.fmt_num(x, 3)`（2026-10-04 卡顿与瘦身第五波 W21）：原先是
+`%g`，只留 6 位有效数字——12345.67 与 12345.68 两种尺寸在「画成了 2 种尺寸」那句里都印成 12345.7，
+同一句话里摆出两个一模一样的数。
+
 零 Qt、不读库、不写文件（铁律 9）。
 """
 
@@ -68,6 +72,7 @@ from bll.dwg.geom import is_axis_rect as _is_axis_rect
 from bll.dwg.geom import point_in_polygon as _point_in_polygon
 from bll.dwg.geom import poly_points as _poly_points
 from bll.dwg.geom import xy as _xy
+from bll.numfmt import fmt_num
 
 log = logging.getLogger(__name__)
 
@@ -296,15 +301,15 @@ def _size_of_block(doc, insert, params: dict
     if abs(rot - 90.0) < 1e-6 or abs(rot - 270.0) < 1e-6:
         w, h = h, w
     elif rot > 1e-6:
-        why = f"块转了 {rot:g} 度，宽高按块内矩形原样给"
+        why = f"块转了 {fmt_num(rot, 3)} 度，宽高按块内矩形原样给"
     tol = float(params["size_tol"])
     if dims:
         hit_w = any(abs(d - w) <= tol for d in dims)
         hit_h = any(abs(d - h) <= tol for d in dims)
         if not (hit_w and hit_h):
             why = (why + "；" if why else "") + (
-                "块内标注与块内矩形对不上（标注 " + "、".join(f"{d:g}" for d in dims[:4])
-                + f"，矩形 {w:g}×{h:g}）")
+                "块内标注与块内矩形对不上（标注 " + "、".join(fmt_num(d, 3) for d in dims[:4])
+                + f"，矩形 {fmt_num(w, 3)}×{fmt_num(h, 3)}）")
     return (round(w, 2), round(h, 2)), [round(d, 2) for d in dims], why
 
 
@@ -398,9 +403,9 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
         elif len(sizes) > 1:
             piece.flags.append(
                 f"图上把这个编号画成了 {len(sizes)} 种尺寸："
-                + " / ".join(f"{w:g}×{h:g}" for w, h in sizes) + "，宽高列留空")
+                + " / ".join(f"{fmt_num(w, 3)}×{fmt_num(h, 3)}" for w, h in sizes) + "，宽高列留空")
             out.conflicts.append(f"{no}：图上有 {len(sizes)} 种尺寸（"
-                                 + " / ".join(f"{w:g}×{h:g}" for w, h in sizes) + "）")
+                                 + " / ".join(f"{fmt_num(w, 3)}×{fmt_num(h, 3)}" for w, h in sizes) + "）")
         whys = list(dict.fromkeys(o["why"] for o in occ if o["why"]))
         piece.flags.extend(whys)
         piece.dims = sorted({d for o in occ for d in o["dims"]})
@@ -561,8 +566,8 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                     if axis and (abs(info["size"][0] - rect_size[0]) > tol
                                  or abs(info["size"][1] - rect_size[1]) > tol):
                         piece.flags.append(
-                            f"图上写的 {info['size'][0]:g}×{info['size'][1]:g} 与轮廓量出来的 "
-                            f"{rect_size[0]:g}×{rect_size[1]:g} 对不上，清单按写的那个给")
+                            f"图上写的 {fmt_num(info['size'][0], 3)}×{fmt_num(info['size'][1], 3)} 与轮廓量出来的 "
+                            f"{fmt_num(rect_size[0], 3)}×{fmt_num(rect_size[1], 3)} 对不上，清单按写的那个给")
                 elif axis:
                     sizes.append(rect_size)
                     froms.add("轮廓矩形")
@@ -581,7 +586,7 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
             elif len(uniq) > 1:
                 piece.flags.append(
                     f"图上把这个编号画成了 {len(uniq)} 种尺寸："
-                    + " / ".join(f"{w:g}×{h:g}" for w, h in uniq) + "，宽高列留空")
+                    + " / ".join(f"{fmt_num(w, 3)}×{fmt_num(h, 3)}" for w, h in uniq) + "，宽高列留空")
                 out.conflicts.append(f"{no}：图上有 {len(uniq)} 种尺寸")
             if "轮廓外接矩形（异形）" in froms:
                 piece.flags.append("轮廓不是正放的矩形（异形），给的是外接矩形的宽高")

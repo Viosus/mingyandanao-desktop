@@ -243,11 +243,15 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
-# 客户沟通记录（2026-09-04 接单页「客户工作台」第三页签）。
-# 与 chat_sessions/chat_turns（AI 对话）是两码事：这里是**客户与业务员之间**的聊天，
-# 来源是微信电脑版导出的 txt 或约定格式的 CSV（bll/store/chat_records.py 导入）。
+# 客户沟通记录（2026-09-04 接单页「客户工作台」第三页签；那个页签 2026-10-04 随 D2 删了，
+# 「导入聊天记录」同日第五波删了）。
+# 与 chat_sessions/chat_turns（AI 对话）是两码事：这里是**客户与业务员之间**的聊天。
+# 现在只有两处往这张表里加行：明言AI「记沟通要点」（bll/store/chat_records.add_message，source='manual'、
+# source_ref 留空）与若依 CRM 跟进记录的只读镜像（bll/erp_link/follow_ups.py，source='crm_follow_up'、
+# source_ref='crm:follow:<follow_id>'）。
 # customer 存客户名文本，口径同 orders.customer；customer_id 对得上客户档案时才填。
-# source_ref = 导入文件 sha256 前 16 位 + 序号，唯一索引保证同一份文件导两次不重复。
+# source_ref 非空时唯一（SQLite 上是部分唯一索引 idx_chatmsg_ref；MySQL 上不是唯一索引，follow_ups 先把
+# 已镜像过的一次读回再成批插，靠它保幂等）。
 _CHAT_MESSAGES_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -695,7 +699,7 @@ _INDEXES = (
     # 右栏快捷动作原先是全表扫
     "CREATE INDEX IF NOT EXISTS idx_kb_kind ON kb_entries(kind, status, sort_order)",
     "CREATE INDEX IF NOT EXISTS idx_findings_file ON check_findings(file_id)",
-    # 客户工作台（2026-09-04）：按客户取沟通记录 / 文件；导入去重靠 source_ref 唯一
+    # 客户工作台（2026-09-04）：按客户取沟通记录 / 文件；source_ref 非空时唯一（如今只有 CRM 跟进镜像写它）
     "CREATE INDEX IF NOT EXISTS idx_chatmsg_customer ON chat_messages(customer, sent_at)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_chatmsg_ref ON chat_messages(source_ref)"
     " WHERE source_ref <> ''",

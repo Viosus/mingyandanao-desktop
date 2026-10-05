@@ -18,6 +18,8 @@
 2026-10-04（卡顿与瘦身第五波）：`FormField.hint` 删了。`config/forms.yaml` 每一格的 `hint:`（「客户公司全称」
 「从客户资料带出」这类怎么填的说明）2026-09-28 铁律 12 起就不上屏了（在 `chat_form` 里停，不靠改模板），
 这里却还照读、照存、没人看；送给模型的也从来不是它。模板里那几行留着不碍事，代码不再读。
+同一波（合并那一笔）：`_num` 改成转调 `bll/numfmt.fmt_num(值, 4)`（与报价 `engine._num` 同一份写法、同样 4 位）；
+`apply_draft` 删了——载草稿走的是 `ui/widgets/chat_form.FormCard.set_values`（`activity/form_flow`），它只剩用例在调。
 """
 
 from __future__ import annotations
@@ -239,14 +241,13 @@ def _apply_source(fld: FormField, ctx: dict) -> None:
 
 def _num(value) -> str:
     """同 bll/pricing/engine._num：**不许用 %g**，它只保留 6 位有效数字，
-    会把 622384.45 显示成 622384（2026-08-28 踩过）。"""
-    try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return str(value)
-    if f == int(f):
-        return str(int(f))
-    return f"{f:.4f}".rstrip("0").rstrip(".")
+    会把 622384.45 显示成 622384（2026-08-28 踩过）。
+
+    2026-10-04 起写法收进 `bll/numfmt.fmt_num`（4 位、去尾零、整数不拖 .0）。三个调用点只交 int / float /
+    库里的数，结果与原先逐字相同；原先 nan / inf 在 `int(f)` 那一步抛异常，现在回空串。"""
+    from bll.numfmt import fmt_num
+
+    return fmt_num(value, 4)
 
 
 # ---------------------------------------------------------------- 草稿
@@ -287,16 +288,3 @@ def load_draft(conn: sqlite3.Connection, form_key: str, *,
     except ValueError:
         return {}, ""
     return (values if isinstance(values, dict) else {}), str(row["updated_at"] or "")
-
-
-def apply_draft(spec: FormSpec, values: dict) -> int:
-    """把草稿值盖到表单上。返回盖了几个字段。"""
-    n = 0
-    for fld in spec.all_fields():
-        if fld.key in values:
-            text = str(values[fld.key] or "")
-            if text != fld.value:
-                n += 1
-            fld.value = text
-            fld.prefilled = False       # 草稿是人填的，不算预填
-    return n

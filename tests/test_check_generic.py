@@ -163,6 +163,16 @@ def test_number_tolerance(tmp_path) -> None:
     assert not any(f.rule_id == "table-value-diff" for f in loose)
 
 
+def test_fullwidth_commas_and_points_read_as_the_same_number(tmp_path) -> None:
+    """数字读法与全仓同一份（`numfmt.parse_num`，2026-10-04 第五波合并）：「1，234」「6451．5」读得出数。
+    原先只去半角逗号，这两格读不成数、退回按文字比，与另一边的「1,234」「6451.5」被报成
+    「一边是数字、一边不是」——同一个数报成差异。"""
+    a = read_tables(_csv(tmp_path / "a.csv", [["编号", "金额", "宽度"], ["X1", "1，234", "6451．5"]]))[0]
+    b = read_tables(_csv(tmp_path / "b.csv", [["编号", "金额", "宽度"], ["X1", "1,234", "6451.5"]]))[0]
+    found, _how = compare_tables(a, b, cfg={"generic": {"number_tol": 0}})
+    assert not any(f.rule_id == "table-value-diff" for f in found), [f.message for f in found]
+
+
 def test_one_sided_rows_collapse_when_there_are_many(tmp_path) -> None:
     """一边有一边没有的多了就收成一条——**但总数与例子一个不少**（同 cross_box 的闸门）。"""
     a = read_tables(_csv(tmp_path / "a.csv",

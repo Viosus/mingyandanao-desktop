@@ -139,6 +139,50 @@ def test_format_page_takes_xlsx_and_exports_without_review(monkeypatch, tmp_path
     assert Path(products[-1]["src_path"]).is_file()
 
 
+def test_editing_a_cell_of_an_excel_table_rechecks_it_the_excel_way(monkeypatch, tmp_path) -> None:
+    """2026-10-04 第五波合并：Excel 读进来的表改一格，复检照读进来时那条路（verbatim）跑。
+    原先改一格就一律按视觉识别那条路复检：厂里订单版首列本来就空的编号被标「玻璃编号没读出来」、
+    整行勾掉，还在界面线程上开一次库去做库内比对（verbatim 本来就不做）。"""
+    from PySide6.QtCore import Qt
+
+    from bll.parsers.scan_table import COLUMNS
+    from bll.store import db as db_mod
+
+    page, _db = _page(monkeypatch, tmp_path)
+    page.open_path(str(_order_sheet(tmp_path / "订单.xlsx")))
+    rows = page._table_data.detail_rows                                             # noqa: SLF001
+    assert rows[0].get("glass_no") == "" and all(r.selected for r in rows)
+
+    opened: list = []
+    real = db_mod.connect
+    monkeypatch.setattr(db_mod, "connect", lambda *a, **k: (opened.append(1), real(*a, **k))[1])
+    col = 1 + [k for k, _zh in COLUMNS].index("remark")
+    page._grid.item(1, col).setText("改过的备注")                                    # noqa: SLF001
+    assert rows[1].get("remark") == "改过的备注"
+    assert rows[0].issues == [] and rows[0].selected, rows[0].issues
+    assert page._grid.item(0, 0).checkState() == Qt.CheckState.Checked              # noqa: SLF001
+    assert opened == [], "复检 Excel 读进来的表不该在界面线程上开库"
+
+
+def test_a_recognized_table_is_never_rechecked_the_excel_way(monkeypatch, tmp_path) -> None:
+    """反过来：识别出来的表（视觉那条路）改一格，复检照旧按视觉那条路——编号为空照样要标。
+    `_table_verbatim` 按对象认，换成识别出来的表就自然不算 Excel 那一张了。"""
+    from bll.parsers.scan_table import COLUMNS
+
+    page, _db = _page(monkeypatch, tmp_path)
+    page.open_path(str(_order_sheet(tmp_path / "订单.xlsx")))
+    from bll.parsers.sheet_scan import read_sheet_table
+
+    seen = read_sheet_table(_order_sheet(tmp_path / "另一份.xlsx"))                    # 一张「识别」回来的表
+    page._on_recognized(seen, "")                                                   # noqa: SLF001
+    assert not page._table_verbatim                                                 # noqa: SLF001
+    col = 1 + [k for k, _zh in COLUMNS].index("remark")
+    page._grid.item(1, col).setText("改过的备注")                                    # noqa: SLF001
+    first = page._table_data.detail_rows[0]                                         # noqa: SLF001
+    assert any("玻璃编号没读出来" in t for t in first.issues), first.issues
+    assert not first.selected
+
+
 def test_sheet_hint_says_only_what_was_read(monkeypatch, tmp_path) -> None:
     """放进 Excel 之后那句话只说读出了什么（2026-09-28 铁律 12）：原先后面接着
     「在「转成什么格式」里选一种、点「确认转换」就直接转…」那段下一步，删了。"""

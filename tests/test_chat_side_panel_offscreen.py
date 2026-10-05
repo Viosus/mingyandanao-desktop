@@ -24,7 +24,7 @@ import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from bll.store import db as db_mod  # noqa: E402
-from ui.widgets.chat_side_panel import MIN_CHAT_WIDTH, ChatSidePanel  # noqa: E402
+from ui.widgets.chat_side_panel import ChatSidePanel  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -55,7 +55,7 @@ def test_hidden_when_chat_is_narrow(db):
 def test_shows_only_by_hand(db):
     """v0.4.1 起**再宽也不自动展开**——手动 set_pinned 才开，开了拖窄也不收。"""
     panel = ChatSidePanel()
-    assert panel.sync_visibility(MIN_CHAT_WIDTH + 50) is False
+    assert panel.sync_visibility(750) is False
     assert panel.isHidden(), "对话拖宽把功能栏自动带出来了"
     panel.set_pinned(True)
     assert not panel.isHidden()
@@ -66,7 +66,7 @@ def test_panel_appears_only_by_button(db):
     from activity.chat_activity import ChatActivity
 
     page = ChatActivity()
-    page._sync_compact(MIN_CHAT_WIDTH + 100)   # noqa: SLF001
+    page._sync_compact(800)   # noqa: SLF001
     assert page._side_panel.isHidden()         # noqa: SLF001
     page._toggle_side_panel()                  # noqa: SLF001
     assert not page._side_panel.isHidden()     # noqa: SLF001

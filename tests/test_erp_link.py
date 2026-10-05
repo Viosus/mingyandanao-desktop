@@ -206,6 +206,64 @@ def test_pull_follow_ups_mirrors_customer_rows_and_reports_rest(conn):
     assert conn.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 1
 
 
+class _CountingConn:
+    """数一个连接上发了几条语句（execute / executemany 各算一条）。"""
+
+    def __init__(self, conn):
+        self._c = conn
+        self.n = 0
+
+    def execute(self, sql, *a, **k):
+        self.n += 1
+        return self._c.execute(sql, *a, **k)
+
+    def executemany(self, sql, *a, **k):
+        self.n += 1
+        return self._c.executemany(sql, *a, **k)
+
+    def __getattr__(self, name):
+        return getattr(self._c, name)
+
+
+def test_pull_follow_ups_reads_and_writes_in_batches(conn):
+    """2026-10-04 第五波合并：已镜像过的 source_ref 一次读回、要插的行一次 executemany。
+    原先每一条跟进先查一次、再插一次——300 条首次同步 562 条语句、再同步 283 条，共库上一条
+    40～60 毫秒。写进去的行与原先逐行相同（合并那一笔拿隔离库逐行比过）。"""
+    _seed_ruoyi(conn)
+    ec.pull_customers(conn)
+    conn.executemany("INSERT INTO tb_hrmcrm_follow_up VALUES(?,?,?,?,?,?,?,?)", [
+        (200 + i, "customer", 1, "电话", "2026-08-04 09:00:00", f"第{i}条", "", "小王") for i in range(40)])
+    conn.commit()
+    first = _CountingConn(conn)
+    said = follow_ups.pull_follow_ups(first)
+    assert "新镜像 41 条" in said, said
+    assert first.n <= 6, f"每条跟进各查各插：{first.n} 条语句"
+    again = _CountingConn(conn)
+    assert "新镜像 0 条" in follow_ups.pull_follow_ups(again)
+    assert again.n <= 5, again.n
+    refs = [r[0] for r in conn.execute("SELECT source_ref FROM chat_messages ORDER BY id")]
+    assert refs == ["crm:follow:100"] + [f"crm:follow:{200 + i}" for i in range(40)]
+
+
+def test_already_mirrored_is_judged_without_folding_case_but_ignoring_trailing_spaces(conn):
+    """「镜像过没有」一次读回来之后在 Python 里比：去掉尾部空白、不折大小写（2026-10-04 第五波合并的口径）。
+    尾部空格照共库 collation 的 `=`（PAD SPACE）算同一个键；大小写不跟——程序自己写的 `crm:follow:<数字>`
+    碰不到大小写，折了大小写 SQLite 上（`=` 分大小写）反倒会比原先多认出一条「已经有了」。"""
+    _seed_ruoyi(conn)
+    ec.pull_customers(conn)
+    conn.executemany("INSERT INTO tb_hrmcrm_follow_up VALUES(?,?,?,?,?,?,?,?)", [
+        (300, "customer", 1, "电话", "2026-08-04 09:00:00", "大写", "", "小王"),
+        (301, "customer", 1, "电话", "2026-08-04 09:00:00", "尾部空格", "", "小王")])
+    for ref in ("CRM:FOLLOW:300", "crm:follow:301 "):
+        conn.execute("INSERT INTO chat_messages(customer, sender, content, source, source_ref)"
+                     " VALUES('甲公司', '小王', '旧', 'crm_follow_up', ?)", (ref,))
+    conn.commit()
+    follow_ups.pull_follow_ups(conn)
+    refs = {r[0] for r in conn.execute("SELECT source_ref FROM chat_messages")}
+    assert "crm:follow:300" in refs, "大写的那一条不算同一个键（与原先 SQLite 上逐条 `=` 的结论相同）"
+    assert "crm:follow:301" not in refs, "尾部带空格的那一条算已经镜像过（共库 `=` 不看尾部空格）"
+
+
 def test_mirrored_follow_ups_cannot_be_deleted_in_erpf():
     """镜像来的跟进记录在 ERPF 里不许删（真源在综合管理系统，删了下次同步又回来，只会让人误以为删掉了）。
     原先靠 `deletes.delete_chat_messages` 跳过它们；那个函数 2026-10-04 随沟通记录页签的右键删除一起删了，

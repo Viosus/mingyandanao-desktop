@@ -46,6 +46,9 @@ ai_form、明言大脑 present 2026-09-25 R1#5），每多写一个小函数就�
 Word 合同 `exports_contract._fmt`、对账单 `exports_statement_xls`、立面图 `dwg/elevation._fmt`、
 存成料单 `formats/to_order`、识别表自检 `parsers/scan_selfcheck`；格子转文字 `check/table_read`、
 `parsers/sheet_scan`、`xls_material`、`piece_table`。
+同日合并那一笔（各路的交接）又换过来几处：转 DXF 编号图的 `parsers/scan_table.ScanRow.number`、
+通用表格比对 `check/generic_diff._num`、表单预填 `forms._num`（4 位）；写 `%g` 的残余
+`dwg/pieces`（14 处）、`check/cross_box._sizes_text`、`dwg/service` 的自动读取上限也都换成了 `fmt_num`。
 
 **有意没收进来的**（别「顺手」并掉）：`exports_order._num` 读不成数时原样交出原值（「数值原样」：
 库里那一格写着字，单据上就照那几个字印，不变成空、也不变成 None）；`erp_link/finance._num` 只把若依库的
@@ -55,12 +58,9 @@ Decimal 转成 float、读不成的原样交回；
 `dwg/pdf_vector` 那一处 `.6g` 是比例换算系数，本来就只要 6 位有效数字。
 
 **还没收进来的**（不归这一波改，或另有口径；2026-10-04 列清楚，免得以为已经只剩一份）：
-`parsers/scan_table.ScanRow.number`（转 DXF 编号图那条出口在用，不认全角小数点——已交接；在它换过来之前
-`scan_selfcheck._check_format` 要求两条读法读出来一样才算纯数字）、`check/generic_diff._num`（「1，234」
-读不成数，已交接）、`forms._num`（与报价 `_num` 逐字等价，已交接）、`check/ai_review._num`（严格正则版，
-本身没毛病）、`parsers/pdf_contract._to_num`、`parsers/pdf_task_sheet`、`inbox/capability._num`、
-`brain/present._num`、`formats/ai_convert`。写 `%g` 的残余（`dwg/pieces`、`check/cross_box`、`dwg/service`、
-`inbox/glass_spec`）同样已交接，`tests/test_shared_numbers.py` 的放行名单里一项一项记着。
+`check/ai_review._num`（严格正则版，本身没毛病）、`parsers/pdf_contract._to_num`、`parsers/pdf_task_sheet`、
+`inbox/capability._num`、`brain/present._num`、`formats/ai_convert`。写 `%g` 的残余只剩 `inbox/glass_spec`
+（归收件箱）与 `dwg/pdf_vector` 那一处有意的 `.6g`，`tests/test_shared_numbers.py` 的放行名单里一项一项记着。
 
 纯 Python，零 Qt，零库。Win7 那套（Python 3.8）上同样能跑。
 """

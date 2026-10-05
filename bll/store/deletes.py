@@ -92,20 +92,22 @@ def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
         rows: dict[int, object] = {}
         for part in chunks(sorted(set(ids))):
             for r in conn.execute(
-                    f"SELECT id, src_path, archive_path, order_id FROM files WHERE id IN ({holes(len(part))})",
-                    part):
+                    f"SELECT id, src_path, archive_path, oss_key, order_id FROM files"
+                    f" WHERE id IN ({holes(len(part))})", part):
                 rows[int(r["id"])] = r
         found: list[int] = []
         for fid in ids:
             if fid in rows and fid not in found:
                 found.append(fid)
         deleted = len(found)
+        # 更改记录里记的文件名与资源页显示的同一个取法（`bll.ai.tools.name_of`，2026-10-04 第五波合并；
+        # 原先先看原始路径再看归档名，只有云端对象键的行记成空的）
+        from bll.ai.tools import name_of
+
         for fid in found:
             row = rows[fid]
             changelog.record(conn, action="delete_file", entity_kind="file", entity_id=fid,
-                             order_id=row["order_id"],
-                             old=Path(str(row["src_path"] or row["archive_path"] or "")).name,
-                             commit=False)
+                             order_id=row["order_id"], old=name_of(dict(row)), commit=False)
 
         # 归档副本：只删数据盘归档目录里、且没人再引用、且不是原件本身的
         candidates = {}

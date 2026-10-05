@@ -71,14 +71,17 @@ class ScanRow:
         return cell.as_text() if cell else ""
 
     def number(self, key: str) -> float | None:
-        """取数值。读不出返回 None——**不猜、不用 0 顶替**。"""
-        text = self.get(key).replace(",", "").replace("，", "").strip()
-        if not text:
-            return None
-        try:
-            return float(text)
-        except ValueError:
-            return None
+        """取数值。读不出返回 None——**不猜、不用 0 顶替**。
+
+        读法只此一份：`bll/numfmt.parse_num`（2026-10-04 卡顿与瘦身第五波合并）。自检与存成料单早就走它，
+        这里原先自己去逗号再 `float()`：全角小数点「6451．5」读成 None、「nan」读成 NaN，与另两条出口不是
+        一种读法（转 DXF 编号图用的就是这里）。第五波 A 流先让自检在两种读法读得不一样时把那一格判成
+        「不是纯数字」（`scan_selfcheck._readers_agree`）；换过来之后恒同，那道判断同一笔删了，
+        「6451．5」这种格子照常勾上、三条出口都读成 6451.5。
+        """
+        from bll.numfmt import parse_num
+
+        return parse_num(self.get(key))
 
     def sync_selection(self) -> None:
         """有问题的行一律取消勾选。"""

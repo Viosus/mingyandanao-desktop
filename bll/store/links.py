@@ -190,8 +190,12 @@ def _from_check_finding(conn, row_id: int, row: dict) -> FileRef | None:
                        (r["check_run_id"],)).fetchone()
     if run is None or run["order_id"] is None:
         return None
-    n = conn.execute("SELECT COUNT(*) FROM files WHERE order_id = ?",
-                     (run["order_id"],)).fetchone()[0]
+    # 「这一单有哪些文件」只此一份：`customer_overview.order_file_rows`（五路并集、不含本系统出的产物，
+    # 与资源页这一单的文件夹同一份；2026-10-04 第五波合并）。原先只数 files.order_id：几单共用的任务单 PDF
+    # 自己没挂单号，数不进来，这一单只有它的时候还说「没有关联到任何文件」；导出的文书反倒数进去了。
+    from bll.store.customer_overview import order_file_rows
+
+    n = len(order_file_rows(conn, int(run["order_id"]), columns="id"))
     if not n:
         return None
     return FileRef(why_not=(

@@ -166,6 +166,28 @@ def test_check_finding_without_file_id_degrades_honestly(conn) -> None:
     assert "没记录具体是哪一份" in ref.why_not and "3 份文件" in ref.why_not
 
 
+def test_check_finding_counts_the_files_the_order_folder_lists(conn) -> None:
+    """「这一单共有 N 份文件」照资源页这一单的文件夹数（`customer_overview.order_file_rows`，
+    2026-10-04 第五波合并）：几单共用的任务单 PDF 自己没挂单号（只经任务单挂到这一单），原先只数
+    files.order_id 数不进来；本系统导出的文书原先反倒数进去了。"""
+    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT-1','冠鲁')")
+    oid = conn.execute("SELECT id FROM orders").fetchone()[0]
+    pdf = conn.execute("INSERT INTO files(src_path, sha256, kind, doc_kind) VALUES(?,?,?,?)",
+                       ("D:/单据/ReportServer.pdf", "t" * 8, "task_sheet_pdf", "task_sheet")).lastrowid
+    conn.execute("INSERT INTO task_sheets(task_no, order_id, file_id) VALUES('JX001', ?, ?)", (oid, pdf))
+    for i in range(2):
+        conn.execute("INSERT INTO files(order_id, src_path, sha256, kind, doc_kind) VALUES(?,?,?,?,?)",
+                     (oid, f"D:/导出/合同{i}.xlsx", f"e{i}" * 4, "export_xlsx", "export"))
+    run = conn.execute("INSERT INTO check_runs(order_id) VALUES(?)", (oid,)).lastrowid
+    fid = conn.execute("INSERT INTO check_findings(check_run_id, severity, rule_id)"
+                       " VALUES(?,'error','task-vs-material')", (run,)).lastrowid
+    conn.commit()
+
+    ref = links.resolve_file(conn, "check_finding", {"id": fid})
+    assert not ref.ok
+    assert "共有 1 份文件" in ref.why_not, ref.why_not
+
+
 # ---------------------------------------------------------------- 移动（批量）
 
 def test_move_task_sheets_to_an_order(conn) -> None:

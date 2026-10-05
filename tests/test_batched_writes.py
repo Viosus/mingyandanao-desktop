@@ -402,7 +402,9 @@ def test_delete_five_files_is_a_handful_of_trips_and_same_outcome(conn, tmp_path
     assert conn.execute("SELECT file_id FROM check_findings WHERE check_run_id = ?", (run,)).fetchone()[0] is None
     logs = conn.execute("SELECT entity_id, old_value FROM change_log WHERE action = 'delete_file'"
                         " ORDER BY id").fetchall()
-    assert [(r[0], r[1]) for r in logs] == [(fid, f"删{k}.xls") for k, fid in enumerate(ids)]
+    # 记的名字与资源页显示的同一个取法（`bll.ai.tools.name_of`：归档名 → 原始路径名 → 云端对象键，
+    # 2026-10-04 第五波合并）。这几份的归档副本特意起了与原件不同的名字，资源页上列的是「副本k」
+    assert [(r[0], r[1]) for r in logs] == [(fid, f"副本{k}.xls") for k, fid in enumerate(ids)]
     assert not any(p.exists() for p in root.iterdir())
 
 

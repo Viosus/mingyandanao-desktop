@@ -89,7 +89,7 @@ def test_no_order_locked_greys_the_import_without_a_why(monkeypatch, tmp_path):
     """没锁定单号时不猜是哪一单：导入那条**置灰**（灰着不说为什么，铁律 12）；
     菜单本身照样弹（另外两条与单号无关）；真走到导入那一步也如实说没导、不猜一单。"""
     page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
-    menu = page.show_folder_menu()          # 老名字仍然是同一个菜单
+    menu = page.show_page_menu()
     assert menu is not None
     act = _import_action(menu)
     assert not act.isEnabled()
@@ -105,7 +105,7 @@ def test_menu_offers_only_the_import_route(monkeypatch, tmp_path):
     """2026-09-15「所有链接本地盘的接口全都弃用」：「从已链接的客户文件夹里选」（系统翻本机 /
     共享盘目录树）与「打开这一单的文件夹」（本机归档目录）都删了，只剩当场导入。"""
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
-    menu = page.show_folder_menu()
+    menu = page.show_page_menu()
     assert menu is not None
     texts = [a.text() for a in menu.actions()]
     assert [t for t in texts if "导入" in t] == ["导入文件到这一单…"]

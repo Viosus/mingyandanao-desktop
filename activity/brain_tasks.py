@@ -98,7 +98,7 @@ import traceback
 import weakref
 from typing import Any, Callable, Optional
 
-from PySide6.QtCore import QElapsedTimer, QThread, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QElapsedTimer, QThread, QTimer, Signal
 
 from bll.brain.errors import FALLBACK_MSG, BrainError
 
@@ -233,6 +233,56 @@ def discard_on_finish(task: BrainTask, bucket: set) -> None:
             bucket.discard(t)
 
     task.finished.connect(_discard)
+
+
+def session_reason(client_factory: Optional[Callable[[], Any]] = None) -> str:
+    """现在连不连得上明言大脑（不发请求）：连得上返回空串，连不上返回中文原因。主线程调。
+
+    判据借 `BrainClient.from_login()` 那一份（断网 → 地址没配 → 不在授权名单 → 没会话），建出来的 client
+    当场关掉，一个请求都不发。注入了 client 工厂（测试）时由它说了算、不判。
+    客户页与首页待办原先各抄一份逐字相同的 `_session_reason`（2026-10-04 卡顿与瘦身第五波合并收到这里）。
+    """
+    if client_factory is not None:
+        return ""
+    try:
+        from bll.brain.client import BrainClient
+
+        client = BrainClient.from_login()
+    except BrainError as err:
+        return err.message
+    except Exception as exc:  # noqa: BLE001 - 判不出来就让真去取的那一趟说
+        print(f"[brain_tasks] 判会话出错：{type(exc).__name__}", file=sys.stderr, flush=True)
+        return ""
+    client.close()
+    return ""
+
+
+def wait_tasks_idle(tasks: set, ms: int = 3000) -> bool:
+    """等页面发出去的任务都回来（回来之后又发的也等），再处理三遍事件。都回来了返回 True。主线程调。
+
+    `tasks` 是页面自己那个集合——跑完的任务由 `discard_on_finish` 从里面拿掉，所以要传集合本身、
+    每一轮现取。客户页与首页待办的 `wait_idle` 原先各抄一份逐字相同的（2026-10-04 第五波合并收到这里）；
+    会话记录页那份按「连着几轮都没有在跑的」判、超时回 False，判法不一样，没并。
+    """
+    app = QCoreApplication.instance()
+    timer = QElapsedTimer()
+    timer.start()
+    while True:
+        pending = list(tasks)
+        if not pending:
+            break
+        left = int(ms) - int(timer.elapsed())
+        if left <= 0:
+            break
+        for task in pending:
+            task.wait(max(0, left))
+        if app is not None:
+            for _ in range(3):
+                app.processEvents()
+    if app is not None:
+        for _ in range(3):
+            app.processEvents()
+    return not tasks
 
 
 def live_tasks() -> list:

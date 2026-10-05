@@ -48,6 +48,20 @@ def test_delete_files_cascades_and_keeps_source(monkeypatch, tmp_path):
     conn.close()
 
 
+def test_the_change_log_names_a_deleted_file_like_the_resources_page(monkeypatch, tmp_path):
+    """删文件时更改记录里记的文件名，与资源页显示的同一个取法（`bll.ai.tools.name_of`，2026-10-04 第五波合并）：
+    原先只看原始路径与归档路径，只有云端对象键的那一份记成空串——更改记录里一行「删了」却不知道删的是哪份。"""
+    monkeypatch.setattr("bll.config._data_root", lambda: tmp_path)
+    conn = db.connect(":memory:")
+    fid = conn.execute("INSERT INTO files(sha256, src_path, oss_key, doc_kind)"
+                       " VALUES('x', '', 'erpf/blobs/ab/合同.pdf', 'contract')").lastrowid
+    conn.commit()
+    deletes.delete_files(conn, [fid])
+    old = conn.execute("SELECT old_value FROM change_log WHERE action = 'delete_file'").fetchone()[0]
+    assert old == "合同.pdf", old
+    conn.close()
+
+
 def test_delete_files_never_touches_paths_outside_archive(monkeypatch, tmp_path):
     monkeypatch.setattr("bll.config._data_root", lambda: tmp_path / "root")
     conn = db.connect(":memory:")

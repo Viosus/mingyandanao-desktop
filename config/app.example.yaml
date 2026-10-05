@@ -55,11 +55,3 @@ workbench:
     excel: [xls, xlsx]
     docx: [docx]
     cad: [dwg, dxf]
-  # 导入聊天记录时，正文以这些标记开头就判为对应类型（微信电脑版导出 txt 的写法；
-  # 「导入聊天记录」那颗键 2026-10-04 随沟通记录页签删了，现在没有界面用到这一格）
-  chat_import:
-    type_markers:
-      image: ["[图片]", "[Image]", "[照片]"]
-      voice: ["[语音]", "[Voice]"]
-      file: ["[文件]", "[File]"]
-      video: ["[视频]", "[Video]"]

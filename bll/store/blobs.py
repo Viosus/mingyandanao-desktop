@@ -605,8 +605,10 @@ def resync_if_changed(conn: sqlite3.Connection, file_id: int, *,
     if not local or not Path(local).is_file():
         return False, "本机没有这份文件的实体，没有可回传的内容。"
     # 说给人听的名字：缓存文件的文件名是一串哈希，报「已把 3f9a…c1.xlsx 回传」没人看得懂。
-    shown = (Path(str(row.get("archive_path") or "")).name
-             or Path(str(row.get("src_path") or "")).name or Path(local).name)
+    # 取法与资源页同一份（`bll.ai.tools.name_of`，2026-10-04 第五波合并），都没有才退回本机那份的名字
+    from bll.ai.tools import name_of
+
+    shown = name_of(row) or Path(local).name
     try:
         st = Path(local).stat()
     except OSError:

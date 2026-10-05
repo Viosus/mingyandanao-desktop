@@ -564,6 +564,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _build(self) -> None:
         self._table_data = None          # 当前的 ScanTable
+        #: Excel 逐格读出来的那一张（`_read_sheet_path`）；改一格之后复检按哪条路跑看 `_table_verbatim`
+        self._sheet_table = None
         #: 眼睛的整理小窗借着这几件没有（2026-09-27 #16）。2026-09-28 铁律 12 之后两副面孔的字
         #: 一样（整页上也不写说明了），这个标志只剩「借没借」这一层意思，给壳层与用例看。
         self._compact = False
@@ -2094,6 +2096,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         2026-09-16 用户「xls 需要能提取内容啊，需要能从 xls 转格式啊」。值是逐格读出来的原文，
         没问题的行已在 bll 里勾上；有问题的行（编号重复、算术对不上）留给核对窗处理——
         全都没问题就不弹核对窗（`_reviewed_for` 直接记上），让人再逐行点一遍勾是把人当校验器用。
+        这张表之后改一格，复检照这条路的口径跑（`_table_verbatim`，2026-10-04）。
         """
         from bll.parsers.sheet_scan import read_sheet_table
 
@@ -2106,6 +2109,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._photo.clear()
         self._show_source(path)
         table = read_sheet_table(path)
+        self._sheet_table = table
         self._table_data = table
         self._fill_grid()
         shown = shown or self._source_name or Path(path).name
@@ -2195,6 +2199,16 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._sync_issue_label()
         self._sync_convert_choices()
 
+    @property
+    def _table_verbatim(self) -> bool:
+        """表格里摆的这张是不是 Excel 逐格读出来的（`_read_sheet_path`，2026-10-04 第五波合并）。
+
+        **按对象认，不另记一个布尔**：给 `_table_data` 赋值的地方有七八处（换文件、清框、识别回来……），
+        另记一个布尔就得处处记得改回去；漏一处，就会拿 Excel 那条路的口径（编号为空不算问题、不做库内比对）
+        去复检一张视觉识别出来的表——那是放宽视觉护栏。按对象认，换成别的表、清空都自然不算。
+        """
+        return self._table_data is not None and self._table_data is self._sheet_table
+
     def _on_cell_edited(self, item: QTableWidgetItem) -> None:
         """人工改格/勾选 → 回写 ScanTable → 重跑自检（规则 > AI，改完当场复检）。"""
         from bll.parsers.scan_table import COLUMNS
@@ -2230,6 +2244,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
             cell = ScanCell(key=key)
             row.cells[key] = cell
         cell.raw = item.text()
+        if self._table_verbatim:
+            # Excel 逐格读出来的表：复检照读进来时那条路跑（`sheet_scan` 用的就是 verbatim=True）——编号为空
+            # 不算问题、不做库内比对、面积按核对规则的容差，也就不用在界面线程上开库（2026-10-04 第五波合并：
+            # 原先这里一律按视觉识别那条路复检，厂里订单版首列本来就空的编号被标「没读出来」、整行勾掉）
+            selfcheck(table, verbatim=True)
+            self._fill_grid()
+            return
         try:
             conn = db.connect()
             try:

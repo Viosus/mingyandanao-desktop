@@ -46,26 +46,14 @@ _DEFAULTS: dict = {
 
 
 def load_params(overrides: dict | None = None) -> dict:
-    """缺省 ← config/dwg.yaml 的 sketch 段 ← 调用方 overrides。数值坏了用缺省，不让一格配置拖垮功能。"""
-    params = dict(_DEFAULTS)
-    try:
-        from bll.config import load_dwg_config
+    """缺省 ← config/dwg.yaml 的 sketch 段 ← 调用方 overrides。数值坏了用缺省，不让一格配置拖垮功能。
 
-        cfg = (load_dwg_config() or {}).get("sketch")
-    except Exception:  # noqa: BLE001 - 配置读不了就用缺省
-        cfg = None
-    for src in ((cfg if isinstance(cfg, dict) else {}), (overrides or {})):
-        for k, v in src.items():
-            if k not in _DEFAULTS:
-                continue
-            if isinstance(_DEFAULTS[k], bool):
-                params[k] = bool(v)
-                continue
-            try:
-                params[k] = type(_DEFAULTS[k])(v)
-            except (TypeError, ValueError):
-                pass
-    return params
+    读法只此一份：`bll/dwg/geom.dwg_params`（2026-10-04 第五波合并；pdf_classify / pdf_scale / pdf_vector /
+    pieces / sheets 早一笔收过去了）。布尔随之严格认：原先 `bool(v)`，YAML 里写成带引号的 `"false"`
+    会被读成 True（`with_underlay: "false"` 关不掉原图底图）。"""
+    from bll.dwg.geom import dwg_params
+
+    return dwg_params("sketch", _DEFAULTS, overrides)
 
 
 @dataclass
@@ -262,31 +250,19 @@ def vectorize(gray, p: dict) -> tuple[list[Segment], dict]:
 
 # ---------------------------------------------------------------- 写 DXF
 
-def _new_doc(version: str):
-    """config/dwg.yaml 的 dxf_version 用的是 ODA 的写法（ACAD2018，给 CAD 通道转 DWG 用），
-    ezdxf.new 只认 R2018 / AC1032——直接传会 DXFVersionError（2026-09-08 测试踩到）。
-    这里把 ACADxxxx 换成 Rxxxx；ezdxf 仍不认就回落 R2010（raster_underlay 已验证能开）。"""
-    import ezdxf
-    from ezdxf.lldxf.const import DXFVersionError
-
-    v = str(version or "").strip().upper()
-    if v.startswith("ACAD"):
-        v = "R" + v[4:]
-    try:
-        return ezdxf.new(v, setup=True)
-    except (DXFVersionError, ValueError):
-        return ezdxf.new("R2010", setup=True)
-
-
 def write_dxf(segs: list[Segment], image_px: tuple[int, int], out_path: str | Path, *,
               image_path: str | Path | None = None, dxf_version: str = "ACAD2018") -> Path:
     """段 → DXF。像素坐标翻成 CAD 坐标（y 向上）；可选把原图铺成底图层。"""
-    import ezdxf
+    import ezdxf  # noqa: F401 - new_doc 里用；没装就在建目录之前报出来
+
+    # 新建 DXF 的判据只此一份：`geom.new_doc`（config 里写的是 ODA 的 ACAD2018，ezdxf 只认 R2018；
+    # 2026-10-04 第五波合并之前这里与 `pdf_vector` 各有一份逐字相同的 `_new_doc`）
+    from bll.dwg.geom import new_doc
 
     w, h = image_px
     out = Path(str(out_path))
     out.parent.mkdir(parents=True, exist_ok=True)
-    doc = _new_doc(dxf_version)
+    doc = new_doc(dxf_version)
     doc.layers.add(LAYER_LINES, color=1)          # 红：一眼看出是自动稿
     msp = doc.modelspace()
     for s in segs:

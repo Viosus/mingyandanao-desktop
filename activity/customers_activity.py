@@ -126,10 +126,9 @@ import re
 import sys
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QElapsedTimer, QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
-    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -143,7 +142,13 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
-from activity.brain_tasks import BrainTask, ReadGeneration, discard_on_finish
+from activity.brain_tasks import (
+    BrainTask,
+    ReadGeneration,
+    discard_on_finish,
+    session_reason,
+    wait_tasks_idle,
+)
 from bll.brain import present
 from bll.brain.drafts import NAME_REQUIRED, CustomerDraft, bank_info_of
 from bll.brain.errors import BrainError
@@ -2277,23 +2282,8 @@ class CustomersActivity(PageActivity):
 
     def _session_reason(self) -> str:
         """现在连不连得上明言大脑（不发请求）：连得上返回空串，连不上返回中文原因。
-
-        判据借 `BrainClient.from_login()` 那一份（断网 → 地址没配 → 不在授权名单 → 没会话），
-        建出来的 client 当场关掉，一个请求都不发。注入了 client 工厂（测试）时由它说了算。
-        """
-        if self.client_factory is not None:
-            return ""
-        try:
-            from bll.brain.client import BrainClient
-
-            client = BrainClient.from_login()
-        except BrainError as err:
-            return err.message
-        except Exception as exc:  # noqa: BLE001 - 判不出来就让真去取的那一趟说
-            _log(f"判会话出错：{type(exc).__name__}")
-            return ""
-        client.close()
-        return ""
+        判据只此一份：`brain_tasks.session_reason`（2026-10-04 第五波合并，原先这里与首页待办各抄一份）。"""
+        return session_reason(self.client_factory)
 
     # ================================================================ 双端同步
 
@@ -2466,26 +2456,9 @@ class CustomersActivity(PageActivity):
         return task
 
     def wait_idle(self, ms: int = 3000) -> bool:
-        """等本页发出去的任务都回来（回来之后又发的也等），再 processEvents 三次。都回来了返回 True。"""
-        app = QApplication.instance()
-        timer = QElapsedTimer()
-        timer.start()
-        while True:
-            pending = list(self._tasks)
-            if not pending:
-                break
-            left = int(ms) - int(timer.elapsed())
-            if left <= 0:
-                break
-            for task in pending:
-                task.wait(max(0, left))
-            if app is not None:
-                for _ in range(3):
-                    app.processEvents()
-        if app is not None:
-            for _ in range(3):
-                app.processEvents()
-        return not self._tasks
+        """等本页发出去的任务都回来（回来之后又发的也等），再 processEvents 三次。都回来了返回 True。
+        写法只此一份：`brain_tasks.wait_tasks_idle`（2026-10-04 第五波合并）。"""
+        return wait_tasks_idle(self._tasks, ms)
 
     # ================================================================ 查（测试与排查用）
 

@@ -968,9 +968,6 @@ class HomeActivity(PageDragFeedback, PageActivity):
             return opened + "话已经填在输入框里。"
         return opened
 
-    def focus_prompt(self) -> None:
-        self._prompt.focus_input()
-
 
 def _todos_collapsed() -> bool:
     """ui.yaml `home.todos.collapsed`：只有真写着 true 才算收起（写坏了、缺了都按展开摆）。"""

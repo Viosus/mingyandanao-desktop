@@ -255,7 +255,8 @@ _BODY_REST = (
     '  "texts": [{"title": "这段文字是什么", "body": "整段原文"}],\n'
     '  "note": "一句话说明这是什么单据"\n'
 )
-_BODY_FIELDS = _ITEMS_FIELD + _BODY_REST
+# 原先这里还有一个把两段拼起来的 `_BODY_FIELDS`：`_prompt` 一直是分两段拼的，它只剩一条用例在读，
+# 2026-10-04 第五波合并删了（用例改成直接查两段）。
 
 
 def _program_items_field(facts) -> str:

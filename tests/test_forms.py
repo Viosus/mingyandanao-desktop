@@ -18,7 +18,6 @@ if str(ROOT) not in sys.path:
 import pytest  # noqa: E402
 
 from bll.forms import (  # noqa: E402
-    apply_draft,
     load_draft,
     load_form_spec,
     save_draft,
@@ -222,17 +221,6 @@ def test_drafts_are_per_order(conn):
 def test_no_draft_returns_empty(conn):
     values, when = load_draft(conn, "contract", order_id=999)
     assert values == {} and when == ""
-
-
-def test_apply_draft_overrides_prefill(conn):
-    """草稿是人填的，盖在预填之上，且不再算「预填来的」。"""
-    order_id = _order(conn)
-    spec = load_form_spec("contract", conn=conn, order_id=order_id)
-    n = apply_draft(spec, {"customer": "人工改过的客户名"})
-    assert n == 1
-    fld = next(f for f in spec.all_fields() if f.key == "customer")
-    assert fld.value == "人工改过的客户名"
-    assert fld.prefilled is False
 
 
 # ---------------------------------------------------------------- docx

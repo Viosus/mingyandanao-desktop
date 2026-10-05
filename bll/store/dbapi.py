@@ -19,7 +19,7 @@ bll/store/db.connect()。所以不上 ORM、不改几百处调用点，只在这
   **不关连接**（pymysql 自己的 `with` 会关，不能透传）。会话隔离级别设为 READ COMMITTED：
   长寿命连接（对话服务）每次 SELECT 都看到最新提交，不会卡在旧快照上。
 - `CLIENT.FOUND_ROWS`：让 `UPDATE` 的 rowcount = 匹配行数，与 sqlite 一致
-  （bll/store/order_ops.bind_files、chat_records 补挂单号的逻辑靠它）。
+  （bll/store/order_ops.bind_files 与 `_bind`——明言AI「归到合同号」挂沟通记录走它——数改了几行靠它）。
 - 连不上 / 没配好 / 缺表 → `DbUnavailable`（继承 OSError，activity 层几十处 `except OSError`
   自然接住，界面显示中文、表格不清空）。文案只带主机不带口令（铁律 6）。
 - 应用账号只有 DML：建表 / 加列 / 建索引由管理员用 tools/db_migrate_to_mysql.py 执行，

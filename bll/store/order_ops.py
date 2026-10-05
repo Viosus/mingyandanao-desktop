@@ -464,8 +464,8 @@ def bind_chat_messages(conn: sqlite3.Connection, order_id: int | None, ids: list
 
 
 def bind_task_sheets(conn: sqlite3.Connection, order_id: int | None, ids: list[int]) -> str:
-    """任务单归属走 links.move_task_sheets（订单页右键「移动」同一条路）。
-    不存在的 id 如实点名，不报假成功。"""
+    """任务单归属走 links.move_task_sheets（明言AI「归到合同号」assign_to_order 走这里；资源页那张任务单表
+    连同右键「移动」2026-10-04 随 D2 删了）。不存在的 id 如实点名，不报假成功。"""
     from bll.store.links import move_task_sheets
 
     _check_order(conn, order_id)

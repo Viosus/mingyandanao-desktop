@@ -100,6 +100,22 @@ def test_the_default_factory_obeys_the_network_block() -> None:
     assert result is None and err.kind == "blocked" and err.message == "测试不联网"
 
 
+def test_session_reason_and_waiting_for_tasks_are_one_copy() -> None:
+    """「连不连得上明言大脑」与「等页面发出去的任务都回来」只此一份（`brain_tasks.session_reason` /
+    `wait_tasks_idle`，2026-10-04 第五波合并）：客户页与首页待办原先各抄一份逐字相同的。"""
+    assert brain_tasks.session_reason(_FakeClient) == "", "注入了工厂就不判"
+    assert brain_tasks.session_reason() == "测试不联网", "conftest 把网断了：说的是 from_login 给的原因"
+    bucket: set = set()
+    task = BrainTask(lambda c, cancel, progress: "ok", client_factory=_FakeClient)
+    bucket.add(task)
+    brain_tasks.discard_on_finish(task, bucket)
+    task.start()
+    assert brain_tasks.wait_tasks_idle(bucket, 5000) and not bucket
+    for rel in ("activity/customers_activity.py", "activity/todo_feed.py"):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        assert "= BrainClient.from_login()" not in src and "= QElapsedTimer()" not in src, rel
+
+
 def test_progress_is_delivered_on_the_main_thread() -> None:
     texts = []
 

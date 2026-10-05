@@ -466,12 +466,6 @@ def test_side_panel_can_be_summoned_by_hand(win) -> None:
     assert panel.isHidden()
 
 
-def test_side_panel_threshold_was_lowered() -> None:
-    from ui.widgets.chat_side_panel import MIN_CHAT_WIDTH
-
-    assert MIN_CHAT_WIDTH <= 700, "自动露出右栏的门槛还是太高"
-
-
 # ---------------------------------------------------------------- 二级导航
 
 def test_settings_and_pricing_navs_have_no_collapse_button(win) -> None:

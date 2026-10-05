@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
 
 import pytest  # noqa: E402
 
-from bll.parsers.scan_selfcheck import report_text, selfcheck  # noqa: E402
+from bll.parsers.scan_selfcheck import selfcheck  # noqa: E402
 from bll.parsers.scan_table import ScanCell, ScanRow, ScanTable  # noqa: E402
 from bll.store import db as db_mod  # noqa: E402
 
@@ -257,15 +257,20 @@ def test_empty_db_skips_the_comparison(tmp_path):
 # ---------------------------------------------------------------- 报告
 
 def test_report_points_at_the_suspicious_rows():
-    """产出不是「全部待核」，而是把注意力引到可疑的行上。"""
+    """产出不是「全部待核」，而是把注意力引到可疑的行上。
+
+    2026-10-04 第五波合并那一笔：原先断言的是 `report_text()` 拼出来的那段字——它从建起来就只有这条用例在调
+    （格式页的自检走 `selfcheck` + 逐格标记），删了；这里改查活数据：总结那一句与有问题的那几行本身。"""
     rows = [_good_row(i) for i in range(3)]
     rows[2].cells["width_mm"] = ScanCell("width_mm", raw="abc")
     table = selfcheck(_table(*rows))
 
-    text = report_text(table)
-    assert "识别出 3 行" in text and "1 行自检没过" in text
-    assert "BL-103" in text and "不是纯数字" in text
-    assert "None" not in text and "{" not in text
+    said = table.summary_text()
+    assert "识别出 3 行" in said and "1 行自检没过" in said
+    bad = table.problem_rows
+    assert [r.get("glass_no") for r in bad] == ["BL-103"]
+    assert any("不是纯数字" in i for i in bad[0].issues), bad[0].issues
+    assert "None" not in said and "{" not in said
 
 
 def test_empty_table_says_so():
@@ -499,3 +504,17 @@ def test_a_cell_judged_a_number_reads_the_same_on_every_exit(key, raw):
         return                                 # 判成不是数：勾不上，哪条出口都到不了
     got = row.number(key)
     assert got is not None and got == save_num(raw) == parse_num(raw), (key, raw, got, row.issues)
+
+
+def test_a_fullwidth_point_is_a_number_on_every_exit():
+    """2026-10-04 合并那一笔：`ScanRow.number`（转 DXF 编号图那条出口）换成 `numfmt.parse_num` 之后，
+    「6451．5」「1999．9」这种全角小数点的格子不再被判成「不是纯数字」——原先它不认全角小数点，自检只好
+    把这一格挡下（勾不上、哪条出口都到不了）。三条出口读出来都是同一个数。"""
+    from bll.formats.to_order import _num as save_num
+
+    row = selfcheck(_table(_good_row(0, width_mm="1451．5", height_mm="1999．9",
+                                     piece_area_m2="2.9029", total_area_m2="8.7087"))).detail_rows[0]
+    assert row.issues == [], row.issues
+    assert row.number("width_mm") == save_num("1451．5") == 1451.5
+    assert row.number("height_mm") == 1999.9
+    assert ScanRow(index=0, cells={"qty": ScanCell("qty", raw="nan")}).number("qty") is None

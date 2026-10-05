@@ -69,6 +69,27 @@ GONE = (
     ("bll.store.chat_records", "", "MESSAGE_TYPE_ZH"),
     ("bll.store.deletes", "", "delete_task_sheets"),
     ("bll.store.deletes", "", "delete_chat_messages"),
+    # 合并那一笔（各路交接）：只剩用例在调的转调 / 别名
+    ("activity.check_activity", "CheckActivity", "order_file_rows"),
+    ("activity.check_activity", "CheckActivity", "show_folder_menu"),
+    ("bll.parsers.scan_selfcheck", "", "report_text"),
+    ("bll.forms", "", "apply_draft"),
+    ("bll.formats.ai_form", "", "_BODY_FIELDS"),
+    ("ui.widgets.chat_side_panel", "", "MIN_CHAT_WIDTH"),
+    # 一处都不调的
+    ("activity.home_activity", "HomeActivity", "focus_prompt"),
+    ("bll.widgets.cjk_font", "", "cjk_font"),
+    ("bll.exports_contract", "", "_ITEM_ROWS_IN_TEMPLATE"),
+    ("bll.parsers.scan_material", "", "IMAGE_SUFFIXES"),
+    ("bll.parsers.scan_material", "", "_PDF_RENDER_DPI"),
+    ("bll.parsers.pdf_task_sheet", "", "_INT_RE"),
+    ("bll.workflow.stages", "", "STATES"),
+    # 「导入聊天记录」删了之后只为模板那一格留着的读法（模板那一格同一笔删、墓碑在配置用例里）
+    ("bll.store.chat_records", "", "type_markers"),
+    ("bll.store.chat_records", "", "_DEFAULT_MARKERS"),
+    # 收成一份之后不该再有的第二份
+    ("bll.parsers.scan_selfcheck", "", "_readers_agree"),
+    ("bll.dwg.sketch_vector", "", "_new_doc"),
 )
 
 

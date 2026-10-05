@@ -40,7 +40,6 @@ _ROOT = Path(__file__).resolve().parents[1]
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([\w.]+)\s*\}\}")
 #: 值缺失时占位符换成的空白（保留画线的观感）
 _BLANK = "　　　　"
-_ITEM_ROWS_IN_TEMPLATE = 7
 _FONT = "宋体"
 
 #: 合同表单里「合同上没有的」选填项：键 → 中文标签（附件页按这个顺序印）

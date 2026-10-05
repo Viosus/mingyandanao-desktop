@@ -45,11 +45,10 @@
 与宽×高不符」。真样本 15 份 0 行受影响。要不要让 Excel 那条路有问题的行也能勾上、带着提示转出去，是
 format_activity 那边的事，等用户拍板。
 
-数字一律按 `bll/numfmt.parse_num` 读（与存成料单的 `to_order` 同一份判据：「6，451」两边都读成 6451），
-说给人听的数照原样写全（`numfmt.cell_text`），不再用 `%g`——它只留 6 位有效数字，1197.919 会被说成 1197.92。
-判宽高「是不是纯数字」、数量「是不是数」还要求转 DXF 编号图那条出口的读法（`ScanRow.number`）读出来一样：
-它还不认全角小数点（「6451．5」读成 None，换成 `parse_num` 已交接），只放宽这一边，这一行会被勾上、存进料单，
-转编号图时却说「宽未提供」（2026-10-04 复核）。
+数字一律按 `bll/numfmt.parse_num` 读（与存成料单的 `to_order`、转 DXF 编号图的 `ScanRow.number` 同一份判据：
+「6，451」「6451．5」三条出口读出来一样），说给人听的数照原样写全（`numfmt.cell_text`），不再用 `%g`——
+它只留 6 位有效数字，1197.919 会被说成 1197.92。`ScanRow.number` 是 2026-10-04 合并那一笔才换过来的：
+在那之前它不认全角小数点，这里另有一道「两种读法要读得一样」的判断（`_readers_agree`）挡着，换过来之后恒同、删了。
 
 **能挡什么、挡不住什么**（别对它期望过高）：
 - 挡得住：算术错、量纲错、抄漏行、编号重复、编造出库里没有的名字；
@@ -161,24 +160,14 @@ def selfcheck(table: ScanTable, *, conn: sqlite3.Connection | None = None,
 
 # ---------------------------------------------------------------- 格式
 
-def _readers_agree(row: ScanRow, key: str) -> bool:
-    """这一格两条读法读出来一样吗：`parse_num`（自检、存成料单）与 `ScanRow.number`（转 DXF 编号图）。
-
-    2026-10-04 复核指出：`parse_num` 认全角小数点（「6451．5」读成 6451.5），`ScanRow.number` 不认
-    （读成 None）。只放宽前者，这一行会被判成纯数字、勾上、存进料单，转编号图时却说「宽未提供」。
-    `scan_table` 那一处换成 `parse_num`（已交接）之前，两边读出来一样才算数；换过来以后这一句恒为真，
-    可以同一笔删掉。
-    """
-    return row.number(key) == _n(row, key)
-
-
 def _check_format(row: ScanRow, lim: dict) -> None:
     for key in ("width_mm", "height_mm"):
         text = row.get(key)
         if not text:
             row.issues.append(f"{COLUMN_ZH[key]}没读出来")
-        elif not _NUMBER_RE.match(clean_text(text)) or not _readers_agree(row, key):
-            # 归一与 parse_num 同一份（全角半角逗号都算千分位）；判成纯数字的，两条读法都读得出、读出来一样
+        elif not _NUMBER_RE.match(clean_text(text)):
+            # 归一与 parse_num 同一份（全角半角逗号都算千分位）；转 DXF 编号图的 `ScanRow.number` 也是
+            # parse_num（2026-10-04 合并那一笔换过来，原先那道「两条读法要读得一样」的 `_readers_agree` 随之删了）
             row.issues.append(f"{COLUMN_ZH[key]}「{text}」不是纯数字")
 
     qty_text = row.get("qty")
@@ -186,7 +175,7 @@ def _check_format(row: ScanRow, lim: dict) -> None:
         row.issues.append("数量没读出来")
         return
     qty = _n(row, "qty")
-    if qty is None or not _readers_agree(row, "qty"):
+    if qty is None:
         row.issues.append(f"数量「{qty_text}」不是数字")
     elif qty <= 0 or qty != int(qty):
         row.issues.append(f"数量「{qty_text}」不是正整数")
@@ -350,23 +339,3 @@ def _check_against_db(table: ScanTable, conn: sqlite3.Connection) -> None:
             f"配置「{config[:24]}…」库里没见过——可能是新配置，"
             f"也可能是读错了，请对着原件确认" if len(config) > 24 else
             f"配置「{config}」库里没见过——可能是新配置，也可能是读错了，请对着原件确认")
-
-
-# ---------------------------------------------------------------- 报告
-
-def report_text(table: ScanTable) -> str:
-    """自检结论，中文人话。**把注意力引到可疑的行上**。"""
-    lines = [table.summary_text()]
-    if table.issues:
-        lines.append("")
-        lines.append("整表：")
-        lines.extend(f"  · {t}" for t in table.issues)
-    bad = table.problem_rows
-    if bad:
-        lines.append("")
-        lines.append("逐行：")
-        for row in bad:
-            no = row.get("glass_no") or f"第 {row.index + 1} 行"
-            for issue in row.issues:
-                lines.append(f"  · {no}：{issue}")
-    return "\n".join(lines)
