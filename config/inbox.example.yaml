@@ -318,7 +318,7 @@ ai:
   auto_read_days: 14
   # 一份文件最多给模型看多少字
   max_chars_per_file: 12000
-  # 一轮最多送几份文件给模型
+  # 每一单、每一轮最多送几份文件给模型（按单算：一轮最多核对 scan.max_orders 单，每单各有这么多份）
   max_files_per_pass: 20
   # 一份文件超过这么多 MB 就不交给模型（没有文字层的 PDF 是整份发过去的）；0 = 不设。矢量图纸 PDF 一律不读
   max_file_mb: 20

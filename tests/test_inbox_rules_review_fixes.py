@@ -9,7 +9,7 @@
   把英文原码摆给人看）；
 - 「不算缺」小窗数没读到的文件：一条 `IN` 查询取齐（原先逐份一趟库，在界面线程上）；
 - 复核行覆盖报的、原先没有用例走到的几支：句式写坏的四种、客户不相交不算矛盾、条件里的值对不上问卷选项、
-  列着的另外几单一单都不缺、一条规则从几单交上来、导入预检里 AI 那几种说法与程序已查出的那一对不再摆。
+  这次核对过的另外几单一单都不缺、一条规则从几单交上来、导入预检里 AI 那几种说法与程序已查出的那一对不再摆。
 """
 
 from __future__ import annotations
@@ -216,7 +216,7 @@ def test_the_trial_says_when_no_other_listed_order_is_missing_the_item():
     other = _resolve(_evs(Evidence("process", "中空", scope="6+12A+6", lines=3), Evidence("sealant", "黑色")))
     assert _by(other)["sealant"].status not in ("missing", "partial")
     lines = policy.trial_lines(rule, (mine, ["某某门窗"]), [(other, ["别家门窗"])], _settings())
-    assert lines == ["这一单套得上", "列着的另外 1 单里，「封胶」没有一单是没收到或没收齐"], lines
+    assert lines == ["这一单套得上", "这次核对过的另外 1 单里，「封胶」没有一单是没收到或没收齐"], lines
 
 
 def test_a_rule_proposed_from_two_orders_names_both(tmp_path, monkeypatch):

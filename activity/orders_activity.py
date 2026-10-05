@@ -3450,7 +3450,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _inbox_excuse_context(self, key: str) -> dict | None:
         """「不算缺」小窗要的数据（`InboxExcuseDialog` 的关键字参数）：开关、范围里的客户、条件能摆的值（这一单已着落的）、
-        能交哪几种处理、这一单还有几份文件 AI 没读到内容、试跑（这一单与列着的另外几单）、规则全文与存不进去的原因。
+        能交哪几种处理、这一单还有几份文件 AI 没读到内容、试跑（这一单与这次核对过的另外几单）、规则全文与存不进去的原因。
         页签上摆的不是这一单时回 None（小窗只有「只这一单」，写的时候那道闸照样拦）。"""
         from bll.inbox import policy
         from bll.inbox.checklist import PARTIAL

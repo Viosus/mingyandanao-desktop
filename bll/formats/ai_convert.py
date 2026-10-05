@@ -60,6 +60,9 @@ class AiText:
     needs_review: bool = False
     flags: list[str] = field(default_factory=list)
     ok: bool = False
+    #: 没成是一时的：连不上模型、按了停止（截断、没按格式回答不算——重来多半一样）。
+    #: 收件箱读文件要分这两种（2026-10-04）：一时的不许记进公司共享的读后记录，记了哪台机器都不再自动读它。
+    transient: bool = False
 
 
 def _cfg() -> dict:
@@ -195,14 +198,14 @@ def extract_text(content: Content, *, cfg: dict | None = None,
     if content.raw_pdf is not None:
         # 整份 PDF 直发：平台自己 OCR，比我们渲染成图再打视觉准（2026-09-16 实测：
         # 同一份扫描合同，直发读对合同号，渲染成图那条把年份抄错了一年）
-        obj, err = _ask_text(
+        obj, err, transient = _ask_text_x(
             "请把这份 PDF 里能看到的全部文字逐字抄录下来，按阅读顺序一行一行写；"
             "表格按行写、格与格之间用竖线「|」隔开；看不清的字写「？」，"
             "不要补全、不要翻译、不要解释、不要加任何原件上没有的内容。"
             "只输出一个 JSON 对象：{\"text\": \"抄录的全文\"}",
             cfg=cfg, progress=progress, pdf=content.raw_pdf, should_stop=should_stop)
         if err:
-            out.note = err
+            out.note, out.transient = err, transient
             return out
         text = str((obj or {}).get("text") or "").strip()
         if not text:
@@ -222,10 +225,10 @@ def extract_text(content: Content, *, cfg: dict | None = None,
               "只输出一个 JSON 对象：{\"text\": \"抄录的全文\"}"
               + ("。这是多页文件，按页顺序抄，每页开头写「【第 N 页】」。"
                  if len(content.images) > 1 else ""))
-    obj, err = _ask_vision(prompt, content.images, cfg=cfg, progress=progress,
-                           should_stop=should_stop)
+    obj, err, transient = _ask_vision_x(prompt, content.images, cfg=cfg, progress=progress,
+                                        should_stop=should_stop)
     if err:
-        out.note = err
+        out.note, out.transient = err, transient
         return out
     text = str((obj or {}).get("text") or "").strip()
     if not text:
@@ -758,6 +761,14 @@ def _ask_text(prompt: str, *, cfg: dict | None, progress,
               pdf: tuple[str, bytes] | None = None,
               should_stop=None) -> tuple[dict | None, str]:
     """问文本模型。`pdf` 非空时把**整份 PDF** 挂上去（走 text 段——vision 段拒收 PDF）。"""
+    obj, err, _transient = _ask_text_x(prompt, cfg=cfg, progress=progress, pdf=pdf, should_stop=should_stop)
+    return obj, err
+
+
+def _ask_text_x(prompt: str, *, cfg: dict | None, progress,
+                pdf: tuple[str, bytes] | None = None,
+                should_stop=None) -> tuple[dict | None, str, bool]:
+    """同 `_ask_text`，多交一格「没成是不是一时的」（见 `AiText.transient`）。"""
     from bll.ai.llm_client import LlmError, attach_pdf, chat, extract_json_object
 
     received: list[str] = []
@@ -775,21 +786,28 @@ def _ask_text(prompt: str, *, cfg: dict | None, progress,
                       temperature=0.0, stream_cb=_cb, model=_text_model(),
                       thinking=_thinking(), should_stop=should_stop)
     except LlmError as exc:
-        return None, str(exc)
+        return None, str(exc), True
     if result.stopped:
-        return None, _STOPPED
+        return None, _STOPPED, True
     if result.truncated:
         print(f"[ai_convert] 输出被截断: {len(result.content)} 字", file=sys.stderr, flush=True)
-        return None, result.truncated_note
+        return None, result.truncated_note, False
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
         print(f"[ai_convert] 模型输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)
-        return None, "模型这次没有按格式回答。"          # 铁律 12：不接「请再试一次」
-    return obj, ""
+        return None, "模型这次没有按格式回答。", False   # 铁律 12：不接「请再试一次」
+    return obj, "", False
 
 
 def _ask_vision(prompt: str, images: list[bytes], *, cfg: dict | None,
                 progress, should_stop=None) -> tuple[dict | None, str]:
+    obj, err, _transient = _ask_vision_x(prompt, images, cfg=cfg, progress=progress, should_stop=should_stop)
+    return obj, err
+
+
+def _ask_vision_x(prompt: str, images: list[bytes], *, cfg: dict | None,
+                  progress, should_stop=None) -> tuple[dict | None, str, bool]:
+    """同 `_ask_vision`，多交一格「没成是不是一时的」（见 `AiText.transient`）。"""
     from bll.ai.llm_client import (
         LlmError,
         attach_images,
@@ -814,14 +832,14 @@ def _ask_vision(prompt: str, images: list[bytes], *, cfg: dict | None,
         result = chat(messages, cfg=cfg, use_vision=True, json_mode=True, temperature=0.0,
                       stream_cb=_cb, thinking=_thinking(), should_stop=should_stop)
     except LlmError as exc:
-        return None, str(exc)
+        return None, str(exc), True
     if result.stopped:
-        return None, _STOPPED
+        return None, _STOPPED, True
     if result.truncated:
         print(f"[ai_convert] 视觉输出被截断: {len(result.content)} 字", file=sys.stderr, flush=True)
-        return None, result.truncated_note
+        return None, result.truncated_note, False
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
         print(f"[ai_convert] 视觉输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)
-        return None, "模型这次没有按格式回答。"          # 铁律 12：不接「请再试一次」
-    return obj, ""
+        return None, "模型这次没有按格式回答。", False   # 铁律 12：不接「请再试一次」
+    return obj, "", False

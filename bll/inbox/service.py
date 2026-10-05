@@ -32,8 +32,10 @@
   照 `answers.rule_fates` 说一句「交的规则……已驳回」——审核的人的判断要回得到提议的那一单。
 - **指纹**：`global_tag` 多一截 `rules_tag`——已确认的收件规则的版本，有按客户的规则时再并上客户名与别名表的摘要
   （客户资料补了一个别名，套不套得上就变了，而 `fingerprints` 那一路只按 `c.name = o.customer` 连，连不上别名）。
-  没有收件规则时那一截是空串，`global_tag` 的尾巴**逐字不变**；这一版新加的 `relax` 那一段等于代码缺省时也不进指纹
-  （2026-10-04 复核：原先整份 settings 照哈希，每一家厂升级后列着的单都要重算一遍）：没开收件规则的厂升级后不会整批重算。
+  没有收件规则时那一截是空串；这一版新加的 `relax` 那一段等于代码缺省时也不进指纹
+  （2026-10-04 复核：原先整份 settings 照哈希，每一家厂升级后列着的单都要重算一遍）：加配置项不让列着的单整批重算。
+  **判法改了另算**（同日用户拍板「升级当天重算」）：`LOGIC_VERSION` 并进尾巴，0.13.0 升上来那天整批重算一遍
+  ——料单纯说明行不再算缺，不重算的话卡片一直挂着 0.12.0 的缺项数。
 - 给「不算缺」小窗的三样数据：`customer_label`（「只这家」写的客户）、`class_values`（「条件」那一格能摆的已着落值）、
   `canonical_customer`（订单客户名的几种写法，`evidence.load` 查好的原样留着：小窗拿草拟的规则对列着的几单当场试跑时，
   `policy.customer_names(结论, 结论.items)` 拿它认客户，不再逐单查库）。
@@ -475,10 +477,19 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
     return out, files
 
 
+#: 判法的版本：同样的资料、新版判出来的结论与旧版不一样时加一（只改配置模板、加配置项那种升级不动它）。
+#: 并进 `global_tag` 的尾巴，升级上来的机器上列着的单就整批重算一遍（零模型为主，受 `scan.max_orders` 限速，
+#: 分几轮跑完）。不加的话，卡片挂着旧版的结论，点进文件夹那一遍才按新判法算——同一单两处说的不一样。
+#: 1 = 0.13.0（2026-10-04 用户拍板「升级当天重算」）：料单里编号、配置、宽高、数量全空的纯说明行
+#: 不再算「没写配置 / 没写宽高」（d0790cf）。0.12.0 及以前的尾巴上没有这一截。
+LOGIC_VERSION = 1
+
+
 def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str = "") -> str:
-    """指纹里全局的那一截：清单 / 能力配置改了、模型从不能用变成能用了（登录之后），都该让每一单重算一遍。
+    """指纹里全局的那一截：清单 / 能力配置改了、模型从不能用变成能用了（登录之后）、判法改了（`LOGIC_VERSION`），
+    都该让每一单重算一遍。
     `rules_version`（`rules_tag`）：收件规则确认 / 改 / 关掉之后版本就变，列着的单下一轮整批重算（零模型，
-    受 `scan.max_orders` 限速，分几轮跑完）。**空串时尾巴逐字不变**：没开收件规则的厂升级后不会整批重算。
+    受 `scan.max_orders` 限速，分几轮跑完）。**空串时不加这一截**：没开收件规则的厂不因它整批重算。
 
     **`relax` 那一段等于代码缺省时不算进来**（2026-10-04 复核，旧版与新版各跑一轮对过）：那一段是这一版新加的
     （`INBOX_DEFAULTS` 与随包模板都有），整份 settings 照哈希的话，升级上来的每一家厂——开关关着、一条收件规则都没有的
@@ -499,7 +510,7 @@ def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str =
         text = json.dumps([settings, plant], ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):
         text = ""
-    tag = f"{_digest(text)}|{'ai' if ai_ready else 'noai'}"
+    tag = f"{_digest(text)}|{'ai' if ai_ready else 'noai'}|j{LOGIC_VERSION}"
     return f"{tag}|{rules_version}" if rules_version else tag
 
 

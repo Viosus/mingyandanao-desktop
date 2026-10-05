@@ -406,47 +406,60 @@ def source_text(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
 
     取回原件之后先挡两种（2026-10-04 卡顿与瘦身，见 `NOT_READ_*`）：**矢量图纸 PDF**（图纸不读，同 DWG / DXF；
     原先整份 PDF 直发给模型，实见 21 MB）与**超过 `ai.max_file_mb` 的文件**。都记成「没读成」（`ok=False`）、
-    带一句说明：之后不在每次刷新时自动重试，页签上照「《文件》AI 没读成：…」如实说。"""
+    带一句说明：之后不在每次刷新时自动重试，页签上照「《文件》AI 没读成：…」如实说。
+    要知道「没读成是不是一时的」用 `_source`（`read_one` 用它）。"""
+    text, transcribed, why, _transient = _source(conn, data, f, should_stop=should_stop, settings=settings)
+    return text, transcribed, why
+
+
+def _source(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
+            should_stop=None, settings: dict | None = None) -> tuple[str, bool, str, bool]:
+    """同 `source_text`，多交一格「没读成是不是一时的」。
+
+    一时的两种（2026-10-04 复核，用户拍板「全查并补漏」那一轮查出来的）：**原件这一刻取不回来**（网断了、
+    这台没配云存储、文件只在别的机器上），以及**抄扫描件 / 图片时连不上模型、按了停止**。读后记录是**公司共享**的，
+    这两种原先都记成「没读成」存进去——之后哪台机器都不再自动读它（别的机器明明取得回来、连得上），
+    要人点「让 AI 读一遍」才再试。现在交给 `read_one` 当一时没成处理：不存，下一轮再读。"""
     parsed = _parsed_kind(f) in _PARSED_KINDS or any(
         f.get("id") in (r.get("file_id") for r in rows)
         for rows in (data.contracts, data.lists, data.sheets))
     if parsed:
         text = _structured_text(data, f)
         if text.strip() or _parsed_with_body(data, f):
-            return text, False, ""
+            return text, False, "", False
         # 解析出的是空壳：照没解析过的读原件（见 _parsed_with_body）
     from bll.formats import ai_convert, content
     from bll.store import blobs
 
     path, said = blobs.materialize(conn, {"id": f.get("id")})
     if not path:
-        return "", False, said or "文件取不回来"
+        return "", False, said or "文件取不回来", True
     cap = max_file_bytes(settings)
     try:
         size = Path(str(path)).stat().st_size
     except OSError:
         size = 0
     if cap and size > cap:
-        return "", False, NOT_READ_TOO_BIG.format(size=_mb(size), cap=_mb(cap))
+        return "", False, NOT_READ_TOO_BIG.format(size=_mb(size), cap=_mb(cap)), False
     from bll.formats.sniff import sniff
     from bll.parsers.registry import legacy_kind
 
     kind = sniff(path)
     if legacy_kind(kind, path) == "pdf_vector":
         # 首页写着任务单 / 合同抬头的画线单据 `legacy_kind` 已经改判成 pdf_text，照常读
-        return "", False, NOT_READ_DRAWING_PDF
+        return "", False, NOT_READ_DRAWING_PDF, False
     got = content.read_content(path, known=kind)
     if not got.ok and not got.images and not got.raw_pdf:
-        return "", False, got.note or "这份文件读不出内容"
+        return "", False, got.note or "这份文件读不出内容", False
     if got.text.strip() and not got.images:
-        return got.text, False, ""
+        return got.text, False, "", False
     if got.text.strip():
         shot, note = ai_convert.transcribe_first(got, should_stop=should_stop)
-        return shot.text, True, note
+        return shot.text, True, note, False
     said = ai_convert.extract_text(got, should_stop=should_stop)
     if said.ok and said.text.strip():
-        return said.text, True, ""
-    return "", False, said.note or "图上的字没抄出来"
+        return said.text, True, "", False
+    return "", False, said.note or "图上的字没抄出来", bool(said.transient)
 
 
 def _prompt(text: str, specs: list, settings: dict) -> str:
@@ -494,11 +507,14 @@ def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict |
 
 def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs: list, settings: dict, *,
              should_stop=None, cfg: dict | None = None) -> FileFacts:
-    """读一份文件并过闸门（不存）。`FileFacts.retry` 为真 = 这次没成是一时的（连不上 / 按了停止），别记成失败。"""
-    text, transcribed, why = source_text(conn, data, f, should_stop=should_stop, settings=settings)
+    """读一份文件并过闸门（不存）。`FileFacts.retry` 为真 = 这次没成是一时的（连不上 / 按了停止 / 原件这一刻
+    取不回来），别记成失败。"""
+    text, transcribed, why, transient = _source(conn, data, f, should_stop=should_stop, settings=settings)
     if not text.strip():
         # 已解析文件没有正文可给（料单只有表体）不算没读成：零模型那一遍已经全看过了
-        return FileFacts(ok=not why, note=why)
+        out = FileFacts(ok=not why, note=why)
+        out.retry = bool(why) and transient
+        return out
     limit = int((settings.get("ai") or {}).get("max_chars_per_file") or 12000)
     cut = text[:limit]
     items, err, retry = ask(cut, specs, settings, should_stop=should_stop, cfg=cfg)

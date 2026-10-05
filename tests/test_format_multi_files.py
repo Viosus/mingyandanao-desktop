@@ -137,8 +137,9 @@ def test_a_photo_mixed_with_a_text_file_is_not_silently_dropped(tmp_path, monkey
     png = tmp_path / "照片.png"
     Image.new("RGB", (60, 40), "white").save(png)
 
-    monkeypatch.setattr(mod, "_ask_vision",
-                        lambda *a, **k: ({"text": "图上抄下来的那一半"}, ""))
+    # 抄字那一步走 `_ask_vision_x`（2026-10-04 起多交一格「没成是不是一时的」，收件箱分「一时没读成」要用）
+    monkeypatch.setattr(mod, "_ask_vision_x",
+                        lambda *a, **k: ({"text": "图上抄下来的那一半"}, "", False))
     got = mod.extract_text(read_contents([txt, png]))
     assert got.ok
     assert "电子文字那一半" in got.text, "本来就有的文字不许丢"

@@ -2,7 +2,8 @@
 
 `service.evaluate(rules=…)` 在 `checklist.resolve` 之后套 `policy.apply`（只改「算不算缺」）；后台一轮读一次规则、
 版本并进指纹（`activity/inbox_board`），界面线程那条不传、由 evaluate 现读。这里锁住：
-- 界面线程与后台对同一个库给出同一个结论；规则一确认指纹就变；没有收件规则时 `global_tag` 与原先逐字相同；
+- 界面线程与后台对同一个库给出同一个结论；规则一确认指纹就变；没有收件规则时 `global_tag` 与原先只差判法版本那一截
+  （`service.LOGIC_VERSION`，2026-10-04 用户拍板「升级当天重算」：判法改了要让列着的单整批重算一遍）；
   有按客户的规则时客户名与别名表的摘要也进指纹（评审第 4 条 (d)）；
 - 被放过的项不许让卡片只写「齐了」：写「齐了（N 项不算缺）」；被放过的里有异形 / 钻铣时工厂判断那一行说明是按
   不异形、不钻铣判的，状态片不落到「齐了」；下游行说「「是否异形」这一单不算缺，这一项跟着不问」（评审第 4 条那一族）；
@@ -186,7 +187,7 @@ def _old_global_tag(settings, plant, ai_ready):
     return f"{hashlib.sha1(text.encode('utf-8')).hexdigest()[:12]}|{'ai' if ai_ready else 'noai'}"
 
 
-def test_without_inbox_rules_the_global_tag_is_word_for_word_the_old_one(tmp_path, switch):
+def test_without_inbox_rules_the_global_tag_is_the_old_one_plus_the_logic_version(tmp_path, switch):
     conn, _oid = _order(tmp_path)
     settings = inbox_settings()
     plant = {"equipment": {"cutting": {"present": True}}}
@@ -203,11 +204,27 @@ def test_without_inbox_rules_the_global_tag_is_word_for_word_the_old_one(tmp_pat
     before = {k: v for k, v in settings.items() if k != "relax"}
     # `ai.max_file_mb` 同理（2026-10-04 卡顿与瘦身新加，等于代码缺省时不进指纹）
     before["ai"] = {k: v for k, v in (before.get("ai") or {}).items() if k != "max_file_mb"}
+    # 0.12.0 那一版的尾巴上没有判法版本：多出来的只有「|j<版本>」那一截——升级上来那天列着的单整批重算一遍
+    # （用户拍板），而没开收件规则、没改配置的厂，除此之外一个字不多
     for ai in (True, False):
-        old = _old_global_tag(before, plant, ai)
-        assert service.global_tag(settings, plant, ai) == old
-        assert service.global_tag(settings, plant, ai, "") == old
-        assert service.global_tag(settings, plant, ai, off) == old
+        new = _old_global_tag(before, plant, ai) + f"|j{service.LOGIC_VERSION}"
+        assert service.global_tag(settings, plant, ai) == new
+        assert service.global_tag(settings, plant, ai, "") == new
+        assert service.global_tag(settings, plant, ai, off) == new
+
+
+def test_bumping_the_logic_version_changes_every_fingerprint(tmp_path, monkeypatch):
+    """判法改了（`LOGIC_VERSION` 加一）列着的单都要重算：指纹跟着变，而资料一点没变（2026-10-04 用户拍板）。"""
+    conn, oid = _order(tmp_path)
+    settings = inbox_settings()
+
+    def fp() -> str:
+        return service.fingerprints(conn, [oid], extra=service.global_tag(settings, {}, True))[0][oid]
+
+    assert service.LOGIC_VERSION >= 1                       # 0.13.0 起有这一截（0.12.0 那一版没有）
+    now = fp()
+    monkeypatch.setattr(service, "LOGIC_VERSION", service.LOGIC_VERSION + 1)
+    assert fp() != now
 
 
 def test_confirming_an_inbox_rule_changes_the_fingerprint(tmp_path, switch):
