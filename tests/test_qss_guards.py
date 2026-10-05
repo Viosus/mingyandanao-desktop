@@ -13,6 +13,9 @@
    这一条在子进程里建一个真 MainWindow 量：走设置页那条路的抛光次数，不许比光 `app.setStyleSheet`
    多出「一整棵树」那么多。
 
+另有两条只读文件名、不建控件（2026-10-04 第五波）：`loader` 里登记的样式都真有文件，pages/ 与
+widgets/ 下每一份 qss 也都登记了——哪一边对不上，都是那份样式静默不生效。
+
 前三条只把样式表设在测试自己那棵小控件树上，**绝不 `app.setStyleSheet`**（原因见
 tests/test_single_accent.py 文件头：全量跑时进程里活着几十个窗口，铺一次要半分钟）。第 4 条要的正是
 app 级那一下，所以放进子进程，与本进程里活着多少窗口无关。
@@ -91,6 +94,33 @@ def test_message_box_styles_are_gone() -> None:
     assert not hasattr(loader, "apply_message_box_style")
     for path in STYLES.rglob("*.qss"):
         assert "QMessageBox" not in _COMMENT_RE.sub("", path.read_text(encoding="utf-8")), path.name
+
+
+def test_every_registered_style_file_is_on_disk() -> None:
+    """登记了的页面 / 组件样式都真有文件（2026-10-04 第五波）：原先 PAGE_STYLES 里列着 dwg / dict / kb /
+    settings / about 五个磁盘上没有的文件——dwg 那一页 2026-09-06 就删了，另外四页从来没有专属样式。
+    `loader._read` 对不存在的文件回空串、一声不吭，表里写错一个文件名，那一页的样式就静默没了。"""
+    from ui.styles import loader
+
+    missing = [f"pages/{name}" for name in loader.PAGE_STYLES.values()
+               if not (STYLES / "pages" / name).is_file()]
+    missing += [f"widgets/{name}.qss" for name in loader.WIDGET_STYLES
+                if not (STYLES / "widgets" / f"{name}.qss").is_file()]
+    assert not missing, f"登记了却没有文件：{missing}"
+
+
+def test_every_style_file_on_disk_is_registered() -> None:
+    """反过来也要成立（2026-10-04 第五波复核）：`PAGE_STYLES` 只登记真有文件的页之后，在 pages/ 下
+    新建一份 qss 却忘了在 loader 里登一行，这份样式**一条都进不了全应用样式表**，也不报错——原先
+    dict / kb / settings / about 预先登记着，文件一放进去就生效；这四行删了，「忘了登记」就靠这一条挡。
+    widgets/ 同理：`WIDGET_STYLES` 按顺序拼，没登记的那份一样静默不进。"""
+    from ui.styles import loader
+
+    stray = sorted(f"pages/{p.name}" for p in (STYLES / "pages").glob("*.qss")
+                   if p.name not in set(loader.PAGE_STYLES.values()))
+    stray += sorted(f"widgets/{p.name}" for p in (STYLES / "widgets").glob("*.qss")
+                    if p.stem not in loader.WIDGET_STYLES)
+    assert not stray, f"磁盘上有、loader 里没登记（不会进全应用样式表）：{stray}"
 
 
 # ---------------------------------------------------------------- 2/3. 真控件真颜色

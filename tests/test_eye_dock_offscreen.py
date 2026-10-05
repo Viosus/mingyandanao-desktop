@@ -86,7 +86,7 @@ def _win():
 
 def _dock_chat(win) -> None:
     """把对话借进眼睛头上那扇小窗：眼睛右键「打开小对话框」（主窗口在不在桌面上都开小窗）。"""
-    win._on_eye_menu("chat")                                 # noqa: SLF001
+    win._eye_ctl.on_eye_menu("chat")                         # noqa: SLF001
     assert win._dock.current_key() == "chat"                 # noqa: SLF001
 
 
@@ -825,7 +825,7 @@ def test_a_page_open_in_its_own_window_is_not_torn_in_half() -> None:
     win.open_in_window("format")
     before = _seat(page._src_box_w)                          # noqa: SLF001
 
-    win._on_bubble_picked("format")                          # noqa: SLF001
+    win._eye_ctl.on_bubble_picked("format")                  # noqa: SLF001
     assert win._dock.current_key() == ""                     # noqa: SLF001
     assert _seat(page._src_box_w) == before, "那扇窗被掏空了"  # noqa: SLF001
     win._return_page("format")                               # noqa: SLF001
@@ -1013,13 +1013,13 @@ def test_the_page_you_are_looking_at_is_not_hollowed_out() -> None:
     win._go("check")                                         # noqa: SLF001
     before = _seat(page._boxes[0])                           # noqa: SLF001
 
-    win._on_bubble_picked("check")                           # noqa: SLF001
+    win._eye_ctl.on_bubble_picked("check")                   # noqa: SLF001
     assert win._dock.current_key() == ""                     # noqa: SLF001
     assert _seat(page._boxes[0]) == before, "眼前那一页被掏空了"  # noqa: SLF001
 
     # 切去别的页面之后照常开得出来
     win._go("orders")                                        # noqa: SLF001
-    win._on_bubble_picked("check")                           # noqa: SLF001
+    win._eye_ctl.on_bubble_picked("check")                   # noqa: SLF001
     assert win._dock.current_key() == "check"                # noqa: SLF001
 
 

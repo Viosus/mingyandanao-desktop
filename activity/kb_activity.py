@@ -51,7 +51,6 @@ def _as_int(value) -> int | None:
 
 class KbActivity(PageActivity):
     page_key = "kb"
-    theme_key = "order"
     #: 2026-09-24 改版：侧栏上叫「知识库」，本页是它的第一段「记录库」（段名在页头上）
     page_title = "知识库"
 

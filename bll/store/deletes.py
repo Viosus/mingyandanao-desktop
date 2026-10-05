@@ -10,9 +10,13 @@ bll/ai/tools.py **禁止 import 本模块**（tests/test_ai_no_delete.py 锁着�
   归档副本；**客户目录里的原件一个字节不动**（那是只读的地盘，bll/sources/store.py）。
 - 删单号：只删 orders 这一行；挂在它名下的文件 / 任务单 / 料单 / 合同 / 沟通记录
   **只解绑**（order_id 置空），内容都还在，可以再归到别的单号。
-- 删任务单 / 沟通记录：删记录本身；沟通记录的附件文件不动。
 - 每个函数返回中文人话；删了什么、没删什么都说清（铁律 3）。界面上的确认框由
   调用方负责弹（本模块不碰 Qt，铁律 9）。
+
+2026-10-04 卡顿与瘦身第五波：删任务单（`delete_task_sheets`）与删沟通记录（`delete_chat_messages`，
+它会跳过从综合管理系统镜像来的跟进记录）两个函数删了。它们唯一的调用方是资源页那张任务单明细表与
+沟通记录页签的右键「删除」，两样同日随 D2 一起删了（2026-09-08 起就不在任何布局里），之后只剩用例在调。
+从此 ERPF 里**没有一条删任务单、删沟通记录的路**，删合同号也只解绑；变更日志里老的「删除任务单」记录照常认得。
 """
 
 from __future__ import annotations
@@ -175,44 +179,6 @@ def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
     if kept_copies:
         bits.append(f"另有 {kept_copies} 份归档副本还有别的记录在用（或它本身就是原件）没有删")
     bits.append("原文件一个字节没动")
-    return "，".join(bits) + "。"
-
-
-def delete_task_sheets(conn: sqlite3.Connection, ids: list[int]) -> str:
-    """删任务单（连同明细）。磁盘上的原始文件不动。"""
-    clean = [int(i) for i in ids or []]
-    if not clean:
-        return "没有选中要删除的任务单。"
-    from bll.store import changelog
-
-    with conn:
-        for i in clean:
-            ts = conn.execute("SELECT task_no, order_id FROM task_sheets WHERE id = ?", (i,)).fetchone()
-            if ts is not None:
-                changelog.record(conn, action="delete_task_sheet", entity_kind="task_sheet", entity_id=i,
-                                 order_id=ts["order_id"], old=str(ts["task_no"] or ""), commit=False)
-        conn.executemany("DELETE FROM task_lines WHERE task_sheet_id = ?", [(i,) for i in clean])
-        conn.executemany("DELETE FROM task_sheets WHERE id = ?", [(i,) for i in clean])
-    return f"已从列表中删除 {len(clean)} 张任务单（磁盘上的原始文件没有动）。"
-
-
-def delete_chat_messages(conn: sqlite3.Connection, ids: list[int]) -> str:
-    """删沟通记录。从综合管理系统镜像来的（source='crm_follow_up'）**跳过**：
-    真源在那边，删了下次同步又回来，只会让人误以为删掉了。"""
-    clean = [int(i) for i in ids or []]
-    if not clean:
-        return "没有选中要删除的沟通记录。"
-    holes = ",".join("?" * len(clean))
-    mirrored = {int(r[0]) for r in conn.execute(
-        f"SELECT id FROM chat_messages WHERE id IN ({holes}) AND source = 'crm_follow_up'", clean)}
-    own = [i for i in clean if i not in mirrored]
-    with conn:
-        conn.executemany("DELETE FROM chat_messages WHERE id = ?", [(i,) for i in own])
-    bits = []
-    if own:
-        bits.append(f"已删除 {len(own)} 条沟通记录（附件文件没有动）")
-    if mirrored:
-        bits.append(f"{len(mirrored)} 条来自综合管理系统的跟进记录没有删，只能在那边删")
     return "，".join(bits) + "。"
 
 

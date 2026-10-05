@@ -349,7 +349,6 @@ def _file_size(conn, row: dict) -> int:
 
 class CheckActivity(PageActivity):
     page_key = "check"
-    theme_key = "check"
     page_title = "核对"          # 2026-09-24 改版：与侧栏一致（原「信息核对」）
 
     #: 按框核对跑完了，报告已经摆上（True）或者这一次没出结果（False）。

@@ -70,7 +70,6 @@ def _library_processes() -> list[str]:
 
 class DictActivity(PageActivity):
     page_key = "dict"
-    theme_key = "order"
     page_title = "词典与话术库"
 
     #: 测试时置 False：删除不弹确认框、直接放行（同资源页的 `_confirm_dialogs`）

@@ -50,18 +50,6 @@ _STREAM_CURSOR = "▌"
 _ROLE_LABEL = {"user": "你", "assistant": "助手"}
 
 
-def _selectable(label: QLabel) -> QLabel:
-    """正文一律可选中复制——运营部要把结果粘到别处去。
-
-    传进来的若是普通 QLabel 也照旧处理；新代码应直接用 `body_label()`。
-    """
-    label.setWordWrap(True)
-    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-    label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-    _fill_width(label)
-    return label
-
-
 def body_label(text: str = "") -> FlowLabel:
     """正文标签：按实际列宽算高（见 ui/widgets/flow_label.py 的根因说明）。
 

@@ -242,8 +242,6 @@ def move_task_sheets(conn: sqlite3.Connection, task_sheet_ids: list[int],
     return f"已把 {len(task_sheet_ids)} 张任务单归到{where}。"
 
 
-def orders_for_picker(conn: sqlite3.Connection) -> list[dict]:
-    """「移动到哪个订单」的候选列表。"""
-    return [dict(r) for r in conn.execute(
-        "SELECT id, contract_no, customer, project_name FROM orders"
-        " ORDER BY id DESC")]
+# 「移动到哪个订单」的候选列表 `orders_for_picker` 2026-10-04 卡顿与瘦身第五波删了：它只给资源页任务单表
+# 右键「移动」那个挑单窗供数，那张表同日随 D2 删了，之后全仓没有一处调它（任务单归单走 AI 的
+# 「归到合同号」→ `order_ops.bind_task_sheets` → 上面的 `move_task_sheets`）。

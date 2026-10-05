@@ -156,7 +156,6 @@ class _RowsTable(QTableWidget):
 
 class HomeActivity(PageDragFeedback, PageActivity):
     page_key = "home"
-    theme_key = "order"
     page_title = "首页"
     #: 测试时置 False：选文件、挑单的对话框只建不弹
     _exec_dialogs = True

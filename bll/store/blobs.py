@@ -21,7 +21,9 @@
   `<data_root>/archive/` 从此只是「本地备份 + 人看的订单文件夹」，清掉也不影响读取。
   在此之前 `ensure_local` 把回取结果写成永久归档，云端文件被打开一次就「变成」本地文件，
   第二次起再也不走云端——那正是「读本地成了主路径」的机制。
-- 私有桶：本模块不产生任何公共可访问链接；要给界面预览用的是 `oss.signed_get_url`（临时签名）。
+- 私有桶：本模块不产生任何可访问链接。原先另有一个给界面预览准备的 `preview_url`（临时签名 URL），
+  界面一次都没接过它（预览一律先 `materialize` 取回本机再开），只剩用例在调，2026-10-04 卡顿与瘦身第五波
+  删了；`oss.signed_get_url` 照旧留在 OssClient 上，只给 `tools/oss_smoke.py` 冒烟用。
 """
 
 from __future__ import annotations
@@ -544,20 +546,6 @@ def ensure_local(conn: sqlite3.Connection, file_row: dict, *,
     if progress is None:
         return materialize(conn, file_row, client=client)
     return materialize(conn, file_row, client=client, progress=progress)
-
-
-def preview_url(conn: sqlite3.Connection, file_id: int, *, ttl_s: int | None = None) -> tuple[str, str]:
-    """给界面预览用的**临时签名 URL**（私有桶，默认 15 分钟）。返回 (url, 中文说明)。"""
-    row = _file_row(conn, file_id)
-    if row is None:
-        return "", "库里没有这条文件记录。"
-    key = str(row.get("oss_key") or "").strip()
-    if not key:
-        return "", "这份文件还没上云，没有云端链接。"
-    cli = oss.load_client()
-    if cli is None:
-        return "", oss.status_text()
-    return cli.signed_get_url(key, ttl_s=ttl_s), ""
 
 
 _RESYNC_COLS = "id, sha256, src_path, archive_path, oss_key, order_id, mtime, size_bytes"

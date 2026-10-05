@@ -112,7 +112,7 @@ def test_chat_panel_open_does_not_overlap_the_columns() -> None:
     win.resize(1440, 900)
     win.show()
     win._go("format")                                               # noqa: SLF001
-    win.show_chat(focus=False)
+    win.open_ai_panel(focus=False)
     page = win._pages["format"]                                     # noqa: SLF001
     for width in (1600, 1440, 1280, 1000):
         win.resize(width, 800)

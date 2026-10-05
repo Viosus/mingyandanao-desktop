@@ -103,11 +103,6 @@ def _forget_yaml(path: Path) -> None:
     _YAML_CACHE.pop(path, None)
 
 
-def clear_config_cache() -> None:
-    """把全部缓存丢掉。给工具与测试用；正常运行不需要——改了文件下一次读自然是新的。"""
-    _YAML_CACHE.clear()
-
-
 def _data_root() -> Path:
     """数据盘根目录。注意不能调 load_app_config 以免与本函数互相递归。"""
     for name in ("app.yaml", "app.example.yaml"):

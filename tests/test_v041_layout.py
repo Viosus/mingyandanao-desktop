@@ -91,8 +91,9 @@ def test_the_ai_page_fills_the_column_not_half_an_empty_workspace(win) -> None:
     """工作区没开时对话 = 占满，不是五五分摆半边空工作区。
 
     旧版这条锁的是「启动态本身就是全屏对话」；启动改成首页之后（2026-09-24），
-    工作区收着的唯一形态是侧栏点「明言AI」。旧名字 `show_chat()`（眼睛、老调用方还在用）
-    在这种形态下也只许保持占满，不许劈出一半空白。
+    工作区收着的唯一形态是侧栏点「明言AI」。眼睛那条路（主窗口在桌面上时点「明言AI」那个泡、
+    双击眼睛，都走 `EyeController._open_chat_in_window`）在这种形态下也只许保持占满，不许劈出一半空白。
+    （原先这里调的是旧名字 `MainWindow.show_chat()`，2026-10-04 只剩用例在调、删了，改走眼睛这条活路。）
     """
     win._go("chat")                                    # noqa: SLF001
     _app.processEvents()
@@ -101,7 +102,7 @@ def test_the_ai_page_fills_the_column_not_half_an_empty_workspace(win) -> None:
     assert win.chat_width() >= win._split.width() - 2, (    # noqa: SLF001
         f"对话没占满:{win.chat_width()} / {win._split.width()}")   # noqa: SLF001
 
-    win.show_chat()
+    win._eye_ctl.on_bubble_picked("chat")             # noqa: SLF001
     _app.processEvents()
     assert win.is_chat_page() and win.work_width() == 0, "工作区没开，展开对话却劈出了半边空白"
 

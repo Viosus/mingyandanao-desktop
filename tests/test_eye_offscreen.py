@@ -344,13 +344,6 @@ def test_alert_is_not_wiped_by_the_idle_that_follows(make_eye):
     assert not eye._alert_timer.isActive()                   # noqa: SLF001
 
 
-def test_look_at_points_the_pupil(make_eye):
-    eye = make_eye()
-    before = eye._angle          # noqa: SLF001
-    eye.set_look(before + 1.5)
-    assert eye._angle != before  # noqa: SLF001
-
-
 def test_tracker_stops_when_hidden_and_backs_off_when_the_cursor_rests(monkeypatch, make_eye):
     """追鼠标：鼠标 2 秒内动过 60ms 一拍，歇着就退到 400ms；在想的时候（外圈要转）照样快；
     藏起来就停——常驻的 60ms 计时器会让整个进程永远闲不下来。"""

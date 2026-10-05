@@ -1,8 +1,10 @@
 """小眼睛的画法：眼球、贴边半胶囊、状态外圈、软阴影（2026-09-25，P7「小眼睛上桌面」）。
 
 定位
-- 纯 QPainter，不建控件。桌面上那只眼睛（EyeAssistant）、它的泡、以后侧栏「明言AI」那一项的
-  图标都从这里取同一套画法——一只眼睛在两处各画一份，迟早画成两只不一样的眼睛。
+- 纯 QPainter，不建控件。桌面上那只眼睛（EyeAssistant）、它的泡都从这里取同一套画法——
+  一只眼睛在两处各画一份，迟早画成两只不一样的眼睛。原先还有一个烙成位图的 ``eye_icon``
+  （打算给侧栏「明言AI」那一项用），侧栏一直用的是 ``line_icons`` 的线条眼睛，它只剩用例在调，
+  2026-10-04 卡顿与瘦身第五波删了；真要一枚整只眼的图标，照 ``paint_eye`` 现画，别再烙位图。
 - 线条图标不在这里：图标只有 ``ui/widgets/line_icons.py`` 一处（改版计划「统一接口约定」），
   这里不另起 ``line_icon``。四个泡要的 chat / format / check / workbench 那边都有。
 
@@ -44,12 +46,9 @@ from typing import Callable
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
-    QGuiApplication,
-    QIcon,
     QPainter,
     QPainterPath,
     QPen,
-    QPixmap,
     QRegion,
 )
 
@@ -324,34 +323,6 @@ def paint_state_ring(p: QPainter, rect, edge: str, state: str, spin: float = 0.0
             p.drawPath(outline)
     finally:
         p.restore()
-
-
-# ---------------------------------------------------------------- 图标
-
-def _ratio() -> float:
-    app = QGuiApplication.instance()
-    try:
-        return max(1.0, float(app.devicePixelRatio())) if app is not None else 1.0
-    except AttributeError:
-        return 1.0
-
-
-def eye_icon(size: int) -> QIcon:
-    """一枚眼睛图标（整只眼，含蓝底盘），给侧栏「明言AI」那一项这类地方用。
-
-    颜色在这一刻取定、烙进位图：换主题之后要重新调一次（同 ``line_icons.bind_icon`` 那条）。
-    """
-    side = max(8, int(size))
-    ratio = _ratio()
-    pm = QPixmap(int(round(side * ratio)), int(round(side * ratio)))
-    pm.setDevicePixelRatio(ratio)
-    pm.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pm)
-    try:
-        paint_eye(painter, QPointF(side / 2.0, side / 2.0), side / 2.0 - 0.5, 0.6, 0.0)
-    finally:
-        painter.end()
-    return QIcon(pm)
 
 
 # ---------------------------------------------------------------- Win7 兜底

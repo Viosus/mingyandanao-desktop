@@ -55,7 +55,6 @@ _NO_EXPORTS = "没有导出记录。"
 
 class DeliverActivity(PageActivity):
     page_key = "deliver"
-    theme_key = "order"
     page_title = "交付"
 
     def _build(self) -> None:

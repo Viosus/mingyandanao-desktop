@@ -29,6 +29,22 @@ pytest.importorskip("pypdfium2")
 pytest.importorskip("reportlab")
 
 
+def _rotation(path) -> int:
+    """第 1 页在文件里写着的 `/Rotate`（度）——直接问 pdfium，不经过被测模块（原先借的是
+    `pdf_rotate.current_rotation`，它只剩用例在调，2026-10-04 删了）。开、读、关都在锁里。"""
+    import pypdfium2 as pdfium
+
+    from bll import pdfium_guard
+
+    with pdfium_guard.held():
+        doc = pdfium.PdfDocument(str(path))
+        page = doc[0]
+        try:
+            return int(page.get_rotation()) % 360
+        finally:
+            pdfium_guard.close_quietly(page, doc)
+
+
 def _upright_pdf(path: Path) -> Path:
     """一页正立的 PDF，上面有一张有框线的表。"""
     from reportlab.lib.pagesizes import A4
@@ -95,9 +111,9 @@ def test_the_chosen_turn_is_really_written_into_the_copy(tmp_path) -> None:
     src = _upright_pdf(tmp_path / "要转的.pdf")
     out, why = pdf_rotate.rotated_copy(src, 90, out_dir=tmp_path / "cache")
     assert out != src and out.is_file()
-    assert pdf_rotate.current_rotation(out) == 90
+    assert _rotation(out) == 90
     assert "90" in why
-    assert pdf_rotate.current_rotation(src) == 0, "原件一个字节都不许动"
+    assert _rotation(src) == 0, "原件一个字节都不许动"
 
 
 def test_the_same_file_and_turn_hits_the_cache(tmp_path) -> None:
@@ -322,7 +338,7 @@ def test_turning_a_sideways_page_upright_fixes_the_table(tmp_path) -> None:
     from bll.formats import pdf_rotate
 
     src = _sideways_pdf(tmp_path / "躺着的.pdf")
-    assert pdf_rotate.current_rotation(src) == 0, "这就是用户说的「没有旋转过」"
+    assert _rotation(src) == 0, "这就是用户说的「没有旋转过」"
 
     def shape(path):
         with pdfplumber.open(str(path)) as pdf:

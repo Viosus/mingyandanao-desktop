@@ -406,22 +406,6 @@ class EyeAssistant(QWidget):
         if tip != self.toolTip():
             self.setToolTip(tip)
 
-    def set_look(self, angle: float) -> None:
-        """让它看向某个方向（弧度）。AI 流式输出时看向对话栏。"""
-        self._angle = angle
-        self._offset = 1.0
-        self.update()
-
-    def look_at(self, widget: QWidget) -> None:
-        """看向某个控件（比记弧度直观）。"""
-        if widget is None or not widget.isVisible():
-            return
-        target = widget.mapToGlobal(widget.rect().center())
-        here = self.geometry().topLeft() + self._eye_center().toPoint()
-        dx, dy = target.x() - here.x(), target.y() - here.y()
-        if math.hypot(dx, dy) >= 1.0:
-            self.set_look(math.atan2(dy, dx))
-
     # ---------------------------------------------------------------- 追鼠标
 
     def _wants_fast(self, now: float) -> bool:

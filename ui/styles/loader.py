@@ -50,17 +50,17 @@ _TOKEN_RE = re.compile(r"@\{([a-zA-Z][\w.]*)(?:\|(lighten|darken):(\d{1,3}))?\}"
 _HEIGHT_RE = re.compile(r"\b(min-height|max-height)\s*:\s*(\d+)px")
 _FONT_SIZE_RE = re.compile(r"\bfont-size\s*:\s*(\d+)px")
 
-# 页面 key → qss 文件名（文件不存在时按空样式处理，占位页可先不建 qss）
+# 页面 key → qss 文件名。**只登记真有文件的页**（2026-10-04 卡顿与瘦身第五波）：原先还列着 dwg / dict /
+# kb / settings / about 五个磁盘上没有的文件（dwg 那一页 2026-09-06 就删了，另外四页从来没有专属样式），
+# 每次拼全应用样式都白拿五个文件名去碰一下磁盘；`_read` 对不存在的文件回空串，删掉它们一个像素都不变。
+# 哪一页要加专属样式：在 pages/ 下建文件、再在这里登一行——**两步缺一不可**，只建文件不登记，那份样式
+# 一条都进不了全应用样式表、也不报错。`tests/test_qss_guards.py` 两个方向都盯着：这张表里每一行都有文件，
+# pages/ 与 widgets/ 下每一份 qss 都登记了
 PAGE_STYLES: dict[str, str] = {
     "chat": "chat.qss",
     "orders": "orders.qss",
     "check": "check.qss",
-    "dwg": "dwg.qss",
     "pricing": "pricing.qss",
-    "dict": "dict.qss",
-    "kb": "kb.qss",
-    "settings": "settings.qss",
-    "about": "about.qss",
     "home": "home.qss",
     # 2026-09-25 改版 P8a：明言大脑的两页（数据在手机版服务器上）。文件先由第一波建空、登记在这里，
     # 两页的作者各填各的——本表只此一处，两页并行写时谁都不用再动 loader.py

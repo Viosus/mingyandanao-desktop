@@ -157,7 +157,7 @@ def test_the_ai_bubble_with_the_window_up_opens_the_panel_not_the_dock(win):
 
 def test_a_chat_in_the_small_window_comes_back_when_you_ask_for_it_in_the_window(win):
     """对话正借在小窗里、主窗口在桌面上时双击眼睛：对话还回窗里，不开第二份。"""
-    win._on_eye_menu("chat")                                           # noqa: SLF001
+    win._eye_ctl.on_eye_menu("chat")                                   # noqa: SLF001
     assert win.chat_mode() == "dock"
     win._eye_ctl.on_eye_double_clicked()                               # noqa: SLF001
     assert win._dock.current_key() == ""                               # noqa: SLF001
@@ -367,7 +367,7 @@ def test_maximized_window_restores_maximized(win):
 def test_eye_state_follows_the_floating_chat(win):
     """对话借在小窗里时（`window()` 是小窗）眼睛照样知道它在想、出了错——原先靠 `self.window()`
     找眼睛，借走之后就一声不吭地停了。出错的红圈不许被紧跟着的「闲着」冲掉。"""
-    win._on_eye_menu("chat")                                           # noqa: SLF001
+    win._eye_ctl.on_eye_menu("chat")                                   # noqa: SLF001
     chat = win._chat                                                   # noqa: SLF001
     assert chat.window() is win._dock                                  # noqa: SLF001
     chat._set_busy(True)                                               # noqa: SLF001

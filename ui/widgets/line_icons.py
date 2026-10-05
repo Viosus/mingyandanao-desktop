@@ -4,7 +4,8 @@
 标签……），我们这边要一套意思对得上的：首页、资源（文件夹）、明言AI（眼睛）、整理、核对、
 知识库、客户、会话记录、设置，外加搜索、网格 / 列表切换、筛选、排序、刷新、更多、
 展开、发送、附件、导出合同、图纸、加客户、加知识库、新建对话、对话历史……
-（「收起侧栏」那枚 2026-09-27 随侧栏改成鼠标展开、收起键退休一起删了：全仓没有第二个用它的地方。）
+（「收起侧栏」那枚 2026-09-27 随侧栏改成鼠标展开、收起键退休一起删了：全仓没有第二个用它的地方。
+带淡色圆底的那种 `IconBadge` 2026-10-04 卡顿与瘦身第五波删了：写下之后一次都没被用过，首页卡片用的是 `IconButton`。）
 2026-09-26 文字键换图标键（用户「系统性的查找可以替换成图标的按键，减少所谓的文字按键」）
 又补了删除、复制、改、存、下载、上传、外部程序打开、归到（链环）、放大缩小、左右转、
 右侧功能栏、原始大小这一批；换过去的键用 `IconButton(..., label=原来的字)`，读屏名就是那几个字。
@@ -504,32 +505,3 @@ class IconButton(QPushButton):
     def leaveEvent(self, event) -> None:  # noqa: N802
         self.update()
         super().leaveEvent(event)
-
-
-class IconBadge(QWidget):
-    """首页「你还可以」卡片上那枚：浅强调色的圆底 + 强调色的线条图标（得到1 里那种淡紫圆）。"""
-
-    def __init__(self, name: str, parent: QWidget | None = None, *, size: int = 0) -> None:
-        super().__init__(parent)
-        self._name = name
-        side = int(size or T.px(34))
-        self.setFixedSize(side, side)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-
-    def icon_name(self) -> str:
-        return self._name
-
-    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
-        painter = QPainter(self)
-        try:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(token_color("accent.soft"))
-            painter.drawEllipse(QRectF(self.rect()))
-            s = self.width() * 0.52
-            box = QRectF((self.width() - s) / 2.0, (self.height() - s) / 2.0, s, s)
-            paint_icon(painter, box, self._name, token_color("accent.icon"),
-                       stroke=max(1.2, s * 0.085))
-        finally:
-            painter.end()
-

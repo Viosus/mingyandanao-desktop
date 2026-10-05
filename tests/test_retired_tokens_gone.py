@@ -10,6 +10,10 @@
 3. 不许按拼接取 `state.` / `brand.` 一族（`f"state.{level}"`、`"brand." + x`）——那样的写法静态扫不到，
    有一处就等于第 1 条形同虚设。
 
+2026-10-04 第五波又删了五个：四维度键 `accent.order / check / chat / dwg`（值一直等于 accent.primary，
+只为 QSS 兼容留着，QSS 改写完就没人用了）与 `bg.index`（2026-09-24 退休的索引栏那一档）。同一道扫描
+一起盯着；第 3 条的拼接只管 `state.` / `brand.` 两族（`accent.` / `bg.` 全仓没有拼接取色名的写法）。
+
 Python 3.8 能跑（Win7 那一版）：只用 `ast.Constant` / `ast.JoinedStr` / `ast.BinOp`。
 """
 
@@ -23,7 +27,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-_GONE = ("brand.green", "state.ok")
+_GONE = ("brand.green", "state.ok",
+         # 2026-10-04 第五波
+         "accent.order", "accent.check", "accent.chat", "accent.dwg", "bg.index")
 _DIRS = ("activity", "bll", "ui", "tools", "packaging")
 _FAMILIES = ("state.", "brand.")
 

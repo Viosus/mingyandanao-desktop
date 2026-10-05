@@ -44,15 +44,17 @@ def conn(tmp_path):
 
 # ---------------------------------------------------------------- 对话
 
-def test_chat_prompt_carries_rules_then_pages_and_keeps_the_two_tuple(conn, pages) -> None:
-    """2026-09-30 起对话的规则也从规则库挑（原先 skill_entries 那一段并进来了）：规则段在前、知识段在后。"""
-    from bll.ai.chat_service import build_system_prompt, build_system_prompt_ex
+def test_chat_prompt_carries_rules_then_pages(conn, pages) -> None:
+    """2026-09-30 起对话的规则也从规则库挑（原先 skill_entries 那一段并进来了）：规则段在前、知识段在后。
+    （原名「…_and_keeps_the_two_tuple」：只回二元组的 `build_system_prompt` 2026-10-04 删了，生产代码早就
+    直接调 `build_system_prompt_ex`；带不带 user_text 拼出来的提示词一样，下面照旧比着。）"""
+    from bll.ai.chat_service import build_system_prompt_ex
     from bll.knowledge.assemble import RULES_HEAD
 
     pages["pages"] = [_page("rule-neg", "负色号是关闭层", feature="chat", kind="rule"),
                       _page("co", "本厂对账单按最低计费面积算", feature="chat"),
                       _page("fmt", "只给转格式的", feature="format")]
-    prompt, fell_back = build_system_prompt(conn, "check", "normal")
+    prompt, fell_back, _asm = build_system_prompt_ex(conn, "check", "normal")
     assert not fell_back
     assert "负色号是关闭层" in prompt and "本厂对账单按最低计费面积算" in prompt
     assert "只给转格式的" not in prompt
@@ -61,14 +63,14 @@ def test_chat_prompt_carries_rules_then_pages_and_keeps_the_two_tuple(conn, page
     assert p2 == prompt and asm is not None and asm.included == ["db:co"]
     assert asm.rules == ["db:rule-neg"]
     # 维护模式那句仍在最后
-    maint, _ = build_system_prompt(conn, "check", "maintenance")
+    maint, _fb, _asm = build_system_prompt_ex(conn, "check", "maintenance")
     assert maint.index("〔公司知识") < maint.index("【本会话是维护模式】")
 
 
 def test_chat_prompt_is_unchanged_when_there_are_no_pages(conn, pages) -> None:
-    from bll.ai.chat_service import _HARD_RULES, build_system_prompt
+    from bll.ai.chat_service import _HARD_RULES, build_system_prompt_ex
 
-    prompt, _ = build_system_prompt(conn, "check", "normal")
+    prompt, _fb, _asm = build_system_prompt_ex(conn, "check", "normal")
     assert "〔公司知识" not in prompt and prompt.endswith(_HARD_RULES)
 
 

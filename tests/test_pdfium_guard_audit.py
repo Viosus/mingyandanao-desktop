@@ -138,11 +138,11 @@ def test_images_and_rotation_hold_the_lock(audit, pdfs, tmp_path):
     path, said = any_export.pdf_to_images(pdfs["text"], dpi=40)
     assert path and Path(path).is_file(), said
     assert pdf_rotate.page_count(pdfs["text"]) == 3
-    assert pdf_rotate.current_rotation(pdfs["text"]) == 0
     png, said = pdf_rotate.preview_png(pdfs["scan"], turn=90, max_px=300)
     assert png, said
     out, said = pdf_rotate.rotated_copy(pdfs["text"], 90, out_dir=tmp_path / "rot")
-    assert Path(out) != pdfs["text"] and pdf_rotate.current_rotation(out) == 90
+    # 写进去的角度由 test_pdf_rotate_confirm 验；这里只管锁（`current_rotation` 2026-10-04 删了）
+    assert Path(out) != pdfs["text"] and Path(out).is_file()
     img, why = any_export.image_for_cad(pdfs["scan"])
     assert img and not why
     _check(audit)

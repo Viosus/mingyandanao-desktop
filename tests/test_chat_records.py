@@ -1,4 +1,11 @@
-"""客户沟通记录的解析与导入（bll/store/chat_records.py）。"""
+"""客户沟通记录的存取（bll/store/chat_records.py）。
+
+2026-10-04 卡顿与瘦身第五波：导入聊天记录那一整条（微信 txt / CSV 解析、按文件幂等导入）删了——界面上
+2026-09-08 起就没有入口，只剩这里的四条用例在调，用例一起删了。留下的是还在用的那几样：
+明言AI 记沟通要点（`add_message` + `normalize_stamp`），以及 `customer_overview.chat_part` 读的
+`list_messages`（倒序）/ `count_messages`（按客户名单 / 按单号）——D2 之后生产路径不再走 chat_part
+（资源页都传 include_chat=False），那边删了这两个就跟着删。
+"""
 
 import sys
 from pathlib import Path
@@ -11,95 +18,47 @@ import pytest  # noqa: E402
 
 from bll.store import chat_records, db  # noqa: E402
 
-_WECHAT_TXT = """\
-这一行在任何头行之前，认不出
-2026-09-01 10:23:45 张三
-今天的料单发你了
-第二行也是这条的正文
-2026-09-01 10:24 李四：收到，下午回你
-2026/9/2 9:05:00 张三
-[图片]
-2026-09-02 09:06 张三：[语音]
-2026-13-40 10:00 坏日期
-"""
 
-
-def test_parse_wechat_txt_two_shapes_and_markers():
-    res = chat_records.parse_chat_text(_WECHAT_TXT)
-    assert res.fmt == "txt"
-    assert res.unparsed == 2                     # 头行前的一行 + 坏日期那行
-    assert [m.sent_at for m in res.messages] == [
-        "2026-09-01 10:23:45", "2026-09-01 10:24:00", "2026-09-02 09:05:00", "2026-09-02 09:06:00"]
-    assert res.messages[0].sender == "张三"
-    assert res.messages[0].content == "今天的料单发你了\n第二行也是这条的正文"
-    assert res.messages[1].sender == "李四" and res.messages[1].content == "收到，下午回你"
-    assert res.messages[2].message_type == "image"
-    assert res.messages[3].message_type == "voice"
-    assert res.messages[0].message_type == "text"
-
-
-def test_parse_csv_chinese_header():
-    text = "时间,发送人,内容,附件\n2026-09-01 10:00,张三,料单,D:/x/a.jpg\n坏时间,李四,内容,\n"
-    res = chat_records.parse_chat_csv(text)
-    assert res.fmt == "csv" and res.unparsed == 1
-    assert len(res.messages) == 1
-    m = res.messages[0]
-    assert m.sent_at == "2026-09-01 10:00:00" and m.sender == "张三"
-    assert m.attachment_path == "D:/x/a.jpg"
-
-    with pytest.raises(ValueError, match="时间"):
-        chat_records.parse_chat_csv("发送人,内容\n张三,x\n")
-
-
-def test_import_is_idempotent_and_reports_unparsed(tmp_path):
+def test_add_message_lists_newest_first_and_counts_by_name_and_order():
     conn = db.connect(":memory:")
-    from bll.sources.store import upsert_customer
-
-    cid = upsert_customer(conn, "山东冠鲁玻璃", aliases=["冠鲁"])
-    f = tmp_path / "微信聊天.txt"
-    f.write_text(_WECHAT_TXT, encoding="utf-8")
-
-    res = chat_records.import_chat_file(conn, f, customer="冠鲁")
-    assert res.ok and res.added == 4 and res.skipped == 0 and res.unparsed == 2
-    assert "4 条" in res.message and "2 行认不出" in res.message
-    rows = chat_records.list_messages(conn, ["冠鲁"], limit=50)
-    assert len(rows) == 4
-    assert rows[0]["sent_at"] == "2026-09-02 09:06:00"       # 倒序
-    assert all(r["customer_id"] == cid for r in rows)        # 别名对到了档案
-
-    again = chat_records.import_chat_file(conn, f, customer="冠鲁")
-    assert again.ok and again.added == 0 and again.skipped == 4
-    assert "之前已经导入过" in again.message and "0 条" not in again.message
-    assert chat_records.count_messages(conn, ["冠鲁"]) == 4
-
-    # 补带单号再导：不重复插，旧记录补挂到单号
     from bll.store.order_ops import create_order
 
     oid, _no = create_order(conn, customer="山东冠鲁玻璃", contract_no="N1")
-    third = chat_records.import_chat_file(conn, f, customer="冠鲁", order_id=oid)
-    assert third.added == 0 and "4 条已有记录补挂到了当前合同号" in third.message
-    assert chat_records.count_messages(conn, ["冠鲁"], order_id=oid) == 4
+    chat_records.add_message(conn, customer="冠鲁", sender="张三", content="料单发你了",
+                             sent_at="2026-09-01 10:23:45")
+    chat_records.add_message(conn, customer="冠鲁", sender="李四", content="收到，下午回你",
+                             sent_at="2026-09-02 09:06:00", order_id=oid)
+    chat_records.add_message(conn, customer="乙客户", sender="王五", content="无关",
+                             sent_at="2026-09-03 08:00:00")
 
-    # 同一份文件归给另一个客户是另一回事（群聊里两家都在）
-    other = chat_records.import_chat_file(conn, f, customer="乙客户")
-    assert other.added == 4 and chat_records.count_messages(conn, ["乙客户"]) == 4
+    rows = chat_records.list_messages(conn, ["冠鲁"], limit=50)
+    assert [r["content"] for r in rows] == ["收到，下午回你", "料单发你了"]      # 倒序
+    assert rows[0]["sender"] == "李四" and rows[0]["source"] == "manual"
+    assert chat_records.count_messages(conn, ["冠鲁"]) == 2
+    assert chat_records.count_messages(conn, [], order_id=oid) == 1
+    assert len(chat_records.list_messages(conn, [], limit=50)) == 3             # 名单为空 = 全部客户
+    assert len(chat_records.list_messages(conn, [], limit=1)) == 1
     conn.close()
 
 
-def test_import_requires_customer_and_handles_gbk(tmp_path):
+def test_add_message_needs_a_customer():
     conn = db.connect(":memory:")
-    f = tmp_path / "gbk.txt"
-    f.write_bytes("2026-09-01 10:00 张三：你好\n".encode("gb18030"))
-
-    res = chat_records.import_chat_file(conn, f, customer="")
-    assert not res.ok and "先选一个客户" in res.message
-
-    res = chat_records.import_chat_file(conn, f, customer="某客户")
-    assert res.ok and res.added == 1
-    assert chat_records.list_messages(conn, ["某客户"])[0]["content"] == "你好"
-
-    empty = tmp_path / "空.txt"
-    empty.write_text("没有任何头行\n", encoding="utf-8")
-    res = chat_records.import_chat_file(conn, empty, customer="某客户")
-    assert not res.ok and "没读出任何一条" in res.message
+    with pytest.raises(ValueError):
+        chat_records.add_message(conn, customer="  ", sender="s", content="c",
+                                 sent_at="2026-09-01 10:00:00")
     conn.close()
+
+
+def test_normalize_stamp_takes_both_shapes_and_rejects_bad_dates():
+    """明言AI 记要点时校验时间用的（`bll/ai/tools._add_chat_note`）。"""
+    assert chat_records.normalize_stamp("2026/9/1 10:23") == "2026-09-01 10:23:00"
+    assert chat_records.normalize_stamp("2026-09-01 10:23:45") == "2026-09-01 10:23:45"
+    assert chat_records.normalize_stamp("2026-13-40 10:00") is None
+    assert chat_records.normalize_stamp("昨天") is None
+
+
+def test_the_import_pipeline_is_gone():
+    """导入聊天记录 2026-10-04 删了：别让它半截长回来（要重新接，从 git 历史里取整条）。"""
+    for name in ("import_chat_file", "parse_chat_text", "parse_chat_csv", "MESSAGE_TYPE_ZH",
+                 "classify_content", "ChatImportResult"):
+        assert not hasattr(chat_records, name), name

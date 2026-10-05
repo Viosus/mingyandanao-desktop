@@ -29,8 +29,11 @@ from ui.styles.loader import mark_page_key
 class PageActivity(QWidget):
     """带 pageKey 标记与导航能力的页面基类。
 
-    `theme_key` 留着只是各页的一个无害类属性（2026-10-04 起不再设 themeKey 属性、不再多抛光一遍：
-    没有一条 QSS 认它）。
+    原先还有一个 `theme_key` 类属性（四维度配色那一套：每页挂一个 themeKey 给 QSS 认）。
+    2026-10-04 先是不再设 themeKey 属性、不再多抛光一遍（没有一条 QSS 认它）；同日第五波连这个属性
+    和 13 页的那一行 `theme_key = "..."` 一起删了——全仓没有一处读它。资源页（orders_activity）与
+    会议页（meetings_activity）那两行不归第五波那一路改，交给各自的作者删
+    （`tests/test_single_accent.py` 的 `_THEME_KEY_LEFT` 记着这两页，删完清空）。
     """
 
     #: 页面 → 壳层：请求跳到 page_key，带 params（dict 或 None）
@@ -45,7 +48,6 @@ class PageActivity(QWidget):
     back_state_changed = Signal()
 
     page_key: str = ""
-    theme_key: str = "order"
     page_title: str = ""
     #: 这一页的几件控件正被眼睛那扇小窗借着时，小窗把自己挂在这儿（2026-09-25，P7）。
     #: 页面本身还在主窗口里，只有几件被借过去——从小窗里点出来的对话框与菜单要挂在小窗名下，

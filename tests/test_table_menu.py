@@ -525,18 +525,29 @@ def test_a_month_header_is_not_a_card_for_the_menu() -> None:
     assert menu_obj.selected_rows() == rows
 
 
+def _copied_by_table(tmenu, table, r: int) -> str:
+    """表格第 r 行右键「复制整行」复制出去的那一段——走真菜单（`RowMenu.row_text` 那个只给用例用的
+    转调 2026-10-04 删了）。"""
+    QApplication.clipboard().setText("")
+    menu = tmenu.build_menu(_table_pos(table, r))
+    next(a for a in menu.actions() if a.text() == "复制整行").trigger()
+    return QApplication.clipboard().text()
+
+
 def test_card_copy_all_is_the_table_row_and_ctrl_c_copies_it() -> None:
     calls: list = []
     table, tmenu, grid, cmenu, rows = _pair("order", calls)
+    first, second = _copied_by_table(tmenu, table, 0), _copied_by_table(tmenu, table, 1)
+    assert first and second and first != second
     menu = cmenu.build_menu(grid.card_rect(rows[0]["id"]).center())
     next(a for a in menu.actions() if a.text() == "复制全部信息").trigger()
-    assert QApplication.clipboard().text() == tmenu.row_text(0)
+    assert QApplication.clipboard().text() == first
     assert "已复制全部信息" in calls[-1][1]
 
     grid.selectAll()
     QApplication.clipboard().setText("")
     QTest.keyClick(grid, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
-    assert QApplication.clipboard().text() == f"{tmenu.row_text(0)}\n{tmenu.row_text(1)}"
+    assert QApplication.clipboard().text() == f"{first}\n{second}"
 
 
 def test_card_copy_cell_is_the_item_under_the_pointer() -> None:

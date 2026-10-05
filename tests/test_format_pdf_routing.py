@@ -334,7 +334,7 @@ def test_truncation_is_reported_with_where_it_stopped() -> None:
 def test_model_tables_are_always_review_and_wording_is_honest(monkeypatch, tmp_path) -> None:
     """数字回查全过 **不等于** 这张表对了：它查不出行列错位。措辞与 needs_review 都照这个口径。"""
     import bll.exports as ex
-    from bll.formats.any_export import export_content_xlsx
+    from bll.formats.any_export import export_content_as
 
     (tmp_path / "exports").mkdir()
     monkeypatch.setattr(ex, "export_root", lambda: tmp_path / "exports")
@@ -343,7 +343,7 @@ def test_model_tables_are_always_review_and_wording_is_honest(monkeypatch, tmp_p
     _stub(monkeypatch, '{"headers":["编号","高度H（mm）","宽度W（mm）","数量/片",'
                        '"面积/㎡","单价元/㎡","金额/元"],'
                        '"rows":[["7920","2415","1","19.1268","610.00","11667.35",""]]}', seen)
-    path, said = export_content_xlsx(_s(TEXT_PDF), layout_key="contract")
+    path, said = export_content_as(_s(TEXT_PDF), fmt="xlsx", layout_key="contract")
     assert path
     assert "没查它落在哪一列哪一行" in said
 
@@ -361,13 +361,13 @@ def test_model_tables_are_always_review_and_wording_is_honest(monkeypatch, tmp_p
 def test_layout_pins_the_headers_even_if_the_model_drifts(monkeypatch, tmp_path) -> None:
     """选了「加工承揽合同」版式，表头就以模板那一份为准——模型改了列名也摆正，并如实说一句。"""
     import bll.exports as ex
-    from bll.formats.any_export import export_content_xlsx
+    from bll.formats.any_export import export_content_as
 
     (tmp_path / "exports").mkdir()
     monkeypatch.setattr(ex, "export_root", lambda: tmp_path / "exports")
     seen: dict = {}
     _stub(monkeypatch, '{"headers":["编号","高","宽"],"rows":[["A1","100","50"]]}', seen)
-    path, said = export_content_xlsx(_s(TEXT_PDF), layout_key="contract")
+    path, said = export_content_as(_s(TEXT_PDF), fmt="xlsx", layout_key="contract")
     from openpyxl import load_workbook
 
     heads = [c.value for c in load_workbook(path)["内容"][1]]

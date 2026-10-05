@@ -108,15 +108,8 @@ def test_delete_order_only_unbinds():
     conn.close()
 
 
-def test_delete_task_sheets_and_chat():
-    conn = db.connect(":memory:")
-    ts = conn.execute("INSERT INTO task_sheets(task_no, customer) VALUES('T1','甲')").lastrowid
-    conn.execute("INSERT INTO task_lines(task_sheet_id, glass_no) VALUES(?, 'G')", (ts,))
-    mid = chat_records.add_message(conn, customer="甲", sender="s", content="c",
-                                   sent_at="2026-09-01 10:00:00")
-    conn.commit()
-    assert "1 张任务单" in deletes.delete_task_sheets(conn, [ts])
-    assert conn.execute("SELECT COUNT(*) FROM task_lines").fetchone()[0] == 0
-    assert "1 条沟通记录" in deletes.delete_chat_messages(conn, [mid])
-    assert conn.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 0
-    conn.close()
+def test_task_sheet_and_chat_deletes_are_gone():
+    """删任务单 / 删沟通记录 2026-10-04 删了：唯一的调用方（资源页任务单明细表与沟通记录页签的右键
+    「删除」）同日随 D2 删了，之后只剩用例在调。ERPF 里从此没有删这两样的路，删合同号只解绑（上一条）。"""
+    assert not hasattr(deletes, "delete_task_sheets")
+    assert not hasattr(deletes, "delete_chat_messages")

@@ -276,7 +276,7 @@ def _mk(p):
 
 
 def test_exports_land_in_export_dir_and_register_as_converted(monkeypatch, tmp_path) -> None:
-    from bll.formats.any_export import export_content_xlsx, export_text_file
+    from bll.formats.any_export import export_content_as, export_text_file
     from bll.store import db as db_mod
 
     _use_temp_db(monkeypatch, tmp_path)
@@ -290,7 +290,7 @@ def test_exports_land_in_export_dir_and_register_as_converted(monkeypatch, tmp_p
         path, said = export_text_file(src, conn=conn, progress=notes.append)
         assert path and Path(path).is_file() and "12.5" in Path(path).read_text(encoding="utf-8-sig")
         assert "直接" in said and notes
-        path2, said2 = export_content_xlsx(src, conn=conn)
+        path2, said2 = export_content_as(src, fmt="xlsx", conn=conn)
         assert path2 and Path(path2).suffix == ".xlsx" and "1 行" in said2
         wb = openpyxl.load_workbook(path2)
         assert wb.sheetnames == ["内容", "说明"]

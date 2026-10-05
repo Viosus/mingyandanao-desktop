@@ -115,7 +115,7 @@ def test_margin_is_actually_saved(win) -> None:
 
 def test_clicking_the_eye_shows_something(win) -> None:
     """点眼睛必须有看得见的变化：头上冒四个泡（2026-09-23 用户拍板）。"""
-    win._on_eye_clicked()                          # noqa: SLF001
+    win._eye_ctl.on_eye_clicked()                  # noqa: SLF001
     _app.processEvents()
     assert win._bubbles.isVisible(), "点了眼睛，头上什么都没冒出来"      # noqa: SLF001
 
@@ -123,7 +123,7 @@ def test_clicking_the_eye_shows_something(win) -> None:
 def test_picking_the_ai_bubble_focuses_the_input(win) -> None:
     """点「明言AI」那个泡：主窗口摆在桌面上时开**窗里右半边**的明言AI 栏（改版计划定稿），
     光标落进输入框本身（不是容器）。"""
-    win._on_eye_clicked()                          # noqa: SLF001
+    win._eye_ctl.on_eye_clicked()                  # noqa: SLF001
     win._bubbles.buttons()[0].click()              # noqa: SLF001
     _app.processEvents()
     assert win.chat_mode() == "panel", "主窗口在桌面上，明言AI 该开在窗里右边"
@@ -133,7 +133,7 @@ def test_picking_the_ai_bubble_focuses_the_input(win) -> None:
 
 def test_the_small_chat_window_focuses_its_input(win) -> None:
     """右键「打开小对话框」：小窗出来，光标落进小窗里的输入框（它是能拿焦点的窗）。"""
-    win._on_eye_menu("chat")                       # noqa: SLF001
+    win._eye_ctl.on_eye_menu("chat")               # noqa: SLF001
     _app.processEvents()
     assert win._dock.current_key() == "chat"       # noqa: SLF001
     assert win._dock.isAncestorOf(win._chat._input)  # noqa: SLF001
@@ -164,7 +164,7 @@ def test_eye_can_be_turned_off_and_takes_effect_at_once(win) -> None:
     """右键「不显示眼睛助手」→ 当场消失，且配置里记下来。"""
     from bll.config import load_ui_config
 
-    win._on_eye_menu("hide")                       # noqa: SLF001
+    win._eye_ctl.on_eye_menu("hide")               # noqa: SLF001
     assert win._eye.isHidden()                     # noqa: SLF001
     assert ((load_ui_config() or {}).get("eye") or {}).get("enabled") is False
 

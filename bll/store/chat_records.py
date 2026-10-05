@@ -1,46 +1,39 @@
-"""客户沟通记录：存取与导入（接单页「沟通记录」页签，2026-09-04）。
+"""客户沟通记录的存取（2026-09-04 建；接单页「沟通记录」页签那一路）。
 
 定位
 ----
-客户公司此前没有一个地方管客户的聊天记录、图纸、料单（用户原话）。接单页做成
-「客户工作台」后，沟通记录成为第三个页签。ERPF 自己**不采集微信**——微信侧归兄弟
-项目（明言大脑 / 小程序，见 docs/工厂考察答案_修改需求映射.md ⑤-B1），ERPF 只管
-**落到本机之后的记录**：微信电脑版导出的聊天 txt、或按约定表头整理的 CSV。
+客户公司此前没有一个地方管客户的聊天记录、图纸、料单（用户原话）。ERPF 自己**不采集微信**——微信侧
+归兄弟项目（明言大脑 / 小程序，见 docs/工厂考察答案_修改需求映射.md ⑤-B1）。
+
+现在谁在用（2026-10-04 卡顿与瘦身第五波核过）：
+- 明言AI 的「记沟通要点」（`bll/ai/tools._add_chat_note` → `add_message`，时间先过 `normalize_stamp`）；
+- 明言AI 的「归到合同号」（`bll/store/order_ops.bind_chat_messages`，直接改表）；
+- `bll/store/customer_overview.chat_part` → `list_messages` / `count_messages`（资源页概况里那一段沟通记录）。
+  **D2 之后生产路径已经不走它**：资源页三处 `build_overview` 都传 `include_chat=False`，只剩用例在走；
+  `chat_part` 不归这一路删（交接在第五波的报告里），它删了之后这两个与 `_where` 也就跟着没人调了；
+- 若依 CRM 跟进记录的只读镜像（`bll/erp_link/follow_ups.py`，自己写表，`source='crm_follow_up'`）。
+
+**导入聊天记录那一整条 2026-10-04 删了**：「导入聊天记录」与沟通记录页签 2026-09-08 起就不在任何布局里
+（D2 当天连页面上那个页签一起删了），`import_chat_file` / `parse_chat_text` / `parse_chat_csv` 与它们独用的
+小件（txt 两种行形态、CSV 表头别名、utf-8 / gb18030 两试、幂等键）从此只剩用例在调；`MESSAGE_TYPE_ZH`
+一处都没人用。要重新接「导入聊天记录」，从 git 历史里取（最后一版在 2026-10-04 之前）。
 
 口径
 ----
 - 表 `chat_messages`（bll/store/db.py）：一条消息一行。`customer` 存客户名文本
   （与 orders.customer 同口径，按名字关联）；`customer_id` 对得上客户档案才填。
-- **幂等导入**：同一份文件导两次不产生重复——`source_ref` = 文件 sha256 前 16 位
-  + 序号，唯一索引配 `INSERT OR IGNORE`。
-- **认不出的行如实报**（铁律 3）：解析不了的行数写进返回文案，不静默丢。
-- **附件只登记路径不搬文件**：`[图片]` `[语音]` 这类标记只决定 message_type；
-  微信导出的 txt 里本来就没有附件文件，attachment_path 留空，界面显示「未提供」。
-- 标记词表现读 config/app.yaml 的 `workbench.chat_import.type_markers`（铁律 4），
-  配置缺失回落代码里的缺省。
-- 读文件先试 utf-8（带不带 BOM 都行），再试 gb18030——微信/WPS 导出两种都见过。
-
-微信电脑版导出 txt 的两种行形态（都要认）::
-
-    2026-09-01 10:23:45 张三
-    今天的料单发你了
-    2026-09-01 10:24 李四：收到，下午回你
-
-CSV 表头（中英文都认，顺序随意）：时间、发送人、内容，可选：类型、附件。
+- 标记词表现读 config/app.yaml 的 `workbench.chat_import.type_markers`（铁律 4），配置缺失回落代码里的缺省。
+  **它是给导入用的**：导入删了之后，按标记分类的 `classify_content` 跟着删了；读词表的 `type_markers`
+  （连同 `_DEFAULT_MARKERS`）只因为随包模板里还印着那一格才留着（`tests/test_config_templates_all_read.py`
+  要求模板里每一格都有程序读，而模板不归这一路改）——模板那一格与这两样要同一笔删，交接在第五波的报告里。
 """
 
 from __future__ import annotations
 
-import csv
-import hashlib
-import io
 import re
 import sqlite3
-from dataclasses import dataclass, field
-from pathlib import Path
 
 from bll.config import load_app_config
-from bll.store import dbapi
 
 #: 缺省标记词表；真值在 config/app.yaml，这里只是配置缺失时的兜底
 _DEFAULT_MARKERS: dict[str, tuple[str, ...]] = {
@@ -50,52 +43,8 @@ _DEFAULT_MARKERS: dict[str, tuple[str, ...]] = {
     "video": ("[视频]", "[Video]"),
 }
 
-MESSAGE_TYPE_ZH = {
-    "text": "文字", "image": "图片", "voice": "语音", "file": "文件", "video": "视频",
-}
-
-#: 「日期 时间 其余」——其余部分可能是「发送人」或「发送人：正文」
-_HEADER_RE = re.compile(
-    r"^(?P<date>\d{4}[-/.]\d{1,2}[-/.]\d{1,2})[ T]"
-    r"(?P<time>\d{1,2}:\d{2}(?::\d{2})?)\s+(?P<rest>\S.*)$")
 _STAMP_RE = re.compile(
     r"^(?P<date>\d{4}[-/.]\d{1,2}[-/.]\d{1,2})[ T](?P<time>\d{1,2}:\d{2}(?::\d{2})?)$")
-
-#: CSV 列名别名（小写比较）
-_CSV_ALIASES: dict[str, tuple[str, ...]] = {
-    "sent_at": ("sent_at", "时间", "发送时间", "time", "timestamp"),
-    "sender": ("sender", "发送人", "发送者", "from"),
-    "content": ("content", "内容", "正文", "message", "text"),
-    "message_type": ("message_type", "类型", "type"),
-    "attachment_path": ("attachment_path", "attachment", "附件", "附件路径"),
-}
-
-
-@dataclass
-class ParsedMessage:
-    sent_at: str
-    sender: str
-    content: str
-    message_type: str = "text"
-    attachment_path: str = ""
-
-
-@dataclass
-class ParseResult:
-    messages: list[ParsedMessage] = field(default_factory=list)
-    #: 认不出格式、被跳过的行数（如实报给用户）
-    unparsed: int = 0
-    fmt: str = ""
-
-
-@dataclass
-class ChatImportResult:
-    ok: bool
-    added: int = 0
-    skipped: int = 0
-    unparsed: int = 0
-    #: 中文人话，可直接进界面
-    message: str = ""
 
 
 # ---------------------------------------------------------------- 词表与分类
@@ -105,7 +54,7 @@ def type_markers() -> dict[str, tuple[str, ...]]:
     try:
         cfg = ((load_app_config().get("workbench") or {}).get("chat_import") or {}
                ).get("type_markers")
-    except Exception:  # noqa: BLE001 - 配置坏了不该拦住导入
+    except Exception:  # noqa: BLE001 - 配置坏了回落缺省，不往外抛
         cfg = None
     if not isinstance(cfg, dict) or not cfg:
         return dict(_DEFAULT_MARKERS)
@@ -118,15 +67,7 @@ def type_markers() -> dict[str, tuple[str, ...]]:
     return out or dict(_DEFAULT_MARKERS)
 
 
-def classify_content(content: str, markers: dict[str, tuple[str, ...]] | None = None) -> str:
-    text = (content or "").strip()
-    for mtype, toks in (markers or type_markers()).items():
-        if any(text.startswith(t) for t in toks):
-            return mtype
-    return "text"
-
-
-# ---------------------------------------------------------------- 解析
+# ---------------------------------------------------------------- 时间
 
 def _norm_time(date: str, time: str) -> str | None:
     """`2026/9/1` + `10:23` → `2026-09-01 10:23:00`。日期时间不合法返回 None。"""
@@ -148,177 +89,7 @@ def normalize_stamp(text: str) -> str | None:
     return _norm_time(m.group("date"), m.group("time")) if m else None
 
 
-def _split_sender(rest: str) -> tuple[str, str]:
-    """「张三：收到」→ (张三, 收到)；「张三」→ (张三, "")。"""
-    for sep in ("：", ":"):
-        i = rest.find(sep)
-        if i > 0:
-            return rest[:i].strip(), rest[i + 1:].strip()
-    return rest.strip(), ""
-
-
-def parse_chat_text(text: str) -> ParseResult:
-    """解析微信电脑版导出的 txt。头行之前的非空行算认不出（计入 unparsed）。"""
-    markers = type_markers()
-    result = ParseResult(fmt="txt")
-    current: ParsedMessage | None = None
-    body: list[str] = []
-
-    def flush() -> None:
-        nonlocal current, body
-        if current is not None:
-            content = "\n".join(body).strip()
-            current.content = content
-            current.message_type = classify_content(content, markers)
-            result.messages.append(current)
-        current, body = None, []
-
-    for raw in text.splitlines():
-        line = raw.rstrip("\r")
-        m = _HEADER_RE.match(line.strip())
-        if m:
-            flush()
-            stamp = _norm_time(m.group("date"), m.group("time"))
-            if stamp is None:
-                result.unparsed += 1
-                continue
-            sender, inline = _split_sender(m.group("rest"))
-            current = ParsedMessage(sent_at=stamp, sender=sender, content="")
-            body = [inline] if inline else []
-            continue
-        if current is None:
-            if line.strip():
-                result.unparsed += 1
-            continue
-        body.append(line)
-    flush()
-    return result
-
-
-def _map_columns(fieldnames: list[str]) -> dict[str, str]:
-    """把 CSV 实际表头映射到标准字段名。"""
-    out: dict[str, str] = {}
-    lowered = {str(f).strip().lower(): str(f) for f in fieldnames if f is not None}
-    for key, aliases in _CSV_ALIASES.items():
-        for alias in aliases:
-            if alias.lower() in lowered:
-                out[key] = lowered[alias.lower()]
-                break
-    return out
-
-
-def parse_chat_csv(text: str) -> ParseResult:
-    """解析约定表头的 CSV。缺「时间」或「内容」列直接抛 ValueError（中文原因）。"""
-    result = ParseResult(fmt="csv")
-    reader = csv.DictReader(io.StringIO(text))
-    if not reader.fieldnames:
-        return result
-    colmap = _map_columns(list(reader.fieldnames))
-    if "sent_at" not in colmap or "content" not in colmap:
-        raise ValueError(
-            "CSV 缺少「时间」或「内容」列。表头需含：时间、发送人、内容；可选：类型、附件。")
-    markers = type_markers()
-    for row in reader:
-        stamp_raw = str(row.get(colmap["sent_at"]) or "").strip()
-        m = _STAMP_RE.match(stamp_raw)
-        stamp = _norm_time(m.group("date"), m.group("time")) if m else None
-        if stamp is None:
-            result.unparsed += 1
-            continue
-        content = str(row.get(colmap["content"]) or "").strip()
-        sender = str(row.get(colmap.get("sender", ""), "") or "").strip()
-        mtype = str(row.get(colmap.get("message_type", ""), "") or "").strip().lower()
-        attach = str(row.get(colmap.get("attachment_path", ""), "") or "").strip()
-        result.messages.append(ParsedMessage(
-            sent_at=stamp, sender=sender, content=content,
-            message_type=mtype or classify_content(content, markers),
-            attachment_path=attach))
-    return result
-
-
-def _decode(data: bytes) -> str:
-    for enc in ("utf-8-sig", "gb18030"):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("utf-8", errors="replace")
-
-
-# ---------------------------------------------------------------- 入库
-
-def import_chat_file(conn: sqlite3.Connection, path: str | Path, *,
-                     customer: str, customer_id: int | None = None,
-                     order_id: int | None = None) -> ChatImportResult:
-    """把一份聊天导出文件归到某客户（可再归到某单号）名下。幂等：同一份文件再导一次 added=0。"""
-    p = Path(path)
-    customer = (customer or "").strip()
-    if not customer:
-        return ChatImportResult(False, message="先选一个客户，聊天记录要归到客户名下。")
-    if not p.is_file():
-        return ChatImportResult(False, message=f"找不到文件：{p}")
-    try:
-        data = p.read_bytes()
-    except OSError as exc:
-        return ChatImportResult(False, message=f"读不了这个文件：{exc}")
-
-    text = _decode(data)
-    try:
-        parsed = parse_chat_csv(text) if p.suffix.lower() == ".csv" else parse_chat_text(text)
-    except ValueError as exc:
-        return ChatImportResult(False, message=str(exc))
-
-    if not parsed.messages:
-        return ChatImportResult(
-            False, unparsed=parsed.unparsed,
-            message=(f"{p.name}：没读出任何一条消息（{parsed.unparsed} 行认不出格式）。"
-                     "txt 每条要以「日期 时间 发送人」开头，CSV 表头要有时间、发送人、内容。"))
-
-    if customer_id is None:
-        try:
-            from bll.sources.store import find_customer
-
-            found = find_customer(conn, customer)
-            customer_id = found.id if found else None
-        except dbapi.Error:
-            customer_id = None
-
-    # 幂等键带客户名：同一份导出文件归给两个客户是两回事（群聊里两家都在），
-    # 同一客户重复导才算重复
-    digest = hashlib.sha256(data).hexdigest()[:16]
-    added = skipped = rebound = 0
-    for i, m in enumerate(parsed.messages):
-        ref = f"{digest}:{customer}:{i}"
-        cur = conn.execute(
-            "INSERT OR IGNORE INTO chat_messages(customer_id, order_id, customer, sender,"
-            " message_type, content, attachment_path, sent_at, source, source_ref)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (customer_id, order_id, customer, m.sender, m.message_type or "text", m.content,
-             m.attachment_path, m.sent_at, f"import_{parsed.fmt}", ref))
-        if cur.rowcount:
-            added += 1
-            continue
-        skipped += 1
-        # 之前没带单号导过、这次带了单号再导：把旧记录补挂到单号上（不重复插）
-        if order_id is not None:
-            rebound += int(conn.execute(
-                "UPDATE chat_messages SET order_id = ? WHERE source_ref = ? AND order_id IS NULL",
-                (order_id, ref)).rowcount or 0)
-    conn.commit()
-
-    if added:
-        bits = [f"{p.name}：已归入「{customer}」名下 {added} 条"]
-        if skipped:
-            bits.append(f"跳过已导入过的 {skipped} 条")
-    else:
-        bits = [f"{p.name}：这份文件之前已经导入过「{customer}」名下，没有新增（{skipped} 条都已存在）"]
-    if rebound:
-        bits.append(f"其中 {rebound} 条已有记录补挂到了当前合同号")
-    if parsed.unparsed:
-        bits.append(f"另有 {parsed.unparsed} 行认不出格式，没有入库")
-    return ChatImportResult(True, added=added, skipped=skipped, unparsed=parsed.unparsed,
-                            message="，".join(bits) + "。")
-
+# ---------------------------------------------------------------- 存取
 
 def add_message(conn: sqlite3.Connection, *, customer: str, sender: str, content: str,
                 sent_at: str, message_type: str = "text", attachment_path: str = "",

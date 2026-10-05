@@ -88,14 +88,8 @@ def test_file_move_delete_and_doc_kind_leave_trail(conn, tmp_path):
     assert actions[:3] == ["delete_file", "set_doc_kind", "move_file"]
 
 
-def test_task_sheet_delete_leaves_trail(conn):
-    oid, _ = _order(conn)
-    conn.execute("INSERT INTO task_sheets(order_id, task_no, customer) VALUES(?, 'JX1.1', '甲客户')", (oid,))
-    conn.commit()
-    ts = conn.execute("SELECT id FROM task_sheets").fetchone()["id"]
-    assert "1 张任务单" in deletes.delete_task_sheets(conn, [ts])
-    rows = changelog.list_changes(conn, order_id=oid)
-    assert rows[0]["action"] == "delete_task_sheet" and "JX1.1" in rows[0]["text"]
+# 「删任务单留痕」那一条 2026-10-04 随 `deletes.delete_task_sheets` 一起删了（界面上删任务单的入口
+# 同日随 D2 没了）；变更日志里老的 delete_task_sheet 记录照常显示「删除任务单」（changelog 的动作表没动）。
 
 
 def test_orders_date_filter_falls_back_to_created_at(conn):

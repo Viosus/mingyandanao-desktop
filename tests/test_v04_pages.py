@@ -220,31 +220,8 @@ def test_drawing_page_is_gone(win) -> None:
     assert "dwg" not in STAGE_ORDER
 
 
-def test_digest_is_honest_about_truncation() -> None:
-    from bll.dwg.text_digest import _MAX_TEXTS, digest_texts
-
-    class T:
-        def __init__(self, t):
-            self.text = t
-
-    class Doc:
-        texts = [T(f"条目{i}") for i in range(_MAX_TEXTS + 200)]
-        drawing_nos = []
-
-    digest, note = digest_texts(Doc(), cfg={"mock": True})
-    assert digest, "mock 模式该返回演示样例"
-    assert f"{_MAX_TEXTS + 200} 条" in note and f"前 {_MAX_TEXTS} 条" in note
-
-
-def test_digest_empty_drawing_says_so() -> None:
-    from bll.dwg.text_digest import digest_texts
-
-    class Doc:
-        texts = []
-        drawing_nos = []
-
-    digest, note = digest_texts(Doc(), cfg={"mock": True})
-    assert digest == "" and "没有读出任何文字" in note
+# 「AI 整理图内文字」（bll/dwg/text_digest.py）2026-10-04 卡顿与瘦身第五波删了，它那两条用例一起删：
+# 唯一的调用方是 2026-09-06 删掉的图纸页，之后只剩用例在调；同一件事现在走整理页「提取文字 → qwen 整理」。
 
 
 # ---------------------------------------------------------------- 第 7 条 Excel

@@ -30,7 +30,6 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import httpx
 
@@ -577,14 +576,7 @@ def _read_stream(client: httpx.Client, base_url: str, api_key: str, payload: dic
 
 
 # ---------- 图片辅助（喂模型用压缩版；原图归档不动） ----------
-
-def image_data_uri(path: str, max_edge: int = 1280, quality: int = 85) -> str:
-    try:
-        data = Path(path).read_bytes()
-    except OSError as e:
-        raise LlmError(f"图片文件无法读取：{path}") from e
-    return bytes_image_data_uri(data, max_edge=max_edge, quality=quality)
-
+# 按路径读图的 `image_data_uri` 2026-10-04 卡顿与瘦身第五波删了：全仓零调用，调用方手上都已是字节
 
 def bytes_image_data_uri(data: bytes, max_edge: int = 1280, quality: int = 85) -> str:
     try:

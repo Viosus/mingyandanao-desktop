@@ -797,9 +797,6 @@ class MainWindow(QMainWindow):
         """把开在单独窗口里的那一页收回主窗口（`side` 给了摆进那一半，没给回主格当前）。"""
         return self._split_ctl.redock(key, side, index)
 
-    def move_tab(self, key: str, index: int) -> None:
-        self._split_ctl.move_tab(key, index)
-
     def show_tab_menu(self, key: str = "home", pos=None) -> None:
         """页签右键菜单（在左边分屏 / 在右边分屏 / 取消分屏 / 开到单独的窗口 / 关掉这个页签）。
         自检与 Win7 排查从这里真 exec（`main.selftest_menu_targets`）。"""
@@ -868,13 +865,6 @@ class MainWindow(QMainWindow):
         if self.is_workspace_open():
             return
         self._apply_cells(work=self._split_total(), chat=None)
-
-    def show_chat(self, *, focus: bool = False) -> None:
-        """旧名字（眼睛、老调用方）：工作区开着就半屏打开，否则占满工作区。"""
-        if self.is_workspace_open():
-            self.open_ai_panel(focus=focus)
-        else:
-            self.show_chat_page(focus=focus)
 
     def toggle_chat(self) -> bool:
         """开 / 收 AI 栏。返回开合之后「开着没有」。"""
@@ -1678,33 +1668,20 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 眼睛助手
     #
     # 2026-09-25（P7）起眼睛、四个泡、小窗口的逻辑全在 `activity/eye_controller.py`（D12），
-    # 这里只留一行转调——测试、设置页、自检、外壳按这几个名字找。
+    # 这里只留壳层自己要调的三个：设置页改了开关后重摆（`eye_reload_handler`）、对话页换状态外圈
+    # （`eye_state_handler`）、去某一页之前把小窗借走的控件还回来。点眼睛 / 点泡 / 右键菜单 / 回到工作台
+    # 那四个一行转调 2026-10-04 卡顿与瘦身第五波删了：眼睛的信号接的是控制器自己的方法，那四个只剩用例在调，
+    # 用例改成直接调 `win._eye_ctl.on_eye_clicked()` 这些。
 
     def _load_eye_position(self) -> None:
         """读配置摆好眼睛（可重入：设置页改了开关后再调一次即可生效）。"""
         self._eye_ctl.load_position()
-
-    def _on_eye_clicked(self) -> None:
-        """点眼睛 = 在它头上冒四个泡；再点一次收起来。"""
-        self._eye_ctl.on_eye_clicked()
-
-    def _on_bubble_picked(self, key: str) -> None:
-        """点了某一个泡（明言AI / 整理 / 核对 / 工作台）。"""
-        self._eye_ctl.on_bubble_picked(key)
-
-    def _on_eye_menu(self, action: str) -> None:
-        """眼睛右键菜单的动作。"""
-        self._eye_ctl.on_eye_menu(action)
 
     def set_eye_state(self, state: str) -> None:
         """AI 忙/闲/出错时换眼睛的状态外圈。对话页经 `eye_state_handler` 调它。"""
         ctl = getattr(self, "_eye_ctl", None)
         if ctl is not None:
             ctl.set_state(state)
-
-    def open_workbench(self) -> str:
-        """收起小窗，回到完整的工作界面（主窗口最小化着就拉回来）。"""
-        return self._eye_ctl.open_workbench()
 
     def _return_dock_for(self, key: str) -> None:
         """有人要去某一页：这一页的控件正被眼睛的小窗借着的话，先还回去。"""
@@ -2107,9 +2084,6 @@ class MainWindow(QMainWindow):
     def _on_footer_stats_clicked(self) -> None:
         """底栏那句「公司数据库未连接」被点了：直接去设置页「账号」那一组（动作留着，条上不写「点这里」）。"""
         self._go("settings", {"focus": "account"})
-
-    def set_footer_stats(self, text: str) -> None:
-        self._footer.set_stats(text)
 
     def _confirm_exit(self) -> None:
         """侧栏与头像菜单的「退出」：问一句，确认了才关。

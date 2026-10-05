@@ -61,7 +61,6 @@ _NO_ORDERS = "库里没有订单。"
 
 class PricingActivity(PageActivity):
     page_key = "pricing"
-    theme_key = "order"
     page_title = "报价"
 
     def _build(self) -> None:

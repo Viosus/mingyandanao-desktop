@@ -494,7 +494,6 @@ class CustomersActivity(PageActivity):
     `unsaved_reason`、`wait_idle`。"""
 
     page_key = "customers"
-    theme_key = "order"
     page_title = "客户"
 
     #: 测试注入的假 client 工厂（**设成实例属性**）；None = 按本机登录建真 client

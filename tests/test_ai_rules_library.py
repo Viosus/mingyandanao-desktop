@@ -145,14 +145,14 @@ def test_a_form_with_no_rules_at_all_says_so(monkeypatch) -> None:
 
 
 def test_the_chat_prompt_carries_chat_rules_not_format_rules(conn, as_user) -> None:
-    from bll.ai.chat_service import build_system_prompt
+    from bll.ai.chat_service import build_system_prompt_ex
     from bll.knowledge import store
 
     as_user(_who("kb.review", "rules.edit"))
     ok, _ = store.add_page(conn, Page(slug="chat-r", title="对话里先说结论", body="第一句就是结论",
                                       feature="chat", kind="rule", status="confirmed"))
     assert ok
-    prompt, _fell = build_system_prompt(conn, "intake", "normal")
+    prompt, _fell, _asm = build_system_prompt_ex(conn, "intake", "normal")
     assert "【对话里先说结论】" in prompt
     assert "需方和项目名称是两样东西" not in prompt, "转格式的规则不进对话"
 

@@ -193,11 +193,6 @@ def template_values(prof: dict | None = None, filled: Filled | None = None,
     return {k: _value_for(k, prof, filled) for k in dict.fromkeys(keys)}
 
 
-def placeholders_in(text: str) -> list[str]:
-    """一段文字里的本厂占位符（按出现顺序、不重复）。"""
-    return list(dict.fromkeys(_PLACEHOLDER_RE.findall(str(text or ""))))
-
-
 def fill_text(text: str, prof: dict | None = None, filled: Filled | None = None) -> str:
     """把一段文字里的 `{{company_*}}` 换成本厂资料。别的占位符原样留着。"""
     if not text or "{{" not in text:

@@ -20,7 +20,6 @@ from ui.styles.loader import wire_button_cursors
 
 class FormActivity(FormFlowMixin, PageActivity):
     page_key = "form"
-    theme_key = "order"
     page_title = "表单"
 
     _FORM_WHERE = "工作区"

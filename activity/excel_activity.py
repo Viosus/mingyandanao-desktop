@@ -78,7 +78,6 @@ def _apply_style(item: QTableWidgetItem, st: dict) -> None:
 
 class ExcelActivity(PageDragFeedback, PageActivity):
     page_key = "excel"
-    theme_key = "order"
     page_title = "Excel 编辑"
 
     #: 测试时置 False：「有未保存的改动」那一问只建不 exec、按「取消」算（不丢改动）——

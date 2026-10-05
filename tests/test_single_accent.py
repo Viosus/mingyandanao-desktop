@@ -83,11 +83,31 @@ def test_qss_has_no_theme_key_rule_families() -> None:
     assert not bad, "还有按维度分色的规则：\n" + "\n".join(bad)
 
 
-def test_the_four_dimension_keys_are_one_accent() -> None:
+def test_the_four_dimension_keys_are_gone() -> None:
+    """原先锁的是「四维度键都等于 accent.primary」；2026-10-04 第五波 QSS 里最后一处（menus.qss）
+    改写成 accent.primary 之后连键一起删了——没有这四个键，就再没有「给某一页单配一色」的口子。"""
     for mode in ("dark", "light"):
         t = theme.tokens(mode)
-        assert t["accent.order"] == t["accent.check"] == t["accent.chat"] == t["accent.dwg"] \
-            == t["accent.primary"], f"{mode}：四维度键不等于 accent.primary"
+        for dim in ("order", "check", "chat", "dwg"):
+            assert f"accent.{dim}" not in t, f"{mode}：accent.{dim} 又回来了"
+
+
+#: 各页那一行 `theme_key = "..."` 还没删的文件（第五波交给那两页的作者删）。删了就从这里拿掉
+#: ——下面那条用例同时盯着这张名单不许攒死条目
+_THEME_KEY_LEFT = ("activity/meetings_activity.py", "activity/orders_activity.py")
+
+
+def test_pages_no_longer_carry_a_theme_key() -> None:
+    """themeKey 那条属性链路（每页挂一个维度键给 QSS 认）2026-10-04 拆干净：基类不再有 `theme_key`，
+    各页那一行也删了（全仓没有一处读它）。"""
+    from activity._base import PageActivity
+
+    assert not hasattr(PageActivity, "theme_key")
+    carrying = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "activity").glob("*.py")
+                      if re.search(r"^\s+theme_key\s*[:=]", p.read_text(encoding="utf-8"), re.M))
+    assert carrying == sorted(_THEME_KEY_LEFT), (
+        f"还挂着 theme_key 的页：{carrying}；名单上的是 {sorted(_THEME_KEY_LEFT)}"
+        "（新冒出来的删掉，名单上已经删了的从 _THEME_KEY_LEFT 里拿掉）")
 
 
 def _hls(hex_color: str):

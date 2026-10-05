@@ -199,7 +199,10 @@ def test_run_turn_puts_the_note_right_before_the_user_line(tmp_path, monkeypatch
         return None
 
     monkeypatch.setattr(svc, "_loop", fake_loop)
-    monkeypatch.setattr(cs, "build_system_prompt", lambda conn, stage, mode: ("系统提示", False))
+    # 原先换的是只回二元组的 `build_system_prompt`，而 run_turn 调的一直是 `_ex`——换了等于没换；
+    # 那个包装 2026-10-04 删了，这里换真被调的那个（第三格 None = 知识层没接上，run_turn 照常往下走）
+    monkeypatch.setattr(cs, "build_system_prompt_ex",
+                        lambda conn, stage, mode, **_kw: ("系统提示", False, None))
     svc.run_turn(sid, "把这两份核对一下", lambda k, p: None,
                  context_files=[{"file_id": 38, "name": "料单.xls"}, {"file_id": 37, "name": "合同.pdf"}])
     msgs = seen["state"].messages

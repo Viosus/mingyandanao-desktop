@@ -38,7 +38,8 @@
   用户随后报「整体美术设计非常混乱……还是有很多绿色的文字和按键」——同一屏上绿页标题、
   绿主按钮、绿页签、绿阶段线与橙输入框、琥珀「发送」并排，四套强调色就是「混乱」本身。
   第二轮起 ``accent.order / check / chat / dwg`` **全部指向 ``accent.primary`` 那一支**，
-  键名留着只为 QSS 与测试兼容，不再表示四种颜色；``brand.green`` / ``brand.headerGreen`` /
+  键名留着只为 QSS 与测试兼容，不再表示四种颜色（2026-10-04 第五波连键一起删了，见文件末那一条）；
+  ``brand.green`` / ``brand.headerGreen`` /
   ``state.ok`` 三支绿**从界面退休**（当时值保留；2026-10-04 三支都删了——``brand.headerGreen``
   随 W17 瘦身，``brand.green`` 与 ``state.ok`` 随用户拍板 D15「按推荐」：应用代码与 QSS 里
   一处都不引用。报表 / 导出层的绿是那边自己写的色值，不走这里），
@@ -65,9 +66,13 @@
 - **2026-10-04 瘦身（W17）**：删了 22 个 ``T.bg_app`` 式属性别名、``header_height`` /
   ``footer_height``、``ACCENT`` / ``accent()`` / ``THEME_KEYS``，以及全仓没人引用的
   ``brand.accent`` / ``brand.headerGreen`` / ``table.grid`` 三支色。``brand.green`` 与 ``state.ok``
-  当时留着，同日随 D15 删了（``tests/test_theme_tokens.py`` 锁着两套表里都不许再有）；
-  ``accent.order / check / chat / dwg`` 四个键留着——QSS 里已只剩
-  ``menus.qss`` 一处还写 ``@{accent.chat}``，``tests/test_single_accent.py`` 还锁着四键同值。
+  当时留着，同日随 D15 删了（``tests/test_theme_tokens.py`` 锁着两套表里都不许再有）。
+- **2026-10-04 第五波**：``accent.order / check / chat / dwg`` 四个维度键与 ``bg.index``（2026-09-24
+  退休的索引栏那一档）也删了。四个键的值一直等于 ``accent.primary``，留着只因为 QSS 还在写——
+  chat.qss / check.qss 当天先改写过，最后一处 ``menus.qss`` 的 ``@{accent.chat}`` 这一笔改成
+  ``@{accent.primary}``，**界面上一个像素都没变**；``bg.index`` 的注释说「键留着给 QSS 兼容」，而全仓
+  QSS 早就一处都不用它。``tests/test_retired_tokens_gone.py`` 扫全仓 Python 字符串与 QSS，不许它们回来
+  （QSS 里写回一个删掉的键，`ui/styles/loader` 加载时当场抛 KeyError，整个界面没有样式）。
 
 状态色：``state.error`` 粉红（错 / 卡住）、``state.warn`` 黄（要看一眼，**刻意与橙拉开**——
 四维度并成橙之后，警示若仍是 #F19134 就和主按钮同色，警告再也跳不出来）、``state.info`` = 橙。
@@ -88,12 +93,12 @@ DARK: dict[str, str] = {
     "bg.chrome": "#10151f",      # 外壳（侧栏、窗口底、面板之间的缝）。2026-09-24 由 #333333 灰改冷深
     "bg.hover": "#111726",
     "bg.active": "#1f1c38",      # 选中态的底（2026-09-24 随强调色由暖橙改紫）
-    # 竖向分栏的四档底色（用户反馈第 5 条：每一栏之间底色不要一样）。
+    # 竖向分栏的底色（用户反馈第 5 条：每一栏之间底色不要一样）：三栏底色 + 分隔条。原先是四档，
+    # 中间那档 bg.index 随索引栏 2026-09-24 退休、2026-10-04 第五波删了。
     # 从左到右**逐档变亮**，眼睛一扫就知道自己在第几栏；差值要够大能看出来，
     # 又不能大到像四个不同的应用。深色下每档差 3~5 个亮度点。
     "bg.rail": "#080b12",        # 最左：会话列表
     "bg.chat": "#0b1018",        # 对话消息流
-    "bg.index": "#0d131d",       # 中间：常用功能与索引栏
     "bg.work": "#05070c",        # 右侧工作区（= bg.app，主角保持最沉）
     "bg.strip": "#10151f",       # 分隔条本身（2026-09-24 起就是外壳底色：面板之间一条 8px 的缝）
     # 描边
@@ -109,13 +114,8 @@ DARK: dict[str, str] = {
     # 唯一强调色：主按钮、焦点框、页签、拖放高亮、链接。2026-09-24 由橙 #F5822B 换成得到紫
     # （深底上原色 #8277F5 压深色字 5.66:1，够用，不必加深）
     "accent.primary": "#8277F5",
-    # 四维度键**全部 = accent.primary**（2026-09-15 第二轮，见文件头）。键名留着只为
-    # menus.qss 那一处 @{accent.chat} 与测试兼容（chat.qss / check.qss 2026-10-04 已改写成
-    # accent.primary）；别再给它们各配一色，那正是「混乱」的来源。
-    "accent.order": "#8277F5",
-    "accent.check": "#8277F5",
-    "accent.chat": "#8277F5",
-    "accent.dwg": "#8277F5",
+    # 四维度键 accent.order / check / chat / dwg 2026-10-04 删了（见文件头）：别再给某一页单配一色，
+    # 那正是 2026-09-15「混乱」的来源
     "accent.soft": "#1f1c38",       # 强调色的淡底（选中的切换键、图标底圈）；#221f3d 压紫只有 4.44
     "accent.icon": "#8277F5",       # 画出来的线条图标
     # 得到式外壳（2026-09-24）
@@ -189,7 +189,6 @@ LIGHT: dict[str, str] = {
     # 之间隔一条外壳灰的缝——眼睛照样一扫就分得开，不必四档灰
     "bg.rail": "#F7F7F8",
     "bg.chat": "#FFFFFF",
-    "bg.index": "#FAFAFB",       # 索引栏 2026-09-24 退休，键留着给 QSS 兼容
     "bg.work": "#FFFFFF",
     "bg.strip": "#F5F5F6",
     "border.main": "#E2E4EA",    # 得到会话框的描边
@@ -202,10 +201,6 @@ LIGHT: dict[str, str] = {
     "text.inverse": "#FFFFFF",
     # 强调色：得到紫的**加深版**（原色 #8277F5 上压白字只有 3.56:1，见文件头）
     "accent.primary": "#5E51E0",
-    "accent.order": "#5E51E0",      # 四维度键全部 = accent.primary（同深色，见文件头）
-    "accent.check": "#5E51E0",
-    "accent.chat": "#5E51E0",
-    "accent.dwg": "#5E51E0",
     "accent.soft": "#F1F2FF",       # 得到图标底下那圈淡紫
     "accent.icon": "#8277F5",       # 得到的图标紫（原色，只用在画出来的图形上）
     "state.warn": "#8a6200",        # 黄的加深版（压白底 ≈ 5.6:1）

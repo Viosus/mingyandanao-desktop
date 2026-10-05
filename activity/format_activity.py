@@ -560,7 +560,6 @@ class _TakeoffWorker(QThread):
 
 class FormatActivity(PageDragFeedback, PageActivity):
     page_key = "format"
-    theme_key = "order"
     page_title = "整理"          # 2026-09-24 改版：侧栏上叫「整理」（原「格式」），key 不变
 
     def _build(self) -> None:

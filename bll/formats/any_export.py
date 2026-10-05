@@ -910,12 +910,11 @@ def image_for_cad(src: str | Path) -> tuple[str, str]:
     return str(out), ""
 
 
-def export_content_xlsx(src, **kw):
-    """老名字，转调 `export_content_as(fmt="xlsx")`（AI 工具与已有用例还在用）。"""
-    return export_content_as(src, fmt="xlsx", **kw)
-
+# 老名字 `export_content_xlsx`（转调 `export_content_as(fmt="xlsx")`）2026-10-04 卡顿与瘦身第五波删了：
+# 它的注释说「AI 工具与已有用例还在用」，查实 AI 工具（bll/ai/file_tools）调的是 `export_content_as`，
+# 只剩三条用例在用，用例改成直接调 `export_content_as(..., fmt="xlsx")`。
 
 __all__ = ["AiDoc", "AiTable", "AiText", "Content", "DOC_KIND", "ExcelLayout", "TABLE_FORMATS",
-           "export_content_as", "export_content_xlsx", "export_doc", "export_doc_with_layout",
+           "export_content_as", "export_doc", "export_doc_with_layout",
            "export_scan_table_as", "export_table", "export_text_file", "image_for_cad",
            "write_doc_xlsx", "write_table_xlsx"]

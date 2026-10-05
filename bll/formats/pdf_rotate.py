@@ -20,6 +20,10 @@
 **不改原件**：副本落 `<data_root>/cache/rotated/`，按「原文件 + 大小 + 改动时间 + 角度」
 取名，同一份文件转同一个角度第二次直接命中，不会越堆越多。
 
+**这一页本来写着的 `/Rotate` 是起点**：人在预览里看到的本来就是转过之后的样子，人选的那一下叠在它上面
+（`preview_png` 渲染时、`rotated_copy` 写副本时都是就地读这一页的 `/Rotate` 再加）。原先另有一个只读它的
+`current_rotation`，生产代码一处都没调，2026-10-04 卡顿与瘦身第五波删了；用例改成自己问 pdfium。
+
 纯 bll：零 Qt、不联网、不落库。
 """
 
@@ -70,37 +74,6 @@ def page_count(path: str | Path) -> int:
             return 0
         try:
             return len(doc)
-        finally:
-            pdfium_guard.close_quietly(doc)
-
-
-def current_rotation(path: str | Path, page_no: int = 1) -> int:
-    """这一页在 PDF 里本来就写着的 `/Rotate`（度）。读不出返回 0。
-
-    预览窗要把它当**起点**：人看到的本来就是转过之后的样子，
-    我们再在这上面加人选的那一下（不然预览和最终产物会差一个角度）。
-    """
-    try:
-        import pypdfium2 as pdfium
-    except ImportError:
-        return 0
-    from bll import pdfium_guard
-
-    with pdfium_guard.held():        # 开、读、关一段（bll/pdfium_guard）
-        try:
-            doc = pdfium.PdfDocument(str(path))
-        except Exception:      # noqa: BLE001
-            return 0
-        try:
-            if not len(doc):
-                return 0
-            page = doc[max(0, min(int(page_no) - 1, len(doc) - 1))]
-            try:
-                return _norm(int(page.get_rotation()))
-            finally:
-                page.close()
-        except Exception:      # noqa: BLE001
-            return 0
         finally:
             pdfium_guard.close_quietly(doc)
 

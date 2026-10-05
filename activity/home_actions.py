@@ -185,7 +185,9 @@ def registry(available_pages, *, order=None, extra=()) -> list[QuickAction]:
 
     - `order`：key 的顺序，缺省读配置；认不得的 key 跳过；
     - `available_pages`：已注册的页面 key，目标页不在里面的卡不显示；
-    - `extra`：额外的卡（给第五张留的口）；key 与内置重复直接抛（写错了要当场知道）。
+    - `extra`：额外的卡，key 与内置重复直接抛（写错了要当场知道）。只有用例在用它造第五、六张卡
+      验截断与「冻住的配置也摆得出新卡」；真要加第五张照文件头，在 `_BUILTINS` 与 `_HANDLERS` 里
+      各加一条（给 extra 卡登记点击的 `register_handler` 一次都没人调过，2026-10-04 删了）。
     """
     pool = {a.key: a for a in _BUILTINS}
     for a in extra:
@@ -209,8 +211,3 @@ def registry(available_pages, *, order=None, extra=()) -> list[QuickAction]:
             continue
         out.append(action)
     return out[:MAX_SLOTS]
-
-
-def register_handler(key: str, handler) -> None:
-    """给额外的卡登记点了做什么（与 `registry(extra=...)` 配套）。"""
-    _HANDLERS[key] = handler

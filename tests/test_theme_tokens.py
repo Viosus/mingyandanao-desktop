@@ -156,16 +156,11 @@ CONTRAST_PAIRS = [
     # 分栏底色（用户反馈第 5 条）：每一档上面都要能看清正文与提示文字
     ("text.primary", "bg.rail", 4.5, "会话列表栏正文"),
     ("text.primary", "bg.chat", 4.5, "对话流正文"),
-    ("text.primary", "bg.index", 4.5, "索引栏正文"),
     ("text.primary", "bg.work", 4.5, "工作区正文"),
     ("text.hint", "bg.rail", 4.0, "会话列表栏的提示文字"),
     ("text.hint", "bg.chat", 4.0, "对话流的提示文字"),
-    # 强调色（大字/边框级，3.0 足够）。2026-09-15 第二轮起四维度键都等于 accent.primary，
-    # 这里仍逐个列着——谁要是再给某一维单配一色，这四行会替用户先看一眼对比度
-    ("accent.order", "bg.app", 3.0, "四维度键（=橙）"),
-    ("accent.check", "bg.app", 3.0, "四维度键（=橙）"),
-    ("accent.chat", "bg.app", 3.0, "四维度键（=橙）"),
-    ("accent.dwg", "bg.app", 3.0, "四维度键（=橙）"),
+    # 强调色（大字/边框级，3.0 足够）。四维度键 accent.order / check / chat / dwg 原先在这里逐个列着，
+    # 2026-10-04 第五波连键一起删了（不许回来：test_retired_tokens_gone），只剩下面那一支 accent.primary
     ("state.error", "bg.app", 3.0, "错误色"),
     ("state.warn", "bg.app", 3.0, "警示黄（与橙拉开，警告才跳得出来）"),
     ("state.info", "bg.app", 3.0, "信息色"),

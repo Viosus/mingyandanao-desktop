@@ -174,7 +174,6 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     #: 兜底路径下表单仍可开在会话里（测试与旧链路用）；正路是工作区的表单页
     _FORM_WHERE = "对话"
     page_key = "chat"
-    theme_key = "chat"
     page_title = "明言AI"
     #: 测试时置 False：「文件」按钮的文件对话框只建不弹（同别的页的口径，模态会把离屏测试卡死）
     _exec_dialogs = True

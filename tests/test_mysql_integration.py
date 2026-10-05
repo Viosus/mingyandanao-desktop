@@ -74,14 +74,11 @@ def test_roundtrip_on_mysql(mysql_conn):
     rows = order_filter.filter_task_sheets(conn, order_ids=(oid,))
     assert [r["id"] for r in rows] == [sheet]
 
-    tmp = Path(os.environ.get("TEMP") or ".") / f"erpf_it_{os.getpid()}.txt"
-    tmp.write_text("2026-09-01 10:00 张三：料单发你了\n", encoding="utf-8")
-    try:
-        first = chat_records.import_chat_file(conn, tmp, customer="集成测试客户", order_id=oid)
-        again = chat_records.import_chat_file(conn, tmp, customer="集成测试客户", order_id=oid)
-    finally:
-        tmp.unlink(missing_ok=True)
-    assert first.added == 1 and again.added == 0          # INSERT IGNORE + 应用层去重
+    # 原先这里导一份聊天 txt 两遍（INSERT IGNORE + 应用层去重）；导入聊天记录 2026-10-04 删了，
+    # 改成明言AI 记要点那一条路写一条
+    mid = chat_records.add_message(conn, customer="集成测试客户", sender="张三", content="料单发你了",
+                                   sent_at="2026-09-01 10:00:00", order_id=oid)
+    assert mid > 0
 
     f = order_filter.resolve_filters(conn, order_no=no)
     ov = customer_overview.build_overview(conn, filters=f)

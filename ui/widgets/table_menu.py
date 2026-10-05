@@ -150,11 +150,6 @@ class _CardAdapter:
     def selected_numbers(self) -> list:
         return self.widget.selected_rows()
 
-    def cell_text(self, row: int, col: int) -> str:
-        item = self._item(row)
-        values = item.copy_values if item is not None else ()
-        return str(values[col]).strip() if 0 <= col < len(values) else ""
-
     def text_at(self, index, pos) -> str:
         if not index.isValid():
             return ""
@@ -265,12 +260,6 @@ class RowMenu(QObject):
             self.copy_selection()
             return True
         return super().eventFilter(obj, event)
-
-    def cell_text(self, row: int, col: int) -> str:
-        return self._view.cell_text(row, col)
-
-    def row_text(self, row: int) -> str:
-        return self._view.row_text(row)
 
     def copy_text(self, text: str, what: str = "") -> None:
         from PySide6.QtWidgets import QApplication

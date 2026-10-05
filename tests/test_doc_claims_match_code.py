@@ -47,10 +47,11 @@ def _module_doc(rel: str) -> str:
 # ---------------------------------------------------------------- ① theme.py 文件头
 
 
-#: 2026-09-15（e8d3713）那版 DARK 表里这几格的值——文件头说深色「没动」的就是它们
+#: 2026-09-15（e8d3713）那版 DARK 表里这几格的值——文件头说深色「没动」的就是它们。
+#: 当时还有一格 `bg.index`（索引栏那一档，#0d131d），2026-10-04 第五波随索引栏的键一起删了，不在这里比
 _DARK_UNCHANGED = {
     "bg.app": "#05070c", "bg.panel": "#0e131d", "bg.card": "#111726", "bg.input": "#0a0f18",
-    "bg.hover": "#111726", "bg.rail": "#080b12", "bg.chat": "#0b1018", "bg.index": "#0d131d",
+    "bg.hover": "#111726", "bg.rail": "#080b12", "bg.chat": "#0b1018",
     "bg.work": "#05070c",
     "border.main": "#232c3c", "border.ctrl": "#2a3344", "border.subtle": "#161d2a",
     "text.primary": "#e8edf4", "text.secondary": "#aab4c5", "text.hint": "#8b94a6",

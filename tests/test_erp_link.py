@@ -206,20 +206,11 @@ def test_pull_follow_ups_mirrors_customer_rows_and_reports_rest(conn):
     assert conn.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 1
 
 
-def test_mirrored_follow_ups_cannot_be_deleted_in_erpf(conn):
-    _seed_ruoyi(conn)
-    ec.pull_customers(conn)
-    follow_ups.pull_follow_ups(conn)
-    mirrored = conn.execute("SELECT id FROM chat_messages").fetchone()[0]
-    own = chat_records.add_message(conn, customer="甲公司", sender="我", content="本地记录",
-                                   sent_at="2026-09-01 10:00:00")
-    conn.commit()
-    said = deletes.delete_chat_messages(conn, [mirrored, own])
-    assert "已删除 1 条沟通记录" in said and "1 条来自综合管理系统的跟进记录没有删" in said
-    left = [r[0] for r in conn.execute("SELECT id FROM chat_messages")]
-    assert left == [mirrored]
-    only = deletes.delete_chat_messages(conn, [mirrored])
-    assert "已删除" not in only and "没有删" in only
+def test_mirrored_follow_ups_cannot_be_deleted_in_erpf():
+    """镜像来的跟进记录在 ERPF 里不许删（真源在综合管理系统，删了下次同步又回来，只会让人误以为删掉了）。
+    原先靠 `deletes.delete_chat_messages` 跳过它们；那个函数 2026-10-04 随沟通记录页签的右键删除一起删了，
+    ERPF 里从此**没有任何一条删沟通记录的路**——删模块里不许再长出一个碰 chat 的函数来。"""
+    assert not [name for name in dir(deletes) if "chat" in name.lower()]
 
 
 # ---------------------------------------------------------------- 一键同步 / AI 工具

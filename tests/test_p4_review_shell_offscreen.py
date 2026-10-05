@@ -320,7 +320,7 @@ def test_back_from_a_chat_docked_off_the_ai_page_does_not_recover_the_page(win) 
     assert win.is_chat_page()
     # 对话借进眼睛的小窗。2026-09-25（P7）起主窗口摆在桌面上时「明言AI」那个泡开的是窗里右半边，
     # 借进小窗走的是眼睛右键的「打开小对话框」（它字面上就是小窗）
-    win._on_eye_menu("chat")                                        # noqa: SLF001
+    win._eye_ctl.on_eye_menu("chat")                                # noqa: SLF001
     assert win.chat_mode() == "dock" and win._chat_docked_mode == "page"   # noqa: SLF001
 
     assert win.go_back()
@@ -385,7 +385,7 @@ def test_back_from_the_ai_page_takes_back_what_the_dock_borrowed(win) -> None:
     """明言AI 页占满时泡借走了底下那一页的控件：返回露出来的那一页不许缺几块（复核 #16 补）。"""
     win._go("format")                                               # noqa: SLF001
     win._go("chat")                                                 # noqa: SLF001
-    win._on_bubble_picked("format")                                 # noqa: SLF001
+    win._eye_ctl.on_bubble_picked("format")                         # noqa: SLF001
     assert win._dock.current_key() == "format"                      # noqa: SLF001
     assert win.go_back()
     assert win.current_page_key() == "format" and win.is_workspace_open()

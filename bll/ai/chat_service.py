@@ -15,7 +15,8 @@ skill 权限（2026-08-30，用户反馈第 13 条）：工具可声明 requires
 只有维护模式会话（chat_sessions.mode）能用；闸门有两道——_process_queue 在弹确认
 卡片**之前**拦（免得用户确认了个执行不了的东西），_exec_tool 再拦一道（它是
 handler 唯一的调用口）。提示词按当前业务阶段拼上已确认的 skill 条目，见
-build_system_prompt。
+build_system_prompt_ex（原先另有一个只回二元组的 `build_system_prompt` 包一层，生产代码早就不调它、
+只剩用例在用，2026-10-04 卡顿与瘦身第五波删了）。
 
 一轮一条连接（2026-10-04 卡顿排查 F10-9）：原先读历史、拼提示词、存用户那句、每个工具、存回答各连一次库，
 公司云库上新连一条要 0.6~0.75 秒，一轮没调工具也要连 4 次（模拟实测 2.4 秒压在回答前后）。现在
@@ -277,20 +278,14 @@ def _base_prompt() -> tuple[str, bool]:
     return _FALLBACK_PROMPT, True
 
 
-def build_system_prompt(conn, stage: str, mode: str) -> tuple[str, bool]:
-    """拼一轮对话的 system 消息。返回 (提示词, 是否用了内置兜底)。
+def build_system_prompt_ex(conn, stage: str, mode: str, *, user_text: str = ""):
+    """拼一轮对话的 system 消息，连同公司知识层的装配结果（2026-09-26）。
 
     结构：基础提示词 + 硬规矩（无条件，程序里的护栏） + 规则库里挑中的对话规则 + 公司知识页。
     普通会话挑 global + 当前阶段；维护模式会话挑**全部阶段**（改规矩要看全册），
     并在末尾告诉模型它有维护权限。只有已确认的规则进来。
-    二元组签名不动（既有调用与用例都按它写着）；要拿知识层的记账用 `build_system_prompt_ex`。
-    """
-    prompt, fell_back, _knowledge = build_system_prompt_ex(conn, stage, mode)
-    return prompt, fell_back
-
-
-def build_system_prompt_ex(conn, stage: str, mode: str, *, user_text: str = ""):
-    """同 `build_system_prompt`，多返回公司知识层的装配结果（2026-09-26）。
+    原先另有一个只回 (提示词, 是否兜底) 的 `build_system_prompt` 包着它（「二元组签名不动，既有调用与
+    用例都按它写着」）；`run_turn` 早就直接调本函数，那一层只剩用例在用，2026-10-04 删了。
 
     返回 (提示词, 是否用了内置兜底, Assembled | None)。规则与知识页接在硬规矩之后、维护模式那句之前
     （2026-09-30 起规则也从规则库挑——原先的 skill_entries 那一段并进来了，用户「把 ai 规则做进 RAG」）；

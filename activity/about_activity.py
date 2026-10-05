@@ -212,7 +212,6 @@ class AboutActivity(PageActivity):
     """
 
     page_key = "about"
-    theme_key = "chat"
     page_title = "关于"
 
     #: 老测试直接从页面类上取这一格（`AboutActivity._cad_rows()`），真身在 AboutPanel

@@ -1039,9 +1039,9 @@ def test_at_every_font_scale_splitting_never_widens_the_window(scale) -> None:
 def test_the_eye_does_not_borrow_the_split_page(win) -> None:
     _open(win, "check", "home")
     win.split_with("check", "right")
-    win._on_bubble_picked("check")                                     # noqa: SLF001
+    win._eye_ctl.on_bubble_picked("check")                             # noqa: SLF001
     assert win._dock.current_key() == "", "副格那一页正摆在人眼前，不借"   # noqa: SLF001
-    win._on_bubble_picked("format")                                    # noqa: SLF001
+    win._eye_ctl.on_bubble_picked("format")                            # noqa: SLF001
     assert win._dock.current_key() == "format"                         # noqa: SLF001
     win._dock.close_dock()                                             # noqa: SLF001
 

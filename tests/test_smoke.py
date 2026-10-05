@@ -27,10 +27,12 @@ def test_theme_tokens() -> None:
     assert "brand.green" not in tokens("dark")
     assert tokens("light")["bg.app"].upper() == "#FFFFFF", "浅色正文区照得到是纯白"
     # 2026-09-15 第二轮：四维度并成一支（用户报「还是有很多绿色的文字和按键」，见 theme.py 文件头）。
-    # 四个键值相同，都是 accent.primary。ACCENT / THEME_KEYS 两个导出 2026-10-04 删了（零调用）。
+    # 四个维度键原先值都等于 accent.primary、只为 QSS 兼容留着；2026-10-04 第五波 QSS 改写完连键一起删了
+    # （不许回来：test_retired_tokens_gone）。ACCENT / THEME_KEYS 两个导出同日更早删了（零调用）。
     for mode in ("dark", "light"):
         t = tokens(mode)
-        assert {t[f"accent.{k}"] for k in ("order", "check", "chat", "dwg")} == {t["accent.primary"]}
+        assert t["accent.primary"]
+        assert not {f"accent.{k}" for k in ("order", "check", "chat", "dwg")} & set(t)
 
 
 def test_selftest_offscreen() -> None:

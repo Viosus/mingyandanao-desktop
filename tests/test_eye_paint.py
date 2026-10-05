@@ -276,8 +276,6 @@ def test_switching_theme_changes_the_painted_colour(mode_guard) -> None:
                      lambda p: eye_paint.paint_eye_body(p, QRectF(10, 10, 44, 44), ""))
         got[mode] = img.pixelColor(32, 32).name()
         assert got[mode] == theme.tokens(mode)["eye.body"].lower(), mode
-        icon = eye_paint.eye_icon(32).pixmap(32, 32).toImage()
-        assert _close(icon, 16, 3, theme.tokens(mode)["eye.body"], tol=24), f"{mode} 图标底盘"
     assert got["light"] != got["dark"], "换了主题，画出来的底盘颜色要跟着变"
 
 

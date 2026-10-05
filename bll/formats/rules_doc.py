@@ -4,6 +4,12 @@
 可以选择新增或者删除条目。」——在此之前那扇窗直接摆一个大文本框，
 里面是发给模型的原始 markdown，厂里的人看到的是一堆 `##`、反引号和缩进。
 
+**2026-09-30 起只剩迁移在用**：转换规则并进 AI 规则库、规则窗撤掉之后，这里只给
+`bll/knowledge/migrate_rules.py` 拆旧的 `prompt_doc_format.md`（`parse` / `uses_ordinals`）；
+`build` 留着是往返用例的对照（拆错一行，迁过去的就是半条规则）。规则窗用的编辑件
+（`make_entry` / `set_entry_text` / `NEW_BODY` / `_cn_number`）2026-10-04 卡顿与瘦身第五波删了：
+规则窗删掉那天它们就没了调用方，连用例都一起删了。
+
 **最要紧的一条：往返不许丢内容。**
 这份文件装的是厂里的人一条条攒出来的规矩（需方怎么认、日期怎么写、哪几条不往合同上印），
 解析再重组要是丢一行，丢的就是别人现场踩出来的经验，而且**没有任何一处会报错**
@@ -23,8 +29,7 @@
 - 一节里没有中文序号（`order` / `statement` 就是这样），才按顶格的 `- ` 切。
 
 **不替人重排序号**：正文里有「按上面第四条排好」「照 common 第四条排」这种互相指路的说法，
-删掉一条就跟着把序号顺下来，会把那些指路悄悄指到别的条上去。序号是正文的一部分，
-界面上另给一列显示用的编号（1 / 2 / 3），两者互不相干。
+删掉一条就跟着把序号顺下来，会把那些指路悄悄指到别的条上去。序号是正文的一部分，原样留着。
 
 纯 bll：零 Qt、不联网、不落库。
 """
@@ -42,26 +47,6 @@ _ORDINAL_RE = re.compile(r"^[一二三四五六七八九十百零〇]+(?:之[一
 
 #: 顶格的条目符号
 _BULLET_RE = re.compile(r"^-\s+\S")
-
-#: 新增一条时的正文（人一看就知道该往哪儿写）。**开头那个记号由 `make_entry` 按这一节
-#: 的切法补**——少了它，这一条下次解析时会被并进上一条，加了等于没加，而且不会报错。
-NEW_BODY = ("新的一条规矩：写给模型看，一条一行、说人话。\n"
-            "- 依据：（从哪一单、哪两份文件比出来的；只有一份样本就写「样本 1 份」）")
-
-_CN_DIGITS = "零一二三四五六七八九"
-
-
-def _cn_number(n: int) -> str:
-    """1→一、10→十、11→十一、21→二十一。只管到 99，够用（一节几十条已经很多了）。"""
-    if n <= 0:
-        return "一"
-    if n < 10:
-        return _CN_DIGITS[n]
-    if n < 20:
-        return "十" + (_CN_DIGITS[n % 10] if n % 10 else "")
-    if n < 100:
-        return _CN_DIGITS[n // 10] + "十" + (_CN_DIGITS[n % 10] if n % 10 else "")
-    return str(n)
 
 
 @dataclass
@@ -174,36 +159,3 @@ def build(doc: RulesDoc) -> str:
 def uses_ordinals(sec: Section) -> bool:
     """这一节是按中文序号切的，还是按顶格 `- ` 切的。"""
     return any(entry.lines and _ORDINAL_RE.match(entry.lines[0]) for entry in sec.entries)
-
-
-def make_entry(sec: Section) -> Entry:
-    """给这一节造一条新的，**开头那个记号跟着这一节的切法走**。
-
-    2026-09-18 用例当场抓到的：新条目若以普通文字开头，在按序号切的那种节里
-    **会被并进上一条**——列表上看着加了一条，存完再打开就没了，而且一处都不会报错。
-    所以序号节补「N、」、条目节补「- 」。
-    **序号只是新造这一条的起手**，别处的序号一个字都不动（正文里有「按上面第四条」
-    这种互相指路的说法）；号码撞了人一眼看得见，自己改就是了。
-    """
-    if not uses_ordinals(sec):
-        # 按 `- ` 切的节里，新条目的第二行「- 依据：」也是顶格条目符号，会被切成**第二条**
-        # （2026-09-23 修掉换节写错节那个 bug 之后才暴露：原先 order 那一节先被 common 的
-        # 序号条目顶掉、变成按序号切，用例是靠那个 bug 过的）。缩进两格就是这一条的细则。
-        body = NEW_BODY.replace("\n- ", "\n  - ")
-        return Entry(lines=("- " + body).split("\n") + [""])
-    if uses_ordinals(sec):
-        head = _cn_number(len(sec.entries) + 1) + "、"
-    else:
-        head = "- "
-    return Entry(lines=(head + NEW_BODY).split("\n") + [""])
-
-
-def set_entry_text(entry: Entry, text: str) -> None:
-    """人在编辑框里改完一条：换掉它占的那几行。
-
-    **末尾那个空行留着**——条与条之间靠它隔开，吃掉之后存回去的文件会越来越挤，
-    而且下一次解析仍然认得出来，所以不会有任何一处报错（那正是最难发现的那种走样）。
-    """
-    lines = (text or "").rstrip("\n").split("\n")
-    had_blank = bool(entry.lines) and not entry.lines[-1].strip()
-    entry.lines = lines + ([""] if had_blank else [])

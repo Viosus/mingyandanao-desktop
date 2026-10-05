@@ -157,7 +157,6 @@ def _forget_db_failures() -> None:
 
 class SettingsActivity(PageActivity):
     page_key = "settings"
-    theme_key = "order"
     page_title = "设置"
 
     def _build(self) -> None:

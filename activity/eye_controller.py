@@ -6,9 +6,14 @@
 
 为什么单拆一个模块（D12）：眼睛从主窗口的子控件变成桌面上的顶层窗之后，「主窗口在不在桌面上」
 成了每一条规矩的前提，这一摊逻辑有三百来行，留在 `main_window.py` 里会和外壳改版天天撞车。
-`MainWindow` 只留 `_eye / _bubbles / _dock / _eye_ctl` 四个名字和七个一行转调
-（`_load_eye_position`、`_on_eye_clicked`、`_on_bubble_picked`、`_on_eye_menu`、
-`set_eye_state`、`open_workbench`、`_return_dock_for`——测试、设置页、自检、外壳都按这几个名字找）。
+`MainWindow` 只留 `_eye / _bubbles / _dock / _eye_ctl` 四个名字和三个一行转调：
+`_load_eye_position`（设置页改了开关后重摆，经 `eye_reload_handler`）、`set_eye_state`（对话页换状态外圈，
+经 `eye_state_handler`）、`_return_dock_for`（壳层切页 / 开窗 / 分屏之前把小窗借走的控件还回来）。
+眼睛与泡的信号接的是本控制器自己的方法；截图（`main._shoot_eye`，`--shots` 那条，不是 `--selftest`）
+直接调 `win._eye_ctl.on_eye_clicked()`，用例直接调 `on_eye_clicked()` / `on_bubble_picked()` /
+`on_eye_menu()`；自检真 exec 的是眼睛自己的右键菜单（`_eye.show_menu`）。原先另有四个只剩用例在调的转调
+（`_on_eye_clicked` / `_on_bubble_picked` / `_on_eye_menu` / `open_workbench`），这里还写着「设置页、自检、
+外壳按这几个名字找」——那句话 2026-10-04 查实不成立，四个转调随卡顿与瘦身第五波删了。
 
 **眼睛不说话**（2026-09-25 用户拍板：「眼睛气泡不要切到一个页面就自己开始说话，最好一句话都不说，
 只当一个桌面助手的作用」）：切页的引导气泡（`maybe_guide` / `eye.tips` / `eye.seen`）、主窗口最小化时

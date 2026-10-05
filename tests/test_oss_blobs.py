@@ -262,15 +262,6 @@ def test_ensure_local_downloads_back_from_cloud(tmp_path):
     assert after == before                          # 取件是只读的，一个字都没往库里写
 
 
-def test_preview_url_needs_upload_first(tmp_path):
-    conn = _db()
-    src = tmp_path / "a.xls"
-    src.write_bytes(b"x")
-    fid = _add_file(conn, src)
-    url, said = blobs.preview_url(conn, fid)
-    assert url == "" and "还没上云" in said
-
-
 # ---------------------------------------------------------------- 老备份目录只剩定位，不再写入
 
 def test_archive_dir_for_is_only_a_legacy_locator(tmp_path, monkeypatch):

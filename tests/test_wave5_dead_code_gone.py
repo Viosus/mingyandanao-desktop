@@ -1,0 +1,86 @@
+"""卡顿与瘦身第五波（2026-10-04）删掉的死代码不许悄悄长回来。
+
+这一波删的都是**生产代码一处都不调**的名字（逐个全仓搜过字面量、getattr 字符串、QSS、spec / iss、
+自检与 Win7 排查脚本的名单）：有的从写下那天起就没人调（`extract_slots_llm`、`IconBadge`、
+`placeholders_in`），有的是调用方先删了、它们被落下（`text_digest` 跟着 2026-09-06 的图纸页、
+规则窗的编辑件跟着 2026-09-30 的规则窗、资源页那两张看不到的表跟着 2026-10-04 的 D2），
+还有一批只剩用例在调的一行转调（用例改成直接调真干活的那一个）。
+
+为什么要钉：这些名字一旦有人「顺手」加回来，十有八九又是一个没人调、却被测试锁着的壳——
+正是这一轮花了五波去清的那种东西。真要接回某一样，先把这里那一行删掉，并在模块文件头写明谁调它。
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+#: (模块, 类名或空串, 名字)
+GONE = (
+    # 规则窗删掉之后剩下的编辑件（2026-09-30 规则窗撤了）
+    ("bll.formats.rules_doc", "", "make_entry"),
+    ("bll.formats.rules_doc", "", "set_entry_text"),
+    ("bll.formats.rules_doc", "", "NEW_BODY"),
+    ("bll.formats.rules_doc", "", "_cn_number"),
+    # 从 v0.1.0 起就没人调的模型抽槽位
+    ("bll.remarks.slots", "", "extract_slots_llm"),
+    # 写下之后一次都没用过的图标圆底
+    ("ui.widgets.line_icons", "", "IconBadge"),
+    # 外壳里只剩用例在调 / 一处都不调的转调
+    ("activity.main_window", "MainWindow", "_on_eye_clicked"),
+    ("activity.main_window", "MainWindow", "_on_bubble_picked"),
+    ("activity.main_window", "MainWindow", "_on_eye_menu"),
+    ("activity.main_window", "MainWindow", "open_workbench"),
+    ("activity.main_window", "MainWindow", "show_chat"),
+    ("activity.main_window", "MainWindow", "move_tab"),
+    ("activity.main_window", "MainWindow", "set_footer_stats"),
+    ("ui.widgets.eye_assistant", "EyeAssistant", "look_at"),
+    ("ui.widgets.eye_assistant", "EyeAssistant", "set_look"),
+    ("ui.widgets.eye_paint", "", "eye_icon"),
+    ("ui.widgets.chat_bubbles", "", "_selectable"),
+    ("activity.home_actions", "", "register_handler"),
+    ("ui.widgets.table_menu", "RowMenu", "cell_text"),
+    ("ui.widgets.table_menu", "RowMenu", "row_text"),
+    ("ui.widgets.table_menu", "_CardAdapter", "cell_text"),
+    # bll 里没人调的函数
+    ("bll.ai.llm_client", "", "image_data_uri"),
+    ("bll.ai.chat_service", "", "build_system_prompt"),
+    ("bll.company", "", "placeholders_in"),
+    ("bll.config", "", "clear_config_cache"),
+    ("bll.formats.pdf_rotate", "", "current_rotation"),
+    ("bll.formats.any_export", "", "export_content_xlsx"),
+    ("bll.store.blobs", "", "preview_url"),
+    # D2（资源页两张看不到的表）之后只剩用例在调的库层函数
+    ("bll.store.links", "", "orders_for_picker"),
+    ("bll.store.chat_records", "", "import_chat_file"),
+    ("bll.store.chat_records", "", "parse_chat_text"),
+    ("bll.store.chat_records", "", "parse_chat_csv"),
+    ("bll.store.chat_records", "", "MESSAGE_TYPE_ZH"),
+    ("bll.store.deletes", "", "delete_task_sheets"),
+    ("bll.store.deletes", "", "delete_chat_messages"),
+)
+
+
+@pytest.mark.parametrize("module, owner, name", GONE,
+                         ids=[f"{m}.{o + '.' if o else ''}{n}" for m, o, n in GONE])
+def test_deleted_names_stay_deleted(module: str, owner: str, name: str) -> None:
+    mod = importlib.import_module(module)
+    holder = getattr(mod, owner) if owner else mod
+    assert not hasattr(holder, name), f"{module}.{owner + '.' if owner else ''}{name} 又回来了"
+
+
+def test_the_drawing_text_digest_module_is_gone() -> None:
+    """「AI 整理图内文字」（bll/dwg/text_digest.py）：唯一的调用方是 2026-09-06 删掉的图纸页。"""
+    assert importlib.util.find_spec("bll.dwg.text_digest") is None
+    assert not (ROOT / "bll" / "dwg" / "text_digest.py").exists()
