@@ -15,6 +15,8 @@
 - 「导出订单」是**另一种单据**（tests/test_exports_order_xls.py），两个键各走各的。
 """
 
+from __future__ import annotations   # Win7 那套 Python 3.8 认不得 `tuple[dict, dict]` 这种写法
+
 import sys
 from pathlib import Path
 

@@ -4,7 +4,9 @@
 - 单 Sheet 34 行 × 8 列；文件被大量嵌入图片撑大（xlrd 不读图片，忽略即可）；
 - r3 col0「供方：…」、r4 col0「需方：…」+ col7「合同号：20260814051-1」；
 - r5 col0「订货时间：2026 年 08月 14日」、col3「交货时间: 2026 年 09月 04日 …」——
-  中文日期带随机空格，正则抽 年/月/日 转 ISO；
+  中文日期带随机空格，抽出来转 ISO。认法只认 `bll/dates.parse` 一份（2026-10-04 第五波 W21：
+  原先这里一条只认「年月日」的正则，手敲的「2026.8.14」「2026-8-14」整格读成空串；
+  年份只认四位，认不出照旧写空串；随机空格把日子劈开的「08月 1 4日」也当认不出，不读成 1 号）；
 - r6 为价表表头（编号|高度H|宽度W|数量/片|面积|单价 元/㎡|金额/元），col7 同行是
   「提货方式：代办运输（ ） 自提（√）」，取带 √ 的选项；
 - 价档区按两行一档：「产品名称：…」行（仅 col0）+ 尺寸档行（col0 尺寸档文字、
@@ -28,20 +30,18 @@ import re
 
 import xlrd
 
+from bll import dates
 from schemas.order import Contract, ContractExtraRow, ContractPriceRow
 
-_DATE_RE = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 _PICKUP_RE = re.compile(r"([一-龥]+)\s*[（(]\s*√\s*[)）]")
 _EXTRA_QTY_RE = re.compile(r"共计\s*([\d.]+)\s*([一-龥]?)")
 _EXTRA_PRICE_RE = re.compile(r"([\d.]+)\s*元\s*/\s*([一-龥]+)")
 
 
 def _iso_date(text: str) -> str:
-    """从「2026 年 08月 14日」样式文本抽 ISO 日期；抽不出返回空串。"""
-    m = _DATE_RE.search(text)
-    if not m:
-        return ""
-    return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    """从「订货时间：2026 年 08月 14日」这类标签格里抽 ISO 日期；抽不出返回空串（不编）。
+    认法走 `bll/dates.parse`（见文件头）。"""
+    return dates.iso(dates.parse(text))
 
 
 def _after_colon(text: str) -> str:

@@ -202,20 +202,34 @@ def order_readout(conn: sqlite3.Connection, order_id: int) -> list[dict]:
 
     每条：{"name": 文件名, "kind": 单据中文名, "fmt": 格式中文名, "parsed": 有没有解析,
           "reason": 没解析的原因, "rows": [(标签, 值文本), …]}
+
+    「这一单有哪几份」只认 `customer_overview.order_file_rows`（2026-10-04 第五波 W21）：原先这里只认
+    files.order_id，经任务单 / 料单 / 合同才挂上这一单的那份文件（一份任务单 PDF 采用了几单时
+    files.order_id 是空的）面板上看不到，而资源页文件夹里列着它。本系统导出的文书照旧有意列出来
+    （`include_outputs=True`，`_KIND_ZH` 里那句「本系统导出的文书」就是给它的）。
+    单据中文名：`_KIND_ZH` 里有的用面板自己那几句，其余一律走 `doc_kind_zh`——台账、图纸文字清单、
+    转格式产物、插件写进来的码原先都把英文码原样摆在面板上（铁律 6）；空码写「未分类」，与资源页一致。
+    文件名走 `bll/ai/tools.name_of`（取法只此一份）。
+    **快照是整份文件的，不是这一单的**（2026-10-04 复核记下）：一份 ERP 任务单 PDF 采用了几单时，
+    它在每一单的面板上都列着，快照里「需方（客户）」取的是第一张有客户名的任务单、「任务单号」列的是
+    整份 PDF 的全部——放在另一家客户那一单的面板上，需方可能是别家。这是有意的（资源页这一单的文件夹里
+    列的就是这同一份文件），没有按单拆快照。
     """
-    rows = conn.execute(
-        "SELECT id, src_path, archive_path, kind, doc_kind, parse_status, parsed_json"
-        " FROM files WHERE order_id = ? ORDER BY id", (int(order_id),)).fetchall()
+    from bll.ai.tools import name_of
+    from bll.store.customer_overview import doc_kind_zh, order_file_rows
+
+    rows = order_file_rows(
+        conn, int(order_id), include_outputs=True,
+        columns="id, src_path, archive_path, oss_key, kind, doc_kind, parse_status, parsed_json")
     out: list[dict] = []
     for r in rows:
-        raw = str(r["src_path"] or r["archive_path"] or "")
-        name = raw.replace("\\", "/").rstrip("/").split("/")[-1] or "（无文件名）"
+        name = name_of(r) or "（无文件名）"
         fmt = str(r["kind"] or "")
         doc_kind = str(r["doc_kind"] or "")
         parsed = str(r["parse_status"] or "") == "parsed"
         entry = {
             "file_id": int(r["id"]), "name": name,
-            "kind": _KIND_ZH.get(doc_kind, doc_kind or "未判定"),
+            "kind": _KIND_ZH.get(doc_kind) or doc_kind_zh(doc_kind),
             "fmt": _FMT_ZH.get(fmt, fmt or "未知"),
             "parsed": parsed,
             "reason": "" if parsed else skip_reason(fmt),

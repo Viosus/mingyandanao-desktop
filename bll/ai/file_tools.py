@@ -475,7 +475,7 @@ def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     文件多半还没挂到任何一单上。没有这条，用户说「把刚才那份转成订单」时模型只能猜。
     """
     from bll.ai.tools import name_of
-    from bll.store.customer_overview import DOC_KIND_ZH
+    from bll.store.customer_overview import doc_kind_zh
 
     limit = _clamp(args.get("limit"), 10, 50)
     mine = context_ids(ctx)
@@ -488,9 +488,9 @@ def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
 
     def _row(r: dict) -> dict:
         name = name_of(r)
-        code = str(r.get("doc_kind") or "")
+        # 单据类型码翻中文只走 `doc_kind_zh` 一处（2026-10-04 第五波 W21：原先这里另抄一份兜底判断）
         return {"file_id": int(r["id"]), "文件名": name or "（无文件名）",
-                "单据类型": DOC_KIND_ZH.get(code) or ("未知类型" if code else "未分类"),
+                "单据类型": doc_kind_zh(r.get("doc_kind")),
                 "登记时间": r.get("created_at") or "未提供",
                 "挂在哪一单": r.get("contract_no") or "还没挂单"}
 

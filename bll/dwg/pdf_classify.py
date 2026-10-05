@@ -90,23 +90,10 @@ class PdfKind:
 
 def load_params(overrides: dict | None = None) -> dict:
     """缺省 ← `config/dwg.yaml` 的 `pdf_classify` 段 ← 调用方 overrides。
-    配置里写坏了用缺省，不让一格配置拖垮判定。"""
-    params = dict(_DEFAULTS)
-    try:
-        from bll.config import load_dwg_config
+    配置里写坏了用缺省，不让一格配置拖垮判定。读法只此一份：`geom.dwg_params`（2026-10-04 第五波 W21）。"""
+    from bll.dwg.geom import dwg_params
 
-        cfg = (load_dwg_config() or {}).get("pdf_classify")
-    except Exception:                       # noqa: BLE001 - 配置读不了就用缺省
-        cfg = None
-    for src in ((cfg if isinstance(cfg, dict) else {}), (overrides or {})):
-        for key, value in src.items():
-            if key not in _DEFAULTS:
-                continue
-            try:
-                params[key] = type(_DEFAULTS[key])(value)
-            except (TypeError, ValueError):
-                continue                    # 坏值跳过，保留缺省
-    return params
+    return dwg_params("pdf_classify", _DEFAULTS, overrides)
 
 
 def classify_pdf(pdf_path: str | Path, *, page_no: int = 1,

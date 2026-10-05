@@ -63,6 +63,7 @@ from bll.dwg.dxf_reader import strip_text_codes
 from bll.dwg.geom import SNAP as _SNAP
 from bll.dwg.geom import anchor as _anchor
 from bll.dwg.geom import bbox as _bbox
+from bll.dwg.geom import dwg_params, tags_of
 from bll.dwg.geom import is_axis_rect as _is_axis_rect
 from bll.dwg.geom import point_in_polygon as _point_in_polygon
 from bll.dwg.geom import poly_points as _poly_points
@@ -115,29 +116,9 @@ _FIELD_OF_KEY = {"glass_no_tags": "glass_no", "config_tags": "config",
 
 def load_params(overrides: dict | None = None) -> dict:
     """限值 / 词表现读现用（铁律 4）。**代码层缺省与 YAML 一致**：装过老版本的机器上
-    `dwg.yaml` 没有 `pieces` 段（升级机器读不到新增配置段那个坑），照缺省跑。"""
-    params = {k: (list(v) if isinstance(v, list) else v) for k, v in _DEFAULTS.items()}
-    try:
-        from bll.config import load_dwg_config
-
-        cfg = (load_dwg_config() or {}).get("pieces")
-    except Exception:                        # noqa: BLE001 - 配置坏了用默认
-        cfg = None
-    for src in ((cfg if isinstance(cfg, dict) else {}), (overrides or {})):
-        for key, value in (src or {}).items():
-            if key not in _DEFAULTS:
-                continue
-            if isinstance(_DEFAULTS[key], list):
-                if isinstance(value, (list, tuple)):
-                    params[key] = [str(v) for v in value]
-            elif isinstance(_DEFAULTS[key], str):
-                params[key] = str(value)
-            else:
-                try:
-                    params[key] = type(_DEFAULTS[key])(value)
-                except (TypeError, ValueError):
-                    continue
-    return params
+    `dwg.yaml` 没有 `pieces` 段（升级机器读不到新增配置段那个坑），照缺省跑。
+    读法只此一份：`geom.dwg_params`（2026-10-04 第五波 W21，与 sheets / pdf_* 原先各一份）。"""
+    return dwg_params("pieces", _DEFAULTS, overrides)
 
 
 # ── 结构 ──────────────────────────────────────────────────────────────────
@@ -259,13 +240,8 @@ def _line_loops(lines, limit: int) -> tuple[list[list[tuple[float, float]]], str
 
 
 # ── 块属性件 ──────────────────────────────────────────────────────────────
-def _tags_of(insert) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for a in insert.attribs:
-        tag = str(a.dxf.tag or "").strip()
-        if tag:
-            out[tag] = strip_text_codes(str(a.dxf.text or "")).strip()
-    return out
+#: 块引用的属性 → {tag: 文字}：与 sheets 同一份（`geom.tags_of`，2026-10-04 第五波 W21 起）
+_tags_of = tags_of
 
 
 def _map_tags(raw: dict[str, str], params: dict) -> dict[str, str]:

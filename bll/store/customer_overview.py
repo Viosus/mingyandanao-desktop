@@ -1,4 +1,4 @@
-"""客户工作台的聚合读取：按全局检索条件把订单、文件、沟通记录一次取齐。
+"""客户工作台的聚合读取：按全局检索条件把订单、文件一次取齐；「一单有哪些文件」只认这里。
 
 定位（2026-09-04；2026-09-05 改全局检索）
 ------------------------------------------
@@ -12,13 +12,25 @@
 - **客户按名字关联**：orders / task_sheets / files / chat_messages 都存客户名文本
   （同 CONVENTIONS），customers 档案只是附加信息。精确命中用 `resolve_customer`
   （标准名 / 简称 / 别名 / 单据里出现过的名字，**只认相等**）；没命中按包含匹配。
-- **三个页签共用一份条件**（bll/store/order_filter.LedgerFilter，用户第 1 条）：
+- **几个页签共用一份条件**（bll/store/order_filter.LedgerFilter，用户第 1 条）：
   - 台账：任务单表按全部条件筛，日期 = 制单日期；
   - 文件：客户条件走四路并集（文件自带客户标签 / 订单挂的 / 任务单来源文件 / 客户资料源），
     单号条件走五路并集（文件挂单号 / 它解析出的任务单、料单、合同挂单号），
-    任务单号 / 项目 / 业务员 / 等级经 task_sheets 反查，**日期 = 文件登记时间**；
-  - 沟通记录：客户 / 单号直接筛，任务单条件经 task_sheets 反查到 order_id，**日期 = 发送时间**。
-  **导出产物不算文件**（doc_kind 为 export / ledger 的是交付页与台账的事）。
+    任务单号 / 项目 / 业务员 / 等级经 task_sheets 反查，**日期 = 文件登记时间**。
+  **导出产物不算文件**（doc_kind 在 `_NOT_CUSTOMER_DOC_KINDS` 里的是交付页与台账的事）。
+  沟通记录那一段 2026-10-04 删了（第五波 B5）：资源页那张沟通记录表随 D2 删掉之后，`chat_part` 与
+  `include_chat=True` 那条路只剩测试在用（AI 工具一处都不调），`workbench.chat_limit` 随之没人读。
+- **「一单有哪些文件」只此一份：`order_file_rows`**（2026-10-04 第五波 W21，F11-3）。五路并集
+  （`_FILE_REFS` + files.order_id）减去本系统出的产物（`_NOT_CUSTOMER_DOC_KINDS`），与资源页进文件夹列的
+  （`_files_where`）、收件箱的（`order_file_marks`）同一份清单。此前六处各写一份 SQL：AI 的 order_files 与
+  「从文件读出来的信息」面板只认 files.order_id、核对页挑文件只排除 export / ledger、整理页那扇不筛、
+  订单概况与底栏只排除 export——同一单问出三四种答案。最凶的一种：**一份任务单 PDF 采用了几单时
+  files.order_id 是空的**（importer 那条），资源页文件夹里列着它，AI 却说「这一单名下没有登记任何文件」，
+  两扇挑文件的窗也挑不到它。要连本系统出的产物一起看的传 `include_outputs=True`：AI 的 order_files /
+  get_order、面板、整理页那扇挑文件的窗（整理页「存进本单（云文件夹）」存进来的转格式产物与图纸文字清单，
+  别的页面一处都列不出来，2026-10-04 复核）；核对页那扇与资源页文件夹不带。订单概况照同一份判据数三格：
+  `files`（客户资料文件）、`exports`（只数导出文书 export，资源页概况那句「导出的订单文书」说的就是它）、
+  `outputs`（四种产物都算）；`files + outputs` = AI 那份清单的份数。
 - **所属订单那一格按五路并集写**（2026-09-24 资源页）：文件自己没挂单号、只经它解析出来的
   任务单 / 料单 / 合同进了某一单的，「所属订单」写那一单，不写「未归属」——同一份文件在
   那一单的文件夹里列着、那一格却说它哪一单都不属于，是自己打自己的脸。按单号收窄时只写
@@ -27,14 +39,14 @@
 - **单据类型码一律翻成中文**（`doc_kind_zh`）：插件写进来的、我们没见过的码写「未知类型」，
   **不把英文码原样交出去**——表格、卡片、复制出来的字都从这一格取，翻不出时三处说同一句人话
   （CLAUDE.md 2026-09-11「翻不出就说人话、别显示原码」）。不改表结构（`erpf_app` 没有 ALTER）。
+- **文件名的取法只此一份**：`bll/ai/tools.name_of`（归档名 → 原始路径名 → 云端对象键最后一截），
+  取不出写「未提供」（2026-10-04 第五波 W21：原先这里自己按「原始路径名 → 归档名」再写一份）。
 - 预览分类按后缀名查 config/app.yaml 的 `workbench.preview`（铁律 4）。
-- 沟通记录取最近 N 条（`workbench.chat_limit`，缺省 50），按时间倒序返回；页面自己倒过来画。
 - `order` = 单号框**精确**等于某 contract_no 的那一单；没有就是 None，**不编**（铁律 3）。
 - 旧签名 `build_overview(conn, customer_name, order_id=...)` 保留为兼容入口（内部转成条件对象）。
 - **少往返共库（2026-10-04 卡顿与瘦身）**：资源页每次刷新都在界面线程上调这里，共库一次往返
-  40～60 毫秒。文件只取用得着的那几列（`_FILE_COLS`，不再拉 parsed_json）；订单概况六个数一句取齐；
-  沟通记录可以不取（`include_chat=False`；资源页那张沟通记录表 2026-10-04 随 D2 删了，资源页恒不取）；
-  同一份条件的订单行可以由调用方交进来；
+  40～60 毫秒。文件只取用得着的那几列（`_FILE_COLS`，不再拉 parsed_json）；订单概况那几个数一句取齐
+  （第五波起是七个：文件多了一格 outputs）；同一份条件的订单行可以由调用方交进来；
   客户名册可以把这一趟已经取过的 `customer_choices` 交给 `customer_name_index`。缺省全是老行为。
 """
 
@@ -46,10 +58,8 @@ from pathlib import Path
 
 from bll import clock
 from bll.config import load_app_config
-from bll.store import chat_records
 from bll.store.order_filter import LedgerFilter
 
-DEFAULT_CHAT_LIMIT = 50
 DEFAULT_FILE_LIMIT = 500
 
 _DEFAULT_PREVIEW: dict[str, tuple[str, ...]] = {
@@ -64,7 +74,15 @@ _DEFAULT_PREVIEW: dict[str, tuple[str, ...]] = {
 #: 这些是**我们自己导出来的**产物，不是客户给的资料——客户台账不列它们。
 #: 新增一种导出时记得加进来（2026-09-15 补 drawing_sheets 时踩到：不加的话
 #: 自己导的图纸文字清单会出现在「客户资料」里，看着像客户传来的件）。
+#: **全仓只此一份**（2026-10-04 第五波 W21）：底栏的文件数（`stores.order_stats_text`）与 Ctrl+K 的
+#: 文件组（`bll/search/quick.py`）原先各抄一份，前者一直只排除 export——台账、图纸清单、转格式产物
+#: 都被数成了「客户来的单据」。
 _NOT_CUSTOMER_DOC_KINDS = ("export", "ledger", "drawing_sheets", "converted")
+
+#: 核对页「从这一单的文件里选」那扇窗不列的：只有导出文书与台账（它 2026-09-11 立的口径「不含导出产物与台账」，
+#: f460897 的 SQL 也只排除这两样）。转格式产物与图纸文字清单照列——是人从客户单据转出来、存进本单的，
+#: 核对时正可能要拿它比；2026-10-04 第五波第一版连它们一起不列，等于拿掉一样原有的能力，复核改回来。
+CHECK_PICKER_SKIPS = ("export", "ledger")
 
 DOC_KIND_ZH = {
     "contract": "合同", "material_list": "料单", "task_sheet": "任务单",
@@ -124,10 +142,6 @@ def _int_cfg(key: str, default: int) -> int:
         return max(1, int(value)) if value is not None else default
     except (TypeError, ValueError):
         return default
-
-
-def chat_limit() -> int:
-    return _int_cfg("chat_limit", DEFAULT_CHAT_LIMIT)
 
 
 def file_limit() -> int:
@@ -305,24 +319,51 @@ def _customer_conds(f: LedgerFilter, table: str) -> tuple[list[str], list]:
 
 
 def order_summary(conn: sqlite3.Connection, order_id: int) -> dict:
-    """订单概况页签（2026-09-07 用户第 6 条）：一单名下各类单据的数量。缺值为 0，不编。"""
+    """订单概况页签（2026-09-07 用户第 6 条）：一单名下各类单据的数量。缺值为 0，不编。
+
+    文件那三格照 `order_file_rows` 那一份判据数（2026-10-04 第五波 W21，五路并集）：
+    - `files` = 资源页这一单文件夹里列的那几份（不含本系统出的产物）——资源页概况的「客户资料文件」；
+    - `exports` = 其中**导出文书**（doc_kind 是 export）——资源页概况的「导出的订单文书」。
+      **只数 export**（2026-10-04 复核）：第一版把台账、图纸文字清单、转格式产物也算进这一格，
+      资源页那句「导出的订单文书：N 份」就把转出来的 txt 与图纸清单说成了订单文书；
+    - `outputs` = 本系统出的四种产物都算（导出文书、台账、图纸文字清单、转格式产物）。
+    `files + outputs` 就是 AI 工具 order_files 列出来的份数——get_order 叫模型「用 order_files 列出这 N 份」，
+    两处数不一样，模型就会对着少了几份的清单说「找不到」。原先两格只认 files.order_id、只排除 export：
+    经任务单才挂上这一单的 PDF 不算、台账与转格式产物却算成「客户资料文件」。
+    """
     oid = int(order_id)
-    # 六个数一句 SQL 取齐（2026-10-04 卡顿与瘦身：原先六条各一次往返共库，每进一次文件夹就是六次）。
-    # 每个子查询与原先那六条逐字同一个 WHERE（files 那两格的 `doc_kind <> 'export'` 对 NULL 的口径不变）；
-    # 标量子查询在 SQLite 与 MySQL 上写法一致。
-    parts = ", ".join(f"({sql}) AS {key}" for key, sql in _SUMMARY_COUNTS)
-    row = conn.execute(f"SELECT {parts}", (oid,) * len(_SUMMARY_COUNTS)).fetchone()
-    return {key: int(row[key] or 0) for key, _sql in _SUMMARY_COUNTS}
+    # 几个数一句 SQL 取齐（2026-10-04 卡顿与瘦身：原先六条各一次往返共库，每进一次文件夹就是六次）。
+    # 标量子查询在 SQLite 与 MySQL 上写法一致；文件三格的 WHERE 就是 `order_file_rows` 用的那一份。
+    f = LedgerFilter(order_ids=(oid,))
+    mine_conds, mine_params = _files_where(f)
+    every_conds, every_params = _files_where(f, include_outputs=True)
+    parts = [f"({sql}) AS {key}" for key, sql in _SUMMARY_COUNTS]
+    parts.append(f"(SELECT COUNT(*) FROM files WHERE {' AND '.join(mine_conds)}) AS files")
+    parts.append(f"(SELECT COUNT(*) FROM files WHERE {' AND '.join(every_conds)}) AS every_file")
+    parts.append(f"(SELECT COUNT(*) FROM files WHERE {' AND '.join(every_conds)} AND doc_kind = ?)"
+                 " AS export_file")
+    params = ([oid] * len(_SUMMARY_COUNTS) + mine_params + every_params
+              + every_params + ["export"])
+    row = conn.execute("SELECT " + ", ".join(parts), params).fetchone()
+    files = int(row["files"] or 0)
+    return {
+        "task_sheets": int(row["task_sheets"] or 0),
+        "material_lists": int(row["material_lists"] or 0),
+        "contracts": int(row["contracts"] or 0),
+        "files": files,
+        "quotes": int(row["quotes"] or 0),
+        "exports": int(row["export_file"] or 0),
+        "outputs": max(0, int(row["every_file"] or 0) - files),
+    }
 
 
-#: 订单概况那六个数：(键, 数它的那条子查询)。顺序即返回 dict 的顺序。
+#: 订单概况里直接按 `order_id = ?` 数的那四个数：(键, 数它的那条子查询)。
+#: 文件那三格不在这里——它们照 `_files_where` 的五路并集数（见 `order_summary`）。
 _SUMMARY_COUNTS: tuple[tuple[str, str], ...] = (
     ("task_sheets", "SELECT COUNT(*) FROM task_sheets WHERE order_id = ?"),
     ("material_lists", "SELECT COUNT(*) FROM material_lists WHERE order_id = ?"),
     ("contracts", "SELECT COUNT(*) FROM contracts WHERE order_id = ?"),
-    ("files", "SELECT COUNT(*) FROM files WHERE order_id = ? AND doc_kind <> 'export'"),
     ("quotes", "SELECT COUNT(*) FROM quotes WHERE order_id = ?"),
-    ("exports", "SELECT COUNT(*) FROM files WHERE order_id = ? AND doc_kind = 'export'"),
 )
 
 
@@ -376,11 +417,24 @@ _FILE_REFS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _files_where(f: LedgerFilter) -> tuple[list[str], list]:
-    """文件列表的 WHERE（条件 + 参数）。"""
-    not_kinds = ",".join("?" * len(_NOT_CUSTOMER_DOC_KINDS))
-    conds = [f"doc_kind NOT IN ({not_kinds})"]
-    params: list = list(_NOT_CUSTOMER_DOC_KINDS)
+def _files_where(f: LedgerFilter, *, include_outputs: bool = False,
+                 skip_kinds: tuple[str, ...] | None = None) -> tuple[list[str], list]:
+    """文件列表的 WHERE（条件 + 参数）。条件恒不为空（什么都不筛时是 `1 = 1`），调用方直接
+    `' AND '.join` 拼进 WHERE。
+
+    `include_outputs=True`：本系统出的产物（`_NOT_CUSTOMER_DOC_KINDS`）也算——只给
+    `order_file_rows(include_outputs=True)` 与订单概况的 `exports` / `outputs` 两格用；资源页、收件箱、
+    核对页那扇挑文件的窗都不带它（2026-10-04 第五波 W21）。
+    `skip_kinds`：明说要排除哪几种（给了就只排除这几种，`include_outputs` 不再看）——只有核对页那扇窗用
+    （`CHECK_PICKER_SKIPS`）。
+    """
+    conds: list[str] = []
+    params: list = []
+    kinds = tuple(skip_kinds) if skip_kinds is not None else (() if include_outputs else _NOT_CUSTOMER_DOC_KINDS)
+    if kinds:
+        not_kinds = ",".join("?" * len(kinds))
+        conds.append(f"doc_kind NOT IN ({not_kinds})")
+        params += list(kinds)
 
     if f.order_ids is not None:
         if f.order_ids:
@@ -431,6 +485,10 @@ def _files_where(f: LedgerFilter) -> tuple[list[str], list]:
     if f.date_to:
         conds.append("created_at <= ?")
         params.append(f.date_to + " 23:59:59")
+    if not conds:
+        # 连产物一起要、又什么都不筛：一个条件都没有，拼出来就是「WHERE 」——SQL 当场语法错
+        # （2026-10-04 复核：现在没有调用方这么传，`order_file_rows` 与订单概况恒带单号；兜一句以防将来）
+        conds.append("1 = 1")
     return conds, params
 
 
@@ -518,8 +576,34 @@ _FILE_COLS = ("id, order_id, sha256, src_path, archive_path, kind, doc_kind, siz
               " customer, oss_key, created_at")
 
 
+def order_file_rows(conn: sqlite3.Connection, order_id: int, *, include_outputs: bool = False,
+                    columns: str = _FILE_COLS, skip_kinds: tuple[str, ...] | None = None) -> list[dict]:
+    """这一单名下有哪些文件——**判据只此一份**（2026-10-04 第五波 W21，见文件头）。
+
+    五路并集：文件自己挂着这一单（files.order_id），或由它解析出来的任务单 / 料单 / 合同（含扫描件
+    那一列）挂着这一单（`_FILE_REFS`）；缺省不含本系统出的产物（`_NOT_CUSTOMER_DOC_KINDS`）。
+    WHERE 就是资源页进这一单文件夹列文件用的那一份（`_files_where`），只是不限条数、按 id 升序。
+
+    - `include_outputs=True`：连本系统出的产物一起列。AI 的 order_files / get_order 有意要报导出文书，
+      「从文件读出来的信息」面板有意把导出文书也列出来（`bll/readout.py`），整理页那扇挑文件的窗也带它
+      ——整理页「存进本单（云文件夹）」存进来的转格式产物与图纸文字清单，资源页文件夹、Ctrl+K、交付页
+      都不列，换一台机器只有那扇窗挑得回来（2026-10-04 复核）。
+    - `skip_kinds`：明说排除哪几种。核对页那扇窗传 `CHECK_PICKER_SKIPS`——只不列导出文书与台账
+      （它 2026-09-11 立的口径），转格式产物与图纸文字清单照列。
+    - `columns`：要多取几列（面板要 parse_status / parsed_json）就自己给列名，判据不变。
+
+    返回 dict 的列表，每份文件只出现一次。
+    """
+    conds, params = _files_where(LedgerFilter(order_ids=(int(order_id),)),
+                                 include_outputs=include_outputs, skip_kinds=skip_kinds)
+    sql = f"SELECT {columns} FROM files WHERE {' AND '.join(conds)} ORDER BY id"
+    return [dict(r) for r in conn.execute(sql, params)]
+
+
 def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
            limit: int) -> list[dict]:
+    from bll.ai.tools import name_of   # 文件名的取法只此一份（见文件头）
+
     conds, params = _files_where(f)
     sql = (f"SELECT {_FILE_COLS} FROM files WHERE {' AND '.join(conds)}"
            " ORDER BY id DESC LIMIT ?")
@@ -551,7 +635,7 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
     out: list[dict] = []
     for row in rows:
         src, archive = str(row.get("src_path") or ""), str(row.get("archive_path") or "")
-        file_name = Path(src or archive).name if (src or archive) else "未提供"
+        file_name = name_of(row) or "未提供"
         kind = preview_kind(file_name, table)
         oid = row.get("order_id")
         if oid is not None:
@@ -600,19 +684,21 @@ def _sheet_stats(conn: sqlite3.Connection, f: LedgerFilter) -> tuple[int, str]:
 
 def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
                    order_id: int | None = None, filters: LedgerFilter | None = None,
-                   chat_limit_override: int | None = None, include_chat: bool = True,
-                   orders: list[dict] | None = None) -> dict:
+                   orders: list[dict] | None = None, include_chat: bool = False) -> dict:
     """按全局检索条件取总览。结构见文件头；所有缺值都是空串 / None，界面自己写「未提供」。
 
     兼容入口：不传 `filters` 时按 `customer_name`（精确名单）+ `order_id`（单号不属于该客户
     时按没选处理，不编）转成条件对象。
 
-    2026-10-04 卡顿与瘦身加的两个开关（缺省 = 老行为）：
-    - `include_chat=False`：不取沟通记录。资源页的沟通记录表 2026-09-07 下线、2026-10-04 删了（D2），
-      每次刷新原先照样查两条；不取时 `chat` 是 None、`stats.message_count` 是 None——**没取不等于 0 条**，
-      要用的地方（`chat_part`）当场取（D2 之后 `chat_part` 只剩测试在用，CLAUDE.md 记着第五波一起清）。
-    - `orders`：调用方这一趟已经按**同一份条件**列过的订单行，给了就不再查一遍 orders 表。
+    - `orders`：调用方这一趟已经按**同一份条件**列过的订单行，给了就不再查一遍 orders 表
+      （2026-10-04 卡顿与瘦身，缺省 = 老行为）。
+    - `include_chat`：**只为资源页那三处调用还写着 `include_chat=False` 留着**。沟通记录这一段
+      2026-10-04 删了（第五波 B5：D2 删掉资源页那张沟通记录表之后，`chat_part` 与 `include_chat=True`
+      只剩测试在用，AI 工具一处都不调），返回里不再有 `chat` 与 `stats.message_count`；那三处去掉之后
+      连同这个参数一起删。传 True 当场报错——不许让调用方以为取到了沟通记录。
     """
+    if include_chat:
+        raise ValueError("沟通记录这一段 2026-10-04 删了，build_overview 不再取沟通记录。")
     if filters is None:
         name = (customer_name or "").strip()
         names = tuple(match_names(conn, name)) if name else ()
@@ -641,7 +727,6 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
                       if str(o.get("contract_no") or "") == f.order_no
                       or (str(o.get("doc_no") or "") and str(o.get("doc_no") or "") == wanted_doc)), None)
     files = _files(conn, f, orders, file_limit())
-    chat = chat_part(conn, f, chat_limit_override) if include_chat else None
     sheet_count, last_order_date = _sheet_stats(conn, f)
 
     return {
@@ -653,20 +738,9 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
             "order_count": len(orders),
             "sheet_count": sheet_count,
             "file_count": len(files),
-            "message_count": chat["total"] if chat is not None else None,
             "last_order_date": last_order_date,
         },
         "orders": orders,
         "files": files,
-        "chat": chat,
         "generated_at": clock.now_str(),
     }
-
-
-def chat_part(conn: sqlite3.Connection, f: LedgerFilter, chat_limit_override: int | None = None) -> dict:
-    """总览里「沟通记录」那一段：最近 N 条（倒序）+ 总数。`build_overview(include_chat=False)` 之后
-    真要用沟通记录的地方（那张建着不挂的表）按同一份条件当场取它。"""
-    limit = chat_limit_override or chat_limit()
-    messages = chat_records.list_messages(conn, [], limit=limit, filters=f)
-    total = chat_records.count_messages(conn, [], filters=f)
-    return {"messages": messages, "limit": limit, "total": total, "order": "desc"}

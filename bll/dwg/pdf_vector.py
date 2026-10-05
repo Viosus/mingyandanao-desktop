@@ -103,23 +103,13 @@ class PdfPage:
 
 
 def load_params(overrides: dict | None = None) -> dict:
-    """缺省 ← `config/dwg.yaml` 的 `pdf_vector` 段 ← 调用方 overrides（铁律 4）。"""
-    params = dict(_DEFAULTS)
-    try:
-        from bll.config import load_dwg_config
+    """缺省 ← `config/dwg.yaml` 的 `pdf_vector` 段 ← 调用方 overrides（铁律 4）。
 
-        cfg = (load_dwg_config() or {}).get("pdf_vector")
-    except Exception:                       # noqa: BLE001
-        cfg = None
-    for src in ((cfg if isinstance(cfg, dict) else {}), (overrides or {})):
-        for key, value in src.items():
-            if key not in _DEFAULTS:
-                continue
-            try:
-                params[key] = type(_DEFAULTS[key])(value)
-            except (TypeError, ValueError):
-                continue
-    return params
+    读法只此一份：`geom.dwg_params`（2026-10-04 第五波 W21）。`with_text` 这种开关从此**严格认**：
+    原先 `bool("false")` 是 True，YAML 里写成带引号的 "false" 关不掉图上文字。"""
+    from bll.dwg.geom import dwg_params
+
+    return dwg_params("pdf_vector", _DEFAULTS, overrides)
 
 
 # ---------------------------------------------------------------- 读
@@ -291,30 +281,20 @@ def _looks_cid_broken(text: str) -> bool:
 
 # ---------------------------------------------------------------- 写
 
-def _new_doc(version: str):
-    """同 `sketch_vector._new_doc`：config 里写的是 ODA 的 ACAD2018，ezdxf 只认 R2018。"""
-    import ezdxf
-    from ezdxf.lldxf.const import DXFVersionError
-
-    v = str(version or "").strip().upper()
-    if v.startswith("ACAD"):
-        v = "R" + v[4:]
-    try:
-        return ezdxf.new(v, setup=True)
-    except (DXFVersionError, ValueError):
-        return ezdxf.new("R2010", setup=True)
-
-
 def write_dxf(page: PdfPage, out_path: str | Path, *, mm_per_pt: float | None = None,
               dxf_version: str = "ACAD2018", params: dict | None = None) -> Path:
     """折线与文字 → DXF。`mm_per_pt` 为 None 时 1 单位 = 1 pt 且不声明单位。"""
-    import ezdxf  # noqa: F401 - _new_doc 里用
+    import ezdxf  # noqa: F401 - new_doc 里用；没装就在建目录之前报出来
+
+    # 新建 DXF 的判据只此一份：`geom.new_doc`（config 里写的是 ODA 的 ACAD2018，ezdxf 只认 R2018；
+    # 2026-10-04 第五波 W21 之前这里与 `sketch_vector._new_doc` 逐字各一份）
+    from bll.dwg.geom import new_doc
 
     out = Path(str(out_path))
     out.parent.mkdir(parents=True, exist_ok=True)
     k = float(mm_per_pt) if mm_per_pt else 1.0
 
-    doc = _new_doc(dxf_version)
+    doc = new_doc(dxf_version)
     # 4 = 毫米，0 = 未指定。**没定比例时必须显式写 0**——`ezdxf.new(setup=True)` 的缺省是
     # 6（米），不写就等于对着一张 1 单位 = 1 点的图声明「单位是米」，正是铁律 3 要挡的编数
     # （2026-09-14 实测：不写这一句，不定比例的产物 $INSUNITS=6）。

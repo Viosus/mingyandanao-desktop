@@ -133,7 +133,7 @@ def build_values(data: dict, values: dict, requirements: str) -> tuple[dict[str,
         "customer": v.get("customer") or sheet.text_of(data.get("customer")),
         "order_date": zh_date(v.get("sign_date") or data.get("order_date"),
                               blank="    年    月    日"),
-        "delivery_date": delivery_text(v, data),
+        "delivery_date": sheet.delivery_text(v, data),
         "pickup_ship": pickup_ship, "pickup_self": pickup_self,
         "requirements": requirements,
         "customer_address": v.get("customer_address", ""),
@@ -151,18 +151,6 @@ def build_values(data: dict, values: dict, requirements: str) -> tuple[dict[str,
         if key not in out and said:
             out[key] = said
     return out, missing
-
-
-def delivery_text(v: dict, data: dict) -> str:
-    """交货时间那一格：日期按「2026 年 09 月 30 日」印；填的是约定（「定金到账后 15 天」）就原样印。"""
-    import re
-
-    text = v.get("delivery_date") or sheet.text_of(data.get("delivery_date"))
-    if not text:
-        return "    年    月    日"
-    if re.match(r"^\d{4}-\d{1,2}-\d{1,2}", text):
-        return zh_date(text, blank="")
-    return text
 
 
 def money(data: dict, values: dict) -> tuple[float | None, float | None]:

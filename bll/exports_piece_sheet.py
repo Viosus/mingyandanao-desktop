@@ -13,6 +13,8 @@
 
 两处都**只是版式**，取数一律走 `bll/exports_order.collect_order_sheet` 那一份
 （Word 版大合同也是它），所以同一单出几份单据，数字不可能对不上。
+两张表上写法相同的格子也只写一份：交货时间那一格（`delivery_text`，2026-10-04 第五波 W21 从两处
+逐字相同的两份收到这里）。
 
 三条踩出来的口径（别退回去）
 ----------------------------
@@ -76,6 +78,23 @@ def num_cell(value):
     except (TypeError, ValueError):
         return str(value)
     return int(f) if f.is_integer() else round(f, 4)
+
+
+def delivery_text(values: dict, data: dict) -> str:
+    """交货时间那一格：日期按「2026 年 09 月 30 日」印；填的是约定（「定金到账后 15 天」）就原样印；
+    空着印空格模板，不编日子（铁律 3）。
+
+    合同与订单两张表同一句，**只此一份**（2026-10-04 第五波 W21：原先 `exports_contract_xls.delivery_text`
+    与 `exports_order_xls._delivery_text` 逐字各一份）。`values` 是表单那边已经 `text_of` 过的值。
+    """
+    from bll.exports_order import zh_date   # 局部 import：exports_order 是取数那一层，别让它反过来依赖版式
+
+    text = values.get("delivery_date") or text_of(data.get("delivery_date"))
+    if not text:
+        return "    年    月    日"
+    if re.match(r"^\d{4}-\d{1,2}-\d{1,2}", text):
+        return zh_date(text, blank="")
+    return text
 
 
 # ---------------------------------------------------------------- 表体的行

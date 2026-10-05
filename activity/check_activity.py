@@ -14,7 +14,9 @@
    要重跑库里那一单，AI 的 run_check 工具也走同一条路（`bll/check/from_db.py`）。
 2. **点框 = 选文件**：菜单第一项是「从这一单的文件里选（含云端）」——按 `files` 表里的
    记录挑，取件走 `blobs.materialize`，因此不受归档目录对不对得上影响；单号取壳层
-   `order_context()` 给的那一单，本页不自己另存单号状态。另外两条是**人当场从电脑上选**
+   `order_context()` 给的那一单，本页不自己另存单号状态。挑哪几份、每一行写什么与整理页那扇窗
+   共用 `activity/order_file_choices`（2026-10-04 第五波 W21：与资源页这一单的文件夹同一份判据，
+   只经任务单挂上这一单的 PDF 也挑得到；本系统出的产物这扇窗不列，整理页那扇列）。另外两条是**人当场从电脑上选**
    （「从电脑上选文件…」「整个文件夹都放进来…」）。**2026-09-15 删掉的三条**：「从本机备份
    文件夹里选」「从已链接的客户文件夹里选」「在文件管理器里打开当前单文件夹」——都是系统
    自己去翻本机归档目录（用户「所有链接本地盘的接口全都弃用」）。
@@ -1100,7 +1102,7 @@ class CheckActivity(PageActivity):
         return self._pick_files(box, self._last_import_dir)
 
     def order_file_rows(self) -> list[dict]:
-        """当前单名下、**库里**登记的单据文件（不含导出产物与台账）。只要列表；要原因用下面那个。"""
+        """当前单名下、**库里**登记的单据文件（不含本系统出的产物）。只要列表；要原因用下面那个。"""
         rows, _why = self.order_file_rows_or_why()
         return rows
 
@@ -1116,40 +1118,20 @@ class CheckActivity(PageActivity):
         认的是 `files` 表而不是某个目录——这条路因此不受「归档目录对不上」影响
         （改过客户名/项目名、换号没搬目录、数据盘从 D 换到 E 都一样），
         也是唯一一条能看见**只在云端**那些文件的路。
+
+        哪几份、每一行写什么，与整理页那扇窗共用 `activity/order_file_choices`（2026-10-04 第五波 W21）：
+        原先这里只认 files.order_id——只经任务单挂上这一单的 PDF 挑不到；现在按资源页这一单的文件夹
+        那份五路并集挑，仍只不列导出文书与台账（2026-09-11 立的口径），转格式产物与图纸文字清单照列
+        （理由见 order_file_choices 文件头）。
         """
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
             return [], ""
-        from bll.store import blobs, db
-        from bll.store.customer_overview import DOC_KIND_ZH
+        from activity.order_file_choices import list_order_files
+        from bll.store.customer_overview import CHECK_PICKER_SKIPS
 
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            return [], f"列不出这一单的文件——{exc}"
-        try:
-            rows = [dict(r) for r in conn.execute(
-                "SELECT id, src_path, archive_path, oss_key, kind, doc_kind, size_bytes"
-                " FROM files WHERE order_id = ? AND doc_kind NOT IN ('export', 'ledger')"
-                " ORDER BY id", (int(oid),))]
-        finally:
-            conn.close()
-        from pathlib import Path
-
-        for r in rows:
-            raw = str(r.get("archive_path") or r.get("src_path") or "")
-            r["name"] = Path(raw.replace("\\", "/")).name or "（无文件名）"
-            r["kind_zh"] = DOC_KIND_ZH.get(str(r.get("doc_kind") or ""),
-                                           str(r.get("doc_kind") or "")) or "未分类"
-            # 「在哪儿」三种说法（2026-09-15 收口）：本机缓存 = 已经取回来过、点了马上能用；
-            # 云端 = 要现取；还没上云 = 只在导入它的那台机器上。**不再探本机两列路径**
-            # （原先按 archive_path / src_path is_file() 标「本机备份」——那是按本机目录下结论，
-            # 用户「所有链接本地盘的接口全都弃用」）。这只是给人看的标注，真取件一律走 materialize。
-            r["cached"] = blobs.is_cached(r)
-            r["backup"] = not str(r.get("oss_key") or "").strip()
-            r["local"] = r["cached"]
-        return rows, ""
+        return list_order_files(oid, skip_kinds=CHECK_PICKER_SKIPS)
 
     def _pick_from_order_files(self, box: CheckDropBox) -> str:
         """「从这一单的文件里选（含云端）」：按库里的记录挑，只在云端的先拉回来再读。"""
@@ -1183,14 +1165,10 @@ class CheckActivity(PageActivity):
         v.addWidget(QLabel(f"合同号「{no}」名下 {len(rows)} 份"))
         lst = QListWidget()
         lst.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        from activity.order_file_choices import choice_label
+
         for r in rows:
-            if r["cached"]:
-                where = "本机缓存"
-            elif r.get("oss_key"):
-                where = "云端"
-            else:
-                where = "还没上云"
-            lst.addItem(f"{r['kind_zh']}　{r['name']}　（{where}）")
+            lst.addItem(choice_label(r))       # 与整理页那扇窗同一句（2026-10-04 第五波 W21）
         lst.setCurrentRow(0)
         v.addWidget(lst)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok

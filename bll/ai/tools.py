@@ -265,7 +265,7 @@ def file_label(conn: sqlite3.Connection, file_id) -> str:
     给确认卡片用（铁律 2：参数原值回显）——写操作的参数里只有 `file_id: 37`，
     人看不出是哪份表，得把文件名一起摆出来。文件名与单据类型的取法和 order_files 一份口径。
     """
-    from bll.store.customer_overview import DOC_KIND_ZH
+    from bll.store.customer_overview import doc_kind_zh
 
     try:
         r = conn.execute("SELECT src_path, archive_path, oss_key, doc_kind FROM files WHERE id = ?",
@@ -275,9 +275,7 @@ def file_label(conn: sqlite3.Connection, file_id) -> str:
     if r is None:
         return ""
     r = dict(r)
-    code = str(r.get("doc_kind") or "")
-    kind_zh = DOC_KIND_ZH.get(code) or ("未知类型" if code else "未分类")
-    return f"文件 #{int(file_id)}《{name_of(r) or '无文件名'}》（{kind_zh}）"
+    return f"文件 #{int(file_id)}《{name_of(r) or '无文件名'}》（{doc_kind_zh(r.get('doc_kind'))}）"
 
 
 def _order_files(conn: sqlite3.Connection, args: dict) -> str:
@@ -287,10 +285,15 @@ def _order_files(conn: sqlite3.Connection, args: dict) -> str:
     却拿不到任何一份的编号，于是 excel_read / read_drawing_text / assign_to_order 要的
     file_id 无处可得。**只交 file_id / 单据类型 / 文件名 / 在哪儿**，不交 src_path 与
     archive_path——交了模型就会拿去当路径用，绕回本机优先那条死路。
-    单据类型翻中文走 DOC_KIND_ZH 并兜住没见过的码（共库那条：插件会写我们没有的码）。
+    单据类型翻中文走 `doc_kind_zh` 并兜住没见过的码（共库那条：插件会写我们没有的码）。
+
+    **哪几份算这一单的，只认 `customer_overview.order_file_rows`**（2026-10-04 第五波 W21）：原先这里
+    只认 files.order_id，一份任务单 PDF 采用了几单时那一列是空的（资源页文件夹里却列着它），
+    模型拿不到它的 file_id、还对用户说「名下库里没有登记任何文件」。本系统出的文件照旧列
+    （`include_outputs=True`）：get_order 报的「本系统导出与转出的文件 N 份」叫模型来这里拿编号。
     """
     from bll.store import blobs
-    from bll.store.customer_overview import DOC_KIND_ZH
+    from bll.store.customer_overview import doc_kind_zh, order_file_rows
     from bll.store.order_ops import find_order_by_any_no
 
     text = str(args.get("order_no") or "").strip()
@@ -299,16 +302,13 @@ def _order_files(conn: sqlite3.Connection, args: dict) -> str:
     order = find_order_by_any_no(conn, text)
     if order is None:
         return f"没有找到合同号或单据号「{text}」"
-    rows = [dict(r) for r in conn.execute(
-        "SELECT id, src_path, archive_path, oss_key, kind, doc_kind"
-        " FROM files WHERE order_id = ? ORDER BY id", (int(order["id"]),))]
+    rows = order_file_rows(conn, int(order["id"]), include_outputs=True)
     if not rows:
         return f"合同号 {order.get('contract_no') or '未提供'} 名下库里没有登记任何文件。"
     out = []
     for r in rows:
         name = name_of(r)
-        code = str(r.get("doc_kind") or "")
-        kind_zh = DOC_KIND_ZH.get(code) or ("未知类型" if code else "未分类")
+        kind_zh = doc_kind_zh(r.get("doc_kind"))
         if r.get("oss_key"):
             where = "本机缓存（马上能读）" if blobs.is_cached(r) else "云端（读的时候自动取回）"
         else:
@@ -757,13 +757,16 @@ def _get_order(conn: sqlite3.Connection, args: dict) -> str:
         f"项目：{order.get('project_name') or '未提供'}",
         f"状态：{order.get('status') or '未提供'}　来源：{order.get('source') or '未提供'}",
         f"下单日期：{order.get('order_date') or '未提供'}　交货日期：{order.get('delivery_date') or '未提供'}",
+        # 文件两个数照 order_files 那一份判据数（`order_summary`，2026-10-04 第五波 W21），
+        # 两数之和就是 order_files 列出来的份数；「导出与转出的」= `outputs`，含导出文书、台账、
+        # 图纸文字清单、转格式产物（`exports` 只数导出文书，是资源页概况那一句的数，这里不用）
         f"任务单 {counts['task_sheets']} 张、料单 {counts['material_lists']} 份、合同 {counts['contracts']} 份、"
-        f"报价 {counts['quotes']} 份、客户资料文件 {counts['files']} 份、导出文书 {counts['exports']} 份",
+        f"报价 {counts['quotes']} 份、客户资料文件 {counts['files']} 份、本系统导出与转出的文件 {counts['outputs']} 份",
         # 不再报本机归档目录（2026-09-15 用户「所有链接本地盘的接口全都弃用」）：原先这里按
         # `folder.is_dir()` 写「还没建，没有文件归到它名下」，而上一行刚说过「客户资料文件 1 份」
         # ——文件全在云端、本机目录没建时两句必然对打，模型照后一句答就是「这一单没有文件」。
-        (f"文件本体在云端：用 order_files 列出这 {counts['files'] + counts['exports']} 份的编号，"
-         "再按 file_id 读" if counts['files'] + counts['exports'] else "这一单名下还没有任何文件"),
+        (f"文件本体在云端：用 order_files 列出这 {counts['files'] + counts['outputs']} 份的编号，"
+         "再按 file_id 读" if counts['files'] + counts['outputs'] else "这一单名下还没有任何文件"),
     ]
     return "\n".join(lines)
 

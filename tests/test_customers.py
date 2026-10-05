@@ -121,11 +121,12 @@ def test_workbook_without_headers_is_rejected(tmp_path):
 
 
 def test_importer_routes_customer_workbook(tmp_path, monkeypatch):
-    from bll import config as cfg_mod
+    # 数据盘根不用在这里换：conftest 每条用例都把 `bll.config._data_root` 指到一个空目录。
+    # 2026-10-04（第五波 B6）删掉一句换 `load_app_config` 返回 {"data_root": …} 的——data_root 从 W20 起
+    # 只经 `bll.config._data_root` 出，那一句什么都没换到。
     from bll.sources import importer
 
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    monkeypatch.setattr(cfg_mod, "load_app_config", lambda: {"data_root": str(tmp_path)})
     conn = db.connect(":memory:")
     path = _workbook(tmp_path / "Copy of 客户资料.xlsx", [_row("01860", "苏州梦之缘玻璃装饰工程有限公司")])
     res = importer.import_file(conn, path, parse=True)

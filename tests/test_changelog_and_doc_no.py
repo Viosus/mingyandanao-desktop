@@ -122,7 +122,9 @@ def test_order_summary_counts(conn, tmp_path):
     conn.execute("INSERT INTO files(order_id, doc_kind, src_path) VALUES(?, 'drawing', 'b.dxf')", (oid,))
     conn.commit()
     s = customer_overview.order_summary(conn, oid)
-    assert s == {"task_sheets": 1, "material_lists": 0, "contracts": 0, "files": 1, "quotes": 0, "exports": 1}
+    # outputs = 本系统出的四种产物合计（2026-10-04 第五波 W21，exports 只数导出文书）
+    assert s == {"task_sheets": 1, "material_lists": 0, "contracts": 0, "files": 1, "quotes": 0, "exports": 1,
+                 "outputs": 1}
 
 
 def test_lookup_by_doc_no_and_ai_tool(conn):

@@ -85,7 +85,8 @@ def test_roundtrip_on_mysql(mysql_conn):
 
     f = order_filter.resolve_filters(conn, order_no=no)
     ov = customer_overview.build_overview(conn, filters=f)
-    assert ov["order"]["id"] == oid and ov["stats"]["file_count"] == 1 and ov["stats"]["message_count"] == 1
+    # 沟通记录那一段 2026-10-04 删了（第五波 B5），stats 里不再有 message_count
+    assert ov["order"]["id"] == oid and ov["stats"]["file_count"] == 1
     # 资源页进文件夹的文件清单（2026-09-24，`_files`）：与 build_overview 同一份文件，带 mtime
     listed = _list_files(conn, f)
     assert [x["id"] for x in listed] == [x["id"] for x in ov["files"]] and "mtime" in listed[0]
@@ -98,6 +99,10 @@ def test_roundtrip_on_mysql(mysql_conn):
         by_id = {x["id"]: x for x in _list_files(conn, scope)}
         assert by_id[reached]["order_label"].startswith(no), scope
         assert by_id[reached]["doc_kind_zh"] == "未知类型"
+    # 「一单有哪些文件」只此一份（2026-10-04 第五波 W21）：五路并集与订单概况那一句在 MySQL 上真跑一遍
+    mine = [x["id"] for x in customer_overview.order_file_rows(conn, oid)]
+    assert reached in mine
+    assert customer_overview.order_summary(conn, oid)["files"] == len(mine)
 
     said = deletes.delete_order(conn, oid)
     assert "已删除合同号" in said

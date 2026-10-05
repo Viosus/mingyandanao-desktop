@@ -77,22 +77,11 @@ def build_values(data: dict, values: dict, requirements: str) -> dict[str, str]:
         "customer": v.get("customer") or sheet.text_of(data.get("customer")),
         "order_date": zh_date(v.get("order_date") or data.get("order_date"),
                               blank="    年    月    日"),
-        "delivery_date": _delivery_text(v, data),
+        "delivery_date": sheet.delivery_text(v, data),       # 与合同同一句（exports_piece_sheet）
         "requirements": requirements,
         "salesman": v.get("salesman") or sheet.text_of(data.get("manager")),
         "preparer": _preparer(values, data),
     }
-
-
-def _delivery_text(v: dict, data: dict) -> str:
-    import re
-
-    text = v.get("delivery_date") or sheet.text_of(data.get("delivery_date"))
-    if not text:
-        return "    年    月    日"
-    if re.match(r"^\d{4}-\d{1,2}-\d{1,2}", text):
-        return zh_date(text, blank="")
-    return text
 
 
 def money(data: dict, values: dict) -> tuple[float | None, float | None, float | None]:

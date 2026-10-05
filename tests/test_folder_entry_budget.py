@@ -364,11 +364,20 @@ def test_order_summary_is_one_statement_with_the_same_numbers(monkeypatch, tmp_p
         want = {}
         for key, sql in co._SUMMARY_COUNTS:                                          # noqa: SLF001
             want[key] = int(conn.execute(sql, (ids["A"],)).fetchone()[0] or 0)
+        # 文件三格照「一单有哪些文件」那一份判据数（2026-10-04 第五波 W21）：files + outputs = AI 的
+        # order_files；exports 只数导出文书（资源页概况那句「导出的订单文书」）
+        mine = co.order_file_rows(conn, ids["A"])
+        every = co.order_file_rows(conn, ids["A"], include_outputs=True)
+        want["files"] = len(mine)
+        want["exports"] = sum(1 for r in every if r["doc_kind"] == "export")
+        want["outputs"] = len(every) - len(mine)
     finally:
         conn.close()
     assert got == want
-    assert list(got) == ["task_sheets", "material_lists", "contracts", "files", "quotes", "exports"]
-    assert got["task_sheets"] == 1 and got["files"] == 2 and got["exports"] == 1
+    assert list(got) == ["task_sheets", "material_lists", "contracts", "files", "quotes", "exports", "outputs"]
+    # A 自己的合同、只经任务单挂上的 PDF、没写单据类型的那份 = 3；导出的订单 = 1
+    assert got["task_sheets"] == 1 and got["files"] == 3 and got["exports"] == 1 and got["outputs"] == 1
+    assert {int(r["id"]) for r in mine} >= {ids["f_own"], ids["f_sheet"]}
 
 
 def test_build_overview_defaults_keep_the_old_shape(monkeypatch, tmp_path) -> None:
@@ -384,12 +393,10 @@ def test_build_overview_defaults_keep_the_old_shape(monkeypatch, tmp_path) -> No
                                  orders=co.list_orders(conn, LedgerFilter()))
     finally:
         conn.close()
-    assert full["chat"]["total"] == 1 and full["stats"]["message_count"] == 1
-    assert lean["chat"] is None and lean["stats"]["message_count"] is None, "没取不等于 0 条"
-    for key in ("orders", "files", "customer", "order"):
+    # 沟通记录那一段 2026-10-04 删了（第五波 B5）：两种写法返回的都没有它
+    assert "chat" not in full and "message_count" not in full["stats"]
+    for key in ("orders", "files", "customer", "order", "stats"):
         assert lean[key] == full[key], key
-    assert {k: v for k, v in lean["stats"].items() if k != "message_count"} == \
-           {k: v for k, v in full["stats"].items() if k != "message_count"}
 
 
 def test_customer_name_index_takes_the_choices_it_was_given(monkeypatch, tmp_path) -> None:

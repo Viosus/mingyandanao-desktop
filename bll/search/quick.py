@@ -31,10 +31,11 @@ from __future__ import annotations
 import sys
 import unicodedata
 from dataclasses import dataclass, field
-from pathlib import PurePath
 
-#: 不在文件组里出现的单据类型（导出件、台账、图纸清单、转出来的件都是「产物」不是「资料」）
-_SKIP_DOC_KINDS = ("export", "ledger", "drawing_sheets", "converted")
+#: 不在文件组里出现的单据类型（导出件、台账、图纸清单、转出来的件都是「产物」不是「资料」）。
+#: 名单只认 `customer_overview._NOT_CUSTOMER_DOC_KINDS` 一份（2026-10-04 第五波 W21：原先这里抄了一份，
+#: 再多一种产物就得记得改两处）。
+from bll.store.customer_overview import _NOT_CUSTOMER_DOC_KINDS as _SKIP_DOC_KINDS
 
 #: 文件组最多往下翻多少行「路径命中」去找「文件名命中」（2026-09-24 复核）。
 #: SQL 只能按整条路径 LIKE，目录名命中的那些行（「D:\客户\冠鲁\…」下面每一份）在 Python 这边
@@ -115,6 +116,8 @@ def _customers(conn, text: str, n: int) -> list[Hit]:
 
 
 def _files(conn, text: str, n: int) -> list[Hit]:
+    from bll.ai.tools import name_of   # 文件显示名的取法只此一份（2026-10-04 第五波 W21）
+
     marks = ", ".join("?" for _ in _SKIP_DOC_KINDS)
     sql = ("SELECT f.id, f.src_path, f.archive_path, f.order_id, o.contract_no, o.customer"
            " FROM files f LEFT JOIN orders o ON o.id = f.order_id"
@@ -130,7 +133,7 @@ def _files(conn, text: str, n: int) -> list[Hit]:
         rows = conn.execute(sql, (_like(text), _like(text), *_SKIP_DOC_KINDS,
                                   batch, offset)).fetchall()
         for r in rows:
-            name = PurePath(str(r["src_path"] or r["archive_path"] or "")).name
+            name = name_of(dict(r))
             if not name or folded not in _fold(name):   # 命中的是目录名而不是文件名：不算
                 continue
             no = str(r["contract_no"] or "")

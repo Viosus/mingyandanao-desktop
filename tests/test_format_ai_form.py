@@ -341,7 +341,11 @@ def test_a_new_blank_needs_no_code_change(monkeypatch, tmp_path) -> None:
     wb = openpyxl.load_workbook(str(fake))
     wb.active["A30"] = "监理单位：{{supervisor}}"      # 表尾之外的空行，避开合并区
     wb.save(str(fake))
-    monkeypatch.setattr(excel_layouts, "find_template", lambda _n: fake, raising=False)
+    # 模板只在一处找：excel_layouts 在用的那一刻现取 `bll.exports_contract.find_template`，换它就够了。
+    # 2026-10-04（第五波 B6）删掉一句 `monkeypatch.setattr(excel_layouts, "find_template", …, raising=False)`
+    # ——那个模块里根本没有这个名字，`raising=False` 让它静默没生效（同 test_drawings_any 那次）。
+    # 下面这句盯着：哪天 excel_layouts 自己留了一份引用，换这一处就换不到它了，这里当场红。
+    assert not hasattr(excel_layouts, "find_template")
     monkeypatch.setattr("bll.exports_contract.find_template", lambda _n: fake)
 
     seen = _stub(monkeypatch, _payload(supervisor="河北某监理"))

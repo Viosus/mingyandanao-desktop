@@ -51,15 +51,9 @@ TESTS = ROOT / "tests"
 DATA_ROOT = "data_root"
 
 #: 待办：(文件名, 用例函数名, 换的是什么) → 为什么还在。那个文件的主人修好之后同一笔删掉这一条。
-KNOWN = {
-    ("test_format_ai_form.py", "test_a_new_blank_needs_no_code_change",
-     "bll.formats.excel_layouts.find_template"):
-        "2026-10-04 交给 test_format_ai_form 的主人：紧跟着那一行已经换了真的 "
-        "`bll.exports_contract.find_template`（excel_layouts 是函数里现 import 它），删掉这一行即可",
-    ("test_customers.py", "test_importer_routes_customer_workbook", DATA_ROOT):
-        "2026-10-04 交给 test_customers 的主人：那一行与它的 `cfg_mod` import 删掉即可"
-        "（数据盘根由 conftest 换）",
-}
+#: 现在一条都没有：建这份名单时记的两处（test_format_ai_form 换 excel_layouts.find_template、
+#: test_customers 换 load_app_config 的 data_root）第五波 B 路同批修了，同一笔拿掉。
+KNOWN: dict = {}
 
 #: 有意这么写的：(文件名, 用例函数名, 换的是什么) → 是哪一处在读、为什么换上了有效（或者为什么故意
 #: 让它无效）。不是待办；现在一条都没有。

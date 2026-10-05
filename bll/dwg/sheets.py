@@ -82,7 +82,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll.dwg.dxf_reader import strip_text_codes
-from bll.dwg.geom import anchor, flip, xy
+from bll.dwg.geom import anchor, dwg_params, flip, tags_of, xy
 from bll.dwg.pdf_scale import is_scale_pair
 
 log = logging.getLogger(__name__)
@@ -204,27 +204,9 @@ class SheetIndex:
 
 
 def load_params(overrides: dict | None = None) -> dict:
-    """限值/词表现读现用（铁律 4）。"""
-    params = {k: (list(v) if isinstance(v, list) else v) for k, v in _DEFAULTS.items()}
-    try:
-        from bll.config import load_dwg_config
-
-        cfg = (load_dwg_config() or {}).get("sheet_index")
-    except Exception:                        # noqa: BLE001 - 配置坏了用默认，不让功能瘫掉
-        cfg = None
-    for src in ((cfg if isinstance(cfg, dict) else {}), (overrides or {})):
-        for key, value in (src or {}).items():
-            if key not in _DEFAULTS:
-                continue
-            if isinstance(_DEFAULTS[key], list):
-                if isinstance(value, (list, tuple)):
-                    params[key] = [str(v) for v in value]
-            else:
-                try:
-                    params[key] = type(_DEFAULTS[key])(value)
-                except (TypeError, ValueError):
-                    continue
-    return params
+    """限值/词表现读现用（铁律 4）。读法只此一份：`geom.dwg_params`（2026-10-04 第五波 W21，
+    与 pieces / pdf_* 原先各一份）；配置坏了用默认，不让功能瘫掉。"""
+    return dwg_params("sheet_index", _DEFAULTS, overrides)
 
 
 # ── 坐标 ──────────────────────────────────────────────────────────────────
@@ -242,13 +224,8 @@ def _contains(rect: tuple[float, float, float, float], x: float, y: float) -> bo
 
 
 # ── 认图框 ────────────────────────────────────────────────────────────────
-def _tags_of(insert) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for a in insert.attribs:
-        tag = str(a.dxf.tag or "").strip()
-        if tag:
-            out[tag] = strip_text_codes(str(a.dxf.text or "")).strip()
-    return out
+#: 块引用的属性 → {tag: 文字}：与 pieces 同一份（`geom.tags_of`，2026-10-04 第五波 W21 起）
+_tags_of = tags_of
 
 
 def is_frame(insert, params: dict) -> bool:

@@ -27,6 +27,8 @@
 - 「合  计」行给数量/面积/金额，「预付定金 … 应结算货款」给定金与余款；
 - 合同号 / 供方 / 需方 / 订货时间 / 交货时间 / 提货方式在整行文本里按标签取
   （合同号在 x=624，属右侧，但它是**表头字段**不是右栏注释，故按整行读）。
+  日期认法只认 `bll/dates.parse`（2026-10-04 第五波 W21：手敲的「2026.8.17」也认，年份只认四位，
+  认不出写空串）；订货时间与交货时间印在同一行，订货时间只在「交货时间」之前那一截里找。
 
 坑：同一行的词 top 值会差几个点（「合 计」在 380、它的数字在 384），按 top 聚行必须留
 容差（这里 6 点）；四舍五入到固定格会把它们切成两行。
@@ -40,6 +42,7 @@ from pathlib import Path
 
 import pdfplumber
 
+from bll import dates
 from bll.parsers.piece_table import PieceRow, merge_piece_rows
 from schemas.order import (
     Contract,
@@ -49,7 +52,6 @@ from schemas.order import (
     MaterialSheet,
 )
 
-_DATE_RE = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 _PICKUP_RE = re.compile(r"([一-龥]+)\s*[（(]\s*√\s*[)）]")
 _NUM_RE = re.compile(r"^-?[\d,]+(?:\.\d+)?$")
 _LINE_TOL = 6.0          # 同一行的词 top 容差（点）
@@ -57,8 +59,10 @@ _RIGHT_FALLBACK = 0.65   # 找不到栏标时按页宽比例切栏
 
 
 def _iso_date(text: str) -> str:
-    m = _DATE_RE.search(text)
-    return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}" if m else ""
+    """文中第一个日子 → ISO；抽不出返回空串（不编）。认法只认 `bll/dates.parse` 一份
+    （2026-10-04 第五波 W21：原先与 xls 版逐字抄了同一条只认「年月日」的正则，手敲的
+    「2026.8.17」整格读成空串）。"""
+    return dates.iso(dates.parse(text))
 
 
 def _after_colon(text: str) -> str:
@@ -219,9 +223,12 @@ def _read_header_fields(lines: list[list[dict]], contract: Contract, *,
         if "合同号" in compact and not contract.contract_no:
             contract.contract_no = _after_colon(compact.split("合同号", 1)[1])
         if compact.startswith("订货时间"):
-            contract.order_date = _iso_date(text)
-            if "交货时间" in text:
-                contract.delivery_date = _iso_date(text.split("交货时间", 1)[1])
+            # 订货时间只在「交货时间」之前那一截里找（2026-10-04 第五波 W21）：原先整行找第一个日子，
+            # 订货时间那格空着或写坏了时，后面的交货时间就被当成订货时间
+            before, _sep, after = text.partition("交货时间")
+            contract.order_date = _iso_date(before)
+            if _sep:
+                contract.delivery_date = _iso_date(after)
         if "提货方式" in compact and not contract.pickup_method:
             m = _PICKUP_RE.search(compact)
             if m:

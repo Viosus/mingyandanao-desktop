@@ -1,6 +1,7 @@
 """客户工作台的聚合读取（bll/store/customer_overview.py）。
 
-锁三件事：文件四路并集且不含导出产物；沟通记录倒序限量；找不到档案如实说。
+锁三件事：文件四路并集且不含导出产物；找不到档案如实说；沟通记录那一段已经删了（2026-10-04 第五波 B5：
+资源页那张沟通记录表随 D2 删掉之后只剩测试在调它，`build_overview(include_chat=True)` 当场报错）。
 2026-09-24 资源页又加三件：文件清单（`_files`，资源页文件夹里的文件卡片走它）与 build_overview
 同一份文件、带 mtime；「所属订单」那一格按五路并集写（经任务单进了这一单的文件不再写成「未归属」）；
 单据类型码翻不出时写「未知类型」、不把英文码交出去。新 SQL 过得了 MySQL 翻译层。
@@ -117,19 +118,19 @@ def test_overview_files_carry_oss_key_so_ui_knows_what_is_on_cloud():
     conn.close()
 
 
-def test_overview_chat_desc_and_limit():
+def test_overview_no_longer_carries_chat():
+    """沟通记录那一段删了（2026-10-04 第五波 B5）：返回里没有 `chat` 与 `stats.message_count`，
+    要沟通记录的调用方当场被拦下，不许让它以为取到了。"""
     conn = db.connect(":memory:")
     _seed(conn)
     ov = customer_overview.build_overview(conn, "山东冠鲁玻璃")
-    msgs = ov["chat"]["messages"]
-    assert [m["sent_at"] for m in msgs] == [
-        "2026-09-02 09:00:00", "2026-09-01 10:05:00", "2026-09-01 10:00:00"]
-    assert ov["chat"]["total"] == 3 and ov["stats"]["message_count"] == 3
-    assert msgs[0]["message_type"] == "image"
-
-    limited = customer_overview.build_overview(conn, "山东冠鲁玻璃", chat_limit_override=2)
-    assert len(limited["chat"]["messages"]) == 2
-    assert limited["chat"]["total"] == 3          # 总数如实，不因限量而缩水
+    assert "chat" not in ov and "message_count" not in ov["stats"]
+    assert not hasattr(customer_overview, "chat_part") and not hasattr(customer_overview, "chat_limit")
+    with pytest.raises(ValueError, match="沟通记录"):
+        customer_overview.build_overview(conn, "山东冠鲁玻璃", include_chat=True)
+    # 资源页那三处照旧写着 include_chat=False：照样能用
+    lean = customer_overview.build_overview(conn, "山东冠鲁玻璃", include_chat=False)
+    assert [f["id"] for f in lean["files"]] == [f["id"] for f in ov["files"]]
     conn.close()
 
 
@@ -138,13 +139,12 @@ def test_overview_unknown_customer_and_all():
     ids = _seed(conn)
     ov = customer_overview.build_overview(conn, "根本没有的客户")
     assert ov["customer"]["found"] is False and ov["customer"]["name"] == "根本没有的客户"
-    assert ov["files"] == [] and ov["orders"] == [] and ov["chat"]["messages"] == []
+    assert ov["files"] == [] and ov["orders"] == []
 
     every = customer_overview.build_overview(conn, "")
     assert every["customer"]["all"] is True
     got = {f["id"] for f in every["files"]}
     assert ids["f_other"] in got and ids["f_export"] not in got
-    assert every["stats"]["message_count"] == 4
     conn.close()
 
 
@@ -172,7 +172,6 @@ def test_overview_with_order_id_filters_but_keeps_customer_orders():
     assert ov["order"] is not None and ov["order"]["contract_no"] == "JX-1"
     assert ov["stats"]["order_count"] == 1                      # 全局检索：订单也按单号收窄
     assert {f["id"] for f in ov["files"]} == {ids["f_order"]}   # 文件只看这一单
-    assert ov["chat"]["messages"] == []                          # 沟通记录没绑这一单
     # 传了别家的单号：按没选处理，不编
     foreign = customer_overview.build_overview(conn, "山东冠鲁玻璃", order_id=ids["o2"])
     assert foreign["order"] is None and foreign["stats"]["order_count"] == 2
@@ -180,21 +179,20 @@ def test_overview_with_order_id_filters_but_keeps_customer_orders():
     conn.close()
 
 
-def test_global_filter_reaches_files_and_chat():
-    """2026-09-05 用户第 1 条：检索栏是全局的——任务单条件 / 单号文本 / 日期同时筛文件与沟通记录。"""
+def test_global_filter_reaches_files():
+    """2026-09-05 用户第 1 条：检索栏是全局的——任务单条件 / 单号文本 / 日期同时筛文件
+    （沟通记录那一段 2026-10-04 删了，第五波 B5）。"""
     from bll.store.order_filter import resolve_filters
 
     conn = db.connect(":memory:")
     ids = _seed(conn)
-    # 任务单 T1（客户山东冠鲁玻璃、file_id=f_sheet）挂到订单 o1；沟通记录 1 条挂 o1
+    # 任务单 T1（客户山东冠鲁玻璃、file_id=f_sheet）挂到订单 o1
     conn.execute("UPDATE task_sheets SET order_id = ?, salesman = '张三' WHERE task_no = 'T1'", (ids["o1"],))
-    conn.execute("UPDATE chat_messages SET order_id = ? WHERE sender = '李四'", (ids["o1"],))
     conn.commit()
 
     f = resolve_filters(conn, task_no="T1")
     ov = customer_overview.build_overview(conn, filters=f)
     assert {x["id"] for x in ov["files"]} == {ids["f_sheet"]}          # 经任务单反查到来源文件
-    assert [m["sender"] for m in ov["chat"]["messages"]] == ["李四"]     # 经任务单反查到 order_id
     assert ov["stats"]["sheet_count"] == 1
 
     f = resolve_filters(conn, order_no="JX-")                          # 单号包含匹配：两单都中
@@ -205,7 +203,7 @@ def test_global_filter_reaches_files_and_chat():
     assert ov["order"]["id"] == ids["o1"] and ov["stats"]["order_count"] == 1
     f = resolve_filters(conn, order_no="没有的单号")
     ov = customer_overview.build_overview(conn, filters=f)
-    assert ov["files"] == [] and ov["chat"]["messages"] == [] and ov["stats"]["sheet_count"] == 0
+    assert ov["files"] == [] and ov["stats"]["sheet_count"] == 0
 
     # 客户精确命中（别名）与包含匹配
     f = resolve_filters(conn, customer="冠鲁玻璃")
@@ -215,12 +213,12 @@ def test_global_filter_reaches_files_and_chat():
     f = resolve_filters(conn, customer="山东冠")                        # 半截名字 → 包含匹配
     assert f.customer == "山东冠" and f.customer_names == ()
     ov = customer_overview.build_overview(conn, filters=f)
-    assert ov["stats"]["message_count"] == 2                             # LIKE 只中「山东冠鲁玻璃」的 2 条
+    # LIKE 只中「山东冠鲁玻璃」：经订单与任务单够得着的那两份；只写「冠鲁玻璃」的图纸不中
+    assert {x["id"] for x in ov["files"]} == {ids["f_order"], ids["f_sheet"]}
 
-    # 日期：文件按登记时间、沟通按发送时间
+    # 日期：文件按登记时间
     f = resolve_filters(conn, customer="山东冠鲁玻璃", date_from="2026-09-02", date_to="2026-09-02")
     ov = customer_overview.build_overview(conn, filters=f)
-    assert [m["sent_at"][:10] for m in ov["chat"]["messages"]] == ["2026-09-02"]
     assert ov["files"] == []                                             # 文件都是今天登记的
     with pytest.raises(ValueError, match="制单日期格式"):
         resolve_filters(conn, date_from="09-02")
@@ -247,7 +245,6 @@ def test_preview_kind_and_size_text():
     assert customer_overview.size_text(None) == "未提供"
     assert customer_overview.size_text(512) == "512 B"
     assert customer_overview.size_text(3 * 1024 * 1024) == "3.0 MB"
-    assert customer_overview.chat_limit() >= 1
 
 
 # ---------------------------------------------------------------- 2026-09-24 资源页：文件清单 / 所属订单 / 单据类型

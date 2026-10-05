@@ -562,16 +562,22 @@ def _file_id_index(conn: sqlite3.Connection) -> dict[str, int]:
 def order_stats_text(conn: sqlite3.Connection) -> str:
     """底栏统计文案：订单/任务单/文件数。
 
-    「文件 N 份」数的是**客户来的单据**，不含我们自己导出的交付件
-    （doc_kind='export'）——2026-08-29 起导出会登记进 files 表，
-    不排除的话每导一次这个数字就涨一，看着像凭空多了单据。
+    「文件 N 份」数的是**客户来的单据**，不含我们自己出的产物——2026-08-29 起导出会登记进
+    files 表，不排除的话每导一次这个数字就涨一，看着像凭空多了单据。排除名单只认
+    `customer_overview._NOT_CUSTOMER_DOC_KINDS` 一份（2026-10-04 第五波 W21：原先这里只排除
+    export，台账、图纸文字清单、转格式产物都被数成了客户来的单据）。这个数是**全库**的，
+    不是哪一单的（那个看 `customer_overview.order_file_rows`）。
     """
+    from bll.store.customer_overview import _NOT_CUSTOMER_DOC_KINDS
+
+    holes = ",".join("?" * len(_NOT_CUSTOMER_DOC_KINDS))
     # 三个数一条语句取回（2026-10-04 W10：原先三条，共库上每条 40～60 ms）
     row = conn.execute(
         "SELECT (SELECT COUNT(*) FROM orders) AS o,"
         " (SELECT COUNT(*) FROM task_sheets) AS s,"
         " (SELECT COUNT(*) FROM files"
-        " WHERE doc_kind IS NULL OR doc_kind <> 'export') AS f").fetchone()
+        f" WHERE doc_kind IS NULL OR doc_kind NOT IN ({holes})) AS f",
+        tuple(_NOT_CUSTOMER_DOC_KINDS)).fetchone()
     orders, sheets, files = int(row["o"] or 0), int(row["s"] or 0), int(row["f"] or 0)
     return f"订单 {orders} 个，任务单 {sheets} 张，文件 {files} 份"
 

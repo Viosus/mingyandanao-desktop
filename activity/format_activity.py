@@ -53,7 +53,10 @@
   导到导出目录、与订单无关，接单页那一单还是没有料单——现在识别件可以从本单文件夹里挑，
   核对完一键存成本单料单，核对页接着跑；扫描件 PDF 也能识别。
 - 「格式界面的操作逻辑要修改」：顶部常显当前单（接单页检索栏锁定的那一单），
-  「从本单文件里选」要转的文件，也能拖进来或从电脑上选。
+  「从本单文件里选」要转的文件，也能拖进来或从电脑上选。挑哪几份、每一行写什么与核对页那扇窗
+  共用 `activity/order_file_choices`（2026-10-04 第五波 W21：与资源页这一单的文件夹同一份五路并集，
+  单据类型写中文；这扇窗连本系统出的产物也列——「存进本单（云文件夹）」存进来的转格式产物与图纸
+  文字清单别的页面都列不出来，见 `_order_files`）。
 - （第三条「读图纠错根本看不到图」说的是 2026-09-28 删掉的那个页签。）
 
 识别与转换都跑在 QThread（打视觉模型几秒到几十秒、大图转换也要十几秒，不能卡界面；
@@ -658,26 +661,24 @@ class FormatActivity(PageDragFeedback, PageActivity):
         `except OSError: return []`，上层就对着一张根本没打开的库说「文件夹里还没有文件」。
         用户当天报「转格式读不了文件」，追到底就是这句错话：真因是没登录，OSS 权限根本没问题。
         连不上库的原因必须原样带给用户（铁律 6），所以多回一个中文说明。
+
+        「这一单的每一份」= 资源页这一单的文件夹那份五路并集，再加本系统出的产物（2026-10-04 第五波 W21，
+        与核对页那扇窗共用 `activity/order_file_choices`）：原先这里只认 files.order_id——只经任务单挂上
+        这一单的 PDF 挑不到，行上还把单据类型的英文码原样印出来（「drawing_sheets　…」）。
+        **本系统出的产物照旧列**（`include_outputs=True`，2026-10-04 复核）：这一页自己有「存进本单
+        （云文件夹）」，存进来的转格式产物与图纸文字清单在资源页文件夹、Ctrl+K、交付页都不出现，这扇窗
+        再不列，换一台机器就没有任何页面挑得回它们——第一版照核对页不列，存完点开就说「文件夹里没有文件」。
+        产物行上写的是中文单据类型，与客户来的原件分得开。新的排在前面（与原先一样）。
         """
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
             return [], ""
-        from bll.store import db
+        from activity.order_file_choices import list_order_files
 
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            return [], f"列不出这一单的文件——{exc}"
-        try:
-            rows = [dict(r) for r in conn.execute(
-                "SELECT id, kind, doc_kind, src_path, archive_path FROM files"
-                " WHERE order_id = ? ORDER BY id DESC", (int(oid),))]
-        finally:
-            conn.close()
-        for r in rows:
-            r["name"] = Path(str(r.get("archive_path") or r.get("src_path") or "")).name
-        return rows, ""
+        rows, why = list_order_files(oid, include_outputs=True)
+        rows.reverse()
+        return rows, why
 
     def _choose_order_file(self, which: str) -> None:
         ctx = self.order_context()
@@ -702,8 +703,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         head.setObjectName("formatPickOrderNo")
         v.addWidget(head)
         lst = QListWidget()
+        from activity.order_file_choices import choice_label
+
         for r in rows:
-            lst.addItem(f"{r.get('doc_kind') or r.get('kind') or ''}　{r['name']}")
+            # 与核对页那扇窗同一句（2026-10-04 第五波 W21：原先这里印英文码「drawing_sheets　…」，铁律 6）
+            lst.addItem(choice_label(r))
         lst.setCurrentRow(0)
         v.addWidget(lst)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
@@ -731,8 +735,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from activity import upload_tasks
 
         hint = self._hint
+        from bll.ai.tools import name_of   # 文件名的取法只此一份（2026-10-04 第五波 W21）
+
         row = dict(row)
-        name = str(row.get("name") or Path(str(row.get("src_path") or "")).name or "")
+        name = str(row.get("name") or name_of(row) or "")
         fid = int(row["id"]) if row.get("id") is not None else None
 
         def job(conn, report):

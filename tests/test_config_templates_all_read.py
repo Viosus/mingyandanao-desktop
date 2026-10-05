@@ -66,6 +66,8 @@ GONE = (
     ("check_rules", "locate", "pdf"),
     ("check_rules", "presentation", "verdict"),
     ("check_rules", "presentation", "digest"),
+    # 2026-10-04 第五波：「沟通记录」页签随 D2 删了，customer_overview.chat_limit 跟着删，这一格没人读了
+    ("app", "workbench", "chat_limit"),
 )
 
 

@@ -22,8 +22,8 @@ JX 号建单即可——查得到就放行，这条路没堵。
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, datetime
 
+from bll import dates
 from bll.erp_link.drawings import register_url_files, split_urls
 
 _PDTEAM_SQL = ("SELECT pdteam_id, order_no, customer, project_name, order_date, drawing_url, del_flag"
@@ -39,10 +39,17 @@ _BUPIAN_EXISTS_SQL = (f"SELECT 1 FROM tb_api_erp_bupian WHERE sodjno = ? AND {_A
 
 
 def _iso_date(value) -> str:
+    """班组订单表的 order_date → ISO。库里给的是 DATETIME / DATE（原样认），或一串文字。
+
+    认法只认 `bll/dates.parse` 一份（2026-10-04 第五波 W21）：原先文字一律截前 10 个字，
+    「2026/8/14」这种原样进库、「2026 年 08月 14日」截成「2026 年 08月」。年份只认四位；
+    **认不出照旧截前 10 个字**（原先那条退路，「2026-08-14 10:00:00」截出来本来就对）。
+    """
     if value is None:
         return ""
-    if isinstance(value, (datetime, date)):
-        return value.strftime("%Y-%m-%d")
+    got = dates.parse(value)
+    if got is not None:
+        return dates.iso(got)
     text = str(value).strip()
     return text[:10] if len(text) >= 10 else text
 

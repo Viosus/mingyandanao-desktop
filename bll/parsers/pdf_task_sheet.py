@@ -31,6 +31,10 @@
   按「本标签 x0 右侧、下一标签 x0 左侧」区间收词、（行簇, x0）序拼接。
 - 顶带同时含公司抬头、标题、任务单号与质量等级，须先剔除标题/抬头/JX 单号词再做标签切分。
 - 打印时间的时分被渲染拆到不同 top（「12:」与「14」），不入契约，忽略。
+
+日期（2026-10-04 第五波 W21）：制单 / 交货日期认法只认 `bll/dates.parse` 一份——原先这里的正则不许
+空格，厂里自己那种「2026 年 08月 14日」原样存进库（不是 ISO，与合同比抬头时会报假的对不上）。
+年份只认四位；**认不出照旧按原文如实保留**（不编）。
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ from pathlib import Path
 
 import pdfplumber
 
+from bll import dates
 from bll.remarks.split import merge_wrapped_lines, parse_process_flow
 from schemas.order import TaskLine, TaskSheet
 
@@ -54,7 +59,6 @@ _LINE_TOL = 2.5              # 同一视觉行 top 聚类容差（同行两半�
 
 _COLONS = "：:"
 _TASK_NO_RE = re.compile(r"JX\d{9}\.\d+")
-_DATE_RE = re.compile(r"(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})")
 _INT_RE = re.compile(r"\d+")
 _PAGE_NO_RE = re.compile(r"第\d+/\d+页")
 _VERT_LABEL_CHARS = set("加工要求备注")
@@ -81,12 +85,10 @@ def _to_int(text: str) -> int | None:
 
 
 def _iso_date(text: str) -> str:
-    """日期转 ISO；认 2026-08-01 / 2026/8/1 / 2026年8月1日；转不出按原文如实保留。"""
-    m = _DATE_RE.search(text)
-    if not m:
-        return text.strip()
-    y, mo, d = (int(g) for g in m.groups())
-    return f"{y:04d}-{mo:02d}-{d:02d}"
+    """日期转 ISO；认 2026-08-01 / 2026/8/1 / 2026年8月1日（带空格也认，走 `bll/dates.parse`）；
+    转不出按原文如实保留。"""
+    got = dates.parse(text)
+    return dates.iso(got) if got is not None else text.strip()
 
 
 def _order_lines(words: list[dict]) -> list[list[dict]]:

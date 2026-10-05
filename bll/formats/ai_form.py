@@ -161,23 +161,18 @@ def _apply_wording(text: str, mode: str) -> str:
     return "\n".join(kept)
 
 
-_DATE_RE = re.compile(r"(\d{2,4})\s*[.\-/年]\s*(\d{1,2})\s*[.\-/月]\s*(\d{1,2})\s*日?")
-
-
 def _norm_date(text: str) -> str:
     """日期写成厂里那三种单据上的样子：`2026 年 09月 18日`。
 
     **只改写法，不改日期本身**；认不出来的原样返回（认不出就别动，乱改比不改糟）。
+    认法只认 `bll/dates.parse` 一份（2026-10-04 第五波 W21）；这里认两位年份（模型抄回来的写法
+    五花八门，「26年9月16日」也要认），但数字两边不许紧挨着别的数字——原先这条正则会把
+    「13.5.2026」读成 2013 年 05 月 20 日；不存在的日子（2 月 30 日）原样返回。
     """
-    got = _DATE_RE.search(text or "")
-    if not got:
-        return text
-    year, month, day = (int(x) for x in got.groups())
-    if year < 100:
-        year += 2000
-    if not (1 <= month <= 12 and 1 <= day <= 31):
-        return text
-    return f"{year} 年 {month:02d}月 {day:02d}日"
+    from bll import dates
+
+    got = dates.parse(text or "", two_digit_year=True)
+    return dates.zh(got) if got is not None else text
 
 
 def _is_insulated(items: list[dict]) -> bool:
@@ -205,19 +200,18 @@ def _lead_delivery(order_date: str, items: list[dict]) -> tuple[str, str]:
         return "", ""
     if days <= 0 or not _is_insulated(items):
         return "", ""
-    got = _DATE_RE.search(order_date or "")
-    if not got:
-        return "", ""
-    from datetime import date, timedelta
+    from datetime import timedelta
 
-    year, month, day = (int(x) for x in got.groups())
-    if year < 100:
-        year += 2000
-    try:
-        when = date(year, month, day) + timedelta(days=days)
-    except ValueError:
+    from bll import dates
+
+    got = dates.parse(order_date or "", two_digit_year=True)   # 与 `_norm_date` 同一个认法
+    if got is None:
         return "", ""
-    text = f"{when.year} 年 {when.month:02d}月 {when.day:02d}日"
+    try:
+        when = got + timedelta(days=days)
+    except OverflowError:
+        return "", ""
+    text = dates.zh(when)
     return text, (f"原件没写交货时间，这一单是中空玻璃，按订货日期往后 {days} 天"
                   f"填的「{text}」——不对就在单据上改掉")
 

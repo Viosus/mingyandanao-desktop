@@ -73,22 +73,11 @@ class ScaleFinding:
 
 
 def load_params(overrides: dict | None = None) -> dict:
-    params = dict(_DEFAULTS)
-    try:
-        from bll.config import load_dwg_config
+    """缺省 ← `config/dwg.yaml` 的 `pdf_scale` 段 ← 调用方 overrides。
+    读法只此一份：`geom.dwg_params`（2026-10-04 第五波 W21）。"""
+    from bll.dwg.geom import dwg_params
 
-        cfg = (load_dwg_config() or {}).get("pdf_scale")
-    except Exception:                       # noqa: BLE001
-        cfg = None
-    for src in ((cfg if isinstance(cfg, dict) else {}), (overrides or {})):
-        for key, value in src.items():
-            if key not in _DEFAULTS:
-                continue
-            try:
-                params[key] = type(_DEFAULTS[key])(value)
-            except (TypeError, ValueError):
-                continue
-    return params
+    return dwg_params("pdf_scale", _DEFAULTS, overrides)
 
 
 def is_scale_pair(a: str, b: str) -> bool:
