@@ -14,6 +14,10 @@
    填的，不用从头敲。
 
 纯 bll 零 Qt（铁律 9）。界面部分在 `ui/widgets/chat_form.py`。
+
+2026-10-04（卡顿与瘦身第五波）：`FormField.hint` 删了。`config/forms.yaml` 每一格的 `hint:`（「客户公司全称」
+「从客户资料带出」这类怎么填的说明）2026-09-28 铁律 12 起就不上屏了（在 `chat_form` 里停，不靠改模板），
+这里却还照读、照存、没人看；送给模型的也从来不是它。模板里那几行留着不碍事，代码不再读。
 """
 
 from __future__ import annotations
@@ -33,7 +37,6 @@ class FormField:
     key: str
     label: str
     kind: str = "text"
-    hint: str = ""
     required: bool = False
     source: str = ""
     #: 建议填但**不拦**：缺了只在提交时如实列出来，照样能生成（2026-09-08 用户拍板，
@@ -114,7 +117,6 @@ def load_form_spec(form_key: str, *, conn: sqlite3.Connection | None = None,
                 key=str(f.get("key") or ""),
                 label=str(f.get("label") or f.get("key") or ""),
                 kind=str(f.get("kind") or "text"),
-                hint=" ".join(str(f.get("hint") or "").split()),
                 required=bool(f.get("required")),
                 advise=bool(f.get("advise")),
                 source=str(f.get("source") or ""),

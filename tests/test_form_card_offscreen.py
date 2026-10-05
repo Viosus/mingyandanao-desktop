@@ -68,7 +68,12 @@ def test_every_field_has_an_editor_and_no_usage_hint(db):
 
     texts = [w.text() for w in card.findChildren(QLabel) if w.text()]
     joined = " ".join(texts)
-    hints = [f.hint for f in spec.all_fields() if f.hint]
+    # 那几句说明直接从 forms.yaml 取：2026-10-04 起代码不再把 `hint:` 读进 `FormField`（没人看）
+    from bll.config import load_forms_config
+
+    hints = [" ".join(str(f.get("hint") or "").split())
+             for g in (load_forms_config() or {}).get("contract", {}).get("groups") or []
+             for f in g.get("fields") or [] if str(f.get("hint") or "").strip()]
     assert hints, "forms.yaml 里本来就写着 hint——这条用例要证明的是它们不上屏"
     for h in hints:
         assert h not in joined, h

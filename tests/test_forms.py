@@ -74,13 +74,19 @@ def test_unknown_form_says_no():
     assert load_form_spec("根本没有这张表") is None
 
 
-def test_every_field_tells_the_user_what_to_put_there():
-    """用户反馈第 4 条明确要求「提示用户要往文本框里输入哪些东西」。"""
+def test_every_field_has_a_name_and_no_hint_rides_along():
+    """每一格都有名字（界面上只写名字）。
+
+    原先这条锁的是反过来的事——用户反馈第 4 条（2026-08）要「提示用户要往文本框里输入哪些东西」，
+    这里逐格要求 forms.yaml 写了 `hint:`。2026-09-28 铁律 12（界面上不写提示）取代了它：说明不上屏，
+    `FormField.hint` 读了也没人看，2026-10-04 删；名字是唯一留下来的那一样。"""
+    from bll.forms import FormField
+
     spec = load_form_spec("contract")
+    assert spec.all_fields()
     for fld in spec.all_fields():
         assert fld.label, fld.key
-        assert fld.hint, f"{fld.key} 没写提示——用户不知道该填什么"
-        assert len(fld.hint) > 6, fld.key
+    assert "hint" not in FormField.__dataclass_fields__, "怎么填的说明不上屏，就别再读进来（铁律 12）"
 
 
 # ---------------------------------------------------------------- 预填

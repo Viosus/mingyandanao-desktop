@@ -382,7 +382,7 @@ def test_the_floating_sidebar_sits_inside_the_one_pixel_border(win) -> None:
 
 def test_no_descendant_has_its_own_native_window(win) -> None:
     """有自己 HWND 的子控件会先收到 WM_NCHITTEST，窗边在那一块上就拖不动了。"""
-    from ui.widgets.window_chrome import native_descendants
+    from tests.chrome_probe import native_descendants
 
     for key in ("orders", "check", "format"):
         win._go(key)                                                  # noqa: SLF001
@@ -444,7 +444,9 @@ def test_a_page_window_gets_the_same_chrome_and_hands_the_page_back(win) -> None
         QTest.mouseClick(bar.caption.max_button, Qt.MouseButton.LeftButton)
         _settle()
         assert pw.isMaximized() and bar.caption.is_maximized()
-        assert wc.native_descendants(pw) == []
+        from tests.chrome_probe import native_descendants
+
+        assert native_descendants(pw) == []
     finally:
         if "orders" in win._windows:                                   # noqa: SLF001
             win._windows["orders"].title_bar().caption.close_button.click()   # noqa: SLF001

@@ -321,8 +321,10 @@ def test_import_task_sheet_pdf_binds_sheets_to_adopted_order(conn, monkeypatch, 
     from schemas.order import TaskSheet
 
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    # 只换 order_no 那一段（采不采用 JX 号每次现读）；数据盘根由 conftest 换（2026-10-04 起只认
+    # `bll.config._data_root`，原先这里一并塞的 data_root 从那天起没人读）
     monkeypatch.setattr(importer, "load_app_config",
-                        lambda: {"data_root": str(tmp_path), "order_no": {"adopt_from_task_sheets": True}})
+                        lambda: {"order_no": {"adopt_from_task_sheets": True}})
     sheets = [TaskSheet(task_no="JX260801001.1", customer="甲公司", project_name="一期"),
               TaskSheet(task_no="JX260801001.2", customer="甲公司", project_name="一期")]
     from bll.parsers import pdf_task_sheet
@@ -340,7 +342,7 @@ def test_import_task_sheet_pdf_binds_sheets_to_adopted_order(conn, monkeypatch, 
 
     # 配置关掉就不采用（每次现读）
     monkeypatch.setattr(importer, "load_app_config",
-                        lambda: {"data_root": str(tmp_path), "order_no": {"adopt_from_task_sheets": False}})
+                        lambda: {"order_no": {"adopt_from_task_sheets": False}})
     conn.execute("DELETE FROM task_sheets")
     conn.execute("DELETE FROM files")
     conn.commit()

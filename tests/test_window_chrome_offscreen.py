@@ -243,6 +243,89 @@ def test_nccalc_rect_only_clamps_a_maximized_window() -> None:
     assert wc.nccalc_rect(work, maximized=True, minimized=False, work=work) == work
 
 
+def test_nccalc_looks_up_the_work_area_only_when_it_will_clamp() -> None:
+    """答 `WM_NCCALCSIZE` 的那一份（`_on_nccalcsize`）只交事实、找工作区交给 `lookup`（2026-10-04）：
+    找工作区要跨进程问一次任务栏，常态窗拖边缩放时每动一下都来一条消息——**不夹就不找**；
+    要夹时找一次，找回来的自动隐藏边照样让 2px；找不到（矩形在屏幕外）不夹。"""
+    proposed = (-8, -8, 1928, 1048)
+    work = (0, 0, 1920, 1040)
+    calls: list = []
+
+    def lookup(answer=(work, ())):
+        calls.append(1)
+        return answer
+
+    assert wc.nccalc_rect(proposed, maximized=False, minimized=False, lookup=lookup) == proposed
+    assert wc.nccalc_rect(proposed, maximized=True, minimized=True, lookup=lookup) == proposed
+    assert calls == [], "不夹的时候不许去找工作区"
+    assert wc.nccalc_rect(proposed, maximized=True, minimized=False, lookup=lookup) == work
+    assert calls == [1], "要夹时找一次"
+    assert wc.nccalc_rect(proposed, maximized=True, minimized=False,
+                          lookup=lambda: (work, (wc.ABE_BOTTOM,))) == (0, 0, 1920, 1040 - wc.AUTOHIDE_RESERVE_PX)
+    assert wc.nccalc_rect(proposed, maximized=True, minimized=False,
+                          lookup=lambda: (None, ())) == proposed, "找不到工作区不夹"
+
+
+def test_the_real_handler_takes_its_decision_from_nccalc_rect(monkeypatch) -> None:
+    """真正答消息的 `_on_nccalcsize` 不自己判「最大化且不是最小化」——判断只此一份（`nccalc_rect`），
+    它只交事实。用一个假的 Win32 层喂一条常态窗、矩形压着任务栏的消息：照 `nccalc_rect` 的答案原样，
+    工作区一次都不去找；同一条消息在最大化时夹进工作区。（真 HWND 上的同一组探针在
+    `test_window_chrome_native.py`。）"""
+    import ctypes
+    from ctypes import wintypes
+
+    work = (0, 0, 2560, 1392)
+    seen: list = []
+
+    class _Api:
+        RECT = wintypes.RECT
+
+        def __init__(self, zoomed: bool, iconic: bool) -> None:
+            self._z, self._i = zoomed, iconic
+
+        def IsZoomed(self, _h):            # noqa: N802 - 照 Win32 的名字
+            return 1 if self._z else 0
+
+        def IsIconic(self, _h):            # noqa: N802
+            return 1 if self._i else 0
+
+        def work_area(self, _h, rect):
+            seen.append((rect.left, rect.top, rect.right, rect.bottom))
+            return work, ()
+
+    class _Msg:
+        def __init__(self, address: int) -> None:
+            self.lParam = address
+
+    decisions: list = []
+    real = wc.nccalc_rect
+
+    def spy(*a, **k):
+        decisions.append((k.get("maximized"), k.get("minimized")))
+        return real(*a, **k)
+
+    monkeypatch.setattr(wc, "nccalc_rect", spy)
+    win = _Win()
+    try:
+        chrome = win.chrome
+        straddle = (100, 1092, 900, 1692)              # 常态窗压着下边的任务栏：不许被夹
+        rc = wintypes.RECT(*straddle)
+        assert chrome._on_nccalcsize(_Api(False, False), _Msg(ctypes.addressof(rc))) == (True, 0)  # noqa: SLF001
+        assert (rc.left, rc.top, rc.right, rc.bottom) == straddle
+        assert seen == [], "常态窗不许去找工作区"
+        rc = wintypes.RECT(*straddle)
+        chrome._on_nccalcsize(_Api(True, True), _Msg(ctypes.addressof(rc)))                     # noqa: SLF001
+        assert (rc.left, rc.top, rc.right, rc.bottom) == straddle, "最小化不动"
+        assert seen == []
+        rc = wintypes.RECT(-8, -8, 2568, 1400)
+        chrome._on_nccalcsize(_Api(True, False), _Msg(ctypes.addressof(rc)))                    # noqa: SLF001
+        assert (rc.left, rc.top, rc.right, rc.bottom) == work, "最大化夹进工作区"
+        assert seen == [(-8, -8, 2568, 1400)], "按提议的矩形找、只找一次"
+        assert decisions == [(False, False), (True, True), (True, False)], "三条都由 nccalc_rect 判"
+    finally:
+        win.close()
+
+
 def test_maximized_rect_respects_taskbar_position_and_second_monitor() -> None:
     # 任务栏在左边（工作区从 48 起）
     assert wc.maximized_client_rect((-8, -8, 1928, 1088), (48, 0, 1920, 1080)) == (48, 0, 1920, 1080)
@@ -695,12 +778,17 @@ def test_short_sign_extends_screen_coordinates() -> None:
 
 
 def test_native_descendants_are_reported() -> None:
-    """自己带 HWND 的子控件会把 WM_NCHITTEST 截走（窗边在那一块上拖不动），能查出来。"""
+    """自己带 HWND 的子控件会把 WM_NCHITTEST 截走（窗边在那一块上拖不动），能查出来。
+
+    查法 2026-10-04 起在 `tests/chrome_probe.py`（程序自己从来不调它，只有用例拿它钉着这条规矩）。"""
+    from tests.chrome_probe import native_descendants
+
+    assert not hasattr(wc, "native_descendants"), "查法挪进了 tests/chrome_probe.py，窗框模块里不留第二份"
     win = _Win()
     try:
-        assert wc.native_descendants(win) == []
+        assert native_descendants(win) == []
         win.body.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-        found = wc.native_descendants(win)
+        found = native_descendants(win)
         # Qt 顺手把它的兄弟（这里是标题栏）也建成原生的：一个 winId() 就传染一片，正是要防的
         assert win.body in found and win.bar in found, [type(w).__name__ for w in found]
     finally:

@@ -8,6 +8,8 @@
 - 样式位：THICKFRAME / SYSMENU / MINIMIZEBOX / MAXIMIZEBOX 都在，开着桌面合成时还有 CAPTION；
 - 客户区 == 窗口矩形（系统边框没了），Qt 记的边框宽度是 0；
 - 直接给它发 `WM_NCHITTEST`：四边四角、标题栏空白、标题栏里的按钮、正文、最大化键（贴靠布局开着）；
+- `WM_NCCALCSIZE`：常态窗原样——**含一个压着任务栏、跨过工作区下边的矩形**；最大化又最小化、矩形在屏上也不夹
+  （2026-10-04：夹不夹只在 `nccalc_rect` 一处判之后，丢掉「最大化」或「最小化」那一判时只有这两条会红）；
 - 贴靠布局那几条非客户区鼠标消息：悬停 / 按下 / 离开记在最大化键上，按下被吞掉；
 - 再跑一遍「没开桌面合成」（Win7 Basic / 经典主题那条路，拿假的合成状态顶上）：没有 CAPTION、
   `WM_NCACTIVATE` 自己答、画 1px 窗边。
@@ -134,6 +136,15 @@ out["hits"] = {
 rc = wintypes.RECT(0, 0, 1000, 800)
 u.SendMessageW(hwnd, 0x0083, 0, ctypes.addressof(rc))
 out["nccalc"] = [rc.left, rc.top, rc.right, rc.bottom]
+# 常态窗被拖得一半压在任务栏上（矩形跨过工作区的下边）：同样原样。上面那个矩形整个落在工作区里，
+# 「最大化才夹」那道判断丢了也看不出来（2026-10-04 复核用变异实测：丢掉 IsZoomed 那一判全套照绿）
+work, _edges = api.work_area(hwnd)
+out["straddle"] = None
+if work is not None:
+    straddle = [work[0] + 100, work[3] - 300, work[0] + 900, work[3] + 300]
+    rc = wintypes.RECT(*straddle)
+    u.SendMessageW(hwnd, 0x0083, 0, ctypes.addressof(rc))
+    out["straddle"] = {"proposal": straddle, "answer": [rc.left, rc.top, rc.right, rc.bottom]}
 
 # 贴靠布局那几条非客户区鼠标消息（不发会真的去最大化的那一条）。
 # 只在最大化键真是 HTMAXBUTTON、且悬停已经记上时才发「按下」：没被吞掉的 WM_NCLBUTTONDOWN
@@ -197,6 +208,7 @@ u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_
                            ctypes.c_int, wintypes.UINT]
 u.IsWindowVisible.argtypes = [wintypes.HWND]
 u.IsZoomed.argtypes = [wintypes.HWND]
+u.IsIconic.argtypes = [wintypes.HWND]
 u.MonitorFromRect.restype = ctypes.c_void_p
 u.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
 
@@ -320,6 +332,15 @@ if len(monitors) >= 2:
     del win.chrome._on_nccalcsize
     out["move"] = log
 
+# 4. 最大化又最小化（WS_MAXIMIZE 与 WS_MINIMIZE 都在，IsIconic 看的是后者）、提议的矩形在屏上：不夹。
+#    真最小化时系统给的矩形在 -32000、哪块屏都不沾，「最小化不夹」那一判丢了也看不出来——这里给一个屏上的。
+#    **放在最后**：WS_MINIMIZE 用 SetWindowLongW 写得上、撤不掉（实测），写上之后再挪窗会被摆到 -32000
+WS_MINIMIZE = 0x20000000
+both = (u.GetWindowLongW(hwnd, -16) & 0xFFFFFFFF) | WS_MINIMIZE
+u.SetWindowLongW(hwnd, -16, both - (1 << 32) if both >= (1 << 31) else both)
+out["iconic"] = bool(u.IsIconic(hwnd))
+out["maxmin"] = {"proposal": inflate(A["work"]), "answer": nccalc(inflate(A["work"]))}
+
 out["visible"] = bool(u.IsWindowVisible(hwnd))
 win.destroy()
 app.processEvents()
@@ -358,7 +379,6 @@ from activity.eye_controller import EyeController
 EyeController._show_eye = lambda self: None     # 眼睛是桌面上的顶层窗，这里一律不让它露面
 
 from activity.main_window import MainWindow
-from ui.widgets import window_chrome as wc
 
 u = ctypes.WinDLL("user32")
 u.SendMessageW.restype = ctypes.c_ssize_t
@@ -437,7 +457,9 @@ out["caption_right"] = cap.mapTo(win, QPoint(cap.width(), 0)).x()
 out["win_width"] = win.width()
 # Win10 / Win7（以及没开合成时）不最大化，窗框给 central 画 1px 窗边、留 1px 内边距：三颗键离窗口最右边差那 1px
 out["border_on"] = bool(win.chrome().border_on())
-out["native_children"] = len(wc.native_descendants(win))
+from tests.chrome_probe import native_descendants      # 查法 2026-10-04 起在用例这边
+
+out["native_children"] = len(native_descendants(win))
 out["visible"] = bool(u.IsWindowVisible(hwnd))
 out["eye_hidden"] = win._eye.isHidden()
 out["elapsed"] = time.time() - t0
@@ -480,6 +502,9 @@ def _check_common(out: dict) -> None:
     assert out["client"] == out["window"], f"客户区 {out['client']} 不等于窗口 {out['window']}：系统边框还在"
     assert out["qt_frame_margins"] == [0, 0, 0, 0], "Qt 记的边框宽度要是 0，不然几何会漂"
     assert out["nccalc"] == [0, 0, 1000, 800], "不最大化时 WM_NCCALCSIZE 原样"
+    assert out["straddle"] is not None, "前提：找得到离这扇窗最近那块屏的工作区"
+    assert out["straddle"]["answer"] == out["straddle"]["proposal"], \
+        f"常态窗压着任务栏时也原样（只有最大化才夹进工作区）：{out['straddle']}"
     hits = out["hits"]
     assert hits["left"] == wc.HTLEFT
     assert hits["right"] == wc.HTRIGHT
@@ -569,6 +594,9 @@ def test_maximized_nccalcsize_clamps_to_the_monitor_of_the_proposed_rect(tmp_pat
     assert out["own"]["answer"] == out["own"]["expected"], "窗口自己那块屏上照常夹进工作区"
     assert out["offscreen"]["answer"] == out["offscreen"]["proposal"], \
         "提议的矩形哪块屏都不沾（屏幕外）：不夹，别夹成一个 0 宽的客户区"
+    assert out["iconic"], "前提：WS_MINIMIZE 那一位写上了"
+    assert out["maxmin"]["answer"] == out["maxmin"]["proposal"], \
+        f"又最大化又最小化、提议的矩形在屏上：不夹（{out['maxmin']}）"
 
     if out["monitors"] >= 2:
         assert out["window_on"] == out["a_handle"] != out["b_handle"], "前提：窗口此刻在第一块屏上"

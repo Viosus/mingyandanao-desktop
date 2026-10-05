@@ -35,13 +35,13 @@ needs_samples = pytest.mark.skipif(
 
 @pytest.fixture
 def conn(tmp_path, monkeypatch):
-    """独立库 + 独立归档目录（绝不碰真实数据盘）。"""
-    from bll import config as cfg_mod
+    """独立库 + 独立归档目录（绝不碰真实数据盘）。
+
+    数据盘根不用这里换：2026-10-04 起 `<data_root>` 只从 `bll.config._data_root` 出，conftest 已把它
+    换成每条用例自己的空目录（原先这里换的 `load_app_config` 里那个 data_root 从那天起没人读）。"""
     from bll.sources import importer
 
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    monkeypatch.setattr(cfg_mod, "load_app_config",
-                        lambda: {"data_root": str(tmp_path / "data")})
     c = db_mod.connect(str(tmp_path / "t.db"))
     yield c
     c.close()

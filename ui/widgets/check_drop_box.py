@@ -259,7 +259,8 @@ class CheckDropBox(QFrame):
         self._state.hide()
         col.addWidget(self._state)
 
-        #: 原先空框里那句引导的标签。**对象留着、恒空、恒藏**（格式页与用例按 `_hint` 找它）
+        #: 原先空框里那句引导的标签。**对象留着、恒空、恒藏**（用例按 `_hint` 找它，钉「空框不写引导」；
+        #: 格式页并不找它——2026-10-04 核过，整理页那几处 `_hint` 是页面自己的提示条）
         self._hint = QLabel("")
         self._hint.setObjectName("checkDropHint")
         self._hint.setWordWrap(True)

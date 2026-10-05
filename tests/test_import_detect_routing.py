@@ -26,10 +26,8 @@ from tests.test_detect_adapter import make_text_pdf, make_vector_pdf  # noqa: E4
 
 @pytest.fixture
 def conn(tmp_path, monkeypatch):
-    from bll import config as cfg_mod
-
+    # 数据盘根由 conftest 换成每条用例自己的空目录（2026-10-04 起只认 `bll.config._data_root`）
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    monkeypatch.setattr(cfg_mod, "load_app_config", lambda: {"data_root": str(tmp_path / "data")})
     monkeypatch.setattr(importer, "_upload_to_cloud", lambda *a, **k: "")
     c = db_mod.connect(str(tmp_path / "t.db"))
     yield c

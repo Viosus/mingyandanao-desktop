@@ -255,11 +255,8 @@ def test_materialize_without_progress_tolerates_fakes_that_do_not_know_it(tmp_pa
 
 @pytest.fixture
 def conn(tmp_path, monkeypatch):
-    from bll import config as cfg_mod
-
+    # 数据盘根由 conftest 换成每条用例自己的空目录（2026-10-04 起只认 `bll.config._data_root`）
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    monkeypatch.setattr(cfg_mod, "load_app_config",
-                        lambda: {"data_root": str(tmp_path / "data")})
     c = db_mod.connect(str(tmp_path / "t.db"))
     yield c
     c.close()
@@ -497,12 +494,12 @@ def test_run_import_hands_a_failure_to_on_done_instead_of_dropping_it(app, monke
 
 
 def test_run_import_with_the_real_importer_on_a_temp_db(app, monkeypatch, tmp_path, cloud):
-    """整条管道：run_import → UploadTask（SYNC）→ importer.import_paths → blobs → oss（Mock）。"""
-    from bll import config as cfg_mod
+    """整条管道：run_import → UploadTask（SYNC）→ importer.import_paths → blobs → oss（Mock）。
 
+    临时库是 conftest 给的（`db.connect()` 不带路径时落到每条用例自己的沙箱库）；原先这里还换了一个
+    `load_app_config`，里面那个 data_root 2026-10-04 起没人读（只认 `bll.config._data_root`），删了。"""
     from activity import upload_tasks
 
-    monkeypatch.setattr(cfg_mod, "load_app_config", lambda: {"data_root": str(tmp_path / "data")})
     f = tmp_path / "客户来的图.png"
     f.write_bytes(b"\x89PNG real")
     page = _Page()
@@ -513,6 +510,11 @@ def test_run_import_with_the_real_importer_on_a_temp_db(app, monkeypatch, tmp_pa
     assert outcome and outcome[0][0][0].ok and "已归到「某客户」名下" in outcome[0][1]
     assert page.sink and page.sink[-1] == (f.stat().st_size, f.stat().st_size, f.name)
     assert page.cleared == 1
+    c = db_mod.connect()                     # 就是 run_import 那一趟开的那个沙箱库
+    try:
+        assert c.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
+    finally:
+        c.close()
 
 
 # ================================================================ 三个页面接上线程（第二半，2026-09-27）

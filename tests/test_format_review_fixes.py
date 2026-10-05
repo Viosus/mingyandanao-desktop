@@ -169,14 +169,20 @@ def test_layouts_and_thinking_have_code_level_defaults(monkeypatch) -> None:
     一行都读不到：「导出 Excel 的格式」整个消失（只剩不指定）、思考链照旧开着（211 秒回来了），
     **而且一句话都不说**。同 CLAUDE.md 记的 material-dup 缺省严重度，是同一个坑第二次。
     """
+    import bll.config as cfg_mod
     import bll.formats.ai_convert as conv
     import bll.formats.ai_form as form
     from bll.formats import excel_layouts
 
     old = {"model": {"text": "qwen3.8-flash"}}          # 0.6.12 那版的 formats.yaml
-    monkeypatch.setattr(excel_layouts, "load_formats_config", lambda: old, raising=False)
-    monkeypatch.setattr(conv, "load_formats_config", lambda: old, raising=False)
-    monkeypatch.setattr(form, "load_formats_config", lambda: old, raising=False)
+    # `excel_layouts._declared` 每次现取 `bll.config.load_formats_config`（函数里 import），换就换那一份。
+    # 原先换的是 `excel_layouts.load_formats_config`——模块里根本没有这个名字，`raising=False` 让它
+    # 静默没生效，`_declared` 读到的一直是新模板，这条用例对「版式」那一半从没验过（2026-10-04 查出，
+    # 同 `test_drawings_any` 换 `_cache_dir` 那一回）。三处都不再写 `raising=False`：名字再换错当场红
+    monkeypatch.setattr(cfg_mod, "load_formats_config", lambda: old)
+    monkeypatch.setattr(conv, "load_formats_config", lambda: old)
+    monkeypatch.setattr(form, "load_formats_config", lambda: old)
+    assert "excel_layouts" not in cfg_mod.load_formats_config(), "前提：升级机器上那一段读不到"
     keys = [row["key"] for row in excel_layouts._declared()]      # noqa: SLF001
     assert {"order", "contract", "detail"} <= set(keys)
     assert conv._thinking() is False                              # noqa: SLF001

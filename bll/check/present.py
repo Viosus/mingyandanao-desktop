@@ -167,27 +167,29 @@ def split_where(where: str, *, source_file: str = "") -> tuple[str, str]:
 
 
 def where_tooltip(where: str, *, source_file: str = "") -> str:
-    """这一格的 tooltip：原原本本的出处 + 完整路径。
+    """这一条的出处全貌（悬停里的数据）：原原本本的出处 + 完整路径。
 
-    表里那两格是缩写过的（剥了目录、剥了框号、按列宽再截一道），
+    报告里「在哪儿」那一行是缩写过的（剥了目录、剥了框号），
     缩写过的东西必须有一个地方能看到全貌——否则就是把信息藏了（铁律 3）。
-    **出处本来就是空的时候也要说一句**，不能给一个空 tooltip 让人以为鼠标坏了。
+    **两样都空就回空串**（2026-10-04）：原先回一句带猜测的解释（「多半是『这一项没核成』…」），
+    那是说明不是数据（铁律 12），核对页早就绕开它不摆了（`check_activity._fill_report_rows`），
+    「没有出处」由同一格里「在哪儿」那一行说（`location_cells`）。
     """
     bits = []
     if where:
         bits.append(f"出处：{where}")
     if source_file and source_file not in where:
         bits.append(f"文件：{source_file}")
-    if not bits:
-        return "这一条没有记下出处（多半是「这一项没核成」，本来就不指向某一份文件）。"
     return "\n".join(bits)
 
 
 def clip(text: str, limit: int) -> str:
-    """截断给总结区举例用。**按字符数截**（中文一个字算一个），末尾加省略号。
+    """核对报告里一条说明截到几个字（`report_text`，上限是 `presentation.report.example_chars`）。
+    **按字符数截**（中文一个字算一个），末尾加省略号。
 
-    `limit <= 0` 视为不截。截断只发生在总结区那种「给个印象」的地方，
-    发现表与详情条永远给全文——半句话比啰嗦严重得多。
+    `limit <= 0` 视为不截，**缺省就是不截**：报告是拿去发给人的，读者没有「点开看全文」那一步，
+    半句话比啰嗦严重得多。（原先写的「总结区举例用」——总结区 2026-09-17 砍掉、发现表 2026-09-20
+    换成报告之后，调它的只剩报告这一处。）
     """
     text = (text or "").strip()
     if limit <= 0 or len(text) <= limit:

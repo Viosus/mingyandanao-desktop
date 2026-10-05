@@ -18,6 +18,11 @@
 
 `order_id` 为空时按全库算——v0.2 还没有「当前订单」的概念，先给出全局视图；
 接单页做出订单选择器后传具体 id 即可，本模块无需改动。
+
+2026-10-04（卡顿与瘦身第五波）删了 `summary_text`：那句「N/5 步已完成 · 当前：…」是给阶段底栏的总览，
+底栏 2026-09-28 整条去掉（铁律 12）之后只剩测试在调；它的留档说「留着给 AI 答话用」，可 AI 那一层
+从来只用 `stage_states`（`chat_service._current_stage_key`）。上屏的只剩各阶段的 `badge` / `detail`
+（侧栏角标、对话侧栏「当前：…」、首页待办）。
 """
 
 from __future__ import annotations
@@ -381,19 +386,3 @@ def current_stage(states: list[StageState]) -> StageState | None:
         if st.state == "active":
             return st
     return states[-1] if states else None
-
-
-def summary_text(states: list[StageState]) -> str:
-    """一句话总览，给底栏用。用不上的阶段单独说，不混进完成数里充数。"""
-    done = sum(1 for s in states if s.done)
-    skipped = [s.title for s in states if s.state == "skipped"]
-    cur = current_stage(states)
-    if cur is None:
-        return "未提供"
-
-    if all(s.state in _PASSABLE for s in states):
-        tail = f"（「{'、'.join(skipped)}」本单用不上）" if skipped else ""
-        return f"{len(states)} 个阶段全部走完{tail}。"
-
-    tail = f" · 「{'、'.join(skipped)}」本单用不上" if skipped else ""
-    return f"{done}/{len(states)} 步已完成 · 当前：{cur.title}——{cur.detail}{tail}"

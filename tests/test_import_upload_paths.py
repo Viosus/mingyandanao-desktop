@@ -43,11 +43,9 @@ _CFG = {
 
 @pytest.fixture
 def conn(tmp_path, monkeypatch):
-    from bll import config as cfg_mod
-
+    # 数据盘根由 conftest 换成每条用例自己的空目录（2026-10-04 起只认 `bll.config._data_root`）；
+    # 老备份目录钉在 tmp_path 下，「archive/ 一个目录都不建」那条才有地方可查
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    monkeypatch.setattr(cfg_mod, "load_app_config",
-                        lambda: {"data_root": str(tmp_path / "data")})
     c = db_mod.connect(str(tmp_path / "t.db"))
     yield c
     c.close()
@@ -91,6 +89,9 @@ def test_import_uploads_and_leaves_no_local_backup(conn, cloud, tmp_path):
     assert res.ok and res.archived_to == "" and res.cloud_note == ""
     assert len(cloud) == 1 and _keys(conn) == [next(iter(cloud))]
     assert not (tmp_path / "archive").exists(), "又往本机备份目录里复制了"
+    from bll.config import data_path
+
+    assert not data_path("archive").exists(), "绕开 _archive_root、直接往数据盘的 archive/ 里复制了"
     assert conn.execute("SELECT archive_path FROM files").fetchone()["archive_path"] == ""
     assert not hasattr(importer, "archive_file") and not hasattr(importer, "_archive_enabled")
 

@@ -19,7 +19,6 @@ from bll.workflow.stages import (  # noqa: E402
     STAGE_ORDER,
     current_stage,
     stage_states,
-    summary_text,
 )
 
 
@@ -46,13 +45,23 @@ def test_empty_db_starts_at_intake(tmp_path) -> None:
     assert current_stage(states).key == "intake"
 
 
-def test_summary_is_chinese_and_counts(tmp_path) -> None:
+def test_empty_db_has_five_stages_and_format_is_skipped_not_done(tmp_path) -> None:
+    """v0.3 起插入了「格式」、2026-09-05 裁掉「图纸」→ 五个阶段；空库下格式是 skipped（本单用不上），
+    **不算完成**——用不上的那步不混进完成数里充数。
+
+    原先这条锁的是那句总览（`summary_text`：「0/5 步已完成 · …本单用不上」），那句话只给阶段底栏用，
+    底栏 2026-09-28 删了之后没人上屏，2026-10-04 删；同一条规矩改在状态本身上钉。"""
+    from bll.workflow import stages
+
     conn = fresh(tmp_path)
-    text = summary_text(stage_states(conn))
-    # v0.3 起插入了「格式」、2026-09-05 裁掉「图纸」→ 五个阶段；空库下格式 skipped，单独说不充数
-    assert "0/5" in text and "接单" in text
-    assert "格式" in text and "本单用不上" in text
-    assert "None" not in text and "null" not in text
+    states = stage_states(conn)
+    assert [s.title for s in states] == ["接单", "格式", "核对", "报价", "交付"]
+    st = by_key(states)
+    assert st["format"].state == "skipped" and not st["format"].done
+    assert not any(s.done for s in states), "空库一步都没做完"
+    for s in states:
+        assert "None" not in s.detail and "null" not in s.detail
+    assert not hasattr(stages, "summary_text"), "那句总览没人上屏，删了就别再长回来（铁律 12）"
 
 
 # ------------------------------------------------------------------ 接单
@@ -178,7 +187,9 @@ def test_no_drawing_stage_after_check(tmp_path) -> None:
     states = stage_states(conn)
     assert "dwg" not in by_key(states)
     assert current_stage(states).key == "quote"
-    assert "图纸" not in summary_text(states)
+    assert "图纸" not in [s.title for s in states]
+    # 原先那句总览还带着当前这一步的说明；说明照样在对话侧栏上屏（「当前：标题——说明」）
+    assert "图纸" not in current_stage(states).detail
 
 
 # ------------------------------------------------------------------ 报价 / 交付
@@ -222,7 +233,8 @@ def test_deliver_counts_registered_exports(tmp_path) -> None:
     assert st.badge == "1 份"
 
 
-def test_all_done_summary(tmp_path) -> None:
+def test_all_done_rests_on_the_last_stage(tmp_path) -> None:
+    """五步都走完（或用不上）：当前那一步停在交付，不往回指。"""
     conn = fresh(tmp_path)
     oid = _add_order(conn)
     _add_check_run(conn, oid, passed=1)
@@ -239,7 +251,7 @@ def test_all_done_summary(tmp_path) -> None:
     states = stage_states(conn, oid)
     # 「格式」在没有手写件的单子上是 skipped——用不上不等于没做完
     assert all(s.state in ("done", "skipped") for s in states),         [(s.key, s.state, s.detail) for s in states]
-    assert "全部走完" in summary_text(states)
+    assert current_stage(states).key == "deliver"
 
 
 def test_order_scoped_view(tmp_path) -> None:

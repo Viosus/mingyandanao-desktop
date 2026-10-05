@@ -46,6 +46,14 @@ Qt 这边设 `FramelessWindowHint`（于是 Qt 记的边框宽度是 0，几何�
   **显示器按消息里提议的那个矩形找（`MonitorFromRect`），不按窗口找**：跨显示器挪一扇最大化的窗时，
   第一条 `WM_NCCALCSIZE` 到的时候窗口还在老那块屏上，按窗口找会拿老屏的工作区去夹，客户区塌成 8px 宽
   （复核在副屏上实测）；提议的矩形哪块屏都不沾（在屏幕外）就不夹。
+- **夹不夹、怎么夹只在 `nccalc_rect` 一处算**（2026-10-04 卡顿与瘦身第五波）：答消息的 `_on_nccalcsize`
+  只交事实（最大化没有、最小化没有、提议的矩形），找工作区那一下按需才调（要跨进程问一次任务栏，约 28 微秒；
+  常态窗拖边缩放时每动一下都来一条 `WM_NCCALCSIZE`）。原先那边把「最大化且不是最小化」又写了一遍：
+  离屏用例测的是这边这一份；原生用例驱动的倒是真窗口上那一份，可只逮得到「从不夹」「按窗口找屏」，
+  丢掉「最大化」或「最小化」任一判时照样绿——现在各有一条探针钉着。
+- **装窗框的窗底下不许有自带原生窗口的子控件**（`WA_NativeWindow`，或谁对它调过 `winId()`）：鼠标落在它上面时
+  `WM_NCHITTEST` 发给的是它、不是顶层窗，窗边在那一块上就拖不动了；一个 `winId()` 还会把兄弟控件一起传染成原生的。
+  现在一个都没有，用例钉着；那个查法（`native_descendants`）程序自己从来不调，2026-10-04 挪进 `tests/chrome_probe.py`。
 - 没开桌面合成（Win7 的 Basic / 经典主题）时去掉 `WS_CAPTION`、吞掉 `WM_NCUAHDRAWCAPTION` /
   `WM_NCUAHDRAWFRAME`、`WM_NCACTIVATE` 以 lParam = -1 交给缺省处理——不然经典标题栏会画在客户区上面。
   合成开关一变（`WM_DWMCOMPOSITIONCHANGED`）重新补一遍。
@@ -285,24 +293,6 @@ def _over(window: QWidget, widget: QWidget, point: QPoint) -> bool:
         return False
 
 
-def native_descendants(window: QWidget) -> list:
-    """`window` 底下自己带原生窗口的子控件（`WA_NativeWindow`，或谁对它调过 `winId()`）。
-
-    它们各有各的 HWND，鼠标落在上面时 `WM_NCHITTEST` 发给的是它们、不是顶层窗——窗边在那一块上
-    就拖不动了。现在一个都没有；装窗框的窗的用例拿这个钉着，别哪天有人顺手 `winId()` 一下。
-    """
-    out = []
-    for child in window.findChildren(QWidget):
-        try:
-            if child.isWindow():
-                continue
-            if child.testAttribute(Qt.WidgetAttribute.WA_NativeWindow):
-                out.append(child)
-        except RuntimeError:
-            continue
-    return out
-
-
 def maximized_client_rect(proposed, work, *, autohide_edges=(), reserve: int = AUTOHIDE_RESERVE_PX):
     """最大化时的客户区（物理像素的 (左, 上, 右, 下)）：与工作区取交集，自动隐藏的任务栏那一边再让 `reserve`。
 
@@ -326,10 +316,25 @@ def maximized_client_rect(proposed, work, *, autohide_edges=(), reserve: int = A
     return left, top, right, bottom
 
 
-def nccalc_rect(proposed, *, maximized: bool, minimized: bool, work=None, autohide_edges=()):
+def nccalc_rect(proposed, *, maximized: bool, minimized: bool, work=None, autohide_edges=(),
+                lookup=None):
     """`WM_NCCALCSIZE` 里客户区该是什么：只有最大化（且不是最小化）时才夹进工作区，其余原样
-    （原样 = 整扇窗都是客户区，系统边框就没了）。"""
-    if not maximized or minimized or work is None:
+    （原样 = 整扇窗都是客户区，系统边框就没了）。
+
+    **这一笔账只在这里算**（2026-10-04 卡顿与瘦身第五波）：原先真正答消息的
+    `FramelessChrome._on_nccalcsize` 自己把「最大化且不是最小化」那道判断又写了一遍——离屏用例测的是
+    这里这一份；原生用例驱动的是那一份，从不夹、按窗口找屏都逮得到，丢掉其中「最大化」或「最小化」
+    任一判时却照样绿。现在那边只把事实（最大化没有、最小化没有、提议的矩形）交过来，判断与夹取都在这里。
+
+    `lookup`：现找工作区的函数，回 `(工作区, 自动隐藏的任务栏在哪几边)`。**只在要夹的时候才调**
+    ——它要跨进程问一次任务栏（复核实测约 28 微秒一次），而不最大化的窗在拖边缩放时每动一下都来一条
+    `WM_NCCALCSIZE`。给了 `lookup` 就不看 `work` / `autohide_edges` 这两个参数。
+    """
+    if not maximized or minimized:
+        return tuple(int(v) for v in proposed)
+    if lookup is not None:
+        work, autohide_edges = lookup()
+    if work is None:
         return tuple(int(v) for v in proposed)
     return maximized_client_rect(proposed, work, autohide_edges=autohide_edges)
 
@@ -1045,17 +1050,19 @@ class FramelessChrome(QObject):
             return None
 
     def _on_nccalcsize(self, api, msg):
+        """只交事实、不做判断：最大化没有、最小化没有、提议的矩形；夹不夹、怎么夹归 `nccalc_rect`。"""
         if msg.lParam:
             hwnd = self._hwnd
-            if api.IsZoomed(hwnd) and not api.IsIconic(hwnd):
-                # wParam 为真时 lParam 指 NCCALCSIZE_PARAMS，它的第一个成员就是 rgrc[0]；为假时直接是 RECT
-                rect = api.RECT.from_address(int(msg.lParam))
-                # 显示器按提议的矩形找，不按窗口找（跨屏挪的第一条消息里窗口还在老那块屏上）
-                work, edges = api.work_area(hwnd, rect)
-                if work is not None:
-                    l, t, r, b = maximized_client_rect(
-                        (rect.left, rect.top, rect.right, rect.bottom), work, autohide_edges=edges)
-                    rect.left, rect.top, rect.right, rect.bottom = l, t, r, b
+            # wParam 为真时 lParam 指 NCCALCSIZE_PARAMS，它的第一个成员就是 rgrc[0]；为假时直接是 RECT
+            rect = api.RECT.from_address(int(msg.lParam))
+            proposed = (rect.left, rect.top, rect.right, rect.bottom)
+            got = nccalc_rect(
+                proposed, maximized=bool(api.IsZoomed(hwnd)), minimized=bool(api.IsIconic(hwnd)),
+                # 显示器按提议的矩形找，不按窗口找（跨屏挪的第一条消息里窗口还在老那块屏上）；
+                # 只在要夹的时候才去找（见 `nccalc_rect` 的 `lookup`）
+                lookup=lambda: api.work_area(hwnd, rect))
+            if got != proposed:
+                rect.left, rect.top, rect.right, rect.bottom = got
         return True, 0
 
     def _on_hittest(self, api, msg):

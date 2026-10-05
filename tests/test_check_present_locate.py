@@ -42,6 +42,16 @@ def test_material_where_loses_the_path_but_keeps_everything_else() -> None:
     assert where in where_tooltip(where)
 
 
+def test_where_tooltip_is_data_only() -> None:
+    """出处的悬停只装数据（2026-10-04）：两样都空就是空串，不再回一句带猜测的解释
+    （「多半是『这一项没核成』…」——铁律 12 里的说明，核对页早就不摆它了）。"""
+    assert where_tooltip("") == ""
+    assert where_tooltip("", source_file="") == ""
+    assert where_tooltip("", source_file=r"D:\x\ReportServer.pdf") == r"文件：D:\x\ReportServer.pdf"
+    said = where_tooltip("任务单 JX260802009.1/楼层编号 BL-101", source_file=r"D:\x\ReportServer.pdf")
+    assert said == "出处：任务单 JX260802009.1/楼层编号 BL-101\n文件：D:\\x\\ReportServer.pdf"
+
+
 def test_task_sheet_where_takes_the_file_name_from_source_file() -> None:
     """任务单的 where 里只有单号没有路径，文件名只能靠 source_file 补。"""
     at_file, at = split_where("任务单 JX260802009.1/楼层编号 BL-101",
