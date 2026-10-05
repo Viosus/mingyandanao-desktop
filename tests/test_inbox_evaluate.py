@@ -151,8 +151,20 @@ def test_order_without_anything_says_so_plainly(tmp_path):
     res = service.evaluate(conn, oid)
     assert item(res, "customer").status == MISSING
     assert item(res, "process").status == MISSING
-    assert res.chip()[0].startswith("缺 ")
+    # 文件夹里一份文件都没有：卡片写「未上传文件」，不数缺几项（2026-10-05 用户拍板）；页签那句照样给出数
+    assert res.files == [] and res.tally.missing > 0
+    assert res.chip() == ("未上传文件", service.LEVEL_MISSING)
+    assert res.summary().startswith("文件夹里还没有文件、收到 ")
     assert service.evaluate(conn, 99999) is None
+
+
+def test_files_present_still_count_missing_items(tmp_path):
+    """放了文件、还缺东西的照旧写「缺 N 项」——「未上传文件」只给空文件夹，别把有文件的也说成没上传。"""
+    conn, oid = _guanlu(tmp_path)
+    res = service.evaluate(conn, oid)
+    assert res.files and res.tally.missing
+    assert res.chip()[0] == f"缺 {res.tally.missing} 项"
+    assert not res.summary().startswith("文件夹里还没有文件")
 
 
 # ---------------------------------------------------------------- 真文件演练照出来的（2026-09-28，合成复现）

@@ -76,6 +76,10 @@ class FileFacts:
     #: 失败是 0.13.0 以前存的——那时连不上模型、原件一时取不回也记成了没读成（公司共享，哪台机器都不再自动读），
     #: 所以老记录照新文件那样自动再读一次（`pending_files`），读成了就盖掉，还是读不成就记成定了的（2026-10-05）
     final: bool = False
+    #: 一时没成、而且是**模型那头**一时用不上（限流 429、服务 5xx、连不上、欠费）——不是这一份原件取不回来。
+    #: 下一份要问的是同一个模型，接着问只会一份一份地撞同一堵墙、每份都等一遍超时，`read_order` 见它就停下这一轮
+    #: （2026-10-05 放行审：原先遇到 429 照样把这一单剩下的文件逐份发一次请求）。不存进读后记录。
+    model_busy: bool = False
 
     def to_dict(self) -> dict:
         out = {"items": self.items, "transcribed": self.transcribed, "dropped": self.dropped,
@@ -534,6 +538,8 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
     if err:
         out = FileFacts(ok=False, note=err, transcribed=transcribed)
         out.retry = retry
+        # 按了停止回来的那一句也是 retry，但停止由 `read_order` 自己看 should_stop，不算模型用不上
+        out.model_busy = retry and not (should_stop is not None and should_stop())
         return out
     kept, dropped = gate(items, cut, specs, own=own_values(), negations=settings.get("negations") or {})
     notes = [n for n in (f"只读了前 {limit} 字，后面的没交给 AI" if len(text) > limit else "",
@@ -592,6 +598,12 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
             if facts.retry:
                 report.retry = True        # 一时没成（连不上）：不记，下一轮再读
                 report.transient.append(f"《{name}》这次没读成：{facts.note}")
+                rest = len(todo[:limit]) - n_done - 1
+                if facts.model_busy and rest > 0:
+                    # 模型那头一时用不上：剩下几份这一轮不再问（`FileFacts.model_busy`）。它们没存记录，冷却过后照常读；
+                    # **不算进 `left`**——算进去就成了「没轮到」，不进冷却期，下一次刷新马上又撞一遍
+                    report.transient.append(f"模型这会儿用不上，这一单剩下 {rest} 份这一轮先不读，过一阵再试")
+                    break
                 continue
             # 记成「读失败」：不在每次刷新时自动重读（重读多半一样、每次都花钱），人点「让 AI 读一遍」再试。
             # 打上「定了的」：没有这一格的老记录会被自动再读一次（见 `FileFacts.final`）

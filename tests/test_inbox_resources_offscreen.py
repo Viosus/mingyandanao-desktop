@@ -68,7 +68,7 @@ def test_refresh_puts_a_chip_on_every_listed_card(page):
     b = _card(page, page.ids["B"])
     assert a.status.startswith("缺 ") and a.status_level == "warn"
     assert "收件：" in a.tooltip
-    assert b.status.startswith("缺 ")                  # 什么都没有的那一单缺得更多
+    assert b.status == "未上传文件" and b.status_level == "warn"   # 什么都没放的那一单不数缺几项（2026-10-05）
     assert len(a.copy_values) == 8                     # 「复制全部信息」那 8 格不带状态片
 
 

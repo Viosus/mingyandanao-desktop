@@ -6,7 +6,8 @@
 → 工厂能不能做（`capability`，第三段接上）。
 
 给界面的三样也在这里算，界面只摆：
-- `chip()`：卡片页脚那枚状态片，只写一样最要紧的。优先级：正在读 > 缺 N 项 > 有冲突 > 需外协 / 部分外协
+- `chip()`：卡片页脚那枚状态片，只写一样最要紧的。优先级：正在读 > 缺 N 项（文件夹里一份文件都没有时写
+  「未上传文件」，2026-10-05 用户拍板：没放东西进来，数缺几项没有意义）> 有冲突 > 需外协 / 部分外协
   > 待确认 N 项 > 异形 / 钻铣没问到 > 齐了（N 项不算缺）> 齐了。**「判断不了」不上卡片**——设备参数还没填时
   几乎每一单都判断不了，摆上去等于每张卡片都挂同一句话，把真要看的「缺几项」挤掉；它只在页签里说。
 - `summary()`：页签顶上那一句结论。
@@ -116,6 +117,10 @@ class InboxResult:
         if not self.items:
             return "", ""
         if t.missing:
+            # 文件夹里一份文件都没有（2026-10-05 用户拍板）：缺的是「文件」，不是 31 项里的哪几项——数出来的
+            # 「缺 20 项」只是订单本身那几格之外全空，给不了任何线索。只换这一句，有冲突 / 外协 / 齐了照旧。
+            if not self.files:
+                return "未上传文件", LEVEL_MISSING
             return f"缺 {t.missing} 项", LEVEL_MISSING
         if t.conflict:
             return f"有冲突 {t.conflict} 项", LEVEL_CONFLICT
@@ -136,7 +141,8 @@ class InboxResult:
         t = self.tally
         if not self.items:
             return "收件清单没读到，没法核对"
-        bits = [f"收到 {t.settled}"]
+        bits = ["文件夹里还没有文件"] if not self.files else []
+        bits.append(f"收到 {t.settled}")
         if t.inferred:
             bits.append(f"可推断 {t.inferred}")
         if t.missing:
@@ -484,7 +490,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 不再算「没写配置 / 没写宽高」（d0790cf）。0.12.0 及以前的尾巴上没有这一截。
 #: 2 = 0.13.1（2026-10-05）：0.13.0 以前存的「没读成」（没有 `final`）要自动再读一次——可补读只在那一单重算时发生，
 #: 而升级上来资料没变的单指纹不变、永远轮不到（独立复查查出）；加一让列着的单整批重算一遍，「接着排」会自己排完。
-LOGIC_VERSION = 2
+#: 3 = 0.13.2（2026-10-05）：文件夹里一份文件都没有的单，状态片从「缺 N 项」改写「未上传文件」——本机缓存的那句
+#: 带着旧指纹，不加一的话资料没变的空文件夹会一直挂着「缺 N 项」。
+LOGIC_VERSION = 3
 
 
 def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str = "") -> str:

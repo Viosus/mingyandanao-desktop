@@ -29,7 +29,7 @@ INBOX_DEFAULTS: dict = {
     "ai": {"enabled": True, "model": "qwen3.8-flash", "thinking": False,
            "auto_read_days": 14, "max_chars_per_file": 12000, "max_files_per_pass": 20},
     # continue_after_s / retry_after_min：2026-10-05「全查并补漏」（`activity/inbox_board`）；改了不让列着的单整批重算
-    # （`service.global_tag` 在它们等于这份缺省时不算进指纹）
+    # （只管调度：`service.global_tag` 一律把这两格剔出指纹，填什么值都一样）
     "scan": {"max_orders": 30, "continue_after_s": 5, "retry_after_min": 10},
     # 收件规则（2026-10-04，`bll/inbox/policy.py`）：「以后都不算缺」窗里「条件」那一格摆哪几项（这一单已着落的值）。
     # 判不得的项（never）与依赖数上限（max_dependents）**不在这份缺省里**：写在 `policy.NEVER` /
