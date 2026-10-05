@@ -50,7 +50,7 @@ NO_FILE_KINDS = {
     "remark_template": "话术模板来自多份单据的汇总，不指向某一份文件",
     "price_item": "价目表是全局的，不属于某一份文件",
     "price_rule": "加价规则是全局的，不属于某一份文件",
-    "chat_message": "沟通记录是聊天导入的，不属于档案里的某一份文件",
+    "chat_message": "沟通记录不属于档案里的某一份文件",
 }
 
 

@@ -246,7 +246,7 @@ CREATE TABLE IF NOT EXISTS {name} (
 # 客户沟通记录（2026-09-04 接单页「客户工作台」第三页签；那个页签 2026-10-04 随 D2 删了，
 # 「导入聊天记录」同日第五波删了）。
 # 与 chat_sessions/chat_turns（AI 对话）是两码事：这里是**客户与业务员之间**的聊天。
-# 现在只有两处往这张表里加行：明言AI「记沟通要点」（bll/store/chat_records.add_message，source='manual'、
+# 现在只有两处往这张表里加行：明言AI「记沟通要点」（bll/store/chat_records.add_message，AI 工具传 source='ai'、
 # source_ref 留空）与若依 CRM 跟进记录的只读镜像（bll/erp_link/follow_ups.py，source='crm_follow_up'、
 # source_ref='crm:follow:<follow_id>'）。
 # customer 存客户名文本，口径同 orders.customer；customer_id 对得上客户档案时才填。

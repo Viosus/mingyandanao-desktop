@@ -19,7 +19,9 @@
     任务单号 / 项目 / 业务员 / 等级经 task_sheets 反查，**日期 = 文件登记时间**。
   **导出产物不算文件**（doc_kind 在 `_NOT_CUSTOMER_DOC_KINDS` 里的是交付页与台账的事）。
   沟通记录那一段 2026-10-04 删了（第五波 B5）：资源页那张沟通记录表随 D2 删掉之后，`chat_part` 与
-  `include_chat=True` 那条路只剩测试在用（AI 工具一处都不调），`workbench.chat_limit` 随之没人读。
+  `include_chat=True` 那条路只剩测试在用（AI 工具一处都不调），连同 `workbench.chat_limit` 一起删了。
+  `include_chat` 形参还留着，**传 True 会当场报错**——资源页还有三处写着 `include_chat=False`，
+  等那个文件的主人提交之后与形参一起删。
 - **「一单有哪些文件」只此一份：`order_file_rows`**（2026-10-04 第五波 W21，F11-3）。五路并集
   （`_FILE_REFS` + files.order_id）减去本系统出的产物（`_NOT_CUSTOMER_DOC_KINDS`），与资源页进文件夹列的
   （`_files_where`）、收件箱的（`order_file_marks`）同一份清单。此前六处各写一份 SQL：AI 的 order_files 与
