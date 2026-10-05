@@ -5,13 +5,15 @@
 客户公司此前没有一个地方管客户的聊天记录、图纸、料单（用户原话）。ERPF 自己**不采集微信**——微信侧
 归兄弟项目（明言大脑 / 小程序，见 docs/工厂考察答案_修改需求映射.md ⑤-B1）。
 
-现在谁在用（2026-10-04 卡顿与瘦身第五波核过）：
+现在谁在用（2026-10-04 卡顿与瘦身第五波核过，2026-10-05 收尾再核一遍）：
 - 明言AI 的「记沟通要点」（`bll/ai/tools._add_chat_note` → `add_message`，时间先过 `normalize_stamp`）；
 - 明言AI 的「归到合同号」（`bll/store/order_ops.bind_chat_messages`，直接改表）；
-- `list_messages` / `count_messages`（连同 `_where`）原先给 `customer_overview.chat_part`（资源页概况里那一段
-  沟通记录）读；`chat_part` 第五波 B 路删了，这三样从此**只剩用例在调**。它们与 `build_overview` 的
-  `include_chat` 形参同一笔删（形参要等资源页那三处 `include_chat=False` 去掉，交接在第五波的报告里）；
 - 若依 CRM 跟进记录的只读镜像（`bll/erp_link/follow_ups.py`，自己写表，`source='crm_follow_up'`）。
+
+**读沟通记录的 `list_messages` / `count_messages`（连同 `_where`）2026-10-05 删了**（第五波收尾）：它们原先给
+`customer_overview.chat_part`（资源页概况里那一段沟通记录）读，`chat_part` 第五波 B 路删了之后只剩用例在调
+（AI 工具一处都不调）；资源页那三处 `include_chat=False` 去掉、`build_overview` 的 `include_chat` 形参删掉的
+同一笔跟着删。
 
 **导入聊天记录那一整条 2026-10-04 删了**：「导入聊天记录」与沟通记录页签 2026-09-08 起就不在任何布局里
 （D2 当天连页面上那个页签一起删了），`import_chat_file` / `parse_chat_text` / `parse_chat_csv` 与它们独用的
@@ -82,64 +84,3 @@ def add_message(conn: sqlite3.Connection, *, customer: str, sender: str, content
     conn.commit()
     return int(cur.lastrowid)
 
-
-def _where(names: list[str], order_id: int | None, filters=None) -> tuple[str, list]:
-    """三种维度的 WHERE：客户名单 / 单号 / 全局检索条件（LedgerFilter，2026-09-05）。
-
-    给了 filters 就以它为准：客户（精确名单或包含匹配）、单号集合、任务单条件经
-    task_sheets 反查 order_id，日期 = 发送时间。
-    """
-    conds: list[str] = []
-    params: list = []
-    if filters is not None:
-        f = filters
-        if f.customer_names:
-            conds.append(f"customer IN ({','.join('?' * len(f.customer_names))})")
-            params += list(f.customer_names)
-        elif f.customer:
-            conds.append("customer LIKE ?")
-            params.append(f"%{f.customer}%")
-        if f.order_ids is not None:
-            if f.order_ids:
-                conds.append(f"order_id IN ({','.join('?' * len(f.order_ids))})")
-                params += list(f.order_ids)
-            else:
-                conds.append("0 = 1")
-        if f.has_sheet_conds():
-            sheet_where, sheet_params = f.sheet_only_where()
-            conds.append(f"order_id IN (SELECT DISTINCT order_id FROM task_sheets {sheet_where}"
-                         " AND order_id IS NOT NULL)")
-            params += sheet_params
-        if f.date_from:
-            conds.append("sent_at >= ?")
-            params.append(f.date_from)
-        if f.date_to:
-            conds.append("sent_at <= ?")
-            params.append(f.date_to + " 23:59:59")
-    elif order_id is not None:
-        conds.append("order_id = ?")
-        params.append(int(order_id))
-    else:
-        clean = [n for n in (names or []) if n and n.strip()]
-        if clean:
-            conds.append(f"customer IN ({','.join('?' * len(clean))})")
-            params += clean
-    return (f" WHERE {' AND '.join(conds)}" if conds else ""), params
-
-
-def list_messages(conn: sqlite3.Connection, names: list[str], *,
-                  limit: int = 50, order_id: int | None = None, filters=None) -> list[dict]:
-    """最近 N 条，**按时间倒序**（页面自己倒过来画成最新在底部）。names 为空 = 全部客户。"""
-    where, params = _where(names, order_id, filters)
-    rows = conn.execute(
-        "SELECT id, customer_id, order_id, customer, sender, message_type, content,"
-        f" attachment_path, sent_at, source FROM chat_messages{where}"
-        " ORDER BY sent_at DESC, id DESC LIMIT ?", [*params, max(1, int(limit))])
-    return [dict(r) for r in rows]
-
-
-def count_messages(conn: sqlite3.Connection, names: list[str], *,
-                   order_id: int | None = None, filters=None) -> int:
-    where, params = _where(names, order_id, filters)
-    return int(conn.execute(f"SELECT COUNT(*) AS n FROM chat_messages{where}", params)
-               .fetchone()["n"])

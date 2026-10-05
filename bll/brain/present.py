@@ -21,6 +21,13 @@
 - 录音时长：手机端列表不写时长；电脑版只在现场实时录音、而且已经结束录音的场次写「约 N 分 M 秒」，
   其余（导入的、只存手机的、超时被停的）一律「未提供」——那几种拿起止时间一减得到的不是录音时长。
 
+**只剩测试在读的原句 2026-10-05 删了**（卡顿与瘦身第五波收尾，24 样：`transcribing_note`、`recap_header`、
+`recap_none_scanned_text` 连同 `RECAP_NONE_SCANNED_ADMIN`、`call_breaks_note`、`OPEN_QUESTIONS_NOTE`、
+`DEBRIEF_MISSING_NOTE`、`SHARED_DONE` 与纪要 / 复盘状态说明那一串常量）：2026-09-28 铁律 12 之后两页都改摆
+自己那几句只说事实的短句（`visit_detail` / `visit_list` / `recap_view` / `meetings_activity` 里的 `*_TEXT` /
+`*_LINE`），这些带说明、带下一步的原句再没有页面读。那几处短句的注释里记着手机端原文多出来的那半句；
+要逐字对照手机端，去上面那几份 dart 源码看，不在这里留没人用的副本。
+
 服务器回来的自由文本（AI 写的纪要、复盘、摘要、原话摘录，以及客户名、联系人、目的这些人填的字）
 上界面前**一律过 `plain()`**：模型输出会带 emoji 与 Markdown，界面纯文字铁律
 （`tests/test_plain_text_ui.py`）容不下；人填的字也可能从别处粘来带着这些记号。
@@ -415,13 +422,6 @@ def topic_tags(m: Any) -> List[str]:
     return out
 
 
-def transcribing_note(m: Any) -> str:
-    """列表卡片上转写中那句话。"""
-    if _text(_get(m, "mode")) == "note":
-        return "AI 正在整理这条笔记，完成后自动更新"
-    return "语音转写中，AI 正在整理复盘，完成后自动更新"
-
-
 def open_label(m: Any) -> str:
     """卡片右下角那颗：已复盘写「查看解析」，其余写「查看」。"""
     return "查看解析" if _text(_get(m, "status")) == "analyzed" else "查看"
@@ -505,8 +505,6 @@ RECAP_EMPTY = {
     "cues": "还没有从录音里识别到关系线索。",
     "todos_open": "这几场的待办都完成了。",
 }
-#: 「上次没谈定的」的副标（契约 v0.10.1 原话，不许改口）
-OPEN_QUESTIONS_NOTE = "上次记到的未确认疑点，可能已谈定"
 #: 不是逐字原话时追的那一行
 NOT_VERBATIM_NOTE = "AI 整理，未对上原话"
 #: 电话场的小标
@@ -522,9 +520,6 @@ OTHER_KIND = "其他"
 #: 「上次这家」一场都没扫到时整块只说这一句（2026-09-25 复核 R1#9）：扫了 0 场还说「待办都完成了」
 #: 「没记到承诺」是假话——根本没有可看的记录，谈不上完成不完成
 RECAP_NONE_SCANNED = "你录的记录里还没有这家已复盘的。"
-#: 管理员再补的半句：客户他看得到全部，会话记录服务器却只给他看自己录的（契约 v0.10.5），
-#: 不说这半句，他会以为这家客户真的一次都没被拜访过
-RECAP_NONE_SCANNED_ADMIN = "服务器只给你看你自己录的，同事录的这里看不到。"
 
 
 def recap_scanned(recap_or_count: Any) -> Optional[int]:
@@ -533,22 +528,6 @@ def recap_scanned(recap_or_count: Any) -> Optional[int]:
     if not isinstance(n, int) or isinstance(n, bool):
         n = _get(recap_or_count, "meetings_scanned")
     return n if isinstance(n, int) and not isinstance(n, bool) else None
-
-
-def recap_none_scanned_text(is_admin: bool = False) -> str:
-    """扫到 0 场时整块那一句；管理员多半句。"""
-    return RECAP_NONE_SCANNED + (RECAP_NONE_SCANNED_ADMIN if is_admin else "")
-
-
-def recap_header(recap_or_count: Any) -> str:
-    """「上次这家」开头那句。收 Recap / dict（取 meetings_scanned）或直接一个整数。
-    扫到 0 场时不用它（整块换成 `recap_none_scanned_text`），这里也不说「按最近 0 场」。"""
-    n = recap_scanned(recap_or_count)
-    # 2026-09-28 铁律 12：只说数据，「见客户前扫一眼。条目只读，请核对后再用。」那半句删了
-    # （界面那一侧 `recap_view.header_for` 早就只摆前半句）
-    if n is not None and n > 0:
-        return f"按最近 {n} 场已复盘的记录整理"
-    return "按最近几场已复盘的记录整理"
 
 
 def recap_kind_label(kind: Any) -> str:
@@ -599,32 +578,16 @@ DEBRIEF_SECTIONS: Tuple[Tuple[str, str], ...] = (
 )
 DEBRIEF_GROUP_TITLE = "复盘点评"
 MINUTES_TITLE = "纪要"
-MINUTES_DECISIONS_TITLE = "定下的事（原话，可回听）"
 MINUTES_EMPTY = "这场没整理出纪要内容"
-MINUTES_MISSING = "这场还没生成纪要"          # 铁律 12：不接「点「重新生成复盘」即可」
 HIGHLIGHTS_TITLE = "高亮时刻"
-HIGHLIGHTS_SUBTITLE = "客户在意、疑虑、没谈定的事，只列原话不打分"
 HIGHLIGHT_NOT_VERBATIM_NOTE = "AI 整理，未对上原话，请回听核实"
 SIGNALS_TITLE = "成交信号"
-SIGNALS_SUBTITLE = "只列这场谈到了哪些成交要件，不打分、不算概率；点时间回听原话。"
 TODOS_TITLE = "会后待办"
-TODOS_INTRO = "从这场对话里提取，勾掉的任务重跑复盘也不会弹回来。"
 ORDER_CHECK_TITLE = "订单信息核对"
-ORDER_CHECK_SKIPPED_TITLE = "订单信息核对（本场未谈明细，仅供参考）"
-SPEAKER_INFERRED_NOTE = "说话人角色由 AI 推断，仅供参考"
 AI_INFERRED_SUFFIX = "（AI 推断）"
 TRANSCRIPT_EMPTY = "没有可显示的转写内容。"
-MINUTES_COPIED = "纪要已复制（纯文字，可以直接贴进微信）"
-MINUTES_NOT_READY = "复盘生成后才能导出纪要"
 DEBRIEF_MISSING_TITLE = "复盘内容缺失"
-DEBRIEF_MISSING_NOTE = "这条记录标记为已复盘，但服务器没有返回复盘内容，纪要与复盘点评都展示不了。可以重新生成一次。"
-FAILED_NO_REASON = "服务器没有说明原因。"      # 铁律 12：不接「请稍后重试」
-TRANSCRIBING_NOTE = "AI 正在转写并整理复盘，通常几分钟内完成，本页会自动刷新。"
-NOTE_TRANSCRIBING_NOTE = "AI 正在整理这条笔记（起主题、提待办），通常几十秒，本页会自动刷新。"
-RECORDING_STUCK_NOTE = "这条记录还停留在录音中，没有提交生成复盘。录音块在手机上，要在手机上补传。"
 STOPPED_NOTE = "录音超时已自动停止，没有提交生成复盘。"
-LOCAL_ONLY_NOTE = "这场录音只存在手机上，还没上传，上传后才能生成复盘。"
-KIND_CHANGED_NOTE = "改了之后复盘不会自动重算"  # 铁律 12：不接「要按新的来就点「重新生成复盘」」
 
 
 @dataclass
@@ -858,11 +821,6 @@ def call_break_label(b: Any) -> str:
             + (f"，对方是 {who}" if who else "") + (f"，备注：{note}" if note else ""))
 
 
-def call_breaks_note(n: int) -> str:
-    """详情页头上那句（有来电打断时）。"""
-    return f"录音中有 {n} 通来电或语音通话，通话内容未录下（系统限制）；位置见转写全文。"
-
-
 @dataclass
 class TranscriptLine:
     #: "segment"（一句）或 "break"（来电边界）
@@ -880,7 +838,7 @@ def transcript_lines(segments: Iterable[Any], speaker_roles: Any = None,
                      call_breaks: Iterable[Any] = ()) -> List[TranscriptLine]:
     """转写全文：每句 mm:ss + 说话人 + 正文；来电边界按 start_ms 插成一行。
 
-    有 speaker_roles 时页面要在最上面摆 `SPEAKER_INFERRED_NOTE`——角色是推断，不是事实。
+    有 speaker_roles 时页面要在最上面摆 `visit_detail.SPEAKER_INFERRED_TEXT`——角色是推断，不是事实。
     没时间戳的句子不参与和边界比较位置。
     """
     segs = list(segments or [])
@@ -929,11 +887,6 @@ SHARE_STATE_LABELS = {
     "private": "已上传，只有你看得见",
     "shared": "已共享给运营",
 }
-SHARE_LOCAL_ACTION = "回手机上传"
-#: 手机端原文点的是改名前的旧产品名（改名后界面上不许再出现，`tests/test_rename.py` 扫字符串常量）。
-#: 2026-09-27 S7 起电脑版有了「会话记录 · 团队共享」视图（只有运营管理账号看得到，服务器只让 admin 读），
-#: 所以这句话点名「在哪看得到」，而不是笼统说谁看得到——共享出去的那一场确实就在那个视图里
-SHARED_DONE = "已共享给运营，运营与管理员在「团队共享」里看得到这一场"
 UNSHARED_DONE = "已撤回共享，这场又只有你看得见了"
 
 
@@ -942,8 +895,9 @@ def share_state_label(state: Any) -> str:
 
 
 def share_action_label(state: Any) -> str:
-    """那一行的按钮字：private → 共享给运营，shared → 撤回共享；local 没得点（返回空串，
-    页面把按钮置灰、tooltip 写 `SHARE_LOCAL_ACTION` 说清为什么）。"""
+    """那一行的按钮字：private → 共享给运营，shared → 撤回共享；local 没得点（返回空串）。
+    键灰不灰、别的路上点到时说的原因由 `visit_info_dialog.share_block_reason` 判；灰着的键不挂悬停
+    说为什么（2026-09-28 铁律 12）。"""
     return {"private": "共享给运营", "shared": "撤回共享"}.get(_text(state), "")
 
 

@@ -1393,9 +1393,3 @@ def test_archive_title_and_matches() -> None:
     for q in ("", "报价", "幕墙", "冠鲁", "李四", "2026-09-23"):
         assert present.archive_matches(full, q), q
     assert not present.archive_matches(full, "米兰")
-
-
-def test_shared_done_points_at_the_team_view() -> None:
-    from bll.brain import present
-
-    assert "团队共享" in present.SHARED_DONE and "ERPF" not in present.SHARED_DONE

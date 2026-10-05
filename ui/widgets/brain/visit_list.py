@@ -43,14 +43,13 @@ from __future__ import annotations
 import html
 from typing import Any, Iterable, List, Optional, Sequence, Tuple
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter, QPainterPath, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractButton,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLayout,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -61,6 +60,7 @@ from PySide6.QtWidgets import (
 from bll.brain import present
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role
+from ui.widgets.brain.choice_chips import FlowLayout
 from ui.widgets.brain.status_chip import StatusChip
 from ui.widgets.flow_label import FlowLabel
 from ui.widgets.line_icons import IconButton, paint_icon, token_color
@@ -276,70 +276,15 @@ class PlayMark(QAbstractButton):
         super().leaveEvent(event)
 
 
-class _FlowLayout(QLayout):
-    """放不下就折行的横排（标签用）。同 `choice_chips._FlowLayout` 的算法，PySide2 / PySide6 通用。"""
-
-    def __init__(self, parent: Optional[QWidget] = None, *, spacing: int = 6) -> None:
-        super().__init__(parent)
-        self._items: List[Any] = []
-        self._gap = spacing
-        self.setContentsMargins(0, 0, 0, 0)
-
-    def addItem(self, item) -> None:  # noqa: N802
-        self._items.append(item)
-
-    def count(self) -> int:
-        return len(self._items)
-
-    def itemAt(self, index: int):  # noqa: N802
-        return self._items[index] if 0 <= index < len(self._items) else None
-
-    def takeAt(self, index: int):  # noqa: N802
-        return self._items.pop(index) if 0 <= index < len(self._items) else None
-
-    def hasHeightForWidth(self) -> bool:  # noqa: N802
-        return True
-
-    def heightForWidth(self, width: int) -> int:  # noqa: N802
-        return self._arrange(QRect(0, 0, width, 0), apply=False)
-
-    def setGeometry(self, rect) -> None:  # noqa: N802
-        super().setGeometry(rect)
-        self._arrange(rect, apply=True)
-
-    def sizeHint(self) -> QSize:  # noqa: N802
-        return self.minimumSize()
-
-    def minimumSize(self) -> QSize:  # noqa: N802
-        size = QSize(0, 0)
-        for item in self._items:
-            size = size.expandedTo(item.minimumSize())
-        return size
-
-    def _arrange(self, rect: QRect, *, apply: bool) -> int:
-        x0, y0 = rect.x(), rect.y()
-        right = rect.right()
-        x, y, line_h = x0, y0, 0
-        for item in self._items:
-            hint = item.sizeHint()
-            nx = x + hint.width() + self._gap
-            if nx - self._gap > right + 1 and line_h > 0:
-                x, y = x0, y + line_h + self._gap
-                nx = x + hint.width() + self._gap
-                line_h = 0
-            if apply:
-                item.setGeometry(QRect(QPoint(x, y), hint))
-            x = nx
-            line_h = max(line_h, hint.height())
-        return y + line_h - rect.y()
-
-
 class TagFlow(QWidget):
-    """一排小标签，放不下折行。`set_tags([(文字, objectName), ...])`。"""
+    """一排小标签，放不下折行。`set_tags([(文字, objectName), ...])`。
+
+    折行的布局只此一份：`choice_chips.FlowLayout`（2026-10-05 卡顿与瘦身第五波收尾：这里原先抄着一份
+    不认 contentsMargins 的，外边距恒为 0，两份排法逐像素相同，收成那一份）。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._flow = _FlowLayout(self, spacing=T.px(6))
+        self._flow = FlowLayout(self, spacing=T.px(6))
         self._labels: List[QLabel] = []
         policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         policy.setHeightForWidth(True)
@@ -484,7 +429,7 @@ class VisitCard(QFrame):
                                     "visitWorkingNote")
             v.addWidget(self._note)
         elif status == "transcribing" and _s(_get(m, "share_state")) != "local":
-            # 进度（`present.transcribing_note` 后面还接「完成后自动更新」，是说明，不上屏，铁律 12）
+            # 进度（手机端原文后面还接「完成后自动更新」，是说明，不上屏，铁律 12）
             self._note = self._flow(NOTE_TRANSCRIBING_LINE if is_note(m) else TRANSCRIBING_LINE,
                                     "visitWorkingNote")
             v.addWidget(self._note)

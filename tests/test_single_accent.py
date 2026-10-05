@@ -92,14 +92,14 @@ def test_the_four_dimension_keys_are_gone() -> None:
             assert f"accent.{dim}" not in t, f"{mode}：accent.{dim} 又回来了"
 
 
-#: 各页那一行 `theme_key = "..."` 还没删的文件（第五波交给那两页的作者删）。删了就从这里拿掉
-#: ——下面那条用例同时盯着这张名单不许攒死条目
-_THEME_KEY_LEFT = ("activity/meetings_activity.py", "activity/orders_activity.py")
+#: 各页那一行 `theme_key = "..."` 还没删的文件。第五波把资源页、会议页那两行交给两页的作者删，
+#: 2026-10-05 收尾时删掉，名单清空；它只许空着——下面那条用例照旧要求没有一页再挂 theme_key
+_THEME_KEY_LEFT: tuple[str, ...] = ()
 
 
 def test_pages_no_longer_carry_a_theme_key() -> None:
     """themeKey 那条属性链路（每页挂一个维度键给 QSS 认）2026-10-04 拆干净：基类不再有 `theme_key`，
-    各页那一行也删了（全仓没有一处读它）。"""
+    各页那一行也删了（全仓没有一处读它；资源页、会议页那两行 2026-10-05 删完）。"""
     from activity._base import PageActivity
 
     assert not hasattr(PageActivity, "theme_key")

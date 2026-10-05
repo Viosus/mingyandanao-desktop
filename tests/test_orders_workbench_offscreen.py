@@ -329,7 +329,7 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
     page.select_order(no)
     jumps: list[tuple] = []
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
-    said = page.export_order()
+    said = page._export_doc("order")  # noqa: SLF001
     # 2026-09-06 起措辞带上合同：明细在合同模板里本来就有，两个来源都没有才算真的出不了
     assert "既没有料单明细，也没有合同价档" in said and "没有导出" in said and jumps == []
     # 2026-09-28 铁律 12：结果只说没导出、为什么；提示条上不再摆「导入资料」那条指路键
@@ -358,7 +358,7 @@ def test_export_order_without_order_offers_to_make_one(monkeypatch, tmp_path):
 
     monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
     page, _ = _page(monkeypatch, tmp_path)
-    said = page.export_order()
+    said = page._export_doc("order")  # noqa: SLF001
     assert "还没有合同号" in said and "没有导出" in said
     assert page._last_export is None                             # noqa: SLF001 - 没有静默导出别的东西
     assert page._bar.isHidden()                                  # noqa: SLF001
@@ -425,7 +425,7 @@ def test_export_order_detours_to_pricing_when_unpriced(monkeypatch, tmp_path):
     jumps: list[tuple] = []
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
 
-    said = page.export_order()
+    said = page._export_doc("order")  # noqa: SLF001
     assert "还没有价格" in said and "报价页" in said
     # 2026-09-14 起订单与合同是两个键：转报价页时把当初点的是哪一个带过去（doc），
     # 报完价才回得到**同一种**单据上
@@ -695,7 +695,7 @@ def test_export_order_uses_contract_price_tiers_when_there_is_no_material_list(m
 
     jumps: list[tuple] = []
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
-    said = page.export_order()
+    said = page._export_doc("order")  # noqa: SLF001
     assert "表体取自合同里的价档（1 行）" in said
     assert jumps and jumps[-1][0] == "form" and jumps[-1][1]["form"] == "order", "该直接进订单表单"
     said = page.export_contract()

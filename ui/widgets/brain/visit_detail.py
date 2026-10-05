@@ -101,9 +101,9 @@ RERUN_HELD_LINE = "上一次重新生成服务器没回话，可能还在跑。"
 RERUN_BUSY_LINE = "正在重新生成复盘。"
 #: 纪要没生成（已复盘、服务器没给纪要）
 MINUTES_MISSING_TEXT = "这场还没生成纪要。"
-#: 「复盘内容缺失」那条（= `present.DEBRIEF_MISSING_NOTE` 去掉末尾「可以重新生成一次。」那句下一步）
+#: 「复盘内容缺失」那条（手机端原文末尾还接「可以重新生成一次。」那句下一步，不照抄，铁律 12）
 DEBRIEF_MISSING_HEAD = "这条记录标记为已复盘，但服务器没有返回复盘内容，纪要与复盘点评都展示不了。"
-#: 复盘失败、服务器没给原因（`present.FAILED_NO_REASON` 带着「请稍后重试」，这里只说事实；页面也用这一句）
+#: 复盘失败、服务器没给原因（手机端原文接「请稍后重试」，这里只说事实；页面也用这一句）
 FAILED_NO_REASON_TEXT = "服务器没有说明原因。"
 #: 状态说明条（事实；2026-09-28 铁律 12 起不接下一步——原先那几句都带「点上面的…」「在手机上…」）
 UPLOADING_BAR = UPLOADING_LINE + "。"
@@ -116,13 +116,12 @@ IMPORTED_STUCK_TEXT = "这条导入的录音还停在「录音中」，没有提
 #: 云端收没收到录音（接在「停在录音中」「超时已停」后面）
 HAS_AUDIO_TEXT = "云端有这场的录音。"
 NO_AUDIO_TEXT = "云端还没有这场的录音。"
-#: 说话人角色那一行（数据的来历；`present.SPEAKER_INFERRED_NOTE` 多一句「仅供参考」，不上屏）
+#: 说话人角色那一行（数据的来历；手机端原文多一句「仅供参考」，不上屏）
 SPEAKER_INFERRED_TEXT = "说话人角色由 AI 推断"
-#: 纪要里「定下的事」那一小节的名字（`present.MINUTES_DECISIONS_TITLE` 带着括号里的用法「原话，可回听」，
+#: 纪要里「定下的事」那一小节的名字（手机端原文带着括号里的用法「原话，可回听」，
 #: 铁律 12：名字不带括号里的用法）
 DECISIONS_TITLE = "定下的事"
-#: 服务器跳过订单核对（本场没谈明细）时那一节的名字：只留事实（`present.ORDER_CHECK_SKIPPED_TITLE`
-#: 括号里还接「仅供参考」）
+#: 服务器跳过订单核对（本场没谈明细）时那一节的名字：只留事实（手机端原文括号里还接「仅供参考」）
 ORDER_CHECK_SKIPPED_TEXT = present.ORDER_CHECK_TITLE + "（本场未谈明细）"
 #: 复盘一节缺料、服务器没说缺什么时那一行（`present.DEBRIEF_MISSING_UNSPECIFIED` 后半句「内容仅供参考」不上屏）
 DEBRIEF_SECTION_INCOMPLETE = "这一节资料不全。"
@@ -220,7 +219,7 @@ def normalize_tab(tab: Any, m: Any = None) -> str:
 
 
 def call_breaks_text(n: int) -> str:
-    """详情页头上那句（有来电打断时）：只说事实（`present.call_breaks_note` 接着「位置见转写全文」）。"""
+    """详情页头上那句（有来电打断时）：只说事实（手机端原文还接着「位置见转写全文」）。"""
     return f"录音中有 {n} 通来电或语音通话，通话内容没有录下。"
 
 
@@ -538,9 +537,6 @@ class VisitDetail(QWidget):
             self._tab = key
             self._render_content()
             self.tab_changed.emit(key)
-
-    def tab_bar(self) -> Optional[SegmentedTabs]:
-        return self._tabs
 
     # ------------------------------------------------------------------ 滚动（测试用）
 
@@ -913,8 +909,8 @@ class VisitDetail(QWidget):
         if minutes is None:
             if _s(_get(m, "status")) != "analyzed":
                 return None
-            # 只说事实；跑着、按住的那几分钟里接一句进度（`_rerun_line`）。`present.MINUTES_MISSING` 带着
-            # 「点「重新生成复盘」即可」那句指路，不用它（铁律 12）
+            # 只说事实；跑着、按住的那几分钟里接一句进度（`_rerun_line`）。手机端原文还接
+            # 「点下方「重新生成复盘」即可」那句指路，不照抄（铁律 12）
             v.addWidget(_flow(MINUTES_MISSING_TEXT + self._rerun_line(), "visitMuted"))
             return box
         warnings = present.warnings_of(minutes)
@@ -1072,9 +1068,6 @@ class VisitDetail(QWidget):
     def _toggle_order(self) -> None:
         self._order_open = not self._order_open_now()
         self._render_content()
-
-    def order_check_open(self) -> bool:
-        return self._order_open_now()
 
     @staticmethod
     def _kv_grid(kvs: Sequence[Tuple[str, str]]) -> QWidget:

@@ -748,9 +748,6 @@ class TabStrip(QWidget):
         for zone in self._edges.values():
             zone.update()
 
-    def backdrop(self) -> str:
-        return self._backdrop
-
     def backdrop_token(self) -> str:
         """这排的底色（边缘指路标铺它）。"""
         return BACKDROPS[self._backdrop][0]

@@ -160,11 +160,8 @@ def test_timeline_label_and_status() -> None:
 def test_recap_constants_are_the_mobile_wording() -> None:
     assert [P.RECAP_TITLES[k] for k in P.RECAP_ORDER] == \
         ["上次他关心的", "我承诺的", "上次没谈定的", "关系线索", "未完成待办"]
-    assert P.OPEN_QUESTIONS_NOTE == "上次记到的未确认疑点，可能已谈定"
     assert P.NOT_VERBATIM_NOTE == "AI 整理，未对上原话"
     assert P.PHONE_TAG == "电话"
-    assert P.recap_header(Recap.from_api({"meetings_scanned": 3})).startswith("按最近 3 场")
-    assert P.recap_header(None).startswith("按最近几场")
 
 
 def test_recap_meta_shows_clock_only_when_verbatim() -> None:
@@ -333,13 +330,11 @@ def test_money_and_sizes_in_facts_keep_their_digits() -> None:
 
 
 def test_recap_that_scanned_nothing_says_one_true_sentence() -> None:
-    """R1#9：扫了 0 场不许说「待办都完成了」「没记到承诺」；管理员多半句。"""
+    """R1#9：扫了 0 场不许说「待办都完成了」「没记到承诺」。判据是 `recap_scanned`：0 就是 0，
+    没给 / 不是整数是 None（那一句由 recap_view 摆，见 test_brain_widgets_offscreen 同名用例）。"""
     assert P.recap_scanned(Recap.from_api({"meetings_scanned": 0})) == 0
     assert P.recap_scanned(Recap.from_api({})) is None and P.recap_scanned(True) is None
-    assert P.recap_none_scanned_text() == "你录的记录里还没有这家已复盘的。"
-    admin = P.recap_none_scanned_text(is_admin=True)
-    assert admin.startswith("你录的记录里还没有这家已复盘的。") and "服务器只给你看你自己录的" in admin
-    assert "0 场" not in P.recap_header(0)
+    assert P.RECAP_NONE_SCANNED == "你录的记录里还没有这家已复盘的。"
 
 
 def test_mobile_wording_for_attachments_and_debrief() -> None:

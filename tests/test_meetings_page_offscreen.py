@@ -570,7 +570,7 @@ def test_card_shows_topic_title_status_and_bar() -> None:
     assert c11.when_text() == "9月23日 10:36 录音"
     # 没主题的用客户名，没关联客户的写「未关联客户」
     assert lst.card_for(13).title_text() == "未关联客户"
-    # 转写中那一行只说进度（`present.transcribing_note` 后半句「完成后自动更新」是说明，铁律 12）
+    # 转写中那一行只说进度（手机端原文后半句「完成后自动更新」是说明，铁律 12）
     from ui.widgets.brain.visit_list import TRANSCRIBING_LINE
     assert lst.card_for(13).note_text() == TRANSCRIBING_LINE
     assert lst.card_for(14).note_text() == "音频太短，没法转写"
@@ -954,7 +954,7 @@ def test_info_purpose_patch_says_the_recap_is_not_recomputed(monkeypatch) -> Non
     assert page.wait_idle(5000)
     assert ("patch_meeting", 11, {"visit_purpose": "需求洽谈"}) in fake.calls
     msg = page.detail_state().message()
-    # 只说事实（2026-09-28 铁律 12：原先接「要按新的来就点「重新生成复盘」」，`present.KIND_CHANGED_NOTE`）
+    # 只说事实（2026-09-28 铁律 12：原先接「要按新的来就点「重新生成复盘」」）
     assert msg == "目的已改成「需求洽谈」。" + ma.KIND_CHANGED_TEXT
     assert "「重新生成复盘」" not in msg
     assert seen["kw"]["current"] == "报价跟进" and seen["kw"]["clear_text"] == "清除标注"
@@ -2341,8 +2341,8 @@ def test_quit_notes_say_what_happens_to_an_upload_and_a_rerun(tmp_path, monkeypa
     _open(page, 11)
     page.rerun(11)
     assert _spin(lambda: fake.started["rerun_debrief"].is_set())
-    assert brain_tasks.busy_quit_note() == ma.RERUN_QUIT_TEXT
-    assert "等它做完" in ma.RERUN_QUIT_TEXT
+    assert brain_tasks.busy_quit_note() == ma.rerun_quit_note(180)
+    assert "等它做完" in ma.rerun_quit_note(180)
     assert page.wait_idle(8000)
 
 
@@ -3024,7 +3024,7 @@ def test_changing_purpose_says_the_recap_was_not_redone_and_points_nowhere(monke
     assert page.wait_idle(5000)
     msg = page.detail_state().message()
     assert msg.endswith(ma.KIND_CHANGED_TEXT) and "「重新生成复盘」" not in msg, msg
-    assert present.KIND_CHANGED_NOTE not in msg
+    assert "改了之后复盘不会自动重算" not in msg
 
 
 def test_team_filter_backfills_the_customer_name_from_the_archive(monkeypatch) -> None:
@@ -3308,7 +3308,7 @@ def test_a_running_rerun_asks_on_quit() -> None:
     tasks = [t for t in brain_tasks.live_tasks() if t.label == "正在重新生成复盘"]
     assert len(tasks) == 1 and tasks[0].asks_on_quit is True
     assert tasks[0] in brain_tasks.asking_tasks()       # 壳层那一侧（标题栏 ×）按它问
-    assert brain_tasks.busy_quit_note() == ma.RERUN_QUIT_TEXT
+    assert brain_tasks.busy_quit_note() == ma.rerun_quit_note(180)
     assert page.wait_idle(8000)
     assert not [t for t in brain_tasks.live_tasks() if t.asks_on_quit]
     assert not brain_tasks.asking_tasks()
@@ -3701,7 +3701,7 @@ def test_changing_purpose_while_a_rerun_is_held_does_not_point_at_the_grey_key(m
     page.run_info_action("purpose")
     assert page.wait_idle(5000)
     msg = page.detail_state().message()
-    assert msg.endswith(ma.KIND_CHANGED_TEXT) and present.KIND_CHANGED_NOTE not in msg, msg
+    assert msg.endswith(ma.KIND_CHANGED_TEXT) and "改了之后复盘不会自动重算" not in msg, msg
     assert "「重新生成复盘」" not in msg and "刷新" not in msg     # 不指路（铁律 12）
 
 
@@ -3839,7 +3839,7 @@ def test_changing_purpose_while_a_rerun_runs_does_not_point_at_the_grey_key(monk
         assert _spin(lambda: "目的已改成" in page.detail_state().message())
         msg = page.detail_state().message()
         assert msg.endswith(ma.KIND_CHANGED_TEXT), msg
-        assert present.KIND_CHANGED_NOTE not in msg and "「重新生成复盘」" not in msg
+        assert "改了之后复盘不会自动重算" not in msg and "「重新生成复盘」" not in msg
     finally:
         gate.set()
     assert page.wait_idle(8000)

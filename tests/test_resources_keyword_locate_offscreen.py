@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import os
-import re
 import sys
 import threading
 from pathlib import Path
@@ -134,6 +133,3 @@ def test_hidden_sub_uis_stay_deleted() -> None:
                  "import_chat_path", "_fill_chat", "_fill_ledger_table", "_move_rows", "_open_row_at_page",
                  "delete_selected_sheets", "filter_task_sheets(conn, **self._filters"):
         assert gone not in src, gone
-    # 资源页不取沟通记录：每一处 build_overview 都明写 include_chat=False
-    calls = [src[m.end():m.end() + 160] for m in re.finditer(r"build_overview\(", src)]
-    assert calls and all("include_chat=False" in c for c in calls), calls

@@ -32,8 +32,8 @@ class PageActivity(QWidget):
     原先还有一个 `theme_key` 类属性（四维度配色那一套：每页挂一个 themeKey 给 QSS 认）。
     2026-10-04 先是不再设 themeKey 属性、不再多抛光一遍（没有一条 QSS 认它）；同日第五波连这个属性
     和 13 页的那一行 `theme_key = "..."` 一起删了——全仓没有一处读它。资源页（orders_activity）与
-    会议页（meetings_activity）那两行不归第五波那一路改，交给各自的作者删
-    （`tests/test_single_accent.py` 的 `_THEME_KEY_LEFT` 记着这两页，删完清空）。
+    会议页（meetings_activity）那两行不归第五波那一路改，交给各自的作者，2026-10-05 收尾时删完
+    （`tests/test_single_accent.py` 的 `_THEME_KEY_LEFT` 随之清空，那条用例照旧要求没有一页再挂它）。
     """
 
     #: 页面 → 壳层：请求跳到 page_key，带 params（dict 或 None）

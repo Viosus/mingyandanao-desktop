@@ -374,7 +374,6 @@ class _EnterTable(QTableWidget):
 
 class OrdersActivity(PageDragFeedback, PageActivity):
     page_key = "orders"
-    theme_key = "order"
     page_title = "资源"          # 2026-09-24 改版：侧栏上叫「资源」（原「接单」），key 不变
 
     #: 测试时置 False：预览弹窗只建不 exec，「导入资料」「更多」「排序」的菜单只建不弹（模态会把离屏测试卡死）
@@ -1280,10 +1279,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # 列文件用的条件与列订单的是同一份（列表层、范围视图，单号框没精确锁定）：订单行直接交过去，
             # 不再按同一份条件把 orders 表查第二遍（2026-10-04 卡顿与瘦身）
             same_rows = file_filter is filters and self._list_filter(filters) is filters
-            # 沟通记录不取：这一页不摆它（2026-10-04 D2 起连那张建着不挂的表也删了）
             overview = customer_overview.build_overview(
-                conn, filters=file_filter, include_chat=False,
-                orders=order_rows if same_rows else None)
+                conn, filters=file_filter, orders=order_rows if same_rows else None)
             # 台账那句「共 N 张任务单」的数（见文件头）。列文件的条件就是检索栏那一份时，
             # 总览里那个数就是按同一个 WHERE 数出来的，不再数第二遍
             if file_filter is filters:
@@ -1450,7 +1447,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             row = dict(rows[0])
             load.row = row
             load.overview = customer_overview.build_overview(
-                conn, filters=self._folder_files_filter(oid, row), include_chat=False, orders=[row])
+                conn, filters=self._folder_files_filter(oid, row), orders=[row])
             load.synced = self._resync_files(conn, opened)
             load.counts, load.logs = self._order_panel_data(conn, oid)
         except Exception:  # noqa: BLE001 - 读到一半断了（驱动的英文报错）：原文进日志，界面说人话
@@ -1627,7 +1624,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         try:
             overview = customer_overview.build_overview(
-                conn, filters=self._file_filter(None, self._order_rows), include_chat=False)
+                conn, filters=self._file_filter(None, self._order_rows))
             counts, logs = self._panel_data(conn, self._order_rows, None)
         except Exception:  # noqa: BLE001 - 读到一半断了：原文进日志，界面说人话
             _log.exception("资源页（检索栏写错时）列文件夹那一单读库出错")
@@ -2708,7 +2705,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return ""
 
     def select_customer(self, name: str) -> bool:
-        """把客户填进检索栏并刷新（AI 跳转与测试用）。返回是否精确命中。
+        """把客户填进检索栏并刷新（测试用）。返回是否精确命中。
 
         在某一单的文件夹里时先退回列表：换客户是列表层的事，停在一单的文件夹里却按别的客户筛，
         屏幕上看的与检索栏说的就不是一回事了。
@@ -4381,10 +4378,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 多传一个没人读的参数，就是本仓记的那种「旋钮转了没反应」。
         self.go("format", {"focus": "pick_order_file"})
         return said
-
-    def export_order(self) -> str:
-        """「导出订单」：出厂里那张《锦绣前程玻璃有限责任公司订单》（Excel，逐片明细）。"""
-        return self._export_doc("order")
 
     def export_contract(self) -> str:
         """「导出合同」：出加工承揽合同（Excel）与 / 或大合同（Word），在合同表单里选。

@@ -335,10 +335,11 @@ AUDIO_BUSY = "正在下载录音……"
 ATTACHMENT_BUSY = "正在下载资料……"
 #: 「加载更多」没取回来那句的开头（再点一次时按它摘掉，复核 #208）
 MORE_FAILED = "更早的记录没取回来："
-#: 共享成功 / 撤回那句（结果）。`present.SHARED_DONE` 后半句「运营与管理员在「团队共享」里看得到这一场」
+#: 共享成功 / 撤回那句（结果）。原先那句后半句「运营与管理员在「团队共享」里看得到这一场」
 #: 是说明，不上屏（铁律 12）
 SHARED_TEXT = "已共享给运营。"
-#: 纪要：还没有 / 复制成了（`present.MINUTES_NOT_READY` / `MINUTES_COPIED` 带着说明，不上屏）
+#: 纪要：还没有 / 复制成了（手机端原文「复盘生成后才能导出纪要」「纪要已复制，粘贴到微信即可发出」
+#: 带着说明，不上屏）
 MINUTES_NOT_READY_TEXT = "复盘还没生成，没有纪要。"
 MINUTES_COPIED_TEXT = "纪要已复制。"
 #: 本机身份失效时状态条的开头（后面接 `current_session` 给的原因）
@@ -424,10 +425,6 @@ def rerun_quit_note(rerun_s: Any = 180) -> str:
     except (TypeError, ValueError):
         minutes = 3
     return f"正在重新生成复盘，还没做完；退出会等它做完再关（最多约 {minutes} 分钟），这次看不到结果。"
-
-
-#: 缺省配置（`timeout.rerun_s` = 180）下的那一句
-RERUN_QUIT_TEXT = rerun_quit_note(180)
 
 
 #: 「不确定成没成」之后按住的下限（秒，**从发出去那一刻算**，2026-09-27 复核 #128）。服务器同步跑九次上下的
@@ -819,7 +816,6 @@ def upload_kind_dialog(parent: Optional[QWidget], filename: Any = "示例录音.
 
 class MeetingsActivity(PageActivity):
     page_key = "meetings"
-    theme_key = "order"
     page_title = "会话记录"
     #: 建 client 的工厂（测试注入假的；None = BrainClient.from_login）。交给每一个 BrainTask
     client_factory: Optional[Callable[[], Any]] = None

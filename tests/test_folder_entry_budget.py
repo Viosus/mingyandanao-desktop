@@ -389,8 +389,7 @@ def test_build_overview_defaults_keep_the_old_shape(monkeypatch, tmp_path) -> No
     conn = db_mod.connect()
     try:
         full = co.build_overview(conn, filters=LedgerFilter())
-        lean = co.build_overview(conn, filters=LedgerFilter(), include_chat=False,
-                                 orders=co.list_orders(conn, LedgerFilter()))
+        lean = co.build_overview(conn, filters=LedgerFilter(), orders=co.list_orders(conn, LedgerFilter()))
     finally:
         conn.close()
     # 沟通记录那一段 2026-10-04 删了（第五波 B5）：两种写法返回的都没有它

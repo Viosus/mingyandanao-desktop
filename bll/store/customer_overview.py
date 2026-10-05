@@ -20,8 +20,8 @@
   **导出产物不算文件**（doc_kind 在 `_NOT_CUSTOMER_DOC_KINDS` 里的是交付页与台账的事）。
   沟通记录那一段 2026-10-04 删了（第五波 B5）：资源页那张沟通记录表随 D2 删掉之后，`chat_part` 与
   `include_chat=True` 那条路只剩测试在用（AI 工具一处都不调），连同 `workbench.chat_limit` 一起删了。
-  `include_chat` 形参还留着，**传 True 会当场报错**——资源页还有三处写着 `include_chat=False`，
-  等那个文件的主人提交之后与形参一起删。
+  `include_chat` 形参 2026-10-05 也删了（第五波收尾：资源页那三处 `include_chat=False` 去掉之后再没人传它），
+  `chat_records` 里只给那一段读的 `list_messages` / `count_messages` 同一笔删。
 - **「一单有哪些文件」只此一份：`order_file_rows`**（2026-10-04 第五波 W21，F11-3）。五路并集
   （`_FILE_REFS` + files.order_id）减去本系统出的产物（`_NOT_CUSTOMER_DOC_KINDS`），与资源页进文件夹列的
   （`_files_where`）、收件箱的（`order_file_marks`）同一份清单。此前六处各写一份 SQL：AI 的 order_files 与
@@ -686,7 +686,7 @@ def _sheet_stats(conn: sqlite3.Connection, f: LedgerFilter) -> tuple[int, str]:
 
 def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
                    order_id: int | None = None, filters: LedgerFilter | None = None,
-                   orders: list[dict] | None = None, include_chat: bool = False) -> dict:
+                   orders: list[dict] | None = None) -> dict:
     """按全局检索条件取总览。结构见文件头；所有缺值都是空串 / None，界面自己写「未提供」。
 
     兼容入口：不传 `filters` 时按 `customer_name`（精确名单）+ `order_id`（单号不属于该客户
@@ -694,13 +694,11 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
 
     - `orders`：调用方这一趟已经按**同一份条件**列过的订单行，给了就不再查一遍 orders 表
       （2026-10-04 卡顿与瘦身，缺省 = 老行为）。
-    - `include_chat`：**只为资源页那三处调用还写着 `include_chat=False` 留着**。沟通记录这一段
-      2026-10-04 删了（第五波 B5：D2 删掉资源页那张沟通记录表之后，`chat_part` 与 `include_chat=True`
-      只剩测试在用，AI 工具一处都不调），返回里不再有 `chat` 与 `stats.message_count`；那三处去掉之后
-      连同这个参数一起删。传 True 当场报错——不许让调用方以为取到了沟通记录。
+
+    不取沟通记录：那一段 2026-10-04 删了（第五波 B5），返回里没有 `chat` 与 `stats.message_count`；
+    原先留着的 `include_chat` 形参 2026-10-05 随资源页那三处 `include_chat=False` 一起删了，
+    再传它就是 TypeError——不许让调用方以为取到了沟通记录。
     """
-    if include_chat:
-        raise ValueError("沟通记录这一段 2026-10-04 删了，build_overview 不再取沟通记录。")
     if filters is None:
         name = (customer_name or "").strip()
         names = tuple(match_names(conn, name)) if name else ()

@@ -276,15 +276,6 @@ class ContactRow(QFrame):
         """某一格的输入框（name / role / phone / wechat / note；测试与页面用）。"""
         return self._edits[key]
 
-    def role_chips(self) -> ChoiceChips:
-        return self._roles
-
-    def primary_button(self) -> QPushButton:
-        return self._primary_btn
-
-    def delete_button(self) -> QPushButton:
-        return self._delete_btn
-
     # ------------------------------------------------------------------ 电话查重
 
     def _on_phone_edited(self, _text: str = "") -> None:
@@ -309,9 +300,6 @@ class ContactRow(QFrame):
         下次失焦或回到页面（`recheck_phone`）时补查——原先交出去那一刻就记成查过了，提醒静默没了。"""
         self._committed_phone = None
         self._phone_unchecked = True
-
-    def phone_unchecked(self) -> bool:
-        return self._phone_unchecked
 
     def recheck_phone(self) -> bool:
         """被作废过的那一次补查一遍（页面回到前台时调）。发出去了返回 True。"""
@@ -572,9 +560,6 @@ class CustomerEditor(QWidget):
     def company_chips(self) -> ChoiceChips:
         return self._company_chips
 
-    def nature_chips(self) -> ChoiceChips:
-        return self._nature_chips
-
     def last_contact_text(self) -> str:
         return "" if self._last_contact.isHidden() else self._last_contact.text()
 
@@ -604,9 +589,6 @@ class ClickRow(QFrame):
         if clickable:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-    def is_clickable(self) -> bool:
-        return self._clickable
 
     def click(self) -> None:
         """替人点一下（测试用；点不动的行什么都不做）。"""

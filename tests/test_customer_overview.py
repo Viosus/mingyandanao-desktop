@@ -1,12 +1,13 @@
 """客户工作台的聚合读取（bll/store/customer_overview.py）。
 
 锁三件事：文件四路并集且不含导出产物；找不到档案如实说；沟通记录那一段已经删了（2026-10-04 第五波 B5：
-资源页那张沟通记录表随 D2 删掉之后只剩测试在调它，`build_overview(include_chat=True)` 当场报错）。
+资源页那张沟通记录表随 D2 删掉之后只剩测试在调它；2026-10-05 连 `include_chat` 形参也删了，再传是 TypeError）。
 2026-09-24 资源页又加三件：文件清单（`_files`，资源页文件夹里的文件卡片走它）与 build_overview
 同一份文件、带 mtime；「所属订单」那一格按五路并集写（经任务单进了这一单的文件不再写成「未归属」）；
 单据类型码翻不出时写「未知类型」、不把英文码交出去。新 SQL 过得了 MySQL 翻译层。
 """
 
+import inspect
 import re
 import sys
 from dataclasses import replace
@@ -119,18 +120,18 @@ def test_overview_files_carry_oss_key_so_ui_knows_what_is_on_cloud():
 
 
 def test_overview_no_longer_carries_chat():
-    """沟通记录那一段删了（2026-10-04 第五波 B5）：返回里没有 `chat` 与 `stats.message_count`，
-    要沟通记录的调用方当场被拦下，不许让它以为取到了。"""
+    """沟通记录那一段删了（2026-10-04 第五波 B5）：返回里没有 `chat` 与 `stats.message_count`。
+    原先只为资源页那三处 `include_chat=False` 留着的形参 2026-10-05 也删了：要沟通记录的调用方
+    当场 TypeError，不许让它以为取到了。"""
     conn = db.connect(":memory:")
     _seed(conn)
     ov = customer_overview.build_overview(conn, "山东冠鲁玻璃")
     assert "chat" not in ov and "message_count" not in ov["stats"]
     assert not hasattr(customer_overview, "chat_part") and not hasattr(customer_overview, "chat_limit")
-    with pytest.raises(ValueError, match="沟通记录"):
-        customer_overview.build_overview(conn, "山东冠鲁玻璃", include_chat=True)
-    # 资源页那三处照旧写着 include_chat=False：照样能用
-    lean = customer_overview.build_overview(conn, "山东冠鲁玻璃", include_chat=False)
-    assert [f["id"] for f in lean["files"]] == [f["id"] for f in ov["files"]]
+    assert "include_chat" not in inspect.signature(customer_overview.build_overview).parameters
+    for wanted in (True, False):
+        with pytest.raises(TypeError):
+            customer_overview.build_overview(conn, "山东冠鲁玻璃", include_chat=wanted)
     conn.close()
 
 

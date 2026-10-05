@@ -681,7 +681,7 @@ def test_recap_titles_notes_and_not_verbatim_line() -> None:
     _enter(page)
     _open(page, 1)
     rv = page.recap_view()
-    # 开头那句只说数据（`present.recap_header` 后半句「见客户前扫一眼。条目只读，请核对后再用。」是提示）
+    # 开头那句只说数据（手机端原文后半句「见客户前扫一眼。条目只读，请核对后再用。」是提示）
     assert rv.header_text() == "按最近 3 场已复盘的记录整理"
     concerns = rv.section_texts("concerns")
     assert concerns[0] == "担心交期赶不上\n疑虑 · 2026-09-23 · 03:12"
@@ -694,7 +694,7 @@ def test_recap_titles_notes_and_not_verbatim_line() -> None:
     texts = rv.all_texts()
     for key in present.RECAP_ORDER:
         assert present.RECAP_TITLES[key] in texts
-    assert present.OPEN_QUESTIONS_NOTE not in texts                # 副标不摆（铁律 12）
+    assert not any("可能已谈定" in t for t in texts)                # 副标不摆（铁律 12）
     assert all(r.toolTip() == "" for r in rv.rows())              # 每一条不挂「去「会话记录」看……」
     # 点一条去会话记录那一场
     rv.rows()[0].click()

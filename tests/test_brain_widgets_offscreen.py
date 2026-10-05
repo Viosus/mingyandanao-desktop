@@ -374,7 +374,8 @@ def test_recap_that_scanned_nothing_says_one_true_sentence() -> None:
     assert "请核对" not in v.header_text() and "扫一眼" not in v.header_text()
     assert v.section_texts("promises")[0].startswith("下周送样")
     assert v.section_texts("todos_open") == [present.RECAP_EMPTY["todos_open"]]
-    assert present.OPEN_QUESTIONS_NOTE not in v.all_texts()        # 「上次没谈定的」下面那行副标不摆
+    # 「上次没谈定的」下面那行副标（手机端原文「上次记到的未确认疑点，可能已谈定」）不摆
+    assert not any("可能已谈定" in t for t in v.all_texts())
     v.show_loading()
     assert v.header_text() == ""
 
@@ -565,7 +566,7 @@ def test_visit_list_marks_the_uploading_record_and_greys_its_keys() -> None:
 
 
 def test_transcribing_card_says_progress_only() -> None:
-    """转写中那一场卡片上那一行只说进度（`present.transcribing_note` 后半句「完成后自动更新」是说明，铁律 12）。"""
+    """转写中那一场卡片上那一行只说进度（手机端原文后半句「完成后自动更新」是说明，铁律 12）。"""
     from bll.brain.models import MeetingSummary
     from ui.widgets.brain import visit_list as vl
 
@@ -668,13 +669,12 @@ def test_failed_note_and_local_record_do_not_point_at_the_phone() -> None:
 
 
 def test_analyzed_without_minutes_says_so_and_points_nowhere() -> None:
-    from bll.brain import present
     from ui.widgets.brain.visit_detail import DEBRIEF_MISSING_HEAD, MINUTES_MISSING_TEXT
 
     d = _detail_view(status="analyzed")                  # 没有 minutes，也没有 debrief
     texts = d.visible_texts()
     assert MINUTES_MISSING_TEXT in texts and DEBRIEF_MISSING_HEAD in texts
-    assert present.MINUTES_MISSING not in texts and present.DEBRIEF_MISSING_NOTE not in texts
+    # 手机端原文那两句的指路尾巴（「点下方「重新生成复盘」即可」「可以重新生成一次。」）不上屏
     assert not _points_somewhere(texts)
     assert not d.action_button("重新生成复盘").isHidden()
     local = _detail_view(status="analyzed", share_state="local")
@@ -686,7 +686,6 @@ def test_analyzed_without_minutes_says_so_and_points_nowhere() -> None:
 def test_missing_debrief_adds_only_a_progress_line_while_the_key_is_grey() -> None:
     """复核 #127 / #206 那条的新口径：「复盘内容缺失」只说事实；正在跑、按住的那几分钟里接一句进度
     （不指向那颗灰键，也不说「过几分钟刷新」）；放开就只剩事实。没有那颗键的场同样只说事实。"""
-    from bll.brain import present
     from tests.test_plain_text_ui import _offenders
     from ui.widgets.brain.visit_detail import (
         DEBRIEF_MISSING_HEAD,
@@ -694,7 +693,6 @@ def test_missing_debrief_adds_only_a_progress_line_while_the_key_is_grey() -> No
         RERUN_HELD_LINE,
     )
 
-    assert present.DEBRIEF_MISSING_NOTE.startswith(DEBRIEF_MISSING_HEAD)     # 前半句两边一字不差
     local = _detail_view(status="analyzed", share_state="local")             # 没有 debrief
     texts = local.visible_texts()
     assert local.action_button("重新生成复盘").isHidden()

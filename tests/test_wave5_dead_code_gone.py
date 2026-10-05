@@ -5,6 +5,9 @@
 `placeholders_in`），有的是调用方先删了、它们被落下（`text_digest` 跟着 2026-09-06 的图纸页、
 规则窗的编辑件跟着 2026-09-30 的规则窗、资源页那两张看不到的表跟着 2026-10-04 的 D2），
 还有一批只剩用例在调的一行转调（用例改成直接调真干活的那一个）。
+2026-10-05 收尾：各页主人交回来的那几样（资源页 `export_order`、会议页 `RERUN_QUIT_TEXT`、`build_overview` 的
+`include_chat` 形参删掉之后没人读的 `chat_records` 读法、明言大脑那一片只剩测试在读的 24 样原句与九个一行取值、
+会话记录卡片上抄着的第二份折行布局）同样登记在这里。
 
 为什么要钉：这些名字一旦有人「顺手」加回来，十有八九又是一个没人调、却被测试锁着的壳——
 正是这一轮花了五波去清的那种东西。真要接回某一样，先把这里那一行删掉，并在模块文件头写明谁调它。
@@ -90,6 +93,51 @@ GONE = (
     # 收成一份之后不该再有的第二份
     ("bll.parsers.scan_selfcheck", "", "_readers_agree"),
     ("bll.dwg.sketch_vector", "", "_new_doc"),
+    # ---- 2026-10-05 收尾：各页主人交回来的那几样 ----
+    # 只剩用例在调的转调 / 常量（用例改调 `_export_doc("order")` / `rerun_quit_note(180)`）
+    ("activity.orders_activity", "OrdersActivity", "export_order"),
+    ("activity.meetings_activity", "", "RERUN_QUIT_TEXT"),
+    # build_overview 的 include_chat 形参删了之后再没人读的沟通记录读法
+    ("bll.store.chat_records", "", "list_messages"),
+    ("bll.store.chat_records", "", "count_messages"),
+    ("bll.store.chat_records", "", "_where"),
+    # 明言大脑那一片：只剩测试在读的原句（2026-09-28 铁律 12 之后页面各自改摆只说事实的短句）
+    ("bll.brain.present", "", "transcribing_note"),
+    ("bll.brain.present", "", "recap_none_scanned_text"),
+    ("bll.brain.present", "", "RECAP_NONE_SCANNED_ADMIN"),
+    ("bll.brain.present", "", "recap_header"),
+    ("bll.brain.present", "", "call_breaks_note"),
+    ("bll.brain.present", "", "OPEN_QUESTIONS_NOTE"),
+    ("bll.brain.present", "", "MINUTES_DECISIONS_TITLE"),
+    ("bll.brain.present", "", "MINUTES_MISSING"),
+    ("bll.brain.present", "", "HIGHLIGHTS_SUBTITLE"),
+    ("bll.brain.present", "", "SIGNALS_SUBTITLE"),
+    ("bll.brain.present", "", "TODOS_INTRO"),
+    ("bll.brain.present", "", "ORDER_CHECK_SKIPPED_TITLE"),
+    ("bll.brain.present", "", "SPEAKER_INFERRED_NOTE"),
+    ("bll.brain.present", "", "MINUTES_COPIED"),
+    ("bll.brain.present", "", "MINUTES_NOT_READY"),
+    ("bll.brain.present", "", "DEBRIEF_MISSING_NOTE"),
+    ("bll.brain.present", "", "FAILED_NO_REASON"),
+    ("bll.brain.present", "", "TRANSCRIBING_NOTE"),
+    ("bll.brain.present", "", "NOTE_TRANSCRIBING_NOTE"),
+    ("bll.brain.present", "", "RECORDING_STUCK_NOTE"),
+    ("bll.brain.present", "", "LOCAL_ONLY_NOTE"),
+    ("bll.brain.present", "", "KIND_CHANGED_NOTE"),
+    ("bll.brain.present", "", "SHARE_LOCAL_ACTION"),
+    ("bll.brain.present", "", "SHARED_DONE"),
+    # 一处都不调的一行取值
+    ("ui.widgets.brain.customer_editor", "ContactRow", "role_chips"),
+    ("ui.widgets.brain.customer_editor", "ContactRow", "primary_button"),
+    ("ui.widgets.brain.customer_editor", "ContactRow", "delete_button"),
+    ("ui.widgets.brain.customer_editor", "ContactRow", "phone_unchecked"),
+    ("ui.widgets.brain.customer_editor", "CustomerEditor", "nature_chips"),
+    ("ui.widgets.brain.customer_editor", "ClickRow", "is_clickable"),
+    ("ui.widgets.brain.visit_detail", "VisitDetail", "tab_bar"),
+    ("ui.widgets.brain.visit_detail", "VisitDetail", "order_check_open"),
+    ("ui.widgets.tab_strip", "TabStrip", "backdrop"),
+    # 收成一份（choice_chips.FlowLayout）之后不该再有的第二份
+    ("ui.widgets.brain.visit_list", "", "_FlowLayout"),
 )
 
 

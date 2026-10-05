@@ -2,7 +2,9 @@
 """一排可点的选项（chip）：客户类型、企业性质、决策角色、状态筛选（2026-09-25 P8a）。
 
 按钮用 `btnRole="toggle"`（`ui/styles/base.qss` 里那一档分段按钮），选中那颗打 `toggleActive=true`。
-一排放不下自动折行（`_FlowLayout`）：对话栏开着时工作区只剩 600px，六颗决策角色排一行会把页面撑宽。
+一排放不下自动折行（`FlowLayout`）：对话栏开着时工作区只剩 600px，六颗决策角色排一行会把页面撑宽。
+会话记录卡片上那排小标签（`visit_list.TagFlow`）用的也是这一份（2026-10-05 卡顿与瘦身第五波收尾：
+那边原先抄着一份不认 contentsMargins 的，两份在外边距为 0 时排法逐像素相同，收成这一份）。
 
 **当前值不在选项里时多摆一颗把它保住**：服务器那边的允许值可以比电脑版的清单多（厂里改过配置），
 手机端遇到这种值就读成空、下次保存把服务器上的值清掉了（`customer_edit.dart` 的毛病）。
@@ -30,8 +32,9 @@ from bll.widgets.theme import T
 from ui.styles.loader import refresh_style, set_btn_role
 
 
-class _FlowLayout(QLayout):
-    """放不下就折行的横排（Qt 自带的例子改写，PySide2 / PySide6 通用）。"""
+class FlowLayout(QLayout):
+    """放不下就折行的横排（Qt 自带的例子改写，PySide2 / PySide6 通用）。认 contentsMargins。
+    这里与 `visit_list.TagFlow` 共用这一份。"""
 
     def __init__(self, parent: Optional[QWidget] = None, *, spacing: int = 6) -> None:
         super().__init__(parent)
@@ -136,7 +139,7 @@ class ChoiceChips(QWidget):
         super().__init__(parent)
         self.setObjectName("brainChoiceChips")
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-        self._flow = _FlowLayout(self, spacing=T.px(6))
+        self._flow = FlowLayout(self, spacing=T.px(6))
         self._options: List[Option] = []
         self._extra: Optional[Option] = None
         self._value: Optional[str] = None
