@@ -56,10 +56,10 @@ THIN = "-" * 60
 # 找不到对应说明时回落到模板里那一行上方的注释，见 _describe_todo()。
 TODO_HELP: dict[tuple[str, str], str] = {
     ("llm.yaml", "text.api_key"): (
-        "DeepSeek 的 API Key（文本模型，日常对话与订单抽取都走它）。\n"
-        "        申请：浏览器打开 https://platform.deepseek.com -> 注册/登录 ->\n"
-        "              左侧「API keys」-> 「创建 API key」-> 复制 sk- 开头的那一串。\n"
-        "        注意：key 只在创建时显示一次，当场复制好；账户要充值后才能真正调用。"
+        "阿里云百炼（dashscope）的 API Key（文本模型，日常对话与订单抽取都走它）。\n"
+        "        模板里文本段就是百炼的 qwen3.8-max，所以这里填的是**百炼的 key，和下面 vision.api_key\n"
+        "        是同一把**——按 vision.api_key 那条的步骤申请一次，两处填同一串（见《装机与部署》4.1）。\n"
+        "        别填 DeepSeek 的 key：它会被发到百炼的地址去，每次调用都报「模型服务拒绝访问」。"
     ),
     ("llm.yaml", "vision.api_key"): (
         "阿里云百炼（dashscope）的 API Key（视觉模型，扫描件/图片料单抽取用）。\n"
@@ -67,7 +67,7 @@ TODO_HELP: dict[tuple[str, str], str] = {
         "              开通「百炼」服务 -> 右上角「API-KEY」-> 「创建我的 API-KEY」->\n"
         "              复制 sk- 开头的那一串。\n"
         "        注意：要在百炼控制台把 qwen3.8-max 模型开通/授权，否则调用会报没权限。\n"
-        "              （2026-09-08 起文本与视觉同用 qwen3.8-max，它是多模态的；此前视觉是 qwen-vl-max。）"
+        "              （视觉模型缺省是 qwen3.8-flash，文本是 qwen3.8-max，同一把 key。）"
     ),
     ("auth.yaml", "base_url"): (
         "公司统一账号服务地址（形如 http://账号服务器IP:8630）。\n"
@@ -427,7 +427,7 @@ def main(argv: list[str] | None = None) -> int:
             pass
     print("  1) 填完上面的 TODO(plant)；")
     print("  2) 跑一次离屏自检确认能起来：ERPF.exe --selftest（源码环境用 python main.py --selftest）；")
-    print("  3) 打开程序，八个页面都点一遍，再导一份料单跑核对；")
+    print("  3) 打开程序，照《装机与部署》5.2 那张表把各页都点一遍，再导一份料单跑核对；")
     print(f"  4) 把数据盘 {data_root} 纳入日常备份 —— 整个目录拷走就是一份完整备份。")
     print("  详细验收步骤见 docs\\装机与部署.md。")
     print()

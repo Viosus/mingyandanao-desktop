@@ -440,7 +440,10 @@ class CardDelegate(QStyledItemDelegate):
         if w <= 0 or h <= 0:
             return None
         try:
-            ratio = max(1.0, float(painter.device().devicePixelRatioF()))
+            # 像素比取视口的，不取 painter.device()：PySide2 上 painter.device() 会让视口的 Python 包装挂到
+            # painter 包装底下，每画完一张卡片 painter 包装一丢、视口包装跟着失效——Win7 包上谁留着
+            # viewport() 的引用就 RuntimeError（2026-10-04 发 0.13.0 前的放行审；与上面 `_pixmap_budget` 同一个口径）
+            ratio = max(1.0, float(self._view.viewport().devicePixelRatioF()))
         except (AttributeError, RuntimeError):
             ratio = 1.0
         state = option.state

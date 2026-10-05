@@ -102,6 +102,7 @@ def test_read_one_marks_a_fetch_failure_as_transient(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("failure, transient", [
     ("connect", True),          # 连不上模型：一时的
+    ("rejected", False),        # 模型回 400 拒收这份：重来多半一样（放行审：原先也当一时的、每轮整份重传）
     ("stopped", True),          # 按了停止：一时的
     ("length", False),          # 被截断：重来多半一样
     ("garbled", False),         # 没按格式回答：重来多半一样
@@ -110,6 +111,8 @@ def test_extract_text_says_which_failures_are_transient(monkeypatch, failure, tr
     def fake(messages, **kw):
         if failure == "connect":
             raise LlmError("连不上模型服务，请检查网络后重试")
+        if failure == "rejected":
+            raise LlmError("模型服务未能处理本次请求（400）", retryable=False)
         if failure == "stopped":
             return ChatResult(content="", finish_reason="stopped")
         if failure == "length":
@@ -143,3 +146,36 @@ def test_a_scan_the_model_could_not_be_reached_for_is_not_recorded(tmp_path, mon
     else:
         assert got is None                                         # 一时的：公司共享的读后记录里没有它
         assert report.retry and any("回传合同.png" in s for s in report.transient)
+
+
+def test_which_http_failures_count_as_one_off():
+    """模型服务回的状态码：请求本身过不去的（400 / 413 / 415 / 422）不是一时的；key、额度、限流、服务端故障、
+    模型名配错这类整个账号或整台机器的事是（管理员改了就好，不该把文件记成永远读不成）。"""
+    from bll.ai import llm_client as lc
+
+    for status in (400, 413, 415, 422):
+        assert lc._http_retryable(status) is False, status
+    for status in (401, 402, 403, 404, 408, 429, 500, 502, 503):
+        assert lc._http_retryable(status) is True, status
+    assert LlmError("连不上").retryable is True                  # 缺省：一时的（老的抛法不变）
+    assert LlmError("拒收", retryable=False).retryable is False
+
+
+def test_a_scan_the_model_rejects_is_recorded_once_not_resent_every_round(tmp_path, monkeypatch):
+    """模型回 400 拒收这份扫描件：记一笔「没读成」、不打 retry——原先当一时的，每一轮、每台机器都整份重传一遍。"""
+    conn, oid, (fid,) = _order_with(tmp_path, ("回传合同.png", "image", _png_bytes()))
+    calls = []
+
+    def fake(messages, **kw):
+        calls.append(1)
+        raise LlmError("模型服务未能处理本次请求（400）", retryable=False)
+
+    monkeypatch.setattr(llm_client, "chat", fake)
+    monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (True, ""))
+    report = ai_read.read_order(conn, oid)
+    got = _stored(conn, oid, fid)
+    assert got is not None and got.get("ok") is False and "400" in (got.get("note") or "")
+    assert not report.retry
+    n = len(calls)
+    ai_read.read_order(conn, oid)                               # 下一轮：不再发
+    assert len(calls) == n

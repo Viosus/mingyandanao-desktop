@@ -97,7 +97,7 @@ def fetch_hosts() -> list[str]:
 
     为什么必须是白名单（铁律 4 也要求它在配置里）：插件 erp-assistant 把文件放在若依
     那个**公共读**桶上，`files.src_path` 记的是一条 URL 而不是本机路径
-    （2026-09-12 实见 8 份图纸都是这样，`https://oceanjacy-big-event.oss-cn-beijing.aliyuncs.com/jxqcsystem/…`）。
+    （2026-09-12 实见 8 份图纸都是这样，记的是若依那个公共读桶上的一条网址）。
     要把这些本体接进 ERPF 自己的私有桶，就得去那个 URL 取一次。
     而 `erpf_files` 表**谁都能写**（插件直连、任何有库口令的人也能），
     不设名单等于让库里的一行字指挥客户端去访问任意地址。

@@ -210,7 +210,7 @@ def body_similarity(text: str, legacy_bodies) -> float:
 
 
 def _title_of(first_line: str) -> str:
-    # 条目符号后面可以不带空格（2026-10-01 张浩雨那台机器真迁出来一条标题「-加工要求规则按此顺序」）。
+    # 条目符号后面可以不带空格（2026-10-01 营运部一台机器真迁出来一条标题「-加工要求规则按此顺序」）。
     # **只改标题，不改 `normalize_text`**——指纹靠它算，一动就和 `legacy_rule_hashes.SHIPPED` 对不上了
     got = _ORDINAL_RE.sub("", first_line.strip())
     got = re.sub(r"^-\s*", "", got).replace("**", "").replace("`", "").strip()

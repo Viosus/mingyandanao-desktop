@@ -38,7 +38,26 @@ from bll.config import load_llm_config
 
 
 class LlmError(Exception):
-    """模型调用失败（网络/HTTP/配置缺失），message 为中文可展示文案。"""
+    """模型调用失败（网络/HTTP/配置缺失），message 为中文可展示文案。
+
+    `retryable`：这一次没成是不是一时的。连不上、超时、限流、服务端故障，以及 key / 额度 / 配置这类整台机器或
+    整个账号的事是（换个时候、换台机器、管理员改了配置就可能好了）；400 / 413 / 415 / 422 与图片本身坏了这类
+    「这份东西本身过不去」的不是（重来多半一样）。收件箱读文件按它分「记不记成没读成」（2026-10-04 发 0.13.0
+    前的放行审：原先一律当一时的，一份模型每次都拒收的文件会每一轮、每台机器都整份重传一遍）。"""
+
+    def __init__(self, message: str = "", *, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.retryable = bool(retryable)
+
+
+#: 模型服务回这几种状态码 = 这份请求本身过不去（内容审核没过、太大、格式不认），重来多半一样
+_NOT_RETRYABLE_STATUS = frozenset({400, 413, 415, 422})
+
+
+def _http_retryable(status: int) -> bool:
+    """非 200 的这一次是不是一时的（见 `LlmError.retryable`）。401 / 402 / 403 是 key 与额度，
+    整个账号的事、管理员改了就好，算一时的；404 多半是模型名或地址配错了，同理。"""
+    return int(status) not in _NOT_RETRYABLE_STATUS
 
 
 # ---------- 报错人话层：给用户看的话里不出现异常类名、上游 JSON、堆栈 ----------
@@ -404,7 +423,7 @@ def _post_once(base_url: str, api_key: str, payload: dict, timeout_s: float,
           file=sys.stderr, flush=True)
     if resp.status_code != 200:
         print(f"[llm] 上游非 200 响应体: {resp.text[:500]}", file=sys.stderr, flush=True)
-        raise LlmError(_http_error_text(resp.status_code))
+        raise LlmError(_http_error_text(resp.status_code), retryable=_http_retryable(resp.status_code))
     try:
         msg = resp.json()["choices"][0]
         content = msg["message"].get("content") or ""
@@ -480,7 +499,7 @@ def _read_stream(client: httpx.Client, base_url: str, api_key: str, payload: dic
         if resp.status_code != 200:
             body = resp.read().decode("utf-8", errors="replace")
             print(f"[llm] 流式上游非 200: {body[:500]}", file=sys.stderr, flush=True)
-            raise LlmError(_http_error_text(resp.status_code))
+            raise LlmError(_http_error_text(resp.status_code), retryable=_http_retryable(resp.status_code))
         for line in resp.iter_lines():
             if should_stop is not None and _asked_to_stop(should_stop):
                 stopped = True
@@ -554,7 +573,7 @@ def bytes_image_data_uri(data: bytes, max_edge: int = 1280, quality: int = 85) -
             buf = io.BytesIO()
             im.save(buf, format="JPEG", quality=quality)
     except OSError as e:
-        raise LlmError("图片数据无法解析（格式损坏或非图片）") from e
+        raise LlmError("图片数据无法解析（格式损坏或非图片）", retryable=False) from e
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 

@@ -3452,6 +3452,14 @@
   测试 `tests/test_rule_versions.py`、`test_rules_migration.py`、`test_rule_review_fixes*.py`、`test_inbox_rules*.py`、
   `test_inbox_waive.py`、`test_inbox_service_rules.py`、`test_inbox_excuse_offscreen.py`。
 
+- **随包的文字与编译进包的字符串不写员工姓名、登录账号、某一家的桶名（2026-10-04 发 0.13.0 前的放行审）**。
+  ERPF.exe 没开 optimize，文档串原样编进 PYZ，免登录下载页上谁都能几行 Python 解出来——文档串里写「张某（czxx）」
+  就等于把账号服务的登录名公之于众。0.13.0 把我那批文档串里的姓名、账号、真实单号换成「姓名（账号）」「某某」，
+  `oss.example.yaml` 的 `fetch_hosts` 随包发空名单（那家厂若依的公共读桶名不再写进模板：登录过的机器整份用下发的
+  oss.yaml，模板那一格本来就用不上）。`tests/test_packaging.py` 多一条扫随包文本 + 编译进包的字符串常量
+  （`_PEOPLE`），`_INTERNAL_TOKENS` 加了那个桶名。**没做的、记成已知**：别的文档串里的客户名与金额（optimize=2
+  那一笔 0.9.0 起就记着「另起一笔」）、`db_provision` 那条过渡期 IP、Word 大合同模板上那家厂的 logo（去掉会改
+  锦绣前程自己的合同样子，要按公司下发 logo 得另做——留给用户定）。
 - **收件资料后台怎么查、升级当天重算、一时没读成不记（2026-10-04 用户两条拍板 + 复核查出的两处）**。用户「需要发新版。
   至于差收件资料，你给我出选项，我来选方法」。调研（读代码 4 + 设计 1 + 逐条驳 5 + 修订 1，外加 erpf-39 隔离库实测的数）
   给了四档：照旧全查 / 全查并补漏 / 只查看得见的 / 点开才查，用户选**「全查并补漏」**：什么时候查、查哪些单不变，补三处——
@@ -3473,6 +3481,12 @@
   顺带两句实话：「不算缺」试跑那句原先写「列着的另外 N 单」，其实只数这次打开程序以来核对过的单，改成「这次核对过的另外 N 单」；
   `inbox.example.yaml` 里 `max_files_per_pass` 是「每一单每一轮」不是「一轮」。
   测试 `tests/test_inbox_transient_reads.py`（旧代码上 7 红）、`tests/test_inbox_service_rules.py` 末两条。
+  **放行审补的一处（同日，我自己 4f48770 的回归）**：上面那条把**一切** `LlmError` 都当一时的，连模型回 400 / 413
+  拒收、图片本身坏了也算——0.12.0 里这种抄字失败记一笔就完，改完之后变成每一轮、每台机器都把整份扫描件重传一遍。
+  现在 `LlmError` 带 `retryable`（`llm_client._http_retryable`：400 / 413 / 415 / 422 与图片解不开 = 不是一时的；
+  401 / 402 / 403 / 404 / 429 / 5xx、连不上、超时 = 一时的——key、额度、模型名配错是整个账号或整台机器的事，
+  管理员一改就好，不该把文件记成永远读不成），`ai_read.ask` 与 `ai_convert._ask_*_x` 照它分。
+  **没做、留到 0.13.1**：0.10～0.12 已经记进公司库的那批「一时没读成」不会自动重读（升级不清，要人点「让 AI 读一遍」）。
 
 - **按住页签拖：调顺序、左右分屏、拖出单独的窗口（2026-09-28 第三轮第 1 条，用户：「虽然有了标签页，但是没法拖拽标签页
   进行左右分页或者客户端多开。」）**。手势在 `ui/widgets/tab_strip.py`（页签键自己的鼠标抓取），落点与影子在
@@ -3976,6 +3990,11 @@
   0.13.0 的 Win7 包用 42.0.5 重打，整包 135 个 PE 再扫一遍零命中。**仍然没在 Win7 真机上跑过**，这道查只证明
   「导入表里没有这张名单上的函数」，名单外的 Win8+ 函数照样漏得过去。
   测试 `tests/test_build_chain.py` 两条（改回只看 DLL 名就红）。
+- **PySide2 上别从 `painter.device()` 取东西（同日放行审）**：`card_grid._card_pixmap` 原先
+  `painter.device().devicePixelRatioF()`——PySide2 会把视口的 Python 包装挂到 painter 包装底下，每画完一张卡片
+  painter 包装一丢、视口包装跟着失效，手上留着的 `viewport()` 引用就 `RuntimeError`（PySide6 没这回事，离屏用例
+  全绿；Win7 栈上 `test_dropping_on_a_card_enters_that_folder_and_imports_into_it` 从 34541eb 起一直红）。
+  改成 `self._view.viewport().devicePixelRatioF()`，与同一个类里 `_pixmap_budget` 一个口径。
 
 ## 常用命令
 

@@ -352,6 +352,12 @@ Type: filesandordirs; Name: "{app}\_internal\setuptools"
 
 Type: filesandordirs; Name: "{app}\_internal\setuptools-*.dist-info"
 
+; cryptography 换成 42.0.5（2026-10-04 发 0.13.0 前的放行审：45.0.7 的 _rust.pyd 要 Win8 以后才有的函数，
+
+; 真 Win7 上 PDF 全读不了）。覆盖安装时旧版的说明目录会留着、和新版的并排躺着，删掉
+
+Type: filesandordirs; Name: "{app}\_internal\cryptography-45.0.7.dist-info"
+
 
 
 [Icons]

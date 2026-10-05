@@ -176,7 +176,7 @@ def owner_name() -> str:
 
 
 def who_label() -> str:
-    """记在「谁交的 / 谁改的」那一格里的名字（「张浩雨（czzhy）」，单机 = 本机）。"""
+    """记在「谁交的 / 谁改的」那一格里的名字（「姓名（账号）」，单机 = 本机）。"""
     from bll.knowledge.sources import current_proposer_label
 
     return current_proposer_label()
@@ -482,7 +482,7 @@ class PagesPanel(QWidget):
         for btn in (self.hide_btn, self.delete_btn):
             btn.setEnabled(edit)
         # 「AI 规矩」页签的「从文件导入」人人可点（2026-10-04 用户问「没法确认另外一台机子上是否有冲突的规则」）：
-        # 别的电脑拷来的旧转换规则先预检、交上去的一律是待确认的提议（人人可提议）——张浩雨这种只有「审核确认」的
+        # 别的电脑拷来的旧转换规则先预检、交上去的一律是待确认的提议（人人可提议）——只有「审核确认」权限的
         # 人要能拿自己另一台电脑那份来看。导 .erpfkb.md 那条路的权限闸在 bll（store.import_pages），没权限照实说一页没导
         self.import_btn.setEnabled(True if self.rules else edit)
         for btn in (self.keep_a_btn, self.keep_b_btn):     # 二选一就是审核

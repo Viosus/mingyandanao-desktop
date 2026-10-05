@@ -60,7 +60,8 @@ class AiText:
     needs_review: bool = False
     flags: list[str] = field(default_factory=list)
     ok: bool = False
-    #: 没成是一时的：连不上模型、按了停止（截断、没按格式回答不算——重来多半一样）。
+    #: 没成是一时的：连不上模型、按了停止、限流、key / 额度这类（`LlmError.retryable`）；
+    #: 截断、没按格式回答、模型回 400 / 413 拒收、图片本身坏了不算——重来多半一样。
     #: 收件箱读文件要分这两种（2026-10-04）：一时的不许记进公司共享的读后记录，记了哪台机器都不再自动读它。
     transient: bool = False
 
@@ -786,7 +787,7 @@ def _ask_text_x(prompt: str, *, cfg: dict | None, progress,
                       temperature=0.0, stream_cb=_cb, model=_text_model(),
                       thinking=_thinking(), should_stop=should_stop)
     except LlmError as exc:
-        return None, str(exc), True
+        return None, str(exc), getattr(exc, "retryable", True)
     if result.stopped:
         return None, _STOPPED, True
     if result.truncated:
@@ -832,7 +833,7 @@ def _ask_vision_x(prompt: str, images: list[bytes], *, cfg: dict | None,
         result = chat(messages, cfg=cfg, use_vision=True, json_mode=True, temperature=0.0,
                       stream_cb=_cb, thinking=_thinking(), should_stop=should_stop)
     except LlmError as exc:
-        return None, str(exc), True
+        return None, str(exc), getattr(exc, "retryable", True)
     if result.stopped:
         return None, _STOPPED, True
     if result.truncated:

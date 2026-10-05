@@ -429,7 +429,7 @@ def _record_inbox(conn, what: str, page: Page, *, old: str = "", note: str = "",
 
 
 def _moved_note(old: str, new: str, who: str = "", *extra: str) -> str:
-    """「从待确认改成已确认；二选一不要「…」；张浩雨（czzhy）」（没变就是「仍是待确认」）。
+    """「从待确认改成已确认；二选一不要「…」；姓名（账号）」（没变就是「仍是待确认」）。
     不用箭头：这一格在「更改记录」里上屏，箭头是铁律 5 禁的象形字符。"""
     was, now = STATUS_ZH.get(old, old), STATUS_ZH.get(new, new)
     head = f"仍是{now}" if old == new else f"从{was}改成{now}"

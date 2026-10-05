@@ -260,7 +260,7 @@ def test_customer_docs_all_exist() -> None:
 
 #: 只该内部看的东西。凑齐这几样 + 一个口令，就能替换下载页上的安装包、或者对库账号爆破。
 _INTERNAL_TOKENS = ("/opt/erpf", "annot_deploy_key", "erpf_app", "glassauth", "jxqchrm2026",
-                    "root@")
+                    "root@", "oceanjacy")   # oceanjacy：一家厂若依那套的公共读桶（2026-10-04 放行审）
 
 #: 唯一的例外：账号服务地址。客户机器**必须**够得着它才登得上（登录之前什么配置都还没有），
 #: 而它本来就挂着免登录下载页，不是秘密。只许出现在 auth.example.yaml 的 base_url。
@@ -382,6 +382,34 @@ def test_shipped_text_names_no_particular_factory_or_customer() -> None:
     assert not offenders, (
         "这些随包文件里写着某一家厂或客户的东西（别的公司装上也带着）：" + chr(10) + "  "
         + (chr(10) + "  ").join(offenders))
+
+
+#: 员工姓名与登录账号（2026-10-04 发 0.13.0 前的放行审）：ERPF.exe 没开 optimize，文档串原样编进包里，
+#: 下载页上谁都能解出来——写在文档串里的「姓名（账号）」等于把账号服务的登录名公之于众。
+#: 随包的文本与编译进包的字符串（文档串也是字符串常量）一律不许出现；例子用「姓名（账号）」「某某」。
+_PEOPLE = ("czzyf", "czzhy", "czlq", "张永斐", "张浩雨", "张浩宇", "李群")
+
+
+def test_shipped_text_and_code_strings_name_no_staff_or_accounts() -> None:
+    import ast
+
+    offenders = []
+    for path in _shipped_text_files() + [ROOT / "tools" / "first_run_setup.py"]:
+        for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            hit = next((w for w in _PEOPLE if w in line), "")
+            if hit:
+                offenders.append(f"{path.name}:{i}: {hit}")
+    sources = [ROOT / "main.py"] + [p for base in ("bll", "activity", "ui", "schemas")
+                                    for p in sorted((ROOT / base).rglob("*.py"))]
+    for path in sources:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                hit = next((w for w in _PEOPLE if w in node.value), "")
+                if hit:
+                    offenders.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno}: {hit}")
+    assert not offenders, "这些随包的文本 / 编译进包的字符串里写着员工姓名或登录账号：" + chr(10) + "  " + (
+        chr(10) + "  ").join(offenders)
 
 
 #: 单据模板上一串十位以上的数字，只可能是某一家的账号、行号、电话——模板里一个都不该有
