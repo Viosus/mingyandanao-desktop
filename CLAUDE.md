@@ -3981,12 +3981,16 @@
 - **怎么验的**：每路一个实现、一个默认它错的复核、一个按复核修；各路新用例都在老代码上跑红过（代理用只读 `git show`
   取老版本换进来）；变基后全套一份 + Win7 三关。
 
-**还没做的（等主人的）**：资源页 `orders_activity` 里那一行 `theme_key`、`export_order`、三处 `include_chat=False` 与
-`test_resources_keyword_locate_offscreen` 那道护栏（等收件箱 0.13.1 提交，之后 `build_overview` 的 `include_chat` 形参与
-`chat_records.list_messages` / `count_messages` 一起删）；会议页的 `theme_key` 与 `RERUN_QUIT_TEXT`；明言大脑那一片
-（`bll/brain/present.py` 24 处零引用、customer_editor / visit_detail / tab_strip 九个零引用访问器、brain `_FlowLayout`）；
-收件箱 `glass_spec.fmt_mm` 的 `%g` 与 `evidence.norm_date`；`ai_convert._thinking` 与 `ai_form` 那份收成一份、`LIST_TITLE`
-收成一处。`scan_selfcheck._check_totals` 的 0.5% 还写死在代码里（铁律 4，已在文件头记成已知例外）。
+**等主人的那几样 2026-10-05 收完了**（删前按标识符与字面量全仓再搜一遍，名字全部登记进 `tests/test_wave5_dead_code_gone.py`）：
+资源页 `theme_key`、`export_order`（用例改调 `_export_doc("order")`）、三处 `include_chat=False` 连同 `build_overview` 的
+`include_chat` 形参（再传是 TypeError）与只给它读的 `chat_records.list_messages` / `count_messages` / `_where`；会议页 `theme_key`
+（`_THEME_KEY_LEFT` 清空、只许空着）与 `RERUN_QUIT_TEXT`；`present.py` 24 处只剩测试在读的原句；九个零引用的一行取值；
+会话记录卡片那份 `_FlowLayout` 收进 `choice_chips.FlowLayout`——新老两棵树同数据离屏抓 104 张（深浅 × 字号 100% / 125%，
+138 组标签真折了行），逐像素 0 差异、2616 颗标签与按钮位置逐个相同，才留下。
+
+**还没做的**：收件箱 `glass_spec.fmt_mm` 的 `%g` 与 `evidence.norm_date`（归收件箱的主人）；`ai_convert._thinking` 与
+`ai_form` 那份收成一份、`LIST_TITLE` 收成一处。`scan_selfcheck._check_totals` 的 0.5% 还写死在代码里（铁律 4，已在文件头
+记成已知例外）。
 没拍板的：D9（资源页重进要不要每次整页刷新）、D14（规则迁移链，等各机都升过 0.11.0）、183 个只剩测试在用的页面访问器
 要不要统一当测试缝（F2-1）、四张没人读写的表要不要挪进可选表（F3-12）。
 
