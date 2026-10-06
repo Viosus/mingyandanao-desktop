@@ -609,6 +609,7 @@
   `open_file / open_in_cad / open_at_page / local_path_for / best_path`。`sources` 表留着（共库不能 DROP，
   customer_overview 按客户名筛文件时还 JOIN 它），只是界面上没有入口；`bll/sources/store.py` 里资料源那一半
   （DataSource 与增删改查、mark_scanned、sources_banner_text）2026-10-04 随 D6 删了，只剩客户档案那几个函数。
+  （2026-10-05：customer_overview 那条 JOIN 拿掉了，`data_sources` 表从程序里退役、等用户删，见「卡顿与瘦身」末尾 F3-12。）
   ② **读的是库里的记录，看的却是本机路径**：交付页双击 `open_file(src_path)`（行里明明带 id）→ 走
   `local_path_for`；Excel 页从本机选 / 拖进来的表直接改 → 先 `import_file` 登记上云、再按 file_id 打开
   （不登记就回传不了，改动只留在一台机器上）；`to_order._mark_source_reviewed` 有 id 按 id 回标
@@ -1556,6 +1557,7 @@
   乙（同账号）在 B 机开着窗不会看到，要关掉重开。
   测试 `tests/test_rules_per_user.py`。**没做的**：`erpf_doc_rules` 至今**没在真 RDS 上建**
   （没有建表权，归管理员）——这台开发机实跑到的正是那条「表还没建」的路，说辞与退路都验过了。
+  （2026-09-29 管理员建了；2026-09-30 个人转换规则撤掉、这一套删了；2026-10-05 `doc_rules` 表从程序里退役、等用户自己删，见「卡顿与瘦身」末尾。）
 
 - **核对报告换形状：两节、逐条编号、每行记得自己是哪条发现（2026-09-20 用户给了新范本）**。
   用户要求「核对完只给用户看报告，现在的错误表可以弃用」，并给了一份范本
@@ -1780,6 +1782,7 @@
   列表里的标签**擦掉 `**` 与反引号**（用户点名的「裸露」），但**正文一个字符不动**
   ——那些记号是发给模型的。删除**不弹确认框**（QMessageBox 在 PySide2 + offscreen 必段错误），
   改成当场说「没保存之前按关闭就不算数」（2026-09-28 铁律 12 已取代：现在说「已经删掉：X，还没保存。」）。测试 `tests/test_rules_doc.py`。
+  （2026-09-30 规则窗随个人转换规则撤了；2026-10-05 `rules_doc.py` 与 `test_rules_doc.py` 随旧规则迁移整条链删了。）
 
 - **两张图片一起放进去「出的文件全是空」——占位话被当成了正文（2026-09-20 用户报）**。
   原话：「我放进了两张图片，结果没法一起提取文字，也没法一起转成 excel，出的文件全是空，
@@ -1941,6 +1944,7 @@
   测试：`tests/test_rules_sync_and_sections.py`、`tests/test_check_visual_and_chat_context.py`。
   **没做的**：`erpf_doc_rules` 仍要管理员建；对话里的 `check_files(use_ai=true)` 与扫描件料单识别
   那条没在对话里真跑过（只在核对框那条路无意跑到过一次）。
+  （2026-10-05 注：规则云同步 09-30 随个人转换规则撤了，`doc_rules` 表 10-05 退役，建表那一条不用做了。）
 
 - **箭头要画出来；核对从此什么文件都能对（2026-09-23 用户三条）**。原话：「现在会话框的
   会话管理栏太隐蔽了，藏在左边完全没有图标提示，来一个经典的左侧边栏小箭头做提示。以及很多
@@ -3312,7 +3316,7 @@
   （具体权限需要能分发）」；「账号系统和知识库分别属于明之言和锦绣前程，不应该在一个（数据库管理员）账号里面处理」；
   「glassapp 这个项目已经基本弃用，不用按照其中规则来」）**。
   **公司库那半边**：用锦绣前程的 RDS 管理员账号 `jx_admin`（口令只经环境变量、用完即弃；`erpf_app` 权限一点没加）
-  一次性建好四张可选表（knowledge_pages / knowledge_vectors / doc_rules / inbox_facts + 索引 + 逐表 DML），
+  一次性建好四张可选表（knowledge_pages / knowledge_vectors / doc_rules / inbox_facts + 索引 + 逐表 DML；doc_rules 2026-10-05 退役、表等用户删），
   若依 140 张表前后清单一致；锦绣前程 7 页公司知识（红章 + 本厂工艺 6 页）导入、公司共享、已确认，开发机数据盘那两份
   本机文件改名 `.imported-20260929.bak`。`--check` 只剩的 9-11 老遗留 `idx_orders_contract_uniq` 同日由用户同意补上（零重号）。
   **账号服务那半边**（`D:\GlassApp\server`，9-29 17:47 已部署，回退 = 还原 `/opt/glassauth/backup/*-20260929-174654`）：
@@ -3345,7 +3349,7 @@
   **查下来的现状**：公司库 `erpf_skill_entries` 是 0 行；真正多的是转换规则（这台开发机那份 4 节约 16 条、9KB），
   它和对话的 skill 段都是**整节 / 整册塞进提示词**、不挑、不记带了哪几条——知识层（09-26）只管知识页，规则一直在旁边。
   **问过的三条（别再问）**：① **护栏留在程序里**——`_BASE_RULES`、`prompt_chat.md` 的铁律这些与代码配套的不进库；
-  ② **别的电脑上各人改过的转换规则，升级后自动交成待确认的提议**；③ **按标签挑，对上的一条不少**（不按意思找：
+  ② **别的电脑上各人改过的转换规则，升级后自动交成待确认的提议**（2026-10-05 用户改了：迁移链删了，见「卡顿与瘦身」末尾 D14）；③ **按标签挑，对上的一条不少**（不按意思找：
   规则漏一条就等于没守）。
   **落地**：AI 规则 = 公司知识表里 `kind = rule` 的页（随包的 17 条在 `config/prompt_knowledge_rules.md`，
   slug `fmt-…` 别改——各厂在库里盖住它的那一条靠 slug 对上）。`assemble` 同一套键挑，规则**一条不裁、不占预算**，
@@ -3360,7 +3364,8 @@
   改读写规则库（`bll/ai/kb_tools.py`），`skill_update` 改随包规则 = 另存一条同 slug 的。
   **删掉的**：`ui/widgets/rules_dialog.py`、`bll/formats/rules_store.py`（个人规则云同步）、`rules_lint.py`（并进
   `bll/knowledge/lint.py`）、`bll/skills/` 整个、`config/prompt_doc_format.md` / `skills.example.yaml`、
-  `bll/config` 写提示词那三个函数（程序从此不写任何一份提示词）。`skill_entries` / `doc_rules` 两张表留着（共库不能 DROP）。
+  `bll/config` 写提示词那三个函数（程序从此不写任何一份提示词）。`skill_entries` / `doc_rules` 两张表留着（共库不能 DROP）
+  （2026-10-05 两张都从程序里退役：不建不核对，表等用户自己删）。
   **迁移**（`bll/knowledge/migrate_rules.py`，`main._refresh_login_token` 换完令牌后 `startup.warm()` 跑一次）：
   读本机 `<data_root>/config/prompt_doc_format.md` 与这个人在 `erpf_doc_rules` 那一行，按旧格式拆条；
   **出厂原样的不交**——git 里模板 6 个版本逐条算指纹（`legacy_rule_hashes.py`，`tools/make_legacy_rule_hashes.py` 生成）；
@@ -3368,6 +3373,7 @@
   全部交成了才把本机那份改名 `.migrated-<日期>.bak`、记 `rules_migrated.json`；库出错什么都不改、下次再试。
   这台开发机那份试跑：10 条出厂原样、6 条会交（含用户自己写的合同五、六、七、九条）——**还没真交**，
   要等新版装到这台机器上启动那一下；交上去是待确认，要人确认才生效。
+  **（2026-10-05 D14：这段迁移整条链删了，`startup.warm()` 只剩刷快照；见「卡顿与瘦身」末尾。）**
   **同批补上的一个洞**：转格式与核对只读本机快照，原先快照只在对话读库 / 知识库页保存时刷，**新装的电脑用过对话之前
   这两处带不上公司库里的东西而且不说**——规则进库之后这件事要紧得多。现在 `startup.warm()` 启动时刷一次，
   一份快照都没有时 `sources.load_db` 如实说一句。
@@ -3437,6 +3443,8 @@
   拒收规则编号；⑤ 驳回记 change_log `kb_rule_reject`，迁移查重把它算进去（`loose_fingerprint` 不看「指的是哪一条」）；
   ⑥ 迁移按位置认出厂规则先过一道（标题或正文对得上那个位置出厂过的某一版），来历带电脑名，进程锁 + 跨进程文件锁，
   登录成功就迁；⑦ **从文件导入旧规则先预检、不落库**（`preview_legacy`），人点「交上去」才写，「AI 规矩」页签这颗键人人可点。
+  （2026-10-05 D14：⑤ 的迁移查重、⑥、⑦ 随迁移链删了，旧规则文件改成导入时拦下、一条不存；驳回照记 `kb_rule_reject`
+  （收件箱还在读）、版本判据里「来历是迁移 / 导入」那半句照认（`versions._MOVED_RE`）。见「卡顿与瘦身」末尾。）
   **问题二**：收件规则就是 `feature='inbox'`（「收件核对」）的规则，存在 `erpf_knowledge_pages`、零 DDL、**永不进提示词**
   （装配跳过、知识文件里的不接、AI 查冲突那一批不放）；判定 `bll/inbox/policy.apply` 在 resolve 之后、tally 之前**只改算不算缺**，
   `_resolve_one` 与 `_condition` 一行没改。**别退回去的**：只碰算缺的项（可推断、有冲突一律不碰——放过可推断会把图纸、送货地址
@@ -3450,7 +3458,7 @@
   **已知没做**：驳回 / 关掉收件规则时列不出挂着「待审核」的单；「待确认」「有冲突」两档人还判不了；对话没有查收件箱的工具；
   `skill_confirm` 的冲突缓存按整批指纹认，确认一条后整批就变；老版动作码在 0.10～0.12 的「更改记录」里显示英文。
   测试 `tests/test_rule_versions.py`、`test_rules_migration.py`、`test_rule_review_fixes*.py`、`test_inbox_rules*.py`、
-  `test_inbox_waive.py`、`test_inbox_service_rules.py`、`test_inbox_excuse_offscreen.py`。
+  `test_inbox_waive.py`、`test_inbox_service_rules.py`、`test_inbox_excuse_offscreen.py`（`test_rules_migration.py` 2026-10-05 随迁移链删了）。
 
 - **格式页「转换规则」改开小窗，只列这一条转换会带的规则；订货明细接上装配（2026-10-05）**。用户：「用户打开转换规则的时候
   不直观，最好在整理页面里面切换到了某一个功能以后打开规则就是一个小窗口，只显示此功能相关的规则，比如切到了转excel里面的
@@ -3490,6 +3498,49 @@
   `test_ai_rules_library.py` 那条格式页用例改成开窗、`forms` 那条改成明细不带。
   **没做的**：对话里没有对应的工具；没用真 qwen 跑过带了规则的订货明细。
 
+- **整理页「要转的文件」框里多一个「临时信息」小文本框：写的字当一份来源，与原件冲突时以它为准（2026-10-05）**。
+  用户：「整理功能里面的文件筐里面需要有一个小文本框可以写一些临时得到的信息，而不是非得写进文件再上传文件」；拍板：当成多一份
+  来源、只写字不放文件也能转、字一直留到人自己删、不存库不上传；同日再拍板**冲突时以临时信息为准**，结果里说清哪几格按它填的。
+  **是什么**：`CheckDropBox(..., notes="临时信息")`（只有整理页开，核对页的框没有）在文件清单下面摆名字 + 三行高的 `ChatInput`；
+  字只在这个控件里（不写库、不写盘、不进 change_log、不上传），拿掉文件 / 清空框 / 转完都不动它。`content.read_contents(paths, notes=…)`
+  把它并成**最后一份**（标题「【第 N 份 / 共 M 份：临时信息】」），数字回查（`check_numbers` / `form_check`）当它是原文；只有它时交回
+  `notes_content`，产物叫「临时信息_…」、来源写「临时信息」（`any_export._src_label` / `_src_stem`，`export_table` / `export_doc` 的 `stem=`）。
+  **收它的转法**：转 Excel / PDF / Word 走模型的那几条（不指定、订货明细这类版式、厂里的合同 / 订单 / 对账单、「其他」）与提取文字的三条
+  qwen 整理（`_run_export(..., notes=True)` / `_run_doc_plan`）。**不收的**：转 DXF、转图片、图纸清单 / 立面图统计、图纸画成 PDF / 图片、
+  核对过的料单表摆表、原样纯文字（零模型抽电子文字，混进人写的字，「从文件里直接抽出来的」那句就成了假话）——只有临时信息时拦下说
+  一句（`_notes_only_blocked`，「框里只有临时信息，转不了 DXF。」），有文件时只转文件、结果后面接一次「临时信息这一次没用上。」。
+  **以临时信息为准，程序说出哪几格按它填的**：临时信息旁边有文件的字时（`content.notes_beside_files`）三处提示词各多一段——
+  `ai_form._NOTES_RULES`（逐片明细归程序读时换 `_NOTES_RULES_PROGRAM`；摆在所有规则块最后，压过「取合同 / 订单那一份」「以料单 / 合同为准」）、
+  `ai_convert._NOTES_HINT`、`custom_form._NOTES_RULE`；**不写临时信息、或只有临时信息时提示词一个字节不变**。哪几格按它填的**不问模型**
+  （铁律 1）：`content.notes_filled_line` 拿模型原样回的值回原文比，临时信息里有、文件那几份里没有才点名（去空白 + NFKC；纯数字两边
+  不许贴着别的数字；日期再比一层（月, 日），程序归一过写法的也认得出）；两边都有、两边都没有的不点名——点错一格比少点一格糟。flags 写
+  「这几格按临时信息填的：交货时间、电话。」，叫法用模板上那一格的标签（`ai_form._notes_said`，「其他」取同一行左边印着的字
+  `custom_form.label_of`、表体格子不点名，整理成文用模型起的字段名，`to_table` 只出行、不数），值一个字不改。逐片明细与合计定金由程序照
+  Excel 原件读的那一种改不动，临时信息点名了编号或写了钱字样就说一句没按它改（`ai_form._program_ignores_notes`）。
+  **别退回去的**：
+  ① **超上限时截文件、不截临时信息，但临时信息最多占一半**（`content._notes_block`）——只给它留位置的话，它自己顶满上限时文件一个字
+  都进不来，说明还写「超出上限的那部分没有进来」（复核实测的假话）。
+  ② **一份整页扫描的 PDF + 临时信息仍整份直发**（`content._direct_with_notes`：`raw_pdf` 照挂、正文只放临时信息）。第一版在这儿关了直发、
+  改逐页渲染，多写一句临时信息原件反而读得更少（渲染只到 `pdf.max_scan_pages`，缺省 5 页；直发 256 页）也更不准（09-16 实测渲染那条把
+  年份抄错一年）。几份文件一起时直发照旧关着。
+  ③ **凡是「正文有字就只发字」的地方都要先过 `ai_convert.needs_transcribe`**（有图，或正文另有字时挂着整份 PDF），判中先
+  `transcribe_first` 抄成字：`to_table`、`ai_form.fill_doc_form`、`custom_form.fill_blank_form`、`extract_text` 四处。不然写一句临时信息，
+  图与扫描件就在有字那一支里被静默丢掉（复核抓到的是 `to_table`：扫描件 + 一句临时信息选订货明细，模型只看到那一句，提示条还写着
+  「1 页只能靠视觉模型认」；「文字版 PDF + 照片」转订货明细的老洞一起修了）。抄出来的插在临时信息**前面**（`content.notes_block_at`），
+  临时信息永远是最后一段。
+  ④ **首页交接直接开跑的那一趟不用它**（`_ignore_notes_once`，同那一趟先把框里原先的文件拿出去），字照旧留在框里。
+  ⑤ **拖到小文本框上的文件交给框自己收**（视口装了框的事件过滤器，从别的框拖来的回 Move）——交给文字控件收只回 Copy，同一份文件会
+  同时摆在两个框里；只拖一段字的照旧插进去。
+  ⑥ **眼睛的整理小窗借框时连小文本框一起借，最小高度要加 `CheckDropBox.notes_room()`**（不加文件清单只剩 8px）；加了之后缺省 400×600
+  里产物那一栏落到首屏下面，所以转出来一份就滚过去（`eye_dock._watch_products` 盯那张表的 `rowsInserted`，`_give_back_all` 里断开）。
+  `content.NOTES_NAME` 与 `format_activity._NOTES_NAME` 各写一份（页面不在模块级 import bll），用例钉死相等。
+  **「转换规则」小窗不看临时信息**（`_rules_scope` 照文件与选项分路）。**2026-10-06 写文档时读代码看出、没修也没实跑的一处**：
+  一份 Excel / CSV（不是能直接读的料单）加临时信息，选「不指定」或提取文字的 qwen 整理时，`read_contents` 并成 `multi`、`to_document`
+  不再逐格照搬而是叫模型（带「都适用」的规则），小窗却照单份 Excel 说「逐格照搬，不经过模型，不带规则」——两边分路对不上，
+  `test_format_rules_window` 的交叉核对没放临时信息。
+  测试 `tests/test_format_notes_box.py`（37 条）；`test_eye_dock_offscreen::test_the_file_list_inside_a_borrowed_box_is_actually_visible`
+  同时守着小文本框那一截高度。**没用真 qwen 跑过**：模型守不守「以临时信息为准」、点名那一句在真文件上准不准，都只在假模型上验过。
+
 - **随包的文字与编译进包的字符串不写员工姓名、登录账号、某一家的桶名（2026-10-04 发 0.13.0 前的放行审）**。
   ERPF.exe 没开 optimize，文档串原样编进 PYZ，免登录下载页上谁都能几行 Python 解出来——文档串里写「张某（czxx）」
   就等于把账号服务的登录名公之于众。0.13.0 把我那批文档串里的姓名、账号、真实单号换成「姓名（账号）」「某某」，
@@ -3506,6 +3557,7 @@
   「只查看得见的」不会让筛选变不准；但一百来单的规模下比对的查询条数一样（190 单以内约 7 条），翻页反倒多起几轮，没翻到的单
   发现不了新文件、AI 也不提前读。② 全量扫第四波之后一直在后台线程上（界面最长空档 11 毫秒），一单 19～32 条语句。
   ③ D9（重进资源页要不要整页刷新）没拍板，而比对挂在 `refresh()` 上——以后定 D9 要把比对的触发点一起看。
+  （2026-10-05 用户定了：照旧整页刷新，比对的触发点不动。）
   **0.13.1 落地（2026-10-05）**：① `orders_activity` 两处交 `self._order_rows`（卡片顺序）；② `InboxWorker` 交回
   `leftover`（变了但这一轮没轮到、不带 `|retry` 的），`InboxBoard._schedule_rest` 停 `scan.continue_after_s`（缺省 5）秒
   接着排，代号 `_chain_gen` 在停止 / 关窗 / 换库、以及新列一批（`scan`）时加一、到点再认一遍 `db_key()` 与 `AUTO`；
@@ -3699,13 +3751,14 @@
   （48 → 47 个）；`links.NO_FILE_KINDS["read_hint"]`。
   **留着的**：`read_hints` / `erpf_read_hints` 的表结构（共库没有 DROP 权，已装的 0.9.0 客户端还在核它、写它；`db.py` 里只改了注释：
   2026-09-28 起代码不再读写）；`chat_bubbles` 里 `read_hint_propose` 的中文名（回放老对话不出英文）。
+  （2026-10-05：`read_hints` 从程序里退役——不建不核对，表等用户在 RDS 上删，删之前看 `MAX(updated_at)` 不再变；见「卡顿与瘦身」末尾 F3-12。）
   **唯一的行为变化**：确认过的读图认知不再拼进「按料单识别」的视觉提示词（`scan_material._prompt`）——厂里的读图习惯改写成公司知识页
   （`feature=scan`，那一路照旧带）；RDS 上那些行还在，没删。
   连带：核对页双击一条落在 DXF 上的发现改成交给 CAD 打开（`files_open.open_in_cad`，同 DWG），不再跳整理页，打不开把原因接在后面；
   `locate.py` 那句只说「图纸 X 交给 CAD 打开，这一条说的是图号 N。」，**不许再说「把视野挪到图号」**（用例扫「视野」）。拖一份 DWG 进
   整理页不再预转、不再写缩略图与待确认的读图行，第一次导出在线程里自己转。`pdf_vector` 超上限那句改成只说结果与原因（「这一页有 N 个
   顶点，超过上限 M（config/dwg.yaml 里 pdf_vector 段的 max_points），没有转。」），上限仍是 800000。公司知识层原先「三个既有来源」现在
-  是两个（转换规矩 md / skill_entries）。Win7 点击那关少两张表（整理页的 `_layer_table` / `_h_table`），「N 处右键」下次重跑会少两处；
+  是两个（转换规矩 md / skill_entries）（2026-09-30 这两个也并进了规则库；`skill_entries` 表 2026-10-05 退役，见「卡顿与瘦身」末尾 F3-12）。Win7 点击那关少两张表（整理页的 `_layer_table` / `_h_table`），「N 处右键」下次重跑会少两处；
   `C:\erpf7\src` 镜像里删掉的文件要等下一次 `tools/build_win7.ps1`（robocopy /MIR）才没。
   **一条顺带的测试教训**：用例建出来的页面若留给 Python 的循环垃圾回收，它可能在后面某条用例半路被收掉——先清掉 `RowMenu` 的
   `__dict__` 再析构 C++ 那张表，表的 QHideEvent 撞进 `eventFilter` 读 `self._table` 就抛。`table_menu.RowMenu.eventFilter` 现在先
@@ -3760,7 +3813,7 @@
   ⑫ **`bll` 里会上屏的话只留结果与原因**（两路，二十几个模块）：「请到设置页…」「请稍后重试」「联系管理员」「请检查网络后重试」
   「pip install …」「请用 CAD 另存为…」「稍后再点「与公司库同步」」这类一律删；配置键名与路径照留（那是原因）。`llm_client` 说
   「连不上模型服务」（铁律 6 的例子就是它）；RDS 1045 说「公司数据库拒绝了这台机器的口令，多半是管理员换过口令了。」；`rules_store` /
-  `knowledge/store` 只点名表（`erpf_doc_rules` / `erpf_knowledge_pages`）、说东西存在哪儿；**data_root 那几句原因一个字没少**（「数据根目录
+  `knowledge/store` 只点名表（`erpf_doc_rules` / `erpf_knowledge_pages`）、说东西存在哪儿（`rules_store` 2026-09-30 删了，`doc_rules` 表 2026-10-05 退役）；**data_root 那几句原因一个字没少**（「数据根目录
   X 不存在——…」「现在连的是本机 SQLite，不是公司云数据库。原因：…」），只删了后面去哪儿登录那半句。只给模型看的（`chat_service._exec_tool`
   回给模型的工具结果、`_deny_reason`、维护模式提示词）一个字没动。
   ⑬ **首页不替目标页说话**：卡片、待办跳到别页时，壳层回的那句是目标页给模型的话，`HomeActivity._navigated` 挡着不写进首页的 `_note`；
@@ -3932,7 +3985,7 @@
   「补号要如实报」）、进文件夹那一趟回传的文件（`_say_late`）。「已打开…，N 份文件」只在这一单的文件摆上之后才写进提示条，
   读着的时候 `enter_folder` 回「正在打开合同号「X」的文件夹」；用例（SYNC）与自检 / 截图当场跑完，回的话一字不差。
   首页先画出来再转圈，头一回没列回来时不写数、不说「没有」。实测（40/400 模拟）：开机冻结 742 毫秒 → 约 50 毫秒；
-  首页 / 资源页双击 1.43～1.45 秒 → 不到 10 毫秒，界面线程 0 条语句。D9（离开文件夹、普通重进那次整页刷新）没拍板，照旧。
+  首页 / 资源页双击 1.43～1.45 秒 → 不到 10 毫秒，界面线程 0 条语句。D9（离开文件夹、普通重进那次整页刷新）没拍板，照旧（2026-10-05 拍板：就照旧）。
 - **单机 SQLite 建表排队**（`db.connect`，`_SCHEMA_LOCK`）：首页那一趟与阶段角标那一趟开机时同时开库，单机版升级后的第一次
   启动两条线程都去跑 `ensure_schema`，WAL 下两个事务都想从读升成写，后到的直接 BUSY、不走等待（4 条线程 30 轮撞 18 轮
   「database is locked」；`tests/test_sqlite_schema_race.py` 在老代码上 4 条里 3 条锁死）。现在建表那一段同一进程里排队、
@@ -4016,7 +4069,7 @@
   `wait_tasks_idle`（客户页、待办条转调；会议页那份判法不同，留着）；窗框 WM_NCCALCSIZE 夹不夹只在
   `window_chrome.nccalc_rect` 一处判（原先离屏用例测的是一份副本）。
 - **删的**（全部登记进 `tests/test_wave5_dead_code_gone.py`，删之前按标识符与字面量全仓搜过，图标名按字符串搜）：
-  `bll/dwg/text_digest.py`、rules_doc 的编辑器小件（parse / uses_ordinals / build 与往返用例留着，迁移在用）、
+  `bll/dwg/text_digest.py`、rules_doc 的编辑器小件（parse / uses_ordinals / build 与往返用例留着，迁移在用；2026-10-05 整个模块随迁移链删了）、
   `slots.extract_slots_llm`、`IconBadge`、MainWindow 七个转调与眼睛几个只剩用例的接口、`chat_records` 整条导入、
   `links.orders_for_picker`、`deletes.delete_task_sheets` / `delete_chat_messages`、`chat_part` 与 `include_chat=True` 那条路、
   `stages.summary_text`、`FormField.hint`、`forms.apply_draft`、`scan_selfcheck.report_text`、`CheckActivity.show_folder_menu`
@@ -4038,9 +4091,33 @@
 
 **还没做的**：收件箱 `glass_spec.fmt_mm` 的 `%g` 与 `evidence.norm_date`（归收件箱的主人）；`ai_convert._thinking` 与
 `ai_form` 那份收成一份、`LIST_TITLE` 收成一处。`scan_selfcheck._check_totals` 的 0.5% 还写死在代码里（铁律 4，已在文件头
-记成已知例外）。
-没拍板的：D9（资源页重进要不要每次整页刷新）、D14（规则迁移链，等各机都升过 0.11.0）、183 个只剩测试在用的页面访问器
-要不要统一当测试缝（F2-1）、四张没人读写的表要不要挪进可选表（F3-12）。
+记成已知例外）。**F2-1 那 183 个只剩测试在用的页面访问器下周删**（2026-10-05 拍板，不留作测试缝）。
+
+**原先「没拍板的」四条，2026-10-05 用户都定了**：
+- **D9：资源页照旧每次进入整页刷新**，不改（收件箱比对仍挂在 `refresh()` 上）。
+- **D14：旧规则迁移链删了**（用户「旧规则迁移代码肯定是可以删了」，规则库的主人 erpf-24 点过头）。删的：`bll/knowledge/migrate_rules.py`、
+  `legacy_rule_hashes.py` 与生成器 `tools/make_legacy_rule_hashes.py`、只剩迁移在用的 `bll/formats/rules_doc.py`、导入旧规则的预检窗
+  `ui/widgets/legacy_rules_dialog.py`、知识库「从文件导入」认旧格式那一支与「这台电脑上还有旧的转换规则」那句、只测迁移的
+  `test_rules_migration` / `test_rules_doc`；`startup.warm` 只剩刷本机快照（设置页登录后那条后台线程留着）。**留着的两样**：
+  `versions._MOVED_RE`（公司库里已交上来的行来历照旧写「从…迁来 / 由…导入」，版本判据还认它）、`store.REJECT_ACTION`
+  （`kb_rule_reject`，收件箱 `answers._gone_fate` 认「交上去的规则被驳回了」靠它）。**旧规则文件在导入时拦下**：
+  `pagefile.is_old_rules_file`（`.erpfrules.md`、来历行 `<!-- erpf-rules`、`prompt_doc_format.md*`、每一节都是旧节名且一行标签都没有），
+  两个页签都只说 `OLD_RULES_SAID`、一条不存。名字登记在 `tests/test_wave5_dead_code_gone.py` 的 `GONE` / `GONE_MODULES` / `GONE_FILES`。
+  **已知没处理的两件**：没升过 0.11.0 的机器直接升到新版，数据盘上的 `prompt_doc_format.md` 不会再自动交成提议（程序也不删它，留底与
+  `rules_migrated.json` 不动；要用只能有人照着在「AI 规矩」里手工新增）；「改了名、去掉来历行、又手加一节自起名」的旧文件认不出（有意不放宽：
+  放宽会误拒恰好有一节叫 `## contract` 的手写知识文件），会在「公司知识」页签收成几页待确认的制度文档，审核时删掉即可。
+- **F3-12：五张表从程序里退役（不是挪进可选表）**：`skill_entries` / `read_hints` / `pending_ops` / `data_sources`（原必需）+ `doc_rules`
+  （原可选）——不读、不写、不建、不核对、不补列，`--print-ddl` / `--print-grants` / `--check` / `--migrate` 与 `db_smoke` 不再提；
+  必需表 28 → 24，可选表剩 `knowledge_pages` / `knowledge_vectors` / `inbox_facts`。最后一个读者 `customer_overview._files_where` 里那条
+  `data_sources` 子查询先删了（当天只读实测公司库 `erpf_data_sources` 0 行、`files.source_id` 有值 0 份；代价：单机库里 09-05～09-15
+  只经链接文件夹挂到客户名下的文件不再列在那家名下）。老单机库照常开（表留着、一行不少）。**程序任何地方都不发 DROP**，公司库上那五张由
+  用户用管理员账号自己删（`erpf_app` 没有 DROP 权）。**删表的前提与顺序只写在 `bll/store/db.py` 文件头「退役的五张表」**
+  （`tests/test_retired_tables.py` 钉着），这里不抄第二份，只记三件最要命的：**每一台机器都升到含这一笔的新版之后才删任何一张**
+  （0.9.0～0.13.1 的 `verify_schema` 要求前四张都在，删掉哪一张没升级的机器整台连不上公司库；0.11.0～0.13.1 登录时还读 `doc_rules`；
+  前提对五张一样，别以为前四张先删更安全）；**`read_hints` 还有 0.9.0 的老客户端在写**（2026-10-05 只读实测 669 行），删任何一张之前
+  隔几天看 `MAX(updated_at)` 不再变，这是「还有老客户端活着」唯一看得见的信号；**先 `mysqldump` 留底**（`read_hints` 与 `doc_rules`
+  里有数据）。文件头另有一条别漏：没升完之前别照新版 `--print-grants` 新建或重建应用账号。
+- **`knowledge_vectors` 留着**：至今没人读写，等用户定要不要做向量检索。
 
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 
