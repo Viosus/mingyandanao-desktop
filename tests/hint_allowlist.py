@@ -189,10 +189,6 @@ DATA_LABELS.update(_names(
     "pdfPageLabel pdfHint confirmBody",
     "PDF 预览的页码与打不开的原因（数据与结果）、确认框的问题本身（问题 + 对象名 + 删了找不回来）"))
 DATA_LABELS.update(_names(
-    "legacyRulesHead legacyRulesDetail legacyRulesAiNote",
-    "导入旧转换规则的预检窗（2026-10-04）：会交几条、出厂原样 / 库里已有 / 驳回过几条，选中那一条存成什么与来历，"
-    "程序与 AI 查出的冲突（数据）"))
-DATA_LABELS.update(_names(
     "inboxExcuseUnread inboxExcuseTrial inboxExcuseScopeMine inboxExcuseCond",
     "AI收件箱「不算缺」小窗（2026-10-04）：这一单还有几份文件 AI 没读到内容、拿草拟的规则当场试跑的结果与存不进去的原因"
     "（数据与结果）；「只这家：」后面是这一单的客户、条件那几个勾是这一单着落的值（名字 + 数据）"))

@@ -22,6 +22,16 @@
 
 导出给别人的文件后缀 `.erpfkb.md`：开头一行 HTML 注释写来历（同 `rules_store.export_text`），
 正文就是上面这种格式——别人当 md 打开也读得懂。
+
+**旧的转换规则文件只认出来、一条都不收**（2026-10-05，`is_old_rules_file` / `OLD_RULES_SAID`）：旧规则的迁移与
+导入预检那条链（D14）删了之后，旧规则窗导出的 `.erpfrules.md`、数据盘上那份 `prompt_doc_format.md` 与它的留底
+要是从「所有文件」里硬挑进来，会被这里当成知识文件读——每个 `## common` 这类节成一页「制度文档」：「AI 规矩」
+页签一条都不收、还说「到『公司知识』页签导入」（那边同样不该收，这句是假话），「公司知识」页签把它们收成待确认的页。
+所以「从文件导入」先问这一句，认出来两个页签都只说一句事实、一条都不存。判据只认看得见的形状，不认内容像不像规矩。
+已知认不出的一种（2026-10-05 复核记下，有意不放宽）：改了名、去掉了来历行、**又**手加过一节自己起名的旧规则文件
+——删掉的迁移那份判据是「有一节是旧节名就算」，这里要「每一节都是旧节名、一行标签都没有」。放宽成「有一节就算」
+会把手写的、恰好有一节叫 `## contract` 的知识文件也拒掉；漏掉的这种在「公司知识」页签收成几页待确认的制度文档，
+审核的人删掉即可。GBK 存的旧文件照样认得：名字与节名都是 ASCII，按 UTF-8 读坏的只是正文。
 """
 
 from __future__ import annotations
@@ -48,7 +58,8 @@ from bll.knowledge.model import (
 EXPORT_SUFFIX = ".erpfkb.md"
 _EXPORT_HEAD_RE = re.compile(r"^<!--\s*erpf-knowledge\s*[:：]\s*(.*?)\s*-->\s*$")
 
-#: 一节的开头，同 `rules_doc._SECTION_RE` / `ai_form._sections` 的口径：`## <slug> <标题>`
+#: 一节的开头：`## <slug> <标题>`。判据只此一处（2026-10-05：原先说「同 rules_doc / ai_form 的口径」，
+#: 那两处随旧的转换规则与它的迁移都删了）
 _SECTION_RE = re.compile(r"^##\s+(\S+)\s*(.*)$")
 #: 标签行：`- 适用：format`。中文冒号与英文冒号都认
 _META_RE = re.compile(r"^-\s*(适用|版式|阶段|单据|客户|命中词|级别|类型|状态|来源)\s*[：:]\s*(.*)$")
@@ -57,6 +68,39 @@ _LABEL_FIELD = {"适用": "feature", "版式": "layout", "阶段": "stage", "单
                 "客户": "customer", "命中词": "match_terms", "级别": "priority",
                 "类型": "kind", "状态": "status", "来源": "source_ref"}
 _FIELD_LABEL = {v: k for k, v in _LABEL_FIELD.items()}
+
+#: 旧的转换规则文件（2026-10-05，文件头末段）：认出来时「从文件导入」两个页签说的那一句（事实，不接下一步，铁律 12）
+OLD_RULES_SAID = "这份是旧的转换规则文件，这里不收，一条都没存。"
+#: 旧规则窗导出的文件名后缀、它开头那一行来历（`<!-- erpf-rules {…} -->`）
+_OLD_RULES_SUFFIX = ".erpfrules.md"
+_OLD_RULES_HEAD_RE = re.compile(r"^<!--\s*erpf-rules\b")
+#: 数据盘上那份旧文件的名字（留底是 `prompt_doc_format.md.<日期>-….bak`，所以按开头认）
+_OLD_RULES_NAME = "prompt_doc_format.md"
+#: 旧文件里那几节的名字：common + 各版式。改了名的那份原样按它认——每一节都是这几个名字、而且一行标签都没有
+#: （本程序导出的知识文件每页都带「- 适用：」；知识页的 slug 也不会恰好全是这几个词）
+_OLD_RULES_SECTIONS = frozenset({"common", "contract", "order", "statement", "detail", "drawing"})
+
+
+def is_old_rules_file(name: str, text: str) -> bool:
+    """这份是不是旧的转换规则（2026-10-05，文件头末段）。认得三种：名字以 `.erpfrules.md` 结尾或开头一行是
+    `<!-- erpf-rules`（旧规则窗导出的）、名字以 `prompt_doc_format.md` 开头（数据盘上那份与它的留底）、
+    改了名的那份原样（每一节都是 `## common` / `## contract` 这类旧节名、整份一行标签都没有）。
+    带「erpf-knowledge」来历行的是知识文件，不算。永不抛。"""
+    try:
+        low = str(name or "").strip().lower()
+        if low.endswith(_OLD_RULES_SUFFIX) or low.startswith(_OLD_RULES_NAME):
+            return True
+        lines = str(text or "").lstrip("﻿").replace("\r\n", "\n").split("\n")
+        first = next((ln.strip() for ln in lines if ln.strip()), "")
+        if _OLD_RULES_HEAD_RE.match(first):
+            return True
+        if _EXPORT_HEAD_RE.match(first):
+            return False
+        slugs = [got.group(1).lower() for got in map(_SECTION_RE.match, lines) if got]
+        return bool(slugs) and all(s in _OLD_RULES_SECTIONS for s in slugs) \
+            and not any(_META_RE.match(ln.strip()) for ln in lines)
+    except Exception:  # noqa: BLE001 - 认不出就当不是
+        return False
 
 #: 中文值 → 键（英文键原样也认）
 _FEATURE_WORDS = {**{zh: k for k, zh in FEATURE_ZH.items()}, "全部": "any", "所有": "any"}

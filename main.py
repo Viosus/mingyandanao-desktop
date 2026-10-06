@@ -687,8 +687,8 @@ def _say_startup_failed(log_path: str) -> None:
 def _refresh_login_token() -> None:
     """启动时在后台换一张新的 gls1 令牌（`bll.auth.service.refresh_token`）。一个字都不上屏。
 
-    换完接着做规则与知识那两件（`bll.knowledge.startup.warm`，2026-09-30）：迁一次旧的转换规则、
-    刷一次本机快照——放在换令牌**之后**，是因为连公司库要过登录闸门，新令牌才作数。"""
+    换完接着刷一次规则与知识的本机快照（`bll.knowledge.startup.warm`，2026-09-30；原先还迁一次旧的转换规则，
+    2026-10-05 随迁移整条链删了）——放在换令牌**之后**，是因为连公司库要过登录闸门，新令牌才作数。"""
     try:
         from bll.auth.service import refresh_token
 

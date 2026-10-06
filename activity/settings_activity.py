@@ -80,8 +80,8 @@ from ui.styles.loader import (
 )
 
 #: 「数据源」（链接本机 / 共享盘目录让系统去扫）2026-09-15 整组摘掉——用户「把整个应用里面
-#: 所有链接本地盘的接口全都弃用」。`data_sources` 表与 bll/sources/store.py 留着不动
-#: （共库没有 ALTER/DROP 权限，customer_overview 还在 JOIN 它），只是界面上没有入口了。
+#: 所有链接本地盘的接口全都弃用」。2026-10-05 起 `data_sources` 那张表程序也不读不建了
+#: （customer_overview 那条子查询拿掉；共库上那张由用户自己删），bll/sources/store.py 只剩客户档案那一半。
 _SECTIONS = (
     ("appearance", "外观"),
     ("account", "账号"),
@@ -945,11 +945,12 @@ class SettingsActivity(PageActivity):
             self._refresh_model()
 
     def _warm_after_login(self):
-        """登录成了：在后台迁一次旧的转换规则、刷一次规则与知识的本机快照（`bll.knowledge.startup.warm`）。
+        """登录成了：在后台刷一次规则与知识的本机快照（`bll.knowledge.startup.warm`）。
 
         2026-10-04（审计 s4）：原先只在启动时、换完令牌之后跑一次，启动以后才在这里登录的要再重启一次，
-        另一台电脑上的旧规则就一直交不上来。守护线程、一个字都不上屏（同启动那一条）；和启动那一条同时跑
-        也不会交两遍——`migrate_rules.run` 进程内有锁。返回起的那条线程（测试等它）。"""
+        转格式与核对才带得上公司库里的规则与知识。守护线程、一个字都不上屏（同启动那一条）；和启动那一条同时跑
+        只是各刷一遍快照（写是原子的）。返回起的那条线程（测试等它）。
+        2026-10-05（D14）：原先这一下还迁一次旧的转换规则，迁移整条链删了，只剩刷快照。"""
         import threading
 
         try:

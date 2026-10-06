@@ -1,6 +1,6 @@
 """客户工作台的聚合读取（bll/store/customer_overview.py）。
 
-锁三件事：文件四路并集且不含导出产物；找不到档案如实说；沟通记录那一段已经删了（2026-10-04 第五波 B5：
+锁三件事：文件三路并集且不含导出产物（第四路「客户资料源」2026-10-05 随资料源表退役拿掉了）；找不到档案如实说；沟通记录那一段已经删了（2026-10-04 第五波 B5：
 资源页那张沟通记录表随 D2 删掉之后只剩测试在调它；2026-10-05 连 `include_chat` 形参也删了，再传是 TypeError）。
 2026-09-24 资源页又加三件：文件清单（`_files`，资源页文件夹里的文件卡片走它）与 build_overview
 同一份文件、带 mtime；「所属订单」那一格按五路并集写（经任务单进了这一单的文件不再写成「未归属」）；
@@ -61,13 +61,9 @@ def _seed(conn):
     f_export = file("D:/out/分单.xlsx", order_id=o1, doc_kind="export")
     f_ledger = file("D:/out/台账.xlsx", doc_kind="ledger", customer="山东冠鲁玻璃")
     f_other = file("D:/客户/z.xls", order_id=o2, doc_kind="material_list")
-    # 老机器上 2026-09-05～09-15 链接过的客户文件夹：链接的增删改查 2026-10-04 删了（D6），
-    # 表与 customer_overview 那条按客户找资料源的子查询还在，所以这里直接往表里写一行
-    cur = conn.execute(
-        "INSERT INTO data_sources(label, root_path, customer_id, enabled, scan_mode)"
-        " VALUES(?,?,?,1,'manual')", ("山东冠鲁", "D:/客户/山东冠鲁", cid))
-    sid = int(cur.lastrowid)
-    f_source = file("D:/客户/山东冠鲁/d.png", doc_kind="unknown", source_id=sid)
+    # 一张客户标签挂着的图片（原先这一格是「经链接过的客户文件夹够着的那一份」：资料源那一路 2026-10-05 拿掉了，
+    # 见 test_a_file_reachable_only_through_an_old_folder_link_is_not_listed）
+    f_source = file("D:/客户/山东冠鲁/d.png", doc_kind="unknown", customer="冠鲁玻璃")
 
     for i, (at, who, text) in enumerate((
             ("2026-09-01 10:00:00", "张三", "料单发你了"),
@@ -102,6 +98,23 @@ def test_overview_files_union_and_excludes_exports():
     assert by_id[ids["f_tag"]]["preview_kind"] == "cad"
     assert by_id[ids["f_sheet"]]["preview_kind"] == "pdf"
     assert by_id[ids["f_source"]]["preview_kind"] == "image"
+    conn.close()
+
+
+def test_a_file_reachable_only_through_an_old_folder_link_is_not_listed():
+    """按客户筛文件不再经「链接过的客户文件夹」那一路（2026-10-05：资料源表退役，公司库实测 0 行、带 source_id 的
+    文件 0 行）：`files.source_id` 还留着一个老值的那一份，只经那一路够得着的就不再列在这家客户名下，查询里也不再
+    提那张表。"""
+    conn = db.connect(":memory:")
+    _seed(conn)
+    cur = conn.execute("INSERT INTO files(sha256, src_path, kind, doc_kind, source_id) VALUES('x', ?, 'k', '', 7)",
+                       ("D:/客户/山东冠鲁/e.pdf",))
+    linked = int(cur.lastrowid)
+    conn.commit()
+    ov = customer_overview.build_overview(conn, "山东冠鲁玻璃")
+    assert linked not in {f["id"] for f in ov["files"]}
+    conds, _params = customer_overview._files_where(LedgerFilter(customer_names=("山东冠鲁玻璃",)))   # noqa: SLF001
+    assert not any("source_id" in c for c in conds), conds
     conn.close()
 
 

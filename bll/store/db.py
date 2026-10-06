@@ -8,8 +8,23 @@
 - 枚举不用 CHECK 锁死（现场会扩），校验在 config 层。
 
 库文件位置：`<data_root>/erpf.db`（data_root 见 config/app.yaml；仓库内不落业务数据）。
-pending_ops 建表留着（共库没有 DROP 权限、老客户端兼容）；原先读写它的离线写队列
-bll/store/sync.py 生产代码从没调过，2026-10-04 按用户拍板删了（D3），现在没有代码读写这张表。
+
+退役的五张表（2026-10-05，用户「没人读写的表是哪几张我看着删」）：`skill_entries`（AI 规矩，2026-09-30 并进规则库）、
+`read_hints`（读图认知词典，2026-09-28 随读图纠错删了）、`pending_ops`（离线写队列，2026-10-04 D3 删了）、
+`data_sources`（链接客户文件夹，2026-09-15 撤入口、2026-10-04 D6 删读写；最后一个读它的 customer_overview 子查询
+2026-10-05 拿掉）、`doc_rules`（各人的转换规则，可选表；唯一读它的旧规则迁移 2026-10-05 D14 删了）。
+程序从这一版起**不读、不写、不建、不核对**它们（`_TABLES` / `_OPTIONAL_TABLES` / 补列 / 索引 / MySQL 列宽里都拿掉了，
+`--print-ddl` / `--print-grants` / `--check` / `--migrate` 跟着不提）。**程序哪里都不发 DROP**：
+老的单机库里留着它们不碍事（多一张表 `ensure_schema` 不管）；公司库上那几张由用户自己删，前提对五张**一样**
+（2026-10-05 复核改正：原先写成「四张先删、read_hints 后删」，像是前四张更安全，其实不是）：
+- **每一台机器都升到这一版之后才删任何一张**：0.9.0～0.13.1 的 `verify_schema` 要求四张必需表（read_hints 也在里面）
+  全在，缺哪一张都整台连不上库；0.11.0～0.13.1 登录时还会从 doc_rules 迁一次旧规则。read_hints 还有人在写
+  （隔几天 `MAX(updated_at)` 还在变）是「还有 0.9.0 客户端活着」唯一看得见的信号，所以删**任何一张**之前都先查它；
+- read_hints（0.9.0 客户端写的）与 doc_rules（各人旧的转换规则）里有数据，删之前先留底；
+- **没升完之前别照新版 `--print-grants` 新建或重建应用账号**：新版那份不再给这五张授权，而 MySQL 的
+  information_schema 只列账号有权限的表，老客户端照它核对就判成缺表、整台连不上（表其实还在）；
+  只改口令（`ALTER USER`）不受影响。
+`tests/test_retired_tables.py` 钉着。
 
 共库（2026-09-05）：`connect()` 按 config 的 `database.engine` 分流——sqlite 照旧；mysql 走
 bll/store/dbapi.connect_mysql（同一份 DDL 模板加 `erpf_` 前缀建在 RDS 上，翻译规则见 dbapi 文件头）。
@@ -286,15 +301,6 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
-_PENDING_OPS_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS {name} (
-    op_id TEXT PRIMARY KEY,
-    op_type TEXT NOT NULL DEFAULT '',
-    payload_json TEXT NOT NULL DEFAULT '{{}}',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
-)
-"""
-
 _CUSTOMERS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -321,24 +327,6 @@ CREATE TABLE IF NOT EXISTS {name} (
     source TEXT NOT NULL DEFAULT '',
     profile_json TEXT NOT NULL DEFAULT '{{}}',
     updated_at TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
-)
-"""
-
-# 客户资料来源：本地或共享盘上的文件夹。
-# **系统只读扫描，永不写入这些目录**——那是客户/业务的地盘，写坏了没法交代。
-# 与 app.yaml 的 data_root 是两码事：data_root 是系统自己的数据盘（库/缓存/
-# 导出/归档），单值；data_sources 可以挂很多个。
-_DATA_SOURCES_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS {name} (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    label TEXT NOT NULL DEFAULT '',
-    root_path TEXT NOT NULL DEFAULT '',
-    customer_id INTEGER,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    scan_mode TEXT NOT NULL DEFAULT 'manual',
-    last_scan_at TEXT NOT NULL DEFAULT '',
-    last_scan_note TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
@@ -452,34 +440,7 @@ CREATE TABLE IF NOT EXISTS {name} (
 """
 
 # ── v0.3 新表 ──
-
-# AI 要遵守的规矩（用户反馈第 13、14 条）。
-# **2026-09-30 起停用**：AI 规则并进公司知识表（「类型 = 规矩」的页，`bll/knowledge/`），
-# 这张表不再有代码读写。表留着——共库上不能 DROP，也留着 0.10.0 之前那几台机器照旧用；
-# 锦绣前程共库上它停用那天是 0 行。
-# **状态机与 remark_templates 完全同构**（status/seen_count/source_ref 三件套），
-# 那套「AI 提议 pending → 人工确认 confirmed」的闭环已经跑通两轮，直接照搬。
-#
-# 两条口径：
-# - `stage` + `category` 两列就是第 14 条要的「按步骤分的 bug 合集」——
-#   渲染成 md 时按这两列分文件，不另建表。
-# - `source_ref` 记「session:12/turn:47」，点一条能跳回它是怎么来的那一轮对话。
-_SKILL_ENTRIES_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS {name} (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    stage TEXT NOT NULL DEFAULT 'global',
-    category TEXT NOT NULL DEFAULT '',
-    title TEXT NOT NULL DEFAULT '',
-    body TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'pending',
-    severity TEXT NOT NULL DEFAULT 'hint',
-    seen_count INTEGER NOT NULL DEFAULT 1,
-    source_ref TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
-    confirmed_at TEXT NOT NULL DEFAULT ''
-)
-"""
+# （v0.3 的 AI 规矩表 2026-09-30 停用、2026-10-05 退役，见文件头「退役的五张表」）
 
 _CHECK_DISMISSALS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
@@ -489,30 +450,8 @@ CREATE TABLE IF NOT EXISTS {name} (
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 )
 """
-# 读图认知词典（用户反馈第 16 条「各种各样奇怪形状/颜色的标注」，读图纠错页签的那张表）。
-# **2026-09-28 起代码不再读写**：用户「把读图纠错的整个功能删掉」，`bll/readhints/`、
-# 页签、AI 工具 read_hint_propose 与料单识别提示词里的那一段全删了。表结构**故意留着**
-# （同 `sources` 那张表的先例）：共库上 `erpf_app` 没有 DROP 权，已装的 0.9.0 客户端
-# 仍在 `verify_schema` 里要它、也还在往里写；从 `_TABLES` 拿掉还会改 SCHEMA_STAMP 与
-# `--print-ddl` / `--print-grants` / 迁移拷贝。库里的行是用户数据，一行都别删。
-_READ_HINTS_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS {name} (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    hint_type TEXT NOT NULL DEFAULT 'layer',
-    pattern TEXT NOT NULL DEFAULT '',
-    meaning TEXT NOT NULL DEFAULT '',
-    scope TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'confirmed',
-    seen_count INTEGER NOT NULL DEFAULT 1,
-    source_ref TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
-    confirmed_at TEXT NOT NULL DEFAULT ''
-)
-"""
-# ⚠ read_hints.status 的建表默认值是 'confirmed'（历史失误，真库的表已按此建出，
-# _ensure_columns 改不了默认值）。2026-09-28 起本仓没有写入口了；哪天要恢复写入，
-# 必须显式传 status，绝不依赖默认值。
+# 读图认知词典那张表 2026-09-28 随读图纠错停用、2026-10-05 退役（见文件头「退役的五张表」）：
+# 共库上它还有 0.9.0 客户端写进去的 669 行（当天只读实测），表由用户自己删、删之前先看要不要留底。
 
 # 变更日志（2026-09-07 用户第 6 条「更改记录查看（log）」）：订单与文件的所有变动各记一行，
 # 谁（登录账号@机器）、何时、对哪单、动了什么、改前改后。只追加不改不删；界面「更改记录」页签按单号看。
@@ -532,22 +471,8 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
-# 转换规则，**按人存**（2026-09-20 用户：「把转换规则绑定用户，每个用户都有自己的规则……
-# 所以只是本地保存规则不可取」）。一行 = 一个人的一份提示词；`owner` 是登录账号，
-# 单机模式下是空串（那台机器上只有一个「人」）。正文整份存，不拆条目——拆了之后
-# 「同一条规矩在两台机器上被改成两样」要合并，而这是一份给模型看的文字，没有可合并的语义。
-# **2026-09-30 起只读**：「个人转换规则」撤掉（用户：「个人转换规则是完全弃用的，这个东西不应该独立于
-# ai 规则存在」），只在升级那一次由 `bll/knowledge/migrate_rules.py` 读一遍、把改过的条目交成 AI 规则的提议。
-_DOC_RULES_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS {name} (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    owner TEXT NOT NULL DEFAULT '',
-    name TEXT NOT NULL DEFAULT '',
-    body TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
-    updated_by TEXT NOT NULL DEFAULT ''
-)
-"""
+# 各人的转换规则那张可选表（2026-09-20 按人存、2026-09-30 只读）2026-10-05 退役：唯一读它的旧规则迁移删了（D14），
+# 见文件头「退役的五张表」。
 
 # 公司知识页（2026-09-26 用户「让 ai 在所有的功能里记住更多公司相关的内容……prompt wiki 还是 RAG」
 # 评估拍板：先做 prompt wiki）。一行 = 一页：给模型看的一段公司内容 + 几个看得见的键
@@ -581,6 +506,7 @@ CREATE TABLE IF NOT EXISTS {name} (
 """
 # 第三期（向量）预留：一页一个模型一行，向量存 JSON 数组。现在没有任何代码写它，
 # 只是与上面那张一起让管理员**一次**建齐。
+# 2026-10-05：至今没人读也没人写；要不要做向量检索还等用户拍板，所以这一次退役五张表时它照旧留着（可选表）。
 _KNOWLEDGE_VECTORS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -613,10 +539,10 @@ CREATE TABLE IF NOT EXISTS {name} (
 #: （同 CLAUDE.md 记的「往 `_ADDED_COLUMNS` 加列」那个坑，代价是一样的）。
 #: 所以：SQLite 上照建（`ensure_schema`）、DDL 照进 `--print-ddl` 给管理员，
 #: 但**核对时不要求它在**。用它的那条路自己兜住「表还没建」并如实说（`bll/knowledge/store`、
-#: `bll/knowledge/migrate_rules` 读 doc_rules 时表不在就当没有）。
+#: `bll/inbox/facts_store`）。
 #: 一句话：**没有这张表只是少一个功能，不能变成「谁都连不上库」。**
+#: （第一张可选表是各人的转换规则，2026-10-05 退役，见文件头。）
 _OPTIONAL_TABLES: dict[str, str] = {
-    "doc_rules": _DOC_RULES_TABLE_SQL,
     "knowledge_pages": _KNOWLEDGE_PAGES_TABLE_SQL,       # 2026-09-26 公司知识页
     "knowledge_vectors": _KNOWLEDGE_VECTORS_TABLE_SQL,   # 同日预留给第三期
     "inbox_facts": _INBOX_FACTS_TABLE_SQL,               # 2026-09-28 AI 收件箱：模型读到的
@@ -625,10 +551,7 @@ _OPTIONAL_TABLES: dict[str, str] = {
 _TABLES: dict[str, str] = {
     "orders": _ORDERS_TABLE_SQL,
     "form_drafts": _FORM_DRAFTS_TABLE_SQL,
-    "skill_entries": _SKILL_ENTRIES_TABLE_SQL,
-    "read_hints": _READ_HINTS_TABLE_SQL,
     "customers": _CUSTOMERS_TABLE_SQL,
-    "data_sources": _DATA_SOURCES_TABLE_SQL,
     "price_books": _PRICE_BOOKS_TABLE_SQL,
     "price_items": _PRICE_ITEMS_TABLE_SQL,
     "price_rules": _PRICE_RULES_TABLE_SQL,
@@ -649,9 +572,10 @@ _TABLES: dict[str, str] = {
     "chat_turns": _CHAT_TURNS_TABLE_SQL,
     "chat_messages": _CHAT_MESSAGES_TABLE_SQL,
     "kb_entries": _KB_ENTRIES_TABLE_SQL,
-    "pending_ops": _PENDING_OPS_TABLE_SQL,
-    "change_log": _CHANGE_LOG_TABLE_SQL,      # 第 28 张（2026-09-07）
+    "change_log": _CHANGE_LOG_TABLE_SQL,      # 2026-09-07（当时的第 28 张）
 }
+# 2026-10-05 起必需的是这 24 张：原先的 28 张里退役了四张（见文件头「退役的五张表」），名单里一张都别加回来，
+# 加回来就是让每一台机器重新要求公司库里有它（`tests/test_retired_tables.py` 钉着）。
 
 _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_files_order ON files(order_id)",
@@ -682,7 +606,7 @@ _INDEXES = (
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_name ON customers(name)",
     # ERP 客户编号：导入客户资料表按它幂等（2026-09-05）
     "CREATE INDEX IF NOT EXISTS idx_customers_no ON customers(customer_no)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_sources_root ON data_sources(root_path)",
+    # 链接客户文件夹那张表上的 idx_sources_root 随表退役（2026-10-05）；files.source_id 这一列与索引留着
     "CREATE INDEX IF NOT EXISTS idx_files_source ON files(source_id)",
     # 增量扫描靠 (路径, 修改时间, 大小) 判变——共享盘上大文件算 sha256 很慢
     "CREATE INDEX IF NOT EXISTS idx_files_srcpath ON files(src_path)",
@@ -692,10 +616,7 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_qlines_quote ON quote_lines(quote_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_drafts_key"
     " ON form_drafts(form_key, COALESCE(order_id, -1))",
-    # v0.3
-    "CREATE INDEX IF NOT EXISTS idx_skills_stage ON skill_entries(stage, status)",
-    "CREATE INDEX IF NOT EXISTS idx_skills_cat ON skill_entries(category, status)",
-    "CREATE INDEX IF NOT EXISTS idx_hints_type ON read_hints(hint_type, status)",
+    # v0.3（AI 规矩与读图词典那三条 idx_skills_stage / idx_skills_cat / idx_hints_type 随表退役，2026-10-05）
     # 右栏快捷动作原先是全表扫
     "CREATE INDEX IF NOT EXISTS idx_kb_kind ON kb_entries(kind, status, sort_order)",
     "CREATE INDEX IF NOT EXISTS idx_findings_file ON check_findings(file_id)",
@@ -755,12 +676,8 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         # 于是导出的备注列每一格都是空的（2026-08-28 实测）。
         "notes_json": "TEXT NOT NULL DEFAULT '[]'",
     },
-    "read_hints": {
-        # v0.3 后补：与 remark_templates 的三态闭环对齐（确认时间、最近改动时间）。
-        # 真库的表已存在，靠这里补列。
-        "updated_at": "TEXT NOT NULL DEFAULT ''",
-        "confirmed_at": "TEXT NOT NULL DEFAULT ''",
-    },
+    # read_hints 的两列（updated_at / confirmed_at）随表退役（2026-10-05）：留着的话 verify_schema 会照旧要求
+    # 公司库里有那张表的那两列，用户删了表就谁都连不上库
     "chat_sessions": {
         # 维护模式会话：只有它能确认/修改/删除 skill
         "mode": "TEXT NOT NULL DEFAULT 'normal'",
@@ -851,11 +768,7 @@ _MYSQL_COLUMN_TYPES: dict[str, str] = {
     "normalize_dict.dict_type": "VARCHAR(64)", "normalize_dict.variant": "VARCHAR(200)",
     "orders.customer": "VARCHAR(200)", "orders.contract_no": "VARCHAR(100)",
     "customers.name": "VARCHAR(200)", "customers.customer_no": "VARCHAR(32)",
-    "data_sources.root_path": "VARCHAR(500)",
     "form_drafts.form_key": "VARCHAR(100)",
-    "skill_entries.stage": "VARCHAR(64)", "skill_entries.status": "VARCHAR(32)",
-    "skill_entries.category": "VARCHAR(64)",
-    "read_hints.hint_type": "VARCHAR(64)", "read_hints.status": "VARCHAR(32)",
     "kb_entries.kind": "VARCHAR(32)", "kb_entries.status": "VARCHAR(32)",
     "chat_messages.customer": "VARCHAR(200)", "chat_messages.sent_at": "VARCHAR(32)",
     "chat_messages.source_ref": "VARCHAR(191)",
@@ -883,7 +796,8 @@ def mysql_schema(prefix: str = "erpf_") -> dict:
     """
     from bll.store import dbapi
 
-    # 可选表也要进 DDL：管理员照着建了，「规则跟着人走」才成立；没建也不影响连库
+    # 可选表也要进 DDL：管理员照着建了，公司知识页与收件箱记下的事实才存得进公司库；没建也不影响连库
+    # （2026-10-05：原先这里写的「规则跟着人走」说的是 doc_rules，那张表同日退役了）
     tables = [(name, dbapi.to_mysql_ddl(name, ddl.format(name=name), prefix=prefix,
                                         column_types=_MYSQL_COLUMN_TYPES))
               for name, ddl in {**_TABLES, **_OPTIONAL_TABLES}.items()]
@@ -899,7 +813,8 @@ _VERIFIED: set[str] = set()
 
 
 def verify_schema(conn) -> None:
-    """MySQL 上不建表，只核对 28 张表与补列齐不齐；进程内每个库只核一次。缺什么说什么。"""
+    """MySQL 上不建表，只核对必需的那几张表（`_TABLES`，2026-10-05 起 24 张）与补列齐不齐；进程内每个库只核一次。
+    缺什么说什么。公司库里多出来的表（退役还没删的那几张、若依的）不管。"""
     from bll.store import dbapi
 
     key = f"{conn.host}/{conn.database}/{conn.prefix}"
@@ -1056,9 +971,9 @@ def _open_mysql(cfg: dict):
 
     # **可选表也要进这张名单**：它只管「SQL 里这个名字要不要加 erpf_ 前缀」，
     # 与「必须存在」无关（那是 verify_schema 的事，它只看 _TABLES）。
-    # 漏了的后果很隐蔽：`SELECT … FROM doc_rules` 不会被翻成 `erpf_doc_rules`，
-    # 于是 1146 报的是 `doc_rules` ——看着正好像「表还没建」，
-    # 管理员照着建了 `erpf_doc_rules` 也永远好不了（2026-09-20 写规则同步时差点漏掉）。
+    # 漏了的后果很隐蔽：`SELECT … FROM knowledge_pages` 不会被翻成 `erpf_knowledge_pages`，
+    # 于是 1146 报的是不带前缀的那个名字——看着正好像「表还没建」，管理员照着建了带前缀的那张也永远好不了
+    # （2026-09-20 写规则同步时差点漏掉，当时那张可选表 2026-10-05 已退役）。
     return dbapi.connect_mysql(cfg, tables=tuple({**_TABLES, **_OPTIONAL_TABLES}),
                                verify=verify_schema)
 
@@ -1133,7 +1048,7 @@ def _schema_stamp_text() -> str:
 
 #: 这一版 schema 的章（2026-09-25 切页卡顿那一轮）：DDL / 补列 / 索引全文的 CRC32，压成正的 31 位整数
 #: （SQLite 的 `PRAGMA user_version` 是 32 位有符号整数）。`ensure_schema` 跑干净之后写进库；
-#: `connect()` 先读它，与这一版相等就跳过 28 张表 + 40 多条索引那一串 `CREATE … IF NOT EXISTS`
+#: `connect()` 先读它，与这一版相等就跳过二十几张表 + 40 来条索引那一串 `CREATE … IF NOT EXISTS`
 #: ——它们本来就是幂等的，但每开一次连接都要执行一遍，切一次页要开好几次连接。
 #: **章永远不是 0**（0 = 从没盖过章 = 老库，必须全跑一遍补列）。MySQL 那条路不看它。
 SCHEMA_STAMP = (zlib.crc32(_schema_stamp_text().encode("utf-8")) & 0x7FFFFFFF) or 1

@@ -61,8 +61,8 @@ def test_dict_page_buttons_follow_caps(temp_db, as_user):
             for n in ("confirm_btn", "hide_btn", "delete_btn")]
     off.append(page._pages.import_btn)                                          # noqa: SLF001
     assert not any(b.isEnabled() for b in off)
-    # 「AI 规矩」页签的「从文件导入」人人可点（2026-10-04）：拷来的旧转换规则交的都是待确认的提议，
-    # 导 .erpfkb.md 的权限闸在 bll
+    # 「AI 规矩」页签的「从文件导入」人人可点（2026-10-04）。2026-10-05 旧转换规则那一支删了（D14），按键照旧
+    # 人人可点：导进「我自己」不用权限，往公司共享里导 .erpfkb.md 的权限闸在 bll
     assert page._rules.import_btn.isEnabled()                                   # noqa: SLF001
     as_user(_who("kb.edit", "rules.edit", "kb.review"))
     page.refresh_dict()

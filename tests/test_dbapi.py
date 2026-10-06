@@ -21,9 +21,10 @@ import pytest  # noqa: E402
 
 from bll.store import db, dbapi  # noqa: E402
 
-# 2026-09-20 起还有一档「可选表」（`doc_rules`，转换规则按人存）：**SQL 翻译要认它**
-# （不然 `FROM doc_rules` 不会被翻成 `erpf_doc_rules`），但 `verify_schema`
+# 2026-09-20 起还有一档「可选表」（如今是知识页、向量、收件箱那三张；第一张「转换规则按人存」2026-10-05 退役）：
+# **SQL 翻译要认它**（不然 `FROM knowledge_pages` 不会被翻成 `erpf_knowledge_pages`），但 `verify_schema`
 # 不要求它存在——共库上 erpf_app 没有建表权，要求它存在就是「谁都连不上库」。
+# 2026-10-05 退役的五张表不在这两张名单里，下面的翻译例子也换成了还在用的表（`tests/test_retired_tables.py`）。
 TABLES = tuple({**db._TABLES, **db._OPTIONAL_TABLES})  # noqa: SLF001
 REQUIRED_TABLES = tuple(db._TABLES)  # noqa: SLF001
 PREFIX = "erpf_"
@@ -41,15 +42,15 @@ def test_translate_placeholders_prefix_time_and_ignore():
     assert _tx("UPDATE task_sheets SET order_id = ? WHERE id IN (?,?)") == \
         "UPDATE erpf_task_sheets SET order_id = %s WHERE id IN (%s,%s)"
     assert _tx("DELETE FROM task_lines WHERE task_sheet_id = ?") == "DELETE FROM erpf_task_lines WHERE task_sheet_id = %s"
-    assert _tx("SELECT c.name FROM data_sources s JOIN customers c ON c.id = s.customer_id") == \
-        "SELECT c.name FROM erpf_data_sources s JOIN erpf_customers c ON c.id = s.customer_id"
+    assert _tx("SELECT c.name FROM files f JOIN customers c ON c.name = f.customer") == \
+        "SELECT c.name FROM erpf_files f JOIN erpf_customers c ON c.name = f.customer"
     # 限定名 table.col 也加前缀；列名 customer 不会碰到表 customers
     assert _tx("SELECT 1 WHERE d.rule_id = check_findings.rule_id AND customer = ?") == \
         "SELECT 1 WHERE d.rule_id = erpf_check_findings.rule_id AND customer = %s"
     assert _tx("UPDATE orders SET customer = ?, updated_at = datetime('now', '+8 hours') WHERE id = ?") == \
         "UPDATE erpf_orders SET customer = %s, updated_at = NOW() WHERE id = %s"
-    assert _tx("INSERT OR IGNORE INTO pending_ops(op_id) VALUES(?)") == \
-        "INSERT IGNORE INTO erpf_pending_ops(op_id) VALUES(%s)"
+    assert _tx("INSERT OR IGNORE INTO check_dismissals(rule_id) VALUES(?)") == \
+        "INSERT IGNORE INTO erpf_check_dismissals(rule_id) VALUES(%s)"
     # 已带前缀的不重复加；information_schema 不碰
     assert _tx("SELECT 1 FROM erpf_files") == "SELECT 1 FROM erpf_files"
     assert _tx("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()") == \
@@ -130,13 +131,13 @@ def test_no_sqlite_only_null_safe_equality():
 # ---------------------------------------------------------------- DDL
 
 def test_mysql_ddl_for_every_table():
-    """建表语句要覆盖**每一张**表，含可选那一档——管理员照着建了，
-    「规则跟着人走」才成立；漏了它，那个功能在所有云端机器上永远是本机模式。"""
+    """建表语句要覆盖**每一张**表，含可选那一档——管理员照着建了，公司知识与收件箱的结论才存得进公司库；
+    漏了它，那个功能在所有云端机器上永远是本机模式（当初是「规则跟着人走」那张，2026-10-05 退役）。"""
     schema = db.mysql_schema(PREFIX)
     names = [n for n, _ in schema["tables"]]
     assert names == list(TABLES)
-    assert "doc_rules" in names
-    assert "doc_rules" not in REQUIRED_TABLES, "可选表不许进 verify_schema 的必需名单"
+    assert "knowledge_pages" in names
+    assert "knowledge_pages" not in REQUIRED_TABLES, "可选表不许进 verify_schema 的必需名单"
     for name, ddl in schema["tables"]:
         assert ddl.startswith(f"CREATE TABLE IF NOT EXISTS {PREFIX}{name} (")
         assert ddl.endswith("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci")

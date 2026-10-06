@@ -7,8 +7,7 @@
 - 挑选：规则与知识页同一套键；规则**一条不裁**（预算再小也全带）、照文件顺序、通用在前；
   `forms` 版式只在填厂里那几种单据时带；必守的标题另记一份，填单据时在原文之后再点一次名；
 - 权限：规矩（AI 规则）要「维护 AI 规则」，另外三类要「维护知识库」，一次动两类两项都要；
-- 迁移：出厂原样的条目不交、改过的交成待确认、旧序号互指换成标题、整节写的节整节一条、
-  交成了才改名留底并记标记、库出错什么都不改、第二次不重交；
+- （迁移那几条 2026-10-05 随旧规则迁移整条链删了，见文中「迁移」那一节的说明）；
 - 本机一份快照都没有时，转格式那条路如实说一句；
 - 对话里的 skill_* 工具读写规则库；随程序发的规则被改时另存一条同 slug 的；
 - 界面：「AI 规矩」页签只列规则、「公司知识」页签不列规则；格式页「转换规则」跳过去并筛成转格式。
@@ -194,119 +193,10 @@ def test_list_pages_splits_rules_from_knowledge(conn, as_user) -> None:
 
 # ---------------------------------------------------------------- 迁移
 
-_OLD = """# 单据格式细节
-
-## common 每种单据都适用
-
-一、需方和项目名称是两样东西，别混。
-
-- `customer`（需方）= 下这一单的那家公司的全称，这一句是这台机器上改过的。
-
-二、我们厂加的一条：日期照原件抄。
-
-- 依据：样本 1 份。
-
-## contract 加工承揽合同
-
-五、加工要求照 common 第一条那样区分需方。
-
-## order 订单
-
-- 最右栏的备注照抄。
-- 业务经理原件上有就抄。
-"""
-
-
-def test_the_plan_skips_shipped_entries_and_proposes_the_rest() -> None:
-    from bll.knowledge.migrate_rules import entries_of, fingerprint, plan
-
-    entries = entries_of(_OLD)
-    assert [e.key for e in entries] == [("common", "一"), ("common", "二"), ("contract", "五"),
-                                       ("order", "all")], "按序号切；按「- 」写的节整节一条"
-    known = frozenset({fingerprint("order", entries[3].text)})     # order 那一节假装是出厂原样
-    got = plan([("本机", _OLD)], known=known, existing=set())
-    slugs = [p.slug for p in got.pages]
-    assert got.unchanged == 1 and len(got.pages) == 3
-    assert slugs[0] == "fmt-customer-vs-project", "旧模板里就有的那条，用随包规则的 slug（确认后盖住它）"
-    assert all(p.kind == "rule" and p.status == "pending" and p.owner == "" for p in got.pages)
-    assert got.pages[0].layout == "forms" and got.pages[2].layout == "contract"
-    contract = got.pages[2]
-    assert "第一条" not in contract.body and "「需方和项目名称是两样东西，别混」那条" in contract.body
-    assert "换成了标题" in contract.source_ref
-
-
-def test_a_dash_without_a_space_does_not_stay_in_the_title() -> None:
-    """2026-10-01 张浩雨那台机器真迁出来一条标题「-加工要求规则按此顺序」：条目符号后面没空格。
-    指纹不受影响（`normalize_text` 一个字没动，否则和出厂指纹表对不上）。"""
-    from bll.knowledge.migrate_rules import _title_of, fingerprint
-
-    assert _title_of("-加工要求规则按此顺序") == "加工要求规则按此顺序"
-    assert _title_of("- 加工要求规则按此顺序") == "加工要求规则按此顺序"
-    assert fingerprint("common", "-甲") != fingerprint("common", "甲")
-
-
-def test_the_real_shipped_versions_are_known() -> None:
-    """git 里随程序发过的每一版，逐条都在指纹表里（生成器 tools/make_legacy_rule_hashes.py）。"""
-    from bll.knowledge.legacy_rule_hashes import SHIPPED
-
-    assert len(SHIPPED) >= 20
-
-
-def _patch_migration_dirs(monkeypatch, tmp_path):
-    from bll.knowledge import migrate_rules
-
-    cfg_dir = tmp_path / "config"
-    cfg_dir.mkdir()
-    monkeypatch.setattr(migrate_rules, "_config_dir", lambda: cfg_dir)
-    return cfg_dir
-
-
-def test_run_proposes_renames_and_marks_then_does_nothing_twice(conn, as_user, monkeypatch, tmp_path) -> None:
-    from bll.knowledge import migrate_rules
-
-    as_user(_who())                                    # 没有任何维护权限：提议照样交得上
-    cfg_dir = _patch_migration_dirs(monkeypatch, tmp_path)
-    (cfg_dir / "prompt_doc_format.md").write_text(_OLD, encoding="utf-8")
-
-    got = migrate_rules.run(conn, "sales")
-    assert got.done and got.proposed == 4, got.said
-    rows = conn.execute("SELECT status, kind, owner FROM knowledge_pages").fetchall()
-    assert len(rows) == 4 and all(tuple(r) == ("pending", "rule", "") for r in rows)
-    assert not (cfg_dir / "prompt_doc_format.md").exists()
-    assert list(cfg_dir.glob("prompt_doc_format.md.migrated-*.bak")), "改名留底，不删"
-    assert "sales" in (cfg_dir / migrate_rules.MARKER_NAME).read_text(encoding="utf-8")
-
-    again = migrate_rules.run(conn, "sales")
-    assert again.done and again.proposed == 0
-    assert conn.execute("SELECT COUNT(*) FROM knowledge_pages").fetchone()[0] == 4
-
-
-def test_run_changes_nothing_when_the_database_fails(conn, as_user, monkeypatch, tmp_path) -> None:
-    from bll.knowledge import migrate_rules, store
-
-    as_user(_who())
-    cfg_dir = _patch_migration_dirs(monkeypatch, tmp_path)
-    (cfg_dir / "prompt_doc_format.md").write_text(_OLD, encoding="utf-8")
-    monkeypatch.setattr(store, "_add_page", lambda *_a, **_k: (False, "没存进公司库。", True))
-
-    got = migrate_rules.run(conn, "sales")
-    assert not got.done and "没存进公司库" in got.said
-    assert (cfg_dir / "prompt_doc_format.md").exists(), "库出错就什么都不改，下次再试"
-    assert not (cfg_dir / migrate_rules.MARKER_NAME).exists()
-
-
-def test_the_cloud_copy_is_migrated_once_per_person(conn, as_user, monkeypatch, tmp_path) -> None:
-    from bll.knowledge import migrate_rules
-
-    as_user(_who())
-    cfg_dir = _patch_migration_dirs(monkeypatch, tmp_path)
-    conn.execute("INSERT INTO doc_rules(owner, name, body, updated_at) VALUES(?,?,?,?)",
-                 ("sales", "prompt_doc_format.md", _OLD, "2026-09-29 10:00:00"))
-    conn.commit()
-    assert migrate_rules.run(conn, "sales").proposed == 4
-    assert migrate_rules.run(conn, "sales").proposed == 0, "公司库那一行不动，靠标记认迁过没有"
-    assert migrate_rules.run(conn, "boss").proposed == 0, "别人没有那一行"
-    assert "boss" in (cfg_dir / migrate_rules.MARKER_NAME).read_text(encoding="utf-8")
+# 原先这里有六条迁移用例（出厂原样的不交、改过的交成待确认、改名留底记标记、库出错什么都不改、公司库那一行
+# 每人只迁一次、出厂指纹表）。2026-10-05 用户「旧规则迁移代码肯定是可以删了」（D14），`bll/knowledge/migrate_rules.py`
+# 与指纹表整条链删了，用例随之删掉；删掉之后那几样不再长回来由 `tests/test_wave5_dead_code_gone.py` 钉着，
+# 启动时那一步只剩刷快照由 `tests/test_knowledge_warm.py` 钉着。
 
 
 # ---------------------------------------------------------------- 没有快照要说出来

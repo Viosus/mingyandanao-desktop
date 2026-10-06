@@ -469,14 +469,7 @@ def main() -> int:
 
         InboxExcuseDialog(None, **demo_kwargs()).exec()
     cases.append(("资源页 AI收件箱 不算缺小窗", _inbox_excuse))
-
-    def _legacy_rules_preview():
-        # 2026-10-04「AI 规矩」页签导入旧转换规则之前的预检窗：QDialog，真 exec 得到；示例预检（不连库、不调模型），
-        # 关掉 = 什么都不交
-        from ui.widgets.legacy_rules_dialog import LegacyRulesDialog, demo_preview
-
-        return LegacyRulesDialog(window, demo_preview(), file_name="示例.erpfrules.md").exec()
-    cases.append(("知识库 导入旧转换规则（预检窗）", _legacy_rules_preview))
+    # 「知识库 导入旧转换规则（预检窗）」那一扇 2026-10-05 随旧规则迁移整条链删了（D14）
 
     def _order_picker():
         from ui.widgets.order_picker_dialog import OrderPickerDialog

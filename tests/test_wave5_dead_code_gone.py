@@ -9,6 +9,13 @@
 `include_chat` 形参删掉之后没人读的 `chat_records` 读法、明言大脑那一片只剩测试在读的 24 样原句与九个一行取值、
 会话记录卡片上抄着的第二份折行布局）同样登记在这里。
 
+2026-10-05 D14（用户「旧规则迁移代码肯定是可以删了」，规则库的主人 erpf-24 点过头）：旧的转换规则迁移整条链
+——`bll/knowledge/migrate_rules.py`、出厂指纹表 `legacy_rule_hashes.py` 与它的生成器、只剩迁移在用的
+`bll/formats/rules_doc.py`、导入旧规则的预检窗 `ui/widgets/legacy_rules_dialog.py`、知识库「从文件导入」里认旧格式
+那一支——整个删了，模块与名字登记在 `GONE_MODULES` / `GONE` 末尾。那不是没人调的死代码，是用户拍板撤掉的功能；
+登记在这里是同一个理由：别有人「顺手」接回来。`bll/formats/rules_doc` 原先在 `GONE` 里钉着四个编辑件，
+整个模块删了之后改由 `GONE_MODULES` 钉。
+
 为什么要钉：这些名字一旦有人「顺手」加回来，十有八九又是一个没人调、却被测试锁着的壳——
 正是这一轮花了五波去清的那种东西。真要接回某一样，先把这里那一行删掉，并在模块文件头写明谁调它。
 """
@@ -31,11 +38,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 #: (模块, 类名或空串, 名字)
 GONE = (
-    # 规则窗删掉之后剩下的编辑件（2026-09-30 规则窗撤了）
-    ("bll.formats.rules_doc", "", "make_entry"),
-    ("bll.formats.rules_doc", "", "set_entry_text"),
-    ("bll.formats.rules_doc", "", "NEW_BODY"),
-    ("bll.formats.rules_doc", "", "_cn_number"),
     # 从 v0.1.0 起就没人调的模型抽槽位
     ("bll.remarks.slots", "", "extract_slots_llm"),
     # 写下之后一次都没用过的图标圆底
@@ -138,6 +140,28 @@ GONE = (
     ("ui.widgets.tab_strip", "TabStrip", "backdrop"),
     # 收成一份（choice_chips.FlowLayout）之后不该再有的第二份
     ("ui.widgets.brain.visit_list", "", "_FlowLayout"),
+    # ---- 2026-10-05 D14：旧的转换规则迁移整条链删了 ----
+    # 知识库「从文件导入」认旧格式那一支：预检窗、等人点、后台查冲突、把结果填回窗里
+    ("activity.knowledge_pages_panel", "PagesPanel", "_import_legacy"),
+    ("activity.knowledge_pages_panel", "PagesPanel", "_ask_legacy"),
+    ("activity.knowledge_pages_panel", "PagesPanel", "_start_legacy_check"),
+    ("activity.knowledge_pages_panel", "PagesPanel", "_on_legacy_checked"),
+    ("activity.knowledge_pages_panel", "PagesPanel", "legacy_hook"),
+)
+
+#: 整个模块 / 脚本删掉的（2026-10-05 D14）。`bll.formats.rules_doc` 原先在 `GONE` 里钉着四个编辑件，模块删了改钉这里
+GONE_MODULES = (
+    "bll.knowledge.migrate_rules",
+    "bll.knowledge.legacy_rule_hashes",
+    "bll.formats.rules_doc",
+    "ui.widgets.legacy_rules_dialog",
+)
+GONE_FILES = (
+    "bll/knowledge/migrate_rules.py",
+    "bll/knowledge/legacy_rule_hashes.py",
+    "bll/formats/rules_doc.py",
+    "ui/widgets/legacy_rules_dialog.py",
+    "tools/make_legacy_rule_hashes.py",
 )
 
 
@@ -153,3 +177,25 @@ def test_the_drawing_text_digest_module_is_gone() -> None:
     """「AI 整理图内文字」（bll/dwg/text_digest.py）：唯一的调用方是 2026-09-06 删掉的图纸页。"""
     assert importlib.util.find_spec("bll.dwg.text_digest") is None
     assert not (ROOT / "bll" / "dwg" / "text_digest.py").exists()
+
+
+@pytest.mark.parametrize("module", GONE_MODULES)
+def test_deleted_modules_stay_deleted(module: str) -> None:
+    assert importlib.util.find_spec(module) is None, f"{module} 又回来了"
+
+
+@pytest.mark.parametrize("rel", GONE_FILES)
+def test_deleted_files_stay_deleted(rel: str) -> None:
+    assert not (ROOT / rel).exists(), f"{rel} 又回来了"
+
+
+def test_the_panel_no_longer_keeps_the_preview_window_state() -> None:
+    """预检窗那几格实例状态（开着的那一扇、它摆的预检、AI 那一步的批次号、离屏用例看的那一扇）随 D14 一起删了：
+    它们是 `__init__` 里赋的，`GONE` 那张按类查的名单逮不到，这里按源码查。"""
+    import re
+
+    src = (ROOT / "activity" / "knowledge_pages_panel.py").read_text(encoding="utf-8")
+    for pattern in (r"self\._legacy_dialog", r"self\._legacy_preview", r"self\._legacy_key",
+                    r"last_legacy_dialog", r"LegacyRulesDialog", r"import migrate_rules",
+                    r"migrate_rules\.", r"\*\.erpfrules\.md"):
+        assert not re.search(pattern, src), pattern

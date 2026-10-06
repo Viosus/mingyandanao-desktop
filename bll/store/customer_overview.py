@@ -14,7 +14,9 @@
   （标准名 / 简称 / 别名 / 单据里出现过的名字，**只认相等**）；没命中按包含匹配。
 - **几个页签共用一份条件**（bll/store/order_filter.LedgerFilter，用户第 1 条）：
   - 台账：任务单表按全部条件筛，日期 = 制单日期；
-  - 文件：客户条件走四路并集（文件自带客户标签 / 订单挂的 / 任务单来源文件 / 客户资料源），
+  - 文件：客户条件走三路并集（文件自带客户标签 / 订单挂的 / 任务单来源文件；第四路「客户资料源」——链接过的
+    客户文件夹 `files.source_id` → 资料源表——2026-10-05 拿掉：入口 09-15 撤了、读写 10-04 删了，那天实测公司库里
+    资料源 0 行、带 source_id 的文件 0 行，表随后由用户自己删，这条子查询留着就是连库时引用一张要删的表），
     单号条件走五路并集（文件挂单号 / 它解析出的任务单、料单、合同挂单号），
     任务单号 / 项目 / 业务员 / 等级经 task_sheets 反查，**日期 = 文件登记时间**。
   **导出产物不算文件**（doc_kind 在 `_NOT_CUSTOMER_DOC_KINDS` 里的是交付页与台账的事）。
@@ -457,11 +459,8 @@ def _files_where(f: LedgerFilter, *, include_outputs: bool = False,
             f"(customer IN ({holes})"
             f" OR order_id IN (SELECT id FROM orders WHERE customer IN ({holes}))"
             f" OR id IN (SELECT file_id FROM task_sheets"
-            f"           WHERE file_id IS NOT NULL AND customer IN ({holes}))"
-            f" OR source_id IN (SELECT s.id FROM data_sources s"
-            f"                  JOIN customers c ON c.id = s.customer_id"
-            f"                  WHERE c.name IN ({holes})))")
-        params += names * 4
+            f"           WHERE file_id IS NOT NULL AND customer IN ({holes})))")
+        params += names * 3
     elif f.customer:
         like = f"%{f.customer}%"
         conds.append(

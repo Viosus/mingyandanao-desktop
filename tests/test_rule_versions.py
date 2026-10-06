@@ -303,28 +303,24 @@ def test_a_mask_row_never_lands_on_a_suffixed_slug(conn, as_user):
 
 # ---------------------------------------------------------------- 公司库里自写规则的两个版本（评审第 1 条）
 
-_MACHINE_A = ("## common 每种单据都适用\n\n八、加工要求规则按此顺序\n\n"
-              "- 切割：底单有要求就写进合同；\n- 磨边：精磨四边；\n- 钢化：钢化。\n")
+_MACHINE_A = "- 切割：底单有要求就写进合同；\n- 磨边：精磨四边；\n- 钢化：钢化。"
 _MACHINE_B = _MACHINE_A.replace("- 切割：底单有要求就写进合同；", "- 切割：一律不写进合同；")
 
 
-def _migrate(conn, monkeypatch, tmp_path, name: str, text: str) -> None:
-    from bll.knowledge import migrate_rules
-
-    cfg = tmp_path / f"{name}_config"
-    cfg.mkdir()
-    (cfg / migrate_rules.LEGACY_NAME).write_text(text, encoding="utf-8")
-    monkeypatch.setattr(migrate_rules, "_config_dir", lambda: cfg)
-    got = migrate_rules.run(conn, "czzhy")
-    assert got.done and got.proposed == 1, got.said
+def _moved_in(conn, machine: str, body: str) -> None:
+    """公司库里一条两台电脑各交上来一份的自写规则，来历照旧规则迁移当年写的那句（「从…迁来」）。
+    迁移 2026-10-05 删了（D14），这样的行在公司库里照旧有，程序照旧要认得出它们是同一条的两个版本
+    （`versions._MOVED_RE` 因此留着）；原先这里调迁移去造这两行，现在直接写进库。"""
+    _add(conn, "", "加工要求规则按此顺序", body,
+         source_ref=f"从张浩雨（czzhy） 这台电脑（{machine}）上的转换规则迁来（旧 common 节第八条）")
 
 
-def test_two_machines_versions_of_a_self_written_rule(conn, as_user, monkeypatch, tmp_path):
+def test_two_machines_versions_of_a_self_written_rule(conn, as_user):
     """张浩雨自写的那条（#9 那种，不是随包规则）两台电脑各迁一次、差一行：逐字指纹拦不住，
     程序照样认出是同一条的两个版本；两条都不能单独确认；二选一后留下的那条 slug 改回基名。"""
     as_user(_who())
-    _migrate(conn, monkeypatch, tmp_path, "A", _MACHINE_A)
-    _migrate(conn, monkeypatch, tmp_path, "B", _MACHINE_B)
+    _moved_in(conn, "PC-A", _MACHINE_A)
+    _moved_in(conn, "PC-B", _MACHINE_B)
     rows = {r["slug"]: int(r["id"]) for r in conn.execute("SELECT id, slug FROM knowledge_pages")}
     base = "加工要求规则按此顺序"
     assert set(rows) == {base, f"{base}-2"}

@@ -7,7 +7,7 @@
 
 用法
     python tools/db_migrate_to_mysql.py --print-ddl [--prefix erpf_]
-        打印 28 张表的建表语句 + 索引语句（MySQL 8.0.13+），管理员账号在 RDS 上执行。
+        打印全部表（必需的 + 可选的）的建表语句 + 索引语句（MySQL 8.0.13+），管理员账号在 RDS 上执行。
     python tools/db_migrate_to_mysql.py --print-grants [--user erpf_app] [--host %] [--db jxqchrm2026]
         打印建专用账号与授权的语句：erpf_* 逐表 DML，若依 5 张表只读。
     python tools/db_migrate_to_mysql.py --check
@@ -17,6 +17,13 @@
         结束逐表比对行数。
 
 退出码：0 成功 / 1 参数或校验没通过 / 2 连不上数据库
+
+2026-10-05：五张退役的表（`bll/store/db.py` 文件头「退役的五张表」）从 `db._TABLES` / `_OPTIONAL_TABLES` 里拿掉了，
+四个子命令都照那两张名单走，于是建表、授权、核对、迁数据都不再提它们（老的单机库里那几张的行不迁）。
+**本脚本不印任何 DROP**：公司库上那几张由用户自己删。
+**还有老版本客户端在用时，别照这一版 `--print-grants` 的输出新建或重建应用账号**（同日复核补）：它不再给那五张
+授权，而 MySQL 的 information_schema 只列账号有权限的表，老客户端的 `verify_schema` 照它核对就判成缺表、整台连不上
+（表其实还在）。只改口令用 `ALTER USER`，不受影响。删表的前提与顺序见 `bll/store/db.py` 文件头。
 """
 
 from __future__ import annotations

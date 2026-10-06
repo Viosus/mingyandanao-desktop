@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """规则库「确认与二选一」那一批的复核修补（2026-10-04，复核后成立的发现逐条修，每条一个修之前红的用例）。
 
-锁住的（`bll/knowledge/store.py` / `versions.py` / `conflicts.py` / `migrate_rules.py`）：
+锁住的（`bll/knowledge/store.py` / `versions.py` / `conflicts.py`）：
 - **落回基名**：二选一「留第二台那条、关掉已确认的 #8」之后，留下的那条落回随包 slug S（S 上那一行已关掉的换位到
   S-2）——原先停在 S-2，之后删掉 / 改 / 退回那一行已关掉的，随包原条和留下的那条一起生效，程序查不出来；
 - **关掉按随包那一组认**：老客户端留下的残局（S-2 已确认、S 上一行已关掉）里关掉 / 退回 / 改 / 删 S-2，随包原条
@@ -11,20 +11,12 @@
 - **改文件里那一条**：同一个位置上已经有一行库里的就不另存 -2（页签与对话同一道）；
 - **版本判据不看版式**的那一处收窄：一条只管合同、一条只管订单的同名规则不认作两个版本；标题那一支有正反用例；
 - 程序查出「随包原条还在生效、它的改法 S-2 也已确认」那一对；
-- **驳回过的不看「指着哪一条」**：别的电脑上被指的那一条标题不一样，原文逐字相同的同一条不再交上来；
-- **跨进程一把锁**：两份程序同时启动，同一份旧规则只交一遍；
+- （迁移那两条——驳回过的不看「指着哪一条」、跨进程一把锁——2026-10-05 随旧规则迁移整条链删了）；
 - `resolve_conflict` 那几支原先没有用例走到的说法（复核行覆盖报的）。
 库是临时 SQLite、随包规则是真文件（`config/prompt_knowledge_rules.md`），身份用 monkeypatch 钉住，模型全是假的。
 """
 
 from __future__ import annotations
-
-import json
-import os
-import subprocess
-import sys
-import time
-from pathlib import Path
 
 import pytest
 
@@ -32,8 +24,6 @@ from bll.auth import caps
 from bll.auth.service import Identity
 from bll.knowledge import conflicts, store, versions
 from bll.knowledge.model import Page
-
-ROOT = Path(__file__).resolve().parents[1]
 
 S = "fmt-product-config-full-name"
 T = "玻璃配置写全称，不照抄简写"
@@ -402,170 +392,5 @@ def test_keeping_a_pending_edit_without_confirming_it_says_the_shipped_rule_stay
     assert ok and f"随程序发的「{T}」照旧生效" in said, said
 
 
-# ======================================================================= 迁移：驳回过的不看「指着哪一条」
-
-_A = ("## common 每种单据都适用\n\n四、加工要求怎么排（甲机改过的标题）\n\n按工序先后排。\n\n"
-      "八、合同里的加工要求\n\n按上面第四条排好，再接固定尾段。\n")
-_B = ("## common 每种单据都适用\n\n四、加工要求排法（乙机的标题）\n\n按工序先后排。\n\n"
-      "八、合同里的加工要求\n\n按上面第四条排好，再接固定尾段。\n")
-
-
-def _migrate(conn, monkeypatch, tmp_path, name: str, text: str):
-    from bll.knowledge import migrate_rules
-
-    cfg = tmp_path / f"{name}_config"
-    cfg.mkdir()
-    (cfg / migrate_rules.LEGACY_NAME).write_text(text, encoding="utf-8")
-    monkeypatch.setattr(migrate_rules, "_config_dir", lambda: cfg)
-    monkeypatch.setattr(migrate_rules, "_RAN", set())
-    return migrate_rules.run(conn, "czzhy")
-
-
-def test_a_rejected_rule_is_not_proposed_again_when_the_referenced_title_differs(conn, as_user, monkeypatch,
-                                                                                   tmp_path):
-    as_user(_who("kb.review", "rules.edit"))
-    got = _migrate(conn, monkeypatch, tmp_path, "A", _A)
-    assert got.proposed == 2, got.said
-    rows = {r["title"]: int(r["id"]) for r in conn.execute("SELECT id, title FROM knowledge_pages")}
-    body = _row(conn, rows["合同里的加工要求"]).body
-    assert "「加工要求怎么排（甲机改过的标题）」那条" in body, body
-    assert "驳回了 1 条提议" in store.reject_pending(conn, [rows["合同里的加工要求"]])
-    got = _migrate(conn, monkeypatch, tmp_path, "B", _B)
-    assert got.done and got.proposed == 0 and "1 条之前被驳回过" in got.said, got.said
-    titles = sorted(r["title"] for r in conn.execute("SELECT title FROM knowledge_pages"))
-    assert titles == ["加工要求怎么排（甲机改过的标题）"]
-
-
-def test_ref_free_maps_both_ways_of_pointing_to_one_mark():
-    from bll.knowledge import migrate_rules
-
-    a = migrate_rules.ref_free("按上面第四条排好，再接固定尾段。")
-    b = migrate_rules.ref_free("按「加工要求怎么排（甲机改过的标题）」那条排好，再接固定尾段。")
-    c = migrate_rules.ref_free("照 common 第四条排好")
-    assert a == b == "按〔那条〕排好，再接固定尾段。" and c == "照 〔那条〕排好"
-    assert migrate_rules.loose_fingerprint("common", a) == migrate_rules.loose_fingerprint("common", b)
-
-
-# ======================================================================= 跨进程一把锁（两份程序同时启动）
-
-_LEGACY = ("## common 每种单据都适用\n\n八、加工要求规则按此顺序\n\n"
-           "- 切割：底单有要求就写进合同；\n- 磨边：精磨四边；\n- 钢化：钢化。\n\n"
-           "九、送货地址照原件抄\n\n原件上写了送货地址就照抄，没写就空着。\n")
-
-_CHILD = r'''
-import contextlib, json, os, sys, time
-from pathlib import Path
-
-repo, root, role = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
-sys.path.insert(0, repo)
-import bll.config as cfg_mod
-import bll.store.db as db_mod
-
-cfg_mod.user_config_dir = lambda: root / "config"
-db_mod.load_db_config = lambda: {"engine": "sqlite"}
-db_mod.default_db_path = lambda: root / "never.db"
-from bll.knowledge import migrate_rules
-
-migrate_rules._label = lambda owner: "张浩雨（czzhy）"
-migrate_rules._host = lambda: "PC-TEST"
-if os.environ.get("ERPF_TEST_NO_PROCESS_LOCK"):        # 只给变异检查用：拿掉跨进程那一把，复现原来的样子
-    migrate_rules.process_lock = lambda *a, **k: contextlib.nullcontext(True)
-if role == "hold":
-    with migrate_rules.process_lock(root / "config") as got:
-        (root / "held").write_text(str(got), encoding="utf-8")
-        time.sleep(float(sys.argv[4]))
-    sys.exit(0)
-real_plan = migrate_rules._plan_now
-
-
-def slow_plan(conn, texts):
-    got = real_plan(conn, texts)
-    if role == "A":
-        # 公司库在网那头：算好计划到第一条插进去之间有一段；拉长它，好让另一份程序正好在这时候起跑
-        (root / "planned").write_text("x", encoding="utf-8")
-        time.sleep(2.0)
-    return got
-
-
-migrate_rules._plan_now = slow_plan
-if role == "B":
-    deadline = time.time() + 60
-    while not (root / "planned").exists() and time.time() < deadline:
-        time.sleep(0.02)
-conn = db_mod.connect(root / "shared.db")
-try:
-    got = migrate_rules.run(conn, "czzhy")
-    print(json.dumps({"role": role, "done": got.done, "proposed": got.proposed}, ensure_ascii=False), flush=True)
-finally:
-    conn.close()
-'''
-
-
-def _spawn(tmp_path: Path, *args: str) -> subprocess.Popen:
-    script = tmp_path / "child.py"
-    if not script.exists():
-        script.write_text(_CHILD, encoding="utf-8")
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
-    return subprocess.Popen([sys.executable, str(script), str(ROOT), str(tmp_path), *args], cwd=str(ROOT),
-                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-
-
-def _shared_rows(tmp_path: Path) -> list:
-    from bll.store import db
-
-    c = db.connect(tmp_path / "shared.db")
-    try:
-        return [r["slug"] for r in c.execute("SELECT slug FROM knowledge_pages ORDER BY id")]
-    finally:
-        c.close()
-
-
-def test_two_programs_starting_together_propose_the_old_rules_once(tmp_path):
-    """程序没有单实例闸门（双击两次、装完勾了「运行」又点了图标）：两份进程各自的进程内锁互相看不见，A 算好计划、
-    还没插进去时 B 起跑，同一份旧规则交两遍（审计两份真进程实跑：库里四行，第二份全是 -2）。"""
-    from bll.store import db
-
-    (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "prompt_doc_format.md").write_text(_LEGACY, encoding="utf-8")
-    db.connect(tmp_path / "shared.db").close()                 # 表先建好：两份进程不抢着建表
-    a = _spawn(tmp_path, "A")
-    b = _spawn(tmp_path, "B")
-    outs = []
-    for p in (a, b):
-        out, err = p.communicate(timeout=120)
-        assert p.returncode == 0, err.decode("utf-8", "replace")
-        outs.append(json.loads(out.decode("utf-8").strip().splitlines()[-1]))
-    assert sorted(o["proposed"] for o in outs) == [0, 2], outs
-    assert all(o["done"] for o in outs), outs
-    slugs = _shared_rows(tmp_path)
-    assert len(slugs) == 2 and not any(s.endswith("-2") for s in slugs), slugs
-
-
-def test_a_program_that_waits_too_long_for_the_lock_says_so_and_tries_again_later(tmp_path, monkeypatch):
-    """另一份程序一直占着那一把锁：等满 `LOCK_WAIT_S` 就不迁，说一句事实、不记「迁成过」，下次再试。"""
-    from bll.knowledge import migrate_rules
-    from bll.store import db
-
-    cfg = tmp_path / "config"
-    cfg.mkdir()
-    (cfg / migrate_rules.LEGACY_NAME).write_text(_LEGACY, encoding="utf-8")
-    holder = _spawn(tmp_path, "hold", "4")
-    deadline = time.time() + 60
-    while not (tmp_path / "held").exists() and time.time() < deadline:
-        time.sleep(0.05)
-    assert (tmp_path / "held").read_text(encoding="utf-8") == "True"
-    monkeypatch.setattr(migrate_rules, "_config_dir", lambda: cfg)
-    monkeypatch.setattr(migrate_rules, "_RAN", set())
-    monkeypatch.setattr(migrate_rules, "LOCK_WAIT_S", 0.3)
-    c = db.connect(tmp_path / "mine.db")
-    try:
-        with migrate_rules.process_lock(cfg, 0.2) as got:
-            assert got is False
-        busy = migrate_rules.run(c, "czzhy")
-        assert (busy.done, busy.proposed, busy.said) == (False, 0, migrate_rules.BUSY_SAID)
-        holder.communicate(timeout=60)
-        monkeypatch.setattr(migrate_rules, "LOCK_WAIT_S", 30.0)
-        later = migrate_rules.run(c, "czzhy")
-        assert later.done and later.proposed == 2, later.said
-    finally:
-        c.close()
+# 原先这里还有四条迁移用例（驳回过的不看「指着哪一条」、两种指法换成同一个记号、两份程序同时启动只交一遍、
+# 等锁等太久说一句下次再试）。2026-10-05 用户「旧规则迁移代码肯定是可以删了」（D14），迁移整条链删了，用例随之删掉。

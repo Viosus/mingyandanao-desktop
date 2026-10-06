@@ -39,14 +39,13 @@
 - 右键「退回随程序发的 / 连随程序发的一起关」按随包那一组认（已确认的 S-数字 也给），同 store 的关掉那道闸；
 - 「驳回选中」那一扇写「确认驳回」「驳回」；二选一那两颗键有对象名（键上是数据，铁律 12 那道扫描登记得了）。
 
-旧的转换规则（2026-10-04 同一批，用户原话「没法确认另外一台机子上是否有冲突的规则」；判据在
-`bll/knowledge/migrate_rules.py`）：
-- 「AI 规矩」页签的「从文件导入」认得旧格式（旧规则窗导出的 `.erpfrules.md`、数据盘上那份 `prompt_doc_format.md`
-  原样）就**先预检、不落库**：预检窗（`ui/widgets/legacy_rules_dialog.py`）摆出会交哪几条、几条出厂原样 / 库里已有 /
-  之前被驳回过、程序查出的「同一条规则的两个版本」，AI 按意思查的冲突在后台跑完再填进去；人点「交上去」才交。
-  原先这种文件被读成几页「制度文档」、规则一条都没有，而且那种页永远不参加查冲突；
-- 「公司知识」页签遇到旧格式不收，说一句事实；
-- 「AI 规矩」页签刷新时本机数据盘上还留着没迁的旧文件，状态行写一句「这台电脑上还有旧的转换规则没交进规则库」。
+旧的转换规则（2026-10-04 加、2026-10-05 删）：「AI 规矩」页签的「从文件导入」原先认得旧规则窗导出的文件与数据盘上
+那份旧的转换规则原样，先摆预检窗、人点「交上去」才交成提议；「公司知识」页签遇到旧格式不收；刷新时数据盘上还留着
+没迁的旧文件，状态行写一句。用户 2026-10-05「旧规则迁移代码肯定是可以删了」（D14），这一支连同判据、预检窗与
+状态行那一句整个删了：选文件那一扇只列 `.erpfkb.md`（公司知识页签另列 PDF / Word），不再列旧格式。
+有人从「所有文件」里硬挑一份旧规则文件（同日复核实跑出来的）：原先它按知识文件读——「AI 规矩」页签一条不收、还说
+「到『公司知识』页签导入」（假话），「公司知识」页签把每个 `## 节` 收成一页待确认的「制度文档」。现在两个页签都先问
+`pagefile.is_old_rules_file`，认出来只说一句「这份是旧的转换规则文件，这里不收，一条都没存」，一条都不存。
 
 收件规则（2026-10-04 用户拍板「收件箱的检查规则写进规则库」，实现计划第 9 步；判法在 `bll/inbox/policy.py`）：
 - 「全部功能」里多一项「收件核对」（只在「AI 规矩」页签）：**严格相等**，只列收件规则（被老版编辑器强转成「都适用」的
@@ -211,8 +210,6 @@ class PagesPanel(QWidget):
 
     #: 测试里置 False：查冲突不起线程，在刷新里当场跑（conftest 把模型钉成 mock，不会真打网）
     _conflict_threads = True
-    #: 测试缝（2026-10-04 导入旧规则的预检窗）：给了就不 exec，交给它替人看窗、回「交不交」（同收件箱的 excuse_hook）
-    legacy_hook = None
 
     def __init__(self, host, *, rules: bool) -> None:
         super().__init__()
@@ -239,11 +236,6 @@ class PagesPanel(QWidget):
         self._pair = None                      # 编辑区下面那个二选一框现在摆的是哪一对 (a, b)
         self._ai_note = ""                     # 「AI 查冲突」那一行的 AI 那一半（查着 / 查出几处 / 没查成）
         self._shipped_titles: dict = {}        # 随程序发的页 slug → 标题（右键「连随程序发的一起关」看它）
-        #: 导入旧规则的预检窗（2026-10-04）：开着的那一扇、它摆的那份预检、AI 那一步的批次号
-        self._legacy_dialog = None
-        self._legacy_preview = None
-        self._legacy_key = ""
-        self.last_legacy_dialog = None         # 离屏用例看窗上摆了什么（不 exec 时留着它）
         #: 收件规则（2026-10-04）：编辑区正在摆一条（换「适用」时别动正文与那几格）；这一次刷新读到的收件清单
         self._filling = False
         self._lex = None
@@ -481,9 +473,10 @@ class PagesPanel(QWidget):
             self.reject_btn.setEnabled(review)
         for btn in (self.hide_btn, self.delete_btn):
             btn.setEnabled(edit)
-        # 「AI 规矩」页签的「从文件导入」人人可点（2026-10-04 用户问「没法确认另外一台机子上是否有冲突的规则」）：
-        # 别的电脑拷来的旧转换规则先预检、交上去的一律是待确认的提议（人人可提议）——只有「审核确认」权限的
-        # 人要能拿自己另一台电脑那份来看。导 .erpfkb.md 那条路的权限闸在 bll（store.import_pages），没权限照实说一页没导
+        # 「AI 规矩」页签的「从文件导入」人人可点（2026-10-04 用户问「没法确认另外一台机子上是否有冲突的规则」）。
+        # 当初的理由是旧转换规则导入先预检、交上去的都是待确认的提议；那一支 2026-10-05 随迁移删了（D14），
+        # 按键照旧人人可点，现在的理由是：导进「我自己」那一栏不用权限（store._denied 不拦自己的个人页），
+        # 往公司共享里导的权限闸在 bll（store.import_pages），没权限照实说一页没导。「公司知识」页签照旧按权限
         self.import_btn.setEnabled(True if self.rules else edit)
         for btn in (self.keep_a_btn, self.keep_b_btn):     # 二选一就是审核
             btn.setEnabled(review)
@@ -622,12 +615,6 @@ class PagesPanel(QWidget):
         if self.rules:
             self._start_conflict_check(conflict_input)
         said = [s for s in (db_said, why) if s]
-        if self.rules:
-            # 本机数据盘上还留着没迁的旧转换规则（迁移要登录着连上库才跑；库出错时也留着）：说一句事实（2026-10-04）
-            from bll.knowledge import migrate_rules
-
-            if migrate_rules.leftover_here():
-                said.append(migrate_rules.LEFTOVER_SAID)
         if problems:
             # 每一条自己点名是哪一份（本机数据盘上的那几份带「本机数据盘上的」），这里不再冠「随程序发的」
             said.append("知识文件里有几条没接进去：" + "；".join(problems))
@@ -1396,11 +1383,6 @@ class PagesPanel(QWidget):
         kinds = f"{self._noun} (*{EXPORT_SUFFIX})"
         if not self.rules:
             kinds = f"{self._noun}与资料文件 (*{EXPORT_SUFFIX} *.pdf *.docx);;" + kinds
-        else:
-            # 旧的转换规则（2026-10-04）：别的电脑拷来的 prompt_doc_format.md 与它的留底、旧规则窗导出的 .erpfrules.md
-            # ——不列进来的话，选文件那一扇缺省只显示 .erpfkb.md，拷来的那份在框里根本看不见
-            kinds = (f"{self._noun}与旧的转换规则 (*{EXPORT_SUFFIX} *.erpfrules.md prompt_doc_format.md*);;"
-                     + kinds)
         path, _f = QFileDialog.getOpenFileName(self, f"导入{self._noun}", "", kinds + ";;所有文件 (*)")
         if path:
             self.import_from(path)
@@ -1410,10 +1392,10 @@ class PagesPanel(QWidget):
 
         导进哪个页签就只收哪一类：在「AI 规矩」里导的，文件里的知识页不收（反过来一样），并说一句。
         公司知识页签还收 PDF / Word：整份读成一页「参考资料」（按条款切好，只按问题检索，`doc_import`）。
-        **旧的转换规则**（别的电脑拷来的 `prompt_doc_format.md`、旧规则窗导出的 `.erpfrules.md`，2026-10-04）：
-        「AI 规矩」页签先摆预检窗、不落库，人点「交上去」才交（`_import_legacy`）；「公司知识」页签不收，说一句。"""
-        from bll.knowledge import migrate_rules, store
-        from bll.knowledge.pagefile import parse_export
+        旧的转换规则那一支（2026-10-04 加，先摆预检窗再交）2026-10-05 随迁移整条链删了（D14）；同日起旧规则文件
+        在两个页签都只认出来、说一句、一条都不存（`pagefile.is_old_rules_file`，文件头「旧的转换规则」那段）。"""
+        from bll.knowledge import store
+        from bll.knowledge.pagefile import OLD_RULES_SAID, is_old_rules_file, parse_export
 
         try:
             raw = Path(path).read_bytes()
@@ -1423,14 +1405,11 @@ class PagesPanel(QWidget):
             return said
         if not self.rules and raw[:4] in (b"%PDF", b"PK\x03\x04", b"\xd0\xcf\x11\xe0"):
             return self._import_document(path)
-        legacy = migrate_rules.legacy_text_of(raw)
-        if legacy is not None:
-            if not self.rules:
-                said = migrate_rules.NOT_KNOWLEDGE_SAID
-                self.hint.setText(said)
-                return said
-            return self._import_legacy(Path(path).name, legacy)
         text = raw.decode("utf-8-sig", errors="replace")
+        if is_old_rules_file(Path(path).name, text):
+            # 2026-10-05：不认的话它按知识文件读，「AI 规矩」页签还说「到『公司知识』页签导入」（那边同样不该收）
+            self.hint.setText(OLD_RULES_SAID)
+            return OLD_RULES_SAID
         pages, problems, origin = parse_export(text)
         mine = [p for p in pages if self._mine(p)]
         other = len(pages) - len(mine)
@@ -1478,104 +1457,3 @@ class PagesPanel(QWidget):
         self.refresh()
         self.hint.setText(said)
         return said
-
-    # ---------------------------------------------------------------- 导入旧的转换规则：先预检、不落库（2026-10-04）
-
-    def _import_legacy(self, file_name: str, text: str) -> str:
-        """一份旧的转换规则（别的电脑拷来的 / 旧规则窗导出的）：先把计划摆进预检窗、一个字都不写库，
-        人点「交上去」才交成待确认的提议（`migrate_rules.import_legacy`，和启动迁移同一份计划：
-        出厂原样的、库里已有的、驳回过的都不交）。用户原话：「没法确认另外一台机子上是否有冲突的规则」。
-        「这份是谁的」那一格写进来历（「由 X 从文件《…》导入（原是 Y 的）」），导入的人记在提议人那一格。"""
-        from bll.knowledge import migrate_rules
-
-        who = who_label()
-        conn = self._host._open_db(self.hint)                     # noqa: SLF001
-        if conn is None:
-            return self.hint.text()
-        try:
-            preview = migrate_rules.preview_legacy(
-                conn, text, origin=migrate_rules.import_origin(who, file_name), owner=owner_name(), ai=False)
-        finally:
-            conn.close()
-        if preview.said:
-            self.hint.setText(preview.said)
-            return preview.said
-        if not preview.items:
-            said = f"《{file_name}》里没有要交的：{preview.skipped()}"
-            self.hint.setText(said)
-            return said
-        from ui.widgets.legacy_rules_dialog import LegacyRulesDialog
-
-        dlg = LegacyRulesDialog(self, preview, file_name=file_name)
-        self._legacy_dialog, self._legacy_preview = dlg, preview
-        try:
-            self._start_legacy_check(dlg, preview)
-            accepted = self._ask_legacy(dlg)
-            owner_of_file = dlg.owner_text()
-        finally:
-            self._legacy_dialog = None            # 窗关了：AI 那一步晚到的结果不再往里填
-        if not accepted:
-            return ""
-        conn = self._host._open_db(self.hint)                     # noqa: SLF001
-        if conn is None:
-            return self.hint.text()
-        try:
-            got = migrate_rules.import_legacy(
-                conn, text, origin=migrate_rules.import_origin(who, file_name, owner_of_file), updated_by=who)
-        finally:
-            conn.close()
-        said = f"来历：文件《{file_name}》。{got.said}"
-        self.refresh()
-        self.hint.setText(said)
-        return said
-
-    def _ask_legacy(self, dlg) -> bool:
-        """预检窗弹一次、等人点。测试缝：`legacy_hook` 替人看窗；`_exec_dialogs=False` 只建不弹、按没交算。"""
-        last = self.last_legacy_dialog
-        if last is not None and last is not dlg:
-            try:
-                last.deleteLater()
-            except RuntimeError:
-                pass              # 已经被 Qt 释放了
-        self.last_legacy_dialog = dlg
-        if self.legacy_hook is not None:
-            return bool(self.legacy_hook(dlg))
-        if not self._host._exec_dialogs:                          # noqa: SLF001
-            return False
-        # 直接比 1（= Accepted）：枚举转 int 在 PySide2 / PySide6 上口径不一
-        return int(dlg.exec()) == 1
-
-    def _start_legacy_check(self, dlg, preview) -> None:
-        """让 AI 按意思查这几条要交的规则（连同库里待确认与已生效的）有没有冲突：后台跑，跑完填进预检窗。
-        同查冲突那一路（`_ConflictWorker`、本机缓存）；模型没配好 / mock 时那一行如实说没查成。"""
-        if not preview.ai_pending:
-            return
-        from bll.knowledge import conflicts, migrate_rules
-
-        key = "legacy:" + conflicts.batch_key(preview.ai_pending, preview.ai_existing)
-        self._legacy_key = key
-        if not self._conflict_threads:
-            migrate_rules.apply_ai(preview, conflicts.check(preview.ai_pending, preview.ai_existing))
-            dlg.show_ai(preview)
-            return
-        dlg.set_checking()
-        worker = _ConflictWorker(preview.ai_pending, preview.ai_existing, key, parent=self)
-        worker.done.connect(self._on_legacy_checked)
-        worker.finished.connect(lambda w=worker: self._forget_worker(w))
-        self._conflict_workers.append(worker)      # 关窗时 `stop_workers` 一并等它停
-        worker.start()
-
-    def _on_legacy_checked(self, report, key: str) -> None:
-        """后台查完：还是眼前这一扇窗、这一批，就把结果填进去；窗已经关了就不填。"""
-        if key != self._legacy_key or self._closing:
-            return
-        dlg, preview = self._legacy_dialog, self._legacy_preview
-        if dlg is None or preview is None:
-            return
-        from bll.knowledge import migrate_rules
-
-        migrate_rules.apply_ai(preview, report)
-        try:
-            dlg.show_ai(preview)
-        except RuntimeError:
-            pass                  # 窗已经被 Qt 释放了

@@ -258,11 +258,7 @@ def _customer_sync_dialog(_tmp_path):
     return CustomerSyncDialog(None, demo_snapshot())
 
 
-def _legacy_rules_dialog(_tmp_path):
-    from ui.widgets.legacy_rules_dialog import LegacyRulesDialog, demo_preview
-
-    # 导入旧转换规则的预检窗（2026-10-04）：两条要交的、一处程序查出的两个版本、一处 AI 看出来的冲突
-    return LegacyRulesDialog(None, demo_preview(), file_name="示例.erpfrules.md")
+# 导入旧转换规则的预检窗（2026-10-04）2026-10-05 随旧规则迁移整条链删了（D14），这里的那一扇跟着拿掉
 
 
 def _inbox_excuse_dialog(_tmp_path):
@@ -279,7 +275,6 @@ _DIALOG_BUILDERS = (
     ("ImageViewer", _image_viewer),
     ("QuickSwitcher", _quick_switcher),
     ("CustomerSyncDialog", _customer_sync_dialog),
-    ("LegacyRulesDialog", _legacy_rules_dialog),
     ("InboxExcuseDialog", _inbox_excuse_dialog),
 )
 

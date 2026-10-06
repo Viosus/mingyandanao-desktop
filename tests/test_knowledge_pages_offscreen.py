@@ -840,3 +840,57 @@ def test_apply_params_for_the_inbox_says_so_and_selects_the_rule(page, inbox_swi
     assert said.endswith(f"，编号 {rid + 100} 不在这个列表里。")
     assert "转格式用的" in page.apply_params({"focus": "skills", "feature": "format"})
     assert "用的" not in page.apply_params({"focus": "skills", "feature": "any"}), "筛不了的不说「X 用的」"
+
+
+#: 旧的转换规则文件长这样（2026-10-05 用例用）：两节 common / contract，一行标签都没有
+_OLD_RULES_BODY = ("## common 每种单据都适用\n一、需方写全称。\n二、日期写成「2026 年 09月 18日」。\n\n"
+                   "## contract 加工承揽合同\n一、合同号照抄原件。\n")
+
+
+@pytest.mark.parametrize("name, text", [
+    ("张浩雨.erpfrules.md", '<!-- erpf-rules {"from": "张浩雨"} -->\n' + _OLD_RULES_BODY),
+    ("prompt_doc_format.md.20260923-before-repair.bak", _OLD_RULES_BODY),
+    ("改了名的规矩.md", _OLD_RULES_BODY),
+])
+def test_an_old_rule_file_is_refused_in_both_tabs_and_nothing_is_stored(page, tmp_path, name, text) -> None:
+    """旧规则迁移与导入预检（D14）2026-10-05 删了之后：旧的转换规则文件从「所有文件」里硬挑进来，两个页签都只说
+    一句事实、一条都不存。没有这一道时「AI 规矩」页签说「到『公司知识』页签导入」（那边同样不该收，假话），
+    「公司知识」页签把 common / contract 两节收成两页待确认的「制度文档」——复核实跑出来的。"""
+    from bll.knowledge.pagefile import OLD_RULES_SAID
+    from bll.store import db
+
+    f = tmp_path / name
+    f.write_text(text, encoding="utf-8")
+    for panel in (page._rules, page._pages):                                          # noqa: SLF001
+        said = panel.import_from(str(f))
+        assert said == OLD_RULES_SAID, said
+        assert panel.hint.text() == OLD_RULES_SAID
+        assert "公司知识" not in said and "AI 规矩" not in said, "不把人指到另一个页签去"
+    conn = db.connect()
+    try:
+        rows = conn.execute("SELECT slug FROM knowledge_pages").fetchall()
+    finally:
+        conn.close()
+    assert rows == [], "一条都不存"
+
+
+def test_old_rule_files_are_recognised_and_knowledge_files_are_not() -> None:
+    """判据只认看得见的形状（2026-10-05）：本程序导出的知识文件（带来历行、每页带标签）与手写的知识页都不算旧规则。"""
+    from bll.knowledge.model import Page
+    from bll.knowledge.pagefile import export_text, is_old_rules_file
+
+    assert is_old_rules_file("a.ERPFRULES.md", "")
+    assert is_old_rules_file("prompt_doc_format.md", "")
+    assert is_old_rules_file("随便.txt", "﻿<!-- erpf-rules -->\n## common\n一、x\n")
+    assert is_old_rules_file("规矩.md", _OLD_RULES_BODY.replace("\n", "\r\n"))
+    # GBK 存的那份（面板按 UTF-8 读、坏字替换）照样认得：名字与节名都是 ASCII（2026-10-05 复核）
+    assert is_old_rules_file("规矩.md", _OLD_RULES_BODY.encode("gbk").decode("utf-8-sig", errors="replace"))
+    # 已知认不出的一种，有意不放宽（pagefile 文件头）：改了名又手加过一节自己起名的；放宽会误拒手写知识文件
+    assert not is_old_rules_file("规矩.md", _OLD_RULES_BODY + "\n## my-own 自己加的\n正文。\n")
+    assert not is_old_rules_file("手写.md", "## contract 合同怎么写\n照抄。\n## gb-11944 中空玻璃国标\n正文。\n")
+    exported = export_text([Page(slug="contract", title="合同怎么写", body="照抄。", feature="format")])
+    assert not is_old_rules_file("别人给的.erpfkb.md", exported)
+    assert not is_old_rules_file("手写.md", "## contract 合同\n- 适用：转格式\n照抄。\n"), "带标签的是知识页"
+    assert not is_old_rules_file("手写.md", "## gb-11944 中空玻璃国标\n正文。\n")
+    assert not is_old_rules_file("手写.md", "没有节的一段话。\n")
+    assert not is_old_rules_file(None, None)

@@ -9,7 +9,7 @@
   把英文原码摆给人看）；
 - 「不算缺」小窗数没读到的文件：一条 `IN` 查询取齐（原先逐份一趟库，在界面线程上）；
 - 复核行覆盖报的、原先没有用例走到的几支：句式写坏的四种、客户不相交不算矛盾、条件里的值对不上问卷选项、
-  这次核对过的另外几单一单都不缺、一条规则从几单交上来、导入预检里 AI 那几种说法与程序已查出的那一对不再摆。
+  这次核对过的另外几单一单都不缺、一条规则从几单交上来（导入预检那一条 2026-10-05 随旧规则迁移删了）。
 """
 
 from __future__ import annotations
@@ -239,24 +239,5 @@ def test_a_rule_proposed_from_two_orders_names_both(tmp_path, monkeypatch):
                     "JX261004011 的「封胶」还标着这一单不算缺；JX261004012 的「封胶」还标着这一单不算缺。"), said
 
 
-def test_the_import_preview_names_the_other_rule_three_ways_and_skips_a_pair_the_program_found():
-    from bll.knowledge import conflicts, migrate_rules
-
-    mine = Page(slug="new-rule", title="新交的那一条", body="正文。", id="new:1", kind="rule", status="pending")
-    mine.db_id = -1
-    shipped = Page(slug="fmt-x", title="随包的那一条", body="正文。", id="shipped:rules/fmt-x", kind="rule",
-                   status="confirmed", source="shipped")
-    seven = Page(slug="r7", title="库里待确认的", body="正文。", id="db:7", kind="rule", status="pending")
-    seven.db_id = 7
-    five = Page(slug="new-rule-2", title="新交的那一条", body="正文。", id="db:5", kind="rule", status="pending")
-    five.db_id = 5
-    preview = migrate_rules.Preview(items=[migrate_rules.PreviewItem(page=mine, slug="new-rule", versions=[five])],
-                                    ai_pending=[seven, five, mine], ai_existing=[shipped])
-    report = conflicts.Report(ok=True, checked=["new:1"], conflicts=[
-        conflicts.Conflict("new:1", "shipped:rules/fmt-x", "矛盾", "说反了"),
-        conflicts.Conflict("db:7", "new:1", "重复", "说的是同一件事"),
-        conflicts.Conflict("new:1", "db:5", "矛盾", "程序已经查出这一对")])
-    migrate_rules.apply_ai(preview, report)
-    assert preview.items[0].ai == [("矛盾", "「随包的那一条」（随程序发）", "说反了"),
-                                   ("重复", "「库里待确认的」#7（待确认）", "说的是同一件事")]
-    assert preview.ai_note == "AI 按意思查了这 1 条要交的规则：2 处和别的规则冲突（AI 看出来的，需人工核实）。"
+# 原先这里还有一条「导入预检里 AI 那几种说法与程序已查出的那一对不再摆」：导入旧转换规则的预检窗连同
+# 旧规则迁移 2026-10-05 整条删了（D14），用例随之删掉。

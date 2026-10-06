@@ -377,8 +377,8 @@ def test_store_missing_table_is_named_never_swallowed() -> None:
 
 
 # 原先这里还有 `test_promote_rule_entry_makes_a_pending_company_page`（规则窗「升为公司规矩」）。
-# 2026-09-30 转换规则并进 AI 规则库、规则窗撤掉，那个函数随之删了；旧规则怎么进库见
-# `tests/test_ai_rules_library.py` 里迁移那几条。
+# 2026-09-30 转换规则并进 AI 规则库、规则窗撤掉，那个函数随之删了；旧规则原先由迁移交进库，
+# 那条迁移 2026-10-05 也删了（D14）。
 
 
 # ---------------------------------------------------------------- 表是可选的
