@@ -182,6 +182,14 @@ class TurnState:
     #: 这个会话里用户刚放进对话的文件（新的在前，[{file_id, name}]）。工具不传编号时
     #: 默认用它们（`ToolContext.context_files`）；确认卡片回程也从这里带，别从 messages 反推。
     context_files: list = field(default_factory=list)
+    #: 这一轮开着的工具组（`bll/ai/tools.TOOL_GROUPS` 的 key，2026-10-06 按需分组）。
+    #: run_turn 开头按「这个对话前几轮用过的组」与维护模式摆好，模型调 open_tools 往里加；只加不减。
+    open_groups: list = field(default_factory=list)
+    #: 这一轮真用到的组（模型打开的、或调了组里的工具的）——收尾时记进会话的组记忆
+    used_groups: list = field(default_factory=list)
+    #: 只调了 open_tools 的那几次模型调用。分流的「绕了几次」信号不算它们：
+    #: 打开工具是分组带来的额外一步，不说明问题变难了
+    open_only_rounds: int = 0
 
 
 def _reference_note(user_text: str) -> str:
@@ -278,7 +286,40 @@ def _base_prompt() -> tuple[str, bool]:
     return _FALLBACK_PROMPT, True
 
 
-def build_system_prompt_ex(conn, stage: str, mode: str, *, user_text: str = ""):
+#: 提示词里「某一组工具怎么用」那几节的标题（2026-10-06 按需分组）：`## 工具组：check`
+_GUIDE_HEAD = "## 工具组："
+
+
+def split_tool_guides(text: str) -> tuple[str, dict[str, str]]:
+    """把提示词拆成「每次都发的那段」与「每组工具的用法」（key → 正文）。
+
+    `config/prompt_chat.md` 末尾那几节「## 工具组：<key>」只在那一组打开时随 open_tools 的结果
+    交给模型（固定开销瘦身，2026-10-06）。**用法仍写在提示词文件里**，现场照旧能改；
+    老机器上没有这几节的覆盖文件整份当常驻段，行为与以前相同。"""
+    lines = str(text or "").splitlines(keepends=True)
+    head: list[str] = []
+    guides: dict[str, list[str]] = {}
+    key = ""
+    for line in lines:
+        if line.startswith(_GUIDE_HEAD):
+            key = line[len(_GUIDE_HEAD):].strip()
+            guides.setdefault(key, [])
+            continue
+        if key:
+            guides[key].append(line)
+        else:
+            head.append(line)
+    return "".join(head).rstrip() + "\n", {k: "".join(v).strip() for k, v in guides.items()}
+
+
+def _group_guides() -> dict[str, str]:
+    """现读提示词里每组工具的用法（同 `_base_prompt` 的三级回落）。"""
+    text, _fell_back = _base_prompt()
+    return split_tool_guides(text)[1]
+
+
+def build_system_prompt_ex(conn, stage: str, mode: str, *, user_text: str = "",
+                          split_knowledge: bool = False):
     """拼一轮对话的 system 消息，连同公司知识层的装配结果（2026-09-26）。
 
     结构：基础提示词 + 硬规矩（无条件，程序里的护栏） + 规则库里挑中的对话规则 + 公司知识页。
@@ -291,8 +332,13 @@ def build_system_prompt_ex(conn, stage: str, mode: str, *, user_text: str = ""):
     （2026-09-30 起规则也从规则库挑——原先的 skill_entries 那一段并进来了，用户「把 ai 规则做进 RAG」）；
     `user_text` 是用户这一句——页上写的「命中词」（客户简称这类）在里面找，找到了才带那一页。
     知识层出任何错都不拦对话（返回 None），硬规矩一字不变。
+
+    `split_knowledge=True`（run_turn 用，2026-10-06）：规则与知识页**不拼进**返回的提示词，由调用方
+    另起一条 system 消息摆在用户这句话前面——它们随这句话的命中词变，留在第一条里会把后面整段
+    （工具表、历史）的平台前缀缓存打断。提示词末尾的「## 工具组」几节一律不在这里（见 split_tool_guides）。
     """
     base, fell_back = _base_prompt()
+    base, _guides = split_tool_guides(base)
     parts = [base, _HARD_RULES]
     knowledge = None
     try:
@@ -300,7 +346,7 @@ def build_system_prompt_ex(conn, stage: str, mode: str, *, user_text: str = ""):
 
         knowledge = assemble(Context(feature="chat", stage=stage, mode=mode,
                                      text_probe=user_text), conn=conn)
-        if knowledge.text:
+        if knowledge.text and not split_knowledge:
             parts.append("\n" + knowledge.text)
     except Exception as exc:  # noqa: BLE001 - 知识层出错不该拦住对话本身
         print(f"[knowledge] 对话这一轮没接上公司知识: {exc!r}", file=sys.stderr, flush=True)
@@ -323,6 +369,11 @@ class ChatService:
         self._should_stop = should_stop
         #: 每个线程上正在跑的那一轮借的连接（`_turn_scope`）；界面线程上的会话管理永远看不到它
         self._local = threading.local()
+        #: 工具组记忆（2026-10-06）：会话 id → {组 key: 最近一次用到它的是这个会话的第几轮}；
+        #: 以及会话 id → 这个服务里已经跑了几轮。只在内存里——重启之后模型再打开一次就是了
+        self._group_memory: dict[int, dict[str, int]] = {}
+        self._turn_counter: dict[int, int] = {}
+        self._group_lock = threading.Lock()
 
     def _stopped(self) -> bool:
         return bool(self._should_stop and self._should_stop())
@@ -546,7 +597,7 @@ class ChatService:
                 mode = str(row["mode"] or "normal") if row else "normal"
                 stage = _current_stage_key(conn)
                 prompt, fell_back, knowledge = build_system_prompt_ex(
-                    conn, stage, mode, user_text=user_text)
+                    conn, stage, mode, user_text=user_text, split_knowledge=True)
         except DbUnavailable as exc:
             # 连不上公司数据库：它自带的就是中文人话（主机名、下一步怎么办），
             # **原样交给界面**。别让它掉进 stream.py 的兜底 except 变成
@@ -583,6 +634,14 @@ class ChatService:
         messages: list[dict] = [{"role": "system", "content": prompt}]
         for turn in history:
             messages.append({"role": turn["role"], "content": turn["content"]})
+        # 随这一句变的东西一律摆在历史之后、用户这句话之前（2026-10-06）：前面那段
+        # （提示词 + 工具表 + 历史）一轮轮只往后长，平台的前缀缓存才接得上
+        if knowledge is not None and knowledge.text:
+            messages.append({"role": "system", "content": knowledge.text})
+        open_groups = self._groups_to_carry(session_id, mode)
+        carried = _guides_note(open_groups)
+        if carried:
+            messages.append({"role": "system", "content": carried})
         files = [dict(f) for f in (context_files or []) if isinstance(f, dict) and f.get("file_id")]
         if files:
             # 刚放进来的那几份**摆在用户这句话前面**，模型一眼看得到；不存历史（见 docstring）
@@ -598,8 +657,78 @@ class ChatService:
         state = TurnState(session_id=session_id, messages=messages,
                           db_path=self._db_path, mode=mode,
                           user_turn_id=user_turn_id, user_text=user_text,
-                          context_files=files)
+                          context_files=files, open_groups=list(open_groups))
         return self._loop(state, on_event)
+
+    # ---- 工具组（2026-10-06 按需分组） ----
+
+    def _groups_to_carry(self, session_id: int, mode: str) -> list[str]:
+        """这一轮开轮就开着的组：这个对话最近几轮用过的（模型自己打开过的），外加维护模式那一组。
+
+        「最近几轮」= `ai_routing.yaml` 的 `tool_groups.carry_turns`（缺省 30，等于整段对话）。追问「那里面 BL-503 几片」
+        时上一轮刚开的「文件」组还在，不用再绕一次 open_tools。顺带把这个会话的轮数往前数一。"""
+        from bll.ai import tools as tools_mod
+
+        carry = _carry_turns()
+        self._ensure_group_state()
+        with self._group_lock:
+            n = self._turn_counter.get(session_id, 0) + 1
+            self._turn_counter[session_id] = n
+            memory = self._group_memory.get(session_id, {})
+            keep = {g for g, last in memory.items() if n - last <= carry}
+        if mode == "maintenance":
+            keep.update(tools_mod.MAINTENANCE_GROUPS)
+        return [g for g in tools_mod.TOOL_GROUPS if g in keep]
+
+    def _ensure_group_state(self) -> None:
+        """组记忆的三格在 __init__ 里建；绕过 __init__ 造出来的服务（用例里有）在这里补上。"""
+        if not hasattr(self, "_group_lock"):
+            self._group_memory = {}
+            self._turn_counter = {}
+            self._group_lock = threading.Lock()
+
+    def _remember_groups(self, state: TurnState) -> None:
+        if not state.used_groups:
+            return
+        self._ensure_group_state()
+        with self._group_lock:
+            n = self._turn_counter.get(state.session_id, 0)
+            memory = self._group_memory.setdefault(state.session_id, {})
+            for g in state.used_groups:
+                memory[g] = n
+
+    def _open_groups(self, state: TurnState, keys) -> tuple[list[str], list[str], list[str]]:
+        """把这几组打开。回 (新打开的, 本来就开着的, 不认得的)。打开的与用到的都记在 state 上。"""
+        from bll.ai import tools as tools_mod
+
+        opened, already, unknown = [], [], []
+        for key in keys:
+            key = str(key or "").strip()
+            if key not in tools_mod.TOOL_GROUPS:
+                unknown.append(key)
+                continue
+            if key in state.open_groups:
+                already.append(key)
+            else:
+                state.open_groups.append(key)
+                opened.append(key)
+            if key not in state.used_groups:
+                state.used_groups.append(key)
+        return opened, already, unknown
+
+    def _open_tools_result(self, state: TurnState, call: ToolCall) -> str:
+        """模型调 open_tools：打开那几组，回「打开了哪几组、组里有哪些工具、怎么用」。"""
+        from bll.ai import tools as tools_mod
+
+        args = _parse_args(call.arguments)
+        keys = args.get("groups")
+        if isinstance(keys, str):
+            keys = [keys]
+        if not isinstance(keys, list) or not keys:
+            return "没说要打开哪一组。可打开的组：" + "、".join(
+                f"{k}「{tools_mod.group_label(k)}」" for k in tools_mod.TOOL_GROUPS)
+        opened, already, unknown = self._open_groups(state, keys)
+        return _describe_opened(state, opened, already, unknown)
 
     def resume(self, state: TurnState, approved: bool = True, on_event=None, *,
                result: str | None = None) -> TurnState | None:
@@ -685,7 +814,9 @@ class ChatService:
             # 分流（2026-09-11）：长难活用强模型、简单问题用快模型。
             # **每轮重算**——本轮已经调过的工具与轮次都是升级信号，
             # 一道简单问题一旦滚成了跑核对，从第二轮起就该换成强模型。
-            route = pick_route(state.user_text, mode=state.mode, rounds=state.rounds,
+            # 只开了工具组的那几次不算「绕了几次」（2026-10-06：那是分组带来的额外一步）
+            route = pick_route(state.user_text, mode=state.mode,
+                               rounds=state.rounds - state.open_only_rounds,
                                tools_used=_tools_used(state.messages))
             import sys
             print(f"[route] 第{state.rounds}轮 {route.profile}"
@@ -697,11 +828,12 @@ class ChatService:
                 # （2026-09-28 铁律 12：只说原因与这一轮怎么走的，「请检查那份配置」删）
                 on_event("notice", "分流口径没读进来（config/ai_routing.yaml 里四个判据一个都没配），"
                                    "这一轮按长难问题走强模型。")
+            tools = tool_schemas(state.mode, state.open_groups)
             try:
                 result: ChatResult = chat(
                     state.messages,
                     cfg=self._cfg,
-                    tools=tool_schemas(state.mode),
+                    tools=tools,
                     stream_cb=_emit,
                     should_stop=self._should_stop,
                     model=route.model,
@@ -710,6 +842,7 @@ class ChatService:
                 on_event("error", str(e))
                 self._finish(state, f"（模型调用失败：{e}）")
                 return None
+            _record_usage(state, route, result, tools)
             if self._stopped():
                 # 停在半路：把已经吐出来的话留档，标明是中断的，不装作说完了
                 text = sanitize_reply("".join(partial))
@@ -728,6 +861,8 @@ class ChatService:
                     ],
                 })
                 state.queue.extend(result.tool_calls)
+                if all(c.name == "open_tools" for c in result.tool_calls):
+                    state.open_only_rounds += 1
                 continue
             # 净化一次再交付：提示词管不住的 emoji/Markdown 由代码兜住
             # （UI 纯文字铁律；只去格式记号，不改文字与数字）
@@ -757,10 +892,25 @@ class ChatService:
         while state.queue:
             call = state.queue[0]
             spec = TOOLS.get(call.name)
+            if spec is not None and not _tool_visible(call.name, state):
+                # 模型直接调了一个没打开的组里的工具（名字多半是在历史或提示词里见过）：
+                # 替它把那一组打开（下一次调用就带上参数说明），这一次**照常走**——
+                # 参数由 handler 逐项校验、不对就如实报错，写操作照样过确认卡片、原值回显；
+                # 打回去让它重调一次只是白绕一轮（2026-10-06）
+                from bll.ai import tools as tools_mod
+
+                self._open_groups(state, [tools_mod.group_of(call.name)])
+            _mark_group_used(call.name, state)
             if spec is None:
                 result = f"没有叫「{call.name}」的工具"
                 state.tool_trace.append({"name": call.name, "arguments": call.arguments,
                                          "result": result})
+            elif call.name == "open_tools":
+                # 打开工具组（2026-10-06）：不碰库、不弹卡，当场回「开了什么、怎么用」
+                on_event("tool_call", {"name": call.name, "arguments": call.arguments,
+                                       "readonly": True})
+                result = self._open_tools_result(state, call)
+                on_event("tool_result", {"name": call.name, "result": result})
             elif (deny := _deny_reason(spec, state)):
                 # 权限闸门（第 13 条的两级权限）：**拦在弹确认卡片之前**——
                 # 否则用户会确认一个根本执行不了的操作。拒绝原因当工具结果
@@ -891,6 +1041,7 @@ class ChatService:
         return result
 
     def _finish(self, state: TurnState, final: str) -> None:
+        self._remember_groups(state)
         trace = state.tool_trace or _trace_from_messages(state.messages)
         self._save_turn(state.session_id, "assistant", final, trace)
 
@@ -967,6 +1118,104 @@ def _history(conn, session_id: int) -> list[dict]:
         (session_id,),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+#: 一组工具用过之后在这个对话里接着开几轮（`ai_routing.yaml` 的 `tool_groups.carry_turns`）。
+#: **代码层同一份缺省**：升级上来的机器上那份 yaml 没有这一段（覆盖安装不合并配置）。
+#: 缺省 30（= 上限，带进上下文的历史也是 30 条，等于整段对话一直开着）——2026-10-06 实测百炼把
+#: 工具表排在系统提示**前面**：工具表一变（开一组、**收一组也一样**），后面的系统提示与历史那一次
+#: 就整段不命中缓存（5120 → 2048 token）。开着的组每次多带的那几千字绝大多数命中缓存，
+#: 比「三轮没用就收、再用再开」各丢一次缓存划算。
+CARRY_TURNS_DEFAULT = 30
+
+
+def _carry_turns() -> int:
+    try:
+        from bll.config import load_ai_routing_config
+
+        conf = (load_ai_routing_config() or {}).get("tool_groups") or {}
+        value = int(conf.get("carry_turns", CARRY_TURNS_DEFAULT))
+    except Exception:  # noqa: BLE001 - 配置坏了按缺省
+        return CARRY_TURNS_DEFAULT
+    return max(0, min(value, 30))
+
+
+def _tool_visible(name: str, state: TurnState) -> bool:
+    from bll.ai import tools as tools_mod
+
+    return name == "open_tools" or tools_mod.visible(name, state.open_groups)
+
+
+def _mark_group_used(name: str, state: TurnState) -> None:
+    """调了某一组里看得见的工具 = 这一组这一轮用到了（收尾时记进组记忆）。"""
+    from bll.ai import tools as tools_mod
+
+    key = tools_mod.group_of(name)
+    if key and key in state.open_groups and key not in state.used_groups:
+        state.used_groups.append(key)
+
+
+def _group_tool_names(key: str, mode: str) -> list[str]:
+    """一组里这个人这个模式下真看得见的工具名（权限另算，同 tool_schemas）。"""
+    from bll.ai import tools as tools_mod
+
+    shown = {t["function"]["name"] for t in tools_mod.tool_schemas(mode, [key])}
+    return [n for n in tools_mod.TOOL_GROUPS[key][2] if n in shown]
+
+
+def _describe_opened(state: TurnState, opened, already, unknown) -> str:
+    """open_tools 的结果：打开了哪几组、组里有哪些工具、提示词里那一组的用法。"""
+    from bll.ai import tools as tools_mod
+
+    guides = _group_guides()
+    parts: list[str] = []
+    for key in opened:
+        names = _group_tool_names(key, state.mode)
+        parts.append(f"已打开「{tools_mod.group_label(key)}」：" + ("、".join(names) or "（这一组你都没有权限用）"))
+        if guides.get(key):
+            parts.append(guides[key])
+    if already:
+        parts.append("本来就开着：" + "、".join(f"「{tools_mod.group_label(k)}」" for k in already))
+    if unknown:
+        parts.append("没有这几组：" + "、".join(unknown) + "。可打开的组："
+                     + "、".join(f"{k}「{tools_mod.group_label(k)}」" for k in tools_mod.TOOL_GROUPS))
+    return "\n".join(parts)
+
+
+def _guides_note(groups: list[str]) -> str:
+    """开轮就开着的那几组（前几轮用过的）：组名与用法摆成一条 system 提示。
+
+    open_tools 当初回的那段用法是工具结果，不进历史；不重新交一遍，模型手上就只有工具表、没有用法。"""
+    if not groups:
+        return ""
+    from bll.ai import tools as tools_mod
+
+    guides = _group_guides()
+    parts = ["【这个对话里已经打开的工具组】" + "、".join(f"「{tools_mod.group_label(g)}」" for g in groups)]
+    for g in groups:
+        if guides.get(g):
+            parts.append(f"「{tools_mod.group_label(g)}」的用法：\n{guides[g]}")
+    return "\n".join(parts)
+
+
+def _record_usage(state: TurnState, route, result: ChatResult, tools: list[dict]) -> None:
+    """这一次模型调用花了多少、带了什么，记进 `<data_root>/对话用量记录.log`（2026-10-06）。
+
+    只记长度、名字与数（`bll/ai/usage_log.py` 文件头）。绝不抛。"""
+    try:
+        from bll.ai import usage_log
+
+        system_chars = sum(len(m.get("content") or "") for m in state.messages
+                           if m.get("role") == "system" and isinstance(m.get("content"), str))
+        usage_log.record(
+            session_id=state.session_id, round_no=state.rounds,
+            model=str(getattr(route, "model", "") or ""), profile=str(getattr(route, "profile", "")),
+            usage=result.usage, system_chars=system_chars, tools_sent=len(tools),
+            tool_chars=len(json.dumps(tools, ensure_ascii=False)),
+            groups=list(getattr(state, "open_groups", []) or []),
+            called=[c.name for c in result.tool_calls], finish=result.finish_reason)
+    except Exception as exc:  # noqa: BLE001 - 记账绝不能拦住对话
+        print(f"[usage_log] {exc!r}", file=sys.stderr, flush=True)
 
 
 def _model_history(conn, session_id: int) -> list[dict]:

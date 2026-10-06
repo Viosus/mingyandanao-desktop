@@ -164,6 +164,10 @@ class ChatResult:
     content: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     finish_reason: str = ""
+    #: 平台回的用量原样（prompt_tokens / completion_tokens / prompt_tokens_details.cached_tokens…）。
+    #: 2026-10-06 固定开销瘦身：此前全仓不收这一格，「一次调用花了多少 token」量不出来。
+    #: mock、被停下、平台没给时是空 dict——**空的意思是「不知道」，不是 0**。
+    usage: dict = field(default_factory=dict)
 
     @property
     def stopped(self) -> bool:
@@ -461,8 +465,10 @@ def _post_once(base_url: str, api_key: str, payload: dict, timeout_s: float,
             )
             for i, c in enumerate(raw_calls)
         ]
+        usage = resp.json().get("usage")
         return ChatResult(content=content, tool_calls=calls,
-                          finish_reason=str(msg.get("finish_reason") or ""))
+                          finish_reason=str(msg.get("finish_reason") or ""),
+                          usage=dict(usage) if isinstance(usage, dict) else {})
     except (KeyError, IndexError, ValueError) as e:
         print(f"[llm] 响应结构异常: {resp.text[:500]}", file=sys.stderr, flush=True)
         raise LlmError("模型没有返回内容") from e
@@ -477,6 +483,8 @@ def _post_stream(base_url: str, api_key: str, payload: dict, timeout_s: float,
     """
     payload = dict(payload)
     payload["stream"] = True
+    # 流式缺省不报用量；要它在最后一个分片（choices 为空的那一个）里带回来（2026-10-06）
+    payload["stream_options"] = {"include_usage": True}
     content_parts: list[str] = []
     client = httpx.Client(timeout=timeout_s)
     watch = _StopWatch(should_stop, client.close) if should_stop is not None else None
@@ -504,6 +512,7 @@ def _read_stream(client: httpx.Client, base_url: str, api_key: str, payload: dic
                  content_parts: list[str], watch=None) -> ChatResult:
     """`_post_stream` 的读流那一段。`content_parts` 由调用方给：被守望线程断开时已收的内容还在它手上。"""
     finish_reason = ""
+    usage: dict = {}
     # index → {"id":…, "name":…, "arguments": 累积串}
     pending: dict[int, dict] = {}
     stopped = False
@@ -538,6 +547,8 @@ def _read_stream(client: httpx.Client, base_url: str, api_key: str, payload: dic
                 chunk = json.loads(data)
             except ValueError:
                 continue  # 心跳/坏行跳过，不因单行崩流
+            if isinstance(chunk.get("usage"), dict):
+                usage = dict(chunk["usage"])
             choices = chunk.get("choices") or []
             if not choices:
                 continue
@@ -572,7 +583,7 @@ def _read_stream(client: httpx.Client, base_url: str, api_key: str, payload: dic
         for idx, slot in sorted(pending.items())
     ]
     return ChatResult(content="".join(content_parts), tool_calls=calls,
-                      finish_reason=finish_reason or "stop")
+                      finish_reason=finish_reason or "stop", usage=usage)
 
 
 # ---------- 图片辅助（喂模型用压缩版；原图归档不动） ----------

@@ -1462,19 +1462,133 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
 )}
 
 
-def tool_schemas(session_mode: str = "normal") -> list[dict]:
+# ---------------------------------------------------------------- 工具按需分组（2026-10-06）
+#
+# 由来：用户「对话工具按需分组是要做的」「现在比较重要的是做一个固定开销的瘦身」，并拍板
+# 「先全交给模型自己打开」。当天真 qwen 实测：一句「你好」的输入就是 10916 token，
+# 其中 49 个工具的说明约占四分之三——每次模型调用都整份发一遍，而一次对话真用到的通常只有一两个。
+#
+# 现在：常驻一小组（查库、查单、查文件、读文件、查资料、开页面），其余分组，模型要用哪组
+# 先调 `open_tools` 打开，下一次调用就带上那一组。**挑哪组全由模型决定，程序不按关键词预选**
+# （拍板）。程序只做两件确定性的事：① 模型直接调了一个没打开的组里的工具（名字在历史里见过），
+# 替它打开那一组，这一次照常执行（参数 handler 自己校验，写操作照样过确认卡片）；
+# ② 维护模式对话本来就是来管规矩的，开轮就打开「知识库与规则」组。
+#
+# 常驻组是按「估计的调用频率」挑的——软件还在测试、没有真实用量（用户 10-06「完全没数据，
+# 你可以估计一下」）。投入使用后 `<data_root>/对话用量记录.log` 会记每次开了哪几组、调了哪几个，
+# 拿那份数再调这张表。
+#
+# **每个工具恰好在一处**：要么在 `CORE_TOOLS`，要么在某一个组里（`tests/test_tool_groups.py` 锁着）。
+# 组里每个工具怎么用的那段话不在这里，在 `config/prompt_chat.md` 末尾的「## 工具组：<key>」几节——
+# 组打开时才随 open_tools 的结果交给模型（chat_service._group_guides）。
+
+#: 常驻：估计每天都会用、而且多半是一句话里第一步就要调的
+CORE_TOOLS: tuple[str, ...] = (
+    "db_stats", "db_status", "get_order", "order_files", "recent_files", "read_file",
+    "get_contract", "query_task_sheets", "get_task_sheet", "search_material_lines",
+    "get_check_report", "kb_search", "search_reference", "open_page", "open_tools",
+)
+
+#: key → (中文名, 能干什么（一句话，给模型挑组用）, 组里的工具)
+TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    "check": ("核对",
+              "重新跑核对、拿几份文件互相核对、把界面带到核对出的问题上",
+              ("check_files", "run_check", "show_check_errors")),
+    "files": ("文件转换与表格",
+              "转格式（转 Excel / PDF / Word / 文字 / 图片，套合同订单对账单版式）、按工作表读改 Excel、读图纸文字与图号",
+              ("convert_file", "excel_read", "excel_set_cells", "read_drawing_text", "link_drawing_no")),
+    "orders": ("订单与出单",
+               "新建订单、填单据号、把文件挂到某一单、改订单字段、看能不能出单、打开某一单或合同表单、导出任务单与料单、记一条客户沟通",
+               ("create_order", "set_doc_no", "assign_to_order", "update_order_field",
+                "order_export_readiness", "open_order", "open_form",
+                "export_task_sheets_csv", "export_material_list", "add_chat_note")),
+    "customers": ("客户与账款",
+                  "本机客户资料（联系人、电话、地址、税号）的查改、客户回款与应收、同步 CRM",
+                  ("get_customer_info", "update_customer_info", "get_customer_finance",
+                   "get_receivables", "sync_crm")),
+    "remarks": ("备注话术",
+                "查备注话术模板、按工序排一段规范备注、把新话术记进话术库",
+                ("search_remarks", "compose_remark", "add_remark_template", "confirm_remark_template")),
+    "knowledge": ("知识库与规则",
+                  "查公司知识页、看 AI 规则全册、提议 / 修改 / 确认规则与知识页、往记录库加条目、打开知识库页签",
+                  ("kb_page_search", "kb_add", "kb_update", "kb_confirm", "kb_page_propose",
+                   "kb_page_update", "kb_page_hide", "kb_page_confirm", "skill_list", "skill_propose",
+                   "skill_confirm", "skill_update", "skill_delete", "focus_dict")),
+}
+
+#: 维护模式对话开轮就打开的组（它本来就是来管规矩的）
+MAINTENANCE_GROUPS: tuple[str, ...] = ("knowledge",)
+
+
+def group_of(name: str) -> str:
+    """工具在哪个组；常驻的回 ""。不认得的也回 ""（由调用方按「没有这个工具」处理）。"""
+    for key, (_zh, _what, names) in TOOL_GROUPS.items():
+        if name in names:
+            return key
+    return ""
+
+
+def group_label(key: str) -> str:
+    entry = TOOL_GROUPS.get(key)
+    return entry[0] if entry else key
+
+
+def visible(name: str, groups) -> bool:
+    """在给定的开着的组下，这个工具模型看不看得见（权限另算）。"""
+    if name in CORE_TOOLS:
+        return True
+    key = group_of(name)
+    return bool(key) and key in set(groups or ())
+
+
+def _open_tools_description() -> str:
+    lines = ["打开一组或几组工具。常驻的只有查库、查订单、查文件、读文件、查记录库与国标、开页面这几个；",
+             "下面这些组要先打开，下一步才看得到组里的工具与用法（可以一次打开几组）："]
+    for key, (zh, what, _names) in TOOL_GROUPS.items():
+        lines.append(f"{key}「{zh}」：{what}")
+    lines.append("打开之后这个对话接下来几轮都开着。只读，不改任何东西")
+    return "\n".join(lines)
+
+
+def _open_tools_marker(conn, args: dict) -> str:  # noqa: ARG001
+    """真正的打开由 chat_service 做（它手上有这一轮的状态）；直接调 handler 只得到一句实话。"""
+    return "打开工具组要由对话服务处理，后台直接调用不会打开任何东西。"
+
+
+TOOLS["open_tools"] = ToolSpec(
+    "open_tools", _open_tools_description(),
+    _p({"groups": {"type": "array", "items": {"type": "string", "enum": list(TOOL_GROUPS)},
+                   "description": "要打开的组"}}, ["groups"]),
+    _open_tools_marker, True)
+
+
+def tool_schemas(session_mode: str = "normal", groups=None) -> list[dict]:
     """OpenAI tools 数组（给 chat 的 tools 参数）。
 
     按会话模式过滤：`requires_mode` 不满足的工具**不进表**——这是软闸门
     （模型看不见就不会去调），硬闸门在 chat_service 的 _deny_reason 两处。
     `requires_cap`（2026-09-29 维护权限）同理：这个人没有那一项，工具不给模型看。
+
+    `groups`（2026-10-06 按需分组）：None = 全部工具（老口径，权限类用例照它测）；
+    给了就只发常驻的 + 这几组里的。顺序固定（常驻在前、组按 TOOL_GROUPS 的顺序）——
+    前缀不变，平台的前缀缓存才命中得上。
     """
     from bll.auth import caps
 
-    return [
-        {"type": "function", "function": {
-            "name": t.name, "description": t.description, "parameters": t.parameters}}
-        for t in TOOLS.values()
-        if (not t.requires_mode or t.requires_mode == session_mode)
-        and (not t.requires_cap or caps.has(t.requires_cap))
-    ]
+    if groups is None:
+        names = [n for n in TOOLS]
+    else:
+        opened = [g for g in TOOL_GROUPS if g in set(groups)]
+        names = list(CORE_TOOLS) + [n for g in opened for n in TOOL_GROUPS[g][2]]
+    out = []
+    for name in names:
+        t = TOOLS.get(name)
+        if t is None:
+            continue
+        if t.requires_mode and t.requires_mode != session_mode:
+            continue
+        if t.requires_cap and not caps.has(t.requires_cap):
+            continue
+        out.append({"type": "function", "function": {
+            "name": t.name, "description": t.description, "parameters": t.parameters}})
+    return out
