@@ -20,6 +20,19 @@
   并在缺项里说清差在哪（铁律 2/3：数字不由 LLM 静默落地，算不出就空着，绝不写 0）。
 
 零 Qt、不落库。模型调用一律流式 + JSON 模式（非流式会被 120 秒盖死）。
+
+2026-10-05（整理页「临时信息」复核）：先抄字的判据从「有没有图」换成 `ai_convert.needs_transcribe`
+——「一份整页扫描的 PDF + 临时信息」挂着整份 PDF、正文里只有临时信息，只认图的话 PDF 在「有字就只发字」
+那一支被静默丢掉。
+
+2026-10-05 用户拍板「临时信息与原件冲突时以临时信息为准，结果里说清哪几格是按它填的」：
+- 提示词：临时信息旁边有文件的字时，所有规则块最后多两条 `_NOTES_RULES`（逐片明细由程序读的那种换
+  `_NOTES_RULES_PROGRAM`）——冲突时一格一个值的填临时信息的、它点名改的那一行按它改。
+  不写临时信息（或只有临时信息）时提示词一个字节不变（用例与 af3067e 逐字节比过）。
+- 结果：填完由程序回原文比（`_notes_said` → `content.notes_filled_line`），**不问模型它从哪儿取的**
+  （铁律 1），在 flags 里加一句「这几格按临时信息填的：交货时间、需方。」，叫法用模板上那一格的标签；
+  值一个字不改。逐片明细与钱是程序照 Excel 原件读的那一种，临时信息改不动它们——临时信息点名了哪一片、
+  写了定金合计，就说一句没按它改（`_program_ignores_notes`）。
 """
 
 from __future__ import annotations
@@ -31,7 +44,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from bll.config import load_formats_config
-from bll.formats.ai_convert import is_placeholder, transcribe_first
+from bll.formats.ai_convert import is_placeholder, needs_transcribe, transcribe_first
 from bll.formats.content import Content
 
 #: 版式 key → 这种单据在提示词里叫什么
@@ -362,6 +375,35 @@ _MIXED_RULES = (
 )
 
 
+#: 整理页「临时信息」和文件一起交进来时多给的两条（2026-10-05 用户拍板：临时信息与原件冲突时以临时信息为准）。
+#: 摆在所有规则块的**最后**：上面「取合同 / 订单那一份」「以料单 / 合同为准」那几条讲的是文件之间谁说了算，
+#: 这两条讲的是人手写的更正压过所有文件——放在后面并点名，免得模型照前面那几条把更正抹掉。
+#: 只有临时信息旁边真有文件的字时才给（`content.notes_beside_files`）；不写临时信息时提示词一个字节不变。
+#: 哪几格最后是按它填的，由程序回原文比出来说给人听（`_notes_said`），不问模型。
+_NOTES_RULES = (
+    "原文里标着「第 N 份 / 共 M 份：临时信息」的那一份**不是单据原件**，是用户自己在整理页上手写的"
+    "更正或补充。再加两条：",
+    (
+        "临时信息和别的文件对不上时**以临时信息为准**：一格一个值的（交货时间、需方、电话这类）"
+        "填临时信息里写的那个——上面说「取合同 / 订单那一份」「以料单 / 合同为准」的地方，"
+        "临时信息另有写法时也一样；",
+        "临时信息明确改了哪一行明细（点名了编号，或者说清了是哪一行），那一行就按它改；"
+        "临时信息没提到的格子和行，照文件抄。",
+    ),
+)
+
+#: 同上，逐片明细由程序直接从 Excel 读的那一种（`_PROGRAM_RULES` 在场时）：items 不归模型，
+#: 第二条换成「明细的改动不用写进 items」——程序在结果里点名临时信息提到了哪几片（`_program_ignores_notes`）。
+_NOTES_RULES_PROGRAM = (
+    _NOTES_RULES[0],
+    (
+        _NOTES_RULES[1][0],
+        "逐片明细这一次由程序直接从 Excel 读、不用你抄，临时信息里对明细的改动不用写进 items；"
+        "临时信息没提到的格子照文件抄。",
+    ),
+)
+
+
 #: 每次都发的那六条（程序里的护栏，不进规则库——2026-09-30 用户拍板「护栏留在程序里」）。
 #: **第 1 条与第 5 条是规则库里的规则不许推翻的**（见 `_RULES_PREAMBLE`）。
 _BASE_RULES = (
@@ -466,7 +508,7 @@ def _file_count(content: Content) -> int:
 
 def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
             drawing: bool = False, mixed: bool = False,
-            knowledge: str = "", program=None) -> tuple[str, list[str]]:
+            knowledge: str = "", program=None, notes: bool = False) -> tuple[str, list[str]]:
     """问法。返回 (提示词, 这份模板上的空格 key)。
 
     `files`：这一次并了几份文件（>1 时多给三条「怎么合」的规矩，见 `_MULTI_RULES`）。
@@ -478,6 +520,9 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
     `program`：程序直接从 Excel 料单读出的逐片明细（`sheet_facts.SheetFacts`，2026-09-28）。
     给了且有行时，items 那一项换成「留空 + 把玻璃配置写成全称」，讲 items 怎么取的
     `_MULTI_RULES` 换成 `_PROGRAM_RULES`；不给（或没有行）时提示词与以前逐字相同。
+    `notes`：原文里有整理页的「临时信息」、旁边还有文件的字（2026-10-05，`content.notes_beside_files`）。
+    为真时在所有规则块最后多给 `_NOTES_RULES` 那两条（临时信息与文件冲突时以临时信息为准）；
+    缺省 False，提示词与以前逐字相同。
     """
     from bll.formats.excel_layouts import template_picture
 
@@ -506,7 +551,8 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
         + _numbered(("", _BASE_RULES),
                     *rule_blocks,
                     *([_DRAWING_RULES] if drawing else []),
-                    *([_MIXED_RULES] if mixed else []))
+                    *([_MIXED_RULES] if mixed else []),
+                    *([_NOTES_RULES_PROGRAM if by_program else _NOTES_RULES] if notes else []))
         + ((_RULES_PREAMBLE + f"{rules}\n") if rules.strip() else "")
         + (("\n" + knowledge.strip() + "\n") if knowledge.strip() else "")
         + "\n【原文开始】\n"
@@ -526,7 +572,9 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     #: 原文是不是模型自己抄出来的（图片那条走过 transcribe_first）。
     #: 落地前那道回查要靠它说一句「查的是抄出来的字、不是原图」。
     transcribed = False
-    if content.images:
+    # 判据 `needs_transcribe`（2026-10-05）：图，或者「一份整页扫描的 PDF + 临时信息」里挂着的那份 PDF
+    # ——正文已经有临时信息那一段，不先抄，下面「有字就只发字」那一支会把 PDF 静默丢掉
+    if needs_transcribe(content):
         # **自己先抄一道，别让人去手动点「提取文字」**（2026-09-18 用户：「图片直接转化为
         # excel，中间没有自动提取文字」）。原先这里直接回一句「先用『提取文字』…」，
         # 于是一张料单照片想套厂里的版式，人得自己跑两趟——而那两趟我们完全做得了。
@@ -554,6 +602,10 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     out.flags.extend(said_mixed)
     mixed = brief is not None and brief.ok
     from_drawing = _from_drawing(content) and not mixed
+    # 整理页的临时信息旁边有文件的字（2026-10-05）：提示词说清冲突时以它为准，填完再数哪几格按它填的
+    from bll.formats.content import notes_beside_files
+
+    beside_notes = notes_beside_files(content)
 
     # **能直接读的 Excel 料单，逐片明细由程序读、不经模型**（2026-09-28 用户「都修，怎么稳妥怎么来」）。
     # 真跑量出来的：冠鲁那份料单里 BL-503 / BL-504 各写两遍，模型三遍都删掉一遍，合计因此印不出。
@@ -581,7 +633,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     head, blank_keys = _prompt(kind_zh, layout if layout.ok else None,
                                files=_file_count(content), rules=knowledge.rules_text,
                                drawing=from_drawing, mixed=mixed,
-                               knowledge=knowledge.knowledge_text, program=facts)
+                               knowledge=knowledge.knowledge_text, program=facts,
+                               notes=beside_notes)
     out.rule_titles = [p.title for p in knowledge.rule_pages]
     if content.text.strip():
         # **原文之后再说一遍最硬的那几条**（2026-09-23）：指令全在前面、原文一万多字在后面，
@@ -675,11 +728,106 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # **跑在落地前核对之后**：那道闸门只查模型交回的东西；程序读的是原件原样，
         # 不该被当成模型的数去回查（误清一格比漏拦更糟）
         _use_program_rows(out, obj, facts)
-    _build(out, obj, layout_key, blank_keys,
-           needs_pickup=layout.ok and template_has(layout, "pickup_ship"), facts=facts)
+    needs_pickup = layout.ok and template_has(layout, "pickup_ship")
+    _build(out, obj, layout_key, blank_keys, needs_pickup=needs_pickup, facts=facts)
     if not out.rows_from and out.data.get("items"):
         out.rows_from = "model"
+    if beside_notes and out.ok and isinstance(obj, dict):
+        # **哪几格是按临时信息填的，程序回原文比，不问模型**（2026-10-05，铁律 1）。值一个字不改。
+        for said in (_notes_said(content, out, obj, layout if layout.ok else None, blank_keys,
+                                 needs_pickup=needs_pickup),
+                     _program_ignores_notes(content, facts)):
+            if said:
+                out.flags.append(said)
     return out
+
+
+#: 表上叫法取不到时（模板上没有这一格、或者那一格前面没写标签）用的叫法。
+#: **先用模板自己的标签**（「需方：＿＿」→「需方」），这张表只是兜底；叫法与渲染件报缺项那张
+#: （`exports_statement_xls` 的「供方名称 / 客户名称 / 对账日期」）一致。
+_KEY_ZH = {
+    "customer": "需方", "contract_no": "合同号", "order_date": "订货时间",
+    "delivery_date": "交货时间", "project_name": "项目名称", "delivery_mode": "提货方式",
+    "supplier": "供方名称", "statement_date": "对账日期",
+    "customer_address": "地址", "customer_rep": "代表人", "customer_tel": "电话",
+    "customer_bank": "开户行", "customer_bank_account": "账号", "customer_tax_no": "需方税号",
+    "salesman": "业务经理", "preparer": "制单人",
+}
+
+
+def _short_label(label: str) -> str:
+    """模板上那一格的整句（「交货时间: ＿＿ （自收到定金之日起）…」）→ 叫法（「交货时间」）。
+    取「＿＿」前面那一截、去掉冒号与空白；空格前面没写字的（「＿＿ 对账单」）回空串。"""
+    head = str(label or "").split("＿＿", 1)[0]
+    return "".join(head.split()).rstrip("：:")
+
+
+def _notes_said(content: Content, out: FormResult, obj: dict, layout, blank_keys,
+                *, needs_pickup: bool) -> str:
+    """「这几格按临时信息填的：交货时间、需方。」——判据在 `content.notes_filled_line`（2026-10-05）。
+
+    只看**一格一个值、而且这张表上真印得出来**的那几格：模板上的空格（加工要求那一整栏不算，
+    它是一段话、程序还往后接固定话术）+ 项目名称（印在加工要求栏第一行，模板有那一栏才算）
+    + 提货方式（模板上有那两个框才算）。比的是**模型原样回的那个值**：日期那几格程序会归一写法，
+    落到单据上的字与原文对不上；落到单据上是空着的（被落地前核对清掉、或者本来没填）不算。
+    程序自己补的（中空玻璃默认交期）模型那一格是空的，天然不算。供方那一格本厂资料配了厂名时
+    印的是厂名，不算。
+    """
+    from bll.formats.content import notes_filled_line
+    from bll.formats.excel_layouts import template_blanks
+
+    blanks = template_blanks(layout) if layout is not None else []
+    labels = {b.key: _short_label(b.label) for b in blanks}
+    keys = [k for k in (blank_keys or []) if k != "requirements"]
+    if not keys:
+        # 读不出空白原版（老问法那条）：按 values 里那几格算
+        keys = [k for k in out.values if k != "requirements"] + ["project_name"]
+    elif "requirements" in blank_keys:
+        keys.append("project_name")
+    if needs_pickup:
+        keys.append("delivery_mode")
+    if "supplier" in keys:
+        from bll import company
+
+        if company.display_name():
+            keys.remove("supplier")
+    pairs = []
+    for key in dict.fromkeys(keys):
+        final = out.values.get(key) if key in out.values else out.data.get(key)
+        raw = _s(obj.get(key))
+        if not str(final or "").strip() or not raw:
+            continue
+        pairs.append((labels.get(key) or _KEY_ZH.get(key) or "没写标签的一格", raw))
+    return notes_filled_line(content, pairs)
+
+
+def _program_ignores_notes(content: Content, facts) -> str:
+    """逐片明细（与合同上的钱）由程序照 Excel 原件读的那一种：临时信息改不动它们，提到了就说一句（2026-10-05）。
+
+    用户拍板临时信息与原件冲突时以临时信息为准，而这一种明细与合计定金是程序逐格照 Excel 读的
+    （2026-09-28「能直接读的料单不经模型」），模型给什么都不采用——临时信息里点名了哪一片、
+    写了定金 / 合计，单据上照样是 Excel 里那个数。不说一句，人会以为临时信息生效了。
+    判据是确定性的：程序读出的编号逐个在临时信息里找；钱字样只在钱也取自原件时才看。
+    """
+    if facts is None or not getattr(facts, "has_rows", False):
+        return ""
+    from bll.formats.content import split_notes
+
+    _files, notes = split_notes(content)
+    if not notes.strip():
+        return ""
+    # 编号两边不许紧挨着字母数字：「BL-1」不算在「BL-10」里出现过
+    named = [no for no in dict.fromkeys(str(r.get("glass_no") or "").strip() for r in facts.rows)
+             if no and re.search(r"(?<![A-Za-z0-9])" + re.escape(no) + r"(?![A-Za-z0-9])", notes)]
+    money = [w for w in ("合计", "定金", "货款", "余款") if w in notes] if facts.money else []
+    if not named and not money:
+        return ""
+    said = "、".join(named[:5]) + (f" 等 {len(named)} 个编号" if len(named) > 5 else "")
+    if money:
+        said = "、".join(x for x in (said, "、".join(money)) if x)
+    what = "逐片明细" + ("与合计定金" if facts.money else "")
+    return (f"临时信息里提到了{said}，但这一次{what}是程序照 Excel 原件读的，"
+            "没按临时信息改。")
 
 
 def _use_program_rows(out: FormResult, obj: dict, facts) -> None:

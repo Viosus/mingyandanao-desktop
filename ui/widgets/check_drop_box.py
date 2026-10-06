@@ -35,6 +35,17 @@
 `_hint` 这个标签对象与 `empty_hint=` 形参**留着**（用例按 `_hint` 找它；传了 `empty_hint=` 也不摆），
 只是那一行从此什么都不摆。原先给眼睛的整理小窗加的开关 `set_hint_visible` / `hint_visible`
 到这时只剩记账、没人调，2026-10-04 删。
+
+**「临时信息」小文本框（2026-10-05，只有整理页开）**：用户原话「整理功能里面的文件筐里面需要有一个
+小文本框可以写一些临时得到的信息，而不是非得写进文件再上传文件」。`CheckDropBox(..., notes="临时信息")`
+才在清单下面摆一个名字 + 三行高的 `QPlainTextEdit`（没有占位字，铁律 12）；不传就没有，核对页那两个框
+逐字不变。框里的字**只在这个控件里**：不存盘、不进库、不上传，拿掉文件 / 清空这个框都不动它，
+只有人自己删。往这个小框上粘贴一份复制的文件是**交文件**，不是插一段路径——走
+`prompt_box.ChatInput` 那两个口（同对话页输入框 2026-09-26 那条），收到的文件照常进框。
+**拖到这个小框上的文件由框自己收**（复核改：小框的视口装了框的事件过滤器，带文件的拖放转给框的
+dragEnter / dragMove / drop）——交给文字控件收它只回 Copy，从别的框拖来的那份在那边不会被拿掉，
+同一份文件同时摆在两个框里；拖着经过小框时框的高亮也会灭。只拖一段字的照旧插进小框。
+它长在框里面，所以眼睛的整理小窗借这个框时它跟着一起走、一起还回来，字原样在。
 """
 
 from __future__ import annotations
@@ -74,6 +85,15 @@ _PATH_ROLE = Qt.ItemDataRole.UserRole
 def _same_path(a: str, b: str) -> bool:
     """两条路径是不是同一份文件（不分大小写、正反斜杠一视同仁——同 `add_paths` 的去重口径）。"""
     return str(Path(str(a))).lower() == str(Path(str(b))).lower()
+
+
+def _carries_files(mime) -> bool:
+    """这次拖放带不带本机文件（别的框拖来的那条也算）。只拖了一段字、或网页链接的不算。"""
+    if mime is None:
+        return False
+    if carries_box_file(mime):
+        return True
+    return mime.hasUrls() and any(u.isLocalFile() and u.toLocalFile() for u in mime.urls())
 
 
 def _local_pos(event) -> QPoint:
@@ -205,9 +225,14 @@ class CheckDropBox(QFrame):
     changed = Signal()
     #: 人点了这个框——页面收到就弹「从哪儿选文件」的菜单
     clicked = Signal()
+    #: 「临时信息」小文本框里的字变了（只有开了它的框才会发，2026-10-05）
+    notes_changed = Signal()
+
+    #: 「临时信息」小文本框几行高：够写几句，又不把框里那张文件清单挤没
+    _NOTES_LINES = 3
 
     def __init__(self, title: str, parent: QWidget | None = None, *,
-                 empty_hint: str = "", single: bool = False) -> None:
+                 empty_hint: str = "", single: bool = False, notes: str = "") -> None:
         """`empty_hint` / `single` 是 2026-09-15 给格式页加的两个可选项，缺省行为与核对页逐字不变。
 
         `single=True` = 这个框只装一份（再拖一份就换掉前一份）。格式页要的是这个：
@@ -216,6 +241,8 @@ class CheckDropBox(QFrame):
 
         `empty_hint`：2026-09-28 起**不再摆出来**（铁律 12：空框只有名字和虚线框）。
         形参留着只为调用方不必跟着改；传什么都一样。
+
+        `notes`：给了名字就在清单下面摆一个「临时信息」小文本框（2026-10-05，整理页用；见文件头）。
         """
         del empty_hint                      # 见上：空框里不写引导（铁律 12）
         super().__init__(parent)
@@ -229,6 +256,10 @@ class CheckDropBox(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumWidth(T.px(260))
         self._paths: list[str] = []
+        #: 「临时信息」那个小文本框与它的名字（没开就是 None，见 `_build_notes`）。
+        #: 放在装事件过滤器之前：过滤器一装上就可能来事件，那时这两格得已经在
+        self._notes_name: QLabel | None = None
+        self._notes = None
 
         col = QVBoxLayout(self)
         col.setContentsMargins(T.px(12), T.px(10), T.px(12), T.px(10))
@@ -285,7 +316,63 @@ class CheckDropBox(QFrame):
         self._list.hide()
         col.addWidget(self._list, stretch=1)
 
+        if notes:
+            self._build_notes(col, notes)
+
         self._set_drag_over(False)
+
+    def _build_notes(self, col: QVBoxLayout, name: str) -> None:
+        """清单下面摆名字 + 小文本框。只摆名字，不写占位字、不挂说明（铁律 12）。"""
+        from ui.widgets.prompt_box import ChatInput
+
+        # 框空着、清单藏起来时，多出来的高度给这根撑子：小文本框留在框底，不被拉成一大块。
+        # 清单露着时它带 stretch=1，这根（stretch 0）一点高度都分不到，清单照旧占满
+        col.addStretch(0)
+        self._notes_name = QLabel(name)
+        self._notes_name.setObjectName("checkDropNotesName")
+        self._notes_name.setCursor(Qt.CursorShape.IBeamCursor)
+        # 点名字 = 点进小文本框；不往上冒到框身上（那会当成点了框、弹「从哪儿拿文件」的菜单）
+        self._notes_name.installEventFilter(self)
+        col.addWidget(self._notes_name)
+        edit = ChatInput()
+        edit.setObjectName("checkDropNotes")
+        edit.setAccessibleName(name)
+        edit.setTabChangesFocus(True)
+        edit.setFixedHeight(T.px(18 * self._NOTES_LINES + 16))
+        edit.textChanged.connect(self.notes_changed)
+        # 粘贴到这个小框上的文件照常进框（ChatInput 只交文件、不插路径文字）
+        edit.files_dropped.connect(self.add_paths)
+        # **拖到这个小框上的文件交给框自己收**（2026-10-05 复核改，见 `eventFilter`）：
+        # 交给文字控件收的话它只会回 Copy——从别的框拖过来的那份在那边不会被拿掉，
+        # 同一份文件同时摆在两个框里；拖着经过小框时框的高亮也灭了，而在那儿松手其实是被收下的
+        edit.viewport().installEventFilter(self)
+        col.addWidget(edit)
+        self._notes = edit
+
+    def has_notes(self) -> bool:
+        """这个框开没开「临时信息」小文本框。"""
+        return self._notes is not None
+
+    def notes_edit(self):
+        """那个小文本框本身（没开就是 None）。"""
+        return self._notes
+
+    def notes_room(self) -> int:
+        """名字 + 小文本框一共占多高（没开就是 0）。眼睛的整理小窗给这个框压下限时要加上它
+        ——不加的话小文本框把文件清单挤成一条缝（2026-10-05 实测 8px）。"""
+        if self._notes is None or self._notes_name is None:
+            return 0
+        spacing = max(0, self.layout().spacing()) if self.layout() is not None else 0
+        return self._notes_name.sizeHint().height() + self._notes.height() + spacing * 2
+
+    def notes_text(self) -> str:
+        """小文本框里此刻的字，原样（不剥空白——剥不剥是页面的口径）。没开就是空串。"""
+        return self._notes.toPlainText() if self._notes is not None else ""
+
+    def set_notes_text(self, text: str) -> None:
+        """换掉小文本框里的字（没开就什么都不做）。"""
+        if self._notes is not None:
+            self._notes.setPlainText(str(text or ""))
 
     # ------------------------------------------------------------ 对外
 
@@ -511,7 +598,26 @@ class CheckDropBox(QFrame):
     # ------------------------------------------------------------ 交互
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
-        """点在文件清单的空白处也算点这个框；清单宽度变了，行高跟着重算（名字会折行）。"""
+        """点在文件清单的空白处也算点这个框；清单宽度变了，行高跟着重算（名字会折行）。
+        点「临时信息」那个名字 = 点进小文本框，不算点框（2026-10-05）。"""
+        if obj is self._notes_name and self._notes is not None:
+            if event.type() == QEvent.Type.MouseButtonRelease:
+                self._notes.setFocus()
+                return True
+            return super().eventFilter(obj, event)
+        if self._notes is not None and obj is self._notes.viewport():
+            # 带文件的拖放落在小文本框上：照框身上那一套收（别的框拖来的回 Move、高亮亮着）。
+            # 只拖了一段字的照旧交给文字控件插进去
+            et = event.type()
+            handler = {QEvent.Type.DragEnter: self.dragEnterEvent,
+                       QEvent.Type.DragMove: self.dragMoveEvent,
+                       QEvent.Type.Drop: self.dropEvent}.get(et)
+            if handler is not None and _carries_files(event.mimeData()):
+                handler(event)
+                return True
+            if et == QEvent.Type.DragLeave:
+                self._set_drag_over(False)
+            return super().eventFilter(obj, event)
         if obj is self._list.viewport():
             et = event.type()
             if et == QEvent.Type.MouseButtonRelease:

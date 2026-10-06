@@ -77,6 +77,20 @@ worker 不碰控件）。
 可以直接做维护」）：`_open_rules` → `activity/format_rules_window.py`，只列眼前这一条转换会带的规则。带不带、带哪一种
 版式由 `_rules_scope` 照 `_on_confirm` 的分路说了算（用例交叉核对，改分路时两边一起改）；不带规则的那几条只摆一句事实。
 眼睛的整理小窗借着这颗键时同样开这扇窗（挂在小窗名下）。
+
+2026-10-05「临时信息」（用户：「整理功能里面的文件筐里面需要有一个小文本框可以写一些临时得到的信息，
+而不是非得写进文件再上传文件」；拍板：当成多一份来源，只有这段字也能转，字一直留着直到人自己删，
+不存库、不上传）：
+- 「要转的文件」框底下一个名字 +「临时信息」小文本框（`CheckDropBox(..., notes=…)`，核对页的框没有它）。
+  它长在框里，眼睛的整理小窗借这个框时一起借走、一起还回来。字只在这个控件里：不写库、不写盘、
+  不进 change_log、不上传；拿掉文件 / 清空这个框 / 转完都不动它。
+- 用得上它的转法（`_run_export(..., notes=True)` 与 `_run_doc_plan`）：转 Excel / PDF / Word 走模型的那几条
+  （不指定、厂里的版式、「其他」）与提取文字的三条 qwen 整理——`read_contents` 把它并成最后一份，
+  标题「【第 N 份 / 共 M 份：临时信息】」，模型看得见，数字回查当它是原文。只有它时产物叫「临时信息_…」。
+- 用不上的转法：转 DXF、转图片、图纸清单 / 立面图统计、图纸画成 PDF / 图片、核对过的料单表摆表、
+  原样纯文字。只有临时信息时它们拦下并说一句原因（「框里只有临时信息，转不了 DXF。」）；有文件时
+  照常只转文件，结果那句后面接一次「临时信息这一次没用上。」（`_notes_unused_said`）。
+- 首页交过来一批文件直接开跑的那一趟不用它（同那一趟先把框里原先的文件拿出去，2026-09-24）。
 """
 
 from __future__ import annotations
@@ -187,6 +201,12 @@ _TABLE_TARGETS = ("xlsx", "pdf", "docx")
 #: ——页面建得起来是在启动路上的事。所以照本仓已有的办法：各写一份 + 用例钉死两边相等
 #: （同 `sheets.is_scale_pair is pdf_scale.is_scale_pair` 那条）。
 _CUSTOM_LAYOUT = "other"
+
+#: 「要转的文件」框底下那个小文本框的名字（2026-10-05）。**与 `bll.formats.content.NOTES_NAME`
+#: 必须一样**（同 `_CUSTOM_LAYOUT` 那条：这个文件不在模块级 import bll，各写一份、用例钉死两边相等）。
+_NOTES_NAME = "临时信息"
+#: 框里写着临时信息、而这一条转法用不上它时，接在结果那句后面的一句（只说一次，只在出了文件时说）
+_NOTES_UNUSED = "临时信息这一次没用上。"
 
 #: 图纸转 Excel 的「玻璃尺寸统计（立面图）」（2026-09-29 用户：「要让 qwen 也能实现一样的功能」，
 #: 照 Claude 给 S1 配套楼平立面图出的那份统计）。程序读数、qwen 看语义，见 `bll/formats/glass_takeoff.py`
@@ -618,6 +638,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         #: 换一份写着同样比例的图点一次就出图了，那份图上的比例人一眼都没看过（2026-09-25 P9）。
         #: 记着的时候确认按钮上写「按 1:5 转换」（`_confirm_label`）——按钮上的字就是那句回显
         self._pending_scale = None
+        #: 「临时信息」小文本框里有没有字（只在有 ↔ 没有之间变了才重算两个框与确认键，
+        #: 不是每敲一个字就重建一遍第二个框，2026-10-05）
+        self._notes_present = False
+        #: 首页交过来一批文件、直接开跑的那一趟不用临时信息（`_confirm_handed_over`）：
+        #: 那一趟框里只能是交过来的那一批，人早先写的字同早先放的文件一样不该混进去
+        self._ignore_notes_once = False
+        #: 图纸清单 / 立面图统计那一趟没用上临时信息（结果那句后面要说一次，见 `_NOTES_UNUSED`）
+        self._sheet_notes_unused = False
 
         layout = QVBoxLayout(self)
         # 左右留白从 24 收到 12（2026-09-16）：页面的最小宽度 = 转换那一页(约 560) + 左右留白，
@@ -1084,11 +1112,50 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from ui.widgets.check_drop_box import CheckDropBox
 
         # 空框只摆名字与虚线框（2026-09-28 铁律 12）：原先框里那句「把要转格式的文件拖到这里…」
-        # 与挂在悬停里的那段用途说明（`_PURPOSE_TEXT`）一起删了，不传 `empty_hint`
-        self._src_box = CheckDropBox("要转的文件")
+        # 与挂在悬停里的那段用途说明（`_PURPOSE_TEXT`）一起删了，不传 `empty_hint`。
+        # `notes=`：框底下那个「临时信息」小文本框（2026-10-05，见 `_notes_text`）——长在框里，
+        # 眼睛的整理小窗借这个框时它跟着走
+        self._src_box = CheckDropBox("要转的文件", notes=_NOTES_NAME)
         self._src_box.changed.connect(self._on_source_box_changed)
         self._src_box.clicked.connect(self._show_source_menu)
+        self._src_box.notes_changed.connect(self._on_notes_changed)
         return self._src_box
+
+    # ---- 「临时信息」：框底下那个小文本框（2026-10-05） ----
+    #
+    # 用户原话：「整理功能里面的文件筐里面需要有一个小文本框可以写一些临时得到的信息，而不是非得
+    # 写进文件再上传文件」。拍板：当成多一份来源；只有这段字、一份文件都没有也能转（要模型整理的那几条）；
+    # 字一直留在框里，只有人自己删；不存库、不存盘、不上传。
+    # 哪几条用得上它：转 Excel（不指定 / 厂里的版式 / 其他）、转 PDF / Word（不指定 / 明细）、
+    # 提取文字的三条 qwen 整理——这些都走 `read_contents(..., notes=…)`，它是最后一份。
+    # 用不上的：转 DXF、转图片、图纸清单与立面图统计、图纸画成 PDF / 图片、拿核对过的料单表摆表、
+    # 原样纯文字（零模型抽文件里的电子文字；人写的字本来就是字，抽一遍什么都不多，混进去产物上
+    # 「从文件里直接抽出来的」那句就成了假话）。只有临时信息时这几条拦下、说一句原因；
+    # 有文件时照常只转文件，结果那句后面接一次 `_NOTES_UNUSED`。
+
+    def _notes_text(self) -> str:
+        """框底下那段临时信息（剥掉首尾空白；空串 = 没写）。"""
+        box = getattr(self, "_src_box", None)
+        return box.notes_text().strip() if box is not None else ""
+
+    def _notes_for_run(self) -> str:
+        """这一趟转换能用的临时信息：首页交接直接开跑的那一趟不用（`_confirm_handed_over`）。"""
+        return "" if getattr(self, "_ignore_notes_once", False) else self._notes_text()
+
+    @staticmethod
+    def _notes_unused_said(path: str, said: str, unused: bool) -> str:
+        """出了文件、而框里的临时信息这一条用不上：结果那句后面接一次 `_NOTES_UNUSED`。"""
+        if unused and path and said:
+            return f"{said}　{_NOTES_UNUSED}"
+        return said
+
+    def _on_notes_changed(self) -> None:
+        """小文本框里的字变了：只在「有字 ↔ 没字」之间变了才重算两个框与确认键。"""
+        present = bool(self._notes_text())
+        if present == self._notes_present:
+            return
+        self._notes_present = present
+        self._sync_convert_choices()
 
     def _show_source_menu(self) -> None:
         """点左框 → 从哪儿拿文件。**这个菜单进了 `main.py --selftest` 的菜单闸门**：
@@ -1439,7 +1506,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         kind = got.kind if got is not None else ""
         has_table = bool(self._table_data and self._table_data.rows)
         if target == "text":
-            return self._text_options(kind)
+            opts = self._text_options(kind)
+            if not self._source_path and self._notes_text():
+                # 框里只有临时信息（2026-10-05）：原样纯文字只抽文件里的字，灰着排到最后，
+                # qwen 整理那三条排前面——第二个框缺省就落在能转的那一条上
+                return ([o for o in opts if o[0]]
+                        + [(key, zh, False) for key, zh, _ok in opts if not key])
+            return opts
         # 图纸转 PDF / 图片：挑的是**怎么分页**（2026-09-17 用户「dwg 没法转 pdf 和图片」）
         if kind == "drawing" and target in ("pdf", "image"):
             return [(key, zh, True) for key, zh in _PAGE_MODES]
@@ -1790,10 +1863,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
             rec.setEnabled(self._worker is None)
             rec.setText("正在识别……" if self._worker is not None
                         else ("重新按料单识别" if has_table else "按料单识别"))
-        if why and self._source_path:
-            # 已经放了文件却转不了：把原因说出来
+        if why and (self._source_path or self._notes_text()):
+            # 已经放了文件（或写了临时信息，2026-10-05）却转不了：把原因说出来
             self._note_blocked(why)
-        elif not why:
+        else:
+            # 能转了，或者框与临时信息都空了：上一句「转不了」撤掉（闲着的提示条是空的）
             self._clear_blocked_note()
 
     def _on_confirm(self) -> None:
@@ -1823,7 +1897,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 from bll.formats.any_export import export_content_as
 
                 fmt, label = _TEXT_OPTIONS[option]
-                self._run_export(export_content_as, label, multi=True, fmt=fmt, layout_key="")
+                self._run_export(export_content_as, label, multi=True, notes=True,
+                                 fmt=fmt, layout_key="")
                 return
             self._export_text()
             return
@@ -2407,6 +2482,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         kind = got.kind if got is not None else ""
         zh = got.zh if got is not None else ""
         if not src:
+            if self._notes_text():
+                return self._notes_only_blocked(target)
             return "框里还没有文件。"
         if self._export_worker is not None:
             return "上一份还在转。"
@@ -2454,6 +2531,25 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 料单那条路（有料单表）在 _on_confirm 里走，闸门是逐格核对窗（_ensure_reviewed）：
             # 2026-09-15 重做之后核对表不再常摆在页面上，在这里拦就成了
             # 「按钮灰着、而让人去勾的那张表根本不在眼前」。点确认 → 弹核对窗 → 勾完才真转。
+            return ""
+        return f"还不会转成「{target}」。"
+
+    def _notes_only_blocked(self, target: str) -> str:
+        """框里一份文件都没有、只写了临时信息时，这个目标能不能转（2026-10-05）。
+
+        要模型整理的那几条能转（临时信息就是原文）；只认文件的那几条说一句原因，不接下一步（铁律 12）。
+        """
+        if self._export_worker is not None:
+            return "上一份还在转。"
+        if target == "dxf":
+            return "框里只有临时信息，转不了 DXF。"
+        if target == "image":
+            return "框里只有临时信息，出不了图片。"
+        if target == "text":
+            if self._current_option() in _TEXT_OPTIONS:
+                return ""
+            return "框里只有临时信息，原样纯文字只抽文件里的字。"
+        if target in _TABLE_TARGETS:
             return ""
         return f"还不会转成「{target}」。"
 
@@ -2572,7 +2668,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         src = self._source_path
         if need_src and not src:
             return False
-        return self._start_export(fn, src, lambda path, said, f=label: self._on_dxf_done(path, said, f),
+        # 转 DXF 只认文件：框底下写着临时信息时，结果那句后面说一次没用上（2026-10-05）
+        unused = bool(self._notes_text())
+        return self._start_export(fn, src, lambda path, said, f=label, u=unused: self._on_dxf_done(
+                                      path, self._notes_unused_said(path, said, u), f),
                                   busy_text="正在转 DXF……", dxf=True, **kwargs)
 
     def _on_dxf_done(self, path: str, said: str, label: str) -> None:
@@ -2724,6 +2823,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         self._hint.setText("正在读图纸、整理玻璃清单……")
         self._busy.set_busy(True)
+        self._sheet_notes_unused = bool(self._notes_text())   # 图纸清单只认图纸（2026-10-05）
         self._sheet_worker = _SheetIndexWorker(src if len(src) > 1 else src[0], self)
         self._sheet_worker.done.connect(self._on_sheet_index_done)
         # 线程整个没了也要停圈：done 目前必发（run 里 try/finally 包着），
@@ -2747,6 +2847,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._hint.setText("上一份图纸还在读。")
             return
         self._hint.setText("正在读立面图")
+        self._sheet_notes_unused = bool(self._notes_text())   # 立面图统计只认图纸（2026-10-05）
         self._sheet_worker = _TakeoffWorker(src if len(src) > 1 else src[0], self)
         self._sheet_worker.progress.connect(self._on_takeoff_progress)
         self._sheet_worker.done.connect(self._on_takeoff_done)
@@ -2763,7 +2864,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return                   # 正在退出：排队送到的结果不再弹窗、不再登记产物（2026-10-04 复核）
         self._sheet_worker = None
         self._sync_busy()
-        self._hint.setText(said)
+        self._hint.setText(self._notes_unused_said(path, said, self._sheet_notes_unused))
         self._add_product(path, "Excel（玻璃尺寸统计）", doc_kind="converted")
         if path:
             self.notify_stage_changed()
@@ -2777,7 +2878,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return                   # 正在退出：排队送到的结果不再弹窗、不再登记产物（2026-10-04 复核）
         self._sheet_worker = None
         self._sync_busy()
-        self._hint.setText(said)
+        self._hint.setText(self._notes_unused_said(path, said, self._sheet_notes_unused))
         self._show_handoff_note()
         self._add_product(path, "Excel（图纸清单：玻璃 / 小图 / 图号对照）", doc_kind="drawing_sheets")
         if path:
@@ -2875,7 +2976,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             path, said = fn(self._table_data, conn=conn)
         finally:
             conn.close()
-        self._hint.setText(said)
+        # 核对过的料单表只摆它自己：框底下的临时信息用不上，说一次（2026-10-05）
+        self._hint.setText(self._notes_unused_said(path, said, bool(self._notes_text())))
         self._add_product(path, fmt)
         self.notify_stage_changed()
 
@@ -2958,7 +3060,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         title = self._layout_combo.currentText() if option else ""
         self._run_export(export_content_as,
                          f"{what}（qwen 整理·{title}）" if option else f"{what}（qwen 整理）",
-                         multi=True, fmt=target, layout_key=option)
+                         multi=True, notes=True, fmt=target, layout_key=option)
 
     def _export_scan_with_layout(self, target: str, option: str) -> None:
         """核对过的料单表 + 厂里版式 → xlsx / pdf / docx。**零模型调用**（铁律 1）。
@@ -2976,24 +3078,32 @@ class FormatActivity(PageDragFeedback, PageActivity):
                          fmt=target, layout_key=option, scan_table=table,
                          source_name=self._source_name or Path(self._source_path).name)
 
-    def _run_export(self, fn, label: str, *, multi: bool = False, **kwargs) -> None:
+    def _run_export(self, fn, label: str, *, multi: bool = False, notes: bool = False,
+                    **kwargs) -> None:
         """起一条后台转换。`label` 只是右栏那一列显示的名字；**别叫 fmt**——
         出口自己也有一个 `fmt` 参数（要出 xlsx 还是 pdf），重名会撞成
         「got multiple values for argument」。
 
         `multi=True`：把**框里全部文件**交给出口（`read_contents` 并成一份内容）。
         只有内容那条路这么传；一次只对一份的那几种照旧传主文件。
+        `notes=True`：这个出口收框底下那段临时信息（2026-10-05，`notes=` 交给 bll）；
+        这时框里一份文件都没有也照样转。不收的出口在框里写着临时信息时，结果那句后面说一次没用上。
         """
         if getattr(self, "_closing", False):
             return                   # 正在退出：不再起新的后台活（stop_workers 之后）
         src = self._all_sources() if multi else self._source_path
-        if not src:
+        text = self._notes_for_run() if notes else ""
+        if text:
+            kwargs["notes"] = text
+        if not src and not text:
             return
+        unused = bool(self._notes_text()) and not text
         # **转正的副本在这里顶掉原件**（2026-09-18）。替换只放这一处：所有后台转换都
         # 从这个漏斗走，放在这儿改一次就够，判档 / 计数那些仍然看原件（不然文件名都变了）。
         src = ([self._rotated.get(p, p) for p in src] if isinstance(src, list)
                else self._rotated.get(src, src))
-        self._start_export(fn, src, lambda path, said, f=label: self._on_export_done(path, said, f),
+        self._start_export(fn, src, lambda path, said, f=label, u=unused: self._on_export_done(
+                               path, self._notes_unused_said(path, said, u), f),
                            busy_text="正在读文件内容……", **kwargs)
 
     def _start_export(self, fn, src, on_done, *, busy_text: str, dxf: bool = False,
@@ -3088,8 +3198,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if getattr(self, "_closing", False):
             return                   # 正在退出：不再起新的后台活（stop_workers 之后）
         src = self._all_sources()
-        if not src:
+        # 厂里的版式与「其他」都收临时信息（2026-10-05）：只有它、一份文件都没有也照样填
+        text = self._notes_for_run()
+        if not src and not text:
             return
+        unused = bool(self._notes_text()) and not text
         src = [self._rotated.get(p, p) for p in src]
         if self._export_worker is not None:
             self._hint.setText("上一份还在转。")
@@ -3100,16 +3213,18 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         self._hint.setText("正在读文件内容……")
         self._export_worker = _DocPlanWorker(src, self, layout_key=layout_key,
-                                             template=template)
+                                             template=template, notes=text or None)
         self._sync_busy()
         self._export_worker.progress.connect(self._hint.setText)
         self._export_worker.done.connect(
-            lambda plan, why, f=label: self._on_doc_planned(plan, why, f))
+            lambda plan, why, f=label, u=unused: self._on_doc_planned(plan, why, f, notes_unused=u))
         self._export_worker.finished.connect(self._clear_export_worker)
         self._export_worker.start()
 
-    def _on_doc_planned(self, plan, why: str, label: str) -> None:
-        """填完了。缺了格子就先弹窗问，确认了才渲染（渲染不调模型，主线程上就够快）。"""
+    def _on_doc_planned(self, plan, why: str, label: str, notes_unused: bool = False) -> None:
+        """填完了。缺了格子就先弹窗问，确认了才渲染（渲染不调模型，主线程上就够快）。
+
+        `notes_unused`：框底下写着临时信息、而这一趟没用它（首页交接直接开跑那一趟，2026-10-05）。"""
         if getattr(self, "_closing", False):
             return                   # 正在退出：排队送到的结果不再弹窗、不再登记产物（2026-10-04 复核）
         if plan is None or not getattr(plan, "ok", False):
@@ -3156,7 +3271,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if not filled and plan.asks:
             # 弹窗关掉 / 离屏时也要把「有几格空着」说出来，别只在窗里说过
             said += f"　有 {len(plan.asks)} 格没读出来，单据上空着。"
-        self._on_export_done(path, said, label)
+        self._on_export_done(path, self._notes_unused_said(path, said, notes_unused), label)
 
     def _confirm_missing(self) -> bool:
         """缺漏要不要弹窗问。**代码层缺省是弹**——升级上来的机器读不到新增的配置段
@@ -3263,7 +3378,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _confirm_handed_over(self) -> None:
         """交接那一趟的「确认」。起了后台活就把那句留到结果出来，没起（当场转完 / 当场拦下）就当场接上。"""
         before = list(self._workers())
-        self._on_confirm()
+        # 这一趟框里只能是交过来的那一批：框底下早先写的临时信息不混进去（字照旧留在框里，2026-10-05）
+        self._ignore_notes_once = True
+        try:
+            self._on_confirm()
+        finally:
+            self._ignore_notes_once = False
         started = any(all(w is not b for b in before) for w in self._workers())
         self._show_handoff_note(keep=started)
 

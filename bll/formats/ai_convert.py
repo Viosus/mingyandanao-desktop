@@ -27,6 +27,22 @@
 同日用户拍板**明细不带「各种单据」那几条**（讲的是需方 / 项目名称 / 加工要求 / 提货方式，明细表上没有这几格）：
 判据在装配那一份词表（`knowledge.model.DOC_LAYOUTS`），这里一个字不用改。用随包规则时，非图纸的明细一条都挑不到
 （提示词与以前逐字相同），图纸来的明细只多图纸那几条。
+
+2026-10-05 整理页「临时信息」复核改的两处（都是「有了一段字，图 / 扫描件就被静默丢掉」）：
+- **`to_table` 也先抄字**：它原先先看 `content.text`、有字就只发字，而且从不调 `transcribe_first`。
+  写了临时信息之后正文就不是空的了，于是「一份扫描件 / 图片 + 一句临时信息 → 订货明细」模型只看到
+  那一句，原件整份丢掉，提示条还写着「1 页只能靠视觉模型认」——视觉模型根本没被叫过
+  （同 2026-09-20「照片被静默丢掉」那一族；文字版 PDF + 照片并起来老早就有这个洞）。
+  现在「有字又有要抄的」先抄再整理；只有图、没有字的仍走看图整理那条（行为不变）。
+- **「一份整页扫描的 PDF + 临时信息」保留整份直发**（`content._direct_with_notes`）：这种内容
+  `raw_pdf` 挂着、正文只有临时信息。判据 `needs_transcribe`（有图，或者 PDF 挂着而正文另有字）；
+  `transcribe_first` 让 qwen 整份读那份 PDF 抄成字，接在临时信息**前面**，之后与别的并法一样按字整理。
+  凡是先看 `content.text` 的地方都要先过这道判据，否则 PDF 就在「有字」那一支里被静默丢掉。
+
+2026-10-05 用户拍板「临时信息与原件冲突时以临时信息为准，结果里说清哪几格按它填的」：`to_document` /
+`to_table` 发给模型的那段话在临时信息旁边有文件的字时多一句 `_NOTES_HINT`（不写临时信息时一个字节不变）；
+`to_document` 读出字段之后由程序回原文比出哪几个字段是按临时信息填的（`content.notes_filled_line`，
+不问模型），写进 flags。`to_table` 只出行、没有一格一个值的字段，不数。
 """
 
 from __future__ import annotations
@@ -37,7 +53,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from bll.config import load_formats_config
-from bll.formats.content import Content
+from bll.formats.content import Content, notes_beside_files, notes_filled_line
 from bll.formats.excel_layouts import ExcelLayout, prompt_block
 
 _NUM_RE = re.compile(r"\d+(?:[.,]\d+)*")
@@ -178,7 +194,7 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         out.note = content.note
         return out
     out.flags = list(content.flags)
-    if content.text.strip() and not content.images:
+    if content.text.strip() and not needs_transcribe(content):
         # **只有「有文字、而且没有图」才走这条零 token 的近路**（2026-09-20 修）：
         # 原先只判有没有文字，于是「一份文字版 PDF + 一张照片」并起来时，
         # 照片上的字一个都不抄，而这里还照样报「文字是从文件里直接抽出来的」——
@@ -193,8 +209,9 @@ def extract_text(content: Content, *, cfg: dict | None = None,
             out.flags.append("有几页没有文字层，那几页的内容不在这份文字里——"
                              "它们只能靠视觉模型认")      # 铁律 12：不接「要的话把那几页单独放进来」
         return out
-    if content.text.strip() and content.images:
+    if content.text.strip() and needs_transcribe(content):
         # 两半都要：文件里本来就有的电子文字 + 图上抄下来的字，接起来一并交出去
+        # （2026-10-05 起也含「整份扫描 PDF + 临时信息」：PDF 那一半由 qwen 整份读出来）
         got, said = transcribe_first(content, cfg=cfg, progress=progress,
                                      should_stop=should_stop)
         out.text = got.text
@@ -335,6 +352,16 @@ _MIXED_HINT = (
 )
 
 
+#: 整理页「临时信息」和文件一起交进来时多给的那一句（2026-10-05 用户拍板：冲突时以临时信息为准）。
+#: 只有临时信息旁边真有文件的字时才给（`content.notes_beside_files`）；不写临时信息时提示词一个字节不变。
+#: 同 `ai_form._NOTES_RULES` 那两条一个意思（那边是编号的规则块，这边整理成文 / 成表没有编号，写成一段）。
+_NOTES_HINT = (
+    "原文里标着「第 N 份 / 共 M 份：临时信息」的那一份不是单据原件，是用户自己在整理页上手写的更正或补充："
+    "它和别的文件对不上时以临时信息为准——一格一个值的（交货时间、需方、电话这类）取临时信息里写的那个，"
+    "它明确改了哪一行明细（点名了编号，或者说清了是哪一行），那一行就按它改；它没提到的，照文件抄。"
+)
+
+
 def from_drawing(content: Content) -> bool:
     """这份内容是不是从 CAD 图纸读出来的（几份并在一起时看正文里有没有那段清单的标题）。"""
     return content.fmt == "drawing" or "【模块从图上读出的玻璃清单" in (content.text or "")
@@ -367,27 +394,62 @@ def transcribe_first(content: Content, *, cfg: dict | None = None,
 
     **抄出来的东西恒 `needs_review`**：它毕竟是模型认的，不是文件里本来就有的电子文字
     （8-27 那条护栏不放宽）。调用方要把这一点原样写进产物。
+
+    2026-10-05：「一份整页扫描的 PDF + 临时信息」那种内容（`raw_pdf` 挂着、正文只有临时信息）
+    也在这里抄——让 qwen 整份读那份 PDF（平台自己 OCR，比渲染成图再看准），抄出来的接在
+    临时信息**前面**、标题照「第 1 份」写，抄完把 `raw_pdf` 摘掉（内容已经在正文里了）。
+    图上抄出来的字遇到临时信息时同样插在它前面：临时信息永远是最后那一段。
     """
-    if not content.images:
+    pdf_beside = _pdf_beside_text(content)
+    if not content.images and not pdf_beside:
         return content, ""
     # **有图就抄，别因为「已经有文字」就早退**（2026-09-20）：几份并在一起时，
     # 一份文字版 PDF + 一张照片这种组合里，正文是那份 PDF 的，照片的内容**一个字都没进来**，
     # 而 `to_document` 看到有文字就走文字那条、图整个被无视——照片就此静默消失。
     # 现在：图上的字照抄，抄出来的**接在已有正文后面**（原有的一个字不动）。
     import copy
+    from pathlib import Path
+
+    from bll.formats.content import NOTES_NAME, notes_block_at
 
     shot = copy.copy(content)
-    shot.text = ""                       # 让 extract_text 走「看图抄录」那一支
+    shot.text = ""                       # 让 extract_text 走「看图抄录」/「整份读 PDF」那一支
     said = extract_text(shot, cfg=cfg, progress=progress, should_stop=should_stop)
     if not said.ok or not said.text.strip():
         # 抄不出来就照旧往下走（总比什么都不出强），但要说清这一步没成
+        if pdf_beside:
+            name = content.raw_pdf[0] if content.raw_pdf else "这份扫描件"
+            why = (said.note or "模型没回字").rstrip("。")
+            return content, f"{name} 没抄出字来（{why}），这一次只按{NOTES_NAME}整理。"
         return content, (said.note or "图上的文字没抄出来。")
 
     got = copy.copy(content)
-    head = "【以下是图片 / 扫描页上的字，由视觉模型逐字抄录】\n"
-    got.text = (content.text.rstrip() + "\n\n" + head + said.text) if content.text.strip() \
-        else said.text
+    if pdf_beside:
+        parts = list(content.parts or [])
+        first = Path(parts[0].path).name if parts and parts[0].path else content.raw_pdf[0]
+        head = (f"【第 1 份 / 共 {max(2, len(parts))} 份：{first}】\n"
+                "【以下是这份扫描件上的字，由 qwen 整份读 PDF 逐字抄录】\n")
+        got.raw_pdf = None               # 内容已经在正文里了，别再挂一遍
+    else:
+        head = "【以下是图片 / 扫描页上的字，由视觉模型逐字抄录】\n"
+    cut = notes_block_at(content)
+    if cut >= 0:
+        # 临时信息永远是最后一段：抄出来的插在它前面（它前面那些原有的字一个不动）
+        before = content.text[:cut].rstrip()
+        got.text = (before + "\n\n" if before else "") + head + said.text + "\n\n" + content.text[cut:]
+    elif content.text.strip():
+        got.text = content.text.rstrip() + "\n\n" + head + said.text
+    else:
+        got.text = said.text
     got.flags = list(content.flags) + list(said.flags)
+    if pdf_beside:
+        got.flags.append(
+            "这份扫描件的文字是 qwen 整份读 PDF 抄出来的，不是文件里本来就有的电子文字"
+            "——下面的每一格都要对着原件核一遍。"
+            "所以产物里那句「数字回查」查的是抄出来的这份文字，不是原件：抄错了的数，回查照样说找得到。")
+        got.method = (content.method or "") + "；" + (said.method or "qwen 直接读 PDF")
+        return got, (f"先让 qwen 把整份扫描件上的字抄了一道（{len(said.text)} 字），"
+                     f"再按这些字和{NOTES_NAME}整理。")
     got.flags.append(
         "这份的文字是视觉模型逐字抄出来的，不是文件里本来就有的电子文字"
         "——下面的每一格都要对着原图核一遍。"
@@ -397,6 +459,21 @@ def transcribe_first(content: Content, *, cfg: dict | None = None,
         "所以产物里那句「数字回查」查的是抄出来的这份文字，不是原图：抄错了的数，回查照样说找得到。")
     got.method = (content.method or "") + "；" + (said.method or "视觉模型抄录")
     return got, f"先让视觉模型把图上的字抄了一道（{len(said.text)} 字），再按这些字整理。"
+
+
+def _pdf_beside_text(content: Content) -> bool:
+    """整份 PDF 挂着、正文里**另有字**（临时信息）——PDF 的内容还不在正文里，要先抄。"""
+    return content.raw_pdf is not None and not content.images and bool((content.text or "").strip())
+
+
+def needs_transcribe(content: Content) -> bool:
+    """这份内容里有没有「还不在正文里、要先抄成字」的东西（2026-10-05）：图，或者正文另有字时挂着的整份 PDF。
+
+    凡是「正文有字就只发字」的地方，都要先过这道判据、过了就先 `transcribe_first`——否则图 /
+    扫描件就在有字那一支里被静默丢掉（复核实跑抓到的：一份扫描件 + 一句临时信息，模型只看到那一句）。
+    只有整份 PDF、正文空着的（单份扫描件老路）不算：那条路本来就把 PDF 交给模型，不必先抄。
+    """
+    return bool(content.images) or _pdf_beside_text(content)
 
 
 def to_document(content: Content, *, cfg: dict | None = None,
@@ -455,6 +532,8 @@ def to_document(content: Content, *, cfg: dict | None = None,
             hint += _DRAWING_HINT
         if mixed:
             hint += _MIXED_HINT
+        if notes_beside_files(content):
+            hint += _NOTES_HINT          # 2026-10-05：临时信息与文件冲突时以临时信息为准
         # 规则与公司知识（2026-09-26 知识层，2026-09-30 规则并进来）：整理成文没有版式，只带「都适用」的
         # 规则与页；原文来自 CAD 图纸时图纸那一族规则也带（2026-09-23「只要是 CAD 格式的都要走图纸规则」）
         from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
@@ -536,6 +615,11 @@ def to_document(content: Content, *, cfg: dict | None = None,
         return out
 
     out.ok, out.method, out.needs_review = True, method, True
+    # 哪几个字段是按整理页的临时信息填的（2026-10-05）：程序回原文比，不问模型（判据见 content.py）；
+    # 叫法用模型给这个字段起的名字——整理成文没有模板，产物上那一格就叫这个
+    said_notes = notes_filled_line(content, out.fields)
+    if said_notes:
+        out.flags.append(said_notes)
     bits = [content.note]
     if out.doc_type:
         bits.append(f"看着是{out.doc_type}")
@@ -605,6 +689,16 @@ def to_table(content: Content, *, cfg: dict | None = None,
                        if len(content.grids) > 1 else ""))
         return out
 
+    if content.text.strip() and needs_transcribe(content):
+        # **有字、又有还不在正文里的图 / 扫描件：先抄成字再整理**（2026-10-05 复核改，见文件头）。
+        # 下面那一支看到有字就只发字——不先抄，图与扫描件就被静默丢掉。
+        # 只有图、没有字的不进这里：那条照旧走看图整理（行为不变）。
+        content, said_first = transcribe_first(content, cfg=cfg, progress=progress,
+                                               should_stop=should_stop)
+        out.flags.extend(f for f in content.flags if f not in out.flags)
+        if said_first:
+            out.flags.append(said_first)
+
     layout_block = prompt_block(layout) if (layout is not None and layout.ok) else ""
     if layout_block:
         template = layout_block + "\n只输出一个 JSON 对象：" \
@@ -633,6 +727,8 @@ def to_table(content: Content, *, cfg: dict | None = None,
             hint = ("原文里有几段标着「表 N（列已经按版面对齐，以这一份为准）」，"
                     "那是按页面版面划出来的表格，列与行是准的——整理时以它们为准，"
                     "别照没对齐的那段纯文字重排。")
+        if notes_beside_files(content):
+            hint += _NOTES_HINT          # 2026-10-05：临时信息与文件冲突时以临时信息为准
         prompt = ("下面是从一份文件里抽出来的文字，请把其中的内容整理成一张表。"
                   + hint + template + "\n\n【原文开始】\n" + content.text + "\n【原文结束】")
         obj, err = _ask_text(prompt, cfg=cfg, progress=progress, should_stop=should_stop)

@@ -9,6 +9,14 @@
 产物里必须把「怎么来的」写在明处：文字是抽的还是模型抄的、表是直接摆的还是 qwen 整理的、
 数字回查查了什么**又没查什么**、哪几页没进来——读者拿到一份 xlsx，不该猜它可不可信。
 **这里生成的话会原样印进产物与提示条，一律纯文字**（铁律 5）。
+
+2026-10-05「临时信息」：整理页那个小文本框里的字经 `notes=` 交进来（`export_content_as` /
+`export_doc_with_layout` / `plan_doc_with_layout` / 「其他」那条），由 `read_contents` 并成最后一份；
+`src` 可以是空的（只有那段字）。「来源」那一行写出它（`_src_label`），只有它时产物叫「临时信息_…」
+（`_src_stem`，经 `export_doc` / `export_table` 的 `stem=` 交进去）。**`export_text_file`（原样纯文字）
+不收它**：那一条是零模型把文件里的电子文字原样抽出来，人手写的字本来就是字、抽一遍什么都不多，
+混进去还会让产物上那句「文字是从文件里直接抽出来的」变成假话——整理页对它说「临时信息这一次没用上」。
+不给 `notes` 的调用方（AI 工具、用例）行为逐字不变。
 """
 
 from __future__ import annotations
@@ -20,7 +28,7 @@ from pathlib import Path
 
 from bll import clock
 from bll.formats.ai_convert import AiDoc, AiTable, AiText, extract_text, to_document, to_table
-from bll.formats.content import Content, first_page_png, read_contents
+from bll.formats.content import NOTES_NAME, Content, first_page_png, read_contents
 from bll.formats.excel_layouts import ExcelLayout, load_layout
 
 #: 这两条出口登记用的单据类型。别改成 export（交付阶段数的是那个码）
@@ -65,21 +73,33 @@ def _paths_of(src) -> list[Path]:
     return [Path(str(p)) for p in src]
 
 
-def _src_label(src) -> str:
+def _has_notes(notes) -> bool:
+    return bool(str(notes or "").strip())
+
+
+def _src_label(src, notes=None) -> str:
     """产物里那句「来源：」。几份的时候**把每一份都列出来**。
 
     只写第一份的名字，就等于产物上说「来源：A.pdf」而里面其实并着 B 和 C 的内容
     ——那是一句假话，而且拿到产物的人没法回头核对（同本仓反复记的那类）。
+    整理页那段「临时信息」也是一份来源（2026-10-05）：并进来了就写出来，只有它时来源就是它。
     """
     items = _paths_of(src)
+    if not items:
+        return NOTES_NAME if _has_notes(notes) else ""
     if len(items) == 1:
-        return items[0].name
-    return f"{len(items)} 份文件：" + "、".join(p.name for p in items)
+        label = items[0].name
+    else:
+        label = f"{len(items)} 份文件：" + "、".join(p.name for p in items)
+    return f"{label}；另有{NOTES_NAME}" if _has_notes(notes) else label
 
 
-def _src_stem(src) -> str:
-    """产物文件名用的那一截（几份时用第一份加份数，免得文件名长得没法看）。"""
+def _src_stem(src, notes=None) -> str:
+    """产物文件名用的那一截（几份时用第一份加份数，免得文件名长得没法看）。
+    一份文件都没有、只有临时信息时就叫「临时信息」（2026-10-05）。"""
     items = _paths_of(src)
+    if not items:
+        return NOTES_NAME if _has_notes(notes) else "转换"
     return items[0].stem if len(items) == 1 else f"{items[0].stem}等{len(items)}份"
 
 
@@ -217,15 +237,18 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
                          template: str | Path | None = None,
                          cfg: dict | None = None,
                          progress: Callable[[str], None] | None = None,
-                         should_stop=None, **_ignored) -> DocPlan:
-    """读文件 + 让 qwen 填表单，**到此为止不落文件**。慢的那一半都在这里，放线程里跑。"""
+                         should_stop=None, notes: str | None = None, **_ignored) -> DocPlan:
+    """读文件 + 让 qwen 填表单，**到此为止不落文件**。慢的那一半都在这里，放线程里跑。
+
+    `notes`：整理页那段「临时信息」（2026-10-05），并进原文当最后一份；不给 = 老行为。"""
     if layout_key == CUSTOM_LAYOUT:
-        return _plan_custom(src, template, cfg=cfg, progress=progress, should_stop=should_stop)
+        return _plan_custom(src, template, cfg=cfg, progress=progress, should_stop=should_stop,
+                            notes=notes)
 
     from bll.formats.ai_form import fill_doc_form
 
     plan = DocPlan(layout_key=layout_key, title=_LAYOUT_ZH.get(layout_key, layout_key))
-    content = read_contents(_paths_of(src))
+    content = read_contents(_paths_of(src), notes=notes)
     if progress is not None:
         progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把它填成单据……")
     form = fill_doc_form(content, layout_key, cfg=cfg, should_stop=should_stop,
@@ -248,7 +271,8 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
 
 
 def _plan_custom(src: str | Path, template: str | Path | None, *, cfg: dict | None,
-                 progress: Callable[[str], None] | None, should_stop) -> DocPlan:
+                 progress: Callable[[str], None] | None, should_stop,
+                 notes: str | None = None) -> DocPlan:
     """「其他」：人放进来的那张空白表当版式，让 qwen 逐格填。"""
     from bll.formats.custom_form import fill_blank_form, read_blank_form
 
@@ -262,7 +286,7 @@ def _plan_custom(src: str | Path, template: str | Path | None, *, cfg: dict | No
         plan.note = blank.why
         return plan
     plan.title = f"其他（按「{blank.name}」）"
-    content = read_contents(_paths_of(src))
+    content = read_contents(_paths_of(src), notes=notes)
     if progress is not None:
         progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 按「{blank.name}」逐格填……")
     got = fill_blank_form(content, blank, cfg=cfg, should_stop=should_stop,
@@ -369,7 +393,8 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
                            conn: sqlite3.Connection | None = None,
                            cfg: dict | None = None, out_path: str | Path | None = None,
                            progress: Callable[[str], None] | None = None,
-                           should_stop=None, **_ignored) -> tuple[str, str]:
+                           should_stop=None, notes: str | None = None,
+                           **_ignored) -> tuple[str, str]:
     """一份文件 → 厂里那种单据（**真模板，不是一张光秃秃的表**）。
 
     2026-09-16 用户：「转化出的 excel 的合同格式完全不对，导出这一步的填表你必须让 ai 来，
@@ -395,9 +420,9 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
         # 「订货明细」那种没有独立文书，仍走通用表
         return export_content_as(src, fmt="xlsx", conn=conn, cfg=cfg, out_path=out_path,
                                  layout_key=layout_key, progress=progress,
-                                 should_stop=should_stop)
+                                 should_stop=should_stop, notes=notes)
     plan = plan_doc_with_layout(src, layout_key=layout_key, cfg=cfg, progress=progress,
-                                should_stop=should_stop, **_ignored)
+                                should_stop=should_stop, notes=notes, **_ignored)
     return render_plan(plan, conn=conn, out_path=out_path)
 
 
@@ -413,7 +438,8 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
                       cfg: dict | None = None, out_path: str | Path | None = None,
                       layout_key: str = "",
                       progress: Callable[[str], None] | None = None,
-                      should_stop=None, **_ignored) -> tuple[str, str]:
+                      should_stop=None, notes: str | None = None,
+                      **_ignored) -> tuple[str, str]:
     """把文件内容整理成一张表 → xlsx / pdf / docx。
 
     `layout_key`：用户在第二个下拉里选的厂里单据版式（空 = 不指定，qwen 自己看着整理）。
@@ -423,9 +449,15 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
     **不指定那条走 `to_document`，不是平表**（2026-09-16 用户「这次是文字一点都没提取出来」）：
     平表 {headers, rows} 里没有加工要求、合同号、需方的位置，模型于是一个都不给。
     钉死了版式的那条仍走 `to_table`——那边列结构是版式说了算，不该由模型另开一套。
+
+    `notes`：整理页那段「临时信息」（2026-10-05），并进原文当最后一份；`src` 可以是空的
+    （只有临时信息），产物就叫「临时信息_整理_…」。不给 = 老行为，文件名与来源一个字不变。
     """
+    label = _src_label(src, notes)
+    # 文件名那一截只在有临时信息时另给（老行为是从「来源」那句里取，不动它）
+    stem = _src_stem(src, notes) if _has_notes(notes) else ""
     if not layout_key:
-        content = read_contents(_paths_of(src))
+        content = read_contents(_paths_of(src), notes=notes)
         if progress is not None:
             progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把有用的信息整理出来……")
         doc = to_document(content, cfg=cfg, should_stop=should_stop,
@@ -437,25 +469,27 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
             doc = _salvage_doc(content, doc.note or "模型没整理出内容。")
             if doc is None:
                 return "", (content.note or "这份文件里一个字都没读出来，没东西可转。")
-        return export_doc(doc, fmt=fmt, source_name=_src_label(src), conn=conn,
-                          out_path=out_path, content=content)
-    content, table, err = _organize(src, cfg, layout_key, progress, "表", should_stop)
+        return export_doc(doc, fmt=fmt, source_name=label, conn=conn,
+                          out_path=out_path, content=content, stem=stem)
+    content, table, err = _organize(src, cfg, layout_key, progress, "表", should_stop,
+                                    notes=notes)
     if err:
         doc = _salvage_doc(content, err)
         if doc is None:
             return "", err
-        return export_doc(doc, fmt=fmt, source_name=_src_label(src), conn=conn,
-                          out_path=out_path, content=content)
-    return export_table(table, fmt=fmt, source_name=_src_label(src), conn=conn,
-                        out_path=out_path, content=content)
+        return export_doc(doc, fmt=fmt, source_name=label, conn=conn,
+                          out_path=out_path, content=content, stem=stem)
+    return export_table(table, fmt=fmt, source_name=label, conn=conn,
+                        out_path=out_path, content=content, stem=stem)
 
 
-def _organize(src, cfg, layout_key: str, progress, doing: str, should_stop=None):
+def _organize(src, cfg, layout_key: str, progress, doing: str, should_stop=None,
+              notes: str | None = None):
     """三条「整理成一张表」的出口共用的前半段：读内容 → qwen 整理（可带版式）。
 
-    返回 (content, table, 出错时的中文说明)。
+    返回 (content, table, 出错时的中文说明)。`notes` = 整理页那段临时信息（2026-10-05）。
     """
-    content = read_contents(_paths_of(src))
+    content = read_contents(_paths_of(src), notes=notes)
     layout = load_layout(layout_key) if layout_key else None
     if progress is not None:
         which = f"，按《{layout.title}》的版式" if (layout is not None and layout.ok) else ""
@@ -489,11 +523,14 @@ def export_table(table: AiTable, *, fmt: str, source_name: str,
                  conn: sqlite3.Connection | None = None,
                  out_path: str | Path | None = None,
                  content: Content | None = None,
-                 extra_notes: list[str] | None = None) -> tuple[str, str]:
+                 extra_notes: list[str] | None = None,
+                 stem: str = "") -> tuple[str, str]:
     """一张已经整理好的表 → xlsx / pdf / docx。三条出口共用，免得三处写法各走各的。
 
     `extra_notes`：接在说明后面逐条印的内容（PDF / Word 版的字段与成段文字走这里；
     Excel 版自己有「信息」「文字」两页，不走这条）。
+    `stem`：产物文件名那一截。不给就照老样子从 `source_name` 里取（2026-10-05 起只有带着
+    临时信息时调用方才给——「X；另有临时信息」这种来源取不出像样的文件名）。
     """
     if fmt not in TABLE_FORMATS:
         return "", f"还不会出「{fmt}」这种格式。"
@@ -503,7 +540,7 @@ def export_table(table: AiTable, *, fmt: str, source_name: str,
         folder = _out_dir()
     except OSError as exc:
         return "", f"导出目录建不出来：{exc}"
-    stem = Path(source_name).stem or "转换"
+    stem = stem or Path(source_name).stem or "转换"
     out = Path(out_path) if out_path else folder / f"{stem}_整理_{clock.stamp()}.{fmt}"
     notes = (_note_lines(table, content, source_name) if content is not None
              else [f"来源：{source_name}", f"整理方式：{table.method}", f"说明：{table.note}",
@@ -554,7 +591,8 @@ def export_table(table: AiTable, *, fmt: str, source_name: str,
 def export_doc(doc: AiDoc, *, fmt: str, source_name: str,
                conn: sqlite3.Connection | None = None,
                out_path: str | Path | None = None,
-               content: Content | None = None) -> tuple[str, str]:
+               content: Content | None = None,
+               stem: str = "") -> tuple[str, str]:
     """`AiDoc`（字段 + 表 + 成段文字）→ xlsx / pdf / docx。
 
     Excel 版分页摆：信息 / 内容（行最多的那张表）/ 其余的表各一页 / 文字 / 说明。
@@ -569,7 +607,7 @@ def export_doc(doc: AiDoc, *, fmt: str, source_name: str,
         folder = _out_dir()
     except OSError as exc:
         return "", f"导出目录建不出来：{exc}"
-    stem = Path(source_name).stem or "转换"
+    stem = stem or Path(source_name).stem or "转换"     # `stem` 的口径同 `export_table`
     out = Path(out_path) if out_path else folder / f"{stem}_整理_{clock.stamp()}.{fmt}"
 
     if fmt == "txt":
@@ -619,7 +657,8 @@ def export_doc(doc: AiDoc, *, fmt: str, source_name: str,
             return "", doc.note or "没有可写的内容。"
         return export_table(table, fmt=fmt, source_name=source_name, conn=conn,
                             out_path=out_path, content=content,
-                            extra_notes=_doc_body_lines(doc, skip_main=main is not None))
+                            extra_notes=_doc_body_lines(doc, skip_main=main is not None),
+                            stem=stem)
 
     path = write_doc_xlsx(doc, out, source_name=source_name, content=content)
     if not path:

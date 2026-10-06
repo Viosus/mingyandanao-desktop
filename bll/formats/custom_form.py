@@ -23,6 +23,14 @@
    ——回查只证明「这个数在原文里出现过」（CLAUDE.md 反复记的那条盲区）。
 
 零 Qt、不落库。模型调用与 `ai_form._ask` 同一套（text 段、json_mode、关思考链）。
+
+2026-10-05（整理页「临时信息」复核）：先抄字的判据同 `ai_form`，换成 `ai_convert.needs_transcribe`
+（「一份整页扫描的 PDF + 临时信息」那份 PDF 也要先抄，不然在有字那一支被静默丢掉）。
+
+2026-10-05 用户拍板「临时信息与原件冲突时以临时信息为准，结果里说清哪几格按它填的」：临时信息旁边有文件的字时，
+「怎么填」多一条 `_NOTES_RULE`（不写临时信息时提示词一个字节不变）；填完由程序回原文比
+（`content.notes_filled_line`，不问模型），在 flags 里点名「这几格按临时信息填的：交货日期。」，
+叫法取那一格同一行左边印着的字（`label_of`）——表体格子左边没有印着的字，于是只点名「标签：值」那种格子。
 """
 
 from __future__ import annotations
@@ -61,6 +69,8 @@ class BlankForm:
     picture: str = ""
     #: 已经印着字的格子（渲染时一律不覆盖）
     printed: set = field(default_factory=set)
+    #: 印着字的格子 → 那一格的字（整句，不截断）。说「哪几格按临时信息填的」时拿左边那一格当标签（2026-10-05）
+    texts: dict = field(default_factory=dict)
     truncated: str = ""
     ok: bool = False
     why: str = ""
@@ -147,6 +157,7 @@ def read_blank_form(path: str | Path) -> BlankForm:
                 if not text:
                     continue
                 out.printed.add((r, c))
+                out.texts[(r, c)] = text
                 if len(text) > _CELL_CHARS:
                     text = text[:_CELL_CHARS] + "…"
                 lines.append(f"{col_letter(c)}{r}={text}")
@@ -187,10 +198,27 @@ ref 用 A1 这样的格子号，value 一律是字符串。
 """
 
 
-def build_prompt(form: BlankForm, knowledge: str = "") -> str:
-    """问法。`knowledge` 是公司知识层挑出来的页（2026-09-26），接在原始资料之前；空串 = 与以前逐字相同。"""
-    head = _PROMPT.format(picture=form.picture, nrows=form.nrows, ncols=form.ncols,
-                          truncated=(" " + form.truncated) if form.truncated else "")
+#: 「怎么填」里最后一条后面接的那一条（2026-10-05 用户拍板：临时信息与原件冲突时以临时信息为准）。
+#: 只有原始资料里临时信息旁边有文件的字时才接；不写临时信息时提示词一个字节不变。
+#: 同 `ai_form._NOTES_RULES` 一个意思；哪几格最后是按它填的由程序回原文比（`fill_blank_form` 末尾），不问模型。
+_NOTES_ANCHOR = "5. 日期照原文的样子抄。\n"
+_NOTES_RULE = (
+    "6. 原始资料里标着「第 N 份 / 共 M 份：临时信息」的那一份不是单据原件，是用户自己在整理页上手写的"
+    "更正或补充：它和别的文件对不上时以临时信息为准——一格一个值的（交货时间、需方、电话这类）"
+    "填临时信息里写的那个，它明确改了哪一行（点名了编号，或者说清了是哪一行），那一行就按它填；"
+    "它没提到的，照文件填。\n"
+)
+
+
+def build_prompt(form: BlankForm, knowledge: str = "", *, notes: bool = False) -> str:
+    """问法。`knowledge` 是公司知识层挑出来的页（2026-09-26），接在原始资料之前；空串 = 与以前逐字相同。
+
+    `notes`（2026-10-05）：原始资料里有整理页的「临时信息」、旁边还有文件的字（`content.notes_beside_files`），
+    「怎么填」里多一条 `_NOTES_RULE`；缺省 False，与以前逐字相同。"""
+    # 接在模板上、再填空白表那几格：表上碰巧印着同一句话也不会被接错地方
+    template = _PROMPT.replace(_NOTES_ANCHOR, _NOTES_ANCHOR + _NOTES_RULE, 1) if notes else _PROMPT
+    head = template.format(picture=form.picture, nrows=form.nrows, ncols=form.ncols,
+                           truncated=(" " + form.truncated) if form.truncated else "")
     if knowledge.strip():
         head = head.replace("\n【原始资料开始】", "\n" + knowledge.strip() + "\n\n【原始资料开始】", 1)
     return head
@@ -199,7 +227,8 @@ def build_prompt(form: BlankForm, knowledge: str = "") -> str:
 def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
                     progress=None, should_stop=None) -> CustomFill:
     """让 qwen 把 `content` 填进 `form` 那张空白表。返回逐格的值（已过数字回查）。"""
-    from bll.formats.ai_convert import check_numbers, is_placeholder, transcribe_first
+    from bll.formats.ai_convert import (check_numbers, is_placeholder, needs_transcribe,
+                                        transcribe_first)
     from bll.formats.ai_form import _ask  # noqa: PLC2701 - 同一套模型调用，别写第二份
 
     out = CustomFill()
@@ -209,8 +238,9 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
     if not content.ok:
         out.note = content.note
         return out
-    if content.images:
-        # 只有图的那几份先让视觉模型抄一道（同 ai_form：判据是「有没有图」不是「有没有文字」）
+    if needs_transcribe(content):
+        # 只有图的那几份先让视觉模型抄一道（同 ai_form：判据是「有没有图」不是「有没有文字」）；
+        # 2026-10-05 起也含「整份扫描 PDF + 临时信息」里挂着的那份 PDF（判据见 `needs_transcribe`）
         content, said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
                                          progress=progress)
         if said:
@@ -227,7 +257,10 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
                                                       text_probe=content.text))
     if knowledge.note:
         out.flags.append(knowledge.note)
-    head = build_prompt(form, knowledge.text)
+    from bll.formats.content import notes_beside_files, notes_filled_line
+
+    beside_notes = notes_beside_files(content)
+    head = build_prompt(form, knowledge.text, notes=beside_notes)
     if content.text.strip():
         obj, err = _ask(head + content.text + "\n【原始资料结束】",
                         cfg=cfg, progress=progress, should_stop=should_stop)
@@ -293,7 +326,33 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
     if not cells:
         out.note = "模型没从这份原始资料里填出任何一格。"
         out.ok = False
+    if beside_notes and cells:
+        # 哪几格是按临时信息填的（2026-10-05）：程序回原文比，不问模型；值一个字不改
+        said = notes_filled_line(content, [(label_of(form, ref), value) for ref, value in cells])
+        if said:
+            out.flags.append(said)
     return out
+
+
+#: 左边那一格的字长过这么多就不当标签（多半是一句说明或一个抬头，不是「交货日期：」这种）
+_LABEL_MAX = 20
+
+
+def label_of(form: BlankForm, ref: str) -> str:
+    """一格在表上的叫法：**同一行左边最近那一格印着的字**（「交货日期：」→「交货日期」）（2026-10-05）。
+
+    只认左边：表体那几行在空白表上是空的，表体格子左边没有印着字的格子，于是天然回空串
+    ——「哪几格按临时信息填的」只点名一格一个值的那种（标签：值），不点名表体里的某一格。
+    左边那一格太长（不像标签）也回空串。空串的那一格不点名。
+    """
+    row, col = parse_ref(ref)
+    for c in range(col - 1, 0, -1):
+        text = form.texts.get((row, c))
+        if text is None:
+            continue
+        label = "".join(str(text).split()).rstrip("：:")
+        return label if 0 < len(label) <= _LABEL_MAX else ""
+    return ""
 
 
 def render_blank_form(form: BlankForm, cells, out_path: str | Path) -> tuple[str, list[str]]:

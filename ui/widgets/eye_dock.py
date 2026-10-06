@@ -78,6 +78,12 @@
 借进来时切成 dock 模式——那里有「在工作台打开」与收这扇小窗的「收起」）。两条页头叠在一起，
 人分不清点的是哪一条。
 
+**整理页「要转的文件」框底下的「临时信息」小文本框（2026-10-05）**长在那个框里面，借框时跟着一起借走、
+一起还回来，字原样在（框只有一个对象，不另抄一份）。给那个框压的下限加上它占的那一截
+（`CheckDropBox.notes_room`）——不加的话三行高的小文本框把文件清单挤成一条缝（实测 8px）。
+加了之后缺省 400×600 里产物那一栏整个落到首屏下面（复核实测：要滚 110px，原先 20px），所以
+**转出来一份就把小窗滚到产物那一栏**（`_watch_products`，盯那张表的 rowsInserted，还回去时断开）。
+
 纯文字，无 emoji 无象形字符（铁律 5）；图标只从 `line_icons` 取。
 """
 
@@ -278,6 +284,8 @@ class EyeDock(QFrame):
         self._wired_boxes: list = []
         #: 接过的那个「跑完了」信号（接过才断，没接过也断会打一行 RuntimeWarning）
         self._check_signal = None
+        #: 整理小窗盯着的「转出来的文件」那张表：(它的 model, 那一栏)；没盯就是 None（2026-10-05）
+        self._products_watch = None
         #: 配置里说这个浮层多大（开的时候读一次；屏幕变了不再翻配置文件）
         self._want_size = None
 
@@ -692,6 +700,14 @@ class EyeDock(QFrame):
             except (RuntimeError, TypeError):
                 pass
             self._check_signal = None
+        if self._products_watch is not None:
+            # 「转出来的文件」那张表是页面的长命控件：开一次接一次而不断开，还回去之后页面上
+            # 每转出一份都会去滚一扇早就收起来的小窗
+            try:
+                self._products_watch[0].rowsInserted.disconnect(self._on_product_added)
+            except (RuntimeError, TypeError):
+                pass
+            self._products_watch = None
         for holder in (self._inputs, self._report):
             if holder is not None:
                 holder.setParent(None)
@@ -754,12 +770,18 @@ class EyeDock(QFrame):
         # 放文件的框与产物那一栏**要分到高度**（stretch），中间那一栏按自己的个头摆；
         # 末尾**不留空撑**——留了的话多出来的高度全给空撑，两个框只拿到 sizeHint，
         # 框里那张文件清单就是 0 高（见 `_borrow` 的 min_height 那段）
+        # 「要转的文件」框底下长着「临时信息」小文本框（2026-10-05）：下限加上它占的那一截，
+        # 文件清单分到的高度才与原先一样（不加的话清单被挤成 8px，同下限那条要治的病）
         for i, widget in enumerate(body):
+            room = getattr(widget, "notes_room", None)
+            floor = self._box_min_h() + (int(room()) if callable(room) else 0)
             self._borrow(widget, self._body_col,
                          stretch=(3, 0, 2)[i] if i < 3 else 0,
-                         min_height=self._box_min_h() if i in (0, 2) else 0)
+                         min_height=floor if i in (0, 2) else 0)
         for i, widget in enumerate(foot):
             self._borrow(widget, self._foot, stretch=1 if i == 0 else 0)
+        if len(body) > 2:
+            self._watch_products(body[2])
         # 从这扇小窗里点出来的对话框与菜单挂在它名下（见文件头第 6 条）
         page.dialog_host = self
         # 借完告诉它「借走了」（见文件头第 7 条：2026-09-28 起只是记一笔，不收任何字——整页本来就不写说明）。
@@ -771,6 +793,33 @@ class EyeDock(QFrame):
             self._format_compact = True
             compact(True)
         return ""
+
+    def _watch_products(self, panel: QWidget) -> None:
+        """转出来一份，就把小窗滚到「转出来的文件」那一栏（2026-10-05 复核改）。
+
+        「要转的文件」框多了临时信息那一截之后，缺省 400×600 的小窗里产物那一栏整个落在首屏下面
+        （复核实测：要往下滚 110px，原先 20px）——人点了转换，转出来的那一行摆在看不见的地方。
+        不靠压缩临时信息或产物栏的下限去抢那几十像素：那两样少了都是「看不全」；
+        转出来那一刻把它滚进视野，产物出现在人眼前。只认那一栏里那张表的「多了一行」：
+        产物只在真转成了的时候才往里加（`format_activity._add_product`），别的时候不会滚。
+        """
+        from PySide6.QtWidgets import QTableWidget
+
+        table = panel.findChild(QTableWidget)
+        model = table.model() if table is not None else None
+        if model is None:
+            return
+        model.rowsInserted.connect(self._on_product_added)
+        self._products_watch = (model, panel)
+
+    def _on_product_added(self, *_args) -> None:
+        watch = self._products_watch
+        if watch is None:
+            return
+        try:
+            self._scroll.ensureWidgetVisible(watch[1], 0, 0)
+        except RuntimeError:
+            pass            # 那一栏已经销毁（关主窗口时）
 
     # ---- 核对 ----
 

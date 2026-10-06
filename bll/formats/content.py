@@ -23,6 +23,29 @@ Excel、DWG/DXF），用代码把文字抽出来，只把文字发给模型；�
 - **上限全在 `config/formats.yaml`**（铁律 4）。截了就 `truncated=True`，产物里要写明截到哪儿。
 - 中文路径一律字节读（铁律 7）；txt 先按 utf-8-sig 解，解不了退 gbk。
 - 纯 bll、零 Qt、零模型调用（模型在 ai_convert 里）。
+
+2026-10-05「临时信息」（用户：「整理功能里面的文件筐里面需要有一个小文本框可以写一些临时得到的信息，
+而不是非得写进文件再上传文件」；拍板：当成多一份来源，只有这段字也能转，不存库、不上传）：
+`read_contents(paths, notes=…)` 把整理页那个小文本框里的字当成**排在最后的一份**并进来——
+标题行同别的份一样写「【第 N 份 / 共 M 份：临时信息】」，模型看得见、数字回查（`check_numbers` /
+`form_check`）把它当原文的一部分；只有这段字、一份文件都没有时，交回的就是它自己那一份
+（`notes_content`）。几份加起来超上限时**先给临时信息留够位置**：截的是文件那一段的尾巴，
+不是人手写的那几句。`notes` 不给或全是空白 = 老行为，一个字节不变。
+有临时信息时哪怕只有一份文件也走「几份并起来」那条。
+**例外是「一份整页扫描的 PDF + 临时信息」**（2026-10-05 复核改）：第一版在这儿也关掉了整份直发，
+改成逐页渲染成图——于是多写一句临时信息，原件反而读得更少（渲染只到 `pdf.max_scan_pages`，缺省 5 页；
+直发最多 256 页）也更不准（直发读对合同号、渲染那条把年份抄错一年，2026-09-16 实测）。
+现在这一种保留直发：`raw_pdf` 照挂，正文只放临时信息那一段，下游的 `ai_convert.transcribe_first`
+先让 qwen 整份读这份 PDF 抄成字、接在临时信息**前面**，之后与别的并法一样按字整理。
+几份文件一起时直发仍然关着（直发一次只挂得上一份，第 3 条口径不动）。
+临时信息本身很长时**最多占上限的一半**，另一半留给文件——不然文件一个字都进不来，
+而说明只写「超出上限的那部分没有进来」（复核实测的假话）。
+
+2026-10-05 用户拍板：临时信息与原件冲突时**以临时信息为准**，结果里说清哪几格按它填的。提示词那一半在
+`ai_form` / `ai_convert` / `custom_form`；「哪几格按它填的」由这里的 `notes_filled_line` 确定性地判
+（填进去的值在临时信息里有、在文件那几份里没有才算；日期多比一层（月, 日）），**不问模型**（铁律 1）。
+`split_notes` 把正文拆回文件与临时信息两半，`notes_beside_files` 判「旁边有没有文件的字」
+——只有临时信息时没有谁跟它冲突，提示词不多那一句、结果也不数。
 """
 
 from __future__ import annotations
@@ -52,6 +75,14 @@ READABLE_KINDS = frozenset({
     "image", "pdf_text", "pdf_vector", "pdf_scan", "pdf_scan_marked",
     "sheet", "csv", "docx", "drawing", "text",
 })
+
+#: 整理页「要转的文件」框里那个小文本框的名字（2026-10-05）。并进内容时它就叫这个——标题行、
+#: 产物「来源」那一行、只有它时产物的文件名都用这个词。**整理页那边各写一份**（页面不在模块级 import bll），
+#: 用例钉死两边相等（同 `_CUSTOM_LAYOUT` 那条）。
+NOTES_NAME = "临时信息"
+#: 临时信息那一份的读法（`Content.method`）。`Content.zh` 认它：产物上写「这份文件是：手写的临时信息」，
+#: 不说成「文本」——那会让人以为是哪份文本文件
+NOTES_METHOD = "整理页上手写的临时信息"
 
 
 @dataclass
@@ -87,6 +118,8 @@ class Content:
 
     @property
     def zh(self) -> str:
+        if self.kind == "text" and self.method == NOTES_METHOD:
+            return "手写的临时信息"
         return KIND_ZH.get(self.kind, self.kind)
 
     @property
@@ -162,7 +195,27 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
 
 # ---------------------------------------------------------------- 各格式
 
-def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False) -> Content:
+def notes_content(notes) -> Content:
+    """整理页上手写的那段「临时信息」读成一份内容（2026-10-05）。全是空白时 `ok=False`。
+
+    它本来就是字：kind 记 `text`、读法 `txt`，不经过任何解析；路径写成 `NOTES_NAME`（不是一个
+    真文件——下游按读法挑文件的地方（`sheet_facts`）只认 sheet / pdf_text，碰不到它；
+    几份并起来时图纸那一层（`drawing_brief.prepare_mixed`）拿路径当标题，于是写的就是「临时信息」）。
+    """
+    text = str(notes or "").strip()
+    out = Content(path=NOTES_NAME, kind="text", fmt="txt", method=NOTES_METHOD)
+    if not text:
+        out.note = f"{NOTES_NAME}是空的。"
+        return out
+    out.text, out.truncated = _clip_text(text, _cfg())
+    out.ok = True
+    out.note = (f"{NOTES_NAME} {len(text)} 字"
+                + ("（超过上限，只取前面一段）" if out.truncated else ""))
+    return out
+
+
+def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
+                  notes: str | None = None) -> Content:
     """几份文件读成**一份**内容（2026-09-18 用户「那就改成接受多份转」）。
 
     合并的口径，四条：
@@ -175,22 +228,38 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False)
        的那一份内容既不在 `text` 里也不在 `images` 里，几份并起来时它等于凭空消失，
        而且一句话都不会说。关掉之后回落到现成的「扫描页渲染成图」，图能并、也说得清。
     4. 只有一份时**原样退回单份那条路**（含直发），行为逐字不变。
+
+    `notes`（2026-10-05）：整理页那个小文本框里的字，当成排在最后的一份（见文件头）。
+    不给或全是空白就当没有，上面四条一个字不变。有它时：只有它就交回它自己那一份；
+    有文件就并起来；文件全读不出时临时信息照样算读出了内容（人写的字是真内容），
+    读不出的那几份照第 2 条点名。只有一份整页扫描的 PDF 时保留整份直发（见文件头）。
     """
     items = [Path(str(p)) for p in paths]
+    extra = notes_content(notes) if str(notes or "").strip() else None
     if not items:
-        return Content(note="一份文件都没有。")
-    if len(items) == 1:
+        return extra if extra is not None else Content(note="一份文件都没有。")
+    if len(items) == 1 and extra is None:
         return read_content(items[0], known=known, automatic=automatic)
 
-    out = Content(path=str(items[0]), kind="multi", fmt="multi")
+    total = len(items) + (1 if extra is not None else 0)
     cfg = _cfg()
+    first = None
+    if len(items) == 1:
+        # 一份文件 + 临时信息：先按单份那条读（**许直发**）。直发了就走 `_direct_with_notes`；
+        # 没直发的读法与 `allow_direct=False` 逐字相同（直发只在整份没有文字层时才走），
+        # 所以下面那个循环直接用这一份，不再读第二遍
+        first = read_content(items[0], known=known, automatic=automatic)
+        if first.ok and first.raw_pdf is not None:
+            return _direct_with_notes(first, extra, items[0], cfg)
+    out = Content(path=str(items[0]), kind="multi", fmt="multi")
     chunks: list[str] = []
     methods: list[str] = []
     ok_names: list[str] = []
     bad: list[str] = []
     for i, p in enumerate(items, start=1):
-        got = read_content(p, allow_direct=False, automatic=automatic)
-        head = f"【第 {i} 份 / 共 {len(items)} 份：{p.name}】"
+        got = first if first is not None else read_content(p, allow_direct=False,
+                                                           automatic=automatic)
+        head = f"【第 {i} 份 / 共 {total} 份：{p.name}】"
         if not got.ok:
             bad.append(p.name)
             out.flags.append(f"{p.name}：没读出内容——{got.note or '这一份没能读'}")
@@ -219,10 +288,24 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False)
                              "——它的内容要靠视觉模型认")
         out.flags.extend(f"{p.name}：{flag}" for flag in got.flags)
 
-    if not ok_names:
+    if not ok_names and extra is None:
         out.note = f"{len(items)} 份文件一份都没读出来：" + "、".join(bad)
         return out
-    text, clipped = _clip_text("\n\n".join(chunks), cfg)
+    if extra is None:
+        text, clipped = _clip_text("\n\n".join(chunks), cfg)
+    else:
+        # 临时信息排在最后、标题同别的份；超上限时**先给它留够位置**，截的是前面文件那一段的尾巴
+        out.parts.append(extra)
+        out.truncated = out.truncated or extra.truncated
+        if extra.method not in methods:
+            methods.append(extra.method)
+        files_text = "\n\n".join(chunks)
+        block = _notes_block(extra, total, cfg, out, beside_files=bool(files_text))
+        limit = int((cfg.get("text") or {}).get("max_chars", 60000))
+        room = max(0, limit - len(block) - 2)
+        clipped = len(files_text) > room
+        files_text = files_text[:room] if clipped else files_text
+        text = (files_text + "\n\n" + block) if files_text else block
     out.text = text
     out.truncated = out.truncated or clipped
     if clipped:
@@ -236,7 +319,203 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False)
         bits.append(f"{len(bad)} 份没读出来（" + "、".join(bad) + "）")
     if out.images:
         bits.append(f"{len(out.images)} 页只能靠视觉模型认")
+    if extra is not None:
+        bits.append(f"另有{extra.note}")
     out.note = "；".join(bits)
+    return out
+
+
+def notes_block_at(content: Content) -> int:
+    """正文里临时信息那一段从第几个字开始；这份内容不带临时信息就是 -1（2026-10-05）。
+
+    临时信息并进来时永远是最后一份（`parts[-1]`）、正文里最后一段。后来要往正文里补东西的
+    （`ai_convert.transcribe_first` 抄出来的字）插在这个位置前面，临时信息仍是最后那一段。
+    只有临时信息、没有文件的那种内容（`notes_content`）没有标题行，也用不着往前插，回 -1。
+    """
+    parts = list(getattr(content, "parts", None) or [])
+    if not parts or getattr(parts[-1], "method", "") != NOTES_METHOD:
+        return -1
+    import re
+
+    text = content.text or ""
+    notes = parts[-1].text or ""
+    # 认「后面跟着的正是那段临时信息」的那一个标题（可能被截过尾巴，所以比前缀）：
+    # 文件里、或人在临时信息里碰巧写了一行长得一样的字，都不会被认错
+    for hit in re.finditer(rf"【第 \d+ 份 / 共 \d+ 份：{NOTES_NAME}】\n", text):
+        if notes.startswith(text[hit.end():]):
+            return hit.start()
+    return -1
+
+
+# ---------------------------------------------------------------- 临时信息与原件冲突时（2026-10-05）
+#
+# 用户拍板（2026-10-05）：临时信息和放进来的原件说法不一样时（原件写交期 9 月 30 日、临时信息写
+# 「交期改 10 月 8 日」）**以临时信息为准**，而且结果里要说清哪几格是按临时信息填的。
+# 前一半写在各条提示词里（`ai_form._NOTES_RULES`、`ai_convert._NOTES_HINT`、`custom_form._NOTES_RULE`）；
+# 后一半在这里，**确定性地判，绝不问模型它从哪儿取的**（铁律 1：模型自述守了哪几条是自评）。
+# 判据：填进去的值（去空白、NFKC 归一）在临时信息里找得到、在文件那几份里找不到，才说它是按临时信息填的。
+# 只认「证明得了」的那几格——值在两边都有、或者两边都没有（模型改了写法），一律不点名：
+# 这句话是写给签字的人看的，点错一格比少点一格糟。值一个字都不改。
+
+def split_notes(content: Content) -> tuple[str, str]:
+    """交给模型的正文拆成（文件那几份的字, 临时信息那一段的字）（2026-10-05）。
+
+    不带临时信息 → (正文, "")；只有临时信息（`notes_content`）→ ("", 正文)。
+    临时信息那一段一般是最后一段（`read_contents`），但图纸先单独过一层时
+    （`drawing_brief.prepare_mixed`）它后面还跟着图纸清单与图纸信息，所以认「标题行 + 紧跟着的正是
+    那段字」，不认位置；标题行本身两边都不算（里面的「第 2 份」不是谁填的值）。
+    认不出时当没有临时信息——拆出来是拿去说「哪几格按临时信息填的」，认不准宁可不说。
+    """
+    text = content.text or ""
+    parts = list(getattr(content, "parts", None) or [])
+    if not parts and content.kind == "text" and content.method == NOTES_METHOD:
+        return "", text
+    if not parts or getattr(parts[-1], "method", "") != NOTES_METHOD:
+        return text, ""
+    import re
+
+    notes = parts[-1].text or ""
+    for hit in re.finditer(rf"【第 \d+ 份 / 共 \d+ 份：{NOTES_NAME}】\n", text):
+        rest = text[hit.end():]
+        if notes.startswith(rest):               # 最后一段（可能被截过尾巴）
+            return text[:hit.start()], rest
+        if notes and rest.startswith(notes):     # 后面还跟着别的段（图纸先过一层那种）
+            return text[:hit.start()] + rest[len(notes):], notes
+    return text, ""
+
+
+def notes_beside_files(content: Content) -> bool:
+    """这一趟交给模型的正文里，临时信息旁边还有没有文件的字（2026-10-05）。
+
+    只有它为真时提示词才多那一句「临时信息与文件冲突时以临时信息为准」、结果才去数哪几格按它填的：
+    只有临时信息（一份文件都没放、或者放的那几份一个字都没读出来）时没有谁跟它冲突，全是按它填的，
+    说一句「这几格按临时信息填的」反而像是别的格子另有来处。不带临时信息时恒为假（老行为一个字节不变）。
+    """
+    files, notes = split_notes(content)
+    return bool(files.strip()) and bool(notes.strip())
+
+
+def _squash(text) -> str:
+    import unicodedata
+
+    return "".join(unicodedata.normalize("NFKC", str(text or "")).split())
+
+
+def _found(value: str, text: str) -> bool:
+    """`value`（已归一）在 `text`（已归一）里出现过吗。纯数字两边不许紧挨着别的数字
+    （「8」不算在「2026.09.18」里出现过）——不然短数字几乎处处都「找得到」。"""
+    import re
+
+    if re.fullmatch(r"[\d.,]+", value):
+        return re.search(r"(?<![\d.])" + re.escape(value) + r"(?![\d])", text) is not None
+    return value in text
+
+
+def _month_days(text: str, *, loose: bool = False) -> set[tuple[int, int]]:
+    """文字里写到的日子，只认到（月, 日）。`loose=True` 时连「9.30」「9/30」这种不带年份的也算。
+
+    为什么要有这一层：日期那几格程序会归一写法（`ai_form._norm_date`：「2026 年 10月 08日」），
+    规则库里也要模型那么写，于是填进去的值与临时信息里的「10 月 8 日」逐字对不上。
+    比月、日两个数是确定性的（铁律 1），而且只往「少说」那边放宽：文件那一侧用 `loose`
+    （多认出几个日子 = 更少被判成「按临时信息填的」），临时信息那一侧只认带「月」或带年份的写法。
+    """
+    import re
+    import unicodedata
+
+    src = unicodedata.normalize("NFKC", str(text or ""))
+    pats = [r"(?<!\d)(?:\d{4}|\d{2})\s*[.\-/年]\s*(\d{1,2})\s*[.\-/月]\s*(\d{1,2})(?!\d)",
+            r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})(?!\d)"]
+    if loose:
+        pats.append(r"(?<![\d.])(\d{1,2})\s*[./\-]\s*(\d{1,2})(?![\d.])")
+    got: set[tuple[int, int]] = set()
+    for pat in pats:
+        for m in re.finditer(pat, src):
+            month, day = int(m.group(1)), int(m.group(2))
+            if 1 <= month <= 12 and 1 <= day <= 31:
+                got.add((month, day))
+    return got
+
+
+def _notes_judge(files: str, notes: str):
+    """拿两边的字造一个「这个值是不是按临时信息填的」的判官。两边归一与认日子只做一次
+    （文件那一段可能有几万字，一格一格重做就是白算）。判据见 `from_notes`。"""
+    f, n = _squash(files), _squash(notes)
+    days_notes, days_files = _month_days(notes), _month_days(files, loose=True)
+
+    def judge(value) -> bool:
+        v = _squash(value)
+        if not v or v in f:
+            return False
+        if _found(v, n):
+            return True
+        day = _month_days(str(value))
+        return len(day) == 1 and day <= days_notes and not day & days_files
+
+    return judge
+
+
+def from_notes(value, files: str, notes: str) -> bool:
+    """这一个填进去的值能不能证明是按临时信息填的：临时信息里有、文件那几份里没有（2026-10-05）。
+
+    先逐字比（去空白、NFKC）；比不上而这一格是个日子时再比（月, 日）——见 `_month_days`。
+    文件里也找得到的一律不算（说不清是谁的）；两边都找不到的也不算（模型改了写法，说不清）。
+    """
+    return _notes_judge(files, notes)(value)
+
+
+def notes_filled_line(content: Content, pairs) -> str:
+    """[(表上的标签, 填进去的值)] → 「这几格按临时信息填的：交货时间、需方。」；一格都证明不了就是空串。
+
+    临时信息旁边没有文件的字（`notes_beside_files` 为假）时恒为空串。标签按给进来的顺序、去重；
+    标签是空的那一格不点名（调用方负责给出表上的叫法）。值一个字都不改。
+    """
+    files, notes = split_notes(content)
+    if not files.strip() or not notes.strip():
+        return ""
+    judge = _notes_judge(files, notes)
+    labels: list[str] = []
+    for label, value in pairs:
+        label = str(label or "").strip()
+        if label and label not in labels and judge(value):
+            labels.append(label)
+    return f"这几格按{NOTES_NAME}填的：{'、'.join(labels)}。" if labels else ""
+
+
+def _notes_block(extra: Content, total: int, cfg: dict, out: Content, *,
+                 beside_files: bool) -> str:
+    """临时信息那一段：标题行 + 正文。和文件并在一起时**最多占上限的一半**（2026-10-05 复核改）。
+
+    原先只给临时信息留位置、文件拿剩下的：临时信息自己就顶满上限时文件一个字都进不来，
+    而说明照旧写「超出上限的那部分没有进来」——那是假话。一半是个对半分的口径，不是调出来的数：
+    哪一边都可能是这一趟最要紧的东西，谁也不该把另一边整个挤掉。截了要说一句（铁律 3）。
+    """
+    head = f"【第 {total} 份 / 共 {total} 份：{NOTES_NAME}】\n"
+    limit = int((cfg.get("text") or {}).get("max_chars", 60000))
+    cap = max(0, (limit // 2 if beside_files else limit) - len(head))
+    text = extra.text
+    if len(text) > cap:
+        text = text[:cap]
+        out.truncated = True
+        out.flags.append(f"{NOTES_NAME}太长，只放进了前 {cap} 字（上限 {limit} 字，"
+                         + ("一半留给文件）" if beside_files else "含标题行）"))
+    return head + text
+
+
+def _direct_with_notes(got: Content, extra: Content, path: Path, cfg: dict) -> Content:
+    """一份整页扫描的 PDF + 临时信息：PDF 照旧整份直发，正文只放临时信息（2026-10-05 复核改）。
+
+    `raw_pdf` 挂着、`text` 是临时信息那一段（标题写「第 2 份 / 共 2 份」）。**这份内容不能拿去
+    直接按字整理**——那样 PDF 就被静默丢掉了；下游一律先过 `ai_convert.transcribe_first`
+    （判据 `ai_convert.needs_transcribe`），让 qwen 整份读这份 PDF 抄成字、接在临时信息前面。
+    """
+    out = Content(path=str(path), kind="multi", fmt="multi", pages=got.pages,
+                  raw_pdf=got.raw_pdf, truncated=got.truncated or extra.truncated)
+    out.parts = [got, extra]
+    out.flags = [f"{path.name}：{flag}" for flag in got.flags]
+    out.text = _notes_block(extra, 2, cfg, out, beside_files=True)
+    out.method = "；".join(m for m in (got.method, extra.method) if m)
+    out.ok = True
+    out.note = "；".join(b for b in ("1 份文件", got.note, f"另有{extra.note}") if b)
     return out
 
 
