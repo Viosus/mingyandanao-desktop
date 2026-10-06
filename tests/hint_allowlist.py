@@ -198,6 +198,10 @@ DATA_LABELS["dictRuleReadout"] = (
 DATA_LABELS.update(_names(
     "dictRuleKeepA dictRuleKeepB",
     "知识库「AI 规矩」二选一那两颗键（2026-10-04 复核）：留哪一条——规则标题 + 编号或来源（数据；收件规则的标题恒带「：」）"))
+DATA_LABELS.update(_names(
+    "formatRulesTitle formatRulesCount formatRulesNone",
+    "格式页「转换规则」小窗（2026-10-05）：这一条转换叫什么、下一次会带几条规则（数据）、"
+    "不带规则的那几条转换各自那一句事实（数据）"))
 
 
 #: 占位原文 → 为什么（用户点名要留的：日期 + 原话）。

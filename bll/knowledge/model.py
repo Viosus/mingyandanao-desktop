@@ -6,6 +6,9 @@
 
 键的词表只此一份；`pagefile.py`（md 里的中文标签）、`store.py`（库里的列）、界面上的下拉
 都从这里取。加一个值只改这里。
+
+2026-10-05：`DOC_LAYOUTS`（「各种单据」管得着哪几种）去掉了订货明细（用户拍板：那几条讲的需方 / 项目名称 /
+加工要求 / 提货方式明细表上没有）。装配、格式页「转换规则」小窗、版本组都读这一份，改这里三处一起变。
 """
 
 from __future__ import annotations
@@ -34,16 +37,19 @@ INBOX_MARK = "收件规则"
 INBOX_SENTINEL = "〔收件规则·不进提示词〕"
 
 #: 版式（只对转格式有意义）。`any` = 每种版式都带。
-#: `forms` = **填厂里那几种单据时都带**（合同 / 订单 / 对账单 / 明细），整理成文、自定义表、
+#: `forms` = **填厂里那几种单据时都带**（合同 / 订单 / 对账单），整理成文、自定义表、
 #: 图纸单独整理那几条路不带（2026-09-30 转换规则并进规则库：原先 `common` 那一节只在填单据时接，
 #: 规则里讲的是 customer / requirements 这些单据上的格子，整理成文那份 JSON 里根本没有它们）。
+#: **订货明细不带「各种单据」**（2026-10-05 用户拍板：那几条讲的是需方 / 项目名称 / 加工要求 / 提货方式，
+#: 明细表上没有这几格）：明细只带「都适用」、明细自己的、原文来自 CAD 时图纸那一族、对得上的客户专用。
 LAYOUTS = ("any", "forms", "contract", "order", "statement", "detail", "drawing")
 LAYOUT_ZH = {"any": "都适用", "forms": "各种单据", "contract": "加工承揽合同", "order": "订单",
              "statement": "对账单", "detail": "订货明细", "drawing": "图纸"}
 #: 同族版式（转格式那边的版式 key → 这里的词）。只此一份。
 LAYOUT_ALIAS = {"statement_plain": "statement", "contract_flat": "contract"}
-#: `forms` 管得着的版式（归一之后的词）
-DOC_LAYOUTS = ("contract", "order", "statement", "detail")
+#: `forms` 管得着的版式（归一之后的词）。判据只此一处：装配（`assemble._layout_ok`）、格式页「转换规则」小窗
+#: （`assemble.rules_for`）、版本组（`versions.scopes_meet`）都读它。2026-10-05 起不含 `detail`（见上）
+DOC_LAYOUTS = ("contract", "order", "statement")
 
 #: 阶段。`global` = 每个阶段都带（与 skill_entries 同一词）。
 STAGES = ("global", *STAGE_ORDER)

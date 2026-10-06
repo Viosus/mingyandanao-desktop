@@ -60,6 +60,26 @@
   迁移来的规则改一次标题来历就没了）；
 - 冲突列并进程序查出的收件规则重复 / 说法相反（`conflicts.gather_all` + `program_conflicts`，零模型）；
 - `select_page`：收件箱「看规则」跳过来时选中那一条（`dict_activity.apply_params` 的 `select`）。
+
+格式页「转换规则」小窗（2026-10-05 用户：「切换到了某一个功能以后打开规则就是一个小窗口，只显示此功能相关的规则……
+可以直接做维护」；窗在 `activity/format_rules_window.py`）——**同一个面板，给了 `scope`（一个 `assemble.Context`）**，
+不另写一条存的路：
+- 只列这一条转换会带的规则：照装配合页的顺序摆好，交给 `assemble.rules_for`（与装配同一份判据），待确认、已关掉的
+  也列；多一列「哪一组」（通用 / 各种单据 / 版式名 / 图纸 / 客户专用写着原文提到哪几个词才带），按组摆；
+- 「用在哪」那个筛子、导入、导出藏起来；新加一条缺省「适用 = 转格式、版式 = 这一条转换的版式」（`_scope_defaults`）；
+- 用户拍板：**有「审核确认」的人存一条就当场确认**（`_confirm_after_save` → `store.confirm_now`，走 `set_status`
+  那一条路，版本那道闸照拦，拦下来留在待确认并把那一句接上）；没有的照这一页一样存成待确认；
+- 一打开先把本机快照刷成库里现在的样子（转格式只读快照）；连不上公司库就摆本机快照里的规则，只能看（`offline`）；
+- 存完这一条要是不归这一条转换用了（「适用」「版式」改走了），照实说一句它不在列表里了。
+`scope` 不给时（知识库那两个页签）每一处都跟原来一样。
+同日复核修掉的四处（`tests/test_format_rules_window.py` 末几条锁着）：
+- 这一次带不带由 `sources.merge` 算（装配合页就是它），不在这里仿一份；状态 / 关键词只筛显示、不筛合页；
+- 选中一条、一格没改就点保存：不另存（原先会给随程序发的那一条另存一份冻结的副本，审核人那里还当场确认、永久盖住它）；
+- 存下的这一条不归这一条转换用时不当场确认，照知识库那一页存成待确认；
+- 读库出错时快照也刷不成，两边是同一句，只说一遍。
+**当场确认的规则不经 AI 按意思查冲突**（`conflicts.gather_all` 只拿待确认的去查，存即确认的从来没待确认过）：
+程序查的那两道（同一条规则的几个版本、收件规则）照拦；要 AI 对一遍意思，到知识库「AI 规矩」页签走「提议 → 确认」。
+这是「有审核权限的人在小窗里存就生效」那一句拍板的代价，说在明处。
 """
 
 from __future__ import annotations
@@ -211,10 +231,20 @@ class PagesPanel(QWidget):
     #: 测试里置 False：查冲突不起线程，在刷新里当场跑（conftest 把模型钉成 mock，不会真打网）
     _conflict_threads = True
 
-    def __init__(self, host, *, rules: bool) -> None:
+    #: 列表刷新完（格式页「转换规则」小窗跟着重算「下一次会带几条」，2026-10-05）
+    refreshed = Signal()
+
+    def __init__(self, host, *, rules: bool, scope=None) -> None:
         super().__init__()
         self._host = host
         self.rules = rules
+        #: 格式页「转换规则」小窗（2026-10-05）：给了 `assemble.Context` 就只列这一条转换会带的规则（见文件头）
+        self.scope = scope if rules else None
+        #: 小窗里每一行是 `assemble.RuleLine`（与 `rows` 一一对应：归哪一组、这一次带不带）
+        self.lines: list = []
+        #: 小窗连不上公司库：摆本机快照、只能看
+        self.offline = False
+        self._snapshot_synced = False
         self._noun = "AI 规则" if rules else "公司知识"
         self._unit = "条" if rules else "页"
         #: 这一列表上一回刷新时写在底下那一行的状态（`_say_state`）
@@ -224,6 +254,8 @@ class PagesPanel(QWidget):
         self._edit_row = None
         #: 「适用」换成收件核对之前那几格的值（换回来时照摆，`_on_feature_changed`）；None = 没换过
         self._before_inbox = None
+        #: 编辑区摆好那一刻的各格（`_editor_key`）：小窗里没改就点保存不另存（2026-10-05 复核）；None = 新的一条
+        self._shown_key = None
         self.last_export_text = ""  # 离屏用例看导出的内容（不弹文件框时）
         self.rows: list = []        # bll.knowledge.model.Page，与表格行一一对应
         #: AI 查冲突（只在「AI 规矩」页签、看的人有「审核确认」权限、有待确认的规则时跑）
@@ -311,6 +343,11 @@ class PagesPanel(QWidget):
                 acts.addWidget(w)
         acts.addStretch()
         v.addLayout(acts)
+        self.new_btn = new
+        if self.scope is not None:
+            # 格式页「转换规则」小窗（2026-10-05）：用在哪由那一条转换定死了；导入导出在知识库那一页做
+            for w in (self.feature_filter, imp, export):
+                w.setVisible(False)
 
         # 「AI 查冲突」那一行状态（查着 / 查出几处 / 没查成）；只有「AI 规矩」页签用得上
         self.conflict_note = QLabel("")
@@ -322,7 +359,8 @@ class PagesPanel(QWidget):
 
         # 「提议人」= 谁交的 / 谁最后改的（2026-09-30：审核的人要分得清哪条是谁写的）；
         # 「冲突」= AI 按意思查出来的（只在「AI 规矩」页签）
-        heads = ["编号", "适用", "版式", "阶段", "客户"] + ([] if self.rules else ["类型"]) + \
+        heads = (["哪一组"] if self.scope is not None else []) + \
+            ["编号", "适用", "版式", "阶段", "客户"] + ([] if self.rules else ["类型"]) + \
             ["级别", "状态"] + (["冲突"] if self.rules else []) + ["来源", "提议人", "标题"]
         self.table = QTableWidget(0, len(heads))
         self.table.setHorizontalHeaderLabels(heads)
@@ -331,6 +369,13 @@ class PagesPanel(QWidget):
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.horizontalHeader().setStretchLastSection(True)
+        if self.scope is not None:
+            # 小窗（2026-10-05）：「标题」挪到「哪一组」后面（只挪显示的位置，逻辑列号不动、填格子的代码一行不改）；
+            # 「阶段」那一列恒是全阶段（转格式挑不到按阶段的规则），不摆
+            head = self.table.horizontalHeader()
+            for at, name in ((1, "标题"), (2, "状态")):
+                head.moveSection(head.visualIndex(heads.index(name)), at)
+            self.table.setColumnHidden(heads.index("阶段"), True)
         self.table.itemSelectionChanged.connect(self.show_selected)
         mark_table(self.table)
         menu = install_row_menu(
@@ -400,6 +445,7 @@ class PagesPanel(QWidget):
         save = QPushButton("保存这一条" if self.rules else "保存这一页")
         set_btn_role(save, "primary")
         save.clicked.connect(self.save)
+        self.save_btn = save
         row4.addWidget(save)
         self.editing = QLabel(self._new_label())
         self.editing.setObjectName("dictRuleEditing" if self.rules else "dictPageEditing")  # 编辑区现在是哪一条
@@ -453,6 +499,7 @@ class PagesPanel(QWidget):
         self.feature.currentIndexChanged.connect(self._on_feature_changed)
         self.body.textChanged.connect(self._readout_timer.start)
         self._sync_inbox_option()
+        self._scope_defaults()
 
     def _new_label(self) -> str:
         return "新的一条" if self.rules else "新的一页"
@@ -480,6 +527,15 @@ class PagesPanel(QWidget):
         self.import_btn.setEnabled(True if self.rules else edit)
         for btn in (self.keep_a_btn, self.keep_b_btn):     # 二选一就是审核
             btn.setEnabled(review)
+        if self.scope is not None:
+            # 格式页小窗连不上公司库时摆的是本机快照，只能看（2026-10-05）
+            for btn in (self.new_btn, self.save_btn):
+                btn.setEnabled(not self.offline)
+            if self.offline:
+                for btn in (self.confirm_btn, self.reject_btn, self.hide_btn, self.delete_btn,
+                            self.keep_a_btn, self.keep_b_btn):
+                    if btn is not None:
+                        btn.setEnabled(False)
 
     def _can_edit(self) -> bool:
         try:
@@ -576,24 +632,43 @@ class PagesPanel(QWidget):
                 and (not keyword or keyword in (p.title + p.body + p.customer + "、".join(p.match_terms)))]
         why = ""
         conflict_input = None
+        scope = self.scope is not None
+        # 小窗（2026-10-05 复核）：「这一次带不带」要按**没筛过**的全部规则合页算（同装配），状态 / 关键词只筛显示
+        # ——先筛再合，一条被筛掉的「个人关掉」就盖不住同名的公司那一条，列表上会把它当成会带
+        file_rows = [p for p in shipped if self._mine(p)] if scope else rows
+        db_rows, scope_said = [], ""
         conn = self._host._open_db(self.hint)                     # noqa: SLF001 - 同一页的开库口径
         # 开库失败那句（`_open_db` 刚写上）也算这回的状态：下面若还有别的要说，别把它盖掉
         db_said = self.hint.text() if conn is None else ""
         if conn is not None:
             try:
-                got, why = store.list_pages(conn, owner=owner, status=status, keyword=keyword,
-                                            rules=self.rules)
+                if scope:
+                    got, why = store.list_pages(conn, owner=owner, rules=self.rules, limit=5000)
+                else:
+                    got, why = store.list_pages(conn, owner=owner, status=status, keyword=keyword,
+                                                rules=self.rules)
                 if self.rules:
                     conflict_input = self._gather_conflicts(conn, owner)
+                if self.scope is not None and not self._snapshot_synced:
+                    # 小窗一打开先把本机快照刷成库里现在的样子：转格式只读快照，列出来的「已确认」才是下一次真会带的
+                    scope_said = self._snapshot_said(conn)
+                    self._snapshot_synced = True
             finally:
                 conn.close()
             if feature:
                 got = [p for p in got if self._feature_hit(p, feature)]
+            db_rows = got
             # 库里已确认 / 已关掉的条目按 (owner, slug) 盖掉同名的文件里的——显示上也一样（装配时就是这样合的）。
             # **待确认的不盖**（2026-10-04）：它还没生效，文件里那一条一直在生效；藏掉它，审核的人就看不到
             # 自己要确认的这一条会顶掉谁
             keys = {(p.owner, p.slug) for p in got if p.status in ("confirmed", "hidden")}
             rows = [p for p in rows if (p.owner, p.slug) not in keys] + got
+        elif scope:
+            db_rows, scope_said = self._offline_rows(owner)
+        if scope:
+            self.offline = conn is None
+            self.sync_caps()
+            rows = self._scope_rows(file_rows, db_rows, status=status, keyword=keyword)
         self.rows = rows
         self.table.setRowCount(len(rows))
         for i, p in enumerate(rows):
@@ -609,6 +684,8 @@ class PagesPanel(QWidget):
                 values.append(self._conflict_cell(p))
             values += [SOURCE_ZH.get(p.source, p.source),
                        p.updated_by if p.db_id is not None else "", p.title]
+            if self.scope is not None:
+                values.insert(0, self._group_said(self.lines[i]))
             for c, value in enumerate(values):
                 self.table.setItem(i, c, QTableWidgetItem(str(value)))
         self.table.resizeColumnsToContents()
@@ -618,10 +695,110 @@ class PagesPanel(QWidget):
         if problems:
             # 每一条自己点名是哪一份（本机数据盘上的那几份带「本机数据盘上的」），这里不再冠「随程序发的」
             said.append("知识文件里有几条没接进去：" + "；".join(problems))
+        if scope_said and scope_said not in said:
+            # 格式页小窗（2026-10-05）：本机快照那一句（只能看 / 快照没刷成）接在开库那一句后面。
+            # 读库出错时快照也刷不成、两边交回的是**同一句**（表没建 / 读库没成），只说一遍（2026-10-05 复核）
+            said.insert(1 if db_said else 0, scope_said)
         if not rows and not said:
             # 库没开成时 db_said 已在 said 里，走不到这儿：没读到库就不说「没有」
             said.append(_pages_empty_fact(keyword, STATUS_ZH.get(status, status), rules=self.rules))
         self.state_said = _say_state(self.hint, " ".join(said), self.state_said)
+        self.refreshed.emit()
+
+    # ---------------------------------------------------------------- 格式页「转换规则」小窗（2026-10-05）
+
+    def _scope_layout(self) -> str:
+        """小窗里新加一条时「版式」缺省填哪一个：这一条转换的版式（同族的归一，合同不附明细也是合同）；没有就都适用。"""
+        from bll.knowledge.model import LAYOUT_ALIAS, LAYOUTS
+
+        want = LAYOUT_ALIAS.get(self.scope.layout, self.scope.layout) if self.scope is not None else ""
+        return want if want in LAYOUTS else "any"
+
+    def _scope_defaults(self) -> None:
+        """小窗里编辑区的缺省：适用 = 转格式、版式 = 这一条转换的版式。知识库那一页不动。"""
+        if self.scope is None:
+            return
+        _pick(self.feature, self.scope.feature)
+        _pick(self.layout_combo, self._scope_layout())
+
+    def _offline_rows(self, owner: str) -> tuple[list, str]:
+        """连不上公司库时小窗摆什么：本机快照里的规则（转格式读的就是这一份；状态 / 关键词由 `_scope_rows` 筛显示）。
+        返回 (行, 那一句事实)。"""
+        from bll.knowledge import snapshot
+
+        pages, taken = snapshot.read()
+        rows = [p for p in pages if self._mine(p) and p.owner in ("", owner)]
+        if taken:
+            return rows, f"摆的是本机 {taken} 的规则副本，这里改不了。"
+        return rows, "这台电脑上还没有公司库里规则的本机副本，只摆了文件里的，这里改不了。"
+
+    def _scope_rows(self, files: list, db_rows: list, *, status: str = "", keyword: str = "") -> list:
+        """小窗列哪几行。`files` / `db_rows` 是**没按状态、关键词筛过**的全部规则。
+
+        - 生效的那几条**就用装配合页的那个函数算**（`sources.merge`：库里已确认 / 已关掉的按编号盖住文件里同名的，
+          个人关掉的连同名的公司那一条也关掉），交给 `assemble.rules_for` 挑——这一次带不带与装配是同一份结果；
+          2026-10-05 复核：原先这里仿着 merge 自己写了一份，「个人关掉 + 同名公司已确认」时会把公司那条标成会带；
+        - 不生效、但要摆出来看的接在后面、一律不带：库里待确认的、已关掉的、被自己关掉的公司那一条。
+          文件里被库行盖住 / 关掉的那一条不另摆（同知识库那一页）；
+        - 按组摆（通用 → 各种单据 → 这一种版式 → 图纸 → 客户专用），同一组里照装配的顺序；最后才按状态 / 关键词筛显示。"""
+        from dataclasses import replace
+
+        from bll.knowledge.assemble import RULE_GROUPS, rules_for
+        from bll.knowledge.sources import merge
+
+        live = sorted((p for p in db_rows if p.status in ("confirmed", "hidden")), key=lambda p: p.db_id or 0)
+        effective = merge(list(files), live)
+        in_effect = {id(p) for p in effective}
+        rest = sorted((p for p in db_rows if id(p) not in in_effect), key=lambda p: p.db_id or 0)
+        lines = [line if id(line.page) in in_effect else replace(line, carried=False, hits=())
+                 for line in rules_for(self.scope, effective + rest)]
+        rank = {g: i for i, g in enumerate(RULE_GROUPS)}
+        lines.sort(key=lambda line: rank.get(line.group, len(rank)))
+        if status or keyword:
+            lines = [line for line in lines
+                     if (not status or line.page.status == status)
+                     and (not keyword or keyword in (line.page.title + line.page.body + line.page.customer
+                                                     + "、".join(line.page.match_terms)))]
+        self.lines = lines
+        return [line.page for line in lines]
+
+    @staticmethod
+    def _group_said(line) -> str:
+        """「哪一组」那一格：通用 / 各种单据 / 版式名 / 图纸；客户专用的写上原文提到哪几个词才带。
+        已确认、这一次却不带的（被同名的「个人关掉」那一条盖住，2026-10-05 复核）后面照实接一句——
+        「状态」那一格写着已确认，不说这一句就像会带。"""
+        from bll.knowledge.assemble import RULE_GROUP_ZH
+        from bll.knowledge.model import LAYOUT_ZH
+
+        page = line.page
+        if line.group == "layout":
+            said = LAYOUT_ZH.get(page.layout, page.layout)
+        elif line.group == "customer":
+            terms = [t for t in (page.customer, *page.match_terms) if str(t).strip()]
+            return f"客户专用（原文提到「{'、'.join(terms)}」时才带）"
+        else:
+            said = RULE_GROUP_ZH.get(line.group, line.group)
+        if page.status == "confirmed" and not line.carried:
+            said += "（被你关掉了，这一次不带）"
+        return said
+
+    def _confirm_after_save(self, conn, page, said: str) -> str:
+        """小窗里有「审核确认」的人存一条就当场确认（2026-10-05 用户拍板）：存还是那一条路（一律待确认），
+        存成了交给 `store.confirm_now`——版本那道闸、收件规则那道闸照拦，拦下来就留在待确认、把那一句接上。
+        没有这项权限的不确认，存的那一句本来就写着「待确认」。知识库那一页不走这里。"""
+        if self.scope is None or not self._can_review():
+            return said
+        from bll.knowledge import store
+
+        target = page.db_id
+        if target is None and self.edit_id.startswith("db:"):
+            target = int(self.edit_id[3:])
+        if target is None:
+            return said
+        done, told = store.confirm_now(conn, target, updated_by=who_label())
+        if done:
+            return f"已存好「{page.title}」（编号 {target}）。{told}"
+        return f"{said} {told}".strip()
 
     def set_feature_filter(self, feature: str) -> None:
         """按「用在哪」筛（不重复刷新：换选项本身就会触发 refresh）。"""
@@ -1060,13 +1237,22 @@ class PagesPanel(QWidget):
         if p.source_ref:
             text += f"　来历：{p.source_ref}"
         self.editing.setText(text)
+        self._shown_key = self._editor_key()
         if self.rules:
             self._show_pair(p)
+
+    def _editor_key(self) -> tuple:
+        """编辑区现在各格的值（判「有没有改过」用，小窗 2026-10-05 复核）。"""
+        return (self.title.text().strip(), self.body.toPlainText(), self.feature.currentData(),
+                self.layout_combo.currentData(), self.stage.currentData(), self.kind.currentData(),
+                self.priority.currentData(), self.owner.currentData(), self.customer.text().strip(),
+                self.terms.text().strip())
 
     def new_page(self) -> None:
         self.edit_id = ""
         self._edit_row = None
         self._before_inbox = None
+        self._shown_key = None
         self.table.clearSelection()
         for box in (self.title, self.customer, self.terms):
             box.clear()
@@ -1074,6 +1260,7 @@ class PagesPanel(QWidget):
         for combo in (self.feature, self.layout_combo, self.stage, self.kind, self.owner):
             combo.setCurrentIndex(0)
         self.priority.setCurrentIndex(1)
+        self._scope_defaults()
         self.editing.setText(self._new_label())
         self._sync_inbox_option()                   # 刚才那一条若是收件规则、开关又关着：这一项收回去
         self._sync_readout()
@@ -1142,11 +1329,19 @@ class PagesPanel(QWidget):
         from bll.knowledge.lint import lint_pages, say
 
         page = self.page_from_editor()
+        if self.scope is not None and self.edit_id and self._shown_key is not None \
+                and self._editor_key() == self._shown_key:
+            # 小窗（2026-10-05 复核）：选中一条、一格没改就点保存，原先照样另存一行同 slug 的、审核人那里还当场确认——
+            # 随程序发的那一条就此被一份冻结的副本永久盖住，以后发版改了它的正文这家厂也拿不到，而且没有一句话说过
+            self.hint.setText(f"「{page.title}」没有改动，没有存。")
+            return
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return
         who = who_label()
         unknown: list = []
+        #: 小窗里存的这一条还归不归这一条转换用（「适用」「版式」改走了就不归）：不归的不当场确认（2026-10-05 复核）
+        belongs = True
         try:
             if self.edit_id.startswith("db:"):
                 ok, said = store.update_page(conn, int(self.edit_id[3:]), page, updated_by=who)
@@ -1156,6 +1351,12 @@ class PagesPanel(QWidget):
             else:
                 ok, said = store.add_page(conn, page, updated_by=who)
             if ok:
+                if self.scope is not None:
+                    from bll.knowledge.assemble import rules_for
+
+                    belongs = bool(rules_for(self.scope, [page]))
+                if belongs:
+                    said = self._confirm_after_save(conn, page, said)
                 said += " " + self._snapshot_said(conn)
                 unknown = self._unknown_customers(conn, page)
         finally:
@@ -1169,6 +1370,11 @@ class PagesPanel(QWidget):
             if page.id:
                 self.edit_id = page.id
                 self._edit_row = page
+                self._shown_key = self._editor_key()      # 编辑区现在摆的就是刚存下的这一条
+            if not belongs:
+                # 「适用」「版式」改成了这一条转换碰不到的（小窗 2026-10-05）：存是存了、列表里不摆；审核人那里也不当场确认
+                # ——拍板说的是「在这扇窗里维护这一条转换的规则存即生效」，别的功能的规则照知识库那一页待确认
+                said += " 这一条不归这一条转换用，列表里不摆它" + ("，也没有当场确认" if self._can_review() else "") + "。"
         self.hint.setText(said.strip())
 
     def _unknown_customers(self, conn, page) -> list:

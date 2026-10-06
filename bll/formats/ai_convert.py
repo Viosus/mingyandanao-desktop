@@ -19,6 +19,14 @@
 超时 / 拒答 / 返回不是 JSON 都如实回 note，不抛。所有上限与模型名在 `config/formats.yaml`。
 **这个文件生成的话会原样印到界面提示条与发出去的产物里，所以一律纯文字**——不许有星号这类
 记号（铁律 5；2026-09-16 审出来过一次，`tests/test_plain_text_ui.py` 现在盯着）。
+
+2026-10-05 规则接全（格式页「转换规则」小窗要说得准「这一条转换会带哪几条」）：`to_table`（订货明细那条路）原先
+**一次都不经过 `assemble`**，明细自己的规则、「都适用」的、图纸那一族从没发给模型——现在照别的几条模型路一样挑
+（版式 = 那一种、CAD 图纸带图纸那一族、客户专用按原文命中），文字 / 整份 PDF / 看图三支都带（`_rules_for_prompt`）；
+`to_document` 整份 PDF 直发与看图那两支也补上（文字那一支一个字不动）。挑不到任何东西时提示词与以前逐字相同。
+同日用户拍板**明细不带「各种单据」那几条**（讲的是需方 / 项目名称 / 加工要求 / 提货方式，明细表上没有这几格）：
+判据在装配那一份词表（`knowledge.model.DOC_LAYOUTS`），这里一个字不用改。用随包规则时，非图纸的明细一条都挑不到
+（提示词与以前逐字相同），图纸来的明细只多图纸那几条。
 """
 
 from __future__ import annotations
@@ -332,6 +340,17 @@ def from_drawing(content: Content) -> bool:
     return content.fmt == "drawing" or "【模块从图上读出的玻璃清单" in (content.text or "")
 
 
+def _rules_for_prompt(layout_key: str, *, drawing: bool, probe: str) -> tuple[str, str]:
+    """规则与公司知识那一段（`assemble`，与别的几条模型路同一个挑法）：返回 (接进提示词的那一段, 要说给人听的那一句)。
+    什么都没挑到时那一段是空串——提示词与以前逐字相同。2026-10-05 起 `to_table`（订货明细）与 `to_document`
+    整份 PDF / 看图那两支用它；`to_document` 文字那一支照旧在原处自己挑（那一支的提示词一个字不动）。"""
+    from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
+
+    knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout=layout_key,
+                                                      drawing=drawing, text_probe=probe))
+    return (("\n" + knowledge.text + "\n") if knowledge.text else ""), (knowledge.note or "")
+
+
 def transcribe_first(content: Content, *, cfg: dict | None = None,
                      progress: Callable[[int], None] | None = None,
                      should_stop=None) -> tuple[Content, str]:
@@ -453,12 +472,20 @@ def to_document(content: Content, *, cfg: dict | None = None,
                              cfg=cfg, progress=progress, should_stop=should_stop)
         method = "qwen 整理文字"
     elif content.raw_pdf is not None:
+        # 整份 PDF 直发、看图那两支也带规则（2026-10-05）：原先只有文字那一支带，格式页「转换规则」小窗
+        # 说「下一次会带 N 条」，对扫描件就成了假话。没有原文可查命中词，客户专用的不带
+        rules, said = _rules_for_prompt("", drawing=False, probe="")
+        if said:
+            out.flags.append(said)
         obj, err = _ask_text("请把这份 PDF 里所有有用的信息整理出来，不要只挑数字。"
-                             + _DOC_TEMPLATE, cfg=cfg, progress=progress,
+                             + rules + _DOC_TEMPLATE, cfg=cfg, progress=progress,
                              pdf=content.raw_pdf, should_stop=should_stop)
         method = "qwen 直接读 PDF"
     elif content.images:
-        obj, err = _ask_vision("请把图上所有有用的信息整理出来，不要只挑数字。" + _DOC_TEMPLATE,
+        rules, said = _rules_for_prompt("", drawing=False, probe="")
+        if said:
+            out.flags.append(said)
+        obj, err = _ask_vision("请把图上所有有用的信息整理出来，不要只挑数字。" + rules + _DOC_TEMPLATE,
                                content.images, cfg=cfg, progress=progress,
                                should_stop=should_stop)
         method = "qwen 看图整理"
@@ -588,6 +615,17 @@ def to_table(content: Content, *, cfg: dict | None = None,
                     '"note": "一句话说明这张表是什么"}。规则：1. 数字与文字逐字照抄原文，不换算、不补全；'
                     '2. 原文里没有的格填 null，绝不编一个数；3. 每行的格数与表头一致；'
                     '4. 若内容不是表，就按「项目 / 内容」两列整理成键值表。')
+    # 规则与公司知识（2026-10-05 接上装配）：订货明细（`layout_key="detail"`）走这一条，此前**一次都不经过
+    # `assemble`**——「都适用」的、明细自己的、图纸那一族一条都没发过。照别的几条模型路一样挑：
+    # 版式就是这一种、原文来自 CAD 图纸时图纸那一族也带、客户专用的按原文命中。三个分支（文字 / 整份 PDF / 看图）都带，
+    # 接在版式那一段之前；挑不到任何东西时提示词与以前逐字相同。「各种单据」那几条（需方 / 项目名称 / 加工要求 /
+    # 提货方式，明细表上没有这几格）同日用户拍板**不带**，判据在装配那一份词表（`knowledge.model.DOC_LAYOUTS`）。
+    # 不给版式时不挑（应用里走到这儿的一律带着版式，`any_export._organize`；不指定版式的走 `to_document`）
+    if layout is not None:
+        rules, said = _rules_for_prompt(layout.key, drawing=from_drawing(content), probe=content.text)
+        template = rules + template
+        if said:
+            out.flags.append(said)
 
     if content.text.strip():
         hint = ""

@@ -19,7 +19,8 @@ ai 规则没读全的问题」；拍板「按标签挑，对上的一条不少�
 1. 状态 `confirmed`；归属是公司共享或这个人自己的。
 2. 功能：页的 `feature` 是 `any` 或等于这一次的功能。
 3. 版式：页写了版式的，只在转格式且版式对得上时带（图纸那一族在原文来自 CAD 时也带）；
-   `forms` = 填厂里那几种单据时都带（整理成文、自定义表、图纸单独整理不带）。
+   `forms` = 填厂里那几种单据（合同 / 订单 / 对账单）时都带（整理成文、自定义表、图纸单独整理不带；
+   订货明细 2026-10-05 起也不带，词表 `model.DOC_LAYOUTS`）。
 4. 阶段：页写了阶段的，只在对话处于这个阶段时带（维护模式看全册）。
 5. 单据种类：页写了的，要在这一次认出的单据种类里。
 6. 客户：页写了客户或命中词的，**只在这一次的原文 / 用户那句话里真出现了它们时才带**
@@ -30,6 +31,22 @@ ai 规则没读全的问题」；拍板「按标签挑，对上的一条不少�
 **调用方必须把它说出去**（提示条 / flags / 回执），静默少接一段是本仓反复记的假成功。
 
 原先还有两个不经过这里的注入点（转换规则 md、skill_entries），2026-09-30 都并进来了。
+
+「这一次会带哪几条规则」对外只此一处（2026-10-05，格式页「转换规则」小窗）
+----------------------------------------------------------------------------
+用户：「最好在整理页面里面切换到了某一个功能以后打开规则就是一个小窗口，只显示此功能相关的规则，比如切到了
+转excel里面的合同功能，那么窗口里就显示common和contract类的规则，可以直接做维护」。小窗要列的正是 `assemble`
+会挑的那几条，所以挑规则的判据拆成两层、两边共用：`_keys_ok`（键对不对得上：收件 / 参考资料 / 归属 / 功能 /
+版式 / 阶段 / 单据，**不看状态、不看客户命中**）+ 状态是已确认 + `_customer_hit`。`assemble` 自己挑规则走
+`_rule_lines`，对外的 `rules_for` 也走它——**别在小窗那边另写一份判据**，两份判据迟早一份改了一份没改。
+`rules_for` 把键对得上的规则**不论状态**都列出来（待确认、已关掉的也在，`carried` 只对这一次真会带的为真），
+按 `assemble` 摆规则的顺序，每条记上归哪一组（`rule_group`：通用 / 各种单据 / 这一种版式 / 图纸 / 客户专用）。
+客户专用的那几条只在原文提到那家客户或命中词时才带，没给原文时 `carried` 恒为假、照列不误。
+拆完之后 `assemble` 装出来的东西逐字节不变（2026-10-05 拿十二种现场、两种预算比过）。
+同日用户另拍板**订货明细不带「各种单据」那几条**（讲的是需方 / 项目名称 / 加工要求 / 提货方式，明细表上没有这几格）：
+改在 `model.DOC_LAYOUTS` 那一份词表上（`_layout_ok` 读它），装配与小窗一起变（标了「各种单据」的知识页同样不进明细）。
+新旧两份 assemble（旧的词表钉回含 detail）在 1728 种现场 × 40 组随机页 × 2 种预算上比过：订货明细以外逐字段相同；
+订货明细那几种现场恰好等于「旧的在去掉版式 = 各种单据的页之后」算出来的。
 """
 
 from __future__ import annotations
@@ -104,6 +121,7 @@ def _layout_ok(page: Page, ctx: Context) -> bool:
         return False
     want = LAYOUT_ALIAS.get(ctx.layout, ctx.layout)
     if page.layout == "forms":
+        # 「各种单据」只管合同 / 订单 / 对账单；订货明细不带（2026-10-05 用户拍板，词表在 `model.DOC_LAYOUTS`）
         return want in DOC_LAYOUTS
     if page.layout == want:
         return True
@@ -163,6 +181,39 @@ def _rule_rank(page: Page) -> int:
     return 0
 
 
+#: 规则归哪一组（`rule_group`）。顺序就是格式页「转换规则」小窗里摆的顺序（2026-10-05）。
+#: `scoped` = 写了阶段或单据种类的（对话、核对那几条路才有），转格式碰不到这一组。
+RULE_GROUPS = ("any", "forms", "layout", "scoped", "drawing", "customer")
+RULE_GROUP_ZH = {"any": "通用", "forms": "各种单据", "layout": "这一种版式", "scoped": "按阶段或单据",
+                 "drawing": "图纸", "customer": "客户专用"}
+
+
+def rule_group(page) -> str:
+    """一条规则归哪一组。与 `_rule_rank` 同一套判据：客户专用 > 图纸 > 写了具体版式 / 阶段 / 单据 > 通用；
+    排在最前那一档（`_rule_rank` 为 0）再按「版式」分成都适用（any）与各种单据（forms）两组。"""
+    if page.customer or page.match_terms:
+        return "customer"
+    if page.layout == "drawing":
+        return "drawing"
+    if page.layout not in ("", "any", "forms"):
+        return "layout"
+    if page.stage not in ("", "global") or page.doc_kind:
+        return "scoped"
+    return "forms" if page.layout == "forms" else "any"
+
+
+@dataclass(frozen=True)
+class RuleLine:
+    """`rules_for` 交出的一行：一条键对得上的规则、它归哪一组、这一次带不带、客户专用的这一次命中了哪几个词。
+    `index` 是它在交进来的那份页里排第几（同一档里照它排，`assemble` 也照它排）。"""
+
+    page: Page
+    group: str
+    carried: bool
+    hits: tuple = ()
+    index: int = 0
+
+
 def _render_page(page: Page) -> str:
     where = f"（客户：{page.customer}）" if page.customer else ""
     return f"〔{page.id}〕{page.title}{where}\n{page.body.strip()}"
@@ -186,23 +237,82 @@ def _visible(page: Page, ctx: Context, owner: str, probe: str,
     """这一页这一次该不该带（两类共用一份判据）。返回 (带不带, 命中的词)。"""
     if page.status != "confirmed":
         return False, []
-    if is_inbox_page(page):
-        # 收件规则（文件头第 0 条）：不论 feature 写的是什么都不带——维护模式看全册也不带
-        return False, []
-    if page.kind == "reference":
-        # 参考资料（国标、作业指导书全文）只按问题检索（`retrieve.py`），整页带一份就是几万字
-        return False, []
-    if page.owner and ctx.owner is not None and page.owner != owner:
-        return False, []
-    if page.feature not in ("any", ctx.feature):
-        return False, []
-    if not _layout_ok(page, ctx):
-        return False, []
-    if not _stage_ok(page, ctx):
-        return False, []
-    if page.doc_kind and page.doc_kind not in ctx.doc_kinds:
+    if not _keys_ok(page, ctx, owner):
         return False, []
     return _customer_hit(page, ctx, probe, folded_customers)
+
+
+def _keys_ok(page: Page, ctx: Context, owner: str) -> bool:
+    """这一页的键和这一次的现场对不对得上（两类共用；**不看状态、不看客户命中**——那两样由调用方接着判）。"""
+    if is_inbox_page(page):
+        # 收件规则（文件头第 0 条）：不论 feature 写的是什么都不带——维护模式看全册也不带
+        return False
+    if page.kind == "reference":
+        # 参考资料（国标、作业指导书全文）只按问题检索（`retrieve.py`），整页带一份就是几万字
+        return False
+    if page.owner and ctx.owner is not None and page.owner != owner:
+        return False
+    if page.feature not in ("any", ctx.feature):
+        return False
+    if not _layout_ok(page, ctx):
+        return False
+    if not _stage_ok(page, ctx):
+        return False
+    if page.doc_kind and page.doc_kind not in ctx.doc_kinds:
+        return False
+    return True
+
+
+def _rule_lines(pages: list[Page], ctx: Context, owner: str, probe: str,
+                folded_customers: set[str]) -> list[RuleLine]:
+    """键对得上的规则（**不论状态**），按 `assemble` 摆规则的顺序：通用 → 版式 / 阶段 / 单据 → 图纸 → 客户，
+    同一档照交进来的顺序。`carried` = 这一次真会带：已确认、客户专用的还要命中——与 `_visible` 同一份判据。"""
+    lines: list[RuleLine] = []
+    for index, page in enumerate(pages):
+        if not is_rule(page) or not _keys_ok(page, ctx, owner):
+            continue
+        hit, words = _customer_hit(page, ctx, probe, folded_customers)
+        carried = page.status == "confirmed" and hit
+        lines.append(RuleLine(page=page, group=rule_group(page), carried=carried,
+                              hits=tuple(words) if carried else (), index=index))
+    lines.sort(key=lambda line: (_rule_rank(line.page), line.index))
+    return lines
+
+
+def _probe_of(ctx: Context, conf: dict) -> tuple[str, str, set[str]]:
+    """(归属, 归一过的原文, 归一过的客户名)：`assemble` 与 `rules_for` 同一份算法。"""
+    try:
+        probe_chars = int(conf.get("probe_chars") or 20000)
+    except (TypeError, ValueError):
+        probe_chars = 20000
+    owner = ctx.owner if ctx.owner is not None else ""
+    probe = _fold((ctx.text_probe or "")[:probe_chars])
+    folded_customers = {_fold(c) for c in ctx.customers if str(c).strip()}
+    return owner, probe, folded_customers
+
+
+def rules_for(ctx: Context, pages: list[Page] | None = None, *, conn=None,
+              cfg: dict | None = None) -> list[RuleLine]:
+    """这一次调用会带哪几条规则（2026-10-05，格式页「转换规则」小窗用；判据与 `assemble` 是同一份）。
+
+    - `pages` 给了就在这几页里挑（小窗交的是文件里的 + 公司库里不论状态的那几行，照装配合页的顺序摆好）；
+      不给就取 `assemble` 会取的那一份（`sources.load_pages`：文件 + 公司库 / 本机快照）。
+    - 交出键对得上的**每一条**规则，不论状态（待确认、已关掉的也在）；`carried` 只对这一次真会带的为真，
+      所以 `[l.page for l in rules_for(ctx, pages) if l.carried]` 恒等于 `assemble(ctx, pages=pages).rule_pages`。
+    - 顺序就是 `assemble` 摆规则的顺序；`group` 是 `RULE_GROUPS` 里的一个。
+    - 客户专用的那几条（写了客户或命中词）只在 `ctx.text_probe` / `ctx.customers` 里提到它们时才带；
+      没给原文时 `carried` 恒为假，照列不误（小窗写「原文提到「…」时才带」）。
+    永不抛：取不到页就回空表。"""
+    conf = settings(cfg)
+    if pages is None:
+        try:
+            from bll.knowledge.sources import load_pages
+
+            pages, _status = load_pages(conn, owner=ctx.owner, cfg=cfg)
+        except Exception:  # noqa: BLE001 - 知识层出任何错都不该拦住调用方
+            return []
+    owner, probe, folded_customers = _probe_of(ctx, conf)
+    return _rule_lines(list(pages), ctx, owner, probe, folded_customers)
 
 
 def assemble(ctx: Context, *, conn=None, cfg: dict | None = None,
@@ -215,10 +325,6 @@ def assemble(ctx: Context, *, conn=None, cfg: dict | None = None,
         never_omit = int(conf.get("never_omit_priority") or 3)
     except (TypeError, ValueError):
         never_omit = 3
-    try:
-        probe_chars = int(conf.get("probe_chars") or 20000)
-    except (TypeError, ValueError):
-        probe_chars = 20000
 
     if pages is None:
         try:
@@ -228,29 +334,32 @@ def assemble(ctx: Context, *, conn=None, cfg: dict | None = None,
         except Exception as exc:  # noqa: BLE001 - 知识层出任何错都不该拦住主业务
             out.note = f"本厂规则与公司知识这一次没接上（{exc.__class__.__name__}），只按程序里的规矩走。"
             return out
-    owner = ctx.owner if ctx.owner is not None else ""
-    probe = _fold((ctx.text_probe or "")[:probe_chars])
-    folded_customers = {_fold(c) for c in ctx.customers if str(c).strip()}
+    owner, probe, folded_customers = _probe_of(ctx, conf)
 
-    rules: list[tuple[int, int, Page]] = []
+    # 规则走 `_rule_lines`（与对外的 `rules_for` 同一份判据，2026-10-05）；知识页照旧走 `_visible`。
+    # 仍按页的顺序走一遍：命中词记账（`probe_hits`）的先后与原先一样
+    pages = list(pages)
+    rule_lines = _rule_lines(pages, ctx, owner, probe, folded_customers)
+    carried = {line.index: line for line in rule_lines if line.carried}
     picked: list[tuple[tuple, Page, list[str]]] = []
     for index, page in enumerate(pages):
+        if is_rule(page):
+            line = carried.get(index)
+            if line is not None and line.hits:
+                out.probe_hits[page.id] = list(dict.fromkeys(line.hits))
+            continue
         hit, words = _visible(page, ctx, owner, probe, folded_customers)
         if not hit:
             continue
         if words:
             out.probe_hits[page.id] = list(dict.fromkeys(words))
-        if is_rule(page):
-            rules.append((_rule_rank(page), index, page))
-            continue
         # 同样具体、同样级别时，通用的随包页排前；本机文件与公司库同档（都是这一家自己的内容）
         source_rank = 0 if page.source == "shipped" else 1
         key = (-_specificity(page, hit), -int(page.priority or 0), source_rank, page.id)
         picked.append((key, page, words))
 
     # 规则：一条不裁，照文件 / 库里的顺序（`sources.merge` 保住了随包顺序、覆盖的就在原位）
-    rules.sort(key=lambda t: (t[0], t[1]))
-    out.rule_pages = [p for _r, _i, p in rules]
+    out.rule_pages = [line.page for line in rule_lines if line.carried]
     out.rules = [p.id for p in out.rule_pages]
     out.must_titles = [p.title for p in out.rule_pages if int(p.priority or 0) >= 3]
     out.rules_text = render_rules(out.rule_pages)

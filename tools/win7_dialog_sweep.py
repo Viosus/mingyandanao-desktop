@@ -101,6 +101,56 @@ def review_dialog_case(fmt):
     return label, run
 
 
+def rules_window_case(fmt):
+    """整理页「转换规则」小窗（2026-10-05）：那颗键点下去开的就是它。走**真入口** `_open_rules`，两种样子各弹一次——
+    列着规则的（转 Excel · 加工承揽合同，里面是知识库那一页同一个面板）与只有一句事实的（转 DXF，不带规则）。
+    `exec` 真被调到那一下记一笔（摆没摆面板），再由自己排的计时器关掉（外面那三个计时器可能在第一扇窗建窗时
+    就过点了，第二扇窗不能指望它们）；没 exec 到就抛（不许空跑报绿）。跑完把整理页的选择复位。
+    只读：开窗时连的是隔离出来的库，面板只读不写。返回 (说明, 可调对象)。"""
+    label = "整理页 转换规则小窗（列规则 / 不带规则各一次）"
+
+    def run() -> None:
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+
+        from activity.format_rules_window import FormatRulesWindow
+
+        saved = fmt._exec_dialogs                                     # noqa: SLF001
+        target, option = fmt._current_target(), fmt._current_option()  # noqa: SLF001
+        real_exec = FormatRulesWindow.exec
+        seen: list = []
+
+        def spy(self, *a, **k):
+            seen.append(self.panel is not None)
+            return real_exec(self, *a, **k)
+
+        def closer(tries=[0]) -> None:                               # noqa: B006 - 一次 run 里共用的计数
+            w = QApplication.activeModalWidget()
+            if isinstance(w, FormatRulesWindow):
+                w.reject()
+                return
+            tries[0] += 1
+            if tries[0] < 200:
+                QTimer.singleShot(30, closer)
+
+        FormatRulesWindow.exec = spy
+        try:
+            fmt._exec_dialogs = True                                  # noqa: SLF001
+            for tgt, opt, want_panel in (("xlsx", "contract", True), ("dxf", "", False)):
+                fmt.choose_target(tgt, opt)
+                seen.clear()
+                QTimer.singleShot(30, closer)
+                fmt._open_rules()                                     # noqa: SLF001
+                if seen != [want_panel]:
+                    raise RuntimeError(f"「转换规则」小窗没有照样弹出来（{tgt} {opt}）：{seen}")
+        finally:
+            FormatRulesWindow.exec = real_exec
+            fmt._exec_dialogs = saved                                 # noqa: SLF001
+            fmt.choose_target(target, option)
+
+    return label, run
+
+
 def caption_close_case(window):
     """壳层「标题栏关闭（有草稿）」：自绘标题栏右上角那颗关闭键（2026-09-28 真无边框）。
 
@@ -361,6 +411,9 @@ def main() -> int:
 
     # 「转换规则」编辑窗（2026-09-18 加）2026-09-30 撤掉了：转换规则并进 AI 规则库，那颗键改成跳到
     # 知识库「AI 规矩」页签，不再弹窗，这一关少一个模态入口。
+    # 2026-10-05 那颗键又开窗了：只列眼前这一条转换会带的规则的小窗（QDialog，真 exec 得到）。见 `rules_window_case`
+    if fmt is not None and hasattr(fmt, "_open_rules"):
+        cases.append(rules_window_case(fmt))
 
     # 整理页「逐格核对识别结果」（2026-09-25 P9 补登记，doc 21 §4.3 说它是**风险最高的遗漏**）：
     # 识别件转换前挡着的那一扇，铁律 1/2/3 的人工防线。裸 QDialog，真 exec 得到；静态假数据，

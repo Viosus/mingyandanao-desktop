@@ -10,7 +10,9 @@
 - （迁移那几条 2026-10-05 随旧规则迁移整条链删了，见文中「迁移」那一节的说明）；
 - 本机一份快照都没有时，转格式那条路如实说一句；
 - 对话里的 skill_* 工具读写规则库；随程序发的规则被改时另存一条同 slug 的；
-- 界面：「AI 规矩」页签只列规则、「公司知识」页签不列规则；格式页「转换规则」跳过去并筛成转格式。
+- 界面：「AI 规矩」页签只列规则、「公司知识」页签不列规则；格式页「转换规则」2026-10-05 起开小窗
+  （只列那一条转换会带的规则，细节在 `tests/test_format_rules_window.py`），不再跳过去；
+- `forms` 版式 2026-10-05 起不管订货明细（用户拍板）。
 库是临时 SQLite，身份用 monkeypatch 钉住，模型全是假的。
 """
 
@@ -82,11 +84,14 @@ def test_forms_rules_only_go_to_the_document_layouts() -> None:
     from bll.knowledge.assemble import Context, assemble
 
     pages = [_rule("r-forms", "填单据用的", layout="forms")]
-    for layout in ("contract", "contract_flat", "order", "statement", "statement_plain", "detail"):
+    for layout in ("contract", "contract_flat", "order", "statement", "statement_plain"):
         assert assemble(Context(feature="format", layout=layout), pages=pages).rules, layout
     for ctx in (Context(feature="format", layout=""), Context(feature="format", layout="drawing", drawing=True),
                 Context(feature="chat")):
         assert not assemble(ctx, pages=pages).rules, "整理成文 / 图纸单独整理 / 对话都不带填单据那几条"
+    # 订货明细不带「各种单据」（2026-10-05 用户拍板：那几条讲的需方 / 项目名称 / 加工要求 / 提货方式明细表上没有）
+    for ctx in (Context(feature="format", layout="detail"), Context(feature="format", layout="detail", drawing=True)):
+        assert not assemble(ctx, pages=pages).rules, "订货明细不带「各种单据」那几条"
 
 
 def test_pending_and_other_features_stay_out() -> None:
@@ -289,17 +294,24 @@ def test_the_rules_tab_lists_only_rules_and_the_knowledge_tab_none(monkeypatch, 
         page.deleteLater()
 
 
-def test_the_format_page_rules_button_goes_to_the_rules_tab() -> None:
+def test_the_format_page_rules_button_opens_the_small_rules_window() -> None:
+    """2026-10-05 起「转换规则」不再跳到知识库，开一扇只列这一条转换会带的规则的小窗
+    （细节在 `tests/test_format_rules_window.py`）。"""
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
     from activity.format_activity import FormatActivity
 
     page = FormatActivity()
+    page._exec_dialogs = False                                     # noqa: SLF001
     went = []
     page.navigate.connect(lambda key, params: went.append((key, params)))
     try:
         page._open_rules()                                         # noqa: SLF001
-        assert went == [("dict", {"focus": "skills", "feature": "format"})]
+        assert went == []
+        dlg = page.last_rules_window
+        assert dlg is not None and dlg.panel is not None and dlg.panel.scope.feature == "format"
     finally:
+        if getattr(page, "last_rules_window", None) is not None:
+            page.last_rules_window.deleteLater()
         page.deleteLater()

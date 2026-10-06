@@ -72,6 +72,11 @@ worker 不碰控件）。
 - 第二个框（版式）建页时不摆，第一次露出来 / 眼睛小窗借 / 放文件 / 换目标时才摆（`_ensure_choices`）：
   建页不再用 openpyxl 打开 6 份模板。版式表头的缓存挪进 `bll/formats/excel_layouts`，按模板改动时间认。
 - 「要转的文件」那个菜单 exec 完就 deleteLater；「按料单识别」接着用落框时已解出来的那张图。
+
+2026-10-05「转换规则」那颗键改开小窗（用户：「切换到了某一个功能以后打开规则就是一个小窗口，只显示此功能相关的规则……
+可以直接做维护」）：`_open_rules` → `activity/format_rules_window.py`，只列眼前这一条转换会带的规则。带不带、带哪一种
+版式由 `_rules_scope` 照 `_on_confirm` 的分路说了算（用例交叉核对，改分路时两边一起改）；不带规则的那几条只摆一句事实。
+眼睛的整理小窗借着这颗键时同样开这扇窗（挂在小窗名下）。
 """
 
 from __future__ import annotations
@@ -186,6 +191,12 @@ _CUSTOM_LAYOUT = "other"
 #: 图纸转 Excel 的「玻璃尺寸统计（立面图）」（2026-09-29 用户：「要让 qwen 也能实现一样的功能」，
 #: 照 Claude 给 S1 配套楼平立面图出的那份统计）。程序读数、qwen 看语义，见 `bll/formats/glass_takeoff.py`
 _TAKEOFF = "glass_takeoff"
+
+#: 「转换规则」小窗里，不带规则的那几条转换各摆的那一句事实（2026-10-05，`_rules_scope`）
+_NO_MODEL_SAID = "这一条转换不经过模型，不带规则。"
+_SHEET_SAID = "Excel 与 CSV 逐格照搬，不经过模型，不带规则。"
+_RAW_TEXT_SAID = "原样纯文字不带规则：文字直接从文件里抽，图片与扫描件只让模型逐字照抄。"
+_TAKEOFF_SAID = "玻璃尺寸统计不带规则：宽高由程序从图上读，模型只认部位与待确认。"
 
 #: 第二个框的标题，跟着目标变
 _OPTION_LABEL = {
@@ -1252,6 +1263,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 2026-09-30 起它跳到知识库的「AI 规矩」页签、只列转格式用的规则——转换规则并进了 AI 规则
         # （用户：「个人转换规则是完全弃用的，这个东西不应该独立于 ai 规则存在」），原先那扇改
         # 本机 prompt_doc_format.md 的窗随之撤掉。
+        # 2026-10-05 起它开一扇小窗、只列眼前这一条转换会带的规则（`_open_rules`），不再跳页。
         self._rules_btn = QPushButton("转换规则")
         set_btn_role(self._rules_btn, "ghost")
         self._rules_btn.clicked.connect(self._open_rules)
@@ -1259,8 +1271,107 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return box
 
     def _open_rules(self) -> None:
-        """跳到知识库「AI 规矩」页签，只列转格式用的规则。"""
-        self.go("dict", {"focus": "skills", "feature": "format"})
+        """「转换规则」：开一扇小窗，只列眼前这一条转换（转成什么 + 第二个框那一条 + 框里有没有 CAD 图纸）会带的规则，
+        在窗里直接维护（2026-10-05 用户：「切换到了某一个功能以后打开规则就是一个小窗口，只显示此功能相关的规则，
+        比如切到了转excel里面的合同功能，那么窗口里就显示common和contract类的规则，可以直接做维护」）。
+
+        窗挂在 `dialog_parent()` 名下：眼睛的整理小窗借着这颗键时挂在小窗上。离屏用例（`_exec_dialogs=False`）
+        只建不 exec，建好的那扇留在 `last_rules_window` 给用例看。"""
+        from activity.format_rules_window import FormatRulesWindow
+
+        title, scope, none_said = self._rules_scope()
+        old = getattr(self, "last_rules_window", None)
+        if old is not None:
+            try:
+                old.stop_workers()
+                old.deleteLater()
+            except RuntimeError:
+                pass                     # 已经被 Qt 释放了
+        dlg = FormatRulesWindow(title, scope, none_said, parent=self.dialog_parent())
+        # 窗里删除 / 驳回之前那扇确认框跟着这一页的测试开关走（2026-10-05 复核：原先窗上恒 exec，离屏会卡住）
+        dlg._exec_dialogs = self._exec_dialogs                        # noqa: SLF001
+        dlg.ask_ai.connect(self.ask_ai)
+        self.last_rules_window = dlg
+        if not self._exec_dialogs:
+            return
+        try:
+            dlg.exec()
+        finally:
+            self.last_rules_window = None
+            dlg.deleteLater()
+
+    def _rules_scope(self) -> tuple[str, object, str]:
+        """「转换规则」小窗摆哪一类（2026-10-05）：(这一条转换叫什么, 装配现场 `assemble.Context` 或 None, 不带规则时那一句)。
+
+        **照 `_on_confirm` 的分路一条一条写**（`tests/test_format_rules_window.py` 拿两边交叉核对，别只改一边）：
+        - 合同 / 订单 / 对账单（`DOC_LAYOUTS`）→ `ai_form.fill_doc_form`，版式就是那一种；
+        - 「其他」→ `custom_form`，只带「都适用」的（它不看图纸那一族）；
+        - 不指定、提取文字的三条 qwen 整理 → `ai_convert.to_document`，不带版式；
+        - 订货明细这类别的版式 → `ai_convert.to_table`，带那一种版式（2026-10-05 接上装配）；
+        - 框里有 CAD 图纸：图纸那一族也带（只有图纸时同一层带；混着别的文件时图纸先单独过一层带）；
+        - 不经过模型的（转 DXF、转图片、图纸清单、料单表摆表、Excel / CSV 逐格照搬——一份 Excel / CSV 选「提取文字」
+          的 qwen 整理也是逐格照搬，`to_document` 第一步就不叫模型）、原样纯文字、玻璃尺寸统计：
+          不带规则，只摆一句事实。
+        - 这一条本身转不了（`_convert_blocked` 给出的是文件那一头的原因，比如图纸出不了 Word）：不带规则，摆那一句原因。
+        框里空着也照这样分：人常常是先想改合同的规矩，手上还没放文件。"""
+        from bll.formats.any_export import DOC_LAYOUTS
+        from bll.knowledge.assemble import Context
+
+        target = self._current_target()
+        option = self._current_option()
+        title = self._fmt_combo.currentText()
+        if self._layout_combo.count():
+            title += " · " + self._layout_combo.currentText()
+        paths = self._all_sources()
+        got = self._sniff_of(self._source_path)
+        kind = got.kind if got is not None else ""
+        one = len(paths) <= 1
+        cad = []
+        for p in paths:
+            each = self._sniff_of(p) if p == self._source_path else self._sniff_one(p)
+            cad.append(each is not None and each.kind == "drawing")
+        has_cad, all_cad = any(cad), bool(cad) and all(cad)
+        has_table = bool(self._table_data and self._table_data.rows) and one
+
+        def uses(layout: str, drawing: bool = has_cad):
+            return title, Context(feature="format", layout=layout, drawing=drawing), ""
+
+        def none(said: str):
+            return title, None, said
+
+        if self._source_path and target not in ("dxf", "image") \
+                and self._export_worker is None and self._worker is None:
+            # 这一条本身就转不了（「X.dwg」是 CAD 图纸，出不了 Word。）：根本不会去问模型，不列规则、摆那一句原因
+            # （2026-10-05 复核：原先照样写「下一次会带 N 条」）。判据就是「确认转换」那一道闸 `_convert_blocked`，
+            # 不另写一份。框里空着、上一份还在转、还在识别这几种是一时的，照常列规则；转 DXF / 转图片本来就不带规则
+            blocked = self._convert_blocked(target)
+            if blocked:
+                return none(blocked)
+        if target == "text":
+            if option not in _TEXT_OPTIONS:
+                return none(_RAW_TEXT_SAID)
+            # 一份 Excel / CSV 交给「qwen 整理」时，`to_document` 第一步就逐格照搬、一次模型都不叫
+            # （2026-10-05 复核：原先这里照样列规则、说「下一次会带 N 条」，是一句假话）
+            if kind in ("sheet", "csv") and one:
+                return none(_SHEET_SAID)
+            return uses("")
+        if target in ("dxf", "image"):
+            return none(_NO_MODEL_SAID)
+        if kind == "drawing" and target == "pdf" and one:
+            return none(_NO_MODEL_SAID)
+        if target == "xlsx" and kind == "drawing" and option == _TAKEOFF and (one or all_cad):
+            return none(_TAKEOFF_SAID)
+        if target == "xlsx" and kind == "drawing" and not option and (one or all_cad):
+            return none(_NO_MODEL_SAID)
+        if option in DOC_LAYOUTS:
+            return uses(option)
+        if option == _CUSTOM_LAYOUT:
+            return uses("", drawing=False)
+        if has_table:
+            return none(_NO_MODEL_SAID)
+        if not option and kind in ("sheet", "csv") and one:
+            return none(_SHEET_SAID)
+        return uses(option)
 
     def _on_recognize_clicked(self) -> None:
         """「按料单识别」：显式去打一次视觉模型，认这张图上的玻璃料单。"""

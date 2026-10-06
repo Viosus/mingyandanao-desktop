@@ -75,6 +75,12 @@ AI 都查不出来；反过来关掉 / 退回 / 删掉留下的那条，这一�
 - **驳回 / 关掉 / 删掉之后接一句它是从哪一单交的**（`_proposed_tail` → `bll/inbox/answers.proposed_said`，评审第 12 条：
   审核的人的判断要回得到提议的那一单）：那一单还标着「这一单不算缺」的也点名。提交之后只读，读不出就不说，
   不许把驳回本身拦下来。那一单的悬停另由收件箱现查（`answers.rule_fates`）。
+
+存完当场确认（2026-10-05，格式页「转换规则」小窗；用户拍板「有审核权限的人在小窗里存就生效，没有的照知识库那样待确认」）
+--------------------------------------------------------------------------------------------------------
+`confirm_now`：存还是走 `add_page` / `update_page` / `add_file_edit`（一律待确认），存成了再交给 `set_status` 确认——
+不另开一条「存成已确认」的路（`add_page` 收 status=confirmed 那条会绕过版本那道闸）。闸门拦下来就留在待确认，
+那一句原样交回小窗。
 """
 
 from __future__ import annotations
@@ -780,6 +786,21 @@ def set_status(conn, ids: list[int], status: str, *, updated_by: str = "",
     head = f"{verb} {done} 页{tail}" if done else ""
     came_from = _proposed_tail(conn, moved) if status == "hidden" else ""
     return " ".join(s for s in [head, came_from, *notes] if s) or f"{verb} 0 页。"
+
+
+def confirm_now(conn, page_id: int, *, updated_by: str = "") -> tuple[bool, str]:
+    """存完当场确认一条（2026-10-05 格式页「转换规则」小窗：有「审核确认」的人在那里存一条就生效）。
+
+    **只走 `set_status` 那一条路**：权限、「同一条规则的几个版本」那道闸（`_confirm_gate`）、收件规则那道闸照拦，
+    拦下来那一句原样交回去（「「X」（编号 N）没确认：…」）。返回 (这一条现在是不是已确认, 那一句)。
+    确认之后再读一遍状态，不靠解析那句话判成没成。"""
+    said = set_status(conn, [int(page_id)], "confirmed", updated_by=updated_by)
+    try:
+        row = conn.execute(f"SELECT status FROM {TABLE} WHERE id = ?", (int(page_id),)).fetchone()
+    except Exception as exc:  # noqa: BLE001
+        _LOG.warning("公司知识：确认之后读状态没成：%s: %s", type(exc).__name__, exc)
+        return False, said
+    return (row is not None and str(row["status"] or "") == "confirmed"), said
 
 
 def _versions_said(page: Page, others: list[Page], root: str, shipped) -> str:
