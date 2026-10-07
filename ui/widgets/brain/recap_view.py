@@ -134,13 +134,6 @@ class RecapView(QFrame):
 
     # ------------------------------------------------------------------ 查（测试与页面用）
 
-    def header_text(self) -> str:
-        return "" if self._header.isHidden() else self._header.text()
-
-    def section_texts(self, key: str) -> List[str]:
-        """某一段摆出来的字：每条一项（正文、元信息、免责行用换行连着）；空段是那一句空态。"""
-        return list(self._texts.get(key, []))
-
     def all_texts(self) -> List[str]:
         out: List[str] = []
         for w in self._body.findChildren(QLabel):

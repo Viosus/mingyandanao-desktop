@@ -77,6 +77,14 @@ from bll.brain.models import (  # noqa: E402
 )
 from bll.brain.settings import defaults  # noqa: E402
 from ui.widgets.brain import customer_editor as ce  # noqa: E402
+from tests.probes_brain import (  # noqa: E402
+    extra_value,
+    header_text,
+    phone_note,
+    section_texts,
+    tab_titles,
+    trigger_action,
+)
 
 _app = QApplication.instance() or QApplication([])
 
@@ -354,7 +362,7 @@ def test_logged_out_says_why_without_a_jump() -> None:
     assert "没有你名下" not in msg and page.count_text() == ""
     assert page.list_state().action_text() == ""
     navs = list(page.navs)
-    page.list_state().trigger_action()
+    trigger_action(page.list_state())
     assert page.navs == navs                                    # 没有键：不跳
 
 
@@ -368,7 +376,7 @@ def test_offline_says_not_fetched_and_never_empty() -> None:
     assert "还没有" not in msg and page.count_text() == "" and page.more_text() == ""
     assert page.list_state().action_text() == "重试"
     fake.fail.clear()
-    page.list_state().trigger_action()
+    trigger_action(page.list_state())
     assert page.wait_idle(5000)
     assert page.grid().card_keys() == [1, 2, 3] and page.count_text() == "3"
 
@@ -492,7 +500,7 @@ def test_create_customer_posts_the_payload_and_goes_back() -> None:
 
     assert page.detail_state().message() == CONTACT_NAME_REQUIRED
     row.edit("name").setText("孙总")
-    ed.company_chips().click("散客")
+    ed._company_chips.click("散客")                                # noqa: SLF001
     page.save()
     assert page.wait_idle(5000)
     payload = fake.called("create_customer")[0][1]
@@ -508,7 +516,8 @@ def test_edit_sends_only_the_changed_field() -> None:
     _enter(page)
     _open(page, 1)
     ed = page.editor()
-    assert ed.edit("name").text() == "山东冠鲁" and ed.last_contact_text() == "最近联系 2026-09-23"
+    assert ed.edit("name").text() == "山东冠鲁" and not ed._last_contact.isHidden() \
+        and ed._last_contact.text() == "最近联系 2026-09-23"  # noqa: SLF001
     assert page.detail_title() == "山东冠鲁"
     page.save()                                               # 一格没改
     assert page.detail_state().message() == ca.NOTHING_TO_SAVE
@@ -528,8 +537,8 @@ def test_unknown_enum_value_survives_a_save() -> None:
     page = _page(fake)
     _enter(page)
     _open(page, 2)
-    chips = page.editor().company_chips()
-    assert chips.value() == "幕墙公司" and chips.extra_value() == "幕墙公司"
+    chips = page.editor()._company_chips                          # noqa: SLF001
+    assert chips.value() == "幕墙公司" and extra_value(chips) == "幕墙公司"
     page.editor().edit("industry").setText("幕墙")
     page.save()
     assert page.wait_idle(5000)
@@ -682,15 +691,15 @@ def test_recap_titles_notes_and_not_verbatim_line() -> None:
     _open(page, 1)
     rv = page.recap_view()
     # 开头那句只说数据（手机端原文后半句「见客户前扫一眼。条目只读，请核对后再用。」是提示）
-    assert rv.header_text() == "按最近 3 场已复盘的记录整理"
-    concerns = rv.section_texts("concerns")
+    assert header_text(rv) == "按最近 3 场已复盘的记录整理"
+    concerns = section_texts(rv, "concerns")
     assert concerns[0] == "担心交期赶不上\n疑虑 · 2026-09-23 · 03:12"
     # 非原话：追一行免责、不标 mm:ss；服务器文本过了 plain()（剥掉 emoji 与粗体记号）
     assert concerns[1] == "在意膜的品牌\n在意 · 2026-09-18\n" + present.NOT_VERBATIM_NOTE \
         or concerns[1].endswith(present.NOT_VERBATIM_NOTE)
     assert "**" not in concerns[1] and "00:05" not in concerns[1]
-    assert rv.section_texts("promises") == [present.RECAP_EMPTY["promises"]]
-    assert rv.section_texts("todos_open") == ["发两套报价\n2026-09-23"]
+    assert section_texts(rv, "promises") == [present.RECAP_EMPTY["promises"]]
+    assert section_texts(rv, "todos_open") == ["发两套报价\n2026-09-23"]
     texts = rv.all_texts()
     for key in present.RECAP_ORDER:
         assert present.RECAP_TITLES[key] in texts
@@ -710,7 +719,7 @@ def test_recap_failure_says_not_fetched_with_retry() -> None:
     sp = page.recap_view().state_panel()
     assert sp.message().startswith("上次这家没取回来：明言大脑服务器太久没有回应")
     assert sp.action_text() == "重试"
-    assert page.recap_view().section_texts("concerns") == []
+    assert section_texts(page.recap_view(), "concerns") == []
 
 
 def test_history_rows_click_to_meetings_and_the_admin_wording(monkeypatch) -> None:
@@ -723,7 +732,7 @@ def test_history_rows_click_to_meetings_and_the_admin_wording(monkeypatch) -> No
     assert rows[0].startswith("中空玻璃报价 2026-09-23 10:36 · 报价跟进 · 和 王总 谈")
     assert rows[1].endswith("转写中")                           # 不是已复盘的才标状态
     assert fake.called("list_meetings")[0][1:3] == (1, defaults().timeline_limit)
-    hv.click_row(1)
+    hv._rows[1].click()                                           # noqa: SLF001
     assert page.navs[-1] == ("meetings", {"meeting_id": 6})
 
     _open(page, 3)                                              # 没挂记录的一家
@@ -740,7 +749,7 @@ def test_history_rows_click_to_meetings_and_the_admin_wording(monkeypatch) -> No
     assert sp.message() == ce.HISTORY_NONE_TEXT
     assert sp.action_text() == ""
     navs = list(admin.navs)
-    sp.trigger_action()
+    trigger_action(sp)
     assert admin.navs == navs
 
 
@@ -783,11 +792,11 @@ def test_phone_lookup_notes_a_hit_on_another_customer() -> None:
     row.edit("phone").editingFinished.emit()
     assert page.wait_idle(5000)
     assert fake.called("lookup_by_phone") == [("lookup_by_phone", "13700000000")]
-    assert row.phone_note() == "这个号码已是「米兰之窗」的联系人 赵经理"   # 本家的那条不提
+    assert phone_note(row) == "这个号码已是「米兰之窗」的联系人 赵经理"   # 本家的那条不提
     row.edit("phone").setText("123")                              # 不足 6 位：不查
     row.edit("phone").editingFinished.emit()
     assert page.wait_idle(3000)
-    assert len(fake.called("lookup_by_phone")) == 1 and row.phone_note() == ""
+    assert len(fake.called("lookup_by_phone")) == 1 and phone_note(row) == ""
 
 
 # ════════════════════════════════════════════════════════════════════ apply_params
@@ -1173,7 +1182,7 @@ def test_b4_new_request_while_dirty_is_said_on_the_page_and_offered_later() -> N
     assert not page.showing_detail()
     lst = page.list_state()
     assert "刚才要为记录 #7 建档" in lst.message() and lst.action_text() == ca.OFFER_ACTION
-    lst.trigger_action()
+    trigger_action(lst)
     assert page.showing_detail() and page.editor().edit("name").text() == "新客户甲"
     page.save()
     assert page.wait_idle(5000)
@@ -1231,7 +1240,7 @@ def test_b4_offer_survives_a_linked_create_that_jumps_to_meetings(while_saving) 
     assert "刚才要为记录 #9 建档" in lst.message(), lst.message()
     assert lst.action_text() == ca.OFFER_ACTION
     assert "关联" not in lst.message().split("刚才要")[0]        # #7 的确认那句带走了，这边不留
-    lst.trigger_action()
+    trigger_action(lst)
     assert page.showing_detail() and page.editor().edit("name").text() == "新客户乙"
     page.save()
     assert page.wait_idle(5000)
@@ -1300,7 +1309,7 @@ def test_b6_create_timeout_offers_a_list_check_instead_of_retry() -> None:
     st = page.detail_state()
     assert st.message().startswith("不确定存上没有") and st.action_text() == ca.UNSURE_ACTION
     assert page.showing_detail() and page.editor().edit("name").text() == "新客户乙"
-    st.trigger_action()
+    trigger_action(st)
     assert page.wait_idle(5000)
     assert fake.called("list_customers")[-1][1] == "新客户乙"
     # 结论与后果（再存会多建一家）照说；原先接的「确认是这家就点「返回客户列表」……」删了（铁律 12）
@@ -1320,7 +1329,7 @@ def test_b6_create_offline_and_not_there_says_save_again() -> None:
     st = page.detail_state()
     assert st.action_text() == ca.UNSURE_ACTION
     fake.fail.clear()
-    st.trigger_action()
+    trigger_action(st)
     assert page.wait_idle(5000)
     assert st.message() == "列表里没有叫「新客户丙」的客户，刚才没存上。"    # 结论，不接「可以再点「保存」」
 
@@ -1445,19 +1454,19 @@ def test_b14_recap_with_nothing_scanned_says_one_true_sentence_to_everyone(monke
     _enter(admin)
     _open(admin, 3)                                              # 3 号的回看：meetings_scanned = 0
     rv = admin.recap_view()
-    assert rv.header_text() == present.RECAP_NONE_SCANNED
+    assert header_text(rv) == present.RECAP_NONE_SCANNED
     # 整块只说一句话（标题「上次这家」之外就这一句），不许有「都完成了」
     said = [lab.text() for lab in rv.findChildren(QLabel)
             if lab.text() and lab.isVisibleTo(rv) and lab.text() != present.RECAP_TITLE]
     assert said == [present.RECAP_NONE_SCANNED], said
     assert not any("都完成了" in t for t in said + rv.all_texts())
     for key in present.RECAP_ORDER:
-        assert rv.section_texts(key) == [], key                  # 五段一段都不摆
+        assert section_texts(rv, key) == [], key                  # 五段一段都不摆
 
     sales = _page(fake, monkeypatch=monkeypatch, admin=False)
     _enter(sales)
     _open(sales, 3)
-    assert sales.recap_view().header_text() == present.RECAP_NONE_SCANNED
+    assert header_text(sales.recap_view()) == present.RECAP_NONE_SCANNED
 
 
 # ════════════════════════════════════════════════════════════════════ B12 卡片菜单
@@ -1580,7 +1589,7 @@ def test_c10_check_created_reads_every_page_before_saying_not_saved() -> None:
     fake.create_then_fail = BrainError("timeout", TIMEOUT_MSG)
     page.save()
     assert page.wait_idle(5000)
-    page.detail_state().trigger_action()                          # 「刷新列表」
+    trigger_action(page.detail_state())                          # 「刷新列表」
     assert page.wait_idle(5000)
     offsets = [c[3] for c in fake.called("list_customers") if c[1] == "新客户乙"]
     assert offsets == [0, 2]                                       # 翻到了第二页
@@ -1603,7 +1612,7 @@ def test_c10_an_old_namesake_is_not_taken_for_the_one_just_saved(monkeypatch) ->
     fake.fail["create_customer"] = BrainError("offline", offline_msg("106.15.230.133"))
     page.save()
     assert page.wait_idle(5000)
-    page.detail_state().trigger_action()
+    trigger_action(page.detail_state())
     assert page.wait_idle(5000)
     msg = page.detail_state().message()
     assert "都不是刚才建的" in msg and "刚才没存上" in msg, msg
@@ -1661,12 +1670,12 @@ def test_c12_an_old_numbers_result_is_not_written_under_the_new_number() -> None
     box.setText("13911112222")                                    # 人接着改成 B（textEdited 只在人打字时发）
     box.textEdited.emit("13911112222")
     assert page.wait_idle(5000)
-    assert row.phone_note() == ""                                 # A 的结果不许写在 B 下面
+    assert phone_note(row) == ""                                 # A 的结果不许写在 B 下面
     fake.lookup_hits = []
     box.editingFinished.emit()                                    # B 失焦：B 自己去查
     assert page.wait_idle(5000)
     assert [c[1] for c in fake.called("lookup_by_phone")] == ["13700000000", "13911112222"]
-    assert row.phone_note() == ""
+    assert phone_note(row) == ""
 
 
 def test_c13_a_lookup_dropped_by_leaving_is_rechecked_on_return() -> None:
@@ -1683,11 +1692,11 @@ def test_c13_a_lookup_dropped_by_leaving_is_rechecked_on_return() -> None:
     row.edit("phone").editingFinished.emit()
     page.on_leave()                                               # 查的途中切走：结果作废
     assert page.wait_idle(5000)
-    assert row.phone_note() == "" and len(fake.called("lookup_by_phone")) == 1
+    assert phone_note(row) == "" and len(fake.called("lookup_by_phone")) == 1
     page.on_enter()                                               # 回来：补查
     assert page.wait_idle(5000)
     assert len(fake.called("lookup_by_phone")) == 2
-    assert row.phone_note() == _HIT_MILAN_NOTE
+    assert phone_note(row) == _HIT_MILAN_NOTE
     # 切走又马上回来（结果回来时人已经在这一页了）：当场补查
     row2 = page.editor().add_contact()
     row2.edit("phone").setText("13700000000")
@@ -1695,7 +1704,7 @@ def test_c13_a_lookup_dropped_by_leaving_is_rechecked_on_return() -> None:
     page.on_leave()
     page.on_enter()
     assert page.wait_idle(5000)
-    assert row2.phone_note() == _HIT_MILAN_NOTE
+    assert phone_note(row2) == _HIT_MILAN_NOTE
 
 
 def test_c14_load_more_refetches_when_the_total_changed() -> None:
@@ -1729,7 +1738,7 @@ def test_c15_update_timeout_offers_a_reread_and_says_it_is_saved() -> None:
     assert st.message().startswith("不确定存上没有") and st.action_text() == ca.REREAD_ACTION
     assert "没存上：" not in st.message()
     fake.update_then_fail = None
-    st.trigger_action()
+    trigger_action(st)
     assert page.wait_idle(5000)
     assert len(fake.called("update_customer")) == 1                # 只读、不重存
     assert not page.showing_detail()
@@ -1768,11 +1777,11 @@ def test_c15_reread_after_a_timeout_that_did_not_land_says_save_again() -> None:
     st = page.detail_state()
     assert st.action_text() == ca.REREAD_ACTION
     fake.fail.clear()
-    st.trigger_action()
+    trigger_action(st)
     assert page.wait_idle(5000)
     assert st.message() == ca.UPDATE_NOT_SAVED and st.action_text() == "重试"
     assert page.showing_detail() and page.editor().edit("short_name").text() == "冠鲁门窗"
-    st.trigger_action()
+    trigger_action(st)
     assert page.wait_idle(5000)
     assert fake.called("update_customer")[-1] == ("update_customer", 1, {"short_name": "冠鲁门窗"})
 
@@ -1962,7 +1971,7 @@ def test_c11_a_check_that_cannot_tell_does_not_trap_the_save(case) -> None:
     page.save()
     assert page.wait_idle(5000)
     st = page.detail_state()
-    st.trigger_action()                                           # 「刷新列表」：说不准
+    trigger_action(st)                                           # 「刷新列表」：说不准
     assert page.wait_idle(5000)
     assert "再存可能多建一家" in st.message(), st.message()       # 说不准 + 后果（不接「再决定……」）
     fake.fail.clear()
@@ -2020,7 +2029,7 @@ def test_c15_reread_after_a_landed_timeout_and_later_edits_is_not_a_conflict() -
     _landed_then_edited(fake, page)
     fake.customers[1]["industry"] = "幕墙"                       # 手机上又改了人没碰过的一格
     st = page.detail_state()
-    st.trigger_action()                                           # 「重新读一遍」
+    trigger_action(st)                                           # 「重新读一遍」
     assert page.wait_idle(5000)
     assert page.last_confirm is None                              # 不许把自己那一趟说成「手机上改过」
     assert st.message() == ca.LANDED_THEN_EDITED and st.action_text() == ca.SAVE_TEXT
@@ -2029,7 +2038,7 @@ def test_c15_reread_after_a_landed_timeout_and_later_edits_is_not_a_conflict() -
     assert ed.contact_rows()[0].edit("role").text() == "董事长"
     assert ed.edit("industry").text() == "幕墙"                   # 手机上改的换上来了
     assert len(fake.called("update_customer")) == 1
-    st.trigger_action()                                           # 「保存」
+    trigger_action(st)                                           # 「保存」
     assert page.wait_idle(5000)
     assert page.last_confirm is None
     assert fake.called("update_customer")[-1] == ("update_customer", 1, {"short_name": "冠鲁门窗"})
@@ -2152,7 +2161,7 @@ def test_c19_a_deferred_conflict_is_not_asked_while_locked(monkeypatch) -> None:
     assert page.wait_idle(5000)
     st = page.detail_state()
     assert st.message() == ca.CONFLICT_DEFERRED and st.action_text() == ca.CONFLICT_DECIDE_ACTION
-    st.trigger_action()                                           # 「现在决定」
+    trigger_action(st)                                           # 「现在决定」
     assert page.wait_idle(5000)
     assert page.last_confirm is not None and page.last_confirm[0] == "conflict"
     sent = fake.called("update_customer")
@@ -2237,7 +2246,7 @@ def test_clicking_sync_reads_first_and_writes_only_after_the_review_is_confirmed
     _app.processEvents()                                           # 清单窗是排队开的
     dlg = page.sync_dialog
     assert dlg is not None and len(started) == 1                   # 清单开着：还没有写的那一段
-    assert dlg.tab_titles() == ["只在手机端（1）"]
+    assert tab_titles(dlg) == ["只在手机端（1）"]
     assert page.finish_sync_review(True).startswith(ca.SYNCING)
     assert len(started) == 2 and started[1]["writes"] is True     # 写操作：结果永远不丢
     assert started[1]["quit_note"] == ca.SYNC_QUIT_TEXT
@@ -2324,7 +2333,7 @@ def test_stop_cancels_the_running_part(monkeypatch) -> None:
     cancels = []
     _capture_start(page, monkeypatch, cancels)
     page.sync_both()
-    page.list_state().trigger_action()                            # 「停止」
+    trigger_action(page.list_state())                            # 「停止」
     assert cancels == [1]
 
 
@@ -2357,7 +2366,7 @@ def test_a_review_that_lands_while_away_waits_for_the_person(monkeypatch) -> Non
     _enter(page)
     assert page.list_state().message().endswith(ca.SYNC_READY)
     assert page.list_state().action_text() == ca.SYNC_REVIEW_ACTION
-    page.list_state().trigger_action()                            # 「看清单」
+    trigger_action(page.list_state())                            # 「看清单」
     assert page.sync_dialog is not None
     page.finish_sync_review(False)
 
@@ -2395,7 +2404,7 @@ def test_sync_end_to_end_writes_the_sandbox_customers_table() -> None:
     assert page.wait_idle(8000)
     _app.processEvents()
     dlg = page.sync_dialog
-    assert dlg is not None and dlg.tab_titles() == ["只在手机端（3）"]
+    assert dlg is not None and tab_titles(dlg) == ["只在手机端（3）"]
     assert page.finish_sync_review(True).startswith(ca.SYNCING)
     assert page.wait_idle(8000)
     assert page.list_state().message() == (

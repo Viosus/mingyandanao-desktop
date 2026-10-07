@@ -188,9 +188,6 @@ class VisitInfoDialog(QDialog):
     def button(self, action: str) -> Optional[QPushButton]:
         return self._buttons.get(action)
 
-    def value_text(self, action: str) -> str:
-        return self._values.get(action, "")
-
     # ------------------------------------------------------------------ 一步到位
 
     @staticmethod

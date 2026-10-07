@@ -164,9 +164,6 @@ class ChoiceDialog(QDialog):
     def labels(self) -> List[str]:
         return [self._list.item(i).text() for i in range(self._list.count())]
 
-    def has_clear(self) -> bool:
-        return self._clear_btn is not None
-
     # ------------------------------------------------------------------ 一步到位
 
     @staticmethod

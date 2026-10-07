@@ -427,10 +427,6 @@ class CustomerSyncDialog(QDialog):
             raise KeyError((lid, sid))
         return box
 
-    def candidate_keys(self) -> List[Tuple[int, int]]:
-        """「可能是同一家」那一页摆着的每一对（按行序）。"""
-        return [c.key for c in self._cand_rows]
-
     def set_tick(self, key: str, on: bool) -> None:
         for t in (self._t_server, self._t_local, self._t_changes):
             for r in range(t.rowCount()):
@@ -450,15 +446,8 @@ class CustomerSyncDialog(QDialog):
                 return
         raise KeyError(key)
 
-    def tab_titles(self) -> List[str]:
-        """看得见的页签（带条数）。"""
-        return [self._tabs.tabText(i) for i in range(self._tabs.count()) if self._tabs.isTabVisible(i)]
-
     def head_text(self) -> str:
         return self._head.text()
-
-    def totals_text(self) -> str:
-        return self._totals.text()
 
     def table(self, name: str) -> QTableWidget:
         """按页签名取那一页的表（`TAB_*`）。"""

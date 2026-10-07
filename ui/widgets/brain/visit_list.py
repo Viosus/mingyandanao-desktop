@@ -495,32 +495,14 @@ class VisitCard(QFrame):
     def status_text(self) -> str:
         return self._chip.text()
 
-    def meta_text(self) -> str:
-        return self._meta.text() if self._meta is not None else ""
-
     def note_text(self) -> str:
         return self._note.text() if self._note is not None else ""
 
     def tag_texts(self) -> List[str]:
         return self._tags.texts()
 
-    def topic_texts(self) -> List[str]:
-        return self._topics.texts() if self._topics is not None else []
-
-    def bar_text(self) -> str:
-        return self._duration.full_text() if self._bar is not None else ""
-
     def when_text(self) -> str:
         return self._when.text()
-
-    def play_button(self) -> Optional[PlayMark]:
-        return self._play
-
-    def minutes_button(self) -> Optional[QPushButton]:
-        return self._minutes_btn
-
-    def transcript_button(self) -> Optional[QPushButton]:
-        return self._transcript_btn
 
     def more_button(self) -> IconButton:
         return self._more

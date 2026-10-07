@@ -36,6 +36,9 @@ from PySide6.QtWidgets import QApplication, QFrame, QMenu, QPushButton  # noqa: 
 
 from bll.widgets import card_text as ct  # noqa: E402
 from bll.widgets import theme  # noqa: E402
+from tests.probes_brain import (  # noqa: E402
+    list_widget,
+)
 
 _app = QApplication.instance() or QApplication([])
 
@@ -414,7 +417,7 @@ def test_one_typing_burst_in_the_meetings_search_renders_once(monkeypatch) -> No
     from tests.test_meetings_page_offscreen import _loaded
 
     page, _fake = _loaded()
-    lst = page.list_widget()
+    lst = list_widget(page)
     renders = {"n": 0}
     real = lst.set_items
 

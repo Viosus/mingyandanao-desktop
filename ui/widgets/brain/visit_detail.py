@@ -510,12 +510,6 @@ class VisitDetail(QWidget):
 
     # ------------------------------------------------------------------ 页签
 
-    def tab_keys(self) -> Tuple[str, ...]:
-        return self._tab_keys
-
-    def tab_labels(self) -> List[str]:
-        return [TAB_LABELS[k] for k in self._tab_keys]
-
     def current_tab(self) -> str:
         return self._tab
 
@@ -537,17 +531,6 @@ class VisitDetail(QWidget):
             self._tab = key
             self._render_content()
             self.tab_changed.emit(key)
-
-    # ------------------------------------------------------------------ 滚动（测试用）
-
-    def scroll_value(self) -> int:
-        return self._scroll.verticalScrollBar().value()
-
-    def set_scroll_value(self, v: int) -> None:
-        self._scroll.verticalScrollBar().setValue(int(v))
-
-    def scroll_area(self) -> QScrollArea:
-        return self._scroll
 
     # ================================================================== 抬头
 
@@ -758,21 +741,6 @@ class VisitDetail(QWidget):
         """摆着的这一场是不是按了「停止」、还没收完（复核 #210）。"""
         mid = self.mid()
         return mid is not None and mid in self._stopping
-
-    def head_link(self, text: str) -> Optional[QPushButton]:
-        """抬头里那几颗链接样的键（「关联客户」「本场信息」「回到现场那场」）按字找；没摆就是 None。"""
-        for b in self._head.findChildren(QPushButton):
-            if b.text() == text and not b.isHidden():
-                return b
-        return None
-
-    def action_button(self, text: str) -> Optional[QPushButton]:
-        """按键上的字找动作行上那颗键；图标键（播放 / 复制）按读屏名找（字就在那里）。"""
-        for b in (self._btn_play, self._btn_copy, self._btn_finish, self._btn_rerun,
-                  self._btn_delete):
-            if b.text() == text or b.accessibleName() == text:
-                return b
-        return None
 
     # ================================================================== 状态说明
 
@@ -1235,9 +1203,6 @@ class VisitDetail(QWidget):
         if self._tab == "outline":
             self._render_keep_scroll()
 
-    def transcript_state(self) -> str:
-        return self._tr_state
-
     # ------------------------------------------------------------------ 补充资料
 
     def _attachments_block(self) -> QWidget:
@@ -1318,9 +1283,6 @@ class VisitDetail(QWidget):
         if self._tab == "attachments":
             self._render_keep_scroll()
 
-    def attachments_state(self) -> str:
-        return self._att_state
-
     # ------------------------------------------------------------------ 待办
 
     def apply_card(self, card: Any) -> None:
@@ -1351,9 +1313,6 @@ class VisitDetail(QWidget):
                     box.setChecked(_get(c, "resolved") is True)
                     box.blockSignals(False)
                 return
-
-    def todo_box(self, card_id: int) -> Optional[QCheckBox]:
-        return self._todo_boxes.get(card_id)
 
     # ------------------------------------------------------------------ 内部
 
@@ -1394,19 +1353,6 @@ class VisitDetail(QWidget):
                 out.append(w.text())
             elif isinstance(w, QPushButton) and w.text():
                 out.append(w.text())
-        return out
-
-    def status_notes(self) -> List[Tuple[str, str]]:
-        """动作行下面那几条状态说明：[(第一行字, 色调 info / warn / error / accent)]，按摆的顺序。"""
-        out: List[Tuple[str, str]] = []
-        if self._notes.isHidden():
-            return out
-        for i in range(self._notes_v.count()):
-            bar = self._notes_v.itemAt(i).widget()
-            if isinstance(bar, _Bar) and not bar.isHidden() and bar.v.count():
-                first = bar.v.itemAt(0).widget()
-                text = first.text() if isinstance(first, QLabel) else ""
-                out.append((text, str(bar.property("tone") or "")))
         return out
 
     def section_titles(self) -> List[str]:

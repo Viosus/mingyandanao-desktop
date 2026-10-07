@@ -221,16 +221,6 @@ class ChoiceChips(QWidget):
         """每颗键上人看到的字（`&` 照原样，不是交给按钮的 `&&` 那一串）。"""
         return list(self._labels)
 
-    def extra_value(self) -> Optional[str]:
-        """为保住未知值多摆的那一颗；没有返回 None。"""
-        return self._extra[0] if self._extra else None
-
-    def button_for(self, value: Optional[str]) -> Optional[QPushButton]:
-        for v, b in self._buttons:
-            if v == value:
-                return b
-        return None
-
     # ------------------------------------------------------------------ 点
 
     def _on_click(self, value: Optional[str]) -> None:

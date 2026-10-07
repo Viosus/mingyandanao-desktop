@@ -149,10 +149,6 @@ class ArchiveCard(QFrame):
         """本场主题标签（已过 `plain()`）。"""
         return self._topics.texts()
 
-    def customer_text(self) -> str:
-        texts = self._customer.texts()
-        return texts[0] if texts else ""
-
     def when_text(self) -> str:
         return self._when.text()
 
@@ -273,9 +269,6 @@ class ArchiveList(QScrollArea):
                 return c
         return None
 
-    def first_item(self) -> Any:
-        return self._cards[0].item() if self._cards else None
-
     def month_headers(self) -> List[str]:
         return [h.text() for h in self._months]
 
@@ -394,12 +387,6 @@ class ArchiveDetailView(QWidget):
 
     def tag_texts(self) -> List[str]:
         return self._topics.texts()
-
-    def copy_button(self) -> IconButton:
-        return self._btn_copy
-
-    def summary_widget(self) -> QPlainTextEdit:
-        return self._summary
 
     def visible_texts(self) -> List[str]:
         """现在摆着的全部文字（标签、按钮上的字，外加总结正文），按控件建的顺序。"""

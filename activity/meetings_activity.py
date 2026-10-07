@@ -1047,7 +1047,7 @@ class MeetingsActivity(PageActivity):
         v.addLayout(chips_row)
 
         # 原先摆「只在已加载的 N 场里搜；更早的先点「加载更多」」（说明，2026-09-28 铁律 12 删掉）。
-        # 控件留着、一直藏着：`search_hint()` 照旧回空串
+        # 控件留着、一直藏着（原先只有用例拿 `search_hint()` 读它；2026-10-06 那个方法删了，用例直接看 `_hint`）
         self._hint = QLabel("")
         self._hint.setObjectName("visitSearchHint")
         self._hint.setTextFormat(Qt.TextFormat.PlainText)
@@ -1550,9 +1550,6 @@ class MeetingsActivity(PageActivity):
         self._render_team()
         self._sync_poll()
         self.back_state_changed.emit()
-
-    def current_scope(self) -> str:
-        return self._scope
 
     def _back_to_lists(self) -> None:
         """开着一场（我的 / 团队共享）时回到列表那一层。"""
@@ -2169,9 +2166,6 @@ class MeetingsActivity(PageActivity):
             self._load_list()
         self._render_list()
         self._render_team()
-
-    def customer_filter(self) -> Optional[Tuple[int, str]]:
-        return self._customer_filter
 
     # ================================================================== 团队共享（只读）
 
@@ -4186,17 +4180,8 @@ class MeetingsActivity(PageActivity):
 
     # ================================================================== 查（测试与截图用）
 
-    def poll_active(self) -> bool:
-        return self._poll_timer.isActive()
-
     def current_view(self) -> str:
         return self._view
-
-    def list_widget(self) -> VisitList:
-        return self._list
-
-    def detail_widget(self) -> VisitDetail:
-        return self._detail
 
     def list_state(self) -> StatePanel:
         return self._list_state
@@ -4207,39 +4192,9 @@ class MeetingsActivity(PageActivity):
     def search_box(self) -> QLineEdit:
         return self._search
 
-    def status_chips(self) -> ChoiceChips:
-        return self._chips
-
     def items(self) -> List[Any]:
         return list(self._items)
 
     def count_text(self) -> str:
         return self._count_badge.text() if not self._count_badge.isHidden() else ""
-
-    def search_hint(self) -> str:
-        return self._hint.text() if not self._hint.isHidden() else ""
-
-    def upload_button(self) -> IconButton:
-        return self._upload_btn
-
-    def view_tabs(self) -> SegmentedTabs:
-        return self._view_tabs
-
-    def team_list_widget(self) -> ArchiveList:
-        return self._team_list
-
-    def team_state(self) -> StatePanel:
-        return self._team_state
-
-    def team_detail_widget(self) -> ArchiveDetailView:
-        return self._team_detail
-
-    def team_detail_state(self) -> StatePanel:
-        return self._team_detail_state
-
-    def team_items(self) -> List[Any]:
-        return list(self._team_items)
-
-    def uploading_ids(self) -> Set[int]:
-        return set(self._uploading)
 

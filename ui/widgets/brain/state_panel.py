@@ -126,11 +126,6 @@ class StatePanel(QFrame):
     def last_error(self) -> Any:
         return self._error
 
-    def trigger_action(self) -> None:
-        """替人点一下动作键（测试用；键藏着时什么都不做）。"""
-        if not self._action.isHidden():
-            self._on_action()
-
     # ------------------------------------------------------------------ 内部
 
     def _set(self, text: str, *, tone: str, busy: bool, action_text: str = "",

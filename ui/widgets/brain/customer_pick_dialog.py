@@ -239,9 +239,6 @@ class CustomerPickDialog(QDialog):
     def row_texts(self) -> List[str]:
         return [self._list.item(i).text() for i in range(self._list.count())]
 
-    def select_row(self, index: int) -> None:
-        self._list.setCurrentRow(index)
-
     def task(self):
         return self._task
 

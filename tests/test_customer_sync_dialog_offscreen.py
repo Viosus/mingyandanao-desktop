@@ -24,6 +24,10 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from bll.brain.models import Customer  # noqa: E402
 from bll.brain.sync_customers import PICK_SERVER, Snapshot  # noqa: E402
 from ui.widgets.brain import customer_sync_dialog as m  # noqa: E402
+from tests.probes_brain import (  # noqa: E402
+    tab_titles,
+    totals_text,
+)
 
 _app = QApplication.instance() or QApplication([])
 
@@ -50,9 +54,9 @@ def _texts(table, col):
 def test_only_tabs_with_rows_show_and_each_is_counted() -> None:
     dlg = _dialog(_snap(server=[{"id": 1, "name": "山东冠鲁", "contacts": []}],
                         local=[_local(5, "米兰之窗")]))
-    assert dlg.tab_titles() == ["只在手机端（1）", "只在电脑端（1）"]
+    assert tab_titles(dlg) == ["只在手机端（1）", "只在电脑端（1）"]
     assert dlg.head_text() == "读到：手机端 1 家，电脑端 1 家。"
-    assert dlg.totals_text() == "要写：电脑端新建 1 家、补改 0 格；手机端新建 1 家、补改 0 格。"
+    assert totals_text(dlg) == "要写：电脑端新建 1 家、补改 0 格；手机端新建 1 家、补改 0 格。"
     assert _texts(dlg.table(m.TAB_LOCAL_ONLY), 3) == ["admin01"]       # 建在谁名下
     dlg.deleteLater()
 
@@ -60,9 +64,9 @@ def test_only_tabs_with_rows_show_and_each_is_counted() -> None:
 def test_a_non_admin_never_sees_the_local_only_tab() -> None:
     dlg = _dialog(_snap(server=[{"id": 1, "name": "山东冠鲁", "contacts": []}],
                         local=[_local(5, "米兰之窗")], admin=False))
-    assert dlg.tab_titles() == ["只在手机端（1）"]
+    assert tab_titles(dlg) == ["只在手机端（1）"]
     assert dlg.head_text() == "读到：手机端 1 家（这个账号名下的），电脑端 1 家。"
-    assert "手机端新建 0 家" in dlg.totals_text()
+    assert "手机端新建 0 家" in totals_text(dlg)
     dlg.deleteLater()
 
 
@@ -76,8 +80,8 @@ def test_deciding_same_replans_and_the_sibling_is_still_asked() -> None:
     """认了一对「是同一家」，同一家的另一对仍然要人认（复核：原先灰掉、不算没定，被挤出来的那一家缺省勾着
     建到了对面）——这时它的意思是「这一家是不是重复的那一份」，那一格写着电脑端那一行已经对上了谁。"""
     dlg = _dialog(_two_candidates())
-    assert dlg.tab_titles() == ["可能是同一家（2）"]
-    assert "还没认定的 2 对两边都不动。" in dlg.totals_text()
+    assert tab_titles(dlg) == ["可能是同一家（2）"]
+    assert "还没认定的 2 对两边都不动。" in totals_text(dlg)
     dlg.decide(5, 1, "same")
     plan = dlg.plan()
     assert [(p.lid, p.sid) for p in plan.pairs] == [(5, 1)]
@@ -87,8 +91,8 @@ def test_deciding_same_replans_and_the_sibling_is_still_asked() -> None:
     assert plan.server_only == []                                  # 百川幕墙没定：不建到电脑端
     table = dlg.table(m.TAB_CANDIDATES)
     assert "已对上手机端「冠鲁百川」" in table.item(1, 0).text()
-    assert dlg.tab_titles() == ["可能是同一家（2）", "补格子（1）"]
-    assert "还没认定的 1 对两边都不动。" in dlg.totals_text()
+    assert tab_titles(dlg) == ["可能是同一家（2）", "补格子（1）"]
+    assert "还没认定的 1 对两边都不动。" in totals_text(dlg)
     dlg.decide(5, 2, "same")                                       # 百川幕墙是手机端重复的那一份
     assert dlg.plan().new_also == {5: [2]} and dlg.plan().server_only == []
     dlg.decide(5, 1, "")
@@ -116,7 +120,7 @@ def test_deciding_not_same_puts_both_into_one_side_lists_and_into_the_outcome() 
     assert plan.candidates == [] and choices.not_same == {(5, 1)}
     assert [o.name for o in plan.local_only] == ["山东冠鲁百川幕墙有限公司"]
     assert [o.name for o in plan.server_only] == ["冠鲁百川"]
-    assert dlg.tab_titles()[0] == "可能是同一家（1）"              # 认过的那一对留在原处，改得回来
+    assert tab_titles(dlg)[0] == "可能是同一家（1）"              # 认过的那一对留在原处，改得回来
     dlg.deleteLater()
 
 
@@ -129,7 +133,7 @@ def test_ticks_and_picks_survive_a_replan_and_reach_the_outcome() -> None:
     dlg.set_tick("S4", False)
     key = dlg.plan().conflicts()[0].key
     dlg.set_pick(key, PICK_SERVER)
-    assert "电脑端新建 0 家、补改 1 格" in dlg.totals_text()
+    assert "电脑端新建 0 家、补改 1 格" in totals_text(dlg)
     dlg.decide(5, 1, "not_same")                                  # 重算一遍：上面那两样都还在
     table = dlg.table(m.TAB_SERVER_ONLY)
     rows = {table.item(r, 1).text(): table.item(r, 0).checkState() for r in range(table.rowCount())}
@@ -167,10 +171,10 @@ def test_two_same_decisions_on_one_phone_customer_follow_the_order_shown() -> No
     snap = _snap(server=[{"id": 1, "name": "冠鲁百川", "contacts": []}],
                  local=[_local(5, "山东冠鲁百川幕墙有限公司"), _local(6, "冠鲁百川幕墙")])
     dlg = _dialog(snap)
-    assert sorted(dlg.candidate_keys()) == [(5, 1), (6, 1)]
+    assert sorted(c.key for c in dlg._cand_rows) == [(5, 1), (6, 1)]  # noqa: SLF001
     dlg.decide(6, 1, "same")
     table = dlg.table(m.TAB_CANDIDATES)
-    row = dlg.candidate_keys().index((5, 1))
+    row = [c.key for c in dlg._cand_rows].index((5, 1))           # noqa: SLF001
     assert "已对上电脑端「冠鲁百川幕墙」" in table.item(row, 1).text()
     dlg.decide(5, 1, "same")
     plan = dlg.plan()

@@ -314,9 +314,6 @@ class ContactRow(QFrame):
         self._phone_note.setText(text)
         self._phone_note.setVisible(bool(text))
 
-    def phone_note(self) -> str:
-        return self._phone_note.text()
-
 
 class CustomerEditor(QWidget):
     """三组表单。`load(draft, …)` 摆值，`draft()` 取值（一个新的 `CustomerDraft`）。"""
@@ -557,12 +554,6 @@ class CustomerEditor(QWidget):
     def edit(self, key: str) -> QLineEdit:
         return self._edits[key]
 
-    def company_chips(self) -> ChoiceChips:
-        return self._company_chips
-
-    def last_contact_text(self) -> str:
-        return "" if self._last_contact.isHidden() else self._last_contact.text()
-
     def focus_name(self) -> None:
         self._edits["name"].setFocus()
 
@@ -735,10 +726,6 @@ class HistoryView(QFrame):
 
     def row_texts(self) -> List[str]:
         return list(self._row_texts)
-
-    def click_row(self, index: int) -> None:
-        if 0 <= index < len(self._rows):
-            self._rows[index].click()
 
     def more_text(self) -> str:
         return "" if self._more.isHidden() else self._more.text()
