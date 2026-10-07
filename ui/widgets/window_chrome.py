@@ -409,9 +409,6 @@ class CaptionButton(QAbstractButton):
         if changed:
             self.update()
 
-    def nc_hover(self) -> bool:
-        return self._nc_hover
-
     def nc_down(self) -> bool:
         return self._nc_down
 
@@ -609,9 +606,6 @@ class TitleBar(QFrame):
         self._row.addStretch(1)             # 下标 1：中间那段能拖的空白
         self.caption = CaptionButtons(self, height=h)
         self._row.addWidget(self.caption, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-
-    def caption_buttons(self) -> CaptionButtons:
-        return self.caption
 
     def left_layout(self) -> QHBoxLayout:
         return self._left
@@ -885,22 +879,6 @@ class FramelessChrome(QObject):
 
     def caption(self) -> CaptionButtons | None:
         return self._caption
-
-    def is_native(self) -> bool:
-        """真 Windows 窗框接管了（离屏 / 非 Windows 恒 False）。"""
-        return self._native
-
-    def is_composited(self) -> bool:
-        return self._composited
-
-    def snap_layouts_enabled(self) -> bool:
-        return self._snap
-
-    def border_on(self) -> bool:
-        try:
-            return self._border_widget.property(BORDER_PROP) == "on"
-        except RuntimeError:
-            return False
 
     def closing_from_titlebar(self) -> bool:
         """离屏那条退路上：此刻这次 `close()` 是标题栏关闭键发起的。"""

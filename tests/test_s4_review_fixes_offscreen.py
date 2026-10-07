@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -281,10 +282,10 @@ def test_the_footer_uses_the_task_label_as_the_verb(monkeypatch) -> None:
     task = upload_tasks.UploadTask(lambda conn, report: report(1, 4, "云端图纸.dwg") or 0, label="正在取回文件")
     task.progress.connect(footer.set_progress)
     task.start()
-    assert footer.progress_text.startswith("正在取回文件 云端图纸.dwg"), footer.progress_text
+    assert ps.progress_text(footer).startswith("正在取回文件 云端图纸.dwg"), ps.progress_text(footer)
     assert footer._ring_text.toolTip().startswith("正在取回文件 云端图纸.dwg（")   # noqa: SLF001
     footer.set_progress(1, 4, "料单.xls")
-    assert footer.progress_text.startswith("正在上传 料单.xls"), "没给动词时仍是上传"
+    assert ps.progress_text(footer).startswith("正在上传 料单.xls"), "没给动词时仍是上传"
 
 
 class _FakeConn:
@@ -299,10 +300,10 @@ def test_the_shared_ring_is_not_cleared_while_another_upload_runs(monkeypatch) -
     win._footer.set_progress(1, 4, "a.xls")                        # noqa: SLF001
     monkeypatch.setattr(upload_tasks, "busy_reason", lambda: "正在上传")
     win._clear_progress_if_idle()                                  # noqa: SLF001
-    assert win._footer.progress_showing is True                    # noqa: SLF001
+    assert ps.progress_showing(win._footer) is True                # noqa: SLF001
     monkeypatch.setattr(upload_tasks, "busy_reason", lambda: "")
     win._clear_progress_if_idle()                                  # noqa: SLF001
-    assert win._footer.progress_showing is False                   # noqa: SLF001
+    assert ps.progress_showing(win._footer) is False               # noqa: SLF001
     page = win._pages["orders"]                                    # noqa: SLF001
     assert page.progress_done == win._clear_progress_if_idle       # noqa: SLF001
 

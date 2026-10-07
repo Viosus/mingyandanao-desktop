@@ -41,6 +41,7 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt  # noqa: E4
 from PySide6.QtGui import QColor, QContextMenuEvent, QMouseEvent, QPixmap  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -138,7 +139,7 @@ def test_a_move_below_the_drag_distance_is_still_a_click(strip) -> None:
     p = _at(strip, "k1")
     _press(strip, p)
     _move(strip, p + QPoint(QApplication.startDragDistance() - 1, 0))
-    assert strip.dragging_key() == "" and rec.started == []
+    assert ps.dragging_key(strip) == "" and rec.started == []
     _release(strip, p + QPoint(QApplication.startDragDistance() - 1, 0))
     assert rec.activated == ["k1"], "手抖一下仍是一次点击"
     assert rec.released == [] and rec.cancelled == []
@@ -149,7 +150,7 @@ def test_dragging_past_the_distance_reports_global_points_and_is_not_a_click(str
     btn = strip.tab_button("k0")
     base = _cursor_shape()
     far = _start_drag(strip, "k0")
-    assert rec.started == ["k0"] and strip.dragging_key() == "k0" and strip.is_dragging()
+    assert rec.started == ["k0"] and ps.dragging_key(strip) == "k0" and strip.is_dragging()
     assert not btn.isDown(), "拖起来那一刻按下态就收了"
     assert btn.is_dragging()
     assert rec.moved and rec.moved[-1] == ("k0", strip.mapToGlobal(far))
@@ -162,7 +163,7 @@ def test_dragging_past_the_distance_reports_global_points_and_is_not_a_click(str
     _release(strip, outside)
     assert rec.released == [("k0", strip.mapToGlobal(outside))]
     assert rec.activated == [] and rec.cancelled == [], "拖过的那一下不是点击"
-    assert strip.dragging_key() == "" and not btn.is_dragging() and not btn.isDown()
+    assert ps.dragging_key(strip) == "" and not btn.is_dragging() and not btn.isDown()
     assert _cursor_shape() == base and QWidget.keyboardGrabber() is None
     # 收干净了：再普通地点一下照样是点击
     p = _at(strip, "k2")
@@ -188,7 +189,7 @@ def test_the_close_mark_press_never_starts_a_drag(strip) -> None:
     p = btn.mapTo(strip, btn.close_rect().center())
     _press(strip, p)
     _move(strip, p + QPoint(0, 60))
-    assert rec.started == [] and strip.dragging_key() == ""
+    assert rec.started == [] and ps.dragging_key(strip) == ""
     _release(strip, p + QPoint(0, 60))
     assert rec.closed == [] and rec.activated == [], "按在关闭标上、松在别处：什么都不算"
     _press(strip, p)
@@ -284,14 +285,14 @@ def test_every_cancel_path_cancels_once_and_cleans_up(how) -> None:
         base = _cursor_shape()
         far = _start_drag(s, "k0")
         s.set_insert_marker(1)
-        assert s.insert_marker_index() == 1
+        assert ps.insert_marker_index(s) == 1
         how(s, rec, far)
         assert rec.cancelled == ["k0"], "取消只发一次"
         assert rec.released == []
-        assert s.dragging_key() == "" and not s.is_dragging()
+        assert ps.dragging_key(s) == "" and not s.is_dragging()
         assert _cursor_shape() == base, "光标还回去了"
         assert QWidget.keyboardGrabber() is None, "键盘放开了"
-        assert s.insert_marker_index() == -1 and s.insert_marker().isHidden(), "插入线收掉了"
+        assert ps.insert_marker_index(s) == -1 and s._marker.isHidden(), "插入线收掉了"
         # 取消之后人手里的左键多半还按着：再移动、松在签上，不许变成一次点击
         if not s.isHidden() and s.tab_button("k0") is not None:
             p = _at(s, "k0")
@@ -407,13 +408,13 @@ def test_the_insert_marker_stands_in_the_gap_and_follows_scrolling() -> None:
 
     s = _make_strip(width=T.px(420), count=8, title="很长的页面标题第")
     try:
-        marker = s.insert_marker()
-        assert marker.isHidden() and s.insert_marker_index() == -1
+        marker = s._marker
+        assert marker.isHidden() and ps.insert_marker_index(s) == -1
         assert marker.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         s.set_insert_marker(1)
         a, b = s.tab_button("k0").geometry(), s.tab_button("k1").geometry()
         g = marker.geometry()
-        assert not marker.isHidden() and s.insert_marker_index() == 1
+        assert not marker.isHidden() and ps.insert_marker_index(s) == 1
         assert g.width() == max(2, T.px(ts.MARKER_W)) and g.height() == s.height()
         assert a.right() - 2 <= g.center().x() <= b.left() + 2, "竖在第 0、1 两签之间的缝上"
         # 滚一下：还指着同一个缝（跟着挪）
@@ -432,7 +433,7 @@ def test_the_insert_marker_stands_in_the_gap_and_follows_scrolling() -> None:
         s.set_insert_marker(-1)
         assert marker.isHidden()
         s.set_insert_marker(99)
-        assert marker.isHidden() and s.insert_marker_index() == -1, "越界的缝也收掉"
+        assert marker.isHidden() and ps.insert_marker_index(s) == -1, "越界的缝也收掉"
         # 插入线是画的强调色（颜色画的时候现取）
         s.set_insert_marker(2)
         img = marker.grab().toImage()
@@ -451,7 +452,7 @@ def test_visible_tabs_are_filled_but_only_the_current_one_is_underlined(strip) -
     strip.set_visible_keys(["k0", "k2", "nope", "k2"])
     assert strip.visible_keys() == ["k0", "k2"], "不认得的与重复的丢掉"
     k0, k1, k2 = (strip.tab_button(k) for k in ("k0", "k1", "k2"))
-    assert k0.is_on_screen() and k2.is_on_screen() and not k1.is_on_screen()
+    assert ps.is_on_screen(k0) and ps.is_on_screen(k2) and not ps.is_on_screen(k1)
 
     def sample(btn):
         img = btn.grab().toImage()
@@ -471,7 +472,7 @@ def test_visible_tabs_are_filled_but_only_the_current_one_is_underlined(strip) -
     strip.set_tabs([("k0", "页0", ""), ("k1", "页1", "")])
     assert strip.visible_keys() == ["k0"]
     strip.set_visible_keys([])
-    assert not strip.tab_button("k0").is_on_screen()
+    assert not ps.is_on_screen(strip.tab_button("k0"))
 
 
 def test_the_split_state_paints_a_mark_like_the_window_state(strip) -> None:
@@ -522,7 +523,7 @@ def test_the_strip_background_drags_the_window_and_the_edge_zones_do_not(strip) 
     assert ts.CHROME_DRAG_PROP == "chromeDrag"
     assert strip.property("chromeDrag") == "on"
     for side in ("left", "right"):
-        assert strip.edge_zone(side).property("chromeDrag") == "off"
+        assert ps.edge_zone(strip, side).property("chromeDrag") == "off"
     for key in strip.keys():
         assert isinstance(strip.tab_button(key), QAbstractButton), "签是按钮：标题栏那边当成可点的"
 
@@ -563,14 +564,14 @@ def test_the_ghost_follows_the_cursor_without_sitting_under_it_and_hides_on_fini
         cursor = QPoint(100, 100)
         ghost.start(tab, thumb, at=cursor)
         _app.processEvents()
-        assert ghost.is_showing() and not ghost.thumbnail_shown()
+        assert ghost.is_showing() and not ps.thumbnail_shown(ghost)
         pad = T.px(td.GHOST_PAD)
         assert ghost.size() == QSize(80 + 2 * pad, 28 + 2 * pad)
         assert ghost.pos() == cursor + QPoint(T.px(td.GHOST_OFFSET[0]), T.px(td.GHOST_OFFSET[1]))
         assert not ghost.geometry().contains(cursor), "影子不压在光标底下"
         # 拖出窗口外：缩略图露出来，等比缩进上限
         ghost.set_thumbnail_shown(True)
-        assert ghost.thumbnail_shown()
+        assert ps.thumbnail_shown(ghost)
         assert ghost.width() <= max(80, T.px(td.THUMB_MAX_W)) + 2 * pad
         assert ghost.height() > 28 + 2 * pad
         assert ghost.height() <= 28 + T.px(td.THUMB_MAX_H) + 3 * pad
@@ -634,11 +635,11 @@ def test_the_drop_indicator_is_a_mouse_transparent_translucent_half() -> None:
         assert ind.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         assert ind.focusPolicy() == Qt.FocusPolicy.NoFocus
         assert ind.toolTip() == "" and ind.accessibleName() == ""
-        ind.show_half("left")
+        ps.show_half(ind, "left")
         gap = T.px(td.HALF_GAP)
         assert ind.is_showing() and ind.geometry() == td.half_rect(host.rect(), "left", gap)
         assert ind.geometry().left() == 0 and ind.geometry().width() == (600 - gap) // 2
-        ind.show_half("right")
+        ps.show_half(ind, "right")
         assert ind.geometry().right() == 599 and ind.geometry().left() == (600 - gap) // 2 + gap
         assert host.childAt(ind.geometry().center()) is not ind, "对鼠标透明：点不到它"
         # 半透明强调色：中间是强调色与底色的混合，描边是强调色本身
@@ -729,7 +730,7 @@ def test_the_window_outline_style_is_a_small_centred_window_not_a_half() -> None
         assert abs(rect.center().y() - host.rect().center().y()) <= 1
         assert rect.width() == 270 - 16 and rect.height() == round(rect.width() * td.WINDOW_ASPECT)
         ind.show_rect(rect, td.STYLE_WINDOW)
-        assert ind.is_showing() and ind.indicator_style() == td.STYLE_WINDOW
+        assert ind.is_showing() and ps.indicator_style(ind) == td.STYLE_WINDOW
         img = host.grab().toImage()
         accent = _token("accent.primary")
         g = ind.geometry()
@@ -742,7 +743,7 @@ def test_the_window_outline_style_is_a_small_centred_window_not_a_half() -> None
         assert _near(edge, accent, 24), "描边是强调色"
         # 同一块换成半边的样子：里面铺了底
         ind.show_rect(rect, td.STYLE_HALF)
-        assert ind.indicator_style() == td.STYLE_HALF
+        assert ps.indicator_style(ind) == td.STYLE_HALF
         _app.processEvents()
         img = host.grab().toImage()
         assert not _near(img.pixelColor(ind.geometry().center()), QColor("#ffffff"), 2)

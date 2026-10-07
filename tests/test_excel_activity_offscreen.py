@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -73,7 +74,7 @@ def test_unsaved_edits_are_not_dropped_without_asking(tmp_path):
     page.open_path(str(b))
     dlg = page._last_confirm                                  # noqa: SLF001
     assert isinstance(dlg, ConfirmDialog)
-    assert dlg.body_text() == "不保存这 1 处改动就换走？丢了找不回来。"
+    assert ps.body_text(dlg) == "不保存这 1 处改动就换走？丢了找不回来。"
     assert page._path == before and page._dirty               # noqa: SLF001 - 没人确认就不丢
 
 

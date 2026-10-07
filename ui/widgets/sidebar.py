@@ -249,9 +249,6 @@ class NavButton(QPushButton):
         """角标上的字（没挂 / 被收起时是空串）。"""
         return self._badge_text if not self._badge.isHidden() else ""
 
-    def badge_tone(self) -> str:
-        return self._badge_tone
-
     def _place_badge(self) -> None:
         if self._badge.isHidden():
             return
@@ -523,12 +520,6 @@ class Sidebar(QFrame):
         self._animation_ms = max(0, int(anim_ms))
         self._anim.setDuration(self._animation_ms)
 
-    def timing(self) -> dict:
-        """现在用的三个时长（键同 `TIMING_DEFAULT`）。"""
-        return {"expand_delay_ms": self._expand_timer.interval(),
-                "collapse_delay_ms": self._collapse_timer.interval(),
-                "animation_ms": self._animation_ms}
-
     def set_collapsed(self, collapsed: bool) -> None:
         """状态 API（`--shots` 与测试用）：当场收成图标轨 / 展开，不走动画。"""
         self.set_expanded(not collapsed, animate=False)
@@ -709,12 +700,6 @@ class Sidebar(QFrame):
         # 没登录：悬停就是为什么没登录（`why_not`，数据），不另补指路的话
         self._account.set_identity("未登录", "单价与金额不可见", signed_in=False,
                                    tooltip=who.why_not or "")
-
-    def account_text(self) -> str:
-        return self._account.text()
-
-    def account_detail(self) -> str:
-        return self._account.detail()
 
     def refresh_theme(self) -> None:
         """换主题 / 换字号之后：画出来的东西（logo、搜索框、头像）重画一遍。

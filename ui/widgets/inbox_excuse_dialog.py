@@ -310,62 +310,15 @@ class InboxExcuseDialog(QDialog):
         self.action = RULE if self._rule.isChecked() else ONCE
         self.accept()
 
-    # ------------------------------------------------------------ 测试与 Win7 那一关用
-
-    def rule_allowed(self) -> bool:
-        """「以后都不算缺」那一档摆没摆出来（开关关着 / 这一项交不了规则时不摆）。"""
-        return not self._rule.isHidden()
-
-    def pick_rule_mode(self, on: bool = True) -> None:
-        (self._rule if on else self._once).setChecked(True)
-
-    def pick_scope(self, mine: bool) -> None:
-        btn = self._mine if mine else self._all
-        if btn is not None:
-            btn.setChecked(True)
-
-    def scope_chosen(self) -> str:
-        """现在选的范围：all / mine / ""（还没选）。"""
-        if self._mine is not None and self._mine.isChecked():
-            return "mine"
-        return "all" if self._all.isChecked() else ""
-
-    def scope_names(self) -> list:
-        return [b.text() for b in (self._all, self._mine) if b is not None]
-
-    def cond_names(self) -> list:
-        return [box.text() for _pair, box in self._cond_boxes]
-
-    def pick_conds(self, *names: str) -> None:
-        for _pair, box in self._cond_boxes:
-            box.setChecked(box.text() in names)
-
-    def action_names(self) -> list:
-        return [btn.text() for _code, btn in self._action_btns]
-
-    def pick_action(self, code: str) -> None:
-        for c, btn in self._action_btns:
-            if c == code:
-                btn.setChecked(True)
-
-    def set_why(self, text: str) -> None:
-        self._why.setText(text)
-
-    def set_also_waive(self, on: bool) -> None:
-        self._also.setChecked(bool(on))
+    # ------------------------------------------------------------ 用例用
+    #
+    # 2026-10-06（用户拍板「测试用的界面其实可以不用了」）：原先这里还有十几个只给用例点选 / 取值的口子
+    # （`rule_allowed` / `pick_rule_mode` / `pick_scope` / `set_why` / `trial_text` …），程序一处都不调，删了；
+    # 用例改走 `tests/probes_shell.py`，读的是同一批私有控件。Win7 弹窗那一关只 `exec()`，从来不用它们。
 
     def confirm(self) -> None:
         """同点「确定」。"""
         self._done()
-
-    def rule_text(self) -> str:
-        return self._text.toPlainText()
-
-    def trial_text(self) -> str:
-        return self._trial.text()
-
-    def unread_text(self) -> str:
-        return self._unread.text() if not self._unread.isHidden() else ""
 
 
 def demo_kwargs() -> dict:

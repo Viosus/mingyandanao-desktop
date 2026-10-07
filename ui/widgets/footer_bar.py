@@ -168,14 +168,6 @@ class FooterBar(QFrame):
         data_tip(self._ring_text, "")
         self._ring_text.hide()
 
-    @property
-    def progress_showing(self) -> bool:
-        return not self._ring.isHidden()
-
-    @property
-    def progress_text(self) -> str:
-        return self._ring_text.text()
-
     # ---- 左边：状态 / 报警 / 一句话 ----
 
     def set_status(self, text: str) -> None:
@@ -226,10 +218,6 @@ class FooterBar(QFrame):
             self._clock.setText(text)
 
     # ---- 测试与壳层要看的 ----
-
-    @property
-    def alarm_active(self) -> bool:
-        return bool(self._alarm_msg)
 
     @property
     def status_text(self) -> str:

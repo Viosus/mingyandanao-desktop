@@ -235,9 +235,6 @@ class _TabButton(QAbstractButton):
         self._current = current
         self.update()
 
-    def is_on_screen(self) -> bool:
-        return self._on_screen
-
     def set_on_screen(self, on: bool) -> None:
         on = bool(on)
         if on == self._on_screen:
@@ -815,15 +812,6 @@ class TabStrip(QWidget):
         step = self._edge_step(side)
         self.scroll_by(-step if side == "left" else step)
 
-    def edge_zone(self, side: str):
-        """左 / 右边缘那一块（用例点它、看它）；side 不是 left / right 给 None。"""
-        return self._edges.get(str(side or ""))
-
-    def edge_shown(self, side: str) -> bool:
-        """那一侧此刻露着「还有签」的指路标没有。看 `isHidden()`——页面没 show 时 `isVisible` 恒假。"""
-        zone = self._edges.get(str(side or ""))
-        return zone is not None and not zone.isHidden()
-
     # ---------------------------------------------------------------- 拖（只报 key 与全局点）
 
     def drag_enabled(self) -> bool:
@@ -834,10 +822,6 @@ class TabStrip(QWidget):
         self._drag_on = bool(on)
         if not self._drag_on:
             self.cancel_drag()
-
-    def dragging_key(self) -> str:
-        """正在被拖的那一签；没在拖给空串。"""
-        return self._drag_key
 
     def is_dragging(self) -> bool:
         return bool(self._drag_key)
@@ -886,14 +870,6 @@ class TabStrip(QWidget):
         index = int(index)
         self._marker_index = index if 0 <= index <= len(self._order) and self._order else -1
         self._place_marker()
-
-    def insert_marker_index(self) -> int:
-        """插入线此刻指着第几个缝；收着为 -1。"""
-        return self._marker_index if not self._marker.isHidden() else -1
-
-    def insert_marker(self) -> QWidget:
-        """插入线那个子控件（用例看它的位置）。"""
-        return self._marker
 
     # ---------------------------------------------------------------- 尺寸
 

@@ -115,6 +115,7 @@ from tests.probes_brain import (  # noqa: E402
     uploading_ids,
     view_tabs,
 )
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -871,7 +872,7 @@ def test_delete_asks_first_and_does_nothing_when_not_confirmed() -> None:
     assert page.wait_idle(3000)
     assert "delete_meeting" not in fake.names()
     assert page._last_confirm is not None               # noqa: SLF001
-    assert "删掉这场录音" in page._last_confirm.body_text()  # noqa: SLF001
+    assert "删掉这场录音" in ps.body_text(page._last_confirm)  # noqa: SLF001
 
 
 def test_play_disabled_and_a_forced_play_says_why(tmp_path) -> None:
@@ -1745,12 +1746,12 @@ def test_finish_asks_first_and_says_unsent_audio_would_be_lost() -> None:
     assert page.wait_idle(3000)
     assert "finish_meeting" not in fake.names()
     dlg = page._last_confirm                             # noqa: SLF001
-    assert dlg is not None and dlg.body_text() == FINISH_CONFIRM_BODY
-    assert "再也传不上来" in dlg.body_text() and "补传本机录音并生成复盘" not in dlg.body_text()
+    assert dlg is not None and ps.body_text(dlg) == FINISH_CONFIRM_BODY
+    assert "再也传不上来" in ps.body_text(dlg) and "补传本机录音并生成复盘" not in ps.body_text(dlg)
     assert dlg._ok.text() == "仍然生成"                    # noqa: SLF001
     assert dlg._cancel.isDefault()                       # noqa: SLF001 - 危险动作：缺省在「取消」
     same = confirm_dialog(None, "finish")                # Win7 排查脚本建的那扇，同一份字
-    assert same.body_text() == FINISH_CONFIRM_BODY
+    assert ps.body_text(same) == FINISH_CONFIRM_BODY
     same.deleteLater()
 
 
@@ -2461,7 +2462,7 @@ def test_rerun_confirm_dialog_is_a_confirm_dialog_with_cancel_focus() -> None:
     assert page.wait_idle(3000)
     assert "rerun_debrief" not in fake.names()
     dlg = page._last_confirm                            # noqa: SLF001
-    body = dlg.body_text()
+    body = ps.body_text(dlg)
     # 2026-09-28 铁律 12：确认框只剩问题 + 会重写 / 会重建那半句（不可逆）；原先那段说明（多久、跑几次模型、
     # 哪些待办保留）删了
     assert body == ma.RERUN_CONFIRM_BODY and body.startswith(ma.RERUN_CONFIRM_TITLE)
@@ -2470,7 +2471,7 @@ def test_rerun_confirm_dialog_is_a_confirm_dialog_with_cancel_focus() -> None:
     assert dlg._ok.text() == ma.RERUN_CONFIRM_OK         # noqa: SLF001
     assert dlg._cancel.isDefault()                       # noqa: SLF001 - 缺省焦点在「取消」
     same = ma.confirm_dialog(None, "rerun")              # Win7 排查脚本建的那扇，同一份字
-    assert same.body_text() == ma.RERUN_CONFIRM_BODY
+    assert ps.body_text(same) == ma.RERUN_CONFIRM_BODY
     same.deleteLater()
     assert not detail_widget(page).is_rerun_busy()
 

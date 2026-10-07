@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QLineEdit,
     QPushButton,
 )
+from tests import probes_shell as ps
 
 _app = QApplication.instance() or QApplication([])
 
@@ -261,7 +262,7 @@ def test_quick_switcher_about_lands_on_settings_about(win, monkeypatch) -> None:
             super().__init__(parent, pages=pages, run_search=False)
 
         def exec(self):
-            self.set_results([])
+            ps.set_results(self, [])
             lst = self._list                                      # noqa: SLF001
             rows = [i for i in range(lst.count())
                     if lst.item(i).data(role) is not None

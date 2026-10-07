@@ -32,6 +32,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bll.widgets import theme  # noqa: E402
 from ui.widgets.discard_zones import BOX_MIME, ZONE_TEXT, DiscardZones  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -97,16 +98,16 @@ def test_zones_accept_only_the_box_mime(zones, tmp_path) -> None:
     foreign, mine = _url_only(p), _box_mime(p)
     stranger = _enter(foreign)
     top.dragEnterEvent(stranger)
-    assert not stranger.isAccepted() and not top.is_hot(), "资源管理器拖来的文件不收"
+    assert not stranger.isAccepted() and not ps.is_hot(top), "资源管理器拖来的文件不收"
 
     ours = _enter(mine)
     top.dragEnterEvent(ours)
     assert ours.isAccepted() and ours.dropAction() == Qt.DropAction.MoveAction
-    assert top.is_hot(), "拖到带子上要变「热」（底换深红）"
+    assert ps.is_hot(top), "拖到带子上要变「热」（底换深红）"
     from PySide6.QtGui import QDragLeaveEvent
 
     top.dragLeaveEvent(QDragLeaveEvent())
-    assert not top.is_hot()
+    assert not ps.is_hot(top)
 
 
 def test_dropping_emits_discard_with_move_action(zones, tmp_path) -> None:
@@ -127,7 +128,7 @@ def test_dropping_emits_discard_with_move_action(zones, tmp_path) -> None:
     assert ours.isAccepted() and ours.dropAction() == Qt.DropAction.MoveAction, \
         "回 Move，框那边收到 Move 才把文件拿掉"
     assert got == [p]
-    assert not bottom.is_hot(), "放下之后不再「热」"
+    assert not ps.is_hot(bottom), "放下之后不再「热」"
     zones.discard.disconnect(got.append)
 
 

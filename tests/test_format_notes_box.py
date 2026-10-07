@@ -87,7 +87,7 @@ def page(monkeypatch, tmp_path):
 
 
 def _type_notes(page, text: str = _NOTES) -> None:
-    edit = page._src_box.notes_edit()                         # noqa: SLF001
+    edit = page._src_box._notes                               # noqa: SLF001
     assert edit is not None, "「要转的文件」框底下没有临时信息小文本框"
     edit.setFocus()
     edit.setPlainText(text)
@@ -432,16 +432,16 @@ def test_notes_are_never_stored_on_the_factory_layout_route(monkeypatch) -> None
 # ---------------------------------------------------------------- 别的框、眼睛小窗、首页交接
 
 def test_only_the_format_box_has_a_notes_box(page, monkeypatch, tmp_path) -> None:
-    assert page._src_box.has_notes()                           # noqa: SLF001
+    assert page._src_box._notes is not None                    # noqa: SLF001
     assert page._src_box.findChild(QPlainTextEdit, "checkDropNotes") is not None   # noqa: SLF001
-    assert not page._tpl_box.has_notes()                       # noqa: SLF001 - 「当版式的空白表」也没有
+    assert page._tpl_box._notes is None                        # noqa: SLF001 - 「当版式的空白表」也没有
     from activity.check_activity import CheckActivity
 
     check = CheckActivity()
     check._exec_dialogs = False                                # noqa: SLF001
     boxes = list(check._boxes) + [check.add_box(quiet=True)]   # noqa: SLF001
     for box in boxes:
-        assert not box.has_notes()
+        assert box._notes is None                              # noqa: SLF001
         assert box.findChild(QPlainTextEdit, "checkDropNotes") is None
     check.deleteLater()
 
@@ -456,7 +456,7 @@ def test_eye_dock_takes_the_notes_along_and_brings_them_back() -> None:
         _app.processEvents()
         page = win._pages["format"]                            # noqa: SLF001
         page._exec_dialogs = False                             # noqa: SLF001
-        edit = page._src_box.notes_edit()                      # noqa: SLF001
+        edit = page._src_box._notes                            # noqa: SLF001
         edit.setPlainText(_NOTES)
         win._dock.open_for("format", win._eye)                 # noqa: SLF001
         _app.processEvents()
@@ -673,7 +673,7 @@ def test_files_dragged_onto_the_notes_are_moved_like_onto_the_box(tmp_path) -> N
     tpl.add_paths([f])
     acts = Qt.DropAction.MoveAction | Qt.DropAction.CopyAction
     left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
-    vp = src.notes_edit().viewport()
+    vp = src._notes.viewport()
     try:
         mime = tpl.drag_mime(f)
         enter = QDragEnterEvent(QPoint(5, 5), acts, mime, left, none)

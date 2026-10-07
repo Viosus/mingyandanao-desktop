@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QPushButton,
     QWidget,
 )
+from tests import probes_shell as ps
 
 _app = QApplication.instance() or QApplication([])
 
@@ -152,7 +153,7 @@ def test_clicking_the_eye_again_puts_them_away() -> None:
     win = _win()
     win._eye.clicked.emit()                                  # noqa: SLF001
     win._eye.clicked.emit()                                  # noqa: SLF001
-    assert win._bubbles.animating(), "第二下该倒放动画收起来，不是立刻消失"   # noqa: SLF001
+    assert ps.animating(win._bubbles), "第二下该倒放动画收起来，不是立刻消失"  # noqa: SLF001
     win._bubbles._finish_now()                               # noqa: SLF001
     assert not win._bubbles.isVisible()                      # noqa: SLF001
 
@@ -1173,4 +1174,4 @@ def test_bubbles_leave_timer_hides_them_unless_a_popup_is_open() -> None:
         _app.processEvents()
     bubbles._leave_timer.timeout.emit()                      # noqa: SLF001
     assert bubbles.isHidden()
-    assert bubbles.leave_ms() > 0
+    assert bubbles._leave_timer.interval() > 0

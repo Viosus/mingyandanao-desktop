@@ -44,6 +44,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bll.store import db  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -173,7 +174,7 @@ def _pick_in_switcher(monkeypatch, title: str) -> None:
                 hits, problems = search_local(conn, "")
             finally:
                 conn.close()
-            self.set_results(hits, problems)
+            ps.set_results(self, hits, problems)
             lst = self._list                                       # noqa: SLF001
             rows = [i for i in range(lst.count())
                     if lst.item(i).data(role) is not None
@@ -247,7 +248,7 @@ def test_switcher_list_is_plain_text(tmp_path) -> None:
         conn.close()
 
     dlg = QuickSwitcher(pages=_SWITCHER_PAGES, run_search=False)
-    dlg.set_results(found + common, problems)
+    ps.set_results(dlg, found + common, problems)
     texts = dlg.all_texts()
     assert any("山东冠鲁" in t for t in texts), texts
     assert any("月底对账" in t for t in texts), texts

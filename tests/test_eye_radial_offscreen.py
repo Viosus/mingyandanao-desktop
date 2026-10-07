@@ -65,6 +65,7 @@ from ui.widgets.eye_bubbles import (  # noqa: E402
     local_progress,
 )
 from ui.widgets.eye_geometry import FAN_TURN_DEGREES, radial_layout, ring_radius  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -330,13 +331,13 @@ def test_the_pop_animation_staggers_and_reaches_the_end(eye_and_menu) -> None:
     menu.show_at(eye)
     chips = menu.buttons()
     assert not menu.isHidden()
-    assert menu.animating()
+    assert ps.animating(menu)
     assert all(c.progress() == 0.0 for c in chips), "刚冒出来那一刻一颗都还没露"
     # 跑到一半：前面那颗比后面那颗先露
     assert _spin_until(lambda: chips[0].progress() > 0.0)
-    if menu.animating():
+    if ps.animating(menu):
         assert chips[0].progress() >= chips[-1].progress()
-    assert _spin_until(lambda: not menu.animating())
+    assert _spin_until(lambda: not ps.animating(menu))
     assert all(c.progress() == 1.0 for c in chips), [c.progress() for c in chips]
     assert not menu.isHidden()
 
@@ -345,7 +346,7 @@ def test_finish_now_jumps_the_pop_to_the_end(eye_and_menu) -> None:
     eye, menu = eye_and_menu
     menu.show_at(eye)
     menu._finish_now()                                       # noqa: SLF001
-    assert not menu.animating()
+    assert not ps.animating(menu)
     assert all(c.progress() == 1.0 for c in menu.buttons())
     assert not menu.isHidden()
 
@@ -359,9 +360,9 @@ def test_hide_animated_plays_backwards_then_hides(eye_and_menu) -> None:
     menu._finish_now()                                       # noqa: SLF001
     menu.hide_animated()
     assert not menu.isHidden(), "倒着放的这段时间它还在"
-    assert menu.animating()
+    assert ps.animating(menu)
     assert _spin_until(menu.isHidden, 900), "倒放 180ms 之后该自己藏起来"
-    assert not menu.animating()
+    assert not ps.animating(menu)
 
 
 def test_hide_animated_mid_pop_reverses_from_where_it_is(eye_and_menu) -> None:
@@ -388,18 +389,18 @@ def test_finish_now_while_hiding_hides_at_once(eye_and_menu) -> None:
     assert menu.isHidden()
     # 藏着的时候再叫一次什么都不做
     menu.hide_animated()
-    assert menu.isHidden() and not menu.animating()
+    assert menu.isHidden() and not ps.animating(menu)
 
 
 def test_hiding_stops_the_animation_and_a_new_show_starts_from_nothing(eye_and_menu) -> None:
     eye, menu = eye_and_menu
     menu.show_at(eye)
-    assert menu.animating()
+    assert ps.animating(menu)
     menu.hide()
-    assert not menu.animating()
+    assert not ps.animating(menu)
     menu.show_at(eye)
     assert all(c.progress() == 0.0 for c in menu.buttons())
-    assert menu.animating()
+    assert ps.animating(menu)
 
 
 def test_without_desktop_composition_the_mask_is_the_union_of_the_circles(
@@ -410,7 +411,7 @@ def test_without_desktop_composition_the_mask_is_the_union_of_the_circles(
     eye, menu = eye_and_menu
     menu.show_at(eye)
     _app.processEvents()
-    assert not menu.animating()
+    assert not ps.animating(menu)
     assert all(c.progress() == 1.0 for c in menu.buttons())
     want = QRegion()
     for chip in menu.buttons():
@@ -502,11 +503,11 @@ def test_the_shell_collapses_the_ring_with_the_reverse_animation() -> None:
     bubbles._finish_now()                                    # noqa: SLF001
     assert not bubbles.isHidden()
     win._eye.clicked.emit()                                  # noqa: SLF001
-    assert bubbles.animating()
+    assert ps.animating(bubbles)
     assert bubbles._anim.direction() == QVariantAnimation.Direction.Backward   # noqa: SLF001
     assert not bubbles.isHidden(), "倒放没放完就藏了，那就不叫动画"
     assert _spin_until(lambda: bubbles.isHidden(), 900), "倒放 180ms 之后该自己藏起来"
-    assert not bubbles.animating()
+    assert not ps.animating(bubbles)
     # 收完再点一次：重新冒泡（藏着 = 开关又回到「开」）
     win._eye.clicked.emit()                                  # noqa: SLF001
     assert not bubbles.isHidden()
@@ -524,7 +525,7 @@ def test_clicking_the_eye_while_the_ring_is_collapsing_reopens_it() -> None:
     assert bubbles.collapsing()
     win._eye.clicked.emit()                                  # noqa: SLF001
     assert not bubbles.isHidden()
-    assert bubbles.animating() and not bubbles.collapsing(), "第三下该重新往外冒"
+    assert ps.animating(bubbles) and not bubbles.collapsing(), "第三下该重新往外冒"
     bubbles._finish_now()                                    # noqa: SLF001
     assert all(c.progress() == 1.0 for c in bubbles.buttons())
     bubbles.hide()

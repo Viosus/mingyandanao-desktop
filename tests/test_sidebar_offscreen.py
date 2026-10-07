@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from bll.workflow.stages import StageState  # noqa: E402
 from tests.test_plain_text_ui import _pictograph_in  # noqa: E402
 from ui.widgets.sidebar import STAGE_TO_NAV, Sidebar  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -66,7 +67,7 @@ def test_a_blocked_stage_shows_its_badge_and_why() -> None:
     bar = Sidebar(pages=_ALL)
     bar.set_states(_states())
     check = bar.buttons["check"]
-    assert check.badge_text() == "8 个错误" and check.badge_tone() == "blocked"
+    assert check.badge_text() == "8 个错误" and ps.badge_tone(check) == "blocked"
     assert "对不上" not in check.toolTip() and check._badge.toolTip() == ""      # noqa: SLF001
     assert check.toolTip() in ("", check.label), check.toolTip()
     assert bar.buttons["orders"].badge_text() == "", "资源那一项没卡住，不挂红"
@@ -116,18 +117,18 @@ def test_identity_three_states(monkeypatch) -> None:
     bar = Sidebar(pages=_ALL)
     monkeypatch.setattr(svc, "load_auth_config", lambda: {"enabled": False})
     bar.refresh_identity()
-    assert bar.account_text() == "本机" and bar.account_detail() == "单机模式"
+    assert ps.account_text(bar) == "本机" and ps.account_detail(bar) == "单机模式"
 
     monkeypatch.setattr(svc, "load_auth_config", lambda: {"enabled": True})
     monkeypatch.setattr(svc, "current_identity", lambda conf=None: svc.Identity(
         username="张三", membership="pro", via="cloud", server_id="jxqc"))
     bar.refresh_identity()
-    assert bar.account_text() == "张三" and "jxqc" in bar.account_detail()
+    assert ps.account_text(bar) == "张三" and "jxqc" in ps.account_detail(bar)
 
     monkeypatch.setattr(svc, "current_identity", lambda conf=None: svc.Identity(
         username="", membership="basic", via="cache", why_not="登录已过期，请重新登录。"))
     bar.refresh_identity()
-    assert bar.account_text() == "未登录" and "单价" in bar.account_detail()
+    assert ps.account_text(bar) == "未登录" and "单价" in ps.account_detail(bar)
     assert "登录已过期" in bar._account.toolTip()                                   # noqa: SLF001
 
 
@@ -166,8 +167,8 @@ def test_folded_pages_can_be_opened_from_their_owner_menu() -> None:
 def test_all_sidebar_text_is_plain() -> None:
     bar = Sidebar(pages=_ALL)
     bar.set_states(_states())
-    texts = [bar._wordmark.text(), bar._search.toolTip(), bar.account_text(),  # noqa: SLF001
-             bar.account_detail()]
+    texts = [bar._wordmark.text(), bar._search.toolTip(), ps.account_text(bar),  # noqa: SLF001
+             ps.account_detail(bar)]
     assert bar._search.toolTip() == bar._search.accessibleName() == "搜索", "搜索框悬停只是名字"  # noqa: SLF001
     for btn in bar.buttons.values():
         texts += [btn.label, btn.toolTip(), btn.badge_text()]

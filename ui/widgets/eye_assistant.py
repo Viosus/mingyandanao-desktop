@@ -264,9 +264,6 @@ class EyeAssistant(QWidget):
             return QRect(0, 0, 1280, 720)
         return QRect(got[1])
 
-    def screen_name(self) -> str:
-        return self._screen_name
-
     def set_screen_name(self, name: str) -> None:
         """记下停在哪块屏上。那块屏不在也照记——插回来就回到那块上（D9）。"""
         self._screen_name = str(name or "")

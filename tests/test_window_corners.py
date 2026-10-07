@@ -28,6 +28,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -112,20 +113,20 @@ def test_eye_dock_is_rounded_as_a_small_window_and_square_as_half_screen() -> No
         dock.show()
         _app.processEvents()
         assert dock.property("dockMode") == "compact"
-        assert dock.corner_style() in ("mask", "dwm"), dock.corner_style()
-        if dock.corner_style() == "mask":
+        assert ps.corner_style(dock) in ("mask", "dwm"), ps.corner_style(dock)
+        if ps.corner_style(dock) == "mask":
             assert _corners_cut(dock)
 
         dock.set_mode("half")
         _app.processEvents()
         assert dock.property("dockMode") == "half"
-        assert dock.corner_style() == "square", dock.corner_style()
+        assert ps.corner_style(dock) == "square", ps.corner_style(dock)
         assert dock.mask().isEmpty(), "半屏贴着屏幕边，是直角，不该留着遮罩"
 
         dock.set_mode("compact")
         _app.processEvents()
-        assert dock.corner_style() in ("mask", "dwm"), dock.corner_style()
-        if dock.corner_style() == "mask":
+        assert ps.corner_style(dock) in ("mask", "dwm"), ps.corner_style(dock)
+        if ps.corner_style(dock) == "mask":
             assert _corners_cut(dock)
             # 遮罩要跟着大小走：窗变大之后角还在角上，不是留在老尺寸的位置
             dock.resize(dock.width() + 40, dock.height() + 30)
@@ -187,7 +188,7 @@ def test_the_mask_radius_is_not_font_scaled() -> None:
         dock.set_mode("compact")
         dock.show()
         _app.processEvents()
-        if dock.corner_style() == "mask":         # 离屏恒是遮罩；真 Win11 上合成器切的半径由系统定
+        if ps.corner_style(dock) == "mask":       # 离屏恒是遮罩；真 Win11 上合成器切的半径由系统定
             assert dock.mask() == rounded_mask(dock.rect(), 10), "小窗的遮罩没按 QSS 那个 10px 切"
             assert dock.mask() != rounded_mask(dock.rect(), theme.px(10)), "遮罩跟着字号放大了"
     finally:

@@ -230,7 +230,7 @@ def test_a_notice_does_not_clobber_an_alarm() -> None:
     bar.set_alarm(True, "补传完成：成功 0 份，没传成 3 份。")
     bar.notice("没有可返回的上一页", ms=600)
     assert "没有可返回" in bar._alarm_text.text()          # noqa: SLF001 - 短暂替换
-    assert bar.alarm_active, "一句话不该把报警状态清掉"
+    assert bool(bar._alarm_msg), "一句话不该把报警状态清掉"
     bar._end_notice()                                       # noqa: SLF001 - 等价于计时器到点
     assert "没传成 3 份" in bar._alarm_text.text(), "过时要回到报警文字"    # noqa: SLF001
 

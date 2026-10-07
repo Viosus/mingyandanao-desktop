@@ -35,6 +35,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from ui.widgets import eye_assistant as eye_mod  # noqa: E402
 from ui.widgets.eye_assistant import EYE_DEFAULTS, EyeAssistant, eye_setting  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -286,7 +287,7 @@ def test_drag_to_another_screen_records_it(make_eye):
     b = QRect(1600, 0, 1920, 1080)
     eye = make_eye(("A", A), ("B", b))
     eye.drop_at(QPoint(2000, 300))
-    assert eye.screen_name() == "B"
+    assert ps.screen_name(eye) == "B"
     assert _inside(b, eye.geometry())
     assert eye.geometry().topLeft() == QPoint(2000, 300)
 
@@ -294,7 +295,7 @@ def test_drag_to_another_screen_records_it(make_eye):
     c = QRect(-1920, 0, 1920, 1080)
     eye._fake_screens.append(("C", c))                       # noqa: SLF001
     eye.drop_at(QPoint(-1000, 500))
-    assert eye.screen_name() == "C"
+    assert ps.screen_name(eye) == "C"
     assert eye.geometry().topLeft() == QPoint(-1000, 500)
     assert _inside(c, eye.geometry())
 
@@ -309,7 +310,7 @@ def test_removed_screen_falls_back_to_primary_and_keeps_the_saved_name(make_eye)
     eye._fake_screens[:] = [("A", A)]                        # noqa: SLF001 - 拔掉 B
     eye.reposition()
     assert _inside(A, eye.geometry())
-    assert eye.screen_name() == "B", "拔屏不许把存下来的名字冲掉"
+    assert ps.screen_name(eye) == "B", "拔屏不许把存下来的名字冲掉"
 
     eye._fake_screens.append(("B", b))                       # noqa: SLF001 - 插回来
     eye.reposition()

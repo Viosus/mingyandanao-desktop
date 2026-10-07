@@ -29,6 +29,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -323,7 +324,7 @@ def test_kb_delete_asks_through_confirm_dialog_and_honours_the_answer() -> None:
     page._exec_dialogs = False                                       # noqa: SLF001 - 只建不弹
     page._delete_selected()                                          # noqa: SLF001
     dlg = page._last_confirm                                         # noqa: SLF001
-    assert isinstance(dlg, ConfirmDialog) and "删除选中的 1 条记录" in dlg.body_text()
+    assert isinstance(dlg, ConfirmDialog) and "删除选中的 1 条记录" in ps.body_text(dlg)
     assert "要删的" in _kb_titles(), "没人点「删除」就删了"
 
     page._exec_dialogs = True                                        # noqa: SLF001 - 真 exec
@@ -345,7 +346,7 @@ def test_dict_deletes_ask_through_confirm_dialog() -> None:
     page._selected_ids = lambda: [1, 2]                              # noqa: SLF001
     page._delete_selected()                                          # noqa: SLF001
     assert isinstance(page._last_confirm, ConfirmDialog)             # noqa: SLF001
-    assert "删除选中的 2 条话术" in page._last_confirm.body_text()    # noqa: SLF001
+    assert "删除选中的 2 条话术" in ps.body_text(page._last_confirm)  # noqa: SLF001
 
     from bll.knowledge.model import Page
 
@@ -355,7 +356,7 @@ def test_dict_deletes_ask_through_confirm_dialog() -> None:
     page._rules.selected = lambda: [rule]                            # noqa: SLF001
     page._rules.menu_delete = lambda rows: deleted.append(rows) or ""  # noqa: SLF001
     page._rules.delete_selected()                                    # noqa: SLF001
-    assert "删除选中的 1 条 AI 规则" in page._last_confirm.body_text()  # noqa: SLF001
+    assert "删除选中的 1 条 AI 规则" in ps.body_text(page._last_confirm)  # noqa: SLF001
     assert deleted == [], "没人点「删除」就删了"
 
     page._exec_dialogs = True                                        # noqa: SLF001 - 真 exec、点删除

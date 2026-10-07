@@ -36,6 +36,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from bll.sources import importer  # noqa: E402
 from bll.store import blobs, db as db_mod, oss  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _CFG = {
     "enabled": True,
@@ -551,7 +552,7 @@ def _ring_on(page):
 
     def sink(done, total, name, verb=""):
         footer.set_progress(done, total, name, verb)
-        seen.append((done, total, name, footer.progress_showing))
+        seen.append((done, total, name, ps.progress_showing(footer)))
 
     page.progress_sink = sink
     page.progress_done = footer.clear_progress
@@ -601,7 +602,7 @@ def test_orders_page_import_runs_off_the_gui_thread_and_reports_in_the_footer(
     assert upload_tasks.live_tasks(), "任务没起来（还是在界面线程上同步跑的）"
     _pump_until_idle(app)
     assert seen and seen[-1][:3] == (8, 8, "料单.xls") and all(on for *_x, on in seen), seen
-    assert footer.progress_showing is False, "导完了圈还亮着"
+    assert ps.progress_showing(footer) is False, "导完了圈还亮着"
     assert "已处理 1 份文件" in page._hint.text()                # noqa: SLF001 - 最终那句话到了
     assert threads == [app.thread()], "收尾槽没跑在界面线程上"
 
@@ -651,7 +652,7 @@ def test_chat_page_file_import_runs_off_the_gui_thread_and_writes_the_card_when_
     assert any("#41" in t for t in card_texts()), card_texts()
     assert page.context_files() == [{"file_id": 41, "name": "合同.pdf"}]
     assert seen and seen[-1][:3] == (6, 6, "合同.pdf") and all(on for *_x, on in seen), seen
-    assert footer.progress_showing is False
+    assert ps.progress_showing(footer) is False
 
 
 def test_format_page_fetches_a_cloud_file_off_the_gui_thread_then_opens_it(
@@ -692,7 +693,7 @@ def test_format_page_fetches_a_cloud_file_off_the_gui_thread_then_opens_it(
     _pump_until_idle(app)
     assert opened == [(str(local), "料单.xlsx", 9)]
     assert seen and seen[-1][:3] == (4, 4, "料单.xlsx") and all(on for *_x, on in seen), seen
-    assert footer.progress_showing is False
+    assert ps.progress_showing(footer) is False
 
 
 def test_format_page_saves_products_into_the_order_off_the_gui_thread(
@@ -734,7 +735,7 @@ def test_format_page_saves_products_into_the_order_off_the_gui_thread(
     _pump_until_idle(app)
     assert "1 份已存进合同号「JX-7」名下并上云" in page._hint.text()   # noqa: SLF001
     assert seen and seen[-1][:3] == (100, 100, out.name) and all(on for *_x, on in seen), seen
-    assert footer.progress_showing is False
+    assert ps.progress_showing(footer) is False
 
 
 def test_check_page_import_runs_off_the_gui_thread_then_reruns_the_check(
@@ -781,7 +782,7 @@ def test_check_page_import_runs_off_the_gui_thread_then_reruns_the_check(
     _pump_until_idle(app)
     assert reran == [(1, app.thread())], reran                   # 只重跑落到的那一单，且在界面线程上
     assert seen and seen[-1][:3] == (8, 8, "料单.xls") and all(on for *_x, on in seen), seen
-    assert footer.progress_showing is False, "导完了圈还亮着"
+    assert ps.progress_showing(footer) is False, "导完了圈还亮着"
     final = page._hint.text()                                    # noqa: SLF001
     assert "已处理 1 份文件" in final and "已开始重新核对" in final, final
 
@@ -832,7 +833,7 @@ def test_check_page_fetches_this_orders_files_off_the_gui_thread_and_names_what_
     assert "另有 1 份没取回来" in final and "料单.xls" in final and "云端没有这份文件的备份" in final, final
     assert seen and seen[0][:3] == (32, 64, "合同.xls"), seen    # 这一份自己的进度平移到整批上
     assert seen[-1][:2] == (64, 64) and all(on for *_x, on in seen), seen
-    assert footer.progress_showing is False, "取完了圈还亮着"
+    assert ps.progress_showing(footer) is False, "取完了圈还亮着"
 
 
 def test_sync_seam_still_hands_the_final_sentence_back_from_import_paths(app, monkeypatch, tmp_path):

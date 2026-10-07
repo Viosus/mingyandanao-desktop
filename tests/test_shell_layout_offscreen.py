@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -75,7 +76,7 @@ def test_opening_the_ai_panel_splits_fifty_fifty(win) -> None:
     _app.processEvents()
     assert "明言AI" in said
     assert win.chat_mode() == "panel"
-    assert abs(win.work_width() - win.chat_width()) <= 4, (win.work_width(), win.chat_width())
+    assert abs(ps.work_width(win) - win.chat_width()) <= 4, (ps.work_width(win), win.chat_width())
     assert win._chat.host_mode() == "panel"                       # noqa: SLF001
     win.hide_ai_panel()
     assert win.chat_mode() == "closed" and win.is_workspace_open()
@@ -106,7 +107,7 @@ def test_ai_navigation_keeps_the_chat_on_the_right(win) -> None:
     assert said
     assert win.current_page_key() == "check"
     assert win.chat_mode() == "panel"
-    assert win.work_width() >= 560
+    assert ps.work_width(win) >= 560
 
 
 def test_toggle_chat_opens_and_closes(win) -> None:
@@ -184,7 +185,7 @@ def test_ctrl_k_opens_the_quick_switcher(win) -> None:
     win._switch_shortcut.activated.emit()                         # noqa: SLF001
     dlg = win._last_switcher                                      # noqa: SLF001
     assert dlg is not None
-    titles = dlg.visible_titles()
+    titles = ps.visible_titles(dlg)
     assert any("资源" in t for t in titles) and any("报价" in t for t in titles), titles
 
 
@@ -223,7 +224,7 @@ def test_tab_tooltips_are_only_the_titles_even_for_a_windowed_page(win) -> None:
     try:
         assert said == "已把「资源」开到单独的窗口", said
         strip = win._content_header.tab_strip()                  # noqa: SLF001
-        for key in win.open_tabs():
+        for key in ps.open_tabs(win):
             btn = strip.tab_button(key)
             assert btn.toolTip() == btn.title() == btn.accessibleName(), (key, btn.toolTip())
         assert win.open_in_window("chat") == "明言AI 不单独开窗"

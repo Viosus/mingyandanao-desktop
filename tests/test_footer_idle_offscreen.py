@@ -38,7 +38,7 @@ def test_a_fresh_footer_says_nothing_but_the_clock() -> None:
         assert bar._stats.text() == "", "开机时不挂「正在读取统计…」"  # noqa: SLF001
         assert bar._clock.text(), "时钟是数据，照走"                 # noqa: SLF001
         assert bar._clock.toolTip() == "", "时钟不配悬停说明"         # noqa: SLF001
-        assert not bar.alarm_active
+        assert not bool(bar._alarm_msg)
     finally:
         bar.deleteLater()
 

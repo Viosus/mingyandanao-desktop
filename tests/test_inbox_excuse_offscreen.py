@@ -29,6 +29,7 @@ from activity import inbox_board  # noqa: E402
 from bll.inbox import answers, policy  # noqa: E402
 from bll.knowledge.model import INBOX_SENTINEL  # noqa: E402
 from tests.inbox_builders import add_contract, add_file, add_material, add_order  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -157,19 +158,19 @@ def _excuse(panel, key: str, fill) -> str:
 
 def _once(why: str = ""):
     def fill(dlg):
-        dlg.set_why(why)
+        ps.set_why(dlg, why)
         dlg.confirm()
     return fill
 
 
 def _rule(*conds: str, why: str = "本厂习惯，单据上一般不写", mine: bool = False, also: bool = True):
     def fill(dlg):
-        assert dlg.rule_allowed()
-        dlg.pick_rule_mode()
-        dlg.pick_scope(mine)
-        dlg.pick_conds(*conds)
-        dlg.set_why(why)
-        dlg.set_also_waive(also)
+        assert ps.rule_allowed(dlg)
+        ps.pick_rule_mode(dlg)
+        ps.pick_scope(dlg, mine)
+        ps.pick_conds(dlg, *conds)
+        ps.set_why(dlg, why)
+        dlg._also.setChecked(bool(also))
         dlg.confirm()
     return fill
 
@@ -295,7 +296,7 @@ def test_the_rule_option_and_the_rules_button_follow_the_switch(page, switch):
     seen = {}
 
     def look(dlg):
-        seen["allowed"] = dlg.rule_allowed()
+        seen["allowed"] = ps.rule_allowed(dlg)
         dlg.reject()
     _excuse(panel, "rebate", look)
     assert seen["allowed"] is False, "开关关着：只有「只这一单」"
@@ -305,14 +306,14 @@ def test_the_rule_option_and_the_rules_button_follow_the_switch(page, switch):
     assert panel.rules_enabled()
 
     def inspect(dlg):
-        seen.update(allowed=dlg.rule_allowed(), scopes=dlg.scope_names(), conds=dlg.cond_names(),
-                    actions=dlg.action_names(), chosen=dlg.scope_chosen())
-        dlg.pick_rule_mode()
+        seen.update(allowed=ps.rule_allowed(dlg), scopes=ps.scope_names(dlg), conds=ps.cond_names(dlg),
+                    actions=[btn.text() for _code, btn in dlg._action_btns], chosen=ps.scope_chosen(dlg))
+        ps.pick_rule_mode(dlg)
         seen["blank_ok"] = dlg.can_confirm()
-        dlg.set_why("返利另谈")
+        ps.set_why(dlg, "返利另谈")
         seen["ok"] = dlg.can_confirm()
-        seen["text"] = dlg.rule_text()
-        seen["trial"] = dlg.trial_text()
+        seen["text"] = dlg._text.toPlainText()
+        seen["trial"] = ps.trial_text(dlg)
         dlg.reject()
     assert _excuse(panel, "rebate", inspect) == ""
     assert seen["allowed"] and seen["scopes"] == ["所有客户", "只这家：某某门窗"] and seen["chosen"] == "all"
@@ -427,10 +428,10 @@ def test_without_a_customer_the_scope_has_no_default(page, switch):
     seen = {}
 
     def inspect(dlg):
-        dlg.pick_rule_mode()
-        dlg.set_why("没有就算了")
-        seen.update(scopes=dlg.scope_names(), chosen=dlg.scope_chosen(), before=dlg.can_confirm())
-        dlg.pick_scope(False)
+        ps.pick_rule_mode(dlg)
+        ps.set_why(dlg, "没有就算了")
+        seen.update(scopes=ps.scope_names(dlg), chosen=ps.scope_chosen(dlg), before=dlg.can_confirm())
+        ps.pick_scope(dlg, False)
         seen["after"] = dlg.can_confirm()
         dlg.reject()
     _excuse(panel, "rebate", inspect)
@@ -444,10 +445,10 @@ def test_a_rule_on_a_control_item_needs_a_scope(page, switch):
     seen = {}
 
     def inspect(dlg):
-        dlg.pick_rule_mode()
-        dlg.set_why("异形另说")
-        seen.update(ok=dlg.can_confirm(), trial=dlg.trial_text())
-        dlg.pick_conds("加工是中空")
+        ps.pick_rule_mode(dlg)
+        ps.set_why(dlg, "异形另说")
+        seen.update(ok=dlg.can_confirm(), trial=ps.trial_text(dlg))
+        ps.pick_conds(dlg, "加工是中空")
         seen.update(scoped=dlg.can_confirm())
         dlg.reject()
     _excuse(panel, "shape", inspect)
@@ -482,11 +483,11 @@ def test_the_window_shows_unread_files_and_the_trial(page, switch):
     seen = {}
 
     def inspect(dlg):
-        seen["unread"] = dlg.unread_text()
-        dlg.pick_rule_mode()
-        dlg.pick_conds("加工是中空")
-        dlg.set_why("返利另谈")
-        seen["trial"] = dlg.trial_text().splitlines()
+        seen["unread"] = (dlg._unread.text() if not dlg._unread.isHidden() else "")
+        ps.pick_rule_mode(dlg)
+        ps.pick_conds(dlg, "加工是中空")
+        ps.set_why(dlg, "返利另谈")
+        seen["trial"] = ps.trial_text(dlg).splitlines()
         dlg.reject()
     _excuse(panel, "rebate", inspect)
     assert seen["unread"].startswith("这一单有 ") and "AI 没读到内容：DWG / DXF 图纸 1 份、14 天前登记的 1 份、" \
@@ -498,12 +499,12 @@ def test_the_window_shows_unread_files_and_the_trial(page, switch):
     panel = _enter(page, "B")
 
     def mixed(dlg):
-        seen["conds"] = dlg.cond_names()
-        dlg.pick_rule_mode()
-        dlg.pick_conds("加工是中空")
-        seen["mixed"] = dlg.trial_text().splitlines()[0]
-        dlg.pick_conds("加工是中空", "加工是钢化单片")
-        seen["both"] = dlg.trial_text().splitlines()[0]
+        seen["conds"] = ps.cond_names(dlg)
+        ps.pick_rule_mode(dlg)
+        ps.pick_conds(dlg, "加工是中空")
+        seen["mixed"] = ps.trial_text(dlg).splitlines()[0]
+        ps.pick_conds(dlg, "加工是中空", "加工是钢化单片")
+        seen["both"] = ps.trial_text(dlg).splitlines()[0]
         dlg.reject()
     _excuse(panel, "rebate", mixed)
     assert seen["conds"] == ["加工是中空", "加工是钢化单片"]
@@ -603,14 +604,14 @@ def test_the_windows_carry_only_names_and_data(monkeypatch):
     dlg = InboxExcuseDialog(None, **demo_kwargs())
     answer = InboxAnswerDialog(None, label="是否有返利", kind="choice", options=("是", "否"), can_excuse=True)
     try:
-        dlg.pick_rule_mode()
-        dlg.set_why("本厂习惯")
+        ps.pick_rule_mode(dlg)
+        ps.set_why(dlg, "本厂习惯")
         for w, name in ((dlg, "InboxExcuseDialog"), (answer, "InboxAnswerDialog")):
             found = _visible_texts(w) + [("窗口标题", w.windowTitle())]
             assert not _offenders(found)
             assert not runtime_offenders(w, name)
         assert dlg.windowTitle() == "不算缺：封胶"
-        assert dlg.trial_text().splitlines()[0] == "这一单套得上" and dlg.can_confirm()
+        assert ps.trial_text(dlg).splitlines()[0] == "这一单套得上" and dlg.can_confirm()
     finally:
         dlg.deleteLater()
         answer.deleteLater()

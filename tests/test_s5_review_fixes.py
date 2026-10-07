@@ -28,6 +28,7 @@ from bll.brain import settings as brain_settings  # noqa: E402
 from bll.brain.errors import BrainError  # noqa: E402
 from bll.brain.models import Customer, CustomerPage  # noqa: E402
 from tests.test_todo_feed import FakeClient, _card, _feed, _fetch  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -270,7 +271,7 @@ def test_focus_stays_on_the_same_row_across_a_rebuild_and_returns_to_the_header_
     assert focused is bar.rows()[1], f"焦点甩到了 {focused!r}"
     bar.set_items(_bar_items()[:1], "")               # 那一行没了
     _app.processEvents()
-    assert QApplication.focusWidget() is bar.toggle_button(), "行没了焦点该回到栏的头行，不许落到页面别处"
+    assert QApplication.focusWidget() is ps.toggle_button(bar), "行没了焦点该回到栏的头行，不许落到页面别处"
     bar.close()
 
 
@@ -280,7 +281,7 @@ def test_tab_order_runs_from_the_header_into_the_rows() -> None:
     bar = TodoBar()
     bar.set_items(_bar_items(), "")
     rows = bar.rows()
-    assert bar.toggle_button().nextInFocusChain() is rows[0]
+    assert ps.toggle_button(bar).nextInFocusChain() is rows[0]
     chain = rows[0].nextInFocusChain()
     # 手写行里的垃圾桶能 Tab 到，排在这一行后面、下一行前面
     assert chain is rows[0].remove_button() or chain is rows[1]
@@ -353,7 +354,7 @@ def test_building_the_home_page_collapsed_writes_nothing(monkeypatch) -> None:
     monkeypatch.setattr(cfg, "update_ui_config", lambda **kw: writes.append(kw))
     monkeypatch.setattr(home_activity, "_todos_collapsed", lambda: True)
     page = home_activity.HomeActivity()
-    assert page.todo_bar().is_collapsed() is True
+    assert ps.is_collapsed(page.todo_bar()) is True
     assert writes == [], "按配置摆那一下不许写配置"
     page.deleteLater()
     _app.processEvents()

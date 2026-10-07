@@ -36,6 +36,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -136,7 +137,7 @@ def test_collapsed_chat_reopens_fifty_fifty(win) -> None:
     assert not win.is_chat_open()
     win._content_header._chat_btn.click()      # noqa: SLF001
     _app.processEvents()
-    work, chat = win.work_width(), win.chat_width()
+    work, chat = ps.work_width(win), win.chat_width()
     assert chat > 0 and abs(chat - work) <= _HALF_SLACK, f"没有五五分:{[work, chat]}"
 
 

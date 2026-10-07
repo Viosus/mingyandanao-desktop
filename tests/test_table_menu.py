@@ -30,6 +30,7 @@ from PySide6.QtWidgets import QApplication, QTableWidget  # noqa: E402
 from bll.store import db, links, stores  # noqa: E402
 from schemas.order import MaterialLine, MaterialList, MaterialSheet, TaskSheet  # noqa: E402
 from ui.widgets.table_menu import RowMenu, install_row_menu  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -420,7 +421,7 @@ def _files_for_menu() -> list:
 def _settle(view) -> None:
     for _ in range(4):
         _app.processEvents()
-    view.relayout()
+    ps.relayout(view)
     for _ in range(4):
         _app.processEvents()
 
@@ -590,7 +591,7 @@ def test_open_item_greys_out_when_it_cannot_open() -> None:
     calls: list = []
     _table, _tmenu, grid, cmenu, _rows = _pair("order", calls)
     blank = QPoint(grid.viewport().width() - 3, grid.viewport().height() - 3)
-    assert grid.item_at(blank) is None
+    assert ps.item_at(grid, blank) is None
     first = cmenu.build_menu(blank).actions()[0]
     assert first.text() == "打开" and not first.isEnabled() and "先选中" not in first.toolTip()
     grid.selectAll()

@@ -24,6 +24,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bll.store import db, stores  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -53,8 +54,8 @@ def test_startup_is_home_with_the_chat_closed(win) -> None:
 
     assert win.current_page_key() == "home"
     assert win.is_workspace_open() and not win.is_chat_open()
-    assert win.work_width() > 0 and win.chat_width() == 0, (
-        f"启动时 AI 栏没收:{[win.work_width(), win.chat_width()]}")
+    assert ps.work_width(win) > 0 and win.chat_width() == 0, (
+        f"启动时 AI 栏没收:{[ps.work_width(win), win.chat_width()]}")
     assert win._sidebar.isVisibleTo(win)              # noqa: SLF001
     for stage, key in STAGE_TO_NAV.items():
         btn = win._sidebar.buttons.get(key)           # noqa: SLF001
@@ -72,7 +73,7 @@ def test_going_anywhere_expands_the_workspace(win) -> None:
     said = win._go("check")                           # noqa: SLF001
     _app.processEvents()
     assert win.is_workspace_open()
-    assert win.work_width() >= 560
+    assert ps.work_width(win) >= 560
     assert win._stack.currentWidget() is win._pages["check"]  # noqa: SLF001
     assert "核对" in said
 
@@ -105,14 +106,14 @@ def test_collapse_chat_from_the_ai_page_shows_workspace(win) -> None:
     _app.processEvents()
     assert win.toggle_chat() is False
     _app.processEvents()
-    assert win.work_width() > 0 and win.chat_width() == 0, (
-        f"收完对话是空白屏:{[win.work_width(), win.chat_width()]}")
+    assert ps.work_width(win) > 0 and win.chat_width() == 0, (
+        f"收完对话是空白屏:{[ps.work_width(win), win.chat_width()]}")
 
     win._go("chat")                                   # noqa: SLF001
     win.hide_ai_panel()
     _app.processEvents()
     assert win.is_workspace_open() and not win.is_chat_open()
-    assert win.work_width() > 0
+    assert ps.work_width(win) > 0
 
 
 # ---------------------------------------------------------------- 第 5 条 交付分家

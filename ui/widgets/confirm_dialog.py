@@ -81,9 +81,6 @@ class ConfirmDialog(QDialog):
         default.setFocus()
         wire_button_cursors(self)
 
-    def body_text(self) -> str:
-        return self._body.text()
-
 
 def ask(parent: QWidget | None, title: str, body: str, *, confirm_text: str = "确认",
         cancel_text: str = "取消", danger: bool = False) -> bool:

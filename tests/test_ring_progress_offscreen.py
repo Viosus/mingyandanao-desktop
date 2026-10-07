@@ -22,6 +22,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 from PySide6.QtGui import QPixmap  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -89,14 +90,14 @@ def test_done_is_clamped_to_total(ring):
 
 def test_indeterminate_spins_only_while_shown(ring):
     ring.set_indeterminate("大图纸.dwg")
-    assert ring.is_indeterminate and ring._timer.isActive()      # noqa: SLF001
+    assert ps.is_indeterminate(ring) and ring._timer.isActive()  # noqa: SLF001
     assert ring.toolTip() == "正在上传 大图纸.dwg"
     ring.hide()
     assert not ring._timer.isActive(), "藏起来了还在烧 CPU"    # noqa: SLF001
     ring.show()
     assert ring._timer.isActive()                                  # noqa: SLF001
     ring.set_progress(1, 4, "大图纸.dwg")                          # 换回定进度：表停
-    assert not ring.is_indeterminate and not ring._timer.isActive()   # noqa: SLF001
+    assert not ps.is_indeterminate(ring) and not ring._timer.isActive()  # noqa: SLF001
     ring.set_indeterminate("z")
     ring.clear()
     assert ring.isHidden() and not ring._timer.isActive()         # noqa: SLF001
@@ -119,14 +120,14 @@ def test_footer_shows_ring_and_short_text_together_and_clears_them():
     from ui.widgets.footer_bar import FooterBar
 
     bar = FooterBar()
-    assert not bar.progress_showing and bar._ring_text.isHidden()          # noqa: SLF001
+    assert not ps.progress_showing(bar) and bar._ring_text.isHidden()      # noqa: SLF001
     bar.set_progress(2 * _MIB, 8 * _MIB, "料单.xls")
-    assert bar.progress_showing and not bar._ring_text.isHidden()          # noqa: SLF001
-    assert bar.progress_text == "正在上传 料单.xls　25%"
+    assert ps.progress_showing(bar) and not bar._ring_text.isHidden()      # noqa: SLF001
+    assert ps.progress_text(bar) == "正在上传 料单.xls　25%"
     assert bar._ring_text.toolTip() == "正在上传 料单.xls（2.0 / 8.0 MB）"   # noqa: SLF001
-    assert _pictographs(bar.progress_text) == []
+    assert _pictographs(ps.progress_text(bar)) == []
     bar.clear_progress()
-    assert not bar.progress_showing and bar._ring_text.isHidden() and bar.progress_text == ""   # noqa: SLF001
+    assert not ps.progress_showing(bar) and bar._ring_text.isHidden() and ps.progress_text(bar) == ""  # noqa: SLF001
     assert not bar._ring._timer.isActive()                                 # noqa: SLF001
     bar._clock_timer.stop()                                                # noqa: SLF001
 
@@ -136,9 +137,9 @@ def test_footer_zero_total_hides_and_long_names_are_shortened():
 
     bar = FooterBar()
     bar.set_progress(0, 0, "x")
-    assert not bar.progress_showing and bar._ring_text.isHidden()          # noqa: SLF001
+    assert not ps.progress_showing(bar) and bar._ring_text.isHidden()      # noqa: SLF001
     bar.set_progress(1, 2, "")
-    assert bar.progress_text == "正在上传　50%"
+    assert ps.progress_text(bar) == "正在上传　50%"
     long_name = "26.8.13山东冠鲁昌平区北七家镇歇甲庄村(A地块)带单价料单.xls"
     short = _shorten(long_name)
     assert len(short) <= 18 and short.endswith(".xls") and _pictographs(short) == []

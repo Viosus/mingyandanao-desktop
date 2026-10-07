@@ -34,6 +34,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -108,7 +109,7 @@ def test_margin_is_actually_saved(win) -> None:
     saved = (load_ui_config() or {}).get("eye") or {}
     assert list(saved.get("offset") or []) == list(eye.margin())
     assert saved.get("corner") == eye.corner()
-    assert saved.get("screen") == eye.screen_name()
+    assert saved.get("screen") == ps.screen_name(eye)
 
 
 # ---------------------------------------------------------------- 点它有反应

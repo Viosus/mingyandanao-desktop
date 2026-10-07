@@ -39,6 +39,7 @@ from bll.widgets import theme  # noqa: E402
 from tests.probes_brain import (  # noqa: E402
     list_widget,
 )
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -94,7 +95,7 @@ def _grid(width: int = 1100, height: int = 700, items=None):
     view.show()
     view.set_items(_cards() if items is None else items)
     _pump()
-    view.relayout()
+    ps.relayout(view)
     _pump()
     return view
 
@@ -114,13 +115,13 @@ def test_card_grid_paints_from_the_pixmap_cache_on_the_second_pass() -> None:
     view.viewport().repaint()
     first = calls["live"]
     assert first > 0
-    assert view.itemDelegate().cached_pixmaps() >= first
+    assert ps.cached_pixmaps(view.itemDelegate()) >= first
     calls["live"] = 0
     view.viewport().repaint()
     assert calls["live"] == 0, "同样子的卡片第二遍还在从头画"
     # 换一批卡片：上一批的图扔掉
     view.set_items(_cards(12))
-    assert view.itemDelegate().cached_pixmaps() == 0
+    assert ps.cached_pixmaps(view.itemDelegate()) == 0
     view.close()
 
 
@@ -128,14 +129,14 @@ def test_a_hidden_card_grid_lets_go_of_its_pixmaps() -> None:
     """切到别的页（网格藏起来）就把画好的卡片图放掉；再露出来照常现画、重新记上。"""
     view = _grid()
     view.viewport().repaint()
-    assert view.itemDelegate().cached_pixmaps() > 0
+    assert ps.cached_pixmaps(view.itemDelegate()) > 0
     view.hide()
     _pump()
-    assert view.itemDelegate().cached_pixmaps() == 0, "网格藏着还攒着卡片图"
+    assert ps.cached_pixmaps(view.itemDelegate()) == 0, "网格藏着还攒着卡片图"
     view.show()
     _pump()
     view.viewport().repaint()
-    assert view.itemDelegate().cached_pixmaps() > 0
+    assert ps.cached_pixmaps(view.itemDelegate()) > 0
     view.close()
 
 
@@ -156,7 +157,7 @@ def test_cached_cards_look_exactly_like_live_painted_cards() -> None:
     """贴图与现画逐像素一样：常态、选中、悬停（拖放高亮）三种样子都比一遍，两种主题各一遍。"""
     view = _grid(900, 520)
     delegate = view.itemDelegate()
-    keys = view.card_keys()
+    keys = ps.card_keys(view)
     view.select_key(keys[1], scroll=False)
     view.set_drop_row(view.card_model().row_of_key(keys[2]))
     old = theme.current_mode()
@@ -185,7 +186,7 @@ def test_a_theme_switch_still_recolours_cached_cards() -> None:
     from ui.styles.loader import refresh_style_tree
 
     view = _grid(640, 600)
-    rect = view.card_rect(view.card_keys()[0])
+    rect = view.card_rect(ps.card_keys(view)[0])
     point = QPoint(rect.left() + theme.px(6), rect.center().y())
     old = theme.current_mode()
     try:

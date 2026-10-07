@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -117,11 +118,11 @@ def test_grid_shows_two_or_three_columns_at_half_width(monkeypatch, tmp_path):
         page.set_view_mode("cards", remember=False)
         _settle()
         grid = page._order_grid  # noqa: SLF001
-        grid.relayout()
+        ps.relayout(grid)
         _settle()
         assert 2 <= grid.columns() <= 3, grid.columns()
         right = grid.viewport().width()
-        for key in grid.card_keys():
+        for key in ps.card_keys(grid):
             rect = grid.card_rect(key)
             if rect.isValid():
                 assert rect.right() < right, "有卡片越过了视区右边（被切掉半张）"

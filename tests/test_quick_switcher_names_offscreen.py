@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -45,7 +46,7 @@ def test_nothing_found_is_a_bare_fact() -> None:
     dlg = QuickSwitcher(pages=[], run_search=False)
     try:
         dlg._input.setText("冠鲁")                                 # noqa: SLF001
-        dlg.set_results([], [])
+        ps.set_results(dlg, [], [])
         texts = [dlg._list.item(i).text() for i in range(dlg._list.count())]  # noqa: SLF001
         assert texts == ["没有找到「冠鲁」"], texts
     finally:
@@ -59,7 +60,7 @@ def test_page_entries_carry_no_where_to_find_it_line() -> None:
     dlg = QuickSwitcher(pages=_SWITCHER_PAGES, run_search=False)
     try:
         dlg._input.setText("报价")                                 # noqa: SLF001
-        titles = dlg.visible_titles()
+        titles = ps.visible_titles(dlg)
         assert "报价" in titles, titles
         assert not any("里" in t and "「" in t for t in titles), titles
     finally:

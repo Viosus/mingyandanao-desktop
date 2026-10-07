@@ -43,6 +43,7 @@ from PySide6.QtCore import QEvent, QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QHelpEvent, QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QAbstractButton, QApplication, QToolTip  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -100,7 +101,7 @@ def _standalone(width: int = 600):
 
 def test_the_session_starts_with_only_the_start_page_tab(win) -> None:
     assert win._start_page == "home"  # noqa: SLF001
-    assert win.open_tabs() == ["home"]
+    assert ps.open_tabs(win) == ["home"]
     assert _strip(win).keys() == ["home"]
     assert _strip(win).current() == "home"
 
@@ -108,9 +109,9 @@ def test_the_session_starts_with_only_the_start_page_tab(win) -> None:
 def test_opening_pages_registers_tabs_in_order_without_duplicates(win) -> None:
     for key in ("orders", "check", "orders", "kb"):
         win._go(key)  # noqa: SLF001
-    assert win.open_tabs() == ["home", "orders", "check", "kb"]
+    assert ps.open_tabs(win) == ["home", "orders", "check", "kb"]
     strip = _strip(win)
-    assert strip.keys() == win.open_tabs()
+    assert strip.keys() == ps.open_tabs(win)
     assert strip.current() == "kb"
     orders = strip.tab_button("orders")
     # 标题是 ui_actions.PAGE_TITLES 那份（回灌给模型的也是它）；悬停就是标题本身（铁律 12，不说「切到」）
@@ -122,10 +123,10 @@ def test_opening_pages_registers_tabs_in_order_without_duplicates(win) -> None:
 def test_go_chat_adds_no_tab(win) -> None:
     win._go("chat")  # noqa: SLF001
     assert win.is_chat_page()
-    assert win.open_tabs() == ["home"]
+    assert ps.open_tabs(win) == ["home"]
     assert _strip(win).keys() == ["home"]
     win._go("orders")  # noqa: SLF001
-    assert win.open_tabs() == ["home", "orders"]
+    assert ps.open_tabs(win) == ["home", "orders"]
 
 
 # ---------------------------------------------------------------- 点签
@@ -162,14 +163,14 @@ def test_closing_the_current_tab_goes_to_the_right_neighbour_else_left(win) -> N
     said = win.close_tab("orders")
     assert "资源" in said
     assert win.current_page_key() == "check", "关当前那一签先落右邻"
-    assert win.open_tabs() == ["home", "check", "kb"]
+    assert ps.open_tabs(win) == ["home", "check", "kb"]
     assert _strip(win).keys() == ["home", "check", "kb"]
     assert _strip(win).current() == "check"
     win.close_tab("check")
     assert win.current_page_key() == "kb"
     win.close_tab("kb")
     assert win.current_page_key() == "home", "没有右邻就落左邻"
-    assert win.open_tabs() == ["home"]
+    assert ps.open_tabs(win) == ["home"]
 
 
 def test_closing_a_tab_that_is_not_in_front_keeps_the_page_in_front(win) -> None:
@@ -178,7 +179,7 @@ def test_closing_a_tab_that_is_not_in_front_keeps_the_page_in_front(win) -> None
     said = win.close_tab("home")
     assert "首页" in said
     assert win.current_page_key() == "check"
-    assert win.open_tabs() == ["orders", "check"]
+    assert ps.open_tabs(win) == ["orders", "check"]
     assert win.close_tab("home") == "没有这个页签"
 
 
@@ -187,7 +188,7 @@ def test_clicking_the_close_mark_closes_that_tab_and_the_footer_says_so(win) -> 
     win._go("check")  # noqa: SLF001
     btn = _strip(win).tab_button("orders")
     _click(btn, pos=btn.close_rect().center())
-    assert win.open_tabs() == ["home", "check"]
+    assert ps.open_tabs(win) == ["home", "check"]
     assert win.current_page_key() == "check", "点关闭标不会先把那一签「点亮」"
     assert "资源" in win._footer._alarm_text.text()  # noqa: SLF001
 
@@ -195,10 +196,10 @@ def test_clicking_the_close_mark_closes_that_tab_and_the_footer_says_so(win) -> 
 def test_the_last_home_tab_is_not_closed_and_the_reason_is_said(win) -> None:
     """首页是最后一签：关了下一拍就得重开，「已关掉」是假话——所以不关、说清为什么、什么都不动。
     其余的签全开在单独窗口里时同理（主窗口里没有别的可落）。Ctrl+W 走的是同一句。"""
-    assert win.open_tabs() == ["home"]
+    assert ps.open_tabs(win) == ["home"]
     said = win.close_tab("home")
     assert said == "首页是最后一个页签，不关"
-    assert win.open_tabs() == ["home"] and win.current_page_key() == "home"
+    assert ps.open_tabs(win) == ["home"] and win.current_page_key() == "home"
     assert _strip(win).keys() == ["home"] and _strip(win).current() == "home"
     assert _history_keys(win) == [], "没有那趟「关了又重开」留下的历史"
     win._tab_close_shortcut.activated.emit()  # noqa: SLF001
@@ -206,10 +207,10 @@ def test_the_last_home_tab_is_not_closed_and_the_reason_is_said(win) -> None:
     # 其余签全在窗里：首页照样留着
     win._go("orders")  # noqa: SLF001
     win.open_in_window("orders")
-    assert win.current_page_key() == "home" and win.open_tabs() == ["home", "orders"]
+    assert win.current_page_key() == "home" and ps.open_tabs(win) == ["home", "orders"]
     said = win.close_tab("home")
     assert "首页留着不关" in said and "单独的窗口" in said
-    assert win.open_tabs() == ["home", "orders"] and win.current_page_key() == "home"
+    assert ps.open_tabs(win) == ["home", "orders"] and win.current_page_key() == "home"
     win._windows["orders"].close()  # noqa: SLF001
     _app.processEvents()
 
@@ -217,9 +218,9 @@ def test_the_last_home_tab_is_not_closed_and_the_reason_is_said(win) -> None:
 def test_closing_the_last_tab_reopens_home(win) -> None:
     win._go("orders")  # noqa: SLF001
     win.close_tab("home")
-    assert win.open_tabs() == ["orders"]
+    assert ps.open_tabs(win) == ["orders"]
     win.close_tab("orders")
-    assert win.open_tabs() == ["home"]
+    assert ps.open_tabs(win) == ["home"]
     assert win.current_page_key() == "home"
     assert _strip(win).keys() == ["home"] and _strip(win).current() == "home"
     assert "orders" not in _history_keys(win)
@@ -242,7 +243,7 @@ def test_a_windowed_page_keeps_its_tab_in_window_state_and_clicking_it_raises_th
     win._go("orders")  # noqa: SLF001
     win.open_in_window("orders")
     assert win.current_page_key() == "home", "主窗口落回首页"
-    assert "orders" in win.open_tabs(), "名单不动，签只换样子"
+    assert "orders" in ps.open_tabs(win), "名单不动，签只换样子"
     strip = _strip(win)
     btn = strip.tab_button("orders")
     assert btn.state() == "window"
@@ -259,7 +260,7 @@ def test_a_windowed_page_keeps_its_tab_in_window_state_and_clicking_it_raises_th
     assert "orders" not in win.windowed_pages()
     assert strip.tab_button("orders") is btn, "同一颗按钮，不重建"
     assert btn.state() == "" and btn.toolTip() == "资源"
-    assert win.open_tabs() == ["home", "orders"]
+    assert ps.open_tabs(win) == ["home", "orders"]
 
 
 def test_closing_the_tab_of_a_windowed_page_leaves_the_window_alone(win) -> None:
@@ -268,13 +269,13 @@ def test_closing_the_tab_of_a_windowed_page_leaves_the_window_alone(win) -> None
     said = win.close_tab("orders")
     assert "那扇窗没动" in said
     assert "orders" in win.windowed_pages()
-    assert "orders" not in win.open_tabs()
+    assert "orders" not in ps.open_tabs(win)
     assert "orders" not in _strip(win).keys()
     win._windows["orders"].close()  # noqa: SLF001
     _app.processEvents()
-    assert win.open_tabs() == ["home"], "放回栈里也不自动补签"
+    assert ps.open_tabs(win) == ["home"], "放回栈里也不自动补签"
     win._go("orders")  # noqa: SLF001
-    assert win.open_tabs() == ["home", "orders"], "再切到它才又有签"
+    assert ps.open_tabs(win) == ["home", "orders"], "再切到它才又有签"
 
 
 # ---------------------------------------------------------------- 快捷键
@@ -283,13 +284,13 @@ def test_ctrl_w_closes_the_current_tab_and_says_so_when_there_is_nothing_to_clos
     assert win._tab_close_shortcut.key() == QKeySequence("Ctrl+W")  # noqa: SLF001
     win._go("orders")  # noqa: SLF001
     win._tab_close_shortcut.activated.emit()  # noqa: SLF001
-    assert win.open_tabs() == ["home"]
+    assert ps.open_tabs(win) == ["home"]
     assert win.current_page_key() == "home"
     assert "资源" in win._footer._alarm_text.text()  # noqa: SLF001
     win._go("chat")  # noqa: SLF001
     win._tab_close_shortcut.activated.emit()  # noqa: SLF001
     assert "没有可关的页签" in win._footer._alarm_text.text()  # noqa: SLF001
-    assert win.open_tabs() == ["home"]
+    assert ps.open_tabs(win) == ["home"]
 
 
 def test_ctrl_tab_cycles_through_the_tabs_and_wraps(win) -> None:
@@ -322,7 +323,7 @@ def test_ctrl_tab_skips_tabs_open_in_a_window_and_says_so_when_none_is_left(win)
     win._go("check")  # noqa: SLF001
     win.open_in_window("orders")
     win._go("home")  # noqa: SLF001
-    assert win.open_tabs() == ["home", "orders", "check"]
+    assert ps.open_tabs(win) == ["home", "orders", "check"]
     raised = []
     win._raise_window = raised.append  # noqa: SLF001
     nxt = win._tab_next_shortcut.activated  # noqa: SLF001
@@ -338,7 +339,7 @@ def test_ctrl_tab_skips_tabs_open_in_a_window_and_says_so_when_none_is_left(win)
     assert raised == [], "键盘轮签一次都不该去抬那扇窗"
     # 其余签全在窗里：说一声、停在原地
     win.close_tab("check")
-    assert win.open_tabs() == ["home", "orders"] and win.current_page_key() == "home"
+    assert ps.open_tabs(win) == ["home", "orders"] and win.current_page_key() == "home"
     nxt.emit()
     assert win.current_page_key() == "home"
     assert "其余页签都开在单独的窗口里" in win._footer._alarm_text.text()  # noqa: SLF001
@@ -370,7 +371,7 @@ def test_ctrl_tab_is_handed_to_the_inner_tab_widget_that_has_focus(win) -> None:
     win._tab_prev_shortcut.activated.emit()  # noqa: SLF001
     assert inner.currentIndex() == 0 and win.current_page_key() == "orders"
     # 焦点离开那排之后照旧轮外面的签：资源是最后一签，往后绕回首页
-    assert win.open_tabs() == ["home", "check", "orders"]
+    assert ps.open_tabs(win) == ["home", "check", "orders"]
     orders.setFocus()
     inner.clearFocus()
     _app.processEvents()
@@ -383,17 +384,17 @@ def test_ctrl_tab_is_handed_to_the_inner_tab_widget_that_has_focus(win) -> None:
 def test_opening_a_never_visited_page_in_a_window_gives_it_a_tab(win) -> None:
     """侧栏右键「开到单独的窗口」开的是一页从没切到过的页：那扇窗在顶栏上得有影子，
     关窗放回栈里之后人也得有地方点到它。"""
-    assert "kb" not in win.open_tabs()
+    assert "kb" not in ps.open_tabs(win)
     said = win.open_in_window("kb")
     assert "单独的窗口" in said
-    assert win.open_tabs() == ["home", "kb"]
+    assert ps.open_tabs(win) == ["home", "kb"]
     btn = _strip(win).tab_button("kb")
     assert btn is not None and btn.state() == "window"
     assert btn.toolTip() == btn.title(), "悬停只是标题（铁律 12）"
     assert win.current_page_key() == "home", "主窗口没动"
     win._windows["kb"].close()  # noqa: SLF001
     _app.processEvents()
-    assert win.open_tabs() == ["home", "kb"] and btn.state() == ""
+    assert ps.open_tabs(win) == ["home", "kb"] and btn.state() == ""
     _click_tab(win, "kb")
     assert win.current_page_key() == "kb"
 
@@ -441,7 +442,7 @@ def test_tab_text_is_plain_and_the_close_mark_is_painted_not_typed(win) -> None:
     try:
         strip = _strip(win)
         assert strip.tab_button("orders").state() == "window"
-        for key in win.open_tabs():
+        for key in ps.open_tabs(win):
             btn = strip.tab_button(key)
             assert btn.objectName() == "pageTab"
             assert btn.text() == "", "签上不写字（标题是画的）"
@@ -454,7 +455,7 @@ def test_tab_text_is_plain_and_the_close_mark_is_painted_not_typed(win) -> None:
                 bad = [c for c in s if any(lo <= ord(c) <= hi for lo, hi in _PICTOGRAPHS)]
                 assert not bad, f"{key}: {bad}"
         for side in ("left", "right"):
-            zone = strip.edge_zone(side)
+            zone = ps.edge_zone(strip, side)
             assert zone.toolTip() and zone.accessibleName() == zone.toolTip()
             assert zone.toolTip() == tab_strip.EDGE_TIPS[side] and len(zone.toolTip()) <= 6, \
                 "边缘指路标的悬停只是名字（铁律 12，不接「点一下往左看」）"
@@ -475,7 +476,7 @@ def test_every_tab_is_wired_for_the_press_feedback(win) -> None:
 
     win._go("orders")  # noqa: SLF001
     win._go("check")  # noqa: SLF001
-    for key in win.open_tabs():
+    for key in ps.open_tabs(win):
         btn = _strip(win).tab_button(key)
         assert not pf.excluded(btn)
         assert pf.is_wired(btn), f"{key} 那一签没接上按下的波纹"
@@ -502,7 +503,7 @@ def test_the_strip_stays_in_the_title_bar_left_of_the_caption_buttons_when_it_ov
     for key in _MANY_TABS:
         win._go(key)  # noqa: SLF001
     _app.processEvents()
-    assert len(win.open_tabs()) == len(_MANY_TABS) + 1
+    assert len(ps.open_tabs(win)) == len(_MANY_TABS) + 1
     header = win._content_header  # noqa: SLF001
     bar = win._title_bar  # noqa: SLF001
     strip = _strip(win)
@@ -523,7 +524,7 @@ def test_the_strip_stays_in_the_title_bar_left_of_the_caption_buttons_when_it_ov
     assert cur.geometry().left() >= 0 and cur.geometry().right() <= strip.width()
     # 这排的下限只有一签宽，工作区 600 的下限不是它顶出来的；每一签宽在 56～140 之间
     assert strip.minimumSizeHint().width() <= T.px(ts.TAB_MIN_W)
-    for key in win.open_tabs():
+    for key in ps.open_tabs(win):
         w = strip.tab_button(key).width()
         assert T.px(ts.TAB_MIN_W) <= w <= T.px(ts.TAB_MAX_W), f"{key}: {w}"
 
@@ -556,32 +557,32 @@ def test_a_chevron_zone_marks_the_clipped_side_and_clicking_it_scrolls_one_tab()
     try:
         strip.set_tabs([(f"k{i}", f"很长的页面标题第{i}张", "") for i in range(8)])
         assert strip.content_width() > strip.width() and strip.offset() == 0
-        assert strip.edge_shown("right") and not strip.edge_shown("left"), "只裁了右边"
-        right = strip.edge_zone("right")
+        assert ps.edge_shown(strip, "right") and not ps.edge_shown(strip, "left"), "只裁了右边"
+        right = ps.edge_zone(strip, "right")
         assert right.geometry().right() == strip.width() - 1 and right.width() == T.px(ts.EDGE_ZONE_W)
         assert right.height() == strip.height()
         assert right.toolTip() == ts.EDGE_TIPS["right"] and right.accessibleName() == right.toolTip()
         _click(right, pos=QPoint(right.width() // 2, right.height() // 2))
         first_w = strip.tab_button("k0").width() + T.px(ts.SPACING)
         assert strip.offset() == first_w, "点右边那块 = 往右滚一签（贴着右边被遮住的那一签那么宽）"
-        assert strip.edge_shown("left") and strip.edge_shown("right"), "两边都有被遮住的"
-        left = strip.edge_zone("left")
+        assert ps.edge_shown(strip, "left") and ps.edge_shown(strip, "right"), "两边都有被遮住的"
+        left = ps.edge_zone(strip, "left")
         assert left.geometry().left() == 0
         _click(left, pos=QPoint(left.width() // 2, left.height() // 2))
-        assert strip.offset() == 0 and not strip.edge_shown("left")
+        assert strip.offset() == 0 and not ps.edge_shown(strip, "left")
         # 滚到最后一签：右边露全了，右块收掉
         strip.set_current("k7")
-        assert strip.edge_shown("left") and not strip.edge_shown("right")
+        assert ps.edge_shown(strip, "left") and not ps.edge_shown(strip, "right")
         # 当前签在中间时两块都在，而它不被任何一块压着
         strip.set_current("k3")
         cur = strip.tab_button("k3").geometry()
-        assert strip.edge_shown("left") and strip.edge_shown("right")
-        assert cur.left() >= strip.edge_zone("left").geometry().right()
-        assert cur.right() <= strip.edge_zone("right").geometry().left()
+        assert ps.edge_shown(strip, "left") and ps.edge_shown(strip, "right")
+        assert cur.left() >= ps.edge_zone(strip, "left").geometry().right()
+        assert cur.right() <= ps.edge_zone(strip, "right").geometry().left()
         # 都放得下：一块都没有（滚过的那段也收回来）
         strip.set_tabs([("a", "甲", ""), ("b", "乙", "")])
         assert strip.content_width() <= strip.width() and strip.offset() == 0
-        assert not strip.edge_shown("left") and not strip.edge_shown("right")
+        assert not ps.edge_shown(strip, "left") and not ps.edge_shown(strip, "right")
         # 指路标不是一颗键（没有 pressed，不进波纹那一套），上面没有字，箭头是画的
         assert not isinstance(right, QAbstractButton)
     finally:
@@ -603,11 +604,11 @@ def test_the_chevron_zone_shows_up_in_the_real_header_when_the_tabs_overflow(win
     assert strip.content_width() > strip.width() > 0
     assert strip.backdrop_token() == "bg.chrome" and strip.hover_token() == "bg.navHover"
     # 当前是最后一签：左边有被遮的、右边露全了
-    assert strip.edge_shown("left") and not strip.edge_shown("right")
+    assert ps.edge_shown(strip, "left") and not ps.edge_shown(strip, "right")
     win._go("home")  # noqa: SLF001
     _app.processEvents()
-    assert not strip.edge_shown("left") and strip.edge_shown("right")
-    zone = strip.edge_zone("right")
+    assert not ps.edge_shown(strip, "left") and ps.edge_shown(strip, "right")
+    zone = ps.edge_zone(strip, "right")
     assert zone.isVisible() and zone.geometry().right() == strip.width() - 1
     # 标题栏里：按在指路标上是「点」不是「拖窗」
     center = zone.mapTo(win, QPoint(zone.width() // 2, zone.height() // 2))

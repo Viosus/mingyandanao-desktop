@@ -261,7 +261,8 @@ class EyeDock(QFrame):
         self._key = ""
         self._mode = "compact"
         #: 这扇窗的角此刻是怎么来的："dwm" / "mask"（小窗那一种圆角由谁切）、"square"（半屏直角）、
-        #: "none"（还没显示过）。见 `corner_style`。
+        #: "none"（还没显示过）。程序自己只写不读；用例与排查看它（原先的 `corner_style()` 只有用例在调，
+        #: 2026-10-06 删了，查法在 `tests/probes_shell.py`）。
         self._corner_style = "none"
         #: 冲着哪只眼睛开的（摆位用）
         self._eye: QWidget | None = owner
@@ -450,11 +451,6 @@ class EyeDock(QFrame):
         self._apply_corners()
         if changed:
             self.mode_changed.emit(mode)
-
-    def corner_style(self) -> str:
-        """这扇窗的角此刻是怎么来的："dwm" / "mask"（小窗圆角由谁切）、"square"（半屏直角）、
-        "none"（还没显示过）。用例与排查用。"""
-        return self._corner_style
 
     def _apply_corners(self) -> None:
         """小窗那一种切圆角，半屏那一种还原直角（贴着屏幕边，圆角会露出一道缝）。

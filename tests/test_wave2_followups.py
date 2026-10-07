@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 
 from PySide6.QtWidgets import QApplication
+from tests import probes_shell as ps
 
 _app = QApplication.instance() or QApplication([])
 
@@ -19,11 +20,11 @@ def test_footer_ring_spins_without_a_percentage_when_the_total_is_unknown():
 
     bar = FooterBar()
     bar.set_progress(0, -1, "冠鲁料单.xls", "自动核对")
-    assert bar._ring.is_indeterminate                                    # noqa: SLF001
+    assert ps.is_indeterminate(bar._ring)                                # noqa: SLF001
     text = bar._ring_text.text()                                          # noqa: SLF001
     assert text.startswith("自动核对") and "冠鲁料单.xls" in text and "%" not in text
     bar.set_progress(1, 2, "冠鲁料单.xls", "正在上传")                     # 换回定进度：照旧写百分比
-    assert not bar._ring.is_indeterminate and "50%" in bar._ring_text.text()   # noqa: SLF001
+    assert not ps.is_indeterminate(bar._ring) and "50%" in bar._ring_text.text()  # noqa: SLF001
     bar.clear_progress()
     assert bar._ring.isHidden()                                           # noqa: SLF001
 

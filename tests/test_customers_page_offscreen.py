@@ -85,6 +85,7 @@ from tests.probes_brain import (  # noqa: E402
     tab_titles,
     trigger_action,
 )
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -344,7 +345,7 @@ def test_blocked_network_shows_the_reason_not_an_empty_list() -> None:
     assert "还没有" not in msg
     assert page.count_text() == "" and page.more_text() == ""
     assert page.list_state().action_text() == ""            # 断网：重试没用，不摆键
-    assert page.grid().card_keys() == []
+    assert ps.card_keys(page.grid()) == []
     # AI / 首页要新建客户：如实回原因，不打开编辑区
     out = page.apply_params({"focus": "new"})
     assert "测试不联网" in out and not page.showing_detail()
@@ -378,7 +379,7 @@ def test_offline_says_not_fetched_and_never_empty() -> None:
     fake.fail.clear()
     trigger_action(page.list_state())
     assert page.wait_idle(5000)
-    assert page.grid().card_keys() == [1, 2, 3] and page.count_text() == "3"
+    assert ps.card_keys(page.grid()) == [1, 2, 3] and page.count_text() == "3"
 
 
 def test_both_empty_variants_and_the_query_variant(monkeypatch) -> None:
@@ -410,7 +411,7 @@ def test_cards_and_load_more_with_total(monkeypatch) -> None:
     fake = FakeBrain()
     page = _page(fake, page_size=2, monkeypatch=monkeypatch, admin=True)
     _enter(page)
-    assert page.grid().card_keys() == [1, 2]
+    assert ps.card_keys(page.grid()) == [1, 2]
     assert page.more_text() == "加载更多（共 3 家）" and page.count_text() == "3"
     items = page.grid().card_model().items()
     first = items[0]
@@ -427,7 +428,7 @@ def test_cards_and_load_more_with_total(monkeypatch) -> None:
     assert page.buttons()["more"].toolTip() == ""                # 键上的字就是进度，不挂悬停
     assert page.wait_idle(5000)
     assert fake.called("list_customers")[-1][1:] == ("", 2, 2)
-    assert page.grid().card_keys() == [1, 2, 3] and page.more_text() == ""
+    assert ps.card_keys(page.grid()) == [1, 2, 3] and page.more_text() == ""
     assert page.list_state().isHidden()
 
 
@@ -449,7 +450,7 @@ def test_search_is_debounced_into_one_request() -> None:
     assert page.wait_idle(5000)
     sent = fake.called("list_customers")[before:]
     assert [c[1] for c in sent] == ["冠鲁"]                    # 两个字只发了一次
-    assert page.grid().card_keys() == [1]
+    assert ps.card_keys(page.grid()) == [1]
     # 回车立刻问
     QTest.keyClick(page.search_box(), Qt.Key.Key_Return)
     assert page.wait_idle(5000)
@@ -562,7 +563,7 @@ def test_delete_asks_first_then_deletes() -> None:
     assert fake.called("delete_customer") == [("delete_customer", 1)]
     assert not page.showing_detail()
     assert page.list_state().message().startswith("已删除「山东冠鲁」")
-    assert 1 not in page.grid().card_keys()
+    assert 1 not in ps.card_keys(page.grid())
 
 
 def test_contacts_change_rereads_and_asks_on_conflict() -> None:
@@ -832,7 +833,7 @@ def test_apply_params_customer_id_and_keyword() -> None:
     assert "米兰" in out
     assert page.wait_idle(5000)
     assert not page.showing_detail() and page.search_box().text() == "米兰"
-    assert page.grid().card_keys() == [3]
+    assert ps.card_keys(page.grid()) == [3]
     assert page.apply_params({"whatever": 1}) == "已打开「客户」页"
     # 认不得的 focus：照常进页、照常取列表
     page2 = _page(fake)
@@ -870,7 +871,7 @@ def test_account_change_clears_the_data(monkeypatch) -> None:
     fake = FakeBrain()
     page = _page(fake)
     _enter(page)
-    assert page.grid().card_keys() == [1, 2, 3]
+    assert ps.card_keys(page.grid()) == [1, 2, 3]
     _open(page, 1)
     page.editor().edit("industry").setText("门窗")
 
@@ -1036,11 +1037,11 @@ def test_b1_identity_lost_on_the_list_keeps_the_cards(monkeypatch) -> None:
     fake = FakeBrain()
     page = _page(fake)
     _enter(page)
-    assert page.grid().card_keys() == [1, 2, 3]
+    assert ps.card_keys(page.grid()) == [1, 2, 3]
     who["now"] = ("", "", LOST)
     page.on_identity_changed()
     assert page.wait_idle(5000)
-    assert page.grid().card_keys() == [1, 2, 3]                # 数据留着
+    assert ps.card_keys(page.grid()) == [1, 2, 3]              # 数据留着
     assert page.list_state().message() == ca.LOCKED_LIST + LOST
     assert page.list_state().action_text() == ""
     calls = len(fake.called("list_customers"))
@@ -1152,12 +1153,12 @@ def test_b3_load_more_refetches_when_the_order_shifted() -> None:
     fake = FakeBrain()
     page = _page(fake, page_size=2)
     _enter(page)
-    assert page.grid().card_keys() == [1, 2]
+    assert ps.card_keys(page.grid()) == [1, 2]
     fake.order = [3, 1, 2]
     page.load_more()
     assert page.wait_idle(5000)
     assert fake.called("list_customers")[-1][1:] == ("", 4, 0)     # 已有 2 家 + 一页 2 家，从头取
-    assert page.grid().card_keys() == [3, 1, 2]
+    assert ps.card_keys(page.grid()) == [3, 1, 2]
     assert page.more_text() == "" and page.count_text() == "3"
 
 
@@ -1440,7 +1441,7 @@ def test_b11_customer_id_as_a_string_and_an_unreadable_one() -> None:
     said = page2.on_enter({"customer_id": "abc"})
     assert said.startswith("客户编号「abc」认不出")
     assert page2.wait_idle(5000)
-    assert page2.grid().card_keys() == [1, 2, 3]
+    assert ps.card_keys(page2.grid()) == [1, 2, 3]
     assert "客户编号「abc」认不出" in page2.list_state().message()
 
 
@@ -1485,7 +1486,7 @@ def test_b12_right_click_and_the_menu_entry_show_the_same_menu() -> None:
     page.show()
     try:
         _app.processEvents()
-        grid.relayout()
+        ps.relayout(grid)
         _app.processEvents()
         rect = grid.card_rect(1)
         assert rect.isValid()
@@ -1714,12 +1715,12 @@ def test_c14_load_more_refetches_when_the_total_changed() -> None:
     fake.customers[4] = {"id": 4, "name": "北京江河", "contacts": []}
     page = _page(fake, page_size=2)
     _enter(page)
-    assert page.grid().card_keys() == [1, 2] and page.more_text() == "加载更多（共 4 家）"
+    assert ps.card_keys(page.grid()) == [1, 2] and page.more_text() == "加载更多（共 4 家）"
     fake.customers.pop(1)                                         # 手机上删了第一页里的那一家
     page.load_more()
     assert page.wait_idle(5000)
     assert fake.called("list_customers")[-1][1:] == ("", 4, 0)    # 从头整段重取
-    assert page.grid().card_keys() == [2, 3, 4]
+    assert ps.card_keys(page.grid()) == [2, 3, 4]
     assert page.count_text() == "3" and page.more_text() == ""
 
 
@@ -1814,7 +1815,7 @@ def test_c16_list_delete_failure_after_leaving_is_kept() -> None:
     st = page.list_state()
     assert "没删掉「金昌达」" in st.message(), st.message()
     assert st.property("tone") == "warn"
-    assert page.grid().card_keys() == [1, 2, 3]
+    assert ps.card_keys(page.grid()) == [1, 2, 3]
 
 
 def test_c16_offer_after_a_failed_list_delete_does_not_cover_the_failure() -> None:
@@ -1913,7 +1914,7 @@ def test_c8_window_hooks_enter_once_and_leave_keeps_the_notice() -> None:
     page = _page(fake)
     assert page.on_enter(None) == ""                              # open_in_window 补的那一次
     assert page.wait_idle(5000)
-    assert len(fake.called("list_customers")) == 1 and page.grid().card_keys() == [1, 2, 3]
+    assert len(fake.called("list_customers")) == 1 and ps.card_keys(page.grid()) == [1, 2, 3]
     _open(page, 2)
     page.editor().edit("short_name").setText("金")
     fake.delay["update_customer"] = 0.2

@@ -44,6 +44,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from bll.store import db as db_mod  # noqa: E402
 from bll.workflow.stages import STAGE_ORDER, stage_states  # noqa: E402
 from ui.widgets.sidebar import STAGE_TO_NAV, Sidebar  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -118,7 +119,7 @@ def test_a_blocked_stage_turns_its_item_red_and_greys_the_rest(tmp_path) -> None
     bar = Sidebar()
     bar.set_states(states)
     check = bar.buttons["check"]
-    assert check.badge_text() == "8 个错误" and check.badge_tone() == "blocked"
+    assert check.badge_text() == "8 个错误" and ps.badge_tone(check) == "blocked"
     # 悬停不说为什么卡住（铁律 12）：图标轨上只是它的名字，展开时什么都没有
     assert check.toolTip() == check.label, check.toolTip()
     assert check._badge.toolTip() == ""                          # noqa: SLF001
@@ -128,8 +129,8 @@ def test_a_blocked_stage_turns_its_item_red_and_greys_the_rest(tmp_path) -> None
 
     orders = bar.buttons["orders"]
     assert orders.badge_text() == "", "报价、交付还没轮到，接单已经做完——资源那一项不该有角标"
-    assert orders.badge_tone() != "blocked"
-    red = [k for k, b in bar.buttons.items() if b.badge_text() and b.badge_tone() == "blocked"]
+    assert ps.badge_tone(orders) != "blocked"
+    red = [k for k, b in bar.buttons.items() if b.badge_text() and ps.badge_tone(b) == "blocked"]
     assert red == ["check"], f"只有卡住的那一步是红的：{red}"
 
 
@@ -156,9 +157,9 @@ def test_a_shared_item_speaks_for_the_step_that_needs_doing(tmp_path) -> None:
     bar.set_states(states)
     orders = bar.buttons["orders"]
     assert orders._badge.isHidden(), "图标轨上只画卡住的红点，「缺料单」这种正常角标不摆"  # noqa: SLF001
-    assert orders.badge_text() == "" and orders.badge_tone() == "normal"
+    assert orders.badge_text() == "" and ps.badge_tone(orders) == "normal"
     bar.set_collapsed(False)
-    assert orders.badge_text() == "缺料单" and orders.badge_tone() == "normal"
+    assert orders.badge_text() == "缺料单" and ps.badge_tone(orders) == "normal"
 
     # 乙：接单、核对、报价都做完了，轮到交付——做完的「1 单」「1 版」不许占着角标。
     # （原先还锁「悬停里说得出交付这一步还差什么」，2026-09-28 铁律 12 起角标不配悬停说明）
@@ -184,12 +185,12 @@ def test_active_page_highlight_is_separate_from_stage_state(tmp_path) -> None:
     assert bar.buttons["orders"].badge_text() == ""
     check = bar.buttons["check"]
     assert not check.isChecked()
-    assert check.badge_text() == "8 个错误" and check.badge_tone() == "blocked", \
+    assert check.badge_text() == "8 个错误" and ps.badge_tone(check) == "blocked", \
         "高亮挪走了，卡住的角标不许跟着消失"
 
     bar.set_current("check")                      # 站在卡住的那一步上：亮着，角标也不因此变
     assert check.isChecked()
-    assert check.badge_text() == "8 个错误" and check.badge_tone() == "blocked"
+    assert check.badge_text() == "8 个错误" and ps.badge_tone(check) == "blocked"
 
 
 def test_clicking_a_stage_item_in_the_shell_only_navigates() -> None:
@@ -212,12 +213,12 @@ def test_clicking_a_stage_item_in_the_shell_only_navigates() -> None:
         # 把真库的状态接到侧栏上
         win._refresh_stages()                                      # noqa: SLF001
         check = win._sidebar.buttons["check"]                      # noqa: SLF001
-        assert check.badge_text() == "2 个错误" and check.badge_tone() == "blocked"
+        assert check.badge_text() == "2 个错误" and ps.badge_tone(check) == "blocked"
 
         check.click()
         assert win.current_page_key() == "check"
         assert win._sidebar.current() == "check" and check.isChecked()  # noqa: SLF001
-        assert check.badge_text() == "2 个错误" and check.badge_tone() == "blocked"
+        assert check.badge_text() == "2 个错误" and ps.badge_tone(check) == "blocked"
 
         conn = db_mod.connect()
         try:
@@ -252,7 +253,7 @@ def test_the_shell_has_no_stage_footer_any_more() -> None:
     try:
         assert not hasattr(win, "_stage_footer")
         win._refresh_stages()                                      # noqa: SLF001
-        assert win._sidebar.buttons["check"].badge_tone() == "blocked", "卡住了照样看得出来"  # noqa: SLF001
+        assert ps.badge_tone(win._sidebar.buttons["check"]) == "blocked", "卡住了照样看得出来"  # noqa: SLF001
         lay = win._work_cell.layout()                              # noqa: SLF001
         kids = [lay.itemAt(i).widget() for i in range(lay.count())]
         assert kids == [win._panes], f"工作区那一格里除了页面还摆着别的：{kids}"  # noqa: SLF001

@@ -239,10 +239,6 @@ class QuickSwitcher(QDialog):
         self._problems = problems               # 提示换成这一次的（没问题就收掉）
         self._render()
 
-    def set_results(self, hits, problems=()) -> None:
-        """测试与壳层直接灌结果用（不查库）：算框里现在这个词的结果。"""
-        self._take(self._current_text(), hits, problems)
-
     # ---- 列表 ----
 
     def _render(self) -> None:
@@ -289,11 +285,6 @@ class QuickSwitcher(QDialog):
             if self._list.item(i).data(_ROLE_HIT) is not None:
                 self._list.setCurrentRow(i)
                 return
-
-    def visible_titles(self) -> list[str]:
-        """列表里能选的那几条的文字（测试用）。"""
-        return [self._list.item(i).text() for i in range(self._list.count())
-                if self._list.item(i).data(_ROLE_HIT) is not None]
 
     def all_texts(self) -> list[str]:
         return [self._list.item(i).text() for i in range(self._list.count())] + \

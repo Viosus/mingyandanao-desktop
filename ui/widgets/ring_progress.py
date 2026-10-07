@@ -114,10 +114,6 @@ class RingProgress(QWidget):
     def fraction(self) -> float:
         return (self._done / self._total) if self._total > 0 else 0.0
 
-    @property
-    def is_indeterminate(self) -> bool:
-        return self._indeterminate
-
     # ------------------------------------------------------------ 内部
 
     def _tick(self) -> None:

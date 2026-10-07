@@ -699,9 +699,6 @@ class MainWindow(QMainWindow):
             return "page"
         return "panel" if self.is_chat_open() else "closed"
 
-    def work_width(self) -> int:
-        return 0 if self._work_cell.isHidden() else self._split.sizes()[0]
-
     def chat_width(self) -> int:
         return 0 if self._chat_holder.isHidden() else self._split.sizes()[1]
 
@@ -745,6 +742,8 @@ class MainWindow(QMainWindow):
     #
     # 2026-09-28 第三轮第 1 条（用户：「虽然有了标签页，但是没法拖拽标签页进行左右分页或者客户端多开」）。
     # 状态与动作全在 `activity/split_controller.py`，这里只留一行转调——测试、自检、眼睛按这几个名字找。
+    # 「拖到哪儿算什么」「在那儿松手」两个转调只有用例在调，2026-10-06 删了（用例经 `tests/probes_shell.py`
+    # 直接问 `_split_ctl`）；同一天删的还有 `work_width` / `open_tabs` 两个只给用例看的取值。
 
     def is_split(self) -> bool:
         return self._split_ctl.is_split()
@@ -776,14 +775,6 @@ class MainWindow(QMainWindow):
         if ctl is not None:
             return ctl.off_stack(key)
         return key in self._windows
-
-    def tab_drop_zone(self, key: str, global_pos):
-        """某一签拖到全局点 `global_pos` 上松手算什么（`split_controller.DropZone`）。"""
-        return self._split_ctl.zone(key, global_pos)
-
-    def drop_tab(self, key: str, global_pos) -> str:
-        """某一签在全局点 `global_pos` 上松手（同真拖那一下）。回做了哪一种，什么都没做给空串。"""
-        return self._split_ctl.drop(key, global_pos)
 
     def split_with(self, key: str, side: str) -> bool:
         """把 `key` 那一页摆进工作区的 `side`（left / right）那一半。放不下回 False。"""
@@ -1302,10 +1293,6 @@ class MainWindow(QMainWindow):
 
         page = self._pages.get(key)
         return PAGE_TITLES.get(key) or getattr(page, "page_title", "") or key
-
-    def open_tabs(self) -> list:
-        """现在开着哪几签（按先后）。"""
-        return list(self._open_tabs)
 
     def _sync_tabs(self) -> None:
         """把 `_open_tabs` 摆到顶栏那排页签上：标题、哪一签是当前、哪几签开在单独窗口里 / 在分屏的另一格里。

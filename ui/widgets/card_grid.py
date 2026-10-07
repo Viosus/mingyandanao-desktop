@@ -412,10 +412,6 @@ class CardDelegate(QStyledItemDelegate):
         self._pixmap_bytes = 0
         self._font_key = None
 
-    def cached_pixmaps(self) -> int:
-        """记着几张画好的卡片图（测试与量数用）。"""
-        return len(self._pixmaps)
-
     def _pixmap_budget(self) -> int:
         """画好的卡片图最多占多少字节：视区那么大的三屏，夹在 8～64 MB 之间。
 
@@ -949,12 +945,6 @@ class CardGridView(QListView):
         key = "file_card_height" if self._kind == "file" else "folder_card_height"
         return T.px(self._cfg[key])
 
-    def relayout(self) -> None:
-        """立刻按现在的宽度重排（测试与「刚换了配置」时用；平时 Qt 在改尺寸后自己排）。"""
-        self._apply_geometry()
-        self.doItemsLayout()
-        self.viewport().update()
-
     # ---- 数据 ----
 
     def card_model(self):
@@ -965,11 +955,6 @@ class CardGridView(QListView):
         """换卡片（见 `CardListModel.set_items`）。模型不是 `CardListModel` 时什么都不做。"""
         model = self.card_model()
         return model.set_items(items) if model is not None else False
-
-    def item_at(self, pos: QPoint):
-        """视区坐标下的那一项（`CardItem`，组头也算）；空白处返回 None。"""
-        index = self.indexAt(pos)
-        return index.data(ROLE_ITEM) if index.isValid() else None
 
     def current_item(self):
         """当前那张卡片（组头不算）。"""
@@ -996,13 +981,6 @@ class CardGridView(QListView):
         if model is None:
             return []
         return [model.item(n) for n in self.selected_rows()]
-
-    def card_keys(self) -> list:
-        """所有卡片的 key（按顺序，组头不算）。"""
-        model = self.card_model()
-        if model is None:
-            return []
-        return [model.item(n).key for n in model.card_rows()]
 
     def card_rect(self, key) -> QRect:
         """key 那张卡片在视区里的位置；没有返回空 QRect。"""
@@ -1088,9 +1066,6 @@ class CardGridView(QListView):
         """一张卡片都没有时，视区正中写的那句话（「列不出订单：…」这类）。空串 = 什么都不写。"""
         self._empty_text = str(text or "")
         self.viewport().update()
-
-    def empty_text(self) -> str:
-        return self._empty_text
 
     def showing_empty_text(self) -> bool:
         """此刻视区正中是不是写着那句空态的话（有话、且一张卡片都没有）。"""

@@ -359,18 +359,12 @@ class EyeBubbleMenu(QWidget):
         if backward and not self.isHidden():
             self.hide()
 
-    def animating(self) -> bool:
-        return self._anim.state() == QVariantAnimation.State.Running
-
     def set_leave_ms(self, ms: int) -> None:
         """鼠标离开眼睛与圆钮多久之后自己收（`eye.bubble_leave_ms`，壳层每次冒之前现读一次）。"""
         try:
             self._leave_timer.setInterval(max(1, int(ms)))
         except (TypeError, ValueError):
             self._leave_timer.setInterval(int(EYE_DEFAULTS["bubble_leave_ms"]))
-
-    def leave_ms(self) -> int:
-        return self._leave_timer.interval()
 
     def note_hover(self, inside: bool) -> None:
         """眼睛那边报「鼠标进来了 / 走了」（接 `EyeAssistant.hovered`）。"""

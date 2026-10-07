@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
 
 from bll.auth import service  # noqa: E402
 from bll.auth.tokens import sign_gls1  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _SECRET = "s3cret-not-real"
 
@@ -65,9 +66,9 @@ def test_sidebar_account_shows_the_name_when_logged_in(app, tmp_path, monkeypatc
     bar = Sidebar()
     bar.refresh_identity()
     assert not bar._account.isHidden()                         # noqa: SLF001
-    assert bar.account_text() == "张三"
-    assert "专业" in bar.account_detail() and "jxqc" in bar.account_detail()
-    assert "未登录" not in bar.account_text() + bar.account_detail()
+    assert ps.account_text(bar) == "张三"
+    assert "专业" in ps.account_detail(bar) and "jxqc" in ps.account_detail(bar)
+    assert "未登录" not in ps.account_text(bar) + ps.account_detail(bar)
     bar.deleteLater()
     app.processEvents()
 

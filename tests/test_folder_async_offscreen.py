@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -340,7 +341,7 @@ def test_home_listing_runs_in_the_background_and_says_nothing_until_it_lands(mon
         assert gui_connects == []
         assert not home._list_spinner.isHidden()                         # noqa: SLF001
         assert home._count_badge.isHidden(), "还没数过：不写数"           # noqa: SLF001
-        assert home.folder_grid().empty_text() == "", "没数过：不说「没有订单文件夹」"
+        assert ps.empty_text(home.folder_grid()) == "", "没数过：不说「没有订单文件夹」"
         assert "订单文件夹" not in home.apply_params({}), "没数过的 0 不许回给 AI"
         # 进门那一下又来一次：不另起一趟
         assert orders.folder_feed().refresh() is False

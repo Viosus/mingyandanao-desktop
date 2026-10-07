@@ -87,7 +87,7 @@ for w in [win] + win.findChildren(QWidget):
         w.layout().activate()
 
 hwnd = int(win.winId())            # 建原生窗口 -> WinIdChange -> apply_native；从不 show
-out = {"native": win.chrome.is_native(), "composited": win.chrome.is_composited()}
+out = {"native": win.chrome._native, "composited": win.chrome._composited}
 out["style"] = u.GetWindowLongW(hwnd, -16) & 0xFFFFFFFF
 c, r = wintypes.RECT(), wintypes.RECT()
 u.GetClientRect(hwnd, ctypes.byref(c))
@@ -158,19 +158,21 @@ out["after_leave"] = None
 out["maximized_after_up"] = None
 if out["hits"]["max"] == 9:
     u.SendMessageW(hwnd, 0x00A0, 9, lp)                      # WM_NCMOUSEMOVE, HTMAXBUTTON
-    out["nc_hover"] = mx.nc_hover()
+    out["nc_hover"] = mx._nc_hover
     if out["nc_hover"]:
         out["nc_down_result"] = int(u.SendMessageW(hwnd, 0x00A1, 9, lp))   # WM_NCLBUTTONDOWN
         out["nc_down"] = mx.nc_down()
         u.SendMessageW(hwnd, 0x02A2, 0, 0)                   # WM_NCMOUSELEAVE
-        out["after_leave"] = [mx.nc_hover(), mx.nc_down()]
+        out["after_leave"] = [mx._nc_hover, mx.nc_down()]
         u.SendMessageW(hwnd, 0x00A2, 9, lp)                  # WM_NCLBUTTONUP：没按住，不该切最大化
         out["maximized_after_up"] = win.isMaximized()
 
 if mode == "nocomp":
     out["ncactivate"] = int(u.SendMessageW(hwnd, 0x0086, 1, 0))
     out["nchdrawcaption"] = int(u.SendMessageW(hwnd, 0x00AE, 0, 0))
-    out["border_on"] = win.chrome.border_on()
+    from tests.probes_shell import border_on              # 查法 2026-10-06 起在用例这边
+
+    out["border_on"] = border_on(win.chrome)
     m = win.contentsMargins()
     out["margins"] = [m.left(), m.top(), m.right(), m.bottom()]
 
@@ -273,7 +275,7 @@ win.setGeometry(A["work"][0] + 40, A["work"][1] + 40, 800, 600)
 hwnd = int(win.winId())            # 建原生窗口 -> apply_native；从不 show
 style = (u.GetWindowLongW(hwnd, -16) & 0xFFFFFFFF) | 0x01000000       # WS_MAXIMIZE
 u.SetWindowLongW(hwnd, -16, style - (1 << 32) if style >= (1 << 31) else style)
-out = {"native": win.chrome.is_native(), "zoomed": bool(u.IsZoomed(hwnd)), "monitors": len(monitors)}
+out = {"native": win.chrome._native, "zoomed": bool(u.IsZoomed(hwnd)), "monitors": len(monitors)}
 
 
 def nccalc(rect):
@@ -398,8 +400,8 @@ win.show()
 for _ in range(5):
     app.processEvents()
 hwnd = int(win.winId())
-out = {"native": win.chrome().is_native(), "composited": win.chrome().is_composited(),
-       "snap": win.chrome().snap_layouts_enabled()}
+out = {"native": win.chrome()._native, "composited": win.chrome()._composited,
+       "snap": win.chrome()._snap}
 out["style"] = u.GetWindowLongW(hwnd, -16) & 0xFFFFFFFF
 c, r = wintypes.RECT(), wintypes.RECT()
 u.GetClientRect(hwnd, ctypes.byref(c))
@@ -456,8 +458,10 @@ out["nccalc"] = [rc.left, rc.top, rc.right, rc.bottom]
 out["caption_right"] = cap.mapTo(win, QPoint(cap.width(), 0)).x()
 out["win_width"] = win.width()
 # Win10 / Win7（以及没开合成时）不最大化，窗框给 central 画 1px 窗边、留 1px 内边距：三颗键离窗口最右边差那 1px
-out["border_on"] = bool(win.chrome().border_on())
 from tests.chrome_probe import native_descendants      # 查法 2026-10-04 起在用例这边
+from tests.probes_shell import border_on                # 查法 2026-10-06 起在用例这边
+
+out["border_on"] = bool(border_on(win.chrome()))
 
 out["native_children"] = len(native_descendants(win))
 out["visible"] = bool(u.IsWindowVisible(hwnd))

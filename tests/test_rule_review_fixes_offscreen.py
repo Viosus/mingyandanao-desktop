@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -296,7 +297,7 @@ def test_the_reject_window_says_reject_and_cancelling_changes_nothing(page, monk
     panel.reject_selected()                                          # 不 exec：等于人点了「取消」
     dlg = page._last_confirm                                                         # noqa: SLF001
     assert dlg is not None and dlg.windowTitle() == "确认驳回" and dlg._ok.text() == "驳回"   # noqa: SLF001
-    assert dlg.body_text() == "驳回选中的 1 条提议？驳回后不可恢复。"
+    assert ps.body_text(dlg) == "驳回选中的 1 条提议？驳回后不可恢复。"
     assert _row(rid) is not None, "没点「驳回」就不该驳回"
 
 

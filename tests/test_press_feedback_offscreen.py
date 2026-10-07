@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 from bll.widgets import theme  # noqa: E402
 from tests.test_plain_text_ui import _PAGE_CLASSES  # noqa: E402
 from ui.widgets import press_feedback as pf  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -121,7 +122,7 @@ def test_pressing_raises_one_ripple_on_the_window_and_finish_hides_it() -> None:
     s = pf.spread()
     expected = QRect(btn.mapTo(win, QPoint(0, 0)), btn.size()).adjusted(-s, -s, s, s)
     assert layer.geometry() == expected, f"波纹盖的范围 {layer.geometry()} 不是按钮四周各放 {s}px"
-    assert layer.is_running(), "动画没跑起来"
+    assert ps.is_running(layer), "动画没跑起来"
     assert not layer.isHidden()
     assert layer.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents), \
         "波纹层不能接鼠标，否则松手那一下落不到按钮上"
@@ -132,7 +133,7 @@ def test_pressing_raises_one_ripple_on_the_window_and_finish_hides_it() -> None:
 
     layer._finish()                                   # noqa: SLF001 - 动画到头那条路
     assert layer.isHidden()
-    assert not layer.is_running()
+    assert not ps.is_running(layer)
     win.close()
     win.deleteLater()
     _app.processEvents()
@@ -298,7 +299,7 @@ def test_a_button_moved_to_another_window_gets_a_fresh_ripple_there() -> None:
     _app.processEvents()
     btn.pressed.emit()
     old = _ripples_on(a)[0]
-    assert old.is_running() and old.same_window(btn)
+    assert ps.is_running(old) and old.same_window(btn)
 
     b = QWidget()                                     # 借走：换了爹、换了顶层窗
     QVBoxLayout(b).addWidget(btn)
@@ -307,7 +308,7 @@ def test_a_button_moved_to_another_window_gets_a_fresh_ripple_there() -> None:
     assert btn.window() is b and not old.same_window(btn)
 
     btn.pressed.emit()                                # 老的那圈还在荡，在新窗上又按了一下
-    assert old.isHidden() and not old.is_running(), "老窗名下那一圈该收掉"
+    assert old.isHidden() and not ps.is_running(old), "老窗名下那一圈该收掉"
     fresh = _ripples_on(b)
     assert len(fresh) == 1 and fresh[0] is not old and fresh[0].parent() is b
     s = pf.spread()
@@ -319,7 +320,7 @@ def test_a_button_moved_to_another_window_gets_a_fresh_ripple_there() -> None:
     _app.processEvents()
     layer = fresh[0]
     layer.restart()
-    assert layer.isHidden() and not layer.is_running()
+    assert layer.isHidden() and not ps.is_running(layer)
     for w in (a, b, c):
         w.close()
         w.deleteLater()

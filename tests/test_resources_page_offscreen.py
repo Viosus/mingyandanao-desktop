@@ -26,6 +26,7 @@ from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QCursor, QDragEnterEvent, QDragMoveEvent, QDropEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -208,7 +209,7 @@ def test_cards_and_rows_show_the_same_orders_in_the_same_order(monkeypatch, tmp_
     page.set_sort("order_date", remember=False)
     # 按下单日期、新的在前（缺省）：C（9-20）、A（9-10）、B（8-05）
     assert _table_nos(page) == ["JX-C", "JX-A", "JX-B"]
-    assert page._order_grid.card_keys() == [ids["C"], ids["A"], ids["B"]]   # noqa: SLF001
+    assert ps.card_keys(page._order_grid) == [ids["C"], ids["A"], ids["B"]]  # noqa: SLF001
     headers = [it.title for it in page._folder_model.items() if not it.is_card]  # noqa: SLF001
     assert headers == ["9月", "8月"]
     assert not page._count_badge.isHidden() and page._count_badge.text() == "3"  # noqa: SLF001
@@ -227,7 +228,7 @@ def test_clicking_a_card_only_selects_it_and_double_click_enters(monkeypatch, tm
         page.set_view_mode("cards", remember=False)
         _settle()
         grid = page._order_grid                                    # noqa: SLF001
-        grid.relayout()
+        ps.relayout(grid)
         _settle()
         rect = grid.card_rect(ids["B"])
         assert rect.isValid()
@@ -258,7 +259,7 @@ def test_ctrl_click_keeps_a_multi_selection(monkeypatch, tmp_path) -> None:
     try:
         page.set_view_mode("cards", remember=False)
         _settle()
-        grid.relayout()
+        ps.relayout(grid)
         _settle()
         QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton,
                          pos=grid.card_rect(ids["A"]).center())
@@ -363,7 +364,7 @@ def test_folder_lists_the_five_route_union_and_ignores_the_list_filters(monkeypa
     cell = page._files_table.item(row, 4).text()                   # noqa: SLF001
     assert cell != "未归属" and "JX-A" in cell
     # 文件卡片与表格同一批
-    assert set(page._file_grid.card_keys()) == _file_ids(page)     # noqa: SLF001
+    assert set(ps.card_keys(page._file_grid)) == _file_ids(page)   # noqa: SLF001
     assert page._files_table.columnCount() == 7                    # noqa: SLF001
 
 
@@ -748,7 +749,7 @@ def test_sort_regroups_both_views_and_is_remembered(monkeypatch, tmp_path) -> No
     acts[2].trigger()
     assert page.current_sort() == "contract_no"
     assert _table_nos(page) == ["JX-A", "JX-B", "JX-C"]
-    assert page._order_grid.card_keys() == [ids["A"], ids["B"], ids["C"]]   # noqa: SLF001
+    assert ps.card_keys(page._order_grid) == [ids["A"], ids["B"], ids["C"]]  # noqa: SLF001
     assert all(it.is_card for it in page._folder_model.items()), "按合同号排不分月份组"  # noqa: SLF001
     assert load_ui_config()["cards"]["sort"] == "contract_no"
     assert "不认识" in page.set_sort("乱写的")
@@ -774,7 +775,7 @@ def test_card_row_and_crumb_menus_offer_the_same_items(monkeypatch, tmp_path) ->
     page, ids, _ = _page(monkeypatch, tmp_path, show=True)
     try:
         page.set_view_mode("cards", remember=False)
-        page._order_grid.relayout()                                # noqa: SLF001
+        ps.relayout(page._order_grid)                              # noqa: SLF001
         _settle()
         card_menu = page._order_menu.build_menu(page._order_grid.card_rect(ids["A"]).center())  # noqa: SLF001
         row = _table_nos(page).index("JX-A")
@@ -801,7 +802,7 @@ def test_the_selftest_card_menu_never_picks_an_order_behind_your_back(monkeypatc
     page, ids, _ = _page(monkeypatch, tmp_path, show=True)
     try:
         page.set_view_mode("cards", remember=False)
-        page._order_grid.relayout()                                # noqa: SLF001
+        ps.relayout(page._order_grid)                              # noqa: SLF001
         _settle()
         menu = page.show_card_menu()
         _wait(200)
@@ -838,7 +839,7 @@ def test_dropping_on_a_card_enters_that_folder_and_imports_into_it(monkeypatch, 
     try:
         page.set_view_mode("cards", remember=False)
         grid = page._order_grid                                    # noqa: SLF001
-        grid.relayout()
+        ps.relayout(grid)
         _settle()
         vp = grid.viewport()
         center = grid.card_rect(ids["B"]).center()
@@ -939,7 +940,7 @@ def test_folder_feed_menu_on_another_grid_opens_the_folder_through_navigation(mo
         home_grid.setModel(feed.model)
         home_grid.resize(800, 500)
         home_grid.show()
-        home_grid.relayout()
+        ps.relayout(home_grid)
         _settle()
         said_to_home: list = []
         menu_obj = feed.install_menu(home_grid, on_result=said_to_home.append)
@@ -976,4 +977,4 @@ def test_folder_feed_says_why_when_the_database_is_down(monkeypatch, tmp_path) -
     st = page.folder_feed().state()
     assert st["db_why"] == "还没登录公司账号"
     assert page._order_grid.showing_empty_text()                   # noqa: SLF001
-    assert "列不出订单" in page._order_grid.empty_text() and "还没登录公司账号" in page._order_grid.empty_text()  # noqa: SLF001
+    assert "列不出订单" in ps.empty_text(page._order_grid) and "还没登录公司账号" in ps.empty_text(page._order_grid)  # noqa: SLF001

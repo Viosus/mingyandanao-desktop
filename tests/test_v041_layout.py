@@ -14,7 +14,7 @@
 首页、AI 栏收着（tests/test_v04_pages.py 与 tests/test_shell_layout_offscreen.py 锁）。
 索引栏退休，规则 2 里「索引不自动开」那半句没有对象了（索引的活由 Ctrl+K 快速跳转接了，
 tests/test_quick_search.py 锁）；「会话历史 / 功能栏只听按钮」照旧。
-判「开没开、多宽」一律走 `is_*()` / `work_width()` / `chat_width()`，不拿 `sizes()[n]` 数格子。
+判「开没开、多宽」一律走 `is_*()` / `ps.work_width(win)` / `chat_width()`，不拿 `sizes()[n]` 数格子。
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bll.store import db  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -70,7 +71,7 @@ def test_opening_a_page_from_the_ai_page_splits_fifty_fifty(win) -> None:
     assert said
     assert win.current_page_key() == "check"
     assert win.chat_mode() == "panel", "AI 开了页面，对话被整个收掉了"
-    work, chat = win.work_width(), win.chat_width()
+    work, chat = ps.work_width(win), win.chat_width()
     assert abs(chat - work) <= _HALF_SLACK, f"不是五五分:{[work, chat]}"
 
 
@@ -83,7 +84,7 @@ def test_expand_after_collapse_is_fifty_fifty_not_the_old_layout(win) -> None:
     assert win.toggle_chat() is False      # 收
     assert win.toggle_chat() is True       # 展
     _app.processEvents()
-    work, chat = win.work_width(), win.chat_width()
+    work, chat = ps.work_width(win), win.chat_width()
     assert chat > 0 and abs(chat - work) <= _HALF_SLACK, f"展开回到了老界面:{[work, chat]}"
 
 
@@ -98,13 +99,13 @@ def test_the_ai_page_fills_the_column_not_half_an_empty_workspace(win) -> None:
     win._go("chat")                                    # noqa: SLF001
     _app.processEvents()
     assert win.is_chat_page() and not win.is_workspace_open()
-    assert win.work_width() == 0
+    assert ps.work_width(win) == 0
     assert win.chat_width() >= win._split.width() - 2, (    # noqa: SLF001
         f"对话没占满:{win.chat_width()} / {win._split.width()}")   # noqa: SLF001
 
     win._eye_ctl.on_bubble_picked("chat")             # noqa: SLF001
     _app.processEvents()
-    assert win.is_chat_page() and win.work_width() == 0, "工作区没开，展开对话却劈出了半边空白"
+    assert win.is_chat_page() and ps.work_width(win) == 0, "工作区没开，展开对话却劈出了半边空白"
 
 
 def test_expanding_chat_never_summons_other_panels(win) -> None:

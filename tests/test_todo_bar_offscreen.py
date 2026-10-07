@@ -36,6 +36,7 @@ from activity.home_activity import HomeActivity  # noqa: E402
 from bll.todos.model import TodoItem  # noqa: E402
 from ui.widgets import todo_bar as tb  # noqa: E402
 from ui.widgets.todo_bar import TodoBar  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -143,10 +144,10 @@ def test_rows_show_kind_tags_and_the_badge_counts_open_items(bar) -> None:
     bar.set_items([_stage(), _manual(), _meeting(done=True)], "")
     rows = bar.rows()
     # 单子那种只有真卡住的才叫「卡住」（复核实跑：进行中带角标的也挂着黄色「卡住」，侧栏上它明明是进行中）
-    assert [r.tag_text() for r in rows] == ["进行中", "手写", "会后"]
+    assert [ps.tag_text(r) for r in rows] == ["进行中", "手写", "会后"]
     blocked = TodoItem(kind="stage", key="stage:check", title="核对：2 个错误", blocked=True)
     bar.set_items([blocked, _stage()], "")
-    assert [r.tag_text() for r in bar.rows()] == ["卡住", "进行中"]
+    assert [ps.tag_text(r) for r in bar.rows()] == ["卡住", "进行中"]
     tags = [r.findChild(QLabel, "homeTodoTag") for r in bar.rows()]
     assert [t.property("blocked") for t in tags] == ["true", "false"]
     bar.set_items([_stage(), _manual(), _meeting(done=True)], "")
@@ -187,9 +188,9 @@ def test_rows_cap_at_eight_and_the_rest_is_one_line(bar) -> None:
 def test_only_toggleable_kinds_get_a_check_box_and_only_manual_gets_a_trash(bar) -> None:
     bar.set_items([_stage(), _manual(), _meeting()], "")
     stage, manual, meeting = bar.rows()
-    assert stage.check_box() is None and stage.remove_button() is None
-    assert isinstance(manual.check_box(), QCheckBox) and manual.remove_button() is not None
-    assert isinstance(meeting.check_box(), QCheckBox) and meeting.remove_button() is None
+    assert ps.check_box(stage) is None and stage.remove_button() is None
+    assert isinstance(ps.check_box(manual), QCheckBox) and manual.remove_button() is not None
+    assert isinstance(ps.check_box(meeting), QCheckBox) and meeting.remove_button() is None
     assert manual.remove_button().toolTip() == "删掉这条待办"
     assert all(r.focusPolicy() == Qt.FocusPolicy.StrongFocus for r in bar.rows()), "每一行能 Tab 到"
 
@@ -197,10 +198,10 @@ def test_only_toggleable_kinds_get_a_check_box_and_only_manual_gets_a_trash(bar)
 def test_plus_reveals_the_editor_and_enter_adds(bar) -> None:
     added = []
     bar.added.connect(added.append)
-    editor = bar.add_editor()
+    editor = ps.add_editor(bar)
     # 占位只写字段名本身（2026-09-28 铁律 12：不教「回车记下」）
     assert editor.isHidden() and editor.placeholderText() == "待办"
-    bar.add_button().click()
+    ps.add_button(bar).click()
     assert not editor.isHidden()
     editor.setText("  给冠鲁发对账单  ")
     QTest.keyClick(editor, Qt.Key.Key_Return)
@@ -211,13 +212,13 @@ def test_plus_reveals_the_editor_and_enter_adds(bar) -> None:
 def test_enter_on_an_empty_editor_adds_nothing_and_escape_cancels(bar) -> None:
     added = []
     bar.added.connect(added.append)
-    bar.add_button().click()
-    QTest.keyClick(bar.add_editor(), Qt.Key.Key_Return)
-    assert added == [] and bar.add_editor().isHidden()
-    bar.add_button().click()
-    bar.add_editor().setText("写到一半")
-    QTest.keyClick(bar.add_editor(), Qt.Key.Key_Escape)
-    assert added == [] and bar.add_editor().isHidden() and bar.add_editor().text() == ""
+    ps.add_button(bar).click()
+    QTest.keyClick(ps.add_editor(bar), Qt.Key.Key_Return)
+    assert added == [] and ps.add_editor(bar).isHidden()
+    ps.add_button(bar).click()
+    ps.add_editor(bar).setText("写到一半")
+    QTest.keyClick(ps.add_editor(bar), Qt.Key.Key_Escape)
+    assert added == [] and ps.add_editor(bar).isHidden() and ps.add_editor(bar).text() == ""
 
 
 def test_adding_works_while_collapsed(bar) -> None:
@@ -225,10 +226,10 @@ def test_adding_works_while_collapsed(bar) -> None:
     added = []
     bar.added.connect(added.append)
     bar.set_collapsed(True)
-    bar.add_button().click()
-    assert not bar.add_editor().isHidden() and bar._body.isHidden()   # noqa: SLF001
-    bar.add_editor().setText("收起着记一条")
-    QTest.keyClick(bar.add_editor(), Qt.Key.Key_Return)
+    ps.add_button(bar).click()
+    assert not ps.add_editor(bar).isHidden() and bar._body.isHidden()  # noqa: SLF001
+    ps.add_editor(bar).setText("收起着记一条")
+    QTest.keyClick(ps.add_editor(bar), Qt.Key.Key_Return)
     assert added == ["收起着记一条"]
 
 
@@ -245,7 +246,7 @@ def test_the_check_box_and_the_space_key_emit_done_changed(bar) -> None:
     bar.done_changed.connect(lambda k, d: got.append((k, d)))
     bar.set_items([_manual(), _meeting(done=True), _stage()], "")
     manual, meeting, stage = bar.rows()
-    manual.check_box().click()
+    ps.check_box(manual).click()
     assert got == [("manual:1", True)]
     QTest.keyClick(meeting, Qt.Key.Key_Space)
     assert got[-1] == ("meeting:1:1", False), "空格 = 勾 / 取消勾"
@@ -268,18 +269,18 @@ def test_click_and_enter_activate_the_row(bar) -> None:
 def test_the_toggle_is_an_icon_key_that_emits_only_when_clicked(bar) -> None:
     toggled = []
     bar.toggled.connect(toggled.append)
-    btn = bar.toggle_button()
+    btn = ps.toggle_button(bar)
     assert btn.text() == "" and btn.icon_name() == "chevron-up"
     assert btn.toolTip() == "收起待办" and btn.accessibleName() == "收起待办"
     btn.click()
-    assert toggled == [True] and bar.is_collapsed() and bar._body.isHidden()   # noqa: SLF001
+    assert toggled == [True] and ps.is_collapsed(bar) and bar._body.isHidden()  # noqa: SLF001
     assert btn.icon_name() == "chevron-down" and btn.toolTip() == "展开待办"
-    assert not bar._title.isHidden() and not bar.add_button().isHidden(), "收起了表头还在"  # noqa: SLF001
+    assert not bar._title.isHidden() and not ps.add_button(bar).isHidden(), "收起了表头还在"  # noqa: SLF001
     btn.click()
-    assert toggled == [True, False] and not bar.is_collapsed()
+    assert toggled == [True, False] and not ps.is_collapsed(bar)
     # 程序自己摆的那一下不发（开机按配置摆不该写盘）
     bar.set_collapsed(True)
-    assert toggled == [True, False] and bar.is_collapsed()
+    assert toggled == [True, False] and ps.is_collapsed(bar)
 
 
 def test_busy_spins_the_header_and_stops_cleanly(bar) -> None:
@@ -301,7 +302,7 @@ def test_the_bar_text_is_plain(bar) -> None:
     from tests.test_plain_text_ui import _offenders, _visible_texts
 
     bar.set_items([_stage(), _manual(), _meeting(done=True)], "会后待办没拉到：还没登录公司账号")
-    bar.add_button().click()
+    ps.add_button(bar).click()
     pairs = _visible_texts(bar)
     for row in bar.rows():
         pairs.append(("读屏名", row.accessibleName()))
@@ -343,10 +344,10 @@ def test_an_unbound_page_shows_no_todos_and_touches_nothing(home, monkeypatch) -
 def test_binding_lists_what_the_feed_has_and_follows_its_signals(home) -> None:
     feed = _bound(home, [_stage(), _manual()])
     bar = home.todo_bar()
-    assert [r.tag_text() for r in bar.rows()] == ["进行中", "手写"]
+    assert [ps.tag_text(r) for r in bar.rows()] == ["进行中", "手写"]
     assert feed.calls == [], "绑上只接线，不拉会后待办"
     feed.set_items([_meeting()], "")
-    assert [r.tag_text() for r in bar.rows()] == ["会后"], "它发 changed 首页照着重摆"
+    assert [ps.tag_text(r) for r in bar.rows()] == ["会后"], "它发 changed 首页照着重摆"
     feed.busy_changed.emit(True)
     assert bar.is_busy()
     feed.busy_changed.emit(False)
@@ -384,17 +385,17 @@ def test_an_item_without_a_target_toggles_and_a_stage_item_does_nothing(home) ->
     n = len(feed.calls)
     bar.activated.emit(bar.item_of("stage:3"))
     assert len(feed.calls) == n, "卡住那种点了什么都不做"
-    assert bar.rows()[0].check_box().isChecked(), "勾完照数据那边重摆，框上是记住的那一态"
+    assert ps.check_box(bar.rows()[0]).isChecked(), "勾完照数据那边重摆，框上是记住的那一态"
 
 
 def test_check_add_and_remove_go_to_the_feed(home) -> None:
     feed = _bound(home, [_manual(1), _meeting(1)])
     bar = home.todo_bar()
-    bar.rows()[1].check_box().click()
+    ps.check_box(bar.rows()[1]).click()
     assert feed.calls[-1] == ("set_meeting_done", "meeting:1:1", True)
-    bar.add_button().click()
-    bar.add_editor().setText("问冠鲁定金到了没")
-    QTest.keyClick(bar.add_editor(), Qt.Key.Key_Return)
+    ps.add_button(bar).click()
+    ps.add_editor(bar).setText("问冠鲁定金到了没")
+    QTest.keyClick(ps.add_editor(bar), Qt.Key.Key_Return)
     assert ("add_manual", "问冠鲁定金到了没") in feed.calls
     assert bar.rows()[0].title_text() == "问冠鲁定金到了没", "记完立刻摆出来"
     bar.rows()[0].remove_button().click()
@@ -420,9 +421,9 @@ def test_collapsing_persists_under_home_todos(home, monkeypatch) -> None:
 
     written = []
     monkeypatch.setattr(cfg, "update_ui_config", lambda **patch: written.append(patch) or {})
-    home.todo_bar().toggle_button().click()
+    ps.toggle_button(home.todo_bar()).click()
     assert written == [{"home": {"todos": {"collapsed": True}}}]
-    home.todo_bar().toggle_button().click()
+    ps.toggle_button(home.todo_bar()).click()
     assert written[-1] == {"home": {"todos": {"collapsed": False}}}
 
 
@@ -431,9 +432,9 @@ def test_the_saved_collapsed_state_is_applied_at_build(monkeypatch) -> None:
 
     monkeypatch.setattr(ha, "home_setting", lambda key: {"collapsed": True} if key == "todos" else None)
     page = HomeActivity()
-    assert page.todo_bar().is_collapsed()
+    assert ps.is_collapsed(page.todo_bar())
     monkeypatch.setattr(ha, "home_setting", lambda key: {"collapsed": "yes"} if key == "todos" else None)
-    assert not HomeActivity().todo_bar().is_collapsed(), "只有真写着 true 才收起"
+    assert not ps.is_collapsed(HomeActivity().todo_bar()), "只有真写着 true 才收起"
 
 
 def test_the_code_default_and_the_template_agree_on_todos() -> None:
@@ -448,5 +449,5 @@ def test_the_page_text_stays_plain_with_todos_bound(home) -> None:
     from tests.test_plain_text_ui import _offenders, _visible_texts
 
     _bound(home, [_stage(), _manual(), _meeting()], "会后待办没拉到：还没登录公司账号")
-    home.todo_bar().add_button().click()
+    ps.add_button(home.todo_bar()).click()
     assert not _offenders(_visible_texts(home))

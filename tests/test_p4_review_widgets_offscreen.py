@@ -46,6 +46,7 @@ from bll.store import db  # noqa: E402
 from tests.test_plain_text_ui import _MARKDOWN_MARKERS, _pictograph_in  # noqa: E402
 from ui.widgets.quick_switcher import QuickSwitcher, _LocalSearchWorker  # noqa: E402
 from ui.widgets.sidebar import Sidebar  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -118,7 +119,7 @@ def test_nothing_found_waits_for_the_search_of_exactly_this_text(monkeypatch) ->
         # 空词那次晚到：存着，不摆、不许回车选中
         gates[""].set()
         assert _wait_until(lambda: calls == ["", "冠鲁"]), calls
-        assert "动作-空" not in dlg.visible_titles(), dlg.visible_titles()
+        assert "动作-空" not in ps.visible_titles(dlg), ps.visible_titles(dlg)
         dlg._accept_current()                                          # noqa: SLF001
         assert dlg.choice() is None, "上一个词的结果被回车选中了"
         assert not _said_nothing_found(dlg), _texts(dlg)
@@ -133,7 +134,7 @@ def test_nothing_found_waits_for_the_search_of_exactly_this_text(monkeypatch) ->
 
         # 清空：摆的是空词那次的常用功能
         dlg._input.setText("")                                         # noqa: SLF001
-        assert dlg.visible_titles() == ["动作-空"], dlg.visible_titles()
+        assert ps.visible_titles(dlg) == ["动作-空"], ps.visible_titles(dlg)
     finally:
         for g in gates.values():
             g.set()
@@ -150,7 +151,7 @@ def test_a_late_result_for_an_older_text_is_not_shown_under_the_new_text() -> No
     dlg._texts = {1: ""}                                               # noqa: SLF001
     dlg._input.setText("米兰")                                         # noqa: SLF001
     dlg._on_done(1, [Hit("常用功能", "动作-空", page="check")], [])     # noqa: SLF001
-    assert dlg.visible_titles() == [], dlg.visible_titles()
+    assert ps.visible_titles(dlg) == [], ps.visible_titles(dlg)
     dlg._accept_current()                                              # noqa: SLF001
     assert dlg.choice() is None
     dlg.deleteLater()
@@ -158,12 +159,12 @@ def test_a_late_result_for_an_older_text_is_not_shown_under_the_new_text() -> No
 
 def test_clearing_the_box_shows_the_common_actions_not_the_last_hits() -> None:
     dlg = QuickSwitcher(pages=[], run_search=False)
-    dlg.set_results([Hit("常用功能", "看冠鲁的单", page="orders")])      # 空词：常用功能
+    ps.set_results(dlg, [Hit("常用功能", "看冠鲁的单", page="orders")])  # 空词：常用功能
     dlg._input.setText("冠鲁")                                         # noqa: SLF001
-    dlg.set_results([Hit("资源", "歇甲庄村", page="orders", params={"order_no": "HT-1"})])
-    assert dlg.visible_titles() == ["歇甲庄村"]
+    ps.set_results(dlg, [Hit("资源", "歇甲庄村", page="orders", params={"order_no": "HT-1"})])
+    assert ps.visible_titles(dlg) == ["歇甲庄村"]
     dlg._input.setText("")                                             # noqa: SLF001
-    assert dlg.visible_titles() == ["看冠鲁的单"], "清空之后摆的是上一个词的结果"
+    assert ps.visible_titles(dlg) == ["看冠鲁的单"], "清空之后摆的是上一个词的结果"
     dlg.deleteLater()
 
 
@@ -171,7 +172,7 @@ def test_nothing_found_only_after_this_text_was_searched() -> None:
     dlg = QuickSwitcher(pages=[], run_search=False)
     dlg._input.setText("冠鲁")                                         # noqa: SLF001
     assert not _said_nothing_found(dlg), "这个词一次都没查过，不许说没有"
-    dlg.set_results([], [])
+    ps.set_results(dlg, [], [])
     assert _said_nothing_found(dlg), _texts(dlg)
     dlg._input.setText("冠鲁x")                                        # noqa: SLF001
     assert not _said_nothing_found(dlg), "「冠鲁」查过不等于「冠鲁x」查过"
@@ -181,14 +182,14 @@ def test_nothing_found_only_after_this_text_was_searched() -> None:
 def test_the_problems_note_stays_until_a_newer_result_replaces_it() -> None:
     dlg = QuickSwitcher(pages=[], run_search=False)
     dlg._input.setText("冠鲁")                                         # noqa: SLF001
-    dlg.set_results([], ["订单列不出来：公司数据库要登录之后才能连"])
+    ps.set_results(dlg, [], ["订单列不出来：公司数据库要登录之后才能连"])
     note = dlg._note                                                   # noqa: SLF001
     assert not note.isHidden() and "列不出来" in note.text()
     assert not _said_nothing_found(dlg)
     dlg._input.setText("冠鲁鲁")                                       # noqa: SLF001
     assert not note.isHidden(), "打一个字就把「列不出来」藏了，库连不上看着像没有"
     assert not _said_nothing_found(dlg), _texts(dlg)
-    dlg.set_results([], [])                                            # 新的一次查成了
+    ps.set_results(dlg, [], [])                                        # 新的一次查成了
     assert note.isHidden()
     assert _said_nothing_found(dlg)
     dlg.deleteLater()
@@ -463,8 +464,8 @@ def test_identity_that_cannot_be_read_is_not_standalone(monkeypatch, capsys) -> 
     monkeypatch.setattr(svc, "load_auth_config", broken)
     bar = Sidebar(pages=_ALL)
     bar.refresh_identity()
-    assert bar.account_text() != "本机" and "单机" not in bar.account_detail()
-    assert "未登录" in bar.account_detail()
+    assert ps.account_text(bar) != "本机" and "单机" not in ps.account_detail(bar)
+    assert "未登录" in ps.account_detail(bar)
     assert not bar._account._signed_in, "读不出身份却画成已登录（单机 = 全权）"     # noqa: SLF001
     tip = bar._account.toolTip()                                                 # noqa: SLF001
     # 悬停只说读不出来与后果（数据），不接「到设置页「账号与权限」…反复出现请联系管理员」（铁律 12）
@@ -488,7 +489,7 @@ def test_standalone_tooltip_is_honest_about_the_company_database(monkeypatch) ->
                         lambda cfg=None: "公司数据库要登录之后才能连。")
     bar = Sidebar(pages=_ALL)
     bar.refresh_identity()
-    assert bar.account_text() == "本机" and bar.account_detail() == "单机模式"
+    assert ps.account_text(bar) == "本机" and ps.account_detail(bar) == "单机模式"
     tip = bar._account.toolTip()                                                 # noqa: SLF001
     assert "全功能可用" not in tip, tip
     # 说库那边的实话（连不上），不接「到设置页「账号与权限」登录」（铁律 12）

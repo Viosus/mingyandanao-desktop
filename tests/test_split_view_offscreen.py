@@ -4,7 +4,7 @@
 拖的手势在 `ui/widgets/tab_strip.py`（`tests/test_tab_drag_offscreen.py` 锁），这里锁**壳层那一半**
 （`activity/split_controller.py` + `MainWindow` 的转调）：
 1. 结构：外层分栏仍是两格 [工作区 | AI 栏]；工作区里是 [主格 = 页面栈 | 副格]，没分屏时副格藏着；
-2. 落在哪儿算什么（`tab_drop_zone`）：工作区横着分三段（左 35% / 中 30% / 右 35%，2026-09-28 第三波）——
+2. 落在哪儿算什么（`SplitController.zone`，用例经 `ps.tab_drop_zone` 问）：工作区横着分三段（左 35% / 中 30% / 右 35%，2026-09-28 第三波）——
    窗口太窄 / 只有一签 / 明言AI 开着时左右两段落不下，**中间那一段总落得下（开到单独的窗口）**，
    页签条（含签后面那段拖窗的空白）总落得下、标题栏上的键落不下，主窗口外是拖出去；
 3. 真拖（鼠标从 `windowHandle()` 送——`QTest.mouseMove(widget)` 在 PySide2 上什么都不送）：
@@ -42,6 +42,7 @@ import pytest  # noqa: E402
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -136,7 +137,7 @@ def _drag(owner, strip, key: str, target: QPoint, *, release: bool = True) -> No
     _settle(1)
     QTest.mouseMove(handle, start + QPoint(0, QApplication.startDragDistance() + 30))
     _settle(1)
-    assert strip.dragging_key() == key, "没拖起来"
+    assert ps.dragging_key(strip) == key, "没拖起来"
     QTest.mouseMove(handle, owner.mapFromGlobal(target))
     _settle(1)
     if release:
@@ -202,7 +203,7 @@ def test_a_half_takes_a_tab_only_when_two_panes_fit(win, width, allowed) -> None
     _open(win, "home", "orders")
     win.resize(width, 900)
     _settle()
-    zone = win.tab_drop_zone("home", _half_point(win, "right"))
+    zone = ps.tab_drop_zone(win, "home", _half_point(win, "right"))
     assert zone.kind == "right"
     ctl = win._split_ctl                                               # noqa: SLF001
     assert zone.allowed is allowed, (win._panes.width(), ctl.need())   # noqa: SLF001
@@ -211,41 +212,41 @@ def test_a_half_takes_a_tab_only_when_two_panes_fit(win, width, allowed) -> None
 
 def test_one_tab_the_ai_panel_or_the_chat_page_leave_no_half_to_drop_on(win) -> None:
     # 只有一签：拖首页到半边，另一半没有页可摆
-    zone = win.tab_drop_zone("home", _half_point(win, "left"))
+    zone = ps.tab_drop_zone(win, "home", _half_point(win, "left"))
     assert zone.kind == "left" and not zone.allowed
     _open(win, "orders")
-    assert win.tab_drop_zone("orders", _half_point(win, "left")).allowed
+    assert ps.tab_drop_zone(win, "orders", _half_point(win, "left")).allowed
     # AI 栏开着（五五分，工作区放不下两格）
     win.open_ai_panel(focus=False)
     _settle()
-    assert not win.tab_drop_zone("home", _half_point(win, "left")).allowed
+    assert not ps.tab_drop_zone(win, "home", _half_point(win, "left")).allowed
     win.hide_ai_panel()
     # 明言AI 占满工作区：工作区藏着，左右两段落不下（禁止光标）
     win.show_chat_page(focus=False)
     _settle()
-    zone = win.tab_drop_zone("home", _half_point(win, "left"))
+    zone = ps.tab_drop_zone(win, "home", _half_point(win, "left"))
     assert not zone.allowed and not win._split_ctl.can_put("home", "left")   # noqa: SLF001
     win.show_workspace()
     # 明言AI 本身不进页签，拖不了
-    assert win.tab_drop_zone("chat", _half_point(win, "left")).kind == "none"
+    assert ps.tab_drop_zone(win, "chat", _half_point(win, "left")).kind == "none"
 
 
 def test_the_strip_always_takes_a_drop_and_outside_is_a_tear_off(win) -> None:
     _open(win, "orders", "format")
     strip = _strip(win)
-    zone = win.tab_drop_zone("format", _strip_point(strip, 0))
+    zone = ps.tab_drop_zone(win, "format", _strip_point(strip, 0))
     assert zone.kind == "strip" and zone.allowed and zone.index == 0
-    zone = win.tab_drop_zone("format", _outside_point(win))
+    zone = ps.tab_drop_zone(win, "format", _outside_point(win))
     assert zone.kind == "outside" and zone.allowed
     # 侧栏上、标题栏的键上松手：什么都不做
     side = win._sidebar                                                # noqa: SLF001
-    assert win.tab_drop_zone("format", side.mapToGlobal(QPoint(10, 300))).kind == "none"
+    assert ps.tab_drop_zone(win, "format", side.mapToGlobal(QPoint(10, 300))).kind == "none"
     close = win._title_bar.caption.close_button                        # noqa: SLF001
-    assert win.tab_drop_zone("format", close.mapToGlobal(close.rect().center())).kind == "none"
+    assert ps.tab_drop_zone(win, "format", close.mapToGlobal(close.rect().center())).kind == "none"
     for btn in win._content_header.button_widgets():                  # noqa: SLF001 - 返回 / 开窗 / 明言AI
-        assert win.tab_drop_zone("format", btn.mapToGlobal(btn.rect().center())).kind == "none"
+        assert ps.tab_drop_zone(win, "format", btn.mapToGlobal(btn.rect().center())).kind == "none"
     # 页签后面那段拖窗的空白：算落在页签条上、插到最后
-    zone = win.tab_drop_zone("format", _band_point(win))
+    zone = ps.tab_drop_zone(win, "format", _band_point(win))
     assert zone.kind == "strip" and zone.allowed and zone.index == len(strip.keys()), zone
 
 
@@ -319,14 +320,14 @@ def test_dropping_on_the_strip_reorders_the_tabs(win) -> None:
     calls = _record(win, "home", "orders", "format")
     strip = _strip(win)
     _drag(win, strip, "format", _strip_point(strip, 0), release=False)
-    assert strip.insert_marker_index() == 0, "页签条上该竖一道插入线"
+    assert ps.insert_marker_index(strip) == 0, "页签条上该竖一道插入线"
     local = win.mapFromGlobal(_strip_point(strip, 0))
     QTest.mouseRelease(win.windowHandle(), _LEFT, _NOMOD, local)
     _settle()
-    assert win.open_tabs() == ["format", "home", "orders"]
+    assert ps.open_tabs(win) == ["format", "home", "orders"]
     assert strip.keys() == ["format", "home", "orders"]
     assert win.current_page_key() == "format" and calls == []
-    assert strip.insert_marker_index() == -1
+    assert ps.insert_marker_index(strip) == -1
 
 
 def test_dropping_on_the_empty_band_after_the_tabs_moves_the_tab_to_the_end(win) -> None:
@@ -334,12 +335,12 @@ def test_dropping_on_the_empty_band_after_the_tabs_moves_the_tab_to_the_end(win)
     _open(win, "home", "orders", "format")
     strip = _strip(win)
     _drag(win, strip, "home", _band_point(win), release=False)
-    assert strip.insert_marker_index() == 3, "空白上也竖插入线（插到最后）"
+    assert ps.insert_marker_index(strip) == 3, "空白上也竖插入线（插到最后）"
     assert _cursor_shape() == Qt.CursorShape.ClosedHandCursor
     QTest.mouseRelease(win.windowHandle(), _LEFT, _NOMOD, win.mapFromGlobal(_band_point(win)))
     _settle()
-    assert win.open_tabs() == ["orders", "format", "home"]
-    assert strip.insert_marker_index() == -1 and _cursor_shape() is None
+    assert ps.open_tabs(win) == ["orders", "format", "home"]
+    assert ps.insert_marker_index(strip) == -1 and _cursor_shape() is None
 
 
 def test_the_split_tab_dropped_on_the_strip_unsplits_and_comes_forward(win) -> None:
@@ -350,7 +351,7 @@ def test_the_split_tab_dropped_on_the_strip_unsplits_and_comes_forward(win) -> N
     _drag(win, strip, "orders", _strip_point(strip, 0))
     assert not win.is_split()
     assert win.current_page_key() == "orders", "副格那一页放回页签条：升到主格当前"
-    assert win.open_tabs()[0] == "orders"
+    assert ps.open_tabs(win)[0] == "orders"
     assert calls == [("home", "leave")], calls                        # 副格 → 主格当前：不调
     assert win.minimumWidth() == _base_min(win)
 
@@ -365,7 +366,7 @@ def test_dragging_outside_opens_the_page_in_its_own_window_where_it_was_released
     _drag(win, _strip(win), "orders", target, release=False)
     from ui.widgets.tab_drag import TabDragGhost
 
-    assert TabDragGhost.instance().thumbnail_shown(), "拖出窗外，影子上该带一张页面缩略图"
+    assert ps.thumbnail_shown(TabDragGhost.instance()), "拖出窗外，影子上该带一张页面缩略图"
     local = win.mapFromGlobal(target)
     QTest.mouseRelease(win.windowHandle(), _LEFT, _NOMOD, local)
     _settle()
@@ -382,8 +383,8 @@ def test_two_pages_torn_off_are_the_same_singletons_in_two_windows(win) -> None:
     """「客户端多开」= 同一个进程里拖出单独的窗口：页面仍是单例、状态共享，不起第二个进程。"""
     _open(win, "home", "orders", "format")
     orders, fmt = win._pages["orders"], win._pages["format"]           # noqa: SLF001
-    win.drop_tab("orders", _outside_point(win))
-    win.drop_tab("format", _outside_point(win) + QPoint(40, 40))
+    ps.drop_tab(win, "orders", _outside_point(win))
+    ps.drop_tab(win, "format", _outside_point(win) + QPoint(40, 40))
     _settle()
     assert win.windowed_pages() == ["format", "orders"]
     assert win._windows["orders"].page is orders and win._windows["format"].page is fmt   # noqa: SLF001
@@ -412,7 +413,7 @@ def test_the_window_tab_dragged_onto_the_main_strip_docks_back_in_front(win) -> 
     _drag(holder, strip, "format", target)
     assert win.windowed_pages() == []
     assert win.current_page_key() == "format", "拖回页签条：回主格当前"
-    assert win.open_tabs()[0] == "format", "插在松手的那个缝上"
+    assert ps.open_tabs(win)[0] == "format", "插在松手的那个缝上"
     assert calls == [("orders", "leave")], calls                      # 单独窗口 → 主格当前：不调
     assert win._stack.indexOf(win._pages["format"]) >= 0               # noqa: SLF001
 
@@ -421,11 +422,11 @@ def test_the_window_tab_dropped_on_the_empty_title_band_docks_back_at_the_end(wi
     """用户要的那条回路：单独窗口那枚签拖回主窗口标题栏——松在签后面那段空白上也收回来，签排到最后。"""
     _open(win, "format", "home", "orders")
     holder = _torn(win, "format")
-    assert win.open_tabs() == ["home", "format", "orders"]
+    assert ps.open_tabs(win) == ["home", "format", "orders"]
     _drag(holder, holder.tab_strip(), "format", _band_point(win))
     assert win.windowed_pages() == []
     assert win.current_page_key() == "format"
-    assert win.open_tabs() == ["home", "orders", "format"]
+    assert ps.open_tabs(win) == ["home", "orders", "format"]
     assert win._stack.indexOf(win._pages["format"]) >= 0               # noqa: SLF001
 
 
@@ -511,31 +512,31 @@ def test_the_middle_of_the_work_area_tears_off_even_where_no_split_fits(win) -> 
     """主窗口最大化、只有一块屏时「拖到窗口外」够不着：工作区中间那一段就是开到单独窗口的路
     （2026-09-28 第三波）。放不下分屏（只有一签 / 窗口太窄 / AI 栏开着 / 明言AI 占满）时左右两段落不下，
     中间照旧落得下。"""
-    assert win.tab_drop_zone("home", _middle_point(win)) == ("window", -1, True), "只有一签也拖得出去"
+    assert ps.tab_drop_zone(win, "home", _middle_point(win)) == ("window", -1, True), "只有一签也拖得出去"
     _open(win, "home", "orders")
-    assert win.tab_drop_zone("orders", _middle_point(win)) == ("window", -1, True)
+    assert ps.tab_drop_zone(win, "orders", _middle_point(win)) == ("window", -1, True)
     win.resize(1280, 900)
     _settle()
-    assert not win.tab_drop_zone("orders", _half_point(win, "left")).allowed
-    assert win.tab_drop_zone("orders", _middle_point(win)) == ("window", -1, True)
+    assert not ps.tab_drop_zone(win, "orders", _half_point(win, "left")).allowed
+    assert ps.tab_drop_zone(win, "orders", _middle_point(win)) == ("window", -1, True)
     win.resize(1440, 900)
     _settle()
     win.open_ai_panel(focus=False)
     _settle()
-    assert not win.tab_drop_zone("orders", _half_point(win, "right")).allowed
-    assert win.tab_drop_zone("orders", _middle_point(win)) == ("window", -1, True)
+    assert not ps.tab_drop_zone(win, "orders", _half_point(win, "right")).allowed
+    assert ps.tab_drop_zone(win, "orders", _middle_point(win)) == ("window", -1, True)
     # AI 栏本身不是工作区
     chat = win._chat_holder                                            # noqa: SLF001
-    assert win.tab_drop_zone("orders", chat.mapToGlobal(chat.rect().center())).kind == "none"
+    assert ps.tab_drop_zone(win, "orders", chat.mapToGlobal(chat.rect().center())).kind == "none"
     win.hide_ai_panel()
     _settle()
     # 明言AI 占满工作区：明言AI 那一块就是工作区，照样分三段
     win.show_chat_page(focus=False)
     _settle()
     left = chat.mapToGlobal(QPoint(chat.width() // 10, chat.height() // 2))
-    zone = win.tab_drop_zone("orders", left)
+    zone = ps.tab_drop_zone(win, "orders", left)
     assert zone.kind == "left" and not zone.allowed
-    assert win.tab_drop_zone("orders", chat.mapToGlobal(chat.rect().center())) == ("window", -1, True)
+    assert ps.tab_drop_zone(win, "orders", chat.mapToGlobal(chat.rect().center())) == ("window", -1, True)
     win.show_workspace()
 
 
@@ -550,21 +551,21 @@ def test_dragging_a_tab_to_the_middle_shows_a_window_outline_and_opens_it_where_
     assert win.frameGeometry().contains(target), "一直在主窗口里面，没拖出窗外"
     _drag(win, _strip(win), "orders", target, release=False)
     ind = win._split_ctl.indicator                                     # noqa: SLF001
-    assert ind.is_showing() and ind.indicator_style() == STYLE_WINDOW, "中间那一段：窗口轮廓"
+    assert ind.is_showing() and ps.indicator_style(ind) == STYLE_WINDOW, "中间那一段：窗口轮廓"
     panes = win._panes                                                 # noqa: SLF001
     body = QRect(panes.mapTo(ind.parentWidget(), QPoint(0, 0)), panes.size())
     geo = ind.geometry()
     assert abs(geo.center().x() - body.center().x()) <= 1 and abs(geo.center().y() - body.center().y()) <= 1
     assert geo.width() <= body.width() * 0.3 and geo.height() < body.height(), "居中一扇小窗，不是半边"
     assert _cursor_shape() == Qt.CursorShape.ClosedHandCursor
-    assert TabDragGhost.instance().thumbnail_shown(), "拖到中间也是开窗，影子上带页面缩略图"
+    assert ps.thumbnail_shown(TabDragGhost.instance()), "拖到中间也是开窗，影子上带页面缩略图"
     # 挪到左段：换成半边的样子（两种一眼分得开）
     QTest.mouseMove(win.windowHandle(), win.mapFromGlobal(_half_point(win, "left")))
     _settle(1)
-    assert ind.indicator_style() == STYLE_HALF and ind.geometry().width() > geo.width()
+    assert ps.indicator_style(ind) == STYLE_HALF and ind.geometry().width() > geo.width()
     QTest.mouseMove(win.windowHandle(), win.mapFromGlobal(target))
     _settle(1)
-    assert ind.indicator_style() == STYLE_WINDOW
+    assert ps.indicator_style(ind) == STYLE_WINDOW
     _release(win, target)
     assert win.windowed_pages() == ["orders"]
     holder = win._windows["orders"]                                    # noqa: SLF001
@@ -587,7 +588,7 @@ def test_where_no_split_fits_the_sides_refuse_and_the_middle_still_tears_off(win
     QTest.mouseMove(win.windowHandle(), win.mapFromGlobal(target))
     _settle(1)
     assert _cursor_shape() == Qt.CursorShape.ClosedHandCursor
-    assert ind.is_showing() and ind.indicator_style() == STYLE_WINDOW
+    assert ind.is_showing() and ps.indicator_style(ind) == STYLE_WINDOW
     _release(win, target)
     assert win.windowed_pages() == ["orders"] and not win.is_split()
 
@@ -604,7 +605,7 @@ def test_where_no_split_fits_a_torn_off_window_over_a_side_just_moves_there(win,
     target = _half_point(win, "left")
     ctl = win._split_ctl                                               # noqa: SLF001
     assert ctl.zone("format", target, "window") == ("outside", -1, True)
-    assert not win.tab_drop_zone("orders", target).allowed, "主窗口那排：放不下照旧落不下"
+    assert not ps.tab_drop_zone(win, "orders", target).allowed, "主窗口那排：放不下照旧落不下"
     before = holder.pos()
     _drag(holder, holder.tab_strip(), "format", target, release=False)
     assert holder.pos() != before, "那扇窗跟着光标走过去了"
@@ -624,7 +625,7 @@ def test_a_page_already_in_a_window_dragged_to_the_middle_moves_that_window(win)
     _open(win, "home", "orders")
     holder = _torn(win, "format")
     target = _middle_point(win)
-    assert win.drop_tab("format", target) == "window"
+    assert ps.drop_tab(win, "format", target) == "window"
     assert win.windowed_pages() == ["format"]
     assert holder.pos() == tear_off_position(target, holder.size(), eye_geometry.live_screens())
 
@@ -656,7 +657,7 @@ def test_the_window_tab_moves_its_window_live_from_the_press_point(win, monkeypa
     step = QPoint(0, QApplication.startDragDistance() + 30)
     QTest.mouseMove(handle, press_local + step)
     _settle(1)
-    assert strip.dragging_key() == "format" and strip.drag_press_global() == press
+    assert ps.dragging_key(strip) == "format" and strip.drag_press_global() == press
     assert holder.pos() == before + step, "拖起来那一下就跟上：原点是按下的那一点，不落后一个起拖距离"
     assert not TabDragGhost.instance().is_showing(), "这一路不摆影子：窗口自己就是影子"
     far = press + QPoint(220, 90)
@@ -682,7 +683,7 @@ def test_over_a_side_the_window_fades_and_docks_although_it_covers_that_point(wi
     _drag(holder, holder.tab_strip(), "format", target, release=False)
     assert holder.frameGeometry().contains(target), "那扇窗就在光标底下"
     ind = win._split_ctl.indicator                                     # noqa: SLF001
-    assert ind.is_showing() and ind.indicator_style() == STYLE_HALF
+    assert ind.is_showing() and ps.indicator_style(ind) == STYLE_HALF
     assert abs(holder.windowOpacity() - DOCK_OPACITY) < 0.02
     assert _cursor_shape() == Qt.CursorShape.ClosedHandCursor
     # 中间那一段：收不回去（松手窗就停在那儿），不淡、不摆轮廓（窗口自己就在那儿）
@@ -695,7 +696,7 @@ def test_over_a_side_the_window_fades_and_docks_although_it_covers_that_point(wi
     strip_pt = _strip_point(_strip(win), 0)
     QTest.mouseMove(holder.windowHandle(), holder.mapFromGlobal(strip_pt))
     _settle(1)
-    assert _strip(win).insert_marker_index() == 0
+    assert ps.insert_marker_index(_strip(win)) == 0
     assert abs(holder.windowOpacity() - DOCK_OPACITY) < 0.02
     QTest.mouseMove(holder.windowHandle(), holder.mapFromGlobal(target))
     _settle(1)
@@ -841,7 +842,7 @@ def test_ctrl_w_closes_the_active_tab(win) -> None:
     win.split_with("orders", "right")
     calls = _record(win, "home", "orders")
     win._close_current_tab()                                           # noqa: SLF001
-    assert "orders" not in win.open_tabs() and not win.is_split()
+    assert "orders" not in ps.open_tabs(win) and not win.is_split()
     assert win.current_page_key() == "home"
     assert calls == [("orders", "leave")], calls
 
@@ -864,7 +865,7 @@ def test_closing_the_split_tab_unsplits(win) -> None:
     calls = _record(win, "home", "orders")
     win.close_tab("orders")
     assert not win.is_split() and win.current_page_key() == "home"
-    assert "orders" not in win.open_tabs()
+    assert "orders" not in ps.open_tabs(win)
     assert calls == [("orders", "leave")], calls
     assert win.minimumWidth() == _base_min(win)
 
@@ -926,7 +927,7 @@ def test_opening_the_ai_panel_unsplits_keeping_the_active_page(win) -> None:
     assert win.current_page_key() == "home", "留下人此刻在用的那一格"
     assert calls == [("orders", "leave")], calls
     assert win._split.count() == 2                                     # noqa: SLF001
-    assert abs(win.work_width() - win.chat_width()) <= 8, (win.work_width(), win.chat_width())
+    assert abs(ps.work_width(win) - win.chat_width()) <= 8, (ps.work_width(win), win.chat_width())
     assert win.minimumWidth() == _base_min(win)
     win.hide_ai_panel()
     _settle()
@@ -1100,7 +1101,7 @@ def test_the_tab_menu_actions_do_what_they_say(win) -> None:
     items["在右边分屏"][1]()                                             # 单独窗口 → 右半（收回来）
     assert win.windowed_pages() == [] and win.split_page_key() == "home"
     {n: fn for n, _ok, fn in ctl.tab_menu_items("home")}["关掉这个页签"]()
-    assert "home" not in win.open_tabs() and not win.is_split()
+    assert "home" not in ps.open_tabs(win) and not win.is_split()
 
 
 def test_the_tab_menu_really_pops_up_and_is_in_the_selftest_list(win) -> None:
@@ -1136,11 +1137,11 @@ def test_closing_from_the_window_tab_menu_closes_that_window(win) -> None:
     ctl = win._split_ctl                                               # noqa: SLF001
     dict((n, fn) for n, _ok, fn in ctl.tab_menu_items("format", "window"))["关掉这个页签"]()
     _settle()
-    assert win.windowed_pages() == [] and "format" in win.open_tabs()
+    assert win.windowed_pages() == [] and "format" in ps.open_tabs(win)
     assert _gone(holder) or holder.isHidden()
     holder = _torn(win, "format")
     dict((n, fn) for n, _ok, fn in ctl.tab_menu_items("format"))["关掉这个页签"]()
-    assert win.windowed_pages() == ["format"] and "format" not in win.open_tabs()
+    assert win.windowed_pages() == ["format"] and "format" not in ps.open_tabs(win)
 
 
 # ---------------------------------------------------------------- 11. 拖出来的窗摆哪儿

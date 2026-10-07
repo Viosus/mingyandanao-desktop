@@ -152,10 +152,6 @@ class DropIndicator(QWidget):
         self._style = STYLE_HALF
         self.hide()
 
-    def indicator_style(self) -> str:
-        """此刻是哪一种样子（`STYLE_HALF` / `STYLE_WINDOW`）。"""
-        return self._style
-
     def show_rect(self, rect: QRect, style: str = STYLE_HALF) -> None:
         """把落点摆到父控件坐标里的 `rect` 上并露出来；空的矩形 = 收掉。`style` 见 `STYLE_*`。
 
@@ -179,13 +175,6 @@ class DropIndicator(QWidget):
             self.raise_()
         elif restyled:
             self.update()
-
-    def show_half(self, side: str, within: QRect | None = None, gap: int | None = None) -> None:
-        """落点摆在 `within`（缺省父控件整块）的左半 / 右半上。"""
-        parent = self.parentWidget()
-        if within is None:
-            within = parent.rect() if parent is not None else QRect()
-        self.show_rect(half_rect(within, side, int(T.px(HALF_GAP)) if gap is None else gap))
 
     def hide_indicator(self) -> None:
         self.hide()
@@ -283,9 +272,6 @@ class TabDragGhost(QWidget):
         self._fit()
         self.move_to(self._cursor)
         self.update()
-
-    def thumbnail_shown(self) -> bool:
-        return self._thumb_shown
 
     def move_to(self, global_pos: QPoint) -> None:
         """光标到了 `global_pos`：影子跟过去（在光标右下，贴到屏幕边上翻到另一侧）。"""

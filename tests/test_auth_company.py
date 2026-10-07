@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
 
 from bll.auth import service  # noqa: E402
 from bll.auth.tokens import sign_gls1  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _SECRET = "s3cret-not-real"
 
@@ -212,14 +213,14 @@ def test_sidebar_account_shows_standalone_and_explains_when_not_logged_in(monkey
     monkeypatch.setattr(service, "load_auth_config", lambda: {"enabled": False})
     bar.refresh_identity()
     assert not bar._account.isHidden(), "单机模式也要摆着头像块"                  # noqa: SLF001
-    assert bar.account_text() == "本机" and bar.account_detail() == "单机模式"
+    assert ps.account_text(bar) == "本机" and ps.account_detail(bar) == "单机模式"
     assert "全功能可用" in bar._account.toolTip()                               # noqa: SLF001
 
     monkeypatch.setattr(service, "load_auth_config", lambda: {"enabled": True})
     monkeypatch.setattr(service, "current_identity",
                         lambda cfg=None: service._anonymous("登录已过期"))       # noqa: SLF001
     bar.refresh_identity()
-    assert bar.account_text() == "未登录" and "单价" in bar.account_detail()
+    assert ps.account_text(bar) == "未登录" and "单价" in ps.account_detail(bar)
     assert "登录已过期" in bar._account.toolTip()                               # noqa: SLF001
     bar.deleteLater()
     _app.processEvents()

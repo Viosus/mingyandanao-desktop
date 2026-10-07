@@ -37,6 +37,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from tests.test_resources_page_offscreen import _page, _settle, _wait  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -78,8 +79,8 @@ class _Rig:
         self.home.resize(1200, 900)
         self.home.show()
         _settle()
-        self.orders._order_grid.relayout()                         # noqa: SLF001
-        self.home.folder_grid().relayout()
+        ps.relayout(self.orders._order_grid)                       # noqa: SLF001
+        ps.relayout(self.home.folder_grid())
         _settle()
 
         self.db_calls: list = []
@@ -174,7 +175,7 @@ def _blank_point(grid) -> QPoint:
     for y in range(vp.bottom() - 2, 0, -8):
         for x in range(vp.right() - 2, 0, -8):
             pt = QPoint(x, y)
-            if grid.item_at(pt) is None:
+            if ps.item_at(grid, pt) is None:
                 return pt
     return QPoint(vp.right() - 2, vp.bottom() - 2)
 

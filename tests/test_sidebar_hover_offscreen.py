@@ -43,6 +43,7 @@ from PySide6.QtWidgets import QAbstractButton, QApplication  # noqa: E402
 from bll.widgets import theme  # noqa: E402
 from bll.widgets.theme import T  # noqa: E402
 from ui.widgets.sidebar import SIDEBAR_WIDTH, TIMING_DEFAULT, Sidebar  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -322,7 +323,7 @@ def test_the_timing_keys_equal_the_template() -> None:
     assert set(SIDEBAR_DEFAULT) == {"expand_delay_ms", "collapse_delay_ms", "animation_ms"}
     assert set(SIDEBAR_INT_LIMITS) == set(SIDEBAR_DEFAULT)
     assert all(lo <= SIDEBAR_DEFAULT[k] <= hi for k, (lo, hi) in SIDEBAR_INT_LIMITS.items())
-    assert Sidebar(pages=_ALL).timing() == SIDEBAR_DEFAULT, "侧栏自带的缺省与模板不是一份"
+    assert ps.timing(Sidebar(pages=_ALL)) == SIDEBAR_DEFAULT, "侧栏自带的缺省与模板不是一份"
 
 
 def test_timing_is_clamped_and_garbage_falls_back(win, monkeypatch) -> None:
@@ -333,19 +334,19 @@ def test_timing_is_clamped_and_garbage_falls_back(win, monkeypatch) -> None:
                         lambda: {"sidebar": {"expand_delay_ms": 99999, "collapse_delay_ms": -5,
                                              "animation_ms": "不是数"}})
     win._load_sidebar_timing()                                              # noqa: SLF001
-    assert sidebar.timing() == {"expand_delay_ms": 2000, "collapse_delay_ms": 0,
+    assert ps.timing(sidebar) == {"expand_delay_ms": 2000, "collapse_delay_ms": 0,
                                 "animation_ms": TIMING_DEFAULT["animation_ms"]}
     # 老文件：只有 collapsed / autofold_below 两格 → 三个时长全按缺省，且不抛、不把 collapsed 当状态读
     sidebar.set_collapsed(False)
     monkeypatch.setattr(cfg, "load_ui_config",
                         lambda: {"sidebar": {"collapsed": True, "autofold_below": 1180}})
     win._load_sidebar_timing()                                              # noqa: SLF001
-    assert sidebar.timing() == TIMING_DEFAULT
+    assert ps.timing(sidebar) == TIMING_DEFAULT
     assert not sidebar.is_rail() and sidebar.width() == 220, "老文件里的 collapsed 被当成状态读了"
     sidebar.set_collapsed(True)
     monkeypatch.setattr(cfg, "load_ui_config", lambda: {"sidebar": "写坏了"})
     win._load_sidebar_timing()                                              # noqa: SLF001
-    assert sidebar.timing() == TIMING_DEFAULT
+    assert ps.timing(sidebar) == TIMING_DEFAULT
 
 
 def test_resize_and_hover_do_not_reread_the_ui_config(win, monkeypatch) -> None:

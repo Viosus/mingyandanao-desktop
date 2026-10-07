@@ -38,6 +38,7 @@ from bll.widgets import theme  # noqa: E402
 from bll.widgets.theme import T  # noqa: E402
 from ui.widgets import card_grid as cg  # noqa: E402
 from ui.widgets.card_grid import ROLE_ITEM, CardDelegate, CardGridView  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -82,7 +83,7 @@ def _settle(view=None) -> None:
     for _ in range(6):
         _app.processEvents()
     if view is not None:
-        view.relayout()
+        ps.relayout(view)
         for _ in range(6):
             _app.processEvents()
 
@@ -282,7 +283,7 @@ def test_blank_click_clears_the_selection_and_card_click_selects() -> None:
     assert before
     last = view.card_rect(7)                       # 那一行只有一张，右边是空白
     blank = QPoint(last.right() + view.card_width(), last.center().y())
-    assert view.item_at(blank) is None
+    assert ps.item_at(view, blank) is None
     QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier, blank)
     QTest.keyRelease(view, Qt.Key.Key_Control, Qt.KeyboardModifier.NoModifier)
     assert view.selected_rows() == before, "按着 Ctrl 点空白不清（同资源管理器）"
@@ -431,7 +432,7 @@ def test_empty_text_is_painted_when_there_are_no_cards() -> None:
     plain = view.viewport().grab().toImage()
     assert not view.showing_empty_text(), "没给话就什么都不写"
     view.set_empty_text("列不出订单：打不开数据库")
-    assert view.empty_text() == "列不出订单：打不开数据库"
+    assert ps.empty_text(view) == "列不出订单：打不开数据库"
     assert view.showing_empty_text()
     if _fonts_render():
         assert view.viewport().grab().toImage() != plain
@@ -439,7 +440,7 @@ def test_empty_text_is_painted_when_there_are_no_cards() -> None:
     _settle(view)
     assert not view.showing_empty_text(), "有卡片时不写空态的话"
     view.set_empty_text("")
-    assert view.empty_text() == ""
+    assert ps.empty_text(view) == ""
 
 
 # ---------------------------------------------------------------- 模型
@@ -470,7 +471,7 @@ def test_model_roles_and_flags() -> None:
     assert idx.data(Qt.ItemDataRole.DisplayRole) == "歇甲庄1号楼"
     assert "合同号：LS260900001" in idx.data(Qt.ItemDataRole.ToolTipRole)
     assert model.flags(idx) & Qt.ItemFlag.ItemIsSelectable
-    assert view.card_keys()[:2] == [1, 2]
+    assert ps.card_keys(view)[:2] == [1, 2]
     assert model.row_of_key("header:2026-09") == -1, "组头不算卡片"
     assert view.card_rect("不存在").isNull()
     assert view.select_key("不存在") is False
@@ -533,7 +534,7 @@ def test_select_key_after_a_reset_scrolls_once_the_batched_layout_reaches_the_ca
     Qt 的 scrollTo 一声不响地什么都不做——当前单停在视区外。要等排到它再滚。"""
     view = _big_grid()
     view.set_items(_many())
-    last = view.card_keys()[-1]
+    last = ps.card_keys(view)[-1]
     assert view.select_key(last)
     assert view._pending_scroll is not None, "前提：选中那一刻它确实还没排到"   # noqa: SLF001
     assert _pump_until(lambda: _fully_visible(view, last)), view.card_rect(last)
@@ -547,7 +548,7 @@ def test_end_key_right_after_a_reset_scrolls_to_the_last_card() -> None:
     view.set_items(_many())
     view.setFocus()
     QTest.keyClick(view, Qt.Key.Key_End)
-    last = view.card_keys()[-1]
+    last = ps.card_keys(view)[-1]
     assert view.current_item().key == last
     assert _pump_until(lambda: _fully_visible(view, last)), view.card_rect(last)
 
@@ -556,7 +557,7 @@ def test_a_newer_scroll_request_replaces_the_pending_one() -> None:
     """排版还没排到那张时人又点了别的卡片：以后面那次为准，不许排完之后把人拽回旧的那张。"""
     view = _big_grid()
     view.set_items(_many())
-    first, last = view.card_keys()[0], view.card_keys()[-1]
+    first, last = ps.card_keys(view)[0], ps.card_keys(view)[-1]
     view.select_key(last)
     assert view._pending_scroll is not None         # noqa: SLF001
     assert view.select_key(first)                   # 第一张早就排好了
@@ -598,7 +599,7 @@ def test_a_font_scale_change_relays_out_the_cards() -> None:
     """设置页调字号走的是 `theme.set_font_scale` + `reload_app_styles`，窗口大小一点没变——
     没有 resize，只有样式与字体换了。网格得在那一刻按新的 `T.px(最小卡宽)` 重算每行几张、卡多宽；
     不重算就停在旧的 6 张一行，卡片比放大后的最小卡宽还窄，字挤得看不全。
-    这里**不调 relayout**：那一步会替网格把活干了，测不出它自己跟没跟上。"""
+    这里**不调 `ps.relayout`**：那一步会替网格把活干了，测不出它自己跟没跟上。"""
     from ui.styles.loader import reload_app_styles
 
     view = _grid(1120, items=_items(september=14))
@@ -647,7 +648,7 @@ def test_a_click_that_drifts_off_the_selected_card_keeps_the_selection() -> None
     rect = view.card_rect(1)
     press = QPoint(rect.right() - 1, rect.center().y())
     gap = QPoint(rect.right() + 4, rect.center().y())
-    assert view.item_at(gap) is None
+    assert ps.item_at(view, gap) is None
     QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, press)
     QTest.mouseMove(view.viewport(), gap)
     QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, gap)

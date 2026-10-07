@@ -105,9 +105,6 @@ class _DiscardZone(QWidget):
     def where(self) -> str:
         return self._where
 
-    def is_hot(self) -> bool:
-        return self._hot
-
     def _set_hot(self, on: bool) -> None:
         on = bool(on)
         if on == self._hot:

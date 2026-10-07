@@ -34,6 +34,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QWidget  # noqa: E402
 
 from tests.test_resources_page_offscreen import _file_ids, _page, _settle, _table_nos, _wait  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _CTRL = Qt.KeyboardModifier.ControlModifier
 _REASON = "网络断了"
@@ -85,7 +86,7 @@ def _row_nos(page) -> list:
 def _cards_view(page) -> None:
     page.set_view_mode("cards", remember=False)
     _settle()
-    page._order_grid.relayout()                                    # noqa: SLF001
+    ps.relayout(page._order_grid)                                  # noqa: SLF001
     _settle()
 
 

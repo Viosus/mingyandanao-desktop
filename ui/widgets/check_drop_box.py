@@ -349,14 +349,6 @@ class CheckDropBox(QFrame):
         col.addWidget(edit)
         self._notes = edit
 
-    def has_notes(self) -> bool:
-        """这个框开没开「临时信息」小文本框。"""
-        return self._notes is not None
-
-    def notes_edit(self):
-        """那个小文本框本身（没开就是 None）。"""
-        return self._notes
-
     def notes_room(self) -> int:
         """名字 + 小文本框一共占多高（没开就是 0）。眼睛的整理小窗给这个框压下限时要加上它
         ——不加的话小文本框把文件清单挤成一条缝（2026-10-05 实测 8px）。"""
@@ -368,11 +360,6 @@ class CheckDropBox(QFrame):
     def notes_text(self) -> str:
         """小文本框里此刻的字，原样（不剥空白——剥不剥是页面的口径）。没开就是空串。"""
         return self._notes.toPlainText() if self._notes is not None else ""
-
-    def set_notes_text(self, text: str) -> None:
-        """换掉小文本框里的字（没开就什么都不做）。"""
-        if self._notes is not None:
-            self._notes.setPlainText(str(text or ""))
 
     # ------------------------------------------------------------ 对外
 

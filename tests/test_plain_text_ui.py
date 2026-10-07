@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QPlainTextEdit,
     QPushButton,
 )
+from tests import probes_shell as ps
 
 _app = QApplication.instance() or QApplication([])
 
@@ -182,8 +183,8 @@ def test_shell_text_is_plain(tmp_path) -> None:
                      win._footer, getattr(win._chat, "_header", None)):  # noqa: SLF001
             if part is not None:
                 found.extend(_visible_texts(part))
-        found.append(("头像", sidebar.account_text()))
-        found.append(("头像小字", sidebar.account_detail()))
+        found.append(("头像", ps.account_text(sidebar)))
+        found.append(("头像小字", ps.account_detail(sidebar)))
         menus = [sidebar._build_nav_menu(k) for k in sidebar.buttons]    # noqa: SLF001
         menus.append(sidebar._build_account_menu())                      # noqa: SLF001
         for menu in menus:
@@ -266,7 +267,7 @@ def _inbox_excuse_dialog(_tmp_path):
 
     # 资源页「AI收件箱」页签的「不算缺」小窗（2026-10-04）：示例数据（不连库、不调模型），「以后都不算缺」那一档摊开
     dlg = InboxExcuseDialog(None, **demo_kwargs())
-    dlg.pick_rule_mode()
+    ps.pick_rule_mode(dlg)
     return dlg
 
 

@@ -21,6 +21,7 @@ from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 
 from ui.widgets.confirm_dialog import ConfirmDialog, ask  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -30,7 +31,7 @@ def test_is_a_qdialog_with_plain_chinese() -> None:
 
     dlg = ConfirmDialog(None, "确认删除", "删掉后不可恢复。", confirm_text="删除", danger=True)
     assert isinstance(dlg, QDialog)
-    for text in (dlg.windowTitle(), dlg.body_text(), dlg._ok.text(), dlg._cancel.text()):  # noqa: SLF001
+    for text in (dlg.windowTitle(), ps.body_text(dlg), dlg._ok.text(), dlg._cancel.text()):  # noqa: SLF001
         assert text and not _pictograph_in(text)
 
 

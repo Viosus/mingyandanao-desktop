@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 from bll.widgets import theme  # noqa: E402
 from bll.widgets.theme import T  # noqa: E402
 from ui.widgets import window_chrome as wc  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -566,7 +567,6 @@ def test_add_left_with_stretch_takes_the_blank_and_keeps_the_buttons_right() -> 
         assert strip.width() > 600, f"给了 stretch 的那一件该吃掉中间的空白：{strip.width()}"
         assert bar.caption.x() + bar.caption.width() == bar.width()
         assert bar.left_layout().indexOf(strip) >= 0
-        assert bar.caption_buttons() is bar.caption
     finally:
         bar.close()
 
@@ -589,12 +589,12 @@ def test_chrome_sets_frameless_and_never_goes_native_offscreen() -> None:
         assert win.windowFlags() & Qt.WindowType.FramelessWindowHint
         assert not wc.on_native_windows(), "离屏不是 Windows 平台插件"
         assert win.chrome.apply_native() is False
-        assert not win.chrome.is_native()
+        assert not win.chrome._native
         # 离屏 nativeEvent 本来就不会被调；就算被调也直接放行，连消息指针都不碰
         assert win.chrome.native_event(b"windows_generic_MSG", 0) is None
         assert win.nativeEvent(b"windows_generic_MSG", 0) == (False, 0)
         assert win.mask().isEmpty(), "主窗 / 双开窗绝不切遮罩（会把缩放边切掉）"
-        assert not win.chrome.border_on(), "离屏不画那道 1px 边"
+        assert not ps.border_on(win.chrome), "离屏不画那道 1px 边"
         assert win.chrome.window is win
         assert win.chrome.caption() is win.bar.caption
     finally:
@@ -604,13 +604,13 @@ def test_chrome_sets_frameless_and_never_goes_native_offscreen() -> None:
 def test_snap_layouts_flag_defaults_to_win11() -> None:
     win = _Win(snap=True)
     try:
-        assert win.chrome.snap_layouts_enabled()
+        assert win.chrome._snap
     finally:
         win.close()
     plain = QWidget()
     try:
         chrome = wc.FramelessChrome(plain)
-        assert chrome.snap_layouts_enabled() == wc.is_win11()
+        assert chrome._snap == wc.is_win11()
         assert wc.is_win11() == (wc.windows_build() >= wc.WIN11_BUILD)
     finally:
         plain.close()
@@ -695,18 +695,18 @@ def test_border_toggle_adds_and_restores_one_pixel_of_margin() -> None:
         chrome._set_border(True)                                                   # noqa: SLF001
         m = win.contentsMargins()
         assert (m.left(), m.top(), m.right(), m.bottom()) == (3, 4, 5, 6)
-        assert chrome.border_on() and win.property(wc.BORDER_PROP) == "on"
+        assert ps.border_on(chrome) and win.property(wc.BORDER_PROP) == "on"
         chrome._set_border(True)                                                   # noqa: SLF001
         m = win.contentsMargins()
         assert (m.left(), m.top(), m.right(), m.bottom()) == (3, 4, 5, 6), "重复开不重复加"
         chrome._set_border(False)                                                  # noqa: SLF001
         m = win.contentsMargins()
         assert (m.left(), m.top(), m.right(), m.bottom()) == (2, 3, 4, 5)
-        assert not chrome.border_on()
+        assert not ps.border_on(chrome)
         # 状态一变，按真实情形重算：离屏恒不画
         chrome._set_border(True)                                                   # noqa: SLF001
         chrome.refresh_state()
-        assert not chrome.border_on()
+        assert not ps.border_on(chrome)
     finally:
         win.close()
 

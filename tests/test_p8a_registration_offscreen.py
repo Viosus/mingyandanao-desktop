@@ -41,6 +41,7 @@ from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 _app = QApplication.instance() or QApplication([])
 
 import pytest  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 #: 槽里抛过异常就判红（conftest 的 no_slot_errors：Qt 会把槽里的异常吞掉、用例照样绿，
 #: 2026-09-25 第二轮核验在客户页逮到过一次 NameError 这样漏过去）
@@ -766,7 +767,7 @@ def test_confirm_dialog_body_is_plain_text() -> None:
         label = dlg.findChild(QLabel, "confirmBody")
         assert label is not None
         assert label.textFormat() == Qt.TextFormat.PlainText
-        assert label.text() == body and dlg.body_text() == body
+        assert label.text() == body and ps.body_text(dlg) == body
     finally:
         dlg.deleteLater()
 

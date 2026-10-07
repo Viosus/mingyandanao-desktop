@@ -174,9 +174,6 @@ class _TodoRow(QFrame):
 
     # ---- 供页面与用例问的 ----
 
-    def check_box(self) -> Optional[QCheckBox]:
-        return self._check
-
     def focus_children(self) -> List[QWidget]:
         """行里能拿键盘焦点的子件（Tab 顺序用）：勾选框本身 NoFocus（由行接空格），垃圾桶能 Tab 到。"""
         out: List[QWidget] = []
@@ -187,9 +184,6 @@ class _TodoRow(QFrame):
 
     def remove_button(self) -> Optional[IconButton]:
         return self._trash
-
-    def tag_text(self) -> str:
-        return self._tag.text()
 
     def title_text(self) -> str:
         return self._title.full_text()
@@ -422,9 +416,6 @@ class TodoBar(QFrame):
         self._toggle_btn.set_icon_name("chevron-down" if self._collapsed else "chevron-up")
         name_tip(self._toggle_btn, EXPAND_NAME if self._collapsed else COLLAPSE_NAME)
 
-    def is_collapsed(self) -> bool:
-        return self._collapsed
-
     def set_busy(self, busy: bool) -> None:
         """拉会后待办时表头转个圈；停了就藏。"""
         if busy:
@@ -434,16 +425,6 @@ class TodoBar(QFrame):
 
     def is_busy(self) -> bool:
         return self._spinner.is_spinning()
-
-    def add_editor(self) -> QLineEdit:
-        """「记一条待办」那行输入框（用例与 Win7 那几关按它找）。"""
-        return self._editor
-
-    def add_button(self) -> IconButton:
-        return self._add_btn
-
-    def toggle_button(self) -> IconButton:
-        return self._toggle_btn
 
     def start_adding(self) -> None:
         """露出输入框并把光标放进去（= 点加号）。"""

@@ -266,9 +266,6 @@ class PressRipple(QWidget):
         except RuntimeError:
             return False
 
-    def is_running(self) -> bool:
-        return self._anim.state() == QVariantAnimation.State.Running
-
     def progress(self) -> float:
         return self._progress
 

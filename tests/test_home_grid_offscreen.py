@@ -43,6 +43,7 @@ from activity.home_activity import HomeActivity  # noqa: E402
 from bll.widgets import card_text as ct  # noqa: E402
 from ui.widgets.card_grid import CardGridView, CardListModel  # noqa: E402
 from ui.widgets.table_menu import RowMenu, install_card_menu  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -138,7 +139,7 @@ def _settle(grid=None) -> None:
     for _ in range(6):
         _app.processEvents()
     if grid is not None:
-        grid.relayout()
+        ps.relayout(grid)
         for _ in range(6):
             _app.processEvents()
 
@@ -175,7 +176,7 @@ def test_built_alone_says_it_is_not_bound(home) -> None:
     """单独建（没接上资源页那一份）：网格正中只说事实，不指路（2026-09-28 铁律 12）。"""
     grid = home.folder_grid()
     assert isinstance(grid, CardGridView)
-    assert grid.empty_text() == ha.UNBOUND_TEXT and "资源页" not in ha.UNBOUND_TEXT
+    assert ps.empty_text(grid) == ha.UNBOUND_TEXT and "资源页" not in ha.UNBOUND_TEXT
     assert grid.showing_empty_text()
     home.refresh()                                                    # 没接上：什么都不做、不抛
     home._refresh_btn.click()                                         # noqa: SLF001
@@ -232,7 +233,7 @@ def test_binding_shares_the_model_not_the_selection_and_lists_nothing(home, monk
     assert not hasattr(feed, "selection"), "选中是首页自己的（2026-09-28 起选中只是样子）"
     assert home.folder_feed() is feed
     assert feed.calls == [], "绑上就列了——建窗口不许碰库"
-    assert grid.empty_text() == "", "还没列过：什么都不说"
+    assert ps.empty_text(grid) == "", "还没列过：什么都不说"
     assert home._count_badge.isHidden()                               # noqa: SLF001
     assert feed.menus and feed.menus[0].parent() is grid
     assert sum(isinstance(c, RowMenu) for c in grid.children()) == 1, "只一份菜单（不然右键弹两个）"
@@ -244,7 +245,7 @@ def test_entering_home_lists_the_folders_through_the_feed(home) -> None:
     assert feed.calls == ["refresh"], "进首页列一次，只一次"
     assert home._count_badge.text() == "3" and not home._count_badge.isHidden()  # noqa: SLF001
     assert "订单文件夹 3 个" in said and "话已经填在输入框里" in said
-    assert home.folder_grid().card_keys() == [1, 2, 3]
+    assert ps.card_keys(home.folder_grid()) == [1, 2, 3]
 
 
 def test_state_drives_the_badge_the_current_note_and_the_filter_note(home) -> None:
@@ -284,9 +285,9 @@ def test_under_the_db_gate_the_grid_says_it_could_not_list(home) -> None:
     home.bind_folder_feed(feed)
     home.refresh()
     grid = home.folder_grid()
-    assert grid.empty_text() == "列不出订单：打不开数据库——还没登录公司账号"
+    assert ps.empty_text(grid) == "列不出订单：打不开数据库——还没登录公司账号"
     assert grid.showing_empty_text()
-    assert "没有" not in grid.empty_text()
+    assert "没有" not in ps.empty_text(grid)
     assert home._count_badge.isHidden(), "列不出时写个 0 就是在说「没有」"   # noqa: SLF001
     assert "列不出订单" in home.apply_params({})
 
@@ -310,12 +311,12 @@ def test_a_genuinely_empty_library_shows_the_neutral_text(home) -> None:
     home.bind_folder_feed(feed)
     home.refresh()
     grid = home.folder_grid()
-    assert grid.empty_text() == ha.NONE_TEXT
-    assert not grid.empty_text().startswith("列不出")
+    assert ps.empty_text(grid) == ha.NONE_TEXT
+    assert not ps.empty_text(grid).startswith("列不出")
     assert home._count_badge.text() == "0"                            # noqa: SLF001
     feed.set_state(filter_note="按 客户「甲」筛选")
     # 筛空了说是筛的（事实），不接「点上面的「清除」」（铁律 12）
-    assert "按 客户「甲」筛选" in grid.empty_text() and "清除" not in grid.empty_text()
+    assert "按 客户「甲」筛选" in ps.empty_text(grid) and "清除" not in ps.empty_text(grid)
 
 
 def test_a_feed_that_raises_is_told_in_words(home) -> None:
@@ -326,7 +327,7 @@ def test_a_feed_that_raises_is_told_in_words(home) -> None:
     assert said.startswith("列不出订单") and "再试" not in said      # 只说原因，不接下一步（铁律 12）
     assert "日志" not in said          # 装出来的程序没有日志文件（0.9.0 放行审）
     assert "boom" not in said and "Error" not in said, "异常原文只进日志（铁律 6）"
-    assert home.folder_grid().empty_text() == said
+    assert ps.empty_text(home.folder_grid()) == said
 
 
 def test_the_refresh_notice_is_said_only_after_home_listed(home) -> None:
@@ -612,7 +613,7 @@ def test_with_the_real_resources_feed_a_home_click_does_nothing_and_a_double_cli
         home.bind_folder_feed(feed)
         home.refresh()
         grid = _shown(home)
-        assert set(ids.values()) <= set(grid.card_keys())
+        assert set(ids.values()) <= set(ps.card_keys(grid))
         titles = {i.title for i in grid.card_model().items() if i.is_card}
         assert {"甲项目", "乙项目"} <= titles, "标题是项目名（不拿合同号顶替）"
         oid = ids["JX-B-002"]
