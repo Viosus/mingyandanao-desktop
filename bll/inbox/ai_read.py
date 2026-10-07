@@ -532,19 +532,97 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
         out = FileFacts(ok=not why, note=why)
         out.retry = bool(why) and transient
         return out
-    limit = int((settings.get("ai") or {}).get("max_chars_per_file") or 12000)
-    cut = text[:limit]
-    items, err, retry = ask(cut, specs, settings, should_stop=should_stop, cfg=cfg)
-    if err:
-        out = FileFacts(ok=False, note=err, transcribed=transcribed)
-        out.retry = retry
-        # 按了停止回来的那一句也是 retry，但停止由 `read_order` 自己看 should_stop，不算模型用不上
-        out.model_busy = retry and not (should_stop is not None and should_stop())
-        return out
-    kept, dropped = gate(items, cut, specs, own=own_values(), negations=settings.get("negations") or {})
-    notes = [n for n in (f"只读了前 {limit} 字，后面的没交给 AI" if len(text) > limit else "",
+    ai = settings.get("ai") or {}
+    limit = _int(ai.get("max_chars_per_file"), 12000, low=1000)
+    chunks = split_chunks(text, limit, _int(ai.get("max_chunks_per_file"), MAX_CHUNKS, low=1),
+                          overlap=CHUNK_OVERLAP)
+    own, negations = own_values(), settings.get("negations") or {}
+    kept: list[dict] = []
+    dropped: list[str] = []
+    seen: set = set()
+    for cut in chunks:
+        if should_stop is not None and should_stop():
+            # 停在半路：这一份一条都不交（半截结果比没有更糟），按一时没成处理、下一轮再读
+            out = FileFacts(ok=False, note="已停下来了", transcribed=transcribed)
+            out.retry = True
+            return out
+        items, err, retry = ask(cut, specs, settings, should_stop=should_stop, cfg=cfg)
+        if err:
+            # **一段没成整份算没成**：前几段读成了也不存——存下去这一份就算「读过了」，没读成的那几段再也不会有人读
+            out = FileFacts(ok=False, note=err, transcribed=transcribed)
+            out.retry = retry
+            # 按了停止回来的那一句也是 retry，但停止由 `read_order` 自己看 should_stop，不算模型用不上
+            out.model_busy = retry and not (should_stop is not None and should_stop())
+            return out
+        # 每一段只拿它自己那一段原文过闸门：quote 必须逐字在**交给模型的那一段**里
+        got, lost = gate(items, cut, specs, own=own, negations=negations)
+        for item in got:
+            mark = (item["key"], item["value"], _squash(item["quote"]))
+            if mark not in seen:          # 两段交叠的那几百字里同一句会被交两次
+                seen.add(mark)
+                kept.append(item)
+        dropped.extend(d for d in lost if d not in dropped)
+    covered = chunk_end(text, chunks)
+    notes = [n for n in (f"只读了前 {covered} 字，后面的没交给 AI" if covered < len(text) else "",
                          why if transcribed else "") if n]
     return FileFacts(items=kept, transcribed=transcribed, dropped=dropped, note="；".join(notes), ok=True)
+
+
+#: 长文件分段读（2026-10-07，用户「整理和 ai 收件箱对于上下文过长问题可能还没有完全解决」）：
+#: 原先一份文件只交前 `max_chars_per_file` 字（缺省 12000），后面的一个字都不读，只在页签上说一句。
+#: 聊天记录、几十页的下单资料，要紧的那几句（送货地址、交期、返利）常在后半截。现在切成几段、每段问一次，
+#: 每段的回答只拿那一段原文过闸门，合起来去重。**段数有上限**（`ai.max_chunks_per_file`，缺省 4，
+#: 即缺省最多读 48000 字）：每多一段就多一次模型调用，过了上限照旧只说「只读了前 N 字」。
+#: 段与段交叠 `CHUNK_OVERLAP` 字，免得一句话正好被切成两半、哪一段都抄不出完整的 quote。
+MAX_CHUNKS = 4
+CHUNK_OVERLAP = 400
+
+
+def _int(value, default: int, *, low: int) -> int:
+    try:
+        got = int(value)
+    except (TypeError, ValueError):
+        return default
+    return got if got >= low else default
+
+
+def split_chunks(text: str, limit: int, max_chunks: int, *, overlap: int = CHUNK_OVERLAP) -> list[str]:
+    """把一份文字切成至多 `max_chunks` 段、每段不超过 `limit` 字，相邻两段交叠 `overlap` 字。
+    尽量在换行处切（段尾往前 1/5 以内有换行就切在那儿）。短于 `limit` 的整份一段。"""
+    text = str(text or "")
+    if len(text) <= limit or max_chunks <= 1:
+        return [text[:limit]]
+    overlap = max(0, min(overlap, limit // 4))
+    out: list[str] = []
+    start = 0
+    while start < len(text) and len(out) < max_chunks:
+        end = min(len(text), start + limit)
+        if end < len(text):
+            cut = text.rfind("\n", end - limit // 5, end)
+            if cut > start:
+                end = cut + 1
+        out.append(text[start:end])
+        if end >= len(text):
+            break
+        start = max(start + 1, end - overlap)
+    return out
+
+
+def chunk_end(text: str, chunks: list[str]) -> int:
+    """这几段一直读到原文第几个字（判「后面还有没交给 AI 的」）。"""
+    if not chunks:
+        return 0
+    if len(chunks) == 1:
+        return len(chunks[0])
+    at = 0
+    end = 0
+    for piece in chunks:
+        pos = str(text or "").find(piece, at)
+        if pos < 0:
+            return sum(len(c) for c in chunks)
+        end = pos + len(piece)
+        at = pos + 1
+    return end
 
 
 def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = None,

@@ -516,6 +516,11 @@ def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str =
 
         if ai.get("max_file_mb") == MAX_FILE_MB:
             settings = dict(settings, ai={k: v for k, v in ai.items() if k != "max_file_mb"})
+    # `ai.max_chunks_per_file`（2026-10-07 长文件分段读）只管**往后**怎么读一份文件，已经存下的读后记录不变、
+    # 每一单的结论不变：一律不进指纹（升级上来不整批重算，改了它也不整批重算）
+    ai = settings.get("ai") if isinstance(settings, dict) else None
+    if isinstance(ai, dict) and "max_chunks_per_file" in ai:
+        settings = dict(settings, ai={k: v for k, v in ai.items() if k != "max_chunks_per_file"})
     # `scan` 段 0.13.1 新加的两格（接着排停几秒、一时没读成冷却多久）只管调度、不影响任何一单的结论：
     # 一律不进指纹——升级上来不整批重算，改了它们也不整批重算。`max_orders` 0.13.0 就在指纹里，照旧（拿掉也会整批重算一次）
     scan = settings.get("scan") if isinstance(settings, dict) else None

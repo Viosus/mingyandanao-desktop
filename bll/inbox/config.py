@@ -27,7 +27,8 @@ INBOX_DEFAULTS: dict = {
                   "shape": "否", "cnc": "否", "fly_edge": "否", "temper": "不钢化"},
     "infer": {"absent_heat_soak_means_no": True, "absent_coating_means_none": True},
     "ai": {"enabled": True, "model": "qwen3.8-flash", "thinking": False,
-           "auto_read_days": 14, "max_chars_per_file": 12000, "max_files_per_pass": 20},
+           "auto_read_days": 14, "max_chars_per_file": 12000, "max_chunks_per_file": 4,
+           "max_files_per_pass": 20},
     # continue_after_s / retry_after_min：2026-10-05「全查并补漏」（`activity/inbox_board`）；改了不让列着的单整批重算
     # （只管调度：`service.global_tag` 一律把这两格剔出指纹，填什么值都一样）
     "scan": {"max_orders": 30, "continue_after_s": 5, "retry_after_min": 10},

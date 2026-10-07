@@ -203,7 +203,9 @@ def test_without_inbox_rules_the_global_tag_is_the_old_one_plus_the_logic_versio
     # 「逐字相同」比的是旧实现对旧配置算出来的那一个
     before = {k: v for k, v in settings.items() if k != "relax"}
     # `ai.max_file_mb` 同理（2026-10-04 卡顿与瘦身新加，等于代码缺省时不进指纹）
-    before["ai"] = {k: v for k, v in (before.get("ai") or {}).items() if k != "max_file_mb"}
+    # `ai.max_chunks_per_file`（2026-10-07 长文件分段读）只管往后怎么读，一律不进指纹
+    before["ai"] = {k: v for k, v in (before.get("ai") or {}).items()
+                    if k not in ("max_file_mb", "max_chunks_per_file")}
     # `scan` 段 0.13.1 新加的两格（接着排、冷却）只管调度，一律不进指纹（2026-10-05）
     before["scan"] = {k: v for k, v in (before.get("scan") or {}).items()
                       if k not in ("continue_after_s", "retry_after_min")}

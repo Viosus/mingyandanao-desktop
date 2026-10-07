@@ -352,6 +352,57 @@ def _fields_block(layout) -> tuple[str, list[str]]:
     return "".join(lines), [b.key for b in blanks]
 
 
+#: 规则就近挂到字段上（2026-10-07，建议单第 3 条「规则下沉到字段描述」）：规则仍整条摆在「规则」那一段里
+#: （一条不裁），这里只在 JSON 的每一项后面补一句「另照规则N」——模型写到这一格时就近看到要照哪几条，
+#: 不用回头在几十条里找。**判据全是看得见的字**（铁律 1）：规则正文里用反引号写了这个键（`customer`），
+#: 或者规则标题里写着这一格的中文名（表上那句话冒号前面那几个字）。没有规则对得上的项一个字不加，
+#: 没有规则时提示词与以前逐字节相同。编号与规则段里的「规则N」同号（同一份 `rule_pages`、同一个顺序）。
+_NAME_SPLIT = re.compile(r"[：:＿（(，,；;/、\s]")
+_LINE_RE = re.compile(r'"([a-z_][a-z0-9_]*)": "([^"]*)"')
+
+
+def _field_name(desc: str) -> str:
+    """一项的问法 → 它的中文名（「表上写着「需方：＿＿」」→「需方」）。"""
+    text = str(desc or "")
+    got = re.search(r"表上写着「([^」]*)」", text)
+    if got:
+        text = got.group(1)
+    return _NAME_SPLIT.split(text.strip(), maxsplit=1)[0].strip()
+
+
+def field_rule_refs(rule_pages, names: dict) -> dict:
+    """{字段键: [对得上的规则编号（从 1 起，与规则段里「规则N」同号）]}。"""
+    out: dict = {}
+    for n, page in enumerate(rule_pages or [], start=1):
+        body = str(getattr(page, "body", "") or "")
+        title = str(getattr(page, "title", "") or "")
+        for key, name in names.items():
+            if f"`{key}`" in body or (len(name) >= 2 and name in title):
+                out.setdefault(key, []).append(n)
+    return out
+
+
+def _with_rule_refs(block: str, rule_pages) -> str:
+    """JSON 片段里每一项的说明后面补「；另照规则N」。没有规则、或一条都对不上就原样返回。"""
+    if not rule_pages:
+        return block
+    names: dict = {}
+    for key, desc in _LINE_RE.findall(block):
+        names.setdefault(key, _field_name(desc))
+    refs = field_rule_refs(rule_pages, names)
+    if not refs:
+        return block
+
+    def put(m: re.Match) -> str:
+        nums = refs.get(m.group(1))
+        if not nums:
+            return m.group(0)
+        said = "、".join(f"规则{n}" for n in nums)
+        return f'"{m.group(1)}": "{m.group(2)}；另照{said}"'
+
+    return _LINE_RE.sub(put, block)
+
+
 #: 几份文件并在一起时补的那一段。**2026-09-18 真跑逼出来的**：把冠鲁那一单的
 #: 「合同 + 带价料单」两份一起转成对账单，模型挑了**合同上那 8 档价表**当逐片明细
 #: （一档一行、只有面积和单价，没有编号与高宽），于是公式写不了、合计给不出。
@@ -549,7 +600,8 @@ def _file_count(content: Content) -> int:
 
 def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
             drawing: bool = False, mixed: bool = False,
-            knowledge: str = "", program=None, notes: bool = False) -> tuple[str, list[str]]:
+            knowledge: str = "", program=None, notes: bool = False,
+            rule_pages=()) -> tuple[str, list[str]]:
     """问法。返回 (提示词, 这份模板上的空格 key)。
 
     `files`：这一次并了几份文件（>1 时多给三条「怎么合」的规矩，见 `_MULTI_RULES`）。
@@ -564,6 +616,8 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
     `notes`：原文里有整理页的「临时信息」、旁边还有文件的字（2026-10-05，`content.notes_beside_files`）。
     为真时在所有规则块最后多给 `_NOTES_RULES` 那两条（临时信息与文件冲突时以临时信息为准）；
     缺省 False，提示词与以前逐字相同。
+    `rule_pages`：`rules` 那一段里的规则页（同序）。给了就在 JSON 每一项后面补「另照规则N」
+    （`_with_rule_refs`，2026-10-07）；不给时提示词与以前逐字相同。
     """
     from bll.formats.excel_layouts import template_picture
 
@@ -584,9 +638,7 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
     return (
         head
         + "只输出一个 JSON 对象（每一项后面那句话是它在表上的位置与填法）：\n{\n"
-        + fields
-        + items_field
-        + _BODY_REST
+        + _with_rule_refs(fields + items_field + _BODY_REST, rule_pages)
         + "}\n"
         "规则：\n"
         + _numbered(("", _BASE_RULES),
@@ -697,7 +749,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                                drawing=from_drawing, mixed=mixed,
                                knowledge=(knowledge.knowledge_text + "\n\n" + memory_text).strip()
                                if memory_text else knowledge.knowledge_text,
-                               program=facts, notes=beside_notes)
+                               program=facts, notes=beside_notes,
+                               rule_pages=knowledge.rule_pages)
     out.rule_titles = [p.title for p in knowledge.rule_pages]
     if content.text.strip():
         # **原文之后再说一遍最硬的那几条**（2026-09-23）：指令全在前面、原文一万多字在后面，
@@ -774,6 +827,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 留一条回执（**只记长度与字段名，不记原文与值**）：「这一次忘了哪条」在此之前
         # 是量不出来的——`out.raw` 全仓没有一处读它，改动的收益只能凭感觉。
         from bll.formats.convert_log import record
+        from bll.knowledge import rule_stats
 
         said_rows = f"逐片明细 {len(facts.rows)} 行由程序直接从 Excel 读" if facts.has_rows else ""
         record(layout_key=layout_key, model=_text_model(),
@@ -781,7 +835,9 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                reply_chars=len(json.dumps(obj, ensure_ascii=False)) if obj else 0,
                obj=obj, rules=knowledge.rules, verify=checked,
                note="；".join(x for x in (why_no_rules, said_rows) if x),
-               pages=knowledge.included, omitted=knowledge.omitted)
+               pages=knowledge.included, omitted=knowledge.omitted,
+               rule_versions=rule_stats.versions(knowledge.rule_pages),
+               review=rule_stats.review_ids(out.review, knowledge.rule_pages))
         from bll.knowledge.knowledge_log import record as record_knowledge
 
         record_knowledge(feature="format", included=knowledge.included,

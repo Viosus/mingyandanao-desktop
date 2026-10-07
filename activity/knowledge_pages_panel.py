@@ -1230,6 +1230,14 @@ class PagesPanel(QWidget):
         text = f"正在改：{p.title}（{'，'.join(facts)}）"
         if p.source_ref:
             text += f"　来历：{p.source_ref}"
+        if self.rules:
+            # 这一条在本机转格式里带了几次、复查查出几次没守住（2026-10-07，`rule_stats`）：数据，给有权限的人
+            # 定要不要改、要不要关；按版本分开数，改过之后旧账不算到新的这一版头上
+            from bll.knowledge import rule_stats
+
+            said = rule_stats.said_for(p)
+            if said:
+                text += f"　{said}"
         self.editing.setText(text)
         self._shown_key = self._editor_key()
         if self.rules:
