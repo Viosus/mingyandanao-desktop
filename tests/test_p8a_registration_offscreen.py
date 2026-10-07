@@ -154,7 +154,7 @@ def test_selftest_isolation_blocks_the_brain_server(monkeypatch) -> None:
 def test_home_add_customer_card_appears_and_opens_a_new_customer() -> None:
     win = _window()
     home = win._pages["home"]                                        # noqa: SLF001
-    assert "add_customer" in home.quick_action_keys(), "客户页落地了，「添加客户信息」该出来了"
+    assert "add_customer" in [c.key for c in home._qa_row.cards], "客户页落地了，「添加客户信息」该出来了"  # noqa: SLF001
     home.run_quick_action("add_customer")
     assert win.current_page_key() == "customers"
     win._pages["customers"].wait_idle(3000)                          # noqa: SLF001

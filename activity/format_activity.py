@@ -3350,16 +3350,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     # ------------------------------------------------------------ 杂项
 
-    def wait_workers(self, timeout_ms: int = 30000) -> None:
-        """等后台识别 / 转换跑完并把结果送进界面（离屏测试用；界面上不需要调）。"""
-        for w in (self._worker, self._export_worker):
-            if w is not None:
-                w.wait(timeout_ms)
-        app = QApplication.instance()
-        if app is not None:
-            for _ in range(3):
-                app.processEvents()
-
     def _scan_row_dict(self, i: int) -> dict | None:
         table = self._table_data
         rows = table.detail_rows if table else []

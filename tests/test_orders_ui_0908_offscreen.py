@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests.probes_pages import select_order  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -204,7 +205,7 @@ def test_an_open_order_filtered_away_is_left_and_no_longer_current(monkeypatch, 
 
 def test_clear_filters_releases_the_search_box_lock_but_not_the_open_folder(monkeypatch, tmp_path) -> None:
     page = _page(monkeypatch, tmp_path)
-    assert page.select_order("JX-2")
+    assert select_order(page, "JX-2")
     assert page.current_order_id() is not None
     page._clear_filters()                                    # noqa: SLF001
     assert page.current_order_id() is None
@@ -217,10 +218,10 @@ def test_clear_filters_releases_the_search_box_lock_but_not_the_open_folder(monk
 def test_select_order_empty_releases_the_current_order(monkeypatch, tmp_path) -> None:
     """「取消当前单」：合同号框清空、开着的文件夹也退出来——之后一个当前单都没有。"""
     page = _page(monkeypatch, tmp_path)
-    assert page.select_order("JX-2")
+    assert select_order(page, "JX-2")
     assert page.current_order_id() is not None
-    assert page.select_order("")
+    assert select_order(page, "")
     assert page.current_order_id() is None
     page.enter_folder(page._order_index["JX-2"])             # noqa: SLF001
-    assert page.select_order("")
+    assert select_order(page, "")
     assert page.folder_key() is None and page.current_order_id() is None

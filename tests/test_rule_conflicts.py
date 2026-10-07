@@ -29,6 +29,7 @@ from bll.auth import caps  # noqa: E402
 from bll.auth.service import Identity  # noqa: E402
 from bll.knowledge import conflicts  # noqa: E402
 from bll.knowledge.model import Page  # noqa: E402
+from tests.probes_pages import refresh_skills  # noqa: E402
 
 
 def _who(*granted, membership="basic", username="czzhy"):
@@ -316,7 +317,7 @@ def test_the_rules_tab_shows_conflicts_and_picks_one(monkeypatch, tmp_path, as_u
     as_user(_who("kb.review"))
     page = DictActivity()
     try:
-        page.refresh_skills()
+        refresh_skills(page)
         panel = page._rules                                                    # noqa: SLF001
         assert asked == [["交货时间往后 12 天"]]
         assert "1 处和别的规则冲突" in panel.conflict_note.text()
@@ -355,7 +356,7 @@ def test_no_review_cap_no_model_call(monkeypatch, tmp_path, as_user) -> None:
     monkeypatch.setattr(conflicts, "check", lambda *_a, **_k: pytest.fail("没有审核权限不该花钱查"))
     page = DictActivity()
     try:
-        page.refresh_skills()
+        refresh_skills(page)
         assert page._rules.conflict_note.isHidden()                           # noqa: SLF001
     finally:
         page.deleteLater()

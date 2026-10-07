@@ -29,6 +29,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.probes_pages import refresh_pages, refresh_skills  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -146,7 +147,7 @@ def test_saving_twice_under_a_filter_keeps_the_slug_and_the_origin(page) -> None
     from bll.knowledge import store
 
     eight = _add(S, T, "补 mm、钢写成钢化。", status="confirmed", source_ref=MOVED)
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     _pick(panel.status, "confirmed")
     _select(panel, lambda p: p.db_id == eight)
@@ -172,7 +173,7 @@ def test_a_filtered_out_second_version_still_cannot_escape_the_version_gate(page
 
     _eight = _add(S, T, "补 mm、钢写成钢化。", status="confirmed")
     two = _add(S, T, "照原件原样抄。")
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     _select(panel, lambda p: p.db_id == two)
     _pick(panel.status, "confirmed")
@@ -195,7 +196,7 @@ def test_flipping_the_feature_to_inbox_and_back_keeps_the_scope(page, inbox_swit
     inbox_switch(True)
     rid = _add("fmt-x", "精磨四边写法", "写精磨四边。", status="confirmed", layout="contract",
                customer="某某门窗", terms=("精磨", "四边"), priority=3)
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     _select(panel, lambda p: p.db_id == rid)
 
@@ -221,7 +222,7 @@ def test_the_right_click_offers_both_ways_on_a_kept_suffixed_edit(page) -> None:
     second = _add(S, T, "照原件原样抄，不补 mm。", status="confirmed")
     pending = _add(S, T, "第三种写法。")
     assert _row(second).slug == f"{S}-2" and _row(pending).slug == f"{S}-3"
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
 
     def extra(pid) -> list:
@@ -252,12 +253,12 @@ def test_editing_the_file_row_again_does_not_store_a_second_copy(page) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("## stamp-names 某客户：红章上的字样与全称\n- 适用：转格式\n- 类型：客户档案\n"
                     "章上认出某个简称的，需方写全称。\n", encoding="utf-8")
-    page.refresh_pages()
+    refresh_pages(page)
     panel = page._pages                                                              # noqa: SLF001
     _select(panel, lambda p: p.slug == "stamp-names" and p.source == "local")
     panel.body.setPlainText("需方写全称甲。")
     panel.save()
-    page.refresh_pages()
+    refresh_pages(page)
     assert [(p.source, p.status) for p in panel.rows if p.slug.startswith("stamp-names")] == [
         ("local", "confirmed"), ("db", "pending")]
     first = next(p.db_id for p in panel.rows if p.source == "db")
@@ -284,7 +285,7 @@ def test_the_reject_window_says_reject_and_cancelling_changes_nothing(page, monk
     rid = _add("r1", "合同号别编", "没有就填 null。")
     _as(monkeypatch, "kb.review")                                     # 只有审核：「删除选中」对他是灰的
     page._confirm_dialogs = True                                                     # noqa: SLF001
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     assert panel.reject_btn.isEnabled() and not panel.delete_btn.isEnabled()
     panel.table.clearSelection()
@@ -316,7 +317,7 @@ def test_the_pick_buttons_carry_object_names_the_rule12_scan_can_register(page, 
             conflicts.Conflict(f"db:{a}", f"db:{b}", "矛盾", "两条说法相反")])
 
     monkeypatch.setattr(conflicts, "check", fake_check)
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     _select(panel, lambda p: p.db_id == a)
     assert not panel.conflict_box.isHidden()
@@ -335,7 +336,7 @@ def test_saving_an_inbox_rule_names_customers_nobody_knows(page, inbox_switch) -
     from bll.inbox import policy
 
     inbox_switch(True)
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     panel.new_page()
     _pick(panel.feature, "inbox")

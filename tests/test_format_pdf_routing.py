@@ -26,6 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.probes_pages import wait_workers  # noqa: E402
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 SAMPLES = ROOT / "samples"
@@ -73,7 +75,7 @@ def test_text_pdf_never_goes_to_vision_recognition(monkeypatch, tmp_path) -> Non
     src = tmp_path / "合同没有后缀"
     shutil.copy(_s(TEXT_PDF), src)
     said = page.open_path(str(src))
-    page.wait_workers()
+    wait_workers(page)
 
     assert not seen.get("calls"), "文字版 PDF 不许打视觉模型：它的字读得出来"
     assert "识别" not in said
@@ -99,7 +101,7 @@ def test_scanned_pdf_waits_for_you_to_ask(monkeypatch, tmp_path) -> None:
     seen: dict = {}
     _stub(monkeypatch, '{"rows": [], "note": "看不清"}', seen)
     said = page.open_path(str(_s(SCAN_PDF)))
-    page.wait_workers()
+    wait_workers(page)
     assert not seen.get("calls"), "落框不该自动去打模型"
     assert "扫描件 PDF" in said and "已收进" in said, said
     assert "按料单识别" not in said, "那颗按钮自己摆在那儿，结果那句不接「点那颗…」"
@@ -111,7 +113,7 @@ def test_scanned_pdf_waits_for_you_to_ask(monkeypatch, tmp_path) -> None:
 
     # 点了才识别，而且走的是视觉
     page._on_recognize_clicked()                           # noqa: SLF001
-    page.wait_workers()
+    wait_workers(page)
     calls = seen.get("calls") or []
     assert calls and calls[0].get("use_vision") is True
 

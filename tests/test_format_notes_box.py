@@ -49,6 +49,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPlainTextEdit  # noqa: E402
+from tests.probes_pages import wait_workers  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -80,7 +81,7 @@ def page(monkeypatch, tmp_path):
     p.show()
     p._db_path_for_test = db_path  # noqa: SLF001 - 给「不存」那条扫库用
     yield p
-    p.wait_workers()
+    wait_workers(p)
     p.close()
     p.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -128,7 +129,7 @@ def _spy_read_contents(monkeypatch, calls: list) -> None:
 
 def _confirm_and_wait(page) -> str:
     page._on_confirm()                                        # noqa: SLF001
-    page.wait_workers(60000)
+    wait_workers(page, 60000)
     for _ in range(5):
         _app.processEvents()
     return page._hint.text()                                  # noqa: SLF001
@@ -482,7 +483,7 @@ def test_handed_over_run_does_not_use_old_notes(page, tmp_path, monkeypatch) -> 
     page.apply_params({"paths": [str(a)], "target": "xlsx", "option": "", "run": True})
     for _ in range(5):
         _app.processEvents()
-    page.wait_workers(60000)
+    wait_workers(page, 60000)
     for _ in range(5):
         _app.processEvents()
     assert calls and calls[-1]["notes"] is None, calls

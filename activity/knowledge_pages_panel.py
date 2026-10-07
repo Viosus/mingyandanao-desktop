@@ -848,12 +848,6 @@ class PagesPanel(QWidget):
         elif not want and at >= 0:
             self.feature.removeItem(at)
 
-    def inbox_option_shown(self) -> bool:
-        """「适用」里现在有没有「收件核对」这一项（测试用）。"""
-        from bll.knowledge.model import INBOX_FEATURE
-
-        return self.feature.findData(INBOX_FEATURE) >= 0
-
     def _inbox_lexicon(self):
         """这一次刷新读到的收件清单（`policy.lexicon`，几处共用；刷新时丢掉重读）。"""
         if self._lex is None:

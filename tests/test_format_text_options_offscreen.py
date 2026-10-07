@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.probes_pages import wait_workers  # noqa: E402
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
@@ -72,7 +74,7 @@ def test_a_drawing_defaults_to_the_organized_text_and_offers_all_four(monkeypatc
     page = _page(monkeypatch, tmp_path)
     try:
         page.open_path(str(_numbering_dxf(tmp_path / "编号图.dxf")))
-        page.wait_workers()
+        wait_workers(page)
         assert _pick(page._fmt_combo, "text")                                       # noqa: SLF001
         assert page._layout_combo.isVisible() and page._option_label.text() == "输出文本的格式"  # noqa: SLF001
         keys = [page._layout_combo.itemData(i) for i in range(page._layout_combo.count())]  # noqa: SLF001
@@ -91,7 +93,7 @@ def test_a_text_file_defaults_to_raw_text(monkeypatch, tmp_path) -> None:
         txt = tmp_path / "说明.txt"
         txt.write_text("一行字", encoding="utf-8")
         page.open_path(str(txt))
-        page.wait_workers()
+        wait_workers(page)
         assert _pick(page._fmt_combo, "text")                                       # noqa: SLF001
         keys = [page._layout_combo.itemData(i) for i in range(page._layout_combo.count())]  # noqa: SLF001
         assert keys == ["", "ai_txt", "ai_xlsx", "ai_docx"]
@@ -104,7 +106,7 @@ def test_each_choice_goes_to_its_own_exit(monkeypatch, tmp_path) -> None:
     page = _page(monkeypatch, tmp_path)
     try:
         page.open_path(str(_numbering_dxf(tmp_path / "编号图.dxf")))
-        page.wait_workers()
+        wait_workers(page)
         assert _pick(page._fmt_combo, "text")                                       # noqa: SLF001
         calls: list = []
         monkeypatch.setattr(page, "_export_text", lambda: calls.append(("raw",)))

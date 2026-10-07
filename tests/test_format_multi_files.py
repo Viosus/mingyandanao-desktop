@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.probes_pages import wait_workers  # noqa: E402
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
@@ -210,7 +212,7 @@ def test_the_content_exports_get_every_file(page, tmp_path, monkeypatch) -> None
     a = _txt(tmp_path / "甲.txt", "一")
     b = _txt(tmp_path / "乙.txt", "二")
     page.open_paths([str(a), str(b)])
-    page.wait_workers()
+    wait_workers(page)
 
     page._export_text()                                          # noqa: SLF001
     assert sent["multi"] is True
@@ -231,7 +233,7 @@ def test_one_at_a_time_targets_say_so_instead_of_picking_one(page, tmp_path) -> 
     a = _txt(tmp_path / "甲.txt", "一")
     b = _txt(tmp_path / "乙.txt", "二")
     page.open_paths([str(a), str(b)])
-    page.wait_workers()
+    wait_workers(page)
     for target in ("dxf", "image"):
         why = page._convert_blocked(target)                      # noqa: SLF001
         assert "2 份" in why and "一次只转一份" in why, (target, why)
@@ -250,7 +252,7 @@ def test_several_files_stop_the_scan_table_shortcut(page, tmp_path) -> None:
     a = _txt(tmp_path / "甲.txt", "一")
     b = _txt(tmp_path / "乙.txt", "二")
     page.open_paths([str(a), str(b)])
-    page.wait_workers()
+    wait_workers(page)
     page._table_data = ScanTable(rows=[ScanRow(index=0, selected=True)])     # noqa: SLF001
 
     went = []

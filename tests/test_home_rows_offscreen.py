@@ -33,6 +33,7 @@ from PySide6.QtWidgets import QApplication, QTableWidget  # noqa: E402
 from activity.home_activity import HomeActivity  # noqa: E402
 from tests.test_home_grid_offscreen import FakeFeed, _items, _order  # noqa: E402
 from ui.widgets.table_menu import RowMenu  # noqa: E402
+from tests.probes_pages import folder_grid, rows_table  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -104,7 +105,7 @@ def test_home_defaults_to_cards_even_when_the_old_shared_key_says_rows(home) -> 
 
 def test_the_rows_are_the_cards_laid_out_line_by_line(home) -> None:
     feed = _bound(home, n=3)
-    table = home.rows_table()
+    table = rows_table(home)
     cards = [feed.model.item(n) for n in range(feed.model.rowCount())
              if feed.model.item(n).kind == "folder"]
     assert table.rowCount() == len(cards) == 3, "组头不进表"
@@ -121,7 +122,7 @@ def test_a_new_batch_of_cards_refills_the_table(home) -> None:
 
     feed.model.set_items(ct.folder_cards(
         [_order(9, "2026-09-01", project_name="新来的一单")]))
-    table = home.rows_table()
+    table = rows_table(home)
     assert table.rowCount() == 1 and "新来的一单" in table.item(0, 3).text()
 
 
@@ -131,7 +132,7 @@ def test_clicking_a_row_only_selects_it(home) -> None:
     home._on_view_clicked("rows")                                     # noqa: SLF001
     home.show()
     _app.processEvents()
-    table = home.rows_table()
+    table = rows_table(home)
     note = home._note.text()                                          # noqa: SLF001
     rect = table.visualItemRect(table.item(1, 0))
     QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
@@ -145,7 +146,7 @@ def test_double_click_and_enter_open_the_folder_on_the_resources_page(home) -> N
     jumps = []
     home.navigate_handler = lambda page, params: jumps.append((page, params)) or ""
     key = home._row_items[0].key                                      # noqa: SLF001
-    table = home.rows_table()
+    table = rows_table(home)
     table.cellDoubleClicked.emit(0, 0)
     table.setCurrentCell(0, 0)
     QTest.keyClick(table, Qt.Key.Key_Return)
@@ -154,7 +155,7 @@ def test_double_click_and_enter_open_the_folder_on_the_resources_page(home) -> N
 
 def test_the_rows_table_has_the_feed_order_menu_and_multi_select(home) -> None:
     feed = _bound(home)
-    table = home.rows_table()
+    table = rows_table(home)
     assert any(isinstance(c, RowMenu) for c in table.children())
     assert feed.menus[-1].parent() is table, "右键菜单是资源页交过来的那一份"
     assert table.selectionMode() == QTableWidget.SelectionMode.ExtendedSelection
@@ -166,7 +167,7 @@ def test_a_multi_selection_follows_the_orders_when_the_cards_are_relisted(home) 
     from bll.widgets import card_text as ct
 
     feed = _bound(home, n=3)
-    table = home.rows_table()
+    table = rows_table(home)
     k0, k1 = home._row_items[0].key, home._row_items[1].key           # noqa: SLF001
     sm = table.selectionModel()
     for r in (0, 1):
@@ -182,9 +183,9 @@ def test_a_multi_selection_follows_the_orders_when_the_cards_are_relisted(home) 
 
 def test_the_grid_keeps_room_for_one_row_of_cards(home) -> None:
     _bound(home)
-    grid = home.folder_grid()
+    grid = folder_grid(home)
     assert grid.minimumHeight() >= grid.card_height()
-    assert home.rows_table().minimumHeight() >= grid.card_height()
+    assert rows_table(home).minimumHeight() >= grid.card_height()
 
 
 def test_selftest_and_the_win7_sweep_pop_the_home_sort_menu() -> None:
@@ -213,7 +214,7 @@ def test_with_the_real_resources_page_each_page_keeps_its_own_view(monkeypatch, 
         cfg = load_ui_config()
         assert cfg["home"]["folder_view"] == "rows", "要记进 ui.yaml 的 home 段"
         assert (cfg.get("cards") or {}).get("folder_view", "cards") == "cards"
-        mine = [home.rows_table().item(r, 0).text() for r in range(home.rows_table().rowCount())]
+        mine = [rows_table(home).item(r, 0).text() for r in range(rows_table(home).rowCount())]
         assert mine == _table_nos(orders), "首页那张表与资源页那张表同样几行、同样顺序"
     finally:
         home.close()
@@ -239,7 +240,7 @@ def test_in_rows_view_an_empty_table_still_says_it_could_not_list(home) -> None:
     home.bind_folder_feed(feed)
     home._on_view_clicked("rows")                                     # noqa: SLF001 - 首页自己切的
     home.refresh()
-    assert home.view_mode() == "rows" and home.rows_table().rowCount() == 0
+    assert home.view_mode() == "rows" and rows_table(home).rowCount() == 0
     assert "列不出订单" in home._note.text() and not home._note.isHidden()  # noqa: SLF001
 
 
@@ -255,7 +256,7 @@ def test_ctrl_click_on_a_row_changes_the_selection_not_the_current_order(home) -
     home._on_view_clicked("rows")                                     # noqa: SLF001
     home.show()
     _app.processEvents()
-    table = home.rows_table()
+    table = rows_table(home)
     before = list(feed.calls)
     try:
         rect = table.visualItemRect(table.item(2, 0))
@@ -273,7 +274,7 @@ def test_arrow_keys_in_the_table_only_move_the_highlight(home) -> None:
 
     feed = _bound(home, n=3)
     home._on_view_clicked("rows")                                     # noqa: SLF001
-    table = home.rows_table()
+    table = rows_table(home)
     table.setCurrentCell(1, 0)          # 方向键走到第 1 行（SelectRows：那一行随之选中）
     _wait(250)
     assert feed.calls == []
@@ -321,7 +322,7 @@ def test_a_menu_result_on_home_is_said_on_home(monkeypatch, tmp_path) -> None:
     try:
         page.bind_folder_feed(orders.folder_feed())
         page.refresh()
-        table = page.rows_table()
+        table = rows_table(page)
         r = next(i for i, it in enumerate(page._row_items) if it.key == ids["A"])  # noqa: SLF001
         table.selectRow(r)
         menu = page._rows_menu.build_menu(QPoint(2, 2))                # noqa: SLF001

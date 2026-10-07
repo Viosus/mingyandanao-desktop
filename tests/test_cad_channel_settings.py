@@ -153,6 +153,9 @@ def test_settings_test_button_runs_probe_in_background(monkeypatch) -> None:
 
     page = SettingsActivity()
     page._test_cad_channel()  # noqa: SLF001
-    page.wait_cad_probe()
+    if page._cad_worker is not None:               # noqa: SLF001 - 等测试跑完并把结果送进界面
+        page._cad_worker.wait(300000)              # noqa: SLF001
+    for _ in range(3):
+        QApplication.processEvents()
     assert "通道已打通" in page._hint.text()  # noqa: SLF001
     assert page._cad_test_btn.isEnabled()      # noqa: SLF001

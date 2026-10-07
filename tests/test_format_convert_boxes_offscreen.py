@@ -32,6 +32,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 
 from PySide6.QtWidgets import QApplication, QComboBox, QPushButton  # noqa: E402
+from tests.probes_pages import wait_workers  # noqa: E402
 
 
 @pytest.fixture
@@ -197,7 +198,7 @@ def test_dropping_several_on_the_page_keeps_them_all(page, tmp_path) -> None:
     a.write_text("一", encoding="utf-8")
     b.write_text("二", encoding="utf-8")
     said = page.open_paths([str(a), str(b)])
-    page.wait_workers()
+    wait_workers(page)
     assert page._all_sources() == [str(a), str(b)]           # noqa: SLF001
     assert "2 份" in said, said
     # 框自己那一行只写几份（数据）；「一起转成一份」是在讲转换会怎么做，而且对转 DXF / 转图片

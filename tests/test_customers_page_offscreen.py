@@ -86,6 +86,7 @@ from tests.probes_brain import (  # noqa: E402
     trigger_action,
 )
 from tests import probes_shell as ps  # noqa: E402
+from tests.probes_pages import history_view, is_locked  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -486,8 +487,8 @@ def test_create_customer_posts_the_payload_and_goes_back() -> None:
     _enter(page)
     assert page.new_customer()
     ed = page.editor()
-    assert page.showing_detail() and page.detail_title() == ca.NEW_TITLE
-    assert page.history_view().isHidden() and page.recap_view().isHidden()
+    assert page.showing_detail() and page._detail_title.text() == ca.NEW_TITLE  # noqa: SLF001
+    assert history_view(page).isHidden() and page.recap_view().isHidden()
     assert page.buttons()["delete"].isHidden() and page.buttons()["orders"].isHidden()
     page.save()                                               # 没填名称：拦下、说手机端那句
     assert page.detail_state().message() == "客户名称不能为空"
@@ -519,7 +520,7 @@ def test_edit_sends_only_the_changed_field() -> None:
     ed = page.editor()
     assert ed.edit("name").text() == "山东冠鲁" and not ed._last_contact.isHidden() \
         and ed._last_contact.text() == "最近联系 2026-09-23"  # noqa: SLF001
-    assert page.detail_title() == "山东冠鲁"
+    assert page._detail_title.text() == "山东冠鲁"
     page.save()                                               # 一格没改
     assert page.detail_state().message() == ca.NOTHING_TO_SAVE
     assert not fake.called("update_customer")
@@ -728,7 +729,7 @@ def test_history_rows_click_to_meetings_and_the_admin_wording(monkeypatch) -> No
     page = _page(fake, monkeypatch=monkeypatch, admin=False)
     _enter(page)
     _open(page, 1)
-    hv = page.history_view()
+    hv = history_view(page)
     rows = hv.row_texts()
     assert rows[0].startswith("中空玻璃报价 2026-09-23 10:36 · 报价跟进 · 和 王总 谈")
     assert rows[1].endswith("转写中")                           # 不是已复盘的才标状态
@@ -746,7 +747,7 @@ def test_history_rows_click_to_meetings_and_the_admin_wording(monkeypatch) -> No
     admin = _page(fake, monkeypatch=monkeypatch, admin=True)
     _enter(admin)
     _open(admin, 3)
-    sp = admin.history_view().state_panel()
+    sp = history_view(admin).state_panel()
     assert sp.message() == ce.HISTORY_NONE_TEXT
     assert sp.action_text() == ""
     navs = list(admin.navs)
@@ -934,8 +935,8 @@ def test_populated_page_text_is_plain(monkeypatch) -> None:
     _open(page, 1)
     found += list(_visible_texts(page))
     found += [("回看", t) for t in page.recap_view().all_texts()]
-    found += [("历史记录", t) for t in page.history_view().row_texts()]
-    assert page.detail_title() == DIRTY_SHOWN
+    found += [("历史记录", t) for t in history_view(page).row_texts()]
+    assert page._detail_title.text() == DIRTY_SHOWN                         # noqa: SLF001
     assert page.editor().edit("name").text() == DIRTY                # 编辑框里是原值
     page.confirm_answers = {"delete": False}
     page.delete_customer()
@@ -1002,7 +1003,7 @@ def test_b1_identity_lost_keeps_the_draft_and_locks_the_editor(monkeypatch) -> N
     who["now"] = ("", "", LOST)
     page.on_leave()
     page.on_identity_changed()                                  # 设置页露面时壳层就这么调
-    assert page.showing_detail() and page.is_locked()
+    assert page.showing_detail() and is_locked(page)
     assert page.editor().edit("short_name").text() == "改过的简称" and page.is_dirty()
     assert "账号换了" not in page._pending_notice              # noqa: SLF001
     st = page.detail_state()
@@ -1019,12 +1020,12 @@ def test_b1_identity_lost_keeps_the_draft_and_locks_the_editor(monkeypatch) -> N
     before = len(fake.calls)
     page.on_enter()
     assert page.wait_idle(5000)
-    assert page.showing_detail() and page.is_locked() and len(fake.calls) == before
+    assert page.showing_detail() and is_locked(page) and len(fake.calls) == before
     # 登录回同一个账号（令牌换了）：解锁、原因收回、草稿还在、存得上
     who["now"] = ("tok-a2", "sales01", "")
     page.on_identity_changed()
     assert page.wait_idle(5000)
-    assert not page.is_locked() and ed.isEnabled() and page.detail_state().isHidden()
+    assert not is_locked(page) and ed.isEnabled() and page.detail_state().isHidden()
     add = [b for b in ed.findChildren(QPushButton) if b.text() == ce.ADD_CONTACT_TEXT][0]
     assert add.isEnabled() and add.toolTip() == ""               # 放开了；本来就不挂说明
     page.save()
@@ -1048,7 +1049,7 @@ def test_b1_identity_lost_on_the_list_keeps_the_cards(monkeypatch) -> None:
     who["now"] = ("tok-a2", "sales01", "")
     page.on_identity_changed()
     assert page.wait_idle(5000)
-    assert not page.is_locked() and len(fake.called("list_customers")) == calls + 1
+    assert not is_locked(page) and len(fake.called("list_customers")) == calls + 1
     assert page.list_state().isHidden()
 
 
@@ -1065,7 +1066,7 @@ def test_b1_lost_then_someone_else_logs_in_drops_the_draft(monkeypatch) -> None:
     who["now"] = ("tok-b", "sales02", "")
     page.on_enter()
     assert page.wait_idle(5000)
-    assert not page.showing_detail() and not page.is_locked()
+    assert not page.showing_detail() and not is_locked(page)
     assert "账号换了" in page.list_state().message()
     assert page.editor().edit("industry").text() == ""
 
@@ -1097,7 +1098,7 @@ def test_b1_going_to_settings_to_log_in_keeps_the_draft(monkeypatch) -> None:
         win._go("settings")                                   # noqa: SLF001 - 人从侧栏切过去
         _app.processEvents()
         assert win.current_page_key() == "settings"
-        assert page.showing_detail() and page.is_locked()
+        assert page.showing_detail() and is_locked(page)
         assert page.editor().edit("short_name").text() == "改过的简称"
     finally:
         win.close()
@@ -1635,11 +1636,11 @@ def test_c11_unsure_create_survives_the_lock_and_save_checks_first(monkeypatch) 
     assert unsure.startswith("不确定存上没有")
     who["now"] = ("", "", LOST)                                   # 离线太久：锁住，锁的原因顶掉那句
     page.on_identity_changed()
-    assert page.is_locked() and st.message().startswith(ca.LOCKED_DETAIL)
+    assert is_locked(page) and st.message().startswith(ca.LOCKED_DETAIL)
     who["now"] = ("tok-a2", "sales01", "")                        # 登录回同一个账号：那句话要回来
     page.on_identity_changed()
     assert page.wait_idle(5000)
-    assert not page.is_locked()
+    assert not is_locked(page)
     assert st.message() == unsure and st.action_text() == ca.UNSURE_ACTION
     fake.create_then_fail = None
     page.save()                                                   # 不直接再发一次新建：先去查
@@ -1843,7 +1844,7 @@ def test_c18_card_menu_delete_is_greyed_while_locked(monkeypatch) -> None:
     _enter(page)
     who["now"] = ("", "", LOST)
     page.on_identity_changed()
-    assert page.is_locked()
+    assert is_locked(page)
     page.show_card_menu(1)
     acts = {a.text(): a for a in page._last_menu.actions() if not a.isSeparator()}  # noqa: SLF001
     delete = acts[ca.DELETE_MENU_TEXT]
@@ -2123,7 +2124,7 @@ def test_c15_update_unsure_survives_the_lock_and_save_rereads_first(monkeypatch)
     assert unsure.startswith("不确定存上没有")
     who["now"] = ("", "", LOST)
     page.on_identity_changed()
-    assert page.is_locked() and st.message().startswith(ca.LOCKED_DETAIL)
+    assert is_locked(page) and st.message().startswith(ca.LOCKED_DETAIL)
     who["now"] = ("tok-a2", "sales01", "")
     page.on_identity_changed()
     assert page.wait_idle(5000)
@@ -2155,7 +2156,7 @@ def test_c19_a_deferred_conflict_is_not_asked_while_locked(monkeypatch) -> None:
     who["now"] = ("", "", LOST)
     page.on_enter()                                               # 回来了，但锁着
     assert page.wait_idle(5000)
-    assert page.is_locked() and page.last_confirm is None
+    assert is_locked(page) and page.last_confirm is None
     assert not fake.called("update_customer")
     who["now"] = ("tok-a2", "sales01", "")
     page.on_identity_changed()                                    # 登录回同一个账号

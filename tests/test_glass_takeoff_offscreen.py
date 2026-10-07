@@ -22,13 +22,14 @@ pytest.importorskip("PySide6")
 
 from tests.test_format_drawing_to_contract_offscreen import _page, _pick  # noqa: E402
 from tests.test_glass_takeoff import _drawing  # noqa: E402
+from tests.probes_pages import wait_workers  # noqa: E402
 
 
 def test_an_elevation_drawing_offers_the_glass_takeoff_under_excel(monkeypatch, tmp_path) -> None:
     page = _page(monkeypatch, tmp_path)
     try:
         page.open_path(str(_drawing(tmp_path)))
-        page.wait_workers()
+        wait_workers(page)
         assert _pick(page._fmt_combo, "xlsx")                                   # noqa: SLF001
         keys = [page._layout_combo.itemData(i) for i in range(page._layout_combo.count())]  # noqa: SLF001
         assert keys[0] == "", "缺省那一条仍是图纸清单"
@@ -47,7 +48,7 @@ def test_confirm_runs_the_takeoff_in_a_thread_and_lists_the_product(monkeypatch,
     page = _page(monkeypatch, tmp_path)
     try:
         page.open_path(str(_drawing(tmp_path)))
-        page.wait_workers()
+        wait_workers(page)
         assert _pick(page._fmt_combo, "xlsx")                                   # noqa: SLF001
         called: list = []
         monkeypatch.setattr(page, "_export_sheet_index", lambda: called.append("list"))

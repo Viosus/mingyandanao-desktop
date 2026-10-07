@@ -38,6 +38,7 @@ from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from tests.test_resources_page_offscreen import _page, _settle, _wait  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.probes_pages import folder_grid, rows_table  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -80,7 +81,7 @@ class _Rig:
         self.home.show()
         _settle()
         ps.relayout(self.orders._order_grid)                       # noqa: SLF001
-        ps.relayout(self.home.folder_grid())
+        ps.relayout(folder_grid(self.home))
         _settle()
 
         self.db_calls: list = []
@@ -278,7 +279,7 @@ def test_enter_still_opens_the_folder_after_all_that(rig, monkeypatch) -> None:
 # ---------------------------------------------------------------- 首页
 
 def test_clicks_on_home_cards_do_nothing_but_select(rig) -> None:
-    grid = rig.home.folder_grid()
+    grid = folder_grid(rig.home)
     QTest.mouseClick(grid.viewport(), _LEFT, _NONE, grid.card_rect(rig.ids["B"]).center())
     QTest.mouseClick(grid.viewport(), _LEFT, _CTRL, grid.card_rect(rig.ids["A"]).center())
     QTest.keyRelease(grid, Qt.Key.Key_Control, _NONE)
@@ -303,7 +304,7 @@ def test_clicks_and_keys_on_the_home_rows_do_nothing_but_select(rig) -> None:
     rig.home._apply_view("rows")                                   # noqa: SLF001 - 只换样子，不写配置
     _settle()
     rig.before = rig.snapshot()
-    t = rig.home.rows_table()
+    t = rows_table(rig.home)
 
     def center(r):
         return t.visualItemRect(t.item(r, 1)).center()

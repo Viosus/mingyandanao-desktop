@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.probes_pages import wait_workers  # noqa: E402
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 openpyxl = pytest.importorskip("openpyxl")
@@ -330,11 +332,11 @@ def test_format_page_runs_both_exports_in_worker(monkeypatch, tmp_path) -> None:
     page.open_path(str(src))
     page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("text"))          # noqa: SLF001
     page._on_confirm()                                                            # noqa: SLF001
-    page.wait_workers()
+    wait_workers(page)
     assert page._product_rows and page._product_rows[-1]["src_path"].endswith(".txt")   # noqa: SLF001
     page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("xlsx"))          # noqa: SLF001
     page._on_confirm()                                                            # noqa: SLF001
-    page.wait_workers()
+    wait_workers(page)
     assert page._product_rows[-1]["src_path"].endswith(".xlsx")                  # noqa: SLF001
     assert page._export_worker is None                                            # noqa: SLF001
     assert "1 行" in page._hint.text()                                            # noqa: SLF001

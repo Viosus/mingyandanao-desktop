@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.probes_pages import wait_workers  # noqa: E402
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("pypdfium2")
@@ -277,7 +279,7 @@ def test_offscreen_never_pops_the_dialog(tmp_path) -> None:
     """离屏用例里不真弹窗，按「不转」走——老用例的行为逐字不变。"""
     page = _page()
     page.open_path(str(_upright_pdf(tmp_path / "离屏.pdf")))
-    page.wait_workers()
+    wait_workers(page)
     assert page._confirm_pdf_rotation("xlsx") is True         # noqa: SLF001
     assert page._rotated == {}                                # noqa: SLF001
 
@@ -311,7 +313,7 @@ def test_the_rotated_copy_replaces_the_original_only_when_converting(tmp_path) -
     page = _page()
     src = _upright_pdf(tmp_path / "原件.pdf")
     page.open_path(str(src))
-    page.wait_workers()
+    wait_workers(page)
     fake = tmp_path / "转正的.pdf"
     fake.write_bytes(src.read_bytes())
     page._rotated = {str(src): str(fake)}                     # noqa: SLF001

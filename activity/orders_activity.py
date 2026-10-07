@@ -856,10 +856,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if target is None:
             self._order_grid.clear_drop()
 
-    def drop_target(self):
-        """拖着的文件此刻停在哪一单上（订单 id；不在卡片 / 行上是 None）。"""
-        return self._drop_target
-
     # dragEnter / dragMove / dragLeave / drop 都在 PageDragFeedback 里，这里只说收下之后干嘛
     def on_files_dropped(self, paths: list[str]) -> None:
         """拖进来的文件导进哪一单（2026-09-24）：
@@ -1327,8 +1323,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._update_stats_text()
         self._sync_order_buttons()
         self._sync_crumbs()
-        # 折叠栏跟着筛选项走：AI 跳转、点订单行、select_order() 都会**程序性**地填字段，
-        # 不同步的话那些字填了却仍藏着，人看不见自己正被什么条件筛（2026-09-08）
+        # 折叠栏跟着筛选项走：AI 跳转、点订单行都会**程序性**地填字段，
+        # 不同步的话那些字填了却仍藏着，人看不见自己正被什么条件筛（2026-09-08）。
+        # 原先这里还点名了 `select_order()`——那是只给用例用的锁单入口，2026-10-06 测试专用的界面方法
+        # 从程序里删掉，挪去 `tests/probes_pages.py`（用例照旧走这一段 refresh）
         self._apply_filter_collapse()
 
     # ---- 进文件夹只列文件夹那一层（2026-10-04 卡顿与瘦身） ----
@@ -1600,10 +1598,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         for b in self._files_buttons:
             # 「同步到云端」那一趟还在传时那颗照旧灰着（它自己传完才放开）
             b.setEnabled(not (syncing and b is getattr(self, "_sync_btn", None)))
-
-    def folder_loading(self) -> bool:
-        """这一单的文件夹还在后台读（测试与自检用）。"""
-        return self._folder_loading is not None
 
     def _supersede_background_loads(self) -> None:
         """整页刷新要摆的比后台那两趟新：首页列文件夹那一趟、进文件夹那一趟读回来的数据都不再摆。"""
@@ -2704,34 +2698,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if oid is not None:
             return self._order_customer.get(oid, "")
         return ""
-
-    def select_customer(self, name: str) -> bool:
-        """把客户填进检索栏并刷新（测试用）。返回是否精确命中。
-
-        在某一单的文件夹里时先退回列表：换客户是列表层的事，停在一单的文件夹里却按别的客户筛，
-        屏幕上看的与检索栏说的就不是一回事了。
-        """
-        if self._folder_key is not None:
-            self._set_list_view()
-        self._f_customer.setText((name or "").strip())
-        self.refresh()
-        return (not name.strip()) or (self.current_customer() != "")
-
-    def select_order(self, contract_no: str) -> bool:
-        """把单号填进检索栏并刷新。返回是否精确命中（空串 = 清掉，返回 True）。
-
-        在某一单的文件夹里时先退回列表（点名了另一单还停在这一单的文件夹里，就是「看着 A、改的是 B」）；
-        退回列表之后当前单只剩检索栏这一个来源（2026-09-28），清掉文本就是真的取消了。
-        锁上了就把那张卡片 / 那一行画成选中，看得见锁的是谁。
-        """
-        no = (contract_no or "").strip()
-        if self._folder_key is not None:
-            self._set_list_view()
-        self._f_order_no.setText(no)
-        self.refresh()
-        if no and self.current_order_id() is not None:
-            self._sync_order_selection()
-        return (not no) or (self.current_order_id() is not None)
 
     def _how_to_pick(self) -> str:
         """「为什么没有当前单」只有这一句（换号 / 删除 / 填单据号 / 导出订单合同 / 进文件夹 / 报价共用，
@@ -3947,10 +3913,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def view_mode(self) -> str:
         """订单文件夹列表现在是哪一种（`cards` / `rows`）。"""
         return self._folder_view
-
-    def file_view_mode(self) -> str:
-        """文件夹里的文件现在是哪一种（`cards` / `rows`）。"""
-        return self._file_view
 
     def _carry_order_selection(self, *, to_rows: bool) -> None:
         """换视图时把人选着的那几单带到另一种视图上（只动样子，同资源管理器换视图选中不丢）。"""

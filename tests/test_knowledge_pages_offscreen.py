@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests.probes_pages import inbox_option_shown, refresh_pages, refresh_skills  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -66,7 +67,7 @@ def test_the_tab_exists_and_focus_dict_lands_on_it(page) -> None:
 
 
 def test_shipped_pages_are_listed_and_can_be_hidden_but_not_deleted(page) -> None:
-    page.refresh_pages()
+    refresh_pages(page)
     rows = page._pages.rows                                                          # noqa: SLF001
     assert rows and all(p.source == "shipped" for p in rows)
     i = _row_of(page, lambda p: p.source == "shipped" and p.status == "confirmed")
@@ -78,11 +79,11 @@ def test_shipped_pages_are_listed_and_can_be_hidden_but_not_deleted(page) -> Non
     assert page._pages.hint.text() == "随程序发的 1 页删不了。"                        # noqa: SLF001
     assert slug in {p.slug for p in page._pages.rows}, "删不了就真没删"               # noqa: SLF001
     # 能关掉：库里多一行同 slug 的「已关掉」页盖住它，装配不再带
-    page.refresh_pages()
+    refresh_pages(page)
     page._pages.table.selectRow(_row_of(page, lambda p: p.slug == slug))             # noqa: SLF001
     page._pages.hide_selected()                                                           # noqa: SLF001
     assert "已关掉" in page._pages.hint.text() and title in page._pages.hint.text()     # noqa: SLF001
-    page.refresh_pages()
+    refresh_pages(page)
     masked = [p for p in page._pages.rows if p.slug == slug]                         # noqa: SLF001
     assert len(masked) == 1 and masked[0].source == "db" and masked[0].status == "hidden"
     assert not any(pid.endswith("/" + slug) for pid in _assemble(rows[i].feature).included)
@@ -126,7 +127,7 @@ def test_a_new_page_is_pending_until_confirmed_and_then_reaches_assembly(page) -
 
 
 def test_export_and_import_round_trip(page, tmp_path) -> None:
-    page.refresh_pages()
+    refresh_pages(page)
     page._pages.export_pages()                                                         # noqa: SLF001
     text = page._pages.last_export_text                                                # noqa: SLF001
     assert text.startswith("<!-- erpf-knowledge") and "## " in text
@@ -151,7 +152,7 @@ def test_a_page_from_this_machines_data_disk_says_so_and_keeps_its_slug_when_edi
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("## stamp-names 某客户：红章上的字样与全称\n- 适用：转格式\n- 类型：客户档案\n"
                     "章上认出某个简称的，需方写全称。\n", encoding="utf-8")
-    page.refresh_pages()
+    refresh_pages(page)
     i = _row_of(page, lambda p: p.slug == "stamp-names")
     row = page._pages.rows[i]                                                        # noqa: SLF001
     assert row.source == "local" and row.id == "local:本厂客户/stamp-names"
@@ -162,7 +163,7 @@ def test_a_page_from_this_machines_data_disk_says_so_and_keeps_its_slug_when_edi
     page._pages.body.setPlainText("改过的正文。")                                    # noqa: SLF001
     assert page._pages.page_from_editor().slug == "stamp-names"                         # noqa: SLF001
     page._pages.save()                                                            # noqa: SLF001
-    page.refresh_pages()
+    refresh_pages(page)
     same = [p for p in page._pages.rows if p.slug == "stamp-names"]                  # noqa: SLF001
     assert [(p.source, p.status) for p in same] == [("local", "confirmed"), ("db", "pending")], \
         "待确认的不盖本机文件那页：那一页还在生效，两条都摆出来"
@@ -183,7 +184,7 @@ def test_db_gate_reason_reaches_the_hint_and_shipped_pages_still_list(page, monk
         raise DbUnavailable(reason)
 
     monkeypatch.setattr(db, "connect", refuse)
-    page.refresh_pages()
+    refresh_pages(page)
     assert reason in page._pages.hint.text()                                         # noqa: SLF001
     assert page._pages.rows and all(p.source == "shipped" for p in page._pages.rows)     # noqa: SLF001
     page._pages.save()                                                            # noqa: SLF001
@@ -201,7 +202,7 @@ def _local_page(page, slug: str = "local-rule") -> int:
     # 类型写「案例」：2026-09-30 起「规矩」就是 AI 规则，列在「AI 规矩」页签，不在「公司知识」里
     path.write_text(f"## {slug} 本厂的编号习惯\n- 适用：核对\n- 类型：案例\n"
                     "同一个编号分两批下的，尺寸不同不算写重。\n", encoding="utf-8")
-    page.refresh_pages()
+    refresh_pages(page)
     return _row_of(page, lambda p: p.slug == slug)
 
 
@@ -217,7 +218,7 @@ def test_a_local_page_cannot_be_deleted_and_the_page_says_which_kind_it_is(page)
     # 右键菜单那条路：行 dict 带着 source
     said = page._pages.menu_delete([page._pages.row_dict(i)])                     # noqa: SLF001
     assert said == "本机文件里的 1 页删不了。", said
-    page.refresh_pages()
+    refresh_pages(page)
     assert "local-rule" in {p.slug for p in page._pages.rows}                        # noqa: SLF001
 
 
@@ -235,7 +236,7 @@ def test_a_local_page_is_already_live_and_can_be_switched_off(page) -> None:
     page._pages.hide_selected()                                                           # noqa: SLF001
     said = page._pages.hint.text()                                                   # noqa: SLF001
     assert "已关掉「本厂的编号习惯」" in said and "随程序发" not in said, said
-    page.refresh_pages()
+    refresh_pages(page)
     masked = [p for p in page._pages.rows if p.slug == "local-rule"]                 # noqa: SLF001
     assert len(masked) == 1 and masked[0].source == "db" and masked[0].status == "hidden"
     assert masked[0].source_ref.startswith("关掉本机文件里的 local:")
@@ -254,7 +255,7 @@ def test_deleting_a_mix_of_db_and_file_pages_says_which_ones_stayed(page) -> Non
     assert len(rows) == 2
     said = page._pages.menu_delete(rows)                                         # noqa: SLF001
     assert "已删除 1 页" in said and "另外本机文件里的 1 页删不了。" in said, said
-    page.refresh_pages()
+    refresh_pages(page)
     slugs = {p.slug for p in page._pages.rows}                                       # noqa: SLF001
     assert "local-rule" in slugs and not any(p.title == "临时一页" for p in page._pages.rows)
 
@@ -289,7 +290,7 @@ def test_the_empty_pages_fact_goes_away_once_a_page_exists_and_a_filter_says_wha
     from bll.store import db
 
     monkeypatch.setattr(sources, "load_shipped", lambda: ([], []))
-    page.refresh_pages()
+    refresh_pages(page)
     assert page._pages.rows == [] and page._pages.hint.text() == _NO_PAGES              # noqa: SLF001
     conn = db.connect()
     try:
@@ -299,24 +300,24 @@ def test_the_empty_pages_fact_goes_away_once_a_page_exists_and_a_filter_says_wha
     finally:
         conn.close()
     assert ok, said
-    page.refresh_pages()
+    refresh_pages(page)
     assert len(page._pages.rows) == 1 and page._pages.hint.text() == ""                 # noqa: SLF001
 
     page._pages.keyword.setText("绝对找不到的词xyz")                                  # noqa: SLF001
-    page.refresh_pages()
+    refresh_pages(page)
     assert page._pages.rows == []                                                    # noqa: SLF001
     assert page._pages.hint.text() == "没有匹配「绝对找不到的词xyz」的页。"            # noqa: SLF001
     page._pages.status.setCurrentIndex(page._pages.status.findData("hidden"))            # noqa: SLF001
     assert page._pages.hint.text() == "没有匹配「绝对找不到的词xyz」、已关掉的页。"    # noqa: SLF001
     page._pages.keyword.setText("")                                                  # noqa: SLF001
-    page.refresh_pages()
+    refresh_pages(page)
     assert page._pages.rows == [] and page._pages.hint.text() == "没有已关掉的页。"       # noqa: SLF001
     page._pages.status.setCurrentIndex(0)             # 回到「全部状态」（信号里就刷新）  # noqa: SLF001
     assert len(page._pages.rows) == 1 and page._pages.hint.text() == ""                 # noqa: SLF001
 
     # 那一行上是动作的结果：刷新没什么要说时不碰它
     page._pages.hint.setText("已确认 1 页。")                                          # noqa: SLF001
-    page.refresh_pages()
+    refresh_pages(page)
     assert page._pages.hint.text() == "已确认 1 页。"                                  # noqa: SLF001
 
 
@@ -324,10 +325,10 @@ def test_a_db_failure_on_the_pages_tab_is_taken_back_once_the_db_opens(page, mon
     reason = "这台机器还没登录过公司账号。"
     state = _flaky_db(monkeypatch, reason)
     state["down"] = True
-    page.refresh_pages()
+    refresh_pages(page)
     assert reason in page._pages.hint.text()                                         # noqa: SLF001
     state["down"] = False
-    page.refresh_pages()
+    refresh_pages(page)
     assert page._pages.rows and page._pages.hint.text() == ""                            # noqa: SLF001
 
 
@@ -341,7 +342,7 @@ def test_the_empty_rules_fact_goes_away_once_a_rule_exists_and_a_keyword_miss_sa
     from bll.store import db
 
     monkeypatch.setattr(sources, "load_shipped", lambda: ([], []))
-    page.refresh_skills()
+    refresh_skills(page)
     assert page._rules.rows == [] and page._rules.hint.text() == _NO_RULES           # noqa: SLF001
     conn = db.connect()
     try:
@@ -351,30 +352,30 @@ def test_the_empty_rules_fact_goes_away_once_a_rule_exists_and_a_keyword_miss_sa
     finally:
         conn.close()
     assert ok, said
-    page.refresh_skills()
+    refresh_skills(page)
     assert len(page._rules.rows) == 1 and page._rules.hint.text() == ""              # noqa: SLF001
-    page.refresh_pages()
+    refresh_pages(page)
     assert page._pages.rows == [], "规则不列在「公司知识」页签里"                     # noqa: SLF001
 
     page._rules.keyword.setText("绝对找不到的词xyz")                                  # noqa: SLF001
-    page.refresh_skills()
+    refresh_skills(page)
     assert page._rules.rows == []                                                    # noqa: SLF001
     assert page._rules.hint.text() == "没有匹配「绝对找不到的词xyz」的条。"            # noqa: SLF001
     page._rules.keyword.setText("")                                                  # noqa: SLF001
-    page.refresh_skills()
+    refresh_skills(page)
     assert len(page._rules.rows) == 1 and page._rules.hint.text() == ""              # noqa: SLF001
 
     reason = "这台机器还没登录过公司账号。"
     state = _flaky_db(monkeypatch, reason)
     state["down"] = True
-    page.refresh_skills()
+    refresh_skills(page)
     assert reason in page._rules.hint.text()                                         # noqa: SLF001
     state["down"] = False
-    page.refresh_skills()
+    refresh_skills(page)
     assert len(page._rules.rows) == 1 and page._rules.hint.text() == ""              # noqa: SLF001
 
     page._rules.hint.setText("已确认 1 条。")                                          # noqa: SLF001
-    page.refresh_skills()
+    refresh_skills(page)
     assert page._rules.hint.text() == "已确认 1 条。"                                  # noqa: SLF001
 
 
@@ -449,7 +450,7 @@ def _statuses(panel) -> dict:
 def test_confirming_many_skips_the_ones_with_conflicts_but_one_alone_goes_through(page, monkeypatch) -> None:
     ids = _add_rules("规则甲", "规则乙", "规则丙")
     _fake_ai(monkeypatch, [(ids["规则甲"], ids["规则乙"])])
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     _select(panel, set(ids.values()))
     panel.confirm_selected()
@@ -500,7 +501,7 @@ def test_nothing_is_confirmed_in_bulk_while_the_ai_is_still_checking(page, monke
     ids = _add_rules("规则甲", "规则乙")
     monkeypatch.setattr(panel_mod, "_ConflictWorker", _ForeverWorker)
     monkeypatch.setattr(conflicts, "check", lambda *_a, **_k: pytest.fail("在线程里查，界面线程不该当场查"))
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     assert panel.workers_running()
     _select(panel, set(ids.values()))
@@ -512,7 +513,7 @@ def test_nothing_is_confirmed_in_bulk_while_the_ai_is_still_checking(page, monke
 def test_picking_one_that_still_conflicts_with_a_third_rejects_the_other_only(page, monkeypatch) -> None:
     ids = _add_rules("规则甲", "规则乙", "规则丁")
     _fake_ai(monkeypatch, [(ids["规则甲"], ids["规则乙"]), (ids["规则甲"], ids["规则丁"])])
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.title == "规则甲"))
     assert not panel.conflict_box.isHidden()
@@ -535,7 +536,7 @@ def test_two_edits_of_a_shipped_rule_show_up_as_a_program_conflict(page, monkeyp
     first = _add_rules(_SHIPPED_TITLE, slug=_SHIPPED_SLUG)[_SHIPPED_TITLE]
     second = _add_rules(_SHIPPED_TITLE, slug=_SHIPPED_SLUG)[_SHIPPED_TITLE]
     _as(monkeypatch)                                                    # 没有审核权限：程序查出来的照样看得见
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     same = [(p.source, p.status) for p in panel.rows if p.slug.startswith(_SHIPPED_SLUG)]
     assert same == [("shipped", "confirmed"), ("db", "pending"), ("db", "pending")], \
@@ -547,7 +548,7 @@ def test_two_edits_of_a_shipped_rule_show_up_as_a_program_conflict(page, monkeyp
     assert "程序查出 1 处同一条规则的两个版本" in panel.conflict_note.text()
 
     _as(monkeypatch, "kb.review")
-    page.refresh_skills()
+    refresh_skills(page)
     panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == second))
     assert panel.conflict_text.text().startswith("程序查出来的：")
     assert panel.keep_a_btn.text().endswith(f"#{second}") and panel.keep_b_btn.text().endswith(f"#{first}"), \
@@ -565,7 +566,7 @@ def test_the_reject_button_follows_the_review_cap(page, monkeypatch) -> None:
     monkeypatch.setattr(panel_mod.PagesPanel, "_conflict_threads", False)
     ids = _add_rules("规则甲")
     _as(monkeypatch, "kb.review")                                    # 有审核、没有「维护 AI 规则」
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     assert panel.reject_btn.isEnabled() and panel.confirm_btn.isEnabled()
     assert not panel.hide_btn.isEnabled() and not panel.delete_btn.isEnabled()
@@ -575,7 +576,7 @@ def test_the_reject_button_follows_the_review_cap(page, monkeypatch) -> None:
     assert "驳回了 1 条提议：「规则甲」" in panel.hint.text()
     assert "规则甲" not in _statuses(panel)
     _as(monkeypatch)
-    page.refresh_skills()
+    refresh_skills(page)
     assert not panel.reject_btn.isEnabled()
 
 
@@ -593,7 +594,7 @@ def test_switching_off_a_confirmed_edit_of_a_shipped_rule_offers_two_ways(page, 
         store.set_status(conn, [first], "confirmed")
     finally:
         conn.close()
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     i = next(i for i, p in enumerate(panel.rows) if p.db_id == first)
     panel.table.selectRow(i)
@@ -705,7 +706,7 @@ def test_selecting_an_inbox_rule_shows_what_the_program_reads(page, inbox_switch
     inbox_switch(True)
     real = _insert_inbox()
     forced = _insert_inbox(_sealant(customers=("某某门窗",)), feature="any")
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == real))
     assert not panel.readout.isHidden()
@@ -725,12 +726,12 @@ def test_selecting_an_inbox_rule_shows_what_the_program_reads(page, inbox_switch
     assert lines[1].startswith("存不进去：正文是收件规则，「适用」却是「都适用」"), lines
     # 开关关上之后：选着收件规则时「适用」里照样摆得出「收件核对」（不然这一格显示不出它真正的值）
     inbox_switch(False)
-    page.refresh_skills()
-    assert not panel.inbox_option_shown()
+    refresh_skills(page)
+    assert not inbox_option_shown(panel)
     panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == real))
-    assert panel.inbox_option_shown() and panel.feature.currentData() == "inbox"
+    assert inbox_option_shown(panel) and panel.feature.currentData() == "inbox"
     panel.new_page()
-    assert not panel.inbox_option_shown(), "换成新的一条：那一项收回去"
+    assert not inbox_option_shown(panel), "换成新的一条：那一项收回去"
 
 
 def test_a_new_inbox_rule_gets_the_skeleton_and_the_option_follows_the_switch(page, inbox_switch) -> None:
@@ -740,11 +741,11 @@ def test_a_new_inbox_rule_gets_the_skeleton_and_the_option_follows_the_switch(pa
     from bll.store import db
 
     panel = page._rules                                                              # noqa: SLF001
-    page.refresh_skills()
-    assert not panel.inbox_option_shown(), "开关关着：「适用」里没有收件核对"
+    refresh_skills(page)
+    assert not inbox_option_shown(panel), "开关关着：「适用」里没有收件核对"
     inbox_switch(True)
-    page.refresh_skills()
-    assert panel.inbox_option_shown()
+    refresh_skills(page)
+    assert inbox_option_shown(panel)
     assert page._pages.feature.findData("inbox") == -1                               # noqa: SLF001
     panel.new_page()
     _pick(panel.feature, "inbox")
@@ -791,14 +792,14 @@ def test_editing_keeps_doc_kind_source_ref_and_heading_path(page) -> None:
         assert ok, said
     finally:
         conn.close()
-    page.refresh_pages()
+    refresh_pages(page)
     panel = page._pages                                                              # noqa: SLF001
     panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.slug == "gb-11944"))
     panel.body.setPlainText("### 5 要求\n改过的正文。")
     got = panel.page_from_editor()
     assert (got.doc_kind, got.source_ref, got.heading_path) == ("参考资料", "GB/T 11944-2025", "5 要求")
     panel.save()
-    page.refresh_skills()
+    refresh_skills(page)
     rules = page._rules                                                              # noqa: SLF001
     rules.table.selectRow(next(i for i, p in enumerate(rules.rows) if p.slug == "moved"))
     rules.title.setText("加工要求按这个顺序排")
@@ -817,7 +818,7 @@ def test_inbox_rules_that_disagree_show_up_as_a_program_conflict(page, inbox_swi
     inbox_switch(True)
     old = _insert_inbox()
     new = _insert_inbox(_sealant("require"), status="pending")
-    page.refresh_skills()
+    refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     assert _cells(panel, new)["冲突"] == f"矛盾（程序查出）：「收件：封胶不算缺（加工是中空）」#{old}"
     assert "程序查出 1 处收件规则重复或说法相反。" in panel.conflict_note.text()

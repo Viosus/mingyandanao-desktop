@@ -16,6 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import QDropEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests.probes_pages import select_order  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -65,7 +66,7 @@ def test_doc_no_is_column_b_and_flows_to_summary_and_log(monkeypatch, tmp_path):
     page = _page(monkeypatch, tmp_path)
     t = page._orders_table  # noqa: SLF001
     assert t.horizontalHeaderItem(0).text() == "合同号" and t.horizontalHeaderItem(1).text() == "单据号"
-    assert page.select_order("LS260907001")
+    assert select_order(page, "LS260907001")
     said = page.set_doc_no("s20260907-01")
     assert "S20260907-01" in said
     assert t.item(0, 1).text() == "S20260907-01" and t.item(0, 0).text() == "LS260907001"
@@ -87,7 +88,7 @@ def test_four_tabs_summary_and_log_scopes(monkeypatch, tmp_path):
     assert page.current_section() == "summary" and page.folder_key() == "scope"
     assert "订单：1 个" in page._summary.text()  # noqa: SLF001
     page.leave_folder()
-    page.select_order("LS260907001")
+    select_order(page, "LS260907001")
     assert "当前单「LS260907001」" in page._summary_title.text()  # noqa: SLF001
     assert "下单日期：2026-09-07" in page._summary.text()  # noqa: SLF001
     assert "还没有变动记录" in page._log_note.text() or "变动" in page._log_note.text()  # noqa: SLF001
@@ -95,7 +96,7 @@ def test_four_tabs_summary_and_log_scopes(monkeypatch, tmp_path):
 
 def test_change_doc_kind_via_page(monkeypatch, tmp_path):
     page = _page(monkeypatch, tmp_path)
-    page.select_order("LS260907001")
+    select_order(page, "LS260907001")
     f = tmp_path / "东西.xlsx"
     f.write_bytes(b"PK\x03\x04junk")
     page.import_paths([str(f)])
@@ -126,7 +127,7 @@ def test_base_sheet_is_one_of_the_doc_kinds(monkeypatch, tmp_path):
     assert classify_doc_kind("2026-09-01 冠鲁底单.pdf") == "base_sheet"
 
     page = _page(monkeypatch, tmp_path)
-    page.select_order("LS260907001")
+    select_order(page, "LS260907001")
     f = tmp_path / "某某底单.xlsx"
     f.write_bytes(b"PKjunk")
     page.import_paths([str(f)])
@@ -140,7 +141,7 @@ def test_base_sheet_is_one_of_the_doc_kinds(monkeypatch, tmp_path):
 
 def test_drop_files_imports_them(monkeypatch, tmp_path):
     page = _page(monkeypatch, tmp_path)
-    page.select_order("LS260907001")
+    select_order(page, "LS260907001")
     f = tmp_path / "拖进来的图.dxf"
     f.write_text("0\nEOF\n", encoding="utf-8")
     mime = QMimeData()
@@ -178,7 +179,7 @@ def test_local_edit_is_synced_back_on_refresh(monkeypatch, tmp_path):
     monkeypatch.setattr(oss_mod, "load_client", lambda transport=None: client)
 
     page = _page(monkeypatch, tmp_path)
-    page.select_order("LS260907001")
+    select_order(page, "LS260907001")
     f = tmp_path / "料单.xls"
     f.write_bytes(b"v1")
     page.import_paths([str(f)])
@@ -219,15 +220,15 @@ def test_doc_no_in_order_box_locks_order_and_opens_whole_folder(monkeypatch, tmp
     """单据号与单号一一对应、对应整个文件夹（用户 2026-09-07）：单号框填单据号即锁定那一单；
     「打开订单文件夹」打开 客户/项目/单号 那一层。"""
     page = _page(monkeypatch, tmp_path)
-    page.select_order("LS260907001")
+    select_order(page, "LS260907001")
     page.set_doc_no("S2026-777")
     f = tmp_path / "料单.xls"
     f.write_bytes(b"x")
     page.import_paths([str(f)])                 # 让这一单的归档目录真的建出来
-    assert page.select_order("")                # 清掉
+    assert select_order(page, "")                # 清掉
     assert page.current_order_id() is None
 
-    assert page.select_order("s2026-777")       # 小写 s 也认，且按单据号锁定
+    assert select_order(page, "s2026-777")       # 小写 s 也认，且按单据号锁定
     assert page.current_order_no() == "LS260907001"
     assert page._del_order_btn.isEnabled()  # noqa: SLF001
     t = page._orders_table  # noqa: SLF001
@@ -250,25 +251,25 @@ def test_doc_no_lock_shows_summary_keyword_locks_clear_and_unbuilt_folder(monkey
     """审计补锁：按单据号锁定后概况页签跟随；没归过文件的单点打开文件夹如实说「还没建」；
     关键词命中订单即锁定；清空后 B 列空、概况「未提供」、更改记录多一条。"""
     page = _page(monkeypatch, tmp_path)
-    page.select_order("LS260907001")
+    select_order(page, "LS260907001")
     page.set_doc_no("S2026-888")
-    page.select_order("")
-    assert page.select_order("S2026-888")
+    select_order(page, "")
+    assert select_order(page, "S2026-888")
     assert "当前单「LS260907001」" in page._summary_title.text()  # noqa: SLF001
     assert "单据号：S2026-888" in page._summary.text()  # noqa: SLF001
 
-    page.select_order("")
+    select_order(page, "")
     said = page.on_enter({"keyword": "S2026-888"})
     # 关键词命中订单 = 打开它的文件夹（2026-09-28：看得见的跳转，不再悄悄锁定）
     assert "已打开合同号「LS260907001」的文件夹" in said and page.current_order_no() == "LS260907001"
 
-    page.select_order("LS260907001")
+    select_order(page, "LS260907001")
     n_log = page._log_table.rowCount()  # noqa: SLF001
     assert "已清掉" in page.set_doc_no("")
     assert page._orders_table.item(0, 1).text() == ""  # noqa: SLF001
     assert "单据号：未提供" in page._summary.text()  # noqa: SLF001
     assert page._log_table.rowCount() == n_log + 1  # noqa: SLF001
     # 右键「填单据号」入口：离屏不弹框；按那一行的 id 走，不把它锁成当前单（2026-09-28：右键不定当前单）
-    page.select_order("")
+    select_order(page, "")
     assert "没有指定" in page._doc_no_for_rows(page._order_rows)  # noqa: SLF001
     assert page.current_order_id() is None

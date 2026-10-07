@@ -44,6 +44,7 @@ from bll.widgets import card_text as ct  # noqa: E402
 from ui.widgets.card_grid import CardGridView, CardListModel  # noqa: E402
 from ui.widgets.table_menu import RowMenu, install_card_menu  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.probes_pages import folder_grid  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -166,15 +167,15 @@ def _bound(home, n: int = 3, **state) -> FakeFeed:
 def _shown(home, width: int = 1200, height: int = 900):
     home.resize(width, height)
     home.show()
-    _settle(home.folder_grid())
-    return home.folder_grid()
+    _settle(folder_grid(home))
+    return folder_grid(home)
 
 
 # ---------------------------------------------------------------- 单独建
 
 def test_built_alone_says_it_is_not_bound(home) -> None:
     """单独建（没接上资源页那一份）：网格正中只说事实，不指路（2026-09-28 铁律 12）。"""
-    grid = home.folder_grid()
+    grid = folder_grid(home)
     assert isinstance(grid, CardGridView)
     assert ps.empty_text(grid) == ha.UNBOUND_TEXT and "资源页" not in ha.UNBOUND_TEXT
     assert grid.showing_empty_text()
@@ -190,7 +191,7 @@ def test_built_alone_says_it_is_not_bound(home) -> None:
 def test_only_the_grid_scrolls(home) -> None:
     """外面不套滚动区：网格被撑成全部卡片那么高，「只画看得见的那几张」就没了。"""
     assert not home.findChildren(QScrollArea)
-    w = home.folder_grid().parentWidget()
+    w = folder_grid(home).parentWidget()
     while w is not None and w is not home:
         assert not isinstance(w, QAbstractScrollArea), f"网格外面套着 {type(w).__name__}"
         w = w.parentWidget()
@@ -199,7 +200,7 @@ def test_only_the_grid_scrolls(home) -> None:
 
 def test_files_dragged_over_the_grid_are_the_page_s_to_take(home) -> None:
     """拖到网格上的文件挂进会话框（首页的规矩，不导入）：网格自己不收，交给页面。"""
-    for grid in (home.folder_grid(), (_bound(home), home.folder_grid())[1]):
+    for grid in (folder_grid(home), (_bound(home), folder_grid(home))[1]):
         assert home.acceptDrops()
         assert not grid.acceptDrops() and not grid.viewport().acceptDrops()
 
@@ -227,7 +228,7 @@ def test_binding_shares_the_model_not_the_selection_and_lists_nothing(home, monk
 
     monkeypatch.setattr(db, "connect", boom)
     feed = _bound(home)
-    grid = home.folder_grid()
+    grid = folder_grid(home)
     assert grid.model() is feed.model
     assert grid.selectionModel() is not None and grid.selectionModel().model() is feed.model
     assert not hasattr(feed, "selection"), "选中是首页自己的（2026-09-28 起选中只是样子）"
@@ -245,7 +246,7 @@ def test_entering_home_lists_the_folders_through_the_feed(home) -> None:
     assert feed.calls == ["refresh"], "进首页列一次，只一次"
     assert home._count_badge.text() == "3" and not home._count_badge.isHidden()  # noqa: SLF001
     assert "订单文件夹 3 个" in said and "话已经填在输入框里" in said
-    assert ps.card_keys(home.folder_grid()) == [1, 2, 3]
+    assert ps.card_keys(folder_grid(home)) == [1, 2, 3]
 
 
 def test_state_drives_the_badge_the_current_note_and_the_filter_note(home) -> None:
@@ -284,7 +285,7 @@ def test_under_the_db_gate_the_grid_says_it_could_not_list(home) -> None:
     feed = FakeFeed([], count=0, db_why="还没登录公司账号")
     home.bind_folder_feed(feed)
     home.refresh()
-    grid = home.folder_grid()
+    grid = folder_grid(home)
     assert ps.empty_text(grid) == "列不出订单：打不开数据库——还没登录公司账号"
     assert grid.showing_empty_text()
     assert "没有" not in ps.empty_text(grid)
@@ -310,7 +311,7 @@ def test_a_genuinely_empty_library_shows_the_neutral_text(home) -> None:
     feed = FakeFeed([], count=0)
     home.bind_folder_feed(feed)
     home.refresh()
-    grid = home.folder_grid()
+    grid = folder_grid(home)
     assert ps.empty_text(grid) == ha.NONE_TEXT
     assert not ps.empty_text(grid).startswith("列不出")
     assert home._count_badge.text() == "0"                            # noqa: SLF001
@@ -327,7 +328,7 @@ def test_a_feed_that_raises_is_told_in_words(home) -> None:
     assert said.startswith("列不出订单") and "再试" not in said      # 只说原因，不接下一步（铁律 12）
     assert "日志" not in said          # 装出来的程序没有日志文件（0.9.0 放行审）
     assert "boom" not in said and "Error" not in said, "异常原文只进日志（铁律 6）"
-    assert ps.empty_text(home.folder_grid()) == said
+    assert ps.empty_text(folder_grid(home)) == said
 
 
 def test_the_refresh_notice_is_said_only_after_home_listed(home) -> None:
@@ -364,10 +365,10 @@ def test_home_and_the_resources_grid_keep_their_own_selection(home) -> None:
     home.refresh()
     other = CardGridView(kind="folder")                               # 资源页那张网格的替身
     other.setModel(feed.model)
-    home.folder_grid().select_key(3, scroll=False)
+    folder_grid(home).select_key(3, scroll=False)
     assert other.selected_items() == []
     other.select_key(1, scroll=False)
-    assert [i.key for i in home.folder_grid().selected_items()] == [3]
+    assert [i.key for i in folder_grid(home).selected_items()] == [3]
     other.deleteLater()
 
 
@@ -461,7 +462,7 @@ def test_rebinding_swaps_in_a_fresh_grid_with_one_menu(home) -> None:
     first = _bound(home)
     second = FakeFeed(_items(2), count=2)
     home.bind_folder_feed(second)
-    grid = home.folder_grid()
+    grid = folder_grid(home)
     assert grid.model() is second.model and grid.selectionModel().model() is second.model
     assert sum(isinstance(c, RowMenu) for c in grid.children()) == 1
     assert len(home.findChildren(CardGridView)) == 1 or all(
@@ -528,7 +529,7 @@ def test_with_the_ai_panel_open_the_home_grid_shows_two_or_three(monkeypatch) ->
         w.resize(T.px(1440), T.px(900))
         w.show()
         _settle()
-        grid = w._pages["home"].folder_grid()                         # noqa: SLF001
+        grid = folder_grid(w._pages["home"])                         # noqa: SLF001
         _settle(grid)
         assert grid.columns() == 4, "全宽时一行四张（首页的卡比资源页大一号）"
         w.open_ai_panel(focus=False)
@@ -578,9 +579,9 @@ def test_the_window_binds_the_real_feed_without_listing(monkeypatch) -> None:
         home = w._pages["home"]                                       # noqa: SLF001
         feed = home.folder_feed()
         assert feed is not None, "壳层没把资源页那一份交给首页"
-        assert home.folder_grid().model() is feed.model
+        assert folder_grid(home).model() is feed.model
         orders = w._pages["orders"]                                   # noqa: SLF001
-        assert home.folder_grid().selectionModel() is not orders._order_grid.selectionModel()  # noqa: SLF001
+        assert folder_grid(home).selectionModel() is not orders._order_grid.selectionModel()  # noqa: SLF001
         assert calls == [], "建窗口时列了订单（资源页 refresh 会补 LS 号）"
     finally:
         w.close()

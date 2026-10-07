@@ -108,7 +108,7 @@ def test_quick_actions_are_the_four_the_user_named(home) -> None:
     full = [a.title for a in registry(_PAGES + ("customers",))]
     assert full == ["导出合同", "图纸信息提取", "添加客户信息", "添加知识库"]
     # 客户页还没落地：「添加客户信息」不显示（不摆一张点了没反应的卡）
-    assert home.quick_action_keys() == ["export_contract", "drawing_extract", "add_kb"]
+    assert [c.key for c in home._qa_row.cards] == ["export_contract", "drawing_extract", "add_kb"]  # noqa: SLF001
 
 
 def test_the_registry_leaves_room_for_a_fifth_and_no_more() -> None:

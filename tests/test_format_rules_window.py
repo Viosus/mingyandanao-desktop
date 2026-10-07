@@ -37,6 +37,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from bll.auth import caps  # noqa: E402
 from bll.auth.service import Identity  # noqa: E402
 from bll.knowledge.model import Page  # noqa: E402
+from tests.probes_pages import carried_count, refresh_skills  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -347,7 +348,7 @@ def test_the_window_lists_what_the_conversion_would_carry(monkeypatch, db_file, 
         layout, drawing = want
         expect = assemble(_ctx(layout, drawing))
         assert sorted(_carried_ids(win)) == sorted(expect.rules)
-        assert win.carried_count() == len(expect.rules)
+        assert carried_count(win) == len(expect.rules)
         assert f"下一次会带 {len(expect.rules)} 条规则" in win.count.text()
         groups = {line.group for line in win.panel.lines}
         heads = [win.panel.table.horizontalHeaderItem(c).text() for c in range(win.panel.table.columnCount())]
@@ -555,7 +556,7 @@ def test_a_reviewer_saving_in_the_window_confirms_and_the_next_conversion_carrie
         # 下一次转换读的是本机快照：存完就刷了，装配当场带上它
         got = assemble(_ctx("contract"))
         assert "合同号照原件抄" in [p.title for p in got.rule_pages]
-        assert len(got.rules) == before + 1 == win.carried_count()
+        assert len(got.rules) == before + 1 == carried_count(win)
         assert f"下一次会带 {before + 1} 条规则" in win.count.text()
         assert "合同号照原件抄" not in [p.title for p in assemble(_ctx("order")).rule_pages]
     finally:
@@ -654,7 +655,7 @@ def test_offline_the_window_shows_the_local_snapshot_read_only(monkeypatch, as_u
         # 那一句「会带几条」照的正是转格式那条路读的东西（文件 + 快照）
         from bll.knowledge.assemble import assemble
 
-        assert win.carried_count() == len(assemble(_ctx("contract")).rules)
+        assert carried_count(win) == len(assemble(_ctx("contract")).rules)
     finally:
         win.deleteLater()
 
@@ -752,7 +753,7 @@ def test_the_list_agrees_with_the_count_when_a_personal_hide_covers_a_company_ru
         truth = assemble(_ctx("contract", owner="sales"), pages=pages)
         assert first.slug not in [p.slug for p in truth.rule_pages]
         assert sorted(_carried_ids(win)) == sorted(truth.rules)
-        assert win.carried_count() == len(truth.rules)
+        assert carried_count(win) == len(truth.rules)
         assert f"下一次会带 {len(truth.rules)} 条规则" in win.count.text()
         company = next(i for i, line in enumerate(win.panel.lines) if line.page.title == "公司改的各种单据")
         assert not win.panel.lines[company].carried
@@ -898,7 +899,7 @@ def test_the_knowledge_page_panel_is_unchanged(db_file) -> None:
 
     page = DictActivity()
     try:
-        page.refresh_skills()
+        refresh_skills(page)
         panel = page._rules                                               # noqa: SLF001
         assert panel.scope is None and panel.lines == []
         heads = [panel.table.horizontalHeaderItem(c).text() for c in range(panel.table.columnCount())]

@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests.probes_pages import folder_loading  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -235,7 +236,7 @@ def test_resync_note_is_not_overwritten_by_the_opened_sentence(monkeypatch, tmp_
     try:
         _fake_resync(monkeypatch)
         page.enter_folder(ids["A"])
-        assert _wait(lambda: not page.folder_loading())
+        assert _wait(lambda: not folder_loading(page))
         _settle()
         assert page._hint.text() == "已打开合同号「JX-A」的文件夹，1 份文件；已回传第1份。"  # noqa: SLF001
     finally:
@@ -262,7 +263,7 @@ def test_resync_note_of_a_superseded_open_is_said_with_the_next_folder(monkeypat
         page.enter_folder(ids["A"])
         assert gate.entered.wait(5)
         page.enter_folder(ids["B"])
-        assert _wait(lambda: not page.folder_loading())
+        assert _wait(lambda: not folder_loading(page))
         gate.event.set()
         _settle()
         hint = page._hint.text()                                         # noqa: SLF001

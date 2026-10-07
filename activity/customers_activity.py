@@ -2474,9 +2474,6 @@ class CustomersActivity(PageActivity):
     def editor(self) -> CustomerEditor:
         return self._editor
 
-    def history_view(self) -> HistoryView:
-        return self._history
-
     def recap_view(self) -> RecapView:
         return self._recap
 
@@ -2491,13 +2488,6 @@ class CustomersActivity(PageActivity):
 
     def more_text(self) -> str:
         return "" if self._more_btn.isHidden() else self._more_btn.text()
-
-    def detail_title(self) -> str:
-        return self._detail_title.text()
-
-    def is_locked(self) -> bool:
-        """本机身份失效、编辑区锁着没有（测试看它）。"""
-        return bool(self._locked_why)
 
     def buttons(self) -> Dict[str, QPushButton]:
         """几颗键（测试看它们置没置灰、说没说为什么）。"""

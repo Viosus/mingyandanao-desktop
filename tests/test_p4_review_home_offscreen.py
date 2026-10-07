@@ -35,6 +35,7 @@ from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
+from tests.probes_pages import wait_workers  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -119,7 +120,7 @@ def test_handed_over_drawings_replace_what_the_box_held(monkeypatch, tmp_path) -
         assert "原先的 1 份" in said, "拿出去了几份要说出来，不许悄悄换掉"
         assert ran == [1]
     finally:
-        page.wait_workers()
+        wait_workers(page)
 
 
 def test_handing_over_the_file_already_in_the_box_is_not_counted_as_taken_out(
@@ -140,7 +141,7 @@ def test_handing_over_the_file_already_in_the_box_is_not_counted_as_taken_out(
     try:
         assert "拿出去" not in said, said
     finally:
-        page.wait_workers()
+        wait_workers(page)
 
 
 def test_handing_over_without_run_keeps_adding_to_the_box(tmp_path) -> None:

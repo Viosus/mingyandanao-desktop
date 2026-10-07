@@ -527,13 +527,6 @@ class DictActivity(PageActivity):
 
     # ---------------- AI 规矩 / 公司知识（activity/knowledge_pages_panel.py） ----------------
 
-    def refresh_skills(self) -> None:
-        """「AI 规矩」页签刷新（key `skills` 是 AI 契约，名字不动）。"""
-        self._rules.refresh()
-
-    def refresh_pages(self) -> None:
-        self._pages.refresh()
-
     def stop_workers(self) -> None:
         """关窗时：「AI 规矩」页签在后台让 AI 查冲突的线程，停下并等到它停（同核对页那条）。"""
         self._rules.stop_workers()

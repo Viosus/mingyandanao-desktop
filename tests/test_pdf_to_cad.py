@@ -29,6 +29,7 @@ pytest.importorskip("ezdxf")
 reportlab = pytest.importorskip("reportlab")
 
 from bll.dwg import pdf_classify, pdf_scale, pdf_vector  # noqa: E402
+from tests.probes_pages import wait_workers  # noqa: E402
 
 
 # ---------------------------------------------------------------- 造样本
@@ -344,7 +345,7 @@ def test_the_convert_tree_offers_pdf_to_dxf_and_greys_it_out_with_a_reason(tmp_p
     # 选了一份扫描件：转 DXF 这条仍然可用（扫描件能铺描图底），但**不提供**矢量那两种做法
     scan = _scan_pdf(tmp_path / "scan.pdf")
     page.open_path(str(scan))                                      # noqa: SLF001
-    page.wait_workers()          # 扫描件会起一条识别线程（mock 模式，很快）
+    wait_workers(page)          # 扫描件会起一条识别线程（mock 模式，很快）
     ways = {k for k, _t, _ok in page._options_for("dxf")}    # noqa: SLF001
     assert "underlay" in ways and "pdf_raw" not in ways, ways
 
@@ -354,7 +355,7 @@ def test_the_convert_tree_offers_pdf_to_dxf_and_greys_it_out_with_a_reason(tmp_p
     page._src_box.clear_files()                                    # noqa: SLF001
     drawing = _drawing_pdf(tmp_path / "d.pdf")
     page.open_path(str(drawing))                                   # noqa: SLF001
-    page.wait_workers()
+    wait_workers(page)
     ways = {k for k, _t, _ok in page._options_for("dxf")}    # noqa: SLF001
     assert {"pdf_raw", "pdf_scaled"} <= ways, ways
     assert page._convert_blocked("dxf") == ""                      # noqa: SLF001
@@ -366,7 +367,7 @@ def test_the_convert_tree_offers_pdf_to_dxf_and_greys_it_out_with_a_reason(tmp_p
     png = tmp_path / "x.png"
     Image.new("RGB", (8, 8), "white").save(png, format="PNG")
     page.open_path(str(png))                                       # noqa: SLF001
-    page.wait_workers()
+    wait_workers(page)
     ways = {k for k, _t, _ok in page._options_for("dxf")}    # noqa: SLF001
     assert "underlay" in ways and "pdf_raw" not in ways, ways
 
@@ -454,7 +455,7 @@ def test_scaled_entry_is_confirmed_by_pressing_the_confirm_button_again(tmp_path
     page = _scaled_page(tmp_path, monkeypatch)
     drawing = _drawing_pdf(tmp_path / "note.pdf", note="1:5")
     page.open_path(str(drawing))
-    page.wait_workers()
+    wait_workers(page)
     page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("dxf"))     # noqa: SLF001
     i = page._layout_combo.findData("pdf_scaled")                        # noqa: SLF001
     assert i >= 0, "矢量图纸转 DXF 要摆出「按图上的比例」这一条"
@@ -480,7 +481,7 @@ def test_leaving_the_scaled_entry_drops_the_echo_and_the_button_label(tmp_path, 
     page = _scaled_page(tmp_path, monkeypatch)
     drawing = _drawing_pdf(tmp_path / "note.pdf", note="1:5")
     page.open_path(str(drawing))
-    page.wait_workers()
+    wait_workers(page)
     page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("dxf"))     # noqa: SLF001
     page._layout_combo.setCurrentIndex(page._layout_combo.findData("pdf_scaled"))   # noqa: SLF001
     page._confirm_btn.click()                                            # noqa: SLF001

@@ -27,6 +27,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from bll.auth import caps  # noqa: E402
 from bll.auth.service import Identity  # noqa: E402
 from bll.knowledge.model import Page  # noqa: E402
+from tests.probes_pages import refresh_pages, refresh_skills  # noqa: E402
 
 
 def _who(*granted, membership="basic", username="sales"):
@@ -280,8 +281,8 @@ def test_the_rules_tab_lists_only_rules_and_the_knowledge_tab_none(monkeypatch, 
     as_user(_who(membership="admin"))
     page = DictActivity()
     try:
-        page.refresh_skills()
-        page.refresh_pages()
+        refresh_skills(page)
+        refresh_pages(page)
         rules = page._rules.rows                                   # noqa: SLF001
         knowledge = page._pages.rows                               # noqa: SLF001
         assert rules and all(p.kind == "rule" for p in rules)

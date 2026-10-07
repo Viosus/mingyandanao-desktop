@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests.probes_pages import wait_workers  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -140,7 +141,7 @@ def test_option_box_hides_when_there_is_nothing_to_choose(page, tmp_path) -> Non
     txt = tmp_path / "说明.txt"
     txt.write_text("一行字", encoding="utf-8")
     page.open_path(str(txt))
-    page.wait_workers()
+    wait_workers(page)
     _app.processEvents()
 
     page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("image"))  # noqa: SLF001
@@ -172,7 +173,7 @@ def test_layout_applies_to_pdf_and_word_too(page, tmp_path) -> None:
     txt = tmp_path / "说明.txt"
     txt.write_text("一行字", encoding="utf-8")
     page.open_path(str(txt))
-    page.wait_workers()
+    wait_workers(page)
     for target, title in (("pdf", "导出 PDF 的格式"), ("docx", "导出 Word 的格式")):
         page._fmt_combo.setCurrentIndex(page._fmt_combo.findData(target))   # noqa: SLF001
         _app.processEvents()
@@ -195,7 +196,7 @@ def test_dxf_options_follow_what_the_file_is(page, tmp_path) -> None:
     """转 DXF 能选哪几种做法，由这份文件本身决定——不是固定一张表。"""
     png = _png(tmp_path / "手绘.png")
     page.open_path(str(png))
-    page.wait_workers()
+    wait_workers(page)
     ways = {k for k, _t, _ok in page._options_for("dxf")}           # noqa: SLF001
     assert "underlay" in ways and "sketch" in ways
     assert "pdf_raw" not in ways and "pdf_scaled" not in ways
@@ -207,7 +208,7 @@ def test_dxf_options_follow_what_the_file_is(page, tmp_path) -> None:
     txt = tmp_path / "说明.txt"
     txt.write_text("一行字", encoding="utf-8")
     page.open_path(str(txt))
-    page.wait_workers()
+    wait_workers(page)
     assert page._options_for("dxf") == []                           # noqa: SLF001
     assert "转不了 DXF" in page._convert_blocked("dxf")             # noqa: SLF001
 

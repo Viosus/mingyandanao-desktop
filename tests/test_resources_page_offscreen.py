@@ -27,6 +27,7 @@ from PySide6.QtGui import QCursor, QDragEnterEvent, QDragMoveEvent, QDropEvent  
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.probes_pages import file_view_mode, select_order  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -423,7 +424,7 @@ def test_leaving_the_folder_releases_it_and_highlights_the_card_you_came_from(mo
     t = page._orders_table                                         # noqa: SLF001
     assert [t.item(i.row(), 0).text() for i in t.selectionModel().selectedRows()] == ["JX-B"]
     # 检索栏锁着的那一单出来之后照旧是当前单（那把锁是人明着填的，看得见）
-    page.select_order("JX-A")
+    select_order(page, "JX-A")
     page.enter_folder()
     assert page.folder_key() == ids["A"]
     page.leave_folder()
@@ -494,7 +495,7 @@ def test_bind_inside_a_folder_always_asks(monkeypatch, tmp_path) -> None:
     # 列表层有当前单（检索栏锁着 A）时照旧不问（改版前的口径不动）
     asked.clear()
     page.leave_folder()
-    page.select_order("JX-A")
+    select_order(page, "JX-A")
     page.set_view_mode("rows", remember=False)
     r = next(i for i, f in enumerate(page._files) if int(f["id"]) == ids["f_sheet"])  # noqa: SLF001
     page._files_table.selectRow(r)                                 # noqa: SLF001
@@ -566,7 +567,7 @@ def test_every_focus_key_lands_somewhere_and_says_so(monkeypatch, tmp_path, focu
     exported: list = []
     monkeypatch.setattr(page, "_export_doc",
                         lambda form_key: exported.append((form_key, page.current_order_id())) or "出了")
-    page.select_order("JX-A")                                      # 检索栏锁着 A（单击不再定当前单）
+    select_order(page, "JX-A")                                      # 检索栏锁着 A（单击不再定当前单）
     said = page.apply_params({"focus": focus})
     assert said.startswith("已打开资源页，") and said.endswith("。")
     want = {"orders": ("orders", None), "files": ("files", ids["A"]), "drawings": ("files", ids["A"]),
@@ -657,7 +658,7 @@ def test_more_menu_items_and_where_they_go(monkeypatch, tmp_path) -> None:
     assert not menu.toolTipsVisible()
     jumps: list = []
     page.navigate.connect(lambda k, p: jumps.append((k, p)))
-    page.select_order("JX-A")                                      # 检索栏锁着 A
+    select_order(page, "JX-A")                                      # 检索栏锁着 A
     acts = {a.text(): a for a in page._show_more_menu().actions()}  # noqa: SLF001
     acts["价目表与报价"].trigger()
     acts["加价规则"].trigger()
@@ -686,13 +687,13 @@ def test_view_toggle_keeps_the_selection_and_is_remembered(monkeypatch, tmp_path
     cards = load_ui_config()["cards"]
     assert cards["folder_view"] == "rows" and cards["file_view"] == "cards"
     assert "view" not in cards, "老的 view 一格没人读了，写的时候顺手拿掉"
-    assert page.file_view_mode() == "cards" and page._files_stack.currentIndex() == 0  # noqa: SLF001
+    assert file_view_mode(page) == "cards" and page._files_stack.currentIndex() == 0  # noqa: SLF001
     # 下次打开还是一行一条
     from activity.orders_activity import OrdersActivity
 
     again = OrdersActivity()
     assert again.view_mode() == "rows" and again._list_stack.currentIndex() == 1  # noqa: SLF001
-    assert again.file_view_mode() == "cards"
+    assert file_view_mode(again) == "cards"
     page.set_view_mode("cards")
     assert page._order_grid.current_item().key == ids["A"]         # noqa: SLF001
     assert load_ui_config()["cards"]["folder_view"] == "cards"
@@ -712,7 +713,7 @@ def test_the_folder_row_toggle_switches_only_the_file_view(monkeypatch, tmp_path
     fired.clear()
     rows_btn = next(b for m, b in page._file_view_btn_pairs if m == "rows")  # noqa: SLF001
     rows_btn.click()
-    assert page.file_view_mode() == "rows" and page._files_stack.currentIndex() == 1  # noqa: SLF001
+    assert file_view_mode(page) == "rows" and page._files_stack.currentIndex() == 1  # noqa: SLF001
     assert page.view_mode() == "cards" and page._list_stack.currentIndex() == 0  # noqa: SLF001
     assert all(not b.isChecked() for m, b in page._view_btn_pairs if m == "rows")  # noqa: SLF001
     cards = load_ui_config()["cards"]
@@ -730,7 +731,7 @@ def test_a_stored_legacy_rows_view_is_ignored_and_dropped(monkeypatch, tmp_path)
 
     save_ui_config({"cards": {"view": "rows", "sort": "order_date"}})
     page, _ids, _ = _page(monkeypatch, tmp_path)
-    assert page.view_mode() == "cards" and page.file_view_mode() == "cards"
+    assert page.view_mode() == "cards" and file_view_mode(page) == "cards"
     page.set_sort("contract_no")
     cards = load_ui_config()["cards"]
     assert "view" not in cards and cards["sort"] == "contract_no"
@@ -857,7 +858,7 @@ def test_dropping_on_a_card_enters_that_folder_and_imports_into_it(monkeypatch, 
         move = QDragMoveEvent(center, Qt.DropAction.CopyAction, mime,
                               Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
         QApplication.sendEvent(vp, move)
-        assert page.drop_target() == ids["B"]
+        assert page._drop_target == ids["B"]                              # noqa: SLF001
         assert grid.drop_row() == grid.card_model().row_of_key(ids["B"]), "拖到哪张上要圈出来"
         drop = QDropEvent(QPointF(center), Qt.DropAction.CopyAction, mime,
                           Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)

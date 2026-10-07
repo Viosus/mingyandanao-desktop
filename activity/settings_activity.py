@@ -1481,17 +1481,6 @@ class SettingsActivity(PageActivity):
         except RuntimeError:
             pass                  # 已经被 Qt 释放了
 
-    def wait_cad_probe(self, timeout_ms: int = 300000) -> None:
-        """等测试跑完并把结果送进界面（离屏测试用）。"""
-        from PySide6.QtWidgets import QApplication
-
-        if self._cad_worker is not None:
-            self._cad_worker.wait(timeout_ms)
-        app = QApplication.instance()
-        if app is not None:
-            for _ in range(3):
-                app.processEvents()
-
     # ------------------------------------------------------------ 高级
 
     def _build_advanced(self) -> QWidget:

@@ -129,12 +129,6 @@ class FormatRulesWindow(QDialog):
             said += f"，另有客户专用的 {k} 条只在原文提到那家客户时带"
         self.count.setText(said + "。")
 
-    def carried_count(self) -> int:
-        """「下一次会带几条」那个数（测试用）。"""
-        from bll.knowledge.assemble import rules_for
-
-        return sum(1 for line in rules_for(self.scope) if line.carried) if self.scope is not None else 0
-
     def stop_workers(self) -> None:
         """关窗时：面板里查冲突的线程请它停下并等它停（同知识库那一页 `dict.stop_workers`）。"""
         if self.panel is not None:

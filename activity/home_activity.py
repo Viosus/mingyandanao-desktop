@@ -301,9 +301,6 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._qa_row.set_cards(cards)
         self._qa_row.setVisible(bool(cards))
 
-    def quick_action_keys(self) -> list[str]:
-        return [c.key for c in self._qa_row.cards]
-
     def run_quick_action(self, key: str) -> str:
         """点一张卡。返回那一句（给 AI 与用例）；**跳了页就不写到首页上**：那一句是目标页回给
         模型的话（`apply_params`），人已经站在那一页上了（2026-09-28 铁律 12：送给模型的字
@@ -371,12 +368,6 @@ class HomeActivity(PageDragFeedback, PageActivity):
     def _row_at(self, r: int):
         item = self._row_items[r] if 0 <= r < len(self._row_items) else None
         return getattr(item, "row", None)
-
-    def folder_grid(self) -> CardGridView:
-        return self._grid
-
-    def rows_table(self) -> QTableWidget:
-        return self._rows
 
     def view_mode(self) -> str:
         return "rows" if self._list_stack.currentWidget() is self._rows else "cards"

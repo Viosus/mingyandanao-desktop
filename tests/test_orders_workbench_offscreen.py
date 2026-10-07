@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
+from tests.probes_pages import select_customer, select_order  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -158,12 +159,12 @@ def test_delete_buttons_and_filter_layout_exist(monkeypatch, tmp_path):
 
 def test_customer_field_exact_hit_locks_customer_and_filters_all_tabs(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
-    assert page.select_customer("山东冠鲁玻璃")
+    assert select_customer(page, "山东冠鲁玻璃")
     assert page.current_customer() == "山东冠鲁玻璃"
     assert _listed_sheets(page) == {"JX260801001.1", "JX260801002.1"}   # 别名「冠鲁玻璃」那张也在
     assert "当前客户「山东冠鲁玻璃」" in page._ledger_note.text()   # noqa: SLF001
 
-    assert page.select_customer("冠鲁玻璃")                  # 别名精确命中 → 标准名
+    assert select_customer(page, "冠鲁玻璃")                  # 别名精确命中 → 标准名
     assert page.current_customer() == "山东冠鲁玻璃"
 
     page._f_customer.setText("山东冠")                       # noqa: SLF001 - 半截：只做包含匹配，不算锁定
@@ -172,13 +173,13 @@ def test_customer_field_exact_hit_locks_customer_and_filters_all_tabs(monkeypatc
     # 2026-09-08 用户第 2 条：没锁定就**一个字都不说**（原先挂着「没有锁定客户或单号：…」）
     assert page._ledger_note.text() == ""                     # noqa: SLF001
 
-    assert page.select_customer("")
+    assert select_customer(page, "")
     assert len(_listed_sheets(page)) == 3
 
 
 def test_order_no_field_exact_match_defines_current_order(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
-    assert page.select_order("JX-1") and page.current_order_id() is not None
+    assert select_order(page, "JX-1") and page.current_order_id() is not None
     assert page.current_order_no() == "JX-1" and page.current_customer() == "山东冠鲁玻璃"
     # 底栏不再每次刷新念数目（2026-09-08 用户第 2 条），锁定状态看 _ledger_note
     assert _listed_sheets(page) == set() and page._hint.text() == ""      # noqa: SLF001
@@ -188,11 +189,11 @@ def test_order_no_field_exact_match_defines_current_order(monkeypatch, tmp_path)
     page._f_order_no.setText("JX-")                          # noqa: SLF001 - 半截：包含匹配、不算当前单
     page.refresh()
     assert page.current_order_id() is None and not page._del_order_btn.isEnabled()  # noqa: SLF001
-    assert not page.select_order("没有的合同号")
+    assert not select_order(page, "没有的合同号")
     # 筛过却没命中：表是空的，但「按…筛选」必须留着，否则和「订单丢了」长得一模一样
     assert _listed_sheets(page) == set() and page._hint.text() == ""      # noqa: SLF001
     assert "筛选" in page._orders_note.text()                 # noqa: SLF001
-    assert page.select_order("")
+    assert select_order(page, "")
     assert len(_listed_sheets(page)) == 3
 
 
@@ -200,7 +201,7 @@ def test_global_search_filters_files_and_task_sheets(monkeypatch, tmp_path):
     """任务单条件同时筛任务单与文件（文件经任务单反查到来源文件）。沟通记录经任务单反查那一路
     由 `test_customer_overview` 锁着——资源页 2026-10-04 起不摆沟通记录。"""
     page, db_path = _page(monkeypatch, tmp_path)
-    page.select_customer("山东冠鲁玻璃")
+    select_customer(page, "山东冠鲁玻璃")
     page.create_order_no(project_name="歇甲庄二期")
     no = page.current_order_no()
     dxf = tmp_path / "立面图.dxf"
@@ -258,7 +259,7 @@ def test_apply_params_customer_order_focus_keyword(monkeypatch, tmp_path):
 
 def test_import_paths_tags_customer_and_shows_in_files_tab(monkeypatch, tmp_path):
     page, db_path = _page(monkeypatch, tmp_path)
-    page.select_customer("山东冠鲁玻璃")
+    select_customer(page, "山东冠鲁玻璃")
     dwg = tmp_path / "立面图.dxf"
     dwg.write_text("0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nEOF\n", encoding="utf-8")
 
@@ -269,9 +270,9 @@ def test_import_paths_tags_customer_and_shows_in_files_tab(monkeypatch, tmp_path
     assert page._files_table.rowCount() == 1               # noqa: SLF001
 
     # 换到别的客户看不到它；没锁定客户时导入只登记、如实说
-    page.select_customer("别家")
+    select_customer(page, "别家")
     assert page._files_table.rowCount() == 0               # noqa: SLF001
-    page.select_customer("")
+    select_customer(page, "")
     said = page.import_paths([str(dwg)])
     assert "没锁定客户或合同号" in said
 
@@ -294,7 +295,7 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
 
     monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
     page, db_path = _page(monkeypatch, tmp_path)
-    page.select_customer("山东冠鲁玻璃")
+    select_customer(page, "山东冠鲁玻璃")
 
     said = page.create_order_no(project_name="歇甲庄二期", delivery_date="2026-09-30")
     assert "已新建合同号" in said
@@ -313,20 +314,20 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
     assert page._files_table.item(0, 4).text().startswith(no)    # noqa: SLF001 - 所属单号列
 
     # 清掉单号框文件仍在；取消归属后所属单号变「未归属」
-    page.select_order("")
+    select_order(page, "")
     assert page._files_table.rowCount() == 1                     # noqa: SLF001
     fid = int(page._files[0]["id"])                              # noqa: SLF001
     assert "取消" in page.bind_files_to(None, [fid])
     assert page._files_table.item(0, 4).text() == "未归属"        # noqa: SLF001
-    page.select_order(no)
+    select_order(page, no)
     assert page._files_table.rowCount() == 0                     # noqa: SLF001 - 解绑后单号下没文件
-    page.select_order("")
+    select_order(page, "")
     assert f"归到合同号「{no}」" in page.bind_files_to(page._order_index[no], [fid])  # noqa: SLF001
-    page.select_order(no)
+    select_order(page, no)
     assert page._files_table.rowCount() == 1                     # noqa: SLF001
 
     # 导出订单：锁着单号但没有料单明细 → 如实说，不出空文书（2026-09-05 第 2、3 条）
-    page.select_order(no)
+    select_order(page, no)
     jumps: list[tuple] = []
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
     said = page._export_doc("order")  # noqa: SLF001
@@ -376,7 +377,7 @@ def test_rename_current_order_swaps_in_the_erp_number(monkeypatch, tmp_path):
     texts = [b.text() for b in page.findChildren(QPushButton)]
     assert "换合同号" in texts
 
-    page.select_customer("山东冠鲁玻璃")
+    select_customer(page, "山东冠鲁玻璃")
     page.create_order_no(project_name="一期")
     temp = page.current_order_no()
     fid = None
@@ -392,7 +393,7 @@ def test_new_order_dialog_reports_whether_it_made_one(monkeypatch, tmp_path):
     """建号对话框要回报成没成——「导出订单」靠这个决定接不接着往下走。"""
     page, _ = _page(monkeypatch, tmp_path)
     assert page._new_order_dialog() is False                     # noqa: SLF001 - 离屏不弹框
-    page.select_customer("山东冠鲁玻璃")
+    select_customer(page, "山东冠鲁玻璃")
     page.create_order_no(project_name="一期")
     assert page.current_order_id() is not None
 
@@ -417,7 +418,7 @@ def test_export_order_detours_to_pricing_when_unpriced(monkeypatch, tmp_path):
     （`_export_doc`），只是最后开哪张表单不同，转报价页时也要带着「当初点的是哪一个」。
     """
     page, db_path = _page(monkeypatch, tmp_path)
-    page.select_customer("山东冠鲁玻璃")
+    select_customer(page, "山东冠鲁玻璃")
     page.create_order_no(project_name="歇甲庄二期")
     no = page.current_order_no()
     oid = page.current_order_id()
@@ -455,9 +456,9 @@ def test_customer_profile_button_and_save(monkeypatch, tmp_path):
     # 「客户资料」2026-09-26 起是人像图标键，字在读屏名里
     texts = [b.text() or b.accessibleName() for b in page.findChildren(QPushButton)]
     assert "客户资料" in texts
-    page.select_customer("")
+    select_customer(page, "")
     assert "没有当前客户" in page.customer_profile_dialog()   # 只说没打开、为什么（铁律 12，不教怎么填）
-    page.select_customer("山东冠鲁玻璃")
+    select_customer(page, "山东冠鲁玻璃")
     assert "资料已打开" in page.customer_profile_dialog()      # _exec_dialogs=False：不弹框，只报状态
     said = page.save_customer_profile("山东冠鲁玻璃", {"contact": "王总", "mobile": "13800000000"},
                                       customer_id=1)
@@ -465,14 +466,14 @@ def test_customer_profile_button_and_save(monkeypatch, tmp_path):
     assert "只能是数字" in page.save_customer_profile("山东冠鲁玻璃", {"phone": "汉字"}, customer_id=1)
     said = page.save_customer_profile("新客户乙", {"address": "廊坊"})
     assert "已新建客户" in said
-    page.select_customer("新客户乙")
+    select_customer(page, "新客户乙")
     assert page.current_customer() == "新客户乙"
     assert "资料已打开" in page.customer_profile_dialog()
 
 
 def test_new_order_requires_customer(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
-    page.select_customer("")
+    select_customer(page, "")
     said = page.create_order_no(project_name="x")
     assert "客户名" in said
     assert "完整合同号" in page.delete_current_order()
@@ -486,7 +487,7 @@ def test_export_ledger_writes_file_without_touching_deliver_stage(monkeypatch, t
 
     monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
     page, db_path = _page(monkeypatch, tmp_path)
-    page.select_customer("山东冠鲁玻璃")
+    select_customer(page, "山东冠鲁玻璃")
 
     said = page.export_ledger()
     assert "已导出" in said and "山东冠鲁玻璃" in said
@@ -584,7 +585,7 @@ def test_chat_records_are_not_on_this_page(monkeypatch, tmp_path):
                  " VALUES('山东冠鲁玻璃', '张三', '料单发你了', '2026-09-01 10:00')")
     conn.commit()
     conn.close()
-    page.select_customer("山东冠鲁玻璃")
+    select_customer(page, "山东冠鲁玻璃")
     for gone in ("_chat_table", "_chat_page", "import_chat_path", "bind_chat_to", "_sheets_box",
                  "want_hidden_tables"):
         assert not hasattr(page, gone), gone
@@ -678,7 +679,7 @@ def test_export_order_uses_contract_price_tiers_when_there_is_no_material_list(m
     import sqlite3
 
     page, db_path = _page(monkeypatch, tmp_path, name="contract_only.db")
-    page.select_customer("山东冠鲁玻璃")
+    select_customer(page, "山东冠鲁玻璃")
     assert "已新建合同号" in page.create_order_no(project_name="歇甲庄", delivery_date="2026-09-30")
     oid = page.current_order_id()
 
@@ -754,7 +755,7 @@ def test_the_merged_button_jumps_to_the_format_page_with_this_order(monkeypatch,
     """用户：「两个按键并成『导出订单/合同』，点击就会跳转到格式页并且自动打开
     『从这一单的文件里选』功能」。"""
     page, _ = _page(monkeypatch, tmp_path)
-    page.select_customer("山东冠鲁玻璃")
+    select_customer(page, "山东冠鲁玻璃")
     page.create_order_no(project_name="歇甲庄二期")
     oid = page.current_order_id()
     no = page.current_order_no()
@@ -794,7 +795,7 @@ def test_the_database_path_is_still_reachable_from_the_row_menu(monkeypatch, tmp
     from PySide6.QtWidgets import QMenu
 
     page, db_path = _page(monkeypatch, tmp_path)
-    page.select_customer("山东冠鲁玻璃")
+    select_customer(page, "山东冠鲁玻璃")
     page.create_order_no(project_name="歇甲庄二期")
     oid = page.current_order_id()
     _add_lines(db_path, oid, priced=True)

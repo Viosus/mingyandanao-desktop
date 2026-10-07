@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.probes_pages import wait_workers  # noqa: E402
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
@@ -78,7 +80,7 @@ def test_a_drawing_offers_the_contract_layouts_under_excel(monkeypatch, tmp_path
     page = _page(monkeypatch, tmp_path)
     try:
         page.open_path(str(_numbering_dxf(tmp_path / "编号图.dxf")))
-        page.wait_workers()
+        wait_workers(page)
         assert _pick(page._fmt_combo, "xlsx")                                   # noqa: SLF001
         assert page._layout_combo.isVisible(), "图纸转 Excel 也要有版式可选"     # noqa: SLF001
         keys = [page._layout_combo.itemData(i) for i in range(page._layout_combo.count())]  # noqa: SLF001
@@ -94,7 +96,7 @@ def test_default_still_makes_the_drawing_list_and_contract_goes_to_qwen(monkeypa
     page = _page(monkeypatch, tmp_path)
     try:
         page.open_path(str(_numbering_dxf(tmp_path / "编号图.dxf")))
-        page.wait_workers()
+        wait_workers(page)
         assert _pick(page._fmt_combo, "xlsx")                                   # noqa: SLF001
         calls: list = []
         monkeypatch.setattr(page, "_export_sheet_index", lambda: calls.append(("list",)))

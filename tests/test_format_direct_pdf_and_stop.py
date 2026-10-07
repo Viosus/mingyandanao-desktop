@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.probes_pages import wait_workers  # noqa: E402
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 SAMPLES = ROOT / "samples"
@@ -163,7 +165,7 @@ def test_a_running_conversion_can_be_stopped_and_writes_nothing(monkeypatch, tmp
 
     page._on_stop_clicked()                                     # noqa: SLF001
     assert "正在停" in page._hint.text()                         # noqa: SLF001
-    page.wait_workers(20000)
+    wait_workers(page, 20000)
     for _ in range(6):
         app.processEvents()
         time.sleep(0.02)

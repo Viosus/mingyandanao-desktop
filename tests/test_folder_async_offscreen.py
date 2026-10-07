@@ -28,6 +28,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.probes_pages import folder_grid, folder_loading  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -149,14 +150,14 @@ def test_double_click_returns_at_once_with_spinner_and_files_greyed(monkeypatch,
         assert said == "正在打开合同号「JX-A」的文件夹", said
         assert "份文件" not in said, "文件还没到，不许报份数"
         assert page.folder_key() == ids["A"] and page.current_section() == "files"
-        assert page.folder_loading()
+        assert folder_loading(page)
         assert not page._folder_spinner.isHidden()                          # noqa: SLF001
         assert all(not b.isEnabled() for b in page._files_buttons)          # noqa: SLF001
         assert page._files == [] and page._files_table.rowCount() == 0      # noqa: SLF001
         assert "份文件" not in page._hint.text()                            # noqa: SLF001
         assert gate.entered.wait(5)
         gate.event.set()
-        assert _wait(lambda: not page.folder_loading())
+        assert _wait(lambda: not folder_loading(page))
         _settle()
         assert page.folder_key() == ids["A"]
         assert _file_ids(page) == {ids["a1"], ids["a2"]}
@@ -196,7 +197,7 @@ def test_a_superseded_open_is_dropped(monkeypatch, tmp_path) -> None:
         assert page.folder_key() == ids["B"]
         assert all(not b.isEnabled() for b in page._files_buttons)      # noqa: SLF001
         gate.event.set()
-        assert _wait(lambda: not page.folder_loading())
+        assert _wait(lambda: not folder_loading(page))
         _settle()
         assert applied == [ids["B"]], applied
         assert _file_ids(page) == {ids["b1"]}, "A 那一趟晚到了，A 的文件不许摆在 B 名下"
@@ -215,7 +216,7 @@ def test_leaving_the_folder_drops_the_load(monkeypatch, tmp_path) -> None:
         page.enter_folder(ids["A"])
         assert gate.entered.wait(5)
         assert page.leave_folder() == "已回到资源列表"
-        assert not page.folder_loading()
+        assert not folder_loading(page)
         assert page._folder_spinner.isHidden()                          # noqa: SLF001
         listed = _file_ids(page)
         hint = page._hint.text()                                        # noqa: SLF001
@@ -246,7 +247,7 @@ def test_an_order_deleted_meanwhile_goes_back_to_the_list_and_says_so(monkeypatc
         conn.commit()
         conn.close()
         gate.event.set()
-        assert _wait(lambda: not page.folder_loading())
+        assert _wait(lambda: not folder_loading(page))
         _settle()
         assert page.folder_key() is None, "这一单没了：退回列表"
         assert page._hint.text() == "这一单已不在当前范围里（被筛掉或删了），回到了资源列表"  # noqa: SLF001
@@ -275,7 +276,7 @@ def test_db_down_reason_reaches_the_hint(monkeypatch, tmp_path) -> None:
         monkeypatch.setattr(db_mod, "connect", down)
         said = page.enter_folder(ids["B"])
         assert said.startswith("正在打开")
-        assert _wait(lambda: not page.folder_loading())
+        assert _wait(lambda: not folder_loading(page))
         _settle()
         assert page.folder_key() == ids["B"]
         assert page._hint.text() == \
@@ -341,7 +342,7 @@ def test_home_listing_runs_in_the_background_and_says_nothing_until_it_lands(mon
         assert gui_connects == []
         assert not home._list_spinner.isHidden()                         # noqa: SLF001
         assert home._count_badge.isHidden(), "还没数过：不写数"           # noqa: SLF001
-        assert ps.empty_text(home.folder_grid()) == "", "没数过：不说「没有订单文件夹」"
+        assert ps.empty_text(folder_grid(home)) == "", "没数过：不说「没有订单文件夹」"
         assert "订单文件夹" not in home.apply_params({}), "没数过的 0 不许回给 AI"
         # 进门那一下又来一次：不另起一趟
         assert orders.folder_feed().refresh() is False
