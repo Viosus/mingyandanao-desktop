@@ -362,6 +362,22 @@ _NOTES_HINT = (
 )
 
 
+#: 原文之后再说一遍（2026-10-06，同 `ai_form._TAIL_NOTES`）：这两条路原先在原文之后什么都不复述，
+#: 那句「以临时信息为准」隔着整份原文，长件里模型动笔前最后看到的是原件落款。只在有临时信息旁边有文件时接
+_NOTES_TAIL = "\n（再说一遍：标着「临时信息」的那一段是用户手写的更正，它和文件对不上时以临时信息为准。）"
+
+
+def _notes_tail(content: Content) -> str:
+    return _NOTES_TAIL if notes_beside_files(content) else ""
+
+
+def _probe(content: Content) -> str:
+    """按客户挑规则时找客户名的那段字（`conversion_context.probe_text`，与填单据那条同一份）。"""
+    from bll.formats.conversion_context import probe_text
+
+    return probe_text(content)
+
+
 def from_drawing(content: Content) -> bool:
     """这份内容是不是从 CAD 图纸读出来的（几份并在一起时看正文里有没有那段清单的标题）。"""
     return content.fmt == "drawing" or "【模块从图上读出的玻璃清单" in (content.text or "")
@@ -376,6 +392,35 @@ def _rules_for_prompt(layout_key: str, *, drawing: bool, probe: str) -> tuple[st
     knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout=layout_key,
                                                       drawing=drawing, text_probe=probe))
     return (("\n" + knowledge.text + "\n") if knowledge.text else ""), (knowledge.note or "")
+
+
+def _parts_with_transcript(content: Content, text: str) -> list:
+    """抄出来的字也要进 `parts`，不只进 `text`（2026-10-06 修）。
+
+    `parts` 是几份并起来时每份各自的内容；图纸先单独过一层（`drawing_brief.prepare_mixed`）时
+    第二层的正文是**按 parts 重拼的**。原先抄出来的字只接在 `text` 上，那一份照片在 parts 里仍是
+    「没有字、只有图」，重拼时只剩一行标题——照片上的内容整段不见，而且一句话都不说。
+    只有一份是图时就把字写回那一份（标题还是它的文件名）；几份图一起抄的，抄出来的是一整段，
+    另起一份「视觉抄录」排在临时信息前面。图仍留在原处（别的地方要用它们画预览）。"""
+    import copy
+
+    from bll.formats.content import NOTES_METHOD
+
+    parts = list(getattr(content, "parts", None) or [])
+    if not parts:
+        return parts
+    visual = [i for i, p in enumerate(parts)
+              if (p.images or getattr(p, "raw_pdf", None) is not None) and not (p.text or "").strip()]
+    if len(visual) == 1:
+        one = copy.copy(parts[visual[0]])
+        one.text = text
+        parts[visual[0]] = one
+        return parts
+    extra = Content(path="视觉抄录", kind="text", fmt="txt", text=text, ok=True,
+                    method="视觉模型逐字抄录")
+    at = len(parts) - 1 if getattr(parts[-1], "method", "") == NOTES_METHOD else len(parts)
+    parts.insert(at, extra)
+    return parts
 
 
 def transcribe_first(content: Content, *, cfg: dict | None = None,
@@ -441,6 +486,7 @@ def transcribe_first(content: Content, *, cfg: dict | None = None,
         got.text = content.text.rstrip() + "\n\n" + head + said.text
     else:
         got.text = said.text
+    got.parts = _parts_with_transcript(content, head + said.text)
     got.flags = list(content.flags) + list(said.flags)
     if pdf_beside:
         got.flags.append(
@@ -502,6 +548,10 @@ def to_document(content: Content, *, cfg: dict | None = None,
                                                should_stop=should_stop)
     out.flags.extend(f for f in said_mixed if f not in out.flags)
     mixed = brief is not None and brief.ok
+    from bll.formats.content import recap
+
+    content = recap(content)        # 抄录与图纸拼接之后再控一次字数（2026-10-06，同 fill_doc_form）
+    out.flags.extend(f for f in content.flags if f not in out.flags)
 
     if content.kind in ("sheet", "csv") and content.grids:
         # 本来就是表：逐格照搬，**不叫模型**（省 token、也不可能编）。
@@ -540,14 +590,15 @@ def to_document(content: Content, *, cfg: dict | None = None,
 
         knowledge = _assemble_knowledge(_KnowledgeContext(
             feature="format", layout="", drawing=from_drawing(content) and not mixed,
-            text_probe=content.text))
+            text_probe=_probe(content)))
         if knowledge.text:
             hint += "\n" + knowledge.text + "\n"
         if knowledge.note:
             out.flags.append(knowledge.note)
         obj, err = _ask_text("下面是从一份文件里抽出来的文字。请把其中所有有用的信息整理出来，"
                              "不要只挑数字。" + hint + _DOC_TEMPLATE
-                             + "\n\n【原文开始】\n" + content.text + "\n【原文结束】",
+                             + "\n\n【原文开始】\n" + content.text + "\n【原文结束】"
+                             + _notes_tail(content),
                              cfg=cfg, progress=progress, should_stop=should_stop)
         method = "qwen 整理文字"
     elif content.raw_pdf is not None:
@@ -695,6 +746,9 @@ def to_table(content: Content, *, cfg: dict | None = None,
         # 只有图、没有字的不进这里：那条照旧走看图整理（行为不变）。
         content, said_first = transcribe_first(content, cfg=cfg, progress=progress,
                                                should_stop=should_stop)
+        from bll.formats.content import recap
+
+        content = recap(content)    # 抄出来的字接进来之后再控一次字数（2026-10-06）
         out.flags.extend(f for f in content.flags if f not in out.flags)
         if said_first:
             out.flags.append(said_first)
@@ -716,7 +770,7 @@ def to_table(content: Content, *, cfg: dict | None = None,
     # 提货方式，明细表上没有这几格）同日用户拍板**不带**，判据在装配那一份词表（`knowledge.model.DOC_LAYOUTS`）。
     # 不给版式时不挑（应用里走到这儿的一律带着版式，`any_export._organize`；不指定版式的走 `to_document`）
     if layout is not None:
-        rules, said = _rules_for_prompt(layout.key, drawing=from_drawing(content), probe=content.text)
+        rules, said = _rules_for_prompt(layout.key, drawing=from_drawing(content), probe=_probe(content))
         template = rules + template
         if said:
             out.flags.append(said)
@@ -730,7 +784,8 @@ def to_table(content: Content, *, cfg: dict | None = None,
         if notes_beside_files(content):
             hint += _NOTES_HINT          # 2026-10-05：临时信息与文件冲突时以临时信息为准
         prompt = ("下面是从一份文件里抽出来的文字，请把其中的内容整理成一张表。"
-                  + hint + template + "\n\n【原文开始】\n" + content.text + "\n【原文结束】")
+                  + hint + template + "\n\n【原文开始】\n" + content.text + "\n【原文结束】"
+                  + _notes_tail(content))
         obj, err = _ask_text(prompt, cfg=cfg, progress=progress, should_stop=should_stop)
         method = "qwen 整理文字"
     elif content.raw_pdf is not None:

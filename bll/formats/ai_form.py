@@ -78,6 +78,8 @@ class FormResult:
     rule_titles: list[str] = field(default_factory=list)
     #: AI 逐条复查的结果（`bll/formats/rule_review.ReviewResult`）；这种单据不复查时是 None
     review: object = None
+    #: 这一次转换的上下文（`conversion_context.ConversionContext`，2026-10-06）；人答完缺漏确认窗后重算要用
+    context: object = None
 
 
 def _cfg() -> dict:
@@ -195,6 +197,38 @@ def _is_insulated(items: list[dict]) -> bool:
         if any(m in config for m in marks):
             return True
     return False
+
+
+#: 人在缺漏确认窗里补的、程序要照样归一写法的日期格（同 `_build` 对模型那一份做的）
+_DATE_KEYS = ("order_date", "delivery_date")
+
+
+def apply_answers(values: dict, data: dict, filled: dict) -> tuple[dict, dict, list[str]]:
+    """人在缺漏确认窗里补的那几格并进来，**再跑一遍程序自己那几道确定性的处理**（2026-10-06）。
+
+    原先人补的值原样写进格子，程序对模型那一份做的事一样都不做：日期写法不归一（单据上一格
+    「2026 年 10月 08日」一格「10.8」）、补了订货日期也不按中空玻璃的规矩推交期。不重跑落地前逐格核对——
+    人填的值本来就不在原件里，跑了就会被当成编数清掉。不问模型（铁律 1）。
+    返回 (values, data, 要说给人听的几句)；人填的值一个字不改，只改写法。"""
+    values, data = dict(values or {}), dict(data or {})
+    got = {k: str(v).strip() for k, v in (filled or {}).items() if str(v or "").strip()}
+    said: list[str] = []
+    for key in _DATE_KEYS:
+        if key in got:
+            norm = _norm_date(got[key])
+            got[key] = norm or got[key]
+    values.update(got)
+    # `data` 与 `values` 有几格是同一件事（渲染件两边都读），人补了就一起补上
+    for key in ("customer", "contract_no", "order_date", "delivery_date",
+                "requirements", "project_name"):
+        if key in got:
+            data[key] = got[key]
+    if "order_date" in got and not str(values.get("delivery_date") or "").strip():
+        when, why = _lead_delivery(got["order_date"], data.get("items") or [])
+        if when:
+            values["delivery_date"] = data["delivery_date"] = when
+            said.append(why)
+    return values, data, said
 
 
 def _lead_delivery(order_date: str, items: list[dict]) -> tuple[str, str]:
@@ -453,9 +487,14 @@ _TAIL_HEAD = "\n【再说一遍，上面那份原文里没有的东西一个都�
 #: 没读全」——必守的那几条摆在最近处，模型动笔前最后看到的是它们的名字）
 _TAIL_MUST_HEAD = "上面「这种单据在格式上的细节」里标了（必守）的几条，动笔前再对一遍："
 
+#: 有临时信息时原文之后多复述的一句（2026-10-06）：那条规矩原先只在所有规则块最后说一次，
+#: 隔着几万字原文；长件里模型动笔前最后看到的是原件落款，人写的更正就被前面那几条「照抄原件」压过去了
+_TAIL_NOTES = "标着「临时信息」的那一段是用户手写的更正：它和文件对不上时，以临时信息为准。"
 
-def restate_tail(cfg: dict | None = None, *, must_titles=()) -> str:
-    """原文之后重述的那一小段。关掉或取不到就返回空串。`must_titles`：这一次挑中的必守规则的标题。"""
+
+def restate_tail(cfg: dict | None = None, *, must_titles=(), notes: bool = False) -> str:
+    """原文之后重述的那一小段。关掉或取不到就返回空串。`must_titles`：这一次挑中的必守规则的标题。
+    `notes`：原文里有临时信息、旁边还有文件的字（`content.notes_beside_files`）；缺省 False 时逐字节不变。"""
     section = ((cfg if cfg is not None else _cfg()) or {}).get("prompt")
     if isinstance(section, dict) and section.get("restate_after_text") is not None:
         if not section.get("restate_after_text"):
@@ -464,6 +503,8 @@ def restate_tail(cfg: dict | None = None, *, must_titles=()) -> str:
     must = [str(t).strip() for t in must_titles if str(t).strip()]
     if must:
         lines.append(_TAIL_MUST_HEAD + "、".join(f"【{t}】" for t in must) + "。")
+    if notes:
+        lines.append(_TAIL_NOTES)
     return (_TAIL_HEAD + "\n".join(lines)
             + "\n只输出那一个 JSON 对象，不要写别的话。\n")
 
@@ -561,10 +602,13 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
 
 def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                   progress: Callable[[int], None] | None = None,
-                  should_stop=None, say: Callable[[str], None] | None = None) -> FormResult:
+                  should_stop=None, say: Callable[[str], None] | None = None,
+                  reviewed=None) -> FormResult:
     """让 qwen 把一份文件的内容填成单据表单。返回可直接渲染的 data / values。
 
-    `say`：一句话的进度（复查那几步用；`progress` 只报收到了多少字）。"""
+    `say`：一句话的进度（复查那几步用；`progress` 只报收到了多少字）。
+    `reviewed`（2026-10-06）：人在逐格核对窗里核过的料单表（`ScanTable`）。给了且勾上了行，逐片明细就用它
+    （同 Excel 料单由程序直接读那一支），不再让模型重读同一张图。"""
     out = FormResult()
     if not content.ok:
         out.note = content.note
@@ -600,6 +644,11 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     content, brief, said_mixed = prepare_mixed(content, cfg=cfg, progress=progress,
                                                should_stop=should_stop)
     out.flags.extend(said_mixed)
+    # 抄出来的字、图纸清单与图纸信息接进来之后再按上限控一次（2026-10-06）：后面复查与逐格核对
+    # 看的都是这一份，不再各截各的
+    from bll.formats.content import recap
+
+    content = recap(content)
     mixed = brief is not None and brief.ok
     from_drawing = _from_drawing(content) and not mixed
     # 整理页的临时信息旁边有文件的字（2026-10-05）：提示词说清冲突时以它为准，填完再数哪几格按它填的
@@ -613,7 +662,9 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     # 读不了的（PDF、扫描件、图片、Word）照旧交给模型；PDF 表体只读个行数给下面那道提醒当参照。
     from bll.formats import sheet_facts
 
-    facts = sheet_facts.collect(content)
+    facts = sheet_facts.from_scan_table(reviewed) if reviewed is not None else sheet_facts.SheetFacts()
+    if not facts.has_rows:
+        facts = sheet_facts.collect(content)
     row_reference = None if facts.has_rows else sheet_facts.pdf_row_reference(content)
 
     layout = load_layout(layout_key)
@@ -623,8 +674,15 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     # **只读本机快照、不连库**（转一份文书不走 RDS 往返，09-20 口径）；裁掉的页在 flags 里点名。
     from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
 
+    # 这一次转换里跨步骤必须一致的那几样（2026-10-06，`conversion_context` 文件头）：
+    # 按客户挑规则用它的 probe（临时信息与每份文件的开头都看得到），复查用它给的先后与护着的格
+    from bll.formats.conversion_context import ConversionContext
+
+    ctx = ConversionContext(content, layout_key, beside_notes=beside_notes, drawing=from_drawing,
+                            mixed=mixed, by_program=facts.has_rows)
+    out.context = ctx
     knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout=layout_key,
-                                                      drawing=from_drawing, text_probe=content.text))
+                                                      drawing=from_drawing, text_probe=ctx.probe()))
     kind_zh = _DOC_ZH.get(layout_key, "单据")
     # 一条规则都没挑到要如实说：出来的单据和厂里开的那份差在哪，人是看不出来的
     why_no_rules = "" if knowledge.rules else (
@@ -641,7 +699,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 模型动笔前读到的最后一行是原件的落款行。扫描件直发那一支不接（见下面那支的说明）。
         # 规则库里标了必守的那几条，这里再点一次名（2026-09-30）。
         asked = (head + content.text + "\n【原文结束】"
-                 + restate_tail(cfg, must_titles=knowledge.must_titles))
+                 + restate_tail(cfg, must_titles=knowledge.must_titles, notes=beside_notes))
         obj, err = _ask(asked, cfg=cfg, progress=progress, should_stop=should_stop)
         fill_messages = _messages(asked, None)
     else:
@@ -685,7 +743,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                 knowledge_text=knowledge.knowledge_text, rows_by_program=facts.has_rows,
                 fill_messages=fill_messages, fill_model=_text_model(), fill_thinking=_thinking(),
                 locked=("delivery_mode",) if from_drawing else (),
-                llm_cfg=cfg, should_stop=should_stop, progress=say)
+                llm_cfg=cfg, should_stop=should_stop, progress=say,
+                precedence=ctx.precedence_lines(), protected=ctx.notes_cells(obj))
             out.review = reviewed
             out.raw = obj
             out.flags.extend(reviewed.flags)

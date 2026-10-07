@@ -243,6 +243,9 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
         # 2026-10-05 起也含「整份扫描 PDF + 临时信息」里挂着的那份 PDF（判据见 `needs_transcribe`）
         content, said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
                                          progress=progress)
+        from bll.formats.content import recap
+
+        content = recap(content)    # 抄出来的字接进来之后再控一次字数（2026-10-06）
         if said:
             out.flags.append(said)
     if not content.text.strip() and content.raw_pdf is None:
@@ -251,10 +254,11 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
         return out
 
     # 公司知识层（2026-09-26）：「其他」版式没有版式 key，只带「都适用」的页
+    from bll.formats.conversion_context import probe_text as _probe_text
     from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
 
     knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout="",
-                                                      text_probe=content.text))
+                                                      text_probe=_probe_text(content)))
     if knowledge.note:
         out.flags.append(knowledge.note)
     from bll.formats.content import notes_beside_files, notes_filled_line

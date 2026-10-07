@@ -215,26 +215,39 @@ def _strs(value) -> list[str]:
     return [_s(value)] if _s(value) else []
 
 
+#: 图纸先整理那一遍也要看得到人手写的更正（2026-10-06）：原先这一遍只拿图纸，临时信息里写的
+#: 「C1 宽改 1200」改不动图纸信息，第二层拿到的图纸信息里还是老的数
+NOTES_FOR_DRAWING_HEAD = ("\n【用户手写的临时信息（更正或补充）：与图纸对不上时以它为准，"
+                          "它没提到的照图纸整理】\n")
+
+
 def brief_drawings(parts: list[Content], *, cfg: dict | None = None,
                    progress: Callable[[int], None] | None = None,
-                   should_stop=None) -> DrawingBrief:
-    """让模型只看图纸、只按图纸规则整理一份「图纸信息」。永不抛。"""
+                   should_stop=None, notes: str = "") -> DrawingBrief:
+    """让模型只看图纸、只按图纸规则整理一份「图纸信息」。永不抛。
+
+    `notes`（2026-10-06）：整理页的临时信息。给了才在提示词后面接一段（不给时提示词逐字节不变），
+    回查编号与尺寸时也把它算进原文（按临时信息改的那几片不会被当成「图上找不到」丢掉）。"""
     out = DrawingBrief(files=[Path(p.path).name for p in parts if p.path])
     text = _merged_text(parts)
     if not text.strip():
         out.note = "图纸上没读出文字。"
         return out
+    notes = str(notes or "").strip()
     # 规则与公司知识（2026-09-26 知识层，2026-09-30 规则并进来）：图纸那一族与「都适用」的规则和页
     from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
 
     knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout="drawing",
-                                                      drawing=True, text_probe=text))
+                                                      drawing=True,
+                                                      text_probe=(notes + "\n\n" + text) if notes else text))
     if not knowledge.rules:
         out.flags.append("规则库里没有图纸那一族的规则，这一次图纸只按程序里的通用规矩整理")
     if knowledge.note:
         out.flags.append(knowledge.note)
-    obj, err = _ask(drawing_prompt(text, out.files, knowledge.rules_text, knowledge.knowledge_text),
-                    cfg=cfg, progress=progress, should_stop=should_stop)
+    prompt = drawing_prompt(text, out.files, knowledge.rules_text, knowledge.knowledge_text)
+    if notes:
+        prompt += NOTES_FOR_DRAWING_HEAD + notes + "\n"
+    obj, err = _ask(prompt, cfg=cfg, progress=progress, should_stop=should_stop)
     if err:
         out.note = err
         return out
@@ -242,7 +255,7 @@ def brief_drawings(parts: list[Content], *, cfg: dict | None = None,
         out.note = "模型回的不是一份图纸信息。"
         return out
     out.raw = obj
-    out.items, out.dropped = _verify_items(obj.get("items"), text)
+    out.items, out.dropped = _verify_items(obj.get("items"), (text + "\n" + notes) if notes else text)
     out.requirements = _strs(obj.get("requirements"))
     out.project_name = _s(obj.get("project_name"))
     out.customer = _s(obj.get("customer"))
@@ -314,20 +327,37 @@ def prepare_mixed(content: Content, *, cfg: dict | None = None,
     if not two_pass_enabled():
         return content, None, ["几份文件里有图纸，但 formats.yaml 把「图纸单独过一层」关了，"
                                "这次图纸和别的文件一起交给模型"]
-    brief = brief_drawings(drawings, cfg=cfg, progress=progress, should_stop=should_stop)
+    from bll.formats.content import NOTES_METHOD as _NOTES_METHOD
+
+    said_notes = "\n".join((p.text or "").strip() for p in others
+                           if getattr(p, "method", "") == _NOTES_METHOD and (p.text or "").strip())
+    brief = brief_drawings(drawings, cfg=cfg, progress=progress, should_stop=should_stop,
+                           notes=said_notes)
     if not brief.ok:
         return content, brief, [
             f"图纸那 {len(drawings)} 份本该先单独过一层图纸规矩，这一步没成（{brief.note}），"
             "这次图纸和别的文件一起交给模型"]
     total = len(drawings) + len(others)
+    from bll.formats.content import NOTES_METHOD, NOTES_NAME
+
+    # 临时信息那一份**恒放最后**（在图纸那几段之后，2026-10-06）：「临时信息永远是最后一段」是全链路的口径，
+    # 复查截原文、程序比「哪几格按临时信息填的」都靠它；原先它排在图纸清单与图纸信息前面。
+    files = [p for p in others if getattr(p, "method", "") != NOTES_METHOD]
+    notes = [p for p in others if getattr(p, "method", "") == NOTES_METHOD]
     chunks: list[str] = []
-    for i, p in enumerate(others, start=1):
+    for i, p in enumerate(files, start=1):
+        if not (p.text or "").strip():
+            # 一个字都没有的那一份（只有图、而图没抄成）不摆空标题：一行孤零零的标题会让模型以为那份是空的
+            continue
         name = Path(p.path).name if p.path else f"文件 {i}"
         chunks.append(f"【第 {i} 份 / 共 {total} 份：{name}】\n{p.text}")
     skeletons = [s for s in (_skeleton_of(p) for p in drawings) if s.strip()]
     if skeletons:
         chunks.append("【图纸上由程序整理的清单（确定性读出，不是模型认的）】\n" + "\n\n".join(skeletons))
     chunks.append(brief_block(brief))
+    for p in notes:
+        if (p.text or "").strip():
+            chunks.append(f"【第 {total} 份 / 共 {total} 份：{NOTES_NAME}】\n{p.text}")
     out = copy.copy(content)
     out.text = "\n\n".join(chunks)
     out.flags = list(content.flags) + list(brief.flags) + [brief.note]

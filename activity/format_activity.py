@@ -3211,9 +3211,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if layout_key == _CUSTOM_LAYOUT and not template:
             self._hint.setText("「当版式的空白表」里还没有表，没有转。")
             return
+        # 人已经在逐格核对窗里核过这张料单表（只这一份文件）：逐片明细就用它，不让模型重读同一张图
+        # （2026-10-06：原先选合同 / 订单一律回原件重读，人刚改过的那几格被丢掉）。没核过的照旧回原件
+        reviewed = None
+        if (layout_key != _CUSTOM_LAYOUT and len(src) == 1 and self._table_data is not None
+                and self._table_data.rows and self._reviewed_for
+                and self._reviewed_for == self._source_path):
+            reviewed = self._table_data
         self._hint.setText("正在读文件内容……")
         self._export_worker = _DocPlanWorker(src, self, layout_key=layout_key,
-                                             template=template, notes=text or None)
+                                             template=template, notes=text or None,
+                                             reviewed=reviewed)
         self._sync_busy()
         self._export_worker.progress.connect(self._hint.setText)
         self._export_worker.done.connect(

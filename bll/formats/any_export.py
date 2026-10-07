@@ -237,10 +237,12 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
                          template: str | Path | None = None,
                          cfg: dict | None = None,
                          progress: Callable[[str], None] | None = None,
-                         should_stop=None, notes: str | None = None, **_ignored) -> DocPlan:
+                         should_stop=None, notes: str | None = None, reviewed=None,
+                         **_ignored) -> DocPlan:
     """读文件 + 让 qwen 填表单，**到此为止不落文件**。慢的那一半都在这里，放线程里跑。
 
-    `notes`：整理页那段「临时信息」（2026-10-05），并进原文当最后一份；不给 = 老行为。"""
+    `notes`：整理页那段「临时信息」（2026-10-05），并进原文当最后一份；不给 = 老行为。
+    `reviewed`：人在逐格核对窗里核过的料单表（2026-10-06），逐片明细用它，见 `fill_doc_form`。"""
     if layout_key == CUSTOM_LAYOUT:
         return _plan_custom(src, template, cfg=cfg, progress=progress, should_stop=should_stop,
                             notes=notes)
@@ -253,7 +255,7 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
         progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把它填成单据……")
     form = fill_doc_form(content, layout_key, cfg=cfg, should_stop=should_stop,
                          progress=(lambda n: progress(f"qwen 正在填表：已收到 {n} 字……"))
-                         if progress is not None else None, say=progress)
+                         if progress is not None else None, say=progress, reviewed=reviewed)
     plan.form = form
     if not form.ok:
         plan.note = form.note or "没填出这份单据。"
@@ -321,15 +323,14 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
     values = dict(getattr(form, "values", {}) or {})
     data = dict(getattr(form, "data", {}) or {})
     said_filled = ""
+    answered: list[str] = []
     if filled:
         got = {k: str(v).strip() for k, v in filled.items() if str(v or "").strip()}
         if got:
-            values.update(got)
-            # `data` 与 `values` 有几格是同一件事（渲染件两边都读），人补了就一起补上
-            for key in ("customer", "contract_no", "order_date", "delivery_date",
-                        "requirements", "project_name"):
-                if key in got:
-                    data[key] = got[key]
+            # 并进来之后程序那几道确定性的处理再跑一遍（日期写法、中空默认交期，2026-10-06）
+            from bll.formats.ai_form import apply_answers
+
+            values, data, answered = apply_answers(values, data, got)
             said_filled = f"　其中 {len(got)} 格是你在确认窗里手填的。"
 
     where = _SHEET_RENDERERS.get(plan.layout_key)
@@ -351,7 +352,7 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
         # 规则发没发给它是程序的事、可以说死；守没守住看下面「要注意的」里 AI 复查那一句
         said += (f"　这次按 {len(plan.rule_titles)} 条规则填的："
                  + "、".join(f"【{t}】" for t in plan.rule_titles))
-    flags = list(plan.flags) + list(missing)
+    flags = list(plan.flags) + list(answered) + list(missing)
     if flags:
         said += "　要注意的：" + "；".join(_money_first(flags))
     said += "　这份是模型从原文读出来再套版式的，签字盖章之前逐格核对"

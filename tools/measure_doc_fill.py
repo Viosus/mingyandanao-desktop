@@ -49,8 +49,11 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import json
+import subprocess
+import tempfile
 import re
 import sys
 import time
@@ -114,7 +117,91 @@ CASES = [
         },
         "must_be_empty": [],
     },
+    # ---- 2026-10-06 加：上下文遗忘那几处（计划 wobbly-popping-storm 第 0 段）----
+    # 不对人工真值，对的是「人这一次明确交代的东西，走到最后还在不在」：临时信息改的那几格、
+    # 只在照片上的编号、只在临时信息里出现的客户名该带上的那条规则。
+    {
+        "name": "遗忘A·临时信息改格",
+        "layout": "contract",
+        "files": ["26.8.13山东冠鲁昌平区北七家镇歇甲庄村(A地块.xls",
+                  "26.8.13山东冠鲁歇甲城料单带单价.xls"],
+        "notes": "交货时间：2026 年 10月 08日\n需方电话：0531-88886666",
+        "truth_from": "临时信息是人这一次写的，冲突时以它为准（2026-10-05 拍板）",
+        "truth": {},
+        "must_be_empty": [],
+        #: 临时信息给的格：填表时、复查后、产物上三处各比一次
+        "notes_truth": {"delivery_date": "2026 年 10月 08日", "customer_tel": "0531-88886666"},
+    },
+    {
+        "name": "遗忘B·图纸加照片",
+        "layout": "contract",
+        "files": ["玻璃编号图.dxf"],
+        "make_files": ["photo_table"],
+        "truth_from": "照片是程序现画的（_make_photo_table），上面只有 ZZ-901 / ZZ-902 两行",
+        "truth": {},
+        "must_be_empty": [],
+        #: 填表那一次的提示词里必须出现的字（照片上抄出来的东西有没有走到填表那一步）
+        "prompt_must_contain": ["ZZ-901", "ZZ-902"],
+    },
+    {
+        "name": "遗忘C·长件加临时信息客户",
+        "layout": "contract",
+        "files": ["26.8.13山东冠鲁昌平区北七家镇歇甲庄村(A地块.xls",
+                  "26.8.13山东冠鲁歇甲城料单带单价.xls"],
+        "make_files": ["long_filler"],
+        "notes": "需方：测试客户甲有限公司\n交货时间：2026 年 10月 08日",
+        "truth_from": "临时信息是人这一次写的；那条规则是量法临时塞进去的（_INJECTED_RULE），只认「测试客户甲」",
+        "truth": {},
+        "must_be_empty": [],
+        "notes_truth": {"customer": "测试客户甲有限公司", "delivery_date": "2026 年 10月 08日"},
+        "inject_rule": True,
+        "expect_rules": ["测试：甲客户专属规则"],
+    },
 ]
+
+#: 遗忘C 用的那一条规则：只在原文里出现「测试客户甲」时才该被挑上（量「按客户挑规则只看前 2 万字」）
+_INJECTED_RULE = {
+    "slug": "measure-only-customer-a", "title": "测试：甲客户专属规则",
+    "body": "这家客户的合同，加工要求第一行写「包装加护角」。",
+    "customer": "测试客户甲", "feature": "format", "layout": "any", "kind": "rule",
+}
+
+
+def _make_photo_table(folder: Path) -> Path:
+    """现画一张「料单照片」：两行只在这张图上有的编号。不用中文字（不依赖字体）。"""
+    from PIL import Image, ImageDraw, ImageFont
+
+    img = Image.new("RGB", (1400, 520), "white")
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("arial.ttf", 44)
+    except OSError:
+        font = ImageFont.load_default()
+    rows = [("No.", "W (mm)", "H (mm)", "Qty"), ("ZZ-901", "1200", "800", "2"),
+            ("ZZ-902", "1500", "900", "1")]
+    for r, row in enumerate(rows):
+        y = 60 + r * 130
+        for c, cell in enumerate(row):
+            x = 60 + c * 330
+            draw.rectangle([x - 20, y - 20, x + 310, y + 90], outline="black", width=3)
+            draw.text((x, y), cell, fill="black", font=font)
+    path = folder / "料单照片.jpg"
+    img.save(path, quality=92)
+    return path
+
+
+def _make_long_filler(folder: Path) -> Path:
+    """现写一份不带数字的长说明（约 3 万字），把总长推过「按客户挑规则」的 2 万字与复查的 3 万字。"""
+    lines = []
+    for i in range(700):
+        lines.append("施工说明：玻璃运输与存放应避免雨淋与暴晒，安装前逐片检查边部有无崩边与划伤，"
+                     "发现异常及时与供方联系确认后再处理。")
+    path = folder / "施工说明.txt"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+_MAKERS = {"photo_table": _make_photo_table, "long_filler": _make_long_filler}
 
 
 # ---------------------------------------------------------------- 逐条规矩
@@ -318,16 +405,24 @@ def _matches(got, want: str) -> bool:
 def _fill_capturing(content, layout_key: str, *, verify: bool):
     """跑 `fill_doc_form`，同时截下三样东西：模型原样交回的 JSON（深拷贝，闸门改它之前）、
     提示词字数、闸门的结果。**只在这一次调用期间替换，跑完原样放回。**"""
-    from bll.formats import ai_form, form_check
+    from bll.formats import ai_form, form_check, rule_review
 
-    got: dict = {"raw": None, "prompt_chars": 0, "verify": None}
-    real_ask, real_verify = ai_form._ask, form_check.verify
+    got: dict = {"raw": None, "prompt_chars": 0, "verify": None, "prompt": "",
+                 "after_review": None}
+    real_ask, real_verify, real_review = ai_form._ask, form_check.verify, rule_review.run
 
     def ask(prompt, **kw):
         obj, err = real_ask(prompt, **kw)
-        got["prompt_chars"] = len(prompt)
-        got["raw"] = copy.deepcopy(obj) if isinstance(obj, dict) else obj
+        if got["raw"] is None:          # 第一次 = 填表那一次（后面复查自己发，不走这里）
+            got["prompt_chars"] = len(prompt)
+            got["prompt"] = prompt
+            got["raw"] = copy.deepcopy(obj) if isinstance(obj, dict) else obj
         return obj, err
+
+    def review(obj, *a, **kw):
+        out = real_review(obj, *a, **kw)
+        got["after_review"] = copy.deepcopy(out[0]) if isinstance(out[0], dict) else out[0]
+        return out
 
     def check(obj, source_text, **kw):
         if not verify:
@@ -336,12 +431,34 @@ def _fill_capturing(content, layout_key: str, *, verify: bool):
         got["verify"] = real_verify(obj, source_text, **kw)
         return got["verify"]
 
-    ai_form._ask, form_check.verify = ask, check
+    ai_form._ask, form_check.verify, rule_review.run = ask, check, review
     try:
         form = ai_form.fill_doc_form(content, layout_key)
     finally:
-        ai_form._ask, form_check.verify = real_ask, real_verify
+        ai_form._ask, form_check.verify, rule_review.run = real_ask, real_verify, real_review
     return form, got
+
+
+@contextlib.contextmanager
+def _injected_rule(on: bool):
+    """遗忘C：往这一次装配的页里塞一条只认「测试客户甲」的规则（只在这一次调用期间，跑完放回）。"""
+    if not on:
+        yield
+        return
+    from bll.knowledge import sources
+    from bll.knowledge.model import Page
+
+    real = sources.load_pages
+
+    def load(*a, **kw):
+        pages, status = real(*a, **kw)
+        return list(pages) + [Page(id="measure:injected", **_INJECTED_RULE)], status
+
+    sources.load_pages = load
+    try:
+        yield
+    finally:
+        sources.load_pages = real
 
 
 def run_case(case: dict, *, verify: bool) -> dict:
@@ -352,14 +469,18 @@ def run_case(case: dict, *, verify: bool) -> dict:
     missing = [p.name for p in paths if not p.is_file()]
     if missing:
         return {"样本": case["name"], "跳过": f"samples 里没有：{'、'.join(missing)}"}
+    made_dir = Path(tempfile.mkdtemp(prefix="measure_doc_fill_"))
+    paths += [_MAKERS[m](made_dir) for m in case.get("make_files") or ()]
 
     t0 = time.perf_counter()
     try:
-        content = read_contents([str(p) for p in paths])
-        form, got = _fill_capturing(content, case["layout"], verify=verify)
+        content = read_contents([str(p) for p in paths], notes=case.get("notes"))
+        with _injected_rule(bool(case.get("inject_rule"))):
+            form, got = _fill_capturing(content, case["layout"], verify=verify)
     except Exception as exc:  # noqa: BLE001
         return {"样本": case["name"], "秒": round(time.perf_counter() - t0, 1), "崩了": repr(exc)}
     seconds = round(time.perf_counter() - t0, 1)
+    forgetting = _forgetting(case, form, got)
 
     if not form.ok:
         return {"样本": case["name"], "秒": seconds, "没出来": form.note}
@@ -395,9 +516,48 @@ def run_case(case: dict, *, verify: bool) -> dict:
         "落地前核对": ({"查了吗": rep.checked, "比了几格": rep.compared, "清了几格": rep.cleared,
                       "没查的原因": rep.why_not} if rep is not None else None),
         "逐条规矩": check_rules(case, raw, form),
+        **({"遗忘": forgetting} if forgetting else {}),
         "提示条": [f for f in form.flags][:8],
         "真值出处": case["truth_from"],
+        "代码版本": _git_head(),
     }
+
+
+def _forgetting(case: dict, form, got: dict) -> dict:
+    """人这一次交代的东西走到最后还在不在（2026-10-06）。三样：
+    ① 临时信息给的格——填表时 / 复查后 / 产物上各对不对（「复查改回原件」= 填表对、复查后不对）；
+    ② 填表那一次的提示词里该有的字（照片上抄出来的有没有走到这一步）；
+    ③ 该挑上的规则挑上没有（客户名只在临时信息里时）。"""
+    out: dict = {}
+    want = case.get("notes_truth") or {}
+    if want:
+        raw = got["raw"] if isinstance(got["raw"], dict) else {}
+        after = got["after_review"] if isinstance(got["after_review"], dict) else None
+        cells = []
+        for key, value in want.items():
+            final = form.values.get(key) if key in form.values else form.data.get(key)
+            row = {"格": key, "要的": value,
+                   "填表时": _matches(_t(raw.get(key)).strip(), value),
+                   "复查后": None if after is None else _matches(_t(after.get(key)).strip(), value),
+                   "产物": _matches(_t(final).strip(), value)}
+            row["复查改回"] = bool(row["填表时"] and row["复查后"] is False)
+            cells.append(row)
+        out["临时信息格"] = cells
+    must = case.get("prompt_must_contain") or []
+    if must:
+        out["提示词里有"] = {w: (w in got["prompt"]) for w in must}
+    rules = case.get("expect_rules") or []
+    if rules:
+        out["规则挑上了"] = {t: (t in (form.rule_titles or [])) for t in rules}
+    return out
+
+
+def _git_head() -> str:
+    try:
+        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True,
+                              text=True, timeout=10).stdout.strip()
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _rule_table(rows: list[dict]) -> list[str]:
@@ -468,6 +628,19 @@ def main() -> int:
     print("\n逐条规矩（「模型没守住」查的是模型原样交回的，「产物上还错」查的是最后要印的）：")
     for line in _rule_table(rows):
         print("  " + line)
+    lost = [r for r in rows if r.get("遗忘")]
+    if lost:
+        print("\n上下文遗忘（人这一次交代的走到最后还在不在）：")
+        for r in lost:
+            f = r["遗忘"]
+            bits = []
+            for c in f.get("临时信息格") or []:
+                bits.append(f"{c['格']} 填表{'对' if c['填表时'] else '错'}"
+                            f"/复查{'—' if c['复查后'] is None else ('对' if c['复查后'] else '错')}"
+                            f"/产物{'对' if c['产物'] else '错'}" + ("（复查改回）" if c["复查改回"] else ""))
+            bits += [f"提示词里{'有' if ok else '没有'} {w}" for w, ok in (f.get("提示词里有") or {}).items()]
+            bits += [f"规则「{t}」{'挑上了' if ok else '没挑上'}" for t, ok in (f.get("规则挑上了") or {}).items()]
+            print(f"  {r['样本']}：" + "；".join(bits))
 
     try:
         from bll import clock

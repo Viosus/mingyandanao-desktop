@@ -225,9 +225,14 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
 
     出口全部是格式页那几条（`bll/formats/any_export`），一条都不重写。产物挂到
     `ctx.outputs` 上，由对话服务发给界面摆成一张点得开的卡片。
+
+    `notes`（2026-10-06）：用户在对话里对这次转换说的更正或补充（「交期改 10 月 8 日」）。原先这个工具
+    没有地方带它，对话里说过的话一个字都进不了转换。走整理页「临时信息」那一条：当最后一份原文，
+    冲突时以它为准，结果里点名哪几格按它填的。确认卡片上原样回显（铁律 2）。
     """
     from bll.formats import any_export
 
+    notes = str(args.get("notes") or "").strip() or None
     target = str(args.get("target") or "").strip().lower()
     if target not in TARGETS:
         return ("target 只能是：" + "、".join(f"{k}（{v}）" for k, v in TARGETS.items())
@@ -266,11 +271,12 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
             return (f"《{_layout_title(layout)}》是照厂里那份真模板填出来的，模板本身就是 Excel，"
                     f"出不了{TARGETS[target]}。要这一种版式就把 target 改成 excel。")
         path, said = any_export.export_doc_with_layout(
-            paths, layout_key=layout, conn=conn, out_path=out_path, should_stop=stop)
+            paths, layout_key=layout, conn=conn, out_path=out_path, should_stop=stop,
+            notes=notes)
     else:
         path, said = any_export.export_content_as(
             paths, fmt=_FMT_OF[target], conn=conn, layout_key=layout, out_path=out_path,
-            should_stop=stop)
+            should_stop=stop, notes=notes)
 
     if not path:
         return said or "这一次没转出文件来。"

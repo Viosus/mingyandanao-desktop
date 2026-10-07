@@ -48,7 +48,10 @@ DEFAULTS: dict = {
     "thinking": False,
     "fix": True,          # 查出没守住的，让填表的模型改一次
     "recheck": True,      # 改完再查一遍
-    "source_chars": 30000,  # 交给复查的原文最多多少字（填表那一步看到多少，这里就给多少）
+    # 交给复查的原文最多多少字（填表那一步看到多少，这里就给多少）。2026-10-06 由 30000 改 60000：
+    # 填表那一步（content 的 text.max_chars）缺省是 60000，原先这里只给一半——长单据复查看不全，
+    # 而临时信息排在最后、正好被截掉，复查于是把按临时信息填的格判成「没守住」
+    "source_chars": 60000,
 }
 
 #: 程序自己算 / 自己定的格子：复查让改也不取模型改的值
@@ -147,13 +150,23 @@ _FIX_HEAD = """复查员逐条核对了你刚交回的那份 JSON，指出下面
 改完输出完整的那一个 JSON 对象（和刚才同样的结构），不要写别的话。"""
 
 
+#: 复查提示词里那一节「程序定的先后」的标题（2026-10-06）
+PRECEDENCE_HEAD = ("【程序定的先后（填表的 AI 也是照这几条填的；按这几条填的不算没守住，"
+                   "也不要让它改回去）】")
+
+
 def build_review_prompt(kind_zh: str, rules, *, source_text: str, obj: dict,
                         knowledge_text: str = "", rows_by_program: bool = False,
-                        scanned: bool = False) -> str:
+                        scanned: bool = False, precedence: str = "") -> str:
+    """`precedence`（2026-10-06）：程序给填表那一步定的先后（以临时信息为准、以料单为准、图纸那几条），
+    `conversion_context.ConversionContext.precedence_lines()` 同源渲染。原先复查只看得到规则库的条目，
+    把按临时信息填的格判成「没守住」、改那一步再改回原件。空串时提示词与以前逐字节相同。"""
     extra = "、公司知识（填表的 AI 也看到了）" if knowledge_text.strip() else ""
     parts = [_REVIEW_HEAD.format(kind=kind_zh, extra=extra), "【规则】"]
     for i, page in enumerate(rules, start=1):
         parts.append(f"R{i}【{page.title}】\n{str(page.body or '').strip()}")
+    if str(precedence or "").strip():
+        parts.append(PRECEDENCE_HEAD + "\n" + str(precedence).strip())
     if knowledge_text.strip():
         parts.append("【公司知识】\n" + knowledge_text.strip())
     if scanned:
@@ -293,10 +306,18 @@ def accept_change(old, new, source: str) -> tuple[bool, str]:
     return False, "改成的值在原件里找不到"
 
 
+#: 按临时信息填的格被要求改时说的那句（2026-10-06）
+PROTECTED_SAID = "这一格是按临时信息填的，临时信息与原件冲突时以它为准，不按复查改回"
+
+
 def merge_fix(original: dict, fixed: dict, breaches: list[Breach], *, source_text: str = "",
-              rows_by_program: bool = False, locked=()) -> tuple[dict, list[str], list[str]]:
+              rows_by_program: bool = False, locked=(),
+              protected=()) -> tuple[dict, list[str], list[str]]:
     """把填表模型改过的那份并回去：**只看被点名的键，且每一处都要过 `accept_change`**。
 
+    `protected`（2026-10-06）：能证明是按临时信息填的那几格（顶层键名或 `items[行].键`，
+    `ConversionContext.notes_cells`）。改它们一律不收并说清为什么——原件里逐字有那个旧值，
+    `accept_change` 本身会放行「改回原件」，人这一次写下的更正就被抹掉了。
     返回 (并好的, 改了哪几格, 没收的那几格与原因)。"""
     if not isinstance(fixed, dict):
         return original, [], []
@@ -305,9 +326,13 @@ def merge_fix(original: dict, fixed: dict, breaches: list[Breach], *, source_tex
     refused: list[str] = []
     top, items = _targets(breaches)
     lock = set(LOCKED_KEYS) | set(HIDDEN_KEYS) | set(locked or ())
+    guard = set(protected or ())
 
     def take(label: str, old, new, put) -> None:
         if new == old:
+            return
+        if label in guard:
+            refused.append(f"{label}：{PROTECTED_SAID}")
             return
         ok, why = accept_change(old, new, source_text)
         if ok:
@@ -348,10 +373,46 @@ def _short(text: str, n: int = 40) -> str:
     return text if len(text) <= n else text[:n] + "…"
 
 
-def _breach_line(b: Breach) -> str:
+def _breach_line(b: Breach, *, full: bool = False) -> str:
+    """一处没守住说成一行。`full=True` 给「让填表的模型改」那一步用：说明与引文一个字不截
+    （2026-10-06：原先截到 60 / 40 字，改的那一方只看得到半句问题）；界面上的摘要照旧短。"""
     where = f"（{b.field}）" if b.field else ""
+    if full:
+        ev = f"——引文「{b.evidence}」" if b.evidence else ""
+        return f"【{b.rule}】{where}{b.why}{ev}"
     ev = f"——引文「{_short(b.evidence)}」" if b.evidence else ""
     return f"【{b.rule}】{where}{_short(b.why, 60)}{ev}"
+
+
+def _fill_limit() -> int:
+    """填表那一步给模型的原文上限（`content` 的 `text.max_chars`，缺省 60000）。读不到按 0（不抬）。"""
+    try:
+        from bll.formats.content import _cfg as _content_cfg
+
+        return int((_content_cfg().get("text") or {}).get("max_chars", 60000))
+    except Exception:  # noqa: BLE001 - 配置坏了就只按复查自己那一格
+        return 0
+
+
+def clip_keep_notes(text: str, limit: int) -> str:
+    """原文超过上限时截文件那一段的尾巴，**临时信息那一段留着**（2026-10-06）。
+
+    临时信息永远是最后一段（`content.read_contents`）；照原样截前 N 字，最先被截掉的正是它——
+    而它是人这一次明确交代、冲突时以它为准的那一段。认不出临时信息时照原样截。"""
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    import re
+
+    from bll.formats.content import NOTES_NAME
+
+    hits = list(re.finditer(rf"【第 \d+ 份 / 共 \d+ 份：{NOTES_NAME}】\n", text))
+    if not hits:
+        return text[:limit]
+    tail = text[hits[-1].start():]
+    if len(tail) + 2 >= limit:
+        return tail[:limit]
+    return text[:limit - len(tail) - 2].rstrip() + "\n\n" + tail
 
 
 def _model_label(model: str, llm_cfg: dict | None) -> str:
@@ -401,8 +462,12 @@ def run(obj: dict, rules, *, kind_zh: str, source_text: str, pdf=None,
         fill_messages: list[dict] | None = None, fill_model: str = "", fill_thinking=None,
         locked=(), cfg: dict | None = None, llm_cfg: dict | None = None,
         chat_fn: Callable | None = None, should_stop=None,
-        progress: Callable[[str], None] | None = None) -> tuple[dict, ReviewResult]:
+        progress: Callable[[str], None] | None = None,
+        precedence: str = "", protected=()) -> tuple[dict, ReviewResult]:
     """查 → 改 → 再查。返回 (可能改过的 obj, 结果)。永不抛；没跑成在 `error` 与 `flags` 里说清。
+
+    `precedence` / `protected`（2026-10-06）：程序定的先后（交给复查看）与按临时信息填的那几格（改不回），
+    都由 `conversion_context.ConversionContext` 给，见 `build_review_prompt` 与 `merge_fix`。
 
     `fill_messages`：填表那一次发出去的消息（user 一条，扫描件已挂好 PDF）。给了才能让它接着改；
     不给就只查不改。
@@ -420,20 +485,27 @@ def run(obj: dict, rules, *, kind_zh: str, source_text: str, pdf=None,
         limit = int(conf.get("source_chars") or DEFAULTS["source_chars"])
     except (TypeError, ValueError):
         limit = DEFAULTS["source_chars"]
+    # **复查看到的不少于填表看到的**（2026-10-06）：升级上来的机器上，装机那天铺的 formats.yaml 里
+    # 还写着老的 30000（覆盖安装不改它），光改缺省救不了那些机器
+    limit = max(limit, _fill_limit())
     scanned = pdf is not None and not str(source_text or "").strip()
-    source = str(source_text or "")[:limit]
+    # 给复查看的那一份按上限截（留住临时信息）；**核改法、核引文用不截的全文**——
+    # 补回 / 改回的那句在上限之外时，原先会被判成「原件里找不到」而不收
+    full_source = str(source_text or "")
+    source = clip_keep_notes(full_source, limit)
 
     def review(current: dict) -> tuple[list[Breach] | None, str]:
         current = review_view(current)
         prompt = build_review_prompt(kind_zh, rules, source_text=source, obj=current,
                                      knowledge_text=knowledge_text,
-                                     rows_by_program=rows_by_program, scanned=scanned)
+                                     rows_by_program=rows_by_program, scanned=scanned,
+                                     precedence=precedence)
         got, err = _call(_with_pdf([{"role": "user", "content": prompt}], pdf if scanned else None),
                          model=model, thinking=thinking, llm_cfg=llm_cfg, chat_fn=chat_fn,
                          should_stop=should_stop)
         if err:
             return None, err
-        hay = (json.dumps(current, ensure_ascii=False), source)
+        hay = (json.dumps(current, ensure_ascii=False), full_source)
         found, answered = parse_review(got, rules, haystacks=hay)
         if answered == 0:
             return None, "复查没有回任何一条规则"
@@ -460,15 +532,16 @@ def run(obj: dict, rules, *, kind_zh: str, source_text: str, pdf=None,
         ask_fix = list(fill_messages) + [
             {"role": "assistant", "content": json.dumps(obj, ensure_ascii=False)},
             {"role": "user", "content": _FIX_HEAD.format(
-                items="\n".join(f"{i + 1}. {_breach_line(b)}" for i, b in enumerate(fixable)))}]
+                items="\n".join(f"{i + 1}. {_breach_line(b, full=True)}"
+                                for i, b in enumerate(fixable)))}]
         fixed, err = _call(ask_fix, model=fill_model, thinking=fill_thinking, llm_cfg=llm_cfg,
                            chat_fn=chat_fn, should_stop=should_stop)
         if fixed is None:
             res.flags.append(f"让模型按复查改的那一步没成（{err}），单据照第一遍的出")
         else:
             current, res.changed, res.refused = merge_fix(
-                obj, fixed, fixable, source_text=source, rows_by_program=rows_by_program,
-                locked=locked)
+                obj, fixed, fixable, source_text=full_source, rows_by_program=rows_by_program,
+                locked=locked, protected=protected)
     left = found
     if res.changed and conf.get("recheck"):
         if progress is not None:

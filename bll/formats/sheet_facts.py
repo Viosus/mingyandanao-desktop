@@ -125,6 +125,40 @@ def _row_of(line) -> dict:
     }
 
 
+def from_scan_table(table, *, name: str = "") -> SheetFacts:
+    """人在逐格核对窗里核过、勾上的那几行 → 逐片明细（2026-10-06，整理链路上下文遗忘整改）。
+
+    原先选合同 / 订单 / 对账单时一律回原件重读：人刚在核对窗里逐格改过的那张表不用，同一张照片
+    让模型再读一遍，两次答案可能不一样——人改过的东西就这么被丢了（铁律 1：同一份文件两个答案最糟）。
+    只收勾上的明细行；单价与金额识别表里本来就没有，留空（不算、不补，铁律 3）。"""
+    facts = SheetFacts()
+    if table is None:
+        return facts
+    for row in getattr(table, "detail_rows", []) or []:
+        if not getattr(row, "selected", False):
+            continue
+        qty = row.number("qty")
+        area = row.number("total_area_m2")
+        piece = row.number("piece_area_m2")
+        if area is None and piece is not None and qty is not None:
+            area = piece * qty                          # 表上两个数相乘，不是估的
+        facts.rows.append({
+            "product_config": row.get("product_config"),
+            "glass_no": row.get("glass_no"),
+            "height_mm": row.number("height_mm"),
+            "width_mm": row.number("width_mm"),
+            "qty": qty,
+            "area_m2": area,
+            "unit_price": None,
+            "amount": None,
+        })
+    facts.configs = list(dict.fromkeys(r["product_config"] for r in facts.rows if r["product_config"]))
+    if facts.rows:
+        facts.row_files = [name or "核对过的料单表"]
+        facts.notes.append(f"逐片明细用的是你在核对窗里核过、勾上的那 {len(facts.rows)} 行，没有让模型再读一遍")
+    return facts
+
+
 def _take_rows(lists: list, facts: SheetFacts) -> None:
     if not lists:
         return

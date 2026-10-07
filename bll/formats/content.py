@@ -253,6 +253,8 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
             return _direct_with_notes(first, extra, items[0], cfg)
     out = Content(path=str(items[0]), kind="multi", fmt="multi")
     chunks: list[str] = []
+    #: 与 chunks 一一对应：(第几份, 文件名, 标题行长度)——截断时点名截到了谁（2026-10-06）
+    chunk_names: list[tuple[int, str, int]] = []
     methods: list[str] = []
     ok_names: list[str] = []
     bad: list[str] = []
@@ -275,6 +277,7 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
             out.grids.append((f"{p.name}·{name}" if name else p.name, grid))
         if got.text.strip():
             chunks.append(head + "\n" + got.text)
+            chunk_names.append((i, p.name, len(head) + 1))
         else:
             # **没有电子文字的那几份，一个字都不往正文里塞**（2026-09-20 用户报
             # 「放进了两张图片，结果没法一起提取文字，也没法一起转成 excel，出的文件全是空，
@@ -291,8 +294,10 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
     if not ok_names and extra is None:
         out.note = f"{len(items)} 份文件一份都没读出来：" + "、".join(bad)
         return out
+    kept = -1
     if extra is None:
         text, clipped = _clip_text("\n\n".join(chunks), cfg)
+        kept = len(text)
     else:
         # 临时信息排在最后、标题同别的份；超上限时**先给它留够位置**，截的是前面文件那一段的尾巴
         out.parts.append(extra)
@@ -305,13 +310,16 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
         room = max(0, limit - len(block) - 2)
         clipped = len(files_text) > room
         files_text = files_text[:room] if clipped else files_text
+        kept = len(files_text)
         text = (files_text + "\n\n" + block) if files_text else block
     out.text = text
     out.truncated = out.truncated or clipped
     if clipped:
         # 2026-09-28 铁律 12：上限写数（数据），不写「上限在 config/… 的哪一格」那句指路
         limit = int((cfg.get("text") or {}).get("max_chars", 60000))
-        out.flags.append(f"几份文件加起来太长，超出上限的那部分没有进来（上限 {limit} 字）")
+        who = _clipped_files(chunks, chunk_names, kept)
+        out.flags.append(f"几份文件加起来太长，超出上限的那部分没有进来（上限 {limit} 字）"
+                         + (f"：{who}" if who else ""))
     out.method = "；".join(methods) or "逐份读出"
     out.ok = True
     bits = [f"{len(items)} 份文件", f"{len(ok_names)} 份读出了内容"]
@@ -322,6 +330,52 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
     if extra is not None:
         bits.append(f"另有{extra.note}")
     out.note = "；".join(bits)
+    return out
+
+
+def _clipped_files(chunks: list[str], names: list[tuple[int, str, int]], kept: int) -> str:
+    """截断截到了谁：「第 3 份 X.pdf 从第 1200 字起没进来；第 4 份 Y.xls 整份没进来」（2026-10-06）。
+
+    几份一起转最凶的失败是「少了一份而没人发现」（同 read_contents 文件头第 2 条）；原先截断只说
+    「超出上限的那部分没有进来」，不说是哪一份。字数按那一份自己的正文算（不含标题行）。"""
+    said: list[str] = []
+    start = 0
+    for chunk, (idx, name, head_len) in zip(chunks, names):
+        end = start + len(chunk)
+        if kept < end:
+            if kept <= start + head_len:
+                said.append(f"第 {idx} 份 {name} 整份没进来")
+            else:
+                said.append(f"第 {idx} 份 {name} 从第 {kept - start - head_len + 1} 字起没进来")
+        start = end + 2                     # 两份之间那个 "\n\n"
+    return "；".join(said)
+
+
+def recap(content: Content, cfg: dict | None = None) -> Content:
+    """抄录、图纸先整理这几步往正文里加了东西之后，再按上限控一次字数（2026-10-06）。
+
+    `read_contents` 只在读的时候截一次；之后 `transcribe_first` 接上抄出来的字、`prepare_mixed`
+    接上图纸清单与图纸信息，正文可能超过上限，而后面每一步各按各的上限截、截掉的各不相同。
+    这里统一截一次，临时信息那一段留住（最多占一半，同 `_notes_block`），截了要说一句。
+    没超就原样返回同一个对象。"""
+    cfg = _cfg() if cfg is None else cfg
+    limit = int((cfg.get("text") or {}).get("max_chars", 60000))
+    text = content.text or ""
+    if len(text) <= limit:
+        return content
+    import copy
+
+    out = copy.copy(content)
+    at = notes_block_at(content)
+    if at >= 0:
+        block = text[at:][:limit // 2]
+        room = max(0, limit - len(block) - 2)
+        out.text = text[:at][:room].rstrip() + "\n\n" + block
+    else:
+        out.text = text[:limit]
+    out.truncated = True
+    out.flags = list(content.flags) + [
+        f"加上抄出来的字与图纸整理之后正文超过上限，后面那部分没有进来（上限 {limit} 字）"]
     return out
 
 
