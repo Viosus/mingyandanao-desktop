@@ -26,9 +26,10 @@ def memory_list(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
         return "这个人还没有记下任何记忆。"
     rows = []
     for p in pages:
-        key, value = memory.value_of(p)
-        rows.append({"id": p.db_id, "用在": p.feature, "版式": p.layout, "客户": p.customer or "",
-                     "内容": (f"{key} 常用值：{value}" if key else p.body)})
+        # 码翻成中文再交给模型：它会照原样转述给人（2026-10-07 放行审）
+        rows.append({"id": p.db_id, "用在": memory.FEATURE_ZH.get(p.feature, "都用"),
+                     "版式": memory.layout_label(p.layout), "客户": p.customer or "",
+                     "内容": memory.shown_text(p)})
     return json.dumps({"共": len(rows), "记忆": rows}, ensure_ascii=False)
 
 

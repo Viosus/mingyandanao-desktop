@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-_FEATURE_ZH = {"chat": "对话", "format": "整理", "any": "都用"}
 COLUMNS = ("编号", "用在", "单据", "客户", "内容")
 
 
@@ -100,10 +99,9 @@ class MemoryPanel(QWidget):
         for page in self._pages:
             r = self.table.rowCount()
             self.table.insertRow(r)
-            key, value = memory.value_of(page)
-            cells = (str(page.db_id or ""), _FEATURE_ZH.get(page.feature, page.feature),
-                     "" if page.layout in ("", "any") else page.layout, page.customer,
-                     f"{key} 常用值：{value}" if key else page.body)
+            # 码一律翻成中文、翻不出说「某一格 / 某一种单据」，不摆原码（2026-10-07 放行审，铁律 6）
+            cells = (str(page.db_id or ""), memory.FEATURE_ZH.get(page.feature, "都用"),
+                     memory.layout_label(page.layout), page.customer, memory.shown_text(page))
             for c, text in enumerate(cells):
                 self.table.setItem(r, c, QTableWidgetItem(text))
         if why and not self._pages:
@@ -138,8 +136,16 @@ class MemoryPanel(QWidget):
         return [self._pages[r] for r in rows if 0 <= r < len(self._pages)]
 
     def _on_select(self) -> None:
+        from bll.knowledge import memory
+
         picked = self._selected()
-        self.body.setPlainText(picked[0].body if len(picked) == 1 else "")
+        # 常用值那种只摆「值」：存的正文是 `格：salesman` / `值：张三`，格是英文模板键而且改不得，
+        # 摆出来人看不懂、改了还存不进去（2026-10-07 放行审）。格的中文叫法在列表那一列里。
+        text = ""
+        if len(picked) == 1:
+            key, value = memory.value_of(picked[0])
+            text = value if key else picked[0].body
+        self.body.setPlainText(text)
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
@@ -163,11 +169,8 @@ class MemoryPanel(QWidget):
             key, _old = memory.value_of(page)
             text = self.body.toPlainText().strip()
             if key:
-                new_key, new_value = memory.value_of(type(page)(slug="", title="", body=text))
-                if new_key != key:
-                    self.hint.setText("常用值那一条要写成「格：…」换行「值：…」，格不能改，没存。")
-                    return
-                ok, said = memory.save(conn, key=key, value=new_value, feature=page.feature,
+                # 编辑框里只有值（见 `_on_select`）；格不变
+                ok, said = memory.save(conn, key=key, value=text, feature=page.feature,
                                        layout=page.layout, customer=page.customer, source_ref="知识库")
             else:
                 said = memory.edit(conn, page.db_id, text)

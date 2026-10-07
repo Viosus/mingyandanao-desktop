@@ -47,6 +47,41 @@ NEVER_KEYS = frozenset({"customer", "contract_no", "order_date", "delivery_date"
 
 FEATURES = ("chat", "format", "any")
 
+#: 常用值那几格在界面上叫什么（2026-10-07 发 0.14.0 前的放行审：「记忆」页签把 `salesman` 这种模板键原样摆给人看，
+#: 铁律 6）。叫法照合同 / 订单表上那一格的标签；存的格式（正文 `格：salesman`）不动，只翻显示。
+KEY_ZH = {
+    "salesman": "业务经理", "preparer": "制单人",
+    "customer_address": "需方地址", "customer_rep": "需方代表人", "customer_bank": "需方开户行",
+    "customer_bank_account": "需方账号", "customer_tel": "需方电话",
+    "customer": "需方", "contract_no": "合同号", "order_date": "订货时间", "delivery_date": "交货时间",
+    "requirements": "加工要求", "statement_date": "对账日期", "supplier": "供方",
+    "total_amount": "合计金额", "deposit": "预付定金", "balance": "应结算货款",
+}
+FEATURE_ZH = {"chat": "对话", "format": "整理", "any": "都用"}
+
+
+def key_label(key: str) -> str:
+    """常用值那一格的中文叫法；翻不出就说「某一格」，不显示原码（共库口径：库里的码翻不出别摆原码）。"""
+    return KEY_ZH.get(str(key or ""), "某一格")
+
+
+def layout_label(layout: str) -> str:
+    """记忆挂在哪种单据上：空 / any 回空串；翻不出说「某一种单据」，不显示原码。"""
+    layout = str(layout or "")
+    if layout in ("", "any"):
+        return ""
+    try:
+        from bll.formats.any_export import _LAYOUT_ZH
+    except Exception:  # noqa: BLE001 - 翻译表取不到就按兜底说
+        _LAYOUT_ZH = {}
+    return _LAYOUT_ZH.get(layout) or {"custom": "自己放的版式"}.get(layout) or "某一种单据"
+
+
+def shown_text(page) -> str:
+    """一条记忆在列表里怎么显示：常用值写「业务经理 常用值：张三」，偏好照原文。"""
+    key, value = value_of(page)
+    return f"{key_label(key)} 常用值：{value}" if key else str(page.body or "")
+
 NOT_LOGGED_IN = "没登录公司账号，记不了「我的记忆」（不登录时记下的会变成全公司共享）。"
 
 CHAT_HEAD = ("【我的记忆：这个人自己的习惯与常用说法，不是库里的数据；涉及订单、文件、金额等库里的事实，"
@@ -197,12 +232,12 @@ def save(conn, *, body: str = "", feature: str = "any", layout: str = "any", cus
     customer = str(customer or "").strip()
     if key:
         if key in NEVER_KEYS:
-            return False, f"「{key}」是每一单自己的事，不能记成常用值。"
+            return False, f"「{key_label(key)}」是每一单自己的事，不能记成常用值。"
         value = str(value or "").strip()
         if not value:
             return False, "值是空的，没记。"
         body = f"格：{key}\n值：{value}"
-        title = title or f"{key}：{value}"
+        title = title or f"{key_label(key)}：{value}"
         slug = _value_slug(feature, layout, customer, key)
     else:
         body = str(body or "").strip()
