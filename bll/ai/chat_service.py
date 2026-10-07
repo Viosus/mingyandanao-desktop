@@ -374,6 +374,8 @@ class ChatService:
         self._group_memory: dict[int, dict[str, int]] = {}
         self._turn_counter: dict[int, int] = {}
         self._group_lock = threading.Lock()
+        #: 「我的记忆」第一轮冻下来的那一段：会话 id → (文字, {页 id: 标题})（2026-10-06）
+        self._memory_frozen: dict[int, tuple[str, dict]] = {}
 
     def _stopped(self) -> bool:
         return bool(self._should_stop and self._should_stop())
@@ -598,6 +600,7 @@ class ChatService:
                 stage = _current_stage_key(conn)
                 prompt, fell_back, knowledge = build_system_prompt_ex(
                     conn, stage, mode, user_text=user_text, split_knowledge=True)
+                frozen, delta = self._memory_blocks(conn, session_id)
         except DbUnavailable as exc:
             # 连不上公司数据库：它自带的就是中文人话（主机名、下一步怎么办），
             # **原样交给界面**。别让它掉进 stream.py 的兜底 except 变成
@@ -631,7 +634,10 @@ class ChatService:
             except Exception:  # noqa: BLE001 - 记账绝不能拦住对话
                 pass
 
-        messages: list[dict] = [{"role": "system", "content": prompt}]
+        # 「我的记忆」接在第一条 system 末尾：这个对话第一轮算好就不变（整段对话前缀不动，缓存接得上）；
+        # 对话中途新记 / 删掉的摆在用户这句话前面（2026-10-06）
+        messages: list[dict] = [{"role": "system",
+                                 "content": prompt + ("\n\n" + frozen if frozen else "")}]
         for turn in history:
             messages.append({"role": turn["role"], "content": turn["content"]})
         # 随这一句变的东西一律摆在历史之后、用户这句话之前（2026-10-06）：前面那段
@@ -642,6 +648,8 @@ class ChatService:
         carried = _guides_note(open_groups)
         if carried:
             messages.append({"role": "system", "content": carried})
+        if delta:
+            messages.append({"role": "system", "content": delta})
         files = [dict(f) for f in (context_files or []) if isinstance(f, dict) and f.get("file_id")]
         if files:
             # 刚放进来的那几份**摆在用户这句话前面**，模型一眼看得到；不存历史（见 docstring）
@@ -680,12 +688,48 @@ class ChatService:
             keep.update(tools_mod.MAINTENANCE_GROUPS)
         return [g for g in tools_mod.TOOL_GROUPS if g in keep]
 
+    def _memory_blocks(self, conn, session_id: int) -> tuple[str, str]:
+        """这个人的「我的记忆」：(冻在第一条 system 里的那段, 这一轮要另说的增删)。永不抛。
+
+        第一轮算一次、按会话记住（只在内存里；重启之后第一轮重算，那一轮前缀本来就是新的）。之后每轮重读一遍：
+        新记下的、删掉的摆成一条 system 提示放在用户这句话前面——不改第一条，前缀缓存不断（同工具组那条实测）。"""
+        try:
+            from bll.knowledge import memory
+
+            owner = memory.who()
+            if not owner:
+                return "", ""
+            pages, _why = memory.load_mine(conn)
+            picked = memory.select(pages, owner=owner, feature="chat")
+        except Exception as exc:  # noqa: BLE001 - 记忆取不到不该拦住对话
+            print(f"[memory] 对话这一轮没接上我的记忆: {exc!r}", file=sys.stderr, flush=True)
+            return "", ""
+        self._ensure_group_state()
+        with self._group_lock:
+            first = self._memory_frozen.get(session_id)
+            if first is None:
+                first = (memory.render(picked.prefs, memory.CHAT_HEAD),
+                         {p.id: p.title for p in picked.prefs})
+                self._memory_frozen[session_id] = first
+        text, frozen_titles = first
+        now = {p.id for p in picked.prefs}
+        added = [p for p in picked.prefs if p.id not in frozen_titles]
+        gone = [t for i, t in frozen_titles.items() if i not in now]
+        lines = []
+        if added:
+            lines.append(memory.render(added, "新记下的："))
+        if gone:
+            lines.append("已删掉、不再算数的：" + "、".join(f"「{t}」" for t in gone))
+        return text, (memory.DELTA_HEAD + "\n" + "\n".join(lines)) if lines else ""
+
     def _ensure_group_state(self) -> None:
         """组记忆的三格在 __init__ 里建；绕过 __init__ 造出来的服务（用例里有）在这里补上。"""
         if not hasattr(self, "_group_lock"):
             self._group_memory = {}
             self._turn_counter = {}
             self._group_lock = threading.Lock()
+        if not hasattr(self, "_memory_frozen"):
+            self._memory_frozen = {}
 
     def _remember_groups(self, state: TurnState) -> None:
         if not state.used_groups:

@@ -218,6 +218,10 @@ class DocPlan:
     #: 这一次按哪几条规则填的（标题）；AI 复查之后仍没守住、要人看一眼的那几处（2026-09-30）
     rule_titles: list = field(default_factory=list)
     review_open: list = field(default_factory=list)
+    #: 「我的记忆」（2026-10-06）：按记忆预填的空格（格 → 值）、能勾「以后都这样」的格、这一单认出的需方
+    remembered: dict = field(default_factory=dict)
+    rememberable: list = field(default_factory=list)
+    customer: str = ""
 
 
 def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
@@ -268,8 +272,35 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     layout = load_layout(layout_key)
     if layout.ok:
         plan.asks = _plan_asks(form, layout)
+    _apply_memory(plan, form, layout_key)
     plan.ok = True
     return plan
+
+
+def _apply_memory(plan: DocPlan, form, layout_key: str) -> None:
+    """「我的记忆」里的常用值预填空着的格、标出哪几格能勾「以后都这样」（2026-10-06）。
+
+    用户拍板「临时信息 > 原件 > 记忆」：只填**空着的**格（`asks` 本来就只有模型没填出来的那几格），
+    值是这个人自己以前确认过的，不是猜的。常用值从不发给模型。没登录 / 没有记忆一律不动。"""
+    try:
+        from bll.knowledge import memory
+
+        owner = memory.who()
+        if not owner:
+            return
+        plan.customer = str((getattr(form, "values", {}) or {}).get("customer") or "").strip()
+        keys = [k for k, _label, _v in plan.asks]
+        plan.rememberable = [k for k in keys if memory.rememberable(k, customer=plan.customer)]
+        pages, _why = memory.load_mine(None)
+        picked = memory.select(pages, owner=owner, feature="format", layout=layout_key,
+                               customer=plan.customer)
+        plan.remembered = {k: v for k, v in picked.values.items()
+                           if k in keys and memory.rememberable(k, customer=plan.customer)}
+        plan.asks = [(k, label, plan.remembered.get(k, value)) for k, label, value in plan.asks]
+    except Exception as exc:  # noqa: BLE001 - 记忆取不到不该拦住出单
+        import sys
+
+        print(f"[memory] 预填常用值没成: {exc!r}", file=sys.stderr, flush=True)
 
 
 def _plan_custom(src: str | Path, template: str | Path | None, *, cfg: dict | None,
@@ -331,7 +362,19 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
             from bll.formats.ai_form import apply_answers
 
             values, data, answered = apply_answers(values, data, got)
-            said_filled = f"　其中 {len(got)} 格是你在确认窗里手填的。"
+            # 哪几格来自「我的记忆」、哪几格是人这一次写的，分开说（2026-10-06）
+            from_memory = [k for k, v in got.items() if plan.remembered.get(k) == v]
+            typed = len(got) - len(from_memory)
+            bits = []
+            if typed:
+                bits.append(f"其中 {typed} 格是你在确认窗里手填的")
+            if from_memory:
+                from bll.formats.ai_form import _short_label
+
+                names = {k: label for k, label, _v in plan.asks}
+                bits.append("这几格按你记下的填（原件上没有）："
+                            + "、".join(_short_label(names.get(k, k)) or k for k in from_memory))
+            said_filled = ("　" + "；".join(bits) + "。") if bits else ""
 
     where = _SHEET_RENDERERS.get(plan.layout_key)
     mod = importlib.import_module(where[0])
@@ -424,7 +467,9 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
                                  should_stop=should_stop, notes=notes)
     plan = plan_doc_with_layout(src, layout_key=layout_key, cfg=cfg, progress=progress,
                                 should_stop=should_stop, notes=notes, **_ignored)
-    return render_plan(plan, conn=conn, out_path=out_path)
+    # 不弹确认窗的这条（对话、用例）：空着的格按「我的记忆」里的常用值补，结果里点名（2026-10-06）
+    return render_plan(plan, conn=conn, out_path=out_path,
+                       filled=dict(plan.remembered) or None)
 
 
 #: 版式 key → 中文名（说话用）

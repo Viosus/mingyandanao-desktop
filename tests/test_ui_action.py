@@ -270,7 +270,7 @@ def test_resolve_rejects_unknown_and_says_why():
 
     page, _, err = resolve("focus_dict", {"tab": "别的"})
     # 2026-08-30 起词典页有三个页签（话术库/归一词典/AI 规矩）；2026-09-26 加第四个「公司知识」（pages）
-    assert page == "" and "四个页签" in err and "skills" in err and "pages" in err
+    assert page == "" and "五个页签" in err and "skills" in err and "pages" in err
 
 
 def test_no_action_can_mark_a_stage_done():

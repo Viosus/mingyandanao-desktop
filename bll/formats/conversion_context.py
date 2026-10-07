@@ -40,6 +40,19 @@ class ConversionContext:
     mixed: bool = False
     #: 逐片明细由程序直接从 Excel 读
     by_program: bool = False
+    #: 这个人对这种单据的「我的记忆」（`bll/knowledge/memory.Picked`，2026-10-06）；没登录 / 没有 = None
+    memory: object = None
+
+    def memory_text(self) -> str:
+        """偏好那几条摆成的一段（进提示词）。常用值不在这里——它们从不发给模型，只用来预填空格。"""
+        if self.memory is None or not getattr(self.memory, "prefs", None):
+            return ""
+        from bll.knowledge.memory import FORMAT_HEAD, render
+
+        return render(self.memory.prefs, FORMAT_HEAD)
+
+    def memory_values(self) -> dict:
+        return dict(getattr(self.memory, "values", {}) or {}) if self.memory is not None else {}
 
     def precedence_lines(self) -> str:
         """程序定的先后（与填表那一步给的同一份规则块）。没有临时信息、不是图纸、不是混合时为空串。"""

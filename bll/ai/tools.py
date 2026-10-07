@@ -29,6 +29,7 @@ from bll import clock
 # （取件那个 `_library_file` 在函数里现取），所以不会绕成环。
 from bll.ai import file_tools as _file_tools
 from bll.ai import kb_tools as _kb_tools
+from bll.ai import memory_tools as _memory_tools
 from bll.config import load_remark_slots
 
 
@@ -1454,11 +1455,28 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _ui_only, True, surface="ui", ui_action="open_form"),
     # 2026-09-24 并页：词典与话术库那一页收进了知识库，描述跟着改；三个页签名与 tab 的取值一个没动
     #（ui_actions.resolve 认 remarks / normalize / skills 三个，原先这里漏了 skills）
+    # 「我的记忆」（2026-10-06，`bll/knowledge/memory.py`）：只记这个人的习惯与说法，库里的事实不记
+    ToolSpec("memory_list", "列出这个人记下的「我的记忆」（编号、用在哪、内容）。只读",
+             _p({}), _memory_tools.memory_list, True),
+    ToolSpec("memory_save",
+             "把这个人的一条习惯或说法记进「我的记忆」，以后的对话 / 整理都会带上（换电脑登录同一个账号也在）。"
+             "只记习惯与写法（「回答先说结论」「这家客户合同需方写全称」），**不记库里的事实**（订单、金额、单号——"
+             "那些一律查库）。用户明说「记住 / 以后都这样」才发起，别自己替他决定记什么。写操作，需用户确认",
+             _p({"text": {"type": "string", "description": "要记的那句话，用用户自己的说法"},
+                 "scope": {"type": "string", "description": "用在哪：chat 对话 / format 整理 / any 都用；缺省 any"},
+                 "layout": {"type": "string", "description": "只对某一种单据（contract / order / statement…）；不填=都适用"},
+                 "customer": {"type": "string", "description": "只对某一家客户（写客户名）；不填=不分客户"}},
+                ["text"]),
+             _memory_tools.memory_save, False),
+    ToolSpec("memory_forget", "删掉「我的记忆」里的几条（先用 memory_list 拿编号）。只能删自己的。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "integer"}, "description": "要删的记忆编号"}},
+                ["ids"]),
+             _memory_tools.memory_forget, False),
     ToolSpec("focus_dict",
              "打开知识库里的话术库 / 归一词典 / AI 规矩 / 公司知识并定位"
              "（用户问话术、归一词典、AI 规矩、公司知识页怎么用或想改一条时带他过去）",
              _p({"tab": {"type": "string",
-                         "description": "remarks 话术库 / normalize 归一词典 / skills AI 规矩 / pages 公司知识"},
+                         "description": "remarks 话术库 / normalize 归一词典 / skills AI 规矩 / pages 公司知识 / memory 我的记忆"},
                  "keyword": {"type": "string", "description": "定位关键词，可空"}}),
              _ui_only, True, surface="ui", ui_action="focus_dict"),
 )}
@@ -1516,6 +1534,9 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                   ("kb_page_search", "kb_add", "kb_update", "kb_confirm", "kb_page_propose",
                    "kb_page_update", "kb_page_hide", "kb_page_confirm", "skill_list", "skill_propose",
                    "skill_confirm", "skill_update", "skill_delete", "focus_dict")),
+    "memory": ("我的记忆",
+               "看、记、删这个人自己的习惯与说法（以后的对话与整理都会带上）",
+               ("memory_list", "memory_save", "memory_forget")),
 }
 
 #: 维护模式对话开轮就打开的组（它本来就是来管规矩的）

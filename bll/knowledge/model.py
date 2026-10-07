@@ -63,16 +63,24 @@ STAGE_ZH = {"global": "全阶段", **STAGE_TITLES}
 #: 「参考资料」（2026-09-30 用户「首先要录入所有国标文档和深加工工艺」）：国标、作业指导书这类**整份全文**，
 #: 几万字一份——**永不按标签整页带进提示词**，只按问题检索、带出处取几段（`retrieve.py`）。
 #: 改它与另外三类一样要「维护知识库」权限。
-KINDS = ("rule", "profile", "case", "doc", "reference")
+#: 「我的记忆」（2026-10-06 用户：「跨会话的个人长期记忆库很重要，主要作用于 ai 会话和用户在整理功能里面的意见管理」）：
+#: 一个人自己的习惯与常用值，**只按人取、不进公司知识与规则的挑法、不进参考资料检索**（`bll/knowledge/memory.py`）。
+#: 放在这张表里是因为它已在公司库上建好并授权、`owner` 本来就分人、本机快照让整理离线也能用——零 DDL。
+KINDS = ("rule", "profile", "case", "doc", "reference", "memory")
 KIND_ZH = {"rule": "规矩", "profile": "客户档案", "case": "案例", "doc": "制度文档",
-           "reference": "参考资料"}
+           "reference": "参考资料", "memory": "我的记忆"}
 RULE_KIND = "rule"
+MEMORY_KIND = "memory"
 #: 公司知识那几类（知识库「公司知识」页签列这些，「AI 规矩」页签列规矩）
 KNOWLEDGE_KINDS = ("profile", "case", "doc", "reference")
 
 
 def is_rule(page) -> bool:
     return str(getattr(page, "kind", "") or "") == RULE_KIND
+
+
+def is_memory(page) -> bool:
+    return str(getattr(page, "kind", "") or "") == MEMORY_KIND
 
 
 def first_line(text) -> str:
@@ -216,6 +224,9 @@ def validate_keys(page: Page) -> list[str]:
         bad.append(f"「状态」只能是 {'/'.join(STATUSES)}，收到的是「{page.status}」")
     if int(page.priority or 0) not in PRIORITIES:
         bad.append(f"「级别」只能是 3（必带）/ 2（应带）/ 1（提示），收到的是「{page.priority}」")
+    if page.kind == MEMORY_KIND and not str(page.owner or "").strip():
+        # owner 空 = 公司共享：一个人的记忆一旦存成公司共享，就跟着发给全公司每一个人的模型
+        bad.append("「我的记忆」只能是某一个人的（没登录时记不了）")
     return bad
 
 

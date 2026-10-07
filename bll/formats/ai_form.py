@@ -688,11 +688,16 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     why_no_rules = "" if knowledge.rules else (
         f"规则库里没有适用于《{kind_zh}》的规则，这一次只按程序里的通用规矩转"
         "——版式细节可能和厂里开出去的那份不一样。")
+    # 「我的记忆」里这个人对这种单据的写法意见（2026-10-06，第 3 段）：接在公司知识后面，标明
+    # 「临时信息 > 原件 > 记忆、记忆只管怎么写」。没有就一个字不加（提示词与以前逐字节相同）
+    ctx.memory = _memory_for(layout_key, ctx.probe())
+    memory_text = ctx.memory_text()
     head, blank_keys = _prompt(kind_zh, layout if layout.ok else None,
                                files=_file_count(content), rules=knowledge.rules_text,
                                drawing=from_drawing, mixed=mixed,
-                               knowledge=knowledge.knowledge_text, program=facts,
-                               notes=beside_notes)
+                               knowledge=(knowledge.knowledge_text + "\n\n" + memory_text).strip()
+                               if memory_text else knowledge.knowledge_text,
+                               program=facts, notes=beside_notes)
     out.rule_titles = [p.title for p in knowledge.rule_pages]
     if content.text.strip():
         # **原文之后再说一遍最硬的那几条**（2026-09-23）：指令全在前面、原文一万多字在后面，
@@ -798,7 +803,40 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                      _program_ignores_notes(content, facts)):
             if said:
                 out.flags.append(said)
+    if memory_text and out.ok:
+        said = _memory_said(content, out, layout if layout.ok else None, blank_keys, memory_text)
+        if said:
+            out.flags.append(said)
     return out
+
+
+def _memory_for(layout_key: str, probe: str):
+    """这个人对这种单据的记忆（`bll/knowledge/memory.select`）。整理只读本机快照、不连库（09-20 口径）。
+    没登录、没有、读不出一律当没有——记忆取不到不该拦住转换。"""
+    try:
+        from bll.knowledge import memory
+
+        owner = memory.who()
+        if not owner:
+            return None
+        pages, _why = memory.load_mine(None)
+        return memory.select(pages, owner=owner, feature="format", layout=layout_key, probe=probe)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[memory] 整理这一次没接上我的记忆: {exc!r}", file=sys.stderr, flush=True)
+        return None
+
+
+def _memory_said(content: Content, out: FormResult, layout, blank_keys, memory_text: str) -> str:
+    """哪几格是按记忆填的：值在记忆里有、原文里没有（判据同临时信息那一句，`content._notes_judge`）。值一个字不改。"""
+    from bll.formats.content import _notes_judge
+    from bll.formats.excel_layouts import template_blanks
+
+    judge = _notes_judge(content.text or "", memory_text)
+    labels = {b.key: _short_label(b.label) for b in (template_blanks(layout) if layout is not None else [])}
+    keys = [k for k in (blank_keys or out.values) if k != "requirements"]
+    hit = [labels.get(k) or _KEY_ZH.get(k) or k for k in keys
+           if isinstance(out.values.get(k), str) and out.values[k].strip() and judge(out.values[k])]
+    return ("这几格按你的记忆填的（原件上没有）：" + "、".join(dict.fromkeys(hit)) + "。") if hit else ""
 
 
 #: 表上叫法取不到时（模板上没有这一格、或者那一格前面没写标签）用的叫法。

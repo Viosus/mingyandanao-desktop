@@ -93,6 +93,7 @@ from bll import clock
 from bll.knowledge.model import (
     INBOX_FEATURE,
     INBOX_SENTINEL,
+    MEMORY_KIND,
     RULE_KIND,
     STATUS_ZH,
     Page,
@@ -241,6 +242,10 @@ def list_pages(conn, *, owner: str | None = None, status: str = "", feature: str
     elif rules is False:
         sql += " AND kind <> ?"
         params.append(RULE_KIND)
+    if kind != MEMORY_KIND:
+        # 「我的记忆」只在明说要它时列（2026-10-06）：「公司知识」「AI 规矩」两个页签与管理视角都不摆别人的记忆
+        sql += " AND kind <> ?"
+        params.append(MEMORY_KIND)
     for col, val in (("status", status), ("feature", feature), ("layout", layout), ("kind", kind)):
         if val:
             sql += f" AND {col} = ?"

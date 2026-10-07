@@ -54,7 +54,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from bll.knowledge.config import budget_for, settings
-from bll.knowledge.model import DOC_LAYOUTS, LAYOUT_ALIAS, Page, is_inbox_page, is_rule
+from bll.knowledge.model import DOC_LAYOUTS, LAYOUT_ALIAS, Page, is_inbox_page, is_memory, is_rule
 
 #: 知识段的抬头：说清这是什么、序号与上面的规则无关
 HEAD = "〔公司知识 · 本厂资料，由人工确认；与上面各节的序号无关〕"
@@ -246,6 +246,10 @@ def _keys_ok(page: Page, ctx: Context, owner: str) -> bool:
     """这一页的键和这一次的现场对不对得上（两类共用；**不看状态、不看客户命中**——那两样由调用方接着判）。"""
     if is_inbox_page(page):
         # 收件规则（文件头第 0 条）：不论 feature 写的是什么都不带——维护模式看全册也不带
+        return False
+    if is_memory(page):
+        # 「我的记忆」不走规则与公司知识的挑法（2026-10-06）：它按人取、单独成段（`bll/knowledge/memory.py`），
+        # 混进来就会被当成必守的规则一条不裁、或者跟公司知识抢预算、并且以「公司知识」的名义发出去
         return False
     if page.kind == "reference":
         # 参考资料（国标、作业指导书全文）只按问题检索（`retrieve.py`），整页带一份就是几万字

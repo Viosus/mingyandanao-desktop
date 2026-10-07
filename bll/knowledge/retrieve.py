@@ -28,7 +28,7 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 
-from bll.knowledge.model import Page, is_rule
+from bll.knowledge.model import Page, is_memory, is_rule
 
 REFERENCE_KIND = "reference"
 #: 参考资料正文里的条款标题行：`### 6 技术要求 > 6.3 露点`。`##` 开头的是页的分隔（pagefile），
@@ -233,7 +233,7 @@ def _settings(cfg: dict | None) -> dict:
 
 def searchable(pages: list[Page]) -> list[Page]:
     """检索范围：已确认的参考资料与知识页（规则不在里面——规则一条不漏地全带，不靠检索）。"""
-    return [p for p in pages if p.status == "confirmed" and not is_rule(p)]
+    return [p for p in pages if p.status == "confirmed" and not is_rule(p) and not is_memory(p)]
 
 
 def index_for(pages: list[Page], cfg: dict | None = None) -> Index:

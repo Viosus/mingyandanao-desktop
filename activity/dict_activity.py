@@ -98,6 +98,11 @@ class DictActivity(PageActivity):
         self._pages = PagesPanel(self, rules=False)
         self._tabs.addTab(self._rules, "AI 规矩")
         self._tabs.addTab(self._pages, "公司知识")
+        # 我的记忆（2026-10-06）：一个人自己记下的习惯与常用值，只列自己的（`activity/memory_panel.py`）
+        from activity.memory_panel import MemoryPanel
+
+        self._memory = MemoryPanel(self)
+        self._tabs.addTab(self._memory, "我的记忆")
         # 页签条藏起来、换成页头那一排（页签名还在，AI 契约按它们认）；documentMode 去掉
         # 页签区的外框，不然藏了页签条还剩一圈空框
         self._tabs.tabBar().hide()
@@ -115,15 +120,20 @@ class DictActivity(PageActivity):
         wire_button_cursors(self)
 
     #: 页签 key → 索引（AI 用 focus_dict 定位时按 key 找）
-    _TAB_INDEX = {"remarks": 0, "normalize": 1, "skills": 2, "pages": 3}
-    _TAB_ZH = {"remarks": "话术库", "normalize": "归一词典", "skills": "AI 规矩", "pages": "公司知识"}
+    _TAB_INDEX = {"remarks": 0, "normalize": 1, "skills": 2, "pages": 3, "memory": 4}
+    _TAB_ZH = {"remarks": "话术库", "normalize": "归一词典", "skills": "AI 规矩", "pages": "公司知识",
+               "memory": "我的记忆"}
 
     def _tab_key(self, index: int) -> str:
         return next((k for k, i in self._TAB_INDEX.items() if i == index), "")
 
     def _sync_header(self, index: int) -> None:
-        """页签换了（人点页头、AI `focus_dict`、apply_params）→ 页头的高亮跟过去。"""
+        """页签换了（人点页头、AI `focus_dict`、apply_params）→ 页头的高亮跟过去。
+        切到「我的记忆」时现读一遍（记忆可能刚在对话或整理里记下）。"""
         self._header.set_current(self._tab_key(index))
+        memory = getattr(self, "_memory", None)
+        if memory is not None and self._tab_key(index) == "memory":
+            memory.refresh()
 
     def _on_pick_segment(self, key: str) -> None:
         """页头上点了哪一段。「记录库」在 kb 页，跳过去；另外三段是本页的页签，只切不跳。
@@ -148,7 +158,7 @@ class DictActivity(PageActivity):
         if tab and tab not in self._TAB_INDEX:
             # 2026-09-24 并页：这一页在界面上叫知识库，「词典页」这个名字人已经找不到了
             # 页头上摆着四段（含记录库），所以要说清记录库是另一页、怎么去（P5 复核）
-            return (f"知识库里这一页只有话术库、归一词典、AI 规矩、公司知识四栏，没有「{tab}」；"
+            return (f"知识库里这一页只有话术库、归一词典、AI 规矩、公司知识、记忆五栏，没有「{tab}」；"
                     "记录库是另一页（open_page kb）。")
         keyword = str(params.get("keyword") or "").strip()
         if not tab and keyword:

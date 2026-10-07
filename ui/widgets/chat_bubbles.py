@@ -137,6 +137,7 @@ class ToolStrip(QFrame):
         "run_check": "重新核对",
         "open_page": "打开页面",
         "open_tools": "打开工具组",
+        "memory_list": "查看我的记忆", "memory_save": "记进我的记忆", "memory_forget": "删掉记忆",
         "show_check_errors": "带你看核对问题",
         "open_order": "定位订单",
         "open_form": "打开表单",

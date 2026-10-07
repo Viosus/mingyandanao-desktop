@@ -33,7 +33,8 @@ from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 _app = QApplication.instance() or QApplication([])
 
 #: 2026-09-26 起五段：第五段「公司知识」是 dict 页的第四个页签（公司知识层 bll/knowledge）
-FOUR = ["记录库", "话术库", "归一词典", "AI 规矩", "公司知识"]
+#: 2026-10-06 起六段：第六段「我的记忆」是 dict 页的第五个页签（activity/memory_panel.py）
+FOUR = ["记录库", "话术库", "归一词典", "AI 规矩", "公司知识", "记忆"]
 
 
 def _kb():
@@ -66,7 +67,7 @@ def test_both_pages_show_the_same_four_segments_in_order() -> None:
         assert [b.text() for b in tabs.buttons.values()] == FOUR, "按钮上的字与段名对不上"
         assert page._header.title.text() == "知识库"                   # noqa: SLF001
         assert page._header.title.property("class") == "pageTitle"   # noqa: SLF001
-    assert [k for k, _ in KNOWLEDGE_SEGMENTS] == ["kb", "remarks", "normalize", "skills", "pages"]
+    assert [k for k, _ in KNOWLEDGE_SEGMENTS] == ["kb", "remarks", "normalize", "skills", "pages", "memory"]
     # 后四段的 key 就是 dict 页的页签 key（focus_dict 用的那四个；原来三个一个没动）
     assert set(k for k, _ in KNOWLEDGE_SEGMENTS[1:]) == set(dct._TAB_INDEX)   # noqa: SLF001
     assert kb.page_title == "知识库"
@@ -143,10 +144,12 @@ def test_the_tab_bar_is_hidden_but_the_tab_names_stay() -> None:
     assert tabs.tabBar().isHidden()
     assert tabs.documentMode()
     # 2026-09-26 起四个页签：前三个的 key 与名字一个没动，第四个是「公司知识」（pages）
-    assert [tabs.tabText(i) for i in range(tabs.count())] == ["话术库", "归一词典", "AI 规矩", "公司知识"]
+    assert [tabs.tabText(i) for i in range(tabs.count())] == ["话术库", "归一词典", "AI 规矩", "公司知识",
+                                                             "我的记忆"]
     assert dct._TAB_ZH == {"remarks": "话术库", "normalize": "归一词典", "skills": "AI 规矩",  # noqa: SLF001
-                           "pages": "公司知识"}
-    assert dct._TAB_INDEX == {"remarks": 0, "normalize": 1, "skills": 2, "pages": 3}  # noqa: SLF001
+                           "pages": "公司知识", "memory": "我的记忆"}
+    assert dct._TAB_INDEX == {"remarks": 0, "normalize": 1, "skills": 2, "pages": 3,  # noqa: SLF001
+                              "memory": 4}
 
 
 def test_a_keyword_without_a_tab_shows_the_tab_it_searched() -> None:

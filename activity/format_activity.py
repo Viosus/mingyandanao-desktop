@@ -3239,7 +3239,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._hint.setText(why or getattr(plan, "note", "") or "没填出这份单据。")
             self._show_handoff_note()
             return
-        filled: dict = {}
+        # 不弹窗时（关了缺漏确认、离屏）也按「我的记忆」补空格（2026-10-06，同对话那条）；弹了窗就以人在窗里的为准
+        filled: dict = dict(getattr(plan, "remembered", {}) or {})
+        remember: dict = {}
         review_open = list(getattr(plan, "review_open", []) or [])
         if (plan.asks or review_open) and self._confirm_missing() and self._exec_dialogs:
             from ui.widgets.missing_info_dialog import MissingInfoDialog
@@ -3249,7 +3251,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 复查那几处窗上单列了，提示里同一句就不再摆一遍
             flags = [f for f in plan.flags if "需人工核实）：" not in f] if review_open else plan.flags
             dlg = MissingInfoDialog(plan.title, plan.asks, flags, self.dialog_parent(),
-                                    review=review_open)
+                                    review=review_open,
+                                    remembered=getattr(plan, "remembered", {}) or {},
+                                    rememberable=getattr(plan, "rememberable", []) or [])
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 # **「先不出」就真的不出**：半份单据比没有单据糟
                 why = "，".join(x for x in (
@@ -3259,11 +3263,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 self._show_handoff_note()
                 return
             filled = dlg.filled()
+            remember = dlg.to_remember()
         from bll.formats.any_export import render_plan
 
         conn, no_db = self._db_or_why()
         try:
             path, said = render_plan(plan, conn=conn, filled=filled)
+            if path and remember:
+                said += "　" + self._remember_answers(conn, plan, remember)
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
 
@@ -3280,6 +3287,29 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 弹窗关掉 / 离屏时也要把「有几格空着」说出来，别只在窗里说过
             said += f"　有 {len(plan.asks)} 格没读出来，单据上空着。"
         self._on_export_done(path, self._notes_unused_said(path, said, notes_unused), label)
+
+    def _remember_answers(self, conn, plan, remember: dict) -> str:
+        """缺漏确认窗里勾了「以后都这样」的那几格记进「我的记忆」（2026-10-06）。跟着人的记成人的，
+        跟着客户的记在这一单的需方名下（`memory.rememberable` 已经只给这两类打勾）。返回一句结果。"""
+        if conn is None:
+            return "勾了「以后都这样」的没记下：连不上公司库。"
+        from bll.knowledge import memory
+
+        conf = memory.settings()
+        personal = set(conf.get("personal_keys") or ())
+        done, failed = [], []
+        for key, value in remember.items():
+            ok, said = memory.save(conn, key=key, value=value, feature="format",
+                                   layout=plan.layout_key,
+                                   customer="" if key in personal else plan.customer,
+                                   source_ref=f"format:{plan.layout_key}")
+            (done if ok else failed).append(said if not ok else value)
+        bits = []
+        if done:
+            bits.append(f"已记进我的记忆 {len(done)} 格。")
+        if failed:
+            bits.append("没记下：" + "；".join(dict.fromkeys(failed)))
+        return "".join(bits)
 
     def _confirm_missing(self) -> bool:
         """缺漏要不要弹窗问。**代码层缺省是弹**——升级上来的机器读不到新增的配置段

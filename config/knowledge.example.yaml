@@ -78,3 +78,15 @@ embedding:
 conflicts:
   model: ""
   thinking: false
+
+# 「我的记忆」（2026-10-06，bll/knowledge/memory.py）：一个人自己的习惯与常用值，按人存在公司库、跟着账号走。
+# 代码层有同样一份缺省（升级上来的机器上这份文件没有这一段）。
+memory:
+  chat_chars: 1200        # 对话里一次最多带多少字的记忆
+  format_chars: 800       # 整理时一次最多带多少字的写法意见
+  max_items: 30
+  # 缺漏确认窗里能勾「以后都这样」的格：跟着人走的
+  personal_keys: [salesman, preparer]
+  # 跟着客户走的（只在这一单认出了需方时才给记，记在那家客户名下）。
+  # 需方、合同号、日期、加工要求、钱这些每一单自己的事，写进来也不收
+  customer_keys: [customer_address, customer_rep, customer_bank, customer_bank_account, customer_tel]

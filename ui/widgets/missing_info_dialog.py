@@ -16,6 +16,11 @@
 3. **`QDialog` 不是 `QMessageBox`**：后者在 PySide2 + offscreen 上必段错误
    （CLAUDE.md 那条），而这扇窗要进 Win7 弹窗关。
 
+「我的记忆」（2026-10-06，用户「人勾选，AI 可提议」「临时信息 > 原件 > 记忆」）：第 1 条唯一的例外是
+**这个人自己以前记下的常用值**——那不是猜的，是他确认过的；预填时那一行的名字后面标「按你记下的」。
+能记的格（`bll/knowledge/memory.rememberable`）旁边一个「以后都这样」，勾了才记（这一下就是确认）。
+没登录时这个勾不出现（调用方不给 `rememberable`）。
+
 零业务逻辑：它只负责把 `asks` 摆出来、把人填的收回去。判据在 `any_export.DocPlan`。
 """
 
@@ -23,9 +28,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QScrollArea,
@@ -36,12 +43,16 @@ from PySide6.QtWidgets import (
 #: 一次最多摆多少格。再多就不是「确认缺漏」而是让人重录一遍单据了，
 #: 超出的部分如实说一句，不静默截断。
 MAX_ASKS = 20
+#: 按「我的记忆」预填的那一行，名字后面接这几个字（2026-10-06）
+FROM_MEMORY = "（按你记下的）"
+REMEMBER_TEXT = "以后都这样"
 
 
 class MissingInfoDialog(QDialog):
-    """「这几格没读出来，要不要就这样出」。`filled()` 给人填进去的那几格。"""
+    """「这几格没读出来，要不要就这样出」。`filled()` 给人填进去的那几格；`to_remember()` 给勾了「以后都这样」的。"""
 
-    def __init__(self, title: str, asks, flags, parent=None, *, review=None) -> None:
+    def __init__(self, title: str, asks, flags, parent=None, *, review=None,
+                 remembered=None, rememberable=()) -> None:
         super().__init__(parent)
         #: AI 复查之后仍没守住的那几处（2026-09-30）：一处一行的人话，**只摆不改**——
         #: 那是 AI 看出来的，要人看一眼再决定出不出
@@ -50,6 +61,9 @@ class MissingInfoDialog(QDialog):
         self._asks = list(asks or [])[:MAX_ASKS]
         self._cut = max(0, len(asks or []) - MAX_ASKS)
         self._edits: dict[str, QLineEdit] = {}
+        self._remembered = dict(remembered or {})
+        self._rememberable = set(rememberable or ())
+        self._keep: dict[str, QCheckBox] = {}
         self._build(title, list(flags or []))
 
     def _build(self, title: str, flags: list[str]) -> None:
@@ -85,13 +99,27 @@ class MissingInfoDialog(QDialog):
             form.setSpacing(6)
             for key, label, value in self._asks:
                 edit = QLineEdit()
-                # **空着开**：预填一个猜的值，人一路回车就把它印进要签章的单据（铁律 3）
+                # **空着开**：预填一个猜的值，人一路回车就把它印进要签章的单据（铁律 3）。
+                # 唯一的例外是这个人自己记下的常用值（不是猜的），名字后面标出来（2026-10-06）
                 edit.setText(str(value or ""))
                 self._edits[key] = edit
+                remembered = bool(value) and self._remembered.get(key) == value
                 # 这一格在表上的那句话（取自模板，数据），objectName 给提示护栏认
-                name = QLabel(str(label or key))
+                name = QLabel(str(label or key) + (FROM_MEMORY if remembered else ""))
                 name.setObjectName("missingInfoField")
-                form.addRow(name, edit)
+                if key in self._rememberable:
+                    row = QWidget()
+                    h = QHBoxLayout(row)
+                    h.setContentsMargins(0, 0, 0, 0)
+                    h.addWidget(edit, 1)
+                    keep = QCheckBox(REMEMBER_TEXT)
+                    keep.setObjectName("missingInfoRemember")
+                    keep.setChecked(remembered)
+                    self._keep[key] = keep
+                    h.addWidget(keep)
+                    form.addRow(name, row)
+                else:
+                    form.addRow(name, edit)
             area = QScrollArea()
             area.setWidgetResizable(True)
             area.setWidget(inner)
@@ -135,3 +163,9 @@ class MissingInfoDialog(QDialog):
             if said:
                 out[key] = said
         return out
+
+    def to_remember(self) -> dict:
+        """勾了「以后都这样」、又有值的那几格（格 → 值）。值没变的（本来就是按记忆预填的）不返回：不用再记一遍。"""
+        got = self.filled()
+        return {k: got[k] for k, box in self._keep.items()
+                if box.isChecked() and k in got and self._remembered.get(k) != got[k]}
